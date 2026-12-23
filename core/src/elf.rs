@@ -56,10 +56,9 @@ fn hash(s: &str) -> u32 { let mut h = 0u32; for c in s.bytes() { h = (h << 4).wr
 const TELL: usize = 384;
 /// Of the code around `main` and of `unwind_::attempt` and `unwinds`.
 const AROUND: usize = 96;
-pub fn link<C: Gen>(g: &G, cgs: &[C], batches: &[Batch], fnpos: &VArr<(u32, u32)>, insts: *const Batch, threads: usize) -> (*mut u8, usize) {
+pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, threads: usize) -> (*mut u8, usize) {
     // Position-independent, like what rustc makes. The code always is; only pointers in data need the loader.
-    let fnobjs = g.fnobjs.lock().unwrap(); let fnobjs = &fnobjs.0;
-    let o = order(g, cgs, batches, fnpos, insts, &fnobjs);
+    let fnobjs = std::mem::take(&mut o.fnobjs);
     let bsd = g.target.os == "freebsd";
     let os = if bsd { &FREEBSD } else { &LINUX };
     let mut ext = externs(g, &o, false);
@@ -106,7 +105,7 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], batches: &[Batch], fnpos: &VArr<(u32, u32)
     let part_of = |i: usize| code(RINST | g.uws[i].load(Relaxed));
     let main = if unw { around } else { code(*g.main) };
     if p.vend > 2 << 30 { fail(0, "program too large"); }
-    let ob = |i: usize| unsafe { &*g.objs[i] };
+    let ob = |i: usize| g.ob(i);
     // Tables for the loader, in the file after the data and mapped on their own.
     let mut strs = vec![0u8];
     let str = |s: &[u8], strs: &mut Vec<u8>| { let o = strs.len(); strs.extend(s); strs.push(0); o };

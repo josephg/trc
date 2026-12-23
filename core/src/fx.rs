@@ -255,7 +255,7 @@ pub struct Fx<'g> {
     fatv: Vec<(u32, bool)>, // type variables that an earlier reading of this body found to stand for `str` or a slice, or (true) for a parameter in `openp`
     /// This is the second reading of a generic body, for instances with arguments that have no size. Pointers to the parameters in `openp` are
     /// then thin or fat by instance, as values of the type of a parameter are of a class that only the instance knows: such pointers are kept in memory too.
-    pub wide: bool,
+    pub wide: bool, /** A `const fn`, for constants. */ pub cread: bool,
     pub thunk: bool, // not the body of the fn of a trait, but one that calls it, for an object
     pub cur: u32, // the fn that is read, or `u32::MAX`
     openp: u64,
@@ -358,7 +358,7 @@ const PREC: [u8; 64] = { let mut p = [0u8; 64];
 impl<'g> Fx<'g> {
     pub fn new(g: &'g G) -> Self {
         Fx { g, cut: (0, NOREF), low: crate::par::low(0), tail: 0, p: 0, st: 0, macs: !g.side.is_null(), sited: if *g.mac.decls { crate::load::X0 } else { NONE }, home: NONE, up: Default::default(), x: Box::new(X::new(g)), hy: Default::default(), module: 0, self_ty: NONE, b: Body::default(), ret: 0, lt: Default::default(), ltps: Default::default(), kept: vec![], ltl: vec![], vars: vec![], scope: vec![0; *g.nsym + 1], undo: vec![], pls: vec![], loopstack: vec![], cx: vec![], args: vec![],
-            cur: u32::MAX, asked: Default::default(), fatv: vec![], rems: (vec![], false), wide: false, thunk: false, relaxes: false, openp: 0, mrlx: None, pk: false, jl: vec![(0, 0)], astuple: false, unal: vec![], argof: 0, argat: 0, kpath: (0, 0), reps: vec![], anys: vec![], cargs: false,
+            cur: u32::MAX, asked: Default::default(), fatv: vec![], rems: (vec![], false), wide: false, cread: false, thunk: false, relaxes: false, openp: 0, mrlx: None, pk: false, jl: vec![(0, 0)], astuple: false, unal: vec![], argof: 0, argat: 0, kpath: (0, 0), reps: vec![], anys: vec![], cargs: false,
             impls: 0, hid: vec![], hidt: vec![], hiding: false, bare: false, opqs: false, chain: (0, 0), held: vec![], unheld: Default::default(), apb: vec![],
             iconsts: vec![], early: vec![], roots: vec![], cpin: vec![], cmut: false, marks: vec![], cold: NONE, pn: vec![], pfi: 0,
             chk: vec![], eqp: NONE, uns: false, rawp: NONE, uasg: 0, ltat: 0, lits: vec![], neg: NONE, own: NONE, owna: 0,
@@ -1452,6 +1452,8 @@ impl<'g> Fx<'g> {
     pub fn no_code(&mut self) { if !self.b.locals.is_empty() || !self.b.insts.is_empty() { self.b.clear(); self.marks.clear(); if self.dr { self.reset_drops(); } } }
     pub fn enter_const(&mut self, c: &Konst) {
         self.reset(); self.inbody = true;
+        // As for fns of an image: the same code whatever the program has.
+        if crate::pre::Reading::of() != NONE { self.drops_on(); }
         (self.p, self.module, self.self_ty, self.inner) = (c.tok, c.module, c.self_ty, true);
         if c.np | c.tr == 0 { return; }
         let tr = c.tr != 0 && c.tr & IMPLF == 0;
@@ -2531,13 +2533,13 @@ impl<'g> Fx<'g> {
         let fat = matches!(e.v(), F(..));
         if fat && mods(self.sh(e.ty())) != 0 { return e; }
         loop { if rk(p) == LOC { let Some(x) = self.kept.iter().find(|x| x.0 == ri(p) as u32) else { break }; p = x.1; continue; } if rk(p) != TMP { break; } let i = &self.b.insts[ri(p)]; match i.op { op::ELEM | op::PADD | op::FIELD => p = i.a, op::ACADDR | op::PICK => return if fat { self.fat_copy(e, p) } else { self.new_copy(e) }, op::CALL | op::CALLG if self.on() => { p = self.mutably(ri(p)); if p == NOREF { return e; } } _ => return e } }
-        if rk(p) == OBJ && unsafe { (*self.g.objs[ri(p)]).cst } { if fat { self.fat_copy(e, p) } else { self.new_copy(e) } } else { e }
+        if rk(p) == OBJ && self.g.ob(ri(p)).cst { if fat { self.fat_copy(e, p) } else { self.new_copy(e) } } else { e }
     }
     /// The slice `e` of what is in the constant at `root`: the same of a copy of all of it.
     #[cold]
     fn fat_copy(&mut self, e: E, root: Ref) -> E {
         let F(p, n) = e.v() else { return e };
-        let ty = if rk(root) == OBJ { let o = unsafe { &*self.g.objs[ri(root)] }; let (el, z) = if !o.relocs.is_empty() { (t::USIZE, self.g.pw as usize) } else if o.align > 8 { (t::U128, 16) } else if o.bytes.len() % 8 == 0 { (t::U64, 8) } else { (t::U8, 1) }; self.intern(Tk::Array(el, (o.bytes.len() / z) as u32)) }
+        let ty = if rk(root) == OBJ { let o = self.g.ob(ri(root)); let (el, z) = if !o.relocs.is_empty() { (t::USIZE, self.g.pw as usize) } else if o.align > 8 { (t::U128, 16) } else if o.bytes.len() % 8 == 0 { (t::U64, 8) } else { (t::U8, 1) }; self.intern(Tk::Array(el, (o.bytes.len() / z) as u32)) }
             else { let i = self.b.insts[ri(root)]; let a = if i.op == op::PICK { i.a } else { root }; self.roots.iter().rev().find(|x| x.0 == a).unwrap().1 };
         let S(q) = ({ let c = self.new_copy(E::new(ty, L(root, 0))); self.addr_of(c) }) else { unreachable!() };
         let d = self.e2(op::WSUB, t::USIZE, p, root);
@@ -4300,7 +4302,8 @@ impl<'g> Fx<'g> {
             else if self.fits(t, v - (neg && is_signed(t)) as u128, tk) { r } else { self.imm(wrap(v as i64, self.g.layout(t).kind)) }))
     }
     /// The lint can be allowed; where it is so is not looked at.
-    fn lax(&self) -> bool { self.g.syms.find("overflowing_literals").is_some() }
+    /// For the library only what it says itself counts.
+    fn lax(&self) -> bool { self.g.syms.find("overflowing_literals").is_some_and(|s| !self.g.in_core(self.module) || self.g.old.making || s < self.g.old.nsym) }
     fn fits(&self, t: Ty, v: u128, tk: u32) -> bool {
         let l = self.g.layout(t);
         let ok = v <= u128::MAX >> (128 - 8 * l.size as u32 + is_signed(t) as u32);
@@ -5439,7 +5442,7 @@ impl<'g> Fx<'g> {
         self.bind_base = mark;
         // An immutable loop variable can be the counter itself.
         let pt = self.t();
-        if pt & 63 == k::IDENT && self.peek(1) == kw(s::IN) && self.g.patsym.raw_get(pt >> 6) & 1 == 0 { let n = self.bsym(self.p, pt >> 6); self.push_var(n, a.ty(), Var(i)); } else { let k0 = self.pn.len(); self.pattern(E::new(a.ty(), if wide { L(mk(ADDR, i), 0) } else { S(iv) }), 0, 0); if self.t() != kw(s::IN) { self.err("missing `in` in `for` loop"); } self.irrefutable(a.ty(), k0, pat, exh::FOR); }
+        if pt & 63 == k::IDENT && self.peek(1) == kw(s::IN) && self.binds(pt >> 6) { let n = self.bsym(self.p, pt >> 6); self.push_var(n, a.ty(), Var(i)); } else { let k0 = self.pn.len(); self.pattern(E::new(a.ty(), if wide { L(mk(ADDR, i), 0) } else { S(iv) }), 0, 0); if self.t() != kw(s::IN) { self.err("missing `in` in `for` loop"); } self.irrefutable(a.ty(), k0, pat, exh::FOR); }
         self.p = end;
         let m = self.due();
         let e = self.body(t::UNIT, ND);
@@ -5643,7 +5646,7 @@ impl<'g> Fx<'g> {
         let mut q = self.p;
         if self.g.tok(q) == kw(s::MUT) { q += 1; }
         let nt = self.g.tok(q);
-        let simple = nt & 63 == k::IDENT && matches!(self.g.tok(q + 1), k::EQ | k::COLON | k::SEMI) && self.g.patsym.raw_get(nt >> 6) & 1 == 0;
+        let simple = nt & 63 == k::IDENT && matches!(self.g.tok(q + 1), k::EQ | k::COLON | k::SEMI) && self.binds(nt >> 6);
         if simple { self.p = q + 1; } else { while !matches!(self.t(), k::EQ | k::COLON | k::SEMI) { if matches!(self.t() & 63, k::LP | k::LC | k::LB) { self.p += self.t() >> 6; } if self.t() == k::EOF { self.err("bad let"); } self.p += 1; } }
         let pe = self.p;
         let mut ty = NONE;
@@ -6041,6 +6044,7 @@ impl<'g> Fx<'g> {
     }
     /// Compiles a body to IR in `self.b`.
     pub fn func(&mut self, f: usize) {
+        let _reading = if f < self.g.base.fns as usize { Some(crate::pre::Reading::body(f as u32, if self.thunk { 4 } else { self.wide as u32 | (self.cread as u32) << 1 })) } else { None };
         let generic = self.g.fns[f].np != 0;
         if generic { crate::glob::GENERIC.set(true); }
         self.retry(|s| if s.g.fns[f].opaques == 0 { s.func_(f) } else { s.uncover(f) });
@@ -6090,11 +6094,19 @@ impl<'g> Fx<'g> {
             if self.dr { self.declare(ty, v, true); }
             let nt = g.tok(q);
             let anon = g.tok(q + 1) != k::COLON && fun.of_trait().is_some() && self.unnamed(fun.sig + (g.tok(fun.sig) >> 6));
-            if anon {} else if nt & 63 == k::IDENT && g.tok(q + 1) == k::COLON && g.patsym.raw_get(nt >> 6) & 1 == 0 { let n = self.bsym(q, nt >> 6); self.push_var(n, ty, v); self.p = q; } else { self.bind_base = self.undo.len(); let q = self.p; let (b0, k0) = (self.pends(), self.pn.len()); self.pat1(E::new(ty, v), 0, 0); self.irrefutable(ty, k0, q, exh::PARAM); self.matched(b0); if self.t() != k::COLON { self.err("expected `:`"); } self.p = q; }
+            if anon {} else if nt & 63 == k::IDENT && g.tok(q + 1) == k::COLON && self.binds(nt >> 6) { let n = self.bsym(q, nt >> 6); self.push_var(n, ty, v); self.p = q; } else { self.bind_base = self.undo.len(); let q = self.p; let (b0, k0) = (self.pends(), self.pn.len()); self.pat1(E::new(ty, v), 0, 0); self.irrefutable(ty, k0, q, exh::PARAM); self.matched(b0); if self.t() != k::COLON { self.err("expected `:`"); } self.p = q; }
             if !anon { self.skip_to(k::COLON); }
             while self.p < fun.sig + (g.tok(fun.sig) >> 6) && self.t() != k::COMMA { if matches!(self.t() & 63, k::LP | k::LB) { self.p += self.t() >> 6; } if self.at_lt(0) { self.p = self.g.skip_angles(self.p); } else { self.p += 1; } }
             self.p += 1;
         }
+    }
+    /// The library is made without checks for overflow, as that which comes with rustc, whatever the program is made with. Those of its fns and closures that have
+    /// `#[rustc_inherit_overflow_checks]`, such as `pow` and `+` as a method, do as the program does. Is it missing before the item whose name is before `q`?
+    #[cold]
+    pub(super) fn unmarked(&self, q: u32) -> bool {
+        let Some(n) = self.g.syms.find("rustc_inherit_overflow_checks") else { return true };
+        let mut q = q - 1;
+        loop { q -= 1; match self.g.tok(q) & 63 { k::SEMI | k::LC | k::RC => return true, k::IDENT if self.g.tok(q) >> 6 == n => return false, _ => {} } }
     }
     fn func1(&mut self, f: usize) {
         self.reset();
@@ -6116,7 +6128,7 @@ impl<'g> Fx<'g> {
         (self.inner, self.kctx) = (fun.inner, fun.konst);
         (self.p, self.module, self.self_ty, self.ret) = (fun.sig + 1, fun.module, fun.self_ty, fret);
         if fun.opaques != 0 { self.ret = self.hide(f); }
-        self.b.ret = fret; self.b.cabi = fun.cabi; self.b.track = fun.track; if fun.track && self.g.loud && !self.g.rt { self.b.def = self.g.srcpos(self.g.fn_start(fun.sig)); }
+        self.b.ret = fret; self.b.cabi = fun.cabi; self.b.track = fun.track; if g.in_core(fun.module) { use crate::pre::*; self.b.lib = g.libopt as u8 * OPT | if self.unmarked(fun.sig) { NOCHK } else { DEPENDS }; } if fun.track && self.g.loud && !self.g.rt { self.b.def = self.g.srcpos(self.g.fn_start(fun.sig)); }
         self.unw = self.bdr && (g.unwind || g.unwinds && g.in_core(fun.module));
         if g.unwinds && fun.cabi && !fun.derived() { self.b.stop = if f as u32 == g.lang[La::UNWDROP as usize] { crate::unwind::kind::DROP } else if !g.lets_out(fun.sig) && (!g.in_core(fun.module) || fun.module == g.fns[g.lang[La::UNWPERS as usize] as usize].module) { crate::unwind::kind::ABORT } else { 0 }; }
         let pls = self.params(ptys, fret, fun.cabi);

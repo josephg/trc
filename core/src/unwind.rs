@@ -37,6 +37,8 @@ fn spot(o: &mut Vec<u8>, p: &Seat) { o.push(p.r.wrapping_add(1) as u8); o.push(p
 #[derive(Default)]
 pub struct Unw { pub frs: Vec<Fr>, pub rows: Vec<u8>, pub rel: Vec<(u32, u32)> }
 impl Unw {
+    /// From an image.
+    pub fn lent(r: &crate::pre::Raw) -> Unw { use crate::pre::{lent, list}; Unw { frs: lent(list(r.unw[0])), rows: lent(r.unw[1]), rel: lent(list(r.unw[2])) } }
     #[inline]
     pub fn note(&mut self, at: u32, word: u32) { if word != NONE { self.frs.push(Fr { at, word, rows: NONE, rel: self.rel.len() as u32 }); } }
     /// What is due in the code that `note` has got last, which begins at `at`: from each offset on that step, or `NONE`. Gives if there is anything.

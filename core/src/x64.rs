@@ -319,7 +319,7 @@ impl Cg<X64> {
     }
 }
 impl Emit for Cg<X64> {
-    fn link(g: &G, cgs: &[Self], batches: &[crate::link::Batch], fnpos: &crate::util::VArr<(u32, u32)>, insts: *const crate::link::Batch, threads: usize) -> (*mut u8, usize) { crate::elf::link(g, cgs, batches, fnpos, insts, threads) }
+    fn link(g: &G, cgs: &[Self], _: &[crate::link::Batch], fnpos: &crate::util::VArr<(u32, u32)>, o: crate::link::Order, threads: usize) -> (*mut u8, usize) { crate::elf::link(g, cgs, fnpos, o, threads) }
     const TEMPS: u64 = 0b111 << 8;
     const ARGS: u64 = 1 << RDI | 1 << RSI | 1 << RDX | 1 << RCX | 3 << 8; const NARG: usize = 6; const LEAF: u64 = 0xff;
     const LOCALS: u64 = 0;
@@ -454,7 +454,7 @@ impl Emit for Cg<X64> {
         }
         let small = k & 3 < 2;
         let sg = k & 4 != 0;
-        let nochk = g.opt.has(crate::opt::WRAP);
+        let nochk = b.lib & crate::pre::NOCHK != 0 || g.opt.has(crate::opt::WRAP);
         if nochk { ins.op = wraps(ins.op); }
         match ins.op {
             op::LOAD => { let (n, off) = self.base(b, x, A); let d = self.dst(b, i); self.mem(false, k, d, n, off + y as i32); self.fin(b, i, d); }
@@ -580,7 +580,7 @@ impl Emit for Cg<X64> {
                 if small { self.ext(d, d, k); }
                 self.fin(b, i, d);
             }
-            op::DIV | op::REM => self.div(b, i, k, g.opt.has(crate::opt::DIV)),
+            op::DIV | op::REM => self.div(b, i, k, b.lib & crate::pre::OPT != 0 || g.opt.has(crate::opt::DIV)),
             op::SHL | op::SHR => {
                 let bits = 8u32 << (k & 3);
                 let o = if ins.op == op::SHL { 4 } else if sg { 7 } else { 5 };

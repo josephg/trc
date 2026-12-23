@@ -349,7 +349,9 @@ impl G {
     pub fn last_field(&self, t: Ty) -> (u32, Ty) { let l = self.all_fields(t); let x = l.last().unwrap(); (x.1, x.2) }
     /// The type that object `o` is a vtable of, unless `o` is from a library.
     #[cold]
-    pub fn vtable_of(&self, o: u32) -> Option<Ty> { self.vtabs.lock().unwrap().iter().find(|x| *x.1 == o).map(|x| x.0.0) }
+    pub fn vtable_of(&self, o: u32) -> Option<Ty> { self.vtabs.lock().unwrap().iter().find(|x| *x.1 == o).map(|x| x.0.0).or_else(|| self.old_vtable(o)) }
+    #[cold]
+    fn old_vtable(&self, o: u32) -> Option<Ty> { if o < self.base.objs { self.keys_of(crate::pre::VTABLE).find(|x| x[4] == o).map(|x| x[1]) } else { None } }
     /// Is object `o` a vtable for `dyn` type `d`? What libraries have is believed.
     #[cold]
     pub fn is_vtable(&self, o: u32, d: Ty) -> bool {
@@ -370,6 +372,7 @@ impl G {
         let own = |b: &Bound| { let l = self.trargs(b.tr, &b.args); self.on_self(t, &l[1..]) };
         let key = (t, b.map_or(NONE, |b| b.tr), b.map_or(NONE, |b| own(&b)));
         if let Some(o) = self.vtabs.lock().unwrap().get(&key) { return *o; }
+        if let Some(o) = self.made([crate::pre::VTABLE, key.0, key.1, key.2]) { return o; }
         let y = self.layout(t);
         let pw = self.pw as usize;
         let l = b.map_or(vec![], |b| self.slots(b));
@@ -386,7 +389,7 @@ impl G {
             };
             relocs.push((((3 + i) * pw) as u32, o, 0));
         }
-        let o = self.obj(Obj { unset: vec![], bytes, relocs, align: self.pw, cst: false, own: NONE, var: false });
+        let o = self.new_obj(Obj { unset: vec![], bytes, relocs, align: self.pw, cst: false, own: NONE, var: false });
         *self.vtabs.lock().unwrap().entry(key).or_insert(o)
     }
     /// The name of `dyn` type `t`.

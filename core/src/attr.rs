@@ -429,7 +429,7 @@ impl G {
         if l.is_empty() { return false; }
         let mut names = std::collections::HashMap::new();
         for &(f, lit) in l.iter() {
-            if lit == ALLOCATOR { if self.galloc.swap(f & !OWN, Relaxed) != 0 { fail(self.consts[(f & !OWN) as usize].tok - 1, "cannot define multiple global allocators"); } continue; }
+            if lit == ALLOCATOR { if self.galloc.swap(f & !OWN, Relaxed) != 0 { fail(self.consts[(f & !OWN) as usize].tok - 1, "cannot define multiple global allocators"); } self.old.mask.fetch_or(crate::pre::GALLOC, Relaxed); continue; }
             if f & OWN != 0 {
                 let x = self.consts.at((f & !OWN) as usize);
                 if x.import != 0 { x.import = lit | LINK; continue; }
@@ -448,14 +448,16 @@ impl G {
             let Some(&f) = names.get(self.link_name(x)) else { continue };
             if f & OWN != 0 { fail(x.sig, "unsupported: this names a static of the program"); }
             if self.fns[f as usize].cabi != x.cabi { fail(x.sig, "unsupported: this names a fn of the program that has another ABI"); }
-            self.fns.at(i).import = f | OWN;
+            let old = std::mem::replace(&mut self.fns.at(i).import, f | OWN);
+            // Its code is not there yet.
+            if old != f | OWN && i < self.base.fns as usize && f < self.base.fns { self.old.mask.fetch_or(crate::pre::ALL, Relaxed); }
         }
         for i in 0..self.consts.len() {
             let x = self.consts.at(i);
             if x.import == 0 { continue; }
             let Some(&f) = names.get(self.link_name_of(x)) else { continue };
             if f & OWN == 0 { fail(x.tok - 1, "unsupported: this names a fn of the program"); }
-            x.import = f;
+            if std::mem::replace(&mut x.import, f) != f && i < self.base.consts as usize { self.old.mask.fetch_or(crate::pre::ALL, Relaxed); }
         }
         true
     }
