@@ -501,8 +501,20 @@ constant expression. `if`, blocks, `match`, calls, and struct update are exclude
 
 ### 7.2 Taken from the real core
 `core::str`, `slice`, `char`, `ascii`, `unicode`, `num` (`NonZero`, errors, `FromStr` of integers and what our own integer methods lack), `mem::SizedTypeProperties` and `ops::range` are, for the most part, the files of rust-lang/rust, `library/core`, at the commit named at the top
-of `core/src/lib/real.rs`, so they do what they do there. Missing: `Display`, `Error` and the escapes' `Display` (they need `dyn`), `FromStr` of floats, `u128` and `i128` in `NonZero`, `advance_by` and `TrustedLen`, sorting. Where the real core has one path for constants and one for running programs, ours takes that for constants.
+of `core/src/lib/real.rs`, so they do what they do there. Also `core::fmt` (7.3), `FromStr` of floats, `CStr`, `pin`, `task`, `future`, `ops::ControlFlow` and the traits behind `?`. Missing: `Error`, `u128` and `i128` in `NonZero`, `advance_by` and `TrustedLen`, sorting, `Context::ext`. Where the real core has one path for constants and one for running programs, ours takes that for constants.
 Messages of panics are the short ones, those for constants.
+
+### 7.3 Formatting and printing
+- `format_args! write! writeln! print! println! eprint! eprintln!`, `#[derive(Debug)]` and all of `core::fmt`, with the text that rustc's give. `format!` and `ToString` come with `String`. Format strings: a literal, or what `concat!`, `stringify!` and macros make of literals;
+  arguments by position, by name and from the scope (`{x}`), all kinds (`{}`, `{:?}`, `{:x?}`, `{:X?}`, `x X o b e E p`), fill, alignment, sign, `#`, `0`, width and precision, also `$` and `.*`. Mistakes that rustc reports are errors: too few or unused arguments, unknown kinds, a type without the trait.
+- `print!` and `eprint!` behave as in std, though there is no `std::io` yet: standard output is buffered by lines, also into a file or pipe, and flushed at the end of `main` and by `process::exit`, not by `abort` or a signal; standard error is not buffered. A write error of standard output panics, but one of a file that was closed
+  before is ignored. On wasm32-wasip1 through `fd_write`; on wasm32-unknown-unknown nothing is printed. The buffer has no lock: there are no threads yet.
+- `main` may return what implements `Termination`: `()`, `!`, `ExitCode`, `Result<T, E>` with `E: Debug`, whose error is printed as `Error: {e:?}`, exit code 1.
+- **Panics print nothing** by default. `--panic-messages` prints them as std does, with the place. Not complete: checks that the compiler makes (overflow, index, division) and panics of core say less than std's, `#[track_caller]` is ignored, so `unwrap` reports a place in core, and
+  in editions up to 2018 `panic!(value)` says `Box<dyn Any>` also for a `&str`.
+- **`--remap-path-prefix`** changes what `file!()` and the places of panics say, for the text of the crate that is compiled with it; not what the compiler's own messages say. `--remap-path-scope` without `macro` or `object` turns it off.
+- **`#[non_exhaustive]`** on an enum with one variant: a closure that matches on it captures the fields that it uses, where rustc captures all of the value (closures/2229_closure_analysis/match/partial-move-drop-order).
+- Different from rustc: the size of a slice behind a wide raw pointer prints as `usize`; a name from the scope is also accepted in a string made by `concat!`; libc's `exit`, called directly, flushes standard output; `SIGPIPE` is ignored only from the first `print!` on.
 
 ## 8. Evaluation
 
@@ -547,7 +559,7 @@ pointer access and so on).
 
 **Panic action**: control goes to a cold `noreturn` runtime routine that calls libc `exit(101)`. This flushes stdio, so
 all output before the panic is observable, which a bare `brk`/`udf` trap would lose. No unwinding; no destructors. A
-message on stderr is optional. Temporaries of a failing `assert_eq!` or `assert_ne!` are not dropped either (with unwinding, rustc drops them after the message); those of `assert!` are gone by then, as in rustc. Each check site should pass a reason and a source position (say, a 32-bit packed value),
+message on stderr is printed with `--panic-messages` only (7.3). Temporaries of a failing `assert_eq!` or `assert_ne!` are not dropped either (with unwinding, rustc drops them after the message); those of `assert!` are gone by then, as in rustc. Each check site should pass a reason and a source position (say, a 32-bit packed value),
 because rustc also materialises a location per site, and it keeps code size honest. Sites with identical arguments may
 be merged.
 
@@ -771,9 +783,10 @@ macros that define macros, and calls as expressions, statements, patterns, types
   bind variables for the statements after it.
 - **Built in**: `stringify! concat! line! column! file! module_path! cfg! cfg_select! compile_error! matches! assert! assert_eq! assert_ne! debug_assert! debug_assert_eq! debug_assert_ne! panic! unreachable! todo! unimplemented!`,
   also as `std::m!` and `core::m!`. A panic exits like any other (8.3).
-- **Messages** (of `panic!`, `assert!`, ..): a string literal, whose `{}`, `{:?}`, `{name}`, .. are matched against the arguments. Arguments are checked and evaluated, not formatted; the message is not printed.
+- **Messages** (of `panic!`, `assert!`, ..): a string literal, whose `{}`, `{:?}`, `{name}`, .. are matched against the arguments. Arguments are checked and evaluated; formatted and printed only with `--panic-messages`.
+- **Formatting**: 7.3.
 - **Proc macros** are programs that the compiler starts and asks over a pipe; `--extern m=FILE` takes one as it takes a library. Derives (with helper attributes), attributes and calls work on items, on items and statements in bodies, and calls also as expressions, patterns and types. derust cannot compile a macro crate itself yet: docs/design/proc-macros.md, "As built".
-- **Not there**: formatting (`print! println! format! format_args! write!` .. are "unsupported"), `include!`, `asm!`.
+- **Not there**: `format!`, `vec!`, `dbg!`, `include!`, `asm!`.
 
 **Differences from rustc.** Accepted, though rustc rejects it:
 - errors inside the brackets of a fragment that is not used; `(1)` and the like as `ty` or `path`; `macro_rules! x {}` as an `expr` or `ty` fragment; a lifetime as `block`;
@@ -786,13 +799,27 @@ Different result: literals in matchers are compared by value, so `00` matches `0
 Rejected, though rustc accepts it: what Mini lacks anyway (items and `use` in fns, attributes on blocks, comparing `()`); `...`, `<-`; `#![macro_use]` inside a file; `macro_export(local_inner_macros)`; `{:1$}` and `{:.*}` in messages;
 a macro as an item whose definition arrives by import and that defines macros for the text after it.
 
+### 11.7 `async`
+Design and reasons: docs/design/async.md. From edition 2018. `async { .. }`, `async move { .. }`, `async fn` (free and inherent), `e.await`. Not yet: `async fn` in traits, async closures, `AsyncFn*`.
+- A block has a type of its own that implements `Future`, never `Unpin`, `Copy` or `Clone`. It captures as a closure does (11.4), by reference without `move`; the body runs from the first `poll` on. An `async fn` returns
+  `impl Future<Output = T>` whose body owns all arguments, also those that it does not name.
+- `e.await` is `IntoFuture::into_future(e)` in a temporary, polled until it is ready, and allowed only in an `async` body, not in a closure within one (E0728). `return` and `?` leave the block; `break` and `continue` cannot (E0267).
+  No `async` in constants, no `async fn main`; `async` stands before `unsafe`. Polling a future again that is done traps.
+- A future dropped before its first `poll` drops its captures in their order; one that waits drops what is alive there as a `return` would, the awaited future first; one that is done nothing.
+- **Auto traits** (`Send`, `Sync`) hold if they hold for the captures and for all that is there at some `.await`: a variable from its initialisation to where it is moved out whole on all paths or its scope ends, and temporaries of the statement.
+  A variable that a reference was made to counts to the end of its scope if the reference may still be used. It is meant to be what rustc says; for an `async fn` it is asked when all bodies are known, as for any `impl Trait`.
+- A future that holds itself is an error (E0733); behind a pointer (`Box::pin(f(n - 1)).await`) it is fine.
+- **Size.** Not guaranteed by Rust, and ours is not always rustc's. What only one `.await` needs shares its room with what only others need. A captured argument *is* the variable, where rustc makes a second one: `async fn f(x: [u8; 100])` that uses `x`
+  after an `.await` has about 100 bytes here and 200 there. rustc also keeps drop flags that only matter when a call unwinds; we have no unwinding. So the asserts in upstream's async-fn-size-moved-locals (1026, 6157; ours 1025, 6151) and
+  -uninit-locals (3, 3078; ours 2, 3074) fail; `tools/upstream.py` counts both as relevant and not passed, with the status `known-size`.
+
 ## 12. Left out, and why
 
 | Omitted | Why it is safe to omit, or what it costs |
 |---|---|
 | Macros | 27 call sites per kLOC, with nested ones and those that make items 32 (13.4); their arguments are 5% of all tokens. **A real phase Mini does not represent**: expansion is interleaved with name resolution in Rust. The resolver should allow items to arrive in rounds. |
 | `?`, iterators, `Option`/`Result`, operator traits | Desugar to `match` and calls. The generator emits the desugared form (§13.3). They need lang items rather than new machinery. |
-| `dyn Trait`, `async` | Large and separable; after Tier 1. |
+| `dyn Trait`, `async` | Large and separable; after Tier 1 (`async`: 11.7). |
 | Borrow checking | A per-fn analysis on an IR that parallelises trivially. It will add time to a real compiler; benchmark conclusions should allow for that. |
 | Items in fn bodies, `const fn` | Each rare (≤ 2.4 per kLOC) or a small desugaring. |
 | Incremental builds, debug info | not there yet. Several crates: docs/design/crates.md. |

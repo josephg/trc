@@ -278,6 +278,25 @@ pub fn declare(g: &G, c: usize) {
     g.declared.lock().unwrap().push(c as u32);
     POOL.with(|p| p.borrow_mut().push(fx));
 }
+/// Is this thread evaluating const `c`?
+pub fn active(g: &G, c: usize) -> bool { HELD.get() && state(g, c).load(Acquire) == 1 }
+/// The type of const `c`, which may be the one being evaluated: what a closure in it names is needed when that runs.
+pub fn type_of(g: &G, c: usize) -> Ty {
+    if state(g, c).load(Acquire) != 2 {
+        let _held = hold(g);
+        let kc = g.consts.at(c);
+        if kc.state == 0 {
+            let g: &'static G = unsafe { &*(g as *const G) };
+            let mut fx = evaluator(g);
+            kc.state = 1; // `ty` is still NONE, unless it was read before: then other threads may be looking at it
+            crate::image::within(g, kc.module, || kc.ty = head(g, &mut fx, kc));
+            kc.state = 0;
+            POOL.with(|p| p.borrow_mut().push(fx));
+        }
+        if kc.ty == NONE { cycle(g, c as u32); }
+    }
+    g.consts[c].ty
+}
 /// Evaluates the expression at `p`, of scalar type `ty`, in the scope of an item. Returns the position after it, too.
 pub fn anon(g: &G, p: u32, module: u32, self_ty: Ty, ty: Ty, one: bool) -> (i64, u32) { let (v, p) = anon128(g, p, module, self_ty, ty, one); (v as i64, p) }
 pub fn anon128(g: &G, p: u32, module: u32, self_ty: Ty, ty: Ty, one: bool) -> (i128, u32) {
@@ -759,7 +778,7 @@ impl Vm<'_> {
                 op::ACONST => { let v = inst(g, i.a, rt(i.b)); tmp[pc] = Cv { v: g.kinsts[v as usize].val, obj: 0, un: 0 }; }
                 op::PICK => { let k = b.insts[ri(i.a)]; tmp[pc] = if g.kinsts[inst(g, k.a, rt(k.b)) as usize].holds == 0 { val!(i.a) } else { val!(i.b) }; }
                 op::ACADDR => { let k = inst(g, i.a, rt(i.b)); if g.kinsts[k as usize].over { self.bad(OVER); } tmp[pc] = Cv { v: 0, obj: GLOB + obj(g, k), un: 0 }; }
-                op::FNADDR if i.a != 0 => { let (t, o) = g.pair(rt(i.b)); tmp[pc] = Cv { v: 0, obj: GLOB + g.vtable(t, o, 0), un: 0 } }
+                op::FNADDR if i.a != 0 => { tmp[pc] = Cv { v: 0, obj: GLOB + g.data_of(i.a, rt(i.b), 0), un: 0 } }
                 op::FNADDR => tmp[pc] = Cv { v: 0, obj: GLOB + g.fn_obj(g.code_of(rt(i.b), 0)), un: 0 },
                 op::ELEM => { let mut p = val!(i.a); let n = num!(i.b).v; p.v += if g.pw == 4 { n as i32 as i64 } else { n } * g.layout(ty).size as i64; tmp[pc] = p; }
                 op::COPY | op::FILL => {

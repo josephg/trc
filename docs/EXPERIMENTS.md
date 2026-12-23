@@ -1127,3 +1127,24 @@ On FreeBSD 15.1: 447 programs of `tests/run*`, `panic` and `core`, and 32 of `te
 `-j` 1, 2 and 4, and 1,882 rejected programs with the same messages. Programs of several crates, cargo (1.98) with derust as rustc, 200 damaged libraries and the tests of files, privacy and `cfg` pass as well.
 rustc is not asked there: expected results come from here. One early run of the script did ask it, about 1,882 wrong programs, as the mirror still had an older `reject.sh`; now each step first compares the commit of the mirror with HEAD.
 A plain build on a small, slow machine: r100 96 ms at `-j 1`, 32 at `-j 4`; k100 74 and 24. No comparison with other systems follows from that; the time is spent in the same phases in about the same proportions.
+
+## 41. Formatting and `println!` (branch `fmt`)
+**Size and speed of a small program.** Hello world is 33,137 bytes (an empty `main` 33,073; rustc -O 471,712) and compiles in 1.05 ms on the M1 Pro. The 1.05 ms are for text without arguments. One `println!("{} {}", 1, "x")` adds 0.7 ms of bodies to an empty program, floats 1.7, `{:?}` of a float, a string and a tuple 3.2 (M1 Pro, not PGO, loaded):
+what a program uses of `fmt` is compiled again for each program. Compiled code of core in the image would remove it; not tried.
+
+**Compile time**, leaf, PGO, d7bc854 against 5f33332 before it, median of 25, ms:
+
+| | k100 | r100 | r100m | r100n |
+|---|---|---|---|---|
+| `-j 1` | 28.08 -> 27.96 | 38.00 -> 38.30 | 70.55 -> 71.54 | 73.56 -> 74.20 |
+| `-j 8` | 7.30 -> 7.49 | 10.01 -> 10.32 | 22.53 -> 22.67 | 23.66 -> 23.99 |
+
+So programs that print nothing pay -0.4% to +1.4% at `-j 1` and +0.6% to +3.1% at `-j 8`; the aim was 0. 0.1 ms of it is in imports and headers, from a larger core; the rest is in bodies and was not explained.
+**With formatting**: `r100f`, which is `r100n` with 4.3 derives of `Debug` and 2.5 formatting macros per 1000 lines, takes 80.73 ms against 74.99 (+7.7%) at `-j 1` and 26.49 against 23.94 (+10.7%) at `-j 8`, +6.4% in instructions. The aim was +2%. IR and code grow by 5%, so most of it is more program;
+about 3 ms are the parts of `fmt` that each program compiles once (floats above all), which weigh more at `-j 8`, probably because they turn up late, one after the other.
+**`--panic-messages`**: r100n +1.5% instructions, 74.43 -> 75.68 ms (minimum); r100f +0.8%.
+
+**Run time** (`bench/runtime`, M1 Pro, loaded, user time against rustc `-O2`): `print` 2.5 times, `format` 12.4 times (of `-O0`, whose std is optimised, 4.4 times). One flaw was found with `perf` and removed: `[MaybeUninit::uninit(); N]` was filled byte by byte, 41% of the time of printing floats on x86-64.
+What is left is flat: many small fns of core that are not inlined.
+
+**The image of core** differed from one time to the next, by padding in one kind of record (`Niche`, `Lx`) and by the order of threads. Now one thread makes it, in 40 to 50 ms once per installation, and the padding is a field. Two compilers that make it at the same time: the first file stays (`tests/first.sh`).

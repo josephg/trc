@@ -411,7 +411,7 @@ impl<I> Cg<I> where Cg<I>: Emit {
             if lay.kind != 0 { self.kinds[i] = lay.kind; }
             if l.flags & MEM != 0 || pair {
                 let (mut sz, mut al) = if lay.kind == 0 { (lay.size, lay.align as u32) } else { (8, 8) };
-                if l.flags & DFLAG != 0 { if !g.needs_drop(res(g, b.ltres, l.ty)) { continue; } (sz, al) = (1, 1); }
+                if l.flags & DFLAG != 0 && l.ty != NONE { if !g.needs_drop(res(g, b.ltres, l.ty)) { continue; } (sz, al) = (1, 1); }
                 mem = (mem + al - 1) & !(al - 1); self.aligns |= al;
                 self.home[i] = !(mem as i32); mem += sz;
                 pair = l.flags & PAIR != 0;
@@ -509,7 +509,7 @@ impl<I> Cg<I> where Cg<I>: Emit {
                 }
                 op::FNADDR => if ins.uses != 0 {
                     let t = res(g, b.ltres, ins.b);
-                    let vt = if ins.a != 0 { let (t, o) = g.pair(t); Some(g.vtable(t, o, self.depth + 1)) } else { None };
+                    let vt = if ins.a != 0 { Some(g.data_of(ins.a, t, self.depth + 1)) } else { None };
                     let d = self.dst(b, i);
                     if let Some(o) = vt { self.objaddr(d, o); } else { let target = RADDR | g.code_of(t, self.depth + 1); self.codeaddr(d, target); }
                     self.fin(b, i, d);
@@ -544,7 +544,11 @@ impl<I> Cg<I> where Cg<I>: Emit {
                     self.mem(true, k, v, n, off + ins.x as i32);
                 }
                 op::COPY => { let x = [b.extra[ins.a as usize], b.extra[ins.a as usize + 1], b.extra[ins.a as usize + 2], b.extra[ins.a as usize + 3]]; let l = g.layout(res(g, b.ltres, ins.ty)); let (s, so) = self.base(b, x[2], Self::B); let (d, d0) = self.base(b, x[0], Self::A); self.copy(d, d0 + x[1] as i32, s, so + x[3] as i32, l.size); }
-                op::FILL => self.fill(g, b, i),
+                op::FILL => { // the same where it is a constant, `[const { MaybeUninit::uninit() }; N]`
+                    let v = b.extra[ins.a as usize + 2];
+                    if rk(v) == TMP && b.insts[ri(v)].op == op::ACADDR && { let k = b.insts[ri(v)]; let o = crate::ceval::obj(g, crate::ceval::inst(g, k.a, res(g, b.ltres, k.b))); let o = unsafe { &*g.objs[o as usize] }; o.unset.first().is_some_and(|r| *r == (0, o.bytes.len() as u32)) } { self.drop1(b, b.extra[ins.a as usize]); self.drop1(b, v); }
+                    else { self.fill(g, b, i); }
+                }
                 op::NOP | op::INITP | op::MOVEP | op::VARP => {}
                 op::DROP => self.drop_value(g, b, i),
                 op::DSET => self.set_flags(b, *ins),

@@ -121,6 +121,8 @@ impl<'g> Fx<'g> {
         let own = tag || mods(lt) != 0 || lt < t::NPRIM || self.adt_of(lt).is_none() || { let a = self.tuple(&[lt, lt]); let tr = self.lang(if o <= op::NE { La::EQ } else { La::PARTIAL_ORD }); self.fuel = FUEL; self.may(tr, a, 1) };
         let r = self.binary(4, if own { lt } else { NONE }, ND);
         let r = if own && self.sh(r.ty()) == t::NEVER { self.coerce(r, lt) } else { r };
+        // `assert_eq!` would print them.
+        if late { let d = self.lang(La::DEBUG); self.oblige(d, lt, self.p - 1); self.oblige(d, r.ty(), self.p - 1); }
         // Only of raw pointers does `==` alone take the values; all others are borrowed.
         if tag || mods(lt) != 0 && (late || self.der(lt).0 <= MUTREF) { l = self.reread(place, l, t0); }
         if tag && self.unify(lt, r.ty()) { let b = self.s(r); let a = self.s(l); self.hz(a, t0); return E::new(t::BOOL, S(self.bin(o, lt, a, b))); }
@@ -441,7 +443,6 @@ impl<'g> Fx<'g> {
         if self.dr && self.nd(gt) { self.moved(gp, go, gt); return E::new(gt, M(gp, go)); }
         E::new(gt, L(gp, go))
     }
-
     /// `FromResidual`, which is what `Try` stands on, and `Residual`, which is what its second type has to be.
     fn residuals(&self, tr: u32) -> (u32, u32) {
         let t = &self.g.traits[tr as usize];
@@ -454,7 +455,7 @@ impl<'g> Fx<'g> {
     #[cold]
     #[inline(never)]
     fn question_any(&mut self, tk: u32, e: E, ty: Ty) -> E {
-        let tr = self.lang(La::TRYT);
+        let tr = self.lang(La::TRY);
         self.fuel = FUEL;
         if self.is_var(ty) { fail(tk, "type annotations needed"); }
         if tr == 0 || !self.may(tr, ty, 0) { let m = format!("the `?` operator can only be applied to values that implement `Try`, such as `Option` and `Result`, not `{}`", self.tn(ty)); fail(tk, m); }
@@ -495,13 +496,13 @@ impl<'g> Fx<'g> {
     /// The type of what a `try` block with a value of type `t` ends in, and the call that wraps that.
     #[cold]
     pub(super) fn try_out(&mut self, t: Ty, tk: u32) -> Option<Ty> {
-        let tr = self.lang(La::TRYT);
+        let tr = self.lang(La::TRY);
         self.fuel = FUEL;
         if tr == 0 || self.is_var(t) || !self.may(tr, t, 0) { return None; }
         Some(self.proj(self.g.traits[tr as usize].t0, t, tk))
     }
     #[cold]
-    pub(super) fn try_wrap(&mut self, t: Ty, e: E) -> E { let base = self.args.len(); self.push_val(e); self.call_tr(self.lang(La::TRYT), 0, &[t], base, ND, NONE) }
+    pub(super) fn try_wrap(&mut self, t: Ty, e: E) -> E { let base = self.args.len(); self.push_val(e); self.call_tr(self.lang(La::TRY), 0, &[t], base, ND, NONE) }
 
     // ------------------------------------------------------------ derives
     /// The body of a derived fn, straight as IR; the parameters are in place.
@@ -546,6 +547,7 @@ impl<'g> Fx<'g> {
             });
             return self.ret_(Self::unit());
         }
+        if is(La::DEBUG) { let (a, am) = one(self, 0); return self.debug(&ad, ty, a, am, E::new(ptys[1], pls[1])); }
         let ((a, am), (b, bm)) = (one(self, 0), one(self, 1));
         if is(La::EQ) {
             let no = self.label();
@@ -608,7 +610,7 @@ impl<'g> Fx<'g> {
         if !self.dead { give(self, z); }
     }
     /// The place of a field for what is derived: of a copy, if the type is packed.
-    fn part_at(&mut self, ty: Ty, p: Ref, off: u32, fi: u32, m: Ref) -> (Ty, V) {
+    pub(super) fn part_at(&mut self, ty: Ty, p: Ref, off: u32, fi: u32, m: Ref) -> (Ty, V) {
         let (ft, q, o) = self.fplace(ty, p, off, fi);
         if !self.pk || self.g.adts[self.adt_of(ty).unwrap() as usize].repr & crate::attr::PACKED == 0 { return (ft, self.part_v(ty, ft, q, o, m)); }
         let d = self.memlocal(ft);

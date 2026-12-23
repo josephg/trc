@@ -353,6 +353,8 @@ impl G {
         let Some(b) = self.dyn_ref(d, d) else { return true };
         tr != NONE && self.begins(Bound { tr, args: l }, Bound { tr: b.tr, args: self.on_self(t, &self.trargs(b.tr, &b.args)[1..]) })
     }
+    /// What `FNADDR` with a kind that is not 0 is the address of: 1: the vtable of a type for an object, 2: its name.
+    pub fn data_of(&self, kind: u32, t: Ty, depth: u32) -> u32 { if kind == 1 { let (t, o) = self.pair(t); self.vtable(t, o, depth) } else { self.name_obj(t).0 } }
     /// The object with the vtable of `t` for the `dyn` type `o`.
     pub fn vtable(&self, t: Ty, o: Ty, depth: u32) -> u32 {
         let Some(b) = self.dyn_ref(o, o) else { return self.vtable_for(t, None, depth) };
@@ -370,7 +372,7 @@ impl G {
         bytes[pw..2 * pw].copy_from_slice(&(y.size as u64).to_le_bytes()[..pw]);
         bytes[2 * pw..3 * pw].copy_from_slice(&(y.align as u64).to_le_bytes()[..pw]);
         let mut relocs = vec![];
-        if self.needs_drop(t) { relocs.push((0, self.fn_obj(if self.is_box(t) { self.box_drop(t, depth + 1) } else { RINST | self.instance(FDROP, t, depth + 1) }), 0)); }
+        if self.needs_drop(t) { relocs.push((0, self.fn_obj(if self.is_box(t) { self.box_drop(t, depth + 1) } else { RINST | if self.coro(t).is_some() { self.instance(FCORO, self.intern_tuple(&[t]), depth + 1) } else { self.instance(FDROP, t, depth + 1) } }), 0)); }
         for (i, s) in l.iter().enumerate() {
             let o = match *s {
                 Slot::Fn(f, args) => { let tr = self.fns[f as usize].tr - 1; let a = own(&Bound { tr, args }); let l = if self.traits[tr as usize].np == 1 { self.intern_tuple(&[a]) } else { a }; self.fn_obj(match self.resolve(f, l, depth + 1) { Ok(f) => self.plain_fn(f), Err(i) => RINST | i }) }

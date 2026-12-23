@@ -58,7 +58,7 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], batches: &[Batch], fnpos: &VArr<(u32, u32)
     let o = order(g, cgs, batches, fnpos, insts, &fnobjs);
     let bsd = g.target.os == "freebsd";
     let os = if bsd { &FREEBSD } else { &LINUX };
-    let mut ext = externs(g, cgs, &o, &fnobjs, false);
+    let mut ext = externs(g, &o, false);
     live(g, cgs, &o, fnpos, &fnobjs, &mut ext);
     let (mut names, exit) = imports(g, &ext);
     let cells = cells(g, cgs, &o, &mut names);

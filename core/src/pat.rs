@@ -21,7 +21,7 @@ fn hash(b: &[u8]) -> i64 { b.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, x| (h ^ *
 
 impl Fx<'_> {
     pub(super) fn bindname(&mut self, name: u32, e: E, mode: u32) {
-        let e = if self.incl { self.leaf(e) } else { e };
+        let e = if self.incl { let e = self.leaf(e); if mode == 0 { self.note_value(e); } e } else { e };
         if self.dr && mode == 0 && self.nd(e.ty()) { self.bind_value(name, e); return; }
         let (ty, v) = if mode == 0 { (e.ty(), self.rv(e).v()) } else { let e = if mode == MUTREF { self.own(e) } else { e }; if self.pk { self.aligned(e); } let v = self.addr_of(e); if self.incl { self.note_ref(v, mode, e.ty()); } (self.ptr_to(self.sh(e.ty()), mode), v) };
         if mode == 0 && matches!(v, F(..)) && self.unsized_(ty) { self.no_size(ty, self.p - 1); }
@@ -275,6 +275,7 @@ impl Fx<'_> {
                 let (mut pl, mut pm) = ((0, 0), NOREF);
                 if !scalar { (pl, pm) = self.base(e); }
                 let nd = if dk(x) == d::VARIANT { self.pnote(pn::VAR, ty, di(x) as i128, 0) } else { self.pnote(pn::REC, ty, n as i128, 0) };
+                if self.incl && dk(x) == d::VARIANT && !scalar { self.open_read(di(x), pl, ty); }
                 if dk(x) == d::VARIANT && self.g.adts[self.g.variants[di(x)].adt as usize].nvariants > 1 {
                     let c = self.imm(self.g.disc(di(x)));
                     if scalar { let e = if self.incl { self.leaf(e) } else { e }; let e = self.pre0::<false>(e); let a = self.s(e); if self.incl { self.peek_at(Some(a)); } self.test(op::EQ, ty, a, c, fl); }
@@ -691,6 +692,9 @@ impl Fx<'_> {
             _ => true,
         }
     }
+    /// In a closure: that it is this variant is read also if there is no other yet, see `#[non_exhaustive]`.
+    #[cold]
+    fn open_read(&mut self, x: usize, pl: (Ref, u32), ty: Ty) { let a = &self.g.adts[self.g.variants[x].adt as usize]; if a.nvariants == 1 && a.der & crate::attr::OPEN != 0 { self.note_all(pl.0, pl.1, ty); } }
     /// Tests that `e`, an enum of type `ty`, is of variant `x`; returns its place, unless it is held in a register.
     fn is_a(&mut self, e: E, ty: Ty, x: u32, fl: u32) -> (Ref, u32) {
         let scalar = self.is_cenum(ty);

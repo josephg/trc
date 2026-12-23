@@ -2,7 +2,7 @@ use minigen::{program, Cfg};
 
 const USAGE: &str = "\
 usage: minigen --lines N [--seed S] [--profile P] [-o FILE]
-       minigen --profile real --lines N [--instances F] [--closures] [--drop] [--macros [--handwritten]] [--numbers] [--seed S] [-o FILE]
+       minigen --profile real --lines N [--instances F] [--closures] [--drop] [--macros [--handwritten]] [--numbers] [--prints] [--seed S] [-o FILE]
        minigen --profile generics --lines N [--instances K] [--uses U] [--handwritten] [--seed S] [-o FILE]
        minigen --profile traits --lines N [--level L] [--instances K] [--uses U] [--handwritten]
                [--extra-impls N] [--extra-traits N] [--decoys] [--seed S] [-o FILE]
@@ -23,6 +23,7 @@ usage: minigen --lines N [--seed S] [--profile P] [-o FILE]
   --closures     mix in closures at the rate of real code (14 per 1000 lines)
   --drop         mix in owning types with Drop impls (31 variables of such types and 0.24 impls per 1000 lines)
   --numbers      mix in floats, 128-bit integers, methods of integers and atomics (rates: extras.rs)
+  --prints       derive(Debug) and println!, eprintln!, write! put into the finished program (rates: prints.rs)
                  Without any, the output is that of older versions, byte by byte
  closures only (--lines counts the generated modules, without drivers and helpers; --instances and --uses are about
  the generic items, which have closures in their bodies; the hand-written form has capture structs with methods in
@@ -61,7 +62,7 @@ fn main() {
     let (mut instances, mut uses, mut handwritten, mut paren_commas) = (None, None, false, false);
     let (mut level, mut extra_impls, mut extra_traits, mut decoys) = (None, 0, 0, false);
     let mut mix = false;
-    let (mut with_closures, mut with_drop, mut with_macros, mut with_numbers) = (false, false, false, false);
+    let (mut with_closures, mut with_drop, mut with_macros, mut with_numbers, mut with_prints) = (false, false, false, false, false);
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         let mut val = || args.next().unwrap_or_else(|| die(&format!("{a} needs a value")));
@@ -88,6 +89,7 @@ fn main() {
             "--macros" => with_macros = true,
             "--drop" => with_drop = true,
             "--numbers" => with_numbers = true,
+            "--prints" => with_prints = true,
             "--mix" => mix = true,
             "--handwritten" => handwritten = true,
             "--paren-commas" => paren_commas = true,
@@ -109,8 +111,8 @@ fn main() {
     let closures = profile == "closures" && !fuzz;
     let drops = profile == "drop" && !fuzz;
     let macros = profile == "macros" && !fuzz;
-    if (with_closures || with_drop || with_macros || with_numbers) && !real {
-        die("--closures, --drop, --macros and --numbers need --profile real");
+    if (with_closures || with_drop || with_macros || with_numbers || with_prints) && !real {
+        die("--closures, --drop, --macros, --numbers and --prints need --profile real");
     }
     if mix && !closures {
         die("--mix needs --profile closures");
@@ -181,7 +183,8 @@ fn main() {
         minigen::numbers::program(seed, lines.unwrap_or_else(|| die("--lines is required")))
     } else {
         let text = program(Cfg { seed, lines: lines.unwrap_or_else(|| die("--lines is required")), instances: instances.map_or(1.0, |n| n as f64), closures: with_closures, drops: with_drop, macros: with_macros, numbers: with_numbers, profile: Box::leak(profile.into_boxed_str()) });
-        if with_macros && handwritten { minigen::macros::expand::expand(&text) } else { text }
+        let text = if with_macros && handwritten { minigen::macros::expand::expand(&text) } else { text };
+        if with_prints { minigen::prints::add(&text, seed) } else { text }
     };
     match out {
         Some(f) => std::fs::write(&f, text).unwrap_or_else(|e| die(&format!("{f}: {e}"))),

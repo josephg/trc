@@ -99,6 +99,7 @@ impl G {
             s::CONST => !matches!(n & 63, k::LC | k::OR | k::OROR) && n != kw(s::MOVE),
             s::MACRO => n & 63 == k::IDENT,
             s::UNSAFE => n & 63 != k::LC,
+            s::ASYNC => n == kw(s::FN) || n == kw(s::UNSAFE) || n == kw(s::EXTERN),
             _ => false,
         }
     }
@@ -106,6 +107,15 @@ impl G {
     pub fn item_kw(&self, q: u32) -> bool {
         let t = self.tok(q);
         t == UNI && self.tok(q + 1) & 63 == k::IDENT || t & 63 == k::KW && ITEMS >> (t >> 6) & 1 != 0 && if t == kw(s::CONST) { self.tok(q - 1) != k::STAR && self.tok(q + 1) & 63 != k::LC } else { t != kw(s::FN) || self.tok(q + 1) & 63 != k::LP }
+    }
+    /// Is the fn with its name at `q` one with `async`?
+    #[inline]
+    pub fn is_async(&self, q: u32) -> bool {
+        let mut q = q - 2;
+        if self.tok(q) & 63 == k::STR { q -= 1; }
+        if self.tok(q) == kw(s::EXTERN) { q -= 1; }
+        if self.tok(q) == kw(s::UNSAFE) { q -= 1; }
+        self.tok(q) == kw(s::ASYNC)
     }
     /// Is the `const` at `q` that of a fn?
     #[inline]
@@ -128,6 +138,7 @@ impl G {
             match t & 63 {
                 k::EOF | k::RC => fail(q, "unexpected end of an item"),
                 k::LT => d += 1, k::SHL => d += 2, k::GT => d -= 1, k::SHR => d -= 2, k::GE if d > 0 => d -= 1, k::SHREQ if d > 0 => d -= 2,
+                k::KW if t == kw(s::UNSAFE) && self.tok(q + 1) == kw(s::ASYNC) => fail(q + 1, "expected `extern` or `fn`, found `async`"),
                 k::SEMI => return q + 1,
                 // A module that ends in another chunk: only a walk in one piece can skip it.
                 k::LC if t >> 6 == 0 => fail(q, "unclosed bracket"),

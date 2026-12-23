@@ -16,6 +16,7 @@
 Statuses. `pass`; `weak`: rejected in the right line, but because of something derust cannot do; `shim`;  `gap`: something is missing, and derust says so by rejecting;
 `reject`: rejected although no missing feature is seen in the test: a wrong rejection, or a hole in upstream_features.py;
 wrong-crash, wrong-hang (compiler), wrong-run (output, exit code, signal, hang of the program), wrong-accept (must be rejected);
+known-size: the program is stopped by its assert of a size that Rust does not promise, SPEC 11.7 (counts as relevant and not passed);
 late-check: accepted by decision, SPEC 10 (visibility, unsafe, exhaustiveness, names of lifetimes); late-borrowck, late-lint, late-gate: only rustc's borrow checker, lints or feature gates reject it;  `skip`: not for us, with a reason.
 Every program and compiler runs with limits of time and file size, in an own directory. Programs that use the network or start others are only compiled."""
 import argparse, collections, glob, json, multiprocessing, os, re, shutil, signal, subprocess, sys, time
@@ -49,7 +50,7 @@ def load(path, name, rev=None):
         t.d[k].append(v)
         if k in ('run-pass', 'build-pass', 'check-pass', 'run-fail', 'run-crash', 'run-fail-or-crash', 'check-fail', 'build-fail'): t.mode = k
         elif k == 'edition': t.edition = '2015' if v.startswith('..') else v.split('..')[0].strip() or '2015'
-        elif k == 'compile-flags': t.flags += v.split()
+        elif k == 'compile-flags': t.flags += v.replace('{{src-base}}', os.path.join(A.rust, 'tests/ui')).split()
         elif k in ('ignore-test', 'ignore-auxiliary', 'ignore-tidy', 'should-fail', 'known-bug', 'add-minicore', 'pp-exact', 'incremental', 'ignore-pass'):
             if k != 'ignore-tidy' and k != 'ignore-pass': t.skip = {'ignore-test': 'switched off upstream', 'ignore-auxiliary': 'part of another test', 'should-fail': 'test of compiletest', 'known-bug': 'known bug of rustc', 'add-minicore': 'nightly: no_core with minicore', 'pp-exact': 'rustc output', 'incremental': 'incremental compilation'}[k]
         elif k.startswith('ignore-') and k[7:] in fx: t.skip = 'not for this target'
@@ -73,7 +74,7 @@ def flags(t):
             elif x[13:] != 'bin': t.need.add('crate type ' + x[13:])
         elif x.startswith('--extern') and (t.d['aux-build'] or t.d['aux-crate']): pass # `auxiliary` names them all
         elif x.startswith('--crate-name'): out.append(x)
-        elif x.startswith('-Cmetadata'): out.append(x)
+        elif x.startswith(('-Cmetadata', '--remap-path')): out.append(x)
         elif x == '--test': t.need.add('--test (test harness)')
         elif x.startswith('--target'): t.skip = 'other targets'
         elif re.match(r'-C(overflow-checks|debug-assertions|panic)', x) or x in ('-Zub-checks', '-Zpanic-abort-tests'): t.need.add('flag ' + x.split('=')[0])
@@ -206,6 +207,9 @@ def auxiliary(t, shim):
     try: r = build(t, os.path.join(os.path.dirname(t.path), 'auxiliary'))
     except (OSError, IndexError) as e: return None, ('gap', f'other crates: {e}')
     return (None, r) if isinstance(r, tuple) else (r, None)
+# They assert sizes of futures with the drop flags that rustc saves for unwinding; ours are smaller (SPEC 11.7). Relevant and not passed, under a name of their own.
+KNOWN_SIZE = ('async-await/async-fn-size-moved-locals', 'async-await/async-fn-size-uninit-locals')
+
 def judge(t, src, args, shim=False):
     """(status, message)"""
     if t.d['aux-build'] or t.d['aux-crate']:
@@ -255,7 +259,7 @@ def judge(t, src, args, shim=False):
         if 'check-run-results' in t.d:
             for p in ([f'{t.path[:-3]}.{t.rev}.run.stdout'] if t.rev else []) + [t.path[:-3] + '.run.stdout']:
                 if os.path.exists(p):
-                    if open(p, 'rb').read() != o: return 'wrong-run', 'stdout differs'
+                    if open(p, 'rb').read() != o.replace(os.path.dirname(t.path).encode(), b'$DIR'): return 'wrong-run', 'stdout differs'
                     break
         if getattr(t, 'output', '') and not re.match(t.output.replace('\\r', '\r').replace('\\n', '\n'), o.decode('utf-8', 'replace')): return 'wrong-run', 'stdout differs: ' + repr(o[:60])
         return 'pass', ''
@@ -472,6 +476,7 @@ def suite(a, s):
         miss, why = pool.apply(probes)
     # `gap` without a missing feature in sight
     res = [(n, 'reject' if st == 'gap' and mode not in ('check-fail', 'build-fail') and not any(x in miss or x not in uf.KNOWN for x in need) else st, msg, line, need, mode, ed) for n, st, msg, line, need, mode, ed in res]
+    res = [(r[0], 'known-size', *r[2:]) if r[0] in KNOWN_SIZE and r[1] == 'wrong-run' and '101' in r[2] else r for r in res]
     count = collections.Counter(r[1] for r in res)
     print(f'{label}: {len(fs)} files, {len(res)} tests in {time.time() - t0:.0f} s')
     good = ('run-pass', 'build-pass', 'check-pass', 'run-fail', 'run-crash', 'run-fail-or-crash')
