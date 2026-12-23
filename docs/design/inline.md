@@ -21,7 +21,7 @@ Items 1, 2, 5, 7 and 11 of docs/research/runtime.md in one pass over the finishe
   just before the jump, the branch is made here. Never over the start of a loop. A branch over a jump is turned around (`turn`).
 - **Loops** (`loops`): six free places are kept before each innermost loop. A load goes there if its address is there before the loop and does not change
   in it, and it may be made early: from memory behind a parameter `&T` where `T` has no cell (nobody may write there while the fn runs, and it is there
-  as long), or, if the loop writes nothing, from a local, or as long as nothing has happened in the loop yet. Never what may panic.
+  as long), or, if the loop writes nothing, from a local, or as long as nothing has happened in the loop yet, a check that may panic included. Never what may panic itself.
 - References are never 0: a store of a value of type `&T` notes that. Copies of parts have the type `usize`, since a part of an `Option<&T>` may be 0.
 
 ## Who is taken in

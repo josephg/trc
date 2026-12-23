@@ -787,6 +787,8 @@ impl<'g> Inl<'g> {
         }
         self.u(a); if !matches!(o, op::LOAD | op::CAST) { self.u(b); }
         let v = self.put(o, 0, t, a, b);
+        // It may panic, and what comes after it is not run then.
+        if READS[o as usize] & 8 == 0 && kind(self.g, t) & FL == 0 { self.s.sure = false; }
         self.had(o, t, a, b, ri(v) as u32, v);
         v
     }
@@ -1019,6 +1021,7 @@ impl<'g> Inl<'g> {
                     self.s.extra = extra;
                     self.s.vals[k] = self.put(i.op, i.x, i.ty, i.a, i.b);
                     if writes(i.op) { self.wrote(); }
+                    if READS[i.op as usize] & 8 == 0 { self.s.sure = false; }
                 }
             }
         }
