@@ -120,6 +120,8 @@ impl Inl {
             let x = &g.fns[f as usize];
             // With a global allocator others stand for these.
             if g.galloc.load(Relaxed) != 0 && (0..4).any(|i| g.lang[La::RALLOC as usize + i] == f) { return None; }
+            // These look at who calls them, or are something else than what is written there.
+            if matches!(x.intr, intr::CALLER | intr::LOCATE | intr::TRY) { return None; }
             if f < NBF || x.body == 0 || x.cabi || x.vari || x.opaques != 0 || x.inl & NEVER != 0 || self.volatile.contains(&x.name) { return None; }
             if !x.derived() && g.tok(x.body) >> 6 > 8 * self.limit.max(HINTED) as u32 { return None; }
             let p = g.gbodies.raw_get(f);
@@ -337,6 +339,7 @@ impl Inl {
                 op::NOP | op::DROP | op::DSET | op::INITP | op::MOVEP | op::VARP => continue,
                 op::TRAP => { self.put(op::TRAP, 0, 0, i.a, i.b); self.say(told); self.s.dead = true; continue; }
                 op::RET | op::RETG => {
+                    let all = ty; let ty = if i.op == op::RETG { g.inner(ty) } else { ty };
                     let Some(o) = own else {
                         if i.op == op::RETG && self.s.split {
                             let (x, y) = (self.at(b, &w, i.a), self.at(b, &w, i.b));
@@ -345,7 +348,7 @@ impl Inl {
                                 else { if !g.is_unit(ty) { self.copy(op::COPY, 0, ty, y, x); } (NOREF, NOREF) };
                             self.u(x); self.u(y); self.put(op::RET, 0, 0, x, y); self.s.dead = true; continue;
                         }
-                        let (x, y) = (self.m(b, &w, i.a), self.m(b, &w, i.b)); self.u(x); self.u(y); self.put(i.op, 0, ty, x, y); self.s.dead = true; continue;
+                        let (x, y) = (self.m(b, &w, i.a), self.m(b, &w, i.b)); self.u(x); self.u(y); self.put(i.op, 0, all, x, y); self.s.dead = true; continue;
                     };
                     let (x, y) = (self.at(b, &w, i.a), self.at(b, &w, i.b));
                     let (x, y) = if i.op == op::RET { (x, y) }
@@ -353,7 +356,7 @@ impl Inl {
                         else if g.layout(ty).kind != 0 { ((self.load(x, 0, ty), 0), none) }
                         else { if !g.is_unit(ty) { self.copy(op::COPY, 0, ty, y, x); } (none, none) };
                     if o.gret {
-                        let t = rt(b.ret); let fat = t == NONE || mods(t) != 0 && g.is_fat(t);
+                        let t = if b.ret == NONE { NONE } else { g.inner(rt(b.ret)) }; let fat = t == NONE || mods(t) != 0 && g.is_fat(t);
                         for (j, v) in [x, y].into_iter().enumerate() { if v.0 != NOREF { let v = self.solid(v); self.store((o.sret.0, o.sret.1 + j as u32 * g.pw), if fat { t::USIZE } else { t }, v); } }
                     } else if o.single { result = (x, y); } else { for (l, v) in [(o.l.0, x), (o.l.1, y)] { if v.0 != NOREF { let v = self.solid(v); self.set(l, v); } } }
                     // From its end it goes on behind the call.
@@ -371,7 +374,7 @@ impl Inl {
                     let x = if m & 1 != 0 { self.m(b, &w, i.a) } else { i.a }; let mut y = if m & 2 != 0 { self.m(b, &w, i.b) } else { i.b };
                     let mut o = o;
                     // The checks of a fn go with it.
-                    if b.lib & crate::pre::NOCHK != 0 { o = crate::cg::wraps(o); if matches!(o, op::SHL | op::SHR) { y = self.within(y, 8 << (kind(g, ty) & 3)); } }
+                    if b.lib & crate::pre::NOCHK != 0 && kind(g, ty) & FL == 0 { o = crate::cg::wraps(o); if matches!(o, op::SHL | op::SHR) { y = self.within(y, 8 << (kind(g, ty) & 3)); } }
                     if o <= op::GE { if let (Some(p), Some(q)) = (self.cval(x), self.cval(y)) { let k = kind(g, ty); if let Some(v) = fold(o, p, q, k).filter(|v| k & FL == 0 || o >= op::EQ || !nan(*v, k)) { let v = self.imm(v); self.s.map[w.m0 + n] = (v, 0); continue; } } }
                     if (op::CHKIDX..=op::CHKNE).contains(&o) { if let (Some(p), Some(q)) = (self.cval(x), self.cval(y)) { if holds(o, p, q) { continue; } } }
                     if m & 1 != 0 { self.u(x); } if m & 2 != 0 { self.u(y); }
@@ -438,12 +441,12 @@ impl Inl {
         let gc = (i.a & GENF != 0).then(|| { let (f, s, n) = b.gcalls[(i.a & !GENF) as usize]; (f, if n == TUPLE { res(g, b.ltres, s) } else { let l: Vec<Ty> = b.gargs[s as usize..(s + n) as usize].iter().map(|t| res(g, b.ltres, *t)).collect(); g.intern_tuple(&l) }) });
         let mut skip = None; // of a closure: how the environment is found
         let to = if b.extra[x] & CCALL != 0 || depth >= DEEP || self.s.ins.len() > LARGE { None } else { match gc {
-            Some((f, t)) if f == FCALL => { let mut t = g.tuple_of(t)[0]; let mut d = 0; while mods(t) != 0 { t = g.deref(t).1; d += 1; } match g.tys[t as usize] { Tk::Closure(c, a) => { skip = Some(if g.clos[c as usize].ncaps != 0 { d } else { NONE }); Some((CLOF | c, a)) } Tk::FnDef(f, a) => { skip = Some(NONE); self.target(f, a) } _ => None } }
+            Some((f, t)) if f == FCALL => { let mut t = g.tuple_of(t)[0]; let mut d = 0; while mods(t) != 0 { t = g.deref(t).1; d += 1; } match g.tys[t as usize] { /* its future takes it along */ Tk::Closure(..) if d == 0 && g.lends(t) => None, Tk::Closure(c, a) => { skip = Some(if g.clos[c as usize].ncaps != 0 { d } else { NONE }); Some((CLOF | c, a)) } Tk::FnDef(f, a) => { skip = Some(NONE); self.target(f, a) } _ => None } }
             Some((f, _)) if f < NBF && f != FCLONE => None,
             Some((f, t)) => match self.target(f, t) {
                 None if g.fns[f as usize].tr == CLONE + 1 => { // `clone`
-                    let ta = g.tuple_of(t)[0];
-                    if na == 1 && !g.fn_virt(f, t) && g.flat(ta) && !g.is_fat(ta) {
+                    let ta = g.inner(g.tuple_of(t)[0]);
+                    if na == 1 && !g.fn_virt(f, t) && g.flat(g.tuple_of(t)[0]) && !g.is_fat(ta) {
                         let p = if i.op == op::CALLG && b.extra[x + 3] != NONE { let a = self.at(b, w, b.extra[x + 2]); (self.load(a, 0, t::USIZE), 0) } else { self.at(b, w, b.extra[x + 2]) };
                         let sret = if b.extra[x + 1] != NOREF { self.at(b, w, b.extra[x + 1]) } else { none };
                         if g.layout(ta).kind != 0 { let v = self.load(p, 0, ta); if gret { self.store(sret, ta, v); return (none, none); } return ((v, 0), none); }
@@ -477,7 +480,7 @@ impl Inl {
             // The first argument of the call of a value is where that is.
             if j == 0 { if let Some(d) = skip { for _ in 0..d { a = (self.load(a, 0, t::USIZE), 0); } self.s.args.push(Arg::Val(a.0, a.1)); continue; } }
             if t == NONE { self.s.args.push(Arg::Val(a.0, a.1)); continue; }
-            let t = res(g, b.ltres, t);
+            let t = g.inner(res(g, b.ltres, t));
             if mods(t) != 0 && g.is_fat(t) { self.s.args.extend([Arg::Mem(a, 0, t::USIZE), Arg::Mem(a, g.pw, t::USIZE)]); } else if g.layout(t).kind != 0 { self.s.args.push(Arg::Mem(a, 0, t)); } else if !g.is_unit(t) { self.s.args.push(Arg::Val(a.0, a.1)); }
         }
         let sret = if b.extra[x + 1] != NOREF { self.at(b, w, b.extra[x + 1]) } else { none };
@@ -497,7 +500,7 @@ impl Inl {
                 PM_REG => self.give(k, s0, pl, v),
                 PM_PTR if k.locals[pl].flags & READ != 0 && k.info & WRITES == 0 && (k.info & PUTS == 0 || rk(sret.0) == ADDR && rk(v.0) == ADDR && sret.0 != v.0) => self.s.subs[s0 + pl] = Sub { r: v.0, off: v.1, ty: t::USIZE, mem: true },
                 PM_PTR => { let d = self.sub(k, s0, pl); self.copy(op::COPY, 0, k.locals[pl].ty, (d.r, d.off), v); }
-                h => { let t = k.locals[pl].ty; let d = self.sub(k, s0, pl); let v = self.solid(v); self.store((d.r, d.off + if h == PM_HI { g.pw } else { 0 }), if mods(t) != 0 && g.is_fat(t) { t::USIZE } else { t }, v); }
+                h => { let t = g.inner(k.locals[pl].ty); let d = self.sub(k, s0, pl); let v = self.solid(v); self.store((d.r, d.off + if h == PM_HI { g.pw } else { 0 }), if mods(t) != 0 && g.is_fat(t) { t::USIZE } else { t }, v); }
             }
         }
         self.s.args.truncate(a0);
@@ -578,6 +581,8 @@ impl Inl {
             if size == 0 || l.size / size > 8 { return false; }
             return (0..l.size / size).all(|i| self.leaves1(e, off + i * size, out));
         }
+        // One that a future keeps is in no list of parts.
+        if matches!(g.tys[t as usize], Tk::Closure(c, _) if g.clos[c as usize].lends != 0) { return false; }
         let e = g.enc(t);
         if e.wide { return false; }
         if e.kind != 0 && e.one == NONE { out.push((off + e.off, 1 << (e.kind & 3), t::U8 + (e.kind & 3) as u32)); }
@@ -1166,7 +1171,7 @@ impl Inl {
         o.clear();
         (o.track, o.def, o.lib) = (b.track, b.def, b.lib & crate::pre::OPT | s.lib & crate::pre::DEPENDS);
         o.sret = b.sret; o.ltres.clear(); o.unsorted = true; o.params.extend(b.params); o.info = 0; o.frame = 0;
-        o.ret = if b.ret == NONE { NONE } else { res(g, b.ltres, b.ret) };
+        o.ret = if b.ret == NONE { NONE } else { g.inner(res(g, b.ltres, b.ret)) };
         o.labels.resize(s.refs.len(), Lab { refs: 0, alias: 0 });
         std::mem::swap(&mut o.bigs, &mut s.bigs); std::mem::swap(&mut o.gcalls, &mut s.gcalls); std::mem::swap(&mut o.extra, &mut s.extra);
         for l in &s.locals { o.locals.push(Local { ty: l.ty, start: u32::MAX, end: 0, weight: 0, call_s: 0, call_e: 0, last_mod: 0, loopid: 0, depth: l.depth, flags: if l.flags & MEM != 0 && !l.esc && l.flags & PAIR == 0 { l.flags | READ } else { l.flags } }); }
