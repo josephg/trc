@@ -1401,9 +1401,11 @@ fn intrinsics(g: &G) {
         let r = g.tok(end + 1) == k::ARROW && !(g.tok(end + 2) & 63 == k::LP && g.tok(end + 2) >> 6 == 1);
         format!("{}{ty}{c}{n}{}", if x.unsaf { 'u' } else { 's' }, r as u8)
     };
+    // Also those that alloc and std declare for themselves.
+    let own = g.syms.find("intrinsics_").map(|s| g.names.get(g.core.0, s).ty).filter(|d| dk(*d) == d::MOD).map_or(NONE, |d| di(d) as u32);
     for f in l {
         let x = g.fns.at(f as usize);
-        if !g.in_core(x.module) {
+        if !g.in_core(x.module) && !crate::inside() {
             g.owned.store(true, Relaxed);
             let n = g.name(x.name);
             let Some(l) = include_str!("intrinsics.txt").lines().find(|l| l.split(' ').any(|w| w == n)) else { fail(x.sig, format!("unrecognized intrinsic function: `{n}`")) };
@@ -1414,9 +1416,11 @@ fn intrinsics(g: &G) {
         // Nothing for the linker.
         (x.import, x.cabi) = (attr::OWN, false);
         if x.intr == 0 { x.intr = match g.name(x.name) { "in_const" => intr::CONSTS, "number_of" => intr::NUMBER, _ => intr::OTHER }; }
-        let m = if !g.in_core(x.module) { *g.intrm } else { match g.syms.find("intrinsics_").map(|s| g.names.get(*g.root, s).ty) { Some(d) if dk(d) == d::MOD => di(d) as u32, _ => NONE } };
+        let m = if !g.in_core(x.module) && !crate::inside() { *g.intrm } else { own };
         if m == NONE { continue; }
         let t = g.names.get(m, x.name).val;
+        // Its types say more here: see `intr::TWIN`.
+        if dk(t) == d::FN && g.fns[di(t)].body != 0 && !g.in_core(x.module) && crate::inside() { (x.intr, x.import) = (intr::TWIN, attr::OWN | di(t) as u32); continue; }
         if dk(t) == d::FN && g.fns[di(t)].body != 0 { g.names.at(x.module, x.name).mean(1, t); }
     }
 }

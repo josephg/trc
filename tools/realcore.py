@@ -125,8 +125,6 @@ RULES = [
     ('lang items that only our core has', r'\bpub\s+(?:const\s+)?(?:trait|enum)\s+(Debug|Default|Hash|Eq|Ord|IntoIterator|Result)\b', lambda m, f: f'#[lang = "{dict(IntoIterator="into_iterator", Eq="eq").get(m[1], m[1])}"] ' + m[0]),
     ('lang items that derust does not know', attr('lang'), lang),
     ('macros that are built in, `use`', r'\buse\s+crate::(?:' + NATIVE + r')\s*;', whole),
-    ('`panic!`, `unreachable!`: which one the edition says', r'#\[rustc_builtin_macro\((?:core_panic|unreachable)\)\]', ''),
-    ('`panic!`, `unreachable!`: which one the edition says', r'\bmacro_rules!\s*(?P<n>panic|unreachable)\s*\{\s*\(\$\(\$arg:tt\)\*\)\s*=>\s*\{(?P<x>\s*)\}', lambda m, f: f' $crate::panic::{m["n"]}_2021!($($arg)*) '),
     ('`PointeeSized` and `MetaSized` in bounds: `?Sized`', r'(?:(?<=[^:]:)|(?<=\+))\s*(?P<x>(?:marker::)?(?:PointeeSized|MetaSized)\b)', sizes),
     ('pattern types: `Option<NonZero<T>>` is not as large as `T`', r'(?<=-> Option<Self> \{\n)\s*unsafe \{ intrinsics::transmute_unchecked\(n\) \}|(?<=\n)        unsafe \{ intrinsics::transmute_unchecked\(n\) \}', 'let p = &raw const n as *const u8; let (mut i, mut z) = (0, true); while i < size_of::<T>() { if unsafe { *p.add(i) } != 0 { z = false; } i += 1; } if z { None } else { Some(unsafe { intrinsics::transmute_unchecked(n) }) }'),
     ('pattern types: impls for them', r'\bimpl<T: (?P<n>DispatchFromDyn)<U>, U> (?P=n)<pattern_type!', whole),
