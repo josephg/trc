@@ -70,6 +70,6 @@ Three of our crates that fail: constant_time_eq (7 mnemonics), portable-atomic (
 - wasm: `asm!` is unstable there (E0658). Nothing.
 
 ## State [2026-12-24]
-Done: types, all of core_arch and of portable-simd (`core::simd`, without f16; 69 programs of its documentation and tests print what they do with rustc) on arm64 and x86-64 in the real core, NEON (3,658 fns compared with rustc), SSE to AVX2 with FMA, AES, SHA, PCLMULQDQ and BMI (851 fns), `target_feature`, `asm!`. The real std has hashbrown's groups of NEON or SSE2 and `is_*_feature_detected!`.
+Done: types, all of core_arch and of portable-simd (`core::simd`, without f16; 69 programs of its documentation and tests print what they do with rustc) on arm64 and x86-64 in the real core, NEON (3,658 fns compared with rustc), SSE to AVX2 with FMA, AES, SHA, PCLMULQDQ and BMI (851 fns), `target_feature`, `asm!`. The real std has hashbrown's groups of NEON or SSE2 and `is_*_feature_detected!`. `--std real` has all of it: tools/stdpatch.py also takes what is changed in core_arch, core_simd and std_float into `lib/std.patch`.
 Tests: tools/neontest.py (each NEON fn with random operands), tools/asmtest.py (our assembler against clang's, line by line), tools/layfuzz.py --simd (vectors in all sorts of types), tests/run_surface/{repr_simd,asm_*,target_features}.rs.
 To do: wasm simd128 (there `core::arch` has what needs neither vectors nor atomics, and `core::simd` is cut out); AVX-512 (compiles, and is an error where it is called); vectors in registers; `label` in `asm!`, `global_asm!`; f16 and what needs it.

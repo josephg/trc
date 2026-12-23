@@ -270,6 +270,7 @@ pub struct Fx<'g> {
     pub cur: u32, // the fn that is read, or `u32::MAX`
     openp: u64,
     pub relaxes: bool, // `?Sized` was read
+    /** Types whose arguments an impl allows, see `reaches`: (`Func::igt`, type, in which fn if it names a parameter). */ reached: [(u32, Ty, u32); 16],
     mrlx: Option<u64>, // the parameters with `?Sized` of the impl that `mat` compares with
     opent: std::cell::Cell<u32>, // where a value of open type first appeared, or 0
     /// Bounds in scope, closed over supertraits.
@@ -370,7 +371,7 @@ const PREC: [u8; 64] = { let mut p = [0u8; 64];
 impl<'g> Fx<'g> {
     pub fn new(g: &'g G) -> Self {
         Fx { g, cut: (0, NOREF), low: crate::par::low(0), tail: 0, p: 0, st: 0, last_text: (NOREF, 0), macs: !g.side.is_null(), sited: if *g.mac.decls { crate::load::X0 } else { NONE }, home: NONE, up: Default::default(), x: Box::new(X::new(g)), hy: Default::default(), module: 0, self_ty: NONE, b: Body::default(), ret: 0, lt: Default::default(), ltps: Default::default(), kept: vec![], ltl: vec![], vars: vec![], scope: vec![0; *g.nsym + 1], undo: vec![], pls: vec![], loopstack: vec![], cx: vec![], args: vec![],
-            cur: u32::MAX, asked: Default::default(), fatv: vec![], rems: (vec![], false), wide: false, cread: false, unsz: false, thunk: false, relaxes: false, openp: 0, mrlx: None, pk: false, jl: vec![(0, 0)], astuple: false, gone: 0, unal: vec![], argof: 0, argat: 0, argin: (0, 0), kpath: (0, 0), reps: vec![], anys: vec![], cargs: false,
+            cur: u32::MAX, asked: Default::default(), fatv: vec![], rems: (vec![], false), wide: false, cread: false, unsz: false, thunk: false, relaxes: false, openp: 0, reached: [(0, 0, 0); 16], mrlx: None, pk: false, jl: vec![(0, 0)], astuple: false, gone: 0, unal: vec![], argof: 0, argat: 0, argin: (0, 0), kpath: (0, 0), reps: vec![], anys: vec![], cargs: false,
             impls: 0, hid: vec![], hidt: vec![], hiding: false, bare: false, opqs: false, chain: (0, 0), held: vec![], unheld: Default::default(), apb: vec![],
             iconsts: vec![], early: vec![], roots: vec![], cpin: vec![], cmut: false, marks: vec![], cold: NONE, pn: vec![], pfi: 0,
             chk: vec![], eqp: NONE, uns: false, rawp: NONE, uasg: 0, ltat: 0, lits: vec![], neg: NONE, own: NONE, owna: 0,
@@ -2153,7 +2154,20 @@ impl<'g> Fx<'g> {
     }
     /// Does the impl of fn `f`, an inherent one that fits `x`, allow for its parameters what stands there? If not, a trait may have a method of that name.
     #[inline]
-    fn reaches(&mut self, f: &Func, x: Ty) -> bool { f.np == 0 || (f.nib == 0 && mods(f.self_ty) == 0 && self.g.canon(f.self_ty) && { let Lt::App(_, a, n) = self.lk(x) else { return true }; !(0..n).any(|i| { let t = self.telem(x, a, i); self.unsized_(t) }) }) || self.reaches1(f, x) }
+    fn reaches(&mut self, f: &Func, x: Ty) -> bool {
+        if f.np == 0 { return true; }
+        if f.nib == 0 && mods(f.self_ty) == 0 {
+            // What a slice or an array holds has a size.
+            if matches!(self.g.tys[f.self_ty as usize], Tk::Slice(_) | Tk::Array(..)) { return true; }
+            if self.g.canon(f.self_ty) { let Lt::App(_, a, n) = self.lk(x) else { return true }; if !(0..n).any(|i| { let t = self.telem(x, a, i); self.unsized_(t) }) { return true; } }
+        }
+        if x & LOCAL != 0 { return self.reaches1(f, x); }
+        let (key, at) = ((f.igt, x, if self.g.hasp(x) { self.cur } else { NONE }), (f.igt ^ x) as usize & 15);
+        if self.reached[at] == key { return true; }
+        let ok = self.reaches1(f, x);
+        if ok { self.reached[at] = key; }
+        ok
+    }
     #[cold]
     #[inline(never)]
     fn reaches1(&mut self, f: &Func, x: Ty) -> bool {
@@ -2165,9 +2179,9 @@ impl<'g> Fx<'g> {
         self.mrlx = old;
         let mut rlx = None;
         let mut ok = true;
-        for i in gv..gv + t::NPARAM as usize {
+        for i in gv..gv + f.np as usize {
             let t = self.ltl[i];
-            if t == NONE { if i < gv + f.np as usize { let v = self.newvar(false); self.ltl[i] = v; } continue; }
+            if t == NONE { let v = self.newvar(false); self.ltl[i] = v; continue; }
             if self.unsized_(t) && *rlx.get_or_insert_with(|| { let (mut r, mut s, mut l) = (0, 0, vec![]); g.generics(f.igt, |n, _| l.push(n)); let q = f.igt & !GC; self.relaxed_in(&l, &[(q, 0), (g.find_where(g.skip_angles(q)), u32::MAX)], &mut r, &mut s); r & !s }) >> (i - gv) & 1 == 0 { ok = false; }
         }
         self.fuel = FUEL;
