@@ -1274,7 +1274,8 @@ const NOTAROUND: &str = "visibilities can only be restricted to ancestor modules
 #[cold]
 fn shadows(g: &G, x: &Import) {
     let n = g.name(x.name);
-    if g.own(x.tok) && (matches!(n, "core" | "std") || g.crates.last().is_some_and(|c| c.externs.iter().any(|e| e.0 == n) && !matches!(n, "alloc" | "proc_macro" | "test"))) { fail(x.tok, "macro-expanded `extern crate` items cannot shadow names passed with `--extern`"); }
+    let named = (x.tok - 1..x.tok + 4).take_while(|q| *q < x.tok || g.tok(*q) != k::SEMI).any(|q| g.tok(q) == kw(s::AS));
+    if named && g.own(x.tok) && (matches!(n, "core" | "std") || g.crates.last().is_some_and(|c| c.externs.iter().any(|e| e.0 == n) && !matches!(n, "alloc" | "proc_macro" | "test"))) { fail(x.tok, "macro-expanded `extern crate` items cannot shadow names passed with `--extern`"); }
 }
 pub fn within_check(g: &G) {
     let mut l = std::mem::take(&mut *g.vispaths.lock().unwrap());
