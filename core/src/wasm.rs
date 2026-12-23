@@ -34,7 +34,7 @@ pub fn imported(g: &G, f: u32) -> Sig {
     let c = classify(g, &ps, rt);
     let of = |p: &Pass| match p.by { By::None => None, By::Val => Some(wt(p.lay.kind)), By::One(k) => Some(wt(k)), _ => Some(I32) };
     let mut s = (if c.ret.by == By::Ref { 0 } else { of(&c.ret).map_or(0, |t| 1 + t as u64) }, vec![]);
-    for (i, t) in (c.ret.by == By::Ref).then_some(I32).into_iter().chain(c.args.iter().flat_map(|a| if a.by == By::Two { vec![I64, I64] } else { of(a).into_iter().collect() })).enumerate() { add(&mut s, i, t); }
+    for (i, t) in (c.ret.by == By::Ref).then_some(I32).into_iter().chain(c.args.iter().flat_map(|a| if a.by == By::Two { vec![I64, I64] } else { of(a).into_iter().collect() })).chain(g.fns[f as usize].vari.then_some(I32)).enumerate() { add(&mut s, i, t); }
     sig(s)
 }
 
@@ -70,7 +70,7 @@ pub struct Wasm {
     start: Vec<(u32, u32, u32)>, // (position, !end, label) of blocks and loops
     first: Vec<u32>, last: Vec<u32>, pos: Vec<u32>, evs: Vec<(u32, u32)>, top: Vec<(u32, u32, u32)>, ends: Vec<u32>,
     ops: Vec<Opd>, fl: Vec<(Ref, i32, u8)>, setat: usize,
-    csig: Option<(Vec<Ty>, Ty)>, // of the C fn being called
+    csig: Option<crate::cabi::CFn>, // of the C fn being called
     cpar: Option<CSig>, // of the C fn being compiled
     seq: Vec<u32>, // the instructions in the order they execute, if that is not theirs
 }
@@ -834,8 +834,9 @@ impl Wasm {
         // See `Cg::call`.
         let virt = if target & !(SLOT | AGGR) != RVIRT { None } else if target & AGGR == 0 { Some(ops.remove(1)) } else { let o = ops[0]; if Self::is_tmp(b, o.r) && self.uses[ri(o.r)] != 255 { self.uses[ri(o.r)] += 1; } Some(Opd { load: g.pk, off: o.off + g.pw as i32, ..o }) };
         let mut s = (result(g, rt), vec![]);
-        let (c, mut one) = (self.csig.take(), None);
-        if let Some((ps, r)) = &c {
+        let (mut c, mut one) = (self.csig.take(), None);
+        if let Some(c) = &mut c { if c.2 != NONE { self.c_rest(g, b, c, &mut ops); } }
+        if let Some((ps, r, _)) = &c {
             let cs = classify(g, ps, *r);
             // Aggregates are at addresses already, of copies that nobody else uses.
             let mut j = 0;
@@ -869,6 +870,15 @@ impl Wasm {
         else { self.out(b, i + 1, I32, 0); self.out(b, i, I32, 0); }
         1
     }
+    /// Puts the arguments behind the parameters of a variadic fn into memory, at the last operand, which is what the fn gets.
+    #[cold]
+    fn c_rest(&mut self, g: &G, b: &Ir, (ps, _, fixed): &mut crate::cabi::CFn, ops: &mut Vec<Opd>) {
+        let buf = ops.pop().unwrap();
+        let mut at = 0;
+        let l: Vec<(u8, i32)> = ps.drain(*fixed as usize..).map(|t| { let k = self.kt(g, t); let z = 1 << (k & 3); at = (at + z - 1) & -z; at += z; (k, at - z) }).collect();
+        for (k, at) in l.into_iter().rev() { let v = ops.pop().unwrap(); let off = self.take(b, &[buf, Opd { ty: wt(k), ..v }]); self.mem(true, k, off + at); }
+        ops.push(buf);
+    }
     /// Adds `o` to the first of the operands, which are on the stack.
     fn shift(&mut self, ops: &[Opd], b: &Ir, o: i32) {
         let ls: Vec<(u32, u8)> = ops[1..].iter().rev().map(|x| { let ty = if x.load != 0 { wt(x.load) } else { self.wty(b, x.r) }; let l = self.local(ty); self.set(l); (l, ty) }).collect();
@@ -878,13 +888,14 @@ impl Wasm {
     /// See `Cg::call_val`.
     fn call_val(&mut self, g: &G, b: &Ir, c: u32) -> (u32, (Ref, u32), u32) {
         let (f, s, n) = b.gcalls[(c & !GENF) as usize];
-        let mut t = if n == TUPLE { g.tuple_of(res(g, b.ltres, s))[0] } else { b.gargs[s as usize] };
+        let l = if n == TUPLE { g.tuple_of(res(g, b.ltres, s)) } else { &b.gargs[s as usize..(s + n) as usize] };
+        let (mut t, rest) = (l[0], &l[1..]);
         let a = self.fl[0].0;
         let (mut d, me) = (0, t);
         while mods(t) != 0 { t = g.deref(t).1; d += 1; }
         if f == FCALLM && !(d == 0 && g.is_dyn(t)) { let m = self.fl.remove(1).0; self.drop1(b, m); }
         match g.tys[t as usize] {
-            Tk::FnPtr(l) => { let (p, r, c) = g.ptr_sig(l); if c { self.csig = Some((p.to_vec(), r)); } self.fl.remove(0); (NONE, (a, d + (f != FPTR) as u32), 0) }
+            Tk::FnPtr(l) => { self.csig = g.ptr_csig(l, rest); self.fl.remove(0); (NONE, (a, d + (f != FPTR) as u32), 0) }
             Tk::Dyn(..) if d == 0 => (RVIRT | g.call_slot(t), (NOREF, 0), 0),
             Tk::Dyn(..) => (self.callee(g, FSHIM, g.intern_tuple(&[me])), (NOREF, 0), 0),
             Tk::Closure(c, args) if g.clos[c as usize].ncaps != 0 => { if d != 0 { self.fl[0].2 = g.pk; } (self.callee(g, CLOF | c, args), (NOREF, 0), if d > 1 { d - 1 } else { 0 }) }
@@ -898,7 +909,7 @@ impl Wasm {
         let c = (f.wrapping_mul(0x9E37_79B1) ^ t.wrapping_mul(0x85EB_CA77)) as usize >> 13 & 1023;
         let e = self.icache[c];
         if e.2 != 0 && (e.0, e.1) == (f, t) { return e.2 - 1; }
-        let r = if f & CLOF == 0 && g.fns[f as usize].of_trait().is_some() { if g.fn_virt(f, t) { RVIRT | g.slot_of(f, t) } else { match g.resolve(f, t, self.depth + 1) { Ok(f) => g.plain_fn(f), Err(i) => RINST | i } } } else { RINST | g.instance(f, t, self.depth + 1) };
+        let r = if f & CLOF == 0 && g.fns[f as usize].vari { g.plain_fn(f) } else if f & CLOF == 0 && g.fns[f as usize].of_trait().is_some() { if g.fn_virt(f, t) { RVIRT | g.slot_of(f, t) } else { match g.resolve(f, t, self.depth + 1) { Ok(f) => g.plain_fn(f), Err(i) => RINST | i } } } else { RINST | g.instance(f, t, self.depth + 1) };
         self.icache[c] = (f, t, r + 1);
         r
     }

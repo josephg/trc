@@ -227,11 +227,11 @@ The last one fits what we see: optimised IR and a simple backend end up around 1
 - Earlier work on inlining in this project (docs/design/core.md, EXPERIMENTS 34) found 14% more compile time for core, closures and derived functions only, and 2% to 4% faster runs of the large generated programs. Those programs do little that inlining helps.
 - **Not established:** compile time of a careful design; gain on programs with `Vec`, `Box` and `String`; gain of the prototype on wasm; compile time of large programs against rustc in this setup.
 
-### Two weaknesses in register allocation
+### Two errors in register allocation
 
-The prototype ran into two errors in today's code generation. I could not make a program that shows them without the inliner, but nothing rules one out:
+The prototype ran into two errors in the code generation of that time. Both turned out to be reachable in ordinary programs without the inliner, and are fixed since:
 
-- `Cg::take` (`core/src/cg.rs`) gives up the register of a temporary that is a register plus an offset, and adds the offset into the register. If the load being made has already asked for register and offset, the offset is added twice. Seen on x86-64 with `[1u128 << 70; 2] == [1 << 70; 2]` after inlining.
-- `Cg::unlazy` takes a new register for an address when the local below it changes. It can pick the register of an operand that was released but not yet read by the instruction being made. Seen on arm64 in `run_surface/30_impl_in_traits` after inlining.
+- `Cg::take` (`core/src/cg.rs`) gives up the register of a temporary that is a register plus an offset, and adds the offset into the register. If the load being made had already asked for register and offset, the offset was added twice. On x86-64, reading a 16-byte value from a local array by index could give a wrong result.
+- `Cg::unlazy` takes a new register for an address when the local below it changes. It could pick the register of an operand that was released but not yet read by the instruction being made. Assigning to a reference between two arguments of a call could crash.
 
-A third one matters only once constants reach it: rotation by a constant on arm64 does not reduce the amount to the width.
+A third one could not be reached: rotation by a constant on arm64 did not reduce the amount to the width, but the only code that makes this instruction does.

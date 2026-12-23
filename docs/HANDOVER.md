@@ -2,7 +2,7 @@
 
 ## Who does what after the study of the real core (2026-12-23; docs/research/real-core.md has the reasons)
 - numbers: floats, 128 bits, lexer -> intrinsics of groups 1 to 3 -> atomics. All done; next: C string literals once `CStr` can be written (a last field without a size), `str`, slices, `char` and `ascii` from the real files.
-- surface: done are const generics, `impl Trait` (arguments, results, traits), GATs, labelled blocks, let chains, `offset_of!`, `#[default]`, `union` -> trait checks still missing (E0276, bounds of associated types) -> variadic extern fns, `try {}` -> specialization.
+- surface: done are const generics, `impl Trait` (arguments, results, traits), GATs, labelled blocks, let chains, `offset_of!`, `#[default]`, `union`, checks of bounds in items (SPEC, well-formed items), calls of variadic extern fns, `try {}`, specialization (not `default impl`), undefined behaviour in constants (E0080).
 - core-2: auto traits (Send, Sync ..) -> builtin traits as lang items -> `?Sized` and `dyn` in one design -> formatting, `println!`, Box/Vec/String.
 - crates: performance round, macros 2.0, builtin macros as items, `${count()}` and "read over" list are done -> real files of core one by one in place of ours.
 - bugs: E0133 -> niches, field order, packed -> accepted but invalid.
@@ -176,7 +176,7 @@ with `tools/leaf.sh OLD,NEW ..`. Plain builds are only for quick iteration; neve
 - No sub-agents are running. minigen and difftest are finished (sub-agent's own report, not re-verified here):
   - `minigen --lines N --seed S [--profile normal|real|traits|closures|huge_fn|tiny_fns|types|wide_match|imports|one_module] -o F`,
     `--profile real [--instances F]` (traits at real rates; F scales the instances per generic),
-    `minigen --fuzz [--panics] --seed S --lines 300 -o F`, `minigen --stats F`. `deep_expr` is not implemented.
+    `minigen --fuzz [--panics] --seed S --lines 300 -o F`, `minigen --stats F`. With `--similar-names` most names are in long runs like `field0` to `field89`. `deep_expr` is not implemented.
   - `difftest --cc PATH files..` or `--fuzz N --seed S [--panics] [--batch K]`; larger K is much faster. It links minigen,
     so rebuild it after changing minigen.
   - Plain and panic fuzz programs were accepted by rustc (2,500 and 500). The 1M file was only type/borrow checked.

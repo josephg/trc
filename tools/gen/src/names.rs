@@ -1,6 +1,7 @@
 //! Word lists and identifier construction.
 use crate::ast::{leak, S};
 use crate::rng::Rng;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
 pub const NOUNS: &[S] = &[
     "arg", "array", "attr", "batch", "bit", "block", "body", "bound", "buf", "byte", "cache", "case", "cell", "chunk",
@@ -34,6 +35,23 @@ const MODS: &[S] = &[
     "planner", "proto", "query", "registry", "render", "runtime", "schema", "server", "session", "stats", "storage", "sync",
     "syntax", "table", "time", "transform", "types", "util", "visitor", "writer",
 ];
+
+/// `--similar-names`: most names belong to long runs that differ only in their last few characters, as in bindings to C libraries and in SIMD code.
+pub static SIMILAR: AtomicBool = AtomicBool::new(false);
+/// What such names begin with: of 5 to 45 characters, on both sides of the sizes of machine words.
+const RUNS: &[S] = &["field", "reg_ctl", "mm256_ep", "hal_flag_", "cipher_suite_tls", "device_descriptor", "vk_physical_device_feat", "ngtcp2_transport_", "opentelemetry_exporter_configuration_attribute", "x86_avx512_mask_", "winapi_um_", "error_code_"];
+/// With the option, two of three times: a name in place of `s`.
+fn similar(rng: &mut Rng, verb: S, s: String) -> String {
+    if !SIMILAR.load(Relaxed) || rng.below(3) == 0 { return s; }
+    let n = rng.below(9000) as u32;
+    let run = rng.pick(RUNS);
+    // Some end in numbers, some in letters, and some differ in the middle.
+    match rng.below(4) {
+        0 | 1 => format!("{verb}{run}{n}"),
+        2 => format!("{verb}{run}_{}", String::from_utf8((0..4).map(|i| b'a' + (n / 26u32.pow(3 - i) % 26) as u8).collect()).unwrap()),
+        _ => format!("{verb}{run}_{n}_{}", rng.pick(NOUNS)),
+    }
+}
 
 pub fn camel(s: &str) -> String {
     let mut r = String::new();
@@ -69,35 +87,47 @@ pub fn vocabulary(rng: &mut Rng, n: usize) -> Vec<S> {
             v.push(s);
         }
     }
+    if SIMILAR.load(Relaxed) {
+        seen.clear();
+        for x in &mut v {
+            let mut s = similar(rng, "", x.to_string());
+            while seen.contains(s.as_str()) { s = similar(rng, "", x.to_string()); }
+            *x = leak(s);
+            seen.insert(x);
+        }
+    }
     v
 }
 
 pub fn type_name(rng: &mut Rng) -> String {
     let a = camel(rng.pick(NOUNS));
-    match rng.below(10) {
+    let s = match rng.below(10) {
         0..=1 => format!("{}{}", camel(rng.pick(ADJS)), a),
         2..=5 => format!("{}{}", camel(rng.pick(NOUNS)), a),
         6..=7 => format!("{}{}{}", camel(rng.pick(ADJS)), camel(rng.pick(NOUNS)), a),
         _ => format!("{}{}", camel(rng.pick(VERBS)), a),
-    }
+    };
+    if SIMILAR.load(Relaxed) { camel(&similar(rng, "", s)) } else { s }
 }
 /// Always contains a verb and an underscore, so it cannot be captured by a local.
 pub fn fn_name(rng: &mut Rng) -> String {
     let v = rng.pick(VERBS);
     let n = rng.pick(NOUNS);
-    match rng.below(10) {
+    let s = match rng.below(10) {
         0..=5 => format!("{v}_{n}"),
         6..=7 => format!("{v}_{}_{n}", rng.pick(ADJS)),
         _ => format!("{v}_{}_{n}", rng.pick(NOUNS)),
-    }
+    };
+    similar(rng, "get_", s)
 }
 pub fn const_name(rng: &mut Rng) -> String {
     let n = rng.pick(NOUNS).to_uppercase();
-    match rng.below(3) {
+    let s = match rng.below(3) {
         0 => format!("{}_{n}", rng.pick(ADJS).to_uppercase()),
         1 => format!("{}_{n}", rng.pick(NOUNS).to_uppercase()),
         _ => format!("{}_{}_{n}", rng.pick(ADJS).to_uppercase(), rng.pick(NOUNS).to_uppercase()),
-    }
+    };
+    if SIMILAR.load(Relaxed) { similar(rng, "", s).to_uppercase() } else { s }
 }
 pub fn mod_name(rng: &mut Rng) -> String {
     if rng.pct(75) {
