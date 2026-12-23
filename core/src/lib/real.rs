@@ -3054,6 +3054,9 @@ pub fn trim_right_matches<P: Pattern>(&self, pat: P) -> &str
     pub const fn trim_ascii(&self) -> &str {
         unsafe { core::str::from_utf8_unchecked(self.as_bytes().trim_ascii()) }
     }
+pub fn substr_range(&self, substr: &str) -> Option<Range<usize>> {
+        self.as_bytes().subslice_range(substr.as_bytes())
+    }
 }
 impl AsRef<[u8]> for str {
 #[inline]
