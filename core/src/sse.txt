@@ -1,0 +1,357 @@
+made by tools/simdtab_x86.py; do not edit
+simd_add vv>v .v8i8 0 660ffcc1 .v16i8 0 660ffcc1 .v32i8 5y c5fdfcc1 .v4i16 0 660ffdc1 .v8i16 0 660ffdc1 .v16i16 5y c5fdfdc1 .v2i32 0 660ffec1 .v4i32 0 660ffec1 .v8i32 5y c5fdfec1 .v1i64 0 660fd4c1 .v2i64 0 660fd4c1 .v4i64 5y c5fdd4c1 .v8u8 0 660ffcc1 .v16u8 0 660ffcc1 .v32u8 5y c5fdfcc1 .v4u16 0 660ffdc1 .v8u16 0 660ffdc1 .v16u16 5y c5fdfdc1 .v2u32 0 660ffec1 .v4u32 0 660ffec1 .v8u32 5y c5fdfec1 .v1u64 0 660fd4c1 .v2u64 0 660fd4c1 .v4u64 5y c5fdd4c1 .v2f32 0 0f58c1 .v4f32 0 0f58c1 .v8f32 4y c5fc58c1 .v1f64 0 660f58c1 .v2f64 0 660f58c1 .v4f64 4y c5fd58c1
+simd_saturating_add vv>v .v8i8 0 660fecc1 .v16i8 0 660fecc1 .v32i8 5y c5fdecc1 .v4i16 0 660fedc1 .v8i16 0 660fedc1 .v16i16 5y c5fdedc1 .v8u8 0 660fdcc1 .v16u8 0 660fdcc1 .v32u8 5y c5fddcc1 .v4u16 0 660fddc1 .v8u16 0 660fddc1 .v16u16 5y c5fdddc1
+simd_sub vv>v .v8i8 0 660ff8c1 .v16i8 0 660ff8c1 .v32i8 5y c5fdf8c1 .v4i16 0 660ff9c1 .v8i16 0 660ff9c1 .v16i16 5y c5fdf9c1 .v2i32 0 660ffac1 .v4i32 0 660ffac1 .v8i32 5y c5fdfac1 .v1i64 0 660ffbc1 .v2i64 0 660ffbc1 .v4i64 5y c5fdfbc1 .v8u8 0 660ff8c1 .v16u8 0 660ff8c1 .v32u8 5y c5fdf8c1 .v4u16 0 660ff9c1 .v8u16 0 660ff9c1 .v16u16 5y c5fdf9c1 .v2u32 0 660ffac1 .v4u32 0 660ffac1 .v8u32 5y c5fdfac1 .v1u64 0 660ffbc1 .v2u64 0 660ffbc1 .v4u64 5y c5fdfbc1 .v2f32 0 0f5cc1 .v4f32 0 0f5cc1 .v8f32 4y c5fc5cc1 .v1f64 0 660f5cc1 .v2f64 0 660f5cc1 .v4f64 4y c5fd5cc1
+simd_saturating_sub vv>v .v8i8 0 660fe8c1 .v16i8 0 660fe8c1 .v32i8 5y c5fde8c1 .v4i16 0 660fe9c1 .v8i16 0 660fe9c1 .v16i16 5y c5fde9c1 .v8u8 0 660fd8c1 .v16u8 0 660fd8c1 .v32u8 5y c5fdd8c1 .v4u16 0 660fd9c1 .v8u16 0 660fd9c1 .v16u16 5y c5fdd9c1
+simd_mul vv>v .v2f32 0 0f59c1 .v4f32 0 0f59c1 .v8f32 4y c5fc59c1 .v1f64 0 660f59c1 .v2f64 0 660f59c1 .v4f64 4y c5fd59c1 .v4i16 0 660fd5c1 .v8i16 0 660fd5c1 .v16i16 5y c5fdd5c1 .v2i32 2 660f3840c1 .v4i32 2 660f3840c1 .v8i32 5y c4e27d40c1 .v4u16 0 660fd5c1 .v8u16 0 660fd5c1 .v16u16 5y c5fdd5c1 .v2u32 2 660f3840c1 .v4u32 2 660f3840c1 .v8u32 5y c4e27d40c1 .v4i32 0 660f70d0f5660f70d9f5660ff4c1660ff4d3660f70c008660f70d208660f62c2 .v4u32 0 660f70d0f5660f70d9f5660ff4c1660ff4d3660f70c008660f70d208660f62c2
+simd_div vv>v .v2f32 0 0f5ec1 .v4f32 0 0f5ec1 .v8f32 4y c5fc5ec1 .v1f64 0 660f5ec1 .v2f64 0 660f5ec1 .v4f64 4y c5fd5ec1
+simd_and vv>v .v8i8 0 660fdbc1 .v16i8 0 660fdbc1 .v32i8 5y c5fddbc1 .v4i16 0 660fdbc1 .v8i16 0 660fdbc1 .v16i16 5y c5fddbc1 .v2i32 0 660fdbc1 .v4i32 0 660fdbc1 .v8i32 5y c5fddbc1 .v1i64 0 660fdbc1 .v2i64 0 660fdbc1 .v4i64 5y c5fddbc1 .v8u8 0 660fdbc1 .v16u8 0 660fdbc1 .v32u8 5y c5fddbc1 .v4u16 0 660fdbc1 .v8u16 0 660fdbc1 .v16u16 5y c5fddbc1 .v2u32 0 660fdbc1 .v4u32 0 660fdbc1 .v8u32 5y c5fddbc1 .v1u64 0 660fdbc1 .v2u64 0 660fdbc1 .v4u64 5y c5fddbc1
+simd_or vv>v .v8i8 0 660febc1 .v16i8 0 660febc1 .v32i8 5y c5fdebc1 .v4i16 0 660febc1 .v8i16 0 660febc1 .v16i16 5y c5fdebc1 .v2i32 0 660febc1 .v4i32 0 660febc1 .v8i32 5y c5fdebc1 .v1i64 0 660febc1 .v2i64 0 660febc1 .v4i64 5y c5fdebc1 .v8u8 0 660febc1 .v16u8 0 660febc1 .v32u8 5y c5fdebc1 .v4u16 0 660febc1 .v8u16 0 660febc1 .v16u16 5y c5fdebc1 .v2u32 0 660febc1 .v4u32 0 660febc1 .v8u32 5y c5fdebc1 .v1u64 0 660febc1 .v2u64 0 660febc1 .v4u64 5y c5fdebc1
+simd_xor vv>v .v8i8 0 660fefc1 .v16i8 0 660fefc1 .v32i8 5y c5fdefc1 .v4i16 0 660fefc1 .v8i16 0 660fefc1 .v16i16 5y c5fdefc1 .v2i32 0 660fefc1 .v4i32 0 660fefc1 .v8i32 5y c5fdefc1 .v1i64 0 660fefc1 .v2i64 0 660fefc1 .v4i64 5y c5fdefc1 .v8u8 0 660fefc1 .v16u8 0 660fefc1 .v32u8 5y c5fdefc1 .v4u16 0 660fefc1 .v8u16 0 660fefc1 .v16u16 5y c5fdefc1 .v2u32 0 660fefc1 .v4u32 0 660fefc1 .v8u32 5y c5fdefc1 .v1u64 0 660fefc1 .v2u64 0 660fefc1 .v4u64 5y c5fdefc1
+simd_shl vk>v .v4i16 0 660f71f0ii .v8i16 0 660f71f0ii .v16i16 5y c5fd71f0ii .v2i32 0 660f72f0ii .v4i32 0 660f72f0ii .v8i32 5y c5fd72f0ii .v1i64 0 660f73f0ii .v2i64 0 660f73f0ii .v4i64 5y c5fd73f0ii .v4u16 0 660f71f0ii .v8u16 0 660f71f0ii .v16u16 5y c5fd71f0ii .v2u32 0 660f72f0ii .v4u32 0 660f72f0ii .v8u32 5y c5fd72f0ii .v1u64 0 660f73f0ii .v2u64 0 660f73f0ii .v4u64 5y c5fd73f0ii
+simd_shl vv>v .v2i32 5 c4e27947c1 .v4i32 5 c4e27947c1 .v8i32 5y c4e27d47c1 .v1i64 5 c4e2f947c1 .v2i64 5 c4e2f947c1 .v4i64 5y c4e2fd47c1 .v2u32 5 c4e27947c1 .v4u32 5 c4e27947c1 .v8u32 5y c4e27d47c1 .v1u64 5 c4e2f947c1 .v2u64 5 c4e2f947c1 .v4u64 5y c4e2fd47c1
+simd_shr vk>v .v4i16 0 660f71e0ii .v8i16 0 660f71e0ii .v16i16 5y c5fd71e0ii .v2i32 0 660f72e0ii .v4i32 0 660f72e0ii .v8i32 5y c5fd72e0ii .v4u16 0 660f71d0ii .v8u16 0 660f71d0ii .v16u16 5y c5fd71d0ii .v2u32 0 660f72d0ii .v4u32 0 660f72d0ii .v8u32 5y c5fd72d0ii .v1u64 0 660f73d0ii .v2u64 0 660f73d0ii .v4u64 5y c5fd73d0ii
+simd_shr vv>v .v2i32 5 c4e27946c1 .v4i32 5 c4e27946c1 .v8i32 5y c4e27d46c1 .v2u32 5 c4e27945c1 .v4u32 5 c4e27945c1 .v8u32 5y c4e27d45c1 .v1u64 5 c4e2f945c1 .v2u64 5 c4e2f945c1 .v4u64 5y c4e2fd45c1
+simd_eq vv>v .v8i8 0 660f74c1 .v16i8 0 660f74c1 .v32i8 5y c5fd74c1 .v4i16 0 660f75c1 .v8i16 0 660f75c1 .v16i16 5y c5fd75c1 .v2i32 0 660f76c1 .v4i32 0 660f76c1 .v8i32 5y c5fd76c1 .v1i64 2 660f3829c1 .v2i64 2 660f3829c1 .v4i64 5y c4e27d29c1 .v8u8 0 660f74c1 .v16u8 0 660f74c1 .v32u8 5y c5fd74c1 .v4u16 0 660f75c1 .v8u16 0 660f75c1 .v16u16 5y c5fd75c1 .v2u32 0 660f76c1 .v4u32 0 660f76c1 .v8u32 5y c5fd76c1 .v1u64 2 660f3829c1 .v2u64 2 660f3829c1 .v4u64 5y c4e27d29c1 .v2f32 0 0fc2c100 .v4f32 0 0fc2c100 .v8f32 4y c5fcc2c100 .v1f64 0 660fc2c100 .v2f64 0 660fc2c100 .v4f64 4y c5fdc2c100
+simd_ne vv>v .v8i8 0 660f74c1660f76d2660fefc2 .v16i8 0 660f74c1660f76d2660fefc2 .v32i8 5y c5fd74c1c5ed76d2c5fdefc2 .v4i16 0 660f75c1660f76d2660fefc2 .v8i16 0 660f75c1660f76d2660fefc2 .v16i16 5y c5fd75c1c5ed76d2c5fdefc2 .v2i32 0 660f76c1660f76d2660fefc2 .v4i32 0 660f76c1660f76d2660fefc2 .v8i32 5y c5fd76c1c5ed76d2c5fdefc2 .v1i64 2 660f3829c1660f76d2660fefc2 .v2i64 2 660f3829c1660f76d2660fefc2 .v4i64 5y c4e27d29c1c5ed76d2c5fdefc2 .v8u8 0 660f74c1660f76d2660fefc2 .v16u8 0 660f74c1660f76d2660fefc2 .v32u8 5y c5fd74c1c5ed76d2c5fdefc2 .v4u16 0 660f75c1660f76d2660fefc2 .v8u16 0 660f75c1660f76d2660fefc2 .v16u16 5y c5fd75c1c5ed76d2c5fdefc2 .v2u32 0 660f76c1660f76d2660fefc2 .v4u32 0 660f76c1660f76d2660fefc2 .v8u32 5y c5fd76c1c5ed76d2c5fdefc2 .v1u64 2 660f3829c1660f76d2660fefc2 .v2u64 2 660f3829c1660f76d2660fefc2 .v4u64 5y c4e27d29c1c5ed76d2c5fdefc2 .v2f32 0 0fc2c104 .v4f32 0 0fc2c104 .v8f32 4y c5fcc2c104 .v1f64 0 660fc2c104 .v2f64 0 660fc2c104 .v4f64 4y c5fdc2c104
+simd_lt vv>v .v8i8 0 660f64c8660f6fc1 .v16i8 0 660f64c8660f6fc1 .v32i8 5y c5f564c8c5fd6fc1 .v4i16 0 660f65c8660f6fc1 .v8i16 0 660f65c8660f6fc1 .v16i16 5y c5f565c8c5fd6fc1 .v2i32 0 660f66c8660f6fc1 .v4i32 0 660f66c8660f6fc1 .v8i32 5y c5f566c8c5fd6fc1 .v1i64 3 660f3837c8660f6fc1 .v2i64 3 660f3837c8660f6fc1 .v4i64 5y c4e27537c8c5fd6fc1 .v8u8 0 660fd8c8660f6fc1660fefd2660f74c2660f76d2660fefc2 .v16u8 0 660fd8c8660f6fc1660fefd2660f74c2660f76d2660fefc2 .v32u8 5y c5f5d8c8c5fd6fc1c5edefd2c5fd74c2c5ed76d2c5fdefc2 .v4u16 0 660fd9c8660f6fc1660fefd2660f75c2660f76d2660fefc2 .v8u16 0 660fd9c8660f6fc1660fefd2660f75c2660f76d2660fefc2 .v16u16 5y c5f5d9c8c5fd6fc1c5edefd2c5fd75c2c5ed76d2c5fdefc2 .v2u32 0 660f76d2660f72f21f660fefc2660fefca660f66c8660f6fc1 .v4u32 0 660f76d2660f72f21f660fefc2660fefca660f66c8660f6fc1 .v8u32 5y c5ed76d2c5ed72f21fc5fdefc2c5f5efcac5f566c8c5fd6fc1 .v1u64 3 660f76d2660f73f23f660fefc2660fefca660f3837c8660f6fc1 .v2u64 3 660f76d2660f73f23f660fefc2660fefca660f3837c8660f6fc1 .v4u64 5y c5ed76d2c5ed73f23fc5fdefc2c5f5efcac4e27537c8c5fd6fc1 .v2f32 0 0fc2c101 .v4f32 0 0fc2c101 .v8f32 4y c5fcc2c101 .v1f64 0 660fc2c101 .v2f64 0 660fc2c101 .v4f64 4y c5fdc2c101
+simd_le vv>v .v8i8 0 660f64c1660f76d2660fefc2 .v16i8 0 660f64c1660f76d2660fefc2 .v32i8 5y c5fd64c1c5ed76d2c5fdefc2 .v4i16 0 660f65c1660f76d2660fefc2 .v8i16 0 660f65c1660f76d2660fefc2 .v16i16 5y c5fd65c1c5ed76d2c5fdefc2 .v2i32 0 660f66c1660f76d2660fefc2 .v4i32 0 660f66c1660f76d2660fefc2 .v8i32 5y c5fd66c1c5ed76d2c5fdefc2 .v1i64 3 660f3837c1660f76d2660fefc2 .v2i64 3 660f3837c1660f76d2660fefc2 .v4i64 5y c4e27d37c1c5ed76d2c5fdefc2 .v8u8 0 660fd8c1660fefd2660f74c2 .v16u8 0 660fd8c1660fefd2660f74c2 .v32u8 5y c5fdd8c1c5edefd2c5fd74c2 .v4u16 0 660fd9c1660fefd2660f75c2 .v8u16 0 660fd9c1660fefd2660f75c2 .v16u16 5y c5fdd9c1c5edefd2c5fd75c2 .v2u32 0 660f76d2660f72f21f660fefc2660fefca660f66c1660f76d2660fefc2 .v4u32 0 660f76d2660f72f21f660fefc2660fefca660f66c1660f76d2660fefc2 .v8u32 5y c5ed76d2c5ed72f21fc5fdefc2c5f5efcac5fd66c1c5ed76d2c5fdefc2 .v1u64 3 660f76d2660f73f23f660fefc2660fefca660f3837c1660f76d2660fefc2 .v2u64 3 660f76d2660f73f23f660fefc2660fefca660f3837c1660f76d2660fefc2 .v4u64 5y c5ed76d2c5ed73f23fc5fdefc2c5f5efcac4e27d37c1c5ed76d2c5fdefc2 .v2f32 0 0fc2c102 .v4f32 0 0fc2c102 .v8f32 4y c5fcc2c102 .v1f64 0 660fc2c102 .v2f64 0 660fc2c102 .v4f64 4y c5fdc2c102
+simd_gt vv>v .v8i8 0 660f64c1 .v16i8 0 660f64c1 .v32i8 5y c5fd64c1 .v4i16 0 660f65c1 .v8i16 0 660f65c1 .v16i16 5y c5fd65c1 .v2i32 0 660f66c1 .v4i32 0 660f66c1 .v8i32 5y c5fd66c1 .v1i64 3 660f3837c1 .v2i64 3 660f3837c1 .v4i64 5y c4e27d37c1 .v8u8 0 660fd8c1660fefd2660f74c2660f76d2660fefc2 .v16u8 0 660fd8c1660fefd2660f74c2660f76d2660fefc2 .v32u8 5y c5fdd8c1c5edefd2c5fd74c2c5ed76d2c5fdefc2 .v4u16 0 660fd9c1660fefd2660f75c2660f76d2660fefc2 .v8u16 0 660fd9c1660fefd2660f75c2660f76d2660fefc2 .v16u16 5y c5fdd9c1c5edefd2c5fd75c2c5ed76d2c5fdefc2 .v2u32 0 660f76d2660f72f21f660fefc2660fefca660f66c1 .v4u32 0 660f76d2660f72f21f660fefc2660fefca660f66c1 .v8u32 5y c5ed76d2c5ed72f21fc5fdefc2c5f5efcac5fd66c1 .v1u64 3 660f76d2660f73f23f660fefc2660fefca660f3837c1 .v2u64 3 660f76d2660f73f23f660fefc2660fefca660f3837c1 .v4u64 5y c5ed76d2c5ed73f23fc5fdefc2c5f5efcac4e27d37c1 .v2f32 0 0fc2c8010f28c1 .v4f32 0 0fc2c8010f28c1 .v8f32 4y c5f4c2c801c5fc28c1 .v1f64 0 660fc2c8010f28c1 .v2f64 0 660fc2c8010f28c1 .v4f64 4y c5f5c2c801c5fc28c1
+simd_ge vv>v .v8i8 0 660f64c8660f6fc1660f76d2660fefc2 .v16i8 0 660f64c8660f6fc1660f76d2660fefc2 .v32i8 5y c5f564c8c5fd6fc1c5ed76d2c5fdefc2 .v4i16 0 660f65c8660f6fc1660f76d2660fefc2 .v8i16 0 660f65c8660f6fc1660f76d2660fefc2 .v16i16 5y c5f565c8c5fd6fc1c5ed76d2c5fdefc2 .v2i32 0 660f66c8660f6fc1660f76d2660fefc2 .v4i32 0 660f66c8660f6fc1660f76d2660fefc2 .v8i32 5y c5f566c8c5fd6fc1c5ed76d2c5fdefc2 .v1i64 3 660f3837c8660f6fc1660f76d2660fefc2 .v2i64 3 660f3837c8660f6fc1660f76d2660fefc2 .v4i64 5y c4e27537c8c5fd6fc1c5ed76d2c5fdefc2 .v8u8 0 660fd8c8660f6fc1660fefd2660f74c2 .v16u8 0 660fd8c8660f6fc1660fefd2660f74c2 .v32u8 5y c5f5d8c8c5fd6fc1c5edefd2c5fd74c2 .v4u16 0 660fd9c8660f6fc1660fefd2660f75c2 .v8u16 0 660fd9c8660f6fc1660fefd2660f75c2 .v16u16 5y c5f5d9c8c5fd6fc1c5edefd2c5fd75c2 .v2u32 0 660f76d2660f72f21f660fefc2660fefca660f66c8660f6fc1660f76d2660fefc2 .v4u32 0 660f76d2660f72f21f660fefc2660fefca660f66c8660f6fc1660f76d2660fefc2 .v8u32 5y c5ed76d2c5ed72f21fc5fdefc2c5f5efcac5f566c8c5fd6fc1c5ed76d2c5fdefc2 .v1u64 3 660f76d2660f73f23f660fefc2660fefca660f3837c8660f6fc1660f76d2660fefc2 .v2u64 3 660f76d2660f73f23f660fefc2660fefca660f3837c8660f6fc1660f76d2660fefc2 .v4u64 5y c5ed76d2c5ed73f23fc5fdefc2c5f5efcac4e27537c8c5fd6fc1c5ed76d2c5fdefc2 .v2f32 0 0fc2c8020f28c1 .v4f32 0 0fc2c8020f28c1 .v8f32 4y c5f4c2c802c5fc28c1 .v1f64 0 660fc2c8020f28c1 .v2f64 0 660fc2c8020f28c1 .v4f64 4y c5f5c2c802c5fc28c1
+simd_min vv>v .v8i8 2 660f3838c1 .v16i8 2 660f3838c1 .v32i8 5y c4e27d38c1 .v4i16 0 660feac1 .v8i16 0 660feac1 .v16i16 5y c5fdeac1 .v2i32 2 660f3839c1 .v4i32 2 660f3839c1 .v8i32 5y c4e27d39c1 .v8u8 0 660fdac1 .v16u8 0 660fdac1 .v32u8 5y c5fddac1 .v4u16 2 660f383ac1 .v8u16 2 660f383ac1 .v16u16 5y c4e27d3ac1 .v2u32 2 660f383bc1 .v4u32 2 660f383bc1 .v8u32 5y c4e27d3bc1
+simd_imin vv>v .v8i8 2 660f3838c1 .v16i8 2 660f3838c1 .v32i8 5y c4e27d38c1 .v4i16 0 660feac1 .v8i16 0 660feac1 .v16i16 5y c5fdeac1 .v2i32 2 660f3839c1 .v4i32 2 660f3839c1 .v8i32 5y c4e27d39c1 .v8u8 0 660fdac1 .v16u8 0 660fdac1 .v32u8 5y c5fddac1 .v4u16 2 660f383ac1 .v8u16 2 660f383ac1 .v16u16 5y c4e27d3ac1 .v2u32 2 660f383bc1 .v4u32 2 660f383bc1 .v8u32 5y c4e27d3bc1
+simd_max vv>v .v8i8 2 660f383cc1 .v16i8 2 660f383cc1 .v32i8 5y c4e27d3cc1 .v4i16 0 660feec1 .v8i16 0 660feec1 .v16i16 5y c5fdeec1 .v2i32 2 660f383dc1 .v4i32 2 660f383dc1 .v8i32 5y c4e27d3dc1 .v8u8 0 660fdec1 .v16u8 0 660fdec1 .v32u8 5y c5fddec1 .v4u16 2 660f383ec1 .v8u16 2 660f383ec1 .v16u16 5y c4e27d3ec1 .v2u32 2 660f383fc1 .v4u32 2 660f383fc1 .v8u32 5y c4e27d3fc1
+simd_imax vv>v .v8i8 2 660f383cc1 .v16i8 2 660f383cc1 .v32i8 5y c4e27d3cc1 .v4i16 0 660feec1 .v8i16 0 660feec1 .v16i16 5y c5fdeec1 .v2i32 2 660f383dc1 .v4i32 2 660f383dc1 .v8i32 5y c4e27d3dc1 .v8u8 0 660fdec1 .v16u8 0 660fdec1 .v32u8 5y c5fddec1 .v4u16 2 660f383ec1 .v8u16 2 660f383ec1 .v16u16 5y c4e27d3ec1 .v2u32 2 660f383fc1 .v4u32 2 660f383fc1 .v8u32 5y c4e27d3fc1
+simd_neg v>v .v8i8 0 660fefc9660ff8c8660f6fc1 .v16i8 0 660fefc9660ff8c8660f6fc1 .v32i8 5y c5f5efc9c5f5f8c8c5fd6fc1 .v4i16 0 660fefc9660ff9c8660f6fc1 .v8i16 0 660fefc9660ff9c8660f6fc1 .v16i16 5y c5f5efc9c5f5f9c8c5fd6fc1 .v2i32 0 660fefc9660ffac8660f6fc1 .v4i32 0 660fefc9660ffac8660f6fc1 .v8i32 5y c5f5efc9c5f5fac8c5fd6fc1 .v1i64 0 660fefc9660ffbc8660f6fc1 .v2i64 0 660fefc9660ffbc8660f6fc1 .v4i64 5y c5f5efc9c5f5fbc8c5fd6fc1 .v8u8 0 660fefc9660ff8c8660f6fc1 .v16u8 0 660fefc9660ff8c8660f6fc1 .v32u8 5y c5f5efc9c5f5f8c8c5fd6fc1 .v4u16 0 660fefc9660ff9c8660f6fc1 .v8u16 0 660fefc9660ff9c8660f6fc1 .v16u16 5y c5f5efc9c5f5f9c8c5fd6fc1 .v2u32 0 660fefc9660ffac8660f6fc1 .v4u32 0 660fefc9660ffac8660f6fc1 .v8u32 5y c5f5efc9c5f5fac8c5fd6fc1 .v1u64 0 660fefc9660ffbc8660f6fc1 .v2u64 0 660fefc9660ffbc8660f6fc1 .v4u64 5y c5f5efc9c5f5fbc8c5fd6fc1 .v2f32 0 660f76c9660f72f11f0f57c1 .v4f32 0 660f76c9660f72f11f0f57c1 .v8f32 5y c5f576c9c5f572f11fc5fc57c1 .v1f64 0 660f76c9660f73f13f0f57c1 .v2f64 0 660f76c9660f73f13f0f57c1 .v4f64 5y c5f576c9c5f573f13fc5fc57c1
+simd_fabs v>v .v2f32 0 660f76c9660f72d1010f54c1 .v4f32 0 660f76c9660f72d1010f54c1 .v8f32 5y c5f576c9c5f572d101c5fc54c1 .v1f64 0 660f76c9660f73d1010f54c1 .v2f64 0 660f76c9660f73d1010f54c1 .v4f64 5y c5f576c9c5f573d101c5fc54c1
+simd_abs v>v .v8i8 1 660f381cc0 .v16i8 1 660f381cc0 .v32i8 5y c4e27d1cc0 .v4i16 1 660f381dc0 .v8i16 1 660f381dc0 .v16i16 5y c4e27d1dc0 .v2i32 1 660f381ec0 .v4i32 1 660f381ec0 .v8i32 5y c4e27d1ec0
+simd_fsqrt v>v .v2f32 0 0f51c0 .v4f32 0 0f51c0 .v8f32 4y c5fc51c0 .v1f64 0 660f51c0 .v2f64 0 660f51c0 .v4f64 4y c5fd51c0
+simd_floor v>v .v2f32 2 660f3a08c009 .v4f32 2 660f3a08c009 .v8f32 4y c4e37d08c009 .v1f64 2 660f3a09c009 .v2f64 2 660f3a09c009 .v4f64 4y c4e37d09c009
+simd_ceil v>v .v2f32 2 660f3a08c00a .v4f32 2 660f3a08c00a .v8f32 4y c4e37d08c00a .v1f64 2 660f3a09c00a .v2f64 2 660f3a09c00a .v4f64 4y c4e37d09c00a
+simd_trunc v>v .v2f32 2 660f3a08c00b .v4f32 2 660f3a08c00b .v8f32 4y c4e37d08c00b .v1f64 2 660f3a09c00b .v2f64 2 660f3a09c00b .v4f64 4y c4e37d09c00b
+simd_round_ties_even v>v .v2f32 2 660f3a08c008 .v4f32 2 660f3a08c008 .v8f32 4y c4e37d08c008 .v1f64 2 660f3a09c008 .v2f64 2 660f3a09c008 .v4f64 4y c4e37d09c008
+simd_fma vvv>v .v2f32 6 c4e271a8c2 .v4f32 6 c4e271a8c2 .v8f32 6y c4e275a8c2 .v1f64 6 c4e2f1a8c2 .v2f64 6 c4e2f1a8c2 .v4f64 6y c4e2f5a8c2
+simd_relaxed_fma vvv>v .v2f32 6 c4e271a8c2 .v4f32 6 c4e271a8c2 .v8f32 6y c4e275a8c2 .v1f64 6 c4e2f1a8c2 .v2f64 6 c4e2f1a8c2 .v4f64 6y c4e2f5a8c2
+simd_select vvv>v .v8i8 0 0f54c80f55c20f56c1 .v16i8 0 0f54c80f55c20f56c1 .v32i8 4y c5f454c8c5fc55c2c5fc56c1 .v4i16 0 0f54c80f55c20f56c1 .v8i16 0 0f54c80f55c20f56c1 .v16i16 4y c5f454c8c5fc55c2c5fc56c1 .v2i32 0 0f54c80f55c20f56c1 .v4i32 0 0f54c80f55c20f56c1 .v8i32 4y c5f454c8c5fc55c2c5fc56c1 .v1i64 0 0f54c80f55c20f56c1 .v2i64 0 0f54c80f55c20f56c1 .v4i64 4y c5f454c8c5fc55c2c5fc56c1 .v8u8 0 0f54c80f55c20f56c1 .v16u8 0 0f54c80f55c20f56c1 .v32u8 4y c5f454c8c5fc55c2c5fc56c1 .v4u16 0 0f54c80f55c20f56c1 .v8u16 0 0f54c80f55c20f56c1 .v16u16 4y c5f454c8c5fc55c2c5fc56c1 .v2u32 0 0f54c80f55c20f56c1 .v4u32 0 0f54c80f55c20f56c1 .v8u32 4y c5f454c8c5fc55c2c5fc56c1 .v1u64 0 0f54c80f55c20f56c1 .v2u64 0 0f54c80f55c20f56c1 .v4u64 4y c5f454c8c5fc55c2c5fc56c1 .v2f32 0 0f54c80f55c20f56c1 .v4f32 0 0f54c80f55c20f56c1 .v8f32 4y c5f454c8c5fc55c2c5fc56c1 .v1f64 0 0f54c80f55c20f56c1 .v2f64 0 0f54c80f55c20f56c1 .v4f64 4y c5f454c8c5fc55c2c5fc56c1
+simd_splat x>v .v8i8 0 660f6ec0660f60c0f20f70c000660f6cc0 .v16i8 0 660f6ec0660f60c0f20f70c000660f6cc0 .v32i8 4y 660f6ec0660f60c0f20f70c000660f6cc0c4e37d18c001 .v4i16 0 660f6ec0f20f70c000660f6cc0 .v8i16 0 660f6ec0f20f70c000660f6cc0 .v16i16 4y 660f6ec0f20f70c000660f6cc0c4e37d18c001 .v2i32 0 660f6ec0660f70c000 .v4i32 0 660f6ec0660f70c000 .v8i32 4y 660f6ec0660f70c000c4e37d18c001 .v1i64 0 66480f6ec0660f6cc0 .v2i64 0 66480f6ec0660f6cc0 .v4i64 4y 66480f6ec0660f6cc0c4e37d18c001 .v8u8 0 660f6ec0660f60c0f20f70c000660f6cc0 .v16u8 0 660f6ec0660f60c0f20f70c000660f6cc0 .v32u8 4y 660f6ec0660f60c0f20f70c000660f6cc0c4e37d18c001 .v4u16 0 660f6ec0f20f70c000660f6cc0 .v8u16 0 660f6ec0f20f70c000660f6cc0 .v16u16 4y 660f6ec0f20f70c000660f6cc0c4e37d18c001 .v2u32 0 660f6ec0660f70c000 .v4u32 0 660f6ec0660f70c000 .v8u32 4y 660f6ec0660f70c000c4e37d18c001 .v1u64 0 66480f6ec0660f6cc0 .v2u64 0 66480f6ec0660f6cc0 .v4u64 4y 66480f6ec0660f6cc0c4e37d18c001
+simd_splat v>v .v2f32 0 0fc6c000 .v4f32 0 0fc6c000 .v8f32 4y 0fc6c000c4e37d18c001 .v1f64 0 660f14c0 .v2f64 0 660f14c0 .v4f64 4y 660f14c0c4e37d18c001
+simd_bitmask v>x .v16i8 0 660fd7c0 .v32i8 5y c5fdd7c0 .v8i16 0 660fefc9660f63c1660fd7c0 .v4i32 0 0f50c0 .v8i32 4y c5fc50c0 .v2i64 0 660f50c0 .v4i64 4y c5fd50c0 .v16u8 0 660fd7c0 .v32u8 5y c5fdd7c0 .v8u16 0 660fefc9660f63c1660fd7c0 .v4u32 0 0f50c0 .v8u32 4y c5fc50c0 .v2u64 0 660f50c0 .v4u64 4y c5fd50c0
+simd_cast v>v .v8i8.v8i8 0 0f28c0 .v16i8.v16i8 0 0f28c0 .v32i8.v32i8 4y c5fc28c0 .v4i16.v4i8 2 660f3820c0 .v8i16.v8i8 2 660f3820c0 .v16i16.v16i8 5y c4e27d20c0 .v2i32.v2i8 2 660f3821c0 .v4i32.v4i8 2 660f3821c0 .v8i32.v8i8 5y c4e27d21c0 .v2i64.v2i8 2 660f3822c0 .v4i64.v4i8 5y c4e27d22c0 .v8u8.v8i8 0 0f28c0 .v16u8.v16i8 0 0f28c0 .v32u8.v32i8 4y c5fc28c0 .v4u16.v4i8 2 660f3820c0 .v8u16.v8i8 2 660f3820c0 .v16u16.v16i8 5y c4e27d20c0 .v2u32.v2i8 2 660f3821c0 .v4u32.v4i8 2 660f3821c0 .v8u32.v8i8 5y c4e27d21c0 .v2u64.v2i8 2 660f3822c0 .v4u64.v4i8 5y c4e27d22c0 .v4i16.v4i16 0 0f28c0 .v8i16.v8i16 0 0f28c0 .v16i16.v16i16 4y c5fc28c0 .v2i32.v2i16 2 660f3823c0 .v4i32.v4i16 2 660f3823c0 .v8i32.v8i16 5y c4e27d23c0 .v1i64.v1i16 2 660f3824c0 .v2i64.v2i16 2 660f3824c0 .v4i64.v4i16 5y c4e27d24c0 .v4u16.v4i16 0 0f28c0 .v8u16.v8i16 0 0f28c0 .v16u16.v16i16 4y c5fc28c0 .v2u32.v2i16 2 660f3823c0 .v4u32.v4i16 2 660f3823c0 .v8u32.v8i16 5y c4e27d23c0 .v1u64.v1i16 2 660f3824c0 .v2u64.v2i16 2 660f3824c0 .v4u64.v4i16 5y c4e27d24c0 .v2i32.v2i32 0 0f28c0 .v4i32.v4i32 0 0f28c0 .v8i32.v8i32 4y c5fc28c0 .v1i64.v1i32 2 660f3825c0 .v2i64.v2i32 2 660f3825c0 .v4i64.v4i32 5y c4e27d25c0 .v2u32.v2i32 0 0f28c0 .v4u32.v4i32 0 0f28c0 .v8u32.v8i32 4y c5fc28c0 .v1u64.v1i32 2 660f3825c0 .v2u64.v2i32 2 660f3825c0 .v4u64.v4i32 5y c4e27d25c0 .v1i64.v1i64 0 0f28c0 .v2i64.v2i64 0 0f28c0 .v4i64.v4i64 4y c5fc28c0 .v1u64.v1i64 0 0f28c0 .v2u64.v2i64 0 0f28c0 .v4u64.v4i64 4y c5fc28c0 .v8i8.v8u8 0 0f28c0 .v16i8.v16u8 0 0f28c0 .v32i8.v32u8 4y c5fc28c0 .v4i16.v4u8 2 660f3830c0 .v8i16.v8u8 2 660f3830c0 .v16i16.v16u8 5y c4e27d30c0 .v2i32.v2u8 2 660f3831c0 .v4i32.v4u8 2 660f3831c0 .v8i32.v8u8 5y c4e27d31c0 .v2i64.v2u8 2 660f3832c0 .v4i64.v4u8 5y c4e27d32c0 .v8u8.v8u8 0 0f28c0 .v16u8.v16u8 0 0f28c0 .v32u8.v32u8 4y c5fc28c0 .v4u16.v4u8 2 660f3830c0 .v8u16.v8u8 2 660f3830c0 .v16u16.v16u8 5y c4e27d30c0 .v2u32.v2u8 2 660f3831c0 .v4u32.v4u8 2 660f3831c0 .v8u32.v8u8 5y c4e27d31c0 .v2u64.v2u8 2 660f3832c0 .v4u64.v4u8 5y c4e27d32c0 .v4i16.v4u16 0 0f28c0 .v8i16.v8u16 0 0f28c0 .v16i16.v16u16 4y c5fc28c0 .v2i32.v2u16 2 660f3833c0 .v4i32.v4u16 2 660f3833c0 .v8i32.v8u16 5y c4e27d33c0 .v1i64.v1u16 2 660f3834c0 .v2i64.v2u16 2 660f3834c0 .v4i64.v4u16 5y c4e27d34c0 .v4u16.v4u16 0 0f28c0 .v8u16.v8u16 0 0f28c0 .v16u16.v16u16 4y c5fc28c0 .v2u32.v2u16 2 660f3833c0 .v4u32.v4u16 2 660f3833c0 .v8u32.v8u16 5y c4e27d33c0 .v1u64.v1u16 2 660f3834c0 .v2u64.v2u16 2 660f3834c0 .v4u64.v4u16 5y c4e27d34c0 .v2i32.v2u32 0 0f28c0 .v4i32.v4u32 0 0f28c0 .v8i32.v8u32 4y c5fc28c0 .v1i64.v1u32 2 660f3835c0 .v2i64.v2u32 2 660f3835c0 .v4i64.v4u32 5y c4e27d35c0 .v2u32.v2u32 0 0f28c0 .v4u32.v4u32 0 0f28c0 .v8u32.v8u32 4y c5fc28c0 .v1u64.v1u32 2 660f3835c0 .v2u64.v2u32 2 660f3835c0 .v4u64.v4u32 5y c4e27d35c0 .v1i64.v1u64 0 0f28c0 .v2i64.v2u64 0 0f28c0 .v4i64.v4u64 4y c5fc28c0 .v1u64.v1u64 0 0f28c0 .v2u64.v2u64 0 0f28c0 .v4u64.v4u64 4y c5fc28c0 .v2f32.v2i32 0 0f5bc0 .v2i32.v2f32 0 f30f5bc0 .v4f32.v4i32 0 0f5bc0 .v4i32.v4f32 0 f30f5bc0 .v8f32.v8i32 4y c5fc5bc0 .v8i32.v8f32 4y c5fe5bc0 .v2f64.v2i32 0 f30fe6c0 .v4f64.v4i32 4y c5fee6c0 .v2f64.v2f32 0 0f5ac0 .v4f64.v4f32 4y c5fc5ac0 .v2f32.v2f64 0 660f5ac0 .v4f32.v4f64 4y c5fd5ac0 .v2i32.v2f64 0 660fe6c0 .v4i32.v4f64 4y c5fde6c0
+simd_as v>v .v8i8.v8i8 0 0f28c0 .v16i8.v16i8 0 0f28c0 .v32i8.v32i8 4y c5fc28c0 .v4i16.v4i8 2 660f3820c0 .v8i16.v8i8 2 660f3820c0 .v16i16.v16i8 5y c4e27d20c0 .v2i32.v2i8 2 660f3821c0 .v4i32.v4i8 2 660f3821c0 .v8i32.v8i8 5y c4e27d21c0 .v2i64.v2i8 2 660f3822c0 .v4i64.v4i8 5y c4e27d22c0 .v8u8.v8i8 0 0f28c0 .v16u8.v16i8 0 0f28c0 .v32u8.v32i8 4y c5fc28c0 .v4u16.v4i8 2 660f3820c0 .v8u16.v8i8 2 660f3820c0 .v16u16.v16i8 5y c4e27d20c0 .v2u32.v2i8 2 660f3821c0 .v4u32.v4i8 2 660f3821c0 .v8u32.v8i8 5y c4e27d21c0 .v2u64.v2i8 2 660f3822c0 .v4u64.v4i8 5y c4e27d22c0 .v4i16.v4i16 0 0f28c0 .v8i16.v8i16 0 0f28c0 .v16i16.v16i16 4y c5fc28c0 .v2i32.v2i16 2 660f3823c0 .v4i32.v4i16 2 660f3823c0 .v8i32.v8i16 5y c4e27d23c0 .v1i64.v1i16 2 660f3824c0 .v2i64.v2i16 2 660f3824c0 .v4i64.v4i16 5y c4e27d24c0 .v4u16.v4i16 0 0f28c0 .v8u16.v8i16 0 0f28c0 .v16u16.v16i16 4y c5fc28c0 .v2u32.v2i16 2 660f3823c0 .v4u32.v4i16 2 660f3823c0 .v8u32.v8i16 5y c4e27d23c0 .v1u64.v1i16 2 660f3824c0 .v2u64.v2i16 2 660f3824c0 .v4u64.v4i16 5y c4e27d24c0 .v2i32.v2i32 0 0f28c0 .v4i32.v4i32 0 0f28c0 .v8i32.v8i32 4y c5fc28c0 .v1i64.v1i32 2 660f3825c0 .v2i64.v2i32 2 660f3825c0 .v4i64.v4i32 5y c4e27d25c0 .v2u32.v2i32 0 0f28c0 .v4u32.v4i32 0 0f28c0 .v8u32.v8i32 4y c5fc28c0 .v1u64.v1i32 2 660f3825c0 .v2u64.v2i32 2 660f3825c0 .v4u64.v4i32 5y c4e27d25c0 .v1i64.v1i64 0 0f28c0 .v2i64.v2i64 0 0f28c0 .v4i64.v4i64 4y c5fc28c0 .v1u64.v1i64 0 0f28c0 .v2u64.v2i64 0 0f28c0 .v4u64.v4i64 4y c5fc28c0 .v8i8.v8u8 0 0f28c0 .v16i8.v16u8 0 0f28c0 .v32i8.v32u8 4y c5fc28c0 .v4i16.v4u8 2 660f3830c0 .v8i16.v8u8 2 660f3830c0 .v16i16.v16u8 5y c4e27d30c0 .v2i32.v2u8 2 660f3831c0 .v4i32.v4u8 2 660f3831c0 .v8i32.v8u8 5y c4e27d31c0 .v2i64.v2u8 2 660f3832c0 .v4i64.v4u8 5y c4e27d32c0 .v8u8.v8u8 0 0f28c0 .v16u8.v16u8 0 0f28c0 .v32u8.v32u8 4y c5fc28c0 .v4u16.v4u8 2 660f3830c0 .v8u16.v8u8 2 660f3830c0 .v16u16.v16u8 5y c4e27d30c0 .v2u32.v2u8 2 660f3831c0 .v4u32.v4u8 2 660f3831c0 .v8u32.v8u8 5y c4e27d31c0 .v2u64.v2u8 2 660f3832c0 .v4u64.v4u8 5y c4e27d32c0 .v4i16.v4u16 0 0f28c0 .v8i16.v8u16 0 0f28c0 .v16i16.v16u16 4y c5fc28c0 .v2i32.v2u16 2 660f3833c0 .v4i32.v4u16 2 660f3833c0 .v8i32.v8u16 5y c4e27d33c0 .v1i64.v1u16 2 660f3834c0 .v2i64.v2u16 2 660f3834c0 .v4i64.v4u16 5y c4e27d34c0 .v4u16.v4u16 0 0f28c0 .v8u16.v8u16 0 0f28c0 .v16u16.v16u16 4y c5fc28c0 .v2u32.v2u16 2 660f3833c0 .v4u32.v4u16 2 660f3833c0 .v8u32.v8u16 5y c4e27d33c0 .v1u64.v1u16 2 660f3834c0 .v2u64.v2u16 2 660f3834c0 .v4u64.v4u16 5y c4e27d34c0 .v2i32.v2u32 0 0f28c0 .v4i32.v4u32 0 0f28c0 .v8i32.v8u32 4y c5fc28c0 .v1i64.v1u32 2 660f3835c0 .v2i64.v2u32 2 660f3835c0 .v4i64.v4u32 5y c4e27d35c0 .v2u32.v2u32 0 0f28c0 .v4u32.v4u32 0 0f28c0 .v8u32.v8u32 4y c5fc28c0 .v1u64.v1u32 2 660f3835c0 .v2u64.v2u32 2 660f3835c0 .v4u64.v4u32 5y c4e27d35c0 .v1i64.v1u64 0 0f28c0 .v2i64.v2u64 0 0f28c0 .v4i64.v4u64 4y c5fc28c0 .v1u64.v1u64 0 0f28c0 .v2u64.v2u64 0 0f28c0 .v4u64.v4u64 4y c5fc28c0 .v2f32.v2i32 0 0f5bc0 .v4f32.v4i32 0 0f5bc0 .v8f32.v8i32 4y c5fc5bc0 .v2f64.v2i32 0 f30fe6c0 .v4f64.v4i32 4y c5fee6c0 .v2f64.v2f32 0 0f5ac0 .v4f64.v4f32 4y c5fc5ac0 .v2f32.v2f64 0 660f5ac0 .v4f32.v4f64 4y c5fd5ac0
+x86.sse.min.ss vv>v . 0 f30f5dc1
+x86.sse.min.ps vv>v . 0 0f5dc1
+x86.sse.max.ss vv>v . 0 f30f5fc1
+x86.sse.max.ps vv>v . 0 0f5fc1
+x86.sse2.max.sd vv>v . 0 f20f5fc1
+x86.sse2.max.pd vv>v . 0 660f5fc1
+x86.sse2.min.sd vv>v . 0 f20f5dc1
+x86.sse2.min.pd vv>v . 0 660f5dc1
+x86.sse2.pmadd.wd vv>v . 0 660ff5c1
+x86.sse2.psad.bw vv>v . 0 660ff6c1
+x86.sse2.psll.w vv>v . 0 660ff1c1
+x86.sse2.psll.d vv>v . 0 660ff2c1
+x86.sse2.psll.q vv>v . 0 660ff3c1
+x86.sse2.psra.w vv>v . 0 660fe1c1
+x86.sse2.psra.d vv>v . 0 660fe2c1
+x86.sse2.psrl.w vv>v . 0 660fd1c1
+x86.sse2.psrl.d vv>v . 0 660fd2c1
+x86.sse2.psrl.q vv>v . 0 660fd3c1
+x86.sse2.packsswb.128 vv>v . 0 660f63c1
+x86.sse2.packssdw.128 vv>v . 0 660f6bc1
+x86.sse2.packuswb.128 vv>v . 0 660f67c1
+x86.sse2.cvtsd2ss vv>v . 0 f20f5ac1
+x86.ssse3.pshuf.b.128 vv>v . 0 660f3800c1
+x86.ssse3.pmadd.ub.sw.128 vv>v . 0 660f3804c1
+x86.ssse3.pmul.hr.sw.128 vv>v . 0 660f380bc1
+x86.ssse3.psign.b.128 vv>v . 0 660f3808c1
+x86.ssse3.psign.w.128 vv>v . 0 660f3809c1
+x86.ssse3.psign.d.128 vv>v . 0 660f380ac1
+x86.sse41.packusdw vv>v . 0 660f382bc1
+x86.aesni.aesdec vv>v . 0 660f38dec1
+x86.aesni.aesdeclast vv>v . 0 660f38dfc1
+x86.aesni.aesenc vv>v . 0 660f38dcc1
+x86.aesni.aesenclast vv>v . 0 660f38ddc1
+x86.sha1msg1 vv>v . 0 0f38c9c1
+x86.sha1msg2 vv>v . 0 0f38cac1
+x86.sha1nexte vv>v . 0 0f38c8c1
+x86.sha256msg1 vv>v . 0 0f38ccc1
+x86.sha256msg2 vv>v . 0 0f38cdc1
+x86.sha1rnds4 vvi>v . 0 0f3accc1ii
+x86.sha256rnds2 vvv>v . 0 0f28d80f28c20f38cbd90f28c3
+x86.avx.min.ps.256 vv>v . 0y c5fc5dc1
+x86.avx.max.ps.256 vv>v . 0y c5fc5fc1
+x86.avx.min.pd.256 vv>v . 0y c5fd5dc1
+x86.avx.max.pd.256 vv>v . 0y c5fd5fc1
+x86.avx2.pmadd.wd vv>v . 0y c5fdf5c1
+x86.avx2.pmadd.ub.sw vv>v . 0y c4e27d04c1
+x86.avx2.pmul.hr.sw vv>v . 0y c4e27d0bc1
+x86.avx2.packsswb vv>v . 0y c5fd63c1
+x86.avx2.packssdw vv>v . 0y c5fd6bc1
+x86.avx2.packuswb vv>v . 0y c5fd67c1
+x86.avx2.packusdw vv>v . 0y c4e27d2bc1
+x86.avx2.psad.bw vv>v . 0y c5fdf6c1
+x86.avx2.psign.b vv>v . 0y c4e27d08c1
+x86.avx2.psign.w vv>v . 0y c4e27d09c1
+x86.avx2.psign.d vv>v . 0y c4e27d0ac1
+x86.avx2.psllv.d.256 vv>v . 0y c4e27d47c1
+x86.avx2.psllv.q.256 vv>v . 0y c4e2fd47c1
+x86.avx2.psrav.d.256 vv>v . 0y c4e27d46c1
+x86.avx2.psrlv.d.256 vv>v . 0y c4e27d45c1
+x86.avx2.psrlv.q.256 vv>v . 0y c4e2fd45c1
+x86.avx2.pshuf.b vv>v . 0y c4e27d00c1
+x86.aesni.aesenc.256 vv>v . 0y c4e27ddcc1
+x86.aesni.aesenclast.256 vv>v . 0y c4e27dddc1
+x86.aesni.aesdec.256 vv>v . 0y c4e27ddec1
+x86.aesni.aesdeclast.256 vv>v . 0y c4e27ddfc1
+x86.avx2.psllv.d vv>v . 0 c4e27947c1
+x86.avx2.psllv.q vv>v . 0 c4e2f947c1
+x86.avx2.psrav.d vv>v . 0 c4e27946c1
+x86.avx2.psrlv.d vv>v . 0 c4e27945c1
+x86.avx2.psrlv.q vv>v . 0 c4e2f945c1
+x86.avx2.psll.w vv>v . 0y c5fdf1c1
+x86.avx2.psll.d vv>v . 0y c5fdf2c1
+x86.avx2.psll.q vv>v . 0y c5fdf3c1
+x86.avx2.psra.w vv>v . 0y c5fde1c1
+x86.avx2.psra.d vv>v . 0y c5fde2c1
+x86.avx2.psrl.w vv>v . 0y c5fdd1c1
+x86.avx2.psrl.d vv>v . 0y c5fdd2c1
+x86.avx2.psrl.q vv>v . 0y c5fdd3c1
+x86.avx2.permd vv>v . 0y c4e27536c0
+x86.avx2.permps vv>v . 0y c4e27516c0
+x86.sse.rcp.ss v>v . 0 f30f53c0
+x86.sse.rcp.ps v>v . 0 0f53c0
+x86.sse.rsqrt.ss v>v . 0 f30f52c0
+x86.sse.rsqrt.ps v>v . 0 0f52c0
+x86.sse2.cvtps2dq v>v . 0 660f5bc0
+x86.sse2.cvtpd2dq v>v . 0 f20fe6c0
+x86.sse2.cvttpd2dq v>v . 0 660fe6c0
+x86.sse2.cvttps2dq v>v . 0 f30f5bc0
+x86.sse41.phminposuw v>v . 0 660f3841c0
+x86.aesni.aesimc v>v . 0 660f38dbc0
+x86.avx.rcp.ps.256 v>v . 0y c5fc53c0
+x86.avx.rsqrt.ps.256 v>v . 0y c5fc52c0
+x86.avx.cvt.ps2dq.256 v>v . 0y c5fd5bc0
+x86.avx.cvtt.ps2dq.256 v>v . 0y c5fe5bc0
+x86.avx.cvt.pd2dq.256 v>v . 0y c5ffe6c0
+x86.avx.cvtt.pd2dq.256 v>v . 0y c5fde6c0
+x86.sse.cmp.ps vvj>v . 0 0fc2c1ii
+x86.sse.cmp.ss vvj>v . 0 f30fc2c1ii
+x86.sse2.cmp.sd vvj>v . 0 f20fc2c1ii
+x86.sse2.cmp.pd vvj>v . 0 660fc2c1ii
+x86.sse.cmp.ps vvi>v . 0 c5f8c2c1ii
+x86.sse.cmp.ss vvi>v . 0 c5fac2c1ii
+x86.sse2.cmp.sd vvi>v . 0 c5fbc2c1ii
+x86.sse2.cmp.pd vvi>v . 0 c5f9c2c1ii
+x86.avx.cmp.pd.256 vvi>v . 0y c5fdc2c1ii
+x86.avx.cmp.ps.256 vvi>v . 0y c5fcc2c1ii
+x86.avx.dp.ps.256 vvi>v . 0y c4e37d40c1ii
+x86.avx2.mpsadbw vvi>v . 0y c4e37d42c1ii
+x86.sse41.insertps vvi>v . 0 660f3a21c1ii
+x86.sse41.dppd vvi>v . 0 660f3a41c1ii
+x86.sse41.dpps vvi>v . 0 660f3a40c1ii
+x86.sse41.mpsadbw vvi>v . 0 660f3a42c1ii
+x86.sse41.round.sd vvi>v . 0 660f3a0bc1ii
+x86.sse41.round.ss vvi>v . 0 660f3a0ac1ii
+x86.pclmulqdq vvi>v . 0 660f3a44c1ii
+x86.vgf2p8affineinvqb.128 vvi>v . 0 660f3acfc1ii
+x86.vgf2p8affineqb.128 vvi>v . 0 660f3acec1ii
+x86.vgf2p8mulb.128 vv>v . 0 660f38cfc1
+x86.vgf2p8mulb.256 vv>v . 0y c4e27dcfc1
+x86.pclmulqdq.256 vvi>v . 0y c4e37d44c1ii
+x86.vgf2p8affineinvqb.256 vvi>v . 0y c4e3fdcfc1ii
+x86.vgf2p8affineqb.256 vvi>v . 0y c4e3fdcec1ii
+x86.sse41.round.pd vi>v . 0 660f3a09c0ii
+x86.sse41.round.ps vi>v . 0 660f3a08c0ii
+x86.aesni.aeskeygenassist vi>v . 0 660f3adfc0ii
+x86.avx.round.pd.256 vi>v . 0y c4e37d09c0ii
+x86.avx.round.ps.256 vi>v . 0y c4e37d08c0ii
+x86.vcvtps2ph.128 vi>v . 0 c4e3791dc0ii
+x86.vcvtps2ph.256 vi>v . 0y c4e37d1dc0ii
+x86.sse.comieq.ss vv>x . 0 0f2fc10f9bc10f94c020c80fb6c0
+x86.sse.comineq.ss vv>x . 0 0f2fc10f9ac10f95c008c80fb6c0
+x86.sse.comilt.ss vv>x . 0 0f2fc80f97c00fb6c0
+x86.sse.comile.ss vv>x . 0 0f2fc80f93c00fb6c0
+x86.sse.comigt.ss vv>x . 0 0f2fc10f97c00fb6c0
+x86.sse.comige.ss vv>x . 0 0f2fc10f93c00fb6c0
+x86.sse.ucomieq.ss vv>x . 0 0f2ec10f9bc10f94c020c80fb6c0
+x86.sse.ucomineq.ss vv>x . 0 0f2ec10f9ac10f95c008c80fb6c0
+x86.sse.ucomilt.ss vv>x . 0 0f2ec80f97c00fb6c0
+x86.sse.ucomile.ss vv>x . 0 0f2ec80f93c00fb6c0
+x86.sse.ucomigt.ss vv>x . 0 0f2ec10f97c00fb6c0
+x86.sse.ucomige.ss vv>x . 0 0f2ec10f93c00fb6c0
+x86.sse2.comieq.sd vv>x . 0 660f2fc10f9bc10f94c020c80fb6c0
+x86.sse2.comineq.sd vv>x . 0 660f2fc10f9ac10f95c008c80fb6c0
+x86.sse2.comilt.sd vv>x . 0 660f2fc80f97c00fb6c0
+x86.sse2.comile.sd vv>x . 0 660f2fc80f93c00fb6c0
+x86.sse2.comigt.sd vv>x . 0 660f2fc10f97c00fb6c0
+x86.sse2.comige.sd vv>x . 0 660f2fc10f93c00fb6c0
+x86.sse2.ucomieq.sd vv>x . 0 660f2ec10f9bc10f94c020c80fb6c0
+x86.sse2.ucomineq.sd vv>x . 0 660f2ec10f9ac10f95c008c80fb6c0
+x86.sse2.ucomilt.sd vv>x . 0 660f2ec80f97c00fb6c0
+x86.sse2.ucomile.sd vv>x . 0 660f2ec80f93c00fb6c0
+x86.sse2.ucomigt.sd vv>x . 0 660f2ec10f97c00fb6c0
+x86.sse2.ucomige.sd vv>x . 0 660f2ec10f93c00fb6c0
+x86.sse.cvtss2si v>x . 0 f30f2dc0
+x86.sse.cvttss2si v>x . 0 f30f2cc0
+x86.sse2.cvtsd2si v>x . 0 f20f2dc0
+x86.sse2.cvttsd2si v>x . 0 f20f2cc0
+x86.sse.cvtss2si64 v>x . 0 f3480f2dc0
+x86.sse.cvttss2si64 v>x . 0 f3480f2cc0
+x86.sse2.cvtsd2si64 v>x . 0 f2480f2dc0
+x86.sse2.cvttsd2si64 v>x . 0 f2480f2cc0
+x86.sse.sfence >- . 0 0faef8
+x86.sse2.lfence >- . 0 0faee8
+x86.sse2.mfence >- . 0 0faef0
+x86.sse2.pause >- . 0 f390
+x86.avx.vzeroall >- . 0 c5fc77
+x86.avx.vzeroupper >- . 0 c5f877
+x86.xend >- . 0 0f01d5
+x86.sse.stmxcsr x>- . 0 0fae18
+x86.sse.ldmxcsr x>- . 0 0fae10
+x86.sse2.clflush x>- . 0 0fae38
+x86.clflushopt x>- . 0 660fae38
+x86.fxsave x>- . 0 0fae00
+x86.fxrstor x>- . 0 0fae08
+x86.fxsave64 x>- . 0 480fae00
+x86.fxrstor64 x>- . 0 480fae08
+prefetch.p0 x___>- . 0 0f1808
+x86.sse2.maskmov.dqu vvx>- . 0 4889c7660ff7c1
+x86.sse3.ldu.dq x>v . 0 f20ff000
+x86.avx.ldu.dq.256 x>v . 0y c5fff000
+x86.sse41.ptestnzc vv>x . 0 660f3817c10f97c00fb6c0
+x86.avx.ptestnzc.256 vv>x . 0y c4e27d17c10f97c00fb6c0
+x86.avx.vtestz.ps.256 vv>x . 0y c4e27d0ec10f94c00fb6c0
+x86.avx.vtestz.ps vv>x . 0 c4e2790ec10f94c00fb6c0
+x86.avx.vtestc.ps.256 vv>x . 0y c4e27d0ec10f92c00fb6c0
+x86.avx.vtestc.ps vv>x . 0 c4e2790ec10f92c00fb6c0
+x86.avx.vtestnzc.ps.256 vv>x . 0y c4e27d0ec10f97c00fb6c0
+x86.avx.vtestnzc.ps vv>x . 0 c4e2790ec10f97c00fb6c0
+x86.avx.vpermilvar.ps.256 vv>v . 0y c4e27d0cc1
+x86.avx.vpermilvar.ps vv>v . 0 c4e2790cc1
+x86.avx.vtestz.pd.256 vv>x . 0y c4e27d0fc10f94c00fb6c0
+x86.avx.vtestz.pd vv>x . 0 c4e2790fc10f94c00fb6c0
+x86.avx.vtestc.pd.256 vv>x . 0y c4e27d0fc10f92c00fb6c0
+x86.avx.vtestc.pd vv>x . 0 c4e2790fc10f92c00fb6c0
+x86.avx.vtestnzc.pd.256 vv>x . 0y c4e27d0fc10f97c00fb6c0
+x86.avx.vtestnzc.pd vv>x . 0 c4e2790fc10f97c00fb6c0
+x86.avx.vpermilvar.pd.256 vv>v . 0y c4e27d0dc1
+x86.avx.vpermilvar.pd vv>v . 0 c4e2790dc1
+x86.sse42.pcmpestrm128 vxvxi>v . 0 4489da660f3a60c1ii
+x86.sse42.pcmpestri128 vxvxi>x . 0 4489da660f3a61c1ii89c8
+x86.sse42.pcmpestriz128 vxvxi>x . 0 4489da660f3a61c1ii0f94c00fb6c0
+x86.sse42.pcmpestric128 vxvxi>x . 0 4489da660f3a61c1ii0f92c00fb6c0
+x86.sse42.pcmpestris128 vxvxi>x . 0 4489da660f3a61c1ii0f98c00fb6c0
+x86.sse42.pcmpestrio128 vxvxi>x . 0 4489da660f3a61c1ii0f90c00fb6c0
+x86.sse42.pcmpestria128 vxvxi>x . 0 4489da660f3a61c1ii0f97c00fb6c0
+x86.sse42.pcmpistrm128 vvi>v . 0 660f3a62c1ii
+x86.sse42.pcmpistri128 vvi>x . 0 660f3a63c1ii89c8
+x86.sse42.pcmpistriz128 vvi>x . 0 660f3a63c1ii0f94c00fb6c0
+x86.sse42.pcmpistric128 vvi>x . 0 660f3a63c1ii0f92c00fb6c0
+x86.sse42.pcmpistris128 vvi>x . 0 660f3a63c1ii0f98c00fb6c0
+x86.sse42.pcmpistrio128 vvi>x . 0 660f3a63c1ii0f90c00fb6c0
+x86.sse42.pcmpistria128 vvi>x . 0 660f3a63c1ii0f97c00fb6c0
+x86.sse42.crc32.32.8 xx>x . 0 f2410f38f0c3
+x86.sse42.crc32.32.16 xx>x . 0 66f2410f38f1c3
+x86.sse42.crc32.32.32 xx>x . 0 f2410f38f1c3
+x86.sse42.crc32.64.64 xx>x . 0 f2490f38f1c3
+x86.bmi.bextr.32 xx>x . 0 c4e220f7c0
+x86.bmi.bextr.64 xx>x . 0 c4e2a0f7c0
+x86.bmi.bzhi.32 xx>x . 0 c4e220f5c0
+x86.bmi.bzhi.64 xx>x . 0 c4e2a0f5c0
+x86.bmi.pdep.32 xx>x . 0 c4c27bf5c3
+x86.bmi.pdep.64 xx>x . 0 c4c2fbf5c3
+x86.bmi.pext.32 xx>x . 0 c4c27af5c3
+x86.bmi.pext.64 xx>x . 0 c4c2faf5c3
+x86.addcarry.32 xxx>t . 0 04ff4111cb0f92c0
+x86.addcarry.64 xxx>t . 0 04ff4911cb0f92c0
+x86.subborrow.32 xxx>t . 0 04ff4119cb0f92c0
+x86.subborrow.64 xxx>t . 0 04ff4919cb0f92c0
+x86.rdtsc >x . 0 0f3148c1e2204809d0
+x86.rdtscp >t . 0 0f01f948c1e2204809d04189cb
+x86.rdrand.16 >t . 0 660fc7f041bb00000000410f92c3
+x86.rdrand.32 >t . 0 0fc7f041bb00000000410f92c3
+x86.rdrand.64 >t . 0 480fc7f041bb00000000410f92c3
+x86.rdseed.16 >t . 0 660fc7f841bb00000000410f92c3
+x86.rdseed.32 >t . 0 0fc7f841bb00000000410f92c3
+x86.rdseed.64 >t . 0 480fc7f841bb00000000410f92c3
+x86.xsave xxx>- . 0 4889c74489da89c80fae27
+x86.xrstor xxx>- . 0 4889c74489da89c80fae2f
+x86.xsaveopt xxx>- . 0 4889c74489da89c80fae37
+x86.xsavec xxx>- . 0 4889c74489da89c80fc727
+x86.xsaves xxx>- . 0 4889c74489da89c80fc72f
+x86.xrstors xxx>- . 0 4889c74489da89c80fc71f
+x86.xsave64 xxx>- . 0 4889c74489da89c8480fae27
+x86.xrstor64 xxx>- . 0 4889c74489da89c8480fae2f
+x86.xsaveopt64 xxx>- . 0 4889c74489da89c8480fae37
+x86.xsavec64 xxx>- . 0 4889c74489da89c8480fc727
+x86.xsaves64 xxx>- . 0 4889c74489da89c8480fc72f
+x86.xrstors64 xxx>- . 0 4889c74489da89c8480fc71f
+x86.xsetbv xxx>- . 0 4489da910f01d1
+x86.xgetbv x>x . 0 89c10f01d048c1e2204809d0
+x86.xbegin >x . 0 b8ffffffffc7f800000000
+x86.xabort i>- . 0 c6f8ii
+x86.xtest >x . 0 0f01d60f95c00fb6c0
+x86.avx2.gather.d.d vxvv1>v . 0 c4e269900408
+x86.avx2.gather.d.d vxvv2>v . 0 c4e269900448
+x86.avx2.gather.d.d vxvv4>v . 0 c4e269900488
+x86.avx2.gather.d.d vxvv8>v . 0 c4e2699004c8
+x86.avx2.gather.d.d.256 vxvv1>v . 0y c4e26d900408
+x86.avx2.gather.d.d.256 vxvv2>v . 0y c4e26d900448
+x86.avx2.gather.d.d.256 vxvv4>v . 0y c4e26d900488
+x86.avx2.gather.d.d.256 vxvv8>v . 0y c4e26d9004c8
+x86.avx2.gather.d.q vxvv1>v . 0 c4e2e9900408
+x86.avx2.gather.d.q vxvv2>v . 0 c4e2e9900448
+x86.avx2.gather.d.q vxvv4>v . 0 c4e2e9900488
+x86.avx2.gather.d.q vxvv8>v . 0 c4e2e99004c8
+x86.avx2.gather.d.q.256 vxvv1>v . 0y c4e2ed900408
+x86.avx2.gather.d.q.256 vxvv2>v . 0y c4e2ed900448
+x86.avx2.gather.d.q.256 vxvv4>v . 0y c4e2ed900488
+x86.avx2.gather.d.q.256 vxvv8>v . 0y c4e2ed9004c8
+x86.avx2.gather.d.ps vxvv1>v . 0 c4e269920408
+x86.avx2.gather.d.ps vxvv2>v . 0 c4e269920448
+x86.avx2.gather.d.ps vxvv4>v . 0 c4e269920488
+x86.avx2.gather.d.ps vxvv8>v . 0 c4e2699204c8
+x86.avx2.gather.d.ps.256 vxvv1>v . 0y c4e26d920408
+x86.avx2.gather.d.ps.256 vxvv2>v . 0y c4e26d920448
+x86.avx2.gather.d.ps.256 vxvv4>v . 0y c4e26d920488
+x86.avx2.gather.d.ps.256 vxvv8>v . 0y c4e26d9204c8
+x86.avx2.gather.d.pd vxvv1>v . 0 c4e2e9920408
+x86.avx2.gather.d.pd vxvv2>v . 0 c4e2e9920448
+x86.avx2.gather.d.pd vxvv4>v . 0 c4e2e9920488
+x86.avx2.gather.d.pd vxvv8>v . 0 c4e2e99204c8
+x86.avx2.gather.d.pd.256 vxvv1>v . 0y c4e2ed920408
+x86.avx2.gather.d.pd.256 vxvv2>v . 0y c4e2ed920448
+x86.avx2.gather.d.pd.256 vxvv4>v . 0y c4e2ed920488
+x86.avx2.gather.d.pd.256 vxvv8>v . 0y c4e2ed9204c8
+x86.avx2.gather.q.d vxvv1>v . 0 c4e269910408
+x86.avx2.gather.q.d vxvv2>v . 0 c4e269910448
+x86.avx2.gather.q.d vxvv4>v . 0 c4e269910488
+x86.avx2.gather.q.d vxvv8>v . 0 c4e2699104c8
+x86.avx2.gather.q.d.256 vxvv1>v . 0y c4e26d910408
+x86.avx2.gather.q.d.256 vxvv2>v . 0y c4e26d910448
+x86.avx2.gather.q.d.256 vxvv4>v . 0y c4e26d910488
+x86.avx2.gather.q.d.256 vxvv8>v . 0y c4e26d9104c8
+x86.avx2.gather.q.q vxvv1>v . 0 c4e2e9910408
+x86.avx2.gather.q.q vxvv2>v . 0 c4e2e9910448
+x86.avx2.gather.q.q vxvv4>v . 0 c4e2e9910488
+x86.avx2.gather.q.q vxvv8>v . 0 c4e2e99104c8
+x86.avx2.gather.q.q.256 vxvv1>v . 0y c4e2ed910408
+x86.avx2.gather.q.q.256 vxvv2>v . 0y c4e2ed910448
+x86.avx2.gather.q.q.256 vxvv4>v . 0y c4e2ed910488
+x86.avx2.gather.q.q.256 vxvv8>v . 0y c4e2ed9104c8
+x86.avx2.gather.q.ps vxvv1>v . 0 c4e269930408
+x86.avx2.gather.q.ps vxvv2>v . 0 c4e269930448
+x86.avx2.gather.q.ps vxvv4>v . 0 c4e269930488
+x86.avx2.gather.q.ps vxvv8>v . 0 c4e2699304c8
+x86.avx2.gather.q.ps.256 vxvv1>v . 0y c4e26d930408
+x86.avx2.gather.q.ps.256 vxvv2>v . 0y c4e26d930448
+x86.avx2.gather.q.ps.256 vxvv4>v . 0y c4e26d930488
+x86.avx2.gather.q.ps.256 vxvv8>v . 0y c4e26d9304c8
+x86.avx2.gather.q.pd vxvv1>v . 0 c4e2e9930408
+x86.avx2.gather.q.pd vxvv2>v . 0 c4e2e9930448
+x86.avx2.gather.q.pd vxvv4>v . 0 c4e2e9930488
+x86.avx2.gather.q.pd vxvv8>v . 0 c4e2e99304c8
+x86.avx2.gather.q.pd.256 vxvv1>v . 0y c4e2ed930408
+x86.avx2.gather.q.pd.256 vxvv2>v . 0y c4e2ed930448
+x86.avx2.gather.q.pd.256 vxvv4>v . 0y c4e2ed930488
+x86.avx2.gather.q.pd.256 vxvv8>v . 0y c4e2ed9304c8

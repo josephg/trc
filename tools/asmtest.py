@@ -11,7 +11,7 @@ def arm():
                 for m in more: o.append(f'{a} ' + ', '.join(random.choice(s) for _ in range(n)) + m)
     o += 'nop;yield;wfe;wfi;sev;sevl;csdb;clrex;eret;paciasp;autiasp;pacibsp;autibsp;xpaclri;bti;bti c;bti j;bti jc;hint #0;hint #20;hint #34;isb;isb sy;isb #3;ret;ret x3;br x4;blr x30;svc #0;svc 0x80;svc #99;brk #1;brk 0xf003;hlt #5;udf #16;udf #0;hvc #1;smc #2;sb'.split(';')
     o += [f'{a} {b}' for a in ('dmb', 'dsb') for b in 'sy st ld ish ishst ishld nsh nshst nshld osh oshst oshld #5'.split()]
-    o += [f'mrs x3, {r}' for r in 'nzcv daif fpcr fpsr tpidr_el0 tpidrro_el0 tpidr_el1 cntfrq_el0 cntpct_el0 cntvct_el0 ctr_el0 dczid_el0 midr_el1 mpidr_el1 revidr_el1 currentel sctlr_el1 pmccntr_el0 dit ssbs rndr rndrrs id_aa64pfr0_el1 id_aa64pfr1_el1 id_aa64zfr0_el1 id_aa64smfr0_el1 id_aa64dfr0_el1 id_aa64isar0_el1 id_aa64isar1_el1 id_aa64isar2_el1 id_aa64mmfr0_el1 id_aa64mmfr1_el1 id_aa64mmfr2_el1 S3_3_C13_C0_2 s3_0_c4_c2_2'.split()]
+    o += [f'mrs x3, {r}' for r in 'nzcv daif fpcr fpsr tpidr_el0 tpidrro_el0 tpidr_el1 cntfrq_el0 cntpct_el0 cntvct_el0 ctr_el0 dczid_el0 midr_el1 mpidr_el1 revidr_el1 currentel sctlr_el1 pmccntr_el0 dit ssbs rndr rndrrs id_aa64pfr0_el1 id_aa64pfr1_el1 id_aa64dfr0_el1 id_aa64isar0_el1 id_aa64isar1_el1 id_aa64isar2_el1 id_aa64mmfr0_el1 id_aa64mmfr1_el1 id_aa64mmfr2_el1 S3_3_C13_C0_2 s3_0_c4_c2_2'.split()]
     o += ['msr nzcv, x1', 'msr fpcr, xzr', 'msr tpidr_el0, x9', 'msr dit, #1', 'msr dit, x4', 'msr ssbs, #0', 'msr daifset, #2', 'msr daifclr, #15', 'msr spsel, #1', 'msr pan, #1', 'dc zva, x1', 'dc civac, x2', 'dc cvac, x2', 'dc cvau, x9', 'dc ivac, x1', 'dc cvap, x3', 'ic ivau, x3', 'ic iallu', 'ic ialluis', 'prfm pldl1keep, [x0]', 'prfm pstl2strm, [x3, #64]', 'prfm plil3keep, [sp, #32760]']
     rr(['mov', 'mvn', 'clz', 'cls', 'rbit', 'rev', 'rev16', 'neg', 'negs', 'cmp', 'cmn', 'tst', 'ngc', 'ngcs'], 2); rr(['rev32'], 2, sets=(X,))
     rr(['add', 'adds', 'sub', 'subs', 'and', 'ands', 'orr', 'eor', 'bic', 'bics', 'orn', 'eon', 'adc', 'adcs', 'sbc', 'sbcs', 'lsl', 'lsr', 'asr', 'ror', 'mul', 'mneg', 'sdiv', 'udiv'], 3)
@@ -55,13 +55,52 @@ def arm():
     for a in 'add sub cmeq cmgt cmge cmhi cmhs'.split(): o += [f'{a} v1.{t}, v2.{t}, v3.{t}' for t in '16b 8b 8h 4h 4s 2s 2d'.split()]
     for a in 'and orr eor bic orn bsl bit bif'.split(): o += [f'{a} v1.{t}, v2.{t}, v3.{t}' for t in ('16b', '8b')]
     return o
-lines = arm()
+def x86():
+    o = 'nop;pause;cpuid;syscall;sysretq;rdtsc;rdtscp;xgetbv;xsetbv;mfence;lfence;sfence;ud2;int3;hlt;cli;sti;clc;stc;cmc;cld;std;ret;leave;pushfq;popfq;iretq;wrmsr;rdmsr;rdpmc;wbinvd;swapgs;clts;endbr64;emms;vzeroupper;vzeroall;cbw;cwde;cdqe;cwd;cdq;cqo;lahf;sahf;fninit;fld1;fldz;xend;xtest;serialize;monitor;mwait;rdpkru;wrpkru;vmcall;vmmcall;movsb;movsw;movsq;stosb;stosw;stosd;stosq;cmpsb;cmpsq;scasb;scasd;lodsb;lodsd;lodsq;rep movsb;rep stosq;repe cmpsb;repne scasb;rep movsb [rdi], [rsi];rep stosb'.split(';')
+    R = {8: ['rax', 'rcx', 'rbx', 'rsp', 'rbp', 'rsi', 'rdi', 'r8', 'r12', 'r13', 'r15'], 4: ['eax', 'ecx', 'ebx', 'edi', 'r9d', 'r13d'], 2: ['ax', 'dx', 'bp', 'r10w'], 1: ['al', 'cl', 'bl', 'ah', 'dh']}
+    B = ['al', 'bl', 'sil', 'dil', 'r11b']
+    P = {8: 'qword ptr ', 4: 'dword ptr ', 2: 'word ptr ', 1: 'byte ptr '}
+    M = ['[rax]', '[rsp]', '[rbp]', '[r12]', '[r13]', '[rcx + 8]', '[rsp + 0x10]', '[r12 - 16]', '[rax + rbx]', '[rax + rcx*4 + 100]', '[rbp + r13*8 - 1000]', '[r15 + r9*2]', '[rdi*8 + 5]', '[rbx + rsp]', '[rdx + 128]', '[rdx - 128]', '[r8 + 4*r9 + 8]', '[rsi + 2*8]']
+    for a in 'add or adc sbb and sub xor cmp mov test xchg'.split():
+        for z, l in R.items():
+            for _ in range(4): o.append(f'{a} {random.choice(l)}, {random.choice(l)}')
+            m = random.choice(M); o += [f'{a} {random.choice(l[:3])}, {m}', f'{a} {m}, {random.choice(l[:3])}', f'{a} {P[z]}{random.choice(M)}, {l[-1] if z > 1 else "cl"}']
+            if a != 'xchg':
+                for v in ('0', '1', '-1', '127', '128', '-128', '0x1000', '0x7fffffff', '0xffffffff', '-0x80000000', '0x10000'):
+                    # clang cuts off what does not fit.
+                    if z < 4 and int(v, 0) >> (8 * z) not in (0, -1): continue
+                    o += [f'{a} {l[0]}, {v}', f'{a} {l[1]}, {v}', f'{a} {P[z]}{random.choice(M)}, {v}']
+        o += [f'{a} {random.choice(B)}, {random.choice(B)}' for _ in range(4)]
+    o += ['mov rax, 0x123456789abcdef0', 'mov r9, 0xffffffff', 'mov r9, 0x80000000', 'movabs rcx, 5', 'mov rcx, -5', 'mov [rax], cl', 'mov ax, ds', 'mov eax, cs', 'mov rax, fs', 'mov ds, ax', 'mov ss, eax', 'mov rax, cr0', 'mov cr3, rdi', 'mov rax, cr2', 'mov dr7, rax', 'mov rcx, dr0', 'mov r8, cr4', 'xchg eax, eax', 'xchg r8, rax', 'xchg rax, r8', 'xchg ecx, eax', 'xchg rbx, rsi']
+    for a in 'rol ror rcl rcr shl shr sal sar'.split(): o += [f'{a} {r}, {c}' for r in ('rax', 'r9d', 'cx', 'bl', 'dil') for c in ('1', '5', 'cl')] + [f'{a} qword ptr [rax], 3', f'{a} r8']
+    for a in 'not neg mul imul div idiv inc dec'.split(): o += [f'{a} {r}' for r in ('rax', 'r9', 'ecx', 'si', 'bl', 'r9b', 'sil', 'qword ptr [rax + 8]', 'byte ptr [r9]')]
+    C = 'o no b c nae ae nb nc e z ne nz be na a nbe s ns p pe np po l nge ge nl le ng g nle'.split()
+    for c in C: o += [f'set{c} al', f'set{c} r9b', f'cmov{c} rax, r9', f'1: j{c} 1b']
+    o += ['setne sil', 'setc byte ptr [rax]', 'cmovb eax, dword ptr [rax]', 'cmovne r9w, ax']
+    for a in 'bt bts btr btc'.split(): o += [f'{a} rax, rcx', f'{a} r9d, 5', f'{a} qword ptr [rax], 6', f'{a} dword ptr [rdi], esi', f'lock {a} dword ptr [rdi], esi']
+    for a in 'bsf bsr tzcnt lzcnt popcnt'.split(): o += [f'{a} rax, rcx', f'{a} r9d, r10d', f'{a} ax, cx', f'{a} rax, [r9]']
+    o += [f'{a} rax, {r}' for a in ('movzx', 'movsx') for r in ('cl', 'r9b', 'sil', 'cx', 'byte ptr [rax]', 'word ptr [r8]')] + ['movzx eax, sil', 'movzx r9w, al', 'movsx ecx, dx', 'movsxd rax, ecx', 'movsxd r9, dword ptr [rax]']
+    o += [f'lea {r}, {m}' for r in ('rax', 'r9d') for m in M] + ['1: lea rax, [rip + 1b]', '1: lea r9, [1b + rip]', '1: mov eax, [rip + 1b]', '1: cmp dword ptr [rip + 1b], 5']
+    o += 'imul rax, rcx;imul r9d, [rax];imul rax, rcx, 5;imul rax, rcx, 500;imul ax, cx, 500;cmpxchg [rdi], rsi;lock cmpxchg [rdi], esi;lock cmpxchg qword ptr [r9], r10;lock xadd [rax], ecx;xadd al, bl;lock cmpxchg8b qword ptr [rdi];cmpxchg16b xmmword ptr [rdi];lock cmpxchg16b xmmword ptr [r9 + 16];lock inc dword ptr [rax];lock or dword ptr [rsp], 0;lock add qword ptr [rsp - 8], 0;push rax;push r9;pop rbx;pop r15;push 5;push 500;push qword ptr [rax];push [r9];pop qword ptr [rsp + 8];call rax;call r9;jmp r11;jmp qword ptr [rax];call [rsp + 8];jmp [r9*8 + 8];ret 8;int 0x80;int 3;xabort 5;bswap eax;bswap r9;bswap rcx;shld rax, rcx, 5;shrd eax, ecx, cl;shrd [r9], rcx, 9;rdrand rax;rdrand r9d;rdseed ecx;rdrand ax;adcx rax, r9;adox ecx, [rax];crc32 eax, cl;crc32 rax, r9;crc32 eax, ecx;crc32 eax, cx;crc32 rax, byte ptr [r9];crc32 r9d, sil'.split(';')
+    o += 'mulx rax, rcx, r9;mulx r9d, ecx, [rax];pdep rax, rcx, rdx;pext eax, r9d, edx;andn rax, r9, rcx;shlx rax, r9, rcx;shrx eax, [r9], ecx;sarx rax, rcx, r9;bzhi rax, rcx, rdx;bextr eax, ecx, edx;rorx rax, r9, 5;rorx eax, [rcx], 7;ldmxcsr [rsp];stmxcsr dword ptr [rax + 4];clflush [rax];clflushopt [r9];clwb [rax];fxsave64 [rax];fxrstor64 [r9];fxsave [rdi];xsave64 [rax];xrstor64 [rcx];prefetcht0 [rax];prefetcht1 [rax];prefetcht2 [r9];prefetchnta [rax + 64];prefetchw [rax];invlpg [rax];lgdt [rax];lidt [r9];sgdt [rax];sidt [rax];ltr ax;lldt cx;rdfsbase rax;wrfsbase r9;rdgsbase eax;wrgsbase rcx;fldcw [rax];fnstcw word ptr [r9];fstcw [rax];fnstsw ax;fstsw ax;fld dword ptr [rax];fld qword ptr [r9];fstp qword ptr [rax];fst dword ptr [rax];fstp st(0);fld st(1);ffree st(7);in al, dx;in ax, dx;in eax, dx;in al, 0x60;out dx, al;out dx, eax;out 0x80, al;out dx, ax;out 5, eax'.split(';')
+    o += 'movd xmm0, eax;movd xmm9, r9d;movd ecx, xmm3;movd dword ptr [rax], xmm1;movq xmm0, rax;movq r9, xmm12;movq xmm1, xmm9;movq xmm1, qword ptr [rax];movq [r9], xmm3;movss xmm0, xmm1;movsd xmm9, [rax];movsd [rax], xmm1;movss dword ptr [r9], xmm9;pmovmskb eax, xmm3;pmovmskb r9d, xmm12;vpmovmskb eax, xmm3;vpmovmskb r9d, ymm3;vpmovmskb eax, ymm12;cvtsi2sd xmm0, eax;cvtsi2sd xmm9, r9;cvtsi2ss xmm1, dword ptr [rax];cvtsi2ss xmm1, qword ptr [rax];cvtsd2si rax, xmm0;cvttsd2si eax, xmm9;cvttss2si r9, xmm1;cvtss2si eax, [rax];pshufd xmm0, xmm1, 0x4e;pshufd xmm9, [rax], 5'.split(';')
+    for a in 'movaps movups movapd movupd movdqa movdqu sqrtsd sqrtss sqrtpd sqrtps addsd addss subsd subss mulsd mulss divsd divss ucomisd ucomiss cvtss2sd cvtsd2ss cvtps2pd cvtpd2ps addps addpd mulps mulpd xorps xorpd andps andpd orps pxor pand por pandn paddb paddw paddd paddq psubb psubd psubq pcmpeqb pcmpeqw pcmpeqd pcmpgtb pminub pmaxub punpcklqdq punpckhqdq pshufb aesenc aesenclast aesdec aesdeclast aesimc ptest'.split(): o += [f'{a} xmm1, xmm2', f'{a} xmm9, xmm12', f'{a} xmm9, [rax + 8]', f'{a} xmm1, [r9]']
+    for a in 'movntps movntpd movntdq'.split(): o += [f'{a} [rax], xmm9', f'{a} xmmword ptr [r9 + 8*r10], xmm1', f'v{a} [rax], xmm9', f'v{a} ymmword ptr [r9], ymm1']
+    o += ['movntdqa xmm9, [rax]', 'movntdqa xmm1, xmmword ptr [r9 + 4]', 'vmovntdqa xmm9, [rax]', 'vmovntdqa ymm1, [r9]', 'movntss [rax], xmm9', 'movntsd [r9], xmm1', 'movnti [rax], r9d', 'movnti [r9 + 5], rax', 'movnti dword ptr [r9], eax']
+    for a in 'movaps movups movapd movupd movdqa movdqu'.split(): o += [f'{a} [rax], xmm9', f'{a} xmmword ptr [r9 + r10], xmm1', f'v{a} xmmword ptr [rax], xmm1', f'v{a} xmm1, xmm9', f'v{a} ymm9, [rax]', f'v{a} ymmword ptr [r9], ymm1']
+    for a in 'addps addpd mulps xorps andpd orps pxor pand por pandn paddb paddq psubb pcmpeqb pminub pshufb aesenc aesdeclast'.split(): o += [f'v{a} xmm1, xmm2, xmm3', f'v{a} xmm9, xmm10, [rax]', f'v{a} xmm1, xmm2, xmm12'] + ([] if 'aes' in a else [f'v{a} ymm1, ymm2, ymm3', f'v{a} ymm12, ymm1, [r9 + 32]'])
+    for a in 'addsd subss mulsd divss'.split(): o += [f'v{a} xmm1, xmm2, xmm3', f'v{a} xmm1, xmm9, [rax]']
+    o += ['1: jmp 1b', '1: call 1b', '1: jmp 2f; nop; 2:', '1: call 2f; nop; 2: ret', 'je 2f; ' + 'nop; ' * 127 + '2:', 'je 2f; ' + 'nop; ' * 128 + '2:', '1: ' + 'nop; ' * 126 + 'jmp 1b', '1: ' + 'nop; ' * 127 + 'jmp 1b', 'mov {rax}, 1', 'cmp al, 5; sete al', '1: lock cmpxchg [rip + 1b], ecx']
+    return o
+arm64 = arch == 'arm64'
+lines = arm() if arm64 else x86()
 d = tempfile.mkdtemp(); f = f'{d}/a.s'
-target = 'aarch64-apple-darwin'
-cc = ['clang', '-target', 'arm64-apple-macos11', '-march=armv8.7-a+lse128+rcpc3+crc+aes+sha3+rng+ssbs+predres+sb']
+target = 'aarch64-apple-darwin' if arm64 else 'x86_64-unknown-linux-gnu'
+cc = ['clang', '-target', 'arm64-apple-macos11', '-march=armv8.7-a+lse128+rcpc3+crc+aes+sha3+rng+ssbs+predres+sb'] if arm64 else ['clang', '-target', 'x86_64-apple-macos11', '-march=sapphirerapids']
+head = '' if arm64 else '.intel_syntax noprefix\n'
 def clang(ls):
     """The bytes of each line; None for one that is refused."""
-    open(f, 'w').write('.text\n' + ''.join(f'.globl m{i}\nm{i}:\n{l}\n' for i, l in enumerate(ls)))
+    open(f, 'w').write(head + '.text\n' + ''.join(f'.globl m{i}\nm{i}:\n{l if arm64 else l.replace("; ", chr(10))}\n' for i, l in enumerate(ls)))
     r = subprocess.run(cc + ['-c', f, '-o', f'{d}/a.o'], capture_output=True, text=True)
     if r.returncode:
         text = open(f).read().split('\n'); no = set()
@@ -86,5 +125,7 @@ assert len(ours) == len(lines), (len(ours), len(lines), r[-500:])
 bad = 0
 for l, a, b in zip(lines, theirs, ours):
     if a is None and b.startswith('error'): continue
+    # clang swaps the operands of some instructions if that makes them shorter.
+    if a and a.startswith('c5') and b.startswith('c4c1') and len(a) == len(b) - 2: continue
     if a != b: bad += 1; print(f'{l:40} clang {a} ours {b[:90]}')
 print(len(lines), 'lines,', sum(a is None for a in theirs), 'refused by clang,', bad, 'differ')

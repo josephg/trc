@@ -1,40 +1,81 @@
 //! `asm!`: the text becomes machine code here, by an assembler of our own, see docs/design/simd.md.
 use crate::target::{Arch, Target};
 
-/// Of a register. `Low`: one of the first 16 vectors.
+/// Of a register. `Low`: one of the first 16 vectors, or of the first four registers of x86; `Clobber`: only its name may be given.
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Class { Reg, Vreg, Low, Const }
-pub fn class(t: &Target, s: &str) -> Option<Class> { match (t.arch, s) { (Arch::Arm64, "reg") => Some(Class::Reg), (Arch::Arm64, "vreg") => Some(Class::Vreg), (Arch::Arm64, "vreg_low16") => Some(Class::Low), _ => None } }
+pub enum Class { Reg, Vreg, Low, Byte, Abcd, Ymm, Clobber, Const }
+impl Class {
+    /// A register that is no vector?
+    pub fn general(self) -> bool { matches!(self, Class::Reg | Class::Byte | Class::Abcd) }
+}
+pub fn class(t: &Target, s: &str) -> Option<Class> {
+    Some(match (t.arch, s) {
+        (_, "reg") => Class::Reg, (Arch::Arm64, "vreg") => Class::Vreg, (Arch::Arm64, "vreg_low16") => Class::Low,
+        (Arch::X64, "reg_abcd") => Class::Abcd, (Arch::X64, "reg_byte") => Class::Byte, (Arch::X64, "xmm_reg") => Class::Vreg, (Arch::X64, "ymm_reg") => Class::Ymm,
+        _ => return None,
+    })
+}
+const X86: [&str; 8] = ["ax", "cx", "dx", "bx", "sp", "bp", "si", "di"];
 /// The register that is called `s`.
 pub fn register(t: &Target, s: &str) -> Result<(Class, u32), String> {
     let no = |m: &str| Err(format!("invalid register `{s}`: {m}"));
     let n = |p: &str| s.strip_prefix(p).filter(|n| !n.starts_with('0') || n.len() == 1).and_then(|n| n.parse::<u32>().ok());
-    if t.arch != Arch::Arm64 { return no("unknown register"); }
+    if t.arch == Arch::X64 {
+        let low = |s: &str| X86.iter().position(|x| *x == s).map(|i| i as u32);
+        match s {
+            "rsp" | "esp" | "sp" | "spl" => return no("the stack pointer cannot be used as an operand for inline asm"), "rbp" | "ebp" | "bp" | "bpl" => return no("the frame pointer cannot be used as an operand for inline asm"),
+            "rbx" | "ebx" | "bx" | "bl" | "bh" => return no("rbx is used internally by LLVM and cannot be used as an operand for inline asm"), "rip" | "eip" | "ip" => return no("the instruction pointer cannot be used as an operand for inline asm"),
+            "k0" => return no("the k0 AVX mask register cannot be used as an operand for inline asm"), "ah" | "ch" | "dh" => return Err(format!("unsupported: register `{s}` in `asm!`")),
+            "al" | "cl" | "dl" | "sil" | "dil" => return Ok((Class::Byte, ["al", "cl", "dl", "", "", "", "sil", "dil"].iter().position(|x| *x == s).unwrap() as u32)), _ => {}
+        }
+        if let Some(i) = low(s).or_else(|| s.strip_prefix(['r', 'e']).and_then(low)) { return Ok((Class::Reg, i)); }
+        if let Some(r) = s.strip_prefix('r') { let (c, r) = if let Some(r) = r.strip_suffix('b') { (Class::Byte, r) } else { (Class::Reg, r.strip_suffix(['w', 'd']).unwrap_or(r)) }; if let Some(i) = r.parse().ok().filter(|i| (8..16).contains(i)) { return Ok((c, i)); } }
+        if let Some(i) = n("xmm").filter(|i| *i < 16) { return Ok((Class::Vreg, i)); }
+        if let Some(i) = n("ymm").filter(|i| *i < 16) { return Ok((Class::Ymm, i)); }
+        if n("k").or_else(|| n("mm")).or_else(|| n("tmm")).or_else(|| s.strip_prefix("st(").and_then(|s| s.strip_suffix(')')?.parse().ok())).is_some_and(|i| i < 8) || n("xmm").or_else(|| n("ymm")).or_else(|| n("zmm")).is_some_and(|i| i < 32) { return Ok((Class::Clobber, 0)); }
+        return no("unknown register");
+    }
     match s {
         "sp" | "wsp" => return no("the stack pointer cannot be used as an operand for inline asm"), "xzr" | "wzr" => return no("the zero register cannot be used as an operand for inline asm"),
         "x29" | "fp" | "w29" => return no("the frame pointer cannot be used as an operand for inline asm"), "x19" | "w19" => return no("x19 is used internally by LLVM and cannot be used as an operand for inline asm"),
-        "x18" | "w18" if t.os == "macos" => return no("x18 is a reserved register on this target"), "lr" => return Ok((Class::Reg, 30)), _ => {}
+        "x18" | "w18" if t.os == "macos" => return no("x18 is a reserved register on this target"), "lr" => return Ok((Class::Reg, 30)), "ffr" => return Ok((Class::Clobber, 0)), _ => {}
     }
     if let Some(i) = n("x").or_else(|| n("w")).filter(|i| *i < 31) { return Ok((Class::Reg, i)); }
     if let Some(i) = ["v", "b", "h", "s", "d", "q"].iter().find_map(|p| n(p)).filter(|i| *i < 32) { return Ok((if i < 16 { Class::Low } else { Class::Vreg }, i)); }
+    if n("p").is_some_and(|i| i < 16) { return Ok((Class::Clobber, 0)); }
     no("unknown register")
 }
 /// Those to choose from. The caller of a fn keeps nothing in any of them.
 pub fn pool(t: &Target, c: Class) -> &'static [u32] {
+    const V: &[u32] = &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15];
     match (t.arch, c) {
         (Arch::Arm64, Class::Reg) => &[8, 9, 10, 11, 12, 13, 14, 15, 0, 1, 2, 3, 4, 5, 6, 7, 17, 16, 20, 21, 22, 23, 24, 25, 26, 27, 28],
         (Arch::Arm64, Class::Vreg) => &[16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15],
-        (Arch::Arm64, Class::Low) => &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15],
+        (Arch::X64, Class::Reg | Class::Byte) => &[0, 1, 2, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15],
+        (Arch::X64, Class::Abcd) => &[0, 1, 2],
+        (_, Class::Low | Class::Vreg | Class::Ymm) => V,
         _ => &[],
     }
 }
 /// Does a fn have to give it back as it was?
-pub fn kept(t: &Target, c: Class, r: u32) -> bool { t.arch == Arch::Arm64 && if c == Class::Reg { (19..31).contains(&r) } else { (8..16).contains(&r) } }
+pub fn kept(t: &Target, c: Class, r: u32) -> bool { if t.arch == Arch::X64 { c.general() && r > 11 } else if c == Class::Reg { (19..31).contains(&r) } else { (8..16).contains(&r) } }
+/// Bytes for each operand in the block of memory.
+pub fn slot(t: &Target) -> u32 { if t.arch == Arch::X64 { 32 } else { 16 } }
 /// What it is called in the text, with the modifier `m`.
 pub fn regname(t: &Target, c: Class, r: u32, m: Option<char>) -> Result<String, String> {
-    match (t.arch, c, m) {
-        (Arch::Arm64, Class::Reg, None | Some('x')) => Ok(if r == 30 { "lr".into() } else { format!("x{r}") }), (Arch::Arm64, Class::Reg, Some('w')) => Ok(format!("w{r}")),
-        (Arch::Arm64, Class::Vreg | Class::Low, None | Some('v')) => Ok(format!("v{r}")), (Arch::Arm64, Class::Vreg | Class::Low, Some(m @ ('b' | 'h' | 's' | 'd' | 'q'))) => Ok(format!("{m}{r}")),
+    if t.arch == Arch::X64 {
+        let i = r as usize;
+        let byte = if r > 7 { format!("r{r}b") } else { ["al", "cl", "dl", "bl", "spl", "bpl", "sil", "dil"][i].to_string() };
+        return Ok(match (c, m) {
+            (Class::Reg | Class::Abcd, None | Some('r')) => if r > 7 { format!("r{r}") } else { format!("r{}", X86[i]) }, (Class::Reg | Class::Abcd, Some('e')) => if r > 7 { format!("r{r}d") } else { format!("e{}", X86[i]) },
+            (Class::Reg | Class::Abcd, Some('x')) => if r > 7 { format!("r{r}w") } else { X86[i].to_string() }, (Class::Reg | Class::Abcd, Some('l')) | (Class::Byte, None) => byte, (Class::Abcd, Some('h')) => ["ah", "ch", "dh"][i].to_string(),
+            (Class::Vreg, None) | (Class::Vreg | Class::Ymm, Some('x')) => format!("xmm{r}"), (Class::Ymm, None) | (Class::Vreg | Class::Ymm, Some('y')) => format!("ymm{r}"), (Class::Vreg | Class::Ymm, Some('z')) => format!("zmm{r}"),
+            _ => return Err("invalid asm template modifier for this register class".into()),
+        });
+    }
+    match (c, m) {
+        (Class::Reg, None | Some('x')) => Ok(if r == 30 { "lr".into() } else { format!("x{r}") }), (Class::Reg, Some('w')) => Ok(format!("w{r}")),
+        (Class::Vreg | Class::Low, None | Some('v')) => Ok(format!("v{r}")), (Class::Vreg | Class::Low, Some(m @ ('b' | 'h' | 's' | 'd' | 'q'))) => Ok(format!("{m}{r}")),
         _ => Err("invalid asm template modifier for this register class".into()),
     }
 }
@@ -107,6 +148,7 @@ fn lines(t: &Target, text: &str) -> Result<Vec<Line>, String> {
 /// The code of `text`.
 pub fn assemble(t: &Target, text: &str) -> Result<Vec<u8>, String> {
     let l = lines(t, text)?;
+    let mut long = vec![t.arch != Arch::X64; l.len()];
     let mut at = vec![0usize; l.len() + 1];
     let mut out = vec![];
     // Where a label is that a line names, from its own start on.
@@ -119,21 +161,24 @@ pub fn assemble(t: &Target, text: &str) -> Result<Vec<u8>, String> {
     };
     // The first time around the distances are not known; on x86-64 jumps are as short as they can be, so again until nothing moves.
     for round in 0.. {
-        let old = at.clone();
+        let (old, mut moved) = (at.clone(), false);
         out.clear();
         for (i, x) in l.iter().enumerate() {
             at[i] = out.len();
             if x.op.is_empty() { continue; }
             if x.op.starts_with('.') { directive(t, x, &mut out)?; continue; }
-            let to = |s: &str| if round == 0 { find(i, s, &at).map(|_| 0) } else { find(i, s, &old).map(|d| d + old[i] as i64 - at[i] as i64) };
-            match t.arch {
-                Arch::Arm64 => { let args: Vec<String> = x.args.iter().map(|a| a.to_ascii_lowercase()).collect(); let _ = &args; out.extend(crate::asm_arm::one(&x.op, if matches!(x.op.as_str(), "b" | "bl" | "cbz" | "cbnz" | "tbz" | "tbnz" | "adr") || x.op.starts_with("b.") { &x.args } else { &args }, &|s| find(i, s, if round == 0 { &at } else { &old }).map(|d| if round == 0 { 0 } else { d }))?.to_le_bytes()); let _ = to; }
-                _ => return Err("unsupported: `asm!` for this target".into()),
+            let to = |s: &str| if round == 0 { find(i, s, &at).map(|_| 0) } else { find(i, s, &old) };
+            if t.arch == Arch::X64 {
+                match crate::asm_x86::one(&x.op, &x.args, !long[i], &to) { Err(e) if e == "far" => { long[i] = true; moved = true; out.extend(crate::asm_x86::one(&x.op, &x.args, false, &to)?); } r => out.extend(r?) }
+                continue;
             }
+            let jump = matches!(x.op.as_str(), "b" | "bl" | "cbz" | "cbnz" | "tbz" | "tbnz" | "adr") || x.op.starts_with("b.");
+            let args: Vec<String> = x.args.iter().map(|a| if jump { a.clone() } else { a.to_ascii_lowercase() }).collect();
+            out.extend(crate::asm_arm::one(&x.op, &args, &to)?.to_le_bytes());
         }
         at[l.len()] = out.len();
-        if round > 0 && at == old { break; }
-        if round > 20 { return Err("labels do not come to rest".into()); }
+        if round > 0 && at == old && !moved { break; }
+        if round > 50 { return Err("labels do not come to rest".into()); }
     }
     Ok(out)
 }

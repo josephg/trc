@@ -2922,12 +2922,15 @@ impl<'g> Fx<'g> {
         if self.incl { self.note_value(r); }
         r = self.rv(r);
         if t == k::EQ { r = self.coerce(r, lty); }
+        // Only the value says what is there: `*p.cast() = 1u8`.
+        let (lty, agg, var) = if lty & LOCAL != 0 && t == k::EQ { let l = self.sh(lty); (l, self.cls(l) == Cls::Agg, true) } else { (lty, agg, var) };
         if agg { if let M(p, o) = r.v() { if !clean && (rk(p) != ADDR || var) { let d = self.memlocal(lty); self.copy(lty, d.p, 0, p, o); r.set_v(M(d.p, 0)); } } }
         let t1 = self.pos();
         let pl = if clean { let _ = t0; e } else {
             let m = if DR { self.due() } else { 0 };
             if DR { if let M(p, o) = r.v() { self.part(lty, p, o); } }
             let end = std::mem::replace(&mut self.p, p0); let e = self.binary1::<DR>(1, NONE, ND); self.p = end;
+            if e.ty() & LOCAL != 0 { let t = self.sh(e.ty()); if self.is_var(t) { self.unify(t, lty); } }
             if DR { self.land(m); path = self.path_at(e); }
             e
         };
@@ -3694,7 +3697,7 @@ impl<'g> Fx<'g> {
         if (f as u32) < NBF || fun.tr == DROP + 1 && !(if self.g.in_core(self.module) { self.trown == DROP } else { self.of_lib() }) || fun.tr == CLONE + 1 && self.g.traits[CLONE as usize].f0 == f as u32 { if fun.tr == DROP + 1 { self.explicit_drop(); } return self.clone_(base, ret, dst); }
         if fun.intr != 0 { if let Some(e) = self.intrinsic(fun, ret, base, gv) { return e; } if fun.body == 0 && !self.has_simd(fun) { return self.no_body(fun, ret, base); } }
         let target = if fun.np == 0 { f as u32 } else { let a = self.b.gargs.len() as u32; for i in 0..fun.np as u32 { let v = self.ltl[(gv + i) as usize]; self.b.gargs.push(v); } self.b.gcalls.push((f as u32, a, fun.np as u32)); GENF | (self.b.gcalls.len() as u32 - 1) };
-        let how = if fun.cabi { CCALL | self.c_open(fun) as u32 } else if fun.intr == intr::OTHER { SIMDC } else { 0 };
+        let how = if fun.cabi { CCALL | self.c_open(fun) as u32 } else if fun.intr == intr::OTHER { SIMDC | self.level() } else { 0 };
         // Which fn of a trait it is may only be known later.
         let track = self.g.loud && (fun.track || fun.tr != 0 && fun.tr & IMPLF == 0);
         let e = self.emit_call(target, ret, base, dst, how);
@@ -3714,7 +3717,7 @@ impl<'g> Fx<'g> {
         else if c == Cls::Agg { if dst.p != NOREF { sret = self.addr(dst.p, dst.off); } else { let d = self.memlocal(ret); sret = d.p; res = M(d.p, 0); } self.u(sret); }
         let x = self.b.extra.len() as u32;
         let n = self.args.len() - base;
-        self.b.extra.extend([n as u32 | how & (CCALL | SIMDC) | if gret { GRET } else { 0 }, sret]);
+        self.b.extra.extend([n as u32 | how & (CCALL | SIMDC | 15 << LEVEL) | if gret { GRET } else { 0 }, sret]);
         for i in 0..n {
             let (a, t0) = self.args[base + i];
             if t0 < ARGT { self.hz(a, t0); }

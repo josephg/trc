@@ -9,8 +9,9 @@ struct Op { tk: u32, name: Option<u32>, class: Class, reg: Option<u32>, ins: boo
 /// What `options` may say.
 const OPTIONS: [&str; 9] = ["pure", "nomem", "readonly", "preserves_flags", "noreturn", "nostack", "att_syntax", "raw", "may_unwind"];
 const PURE: u32 = 1; const NOMEM: u32 = 2; const READONLY: u32 = 4; const NORETURN: u32 = 16; const ATT: u32 = 64; const RAW: u32 = 128; const UNWIND: u32 = 256;
-/// Bytes for each operand in the block.
-const SLOT: u32 = 16;
+
+/// 0: a general register, 1: a vector, 2: one of 256 bits.
+fn bank(c: Class) -> u32 { if c.general() { 0 } else if c == Class::Ymm { 2 } else { 1 } }
 
 impl Fx<'_> {
     #[cold]
@@ -19,9 +20,10 @@ impl Fx<'_> {
         let g = self.g;
         let tk = self.p;
         let t = g.target;
+        let slot = crate::asm::slot(t);
         self.risky("use of inline assembly", tk);
         if self.cmode || self.kctx { self.err("inline assembly is not allowed in constant functions"); }
-        if !matches!(t.arch, Arch::Arm64) { self.err("unsupported: `asm!` for this target"); }
+        if !matches!(t.arch, Arch::Arm64 | Arch::X64) { self.err("unsupported: `asm!` for this target"); }
         self.p += 1;
         let end = self.p + (self.t() >> 6);
         self.p += 1;
@@ -31,7 +33,7 @@ impl Fx<'_> {
         if self.p == end { self.err("requires at least a template string argument"); }
         self.x.module = self.module;
         self.x.live = self.scope[*g.nsym];
-        while self.p < end && (text.is_empty() || self.texts(self.p)) {
+        while self.p < end && (text.is_empty() || self.asm_string(self.p)) {
             if !text.is_empty() { text.push(b'\n'); }
             self.p = self.x.piece(self.p, false, &mut text);
             if text.is_empty() { text.push(b'\n'); }
@@ -40,7 +42,7 @@ impl Fx<'_> {
         let text = String::from_utf8_lossy(&text).to_string();
         let commas = { let (mut q, mut n) = (self.p, 1); while q < end { let t = g.tok(q); if matches!(t & 63, k::LP | k::LB | k::LC) { q += t >> 6; } else if t == k::COMMA { n += 1; } q += 1; } n };
         // One for each, and one to save the register in.
-        let block = self.memlocal(g.intern(Tk::Array(t::U128, (2 * commas * (SLOT / 16)).max(1))));
+        let block = self.memlocal(g.intern(Tk::Array(t::U128, (2 * commas * (slot / 16)).max(1))));
         let (mut ops, mut opts, mut abi): (Vec<Op>, u32, bool) = (vec![], 0, false);
         while self.p < end {
             let at = self.p;
@@ -72,12 +74,12 @@ impl Fx<'_> {
                     self.p = e + 1;
                 }
                 "in" | "out" | "lateout" | "inout" | "inlateout" => {
-                    let mut o = Op { tk: at, name, class: Class::Reg, reg: None, ins: w.starts_with("in"), out: w.ends_with("out"), late: w.ends_with("lateout"), ty: NONE, val: None, to: None, used: false, at: ops.len() as u32 * SLOT, named: false };
+                    let mut o = Op { tk: at, name, class: Class::Reg, reg: None, ins: w.starts_with("in"), out: w.ends_with("out"), late: w.ends_with("lateout"), ty: NONE, val: None, to: None, used: false, at: ops.len() as u32 * slot, named: false };
                     if self.t() & 63 != k::LP { self.err("expected `(`"); }
                     let e = self.p + (self.t() >> 6);
                     self.p += 1;
                     let q = self.p;
-                    if self.texts(self.p) {
+                    if self.asm_string(self.p) {
                         if name.is_some() { fail(at, "explicit register arguments cannot have names"); }
                         let mut s = vec![];
                         self.p = self.x.piece(self.p, false, &mut s);
@@ -149,13 +151,13 @@ impl Fx<'_> {
         if self.dead { return if has(NORETURN) { Self::never() } else { Self::unit() }; }
         let code = assemble(t, &text).unwrap_or_else(|m| fail(tk, if m.starts_with("unsupported") { m } else { format!("in `asm!`: {m}") }));
         // The registers to load, to store, and to keep: each with its place.
-        let one = |o: &Op| o.reg.unwrap() | (o.class as u32) << 8 | o.at << 16;
+        let one = |o: &Op| o.reg.unwrap() | bank(o.class) << 8 | o.at << 16; // Register, class, place.
         let mut lists: [Vec<u32>; 3] = Default::default();
         for (i, o) in ops.iter().enumerate() {
-            let Some(r) = o.reg else { continue };
+            let Some(r) = o.reg.filter(|_| o.class != Class::Clobber) else { continue };
             if o.ins { lists[0].push(one(o)); }
             if o.to.is_some() { lists[1].push(one(o)); }
-            if o.out && crate::asm::kept(t, o.class, r) && !has(NORETURN) { lists[2].push(r | (o.class as u32) << 8 | (ops.len() + i) as u32 * SLOT << 16); }
+            if o.out && crate::asm::kept(t, o.class, r) && !has(NORETURN) { lists[2].push(r | bank(o.class) << 8 | (ops.len() + i) as u32 * slot << 16); }
         }
         let mut bytes: Vec<u8> = lists.iter().flat_map(|l| (l.len() as u32).to_le_bytes()).collect();
         for w in lists.iter().flatten() { bytes.extend(w.to_le_bytes()); }
@@ -170,6 +172,8 @@ impl Fx<'_> {
         for o in &ops { if let Some(pl) = o.to { let v = E::new(pl.ty(), L(block.p, o.at)); let v = if self.is_var(pl.ty()) { E::new(pl.ty(), S(self.s(v))) } else { self.rv(v) }; let path = if self.dr { self.path_at(pl) } else { NONE }; self.assign(pl, v); if self.dr { self.filled(path); } } }
         Self::unit()
     }
+    /// Is what starts at `q` a string, or a macro that gives one?
+    fn asm_string(&self, mut q: u32) -> bool { while self.g.tok(q) & 63 == k::NTO { q += 1; } matches!(self.g.tok(q) & 63, k::STR | k::MACID) }
     fn asm_fn(&self) -> Option<u32> {
         let g = self.g;
         let s = g.syms.find("asm_")?;
@@ -205,7 +209,13 @@ impl Fx<'_> {
         let ok = if mods(x) != 0 { !g.is_fat(x) && (input || matches!(g.deref(x).0, CPTR | MPTR)) } else { is_int(x) || matches!(x, t::F32 | t::F64) || v.is_some() || matches!(g.tys[x as usize], Tk::FnPtr(_)) };
         if !ok { fail(q, format!("cannot use value of type `{}` for inline assembly", g.tyname(ty))); }
         let z = g.layout(x).size;
-        let fits = match c { Class::Reg => v.is_none() && z <= g.pw, Class::Vreg | Class::Low => z <= 16 && z != 0 && (v.is_some() || z < 16), Class::Const => false };
+        let x86 = g.target.arch == Arch::X64;
+        let fits = match c {
+            Class::Reg | Class::Abcd => v.is_none() && z <= g.pw && !(x86 && z == 1), Class::Byte => v.is_none() && z == 1,
+            Class::Vreg | Class::Low | Class::Ymm => z <= if c == Class::Ymm { 32 } else { 16 } && if v.is_some() { z > if x86 { 15 } else { 7 } } else { (if x86 { 4 } else { 1 }..16).contains(&z) },
+            Class::Const => false,
+            Class::Clobber => fail(q, "this register can only be used as a clobber"),
+        };
         if !fits { fail(q, format!("type `{}` cannot be used with this register class", g.tyname(ty))); }
     }
     /// Those named come first, then the others get what is left.
@@ -213,7 +223,7 @@ impl Fx<'_> {
         let t = self.g.target;
         for i in 0..ops.len() { for j in 0..i {
             let (a, b) = (&ops[j], &ops[i]);
-            if a.reg.is_none() || a.reg != b.reg || (a.class == Class::Reg) != (b.class == Class::Reg) { continue; }
+            if a.reg.is_none() || a.reg != b.reg || a.class.general() != b.class.general() || a.class == Class::Clobber { continue; }
             // One that goes in and one that comes out late may share it.
             if a.ins && !a.out && b.late && !b.ins || b.ins && !b.out && a.late && !a.ins { continue; }
             let n = crate::asm::regname(t, a.class, a.reg.unwrap(), None).unwrap();
@@ -222,7 +232,7 @@ impl Fx<'_> {
         for i in 0..ops.len() {
             if ops[i].reg.is_some() || ops[i].class == Class::Const { continue; }
             let c = ops[i].class;
-            let free = |strict: bool| crate::asm::pool(t, c).iter().copied().find(|r| !ops.iter().any(|o| o.reg == Some(*r) && (o.class == Class::Reg) == (c == Class::Reg)
+            let free = |strict: bool| crate::asm::pool(t, c).iter().copied().find(|r| !ops.iter().any(|o| o.reg == Some(*r) && o.class != Class::Clobber && o.class.general() == c.general()
                 && (strict || !(o.ins && !o.out && ops[i].late && !ops[i].ins || ops[i].ins && !ops[i].out && o.late && !o.ins))));
             let Some(r) = free(true).or_else(|| free(false)) else { fail(ops[i].tk, "inline assembly requires more registers than available") };
             ops[i].reg = Some(r);

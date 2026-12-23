@@ -29,7 +29,7 @@ fn llvm(n: &str) -> Row {
 /// Has a call of LLVM's `n` code here?
 pub fn knows(n: &str) -> bool { llvm(n).is_some() }
 /// `.v16u8`
-fn types(g: &G, t: Ty) -> Option<String> {
+pub fn types(g: &G, t: Ty) -> Option<String> {
     let (e, n) = g.vector(t)?;
     let k = g.layout(e).kind;
     if n as u64 * (8 << (k & 3)) != g.layout(t).size as u64 * 8 { return None; }
@@ -37,18 +37,9 @@ fn types(g: &G, t: Ty) -> Option<String> {
 }
 const LQ: u32 = 0x3cc0_0000; const SQ: u32 = 0x3c80_0000;
 
-impl Cg<Arm64> {
-    /// Moves `size` bytes, a power of two up to 16, between `v` and memory.
-    fn vmem(&mut self, store: bool, size: u32, v: u32, n: u32, off: i32) {
-        if size < 16 { return self.mem(store, size.trailing_zeros() as u8, 32 + v, n, off); }
-        let op = if store { SQ } else { LQ } | v;
-        if off >= 0 && off & 15 == 0 && off < 65536 { return self.code.w(op | 1 << 24 | n << 5 | (off as u32 >> 4) << 10 & 0x003f_fc00); }
-        if (-256..256).contains(&off) { return self.code.w(op | n << 5 | (off as u32 & 511) << 12); }
-        self.addi(Self::SRET, n, off as i64);
-        self.code.w(op | 1 << 24 | Self::SRET << 5);
-    }
+impl<I> Cg<I> where Cg<I>: Emit {
     /// The number that is operand `r`, if it is constant in this instance.
-    fn constant(&self, g: &G, b: &Ir, r: Ref) -> Option<i64> {
+    pub fn constant(&self, g: &G, b: &Ir, r: Ref) -> Option<i64> {
         if let Some(v) = b.cval(r) { return Some(v); }
         if rk(r) != TMP { return None; }
         let k = b.insts[ri(r)];
@@ -57,7 +48,7 @@ impl Cg<Arm64> {
         Some(g.kinsts[crate::ceval::inst(g, k.a, res(g, b.ltres, k.b)) as usize].val)
     }
     /// The bytes of the constant at address `r`.
-    fn bytes<'a>(&self, g: &'a G, b: &Ir, r: Ref, i: usize) -> Option<&'a [u8]> {
+    pub fn bytes<'a>(&self, g: &'a G, b: &Ir, r: Ref, i: usize) -> Option<&'a [u8]> {
         let o = match rk(r) {
             // An argument is a copy.
             ADDR => { let j = (0..i).rev().find(|j| { let x = b.insts[*j]; matches!(x.op, op::COPY | op::FILL) && b.extra[x.a as usize] == r })?; let x = b.insts[j]; let e = &b.extra[x.a as usize..]; return if x.op == op::COPY && (e[1], e[3]) == (0, 0) && rk(e[2]) != ADDR { self.bytes(g, b, e[2], j) } else { None }; }
@@ -68,6 +59,17 @@ impl Cg<Arm64> {
         };
         let o = unsafe { &*g.objs[o as usize] };
         (o.unset.is_empty() && !o.var).then_some(&o.bytes[..])
+    }
+}
+impl Cg<Arm64> {
+    /// Moves `size` bytes, a power of two up to 16, between `v` and memory.
+    fn vmem(&mut self, store: bool, size: u32, v: u32, n: u32, off: i32) {
+        if size < 16 { return self.mem(store, size.trailing_zeros() as u8, 32 + v, n, off); }
+        let op = if store { SQ } else { LQ } | v;
+        if off >= 0 && off & 15 == 0 && off < 65536 { return self.code.w(op | 1 << 24 | n << 5 | (off as u32 >> 4) << 10 & 0x003f_fc00); }
+        if (-256..256).contains(&off) { return self.code.w(op | n << 5 | (off as u32 & 511) << 12); }
+        self.addi(Self::SRET, n, off as i64);
+        self.code.w(op | 1 << 24 | Self::SRET << 5);
     }
     /// The call at `i`, if it is one of those; else nothing has been done.
     #[cold]

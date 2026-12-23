@@ -178,7 +178,7 @@ impl Fx<'_> {
         Some((vec![Piece::Text(text)], vec![], vec![]))
     }
     /// Is what starts at `q` a string literal, or a macro that gives one?
-    pub(super) fn texts(&self, mut q: u32) -> bool {
+    fn texts(&self, mut q: u32) -> bool {
         while self.g.tok(q) & 63 == k::NTO { q += 1; }
         let t = self.g.tok(q);
         t & 63 == k::STR && !matches!(self.g.tok(q + 1) & 63, k::DOT | k::LB) || t & 63 == k::MACID && matches!(self.g.name(t >> 6), "concat" | "stringify" | "include_str" | "env" | "file" | "module_path")
@@ -469,7 +469,9 @@ impl Fx<'_> {
     #[cold]
     /// Does the target have an instruction for this one of LLVM's?
     #[cold]
-    pub(super) fn has_simd(&self, fun: &Func) -> bool { self.g.target.arch == crate::target::Arch::Arm64 && self.g.llvm_name(fun).is_some_and(crate::neon::knows) }
+    pub(super) fn has_simd(&self, fun: &Func) -> bool { self.g.llvm_name(fun).is_some_and(|n| match self.g.target.arch { crate::target::Arch::Arm64 => crate::neon::knows(n), crate::target::Arch::X64 => crate::sse::knows(n), _ => false }) }
+    /// The vector instructions of x86-64 that this fn may use: 0 SSE2, 1 SSSE3, 2 SSE4.1, 3 SSE4.2, 4 AVX, 5 AVX2, and 8 more with FMA.
+    pub(super) fn level(&self) -> u32 { if self.g.target.arch == crate::target::Arch::X64 { self.g.level(self.cur) << LEVEL } else { 0 } }
     pub(super) fn no_body(&mut self, fun: &Func, ret: Ty, base: usize) -> E {
         let text = format!("unsupported: intrinsic `{}`", self.g.llvm_name(fun).unwrap_or(self.g.name(fun.name)));
         if !crate::inside() || !self.g.in_core(self.module) { self.err(text); }

@@ -1,0 +1,314 @@
+//! x86-64: calls of `simd_*` intrinsics and of LLVM's names in core_arch that are one instruction or a few, as neon.rs has them for arm64.
+use crate::{cg::*, glob::*, ir::*, neon::types, x64::X64};
+
+/// Made by tools/simdtab_x86.py, which says what is in it.
+static TABLE: &str = include_str!("sse.txt");
+/// Has a call of LLVM's `n` code here?
+pub fn knows(n: &str) -> bool { rows(n.strip_prefix("llvm.").unwrap_or(n), ".").next().is_some() }
+/// Kinds of operands and result, level, bytes: all that `name` has for `types`.
+fn rows<'a>(name: &'a str, types: &'a str) -> impl Iterator<Item = (&'static str, &'static str, &'static str)> + 'a {
+    TABLE.lines().filter(move |l| l.strip_prefix(name).is_some_and(|r| r.starts_with(' '))).filter_map(move |l| {
+        let mut w = l.split(' ');
+        let kinds = w.nth(1)?;
+        while let Some(t) = w.next() { let (level, code) = (w.next()?, w.next()?); if t == types { return Some((kinds, level, code)); } }
+        None
+    })
+}
+const SP: u32 = 4; const CX: u32 = 1;
+
+impl Cg<X64> {
+    pub fn simd1(&mut self, g: &G, b: &Ir, i: usize) -> bool {
+        let done = self.simd2(g, b, i);
+        if done { return true; }
+        let c = b.insts[i].a;
+        let fun = &g.fns[if c & GENF == 0 { c } else { b.gcalls[(c & !GENF) as usize].0 } as usize];
+        if *crate::DUMP && g.name(fun.name).starts_with("simd_") { eprintln!("in Rust: {} {:?}", g.name(fun.name), crate::cabi::callee(g, b, c).0.iter().map(|t| g.tyname(*t)).collect::<Vec<_>>()); }
+        if fun.body == 0 { fail(fun.sig, format!("unsupported: intrinsic `{}` with these operands", g.llvm_name(fun).unwrap_or(g.name(fun.name)))); }
+        false
+    }
+    fn simd2(&mut self, g: &G, b: &Ir, i: usize) -> bool {
+        let ins = b.insts[i];
+        let x = ins.b as usize;
+        let n = (b.extra[x] & NARGS) as usize;
+        let f = if ins.a & GENF == 0 { ins.a } else { b.gcalls[(ins.a & !GENF) as usize].0 };
+        let fun = &g.fns[f as usize];
+        let name = g.name(fun.name);
+        if name == "asm_" { return self.asm(g, b, i); }
+        if fun.body != 0 && !name.starts_with("simd_") { return false; }
+        let (ps, ret, _) = crate::cabi::callee(g, b, ins.a);
+        if ps.len() != n { return false; }
+        let level = b.extra[x] >> LEVEL & 15;
+        // Reference, and the kind of a number that is in memory there.
+        let args: Vec<(Ref, u8)> = (0..n).map(|j| { let t = if ins.op == op::CALLG { b.extra[x + 2 + n + j] } else { NONE }; (b.extra[x + 2 + j], if t == NONE { 0 } else { let t = g.inner(res(g, b.ltres, t)); g.layout(t).kind }) }).collect();
+        let sret = b.extra[x + 1];
+        let number = |t: Ty| g.layout(g.inner(t)).kind;
+        let special = match name { "simd_shuffle" => Some(self.shuffle(g, b, i, &ps, ret, &args, sret, level & 7)), "simd_extract" | "simd_extract_dyn" => Some(self.extract(g, b, &ps, ret, &args)), "simd_insert" | "simd_insert_dyn" => Some(self.insert(g, b, &ps, &args, sret, level & 7)), _ => None };
+        if let Some(done) = special { if done { self.simd_end(g, b, i, ret, sret); } return done; }
+        let llvm = g.llvm_name(fun);
+        let key = if llvm.is_some() { ".".to_string() } else {
+            let t = match name {
+                "simd_splat" => types(g, ret), "simd_cast" | "simd_as" => types(g, ret).and_then(|r| Some(r + &types(g, *ps.first()?)?)),
+                "simd_select" => ps.first().filter(|p| g.layout(**p).size == g.layout(ret).size).and_then(|_| types(g, ret)), _ => ps.first().and_then(|p| types(g, *p)),
+            };
+            let Some(t) = t else { return false }; t
+        };
+        let name = llvm.map_or(name, |n| n.strip_prefix("llvm.").unwrap_or(n));
+        // The first row whose numbers are there.
+        let Some((kinds, code, y, num)) = rows(name, &key).find_map(|(kinds, need, code)| {
+            let y = need.ends_with('y');
+            let need: u32 = need.trim_end_matches('y').parse().unwrap();
+            if llvm.is_none() && if need == 6 { level & 8 == 0 } else { level & 7 < need && !(need == 4 && level & 8 != 0) } { return None; }
+            let mut num = None;
+            let k = kinds.split_once('>').unwrap().0;
+            if k.len() != n { return None; }
+            for (j, c) in k.bytes().enumerate() {
+                match c {
+                    b'v' | b'x' | b'_' => {}
+                    b'k' => { let (e, m) = g.vector(ps[j])?; let l = g.layout(e).size; let _ = m; num = Some(self.lanes(g, b, args[j].0, i, l as usize).filter(|v| (0..l as i64 * 8).contains(v))?); }
+                    b'i' => num = Some(self.constant(g, b, args[j].0)?), b'j' => num = Some(self.constant(g, b, args[j].0).filter(|v| (0..8).contains(v))?),
+                    c => { self.constant(g, b, args[j].0).filter(|v| *v == (c - b'0') as i64)?; }
+                }
+            }
+            Some((kinds, code, y, num))
+        }) else { return false };
+        let (kinds, to) = kinds.split_once('>').unwrap();
+        // A number where a vector should come out, or the other way around.
+        if to == "x" && number(ret) == 0 || to == "v" && number(ret) == 0 && sret == NOREF || to == "t" && sret == NOREF { return false; }
+        let mut v = 0;
+        for (j, c) in kinds.bytes().enumerate().filter(|c| c.1 == b'v') {
+            let (a, k) = args[j];
+            let _ = c;
+            if k != 0 { let (n, o) = self.base(b, a, Self::A); self.vmem(false, 1 << (k & 3), v, n, o); }
+            else if number(ps[j]) != 0 { let r = self.reg(b, a, Self::A); self.mov(32 + v, r); }
+            else { let (n, o) = self.base(b, a, Self::A); self.vmem(false, g.layout(ps[j]).size, v, n, o); }
+            v += 1;
+        }
+        let mut to_ = [Self::A, Self::B, CX].into_iter();
+        for (j, c) in kinds.bytes().enumerate() {
+            let (a, k) = args[j];
+            match c {
+                b'v' => {}
+                b'x' => { let r = to_.next().unwrap(); if k != 0 { let (n, o) = self.base(b, a, r); self.mem(false, k, r, n, o); } else { let s = self.reg(b, a, r); self.mov(r, s); } }
+                _ => self.drop1(b, a),
+            }
+        }
+        for c in code.as_bytes().chunks(2) { let c = if c == b"ii" { num.unwrap_or(0) as u8 } else { u8::from_str_radix(std::str::from_utf8(c).unwrap(), 16).unwrap() }; self.e(c as u64, 1); }
+        match to {
+            "-" | "x" => {}
+            "t" => { let (r, o) = self.base(b, sret, CX); for (i, s) in [Self::A, Self::B].into_iter().enumerate() { let t = g.tuple_of(ret)[i]; self.mem(true, g.layout(t).kind, s, r, o + g.field_off(ret, i as u32) as i32); } }
+            _ => { let k = number(ret); if k != 0 { self.mov(Self::A, 32); } else { let (r, o) = self.base(b, sret, Self::A); self.vmem(true, g.layout(ret).size, 0, r, o); } }
+        }
+        if y { self.e(0x77f8c5, 3); }
+        self.simd_end(g, b, i, ret, sret);
+        true
+    }
+    /// The number that all lanes of `z` bytes of the vector at `r` are.
+    fn lanes(&self, g: &G, b: &Ir, r: Ref, i: usize, z: usize) -> Option<i64> {
+        if let Some(l) = self.bytes(g, b, r, i) { let n = |c: &[u8]| c.iter().rev().fold(0i64, |r, b| r << 8 | *b as i64); let v = n(&l[..z]); return l.chunks(z).all(|c| n(c) == v).then_some(v); }
+        // Back to where it was made, if there is no way around.
+        let mut r = r;
+        for j in (0..i).rev() {
+            let x = b.insts[j];
+            match x.op {
+                op::LABEL | op::JMP | op::BRT | op::BRF | op::TRAP | op::RET | op::RETG => return None,
+                op::COPY => { let e = &b.extra[x.a as usize..]; if e[0] == r { if (e[1], e[3]) != (0, 0) || rk(e[2]) != ADDR { return None; } r = e[2]; } else if rk(e[0]) != ADDR { return None; } }
+                op::FILL => { let e = &b.extra[x.a as usize..]; if e[0] == r || rk(e[0]) != ADDR { return None; } }
+                op::STORE | op::PADD => if x.a == r || x.op == op::STORE && rk(x.a) != ADDR { return None; },
+                op::CALL | op::CALLG => {
+                    let e = &b.extra[x.b as usize..];
+                    if e[0] & SIMDC == 0 { return None; }
+                    if e[1] != r { continue; }
+                    let f = if x.a & GENF == 0 { x.a } else { b.gcalls[(x.a & !GENF) as usize].0 };
+                    return if g.name(g.fns[f as usize].name) == "simd_splat" { self.constant(g, b, e[2]) } else { None };
+                }
+                _ => {}
+            }
+        }
+        None
+    }
+    /// Moves `size` bytes, a power of two up to 32, between `v` and memory.
+    fn vmem(&mut self, store: bool, size: u32, v: u32, n: u32, off: i32) {
+        match size {
+            32 => {
+                self.e((0xc4 | (if v < 8 { 0xc1 } else { 0x41 } | if n < 8 { 0x20 } else { 0 }) << 8 | 0x7c << 16 | if store { 0x11 } else { 0x10 } << 24) as u32 as u64, 4);
+                self.e((0x80 | (v & 7) << 3 | n & 7) as u64, 1);
+                if n & 7 == SP { self.e(0x24, 1); }
+                self.e(off as u32 as u64, 4);
+            }
+            16 => self.rm(0, if store { 0x110f } else { 0x100f }, v, n, off),
+            4 | 8 => self.mem(store, size.trailing_zeros() as u8, 32 + v, n, off),
+            _ => if store { self.vv0(0x66, 0x7e, v, Self::B); self.mem(true, size.trailing_zeros() as u8, Self::B, n, off); } else { self.mem(false, size.trailing_zeros() as u8, CX, n, off); self.vv0(0x66, 0x6e, v, CX); },
+        }
+    }
+    /// An instruction with the prefix `p`, 0x0f `op`, and two registers.
+    fn vv0(&mut self, p: u32, op: u32, r: u32, m: u32) {
+        if p != 0 { self.e(p as u64, 1); }
+        let rex = (r >> 3) << 2 | m >> 3;
+        if rex != 0 { self.e((0x40 | rex) as u64, 1); }
+        if op > 0xffff { self.e(0x0f | ((op >> 8 & 0xff) as u64) << 8 | ((op & 0xff) as u64) << 16, 3); } else { self.e(0x0f | (op as u64) << 8, 2); }
+        self.e((0xc0 | (r & 7) << 3 | m & 7) as u64, 1);
+    }
+    /// A number is in rax now, everything else where it belongs.
+    fn simd_end(&mut self, g: &G, b: &Ir, i: usize, ret: Ty, sret: Ref) {
+        let ins = b.insts[i];
+        self.free |= Self::ARGS;
+        if g.is_unit(ret) { return; }
+        let k = g.layout(g.inner(ret)).kind;
+        if b.extra[ins.b as usize] & GRET != 0 { if k != 0 && sret != NOREF { let h = !self.home[ri(sret)]; self.mem(true, k & 7, Self::A, SP, h); } return; }
+        if k != 0 && ins.uses != 0 { self.result(b, i); }
+    }
+    fn extract(&mut self, g: &G, b: &Ir, ps: &[Ty], ret: Ty, args: &[(Ref, u8)]) -> bool {
+        let k = g.layout(g.inner(ret)).kind;
+        if k == 0 || g.layout(g.inner(ps[0])).kind != 0 { return false; }
+        // As bits, if it has a point.
+        let (z, k) = ((k & 3) as i32, if k & FL != 0 { k & 3 } else { k & 7 });
+        let idx = self.constant(g, b, args[1].0);
+        let (n, o) = self.base(b, args[0].0, Self::A);
+        if let Some(c) = idx { self.drop1(b, args[1].0); self.mem(false, k, Self::A, n, o + ((c as i32) << z)); return true; }
+        self.addi(Self::A, n, o as i64);
+        self.index(b, args[1], z as u32);
+        self.mem(false, k, Self::A, Self::A, 0);
+        true
+    }
+    /// rax += a << z
+    fn index(&mut self, b: &Ir, a: (Ref, u8), z: u32) {
+        let r = if a.1 != 0 { let (n, o) = self.base(b, a.0, Self::B); self.mem(false, a.1, Self::B, n, o); Self::B } else { self.reg(b, a.0, Self::B) };
+        // lea rax, [rax + r << z], of 32 bits of `r`
+        self.mov(CX, r);
+        self.e(0xc989, 2);
+        self.e(0x048d48 | ((z << 6 | CX << 3) as u64) << 24, 4);
+    }
+    fn insert(&mut self, g: &G, b: &Ir, ps: &[Ty], args: &[(Ref, u8)], sret: Ref, level: u32) -> bool {
+        let (z, k) = (g.layout(ps[0]).size, g.layout(g.inner(ps[2])).kind);
+        if k == 0 || !matches!(z, 8 | 16 | 32) || z == 32 && level < 4 || g.layout(g.inner(ps[0])).kind != 0 || sret == NOREF { return false; }
+        let lg = (k & 3) as u32;
+        let idx = self.constant(g, b, args[1].0);
+        let (n, o) = self.base(b, args[0].0, Self::A);
+        self.vmem(false, z, 0, n, o);
+        // The number in rcx.
+        let (a, m) = args[2];
+        if m != 0 { let (n, o) = self.base(b, a, Self::A); self.mem(false, m & 3, CX, n, o); } else { let r = self.reg(b, a, Self::A); self.mov(CX, r); }
+        if let Some(c) = idx.filter(|_| z < 32 && (lg == 1 || level > 1)) {
+            self.drop1(b, args[1].0);
+            if lg == 1 { self.vv0(0x66, 0xc4, 0, CX); } else { self.e(0x66, 1); if lg == 3 { self.e(0x48, 1); } self.e(if lg == 0 { 0xc1203a0f } else { 0xc1223a0f }, 4); }
+            self.e(c as u8 as u64, 1);
+            let (n, o) = self.base(b, sret, Self::A);
+            self.vmem(true, z, 0, n, o);
+            return true;
+        }
+        let (n, o) = self.base(b, sret, Self::A);
+        self.vmem(true, z, 0, n, o);
+        if z == 32 { self.e(0x77f8c5, 3); }
+        if let Some(c) = idx { self.drop1(b, args[1].0); self.mem(true, lg as u8, CX, n, o + ((c as i32) << lg)); return true; }
+        self.addi(Self::A, n, o as i64);
+        // The number out of the way of the index.
+        self.mov(33, CX);
+        self.index(b, args[1], lg);
+        self.mov(CX, 33);
+        self.mem(true, lg as u8, CX, Self::A, 0);
+        true
+    }
+    /// The lanes are a constant.
+    #[allow(clippy::too_many_arguments)]
+    fn shuffle(&mut self, g: &G, b: &Ir, i: usize, ps: &[Ty], ret: Ty, args: &[(Ref, u8)], sret: Ref, level: u32) -> bool {
+        let (Some((e, n)), Some((_, m)), Some(idx)) = (g.vector(ps[0]), g.vector(ret), self.bytes(g, b, args[2].0, i)) else { return false };
+        let (z, sx, sr) = (g.layout(e).size, g.layout(ps[0]).size, g.layout(ret).size);
+        if sx < 4 || sr < 4 || g.layout(g.inner(ps[0])).kind != 0 || g.layout(g.inner(ret)).kind != 0 || sret == NOREF { return false; }
+        // Where each byte is: in the first or in the second.
+        let from: Vec<(u32, u32)> = (0..m * z).map(|i| { let j = u32::from_le_bytes(idx[(i / z * 4) as usize..][..4].try_into().unwrap()); (j / n, j % n * z + i % z) }).collect();
+        if from.iter().any(|f| f.0 > 1) || from.chunks(16).any(|l| plan(l, sx, level).is_none()) { return false; }
+        self.drop1(b, args[2].0);
+        // One may be named twice, so both are read here.
+        let at = [self.base(b, args[0].0, Self::A), self.base(b, args[1].0, Self::B)];
+        let k = from.chunks(16).len() as u32;
+        for (j, l) in from.chunks(16).enumerate() {
+            for s in plan(l, sx, level).unwrap() {
+                match s {
+                    Step::Load(v, z, p) => { let a = at[(p.0 & 1) as usize]; self.vmem(false, z, v, a.0, a.1 + p.1 as i32); }
+                    Step::High(v, p) => { let a = at[p.0 as usize]; self.rm(0, 0x160f, v, a.0, a.1 + p.1 as i32); }
+                    Step::Op(p, op, r, m) => self.vv0(p, op, r, m),
+                    Step::Num(p, op, r, m, n) => { self.vv0(p, op, r, m); self.e(n as u64, 1); }
+                    Step::Mask(v, l) => { let o = g.obj(Obj { unset: vec![], bytes: l, relocs: vec![], align: 16, cst: true, own: NONE, var: false }); self.objaddr(CX, o); self.vmem(false, 16, 5, CX, 0); self.vv0(0x66, 0x3800, v, 5); }
+                }
+            }
+            if k > 1 { self.vv0(0, 0x28, 8 + j as u32, 0); }
+        }
+        let (r, o) = self.base(b, sret, Self::A);
+        if k == 1 { self.vmem(true, sr, 0, r, o); }
+        else if sr == 32 && level > 3 { self.e(0x183d43c4, 4); self.e(0x01c1, 2); self.vmem(true, 32, 8, r, o); self.e(0x77f8c5, 3); } // vinsertf128 ymm8, ymm8, xmm9, 1
+        else { for j in 0..k { self.vmem(true, 16, 8 + j, r, o + 16 * j as i32); } }
+        true
+    }
+    /// `asm_(block, code)`: see asmx.rs.
+    fn asm(&mut self, g: &G, b: &Ir, i: usize) -> bool {
+        let x = b.insts[i].b as usize;
+        let (block, code) = (b.extra[x + 2], b.extra[x + 3]);
+        if rk(block) != ADDR || rk(code) != OBJ { fail(g.fns[b.insts[i].a as usize].sig, "unsupported: `asm!` in a coroutine"); }
+        let l = unsafe { &(*g.objs[ri(code)]).bytes };
+        let w = |i: usize| u32::from_le_bytes(l[4 * i..][..4].try_into().unwrap());
+        let n: [usize; 3] = [w(0) as usize, w(1) as usize, w(2) as usize];
+        let o = self.base(b, block, Self::A).1;
+        // Register, class, place.
+        let go = |s: &mut Self, store: bool, w: u32| { let (r, at) = (w & 255, o + (w >> 16) as i32); match w >> 8 & 255 { 0 => s.mem(store, 3, r, Self::SP, at), 1 => s.rm(0, if store { 0x110f } else { 0x100f }, r, Self::SP, at), _ => s.vmem(store, 32, r, SP, at) } };
+        let (ins, outs, saves) = (3..3 + n[0], 3 + n[0]..3 + n[0] + n[1], 3 + n[0] + n[1]..3 + n[0] + n[1] + n[2]);
+        for j in saves.clone() { go(self, true, w(j)); }
+        for j in ins { go(self, false, w(j)); }
+        for c in l[4 * saves.end..].iter() { self.e(*c as u64, 1); }
+        for j in outs { go(self, true, w(j)); }
+        for j in saves { go(self, false, w(j)); }
+        self.free |= Self::ARGS;
+        true
+    }
+}
+/// A part of a shuffle, whose result is in xmm0.
+enum Step {
+    /// Register, bytes, which operand and where.
+    Load(u32, u32, (u32, u32)),
+    /// Eight bytes into the upper half.
+    High(u32, (u32, u32)),
+    /// Prefix, opcode, registers; the same with a number.
+    Op(u32, u32, u32, u32), Num(u32, u32, u32, u32, u8),
+    /// `pshufb` of a register with these bytes.
+    Mask(u32, Vec<u8>),
+}
+/// How to get the bytes `l`, at most 16, together: each from an operand of `sx` bytes and from where in it.
+fn plan(l: &[(u32, u32)], sx: u32, level: u32) -> Option<Vec<Step>> {
+    use Step::*;
+    let row = |l: &[(u32, u32)]| l.windows(2).all(|w| w[0].0 == w[1].0 && w[0].1 + 1 == w[1].1);
+    let n = l.len();
+    if row(l) { return Some(vec![Load(0, n as u32, l[0])]); }
+    if n == 16 && row(&l[..8]) && row(&l[8..]) { return Some(vec![Load(0, 8, l[0]), High(0, l[8])]); }
+    // The pieces of 16 bytes that they are in.
+    let mut parts: Vec<(u32, u32)> = l.iter().map(|f| (f.0, f.1 / 16)).collect();
+    parts.sort(); parts.dedup();
+    let load = |v: u32, p: (u32, u32)| Load(v, (sx - p.1 * 16).min(16), (p.0, p.1 * 16));
+    // Two that are mixed, the lower halves or the upper ones: byte by byte, or 2, 4 bytes at a time.
+    if parts.len() < 3 && n > 4 {
+        for (a, b) in [(parts[0], *parts.last().unwrap()), (*parts.last().unwrap(), parts[0])] { for lg in 0..3u32 { for up in [0, 8] {
+            let w = 1 << lg;
+            if up + n as u32 / 2 > sx { continue; }
+            if (0..n as u32).all(|i| { let p = if i / w & 1 == 0 { a } else { b }; l[i as usize] == (p.0, p.1 * 16 + up + i / (2 * w) * w + i % w) }) { return Some(vec![load(0, a), load(1, b), Op(0x66, 0x60 + if up != 0 { 8 } else { 0 } + lg, 0, 1)]); }
+        } } }
+    }
+    // 4 bytes at a time.
+    if l.chunks(4).all(|c| row(c) && c.len() == 4) {
+        let d: Vec<(u32, u32)> = l.chunks(4).map(|c| c[0]).collect();
+        if parts.len() == 1 && d.iter().all(|d| d.1 & 3 == 0) { return Some(vec![load(0, parts[0]), Num(0x66, 0x70, 0, 0, d.iter().enumerate().fold(0, |r, (i, d)| r | ((d.1 / 4 % 4) as u8) << (2 * i)))]); }
+        if d.len() == 2 { return Some(vec![Load(0, 4, d[0]), Load(1, 4, d[1]), Op(0, 0x14, 0, 1)]); }
+        if level == 0 || parts.len() > 2 { return Some(vec![Load(0, 4, d[0]), Load(1, 4, d[1]), Op(0, 0x14, 0, 1), Load(1, 4, d[2]), Load(2, 4, d[3]), Op(0, 0x14, 1, 2), Op(0, 0x16, 0, 1)]); }
+    }
+    // The end of one and the start of another.
+    if let Some(k) = (1..n).find(|k| row(&l[..*k]) && row(&l[*k..])).filter(|k| n == 16 && l[0].1 as usize % 16 == 16 - k && l[*k].1 % 16 == 0) { return Some(vec![load(0, (l[0].0, l[0].1 / 16)), load(1, (l[k].0, l[k].1 / 16)), Num(0x66, 0x73, 3, 0, 16 - k as u8), Num(0x66, 0x73, 7, 1, k as u8), Op(0x66, 0xeb, 0, 1)]); }
+    // One lane everywhere.
+    if parts.len() == 1 && l.iter().enumerate().all(|(i, f)| f.1 == l[i % 2].1) && l[0].1 & 1 == 0 && l[1].1 == l[0].1 + 1 && level == 0 { return Some(vec![Load(0, 2, l[0]), Num(0xf2, 0x70, 0, 0, 0), Op(0x66, 0x6c, 0, 0)]); }
+    if level == 0 { return None; }
+    let mut o = vec![];
+    for (v, p) in parts.iter().enumerate() {
+        let v = (v != 0) as u32;
+        let mut mask = vec![128u8; 16];
+        for (i, f) in l.iter().enumerate() { if (f.0, f.1 / 16) == *p { mask[i] = (f.1 % 16) as u8; } }
+        o.push(load(v, *p)); o.push(Mask(v, mask));
+        if v != 0 { o.push(Op(0x66, 0xeb, 0, 1)); }
+    }
+    Some(o)
+}
