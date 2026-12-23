@@ -1,0 +1,1 @@
+fn main() { let k = std::hint::black_box(5u64); let n = 77u64; assert_eq!(k as u128, 5, "{n}"); let m = [1u64, 2, 3]; assert_ne!(k as i128, 6, "{m:?}"); assert_eq!(k as u128, 1u128 << 70, "n {n} {m:?}"); }

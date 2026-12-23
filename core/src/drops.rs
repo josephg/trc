@@ -30,6 +30,8 @@ pub struct Drops {
     recs: Vec<(Ref, u32, Ty, u32)>,
     /// Pointers of boxes that this body owns: what they lead to can be moved.
     pub boxes: Vec<Ref>,
+    /// Of the last box that was opened and holds something without a size: where it is, its type, and the pointer. See `push_unsized`.
+    pub held: ((Ref, u32), Ty, Ref),
     /// The place that the last index has made: a move out of it comes right behind.
     pub el: (Ref, u32, Ty),
     kids: Vec<(u32, u32)>, // per path: its first part and the next part of its parent
@@ -75,7 +77,7 @@ impl Fx<'_> {
     #[inline]
     pub(super) fn y24(&self, q: u32) -> bool { if q < crate::load::X0 { self.d.y24 } else { self.g.edition_of(q) >= "2024" } }
     #[inline(never)]
-    pub(super) fn reset_drops(&mut self) { let y24 = self.dr && self.g.since2024(); let d = &mut self.d; d.y24 = y24; d.sch.clear(); d.el.0 = NOREF; d.recs.clear(); d.boxes.clear(); d.kids.clear(); d.at.clear(); d.pend.clear(); d.roots.clear(); d.chains.clear(); d.chain.clear(); d.more.clear(); d.low = usize::MAX; d.newest = None; d.moves = 0; (d.ext, d.under, d.extm, d.top) = (false, false, false, false); d.tail = u32::MAX; d.test = (0, 0, 0); }
+    pub(super) fn reset_drops(&mut self) { let y24 = self.dr && self.g.since2024(); let d = &mut self.d; d.y24 = y24; d.sch.clear(); d.el.0 = NOREF; d.recs.clear(); d.boxes.clear(); d.held.2 = NOREF; d.kids.clear(); d.at.clear(); d.pend.clear(); d.roots.clear(); d.chains.clear(); d.chain.clear(); d.more.clear(); d.low = usize::MAX; d.newest = None; d.moves = 0; (d.ext, d.under, d.extm, d.top) = (false, false, false, false); d.tail = u32::MAX; d.test = (0, 0, 0); }
     /// This body may have values that need drop, though others of this crate have none, see `G::mayd`.
     pub fn drops_on(&mut self) { if !self.bdr { (self.dr, self.bdr) = (true, true); self.reset_drops(); } }
     /// May a value of this type need drop?
@@ -407,6 +409,31 @@ impl Fx<'_> {
         (self.d.lim, self.d.labs) = old;
         (self.d.ext, self.d.under, self.d.extm) = (false, false, false);
     }
+    /// `super let`: its variables are named in the block that began at height `m`, but live as long as a temporary of its last expression would.
+    /// If that is until the end of the statement around, `lim` is `m` up to the end of the block.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn super_let(&mut self, m: usize, ext: bool, under: u32) {
+        self.g.needs(self.p, crate::mac::SUPERLET);
+        self.p += 1;
+        let (a, labs) = (self.due(), self.b.labels.len() as u32);
+        if !self.dr { return self.let_::<false>(); }
+        let (labs, lab) = (if ext { self.d.labs } else { labs }, under == LABT);
+        self.let_::<true>();
+        for i in a..self.due() {
+            let mut s = self.d.sch[i];
+            if if ext { labs != self.b.labels.len() as u32 } else { lab } {
+                if s.path == NONE { s.path = self.root(s.p, s.ty, COND); self.ev(op::INITP, s.path, 0); } else { self.b.paths[s.path as usize].fld = COND; }
+                self.d.moves += 1; s.cond = true;
+            }
+            s.lim = if ext { self.d.lim } else { m as u32 };
+            if !ext { (s.tail, s.out) = if lab { (self.d.out.1, self.d.out.0) } else { (under, 0) }; }
+            self.d.sch[i] = s;
+        }
+    }
+    /// The block is over.
+    #[inline(never)]
+    pub(super) fn end_super(&mut self, m: usize) { for s in &mut self.d.sch[m..] { if s.lim == m as u32 { s.lim = u32::MAX; } } }
     pub(super) fn due_now(&self) -> Vec<Sch> { self.d.sch.clone() }
     /// Goes back to where `sch` was due and drops all of it since `m`, last what was to live as long as the variables; returns what was due instead.
     pub(super) fn due_was(&mut self, m: usize, sch: Vec<Sch>) -> Vec<Sch> {
@@ -623,6 +650,8 @@ impl Fx<'_> {
                     ns.retain_mut(|n| {
                         if n.x != 0 || n.b == NONE || inner[n.b as usize] { n.b = NONE; return true; }
                         let l = left!(n.b, cur);
+                        // Parameters of an `async fn` are parts of what the future holds, which is due below them.
+                        if self.coro.out != NONE { let (a, u) = cur.split_at_mut(w); below(n.b, &mut |q| { set(a, q, false); set(u, q, true); }); }
                         n.b = NONE;
                         if l.len() == 1 && l[0].1 != ST_LIVE { (n.x, n.b) = (DF_FLAG as u32, l[0].1); }
                         else if l.len() > 1 { let at = match sets.iter().find(|s| s.0 == l) { Some(s) => s.1, None => { let at = b.extra.len() as u32; b.extra.push(l.len() as u32); for x in &l { b.extra.extend([x.0, x.1]); } sets.push((l.clone(), at)); at } }; (n.x, n.b) = (DF_OPEN as u32, at); }
