@@ -150,6 +150,7 @@ pub fn live<C: Gen>(g: &G, cgs: &[C], o: &Order, fnpos: &VArr<(u32, u32)>, fnobj
                 let l = &cgs[b.worker as usize].relocs()[b.r0 as usize..b.r1 as usize];
                 let l = &l[l.partition_point(|r| r.at < from)..];
                 todo.extend(l.iter().take_while(|r| r.at < to).map(|r| r.target));
+                if o.unw { todo.extend(cgs[b.worker as usize].unw().refs_in(from.max(b.start), to.min(b.end))); }
             }
         }
     }

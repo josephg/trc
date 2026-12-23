@@ -75,9 +75,11 @@ impl Unw {
         true
     }
     /// What the rows of a batch refer to.
-    pub fn refs(&self, b: &Batch) -> impl Iterator<Item = u32> + '_ {
+    pub fn refs(&self, b: &Batch) -> impl Iterator<Item = u32> + '_ { self.refs_in(b.start, b.end) }
+    /// The same for the code from `from` to `to`.
+    pub fn refs_in(&self, from: u32, to: u32) -> impl Iterator<Item = u32> + '_ {
         let f = |at: u32| self.frs.get(self.frs.partition_point(|f| f.at < at)).map_or(self.rel.len(), |f| f.rel as usize);
-        self.rel[f(b.start)..f(b.end).max(f(b.start))].iter().map(|r| r.1)
+        self.rel[f(from)..f(to).max(f(from))].iter().map(|r| r.1)
     }
     pub fn word_of(&self, at: u32) -> u32 { self.frs.binary_search_by_key(&at, |f| f.at).map_or(NONE, |i| self.frs[i].word) }
     /// Those of a batch.
