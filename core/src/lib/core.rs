@@ -882,6 +882,7 @@ mod slice_ {
         #[inline] fn next(&mut self) -> Option<&'a T> { if self.n == 0 { None } else { unsafe { let p = self.p; self.p = p.add(1); self.n -= 1; Some(&*p) } } }
         #[inline] fn size_hint(&self) -> (usize, Option<usize>) { (self.n, Some(self.n)) } }
     impl<'a, T> DoubleEndedIterator for Iter<'a, T> { #[inline] fn next_back(&mut self) -> Option<&'a T> { if self.n == 0 { None } else { unsafe { self.n -= 1; Some(&*self.p.add(self.n)) } } } }
+    impl<'a, T> Default for Iter<'a, T> { fn default() -> Self { (&[]).into_iter() } } impl<'a, T> Default for IterMut<'a, T> { fn default() -> Self { (&mut []).into_iter() } }
     impl<'a, T> ExactSizeIterator for Iter<'a, T> { #[inline] fn len(&self) -> usize { self.n } }
     impl<'a, T> Iterator for IterMut<'a, T> { type Item = &'a mut T;
         #[inline] fn next(&mut self) -> Option<&'a mut T> { if self.n == 0 { None } else { unsafe { let p = self.p; self.p = p.add(1); self.n -= 1; Some(&mut *p) } } }
@@ -897,6 +898,7 @@ pub mod iter {
         type Item;
         #[lang = "next"] fn next(&mut self) -> Option<Self::Item>;
         #[inline] fn size_hint(&self) -> (usize, Option<usize>) { (0, None) }
+        #[inline] fn by_ref(&mut self) -> &mut Self where Self: Sized { self }
         fn count(self) -> usize where Self: Sized { let mut n = 0; let mut it = self; while let Some(_) = it.next() { n += 1; } n }
         fn last(self) -> Option<Self::Item> where Self: Sized { let mut r = None; let mut it = self; while let Some(x) = it.next() { r = Some(x); } r }
         fn nth(&mut self, n: usize) -> Option<Self::Item> { let mut i = 0; while i < n { if self.next().is_none() { return None; } i += 1; } self.next() }
@@ -925,6 +927,8 @@ pub mod iter {
         #[inline] fn rposition<P: FnMut(Self::Item) -> bool>(&mut self, predicate: P) -> Option<usize> where Self: Sized + ExactSizeIterator + DoubleEndedIterator { let mut p = predicate; let mut i = self.len(); while let Some(x) = self.next_back() { i -= 1; if p(x) { return Some(i); } } None }
         #[inline] fn position<P: FnMut(Self::Item) -> bool>(&mut self, p: P) -> Option<usize> where Self: Sized { let mut p = p; let mut i = 0; while let Some(x) = self.next() { if p(x) { return Some(i); } i += 1; } None }
         fn max(self) -> Option<Self::Item> where Self: Sized, Self::Item: Ord { let mut it = self; let mut r = match it.next() { Some(x) => x, None => return None }; while let Some(x) = it.next() { r = r.max(x); } Some(r) }
+        #[inline] fn step_by(self, step: usize) -> StepBy<Self> where Self: Sized { assert!(step != 0); StepBy { iter: self, step_minus_one: step - 1, first_take: true } }
+        fn cmp<I: IntoIterator<Item = Self::Item>>(self, other: I) -> super::cmp::Ordering where Self::Item: Ord, Self: Sized { let (mut a, mut b) = (self, other.into_iter()); loop { let (x, y) = (a.next(), b.next()); match (x, y) { (None, None) => return super::cmp::Ordering::Equal, (None, _) => return super::cmp::Ordering::Less, (_, None) => return super::cmp::Ordering::Greater, (Some(x), Some(y)) => match x.cmp(&y) { super::cmp::Ordering::Equal => {} o => return o } } } }
         fn min(self) -> Option<Self::Item> where Self: Sized, Self::Item: Ord { let mut it = self; let mut r = match it.next() { Some(x) => x, None => return None }; while let Some(x) = it.next() { r = r.min(x); } Some(r) }
         #[inline] fn sum<S: Sum<Self::Item>>(self) -> S where Self: Sized { S::sum(self) }
         #[inline] fn collect<B: FromIterator<Self::Item>>(self) -> B where Self: Sized { B::from_iter(self) }
@@ -960,27 +964,48 @@ pub mod iter {
     pub struct RepeatWith<F> { repeater: F }
     pub fn repeat_with<A, F: FnMut() -> A>(repeater: F) -> RepeatWith<F> { RepeatWith { repeater } }
     impl<A, F: FnMut() -> A> Iterator for RepeatWith<F> { type Item = A; #[inline] fn next(&mut self) -> Option<A> { Some((self.repeater)()) } #[inline] fn size_hint(&self) -> (usize, Option<usize>) { (usize::MAX, None) } }
-    pub fn zip<A: IntoIterator, B: IntoIterator>(a: A, b: B) -> Zip<A::IntoIter, B::IntoIter> { Zip { a: a.into_iter(), b: b.into_iter() } }
     /// Its `size_hint` is exact, or there are more than `usize::MAX`.
     #[rustc_specialization_trait] pub unsafe trait TrustedLen: Iterator {}
     unsafe impl<I: TrustedLen + ?Sized> TrustedLen for &mut I {}
+    unsafe impl<A: Step> TrustedLen for super::ops::Range<A> {} unsafe impl<A: Step> TrustedLen for super::ops::RangeInclusive<A> {} unsafe impl<A: Step> TrustedLen for super::ops::RangeFrom<A> {}
+    unsafe impl<'a, T> TrustedLen for super::slice::Iter<'a, T> {} unsafe impl<'a, T> TrustedLen for super::slice::IterMut<'a, T> {} unsafe impl<T, const N: usize> TrustedLen for super::array::IntoIter<T, N> {}
+    unsafe impl<B, I: TrustedLen, F: FnMut(I::Item) -> B> TrustedLen for Map<I, F> {} unsafe impl<I: TrustedLen> TrustedLen for Enumerate<I> {} unsafe impl<A: TrustedLen, B: TrustedLen> TrustedLen for Zip<A, B> {}
+    unsafe impl<A: TrustedLen, B: TrustedLen<Item = A::Item>> TrustedLen for Chain<A, B> {} unsafe impl<I: TrustedLen + DoubleEndedIterator> TrustedLen for Rev<I> {} unsafe impl<I: TrustedLen> TrustedLen for Take<I> {} unsafe impl<I: TrustedLen> TrustedLen for Peekable<I> {}
+    unsafe impl<'a, I: TrustedLen<Item = &'a T>, T: Copy> TrustedLen for Copied<I> {} unsafe impl<'a, I: TrustedLen<Item = &'a T>, T: Clone> TrustedLen for Cloned<I> {} unsafe impl<A, F: FnMut() -> A> TrustedLen for RepeatWith<F> {}
     pub trait Sum<A = Self> { fn sum<I: Iterator<Item = A>>(iter: I) -> Self; }
     macro_rules! ints { ($($t:ty)*) => { $(
         impl Sum for $t { #[inline] fn sum<I: Iterator<Item = $t>>(iter: I) -> $t { let mut it = iter; let mut n = 0; while let Some(x) = it.next() { n += x; } n } }
         impl<'a> Sum<&'a $t> for $t { #[inline] fn sum<I: Iterator<Item = &'a $t>>(iter: I) -> $t { let mut it = iter; let mut n = 0; while let Some(x) = it.next() { n += *x; } n } }
-        impl Step for $t { #[inline] fn up(self) -> $t { self.wrapping_add(1) } #[inline] fn down(self) -> $t { self.wrapping_sub(1) } }
+        impl Step for $t { #[inline] fn up(self) -> $t { self.wrapping_add(1) } #[inline] fn down(self) -> $t { self.wrapping_sub(1) }
+            #[inline] fn gap(self, end: $t) -> Option<usize> { let d = end.abs_diff(self); if super::mem::size_of::<$t>() <= super::mem::size_of::<usize>() || d as u128 <= usize::MAX as u128 { Some(d as usize) } else { None } }
+            #[inline] fn on(self, n: usize) -> $t { self.wrapping_add(n as $t) } }
     )* } }
     macro_rules! floats { ($($t:ty)*) => { $(
         impl Sum for $t { #[inline] fn sum<I: Iterator<Item = $t>>(iter: I) -> $t { let mut it = iter; let mut n = -0.0; while let Some(x) = it.next() { n += x; } n } }
         impl<'a> Sum<&'a $t> for $t { #[inline] fn sum<I: Iterator<Item = &'a $t>>(iter: I) -> $t { let mut it = iter; let mut n = -0.0; while let Some(x) = it.next() { n += *x; } n } }
     )* } }
     floats! { f32 f64 }
-    pub trait Step: Copy + PartialOrd { fn up(self) -> Self; fn down(self) -> Self; }
+    pub trait Step: Copy + PartialOrd { fn up(self) -> Self; fn down(self) -> Self; /* how many up to `end`, which is not less; none if too many */ fn gap(self, end: Self) -> Option<usize>; /* so many up */ fn on(self, n: usize) -> Self; }
+    // Without the surrogates.
+    impl Step for char {
+        #[inline] fn up(self) -> char { unsafe { super::char::from_u32_unchecked(if self == '\u{d7ff}' { 0xe000 } else { self as u32 + 1 }) } }
+        #[inline] fn down(self) -> char { unsafe { super::char::from_u32_unchecked(if self == '\u{e000}' { 0xd7ff } else { self as u32 - 1 }) } }
+        #[inline] fn gap(self, end: char) -> Option<usize> { Some((end as u32 - self as u32 - if self < '\u{e000}' && end >= '\u{e000}' { 0x800 } else { 0 }) as usize) }
+        #[inline] fn on(self, n: usize) -> char { let x = self as u32 + n as u32; unsafe { super::char::from_u32_unchecked(if self < '\u{e000}' && x >= 0xd800 { x + 0x800 } else { x }) } }
+    }
     ints! { i8 i16 i32 i64 i128 isize u8 u16 u32 u64 u128 usize }
-    impl<A: Step> Iterator for super::ops::Range<A> { type Item = A; #[inline] fn next(&mut self) -> Option<A> { let x = self.start; if x < self.end { self.start = x.up(); Some(x) } else { None } } }
+    impl<A: Step> Iterator for super::ops::Range<A> { type Item = A; 
+        #[inline] fn size_hint(&self) -> (usize, Option<usize>) { if self.start < self.end { let n = self.start.gap(self.end); (n.unwrap_or(usize::MAX), n) } else { (0, Some(0)) } }
+        #[inline] fn nth(&mut self, n: usize) -> Option<A> { if self.start < self.end { if n < self.start.gap(self.end).unwrap_or(usize::MAX) { let x = self.start.on(n); self.start = x.up(); return Some(x); } self.start = self.end; } None }
+        #[inline] fn next(&mut self) -> Option<A> { let x = self.start; if x < self.end { self.start = x.up(); Some(x) } else { None } } }
+    macro_rules! exact { ($($t:ident)*) => { $( impl ExactSizeIterator for super::ops::Range<$t> {} )* } }
+    exact! { usize u8 isize i8 u16 i16 u32 i32 }
     impl<A: Step> DoubleEndedIterator for super::ops::Range<A> { #[inline] fn next_back(&mut self) -> Option<A> { if self.start < self.end { self.end = self.end.down(); Some(self.end) } else { None } } }
-    impl<A: Step> Iterator for super::ops::RangeFrom<A> { type Item = A; #[inline] fn next(&mut self) -> Option<A> { let x = self.start; self.start = x.up(); Some(x) } }
-    impl<A: Step> Iterator for super::ops::RangeInclusive<A> { type Item = A; #[inline] fn next(&mut self) -> Option<A> { if self.exhausted { return None; } let x = self.start; if x < self.end { self.start = x.up(); Some(x) } else { self.exhausted = true; if x == self.end { Some(x) } else { None } } } }
+    impl<A: Step> Iterator for super::ops::RangeFrom<A> { type Item = A; #[inline] fn size_hint(&self) -> (usize, Option<usize>) { (usize::MAX, None) } #[inline] fn nth(&mut self, n: usize) -> Option<A> { let x = self.start.on(n); self.start = x.up(); Some(x) } #[inline] fn next(&mut self) -> Option<A> { let x = self.start; self.start = x.up(); Some(x) } }
+    impl<A: Step> Iterator for super::ops::RangeInclusive<A> { type Item = A; 
+        #[inline] fn size_hint(&self) -> (usize, Option<usize>) { if self.exhausted || !(self.start <= self.end) { return (0, Some(0)); } match self.start.gap(self.end) { Some(n) => (n.saturating_add(1), n.checked_add(1)), None => (usize::MAX, None) } }
+        #[inline] fn nth(&mut self, n: usize) -> Option<A> { if self.exhausted || !(self.start <= self.end) { return None; } if n <= self.start.gap(self.end).unwrap_or(usize::MAX) { self.start = self.start.on(n); return self.next(); } self.start = self.end; self.exhausted = true; None }
+        #[inline] fn next(&mut self) -> Option<A> { if self.exhausted { return None; } let x = self.start; if x < self.end { self.start = x.up(); Some(x) } else { self.exhausted = true; if x == self.end { Some(x) } else { None } } } }
     impl<A: Step> DoubleEndedIterator for super::ops::RangeInclusive<A> { #[inline] fn next_back(&mut self) -> Option<A> { if self.exhausted { return None; } let x = self.end; if self.start < x { self.end = x.down(); Some(x) } else { self.exhausted = true; if x == self.start { Some(x) } else { None } } } }
     #[derive(Clone)] pub struct Map<I, F> { pub(crate) iter: I, f: F }
     impl<B, I: Iterator, F: FnMut(I::Item) -> B> Iterator for Map<I, F> { type Item = B; #[inline] fn next(&mut self) -> Option<B> { match self.iter.next() { Some(x) => Some((self.f)(x)), None => None } } #[inline] fn size_hint(&self) -> (usize, Option<usize>) { self.iter.size_hint() } }
@@ -992,7 +1017,7 @@ pub mod iter {
     #[derive(Clone)] pub struct FilterMap<I, F> { iter: I, f: F }
     impl<B, I: Iterator, F: FnMut(I::Item) -> Option<B>> Iterator for FilterMap<I, F> { type Item = B; #[inline] fn next(&mut self) -> Option<B> { while let Some(x) = self.iter.next() { if let Some(y) = (self.f)(x) { return Some(y); } } None } #[inline] fn size_hint(&self) -> (usize, Option<usize>) { (0, self.iter.size_hint().1) } }
     impl<B, I: DoubleEndedIterator, F: FnMut(I::Item) -> Option<B>> DoubleEndedIterator for FilterMap<I, F> { #[inline] fn next_back(&mut self) -> Option<B> { while let Some(x) = self.iter.next_back() { if let Some(y) = (self.f)(x) { return Some(y); } } None } }
-    #[derive(Clone)] pub struct Enumerate<I> { iter: I, count: usize }
+    #[derive(Clone, Debug)] pub struct Enumerate<I> { iter: I, count: usize }
     impl<I: Iterator> Iterator for Enumerate<I> { type Item = (usize, I::Item); #[inline] fn next(&mut self) -> Option<(usize, I::Item)> { match self.iter.next() { Some(x) => { let i = self.count; self.count += 1; Some((i, x)) } None => None } } #[inline] fn size_hint(&self) -> (usize, Option<usize>) { self.iter.size_hint() } }
     impl<I: ExactSizeIterator + DoubleEndedIterator> DoubleEndedIterator for Enumerate<I> { #[inline] fn next_back(&mut self) -> Option<(usize, I::Item)> { match self.iter.next_back() { Some(x) => Some((self.count + self.iter.len(), x)), None => None } } }
     impl<I: ExactSizeIterator> ExactSizeIterator for Enumerate<I> { #[inline] fn len(&self) -> usize { self.iter.len() } }
@@ -1001,19 +1026,33 @@ pub mod iter {
     impl<A: ExactSizeIterator + DoubleEndedIterator, B: ExactSizeIterator + DoubleEndedIterator> DoubleEndedIterator for Zip<A, B> { fn next_back(&mut self) -> Option<(A::Item, B::Item)> {
         let (a, b) = (self.a.len(), self.b.len()); if a > b { self.a.nth_back(a - b - 1); } else if b > a { self.b.nth_back(b - a - 1); }
         match (self.a.next_back(), self.b.next_back()) { (Some(x), Some(y)) => Some((x, y)), _ => None } } }
+    #[derive(Clone, Debug)] pub struct StepBy<I> { iter: I, step_minus_one: usize, first_take: bool }
+    impl<I: Iterator> Iterator for StepBy<I> { type Item = I::Item;
+        #[inline] fn next(&mut self) -> Option<I::Item> { let n = if self.first_take { 0 } else { self.step_minus_one }; self.first_take = false; self.iter.nth(n) }
+        fn size_hint(&self) -> (usize, Option<usize>) {
+            let (lo, hi) = self.iter.size_hint();
+            let f = |n: usize| if self.first_take { if n == 0 { 0 } else { 1 + (n - 1) / (self.step_minus_one + 1) } } else { n / (self.step_minus_one + 1) };
+            (f(lo), match hi { Some(n) => Some(f(n)), None => None })
+        }
+    }
+    impl<I: DoubleEndedIterator + ExactSizeIterator> DoubleEndedIterator for StepBy<I> {
+        fn next_back(&mut self) -> Option<I::Item> { let r = self.iter.len() % (self.step_minus_one + 1); let n = if !self.first_take { r } else if r == 0 { self.step_minus_one } else { r - 1 }; self.iter.nth_back(n) }
+    }
+    impl<I: ExactSizeIterator> ExactSizeIterator for StepBy<I> {}
+    #[inline] pub fn zip<A: IntoIterator, B: IntoIterator>(a: A, b: B) -> Zip<A::IntoIter, B::IntoIter> { a.into_iter().zip(b) }
     impl<A: ExactSizeIterator, B: ExactSizeIterator> ExactSizeIterator for Zip<A, B> {}
-    #[derive(Clone)] pub struct Chain<A, B> { a: Option<A>, b: Option<B> }
+    #[derive(Clone, Debug)] pub struct Chain<A, B> { a: Option<A>, b: Option<B> }
     impl<A: Iterator, B: Iterator<Item = A::Item>> Iterator for Chain<A, B> { type Item = A::Item; #[inline] fn next(&mut self) -> Option<A::Item> { if let Some(ref mut a) = self.a { if let Some(x) = a.next() { return Some(x); } } self.a = None; match self.b { Some(ref mut b) => b.next(), None => None } } #[inline] fn size_hint(&self) -> (usize, Option<usize>) { match (&self.a, &self.b) { (Some(a), Some(b)) => { let ((a, x), (b, y)) = (a.size_hint(), b.size_hint()); (a.saturating_add(b), match (x, y) { (Some(x), Some(y)) => x.checked_add(y), _ => None }) } (Some(a), None) => a.size_hint(), (None, Some(b)) => b.size_hint(), _ => (0, Some(0)) } } }
     impl<A: DoubleEndedIterator, B: DoubleEndedIterator<Item = A::Item>> DoubleEndedIterator for Chain<A, B> { #[inline] fn next_back(&mut self) -> Option<A::Item> { if let Some(ref mut b) = self.b { if let Some(x) = b.next_back() { return Some(x); } } self.b = None; match self.a { Some(ref mut a) => a.next_back(), None => None } } }
-    #[derive(Clone)] pub struct Rev<I> { iter: I }
+    #[derive(Clone, Debug)] pub struct Rev<I> { iter: I }
     impl<I: DoubleEndedIterator> Iterator for Rev<I> { type Item = I::Item; #[inline] fn next(&mut self) -> Option<I::Item> { self.iter.next_back() } #[inline] fn size_hint(&self) -> (usize, Option<usize>) { self.iter.size_hint() } }
     impl<I: DoubleEndedIterator> DoubleEndedIterator for Rev<I> { #[inline] fn next_back(&mut self) -> Option<I::Item> { self.iter.next() } }
     impl<I: ExactSizeIterator + DoubleEndedIterator> ExactSizeIterator for Rev<I> { #[inline] fn len(&self) -> usize { self.iter.len() } }
-    #[derive(Clone)] pub struct Take<I> { iter: I, n: usize }
+    #[derive(Clone, Debug)] pub struct Take<I> { iter: I, n: usize }
     impl<I: Iterator> Iterator for Take<I> { type Item = I::Item; #[inline] fn next(&mut self) -> Option<I::Item> { if self.n != 0 { self.n -= 1; self.iter.next() } else { None } } #[inline] fn size_hint(&self) -> (usize, Option<usize>) { if self.n == 0 { return (0, Some(0)); } let (a, x) = self.iter.size_hint(); (if a < self.n { a } else { self.n }, match x { Some(x) if x < self.n => Some(x), _ => Some(self.n) }) } }
     impl<I: ExactSizeIterator + DoubleEndedIterator> DoubleEndedIterator for Take<I> { fn next_back(&mut self) -> Option<I::Item> { if self.n == 0 { return None; } let n = self.n; self.n -= 1; self.iter.nth_back(self.iter.len().saturating_sub(n)) } }
     impl<I: ExactSizeIterator> ExactSizeIterator for Take<I> {}
-    #[derive(Clone)] pub struct Skip<I> { iter: I, n: usize }
+    #[derive(Clone, Debug)] pub struct Skip<I> { iter: I, n: usize }
     impl<I: Iterator> Iterator for Skip<I> { type Item = I::Item; #[inline] fn next(&mut self) -> Option<I::Item> { while self.n > 0 { self.n -= 1; if self.iter.next().is_none() { return None; } } self.iter.next() } fn nth(&mut self, n: usize) -> Option<I::Item> { let k = super::mem::replace(&mut self.n, 0); if k == 0 { return self.iter.nth(n); } match k.checked_add(n) { Some(n) => self.iter.nth(n), None => { self.iter.nth(k - 1)?; self.iter.nth(n) } } } #[inline] fn size_hint(&self) -> (usize, Option<usize>) { let (a, x) = self.iter.size_hint(); (a.saturating_sub(self.n), match x { Some(x) => Some(x.saturating_sub(self.n)), None => None }) } }
     impl<I: ExactSizeIterator + DoubleEndedIterator> DoubleEndedIterator for Skip<I> { #[inline] fn next_back(&mut self) -> Option<I::Item> { if self.len() > 0 { self.iter.next_back() } else { None } } }
     impl<I: ExactSizeIterator> ExactSizeIterator for Skip<I> {}
@@ -1028,7 +1067,7 @@ pub mod iter {
     impl<'a, I: Iterator<Item = &'a T>, T: Copy> Iterator for Copied<I> { type Item = T; #[inline] fn next(&mut self) -> Option<T> { match self.it.next() { Some(x) => Some(*x), None => None } } #[inline] fn size_hint(&self) -> (usize, Option<usize>) { self.it.size_hint() } }
     impl<'a, I: DoubleEndedIterator<Item = &'a T>, T: Copy> DoubleEndedIterator for Copied<I> { #[inline] fn next_back(&mut self) -> Option<T> { match self.it.next_back() { Some(x) => Some(*x), None => None } } }
     impl<'a, I: ExactSizeIterator<Item = &'a T>, T: Copy> ExactSizeIterator for Copied<I> { #[inline] fn len(&self) -> usize { self.it.len() } }
-    #[derive(Clone)] pub struct Cloned<I> { it: I }
+    #[derive(Clone, Debug)] pub struct Cloned<I> { it: I }
     impl<'a, I: Iterator<Item = &'a T>, T: Clone> Iterator for Cloned<I> { type Item = T; #[inline] fn next(&mut self) -> Option<T> { match self.it.next() { Some(x) => Some(x.clone()), None => None } } #[inline] fn size_hint(&self) -> (usize, Option<usize>) { self.it.size_hint() } }
     impl<'a, I: DoubleEndedIterator<Item = &'a T>, T: Clone> DoubleEndedIterator for Cloned<I> { #[inline] fn next_back(&mut self) -> Option<T> { match self.it.next_back() { Some(x) => Some(x.clone()), None => None } } }
     impl<'a, I: ExactSizeIterator<Item = &'a T>, T: Clone> ExactSizeIterator for Cloned<I> { #[inline] fn len(&self) -> usize { self.it.len() } }
@@ -1434,7 +1473,7 @@ mod tuple {
 // The one of a crate is that of its edition.
 pub mod prelude {
     pub mod v1 {
-        pub use crate::boxed::Box;
+        pub use crate::{borrow::ToOwned, boxed::Box, vec::Vec};
         pub use crate::cmp::{Eq, Ord, PartialEq, PartialOrd};
         pub use crate::convert::{AsMut, AsRef, From, Into};
         pub use crate::default::Default;

@@ -591,8 +591,9 @@ impl Fx<'_> {
             if self.is_var(x) { continue; }
             let mut hit = None;
             if own {
-                let Some(a) = (if mods(x) == 0 { self.adt_of(x) } else { None }) else { continue };
-                let mut f = self.assoc(g.adts[a as usize].ty, name);
+                let o = if mods(x) != 0 { NONE } else if let Some(a) = self.adt_of(x) { g.adts[a as usize].ty } else if self.on() { self.own_prim(x, name) } else { NONE };
+                if o == NONE { continue; }
+                let mut f = self.assoc(o, name);
                 if dk(f) == d::CANDS { f = self.pick(f, x, nt); }
                 if dk(f) == d::FN && self.usable(f) { hit = Some(di(f)); }
             } else {
