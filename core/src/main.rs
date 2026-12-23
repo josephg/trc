@@ -1,4 +1,4 @@
-mod arm64; mod arrays; mod attr; mod cabi; mod ceval; mod cfg; mod cg; mod collect; mod elf; mod fx; mod glob; mod heap; mod image; mod imports; mod ir; mod layout; mod lex; mod life; mod link; mod load; mod mac; mod macho; mod objs; mod opt; mod opts; mod order; mod par; mod places; mod pm; mod routines; mod sha; mod target; mod unicode; mod util; mod wasm; mod wasmlink; mod x64;
+mod arm64; mod arrays; mod attr; mod cabi; mod ceval; mod cfg; mod cg; mod collect; mod elf; mod fx; mod glob; mod heap; mod image; mod imports; mod ir; mod layout; mod lex; mod life; mod link; mod load; mod mac; mod macho; mod objs; mod opt; mod opts; mod order; mod par; mod places; mod pm; mod routines; mod sha; mod target; mod unicode; mod unwind; mod util; mod wasm; mod wasmlink; mod x64;
 use cg::Gen;
 use glob::*;
 use image::{Crate, Image};
@@ -30,7 +30,7 @@ fn print_routines<C: Gen>(g: &G, cgs: &[C], batches: &[link::Batch], fnpos: &VAr
         let e = (b.f0..b.f1).filter(|x| g.fns[*x as usize].body != 0).map(|x| fnpos[x as usize].1).filter(|x| *x > s).min().unwrap_or(b.end);
         let hex: String = unsafe { std::slice::from_raw_parts(c.code().p.add(s as usize), (e - s) as usize) }.iter().map(|x| format!("{x:02x}")).collect();
         let rel: Vec<String> = c.relocs()[b.r0 as usize..b.r1 as usize].iter().filter(|r| (s..e).contains(&r.at)).map(|r| format!("{}:{}", r.at - s, if r.target == cg::RPANIC { NONE } else { { let t = if r.target & RINST != 0 { g.insts[(r.target & (RINST - 1)) as usize].f - FRT } else { NONE }; l.iter().position(|x| if t != NONE { g.name(g.fns[*x].name)[3..] == *routines::NAMES[t as usize] } else { *x == r.target as usize }) }.unwrap_or_else(|| panic!("a routine may only call others: {:x} in {}", r.target, g.name(g.fns[f].name))) as u32 })).collect();
-        println!("{} {} {} {} {}", g.name(g.fns[f].name), hex, c.sig_at(s), rel.join(","), c.sites().up_of(s));
+        println!("{} {} {} {} {} {}", g.name(g.fns[f].name), hex, c.sig_at(s), rel.join(","), c.sites().up_of(s), c.unw().word_of(s));
     }
 }
 /// What to compile. `externs`: names and ids of the crates it may use, all in `base`. `given`: the text of its files, if it was compiled before: then nothing is checked again.
