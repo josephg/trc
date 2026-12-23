@@ -404,6 +404,7 @@ impl<'g> Collect<'g> {
                 let mut a = Adt { tail: t::UNIT, name, module: self.m, tok: self.p, ty: 0, fields: 0, nfields: 0, kind: 3, thin: 0, state: 0, lang: (flags >> 16) as u8, der: (flags >> 8) as u8, derive: (flags & 3) as u8, repr: 0, variants: self.o.variants.len() as u32, nvariants: 0, gt, lt, np, f0: 0, nf: 0, wh, b0: 0, nb: 0, drop: 0, vis };
                 if t == kw(s::ENUM) {
                     if self.t() & 63 != k::LC { fail(self.p, "expected `{`"); }
+                    self.heads(start);
                     let end = self.p + (self.t() >> 6); self.p += 1;
                     let dd = a.der >> DEFAULT & 1 != 0;
                     let mut given = false;
@@ -417,7 +418,7 @@ impl<'g> Collect<'g> {
                         if self.p == end { break; }
                         let vn = self.ident();
                         let kind = match self.t() & 63 { k::LP => 1, k::LC => 0, _ => 2 };
-                        if kind != 2 { self.skip_group(); }
+                        if kind != 2 { let q = self.p; self.skip_group(); self.heads(q); }
                         let mut tok = 0;
                         if self.eat(k::EQ) { tok = self.p; self.p = g.skip_expr(tok); self.body(tok - 1, 0); }
                         if self.p != end && self.t() != k::COMMA { fail(self.p, "expected one of `,` or `}`"); }
@@ -439,13 +440,13 @@ impl<'g> Collect<'g> {
                     if a.kind != 2 { self.skip_group(); }
                     self.skip_where();
                     if a.kind != 0 { self.want(k::SEMI, "`;`"); }
+                    self.heads(start);
                     if flags & attr::REPR != 0 { a.repr = attr::repr(g, first, start, &a); }
                     if uni { if a.repr & attr::TRANSPARENT != 0 { g.needs(start, TUNION); } a.repr |= attr::UNION; g.unions.store(true, Relaxed); }
                 }
                 a.thin = if a.repr & attr::TRANSPARENT != 0 { 1 } else if a.kind == 3 && a.nvariants == 2 && a.repr == 0 && self.o.variants[a.variants as usize..].iter().any(|v| v.kind != 2) { 2 } else if a.lang == La::BOX as u8 + 1 { 3 } else { 0 };
                 self.define(name, mkdef(d::TYPE, id), if matches!(a.kind, 0 | 3) { 0 } else { mkdef(d::CTOR, id) }, vis, at);
                 self.o.hc |= flags & 3 == 1 << COPY;
-                self.heads(start);
                 self.o.adts.push(a);
             }
             s::IMPL => {
@@ -729,7 +730,7 @@ impl<'g> Collect<'g> {
         let (l, rest) = t.as_chunks::<16>();
         if self.x.is_some() || l.iter().any(|c| c.iter().fold(false, |a, t| a | crate::lex::itemlike(*t))) || rest.iter().any(|t| crate::lex::itemlike(*t)) { self.body1(b, f); }
     }
-    /// The same for blocks that are constants in types or discriminants, in the tokens from `a` to the cursor: `[u8; { .. }]`, `A<{ .. }>`, `B = { .. }`.
+    /// The same for blocks that are constants in types, in the tokens from `a` to the cursor: `[u8; { .. }]`, `A<{ .. }>`. (Discriminants are bodies.)
     #[inline]
     fn heads(&mut self, a: u32) {
         let t = unsafe { std::slice::from_raw_parts(self.g.toks.add(a as usize) as *const u32, (self.p - a) as usize) };
@@ -1347,7 +1348,12 @@ pub fn collect(g: &G, mut chunks: Vec<Chunk>, threads: usize) {
     im.check(g);
     let mut f = g.names.get(root, s::MAIN).val;
     if f == 0 && g.modules[root as usize].globs != 0 { f = g.lookup(root, s::MAIN, 1); if f != 0 && g.clash(root, s::MAIN, 1) { f = 0; } }
-    if dk(f) == d::FN && g.fns[di(f)].body != 0 {
+    if *g.testing {
+        // It calls the tests, see `Fx::tests`; a `main` is one fn of many.
+        let m = g.fns[FCLONE as usize]; let sig = g.crates.last().unwrap().tok;
+        let f = g.fns.push(Func { name: s::MAIN, module: root, self_ty: NONE, sig, body: 0, params: 0, nparams: 0, ret: t::UNIT, import: 3, nig: 0, np: 0, tr: 0, has_self: false, sized: false, ..m });
+        (*g.main.get_mut(), *g.start.get_mut()) = (f, f);
+    } else if dk(f) == d::FN && g.fns[di(f)].body != 0 {
         *g.main.get_mut() = di(f) as u32;
         // Room for the fn that calls it and looks at its result, see `Fx::start`.
         let m = g.fns[di(f)]; let q = m.sig;

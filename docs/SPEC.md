@@ -425,6 +425,7 @@ Places: locals, statics, `*e`, `e.f`, `e[i]`, and temporaries holding any other 
   at least as long as rustc's; without `Drop` the difference is invisible, so function-long slots work.
 - `e.f` and `e[i]` dereference `e` automatically through any number of `&`/`&mut`, never raw pointers.
 - `e[i]`: base is an array or slice, `i: usize`, bounds-checked.
+- Lengths of arrays are any `usize`. A type of 2 GiB or more is an error (rustc allows more on 64 bits) unless its elements have no size.
 - `&e[a..b]`, `&mut e[a..b]`, also `a..`, `..b`, `..`, `a..=b`: the result is a slice reference. Range indexing must be
   directly under `&`/`&mut`, or be the receiver of a method call. `str` cannot be indexed or sliced.
 - A static of an `extern` block is the static of this program with that name for the linker (`no_mangle`, `export_name`, `link_name`), else one of a library that is there when the program starts; on wasm that is an error. Constants
@@ -577,6 +578,7 @@ Each has a name and can be switched alone.
 | `-C opt=+NAME,-NAME,..` | on top of that, from left to right; `all` stands for every name |
 | `-C overflow-checks=on\|off` | `off`: `+`, `-`, `*` and unary `-` wrap, shifts take the amount modulo the width, also in the bodies of the library. On by default, **also with `-O`** (unlike rustc). `/`, `%` and indices always panic. The value of a constant is always checked |
 | `-C debug-assertions=on\|off` | `off`: `cfg(debug_assertions)` is not set, `debug_assert!`, `debug_assert_eq!` and `debug_assert_ne!` check the types of their operands and do not run them, and the checks for overflow go too, unless `-C overflow-checks=on` keeps them. On by default, also with `-O` (unlike rustc). The library's own assertions are not concerned |
+| `--test` | the program runs the `#[test]` fns and prints what rustc's does (docs/design/cargo-test.md): `#[ignore]`, `#[should_panic]`, `expected`, the usual arguments of libtest. Each test runs in a process of its own, one after the other; on wasm all in one, where `#[should_panic]` tests are ignored and the first that fails ends it. Unsupported: `#[bench]`, doc tests, JSON |
 | `-C panic=abort` | how it is anyhow. `-C panic=unwind` is an error: nothing unwinds |
 
 | Name | Without `-O` | What it does |

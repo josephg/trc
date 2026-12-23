@@ -407,6 +407,37 @@ impl Fx<'_> {
         let e = self.call_end(f, base, ND, gv, NONE);
         self.ret_(e);
     }
+    /// The program of `--test`: see core's `testing`.
+    pub(super) fn tests(&mut self, args: &[E]) {
+        let g = self.g;
+        let ty = g.adts[self.lang(La::TESTS) as usize].ty;
+        let l = g.test_fns();
+        let base = self.args.len();
+        for t in &l {
+            let text = |s: &mut Self, b: &[u8]| { let n = s.imm(b.len() as i64); let o = g.obj(Obj { unset: vec![], bytes: b.to_vec(), relocs: vec![], align: 1, cst: false, own: NONE, var: false }); s.push_arg(E::new(t::STR | REF << 24, F(mk(OBJ, o), n))); };
+            text(self, t.name.as_bytes());
+            let n = self.imm(t.flags as i64); self.push_arg(E::new(t::U32, S(n)));
+            text(self, &t.why); text(self, &t.expected); text(self, t.place.as_bytes());
+            self.core_fn(ty, "add", base, ND);
+        }
+        if args.is_empty() { for t in [t::USIZE, g.ptr_to(g.ptr_to(t::U8, CPTR), CPTR)] { let z = self.imm(0); self.push_arg(E::new(t, S(z))); } } else { for a in args { let a = self.pre(*a); self.push_arg(a); } }
+        self.core_fn(ty, "start", base, ND);
+        for t in &l {
+            let c = self.core_fn(ty, "next", base, ND);
+            let no = self.unless(c);
+            let e = self.call_end(t.f as usize, base, ND, 0, NONE);
+            if !self.dead {
+                let gv = self.fresh_on(e.ty(), 1);
+                if let L(p, o) | M(p, o) = e.v() { let p = self.addr(p, o); self.push_mem(p, e.ty()); } else { self.push_arg(e); }
+                let f = self.core_def(ty, "result");
+                self.call_end(f, base, ND, gv, NONE);
+            }
+            if !self.dead { self.jmp(no); }
+            self.bind(no);
+        }
+        self.core_fn(ty, "finish", base, ND);
+        self.ret_(Self::unit());
+    }
     /// The fn `name` of core's type `ty`.
     fn core_def(&mut self, ty: Ty, name: &str) -> usize { let mut f = self.assoc(ty, self.g.syms.find(name).unwrap()); if dk(f) == d::CANDS { f = self.pick(f, ty, self.p); } if dk(f) != d::FN { self.err(format!("the library has no `{name}`")); } di(f) }
     fn core_fn(&mut self, ty: Ty, name: &str, base: usize, dst: Dst) -> E { let f = self.core_def(ty, name); self.call_end(f, base, dst, 0, NONE) }
