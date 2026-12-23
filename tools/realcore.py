@@ -3,6 +3,7 @@
 Works on a copy of RUST/library (default: the one of the installed rustc, component rust-src) in DIR, never on the original. First come rewrites (RULES): each takes a feature out of the text where that leaves the rest
 as it was, and is counted. Then the compiler is asked again and again; the item at the place of an error is blanked, and counted under the reason, which is the message without its names.
 If a name is missing that was blanked before, the reason is that of the first. Lines stay where they are. At the end: reasons by items and files, and what is left compiles.
+`--without TEXT`: leaves out the rules with TEXT in their names (several: with | between them; `.` for all).
 `--on`: where a run for core has left its library, for the others; `--flags`: more options of the compiler, such as `--extern`."""
 import bisect, collections, os, re, shutil, subprocess, sys, time
 a = sys.argv[1:]
@@ -10,7 +11,7 @@ def opt(n, d=None):
     if n not in a: return d
     i = a.index(n); v = a[i + 1]; del a[i:i + 2]; return v
 crate, out, most, on, more = opt('--crate', 'core'), opt('--out'), int(opt('--max', '20000')), opt('--on'), opt('--flags', '').split(); limit = float(opt('--time', '1e9'))
-verbose = '-v' in a and not a.remove('-v')
+verbose = '-v' in a and not a.remove('-v'); without = opt('--without', '')
 cc, rust = os.path.abspath(a[0]), os.path.expanduser(a[1]) if a[1:] else subprocess.run(['rustc', '--print', 'sysroot'], stdout=subprocess.PIPE, text=True).stdout.strip() + '/lib/rustlib/src/rust'
 assert out and not os.path.exists(out), '--out must name a new directory'
 LEX = re.compile(r'''(?P<c>//[^\n]*|/\*(?:[^*]|\*(?!/))*\*/)|(?P<s>\b(?:b|c)?r(?P<h>#*)"(?s:.*?)"(?P=h)|(?:\b[bc])?"(?:[^"\\]|\\(?s:.))*"|(?:\bb)?'(?:[^'\\\n]|\\x..|\\u\{[^}]*\}|\\.)')|(?P<b>[()\[\]{}])|'(?=[a-zA-Z_])''')
@@ -205,6 +206,7 @@ RULES = [
     ('traits that hold by themselves (PointeeSized ..)', r'\b(?:pub(?:\([^)]*\))?\s+)?(?:unsafe\s+)?trait\s+(?P<n>' + SELF + r')\b[^;{]*\{', holds),
     ('async fns', r'\basync(?=\s+(?:unsafe\s+)?fn\b)', whole),
 ]
+if without: RULES = [r for r in RULES if not re.search(without, r[0])]
 used, RULE, dropped = collections.defaultdict(lambda: [0, set()]), [''], {}
 def rules(f):
     for name, pat, rep in RULES:
@@ -221,9 +223,10 @@ os.makedirs(out); shutil.copytree(f'{rust}/library', src, ignore=shutil.ignore_p
 for d, _, l in os.walk(f'{src}/{crate}/src'):
     for n in l:
         if n.endswith('.rs'): f = file(f'{d}/{n}'); rules(f); f.save()
-if crate == 'core': f = file(f'{src}/core/src/intrinsics/mod.rs'); f.text += num(); f.look(); f.save(); f = file(f'{src}/core/src/prelude/mod.rs'); f.text += '\npub use self::rust_2024::*;\n'; f.look(); f.save(); f = file(f'{src}/core/src/lib.rs'); f.text += '\npub struct DynAny;\n'; f.look(); f.save()
+if crate == 'core' and any(r[0].startswith('intrinsics') for r in RULES): f = file(f'{src}/core/src/intrinsics/mod.rs'); f.text += num(); f.look(); f.save()
+if crate == 'core': f = file(f'{src}/core/src/prelude/mod.rs'); f.text += '\npub use self::rust_2024::*;\n'; f.look(); f.save(); f = file(f'{src}/core/src/lib.rs'); f.text += '\npub struct DynAny;\n'; f.look(); f.save()
 shutil.copytree(src, f'{out}/before')
-flags = [x for n, t in dict(char='i8', short='i16', int='i32', long='i64', longlong='i64', float='f32', double='f64').items() for x in ('--cfg', f'target_c_{n}="{t}"')] + ['--cfg', 'target_has_atomic', '--cfg', 'target_has_atomic_load_store', '--no-core'] if crate == 'core' else ['--image', f'{on or out}/libcore', *more]
+flags = [x for n, t in dict(char='i8', short='i16', int='i32', long='i64', longlong='i64', float='f32', double='f64').items() for x in ('--cfg', f'target_c_{n}="{t}"')] + ['--cfg', 'target_has_atomic', '--cfg', 'target_has_atomic_load_store', '--no-core'] if crate == 'core' else ['--library', '--image', f'{on or out}/libcore', *more]
 def ask(emit=False):
     try: r = subprocess.run([cc, '--crate-type', 'lib', '--crate-name', crate, '--edition', '2024', *flags, root, '-o', f'{out}/lib{crate}'], capture_output=True, text=True, timeout=30)
     except subprocess.TimeoutExpired: return 'hangs', []

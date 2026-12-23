@@ -416,6 +416,10 @@ fn crate_id(g: &G, c: &Crate, files: &[&load::File]) -> u64 {
     for f in files { s(&f.path); s(&image::hash(&g.src[f.s..f.e]).to_string()); }
     image::hash(&b)
 }
+/// `--library`: this crate is a part of the real library (alloc, std, or what they stand on), which may do what others may not.
+pub static INSIDE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+#[inline]
+pub fn inside() -> bool { INSIDE.load(std::sync::atomic::Ordering::Relaxed) }
 fn compile<C: Gen>(Job { o, base, externs, procs, given, assets, drops }: Job) -> i32 {
     let (target, input, threads, time, trusted) = (o.target, o.input.as_str(), o.threads, o.time, given.is_some());
     let at = base.as_ref().map_or(image::Free::default(), |b| b.free());
@@ -503,6 +507,11 @@ fn compile<C: Gen>(Job { o, base, externs, procs, given, assets, drops }: Job) -
         collect::collect(g, chunks, threads);
         #[cfg(debug_assertions)] g.check_places();
         if g.core.0 == *g.root { lang_items(g); subt("lang items"); }
+        else if inside() {
+            let l = g.lang.get_mut();
+            for i in g.base.traits as usize..g.traits.len() { let t = &g.traits[i]; if t.lang != 0 { l[t.lang as usize - 1] = i as u32; } }
+            for i in g.base.adts as usize..g.adts.len() { let t = &g.adts[i]; if t.lang != 0 { l[t.lang as usize - 1] = i as u32; } }
+        }
         else if let Some(t) = (g.base.traits as usize..g.traits.len()).map(|i| &g.traits[i]).filter(|t| t.lang != 0).map(|t| t.tok).chain((g.base.adts as usize..g.adts.len()).map(|i| &g.adts[i]).filter(|a| a.lang != 0).map(|a| a.tok)).next() { fail(t, "the attribute `lang` is for the library only"); }
         // Files that macros name may have added some.
         *g.nsym.get_mut() = g.syms.count();
@@ -786,9 +795,10 @@ fn traits(g: &'static G) {
 }
 /// An impl of a trait of another crate must be for a type of this one: some type in the trait reference, with no type parameter before it that is not within another type.
 fn adt_no(g: &G, t: Ty) -> Option<u32> { match g.tys[(t & BASE) as usize] { Tk::Struct(a) | Tk::Enum(a) | Tk::App(a, ..) if mods(t) == 0 => Some(a), _ => None } }
+
 fn orphan(g: &G, tr: u32, args: Ty, tk: u32) {
     // What the compiler implements itself is dealt with where that is known.
-    if tr >= g.base.traits { return; }
+    if tr >= g.base.traits || inside() { return; }
     let l = g.trargs(tr, &args);
     let adt = |t: Ty| match g.tys[(t & BASE) as usize] { Tk::Struct(a) | Tk::Enum(a) | Tk::App(a, ..) => Some(a), _ => None };
     if tr < NBT && !adt(l[0]).is_some_and(|a| a < g.base.adts) { return; }
@@ -841,7 +851,7 @@ fn trait_impl(g: &'static G, fx: &mut fx::Fx, im: &Impl) {
     let t = g.traits[tr as usize];
     let name = || g.name(t.name);
     if im.uns && im.neg { fail(im.ty_tok, "negative impls cannot be unsafe"); }
-    if im.uns && !t.uns { fail(im.ty_tok, format!("implementing the trait `{}` is not unsafe", name())); }
+    if im.uns && !t.uns && !inside() { fail(im.ty_tok, format!("implementing the trait `{}` is not unsafe", name())); }
     if !im.uns && t.uns && !im.neg { fail(im.ty_tok, format!("the trait `{}` requires an `unsafe impl` declaration", name())); }
     if im.neg && im.n != 0 { fail(im.ty_tok, "negative impls cannot have any items"); }
     if im.neg && tr == DROP { fail(im.ty_tok, "negative `Drop` impls are not supported"); }
@@ -1264,6 +1274,7 @@ fn overlaps(g: &'static G, fx: &mut fx::Fx) {
     for i in g.base.timpls as usize..g.timpls.len() {
         let a = g.timpls[i];
         if a.neg {
+            if inside() { continue; }
             if !g.is_auto(a.tr) {
                 // In no list. The real core has `impl<T: ?Sized> !Clone for &mut T`.
                 if a.tr <= CLONE && mods(a.args) != 0 && g.deref(a.args).0 == MUTREF && !g.in_core(*g.root) { fail(a.tok, "conflicting implementations of trait `Clone`"); }
@@ -1273,7 +1284,8 @@ fn overlaps(g: &'static G, fx: &mut fx::Fx) {
             if let (0, Tk::Struct(d) | Tk::Enum(d) | Tk::App(d, ..)) = (mods(a.args), g.tys[(a.args & BASE) as usize]) { same_bounds(g, fx, &g.adts[d as usize], &a); }
         }
         let mut test = |j: usize| { let b = g.timpls[j]; if fx.conflict(&a, &b) {
-            if spec && a.neg == b.neg { let (x, y) = (fx.specializes(&a, &b), fx.specializes(&b, &a)); if x != y && if x { a.konst || !b.konst } else { b.konst || !a.konst } { specs.push(if x { (i, j) } else { (j, i) }); return; } }
+            if spec && a.neg == b.neg { let (x, y) = (fx.specializes(&a, &b), fx.specializes(&b, &a)); if x != y && (inside() || if x { a.konst || !b.konst } else { b.konst || !a.konst }) { specs.push(if x { (i, j) } else { (j, i) }); return; } }
+            if inside() { return; }
             let l = i.max(j); fail(g.timpls[l].tok, format!("conflicting implementations of trait `{}` for type `{}`", g.name(g.traits[a.tr as usize].name), g.tyname(g.trargs(a.tr, &g.timpls[l].args)[0]))); } };
         if head(&a) == ANY { for j in 0..g.timpls.len() { let b = &g.timpls[j]; if b.tr == a.tr && j != i && (j < i || head(b) != ANY) { test(j); } } }
         else { let mut c = a.next; while c != 0 { test(c as usize - 1); c = g.timpls[c as usize - 1].next; }
@@ -1388,7 +1400,7 @@ fn well_formed(g: &'static G, fx: &mut fx::Fx, full: bool) {
 fn inherent_impl(g: &'static G, fx: &mut fx::Fx, im: &Impl, clash: &mut Vec<(Ty, u32, Def)>) {
     fx.reset(); (fx.p, fx.module, fx.self_ty) = (im.ty_tok, im.module, NONE); (fx.rlx, fx.szd) = (0, 0);
     let np = if im.gt != 0 { fx.enter_impl(im, NONE, 0); fx.generics(im.gt, 0, false).1 } else { 0 };
-    let own = g.core.0 == *g.root;
+    let own = g.core.0 == *g.root || inside();
     let ty = if own || g.edition(fx.p) < "2021" || g.tok(fx.p) == lex::kw(lex::s::DYN) || g.tok(fx.p) & 63 == lex::k::LP { fx.ty_unsized() } else { fx.ty() };
     let object = mods(ty) == 0 && matches!(g.tys[ty as usize], Tk::Dyn(..));
     if object && matches!(g.tys[ty as usize], Tk::Dyn(d, _) if g.shape(d).0 == NONE) { fail(im.ty_tok, "cannot define inherent `impl` for a dyn auto trait"); }
@@ -1399,7 +1411,7 @@ fn inherent_impl(g: &'static G, fx: &mut fx::Fx, im: &Impl, clash: &mut Vec<(Ty,
     if fx.deferred { return; }
     let (b0, nb) = if l.is_empty() { (0, 0) } else { (g.bounds.extend(&l), l.len() as u16) };
     if mods(ty) != 0 && !(own && g.deref(ty).0 > MUTREF) || mods(ty) == 0 && !matches!(g.tys[ty as usize], Tk::Struct(_) | Tk::Enum(_) | Tk::App(..)) && !(own && matches!(g.tys[ty as usize], Tk::Prim | Tk::Slice(_) | Tk::Array(..))) && !object { fail(im.ty_tok, "impl target must be a struct or enum"); }
-    if g.adt(ty).is_some_and(|a| a.ty < g.base.tys) { fail(im.ty_tok, format!("cannot define inherent `impl` for a type outside of the crate where the type is defined: `{}`", g.tyname(ty))); }
+    if !own && g.adt(ty).is_some_and(|a| a.ty < g.base.tys) { fail(im.ty_tok, format!("cannot define inherent `impl` for a type outside of the crate where the type is defined: `{}`", g.tyname(ty))); }
     if np != 0 && !g.settled(ty, np, &l) { fail(im.gt & !GC, "an impl's type parameter must appear in its type"); }
     fx.rlx &= !fx.szd;
     if fx.rlx != 0 { fx.sized_args(ty, &l, im.ty_tok, true); }

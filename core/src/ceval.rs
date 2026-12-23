@@ -824,6 +824,7 @@ impl Vm<'_> {
                     } else if i.x & DF_FLAG == 0 || on(i.b) { todo.push((ty, p)); }
                     while let Some((t, p)) = todo.pop() {
                         if !g.needs_drop(t) { continue; }
+                        if crate::inside() && !matches!(g.tys[t as usize], Tk::Array(..)) { continue; }
                         let bad = || self.bad(format!("destructor of `{}` cannot be evaluated at compile-time", g.tyname(t)));
                         if let Tk::Array(e, n) = g.tys[t as usize] { for k in 0..n { let mut p = p; p.v += k as i64 * g.layout(e).size as i64; todo.push((e, p)); } continue; }
                         let a = g.adt(t);

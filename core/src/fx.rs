@@ -1261,7 +1261,7 @@ impl<'g> Fx<'g> {
         let mut up = g.trargs(a.tr, &args).to_vec();
         let (mut has, mut tells) = (vec![], false);
         if let Some(b) = &b {
-            if (0..t.nf + t.nc + t.nt).all(|k| g.iitems[(a.items + k) as usize] == 0) { fail(a.tok, "specialization impl does not specialize any associated items"); }
+            if !crate::inside() && (0..t.nf + t.nc + t.nt).all(|k| g.iitems[(a.items + k) as usize] == 0) { fail(a.tok, "specialization impl does not specialize any associated items"); }
             let gv = self.ltl.len() as u32;
             if !self.is_for(b, args, a.rlx) { return; }
             up = (gv..gv + b.np).map(|i| self.norm(self.ltl[i as usize], false)).collect();
@@ -5923,7 +5923,7 @@ impl<'g> Fx<'g> {
     /// Rejects a `const fn` that drops a parameter. Other values may turn out to need none, which shows when it runs.
     #[cold]
     fn const_drops(&self, tk: u32) {
-        if self.g.in_core(self.module) { return; }
+        if self.g.in_core(self.module) || crate::inside() { return; }
         // What is `Copy` has no destructor.
         let l: Vec<Ty> = (0..t::NPARAM).map(|i| t::PARAM0 + i).map(|p| if self.env.iter().any(|b| b.tr == COPY && b.args == p) { t::U8 } else { p }).collect();
         for i in &self.b.insts { if i.op == op::DROP && i.x & DF_OPEN == 0 && matches!(rk(i.a), LOC | ADDR) && self.b.params.iter().any(|p| (p & 0x3fff_ffff) as usize == ri(i.a)) && self.g.nd(self.g.subst(self.norm(i.ty, true), &l)) != 0 { fail(tk, format!("destructor of `{}` cannot be evaluated at compile-time", self.tn(i.ty))); } }

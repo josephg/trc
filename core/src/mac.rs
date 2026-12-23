@@ -1861,7 +1861,7 @@ impl G {
     /// Notes that what is at `q` needs an unstable feature. Once all items are collected, it is known if the crate has that.
     #[cold]
     pub fn needs(&self, q: u32, f: u64) {
-        if self.core.1 == u32::MAX || !self.own(q) { return; }
+        if self.core.1 == u32::MAX || crate::inside() || !self.own(q) { return; }
         if self.mac.xitems.load(Relaxed) == 0 { self.mac.needs.lock().unwrap().push((q, f)); } else { self.has(q, f); }
     }
     fn has(&self, q: u32, f: u64) { if self.mac.feats.load(Relaxed) & f == 0 { fail(q, FEATS.iter().find(|x| x.1 & f != 0).unwrap().2); } }
