@@ -587,7 +587,7 @@ impl Fx<'_> {
         let mut inner = self.pool.pop().unwrap_or_default();
         inner.clear();
         self.whalf.0 = NOREF;
-        let outer = replace(&mut self.b, inner);
+        let (outer, n0) = (replace(&mut self.b, inner), self.pclos.len());
         let saved = (replace(&mut self.ret, ret), self.rdst, self.gret, take(&mut self.loopstack), take(&mut self.cx), (self.block_start, self.last_call, self.last_side, self.dead, self.div, self.nostruct, self.cmode, self.kctx), self.tagc, self.bind_base);
         let up = (self.incl, self.fast, self.vbase, { let x = self.npool.pop().unwrap_or_default(); replace(&mut self.notes, x) });
         let mark = self.undo.len();
@@ -616,7 +616,8 @@ impl Fx<'_> {
         if let J(..) = e.v() { e = self.rv(e); }
         if !self.dead { self.ret_(e); } else { let e = self.coerce(e, ret); let e = self.pre(e); self.note_moved(match e.v() { M(p, o) => E::new(e.ty(), L(p, o)), _ => e }); }
         self.pop_scope(mark);
-        let id = g.clos.extend(&[Clo { tok: tk, st: 0, inner: (0, 0), at: 0, caps: 0, real: 0, ncaps: 0, kind: if coro { CORO } else { 0 }, params: 0, ret: 0, kept: std::ptr::null(), own: NOWN, nth: 0, lends: 0 }]);
+        let id = g.clos.extend(&[Clo { tok: tk, st: 0, inner: (0, 0), at: 0, caps: 0, real: 0, ncaps: 0, kind: if coro { CORO } else { 0 }, params: 0, ret: 0, kept: std::ptr::null(), own: NOWN, up: NONE, asy: coro && self.coro.asy, nth: 0, lends: 0 }]);
+        for p in &self.pclos[n0..] { let c = g.clos.at(p.id as usize); if c.up == NONE { c.up = id; } }
         let l: Vec<Ty> = (0..self.psc.len() as u32).map(|i| t::PARAM0 + i).collect();
         let ty = g.intern(Tk::Closure(id, self.intern_tuple(&l)));
         for k in 0..if coro { self.coro.own.len() } else { 0 } { self.b.gargs[self.coro.own[k] as usize] = ty; }
