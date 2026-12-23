@@ -26,7 +26,7 @@ const LONG: usize = 1 << 24;
 pub struct Base { pub fns: u32, pub consts: u32, pub adts: u32, pub aliases: u32, pub traits: u32, pub timpls: u32, pub tys: u32, pub atys: u32, pub bounds: u32, pub macs: u32, pub objs: u32, pub cuts: u32, /* its first token, and that of its expansions */ pub tok: u32, pub xtok: u32, pub dr: bool }
 /// A crate, as a compilation knows it.
 #[derive(Clone, Debug, PartialEq)]
-pub struct Crate { pub id: u64, pub name: String, pub metadata: String, pub edition: String, pub cfgs: Vec<String>, /* (name, id) */ pub externs: Vec<(String, u64)>, pub root: u32, /* symbol of `$crate`, or 0 */ pub dollar: u32, pub tok: u32, pub xtok: u32 }
+pub struct Crate { pub id: u64, pub name: String, pub metadata: String, pub edition: String, pub cfgs: Vec<String>, /* `Opts::remap` */ pub remap: Vec<(String, String)>, /* (name, id) */ pub externs: Vec<(String, u64)>, pub root: u32, /* symbol of `$crate`, or 0 */ pub dollar: u32, pub tok: u32, pub xtok: u32 }
 #[derive(Clone, Copy)]
 #[repr(C)]
 struct Sec { region: u32, _pad: u32, at: u64, off: u64, len: u64 }
@@ -78,7 +78,7 @@ impl Info {
         let mut o = Out::default();
         o.l(self.below.as_slice(), |o, x| { o.s(&x.0); o.n(x.1); });
         o.l(std::slice::from_ref(&self.krate), |o, c| {
-            o.n(c.id); o.s(&c.name); o.s(&c.metadata); o.s(&c.edition); o.l(&c.cfgs, |o, x| o.s(x)); o.l(&c.externs, |o, x| { o.s(&x.0); o.n(x.1); });
+            o.n(c.id); o.s(&c.name); o.s(&c.metadata); o.s(&c.edition); o.l(&c.cfgs, |o, x| o.s(x)); o.l(&c.remap, |o, x| { o.s(&x.0); o.s(&x.1); }); o.l(&c.externs, |o, x| { o.s(&x.0); o.n(x.1); });
             for x in [c.root, c.dollar, c.tok, c.xtok] { o.n(x as u64); }
         });
         o.l(&self.files, |o, f| { o.s(&f.0); o.n(f.1); o.n(f.2); o.n(f.3 as u64); });
@@ -90,7 +90,7 @@ impl Info {
     fn unpack(b: &[u8]) -> Option<Info> {
         let mut i = In(b);
         let below = i.l(|i| Some((i.s()?, i.n()?)))?.pop();
-        let krate = i.l(|i| Some(Crate { id: i.n()?, name: i.s()?, metadata: i.s()?, edition: i.s()?, cfgs: i.l(|i| i.s())?, externs: i.l(|i| Some((i.s()?, i.n()?)))?, root: i.n()? as u32, dollar: i.n()? as u32, tok: i.n()? as u32, xtok: i.n()? as u32 }))?.pop()?;
+        let krate = i.l(|i| Some(Crate { id: i.n()?, name: i.s()?, metadata: i.s()?, edition: i.s()?, cfgs: i.l(|i| i.s())?, remap: i.l(|i| Some((i.s()?, i.s()?)))?, externs: i.l(|i| Some((i.s()?, i.n()?)))?, root: i.n()? as u32, dollar: i.n()? as u32, tok: i.n()? as u32, xtok: i.n()? as u32 }))?.pop()?;
         let files = i.l(|i| Some((i.s()?, i.n()?, i.n()?, i.n()? as u32)))?;
         let cuts = i.l(|i| Some([i.n()?, i.n()?, i.n()?, i.n()?, i.n()?]))?;
         let lang = i.l(|i| i.n().map(|x| x as u32)).filter(|l| l.len() == 3 + LANGS.len())?;

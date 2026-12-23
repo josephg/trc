@@ -398,7 +398,7 @@ pub struct G {
     /// From here on a reference to a fn is one to its code: it is of this crate, and not declared in an `extern` block for another one of the program.
     pub direct: Phase<u32>,
     /// `Opts::loud`, and the objects with the paths of files for it.
-    pub loud: bool, pub paths: Mutex<HashMap<usize, u32>>, pub remap: Vec<(String, String)>,
+    pub loud: bool, pub paths: Mutex<HashMap<usize, u32>>,
     /// All crates, the one being compiled last.
     pub crates: Phase<Vec<crate::image::Crate>>,
     /// Do crates before this one declare fns in `extern` blocks?
@@ -1835,9 +1835,9 @@ impl G {
     }
     /// A name that every module of the crate of `m` has: a primitive type or trait, or another crate.
     pub fn global(&self, m: u32, sym: u32) -> Def { match prim(sym) { r if r != 0 && !(dk(r) == d::TRAIT && self.traits[di(r)].module != 0) => r, _ => self.outside(m, sym) } }
-    /// The path of a file as programs see it.
-    pub fn shown_path(&self, p: &str) -> String {
-        for (from, to) in self.remap.iter().rev() { if let Ok(r) = std::path::Path::new(p).strip_prefix(from) { return if r.as_os_str().is_empty() { to.clone() } else { std::path::Path::new(to).join(r).to_string_lossy().into_owned() }; } }
+    /// The path of the file with the token `q` as programs see it.
+    pub fn shown_path(&self, p: &str, q: u32) -> String {
+        for (from, to) in self.crate_at(q).remap.iter().rev() { if let Ok(r) = std::path::Path::new(p).strip_prefix(from) { return if r.as_os_str().is_empty() { to.clone() } else { std::path::Path::new(to).join(r).to_string_lossy().into_owned() }; } }
         p.into()
     }
     /// The crate that has the name `sym` in the crate of module `m`: what `::sym` is there.
