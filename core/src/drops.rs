@@ -824,6 +824,7 @@ impl Fx<'_> {
         }
         (b.nodes, b.due) = (nodes, due);
         // Flags change with their values; everything else has done its duty.
+        let mut k = 0;
         for &i in &evs {
             let x = b.insts[i as usize];
             if !matches!(x.op, op::INITP | op::MOVEP | op::VARP) { continue; }
@@ -832,7 +833,9 @@ impl Fx<'_> {
             let on = (x.op == op::INITP) as u16;
             let y = &mut b.insts[i as usize];
             match l[..] { [] => (y.op, y.a, y.b) = (op::NOP, 0, 0), [f] => (y.op, y.x, y.a, y.b) = (op::DSET, on, f, 0), _ => { (y.op, y.x, y.a, y.b) = (op::DSET, on, b.extra.len() as u32, l.len() as u32); b.extra.extend(l); } }
-            if let Some(k) = late.iter().position(|z| z.0 == i) { late[k].0 = x.b | 1 << 31; }
+            // Both are in the order of the instructions.
+            while late.get(k).is_some_and(|z| z.0 < i) { k += 1; }
+            if late.get(k).is_some_and(|z| z.0 == i) { late[k].0 = x.b | 1 << 31; k += 1; }
         }
         for (i, q) in late {
             if q != NONE { let ty = self.b.paths[q as usize].ty; if self.builtin(COPY, ty) == 0 { fail(i & !(1 << 31), format!("use of moved value: a `{}` has been moved out of here", self.tn(ty))); } continue; }
