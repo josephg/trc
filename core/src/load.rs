@@ -30,7 +30,7 @@ pub static WANTED: Mutex<Vec<String>> = Mutex::new(vec![]);
 pub struct File { pub path: String, pub s: usize, pub e: usize, dir: String, rel: u32, up: Option<&'static File>, deep: u32, /* place in the order of the source */ pub rank: AtomicU32, lines: OnceLock<Vec<u32>>, /* `include!`d into this module, or `NONE` */ inc: u32 }
 /// Text `s..e` of `file` became the `n` tokens from `base` on. `offs`: their offsets, on demand.
 pub struct Cut { pub s: usize, pub e: usize, pub base: u32, pub n: u32, pub file: &'static File, /** Where its tokens are, if that had to be found out in one go. */ pub offs: OnceLock<Vec<u32>>, /** How many lines end before each `LINES` bytes of it, and in all of it. */ lines: OnceLock<Vec<u32>>, /** The number of its first line. */ line: OnceLock<u32> }
-const LINES: usize = 512;
+const LINES: usize = 128; // Looking for a place should not read more of the source than it must: that is no longer in the cache.
 /// Where the files of a module are, if not simply in a directory below that of the module around it: that of a file, or `#[path]` on `mod x {..}`.
 #[derive(Clone, Copy)]
 enum Dir { File(&'static File), Path(u32) }
