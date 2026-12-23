@@ -2,8 +2,8 @@
 """procmac.py COMPILER [cases..] : proc macros. Each case in tests/procmac is one file: `//@ m.rs` is a crate of macros as one writes them for rustc, other parts are crates that may use it
 (`//@ a.rs: b`: that crate uses `b`; the last one is main.rs), `//@ mod x.rs` a file of a module, `//@ env` as in crates.py. The macros are compiled by rustc, twice: as they are, and with our `proc_macro` (core/src/lib/proc_macro.rs) as a program of their own,
 which derust runs. The program made with rustc and those of derust with -j 1 and -j 8 must print the same, and the latter two be the same. Once more with what rustc made of the macros, which tools/macrohost.rs loads.
-A case with `//~ TEXT` in a line must be rejected there with that text in the message, by derust; the first line may say `// ours only` if rustc is not to be asked."""
-import os, re, resource, subprocess, sys, tempfile
+A case with `//~ TEXT` in a line must be rejected there with that text in the message, by derust; the first line may say `// ours only` if rustc is not to be asked. Without cases, also: a child whose compiler is killed ends."""
+import os, re, resource, subprocess, sys, tempfile, time
 from concurrent.futures import ThreadPoolExecutor
 resource.setrlimit(resource.RLIMIT_CPU, (20, resource.getrlimit(resource.RLIMIT_CPU)[1]))
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -74,6 +74,25 @@ def one(name):
             outs.append(o)
     if any(o != outs[0] for o in outs): return f'{name}: prints\n{outs[0][:800]}\n-- not --\n{next(o for o in outs if o != outs[0])[:800]}'
     if outs and open(f'{d}/main1', 'rb').read() != open(f'{d}/main8', 'rb').read(): return f'{name}: -j 1 and -j 8 differ'
+def orphan():
+    """If the compiler is killed, a macro that hangs must be gone soon, long before its time is over."""
+    d = f'{T}/orphan'; os.mkdir(d)
+    e = build('m', 'extern crate proc_macro;\nuse proc_macro::*;\n#[proc_macro]\npub fn hang(_: TokenStream) -> TokenStream { std::fs::write("pid.new", std::process::id().to_string()).unwrap(); std::fs::rename("pid.new", "pid").unwrap(); loop { std::hint::spin_loop() } }\n', d, 'both')
+    if e: return f'orphan: {e[:600]}'
+    open(f'{d}/main.rs', 'w').write('fn main() { m::hang!(); }\n')
+    for f in 'm.mac', f'libm.{SO}':
+        if os.path.exists(f'{d}/pid'): os.unlink(f'{d}/pid')
+        c = subprocess.Popen([cc, 'main.rs', '--extern', f'm={f}', '-o', 'main'], cwd=d, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        end = time.monotonic() + 15
+        while not os.path.exists(f'{d}/pid') and time.monotonic() < end: time.sleep(0.05)
+        c.kill(); c.wait()
+        if not os.path.exists(f'{d}/pid'): return f'orphan: {f} was not started'
+        pid, end = int(open(f'{d}/pid').read()), time.monotonic() + 8
+        while time.monotonic() < end:
+            try: os.kill(pid, 0)
+            except ProcessLookupError: break
+            time.sleep(0.05)
+        else: os.kill(pid, 9); return f'orphan: the child of {f} outlives its compiler'
 if __name__ == '__main__':
     with tempfile.TemporaryDirectory(prefix='procmac') as T:
         # Its interface is not stable, but it is for tests alone and refuses files of another rustc.
@@ -83,6 +102,8 @@ if __name__ == '__main__':
         r = run(RUSTC + ['-O', '--crate-type', 'rlib', '--crate-name', 'proc_macro', f'{ROOT}/core/src/lib/proc_macro.rs', '-o', 'libproc_macro.rlib'], T)
         if r[0]: sys.exit(r[2])
         with ThreadPoolExecutor(3) as p: bad = [x for x in p.map(one, cases) if x]
+        n = len(cases)
+        if len(sys.argv) < 3: bad += filter(None, [orphan()]); n += 1
     for b in bad: print('BAD', b)
-    print(f'tests/procmac: {len(cases) - len(bad)} of {len(cases)} ok')
+    print(f'tests/procmac: {n - len(bad)} of {n} ok')
     sys.exit(bool(bad))

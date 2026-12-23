@@ -60,13 +60,15 @@ fn receive() -> Frame {
         Frame { kind: h[1], new, n: h[5] as usize, args: [h[7], h[8], h[9]], buf: Buf { t: words(&b[at..at + n]), s: words(&b[at + n..]) } }
     })
 }
-fn send(kind: u32, b: &TokenStream, a: u32) {
+fn send(kind: u32, b: &TokenStream, a: u32) { send_in(kind, b, a, 0) }
+/// `us`: microseconds in the macro.
+fn send_in(kind: u32, b: &TokenStream, a: u32, us: u32) {
     STATE.with_borrow_mut(|s| {
         let new = &s.texts[s.sent..];
         let (t, sp) = b.words();
         let bytes: usize = new.iter().map(|t| t.len()).sum();
         let mut o: Vec<u8> = Vec::with_capacity(HEAD * 4 + new.len() * 4 + bytes + 4 + t.len() * 8);
-        for w in [MAGIC, kind, s.call, new.len() as u32, bytes as u32, t.len() as u32, 0, a, 0, 0] { o.extend(w.to_ne_bytes()); }
+        for w in [MAGIC, kind, s.call, new.len() as u32, bytes as u32, t.len() as u32, 0, a, 0, us] { o.extend(w.to_ne_bytes()); }
         for t in new { o.extend((t.len() as u32).to_ne_bytes()); }
         for t in new { o.extend(t.as_bytes()); }
         o.resize(o.len().next_multiple_of(4), 0);
@@ -99,10 +101,11 @@ pub fn run(l: &[(&str, Run)]) -> ! {
         let (a, b) = (part(0, f.n), part(f.n, all.t.len()));
         let Some(m) = l.iter().find(|m| *m.0 == *name) else { panic!("there is no macro `{name}` in this program") };
         LEFT.store(f.args[2], Relaxed);
+        let start = std::time::Instant::now();
         unsafe { alarm(1); }
         let r = match &m.1 { Run::One(f) => f(b), Run::Two(f) => f(a, b), Run::Any(f) => f(a, b) };
         unsafe { alarm(0); }
-        send(F_DONE, &r, 0);
+        send_in(F_DONE, &r, 0, start.elapsed().as_micros() as u32);
     }
 }
 /// How the compiler sees what macros there are without starting the program.
@@ -239,10 +242,13 @@ fn show(t: &[u32], s: &[u32], f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let Some(&n) = t.get(i) else { break };
         let is = |w: u32, c: char| w & 6 == W_ALONE && w >> 3 == c as u32;
         let punct = |w: u32| w & 6 == W_ALONE;
+        // One that is not part of `..`.
+        let more = |i: usize| t.get(i) == Some(&(W_JOINT | ('.' as u32) << 3));
+        let dot = |i: usize| is(t[i], '.') && !(i > 0 && more(i - 1)) && !(more(i) && t.get(i + 1).is_some_and(|w| is(*w, '.')));
         let paren = n & 31 == W_OPEN;
         let word = |w: u32| w & 7 == W_RAW || w & 7 == W_IDENT && !reserved(&text(w >> 3));
         let tight = s[i - 1] & CLOSE != 0 && !(word(w) && word(n)) || w & 7 == W_JOINT && punct(n) || is(w, '\'') || is(w, '$') && n & 7 <= W_RAW || is(w, '#') && n & 31 == (W_OPEN | 2 << 3)
-            || !punct(w) && (is(n, ',') || is(n, ';') || is(n, '.')) || word(w) && is(n, '!') || paren && (word(w) || w & 7 == W_IDENT && matches!(&*text(x), "fn" | "Self" | "pub"));
+            || !punct(w) && (is(n, ',') || is(n, ';') || dot(i)) || dot(i - 1) && !punct(n) || word(w) && is(n, '!') || paren && (word(w) || w & 7 == W_IDENT && matches!(&*text(x), "fn" | "Self" | "pub"));
         if !tight { f.write_str(" ")?; }
     }
     Ok(())

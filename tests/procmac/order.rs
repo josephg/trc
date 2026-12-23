@@ -70,7 +70,7 @@ mod nested {
     item!(A);
     pub mod inner { use super::*; item!(B); pub fn g() -> u32 { count!(g) } }
     item!(C);
-    pub fn h() -> (u32, u32) { let x = count!(r#h1); (x, count!(h2, r#fn, a . b)) }
+    pub fn h() -> (u32, u32) { let x = count!(r#h1); (x, count!(h2, r#fn, a . b .. c ..= d . 0)) }
 }
 items!(MADE);
 #[derive(Id, Clone, Id2)]

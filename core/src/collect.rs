@@ -128,11 +128,15 @@ pub fn variant_attrs(g: &G, p: u32) -> (u32, u32) { if g.tok(p + 1) == k::BANG {
 pub fn inner(g: &G, p: u32) -> (u32, u32) { let r = attrs1(g, p, 2, 0); if r.1 & PROC != 0 { unknown(g, p); } r }
 /// If the attributes at `q` in a body cut out what is behind them, a statement, an arm, a field or an element: where that ends.
 #[cold]
-pub fn cut_out(g: &G, mut q: u32, end: u32) -> Option<u32> {
+pub fn cut_out(g: &G, mut q: u32, mut end: u32) -> Option<u32> {
     fn one(g: &G, a: u32, r: &mut bool) { if g.tok(a) == tok(k::IDENT, s::CFG_ATTR) { each_cfg_attr(g, a, |a, _| one(g, a, r)); } else if g.tok(a) == tok(k::IDENT, s::CFG) && g.tok(a + 1) & 63 == k::LP { *r |= !g.cfg(&mut (a + 2)); } }
     let (mut r, first) = (false, q);
     while g.tok(q) == k::HASH && g.tok(q + 1) & 63 == k::LB { one(g, q + 2, &mut r); q += (g.tok(q + 1) >> 6) + 2; }
     if !r { return None; }
+    // Not beyond the block around it.
+    let mut a = q;
+    while a < end && !matches!(g.tok(a) & 63, k::RC | k::RP | k::RB | k::NTC) { a += if opens(g.tok(a)) { g.tok(a) >> 6 } else { 0 } + 1; }
+    end = a.min(end);
     // Up to the first comma that is not one between arguments of a type, or the `>` of generic parameters. A `<` may also compare, but what is behind a comma then starts like a field.
     let (mut a, mut d) = (q, 0);
     while a < end {
@@ -1220,11 +1224,12 @@ pub fn collect(g: &G, mut chunks: Vec<Chunk>, threads: usize) {
     crate::subt(" enter");
     // Imports, and what waits for macros by path, which in turn may make items and imports.
     let mut im = imports::Imports::default();
+    let mut walked = 0;
     let mut walk = if *g.mac.procs { Some(crate::order::Walk::new(g, files)) } else { None };
     loop {
         im.resolve(g, late.is_empty(), threads);
         if !g.syms.macs.load(Relaxed) { break; }
-        let any = macro_imports(g) | walk.as_mut().is_some_and(|w| w.step());
+        let any = macro_imports(g) | walk.as_mut().is_some_and(|w| { let t = std::time::Instant::now(); let r = w.step(); walked += t.elapsed().as_micros() as u64; r });
         let old: Vec<u32> = late.iter().map(|h| h.p).collect();
         let mut list = vec![];
         let new = g.mac.xnext.0.load(Relaxed) as u32;
@@ -1240,6 +1245,7 @@ pub fn collect(g: &G, mut chunks: Vec<Chunk>, threads: usize) {
         late = enter(g, &list, &mods, threads);
         if !any && late.iter().map(|h| h.p).eq(old) { if late.is_empty() || g.mac.last.swap(true, Relaxed) { break; } }
     }
+    if walk.is_some() { let n = [0, 1, 2].map(|i| crate::pm::SPENT[i].load(Relaxed)); crate::subt(&format!(" imports, macros ({} calls: walk {walked} us, {} of them for answers, {} in macros)", n[0], n[1], n[2])); }
     if let Some(h) = late.first() { let mut x = X::new(g); (x.module, x.scope) = (h.m, Some(h.scope)); let mut q = h.p; loop { while g.tok(q) & 63 != k::MACID { q += 1; } if at_mac(g, h.p) || g.tok(q) & 63 == k::EOF || g.tok(q) >> 6 != s::MACRO_RULES && opens(g.tok(q + 2)) && x.find(call_start(g, q)).0.is_null() { x.missing(q); } q += 1; } }
     im.check(g);
     let f = g.names.get(root, s::MAIN).val;

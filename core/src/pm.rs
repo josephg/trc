@@ -7,7 +7,7 @@ use crate::load::X0;
 use std::collections::{BTreeMap, HashMap};
 use std::os::fd::AsRawFd;
 use std::process::{Child, Command, Stdio};
-use std::sync::{Arc, Mutex, MutexGuard, RwLock};
+use std::sync::{atomic::AtomicU64, Arc, Mutex, MutexGuard, RwLock};
 use std::time::{Duration, Instant};
 
 const MAGIC: u32 = 0x6d70_7264; const HEAD: usize = 10;
@@ -209,7 +209,7 @@ impl Kid {
         if h[2] != self.call { return broken("wrong call"); }
         if !matches!(h[1], F_DONE | F_PANIC | F_LEX | F_ASK) { return broken("unknown frame"); }
         let (nt, size, n) = (h[3], h[4], h[5]);
-        if nt > MOST.1 || size > MOST.0 || n > MOST.1 || h[6] != 0 || h[8] != 0 || h[9] != 0 { return broken("lengths"); }
+        if nt > MOST.1 || size > MOST.0 || n > MOST.1 || h[6] != 0 || h[8] != 0 { return broken("lengths"); }
         let lens = words(&self.bytes(nt as usize * 4)?);
         if lens.iter().map(|x| *x as u64).sum::<u64>() != size as u64 { return broken("lengths of texts"); }
         let b = self.bytes((size as usize).next_multiple_of(4))?;
@@ -219,6 +219,8 @@ impl Kid {
         self.sent = self.texts.len();
         let t = words(&self.bytes(n as usize * 4)?);
         let s = words(&self.bytes(n as usize * 4)?);
+        // Only for `SUBT`.
+        SPENT[2].fetch_add(h[9] as u64, Relaxed);
         Ok(Frame { kind: h[1], new, a: h[7], t, s })
     }
     /// The number of the text `t`, which is `sym` with us.
@@ -365,6 +367,8 @@ fn lexed(g: &G, t: &str) -> Option<(Vec<u32>, Vec<u32>)> {
 }
 
 // ---------------------------------------------------------------- calls
+/// Calls, microseconds until their answers were here, and those of them in the macros themselves.
+pub static SPENT: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
 /// What `m`, called at `call`, makes of the tokens at the positions `a` (arguments of an attribute) and `b`.
 /// `place`: see `X::place`; `first`: this is the walk that makes the calls.
 pub fn call(g: &G, m: &Macro, call: u32, a: &[u32], b: &[u32], place: u64, first: bool) -> Arc<Made> {
@@ -380,7 +384,11 @@ pub fn call(g: &G, m: &Macro, call: u32, a: &[u32], b: &[u32], place: u64, first
     let slow = SLOW.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|x| x == path);
     let k = held.as_mut().unwrap();
     k.name = name.into();
-    match if slow { Err(late()) } else { ask(g, k, m, call, kind, a, b) } {
+    let start = Instant::now();
+    let r = if slow { Err(late()) } else { ask(g, k, m, call, kind, a, b) };
+    SPENT[0].fetch_add(1, Relaxed);
+    SPENT[1].fetch_add(start.elapsed().as_micros() as u64, Relaxed);
+    match r {
         Ok(r) => { let r = Arc::new(r); ANSWERS.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_default().insert(key, r.clone()); r }
         Err(e) => { if Instant::now() >= held.as_ref().unwrap().end && e == late() { SLOW.lock().unwrap_or_else(|e| e.into_inner()).push(path.into()); } let mut k = held.take().unwrap(); k.stop(); drop(held); fail(call, format!("{what} `{name}`: {e}")) }
     }

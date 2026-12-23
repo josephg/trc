@@ -11,7 +11,7 @@ struct Place { m: u32, new: Vec<u32> }
 /// A call at `p` whose macro is not known yet, or attributes there of the item at `start`. `blocks`: those around it.
 struct Todo { p: u32, start: u32, items: bool, place: Place, live: u32, depth: u32, blocks: Vec<(u32, u32)> }
 pub struct Walk<'g> {
-    g: &'g G, c: Option<Collect<'g>>, begun: bool, todo: Vec<Todo>,
+    g: &'g G, c: Option<Collect<'g>>, begun: bool, idle: bool, todo: Vec<Todo>,
     /// By symbol: does the name lead to such a macro? One in the rules of a macro, or an import, is enough.
     names: Vec<bool>,
     /// First and last position of the files of modules; see `Shared::log`, sorted.
@@ -22,9 +22,10 @@ pub struct Walk<'g> {
 }
 impl<'g> Walk<'g> {
     /// `files`: modules and where their files start.
-    pub fn new(g: &'g G, files: Vec<(u32, u32)>) -> Self { Walk { g, c: None, begun: false, todo: vec![], names: vec![], files, log: vec![], place: Place::default(), live: 0, blocks: vec![], fresh: 0, unsure: vec![] } }
+    pub fn new(g: &'g G, files: Vec<(u32, u32)>) -> Self { Walk { g, c: None, begun: false, idle: false, todo: vec![], names: vec![], files, log: vec![], place: Place::default(), live: 0, blocks: vec![], fresh: 0, unsure: vec![] } }
     /// Calls what can be called now. Did it get on?
     pub fn step(&mut self) -> bool {
+        if self.idle { return false; }
         let g = self.g;
         self.leads();
         self.log = g.mac.log.to_vec();
@@ -33,7 +34,12 @@ impl<'g> Walk<'g> {
         self.fresh = c.x.as_ref().unwrap().pos().max(crate::load::X0);
         let old = std::mem::take(&mut self.todo);
         let n = old.len();
-        if !std::mem::replace(&mut self.begun, true) { self.file(&mut c, *g.root); }
+        if !std::mem::replace(&mut self.begun, true) {
+            // Often a macro crate is named and not used here.
+            let mut own = g.files.cuts.iter().filter(|c| g.own(c.base) && c.base < crate::load::X0);
+            if !own.any(|c| (c.base..c.base + c.n).any(|q| self.led(g.tok(q)) || g.tok(q) == tok(k::MACID, s::INCLUDE))) { self.idle = true; return false; }
+            self.file(&mut c, *g.root);
+        }
         // rustc takes them from the end of its list.
         for mut t in old.into_iter().rev() {
             while let Some(s) = t.place.new.first() { let x = g.names.get(t.place.m, *s).ty; if dk(x) != d::MOD { break; } t.place.m = di(x) as u32; t.place.new.remove(0); }
@@ -98,6 +104,7 @@ impl<'g> Walk<'g> {
             let a = self.vis(q);
             let after = g.skip_item(q);
             if g.tok(a) == kw(s::USE) { self.renames(a); q = after; continue; }
+            if g.tok(a) == kw(s::MACRO) { q = after; continue; }
             if g.tok(a) == kw(s::MOD) && g.tok(a + 1) & 63 == k::IDENT {
                 let (name, open, live) = (g.tok(a + 1) >> 6, a + 2, self.live);
                 let known = if self.place.new.is_empty() { Some(g.names.get(self.place.m, name).ty).filter(|x| dk(*x) == d::MOD).map(|x| di(x) as u32) } else { None };
@@ -141,6 +148,8 @@ impl<'g> Walk<'g> {
                     q = start;
                 }
                 k::LC => { let e = q + (t >> 6); open.push((e, self.here(c))); self.blocks.push((q + 1, e)); self.uses(c, q + 1, e); q += 1; }
+                // Its rules.
+                k::KW if t == kw(s::MACRO) && g.tok(q + 1) & 63 == k::IDENT => q = g.skip_item(q),
                 k::MACID if g.tok(q + 1) == k::BANG => q = if t >> 6 == s::MACRO_RULES { self.define(c, q, true) } else { self.call(c, q, false) },
                 _ => q += 1,
             }
