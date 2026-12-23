@@ -1,4 +1,4 @@
-mod arm64; mod arrays; mod attr; mod cabi; mod ceval; mod cfg; mod cg; mod collect; mod elf; mod fx; mod glob; mod heap; mod image; mod imports; mod ir; mod layout; mod lex; mod life; mod link; mod load; mod mac; mod macho; mod objs; mod opt; mod opts; mod order; mod par; mod places; mod pm; mod pre; mod routines; mod sha; mod target; mod transmute; mod unicode; mod unwind; mod util; mod wasm; mod wasmlink; mod x64;
+mod arm64; mod arrays; mod attr; mod cabi; mod ceval; mod cfg; mod cg; mod collect; mod crowd; mod elf; mod fx; mod glob; mod heap; mod image; mod imports; mod ir; mod layout; mod lex; mod life; mod link; mod load; mod mac; mod macho; mod objs; mod opt; mod opts; mod order; mod par; mod places; mod pm; mod pre; mod routines; mod sha; mod target; mod transmute; mod unicode; mod unwind; mod util; mod wasm; mod wasmlink; mod x64;
 use cg::Gen;
 use glob::*;
 use image::{Crate, Image};
@@ -225,9 +225,7 @@ fn derives(g: &'static G) {
             }
             let head = HEAD | g.head(ty);
             g.timpls.push(TImpl { tr, args, np: a.np, b0, nb: nb as u32, items: g.iitems.extend(&items), next: 0, tok: a.tok, neg: false, konst: dconst, rlx: (0..a.np.min(64)).filter(|j| fx::relaxed(g, i as u32, *j)).map(|j| 1 << j).sum(), dfl: false, par: 0 });
-            let n = g.names.get(TROWN | tr, head).val;
-            g.timpls.at(id as usize).next = n;
-            g.names.set(TROWN | tr, head, 1, id + 1);
+            g.list_impl(tr, head, id);
         }
     }
 }
@@ -302,7 +300,7 @@ fn instances<C: Gen>(g: &'static G, cgs: &Mutex<Vec<(usize, C)>>, out: &VArr<lin
                 if next.compare_exchange(i, i + k, SeqCst, SeqCst).is_ok() {
                     for i in i..i + k {
                         let ins = g.inst_at(i);
-                        let mut r = link::Batch { worker: w as u32 + g.old.raw.is_some() as u32, start: c.code().n as u32, r0: c.relocs().len() as u32, ..Default::default() };
+                        let mut r = link::Batch { worker: w as u32 + g.old.raw.is_some() as u32, start: c.code().n as u32, r0: c.relocs().len() as u32, u0: c.unw().frs.len() as u32, ..Default::default() };
                         let e = guard(|| {
                             if ins.f < NBF { c.depth(ins.depth); return if (FSIZE..FRT).contains(&ins.f) { let fx = fx.get_or_insert_with(|| fx::Fx::new(g)); let l = g.tuple_of(ins.args); let t = l[0]; if ins.f == FCORO { fx.drop_coro(t); } else if ins.f > FCORO { fx.lent_shim(ins.f, t); } else if ins.f == FSPREAD { fx.spread(l); } else if ins.f >= FSHIM { fx.shim(ins.f == FONCE, l); } else { fx.with_meta(ins.f, t); } if *DUMP { fx.b.ir().dump(g, &format!("builtin {}", ins.f)); } c.func(g, &fx.b.ir(), false); } else if ins.f >= FRT { c.routine(g, ins.f - FRT) } else if ins.f == FDROP { c.glue(g, ins.args) } else if ins.f == FADDR { c.same(g, ins.args) } else if ins.f == FMOVED { c.moved(g, ins.args) } else { c.clone_glue(g, ins.args) }; }
                             let b = if ins.f & CLOF != 0 { g.clo_ir(ins.f & !CLOF, &mut fx) } else if ins.f >= g.base.fns && ins.f < *g.dfn0 { g.gbodies.raw_get(ins.f) } else {
@@ -341,7 +339,7 @@ fn instances<C: Gen>(g: &'static G, cgs: &Mutex<Vec<(usize, C)>>, out: &VArr<lin
                             c.func(g, &b, ins.f == *g.main);
                         });
                         if let Err(mut e) = e { r.f1 = u32::MAX; fx = None; if e.tok == 0 { e.tok = g.ftok(ins.f); } e.tok = g.srcpos(e.tok); errs.lock().unwrap().push(e); }
-                        (r.end, r.r1) = (c.code().n as u32, c.relocs().len() as u32);
+                        (r.end, r.r1, r.u1) = (c.code().n as u32, c.relocs().len() as u32, c.unw().frs.len() as u32);
                         out.set(i, r);
                     }
                 }
@@ -446,7 +444,7 @@ fn builtin(g: &G) {
     g.fns.push(Func { name: lex::s::FDROP, tr: DROP + 1, params: g.tylist.push(t::PARAM0 | MUTREF << 24), ret: t::UNIT, ..g.fns[FCLONE as usize] });
     g.names.set(TROWN | DROP, lex::s::FDROP, 1, mkdef(d::FN, FDROP));
     for _ in FMOVED..NBF { g.fns.push(Func { name: 0, tr: 0, nparams: 0, ..g.fns[FCLONE as usize] }); }
-    g.tsym.set(lex::s::FCLONE as usize, g.titems.push(TItem { def: x, tr: CLONE, next: 0 }) + 1);
+    g.list_item(lex::s::FCLONE, g.titems.push(TItem { def: x, tr: CLONE, next: 0, n: 0 }));
 }
 /// What tells a crate from others: all that it is made from. Not in which image, or by how many threads.
 fn crate_id(g: &G, c: &Crate, files: &[&load::File]) -> u64 {
@@ -497,9 +495,9 @@ fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops
         pbatch: VArr::new(1 << 26), old: Phase::new(pre::Old::default()), libopt: o.libopt, ub: o.asserts || making, opt: if making { opt::Opt { on: o.opt.on & !opt::WRAP } } else { o.opt }, target, pw, pk, src, toks, syms: Phase::new(lex::Syms::new(len, nsym)), path: input.to_string(), files: load::Files::new(at, len), vispaths: Default::default(), lifes: Default::default(), lifeq: Default::default(), exports: Default::default(), libs: Default::default(), has_static: Phase::new(false), galloc: Default::default(), definers: Default::default(), weaks: Default::default(), later: Default::default(), gallocs: Default::default(), bare: Default::default(), owned: Default::default(), ctors: Default::default(),
         tys: VArr::new(LOCAL as usize), lay: VArr::new(LOCAL as usize), tylist: VArr::new(cap * 2), tymap: Default::default(), gp: VArr::new(LOCAL as usize), appoff: VArr::new(LOCAL as usize), offs: VArr::new(1 << 26), shapes: VArr::new(1 << 24), dynuse: Default::default(), dynb: VArr::new(LOCAL as usize), shapemap: Default::default(), vtabs: Default::default(), lxi: VArr::new(LOCAL as usize), lxs: VArr::new(LOCAL as usize), insts: VArr::new(1 << 26), instmap: Default::default(), gbodies: VArr::new(cap), wclos: Default::default(), wbodies: Default::default(), arena: if threads > 1 { VArr::new(1 << 31) } else { VArr::large(1 << 31) }, clos: VArr::new(cap), leaks: Default::default(), wheres: Default::default(), binders: Default::default(), flats: Default::default(), testing: Phase::new(o.test), tests: Default::default(), lates: Mutex::new(vec![]), fnobjs: Default::default(),
         modules: VArr::new(cap), globs: VArr::new(cap), fields: VArr::new(cap), adts: VArr::new(cap), variants: VArr::new(cap), fns: VArr::new(cap), consts: VArr::new(cap), aliases: VArr::new(cap),
-        imports: VArr::new(cap), steps: VArr::new(cap), impls: VArr::new(cap), assoc: VArr::new(cap), names: Phase::new(Names::new()), patsym: VArr::new(cap), odds: Default::default(), cands: VArr::new(cap), inners: VArr::new(cap), traits: VArr::new(cap), bounds: VArr::new(cap * 4), timpls: VArr::new(cap), iitems: VArr::new(cap * 4), tsym: VArr::new(cap), titems: VArr::new(cap), atys: VArr::new(cap), ready: Phase::new(0), sigs: Phase::new(false), core: Default::default(), prel: Phase::new(0), prelc: Phase::new([0; 4]), prels: Phase::new([0; 4]), intrm: Phase::new(NONE), lang: Phase::new([0; LANGS.len()]), dfn0: Phase::new(u32::MAX), adtb: Phase::new(false), wfs: false.into(), kinsts: VArr::new(1 << 24), kmap: Default::default(), declared: Default::default(), cells: Default::default(), klock: Default::default(), halt: false.into(), cbodies: Default::default(), kbodies: VArr::new(cap), sels: VArr::new(1 << 26), selmap: Default::default(), dr: Phase::new(false), alloc: Default::default(), mayd: Phase::new(drops), noisy: Default::default(), packed: Default::default(), unions: Default::default(), dflts: Default::default(), hc: Phase::new(false), stands: Phase::new(vec![]), nds: VArr::new(LOCAL as usize), dtarget: VArr::new(LOCAL as usize), objs: VArr::new(1 << 24), objlock: Default::default(), strs: Default::default(), main: Phase::new(u32::MAX), start: Phase::new(NONE), nstr0: Phase::new(0), nstr1: Phase::new(0), tails: VArr::new(LOCAL as usize),
+        imports: VArr::new(cap), steps: VArr::new(cap), impls: VArr::new(cap), assoc: VArr::new(cap), names: Phase::new(Names::new()), patsym: VArr::new(cap), odds: Default::default(), cands: VArr::new(cap), inners: VArr::new(cap), traits: VArr::new(cap), bounds: VArr::new(cap * 4), timpls: VArr::new(cap), iitems: VArr::new(cap * 4), tsym: VArr::new(cap), titems: VArr::new(cap), crowds: crowd::Crowds::new(o.crowds), atys: VArr::new(cap), ready: Phase::new(0), sigs: Phase::new(false), core: Default::default(), prel: Phase::new(0), prelc: Phase::new([0; 4]), prels: Phase::new([0; 4]), intrm: Phase::new(NONE), lang: Phase::new([0; LANGS.len()]), dfn0: Phase::new(u32::MAX), adtb: Phase::new(false), wfs: false.into(), kinsts: VArr::new(1 << 24), kmap: Default::default(), declared: Default::default(), cells: Default::default(), klock: Default::default(), halt: false.into(), cbodies: Default::default(), kbodies: VArr::new(cap), sels: VArr::new(1 << 26), selmap: Default::default(), dr: Phase::new(false), alloc: Default::default(), mayd: Phase::new(drops), noisy: Default::default(), packed: Default::default(), unions: Default::default(), dflts: Default::default(), hc: Phase::new(false), stands: Phase::new(vec![]), nds: VArr::new(LOCAL as usize), dtarget: VArr::new(LOCAL as usize), objs: VArr::new(1 << 24), objlock: Default::default(), strs: Default::default(), main: Phase::new(u32::MAX), start: Phase::new(NONE), nstr0: Phase::new(0), nstr1: Phase::new(0), tails: VArr::new(LOCAL as usize),
         nsym: Phase::new(0), side: Phase::new(std::ptr::null_mut()), mac: Box::new(mac::Shared::new(X0 as usize + mac::PRELUDE.len() + 128, cap)),
-        cfg: Default::default(), root: Phase::new(0), base: Default::default(), direct: Phase::new(0), loud: o.loud, unwind: o.unwind || making && target.unwinds(), unwinds: o.target.unwinds(), uws: [const { std::sync::atomic::AtomicU32::new(NONE) }; 5], rt: o.routines, report: NONE.into(), lax: Default::default(), paths: Default::default(), recs: Default::default(), crates: Phase::new(vec![]), has_externs: Phase::new(false), e15: Phase::new((false, false)), given,
+        cfg: Default::default(), root: Phase::new(0), base: Default::default(), direct: Phase::new(0), loud: o.loud, unwind: o.unwind || target.unwinds() && (making || !o.abort && !inside() && base.as_ref().is_some_and(|b| b.row().iter().any(|m| m.krate().name == "std"))), unwinds: o.target.unwinds(), uws: [const { std::sync::atomic::AtomicU32::new(NONE) }; 5], rt: o.routines, report: NONE.into(), lax: Default::default(), paths: Default::default(), recs: Default::default(), crates: Phase::new(vec![]), has_externs: Phase::new(false), e15: Phase::new((false, false)), given,
     };
     let g: &'static G = Box::leak(Box::new(g));
     let r = guard(|| {
@@ -642,7 +640,7 @@ fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops
             let i = next.fetch_add(1, Relaxed);
             if i >= batches.len() { break; }
             let mut b = batches[i];
-            (b.worker, b.start, b.r0) = (w as u32 + g.old.raw.is_some() as u32, c.code().n as u32, c.relocs().len() as u32);
+            (b.worker, b.start, b.r0, b.u0) = (w as u32 + g.old.raw.is_some() as u32, c.code().n as u32, c.relocs().len() as u32, c.unw().frs.len() as u32);
             for f in b.f0..b.f1 {
                 if g.fns[f as usize].body == 0 || defs.contains(&f) { continue; }
                 if check { if let Err(mut e) = guard(|| { fx.func(f as usize); fx.publish(); }) { if e.tok == 0 { e.tok = g.fns[f as usize].sig; } e.tok = g.srcpos(e.tok); errs.lock().unwrap().push(e); fx = fx.anew(); } continue; }
@@ -657,7 +655,7 @@ fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops
                     fx.p = 0; if *DUMP { fx.b.ir().dump(g, g.name(g.fns[f as usize].name)); } c.depth(0); (i as u32, c.func(g, &fx.b.ir(), f == *g.main).0) });
                 match r { Ok(q) => fnpos.set(f as usize, q), Err(mut e) => { if e.tok == 0 { e.tok = g.fns[f as usize].sig; } e.tok = g.srcpos(e.tok); errs.lock().unwrap().push(e); fx = fx.anew(); } }
             }
-            (b.end, b.r1) = (c.code().n as u32, c.relocs().len() as u32);
+            (b.end, b.r1, b.u1) = (c.code().n as u32, c.relocs().len() as u32, c.unw().frs.len() as u32);
             done.set(i, b);
         }
         cgs.lock().unwrap().push((w, c));
@@ -1023,9 +1021,7 @@ fn link_impl(g: &'static G, im: &Impl) {
     if x.tr <= CLONE { hand_impl(g, x.tr, x.args, im); }
     if g.traits[x.tr as usize].lang == La::LEGACY as u8 + 1 { if let Some(d) = adt_no(g, x.args) { g.adts.at(d as usize).repr |= attr::RECV; } }
     if g.traits[x.tr as usize].lang == La::COERCE as u8 + 1 { if let Some(d) = adt_no(g, g.trargs(x.tr, &x.args)[0]) { g.adts.at(d as usize).repr |= attr::COERCE; } }
-    let head = x.next;
-    x.next = g.names.get(TROWN | x.tr, head).val;
-    g.names.set(TROWN | x.tr, head, 1, im.id + 1);
+    g.list_impl(x.tr, x.next, im.id);
 }
 /// Fails if an impl of `tr` is for `ty` but not for all types of its kind.
 fn whole(g: &G, ty: Ty, np: u32, tk: u32, tr: &str) {
@@ -1113,7 +1109,9 @@ fn names_that_drop(g: &'static G) {
     let show = std::env::var("DERUST_DROPS").is_ok();
     let mark = |n: u32, what: &str, bit: u8| { if show { eprintln!("{what} {}", g.name(n)); } g.mark(n, bit); };
     for i in 0..g.adts.len() { if own[i] && g.open(g.adts[i].vis & !glob::LEAK) && !g.modules[g.adts[i].module as usize].block { mark(g.adts[i].name, "type", glob::DROPS); } }
-    for i in 0..g.consts.len() { if within(g, &own, &items, g.consts[i].ty) { mark(g.consts[i].name, "const", glob::DROPS); } }
+    // Nobody gets at one that core keeps to itself; and those have plain names, as `T` or `text`.
+    let hidden = |m: u32, n: u32| { let e = g.names.get(m, n); e.val != 0 && !g.open(e.vvis) };
+    for i in 0..g.consts.len() { let c = &g.consts[i]; if within(g, &own, &items, c.ty) && !(c.self_ty == NONE && hidden(c.module, c.name)) { mark(g.consts[i].name, "const", glob::DROPS); } }
     for i in 0..g.fns.len() {
         let f = &g.fns[i];
         if f.tr & IMPLF != 0 || within(g, &own, &items, f.self_ty) || g.modules[f.module as usize].block { continue; }
@@ -1122,7 +1120,7 @@ fn names_that_drop(g: &'static G) {
         if within(g, &own, &items, f.ret) || g.tylist.slice(f.params as usize, f.nparams as usize).iter().any(|t| keeps(g, &own, &carry, &items, *t)) {
             if show && of { eprintln!("method {}", g.name(f.name)); }
             g.fns.at(i).gives = true;
-            if !of { mark(f.name, "fn", glob::DROPS); }
+            if !of && !hidden(f.module, f.name) { mark(f.name, "fn", glob::DROPS); }
         }
     }
     // The macros that make one, what drops any type, also `dyn`, and the trait whose associated type may be one without a call of its methods.
@@ -1364,6 +1362,7 @@ fn overlaps(g: &'static G, fx: &mut fx::Fx) {
     let head = |x: &TImpl| g.head(g.trargs(x.tr, &x.args)[0]);
     let spec = g.feat(mac::SPECIAL);
     let mut specs = vec![];
+    let many = (g.base.timpls as usize..g.timpls.len()).filter(|i| head(&g.timpls[*i]) == ANY).nth(g.crowds.limits.1 as usize).is_some();
     for i in g.base.timpls as usize..g.timpls.len() {
         let a = g.timpls[i];
         if a.neg {
@@ -1381,11 +1380,13 @@ fn overlaps(g: &'static G, fx: &mut fx::Fx) {
                 if x != y && (if x { a.konst || !b.konst || old(j) } else { b.konst || !a.konst || old(i) }) { specs.push(if x { (i, j) } else { (j, i) }); return; } }
             if fx.denied(&a, &b) { return; }
             let l = i.max(j); fail(g.timpls[l].tok, format!("conflicting implementations of trait `{}` for type `{}`", g.name(g.traits[a.tr as usize].name), g.tyname(g.trargs(a.tr, &g.timpls[l].args)[0]))); } };
-        if head(&a) == ANY { for j in 0..g.timpls.len() { let b = &g.timpls[j]; if b.tr == a.tr && j != i && (j < i || head(b) != ANY) { test(j); } } }
-        else { let mut c = a.next; while c != 0 { test(c as usize - 1); c = g.timpls[c as usize - 1].next; }
-            // Those for all types in this crate test this one; those of other crates do not.
-            let mut c = if g.base.timpls == 0 { 0 } else { g.names.get(TROWN | a.tr, HEAD | ANY).val };
-            while c != 0 { if c <= g.base.timpls { test(c as usize - 1); } c = g.timpls[c as usize - 1].next; } }
+        let mut l = g.rivals(i, many);
+        while let Some((c, _)) = l.next(g) { test(c as usize - 1); }
+        // Those for all types in this crate test this one; those of other crates do not.
+        if g.base.timpls != 0 && head(&a) != ANY {
+            let mut c = g.names.get(TROWN | a.tr, HEAD | ANY).val;
+            while c != 0 { if c <= g.base.timpls { test(c as usize - 1); } c = g.timpls[c as usize - 1].next; }
+        }
     }
     if spec { inherit(g, &specs); }
     if spec && !g.feat(mac::SPECALL) { for i in g.base.timpls as usize..g.timpls.len() { let a = g.timpls[i]; if !a.neg && g.traits[a.tr as usize].spec & 4 == 0 && (a.par != 0 || g.traits[a.tr as usize].spec & 3 == 2) { fx.applies_always(&a); } } }
@@ -1541,7 +1542,8 @@ fn inherent_impl(g: &'static G, fx: &mut fx::Fx, im: &Impl, clash: &mut Vec<(Ty,
     if let Tk::Dyn(d, _) = g.tys[(ty & glob::BASE) as usize] { if object && !own && g.shape(d).0 != NONE && g.shape(d).0 < g.base.traits { fail(im.ty_tok, format!("cannot define inherent `impl` for a type outside of the crate where the type is defined: `{}`", g.tyname(ty))); } }
     if g.tok(fx.p) & 63 != lex::k::LC && g.tok(fx.p) != lex::kw(lex::s::WHERE) { fail(fx.p, "expected `{`"); }
     let mut l = vec![];
-    if im.gt != 0 { fx.self_ty = ty; fx.where_bounds(&mut l); fx.param_bounds(im.gt, &mut l, false); } else { fx.where_bounds(&mut vec![]); }
+    fx.self_ty = ty;
+    if im.gt != 0 { fx.where_bounds(&mut l); fx.param_bounds(im.gt, &mut l, false); } else { fx.where_bounds(&mut vec![]); }
     if fx.deferred { return; }
     let (b0, nb) = if l.is_empty() { (0, 0) } else { (g.bounds.extend(&l), l.len() as u16) };
     if mods(ty) != 0 && !(own && g.deref(ty).0 > MUTREF) || mods(ty) == 0 && !matches!(g.tys[ty as usize], Tk::Struct(_) | Tk::Enum(_) | Tk::App(..)) && !(own && matches!(g.tys[ty as usize], Tk::Prim | Tk::Slice(_) | Tk::Array(..))) && !object { fail(im.ty_tok, "impl target must be a struct or enum"); }
@@ -1639,7 +1641,7 @@ fn signatures(g: &'static G, threads: usize, lib: bool) {
     if g.core.0 != 0 { subt(" headers"); derives(g); subt(" derives"); } else if let Some(a) = (g.base.adts as usize..g.adts.len()).map(|i| &g.adts[i]).find(|a| a.der & 127 != 0) { fail(a.tok, "unsupported derive without our core"); }
     // What core has to drop only matters to those who use it. What macros that are programs will write is not known. The future of an `async fn` counts as one that has something to drop, which tells if it is kept until its scope ends.
     if *g.mac.procs || !g.syms.drops.lock().unwrap().is_empty() || g.syms.occurs("await") { *g.mayd.get_mut() = true; }
-    if *g.dr && !g.base.dr { let n = lex::s::FDROP; g.tsym.set(n as usize, g.titems.push(TItem { def: mkdef(d::FN, g.traits[DROP as usize].f0), tr: DROP, next: g.tsym.raw_get(n) }) + 1); }
+    if *g.dr && !g.base.dr { g.list_item(lex::s::FDROP, g.titems.push(TItem { def: mkdef(d::FN, g.traits[DROP as usize].f0), tr: DROP, next: 0, n: 0 })); }
     let tr = tr || *g.mayd || *g.hc;
     *g.ready.get_mut() = 1;
     if tr {

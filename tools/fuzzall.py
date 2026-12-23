@@ -24,8 +24,8 @@ REG = rx(r'(\d+) programs compared, (\d+) rejected by rustc, (\d+) differences',
 PROM = rx(r'(\d+) forms, (\d+) valid in rustc: (\d+) rejected, (\d+) wrong', lambda n, t, v, r, w: (t, v, r + w)); LEX = rx(r'(\d+) accepted, (\d+) rejected by both, (\d+) differ', lambda n, a, r, d: (a + r + d, a + r + d, d, {'accepted': a}))
 DIFFT = rx(r'(\d+) passed, (\d+) failed, (\d+) invalid', lambda n, p, f, i: (p + f + i, p + f, f))
 # name, command (P: python3 tools/), programs in the first portion, how to read it
-MODES = [(f'dropfuzz {m}'.strip(), f'P/dropfuzz.py --cc CC -j 1 -n N -s S --tmp TMP {m}', 60, DROP) for m in ('', '--let-else', '--core', '--labels', '--box', '--half', '--half --edition 2024', '--macros', '--half --macros')] \
-  + [(f'asyncfuzz {m}'.strip(), f'P/asyncfuzz.py --cc CC -j 1 -n N -s S --tmp TMP {m}', 40, DROP) for m in ('', '--drops', '--drops --edition 2024', '--drops --closures', '--macros', '--drops --closures --macros')] \
+MODES = [(f'dropfuzz {m}'.strip(), f'P/dropfuzz.py --cc CC -j 1 -n N -s S --tmp TMP {m}', 60, DROP) for m in ('', '--let-else', '--core', '--labels', '--box', '--half', '--half --edition 2024', '--macros', '--half --macros', '--unwind', '--unwind --box --rc', '--unwind --half')] \
+  + [(f'asyncfuzz {m}'.strip(), f'P/asyncfuzz.py --cc CC -j 1 -n N -s S --tmp TMP {m}', 40, DROP) for m in ('', '--drops', '--drops --edition 2024', '--drops --closures', '--macros', '--drops --closures --macros', '--drops --unwind', '--drops --closures --unwind')] \
   + [('macrofuzz', 'P/macrofuzz.py --cc CC -j 1 -n N -s S --tmp TMP', 40, counts(['ok'], ['FAIL'])), ('regfuzz', 'P/regfuzz.py --cc CC -j 1 -n N -s S', 40, REG), ('numfuzz', 'P/numfuzz.py CC -j 1 -n N -s S', 10, OKBAD)] \
   + [(f'layfuzz {m}'.strip(), f'P/layfuzz.py --cc CC -j 1 -n N -s S --tmp TMP {m}', 10, lay) for m in ('', '--sizes')] \
   + [(f'latefuzz {m}'.strip(), f'P/latefuzz.py CC -j 1 -n N -s S {m}', 30, LATE) for m in ('', '-g', '-d')] \
@@ -35,7 +35,7 @@ MODES = [(f'dropfuzz {m}'.strip(), f'P/dropfuzz.py --cc CC -j 1 -n N -s S --tmp 
      ('lexfuzz', 'P/lexfuzz.py CC -j 1 -n N -s S', 100, LEX), ('pmfuzz', 'P/pmfuzz.py CC -j 1 -n N --seed S', 60, BADOF), ('damage', 'P/../tests/damage.py CC N S', 100, BADOF)]
 # Each mode whose programs run is there for wasm too, with a tenth of the time: with the option that the fuzzer has for it, or with a compiler, and a rustc, whose programs are scripts that call wasmtime.
 OPT = {'dropfuzz': '--target', 'asyncfuzz': '--target', 'macrofuzz': '--target', 'regfuzz': '-t', 'numfuzz': '-t', 'layfuzz': '-t', 'abifuzz': '-t'}; VIA = 'latefuzz', 'filefuzz', 'litfuzz' # not difftest: its programs have literals of 64 bits for `usize`
-MODES += [(f'{m} (wasm)', f'{c} {OPT[f]} {W}' if f in OPT else c.replace(' CC ', ' WASMCC '), (n + 3) // 4, r) for m, c, n, r in MODES for f in [m.split()[0]] if f in OPT or f in VIA]
+MODES += [(f'{m} (wasm)', f'{c} {OPT[f]} {W}' if f in OPT else c.replace(' CC ', ' WASMCC '), (n + 3) // 4, r) for m, c, n, r in MODES for f in [m.split()[0]] if (f in OPT or f in VIA) and '--unwind' not in m]
 WASMCC = f"""#!/bin/bash
 # The compiler for {W}; what it writes to -o FILE is a script.
 out= a=(); while [ $# -gt 0 ]; do if [ "$1" = -o ]; then out=$2; shift 2; else a+=("$1"); shift; fi; done
