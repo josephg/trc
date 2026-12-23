@@ -279,6 +279,8 @@ pub struct Fx<'g> {
     wh: u32,
     supq: u32,
     scand: u32,
+    /// Const parameters whose types are being read, by their names' tokens.
+    pub(super) cparq: Vec<u32>,
     spec: bool, // only trying: associated types that cannot be told become new variables
     coh: bool, // comparing impls: see `knowable`
     missed: u8, // 1: note failures to prove an associated type's trait as 2 instead of reporting them
@@ -362,7 +364,7 @@ impl<'g> Fx<'g> {
             impls: 0, hid: vec![], hidt: vec![], hiding: false, bare: false, opqs: false, chain: (0, 0), held: vec![], unheld: Default::default(), apb: vec![],
             iconsts: vec![], early: vec![], roots: vec![], cpin: vec![], cmut: false, marks: vec![], cold: NONE, pn: vec![], pfi: 0,
             chk: vec![], eqp: NONE, uns: false, rawp: NONE, uasg: 0, ltat: 0, lits: vec![], neg: NONE, own: NONE, owna: 0,
-            inbody: false, holes: false, trown: NONE, kb: (0, 0), pl: 0, wh: 0, supq: 0, scand: 0, spec: false,
+            inbody: false, holes: false, trown: NONE, kb: (0, 0), pl: 0, wh: 0, supq: 0, scand: 0, cparq: vec![], spec: false,
             coh: false, missed: 0, projd: 0, derefs: (0, 0), goals: vec![], proofs: vec![], waits: 0,
             bhd: 0, within: None, seenp: vec![], said: false, saids: vec![], binds: vec![], implied: vec![], sized: false, rlx: 0, szd: 0, lf: 0, gener: false, used: false, halfo: false, half_or: 0, stop: 0, ufld: (0, vec![]), whole: false, unsure: false, prom: false, over: false, coro: NO_CORO, aout: NONE, is_coro: false, lend_ok: false, pt: 0, mutp: 0,
             block_start: 0, last_call: 0, last_side: 0, dead: false, div: false, nostruct: false, safe: false,
@@ -496,7 +498,7 @@ impl<'g> Fx<'g> {
         self.dr = self.bdr; self.unw = self.bdr && self.g.unwinds;
         self.held.clear(); self.opqs = false; self.ufld = (0, vec![]); self.hid.clear(); self.hidt.clear();
         self.st = 0; // what a fn that the compiler makes says must not depend on the one read before
-        self.cur = u32::MAX; self.asked.get_mut().clear(); self.pn.clear(); self.chk.clear(); self.iconsts.clear(); self.roots.clear(); self.early.clear(); self.cmut = false; self.marks.clear(); self.cold = NONE;
+        self.cur = u32::MAX; self.asked.get_mut().clear(); self.pn.clear(); self.chk.clear(); self.iconsts.clear(); self.roots.clear(); self.early.clear(); self.cparq.clear(); self.cmut = false; self.marks.clear(); self.cold = NONE;
         self.pk = self.g.packed.load(std::sync::atomic::Ordering::Relaxed); if self.pk { self.unal.clear(); }
         self.d.el.0 = NOREF; if self.dr || used { self.reset_drops(); }
         self.b.clear(); self.jl.truncate(1); self.lt.clear(); self.kept.clear(); self.cut = (0, NOREF); self.ltl.clear(); self.vars.clear(); self.loopstack.clear(); self.cx.clear(); self.args.clear(); self.negs.clear(); self.lits.clear(); self.narrow.clear(); self.whalf.0 = NOREF; if !self.wides.is_empty() { self.first_wide(); } self.uns = false;

@@ -1291,7 +1291,23 @@ What it finds is what the old search found: with limits of 0 and of 4 billion th
 | Idea | Result |
 |---|---|
 | Page faults | The 17,000 once counted were of the run that made core's image. A second run has 7,800, a quarter of them the output and moved lists: nothing to gain in one place |
-| Instances of equal layout share their code | At most 1,325 of n100's 7,157 fns are the same down to their calls, but only 2.9% of the bytes of code: not built |
+| Instances of equal code share it | Much: 11,700 of n100's 22,700 instances and 13,900 of n100l's 28,300 have the code of another one, down to their calls: 37% of the bytes of all instances of n100l, at most some 8 of 121 ms if it were known beforehand. (An earlier count said 2.9%: it had left out the instances.) Many are fns such as `cast`, `as_ptr`, `new_unchecked`, `deref`, which are better put in place at the call. Not built: count again after that |
 | A used `Fx` after each error in `each` and `retry` | no time on n100: it has few of them |
 | Liveness in `async` bodies reads only loops again (`Fx::states`) | async_fn -1.7%, taken out |
 | Remembering `select` within a body | not tried: what has no open variable is already remembered for all bodies |
+
+**Types worked out again** (`n100l`, 113,509 lines). `subst` and `intern_list` take 8% of the time, but little of it can be spared: of 252,000 steps of `subst` 160,000 are a parameter by itself and 66,000 could be
+looked up by type and list of arguments, of which 22,000 would be hits. A third of the lists are the types of generic bodies, once per instance (`Ir::instance`): 18% hits in a cache of 256, not built. Built: `Fx::intern_app`,
+a cache for applied types as there was for tuples, 85% hits on `n100l`, 90% on `r100`; -0.2% instructions.
+
+**Still more than linear.** Programs written for it, ms on an M1 (plain build, `-j 1`), before and after:
+
+| Program | size | before | after | |
+|---|---|---|---|---|
+| Modules with `pub use mI::*` each, all in one | 500 | 40 | 13 | a module without globs of its own is not kept in the list of a search |
+| | 1000 | 206 | 29 | |
+| | 4000 | 8091 | 377 | still quadratic: each name asks each module |
+| One `async fn` with as many `.await`s | 400 | 25 | 13 | `Fx::states` works on whole sets |
+| | 1600 | 385 | 74 | |
+| `let v = g()?;`, each with a destructor | 400 | 12 | 12 | each exit drops all that is alive: the code itself is quadratic. At 800 "function too large" |
+| One module with that many items, `use ffi::*` | 8000 | 19 | 19 | linear |

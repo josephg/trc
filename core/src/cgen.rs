@@ -58,6 +58,8 @@ impl Fx<'_> {
     #[cold]
     #[inline(never)]
     pub(super) fn cpar_ty(&mut self, q: u32) -> Ty {
+        if self.cparq.contains(&q) { self.cparq.clear(); fail(q, format!("cycle detected when computing the type of `{}`", self.g.name(self.g.tok(q) >> 6))); }
+        self.cparq.push(q);
         let p = std::mem::replace(&mut self.p, q + 1);
         self.want(k::COLON, "`:`");
         let at = self.p;
@@ -65,6 +67,7 @@ impl Fx<'_> {
         let path = matches!(self.t(), k::LT | k::SHL) && !self.g.in_core(self.module) && self.g.own(at) && !self.g.feat(crate::mac::ADTC);
         let ty = self.ty();
         if !self.deferred && (path || !(t::BOOL..t::STR).contains(&ty) && !self.adt_const(ty)) { fail(at, { let n = self.tn(ty); if self.g.feat(crate::mac::ADTC) && self.conc(ty) && self.adt_of(ty).is_some() { format!("unsupported: constant parameter of type `{n}`") } else { format!("`{n}` is forbidden as the type of a const generic parameter") } }); }
+        self.cparq.pop();
         self.p = p;
         ty
     }
