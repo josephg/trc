@@ -431,7 +431,7 @@ impl Skim<'_> {
     /// `alt`: with alternatives.
     fn pat(&mut self, mut q: u32, alt: bool) -> u32 { if alt && self.t(q) == k::OR { q += 1; } loop { q = self.pat1(q); if !alt || self.t(q) != k::OR { return q; } q += 1; } }
     fn pat1(&mut self, mut q: u32) -> u32 {
-        let t = self.t(q);
+        let (t, q0) = (self.t(q), q);
         match t & 63 {
             k::KW if t == kw(s::UNDERSCORE) => return q + 1,
             k::AND | k::ANDAND => { q += 1; if self.is(q, s::MUT) { q += 1; } return self.pat1(q); }
@@ -447,7 +447,7 @@ impl Skim<'_> {
             k::NTO if matches!(self.nt(q), fr::PAT | fr::PATP) => return self.group(q),
             _ => q = self.range_end(q),
         }
-        if matches!(self.t(q) & 63, k::LP | k::LC) && !literal(self.g.tok(q - 1)) && self.g.tok(q - 1) & 63 != k::NTC && !closes(self.g.tok(q - 1)) { return self.group(q); }
+        if matches!(self.t(q) & 63, k::LP | k::LC) && !literal(self.g.tok(q - 1)) && (self.g.tok(q - 1) & 63 != k::NTC && !closes(self.g.tok(q - 1)) || t & 63 == k::NTO && self.nt(q0) == fr::PATH) { return self.group(q); }
         if matches!(self.t(q), k::DOT2 | k::DOT2EQ) { q += 1 + (self.t(q) == k::DOT2 && self.t(q + 1) == k::DOT) as u32; if self.bound_starts(q) { return self.range_end(q); } }
         q
     }

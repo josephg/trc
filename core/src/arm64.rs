@@ -159,7 +159,7 @@ impl Cg<Arm64> {
     }
 }
 impl Emit for Cg<Arm64> {
-    fn link(g: &G, cgs: &[Self], batches: &[crate::link::Batch], fnpos: &crate::util::VArr<(u32, u32)>, o: crate::link::Order, threads: usize) -> (*mut u8, usize) { crate::macho::link(g, cgs, batches, fnpos, o, threads) }
+    fn link(g: &G, cgs: &[Self], _: &[crate::link::Batch], fnpos: &crate::util::VArr<(u32, u32)>, o: crate::link::Order, threads: usize) -> (*mut u8, usize) { crate::macho::link(g, cgs, fnpos, o, threads) }
     const TEMPS: u64 = 0b1111 << 9; // x9-x12
     const ARGS: u64 = 0xff; const NARG: usize = 8; const LEAF: u64 = 0xff;
     const LOCALS: u64 = 0b111 << 13; // x13-x15

@@ -408,7 +408,7 @@ impl Fx<'_> {
                     k::LC if td != 0 || dk(vd) == d::VARIANT && !self.nostruct => {
                         let mut q = q + 1;
                         while q < end {
-                            if g.tok(q) == k::DOT2 { q = self.prom_expr(q + 1).filter(|e| *e == end)?; break; }
+                            if g.tok(q) == k::DOT2 { self.prom_expr(q + 1).filter(|e| *e == end)?; break; }
                             let f = g.tok(q);
                             if g.tok(q + 1) != k::COLON { return None; }
                             q = self.prom_expr(q + 2)?;
