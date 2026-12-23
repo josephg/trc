@@ -24567,3 +24567,1365 @@ pub fn ready<T>(t: T) -> Ready<T> {
 }
 }
 }
+pub(crate) mod niche {
+#[lang = "nanoseconds"] #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)] #[repr(transparent)] pub struct Nanoseconds(u32);
+impl Nanoseconds {
+    pub const ZERO: Self = Nanoseconds(0);
+    #[inline] pub const unsafe fn new_unchecked(val: u32) -> Self { Nanoseconds(val) }
+    #[inline] pub const fn as_inner(self) -> u32 { self.0 }
+}
+impl Default for Nanoseconds { #[inline] fn default() -> Self { Self::ZERO } }
+}
+pub mod time {
+use crate::iter::Iterator;
+use crate::fmt;
+use crate::iter::Sum;
+use crate::niche::Nanoseconds;
+use crate::ops::{Add, AddAssign, Div, DivAssign, Mul, MulAssign, Sub, SubAssign};
+const NANOS_PER_SEC: u32 = 1_000_000_000;
+const NANOS_PER_MILLI: u32 = 1_000_000;
+const NANOS_PER_MICRO: u32 = 1_000;
+const MILLIS_PER_SEC: u64 = 1_000;
+const MICROS_PER_SEC: u64 = 1_000_000;
+const SECS_PER_MINUTE: u64 = 60;
+const MINS_PER_HOUR: u64 = 60;
+const HOURS_PER_DAY: u64 = 24;
+const DAYS_PER_WEEK: u64 = 7;
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+pub struct Duration {
+    secs: u64,
+    nanos: Nanoseconds,
+}
+impl Duration {
+pub const ZERO: Duration = Duration::from_nanos(0);
+pub const MAX: Duration = Duration::new(u64::MAX, NANOS_PER_SEC - 1);
+#[inline]
+    pub const fn new(secs: u64, nanos: u32) -> Duration {
+        if nanos < NANOS_PER_SEC {
+            Duration { secs, nanos: unsafe { Nanoseconds::new_unchecked(nanos) } }
+        } else {
+            let secs = secs
+                .checked_add((nanos / NANOS_PER_SEC) as u64)
+                .expect("adding carry-over seconds from nanoseconds should not exceed u64::MAX");
+            let nanos = nanos % NANOS_PER_SEC;
+            Duration { secs, nanos: unsafe { Nanoseconds::new_unchecked(nanos) } }
+        }
+    }
+#[inline]
+    pub const fn from_secs(secs: u64) -> Duration {
+        Duration { secs, nanos: Nanoseconds::ZERO }
+    }
+#[inline]
+    pub const fn from_millis(millis: u64) -> Duration {
+        let secs = millis / MILLIS_PER_SEC;
+        let subsec_millis = (millis % MILLIS_PER_SEC) as u32;
+        let subsec_nanos = unsafe { Nanoseconds::new_unchecked(subsec_millis * NANOS_PER_MILLI) };
+        Duration { secs, nanos: subsec_nanos }
+    }
+#[inline]
+    pub const fn from_micros(micros: u64) -> Duration {
+        let secs = micros / MICROS_PER_SEC;
+        let subsec_micros = (micros % MICROS_PER_SEC) as u32;
+        let subsec_nanos = unsafe { Nanoseconds::new_unchecked(subsec_micros * NANOS_PER_MICRO) };
+        Duration { secs, nanos: subsec_nanos }
+    }
+#[inline]
+    pub const fn from_nanos(nanos: u64) -> Duration {
+        const NANOS_PER_SEC: u64 = self::NANOS_PER_SEC as u64;
+        let secs = nanos / NANOS_PER_SEC;
+        let subsec_nanos = (nanos % NANOS_PER_SEC) as u32;
+        let subsec_nanos = unsafe { Nanoseconds::new_unchecked(subsec_nanos) };
+        Duration { secs, nanos: subsec_nanos }
+    }
+#[inline]
+    #[track_caller]
+    pub const fn from_nanos_u128(nanos: u128) -> Duration {
+        const NANOS_PER_SEC: u128 = self::NANOS_PER_SEC as u128;
+        let Ok(secs) = u64::try_from(nanos / NANOS_PER_SEC) else {
+            panic!("overflow in `Duration::from_nanos_u128`");
+        };
+        let subsec_nanos = (nanos % NANOS_PER_SEC) as u32;
+        let subsec_nanos = unsafe { Nanoseconds::new_unchecked(subsec_nanos) };
+        Duration { secs: secs as u64, nanos: subsec_nanos }
+    }
+#[inline]
+    pub const fn from_hours(hours: u64) -> Duration {
+        if hours > u64::MAX / (SECS_PER_MINUTE * MINS_PER_HOUR) {
+            panic!("overflow in Duration::from_hours");
+        }
+        Duration::from_secs(hours * MINS_PER_HOUR * SECS_PER_MINUTE)
+    }
+#[inline]
+    pub const fn from_mins(mins: u64) -> Duration {
+        if mins > u64::MAX / SECS_PER_MINUTE {
+            panic!("overflow in Duration::from_mins");
+        }
+        Duration::from_secs(mins * SECS_PER_MINUTE)
+    }
+#[inline]
+    pub const fn is_zero(&self) -> bool {
+        self.secs == 0 && self.nanos.as_inner() == 0
+    }
+#[inline]
+    pub const fn as_secs(&self) -> u64 {
+        self.secs
+    }
+#[inline]
+    pub const fn subsec_millis(&self) -> u32 {
+        self.nanos.as_inner() / NANOS_PER_MILLI
+    }
+#[inline]
+    pub const fn subsec_micros(&self) -> u32 {
+        self.nanos.as_inner() / NANOS_PER_MICRO
+    }
+#[inline]
+    pub const fn subsec_nanos(&self) -> u32 {
+        self.nanos.as_inner()
+    }
+#[inline]
+    pub const fn as_millis(&self) -> u128 {
+        self.secs as u128 * MILLIS_PER_SEC as u128
+            + (self.nanos.as_inner() / NANOS_PER_MILLI) as u128
+    }
+#[inline]
+    pub const fn as_micros(&self) -> u128 {
+        self.secs as u128 * MICROS_PER_SEC as u128
+            + (self.nanos.as_inner() / NANOS_PER_MICRO) as u128
+    }
+#[inline]
+    pub const fn as_nanos(&self) -> u128 {
+        self.secs as u128 * NANOS_PER_SEC as u128 + self.nanos.as_inner() as u128
+    }
+#[inline]
+    pub const fn abs_diff(self, other: Duration) -> Duration {
+        if let Some(res) = self.checked_sub(other) { res } else { other.checked_sub(self).unwrap() }
+    }
+#[inline]
+    pub const fn checked_add(self, rhs: Duration) -> Option<Duration> {
+        if let Some(mut secs) = self.secs.checked_add(rhs.secs) {
+            let mut nanos = self.nanos.as_inner() + rhs.nanos.as_inner();
+            if nanos >= NANOS_PER_SEC {
+                nanos -= NANOS_PER_SEC;
+                let Some(new_secs) = secs.checked_add(1) else {
+                    return None;
+                };
+                secs = new_secs;
+            }
+            debug_assert!(nanos < NANOS_PER_SEC);
+            Some(Duration::new(secs, nanos))
+        } else {
+            None
+        }
+    }
+#[inline]
+    pub const fn saturating_add(self, rhs: Duration) -> Duration {
+        match self.checked_add(rhs) {
+            Some(res) => res,
+            None => Duration::MAX,
+        }
+    }
+#[inline]
+    pub const fn checked_sub(self, rhs: Duration) -> Option<Duration> {
+        if let Some(mut secs) = self.secs.checked_sub(rhs.secs) {
+            let nanos = if self.nanos.as_inner() >= rhs.nanos.as_inner() {
+                self.nanos.as_inner() - rhs.nanos.as_inner()
+            } else if let Some(sub_secs) = secs.checked_sub(1) {
+                secs = sub_secs;
+                self.nanos.as_inner() + NANOS_PER_SEC - rhs.nanos.as_inner()
+            } else {
+                return None;
+            };
+            debug_assert!(nanos < NANOS_PER_SEC);
+            Some(Duration::new(secs, nanos))
+        } else {
+            None
+        }
+    }
+#[inline]
+    pub const fn saturating_sub(self, rhs: Duration) -> Duration {
+        match self.checked_sub(rhs) {
+            Some(res) => res,
+            None => Duration::ZERO,
+        }
+    }
+#[inline]
+    pub const fn checked_mul(self, rhs: u32) -> Option<Duration> {
+        let total_nanos = self.nanos.as_inner() as u64 * rhs as u64;
+        let extra_secs = total_nanos / (NANOS_PER_SEC as u64);
+        let nanos = (total_nanos % (NANOS_PER_SEC as u64)) as u32;
+        if let Some(s) = self.secs.checked_mul(rhs as u64) {
+            if let Some(secs) = s.checked_add(extra_secs) {
+                debug_assert!(nanos < NANOS_PER_SEC);
+                return Some(Duration::new(secs, nanos));
+            }
+        }
+        None
+    }
+#[inline]
+    pub const fn saturating_mul(self, rhs: u32) -> Duration {
+        match self.checked_mul(rhs) {
+            Some(res) => res,
+            None => Duration::MAX,
+        }
+    }
+#[inline]
+    pub const fn checked_div(self, rhs: u32) -> Option<Duration> {
+        if rhs != 0 {
+            let (secs, extra_secs) = (self.secs / (rhs as u64), self.secs % (rhs as u64));
+            let (mut nanos, extra_nanos) =
+                (self.nanos.as_inner() / rhs, self.nanos.as_inner() % rhs);
+            nanos +=
+                ((extra_secs * (NANOS_PER_SEC as u64) + extra_nanos as u64) / (rhs as u64)) as u32;
+            debug_assert!(nanos < NANOS_PER_SEC);
+            Some(Duration::new(secs, nanos))
+        } else {
+            None
+        }
+    }
+#[inline]
+    pub const fn as_secs_f64(&self) -> f64 {
+        (self.secs as f64) + (self.nanos.as_inner() as f64) / (NANOS_PER_SEC as f64)
+    }
+#[inline]
+    pub const fn as_secs_f32(&self) -> f32 {
+        (self.secs as f32) + (self.nanos.as_inner() as f32) / (NANOS_PER_SEC as f32)
+    }
+#[inline]
+    pub fn from_secs_f64(secs: f64) -> Duration {
+        match Duration::try_from_secs_f64(secs) {
+            Ok(v) => v,
+            Err(e) => panic!("{e}"),
+        }
+    }
+#[inline]
+    pub fn from_secs_f32(secs: f32) -> Duration {
+        match Duration::try_from_secs_f32(secs) {
+            Ok(v) => v,
+            Err(e) => panic!("{e}"),
+        }
+    }
+#[inline]
+    pub fn mul_f64(self, rhs: f64) -> Duration {
+        Duration::from_secs_f64(rhs * self.as_secs_f64())
+    }
+#[inline]
+    pub fn mul_f32(self, rhs: f32) -> Duration {
+        self.mul_f64(rhs.into())
+    }
+#[inline]
+    pub fn div_f64(self, rhs: f64) -> Duration {
+        Duration::from_secs_f64(self.as_secs_f64() / rhs)
+    }
+#[inline]
+    pub fn div_f32(self, rhs: f32) -> Duration {
+        self.div_f64(rhs.into())
+    }
+#[inline]
+    pub const fn div_duration_f64(self, rhs: Duration) -> f64 {
+        let self_nanos =
+            (self.secs as f64) * (NANOS_PER_SEC as f64) + (self.nanos.as_inner() as f64);
+        let rhs_nanos = (rhs.secs as f64) * (NANOS_PER_SEC as f64) + (rhs.nanos.as_inner() as f64);
+        self_nanos / rhs_nanos
+    }
+#[inline]
+    pub const fn div_duration_f32(self, rhs: Duration) -> f32 {
+        let self_nanos =
+            (self.secs as f32) * (NANOS_PER_SEC as f32) + (self.nanos.as_inner() as f32);
+        let rhs_nanos = (rhs.secs as f32) * (NANOS_PER_SEC as f32) + (rhs.nanos.as_inner() as f32);
+        self_nanos / rhs_nanos
+    }
+}
+impl Add for Duration {
+type Output = Duration;
+#[inline]
+    fn add(self, rhs: Duration) -> Duration {
+        self.checked_add(rhs).expect("adding durations should not exceed u64::MAX")
+    }
+}
+impl AddAssign for Duration {
+#[inline]
+    fn add_assign(&mut self, rhs: Duration) {
+        *self = *self + rhs;
+    }
+}
+impl Sub for Duration {
+type Output = Duration;
+#[inline]
+    fn sub(self, rhs: Duration) -> Duration {
+        self.checked_sub(rhs).expect("subtracting durations should not be negative")
+    }
+}
+impl SubAssign for Duration {
+#[inline]
+    fn sub_assign(&mut self, rhs: Duration) {
+        *self = *self - rhs;
+    }
+}
+impl Mul<u32> for Duration {
+type Output = Duration;
+#[inline]
+    fn mul(self, rhs: u32) -> Duration {
+        self.checked_mul(rhs).expect("multiplying duration by scalar should not exceed u64::MAX")
+    }
+}
+impl Mul<Duration> for u32 {
+type Output = Duration;
+#[inline]
+    fn mul(self, rhs: Duration) -> Duration {
+        rhs * self
+    }
+}
+impl MulAssign<u32> for Duration {
+#[inline]
+    fn mul_assign(&mut self, rhs: u32) {
+        *self = *self * rhs;
+    }
+}
+impl Div<u32> for Duration {
+type Output = Duration;
+#[inline]
+    #[track_caller]
+    fn div(self, rhs: u32) -> Duration {
+        self.checked_div(rhs).expect("divisor should not be zero")
+    }
+}
+impl DivAssign<u32> for Duration {
+#[inline]
+    #[track_caller]
+    fn div_assign(&mut self, rhs: u32) {
+        *self = *self / rhs;
+    }
+}
+macro_rules! sum_durations {
+    ($iter:expr) => {{
+        let mut total_secs: u64 = 0;
+        let mut total_nanos: u64 = 0;
+        for entry in $iter {
+            total_secs = total_secs
+                .checked_add(entry.secs)
+                .expect("sum over duration iterator should not overflow u64::MAX");
+            total_nanos = match total_nanos.checked_add(entry.nanos.as_inner() as u64) {
+                Some(n) => n,
+                None => {
+                    total_secs = total_secs
+                        .checked_add(total_nanos / NANOS_PER_SEC as u64)
+                        .expect("sum over duration iterator should not overflow u64::MAX");
+                    (total_nanos % NANOS_PER_SEC as u64) + entry.nanos.as_inner() as u64
+                }
+            };
+        }
+        total_secs = total_secs
+            .checked_add(total_nanos / NANOS_PER_SEC as u64)
+            .expect("sum over duration iterator should not overflow u64::MAX");
+        total_nanos %= NANOS_PER_SEC as u64;
+        Duration::new(total_secs, total_nanos as u32)
+    }};
+}
+impl Sum for Duration {
+fn sum<I: Iterator<Item = Duration>>(iter: I) -> Duration {
+        sum_durations!(iter)
+    }
+}
+impl<'a> Sum<&'a Duration> for Duration {
+fn sum<I: Iterator<Item = &'a Duration>>(iter: I) -> Duration {
+        sum_durations!(iter)
+    }
+}
+fn fmt_decimal(
+    f: &mut fmt::Formatter<'_>,
+    integer_part: u64,
+    mut fractional_part: u32,
+    mut divisor: u32,
+    prefix: &str,
+    postfix: &str,
+) -> fmt::Result {
+    let mut buf = [b'0'; 9];
+    let mut pos = 0;
+    while fractional_part > 0 && pos < f.precision().unwrap_or(9) {
+        buf[pos] = b'0' + (fractional_part / divisor) as u8;
+        fractional_part %= divisor;
+        divisor /= 10;
+        pos += 1;
+    }
+    let integer_part = if fractional_part > 0 && fractional_part >= divisor * 5 {
+        let is_tie = fractional_part == divisor * 5;
+        let last_digit_is_odd = if pos > 0 {
+            (buf[pos - 1] - b'0') % 2 == 1
+        } else {
+            (integer_part % 2) == 1
+        };
+        if is_tie && !last_digit_is_odd {
+            Some(integer_part)
+        } else {
+            let mut rev_pos = pos;
+            let mut carry = true;
+            while carry && rev_pos > 0 {
+                rev_pos -= 1;
+                if buf[rev_pos] < b'9' {
+                    buf[rev_pos] += 1;
+                    carry = false;
+                } else {
+                    buf[rev_pos] = b'0';
+                }
+            }
+            if carry {
+                integer_part.checked_add(1)
+            } else {
+                Some(integer_part)
+            }
+        }
+    } else {
+        Some(integer_part)
+    };
+    let end = f.precision().map(|p| crate::cmp::min(p, 9)).unwrap_or(pos);
+    let emit_without_padding = |f: &mut fmt::Formatter<'_>| {
+        if let Some(integer_part) = integer_part {
+            write!(f, "{}{}", prefix, integer_part)?;
+        } else {
+            write!(f, "{}18446744073709551616", prefix)?;
+        }
+        if end > 0 {
+            let s = unsafe { crate::str::from_utf8_unchecked(&buf[..end]) };
+            let w = f.precision().unwrap_or(pos);
+            write!(f, ".{:0<width$}", s, width = w)?;
+        }
+        write!(f, "{}", postfix)
+    };
+    match f.width() {
+        None => {
+            emit_without_padding(f)
+        }
+        Some(requested_w) => {
+            let mut actual_w = prefix.len() + postfix.chars().count();
+            if let Some(integer_part) = integer_part {
+                if let Some(log) = integer_part.checked_ilog10() {
+                    actual_w += 1 + log as usize;
+                } else {
+                    actual_w += 1;
+                }
+            } else {
+                actual_w += 20;
+            }
+            if end > 0 {
+                let frac_part_w = f.precision().unwrap_or(pos);
+                actual_w += 1 + frac_part_w;
+            }
+            if requested_w <= actual_w {
+                emit_without_padding(f)
+            } else {
+                let default_align = fmt::Alignment::Left;
+                let post_padding = f.padding((requested_w - actual_w) as u16, default_align)?;
+                emit_without_padding(f)?;
+                post_padding.write(f)
+            }
+        }
+    }
+}
+impl fmt::Debug for Duration {
+fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let prefix = if f.sign_plus() { "+" } else { "" };
+        if self.secs > 0 {
+            fmt_decimal(f, self.secs, self.nanos.as_inner(), NANOS_PER_SEC / 10, prefix, "s")
+        } else if self.nanos.as_inner() >= NANOS_PER_MILLI {
+            fmt_decimal(
+                f,
+                (self.nanos.as_inner() / NANOS_PER_MILLI) as u64,
+                self.nanos.as_inner() % NANOS_PER_MILLI,
+                NANOS_PER_MILLI / 10,
+                prefix,
+                "ms",
+            )
+        } else if self.nanos.as_inner() >= NANOS_PER_MICRO {
+            fmt_decimal(
+                f,
+                (self.nanos.as_inner() / NANOS_PER_MICRO) as u64,
+                self.nanos.as_inner() % NANOS_PER_MICRO,
+                NANOS_PER_MICRO / 10,
+                prefix,
+                "µs",
+            )
+        } else {
+            fmt_decimal(f, self.nanos.as_inner() as u64, 0, 1, prefix, "ns")
+        }
+    }
+}
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TryFromFloatSecsError {
+    kind: TryFromFloatSecsErrorKind,
+}
+impl fmt::Display for TryFromFloatSecsError {
+fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.kind {
+            TryFromFloatSecsErrorKind::Negative => {
+                "cannot convert float seconds to Duration: value is negative"
+            }
+            TryFromFloatSecsErrorKind::OverflowOrNan => {
+                "cannot convert float seconds to Duration: value is either too big or NaN"
+            }
+        }
+        .fmt(f)
+    }
+}
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum TryFromFloatSecsErrorKind {
+    Negative,
+    OverflowOrNan,
+}
+macro_rules! try_from_secs {
+    (
+        secs = $secs: expr,
+        mantissa_bits = $mant_bits: literal,
+        exponent_bits = $exp_bits: literal,
+        offset = $offset: literal,
+        bits_ty = $bits_ty:ty,
+        double_ty = $double_ty:ty,
+    ) => {{
+        const MIN_EXP: i16 = 1 - (1i16 << $exp_bits) / 2;
+        const MANT_MASK: $bits_ty = (1 << $mant_bits) - 1;
+        const EXP_MASK: $bits_ty = (1 << $exp_bits) - 1;
+        if $secs < 0.0 {
+            return Err(TryFromFloatSecsError { kind: TryFromFloatSecsErrorKind::Negative });
+        }
+        let bits = $secs.to_bits();
+        let mant = (bits & MANT_MASK) | (MANT_MASK + 1);
+        let exp = ((bits >> $mant_bits) & EXP_MASK) as i16 + MIN_EXP;
+        let (secs, nanos) = if exp < -31 {
+            (0u64, 0u32)
+        } else if exp < 0 {
+            let t = <$double_ty>::from(mant) << ($offset + exp);
+            let nanos_offset = $mant_bits + $offset;
+            let nanos_tmp = u128::from(NANOS_PER_SEC) * u128::from(t);
+            let nanos = (nanos_tmp >> nanos_offset) as u32;
+            let rem_mask = (1 << nanos_offset) - 1;
+            let rem_msb_mask = 1 << (nanos_offset - 1);
+            let rem = nanos_tmp & rem_mask;
+            let is_tie = rem == rem_msb_mask;
+            let is_even = (nanos & 1) == 0;
+            let rem_msb = nanos_tmp & rem_msb_mask == 0;
+            let add_ns = !(rem_msb || (is_even && is_tie));
+            let nanos = nanos + add_ns as u32;
+            if ($mant_bits == 23) || (nanos != NANOS_PER_SEC) { (0, nanos) } else { (1, 0) }
+        } else if exp < $mant_bits {
+            let secs = u64::from(mant >> ($mant_bits - exp));
+            let t = <$double_ty>::from((mant << exp) & MANT_MASK);
+            let nanos_offset = $mant_bits;
+            let nanos_tmp = <$double_ty>::from(NANOS_PER_SEC) * t;
+            let nanos = (nanos_tmp >> nanos_offset) as u32;
+            let rem_mask = (1 << nanos_offset) - 1;
+            let rem_msb_mask = 1 << (nanos_offset - 1);
+            let rem = nanos_tmp & rem_mask;
+            let is_tie = rem == rem_msb_mask;
+            let is_even = (nanos & 1) == 0;
+            let rem_msb = nanos_tmp & rem_msb_mask == 0;
+            let add_ns = !(rem_msb || (is_even && is_tie));
+            let nanos = nanos + add_ns as u32;
+            if ($mant_bits == 23) || (nanos != NANOS_PER_SEC) {
+                (secs, nanos)
+            } else {
+                (secs + 1, 0)
+            }
+        } else if exp < 64 {
+            let secs = u64::from(mant) << (exp - $mant_bits);
+            (secs, 0)
+        } else {
+            return Err(TryFromFloatSecsError { kind: TryFromFloatSecsErrorKind::OverflowOrNan });
+        };
+        Ok(Duration::new(secs, nanos))
+    }};
+}
+impl Duration {
+#[inline]
+    pub fn try_from_secs_f32(secs: f32) -> Result<Duration, TryFromFloatSecsError> {
+        try_from_secs!(
+            secs = secs,
+            mantissa_bits = 23,
+            exponent_bits = 8,
+            offset = 41,
+            bits_ty = u32,
+            double_ty = u64,
+        )
+    }
+#[inline]
+    pub fn try_from_secs_f64(secs: f64) -> Result<Duration, TryFromFloatSecsError> {
+        try_from_secs!(
+            secs = secs,
+            mantissa_bits = 52,
+            exponent_bits = 11,
+            offset = 44,
+            bits_ty = u64,
+            double_ty = u128,
+        )
+    }
+}
+}
+macro_rules! forward_ref_unop {
+    (impl $imp:ident, $method:ident for $t:ty, $(#[$attr:meta])*) => {
+        $(#[$attr])*
+        impl $imp for &$t {
+            type Output = <$t as $imp>::Output;
+            #[inline]
+            fn $method(self) -> <$t as $imp>::Output {
+                $imp::$method(*self)
+            }
+        }
+    }
+}
+macro_rules! forward_ref_binop {
+    (impl $imp:ident, $method:ident for $t:ty, $u:ty, $(#[$attr:meta])*) => {
+        $(#[$attr])*
+        impl $imp<$u> for &$t {
+            type Output = <$t as $imp<$u>>::Output;
+            #[inline]
+            #[track_caller]
+            fn $method(self, other: $u) -> <$t as $imp<$u>>::Output {
+                $imp::$method(*self, other)
+            }
+        }
+        $(#[$attr])*
+        impl $imp<&$u> for $t {
+            type Output = <$t as $imp<$u>>::Output;
+            #[inline]
+            #[track_caller]
+            fn $method(self, other: &$u) -> <$t as $imp<$u>>::Output {
+                $imp::$method(self, *other)
+            }
+        }
+        $(#[$attr])*
+        impl $imp<&$u> for &$t {
+            type Output = <$t as $imp<$u>>::Output;
+            #[inline]
+            #[track_caller]
+            fn $method(self, other: &$u) -> <$t as $imp<$u>>::Output {
+                $imp::$method(*self, *other)
+            }
+        }
+    }
+}
+macro_rules! forward_ref_op_assign {
+    (impl $imp:ident, $method:ident for $t:ty, $u:ty, $(#[$attr:meta])*) => {
+        $(#[$attr])*
+        impl $imp<&$u> for $t {
+            #[inline]
+            #[track_caller]
+            fn $method(&mut self, other: &$u) {
+                $imp::$method(self, *other);
+            }
+        }
+    }
+}
+pub(crate) mod wrapping {
+use crate::fmt;
+use crate::ops::{
+    Add, AddAssign, BitAnd, BitAndAssign, BitOr, BitOrAssign, BitXor, BitXorAssign, Div, DivAssign,
+    Mul, MulAssign, Neg, Not, Rem, RemAssign, Shl, ShlAssign, Shr, ShrAssign, Sub, SubAssign,
+};
+#[derive(PartialEq, Eq, PartialOrd, Ord, Clone, Copy, Default, Hash)]
+#[repr(transparent)]
+pub struct Wrapping<T>( pub T);
+impl<T: fmt::Debug> fmt::Debug for Wrapping<T> {
+fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
+impl<T: fmt::Display> fmt::Display for Wrapping<T> {
+fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
+impl<T: fmt::Binary> fmt::Binary for Wrapping<T> {
+fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
+impl<T: fmt::Octal> fmt::Octal for Wrapping<T> {
+fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
+impl<T: fmt::LowerHex> fmt::LowerHex for Wrapping<T> {
+fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
+impl<T: fmt::UpperHex> fmt::UpperHex for Wrapping<T> {
+fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
+macro_rules! sh_impl_signed {
+    ($t:ident, $f:ident) => {
+        impl Shl<$f> for Wrapping<$t> {
+            type Output = Wrapping<$t>;
+            #[inline]
+            fn shl(self, other: $f) -> Wrapping<$t> {
+                if other < 0 {
+                    Wrapping(self.0.wrapping_shr(-other as u32))
+                } else {
+                    Wrapping(self.0.wrapping_shl(other as u32))
+                }
+            }
+        }
+        forward_ref_binop! { impl Shl, shl for Wrapping<$t>, $f,
+         }
+        impl ShlAssign<$f> for Wrapping<$t> {
+            #[inline]
+            fn shl_assign(&mut self, other: $f) {
+                *self = *self << other;
+            }
+        }
+        forward_ref_op_assign! { impl ShlAssign, shl_assign for Wrapping<$t>, $f,
+         }
+        impl Shr<$f> for Wrapping<$t> {
+            type Output = Wrapping<$t>;
+            #[inline]
+            fn shr(self, other: $f) -> Wrapping<$t> {
+                if other < 0 {
+                    Wrapping(self.0.wrapping_shl(-other as u32))
+                } else {
+                    Wrapping(self.0.wrapping_shr(other as u32))
+                }
+            }
+        }
+        forward_ref_binop! { impl Shr, shr for Wrapping<$t>, $f,
+         }
+        impl ShrAssign<$f> for Wrapping<$t> {
+            #[inline]
+            fn shr_assign(&mut self, other: $f) {
+                *self = *self >> other;
+            }
+        }
+        forward_ref_op_assign! { impl ShrAssign, shr_assign for Wrapping<$t>, $f,
+         }
+    };
+}
+macro_rules! sh_impl_unsigned {
+    ($t:ident, $f:ident) => {
+        impl Shl<$f> for Wrapping<$t> {
+            type Output = Wrapping<$t>;
+            #[inline]
+            fn shl(self, other: $f) -> Wrapping<$t> {
+                Wrapping(self.0.wrapping_shl(other as u32))
+            }
+        }
+        forward_ref_binop! { impl Shl, shl for Wrapping<$t>, $f,
+         }
+        impl ShlAssign<$f> for Wrapping<$t> {
+            #[inline]
+            fn shl_assign(&mut self, other: $f) {
+                *self = *self << other;
+            }
+        }
+        forward_ref_op_assign! { impl ShlAssign, shl_assign for Wrapping<$t>, $f,
+         }
+        impl Shr<$f> for Wrapping<$t> {
+            type Output = Wrapping<$t>;
+            #[inline]
+            fn shr(self, other: $f) -> Wrapping<$t> {
+                Wrapping(self.0.wrapping_shr(other as u32))
+            }
+        }
+        forward_ref_binop! { impl Shr, shr for Wrapping<$t>, $f,
+         }
+        impl ShrAssign<$f> for Wrapping<$t> {
+            #[inline]
+            fn shr_assign(&mut self, other: $f) {
+                *self = *self >> other;
+            }
+        }
+        forward_ref_op_assign! { impl ShrAssign, shr_assign for Wrapping<$t>, $f,
+         }
+    };
+}
+macro_rules! sh_impl_all {
+    ($($t:ident)*) => ($(
+        sh_impl_unsigned! { $t, usize }
+    )*)
+}
+sh_impl_all! { u8 u16 u32 u64 u128 usize i8 i16 i32 i64 i128 isize }
+macro_rules! wrapping_impl {
+    ($($t:ty)*) => ($(
+        impl Add for Wrapping<$t> {
+            type Output = Wrapping<$t>;
+            #[inline]
+            fn add(self, other: Wrapping<$t>) -> Wrapping<$t> {
+                Wrapping(self.0.wrapping_add(other.0))
+            }
+        }
+        forward_ref_binop! { impl Add, add for Wrapping<$t>, Wrapping<$t>,
+         }
+        impl AddAssign for Wrapping<$t> {
+            #[inline]
+            fn add_assign(&mut self, other: Wrapping<$t>) {
+                *self = *self + other;
+            }
+        }
+        forward_ref_op_assign! { impl AddAssign, add_assign for Wrapping<$t>, Wrapping<$t>,
+         }
+        impl AddAssign<$t> for Wrapping<$t> {
+            #[inline]
+            fn add_assign(&mut self, other: $t) {
+                *self = *self + Wrapping(other);
+            }
+        }
+        forward_ref_op_assign! { impl AddAssign, add_assign for Wrapping<$t>, $t,
+         }
+        impl Sub for Wrapping<$t> {
+            type Output = Wrapping<$t>;
+            #[inline]
+            fn sub(self, other: Wrapping<$t>) -> Wrapping<$t> {
+                Wrapping(self.0.wrapping_sub(other.0))
+            }
+        }
+        forward_ref_binop! { impl Sub, sub for Wrapping<$t>, Wrapping<$t>,
+         }
+        impl SubAssign for Wrapping<$t> {
+            #[inline]
+            fn sub_assign(&mut self, other: Wrapping<$t>) {
+                *self = *self - other;
+            }
+        }
+        forward_ref_op_assign! { impl SubAssign, sub_assign for Wrapping<$t>, Wrapping<$t>,
+         }
+        impl SubAssign<$t> for Wrapping<$t> {
+            #[inline]
+            fn sub_assign(&mut self, other: $t) {
+                *self = *self - Wrapping(other);
+            }
+        }
+        forward_ref_op_assign! { impl SubAssign, sub_assign for Wrapping<$t>, $t,
+         }
+        impl Mul for Wrapping<$t> {
+            type Output = Wrapping<$t>;
+            #[inline]
+            fn mul(self, other: Wrapping<$t>) -> Wrapping<$t> {
+                Wrapping(self.0.wrapping_mul(other.0))
+            }
+        }
+        forward_ref_binop! { impl Mul, mul for Wrapping<$t>, Wrapping<$t>,
+         }
+        impl MulAssign for Wrapping<$t> {
+            #[inline]
+            fn mul_assign(&mut self, other: Wrapping<$t>) {
+                *self = *self * other;
+            }
+        }
+        forward_ref_op_assign! { impl MulAssign, mul_assign for Wrapping<$t>, Wrapping<$t>,
+         }
+        impl MulAssign<$t> for Wrapping<$t> {
+            #[inline]
+            fn mul_assign(&mut self, other: $t) {
+                *self = *self * Wrapping(other);
+            }
+        }
+        forward_ref_op_assign! { impl MulAssign, mul_assign for Wrapping<$t>, $t,
+         }
+        impl Div for Wrapping<$t> {
+            type Output = Wrapping<$t>;
+            #[inline]
+            fn div(self, other: Wrapping<$t>) -> Wrapping<$t> {
+                Wrapping(self.0.wrapping_div(other.0))
+            }
+        }
+        forward_ref_binop! { impl Div, div for Wrapping<$t>, Wrapping<$t>,
+         }
+        impl DivAssign for Wrapping<$t> {
+            #[inline]
+            fn div_assign(&mut self, other: Wrapping<$t>) {
+                *self = *self / other;
+            }
+        }
+        forward_ref_op_assign! { impl DivAssign, div_assign for Wrapping<$t>, Wrapping<$t>,
+         }
+        impl DivAssign<$t> for Wrapping<$t> {
+            #[inline]
+            fn div_assign(&mut self, other: $t) {
+                *self = *self / Wrapping(other);
+            }
+        }
+        forward_ref_op_assign! { impl DivAssign, div_assign for Wrapping<$t>, $t,
+         }
+        impl Rem for Wrapping<$t> {
+            type Output = Wrapping<$t>;
+            #[inline]
+            fn rem(self, other: Wrapping<$t>) -> Wrapping<$t> {
+                Wrapping(self.0.wrapping_rem(other.0))
+            }
+        }
+        forward_ref_binop! { impl Rem, rem for Wrapping<$t>, Wrapping<$t>,
+         }
+        impl RemAssign for Wrapping<$t> {
+            #[inline]
+            fn rem_assign(&mut self, other: Wrapping<$t>) {
+                *self = *self % other;
+            }
+        }
+        forward_ref_op_assign! { impl RemAssign, rem_assign for Wrapping<$t>, Wrapping<$t>,
+         }
+        impl RemAssign<$t> for Wrapping<$t> {
+            #[inline]
+            fn rem_assign(&mut self, other: $t) {
+                *self = *self % Wrapping(other);
+            }
+        }
+        forward_ref_op_assign! { impl RemAssign, rem_assign for Wrapping<$t>, $t,
+         }
+        impl Not for Wrapping<$t> {
+            type Output = Wrapping<$t>;
+            #[inline]
+            fn not(self) -> Wrapping<$t> {
+                Wrapping(!self.0)
+            }
+        }
+        forward_ref_unop! { impl Not, not for Wrapping<$t>,
+         }
+        impl BitXor for Wrapping<$t> {
+            type Output = Wrapping<$t>;
+            #[inline]
+            fn bitxor(self, other: Wrapping<$t>) -> Wrapping<$t> {
+                Wrapping(self.0 ^ other.0)
+            }
+        }
+        forward_ref_binop! { impl BitXor, bitxor for Wrapping<$t>, Wrapping<$t>,
+         }
+        impl BitXorAssign for Wrapping<$t> {
+            #[inline]
+            fn bitxor_assign(&mut self, other: Wrapping<$t>) {
+                *self = *self ^ other;
+            }
+        }
+        forward_ref_op_assign! { impl BitXorAssign, bitxor_assign for Wrapping<$t>, Wrapping<$t>,
+         }
+        impl BitXorAssign<$t> for Wrapping<$t> {
+            #[inline]
+            fn bitxor_assign(&mut self, other: $t) {
+                *self = *self ^ Wrapping(other);
+            }
+        }
+        forward_ref_op_assign! { impl BitXorAssign, bitxor_assign for Wrapping<$t>, $t,
+         }
+        impl BitOr for Wrapping<$t> {
+            type Output = Wrapping<$t>;
+            #[inline]
+            fn bitor(self, other: Wrapping<$t>) -> Wrapping<$t> {
+                Wrapping(self.0 | other.0)
+            }
+        }
+        forward_ref_binop! { impl BitOr, bitor for Wrapping<$t>, Wrapping<$t>,
+         }
+        impl BitOrAssign for Wrapping<$t> {
+            #[inline]
+            fn bitor_assign(&mut self, other: Wrapping<$t>) {
+                *self = *self | other;
+            }
+        }
+        forward_ref_op_assign! { impl BitOrAssign, bitor_assign for Wrapping<$t>, Wrapping<$t>,
+         }
+        impl BitOrAssign<$t> for Wrapping<$t> {
+            #[inline]
+            fn bitor_assign(&mut self, other: $t) {
+                *self = *self | Wrapping(other);
+            }
+        }
+        forward_ref_op_assign! { impl BitOrAssign, bitor_assign for Wrapping<$t>, $t,
+         }
+        impl BitAnd for Wrapping<$t> {
+            type Output = Wrapping<$t>;
+            #[inline]
+            fn bitand(self, other: Wrapping<$t>) -> Wrapping<$t> {
+                Wrapping(self.0 & other.0)
+            }
+        }
+        forward_ref_binop! { impl BitAnd, bitand for Wrapping<$t>, Wrapping<$t>,
+         }
+        impl BitAndAssign for Wrapping<$t> {
+            #[inline]
+            fn bitand_assign(&mut self, other: Wrapping<$t>) {
+                *self = *self & other;
+            }
+        }
+        forward_ref_op_assign! { impl BitAndAssign, bitand_assign for Wrapping<$t>, Wrapping<$t>,
+         }
+        impl BitAndAssign<$t> for Wrapping<$t> {
+            #[inline]
+            fn bitand_assign(&mut self, other: $t) {
+                *self = *self & Wrapping(other);
+            }
+        }
+        forward_ref_op_assign! { impl BitAndAssign, bitand_assign for Wrapping<$t>, $t,
+         }
+        impl Neg for Wrapping<$t> {
+            type Output = Self;
+            #[inline]
+            fn neg(self) -> Self {
+                Wrapping(0) - self
+            }
+        }
+        forward_ref_unop! { impl Neg, neg for Wrapping<$t>,
+         }
+    )*)
+}
+wrapping_impl! { usize u8 u16 u32 u64 u128 isize i8 i16 i32 i64 i128 }
+}
+pub(crate) mod saturating {
+use crate::fmt;
+use crate::ops::{
+    Add, AddAssign, BitAnd, BitAndAssign, BitOr, BitOrAssign, BitXor, BitXorAssign, Div, DivAssign,
+    Mul, MulAssign, Neg, Not, Rem, RemAssign, Sub, SubAssign,
+};
+#[derive(PartialEq, Eq, PartialOrd, Ord, Clone, Copy, Default, Hash)]
+#[repr(transparent)]
+pub struct Saturating<T>( pub T);
+impl<T: fmt::Debug> fmt::Debug for Saturating<T> {
+fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
+impl<T: fmt::Display> fmt::Display for Saturating<T> {
+fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
+impl<T: fmt::Binary> fmt::Binary for Saturating<T> {
+fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
+impl<T: fmt::Octal> fmt::Octal for Saturating<T> {
+fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
+impl<T: fmt::LowerHex> fmt::LowerHex for Saturating<T> {
+fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
+impl<T: fmt::UpperHex> fmt::UpperHex for Saturating<T> {
+fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
+macro_rules! saturating_impl {
+    ($($t:ty)*) => ($(
+        impl Add for Saturating<$t> {
+            type Output = Saturating<$t>;
+            #[inline]
+            fn add(self, other: Saturating<$t>) -> Saturating<$t> {
+                Saturating(self.0.saturating_add(other.0))
+            }
+        }
+        forward_ref_binop! { impl Add, add for Saturating<$t>, Saturating<$t>,
+         }
+        impl AddAssign for Saturating<$t> {
+            #[inline]
+            fn add_assign(&mut self, other: Saturating<$t>) {
+                *self = *self + other;
+            }
+        }
+        forward_ref_op_assign! { impl AddAssign, add_assign for Saturating<$t>, Saturating<$t>,
+         }
+        impl AddAssign<$t> for Saturating<$t> {
+            #[inline]
+            fn add_assign(&mut self, other: $t) {
+                *self = *self + Saturating(other);
+            }
+        }
+        forward_ref_op_assign! { impl AddAssign, add_assign for Saturating<$t>, $t,
+         }
+        impl Sub for Saturating<$t> {
+            type Output = Saturating<$t>;
+            #[inline]
+            fn sub(self, other: Saturating<$t>) -> Saturating<$t> {
+                Saturating(self.0.saturating_sub(other.0))
+            }
+        }
+        forward_ref_binop! { impl Sub, sub for Saturating<$t>, Saturating<$t>,
+         }
+        impl SubAssign for Saturating<$t> {
+            #[inline]
+            fn sub_assign(&mut self, other: Saturating<$t>) {
+                *self = *self - other;
+            }
+        }
+        forward_ref_op_assign! { impl SubAssign, sub_assign for Saturating<$t>, Saturating<$t>,
+         }
+        impl SubAssign<$t> for Saturating<$t> {
+            #[inline]
+            fn sub_assign(&mut self, other: $t) {
+                *self = *self - Saturating(other);
+            }
+        }
+        forward_ref_op_assign! { impl SubAssign, sub_assign for Saturating<$t>, $t,
+         }
+        impl Mul for Saturating<$t> {
+            type Output = Saturating<$t>;
+            #[inline]
+            fn mul(self, other: Saturating<$t>) -> Saturating<$t> {
+                Saturating(self.0.saturating_mul(other.0))
+            }
+        }
+        forward_ref_binop! { impl Mul, mul for Saturating<$t>, Saturating<$t>,
+         }
+        impl MulAssign for Saturating<$t> {
+            #[inline]
+            fn mul_assign(&mut self, other: Saturating<$t>) {
+                *self = *self * other;
+            }
+        }
+        forward_ref_op_assign! { impl MulAssign, mul_assign for Saturating<$t>, Saturating<$t>,
+         }
+        impl MulAssign<$t> for Saturating<$t> {
+            #[inline]
+            fn mul_assign(&mut self, other: $t) {
+                *self = *self * Saturating(other);
+            }
+        }
+        forward_ref_op_assign! { impl MulAssign, mul_assign for Saturating<$t>, $t,
+         }
+        impl Div for Saturating<$t> {
+            type Output = Saturating<$t>;
+            #[inline]
+            fn div(self, other: Saturating<$t>) -> Saturating<$t> {
+                Saturating(self.0.saturating_div(other.0))
+            }
+        }
+        forward_ref_binop! { impl Div, div for Saturating<$t>, Saturating<$t>,
+         }
+        impl DivAssign for Saturating<$t> {
+            #[inline]
+            fn div_assign(&mut self, other: Saturating<$t>) {
+                *self = *self / other;
+            }
+        }
+        forward_ref_op_assign! { impl DivAssign, div_assign for Saturating<$t>, Saturating<$t>,
+         }
+        impl DivAssign<$t> for Saturating<$t> {
+            #[inline]
+            fn div_assign(&mut self, other: $t) {
+                *self = *self / Saturating(other);
+            }
+        }
+        forward_ref_op_assign! { impl DivAssign, div_assign for Saturating<$t>, $t,
+         }
+        impl Rem for Saturating<$t> {
+            type Output = Saturating<$t>;
+            #[inline]
+            fn rem(self, other: Saturating<$t>) -> Saturating<$t> {
+                Saturating(self.0.rem(other.0))
+            }
+        }
+        forward_ref_binop! { impl Rem, rem for Saturating<$t>, Saturating<$t>,
+         }
+        impl RemAssign for Saturating<$t> {
+            #[inline]
+            fn rem_assign(&mut self, other: Saturating<$t>) {
+                *self = *self % other;
+            }
+        }
+        forward_ref_op_assign! { impl RemAssign, rem_assign for Saturating<$t>, Saturating<$t>,
+         }
+        impl RemAssign<$t> for Saturating<$t> {
+            #[inline]
+            fn rem_assign(&mut self, other: $t) {
+                *self = *self % Saturating(other);
+            }
+        }
+        forward_ref_op_assign! { impl RemAssign, rem_assign for Saturating<$t>, $t,
+         }
+        impl Not for Saturating<$t> {
+            type Output = Saturating<$t>;
+            #[inline]
+            fn not(self) -> Saturating<$t> {
+                Saturating(!self.0)
+            }
+        }
+        forward_ref_unop! { impl Not, not for Saturating<$t>,
+         }
+        impl BitXor for Saturating<$t> {
+            type Output = Saturating<$t>;
+            #[inline]
+            fn bitxor(self, other: Saturating<$t>) -> Saturating<$t> {
+                Saturating(self.0 ^ other.0)
+            }
+        }
+        forward_ref_binop! { impl BitXor, bitxor for Saturating<$t>, Saturating<$t>,
+         }
+        impl BitXorAssign for Saturating<$t> {
+            #[inline]
+            fn bitxor_assign(&mut self, other: Saturating<$t>) {
+                *self = *self ^ other;
+            }
+        }
+        forward_ref_op_assign! { impl BitXorAssign, bitxor_assign for Saturating<$t>, Saturating<$t>,
+         }
+        impl BitXorAssign<$t> for Saturating<$t> {
+            #[inline]
+            fn bitxor_assign(&mut self, other: $t) {
+                *self = *self ^ Saturating(other);
+            }
+        }
+        forward_ref_op_assign! { impl BitXorAssign, bitxor_assign for Saturating<$t>, $t,
+         }
+        impl BitOr for Saturating<$t> {
+            type Output = Saturating<$t>;
+            #[inline]
+            fn bitor(self, other: Saturating<$t>) -> Saturating<$t> {
+                Saturating(self.0 | other.0)
+            }
+        }
+        forward_ref_binop! { impl BitOr, bitor for Saturating<$t>, Saturating<$t>,
+         }
+        impl BitOrAssign for Saturating<$t> {
+            #[inline]
+            fn bitor_assign(&mut self, other: Saturating<$t>) {
+                *self = *self | other;
+            }
+        }
+        forward_ref_op_assign! { impl BitOrAssign, bitor_assign for Saturating<$t>, Saturating<$t>,
+         }
+        impl BitOrAssign<$t> for Saturating<$t> {
+            #[inline]
+            fn bitor_assign(&mut self, other: $t) {
+                *self = *self | Saturating(other);
+            }
+        }
+        forward_ref_op_assign! { impl BitOrAssign, bitor_assign for Saturating<$t>, $t,
+         }
+        impl BitAnd for Saturating<$t> {
+            type Output = Saturating<$t>;
+            #[inline]
+            fn bitand(self, other: Saturating<$t>) -> Saturating<$t> {
+                Saturating(self.0 & other.0)
+            }
+        }
+        forward_ref_binop! { impl BitAnd, bitand for Saturating<$t>, Saturating<$t>,
+         }
+        impl BitAndAssign for Saturating<$t> {
+            #[inline]
+            fn bitand_assign(&mut self, other: Saturating<$t>) {
+                *self = *self & other;
+            }
+        }
+        forward_ref_op_assign! { impl BitAndAssign, bitand_assign for Saturating<$t>, Saturating<$t>,
+         }
+        impl BitAndAssign<$t> for Saturating<$t> {
+            #[inline]
+            fn bitand_assign(&mut self, other: $t) {
+                *self = *self & Saturating(other);
+            }
+        }
+        forward_ref_op_assign! { impl BitAndAssign, bitand_assign for Saturating<$t>, $t,
+         }
+    )*)
+}
+saturating_impl! { usize u8 u16 u32 u64 u128 isize i8 i16 i32 i64 i128 }
+macro_rules! saturating_int_impl {
+    ($($t:ty)*) => ($(
+        impl Saturating<$t> {
+            pub const MIN: Self = Self(<$t>::MIN);
+            pub const MAX: Self = Self(<$t>::MAX);
+            pub const BITS: u32 = <$t>::BITS;
+            #[inline]
+            pub const fn count_ones(self) -> u32 {
+                self.0.count_ones()
+            }
+            #[inline]
+            pub const fn count_zeros(self) -> u32 {
+                self.0.count_zeros()
+            }
+            #[inline]
+            pub const fn trailing_zeros(self) -> u32 {
+                self.0.trailing_zeros()
+            }
+            #[inline]
+            pub const fn rotate_left(self, n: u32) -> Self {
+                Saturating(self.0.rotate_left(n))
+            }
+            #[inline]
+            pub const fn rotate_right(self, n: u32) -> Self {
+                Saturating(self.0.rotate_right(n))
+            }
+            #[inline]
+            pub const fn swap_bytes(self) -> Self {
+                Saturating(self.0.swap_bytes())
+            }
+            #[inline]
+            pub const fn reverse_bits(self) -> Self {
+                Saturating(self.0.reverse_bits())
+            }
+            #[inline]
+            pub const fn from_be(x: Self) -> Self {
+                Saturating(<$t>::from_be(x.0))
+            }
+            #[inline]
+            pub const fn from_le(x: Self) -> Self {
+                Saturating(<$t>::from_le(x.0))
+            }
+            #[inline]
+            pub const fn to_be(self) -> Self {
+                Saturating(self.0.to_be())
+            }
+            #[inline]
+            pub const fn to_le(self) -> Self {
+                Saturating(self.0.to_le())
+            }
+            #[inline]
+            pub const fn pow(self, exp: u32) -> Self {
+                Saturating(self.0.saturating_pow(exp))
+            }
+        }
+    )*)
+}
+saturating_int_impl! { usize u8 u16 u32 u64 u128 isize i8 i16 i32 i64 i128 }
+macro_rules! saturating_int_impl_signed {
+    ($($t:ty)*) => ($(
+        impl Saturating<$t> {
+            #[inline]
+            pub const fn leading_zeros(self) -> u32 {
+                self.0.leading_zeros()
+            }
+            #[inline]
+            pub const fn abs(self) -> Saturating<$t> {
+                Saturating(self.0.saturating_abs())
+            }
+            #[inline]
+            pub const fn signum(self) -> Saturating<$t> {
+                Saturating(self.0.signum())
+            }
+            #[inline]
+            pub const fn is_positive(self) -> bool {
+                self.0.is_positive()
+            }
+            #[inline]
+            pub const fn is_negative(self) -> bool {
+                self.0.is_negative()
+            }
+        }
+        impl Neg for Saturating<$t> {
+            type Output = Self;
+            #[inline]
+            fn neg(self) -> Self {
+                Saturating(self.0.saturating_neg())
+            }
+        }
+        forward_ref_unop! { impl Neg, neg for Saturating<$t>,
+         }
+    )*)
+}
+saturating_int_impl_signed! { isize i8 i16 i32 i64 i128 }
+macro_rules! saturating_int_impl_unsigned {
+    ($($t:ty)*) => ($(
+        impl Saturating<$t> {
+            #[inline]
+            pub const fn leading_zeros(self) -> u32 {
+                self.0.leading_zeros()
+            }
+            #[inline]
+            pub const fn is_power_of_two(self) -> bool {
+                self.0.is_power_of_two()
+            }
+        }
+    )*)
+}
+saturating_int_impl_unsigned! { usize u8 u16 u32 u64 u128 }
+}
