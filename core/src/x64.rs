@@ -344,10 +344,19 @@ impl Emit for Cg<X64> {
     fn mov(&mut self, d: u32, s: u32) { if d != s { if (d | s) > 31 { return self.vmov(d, s); } self.rr(W, 0x89, s, d); } }
     /// Leaves the flags alone.
     fn addi(&mut self, d: u32, n: u32, v: i64) { if v == 0 { return self.mov(d, n); } if v as i32 as i64 != v { fail(0, "offset too large"); } self.rm(W, LEA, d, n, v as i32); }
-    fn mem(&mut self, store: bool, k: u8, r: u32, n: u32, off: i32) {
-        if r > 31 { return self.rm(fp(k), if store { 0x110f } else { 0x100f }, r & 31, n, off); }
+    #[inline]
+    fn mem(&mut self, store: bool, k: u8, r: u32, n: u32, off: i32) { self.memx(store, k, r, n, None, off) }
+    fn fits(&self, k: u8, v: i64) -> bool { k & 3 != 3 || v as i32 as i64 == v }
+    fn store_i(&mut self, k: u8, v: i64, n: u32, ix: Option<(u32, u32)>, off: i32) {
+        let (x, s) = ix.unwrap_or((RSP, 0));
+        let (f, op, l) = match k & 3 { 0 => (0, 0xc6, 1), 1 => (P16, 0xc7, 2), l => (if l == 3 { W } else { 0 }, 0xc7, 4) };
+        self.rmx(f, op, 0, n, x, s, off); self.e(v as u64 & (1 << (8 * l)) - 1, l);
+    }
+    fn memx(&mut self, store: bool, k: u8, r: u32, n: u32, ix: Option<(u32, u32)>, off: i32) {
+        let (x, s) = ix.unwrap_or((RSP, 0));
+        if r > 31 { return self.rmx(fp(k), if store { 0x110f } else { 0x100f }, r & 31, n, x, s, off); }
         let (f, op) = match (store, k & 3) { (true, 0) => (if r > 3 { P8 } else { 0 }, 0x88), (true, 1) => (P16, 0x89), (true, l) => (l as u32 & 1, 0x89), (_, 3) => (W, 0x8b), (_, 2) => (0, 0x8b), (_, l) => (0, if k & 4 != 0 { MOVSX } else { MOVZX } | (l as u32) << 8) };
-        self.rm(f, op, r, n, off);
+        self.rmx(f, op, r, n, x, s, off);
     }
     fn copy(&mut self, d: u32, doff: i32, s: u32, soff: i32, size: u32) {
         let go = |c: &mut Self, lg: u32, at: i32| {
@@ -427,6 +436,7 @@ impl Emit for Cg<X64> {
             op::ELEM => {
                 let sz = g.layout(res(g, b.ltres, ins.ty)).size;
                 if let Some(c) = b.cval(y) { let o = c.wrapping_mul(sz as i64); if (0..1 << 30).contains(&o) { return self.address(b, i, x, o as i32); } }
+                if self.scaled(g, b, i, sz, false) { return; }
                 let mut idx = self.reg(b, y, B);
                 let (n, off) = self.base(b, x, A);
                 let mut s = 0;
@@ -441,7 +451,7 @@ impl Emit for Cg<X64> {
         };
         if k & FL != 0 || ins.op == op::CAST && self.k(g, b, y) & FL != 0 {
             if ins.op == op::CAST { let from = self.k(g, b, y); return self.fcast(b, i, from, k); }
-            if ins.op == op::LOAD { let (n, off) = self.base(b, x, A); let d = self.fdst(b, i); self.mem(false, k, d, n, off + y as i32); return self.ffin(b, i, d); }
+            if ins.op == op::LOAD { let ix = self.ix.take(); let (n, off) = self.base(b, x, A); let d = self.fdst(b, i); self.memx(false, k, d, n, ix, off + y as i32); return self.ffin(b, i, d); }
             return self.fvalue(b, i, k);
         }
         let small = k & 3 < 2;
@@ -449,7 +459,7 @@ impl Emit for Cg<X64> {
         let nochk = g.opt.has(crate::opt::WRAP);
         if nochk { ins.op = wraps(ins.op); }
         match ins.op {
-            op::LOAD => { let (n, off) = self.base(b, x, A); let d = self.dst(b, i); self.mem(false, k, d, n, off + y as i32); self.fin(b, i, d); }
+            op::LOAD => { let ix = self.ix.take(); let (n, off) = self.base(b, x, A); let d = self.dst(b, i); self.memx(false, k, d, n, ix, off + y as i32); self.fin(b, i, d); }
             op::CAST => {
                 let from = self.k(g, b, y);
                 let n = self.reg(b, x, A);

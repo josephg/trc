@@ -87,6 +87,11 @@ pub trait Emit: Sized {
     fn mov(&mut self, d: u32, s: u32);
     fn addi(&mut self, d: u32, n: u32, v: i64);
     fn mem(&mut self, store: bool, k: u8, r: u32, n: u32, off: i32);
+    /// The same at `n + (index << shift) + off`.
+    fn memx(&mut self, store: bool, k: u8, r: u32, n: u32, ix: Option<(u32, u32)>, off: i32);
+    /// Can constant `v` be stored without a register?
+    fn fits(&self, k: u8, v: i64) -> bool;
+    fn store_i(&mut self, k: u8, v: i64, n: u32, ix: Option<(u32, u32)>, off: i32);
     fn copy(&mut self, d: u32, doff: i32, s: u32, soff: i32, size: u32);
     fn objaddr(&mut self, r: u32, o: u32);
     fn codeaddr(&mut self, r: u32, target: u32);
@@ -171,6 +176,7 @@ pub struct Cg<I> {
     pub aligns: u32, // of the locals in the frame, or-ed
     pub uses: Vec<u8>, // uses left of each temporary
     pub live_lazy: Vec<u32>,
+    pub ix: Option<(u32, u32)>, // index register and shift for the load or store that comes next
     pub stats: Stats,
     pub fl: Vec<(Ref, i32, u8)>, // flattened arguments of a generic call: operand, or address + offset with a load kind
     pub icache: Vec<(u32, u32, u32)>, // direct-mapped (fn, args tuple) -> instance + 1
@@ -183,7 +189,7 @@ pub struct Cg<I> {
 }
 impl<I: Send + Sync> Gen for Cg<I> where Cg<I>: Emit {
     fn new(cap: usize, sure: usize) -> Self {
-        Cg { aligns: 0, code: Code::new(cap, sure), relocs: vec![], home: vec![], kinds: vec![], loc: vec![], free: 0, owner: [0; 64], labpos: vec![], fix: vec![], cold: vec![], keys: vec![], rets: vec![], frame: 0, spill_base: 0, spill_cap: 0, nspill: 0, slots_free: vec![], lazy: 0, saved: 0, overflow: false, leaf: false, uses: vec![], live_lazy: vec![], stats: Stats::default(), fl: vec![], icache: vec![(0, 0, 0); 1024], busy: 0, depth: 0, out: 0, csig: None, vregs: None, isa: std::marker::PhantomData }
+        Cg { ix: None, aligns: 0, code: Code::new(cap, sure), relocs: vec![], home: vec![], kinds: vec![], loc: vec![], free: 0, owner: [0; 64], labpos: vec![], fix: vec![], cold: vec![], keys: vec![], rets: vec![], frame: 0, spill_base: 0, spill_cap: 0, nspill: 0, slots_free: vec![], lazy: 0, saved: 0, overflow: false, leaf: false, uses: vec![], live_lazy: vec![], stats: Stats::default(), fl: vec![], icache: vec![(0, 0, 0); 1024], busy: 0, depth: 0, out: 0, csig: None, vregs: None, isa: std::marker::PhantomData }
     }
     fn link(g: &G, cgs: &[Self], batches: &[Batch], fnpos: &VArr<(u32, u32)>, insts: *const Batch, threads: usize) -> (*mut u8, usize) { <Self as Emit>::link(g, cgs, batches, fnpos, insts, threads) }
     fn code(&self) -> &Code { &self.code }
@@ -379,6 +385,27 @@ impl<I> Cg<I> where Cg<I>: Emit {
             _ => { let x = self.reg(b, r, s); (if Self::HAS_ZR && x == Self::ZR { self.movi(s, 0); s } else { x }, 0) }
         }
     }
+    /// Element address `i`, of elements of size `sz`: if the next instruction reads or writes there, that computes it. `same`: only by its own size and without an offset.
+    pub fn scaled(&mut self, g: &G, b: &Ir, i: usize, sz: u32, same: bool) -> bool {
+        let ins = b.insts[i];
+        if ins.uses != 1 || ins.x & CROSS != 0 || !matches!(sz, 1 | 2 | 4 | 8) { return false; }
+        let Some(&n) = b.insts.get(i + 1) else { return false };
+        if n.a != mk(TMP, i as u32) || !g.opt.has(crate::opt::MODES) { return false; }
+        let off = match n.op {
+            op::LOAD if n.uses != 0 => n.b,
+            // The value has to be there already.
+            op::STORE if match rk(n.b) { TMP if b.insts[ri(n.b)].x & CROSS == 0 => ri(n.b) != i && self.loc[ri(n.b)].k == Lk::Reg, TMP => (0..i32::MAX).contains(&self.home[cross(b, ri(n.b))]), LOC => (0..i32::MAX).contains(&self.home[ri(n.b)]), IMM => Self::HAS_ZR && b.cval(n.b) == Some(0) || !Self::HAS_ZR, _ => false } => n.x as u32,
+            _ => return false,
+        };
+        let small = |s: &Self, r: Ref| match rk(r) { LOC => (0..i32::MAX).contains(&s.home[ri(r)]), TMP if b.insts[ri(r)].x & CROSS == 0 => s.loc[ri(r)].k != Lk::Slot, TMP => (0..i32::MAX).contains(&s.home[cross(b, ri(r))]), ADDR => true, _ => false };
+        if !small(self, ins.a) || !small(self, ins.b) || rk(ins.b) == ADDR || rk(ins.b) == TMP && b.insts[ri(ins.b)].x & CROSS == 0 && self.loc[ri(ins.b)].k != Lk::Reg { return false; }
+        if same && (g.layout(res(g, b.ltres, n.ty)).size != sz || off != 0 || match rk(ins.a) { ADDR => true, TMP if b.insts[ri(ins.a)].x & CROSS == 0 => { let l = self.loc[ri(ins.a)]; l.k == Lk::Addr && l.off != 0 } _ => false }) { return false; }
+        let x = self.reg(b, ins.b, Self::B);
+        let (r, off) = self.base(b, ins.a, Self::A);
+        self.ix = Some((x, sz.trailing_zeros()));
+        self.loc[i] = Loc { k: Lk::Addr, own: false, r: r as u8, off };
+        true
+    }
     /// Picks the register for the result of instruction `i`.
     #[inline]
     pub fn dst(&mut self, b: &Ir, i: usize) -> u32 {
@@ -541,9 +568,9 @@ impl<I> Cg<I> where Cg<I>: Emit {
                 op::SETVAR => self.variant_op(g, b, i),
                 op::STORE => {
                     let k = self.k(g, b, ins.ty);
-                    let v = self.reg(b, ins.b, Self::A);
-                    let (n, off) = self.base(b, ins.a, Self::B);
-                    self.mem(true, k, v, n, off + ins.x as i32);
+                    let ix = self.ix.take();
+                    if matches!(rk(ins.b), IMM | BIG) && k & FL == 0 && g.opt.has(crate::opt::MODES) && self.fits(k, b.cval(ins.b).unwrap()) { let (n, off) = self.base(b, ins.a, Self::B); self.store_i(k, b.cval(ins.b).unwrap(), n, ix, off + ins.x as i32); }
+                    else { let v = self.reg(b, ins.b, Self::A); let (n, off) = self.base(b, ins.a, Self::B); self.memx(true, k, v, n, ix, off + ins.x as i32); }
                 }
                 op::COPY => { let x = [b.extra[ins.a as usize], b.extra[ins.a as usize + 1], b.extra[ins.a as usize + 2], b.extra[ins.a as usize + 3]]; let l = g.layout(res(g, b.ltres, ins.ty)); let (s, so) = self.base(b, x[2], Self::B); let (d, d0) = self.base(b, x[0], Self::A); self.copy(d, d0 + x[1] as i32, s, so + x[3] as i32, l.size); }
                 op::FILL => { // the same where it is a constant, `[const { MaybeUninit::uninit() }; N]`

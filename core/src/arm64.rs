@@ -187,6 +187,15 @@ impl Emit for Cg<Arm64> {
         self.w(0x8b206000 | d | n << 5 | t << 16); // add d, n, t, uxtx
     }
     /// Load/store of kind `k` at [n + off].
+    fn fits(&self, _: u8, _: i64) -> bool { false }
+    fn store_i(&mut self, _: u8, _: i64, _: u32, _: Option<(u32, u32)>, _: i32) { unreachable!() }
+    #[inline]
+    fn memx(&mut self, store: bool, k: u8, r: u32, n: u32, ix: Option<(u32, u32)>, off: i32) {
+        let Some((x, s)) = ix else { return self.mem(store, k, r, n, off) };
+        debug_assert!(off == 0);
+        let lg = (k & 3) as u32; let opc = if store { 0 } else if k & 4 != 0 && lg < 2 { 3 } else { 1 };
+        self.w(lg << 30 | 0x38206800 | opc << 22 | (r & 32) << 21 | (s != 0) as u32 * 0x1000 | x << 16 | n << 5 | r & 31);
+    }
     fn mem(&mut self, store: bool, k: u8, r: u32, n: u32, off: i32) {
         let lg = (k & 3) as u32;
         // opc: store 00, load 01, sign-extending load to w 11 (8/16 bit)
@@ -276,7 +285,7 @@ impl Emit for Cg<Arm64> {
         let mut ins = b.insts[i];
         let (x, y) = (ins.a, ins.b);
         match ins.op {
-            op::LOAD => { let k = self.k(g, b, ins.ty); let (n, off) = self.base(b, x, A); if k & FL != 0 { let d = self.fdst(b, i); self.mem(false, k, d, n, off + y as i32); return self.ffin(b, i, d); } let d = self.dst(b, i); self.mem(false, k, d, n, off + y as i32); self.fin(b, i, d); return; }
+            op::LOAD => { let k = self.k(g, b, ins.ty); let ix = self.ix.take(); let (n, off) = self.base(b, x, A); if k & FL != 0 { let d = self.fdst(b, i); self.memx(false, k, d, n, ix, off + y as i32); return self.ffin(b, i, d); } let d = self.dst(b, i); self.memx(false, k, d, n, ix, off + y as i32); self.fin(b, i, d); return; }
             op::PADD | op::FIELD => {
                 let off = if ins.op == op::PADD { y as i32 } else { g.field_off(res(g, b.ltres, ins.ty), y) as i32 };
                 return self.address(b, i, x, off);
@@ -284,6 +293,7 @@ impl Emit for Cg<Arm64> {
             op::ELEM => {
                 let sz = g.layout(res(g, b.ltres, ins.ty)).size;
                 if let Some(c) = b.cval(y) { let o = c.wrapping_mul(sz as i64); if (0..1 << 30).contains(&o) { return self.address(b, i, x, o as i32); } }
+                if self.scaled(g, b, i, sz, true) { return; }
                 let idx = self.reg(b, y, B);
                 let (n, off) = self.base(b, x, A);
                 // d = n + idx * size; the constant offset stays lazy.
