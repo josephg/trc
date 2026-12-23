@@ -4955,7 +4955,7 @@ impl<'g> Fx<'g> {
         let d = Dst { p: mk(ADDR, l), off: 0 };
         let e = match if !simple && self.refs(pat, pe) { self.held_all(k::SEMI) } else { None } { Some(e) => e, _ => self.expr1::<DR>(ty, d) };
         let e = self.coerce(e, ty);
-        if e.v() == Done { let x = &mut self.b.locals[l as usize]; x.ty = e.ty(); x.flags |= MEM; }
+        if e.v() == Done || matches!(e.v(), M(p, 0) | L(p, 0) if p == d.p) { let x = &mut self.b.locals[l as usize]; x.ty = e.ty(); x.flags |= MEM; }
         let end = self.p;
         if simple && self.sh(e.ty()) == t::NEVER {
             // Never there, so it needs no room.
