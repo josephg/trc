@@ -1019,7 +1019,7 @@ impl<'g> Fx<'g> {
                     self.p += 1;
                     let cur = self.tpath(t);
                     // Read its arguments only if it is the one: they may name other associated types.
-                    if dk(cur) == d::TRAIT && self.sup_type(Bound { tr: di(cur) as u32, args: NONE }, sym).is_some() { self.p = start; let b = self.trait_ref(me); l.extend(self.sup_type(b, sym)); }
+                    if dk(cur) == d::TRAIT && self.sup_type(Bound { tr: di(cur) as u32, args: NONE }, sym).is_some() { self.p = start; let b = self.trait_ref(me); self.binds.clear(); l.extend(self.sup_type(b, sym)); }
                     else if self.at_lt(0) { self.p = self.g.skip_angles(self.p); }
                     else if self.t() & 63 == k::LP { self.group_skip(); if self.eat(k::ARROW) { self.p = self.g.skip_ty(self.p); } }
                 }
@@ -5827,7 +5827,9 @@ impl<'g> Fx<'g> {
     #[cold]
     fn const_drops(&self, tk: u32) {
         if self.g.in_core(self.module) { return; }
-        for i in &self.b.insts { if i.op == op::DROP && i.x & DF_OPEN == 0 && matches!(rk(i.a), LOC | ADDR) && self.b.params.iter().any(|p| (p & 0x3fff_ffff) as usize == ri(i.a)) && self.g.nd(self.norm(i.ty, true)) != 0 { fail(tk, format!("destructor of `{}` cannot be evaluated at compile-time", self.tn(i.ty))); } }
+        // What is `Copy` has no destructor.
+        let l: Vec<Ty> = (0..t::NPARAM).map(|i| t::PARAM0 + i).map(|p| if self.env.iter().any(|b| b.tr == COPY && b.args == p) { t::U8 } else { p }).collect();
+        for i in &self.b.insts { if i.op == op::DROP && i.x & DF_OPEN == 0 && matches!(rk(i.a), LOC | ADDR) && self.b.params.iter().any(|p| (p & 0x3fff_ffff) as usize == ri(i.a)) && self.g.nd(self.g.subst(self.norm(i.ty, true), &l)) != 0 { fail(tk, format!("destructor of `{}` cannot be evaluated at compile-time", self.tn(i.ty))); } }
     }
     /// Rejects a provided body that has a value of type `Self`, or passes `Self` as a type argument, though it may not be `Sized`.
     #[inline(never)]
