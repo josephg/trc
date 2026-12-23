@@ -81,6 +81,7 @@ pub fn append(g: &G, n: u32, code: &mut Code, relocs: &mut Vec<Reloc>, depth: u3
 pub trait Emit: Sized {
     /// Scratch registers that hold temporaries; argument registers, also as a list; registers for locals: in a leaf those
     /// and the argument registers, in other fns those if no call is in their life, or else `CALLEE`.
+    /** Argument registers that hold temporaries when `TEMPS` are taken; those of them that come last, and last for locals. */ const EXTRA: u64; const LAST: u64;
     const TEMPS: u64; const ARGS: u64; const NARG: usize; const LEAF: u64; const LOCALS: u64; const CALLEE: u64;
     /// The same for floats, and two operand scratch registers.
     const FTEMPS: u64; const FLOCALS: u64; const FCALLEE: u64; const FA: u32; const FB: u32;
@@ -98,6 +99,11 @@ pub trait Emit: Sized {
     /// 64 bits, not of vector registers.
     fn or(&mut self, d: u32, s: u32);
     fn mem(&mut self, store: bool, k: u8, r: u32, n: u32, off: i32);
+    /// The same at `n + (index << shift) + off`.
+    fn memx(&mut self, store: bool, k: u8, r: u32, n: u32, ix: Option<(u32, u32)>, off: i32);
+    /// Can constant `v` be stored without a register?
+    fn fits(&self, k: u8, v: i64) -> bool;
+    fn store_i(&mut self, k: u8, v: i64, n: u32, ix: Option<(u32, u32)>, off: i32);
     fn copy(&mut self, d: u32, doff: i32, s: u32, soff: i32, size: u32);
     fn objaddr(&mut self, r: u32, o: u32);
     fn codeaddr(&mut self, r: u32, target: u32);
@@ -198,6 +204,9 @@ pub struct Cg<I> {
     pub aligns: u32, // of the locals in the frame, or-ed
     pub uses: Vec<u8>, // uses left of each temporary
     pub live_lazy: Vec<u32>,
+    /// What of `EXTRA` this fn has.
+    pub modes: bool, pub extra: u64, /** How many registers it saves for them. */ pub more: u32,
+    pub ix: Option<(u32, u32)>, // index register and shift for the load or store that comes next
     pub stats: Stats,
     pub fl: Vec<(Ref, i32, u8)>, // flattened arguments of a generic call: operand, or address + offset with a load kind
     /** See `pre::quiet`. */ quiet: bool,
@@ -212,7 +221,7 @@ pub struct Cg<I> {
 }
 impl<I: Send + Sync> Gen for Cg<I> where Cg<I>: Emit {
     fn new(cap: usize, sure: usize) -> Self {
-        Cg { insts: Default::default(), aligns: 0, code: Code::new(cap, sure), relocs: vec![], home: vec![], kinds: vec![], loc: vec![], free: 0, owner: [0; 64], labpos: vec![], fix: vec![], cold: vec![], cur: 0, opnds: (Opnd::No, Opnd::No), sites: Default::default(), unw: Default::default(), rows: vec![], steps: vec![], fut: NONE, nodes: vec![], now: NONE, left: vec![], stubs: false, nat: 0, keys: vec![], rets: vec![], frame: 0, spill_base: 0, spill_cap: 0, nspill: 0, slots_free: vec![], lazy: 0, saved: 0, overflow: false, leaf: false, start: 0, tracks: false, uses: vec![], live_lazy: vec![], stats: Stats::default(), fl: vec![], icache: vec![(0, 0, 0); 1024], quiet: false, busy: 0, depth: 0, out: 0, csig: None, vregs: None, isa: std::marker::PhantomData }
+        Cg { insts: Default::default(), modes: false, extra: 0, more: 0, ix: None, aligns: 0, code: Code::new(cap, sure), relocs: vec![], home: vec![], kinds: vec![], loc: vec![], free: 0, owner: [0; 64], labpos: vec![], fix: vec![], cold: vec![], cur: 0, opnds: (Opnd::No, Opnd::No), sites: Default::default(), unw: Default::default(), rows: vec![], steps: vec![], fut: NONE, nodes: vec![], now: NONE, left: vec![], stubs: false, nat: 0, keys: vec![], rets: vec![], frame: 0, spill_base: 0, spill_cap: 0, nspill: 0, slots_free: vec![], lazy: 0, saved: 0, overflow: false, leaf: false, start: 0, tracks: false, uses: vec![], live_lazy: vec![], stats: Stats::default(), fl: vec![], icache: vec![(0, 0, 0); 1024], quiet: false, busy: 0, depth: 0, out: 0, csig: None, vregs: None, isa: std::marker::PhantomData }
     }
     fn link(g: &G, cgs: &[Self], batches: &[Batch], fnpos: &VArr<(u32, u32)>, o: crate::link::Order, threads: usize) -> (*mut u8, usize) { <Self as Emit>::link(g, cgs, batches, fnpos, o, threads) }
     fn old(g: &G, r: &crate::pre::Raw) -> Self { let mut x = Self::new(0, 0); (x.code, x.relocs, x.sites, x.unw) = (Code::old(r.code), crate::pre::lent(crate::pre::list(r.relocs)), Sites::lent(g, r), Unw::lent(r)); x }
@@ -235,7 +244,7 @@ impl<I: Send + Sync> Gen for Cg<I> where Cg<I>: Emit {
             self.sites.none(self.start); self.unw.note(n0 as u32, NONE);
             return (n0 as u32, self.code.n as u32);
         }
-        let mut cap = 0; self.out = 0;
+        let mut cap = 0; self.out = 0; self.more = 0;
         loop {
             self.overflow = false;
             self.spill_cap = cap;
@@ -243,6 +252,8 @@ impl<I: Send + Sync> Gen for Cg<I> where Cg<I>: Emit {
             if !self.overflow { break; }
             self.sites.raw.clear();
             cap = self.nspill + 8;
+            // This time in registers, if some are left.
+            self.more = if self.more == 0 && self.modes { self.nspill } else { 0 };
             self.code.hi = self.code.hi.max(self.code.n); self.code.n = n0; self.relocs.truncate(r0);
         }
         if !self.sites.raw.is_empty() || b.track { self.track(g, b); } else { self.sites.none(self.start); }
@@ -382,7 +393,11 @@ impl<I: Send + Sync> Gen for Cg<I> where Cg<I>: Emit {
 }
 impl<I> Cg<I> where Cg<I>: Emit {
     // ---- operand access
-    pub fn alloc(&mut self, id: u32) -> u32 { let ts = self.temps(); self.take(ts, id) }
+    pub fn alloc(&mut self, id: u32) -> u32 {
+        let mut ts = self.temps();
+        if self.free & ts == 0 { let x = self.free & self.extra; if x != 0 { ts = if x & !Self::LAST != 0 { x & !Self::LAST } else { x }; } }
+        self.take(ts, id)
+    }
     /// One of the registers `ts` for temporary `id`.
     #[inline]
     pub fn take(&mut self, ts: u64, id: u32) -> u32 {
@@ -405,7 +420,7 @@ impl<I> Cg<I> where Cg<I>: Emit {
     }
     pub fn slot(&mut self) -> i32 { let n = self.slots_free.pop().unwrap_or_else(|| { self.nspill += 1; self.nspill - 1 }); if n >= self.spill_cap { self.overflow = true; } (self.spill_base + n * 8) as i32 }
     #[inline]
-    pub fn release(&mut self, r: u32) { if 1 << r & (self.temps() | Self::FTEMPS | Self::ARGS) != 0 { self.free |= 1 << r; } }
+    pub fn release(&mut self, r: u32) { if 1 << r & (self.temps() | Self::FTEMPS | Self::ARGS | self.extra) != 0 { self.free |= 1 << r; } }
     /// Consumes one use of temporary `t`.
     #[inline]
     pub fn done(&mut self, t: usize) {
@@ -457,6 +472,27 @@ impl<I> Cg<I> where Cg<I>: Emit {
             TMP if b.insts[ri(r)].x & CROSS == 0 && self.loc[ri(r)].k == Lk::Addr => { let l = self.loc[ri(r)]; self.done(ri(r)); (l.r as u32, l.off) }
             _ => { let x = self.reg(b, r, s); (if Self::HAS_ZR && x == Self::ZR { self.movi(s, 0); s } else { x }, 0) }
         }
+    }
+    /// Element address `i`, of elements of size `sz`: if the next instruction reads or writes there, that computes it. `same`: only by its own size and without an offset.
+    pub fn scaled(&mut self, g: &G, b: &Ir, i: usize, sz: u32, same: bool) -> bool {
+        let ins = b.insts[i];
+        if ins.uses != 1 || ins.x & CROSS != 0 || !matches!(sz, 1 | 2 | 4 | 8) { return false; }
+        let Some(&n) = b.insts.get(i + 1) else { return false };
+        if n.a != mk(TMP, i as u32) || !self.modes { return false; }
+        let off = match n.op {
+            op::LOAD if n.uses != 0 => n.b,
+            // The value has to be there already.
+            op::STORE if match rk(n.b) { TMP if b.insts[ri(n.b)].x & CROSS == 0 => ri(n.b) != i && self.loc[ri(n.b)].k == Lk::Reg, TMP => (0..i32::MAX).contains(&self.home[cross(b, ri(n.b))]), LOC => (0..i32::MAX).contains(&self.home[ri(n.b)]), IMM => Self::HAS_ZR && b.cval(n.b) == Some(0) || !Self::HAS_ZR, _ => false } => n.x as u32,
+            _ => return false,
+        };
+        let small = |s: &Self, r: Ref| match rk(r) { LOC => (0..i32::MAX).contains(&s.home[ri(r)]), TMP if b.insts[ri(r)].x & CROSS == 0 => s.loc[ri(r)].k != Lk::Slot, TMP => (0..i32::MAX).contains(&s.home[cross(b, ri(r))]), ADDR => true, _ => false };
+        if !small(self, ins.a) || !small(self, ins.b) || rk(ins.b) == ADDR || rk(ins.b) == TMP && b.insts[ri(ins.b)].x & CROSS == 0 && self.loc[ri(ins.b)].k != Lk::Reg { return false; }
+        if same && (g.layout(res(g, b.ltres, n.ty)).size != sz || off != 0 || match rk(ins.a) { ADDR => true, TMP if b.insts[ri(ins.a)].x & CROSS == 0 => { let l = self.loc[ri(ins.a)]; l.k == Lk::Addr && l.off != 0 } _ => false }) { return false; }
+        let x = self.reg(b, ins.b, Self::B);
+        let (r, off) = self.base(b, ins.a, Self::A);
+        self.ix = Some((x, sz.trailing_zeros()));
+        self.loc[i] = Loc { k: Lk::Addr, own: false, r: r as u8, off };
+        true
     }
     /// Picks the register for the result of instruction `i`.
     #[inline]
@@ -520,7 +556,7 @@ impl<I> Cg<I> where Cg<I>: Emit {
             let crosses = l.call_s != l.call_e && !quiet;
             let mut got = 64;
             let (avail, callee) = if self.kinds[i as usize] & FL == 0 { (avail, Self::CALLEE & !held) } else { (Self::FLOCALS, Self::FCALLEE) };
-            if !crosses { let mut m = avail; while m != 0 { let r = m.trailing_zeros(); if act[r as usize].0 <= start { got = r; break; } m &= m - 1; } }
+            if !crosses { for mut m in [avail & !Self::LAST, avail & Self::LAST] { while m != 0 && got == 64 { let r = m.trailing_zeros(); if act[r as usize].0 <= start { got = r; } m &= m - 1; } } }
             if got == 64 { let mut m = callee; while m != 0 { let r = m.trailing_zeros(); if act[r as usize].0 <= start { got = r; break; } m &= m - 1; } }
             if got == 64 {
                 // All taken: the lightest value goes to the frame.
@@ -543,7 +579,10 @@ impl<I> Cg<I> where Cg<I>: Emit {
         let mem = self.homes(g, b);
         self.spill_base = mem; self.nspill = 0; self.slots_free.clear();
         self.frame = (mem + self.spill_cap * 8 + 15) & !15;
-        self.free = self.temps() | Self::FTEMPS | if b.ncalls != 0 { Self::ARGS } else { 0 };
+        self.modes = b.lib & crate::pre::OPT != 0 || g.opt.has(crate::opt::MODES);
+        self.extra = if !self.modes || b.cabi { 0 } else if self.leaf { Self::EXTRA & !self.busy } else { Self::EXTRA };
+        for _ in 0..self.more { let m = Self::CALLEE & !self.saved & !self.busy; if m == 0 { break; } let r = 1 << m.trailing_zeros(); self.saved |= r; self.extra |= r; }
+        self.free = self.temps() | Self::FTEMPS | self.extra | if b.ncalls != 0 { Self::ARGS } else { 0 };
         self.owner = [u32::MAX; 64];
         self.lazy = 0;
         self.fix.clear(); self.cold.clear(); self.rets.clear(); self.sites.raw.clear(); self.rows.clear(); self.steps.clear(); self.now = NONE; self.nodes.clear(); self.nodes.resize(b.nodes.len(), NONE - 1); self.nat = 0;
@@ -627,9 +666,9 @@ impl<I> Cg<I> where Cg<I>: Emit {
                 op::SETVAR => self.variant_op(g, b, i),
                 op::STORE => {
                     let k = self.k(g, b, ins.ty);
-                    let v = self.reg(b, ins.b, Self::A);
-                    let (n, off) = self.base(b, ins.a, Self::B);
-                    self.mem(true, k, v, n, off + ins.x as i32);
+                    let ix = self.ix.take();
+                    if matches!(rk(ins.b), IMM | BIG) && k & FL == 0 && self.modes && self.fits(k, b.cval(ins.b).unwrap()) { let (n, off) = self.base(b, ins.a, Self::B); self.store_i(k, b.cval(ins.b).unwrap(), n, ix, off + ins.x as i32); }
+                    else { let v = self.reg(b, ins.b, Self::A); let (n, off) = self.base(b, ins.a, Self::B); self.memx(true, k, v, n, ix, off + ins.x as i32); }
                 }
                 op::COPY => { let x = [b.extra[ins.a as usize], b.extra[ins.a as usize + 1], b.extra[ins.a as usize + 2], b.extra[ins.a as usize + 3]]; let l = g.layout(res(g, b.ltres, ins.ty)); let (s, so) = self.base(b, x[2], Self::B); let (d, d0) = self.base(b, x[0], Self::A); self.copy(d, d0 + x[1] as i32, s, so + x[3] as i32, l.size); }
                 op::FILL => { // the same where it is a constant, `[const { MaybeUninit::uninit() }; N]`
@@ -696,7 +735,7 @@ impl<I> Cg<I> where Cg<I>: Emit {
         let (start, up) = (self.start, self.up()); self.sites.end(g, b, start, up);
     }
     /// Skips unreachable instructions after a jump; returns the next index to process.
-    pub fn skip(&mut self, b: &Ir, i: usize) -> usize { self.free |= self.temps() | Self::FTEMPS; self.lazy = 0; let mut j = i + 1; while j < b.insts.len() && b.insts[j].op != op::LABEL { j += 1; } j }
+    pub fn skip(&mut self, b: &Ir, i: usize) -> usize { self.free |= self.temps() | Self::FTEMPS | self.extra; self.lazy = 0; let mut j = i + 1; while j < b.insts.len() && b.insts[j].op != op::LABEL { j += 1; } j }
     /// Incoming register `r` of a parameter whose class was unknown in the generic body: spill to its local.
     pub fn param_mem(&mut self, g: &G, b: &Ir, p: u32, r: u32) {
         let l = (p & 0x3fff_ffff) as usize;

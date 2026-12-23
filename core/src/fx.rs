@@ -5114,7 +5114,7 @@ impl<'g> Fx<'g> {
     fn uninit(&mut self, t0: u32) -> bool {
         if self.cmode || self.incl || self.pos() != t0 + 1 { return false; }
         let i = self.b.insts[t0 as usize];
-        if i.op != op::CALL || i.a & GENF == 0 { return false; }
+        if !matches!(i.op, op::CALL | op::CALLG) || i.a & GENF == 0 { return false; }
         let f = self.b.gcalls[(i.a & !GENF) as usize].0;
         if f >> 31 != 0 { return false; }
         let f = &self.g.fns[f as usize];
