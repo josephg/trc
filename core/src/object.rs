@@ -643,13 +643,11 @@ impl Fx<'_> {
                 if dk(f) == d::FN && self.usable(f) { hit = Some(di(f)); }
             } else {
                 for env in [true, false] {
-                    let mut i = g.tsym.raw_get(name);
-                    while i != 0 && hit.is_none() {
-                        let it = g.titems[i as usize - 1];
-                        i = it.next;
-                        if dk(it.def) != d::FN { continue; }
-                        let f = &g.fns[di(it.def)];
-                        if f.has_self && g.odd_self(f) && self.takes(f, want, x) && self.applies(it.tr, x, env) { hit = Some(di(it.def)); }
+                    let mut l = self.named(name, x);
+                    while let (None, Some((tr, m))) = (hit, l.next(g)) {
+                        if dk(m) != d::FN { continue; }
+                        let f = &g.fns[di(m)];
+                        if f.has_self && g.odd_self(f) && self.takes(f, want, x) && self.applies(tr, x, env) { hit = Some(di(m)); }
                     }
                 }
             }
