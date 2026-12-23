@@ -825,7 +825,7 @@ pub fn trait_bounds(g: &G, i: usize) {
     let mut l = vec![];
     let (t0, me) = (t, fx.identity(i as u32));
     fx.super_bounds(t.tok, &mut l);
-    if fx.rlx & 1 != 0 && !g.in_core(t.module) { fail(t.tok, "relaxed bounds are not permitted in the bounds of a trait or trait alias"); }
+    if fx.rlx & 1 != 0 && fx.relaxes && !g.in_core(t.module) { fail(t.tok, "relaxed bounds are not permitted in the bounds of a trait or trait alias"); }
     // Those on `Self` in a `where` are supertraits too.
     let (mut sup, rest): (Vec<Bound>, Vec<Bound>) = l.into_iter().partition(|b| g.bself(b) == t::PARAM0);
     let ns = sup.len() as u32;
@@ -989,7 +989,7 @@ fn trait_impl(g: &'static G, fx: &mut fx::Fx, im: &Impl) {
     fx.rlx &= !fx.szd;
     if fx.rlx != 0 { for t in g.trargs(tr, &args) { fx.sized_args(*t, &l, im.ty_tok, true); } }
     let head = HEAD | g.head(g.trargs(tr, &args)[0]);
-    g.timpls.set(id as usize, TImpl { tr, args, np, b0, nb: l.len() as u32, items: g.iitems.extend(&items), next: head, tok: im.ty_tok, neg: im.neg, konst: im.konst || g.in_core(im.module), rlx: fx.rlx, dfl, par: 0 });
+    g.timpls.set(id as usize, TImpl { tr, args, np, b0, nb: l.len() as u32, items: g.iitems.extend(&items), next: head, tok: im.ty_tok, neg: im.neg, konst: im.konst || g.in_core(im.module) && !inside(), rlx: fx.rlx, dfl, par: 0 });
 }
 /// Is trait impl `im` for an associated type? What that is has to be known before anything can find the impl.
 fn for_proj(g: &G, im: &Impl) -> bool { let x = &g.timpls[im.id as usize]; let t = g.trargs(x.tr, &x.args)[0]; mods(t) == 0 && matches!(g.tys[t as usize], Tk::Proj(..)) }
@@ -1361,6 +1361,21 @@ fn self_by_value(g: &G) {
     }
 }
 /// Rejects impls of one trait that could apply to the same type.
+impl G {
+    /// Of the head of the impl whose type is at `tok`: 1 there are lifetimes in what it is for, 2 `'static` is anywhere, 4 a type parameter is bounded by one.
+    fn head_lifes(&self, tok: u32) -> u8 {
+        let life = |q: u32| self.tok(q) & 63 == lex::k::LIFE;
+        let mut p = tok; while p > 0 && self.tok(p) != lex::kw(lex::s::IMPL) { p -= 1; }
+        let (mut r, mut param) = (0, false);
+        while !matches!(self.tok(p) & 63, lex::k::LC | lex::k::SEMI | lex::k::EOF) {
+            if self.tok(p) == lex::k::COLON { param = !life(p - 1); }
+            if matches!(self.tok(p), lex::k::COMMA | lex::k::LT) { param = false; }
+            if life(p) { r |= (p >= tok) as u8 | ((self.tok(p) >> 6 == lex::s::STATIC) as u8) << 1 | ((param && matches!(self.tok(p - 1), lex::k::COLON | lex::k::PLUS)) as u8) << 2; }
+            p += 1;
+        }
+        r
+    }
+}
 fn overlaps(g: &'static G, fx: &mut fx::Fx) {
     let head = |x: &TImpl| g.head(g.trargs(x.tr, &x.args)[0]);
     let spec = g.feat(mac::SPECIAL);
@@ -1378,7 +1393,11 @@ fn overlaps(g: &'static G, fx: &mut fx::Fx) {
             if let (0, Tk::Struct(d) | Tk::Enum(d) | Tk::App(d, ..)) = (mods(a.args), g.tys[(a.args & BASE) as usize]) { same_bounds(g, fx, &g.adts[d as usize], &a); }
         }
         let mut test = |j: usize| { let b = g.timpls[j]; if fx.conflict(&a, &b) {
-            if g.traits[a.tr as usize].spec & 4 != 0 && !a.neg && !b.neg { return; }
+            if g.traits[a.tr as usize].spec & 4 != 0 && !a.neg && !b.neg {
+                // The same but for lifetimes: which one is meant cannot be told. Nor by us which ones differ.
+                if a.args == b.args && a.nb == 0 && b.nb == 0 && g.head_lifes(a.tok) & g.head_lifes(b.tok) & 1 != 0 { fail(a.tok.min(b.tok), format!("type annotations needed: cannot satisfy `{}: {}`", g.tyname(g.trargs(a.tr, &a.args)[0]), g.name(g.traits[a.tr as usize].name))); }
+                return;
+            }
             if spec && a.neg == b.neg { let (x, y) = (fx.specializes(&a, &b), fx.specializes(&b, &a)); let old = |i| i < g.base.timpls as usize; // all of core's are taken for const
                 if x != y && (if x { a.konst || !b.konst || old(j) } else { b.konst || !a.konst || old(i) }) { specs.push(if x { (i, j) } else { (j, i) }); return; } }
             if fx.denied(&a, &b) { return; }
