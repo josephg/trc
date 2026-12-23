@@ -12,7 +12,7 @@ mod testing {
         pub const ALONE: bool = true;
         /// In the child: `None`. In its parent: how it ended (its code, or the signal below 0) and what it wrote. With `through` only to the second output, and that is passed on at once.
         /// Last what `tell` says of the panic that ended it, if it has to have `expected` in its message.
-        pub fn child(through: Option<(&str, bool)>, expected: &'static str) -> Option<(i32, Vec<u8>, Vec<u8>)> {
+        pub(super) fn child(through: Option<(&str, bool)>, expected: &'static str) -> Option<(i32, Vec<u8>, Vec<u8>)> {
             let (mut q, mut told) = ([0; 2], Vec::new());
             let (mut p, mut out, mut b) = ([0; 2], Vec::new(), [0; 4096]);
             unsafe {
@@ -61,7 +61,7 @@ mod testing {
         unsafe extern "C" { fn args_sizes_get(n: *mut usize, z: *mut usize) -> i32; fn args_get(p: *mut *const u8, b: *mut u8) -> i32; fn clock_time_get(id: i32, precision: i64, t: *mut i64) -> i32; }
         /// There are no processes: a test that fails ends the program.
         pub const ALONE: bool = false;
-        pub fn child(_: Option<(&str, bool)>, _: &str) -> Option<(i32, Vec<u8>, Vec<u8>)> { None }
+        pub(super) fn child(_: Option<(&str, bool)>, _: &str) -> Option<(i32, Vec<u8>, Vec<u8>)> { None }
         pub fn env(_: &str) -> Option<&'static [u8]> { None }
         #[cfg(target_os = "wasi")]
         pub fn args(_: usize, _: *const *const u8) -> Vec<&'static [u8]> {

@@ -9,6 +9,7 @@ pub mod fuzz;
 pub mod generics;
 pub mod kinds;
 pub mod macros;
+pub mod modern;
 pub mod names;
 pub mod numbers;
 pub mod prints;
