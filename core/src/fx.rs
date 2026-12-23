@@ -300,6 +300,7 @@ pub struct Fx<'g> {
     used: bool, // the fields for traits and bounds need a reset
     /// Postfix operators from here on are not of the operand that is read.
     stop: u32,
+    ufld: (u32, Vec<u32>), // behind a field of a union; calls of `deref` on such ones, or fields of them, that nobody wrote
     /// The next constant is all of the expression, not only its first operand.
     whole: bool,
     /// There is a `const { .. }` in it: only if its type has no `Cell` and needs no drop may it be borrowed itself.
@@ -352,7 +353,7 @@ impl<'g> Fx<'g> {
             chk: vec![], eqp: NONE, uns: false, rawp: NONE, uasg: 0, ltat: 0, lits: vec![], neg: NONE, own: NONE, owna: 0,
             inbody: false, holes: false, trown: NONE, kb: (0, 0), pl: 0, wh: 0, supq: 0, scand: 0, spec: false,
             coh: false, missed: 0, projd: 0, derefs: (0, 0), goals: vec![], proofs: vec![], waits: 0,
-            bhd: 0, seenp: vec![], said: false, saids: vec![], binds: vec![], implied: vec![], sized: false, rlx: 0, szd: 0, lf: 0, gener: false, used: false, halfo: false, half_or: 0, stop: 0, whole: false, unsure: false, prom: false, over: false, coro: NO_CORO, aout: NONE, is_coro: false, pt: 0, mutp: 0,
+            bhd: 0, seenp: vec![], said: false, saids: vec![], binds: vec![], implied: vec![], sized: false, rlx: 0, szd: 0, lf: 0, gener: false, used: false, halfo: false, half_or: 0, stop: 0, ufld: (0, vec![]), whole: false, unsure: false, prom: false, over: false, coro: NO_CORO, aout: NONE, is_coro: false, pt: 0, mutp: 0,
             block_start: 0, last_call: 0, last_side: 0, dead: false, div: false, nostruct: false, safe: false,
             need_safe: false, hints: vec![], mwant: NONE, hinted: 0, guess: false, strict: false, opens: vec![], alt_lo: usize::MAX,
             again: vec![], choosing: false, choice: vec![], chosen: 0, cmode: false, kclo: false, inner: false, kctx: false,
@@ -473,7 +474,7 @@ impl<'g> Fx<'g> {
         // Bodies of core may have used `d` before one of a crate that does not.
         let used = std::mem::replace(&mut self.bdr, *self.g.mayd);
         self.dr = self.bdr;
-        self.opqs = false; self.hid.clear(); self.hidt.clear();
+        self.opqs = false; self.ufld = (0, vec![]); self.hid.clear(); self.hidt.clear();
         self.cur = u32::MAX; self.asked.get_mut().clear(); self.pn.clear(); self.chk.clear(); self.iconsts.clear(); self.roots.clear(); self.early.clear(); self.cmut = false; self.marks.clear(); self.cold = NONE;
         self.pk = self.g.packed.load(std::sync::atomic::Ordering::Relaxed); if self.pk { self.unal.clear(); }
         self.d.el.0 = NOREF; if self.dr || used { self.reset_drops(); }
@@ -894,10 +895,18 @@ impl<'g> Fx<'g> {
     /// Reads `where ..` if the cursor is at one.
     pub fn where_bounds(&mut self, out: &mut Vec<Bound>) {
         if !self.eat(kw(s::WHERE)) { return; }
+        if self.t() == k::LT && (self.peek(1) == k::GT || matches!(self.peek(1) & 63, k::LIFE | k::IDENT) && matches!(self.peek(2), k::GT | k::COMMA | k::COLON | k::EQ)) { self.err("generic parameters on `where` clauses are reserved for future use"); }
         while !matches!(self.t() & 63, k::LC | k::SEMI | k::EQ) {
-            if self.t() & 63 == k::LIFE { if self.peek(1) != k::COLON { fail(self.p + 1, "expected `:`"); } while matches!(self.t() & 63, k::LIFE | k::COLON | k::PLUS) { self.lf |= 1; self.p += 1; } } else { let (hr, n) = (self.for_lifetimes(), out.len()); let me = self.ty_unsized(); self.want(k::COLON, "`:`"); self.bound_list(me, out); if hr { self.g.binders.lock().unwrap().extend(&out[n..]); } }
+            if self.t() & 63 == k::LIFE { if self.peek(1) != k::COLON { fail(self.p + 1, "expected `:`"); } while matches!(self.t() & 63, k::LIFE | k::COLON | k::PLUS) { self.lf |= 1; self.p += 1; } } else { let (q, hr, n) = (self.p, self.for_lifetimes(), out.len()); let me = self.ty_unsized(); self.want(k::COLON, "`:`"); self.bound_list(me, out); if me < LOCAL && !self.g.hasp(me) { self.closed_bounds(q, &out[n..]); } if hr { self.g.binders.lock().unwrap().extend(&out[n..]); } }
             if !self.eat(k::COMMA) { if !matches!(self.t() & 63, k::LC | k::SEMI | k::EQ) { self.err("expected `,` or `{`"); } break; }
         }
+    }
+    /// Notes bounds on types without parameters, written from `q` on, that must hold: those that name a lifetime are taken for granted.
+    #[cold]
+    fn closed_bounds(&self, q: u32, l: &[Bound]) {
+        let g = self.g;
+        if (q..self.p).any(|q| g.tok(q) & 63 == k::LIFE && g.tok(q) >> 6 != s::STATIC) || g.syms.find("trivial_bounds").is_some() { return; }
+        g.flats.lock().unwrap().extend(l.iter().filter(|b| b.args & LOCAL == 0 && !g.hasp(b.args)).map(|b| (q, *b)));
     }
     /// Adds a bound to those in scope, with the supertraits it implies.
     pub fn assume(&mut self, b: Bound) {
@@ -2886,7 +2895,7 @@ impl<'g> Fx<'g> {
                 if self.uasg == self.p { self.risky(UREAD, tk0); }
                 let mut ty = self.sh(e.ty());
                 if mods(ty) == 0 && self.learn(ty) { ty = self.sh(ty); }
-                if mods(ty) == 0 { if DR { self.d.extm = under; } let e = self.over_deref(e); if DR { self.d.extm = false; } if let Some(e) = e { return e; } let m = format!("type `{}` cannot be dereferenced", self.tn(ty)); self.err(m); }
+                if mods(ty) == 0 { self.ufld.0 = 0; if DR { self.d.extm = under; } let e = self.over_deref(e); if DR { self.d.extm = false; } if let Some(e) = e { return e; } let m = format!("type `{}` cannot be dereferenced", self.tn(ty)); self.err(m); }
                 if !self.uns && self.der(ty).0 > MUTREF && self.rawp != tk0 { self.risky("dereference of raw pointer", tk0); }
                 self.deref(e)
             }
@@ -2913,6 +2922,7 @@ impl<'g> Fx<'g> {
                 let e = self.unary::<DR>(iw, ND);
                 let e = if self.sh(e.ty()) == t::NEVER && self.yields(q) { let v = self.newvar(false); self.coerce(e, v) } else { e };
                 if DR { self.d.extm = ext; }
+                if raw && !self.raw_place(q) { fail(q, "cannot take address of a temporary"); }
                 let e = if m && self.on() { self.own(e) } else { e };
                 if self.pk && !raw { self.aligned(e); }
                 if self.cmode && (m || { let t = self.sh(e.ty()); t & LOCAL != 0 || self.g.cells(t) }) { self.cmut = true; }
@@ -2957,6 +2967,46 @@ impl<'g> Fx<'g> {
     /// Is there a name of one token, say `None`, before `.`, `?` or an operator?
     #[inline]
     fn lone(&self) -> bool { self.t() & 63 == k::IDENT && { let u = self.peek(1); u == k::DOT || u == odd::QUEST || u < 64 && PREC[u as usize] >= 3 } }
+    /// Is the operand of a `&raw`, from `q` to the cursor, a place that has a name, or something behind a pointer?
+    #[cold]
+    #[inline(never)]
+    fn raw_place(&mut self, mut q: u32) -> bool {
+        let (g, mut end) = (self.g, self.p);
+        while matches!(g.tok(q) & 63, k::LP | k::NTO) && q + (g.tok(q) >> 6) + 1 == end { q += 1; end -= 1; }
+        let after = |q: u32| q + (g.tok(q) >> 6) + 1;
+        let mut p = match g.tok(q) & 63 { k::STAR => return true, k::MACID if after(q + 1) == end => return true, k::LP | k::NTO | k::LB | k::LC => after(q), k::LT | k::SHL => g.skip_angles(q), _ => q + 1 };
+        while g.tok(p) == k::PATH { p = match g.tok(p + 1) & 63 { k::LT | k::SHL => g.skip_angles(p + 1), _ => p + 2 }; }
+        if g.tok(p) & 63 == k::NTC { p += 1; }
+        // What begins with a name: is that one of a variable or static?
+        let mut named = false;
+        let (at, stop, ns) = (self.p, self.stop, self.nostruct);
+        if matches!(g.tok(q) & 63, k::IDENT | k::PATH) || matches!(g.tok(q), x if x == kw(s::SELF) || x == kw(s::CRATE) || x == kw(s::SUPER)) {
+            let m = self.mark();
+            self.p = q;
+            named = match self.path() { P::Var(_) => true, P::Def(_, v) => dk(v) == d::CONST && g.consts[di(v)].kind != 0, P::Mac => { self.rewind(&m); self.p = at; return true; } _ => false };
+            self.rewind(&m);
+        }
+        if matches!(g.tok(q) & 63, k::LP | k::NTO) { self.p = p - 1; named = self.raw_place(q + 1); self.p = at; }
+        // Fields and elements of what comes before the first of them.
+        let mut parts = vec![];
+        while p < end {
+            match g.tok(p) & 63 {
+                k::DOT if matches!(g.tok(p + 1) & 63, k::INT | k::FLOAT) || g.tok(p + 1) & 63 == k::IDENT && !matches!(g.tok(p + 2) & 63, k::LP | k::PATH) => { parts.push(p); p += 2; }
+                k::LB => { parts.push(p); p = after(p); }
+                _ => { parts.clear(); named = false; p = match g.tok(p) & 63 { k::DOT => { p += 2; if g.tok(p) == k::PATH { p = g.skip_angles(p + 1); } if g.tok(p) & 63 == k::LP { after(p) } else { p } } k::LP | k::LC => after(p), _ if g.tok(p) == odd::QUEST => p + 1, _ => { self.p = at; return false; } }; }
+            }
+        }
+        let ok = named || parts.iter().any(|&x| {
+            let m = self.mark();
+            (self.p, self.stop) = (q, x);
+            let b = if self.dr { self.unary::<true>(NONE, ND) } else { self.unary::<false>(NONE, ND) };
+            let t = self.sh(b.ty());
+            self.rewind(&m);
+            mods(t) != 0 || self.on() && self.has_lang(La::DEREF, t) && !(g.tok(x) & 63 == k::LB && self.has_lang(La::INDEX, t))
+        });
+        (self.p, self.stop, self.nostruct) = (at, stop, ns);
+        ok
+    }
     /// Does a postfix operator follow the primary at the cursor?
     fn more(&self) -> bool { let q = if matches!(self.t() & 63, k::LP | k::LB | k::LC | k::NTO) { self.p + (self.t() >> 6) + 1 } else if self.is_blocklike(self.p) { self.stmt_end(self.p) } else { return self.reshaped(NONE); }; let u = self.g.tok(q); u == k::DOT || u == odd::QUEST || matches!(u & 63, k::LB | k::LP) }
     /// Is all that follows at `q` fields and indices, up to an operator?
@@ -3119,6 +3169,7 @@ impl<'g> Fx<'g> {
         let (p, off) = if self.incl { self.note_all(p, off, ty); (self.addr(p, off), 0) } else { (p, off) };
         let (ty, p, o) = self.fplace(ty, p, off, fi);
         let mut e = E::new(ty, L(p, o));
+        self.ufld.0 = self.p;
         if self.uns { return e; }
         let g = self.g;
         let raw = self.rawp < self.p && (self.rawp..self.p).all(|q| matches!(g.tok(q) & 63, k::IDENT | k::DOT | k::INT) || g.tok(q) == kw(s::SELF));
@@ -3135,6 +3186,7 @@ impl<'g> Fx<'g> {
             self.p += 2;
             e = self.field(e, name, idx);
         }
+        self.ufld.0 = q;
         if !raw { self.uasg = q; }
         e
     }

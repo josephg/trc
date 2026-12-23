@@ -205,6 +205,14 @@ with `tools/leaf.sh OLD,NEW ..`. Plain builds are only for quick iteration; neve
 - Closures: two parts of one variable that have one type with a `drop` but no size, and share an address, are not told apart: if both are moved, all of the variable is captured (`twins` in clo.rs), so its other parts are dropped with the closure and not at the end of their scope.
 - Numbers: `%` of floats in a closure whose type is only known later is rejected ("annotate it"). rustc takes some literals with unknown suffixes as arguments of macros; we do not.
   `stringify!` of a doc comment gives `#[doc = ".."]`. `r#foo` and `foo` are the same to the rules of a macro. EXPERIMENTS 35.
+- **Tests that are wrongly accepted** (tests/ui, 638 at 95646fd3): a landing may add none without a reason given here. What the work on inference added since 99e6317b, that was a gap before, and why it stays:
+  - lifetimes, for the borrow checker: async-await/in-trait/unconstrained-impl-region, feature-gate-lifetime-capture-rules-2024, generic-associated-types/issue-86787, impl-trait/in-trait/gat-outlives, static/static-lifetime, typeck/issue-116864, fn-traits-hrtb-coercion (a constructor with a lifetime of its struct is not `for<'a>`).
+  - rustc's older solver rejects them, the next one accepts them, as we do; both are revisions of one test: defining-use-captured-non-universal-region, rpit/early_bound, rpit/non-defining-use-lifetimes, method/broken-deref-chain.
+  - rustc is less able than we are, its own comments say so: nested-associated-type-bound-incompleteness, specialization-overlap-projection, dropck-only-error-ambiguity, dropck-only-error-async, const-eval/issue-65394 (precise drops).
+  - our expected type goes further into an expression than rustc's, so more is coerced: coerce-block-tail-83783, fudge-inference/..-149881, expr-type-error-plus-sized-obligation (the second branch of an `if` knows the type of the first).
+  - const traits, unstable, bounds are not checked for `[const]` (see above): drop-impl-nonconst-drop-field, consts/trait_alias, const-traits/ice-112822 (and `assert_eq!` is allowed in a `const fn`, where rustc says E0015).
+  - constants that only dead code names (E0080): required-consts/collect-in-dead-vtable. An import that hides the name of a crate (E0659, E0432): cycle-import-in-std-1.
+- `type X = impl Trait` (`define_opaque`) is missing, about 380 tests. std needs it at three places: library/std/src/backtrace.rs:473 (`LazyResolve`), sys/paths/unix.rs:66 and :85 (`SplitPaths`, `SplitPathsRef`). Plan: an `AType` per `impl` of an alias, variables for it in the bodies that define it (`Fx::hid`), all bodies of such a crate late.
 - Two globs with different items of one name (E0659) are found where the name is used in a body or signature, but not when `use a::f;` names it through module `a`, nor for macros: there one of the two is taken.
 - Diagnostics are minimal and there is no borrow checking.
 

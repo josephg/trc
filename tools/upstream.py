@@ -241,6 +241,8 @@ def judge(t, src, args, shim=False):
             # rustc's syntax errors have no code: a syntax error of ours where rustc complains about something with a code is a feature we lack
             if SYNTAX.search(msg) and ex and all(c for _, c, _ in ex) and not re.search('E0782|E0178|E0586|E0765|E0762|E0763|E0766|E0758|E0748|E0768|E0585|E0584', ' '.join(c for _, c, _ in ex)): return 'weak', msg
             return 'pass', msg
+        # Found where an instance is compiled, far from the line that rustc names: the same error.
+        if 'the recursion limit while instantiating' in msg and any(c in ('E0275', 'E0320') or 'the recursion limit while' in m for _, c, m in ex or []): return 'pass', msg
         if free or not lines: return 'weak', msg
         return 'gap', msg
     if kind == 'error': return 'gap', msg

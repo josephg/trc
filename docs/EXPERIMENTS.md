@@ -1059,6 +1059,10 @@ and expected types say, in which order, was most of it. Of 14 first programs on 
 **Items in types.** The blocks of array lengths, const arguments and discriminants may hold items, like bodies. The heads of items are searched for a `{` after `;`, `=`, `<` or `,`, a pass over tokens that have just been skipped.
 **`no_implicit_prelude`** is a bit of the module and one like a feature of the crate: the prelude is only asked about modules if some module has it. **The real core** compiles in 198 runs of tools/realcore.py, nearly all that is taken out being f16 and f128.
 
+**Constants in signatures.** `fn f() -> [u8; S.n()]` needs the signature of `n` while signatures are read. So they are read in two rounds: what fails for want of another comes last, one by one, and the evaluator asks for a signature it lacks (`ceval::early_sig`, `G::sigs`). With one thread, that is for small programs, there was no second round before.
+
+**`&raw` of a temporary** (E0745) is decided by the tokens of the operand: a variable, a static, `*x`, or a part of something that is reached through a reference. The type of a part is only looked at if what it is taken from has no name: then that is read once more on its own (`Fx::raw_place`).
+
 ## 38. What unused features cost at `-j 1` (branch `crates-2`)
 User cycles and instructions, leaf, PGO, `-j 1`, minimum of 7, against 4e0b906 (before attributes). d6b253d is what this was put on.
 

@@ -340,6 +340,8 @@ pub struct G {
     pub wheres: Mutex<Vec<(u32, u32, Vec<Bound>)>>,
     /// Bounds written with `for<'a>`.
     pub binders: Mutex<Vec<Bound>>,
+    /// Bounds on types without parameters, see `Fx::closed_bounds`.
+    pub flats: Mutex<Vec<(u32, Bound)>>,
     pub leaks: std::sync::Mutex<Vec<(u32, u32, Ty, Vec<Bound>)>>,
     /// Is `Copy` or `Clone` implemented other than by both or the latter being derived? If not, `clone` always copies the bits.
     pub hc: Phase<bool>,
