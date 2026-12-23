@@ -805,7 +805,7 @@ fn trait_impl(g: &'static G, fx: &mut fx::Fx, im: &Impl) {
     if g.traits[tr as usize].lang == La::TSIZED as u8 + 1 { fail(im.ty_tok, "explicit impls for the `Sized` trait are not permitted"); }
     if g.traits[tr as usize].lang == La::UNSIZE as u8 + 1 { fail(im.ty_tok, "explicit impls for the `Unsize` trait are not permitted"); }
     if g.fn_ptr_trait(tr) { fail(im.ty_tok, "explicit impls for the `FnPtr` trait are not permitted"); }
-    if tr > CLONE && tr < DROP && !g.in_core(im.module) { fail(im.ty_tok, "manual implementations of `Fn` traits are not allowed"); }
+    if tr > CLONE && tr < DROP { fail(im.ty_tok, "manual implementations of `Fn` traits are not allowed"); }
     if fx.p != im.for_tok { fail(fx.p, "expected `for`"); }
     if !fx.deferred && !g.hasj(args) { orphan(g, tr, args, im.ty_tok); }
     fx.enter_impl(im, tr, args);

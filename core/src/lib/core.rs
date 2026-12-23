@@ -59,10 +59,10 @@ pub mod ops {
         u128 [i8 i16 i32 i64 i128 isize u8 u16 u32 u64 u128 usize]
         usize [i8 i16 i32 i64 i128 isize u8 u16 u32 u64 u128 usize]
     }
-    // Calls are made by the compiler. It uses the methods only for types that have impls of these traits, which only core may.
-    #[lang = "fn_once"] pub const trait FnOnce<Args> { type Output; extern "rust-call" fn call_once(self, args: Args) -> Self::Output; }
-    #[lang = "fn_mut"] pub const trait FnMut<Args>: FnOnce<Args> { extern "rust-call" fn call_mut(&mut self, args: Args) -> Self::Output; }
-    #[lang = "fn"] pub const trait Fn<Args>: FnMut<Args> { extern "rust-call" fn call(&self, args: Args) -> Self::Output; }
+    // Their methods are not there yet: calls are made by the compiler.
+    #[lang = "fn_once"] pub const trait FnOnce<Args> { type Output; }
+    #[lang = "fn_mut"] pub const trait FnMut<Args>: FnOnce<Args> {}
+    #[lang = "fn"] pub const trait Fn<Args>: FnMut<Args> {}
     #[lang = "fn_ptr_trait"] pub trait FnPtr: Copy { fn addr(self) -> usize; }
     #[lang = "drop"] pub const trait Drop { fn drop(&mut self); }
     #[lang = "neg"] pub const trait Neg { type Output; fn neg(self) -> Self::Output; }

@@ -86,26 +86,8 @@ impl Fx<'_> {
             // Alloc has impls for this, which need values without a known size.
             Lt::App(a, ..) if a == self.g.lang[La::BOX as usize] => { let Lt::App(_, s, _) = self.lk(t) else { unreachable!() }; let i = self.telem(t, s, 0); self.callable(i) }
             Lt::Link(_) if t & LOCAL == 0 && matches!(self.g.tys[t as usize], Tk::Closure(..)) => { if self.pclos.is_empty() { return self.g.callable(t); } let c = self.clo_of(t); (c.kind != CORO).then_some((c.kind, c.params, c.ret)) }
-            _ => self.hand_call(t),
+            _ => None,
         }
-    }
-    /// `G::hand_call`: what the impl says, as far as `t` is known.
-    #[cold]
-    #[inline(never)]
-    fn hand_call(&mut self, t: Ty) -> Option<(u8, Ty, Ty)> {
-        let g = self.g;
-        let h = HEAD | g.adts[self.adt_of(t)? as usize].ty;
-        let c = g.names.get(TROWN | FNONCE, h).val;
-        if c == 0 { return None; }
-        let im = g.timpls[c as usize - 1];
-        let gv = self.fresh(im.np);
-        let me = self.inst(g.pair(im.args).0, gv);
-        if !self.unify(me, t) { return None; }
-        for b in g.bounds.slice(im.b0 as usize, im.nb as usize) { if b.tr & BIND != 0 { let a = self.inst(b.args, gv); let (a, r) = self.pair(a); let a = self.norm(a, false); if let Some(x) = self.try_proj(b.tr & !BIND, a, self.p) { self.unify(r, x); } } }
-        let r = g.iitems[(im.items + g.iitem(mkdef(d::ATYPE, OUTPUT), FNONCE)) as usize];
-        let (ps, ret) = (self.inst(g.pair(im.args).1, gv), self.inst(r - 1, gv));
-        let k = [FN, FNMUT, FNONCE].into_iter().find(|tr| g.names.get(TROWN | tr, h).val != 0).unwrap();
-        Some(((k - FNONCE) as u8 + 1, ps, ret))
     }
     #[inline(never)]
     pub(super) fn fn_sel(&mut self, tr: u32, me: Ty, args: Ty) -> Pick {

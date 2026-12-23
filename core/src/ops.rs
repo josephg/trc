@@ -25,7 +25,7 @@ impl<'g> Fx<'g> {
     }
     /// Queues a value.
     pub(super) fn push_val(&mut self, e: E) { let e = self.rv(e); if self.cls(e.ty()) == Cls::Agg { let e = if let M(..) | L(..) = e.v() { self.temp(e) } else { e }; if let L(p, _) = e.v() { self.push_mem(p, e.ty()); } } else { self.push_arg(e); } }
-    pub(super) fn push_ref(&mut self, e: E) { let v = self.addr_of(e); if self.incl { self.note_ref(v, REF, e.ty()); } let ty = self.ptr_to(self.sh(e.ty()), REF); self.push_arg(E::new(ty, v)); }
+    fn push_ref(&mut self, e: E) { let v = self.addr_of(e); if self.incl { self.note_ref(v, REF, e.ty()); } let ty = self.ptr_to(self.sh(e.ty()), REF); self.push_arg(E::new(ty, v)); }
     /// A left operand must stay what it is while the right one is evaluated.
     #[cold]
     #[inline(never)]

@@ -45,10 +45,6 @@ A closure is compiled like an instance of a generic fn, whose arguments are thos
 and a closure that is never called or passed on costs no code. `callable` answers the `Fn*` bounds for all three types and `F::Output`; there are no
 impls to search. A fn pointer to a closure is the address of its instance: a closure without captures has no environment parameter.
 
-**Impls by hand.** Only core may write `impl FnOnce<Args> for T` (`AssertUnwindSafe`). The traits have their methods, with `extern "rust-call"`: the arguments
-are one tuple. Everything else goes on asking `callable`, which for a struct or enum looks at the impls (`hand_call`), so a type can be called with one list of
-arguments only. A call goes to the shim that also serves boxes; it builds the tuple and calls the method (`call_impl`). Outside of core the methods cannot be named.
-
 **Several threads.** A `Clo` entry is written by the worker that compiles the fn, or under `klock` for a constant. Others can only reach it through
 an instance or a constant that is published afterwards. Layouts and offsets use `VArr::publish` and `read`.
 
@@ -59,4 +55,3 @@ Built; see drop.md, "Closures".
 - A captured variable of type `()` takes no space (by reference: 8 bytes in rustc).
 - Accepted though rustc rejects them: `let q = r;` with a captured `r: &mut T` counts as mutation, not as a move, so the closure is `FnMut`. The
   statement `x;` does not move `x`, unless the crate has an impl of `Drop`. There is no borrow checking, as elsewhere.
-- `FnOnce` of a type of core with an impl of `Fn` as well calls `call`, not `call_once`: a call always takes the least demanding of its impls.

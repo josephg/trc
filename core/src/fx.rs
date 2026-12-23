@@ -1665,8 +1665,6 @@ impl<'g> Fx<'g> {
         for b in &g.bounds.slice(f.b0 as usize, f.nb as usize)[im.nb as usize..] { self.prove(b.tr, b.args, f.sig); }
         for (a, b) in sig {
             let (a, b) = (self.nz(a), self.nz(b));
-            // The empty list of arguments is a type of its own.
-            if b == t::UNIT && a == self.intern_tuple(&[]) { continue; }
             if a != b { bad(&format!("has an incompatible type for its trait: expected `{}`, found `{}`", g.tyname(a), g.tyname(b))); }
         }
         self.env.clear(); self.seenp.clear();
@@ -3577,8 +3575,6 @@ impl<'g> Fx<'g> {
     }
     /// May `x` implement trait `tr`, by a bound on it (`env`) or else by an impl of a trait in scope?
     fn applies(&mut self, tr: u32, x: Ty, env: bool) -> bool {
-        // Their fns are unstable.
-        if (FNONCE..=FN).contains(&tr) && !self.g.in_core(self.module) { return false; }
         if env && !self.env.iter().any(|b| b.tr == tr && self.same(self.trself(tr, b.args), x) == 2) { return false; }
         // Bounds on a parameter bring its methods with them; those on other types do not.
         if (!env || x.wrapping_sub(t::PARAM0) >= t::NPARAM && !self.dynamic(x)) && tr > CLONE && tr != self.own && self.scoped(self.module, SCOPE | tr, 0) == 0 { return false; }

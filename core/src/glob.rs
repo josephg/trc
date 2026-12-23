@@ -803,8 +803,6 @@ impl G {
             b"efiapi" if self.target.arch == crate::target::Arch::Arm64 => {}
             b"sysv64" if x64 => {}
             b"win64" | b"vectorcall" | b"efiapi" if x64 => fail(p, "unsupported: this ABI"),
-            // The arguments are a tuple.
-            b"rust-call" if !un && (self.core.1 == u32::MAX || std::ptr::eq(self.crate_at(p), &self.crates[0]) || self.syms.find("unboxed_closures").is_some()) => return (p + 1, false),
             b"Rust" if !un => return (p + 1, false),
             _ => fail(p, "invalid or unsupported ABI"),
         }
@@ -824,31 +822,11 @@ impl G {
             Tk::Closure(c, a) => { let c = &self.clos[c as usize]; let a = self.tuple_of(a); Some((c.kind, self.subst(c.params, a), self.subst(c.ret, a))) }
             Tk::Dyn(..) => self.dyn_call(t),
             Tk::App(..) if self.is_box(t) => self.callable(self.boxed(t)),
-            Tk::Struct(_) | Tk::Enum(_) | Tk::App(..) => self.hand_call(t),
             _ => None,
         }
     }
-    /// The same for a type with an impl of these traits, which only core may have: the parameters are those of the only impl.
-    #[cold]
-    #[inline(never)]
-    fn hand_call(&self, t: Ty) -> Option<(u8, Ty, Ty)> {
-        let h = HEAD | self.head(t);
-        let c = self.names.get(TROWN | FNONCE, h).val;
-        if c == 0 { return None; }
-        let im = self.timpls[c as usize - 1];
-        let (me, ps) = self.pair(im.args);
-        let mut b = vec![NONE; im.np as usize];
-        if !self.matr(me, t, &mut b, im.rlx) || b.contains(&NONE) && !self.bind_rest(self.bounds.slice(im.b0 as usize, im.nb as usize), &mut b) { return None; }
-        let args = self.intern_tuple(&[t, self.subst(ps, &b)]);
-        let ok = |tr: u32| { let mut c = self.names.get(TROWN | tr, h).val; while c != 0 { let im = &self.timpls[c as usize - 1]; if self.fit(im, args, 1).is_some() { return true; } c = im.next; } false };
-        let k = [FN, FNMUT, FNONCE].into_iter().find(|tr| ok(*tr))?;
-        let r = self.iitems[(im.items + self.iitem(mkdef(d::ATYPE, OUTPUT), FNONCE)) as usize];
-        Some(((k - FNONCE) as u8 + 1, self.pair(args).1, self.subst(r - 1, &b)))
-    }
-    /// Is that what makes `t` callable?
-    pub fn by_impl(&self, t: Ty) -> bool { mods(t) == 0 && matches!(self.tys[t as usize], Tk::Struct(_) | Tk::Enum(_) | Tk::App(..)) && !self.is_box(t) }
     /// Does a call of a value of type `t` also drop it?
-    pub fn consumed(&self, t: Ty) -> bool { mods(t) == 0 && match self.tys[t as usize] { Tk::Closure(c, _) => self.clos[c as usize].kind == 1, Tk::App(..) | Tk::Struct(_) | Tk::Enum(_) => self.callable(t).is_some_and(|x| x.0 == 1), _ => false } }
+    pub fn consumed(&self, t: Ty) -> bool { mods(t) == 0 && match self.tys[t as usize] { Tk::Closure(c, _) => self.clos[c as usize].kind == 1, Tk::App(..) => self.is_box(t) && self.callable(t).is_some_and(|x| x.0 == 1), _ => false } }
     /// The code of a fn item or closure type without captures: `Reloc::target`.
     pub fn code_of(&self, t: Ty, depth: u32) -> u32 {
         match self.tys[t as usize] {
