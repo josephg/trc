@@ -389,7 +389,7 @@ impl<'g> Collect<'g> {
             }
             s::UNSAFE | s::FN => { if t == kw(s::UNSAFE) { self.want(kw(s::FN), "`fn`"); } let at = self.p; let (n, f) = self.func(if flags & attr::INTR != 0 { 3 } else { 0 }); if t == kw(s::UNSAFE) { self.o.fns[di(f)].tr |= UNSAFE; } if flags & attr::SYMBOL != 0 { self.symbol(first, start, f, false); } self.define(n, 0, f, vis, at); }
             s::STRUCT | s::ENUM => {
-                let name = self.ident(); let lt = self.lt(); let (gt, np) = self.skip_generics(); let wh = if gt != 0 { g.find_where(self.p) } else { 0 }; self.skip_where();
+                let name = self.ident(); let lt = self.lt(); let (gt, np) = self.skip_generics(); let wh = if gt != 0 || self.t() == kw(s::WHERE) { g.find_where(self.p) } else { 0 }; self.skip_where();
                 let id = self.o.adts.len() as u32;
                 let mut a = Adt { tail: t::UNIT, name, module: self.m, tok: self.p, ty: 0, fields: 0, nfields: 0, kind: 3, state: 0, lang: (flags >> 16) as u8, der: (flags >> 8) as u8, derive: (flags & 3) as u8, repr: 0, variants: self.o.variants.len() as u32, nvariants: 0, gt, lt, np, f0: 0, nf: 0, wh, b0: 0, nb: 0, drop: 0, vis };
                 if t == kw(s::ENUM) {
@@ -1308,12 +1308,13 @@ pub fn collect(g: &G, mut chunks: Vec<Chunk>, threads: usize) {
     if walk.is_some() { let n = [0, 1, 2].map(|i| crate::pm::SPENT[i].load(Relaxed)); crate::subt(&format!(" imports, macros ({} calls: walk {walked} us, {} of them for answers, {} in macros)", n[0], n[1], n[2])); }
     if let Some(h) = late.first() { let mut x = X::new(g); (x.module, x.scope) = (h.m, Some(h.scope)); let mut q = h.p; loop { while g.tok(q) & 63 != k::MACID { q += 1; } if at_mac(g, h.p) || g.tok(q) & 63 == k::EOF || g.tok(q) >> 6 != s::MACRO_RULES && opens(g.tok(q + 2)) && x.find(call_start(g, q)).0.is_null() { x.missing(q); } q += 1; } }
     im.check(g);
-    let f = g.names.get(root, s::MAIN).val;
-    if dk(f) == d::FN && g.fns[di(f)].module == root && g.fns[di(f)].body != 0 {
+    let mut f = g.names.get(root, s::MAIN).val;
+    if f == 0 && g.modules[root as usize].globs != 0 { f = g.lookup(root, s::MAIN, 1); if f != 0 && g.clash(root, s::MAIN, 1) { f = 0; } }
+    if dk(f) == d::FN && g.fns[di(f)].body != 0 {
         *g.main.get_mut() = di(f) as u32;
         // Room for the fn that calls it and looks at its result, see `Fx::start`.
         let m = g.fns[di(f)]; let q = m.sig;
-        if g.tok(q + (g.tok(q) >> 6) + 1) == k::ARROW { *g.start.get_mut() = g.fns.push(Func { import: 3, body: 0, ..m }); }
+        if di(f) < g.base.fns as usize || g.tok(q + (g.tok(q) >> 6) + 1) == k::ARROW { *g.start.get_mut() = g.fns.push(Func { import: 3, body: 0, ..m }); }
     }
     g.mac.log.get_mut().sort_by_key(|x| x.0);
     g.mac.made.get_mut().sort_unstable();

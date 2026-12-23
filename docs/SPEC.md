@@ -578,6 +578,8 @@ Each has a name and can be switched alone.
 | `-O`, `-C opt-level=N` | `N` from 1 to 3, `s` or `z`: the whole set; 0: only what is on by default. The last one counts, as in rustc |
 | `-C opt=+NAME,-NAME,..` | on top of that, from left to right; `all` stands for every name |
 | `-C overflow-checks=on\|off` | `off`: `+`, `-`, `*` and unary `-` wrap, shifts take the amount modulo the width, also in the bodies of the library. On by default, **also with `-O`** (unlike rustc). `/`, `%` and indices always panic. The value of a constant is always checked |
+| `-C debug-assertions=on\|off` | `off`: `cfg(debug_assertions)` is not set, `debug_assert!`, `debug_assert_eq!` and `debug_assert_ne!` check the types of their operands and do not run them, and the checks for overflow go too, unless `-C overflow-checks=on` keeps them. On by default, also with `-O` (unlike rustc). The library's own assertions are not concerned |
+| `-C panic=abort` | how it is anyhow. `-C panic=unwind` is an error: nothing unwinds |
 
 | Name | Without `-O` | What it does |
 |---|---|---|

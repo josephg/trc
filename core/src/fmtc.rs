@@ -358,7 +358,8 @@ impl Fx<'_> {
     /// The body of the fn that calls `main` if that has a result: `ExitCode::end(main())`.
     pub(super) fn start(&mut self) {
         let g = self.g;
-        let f = (g.base.fns as usize..*g.start as usize).find(|f| g.fns[*f].sig == g.fns[*g.start as usize].sig).unwrap();
+        // `main` may be one of another crate.
+        let f = (0..*g.start as usize).rev().find(|f| g.fns[*f].sig == g.fns[*g.start as usize].sig).unwrap();
         let base = self.args.len();
         let e = self.call_end(f, base, ND, 0, NONE);
         let gv = self.fresh_on(e.ty(), 1);

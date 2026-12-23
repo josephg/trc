@@ -73,7 +73,7 @@ pub fn core_image(target: &'static target::Target) -> Result<Arc<Image>, String>
         let given = HashMap::from([("<core>".to_string(), concat!(include_str!("lib/core.rs"), include_str!("lib/alloc.rs"), include_str!("lib/boxed.rs"), include_str!("lib/libm.rs"), include_str!("lib/real.rs"), include_str!("lib/vec.rs")).as_bytes())]);
         // A library works only with the image that it was made with. One thread always makes the same one; and if several compilers start at once, the first file stays.
         let new = format!("{p}.{}", std::process::id());
-        let o = opts::Opts { input: "<core>".into(), name: "core".into(), edition: "2024".into(), cfgs: target.cfgs(), rlib: new.clone(), threads: 1, ..opts::Opts::none(target) };
+        let o = opts::Opts { input: "<core>".into(), name: "core".into(), edition: "2024".into(), cfgs: target.cfgs(true), rlib: new.clone(), threads: 1, ..opts::Opts::none(target) };
         if run(Job { o: &o, base: None, externs: vec![], procs: vec![], given: Some(given), assets: vec![], drops: false }) == 0 {
             if std::fs::hard_link(&new, &*p).is_err() && image::open(&p, target).is_err() { let _ = std::fs::rename(&new, &*p); }
             let _ = std::fs::remove_file(&new);
@@ -377,7 +377,6 @@ fn report(g: &G, e: &CompileError) {
 /// The types, traits and fns that the compiler knows by number.
 fn builtin(g: &G) {
     let (pw, pk) = (g.pw, g.pk);
-    g.syms.known();
     g.names.get_mut().reserve(16);
     for _ in 0..t::NPRIM { g.tys.push(Tk::Prim); g.gp.push(0); }
     for (sz, kd) in [(0, 0), (0, 0), (1, 8), (4, 10), (16, 0), (1, 12), (2, 13), (4, 14), (8, 15), (pw, pk | 4), (1, 8), (2, 9), (4, 10), (8, 11), (pw, pk), (16, 0), (0, 0), (4, KF32), (8, KF64)] { g.lay.push(Layout { size: sz, align: if sz == u32::MAX { 2 } else { sz.max(1) as u8 }, kind: kd }.pack()); }
@@ -452,6 +451,12 @@ fn compile<C: Gen>(Job { o, base, externs, procs, given, assets, drops }: Job) -
     let g: &'static G = Box::leak(Box::new(g));
     let r = guard(|| {
         g.syms.get_mut().text_at(&g.mac.text.0, g.src, o.edition.as_str() >= "2021"); g.syms.get_mut().e15 = o.edition == "2015";
+        // Before any name is seen: these have fixed numbers.
+        match &base { Some(b) => b.load_syms(g).unwrap_or_else(|e| fail(0, format!("cannot read `{}`: {e}", b.path))), None => g.syms.known() }
+    });
+    if let Err(e) = r { report(g, &e); return 1; }
+    // With several threads, one does this while the others lex.
+    let rest = || guard(|| {
         match &base { None => builtin(g), Some(b) => b.load(g).unwrap_or_else(|e| fail(0, format!("cannot read `{}`: {e}", b.path))) }
         let foreign = pm::enter(g, &procs);
         if *g.mac.procs { g.note_foreign(); }
@@ -472,7 +477,7 @@ fn compile<C: Gen>(Job { o, base, externs, procs, given, assets, drops }: Job) -
         g.names.set(0, dollar, 0, mkdef(d::MOD, root));
         if o.lib && g.crates.iter().any(|c| (&c.name, &c.metadata) == (&o.name, &o.metadata)) { fail(0, format!("the current crate is indistinguishable from one of its dependencies: it has the same crate-name `{}` and was compiled with the same `-C metadata` arguments", o.name)); }
         let mut cfgs = o.cfgs.clone();
-        if !trusted { cfgs.splice(0..0, target.cfgs()); }
+        if !trusted { cfgs.splice(0..0, target.cfgs(o.asserts)); }
         g.crates.get_mut().push(Crate { id: 0, name: o.name.clone(), metadata: o.metadata.clone(), edition: o.edition.clone(), cfgs, remap: o.remap.clone(), externs, root, dollar, tok: g.base.tok, xtok: g.base.xtok, libs: o.libs.clone(), procs: procs.iter().map(|p| (p.name.clone(), p.path.clone())).collect(), feats: 0 });
         for (n, id) in &g.crates.last().unwrap().externs { let m = g.crates.iter().find(|c| c.id == *id).unwrap().root; g.names.set(root, EXT | g.sym_of(n, false), 0, mkdef(d::MOD, m)); }
         g.names.get_mut().reserve(foreign.len());
@@ -481,9 +486,8 @@ fn compile<C: Gen>(Job { o, base, externs, procs, given, assets, drops }: Job) -
         if base.is_some() && g.core.0 != 0 { prelude_of(g, &o.edition); }
         if base.is_some() { g.mac.log.get_mut().extend([(g.base.tok, 0), (g.base.xtok, 0)]); }
     });
-    if let Err(e) = r { report(g, &e); return 1; }
     mark!("setup");
-    let r = guard(|| load::load(g, at, len, if o.lib { "" } else { wasmlink::runtime(target) }, &mut threads, more && !one));
+    let r = guard(|| load::load(g, rest, at, len, if o.lib { "" } else { wasmlink::runtime(target) }, &mut threads, more && !one));
     mark!("lex");
     let r = r.and_then(|r| r).and_then(|chunks| guard(|| {
         subt("-");
@@ -505,7 +509,6 @@ fn compile<C: Gen>(Job { o, base, externs, procs, given, assets, drops }: Job) -
         if !o.rlib.is_empty() { link::statics(g); }
         if !o.lib { *g.has_static.get_mut() = !link::natives(g, &|_| Some(String::new())).1.is_empty(); }
         *g.nsym.get_mut() = g.syms.count();
-        if *g.main == u32::MAX && !o.lib && !o.cdylib { fail(0, "`main` function not found in crate"); }
         *g.dfn0.get_mut() = g.fns.len() as u32;
         *g.direct.get_mut() = if g.connect() { u32::MAX } else { g.base.fns };
         subt("imports");
@@ -586,6 +589,8 @@ fn compile<C: Gen>(Job { o, base, externs, procs, given, assets, drops }: Job) -
         if f & attr::OWN != 0 { ceval::need(g, (f & !attr::OWN) as usize); } else { fnpos.set(f as usize, (link::LATE, g.instance(f, t::UNIT, 0))); g.lates.lock().unwrap().push(f); }
     }) { errs.lock().unwrap().push(e); } }
     if let Err(mut e) = guard(|| life::bodies(g)) { e.tok = g.srcpos(e.tok); errs.lock().unwrap().push(e); }
+    // Last, so that a file that has other errors tells them.
+    if *g.main == u32::MAX && !o.lib && !o.cdylib && errs.lock().unwrap().is_empty() { let _ = guard(|| fail(0, if g.modules[*g.root as usize].globs != 0 && g.clash(*g.root, lex::s::MAIN, 1) { "`main` is ambiguous" } else { "`main` function not found in crate" })).map_err(|e| errs.lock().unwrap().push(e)); }
     if errs.lock().unwrap().is_empty() && g.atys.len() > g.base.atys as usize { if let Err(mut e) = guard(|| g.endless()) { e.tok = g.srcpos(e.tok); errs.lock().unwrap().push(e); } }
     show(true);
     if errs.lock().unwrap().is_empty() { if let Err(mut e) = guard(|| g.leaked()) { e.tok = g.srcpos(e.tok); errs.lock().unwrap().push(e); } }
@@ -1389,7 +1394,7 @@ fn inherent_impl(g: &'static G, fx: &mut fx::Fx, im: &Impl, clash: &mut Vec<(Ty,
     if let Tk::Dyn(d, _) = g.tys[(ty & glob::BASE) as usize] { if object && !own && g.shape(d).0 != NONE && g.shape(d).0 < g.base.traits { fail(im.ty_tok, format!("cannot define inherent `impl` for a type outside of the crate where the type is defined: `{}`", g.tyname(ty))); } }
     if g.tok(fx.p) & 63 != lex::k::LC && g.tok(fx.p) != lex::kw(lex::s::WHERE) { fail(fx.p, "expected `{`"); }
     let mut l = vec![];
-    if im.gt != 0 { fx.self_ty = ty; fx.where_bounds(&mut l); fx.param_bounds(im.gt, &mut l, false); }
+    if im.gt != 0 { fx.self_ty = ty; fx.where_bounds(&mut l); fx.param_bounds(im.gt, &mut l, false); } else { fx.where_bounds(&mut vec![]); }
     if fx.deferred { return; }
     let (b0, nb) = if l.is_empty() { (0, 0) } else { (g.bounds.extend(&l), l.len() as u16) };
     if mods(ty) != 0 && !(own && g.deref(ty).0 > MUTREF) || mods(ty) == 0 && !matches!(g.tys[ty as usize], Tk::Struct(_) | Tk::Enum(_) | Tk::App(..)) && !(own && matches!(g.tys[ty as usize], Tk::Prim | Tk::Slice(_) | Tk::Array(..))) && !object { fail(im.ty_tok, "impl target must be a struct or enum"); }
@@ -1490,14 +1495,14 @@ fn signatures(g: &'static G, threads: usize, lib: bool) {
     if tr { for im in impls { if im.for_tok != 0 { plain_head(g, &mut fx, im); } } }
     for i in g.base.adts as usize..g.adts.len() {
         let a = *g.adts.at(i);
-        if a.np == 0 { continue; }
+        if a.np == 0 && a.wh == 0 { continue; }
         let mut l = vec![];
         fx.lf = 0;
         fx.enter_adt(&a);
         if a.wh != 0 { fx.p = a.wh; fx.where_bounds(&mut l); }
         fx.param_bounds(a.gt, &mut l, true);
         if fx.lf != 0 { g.note_life(1, i); }
-        if !l.is_empty() { let x = g.adts.at(i); (x.b0, x.nb) = (g.bounds.extend(&l), l.len() as u32); *g.adtb.get_mut() = true; g.wfs.store(true, Relaxed); }
+        if a.np != 0 && !l.is_empty() { let x = g.adts.at(i); (x.b0, x.nb) = (g.bounds.extend(&l), l.len() as u32); *g.adtb.get_mut() = true; g.wfs.store(true, Relaxed); }
     }
     // What a constant means may depend on it.
     let spec = tr && g.feat(mac::SPECIAL);
@@ -1548,7 +1553,7 @@ fn signatures(g: &'static G, threads: usize, lib: bool) {
         if mf.gt != 0 || matches!(g.tok(mf.sig - 1), lex::k::GT | lex::k::SHR) { fail(mf.sig - 1, "`main` function is not allowed to have generic parameters"); }
         if g.find_where(mf.sig) != 0 { fail(mf.sig, "`main` function is not allowed to have a `where` clause"); }
         if mf.nparams != 0 { fail(mf.sig, "`main` function must take no arguments"); }
-        if mf.ret != t::UNIT && mf.ret != t::NEVER {
+        if mf.ret != t::UNIT && mf.ret != t::NEVER || *g.main < g.base.fns {
             let tr = g.lang[La::TERMINATION as usize];
             // An opaque type is looked at in the call.
             if tr == NONE || mf.opaques == 0 && !g.holds(tr, mf.ret, 0) { fail(mf.sig, format!("`main` has invalid return type `{}`", g.tyname(mf.ret))); }

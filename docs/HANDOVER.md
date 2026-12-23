@@ -84,7 +84,7 @@ Checks on that code: `tools/check.sh` passes, all 818 reject tests agree with ru
   library and program. `tools/cratebench.py COMPILER` times programs of several crates (EXPERIMENTS 36).
 - `tools/embed.sh OUT`: a compiler with the images of core for all targets inside. Others make them on first use as `derust-core-*.img` beside the binary; old ones can be deleted.
 - `--reproducible`: a library whose bytes do not depend on `-j` (docs/design/crates.md). Programs never do.
-- About 2% of the time at `-j 1` that core as an image costs small programs is real work, still to be won: names that are new are looked for in the image, methods whose name a trait of core also has take the slow way (`Fx::probe`), macro paths are always on (EXPERIMENTS 36).
+- About 2% of the time at `-j 1` that core as an image costs small programs is real work, still to be won: names that are new are looked for in the image, methods whose name a trait of core also has take the slow way (`Fx::probe`) if a trait might come first (`Fx::at_once` settles most), macro paths are always on (EXPERIMENTS 36, 42).
 - `Fx`: `E` is two words (`E::new(ty, v)`, `.ty()`, `.v()`, `.typed(ty)`, `.set_v()`). Do not write a struct in small parts and then copy it as a whole: the processor waits (EXPERIMENTS 38). Item keywords must stay among the first 16 (`lex::itemlike`).
 - `tools/upstream.py`, on leaf `tools/upstream_leaf.sh COMMIT --shim`: tests of rustc and others, 15 s; baselines in `tests/upstream/`, `--bugs` for the known bugs. Results and what to do next: docs/research/upstream-tests.md.
 - Every run of `tools/upstream.py` adds a line to `upstream-runs.tsv` (time, commit, counts; in the main checkout of the machine where it runs, not in git). `tools/upstream_log.py` brings these and the baselines in git's history together in docs/upstream-history.tsv, for a chart of tests passing over time: run it with each new baseline and commit the file.
@@ -103,6 +103,7 @@ Checks on that code: `tools/check.sh` passes, all 818 reject tests agree with ru
 - `tools/race.py COMPILER files..` compiles again and again with several threads and compares the outputs.
 - `tools/bench.py -n N compA,compB files..` interleaved per-phase minimums. On Linux give `-c 0-7,16-23` for `-j 16`: above 8 threads it does not pin. `tools/prof.sh compiler file [threads] [lines]`.
 - `tools/leaf.sh COMMIT,COMMIT files..` PGO builds of commits, timed on `leaf`; `--plain`, `--both`.
+- **At each landing**: `tools/creep.sh BRANCH`, about a minute of timing, says what programs that use nothing new pay for it, against main and against fdc9bf8, the last commit before the features, and in which phase. After the merge `tools/creep.sh --note "WHAT LANDED"` adds the line to docs/CREEP.md, the account. A feature may cost those who use it; for others it should be one test on something the lexer or `collect` already knows (EXPERIMENTS 42).
 - `target/bench/`: frozen inputs `r30.rs`, `r100.rs`, `r1m.rs` (traits at real rates), `r100c.rs`, `r100cd.rs`, `r100m.rs` (plus closures, `Drop`, macros), `k10.rs`, `k100.rs`, `m1.rs` (no traits), unpacked from `bench/inputs/`; `traits/`, `closures/`, `drop/`, `macros/`, `generics/` stress tests; saved builds `d1`..`d7`; `src_before_generics/`.
 - Debug aids in `core`: `--time`, `--reps N`, `--map` (function addresses), env `SUBT=1` (sub-phase times), `CHUNK=n` (bytes per chunk; tests/chunks.sh).
 - Local git repository since 2026-12-22 (no remote; mirrored to `leaf:~/src/derust` for benchmarks, see EXPERIMENTS 15). `target/` and `reference/` are ignored; the frozen inputs are in git as `bench/inputs/*.xz`.
@@ -197,7 +198,9 @@ with `tools/leaf.sh OLD,NEW ..`. Plain builds are only for quick iteration; neve
 - Enums with fields live in memory also when they would fit in a register (`Option<&T>`, `Option<u32>`): keeping them there is an optimisation to come.
 - A constant whose final value points to a temporary that is gone (`Cell::new(42).as_ptr()`) is accepted: the evaluator does not know which temporaries live on (consts/std/cell).
 - `tools/promfuzz.py COMPILER [--all]`: borrowed constants that must live on, every way to write the constant x every way to borrow it (`--all`: 40,000 valid forms, 11 s). Run it after merges that touch `iconst.rs`, `unary` or paths. Division by a constant and what has no type yet are decided in `prom_*`, before the operand is read.
-- `tools/dropfuzz.py --let-else` adds `let .. else` to its programs.
+- **`tools/fuzzall.sh --quick COMMIT`: before every merge.** Every fuzzer in every mode with new seeds for 2 minutes; without `--quick` 10 minutes. A third of the programs is compiled with `-O`, a tenth of the time goes to wasm; `--arm64` runs on the Mac instead.
+  It says which modes are weak or did not run and keeps what it finds. Its exit code is 1 if there were differences. A new fuzzer or mode gets a line in MODES of `tools/fuzzall.py`.
+- `tools/dropfuzz.py --half`: values that are left half made, moved or matched by a jump out of an expression. `tools/dropfuzz.py --let-else` adds `let .. else` to its programs.
 - An arm with a guard whose pattern has alternatives inside of which several may match is compiled once per choice of alternatives, so its size is their product.
 - Spec errors reported by the baseline agent: match arm bodies (3.5), `a[i]` order through a reassigned reference (8.1), guards on
   or-patterns (8.3), `char` ranges (3.4). `core` now follows rustc on the second and top-level third; the spec text is unchanged.

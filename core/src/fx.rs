@@ -897,7 +897,7 @@ impl<'g> Fx<'g> {
         if !self.eat(kw(s::WHERE)) { return; }
         if self.t() == k::LT && (self.peek(1) == k::GT || matches!(self.peek(1) & 63, k::LIFE | k::IDENT) && matches!(self.peek(2), k::GT | k::COMMA | k::COLON | k::EQ)) { self.err("generic parameters on `where` clauses are reserved for future use"); }
         while !matches!(self.t() & 63, k::LC | k::SEMI | k::EQ) {
-            if self.t() & 63 == k::LIFE { if self.peek(1) != k::COLON { fail(self.p + 1, "expected `:`"); } while matches!(self.t() & 63, k::LIFE | k::COLON | k::PLUS) { self.lf |= 1; self.p += 1; } } else { let (q, hr, n) = (self.p, self.for_lifetimes(), out.len()); let me = self.ty_unsized(); self.want(k::COLON, "`:`"); self.bound_list(me, out); if me < LOCAL && !self.g.hasp(me) { self.closed_bounds(q, &out[n..]); } if hr { self.g.binders.lock().unwrap().extend(&out[n..]); } }
+            if self.t() & 63 == k::LIFE { if self.peek(1) != k::COLON { fail(self.p + 1, "expected `:`"); } while matches!(self.t() & 63, k::LIFE | k::COLON | k::PLUS) { self.lf |= 1; self.p += 1; } } else { let (q, hr, n) = (self.p, self.for_lifetimes(), out.len()); let me = self.ty_unsized(); self.want(k::COLON, "`:`"); self.bound_list(me, out); if me & LOCAL == 0 && !self.g.hasp(me) { self.closed_bounds(q, &out[n..]); } if hr { self.g.binders.lock().unwrap().extend(&out[n..]); } }
             if !self.eat(k::COMMA) { if !matches!(self.t() & 63, k::LC | k::SEMI | k::EQ) { self.err("expected `,` or `{`"); } break; }
         }
     }
@@ -3544,7 +3544,9 @@ impl<'g> Fx<'g> {
             {
                 if own != NONE {
                     let mut x = self.assoc(own, name);
-                    if dk(x) == d::CANDS { if !plain && self.g.tsym.raw_get(name) != 0 { return self.probe(e0, name, nt); } x = self.pick(x, ty, nt); }
+                    if dk(x) == d::CANDS {
+                        if !plain && self.g.tsym.raw_get(name) != 0 { x = self.at_once(x, e0.ty(), ty, name, nt); if x == 0 { return self.probe(e0, name, nt); } } else { x = self.pick(x, ty, nt); }
+                    }
                     if dk(x) == d::FN {
                         if !*self.g.sigs { crate::ceval::early_sig(self.g, di(x)); }
                         let f = &self.g.fns[di(x)];
@@ -3573,7 +3575,7 @@ impl<'g> Fx<'g> {
                 }
             }
             if mods(ty) == 0 {
-                if !plain && self.g.tsym.raw_get(name) != 0 { return self.probe(e0, name, nt); }
+                if !plain && self.g.tsym.raw_get(name) != 0 && !(name == s::LEN && self.array_len(ty)) { return self.probe(e0, name, nt); }
                 let end = self.p + (self.t() >> 6);
                 if is_int(ty) {
                     if is_wide(ty) && matches!(name, s::WADD | s::WSUB | s::WMUL | s::WNEG) { let e = self.wread(e); let v = self.wide_method(ty, name, e); return self.close(end, v); }
@@ -3585,7 +3587,7 @@ impl<'g> Fx<'g> {
                 }
                 match self.lk(ty) {
                     Lt::Array(el, n) if self.on() && { let sl = self.mkslice(el); self.own_prim(sl, name) != NONE } => { let v = self.addr_of(e); let S(p) = v else { self.err("unsized value") }; if self.incl { self.note_all(p, 0, ty); } let ty = self.mkslice(el); e = E::new(ty, F(p, self.len_val(n))); continue; }
-                    Lt::Array(_, n) if name == s::LEN => { if self.incl { if let L(r, o) = e.v() { self.note_all(r, o, ty); } } self.p += 1; let v = S(self.len_val(n)); return self.close(end, E::new(t::USIZE, v)); }
+                    Lt::Array(_, n) if name == s::LEN => { /* a temporary has its `drop` */ if let M(..) = e.v() { self.addr_of(e); } if self.incl { if let L(r, o) = e.v() { self.note_all(r, o, ty); } } self.p += 1; let v = S(self.len_val(n)); return self.close(end, E::new(t::USIZE, v)); }
                     Lt::Link(t::STR) | Lt::Slice(_) => {
                         let u = ty;
                         self.p += 1;
@@ -3628,6 +3630,39 @@ impl<'g> Fx<'g> {
         if plain || self.g.tsym.raw_get(name) == 0 { if let Some(x) = self.over_deref(e) { return self.method(x, name); } }
         if !plain && self.g.tsym.raw_get(name) != 0 { return self.probe(e0, name, nt); }
         fail(nt, format!("no method named `{}` found for type `{}`", self.g.name(name), self.tn(e.ty())))
+    }
+    /// The one candidate `x` of type `ty`, if no method of a trait can come before it when it is called for a value of type `t`: then `probe` need not look. Else 0.
+    /// Its name is that of a method of a trait too, perhaps of one of core of which the program knows nothing.
+    fn at_once(&mut self, x: Def, t: Ty, ty: Ty, name: u32, nt: u32) -> Def {
+        let g = self.g;
+        if g.cands[di(x)].next != 0 || *g.ready < 3 || self.dynamic(ty) { return 0; }
+        let x = self.pick(x, ty, nt);
+        if dk(x) != d::FN { return 0; }
+        let f = &g.fns[di(x)];
+        if !f.has_self || g.odd_self(f) { return 0; }
+        let by = g.by(f);
+        let c = self.sh(t);
+        let kd = if mods(c) == 0 { 0 } else { let (kd, i) = self.der(c); if kd > MUTREF { return 0; } if self.sh(i) != ty { return 0; } kd };
+        if by == kd { return x; }
+        if kd != 0 { return 0; }
+        // Methods that take less than this one come first.
+        let mut i = g.tsym.raw_get(name);
+        while i != 0 {
+            let it = g.titems[i as usize - 1];
+            i = it.next;
+            if dk(it.def) != d::FN { continue; }
+            let f = &g.fns[di(it.def)];
+            if f.has_self { let rm = mods(g.tylist[f.params as usize]); if rm == 0 || rm != by && by == MUTREF { return 0; } }
+        }
+        x
+    }
+    /// Is `len` of the array type `ty` the one of slices? The traits of core have no such method for arrays.
+    fn array_len(&self, ty: Ty) -> bool {
+        let g = self.g;
+        if !self.env.is_empty() || !matches!(self.lk(ty), Lt::Array(..)) { return false; }
+        let mut i = g.tsym.raw_get(s::LEN);
+        while i != 0 { let it = g.titems[i as usize - 1]; i = it.next; if !g.in_core(g.traits[it.tr as usize].module) { return false; } }
+        true
     }
     /// Method lookup when a trait has a method of this name: SPEC 6.6 with 11.3.
     #[inline(never)]

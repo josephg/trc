@@ -77,8 +77,11 @@ def flags(t):
         elif x.startswith(('-Cmetadata', '--remap-path')): out.append(x)
         elif x == '--test': t.need.add('--test (test harness)')
         elif x.startswith('--target'): t.skip = 'other targets'
-        elif re.match(r'-C(overflow-checks|debug-assertions|panic)', x) or x in ('-Zub-checks', '-Zpanic-abort-tests'): t.need.add('flag ' + x.split('=')[0])
+        elif re.match(r'-C(overflow-checks|debug-assertions|panic=abort)', x): out.append(x)
+        elif x.startswith('-Cpanic') or x in ('-Zub-checks', '-Zpanic-abort-tests'): t.need.add('flag ' + x.split('=')[0])
         elif not FLAG_OK.fullmatch(x): t.skip = 'flag ' + re.split('[=: ]', x)[0]
+    # Unlike ours, rustc has assertions and checks off when it optimises.
+    if any(re.fullmatch('-O|-Copt-level=[123sz]', x) for x in ' '.join(l).replace('-C ', '-C').split()): out.insert(0, '-Cdebug-assertions=off')
     if t.rev: out += ['--cfg', t.rev.replace('-', '_')]
     return out
 
@@ -173,6 +176,9 @@ def compile_(t, src, args, sec=10, out=None):
 
 DANGER = re.compile(r'\bstd\s*::\s*net\b|\bTcp(Listener|Stream)\b|\bUdpSocket\b|\bCommand\s*::\s*new\b|\bfork\s*\(|\bexecv|\bkill\s*\(|std::fs|\bsetrlimit\b|\bremove_dir')
 SYNTAX = re.compile(r'^(expected|unexpected|unclosed|mismatched closing|unterminated|unknown (literal|escape)|bad |invalid (integer|left)|pattern without|break or continue)')
+# Not about syntax, though they begin like that: our message, rustc's codes for the same.
+SAME = [(re.compile(a), set(b.split())) for a, b in (('break or continue', 'E0267 E0268 E0767'), ('invalid left', 'E0067 E0070 E0368'), ('expected pattern', 'E0532'), ('expected fields in pattern', 'E0533 E0769'),
+    ('expected struct', 'E0532 E0533 E0574 E0164'), ('expected function', 'E0618'), ('expected an array or slice', 'E0529'), ('expected constant in pattern', 'E0532 E0533'), ('expected tuple', 'E0532'))]
 MISSING = re.compile(r'^unsupported|^calls are not allowed in const|^expected ABI string|^expected scalar value|cannot be compared$|^unsupported operation in constant')
 def auxiliary(t, shim):
     """Builds the crates that a test needs. (their options, None) or (None, (status, message))"""
@@ -239,6 +245,7 @@ def judge(t, src, args, shim=False):
             code = re.compile('|'.join(re.escape(c) for c in {c for _, c, _ in ex or [] if c}) or '$^')
             said = ' '.join(lines[line])
             # rustc's syntax errors have no code: a syntax error of ours where rustc complains about something with a code is a feature we lack
+            if any(a.match(msg) and any(c in b for _, c, _ in ex or []) for a, b in SAME): return 'pass', msg
             if SYNTAX.search(msg) and ex and all(c for _, c, _ in ex) and not re.search('E0782|E0178|E0586|E0765|E0762|E0763|E0766|E0758|E0748|E0768|E0585|E0584', ' '.join(c for _, c, _ in ex)): return 'weak', msg
             return 'pass', msg
         # Found where an instance is compiled, far from the line that rustc names: the same error.
@@ -481,6 +488,9 @@ def suite(a, s):
     label = s if s in places else 'gccrs' if 'gcc/testsuite' in top else 'reference' if glob.glob(top + '/**/*.md', recursive=True) else os.path.basename(top)
     if label == 'reference': top, a.kind = examples(a, top), 'run'
     fs = sorted((p, os.path.relpath(p, top)[:-3]) for p in glob.glob(glob.escape(top) + '/**/*.rs', recursive=True) if '/auxiliary/' not in p)
+    # As compiletest does: files of modules that other tests load.
+    off = tuple(os.path.dirname(p) + '/' for p in glob.glob(glob.escape(top) + '/**/compiletest-ignore-dir', recursive=True))
+    fs = [f for f in fs if not f[0].startswith(off)]
     fs = [f for f in fs if not a.filter or any(x in f[1] for x in a.filter)]
     t0 = time.time()
     with multiprocessing.get_context('fork').Pool(a.j, start, (a,)) as pool:
