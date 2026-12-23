@@ -82,7 +82,7 @@ pub struct Syms {
     /// `G::patsym`, and the names with `DROPS` that occur here.
     marks: *const u8, pub drops: std::sync::Mutex<Vec<u32>>,
     /// Was there a `MACID`?
-    pub macs: std::sync::atomic::AtomicBool, /* an `r#name`, here or below */ pub raws: std::sync::atomic::AtomicBool, /* a `macro_rules` within brackets */ pub rules: std::sync::atomic::AtomicBool,
+    pub macs: std::sync::atomic::AtomicBool, /* the names that are written `r#name` somewhere, here or below: a bit for each, `raw_bit`, which others may share */ pub raws: std::sync::atomic::AtomicU64, /* a `macro_rules` within brackets */ pub rules: std::sync::atomic::AtomicBool,
     /// Room for names that are not in the source as they should be, where macros put their text: how much of it is used, and all text up to its end.
     room: *const std::sync::atomic::AtomicUsize, text: usize, end: usize,
     /// Edition 2021 or later: names directly before a literal or `#` are reserved.
@@ -136,7 +136,7 @@ impl Syms {
     pub fn new(src_len: usize, old: usize) -> Self {
         // Large files have a name per 500 bytes and more, those of 1 MB one per 400, small ones written by hand one per 130. Room
         // to spare costs a few page faults, too little a second probe for some names.
-        let t = Syms { tabs: Self::levels((src_len / 400).max(4096).next_power_of_two()), next: Alone(AtomicU32::new(0)), names: VArr::new(old + src_len + PRE.len() + 2 + FRESH), old: vec![], marks: std::ptr::null(), drops: Default::default(), macs: false.into(), raws: false.into(), rules: false.into(), room: std::ptr::null(), text: 0, end: 0, strict: true, e15: false, blocks: std::ptr::null_mut() };
+        let t = Syms { tabs: Self::levels((src_len / 400).max(4096).next_power_of_two()), next: Alone(AtomicU32::new(0)), names: VArr::new(old + src_len + PRE.len() + 2 + FRESH), old: vec![], marks: std::ptr::null(), drops: Default::default(), macs: false.into(), raws: 0.into(), rules: false.into(), room: std::ptr::null(), text: 0, end: 0, strict: true, e15: false, blocks: std::ptr::null_mut() };
         t
     }
     pub fn text_at(&mut self, room: *const std::sync::atomic::AtomicUsize, src: &[u8], strict: bool) { (self.room, self.text, self.end, self.strict) = (room, src.as_ptr() as usize, src.len(), strict); }
@@ -781,11 +781,12 @@ fn forced(src: &[u8], p: usize, syms: &Syms) -> Result<(u32, usize), LexErr> {
     let weak = matches!(&src[p..e], b"auto" | b"default" | b"macro_rules" | b"raw" | b"safe" | b"union");
     Ok((if sym < NKW { kw(sym) } else if weak { tok(k::IDENT, sym) } else { kw(s::ABSTRACT) }, e))
 }
+pub fn raw_bit(sym: u32) -> u64 { 1 << (sym & 63) }
 /// The raw identifier whose name is at `p`.
 #[cold]
 fn raw_name(src: &[u8], p: usize, syms: &Syms) -> Result<(u32, usize), LexErr> {
     let (sym, e) = wide_name(src, p, syms);
-    syms.raws.store(true, Relaxed);
+    syms.raws.fetch_or(raw_bit(sym), Relaxed);
     if matches!(sym, s::CRATE | s::SELF | s::SUPER | s::SELFTY | s::UNDERSCORE) { return Err(LexErr(p, "this cannot be a raw identifier")); }
     Ok((sym, e))
 }
