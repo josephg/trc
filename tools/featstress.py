@@ -2,7 +2,7 @@
 """featstress.py OUTDIR [-n FACTOR] [FEATURE..] : one program per feature that uses it far more than real code does, so that a slow one shows.
 Each is a few items that use the feature, again and again with other names and numbers, called from main, which prints one number. `plain` has no feature
 at all and is the measure for the others: compare ns per token (tools/bench.py). -n multiplies the number of copies (default 1: 10 to 40 ms at -j 1).
-`let_chains` needs --edition 2024. Later: Vec, String, format!, HashMap, async (add them to F when the compiler has them)."""
+`let_chains` needs --edition 2024, `async_*` 2021. Later: String, format!, HashMap (add them to F when the compiler has them)."""
 import os, sys
 # name: (copies, text). In the text @ is the number of the copy (but ` @ ` is itself), #1 to #9 numbers that differ from copy to copy; each has `fn f@(x: u64) -> u64`.
 F = {
@@ -269,6 +269,63 @@ fn f@(x: u64) -> u64 {
     if n == u64::MAX - #3 { panic!("bad value {:?} of {}", n, x); }
     match n % 4 { 0 => 1, 1 | 2 => n, 3 => n / 3, _ => unreachable!("{n}") }
 }'''),
+'vec_one_type': (1500, '''
+fn f@(x: u64) -> u64 {
+    let mut v: Vec<u64> = Vec::new();
+    v.push(x); v.push(#1);
+    let w = v.clone();
+    v.extend_from_slice(&w);
+    v.insert(1, #2);
+    let mut n = v.pop().unwrap_or(3);
+    for a in &v { n = n.rotate_left(3) ^ a; }
+    let u: Vec<u64> = v.iter().map(|a| a ^ #3).collect();
+    n ^ v.len() as u64 ^ u[1]
+}'''),
+'vec_many_types': (400, '''
+#[derive(Clone)] pub struct A@ { a: u64, b: u32 }
+fn f@(x: u64) -> u64 {
+    let mut v: Vec<A@> = Vec::new();
+    v.push(A@ { a: x, b: #1 }); v.push(A@ { a: #2, b: 4 });
+    let w = v.clone();
+    v.extend_from_slice(&w);
+    v.insert(1, A@ { a: #3, b: 5 });
+    let mut n = v.pop().map_or(3, |a| a.a);
+    for a in &v { n = n.rotate_left(3) ^ a.a; }
+    let u: Vec<A@> = v.iter().map(|a| A@ { a: a.a ^ #4, b: a.b }).collect();
+    n ^ v.len() as u64 ^ u[1].a
+}'''),
+'vec_sort': (150, '''
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)] pub struct A@ { a: u64, b: u32 }
+fn f@(x: u64) -> u64 {
+    let mut v = vec![A@ { a: x, b: #1 }, A@ { a: #2, b: 4 }, A@ { a: 5, b: #3 }];
+    v.sort();
+    let n = v[0].a;
+    v.sort_by_key(|a| a.b);
+    n ^ v[1].a
+}'''),
+'vec_box_dyn': (500, '''
+trait T@ { fn a(&self, n: u64) -> u64; }
+struct P@(u64); struct Q@ { k: Vec<u32> }
+impl T@ for P@ { fn a(&self, n: u64) -> u64 { self.0 ^ n } }
+impl T@ for Q@ { fn a(&self, n: u64) -> u64 { self.k.len() as u64 & n } }
+fn f@(x: u64) -> u64 {
+    let mut v: Vec<Box<dyn T@>> = vec![Box::new(P@(x)), Box::new(Q@ { k: vec![1, 2, #1] })];
+    v.push(Box::new(P@(#2)));
+    let mut n = #3;
+    for t in &v { n ^= t.a(x); }
+    n ^ v.iter().map(|t| t.a(5)).fold(0, |a, b| a ^ b)
+}'''),
+'async_fn': (1200, '''
+async fn g@(x: u64) -> u64 { x.rotate_left(#1 % 60) ^ #2 }
+async fn h@(x: u64) -> u64 { let a = g@(x).await; let b = g@(a ^ #3).await; let c = [a, b]; let d = g@(c[1]).await; d ^ c[0] }
+fn f@(x: u64) -> u64 { block(h@(x)) ^ block(async move { g@(x).await ^ #4 }) }'''),
+'async_trait': (900, '''
+trait T@ { async fn a(&self, n: u64) -> u64; async fn b(&self) -> u64 { self.a(#1).await } }
+struct P@(u64); struct Q@ { k: u32 }
+impl T@ for P@ { async fn a(&self, n: u64) -> u64 { self.0 ^ n } }
+impl T@ for Q@ { async fn a(&self, n: u64) -> u64 { self.k as u64 & n } async fn b(&self) -> u64 { #2 } }
+async fn g@(p: &impl T@, x: u64) -> u64 { p.a(x).await ^ p.b().await }
+fn f@(x: u64) -> u64 { block(g@(&P@(x), #3)) ^ block(g@(&Q@ { k: #4 }, x)) }'''),
 }
 HEAD = '''#![feature(decl_macro)]
 #![allow(warnings)]
@@ -276,6 +333,7 @@ unsafe extern "C" { fn putchar(c: i32) -> i32; }
 struct Sum(u64);
 impl std::hash::Hasher for Sum { fn finish(&self) -> u64 { self.0 } fn write(&mut self, b: &[u8]) { for x in b { self.0 = (self.0 ^ *x as u64).wrapping_mul(0x100000001b3); } } }
 impl std::fmt::Write for Sum { fn write_str(&mut self, s: &str) -> std::fmt::Result { std::hash::Hasher::write(self, s.as_bytes()); Ok(()) } }
+fn block<F: std::future::Future>(f: F) -> F::Output { let mut f = std::pin::pin!(f); let mut c = std::task::Context::from_waker(std::task::Waker::noop()); loop { if let std::task::Poll::Ready(x) = f.as_mut().poll(&mut c) { return x; } } }
 #[inline(never)] fn hide(x: u64) -> u64 { x }
 '''
 def make(name, factor):

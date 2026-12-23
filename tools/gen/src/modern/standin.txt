@@ -10,18 +10,22 @@ pub mod alloc {
     use std::slice::{self, SliceIndex};
     use std::str;
 
+    //++ vec
     extern "C" {
         fn malloc(size: usize) -> *mut u8;
         fn realloc(old: *mut u8, size: usize) -> *mut u8;
         fn free(p: *mut u8);
     }
+    //--
 
+    //++ vec
     #[macro_export]
     macro_rules! vec {
         () => { $crate::alloc::Vec::new() };
         ($value:expr; $n:expr) => { $crate::alloc::repeat($value, $n) };
         ($($x:expr),+ $(,)?) => { $crate::alloc::Vec::from([$($x),+]) };
     }
+    //--
 
     #[macro_export]
     macro_rules! format {
@@ -34,6 +38,7 @@ pub mod alloc {
         s
     }
 
+    //++ vec
     pub struct Vec<T> {
         ptr: *mut T,
         cap: usize,
@@ -302,6 +307,7 @@ pub mod alloc {
             self.iter_mut()
         }
     }
+    //--
 
     #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
     pub struct String {
@@ -388,11 +394,13 @@ pub mod alloc {
         }
     }
 
+    //++ vec
     impl<T: Debug> Debug for Vec<T> {
         fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
             f.debug_list().entries(self.iter()).finish()
         }
     }
+    //--
 
     impl<K: Debug, V: Debug> Debug for BTreeMap<K, V> {
         fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

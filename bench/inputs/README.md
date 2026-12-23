@@ -1,5 +1,5 @@
 Frozen benchmark inputs. Unpack with
-`for f in r30 r100 r1m r100c r100cd r100m r100n r100f n100 k10 k100 m1; do xz -dc bench/inputs/$f.rs.xz > target/bench/$f.rs; done`
+`for f in r30 r100 r1m r100c r100cd r100m r100n r100f n100 n100v k10 k100 m1; do xz -dc bench/inputs/$f.rs.xz > target/bench/$f.rs; done`
 
 | File | Role | Code lines | Bytes | SHA-1 |
 |---|---|---|---|---|
@@ -12,6 +12,7 @@ Frozen benchmark inputs. Unpack with
 | `r100n` | `r100m` plus floats, 128-bit integers, methods of integers and atomics, at the rates of real Rust | 99,736 | 4563079 | d0f18b3d84fa235365189caa91c9630e2aaace27 |
 | `r100f` | `r100n` plus `derive(Debug)`, `println!`, `eprintln!` and `write!`, at the rates of real Rust | 100,981 | 4605672 | 21ca747a062f26fb1a7a3699f70d749c88353e1f |
 | `n100` | what came after `r100`: traits with `dyn`, closures, iterators, operators, patterns, `?`, `fmt` (profile `modern`) | 114,381 lines in all | 3655742 | 2abedfd62cb6155a4ef51c02ebd915eadcc2c181 |
+| `n100v` | `n100` with the `Vec` and `vec!` of the library, `async fn`, and rates nearer to the corpus | 113,891 lines in all | 3620815 | 0762b888256d2030a92c5a07615b7a1d93bbc94c |
 | `k100`, `m1` | control without traits, and for comparison with older results | 100 k, 1 M | | |
 | `k10` | the same, small | 10 k | | |
 
@@ -40,3 +41,6 @@ compare it with `r100m` per line only. `minigen --profile numbers --lines 20000`
 SHA-1 88506208273c370403a2d8bfe58062043fbc91dd), not stored here. Another program than `r100`, not `r100` plus something: compare per token only. `Vec`, `String`, `BTreeMap` and `Rc` in it are
 stand-ins written in the program. Rates and what is off: EXPERIMENTS 43. `tools/featstress.py target/bench/feat` makes one program per feature, which use it far more than real code: they show what is
 slow, not what matters. The rule about PGO holds for these too; the recipe trains on seed 9400.
+
+`n100v` is `minigen --profile modern --with vec,async --seed 1 --lines 100000`, generator of the commit that adds the file, which no longer makes `n100`: its rates were corrected. `n1mv` (not stored here)
+has `--lines 1000000`: 36840365 bytes, SHA-1 3b3acbb6baf831e22a8ae897b4b9bac9790c176b. `async` needs edition 2021 or later.

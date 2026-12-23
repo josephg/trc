@@ -1232,3 +1232,8 @@ Then, linear: the table of types (`Ids::seek`) 3.4% of `n100` against 1.7% of `r
 | plain | 4000 | 146 | 4.58 | -0.01 |
 | unions_repr | 3000 | 290 | 8.73 | -0.36 |
 | cfg_attributes | 3500 | 333 | 5.03 | -5.41 |
+
+**With the real `Vec` and `async` (`n100v`).** `--with vec,async`; the output is that of rustc for 46 programs of 300 and 3000 lines and for `n100v`. Rates per 1000 code lines, corpus / `n100v`: `Vec` as a type 7.1 / 6.1,
+methods of `Vec` and `String` 9.4 / 9.3, `vec!` 2.1 / 3.8, `Box` 2.0 / 1.6, `Box<dyn ..>` 0.95 / 0.86, `async fn` 0.46 / 0.56, `.await` 0.73 / 0.83. Corrected against `n100`: `?` 30 / 22 (was 17), arithmetic 21 / 39 (was 55), literals
+that are no strings 79 / 228, `let` 65 / 106 (was 127). What is left is not a matter of rates: the generated fns are small and seldom find a value of the right type in scope. Struct literals 14 / 35 and index 8.9 / 3.4 did not get better.
+Not timed yet: `n100v`, `n1mv`, the stress programs `vec_*` and `async_*`, `bench/runtime/vec_*`; also `n1mv` was not compared with rustc, and `creep.sh` with `n100` never ran to its end.
