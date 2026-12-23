@@ -71,17 +71,38 @@ A frame is a header and arrays of `u32`; both sides map them, nobody parses. All
 `core/src/pm.rs` (the compiler's side), `core/src/lib/proc_macro.rs` (the crate that macros use, with the child's loop), `tests/procmac.py`, `tools/pmfuzz.py`. Where it differs from the text above:
 
 - **Names first, program later.** A macro crate holds a table as text, on a multiple of 16 bytes: `derive Name helpers..`, `attribute name`, `bang name`. The compiler reads it from the file, so `use`, globs, re-exports and images know every macro without a process; the child starts at the first call. A crate that is named and not used costs a read of its file.
-- **One child per macro crate**, calls one after the other. Several children are step 5. A macro that keeps state sees calls in an order that depends on the threads.
-- **Answers are remembered** by place of the call, macro and input, since bodies are read more than once; so the open question below is decided for one run of the compiler, and only for the same call.
+- **One child per macro crate**, calls one after the other. Several children are step 5.
+- **Each call is made once, in the order in which rustc makes them**, whatever `-j`: macros count, make unique names and read files. rustc has one queue for the whole crate, items and bodies alike, from the start of the source on and depth first (all derives of an item, each with the calls in what it makes, then those in the item); a call whose macro is not known goes to a list, which is gone through from its end once imports have been resolved anew. `core/src/order.rs` does the same with a walk over the tokens, on one thread, in the rounds of `collect`. It expands only macros that may lead to a foreign one, going by names. Programs without foreign macros never come there.
+- **Everybody else only looks answers up**, by the token that the call is at and the macro (`X::place`: for a token in an expansion, which call made that and how far from its start; so two expansions of one `macro_rules!` have two answers). Bodies are read more than once, and by any thread. A call that the walk has not seen is an error ("unsupported: a call of the foreign macro .. here"), never a second call.
 - **Words of their own** and not our tokens: one per name, literal, bracket and character of punctuation. Our kinds of tokens can change without the macros being compiled anew.
 - **Lexing by request**: `from_str` sends the text to the compiler; `lex.rs` is not in the child.
 - **Invisible brackets** that a macro made count for nothing in what it returns, as with rustc; those of `$x:expr` stay as long as nobody takes the group out of its stream.
-- **Nothing in a frame is trusted**: lengths, numbers of texts and spans, partners of brackets, and each name and literal are checked. An answer has 60 s (`DERUST_MACRO_SECONDS`) and at most 64 MB of text and 32 M words. A child is stopped and waited for when the compiler ends, also with an error; if the compiler itself is killed, an alarm ends the child 5 s after its time.
+- **Nothing in a frame is trusted**: lengths, numbers of texts and spans, partners of brackets, and each name and literal are checked. An answer has 60 s (`DERUST_MACRO_SECONDS`) and at most 64 MB of text and 32 M words. A child is stopped and waited for when the compiler ends, also with an error; if the compiler itself is killed, the child sees within a second that it has another parent and ends.
 - `DERUST_MACRO_HOST` names the program of step 2: it is started in place of a `.so` or `.dylib`.
 
-Not there: `def_site` is `mixed_site`; `located_at` and `resolved_at` keep only what decides names; an attribute macro with the name of a builtin attribute is not seen; `r#` is lost before names that are no keywords.
+Not there: `def_site` is `mixed_site`; `located_at` and `resolved_at` keep only what decides names; an attribute macro that is imported under the name of a builtin attribute is taken for that (rustc: E0659; for `test`, which rustc does call, the item goes away without `--test` in any case); `r#` before a name that is no keyword is lost in what a macro returns.
 
-Measured: 1,000 calls of a macro that returns its input add 30 to 100 ms on a busy Mac. `syn` 2.0.119, `quote` and `proc-macro2` compile unchanged against our `proc_macro` (by rustc), and `Serialize` of `serde_derive` 1.0.228 gives a program with the same output as rustc's.
+Measured on simbox (Ryzen 5800X, 23 Dec 2026, medians of 12; `SUBT=1` prints the split): 1,000 structs with `Serialize` of the real `serde_derive`, compiled by rustc -O against our `proc_macro`.
+
+| | whole | in the macros | pipe, encoding, checking | walk | all else |
+|---|---|---|---|---|---|
+| `-j 1` | 113 ms | 65 | 17 | 5 | 25 |
+| `-j 8` | 103 ms | 65 | 17 | 5 | 16 |
+| eight compilers at once, each an eighth of the structs | 35 ms | | | | |
+
+A call of a macro that does nothing costs 10 µs. So with `-j 8` the compiler mostly waits for macros, as rustc does. Two ways to change that, neither built:
+
+1. **Overlap, for every macro crate**, order untouched: the walk with its child gets a thread of its own, while the others do what does not depend on answers yet (bodies outside of what waits, other files, the answers that are there). Here at most the 38 ms that are not in macros, so about 70 ms instead of 103; a gain only for crates with much code besides, and `collect` would have to go on with holes in it for longer.
+2. **Several children, only for macro crates without state**: 35 ms here. Once derust compiles macro crates (step 3) it knows which statics a crate and its dependencies have; with none that can change, order cannot be seen, except through files, the environment and the time. Before that no list by name: `syn`, `quote` and `proc-macro2` have statics of their own.
+
+Recommended: the second, with step 3; the first only if a real crate shows a need. `syn` 2.0.119, `quote` and `proc-macro2` compile unchanged against our `proc_macro` (by rustc), and `Serialize` of `serde_derive` 1.0.228 gives a program with the same output as rustc's.
+
+## As built: step 2
+`tools/macrohost.rs` loads a macro crate as rustc made it (`dlopen`) and is rustc's side of `proc_macro::bridge` for it. Our `proc_macro` is a module in it and does everything else: rustc's `Server` is a page of conversions, so the frames, the checks and what tokens mean are the same as for programs. `tests/procmac.py` builds it and runs every case through it as well.
+
+- For tests alone. The interface is not stable (hence `RUSTC_BOOTSTRAP` when it is built), and it refuses a file that was not made by the very rustc that built it.
+- The functions are behind a symbol, their names and helper attributes only in rustc's metadata. The host reads just those records, and checks them against the number of functions and the list of distances behind them. If that does not fit, it says so and stops.
+- By hand: `DERUST_MACRO_HOST=macrohost tools/realcrates.py COMPILER --trees`. Without it derust takes no dylib, and cargo projects with macros from rustc do not build.
 
 ## What the library must have
 In order, by what is named in the code of the four crates (lines of 2.0.117 and its companions), without comments:
@@ -115,4 +136,3 @@ Steps 1 and 2 can be done now, and give most of what users see as long as they h
 - Cross compilation: the macro crate is for the host, the library as well. The compiler has both libraries, as it is one binary for all targets; two libraries in one process are tried nowhere yet, but the macro crate is compiled by a run of its own.
 - On the Mac 2 to 3 ms per macro crate is as much as a small crate takes. If that hurts: one child for all macro crates of a compilation, linked from their `.rlib`s once and kept by cargo's hash; or a resident process.
 - `mixed_site` for items: a name that a proc macro writes with it is seen under its plain name, the same gap as with `macro` (macros.md).
-- Is a call twice with the same input answered from memory? rustc does not by default. Not before measuring.
