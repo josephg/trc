@@ -1348,7 +1348,12 @@ pub fn collect(g: &G, mut chunks: Vec<Chunk>, threads: usize) {
     im.check(g);
     let mut f = g.names.get(root, s::MAIN).val;
     if f == 0 && g.modules[root as usize].globs != 0 { f = g.lookup(root, s::MAIN, 1); if f != 0 && g.clash(root, s::MAIN, 1) { f = 0; } }
-    if dk(f) == d::FN && g.fns[di(f)].body != 0 {
+    if *g.testing {
+        // It calls the tests, see `Fx::tests`; a `main` is one fn of many.
+        let m = g.fns[FCLONE as usize]; let sig = g.crates.last().unwrap().tok;
+        let f = g.fns.push(Func { name: s::MAIN, module: root, self_ty: NONE, sig, body: 0, params: 0, nparams: 0, ret: t::UNIT, import: 3, nig: 0, np: 0, tr: 0, has_self: false, sized: false, ..m });
+        (*g.main.get_mut(), *g.start.get_mut()) = (f, f);
+    } else if dk(f) == d::FN && g.fns[di(f)].body != 0 {
         *g.main.get_mut() = di(f) as u32;
         // Room for the fn that calls it and looks at its result, see `Fx::start`.
         let m = g.fns[di(f)]; let q = m.sig;

@@ -7,6 +7,11 @@
 - crates: performance round, macros 2.0, builtin macros as items, `${count()}` and "read over" list are done -> real files of core one by one in place of ours.
 - bugs: E0133 -> niches, field order, packed -> accepted but invalid.
 
+## `--test` (2026-12-23)
+docs/design/cargo-test.md has the design, core/src/lib/test.rs the part of the program, `Fx::tests` and `G::test_fns` what the compiler makes; tests/harness/run.sh compares with rustc's program.
+The runner of the upstream tests now runs tests with `--test` and compares what tests print. How it judges has a number, `RULES` in tools/upstream.py, which goes into the options column
+of the log and into the baselines (`rules3`): raise it with each change of the rules, or the chart shows progress that the compiler did not make.
+
 ## What the user asked for
 - Explore the design space for a much faster Rust compiler, written from scratch in Rust: start with a small toy language,
   optimise it aggressively with tricks from systems engineering and existing fast compilers, then slowly fold in Rust's

@@ -69,6 +69,7 @@ pub fn other(g: &G, p: u32, end: u32, r: &mut u32) {
     }
     form(g, p, end, n);
     match n {
+        "test" | "ignore" | "should_panic" if *g.testing => g.tests.lock().unwrap().push((p, match n { "test" => 0, "ignore" => 1, _ => 2 })),
         // Without `--test` these fns do not exist.
         "test" | "bench" | "test_case" => *r |= OFF,
         "no_mangle" | "export_name" | "link_name" => { if n != "no_mangle" && str_bytes(g.lit(value(g, p, end)), 0).contains(&0) { fail(p, format!("`{n}` may not contain null characters")); } *r |= SYMBOL; }
@@ -457,5 +458,50 @@ impl G {
             x.import = f;
         }
         true
+    }
+}
+
+/// Where the parameters are of the fn behind the attribute at `p`.
+fn fn_behind(g: &G, mut p: u32) -> Option<u32> {
+    // Out of a `cfg_attr`: to the end of the attribute.
+    loop { match g.tok(p) & 63 { k::RB => break, k::EOF | k::SEMI => return None, k::LP | k::LB | k::LC | k::NTO => p += g.tok(p) >> 6, _ => {} } p += 1; }
+    p += 1;
+    while g.tok(p) == k::HASH && g.tok(p + 1) & 63 == k::LB { p += 2 + (g.tok(p + 1) >> 6); }
+    loop { match g.tok(p) { t if t == kw(s::FN) => break, t if t & 63 == k::LP => p += t >> 6, t if t & 63 == k::NTO => {} t if !matches!(t & 63, k::KW | k::STR) => return None, _ => {} } p += 1; }
+    p += 2;
+    if g.tok(p) == k::LT { p = g.skip_angles(p); }
+    (g.tok(p) & 63 == k::LP).then_some(p)
+}
+impl G {
+    /// The tests, sorted by name.
+    pub fn test_fns(&self) -> Vec<TestFn> {
+        let g = self;
+        let mut at = g.tests.lock().unwrap().clone();
+        at.sort_unstable(); at.dedup();
+        let of: std::collections::HashMap<u32, u32> = (g.base.fns as usize..g.fns.len()).filter(|f| g.fns[*f].import == 0).map(|f| (g.fns[f].sig, f as u32)).collect();
+        let mut l: Vec<TestFn> = vec![];
+        for &(p, _) in at.iter().filter(|x| x.1 == 0) {
+            // It is not there if a `cfg` cuts it out.
+            let Some(q) = fn_behind(g, p) else { continue }; let Some(&f) = of.get(&q) else { continue };
+            let x = &g.fns[f as usize];
+            // Nobody can name one in a body.
+            if g.real(x.module) != x.module || l.iter().any(|t| t.f == f) { continue; }
+            let path = g.module_path(x.module);
+            let name = path.split_once("::").map_or(String::new(), |x| format!("{}::", x.1)) + g.name(x.name);
+            let mut n = q - 1; while g.tok(n - 1) != kw(s::FN) { n -= 1; }
+            let n = g.srcpos(n);
+            let (line, col) = g.place(n);
+            l.push(TestFn { f, at: p, name, flags: 0, why: vec![], expected: vec![], place: format!("{}:{line}:{col}", g.shown_path(g.cut(n).map_or(&g.path, |c| &c.file.path), n)) });
+        }
+        for &(p, what) in at.iter().filter(|x| x.1 != 0) {
+            let Some(q) = fn_behind(g, p) else { continue }; let Some(t) = l.iter_mut().find(|t| g.fns[t.f as usize].sig == q) else { continue };
+            t.flags |= what;
+            // `= ".."` or `(expected = "..")`.
+            let q = if g.tok(p + 1) == k::EQ { p + 2 } else if g.tok(p + 1) & 63 == k::LP && g.tok(p + 3) == k::EQ { p + 4 } else { continue };
+            let s = str_bytes(g.lit(g.tok(q) >> 6), 0);
+            if what == 1 { t.why = s; } else { t.expected = s; }
+        }
+        l.sort_by(|a, b| a.name.cmp(&b.name));
+        l
     }
 }

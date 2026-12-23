@@ -7,7 +7,7 @@ pub struct Opts {
     pub input: String, pub target: &'static Target, pub threads: usize, pub time: bool, pub map: bool, pub reps: usize,
     /// Print the routines instead of writing a program, see tools/routines.sh.
     pub routines: bool,
-    pub cfgs: Vec<String>, /* `cfg(debug_assertions)` */ pub asserts: bool, pub name: String, pub lib: bool, pub cdylib: bool, pub edition: String, pub metadata: String,
+    pub cfgs: Vec<String>, /* `cfg(debug_assertions)` */ pub asserts: bool, /* `--test` */ pub test: bool, pub name: String, pub lib: bool, pub cdylib: bool, pub edition: String, pub metadata: String,
     /// Names of crates and where their images are; another image to stand on (`--image`): all crates in it can be named.
     pub externs: Vec<(String, String)>, pub base: Option<String>,
     /// Other libraries to link (`-l`), as in `link::natives`.
@@ -42,10 +42,10 @@ pub fn error(msg: &str, at: &str) {
 pub fn wrote(file: &str, what: &str) { if JSON.get() == Some(&true) { eprintln!("{{\"$message_type\":\"artifact\",\"artifact\":{},\"emit\":\"{what}\"}}", json(file)); } }
 impl Opts {
     /// For a library that the compiler needs itself.
-    pub fn none(target: &'static Target) -> Opts { Opts { input: String::new(), target, opt: crate::opt::Opt::level(false), threads: 0, time: false, cdylib: false, map: false, loud: false, remap: vec![], repro: false, reps: 1, routines: false, cfgs: vec![], asserts: true, name: String::new(), lib: true, edition: "2021".into(), metadata: String::new(), externs: vec![], libs: vec![], base: None, core: false, bin: String::new(), rlib: String::new(), rmeta: String::new(), dep: String::new(), about: String::new() } }
+    pub fn none(target: &'static Target) -> Opts { Opts { input: String::new(), target, opt: crate::opt::Opt::level(false), threads: 0, time: false, cdylib: false, map: false, loud: false, remap: vec![], repro: false, reps: 1, routines: false, cfgs: vec![], asserts: true, test: false, name: String::new(), lib: true, edition: "2021".into(), metadata: String::new(), externs: vec![], libs: vec![], base: None, core: false, bin: String::new(), rlib: String::new(), rmeta: String::new(), dep: String::new(), about: String::new() } }
 }
 fn bad(m: String) -> ! { eprintln!("error: {m}"); std::process::exit(1) }
-const USAGE: &str = "usage: derust INPUT.rs [-o OUTPUT] [--crate-type bin|lib] [--crate-name NAME] [--extern NAME=FILE] [--edition YEAR] [--target T] [--cfg X] [--emit link,metadata,dep-info] [--out-dir DIR] [-C metadata=X] [-C extra-filename=X] [-O | -C opt-level=N] [-C opt=+NAME,-NAME] [-C overflow-checks=on|off] [-C debug-assertions=on|off] [-C panic=abort|immediate-abort] [--print X] [--image FILE] [-j N] [--dep-info FILE] [--reproducible] [--no-panic-messages] [--time]";
+const USAGE: &str = "usage: derust INPUT.rs [-o OUTPUT] [--crate-type bin|lib] [--crate-name NAME] [--extern NAME=FILE] [--edition YEAR] [--target T] [--cfg X] [--emit link,metadata,dep-info] [--out-dir DIR] [-C metadata=X] [-C extra-filename=X] [-O | -C opt-level=N] [-C opt=+NAME,-NAME] [-C overflow-checks=on|off] [-C debug-assertions=on|off] [-C panic=abort|immediate-abort] [--test] [--print X] [--image FILE] [-j N] [--dep-info FILE] [--reproducible] [--no-panic-messages] [--time]";
 /// Pretend to be this rustc.
 const VERSION: &str = "1.100.0";
 
@@ -167,12 +167,12 @@ pub fn parse(args: &[String]) -> Opts {
         std::process::exit(0);
     }
     let Some(input) = free.first() else { bad(format!("no input file\n{USAGE}")) };
-    if has("--test") { bad("`--test` is not supported".into()); }
+    let test = has("--test");
     // On wasm, a `cdylib` is a program without `main`.
-    let cdylib = target.arch == target::Arch::Wasm32 && types.contains(&"cdylib");
+    let cdylib = !test && target.arch == target::Arch::Wasm32 && types.contains(&"cdylib");
     let mut lib = None;
-    for t in types { let l = match t { "bin" => false, "cdylib" if cdylib => false, "lib" | "rlib" => true, _ => bad(format!("crate type `{t}` is not supported")) }; if lib.is_some_and(|x| x != l) { bad("several crate types are not supported".into()); } lib = Some(l); }
-    let lib = lib.unwrap_or(false);
+    for t in types { let l = match t { "bin" => false, "cdylib" if cdylib => false, "cdylib" | "dylib" | "staticlib" | "proc-macro" if test => false, "lib" | "rlib" => true, _ => bad(format!("crate type `{t}` is not supported")) }; if lib.is_some_and(|x| x != l) { bad("several crate types are not supported".into()); } lib = Some(l); }
+    let lib = !test && lib.unwrap_or(false);
     let out = last("-o");
     // The last of these counts, as in rustc; what `-C opt` says comes on top.
     let level = l.iter().rev().find_map(|x| match *x { ("-O", _) => Some("3"), ("-C", v) => v.strip_prefix("opt-level="), _ => None }).unwrap_or("0");
@@ -188,7 +188,7 @@ pub fn parse(args: &[String]) -> Opts {
     let mut o = Opts {
         opt, input: input.to_string(), target, time: has("--time"), map: has("--map"), routines: has("--routines"), repro: has("--reproducible"), loud: !has("--no-panic-messages") && codegen("panic") != "immediate-abort",
         remap: { let l: Vec<(String, String)> = all("--remap-path-prefix").iter().map(|x| x.rsplit_once('=').map(|(a, b)| (a.into(), b.into())).unwrap_or_else(|| bad("`--remap-path-prefix` must contain `=` between FROM and TO".into()))).collect(); if last("--remap-path-scope").is_some_and(|s| !s.split(',').any(|x| matches!(x, "macro" | "object" | "all"))) { vec![] } else { l } }, threads: last("-j").map_or(0, |n| n.parse().unwrap_or_else(|_| bad("-j needs a number".into()))), reps: last("--reps").map_or(1, |n| n.parse().unwrap_or_else(|_| bad("--reps needs a number".into()))),
-        asserts, cfgs: all("--cfg").iter().map(|x| x.to_string()).collect(), edition: last("--edition").unwrap_or("2021").into(), metadata: codegen("metadata"), lib, cdylib, base: last("--image").filter(|x| *x != "none").map(|x| x.into()),
+        asserts, test, cfgs: all("--cfg").iter().map(|x| x.to_string()).chain(test.then(|| "test".into())).collect(), edition: last("--edition").unwrap_or("2021").into(), metadata: codegen("metadata"), lib, cdylib, base: last("--image").filter(|x| *x != "none").map(|x| x.into()),
         core: !(has("--no-core") || has("--routines") || last("--image") == Some("none") || lib && name == "core"),
         externs: vec![], libs: vec![], bin: String::new(), rlib: String::new(), rmeta: String::new(), dep: last("--dep-info").unwrap_or("").into(), about: String::new(), name,
     };
