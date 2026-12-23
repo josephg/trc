@@ -39,6 +39,17 @@ const PARTS: [Part; 11] = {
         ("stat", "__xstat", STAT), ("lstat", "__lxstat", STAT), ("fstat", "__fxstat", STAT), ("stat64", "__xstat64", STAT), ("lstat64", "__lxstat64", STAT), ("fstat64", "__fxstat64", STAT),
         ("fstatat", "__fxstatat", AT), ("fstatat64", "__fxstatat64", AT)]
 };
+/// `DT_SONAME` of a library, or nothing if it has none.
+fn soname(b: &[u8]) -> Option<String> {
+    let n = |at: usize| Some(u64::from_le_bytes(b.get(at..at + 8)?.try_into().unwrap()) as usize);
+    if b.get(..6)? != b"\x7fELF\x02\x01" || b.get(18..20)? != [62, 0] { return None; }
+    let ph: Vec<(usize, usize, usize, usize)> = (0..n(56)? & 0xffff).map(|i| { let p = n(32)? + i * 56; Some((n(p)? & 0xffff_ffff, n(p + 8)?, n(p + 16)?, n(p + 32)?)) }).collect::<Option<_>>()?;
+    let d = ph.iter().find(|p| p.0 == 2)?;
+    let tag = |t: usize| (0..d.3 / 16).find_map(|i| { let at = d.1 + i * 16; if n(at)? == t { n(at + 8) } else { None } });
+    let Some(s) = tag(14) else { return Some(String::new()) };
+    let at = tag(5)?; let l = ph.iter().find(|p| p.0 == 1 && (p.2..p.2 + p.3).contains(&at))?;
+    Some(String::from_utf8_lossy(b.get(at - l.2 + l.1 + s..)?.split(|c| *c == 0).next()?).into())
+}
 fn hash(s: &str) -> u32 { let mut h = 0u32; for c in s.bytes() { h = (h << 4).wrapping_add(c as u32); let g = h & 0xf000_0000; h = (h ^ g >> 24) & !g; } h }
 
 pub fn link<C: Gen>(g: &G, cgs: &[C], batches: &[Batch], fnpos: &VArr<(u32, u32)>, insts: *const Batch, threads: usize) -> (*mut u8, usize) {
@@ -64,7 +75,8 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], batches: &[Batch], fnpos: &VArr<(u32, u32)
     let known: Vec<_> = names.iter_mut().map(|n| match n.split_once('@') { None => version(os.libs, n), Some((a, v)) => { *n = a; Some((version(os.libs, a).map_or(os.libc, |x| x.0), v.trim_start_matches('@'))) } }).collect();
     for pass in [false, true] { for (f, _) in known.iter().flatten() { if (*f == os.libc) == pass && files.iter().all(|x| x.0 != *f) { files.push((f, vec![])); } } }
     for k in &known { vers.push(k.map(|(f, v)| { let i = files.iter().position(|x| x.0 == f).unwrap(); let l = &mut files[i].1; (i, l.iter().position(|x| *x == v).unwrap_or_else(|| { l.push(v); l.len() - 1 })) })); }
-    let ndyn = 12 + files.len() + bsd as usize;
+    let libs = natives(g, soname);
+    let ndyn = 12 + files.len() + bsd as usize + libs.len();
     // After the code: a stub per import, for those whose address is taken; the panic routine; the entry point; `parts`.
     let (panic, entry) = (n * 6, n * 6 + 16);
     let mut p = place(g, o, &fnobjs, fnpos, Shape { hdr: crate::macho::HDR, stub: 6, extra: entry + 48 + parts.len() * 24, dhead: n * 8 + ndyn * 16 + vars.len() * 8, page: PAGE });
@@ -89,6 +101,7 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], batches: &[Batch], fnpos: &VArr<(u32, u32)
     let mut versym: Vec<u8> = vec![0, 0];
     for v in &vers { versym.extend((v.map_or(1, |(f, i)| first[f] + i) as u16).to_le_bytes()); }
     let (mut need, mut dynamic): (Vec<u8>, Vec<u64>) = (vec![], vec![]);
+    for l in &libs { dynamic.extend([1, str(l.as_bytes(), &mut strs) as u64]); }
     for (i, (f, vs)) in files.iter().enumerate() {
         let (f, last) = (str(f.as_bytes(), &mut strs), i + 1 == files.len());
         dynamic.extend([1, f as u64]);

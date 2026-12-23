@@ -103,6 +103,16 @@ loader (`call [rip+..]`). A panic aligns the stack and calls `exit(101)`.
 - A name that is not in the table is newer or not glibc's (`getrandom`, `gettid`, a preloaded library): a reference without version. It works where some library has it, else the program fails at start ("undefined symbol"), as on macOS. There is no
   weak linkage in Mini yet; std's weak names will be references without version and with weak binding.
 
+### Other libraries
+
+`link::natives`: what the attributes `#[link]` and `-l` of all crates name; images hold them per crate (`Crate::libs`). The program names the libraries, the loader looks for the symbols.
+
+- A file in a directory given by `-L` comes first, and goes into the program under the name that it says it has (install name, `DT_SONAME`).
+- macOS: else `/usr/lib/libX.dylib` or `/System/Library/Frameworks/X.framework/X`, which the loader knows without a file. No SDK is read; on a Mac `dlopen_preflight` tells if there is such a library, elsewhere nobody does.
+  With other libraries than libSystem all symbols are looked up in all of them (flat), as nothing tells here which has what.
+- Linux, FreeBSD: else the directories of the system, only when compiling there. A text file for a linker in place of a library is an error.
+- Static libraries need a linker for the object files of C compilers, for each format. Not done; an error, but only when a program is linked.
+
 ### FreeBSD
 Same code generator, C ABI, runtime routines (chosen by `Arch`) and `elf.rs` as Linux; what differs is in `Os` there and behind `bsd`. Facts from FreeBSD's sources (releng/13.0, 14.0, 15.0) and the libraries of 12.0, 13.0, 14.4 and 15.2; [M] is on 15.1.
 - **Marks.** `EI_OSABI` 9, loader `/libexec/ld-elf.so.1`, and a note (`PT_NOTE`, "FreeBSD", type 1) with the release a program was made for. Without the note the kernel gives behaviour of old releases. We say 12.0 (1200086): nothing that concerns a program

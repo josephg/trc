@@ -219,19 +219,19 @@ fn value(g: &G, p: u32, end: u32) -> u32 {
     if g.tok(p + 1) != k::EQ || g.tok(q) & 63 != k::STR || q >= end { fail(p, format!("malformed `{}` attribute input", g.name(g.tok(p) >> 6))); }
     g.tok(q) >> 6
 }
-/// `#[link(name = "..")]`: only what is linked anyway. `wasm_import_module` matters on wasm only, see `import_module`.
+/// `#[link(name = "..")]`: see `link::natives`. `wasm_import_module` matters on wasm only, see `import_module`.
 fn link(g: &G, p: u32, end: u32) {
     if g.tok(p + 1) & 63 != k::LP { fail(p, "malformed `link` attribute input"); }
-    let (mut q, mut name, mut wasm) = (p + 2, None, false);
+    let (mut q, mut name, mut wasm, mut kind) = (p + 2, None, false, 0);
     while q < end - 1 {
         let n = g.name(g.tok(q) >> 6);
-        if g.tok(q) & 63 != k::IDENT || !matches!(n, "name" | "kind" | "wasm_import_module") { fail(q, "unsupported argument of `link`"); }
+        if g.tok(q) & 63 != k::IDENT || !matches!(n, "name" | "kind" | "modifiers" | "wasm_import_module") { fail(q, "unsupported argument of `link`"); }
         let v = str_bytes(g.lit(value(g, q, end)), 0);
-        if n == "name" { name = Some(v); } else if n == "wasm_import_module" { wasm = true; } else if v != b"dylib" { fail(q, "unsupported: kind of library"); }
+        if n == "name" { name = Some(v); } else if n == "wasm_import_module" { wasm = true; } else if n == "kind" { kind = crate::link::kind(std::str::from_utf8(&v).unwrap_or("")).unwrap_or_else(|| fail(q, "unsupported: kind of library")); }
         q += 3;
         if q < end - 1 { if g.tok(q) != k::COMMA { fail(q, "expected `,`"); } q += 1; }
     }
-    match name { None if wasm => {} None => fail(p, "link attribute must include a `name`"), Some(n) => if !matches!(&n[..], b"c" | b"m" | b"pthread" | b"dl" | b"rt" | b"util" | b"System") { fail(p, "unsupported: only the C library can be linked") } }
+    match name { None if wasm => {} None => fail(p, "link attribute must include a `name`"), Some(n) => { if n.is_empty() { fail(p, "link name must not be empty"); } g.libs.lock().unwrap().push((p, String::from_utf8_lossy(&n).into(), kind)); } }
 }
 /// Calls `f(from, end)` for each attribute at `p..end` that holds, also those in `cfg_attr`, `unsafe(..)` and `$x:meta`.
 #[cold]
