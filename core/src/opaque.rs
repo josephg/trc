@@ -434,9 +434,10 @@ impl Fx<'_> {
     pub fn publish(&self) {
         for &(it, t) in &self.hidt {
             let x = self.g.atys.at(it as usize);
-            if x.al != 0 && x.hid != 0 && x.hid != t + 1 { fail(self.def_tok(), "concrete type differs from previous defining opaque type use"); }
+            // The same body, read again, has closures with other numbers.
+            if x.al != 0 && x.hid != 0 && x.hid != t + 1 && x.tr != OPAQUE | self.cur { fail(self.def_tok(), "concrete type differs from previous defining opaque type use"); }
+            if x.al != 0 && self.cur != u32::MAX && (x.hid == 0 || x.tr == OPAQUE | NOFN) { x.tr = OPAQUE | self.cur; }
             x.hid = t + 1;
-            if x.al != 0 && x.tr == OPAQUE | NOFN && self.cur != u32::MAX { x.tr = OPAQUE | self.cur; }
         }
     }
     /// Only `Sized` and lifetimes, of which nothing is kept?
@@ -497,7 +498,7 @@ pub fn link(g: &G, fx: &mut Fx) {
                 if g.tok(p) != k::PATH { break; }
             }
             if cur == 0 { fail(start, format!("cannot find type alias or associated type with opaque types `{}` in this scope", g.name(g.tok(p - 1) >> 6))); }
-            let tys = match dk(cur) { d::ALIAS => vec![fx.alias_ty(di(cur))], d::TYPE if di(cur) as u32 >= t::NPRIM && di(cur) < g.gp.len() && matches!(g.tys[di(cur)], Tk::Struct(_) | Tk::Enum(_)) => g.all_fields(di(cur) as Ty).iter().map(|x| x.2).collect(), _ => fail(start, "expected type alias or associated type with opaque types") };
+            let tys = match dk(cur) { d::ALIAS => vec![fx.alias_ty(di(cur))], d::TYPE if di(cur) as u32 >= t::NPRIM && di(cur) < g.tys.len() && matches!(g.tys[di(cur)], Tk::Struct(_) | Tk::Enum(_)) => g.all_fields(di(cur) as Ty).iter().map(|x| x.2).collect(), _ => fail(start, "expected type alias or associated type with opaque types") };
             let mut l = vec![];
             for ty in tys { g.opaques_in(ty, 0, &mut |it| own(it) == ALIAS, &mut l); }
             if l.is_empty() { fail(start, "item does not contain any opaque types"); }
