@@ -157,16 +157,15 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
         versym.extend(NOTE.iter().chain(&h).flat_map(|x| x.to_le_bytes()));
         dynamic.extend([4, (maddr + note + 24) as u64]);
     }
-    let mut ehf = 0..0;
+    // The panic routine, where it goes on with `__unwind_start`, has the frame of `push rbp; mov rbp, rsp`.
+    let (mut ehf, l, mut eh) = (0..0, [(stubs, 0, vec![]), (panic, 0x42, vec![]), (entry, NONE, vec![]), (around, 1 << 7, vec![kind::TRY, 8]), (around + 32, 1 << 7 | 5, vec![kind::TRY, 28]), (around + 80, 0, vec![]), (own_end, NONE, vec![])].map(|x| (x.0 as u32, x.1, x.2)), None);
     if unw {
         versym.resize(a(over + versym.len(), 4) - over, 0);
-        // The panic routine, where it goes on with `__unwind_start`, has the frame of `push rbp; mov rbp, rsp`.
-        let l = [(stubs, 0, vec![]), (panic, 0x42, vec![]), (entry, NONE, vec![]), (around, 1 << 7, vec![kind::TRY, 8]), (around + 32, 1 << 7 | 5, vec![kind::TRY, 28]), (around + 80, 0, vec![]), (own_end, NONE, vec![])].map(|x| (x.0 as u32, x.1, x.2));
         let at = over + versym.len();
-        let (t, hdr) = Tables::new(cgs, batches).place(bases, &l, own_end as u32).eh_frame(maddr + at, part_of(2), &code);
-        versym.extend(t); ehf = at..at + hdr;
+        let t = Eh::new(cgs, batches, bases, &l, own_end as u32, threads);
+        ehf = at..at + t.sizes().0; eh = Some((t, at));
     }
-    let msize = over + versym.len();
+    let msize = eh.as_ref().map_or(over + versym.len(), |(t, at)| at + t.sizes().1);
     let total = mfile + msize;
     let site = Around::new(cgs, batches, total, true, threads);
     let img = Img(site.img.0);
@@ -249,6 +248,7 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
     dynamic.extend([5, m + ostr as u64, 6, m + osym as u64, 10, strs.len() as u64, 11, 24, 7, m + orela as u64, 8, rela.len() as u64 * 8, 9, 24, 0x6fff_fffb, 0x0800_0000, 0x6fff_fff0, m + over as u64, 0x6fff_fffe, m + oneed as u64, 0x6fff_ffff, files.len() as u64, 0, 0]);
     put64(got + n * 8, &dynamic);
     put(mfile, os.interp); put(mfile + osym, &sym); put(mfile + ostr, &strs); put64(mfile + orela, &rela); put(mfile + oneed, &need); put(mfile + over, &versym);
+    if let Some((t, at)) = &eh { t.write(unsafe { img.0.add(mfile + at) }, maddr + at, part_of(2), &code, threads); }
     // Code: copy and relocate per batch.
     let next = AtomicUsize::new(0);
     par(threads, |_| loop {

@@ -2876,7 +2876,7 @@ impl<'g> Fx<'g> {
     #[cold]
     fn rewind(&mut self, m: &Mark) {
         if self.dr { self.forget(m.due); self.trim_recs(m.recs); self.trim_paths(m.n); let n = self.b.ndrops - m.drops; self.b.ndrops -= n; self.b.ncalls -= n; }
-        self.d.el.0 = NOREF;
+        self.d.el.0 = NOREF; self.again_due();
         self.b.cut(m.n); self.b.extra.truncate(m.x); self.block_start = m.bs; self.dead = m.dead;
         self.last_call = self.last_call.min(m.n); self.last_side = self.last_side.min(m.n);
         while self.b.loops.last().is_some_and(|l| l.start >= m.n && l.end != 0) { self.b.loops.pop(); }
@@ -2907,7 +2907,7 @@ impl<'g> Fx<'g> {
         if t != k::EQ && self.on() && !self.prim(lty) { return self.over_assign(t, e); }
         let mut path = if DR { self.path_at(e) } else { NONE };
         if !clean && DR { self.forget(d0.0); self.trim_recs(d0.1); self.trim_paths(n0); let n = self.b.ndrops - d0.2; self.b.ndrops -= n; self.b.ncalls -= n; }
-        if !clean { self.whalf.0 = NOREF; self.b.cut(n0); self.b.extra.truncate(x0); self.block_start = bs; self.dead = dead; self.last_call = self.last_call.min(n0); self.last_side = self.last_side.min(n0); if self.incl { self.trim(n0); } }
+        if !clean { self.whalf.0 = NOREF; self.b.cut(n0); self.again_due(); self.b.extra.truncate(x0); self.block_start = bs; self.dead = dead; self.last_call = self.last_call.min(n0); self.last_side = self.last_side.min(n0); if self.incl { self.trim(n0); } }
         let agg = self.cls(lty) == Cls::Agg;
         let shift = t == k::SHLEQ || t == k::SHREQ;
         let (t0, hints) = (self.pos(), self.hinted);
@@ -2983,7 +2983,7 @@ impl<'g> Fx<'g> {
                     // The rest is for `let_chain_on`.
                     if t == k::ANDAND && self.t() == kw(s::LET) { self.p -= 1; return l; }
                     // Short circuit: keep the result as pending jumps.
-                    if self.cmode { l = self.rv(l); if let S(c) = l.v() { if let Some(v) = self.b.cval(c) { let (d, n0, x0, bs, skip) = (self.dead, self.pos(), self.b.extra.len(), self.block_start, (v != 0) == (pr == 1)); self.dead |= skip; let r = self.binary1::<DR>(pr + 1, t::BOOL, ND); self.dead = d; if skip { self.b.cut(n0); self.b.extra.truncate(x0); self.block_start = bs; self.whalf.0 = NOREF; self.last_call = self.last_call.min(n0); self.last_side = self.last_side.min(n0); } else { l = r; } continue; } } }
+                    if self.cmode { l = self.rv(l); if let S(c) = l.v() { if let Some(v) = self.b.cval(c) { let (d, n0, x0, bs, skip) = (self.dead, self.pos(), self.b.extra.len(), self.block_start, (v != 0) == (pr == 1)); self.dead |= skip; let r = self.binary1::<DR>(pr + 1, t::BOOL, ND); self.dead = d; if skip { self.b.cut(n0); self.again_due(); self.b.extra.truncate(x0); self.block_start = bs; self.whalf.0 = NOREF; self.last_call = self.last_call.min(n0); self.last_side = self.last_side.min(n0); } else { l = r; } continue; } } }
                     if DR && self.due() > m { l = self.rv(l); self.leave(m); }
                     let div = self.div;
                     let lab = if pr == 2 { self.unless(l) } else { self.when(l) };
