@@ -1,4 +1,4 @@
-mod arm64; mod attr; mod cabi; mod ceval; mod cfg; mod cg; mod collect; mod elf; mod fx; mod glob; mod heap; mod image; mod imports; mod ir; mod layout; mod lex; mod life; mod link; mod load; mod mac; mod macho; mod objs; mod opts; mod par; mod routines; mod sha; mod target; mod unicode; mod util; mod wasm; mod wasmlink; mod x64;
+mod arm64; mod attr; mod cabi; mod ceval; mod cfg; mod cg; mod collect; mod elf; mod fx; mod glob; mod heap; mod image; mod imports; mod ir; mod layout; mod lex; mod life; mod link; mod load; mod mac; mod macho; mod objs; mod opts; mod par; mod pm; mod routines; mod sha; mod target; mod unicode; mod util; mod wasm; mod wasmlink; mod x64;
 use cg::Gen;
 use glob::*;
 use image::{Crate, Image};
@@ -36,9 +36,9 @@ fn print_routines<C: Gen>(g: &G, cgs: &[C], batches: &[link::Batch], fnpos: &VAr
 /// What to compile. `externs`: names and ids of the crates it may use, all in `base`. `given`: the text of its files, if it was compiled before: then nothing is checked again.
 /// `assets`: see `G::assets`.
 #[derive(Clone)]
-struct Job<'a> { o: &'a opts::Opts, base: Option<Arc<Image>>, externs: Vec<(String, u64)>, given: Option<HashMap<String, &'static [u8]>>, assets: Vec<String> }
+struct Job<'a> { o: &'a opts::Opts, base: Option<Arc<Image>>, externs: Vec<(String, u64)>, procs: Vec<pm::Lib>, given: Option<HashMap<String, &'static [u8]>>, assets: Vec<String> }
 fn drive(o: &opts::Opts) -> i32 {
-    match stand(o) { Ok((base, externs)) => run(Job { o, base, externs, given: None, assets: vec![] }), Err(e) => { if !e.is_empty() { opts::error(&e, ""); } 1 } }
+    match stand(o) { Ok((base, externs, procs)) => run(Job { o, base, externs, procs, given: None, assets: vec![] }), Err(e) => { if !e.is_empty() { opts::error(&e, ""); } 1 } }
 }
 fn run(mut j: Job) -> i32 {
     loop {
@@ -51,7 +51,8 @@ fn run(mut j: Job) -> i32 {
 }
 /// What `compile` returns if bodies needed files that were not read before.
 const AGAIN: i32 = -1;
-fn once(j: Job) -> i32 { match j.o.target.arch { target::Arch::Arm64 => compile::<cg::Cg<arm64::Arm64>>(j), target::Arch::X64 => compile::<cg::Cg<x64::X64>>(j), target::Arch::Wasm32 => compile::<wasm::Wasm>(j) } }
+fn once(j: Job) -> i32 { let r = once1(j); pm::end(); r }
+fn once1(j: Job) -> i32 { match j.o.target.arch { target::Arch::Arm64 => compile::<cg::Cg<arm64::Arm64>>(j), target::Arch::X64 => compile::<cg::Cg<x64::X64>>(j), target::Arch::Wasm32 => compile::<wasm::Wasm>(j) } }
 /// Where to keep an image that can be made again: at `dir`, or where one may always write, if nobody else has put something there.
 fn places(dir: &str, name: &str) -> impl Iterator<Item = std::path::PathBuf> {
     use std::os::unix::fs::MetadataExt;
@@ -70,7 +71,7 @@ pub fn core_image(target: &'static target::Target) -> Result<Arc<Image>, String>
         // A library works only with the image that it was made with. One thread always makes the same one; and if several compilers start at once, the first file stays.
         let new = format!("{p}.{}", std::process::id());
         let o = opts::Opts { input: "<core>".into(), name: "core".into(), edition: "2024".into(), cfgs: target.cfgs(), rlib: new.clone(), threads: 1, ..opts::Opts::none(target) };
-        if run(Job { o: &o, base: None, externs: vec![], given: Some(given), assets: vec![] }) == 0 {
+        if run(Job { o: &o, base: None, externs: vec![], procs: vec![], given: Some(given), assets: vec![] }) == 0 {
             if std::fs::hard_link(&new, &*p).is_err() && image::open(&p, target).is_err() { let _ = std::fs::rename(&new, &*p); }
             let _ = std::fs::remove_file(&new);
             if let Ok(m) = image::open(&p, target) { return Ok(m); }
@@ -80,15 +81,17 @@ pub fn core_image(target: &'static target::Target) -> Result<Arc<Image>, String>
 }
 /// The image that has all crates that this one may use, and their names and ids. If there is none yet, it is made: on that with the most crates, the others are
 /// compiled again, up to their signatures, from the text in the other images. It stays next to the libraries for the next time.
-fn stand(o: &opts::Opts) -> Result<(Option<Arc<Image>>, Vec<(String, u64)>), String> {
+/// Crates of macros are in none, they come as they are.
+#[allow(clippy::type_complexity)]
+fn stand(o: &opts::Opts) -> Result<(Option<Arc<Image>>, Vec<(String, u64)>, Vec<pm::Lib>), String> {
     let mut l: Vec<Arc<Image>> = vec![];
     let mut open = |p: &str| -> Result<usize, String> { if let Some(i) = l.iter().position(|x| x.path == p) { return Ok(i); } l.push(image::open(p, o.target)?); Ok(l.len() - 1) };
-    let mut externs = vec![];
+    let (mut externs, mut procs) = (vec![], vec![]);
     if let Some(p) = &o.base { open(p)?; }
-    for (n, p) in &o.externs { externs.push((n.clone(), open(p)?)); }
+    for (n, p) in &o.externs { match open(p) { Ok(i) => externs.push((n.clone(), i)), Err(e) => procs.push(pm::open(n, p).ok_or(e)?) } }
     // Mostly the others have it.
     if o.core && !l.iter().any(|m| m.row()[0].krate().name == "core") { l.push(core_image(o.target)?); }
-    if l.is_empty() { return Ok((None, vec![])); }
+    if l.is_empty() { return Ok((None, vec![], procs)); }
     let mut externs: Vec<(String, u64)> = externs.into_iter().map(|(n, i)| (n, l[i].krate().id)).collect();
     if o.base.is_some() { for m in l[0].row() { let c = m.krate(); if !externs.iter().any(|e| e.0 == c.name) { externs.push((c.name.clone(), c.id)); } } }
     // In an order in which each comes after what it needs.
@@ -103,7 +106,7 @@ fn stand(o: &opts::Opts) -> Result<(Option<Arc<Image>>, Vec<(String, u64)>), Str
         }
     } }
     let mut cur = l.iter().max_by_key(|m| m.count()).unwrap().clone();
-    if cur.count() == all.len() { return Ok((Some(cur), externs)); }
+    if cur.count() == all.len() { return Ok((Some(cur), externs, procs)); }
     let dir = std::path::Path::new(&cur.path).parent().map_or(String::new(), |p| p.to_string_lossy().into_owned());
     let mut names: Vec<String> = cur.row().iter().map(|m| format!("{} {}\n", m.krate().name, m.krate().metadata)).collect();
     let mut ids: std::collections::HashSet<u64> = cur.row().iter().map(|m| m.krate().id).collect();
@@ -120,12 +123,13 @@ fn stand(o: &opts::Opts) -> Result<(Option<Arc<Image>>, Vec<(String, u64)>), Str
             if found.is_some() { break; }
             let (input, given) = m.sources();
             let o = opts::Opts { input, name: c.name.clone(), metadata: c.metadata.clone(), edition: c.edition.clone(), cfgs: c.cfgs.clone(), remap: c.remap.clone(), libs: c.libs.clone(), lib: true, base: None, externs: vec![], bin: String::new(), rmeta: String::new(), dep: String::new(), time: false, map: false, rlib: p.to_string_lossy().into(), ..o.clone() };
-            if run(Job { o: &o, base: Some(cur.clone()), externs: c.externs.clone(), given: Some(given), assets: vec![] }) == 0 { found = good(&p); }
+            let procs = c.procs.iter().map(|(n, p)| pm::locate(p).and_then(|p| pm::open(n, &p)).ok_or_else(|| format!("the crate of macros `{p}` is missing"))).collect::<Result<Vec<_>, _>>()?;
+            if run(Job { o: &o, base: Some(cur.clone()), externs: c.externs.clone(), procs, given: Some(given), assets: vec![] }) == 0 { found = good(&p); }
             if found.is_some() { break; }
         }
         cur = found.ok_or_else(|| format!("cannot put crate `{}` and `{}` together", c.name, cur.path))?;
     }
-    Ok((Some(cur), externs))
+    Ok((Some(cur), externs, procs))
 }
 
 /// Sets the prelude to that of `edition`.
@@ -403,10 +407,11 @@ fn crate_id(g: &G, c: &Crate, files: &[&load::File]) -> u64 {
     for (n, k) in &c.libs { s(n); s(&k.to_string()); }
     s("");
     for (n, id) in &c.externs { s(n); s(&id.to_string()); }
+    for (n, p) in &c.procs { s(n); s(&std::fs::read(p).map_or(0, |b| image::hash(&b)).to_string()); }
     for f in files { s(&f.path); s(&image::hash(&g.src[f.s..f.e]).to_string()); }
     image::hash(&b)
 }
-fn compile<C: Gen>(Job { o, base, externs, given, assets }: Job) -> i32 {
+fn compile<C: Gen>(Job { o, base, externs, procs, given, assets }: Job) -> i32 {
     let (target, input, threads, time, trusted) = (o.target, o.input.as_str(), o.threads, o.time, given.is_some());
     let at = base.as_ref().map_or(image::Free::default(), |b| b.free());
     let t0 = Instant::now();
@@ -442,8 +447,10 @@ fn compile<C: Gen>(Job { o, base, externs, given, assets }: Job) -> i32 {
     let r = guard(|| {
         g.syms.get_mut().text_at(&g.mac.text.0, g.src, o.edition.as_str() >= "2021"); g.syms.get_mut().e15 = o.edition == "2015";
         match &base { None => builtin(g), Some(b) => b.load(g).unwrap_or_else(|e| fail(0, format!("cannot read `{}`: {e}", b.path))) }
+        let foreign = pm::enter(g, &procs);
+        if *g.mac.procs { g.note_foreign(); }
         let n = |l: usize| l as u32;
-        *g.base.get_mut() = image::Base { fns: n(g.fns.len()), consts: n(g.consts.len()), adts: n(g.adts.len()), aliases: n(g.aliases.len()), traits: n(g.traits.len()), timpls: n(g.timpls.len()), tys: n(g.tys.len()), atys: n(g.atys.len()), bounds: n(g.bounds.len()), macs: n(g.mac.list.len()), objs: 1, cuts: n(g.files.cuts.len()), tok: at.toks as u32, xtok: g.mac.xnext.0.load(Relaxed) as u32, dr: *g.dr };
+        *g.base.get_mut() = image::Base { fns: n(g.fns.len()), consts: n(g.consts.len()), adts: n(g.adts.len()), aliases: n(g.aliases.len()), traits: n(g.traits.len()), timpls: n(g.timpls.len()), tys: n(g.tys.len()), atys: n(g.atys.len()), bounds: n(g.bounds.len()), macs: n(g.mac.list.len()), objs: 1, cuts: n(g.files.cuts.len()), tok: at.toks as u32, xtok: g.mac.xnext.0.load(Relaxed) as u32, dr: base.as_ref().is_some_and(|b| b.drops()) };
         g.objs.push(Box::into_raw(Box::new(Obj { unset: vec![], bytes: vec![], relocs: vec![], align: 1, cst: false, own: NONE, var: false })));
         let root = g.modules.push(Module::default());
         *g.root.get_mut() = root;
@@ -460,8 +467,10 @@ fn compile<C: Gen>(Job { o, base, externs, given, assets }: Job) -> i32 {
         if o.lib && g.crates.iter().any(|c| (&c.name, &c.metadata) == (&o.name, &o.metadata)) { fail(0, format!("the current crate is indistinguishable from one of its dependencies: it has the same crate-name `{}` and was compiled with the same `-C metadata` arguments", o.name)); }
         let mut cfgs = o.cfgs.clone();
         if !trusted { cfgs.splice(0..0, target.cfgs()); }
-        g.crates.get_mut().push(Crate { id: 0, name: o.name.clone(), metadata: o.metadata.clone(), edition: o.edition.clone(), cfgs, remap: o.remap.clone(), externs, root, dollar, tok: g.base.tok, xtok: g.base.xtok, libs: o.libs.clone() });
+        g.crates.get_mut().push(Crate { id: 0, name: o.name.clone(), metadata: o.metadata.clone(), edition: o.edition.clone(), cfgs, remap: o.remap.clone(), externs, root, dollar, tok: g.base.tok, xtok: g.base.xtok, libs: o.libs.clone(), procs: procs.iter().map(|p| (p.name.clone(), p.path.clone())).collect() });
         for (n, id) in &g.crates.last().unwrap().externs { let m = g.crates.iter().find(|c| c.id == *id).unwrap().root; g.names.set(root, EXT | g.sym_of(n, false), 0, mkdef(d::MOD, m)); }
+        g.names.get_mut().reserve(foreign.len());
+        for (p, m) in procs.iter().zip(foreign) { g.names.set(root, EXT | g.sym_of(&p.name, false), 0, mkdef(d::MOD, m)); }
         *g.e15.get_mut() = (o.edition == "2015", g.crates.iter().any(|c| c.edition == "2015"));
         if base.is_some() && g.core.0 != 0 { prelude_of(g, &o.edition); }
         if base.is_some() { g.mac.log.get_mut().extend([(g.base.tok, 0), (g.base.xtok, 0)]); }
@@ -627,12 +636,13 @@ fn outputs(g: &G, o: &opts::Opts, lib: &mut [u8], bin: &[u8]) -> i32 {
     if !o.rmeta.is_empty() && !one(&o.rmeta, "metadata", if o.lib { image::write(&o.rmeta, lib, o.repro) } else { std::fs::write(&o.rmeta, "") }) { return 1; }
     if !o.rlib.is_empty() {
         // Both files are the same.
-        let _ = std::fs::remove_file(&o.rlib);
-        if !one(&o.rlib, "link", if o.rmeta.is_empty() || std::fs::hard_link(&o.rmeta, &o.rlib).is_err() { image::write(&o.rlib, lib, o.repro) } else { Ok(()) }) { return 1; }
+        if !image::special(&o.rlib) { let _ = std::fs::remove_file(&o.rlib); }
+        if !one(&o.rlib, "link", if o.rmeta.is_empty() || image::special(&o.rlib) || std::fs::hard_link(&o.rmeta, &o.rlib).is_err() { image::write(&o.rlib, lib, o.repro) } else { Ok(()) }) { return 1; }
     }
     if !o.bin.is_empty() {
-        let _ = std::fs::remove_file(&o.bin);
-        if !one(&o.bin, "link", std::fs::OpenOptions::new().write(true).create_new(true).mode(0o755).open(&o.bin).and_then(|mut f| f.write_all(bin))) { return 1; }
+        let dev = image::special(&o.bin);
+        if !dev { let _ = std::fs::remove_file(&o.bin); }
+        if !one(&o.bin, "link", if dev { std::fs::write(&o.bin, bin) } else { std::fs::OpenOptions::new().write(true).create_new(true).mode(0o755).open(&o.bin).and_then(|mut f| f.write_all(bin)) }) { return 1; }
     }
     0
 }
@@ -895,6 +905,8 @@ fn same_bounds(g: &'static G, fx: &mut fx::Fx, a: &Adt, im: &TImpl) {
     fx.enter_wf(a.b0, a.nb, None, a.tok - 1);
     for b in g.bounds.slice(im.b0 as usize, im.nb as usize) { let t = g.subst(b.args, &to); let t = fx.nz(t); fx.demand(b.tr, t, im.tok); }
 }
+/// The types of core with a `Drop`, and names of which one must occur in a program that gets hold of a value of one.
+const HOLDS: &[(&str, &[&str])] = &[("Box", &["Box"]), ("Waker", &["Waker", "waker"]), ("LocalWaker", &["LocalWaker", "local_waker"]), ("BorrowRef", &["RefCell"]), ("BorrowRefMut", &["RefCell"]), /* forgotten in the fn that has it, unless that panics */ ("PoisonOnPanic", &[])];
 /// Notes in the definition of `ty` that impl `id` is its `Drop`. That must be for all types of the kind.
 fn drop_impl(g: &'static G, ty: Ty, id: u32, np: u32, im: &Impl) {
     let a = match if mods(ty) == 0 { g.tys[ty as usize] } else { Tk::Prim } { Tk::Struct(a) | Tk::Enum(a) | Tk::App(a, ..) => a, _ => fail(im.ty_tok, "the `Drop` trait may only be implemented for local structs and enums") };
@@ -903,7 +915,10 @@ fn drop_impl(g: &'static G, ty: Ty, id: u32, np: u32, im: &Impl) {
     if x.derive >> COPY & 1 != 0 { fail(im.ty_tok, "the trait `Copy` cannot be implemented for a type with a destructor"); }
     x.drop = id + 1;
     // One that only drops what the value holds has nothing to do as long as no other type has a `Drop`, and is no reason to track moves. All others are.
-    if !im.inert { *g.dr.get_mut() = true; }
+    if !im.inert {
+        *g.dr.get_mut() = true;
+        if g.core.0 == *g.root && !HOLDS.iter().any(|h| h.0 == g.name(x.name)) { fail(im.ty_tok, "a type of core with a `Drop` must be in `HOLDS`"); }
+    }
 }
 /// Notes in the definition of `ty` that impl `im` is that of `tr`, `Copy` or `Clone`.
 fn hand_impl(g: &'static G, tr: u32, ty: Ty, im: &Impl) {
@@ -1349,8 +1364,8 @@ fn signatures(g: &'static G, threads: usize, lib: bool) {
     for im in impls { if im.for_tok != 0 && !for_proj(g, im) { link_impl(g, im); } }
     let der0 = g.timpls.len();
     if g.core.0 != 0 { subt(" headers"); derives(g); subt(" derives"); } else if let Some(a) = (g.base.adts as usize..g.adts.len()).map(|i| &g.adts[i]).find(|a| a.der & 127 != 0) { fail(a.tok, "unsupported derive without our core"); }
-    // What core has to drop only matters to those who use it.
-    if g.core.0 != 0 && g.core.0 != *g.root && g.syms.occurs("Box") { *g.dr.get_mut() = true; }
+    // What core has to drop only matters to those who can hold it: tracking moves costs 6% of the time.
+    if g.core.0 != 0 && g.core.0 != *g.root && !*g.dr && HOLDS.iter().any(|h| h.1.iter().any(|x| g.syms.occurs(x))) { *g.dr.get_mut() = true; }
     if *g.dr && !g.base.dr { let n = lex::s::FDROP; g.tsym.set(n as usize, g.titems.push(TItem { def: mkdef(d::FN, g.traits[DROP as usize].f0), tr: DROP, next: g.tsym.raw_get(n) }) + 1); }
     let tr = tr || *g.dr || *g.hc;
     *g.ready.get_mut() = 1;
