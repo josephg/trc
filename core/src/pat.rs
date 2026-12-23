@@ -21,7 +21,7 @@ fn hash(b: &[u8]) -> i64 { b.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, x| (h ^ *
 
 impl Fx<'_> {
     pub(super) fn bindname(&mut self, name: u32, e: E, mode: u32) {
-        let e = if self.incl { self.leaf(e) } else { e };
+        let e = if self.incl { let e = self.leaf(e); if mode == 0 { self.note_value(e); } e } else { e };
         if self.dr && mode == 0 && self.nd(e.ty()) { self.bind_value(name, e); return; }
         let (ty, v) = if mode == 0 { (e.ty(), self.rv(e).v()) } else { let e = if mode == MUTREF { self.own(e) } else { e }; if self.pk { self.aligned(e); } let v = self.addr_of(e); if self.incl { self.note_ref(v, mode, e.ty()); } (self.ptr_to(self.sh(e.ty()), mode), v) };
         if mode == 0 && matches!(v, F(..)) && self.unsized_(ty) { self.no_size(ty, self.p - 1); }

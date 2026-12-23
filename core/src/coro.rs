@@ -59,7 +59,7 @@ impl Fx<'_> {
         let cx = self.context(tk);
         let poll = self.g.adts[self.lang(La::POLL) as usize].ty;
         let ret = self.apply(tk, poll, &[out]);
-        let old = std::mem::replace(&mut self.coro, Coro { out, cx: NOREF, env: 0, end: 0, held: vec![] });
+        let old = std::mem::replace(&mut self.coro, Coro { out, cx: NOREF, env: 0, end: 0, held: vec![], ends: vec![] });
         self.is_coro = true;
         let e = self.closure_with(tk, mv, &[me, cx], ret, dst, |s, vals| {
             // The first parameter, `Pin<&mut Self>`, says where the captures are.
@@ -163,6 +163,7 @@ impl Fx<'_> {
         let mut e = self.rv(E::new(vt, L(p, o)));
         if let L(p, o) = e.v() { e.set_v(M(p, o)); }
         self.leave(m);
+        self.out_of_scope(L(it, 0));
         e
     }
     /// Notes what is in scope at an `.await`, of a future of type `ty`.
@@ -175,19 +176,24 @@ impl Fx<'_> {
         for (i, s) in l {
             let e = self.vars[i as usize - 1];
             // The IR says nothing of what has no size.
-            if e.v() == Unit && (e.ty() == t::UNIT || !(self.p..self.coro.end).any(|q| self.g.tok(q) == k::IDENT | s << 6)) { continue; }
-            self.coro.held.push((at, e.ty(), e.v()));
+            let none = e.v() == Unit || self.size_of(e.ty()) == 0;
+            if none && (e.ty() == t::UNIT || !(self.p..self.coro.end).any(|q| self.g.tok(q) == k::IDENT | s << 6)) { continue; }
+            self.coro.held.push((at, e.ty(), if none { Unit } else { e.v() }));
         }
-        self.coro.held.extend(self.d.owed().map(|(t, p, o)| (at, t, L(p, o))));
+        self.coro.held.extend(self.d.owed().map(|(t, v)| (at, t, v)));
     }
+    /// The place `v` is no longer needed.
+    pub(super) fn out_of_scope(&mut self, v: V) { let l = match v { L(p, 0) if rk(p) == ADDR => ri(p) as u32, Var(l) => l, _ => return }; let p = self.pos(); self.coro.ends.push((l, p)); }
+    #[cold]
+    pub(super) fn scope_ends(&mut self, mark: usize) { for i in mark..self.undo.len() { let v = self.scope[self.undo[i].0 as usize]; for v in [v, self.undo[i].1] { if v > self.vbase && (i == mark || v != self.undo[i].1) { let v = self.vars[v as usize - 1].v(); self.out_of_scope(v); } } } }
     /// The locals that a reference was made to.
     pub(super) fn lent(&self) -> Vec<u32> {
         let at = |mut r: Ref| { while rk(r) == TMP { let x = self.b.insts[ri(r)]; if !matches!(x.op, op::FIELD | op::PADD | op::ELEM) { break; } r = x.a; } (rk(r) == ADDR).then_some(ri(r) as u32) };
         self.notes.borrows().filter_map(at).collect()
     }
     /// Makes the body that was just read, in `self.b`, one that goes on where it stopped. `clo` captures `caps`. Returns the types of the fields behind the state,
-    /// and those of all that is there at some `.await`: what is used after it, and what is still in scope and was `lent`.
-    pub(super) fn states(&mut self, lent: &[u32], clo: Ty, caps: &[Ty]) -> (Vec<Ty>, Vec<Ty>) {
+    /// the only state that needs each (`Clo::at`)    /// and those of all that is there at some `.await`: what is used after it, and what is still in scope and was `lent`.
+    pub(super) fn states(&mut self, lent: &[u32], clo: Ty, caps: &[Ty]) -> (Vec<Ty>, Vec<Ty>, Vec<u32>) {
         let n = caps.len() as u32;
         let mut b = std::mem::take(&mut self.b);
         let head = self.coro.env;
@@ -257,13 +263,26 @@ impl Fx<'_> {
             _ => t::USIZE,
         }; } }
         for &y in &yields { let l = &inn[label(&b, b.insts[y].a) as usize]; for i in 0..nl { if field[i] == NONE && has(l, i) { field[i] = n + 1 + tys.len() as u32; let t = b.locals[i].ty; tys.push(if b.locals[i].flags & DFLAG != 0 { t::BOOL } else if t == NONE { kept[i] } else { t }); } } }
-        // In memory: what is mentioned before an `.await`, for its address may be anywhere.
+        // In memory. Where a local is first mentioned, it is made. An address may be in a register, or in a reference.
         let mut first = vec![usize::MAX; nl];
-        for i in 0..len { if gone[i] { continue; } let mut x = b.insts[i]; operands(&mut x, &mut extra, &mut |r| if matches!(rk(*r), ADDR | LOC) { let f = &mut first[ri(*r)]; *f = (*f).min(i); }); }
-        let held = std::mem::take(&mut self.coro.held);
-        // What is in memory is there if it is used later, before it is made anew; not told from its address alone.
+        let mut away = vec![false; nl];
+        for &l in lent { away[l as usize] = true; }
+        for i in 0..len {
+            if gone[i] { continue; }
+            let mut x = b.insts[i];
+            operands(&mut x, &mut extra, &mut |r| if matches!(rk(*r), ADDR | LOC) { let f = &mut first[ri(*r)]; *f = (*f).min(i); });
+            if x.op == op::SET { let f = &mut first[x.a as usize]; *f = (*f).min(i); }
+            let mut r = if matches!(x.op, op::SET | op::STORE) { x.b } else if cross(&b, i).is_some() { i as u32 } else { continue };
+            while rk(r) == TMP { let x = b.insts[ri(r)]; if !matches!(x.op, op::FIELD | op::PADD | op::ELEM) { break; } r = x.a; }
+            if rk(r) == ADDR { away[ri(r)] = true; }
+        }
+        // The two words of one value are one field.
+        let two = { let t = self.mkslice(t::U8); self.ptr_to(t, REF) };
+        let second = |b: &Body, i: usize| i > 0 && b.locals[i - 1].flags & (MEM | PAIR) == MEM | PAIR;
+        for i in 1..nl { if second(&b, i) { first[i - 1] = first[i - 1].min(first[i]); first[i] = first[i - 1]; away[i - 1] |= away[i]; } }
+        // Used later, before it is made anew?
         let mut used: Vec<Bits> = inn.iter().map(|x| vec![0; x.len()]).collect();
-        let mut more = !held.is_empty();
+        let mut more = !yields.is_empty();
         while more {
             more = false;
             let mut live: Bits = vec![0; words];
@@ -277,26 +296,67 @@ impl Fx<'_> {
                     op::LABEL => { let l = x.a as usize; if used[l] != live { used[l].clone_from(&live); more = true; } continue; }
                     _ => {}
                 }
-                operands(&mut x, &mut extra, &mut |r| if matches!(rk(*r), ADDR | LOC) { if first[ri(*r)] == i { cut(&mut live, ri(*r)); } else { put(&mut live, ri(*r)); } });
+                let made = x.op != op::DROP;
+                if x.op == op::SET && first[x.a as usize] == i { cut(&mut live, x.a as usize); }
+                operands(&mut x, &mut extra, &mut |r| if matches!(rk(*r), ADDR | LOC) { let l = ri(*r); let l = l - second(&b, l) as usize; if first[l] == i && made { cut(&mut live, l); } else { put(&mut live, l); } });
             }
         }
+        let held = std::mem::take(&mut self.coro.held);
         let mut there: Vec<Ty> = vec![];
         for &(at, ty, v) in &held {
             let at = label(&b, at) as usize;
             if inn[at].is_empty() { continue; }
             let l = match v { Unit => { there.push(ty); continue; } Var(l) => l as usize, L(p, _) | M(p, _) if matches!(rk(p), ADDR | LOC) => ri(p), _ => continue };
-            if !own[l] && (has(&inn[at], l) || has(&used[at], l) || !inreg(&b, l) && lent.contains(&(l as u32))) { there.push(ty); }
+            if !own[l] && if inreg(&b, l) { has(&inn[at], l) } else { has(&used[at], l) || away[l] } { there.push(ty); }
         }
         there.sort_unstable();
         there.dedup();
-        // The two words of one value are one field.
-        let two = { let t = self.mkslice(t::U8); self.ptr_to(t, REF) };
-        let second = |b: &Body, i: usize| i > 0 && b.locals[i - 1].flags & (MEM | PAIR) == MEM | PAIR;
-        for i in 1..nl { if second(&b, i) { first[i - 1] = first[i - 1].min(first[i]); } }
-        if let Some(&last) = yields.last() { for i in 0..nl { if !inreg(&b, i) && !own[i] && first[i] < last && !second(&b, i) {
+        if let Some(&last) = yields.last() { for i in 0..nl { if !inreg(&b, i) && !own[i] && !second(&b, i) && (away[i] && first[i] < last || yields.iter().any(|y| has(&used[label(&b, b.insts[*y].a) as usize], i))) {
             field[i] = n + 1 + tys.len() as u32;
             if b.locals[i].flags & PAIR != 0 { field[i + 1] = field[i]; }
             tys.push(if b.locals[i].flags & PAIR != 0 { two } else if b.locals[i].ty == NONE { t::USIZE } else { b.locals[i].ty });
+        } } }
+        // ---- states that need each field. What only one needs can share its room with what only others need, if they are never there at once.
+        let end: Vec<usize> = { let mut e = vec![len; nl]; for &(l, p) in &self.coro.ends { let e = &mut e[l as usize]; *e = if *e == len { p as usize } else { (*e).max(p as usize) }; } e };
+        let at_yield = |i: usize, y: usize| { let l = label(&b, b.insts[y].a) as usize; if inreg(&b, i) { has(&inn[l], i) } else { has(&used[l], i) || away[i] && (first[i]..end[i]).contains(&y) } };
+        let mut only = vec![NONE; tys.len()];
+        let mut some: Vec<usize> = vec![];
+        for i in 0..nl { if field[i] != NONE && !second(&b, i) {
+            let mut l = yields.iter().enumerate().filter(|y| at_yield(i, *y.1)).map(|y| y.0 as u32);
+            if let (Some(k), None) = (l.next(), l.next()) { only[(field[i] - n - 1) as usize] = k; if !inreg(&b, i) { some.push(i); } }
+        } }
+        let w = some.len().div_ceil(64);
+        let mut meet: Vec<Bits> = vec![vec![0; w]; some.len()];
+        let which: Vec<usize> = { let mut l = vec![usize::MAX; nl]; for (k, i) in some.iter().enumerate() { l[*i] = k; if *i + 1 < nl && second(&b, *i + 1) { l[*i + 1] = k; } } l };
+        if some.len() > 1 {
+            let mut live: Bits = vec![0; words];
+            let mut last: Bits = vec![0; w];
+            for i in (0..len).rev() {
+                if gone[i] { continue; }
+                let mut x = b.insts[i];
+                match x.op {
+                    op::JMP => live = used[label(&b, x.a) as usize].clone(),
+                    op::RET | op::RETG | op::TRAP => live.fill(0),
+                    op::BRT | op::BRF | op::YIELD => { let l = label(&b, if x.op == op::YIELD { x.a } else { x.b }) as usize; for (a, b) in live.iter_mut().zip(&used[l]) { *a |= b; } }
+                    _ => {}
+                }
+                let mut now: Bits = vec![0; w];
+                for (k, l) in some.iter().enumerate() { if has(&live, *l) || away[*l] && (first[*l]..=end[*l]).contains(&i) { put(&mut now, k); } }
+                if x.op == op::SET && which[x.a as usize] != usize::MAX { put(&mut now, which[x.a as usize]); }
+                let made = x.op != op::DROP;
+                operands(&mut x, &mut extra, &mut |r| if matches!(rk(*r), ADDR | LOC) {
+                    let l = ri(*r); let l = l - second(&b, l) as usize;
+                    if which[l] != usize::MAX { put(&mut now, which[l]); }
+                    if first[l] == i && made { cut(&mut live, l); } else { put(&mut live, l); }
+                });
+                if x.op == op::SET && first[x.a as usize] == i { cut(&mut live, x.a as usize); }
+                if now != last { for k in 0..some.len() { if has(&now, k) { for (a, b) in meet[k].iter_mut().zip(&now) { *a |= b; } } } last = now; }
+            }
+        }
+        let many = |k: usize| meet[k].iter().map(|x| x.count_ones()).sum::<u32>();
+        for j in 0..some.len() { for k in 0..j { if has(&meet[j], k) {
+            let (x, y) = ((field[some[j]] - n - 1) as usize, (field[some[k]] - n - 1) as usize);
+            if only[x] != only[y] && only[x] != NONE && only[y] != NONE { only[if many(j) > many(k) { x } else { y }] = NONE; }
         } } }
         // ---- wasm cannot jump into a loop: per loop (position of its label), where each state goes from there; and the first step of each state
         let mut via: Vec<(u32, u32, u32)> = vec![];
@@ -444,7 +504,7 @@ impl Fx<'_> {
         b.unsorted = true;
         (b.insts, b.extra) = (out, extra);
         self.b = b;
-        (tys, there)
+        (tys, there, only)
     }
     /// The body of `FCORO`: what drops the future of type `t` at an address.
     #[cold]

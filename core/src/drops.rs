@@ -28,6 +28,8 @@ pub struct Drops {
     sch: Vec<Sch>,
     /// Places that are not a whole local: (address, offset, type, path). Of the statement being read and those around it.
     recs: Vec<(Ref, u32, Ty, u32)>,
+    /// Pointers of boxes that this body owns: what they lead to can be moved.
+    pub boxes: Vec<Ref>,
     /// The place that the last index has made: a move out of it comes right behind.
     pub el: (Ref, u32, Ty),
     kids: Vec<(u32, u32)>, // per path: its first part and the next part of its parent
@@ -54,7 +56,7 @@ pub struct Drops {
     /// How to get from the variable to the path of each captured value.
     pub chains: Vec<Vec<(u32, Ty)>>,
 }
-impl Drops { /** The values that are due and their places. */ pub fn owed(&self) -> impl Iterator<Item = (Ty, Ref, u32)> + '_ { self.sch.iter().filter(|s| s.ty != NONE).map(|s| (s.ty, s.p, s.off)) } }
+impl Drops { /** The values that are due, and their places if it is not certain that they are used. */ pub fn owed(&self) -> impl Iterator<Item = (Ty, V)> + '_ { self.sch.iter().filter(|s| s.ty != NONE).map(|s| (s.ty, if s.own == Own::Part { Unit } else { L(s.p, s.off) })) } }
 /// `Drops::tail` in the last expression of a labelled block before edition 2024.
 pub const LABT: u32 = 1 << 30;
 const LIVE_IN: u32 = 1; // `Path::fld` of a root: there from the start
@@ -66,7 +68,7 @@ impl Fx<'_> {
     #[inline]
     pub(super) fn due(&self) -> usize { self.d.sch.len() }
     #[inline(never)]
-    pub(super) fn reset_drops(&mut self) { let y24 = self.dr && self.g.since2024(); let d = &mut self.d; d.y24 = y24; d.sch.clear(); d.el.0 = NOREF; d.recs.clear(); d.kids.clear(); d.at.clear(); d.pend.clear(); d.roots.clear(); d.chains.clear(); d.moves = 0; (d.ext, d.under, d.extm, d.top) = (false, false, false, false); d.tail = u32::MAX; d.test = (0, 0, 0); }
+    pub(super) fn reset_drops(&mut self) { let y24 = self.dr && self.g.since2024(); let d = &mut self.d; d.y24 = y24; d.sch.clear(); d.el.0 = NOREF; d.recs.clear(); d.boxes.clear(); d.kids.clear(); d.at.clear(); d.pend.clear(); d.roots.clear(); d.chains.clear(); d.moves = 0; (d.ext, d.under, d.extm, d.top) = (false, false, false, false); d.tail = u32::MAX; d.test = (0, 0, 0); }
     /// May a value of this type need drop?
     #[inline]
     pub(super) fn nd(&self, t: Ty) -> bool { mods(t) == 0 && t >= t::NPRIM && self.nd1(t) }
@@ -133,7 +135,7 @@ impl Fx<'_> {
     #[inline]
     pub(super) fn trim_recs(&mut self, n: usize) { self.d.recs.truncate(n); }
     /// Instructions from `n` on are gone.
-    pub(super) fn trim_paths(&mut self, n: u32) { for a in &mut self.d.at { if rk(a.0) == TMP && ri(a.0) as u32 >= n { a.0 = NOREF; } } }
+    pub(super) fn trim_paths(&mut self, n: u32) { self.d.boxes.retain(|q| rk(*q) != TMP || (ri(*q) as u32) < n); for a in &mut self.d.at { if rk(a.0) == TMP && ri(a.0) as u32 >= n { a.0 = NOREF; } } }
     fn ev(&mut self, o: u8, a: u32, b: u32) { if !self.dead { self.raw(o, 0, 0, a, b); if o == op::MOVEP { self.d.moves += 1; } } }
     /// The value at this place is used up by whoever reads it now.
     #[inline]
@@ -154,13 +156,14 @@ impl Fx<'_> {
         let x = self.d.el;
         let (mut ptr, mut elem) = (false, x.0 == p && (x.1 == off && self.same(x.2, ty) != 0 || off >= x.1 && self.conc(ty) && self.conc(x.2) && { let (a, b) = (self.g.layout(ty).size as u32, self.g.layout(x.2).size as u32); a < b && off < x.1 + b }));
         while rk(p) == TMP {
+            if self.d.boxes.contains(&p) { break; }
             let i = &self.b.insts[ri(p)];
             match i.op { op::ELEM | op::FIELD | op::PADD => {} op::LOAD | op::CALL | op::CALLG => { ptr = i.ty != NONE && mods(i.ty) != 0; break; } _ => break }
             p = i.a;
             elem |= x.0 == p;
         }
         // A pointer of two words is two numbers.
-        if rk(p) == LOC { let l = &self.b.locals[ri(p)]; ptr = l.ty != NONE && mods(l.ty) != 0 || l.ty == t::USIZE && l.flags & OWNED == 0; }
+        if rk(p) == LOC && !self.d.boxes.contains(&p) { let l = &self.b.locals[ri(p)]; ptr = l.ty != NONE && mods(l.ty) != 0 || l.ty == t::USIZE && l.flags & OWNED == 0; }
         let fixed = rk(p) == OBJ && unsafe { !(*self.g.objs[ri(p)]).cst };
         if !(ptr | elem | fixed) || self.builtin(COPY, ty) != 0 || self.sh(ty) == t::NEVER { return; }
         let t = self.tn(ty);
@@ -211,7 +214,7 @@ impl Fx<'_> {
     /// The same, except for what is above `n`.
     #[inline(never)]
     pub(super) fn leave_to(&mut self, m: usize, n: usize) {
-        for i in (m..n).rev() { let s = self.d.sch[i]; if s.lim > m as u32 { self.drop_due(s); } }
+        for i in (m..n).rev() { let s = self.d.sch[i]; if s.lim > m as u32 { self.drop_due(s); if self.coro.out != NONE { self.out_of_scope(L(s.p, 0)); } } }
         let mut i = 0;
         self.d.sch.retain(|s| { i += 1; i <= m || i > n || s.lim <= m as u32 });
     }

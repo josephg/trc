@@ -4,7 +4,7 @@
 use super::*;
 
 /// A closure of the fn being checked. Its types may still be inferred.
-pub struct PClo { pub id: u32, pub kind: u8, pub params: Ty, pub ret: Ty, pub caps: Vec<Ty>, pub real: Vec<Ty> /* see `Clo::real`; of `CORO` these and then `Clo::inner` */, pub tok: u32, pub body: Body }
+pub struct PClo { pub id: u32, pub kind: u8, pub params: Ty, pub ret: Ty, pub caps: Vec<Ty>, pub real: Vec<Ty> /* see `Clo::real`; of `CORO` these and then `Clo::inner` */, pub tok: u32, pub at: Vec<u32> /* see `Clo::at` */, pub body: Body }
 /// How a place is used, strongest last.
 const READ: u8 = 0;
 const WRITE: u8 = 1;
@@ -563,7 +563,7 @@ impl Fx<'_> {
         let e = f(self, &vals);
         if !self.dead { self.ret_(e); } else { self.coerce(e, ret); }
         self.pop_scope(mark);
-        let id = g.clos.extend(&[Clo { tok: tk, st: 0, inner: (0, 0), caps: 0, real: 0, ncaps: 0, kind: if coro { CORO } else { 0 }, params: 0, ret: 0, kept: std::ptr::null(), own: NOWN, nth: 0 }]);
+        let id = g.clos.extend(&[Clo { tok: tk, st: 0, inner: (0, 0), at: 0, caps: 0, real: 0, ncaps: 0, kind: if coro { CORO } else { 0 }, params: 0, ret: 0, kept: std::ptr::null(), own: NOWN, nth: 0 }]);
         let l: Vec<Ty> = (0..self.psc.len() as u32).map(|i| t::PARAM0 + i).collect();
         let ty = g.intern(Tk::Closure(id, self.intern_tuple(&l)));
         let lent = if coro { self.lent() } else { vec![] };
@@ -572,7 +572,7 @@ impl Fx<'_> {
         if !items.is_empty() && !coro { self.b.params.insert(0, env); }
         // `pre` marked the loads of fat pointers for `captures`.
         for i in 0..self.b.insts.len() { let x = self.b.insts[i]; if x.op == op::LOAD && mods(x.ty) != 0 && self.is_fat(x.ty) { self.b.insts[i].ty = t::USIZE; } }
-        let (across, out) = if coro { (self.states(&lent, ty, &items.iter().map(|i| if i.val { i.at.ty } else { NONE }).collect::<Vec<_>>()), self.coro.out) } else { ((vec![], vec![]), NONE) };
+        let (across, out) = if coro { (self.states(&lent, ty, &items.iter().map(|i| if i.val { i.at.ty } else { NONE }).collect::<Vec<_>>()), self.coro.out) } else { ((vec![], vec![], vec![]), NONE) };
         if let Some(c) = old_coro { self.coro = c; }
         // Back in the enclosing body.
         self.whalf.0 = NOREF;
@@ -594,7 +594,7 @@ impl Fx<'_> {
             if coro { g.clos.at(id as usize).st = items.len() as u32; let q = self.addr(ds.p, ds.off); let f = self.e1(op::FIELD, ty, q, items.len() as u32); let z = self.imm(0); self.store(t::U8, f, 0, z); }
         }
         let (kind, ret) = if coro { caps.push(t::U8); caps.extend(&across.0); real.extend(&across.1); (CORO, out) } else { (kind, ret) };
-        self.pclos.push(PClo { id, kind, params, ret, caps, real, tok: tk, body });
+        self.pclos.push(PClo { id, kind, params, ret, caps, real, tok: tk, at: across.2, body });
         E::new(ty, v)
     }
     /// `return` in a closure: how the value travels depends on its type, which may have become known only now, or not yet.
@@ -638,6 +638,24 @@ impl Fx<'_> {
     pub(super) fn note_ref(&mut self, v: V, m: u32, ty: Ty) { if let S(r) | F(r, _) = v { self.note(r, 0, if m == MUTREF { WRITE } else { READ }, ty, r); } }
     /// The place at `r + off` is used, by means of the reference `by`.
     fn note(&mut self, r: Ref, off: u32, mode: u8, ty: Ty, by: Ref) { if self.incl { self.notes.uses.push((r, off, mode, ty)); if rk(by) == TMP { self.notes.taken.push(ri(by) as u32); } } }
+    /// The value `e` is used, even if nothing comes of it.
+    #[cold]
+    pub(super) fn note_value(&mut self, e: E) {
+        // A value with a `drop` always goes somewhere.
+        if self.dr && self.nd(e.ty()) { return; }
+        match e.v() {
+            L(p, o) => self.note(p, o, MOVE_, e.ty(), NOREF),
+            S(q) | F(q, _) => {
+                let t = self.sh(e.ty());
+                if mods(t) == 0 { return; }
+                // A reference that was read here, maybe into a local; one that was made here has its note.
+                let q = if rk(q) == LOC { self.b.insts.iter().rev().find(|x| x.op == op::SET && x.a == ri(q) as u32).map_or(q, |x| x.b) } else { q };
+                let m = self.der(t).0;
+                if m <= MUTREF && rk(q) == TMP && matches!(self.b.insts[ri(q)], Inst { op: op::LOAD, ty, .. } if mods(ty) != 0) { self.note(q, 0, if m == MUTREF { WRITE } else { READ }, NONE, NOREF); }
+            }
+            _ => {}
+        }
+    }
     /// All of the place at `r + off` counts as read although only a part is: an array that is indexed, an enum whose variant is tested.
     #[cold]
     pub(super) fn note_all(&mut self, r: Ref, off: u32, ty: Ty) { self.notes.uses.push((r, off, READ, ty)); }
@@ -679,7 +697,7 @@ impl Fx<'_> {
     pub(super) fn note_box(&mut self, r: Ref, t: Ty) { if rk(r) == TMP { self.notes.boxes.push((ri(r) as u32, t)); } }
 
     // ------------------------------------------------------------ captures
-    fn size_of(&self, ty: Ty) -> u64 { if ty == NONE { return INF; } let t = self.norm(ty, true); if mods(t) != 0 { return self.g.pw as u64 * if self.is_fat(t) { 2 } else { 1 }; } if self.conc(t) && !self.unsized_(t) { self.g.layout(t).size as u64 } else { INF } }
+    pub(super) fn size_of(&self, ty: Ty) -> u64 { if ty == NONE { return INF; } let t = self.norm(ty, true); if mods(t) != 0 { return self.g.pw as u64 * if self.is_fat(t) { 2 } else { 1 }; } if self.conc(t) && !self.unsized_(t) { self.g.layout(t).size as u64 } else { INF } }
     /// Works out from the finished body what it captures, makes its accesses use the captured values, and tells which `Fn` traits it has.
     /// The rules are those of edition 2021.
     fn captures(&mut self, mv: bool, clo: Ty) -> (Vec<Node>, Vec<Item>, u8) {
@@ -868,9 +886,11 @@ impl Fx<'_> {
             if outer != NONE { let Node { par, off, step: Step::Deref(t, x) } = nodes[outer as usize] else { unreachable!() }; at = if x != NONE { Place { node: par, off, size: self.size_of(x), ty: x } } else { Place { node: par, off, size: self.g.pw as u64 * if self.is_fat(t) { 2 } else { 1 }, ty: t } }; }
         } else if inner != NONE {
             let n = inner;
-            let Step::Deref(t, _) = nodes[n as usize].step else { unreachable!() };
+            let Node { par, off, step: Step::Deref(t, x) } = nodes[n as usize] else { unreachable!() };
             let (k, inner) = self.der(t);
-            if k == REF || self.is_fat(t) || at.node == n && at.off == 0 && at.size >= self.size_of(inner) { at = Place { node: n, off: 0, size: INF, ty: inner }; }
+            // rustc borrows what is in the box: two words here too, while a reference to the box, which does the same, is one.
+            if x != NONE && self.is_fat(t) { at = Place { node: par, off, size: self.size_of(x), ty: x }; }
+            else if k == REF || self.is_fat(t) || at.node == n && at.off == 0 && at.size >= self.size_of(inner) { at = Place { node: n, off: 0, size: INF, ty: inner }; }
         }
         (kind, Item { var, at, val, mode, reborrow: false })
     }
@@ -982,7 +1002,7 @@ impl Fx<'_> {
             let caps0 = g.tylist.extend(&caps);
             let real: Vec<Ty> = c.real.iter().map(|t| known(self, *t, c.tok)).collect();
             let x = g.clos.at(c.id as usize);
-            if c.kind == CORO { x.inner = (g.tylist.extend(&real[x.st as usize..]), real.len() as u32 - x.st); }
+            if c.kind == CORO { x.inner = (g.tylist.extend(&real[x.st as usize..]), real.len() as u32 - x.st); x.at = g.tylist.extend(&c.at); }
             (x.caps, x.ncaps, x.kind, x.params, x.ret) = (caps0, caps.len() as u32, c.kind, params, ret);
             x.real = if real == caps { caps0 } else { g.tylist.extend(&real) };
         }
