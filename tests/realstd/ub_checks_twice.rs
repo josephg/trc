@@ -16,6 +16,8 @@ fn case(n: usize, five: usize, two: usize) {
 fn main() {
     let a: Vec<String> = std::env::args().collect();
     if a.len() > 1 { return case(a[1].parse().unwrap(), 4 + a.len() / 2, a.len()); }
+    // No processes there.
+    if cfg!(target_family = "wasm") { return; }
     // With `-O` there are no checks: then nowhere.
     let ok = |n: usize| { let o = Command::new(&a[0]).arg(n.to_string()).output().unwrap(); (o.status.success(), String::from_utf8_lossy(&o.stderr).contains("unsafe precondition")) };
     let first = ok(2); assert!(first == (false, true) || first == (true, false));
