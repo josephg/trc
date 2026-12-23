@@ -1,7 +1,10 @@
 // How a panic gets up the stack, after library/panic_unwind/src/gcc.rs and library/std/src/panicking.rs of Rust (Copyright (c) The Rust Project Contributors, MIT or
 // Apache-2.0). The linker makes `attempt`, and the code around `main`, which calls `__unwind_main`. Design: docs/design/unwind.md. Fns with `__` in front are known to the compiler.
 pub mod unwind_ {
-    use crate::{any::Any, boxed::Box, mem::ManuallyDrop, panic::UnwindSafe};
+    use crate::{any::Any, boxed::Box, mem::ManuallyDrop, panic::{Location, UnwindSafe}, string::String};
+    /// Comes back in a program in which nobody catches a panic or hears of it; else the linker puts `__unwind_begin` in its place.
+    pub(crate) unsafe fn begin(message: &crate::fmt::Arguments<'_>, at: &Location<'static>) {}
+    fn as_str<'a>(p: &'a (dyn Any + Send)) -> Option<&'a str> { if let Some(s) = p.downcast_ref::<&'static str>() { Some(s) } else if let Some(s) = p.downcast_ref::<String>() { Some(s) } else { None } }
     /// Calls `f(data)`. If that panics, calls `caught(data, exception)` and returns true.
     unsafe fn attempt(f: unsafe fn(*mut u8), data: *mut u8, caught: unsafe fn(*mut u8, *mut u8)) -> bool { unsafe { f(data); } false }
     union Data<F, R> { f: ManuallyDrop<F>, r: ManuallyDrop<R>, p: ManuallyDrop<Box<dyn Any + Send>> }
@@ -13,10 +16,92 @@ pub mod unwind_ {
             if attempt(run::<F, R>, &raw mut d as *mut u8, caught::<F, R>) { Err(ManuallyDrop::into_inner(d.p)) } else { Ok(ManuallyDrop::into_inner(d.r)) }
         }
     }
-    pub fn resume_unwind(payload: Box<dyn Any + Send>) -> ! { imp::raise(payload) }
+    pub fn resume_unwind(payload: Box<dyn Any + Send>) -> ! { imp::resume(payload) }
+    #[track_caller] pub fn panic_any<M: 'static + Any + Send>(msg: M) -> ! { imp::any(msg, Location::caller()) }
+    pub fn panicking() -> bool { imp::panicking() }
+    #[cfg(panic = "unwind")] pub use imp::{set_hook, take_hook, PanicHookInfo};
     // Elsewhere `_Unwind_*` are not in libc: they will come by `dlopen`.
-    #[cfg(target_os = "macos")] mod imp {
+    #[cfg(target_os = "macos")] pub(crate) mod imp {
         use super::*;
+        use crate::{fmt, mem, process, ptr, slice, str, stdio::_eprint, vec::Vec};
+        /// Will what `raise` sends be caught by anything, at least by the start of the program? Made by the linker. A program that asks has all that is here.
+        fn unwinds() -> bool { false }
+
+        // After library/std/src/panicking.rs. There is one thread.
+        static mut COUNT: usize = 0; static mut IN_HOOK: bool = false; static mut NOTED: bool = false;
+        type Hook = Box<dyn Fn(&PanicHookInfo<'_>) + 'static + Sync + Send>;
+        static mut HOOK: Option<Hook> = None;
+        /// Gets what nobody has caught, for the tests of a program.
+        pub(crate) static mut LAST: Option<fn(&(dyn Any + Send))> = None;
+        #[derive(Debug)] pub struct PanicHookInfo<'a> { payload: &'a (dyn Any + Send), location: &'static Location<'static>, can_unwind: bool, force_no_backtrace: bool }
+        impl<'a> PanicHookInfo<'a> {
+            #[must_use] pub fn payload(&self) -> &(dyn Any + Send) { self.payload }
+            #[must_use] pub fn payload_as_str(&self) -> Option<&str> { as_str(self.payload) }
+            #[must_use] pub fn location(&self) -> Option<&'static Location<'static>> { Some(self.location) }
+            #[must_use] pub fn can_unwind(&self) -> bool { self.can_unwind }
+        }
+        impl fmt::Display for PanicHookInfo<'_> {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("panicked at ")?; self.location.fmt(f)?;
+                if let Some(p) = self.payload_as_str() { f.write_str(":\n")?; f.write_str(p)?; }
+                Ok(())
+            }
+        }
+        pub fn panicking() -> bool { unsafe { COUNT != 0 } }
+        fn default_hook(i: &PanicHookInfo<'_>) {
+            let first = unsafe { !i.force_no_backtrace && !mem::replace(&mut *&raw mut NOTED, true) };
+            _eprint(format_args!("\nthread 'main' panicked at {}:\n{}\n{}", i.location, as_str(i.payload).unwrap_or("Box<dyn Any>"), if first { "note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n" } else { "" }));
+        }
+        pub fn set_hook(hook: Hook) {
+            if panicking() { panic!("cannot modify the panic hook from a panicking thread"); }
+            unwinds();
+            drop(unsafe { mem::replace(&mut *&raw mut HOOK, Some(hook)) });
+        }
+        pub fn take_hook() -> Hook {
+            if panicking() { panic!("cannot modify the panic hook from a panicking thread"); }
+            unwinds();
+            unsafe { mem::replace(&mut *&raw mut HOOK, None) }.unwrap_or_else(|| Box::new(default_hook))
+        }
+        trait Payload { fn take(&mut self) -> Box<dyn Any + Send>; fn get(&mut self) -> &(dyn Any + Send); fn text(&mut self) -> &str { "" } }
+        impl Payload for &'static str { fn take(&mut self) -> Box<dyn Any + Send> { Box::new(*self) } fn get(&mut self) -> &(dyn Any + Send) { self } fn text(&mut self) -> &str { self } }
+        struct Format<'a>(&'a fmt::Arguments<'a>, Option<String>);
+        impl Format<'_> { fn fill(&mut self) -> &mut String { let m = self.0; self.1.get_or_insert_with(|| crate::string::format(*m)) } }
+        impl Payload for Format<'_> { fn take(&mut self) -> Box<dyn Any + Send> { Box::new(mem::take(self.fill())) } fn get(&mut self) -> &(dyn Any + Send) { self.fill() } }
+        struct Own<M>(Option<M>);
+        impl<M: Any + Send> Payload for Own<M> {
+            fn take(&mut self) -> Box<dyn Any + Send> { match self.0.take() { Some(m) => Box::new(m), None => process::abort() } }
+            fn get(&mut self) -> &(dyn Any + Send) { match &self.0 { Some(m) => m, None => process::abort() } }
+        }
+        pub fn any<M: Any + Send>(m: M, at: &'static Location<'static>) -> ! { panic_with(&mut Own(Some(m)), at, true, false) }
+        fn panic_with(p: &mut dyn Payload, location: &'static Location<'static>, can_unwind: bool, force_no_backtrace: bool) -> ! {
+            unsafe {
+                COUNT += 1;
+                if IN_HOOK { _eprint(format_args!("panicked at {location}:\n{}\nthread panicked while processing panic. aborting.\n", p.text())); process::abort(); }
+                IN_HOOK = true;
+                let i = PanicHookInfo { payload: p.get(), location, can_unwind, force_no_backtrace };
+                match &*&raw const HOOK { None => default_hook(&i), Some(h) => h(&i) }
+                IN_HOOK = false;
+                if !can_unwind { _eprint(format_args!("thread caused non-unwinding panic. aborting.\n")); process::abort(); }
+                raise(p.take())
+            }
+        }
+        pub fn resume(payload: Box<dyn Any + Send>) -> ! {
+            unsafe { COUNT += 1; if IN_HOOK { _eprint(format_args!("thread panicked while processing panic. aborting.\n")); process::abort(); } }
+            raise(payload)
+        }
+        /// `panic!` with arguments.
+        unsafe fn __unwind_begin(m: &fmt::Arguments<'_>, at: &Location<'static>) -> ! {
+            let at = Location::of(at.file(), at.line(), at.column());
+            if let Some(mut s) = m.as_str() { panic_with(&mut s, at, true, false) }
+            panic_with(&mut Format(m, None), at, true, false)
+        }
+        // What `rt_report` finds of a check that has failed.
+        #[repr(C)] #[derive(Clone, Copy)] struct Found { file: *const u8, n: usize, line: u32, col: u32, text: *const u8, len: usize, fixed: usize }
+        static mut FOUND: Option<Found> = None; static mut SAID: Vec<u8> = Vec::new();
+        unsafe extern "C" fn __unwind_said(f: i32, p: *const u8, n: usize) -> isize {
+            unsafe { if f < 0 { FOUND = Some(*(p as *const Found)); } else { (*&raw mut SAID).extend_from_slice(slice::from_raw_parts(p, n)); } }
+            n as isize
+        }
         /// Begins as `_Unwind_Exception` does.
         #[repr(C, align(16))] pub struct Exception { class: u64, cleanup: Option<unsafe extern "C" fn(i32, *mut Exception)>, private: [u64; 2], own: *const u8, payload: Box<dyn Any + Send> }
         const CLASS: u64 = u64::from_ne_bytes(*b"MOZ\0RUST");
@@ -27,8 +112,9 @@ pub mod unwind_ {
             fn _Unwind_GetIP(c: *mut u8) -> usize; fn _Unwind_GetCFA(c: *mut u8) -> usize; fn _Unwind_GetGR(c: *mut u8, r: i32) -> usize;
             fn _Unwind_SetGR(c: *mut u8, r: i32, v: usize); fn _Unwind_SetIP(c: *mut u8, v: usize);
         }
-        fn fatal(m: &str) -> ! { crate::stdio::_eprint(format_args!("fatal runtime error: {m}, aborting\n")); crate::process::abort() }
-        pub fn raise(payload: Box<dyn Any + Send>) -> ! {
+        pub(crate) fn fatal(m: &str) -> ! { crate::stdio::_eprint(format_args!("fatal runtime error: {m}, aborting\n")); crate::process::abort() }
+        fn raise(payload: Box<dyn Any + Send>) -> ! {
+            if !unwinds() { if let Some(f) = unsafe { LAST } { f(&*payload); } process::exit(101) }
             unsafe {
                 let r = _Unwind_RaiseException(Box::into_raw(Box::new(Exception { class: CLASS, cleanup: Some(deleted), private: [0; 2], own: &OWN, payload })));
                 crate::stdio::_eprint(format_args!("fatal runtime error: failed to initiate panic, error {r}, aborting\n"));
@@ -42,14 +128,27 @@ pub mod unwind_ {
                 let e = e as *mut Exception;
                 if (*e).class != CLASS { _Unwind_DeleteException(e); fatal("Rust cannot catch foreign exceptions"); }
                 if (*e).own != &raw const OWN { fatal("Rust panics must be rethrown"); }
+                COUNT -= 1;
                 Box::from_raw(e).payload
             }
         }
         /// What the code of a check that failed goes on with, when its message is written.
-        fn __unwind_start() -> ! { raise(Box::new("panic")) }
+        fn __unwind_start() -> ! {
+            unsafe {
+                // Without messages in the program there is nothing to say.
+                let Some(f) = mem::replace(&mut *&raw mut FOUND, None) else { resume(Box::new("explicit panic")) };
+                let said = String::from_utf8_unchecked(mem::take(&mut *&raw mut SAID));
+                let at = Location::of(str::from_utf8_unchecked(slice::from_raw_parts(f.file, f.n)), f.line, f.col);
+                if f.fixed == 0 { panic_with(&mut Own(Some(said)), at, true, false) }
+                panic_with(&mut if f.text.is_null() { &*String::leak(said) } else { str::from_utf8_unchecked(slice::from_raw_parts(f.text, f.len)) }, at, true, false)
+            }
+        }
         /// Nobody but the start of the program has caught it.
-        unsafe fn __unwind_main(e: *mut u8) { unsafe { drop(payload(e)); } }
-        fn stuck(c: bool) -> ! { let (m, l) = if c { ("panic in a function that cannot unwind", 225) } else { ("panic in a destructor during cleanup", 233) }; crate::stdio::_eprint(format_args!("\nthread 'main' panicked at library/core/src/panicking.rs:{l}:5:\n{m}\nthread caused non-unwinding panic. aborting.\n")); crate::process::abort() }
+        unsafe fn __unwind_main(e: *mut u8) { unsafe { let p = payload(e); if let Some(f) = LAST { f(&*p); } drop(p); } }
+        fn stuck(c: bool) -> ! {
+            let (mut m, l) = if c { ("panic in a function that cannot unwind", 225) } else { ("panic in a destructor during cleanup", 233) };
+            panic_with(&mut m, Location::of("library/core/src/panicking.rs", l, 5), false, !c)
+        }
         /// Runs one drop on the way up. Another panic may not get out of that: it says so.
         extern "C" fn __unwind_drop(f: unsafe fn(*mut u8), p: *mut u8) { unsafe { f(p); } }
         // What core/src/unwind.rs writes.
@@ -119,7 +218,9 @@ pub mod unwind_ {
     }
     #[cfg(not(target_os = "macos"))] mod imp {
         use super::*;
-        pub fn raise(_: Box<dyn Any + Send>) -> ! { panic!() }
+        pub fn resume(_: Box<dyn Any + Send>) -> ! { panic!() }
+        #[track_caller] pub fn any<M: Any + Send>(m: M, _: &'static Location<'static>) -> ! { panic!("{}", as_str(&m).unwrap_or("Box<dyn Any>")) }
+        pub fn panicking() -> bool { false }
         pub unsafe fn payload(_: *mut u8) -> Box<dyn Any + Send> { panic!() }
     }
 }

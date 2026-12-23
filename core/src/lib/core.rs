@@ -841,6 +841,12 @@ pub mod panic {
         pub const fn caller() -> &'static Location<'static> {
             let mut l = NOWHERE;
             unsafe { locate(&mut l); }
+            l.keep()
+        }
+        /// As `rt_report` gives it, for good.
+        pub(crate) fn of(file: &'static str, line: u32, col: u32) -> &'static Location<'static> { Location { file, line, col }.keep() }
+        const fn keep(self) -> &'static Location<'static> where 'a: 'static {
+            let l = self;
             let mut i = l.file.as_ptr() as usize ^ l.line as usize * 31 ^ l.col as usize * 1999;
             for _ in 0..PLACES {
                 i = (i + 1) % PLACES;
@@ -854,6 +860,7 @@ pub mod panic {
         }
         /// A panic with a message that has arguments.
         #[track_caller] #[cold] #[inline(never)] fn panic_fmt(message: super::fmt::Arguments<'_>) -> ! {
+            #[cfg(panic = "unwind")] unsafe { let mut l = NOWHERE; locate(&mut l); crate::unwind_::begin(&message, &l); }
             unsafe { locate(ptr::null_mut()); }
             // The note comes from the runtime, which knows whether it was written before.
             #[cfg(unix)] super::stdio::_eprint(message);
@@ -862,7 +869,8 @@ pub mod panic {
         }
     }
     impl super::fmt::Display for Location<'_> { fn fmt(&self, f: &mut super::fmt::Formatter<'_>) -> super::fmt::Result { write!(f, "{}:{}:{}", self.file, self.line, self.col) } }
-    pub use crate::unwind_::{catch_unwind, resume_unwind};
+    pub use crate::unwind_::{catch_unwind, panic_any, resume_unwind};
+    #[cfg(panic = "unwind")] pub use crate::unwind_::{set_hook, take_hook, PanicHookInfo, PanicHookInfo as PanicInfo};
     pub use self::unwind_safe::{AssertUnwindSafe, RefUnwindSafe, UnwindSafe};
     pub mod unwind_safe {
         use crate::{cell::UnsafeCell, future_::Future, pin_::Pin, task_::{Context, Poll}, ops::{Deref, DerefMut}, ptr::NonNull};
@@ -1770,6 +1778,7 @@ pub mod thread {
     use crate::{fmt, num::NonZero};
     #[derive(Eq, PartialEq, Clone, Copy, Hash, Debug)] pub struct ThreadId(NonZero<u64>);
     #[derive(Clone)] pub struct Thread { id: ThreadId }
+    pub fn panicking() -> bool { crate::unwind_::panicking() }
     #[must_use] pub fn current() -> Thread { Thread { id: ThreadId(NonZero::<u64>::MIN) } }
     impl Thread { #[must_use] pub fn id(&self) -> ThreadId { self.id } #[must_use] pub fn name(&self) -> Option<&str> { Some("main") } }
     impl fmt::Debug for Thread { fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { f.debug_struct("Thread").field("id", &self.id()).field("name", &self.name()).finish_non_exhaustive() } }

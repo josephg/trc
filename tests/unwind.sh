@@ -7,5 +7,10 @@ one() { f=$1 n=$d/$(basename $1 .rs); rustc --edition 2021 -A warnings -C debug-
   $cc -C panic=unwind $f -o $n.d 2> $n.e && $cc -C panic=unwind -j 1 $f -o $n.1 || { echo "$f: not compiled: $(head -3 $n.e)"; return; }
   cmp $n.d $n.1 || return
   for x in r d; do ( $n.$x > $n.$x.out 2> $n.$x.err; echo "exit $?" >> $n.$x.out ) 2> /dev/null; norm < $n.$x.err >> $n.$x.out; done
+  # Also without unwinding: rustc's then ends with 134, ours with 101.
+  if grep -q '^// Also with abort' $f; then
+    rustc --edition 2021 -A warnings -C panic=abort $f -o $n.r && $cc $f -o $n.d || return
+    for x in r d; do ( $n.$x > $n.o 2> $n.e; echo "exit $?" | sed 's/134/101/' >> $n.o ) 2> /dev/null; { cat $n.o; norm < $n.e; } >> $n.$x.out; done
+  fi
   cmp -s $n.r.out $n.d.out && echo ok || { echo "$f: differs"; diff -a $n.r.out $n.d.out | head -12; }; }
 export -f one norm; printf '%s\n' "$@" | xargs -P ${JOBS:-3} -I{} bash -c 'one {}' > $d/o 2>&1; grep -v '^ok$' $d/o; n=$(grep -c '^ok$' $d/o); echo "unwinding: $n of $# as rustc"; [ $n = $# ]
