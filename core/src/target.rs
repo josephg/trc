@@ -7,26 +7,27 @@ pub enum Arch { Arm64, X64, Wasm32 }
 pub struct Target { pub name: &'static str, pub arch: Arch, /// For files made for one target: never changes, never used again
     pub id: u8, /// log2 of the size of a pointer in bytes
     pub lg: u8, /// What `cfg` says, as rustc does
-    arch_name: &'static str, pub os: &'static str, family: &'static str, vendor: &'static str, env: &'static str, features: &'static str }
+    arch_name: &'static str, pub os: &'static str, family: &'static str, vendor: &'static str, env: &'static str, pub base: &'static str }
 /// Of the rules in `G::layout`: goes up when they change. Goes into the head of files that hold layouts, with `id`.
 #[allow(dead_code)]
 pub const LAYOUT: u32 = 2;
 pub const TARGETS: [Target; 5] = [
-    Target { name: "aarch64-apple-darwin", arch: Arch::Arm64, id: 1, lg: 3, arch_name: "aarch64", os: "macos", family: "unix", vendor: "apple", env: "", features: "aes crc dit dotprod dpb dpb2 fcma fhm flagm fp16 frintts jsconv lor lse neon paca pacg pan pmuv3 ras rcpc rcpc2 rdm sb sha2 sha3 ssbs vh" },
-    Target { name: "x86_64-unknown-linux-gnu", arch: Arch::X64, id: 2, lg: 3, arch_name: "x86_64", os: "linux", family: "unix", vendor: "unknown", env: "gnu", features: "fxsr sse sse2" },
-    Target { name: "wasm32-wasip1", arch: Arch::Wasm32, id: 3, lg: 2, arch_name: "wasm32", os: "wasi", family: "wasm", vendor: "unknown", env: "p1", features: "bulk-memory crt-static multivalue mutable-globals nontrapping-fptoint reference-types sign-ext" },
-    Target { name: "wasm32-unknown-unknown", arch: Arch::Wasm32, id: 4, lg: 2, arch_name: "wasm32", os: "unknown", family: "wasm", vendor: "unknown", env: "", features: "bulk-memory multivalue mutable-globals nontrapping-fptoint reference-types sign-ext" },
-    Target { name: "x86_64-unknown-freebsd", arch: Arch::X64, id: 5, lg: 3, arch_name: "x86_64", os: "freebsd", family: "unix", vendor: "unknown", env: "", features: "fxsr sse sse2" },
+    Target { name: "aarch64-apple-darwin", arch: Arch::Arm64, id: 1, lg: 3, arch_name: "aarch64", os: "macos", family: "unix", vendor: "apple", env: "", base: "aes crc dit dotprod dpb dpb2 fcma fhm flagm fp16 frintts jsconv lor lse neon paca pacg pan pmuv3 ras rcpc rcpc2 rdm sb sha2 sha3 ssbs vh" },
+    Target { name: "x86_64-unknown-linux-gnu", arch: Arch::X64, id: 2, lg: 3, arch_name: "x86_64", os: "linux", family: "unix", vendor: "unknown", env: "gnu", base: "fxsr sse sse2" },
+    Target { name: "wasm32-wasip1", arch: Arch::Wasm32, id: 3, lg: 2, arch_name: "wasm32", os: "wasi", family: "wasm", vendor: "unknown", env: "p1", base: "bulk-memory crt-static multivalue mutable-globals nontrapping-fptoint reference-types sign-ext" },
+    Target { name: "wasm32-unknown-unknown", arch: Arch::Wasm32, id: 4, lg: 2, arch_name: "wasm32", os: "unknown", family: "wasm", vendor: "unknown", env: "", base: "bulk-memory multivalue mutable-globals nontrapping-fptoint reference-types sign-ext" },
+    Target { name: "x86_64-unknown-freebsd", arch: Arch::X64, id: 5, lg: 3, arch_name: "x86_64", os: "freebsd", family: "unix", vendor: "unknown", env: "", base: "fxsr sse sse2" },
 ];
 impl Target {
+    pub fn has(&self) -> Vec<String> { self.base.split(' ').map(|x| x.to_string()).collect() }
     /// What is set for `cfg`, as rustc prints it.
-    pub fn cfgs(&self, asserts: bool, unwind: bool) -> Vec<String> {
+    pub fn cfgs(&self, asserts: bool, unwind: bool, features: &[String]) -> Vec<String> {
         let mut l = vec!["debug_assertions".to_string(), format!("panic=\"{}\"", if unwind { "unwind" } else { "abort" }), "target_endian=\"little\"".into(), "target_abi=\"\"".into()];
         if self.family == "unix" { l.push("unix".into()); }
         for (n, v) in [("arch", self.arch_name), ("os", self.os), ("family", self.family), ("vendor", self.vendor), ("env", self.env), ("pointer_width", if self.lg == 3 { "64" } else { "32" })] { l.push(format!("target_{n}=\"{v}\"")); }
         for n in ["8", "16", "32", "64", "128", "ptr"] { if n != "128" || self.arch == Arch::Arm64 { l.push(format!("target_has_atomic=\"{n}\"")); l.push(format!("target_has_atomic_primitive_alignment=\"{n}\"")); l.push(format!("target_has_atomic_load_store=\"{n}\"")); } }
         if !asserts { l.remove(0); }
-        for n in self.features.split(' ') { l.push(format!("target_feature=\"{n}\"")); }
+        for n in features { l.push(format!("target_feature=\"{n}\"")); }
         l
     }
 }

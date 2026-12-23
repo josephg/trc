@@ -8,6 +8,8 @@ pub const SYMBOL: u32 = 1 << 2;
 pub const INTR: u32 = 1 << 4;
 /// From `attrs`: `#[track_caller]`; before a trait it is `ALWAYS`.
 pub const TRACK: u32 = 1 << 27;
+/// From `attrs`: `#[target_feature]`; of a macro `BUILTIN`.
+pub const FEAT: u32 = 1 << 24;
 /// From `attrs`: `#[rustc_drops_only_contents]`, see `drop_impl`.
 pub const INERT: u32 = 1 << 15; // before a type: `#[non_exhaustive]`, see `OPEN`
 /// In `Adt::der`.
@@ -77,6 +79,7 @@ pub fn other(g: &G, p: u32, end: u32, r: &mut u32) {
         "no_mangle" | "export_name" | "link_name" => { if n != "no_mangle" && str_bytes(g.lit(value(g, p, end)), 0).contains(&0) { fail(p, format!("`{n}` may not contain null characters")); } *r |= SYMBOL; }
         "rustc_intrinsic" => *r |= INTR,
         "track_caller" => *r |= TRACK,
+        "target_feature" => { *r |= FEAT; if g.tok(p + 1) & 63 == k::LP { crate::features::check(g, p, end); } }
         "global_allocator" => *r |= GALLOC,
         "rustc_builtin_macro" => { g.needs(p, crate::mac::RUSTC); *r |= crate::mac::BUILTIN; }
         "default" if *r & HELPER != 0 => { if p + 1 != end { fail(p, "`#[default]` attribute does not accept a value"); } if *r & DEFAULT != 0 { fail(p, "multiple `#[default]` attributes"); } *r |= DEFAULT; }
@@ -131,7 +134,7 @@ pub fn lib_path(g: &G, p: u32, end: u32) -> Option<(u32, String)> {
         m += g.name(g.tok(q) >> 6);
     }
 }
-fn refuse(g: &G, end: u32, p: u32, e: impl Into<String>) {
+pub fn refuse(g: &G, end: u32, p: u32, e: impl Into<String>) {
     let end = end + (g.tok(end) & 63 == k::RP && g.tok(end + 1) & 63 == k::RB) as u32;
     let (mut q, mut on) = (end + 1, g.tok(end) & 63 == k::RB && g.tok(p - 1) & 63 != k::BANG);
     while on && g.tok(q) == k::HASH && g.tok(q + 1) & 63 == k::LB {
@@ -282,7 +285,7 @@ fn link(g: &G, p: u32, end: u32) {
 }
 /// Calls `f(from, end)` for each attribute at `p..end` that holds, also those in `cfg_attr`, `unsafe(..)` and `$x:meta`.
 #[cold]
-fn each(g: &G, mut p: u32, end: u32, f: &mut dyn FnMut(u32, u32)) {
+pub fn each(g: &G, mut p: u32, end: u32, f: &mut dyn FnMut(u32, u32)) {
     fn one(g: &G, mut p: u32, mut end: u32, f: &mut dyn FnMut(u32, u32)) {
         loop { let t = g.tok(p); if t & 63 == k::NTO { (p, end) = (p + 1, p + (t >> 6)); } else if t == kw(s::UNSAFE) { (p, end) = (p + 2, p + 1 + (g.tok(p + 1) >> 6)); } else { break; } }
         if g.tok(p) == tok(k::IDENT, s::CFG_ATTR) { each_cfg_attr(g, p, |a, e| one(g, a, e, f)); } else if g.tok(p) & 63 == k::IDENT { f(p, end); }
@@ -483,7 +486,7 @@ impl G {
                 continue;
             }
             let x = self.fns.at(f as usize);
-            if x.body == 0 { x.import = lit | LINK; continue; }
+            if x.body == 0 { if self.llvm_name(x).is_none() { x.import = lit | LINK; } continue; }
             let n = self.linked(x.name, lit);
             if n == "main" || names.insert(n, f).is_some() { fail(x.sig, format!("symbol `{n}` is already defined")); }
         }

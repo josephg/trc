@@ -1846,7 +1846,8 @@ impl<'g> Fx<'g> {
         if tf.np - tf.nig != f.np - f.nig { bad("has the wrong number of type parameters for its trait"); }
         if tf.anon != f.anon { bad("has an incompatible signature for its trait: one of them has `impl Trait` where the other has a type parameter"); }
         if (tf.gt | f.gt) & GC != 0 && self.cpars(tf.gt, tf.module) != self.cpars(f.gt, f.module) { bad("has an incompatible generic parameter for its trait"); }
-        if f.unsaf != tf.unsaf { bad("has an incompatible type for its trait: one of them is `unsafe`"); }
+        if f.feat && !tf.unsaf { fail(f.sig - 1, "cannot be applied to safe trait method: `#[target_feature(..)]`"); }
+        if f.unsaf != tf.unsaf && !f.feat { bad("has an incompatible type for its trait: one of them is `unsafe`"); }
         if tf.has_self != f.has_self { bad("and its declaration in the trait differ in `self`"); }
         if (tf.cabi || f.cabi) && (g.fn_marks(tf) ^ g.fn_marks(f)) & !6 != 0 { bad("has an incompatible type for its trait: they have different ABIs"); }
         if tf.nparams != f.nparams { bad("has the wrong number of parameters for its trait"); }
@@ -3634,7 +3635,7 @@ impl<'g> Fx<'g> {
             // Goes with the call like type arguments.
             let a = self.b.gargs.len() as u32;
             self.b.gargs.extend(&rest); self.b.gcalls.push((f as u32, a, rest.len() as u32));
-            if fun.unsaf && !self.uns { self.risky("call to unsafe function", self.p - 1); }
+            if fun.unsaf && !self.uns { self.unsafe_call(f, fun); }
             if self.kctx && !self.past() { self.non_const(fun); }
             self.c_open(fun);
             return self.emit_call(GENF | (self.b.gcalls.len() as u32 - 1), ret, base, dst, CCALL | 1);
@@ -3685,7 +3686,7 @@ impl<'g> Fx<'g> {
             if fun.tr != 0 || fun.nb != 0 { if !obliged { self.oblige_call(f, gv); } if !self.pending.is_empty() { self.poll(false); self.learn(ret); } } else if ret & LOCAL != 0 && !self.pending.is_empty() { self.learn(ret); }
             ret = self.sh(ret);
         }
-        if fun.unsaf && !self.uns { self.risky("call to unsafe function", self.p - 1); }
+        if fun.unsaf && !self.uns { self.unsafe_call(f, fun); }
         if (f as u32) < NBF || fun.tr == DROP + 1 && !(if self.g.in_core(self.module) { self.trown == DROP } else { self.of_lib() }) || fun.tr == CLONE + 1 && self.g.traits[CLONE as usize].f0 == f as u32 { if fun.tr == DROP + 1 { self.explicit_drop(); } return self.clone_(base, ret, dst); }
         if fun.intr != 0 { if let Some(e) = self.intrinsic(fun, ret, base, gv) { return e; } if fun.body == 0 && !self.has_simd(fun) { return self.no_body(fun, ret, base); } }
         let target = if fun.np == 0 { f as u32 } else { let a = self.b.gargs.len() as u32; for i in 0..fun.np as u32 { let v = self.ltl[(gv + i) as usize]; self.b.gargs.push(v); } self.b.gcalls.push((f as u32, a, fun.np as u32)); GENF | (self.b.gcalls.len() as u32 - 1) };
@@ -3769,6 +3770,11 @@ impl<'g> Fx<'g> {
     fn non_const(&self, f: &Func) -> ! { fail(self.p - 1, format!("cannot call non-const {} `{}` in constants and `const fn`s", if f.tr != 0 { "method" } else { "function" }, self.g.name(f.name))) }
     #[cold]
     fn risky(&self, what: &str, tk: u32) { if !self.uns { fail(tk, format!("{what} is unsafe and requires unsafe function or block")); } }
+    #[cold]
+    fn unsafe_call(&self, f: usize, fun: &Func) {
+        if !fun.feat { self.risky("call to unsafe function", self.p - 1); }
+        else if !self.g.has_features(f as u32, self.cur) { self.risky(&format!("call to function `{}` with `#[target_feature]`", self.g.name(fun.name)), self.p - 1); }
+    }
     #[cold]
     fn explicit_drop(&self) -> ! { fail(self.p - 1, "explicit use of destructor method") }
     fn method(&mut self, e: E, name: u32) -> E {
@@ -4032,7 +4038,10 @@ impl<'g> Fx<'g> {
     fn shadows(&self, a: u32, b: u32) -> bool {
         if a.min(b) < NBT { return false; }
         let n = self.g.traits[a as usize].name;
-        a != b && n == self.g.traits[b as usize].name && self.scoped(self.module, n, 0) == mkdef(d::TRAIT, a)
+        if a == b || n != self.g.traits[b as usize].name { return false; }
+        // To name it would be ambiguous, but here the first import counts.
+        let mut m = self.module;
+        loop { let r = self.g.lookup(m, n, 0); if r != 0 { return r == mkdef(d::TRAIT, a); } if !self.g.modules[m as usize].block { return false; } m = self.g.modules[m as usize].parent; }
     }
     /// May `x` implement trait `tr`, by a bound on it (`env`) or else by an impl of a trait in scope?
     fn applies(&mut self, tr: u32, x: Ty, env: bool) -> bool {
@@ -6201,7 +6210,7 @@ impl<'g> Fx<'g> {
         let g = self.g;
         let fun = &g.fns[f];
         let mut fret = fun.ret;
-        (self.inbody, self.holes, self.uns) = (true, true, fun.unsaf);
+        (self.inbody, self.holes, self.uns) = (true, true, fun.unsaf && !fun.feat);
         self.gener = fun.np != 0;
         self.cur = f as u32;
         if f < g.base.fns as usize || fun.konst && fun.np != 0 { self.drops_on(); }

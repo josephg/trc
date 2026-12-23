@@ -57,9 +57,12 @@ impl Cg<Arm64> {
         Some(g.kinsts[crate::ceval::inst(g, k.a, res(g, b.ltres, k.b)) as usize].val)
     }
     /// The bytes of the constant at address `r`.
-    fn bytes<'a>(&self, g: &'a G, b: &Ir, r: Ref) -> Option<&'a [u8]> {
+    fn bytes<'a>(&self, g: &'a G, b: &Ir, r: Ref, i: usize) -> Option<&'a [u8]> {
         let o = match rk(r) {
+            // An argument is a copy.
+            ADDR => { let j = (0..i).rev().find(|j| { let x = b.insts[*j]; matches!(x.op, op::COPY | op::FILL) && b.extra[x.a as usize] == r })?; let x = b.insts[j]; let e = &b.extra[x.a as usize..]; return if x.op == op::COPY && (e[1], e[3]) == (0, 0) && rk(e[2]) != ADDR { self.bytes(g, b, e[2], j) } else { None }; }
             OBJ => ri(r) as u32,
+            TMP if b.insts[ri(r)].op == op::PICK => return self.bytes(g, b, b.insts[ri(r)].a, i),
             TMP if b.insts[ri(r)].op == op::ACADDR => { let k = b.insts[ri(r)]; crate::ceval::obj(g, crate::ceval::inst(g, k.a, res(g, b.ltres, k.b))) }
             _ => return None,
         };
@@ -70,6 +73,14 @@ impl Cg<Arm64> {
     #[cold]
     #[inline(never)]
     pub fn simd1(&mut self, g: &G, b: &Ir, i: usize) -> bool {
+        if self.simd2(g, b, i) { return true; }
+        let c = b.insts[i].a;
+        let fun = &g.fns[if c & GENF == 0 { c } else { b.gcalls[(c & !GENF) as usize].0 } as usize];
+        if *crate::DUMP && g.name(fun.name).starts_with("simd_") { eprintln!("in Rust: {} {:?}", g.name(fun.name), crate::cabi::callee(g, b, c).0.iter().map(|t| g.tyname(*t)).collect::<Vec<_>>()); }
+        if fun.body == 0 { fail(fun.sig, format!("unsupported: intrinsic `{}` with these operands", g.llvm_name(fun).unwrap_or(g.name(fun.name)))); }
+        false
+    }
+    fn simd2(&mut self, g: &G, b: &Ir, i: usize) -> bool {
         let ins = b.insts[i];
         let x = ins.b as usize;
         let n = (b.extra[x] & NARGS) as usize;
@@ -78,6 +89,7 @@ impl Cg<Arm64> {
         if ps.len() != n { return false; }
         let fun = &g.fns[f as usize];
         let name = g.name(fun.name);
+        if fun.body != 0 && !name.starts_with("simd_") { return false; }
         // Reference, offset, and the kind of a number that is in memory there.
         let mut args = vec![];
         for j in 0..n {
@@ -88,10 +100,11 @@ impl Cg<Arm64> {
         let sret = b.extra[x + 1];
         // In a register or in memory?
         let number = |t: Ty| g.layout(g.inner(t)).kind;
-        let special = match name { "simd_shuffle" => Some(self.shuffle(g, b, &ps, ret, &args, sret)), "simd_extract" | "simd_extract_dyn" => Some(self.extract(g, b, &ps, ret, &args)), "simd_insert" | "simd_insert_dyn" => Some(self.insert(g, b, &ps, &args, sret)), _ => None };
+        let special = match name { "simd_shuffle" => Some(self.shuffle(g, b, i, &ps, ret, &args, sret)), "simd_extract" | "simd_extract_dyn" => Some(self.extract(g, b, &ps, ret, &args)), "simd_insert" | "simd_insert_dyn" => Some(self.insert(g, b, &ps, &args, sret)), _ => None };
         if let Some(done) = special { if done { self.simd_end(g, b, i, ret, sret); } return done; }
         let find = || {
             if let Some(n) = g.llvm_name(fun) { return llvm(n); }
+            if ps.is_empty() { return None; }
             let t = match name { "simd_splat" => types(g, ret)?, "simd_cast" | "simd_as" => types(g, ret)? + &types(g, ps[0])?, "simd_select" => { if g.layout(ps[0]).size != g.layout(ret).size { return None; } types(g, ret)? } _ => types(g, ps[0])? };
             row(name, &t)
         };
@@ -107,7 +120,7 @@ impl Cg<Arm64> {
         let e = words[0] >> 16 & 0x7f;
         for (j, &(c, at)) in ks.iter().enumerate() {
             if matches!(c, 'v' | 'x' | 'p' | '_') { continue; }
-            let v = if c == 'L' { let Some(l) = self.bytes(g, b, args[j].0) else { return false }; let k = g.vector(ps[j]).map_or(0, |(e, _)| g.layout(e).kind & 3); l[..1 << k].iter().rev().fold(0i64, |r, b| r << 8 | *b as i64) } else { let Some(v) = self.constant(g, b, args[j].0) else { return false }; v };
+            let v = if c == 'L' { let Some(l) = self.bytes(g, b, args[j].0, i) else { return false }; let k = g.vector(ps[j]).map_or(0, |(e, _)| g.layout(e).kind & 3); l[..1 << k].iter().rev().fold(0i64, |r, b| r << 8 | *b as i64) } else { let Some(v) = self.constant(g, b, args[j].0) else { return false }; v };
             let v = v as u32;
             match c {
                 'n' if v != 0 => return false,
@@ -205,8 +218,8 @@ impl Cg<Arm64> {
         true
     }
     /// The lanes are a constant.
-    fn shuffle(&mut self, g: &G, b: &Ir, ps: &[Ty], ret: Ty, args: &[(Ref, i32, u8)], sret: Ref) -> bool {
-        let (Some((e, n)), Some((_, m)), Some(idx)) = (g.vector(ps[0]), g.vector(ret), self.bytes(g, b, args[2].0)) else { return false };
+    fn shuffle(&mut self, g: &G, b: &Ir, i: usize, ps: &[Ty], ret: Ty, args: &[(Ref, i32, u8)], sret: Ref) -> bool {
+        let (Some((e, n)), Some((_, m)), Some(idx)) = (g.vector(ps[0]), g.vector(ret), self.bytes(g, b, args[2].0, i)) else { return false };
         let (z, sx, sr) = (g.layout(e).size, g.layout(ps[0]).size, g.layout(ret).size);
         if sx < 4 || g.layout(g.inner(ps[0])).kind != 0 || g.layout(g.inner(ret)).kind != 0 || sret == NOREF { return false; }
         // Where each byte is: in the first or in the second.
