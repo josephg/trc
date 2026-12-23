@@ -365,7 +365,10 @@ impl<'g> Collect<'g> {
                 self.o.adts.push(a);
             }
             s::IMPL => {
-                let lt = self.lt(); let (gt, _) = self.skip_generics();
+                let lt = self.lt();
+                // `impl <T as Tr>::X {`: a type.
+                let ty = self.t() == k::LT && g.tok(self.p + 1) & 63 == k::IDENT && !matches!(g.tok(self.p + 2), k::GT | k::COMMA | k::COLON | k::EQ);
+                let (gt, _) = if ty { (0, 0) } else { self.skip_generics() };
                 let neg = self.t() == k::BANG && !matches!(g.tok(self.p + 1), x if x & 63 == k::LC || x == kw(s::FOR)) && self.eat(k::BANG);
                 let ty_tok = self.p;
                 let mut for_tok = 0;

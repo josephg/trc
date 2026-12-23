@@ -3261,7 +3261,7 @@ impl<'g> Fx<'g> {
         let t = self.t();
         if t == k::SHREQ && !self.half { self.half = true; return; }
         if self.eqp != self.p && (t == k::GE || t == k::SHREQ) { self.half = false; self.eqp = self.p; return; }
-        self.err("expected `>`")
+        self.err(if t == k::PLUS { "expected a path on the left-hand side of `+`" } else { "expected `>`" })
     }
     /// `<.. as b>::sym`, a type.
     fn item_ty(&mut self, b: Bound, sym: u32, tk: u32) -> Ty {

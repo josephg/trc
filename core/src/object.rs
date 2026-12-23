@@ -316,7 +316,7 @@ impl Fx<'_> {
     #[inline(never)]
     pub(super) fn bare_dyn(&mut self, start: u32) -> Ty {
         let g = self.g;
-        if g.edition_of(start) >= "2021" { fail(start, "expected a type, found a trait: if you wanted a trait object, add the `dyn` keyword"); }
+        if g.edition_of(start) >= "2021" { fail(start, "expected a type, found a trait"); }
         self.p = start;
         let near = start > 0 && matches!(g.tok(start - 1), x if x == k::AND || x == k::ANDAND || x & 63 == k::LIFE || x == kw(s::MUT) || x == kw(s::CONST));
         self.dyn_ty(near)
