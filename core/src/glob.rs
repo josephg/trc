@@ -2336,6 +2336,11 @@ impl G {
     /// Has this crate the name `n` in it, say of a feature or a lint? It is not looked at where.
     #[cold]
     pub fn writes(&self, n: &str) -> bool { self.syms.find(n).is_some_and(|n| self.old.nsym == 0 || self.old.making || n >= self.old.nsym || self.wrote(n)) }
+    /// Is the lint `n` named anywhere but in `deny` and `forbid`?
+    #[cold]
+    pub fn allows(&self, n: u32) -> bool {
+        self.files.cuts[self.base.cuts as usize..].iter().any(|c| { let l = self.toks_at(c.base, c.base + c.n); (0..l.len()).any(|i| l[i] == tok(k::IDENT, n) && match l[..i].iter().rposition(|t| t & 63 == k::LP) { Some(p) if p != 0 && l[p - 1] & 63 == k::IDENT => !matches!(self.name(l[p - 1] >> 6), "deny" | "forbid"), _ => true }) })
+    }
     pub fn wrote(&self, n: u32) -> bool { self.files.cuts[self.base.cuts as usize..].iter().any(|c| self.toks_at(c.base, c.base + c.n).contains(&tok(k::IDENT, n))) }
     pub fn in_core(&self, m: u32) -> bool { m.wrapping_sub(self.core.0) < self.core.1 }
     /// Or of the real alloc or std, or of a crate that they use? Then its code is that of the library, however the program is made.

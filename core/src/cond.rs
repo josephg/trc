@@ -74,6 +74,7 @@ impl Fx<'_> {
     }
     fn cknown(&mut self, always: bool, tr: u32, args: Ty, depth: u32) -> bool {
         let g = self.g;
+        if self.cur != u32::MAX && g.fns[self.cur as usize].derived() { return true; }
         let l = self.cfacts();
         if l.iter().any(|(a, b)| b.tr == tr && (*a || !always) && { let t = self.nz(b.args); self.same(t, args) != 0 }) { return true; }
         // What the trait of an associated type says of it.
@@ -86,7 +87,8 @@ impl Fx<'_> {
         let l = self.cmarks(item_head(g, it));
         let at = |b: &Bound| matches!(g.tys[(g.bself(b) & BASE) as usize], Tk::Proj(i, _) if i == it);
         if !l.iter().any(|(_, b)| at(b)) { return false; }
-        if !self.cholds(always, x.tr, a, depth + 1) { return false; }
+        // One that says `const` holds for every impl.
+        if !l.iter().any(|(c, b)| *c && b.tr == tr && at(b)) && !self.cholds(always, x.tr, a, depth + 1) { return false; }
         let gv = self.ltl.len() as u32;
         let mut to = if g.traits[x.tr as usize].np == 1 { vec![a] } else { self.elems(a) };
         if let Some(o) = own { to.extend(self.elems(o)); }

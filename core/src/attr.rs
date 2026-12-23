@@ -86,7 +86,7 @@ fn known(g: &G, q: u32, n: &str) {
     // Sorted; from tools/features.py. `-NAME`: it was removed.
     const ALL: &str = include_str!("features.txt");
     let no = match ALL.lines().find(|x| x.strip_prefix('-').unwrap_or(x) == n) { Some(x) => if x.starts_with('-') { "feature has been removed" } else { return }, None => "unknown feature" };
-    if no == "unknown feature" && (g.writes("staged_api") || g.crates.last().is_some_and(|c| c.externs.iter().any(|e| !matches!(&e.0[..], "core" | "alloc" | "std" | "proc_macro" | "test")))) { return; }
+    if no == "unknown feature" && (g.feature("staged_api") || g.crates.last().is_some_and(|c| c.externs.iter().any(|e| !matches!(&e.0[..], "core" | "alloc" | "std" | "proc_macro" | "test")))) { return; }
     fail(q, format!("{no} `{n}`"));
 }
 /// Is the attribute at `p` one of those `#![..]` at the start of the crate?

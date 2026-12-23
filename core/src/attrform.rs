@@ -179,7 +179,7 @@ pub fn doc(g: &G, p: u32, end: u32) {
             "alias" => {
                 if top { return refuse(g, end, q, "`#![doc(alias = \"...\")]` isn't allowed as a crate-level attribute"); }
                 let one = |v: u32| {
-                    if !is_str(g, v) { return refuse(g, end, v, "malformed `doc` attribute input"); }
+                    if !is_str(g, v) { return refuse(g, end, v, if matches!(g.tok(v) & 63, k::IDENT | k::NTO) { "expected a literal (`1u8`, `1.0f32`, `\"string\"`, etc.) here" } else { "malformed `doc` attribute input" }); }
                     let l = text(g, v);
                     if l.is_empty() { return refuse(g, end, v, "`#[doc(alias = \"...\")]` attribute cannot have empty value"); }
                     if let Some(c) = l.iter().find(|c| matches!(c, b'"' | b'\'') || c.is_ascii_whitespace() && **c != b' ') { return refuse(g, end, v, format!("{:?} character isn't allowed in `#[doc(alias = \"...\")]`", *c as char)); }

@@ -449,6 +449,9 @@ pub fn ask_body(g: &G, f: u32) {
 fn report(g: &G, e: &CompileError) {
     // Without a place: that of the crate.
     let tok = g.srcpos(if e.tok == 0 { g.crates.last().map_or(0, |c| c.tok) } else { e.tok });
+    // What a macro of this crate has in it: there.
+    let w = if e.tok >= load::X0 && e.tok != NONE { g.written(e.tok) } else { 0 };
+    let tok = if w != 0 && w < load::X0 && g.mine(w) { w } else { tok };
     let (file, (line, col)) = match e.at { Some((f, o)) => (&f.path, g.line(f, o)), None => (g.cut(tok).map_or(&g.path, |c| &c.file.path), g.place(tok)) };
     let msg = if tok != 0 && e.at.is_none() && g.tok(tok) == lex::odd::SUFFIX { lex::SUFFIX } else { &e.msg };
     opts::error(msg, &format!("\n --> {file}:{line}:{col}"));
