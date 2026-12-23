@@ -33,7 +33,11 @@ const MORE: &[(&str, &str, &str, &str)] = &[
     ("test", "2024", "test", "getopts"),
     ("rustc_literal_escaper", "2021", "vendor/rustc-literal-escaper-", ""),
     ("proc_macro", "2024", "proc_macro", "rustc_literal_escaper"),
+    // Ours, `MACROS`.
+    ("derust_macros", "2021", "", "proc_macro"),
 ];
+/// The `main` of crates of macros, with the other side of the bridge that the real `proc_macro` calls.
+const MACROS: &str = concat!("#![feature(proc_macro_internals, proc_macro_diagnostic)]\n#![allow(internal_features)]\nextern crate proc_macro;\n#[allow(dead_code, unused_macros, unused_imports)]\nmod ours {\n", include_str!("lib/proc_macro.rs"), "}\n", include_str!("lib/pm_server.rs"), include_str!("lib/pm_main.rs"));
 /// Of these a program may name.
 pub const NAMED: &[&str] = &["test", "proc_macro"];
 /// How `image` was called, and those of `NAMED` that turned out to be needed.
@@ -110,7 +114,7 @@ fn root(lib: &Path, at: &str) -> Option<PathBuf> {
 pub fn sum(src: &Path) -> Option<u64> {
     let lib = src.join("library");
     let mut l = vec![];
-    let mut dirs: Vec<PathBuf> = CRATES.iter().map(|c| c.2).chain(MORE.iter().map(|c| c.2)).map(|c| Some(root(&lib, c)?.parent()?.to_path_buf())).collect::<Option<_>>()?;
+    let mut dirs: Vec<PathBuf> = CRATES.iter().map(|c| c.2).chain(MORE.iter().map(|c| c.2).filter(|c| !c.is_empty())).map(|c| Some(root(&lib, c)?.parent()?.to_path_buf())).collect::<Option<_>>()?;
     dirs.extend(["backtrace/src", "stdarch/crates/core_arch/src", "portable-simd/crates/core_simd/src", "portable-simd/crates/std_float/src", "compiler-builtins/libm/src"].map(|d| lib.join(d)));
     while let Some(d) = dirs.pop() { for e in std::fs::read_dir(d).ok()?.flatten() { let p = e.path(); if p.is_dir() { dirs.push(p); } else if p.extension().is_some_and(|x| x == "rs") { l.push(p); } } }
     l.sort();
@@ -199,9 +203,12 @@ fn one(exe: &Path, target: &'static Target, src: &Path, bare: bool, (name, editi
     if bare { c.arg("--no-checks"); }
     c.arg("--remap-path-prefix").arg(format!("{}=/rustc/{}/library", lib.display(), head().1));
     if let Some(p) = on { c.args(["--image", p]); }
-    let r = root(&lib, at).ok_or_else(|| format!("no `{at}` in `{}`", lib.display()))?;
+    let own = at.is_empty().then(|| to.with_extension(format!("{}-1", std::process::id())));
+    let r = match &own { Some(p) => { std::fs::write(p, MACROS).map_err(|e| format!("cannot write to `{}`: {e}", p.display()))?; p.clone() } None => root(&lib, at).ok_or_else(|| format!("no `{at}` in `{}`", lib.display()))? };
     c.args(args).arg(r).arg("-o").arg(to).env("STD_ENV_ARCH", target.name.split('-').next().unwrap());
-    let o = c.output().map_err(|e| format!("cannot run `{}`: {e}", exe.display()))?;
+    let o = c.output();
+    if let Some(p) = own { let _ = std::fs::remove_file(p); }
+    let o = o.map_err(|e| format!("cannot run `{}`: {e}", exe.display()))?;
     if !o.status.success() { return Err(format!("the real {name} does not compile\n{}", String::from_utf8_lossy(&o.stderr).lines().take(8).collect::<Vec<_>>().join("\n"))); }
     Ok(())
 }

@@ -4,7 +4,7 @@
 # Everything is under ~/src/derust/target/upstream: rust/ (copy of the parts of ~/3rdparty/rust that are read), ext/ (gccrs, reference), bin/, tmp/.
 set -e; cd "$(dirname "$0")/.."; . tools/host.sh; put_locks; sha=$(git rev-parse --short "$1^{commit}"); shift
 U=src/derust/target/upstream; tool=tool-$sha-$$; ssh $host "mkdir -p ~/$U/rust ~/$U/bin ~/$U/tmp ~/$U/$tool" # a place for each run: branches have their own runner and baseline
-(cd "${RUST_SRC:-$HOME/3rdparty/rust}" && rsync -a --relative tests/ui tests/crashes tests/auxiliary/rust_test_helpers.c compiler/rustc_feature/src library/{core,alloc,std}/src/lib.rs src/tools/miri/tests/pass compiler/rustc_codegen_cranelift/example compiler/rustc_codegen_gcc/tests/run LICENSE-MIT LICENSE-APACHE COPYRIGHT "$host:$U/rust/")
+(cd "${RUST_SRC:-$HOME/3rdparty/rust}" && rsync -a --relative tests/ui tests/crashes tests/auxiliary compiler/rustc_feature/src library/{core,alloc,std}/src/lib.rs src/tools/miri/tests/pass compiler/rustc_codegen_cranelift/example compiler/rustc_codegen_gcc/tests/run LICENSE-MIT LICENSE-APACHE COPYRIGHT "$host:$U/rust/")
 rsync -a --relative ./tools/upstream* ./tests/upstream "$host:$U/$tool/"
 ssh $host "test -x ~/$U/bin/derust-$sha" || git archive --prefix="src-$sha/" "$sha" core | ssh $host "tar x -C ~/$U/bin"
 info="$(git rev-parse "$sha" | cut -c1-12) $(git log -1 --format=%cI "$sha") $(git rev-parse --abbrev-ref HEAD)"

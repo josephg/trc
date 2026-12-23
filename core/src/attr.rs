@@ -127,6 +127,7 @@ pub fn other(g: &G, p: u32, end: u32, r: &mut u32) {
     match n {
         "test" | "ignore" | "should_panic" if *g.testing => g.tests.lock().unwrap().push((p, match n { "test" => 0, "ignore" => 1, _ => 2 })),
         "bench" if *g.testing && g.real_std("rt", "lang_start", 1).is_some() => g.tests.lock().unwrap().push((p, 4)),
+        "proc_macro" | "proc_macro_attribute" | "proc_macro_derive" if *g.procmac => { if n == "proc_macro_derive" { mac_name(g, p); } g.tests.lock().unwrap().push((p, match n { "proc_macro" => 16, "proc_macro_attribute" => 32, _ => 48 })); }
         // Without `--test` these fns do not exist.
         "test" | "bench" | "test_case" => *r |= OFF,
         "no_mangle" | "export_name" | "link_name" => { if n != "no_mangle" && str_bytes(g.lit(value(g, p, end)), 0).contains(&0) { fail(p, format!("`{n}` may not contain null characters")); } *r |= SYMBOL; }
@@ -766,7 +767,39 @@ fn fn_behind(g: &G, mut p: u32) -> Option<u32> {
     if g.tok(p) == k::LT { p = g.skip_angles(p); }
     (g.tok(p) & 63 == k::LP).then_some(p)
 }
+/// `proc_macro_derive(Name, attributes(a, b))` at `p`.
+fn mac_name(g: &G, p: u32) -> (String, Vec<String>) {
+    if g.tok(p + 1) & 63 != k::LP { fail(p, "malformed `proc_macro_derive` attribute input"); }
+    let id = |q: u32, what: &str| { let t = g.tok(q); if t & 63 == k::IDENT { g.name(t >> 6).to_string() } else if t & 63 == k::KW { fail(q, format!("`{}` cannot be a name of {what}", g.name(t >> 6))) } else { fail(p, "malformed `proc_macro_derive` attribute input") } };
+    let (name, end, mut l) = (id(p + 2, "derive macro"), p + 1 + (g.tok(p + 1) >> 6), vec![]);
+    let mut q = p + 3;
+    if g.tok(q) == k::COMMA { q += 1; }
+    if q < end {
+        if g.tok(q) & 63 != k::IDENT || g.name(g.tok(q) >> 6) != "attributes" || g.tok(q + 1) & 63 != k::LP { fail(p, "malformed `proc_macro_derive` attribute input"); }
+        let e = q + 1 + (g.tok(q + 1) >> 6);
+        q += 2;
+        while q < e { l.push(id(q, "derive helper attribute")); q += 1; if q < e && g.tok(q) != k::COMMA { fail(p, "malformed `proc_macro_derive` attribute input"); } q += 1; }
+        q = e + 1;
+        if g.tok(q) == k::COMMA { q += 1; }
+    }
+    if q != end { fail(p, "malformed `proc_macro_derive` attribute input"); }
+    (name, l)
+}
 impl G {
+    /// The macros that this crate of macros has, in the order of the source.
+    pub fn mac_fns(&self) -> Vec<MacFn> {
+        let g = self;
+        let mut at = g.tests.lock().unwrap().clone();
+        at.sort_unstable(); at.dedup();
+        let of: std::collections::HashMap<u32, u32> = (g.base.fns as usize..g.fns.len()).filter(|f| g.fns[*f].import == 0).map(|f| (g.fns[f].sig, f as u32)).collect();
+        at.iter().filter(|x| x.1 >= 16).filter_map(|&(p, what)| {
+            let what = what >> 4;
+            let Some(q) = fn_behind(g, p) else { fail(p, format!("the `#[{}]` attribute may only be used on bare functions", g.name(g.tok(p) >> 6))) };
+            let f = *of.get(&q)?;
+            let (name, helpers) = if what == 3 { mac_name(g, p) } else { (g.name(g.fns[f as usize].name).to_string(), vec![]) };
+            Some(MacFn { f, at: p, kind: what, name, helpers })
+        }).collect()
+    }
     /// The tests, sorted by name.
     pub fn test_fns(&self) -> Vec<TestFn> {
         let g = self;
@@ -774,7 +807,7 @@ impl G {
         at.sort_unstable(); at.dedup();
         let of: std::collections::HashMap<u32, u32> = (g.base.fns as usize..g.fns.len()).filter(|f| g.fns[*f].import == 0).map(|f| (g.fns[f].sig, f as u32)).collect();
         let mut l: Vec<TestFn> = vec![];
-        for &(p, what) in at.iter().filter(|x| x.1 & 3 == 0) {
+        for &(p, what) in at.iter().filter(|x| x.1 & 3 == 0 && x.1 < 16) {
             // It is not there if a `cfg` cuts it out.
             let Some(q) = fn_behind(g, p) else { continue }; let Some(&f) = of.get(&q) else { continue };
             let x = &g.fns[f as usize];

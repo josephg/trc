@@ -74,7 +74,7 @@ def flags(t):
         elif x.startswith('--crate-type'):
             if x[13:] in ('lib', 'rlib'): out += ['--crate-type', 'lib']
             elif x[13:] != 'bin': t.need.add('crate type ' + x[13:])
-        elif x.startswith('--extern') and (t.d['aux-build'] or t.d['aux-crate']): pass # `auxiliary` names them all
+        elif x.startswith('--extern') and (t.d['aux-build'] or t.d['aux-crate'] or t.d['proc-macro']): pass # `auxiliary` names them all
         elif x.startswith('--crate-name'): out.append(x)
         elif x.startswith(('-Cmetadata', '--remap-path')): out.append(x)
         elif x == '--test': out.append(x)
@@ -168,7 +168,7 @@ def compile_(t, src, args, sec=10, out=None):
     try: os.remove(out)
     except FileNotFoundError: pass
     r, o, e = run([A.cc, src, '-o', out, '-j', '1'] + (['--target', A.target] if A.cross else []) + ['--edition', '2021' if not t else t.edition if t.edition in ('2015', '2018', '2021') else '2024'] + A.cc_args + A.lib + args, os.path.dirname(src), sec)
-    e = e.decode('utf-8', 'replace'); first = e.strip().split('\n')[0]
+    e = e.decode('utf-8', 'replace'); l = e.strip().split('\n'); first = next((x for x in l if x.startswith('error: ')), l[0]) # macros may have printed something before
     if r is None: return 'hang', 'overflowed its stack, then ' * ('overflowed its stack' in e) + 'no end', None, 0, ''
     if r == 0: return 'ok', '', None, 0, ''
     if r == 1 and first.startswith('error: ') and 'internal' not in first[:20]:
@@ -183,18 +183,21 @@ SYNTAX = re.compile(r'^(expected|unexpected|unclosed|mismatched closing|untermin
 SAME = [(re.compile(a), set(b.split())) for a, b in (('break or continue', 'E0267 E0268 E0767'), ('invalid left', 'E0067 E0070 E0368'), ('expected pattern', 'E0532'), ('expected fields in pattern', 'E0533 E0769'),
     ('expected struct', 'E0532 E0533 E0574 E0164'), ('expected function', 'E0618'), ('expected an array or slice', 'E0529'), ('expected constant in pattern', 'E0532 E0533'), ('expected tuple', 'E0532'))]
 MISSING = re.compile(r'^unsupported|^calls are not allowed in const|^expected ABI string|^expected scalar value|cannot be compared$|^unsupported operation in constant')
+def real_std(): return '--std real' in ' '.join(A.cc_args)
 def auxiliary(t, shim):
     """Builds the crates that a test needs. (their options, None) or (None, (status, message))"""
     d = os.path.join(A.dir, 'aux'); shutil.rmtree(d, ignore_errors=True); os.mkdir(d)
     done = {}
     def build(t, top):
         out = []
-        for x in t.d['aux-build'] + t.d['aux-crate']:
+        for x in t.d['aux-build'] + t.d['aux-crate'] + (t.d['proc-macro'] if real_std() else []):
             alias, _, f = x.rpartition('='); alias = alias.split(':')[-1]
             p = os.path.normpath(os.path.join(top, f.strip()))
             if p not in done:
                 done[p] = None; u = load(p, f, t.rev if t.rev and re.search(r'//@\s*revisions:.*\b' + re.escape(t.rev) + r'\b', open(p, errors='replace').read()) else None); u.need = set(); args = flags(u)
-                if u.d['proc-macro'] or re.search(r'crate_type\s*=\s*"proc-macro"|^\s*extern crate proc_macro', u.src, re.M): return ('gap', 'proc macros')
+                if not real_std() and (u.d['proc-macro'] or re.search(r'crate_type\s*=\s*"proc-macro"|^\s*extern crate proc_macro', u.src, re.M)): return ('gap', 'proc macros')
+                macro = x in t.d['proc-macro'] or re.search(r'crate_type\s*=\s*"proc-macro"', u.src)
+                types = ['proc-macro', '--extern', 'proc_macro'] if macro else ['lib']
                 if u.skip: return ('skip', u.skip)
                 m = re.search(r'^\s*#!\[crate_name\s*=\s*"(\w+)"', u.src, re.M); name = m.group(1) if m else os.path.basename(p)[:-3].replace('-', '_')
                 deps = build(u, top)
@@ -207,7 +210,7 @@ def auxiliary(t, shim):
                     new = upstream_shim.apply(u.src)
                     if new is not None: src = os.path.join(d, f'shim{len(done)}.rs'); open(src, 'w', encoding='utf-8', errors='surrogateescape', newline='').write(new)
                 lib = os.path.join(d, f'{len(done)}-{name}')
-                kind, msg, line, *_ = compile_(u, src, args + ['--crate-type', 'lib', '--crate-name', name] + deps, out=lib)
+                kind, msg, line, *_ = compile_(u, src, args + ['--crate-type', *types, '--crate-name', name] + deps, out=lib)
                 if kind != 'ok': return ('gap' if kind == 'error' else 'wrong-' + kind, f'in {os.path.basename(p)}: {msg}')
                 done[p] = (name, lib)
             if done[p] is None: return ('gap', 'crates in a circle')
@@ -233,7 +236,7 @@ def other_stdout(t, o):
     return thread(open(p, 'rb').read()) != thread(o)
 def judge(t, src, args, shim=False):
     """(status, message)"""
-    if t.d['aux-build'] or t.d['aux-crate']:
+    if t.d['aux-build'] or t.d['aux-crate'] or t.d['proc-macro'] and real_std():
         ext, bad = auxiliary(t, shim)
         if bad: t.where = (None, 0); return bad
         args = args + ext
@@ -335,7 +338,7 @@ def case(path, name, rev):
         if A.kind == 'miri': t.flags += ['--cfg', 'miri']
     t.need = set(); args = flags(t); gates(t, *UN)
     if t.d['aux-bin'] or t.d['aux-codegen-backend']: t.need.add('other crates (aux-build)')
-    if t.d['proc-macro']: t.need.add('proc macros')
+    if t.d['proc-macro'] and not real_std(): t.need.add('proc macros')
     if 'needs-unwind' in t.d and not unwinds(): t.need.add('unwinding (catch_unwind, drops after a panic)')
     if t.mode == 'any':
         kind, msg, line, *_ = compile_(t, path, args)

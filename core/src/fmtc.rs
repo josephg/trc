@@ -498,7 +498,36 @@ impl Fx<'_> {
             let gv = self.fresh_on(f.ret, 1);
             self.call_end(of(if t.flags & 4 != 0 { "derust_bench" } else { "derust_test" }), base, ND, gv, NONE);
         }
-        let run = of("derust_run");
+        self.start_with(of("derust_run"), args, start);
+    }
+    /// The program of a crate of macros: see `lib/pm_main.rs`.
+    pub(super) fn macros(&mut self, args: &[E]) {
+        let (g, base) = (self.g, self.args.len());
+        let m = g.crates.iter().find(|c| c.name == "derust_macros" && c.metadata == "std").map_or(0, |c| c.root);
+        let of = |n: &str| di(g.syms.find(n).map_or(0, |n| g.lookup(m, n, 1)));
+        let l = g.mac_fns();
+        let mut t = String::from("derust proc-macro 1\n");
+        for x in &l { t += ["", "bang ", "attribute ", "derive "][x.kind as usize]; t += &x.name; for h in &x.helpers { t.push(' '); t += h; } t.push('\n'); }
+        let n = self.imm(t.len() as i64);
+        t.push('\0');
+        let o = g.obj(Obj { unset: vec![], bytes: t.into_bytes(), relocs: vec![], align: 16, cst: false, own: NONE, var: false, val: false });
+        self.push_arg(E::new(t::STR | REF << 24, F(mk(OBJ, o), n)));
+        self.call_end(of("table"), base, ND, 0, NONE);
+        for x in &l {
+            let ty = self.mkfndef(x.f, g.intern_tuple(&[]));
+            // For a generic parameter: by address, though there is nothing.
+            let l = self.newlocal(ty, MEM);
+            self.push_mem(mk(ADDR, l), ty);
+            self.text_arg(x.name.as_bytes());
+            let gv = self.fresh_on(ty, 1);
+            self.call_end(of(["", "bang", "attribute", "derive"][x.kind as usize]), base, ND, gv, NONE);
+        }
+        let Some(start) = g.real_std("rt", "lang_start", 1) else { self.err("unsupported: a crate of macros without the real std") };
+        self.start_with(of("serve"), args, di(start));
+    }
+    /// `lang_start(run, argc, argv, 0)`.
+    fn start_with(&mut self, run: usize, args: &[E], start: usize) {
+        let (g, base) = (self.g, self.args.len());
         let ty = self.mkfndef(run as u32, g.intern_tuple(&[]));
         let e = self.reify(E::new(ty, V::Unit));
         self.push_arg(e);
