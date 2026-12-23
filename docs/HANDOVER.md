@@ -148,7 +148,6 @@ with `tools/leaf.sh OLD,NEW ..`. Plain builds are only for quick iteration; neve
 - Serial phases left on r1m, ms: consts ~4.8, fields and discriminants ~2.7, lists of trait impls ~1.2. Items, imports and impl headers are parallel (EXPERIMENTS 28).
 
 ## Known gaps and bugs
-- **Wrong code**: in `p.s[i]`, `(*p.r)[i]`, `x.s[i]`, `(*p[1])[i]`, `(&&T).b[i]` whose index changes `p` or `x`, rustc loads what lies between the variable and the element after `i`, we before (`fx.rs`, `index`; `lazy_base` handles only `r[i]`; `p.b[i]` without a load between is right). E.g. `p.s[(g(p.a, { p = q; 0 }) & 3) as usize]`. `tools/regfuzz.py` leaves such programs out (`Gen.fixed`); take that away when it is fixed.
 - Several crates: what waits is listed in docs/design/crates.md, "As built". Not rejected: `non_exhaustive` for users of a crate, duplicate `no_mangle` statics.
 - Each use of a method that is built in (`clone` of a primitive) as a fn pointer makes a new fn, so two such pointers differ.
 - Attributes: SPEC 4.5, code in `attr.rs`. `#[cfg]` that removes the first element of a tuple, `no_main`, `no_implicit_prelude`, `link_section`: unsupported.

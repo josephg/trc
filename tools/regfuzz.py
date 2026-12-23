@@ -4,7 +4,6 @@ Random programs that press the register allocator and the addresses that wait: 1
 references and locals that change inside arguments, indices and operators; many live values, floats among them; divisions and shifts by variables; copies
 of structs and calls with 0 to 12 arguments between; loops and blocks that `break` with a value. Nothing panics and `usize` only counts, so that one
 answer, that of rustc (where release differs from debug, there is a note), holds for all targets.
-Not covered: an index that changes the variable it is an index into, which is known to be wrong (`Gen.fixed`, docs/HANDOVER.md).
 Many programs go into one file, each a module: rustc is what takes the time. What rustc rejects is left out and counted.
 --save DIR keeps the answers, --expect DIR takes them from there instead of asking rustc (the same -s, -n and -b): for a Mac without load.
 --reduce SEED[:FN] cuts the program down as long as COMPILER still gets it wrong. `--cc rustc` compares rustc with optimisations to rustc without."""
@@ -124,20 +123,21 @@ class Gen:
             for q in s.paths(T, t):
                 if v == s.no and len(q) < 2: continue
                 deref = isinstance(T, tuple) and T[0] in 'RQLK'
-                if write and v in s.fixed: continue
                 if write and not ((T[0] == 'P' or m) and s.owned(T, q)): continue
                 if ref and not (T[0] != 'P' and (deref or not m and dep == 0)): continue
-                c.append((v, T, q))
+                c.append((v, T, q, m))
         if not c: return None
         c = [x for x in c if x[0] == s.want] or c
-        v, T, q = r.choice(c); e = [v]
+        v, T, q, m = r.choice(c); e = [v]
         s.uses.add(v)
-        s.fixed.append(v) # an index must not change what it is an index into: rustc reads `p` in `p.s[i]` after `i`, we before it
         for x in q:
             if x == '*': e = ['(*', *e, ')']
-            elif isinstance(x, int): e = [*e, '[', s.index(x, d - 1), ']']
+            elif isinstance(x, int):
+                # The index may change what it is an index into: what lies between is read after it.
+                if d > 0 and m and r.random() < .12: e = [*e, '[({ ', *s.change([v], r.choice(INTS), d - 1), f' }} & {x}) as usize]']
+                else: e = [*e, '[', s.index(x, d - 1), ']']
             else: e = [*e, x]
-        s.fixed.pop(); return N(t, *e)
+        return N(t, *e)
     def owned(s, T, q):
         if T[0] == 'P': T = T[1]; q = q[1:]
         for x in q:
@@ -246,7 +246,7 @@ class Gen:
     # ---- statements
     def assign(s, d):
         """A variable gets a new value: often a reference."""
-        r = s.r; c = [(v, T) for v, T, m, dep in s.vars if m and T != 'usize' and v not in s.fixed]
+        r = s.r; c = [(v, T) for v, T, m, dep in s.vars if m and T != 'usize']
         w = [x for x in c if x[1][0] in 'RL']
         if not c: return None
         if s.hot and r.random() < .9: c = w = [x for x in c if x[0] in s.hot] or c
@@ -278,7 +278,7 @@ class Gen:
             v = s.id('w'); u = r.choice(['u128', 'u32']); x = s.ex(('O', u), d - 1); s.vars.append((v, u, False, s.depth)); e = N('s', 'match ', N(('O', u), '(', x, ')'), f' {{ Some({v}) => {{ ', s.inner(n + 1, d), '} None => { ', s.inner(n, d), '} } ')
         s.depth -= 1; del s.vars[n:]; return e
     def fn(s, i):
-        r = s.r; s.uses = set(); s.hot = []; s.fixed = []; s.want = s.no = None; s.depth = 0; lean = r.random() < .4; s.left = r.choice([12, 20, 30] if lean else [40, 80, 150, 250]); s.flat = lean and r.random() < .7
+        r = s.r; s.uses = set(); s.hot = []; s.want = s.no = None; s.depth = 0; lean = r.random() < .4; s.left = r.choice([12, 20, 30] if lean else [40, 80, 150, 250]); s.flat = lean and r.random() < .7
         ps = [s.ptype() for _ in range(r.randint(1, 7))] + ['u64', 'u32']; r.shuffle(ps)
         s.vars = [(f'p{j}', T, r.random() < .5, 0) for j, T in enumerate(ps)]; b = []
         head = f"#[inline(never)] unsafe fn f{i}<'a>(" + ', '.join(f'{v}: {s.name(T)}' for v, T, m, _ in s.vars) + ') -> u64 { ' + ''.join(f'let mut {v} = {v}; ' for v, _, m, _ in s.vars if m)
