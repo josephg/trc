@@ -2195,6 +2195,9 @@ impl G {
     /// Is module `m` one of our core?
     #[inline]
     pub fn in_core(&self, m: u32) -> bool { m.wrapping_sub(self.core.0) < self.core.1 }
+    /// Or of the real alloc or std, or of a crate that they use? Then its code is that of the library, however the program is made.
+    #[inline]
+    pub fn in_lib(&self, m: u32) -> bool { m < self.old.modules || self.in_core(m) }
     /// May a program not name `sym` of module `m`, or that module itself (`NONE`)? Without its feature `core::intrinsics` has only what was stable before it.
     #[cold]
     pub fn gated(&self, m: u32, sym: u32) -> bool { m == *self.intrm && (sym == NONE || !matches!(self.name(sym), "transmute" | "copy" | "copy_nonoverlapping" | "write_bytes")) && self.syms.find("core_intrinsics").is_none() }

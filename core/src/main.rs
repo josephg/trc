@@ -511,7 +511,7 @@ fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops
         if *g.mac.procs { g.note_foreign(); }
         let n = |l: usize| l as u32;
         *g.base.get_mut() = image::Base { fns: n(g.fns.len()), consts: n(g.consts.len()), adts: n(g.adts.len()), aliases: n(g.aliases.len()), traits: n(g.traits.len()), timpls: n(g.timpls.len()), tys: n(g.tys.len()), atys: n(g.atys.len()), bounds: n(g.bounds.len()), macs: n(g.mac.list.len()), objs: n(g.objs.len()).max(1), insts: n(g.insts.len()), clos: n(g.clos.len()), kinsts: n(g.kinsts.len()), cuts: n(g.files.cuts.len()), tok: at.toks as u32, xtok: g.mac.xnext.0.load(Relaxed) as u32, dr: base.as_ref().is_some_and(|b| b.drops()) };
-        g.old.get_mut().making = making;
+        g.old.get_mut().making = making; if making { g.old.get_mut().modules = u32::MAX; }
         // No code of an image fits if the program is made otherwise.
         if o.opt.has(opt::WRAP) || !o.asserts { g.old.mask.fetch_or(pre::CHECKS, Relaxed); }
         if !o.pre || !o.loud { g.old.mask.fetch_or(pre::ALL, Relaxed); }

@@ -209,7 +209,7 @@ impl Fx<'_> {
     pub(super) fn binds(&mut self, n: u32) -> bool { self.g.patsym.raw_get(n) & 1 == 0 || self.no_const(n) }
     #[cold]
     #[inline(never)]
-    fn no_const(&mut self, n: u32) -> bool { self.g.in_core(self.module) && !matches!(dk(self.scoped(self.module, n, 1)), d::CONST | d::CTOR | d::VARIANT) }
+    fn no_const(&mut self, n: u32) -> bool { self.g.in_lib(self.module) && !matches!(dk(self.scoped(self.module, n, 1)), d::CONST | d::CTOR | d::VARIANT) }
     fn no_shadow(&mut self, q: u32, n: u32) { if self.g.patsym.raw_get(n) & 1 != 0 && matches!(dk(self.scoped(self.module, n, 1)), d::CONST | d::CTOR | d::VARIANT) { fail(q, "match bindings cannot shadow constants, statics, unit structs or variants"); } }
     /// `&pat` or `&mut pat` for a value of unknown type.
     #[cold]

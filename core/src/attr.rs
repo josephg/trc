@@ -489,8 +489,8 @@ impl G {
             if f & OWN != 0 { fail(x.sig, "unsupported: this names a static of the program"); }
             if self.fns[f as usize].cabi != x.cabi { fail(x.sig, "unsupported: this names a fn of the program that has another ABI"); }
             let old = std::mem::replace(&mut self.fns.at(i).import, f | OWN);
-            // Its code is not there yet: `Walk::far` sees to that, but on wasm.
-            if old != f | OWN && i < self.base.fns as usize && f < self.base.fns && self.target.arch == crate::target::Arch::Wasm32 { self.old.mask.fetch_or(crate::pre::ALL, Relaxed); }
+            // Its code is not there yet: `Walk::far` sees to that, but on wasm; and x86-64 calls what is C's through a slot, which is another instruction.
+            if old != f | OWN && i < self.base.fns as usize && f < self.base.fns && match self.target.arch { crate::target::Arch::Wasm32 => true, crate::target::Arch::X64 => x.cabi, _ => false } { self.old.mask.fetch_or(crate::pre::ALL, Relaxed); }
         }
         for i in 0..nc {
             let x = self.consts.at(i);

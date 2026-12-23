@@ -493,7 +493,7 @@ impl Image {
             let (p, im) = (m.head.pre.map(|x| cut(m.map, x)), list::<u64>(cut(m.map, m.head.pre[17])));
             g.take(std::array::from_fn(|i| p[i]), crate::pre::Raw { code: p[10], relocs: p[11], parts: p[12], rec: p[13], files: list(p[14]), sigs: p[15], isigs: p[16], unw: [p[19], p[20], p[21]] });
             g.instmap.stand_on(std::iter::once(std::array::from_fn(|i| &im[m.head.iparts[i] as usize] as *const u64)));
-            g.old.get_mut().nsym = m.head.nsym as u32;
+            (g.old.get_mut().nsym, g.old.get_mut().modules) = (m.head.nsym as u32, m.head.bound[0] as u32);
             g.report.store(m.head.report as u32, Relaxed);
             g.kmap.stand_on(std::iter::once([list::<u64>(p[18]).as_ptr()]));
             for (x, i) in g.uws.iter().zip(m.head.uws) { x.store(i as u32, Relaxed); }
