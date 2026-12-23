@@ -23,7 +23,7 @@ ssh "$host" "bash -s -- $sha $tool $min $jobs $(printf %q "$only")" <<'R'
 set -e; D=~/src/derust; cd $D/target/fuzzall; sha=$1 tool=$2 min=$3 jobs=$4 only=$5; run=$(date +%m%d-%H%M%S)-$sha
 # As long as this run holds these locks, no other one takes its compiler and tools away; the time of the last use is for those that do not know of the locks.
 mkdir -p use; exec 7> use/$sha 8> use/$tool; flock -s 7; [ $sha = $tool ] || flock -s 8; touch bin/$sha bin/$tool; [ -e bin/$sha/tools ] && [ -e bin/$tool/tools ] || { echo "bin/$sha was just removed: start again"; exit 1; }
-export CARGO_HOME=$D/target/cargo-home TMPDIR=$D/target/tmp PATH=$HOME/.cargo/bin:$PATH PYTHONDONTWRITEBYTECODE=1
+export CARGO_HOME=$D/target/cargo-home TMPDIR=$D/target/tmp PATH=$HOME/.cargo/bin:$PATH PYTHONDONTWRITEBYTECODE=1; [ ! -d $D/target/rust-src/library ] || export RUST_SRC=$D/target/rust-src
 f() { python3 bin/$tool/tools/fuzzall.py --cc bin/$sha/core/target/release/derust --dir . --run $run --commit $sha --only "$only" "$@"; }
 # The builds are part of the first round: one place in the queue is enough for both.
 cat > $TMPDIR/$run.sh <<'S'
