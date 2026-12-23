@@ -66,7 +66,7 @@ impl Fx<'_> {
             _ => {}
         }
         if fun.intr >= intr::OLOAD && fun.intr != intr::OTHER { self.ord_lint(fun.intr); return None; }
-        if fun.intr > intr::TRANSMUTE && self.g.in_core(fun.module) && !self.g.in_core(self.module) && !matches!(self.g.name(fun.name), "copy" | "copy_nonoverlapping" | "write_bytes") && self.g.syms.find("core_intrinsics").is_none() && !self.g.owned.load(std::sync::atomic::Ordering::Relaxed) {
+        if fun.intr > intr::TRANSMUTE && self.g.in_core(fun.module) && !self.g.in_lib(self.module) && !matches!(self.g.name(fun.name), "copy" | "copy_nonoverlapping" | "write_bytes") && !self.g.writes("core_intrinsics") && !self.g.owned.load(std::sync::atomic::Ordering::Relaxed) {
             self.err(format!("use of unstable library feature `core_intrinsics`: `{}`", self.g.name(fun.name)));
         }
         if fun.intr == intr::OTHER { return None; }
@@ -259,7 +259,7 @@ impl Fx<'_> {
         while q + 2 < end && g.tok(q + 1) == k::PATH { q += 2; }
         if q >= end || g.tok(q) & 63 != k::IDENT || q + 1 != end && g.tok(q + 1) != k::COMMA { return; }
         let bad: &[&str] = match what { intr::OSTORE => &["Acquire", "AcqRel"], intr::OFENCE => &["Relaxed"], _ => &["Release", "AcqRel"] };
-        if !bad.contains(&g.name(g.tok(q) >> 6)) || g.syms.find("invalid_atomic_ordering").is_some() { return; }
+        if !bad.contains(&g.name(g.tok(q) >> 6)) || g.writes("invalid_atomic_ordering") { return; }
         fail(q, match what {
             intr::OLOAD => "atomic loads cannot have `Release` or `AcqRel` ordering",
             intr::OSTORE => "atomic stores cannot have `Acquire` or `AcqRel` ordering",

@@ -376,7 +376,7 @@ pub struct G {
     /// Bounds on the parameters of associated types in impls: impl, item.
     pub wheres: Mutex<Vec<(u32, u32, Vec<Bound>)>>,
     /// Bounds written with `for<'a>`.
-    pub binders: Mutex<Vec<Bound>>,
+    pub binders: Mutex<Vec<Bound>>, /** see cond.rs */ pub cmarks: Mutex<Vec<(u32, bool, Bound)>>, /** What `#[stable]` and `#[unstable]` say of features: 1 for an unstable one, 2 for one that implies another; since when, or that; where. */ /** The attributes about lints: name and end. */ pub lintat: Mutex<Vec<(u32, u32)>>, pub stabs: Mutex<Vec<(String, u8, Vec<u8>, u32)>>,
     /// Bounds on types without parameters, see `Fx::closed_bounds`.
     pub flats: Mutex<Vec<(u32, Bound)>>,
     /// With `--test`; then: the attributes `test` (0), `ignore` (1) and `should_panic` (2), and where they are.
@@ -1754,7 +1754,7 @@ impl G {
     /// Does a bound begin at `q` that takes `Sized` away: `?Sized`, or one of the traits above it in the hierarchy, which only core and programs with a feature name?
     pub fn relaxing(&self, q: u32) -> bool {
         let t = self.tok(q);
-        t == crate::lex::odd::QUEST || t & 63 == k::IDENT && matches!(t >> 6, crate::lex::s::POINTEE_SIZED | crate::lex::s::META_SIZED) && (crate::inside() || !self.own(q) || self.syms.find("sized_hierarchy").is_some())
+        t == crate::lex::odd::QUEST || t & 63 == k::IDENT && matches!(t >> 6, crate::lex::s::POINTEE_SIZED | crate::lex::s::META_SIZED) && (crate::inside() || !self.own(q) || self.writes("sized_hierarchy"))
     }
     /// What is at the end of values of the (global) type `t`, no pointer: `SIZED`, `LEN_TAIL`, `DYN_TAIL`, or `OPEN_TAIL` if that depends on an argument.
     #[inline]
@@ -2330,13 +2330,20 @@ impl G {
     pub fn bare(&self, mut m: u32) -> bool { loop { let x = &self.modules[m as usize]; if x.bare { return true; } if x.parent == 0 { return false; } m = x.parent; } }
     /// Is module `m` one of our core?
     #[inline]
+    /// Does this crate have the feature `n`? Once its attributes are read.
+    #[cold]
+    pub fn feature(&self, n: &str) -> bool { self.mac.named.lock().unwrap().iter().any(|x| self.name(*x) == n) }
+    /// Has this crate the name `n` in it, say of a feature or a lint? It is not looked at where.
+    #[cold]
+    pub fn writes(&self, n: &str) -> bool { self.syms.find(n).is_some_and(|n| self.old.nsym == 0 || self.old.making || n >= self.old.nsym || self.wrote(n)) }
+    pub fn wrote(&self, n: u32) -> bool { self.files.cuts[self.base.cuts as usize..].iter().any(|c| self.toks_at(c.base, c.base + c.n).contains(&tok(k::IDENT, n))) }
     pub fn in_core(&self, m: u32) -> bool { m.wrapping_sub(self.core.0) < self.core.1 }
     /// Or of the real alloc or std, or of a crate that they use? Then its code is that of the library, however the program is made.
     #[inline]
     pub fn in_lib(&self, m: u32) -> bool { m < self.old.modules || self.in_core(m) }
     /// May a program not name `sym` of module `m`, or that module itself (`NONE`)? Without its feature `core::intrinsics` has only what was stable before it.
     #[cold]
-    pub fn gated(&self, m: u32, sym: u32) -> bool { m == *self.intrm && (sym == NONE || !matches!(self.name(sym), "transmute" | "copy" | "copy_nonoverlapping" | "write_bytes")) && self.syms.find("core_intrinsics").is_none() }
+    pub fn gated(&self, m: u32, sym: u32) -> bool { m == *self.intrm && (sym == NONE || !matches!(self.name(sym), "transmute" | "copy" | "copy_nonoverlapping" | "write_bytes")) && !self.writes("core_intrinsics") }
     /// The module around module `x`; 0 for a root.
     pub fn up(&self, x: Def) -> Def { match self.modules[self.real(di(x) as u32) as usize].parent { 0 => 0, p => mkdef(d::MOD, self.real(p)) } }
     /// First segment of a path (type namespace), handling crate/self/super. What is neither in the module nor primitive is a crate.

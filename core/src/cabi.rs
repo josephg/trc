@@ -124,7 +124,7 @@ pub fn check(g: &G) {
         if !f.cabi { continue; }
         let l = g.tylist.slice(f.params as usize, f.nparams as usize);
         if f.body == 0 {
-            if l.iter().chain([&f.ret]).any(|t| g.vector(*t).is_some()) && g.syms.find("simd_ffi").is_none() { fail(f.sig, "use of a SIMD type in FFI is highly experimental and may result in invalid code"); }
+            if l.iter().chain([&f.ret]).any(|t| g.vector(*t).is_some()) && !g.writes("simd_ffi") { fail(f.sig, "use of a SIMD type in FFI is highly experimental and may result in invalid code"); }
             continue;
         }
         if !crate::inside() { no_soft(g, f.sig, l, f.ret); }

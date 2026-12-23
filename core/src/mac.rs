@@ -1647,7 +1647,7 @@ impl X<'_> {
             if s == e || !begins_expr(g.tok(s)) { fail(s, "expected expression"); }
             let x = (Skim { g, half: false, halfo: false, eq: false, cmp: false }).frag(fr::EXPR, s);
             // A lint; what follows counts for nothing.
-            if x != e && g.syms.find("incomplete_include").is_none() { fail(call, "include macro expected single expression in source"); }
+            if x != e && !g.writes("incomplete_include") { fail(call, "include macro expected single expression in source"); }
             e = x;
         }
         self.begin(call, GLOBAL, 0, &[0]);
