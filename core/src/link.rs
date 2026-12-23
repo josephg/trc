@@ -129,7 +129,7 @@ pub fn live<C: Gen>(g: &G, cgs: &[C], o: &Order, fnpos: &VArr<(u32, u32)>, fnobj
     // Nor for what need not be there (`name@`), nor for the unwinder's on a Mac, which are in the library that has all of `LIBC`.
     let sure = |n: &str| LIBC.contains(&n) || n.ends_with('@') || g.target.os == "macos" && n.starts_with("_Unwind_");
     if cells.values().all(|&c| sure(g.link_name_of(&g.consts[c as usize]))) && ext.iter().all(|&f| sure(g.link_name(&g.fns[f as usize]))) { return; }
-    let code: crate::HashMap<u32, u32> = fnobjs.iter().copied().collect();
+    let code: crate::HashMap<u32, u32, Bh> = fnobjs.iter().copied().collect();
     let (mut fns, mut insts, mut objs) = (vec![false; g.fns.len()], vec![false; o.ipos.len()], vec![false; g.objs.len()]);
     let mut todo = g.roots();
     for (on, l) in PARTS { if if on { o.unw } else { o.full } { todo.extend(l.iter().map(|&i| g.uws[i].load(Relaxed)).filter(|&x| x != NONE).map(|x| RINST | x)); } }
@@ -216,7 +216,7 @@ pub fn order<C: Gen>(g: &G, cgs: &[C], batches: &[Batch], fnpos: &VArr<(u32, u32
     }
     w.o
 }
-struct Walk<'g> { g: &'g G, fnpos: &'g VArr<(u32, u32)>, insts: *const Batch, miss: &'g mut Vec<u32>, /** Objects below it are of an image. */ base: usize, /** So many of `lits` are done. */ n: usize, code: crate::HashMap<u32, u32>, seen: Vec<bool>, o: Order }
+struct Walk<'g> { g: &'g G, fnpos: &'g VArr<(u32, u32)>, insts: *const Batch, miss: &'g mut Vec<u32>, /** Objects below it are of an image. */ base: usize, /** So many of `lits` are done. */ n: usize, code: crate::HashMap<u32, u32, Bh>, seen: Vec<bool>, o: Order }
 impl Walk<'_> {
     /// Most are known by now, or are ordinary fns of the program.
     #[inline]

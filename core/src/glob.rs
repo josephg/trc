@@ -200,6 +200,8 @@ pub mod intr { pub const SIZE: u8 = 1; pub const ALIGN: u8 = 2; pub const NEEDS_
     pub const WADD: u8 = 44; pub const WMUL: u8 = 46; pub const UADD: u8 = 47; pub const UMUL: u8 = 49; pub const OFFSET: u8 = 50; pub const ELEM: u8 = 51; pub const READ: u8 = 52; pub const TYPE_NAME: u8 = 53; pub const DISCR: u8 = 54; pub const OFLOW: u8 = 55; pub const UB: u8 = 56; /* `Location::caller`; `panic::locate`, which the linker makes; `panic::stop`: the end */ pub const CALLER: u8 = 245; pub const LOCATE: u8 = 246; pub const STOP: u8 = 247; pub const PANICF: u8 = 253; /** `unwind_::attempt`, which the linker makes. The number of `NAME`, which no fn has. */ pub const TRY: u8 = 236; pub const BEGIN: u8 = 235; pub const ENDS: u8 = 234;
     /// Only for lib/intrins.rs: is a constant being computed (by `SIZEOF`); the number of a variant.
     pub const CONSTS: u8 = 239; pub const NUMBER: u8 = 238; /* `write_box_via_move`: `import` is the fn with its body */ pub const TWIN: u8 = 237;
+    // `NonNull` and `Unique` of the real core, structs of one word: the word passes on, is read behind a reference, moves by so many elements, is compared.
+    pub const WORD: u8 = 60; pub const WORDAT: u8 = 61; pub const WORDADD: u8 = 62; pub const WORDEQ: u8 = 63;
     // Not known, but looked at: `ord_lint`, those of `core::intrinsics` that only programs with a feature may name.
     pub const OLOAD: u8 = 240; pub const OSTORE: u8 = 241; pub const OCAS: u8 = 242; pub const OUPDATE: u8 = 243; pub const OFENCE: u8 = 244; pub const OTHER: u8 = 254;
     pub const PER: u8 = 250; pub const FIXED: u8 = 251; /* only in `SIZEOF`: the size of a value is `PER` times the length, plus `FIXED` */
@@ -380,7 +382,7 @@ pub struct G {
     pub hc: Phase<bool>,
     /// Traits and the aliases that stand for them.
     pub stands: Phase<Vec<(u32, u32)>>,
-    /// Per type: `nd` + 1, or 0 if not known yet. One atomic byte; workers that race write the same.
+    /// Per type: `nd` + 1, or 0 if not known yet, in the lowest two bits; above them the same for `has_glue` and `cells`. One atomic byte; workers that race write the same.
     pub nds: VArr<u8>,
     /// The same for `inner`.
     pub inners: VArr<u32>,
@@ -413,7 +415,7 @@ pub struct G {
     pub arena: VArr<u64>,
     pub clos: VArr<Clo>,
     /// Objects that stand for the code of a fn: (object, `Reloc::target`).
-    pub fnobjs: Mutex<(Vec<(u32, u32)>, HashMap<u32, u32>)>, // object and target; the way back
+    pub fnobjs: Mutex<(Vec<(u32, u32)>, HashMap<u32, u32, Bh>)>, // object and target; the way back
     /// Objects that stand for the slot where the loader puts the address of a static from an `extern` block, and that static.
     pub cells: Mutex<Vec<(u32, u32)>>,
     /// Declared intrinsics without a body, see `collect::intrinsics`, and whether there were some.
@@ -833,9 +835,10 @@ impl G {
     #[inline(never)]
     fn exploding(&self, n: usize) {
         if self.mac.limit.load(Relaxed) > 128 { return; }
-        let mut by: HashMap<u32, Vec<Ty>> = HashMap::new();
         let at = self.base.insts as usize;
-        for i in (at..at + n).filter(|i| self.inst_depth(*i).load(Acquire) != 0) { let x = &self.insts[i]; if x.f >= NBF { by.entry(x.f).or_default().push(x.args); } }
+        let all = || (at..at + n).filter(|i| self.inst_depth(*i).load(Acquire) != 0).map(|i| &self.insts[i]).filter(|x| x.f >= NBF);
+        let mut by: HashMap<u32, usize, Bh> = Default::default();
+        for x in all() { *by.entry(x.f).or_default() += 1; }
         fn levels(g: &G, t: Ty, on: &HashSet<Ty>, memo: &mut HashMap<Ty, u32>) -> u32 {
             let t = t & BASE;
             if t < t::NPRIM || t & LOCAL != 0 { return 0; }
@@ -849,10 +852,10 @@ impl G {
             memo.insert(t, r);
             r
         }
-        let mut by: Vec<_> = by.into_iter().collect();
-        by.sort_unstable_by_key(|x| x.0);
-        for (f, l) in by {
-            if l.len() < n / 16 { continue; }
+        let mut by: Vec<_> = by.into_iter().filter(|x| x.1 >= n / 16).map(|x| x.0).collect();
+        by.sort_unstable();
+        for f in by {
+            let l: Vec<Ty> = all().filter(|x| x.f == f).map(|x| x.args).collect();
             let on: HashSet<Ty> = l.iter().flat_map(|a| self.tuple_of(*a).iter().map(|t| t & BASE)).filter(|t| *t >= t::NPRIM).collect();
             let mut memo = HashMap::new();
             if l.iter().any(|a| levels(self, *a, &on, &mut memo) >= 8) { self.halt.store(true, Relaxed); fail(self.ftok(f), "reached the recursion limit while instantiating a generic function"); }
@@ -993,7 +996,7 @@ impl G {
     #[inline]
     pub fn nd(&self, t: Ty) -> u8 {
         if mods(t) != 0 || t < t::NPRIM { return 0; }
-        match unsafe { AtomicU8::from_ptr(self.nds.raw().add(t as usize)).load(Relaxed) } { 0 => self.find_nd(t), x => x - 1 }
+        match unsafe { AtomicU8::from_ptr(self.nds.raw().add(t as usize)).load(Relaxed) } & 3 { 0 => self.find_nd(t), x => x - 1 }
     }
     #[inline]
     pub fn needs_drop(&self, t: Ty) -> bool { self.nd(t) == 2 }
@@ -1014,7 +1017,15 @@ impl G {
         } };
         DEPTH.set(DEPTH.get() - 1);
         // A closure may hold an opaque type, which is known only later.
-        if r != 1 || self.hasp(t) { unsafe { AtomicU8::from_ptr(self.nds.raw().add(t as usize)).store(r + 1, Relaxed); } }
+        if r != 1 || self.hasp(t) { unsafe { AtomicU8::from_ptr(self.nds.raw().add(t as usize)).fetch_or(r + 1, Relaxed); } }
+        r
+    }
+    /// `f()`, which says something about type `t`, kept in the two bits of `nds` from `at` on; not while impls are read, nor what a closure or a parameter may change.
+    fn once(&self, t: Ty, at: u8, f: impl FnOnce() -> bool) -> bool {
+        let x = unsafe { AtomicU8::from_ptr(self.nds.raw().add(t as usize)) };
+        match x.load(Relaxed) >> at & 3 { 0 => {} n => return n == 2 }
+        let r = f();
+        if *self.ready >= 3 && !self.hasp(t) && !self.hasc(t) { x.fetch_or((1 + r as u8) << at, Relaxed); }
         r
     }
     /// The value of `op::SIZEOF`: `what` it asks about `t`, as in `intr`.
@@ -1045,7 +1056,7 @@ impl G {
     pub fn unlike(&self, a: Ty, b: Ty) -> String { format!("cannot transmute between types of different sizes, or dependently-sized types: `{}` and `{}`", self.tyname(a), self.tyname(b)) }
     /// `needs_drop` in a program where no drop does anything, see `drop_impl`.
     #[cold]
-    pub fn has_glue(&self, t: Ty) -> bool { mods(t) == 0 && t >= t::NPRIM && match self.tys[t as usize] { Tk::Array(e, n) => n != 0 && self.has_glue(e), Tk::App(a, ..) if a == self.lang[La::MANUALLY as usize] || a == self.lang[La::MAYBE_UNINIT as usize] => false, _ => self.adt(t).is_some_and(|a| a.drop != 0) || !self.parts(t, |t| self.has_glue(t)).is_empty() } }
+    pub fn has_glue(&self, t: Ty) -> bool { mods(t) == 0 && t >= t::NPRIM && match self.tys[t as usize] { Tk::Array(e, n) => n != 0 && self.has_glue(e), Tk::App(a, ..) if a == self.lang[La::MANUALLY as usize] || a == self.lang[La::MAYBE_UNINIT as usize] => false, _ => self.adt(t).is_some_and(|a| a.drop != 0) || self.once(t, 2, || !self.parts(t, |t| self.has_glue(t)).is_empty()) } }
     /// How the inherent method `f` takes `self`: 0 by value, else the kind of reference.
     #[inline]
     pub fn by(&self, f: &Func) -> u32 { let t = self.tylist[f.params as usize]; if mods(t) == 0 || t == f.self_ty { 0 } else { self.deref(t).0 } }
@@ -1064,7 +1075,7 @@ impl G {
             Tk::Param(_) | Tk::Proj(..) => true,
             Tk::Array(e, n) => n != 0 && self.cells(e),
             Tk::App(a, ..) if a == self.lang[La::UNSAFE_CELL as usize] => true,
-            Tk::Struct(_) | Tk::Enum(_) | Tk::App(..) | Tk::Tuple(..) | Tk::Closure(..) => !self.parts(t, |t| self.cells(t)).is_empty(),
+            Tk::Struct(_) | Tk::Enum(_) | Tk::App(..) | Tk::Tuple(..) | Tk::Closure(..) => self.once(t, 4, || !self.parts(t, |t| self.cells(t)).is_empty()),
             _ => false,
         }
     }

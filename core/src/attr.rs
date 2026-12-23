@@ -53,7 +53,7 @@ pub const HINT: u32 = INERT;
 /// Before a fn: `#[inline(never)]` or `#[cold]`.
 pub const NEVER: u32 = DEFAULT;
 /// Before a trait: `#[marker]`, its impls may overlap.
-pub const OVERLAP: u32 = DEFAULT;
+pub const OVERLAP: u32 = HELPER;
 const _: () = assert!(LANGS.len() < 255);
 /// In `Adt::der`.
 pub const OPEN: u8 = 1 << 7;
@@ -160,6 +160,12 @@ pub fn other(g: &G, p: u32, end: u32, r: &mut u32) {
         "register_tool" => g.needs(p, crate::mac::TOOL),
         // Of a macro: `semiopaque` is what a `macro_rules!` is, `opaque` a `macro`.
         "rustc_macro_transparency" => { g.needs(p, crate::mac::RUSTC); match &str_bytes(g.lit(value(g, p, end)), 0)[..] { b"semiopaque" | b"semitransparent" | b"transparent" => *r |= SEMI, b"opaque" => {} _ => fail(p, "unsupported attribute `rustc_macro_transparency` with this value") } }
+        // The real core has no other name for these.
+        "rustc_diagnostic_item" if crate::inside() => if g.tok(p + 2) & 63 == k::STR {
+            let l = &str_bytes(g.lit(value(g, p, end)), 0)[..];
+            let l: &[u8] = match l { b"PartialEq" => b"partial_eq", b"Eq" => b"eq", b"IntoIterator" => b"into_iterator", b"Debug" | b"Default" | b"Hash" | b"Ord" | b"Result" => l, _ => return };
+            if let Some(i) = crate::glob::LANGS.iter().position(|x| x.as_bytes() == l) { *r |= (i as u32 + 1) << 16; }
+        }
         _ if IGNORED.contains(&n) => if let Some(x) = GATED.iter().find(|x| x.0 == n) { g.needs(p, x.1); }
         _ if n.strip_prefix("rustc_").is_some_and(|n| RUSTC_IGNORED.contains(&n)) => g.needs(p, crate::mac::RUSTC),
         // Of std: the fns that core and alloc call without knowing them, and what says nothing here or, for `linkage`, only to the linker.
@@ -167,6 +173,7 @@ pub fn other(g: &G, p: u32, end: u32, r: &mut u32) {
         "define_opaque" if lib => g.definers.lock().unwrap().push(p + 2),
         "linkage" if lib && &str_bytes(g.lit(value(g, p, end)), 0)[..] == b"extern_weak" => g.weaks.lock().unwrap().push(p),
         "alloc_error_handler" | "ffi_const" | "ffi_pure" | "linkage" | "panic_runtime" | "needs_allocator" | "needs_panic_runtime" | "default_lib_allocator" | "unstable_removed" if lib => {}
+        "lang" if lib => {}
         _ if lib && n.starts_with("rustc_") => {}
         _ if KNOWN.contains(&n) || n.starts_with("rustc_") => refuse(g, end, p, format!("unsupported attribute `{n}`")),
         // Of a derive, or a macro.
