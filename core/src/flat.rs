@@ -113,6 +113,7 @@ impl Flat {
                 op::COPY | op::FILL => { let e = i.a as usize; j.a = self.b.extra.len() as u32; self.b.extra.extend(&k.extra[e..e + 4]); if i.op == op::FILL { let n = self.b.extra.last_mut().unwrap(); if *n >= LEN { *n = LEN | f.ty(g, *n & !LEN); } } }
                 op::ACAS => { let e = i.b as usize; j.b = self.b.extra.len() as u32; self.b.extra.extend(&k.extra[e..e + 2]); }
                 op::CAST | op::ACONST | op::ACADDR | op::FNADDR => j.b = f.ty(g, i.b),
+                op::FCONST => (j.a, j.b) = (f.r(&self.map, i.a), f.r(&self.map, i.b)),
                 _ => {}
             }
             let (map, extra) = (&self.map, &mut self.b.extra);
