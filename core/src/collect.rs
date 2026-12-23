@@ -72,10 +72,10 @@ pub struct Chunk {
 #[derive(Clone, Copy)]
 pub struct Kid { pub tok: u32, pub name: u32, pub path: u32 }
 impl Chunk {
-    /// From the names and `#[path]`s of the modules in the file around its start to those around its end.
+    /// From the names (`NONE`: a block) and `#[path]`s of the modules in the file around its start to those around its end.
     pub fn around(&self, l: &mut Vec<(u32, u32)>) {
         let (mut m, mut new) = (self.end, vec![]);
-        while m & UP == 0 { new.push((self.mods[m as usize].name, self.paths.iter().find(|p| p.0 == m).map_or(NONE, |p| p.1))); m = self.mods[m as usize].parent; }
+        while m & UP == 0 { new.push((if self.mods[m as usize].block { NONE } else { self.mods[m as usize].name }, self.paths.iter().find(|p| p.0 == m).map_or(NONE, |p| p.1))); m = self.mods[m as usize].parent; }
         l.truncate(l.len().saturating_sub((m & !UP) as usize));
         l.extend(new.into_iter().rev());
     }
@@ -88,7 +88,7 @@ pub const MIDDLE: u8 = 0; pub const CRATE: u8 = 1; pub const FILE: u8 = 2; pub c
 struct Filled { pieces: Vec<Piece>, log: Vec<(u32, u32)>, /* the scope behind it */ head: u32, exports: Vec<(u32, u32, u32)>, /* see `Shared::made` */ made: Vec<(u32, u32, u32)>, leaks: bool }
 
 /// Walks item tokens, skipping bodies via bracket partners. Without `x` this is the walk of a chunk: macros stay holes, and nothing outside of it is written.
-pub struct Collect<'g> { g: &'g G, pub p: u32, m: u32, o: Piece, done: Vec<Piece>, mods: Vec<Module>, marks: Vec<Mark>, pub x: Option<Box<X<'g>>>, sc: Scope, /* see `fill` */ unsure: bool, /* the call that waited before, and its place in the scope */ again: (u32, u32), exports: Vec<(u32, u32, u32)>, order: u32, ended: Vec<Chunk>, paths: Vec<(u32, u32)>, /* bodies of the item being read: from .. to, fn + 1 or 0 */ bodies: Vec<(u32, u32, u32)>, /* see `Chunk::calls` */ calls: Vec<u32>, /* calls in bodies that make items: what has them becomes a hole */ force: Vec<u32>, made: Vec<(u32, u32, u32)>, start: u32, /* `#[link(wasm_import_module)]` of the `extern` block being read */ from: Option<u32>, /* `Func::inl` of the next fn, from its attributes */ inl: u8 }
+pub struct Collect<'g> { g: &'g G, /* levels out of the start of the chunk up to which there are blocks */ blocks: u32, pub p: u32, m: u32, o: Piece, done: Vec<Piece>, mods: Vec<Module>, marks: Vec<Mark>, pub x: Option<Box<X<'g>>>, sc: Scope, /* see `fill` */ unsure: bool, /* the call that waited before, and its place in the scope */ again: (u32, u32), exports: Vec<(u32, u32, u32)>, order: u32, ended: Vec<Chunk>, paths: Vec<(u32, u32)>, /* bodies of the item being read: from .. to, fn + 1 or 0 */ bodies: Vec<(u32, u32, u32)>, /* see `Chunk::calls` */ calls: Vec<u32>, /* calls in bodies that make items: what has them becomes a hole */ force: Vec<u32>, made: Vec<(u32, u32, u32)>, start: u32, /* `#[link(wasm_import_module)]` of the `extern` block being read */ from: Option<u32>, /* `Func::inl` of the next fn, from its attributes */ inl: u8 }
 /// Lists the items in the chunk at `p..end`.
 pub fn walk(g: &G, p: u32, end: u32, start: u8) -> Vec<Chunk> { walk1(g, p, end, start, vec![]) }
 const WEAK: u8 = 16;
@@ -269,7 +269,7 @@ impl<'g> Collect<'g> {
     /// Goes to module `m` and the textual scope `h`, to ask only.
     pub fn at(&mut self, m: u32, h: u32) { (self.m, self.sc, self.order) = (m, Scope::at(h), NONE); }
     pub fn forget(&mut self) { self.sc = Scope::default(); }
-    pub fn new(g: &'g G, p: u32, m: u32, x: Option<Box<X<'g>>>) -> Self { Collect { g, p, m, o: Default::default(), done: vec![], mods: vec![], marks: vec![], x, unsure: false, sc: Default::default(), again: (0, 0), exports: vec![], order: 0, ended: vec![], paths: vec![], bodies: vec![], calls: vec![], force: vec![], made: vec![], start: p, from: None, inl: 0 } }
+    pub fn new(g: &'g G, p: u32, m: u32, x: Option<Box<X<'g>>>) -> Self { Collect { g, blocks: 0, p, m, o: Default::default(), done: vec![], mods: vec![], marks: vec![], x, unsure: false, sc: Default::default(), again: (0, 0), exports: vec![], order: 0, ended: vec![], paths: vec![], bodies: vec![], calls: vec![], force: vec![], made: vec![], start: p, from: None, inl: 0 } }
     #[inline]
     fn t(&self) -> u32 { self.g.tok(self.p) }
     #[inline]
@@ -560,6 +560,11 @@ impl<'g> Collect<'g> {
             self.mods.push(new);
             let id = self.mods.len() as u32 - 1;
             self.define(name, mkdef(d::MOD, id), 0, vis, at);
+            // `real` is wanted for what follows in the bodies around it.
+            let (mut b, mut n) = (self.m, 0);
+            while b & UP == 0 && self.mods[b as usize].block { b = self.mods[b as usize].parent; n += 1; }
+            if b & UP != 0 && (1..=self.blocks).contains(&(b & !UP)) { n += self.blocks + 1 - (b & !UP); }
+            self.blocks = n;
             self.m = id;
             self.marks.push(Mark::Open(used));
             self.cut(Some(kid));
@@ -723,7 +728,7 @@ impl<'g> Collect<'g> {
         r
     }
     /// The module around the cursor that is not a block.
-    fn real(&self) -> u32 { let mut m = self.m; if self.x.is_some() { return self.g.real(m); } while m & UP == 0 && self.mods[m as usize].block { m = self.mods[m as usize].parent; } m }
+    fn real(&self) -> u32 { let mut m = self.m; if self.x.is_some() { return self.g.real(m); } while m & UP == 0 && self.mods[m as usize].block { m = self.mods[m as usize].parent; } if m & UP != 0 && m & !UP != 0 && m & !UP <= self.blocks { UP | self.blocks + 1 } else { m } }
     /// Notes the body from `b` to the cursor, of fn `f` - 1 if not 0, if there may be items in it.
     #[inline]
     fn body(&mut self, b: u32, f: u32) {
@@ -820,9 +825,12 @@ impl<'g> Collect<'g> {
     #[cold]
     #[inline(never)]
     fn nested(&mut self) {
-        let (m, after) = (self.m, self.p);
-        for (b, end, f) in std::mem::take(&mut self.bodies) { self.stretch(b, end, f, false); }
-        (self.m, self.p) = (m, after);
+        let (m, after, n) = (self.m, self.p, self.ended.len());
+        for (b, end, f) in std::mem::take(&mut self.bodies) {
+            self.stretch(b, end, Some((f, n)), false);
+        }
+        if self.ended.len() == n { self.m = m; }
+        self.p = after;
     }
     /// The call of a macro at `p` in a body: the items in what it makes.
     fn made(&mut self, p: u32) {
@@ -835,12 +843,12 @@ impl<'g> Collect<'g> {
         let n = self.made.len();
         self.made.push((p, s, e));
         self.sc.log(s);
-        if !self.stretch(s, e, 0, true) { self.made.truncate(n); }
+        if !self.stretch(s, e, None, true) { self.made.truncate(n); }
         self.x.as_mut().unwrap().depth -= 1;
         self.sc.log(after);
     }
-    /// The body, of fn `f` - 1 if not 0, or the expansion in one, at `b..end`. Are there items in it?
-    fn stretch(&mut self, b: u32, end: u32, f: u32, exp: bool) -> bool {
+    /// The body, of fn `f` - 1 if not 0 (and how many chunks had ended before it), or the expansion in one, at `b..end`. Are there items in it?
+    fn stretch(&mut self, b: u32, end: u32, f: Option<(u32, usize)>, exp: bool) -> bool {
         let g = self.g;
         // Statements that are items (0), define macros (1), or calls that may make items (2), each with the `{` around it.
         let (mut l, mut open, mut q) = (vec![], vec![], b);
@@ -867,7 +875,8 @@ impl<'g> Collect<'g> {
         // Macros that an expansion defines are seen by the calls behind it, which may make items.
         if !l.iter().any(|x| x.2 != 1) { if exp { l.retain(|x| x.0 == NONE); } if !exp || l.is_empty() { return false; } }
         let (n, items) = (self.made.len(), l.iter().any(|x| x.2 == 0) || !l.iter().any(|x| x.2 != 1));
-        if f != 0 { self.o.fns[f as usize - 1].tr |= INNER; }
+        // A `mod x;` in a body before may have ended the chunk that the fn is in.
+        if let Some((f @ 1.., n)) = f { let o = if self.ended.len() == n { &mut self.o } else { self.ended[n].pieces.last_mut().unwrap() }; o.fns[f as usize - 1].tr |= INNER; }
         // The blocks that this opens: where it ends, the module around it.
         let mut open: Vec<(u32, u32)> = vec![];
         let mut blocks: Vec<u32> = l.iter().map(|x| x.0).filter(|x| *x != NONE).collect();
@@ -880,7 +889,7 @@ impl<'g> Collect<'g> {
             let at = l.peek().map_or(NONE, |x| x.1).min(blocks.peek().copied().unwrap_or(NONE));
             while open.last().is_some_and(|o| o.0 < at) {
                 let o = open.pop().unwrap();
-                self.m = o.1;
+                self.m = if self.x.is_none() { outer(g, &self.mods, self.m) } else { o.1 };
                 if self.x.is_none() { self.marks.push(Mark::Close(o.0 + 1)); } else { self.sc.leave(o.0 + 1); }
             }
             if at == NONE { return items || self.made.len() > n; }

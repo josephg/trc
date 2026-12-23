@@ -208,6 +208,15 @@ pub fn one(n: &str, l: &[String], short: bool, to: &dyn Fn(&str) -> Result<i64, 
             return vexed(pre, op, false, r, s, m, y, 0, to);
         }
     }
+    // `vfmadd213sd` and the like.
+    if let Some((k, x, t)) = ["vfmadd", "vfmsub", "vfnmadd", "vfnmsub"].iter().zip(0..).find_map(|(p, k)| { let r = n.strip_prefix(p)?; Some((k, r.get(..3)?, r.get(3..)?)) }) {
+        let (Some(x), Some(t)) = (["132", "213", "231"].iter().position(|y| *y == x), ["ps", "ss", "pd", "sd"].iter().position(|y| *y == t)) else { return Err(bad()) };
+        let one = t & 1 != 0;
+        return match &o[..] {
+            [X(r, y), X(v, z), m] if y == z && (!one || *y == 4) && (matches!(m, X(_, w) if w == y) || matches!(m, A(m) if m.z.is_none_or(|k| k == if one { 2 + t as u32 / 2 } else { *y }))) => vexed(0x66, 0x3898 + 16 * x as u32 + 2 * k + one as u32, t > 1, *r, *v, m, *y, 0, to),
+            _ => Err(bad()),
+        };
+    }
     let vec = |pre: u32, w: bool, op: u32, r: u32, m: &O, tail: u32| put(E { pre, w, op }, r, m, false, tail, to);
     if let [A(a), b] | [b, A(a)] = &o[..] { if matches!(b, X(..)) && a.z.is_some_and(|z| z != match n { "movd" | "movss" => 2, "movq" | "movsd" => 3, _ => z }) { return Err(bad()); } }
     match (n, &o[..]) {

@@ -1671,7 +1671,7 @@ impl X<'_> {
         let g = self.g;
         let t = g.tok(q);
         if t & 63 == k::NTO { let e = q + (t >> 6); if self.piece(q + 1, any, out) != e { fail(q, "expected a literal"); } return e + 1; }
-        if t & 63 == k::MACID || matches!(t & 63, k::IDENT | k::PATH) && g.tok(q + 1) & 63 != k::COMMA {
+        if t & 63 == k::MACID || matches!(t & 63, k::IDENT | k::PATH) && g.tok(q + 1) & 63 != k::COMMA || t & 63 == k::KW && at_mac(g, q) {
             let (s, e, after) = self.call(q);
             self.depth += 1;
             if self.piece(s, any, out) != e { fail(q, "expected a literal"); }

@@ -71,4 +71,24 @@ mod m15 {
 mod m16 {
     pub struct V<T> where T: 'static, { pub v: unsafe extern "system" fn(r: *mut T) -> i32, pub t: T, } pub fn main() { println!("a"); }
 }
-fn main() { m0::main(); m1::main(); m2::main(); m3::main(); m4::main(); m5::main(); m6::main(); m7::main(); m8::main(); m9::main(); m10::main(); m11::main(); m12::main(); m13::main(); m14::main(); m15::main(); m16::main(); }
+// custom keyword named like a macro
+mod m17 {
+    macro_rules! ck { ($ident:ident) => { #[allow(non_camel_case_types)] pub struct $ident { pub span: u8 } #[doc(hidden)] #[allow(dead_code, non_snake_case)] pub fn $ident<S: Into<u8>>(span: S) -> $ident { $ident { span: Into::into(span) } } const _: () = { impl Default for $ident { fn default() -> Self { $ident { span: 0 } } } ck!(@f $ident); impl $ident { pub fn n() -> &'static str { stringify!($ident) } } }; }; (@f $ident:ident) => { impl Clone for $ident { fn clone(&self) -> Self { *self } } impl Copy for $ident {} }; } mod kw { ck!(concat); ck!(env); ck!(include); ck!(include_str); ck!(stringify); } pub fn main() { println!("{}", kw::concat::default().clone().span + kw::stringify(3).span); }
+}
+// attribute macro by crate path
+mod m18 {
+    mod x { macro_rules! mv { ($($t:tt)*) => { 3 } } pub(crate) use mv; } pub fn main() { println!("{}", x::mv!(a b)); }
+}
+mod m19 {
+    pub mod p { pub use std::concat; pub use std::stringify; } macro_rules! ck { ($i:ident) => { pub struct $i; impl $i { pub fn d() -> &'static str { super::p::concat!("`", super::p::stringify!($i), "`") } } } } mod kw { ck!(foo); } pub fn main() { println!("{}", kw::foo::d()); }
+}
+mod m20 {
+    pub mod p { pub use std::concat; pub use std::stringify; } macro_rules! ck { ($i:ident) => { pub struct $i; impl $i { pub fn d() -> &'static str { super::p::concat!("`", super::p::stringify!($i), "`") } } } } mod kw { ck!(concat); ck!(stringify); ck!(include_str); } pub fn main() { println!("{}", kw::concat::d()); }
+}
+mod m21 {
+    fn f(x: &str) {} macro_rules! ck { ($i:ident) => { pub fn $i() { super::f(stringify!($i)); super::f(concat!("`", stringify!($i), "`")) } } } mod kw { ck!(concat); } pub fn main() { kw::concat(); println!("{}", 1); }
+}
+mod m22 {
+    macro_rules! b { ($(($e:expr, $i:ident)),*) => { #[cfg(any($(target_os = $e),*))] fn imp() -> i32 { 1 } #[cfg(all($(not(target_os = $e)),*))] fn imp() -> i32 { 1 } } } b! { ("bitrig", bitrig), ("macos", macos), ("openbsd", openbsd) } pub fn main() { println!("{}", imp()); }
+}
+fn main() { m0::main(); m1::main(); m2::main(); m3::main(); m4::main(); m5::main(); m6::main(); m7::main(); m8::main(); m9::main(); m10::main(); m11::main(); m12::main(); m13::main(); m14::main(); m15::main(); m16::main(); m17::main(); m18::main(); m19::main(); m20::main(); m21::main(); m22::main(); }

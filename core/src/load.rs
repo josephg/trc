@@ -96,6 +96,7 @@ fn dir_of(path: &str) -> String { Path::new(path).parent().map_or(String::new(),
 /// Where the files of a module are: in the directory `.0`, or below it in one with the name `.1` if that is not 0 (that of a module in `x.rs`).
 type Place = (String, u32);
 /// The same for a module `name {..}` in such a one. `path`: symbol of its `#[path]`, or `NONE`.
+const IN_BLOCK: &str = "cannot declare a file module inside a block unless it has a path attribute";
 fn inner_dir(g: &G, (dir, rel): Place, name: u32, path: u32) -> Place {
     if path != NONE { return (join(&dir, &sym_text(g, path)), 0); }
     let dir = if rel != 0 { join(&dir, g.name(rel)) } else { dir };
@@ -206,7 +207,9 @@ impl Work<'_> {
             c.around(&mut around);
             let Some(Kid { tok, name, path }) = c.kid else { continue };
             // The last one is the module itself.
-            let at = around[..around.len() - 1].iter().fold((file.dir.clone(), file.rel), |d, x| inner_dir(self.g, d, x.0, x.1));
+            let l0 = &around[..around.len() - 1];
+            if path == NONE && l0.iter().any(|x| x.0 == NONE) { fail(tok, IN_BLOCK); }
+            let at = l0.iter().filter(|x| x.0 != NONE).fold((file.dir.clone(), file.rel), |d, x| inner_dir(self.g, d, x.0, x.1));
             l.push(Task { id: first + id, tok, name, path, at, up: file });
             id += 1;
         }
@@ -477,7 +480,7 @@ impl G {
         let mut at = loop {
             if let Some(f) = inc.filter(|f| f.inc == x) { file.get_or_insert(f); break (f.dir.clone(), 0); }
             let d = self.files.dirs.lock().unwrap().get(&x).copied();
-            match d { Some(Dir::File(f)) => { file.get_or_insert(f); break (f.dir.clone(), f.rel); } Some(Dir::Path(p)) => around.push((0, p)), None => around.push((self.modules[x as usize].name, NONE)) }
+            match d { Some(Dir::File(f)) => { file.get_or_insert(f); break (f.dir.clone(), f.rel); } Some(Dir::Path(p)) => around.push((0, p)), None if self.modules[x as usize].block => if path == NONE { fail(tok, IN_BLOCK) }, None => around.push((self.modules[x as usize].name, NONE)) }
             x = self.modules[x as usize].parent;
         };
         for (n, p) in around.into_iter().rev() { at = inner_dir(self, at, n, p); }
