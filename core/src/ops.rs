@@ -212,7 +212,7 @@ impl<'g> Fx<'g> {
             if mods(t) != 0 && self.der(t).0 == REF { shared = true; }
             let next = if mods(t) == 0 { self.over_deref(e) } else if self.der(t).0 <= MUTREF { Some(self.deref(e)) } else { None };
             // What was tried in vain leaves no calls.
-            let Some(y) = next else { self.b.insts.truncate(n as usize); self.b.extra.truncate(x); self.last_call = self.last_call.min(n); self.last_side = self.last_side.min(n); return None };
+            let Some(y) = next else { self.b.cut(n); self.b.extra.truncate(x); self.last_call = self.last_call.min(n); self.last_side = self.last_side.min(n); return None };
             e = y;
             self.learn(e.ty());
             if self.same(e.ty(), to) != 0 && self.unify(e.ty(), to) { break; }
