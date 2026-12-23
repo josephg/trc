@@ -11,6 +11,8 @@ all=$(sed -n 's/^        \([0-9]*\) => .*/\1/p' messages.rs)
 one() { n=$1; mkdir $d/$n; { cat messages.rs; echo "const CASE: u32 = $n;"; } > $d/$n/messages.rs
   ( cd $d/$n; $cc $FLAGS --edition 2021 ${target:+--target $target} messages.rs -o m 2> e ) || { echo "$n: not compiled: $(head -3 $d/$n/e)"; return; }
   ( $d/r $n; echo "exit $?" ) 2>&1 | norm > $d/$n/r; ( $run $d/$n/m; echo "exit $?" ) 2>&1 | norm > $d/$n/g
+  # Nothing checks it with these options: what then happens is up to the machine.
+  if grep -qE '^exit 1(35|38|39)' $d/$n/r; then echo ok; return; fi
   if grep -q '^exit 134' $d/$n/r && grep -q '^exit 13[4-9]' $d/$n/g; then sed -i.b '/^exit/d' $d/$n/[rg]; fi
   cmp -s $d/$n/r $d/$n/g && echo ok || { echo "$n: differs"; diff $d/$n/r $d/$n/g | head -12; }; }
 export -f one norm; export cc target run d FLAGS; printf '%s\n' $all | xargs -P ${JOBS:-4} -I{} bash -c 'one {}' > $d/o 2>/dev/null

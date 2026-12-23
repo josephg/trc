@@ -37,13 +37,16 @@ impl Fx<'_> {
         if self.raws.len() == 64 { self.raws.drain(..32); }
         self.raws.push((p, e.ty(), tk));
     }
+    /// The instructions from `n` on are thrown away, and others will have their numbers.
+    #[cold]
+    pub(super) fn cut_raws(&mut self, n: u32) { self.raws.retain(|x| rk(x.0) != TMP || (ri(x.0) as u32) < n); self.good.retain(|x| x.2 <= n); }
     /// The place at `p`, of type `ty`, is borrowed, or read or written: is it behind a raw pointer, and that a good one?
     #[cold]
     #[inline(never)]
     pub(super) fn raw_ok(&mut self, mut p: Ref, ty: Ty, borrow: bool) {
         while rk(p) == TMP { let i = &self.b.insts[ri(p)]; if !matches!(i.op, op::FIELD | op::PADD | op::ELEM) { break; } p = i.a; }
         let Some(&(_, of, tk)) = self.raws.iter().rev().find(|x| x.0 == p) else { return };
-        if self.dead { return; }
+        if self.dead || self.cmode { return; }
         let ty = self.sh(if borrow { ty } else { of });
         if self.unsized_(ty) || self.sh(of) == t::NEVER { return; }
         let g = self.g;
