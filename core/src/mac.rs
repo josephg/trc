@@ -2066,17 +2066,9 @@ pub fn at_mac(g: &G, p: u32) -> bool {
     while matches!(g.tok(q) & 63, k::IDENT | k::KW) && g.tok(q + 1) == k::PATH { q += 2; }
     q != p && g.tok(q) & 63 == k::MACID
 }
-/// In what `collect::attrs` returns: `#[macro_use]`, `#[macro_export]`.
-pub const USED: u32 = 1 << 6;
-pub const EXPORTED: u32 = 1 << 7;
+pub use crate::attr::{BUILTIN, EXPORTED, LOCAL_INNER, SEMI, USED};
 /// In the word next to `Macro::open`: `Macro::inner`.
 const INNER: u32 = 1 << 30;
-/// The same as `USED`: with `local_inner_macros`.
-pub const LOCAL_INNER: u32 = 1 << 26;
-/// The same: `#[rustc_builtin_macro]`.
-pub const BUILTIN: u32 = 1 << 24;
-/// The same: a `macro` with the hygiene of a `macro_rules!`.
-pub const SEMI: u32 = 1 << 25;
 
 /// Resolves imports of macros; is there progress? Those of the prelude, as in `use format_args as f`, stand behind all others.
 pub fn macro_imports(g: &G) -> bool { imports_of(g, false) || imports_of(g, true) }

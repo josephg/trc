@@ -2,26 +2,61 @@
 use crate::{collect::*, glob::*, lex::*, mac::{AIUNSAFE, AIUNSTABLE, COVERAGE, FUNDAMENTAL, MOVELIMIT, RUSTC, SANITIZE, STAGED, SUSPEND}};
 use std::sync::atomic::Ordering::*;
 
-/// From `attrs`: there is one that names a symbol for the linker.
-pub const SYMBOL: u32 = 1 << 2;
-/// From `attrs`: `#[rustc_intrinsic]`.
-pub const INTR: u32 = 1 << 4;
-/// From `attrs`: `#[track_caller]`; before a trait it is `ALWAYS`.
-pub const TRACK: u32 = 1 << 27;
-/// From `attrs`: `#[rustc_drops_only_contents]`, see `drop_impl`.
-pub const INERT: u32 = 1 << 15; // before a type: `#[non_exhaustive]`, see `OPEN`
+/// Do any two of these have a bit in common?
+pub const fn apart(l: &[u32]) -> bool { let (mut i, mut all) = (0, 0); while i < l.len() { if l[i] == 0 || all & l[i] != 0 { return false; } all |= l[i]; i += 1; } true }
+/// The bits of what `attrs` returns, all in one place, so that no two are the same. None is left: a new mark has to share one, below the list and by its name.
+macro_rules! marks { ($($(#[$d:meta])* $n:ident $v:expr;)*) => { $($(#[$d])* pub const $n: u32 = $v;)* const _: () = assert!(apart(&[$($n),*]), "two marks with the same bit"); } }
+marks! {
+    /// Traits to derive, by their bits in `Adt::derive`.
+    DERIVED 1 << COPY | 1 << CLONE | 127 << 8;
+    /// There is one that names a symbol for the linker.
+    SYMBOL 1 << 2;
+    /// `#[repr]`.
+    REPR 1 << 3;
+    /// `#[rustc_intrinsic]`.
+    INTR 1 << 4;
+    /// What follows is cut out by a `cfg`.
+    OFF 1 << 5;
+    /// `#[macro_use]`.
+    USED 1 << 6;
+    /// `#[macro_export]`.
+    EXPORTED 1 << 7;
+    /// `#[rustc_drops_only_contents]`, see `drop_impl`; before a type: `#[non_exhaustive]`, see `OPEN`.
+    INERT 1 << 15;
+    /// `#[lang]`: the number of the item + 1.
+    LANG 255 << 16;
+    /// `#[rustc_builtin_macro]`.
+    BUILTIN 1 << 24;
+    /// A `macro` with the hygiene of a `macro_rules!`.
+    SEMI 1 << 25;
+    /// Of a trait: that impls may specialize on it. `MARK` ones have no items, impls of `ALWAYS` ones are held to it by themselves.
+    MARK 1 << 26;
+    ALWAYS 1 << 27;
+    /// There is an attribute or a derive that only a foreign macro can explain.
+    PROC 1 << 28;
+    /// `#[global_allocator]`.
+    GALLOC 1 << 29;
+    /// Before a variant.
+    HELPER 1 << 30;
+    /// Before a variant, so only with `HELPER`: `#[default]`.
+    DEFAULT 1 << 31;
+}
+// Those that share a bit, each with one that something else than its own kind of item has.
+/// Before a macro: with `local_inner_macros`.
+pub const LOCAL_INNER: u32 = MARK;
+/// `#![no_implicit_prelude]`.
+pub const BARE: u32 = GALLOC;
+/// Before a fn: `#[track_caller]`.
+pub const TRACK: u32 = ALWAYS;
+/// Before a fn: `#[inline]`.
+pub const HINT: u32 = INERT;
+/// Before a fn: `#[inline(never)]` or `#[cold]`.
+pub const NEVER: u32 = DEFAULT;
+/// Before a trait: `#[marker]`, its impls may overlap.
+pub const OVERLAP: u32 = HELPER;
+const _: () = assert!(LANGS.len() < 255);
 /// In `Adt::der`.
 pub const OPEN: u8 = 1 << 7;
-/// Of a trait: that impls may specialize on it. `MARK` ones have no items, impls of `ALWAYS` ones are held to it by themselves.
-pub const MARK: u32 = 1 << 26; pub const ALWAYS: u32 = 1 << 27;
-/// From `attrs`: `#[repr]`.
-pub const REPR: u32 = 1 << 3;
-/// From `attrs`: `#[global_allocator]`.
-pub const GALLOC: u32 = 1 << 29;
-/// Before a variant; there was `#[default]`.
-pub const HELPER: u32 = 1 << 30; pub const DEFAULT: u32 = 1 << 31;
-/// Before a trait: `#[marker]`, its impls may overlap.
-pub const OVERLAP: u32 = 1 << 31;
 
 /// Hints, lints and what only tools or other crates see.
 const IGNORED: &[&str] = &["allow_internal_unsafe", "allow_internal_unstable", "automatically_derived", "collapse_debuginfo", "coverage", "debugger_visualizer", "deprecated", "forbid",
@@ -95,7 +130,7 @@ pub fn other(g: &G, p: u32, end: u32, r: &mut u32) {
         "rustc_intrinsic" => *r |= INTR,
         "track_caller" => *r |= TRACK,
         "global_allocator" => *r |= GALLOC,
-        "rustc_builtin_macro" => { g.needs(p, crate::mac::RUSTC); *r |= crate::mac::BUILTIN; }
+        "rustc_builtin_macro" => { g.needs(p, crate::mac::RUSTC); *r |= BUILTIN; }
         "default" if *r & HELPER != 0 => { if p + 1 != end { fail(p, "`#[default]` attribute does not accept a value"); } if *r & DEFAULT != 0 { fail(p, "multiple `#[default]` attributes"); } *r |= DEFAULT; }
         // Ours: a `Drop` that does nothing but drop what the value holds. Only in core.
         "rustc_specialization_trait" => { g.needs(p, crate::mac::RUSTC); *r |= ALWAYS; }
@@ -133,7 +168,7 @@ pub fn other(g: &G, p: u32, end: u32, r: &mut u32) {
         "prelude_import" if lib || g.core.1 == u32::MAX => {}
         "register_tool" => g.needs(p, crate::mac::TOOL),
         // Of a macro: `semiopaque` is what a `macro_rules!` is, `opaque` a `macro`.
-        "rustc_macro_transparency" => { g.needs(p, crate::mac::RUSTC); match &str_bytes(g.lit(value(g, p, end)), 0)[..] { b"semiopaque" | b"semitransparent" | b"transparent" => *r |= crate::mac::SEMI, b"opaque" => {} _ => fail(p, "unsupported attribute `rustc_macro_transparency` with this value") } }
+        "rustc_macro_transparency" => { g.needs(p, crate::mac::RUSTC); match &str_bytes(g.lit(value(g, p, end)), 0)[..] { b"semiopaque" | b"semitransparent" | b"transparent" => *r |= SEMI, b"opaque" => {} _ => fail(p, "unsupported attribute `rustc_macro_transparency` with this value") } }
         // The real core has no other name for these.
         "rustc_diagnostic_item" if crate::inside() => if g.tok(p + 2) & 63 == k::STR {
             let l = &str_bytes(g.lit(value(g, p, end)), 0)[..];
@@ -486,6 +521,7 @@ impl G {
     pub fn connect(&self) -> bool {
         let l = self.exports.lock().unwrap();
         if l.is_empty() { return false; }
+        if self.short != 0 { for x in l.iter() { if x.0 & OWN == 0 { self.fns.at(x.0 as usize).inl |= crate::inline::OUT; } } }
         let mut names = std::collections::HashMap::new();
         let others: Vec<u32> = self.crates.iter().filter(|c| match c.name.as_str() { "panic_abort" => self.unwind || crate::inside(), "panic_unwind" => !self.unwind, _ => false }).map(|c| c.root).collect();
         for &(f, lit) in l.iter() {

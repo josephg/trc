@@ -5288,11 +5288,12 @@ impl<'g> Fx<'g> {
         let mut m = self.merge(want, dst);
         m.out = self.label();
         let ns = std::mem::replace(&mut self.nostruct, false);
+        let mut last = 0;
         // The alternatives behind each of which guard and body are read once more: see `Again`.
         let mut again: Option<Box<Again>> = None;
         while self.p < end || again.is_some() {
             if again.is_none() && self.t() == k::HASH { if self.peek(1) == k::BANG && self.g.tok(self.p - 1) & 63 == k::LC { self.p = crate::collect::inner(self.g, self.p).0; continue; } self.p = self.g.present(self.p, end, |q| self.g.skip_arm(q, end)); continue; }
-            let f = self.label();
+            let f = self.label(); last = f;
             let mark = self.undo.len();
             self.bind_base = mark;
             self.tagc = tagc;
@@ -5380,7 +5381,7 @@ impl<'g> Fx<'g> {
         self.nostruct = ns;
         self.p = end + 1;
         self.covered(e, k0, on, valid);
-        if !self.dead { self.raw(op::TRAP, 0, 0, 0, 0); self.dead = true; }
+        if !self.dead { if valid { self.b.labels[last as usize].refs |= NOWAY; } self.raw(op::TRAP, 0, 0, 0, 0); self.dead = true; }
         self.d.tail = tail;
         self.div = div | all;
         self.bind(m.out);
@@ -6428,6 +6429,7 @@ impl<'g> Fx<'g> {
         if !self.pclos.is_empty() { self.finish_closures(); }
         if !self.iconsts.is_empty() { self.finish_consts(); }
         if !self.hid.is_empty() { self.settled_hid(); }
+        self.b.late = self.opqs;
         if !self.b.arrs.is_empty() { crate::arrays::arrays(self.g, &mut self.b); }
     }
     #[cold]
