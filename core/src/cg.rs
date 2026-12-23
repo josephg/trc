@@ -1122,8 +1122,9 @@ impl<I> Cg<I> where Cg<I>: Emit {
             op::SETVAR => {
                 let Some((o, k, v, wide)) = g.says(t, ins.b) else { return self.drop1(b, ins.a) };
                 let (n, off) = self.base(b, ins.a, Self::B);
-                self.movi(Self::A, v);
-                self.mem(true, k, Self::A, n, off + ins.x as i32 + o as i32);
+                let at = off + ins.x as i32 + o as i32;
+                // As a `STORE` of this: which of the two it is may depend on what impls there are.
+                if self.modes && self.fits(k, v) { self.store_i(k, v, n, None, at); } else { self.movi(Self::A, v); self.mem(true, k, Self::A, n, at); }
                 if wide { self.movi(Self::A, v >> 63); self.mem(true, 11, Self::A, n, off + ins.x as i32 + o as i32 + 8); }
             }
             _ => {
