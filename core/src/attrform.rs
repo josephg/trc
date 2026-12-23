@@ -32,13 +32,14 @@ fn twice(g: &G, p: u32, end: u32, n: &str) {
     while g.tok(b) & 63 != k::LB { b -= 1; }
     let mut a = b - 1;
     if g.tok(a) == k::BANG { return; }
-    while a > 1 && g.tok(a - 1) & 63 == k::RB { let mut d = 1; a -= 1; while d > 0 { a -= 1; match g.tok(a) & 63 { k::RB => d += 1, k::LB => d -= 1, _ => {} } } if g.tok(a - 1) != k::HASH { return; } a -= 1; }
+    while a > 1 && g.tok(a - 1) & 63 == k::RB { let mut d = 1; a -= 1; while d > 0 { a -= 1; match g.tok(a) & 63 { k::RB => d += 1, k::LB => d -= 1, _ => {} } } if g.tok(a - 1) != k::HASH { a += (g.tok(a) >> 6) + 1; break; } a -= 1; }
     each(g, a, p, &mut |q, _| if q < p && word(g, q) == n { refuse(g, end, p, format!("duplicate `{n}` attributes")); });
 }
 /// The attribute `n` at `p`. `variant`: it is before one of an enum.
 #[cold]
 #[inline(never)]
 pub fn check(g: &G, p: u32, end: u32, n: &str, variant: bool) {
+    if g.core.1 == u32::MAX { return; } // our own core
     let t = g.tok(p + 1);
     let list = t & 63 == k::LP;
     if (p + 1..end).any(|q| matches!(g.tok(q) & 63, k::NTO | k::MACID)) { return literal(g, p, end); }
@@ -156,6 +157,7 @@ fn stability(g: &G, p: u32, end: u32, n: &str) {
 /// Of a crate with `staged_api`, once all is read: has the crate itself a stability, and is there each feature that another one is implied by?
 #[cold]
 pub fn staged(g: &G) {
+    if g.core.1 == u32::MAX { return; }
     let m = g.stabs.lock().unwrap();
     for x in m.iter().filter(|x| x.1 == 2) { if !m.iter().any(|y| y.1 != 2 && y.0 == x.0) { fail(x.3, format!("feature `{}` implying `{}` does not exist", x.0, String::from_utf8_lossy(&x.2))); } }
     let top = g.mac.top.load(std::sync::atomic::Ordering::Relaxed);
@@ -168,6 +170,7 @@ pub fn staged(g: &G) {
 #[cold]
 #[inline(never)]
 pub fn doc(g: &G, p: u32, end: u32) {
+    if g.core.1 == u32::MAX { return; }
     if g.tok(p + 1) == k::EQ { return literal(g, p, end); }
     if g.tok(p + 1) & 63 != k::LP { return; }
     let (mut q, e) = (p + 2, end - 1);
@@ -213,6 +216,7 @@ const GROUPS: [(&str, &[&str]); 3] = [
 /// Rejects `allow`, `warn` and `expect` of a lint that a `forbid` around it is about. One of a group only warns.
 #[cold]
 pub fn forbids(g: &G) {
+    if g.core.1 == u32::MAX { return; }
     let mut l = std::mem::take(&mut *g.lintat.lock().unwrap());
     let given = FORBID.get().map_or(&[][..], |x| &x[..]);
     if l.is_empty() { return; }
@@ -230,9 +234,10 @@ pub fn forbids(g: &G) {
             loop { let t = g.tok(q); match t & 63 { k::LC => break q + (t >> 6), k::SEMI | k::COMMA | k::EOF | k::RC => break q, k::LP | k::LB => q += t >> 6, _ => {} } q += 1; }
         };
         for (_, n) in names(p, end) {
-            if group(&n) { continue; }
+            // rustc alone does not know the lints of tools.
+            if group(&n) || n.contains("::") { continue; }
             for &(a, e) in &l[i + 1..] {
-                if to == u32::MAX || (p..to).contains(&a) { has(&n, a, e); }
+                if to == u32::MAX || (p..to).contains(&a) || p < crate::load::X0 && (p..to).contains(&g.srcpos(a)) { has(&n, a, e); }
             }
         }
     }
