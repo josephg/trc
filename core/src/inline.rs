@@ -808,7 +808,7 @@ impl Inl {
         let i = self.s.ins[h.at as usize];
         let mem = o == op::LOAD && !self.still(a, b, t);
         let hit = if i.op == op::STORE { o == op::LOAD && i.ty == t && i.a == a && i.x as u32 == b } else { i.op == o && i.ty == t && i.a == a && i.b == b };
-        if !hit || h.a != self.ver(a) || h.b != if o == op::LOAD { self.ver(h.v) } else { self.ver(b) } || !self.before(h.at, mem) { return None; }
+        if !hit || h.a != self.ver(a) || h.b != self.ver(match o { op::LOAD => h.v, op::CAST => NOREF, _ => b }) || !self.before(h.at, mem) { return None; }
         Some(h.v)
     }
     /// Is `a + o` memory that nobody writes to while the fn runs: behind a parameter `&T`, where `T` has no cell?
@@ -818,7 +818,7 @@ impl Inl {
     /// Notes that instruction `at` made `v`.
     fn had(&mut self, o: u8, _: Ty, a: Ref, b: Ref, at: u32, v: Ref) {
         if !self.s.cse { return; }
-        let h = Had { gen: self.s.gen, at, v, a: self.ver(a), b: if o == op::LOAD { self.ver(v) } else { self.ver(b) } };
+        let h = Had { gen: self.s.gen, at, v, a: self.ver(a), b: self.ver(match o { op::LOAD => v, op::CAST => NOREF, _ => b }) };
         self.s.had[Self::slot(o, a, b)] = h;
     }
     /// The instruction, or the value that it had before.
