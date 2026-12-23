@@ -298,6 +298,10 @@ pub mod hash {
     impl Hash for char { #[inline] fn hash<H: Hasher>(&self, state: &mut H) { state.write_u32(*self as u32) } }
     impl Hash for str { #[inline] fn hash<H: Hasher>(&self, state: &mut H) { state.write_str(self) } }
     impl Hash for ! { #[inline] fn hash<H: Hasher>(&self, _: &mut H) { *self } }
+    impl crate::cmp::PartialEq for ! { fn eq(&self, _: &!) -> bool { *self } }
+    impl crate::cmp::Eq for ! {}
+    impl crate::cmp::PartialOrd for ! { fn partial_cmp(&self, _: &!) -> Option<crate::cmp::Ordering> { *self } }
+    impl crate::cmp::Ord for ! { fn cmp(&self, _: &!) -> crate::cmp::Ordering { *self } }
     impl Hash for () { #[inline] fn hash<H: Hasher>(&self, _: &mut H) {} }
     impl<T: ?Sized + Hash> Hash for &T { #[inline] fn hash<H: Hasher>(&self, state: &mut H) { (**self).hash(state) } }
     impl<T: ?Sized + Hash> Hash for &mut T { #[inline] fn hash<H: Hasher>(&self, state: &mut H) { (**self).hash(state) } }
@@ -541,7 +545,7 @@ pub mod marker {
     impl<T: ?Sized> Clone for PhantomData<T> { #[inline] fn clone(&self) -> Self { PhantomData } }
     impl<T: ?Sized> Copy for PhantomData<T> {}
     impl<T: ?Sized> PartialEq for PhantomData<T> { #[inline] fn eq(&self, _: &PhantomData<T>) -> bool { true } }
-    impl<T: ?Sized> Eq for PhantomData<T> {}
+    impl<T: ?Sized> Eq for PhantomData<T> {} impl<T: ?Sized> StructuralPartialEq for PhantomData<T> {}
     impl<T: ?Sized> PartialOrd for PhantomData<T> { #[inline] fn partial_cmp(&self, _: &PhantomData<T>) -> Option<super::cmp::Ordering> { Some(super::cmp::Ordering::Equal) } }
     impl<T: ?Sized> Ord for PhantomData<T> { #[inline] fn cmp(&self, _: &PhantomData<T>) -> super::cmp::Ordering { super::cmp::Ordering::Equal } }
     impl<T: ?Sized> super::hash::Hash for PhantomData<T> { #[inline] fn hash<H: super::hash::Hasher>(&self, _: &mut H) {} }

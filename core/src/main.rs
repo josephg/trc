@@ -462,14 +462,14 @@ fn builtin(g: &G) {
     g.list_item(lex::s::FCLONE, g.titems.push(TItem { def: x, tr: CLONE, next: 0, n: 0 }));
 }
 /// What tells a crate from others: all that it is made from. Not in which image, or by how many threads.
-fn crate_id(g: &G, c: &Crate, files: &[&load::File]) -> u64 {
+fn crate_id(g: &G, c: &Crate, libs: &[(String, u64)], files: &[&load::File]) -> u64 {
     let mut b: Vec<u8> = image::ID.to_le_bytes().to_vec();
     let mut s = |x: &str| { b.extend(x.len().to_le_bytes()); b.extend(x.as_bytes()); };
     for x in [g.target.name, &c.name, &c.metadata, &c.edition] { s(x); }
     for x in &c.remap { s(&x.0); s(&x.1); }
     for x in &c.cfgs { s(x); }
     s("");
-    for (n, k) in &c.libs { s(n); s(&k.to_string()); }
+    for (n, k) in libs { s(n); s(&k.to_string()); }
     s("");
     for (n, id) in &c.externs { s(n); s(&id.to_string()); }
     for (n, p) in &c.procs { s(n); s(&std::fs::read(p).map_or(0, |b| image::hash(&b)).to_string()); }
@@ -607,8 +607,10 @@ fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops
     if o.lib && (trusted || !(o.rlib.is_empty() && o.rmeta.is_empty())) {
         if let Err(e) = guard(|| {
             let files = g.files.list(g.base.cuts);
+            // Those of the attributes too: on another image they are given with the text.
+            let libs = link::own_libs(g);
             let c = g.crates.get_mut().last_mut().unwrap();
-            c.id = crate_id(g, c, &files);
+            c.id = crate_id(g, c, &libs, &files);
             if g.core.0 == *g.root { names_that_drop(g); }
             if g.old.making {
                 let errs = pre::make(g, C::new(1 << 28, 1 << 20), |c| {

@@ -129,7 +129,18 @@ impl<'g> Fx<'g> {
     fn other(&mut self, tr: u32, lt: Ty) -> Ty {
         let (mut t, mut refs) = (lt, 0);
         while mods(t) != 0 && self.der(t).0 <= MUTREF { refs += 1; t = self.deref_ty(t).1; t = self.sh(t); }
-        if t < t::NPRIM || mods(t) != 0 || self.adt_of(t).is_none() && !self.is_param(t) { return lt; }
+        if t < t::NPRIM || mods(t) != 0 { return lt; }
+        // Arrays compare their elements: `[String::new()] == [""]`.
+        if let Lt::Array(e, n) = self.lk_any(t) {
+            let e = self.sh(e);
+            let r = self.other(tr, e);
+            if r == NONE || r == e { return if r == e { lt } else { NONE }; }
+            let mut r = self.newlt(Lt::Array(r, n));
+            for _ in 0..refs { r = self.ptr_to(r, REF); }
+            return r;
+        }
+        if let Lt::Slice(e) = self.lk_any(t) { let e = self.sh(e); return if self.other(tr, e) == e { lt } else { NONE }; }
+        if self.adt_of(t).is_none() && !self.is_param(t) { return lt; }
         self.fuel = FUEL;
         let v = self.newvar(false);
         let a = self.tuple(&[t, v]);
