@@ -136,9 +136,10 @@ impl G {
         let own = if x.depth & GALLOC != 0 && self.galloc.load(Relaxed) != 0 { Some(self.instance(self.to_galloc(x.f), t::UNIT, depth)) } else { None };
         let mut l = self.old.again.lock().unwrap();
         if let Some(j) = l.0.get(&i) { return *j; }
+        // Another worker may take the new one at once and ask whose it is: then it has to wait for the lock.
+        self.old.some.store(true, Release);
         let j = own.unwrap_or_else(|| self.push_inst(x.f, x.args, depth));
         l.0.insert(i, j); l.1.insert(j, i);
-        self.old.some.store(true, Release);
         j
     }
     pub fn again_of(&self, i: u32) -> Option<u32> { if !self.old.some.load(Acquire) { return None; } self.old.again.lock().unwrap().0.get(&i).copied() }
