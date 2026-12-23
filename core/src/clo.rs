@@ -549,14 +549,14 @@ impl Fx<'_> {
         let env = self.newlocal(t::USIZE, 0);
         let outer_d = if *g.dr { let d = take(&mut self.d); let dr = replace(&mut self.dr, true); self.begin_env(); Some((d, dr)) } else { None };
         self.b.ret = ret;
-        if self.cls(ret) == Cls::Agg { let l = self.newlocal(t::USIZE, 0); self.b.sret = mk(LOC, l); if !self.is_open(ret) { self.rdst = Dst { p: self.b.sret, off: 0 }; } }
+        if self.cls(ret) == Cls::Agg { let l = self.newlocal(t::USIZE, 0); self.b.sret = mk(LOC, l); if !self.regs(ret) { self.rdst = Dst { p: self.b.sret, off: 0 }; } }
         let mut vals = Vec::with_capacity(tys.len());
         for &ty in tys {
             let v = match self.cls(ty) {
                 Cls::Unit => Unit,
                 Cls::Scalar => { let l = self.newlocal(ty, 0); self.b.params.push(l); Var(l) }
                 Cls::Fat => { let l = self.newlocal(t::USIZE, 0); self.newlocal(t::USIZE, 0); self.b.params.extend([l, l + 1]); Var(l) }
-                Cls::Agg if self.is_open(ty) => { let d = self.memlocal(ty); self.b.params.push(ri(d.p) as u32 | PARAMT); L(d.p, 0) }
+                Cls::Agg if self.regs(ty) => { let d = self.memlocal(ty); self.reg_param(ty, ri(d.p) as u32); L(d.p, 0) }
                 Cls::Agg => { let l = self.newlocal(t::USIZE, OWNED); self.b.params.push(l); L(mk(LOC, l), 0) }
             };
             vals.push(v);
@@ -605,7 +605,7 @@ impl Fx<'_> {
     pub(super) fn clo_ret(&mut self, e: E) {
         let rt = self.sh(self.ret);
         match self.cls(rt) {
-            Cls::Agg if self.is_open(rt) => { let d = self.memlocal(rt); self.put(d, e); self.exit_to(0); self.u(d.p); let p = self.b.sret; self.u(p); self.raw(op::RETG, 0, rt, d.p, p); }
+            Cls::Agg if self.regs(rt) => { let d = self.memlocal(rt); self.put(d, e); self.exit_to(0); self.u(d.p); let p = self.b.sret; self.u(p); self.raw(op::RETG, 0, rt, d.p, p); }
             Cls::Agg => { let d = Dst { p: self.b.sret, off: 0 }; self.put(d, e); self.exit_to(0); self.raw(op::RET, 0, 0, NOREF, NOREF); }
             _ => {
                 let e = self.rv(e);

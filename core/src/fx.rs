@@ -596,6 +596,19 @@ impl<'g> Fx<'g> {
     /// may fix. Such values live in memory. Reading one after its type became known loads it (`pre`).
     #[inline]
     fn is_open(&self, t: Ty) -> bool { (t & LOCAL != 0 || self.gener) && (self.is_param(t) || self.is_var(t) || self.gener && self.is_open_ptr(t)) }
+    /// As what a value travels whose class is `Agg`: `t` if by address, `NONE` if the instance says that. `G::inner` with what is known here.
+    fn moves(&self, t: Ty) -> Ty {
+        if self.is_open(t) { return NONE; }
+        let t = self.sh(t);
+        let a = if mods(t) != 0 || t < t::NPRIM { return t; } else if t & LOCAL != 0 { let Lt::App(a, ..) = self.lt[(t & (LOCAL - 1)) as usize] else { return t }; a } else { let (Tk::Struct(a) | Tk::App(a, ..)) = self.g.tys[t as usize] else { return t }; a };
+        if self.g.adts[a as usize].repr & crate::attr::TRANSPARENT == 0 { return t; }
+        if t & LOCAL != 0 || !self.g.plain(t) { return NONE; }
+        let a = self.g.inner(t);
+        if self.g.by_addr(a) { t } else { a }
+    }
+    /// Does it travel in another way than by address, or may it?
+    #[inline]
+    fn regs(&self, t: Ty) -> bool { self.moves(t) != self.sh(t) }
     fn is_fat(&self, t: Ty) -> bool { if t & LOCAL == 0 { return self.g.is_fat(t); } if mods(t) >> 3 != 0 { return false; } let b = self.sh(t & BASE); mods(b) == 0 && self.no_len(b) }
     /// Is the pointee `b` something without a size? What it is may be found later: see `late_var`.
     fn no_len(&self, b: Ty) -> bool { if b & LOCAL == 0 { return self.g.no_size(b); } match self.lt[(b & (LOCAL - 1)) as usize] { Lt::Slice(_) | Lt::Dyn(..) => true, Lt::Var => self.late_var(b & (LOCAL - 1), false), Lt::App(d, ..) if self.g.adts[d as usize].tail != t::UNIT => { let e = self.end_var(b); mods(e) == 0 && e != t::UNIT && (e & LOCAL == 0 && self.g.no_size(e) || e & LOCAL != 0 && self.no_len(e)) } _ => false } }
@@ -3127,7 +3140,7 @@ impl<'g> Fx<'g> {
     #[inline]
     fn hint(&self, pt: Ty, h: usize) -> Ty { if self.hints.len() == h { return NONE; } let t = self.sh(pt); self.hints[h..].iter().find(|x| self.sh(x.0) == t).map_or(NONE, |x| x.1) }
     /// Queues an argument passed by address, or a value of open type living at `p`.
-    fn push_mem(&mut self, p: Ref, ty: Ty) { if self.dr { self.part(ty, p, 0); } let t = if self.is_open(ty) { ARGT | self.sh(ty) } else { NONE }; self.args.push((p, t)); }
+    fn push_mem(&mut self, p: Ref, ty: Ty) { if self.dr { self.part(ty, p, 0); } let t = if self.regs(ty) { ARGT | self.sh(ty) } else { NONE }; self.args.push((p, t)); }
     fn push_arg(&mut self, mut e: E) {
         if let L(p, o) | M(p, o) = e.v() { if self.is_open_ptr(e.ty()) { let p = self.addr(p, o); return self.push_mem(p, e.ty()); } }
         // Operands on a wasm stack have a type, which a constant alone does not tell.
@@ -3236,7 +3249,7 @@ impl<'g> Fx<'g> {
     fn emit_call(&mut self, target: u32, ret: Ty, base: usize, dst: Dst, how: u32) -> E {
         if self.due() != 0 { self.take_args(base); }
         let c = self.cls(ret);
-        let gret = c == Cls::Agg && self.is_open(ret);
+        let gret = c == Cls::Agg && self.regs(ret);
         let typed = how & 1 != 0 || gret || self.args[base..].iter().any(|a| a.1 >= ARGT && a.1 != NONE);
         let (mut sret, mut res) = (NOREF, Done);
         if gret { let d = self.memlocal(ret); sret = d.p; res = M(d.p, 0); self.u(sret); }
@@ -5468,16 +5481,21 @@ impl<'g> Fx<'g> {
     pub(super) fn params(&mut self, ptys: &[Ty], fret: Ty, cabi: bool) -> Vec<V> {
         if self.cls(fret) == Cls::Agg {
             let l = self.newlocal(t::USIZE, 0); self.b.sret = mk(LOC, l); self.rdst = Dst { p: self.b.sret, off: 0 };
-            if cabi || self.is_param(fret) || self.is_open_ptr(fret) { self.gret = self.b.sret; self.rdst = self.memlocal(fret); }
+            if cabi || self.regs(fret) { self.gret = self.b.sret; self.rdst = self.memlocal(fret); }
         }
         // First give every parameter its registers, then bind patterns.
         let mut pls = std::mem::take(&mut self.pls);
         pls.clear();
         for &ty in ptys {
-            let v = match self.cls(ty) { Cls::Unit => Unit, Cls::Agg if cabi => { let d = self.memlocal(ty); self.b.params.push(ri(d.p) as u32); L(d.p, 0) } Cls::Scalar => { let l = self.newlocal(ty, 0); self.b.params.push(l); Var(l) } Cls::Fat => { let l = self.newlocal(t::USIZE, 0); self.newlocal(t::USIZE, 0); self.b.params.extend([l, l + 1]); Var(l) } Cls::Agg if self.is_param(ty) || self.is_open_ptr(ty) => { let d = self.memlocal(ty); self.b.params.push(ri(d.p) as u32 | PARAMT); L(d.p, 0) } Cls::Agg => { let l = self.newlocal(t::USIZE, OWNED); self.b.params.push(l); L(mk(LOC, l), 0) } };
+            let v = match self.cls(ty) { Cls::Unit => Unit, Cls::Agg if cabi => { let d = self.memlocal(ty); self.b.params.push(ri(d.p) as u32); L(d.p, 0) } Cls::Scalar => { let l = self.newlocal(ty, 0); self.b.params.push(l); Var(l) } Cls::Fat => { let l = self.newlocal(t::USIZE, 0); self.newlocal(t::USIZE, 0); self.b.params.extend([l, l + 1]); Var(l) } Cls::Agg if self.regs(ty) => { let d = self.memlocal(ty); self.reg_param(ty, ri(d.p) as u32); L(d.p, 0) } Cls::Agg => { let l = self.newlocal(t::USIZE, OWNED); self.b.params.push(l); L(mk(LOC, l), 0) } };
             pls.push(v);
         }
         pls
+    }
+    /// The parameter in memory local `l` arrives in registers, as far as is known.
+    pub(super) fn reg_param(&mut self, ty: Ty, l: u32) {
+        let t = self.moves(ty);
+        if t == NONE { self.b.params.push(l | PARAMT); } else if self.g.is_fat(t) { self.b.params.extend([l | PM_LO << 30, l | PM_HI << 30]); } else if !self.g.is_unit(t) { self.b.params.push(l | PM_LO << 30); }
     }
     /// Reads the parameters of the fn at the cursor, and gives them their names.
     #[inline(always)]

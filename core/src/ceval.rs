@@ -699,10 +699,16 @@ impl Vm<'_> {
         macro_rules! set { ($l:expr, $v:expr) => {{ let (l, v) = ($l as usize, $v); let (o, at, n, _) = c.home[l]; if o == 0 { loc[l] = v; } else { self.put(Cv { v: 0, obj: base as u32 + o, un: 0 }, at as usize, n as usize, v); } }}; }
         if b.ndrops != 0 { for (l, x) in b.locals.iter().zip(&mut loc) { if l.flags & DFLAG != 0 { x.v = (l.depth == 2) as i64; } } }
         if b.sret != NOREF { set!(ri(b.sret), sret); }
-        for (&p, &a) in b.params.iter().zip(args) {
+        let mut args = args.iter();
+        for &p in b.params {
             let l = (p & 0x3fff_ffff) as usize;
             let ty = rt(b.locals[l].ty);
+            // Here a transparent struct goes by address, as others do: parts of it may be unset.
+            let whole = p >> 30 != PM_REG && g.by_addr(ty);
+            if whole && p >> 30 == PM_HI { continue; }
+            let Some(&a) = args.next() else { break };
             match p >> 30 {
+                PM_LO if whole => self.copy(mem(l), a, ty, 1),
                 PM_REG if b.cabi && c.home[l].0 == 0 && b.locals[l].flags & MEM != 0 => self.copy(mem(l), a, ty, 1),
                 PM_REG => set!(l, a),
                 PM_LO => { let n = if g.is_fat(ty) { g.pw } else { g.layout(ty).size as u32 }; self.put(mem(l), 0, n as usize, a); }
@@ -830,7 +836,7 @@ impl Vm<'_> {
                         if t == NONE { l.push(a); continue; }
                         // The address of a value whose class this body does not know.
                         let t = rt(t);
-                        if mods(t) != 0 && g.is_fat(t) { for o in [0, g.pw] { l.push(self.get(a, o as usize, g.pw as usize, false)); } } else { let k = kd(t); if k != 0 { l.push(self.get(a, 0, 1 << (k & 3), k & 4 != 0)); } else if !g.is_unit(t) { l.push(a); } }
+                        if mods(t) != 0 && g.is_fat(t) { for o in [0, g.pw] { l.push(self.get(a, o as usize, g.pw as usize, false)); } } else { let k = kd(t); if k != 0 { l.push(self.get(a, 0, 1 << (k & 3), k & 4 != 0)); } else if !g.is_unit(g.inner(t)) { l.push(a); } }
                     }
                     let to = b.extra[x + 1];
                     let to = if to != NOREF { val!(to) } else { Cv::default() };

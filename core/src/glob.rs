@@ -1492,6 +1492,24 @@ impl G {
         if l.align > 1 || l.size != u32::MAX { return l; }
         self.compute_layout(t)
     }
+    /// The type as which a value of type `t` travels between fns: that of its only field with a size if it is `repr(transparent)`.
+    #[inline]
+    pub fn inner(&self, t: Ty) -> Ty { if t < t::NPRIM || mods(t) != 0 || !matches!(self.tys[t as usize], Tk::Struct(a) | Tk::App(a, ..) if self.adts[a as usize].repr & crate::attr::TRANSPARENT != 0) { t } else { self.inner_of(t) } }
+    #[inline(never)]
+    fn inner_of(&self, mut t: Ty) -> Ty {
+        while mods(t) == 0 && t >= t::NPRIM {
+            let (i, l) = match self.tys[t as usize] { Tk::Struct(i) => (i, &[][..]), Tk::App(i, s, n) => (i, self.tylist.slice(s as usize, n as usize)), _ => break };
+            let a = &self.adts[i as usize];
+            if a.repr & crate::attr::TRANSPARENT == 0 || a.nf == 0 { break; }
+            let f = |k: u32| self.subst(self.fields[k as usize].ty, l);
+            // With parameters, for `slot_of`: only a marker is known to be empty then.
+            let sized = |f: Ty| mods(f) != 0 || if self.plain(f) { self.layout(f).size != 0 } else { !matches!(self.tys[f as usize], Tk::App(i, ..) if i == self.lang[La::PHANTOM as usize]) };
+            t = (a.f0..a.f0 + a.nf).map(f).find(|x| sized(*x)).unwrap_or_else(|| if (a.f0..a.f0 + a.nf).any(|k| self.is_unit(self.inner(f(k)))) { t::UNIT } else { f(a.f0) });
+        }
+        t
+    }
+    /// Is that by the address of a copy? `t` as `inner` gives it.
+    pub fn by_addr(&self, t: Ty) -> bool { mods(t) == 0 && !self.is_unit(t) && self.layout(t).kind == 0 }
     /// Whatever else is known of a type.
     pub fn lx(&self, t: Ty) -> Lx {
         if mods(t) != 0 { 
