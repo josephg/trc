@@ -2086,7 +2086,7 @@ impl G {
                 let t = di(gb.target) as u32;
                 let (r, v) = own(if is_mod { t } else { TYOWN | t });
                 if r != 0 && if is_mod { self.is_visible(v, m) } else { dk(r) == d::VARIANT } { if found != 0 && found != r { return true; } found = r; }
-                else if is_mod && !seen.contains(&t) { seen.push(t); }
+                else if is_mod && self.modules[t as usize].globs != 0 && !seen.contains(&t) { seen.push(t); }
             }
         }
         false
@@ -2130,6 +2130,8 @@ impl G {
                 }
                 else if tm != NONE {
                     if STRICT { open |= r != 0 && dk(r) == d::IMPORT || self.modules[tm as usize].open != 0; }
+                    // Nothing arrives through a module without globs but its own names.
+                    if self.modules[tm as usize].globs == 0 { continue; }
                     if !VIS { if !seen.contains(&tm) { seen.push(tm); } }
                     else if !seen.iter().zip(area.iter()).any(|(s, a)| *s == tm && self.is_visible(*a, gv)) { seen.push(tm); area.push(gv); }
                 }
