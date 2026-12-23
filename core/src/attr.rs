@@ -119,7 +119,7 @@ pub fn other(g: &G, p: u32, end: u32, r: &mut u32) {
                 if FEATURES.contains(&n) && !lib { fail(q, format!("unsupported feature `{n}`")); }
             }
         }
-        "no_std" | "no_core" if n == "no_std" || lib => { g.mac.feats.fetch_or(crate::mac::NOSTD, Relaxed); }
+        "no_std" | "no_core" if n == "no_std" || lib => if on_top(g, p) { g.mac.feats.fetch_or(crate::mac::NOSTD, Relaxed); }
         // The one named `prelude`, see `prelude_of`.
         "prelude_import" if lib || g.core.1 == u32::MAX => {}
         "register_tool" => g.needs(p, crate::mac::TOOL),
