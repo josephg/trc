@@ -20,8 +20,12 @@ const PIECE: usize = 256 << 10; const BIG: usize = 2 << 20;
 /// Files within files, as deep as they may be.
 const DEEP: u32 = 256;
 
+/// Before the names of what is no source: see `G::asset`.
+pub const TEXT: &str = "<text>"; pub const ENV: &str = "<env>"; pub const UNSET: &str = "<unset>";
+/// Names of assets that were only found to be needed when it was too late.
+pub static WANTED: Mutex<Vec<String>> = Mutex::new(vec![]);
 /// A source file. Text `s..e`, without a BOM; `dir`, `rel`: where the files of its modules are, see `inner_dir`.
-pub struct File { pub path: String, pub s: usize, pub e: usize, dir: String, rel: u32, up: Option<&'static File>, deep: u32, /* place in the order of the source */ pub rank: AtomicU32, lines: OnceLock<Vec<u32>> }
+pub struct File { pub path: String, pub s: usize, pub e: usize, dir: String, rel: u32, up: Option<&'static File>, deep: u32, /* place in the order of the source */ pub rank: AtomicU32, lines: OnceLock<Vec<u32>>, /* `include!`d into this module, or `NONE` */ inc: u32 }
 /// Text `s..e` of `file` became the `n` tokens from `base` on. `offs`: their offsets, on demand.
 pub struct Cut { pub s: usize, pub e: usize, pub base: u32, pub n: u32, pub file: &'static File, pub offs: OnceLock<Vec<u32>> }
 /// Where the files of a module are, if not simply in a directory below that of the module around it: that of a file, or `#[path]` on `mod x {..}`.
@@ -32,7 +36,11 @@ pub struct Files {
     text: AtomicUsize, toks: AtomicUsize,
     /// Sorted by `base`. `late`: of files that macros name.
     pub cuts: Phase<Vec<&'static Cut>>, late: Mutex<Vec<&'static Cut>>,
+    /// Where the files go that macros name, one after the other.
+    room: Mutex<Room>,
     dirs: Mutex<HashMap<u32, Dir>>,
+    /// Are bodies read by now? What earlier goes found.
+    fixed: std::sync::atomic::AtomicBool, pub known: Phase<Vec<String>>,
     /// Once this much text is taken, the crate is a large one.
     large: Phase<usize>,
     /// The module with what the target adds to each program, or `NONE`.
@@ -122,12 +130,19 @@ fn read(g: &G, t: &Task, room: &mut Room) -> (&'static File, usize) {
     let mut u = Some(t.up);
     while let Some(x) = u { if Path::new(&x.path) == Path::new(&path) { fail(t.tok, format!("circular modules: \"{path}\" contains itself")); } u = x.up; }
     if t.up.deep >= DEEP { fail(t.tok, "modules in files are nested too deeply"); }
+    let (at, e) = fill(g, &mut f, room).unwrap_or_else(|e| fail(t.tok, format!("couldn't read `{path}`: {e}")));
+    let (s, p) = head(g, at, e);
+    let dir = dir_of(&path);
+    (Box::leak(Box::new(File { path, s, e, dir, rel, up: Some(t.up), deep: t.up.deep + 1, rank: u32::MAX.into(), lines: OnceLock::new(), inc: NONE })), p)
+}
+/// Reads all of `f` into `room`; returns where it is.
+fn fill(g: &G, f: &mut From, room: &mut Room) -> std::io::Result<(usize, usize)> {
     if room.e - room.s < 4096 + PAD { room.text(g, PIECE); }
     let mut n = 0;
     loop {
         let cap = room.e - PAD - room.s;
         // Nobody else reads or writes here.
-        let r = f.read(unsafe { std::slice::from_raw_parts_mut((g.src.as_ptr() as *mut u8).add(room.s + n), cap - n) }).unwrap_or_else(|e| fail(t.tok, format!("couldn't read `{path}`: {e}")));
+        let r = f.read(unsafe { std::slice::from_raw_parts_mut((g.src.as_ptr() as *mut u8).add(room.s + n), cap - n) })?;
         n += r;
         if r == 0 || n < cap { break; }
         let size = f.len().max(2 * n);
@@ -137,9 +152,7 @@ fn read(g: &G, t: &Task, room: &mut Room) -> (&'static File, usize) {
     }
     let (at, e) = (room.s, room.s + n);
     room.s = (e + PAD).min(room.e);
-    let (s, p) = head(g, at, e);
-    let dir = dir_of(&path);
-    (Box::leak(Box::new(File { path, s, e, dir, rel, up: Some(t.up), deep: t.up.deep + 1, rank: u32::MAX.into(), lines: OnceLock::new() })), p)
+    Ok((at, e))
 }
 /// Lexes a file in one go into `room`.
 fn lex_whole(g: &G, file: &'static File, p: usize, room: &mut Room) -> Result<&'static Cut, CompileError> {
@@ -278,12 +291,12 @@ fn lex_all(g: &G, file: &'static File, p: usize, base: usize, threads: usize, st
 }
 
 impl File { /// One of an image.
-    pub fn old(path: String, s: usize, e: usize, rank: u32) -> File { File { path, s, e, dir: String::new(), rel: 0, up: None, deep: 0, rank: rank.into(), lines: OnceLock::new() } } }
+    pub fn old(path: String, s: usize, e: usize, rank: u32) -> File { File { path, s, e, dir: String::new(), rel: 0, up: None, deep: 0, rank: rank.into(), lines: OnceLock::new(), inc: NONE } } }
 impl Files {
     /// The root file has `len` bytes, and its place starts at `at`.
     pub fn new(at: crate::image::Free, len: usize) -> Files {
         let end = |at: usize| (at + len + PAD + GAPS).next_multiple_of(crate::util::PAGE);
-        Files { text: end(at.text).into(), toks: end(at.toks).into(), cuts: Phase::new(vec![]), late: Default::default(), dirs: Default::default(), large: Phase::new(usize::MAX), rt: Phase::new(NONE) }
+        Files { text: end(at.text).into(), toks: end(at.toks).into(), cuts: Phase::new(vec![]), late: Default::default(), room: Default::default(), dirs: Default::default(), fixed: false.into(), known: Phase::new(vec![]), large: Phase::new(usize::MAX), rt: Phase::new(NONE) }
     }
     /// Those of all crates, in the order of these and then of the source.
     pub fn all(&self) -> Vec<&'static Cut> { let mut l: Vec<&Cut> = self.cuts.iter().chain(self.late.lock().unwrap().iter()).copied().collect(); l.sort_by_key(|c| c.base); l }
@@ -297,15 +310,19 @@ impl Files {
 }
 /// A rule for make: the program and all files it was made from.
 pub fn dep_info(g: &G, out: &str) -> String {
-    let l: Vec<String> = g.files.list(g.base.cuts).iter().filter(|f| !f.path.starts_with('<')).map(|f| f.path.replace(' ', "\\ ")).collect();
-    format!("{}: {}\n\n{}", out.replace(' ', "\\ "), l.join(" "), l.iter().map(|f| format!("{f}:\n")).collect::<String>())
+    let all = g.files.list(g.base.cuts);
+    let mut l: Vec<String> = all.iter().map(|f| f.path.strip_prefix(TEXT).unwrap_or(&f.path)).filter(|p| !p.starts_with('<')).map(|p| p.replace(' ', "\\ ")).collect();
+    let mut seen = std::collections::HashSet::new(); l.retain(|p| seen.insert(p.clone()));
+    let mut env: Vec<String> = all.iter().filter_map(|f| if let Some(n) = f.path.strip_prefix(ENV) { Some(format!("# env-dep:{n}={}\n", String::from_utf8_lossy(&g.src[f.s..f.e]).replace('\\', "\\\\").replace('\n', "\\n").replace('\r', "\\r"))) } else { f.path.strip_prefix(UNSET).map(|n| format!("# env-dep:{n}\n")) }).collect();
+    env.sort(); if !env.is_empty() { env.insert(0, "\n".into()); }
+    format!("{}: {}\n\n{}{}", out.replace(' ', "\\ "), l.join(" "), l.iter().map(|f| format!("{f}:\n")).collect::<String>(), env.concat())
 }
 /// Loads the crate: `len` bytes of the root file are in place. `rt`: what the target adds. `threads`: how many there are; if `more`, they may be more, depending on the size.
 pub fn load(g: &G, at: crate::image::Free, len: usize, rt: &str, threads: &mut usize, more: bool) -> Result<Vec<Chunk>, CompileError> {
     if at.text.max(at.toks) + len > X0 as usize - mac::PTOKS - GAPS - 2 * crate::util::PAGE { fail(0, "file too large"); }
     let end = at.text + len;
     let (s, p) = head(g, at.text, end);
-    let root: &'static File = Box::leak(Box::new(File { path: g.path.clone(), s, e: end, dir: dir_of(&g.path), rel: 0, up: None, deep: 0, rank: 0.into(), lines: OnceLock::new() }));
+    let root: &'static File = Box::leak(Box::new(File { path: g.path.clone(), s, e: end, dir: dir_of(&g.path), rel: 0, up: None, deep: 0, rank: 0.into(), lines: OnceLock::new(), inc: NONE }));
     let all = g.files.cuts.get_mut();
     g.files.dirs.lock().unwrap().insert(*g.root, Dir::File(root));
     let mut chunks = lex_all(g, root, p, at.toks + p - at.text, *threads, collect::CRATE, all)?;
@@ -351,7 +368,7 @@ fn own_file(g: &G, name: &str, text: &str, rank: u32, start: u8) -> Result<Vec<C
     let mut room = Room::new(g, text.len() + PAD);
     let (s, e) = (room.s, room.s + text.len());
     unsafe { std::ptr::copy_nonoverlapping(text.as_ptr(), (g.src.as_ptr() as *mut u8).add(s), text.len()); }
-    let file: &'static File = Box::leak(Box::new(File { path: name.into(), s, e, dir: String::new(), rel: 0, up: None, deep: 0, rank: rank.into(), lines: OnceLock::new() }));
+    let file: &'static File = Box::leak(Box::new(File { path: name.into(), s, e, dir: String::new(), rel: 0, up: None, deep: 0, rank: rank.into(), lines: OnceLock::new(), inc: NONE }));
     let c = lex_whole(g, file, s, &mut room)?;
     let all = g.files.cuts.get_mut();
     all.push(c); all.sort_unstable_by_key(|c| c.base);
@@ -394,19 +411,100 @@ impl G {
     pub fn load_late(&self, m: u32, up: u32, name: u32, path: u32, tok: u32) -> (u32, u32) {
         let mut around = vec![];
         let (mut x, mut file) = (up, None);
+        // Out of a file that `include!` put there: relative to that.
+        let inc = self.cut(self.srcpos(tok)).map(|c| c.file).filter(|f| f.inc != NONE);
         let mut at = loop {
+            if let Some(f) = inc.filter(|f| f.inc == x) { file.get_or_insert(f); break (f.dir.clone(), 0); }
             let d = self.files.dirs.lock().unwrap().get(&x).copied();
             match d { Some(Dir::File(f)) => { file.get_or_insert(f); break (f.dir.clone(), f.rel); } Some(Dir::Path(p)) => around.push((0, p)), None => around.push((self.modules[x as usize].name, NONE)) }
             x = self.modules[x as usize].parent;
         };
         for (n, p) in around.into_iter().rev() { at = inner_dir(self, at, n, p); }
-        let mut room = Room::new(self, 4096 + PAD);
+        // One room for all: a crate may have hundreds of these files.
+        let mut room = self.files.room.lock().unwrap_or_else(|e| e.into_inner());
         let (file, p) = read(self, &Task { id: 0, tok, name, path, at, up: file.unwrap() }, &mut room);
-        room.te = room.t;
         let c = lex_whole(self, file, p, &mut room).unwrap_or_else(|e| std::panic::resume_unwind(Box::new(e)));
         self.files.late.lock().unwrap().push(c);
         self.files.dirs.lock().unwrap().insert(m, Dir::File(file));
         (c.base, c.base + c.n)
+    }
+    /// What `include!` and the like need, for the call at `at`. Files are found from the one with the outermost call.
+    pub fn beside(&self, at: u32, name: &str) -> String { self.cut(self.srcpos(at)).map_or(name.into(), |c| join(&dir_of(c.file.path.strip_prefix(TEXT).unwrap_or(&c.file.path)), name)) }
+    /// `name`: a path, whose tokens are wanted; one after `TEXT`; or a variable after `ENV`, for which `UNSET` and its name may come. Each is read once, and the image of a
+    /// library has all of them, as its bodies are compiled later and elsewhere: what is not known when that is made is noted, and then all is done again. `into`: the module that
+    /// gets the items in it, or `NONE`.
+    pub fn asset(&self, at: u32, name: &str, into: u32) -> Result<&'static Cut, String> {
+        let q = self.srcpos(at);
+        let not_set = name.strip_prefix(ENV).map(|n| format!("{UNSET}{n}"));
+        let is = |c: &&&'static Cut| (c.file.path == name || Some(&c.file.path) == not_set.as_ref()) && c.file.inc == NONE;
+        if !self.own(q) { let k = self.crate_at(q).root; return self.files.cuts.iter().filter(|c| self.crate_at(c.base).root == k).find(is).copied().ok_or_else(|| format!("couldn't find `{name}` in the library")); }
+        let mut room = self.files.room.lock().unwrap_or_else(|e| e.into_inner());
+        if into == NONE { if let Some(c) = self.files.late.lock().unwrap().iter().find(is) { return Ok(c); } }
+        let toks = !name.starts_with('<');
+        let mut path = name.to_string();
+        let mut f = if let Some(v) = name.strip_prefix(ENV) { match &self.given {
+            Some(l) => l.get(name).map(|t| From::Text(t)),
+            None => std::env::var(v).ok().map(|x| From::Text(x.leak().as_bytes())) }.unwrap_or_else(|| { path = not_set.unwrap(); From::Text(&[]) })
+        } else { From::open(self, if self.given.is_some() { name } else { name.strip_prefix(TEXT).unwrap_or(name) }).map_err(|e| e.to_string())? };
+        let (s, e) = fill(self, &mut f, &mut room).map_err(|e| e.to_string())?;
+        let up = self.cut(q).map(|c| c.file);
+        let deep = up.map_or(0, |f| f.deep) + 1;
+        if deep > DEEP { return Err("files are nested too deeply".into()); }
+        // An earlier go would have had it, but for an error that comes now.
+        if into == NONE && self.files.fixed.load(Relaxed) && !self.files.known.iter().any(|x| x == name) { WANTED.lock().unwrap().push(name.into()); if toks { fail(at, "`include!` is read in another go"); } }
+        let (s, p) = if toks { head(self, s, e) } else { (s, s) };
+        // Before an expression a first line `#!..` is an error.
+        let p = if into == NONE { s } else { p };
+        let file: &'static File = Box::leak(Box::new(File { dir: dir_of(&path), path, s, e, rel: 0, up, deep, rank: u32::MAX.into(), lines: OnceLock::new(), inc: into }));
+        let c = if toks { lex_whole(self, file, p, &mut room).unwrap_or_else(|e| std::panic::resume_unwind(Box::new(e))) } else {
+            if room.te - room.t < 2 { room.toks(self, PIECE); }
+            room.t += 2;
+            &*Box::leak(Box::new(Cut { s, e, base: room.t as u32 - 2, n: 0, file, offs: OnceLock::new() }))
+        };
+        self.files.late.lock().unwrap().push(c);
+        Ok(c)
+    }
+    /// Reads all that can be seen to be needed in bodies, once the items are known: names in included files must have their numbers before any body is read, and an image is made
+    /// before that.
+    pub fn assets(&self) {
+        let get = |q: u32, n: &str| { let _ = guard(|| self.asset(q, n, NONE)); };
+        let root = self.cut(self.base.tok).map_or(0, |c| c.base);
+        for n in self.files.known.iter() { get(root, n); }
+        if let Some(l) = &self.given { let have: Vec<&str> = self.files.all().iter().map(|c| &*c.file.path).collect(); let mut l: Vec<&String> = l.keys().filter(|n| !have.contains(&&***n) && (!n.starts_with('<') || n.starts_with(TEXT) || n.starts_with(ENV))).collect(); l.sort(); for n in l { get(root, n); } }
+        let names = [s::INCLUDE, s::INCLUDE_STR, s::INCLUDE_BYTES, s::ENV, s::OPTION_ENV];
+        let mut occurs = vec![false; s::OPTION_ENV as usize + 1];
+        self.syms.each(|_, i| if let Some(x) = occurs.get_mut(i as usize) { *x = true; });
+        if names.iter().any(|n| occurs[*n as usize]) {
+            let look = |a: u32, b: u32| for q in a..b {
+                let t = self.tok(q);
+                if t & 63 != k::MACID || !(s::INCLUDE..=s::OPTION_ENV).contains(&(t >> 6)) || self.tok(q + 1) != k::BANG { continue; }
+                let (o, n) = (q + 2, t >> 6);
+                let env = n >= s::ENV;
+                let Some((v, _)) = self.plain_str(o + 1, o + (self.tok(o) >> 6)) else { continue };
+                get(q, &if env { format!("{ENV}{v}") } else { format!("{}{}", if n == s::INCLUDE { "" } else { TEXT }, self.beside(q, &v)) });
+            };
+            if self.mac.xnext.0.load(Relaxed) as u32 > self.base.xtok { look(self.base.xtok, self.mac.xnext.0.load(Relaxed) as u32); }
+            for c in self.files.cuts[self.base.cuts as usize..].iter() { look(c.base, c.base + c.n); }
+            // Files that these name follow.
+            let mut i = 0;
+            loop { let Some(c) = self.files.late.lock().unwrap().get(i).copied() else { break }; look(c.base, c.base + c.n); i += 1; }
+        }
+        self.files.fixed.store(true, Relaxed);
+    }
+    /// The string at `q`, and what is behind it, if no macro of the crate has to be expanded for that.
+    fn plain_str(&self, q: u32, e: u32) -> Option<(String, u32)> {
+        let t = self.tok(q);
+        if q >= e { return None; }
+        if t & 63 == k::STR { return Some((sym_text(self, t >> 6), q + 1)); }
+        if t & 63 != k::MACID || self.tok(q + 1) != k::BANG { return None; }
+        let (mut a, b) = (q + 3, q + 2 + (self.tok(q + 2) >> 6));
+        let mut o = String::new();
+        match t >> 6 {
+            s::ENV => { let (n, _) = self.plain_str(a, b)?; let c = self.asset(q, &format!("{ENV}{n}"), NONE).ok()?; o = String::from_utf8_lossy(&self.src[c.s..c.e]).into(); }
+            s::CONCAT => while a < b { let (x, c) = self.plain_str(a, b)?; o += &x; a = c + 1; },
+            _ => return None,
+        }
+        Some((o, b + 1))
     }
     /// The stretch of source with the token at `q`, if it has any.
     pub fn cut(&self, q: u32) -> Option<&'static Cut> {

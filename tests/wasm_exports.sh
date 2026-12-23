@@ -1,0 +1,19 @@
+#!/bin/bash
+# wasm_exports.sh COMPILER : fns with a name for the linker are exports of a wasm program; `cdylib`, a program without `main`; `#[link(wasm_import_module)]`.
+D=$1; T=$(mktemp -d); W=${WASMTIME:-$(command -v wasmtime)}; n=0 bad=0
+cat > $T/js.rs <<'R'
+#[no_mangle] pub extern "C" fn host(x: i32) -> i64 { x as i64 + 41 } #[export_name = "other name"] pub extern "C" fn o() -> f64 { 2.5 }
+R
+cat > $T/a.rs <<'R'
+#[no_mangle] pub fn a() {} static mut N: u32 = 6; mod m { #[no_mangle] extern "C" fn b(x: u32) -> u32 { x + unsafe { super::N += 1; super::N } } #[no_mangle] fn _hidden<T>() {} }
+#[export_name = "zz"] fn c() -> i64 { unsafe { host(1) + (h2() * 2.0) as i64 } }
+#[link(wasm_import_module = "js")] extern "C" { fn host(x: i32) -> i64; #[link_name = "other name"] fn h2() -> f64; }
+R
+cp $T/a.rs $T/m.rs; echo 'fn main() {}' >> $T/m.rs
+ok() { n=$((n+1)); [ "$1" = "$2" ] || { echo "BAD wasm_exports, $t: '$1', not '$2'"; bad=1; }; }
+for t in wasm32-unknown-unknown wasm32-wasip1; do
+  $D --target $t --crate-type cdylib $T/js.rs -o $T/js.wasm && $D --target $t --crate-type cdylib --crate-name lib_a --out-dir $T $T/a.rs && $D --target $t $T/m.rs -o $T/m.wasm || { echo "BAD wasm_exports: does not compile"; exit 1; }
+  for p in lib_a m; do ok "$(perl -e 'alarm 10; exec @ARGV' $W run --preload js=$T/js.wasm --invoke b $T/$p.wasm 3 2>/dev/null)" 10; ok "$(perl -e 'alarm 10; exec @ARGV' $W run --preload js=$T/js.wasm --invoke zz $T/$p.wasm 2>/dev/null)" 47; done
+  ok "$($D --target $t --crate-name x --crate-type cdylib --print file-names -)" x.wasm
+done
+rm -rf "$T"; [ $bad = 0 ] && echo "wasm exports: $n ok"

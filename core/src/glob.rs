@@ -1,7 +1,7 @@
 //! Global program tables: types, items, names. Written in serial phases (or under `lock`), then
 //! read lock-free by the body workers.
 use crate::{attr, ir::wrap, layout::{self, *}, lex::*, mac::*, util::*};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::hash::BuildHasher;
 use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU8, AtomicU32, AtomicU64, Ordering::*};
 use std::sync::Mutex;
@@ -124,7 +124,7 @@ langs! { SYNC "sync" MAYBE_UNINIT "maybe_uninit" UNSAFE_CELL "unsafe_cell" NON_N
   ADD_A "add_assign" SUB_A "sub_assign" MUL_A "mul_assign" DIV_A "div_assign" REM_A "rem_assign" BITAND_A "bitand_assign" BITOR_A "bitor_assign" BITXOR_A "bitxor_assign" SHL_A "shl_assign" SHR_A "shr_assign"
   NEG "neg" NOT "not" INDEX "index" INDEX_MUT "index_mut" DEREF "deref" DEREF_MUT "deref_mut" EQ "partial_eq" PARTIAL_ORD "partial_ord" ITERATOR "iterator" INTO_ITER "into_iterator"
   FULL "RangeFull" RANGE "Range" FROM "RangeFrom" TO "RangeTo" INCL "RangeInclusive" TO_INCL "RangeToInclusive" ORDERING "Ordering" OPTION "Option" RESULT "Result" CFROM "From" TEQ "eq" ORD "Ord" HASH "Hash" DEFAULT "Default" DEBUG "Debug" MANUALLY "manually_drop"
-  TCOPY "copy" TCLONE "clone" TDROP "drop" TFNONCE "fn_once" TFNMUT "fn_mut" TFN "fn" TSIZED "sized" FNPTR "fn_ptr_trait" STRUCTEQ "structural_peq" }
+  TCOPY "copy" TCLONE "clone" TDROP "drop" TFNONCE "fn_once" TFNMUT "fn_mut" TFN "fn" TSIZED "sized" FNPTR "fn_ptr_trait" UNSIZE "unsize" COERCE "coerce_unsized" DISPATCH "dispatch_from_dyn" LEGACY "legacy_receiver" STRUCTEQ "structural_peq" }
 /// Traits that the text of core declares and the compiler knows by number, see `collect::adopt`.
 pub const ADOPTED: [(La, u32); 6] = [(La::TCOPY, COPY), (La::TCLONE, CLONE), (La::TDROP, DROP), (La::TFNONCE, FNONCE), (La::TFNMUT, FNMUT), (La::TFN, FN)];
 /// The place of `Default` in there.
@@ -132,6 +132,8 @@ pub const DEFAULT: u32 = 5;
 /// Derives other than of `Copy` and `Clone`: bits of `Adt::der`.
 pub const DERIVES: [(&str, La); 7] = [("PartialEq", La::EQ), ("Eq", La::TEQ), ("PartialOrd", La::PARTIAL_ORD), ("Ord", La::ORD), ("Hash", La::HASH), ("Default", La::DEFAULT), ("Debug", La::DEBUG)];
 pub const IMPLF: u32 = 1 << 31;
+/// In `patsym`: the name of a method with an unusual `self`, see `G::odd_self`.
+pub const ODD: u8 = 4;
 /// In `AType::tr`.
 pub const OPAQUE: u32 = 1 << 31;
 /// `Bound::tr` of `Trait<Item = Type>`: BIND | item, with `args` the tuple (trait reference, type).
@@ -179,7 +181,7 @@ impl Func {
 }
 /// A trait's parameter 0 is `Self`. Its fns, consts and types are consecutive in their tables. Bounds: `ns` supertraits, then others.
 #[derive(Clone, Copy)]
-pub struct Trait { pub lang: u8, pub name: u32, pub module: u32, pub gt: u32, pub lt: u32, pub tok: u32 /* after the parameters */, pub np: u32, pub f0: u32, pub nf: u32, pub c0: u32, pub nc: u32, pub t0: u32, pub nt: u32, pub b0: u32, pub ns: u32, pub na: u32 /* `ns` and those on associated types in these, `A<X: B>` */, pub nb: u32, pub state: u8 /* bounds: 0 unread, 1 being read, 2 known */, pub sized: bool /* `Self: Sized` is written */, pub auto: bool /* the type decides, without an impl: `auto trait`, and `FnPtr` */, pub uns: bool /* `unsafe trait` */, pub konst: bool }
+pub struct Trait { pub lang: u8, pub name: u32, pub module: u32, pub gt: u32, pub lt: u32, pub tok: u32 /* after the parameters */, pub np: u32, pub f0: u32, pub nf: u32, pub c0: u32, pub nc: u32, pub t0: u32, pub nt: u32, pub b0: u32, pub ns: u32, pub na: u32 /* `ns` and those on associated types in these, `A<X: B>` */, pub nb: u32, pub state: u8 /* bounds: 0 unread, 1 being read, 2 known */, pub sized: bool /* `Self: Sized` is written */, pub auto: bool /* the type decides, without an impl: `auto trait`, and `FnPtr` */, pub uns: bool /* `unsafe trait` */, pub konst: bool, pub spec: u8 /* 1 for `attr::MARK`, 2 for `ALWAYS` */ }
 /// Associated type of a trait, with the bounds on it.
 #[derive(Clone, Copy)]
 /// Also an opaque type, the `impl Trait` in the result of a fn: `tr` is OPAQUE | fn, `tok` where it is, `name` the one before it in the same result, + 1, and
@@ -326,6 +328,8 @@ pub struct G {
     pub kmap: Ids,
     pub klock: Mutex<()>,
     /// The IR of `const fn`s that constants have called.
+    /// Endless recursion was found: no more instances.
+    pub halt: std::sync::atomic::AtomicBool,
     pub cbodies: Mutex<std::collections::HashMap<u32, usize>>,
     /// Statics that have an object but no value yet, see `ceval::settle`.
     pub declared: Mutex<Vec<u32>>,
@@ -366,6 +370,8 @@ pub struct G {
     pub names: Phase<Names>,
     /// Per symbol: 1 = names a const/unit struct/unit variant (or any import) somewhere, so patterns must look it up; 2 = an inherent impl of core on a type that is not a struct or enum has it.
     pub patsym: VArr<u8>,
+    /// Types written after `self:` that are not `Self` or a reference to it: token, type, `Self`.
+    pub odds: Mutex<Vec<(u32, Ty, Ty)>>,
     pub objs: VArr<*const Obj>,
     pub objlock: Mutex<()>,
     pub strs: Mutex<HashMap<(u32, bool), u32, Bh>>,
@@ -388,6 +394,8 @@ pub struct G {
     pub crates: Phase<Vec<crate::image::Crate>>,
     /// Do crates before this one declare fns in `extern` blocks?
     pub has_externs: Phase<bool>,
+    /// Edition 2015, in which `use a::b` and `::a::b` start at the root: is this crate of it, and is any crate?
+    pub e15: Phase<(bool, bool)>,
     /// If the crate is read from an image and not from files: their text.
     pub given: Option<std::collections::HashMap<String, &'static [u8]>>,
 }
@@ -693,13 +701,44 @@ impl G {
     /// The instance of generic fn `f` for the tuple type `args`.
     pub fn instance(&self, f: u32, args: Ty, depth: u32) -> u32 {
         self.instmap.get(mix((f as u64) << 32 | args as u64, 0x9E37_79B9_7F4A_7C15), |i| { let x = &self.insts[i as usize]; (x.f, x.args) == (f, args) }, || {
-            if depth > 128.max(self.mac.limit.load(Relaxed)) { fail(self.ftok(f), "reached the recursion limit while instantiating a generic function"); }
+            if depth > 128.max(self.mac.limit.load(Relaxed)) { self.halt.store(true, Relaxed); fail(self.ftok(f), "reached the recursion limit while instantiating a generic function"); }
             let x = self.insts.alloc(1);
             // `depth` is left alone until the end: another worker may be waiting for it.
             let i = unsafe { (&raw mut (*x).f).write(f); (&raw mut (*x).args).write(args); x.offset_from(self.insts.raw()) };
             self.inst_depth(i as usize).store(depth + 1, Release);
+            if i >= 1 << 14 && (i as usize).is_power_of_two() { self.exploding(i as usize); }
             i as u32
         })
+    }
+    /// Endless recursion that branches fills the memory long before it is deep. It is there if one fn makes up much of the instances and its
+    /// arguments are in each other, level after level.
+    #[cold]
+    #[inline(never)]
+    fn exploding(&self, n: usize) {
+        if self.mac.limit.load(Relaxed) > 128 { return; }
+        let mut by: HashMap<u32, Vec<Ty>> = HashMap::new();
+        for i in (0..n).filter(|i| self.inst_depth(*i).load(Acquire) != 0) { let x = &self.insts[i]; if x.f >= NBF { by.entry(x.f).or_default().push(x.args); } }
+        fn levels(g: &G, t: Ty, on: &HashSet<Ty>, memo: &mut HashMap<Ty, u32>) -> u32 {
+            let t = t & BASE;
+            if t < t::NPRIM || t & LOCAL != 0 { return 0; }
+            if let Some(n) = memo.get(&t) { return *n; }
+            let below = match g.tys[t as usize] {
+                Tk::Tuple(a, n) | Tk::App(_, a, n) => (a..a + n).map(|i| levels(g, g.tylist[i as usize], on, memo)).max().unwrap_or(0),
+                Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) | Tk::Closure(_, e) | Tk::FnDef(_, e) | Tk::FnPtr(e) => levels(g, e, on, memo),
+                _ => 0,
+            };
+            let r = below + on.contains(&t) as u32;
+            memo.insert(t, r);
+            r
+        }
+        let mut by: Vec<_> = by.into_iter().collect();
+        by.sort_unstable_by_key(|x| x.0);
+        for (f, l) in by {
+            if l.len() < n / 16 { continue; }
+            let on: HashSet<Ty> = l.iter().flat_map(|a| self.tuple_of(*a).iter().map(|t| t & BASE)).filter(|t| *t >= t::NPRIM).collect();
+            let mut memo = HashMap::new();
+            if l.iter().any(|a| levels(self, *a, &on, &mut memo) >= 8) { self.halt.store(true, Relaxed); fail(self.ftok(f), "reached the recursion limit while instantiating a generic function"); }
+        }
     }
     /// The depth of instance `i`, + 1: 0 until all of the instance is there. Only the list `insts` itself tells of it before.
     fn inst_depth(&self, i: usize) -> &AtomicU32 { unsafe { AtomicU32::from_ptr(&raw mut (*self.insts.raw().add(i)).depth) } }
@@ -720,6 +759,8 @@ impl G {
     /// Skips the name of an ABI. Is it C's? Else it is that of all fns.
     pub fn abi(&self, p: u32) -> (u32, bool) {
         let t = self.tok(p);
+        // `$abi:literal`, `$abi:expr`.
+        if t & 63 == k::NTO && self.tok(p + 1) & 63 == k::STR && t >> 6 == 2 { return (p + 3, self.abi(p + 1).1); }
         if t & 63 != k::STR { return (p, true); }
         let s = str_bytes(self.lit(t >> 6), 0);
         let (s, un) = match s.strip_suffix(b"-unwind") { Some(s) => (s, true), _ => (&s[..], false) };
@@ -817,6 +858,8 @@ impl G {
     /// How the inherent method `f` takes `self`: 0 by value, else the kind of reference.
     #[inline]
     pub fn by(&self, f: &Func) -> u32 { let t = self.tylist[f.params as usize]; if mods(t) == 0 || t == f.self_ty { 0 } else { self.deref(t).0 } }
+    /// Is the type of `self` other than `Self`, `&Self` and `&mut Self`?
+    pub fn odd_self(&self, f: &Func) -> bool { let t = self.tylist[f.params as usize]; t != f.self_ty && (mods(t) == 0 || self.deref(t).1 != f.self_ty) }
     /// The type under which the inherent items of `t`, which only core has if it is not nominal, are entered.
     pub fn owner(&self, t: Ty) -> Ty {
         if mods(t) != 0 { return if self.deref(t).0 == CPTR { t::PARAM0 } else { t::PARAM0 + 1 }; }
@@ -1017,11 +1060,11 @@ impl G {
     }
     /// Does parameter `i` occur in `t`?
     pub fn occurs(&self, t: Ty, i: u32) -> bool {
-        self.hasp(t) && match self.tys[(t & BASE) as usize] { Tk::Param(j) => i == j, Tk::Array(e, n) => self.occurs(e, i) || n >= LEN && self.occurs(n & !LEN, i), Tk::Slice(e) | Tk::Ptr(e) | Tk::FnPtr(e) => self.occurs(e, i), Tk::Proj(..) => false, Tk::Tuple(a, n) | Tk::App(_, a, n) => self.tylist.slice(a as usize, n as usize).iter().any(|e| self.occurs(*e, i)), _ => false }
+        self.hasp(t) && match self.tys[(t & BASE) as usize] { Tk::Param(j) => i == j, Tk::Array(e, n) => self.occurs(e, i) || n >= LEN && self.occurs(n & !LEN, i), Tk::Slice(e) | Tk::Ptr(e) | Tk::FnPtr(e) | Tk::Dyn(_, e) => self.occurs(e, i), Tk::Proj(..) => false, Tk::Tuple(a, n) | Tk::App(_, a, n) => self.tylist.slice(a as usize, n as usize).iter().any(|e| self.occurs(*e, i)), _ => false }
     }
     /// Does a parameter for which `f` holds occur in `t`, also in associated types?
     fn mentions(&self, t: Ty, f: &dyn Fn(u32) -> bool) -> bool {
-        self.hasp(t) && match self.tys[(t & BASE) as usize] { Tk::Param(j) => f(j), Tk::Array(e, n) => self.mentions(e, f) || n >= LEN && self.mentions(n & !LEN, f), Tk::Slice(e) | Tk::Ptr(e) | Tk::FnPtr(e) | Tk::Proj(_, e) => self.mentions(e, f), Tk::Tuple(a, n) | Tk::App(_, a, n) => self.tylist.slice(a as usize, n as usize).iter().any(|e| self.mentions(*e, f)), _ => false }
+        self.hasp(t) && match self.tys[(t & BASE) as usize] { Tk::Param(j) => f(j), Tk::Array(e, n) => self.mentions(e, f) || n >= LEN && self.mentions(n & !LEN, f), Tk::Slice(e) | Tk::Ptr(e) | Tk::FnPtr(e) | Tk::Dyn(_, e) | Tk::Proj(_, e) => self.mentions(e, f), Tk::Tuple(a, n) | Tk::App(_, a, n) => self.tylist.slice(a as usize, n as usize).iter().any(|e| self.mentions(*e, f)), _ => false }
     }
     /// Is every parameter of an impl settled by its header `args`, or by what its bounds say about those that are?
     pub fn settled(&self, args: Ty, np: u32, l: &[Bound]) -> bool {
@@ -1233,7 +1276,7 @@ impl G {
         if depth > 128 { fail(0, format!("overflow evaluating the requirement `{}`", self.brname(tr, args))); }
         let h = self.head(self.trargs(tr, &args)[0]);
         let mut r = Sel { tr, args, im: 0, iargs: 0 };
-        if self.virt(tr, args) { r.im = VIRT; return r; }
+        if self.virt(tr, args) && self.dyn_types(tr, args, depth) || self.traits[tr as usize].lang == La::UNSIZE as u8 + 1 && self.unsizes(args) { r.im = VIRT; return r; }
         for h in [h, ANY] {
             let mut c = self.names.get(TROWN | tr, HEAD | h).val;
             while c != 0 {
@@ -1764,6 +1807,16 @@ impl G {
     pub fn global(&self, m: u32, sym: u32) -> Def { match prim(sym) { r if r != 0 && !(dk(r) == d::TRAIT && self.traits[di(r)].module != 0) => r, _ => self.outside(m, sym) } }
     /// The crate that has the name `sym` in the crate of module `m`: what `::sym` is there.
     pub fn outside(&self, m: u32, sym: u32) -> Def { match self.names.get(self.crate_of(m), EXT | sym).ty { 0 => self.names.get(0, sym).ty, r => r } }
+    /// The root of the crate of module `m` if that is of edition 2015.
+    #[inline]
+    pub fn root15(&self, m: u32) -> Option<u32> { if self.e15.1 { self.root15_(m) } else { None } }
+    #[cold]
+    fn root15_(&self, m: u32) -> Option<u32> { let r = self.crate_of(m); self.crates.iter().any(|c| c.root == r && c.edition == "2015").then_some(r) }
+    /// What `::sym` is in module `m`, in namespace `ns`.
+    pub fn colons(&self, m: u32, sym: u32, ns: usize) -> Def { match self.root15(m).map_or(0, |r| self.lookup(r, sym, ns)) { 0 if ns == 0 => self.outside(m, sym), x => x } }
+    /// The edition of the crate with the token `q`; that of our core for the macros that are built in.
+    #[cold]
+    pub fn edition(&self, q: u32) -> &str { self.crates.iter().rev().find(|c| q >= if q >= crate::load::X0 { c.xtok } else { c.tok }).map_or("2021", |c| &c.edition) }
     /// Is it the `$crate` of this one?
     pub fn is_root(&self, t: u32) -> bool { crate::mac::dollar(t) && self.names.get(0, t >> 6).ty == mkdef(d::MOD, *self.root) }
     /// The root of the crate that module `m` is in.

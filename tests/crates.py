@@ -2,7 +2,8 @@
 """crates.py DIR [--bless] [-j JOBS] [--target T [--hash]] COMPILER [cases..] : programs of several crates. DIR is tests/crates or tests/crates_err.
 
 A case is one file with all sources: `//@ a.rs: b c=d` starts crate `a`, which uses `b` and, as `c`, `d`; more options for the compiler may follow after `;`. `//@ a/lib.rs:` does the same; `//@ a/x.rs` starts a file that
-is not a crate of its own. The last crate is main.rs. The part `//@ expected` is what rustc's program prints; --bless writes it; for rustc only.
+is not a crate of its own. The last crate is main.rs.
+`//@ env`: `NAME=VALUE` per line, for the crates after it; `//@ gone`: files that are no longer there for those after it. The part `//@ expected` is what rustc's program prints; --bless writes it; for rustc only.
 `io` is there if a crate asks for it: `io::n(i64)` prints a number, `io::s(&str)` text.
 derust makes each program twice, with -j 1 and with -j 8, which must be the same; the libraries as well in both ways.
 In DIR_err the last crate that has `//~` in it must be rejected in that line (`//~file`: anywhere in that file), those before it accepted. Its first line is `// E0603: why`, or
@@ -39,16 +40,20 @@ def one(name):
     for mode in ['0'] if rustc else ['1', '8']:
         d = f'{T}/{name}{mode}'; os.mkdir(d)
         for f, _, t in parts:
-            if f != 'expected': os.makedirs(os.path.dirname(f'{d}/{f}'), exist_ok=True); open(f'{d}/{f}', 'w').write(t)
+            if f not in ('expected', 'env', 'gone'): os.makedirs(os.path.dirname(f'{d}/{f}'), exist_ok=True); open(f'{d}/{f}', 'w').write(t)
         opts = ['--edition', '2021', '-A', 'warnings', '-C', 'panic=abort', '-C', 'debug-assertions=on', '-L', '.'] if rustc else ['-j', mode]
-        made = {}
+        made, env = {}, dict(os.environ)
         for f, deps, t in parts:
+            if f == 'env': env.update(x.split('=', 1) for x in t.splitlines()); continue
+            if f == 'gone':
+                for x in t.split(): os.remove(f'{d}/{x}')
+                continue
             if deps is None and (f == 'expected' or '/' in f): continue
             n = f[:-7] if f.endswith('/lib.rs') else f[:-3]; deps, _, more = (deps or ':')[1:].partition(';')
             ex = []
             for x in deps.split(): u, _, c = x.partition('='); ex += ['--extern', f'{u}=lib{c or u}.rlib']
             bin = f == 'main.rs'
-            r, _, e = run([cc, f] + (opts[2:] if rustc and '--edition' in more else opts) + target + ex + shlex.split(more) + (['-o', 'main'] if bin else ['--crate-type', 'lib', '-o', f'lib{n}.rlib']), d)
+            r, _, e = run([cc, f] + (opts[2:] if rustc and '--edition' in more else opts) + target + ex + shlex.split(more) + (['-o', 'main'] if bin else ['--crate-type', 'lib', '-o', f'lib{n}.rlib']), d, env)
             marks = [(p[0], i + 1) for p in parts for i, l in enumerate(p[2].splitlines()) if '//~' in l and (p[0] == f or p[0].startswith(n + '/') or bin)] if err and re.search(r'//~(?!\+)', ''.join(p[2] for p in parts if p[0] == f or p[0].startswith(n + '/'))) else []
             what = f'{f}{"" if rustc else ", -j " + mode}'
             if not marks:
