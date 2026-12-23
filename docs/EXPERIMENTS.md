@@ -1301,6 +1301,8 @@ sigs +1.9, lex +1.3, collect +1.1. User instructions 372M to 885M, page faults 3
 - `cells` and `has_glue`: 133,000 and 138,000 calls for 793 and 705 types, from `seek` in `ceval.rs`, each walks all fields (241,000 `parts`). Remembering both per type, tried in a copy: `n100l` -2.8% of user instructions
   (1059M to 1030M, build without PGO), `n100` -0.8%, `r100` 0, same output.
 
+merge-next12 (01c5d9cf, with the index of section 44) against e6653438, simbox, PGO of two different training sets, minimum of 9, `-j 1` / `-j 8`: `r100` 56.3 to 54.7 / 13.5 to 13.3 ms, `n100` 145.2 to 146.7 / 40.9 to 41.2, `n100l` 158.0 to 155.6 / 45.4 to 45.6.
+
 **With the features of that day** (e6653438, leaf, us per copy beyond `plain` at 26.9 ns per token): `gats` 295, `box_dyn` 285, `dyn_calls` 219, `vec_box_dyn` 183, `vec_sort` 138 (much code: 177 bytes per token), `async_trait` 81,
 `vec_many_types` 71, `async_fn` 48, `traits_std` 47, `adapters` 44, `impl_trait_arg` 35, `arc_rc` 32, `box_dyn_error` 25, `vec_one_type` 18, `panic_messages` 13, `string` 7.7, `format_string` 5.8.
 Twice the copies cost 4.7 times in `gats` and `box_dyn`, 4.3 `dyn_calls`, 4.0 `vec_box_dyn`, 3.8 `impl_trait_arg`, 3.6 `traits_std`, 3.0 `assoc_bounds`, 2.5 `async_trait`; the others are linear (up to 2.25). Before the index of section 44.
