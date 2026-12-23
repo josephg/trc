@@ -192,7 +192,10 @@ with `tools/leaf.sh OLD,NEW ..`. Plain builds are only for quick iteration; neve
      of all crates in the tests finds what was forgotten.
   Programs pay nothing for any of it, and what they compile to is the same for every `-j` today.
 - `impl Trait`: core/src/opaque.rs, EXPERIMENTS 37. Traits: docs/design/traits.md; closures and fn values: docs/design/closures.md; `Drop`: docs/design/drop.md; macros: docs/design/macros.md.
-- `unsafe`: `Fx::uns` is set in unsafe blocks and fns, `Fx::risky` reports what needs it. A fn pointer type ends in as many `t::CABI` as `marks` says: `extern "C"`, `unsafe`, or both.
+- `unsafe`: `Fx::uns` is set in unsafe blocks and fns, `Fx::risky` reports what needs it. A fn pointer type ends in as many `t::CABI` as `marks` says: `extern "C"`, `unsafe`, `...`, and 8 for each step in `ABIS`.
+- `p as *mut _`: `Fx::cast_any` notes it and `settle_anys` decides at the end of the body; a pointee found to have no size makes the body be read again (`late_fat`).
+- Impl headers that wait for constants are read after all other impls of traits are linked (`each`), as their const fns may need these.
+- Accepted wrongly: a struct by value in a signature that ends in `T::A` or `T` without a size.
 - `?Sized`: parameters, associated types and last fields of structs, for `str` and slices (steps 1 and 2 of docs/design/dyn.md; the second reading of a body is `Fx::wide`). 
 - Any nesting ends in "nested too deeply", not in a stack overflow (`Fx::low`, `par::low`); selection and normalisation are bounded by `fuel`, `projd`, `waits` and `DEPTH`. New recursion over types, expressions or patterns must go through one of these.
 - An item in a fn that names something outside it which a local variable of the fn hides: rustc says E0434, we take the outer item (`static X`/`fn f` outside, `let f` in the fn, `f` in an inner fn).
