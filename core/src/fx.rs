@@ -2066,7 +2066,7 @@ impl<'g> Fx<'g> {
     #[cold]
     fn make_cross(&mut self, i: u32) {
         let n = self.b.insts[i as usize];
-        let l = self.newlocal(if n.ty != NONE && (n.op <= op::SUB || matches!(n.op, op::NEG | op::CAST | op::LOAD | op::FCONST)) && self.is_flo(n.ty) { n.ty } else { NONE }, 0);
+        let l = self.newlocal(if n.ty != NONE && self.g.opt.has(crate::opt::FLOATS) && (n.op <= op::SUB || matches!(n.op, op::NEG | op::CAST | op::LOAD | op::FCONST | op::CALL | op::UN | op::BITS)) && self.is_flo(n.ty) { n.ty } else { NONE }, 0);
         let depth = self.loopstack.iter().take_while(|&&x| self.b.loops[x as usize].start <= i).count();
         let x = &mut self.b.locals[l as usize];
         x.start = i; x.call_s = u32::MAX; x.depth = depth as u8; x.weight = 1 << (3 * depth.min(5));
@@ -4252,6 +4252,7 @@ impl<'g> Fx<'g> {
         if want != NONE { let w = self.sh(want); if mods(w) == 0 { match self.lk(w) { Lt::Array(e, _) | Lt::Slice(e) => el = e, _ => {} } } }
         let open = el == NONE || self.is_var(el);
         if el == NONE { el = self.newvar(false); code = true; }
+        let l0 = self.b.locals.len() as u32;
         let (ds, v) = self.aggdst(NONE, dst);
         let mut n = 0u32;
         while self.p < end {
@@ -4305,6 +4306,8 @@ impl<'g> Fx<'g> {
         let ne = self.norm(el, false);
         let ty = if n >= LEN { self.mkarr(ne, n) } else if ne & LOCAL == 0 { self.intern(Tk::Array(ne, n)) } else { self.lt.push(Lt::Array(ne, n)); LOCAL | (self.lt.len() as u32 - 1) };
         if dst.p == NOREF { self.b.locals[ri(ds.p)].ty = ty; }
+        let now = self.pos();
+        if now - mark.n >= crate::arrays::FEW && !self.cmode && !self.dead && { let i = &self.b.insts[now as usize - 1]; i.op == op::STORE && matches!(rk(i.b), IMM | BIG | OBJ | TMP) || i.op == op::COPY } && self.g.opt.has(crate::opt::ARRAYS) { self.b.arrs.push(crate::arrays::Arr { a: mark.n, b: now, l0, to: ds.p, off: ds.off, ty }); }
         E::new(ty, v)
     }
     /// Has all code from `t0` on only called `MaybeUninit::uninit`? Then it goes: there is nothing to write in `[MaybeUninit::uninit(); N]`, of which formatting has many.
@@ -5613,6 +5616,7 @@ impl<'g> Fx<'g> {
         if !self.pclos.is_empty() { self.finish_closures(); }
         if !self.iconsts.is_empty() { self.finish_consts(); }
         if !self.hid.is_empty() { self.hidt = self.hid.iter().map(|h| (h.0, self.norm(h.1, true))).collect(); }
+        if !self.b.arrs.is_empty() { crate::arrays::arrays(self.g, &mut self.b); }
     }
     #[cold]
     fn unsolved(&self) {
