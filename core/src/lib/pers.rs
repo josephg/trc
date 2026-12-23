@@ -38,7 +38,7 @@
                 if !on { continue; }
                 match k & 3 {
                     0 => __unwind_drop(glue(&mut p), a as *mut u8),
-                    3 => { let to = spot(&mut p, c, true); crate::ptr::copy(a as *const u8, to as *mut u8, var(&mut p)); }
+                    3 => { let to = spot(&mut p, c, true) as *mut u8; let n = var(&mut p); if n == 0 { *to = 2; } else { crate::ptr::copy(a as *const u8, to, n); } }
                     k => {
                         let left = spot(&mut p, c, true); let z = var(&mut p);
                         let (first, n) = if k == 1 { (1, left) } else { let n = var(&mut p); (0usize.wrapping_sub(n - left), 0) };

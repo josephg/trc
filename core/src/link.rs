@@ -4,7 +4,7 @@ use std::sync::atomic::Ordering::Relaxed;
 
 /// A run of consecutive functions compiled by one worker. Offsets are in bytes of its code.
 #[derive(Clone, Copy, Default)]
-pub struct Batch { pub worker: u32, pub start: u32, pub end: u32, pub r0: u32, pub r1: u32, pub f0: u32, pub f1: u32 }
+pub struct Batch { pub worker: u32, pub start: u32, pub end: u32, pub r0: u32, pub r1: u32, /** Its frames in `Unw::frs`. */ pub u0: u32, pub u1: u32, pub f0: u32, pub f1: u32 }
 pub fn a(x: usize, n: usize) -> usize { (x + n - 1) & !(n - 1) }
 /// In place of the batch in `fnpos`: the code is that of an instance, whose number is in place of the offset.
 pub const LATE: u32 = u32::MAX;
@@ -116,7 +116,7 @@ pub fn weak(g: &G, cells: &[(usize, usize)], n: usize) -> Vec<usize> {
     cells.iter().filter(|c| c.1 >= n && cells.iter().all(|x| x.1 != c.1 || is(x.0))).map(|c| c.1).collect()
 }
 /// Names that are in every libc, so that nobody need look for whether they are used.
-const LIBC: [&str; 73] = ["__cxa_atexit", "__errno_location", "__error", "_exit", "abort", "abs", "atoi", "bsearch", "calloc", "clock", "clock_gettime", "close", "dup", "dup2", "execve", "exit", "fclose", "fflush", "fgets", "fopen", "fork", "fprintf", "fputc", "fputs", "fread", "free", "fwrite",
+const LIBC: [&str; 75] = ["__cxa_atexit", "__errno_location", "__error", "_exit", "abort", "abs", "atoi", "bsearch", "calloc", "clock", "clock_gettime", "close", "dlopen", "dlsym", "dup", "dup2", "execve", "exit", "fclose", "fflush", "fgets", "fopen", "fork", "fprintf", "fputc", "fputs", "fread", "free", "fwrite",
     "getchar", "getenv", "getpid", "gettimeofday", "isatty", "kill", "labs", "lseek", "malloc", "memchr", "memcmp", "memcpy", "memmove", "memset", "mmap", "munmap", "nanosleep", "open", "perror", "pipe", "posix_memalign", "pthread_create", "pthread_join",
     "putchar", "puts", "qsort", "rand", "read", "realloc", "sbrk", "signal", "sleep", "snprintf", "sprintf", "srand", "strcmp", "strcpy", "strlen", "strncmp", "strtol", "time", "unlink", "usleep", "waitpid", "write", "printf"];
 /// Those of the imported fns `ext` and slots `cells` that something refers to that `main` gets to. A program does not start if an import does not
@@ -126,7 +126,9 @@ pub fn live<C: Gen>(g: &G, cgs: &[C], o: &Order, fnpos: &VArr<(u32, u32)>, fnobj
     use std::collections::{HashMap, HashSet};
     let cells: HashMap<u32, u32> = g.cells.lock().unwrap().iter().copied().collect();
     let mut left: HashSet<u32> = ext.iter().copied().chain(cells.keys().map(|c| 1 << 30 | c)).collect();
-    if cells.is_empty() && ext.iter().all(|&f| LIBC.contains(&g.link_name(&g.fns[f as usize]))) { return; }
+    // Nor for what need not be there (`name@`), nor for the unwinder's on a Mac, which are in the library that has all of `LIBC`.
+    let sure = |n: &str| LIBC.contains(&n) || n.ends_with('@') || g.target.os == "macos" && n.starts_with("_Unwind_");
+    if cells.values().all(|&c| sure(g.link_name_of(&g.consts[c as usize]))) && ext.iter().all(|&f| sure(g.link_name(&g.fns[f as usize]))) { return; }
     let code: crate::HashMap<u32, u32> = fnobjs.iter().copied().collect();
     let (mut fns, mut insts, mut objs) = (vec![false; g.fns.len()], vec![false; o.ipos.len()], vec![false; g.objs.len()]);
     let mut todo = g.roots();

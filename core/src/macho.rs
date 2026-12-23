@@ -44,7 +44,7 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
     let (natives, archives) = natives(g, &id);
     // What the unwinder reads comes behind the code around, and has a frame more for each part of that and one for the end.
     let (tries, full) = (o.tries, o.full);
-    let uw = o.unw.then(|| Tables::room(cgs, &o.all, 5));
+    let uw = o.unw.then(|| Tables::new(cgs, &o.all));
     let mut c = Objects::load(g, &archives, &mut imp_names, &|_| true);
     let ob = |i: usize| g.ob(i);
     let mut libs = W(vec![]);
@@ -54,7 +54,7 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
     let ni = imp_names.len();
     // The stubs, then the panic routine; the pointers, then its state.
     let around = ni * 12 + pan.as_ref().map_or(8, |p| p.size(TELL)).next_multiple_of(16);
-    let (code_n, ptrs) = (around + uw.map_or(if tries || full { AROUND } else { 0 }, |n| (AROUND + n).next_multiple_of(16)), ni * 8 + pan.is_some() as usize * 8 + uw.is_some() as usize * 8);
+    let (code_n, ptrs) = (around + uw.as_ref().map_or(if tries || full { AROUND } else { 0 }, |t| (AROUND + t.room(5)).next_multiple_of(16)), ni * 8 + pan.is_some() as usize * 8 + uw.is_some() as usize * 8);
     let Place { batches, bases, ipos, extra: stubs, cstart, at, text, dat, dend, vend, most, mut oaddr } = place(g, o, &fnobjs, fnpos, Shape { hdr, stub: 12, extra: if c.text == 0 { code_n } else { code_n + c.align + c.text }, dhead: a(ptrs, c.align) + c.data, page: PAGE });
     // The loader moves a program by any number of pages.
     if most > PAGE { fail(0, "unsupported: a static with an alignment of more than a page"); }
@@ -123,7 +123,7 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
     // Sections may not overlap: with tables this one ends in front of them, though code of C libraries comes behind.
     h.sect("__text", "__TEXT", BASE + hdr as u64, (if uw.is_some() { around + AROUND } else { cstart } - hdr) as u64, hdr as u32, 2, 0x80000400);
     h.sect("__const", "__TEXT", BASE + cstart as u64, (at - cstart) as u64, cstart as u32, 0, 0);
-    if let Some(n) = uw { h.sect("__unwind_info", "__TEXT", BASE + (around + AROUND) as u64, n as u64, (around + AROUND) as u32, 2, 0); }
+    if let Some(t) = &uw { h.sect("__unwind_info", "__TEXT", BASE + (around + AROUND) as u64, t.room(5) as u64, (around + AROUND) as u32, 2, 0); }
     h.seg("__DATA", BASE + text as u64, (vend - text) as u64, text as u64, (dend - text) as u64, 3, 1);
     h.sect("__data", "__DATA", BASE + text as u64, (dat - text) as u64, text as u32, 3, 0);
     h.seg("__LINKEDIT", BASE + vend as u64, a(total - le, PAGE) as u64, le as u64, (total - le) as u64, 1, 0);
@@ -179,15 +179,16 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
     }
     // `unwind_::unwinds`: mov w0,#..; ret
     if full { for (i, w) in [0x52800000 | (uw.is_some() as u32) << 5, 0xd65f03c0].iter().enumerate() { put(around + 100 + i * 4, &w.to_le_bytes()); } }
-    if uw.is_some() {
+    if let Some(uw) = uw {
+        let room = uw.room(5);
         let bl = |at: usize, to: usize| 0x94000000 | ((to as i64 - at as i64) / 4) as u32 & 0x3ffffff;
         // stp x29,x30,[sp,#-16]!; mov x29,sp; bl main; 1: ldp x29,x30,[sp],#16; ret. Pad: bl __unwind_main; mov w0,#101; b 1b
         let start = [0xa9bf7bfd, 0x910003fd, bl(around + 8, code(*g.main)), 0xa8c17bfd, 0xd65f03c0, bl(around + 20, starts_at(1)), 0x52800ca0, 0x17fffffc];
         for (i, w) in start.iter().enumerate() { put(around + i * 4, &w.to_le_bytes()); }
         let at = around as u32;
-        let c = Tables::new(cgs, batches, bases, &[(stubs as u32, 0, vec![]), (at, 0x0400_0000, vec![kind::TRY, 20]), (at + 32, 0x0400_0001, vec![kind::TRY, 48]), (at + AROUND as u32, 0, vec![])], text as u32);
+        let c = uw.place(bases, &[(stubs as u32, 0, vec![]), (at, 0x0400_0000, vec![kind::TRY, 20]), (at + 32, 0x0400_0001, vec![kind::TRY, 48]), (at + AROUND as u32, 0, vec![])], text as u32);
         let b = c.compact(around + AROUND, pers as u32, &code);
-        if b.len() > uw.unwrap() { fail(0, "internal: tables for the unwinder"); }
+        if b.len() > room { fail(0, "internal: tables for the unwinder"); }
         put(around + AROUND, &b);
     }
     for i in 0..nobj { if oaddr[i] != 0 && oaddr[i] < dend as u64 { put(oaddr[i] as usize, &ob(i).bytes); } }

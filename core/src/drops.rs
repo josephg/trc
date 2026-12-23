@@ -371,7 +371,9 @@ impl Fx<'_> {
         let (p, off) = match pl.v() { L(p, o) => (p, o), Var(l) => (mk(ADDR, l), 0), _ => return v };
         if self.unw && !self.dead && !self.cmode {
             if !matches!(v.v(), M(..) | L(..)) { let d = self.memlocal(pl.ty()); self.put(d, v); v = E::new(v.ty(), M(d.p, 0)); }
-            if let M(q, o) | L(q, o) = v.v() { self.d.more = vec![Node { ty: pl.ty(), p, off, x: N_TO, b: path, up: 0 }, Node { ty: pl.ty(), p: q, off: o, x: N_FROM, b: NONE, up: 0 }]; }
+            // A panic finds a static only by its address in a register or the frame.
+            let at = |s: &mut Self, p: Ref, o: u32| if rk(p) == OBJ { (s.e1(op::PADD, 0, p, o), 0) } else { (p, o) };
+            if let M(q, o) | L(q, o) = v.v() { let ((p, off), (q, o)) = (at(self, p, off), at(self, q, o)); self.d.more = vec![Node { ty: pl.ty(), p, off, x: N_TO, b: path, up: 0 }, Node { ty: pl.ty(), p: q, off: o, x: N_FROM, b: NONE, up: 0 }]; }
         }
         let x = if self.pk && self.unaligned(pl.ty(), p, off) != NONE { DF_PACK } else { 0 };
         self.drop_at(pl.ty(), p, off, path, x);
@@ -648,6 +650,8 @@ impl Fx<'_> {
                     ns.retain_mut(|n| {
                         if n.x != 0 || n.b == NONE || inner[n.b as usize] { n.b = NONE; return true; }
                         let l = left!(n.b, cur);
+                        // Parameters of an `async fn` are parts of what the future holds, which is due below them.
+                        if self.coro.out != NONE { let (a, u) = cur.split_at_mut(w); below(n.b, &mut |q| { set(a, q, false); set(u, q, true); }); }
                         n.b = NONE;
                         if l.len() == 1 && l[0].1 != ST_LIVE { (n.x, n.b) = (DF_FLAG as u32, l[0].1); }
                         else if l.len() > 1 { let at = match sets.iter().find(|s| s.0 == l) { Some(s) => s.1, None => { let at = b.extra.len() as u32; b.extra.push(l.len() as u32); for x in &l { b.extra.extend([x.0, x.1]); } sets.push((l.clone(), at)); at } }; (n.x, n.b) = (DF_OPEN as u32, at); }

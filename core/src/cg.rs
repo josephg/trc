@@ -176,7 +176,7 @@ pub struct Cg<I> {
     pub fix: Vec<(u32, u32)>, // (branch word, label)
     pub cold: Vec<Site>, /// The instruction whose code is being made; the operands of a check, where they are.
     pub cur: u32, pub opnds: (Opnd, Opnd),
-    pub sites: Sites, pub unw: Unw, /** What is due from where on, and the steps. */ pub rows: Vec<(u32, u32)>, pub steps: Vec<Act>, /** Per node its step, or `NONE - 1`; what is due now; what else is while a value is dropped in pieces, the last piece first. */ pub nodes: Vec<u32>, pub now: u32, pub left: Vec<u32>, /** In a leaf: a check has made a frame. */ pub stubs: bool, /** Which of `Ir::at` comes next. */ pub nat: usize,
+    pub sites: Sites, pub unw: Unw, /** What is due from where on, and the steps. */ pub rows: Vec<(u32, u32)>, pub steps: Vec<Act>, /** The coroutine whose body this is. */ pub fut: Ty, /** Per node its step, or `NONE - 1`; what is due now; what else is while a value is dropped in pieces, the last piece first. */ pub nodes: Vec<u32>, pub now: u32, pub left: Vec<u32>, /** In a leaf: a check has made a frame. */ pub stubs: bool, /** Which of `Ir::at` comes next. */ pub nat: usize,
     pub keys: Vec<(u32, u32)>,
     pub rets: Vec<u32>,
     pub frame: u32,
@@ -204,7 +204,7 @@ pub struct Cg<I> {
 }
 impl<I: Send + Sync> Gen for Cg<I> where Cg<I>: Emit {
     fn new(cap: usize, sure: usize) -> Self {
-        Cg { aligns: 0, code: Code::new(cap, sure), relocs: vec![], home: vec![], kinds: vec![], loc: vec![], free: 0, owner: [0; 64], labpos: vec![], fix: vec![], cold: vec![], cur: 0, opnds: (Opnd::No, Opnd::No), sites: Default::default(), unw: Default::default(), rows: vec![], steps: vec![], nodes: vec![], now: NONE, left: vec![], stubs: false, nat: 0, keys: vec![], rets: vec![], frame: 0, spill_base: 0, spill_cap: 0, nspill: 0, slots_free: vec![], lazy: 0, saved: 0, overflow: false, leaf: false, start: 0, tracks: false, uses: vec![], live_lazy: vec![], stats: Stats::default(), fl: vec![], icache: vec![(0, 0, 0); 1024], busy: 0, depth: 0, out: 0, csig: None, vregs: None, isa: std::marker::PhantomData }
+        Cg { aligns: 0, code: Code::new(cap, sure), relocs: vec![], home: vec![], kinds: vec![], loc: vec![], free: 0, owner: [0; 64], labpos: vec![], fix: vec![], cold: vec![], cur: 0, opnds: (Opnd::No, Opnd::No), sites: Default::default(), unw: Default::default(), rows: vec![], steps: vec![], fut: NONE, nodes: vec![], now: NONE, left: vec![], stubs: false, nat: 0, keys: vec![], rets: vec![], frame: 0, spill_base: 0, spill_cap: 0, nspill: 0, slots_free: vec![], lazy: 0, saved: 0, overflow: false, leaf: false, start: 0, tracks: false, uses: vec![], live_lazy: vec![], stats: Stats::default(), fl: vec![], icache: vec![(0, 0, 0); 1024], busy: 0, depth: 0, out: 0, csig: None, vregs: None, isa: std::marker::PhantomData }
     }
     fn link(g: &G, cgs: &[Self], batches: &[Batch], fnpos: &VArr<(u32, u32)>, o: crate::link::Order, threads: usize) -> (*mut u8, usize) { <Self as Emit>::link(g, cgs, batches, fnpos, o, threads) }
     fn old(g: &G, r: &crate::pre::Raw) -> Self { let mut x = Self::new(0, 0); (x.code, x.relocs, x.sites, x.unw) = (Code::old(r.code), crate::pre::lent(crate::pre::list(r.relocs)), Sites::lent(g, r), Unw::lent(r)); x }
@@ -460,7 +460,7 @@ impl<I> Cg<I> where Cg<I>: Emit {
     pub fn over(&self) -> bool { self.aligns > 31 }
     pub fn homes(&mut self, g: &G, b: &Ir) -> u32 {
         // What a panic drops has to outlive the call of its check.
-        let leaf = b.ncalls == 0 && !b.nodes.iter().any(|n| n.x != N_TO && g.needs_drop(res(g, b.ltres, n.ty))); self.leaf = leaf; self.aligns = 0;
+        let leaf = b.ncalls == 0 && !b.nodes.iter().any(|n| n.x & N_STATE != 0 || n.x & N_TO == 0 && g.needs_drop(res(g, b.ltres, n.ty))); self.leaf = leaf; self.aligns = 0;
         let n = b.locals.len();
         let quiet = leaf && b.ndrops != 0; // its only calls were drops, which turned out to do nothing
         self.home.clear(); self.home.resize(n, i32::MAX);
@@ -852,16 +852,17 @@ impl<I> Cg<I> where Cg<I>: Emit {
         for i in l.into_iter().rev() {
             let n = b.nodes[i as usize];
             let t = res(g, b.ltres, n.ty);
-            if g.needs_drop(t) && n.x != N_TO && !(n.x == DF_ONCE as u32 && g.consumed(t)) {
-                let at = self.held(b, n.p, n.off as i32);
-                if n.x == N_FROM { let to = b.nodes[n.up as usize]; let to = self.held(b, to.p, to.off as i32); up = self.step(Do::Store(to, g.layout(t).size), at, None, vec![], up); }
-                else if n.x == N_REST { let n = b.nodes[n.up as usize].p; let n = self.held(b, n, 0); let (f, o) = g.drop_target(t, self.depth + 1); up = self.step(Do::Rest(n, g.layout(t).size, f), at.at(o as i32), None, vec![], up); }
-                else if n.x == DF_OPEN as u32 {
+            if n.x & N_STATE != 0 { self.fut = t; let at = self.spot(g, b, &n); up = self.step(Do::Store(at.clone(), 0), at, None, vec![], up); }
+            else if g.needs_drop(t) && n.x & N_TO == 0 && !(n.x == DF_ONCE as u32 && g.consumed(t)) {
+                let (at, x) = (self.spot(g, b, &n), n.x & 255);
+                if x == N_FROM { let to = self.spot(g, b, &b.nodes[n.up as usize]); let z = g.layout(t).size; if z != 0 { up = self.step(Do::Store(to, z), at, None, vec![], up); } }
+                else if x == N_REST { let n = self.spot(g, b, &b.nodes[n.up as usize]); let (f, o) = g.drop_target(t, self.depth + 1); up = self.step(Do::Rest(n, g.layout(t).size, f), at.at(o as i32), None, vec![], up); }
+                else if x == DF_OPEN as u32 {
                     let x = n.b as usize;
                     let st: Vec<(u32, u32)> = b.extra[x + 1..x + 1 + 2 * b.extra[x] as usize].chunks(2).map(|c| (c[0], c[1])).collect();
                     let mut l = vec![]; self.pieces(g, b, &st, 0, t, at, u8::MAX, &vec![], &mut l);
                     for (what, at, flag, only) in l.into_iter().rev() { up = self.step(what, at, flag, only, up); }
-                } else { let (f, o) = g.drop_target(t, self.depth + 1); let flag = (n.x == DF_FLAG as u32).then(|| !self.home[n.b as usize]); up = self.step(Do::Drop(f), at.at(o as i32), flag, vec![], up); }
+                } else { let (f, o) = g.drop_target(t, self.depth + 1); let flag = (x == DF_FLAG as u32).then(|| !self.home[n.b as usize]); up = self.step(Do::Drop(f), at.at(o as i32), flag, vec![], up); }
             }
             self.nodes[i as usize] = up;
         }
@@ -881,11 +882,17 @@ impl<I> Cg<I> where Cg<I>: Emit {
     fn next_piece(&mut self) { if let Some(d) = self.left.pop() { self.row(d); } }
     /// Where `p + off` is while something is being called, see `Fx::findable`.
     fn held(&self, b: &Ir, p: Ref, off: i32) -> Seat {
-        let l = match rk(p) { ADDR => return Seat { r: NONE, off: vec![!self.home[ri(p)] + off] }, LOC => ri(p), _ => cross(b, ri(p)) };
+        let l = match rk(p) { ADDR => return Seat { r: NONE, off: vec![!self.home[ri(p)] + off] }, LOC => ri(p), TMP => cross(b, ri(p)), _ => fail(0, "internal: a panic does not find what to drop") };
         let h = self.home[l];
         if h < 0 { return Seat { r: NONE, off: vec![!h, off] }; }
         if h == i32::MAX || Self::CALLEE >> h & 1 == 0 { fail(0, "internal: a panic does not find what to drop"); }
         Seat { r: h as u32, off: vec![off] }
+    }
+    /// Where the value of a node is.
+    fn spot(&self, g: &G, b: &Ir, n: &Node) -> Seat {
+        if n.x & N_ENV == 0 { return self.held(b, n.p, n.off as i32); }
+        let at = self.held(b, mk(LOC, 0), g.field_off(self.fut, n.x >> 16) as i32);
+        if n.x & N_VIA != 0 { at.to(n.off as i32) } else { at.at(n.off as i32) }
     }
     /// What `open` drops, in this order.
     #[allow(clippy::too_many_arguments, clippy::type_complexity)]
