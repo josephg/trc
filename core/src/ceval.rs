@@ -557,7 +557,7 @@ fn promoted(g: &G, c: u32) -> bool { g.consts[c as usize].name == s::REF }
 /// Also: did an operator overflow? That is an error unless `prom`.
 fn run1(g: &G, b: &Ir, marks: &[(u32, u32)], tk: u32, cst: bool, into: u32, prom: bool) -> (u32, bool) {
     let gone = b.locals.iter().map(|l| l.flags & NAMED != 0).collect();
-    let mut m = Vm { g, gone, tk, marks, at: 0, stat: into != NONE, mem: vec![], steps: 0, depth: 0, prom, over: false, codes: Default::default() };
+    let mut m = Vm { g, gone, tk, marks, at: 0, stat: into != NONE, mem: vec![], steps: 0, who: 0, depth: 0, prom, over: false, codes: Default::default() };
     let c = Code::new(g, *b);
     m.exec(&c, &[], Cv::default());
     (m.publish(0, cst, into), m.over)
@@ -582,7 +582,7 @@ impl<'a> Code<'a> {
 }
 /// The interpreter. All frames keep their locals in `mem`, those of the innermost last.
 /// `at`: the instruction of the initialiser itself that is running, for errors.
-struct Vm<'g> { g: &'g G, gone: Vec<bool>, tk: u32, marks: &'g [(u32, u32)], at: u32, stat: bool, mem: Vec<Mem>, steps: u32, depth: u32, prom: bool, over: bool, codes: std::collections::HashMap<(u32, Ty), std::rc::Rc<(Code<'static>, Box<Own>)>> }
+struct Vm<'g> { g: &'g G, gone: Vec<bool>, tk: u32, marks: &'g [(u32, u32)], at: u32, stat: bool, mem: Vec<Mem>, steps: u32, /** Where the innermost fn with `#[track_caller]` was called. */ who: u32, depth: u32, prom: bool, over: bool, codes: std::collections::HashMap<(u32, Ty), std::rc::Rc<(Code<'static>, Box<Own>)>> }
 impl Vm<'_> {
     fn bad(&self, m: impl Into<String>) -> ! { fail(self.tok(), m.into()) }
     #[cold]
@@ -850,11 +850,14 @@ impl Vm<'_> {
                     }
                     let to = b.extra[x + 1];
                     let to = if to != NOREF { val!(to) } else { Cv::default() };
+                    let who = if b.track { self.who } else { b.at.binary_search_by_key(&(pc as u32), |a| a.i).map_or_else(|_| self.tok(), |a| b.at[a].tok) };
+                    if g.fns[f as usize].intr == intr::CALLER { tmp[pc] = Cv { v: 0, obj: GLOB + crate::places::caller(g, who), un: 0 }; pc += 1; continue; }
+                    let who = std::mem::replace(&mut self.who, who);
                     if self.depth >= g.mac.limit.load(Relaxed).min(1000) { self.bad("reached the configured maximum number of stack frames"); }
                     let code = self.code(f, targs);
                     self.depth += 1;
                     let r = self.exec(&code.0, &l, to);
-                    self.depth -= 1;
+                    self.depth -= 1; self.who = who;
                     if b.extra[x] & GRET != 0 {
                         if mods(ty) != 0 && g.is_fat(ty) { self.put(to, 0, g.pw as usize, r[0]); self.put(to, g.pw as usize, g.pw as usize, r[1]); } else { let y = g.layout(ty); if y.kind != 0 { self.put(to, 0, y.size as usize, r[0]); } }
                     }

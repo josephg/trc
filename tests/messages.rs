@@ -13,6 +13,8 @@ fn gen<X: T1>(x: X) -> u8 { println!("{} {}", x.at(), x.plain()); x.no(&[1, 2]) 
 macro_rules! fails { ($e:expr) => { if id(true) { id(200u8) + $e } else { 0 } }; ($a:expr, $b:expr) => { assert!($a == $b); }; (say $($t:tt)*) => { panic!($($t)*) }; (none $o:expr) => { $o.unwrap() } }
 struct Bad; impl std::fmt::Debug for Bad { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str("bad ")?; None::<std::fmt::Result>.unwrap() } }
 struct W(u8); impl std::ops::Index<usize> for W { type Output = u8; fn index(&self, i: usize) -> &u8 { assert!(i < 2, "no {i}"); &self.0 } }
+#[track_caller] const fn tracked() -> &'static std::panic::Location<'static> { std::panic::Location::caller() }
+const fn nested() -> &'static std::panic::Location<'static> { tracked() }
 async fn later(x: u8) -> u8 { x + 1 }
 fn poll<F: std::future::Future>(f: std::pin::Pin<&mut F>) { let mut c = std::task::Context::from_waker(std::task::Waker::noop()); let _ = f.poll(&mut c).is_ready(); }
 #[cfg(oracle)] fn case() -> u32 { std::env::args().nth(1).unwrap().parse().unwrap() }
@@ -99,6 +101,7 @@ fn main() {
         77 => { [1u8].chunks(id(0)); }
         78 => { let w = W(1); w[id(0)] ; w[id(3)]; }
         79 => { println!("{}", stringify!(z == 1)); fails!(say "{}", stringify!(z  +1)); }
+        80 => { const A: (u32, u32, u32) = (tracked().line(), nested().line(), std::panic::Location::caller().column()); println!("{A:?} {}", tracked().line()); }
         _ => {}
     }
 }

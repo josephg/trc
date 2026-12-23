@@ -748,7 +748,7 @@ pub mod panic {
         pub const fn file(&self) -> &'a str { self.file } pub const fn line(&self) -> u32 { self.line } pub const fn column(&self) -> u32 { self.col }
         /// Its body is only for callers that are `track_caller`.
         #[track_caller]
-        pub fn caller() -> &'static Location<'static> {
+        pub const fn caller() -> &'static Location<'static> {
             let mut l = NOWHERE;
             unsafe { locate(&mut l); }
             let mut i = l.file.as_ptr() as usize ^ l.line as usize * 31 ^ l.col as usize * 1999;
