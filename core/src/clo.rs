@@ -859,9 +859,11 @@ impl Fx<'_> {
             if outer != NONE { let Node { par, off, step: Step::Deref(t, x) } = nodes[outer as usize] else { unreachable!() }; at = if x != NONE { Place { node: par, off, size: self.size_of(x), ty: x } } else { Place { node: par, off, size: self.g.pw as u64 * if self.is_fat(t) { 2 } else { 1 }, ty: t } }; }
         } else if inner != NONE {
             let n = inner;
-            let Step::Deref(t, _) = nodes[n as usize].step else { unreachable!() };
+            let Node { par, off, step: Step::Deref(t, x) } = nodes[n as usize] else { unreachable!() };
             let (k, inner) = self.der(t);
-            if k == REF || self.is_fat(t) || at.node == n && at.off == 0 && at.size >= self.size_of(inner) { at = Place { node: n, off: 0, size: INF, ty: inner }; }
+            // rustc borrows what is in the box: two words here too, while a reference to the box, which does the same, is one.
+            if x != NONE && self.is_fat(t) { at = Place { node: par, off, size: self.size_of(x), ty: x }; }
+            else if k == REF || self.is_fat(t) || at.node == n && at.off == 0 && at.size >= self.size_of(inner) { at = Place { node: n, off: 0, size: INF, ty: inner }; }
         }
         (kind, Item { var, at, val, mode, reborrow: false })
     }

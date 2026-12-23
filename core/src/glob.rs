@@ -943,7 +943,7 @@ impl G {
     /// What is in a box of type `t`.
     pub fn boxed(&self, t: Ty) -> Ty { let Tk::App(_, s, _) = self.tys[t as usize] else { unreachable!() }; self.tylist[s as usize] }
     /// What to call to drop a box with what is in it. Its `drop` only frees the memory.
-    fn box_drop(&self, t: Ty, depth: u32) -> u32 {
+    pub fn box_drop(&self, t: Ty, depth: u32) -> u32 {
         let s = self.select(self.lang[La::BOXDROP as usize], t, 0).unwrap();
         RINST | self.instance(di(self.iitems[self.timpls[s.im as usize - 1].items as usize]) as u32, s.iargs, depth)
     }

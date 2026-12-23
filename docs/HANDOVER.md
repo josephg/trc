@@ -3,7 +3,7 @@
 ## Who does what after the study of the real core (2026-12-23; docs/research/real-core.md has the reasons)
 - numbers: floats, 128 bits, lexer -> intrinsics of groups 1 to 3 -> atomics. All done; next: C string literals once `CStr` can be written (a last field without a size), `str`, slices, `char` and `ascii` from the real files.
 - surface: done are const generics, `impl Trait` (arguments, results, traits), GATs, labelled blocks, let chains, `offset_of!`, `#[default]`, `union`, checks of bounds in items (SPEC, well-formed items), calls of variadic extern fns, also by pointer, `try {}`, specialization (not `default impl`), undefined behaviour in constants (E0080), `where` at associated types, expected types of arguments. Left: bounds on lifetimes (E0276 for `'a: 'b`, E0195, required bounds of GATs), reading a part of a pointer in constants.
-- core-2: auto traits (Send, Sync ..) -> builtin traits as lang items -> `?Sized` and `dyn` in one design -> formatting, `println!`, Box/Vec/String.
+- core-2: auto traits (Send, Sync ..), builtin traits as lang items, `?Sized` and `dyn`, `Box`, formatting and `println!`, pin/task/future are done -> Vec/String; the missing methods of `Iterator`.
 - crates: performance round, macros 2.0, builtin macros as items, `${count()}` and "read over" list are done -> real files of core one by one in place of ours.
 - bugs: E0133 -> niches, field order, packed -> accepted but invalid.
 
@@ -30,7 +30,7 @@ Goal: Rust's real standard library, preprocessed into a mapped blob with bodies 
    layouts and the blob format all depend on the target, and the backend is at its smallest now.
 2. Several files and crates, `cfg`, dependency bodies on demand, blob format. Designed together with 1, built alongside the backends.
 3. A small core of our own: `?`, `for`, operator traits, derives, ranges, items in fns, `const fn`. 4. Inlining of tiny fns.
-5. Vec/String/Rc (`dyn`, unsized types and Box are done). 6. Formatting, floats, i128, const generics, `impl Trait`. 7. The real core/alloc/std.
+5. Vec/String/Rc (`dyn`, unsized types and Box are done). 6. (Done.) Formatting, floats, i128, const generics, `impl Trait`. 7. The real core/alloc/std.
 8. The rest of the language by what upstream tests and real crates need: threads, atomics, unwinding, async, proc macros. 9. Borrow checker.
 From 3 on, every feature is done when it works on all three targets. The share of upstream tests that pass is measured from now on.
 
@@ -155,6 +155,14 @@ with `tools/leaf.sh OLD,NEW ..`. Plain builds are only for quick iteration; neve
 - Constants as generic arguments are types (`Tk::Val`), lengths of arrays numbers or types (`LEN`): never compare or compute with the `n` of `Array(e, n)` without `len_of`/`ln`/`flen`. `gt` of an item may have the bit `GC`.
 - `dyn`: core/src/object.rs, steps 3 to 5 of docs/design/dyn.md. Missing: in generic bodies coercions by a bound `T: Unsize<U>` or `P: CoerceUnsized<Q>`. `tools/latefuzz.py COMPILER -d` compares random traits behind `dyn` with rustc. Not rejected yet, as it takes lifetimes: E0228 (lifetime of an object not clear), E0283 for bounds that differ only in lifetimes. Endless generic recursion ends at the depth of `recursion_limit` or, where it branches, by `G::exploding`; a program that sets a limit above 128 can still fill the memory.
 - `Box`: `pub mod boxed` in core/src/lib/core.rs, over `malloc` and `free`; what the language knows of it is in ops.rs (`unbox`), drops.rs (`CONTENT`) and docs/design/dyn.md, step 5. No allocator parameter yet. Accepted, but not by rustc: calls of a `Box` around a closure that is `FnOnce` only by what it does, where the bound is not written (E0525); moves out of a box behind a reference (E0507, with the borrow checker).
+- Formatting: core/src/fmtc.rs, docs/design/core.md 4a, limits in SPEC 7.3; `tests/stdio.sh` compares order, buffering, exit, pipes and closed files with rustc. `#[track_caller]` is ignored.
+- **Images of libraries differ with `-j`** (the image of core does not: one thread makes it, and `tests/first.sh` checks it). All tables are equally long, but three kinds of numbers depend on the threads, and other tables refer to them. The plan, in this order:
+  1. *Places of tokens*: a file is cut into as many pieces as there are threads, with gaps between them. For libraries cut by size alone.
+  2. *The file's own time in the head* (`Head::mtime`), with which opening skips the check sum. It makes two files with the same content differ even at `-j 1`. Move it out of the file, e.g. into the name of a side file or the cache directory; first measure what a check sum of 18 MB costs.
+  3. *Symbols* (12,200 in r100n), numbered as threads meet them; in 1.2 million tokens and in all tables with names. Number them by first place in the source right after lexing and rewrite the tokens; those that macros add later need the same. Guess: 1 to 2 ms of one thread, divisible.
+  4. *Types* (12,100), interned during signatures; in most tables, and the hash table is by number. Before writing, number them as a walk over the tables in source order meets them and rewrite all. Guess: 1 to 3 ms. Every field with a type must be known to it; a test that compares the images of `-j` 1, 2, 8
+     of all crates in the tests finds what was forgotten.
+  Programs pay nothing for any of it, and what they compile to is the same for every `-j` today.
 - `impl Trait`: core/src/opaque.rs, EXPERIMENTS 37. Traits: docs/design/traits.md; closures and fn values: docs/design/closures.md; `Drop`: docs/design/drop.md; macros: docs/design/macros.md.
 - `unsafe`: `Fx::uns` is set in unsafe blocks and fns, `Fx::risky` reports what needs it. A fn pointer type ends in as many `t::CABI` as `marks` says: `extern "C"`, `unsafe`, or both.
 - `?Sized`: parameters, associated types and last fields of structs, for `str` and slices (steps 1 and 2 of docs/design/dyn.md; the second reading of a body is `Fx::wide`). 
