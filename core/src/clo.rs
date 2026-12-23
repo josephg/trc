@@ -818,6 +818,18 @@ impl Fx<'_> {
     /// The address `r` of a place of type `ty` was taken, by a reference of kind `m`.
     #[cold]
     pub(super) fn note_ref(&mut self, v: V, m: u32, ty: Ty) { if let S(r) | F(r, _) = v { self.note(r, 0, if m == MUTREF { WRITE } else { READ }, ty, r); } }
+    fn is_raw(&self, t: Ty) -> bool { let t = self.sh(t); mods(t) != 0 && self.der(t).0 > MUTREF }
+    /// `e` is a raw pointer that is followed, or a reference that `transmute` makes another of: what it points to, maybe as another type, is no place in a variable that is captured. That is only what its address was taken of.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn raw_value(&mut self, e: E) -> E {
+        let S(p) = e.v() else { return e };
+        if rk(p) != TMP { return e; }
+        let i = &self.b.insts[ri(p)];
+        if matches!(i.op, op::CALL | op::CALLG) || i.op == op::LOAD && self.is_raw(i.ty) { return e; }
+        let z = self.imm(0);
+        E::new(e.ty(), S(self.e2(op::OR, t::USIZE, p, z)))
+    }
     /// The place at `r + off` is used, by means of the reference `by`.
     fn note(&mut self, r: Ref, off: u32, mode: u8, ty: Ty, by: Ref) { if self.incl { self.notes.uses.push((r, off, mode, ty)); if rk(by) == TMP { self.notes.taken.push(ri(by) as u32); } } }
     /// The value `e` is used, even if nothing comes of it.
@@ -927,7 +939,7 @@ impl Fx<'_> {
                     let ty = if mods(ins.ty) != 0 { ins.ty } else { self.sh(ins.ty) };
                     let m = (m.0, m.1.wrapping_add(ins.b), m.2);
                     // The length that belongs to the address just loaded.
-                    if ty == t::USIZE && i != 0 { let q = b.insts[i - 1]; if q.op == op::LOAD && q.a == ins.a && q.b + self.g.pw == ins.b && mods(q.ty) != 0 && self.is_fat(q.ty) { im[i].2 = m.2; if ins.uses != 0 { used!(im[i - 1], NONE, READ); } continue; } }
+                    if ty == t::USIZE && i != 0 { let q = b.insts[i - 1]; if q.op == op::LOAD && q.a == ins.a && q.b + self.g.pw == ins.b && mods(q.ty) != 0 && self.is_fat(q.ty) { im[i].2 = m.2; if ins.uses != 0 && im[i - 1].0 != 0 { used!(im[i - 1], NONE, READ); } continue; } }
                     // The second reading of the body copies such a pointer, and must capture the same.
                     if ins.uses != 0 && mods(ty) != 0 && mods(ty) >> 3 == 0 && ty & BASE >= t::PARAM0 && self.may_open(ty & BASE) { used!(m, ty, READ); }
                     if mods(ty) != 0 && self.der(ty).0 <= MUTREF { im[i] = (add(&mut nodes, Node { par: m.0 - 1, off: m.1, step: Step::Deref(ty, notes.boxes.iter().find(|x| x.0 == i as u32).map_or(NONE, |x| self.sh(x.1))) }), 0, m.2); }
@@ -955,7 +967,7 @@ impl Fx<'_> {
                 }
                 op::CALL | op::CALLG => { let x = ins.b as usize; let c = (b.extra[x] & NARGS) as usize; if b.extra[x + 1] != NOREF { let m = at!(b.extra[x + 1]); if m.0 != 0 { used!(m, ins.ty, WRITE); } } for j in 0..c { val!(b.extra[x + 2 + j]); } }
                 // Locals that hold an address for good, as patterns make them, stand for it.
-                op::SET => { let m = at!(ins.b); if m.0 != 0 && nset[ins.a as usize] == 1 { lm[ins.a as usize] = m; ltaken[ins.a as usize] = known!(ins.b); } else { val!(ins.b); } }
+                op::SET => { let m = at!(ins.b); if m.0 != 0 && nset[ins.a as usize] == 1 && !self.is_raw(b.locals[ins.a as usize].ty) { lm[ins.a as usize] = m; ltaken[ins.a as usize] = known!(ins.b); } else { val!(ins.b); } }
                 op::RET | op::RETG => { if ins.a != NOREF { val!(ins.a); } if ins.b != NOREF { val!(ins.b); } }
                 op::CAST | op::NEG | op::NOT | op::WNEG | op::UN | op::BITS | op::ALOAD | op::BRT | op::BRF => val!(ins.a),
                 op::ACAS => { val!(ins.a); for j in 0..2 { val!(b.extra[ins.b as usize + j]); } }
