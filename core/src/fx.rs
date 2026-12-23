@@ -5734,7 +5734,6 @@ impl<'g> Fx<'g> {
         let mut ty = NONE;
         if self.eat(k::COLON) { ty = self.ty(); }
         if self.eat(k::SEMI) {
-            if !simple && self.g.tok(pe - 1) & 63 == k::RC { return self.let_shape(ty, pat); }
             if !simple { let end = std::mem::replace(&mut self.p, pat); let t = self.let_names(DR); self.p = end; if ty != NONE { self.must(ty, t); } return; }
             if ty == NONE || ty & LOCAL != 0 { if ty == NONE { ty = self.newvar(false); } let l = self.newlocal(ty, 0); self.newlocal(t::USIZE, 0); let n = self.bsym(q, nt >> 6); self.push_var(n, ty, Var(l)); self.fast = 0; self.late.push((self.vars.len() as u32 - 1, l)); if DR { self.declare(ty, Var(l), false); } return; }
             let v = self.storage(ty); let n = self.bsym(q, nt >> 6); self.push_var(n, ty, v); if DR { self.declare(ty, v, false); } return;
@@ -5784,19 +5783,6 @@ impl<'g> Fx<'g> {
         }
         if self.t() != k::SEMI && simple { let sch = if DR { self.due_now()[..m].to_vec() } else { vec![] }; self.let_else(pat, 0, self.undo.len() - 1, m, sch); return; }
         self.want(k::SEMI, "`;`");
-    }
-    /// `let S { field: _, .. };` asks whether there is such a field.
-    #[cold]
-    fn let_shape(&mut self, ty: Ty, pat: u32) {
-        let end = std::mem::replace(&mut self.p, pat);
-        let ty = if ty == NONE { self.newvar(false) } else { ty };
-        let l = self.newlocal(ty, MEM); self.newlocal(t::USIZE, 0);
-        (self.bind_base, self.tagc) = (self.undo.len(), NOTAG);
-        let k0 = self.pn.len();
-        self.pattern(E::new(ty, M(mk(ADDR, l), 0)), 0, 0);
-        if self.undo.len() != self.bind_base { self.p = pat; self.err("a pattern of this kind needs an initialiser"); }
-        self.irrefutable(ty, k0, pat, exh::LET);
-        self.p = end;
     }
     /// Declares what the pattern at the cursor binds, without values, and returns its type.
     #[cold]
