@@ -765,7 +765,7 @@ impl<'g> Collect<'g> {
         if g.tok(q) == kw(s::PUB) { q += 1; if g.tok(q) & 63 == k::LP { q += (g.tok(q) >> 6) + 1; } }
         if g.tok(q) == kw(s::MOD) || g.tok(q) == kw(s::MACRO) { return false; }
         let end = g.skip_item(start);
-        if self.x.is_none() { return self.force.iter().any(|q| (start..end).contains(q)); }
+        if self.x.is_none() { let i = self.force.partition_point(|q| *q < start); return self.force.get(i).is_some_and(|q| *q < end); }
         self.unknown(q, end)
     }
     /// Is there a call at `q..end` of a macro that may make items and is not known yet?
@@ -1538,6 +1538,7 @@ fn in_bodies(g: &G, chunks: &mut [Chunk]) {
         }
         l.retain(|q| { let i = holes.partition_point(|h| h.0 <= *q); i == 0 || holes[i - 1].1 < *q });
         if l.is_empty() { continue; }
+        l.sort_unstable();
         let a = chunks[i].args.take().unwrap();
         let mut new = walk1(g, p, a.0, a.1, l);
         for c in chunks.iter_mut().filter(|c| c.from.0 == p) {
