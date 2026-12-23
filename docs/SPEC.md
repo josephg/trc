@@ -516,7 +516,7 @@ Messages of panics are the full ones.
   in editions up to 2018 `panic!(value)` says `Box<dyn Any>` also for a `&str`.
 - **`--remap-path-prefix`** changes what `file!()` and the places of panics say, for the text of the crate that is compiled with it; not what the compiler's own messages say. `--remap-path-scope` without `macro` or `object` turns it off.
 - **`#[non_exhaustive]`** on an enum with one variant: a closure that matches on it captures the fields that it uses, where rustc captures all of the value (closures/2229_closure_analysis/match/partial-move-drop-order).
-- Different from rustc: the size of a slice behind a wide raw pointer prints as `usize`; a name from the scope is also accepted in a string made by `concat!`; libc's `exit`, called directly, flushes standard output. Of what rustc's std does before `main`, ours only ignores `SIGPIPE`: files 0 to 2 that are closed stay so, and the next one that is opened gets the number; a stack that overflows ends in `SIGSEGV` (macOS arm64: exit 139) without a word, where rustc's says `thread 'main' has overflowed its stack` and aborts (134); on macOS the thread is not called `main` for debuggers.
+- Different from rustc: the size of a slice behind a wide raw pointer prints as `usize`; a name from the scope is also accepted in a string made by `concat!`; libc's `exit`, called directly, flushes standard output. Before `main` ours does what rustc's std does (ignores `SIGPIPE`, opens files 0 to 2 that are closed on `/dev/null`, tells of a stack that overflows and aborts), except that on macOS the thread is not called `main` for debuggers. An overflow is a fault in the 1 MB below the stack, not only in the first page, as we do not touch the pages of a large frame in order; a frame larger than that gets the plain signal.
 
 ## 8. Evaluation
 
@@ -578,6 +578,7 @@ Each has a name and can be switched alone.
 | `-O`, `-C opt-level=N` | `N` from 1 to 3, `s` or `z`: the whole set; 0: only what is on by default. The last one counts, as in rustc |
 | `-C opt=+NAME,-NAME,..` | on top of that, from left to right; `all` stands for every name. Without it, bodies of the library are made with the whole set, whatever `-O` says, as rustc's are; with it, it counts for them too |
 | `--std own\|real` | the library of a program: ours, or the real core, alloc and std from the component rust-src, unchanged but for core/src/lib/std.patch (docs/HANDOVER.md; experimental). On arm64 macOS, x86-64 Linux, wasm32-wasip1 and wasm32-unknown-unknown. On WASI below it is a small libc of ours, core/src/wasi/libc.rs, tested against wasi-libc: files, folders, the environment, arguments, stdio, clocks, `sleep`, random numbers; no sockets, no threads (`spawn` returns an error). Without WASI all that needs a system does what rustc's does there: `println!` prints nothing, a panic is `unreachable` |
+| `-C opt=+lib`, `-lib` | generic fns of the library, whose code is made with the program, get the whole set also without `-O`. By default with `--std real`, not with our own core; with `-O` all fns have it. What the image of the library has ready is as before. `all` does not mean it |
 | `--no-precompiled` | code of the library that its image has ready is not used; the program must be the same, byte for byte (docs/design/precompiled.md). For tests |
 | `-Z crowd-items=N`, `-Z crowd-impls=N` | from how many entries on lists of trait items with one name, and lists of the impls of a trait for one kind of type, are searched sorted (crowd.rs); 64, 0 for all, 4000000000 for none. Programs and errors are the same. For tests and timings; every other `-Z` is read over |
 | `-C overflow-checks=on\|off` | `off`: `+`, `-`, `*` and unary `-` wrap, shifts take the amount modulo the width. Without it they are where the debug assertions are. The body of a constant, a static, a length and an inline `const` always has the checks; a const fn that it calls has those that are given. As with rustc the bodies of the library are without these checks whatever is given, and without debug assertions; only its fns with `#[rustc_inherit_overflow_checks]` (`x.add(y)`, `pow`, `abs`, `sum`, `count`, `enumerate`, ...) and what `intrinsics::overflow_checks()` decides follow the option. `/`, `%` and indices always panic. The value of a constant is always checked |
@@ -749,7 +750,8 @@ MethodCall  = "." IDENT ( "::" GenericArgs )? "(" Expr,* ")"
 - Each closure expression has its own type, implementing `FnOnce`, plus `FnMut` if it does not move out of captures,
   plus `Fn` if it also does not mutate them. It is `Copy` if it captures only `Copy` values and shared references.
 - Capture mode per place, from its uses in the body: moved → by value; mutated or `&mut` → by unique reference;
-  otherwise by shared reference. With `move`, all by value. Captures are disjoint places as in edition 2021: `|| s.a.0`
+  otherwise by shared reference. With `move`, all by value. Before edition 2021 a closure captures all of each variable
+  that is in it, even if only in `let _ = x`. Since then captures are disjoint places: `|| s.a.0`
   captures only that field, array elements capture the array, `let _ = s;` captures nothing. This is observable in
   `size_of::<F>()` and in whether the closure is `Copy`.
 - Parameter types come from annotations, or from an `Fn*` bound on the callee's type parameter, which must be consulted

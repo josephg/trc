@@ -986,13 +986,13 @@ impl G {
     pub fn eaten(&self, t: Ty) -> bool { mods(t) == 0 && match self.tys[t as usize] { Tk::Closure(c, _) => self.clos[c as usize].kind == 1, Tk::App(..) if self.is_box(t) => self.callable(t).is_none_or(|x| x.0 == 1), Tk::App(..) | Tk::Struct(_) | Tk::Enum(_) => true, _ => false } }
     /// Or because its future takes it along?
     pub fn lends(&self, t: Ty) -> bool { mods(t) == 0 && match self.tys[t as usize] { Tk::Closure(c, _) => self.clos[c as usize].lends != 0, Tk::App(..) => self.is_box(t) && self.lends(self.boxed(t)), _ => false } }
-    /// The closure that future `t` may have to keep, and where: behind two addresses, between which it was when it was called.
+    /// The closure that future `t` may have to keep, and where: behind the address where it was when it was called.
     pub fn room(&self, t: Ty) -> Option<(Ty, u32)> {
         let (c, Tk::Closure(_, a)) = (self.coro(t)?.0, self.tys[t as usize]) else { unreachable!() };
         let c = self.clos[c as usize].lends;
         if c == 0 { return None; }
         let t = self.intern(Tk::Closure(c - 1, a));
-        Some((t, up(2 * self.pw as u64, self.layout(t).lg) as u32))
+        Some((t, up(self.pw as u64, self.layout(t).lg) as u32))
     }
     /// The code of a fn item or closure type without captures: `Reloc::target`.
     pub fn code_of(&self, t: Ty, depth: u32) -> u32 {
