@@ -804,9 +804,10 @@ impl G {
     #[inline(never)]
     fn exploding(&self, n: usize) {
         if self.mac.limit.load(Relaxed) > 128 { return; }
-        let mut by: HashMap<u32, Vec<Ty>> = HashMap::new();
         let at = self.base.insts as usize;
-        for i in (at..at + n).filter(|i| self.inst_depth(*i).load(Acquire) != 0) { let x = &self.insts[i]; if x.f >= NBF { by.entry(x.f).or_default().push(x.args); } }
+        let all = || (at..at + n).filter(|i| self.inst_depth(*i).load(Acquire) != 0).map(|i| &self.insts[i]).filter(|x| x.f >= NBF);
+        let mut by: HashMap<u32, usize, Bh> = Default::default();
+        for x in all() { *by.entry(x.f).or_default() += 1; }
         fn levels(g: &G, t: Ty, on: &HashSet<Ty>, memo: &mut HashMap<Ty, u32>) -> u32 {
             let t = t & BASE;
             if t < t::NPRIM || t & LOCAL != 0 { return 0; }
@@ -820,10 +821,10 @@ impl G {
             memo.insert(t, r);
             r
         }
-        let mut by: Vec<_> = by.into_iter().collect();
-        by.sort_unstable_by_key(|x| x.0);
-        for (f, l) in by {
-            if l.len() < n / 16 { continue; }
+        let mut by: Vec<_> = by.into_iter().filter(|x| x.1 >= n / 16).map(|x| x.0).collect();
+        by.sort_unstable();
+        for f in by {
+            let l: Vec<Ty> = all().filter(|x| x.f == f).map(|x| x.args).collect();
             let on: HashSet<Ty> = l.iter().flat_map(|a| self.tuple_of(*a).iter().map(|t| t & BASE)).filter(|t| *t >= t::NPRIM).collect();
             let mut memo = HashMap::new();
             if l.iter().any(|a| levels(self, *a, &on, &mut memo) >= 8) { self.halt.store(true, Relaxed); fail(self.ftok(f), "reached the recursion limit while instantiating a generic function"); }
