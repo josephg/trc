@@ -60,6 +60,7 @@ grep '"<core>"' core/src/main.rs | grep -o 'lib/[a-z]*\.rs' | while read f; do c
 python3 tests/procmac.py $D || touch $T/bad; python3 tools/pmfuzz.py $D -n 150 -j $JOBS > $T/s || { head -12 $T/s; touch $T/bad; }; tail -1 $T/s # macros that are programs of their own
 { tests/unwind.sh $D && tests/unwind.sh "$D -O" && tests/unwind.sh "$D -O -C debug-assertions=on"; } || touch $T/bad
 tests/races.sh $D || touch $T/bad
+tests/broken_pipe.sh $D || touch $T/bad
 # The real core, alloc and std. From RUST_SRC, or rust-src next to target/bench, or the rustc at hand; with another version of it there these tests are left out.
 src=${RUST_SRC:-$(cd -P target/bench/.. && pwd)/rust-src}; R="--std real"; [ ! -d "$src/library" ] || R+=" --rust-src $src"; echo 'fn main() {}' > $T/e.rs
 if $D $R $T/e.rs -o $T/e 2> $T/s; then for x in tools/realtests.sh tests/unwind.sh tests/messages.sh; do FLAGS=$R $x $D || touch $T/bad; done; O="-O -C debug-assertions=off"; FLAGS="$R $O" tools/realtests.sh $D || touch $T/bad; for o in "" "$O"; do python3 tools/precompiled.py -j $JOBS $D tests/realstd/*.rs -- $R $o || touch $T/bad; done; tests/std_images.sh $D ${R#--std real} || touch $T/bad; FLAGS=$R tests/realstd/wasm.sh $D || touch $T/bad; for o in "" " $O"; do FLAGS=$R$o tests/target.sh $D wasm32-wasip1 $(ls tests/realstd/*.rs | grep -v 'unwind\|poison\|weak_math') tests/core/*.rs || touch $T/bad; done; for t in aarch64-apple-darwin x86_64-unknown-linux-gnu; do $D $R --target $t $T/e.rs -o $T/e || touch $T/bad; done
