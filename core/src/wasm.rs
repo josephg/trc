@@ -93,6 +93,7 @@ impl Gen for Wasm {
     fn code(&self) -> &Code { &self.code }
     fn relocs(&self) -> &Vec<Reloc> { &self.relocs }
     fn sites(&self) -> &crate::places::Sites { &self.sites }
+    fn unw(&self) -> &crate::unwind::Unw { const { &crate::unwind::Unw { frs: vec![], rows: vec![], rel: vec![] } } }
     fn stats(&self) -> &Stats { &self.stats }
     fn depth(&mut self, d: u32) { self.depth = d; }
     fn link(g: &G, cgs: &[Self], batches: &[crate::link::Batch], fnpos: &crate::util::VArr<(u32, u32)>, insts: *const crate::link::Batch, threads: usize) -> (*mut u8, usize) { crate::wasmlink::link(g, cgs, batches, fnpos, insts, threads) }
@@ -110,7 +111,13 @@ impl Gen for Wasm {
         let sig = self.homes(g, b, rt);
         self.enter(g, b);
         self.place = NONE;
-        if b.track && g.loud { let l = self.new_local(I32); self.op2(GGET, CALLER); self.set(l); self.place = l; }
+        if b.track && g.loud { 
+            // 0 if it was called through a pointer: then it is the place of this fn.
+            let l = self.new_local(I32);
+            self.op2(GGET, CALLER); self.set(l);
+            if b.def != 0 { let o = crate::places::caller(g, b.def); self.op(0x41); self.rel(ROBJ | o, 5); self.get(l); self.get(l); self.op(0x45); self.op(SELECT); self.set(l); }
+            self.place = l;
+        }
         self.ctrl.clear(); self.ctrl.push(NONE);
         if self.cold { self.op2(BLOCK, 0x40); self.ctrl.push(NONE); }
         self.start.sort_unstable();
@@ -911,7 +918,8 @@ impl Wasm {
         if o != 0 { if ops.len() == 1 { self.addi(o); } else { self.shift(&ops, b, o); } }
         self.ops = ops;
         if virt.is_some() { self.mem(false, g.pk, ((target & SLOT) * g.pw) as i32); target = NONE; }
-        if g.loud { self.called(g, b, target); }
+        // What is called there may be `track_caller` without that this is known here.
+        if g.loud { if target == NONE && !g.rt { self.cons(I32, 0); self.op2(GSET, CALLER); } self.called(g, b, target); }
         if target == RPANIC | 1 { if self.place != NONE { self.get(self.place); } else { self.i32(0); } target = LOCATE; }
         if target == NONE { let small = if c.is_some() && result(g, rt) == 1 { self.kt(g, rt) } else { 0 }; let s = self.isigs.iter().position(|x| *x == sig).unwrap_or_else(|| { self.isigs.push(sig); self.isigs.len() - 1 }); self.op(0x11); self.rel(RSIG | s as u32, 4); self.op(0); if small != 0 && small & 3 < 2 { self.ext(small); } } else { self.bl(target); if target < RINST && g.fns[target as usize].body == 0 { let k = if rt == t::NEVER { 0 } else { self.kt(g, rt) }; if k != 0 && k & 3 < 2 { self.ext(k); } } }
         if let Some(k) = one { let l = self.local(wt(k)); self.set(l); let d = self.at(b, sret); self.get(d.0); self.get(l); self.mem(true, k, d.1); self.free(l, wt(k)); return 0; }
@@ -1012,6 +1020,7 @@ impl Wasm {
     fn disc(&mut self, g: &G, b: &Ir, ins: Inst) {
         let t = res(g, b.ltres, ins.ty);
         let e = g.enc(t);
+        if g.no_enum(t) { self.drop1(b, ins.a); return self.cons(I64, 0); }
         if e.one != NONE { self.drop1(b, ins.a); return self.cons(I64, g.disc((g.adt(t).unwrap().variants + e.one) as usize)); }
         let at = self.take(b, &[od(ins.a, I32)]);
         self.mem(false, e.kind, at + e.off as i32);

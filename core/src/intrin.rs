@@ -28,7 +28,7 @@ impl Fx<'_> {
     pub(super) fn intrinsic(&mut self, fun: &Func, ret: Ty, base: usize, gv: u32) -> Option<E> {
         match fun.intr {
             // In a fn that tells the place of its caller its body finds out.
-            intr::CALLER if !self.g.loud || !self.b.track => { let q = self.g.srcpos(self.st); let o = crate::places::caller(self.g, q); return Some(E::new(ret, S(mk(OBJ, o)))); }
+            intr::CALLER if !self.g.loud || !self.b.track => { let q = self.g.callpos(self.st); let o = crate::places::caller(self.g, q); return Some(E::new(ret, S(mk(OBJ, o)))); }
             intr::STOP => { self.raw(op::TRAP, 0, 0, 0, 0); (self.dead, self.div) = (true, true); return Some(Self::never()); }
             intr::CALLER | intr::LOCATE | intr::PANICF => return None,
             _ => {}
@@ -41,7 +41,7 @@ impl Fx<'_> {
         if (intr::WADD..=intr::READ).contains(&fun.intr) { return self.simple(fun, ret, base, gv); }
         // A program can declare one wrongly.
         let (tys, args) = match fun.intr {
-            intr::TYPE_NAME => (1, 0),
+            intr::TYPE_NAME => (1, 0), intr::DISCR => (1, 1),
             0..=intr::UNINIT => (1 + (fun.intr == intr::SAME) as u16, 0), intr::DROP | intr::SIZE_VAL | intr::ALIGN_VAL => (1, 1), intr::SLICE | intr::SLICE_MUT => (1, 2), intr::TRANSMUTE => (2, 1),
             intr::ADD..=intr::ROR => (1, 2), intr::FENCE | intr::CFENCE => (1, 0), intr::ACAS | intr::ACASW => (3, 3), intr::ALOAD => (3, 1), intr::ASTORE => (3, 2), intr::AXCHG.. => (2, 2), _ => (1, 1),
         };
@@ -96,6 +96,13 @@ impl Fx<'_> {
             }
             // What it is may not be known yet.
             intr::TYPE_NAME => { let p = self.raw(op::FNADDR, 0, t::USIZE, 2, ty); let n = self.raw(op::SIZEOF, 0, ty, intr::NAME as u32, 0); return Some(E::new(ret, F(p, n))); }
+            intr::DISCR => {
+                let (p, t0) = self.args[base];
+                self.args.truncate(base);
+                if self.dead { return Some(E::new(ret, self.poison(ret))); }
+                self.hz(p, t0);
+                self.e1(op::DISC, ty, p, 0)
+            }
             what if what <= intr::NEEDS_DROP => if what != intr::NEEDS_DROP && self.conc(ty) { let n = self.g.about(what as u32, ty); self.imm(n) } else { self.raw(op::SIZEOF, 0, ty, what as u32, 0) },
             intr::FENCE | intr::CFENCE => {
                 // We do not reorder anything. x86-64 only moves loads before earlier stores.

@@ -113,7 +113,8 @@ pub fn callee(g: &G, b: &Ir, c: u32) -> CFn {
 pub fn check(g: &G) {
     for i in g.base.fns as usize..g.fns.len() {
         let f = &g.fns[i];
-        if !f.cabi { continue; }
+        // One that is only declared may never be called; a call fails in `classify`.
+        if !f.cabi || f.body == 0 { continue; }
         let l = g.tylist.slice(f.params as usize, f.nparams as usize);
         for t in l.iter().chain([&f.ret]) { if !g.hasp(*t) && g.is_fat(g.c_inner(*t)) { fail(f.sig, format!("unsupported: `{}` in the signature of an extern fn", g.tyname(*t))); } }
     }

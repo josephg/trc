@@ -180,7 +180,7 @@ impl Imports {
             if dk(y) == d::MOD && g.gated(di(y) as u32, NONE) || dk(x) == d::MOD && g.gated(di(x) as u32, im.sym) { fail(im.tok, format!("use of unstable library feature `core_intrinsics`: `{}`", g.name(im.sym))); }
         } }
         let left = self.more.iter().filter(|o| o.nothing()).map(|o| o.i);
-        if let Some(i) = left.chain(self.none.iter().copied()).filter(|i| { let im = &g.imports[*i as usize]; im.name == s::UNDERSCORE || g.names.get(im.module, MACSYM | im.name).ty == 0 }).chain(self.globs.iter().copied()).min() {
+        if let Some(i) = left.chain(self.none.iter().copied()).filter(|i| { let im = &g.imports[*i as usize]; (im.name == s::UNDERSCORE || g.names.get(im.module, MACSYM | im.name).ty == 0) && !attribute(g, im) }).chain(self.globs.iter().copied()).min() {
             let im = &g.imports[i as usize];
             let x = if im.up == 0 { 0 } else { path(g, im.module, im.up, false) };
             if dk(x) == d::MOD && (0..2).any(|ns| g.lookup_vis(di(x) as u32, im.sym, ns, im.module).0 != 0) { fail(im.tok, format!("`{}` is private", g.name(im.sym))); }
@@ -198,7 +198,7 @@ impl Imports {
         }
         // A macro of the name may be as public as that.
         let left = self.more.iter().filter(|o| !o.ok).map(|o| o.i);
-        if let Some(i) = left.chain(self.wide.iter().chain(&self.none).copied()).filter(|i| { let im = &g.imports[*i as usize]; let e = g.names.get(im.module, MACSYM | im.name); im.name == s::UNDERSCORE || e.ty == 0 || !g.is_visible(e.tvis, im.vis) }).min() {
+        if let Some(i) = left.chain(self.wide.iter().chain(&self.none).copied()).filter(|i| { let im = &g.imports[*i as usize]; let e = g.names.get(im.module, MACSYM | im.name); (im.name == s::UNDERSCORE || e.ty == 0 || !g.is_visible(e.tvis, im.vis)) && !attribute(g, im) }).min() {
             let im = &g.imports[i as usize];
             fail(im.tok, format!("`{}` is not visible in all places where this import is, and cannot be re-exported", g.name(im.sym)));
         }
@@ -211,4 +211,11 @@ impl Imports {
         let i = bad.iter().map(|i| last(*i)).min().unwrap();
         fail(g.imports[i as usize].tok, format!("`{}` is defined multiple times", g.name(g.imports[i as usize].name)))
     }
+}
+/// `use core::prelude::v1::derive;`: an attribute, or a macro of `derive`, that the compiler knows by its name, wherever that is.
+#[cold]
+fn attribute(g: &G, im: &Import) -> bool {
+    if im.name != im.sym || im.up == 0 || !matches!(g.name(im.sym), "derive" | "test" | "bench" | "global_allocator" | "cfg_eval" | "derive_const" | "Debug" | "Hash") { return false; }
+    let x = path(g, im.module, im.up, false);
+    dk(x) == d::MOD && g.in_core(di(x) as u32) && matches!(g.name(g.modules[di(x)].name), "v1" | "rust_2015" | "rust_2018" | "rust_2021" | "rust_2024")
 }

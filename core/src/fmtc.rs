@@ -138,7 +138,11 @@ impl Fx<'_> {
                         let base = self.args.len();
                         if let L(p, o) = e.v() { let p = self.addr(p, o); self.push_mem(p, e.ty()); }
                         self.st = at;
+                        // In a `const fn` a message may be one that is given as a `&str`.
+                        let text = self.kctx && matches!(&out[..], [Piece::Arg { kind: 0, .. }]) && { let t = self.sh(args[0].0); let t = if mods(t) != 0 && self.der(t).0 <= MUTREF { self.sh(self.der(t).1) } else { t }; t == t::STR };
+                        let old = self.kctx; self.kctx = old && !text;
                         self.core_fn(ty, "panic_fmt", base, ND);
+                        self.kctx = old;
                     }
                     Err(text) => { a = self.g.obj(Obj { unset: vec![], bytes: text, relocs: vec![], align: 1, cst: false, own: NONE, var: false }); kind = pn::TEXT; }
                 }
