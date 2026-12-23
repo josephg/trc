@@ -80,7 +80,9 @@ impl<'g> Fx<'g> {
         let pl = self.own(pl);
         let v = self.addr_of(pl);
         let t0 = self.pos();
+        let st = self.st;
         let r = self.expr(NONE, ND);
+        self.st = st;
         self.hzv(v, t0);
         if let (S(p), 0) = (v, mods(self.sh(pl.ty()))) {
             let at = E::new(pl.ty(), L(p, 0));
@@ -111,8 +113,9 @@ impl<'g> Fx<'g> {
     /// A comparison with a left operand that is not builtin; the cursor is after the operator.
     #[cold]
     #[inline(never)]
-    pub(super) fn over_cmp(&mut self, tk: u32, l: E, late: bool) -> E {
+    pub(super) fn over_cmp(&mut self, tk: u32, l: E, how: u32) -> E {
         self.gated("this comparison");
+        let (late, st) = (how != 0, self.st);
         let o = (tk - k::EQEQ) as u8 + op::EQ;
         let lt = self.sh(l.ty());
         let tag = self.cmp_tag(o, lt);
@@ -122,16 +125,39 @@ impl<'g> Fx<'g> {
         // What is on the right need not be the same type.
         let own = tag || mods(lt) != 0 || lt < t::NPRIM || self.adt_of(lt).is_none() && !self.is_param(lt) || { let a = self.tuple(&[lt, lt]); let tr = self.lang(if o <= op::NE { La::EQ } else { La::PARTIAL_ORD }); self.fuel = FUEL; self.may(tr, a, 1) };
         let r = self.binary(4, if own { lt } else { NONE }, ND);
+        self.st = st;
         let r = if own && self.sh(r.ty()) == t::NEVER { self.coerce(r, lt) } else { r };
         // `assert_eq!` would print them.
         if late { let d = self.lang(La::DEBUG); self.oblige(d, lt, self.p - 1); self.oblige(d, r.ty(), self.p - 1); }
         // Only of raw pointers does `==` alone take the values; all others are borrowed.
         if tag || mods(lt) != 0 && (late || self.der(lt).0 <= MUTREF) { l = if !tag { self.reread(place, l, t0) } else if self.last_side >= t0 || self.last_call >= t0 { self.look(place) } else { l }; }
+        let (l, r) = if late { match self.asserted(how, l, r, t0) { Ok(x) => x, Err(e) => return e } } else { (l, r) };
         if tag && self.unify(lt, r.ty()) { let r = self.look(r); let b = self.s(r); let a = self.s(l); self.hz(a, t0); return E::new(t::BOOL, S(self.bin(o, lt, a, b))); }
         // The operands are borrowed as they stand, however far the comparison looks through them.
         if self.incl { for e in [place, r] { if let L(p, q) = e.v() { let t = self.sh(e.ty()); if mods(t) != 0 { self.note_all(p, q, t); } } } }
         self.hzv(l.v(), t0);
         self.cmp_places(o, l, r)
+    }
+    /// `l` and `r`, about to be compared, are what `assert_eq!` or the like prints if it comes to that. `how`: see `mac::PRELUDE`. Plain integers with no message
+    /// are compared by the check itself, whose result is then known (`Err`).
+    pub(super) fn asserted(&mut self, how: u32, l: E, r: E, t0: u32) -> Result<(E, E), E> {
+        if !self.g.loud || self.cmode || self.dead { return Ok((l, r)); }
+        self.hzv(l.v(), t0);
+        let ty = self.sh(l.ty());
+        if how < 7 && (ty == t::BOOL || (t::I8..=t::USIZE).contains(&ty) || ty & LOCAL != 0 && mods(ty) == 0 && matches!(self.lt[(ty & (LOCAL - 1)) as usize], Lt::IntVar)) && self.same(ty, r.ty()) == 2 {
+            let (a, b) = (self.s(l), self.s(r));
+            let eq = how == 5;
+            if self.b.cval(a).is_none() || self.b.cval(b).is_none() { self.e2(if eq { op::CHKEQ } else { op::CHKNE }, ty, a, b); self.tell(if eq { pn::EQ } else { pn::NE }); return Err(E::new(t::BOOL, S(self.imm(eq as i64)))); }
+        }
+        let x = (self.stay(l), self.stay(r));
+        self.d.shown = Some(x);
+        Ok(x)
+    }
+    /// `e` so that it can be used in another block.
+    fn stay(&mut self, e: E) -> E {
+        let e = if let Var(_) = e.v() { self.rv(e) } else { e };
+        let f = |s: &mut Self, r: Ref, ty: Ty| if rk(r) == TMP { let l = s.newlocal(ty, 0); s.set(l, r); mk(LOC, l) } else { r };
+        E::new(e.ty(), match e.v() { S(a) => S(f(self, a, e.ty())), F(a, n) => { let a = f(self, a, t::USIZE); F(a, f(self, n, t::USIZE)) } L(p, o) => L(f(self, p, t::USIZE), o), M(p, o) => M(f(self, p, t::USIZE), o), v => v })
     }
     /// Compares two places or values, whatever they are.
     pub(super) fn cmp_places(&mut self, o: u8, mut l: E, mut r: E) -> E {
@@ -265,8 +291,8 @@ impl<'g> Fx<'g> {
     /// `e[..]` for a type without builtin indexing; the cursor is at `[`.
     #[cold]
     #[inline(never)]
-    pub(super) fn over_index(&mut self, mut e: E) -> E {
-        while !self.has_lang(La::INDEX, self.sh(e.ty())) { match self.over_deref(e) { Some(x) => { e = self.autoderef(x); if mods(e.ty()) == 0 && matches!(self.lk(e.ty()), Lt::Array(..) | Lt::Slice(_)) { return self.index(e); } } _ => { let m = format!("cannot index into a value of type `{}`", self.tn(e.ty())); self.err(m) } } }
+    pub(super) fn over_index(&mut self, mut e: E, st: u32) -> E {
+        while !self.has_lang(La::INDEX, self.sh(e.ty())) { match self.over_deref(e) { Some(x) => { e = self.autoderef(x); if mods(e.ty()) == 0 && matches!(self.lk(e.ty()), Lt::Array(..) | Lt::Slice(_)) { return self.index(e, st); } } _ => { let m = format!("cannot index into a value of type `{}`", self.tn(e.ty())); self.err(m) } } }
         let end = self.p + (self.t() >> 6);
         self.p += 1;
         let v = self.addr_of(e);
@@ -277,6 +303,7 @@ impl<'g> Fx<'g> {
         if self.p != end { self.err("expected `]`"); }
         self.p += 1;
         self.hzv(v, t0);
+        self.st = st;
         self.index_by(E::new(e.ty(), if let S(p) = v { L(p, 0) } else { v }), i)
     }
     /// `e[i]` by `Index`.
@@ -445,7 +472,8 @@ impl<'g> Fx<'g> {
         if self.dr { self.is_variant(p, o, ty, a.variants + good, 0); }
         let (gt, gp, go) = self.fplace(ty, p, o, self.g.variants[(a.variants + good) as usize].fields);
         // As for the `match` that this is, one arm of which returns: nothing says what the value is, then it is `()`.
-        let gt = self.sh(gt); if self.is_var(gt) { self.divs.push(gt); }
+        // `cls` notes that there is a value whose type is open: it may turn out to be a number, though it is an `M` here.
+        let gt = self.sh(gt); if self.is_var(gt) { self.divs.push(gt); self.cls(gt); }
         // A value, not a place: moved out of the operand, it lives as long as what it is used in.
         if self.dr && self.nd(gt) { self.moved(gp, go, gt); return E::new(gt, M(gp, go)); }
         E::new(gt, L(gp, go))
@@ -496,7 +524,7 @@ impl<'g> Fx<'g> {
         self.bind(ok);
         if self.dr { self.is_variant(p, o, fty, a.variants, 0); }
         let (gt, gp, go) = self.fplace(fty, p, o, self.g.variants[a.variants as usize].fields);
-        let gt = self.sh(gt); if self.is_var(gt) { self.divs.push(gt); }
+        let gt = self.sh(gt); if self.is_var(gt) { self.divs.push(gt); self.cls(gt); }
         if self.dr && self.nd(gt) { self.moved(gp, go, gt); return E::new(gt, M(gp, go)); }
         E::new(gt, L(gp, go))
     }

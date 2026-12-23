@@ -8,12 +8,12 @@ pub mod ops {
         #[lang = $l] pub const trait $T<Rhs = Self> { type Output; fn $f(self, rhs: Rhs) -> Self::Output; }
         #[lang = $L] pub const trait $A<Rhs = Self> { fn $g(&mut self, rhs: Rhs); }
         $(
-            impl $T for $t { type Output = $t; #[inline] fn $f(self, rhs: $t) -> $t { self $o rhs } }
-            impl $T<&$t> for $t { type Output = $t; #[inline] fn $f(self, rhs: &$t) -> $t { self $o *rhs } }
-            impl $T<$t> for &$t { type Output = $t; #[inline] fn $f(self, rhs: $t) -> $t { *self $o rhs } }
-            impl $T<&$t> for &$t { type Output = $t; #[inline] fn $f(self, rhs: &$t) -> $t { *self $o *rhs } }
-            impl $A for $t { #[inline] fn $g(&mut self, rhs: $t) { *self $p rhs } }
-            impl $A<&$t> for $t { #[inline] fn $g(&mut self, rhs: &$t) { *self $p *rhs } }
+            impl $T for $t { type Output = $t; #[inline] #[track_caller] fn $f(self, rhs: $t) -> $t { self $o rhs } }
+            impl $T<&$t> for $t { type Output = $t; #[inline] #[track_caller] fn $f(self, rhs: &$t) -> $t { self $o *rhs } }
+            impl $T<$t> for &$t { type Output = $t; #[inline] #[track_caller] fn $f(self, rhs: $t) -> $t { *self $o rhs } }
+            impl $T<&$t> for &$t { type Output = $t; #[inline] #[track_caller] fn $f(self, rhs: &$t) -> $t { *self $o *rhs } }
+            impl $A for $t { #[inline] #[track_caller] fn $g(&mut self, rhs: $t) { *self $p rhs } }
+            impl $A<&$t> for $t { #[inline] #[track_caller] fn $g(&mut self, rhs: &$t) { *self $p *rhs } }
         )* )* } }
     binary! {
         "add" "add_assign" Add add AddAssign add_assign + += [i8 i16 i32 i64 i128 isize u8 u16 u32 u64 u128 usize f32 f64]
@@ -29,10 +29,10 @@ pub mod ops {
     }
     // Shifts by an integer of another type.
     macro_rules! shifts { ($($t:ident [$($r:ident)*])*) => { $($(
-        impl Shl<$r> for $t { type Output = $t; #[inline] fn shl(self, rhs: $r) -> $t { self << rhs } }
-        impl Shr<$r> for $t { type Output = $t; #[inline] fn shr(self, rhs: $r) -> $t { self >> rhs } }
-        impl ShlAssign<$r> for $t { #[inline] fn shl_assign(&mut self, rhs: $r) { *self <<= rhs } }
-        impl ShrAssign<$r> for $t { #[inline] fn shr_assign(&mut self, rhs: $r) { *self >>= rhs } }
+        impl Shl<$r> for $t { type Output = $t; #[inline] #[track_caller] fn shl(self, rhs: $r) -> $t { self << rhs } }
+        impl Shr<$r> for $t { type Output = $t; #[inline] #[track_caller] fn shr(self, rhs: $r) -> $t { self >> rhs } }
+        impl ShlAssign<$r> for $t { #[inline] #[track_caller] fn shl_assign(&mut self, rhs: $r) { *self <<= rhs } }
+        impl ShrAssign<$r> for $t { #[inline] #[track_caller] fn shr_assign(&mut self, rhs: $r) { *self >>= rhs } }
     )*)* } }
     shifts! {
         i8 [i16 i32 i64 i128 isize u8 u16 u32 u64 u128 usize]
@@ -62,12 +62,12 @@ pub mod ops {
     #[lang = "neg"] pub const trait Neg { type Output; fn neg(self) -> Self::Output; }
     #[lang = "not"] pub const trait Not { type Output; fn not(self) -> Self::Output; }
     macro_rules! unary { ($($T:ident $f:ident $o:tt [$($t:ty)*])*) => { $($(
-        impl $T for $t { type Output = $t; #[inline] fn $f(self) -> $t { $o self } }
-        impl $T for &$t { type Output = $t; #[inline] fn $f(self) -> $t { $o *self } } )*)* } }
+        impl $T for $t { type Output = $t; #[inline] #[track_caller] fn $f(self) -> $t { $o self } }
+        impl $T for &$t { type Output = $t; #[inline] #[track_caller] fn $f(self) -> $t { $o *self } } )*)* } }
     unary! { Neg neg - [i8 i16 i32 i64 i128 isize f32 f64] Not not ! [bool i8 i16 i32 i64 i128 isize u8 u16 u32 u64 u128 usize] }
 
-    #[lang = "index"] pub const trait Index<Idx> { type Output: ?Sized; fn index(&self, index: Idx) -> &Self::Output; }
-    #[lang = "index_mut"] pub const trait IndexMut<Idx>: Index<Idx> { fn index_mut(&mut self, index: Idx) -> &mut Self::Output; }
+    #[lang = "index"] pub const trait Index<Idx> { type Output: ?Sized; #[track_caller] fn index(&self, index: Idx) -> &Self::Output; }
+    #[lang = "index_mut"] pub const trait IndexMut<Idx>: Index<Idx> { #[track_caller] fn index_mut(&mut self, index: Idx) -> &mut Self::Output; }
     #[lang = "coerce_unsized"] pub trait CoerceUnsized<T: ?Sized> {}
     #[lang = "dispatch_from_dyn"] pub trait DispatchFromDyn<T> {}
     impl<'a, T: ?Sized + Unsize<U>, U: ?Sized> CoerceUnsized<&'a mut U> for &'a mut T {} impl<'a, 'b: 'a, T: ?Sized + Unsize<U>, U: ?Sized> CoerceUnsized<&'a U> for &'b mut T {}
@@ -757,12 +757,43 @@ pub mod ptr {
     impl<T: ?Sized> From<&T> for NonNull<T> { #[inline] fn from(r: &T) -> Self { NonNull::from_ref(r) } }
 }
 pub mod panic {
-    /// Of a call of `panic!` and the like. There is no `Location::caller` yet.
-    #[lang = "Location"] #[derive(Copy, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)] pub struct Location<'a> { file: &'a str, line: u32, col: u32 }
+    use super::{mem::MaybeUninit, ptr, sync::atomic::{AtomicU32, Ordering::*}};
+    /// As `rt_report` writes it.
+    #[lang = "Location"] #[repr(C)] #[derive(Copy, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)] pub struct Location<'a> { file: &'a str, line: u32, col: u32 }
+    /// Those that `caller` was asked for, by a hash of where they are. When there is no more room it says nothing about others.
+    const PLACES: usize = 4096;
+    static mut KNOWN: [MaybeUninit<Location<'static>>; PLACES] = [const { MaybeUninit::uninit() }; PLACES];
+    /// 1: being written, 2: done.
+    static STATE: [AtomicU32; PLACES] = [const { AtomicU32::new(0) }; PLACES];
+    static NOWHERE: Location<'static> = Location { file: "<unknown>", line: 0, col: 0 };
+    /// The place of the caller of the fn that calls this, which is `track_caller`; without `out` the beginning of the message of a panic there is printed.
+    #[allow(unused)] unsafe fn locate(out: *mut Location<'static>) {}
+    /// Ends the program without a word.
+    fn stop() -> ! { loop {} }
     impl<'a> Location<'a> {
         pub const fn file(&self) -> &'a str { self.file } pub const fn line(&self) -> u32 { self.line } pub const fn column(&self) -> u32 { self.col }
-        /// All panics with a message come here, before they stop the program. Only with `--panic-messages`.
-        #[cold] #[inline(never)] fn panic_fmt(message: super::fmt::Arguments<'_>, at: &'static Location<'static>) { super::stdio::_eprint(format_args!("\nthread 'main' panicked at {at}:\n{message}\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n")); }
+        /// Its body is only for callers that are `track_caller`.
+        #[track_caller]
+        pub const fn caller() -> &'static Location<'static> {
+            let mut l = NOWHERE;
+            unsafe { locate(&mut l); }
+            let mut i = l.file.as_ptr() as usize ^ l.line as usize * 31 ^ l.col as usize * 1999;
+            for _ in 0..PLACES {
+                i = (i + 1) % PLACES;
+                let p = unsafe { &raw mut KNOWN[i] as *mut Location<'static> };
+                if STATE[i].compare_exchange(0, 1, Relaxed, Relaxed).is_ok() { unsafe { p.write(l); } STATE[i].store(2, Release); return unsafe { &*p }; }
+                while STATE[i].load(Acquire) != 2 {}
+                let q = unsafe { &*p };
+                if ptr::eq(q.file, l.file) && q.line == l.line && q.col == l.col { return q; }
+            }
+            &NOWHERE
+        }
+        /// A panic with a message that has arguments.
+        #[track_caller] #[cold] #[inline(never)] fn panic_fmt(message: super::fmt::Arguments<'_>) -> ! {
+            unsafe { locate(ptr::null_mut()); }
+            super::stdio::_eprint(format_args!("{message}\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n"));
+            stop()
+        }
     }
     impl super::fmt::Display for Location<'_> { fn fmt(&self, f: &mut super::fmt::Formatter<'_>) -> super::fmt::Result { write!(f, "{}:{}:{}", self.file, self.line, self.col) } }
     pub use self::unwind_safe::{AssertUnwindSafe, RefUnwindSafe, UnwindSafe};
@@ -797,9 +828,9 @@ pub mod option {
         #[inline] pub const fn as_ref(&self) -> Option<&T> { match *self { Some(ref x) => Some(x), None => None } }
         #[inline] pub(crate) const fn len(&self) -> usize { self.is_some() as usize }
         #[inline] pub const fn as_mut(&mut self) -> Option<&mut T> { match *self { Some(ref mut x) => Some(x), None => None } }
-        #[inline] pub const fn expect(self, msg: &str) -> T { match self { Some(x) => x, None => panic!("{}", msg) } }
+        #[inline] #[track_caller] pub const fn expect(self, msg: &str) -> T { match self { Some(x) => x, None => panic!("{}", msg) } }
         #[inline] pub const unsafe fn unwrap_unchecked(self) -> T { match self { Some(x) => x, None => super::hint::unreachable_unchecked() } }
-        #[inline] pub const fn unwrap(self) -> T { match self { Some(x) => x, None => panic!("called `Option::unwrap()` on a `None` value") } }
+        #[inline] #[track_caller] pub const fn unwrap(self) -> T { match self { Some(x) => x, None => panic!("called `Option::unwrap()` on a `None` value") } }
         #[inline] pub fn unwrap_or(self, default: T) -> T { match self { Some(x) => x, None => default } }
         #[inline] pub fn unwrap_or_else<F: FnOnce() -> T>(self, f: F) -> T { match self { Some(x) => x, None => f() } }
         #[inline] pub fn unwrap_or_default(self) -> T where T: Default { match self { Some(x) => x, None => T::default() } }
@@ -824,6 +855,7 @@ pub mod option {
     impl<T> From<T> for Option<T> { #[inline] fn from(x: T) -> Option<T> { Some(x) } }
 }
 pub mod result {
+    #[cold] #[inline(never)] #[track_caller] fn failed(msg: &str, error: &dyn Debug) -> ! { panic!("{msg}: {error:?}") }
     pub use crate::result_::{Iter, IterMut, IntoIter};
     use core::fmt::Debug;
     use self::Result::*;
@@ -843,10 +875,10 @@ pub mod result {
         #[inline] pub fn unwrap_or(self, default: T) -> T { match self { Ok(x) => x, Err(_) => default } }
         #[inline] pub fn unwrap_or_else<F: FnOnce(E) -> T>(self, f: F) -> T { match self { Ok(x) => x, Err(e) => f(e) } }
         #[inline] pub fn unwrap_or_default(self) -> T where T: Default { match self { Ok(x) => x, Err(_) => T::default() } }
-        #[inline] pub fn unwrap(self) -> T where E: Debug { match self { Ok(x) => x, Err(_) => panic!("called `Result::unwrap()` on an `Err` value") } }
-        #[inline] pub fn expect(self, msg: &str) -> T where E: Debug { match self { Ok(x) => x, Err(_) => panic!("{}", msg) } }
+        #[inline] #[track_caller] pub fn unwrap(self) -> T where E: Debug { match self { Ok(x) => x, Err(e) => failed("called `Result::unwrap()` on an `Err` value", &e) } }
+        #[inline] #[track_caller] pub fn expect(self, msg: &str) -> T where E: Debug { match self { Ok(x) => x, Err(e) => failed(msg, &e) } }
         #[inline] pub unsafe fn unwrap_unchecked(self) -> T { match self { Ok(x) => x, Err(_) => super::hint::unreachable_unchecked() } }
-        #[inline] pub fn unwrap_err(self) -> E where T: Debug { match self { Ok(_) => panic!("called `Result::unwrap_err()` on an `Ok` value"), Err(e) => e } }
+        #[inline] #[track_caller] pub fn unwrap_err(self) -> E where T: Debug { match self { Ok(x) => failed("called `Result::unwrap_err()` on an `Ok` value", &x), Err(e) => e } }
     }
 }
 mod slice_ {
@@ -858,7 +890,7 @@ mod slice_ {
         #[inline] pub fn iter_mut(&mut self) -> IterMut<'_, T> { let n = self.len(); IterMut { p: if n == 0 { 0 as *mut T } else { &mut self[0] as *mut T }, n } }
         #[inline] pub const fn first(&self) -> Option<&T> { if self.len() == 0 { None } else { Some(&self[0]) } }
         #[inline] pub const fn last(&self) -> Option<&T> { let n = self.len(); if n == 0 { None } else { Some(&self[n - 1]) } }
-        pub const fn swap(&mut self, a: usize, b: usize) { unsafe { let p = &mut self[a] as *mut T; let q = &mut self[b] as *mut T; let x = p.read(); p.write(q.read()); q.write(x); } }
+        #[track_caller] pub const fn swap(&mut self, a: usize, b: usize) { unsafe { let p = &mut self[a] as *mut T; let q = &mut self[b] as *mut T; let x = p.read(); p.write(q.read()); q.write(x); } }
         pub const fn reverse(&mut self) { let n = self.len(); let mut i = 0; while i < n / 2 { self.swap(i, n - 1 - i); i += 1; } }
         pub fn contains(&self, x: &T) -> bool where T: PartialEq { for i in 0..self.len() { if self[i] == *x { return true; } } false }
         pub fn fill(&mut self, v: T) where T: Clone { for i in 0..self.len() { self[i] = v.clone(); } }
@@ -1425,13 +1457,13 @@ pub mod num {
         pub const fn overflowing_pow(self, exp: u32) -> ($t, bool) { let (mut b, mut n, mut r, mut o) = (self, exp, 1, false); if n == 0 { return (1, false); } while n > 1 { if n & 1 != 0 { let x = b.overflowing_mul(r); r = x.0; o |= x.1; } n >>= 1; let x = b.overflowing_mul(b); b = x.0; o |= x.1; } let x = b.overflowing_mul(r); (x.0, o | x.1) }
         pub const fn checked_pow(self, exp: u32) -> Option<$t> { let (r, o) = self.overflowing_pow(exp); if o { None } else { Some(r) } }
         pub const fn saturating_pow(self, exp: u32) -> $t { let (r, o) = self.overflowing_pow(exp); if !o { r } else { ints!(@ $k self < 0 && exp & 1 != 0, $t::MIN, $t::MAX, $t::MAX) } }
-        pub const fn isqrt(self) -> $t { if ints!(@ $k self < 0, true, false, false) { panic!("argument of integer square root cannot be negative"); } let (mut x, mut r) = (self as $u, 0 as $u); if x == 0 { return 0; } let mut b = (1 as $u) << (($n * 8 - 1 - x.leading_zeros()) & !1); while b != 0 { if x >= r + b { x -= r + b; r = (r >> 1) + b; } else { r >>= 1; } b >>= 2; } r as $t }
+        #[track_caller] pub const fn isqrt(self) -> $t { if ints!(@ $k self < 0, true, false, false) { panic!("argument of integer square root cannot be negative"); } let (mut x, mut r) = (self as $u, 0 as $u); if x == 0 { return 0; } let mut b = (1 as $u) << (($n * 8 - 1 - x.leading_zeros()) & !1); while b != 0 { if x >= r + b { x -= r + b; r = (r >> 1) + b; } else { r >>= 1; } b >>= 2; } r as $t }
         pub const fn checked_ilog2(self) -> Option<u32> { if self <= 0 { None } else { Some($n * 8 - 1 - self.leading_zeros()) } }
-        pub const fn ilog2(self) -> u32 { assert!(self > 0, "argument of integer logarithm must be positive"); $n * 8 - 1 - self.leading_zeros() }
+        #[track_caller] pub const fn ilog2(self) -> u32 { assert!(self > 0, "argument of integer logarithm must be positive"); $n * 8 - 1 - self.leading_zeros() }
         pub const fn checked_ilog(self, base: $t) -> Option<u32> { if self <= 0 || base <= 1 { return None; } let (mut x, mut n) = (self, 0); while x >= base { x /= base; n += 1; } Some(n) }
-        pub const fn ilog(self, base: $t) -> u32 { assert!(base >= 2, "base of integer logarithm must be at least 2"); match self.checked_ilog(base) { Some(n) => n, None => panic!("argument of integer logarithm must be positive") } }
+        #[track_caller] pub const fn ilog(self, base: $t) -> u32 { assert!(base >= 2, "base of integer logarithm must be at least 2"); match self.checked_ilog(base) { Some(n) => n, None => panic!("argument of integer logarithm must be positive") } }
         pub const fn checked_ilog10(self) -> Option<u32> { self.checked_ilog(10) }
-        pub const fn ilog10(self) -> u32 { match self.checked_ilog(10) { Some(n) => n, None => panic!("argument of integer logarithm must be positive") } }
+        #[track_caller] pub const fn ilog10(self) -> u32 { match self.checked_ilog(10) { Some(n) => n, None => panic!("argument of integer logarithm must be positive") } }
         ints! { $k $t $u $i $n }
     } )* };
     (@ s $c:expr, $a:expr, $b:expr, $d:expr) => { if $c { $a } else { $b } };
@@ -1441,17 +1473,17 @@ pub mod num {
         #[inline] pub const fn checked_rem(self, rhs: $t) -> Option<$t> { if rhs == 0 { None } else { Some(self % rhs) } }
         #[inline] pub const fn checked_div_euclid(self, rhs: $t) -> Option<$t> { self.checked_div(rhs) }
         #[inline] pub const fn checked_rem_euclid(self, rhs: $t) -> Option<$t> { self.checked_rem(rhs) }
-        #[inline] pub const fn wrapping_div(self, rhs: $t) -> $t { self / rhs } #[inline] pub const fn wrapping_rem(self, rhs: $t) -> $t { self % rhs }
-        #[inline] pub const fn overflowing_div(self, rhs: $t) -> ($t, bool) { (self / rhs, false) } #[inline] pub const fn overflowing_rem(self, rhs: $t) -> ($t, bool) { (self % rhs, false) }
-        #[inline] pub const fn saturating_div(self, rhs: $t) -> $t { self / rhs }
-        #[inline] pub const fn div_euclid(self, rhs: $t) -> $t { self / rhs } #[inline] pub const fn rem_euclid(self, rhs: $t) -> $t { self % rhs }
+        #[inline] #[track_caller] pub const fn wrapping_div(self, rhs: $t) -> $t { self / rhs } #[inline] #[track_caller] pub const fn wrapping_rem(self, rhs: $t) -> $t { self % rhs }
+        #[inline] #[track_caller] pub const fn overflowing_div(self, rhs: $t) -> ($t, bool) { (self / rhs, false) } #[inline] #[track_caller] pub const fn overflowing_rem(self, rhs: $t) -> ($t, bool) { (self % rhs, false) }
+        #[inline] #[track_caller] pub const fn saturating_div(self, rhs: $t) -> $t { self / rhs }
+        #[inline] #[track_caller] pub const fn div_euclid(self, rhs: $t) -> $t { self / rhs } #[inline] #[track_caller] pub const fn rem_euclid(self, rhs: $t) -> $t { self % rhs }
         #[inline] pub const fn checked_neg(self) -> Option<$t> { if self == 0 { Some(0) } else { None } }
         #[inline] pub const fn overflowing_neg(self) -> ($t, bool) { (self.wrapping_neg(), self != 0) }
         #[inline] pub const fn abs_diff(self, other: $t) -> $t { if self < other { other - self } else { self - other } }
         #[inline] pub const fn is_power_of_two(self) -> bool { intrinsics::ctpop(self) == 1 }
         pub const fn checked_next_power_of_two(self) -> Option<$t> { if self <= 1 { return Some(1); } let n = (self - 1).leading_zeros(); if n == 0 { None } else { Some(1 << $n * 8 - n) } }
         pub const fn next_power_of_two(self) -> $t { match self.checked_next_power_of_two() { Some(x) => x, None => panic!("attempt to add with overflow") } }
-        pub const fn div_ceil(self, rhs: $t) -> $t { let q = self / rhs; if self % rhs != 0 { q + 1 } else { q } }
+        #[track_caller] pub const fn div_ceil(self, rhs: $t) -> $t { let q = self / rhs; if self % rhs != 0 { q + 1 } else { q } }
         #[inline] pub const fn is_multiple_of(self, rhs: $t) -> bool { if rhs == 0 { self == 0 } else { self % rhs == 0 } }
         pub const fn next_multiple_of(self, rhs: $t) -> $t { match self % rhs { 0 => self, r => self + (rhs - r) } }
         pub const fn checked_next_multiple_of(self, rhs: $t) -> Option<$t> { if rhs == 0 { return None; } match self % rhs { 0 => Some(self), r => self.checked_add(rhs - r) } }
@@ -1470,12 +1502,12 @@ pub mod num {
         #[inline] pub const fn checked_rem(self, rhs: $t) -> Option<$t> { if rhs == 0 || rhs == -1 && self == $t::MIN { None } else { Some(self % rhs) } }
         #[inline] pub const fn checked_div_euclid(self, rhs: $t) -> Option<$t> { if rhs == 0 || rhs == -1 && self == $t::MIN { None } else { Some(self.div_euclid(rhs)) } }
         #[inline] pub const fn checked_rem_euclid(self, rhs: $t) -> Option<$t> { if rhs == 0 || rhs == -1 && self == $t::MIN { None } else { Some(self.rem_euclid(rhs)) } }
-        #[inline] pub const fn overflowing_div(self, rhs: $t) -> ($t, bool) { if rhs == -1 && self == $t::MIN { (self, true) } else { (self / rhs, false) } }
-        #[inline] pub const fn overflowing_rem(self, rhs: $t) -> ($t, bool) { if rhs == -1 { (0, self == $t::MIN) } else { (self % rhs, false) } }
-        #[inline] pub const fn wrapping_div(self, rhs: $t) -> $t { self.overflowing_div(rhs).0 } #[inline] pub const fn wrapping_rem(self, rhs: $t) -> $t { if rhs == -1 { 0 } else { self % rhs } }
-        #[inline] pub const fn saturating_div(self, rhs: $t) -> $t { if rhs == -1 && self == $t::MIN { $t::MAX } else { self / rhs } }
-        pub const fn div_euclid(self, rhs: $t) -> $t { let q = self / rhs; if self % rhs < 0 { if rhs > 0 { q - 1 } else { q + 1 } } else { q } }
-        pub const fn rem_euclid(self, rhs: $t) -> $t { let r = self % rhs; if r < 0 { r.wrapping_add(rhs.wrapping_abs()) } else { r } }
+        #[inline] #[track_caller] pub const fn overflowing_div(self, rhs: $t) -> ($t, bool) { if rhs == -1 && self == $t::MIN { (self, true) } else { (self / rhs, false) } }
+        #[inline] #[track_caller] pub const fn overflowing_rem(self, rhs: $t) -> ($t, bool) { if rhs == -1 { (0, self == $t::MIN) } else { (self % rhs, false) } }
+        #[inline] #[track_caller] pub const fn wrapping_div(self, rhs: $t) -> $t { self.overflowing_div(rhs).0 } #[inline] #[track_caller] pub const fn wrapping_rem(self, rhs: $t) -> $t { if rhs == -1 { 0 } else { self % rhs } }
+        #[inline] #[track_caller] pub const fn saturating_div(self, rhs: $t) -> $t { if rhs == -1 && self == $t::MIN { $t::MAX } else { self / rhs } }
+        #[track_caller] pub const fn div_euclid(self, rhs: $t) -> $t { let q = self / rhs; if self % rhs < 0 { if rhs > 0 { q - 1 } else { q + 1 } } else { q } }
+        #[track_caller] pub const fn rem_euclid(self, rhs: $t) -> $t { let r = self % rhs; if r < 0 { r.wrapping_add(rhs.wrapping_abs()) } else { r } }
         #[inline] pub const fn abs(self) -> $t { if self < 0 { -self } else { self } }
         #[inline] pub const fn wrapping_abs(self) -> $t { if self < 0 { self.wrapping_neg() } else { self } }
         #[inline] pub const fn unsigned_abs(self) -> $u { self.wrapping_abs() as $u }
@@ -1507,13 +1539,13 @@ pub mod num {
 pub mod sync { pub use crate::arc::{Arc, UniqueArc, Weak}; pub mod atomic {
     use super::super::{cell::UnsafeCell, marker::{Send, Sync}, intrinsics::{self, AtomicOrdering as AO}};
     #[derive(Copy, Clone, Debug, Eq, PartialEq, Hash)] pub enum Ordering { Relaxed, Release, Acquire, AcqRel, SeqCst }
-    pub fn fence(order: Ordering) { unsafe { match order { Ordering::Relaxed => panic!("there is no such thing as a relaxed fence"), Ordering::Release => intrinsics::atomic_fence::<{ AO::Release }>(), Ordering::Acquire => intrinsics::atomic_fence::<{ AO::Acquire }>(), Ordering::AcqRel => intrinsics::atomic_fence::<{ AO::AcqRel }>(), Ordering::SeqCst => intrinsics::atomic_fence::<{ AO::SeqCst }>() } } }
-    pub fn compiler_fence(order: Ordering) { if let Ordering::Relaxed = order { panic!("there is no such thing as a relaxed compiler fence"); } unsafe { intrinsics::atomic_singlethreadfence::<{ AO::SeqCst }>() } }
-    fn check(success: Ordering, failure: Ordering) { match failure { Ordering::Release => panic!("there is no such thing as a release failure ordering"), Ordering::AcqRel => panic!("there is no such thing as an acquire-release failure ordering"), _ => {} } }
+    #[track_caller] pub fn fence(order: Ordering) { unsafe { match order { Ordering::Relaxed => panic!("there is no such thing as a relaxed fence"), Ordering::Release => intrinsics::atomic_fence::<{ AO::Release }>(), Ordering::Acquire => intrinsics::atomic_fence::<{ AO::Acquire }>(), Ordering::AcqRel => intrinsics::atomic_fence::<{ AO::AcqRel }>(), Ordering::SeqCst => intrinsics::atomic_fence::<{ AO::SeqCst }>() } } }
+    #[track_caller] pub fn compiler_fence(order: Ordering) { if let Ordering::Relaxed = order { panic!("there is no such thing as a relaxed compiler fence"); } unsafe { intrinsics::atomic_singlethreadfence::<{ AO::SeqCst }>() } }
+    #[track_caller] fn check(success: Ordering, failure: Ordering) { match failure { Ordering::Release => panic!("there is no such thing as a release failure ordering"), Ordering::AcqRel => panic!("there is no such thing as an acquire-release failure ordering"), _ => {} } }
     fn strongest(order: Ordering) -> Ordering { match order { Ordering::Release | Ordering::Relaxed => Ordering::Relaxed, Ordering::SeqCst => Ordering::SeqCst, _ => Ordering::Acquire } }
     macro_rules! access { ($t:ident) => {
-        unsafe fn load(p: *const $t, order: Ordering) -> $t { match order { Ordering::Relaxed => intrinsics::atomic_load::<$t, { AO::Relaxed }, false>(p), Ordering::Acquire => intrinsics::atomic_load::<$t, { AO::Acquire }, false>(p), Ordering::SeqCst => intrinsics::atomic_load::<$t, { AO::SeqCst }, false>(p), Ordering::Release => panic!("there is no such thing as a release load"), Ordering::AcqRel => panic!("there is no such thing as an acquire-release load") } }
-        unsafe fn store(p: *mut $t, v: $t, order: Ordering) { match order { Ordering::Relaxed => intrinsics::atomic_store::<$t, { AO::Relaxed }, false>(p, v), Ordering::Release => intrinsics::atomic_store::<$t, { AO::Release }, false>(p, v), Ordering::SeqCst => intrinsics::atomic_store::<$t, { AO::SeqCst }, false>(p, v), Ordering::Acquire => panic!("there is no such thing as an acquire store"), Ordering::AcqRel => panic!("there is no such thing as an acquire-release store") } }
+        #[track_caller] unsafe fn load(p: *const $t, order: Ordering) -> $t { match order { Ordering::Relaxed => intrinsics::atomic_load::<$t, { AO::Relaxed }, false>(p), Ordering::Acquire => intrinsics::atomic_load::<$t, { AO::Acquire }, false>(p), Ordering::SeqCst => intrinsics::atomic_load::<$t, { AO::SeqCst }, false>(p), Ordering::Release => panic!("there is no such thing as a release load"), Ordering::AcqRel => panic!("there is no such thing as an acquire-release load") } }
+        #[track_caller] unsafe fn store(p: *mut $t, v: $t, order: Ordering) { match order { Ordering::Relaxed => intrinsics::atomic_store::<$t, { AO::Relaxed }, false>(p, v), Ordering::Release => intrinsics::atomic_store::<$t, { AO::Release }, false>(p, v), Ordering::SeqCst => intrinsics::atomic_store::<$t, { AO::SeqCst }, false>(p, v), Ordering::Acquire => panic!("there is no such thing as an acquire store"), Ordering::AcqRel => panic!("there is no such thing as an acquire-release store") } }
     } }
     // `$v`: the type of the value, `$t` of the integer that stands for it. Changes are always sequentially consistent.
     macro_rules! common { ($v:ty, $t:ident) => {
@@ -1522,21 +1554,21 @@ pub mod sync { pub use crate::arc::{Arc, UniqueArc, Weak}; pub mod atomic {
         #[inline] pub const fn as_ptr(&self) -> *mut $v { self.v.get() }
         #[inline] pub fn get_mut(&mut self) -> &mut $v { unsafe { &mut *self.v.get() } }
         #[inline] pub const fn into_inner(self) -> $v { unsafe { (&self as *const Self as *const $v).read() } }
-        #[inline] pub fn compare_exchange_weak(&self, current: $v, new: $v, success: Ordering, failure: Ordering) -> Result<$v, $v> { self.compare_exchange(current, new, success, failure) }
-        #[inline] pub fn compare_and_swap(&self, current: $v, new: $v, order: Ordering) -> $v { match self.compare_exchange(current, new, order, strongest(order)) { Ok(x) => x, Err(x) => x } }
-        pub fn fetch_update<F: FnMut($v) -> Option<$v>>(&self, set_order: Ordering, fetch_order: Ordering, f: F) -> Result<$v, $v> { let mut f = f; let mut prev = self.load(fetch_order); while let Some(next) = f(prev) { match self.compare_exchange_weak(prev, next, set_order, fetch_order) { Ok(x) => return Ok(x), Err(x) => prev = x } } Err(prev) }
-        #[inline] pub fn try_update<F: FnMut($v) -> Option<$v>>(&self, set_order: Ordering, fetch_order: Ordering, f: F) -> Result<$v, $v> { self.fetch_update(set_order, fetch_order, f) }
-        pub fn update<F: FnMut($v) -> $v>(&self, set_order: Ordering, fetch_order: Ordering, f: F) -> $v { let mut f = f; let mut prev = self.load(fetch_order); loop { match self.compare_exchange_weak(prev, f(prev), set_order, fetch_order) { Ok(x) => return x, Err(x) => prev = x } } }
+        #[inline] #[track_caller] pub fn compare_exchange_weak(&self, current: $v, new: $v, success: Ordering, failure: Ordering) -> Result<$v, $v> { self.compare_exchange(current, new, success, failure) }
+        #[inline] #[track_caller] pub fn compare_and_swap(&self, current: $v, new: $v, order: Ordering) -> $v { match self.compare_exchange(current, new, order, strongest(order)) { Ok(x) => x, Err(x) => x } }
+        #[track_caller] pub fn fetch_update<F: FnMut($v) -> Option<$v>>(&self, set_order: Ordering, fetch_order: Ordering, f: F) -> Result<$v, $v> { let mut f = f; let mut prev = self.load(fetch_order); while let Some(next) = f(prev) { match self.compare_exchange_weak(prev, next, set_order, fetch_order) { Ok(x) => return Ok(x), Err(x) => prev = x } } Err(prev) }
+        #[inline] #[track_caller] pub fn try_update<F: FnMut($v) -> Option<$v>>(&self, set_order: Ordering, fetch_order: Ordering, f: F) -> Result<$v, $v> { self.fetch_update(set_order, fetch_order, f) }
+        #[track_caller] pub fn update<F: FnMut($v) -> $v>(&self, set_order: Ordering, fetch_order: Ordering, f: F) -> $v { let mut f = f; let mut prev = self.load(fetch_order); loop { match self.compare_exchange_weak(prev, f(prev), set_order, fetch_order) { Ok(x) => return x, Err(x) => prev = x } } }
     } }
     macro_rules! ints { ($($A:ident $t:ident $n:literal $i:ident $max:ident $min:ident)*) => { $(
         #[repr(C, align($n))] pub struct $A { v: UnsafeCell<$t> }
         mod $i { use super::*; access! { $t } pub(super) unsafe fn get(p: *const $t, order: Ordering) -> $t { load(p, order) } pub(super) unsafe fn put(p: *mut $t, v: $t, order: Ordering) { store(p, v, order) } }
         impl $A {
             common! { $t, $t }
-            #[inline] pub fn load(&self, order: Ordering) -> $t { unsafe { $i::get(self.v.get(), order) } }
-            #[inline] pub fn store(&self, val: $t, order: Ordering) { unsafe { $i::put(self.v.get(), val, order) } }
+            #[inline] #[track_caller] pub fn load(&self, order: Ordering) -> $t { unsafe { $i::get(self.v.get(), order) } }
+            #[inline] #[track_caller] pub fn store(&self, val: $t, order: Ordering) { unsafe { $i::put(self.v.get(), val, order) } }
             #[inline] pub fn swap(&self, val: $t, order: Ordering) -> $t { unsafe { intrinsics::atomic_xchg::<$t, { AO::SeqCst }>(self.v.get(), val) } }
-            #[inline] pub fn compare_exchange(&self, current: $t, new: $t, success: Ordering, failure: Ordering) -> Result<$t, $t> { check(success, failure); let (x, ok) = unsafe { intrinsics::atomic_cxchg::<$t, { AO::SeqCst }, { AO::SeqCst }>(self.v.get(), current, new) }; if ok { Ok(x) } else { Err(x) } }
+            #[inline] #[track_caller] pub fn compare_exchange(&self, current: $t, new: $t, success: Ordering, failure: Ordering) -> Result<$t, $t> { check(success, failure); let (x, ok) = unsafe { intrinsics::atomic_cxchg::<$t, { AO::SeqCst }, { AO::SeqCst }>(self.v.get(), current, new) }; if ok { Ok(x) } else { Err(x) } }
             #[inline] pub fn fetch_add(&self, val: $t, order: Ordering) -> $t { unsafe { intrinsics::atomic_xadd::<$t, $t, { AO::SeqCst }>(self.v.get(), val) } }
             #[inline] pub fn fetch_sub(&self, val: $t, order: Ordering) -> $t { unsafe { intrinsics::atomic_xadd::<$t, $t, { AO::SeqCst }>(self.v.get(), val.wrapping_neg()) } }
             #[inline] pub fn fetch_and(&self, val: $t, order: Ordering) -> $t { unsafe { intrinsics::atomic_and::<$t, $t, { AO::SeqCst }>(self.v.get(), val) } }
@@ -1557,10 +1589,10 @@ pub mod sync { pub use crate::arc::{Arc, UniqueArc, Weak}; pub mod atomic {
     impl AtomicBool {
         common! { bool, u8 }
         #[inline] fn int(&self) -> &AtomicU8 { unsafe { &*(self as *const AtomicBool as *const AtomicU8) } }
-        #[inline] pub fn load(&self, order: Ordering) -> bool { self.int().load(order) != 0 }
-        #[inline] pub fn store(&self, val: bool, order: Ordering) { self.int().store(val as u8, order) }
+        #[inline] #[track_caller] pub fn load(&self, order: Ordering) -> bool { self.int().load(order) != 0 }
+        #[inline] #[track_caller] pub fn store(&self, val: bool, order: Ordering) { self.int().store(val as u8, order) }
         #[inline] pub fn swap(&self, val: bool, order: Ordering) -> bool { self.int().swap(val as u8, order) != 0 }
-        #[inline] pub fn compare_exchange(&self, current: bool, new: bool, success: Ordering, failure: Ordering) -> Result<bool, bool> { match self.int().compare_exchange(current as u8, new as u8, success, failure) { Ok(x) => Ok(x != 0), Err(x) => Err(x != 0) } }
+        #[inline] #[track_caller] pub fn compare_exchange(&self, current: bool, new: bool, success: Ordering, failure: Ordering) -> Result<bool, bool> { match self.int().compare_exchange(current as u8, new as u8, success, failure) { Ok(x) => Ok(x != 0), Err(x) => Err(x != 0) } }
         #[inline] pub fn fetch_and(&self, val: bool, order: Ordering) -> bool { self.int().fetch_and(val as u8, order) != 0 }
         #[inline] pub fn fetch_nand(&self, val: bool, order: Ordering) -> bool { if val { self.fetch_xor(true, order) } else { self.swap(true, order) } }
         #[inline] pub fn fetch_or(&self, val: bool, order: Ordering) -> bool { self.int().fetch_or(val as u8, order) != 0 }
@@ -1574,10 +1606,10 @@ pub mod sync { pub use crate::arc::{Arc, UniqueArc, Weak}; pub mod atomic {
         common! { *mut T, usize }
         #[inline] fn int(&self) -> &AtomicUsize { unsafe { &*(self as *const AtomicPtr<T> as *const AtomicUsize) } }
         #[inline] pub const fn null() -> AtomicPtr<T> { AtomicPtr::new(0 as *mut T) }
-        #[inline] pub fn load(&self, order: Ordering) -> *mut T { self.int().load(order) as *mut T }
-        #[inline] pub fn store(&self, ptr: *mut T, order: Ordering) { self.int().store(ptr as usize, order) }
+        #[inline] #[track_caller] pub fn load(&self, order: Ordering) -> *mut T { self.int().load(order) as *mut T }
+        #[inline] #[track_caller] pub fn store(&self, ptr: *mut T, order: Ordering) { self.int().store(ptr as usize, order) }
         #[inline] pub fn swap(&self, ptr: *mut T, order: Ordering) -> *mut T { self.int().swap(ptr as usize, order) as *mut T }
-        #[inline] pub fn compare_exchange(&self, current: *mut T, new: *mut T, success: Ordering, failure: Ordering) -> Result<*mut T, *mut T> { match self.int().compare_exchange(current as usize, new as usize, success, failure) { Ok(x) => Ok(x as *mut T), Err(x) => Err(x as *mut T) } }
+        #[inline] #[track_caller] pub fn compare_exchange(&self, current: *mut T, new: *mut T, success: Ordering, failure: Ordering) -> Result<*mut T, *mut T> { match self.int().compare_exchange(current as usize, new as usize, success, failure) { Ok(x) => Ok(x as *mut T), Err(x) => Err(x as *mut T) } }
         #[inline] pub fn fetch_byte_add(&self, val: usize, order: Ordering) -> *mut T { self.int().fetch_add(val, order) as *mut T }
         #[inline] pub fn fetch_byte_sub(&self, val: usize, order: Ordering) -> *mut T { self.int().fetch_sub(val, order) as *mut T }
         #[inline] pub fn fetch_ptr_add(&self, val: usize, order: Ordering) -> *mut T { self.fetch_byte_add(val.wrapping_mul(super::super::mem::size_of::<T>()), order) }

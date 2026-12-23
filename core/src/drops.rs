@@ -40,6 +40,7 @@ pub struct Drops {
     pub ext: bool,
     pub under: bool,
     pub extm: bool, // the next temporary is of that kind
+    pub shown: Option<(E, E)>, // see `Fx::asserted`
     pub lim: u32,
     /// `Sch::tail` of what becomes due now, or `LABT`.
     pub tail: u32,

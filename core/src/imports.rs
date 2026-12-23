@@ -11,7 +11,7 @@ const NO: Def = NONE - 1;
 
 /// What is left to do, globs apart from the others; imports that name nothing, and that say `pub` of something private; how many have been seen.
 #[derive(Default)]
-pub struct Imports { more: Vec<Open>, globs: Vec<u32>, none: Vec<u32>, wide: Vec<u32>, n: usize }
+pub struct Imports { more: Vec<Open>, globs: Vec<u32>, none: Vec<u32>, wide: Vec<u32>, n: usize, /* with a glob of this crate in a module that has others */ several: bool }
 
 /// A definition, and where it is visible under the name that was looked up.
 type Seen = (Def, u32);
@@ -155,6 +155,7 @@ impl Imports {
                 if x == 0 || x == WAIT { return true; }
                 let im = &g.imports[*i as usize];
                 let m = g.modules.at(im.module as usize);
+                self.several |= m.globs != 0;
                 m.globs = g.globs.push(Glob { target: x, vis: im.vis, next: m.globs }) + 1;
                 m.open -= 1; any = true;
                 false
@@ -165,8 +166,12 @@ impl Imports {
     }
     /// Rejects those that name neither anything nor a macro.
     pub fn check(&self, g: &G) {
-        let cp = g.syms.find("ConstParamTy_");
-        if let Some(n) = g.syms.find("intrinsics") { for i in 0..g.imports.len() {
+        // Names that this crate does not have are in none of its imports, unless a macro of another one made them.
+        let made = g.mac.xnext.0.load(std::sync::atomic::Ordering::Relaxed) as u32 != g.base.xtok;
+        let has = |n: &str| if made { g.syms.find(n) } else { g.syms.occurs(n).then(|| g.syms.find(n).unwrap()) };
+        let cp = has("ConstParamTy_");
+        let n = has("intrinsics");
+        if cp.is_some() || n.is_some() { let n = n.unwrap_or(NONE); for i in 0..g.imports.len() {
             let im = &g.imports[i];
             if Some(im.sym) == cp { g.needs(im.tok, crate::mac::CPTT); }
             if im.up == 0 || im.sym != n && g.steps[im.up as usize - 1].sym != n || g.in_core(im.module) { continue; }
@@ -184,7 +189,7 @@ impl Imports {
         }
         // Only in a module with several globs can they clash.
         let mut last = ((NONE, 0), 0);
-        for i in 0..if (0..g.globs.len()).any(|i| g.globs[i].next != 0) { g.imports.len() } else { 0 } {
+        for i in 0..if self.several || g.crates.len() > 2 && (0..g.globs.len()).any(|i| g.globs[i].next != 0) { g.imports.len() } else { 0 } {
             let im = &g.imports[i];
             if im.flags & GLOB != 0 || im.up == 0 { continue; }
             if last.0 != (im.module, im.up) { last = ((im.module, im.up), path(g, im.module, im.up, false)); }
