@@ -436,7 +436,7 @@ fn lex1<const POS: bool>(src: &[u8], begin: usize, end: usize, out: *mut u32, sy
     // Behind a literal that ended at `$e`: a suffix?
     macro_rules! suffix { ($e:expr) => {{ let p = $e; if CLASS[at!(p) as usize] & 2 != 0 || at!(p) > 127 { let e = suffix(src, p)?; if e > p { push!(odd::SUFFIX, p); } e } else { p } }}; }
     // The name right before a quote or `#`, if it is not the suffix of another literal.
-    macro_rules! before { ($st:expr) => { if n > 0 && unsafe { *out.add(n - 1) } == odd::SUFFIX { None } else { prefix(src, begin, $st) } }; }
+    macro_rules! before { ($st:expr) => { if n > 0 && unsafe { *out.add(n - 1) } == odd::SUFFIX { None } else { prefix(src, begin, $st, n > 2 && unsafe { *out.add(n - 3) == odd::SUFFIX && *out.add(n - 2) == k::HASH }) } }; }
     let mut mac = (0u32, u32::MAX / 2); // the outermost `name!` that something open belongs to: how many brackets were open, and its token
     let mut about = (NONE, 0); // the number of tokens before the last doc comment, and where that is
     macro_rules! doc { ($s:expr, $e:expr) => {{
@@ -626,11 +626,11 @@ fn bang(out: *mut u32, n: usize, syms: &Syms, inside: bool) {
 #[cold]
 #[inline(never)]
 fn odd_tok(c: u8, st: usize) -> Result<u32, LexErr> { Ok(match c { b'$' => odd::DOLLAR, b'?' => odd::QUEST, b'~' => odd::TILDE, _ => return Err(LexErr(st, "unexpected character")) }) }
-/// The start of the identifier right before the character at `q`, unless it is a raw one, a number or the name of a lifetime.
+/// The start of the identifier right before the character at `q`, unless it is a raw one, a number or the name of a lifetime. `lit`: a suffix of a literal and `#` come before it, as in `"a"r#x`.
 #[cold]
-fn prefix(src: &[u8], begin: usize, q: usize) -> Option<usize> {
+fn prefix(src: &[u8], begin: usize, q: usize, lit: bool) -> Option<usize> {
     let n = src[begin..q].iter().rev().take_while(|c| CLASS[**c as usize] & 1 != 0).count();
-    let raw = |at: usize| at > begin + 1 && src[at - 2..].starts_with(b"r#") && (at < begin + 3 || CLASS[src[at - 3] as usize] & 1 == 0);
+    let raw = |at: usize| at > begin + 1 && src[at - 2..].starts_with(b"r#") && (at < begin + 3 || CLASS[src[at - 3] as usize] & 1 == 0 && !(lit && matches!(src[at - 3], b'"' | b'\'')));
     // Of a name with others than ASCII letters this may be the end only.
     let all = q - src[begin..q].iter().rev().take_while(|c| **c > 127 || CLASS[**c as usize] & 1 != 0).count();
     let raw = raw(q - n) || all < q - n && raw(all) && all + unicode::more(&src[all..]) == q;

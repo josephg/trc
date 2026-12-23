@@ -961,12 +961,12 @@ impl Vm<'_> {
                 op::ISVAR => { let v = self.variant(val!(i.a), ty); tmp[pc] = Cv { v: (v == i.b) as i64, obj: 0, un: 0 }; }
                 op::DISC => { let v = if g.no_enum(ty) { 0 } else { let v = self.variant(val!(i.a), ty); g.disc(v as usize) }; tmp[pc] = Cv { v, obj: 0, un: 0 }; }
                 op::SETVAR => if let Some((o, k, v, wide)) = g.says(ty, i.b) { let (p, o) = (val!(i.a), i.x as usize + o as usize); self.put(p, o, 1 << (k & 3), Cv { v, obj: 0, un: 0 }); if wide { self.put(p, o + 8, 8, Cv { v: v >> 63, obj: 0, un: 0 }); } },
-                op::SIZEOF => tmp[pc] = Cv { v: if i.a == intr::CONSTS as u32 { 1 } else { g.about(i.a, ty) }, obj: 0, un: 0 },
+                op::SIZEOF => tmp[pc] = Cv { v: if i.a == intr::CONSTS as u32 { 1 } else if i.a == intr::UB as u32 { g.ub as i64 } else { g.about(i.a, ty) }, obj: 0, un: 0 },
                 op::ACONST => { let v = inst(g, i.a, rt(i.b)); tmp[pc] = Cv { v: g.kinsts[v as usize].val, obj: 0, un: 0 }; }
                 op::PICK => { let k = b.insts[ri(i.a)]; tmp[pc] = if g.kinsts[inst(g, k.a, rt(k.b)) as usize].holds == 0 { val!(i.a) } else { val!(i.b) }; }
                 op::ACADDR => { let k = inst(g, i.a, rt(i.b)); if g.kinsts[k as usize].over { self.bad(OVER); } tmp[pc] = Cv { v: 0, obj: GLOB + obj(g, k), un: 0 }; }
                 op::FNADDR if i.a != 0 => { tmp[pc] = Cv { v: 0, obj: GLOB + g.data_of(i.a, rt(i.b), 0), un: 0 } }
-                op::FNADDR => tmp[pc] = Cv { v: 0, obj: GLOB + g.fn_obj(g.code_of(rt(i.b), 0)), un: 0 },
+                op::FNADDR => tmp[pc] = Cv { v: 0, obj: GLOB + g.for_data(|| g.fn_obj(g.code_of(rt(i.b), 0))), un: 0 },
                 op::ELEM => { let mut p = val!(i.a); let n = num!(i.b).v; p.v += if g.pw == 4 { n as i32 as i64 } else { n } * g.layout(ty).size as i64; tmp[pc] = p; }
                 op::COPY | op::FILL => {
                     let x = &b.extra[i.a as usize..i.a as usize + 4];
@@ -1043,7 +1043,7 @@ impl Vm<'_> {
                 op::CALL | op::CALLG => {
                     let x = i.b as usize;
                     let n = (b.extra[x] & NARGS) as usize;
-                    let (f, targs) = if i.a & GENF == 0 { (i.a, NONE) } else { let (f, s, n) = b.gcalls[(i.a & !GENF) as usize]; (f, if n == TUPLE { rt(s) } else { let l: Vec<Ty> = b.gargs[s as usize..(s + n) as usize].iter().map(|t| rt(*t)).collect(); g.intern_tuple(&l) }) };
+                    let (f, targs) = if i.a & GENF == 0 { (i.a, NONE) } else { let (f, s, n) = b.gcalls[(i.a & !GENF) as usize + (b.extra[x] & CHOICE != 0) as usize]; (f, if b.extra[x] & CHOICE != 0 && g.fns[f as usize].np == 0 { NONE } else if n == TUPLE { rt(s) } else { let l: Vec<Ty> = b.gargs[s as usize..(s + n) as usize].iter().map(|t| rt(*t)).collect(); g.intern_tuple(&l) }) };
                     let (f, targs) = if f < g.fns.len() as u32 && f.wrapping_sub(FCALL) > FPTR - FCALL && g.fns[f as usize].of_trait().is_some() { if g.fn_virt(f, targs) { self.bad("methods of trait objects cannot be called in constants"); } g.resolved(f, targs) } else { (f, targs) };
                     // Of a closure or fn item, as `Cg::call_val` finds it: `skip` first arguments are not passed on.
                     let (mut f, mut targs, mut skip, mut own) = (f, targs, 0, Cv::default());

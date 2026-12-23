@@ -381,6 +381,10 @@ impl G {
         let key = (t, b.map_or(NONE, |b| b.tr), b.map_or(NONE, |b| own(&b)));
         if let Some(o) = self.vtabs.lock().unwrap().get(&key) { return *o; }
         if let Some(o) = self.made([crate::pre::VTABLE, key.0, key.1, key.2]) { return o; }
+        self.for_data(|| self.new_vtable(t, b, key, depth))
+    }
+    fn new_vtable(&self, t: Ty, b: Option<Bound>, key: (Ty, u32, Ty), depth: u32) -> u32 {
+        let own = |b: &Bound| { let l = self.trargs(b.tr, &b.args); self.on_self(t, &l[1..]) };
         let y = self.layout(t);
         let pw = self.pw as usize;
         let l = b.map_or(vec![], |b| self.slots(b));

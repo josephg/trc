@@ -10,7 +10,9 @@ use crate::{cmp::Ordering as Order, intrinsics::{AtomicOrdering::{self, SeqCst},
 /// Ends the program without a word.
 pub fn stop() -> ! { loop {} }
 #[rustc_intrinsic] pub fn abort() -> ! { stop() }
-#[rustc_intrinsic] pub const unsafe fn unreachable() -> ! { stop() }
+/// Nothing gets here: `-O` leaves out the way to it, which `TRAP` says with `x` 1.
+fn nowhere() -> ! { loop {} }
+#[rustc_intrinsic] pub const unsafe fn unreachable() -> ! { nowhere() }
 #[rustc_intrinsic] pub fn breakpoint() { stop() }
 /// The code of `asm!`, and the block with what goes in and what comes out.
 #[rustc_intrinsic] pub unsafe fn asm_(block: *mut u8, code: *const u8);

@@ -108,6 +108,18 @@ My estimate of 25% to 60% [G] assumes three or four passes at 100 to 200 instruc
 
 ## Always on, or a flag?
 
+What became of it, by flags (docs/SPEC.md 8.5). ns per element on simbox, 1 M elements, programs without `-O`; compile times in ms at `-j1`, least of 9 to 41 runs [M, December 2026, 4ed2bb5c]. n100l with the real std at `-j8`: 86 without the rule, 96 with it:
+
+| | Flag | iter_mut | filter, count | map, sum | zip, rev | push | sort | HashMap, s | hello, real std | HashMap, real std | n100l, own core | n100l, real std |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| Real std, only its image optimised | `-C opt=-lib` | 7.29 | 11.8 | 11.6 | 36.2 | 13.5 | 451 | 0.86 | 4.3 | 5.9 | 194 | 247 |
+| The same for all bodies of the library | `-C opt=+lib`, by default with the real std | 1.76 | 1.67 | 1.67 | 2.50 | 1.48 | 243 | 0.61 | 4.4 | 8.0 | | 337 |
+| And for the program | `-O` | 1.55 | 0.42 | 0.32 | 0.83 | 1.47 | 75 | 0.56 | | | | |
+| rustc | | 2.81 | 5.22 | 4.07 | 9.06 | 7.13 | 299 | 0.63 | | | | |
+| rustc | `-O` | 0.15 | 0.15 | 0.07 | 0.13 | 0.43 | 8.8 | 0.07 | | | | |
+
+What was recommended before it was built:
+
 - **Always on:** 3, 4 and 6, and later 9 and 10. They cost next to nothing, and 6 makes less code.
 - **A flag like `-O`:** 1, 2, 5, 7 at a limit around 16, and 8. Use it for release builds and for games.
 - **Later, perhaps always on:** 1 and 2 with a limit near 8, if the careful design gets below about 20%. It would halve the size of programs with many small functions.
