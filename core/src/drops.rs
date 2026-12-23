@@ -713,10 +713,12 @@ impl Fx<'_> {
         let b = &mut self.b;
         let mut inner = vec![false; np];
         for q in 0..np { let p = b.paths[q].par; inner[q] = p != NONE && (solid[p as usize] || inner[p as usize]); }
-        // Elements of arrays that are never moved are part of the runs between those that are.
-        let mut used = vec![false; np];
-        for x in &b.insts { if x.op == op::MOVEP { let mut q = x.a; while q != NONE && !used[q as usize] { used[q as usize] = true; q = b.paths[q as usize].par; } } }
-        let idle: Vec<bool> = (0..np).map(|q| !used[q] && elem[q]).collect();
+        // Elements of arrays that are never moved are part of the runs between those that are, and what is only looked at is no part of its own either.
+        let (mut used, mut own) = (vec![false; np], vec![false; np]);
+        let up = |l: &mut Vec<bool>, mut q: u32| while q != NONE && !l[q as usize] { l[q as usize] = true; q = b.paths[q as usize].par; };
+        for x in &b.insts { match x.op { op::MOVEP => { up(&mut used, x.a); up(&mut own, x.a); } op::INITP | op::VARP => up(&mut own, x.a), op::DROP => up(&mut own, x.b), _ => {} } }
+        for n in &b.nodes { up(&mut own, n.b); }
+        let idle: Vec<bool> = (0..np).map(|q| if elem[q] { !used[q] } else { !own[q] }).collect();
         let w = np.div_ceil(64);
         // Parts of each path, in the order made: parents come first.
         let (mut first, mut next) = (vec![NONE; np], vec![NONE; np]);
