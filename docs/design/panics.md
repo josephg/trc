@@ -9,7 +9,7 @@ index out of bounds: the len is 3 but the index is 7
 note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
 ```
 
-Then the program ends with 101. Nothing is unwound: destructors do not run, `catch_unwind` cannot work. `--no-panic-messages` (or `-C panic=immediate-abort`) leaves the messages out; the program still ends with 101. `tests/messages.sh` compares output, place and exit code of 79 programs with rustc, natively and on wasm.
+Then the program ends with 101. Nothing is unwound: destructors do not run, `catch_unwind` cannot work. `--no-panic-messages` (or `-C panic=immediate-abort`) leaves the messages out; the program still ends with 101. `tests/messages.sh` compares output, place and exit code of 80 programs with rustc, natively and on wasm.
 
 ## What it costs
 
@@ -21,7 +21,7 @@ Nothing on the way that is taken: a check is a comparison and a jump to a call b
 
 Code generation adds where the operands are when the check fails (`Site`: registers, constants, stack slots). `Sites::end` turns that into records when the fn is done.
 
-Line and column are found when a record is made. `G::offset` must not lex a file again for that: the lexer notes for each 64 bytes of source how many tokens are before them and where the first one starts (`Syms::marks`, one word). A search there and lexing 64 bytes give the place of any token. A debug build checks it for all tokens of each program.
+Line and column are found when a record is made. `G::offset` must not lex a file again for that: the lexer notes for each 64 bytes of source how many tokens are before them and where the first one starts (`Syms::blocks`, one word). A search there and lexing 64 bytes give the place of any token. A debug build checks it for all tokens of each program. The next place is often a few tokens behind the last one: then lexing goes on from there. Lines are counted in a table with one word for each 128 bytes (`Cut::lines`), which the threads that lex make. A place costs about 1,400 cycles in a program of a million lines, nearly all of it waiting for source that has left the cache: that is most of what messages cost (k100 +3%, m1 +5.5%; nothing with `--no-panic-messages`).
 
 ## The table (arm64, x86-64)
 

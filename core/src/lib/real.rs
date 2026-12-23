@@ -15302,39 +15302,6 @@ fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
     }
 }
 }
-pub mod borrow {
-pub trait Borrow<Borrowed: ?Sized> {
-    fn borrow(&self) -> &Borrowed;
-}
-pub trait BorrowMut<Borrowed: ?Sized>: Borrow<Borrowed> {
-    fn borrow_mut(&mut self) -> &mut Borrowed;
-}
-impl<T: ?Sized> Borrow<T> for T {
-fn borrow(&self) -> &T {
-        self
-    }
-}
-impl<T: ?Sized> BorrowMut<T> for T {
-fn borrow_mut(&mut self) -> &mut T {
-        self
-    }
-}
-impl<T: ?Sized> Borrow<T> for &T {
-fn borrow(&self) -> &T {
-        self
-    }
-}
-impl<T: ?Sized> Borrow<T> for &mut T {
-fn borrow(&self) -> &T {
-        self
-    }
-}
-impl<T: ?Sized> BorrowMut<T> for &mut T {
-fn borrow_mut(&mut self) -> &mut T {
-        self
-    }
-}
-}
 mod option_ {
 use crate::option::Option;
 use crate::{iter::FusedIterator, marker::Destruct, ops::{self, ControlFlow, Deref, DerefMut, Residual, Try}, hint, mem, slice};
@@ -15725,7 +15692,8 @@ impl<'a, T> Option<&'a mut Option<T>> {
 }
 }
 mod result_ {
-use crate::result::{Result, failed as unwrap_failed};
+use crate::result::Result;
+#[track_caller] fn unwrap_failed<T: fmt::Debug>(msg: &str, error: T) -> ! { crate::result::failed(msg, &error) }
 use crate::{fmt, hint, iter::FusedIterator, marker::Destruct, ops::{self, ControlFlow, Deref, DerefMut}};
 impl<T, E> Result<T, E> {
 #[inline]

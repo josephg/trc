@@ -1518,6 +1518,7 @@ fn signatures(g: &'static G, threads: usize, lib: bool) {
     if *g.hc || g.packed.load(Relaxed) { copies(g, &mut fx); }
     if !lib && *g.main != u32::MAX { let mf = g.fns[*g.main as usize]; 
         if mf.asyn { fail(mf.sig, "`main` function is not allowed to be `async`"); }
+        if mf.track { fail(mf.sig, "`main` function is not allowed to be `#[track_caller]`"); }
         if mf.gt != 0 || matches!(g.tok(mf.sig - 1), lex::k::GT | lex::k::SHR) { fail(mf.sig - 1, "`main` function is not allowed to have generic parameters"); }
         if g.find_where(mf.sig) != 0 { fail(mf.sig, "`main` function is not allowed to have a `where` clause"); }
         if mf.nparams != 0 { fail(mf.sig, "`main` function must take no arguments"); }

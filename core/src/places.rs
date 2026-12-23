@@ -102,6 +102,9 @@ pub fn location(g: &G, q: u32) -> (Vec<u8>, u32) {
     b.extend(line.to_le_bytes()); b.extend(col.to_le_bytes());
     (b, file)
 }
+/// What `Location::caller` returns for that at `q`.
+#[cold]
+pub fn caller(g: &G, q: u32) -> u32 { let (bytes, file) = location(g, q); g.obj(Obj { unset: vec![], bytes, relocs: vec![(0, file, 0)], align: g.pw, cst: false, own: NONE, var: false }) }
 fn text(g: &G, bytes: Vec<u8>) -> u32 { g.obj(Obj { unset: vec![], bytes, relocs: vec![], align: 1, cst: false, own: NONE, var: false }) }
 /// What wasm has in place of the table, where no program sees its return address: an object with the place of instruction `i`, and unless that is a call what it says when
 /// it panics: the text, its length, and the type of the operands in it, 0 if there are none. A routine that is called for the instruction has two such messages: also

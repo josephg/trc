@@ -202,7 +202,6 @@ pub mod convert {
     impl<T> AsMut<[T]> for [T] { #[inline(always)] fn as_mut(&mut self) -> &mut [T] { self } }
     impl AsRef<str> for str { #[inline(always)] fn as_ref(&self) -> &str { self } }
     impl AsMut<str> for str { #[inline(always)] fn as_mut(&mut self) -> &mut str { self } }
-    impl<T, const N: usize> crate::borrow::Borrow<[T]> for [T; N] { fn borrow(&self) -> &[T] { self } } impl<T, const N: usize> crate::borrow::BorrowMut<[T]> for [T; N] { fn borrow_mut(&mut self) -> &mut [T] { self } }
     impl<T, const N: usize> AsRef<[T]> for [T; N] { #[inline] fn as_ref(&self) -> &[T] { self } }
     impl<T, const N: usize> AsMut<[T]> for [T; N] { #[inline] fn as_mut(&mut self) -> &mut [T] { self } }
     impl<T> From<T> for T { #[inline] fn from(t: T) -> T { t } }
@@ -350,7 +349,6 @@ pub mod intrinsics {
     #[inline] pub const unsafe fn unchecked_rem<T: Bits>(x: T, y: T) -> T { x.rem(y) }
     #[inline] pub const unsafe fn transmute_unchecked<Src, Dst>(src: Src) -> Dst { super::mem::transmute_copy(&super::mem::MaybeUninit::new(src)) }
     /// Only where the library itself is wrong.
-    #[inline] pub fn abort_immediate() -> ! { panic!("aborted") }
     #[inline] pub const unsafe fn unreachable() -> ! { super::hint::unreachable_unchecked() }
     #[inline] pub const fn overflow_checks() -> bool { true }
     use crate::intrinsics_::{CarryingMulAdd, FunnelShift};
@@ -756,7 +754,7 @@ pub mod panic {
         pub const fn file(&self) -> &'a str { self.file } pub const fn line(&self) -> u32 { self.line } pub const fn column(&self) -> u32 { self.col }
         /// Its body is only for callers that are `track_caller`.
         #[track_caller]
-        pub fn caller() -> &'static Location<'static> {
+        pub const fn caller() -> &'static Location<'static> {
             let mut l = NOWHERE;
             unsafe { locate(&mut l); }
             let mut i = l.file.as_ptr() as usize ^ l.line as usize * 31 ^ l.col as usize * 1999;
@@ -917,7 +915,6 @@ pub mod iter {
         type Item;
         #[lang = "next"] fn next(&mut self) -> Option<Self::Item>;
         #[inline] fn size_hint(&self) -> (usize, Option<usize>) { (0, None) }
-        #[inline] fn by_ref(&mut self) -> &mut Self where Self: Sized { self }
         fn count(self) -> usize where Self: Sized { let mut n = 0; let mut it = self; while let Some(_) = it.next() { n += 1; } n }
         fn last(self) -> Option<Self::Item> where Self: Sized { let mut r = None; let mut it = self; while let Some(x) = it.next() { r = Some(x); } r }
         fn nth(&mut self, n: usize) -> Option<Self::Item> { let mut i = 0; while i < n { if self.next().is_none() { return None; } i += 1; } self.next() }
@@ -1070,14 +1067,14 @@ pub mod iter {
     impl<I: Default> Default for Cloned<I> { fn default() -> Self { Cloned { it: I::default() } } }
     impl<I: Default> Default for Copied<I> { fn default() -> Self { Copied { it: I::default() } } }
     impl<I: Default> Default for Rev<I> { fn default() -> Self { Rev { iter: I::default() } } }
-    pub trait Extend<A> { fn extend<T: IntoIterator<Item = A>>(&mut self, iter: T); /* unstable */ #[inline] fn extend_one(&mut self, item: A) { self.extend(Some(item)); } }
+    pub trait Extend<A> { fn extend<T: IntoIterator<Item = A>>(&mut self, iter: T); /* unstable */ fn extend_one(&mut self, item: A) { self.extend(Some(item)); } fn extend_reserve(&mut self, additional: usize) { let _ = additional; } unsafe fn extend_one_unchecked(&mut self, item: A) where Self: Sized { self.extend_one(item); } }
     impl Extend<()> for () { fn extend<T: IntoIterator<Item = ()>>(&mut self, iter: T) { iter.into_iter().for_each(drop) } }
     impl FromIterator<()> for () { fn from_iter<I: IntoIterator<Item = ()>>(iter: I) { iter.into_iter().for_each(|()| {}) } }
     macro_rules! tuples { ($([$($T:ident $E:ident $n:tt)*])*) => { $(
         impl<$($T,)* $($E: Extend<$T>),*> Extend<($($T,)*)> for ($($E,)*) { fn extend<I: IntoIterator<Item = ($($T,)*)>>(&mut self, iter: I) { let mut it = iter.into_iter(); while let Some(x) = it.next() { $( self.$n.extend_one(x.$n); )* } } }
         impl<$($T,)* $($E: Default + Extend<$T>),*> FromIterator<($($T,)*)> for ($($E,)*) { fn from_iter<I: IntoIterator<Item = ($($T,)*)>>(iter: I) -> Self { let mut r = <($($E,)*)>::default(); r.extend(iter); r } }
     )* } }
-    tuples! { [A EA 0] [A EA 0 B EB 1] [A EA 0 B EB 1 C EC 2] [A EA 0 B EB 1 C EC 2 D ED 3] [A EA 0 B EB 1 C EC 2 D ED 3 E EE 4] [A EA 0 B EB 1 C EC 2 D ED 3 E EE 4 F EF 5] fn extend_one(&mut self, item: A) { self.extend(Some(item)); } fn extend_reserve(&mut self, additional: usize) { let _ = additional; } unsafe fn extend_one_unchecked(&mut self, item: A) where Self: Sized { self.extend_one(item); } }
+    tuples! { [A EA 0] [A EA 0 B EB 1] [A EA 0 B EB 1 C EC 2] [A EA 0 B EB 1 C EC 2 D ED 3] [A EA 0 B EB 1 C EC 2 D ED 3 E EE 4] [A EA 0 B EB 1 C EC 2 D ED 3 E EE 4 F EF 5] }
     pub struct RepeatWith<F> { repeater: F }
     pub fn repeat_with<A, F: FnMut() -> A>(repeater: F) -> RepeatWith<F> { RepeatWith { repeater } }
     impl<A, F: FnMut() -> A> Iterator for RepeatWith<F> { type Item = A; #[inline] fn next(&mut self) -> Option<A> { Some((self.repeater)()) } #[inline] fn size_hint(&self) -> (usize, Option<usize>) { (usize::MAX, None) } }

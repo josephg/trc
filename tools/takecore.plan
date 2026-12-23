@@ -150,7 +150,6 @@ more_int! { i8 i8 u8 } more_int! { i16 i16 u16 } more_int! { i32 i32 u32 } more_
         + write('dec2flt', file('num/imp/dec2flt/mod.rs', 'common decimal decimal_seq fpu lemire parse slow table\nimpl Lemire for f16') + write('common', file('num/imp/dec2flt/common.rs')) + write('decimal', file('num/imp/dec2flt/decimal.rs')) + write('decimal_seq', file('num/imp/dec2flt/decimal_seq.rs', change=[('(x_a >> 11) as _', '(x_a >> 11) as usize', 1)])) + write('fpu', file('num/imp/dec2flt/fpu.rs')) + write('lemire', file('num/imp/dec2flt/lemire.rs')) + write('parse', file('num/imp/dec2flt/parse.rs', change=[('offset_from(start) as _', 'offset_from(start) as usize', 1)])) + write('slow', file('num/imp/dec2flt/slow.rs')) + write('table', file('num/imp/dec2flt/table.rs'))))),
     ('ascii', file('ascii.rs', ITER + 'ascii_char') + write('ascii_char', ('', 'use crate::fmt;\n' + file('ascii/ascii_char.rs', 'use crate::{assert_unsafe_precondition', change=[('= *b"0123456789abcdef".as_ascii().unwrap()', '= unsafe { transmute(*b"0123456789abcdef") }', 1)])))),
     ('escape', ('pub(crate) ', file('escape.rs', ITER, change=[('= *b"0123456789abcdef".as_ascii().unwrap()', '= unsafe { crate::mem::transmute(*b"0123456789abcdef") }', 1)]))),
-    ('borrow', file('borrow.rs')),
     ('option_', ('', 'use crate::option::Option;\nuse crate::{iter::FusedIterator, marker::Destruct, ops::{self, ControlFlow, Deref, DerefMut, Residual, Try}, hint, mem, slice};\n' + file('option.rs', '''
         use crate::
         is_some is_some_and is_none is_none_or as_ref as_mut as_pin_ref as_pin_mut expect unwrap unwrap_or unwrap_or_else unwrap_or_default unwrap_unchecked map map_or map_or_else ok_or ok_or_else and and_then filter or or_else insert get_or_insert_with take replace into_flat_iter len
@@ -170,7 +169,7 @@ more_int! { i8 i8 u8 } more_int! { i16 i16 u16 } more_int! { i32 i32 u32 } more_
         impl<T, V: FromIterator<T>> FromIterator
         Option OptionFlatten*''', change=[(between('option.rs', '        unsafe {\n            slice::from_raw_parts(', '    }\n    #[inline]\n    pub const fn as_mut_slice'), '        match self { Some(x) => slice::from_ref(x), None => &[] }\n', 1),
             (between('option.rs', '        unsafe {\n            slice::from_raw_parts_mut(', '    }\n    #[inline]\n    #[track_caller]\n    pub const fn expect'), '        match self { Some(x) => slice::from_mut(x), None => &mut [] }\n', 1)]))),
-    ('result_', ('', 'use crate::result::{Result, failed as unwrap_failed};\nuse crate::{fmt, hint, iter::FusedIterator, marker::Destruct, ops::{self, ControlFlow, Deref, DerefMut}};\n' + file('result.rs', '''
+    ('result_', ('', 'use crate::result::Result;\n#[track_caller] fn unwrap_failed<T: fmt::Debug>(msg: &str, error: T) -> ! { crate::result::failed(msg, &error) }\nuse crate::{fmt, hint, iter::FusedIterator, marker::Destruct, ops::{self, ControlFlow, Deref, DerefMut}};\n' + file('result.rs', '''
         use crate::
         is_ok is_err ok err as_ref as_mut map map_or map_err and_then or_else unwrap_or unwrap_or_else unwrap_or_default unwrap expect unwrap_unchecked unwrap_err unwrap_failed
         impl Clone for Result
