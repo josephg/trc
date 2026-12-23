@@ -181,8 +181,6 @@ RULES = [
     ('cfg_attr', r'#!?\[\s*cfg_attr\b(?!' + A + r'\bpath\b)' + A + r'\]', ''),
     ('files with documentation', r'\binclude!\(~+\);', ''),
     ('stdarch and portable-simd', r'\bmod\s+(?:core_arch|arch|core_simd|simd)\b\s*(?=[;{])', whole),
-    ('extern crate self as core', r'extern crate self as core;', ''),
-    ('extern crate self as core', r'(?<![\w:$])(?:::)?core(?=::)', 'crate'),
     ('lang items with another name here', attr('lang'), lambda m, f: next(('#[lang = "' + v + '"]' for k, v in dict(eq='partial_eq').items() if f'"{k}"' in f.text[m.start():m.end()]), None)),
     ('lang items that only our core has', r'\bpub\s+(?:const\s+)?(?:trait|enum)\s+(Debug|Default|Hash|Eq|Ord|IntoIterator|Result)\b', lambda m, f: f'#[lang = "{dict(IntoIterator="into_iterator", Eq="eq").get(m[1], m[1])}"] ' + m[0]),
     ('prelude_import', attr('prelude_import'), ''),
@@ -207,7 +205,6 @@ RULES = [
     ('traits that hold by themselves (PointeeSized ..)', r'\b(?:pub(?:\([^)]*\))?\s+)?(?:unsafe\s+)?trait\s+(?P<n>' + SELF + r')\b[^;{]*\{', holds),
     ('async fns', r'\basync(?=\s+(?:unsafe\s+)?fn\b)', whole),
 ]
-if crate != 'core': RULES = [r for r in RULES if r[0] != 'extern crate self as core']
 used, RULE, dropped = collections.defaultdict(lambda: [0, set()]), [''], {}
 def rules(f):
     for name, pat, rep in RULES:

@@ -1450,7 +1450,7 @@ impl<'g> Fx<'g> {
     fn knowable(&self, tr: u32, args: Ty) -> bool {
         let peel = |mut t: Ty| loop {
             let (k, i) = self.deref_ty(t);
-            t = if k != 0 && k <= MUTREF { i } else { let u = self.sh(t); match self.lk(u) { Lt::App(a, s, _) if mods(u) == 0 && self.g.funda(a) => self.telem(u, s, 0), _ => return u } };
+            t = if k != 0 && k <= MUTREF { i } else { let u = self.sh(t); match self.lk(u) { Lt::App(a, s, _) if mods(u) == 0 && self.g.funda(a) && a < self.g.base.adts => self.telem(u, s, 0), _ => return u } };
         };
         let own = |t: Ty| self.adt_of(peel(t)).is_some_and(|a| a >= self.g.base.adts);
         if tr <= CLONE { return own(args); }
