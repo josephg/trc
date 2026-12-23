@@ -288,7 +288,7 @@ impl Cg<X64> {
     }
     /// `asm_(block, code)`: see asmx.rs.
     pub fn blob1(&mut self, g: &G, b: &Ir, x: usize) {
-        let l = unsafe { &(*g.objs[ri(b.extra[x + 3])]).bytes };
+        let l = &g.ob(ri(b.extra[x + 3])).bytes;
         let w = |i: usize| u32::from_le_bytes(l[4 * i..][..4].try_into().unwrap());
         let (text, tk) = (&l[4 * (4 + w(0) + w(1) + w(2)) as usize..], w(3));
         let (late, rel) = if tk != 0 { crate::asm::operands(g, b, x, tk, text, &|r| self.constant(g, b, r), self.depth + 1) } else { Default::default() };
@@ -300,7 +300,7 @@ impl Cg<X64> {
         let x = b.insts[i].b as usize;
         let (block, code) = (b.extra[x + 2], b.extra[x + 3]);
         if rk(block) != ADDR || rk(code) != OBJ { fail(g.fns[b.insts[i].a as usize].sig, "unsupported: `asm!` in a coroutine"); }
-        let l = unsafe { &(*g.objs[ri(code)]).bytes };
+        let l = &g.ob(ri(code)).bytes;
         let w = |i: usize| u32::from_le_bytes(l[4 * i..][..4].try_into().unwrap());
         let n = [w(0) as usize, w(1) as usize, w(2) as usize];
         let o = self.base(b, block, Self::A).1;
