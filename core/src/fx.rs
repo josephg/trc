@@ -3850,7 +3850,9 @@ impl<'g> Fx<'g> {
                     let rt = self.ret;
                     let mut d = self.rdst;
                     if self.dr && self.clash(d, 0) { d = ND; }
-                    let e = if self.at_end() { Self::unit() } else { let ns = self.nostruct; let e = self.expr(rt, d); self.nostruct = ns; e };
+                    let ns = std::mem::replace(&mut self.nostruct, false);
+                    let e = if self.at_end() { Self::unit() } else { self.expr(rt, d) };
+                    self.nostruct = ns;
                     self.ret_(e);
                     self.div = true;
                     Self::never()
@@ -4738,7 +4740,7 @@ impl<'g> Fx<'g> {
     fn break_(&mut self, i: usize, whole: bool) {
         let m = self.cx[i].sofar();
         self.div = false;
-        let e = if whole && self.cx[i].label >= TRYBIKE { self.try_tail(i) } else if whole { let (w, mut d) = self.mw(&m); if self.dr && self.clash(d, self.cx[i].due) { d = ND; } self.block(w, d) } else if self.at_end() { Self::unit() } else { if !self.cx[i].is_loop { self.err("break with value outside `loop`"); } let (w, mut d) = self.mw(&m); if self.dr && self.clash(d, self.cx[i].due) { d = ND; } self.expr(w, d) };
+        let e = if whole && self.cx[i].label >= TRYBIKE { self.try_tail(i) } else if whole { let (w, mut d) = self.mw(&m); if self.dr && self.clash(d, self.cx[i].due) { d = ND; } self.block(w, d) } else if self.at_end() { Self::unit() } else { let ns = std::mem::replace(&mut self.nostruct, false); if !self.cx[i].is_loop { self.err("break with value outside `loop`"); } let (w, mut d) = self.mw(&m); if self.dr && self.clash(d, self.cx[i].due) { d = ND; } let e = self.expr(w, d); self.nostruct = ns; e };
         self.break_with(i, e);
     }
     fn break_with(&mut self, i: usize, e: E) {
@@ -5566,7 +5568,7 @@ impl<'g> Fx<'g> {
     #[cold]
     fn const_drops(&self, tk: u32) {
         if self.g.in_core(self.module) { return; }
-        for i in &self.b.insts { if i.op == op::DROP && i.x & DF_OPEN == 0 && matches!(rk(i.a), LOC | ADDR) && self.b.params.iter().any(|p| (p & 0x3fff_ffff) as usize == ri(i.a)) && self.g.nd(self.norm(i.ty, true)) != 0 { fail(tk, format!("destructor of `{}` cannot be evaluated at compile-time", self.tn(i.ty))); } }
+        for i in &self.b.insts { if i.op == op::DROP && i.x & DF_OPEN == 0 && matches!(rk(i.a), LOC | ADDR) && self.b.params.iter().any(|p| (p & 0x3fff_ffff) as usize == ri(i.a)) && self.nd(self.norm(i.ty, true)) { fail(tk, format!("destructor of `{}` cannot be evaluated at compile-time", self.tn(i.ty))); } }
     }
     /// Rejects a provided body that has a value of type `Self`, or passes `Self` as a type argument, though it may not be `Sized`.
     #[inline(never)]

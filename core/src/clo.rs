@@ -564,7 +564,7 @@ impl Fx<'_> {
         let mut e = f(self, &vals);
         // `true || x`: what follows the jump is dead, its target is not.
         if let J(..) = e.v() { e = self.rv(e); }
-        if !self.dead { self.ret_(e); } else { self.coerce(e, ret); }
+        if !self.dead { self.ret_(e); } else { let e = self.coerce(e, ret); let e = self.pre(e); self.note_moved(match e.v() { M(p, o) => E::new(e.ty(), L(p, o)), _ => e }); }
         self.pop_scope(mark);
         let id = g.clos.extend(&[Clo { tok: tk, st: 0, inner: (0, 0), at: 0, caps: 0, real: 0, ncaps: 0, kind: if coro { CORO } else { 0 }, params: 0, ret: 0, kept: std::ptr::null(), own: NOWN, nth: 0 }]);
         let l: Vec<Ty> = (0..self.psc.len() as u32).map(|i| t::PARAM0 + i).collect();
@@ -646,6 +646,9 @@ impl Fx<'_> {
     pub(super) fn note_value(&mut self, e: E) {
         // A value with a `drop` always goes somewhere.
         if self.dr && self.nd(e.ty()) { return; }
+        self.note_moved(e);
+    }
+    fn note_moved(&mut self, e: E) {
         match e.v() {
             L(p, o) => self.note(p, o, MOVE_, e.ty(), NOREF),
             S(q) | F(q, _) => {
