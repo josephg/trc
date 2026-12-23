@@ -578,8 +578,8 @@ Each has a name and can be switched alone.
 | `-C opt=+NAME,-NAME,..` | on top of that, from left to right; `all` stands for every name. Without it, bodies of the library are made with the whole set, whatever `-O` says, as rustc's are; with it, it counts for them too |
 | `--no-precompiled` | code of the library that its image has ready is not used; the program must be the same, byte for byte (docs/design/precompiled.md). For tests |
 | `-Z crowd-items=N`, `-Z crowd-impls=N` | from how many entries on lists of trait items with one name, and lists of the impls of a trait for one kind of type, are searched sorted (crowd.rs); 64, 0 for all, 4000000000 for none. Programs and errors are the same. For tests and timings; every other `-Z` is read over |
-| `-C overflow-checks=on\|off` | `off`: `+`, `-`, `*` and unary `-` wrap, shifts take the amount modulo the width. On by default, **also with `-O`** (unlike rustc). As with rustc the bodies of the library are without these checks whatever is given, and without debug assertions; only its fns with `#[rustc_inherit_overflow_checks]` (`x.add(y)`, `pow`, `abs`, `sum`, `count`, `enumerate`, ...) and what `intrinsics::overflow_checks()` decides follow the option. `/`, `%` and indices always panic. The value of a constant is always checked |
-| `-C debug-assertions=on\|off` | `off`: `cfg(debug_assertions)` is not set, `debug_assert!`, `debug_assert_eq!` and `debug_assert_ne!` check the types of their operands and do not run them, and the checks for overflow go too, unless `-C overflow-checks=on` keeps them. On by default, also with `-O` (unlike rustc). |
+| `-C overflow-checks=on\|off` | `off`: `+`, `-`, `*` and unary `-` wrap, shifts take the amount modulo the width. Without it they are where the debug assertions are. As with rustc the bodies of the library are without these checks whatever is given, and without debug assertions; only its fns with `#[rustc_inherit_overflow_checks]` (`x.add(y)`, `pow`, `abs`, `sum`, `count`, `enumerate`, ...) and what `intrinsics::overflow_checks()` decides follow the option. `/`, `%` and indices always panic. The value of a constant is always checked |
+| `-C debug-assertions=on\|off` | `off`: `cfg(debug_assertions)` is not set, `debug_assert!`, `debug_assert_eq!` and `debug_assert_ne!` check the types of their operands and do not run them, and the checks for overflow go too, unless `-C overflow-checks=on` keeps them. As with rustc on by default, but off with `-O` and every `opt-level` other than 0. The checks of the library for what `unsafe` code promises (`ub_checks()`) follow it too |
 | `--test` | the program runs the `#[test]` fns and prints what rustc's does (docs/design/cargo-test.md): `#[ignore]`, `#[should_panic]`, `expected`, the usual arguments of libtest. Each test runs in a process of its own, one after the other; on wasm all in one, where `#[should_panic]` tests are ignored and the first that fails ends it. Unsupported: `#[bench]`, doc tests, JSON |
 | `-C panic=unwind\|abort` | `unwind`: `catch_unwind` works, and what is due is dropped on the way up (docs/design/unwind.md). By itself so on arm64 macOS, x86-64 Linux and x86-64 FreeBSD, as in rustc; an error on wasm. `abort`: a panic ends the program with SIGABRT after its message, and nothing is dropped. A program that unwinds cannot use a library made with `abort` |
 
@@ -602,6 +602,8 @@ Oracle build:
 ```sh
 rustc --edition 2021 -A warnings -C opt-level=0 -C debug-assertions=on -C overflow-checks=on t.rs -o t
 ```
+
+For a program that we compile with `-O` and without `-C debug-assertions`, both are `off` there (`tests/oracle.sh`).
 
 Run both executables with stdout captured to a file and a timeout, then compare:
 - Oracle exits 0: Mini must exit 0 with byte-identical stdout.
