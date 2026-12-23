@@ -1886,7 +1886,7 @@ impl G {
             // What `UnsafeCell` holds may change behind the back of whoever looks, and what `MaybeUninit` holds may be nothing.
             if a == self.lang[La::UNSAFE_CELL as usize] { x.niche = None; } else if a == self.lang[La::MAYBE_UNINIT as usize] { x = PLAIN; } else if a == self.lang[La::NON_NULL as usize] { x.niche = self.nonnull(0); }
             // `pattern_type!`: the arguments behind the type say from where to where, both as numbers without a sign. A fat pointer has it in its address.
-            else if a == self.lang[La::PATTERN as usize] { let Tk::App(_, s, _) = self.tys[ty as usize] else { unreachable!() }; let at = |i| crate::ceval::wide_of(self, self.tylist[(s + i) as usize]); x.niche = Niche::within(if mods(self.tylist[s as usize]) != 0 { (self.pk & 3) as u32 } else { l.size.trailing_zeros() }, at(1), at(2)); }
+            else if a != 0 && a == self.lang[La::PATTERN as usize] { let Tk::App(_, s, _) = self.tys[ty as usize] else { unreachable!() }; let at = |i| crate::ceval::wide_of(self, self.tylist[(s + i) as usize]); x.niche = Niche::within(if mods(self.tylist[s as usize]) != 0 { (self.pk & 3) as u32 } else { l.size.trailing_zeros() }, at(1), at(2)); }
             // An integer or `char` that is not 0. A niche of 16 bytes does not exist: core has no `NonZero<u128>`.
             else if a == self.lang[La::NON_ZERO as usize] { x.niche = Some(p[0].niche.map_or(Niche { off: 0, lg: l.size.trailing_zeros(), lo: 1, hi: u64::MAX >> (64 - 8 * l.size) }, |n| Niche { lo: 1, ..n })); }
             return (self.lay_ok(l.size, l.align), x);
