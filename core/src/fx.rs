@@ -3116,10 +3116,13 @@ impl<'g> Fx<'g> {
                     self.learn(l.ty());
                     let own = self.on() && !self.prim(l.ty());
                     if own { l = self.over_left(l); }
+                    // Whatever ends the right side early drops the left one.
+                    let m0 = if DR && own { let m = self.due(); if let L(p, o) | M(p, o) = l.v() { self.part(l.ty(), p, o); } m } else { usize::MAX };
                     let (t0, hints) = (self.pos(), self.hinted);
                     let r = self.binary1::<DR>(pr + 1, if own || pr == 7 || self.strict || self.on() && self.is_blocklike(self.p) { NONE } else if self.sh(l.ty()) == t::NEVER { want } else { l.ty() }, ND);
                     if self.hinted != hints || r.ty() & LOCAL != 0 && self.is_var(r.ty()) { self.guess = true; }
                     let r = self.rv(r);
+                    if DR && own { self.land(m0); }
                     self.st = st;
                     l = if own || self.on() && !self.prim(r.ty()) { self.over_bin(t, l, r, t0) } else { self.arith(t, l, r, t0) };
                 }
