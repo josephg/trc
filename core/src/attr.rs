@@ -616,7 +616,7 @@ impl G {
         if self.short != 0 { for x in l.iter() { if x.0 & OWN == 0 { let f = &self.fns[x.0 as usize]; if f.inl & crate::inline::OUT == 0 { self.fns.at(x.0 as usize).inl |= crate::inline::OUT; } } } }
         let mut names = std::collections::HashMap::new();
         // While the library is made, that is the one that most programs get. The later one of them is made on the other.
-        let first = crate::inside() && (self.target.arch != crate::target::Arch::Wasm32 || !self.crates.iter().any(|c| c.name == "panic_unwind" && c.root < self.base.modules));
+        let first = crate::inside() && (self.target.arch != crate::target::Arch::Wasm32 || !self.crates.iter().any(|c| c.name == "panic_unwind" && c.tok < self.base.tok));
         let others: Vec<u32> = self.crates.iter().filter(|c| match c.name.as_str() { "panic_abort" => self.unwind || first, "panic_unwind" => !self.unwind, _ => false }).map(|c| c.root).collect();
         // Its symbols are weak: any other of the same name counts.
         let weak = self.crates.iter().find(|c| c.name == "compiler_builtins").map(|c| c.root);
