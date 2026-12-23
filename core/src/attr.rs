@@ -8,6 +8,8 @@ pub const SYMBOL: u32 = 1 << 2;
 pub const INTR: u32 = 1 << 4;
 /// From `attrs`: `#[rustc_drops_only_contents]`, see `drop_impl`.
 pub const INERT: u32 = 1 << 15;
+/// Of a trait: that impls may specialize on it. `MARK` ones have no items, impls of `ALWAYS` ones are held to it by themselves.
+pub const MARK: u32 = 1 << 26; pub const ALWAYS: u32 = 1 << 27;
 /// From `attrs`: `#[repr]`.
 pub const REPR: u32 = 1 << 3;
 /// Before a variant; there was `#[default]`.
@@ -22,11 +24,11 @@ const IGNORED: &[&str] = &["allow_internal_unsafe", "allow_internal_unstable", "
 const GATED: &[(&str, u32)] = &[("allow_internal_unsafe", AIUNSAFE), ("allow_internal_unstable", AIUNSTABLE), ("coverage", COVERAGE), ("fundamental", FUNDAMENTAL), ("move_size_limit", MOVELIMIT), ("must_not_suspend", SUSPEND),
     ("pattern_complexity_limit", RUSTC), ("sanitize", SANITIZE), ("stable", STAGED), ("unstable", STAGED), ("unstable_feature_bound", STAGED), ("rustc_const_stable", STAGED), ("rustc_const_unstable", STAGED)];
 /// The same with `rustc_` before it: for messages, lints, stability, constants, and what may be implemented where. `splat`: only the calls that need it are rejected.
-const RUSTC_IGNORED: &[&str] = &["allow_const_fn_unstable", "allow_incoherent_impl", "allow_lifetime_dependent_specialization", "allowed_through_unstable_modules", "as_ptr", "assert_variance", "clean", "coherence_is_core", "coinductive",
+const RUSTC_IGNORED: &[&str] = &["allow_const_fn_unstable", "allow_incoherent_impl", "allowed_through_unstable_modules", "as_ptr", "assert_variance", "clean", "coherence_is_core", "coinductive",
     "comptime", "confusables", "const_stable_indirect", "conversion_suggestion", "default_body_unstable", "deny_explicit_impl", "deprecated_safe_2024", "diagnostic_item", "diagnostic_opaque", "do_not_const_check", "doc_primitive", "dummy",
     "dyn_incompatible_trait", "has_incoherent_inherent_impls", "inherit_overflow_checks", "insignificant_dtor", "intrinsic_const_stable_indirect", "lint_opt_deny_field_access", "lint_opt_ty", "lint_query_instability", "never_returns_null_ptr",
     "no_implicit_autorefs", "no_mir_inline", "no_writable", "non_const_trait_method", "nonnull_optimization_guaranteed", "nounwind", "on_unimplemented", "preserve_ub_checks", "promotable", "pub_transparent", "should_not_be_called_on_const_items",
-    "specialization_trait", "splat", "trivial_field_reads", "unsafe_specialization_marker"];
+    "splat", "trivial_field_reads"];
 /// Others that rustc has, but for most of its own (`rustc_..`).
 const KNOWN: &[&str] = &["alloc_error_handler", "cfg_accessible", "cfg_eval", "cfi_encoding", "coroutine", "custom_mir", "define_opaque", "derive_const", "ffi_const", "ffi_pure", "instruction_set", "patchable_function_entry", "global_allocator", "lang", "link_ordinal", "link_section",
     "linkage", "loop_match", "const_continue", "marker", "may_dangle", "naked", "needs_allocator", "needs_panic_runtime", "no_core", "no_implicit_prelude", "no_main", "panic_handler", "panic_runtime", "pin_v2", "prelude_import", "proc_macro",
@@ -64,6 +66,8 @@ pub fn other(g: &G, p: u32, end: u32, r: &mut u32) {
         "rustc_builtin_macro" => { g.needs(p, crate::mac::RUSTC); *r |= crate::mac::BUILTIN; }
         "default" if *r & HELPER != 0 => { if p + 1 != end { fail(p, "`#[default]` attribute does not accept a value"); } if *r & DEFAULT != 0 { fail(p, "multiple `#[default]` attributes"); } *r |= DEFAULT; }
         // Ours: a `Drop` that does nothing but drop what the value holds. Only in core.
+        "rustc_specialization_trait" => { g.needs(p, crate::mac::RUSTC); *r |= ALWAYS; }
+        "rustc_allow_lifetime_dependent_specialization" | "rustc_unsafe_specialization_marker" => { g.needs(p, crate::mac::RUSTC); *r |= MARK; }
         "rustc_drops_only_contents" if g.core.1 == u32::MAX => *r |= INERT,
         "link" => link(g, p, end),
         // `opts` has read them.

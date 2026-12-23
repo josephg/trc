@@ -275,7 +275,7 @@ pub struct Fx<'g> {
     binds: Vec<(u32, Ty, Ty, u32)>, // set by `trait_ref`: `Item = Type`, `Item<Own..> = Type`; of `Item: Bounds` where these are, else 0
     pub sized: bool, // `Sized` was asked of the first parameter
     pub rlx: u64, // parameters with `?Sized`
-    szd: u64, // and with `Sized`
+    pub szd: u64, // and with `Sized`
     /// What the types read since it was reset have: 1 lifetimes that are named, or types that have some; 2 references without. See life.rs.
     pub lf: u8,
     gener: bool, // in a fn with type parameters
@@ -616,16 +616,16 @@ impl<'g> Fx<'g> {
             }
         }
     }
-    /// Rejects parameters of this fn that may have no size where the parts of `t` need one. `l`: the bounds of the fn.
-    fn sized_args(&self, mut t: Ty, l: &[Bound], tk: u32) {
+    /// Rejects parameters of this fn or impl that may have no size where the parts of `t` need one. `l`: its bounds. `head`: of an impl, where tuples may end in one.
+    pub fn sized_args(&self, mut t: Ty, l: &[Bound], tk: u32, head: bool) {
         let g = self.g;
         while mods(t) != 0 { t = g.deref(t).1; }
         if !g.hasp(t) { return; }
         let open = |t: Ty| t.wrapping_sub(t::PARAM0) < t::NPARAM && self.rlx >> (t - t::PARAM0) & 1 != 0 && !g.asks_size(t, l);
         match g.tys[t as usize] {
-            Tk::App(a, s, n) => for i in 0..n { let x = g.tylist[(s + i) as usize]; if open(x) && !self.relaxed(a, i) { self.no_size(x, tk); } self.sized_args(x, l, tk); },
-            Tk::Tuple(s, n) => for x in g.tylist.slice(s as usize, n as usize) { if open(*x) { self.no_size(*x, tk); } self.sized_args(*x, l, tk); },
-            Tk::Array(e, _) | Tk::Slice(e) => { if open(e) { self.no_size(e, tk); } self.sized_args(e, l, tk) }
+            Tk::App(a, s, n) => for i in 0..n { let x = g.tylist[(s + i) as usize]; if open(x) && !self.relaxed(a, i) { self.no_size(x, tk); } self.sized_args(x, l, tk, head); },
+            Tk::Tuple(s, n) => for i in 0..n { let x = g.tylist[(s + i) as usize]; if open(x) && !(head && i + 1 == n) { self.no_size(x, tk); } self.sized_args(x, l, tk, head); },
+            Tk::Array(e, _) | Tk::Slice(e) => { if open(e) { self.no_size(e, tk); } self.sized_args(e, l, tk, head) }
             _ => {}
         }
     }
@@ -1092,6 +1092,69 @@ impl<'g> Fx<'g> {
         self.spec = true; self.fuel = FUEL;
         let t = self.nz(a.args);
         self.is_for(b, t)
+    }
+    /// What `min_specialization` asks of impl `a`, which specializes one or is for a trait that others may specialize on: whether it applies must not
+    /// depend on lifetimes, which are not known when one is chosen. See rustc's `impl_wf_check/min_specialization.rs`.
+    #[cold]
+    pub fn applies_always(&mut self, a: &TImpl) {
+        let g = self.g;
+        self.enter_wf(a.b0, a.nb, None, a.tok);
+        self.spec = true; self.fuel = FUEL;
+        let args = self.nz(a.args);
+        let b = (a.par != 0).then(|| g.timpls[a.par as usize - 1]);
+        let t = g.traits[a.tr as usize];
+        // The arguments of the impl above, but for those that an associated type of others tells.
+        let mut up = g.trargs(a.tr, &args).to_vec();
+        let mut has = vec![];
+        if let Some(b) = &b {
+            if (0..t.nf + t.nc + t.nt).all(|k| g.iitems[(a.items + k) as usize] == 0) { fail(a.tok, "specialization impl does not specialize any associated items"); }
+            let gv = self.ltl.len() as u32;
+            if !self.is_for(b, args) { return; }
+            up = (gv..gv + b.np).map(|i| self.norm(self.ltl[i as usize], false)).collect();
+            if up.iter().any(|t| t & LOCAL != 0) { return; }
+            let l = g.bounds.slice(b.b0 as usize, b.nb as usize);
+            has = l.iter().map(|x| Bound { tr: x.tr, args: g.subst(x.args, &up) }).collect();
+            let (mut free, mut told) = (vec![], vec![]);
+            for x in l.iter().filter(|x| x.tr & BIND != 0) { let (x, y) = g.pair(x.args); g.params_in(x, &mut free); let mut l = vec![]; g.params_in(y, &mut l); told.extend(l.into_iter().filter(|p| !free.contains(p))); }
+            for i in 0..up.len() { if told.contains(&(i as u32)) { up[i] = t::UNIT; } }
+        }
+        let mut l = vec![];
+        for t in &up { g.params_in(*t, &mut l); }
+        l.sort_unstable();
+        if let Some(w) = l.windows(2).find(|w| w[0] == w[1]) { fail(a.tok, format!("specializing impl repeats parameter `{}`", g.tyname(t::PARAM0 + w[0]))); }
+        self.lifes_once(a, b.as_ref());
+        let clause = |s: &mut Self, l: &[Bound]| { let mut l: Vec<Bound> = l.iter().map(|b| Bound { tr: b.tr, args: s.nz(b.args) }).collect(); g.supers(&mut l); l };
+        let own = clause(self, g.bounds.slice(a.b0 as usize, a.nb as usize));
+        // What the types in the head need holds too.
+        let mut l = g.trargs(a.tr, &args).to_vec();
+        while let Some(t) = l.pop() { let t = t & BASE; if let Tk::App(d, ..) = g.tys[t as usize] { let x = &g.adts[d as usize]; for b in g.bounds.slice(x.b0 as usize, x.nb as usize) { has.push(Bound { tr: b.tr, args: g.subst(b.args, g.app_list(t)) }); } } l.extend(g.parts_of(t)); }
+        has.extend(own.iter().filter(|b| b.tr & BIND == 0 && g.traits[b.tr as usize].spec == 2));
+        let has = clause(self, &has);
+        for b in own {
+            let mut l = vec![];
+            g.params_in(b.args, &mut l);
+            if l.is_empty() || has.contains(&b) || b.tr & BIND == 0 && g.traits[b.tr as usize].spec == 1 { continue; }
+            if b.tr & BIND != 0 { let (x, y) = g.pair(b.args); fail(a.tok, format!("cannot specialize on associated type `{} == {}`", g.tyname(g.intern(Tk::Proj(b.tr & !BIND, x))), g.tyname(y))); }
+            fail(a.tok, format!("cannot specialize on trait `{}`", g.name(g.traits[b.tr as usize].name)));
+        }
+    }
+    /// Types say nothing of lifetimes, so this looks at the text of the head: `'static`, or one twice, where the impl above does not have it.
+    fn lifes_once(&self, a: &TImpl, b: Option<&TImpl>) {
+        let g = self.g;
+        let of = |im: &TImpl| {
+            let (mut q, mut own) = (im.tok, vec![]);
+            while !matches!(g.tok(q), x if x == kw(s::IMPL)) { q -= 1; if g.tok(q) & 63 == k::LIFE && matches!(g.tok(q - 1), k::LT | k::COMMA) { own.push(g.tok(q)); } }
+            let (mut q, mut stat, mut twice, mut seen) = (im.tok, false, None, vec![]);
+            while !matches!(g.tok(q) & 63, k::LC | k::SEMI | k::EOF) && g.tok(q) != kw(s::WHERE) {
+                let t = g.tok(q);
+                if t & 63 == k::LIFE { if g.name(t >> 6).trim_start_matches('\'') == "static" { stat = true; } if own.contains(&t) { if seen.contains(&t) { twice = Some(t); } seen.push(t); } }
+                q += 1;
+            }
+            (stat, twice)
+        };
+        let ((s, t), (s0, t0)) = (of(a), b.map_or((false, None), of));
+        if s && !s0 { fail(a.tok, "cannot specialize on `'static` lifetime"); }
+        if let (Some(t), None) = (t, t0) { fail(a.tok, format!("specializing impl repeats parameter `'{}`", g.name(t >> 6).trim_start_matches('\''))); }
     }
     /// Is `b` an impl for `t`, without variables?
     #[cold]
@@ -5161,7 +5224,7 @@ impl<'g> Fx<'g> {
         self.param_bounds(fun.gt, &mut l, false);
         l.append(&mut self.apb);
         self.rlx &= !self.szd;
-        if self.rlx != 0 && fun.body != 0 { if let Some(t) = sig.iter().chain([&fun.ret]).find(|t| t.wrapping_sub(t::PARAM0) < t::NPARAM && self.rlx >> (*t - t::PARAM0) & 1 != 0 && !g.asks_size(**t, &l)) { self.no_size(*t, fun.sig); } for t in sig.iter().chain([&fun.ret]) { self.sized_args(*t, &l, fun.sig); } }
+        if self.rlx != 0 && fun.body != 0 { if let Some(t) = sig.iter().chain([&fun.ret]).find(|t| t.wrapping_sub(t::PARAM0) < t::NPARAM && self.rlx >> (*t - t::PARAM0) & 1 != 0 && !g.asks_size(**t, &l)) { self.no_size(*t, fun.sig); } for t in sig.iter().chain([&fun.ret]) { self.sized_args(*t, &l, fun.sig, false); } }
         if l.len() == fun.nb as usize { return; }
         self.sigf.push((f as u32, self.sigb.len() as u32, l.len() as u32));
         self.sigb.extend(l);
