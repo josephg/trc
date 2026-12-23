@@ -1215,7 +1215,7 @@ fn well_formed(g: &'static G, fx: &mut fx::Fx, full: bool) {
         for f in l { let t = fx.nz(f.ty); fx.wf(t, a.tok - 1); }
         if more { fx.wf_bounds(a.b0, a.nb, a.tok - 1); }
     }
-    if full { for i in g.base.consts as usize..g.consts.len() { let c = &g.consts[i]; if c.kind == 1 { fx.enter_wf(0, 0, None, c.tok + 1); fx.wf(c.ty, c.tok + 1); } } }
+    if full { for i in g.base.consts as usize..g.consts.len() { let c = &g.consts[i]; if c.kind == 1 && c.ty != NONE { fx.enter_wf(0, 0, None, c.tok + 1); fx.wf(c.ty, c.tok + 1); } } }
     if more {
         for i in g.base.traits as usize..g.traits.len() {
             let t = &g.traits[i];
