@@ -580,3 +580,19 @@ impl G {
         l
     }
 }
+
+/// Where a `derive` of the type whose name is at `q` names trait `name`: rustc says that calls in what it wrote are there. `q` if that is not found.
+pub fn derive_at(g: &G, q: u32, name: u32) -> u32 {
+    let mut p = q;
+    while !matches!(g.tok(p - 1) & 63, k::RB | k::SEMI | k::LC | k::RC | k::NTO | k::EOF) { p -= 1; if q - p > 12 { return q; } }
+    while g.tok(p - 1) & 63 == k::RB {
+        let (end, mut d) = (p - 1, 0);
+        loop { p -= 1; match g.tok(p) & 63 { k::RB => d += 1, k::LB => d -= 1, k::EOF => return q, _ => {} } if d == 0 { break; } }
+        if g.tok(p - 1) != k::HASH { return q; }
+        if matches!(g.tok(p + 1), t if t & 63 == k::IDENT && matches!(g.name(t >> 6), "derive" | "cfg_attr")) {
+            if let Some(mut x) = (p + 2..end).find(|x| g.tok(*x) == tok(k::IDENT, name) && matches!(g.tok(*x + 1) & 63, k::COMMA | k::RP)) { while g.tok(x - 1) == k::PATH { x -= 1; if g.tok(x - 1) & 63 == k::IDENT { x -= 1; } } return x; }
+        }
+        p -= 1;
+    }
+    q
+}

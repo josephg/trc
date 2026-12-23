@@ -582,6 +582,7 @@ impl<'g> Fx<'g> {
         let ad = g.adts[ai as usize];
         self.p = fun.sig + 1;
         let tr = g.timpls[(fun.tr & !IMPLF) as usize].tr;
+        if g.loud { self.st = crate::attr::derive_at(g, fun.sig, g.traits[tr as usize].name); }
         let l = LANGS.iter().enumerate().position(|(i, _)| self.g.lang[i] == tr && i >= La::EQ as usize).unwrap() as u32;
         let one = |s: &mut Self, i: usize| { let e = s.deref(E::new(ptys[i], pls[i])); s.base(e) };
         let is = |x: La| l == x as u32;
