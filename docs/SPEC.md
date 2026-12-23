@@ -852,6 +852,7 @@ Design and reasons: docs/design/async.md. From edition 2018. `async { .. }`, `as
 | Borrow checking | A per-fn analysis on an IR that parallelises trivially. It will add time to a real compiler; benchmark conclusions should allow for that. |
 | Items in fn bodies, `const fn` | Each rare (≤ 2.4 per kLOC) or a small desugaring. |
 | Incremental builds, debug info | not there yet. Several crates: docs/design/crates.md. |
+| Very large fns | "function too large" on arm64 if a conditional jump goes further than 1 MB, on wasm from 7.6 MB of code or 50,000 locals on. Each exit of a fn drops all that is alive by itself, so 800 variables with destructors and a `?` after each are too many for arm64; rustc shares that code. |
 
 ## 13. Representativeness
 
