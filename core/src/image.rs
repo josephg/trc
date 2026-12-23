@@ -227,7 +227,7 @@ pub fn save(g: &G, base: Option<&Arc<Image>>, threads: usize) -> &'static mut [u
     let ends = |i: usize| info.cuts.iter().map(|c| if i == 0 { c[1] as usize + PAD } else { (c[2] + c[3]) as usize + 2 }).chain(info.files.iter().map(|f| if i == 0 { f.2 as usize + PAD } else { 0 })).chain(base.map(|b| if i == 0 { b.head.text } else { b.head.toks } as usize)).max().unwrap_or(0).next_multiple_of(PAGE);
     let mut h = Head { magic: MAGIC, compiler: ID, target: g.target.id as u64, size: 0, sum: 0, info: (0, 0), secs: (0, 0), symtab: (0, 0), keys: (0, 0), names: (0, 0), types: (0, 0), parts: [0; 16], patches: (0, 0), nth: below.len() as u64, bound: [g.modules.len() as u64, g.traits.len() as u64, g.tys.len() as u64], key0: 0, nsym: nsym as u64, text: ends(0) as u64, toks: ends(1) as u64, // Those of the next one begin at a page, so that only tables share pages.
         mactext: (mactext + 1).next_multiple_of(ALIGN) as u64, xnext: ((xnext * 4 + 256).next_multiple_of(ALIGN) / 4) as u64,
-        flags: (*g.dr && g.core.0 != *g.root) as u64 | ((*g.dr || g.base.dr) as u64) << 9 | (*g.hc as u64) << 1 | (*g.adtb as u64) << 2 | (macs as u64) << 3 | (*g.mac.core as u64) << 4 | (g.externs() as u64) << 5 | (g.packed.load(Relaxed) as u64) << 6 | (g.owned.load(Relaxed) as u64) << 7 | (*g.mac.procs as u64) << 8, hsum: 0, mtime: 0 };
+        flags: (*g.dr && g.core.0 != *g.root) as u64 | ((*g.dr || g.base.dr) as u64) << 9 | (*g.hc as u64) << 1 | (*g.adtb as u64) << 2 | (macs as u64) << 3 | (*g.mac.core as u64) << 4 | (g.externs() as u64) << 5 | (g.packed.load(Relaxed) as u64) << 6 | (g.owned.load(Relaxed) as u64) << 7 | (*g.mac.procs as u64) << 8 | ((g.core.0 != *g.root && g.syms.raws.load(Relaxed)) as u64) << 10, hsum: 0, mtime: 0 };
     // The images whose tables are taken over. Each has its last crates again, 1 2 1 4 1 2 1 8 .. of them: so there are few tables to ask, and each crate is in few.
     let over: Vec<&Image> = base.map_or(vec![], |b| b.tables().into_iter().take_while(|m| m.head.nth > h.nth - lowbit(h.nth)).collect());
     h.key0 = over.last().or(base.map(|b| &**b).as_ref()).map_or(0, |m| if over.is_empty() { m.head.nsym } else { m.head.key0 });
@@ -412,7 +412,7 @@ impl Image {
         while let Some(r) = l.n() { let (at, n) = (l.n().unwrap() as usize, l.n().unwrap() as usize); let (a, b) = l.0.split_at(n); l.0 = b; unsafe { std::ptr::copy_nonoverlapping(a.as_ptr(), to[r as usize].add(at), n); } }
         let tables = self.tables();
         g.syms.get_mut().stand_on(h.nsym as usize, tables.iter().map(|m| m.syms()).collect());
-        g.syms.macs.store(h.flags & 8 != 0, Relaxed);
+        g.syms.macs.store(h.flags & 8 != 0, Relaxed); g.syms.raws.store(h.flags & 1024 != 0, Relaxed);
         g.names.get_mut().stand_on(tables.iter().map(|m| { let t: &[NameSlot] = list(cut(m.map, m.head.names)); (t.as_ptr(), t.len() - 1, m.head.bound.map(|b| b as u32)) }).collect());
         g.tymap.stand_on(tables.iter().map(|m| m.types()));
         (*g.dr.get_mut(), *g.hc.get_mut(), *g.adtb.get_mut(), *g.mac.core.get_mut(), *g.has_externs.get_mut()) = (h.flags & 1 != 0, h.flags & 2 != 0, h.flags & 4 != 0, h.flags & 16 != 0, h.flags & 32 != 0);
