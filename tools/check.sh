@@ -17,6 +17,7 @@ M=$(cd "$(git rev-parse --git-common-dir 2>/dev/null || echo .git)/.." 2>/dev/nu
 if [ $pgo ]; then D=$PWD/target/pgo/core/derust-pgo; tools/pgo.sh || exit 1; else
 (cd core && cargo build --release 2>&1 | grep -E '^(error|warning: unused)' -A9) && { echo BUILD FAILED; exit 1; }; fi
 cp $D $T/derust && D=$T/derust # a build meanwhile does no harm
+(cd core && cargo test 2>&1) > $T/unit || { grep -E '^error|panicked|FAILED' -A5 $T/unit | head -20; touch $T/bad; }; echo "unit tests: $(sed -n 's/^test result: //p' $T/unit)"
 tests/asserts.sh --build || exit 1 # before the limit on CPU time
 # need WHAT AT-LEAST LIST.. : is the list complete?
 need() { [ $(($# - 2)) -ge $2 ] || { echo "$1: only $(($# - 2)) tests, there were $2"; touch $T/bad; }; }
@@ -28,7 +29,7 @@ for f in "${all[@]}" "${big[@]}" "${bad[@]}" "${cuts[@]}"; do [ -s $f ] || { ech
 # Every directory of tests must be in a list above or be named here, as what has a line of its own below (tests/upstream: tools/upstream.py).
 own=" $(echo spec_{files,privacy,cfg}{,_err} spec_{closures,drop,macros,traits}_err) crates crates_err cargo upstream "
 for d in tests/*/; do d=${d%/}; [[ $own = *" ${d#tests/} "* ]] || printf '%s\n' "${all[@]}" "${bad[@]}" | grep -q "^$d/" || { echo "$d is run by nobody"; touch $T/bad; }; done
-need rejects 2255 "${bad[@]}"; need tests 728 "${here[@]}"; need wasm 714 "${wasm[@]}"; need cuts 585 "${cuts[@]}"
+need rejects 2255 "${bad[@]}"; need tests 746 "${here[@]}"; need wasm 732 "${wasm[@]}"; need cuts 585 "${cuts[@]}"
 # One after the other, each on several cores: at most $JOBS programs at once, none with more than 20 s of CPU time (HANDOVER, "Keeping the machine alive").
 export JOBS=${JOBS:-4}; ulimit -t 20
 tests/target.sh $D $host "${here[@]}" || touch $T/bad

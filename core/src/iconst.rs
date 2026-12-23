@@ -443,7 +443,9 @@ impl Fx<'_> {
         let mark = self.undo.len();
         let mut hid: Vec<(u32, u32)> = vec![];
         for i in 0..mark { let n = self.undo[i].0; if n as usize != mac && !hid.iter().any(|h| h.0 == n) { hid.push((n, replace(&mut self.scope[n as usize], 0))); } }
+        let prom = (replace(&mut self.prom, one), take(&mut self.over));
         let (ty, known) = self.const_expr(want, one, !one);
+        let over = replace(&mut self.over, prom.1); self.prom = prom.0;
         let ty = if one { ty } else { want };
         for (n, v) in hid { self.scope[n as usize] = v; }
         let plain = known.filter(|_| !self.gener && self.b.insts.iter().all(|i| i.op == op::NOP));
@@ -455,9 +457,10 @@ impl Fx<'_> {
         (self.block_start, self.last_call, self.last_side, self.dead, self.div, self.nostruct, (self.cmode, self.kctx), self.holes, self.cold, self.cmut) = flow;
         self.unal.truncate(up.5);
         (self.incl, self.fast, self.vbase, self.dr, self.d) = (up.0, up.1, up.2, up.3, up.4);
+        if over && !self.dead { self.raw(op::TRAP, 0, 0, 0, 0); self.dead = true; }
         if let Some(v) = plain { self.pool.push(body); return E::new(ty, S(self.imm(v))); }
         let np = self.psc.len() as u32;
-        let c = g.consts.extend(&[Konst { name: s::UNDERSCORE, module: self.module, self_ty: NONE, tok: tk, ty: NONE, state: 1, kind: 0, unsaf: false, val: 0, obj: 0, scalar: false, holds: 0, import: 0, igt: 0, tr: 0, np, b0: 0, nb: 0, vis: 0 }]);
+        let c = g.consts.extend(&[Konst { name: if one { s::REF } else { s::UNDERSCORE }, module: self.module, self_ty: NONE, tok: tk, ty: NONE, state: 1, kind: 0, unsaf: false, val: 0, obj: 0, scalar: false, holds: 0, import: 0, igt: 0, tr: 0, np, b0: 0, nb: 0, vis: 0 }]);
         self.iconsts.push(IConst { c, ty, tok: tk, body, off, cmut });
         let l: Vec<Ty> = (0..np).map(|i| t::PARAM0 + i).collect();
         let a = self.intern_tuple(&l);
@@ -465,6 +468,10 @@ impl Fx<'_> {
         self.roots.push((r, ty));
         E::new(ty, L(r, 0))
     }
+    /// An operator on numbers that are known overflows, in a constant.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn fails(&mut self) { if !self.prom { self.err("constant evaluation overflows or panics"); } self.over = true; }
     /// Types are known now. Those outside of generic fns get their values, the others are kept for the instances.
     #[cold]
     #[inline(never)]

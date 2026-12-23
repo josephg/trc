@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""dropfuzz.py --cc COMPILER [-n COUNT] [-s SEED] [-j JOBS] [--tmp DIR] [--keep] [--let-else] [--core] [--labels] [--edition E]
+"""dropfuzz.py --cc COMPILER [-n COUNT] [-s SEED] [-j JOBS] [--tmp DIR] [--keep] [--let-else] [--core] [--labels] [--box] [--edition E]
 Random programs about what is dropped when: moves of variables and their parts, conditional initialisation, temporaries, patterns,
 closures, and every way out of a scope. All are accepted by rustc, whose output is compared with that of COMPILER."""
 import argparse, copy, os, random, signal, subprocess, sys, tempfile
@@ -55,6 +55,14 @@ READS = {'D': [('0', 'i32')], 'P': [('a', 'D'), ('b', 'D')], 'O': [('d', 'D'), (
 PARTS = {'P': [('a', 'D'), ('b', 'D')], '(D, P)': [('0', 'D'), ('1', 'P')], 'G<D>': [('x', 'D'), ('y', 'D')], 'G<P>': [('x', 'P'), ('y', 'D')], 'G<(D, P)>': [('x', '(D, P)'), ('y', 'D')]}
 TYPES = ['D', 'D', 'D', 'P', 'P', '(D, P)', 'G<D>', 'G<P>', 'G<(D, P)>', 'O', 'H<P>', 'E', 'E', 'Opt<D>', 'Opt<P>', '[D; 2]']
 
+# With --box: out of a box its content can be moved, whole or in parts.
+BOX_HEAD = '''impl<T: Val> Val for Box<T> { fn v(&self) -> i32 { (**self).v() } fn me(self) -> Box<T> { if self.v() > 60 { return Box::new((*self).me()); } self } }
+trait Any_ { fn w(&self) -> i32; fn eaten(self: Box<Self>) -> i32; }
+impl<T: Val> Any_ for T { fn w(&self) -> i32 { self.v() } fn eaten(self: Box<Self>) -> i32 { let x = *self; x.v() } }
+fn dy<'a, T: Val + 'a>(b: Box<T>) -> i32 { let d: Box<dyn Any_ + 'a> = b; if c() { d.eaten() } else { d.w() } }
+'''
+BOXED = ['P', '(D, P)', 'G<D>']
+BOX = False
 CORE = False # `for` over iterators, `?`: with our core
 LABELS = False # labelled blocks
 LET_ELSE = False # without it, a seed means the same program as before
@@ -129,6 +137,7 @@ class Gen:
         if ty[:4] == 'Opt<': return f'none::<{ty[4:-1]}>()' if s.p(.3) else 'Opt::Some(%s)' % e(ty[4:-1])
         if ty == '[D; 2]': return '[%s, %s]' % (e('D'), e('D'))
         if ty[:6] in ('Result', 'Option'): t = ty[7:-1] if ty[0] == 'O' else ty[7:-4]; return ('Some(%s)' if ty[0] == 'O' else 'Ok(%s)') % e(t)
+        if ty[:4] == 'Box<': return 'Box::new(%s)' % e(ty[4:-1])
         if ty == '()': return '()'
         if ty == 'i32': return str(n)
         raise Exception(ty)
@@ -167,6 +176,9 @@ class Gen:
             if s.tries and s.p(.7): x = s.expr(ty, d - 1); return '%s?' % ('res(%s, %d)' % (x, s.fresh()) if s.tries[0] == 'R' else f'opt({x})') if not s.dead else x
             return s.try_(ty, d)
         if LABELS and ty != '()' and s.p(.2): return '(%s)' % s.labelled(ty, d)
+        if BOX and ty in BOXED and s.p(.25):
+            l = s.places(f'Box<{ty}>')
+            return '(*%s)' % (s.move(s.pick(l)[0]) if l and s.p(.8) else s.expr(f'Box<{ty}>', d - 1))
         k = s.r.random()
         l = s.places(ty)
         if l and k < .35: return s.move(s.pick(l)[0])
@@ -184,6 +196,7 @@ class Gen:
     def arg(s, ty, d): return s.expr(ty, d - 1)
     def leaf(s, ty):
         n = s.fresh()
+        if ty[:4] == 'Box<': return 'Box::new(%s)' % s.leaf(ty[4:-1])
         if ty[:6] == 'Option': return s.pick(['None', 'Some(%s)' % s.leaf(ty[7:-1])])
         if ty[:6] == 'Result': return s.pick(['Err(D(%d)%s)' % (n, '.into()' if ty[-2] == 'W' else ''), 'Ok(%s)' % s.leaf(ty[7:-4])])
         return {'D': f'mk({n})', 'P': f'P {{ a: mk({n}), b: D({n + 500}) }}', '(D, P)': f'(D({n}), P {{ a: mk({n + 500}), b: D(0) }})', 'O': f'O {{ d: mk({n}), e: P {{ a: D(1), b: D(2) }} }}',
@@ -208,6 +221,7 @@ class Gen:
         return s.pick(o)
     def scalar(s, d):
         """An `i32` from temporaries."""
+        if BOX and s.p(.15): return 'dy(%s)' % s.expr('Box<%s>' % s.pick(BOXED), d - 1)
         t = s.pick(TYPES); k = s.r.random()
         if k < .3:
             l = s.places()
@@ -239,7 +253,7 @@ class Gen:
         """An irrefutable pattern; binds by value, by reference, or not at all."""
         k = s.r.random()
         if nob: return '_'
-        if ty in PARTS and k < .6 and d > 0:
+        if ty in PARTS and ty[:3] != 'Box' and k < .6 and d > 0:
             ps = PARTS[ty]
             if ty[0] == '(': return '(%s, %s)' % tuple(s.pat(t, d - 1, refs) for _, t in ps)
             l = [f'{f}: {s.pat(t, d - 1, refs)}' for f, t in ps if not s.p(.2)]
@@ -441,7 +455,7 @@ class Gen:
         return f'fn {name}({", ".join(ps)}) -> {s.ret} {{\n    ' + '\n    '.join(body + [t]) + '\n}\n', ', '.join(calls)
 
 def program(seed):
-    g = Gen(seed); out = HEAD + CORE_HEAD * CORE; main = ''
+    g = Gen(seed); out = HEAD + CORE_HEAD * CORE + BOX_HEAD * BOX; main = ''
     for i in range(4):
         f, a = g.fn(f'f{i}'); out += f
         main += f'    let mut i = 0; while i < 12 {{ unsafe {{ SEED = i * 77 + {i}; }} ch(10); sink(f{i}({a})); i += 1; }}\n'
@@ -479,9 +493,13 @@ if __name__ == '__main__':
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--cc', required=True); p.add_argument('-n', type=int, default=100); p.add_argument('-s', type=int, default=0); p.add_argument('-j', type=int, default=3)
     p.add_argument('--tmp', default='/tmp/dropfuzz'); p.add_argument('--keep', action='store_true'); p.add_argument('-v', action='store_true'); p.add_argument('--let-else', action='store_true', help='with `let .. else`'); p.add_argument('--core', action='store_true', help='with `for` over iterators and `?`')
-    p.add_argument('--labels', action='store_true', help='with labelled blocks'); p.add_argument('--edition', default='2021')
+    p.add_argument('--box', action='store_true', help='with `Box`'); p.add_argument('--labels', action='store_true', help='with labelled blocks'); p.add_argument('--edition', default='2021')
     p.add_argument('--target', default='', help='for rustc and COMPILER; default: the host')
-    a = p.parse_args(); setup(a); LET_ELSE = a.let_else; LABELS = a.labels; CORE = a.core; os.makedirs(a.tmp, exist_ok=True); a.cc = os.path.abspath(a.cc)
+    a = p.parse_args(); setup(a); LET_ELSE = a.let_else; LABELS = a.labels; CORE = a.core; BOX = a.box
+    if BOX:
+        TYPES += [f'Box<{t}>' for t in BOXED]
+        for l in (READS, PARTS): l.update({f'Box<{t}>': l[t] for t in BOXED})
+    os.makedirs(a.tmp, exist_ok=True); a.cc = os.path.abspath(a.cc)
     count = {}
     with ThreadPoolExecutor(a.j) as ex:
         for seed, (k, msg) in ex.map(lambda s: one(a, s), range(a.s, a.s + a.n)):

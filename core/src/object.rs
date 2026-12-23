@@ -328,8 +328,8 @@ impl G {
         }
         None
     }
-    /// The slot for calls of `dyn` type `t`, by reference.
-    pub fn call_slot(&self, t: Ty) -> u32 { self.slots(self.dyn_ref(t, t).unwrap()).iter().position(|s| matches!(s, Slot::Call(FNMUT, _))).unwrap() as u32 + 3 }
+    /// The slot for calls of `dyn` type `t`, by reference; those of `dyn FnOnce`, which only a box can hold, drop it too.
+    pub fn call_slot(&self, t: Ty) -> u32 { let l = self.slots(self.dyn_ref(t, t).unwrap()); let at = |w| l.iter().position(|s| matches!(s, Slot::Call(tr, _) if *tr == w)); at(FNMUT).or_else(|| at(FNONCE)).unwrap() as u32 + 3 }
     /// The code to call a value of type `t` by its address, and if `once` to drop it.
     fn shared(&self, t: Ty, once: bool, depth: u32) -> u32 {
         let direct = mods(t) == 0 && matches!(self.tys[t as usize], Tk::Closure(c, _) if { let c = &self.clos[c as usize]; c.ncaps != 0 && (!once || c.kind == 1 || !self.needs_drop(t)) });
@@ -575,6 +575,14 @@ impl Fx<'_> {
         let g = self.g;
         if let Some(r) = self.coerce_refs(e, to, from) { return r; }
         let (a, b) = (self.der(from).1, self.der(to).1);
+        // Where only the target is an object, rustc settles for making one, whether that can be done or not. But `*const` is not coerced to `*mut`.
+        let (mut x, mut y) = (self.sh(a), self.sh(b));
+        while self.der(from).0 == MPTR || self.der(to).0 == CPTR {
+            if self.dynamic(y) && !self.dynamic(x) && !self.is_var(x) { fail(self.p - 1, format!("the trait bound `{}: {}` is not satisfied, or its size cannot be known", self.tn(x), self.tn(y).trim_start_matches("dyn "))); }
+            if self.adt_of(x).is_none() || self.adt_of(x) != self.adt_of(y) { break; }
+            let (Some(p), Some(q)) = (self.last_ty(x), self.last_ty(y)) else { break };
+            (x, y) = (p, q);
+        }
         let (a, b) = (self.end_ty(a), self.end_ty(b));
         if self.is_var(a) || self.is_var(b) { return e.typed(to); }
         let len = |s: &Self, t: Ty| t == t::STR || mods(t) == 0 && matches!(s.lk(t), Lt::Slice(_));
@@ -589,15 +597,18 @@ impl Fx<'_> {
     /// What a value of type `t` ends in: of a struct, the last field of the last field and so on.
     pub(super) fn end_ty(&mut self, t: Ty) -> Ty {
         let mut t = self.sh(t);
-        loop {
-            let (d, s, n) = match if mods(t) != 0 { return t } else { self.lk(t) } { Lt::App(d, s, n) => (d, s, n), _ => match self.adt_of(t) { Some(d) => (d, 0, 0), None => return t } };
-            let x = self.g.adts[d as usize].tail;
-            if x == t::UNIT { return t; }
-            let gv = self.ltl.len() as u32;
-            for i in 0..n { let a = self.telem(t, s, i); self.ltl.push(a); }
-            let x = self.inst(x, gv);
-            t = self.sh(x);
-        }
+        while let Some(x) = self.last_ty(t) { t = x; }
+        t
+    }
+    /// Of a struct that may end in a type without a size, the last field's type.
+    fn last_ty(&mut self, t: Ty) -> Option<Ty> {
+        let (d, s, n) = match if mods(t) != 0 { return None } else { self.lk(t) } { Lt::App(d, s, n) => (d, s, n), _ => (self.adt_of(t)?, 0, 0) };
+        let x = self.g.adts[d as usize].tail;
+        if x == t::UNIT { return None; }
+        let gv = self.ltl.len() as u32;
+        for i in 0..n { let a = self.telem(t, s, i); self.ltl.push(a); }
+        let x = self.inst(x, gv);
+        Some(self.sh(x))
     }
     /// A method called `name` whose `self` is a value of type `c`, or a reference to one, and is written as something else than `Self`, `&Self` or `&mut Self`; and its `Self`.
     #[cold]
@@ -674,7 +685,7 @@ impl Fx<'_> {
     /// Is there a pointer in `f` that gets other metadata where it is to become `w`?
     #[cold]
     #[inline(never)]
-    fn differs(&mut self, w: Ty, f: Ty) -> bool {
+    pub(super) fn differs(&mut self, w: Ty, f: Ty) -> bool {
         let (w, f) = (self.sh(w), self.sh(f));
         if mods(w) != 0 && mods(f) != 0 {
             let (w, f) = (self.der(w).1, self.der(f).1);
@@ -750,13 +761,17 @@ impl Fx<'_> {
         let me = mk(LOC, me);
         // Through references as far as they go; the last step finds the object, if it is one.
         let (mut at, mut u) = (E::new(t, L(me, 0)), t);
-        while mods(u) != 0 { at = self.deref(at); u = g.deref(u).1; }
+        // A box whose call drops what is in it is left with memory to free.
+        let eaten = g.is_box(t) && g.consumed(t);
+        loop {
+            if mods(u) != 0 { at = self.deref(at); u = g.deref(u).1; } else if g.is_box(u) { at = self.unbox(at, u); u = g.boxed(u); if eaten { break; } } else { break; }
+        }
         let f = match at.v() { F(p, m) => { let t0 = self.pos(); self.args.push((p, t0)); self.args.push((m, t0)); FCALLM } _ => { let S(p) = self.addr_of(at) else { unreachable!() }; let t0 = self.pos(); self.args.push((p, t0)); FCALL } };
         self.pass_args(&l[1..], &pls[1..]);
         self.b.gcalls.push((f, self.b.gargs.len() as u32, 1)); self.b.gargs.push(u);
         let d = self.rdst;
         let e = self.emit_call(GENF | (self.b.gcalls.len() as u32 - 1), ret, base, d, 1);
-        if once { self.drop_callee(t, me); }
+        if eaten { let i = g.intern_app(g.lang[La::MANUALLY as usize], &[u]); let b = g.intern_app(g.lang[La::BOX as usize], &[i]); self.drop_callee(b, me); } else if once { self.drop_callee(t, me); }
         if !self.dead { self.ret_(e); }
         self.pls = pls;
         self.finish()

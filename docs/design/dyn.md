@@ -92,11 +92,16 @@ Each is mergeable, with tests against rustc on all three targets.
    - `dyn Fn*`: slot 3 takes the address of the value, calls it and drops it (`FONCE`); slot 4 serves `FnMut` and `Fn`. Closures with captures go in directly, all other callables through a shim (`FSHIM`).
    - Size, alignment and drop of a type that ends in an object are fns of the instance (`with_meta`), called with the metadata.
    - Which traits have objects is checked where the text names the type, once per shape, as soon as the signatures are known (`check_shape`).
-4. `Unsize`, `CoerceUnsized`, `DispatchFromDyn`, other types of `self`. **Built**, but for by-value `self`, which waits for `Box<dyn FnOnce()>`:
+4. `Unsize`, `CoerceUnsized`, `DispatchFromDyn`, other types of `self`. **Built**:
    - A bit in `Adt.repr` (`COERCE`) says that a struct has an impl of `CoerceUnsized`; then two of its instances are compared field by field (`differs`), so the impl's bounds need not be solved in bodies.
    - `T: Unsize<U>` as a bound is answered by `G::unsizes`, for known types only. Missing: a coercion that rests on such a bound of a parameter.
    - Types of `self` other than `Self`, `&Self`, `&mut Self` are rare: a bit in the name table (`ODD`) sends calls of such methods to `probe`. A struct as receiver is an address, the vtable is the second word there (`cg::AGGR`).
-5. `Box<dyn A>` and then `fmt`, as far as real files of core need it.
+5. `Box<dyn A>`. **Built**; `fmt` comes with the real files of core:
+   - `Box<T>` is a struct of the library as in alloc, found by `#[lang = "owned_box"]`. `*b` is not `Deref::deref` but the place behind the pointer (`Fx::unbox`), so it can be moved out of, borrowed in part and written anew.
+   - What it owns is tracked like a field, under the path `CONTENT`. `Drop for Box` only frees; while the content is there, `BoxDrop::whole` drops it and then frees.
+   - Closures capture the box, not what is behind it, if they move (`Step::Deref`), as rustc does.
+   - `Box<dyn FnOnce()>`: a call loads the slot `FONCE`, which takes the address of the value and drops it, and then frees the memory (as `Box<ManuallyDrop<..>>`).
+   - Bodies without a type that needs dropping pay little: tracking is on if the text of the program has the word `Box` or a crate has an active `Drop` (3.8% more instructions on r100, 4.9% on k100, only then).
 
 ## Risks
 - **Two readings must agree** on types and errors. The second only runs if the first passed, and an error in it is a bug of ours. Closures in a body are entered once per reading; the second needs its own.
