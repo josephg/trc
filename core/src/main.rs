@@ -905,8 +905,10 @@ fn same_bounds(g: &'static G, fx: &mut fx::Fx, a: &Adt, im: &TImpl) {
     fx.enter_wf(a.b0, a.nb, None, a.tok - 1);
     for b in g.bounds.slice(im.b0 as usize, im.nb as usize) { let t = g.subst(b.args, &to); let t = fx.nz(t); fx.demand(b.tr, t, im.tok); }
 }
+/// What sorts without allocating: the guards in it do part of the work.
+const SORTS: &[&str] = &["sort_unstable", "sort_unstable_by", "sort_unstable_by_key", "select_nth_unstable", "select_nth_unstable_by", "select_nth_unstable_by_key"];
 /// The types of core with a `Drop`, and names of which one must occur in a program that gets hold of a value of one.
-const HOLDS: &[(&str, &[&str])] = &[("Box", &["Box"]), ("Waker", &["Waker", "waker"]), ("LocalWaker", &["LocalWaker", "local_waker"]), ("BorrowRef", &["RefCell"]), ("BorrowRefMut", &["RefCell"]), /* forgotten in the fn that has it, unless that panics */ ("PoisonOnPanic", &[])];
+const HOLDS: &[(&str, &[&str])] = &[("Box", &["Box"]), ("Waker", &["Waker", "waker"]), ("LocalWaker", &["LocalWaker", "local_waker"]), ("BorrowRef", &["RefCell"]), ("BorrowRefMut", &["RefCell"]), ("CopyOnDrop", SORTS), ("GapGuard", SORTS), ("GapGuardRaw", SORTS), /* forgotten in the fn that has it, unless that panics */ ("PoisonOnPanic", &[])];
 /// Notes in the definition of `ty` that impl `id` is its `Drop`. That must be for all types of the kind.
 fn drop_impl(g: &'static G, ty: Ty, id: u32, np: u32, im: &Impl) {
     let a = match if mods(ty) == 0 { g.tys[ty as usize] } else { Tk::Prim } { Tk::Struct(a) | Tk::Enum(a) | Tk::App(a, ..) => a, _ => fail(im.ty_tok, "the `Drop` trait may only be implemented for local structs and enums") };

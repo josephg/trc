@@ -2566,7 +2566,7 @@ type UnsafeBytesToStr = for<'a> fn(&'a [u8]) -> &'a str;
 const UnsafeBytesToStr: UnsafeBytesToStr = |s| unsafe { from_utf8_unchecked(s) };
 use self::pattern::{DoubleEndedSearcher, Pattern, ReverseSearcher, Searcher};
 use crate::hint::assert_unchecked;
-use crate::ops::Range;
+use crate::range::Range;
 use crate::slice::{self, SliceIndex};
 use crate::mem;
 pub use converts::{from_raw_parts, from_raw_parts_mut};
@@ -5364,7 +5364,7 @@ mod traits {
 use super::ParseBoolError;
 use crate::intrinsics::unchecked_sub;
 use crate::slice::SliceIndex;
-use crate::{ops, ops as range};
+use crate::{ops, range};
 impl<I> ops::Index<I> for str
 where
     I: SliceIndex<str>,
@@ -5412,8 +5412,7 @@ type Output = str;
     }
 }
 #[inline]
-const fn check_range(slice: &str, range: crate::ops::Range<usize>) -> bool {
-    let crate::ops::Range { start, end } = range;
+const fn check_range(slice: &str, start: usize, end: usize) -> bool {
     let bytes = slice.as_bytes();
     if start > end || end > slice.len() {
         return false;
@@ -5430,7 +5429,7 @@ unsafe impl SliceIndex<str> for range::Range<usize> {
 type Output = str;
 #[inline]
     fn get(self, slice: &str) -> Option<&Self::Output> {
-        if check_range(slice, self) {
+        if check_range(slice, self.start, self.end) {
             Some(unsafe { &*self.get_unchecked(slice) })
         } else {
             None
@@ -5438,7 +5437,7 @@ type Output = str;
     }
 #[inline]
     fn get_mut(self, slice: &mut str) -> Option<&mut Self::Output> {
-        if check_range(slice, self) {
+        if check_range(slice, self.start, self.end) {
             Some(unsafe { &mut *self.get_unchecked_mut(slice) })
         } else {
             None
@@ -5488,7 +5487,7 @@ type Output = str;
     }
 #[inline]
     fn index_mut(self, slice: &mut str) -> &mut Self::Output {
-        if check_range(slice, self) {
+        if check_range(slice, self.start, self.end) {
             unsafe { &mut *self.get_unchecked_mut(slice) }
         } else {
             super::slice_error_fail(slice, self.start, self.end)
@@ -5612,6 +5611,51 @@ type Output = str;
         }
     }
 }
+unsafe impl SliceIndex<str> for range::RangeFrom<usize> {
+type Output = str;
+#[inline]
+    fn get(self, slice: &str) -> Option<&Self::Output> {
+        if slice.is_char_boundary(self.start) {
+            Some(unsafe { &*self.get_unchecked(slice) })
+        } else {
+            None
+        }
+    }
+#[inline]
+    fn get_mut(self, slice: &mut str) -> Option<&mut Self::Output> {
+        if slice.is_char_boundary(self.start) {
+            Some(unsafe { &mut *self.get_unchecked_mut(slice) })
+        } else {
+            None
+        }
+    }
+#[inline]
+    unsafe fn get_unchecked(self, slice: *const str) -> *const Self::Output {
+        let len = (slice as *const [u8]).len();
+        unsafe { (self.start..len).get_unchecked(slice) }
+    }
+#[inline]
+    unsafe fn get_unchecked_mut(self, slice: *mut str) -> *mut Self::Output {
+        let len = (slice as *mut [u8]).len();
+        unsafe { (self.start..len).get_unchecked_mut(slice) }
+    }
+#[inline]
+    fn index(self, slice: &str) -> &Self::Output {
+        let (start, end) = (self.start, slice.len());
+        match self.get(slice) {
+            Some(s) => s,
+            None => super::slice_error_fail(slice, start, end),
+        }
+    }
+#[inline]
+    fn index_mut(self, slice: &mut str) -> &mut Self::Output {
+        if slice.is_char_boundary(self.start) {
+            unsafe { &mut *self.get_unchecked_mut(slice) }
+        } else {
+            super::slice_error_fail(slice, self.start, slice.len())
+        }
+    }
+}
 unsafe impl SliceIndex<str> for ops::RangeInclusive<usize> {
 type Output = str;
 #[inline]
@@ -5657,6 +5701,33 @@ type Output = str;
         super::slice_error_fail(slice, start, end)
     }
 }
+unsafe impl SliceIndex<str> for range::RangeInclusive<usize> {
+type Output = str;
+#[inline]
+    fn get(self, slice: &str) -> Option<&Self::Output> {
+        ops::RangeInclusive::from(self).get(slice)
+    }
+#[inline]
+    fn get_mut(self, slice: &mut str) -> Option<&mut Self::Output> {
+        ops::RangeInclusive::from(self).get_mut(slice)
+    }
+#[inline]
+    unsafe fn get_unchecked(self, slice: *const str) -> *const Self::Output {
+        unsafe { ops::RangeInclusive::from(self).get_unchecked(slice) }
+    }
+#[inline]
+    unsafe fn get_unchecked_mut(self, slice: *mut str) -> *mut Self::Output {
+        unsafe { ops::RangeInclusive::from(self).get_unchecked_mut(slice) }
+    }
+#[inline]
+    fn index(self, slice: &str) -> &Self::Output {
+        ops::RangeInclusive::from(self).index(slice)
+    }
+#[inline]
+    fn index_mut(self, slice: &mut str) -> &mut Self::Output {
+        ops::RangeInclusive::from(self).index_mut(slice)
+    }
+}
 unsafe impl SliceIndex<str> for ops::RangeToInclusive<usize> {
 type Output = str;
 #[inline]
@@ -5684,6 +5755,33 @@ type Output = str;
         (0..=self.end).index_mut(slice)
     }
 }
+unsafe impl SliceIndex<str> for range::RangeToInclusive<usize> {
+type Output = str;
+#[inline]
+    fn get(self, slice: &str) -> Option<&Self::Output> {
+        (0..=self.last).get(slice)
+    }
+#[inline]
+    fn get_mut(self, slice: &mut str) -> Option<&mut Self::Output> {
+        (0..=self.last).get_mut(slice)
+    }
+#[inline]
+    unsafe fn get_unchecked(self, slice: *const str) -> *const Self::Output {
+        unsafe { (0..=self.last).get_unchecked(slice) }
+    }
+#[inline]
+    unsafe fn get_unchecked_mut(self, slice: *mut str) -> *mut Self::Output {
+        unsafe { (0..=self.last).get_unchecked_mut(slice) }
+    }
+#[inline]
+    fn index(self, slice: &str) -> &Self::Output {
+        (0..=self.last).index(slice)
+    }
+#[inline]
+    fn index_mut(self, slice: &mut str) -> &mut Self::Output {
+        (0..=self.last).index_mut(slice)
+    }
+}
 pub trait FromStr: Sized {
     type Err;
     fn from_str(s: &str) -> Result<Self, Self::Err>;
@@ -5696,6 +5794,75 @@ type Err = ParseBoolError;
             "true" => Ok(true),
             "false" => Ok(false),
             _ => Err(ParseBoolError),
+        }
+    }
+}
+unsafe impl SliceIndex<str> for ops::Range<usize> {
+    type Output = str;
+    #[inline]
+    fn get(self, slice: &str) -> Option<&Self::Output> {
+        if check_range(slice, self.start, self.end) {
+            Some(unsafe { &*self.get_unchecked(slice) })
+        } else {
+            None
+        }
+    }
+    #[inline]
+    fn get_mut(self, slice: &mut str) -> Option<&mut Self::Output> {
+        if check_range(slice, self.start, self.end) {
+            Some(unsafe { &mut *self.get_unchecked_mut(slice) })
+        } else {
+            None
+        }
+    }
+    #[inline]
+    unsafe fn get_unchecked(self, slice: *const str) -> *const Self::Output {
+        let slice = slice as *const [u8];
+        assert_unsafe_precondition!(
+            check_library_ub,
+            "str::get_unchecked requires that the range is within the string slice",
+            (
+                start: usize = self.start,
+                end: usize = self.end,
+                len: usize = slice.len()
+            ) => end >= start && end <= len,
+        );
+        unsafe {
+            let new_len = unchecked_sub(self.end, self.start);
+            slice.as_ptr().add(self.start).cast_slice(new_len) as *const str
+        }
+    }
+    #[inline]
+    unsafe fn get_unchecked_mut(self, slice: *mut str) -> *mut Self::Output {
+        let slice = slice as *mut [u8];
+        assert_unsafe_precondition!(
+            check_library_ub,
+            "str::get_unchecked_mut requires that the range is within the string slice",
+            (
+                start: usize = self.start,
+                end: usize = self.end,
+                len: usize = slice.len()
+            ) => end >= start && end <= len,
+        );
+        unsafe {
+            let new_len = unchecked_sub(self.end, self.start);
+            slice.as_mut_ptr().add(self.start).cast_slice(new_len) as *mut str
+        }
+    }
+    #[inline]
+    fn index(self, slice: &str) -> &Self::Output {
+        let (start, end) = (self.start, self.end);
+        match self.get(slice) {
+            Some(s) => s,
+            None => super::slice_error_fail(slice, start, end),
+        }
+    }
+    #[inline]
+    fn index_mut(self, slice: &mut str) -> &mut Self::Output {
+        if check_range(slice, self.start, self.end) {
+            unsafe { &mut *self.get_unchecked_mut(slice) }
+        } else {
+            super::slice_error_fail(slice, self.start, self.end)
         }
     }
 }
@@ -6474,6 +6641,808 @@ where
 fn bound(self) -> (OneSidedRangeBound, T) {
         (OneSidedRangeBound::EndInclusive, self.end)
     }
+}
+}
+pub mod range {
+use crate::fmt;
+use crate::hash::Hash;
+use crate::marker::Destruct;
+use core::ops::Bound::{self, Excluded, Included, Unbounded};
+pub use iter::RangeFromIter;
+pub use iter::RangeInclusiveIter;
+pub use iter::RangeIter;
+use crate::iter::Step;
+use crate::ops::{IntoBounds, OneSidedRange, OneSidedRangeBound, RangeBounds};
+pub use crate::ops::{RangeFull, RangeTo};
+#[lang = "RangeCopy"]
+#[derive(Copy, Hash)]
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct Range<Idx> {
+    pub start: Idx,
+    pub end: Idx,
+}
+impl<Idx: fmt::Debug> fmt::Debug for Range<Idx> {
+fn fmt(&self, fmt: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.start.fmt(fmt)?;
+        write!(fmt, "..")?;
+        self.end.fmt(fmt)?;
+        Ok(())
+    }
+}
+impl<Idx: Step> Range<Idx> {
+#[inline]
+    pub fn iter(&self) -> RangeIter<Idx> {
+        self.clone().into_iter()
+    }
+}
+impl<Idx: PartialOrd<Idx>> Range<Idx> {
+#[inline]
+    pub const fn contains<U>(&self, item: &U) -> bool
+    where
+        Idx: PartialOrd<U>,
+        U: ?Sized + PartialOrd<Idx>,
+    {
+        <Self as RangeBounds<Idx>>::contains(self, item)
+    }
+#[inline]
+    pub const fn is_empty(&self) -> bool
+    where
+        Idx: PartialOrd,
+    {
+        !(self.start < self.end)
+    }
+}
+impl<T> RangeBounds<T> for Range<T> {
+fn start_bound(&self) -> Bound<&T> {
+        Included(&self.start)
+    }
+fn end_bound(&self) -> Bound<&T> {
+        Excluded(&self.end)
+    }
+}
+impl<T> RangeBounds<T> for Range<&T> {
+fn start_bound(&self) -> Bound<&T> {
+        Included(self.start)
+    }
+fn end_bound(&self) -> Bound<&T> {
+        Excluded(self.end)
+    }
+}
+impl<T> IntoBounds<T> for Range<T> {
+fn into_bounds(self) -> (Bound<T>, Bound<T>) {
+        (Included(self.start), Excluded(self.end))
+    }
+}
+impl<T> From<Range<T>> for legacy::Range<T> {
+#[inline]
+    fn from(value: Range<T>) -> Self {
+        Self { start: value.start, end: value.end }
+    }
+}
+impl<T> From<legacy::Range<T>> for Range<T> {
+#[inline]
+    fn from(value: legacy::Range<T>) -> Self {
+        Self { start: value.start, end: value.end }
+    }
+}
+#[lang = "RangeInclusiveCopy"]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub struct RangeInclusive<Idx> {
+    pub start: Idx,
+    pub last: Idx,
+}
+impl<Idx: fmt::Debug> fmt::Debug for RangeInclusive<Idx> {
+fn fmt(&self, fmt: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.start.fmt(fmt)?;
+        write!(fmt, "..=")?;
+        self.last.fmt(fmt)?;
+        Ok(())
+    }
+}
+impl<Idx: PartialOrd<Idx>> RangeInclusive<Idx> {
+#[inline]
+    pub const fn contains<U>(&self, item: &U) -> bool
+    where
+        Idx: PartialOrd<U>,
+        U: ?Sized + PartialOrd<Idx>,
+    {
+        <Self as RangeBounds<Idx>>::contains(self, item)
+    }
+#[inline]
+    pub const fn is_empty(&self) -> bool
+    where
+        Idx: PartialOrd,
+    {
+        !(self.start <= self.last)
+    }
+}
+impl<Idx: Step> RangeInclusive<Idx> {
+#[inline]
+    pub fn iter(&self) -> RangeInclusiveIter<Idx> {
+        self.clone().into_iter()
+    }
+}
+impl<T> RangeBounds<T> for RangeInclusive<T> {
+fn start_bound(&self) -> Bound<&T> {
+        Included(&self.start)
+    }
+fn end_bound(&self) -> Bound<&T> {
+        Included(&self.last)
+    }
+}
+impl<T> RangeBounds<T> for RangeInclusive<&T> {
+fn start_bound(&self) -> Bound<&T> {
+        Included(self.start)
+    }
+fn end_bound(&self) -> Bound<&T> {
+        Included(self.last)
+    }
+}
+impl<T> IntoBounds<T> for RangeInclusive<T> {
+fn into_bounds(self) -> (Bound<T>, Bound<T>) {
+        (Included(self.start), Included(self.last))
+    }
+}
+impl<T> From<RangeInclusive<T>> for legacy::RangeInclusive<T> {
+#[inline]
+    fn from(value: RangeInclusive<T>) -> Self {
+        Self::new(value.start, value.last)
+    }
+}
+impl<T> From<legacy::RangeInclusive<T>> for RangeInclusive<T> {
+#[inline]
+    fn from(value: legacy::RangeInclusive<T>) -> Self {
+        assert!(
+            !value.exhausted,
+            "attempted to convert from an exhausted `legacy::RangeInclusive`"
+        );
+        let (start, last) = value.into_inner();
+        RangeInclusive { start, last }
+    }
+}
+#[lang = "RangeFromCopy"]
+#[derive(Copy, Hash)]
+#[derive(Clone, PartialEq, Eq)]
+pub struct RangeFrom<Idx> {
+    pub start: Idx,
+}
+impl<Idx: fmt::Debug> fmt::Debug for RangeFrom<Idx> {
+fn fmt(&self, fmt: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.start.fmt(fmt)?;
+        write!(fmt, "..")?;
+        Ok(())
+    }
+}
+impl<Idx: Step> RangeFrom<Idx> {
+#[inline]
+    pub fn iter(&self) -> RangeFromIter<Idx> {
+        self.clone().into_iter()
+    }
+}
+impl<Idx: PartialOrd<Idx>> RangeFrom<Idx> {
+#[inline]
+    pub const fn contains<U>(&self, item: &U) -> bool
+    where
+        Idx: PartialOrd<U>,
+        U: ?Sized + PartialOrd<Idx>,
+    {
+        <Self as RangeBounds<Idx>>::contains(self, item)
+    }
+}
+impl<T> RangeBounds<T> for RangeFrom<T> {
+fn start_bound(&self) -> Bound<&T> {
+        Included(&self.start)
+    }
+fn end_bound(&self) -> Bound<&T> {
+        Unbounded
+    }
+}
+impl<T> RangeBounds<T> for RangeFrom<&T> {
+fn start_bound(&self) -> Bound<&T> {
+        Included(self.start)
+    }
+fn end_bound(&self) -> Bound<&T> {
+        Unbounded
+    }
+}
+impl<T> IntoBounds<T> for RangeFrom<T> {
+fn into_bounds(self) -> (Bound<T>, Bound<T>) {
+        (Included(self.start), Unbounded)
+    }
+}
+impl<T> OneSidedRange<T> for RangeFrom<T>
+where
+    Self: RangeBounds<T>,
+{
+fn bound(self) -> (OneSidedRangeBound, T) {
+        (OneSidedRangeBound::StartInclusive, self.start)
+    }
+}
+impl<T> From<RangeFrom<T>> for legacy::RangeFrom<T> {
+#[inline]
+    fn from(value: RangeFrom<T>) -> Self {
+        Self { start: value.start }
+    }
+}
+impl<T> From<legacy::RangeFrom<T>> for RangeFrom<T> {
+#[inline]
+    fn from(value: legacy::RangeFrom<T>) -> Self {
+        Self { start: value.start }
+    }
+}
+#[lang = "RangeToInclusiveCopy"]
+#[derive(Copy, Clone, PartialEq, Eq, Hash)]
+pub struct RangeToInclusive<Idx> {
+    pub last: Idx,
+}
+impl<Idx: fmt::Debug> fmt::Debug for RangeToInclusive<Idx> {
+fn fmt(&self, fmt: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(fmt, "..=")?;
+        self.last.fmt(fmt)?;
+        Ok(())
+    }
+}
+impl<Idx: PartialOrd<Idx>> RangeToInclusive<Idx> {
+#[inline]
+    pub const fn contains<U>(&self, item: &U) -> bool
+    where
+        Idx: PartialOrd<U>,
+        U: ?Sized + PartialOrd<Idx>,
+    {
+        <Self as RangeBounds<Idx>>::contains(self, item)
+    }
+}
+impl<T> From<legacy::RangeToInclusive<T>> for RangeToInclusive<T> {
+fn from(value: legacy::RangeToInclusive<T>) -> Self {
+        Self { last: value.end }
+    }
+}
+impl<T> From<RangeToInclusive<T>> for legacy::RangeToInclusive<T> {
+fn from(value: RangeToInclusive<T>) -> Self {
+        Self { end: value.last }
+    }
+}
+impl<T> RangeBounds<T> for RangeToInclusive<T> {
+fn start_bound(&self) -> Bound<&T> {
+        Unbounded
+    }
+fn end_bound(&self) -> Bound<&T> {
+        Included(&self.last)
+    }
+}
+impl<T> RangeBounds<T> for RangeToInclusive<&T> {
+fn start_bound(&self) -> Bound<&T> {
+        Unbounded
+    }
+fn end_bound(&self) -> Bound<&T> {
+        Included(self.last)
+    }
+}
+impl<T> IntoBounds<T> for RangeToInclusive<T> {
+fn into_bounds(self) -> (Bound<T>, Bound<T>) {
+        (Unbounded, Included(self.last))
+    }
+}
+impl<T> OneSidedRange<T> for RangeToInclusive<T>
+where
+    Self: RangeBounds<T>,
+{
+fn bound(self) -> (OneSidedRangeBound, T) {
+        (OneSidedRangeBound::EndInclusive, self.last)
+    }
+}
+pub trait RangeIntersect<Rhs = Self>: Sized {
+    type Intersection;
+    fn intersect(self, rhs: Rhs) -> Self::Intersection;
+}
+impl<T> RangeIntersect for (Bound<T>, Bound<T>)
+where
+    T: Ord,
+{
+type Intersection = Self;
+#[inline]
+    fn intersect(self, rhs: Self) -> Self::Intersection {
+        let (self_start, self_end) = self;
+        let (other_start, other_end) = rhs;
+        let start = match (self_start, other_start) {
+            (Included(a), Included(b)) => Included(Ord::max(a, b)),
+            (Excluded(a), Excluded(b)) => Excluded(Ord::max(a, b)),
+            (Unbounded, Unbounded) => Unbounded,
+            (x, Unbounded) | (Unbounded, x) => x,
+            (Included(i), Excluded(e)) | (Excluded(e), Included(i)) => {
+                if i > e {
+                    Included(i)
+                } else {
+                    Excluded(e)
+                }
+            }
+        };
+        let end = match (self_end, other_end) {
+            (Included(a), Included(b)) => Included(Ord::min(a, b)),
+            (Excluded(a), Excluded(b)) => Excluded(Ord::min(a, b)),
+            (Unbounded, Unbounded) => Unbounded,
+            (x, Unbounded) | (Unbounded, x) => x,
+            (Included(i), Excluded(e)) | (Excluded(e), Included(i)) => {
+                if i < e {
+                    Included(i)
+                } else {
+                    Excluded(e)
+                }
+            }
+        };
+        (start, end)
+    }
+}
+impl<T> RangeIntersect for Range<T>
+where
+    T: Ord,
+{
+type Intersection = Range<T>;
+#[inline]
+    fn intersect(self, rhs: Self) -> Self::Intersection {
+        Range { start: Ord::max(self.start, rhs.start), end: Ord::min(self.end, rhs.end) }
+    }
+}
+impl<T> RangeIntersect<RangeFrom<T>> for Range<T>
+where
+    T: Ord,
+{
+type Intersection = Range<T>;
+#[inline]
+    fn intersect(self, rhs: RangeFrom<T>) -> Self::Intersection {
+        Range { start: Ord::max(self.start, rhs.start), end: self.end }
+    }
+}
+impl<T> RangeIntersect<RangeTo<T>> for Range<T>
+where
+    T: Ord,
+{
+type Intersection = Range<T>;
+#[inline]
+    fn intersect(self, rhs: RangeTo<T>) -> Self::Intersection {
+        Range { start: self.start, end: Ord::min(self.end, rhs.end) }
+    }
+}
+impl<T> RangeIntersect<RangeFull> for Range<T> {
+type Intersection = Range<T>;
+#[inline]
+    fn intersect(self, _rhs: RangeFull) -> Self::Intersection {
+        self
+    }
+}
+impl<T> RangeIntersect<Range<T>> for RangeFrom<T>
+where
+    T: Ord,
+{
+type Intersection = Range<T>;
+#[inline]
+    fn intersect(self, rhs: Range<T>) -> Self::Intersection {
+        Range { start: Ord::max(self.start, rhs.start), end: rhs.end }
+    }
+}
+impl<T> RangeIntersect for RangeFrom<T>
+where
+    T: Ord,
+{
+type Intersection = RangeFrom<T>;
+#[inline]
+    fn intersect(self, rhs: Self) -> Self::Intersection {
+        RangeFrom { start: Ord::max(self.start, rhs.start) }
+    }
+}
+impl<T> RangeIntersect<RangeTo<T>> for RangeFrom<T> {
+type Intersection = Range<T>;
+#[inline]
+    fn intersect(self, rhs: RangeTo<T>) -> Self::Intersection {
+        Range { start: self.start, end: rhs.end }
+    }
+}
+impl<T> RangeIntersect<RangeFull> for RangeFrom<T> {
+type Intersection = RangeFrom<T>;
+#[inline]
+    fn intersect(self, _rhs: RangeFull) -> Self::Intersection {
+        self
+    }
+}
+impl<T> RangeIntersect<RangeInclusive<T>> for RangeFrom<T>
+where
+    T: Ord,
+{
+type Intersection = RangeInclusive<T>;
+#[inline]
+    fn intersect(self, rhs: RangeInclusive<T>) -> Self::Intersection {
+        RangeInclusive { start: Ord::max(self.start, rhs.start), last: rhs.last }
+    }
+}
+impl<T> RangeIntersect<RangeToInclusive<T>> for RangeFrom<T> {
+type Intersection = RangeInclusive<T>;
+#[inline]
+    fn intersect(self, rhs: RangeToInclusive<T>) -> Self::Intersection {
+        RangeInclusive { start: self.start, last: rhs.last }
+    }
+}
+impl<T> RangeIntersect<Range<T>> for RangeTo<T>
+where
+    T: Ord,
+{
+type Intersection = Range<T>;
+#[inline]
+    fn intersect(self, rhs: Range<T>) -> Self::Intersection {
+        Range { start: rhs.start, end: Ord::min(self.end, rhs.end) }
+    }
+}
+impl<T> RangeIntersect<RangeFrom<T>> for RangeTo<T> {
+type Intersection = Range<T>;
+#[inline]
+    fn intersect(self, rhs: RangeFrom<T>) -> Self::Intersection {
+        Range { start: rhs.start, end: self.end }
+    }
+}
+impl<T> RangeIntersect for RangeTo<T>
+where
+    T: Ord,
+{
+type Intersection = RangeTo<T>;
+#[inline]
+    fn intersect(self, rhs: Self) -> Self::Intersection {
+        RangeTo { end: Ord::min(self.end, rhs.end) }
+    }
+}
+impl<T> RangeIntersect<RangeFull> for RangeTo<T> {
+type Intersection = RangeTo<T>;
+#[inline]
+    fn intersect(self, _rhs: RangeFull) -> Self::Intersection {
+        self
+    }
+}
+impl<T> RangeIntersect<Range<T>> for RangeFull {
+type Intersection = Range<T>;
+#[inline]
+    fn intersect(self, rhs: Range<T>) -> Self::Intersection {
+        rhs
+    }
+}
+impl<T> RangeIntersect<RangeFrom<T>> for RangeFull {
+type Intersection = RangeFrom<T>;
+#[inline]
+    fn intersect(self, rhs: RangeFrom<T>) -> Self::Intersection {
+        rhs
+    }
+}
+impl<T> RangeIntersect<RangeTo<T>> for RangeFull {
+type Intersection = RangeTo<T>;
+#[inline]
+    fn intersect(self, rhs: RangeTo<T>) -> Self::Intersection {
+        rhs
+    }
+}
+impl RangeIntersect for RangeFull {
+type Intersection = RangeFull;
+#[inline]
+    fn intersect(self, _rhs: RangeFull) -> Self::Intersection {
+        RangeFull
+    }
+}
+impl<T> RangeIntersect<RangeInclusive<T>> for RangeFull {
+type Intersection = RangeInclusive<T>;
+#[inline]
+    fn intersect(self, rhs: RangeInclusive<T>) -> Self::Intersection {
+        rhs
+    }
+}
+impl<T> RangeIntersect<RangeToInclusive<T>> for RangeFull {
+type Intersection = RangeToInclusive<T>;
+#[inline]
+    fn intersect(self, rhs: RangeToInclusive<T>) -> Self::Intersection {
+        rhs
+    }
+}
+impl<T> RangeIntersect<RangeFrom<T>> for RangeInclusive<T>
+where
+    T: Ord,
+{
+type Intersection = RangeInclusive<T>;
+#[inline]
+    fn intersect(self, rhs: RangeFrom<T>) -> Self::Intersection {
+        RangeInclusive { start: Ord::max(self.start, rhs.start), last: self.last }
+    }
+}
+impl<T> RangeIntersect<RangeFull> for RangeInclusive<T> {
+type Intersection = RangeInclusive<T>;
+#[inline]
+    fn intersect(self, _rhs: RangeFull) -> Self::Intersection {
+        self
+    }
+}
+impl<T> RangeIntersect for RangeInclusive<T>
+where
+    T: Ord,
+{
+type Intersection = RangeInclusive<T>;
+#[inline]
+    fn intersect(self, rhs: Self) -> Self::Intersection {
+        RangeInclusive {
+            start: Ord::max(self.start, rhs.start),
+            last: Ord::min(self.last, rhs.last),
+        }
+    }
+}
+impl<T> RangeIntersect<RangeToInclusive<T>> for RangeInclusive<T>
+where
+    T: Ord,
+{
+type Intersection = RangeInclusive<T>;
+#[inline]
+    fn intersect(self, rhs: RangeToInclusive<T>) -> Self::Intersection {
+        RangeInclusive { start: self.start, last: Ord::min(self.last, rhs.last) }
+    }
+}
+impl<T> RangeIntersect<RangeFrom<T>> for RangeToInclusive<T> {
+type Intersection = RangeInclusive<T>;
+#[inline]
+    fn intersect(self, rhs: RangeFrom<T>) -> Self::Intersection {
+        RangeInclusive { start: rhs.start, last: self.last }
+    }
+}
+impl<T> RangeIntersect<RangeFull> for RangeToInclusive<T> {
+type Intersection = RangeToInclusive<T>;
+#[inline]
+    fn intersect(self, _rhs: RangeFull) -> Self::Intersection {
+        self
+    }
+}
+impl<T> RangeIntersect<RangeInclusive<T>> for RangeToInclusive<T>
+where
+    T: Ord,
+{
+type Intersection = RangeInclusive<T>;
+#[inline]
+    fn intersect(self, rhs: RangeInclusive<T>) -> Self::Intersection {
+        RangeInclusive { start: rhs.start, last: Ord::min(self.last, rhs.last) }
+    }
+}
+impl<T> RangeIntersect for RangeToInclusive<T>
+where
+    T: Ord,
+{
+type Intersection = RangeToInclusive<T>;
+#[inline]
+    fn intersect(self, rhs: Self) -> Self::Intersection {
+        RangeToInclusive { last: Ord::min(self.last, rhs.last) }
+    }
+}
+mod iter {
+use crate::iter::{FusedIterator, Step};
+use crate::num::NonZero;
+use crate::range::{Range, RangeFrom, RangeInclusive, legacy};
+use crate::{intrinsics, mem};
+#[derive(Debug, Clone)]
+pub struct RangeIter<A>(pub(crate) legacy::Range<A>);
+impl<A> RangeIter<A> {
+pub fn remainder(self) -> Range<A> {
+        Range { start: self.0.start, end: self.0.end }
+    }
+}
+impl<A: Step> Iterator for RangeIter<A> {
+type Item = A;
+#[inline]
+    fn next(&mut self) -> Option<A> {
+        self.0.next()
+    }
+#[inline]
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.0.size_hint()
+    }
+#[inline]
+    fn count(self) -> usize {
+        self.0.count()
+    }
+#[inline]
+    fn nth(&mut self, n: usize) -> Option<A> {
+        self.0.nth(n)
+    }
+#[inline]
+    fn last(self) -> Option<A> {
+        self.0.last()
+    }
+#[inline]
+    fn min(self) -> Option<A>
+    where
+        A: Ord,
+    {
+        self.0.min()
+    }
+#[inline]
+    fn max(self) -> Option<A>
+    where
+        A: Ord,
+    {
+        self.0.max()
+    }
+#[inline]
+    fn is_sorted(self) -> bool {
+        true
+    }
+}
+impl<A: Step> DoubleEndedIterator for RangeIter<A> {
+#[inline]
+    fn next_back(&mut self) -> Option<A> {
+        self.0.next_back()
+    }
+#[inline]
+    fn nth_back(&mut self, n: usize) -> Option<A> {
+        self.0.nth_back(n)
+    }
+}
+impl<A: Step> FusedIterator for RangeIter<A> {
+
+}
+impl<A: Step> IntoIterator for Range<A> {
+type Item = A;
+type IntoIter = RangeIter<A>;
+fn into_iter(self) -> Self::IntoIter {
+        RangeIter(self.into())
+    }
+}
+#[derive(Debug, Clone)]
+pub struct RangeInclusiveIter<A>(legacy::RangeInclusive<A>);
+impl<A: Step> RangeInclusiveIter<A> {
+pub fn remainder(self) -> Option<RangeInclusive<A>> {
+        if self.0.is_empty() {
+            return None;
+        }
+        Some(RangeInclusive { start: self.0.start, last: self.0.end })
+    }
+}
+impl<A: Step> Iterator for RangeInclusiveIter<A> {
+type Item = A;
+#[inline]
+    fn next(&mut self) -> Option<A> {
+        self.0.next()
+    }
+#[inline]
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.0.size_hint()
+    }
+#[inline]
+    fn count(self) -> usize {
+        self.0.count()
+    }
+#[inline]
+    fn nth(&mut self, n: usize) -> Option<A> {
+        self.0.nth(n)
+    }
+#[inline]
+    fn last(self) -> Option<A> {
+        self.0.last()
+    }
+#[inline]
+    fn min(self) -> Option<A>
+    where
+        A: Ord,
+    {
+        self.0.min()
+    }
+#[inline]
+    fn max(self) -> Option<A>
+    where
+        A: Ord,
+    {
+        self.0.max()
+    }
+#[inline]
+    fn is_sorted(self) -> bool {
+        true
+    }
+}
+impl<A: Step> DoubleEndedIterator for RangeInclusiveIter<A> {
+#[inline]
+    fn next_back(&mut self) -> Option<A> {
+        self.0.next_back()
+    }
+#[inline]
+    fn nth_back(&mut self, n: usize) -> Option<A> {
+        self.0.nth_back(n)
+    }
+}
+impl<A: Step> FusedIterator for RangeInclusiveIter<A> {
+
+}
+impl<A: Step> IntoIterator for RangeInclusive<A> {
+type Item = A;
+type IntoIter = RangeInclusiveIter<A>;
+fn into_iter(self) -> Self::IntoIter {
+        RangeInclusiveIter(self.into())
+    }
+}
+macro_rules! range_exact_iter_impl {
+    ($($t:ty)*) => ($(
+        impl ExactSizeIterator for RangeIter<$t> { }
+    )*)
+}
+macro_rules! range_incl_exact_iter_impl {
+    ($($t:ty)*) => ($(
+        impl ExactSizeIterator for RangeInclusiveIter<$t> { }
+    )*)
+}
+range_exact_iter_impl! {
+    usize u8 u16
+    isize i8 i16
+}
+range_incl_exact_iter_impl! {
+    u8
+    i8
+}
+#[derive(Debug, Clone)]
+pub struct RangeFromIter<A> {
+    start: A,
+    exhausted: bool,
+}
+impl<A: Step> RangeFromIter<A> {
+#[inline]
+    pub fn remainder(self) -> RangeFrom<A> {
+        if self.exhausted {
+            return RangeFrom { start: Step::forward(self.start, 1) };
+        }
+        RangeFrom { start: self.start }
+    }
+}
+impl<A: Step> Iterator for RangeFromIter<A> {
+type Item = A;
+#[inline]
+    fn next(&mut self) -> Option<A> {
+        if self.exhausted {
+            self.start = Step::forward(self.start.clone(), 1);
+            self.exhausted = false;
+        }
+        if intrinsics::overflow_checks() {
+            let Some(n) = Step::forward_checked(self.start.clone(), 1) else {
+                self.exhausted = true;
+                return Some(self.start.clone());
+            };
+            return Some(mem::replace(&mut self.start, n));
+        }
+        let n = Step::forward(self.start.clone(), 1);
+        Some(mem::replace(&mut self.start, n))
+    }
+#[inline]
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        (usize::MAX, None)
+    }
+#[inline]
+    fn nth(&mut self, n: usize) -> Option<A> {
+        if self.exhausted {
+            self.start = Step::forward(self.start.clone(), 1);
+            self.exhausted = false;
+        }
+        if intrinsics::overflow_checks() {
+            let plus_n = Step::forward(self.start.clone(), n);
+            if let Some(plus_n1) = Step::forward_checked(plus_n.clone(), 1) {
+                self.start = plus_n1;
+            } else {
+                self.start = plus_n.clone();
+                self.exhausted = true;
+            }
+            return Some(plus_n);
+        }
+        let plus_n = Step::forward(self.start.clone(), n);
+        self.start = Step::forward(plus_n.clone(), 1);
+        Some(plus_n)
+    }
+}
+impl<A: Step> FusedIterator for RangeFromIter<A> {
+
+}
+impl<A: Step> IntoIterator for RangeFrom<A> {
+type Item = A;
+type IntoIter = RangeFromIter<A>;
+fn into_iter(self) -> Self::IntoIter {
+        RangeFromIter { start: self.start, exhausted: false }
+    }
+}
+}
+pub mod legacy {
+pub use crate::ops::{Range, RangeFrom, RangeInclusive, RangeToInclusive};
 }
 }
 mod num_more {
@@ -16432,6 +17401,19 @@ pub use iter::{RChunks, RChunksExact, RChunksExactMut, RChunksMut};
 pub use iter::{RSplit, RSplitMut};
 pub use iter::{RSplitN, RSplitNMut, Split, SplitMut, SplitN, SplitNMut};
 pub use iter::{SplitInclusive, SplitInclusiveMut};
+#[inline]
+fn split_point_of(range: impl OneSidedRange<usize>) -> Option<(Direction, usize)> {
+    use OneSidedRangeBound::{End, EndInclusive, StartInclusive};
+    Some(match range.bound() {
+        (StartInclusive, i) => (Direction::Back, i),
+        (End, i) => (Direction::Front, i),
+        (EndInclusive, i) => (Direction::Front, i.checked_add(1)?),
+    })
+}
+enum Direction {
+    Front,
+    Back,
+}
 impl<T> [T] {
 #[inline]
     pub const fn first_mut(&mut self) -> Option<&mut T> {
@@ -16979,6 +17961,83 @@ pub const fn binary_search(&self, x: &T) -> Result<usize, usize>
         self.binary_search_by(|k| f(k).cmp(b))
     }
 #[inline]
+    pub fn sort_unstable(&mut self)
+    where
+        T: Ord,
+    {
+        sort::unstable::sort(self, &mut T::lt);
+    }
+#[inline]
+    pub fn sort_unstable_by<F>(&mut self, mut compare: F)
+    where
+        F: FnMut(&T, &T) -> Ordering,
+    {
+        sort::unstable::sort(self, &mut |a, b| compare(a, b) == Ordering::Less);
+    }
+#[inline]
+    pub fn sort_unstable_by_key<K, F>(&mut self, mut f: F)
+    where
+        F: FnMut(&T) -> K,
+        K: Ord,
+    {
+        sort::unstable::sort(self, &mut |a, b| f(a).lt(&f(b)));
+    }
+#[inline]
+    pub fn partial_sort_unstable<R>(&mut self, range: R)
+    where
+        T: Ord,
+        R: RangeBounds<usize>,
+    {
+        sort::unstable::partial_sort(self, range, T::lt);
+    }
+#[inline]
+    pub fn partial_sort_unstable_by<F, R>(&mut self, range: R, mut compare: F)
+    where
+        F: FnMut(&T, &T) -> Ordering,
+        R: RangeBounds<usize>,
+    {
+        sort::unstable::partial_sort(self, range, |a, b| compare(a, b) == Less);
+    }
+#[inline]
+    pub fn partial_sort_unstable_by_key<K, F, R>(&mut self, range: R, mut f: F)
+    where
+        F: FnMut(&T) -> K,
+        K: Ord,
+        R: RangeBounds<usize>,
+    {
+        sort::unstable::partial_sort(self, range, |a, b| f(a).lt(&f(b)));
+    }
+#[inline]
+    pub fn select_nth_unstable(&mut self, index: usize) -> (&mut [T], &mut T, &mut [T])
+    where
+        T: Ord,
+    {
+        sort::select::partition_at_index(self, index, T::lt)
+    }
+#[inline]
+    pub fn select_nth_unstable_by<F>(
+        &mut self,
+        index: usize,
+        mut compare: F,
+    ) -> (&mut [T], &mut T, &mut [T])
+    where
+        F: FnMut(&T, &T) -> Ordering,
+    {
+        sort::select::partition_at_index(self, index, |a: &T, b: &T| compare(a, b) == Less)
+    }
+#[inline]
+    pub fn select_nth_unstable_by_key<K, F>(
+        &mut self,
+        index: usize,
+        mut f: F,
+    ) -> (&mut [T], &mut T, &mut [T])
+    where
+        F: FnMut(&T) -> K,
+        K: Ord,
+    {
+        sort::select::partition_at_index(self, index, |a: &T, b: &T| f(a).lt(&f(b)))
+    }
+#[inline]
     pub fn partition_dedup(&mut self) -> (&mut [T], &mut [T])
     where
         T: PartialEq,
@@ -17231,6 +18290,72 @@ pub fn partition_point<P>(&self, mut pred: P) -> usize
             .unwrap_or_else(|i| i)
     }
 #[inline]
+    pub fn split_off<'a, R: OneSidedRange<usize>>(
+        self: &mut &'a Self,
+        range: R,
+    ) -> Option<&'a Self> {
+        let (direction, split_index) = split_point_of(range)?;
+        if split_index > self.len() {
+            return None;
+        }
+        let (front, back) = self.split_at(split_index);
+        match direction {
+            Direction::Front => {
+                *self = back;
+                Some(front)
+            }
+            Direction::Back => {
+                *self = front;
+                Some(back)
+            }
+        }
+    }
+#[inline]
+    pub fn split_off_mut<'a, R: OneSidedRange<usize>>(
+        self: &mut &'a mut Self,
+        range: R,
+    ) -> Option<&'a mut Self> {
+        let (direction, split_index) = split_point_of(range)?;
+        if split_index > self.len() {
+            return None;
+        }
+        let (front, back) = mem::take(self).split_at_mut(split_index);
+        match direction {
+            Direction::Front => {
+                *self = back;
+                Some(front)
+            }
+            Direction::Back => {
+                *self = front;
+                Some(back)
+            }
+        }
+    }
+#[inline]
+    pub const fn split_off_first<'a>(self: &mut &'a Self) -> Option<&'a T> {
+        let Some((first, rem)) = self.split_first() else { return None };
+        *self = rem;
+        Some(first)
+    }
+#[inline]
+    pub const fn split_off_first_mut<'a>(self: &mut &'a mut Self) -> Option<&'a mut T> {
+        let Some((first, rem)) = mem::replace(self, &mut []).split_first_mut() else { return None };
+        *self = rem;
+        Some(first)
+    }
+#[inline]
+    pub const fn split_off_last<'a>(self: &mut &'a Self) -> Option<&'a T> {
+        let Some((last, rem)) = self.split_last() else { return None };
+        *self = rem;
+        Some(last)
+    }
+#[inline]
+    pub const fn split_off_last_mut<'a>(self: &mut &'a mut Self) -> Option<&'a mut T> {
+        let Some((last, rem)) = mem::replace(self, &mut []).split_last_mut() else { return None };
+        *self = rem;
+        Some(last)
+    }
+#[inline]
     pub unsafe fn get_disjoint_unchecked_mut<I, const N: usize>(
         &mut self,
         indices: [I; N],
@@ -17272,6 +18397,24 @@ pub fn element_offset(&self, element: &T) -> Option<usize> {
         }
         let offset = byte_offset / size_of::<T>();
         if offset < self.len() { Some(offset) } else { None }
+    }
+pub fn subslice_range(&self, subslice: &[T]) -> Option<core::range::Range<usize>> {
+        if T::IS_ZST {
+            panic!("elements are zero-sized");
+        }
+        let self_start = self.as_ptr().addr();
+        let subslice_start = subslice.as_ptr().addr();
+        let byte_start = subslice_start.wrapping_sub(self_start);
+        if !byte_start.is_multiple_of(size_of::<T>()) {
+            return None;
+        }
+        let start = byte_start / size_of::<T>();
+        let end = start.wrapping_add(subslice.len());
+        if start <= self.len() && end <= self.len() {
+            Some(core::range::Range { start, end })
+        } else {
+            None
+        }
     }
 }
 impl<T> [MaybeUninit<T>] {
@@ -17404,10 +18547,30 @@ unsafe impl GetDisjointMutIndex for RangeInclusive<usize> {
         (self.start <= other.end) & (other.start <= self.end)
     }
 }
-use crate::{fmt, hint, ops as range, ptr, slice};
+unsafe impl GetDisjointMutIndex for range::Range<usize> {
+#[inline]
+    fn is_in_bounds(&self, len: usize) -> bool {
+        Range::from(*self).is_in_bounds(len)
+    }
+#[inline]
+    fn is_overlapping(&self, other: &Self) -> bool {
+        Range::from(*self).is_overlapping(&Range::from(*other))
+    }
+}
+unsafe impl GetDisjointMutIndex for range::RangeInclusive<usize> {
+#[inline]
+    fn is_in_bounds(&self, len: usize) -> bool {
+        RangeInclusive::from(*self).is_in_bounds(len)
+    }
+#[inline]
+    fn is_overlapping(&self, other: &Self) -> bool {
+        RangeInclusive::from(*self).is_overlapping(&RangeInclusive::from(*other))
+    }
+}
+use crate::{fmt, hint, ptr, range, slice};
 pub(crate) mod index {
 use crate::slice_::slice_get_unchecked;
-use crate::ops;
+use crate::{ops, range};
 impl<T, I> ops::Index<I> for [T]
 where
     I: SliceIndex<[T]>,
@@ -17611,6 +18774,33 @@ type Output = [T];
         }
     }
 }
+unsafe impl<T> SliceIndex<[T]> for range::Range<usize> {
+type Output = [T];
+#[inline]
+    fn get(self, slice: &[T]) -> Option<&[T]> {
+        ops::Range::from(self).get(slice)
+    }
+#[inline]
+    fn get_mut(self, slice: &mut [T]) -> Option<&mut [T]> {
+        ops::Range::from(self).get_mut(slice)
+    }
+#[inline]
+    unsafe fn get_unchecked(self, slice: *const [T]) -> *const [T] {
+        unsafe { ops::Range::from(self).get_unchecked(slice) }
+    }
+#[inline]
+    unsafe fn get_unchecked_mut(self, slice: *mut [T]) -> *mut [T] {
+        unsafe { ops::Range::from(self).get_unchecked_mut(slice) }
+    }
+#[inline]
+    fn index(self, slice: &[T]) -> &[T] {
+        ops::Range::from(self).index(slice)
+    }
+#[inline]
+    fn index_mut(self, slice: &mut [T]) -> &mut [T] {
+        ops::Range::from(self).index_mut(slice)
+    }
+}
 unsafe impl<T> SliceIndex<[T]> for ops::RangeTo<usize> {
 type Output = [T];
 #[inline]
@@ -17675,6 +18865,33 @@ type Output = [T];
             let new_len = crate::intrinsics::unchecked_sub(slice.len(), self.start);
             &mut *get_offset_len_mut_noubcheck(slice, self.start, new_len)
         }
+    }
+}
+unsafe impl<T> SliceIndex<[T]> for range::RangeFrom<usize> {
+type Output = [T];
+#[inline]
+    fn get(self, slice: &[T]) -> Option<&[T]> {
+        ops::RangeFrom::from(self).get(slice)
+    }
+#[inline]
+    fn get_mut(self, slice: &mut [T]) -> Option<&mut [T]> {
+        ops::RangeFrom::from(self).get_mut(slice)
+    }
+#[inline]
+    unsafe fn get_unchecked(self, slice: *const [T]) -> *const [T] {
+        unsafe { ops::RangeFrom::from(self).get_unchecked(slice) }
+    }
+#[inline]
+    unsafe fn get_unchecked_mut(self, slice: *mut [T]) -> *mut [T] {
+        unsafe { ops::RangeFrom::from(self).get_unchecked_mut(slice) }
+    }
+#[inline]
+    fn index(self, slice: &[T]) -> &[T] {
+        ops::RangeFrom::from(self).index(slice)
+    }
+#[inline]
+    fn index_mut(self, slice: &mut [T]) -> &mut [T] {
+        ops::RangeFrom::from(self).index_mut(slice)
     }
 }
 unsafe impl<T> SliceIndex<[T]> for ops::RangeFull {
@@ -17749,6 +18966,33 @@ type Output = [T];
         slice_index_fail(start, end, slice.len())
     }
 }
+unsafe impl<T> SliceIndex<[T]> for range::RangeInclusive<usize> {
+type Output = [T];
+#[inline]
+    fn get(self, slice: &[T]) -> Option<&[T]> {
+        ops::RangeInclusive::from(self).get(slice)
+    }
+#[inline]
+    fn get_mut(self, slice: &mut [T]) -> Option<&mut [T]> {
+        ops::RangeInclusive::from(self).get_mut(slice)
+    }
+#[inline]
+    unsafe fn get_unchecked(self, slice: *const [T]) -> *const [T] {
+        unsafe { ops::RangeInclusive::from(self).get_unchecked(slice) }
+    }
+#[inline]
+    unsafe fn get_unchecked_mut(self, slice: *mut [T]) -> *mut [T] {
+        unsafe { ops::RangeInclusive::from(self).get_unchecked_mut(slice) }
+    }
+#[inline]
+    fn index(self, slice: &[T]) -> &[T] {
+        ops::RangeInclusive::from(self).index(slice)
+    }
+#[inline]
+    fn index_mut(self, slice: &mut [T]) -> &mut [T] {
+        ops::RangeInclusive::from(self).index_mut(slice)
+    }
+}
 unsafe impl<T> SliceIndex<[T]> for ops::RangeToInclusive<usize> {
 type Output = [T];
 #[inline]
@@ -17774,6 +19018,33 @@ type Output = [T];
 #[inline]
     fn index_mut(self, slice: &mut [T]) -> &mut [T] {
         (0..=self.end).index_mut(slice)
+    }
+}
+unsafe impl<T> SliceIndex<[T]> for range::RangeToInclusive<usize> {
+type Output = [T];
+#[inline]
+    fn get(self, slice: &[T]) -> Option<&[T]> {
+        (0..=self.last).get(slice)
+    }
+#[inline]
+    fn get_mut(self, slice: &mut [T]) -> Option<&mut [T]> {
+        (0..=self.last).get_mut(slice)
+    }
+#[inline]
+    unsafe fn get_unchecked(self, slice: *const [T]) -> *const [T] {
+        unsafe { (0..=self.last).get_unchecked(slice) }
+    }
+#[inline]
+    unsafe fn get_unchecked_mut(self, slice: *mut [T]) -> *mut [T] {
+        unsafe { (0..=self.last).get_unchecked_mut(slice) }
+    }
+#[inline]
+    fn index(self, slice: &[T]) -> &[T] {
+        (0..=self.last).index(slice)
+    }
+#[inline]
+    fn index_mut(self, slice: &mut [T]) -> &mut [T] {
+        (0..=self.last).index_mut(slice)
     }
 }
 pub const fn range<R>(range: R, bounds: ops::RangeTo<usize>) -> ops::Range<usize>
@@ -18018,6 +19289,1188 @@ const unsafe fn ptr_rotate_swap<T>(mut left: usize, mut mid: *mut T, mut right: 
 }
 const fn const_min(left: usize, right: usize) -> usize {
     if right < left { right } else { left }
+}
+}
+mod sort {
+pub mod select {
+use crate::cfg_select;
+use crate::mem::{self, SizedTypeProperties};
+#[cfg(not(feature = "optimize_for_size"))]
+use crate::slice::sort::shared::pivot::choose_pivot;
+use crate::slice::sort::shared::smallsort::insertion_sort_shift_left;
+use crate::slice::sort::unstable::quicksort::partition;
+pub(crate) fn partition_at_index<T, F>(
+    v: &mut [T],
+    index: usize,
+    mut is_less: F,
+) -> (&mut [T], &mut T, &mut [T])
+where
+    F: FnMut(&T, &T) -> bool,
+{
+    let len = v.len();
+    if index >= len {
+        panic!("partition_at_index index {} greater than length of slice {}", index, len);
+    }
+    if T::IS_ZST {
+    } else if index == len - 1 {
+        let max_idx = max_index(v, &mut is_less).unwrap();
+        v.swap(max_idx, index);
+    } else if index == 0 {
+        let min_idx = min_index(v, &mut is_less).unwrap();
+        v.swap(min_idx, index);
+    } else {
+        cfg_select! {
+            feature = "optimize_for_size" => {
+                median_of_medians(v, &mut is_less, index);
+            }
+            _ => {
+                partition_at_index_loop(v, index, None, &mut is_less);
+            }
+        }
+    }
+    let (left, right) = v.split_at_mut(index);
+    let (pivot, right) = right.split_at_mut(1);
+    let pivot = &mut pivot[0];
+    (left, pivot, right)
+}
+const INSERTION_SORT_THRESHOLD: usize = 16;
+#[cfg(not(feature = "optimize_for_size"))]
+fn partition_at_index_loop<'a, T, F>(
+    mut v: &'a mut [T],
+    mut index: usize,
+    mut ancestor_pivot: Option<&'a T>,
+    is_less: &mut F,
+) where
+    F: FnMut(&T, &T) -> bool,
+{
+    let mut limit = 16;
+    loop {
+        if v.len() <= INSERTION_SORT_THRESHOLD {
+            if v.len() >= 2 {
+                insertion_sort_shift_left(v, 1, is_less);
+            }
+            return;
+        }
+        if limit == 0 {
+            median_of_medians(v, is_less, index);
+            return;
+        }
+        limit -= 1;
+        let pivot_pos = choose_pivot(v, is_less);
+        if let Some(p) = ancestor_pivot {
+            let pivot = &v[pivot_pos];
+            if !is_less(p, pivot) {
+                let num_lt = partition(v, pivot_pos, &mut |a, b| !is_less(b, a));
+                let mid = num_lt + 1;
+                if mid > index {
+                    return;
+                }
+                v = &mut v[mid..];
+                index -= mid;
+                ancestor_pivot = None;
+                continue;
+            }
+        }
+        let mid = partition(v, pivot_pos, is_less);
+        let (left, right) = v.split_at_mut(mid);
+        let (pivot, right) = right.split_at_mut(1);
+        let pivot = &pivot[0];
+        if mid < index {
+            v = right;
+            index = index - mid - 1;
+            ancestor_pivot = Some(pivot);
+        } else if mid > index {
+            v = left;
+        } else {
+            return;
+        }
+    }
+}
+fn min_index<T, F: FnMut(&T, &T) -> bool>(slice: &[T], is_less: &mut F) -> Option<usize> {
+    slice
+        .iter()
+        .enumerate()
+        .reduce(|acc, t| if is_less(t.1, acc.1) { t } else { acc })
+        .map(|(i, _)| i)
+}
+fn max_index<T, F: FnMut(&T, &T) -> bool>(slice: &[T], is_less: &mut F) -> Option<usize> {
+    slice
+        .iter()
+        .enumerate()
+        .reduce(|acc, t| if is_less(acc.1, t.1) { t } else { acc })
+        .map(|(i, _)| i)
+}
+fn median_of_medians<T, F: FnMut(&T, &T) -> bool>(mut v: &mut [T], is_less: &mut F, mut k: usize) {
+    debug_assert!(k < v.len());
+    debug_assert!(!T::IS_ZST);
+    loop {
+        if v.len() <= INSERTION_SORT_THRESHOLD {
+            if v.len() >= 2 {
+                insertion_sort_shift_left(v, 1, is_less);
+            }
+            return;
+        }
+        if k == v.len() - 1 {
+            let max_idx = max_index(v, is_less).unwrap();
+            v.swap(max_idx, k);
+            return;
+        } else if k == 0 {
+            let min_idx = min_index(v, is_less).unwrap();
+            v.swap(min_idx, k);
+            return;
+        }
+        let p = median_of_ninthers(v, is_less);
+        if p == k {
+            return;
+        } else if p > k {
+            v = &mut v[..p];
+        } else {
+            v = &mut v[p + 1..];
+            k -= p + 1;
+        }
+    }
+}
+fn median_of_ninthers<T, F: FnMut(&T, &T) -> bool>(v: &mut [T], is_less: &mut F) -> usize {
+    let frac = if v.len() <= 1024 {
+        v.len() / 12
+    } else if v.len() <= 128_usize.saturating_mul(1024) {
+        v.len() / 64
+    } else {
+        v.len() / 1024
+    };
+    let pivot = frac / 2;
+    let lo = v.len() / 2 - pivot;
+    let hi = frac + lo;
+    let gap = (v.len() - 9 * frac) / 4;
+    let mut a = lo - 4 * frac - gap;
+    let mut b = hi + gap;
+    for i in lo..hi {
+        ninther(v, is_less, a, i - frac, b, a + 1, i, b + 1, a + 2, i + frac, b + 2);
+        a += 3;
+        b += 3;
+    }
+    median_of_medians(&mut v[lo..lo + frac], is_less, pivot);
+    partition(v, lo + pivot, is_less)
+}
+fn ninther<T, F: FnMut(&T, &T) -> bool>(
+    v: &mut [T],
+    is_less: &mut F,
+    a: usize,
+    mut b: usize,
+    c: usize,
+    mut d: usize,
+    e: usize,
+    mut f: usize,
+    g: usize,
+    mut h: usize,
+    i: usize,
+) {
+    b = median_idx(v, is_less, a, b, c);
+    h = median_idx(v, is_less, g, h, i);
+    if is_less(&v[h], &v[b]) {
+        mem::swap(&mut b, &mut h);
+    }
+    if is_less(&v[f], &v[d]) {
+        mem::swap(&mut d, &mut f);
+    }
+    if is_less(&v[e], &v[d]) {
+    } else if is_less(&v[f], &v[e]) {
+        d = f;
+    } else {
+        if is_less(&v[e], &v[b]) {
+            v.swap(e, b);
+        } else if is_less(&v[h], &v[e]) {
+            v.swap(e, h);
+        }
+        return;
+    }
+    if is_less(&v[d], &v[b]) {
+        d = b;
+    } else if is_less(&v[h], &v[d]) {
+        d = h;
+    }
+    v.swap(d, e);
+}
+fn median_idx<T, F: FnMut(&T, &T) -> bool>(
+    v: &[T],
+    is_less: &mut F,
+    mut a: usize,
+    b: usize,
+    mut c: usize,
+) -> usize {
+    if is_less(&v[c], &v[a]) {
+        mem::swap(&mut a, &mut c);
+    }
+    if is_less(&v[c], &v[b]) {
+        return c;
+    }
+    if is_less(&v[b], &v[a]) {
+        return a;
+    }
+    b
+}
+}
+pub mod shared {
+use crate::marker::Freeze;
+#[unsafe(rustc_allow_lifetime_dependent_specialization)]
+pub(crate) trait FreezeMarker {}
+impl<T: Freeze> FreezeMarker for T {
+
+}
+#[inline]
+pub(crate) fn find_existing_run<T, F: FnMut(&T, &T) -> bool>(
+    v: &[T],
+    is_less: &mut F,
+) -> (usize, bool) {
+    let len = v.len();
+    if len < 2 {
+        return (len, false);
+    }
+    unsafe {
+        let mut run_len = 2;
+        let strictly_descending = is_less(v.get_unchecked(1), v.get_unchecked(0));
+        if strictly_descending {
+            while run_len < len && is_less(v.get_unchecked(run_len), v.get_unchecked(run_len - 1)) {
+                run_len += 1;
+            }
+        } else {
+            while run_len < len && !is_less(v.get_unchecked(run_len), v.get_unchecked(run_len - 1))
+            {
+                run_len += 1;
+            }
+        }
+        (run_len, strictly_descending)
+    }
+}
+pub mod pivot {
+use crate::{hint, intrinsics};
+const PSEUDO_MEDIAN_REC_THRESHOLD: usize = 64;
+#[inline]
+pub fn choose_pivot<T, F: FnMut(&T, &T) -> bool>(v: &[T], is_less: &mut F) -> usize {
+    let len = v.len();
+    if len < 8 {
+        intrinsics::abort_immediate();
+    }
+    let index = unsafe {
+        let v_base = v.as_ptr();
+        let len_div_8 = len / 8;
+        let a = v_base;
+        let b = v_base.add(len_div_8 * 4);
+        let c = v_base.add(len_div_8 * 7);
+        if len < PSEUDO_MEDIAN_REC_THRESHOLD {
+            median3(&*a, &*b, &*c, is_less).offset_from_unsigned(v_base)
+        } else {
+            median3_rec(a, b, c, len_div_8, is_less).offset_from_unsigned(v_base)
+        }
+    };
+    unsafe {
+        hint::assert_unchecked(index < v.len());
+        index
+    }
+}
+unsafe fn median3_rec<T, F: FnMut(&T, &T) -> bool>(
+    mut a: *const T,
+    mut b: *const T,
+    mut c: *const T,
+    n: usize,
+    is_less: &mut F,
+) -> *const T {
+    unsafe {
+        if n * 8 >= PSEUDO_MEDIAN_REC_THRESHOLD {
+            let n8 = n / 8;
+            a = median3_rec(a, a.add(n8 * 4), a.add(n8 * 7), n8, is_less);
+            b = median3_rec(b, b.add(n8 * 4), b.add(n8 * 7), n8, is_less);
+            c = median3_rec(c, c.add(n8 * 4), c.add(n8 * 7), n8, is_less);
+        }
+        median3(&*a, &*b, &*c, is_less)
+    }
+}
+#[inline]
+fn median3<T, F: FnMut(&T, &T) -> bool>(a: &T, b: &T, c: &T, is_less: &mut F) -> *const T {
+    let x = is_less(a, b);
+    let y = is_less(a, c);
+    if x == y {
+        let z = is_less(b, c);
+        if z ^ x { c } else { b }
+    } else {
+        a
+    }
+}
+}
+pub mod smallsort {
+use crate::mem::{self, ManuallyDrop, MaybeUninit};
+use crate::slice::sort::shared::FreezeMarker;
+use crate::{hint, intrinsics, ptr, slice};
+pub(crate) trait StableSmallSortTypeImpl: Sized {
+    fn small_sort_threshold() -> usize;
+    fn small_sort<F: FnMut(&Self, &Self) -> bool>(
+        v: &mut [Self],
+        scratch: &mut [MaybeUninit<Self>],
+        is_less: &mut F,
+    );
+}
+impl<T> StableSmallSortTypeImpl for T {
+#[inline]
+    default fn small_sort_threshold() -> usize {
+        SMALL_SORT_FALLBACK_THRESHOLD
+    }
+#[inline]
+    default fn small_sort<F: FnMut(&T, &T) -> bool>(
+        v: &mut [T],
+        _scratch: &mut [MaybeUninit<T>],
+        is_less: &mut F,
+    ) {
+        if v.len() >= 2 {
+            insertion_sort_shift_left(v, 1, is_less);
+        }
+    }
+}
+impl<T: FreezeMarker> StableSmallSortTypeImpl for T {
+#[inline]
+    fn small_sort_threshold() -> usize {
+        SMALL_SORT_GENERAL_THRESHOLD
+    }
+#[inline]
+    fn small_sort<F: FnMut(&T, &T) -> bool>(
+        v: &mut [T],
+        scratch: &mut [MaybeUninit<T>],
+        is_less: &mut F,
+    ) {
+        small_sort_general_with_scratch(v, scratch, is_less);
+    }
+}
+pub(crate) trait UnstableSmallSortTypeImpl: Sized {
+    fn small_sort_threshold() -> usize;
+    fn small_sort<F: FnMut(&Self, &Self) -> bool>(v: &mut [Self], is_less: &mut F);
+}
+impl<T> UnstableSmallSortTypeImpl for T {
+#[inline]
+    default fn small_sort_threshold() -> usize {
+        SMALL_SORT_FALLBACK_THRESHOLD
+    }
+#[inline]
+    default fn small_sort<F>(v: &mut [T], is_less: &mut F)
+    where
+        F: FnMut(&T, &T) -> bool,
+    {
+        small_sort_fallback(v, is_less);
+    }
+}
+impl<T: FreezeMarker> UnstableSmallSortTypeImpl for T {
+#[inline]
+    fn small_sort_threshold() -> usize {
+        <T as UnstableSmallSortFreezeTypeImpl>::small_sort_threshold()
+    }
+#[inline]
+    fn small_sort<F>(v: &mut [T], is_less: &mut F)
+    where
+        F: FnMut(&T, &T) -> bool,
+    {
+        <T as UnstableSmallSortFreezeTypeImpl>::small_sort(v, is_less);
+    }
+}
+pub(crate) trait UnstableSmallSortFreezeTypeImpl: Sized + FreezeMarker {
+    fn small_sort_threshold() -> usize;
+    fn small_sort<F: FnMut(&Self, &Self) -> bool>(v: &mut [Self], is_less: &mut F);
+}
+impl<T: FreezeMarker> UnstableSmallSortFreezeTypeImpl for T {
+#[inline]
+    default fn small_sort_threshold() -> usize {
+        if (size_of::<T>() * SMALL_SORT_GENERAL_SCRATCH_LEN) <= MAX_STACK_ARRAY_SIZE {
+            SMALL_SORT_GENERAL_THRESHOLD
+        } else {
+            SMALL_SORT_FALLBACK_THRESHOLD
+        }
+    }
+#[inline]
+    default fn small_sort<F>(v: &mut [T], is_less: &mut F)
+    where
+        F: FnMut(&T, &T) -> bool,
+    {
+        if (size_of::<T>() * SMALL_SORT_GENERAL_SCRATCH_LEN) <= MAX_STACK_ARRAY_SIZE {
+            small_sort_general(v, is_less);
+        } else {
+            small_sort_fallback(v, is_less);
+        }
+    }
+}
+#[unsafe(rustc_allow_lifetime_dependent_specialization)]
+trait CopyMarker {}
+impl<T: Copy> CopyMarker for T {
+
+}
+impl<T: FreezeMarker + CopyMarker> UnstableSmallSortFreezeTypeImpl for T {
+#[inline]
+    fn small_sort_threshold() -> usize {
+        if has_efficient_in_place_swap::<T>()
+            && (size_of::<T>() * SMALL_SORT_NETWORK_SCRATCH_LEN) <= MAX_STACK_ARRAY_SIZE
+        {
+            SMALL_SORT_NETWORK_THRESHOLD
+        } else if (size_of::<T>() * SMALL_SORT_GENERAL_SCRATCH_LEN) <= MAX_STACK_ARRAY_SIZE {
+            SMALL_SORT_GENERAL_THRESHOLD
+        } else {
+            SMALL_SORT_FALLBACK_THRESHOLD
+        }
+    }
+#[inline]
+    fn small_sort<F>(v: &mut [T], is_less: &mut F)
+    where
+        F: FnMut(&T, &T) -> bool,
+    {
+        if has_efficient_in_place_swap::<T>()
+            && (size_of::<T>() * SMALL_SORT_NETWORK_SCRATCH_LEN) <= MAX_STACK_ARRAY_SIZE
+        {
+            small_sort_network(v, is_less);
+        } else if (size_of::<T>() * SMALL_SORT_GENERAL_SCRATCH_LEN) <= MAX_STACK_ARRAY_SIZE {
+            small_sort_general(v, is_less);
+        } else {
+            small_sort_fallback(v, is_less);
+        }
+    }
+}
+const SMALL_SORT_FALLBACK_THRESHOLD: usize = 16;
+const SMALL_SORT_GENERAL_THRESHOLD: usize = 32;
+pub(crate) const SMALL_SORT_GENERAL_SCRATCH_LEN: usize = SMALL_SORT_GENERAL_THRESHOLD + 16;
+const SMALL_SORT_NETWORK_THRESHOLD: usize = 32;
+const SMALL_SORT_NETWORK_SCRATCH_LEN: usize = SMALL_SORT_NETWORK_THRESHOLD;
+const MAX_STACK_ARRAY_SIZE: usize = 4096;
+fn small_sort_fallback<T, F: FnMut(&T, &T) -> bool>(v: &mut [T], is_less: &mut F) {
+    if v.len() >= 2 {
+        insertion_sort_shift_left(v, 1, is_less);
+    }
+}
+fn small_sort_general<T: FreezeMarker, F: FnMut(&T, &T) -> bool>(v: &mut [T], is_less: &mut F) {
+    let mut stack_array = MaybeUninit::<[T; SMALL_SORT_GENERAL_SCRATCH_LEN]>::uninit();
+    let scratch = unsafe {
+        slice::from_raw_parts_mut(
+            stack_array.as_mut_ptr() as *mut MaybeUninit<T>,
+            SMALL_SORT_GENERAL_SCRATCH_LEN,
+        )
+    };
+    small_sort_general_with_scratch(v, scratch, is_less);
+}
+fn small_sort_general_with_scratch<T: FreezeMarker, F: FnMut(&T, &T) -> bool>(
+    v: &mut [T],
+    scratch: &mut [MaybeUninit<T>],
+    is_less: &mut F,
+) {
+    let len = v.len();
+    if len < 2 {
+        return;
+    }
+    if scratch.len() < len + 16 {
+        intrinsics::abort_immediate();
+    }
+    let v_base = v.as_mut_ptr();
+    let len_div_2 = len / 2;
+    unsafe {
+        let scratch_base = scratch.as_mut_ptr() as *mut T;
+        let presorted_len = if const { size_of::<T>() <= 16 } && len >= 16 {
+            sort8_stable(v_base, scratch_base, scratch_base.add(len), is_less);
+            sort8_stable(
+                v_base.add(len_div_2),
+                scratch_base.add(len_div_2),
+                scratch_base.add(len + 8),
+                is_less,
+            );
+            8
+        } else if len >= 8 {
+            sort4_stable(v_base, scratch_base, is_less);
+            sort4_stable(v_base.add(len_div_2), scratch_base.add(len_div_2), is_less);
+            4
+        } else {
+            ptr::copy_nonoverlapping(v_base, scratch_base, 1);
+            ptr::copy_nonoverlapping(v_base.add(len_div_2), scratch_base.add(len_div_2), 1);
+            1
+        };
+        for offset in [0, len_div_2] {
+            let src = v_base.add(offset);
+            let dst = scratch_base.add(offset);
+            let desired_len = if offset == 0 { len_div_2 } else { len - len_div_2 };
+            for i in presorted_len..desired_len {
+                ptr::copy_nonoverlapping(src.add(i), dst.add(i), 1);
+                insert_tail(dst, dst.add(i), is_less);
+            }
+        }
+        let drop_guard = CopyOnDrop { src: scratch_base, dst: v_base, len };
+        bidirectional_merge(
+            slice::from_raw_parts(drop_guard.src, drop_guard.len),
+            drop_guard.dst,
+            is_less,
+        );
+        mem::forget(drop_guard);
+    }
+}
+struct CopyOnDrop<T> {
+    src: *const T,
+    dst: *mut T,
+    len: usize,
+}
+impl<T> Drop for CopyOnDrop<T> {
+fn drop(&mut self) {
+        unsafe {
+            ptr::copy_nonoverlapping(self.src, self.dst, self.len);
+        }
+    }
+}
+fn small_sort_network<T, F>(v: &mut [T], is_less: &mut F)
+where
+    T: FreezeMarker,
+    F: FnMut(&T, &T) -> bool,
+{
+    let len = v.len();
+    if len < 2 {
+        return;
+    }
+    if len > SMALL_SORT_NETWORK_SCRATCH_LEN {
+        intrinsics::abort_immediate();
+    }
+    let mut stack_array = MaybeUninit::<[T; SMALL_SORT_NETWORK_SCRATCH_LEN]>::uninit();
+    let len_div_2 = len / 2;
+    let no_merge = len < 18;
+    let v_base = v.as_mut_ptr();
+    let initial_region_len = if no_merge { len } else { len_div_2 };
+    let mut region = unsafe { slice::from_raw_parts_mut(v_base, initial_region_len) };
+    loop {
+        let presorted_len = if region.len() >= 13 {
+            sort13_optimal(region, is_less);
+            13
+        } else if region.len() >= 9 {
+            sort9_optimal(region, is_less);
+            9
+        } else {
+            1
+        };
+        insertion_sort_shift_left(region, presorted_len, is_less);
+        if no_merge {
+            return;
+        }
+        if region.as_ptr() != v_base {
+            break;
+        }
+        unsafe { region = slice::from_raw_parts_mut(v_base.add(len_div_2), len - len_div_2) };
+    }
+    unsafe {
+        let scratch_base = stack_array.as_mut_ptr() as *mut T;
+        bidirectional_merge(slice::from_raw_parts_mut(v_base, len), scratch_base, is_less);
+        ptr::copy_nonoverlapping(scratch_base, v_base, len);
+    }
+}
+unsafe fn swap_if_less<T, F>(v_base: *mut T, a_pos: usize, b_pos: usize, is_less: &mut F)
+where
+    F: FnMut(&T, &T) -> bool,
+{
+    unsafe {
+        let v_a = v_base.add(a_pos);
+        let v_b = v_base.add(b_pos);
+        let should_swap = is_less(&*v_b, &*v_a);
+        let v_a_swap = hint::select_unpredictable(should_swap, v_b, v_a);
+        let v_b_swap = hint::select_unpredictable(should_swap, v_a, v_b);
+        let v_b_swap_tmp = ManuallyDrop::new(ptr::read(v_b_swap));
+        ptr::copy(v_a_swap, v_a, 1);
+        ptr::copy_nonoverlapping(&*v_b_swap_tmp, v_b, 1);
+    }
+}
+fn sort9_optimal<T, F>(v: &mut [T], is_less: &mut F)
+where
+    F: FnMut(&T, &T) -> bool,
+{
+    if v.len() < 9 {
+        intrinsics::abort_immediate();
+    }
+    let v_base = v.as_mut_ptr();
+    unsafe {
+        swap_if_less(v_base, 0, 3, is_less);
+        swap_if_less(v_base, 1, 7, is_less);
+        swap_if_less(v_base, 2, 5, is_less);
+        swap_if_less(v_base, 4, 8, is_less);
+        swap_if_less(v_base, 0, 7, is_less);
+        swap_if_less(v_base, 2, 4, is_less);
+        swap_if_less(v_base, 3, 8, is_less);
+        swap_if_less(v_base, 5, 6, is_less);
+        swap_if_less(v_base, 0, 2, is_less);
+        swap_if_less(v_base, 1, 3, is_less);
+        swap_if_less(v_base, 4, 5, is_less);
+        swap_if_less(v_base, 7, 8, is_less);
+        swap_if_less(v_base, 1, 4, is_less);
+        swap_if_less(v_base, 3, 6, is_less);
+        swap_if_less(v_base, 5, 7, is_less);
+        swap_if_less(v_base, 0, 1, is_less);
+        swap_if_less(v_base, 2, 4, is_less);
+        swap_if_less(v_base, 3, 5, is_less);
+        swap_if_less(v_base, 6, 8, is_less);
+        swap_if_less(v_base, 2, 3, is_less);
+        swap_if_less(v_base, 4, 5, is_less);
+        swap_if_less(v_base, 6, 7, is_less);
+        swap_if_less(v_base, 1, 2, is_less);
+        swap_if_less(v_base, 3, 4, is_less);
+        swap_if_less(v_base, 5, 6, is_less);
+    }
+}
+fn sort13_optimal<T, F>(v: &mut [T], is_less: &mut F)
+where
+    F: FnMut(&T, &T) -> bool,
+{
+    if v.len() < 13 {
+        intrinsics::abort_immediate();
+    }
+    let v_base = v.as_mut_ptr();
+    unsafe {
+        swap_if_less(v_base, 0, 12, is_less);
+        swap_if_less(v_base, 1, 10, is_less);
+        swap_if_less(v_base, 2, 9, is_less);
+        swap_if_less(v_base, 3, 7, is_less);
+        swap_if_less(v_base, 5, 11, is_less);
+        swap_if_less(v_base, 6, 8, is_less);
+        swap_if_less(v_base, 1, 6, is_less);
+        swap_if_less(v_base, 2, 3, is_less);
+        swap_if_less(v_base, 4, 11, is_less);
+        swap_if_less(v_base, 7, 9, is_less);
+        swap_if_less(v_base, 8, 10, is_less);
+        swap_if_less(v_base, 0, 4, is_less);
+        swap_if_less(v_base, 1, 2, is_less);
+        swap_if_less(v_base, 3, 6, is_less);
+        swap_if_less(v_base, 7, 8, is_less);
+        swap_if_less(v_base, 9, 10, is_less);
+        swap_if_less(v_base, 11, 12, is_less);
+        swap_if_less(v_base, 4, 6, is_less);
+        swap_if_less(v_base, 5, 9, is_less);
+        swap_if_less(v_base, 8, 11, is_less);
+        swap_if_less(v_base, 10, 12, is_less);
+        swap_if_less(v_base, 0, 5, is_less);
+        swap_if_less(v_base, 3, 8, is_less);
+        swap_if_less(v_base, 4, 7, is_less);
+        swap_if_less(v_base, 6, 11, is_less);
+        swap_if_less(v_base, 9, 10, is_less);
+        swap_if_less(v_base, 0, 1, is_less);
+        swap_if_less(v_base, 2, 5, is_less);
+        swap_if_less(v_base, 6, 9, is_less);
+        swap_if_less(v_base, 7, 8, is_less);
+        swap_if_less(v_base, 10, 11, is_less);
+        swap_if_less(v_base, 1, 3, is_less);
+        swap_if_less(v_base, 2, 4, is_less);
+        swap_if_less(v_base, 5, 6, is_less);
+        swap_if_less(v_base, 9, 10, is_less);
+        swap_if_less(v_base, 1, 2, is_less);
+        swap_if_less(v_base, 3, 4, is_less);
+        swap_if_less(v_base, 5, 7, is_less);
+        swap_if_less(v_base, 6, 8, is_less);
+        swap_if_less(v_base, 2, 3, is_less);
+        swap_if_less(v_base, 4, 5, is_less);
+        swap_if_less(v_base, 6, 7, is_less);
+        swap_if_less(v_base, 8, 9, is_less);
+        swap_if_less(v_base, 3, 4, is_less);
+        swap_if_less(v_base, 5, 6, is_less);
+    }
+}
+unsafe fn insert_tail<T, F: FnMut(&T, &T) -> bool>(begin: *mut T, tail: *mut T, is_less: &mut F) {
+    unsafe {
+        let mut sift = tail.sub(1);
+        if !is_less(&*tail, &*sift) {
+            return;
+        }
+        let tmp = ManuallyDrop::new(tail.read());
+        let mut gap_guard = CopyOnDrop { src: &*tmp, dst: tail, len: 1 };
+        loop {
+            ptr::copy_nonoverlapping(sift, gap_guard.dst, 1);
+            gap_guard.dst = sift;
+            if sift == begin {
+                break;
+            }
+            sift = sift.sub(1);
+            if !is_less(&tmp, &*sift) {
+                break;
+            }
+        }
+    }
+}
+pub fn insertion_sort_shift_left<T, F: FnMut(&T, &T) -> bool>(
+    v: &mut [T],
+    offset: usize,
+    is_less: &mut F,
+) {
+    let len = v.len();
+    if offset == 0 || offset > len {
+        intrinsics::abort_immediate();
+    }
+    unsafe {
+        let v_base = v.as_mut_ptr();
+        let v_end = v_base.add(len);
+        let mut tail = v_base.add(offset);
+        while tail != v_end {
+            insert_tail(v_base, tail, is_less);
+            tail = tail.add(1);
+        }
+    }
+}
+pub unsafe fn sort4_stable<T, F: FnMut(&T, &T) -> bool>(
+    v_base: *const T,
+    dst: *mut T,
+    is_less: &mut F,
+) {
+    unsafe {
+        let c1 = is_less(&*v_base.add(1), &*v_base);
+        let c2 = is_less(&*v_base.add(3), &*v_base.add(2));
+        let a = v_base.add(c1 as usize);
+        let b = v_base.add(!c1 as usize);
+        let c = v_base.add(2 + c2 as usize);
+        let d = v_base.add(2 + (!c2 as usize));
+        let c3 = is_less(&*c, &*a);
+        let c4 = is_less(&*d, &*b);
+        let min = hint::select_unpredictable(c3, c, a);
+        let max = hint::select_unpredictable(c4, b, d);
+        let unknown_left = hint::select_unpredictable(c3, a, hint::select_unpredictable(c4, c, b));
+        let unknown_right = hint::select_unpredictable(c4, d, hint::select_unpredictable(c3, b, c));
+        let c5 = is_less(&*unknown_right, &*unknown_left);
+        let lo = hint::select_unpredictable(c5, unknown_right, unknown_left);
+        let hi = hint::select_unpredictable(c5, unknown_left, unknown_right);
+        ptr::copy_nonoverlapping(min, dst, 1);
+        ptr::copy_nonoverlapping(lo, dst.add(1), 1);
+        ptr::copy_nonoverlapping(hi, dst.add(2), 1);
+        ptr::copy_nonoverlapping(max, dst.add(3), 1);
+    }
+}
+unsafe fn sort8_stable<T: FreezeMarker, F: FnMut(&T, &T) -> bool>(
+    v_base: *mut T,
+    dst: *mut T,
+    scratch_base: *mut T,
+    is_less: &mut F,
+) {
+    unsafe {
+        sort4_stable(v_base, scratch_base, is_less);
+        sort4_stable(v_base.add(4), scratch_base.add(4), is_less);
+    }
+    unsafe {
+        bidirectional_merge(slice::from_raw_parts(scratch_base, 8), dst, is_less);
+    }
+}
+#[inline]
+unsafe fn merge_up<T, F: FnMut(&T, &T) -> bool>(
+    mut left_src: *const T,
+    mut right_src: *const T,
+    mut dst: *mut T,
+    is_less: &mut F,
+) -> (*const T, *const T, *mut T) {
+    unsafe {
+        let is_l = !is_less(&*right_src, &*left_src);
+        let src = if is_l { left_src } else { right_src };
+        ptr::copy_nonoverlapping(src, dst, 1);
+        right_src = right_src.add(!is_l as usize);
+        left_src = left_src.add(is_l as usize);
+        dst = dst.add(1);
+    }
+    (left_src, right_src, dst)
+}
+#[inline]
+unsafe fn merge_down<T, F: FnMut(&T, &T) -> bool>(
+    mut left_src: *const T,
+    mut right_src: *const T,
+    mut dst: *mut T,
+    is_less: &mut F,
+) -> (*const T, *const T, *mut T) {
+    unsafe {
+        let is_l = !is_less(&*right_src, &*left_src);
+        let src = if is_l { right_src } else { left_src };
+        ptr::copy_nonoverlapping(src, dst, 1);
+        right_src = right_src.wrapping_sub(is_l as usize);
+        left_src = left_src.wrapping_sub(!is_l as usize);
+        dst = dst.sub(1);
+    }
+    (left_src, right_src, dst)
+}
+unsafe fn bidirectional_merge<T: FreezeMarker, F: FnMut(&T, &T) -> bool>(
+    v: &[T],
+    dst: *mut T,
+    is_less: &mut F,
+) {
+    let len = v.len();
+    let src = v.as_ptr();
+    let len_div_2 = len / 2;
+    unsafe {
+        intrinsics::assume(len_div_2 != 0);
+    }
+    unsafe {
+        let mut left = src;
+        let mut right = src.add(len_div_2);
+        let mut dst = dst;
+        let mut left_rev = src.add(len_div_2 - 1);
+        let mut right_rev = src.add(len - 1);
+        let mut dst_rev = dst.add(len - 1);
+        for _ in 0..len_div_2 {
+            (left, right, dst) = merge_up(left, right, dst, is_less);
+            (left_rev, right_rev, dst_rev) = merge_down(left_rev, right_rev, dst_rev, is_less);
+        }
+        let left_end = left_rev.wrapping_add(1);
+        let right_end = right_rev.wrapping_add(1);
+        if !len.is_multiple_of(2) {
+            let left_nonempty = left < left_end;
+            let last_src = if left_nonempty { left } else { right };
+            ptr::copy_nonoverlapping(last_src, dst, 1);
+            left = left.add(left_nonempty as usize);
+            right = right.add((!left_nonempty) as usize);
+        }
+        if left != left_end || right != right_end {
+            panic_on_ord_violation();
+        }
+    }
+}
+fn panic_on_ord_violation() -> ! {
+    panic!("user-provided comparison function does not correctly implement a total order");
+}
+pub(crate) const fn has_efficient_in_place_swap<T>() -> bool {
+    size_of::<T>() <= 8
+}
+}
+}
+pub mod unstable {
+use crate::mem::SizedTypeProperties;
+use crate::ops::{Range, RangeBounds};
+use crate::slice::sort::select::partition_at_index;
+#[cfg(not(any(feature = "optimize_for_size", target_pointer_width = "16")))]
+use crate::slice::sort::shared::find_existing_run;
+#[cfg(not(any(feature = "optimize_for_size", target_pointer_width = "16")))]
+use crate::slice::sort::shared::smallsort::insertion_sort_shift_left;
+use crate::{cfg_select, intrinsics, slice};
+#[inline]
+pub fn sort<T, F>(v: &mut [T], is_less: &mut F)
+where
+    F: FnMut(&T, &T) -> bool,
+{
+    if T::IS_ZST {
+        return;
+    }
+    let len = v.len();
+    if intrinsics::likely(len < 2) {
+        return;
+    }
+    cfg_select! {
+        any(feature = "optimize_for_size", target_pointer_width = "16") => {
+            heapsort::heapsort(v, is_less);
+        }
+        _ => {
+            const MAX_LEN_ALWAYS_INSERTION_SORT: usize = 20;
+            if intrinsics::likely(len <= MAX_LEN_ALWAYS_INSERTION_SORT) {
+                insertion_sort_shift_left(v, 1, is_less);
+                return;
+            }
+            ipnsort(v, is_less);
+        }
+    }
+}
+#[inline]
+pub fn partial_sort<T, F, R>(v: &mut [T], range: R, mut is_less: F)
+where
+    F: FnMut(&T, &T) -> bool,
+    R: RangeBounds<usize>,
+{
+    if T::IS_ZST {
+        return;
+    }
+    let len = v.len();
+    let Range { start, end } = slice::range(range, ..len);
+    if end - start <= 1 {
+        if end == 0 || start == len {
+            return;
+        }
+        partition_at_index(v, start, &mut is_less);
+        return;
+    }
+    const PARTITION_THRESHOLD: usize = 8;
+    let mut v = v;
+    if end + PARTITION_THRESHOLD <= len {
+        v = partition_at_index(v, end - 1, &mut is_less).0;
+    }
+    if start >= PARTITION_THRESHOLD {
+        v = partition_at_index(v, start, &mut is_less).2;
+    }
+    sort(v, &mut is_less);
+}
+#[cfg(not(any(feature = "optimize_for_size", target_pointer_width = "16")))]
+fn ipnsort<T, F>(v: &mut [T], is_less: &mut F)
+where
+    F: FnMut(&T, &T) -> bool,
+{
+    let len = v.len();
+    let (run_len, was_reversed) = find_existing_run(v, is_less);
+    unsafe { intrinsics::assume(run_len <= len) };
+    if run_len == len {
+        if was_reversed {
+            v.reverse();
+        }
+        return;
+    }
+    let limit = 2 * (len | 1).ilog2();
+    crate::slice::sort::unstable::quicksort::quicksort(v, None, limit, is_less);
+}
+pub mod heapsort {
+use crate::{cmp, intrinsics, ptr};
+pub(crate) fn heapsort<T, F>(v: &mut [T], is_less: &mut F)
+where
+    F: FnMut(&T, &T) -> bool,
+{
+    let len = v.len();
+    for i in (0..len + len / 2).rev() {
+        let sift_idx = if i >= len {
+            i - len
+        } else {
+            v.swap(0, i);
+            0
+        };
+        unsafe {
+            sift_down(&mut v[..cmp::min(i, len)], sift_idx, is_less);
+        }
+    }
+}
+#[inline]
+unsafe fn sift_down<T, F>(v: &mut [T], mut node: usize, is_less: &mut F)
+where
+    F: FnMut(&T, &T) -> bool,
+{
+    unsafe {
+        intrinsics::assume(node <= v.len());
+    }
+    let len = v.len();
+    let v_base = v.as_mut_ptr();
+    loop {
+        let mut child = 2 * node + 1;
+        if child >= len {
+            break;
+        }
+        unsafe {
+            if child + 1 < len {
+                child += is_less(&*v_base.add(child), &*v_base.add(child + 1)) as usize;
+            }
+            if !is_less(&*v_base.add(node), &*v_base.add(child)) {
+                break;
+            }
+            ptr::swap_nonoverlapping(v_base.add(node), v_base.add(child), 1);
+        }
+        node = child;
+    }
+}
+}
+pub mod quicksort {
+#[cfg(not(feature = "optimize_for_size"))]
+use crate::mem;
+use crate::mem::ManuallyDrop;
+#[cfg(not(feature = "optimize_for_size"))]
+use crate::slice::sort::shared::pivot::choose_pivot;
+#[cfg(not(feature = "optimize_for_size"))]
+use crate::slice::sort::shared::smallsort::UnstableSmallSortTypeImpl;
+#[cfg(not(feature = "optimize_for_size"))]
+use crate::slice::sort::unstable::heapsort;
+use crate::{cfg_select, intrinsics, ptr};
+#[cfg(not(feature = "optimize_for_size"))]
+pub(crate) fn quicksort<'a, T, F>(
+    mut v: &'a mut [T],
+    mut ancestor_pivot: Option<&'a T>,
+    mut limit: u32,
+    is_less: &mut F,
+) where
+    F: FnMut(&T, &T) -> bool,
+{
+    loop {
+        if v.len() <= T::small_sort_threshold() {
+            T::small_sort(v, is_less);
+            return;
+        }
+        if limit == 0 {
+            heapsort::heapsort(v, is_less);
+            return;
+        }
+        limit -= 1;
+        let pivot_pos = choose_pivot(v, is_less);
+        if let Some(p) = ancestor_pivot {
+            if !is_less(p, &v[pivot_pos]) {
+                let num_lt = partition(v, pivot_pos, &mut |a, b| !is_less(b, a));
+                v = &mut v[(num_lt + 1)..];
+                ancestor_pivot = None;
+                continue;
+            }
+        }
+        let num_lt = partition(v, pivot_pos, is_less);
+        unsafe { intrinsics::assume(num_lt < v.len()) };
+        let (left, right) = v.split_at_mut(num_lt);
+        let (pivot, right) = right.split_at_mut(1);
+        let pivot = &pivot[0];
+        quicksort(left, ancestor_pivot, limit, is_less);
+        v = right;
+        ancestor_pivot = Some(pivot);
+    }
+}
+pub(crate) fn partition<T, F>(v: &mut [T], pivot: usize, is_less: &mut F) -> usize
+where
+    F: FnMut(&T, &T) -> bool,
+{
+    let len = v.len();
+    if len == 0 {
+        return 0;
+    }
+    if pivot >= len {
+        intrinsics::abort_immediate();
+    }
+    unsafe {
+        v.swap_unchecked(0, pivot);
+    }
+    let (pivot, v_without_pivot) = v.split_at_mut(1);
+    let pivot = &mut pivot[0];
+    let num_lt = (const { inst_partition::<T, F>() })(v_without_pivot, pivot, is_less);
+    if num_lt >= len {
+        intrinsics::abort_immediate();
+    }
+    unsafe {
+        v.swap_unchecked(0, num_lt);
+    }
+    num_lt
+}
+const fn inst_partition<T, F: FnMut(&T, &T) -> bool>() -> fn(&mut [T], &T, &mut F) -> usize {
+    const MAX_BRANCHLESS_PARTITION_SIZE: usize = 96;
+    if size_of::<T>() <= MAX_BRANCHLESS_PARTITION_SIZE {
+        cfg_select! {
+            feature = "optimize_for_size" => partition_lomuto_branchless_simple::<T, F>,
+            _ => partition_lomuto_branchless_cyclic::<T, F>,
+        }
+    } else {
+        partition_hoare_branchy_cyclic::<T, F>
+    }
+}
+fn partition_hoare_branchy_cyclic<T, F>(v: &mut [T], pivot: &T, is_less: &mut F) -> usize
+where
+    F: FnMut(&T, &T) -> bool,
+{
+    let len = v.len();
+    if len == 0 {
+        return 0;
+    }
+    let mut gap_opt: Option<GapGuard<T>> = None;
+    unsafe {
+        let v_base = v.as_mut_ptr();
+        let mut left = v_base;
+        let mut right = v_base.add(len);
+        loop {
+            while left < right && is_less(&*left, pivot) {
+                left = left.add(1);
+            }
+            loop {
+                right = right.sub(1);
+                if left >= right || is_less(&*right, pivot) {
+                    break;
+                }
+            }
+            if left >= right {
+                break;
+            }
+            let is_first_swap_pair = gap_opt.is_none();
+            if is_first_swap_pair {
+                gap_opt = Some(GapGuard { pos: right, value: ManuallyDrop::new(ptr::read(left)) });
+            }
+            let gap = gap_opt.as_mut().unwrap_unchecked();
+            if !is_first_swap_pair {
+                ptr::copy_nonoverlapping(left, gap.pos, 1);
+            }
+            gap.pos = right;
+            ptr::copy_nonoverlapping(right, left, 1);
+            left = left.add(1);
+        }
+        left.offset_from_unsigned(v_base)
+    }
+}
+#[cfg(not(feature = "optimize_for_size"))]
+struct PartitionState<T> {
+    right: *mut T,
+    num_lt: usize,
+    gap: GapGuardRaw<T>,
+}
+#[cfg(not(feature = "optimize_for_size"))]
+fn partition_lomuto_branchless_cyclic<T, F>(v: &mut [T], pivot: &T, is_less: &mut F) -> usize
+where
+    F: FnMut(&T, &T) -> bool,
+{
+    let len = v.len();
+    let v_base = v.as_mut_ptr();
+    if len == 0 {
+        return 0;
+    }
+    unsafe {
+        let mut loop_body = |state: &mut PartitionState<T>| {
+            let right_is_lt = is_less(&*state.right, pivot);
+            let left = v_base.add(state.num_lt);
+            ptr::copy(left, state.gap.pos, 1);
+            ptr::copy_nonoverlapping(state.right, left, 1);
+            state.gap.pos = state.right;
+            state.num_lt += right_is_lt as usize;
+            state.right = state.right.add(1);
+        };
+        let mut gap_value = ManuallyDrop::new(ptr::read(v_base));
+        let mut state = PartitionState {
+            num_lt: 0,
+            right: v_base.add(1),
+            gap: GapGuardRaw { pos: v_base, value: &mut *gap_value },
+        };
+        let unroll_len = const { if size_of::<T>() <= 16 { 2 } else { 1 } };
+        let unroll_end = v_base.add(len - (unroll_len - 1));
+        while state.right < unroll_end {
+            if unroll_len == 2 {
+                loop_body(&mut state);
+                loop_body(&mut state);
+            } else {
+                loop_body(&mut state);
+            }
+        }
+        let end = v_base.add(len);
+        loop {
+            let is_done = state.right == end;
+            state.right = if is_done { state.gap.value } else { state.right };
+            loop_body(&mut state);
+            if is_done {
+                mem::forget(state.gap);
+                break;
+            }
+        }
+        state.num_lt
+    }
+}
+#[cfg(feature = "optimize_for_size")]
+fn partition_lomuto_branchless_simple<T, F: FnMut(&T, &T) -> bool>(
+    v: &mut [T],
+    pivot: &T,
+    is_less: &mut F,
+) -> usize {
+    let mut left = 0;
+    for right in 0..v.len() {
+        unsafe {
+            let right_is_lt = is_less(v.get_unchecked(right), pivot);
+            v.swap_unchecked(left, right);
+            left += right_is_lt as usize;
+        }
+    }
+    left
+}
+struct GapGuard<T> {
+    pos: *mut T,
+    value: ManuallyDrop<T>,
+}
+impl<T> Drop for GapGuard<T> {
+fn drop(&mut self) {
+        unsafe {
+            ptr::copy_nonoverlapping(&*self.value, self.pos, 1);
+        }
+    }
+}
+#[cfg(not(feature = "optimize_for_size"))]
+struct GapGuardRaw<T> {
+    pos: *mut T,
+    value: *mut T,
+}
+#[cfg(not(feature = "optimize_for_size"))]
+impl<T> Drop for GapGuardRaw<T> {
+fn drop(&mut self) {
+        unsafe {
+            ptr::copy_nonoverlapping(self.value, self.pos, 1);
+        }
+    }
+}
+}
 }
 }
 mod ascii {
@@ -20239,7 +22692,7 @@ use crate::iter::FusedIterator;
 use crate::marker::PhantomData;
 use crate::ptr::NonNull;
 use crate::slice::memchr;
-use crate::{fmt, ops, slice, str};
+use crate::{fmt, ops, range, slice, str};
 #[derive(Hash)]
 #[derive(PartialEq, Eq)]
 #[lang = "CStr"]
@@ -20404,6 +22857,13 @@ type Output = CStr;
                 index.start
             );
         }
+    }
+}
+impl ops::Index<range::RangeFrom<usize>> for CStr {
+type Output = CStr;
+#[inline]
+    fn index(&self, index: range::RangeFrom<usize>) -> &CStr {
+        ops::Index::index(self, ops::RangeFrom::from(index))
     }
 }
 impl AsRef<CStr> for CStr {

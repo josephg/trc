@@ -1,3 +1,4 @@
+#![feature(min_specialization)]
 // Our own small core: a stand-in for Rust's until that can be compiled (docs/design/core.md). Names, signatures and `lang` names are those of the
 // real one, so that the compiler knows nothing that is true of this one only. Compiled on demand: what a program does not use costs reading only.
 pub mod ops {
@@ -90,12 +91,17 @@ pub mod ops {
     impl<Idx: Debug> Debug for RangeTo<Idx> { fn fmt(&self, f: &mut Formatter<'_>) -> super::fmt::Result { f.write_str("..")?; self.end.fmt(f) } }
     impl<Idx: Debug> Debug for RangeInclusive<Idx> { fn fmt(&self, f: &mut Formatter<'_>) -> super::fmt::Result { self.start.fmt(f)?; f.write_str("..=")?; self.end.fmt(f)?; if self.exhausted { f.write_str(" (exhausted)")?; } Ok(()) } }
     impl<Idx: Debug> Debug for RangeToInclusive<Idx> { fn fmt(&self, f: &mut Formatter<'_>) -> super::fmt::Result { f.write_str("..=")?; self.end.fmt(f) } }
-    impl<Idx: PartialOrd> Range<Idx> {
-        pub fn contains(&self, x: &Idx) -> bool { self.start <= *x && *x < self.end }
-        pub fn is_empty(&self) -> bool { !(self.start < self.end) }
+    macro_rules! contains { ($($R:ident $self:ident $x:ident $e:expr;)*) => { $(impl<Idx: PartialOrd<Idx>> $R<Idx> { #[inline] pub fn contains<U: ?Sized + PartialOrd<Idx>>(&$self, $x: &U) -> bool where Idx: PartialOrd<U> { $e } })* } }
+    contains! {
+        Range self x self.start <= *x && *x < self.end; RangeFrom self x self.start <= *x; RangeTo self x *x < self.end; RangeToInclusive self x *x <= self.end;
+        RangeInclusive self x self.start <= *x && if self.exhausted { *x < self.end } else { *x <= self.end };
     }
-    impl<Idx> RangeInclusive<Idx> { pub const fn new(start: Idx, end: Idx) -> Self { RangeInclusive { start, end, exhausted: false } } pub const fn start(&self) -> &Idx { &self.start } pub const fn end(&self) -> &Idx { &self.end } }
-    impl<Idx: PartialOrd> RangeInclusive<Idx> { pub fn contains(&self, x: &Idx) -> bool { self.start <= *x && *x <= self.end } }
+    impl<Idx: PartialOrd<Idx>> Range<Idx> { #[inline] pub fn is_empty(&self) -> bool { !(self.start < self.end) } }
+    impl<Idx: PartialOrd<Idx>> RangeInclusive<Idx> { #[inline] pub fn is_empty(&self) -> bool { self.exhausted || !(self.start <= self.end) } }
+    impl<Idx> RangeInclusive<Idx> {
+        #[inline] pub const fn new(start: Idx, end: Idx) -> Self { RangeInclusive { start, end, exhausted: false } } #[inline] pub const fn start(&self) -> &Idx { &self.start } #[inline] pub const fn end(&self) -> &Idx { &self.end }
+        #[inline] pub fn into_inner(self) -> (Idx, Idx) { (self.start, self.end) }
+    }
 }
 pub mod cmp {
     use self::Ordering::*;
@@ -273,7 +279,7 @@ pub mod hash {
 }
 /// What rustc compiles to instructions, under its names. The bodies are for backends that do not know them.
 pub mod intrinsics {
-    pub use super::{mem::transmute, ptr::{copy, copy_nonoverlapping, write_bytes}};
+    pub use super::{mem::transmute, process::abort as abort_immediate, ptr::{copy, copy_nonoverlapping, write_bytes}};
     /// Integers. Up to 64 bits the calls in here are instructions.
     pub trait Bits: Copy { fn ctpop(self) -> u32; fn ctlz(self) -> u32; fn cttz(self) -> u32; fn bswap(self) -> Self; fn bitreverse(self) -> Self; fn rol(self, n: u32) -> Self; fn ror(self, n: u32) -> Self;
         fn add_with_overflow(self, y: Self) -> (Self, bool); fn sub_with_overflow(self, y: Self) -> (Self, bool); fn mul_with_overflow(self, y: Self) -> (Self, bool);
@@ -489,6 +495,9 @@ pub mod marker {
     unsafe impl<T: Sync + ?Sized> Send for &T {}
     #[lang = "sync"] pub unsafe auto trait Sync {}
     impl<T: ?Sized> !Sync for *const T {} impl<T: ?Sized> !Sync for *mut T {}
+    /// Not lent out mutably: there is no `UnsafeCell` in it, except behind a pointer.
+    pub unsafe auto trait Freeze {} impl<T: ?Sized> !Freeze for super::cell::UnsafeCell<T> {} unsafe impl<T: ?Sized> Freeze for PhantomData<T> {}
+    unsafe impl<T: ?Sized> Freeze for *const T {} unsafe impl<T: ?Sized> Freeze for *mut T {} unsafe impl<T: ?Sized> Freeze for &T {} unsafe impl<T: ?Sized> Freeze for &mut T {}
     #[lang = "unpin"] pub auto trait Unpin {}
     #[derive(Debug, Default, Copy, Clone, Eq, PartialEq, Ord, PartialOrd, Hash)] pub struct PhantomPinned;
     impl !Unpin for PhantomPinned {}
@@ -1102,12 +1111,16 @@ pub mod iter {
         impl<'a> Sum<&'a $t> for $t { #[inline] fn sum<I: Iterator<Item = &'a $t>>(iter: I) -> $t { let mut it = iter; let mut n = -0.0; while let Some(x) = it.next() { n += *x; } n } }
     )* } }
     floats! { f32 f64 }
-    pub trait Step: Copy + PartialOrd { fn up(self) -> Self; fn down(self) -> Self; /* how many up to `end`, which is not less; none if too many */ fn gap(self, end: Self) -> Option<usize>; /* so many up */ fn on(self, n: usize) -> Self; }
+    pub trait Step: Copy + PartialOrd { fn up(self) -> Self; fn down(self) -> Self; /* how many up to `end`, which is not less; none if too many */ fn gap(self, end: Self) -> Option<usize>; /* so many up */ fn on(self, n: usize) -> Self;
+        // As in the real one, for what is taken from there.
+        #[inline] fn forward_checked(self, n: usize) -> Option<Self> { let x = self.on(n); if x >= self && self.gap(x) == Some(n) { Some(x) } else { None } }
+        #[inline] fn forward(self, n: usize) -> Self { match self.forward_checked(n) { Some(x) => x, None => panic!("attempt to add with overflow") } } }
     // Without the surrogates.
     impl Step for char {
         #[inline] fn up(self) -> char { unsafe { super::char::from_u32_unchecked(if self == '\u{d7ff}' { 0xe000 } else { self as u32 + 1 }) } }
         #[inline] fn down(self) -> char { unsafe { super::char::from_u32_unchecked(if self == '\u{e000}' { 0xd7ff } else { self as u32 - 1 }) } }
         #[inline] fn gap(self, end: char) -> Option<usize> { Some((end as u32 - self as u32 - if self < '\u{e000}' && end >= '\u{e000}' { 0x800 } else { 0 }) as usize) }
+        #[inline] fn forward_checked(self, n: usize) -> Option<char> { match self.gap(char::MAX) { Some(m) if n <= m => Some(self.on(n)), _ => None } }
         #[inline] fn on(self, n: usize) -> char { let x = self as u32 + n as u32; unsafe { super::char::from_u32_unchecked(if self < '\u{e000}' && x >= 0xd800 { x + 0x800 } else { x }) } }
     }
     ints! { i8 i16 i32 i64 i128 isize u8 u16 u32 u64 u128 usize }
@@ -1118,7 +1131,7 @@ pub mod iter {
     macro_rules! exact { ($($t:ident)*) => { $( impl ExactSizeIterator for super::ops::Range<$t> {} )* } }
     exact! { usize u8 isize i8 u16 i16 u32 i32 }
     impl<A: Step> DoubleEndedIterator for super::ops::Range<A> { #[inline] fn next_back(&mut self) -> Option<A> { if self.start < self.end { self.end = self.end.down(); Some(self.end) } else { None } } }
-    impl<A: Step> Iterator for super::ops::RangeFrom<A> { type Item = A; #[inline] fn size_hint(&self) -> (usize, Option<usize>) { (usize::MAX, None) } #[inline] fn nth(&mut self, n: usize) -> Option<A> { let x = self.start.on(n); self.start = x.up(); Some(x) } #[inline] fn next(&mut self) -> Option<A> { let x = self.start; self.start = x.up(); Some(x) } }
+    impl<A: Step> Iterator for super::ops::RangeFrom<A> { type Item = A; #[inline] fn size_hint(&self) -> (usize, Option<usize>) { (usize::MAX, None) } #[inline] fn nth(&mut self, n: usize) -> Option<A> { let x = self.start.forward(n); self.start = x.forward(1); Some(x) } #[inline] fn next(&mut self) -> Option<A> { let x = self.start; self.start = x.up(); if !(x < self.start) { x.forward(1); } Some(x) } }
     impl<A: Step> Iterator for super::ops::RangeInclusive<A> { type Item = A; 
         #[inline] fn size_hint(&self) -> (usize, Option<usize>) { if self.exhausted || !(self.start <= self.end) { return (0, Some(0)); } match self.start.gap(self.end) { Some(n) => (n.saturating_add(1), n.checked_add(1)), None => (usize::MAX, None) } }
         #[inline] fn nth(&mut self, n: usize) -> Option<A> { if self.exhausted || !(self.start <= self.end) { return None; } if n <= self.start.gap(self.end).unwrap_or(usize::MAX) { self.start = self.start.on(n); return self.next(); } self.start = self.end; self.exhausted = true; None }

@@ -64,7 +64,7 @@ PLAN = [
         file('str/mod.rs', INTERNAL + '''
             use iter::{EscapeDebug
             use crate::char::
-            slice_error_fail_ct lossy as_ascii as_ascii_unchecked escape_debug escape_default escape_unicode len as_bytes substr_range as_str copy_from_str eq_ignore_case_unnormalized
+            slice_error_fail_ct lossy as_ascii as_ascii_unchecked len as_bytes as_str copy_from_str eq_ignore_case_unnormalized
             impl_fn_for_zst!
             impl !crate::error::Error for''', change=[('; it is inside {ch:?} (bytes {range:?} of string)', '', 2), ('use crate::{ascii, mem};', 'use crate::mem;', 1), ('crate::intrinsics::const_eval_select((s, begin, end), slice_error_fail_ct, slice_error_fail_rt)', 'slice_error_fail_rt(s, begin, end)', 1)])
         + write('count', ('', file('str/count.rs')))
@@ -86,10 +86,9 @@ PLAN = [
             impl PartialEq for str
             impl Eq for str
             impl PartialOrd for str
-            impl SliceIndex<str> for ops::Range<
-            impl SliceIndex<str> for range::RangeFrom
-            impl SliceIndex<str> for range::RangeInclusive
-            impl SliceIndex<str> for range::RangeToInclusive''', change=[('use crate::{ops, range};', 'use crate::{ops, ops as range};', 1)])))
+            impl SliceIndex<str> for ops::Range<''', change=[('range: crate::range::Range<usize>', 'start: usize, end: usize', 1), ('    let crate::range::Range { start, end } = range;\n', '', 1), ('check_range(slice, self)', 'check_range(slice, self.start, self.end)', None)])
+            # As it is for the new range, instead of making one.
+            + between('str/traits.rs', 'unsafe impl SliceIndex<str> for range::Range<usize>', 'unsafe impl SliceIndex<str> for (').rpartition('}\n')[0].replace('range::Range<usize>', 'ops::Range<usize>').replace('check_range(slice, self)', 'check_range(slice, self.start, self.end)') + '}\n'))
         + write('validations', ('', file('str/validations.rs', INTERNAL + 'use crate::num::niche_types', change=[('NonAsciiCodePoint::new_unchecked(ch) }.as_inner()', 'ch }', 2)])))),
     ('num_', ('', file('num/error.rs', FMT + 'impl From<!> for TryFromIntError') + file('num/float_parse.rs', 'impl Error for ParseFloatError\nimpl ParseFloatError\nimpl FromStr for f16\nuse crate::error::Error\nuse crate::fmt', change=[('#[cfg(target_has_reliable_f16)]\nfrom_str_float_impl!(f16);\n', '', 1)]) + file('num/mod.rs', only='''can_not_overflow ASCII_CASE_MASK from_ascii_bytes_radix_panic from_str_int_impl
         from_str_int_impl!
@@ -103,6 +102,7 @@ PLAN = [
         impl<Idx
         use crate::hash
         use crate::marker::Destruct?'''))),
+    ('range', file('range.rs', FMT) + write('iter', ('', 'use crate::iter::{FusedIterator, Step};\n' + file('range/iter.rs', FMT + INTERNAL + ITER + 'use crate::iter::{\nunsafe_range_trusted_random_access_impl!\nunsafe_range_trusted_random_access_impl'))) + write('legacy', file('range/legacy.rs'))),
     # Integer methods that ours lacks; most of the others are ours, small and quick to compile.
     ('num_more', ('', 'use crate::intrinsics;\nmod imp { ' + write('overflow_panic', file('num/imp/overflow_panic.rs', change=[('pub(in crate::num)', 'pub(crate)', None)])) + '}\n'
         + ints('uint', '''BITS checked_sub_signed overflowing_sub_signed saturating_sub_signed wrapping_sub_signed strict_add strict_add_signed strict_sub strict_sub_signed strict_mul strict_div strict_div_euclid strict_rem
@@ -201,20 +201,19 @@ more_int! { i8 i8 u8 } more_int! { i16 i16 u16 } more_int! { i32 i32 u32 } more_
             use ascii::
             use iter::{Iter, IterMut}
             use raw::
-            memchr sort ascii cmp index iter raw rotate specialize
+            memchr ascii cmp index iter raw rotate specialize
             len is_empty as_ptr as_mut_ptr first last iter iter_mut swap reverse contains fill
-            sort_unstable sort_unstable_by sort_unstable_by_key partial_sort_unstable partial_sort_unstable_by partial_sort_unstable_by_key select_nth_unstable select_nth_unstable_by select_nth_unstable_by_key
             as_simd as_simd_mut align_to_uninit_mut CloneFromSpec
-            split_off split_off_mut split_off_first split_off_first_mut split_off_last split_off_last_mut split_point_of Direction subslice_range
             impl<T> CloneFromSpec
             impl [f32]
-            impl [f64]
-            impl GetDisjointMutIndex for range::''', change=[('self.spec_clone_from(src);', 'let mut i = 0; while i < src.len() { self[i].clone_from(&src[i]); i += 1; }', 1), ('crate::ptr::align_offset(ptr, align_of::<U>())', 'ptr.align_offset(align_of::<U>())', None),
+            impl [f64]''', change=[('self.spec_clone_from(src);', 'let mut i = 0; while i < src.len() { self[i].clone_from(&src[i]); i += 1; }', 1), ('crate::ptr::align_offset(ptr, align_of::<U>())', 'ptr.align_offset(align_of::<U>())', None),
             # Unstable: the method of another trait goes first.
 ('    #[inline]\n    pub const fn as_slice(&self) -> &[T] {\n        self\n    }\n', '', 1), ('    #[inline]\n    pub const fn as_mut_slice(&mut self) -> &mut [T] {\n        self\n    }\n', '', 1)])
-        + 'use crate::{fmt, hint, ops as range, ptr, slice};\n'
-        + write('index', ('pub(crate) ', 'use crate::slice_::slice_get_unchecked;\n' + file('slice/index.rs', INTERNAL + 'use crate::intrinsics::slice_get_unchecked\nuse crate::marker::Destruct\nimpl<T> SliceIndex<[T]> for range::\nimpl<T> SliceIndex<[T]> for ops::IndexRange', change=[('use crate::{ops, range};', 'use crate::ops;', 1), ('crate::intrinsics::offset(ptr, offset)', 'ptr.add(offset)', 2), ('crate::intrinsics::aggregate_raw_ptr(ptr, len)', 'ptr.cast_slice(len)', 2)])))
+        + 'use crate::{fmt, hint, ptr, range, slice};\n'
+        + write('index', ('pub(crate) ', 'use crate::slice_::slice_get_unchecked;\n' + file('slice/index.rs', INTERNAL + 'use crate::intrinsics::slice_get_unchecked\nuse crate::marker::Destruct\nimpl<T> SliceIndex<[T]> for ops::IndexRange', change=[('crate::intrinsics::offset(ptr, offset)', 'ptr.add(offset)', 2), ('crate::intrinsics::aggregate_raw_ptr(ptr, len)', 'ptr.cast_slice(len)', 2)])))
         + write('rotate', ('', file('slice/rotate.rs')))
+        + write('sort', ('', write('select', file('slice/sort/select.rs')) + write('shared', file('slice/sort/shared/mod.rs') + write('pivot', file('slice/sort/shared/pivot.rs')) + write('smallsort', file('slice/sort/shared/smallsort.rs')))
+            + write('unstable', file('slice/sort/unstable/mod.rs') + write('heapsort', file('slice/sort/unstable/heapsort.rs')) + write('quicksort', file('slice/sort/unstable/quicksort.rs')))))
         + write('ascii', ('', 'use crate::{iter::{self, Filter, FusedIterator}, ops, slice::Split, str::{BytesIsNotEmpty, IsAsciiWhitespace}};\n' + file('slice/ascii.rs', FMT + INTERNAL + '''EscapeAscii* as_ascii as_ascii_unchecked escape_ascii
             use core::ascii::EscapeDefault
             use crate::{
@@ -238,8 +237,7 @@ more_int! { i8 i8 u8 } more_int! { i16 i16 u16 } more_int! { i32 i32 u32 } more_
     ('byte_str', ('pub(crate) ', file('byte_str/mod.rs', 'impl fmt::Display for', only='ByteStr from_bytes fmt\nimpl fmt::Debug for ByteStr\nimpl ByteStr\nuse crate::fmt', change=[('for chunk in self.', 'for chunk in self.0.', 1), ('{self, Alignment}', '{self}', 1), ('write!(f, "{}", chunk.invalid().escape_ascii())?;', 'for c in chunk.invalid() { write!(f, "{}", c.escape_ascii())?; }', 1)]))),
     ('c_str_', 'use crate::iter::Iterator;\n' + file('ffi/c_str.rs', FMT + INTERNAL + '''
         use crate::num::niche_types
-        impl ops::Index<range::
-        as_c_str display Display*''', change=[('fmt, ops, range, slice', 'fmt, ops, slice', 1), ('UsizeNoHighBitMinusOne::new(len).unwrap()', 'len', 1), ('len.as_inner()', 'len', 1), ('.as_inner()', '', 1), ('-> UsizeNoHighBitMinusOne', '-> usize', 2),
+        as_c_str display Display*''', change=[('UsizeNoHighBitMinusOne::new(len).unwrap()', 'len', 1), ('len.as_inner()', 'len', 1), ('.as_inner()', '', 1), ('-> UsizeNoHighBitMinusOne', '-> usize', 2),
             ('c""', 'unsafe { CStr::from_bytes_with_nul_unchecked(b"\\0") }', 1)])),
     ('try_', ('', 'use crate::{ops, convert};\n' + file('ops/try_trait.rs', 'use crate::ops::ControlFlow\nwrap_mut_1 wrap_mut_2', change=[('pub trait FromResidual', '#[lang = "FromResidual"]\npub trait FromResidual', 1)]) + 'pub use self::flow::ControlFlow;\n' + write('flow', ('', file('ops/control_flow.rs', change=[('pub enum ControlFlow', '#[lang = "ControlFlow"]\npub enum ControlFlow', 1)]))))),
     # `pin!` as it was before `super let`.
