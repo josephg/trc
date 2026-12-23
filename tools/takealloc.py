@@ -48,6 +48,7 @@ def dbg(s):  # Debug and Display have no methods yet
         out+=s[:m.start()]+(body+' {}\n' if m[1]=='Debug' else ''); s=t
 nodef='#[stable(feature = "allocator_api", since = "1.100.0")] '
 FMT = True
+COLL = False # maps, sets, queues, heaps and lists too
 def fin(s): return comments((lambda s: s if FMT else dbg(s))(re.sub(r'#\[stable\([^\]]*\)\] ?','',s)))
 # --- raw_vec
 r=rd('raw_vec/mod.rs'); r=re.sub(r'#\[cfg\(test\)\]\nmod tests;\n','',r); r=nouse(r)
@@ -94,10 +95,11 @@ macro_rules! zeroed { ($($t:ty)*) => { $(impl SpecFromElem for $t {
 zeroed! { i8 i16 i32 i64 i128 isize u8 u16 u32 u64 u128 usize }
 '''
     if f=='into_iter':
+        if not COLL: t=item(t,'    #[inline]\n    pub(crate) fn into_vecdeque')
+        else: t=sub(t,'-> VecDeque<T, A>','-> crate::vec_deque::VecDeque<T, A>'); t=sub(t,' VecDeque::from',' crate::vec_deque::VecDeque::from'); t=sub(t,'this.ptr.offset_from_unsigned(this.buf)','(this.ptr.as_ptr() as *const T).offset_from_unsigned(this.buf.as_ptr())')
         i=t.index('macro non_null'); j=t.index('pub struct IntoIter'); t=t[:i]+t[j:]
         t=re.sub(r'non_null!\((\w+(?:\.\w+)*), T\)',r'\1',t)
         t=t.replace('impl<T: UnwindSafe, A: Allocator + UnwindSafe> UnwindSafe for IntoIter<T, A> {}\n','')
-        t=item(t,'    #[inline]\n    pub(crate) fn into_vecdeque')
         for n in ('advance_by','next_chunk<','next_chunk_back<','advance_back_by','try_fold<'): t=item(t,re.search(r'    #\[inline\]\n    fn '+n,t)[0])
         t=item(t,'    unsafe fn __iterator_get_unchecked'); t=t[:t.index('#[unsafe(rustc_allow')]+t[t.index('impl<T: Clone, A: Allocator + Clone> Clone for IntoIter'):t.index('unsafe impl<T, A: Allocator> InPlaceIterable')]
         t=t.replace('unsafe impl<T, A: Allocator> TrustedFused for IntoIter<T, A> {}\n','')
@@ -131,29 +133,83 @@ pub fn from_array<T, const N: usize>(a: [T; N]) -> Vec<T> { let mut v = Vec::wit
 c=rd('collections/mod.rs'); c=c[c.index('#[derive(Clone, PartialEq, Eq, Debug)]'):c.index('trait SpecExtend<I')]; c=re.sub(r'#\[cfg\(test\)\]\npub use .*\n','',c); c=c.replace('#[cfg(not(test))]\n','')
 c=re.sub(r'^impl Display for','impl fmt::Display for',c,flags=re.M); c=fin(c)
 rt=nouse(rd('collections/retain.rs'))
-c='use crate::{alloc::{Layout, LayoutError}, fmt};\n'+c+'pub(crate) mod retain {\n'+ind('use crate::{cmp, hint, mem, ptr};\n'+rt)+'}\n'
+COLLS='''pub use crate::{binary_heap, linked_list, vec_deque, binary_heap::BinaryHeap, btree::{map::BTreeMap, set::BTreeSet}, linked_list::LinkedList, vec_deque::VecDeque};
+pub mod btree_map { pub use crate::btree::map::*; }
+pub mod btree_set { pub use crate::btree::set::*; }
+'''
+c='''use crate::{alloc::{Layout, LayoutError}, fmt};
+'''+(COLLS if COLL else '')+c+'pub(crate) mod retain {\n'+ind('use crate::{cmp, hint, mem, ptr};\n'+rt)+'}\n'
 # --- borrow
-b=nouse(rd('borrow.rs')); b=b[:b.index("impl<'a> Add<&'a str>")]; b=fin(b); b=re.sub(r'unsafe impl[^\n]*DerefPure for[^\n]*\{\}\n','',b)
-b='''use crate::{cmp::Ordering, fmt, hash::{Hash, Hasher}, ops::Deref};
+b=nouse(rd('borrow.rs')); b=fin(b); b=re.sub(r'unsafe impl[^\n]*DerefPure for[^\n]*\{\}\n','',b)
+b='''use crate::{borrow::{Borrow, BorrowMut}, cmp::Ordering, fmt, hash::{Hash, Hasher}, ops::{Add, AddAssign, Deref}, string::String};
 use Cow::*;
-pub trait Borrow<Borrowed: ?Sized> { fn borrow(&self) -> &Borrowed; }
-pub trait BorrowMut<Borrowed: ?Sized>: Borrow<Borrowed> { fn borrow_mut(&mut self) -> &mut Borrowed; }
-impl<T: ?Sized> Borrow<T> for T { fn borrow(&self) -> &T { self } }
-impl<T: ?Sized> BorrowMut<T> for T { fn borrow_mut(&mut self) -> &mut T { self } }
-impl<T: ?Sized> Borrow<T> for &T { fn borrow(&self) -> &T { &**self } }
-impl<T: ?Sized> Borrow<T> for &mut T { fn borrow(&self) -> &T { &**self } }
-impl<T: ?Sized> BorrowMut<T> for &mut T { fn borrow_mut(&mut self) -> &mut T { &mut **self } }
-impl<T, const N: usize> Borrow<[T]> for [T; N] { fn borrow(&self) -> &[T] { self } }
-impl<T, const N: usize> BorrowMut<[T]> for [T; N] { fn borrow_mut(&mut self) -> &mut [T] { self } }
 '''+b
 if not FMT: b=b.replace(' + ToOwned<Owned: fmt::Debug>',' + ToOwned')
 # --- slice
 s=nouse(rd('slice.rs')); s=re.sub(r'#\[deprecated[^\n]*\]\n','',s)
 s='use crate::{alloc::{Allocator, Global}, borrow::{Borrow, BorrowMut, ToOwned}, boxed::Box, clone::TrivialClone, cmp::Ordering::{self, Less}, iter::Extend, mem::{self, MaybeUninit}, ptr, slice::sort, vec::Vec};\n'+s
 s=s.replace('for (i, b) in s.iter().enumerate().take(slots.len()) {','for (i, b) in s.iter().enumerate() {').replace('vec![]','Vec::new()'); s=fin(s)
+# --- string
+t=nouse(rd('string.rs')); t=re.sub(r'unsafe impl[^\n]*DerefPure for[^\n]*\{\}\n','',t); t=re.sub(r'impl Error for[^\n]*\{\}\n','',t)
+t=sub(t,'let additional: Saturating<usize> = slice.iter().map(|x| Saturating(x.len())).sum();\n        self.reserve(additional.0);','let additional = slice.iter().fold(0usize, |n, x| n.saturating_add(x.len()));\n        self.reserve(additional);'); t=sub(t,'len + additional.0','len + additional')
+for n in ('FromCharIterSpec','SpecExtendChars','SpecToString'): t=item(t,f'impl {n} for crate::str::EscapeDefault')
+t=item(t,'impl SpecExtendStr for [&str] {'); t=item(t,'#[inline]\nfn escape_unicode_into'); t=item(t,'impl String {\n    #[inline]\n    fn extend_from_escape_default')
+t='use crate::{alloc::Allocator, ascii, borrow::{Cow, ToOwned}, boxed::Box, collections::TryReserveError, fmt, hash, iter::{from_fn, FusedIterator}, mem::MaybeUninit, ops::{self, Add, AddAssign, Range, RangeBounds}, ptr, slice, str::{self, from_utf8_unchecked_mut, pattern::{Pattern, Utf8Pattern}, CharIndices, Chars, FromStr, Utf8Error}, str_alloc::from_boxed_utf8_unchecked, vec::{self, Vec}};\n'+t; t=fin(t)
+t=sub(t,'chain(crate::iter::once((front, self.len())))','chain(Some((front, self.len())))')
+t=sub(t,'let _ = self.bytes.advance_by(offset);','self.bytes.nth(offset - 1);'); t=sub(t,'let _ = self.bytes.advance_back_by(len - idx);','self.bytes.nth_back(len - idx - 1);')
+t+='''pub fn format(args: fmt::Arguments<'_>) -> String {
+    #[cold]
+    fn format_inner(args: fmt::Arguments<'_>) -> String {
+        let capacity = args.estimated_capacity();
+        let mut output = String::with_capacity(capacity);
+        fmt::Write::write_fmt(&mut output, args).expect("a formatting trait implementation returned an error when the underlying stream did not");
+        output
+    }
+    args.as_str().map_or_else(|| format_inner(args), ToOwned::to_owned)
+}
+'''
+# --- str
+e=nouse(rd('str.rs')); e='use crate::{borrow::{Borrow, BorrowMut, ToOwned}, boxed::Box, iter::FusedIterator, mem::{self, MaybeUninit}, ptr, slice::SliceIndex, slice_alloc::{Concat, Join}, str::{self, *, pattern::{DoubleEndedSearcher, Pattern, ReverseSearcher, Searcher, Utf8Pattern}}, string::String, unicode::conversions, vec::Vec};\n'+e; e=fin(e)
+e=sub(e,'.try_fold(n, usize::checked_add)','.fold(Some(n), |n, x| n?.checked_add(x))'); e=sub(e,'match iter.skip_while(|&c| c.is_case_ignorable()).next() {','let mut iter = iter;\n        match iter.find(|c| !c.is_case_ignorable()) {')
+# --- boxed
+h=nouse(rd('boxed/convert.rs')); de=h[h.index("impl<'a, E: Error + 'a> From<E> for Box<dyn Error + 'a>"):]; h=h[:h.index("impl<T: ?Sized + 'static, A: Allocator> Box<T, A>")]
+h='use crate::{alloc::{Allocator, StaticAllocator}, borrow::Cow, boxed::Box, pin::Pin, vec::Vec};\n'+fin(h)
+n=nouse(rd('boxed/iter.rs')); n=re.sub(r'(unsafe )?impl<[^\n]*(!Iterator|TrustedLen|AsyncIterator|AsVecIntoIter|UseCloned|Share|CloneFromCell|Error) for[^\n]*\{\}\n','',n); n=item(n,'impl<S: ?Sized + AsyncIterator'); n=re.sub(r'    fn (advance_by|advance_back_by|next_chunk|next_chunk_back)\b.*?\n    \}\n','',n,flags=re.S); n=re.sub(r'(    fn is_empty\(&self\)[^}]*\}\n)','',n)
+n='use crate::{alloc::{Allocator, Global}, borrow::Cow, boxed::Box, fmt, iter::FusedIterator, slice, string::String, vec::{self, Vec}};\n'+fin(n)
 fix=lambda s: re.sub(r'unsafe (impl<[^{]*?\bDrop\b)',r'\1',s)
 out='// `Vec`, `Cow` and their like, from library/alloc of Rust (Copyright (c) The Rust Project Contributors, MIT or Apache-2.0). Changed where our core has less, and what is called often calls less: nothing is inlined.\n'
 # A trait with bounds on more than `Self` makes the compiler look at the bounds of every item, see `well_formed`.
 s=sub(s,'trait SpecCloneIntoVec<T, A: Allocator> {\n    fn clone_into(&self, target: &mut Vec<T, A>);','trait SpecCloneIntoVec<T, A> {\n    fn clone_into(&self, target: &mut Vec<T, A>) where A: Allocator;')
-out+=mod('collections',c,'pub ')+mod('borrow',b,'pub ')+mod('raw_vec',fix(r),'pub(crate) ')+mod('vec',fix(v),'pub ')+mod('slice_alloc',s,'pub(crate) ')
+out+=mod('collections',c,'pub ')+mod('borrow_alloc',b,'pub(crate) ')+mod('raw_vec',fix(r),'pub(crate) ')+mod('vec',fix(v),'pub ')+mod('slice_alloc',s,'pub(crate) ')+mod('box_convert',h)+mod('box_iter',n,'pub(crate) ')+mod('string',fix(t),'pub ')+mod('str_alloc',e,'pub(crate) ')
+# --- maps, queues, heaps, Rc: whole modules with their own `use`
+def tree(d,name,vis,more={}):  # the module in directory or file `d`, with its submodules in place
+    p=A+d; p=p if os.path.exists(p+'.rs') else p+'/mod'; s=rd(p[len(A):]+'.rs'); base=d
+    s=re.sub(r'#\[cfg\(test\)\]\n(mod \w+;|use [^;]*;)\n','',s); s=re.sub(r'^mod tests;\n','',s,flags=re.M)
+    s=re.sub(r'^((?:pub(?:\([^)]*\))? )?)mod (\w+);\n',lambda m: tree(base+'/'+m[2],m[2],m[1],more),s,flags=re.M)
+    for a,b in more.get(name,[]):
+        if a.startswith('item:'): s=item(s,a[5:],b)
+        else: s=sub(s,a,b)
+    s=re.sub(r'^(unsafe )?impl[^{;]*\b(DerefPure|UnwindSafe|RefUnwindSafe|TrustedRandomAccess|TrustedRandomAccessNoCoerce|InPlaceIterable|SourceIter|TrustedFused|AsyncIterator|AsVecIntoIter|UseCloned|Share|CloneFromCell|Error)\s+for\b[^{]*\{(\}\n|\n.*?^\}\n)','',s,flags=re.M|re.S)
+    s=re.sub(r'^impl[^\n{]*\bError for[^\n]*\{\}\n|^use crate::error::Error;\n','',s,flags=re.M)
+    k=0
+    while (m:=re.compile(r'^impl[^\n{;]*\bExactSizeIterator\s+for\b',re.M).search(s,k)):
+        t=item(s[m.start():],'impl'); body=s[m.start():len(s)-len(t)]; b2=body
+        if 'fn is_empty' in body: b2=item(body,re.search(r'(    #\[inline\]\n)?    fn is_empty',body)[0])
+        s=s[:m.start()]+b2+t; k=m.start()+len(b2)
+    # What our `Iterator` does not have, and what needs `try` blocks of any type.
+    for n in LACK:
+        while (m:=re.search(r'(    #\[inline\]\n)?    (pub )?(unsafe )?fn '+n+r'\b',s)): s=item(s,m[0])
+    return mod(name,s,vis)
+LACK=('try_map','advance_by','advance_back_by','next_chunk','next_chunk_back','__iterator_get_unchecked','try_rfold','rfold')
+# Rust 1.100 drops what is in a map in the order of the keys, later ones node by node.
+CH={'map': [('item:unsafe impl<K, V, A: AllocatorClone> Drop for BTreeMap<K, V, A>','impl<K, V, A: AllocatorClone> Drop for BTreeMap<K, V, A> {\n    fn drop(&mut self) {\n        drop(unsafe { ptr::read(self) }.into_iter())\n    }\n}\n')], 'arc': [('{self, Atomic}','{self, AtomicUsize}'), ('Atomic<usize>','AtomicUsize'), ('{CloneToUninit, Share, UseCloned}','CloneToUninit'), ('DerefMut, DerefPure, ','DerefMut, '), ('use crate::panic::{RefUnwindSafe, UnwindSafe};\n',''), ('use crate::ops::{Residual, Try};\n',''), ('use crate::cell::CloneFromCell;\n','')], 'rc': [('{Cell, CloneFromCell}','Cell'), ('{CloneToUninit, Share, UseCloned}','CloneToUninit'), ('DerefMut, DerefPure, ','DerefMut, '), ('use crate::panic::{RefUnwindSafe, UnwindSafe};\n',''), ('use crate::ops::{Residual, Try};\n','')], 'spec_extend': [('self.spec_extend(iterator.copied())','<Self as SpecExtend<T, Copied<I>>>::spec_extend(self, iterator.copied())')], 'linked_list': [('source_iter.is_empty()','(source_iter.len() == 0)'), ('use super::SpecExtend;\n','trait SpecExtend<I: IntoIterator> { fn spec_extend(&mut self, iter: I); }\n')], 'binary_heap': [('use crate::vec::AsVecIntoIter;\n',''), ('InPlaceIterable, SourceIter, TrustedFused, ','')], 'vec_deque': [('ByRefSized, ',''),('ByRefSized(&mut iter)','iter.by_ref()')], **{n: [(', TrustedRandomAccess, TrustedRandomAccessNoCoerce','')] for n in ('iter','iter_mut')}}
+# --- dyn Error
+de+=''.join(re.search(p+r'.*?^}\n',nouse(rd(f)),re.M|re.S)[0] for f,p in (('boxed.rs',r'^impl<E: Error, A: Allocator> Error for Box'),('rcs/arc.rs',r'^impl<T: crate::error::Error \+ \?Sized> crate::error::Error for Arc')))
+de+='impl Error for crate::string::FromUtf8Error {}\nimpl Error for crate::string::FromUtf16Error {}\nimpl Error for crate::collections::TryReserveError {}\n'
+de='use crate::{alloc::Allocator, borrow::Cow, boxed::Box, error::{self, Error}, fmt, string::String, sync::Arc};\n'+fix(de)
+coll='// `BTreeMap`, `VecDeque` and their like, from library/alloc of Rust (Copyright (c) The Rust Project Contributors, MIT or Apache-2.0), by tools/takealloc.py.\n'
+if COLL: coll+=fix(comments(''.join(tree('collections/'+m,m,'pub ' if m!='btree' else 'pub(crate) ',CH) for m in ('btree','vec_deque','binary_heap','linked_list'))))
+coll+=mod('box_error',comments(de))
+coll+=fix(comments(tree('rcs/rc','rc','pub ',CH)+tree('rcs/arc','arc','pub(crate) ',CH)))
+open(os.path.dirname(os.path.abspath(__file__)) + '/../core/src/lib/coll.rs', 'w').write(coll)
 open(sys.argv[2] if len(sys.argv) > 2 else os.path.dirname(os.path.abspath(__file__)) + '/../core/src/lib/vec.rs', 'w').write(out)

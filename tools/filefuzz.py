@@ -214,6 +214,12 @@ def on(R): p = R.choice(ON); return f'#[cfg({p})] ' if R.random() < .7 else R.ch
 STMTS = ['let x: Missing<u8, u8> = nope(1, |a, b| a);', '{ return nope; }', 'loop { break 5; }', 'nope! { } }', 'if a { b } else if c { d } else { e }', 'match x { A { b, .. } | C(b) => { } _ => 1 }', 'nope();', 'let Some(x) = y else { return };', 'for i in 0..3 { nope(i) }',
     'macro_rules! p { ($($t:tt)*) => { 7 } }', 'macro_rules! nope ( () => { } );', 'nope(|a, b| a as Map<u8, u8>, 1);', 'match x { _ => 1 }?;', 'nope! { a }.b(|c, d| c);', '&raw const x;', 'union U { a: u8 }', 'fn f(a: B<{ 1 }>) -> C { }', 'use a::{b, c};', 'const X: A<{ 1 }> = { 2 };']
 ARMS = ['1 => |a, b| a + b,', '1 if a < b => |a: M<B, C>, d| -> M<B, C> { d },', '1 => match x { _ => |a, b| a }.c,', 'A { a, .. } | B(a, _) => { a }', '1 => x as M<B, C>,', '1 => { a } ']
+def blocks(R, new):
+    """A module where blocks have items of their own, some of them only once it is known what the macros make: more modules without a name, all before the files that follow."""
+    n, m = new(), new(); d = f'macro_rules! {m} {{ ($b:block) => {{ {{ {R.choice(["const fn f() -> i32", "fn f() -> i32", "use self::g as h; fn f() -> i32"])} $b f() }} }} }} '
+    l = [R.choice([f'{m}!({{ 3 }})', '{ fn f() -> i32 { 1 } f() }', f'{{ const C: i32 = {m}!({{ 4 }}); C }}', f'{m}!({{ struct S(i32); S(5).0 }})', '{ 2 }']) for _ in range(R.randrange(1, 5))]
+    l = [x if 'const C' not in x or 'const fn' in d else '{ 2 }' for x in l]
+    return f'#[allow(unused)] mod {n} {{ {d}pub fn g() -> i32 {{ {" + ".join("(" + x + ")" for x in l)} }} pub mod {new()} {{ pub fn f() -> i32 {{ super::g() }} }} }}' + R.choice([' ', '\n'])
 def cfgs(text, R, new, rate):
     T, eds = Toks(text), []
     for a, e, l, _ in levels(T):
@@ -221,6 +227,7 @@ def cfgs(text, R, new, rate):
             p = T.at[x.a]
             if R.random() < rate: eds.append((p, p, off(R) + gone(R, new) + R.choice(['\n', ' '])))
             elif x.kw != 'call' and R.random() < rate: eds.append((p, p, on(R)))
+            if R.random() < rate / 4: eds.append((p, p, blocks(R, new)))
             if x.kw == 'fn' and x.body and T.t[x.body + 1:x.body + 3] != ['#', '!'] and R.random() < rate:
                 s = R.choice(STMTS); s = f'nope! {{ {junk(R)} }}' if s.startswith('nope!') else s
                 s = f' #[cfg({R.choice(OFF)})] {s} ' if R.random() < .7 else f' match 0 {{ #[cfg({R.choice(OFF)})] {R.choice(ARMS)} {R.choice(["", on(R)])}_ => {{}} #[cfg({R.choice(OFF)})] {R.choice(ARMS)} }} '
@@ -343,9 +350,10 @@ def one(a, seed):
         r = build('rustc', f, d + '/r.out')
         if c[0] == 'no' and c[1] != 1: return done('FAIL', f'status {c[1]} {why(c)}')
         if r[0] == 'no' and not re.search(r'^error\[E0(603|616|624|451|364|365|423|532|425|433|432|412|599|659|446)\]|^error: .*(private|inaccessible|macro)', r[2], re.M): return done('invalid', why(r))
-        if c[0] == r[0] and (c[0] == 'no' or c[1:] == r[1:]): return done('both reject' if c[0] == 'no' else 'both accept')
+        # On wasm an abort of rustc's program loses what stdout still held.
+        if c[0] == r[0] and (c[0] == 'no' or c[1:] == r[1:] or c[1] == r[1] == 101 and c[2].startswith(r[2])): return done('both reject' if c[0] == 'no' else 'both accept')
         # rustc finds the imports in `pub(in crate::a)` only if a macro made the item (SPEC 4.5); we always do.
-        if c[0] == 'runs' and re.search(r'^error\[E0(433|578)\].*\n *--> .*\n *\|\n.*pub\(in', r[2], re.M): return done('rustc cannot tell')
+        if c[0] == 'runs' and r[0] == 'no' and re.search(r'^error\[E0(433|578)\].*\n *--> .*\n *\|\n.*pub\(in', r[2], re.M): return done('rustc cannot tell')
         return done('FAIL', f'rustc: {why(r)}; compiler: {why(c)}')
     if c[0] == 'runs' and c[1:] == want and not (a.rustc and seed % a.rustc == 0 and a.cc != 'rustc'): return done('ok')
     if a.cc != 'rustc':

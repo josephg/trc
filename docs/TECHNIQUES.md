@@ -692,7 +692,7 @@ The state of temporary *t* is `Dead`, `Reg`, `Slot` (spilled) or `Addr` (base re
 
 #### 4.7.5 Calls
 
-Internal convention: scalars in x0-x7, fat pointers in two registers, unit types in none, aggregates by address of a copy made by the caller, aggregate results through x8, further arguments in 8-byte stack slots. Outgoing stack arguments have a fixed area at the bottom of the frame.
+Internal convention: scalars in x0-x7, fat pointers in two registers, unit types in none, aggregates by address of a copy made by the caller, `repr(transparent)` types as their field, `Box` as its pointer, enums like `Option` as their content if a null of that is the other variant (`G::inner`; in memory inside a body, `moves` in fx.rs says how they travel, or that only the instance knows), aggregate results through x8, further arguments in 8-byte stack slots. Outgoing stack arguments have a fixed area at the bottom of the frame.
 
 Frame, from low to high addresses: outgoing arguments, memory locals, evicted locals, spill slots; then the saved x29, x30 and callee-saved registers, which are pushed first. A function without calls and without callee-saved registers saves nothing.
 
@@ -959,6 +959,7 @@ Repeating a compilation inside one process hides start-up costs such as threads,
 |---|---|---|---|
 | Split the front end from codegen: `fx` for N functions, then `cg` for N | No gain for N from 1 to 4096 | M1 Pro, `9679101` | fusing is as good and simpler |
 | Same on x86-64, to spare the 32 KB instruction cache | Best case -0.7% time, although L1 instruction misses fell 35% | Ryzen, against `729d017` | **instruction-cache misses are cheap here**; do not optimise for them |
+| The same again on e567eb82, whose hot code is twice as large | Misses -9 to -25%, cycles at `-j 1` 0 to -1.4%, time the same; r100 at `-j 8` +11% and more | Ryzen 7950X, EXPERIMENTS 42 | still so |
 | Branch-free lexer: all tokens through one table probe | 110 ms against 76; 139 instructions per token against 67 | M1 Pro, `9679101` | fewer branches do not repay twice the instructions |
 | Two more lexer redesigns with identical tokens | slower | M1 Pro and Ryzen round | the lexer is finished |
 | Smaller machine code: `opt-level=s`, inline limits, cold paths moved out | -0.7% to +5% total | experiment 16 | size is not the limit |

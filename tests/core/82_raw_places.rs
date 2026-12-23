@@ -1,0 +1,5 @@
+// What `&raw` may stand before.
+use std::ptr::{addr_of, addr_of_mut}; struct S { a: i32, z: (), b: Box<i32>, v: Vec<i32> } static ST: S2 = S2 { x: 1 }; struct S2 { x: i32 } static mut M: [i32; 2] = [1, 2]; const K: *const i32 = &raw const ST.x;
+struct W(*mut S); impl W { fn a(&self) -> *mut i32 { unsafe { addr_of_mut!((*self.0).a) } } } union U { a: i32, b: f32 }
+fn main() { let mut s = S { a: 1, z: (), b: Box::new(2), v: vec![5, 6] }; let i = 1; let r = &mut s; let u = U { a: 1 }; let t = &(1, 2u8); let sl = &r.v[..];
+  unsafe { println!("{} {} {} {}", *addr_of!(r.a), *addr_of!(*r.b), *addr_of!(r.v[i]), *&raw const sl[0]); let _ = addr_of!(r.z); let _ = (addr_of!(u.b), addr_of!(t.1), addr_of!(*sl), addr_of!(*"ab"), &raw mut M, addr_of_mut!(M[1])); println!("{}", *K); let _ = addr_of!(*sl.first().unwrap()); let c = || { let p = addr_of!(r.a); *p }; println!("{}", c()); *W(&mut s).a() = 4; let () = *addr_of!(s.z); let n: [i32; 0] = []; let _ = addr_of!(n); let _ = addr_of!((s.a)); println!("{}", s.a); } }

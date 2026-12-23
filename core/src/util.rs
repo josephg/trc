@@ -9,7 +9,25 @@ extern "C" {
     fn mmap(a: *mut c_void, l: usize, p: i32, f: i32, fd: i32, o: i64) -> *mut c_void;
 }
 
+/// Each table of the compiler asks for a reservation, about seventy in all: they are cut from one, so the system is asked once.
+/// Without huge pages: most tables stay small, and where these are the default the first write to each would clear one.
 pub fn reserve(bytes: usize) -> *mut u8 {
+    const ALL: usize = 32 << 30;
+    static ROOM: Spin<(usize, usize)> = Spin(AtomicUsize::new(0), UnsafeCell::new((0, 0)));
+    // What is smaller than this is there to be used.
+    if !(64 << 20..=ALL / 8).contains(&bytes) { return reserve_one(bytes); }
+    let mut l = ROOM.lock(); let l = &mut *l;
+    let n = bytes.next_multiple_of(PAGE);
+    if l.1 - l.0 < n {
+        let p = reserve_one(ALL) as usize;
+        #[cfg(target_os = "linux")]
+        unsafe { madvise(p as *mut c_void, ALL, 15); } // MADV_NOHUGEPAGE
+        *l = (p, p + ALL);
+    }
+    l.0 += n;
+    (l.0 - n) as *mut u8
+}
+fn reserve_one(bytes: usize) -> *mut u8 {
     let flags = if cfg!(target_os = "macos") { 0x1002 | 0x40 } else if cfg!(target_os = "freebsd") { 0x1002 | 0x20000 } else { 0x22 | 0x4000 }; // PRIVATE|ANON|NORESERVE; FreeBSD reserves nothing and has NOCORE
     let p = unsafe { mmap(std::ptr::null_mut(), bytes.max(1), 3, flags, -1, 0) };
     assert!(p as isize != -1, "mmap of {bytes} bytes failed");
