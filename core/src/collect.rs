@@ -215,7 +215,7 @@ pub fn attr(g: &G, p: u32, end: u32, r: &mut u32) {
             q += 1;
             if g.tok(q) == k::COMMA || *r & OFF != 0 { continue; }
             if g.tok(q) == k::PATH || g.tok(q + 1) == k::PATH {
-                const AT: [(&str, &str); 9] = [("clone", "Clone"), ("marker", "Copy"), ("cmp", "PartialEq"), ("cmp", "Eq"), ("cmp", "PartialOrd"), ("cmp", "Ord"), ("hash", "Hash"), ("default", "Default"), ("fmt", "Debug")];
+                const AT: [(&str, &str); 10] = [("marker", "ConstParamTy"), ("clone", "Clone"), ("marker", "Copy"), ("cmp", "PartialEq"), ("cmp", "Eq"), ("cmp", "PartialOrd"), ("cmp", "Ord"), ("hash", "Hash"), ("default", "Default"), ("fmt", "Debug")];
                 match attr::lib_path(g, q, end - 1) { Some((e, m)) if AT.iter().any(|x| x.1 == g.name(g.tok(e) >> 6) && (x.0 == m || m.starts_with("prelude::"))) => q = e, _ if *g.mac.procs => { *r |= PROC; while g.tok(q + 1) & 63 != k::COMMA && q + 2 < end { q += 1; } continue; } _ => fail(q, "unsupported: this path to a derive macro") }
             }
             let t = g.tok(q);
@@ -1373,7 +1373,7 @@ pub fn collect(g: &G, mut chunks: Vec<Chunk>, threads: usize) {
         *g.main.get_mut() = di(f) as u32;
         // Room for the fn that calls it and looks at its result, see `Fx::start`.
         let m = g.fns[di(f)]; let q = m.sig;
-        if di(f) < g.base.fns as usize || g.tok(q + (g.tok(q) >> 6) + 1) == k::ARROW { *g.start.get_mut() = g.fns.push(Func { import: 3, body: 0, ..m }); }
+        if di(f) < g.base.fns as usize || g.real_std("rt", "lang_start", 1).is_some() || g.tok(q + (g.tok(q) >> 6) + 1) == k::ARROW { *g.start.get_mut() = g.fns.push(Func { import: 3, body: 0, ..m }); }
     }
     g.mac.log.get_mut().sort_by_key(|x| x.0);
     g.mac.made.get_mut().sort_unstable();

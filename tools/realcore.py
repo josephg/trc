@@ -101,36 +101,23 @@ def whole(m, f):
     p, q, (what, name) = f.item(m.start()); n = re.match(r'\w+', name)
     if n and what not in ('impl', 'use') and not re.match('[A-Z]', n.group()): dropped.setdefault(n.group(), (RULE[0], n.group()))
     return f.docs(p), q, ''
-# Those that derust reads over stay. The others get the name of one of these: macros that take attributes must still match.
-OVER = re.findall(r'"(\w+)"', re.search(r'RUSTC_IGNORED[^=]*=(.*?);', open(SRC + 'attr.rs').read(), re.S).group(1))
-IGN = r"rustc_(?!(?:intrinsic|builtin_macro|specialization_trait|unsafe_specialization_marker|allow_incoherent_impl|has_incoherent_inherent_impls|allow_lifetime_dependent_specialization|macro_transparency|const_stable|const_unstable|" + '|'.join(OVER) + r")\b)\w+|link_section"
-FEATS = set(re.findall(r'\("(\w+)", [A-Z]', re.search(r'pub const FEATS.*?\];', open(SRC + 'mac.rs').read(), re.S).group()))
-def features(m, f):
-    """Only those that derust knows."""
-    l = [x for x in re.findall(r'\w+', m.group())[1:] if x in FEATS or x.startswith('arbitrary_self')]
-    return f'#![feature({", ".join(l)})]' if l else ''
-NATIVE = 'stringify|concat|line|column|file|module_path|cfg|compile_error|cfg_select|include|include_str|include_bytes|env|option_env'
 def sizes(m, f):
     """Not for `Self` of a trait, which needs no size unless it says so, nor for associated types."""
     b = f.mask[max(0, m.start() - 300):m.start()]; b = b[max(b.rfind(c) for c in ';{}') + 1:]; d = b.count('<') - b.count('->') - (b.count('>') - b.count('->'))
     return '' if re.search(r'\b(?:trait|type)\s', b) and d <= 0 else '?Sized'
 RULES = [
-    ('attributes that change nothing for a right program', r'(?:(?<=\[)|(?<=\[unsafe\())(?P<x>' + IGN + r')(?=[\s(\]=])', 'stable'),
-    ('attributes that change nothing for a right program', r'#\[\s*unsafe\(\s*rustc_(?!allow_lifetime_dependent_specialization)\w+\s*\)\s*\]', ''),
-    ('crate attributes', r'#!\[\s*(?:no_core|stable|needs_allocator|needs_panic_runtime|unstable_removed|default_lib_allocator)\b' + A + r'\]', ''),
-    ('crate attributes', r'#!\[\s*feature\b' + A + r'\]', features),
     ('files with documentation', r'\binclude!\(~+\);', ''),
-    ('stdarch and portable-simd', r'\bmod\s+(?:core_arch|arch|core_simd|simd)\b\s*(?=[;{])', whole),
+    ('stdarch and portable-simd', r'\bmod\s+(?:core_arch|arch|core_simd|simd|std_float)\b\s*(?=[;{])', whole),
     ('lang items with another name here', attr('lang'), lambda m, f: next(('#[lang = "' + v + '"]' for k, v in dict(eq='partial_eq').items() if f'"{k}"' in f.text[m.start():m.end()]), None)),
     ('lang items that only our core has', r'\bpub\s+(?:const\s+)?(?:trait|enum)\s+(Debug|Default|Hash|Eq|Ord|IntoIterator|Result)\b', lambda m, f: f'#[lang = "{dict(IntoIterator="into_iterator", Eq="eq").get(m[1], m[1])}"] ' + m[0]),
     ('lang items that derust does not know', attr('lang'), lang),
-    ('macros that are built in, `use`', r'\buse\s+crate::(?:' + NATIVE + r')\s*;', whole),
     ('`PointeeSized` and `MetaSized` in bounds: `?Sized`', r'(?:(?<=[^:]:)|(?<=\+))\s*(?P<x>(?:marker::)?(?:PointeeSized|MetaSized)\b)', sizes),
     ('pattern types: `Option<NonZero<T>>` is not as large as `T`', r'(?<=-> Option<Self> \{\n)\s*unsafe \{ intrinsics::transmute_unchecked\(n\) \}|(?<=\n)        unsafe \{ intrinsics::transmute_unchecked\(n\) \}', 'let p = &raw const n as *const u8; let (mut i, mut z) = (0, true); while i < size_of::<T>() { if unsafe { *p.add(i) } != 0 { z = false; } i += 1; } if z { None } else { Some(unsafe { intrinsics::transmute_unchecked(n) }) }'),
     ('pattern types: impls for them', r'\bimpl<T: (?P<n>DispatchFromDyn)<U>, U> (?P=n)<pattern_type!', whole),
     ('pattern types: impls for them', r'(?:(?<=for )|(?<=\} ))pattern_type!\(\*(const|mut) T is !null\)', lambda m, f: f'fn(*{m[1]} T)'),
     ('pattern types', r'(?:\bcrate::(?:pat::)?)?\bpattern_type!\s*\(\s*([^()]*?)\s+is\s[^()]*\)', lambda m, f: f.text[m.start(1):m.end(1)]),
     ('f16, f128: their modules', r'\bmod\s+(?=(?:f16|f128)\s*;)', whole),
+    ('f16, f128: their modules', r'(?<=\n)    f(?:16|128) => (?=\{ (?:\w+::)*\w+\(x)', lambda m, f: (m.start(), f.pair[m.end()] + 1, '')),
     ('code for processors, which needs `core::arch`: that is another repository', r'\btarget_arch(?=\s*=\s*~|\s*=>)', lambda m, f: 'target_none' if f.path.endswith(('/hint.rs', '/slice/ascii.rs', '/str/pattern.rs')) else None),
     ('what drops a box and what is in it', r'\bunsafe impl<#\[may_dangle\] T: \?Sized, A: Allocator> Drop for Box<T, A>', lambda m, f: '#[lang = "box_drop"] trait BoxDrop { fn whole(&mut self); } impl<T: ?Sized, A: Allocator> BoxDrop for Box<T, A> { fn whole(&mut self) { unsafe { ptr::drop_in_place(self.0.as_ptr()); Drop::drop(self); ptr::drop_in_place(&mut self.1); } } } ' + m[0]),
     ('extern types', r'(?:\bunsafe\s+)?\bextern\s+(?:~+\s*)?\{\s*((?:#\[' + A + r'\]\s*)*(?:pub(?:\([^)]*\))?\s+)?)type\s+(\w+)\s*;\s*\}', lambda m, f: f'{m[1]}struct {m[2]};'),

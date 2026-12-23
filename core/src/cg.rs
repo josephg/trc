@@ -539,7 +539,7 @@ impl<I> Cg<I> where Cg<I>: Emit {
                 op::RET => {
                     if b.cabi && ins.a != NOREF && self.k(g, b, b.ret) & FL != 0 { let r = self.reg(b, ins.a, 32); if r != 32 { self.mov(32, r); } } else if ins.a != NOREF { self.give(b, *ins); }
                     returns = true;
-                    if is_main { self.movi(Self::R0, 0); }
+                    if is_main && b.ret == t::UNIT { self.movi(Self::R0, 0); }
                     i = self.skip(b, i);
                     if i < n { self.jump_end(); }
                     continue;

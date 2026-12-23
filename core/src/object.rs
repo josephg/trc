@@ -1019,6 +1019,8 @@ impl Fx<'_> {
     fn drop_body(&mut self, t: Ty, p: Ref, m: Ref) {
         let g = self.g;
         let whole = |s: &mut Self, t: Ty, p: Ref| if s.nd(t) { s.b.ncalls += 1; s.b.ndrops += 1; s.u(p); let r = s.raw(op::DROP, 0, t, p, NONE); s.last_call = r; s.last_side = s.pos(); };
+        // A slice of a type that needs none may be longer than one can count to.
+        if !g.is_dyn(t) && !g.needs_drop(t) { return; }
         if !g.no_size(t) { return whole(self, t, p); }
         if g.is_dyn(t) {
             let (f, end) = (self.load(t::USIZE, m, 0), self.label());
