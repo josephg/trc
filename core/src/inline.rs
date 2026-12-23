@@ -309,7 +309,7 @@ impl Inl {
         self.s.paths.extend(b.paths.iter().map(|p| Path { par: if p.par == NONE { NONE } else { p.par + w.p0 }, ..*p }));
         // A flag of the fn itself has its value from the beginning.
         if own { for l in 0..b.locals.len() { let y = b.locals[l]; if y.flags & DFLAG != 0 && y.depth != 0 && (y.ty == NONE || g.needs_drop(res(g, b.ltres, y.ty))) { let l = self.dflag(b, w, l as u32); self.put(op::DSET, y.depth as u16 - 1, 0, l, 0); } } }
-        if !g.unwind { return; }
+        if !g.unwinds { return; }
         for n in b.nodes { if rk(n.p) != ADDR && g.needs_drop(res(g, b.ltres, n.ty)) && !self.s.kept[w.k0..].iter().any(|k| k.0 == n.p) {
             let l = self.local(t::USIZE, MEM); let y = &mut self.s.locals[l as usize]; (y.depth, y.esc) = (0, true); self.s.kept.push((n.p, l));
             if rk(n.p) == LOC && self.s.subs[w.s0 + ri(n.p)].r != NOREF && (own || b.sret == n.p || b.params.iter().any(|p| p & 0x3fff_ffff == ri(n.p) as u32)) { self.hold(b, w, n.p); }
@@ -379,7 +379,7 @@ impl Inl {
         let mut ac = 0; // the next one of `at`
         // What is due: the next one of `due`, the node that holds in `b`, and the one that is told so far.
         let (mut nd, mut top, mut said) = (0, NONE, NONE);
-        let due: &[(u32, u32)] = if g.unwind { b.due } else { &[] };
+        let due: &[(u32, u32)] = if g.unwinds { b.due } else { &[] };
         if b.ndrops != 0 || !due.is_empty() { self.s.nmap.resize(w.n0 + b.nodes.len(), NONE - 1); self.owing(b, &w, own.is_some()); }
         let held = self.s.kept.len() > w.k0;
         for (n, i) in b.insts.iter().enumerate() {
@@ -703,7 +703,7 @@ impl Inl {
         let is = if l.is_empty() || l[0].0 == NONE { Is::Always } else { g.is_variant(t, l[0].0) };
         // If one panics, those behind it are due. Where they are has to be known.
         let mut nodes = vec![up];
-        if g.unwind && l.len() + own as usize > 1 {
+        if g.unwinds && l.len() + own as usize > 1 {
             let (p, off, x) = if rk(a.0) == ADDR { self.s.locals[ri(a.0)].esc = true; (a.0, a.1, 0) } else {
                 let l = self.local(t::USIZE, MEM); let y = &mut self.s.locals[l as usize]; (y.depth, y.esc) = (0, true); self.store((mk(ADDR, l), 0), t::USIZE, a.0); (mk(ADDR, l), a.1, N_AT) };
             let mut top = up;

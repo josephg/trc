@@ -50,6 +50,7 @@ Items 1, 2, 5, 7 and 11 of docs/research/runtime.md in one pass over the finishe
 - `DROP` stays an instruction that counts as a call. Where its glue would be one call or less (`cheap`) it is written out: the fields, a test of the variant, the type's own `drop`, which may be taken in then. A drop with a flag becomes a test of the flag, but not on 32 bits.
 - Flags (`DFLAG`) are bytes in memory that nothing else knows of; a flag that starts as set gets a `DSET` at the beginning. What is dropped is in memory and its address is known (`esc`), so nothing is kept in registers across the drop.
 - What is due on the way of a panic: each call takes the nodes of its caller along. `node` copies those of a callee and hangs them below what is due at the call (`Walk::up`); `due` is written again in `finish`, only for what can throw. If the address of what is dropped is not fixed, a local in memory holds it from where it is made (`hold`, `N_AT`).
+- With `-C panic=abort` the same is done, as the code of the images is made for both.
 - With `-drops` such bodies are left alone, as are always those with `N_ENV` or `N_STATE`.
 
 ## Open
