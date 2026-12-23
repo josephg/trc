@@ -303,7 +303,7 @@ pub fn anon128(g: &G, p: u32, module: u32, self_ty: Ty, ty: Ty, one: bool) -> (i
     let g: &'static G = unsafe { &*(g as *const G) };
     let mut fx = evaluator(g);
     let mut p1 = p;
-    let v = twice(&mut fx, |fx| { fx.reset(); if module < *g.root { fx.drops_on(); } (fx.p, fx.module, fx.self_ty, fx.cmode, fx.kctx) = (p, module, self_ty, true, true); let r = if one { fx.const_one(ty) } else { fx.const_init(ty) }; p1 = fx.p; r });
+    let v = twice(&mut fx, |fx| { fx.reset(); if module < *g.root { fx.drops_on(); } (fx.p, fx.module, fx.self_ty, fx.cmode, fx.kctx, fx.inner) = (p, module, self_ty, true, true, true); let r = if one { fx.const_one(ty) } else { fx.const_init(ty) }; p1 = fx.p; r });
     fx.finish();
     let v = v.filter(|_| fx.b.insts.iter().all(|i| i.op == op::NOP)).map(|v| v as i128).unwrap_or_else(|| {
         fx.store_init(ty);
@@ -689,7 +689,7 @@ impl Vm<'_> {
         let fun = &g.fns[f as usize];
         if fun.body == 0 || !fun.konst && !g.in_core(fun.module) { self.bad(format!("cannot call non-const function `{}` in constants", g.name(fun.name))); }
         let body = |wide: bool| { let known = g.cbodies.lock().unwrap().get(&(f, wide)).copied(); known.unwrap_or_else(|| {
-            if *g.ready < 3 { early_sig(g, f as usize); }
+            if !*g.sigs { early_sig(g, f as usize); }
             let mut fx = evaluator(g);
             fx.wide = wide;
             crate::image::within(g, fun.module, || fx.func(f as usize));

@@ -258,9 +258,10 @@ impl Fx<'_> {
             }
             k::IDENT | k::KW | k::LT | k::SHL | k::NTO | k::PATH if match t & 63 { k::PATH => !self.at_mac_path(), k::KW => matches!(t >> 6, s::SELFTY | s::SELF | s::CRATE | s::SUPER | s::NPRE..), k::NTO => self.nt_kind() == fr::PATH, _ => true } => {
                 let start = self.p;
-                let (td, vd) = match self.path() { P::Def(a, b) => (a, b), P::MinMax(..) => (0, 0), P::Mac => return self.mac_pat(e, mode, fl), P::Par(..) => fail(start, "const parameters cannot be referenced in patterns"), _ => { fail(start, "expected pattern") } };
+                let (td, mut vd) = match self.path() { P::Def(a, b) => (a, b), P::MinMax(..) => (0, 0), P::Mac => return self.mac_pat(e, mode, fl), P::Par(..) => fail(start, "const parameters cannot be referenced in patterns"), _ => { fail(start, "expected pattern") } };
                 let nx = self.t() & 63;
                 if vd == 0 && td == 0 || matches!(nx, k::DOT2 | k::DOT2EQ) { let (e, _) = self.strip(e, mode); self.p = start; return self.range_or_lit(e, fl); }
+                if dk(vd) == d::CONST && nx == k::LC && td != 0 { vd = 0; }
                 if dk(vd) == d::CONST && matches!(nx, k::LP | k::LC) { fail(start, "expected struct, or tuple struct or variant, found a constant"); }
                 if dk(vd) == d::CONST { return self.const_pat(e, di(vd), fl); }
                 let (e, mode) = self.strip(e, mode);
@@ -288,7 +289,7 @@ impl Fx<'_> {
                 if nx == k::LP && kind != 1 || nx == k::LC && kind == 1 && self.t() & 63 != k::INT && self.t() != k::DOT2 { self.err("wrong kind of pattern for this constructor"); }
                 let (mut cnt, mut seen, mut rest) = (0, 0u128, false);
                 while self.p < end {
-                    if self.t() == k::HASH { self.elem(); continue; }
+                    if self.t() == k::HASH { let q = crate::collect::attrs(self.g, self.p).0; if self.g.tok(q) == k::DOT2 { fail(q, "expected identifier, found `..`"); } self.elem(); continue; }
                     let r = self.rest_at(self.p);
                     if r != 0 { if nx == k::LP { cnt = self.skip_rest(r, cnt, n, end, &mut rest); continue; } if uni { self.err("`..` cannot be used in union patterns"); } self.p += r; cnt = n; break; }
                     if nx == k::LP {

@@ -105,7 +105,7 @@ pub fn di(x: Def) -> usize { (x & 0xfff_ffff) as usize }
 pub struct Cand { pub def: Def, pub next: u32 /* + 1 */ }
 #[derive(Clone, Copy, Default)]
 /// Module 0 stands above all crates: what is visible in it is visible everywhere, and `::x` looks there, see `G::outside`. The roots of all crates are below it.
-pub struct Module { /* a block with items in it, see `Collect::inside`; `parent` is what it is in, which may be another one */ pub block: bool, pub name: u32, pub parent: u32, pub globs: u32 /* head of glob list + 1 */, pub open: u32 /* glob imports not resolved yet */ }
+pub struct Module { /* a block with items in it, see `Collect::inside`; `parent` is what it is in, which may be another one */ pub block: bool, /* `#![no_implicit_prelude]` */ pub bare: bool, pub name: u32, pub parent: u32, pub globs: u32 /* head of glob list + 1 */, pub open: u32 /* glob imports not resolved yet */ }
 /// In `vis` of a fn, const or field: its type names one that is visible in fewer modules, see `G::hidden`.
 pub const LEAK: u32 = 1 << 31;
 pub fn edition_ix(e: &str) -> usize { match e { "2015" => 0, "2018" => 1, "2021" => 2, _ => 3 } }
@@ -309,6 +309,8 @@ pub struct G {
     pub atys: VArr<AType>,
     /// 0 impls are being read, 1 their headers and bounds are known, 2 associated types too, 3 fields, discriminants and layouts too.
     pub ready: Phase<u8>,
+    /// Have the signatures of all fns been read? Before that a constant reads those that it needs, see `early_sig`.
+    pub sigs: Phase<bool>,
     /// Our core, if there is one: its module (or 0) and how many it has; the module of its prelude; what has a `lang` attribute.
     pub core: Phase<(u32, u32)>,
     pub prel: Phase<u32>,
@@ -341,6 +343,8 @@ pub struct G {
     pub wheres: Mutex<Vec<(u32, u32, Vec<Bound>)>>,
     /// Bounds written with `for<'a>`.
     pub binders: Mutex<Vec<Bound>>,
+    /// Bounds on types without parameters, see `Fx::closed_bounds`.
+    pub flats: Mutex<Vec<(u32, Bound)>>,
     pub leaks: std::sync::Mutex<Vec<(u32, u32, Ty, Vec<Bound>)>>,
     /// Is `Copy` or `Clone` implemented other than by both or the latter being derived? If not, `clone` always copies the bits.
     pub hc: Phase<bool>,
@@ -1226,6 +1230,7 @@ impl G {
             Tk::Tuple(a, n) => list(a, n),
             Tk::Closure(c, a) => { let c = &self.clos[c as usize]; let a = self.tuple_of(a); let l: Vec<Ty> = self.tylist.slice(c.caps as usize, c.ncaps as usize).iter().map(|t| self.subst(*t, a)).collect(); if l.iter().any(|t| self.hasp(*t)) { return false; } self.builtin(COPY, self.intern_tuple(&l)) as u8 | (self.builtin(CLONE, self.intern_tuple(&l)) as u8) << 1 }
             Tk::FnDef(..) | Tk::FnPtr(_) | Tk::Val(..) => 3,
+            Tk::Proj(..) => (COPY..=CLONE).map(|i| (self.by_opaque(i, t) as u8) << i).sum(),
             Tk::Array(e, _) => self.builtin(COPY, e) as u8 | (self.builtin(CLONE, e) as u8) << 1,
             _ => if t == t::STR || t >= t::NPRIM { 0 } else { 3 },
         };
@@ -1360,7 +1365,27 @@ impl G {
         self.sels[i as usize].im != 0
     }
     /// Is `args: tr` true for concrete types?
-    pub fn holds(&self, tr: u32, args: Ty, depth: u32) -> bool { if self.is_auto(tr) { self.auto_held(tr, args) } else if tr & BIND != 0 { let (a, t) = self.pair(args); self.try_proj(tr & !BIND, a) == Some(t) } else if tr <= CLONE && !self.by_hand(tr, args) { if self.adt(args).is_some_and(|a| a.derive >> HAND != 0) { self.derived(tr, args) } else { self.builtin(tr, args) } } else if tr > CLONE && tr <= FN { let (f, a) = self.pair(args); match self.callable(f) { Some((k, p, _)) => k as u32 > tr - FNONCE && p == a, None => self.sel(tr, args, depth).im != 0 } } else { self.sel(tr, args, depth).im != 0 } }
+    pub fn holds(&self, tr: u32, args: Ty, depth: u32) -> bool { if self.is_auto(tr) { self.auto_held(tr, args) } else if tr & BIND != 0 { let (a, t) = self.pair(args); self.try_proj(tr & !BIND, a) == Some(t) } else if tr <= CLONE && !self.by_hand(tr, args) { if self.adt(args).is_some_and(|a| a.derive >> HAND != 0) { self.derived(tr, args) } else { self.builtin(tr, args) } } else if tr > CLONE && tr <= FN { let (f, a) = self.pair(args); match self.callable(f) { Some((k, p, _)) => k as u32 > tr - FNONCE && p == a, None => self.sel(tr, args, depth).im != 0 || self.by_opaque(tr, args) } } else { self.sel(tr, args, depth).im != 0 || self.by_opaque(tr, args) } }
+    /// Do the bounds of the opaque type that `args` is about say `args: tr`?
+    #[cold]
+    #[inline(never)]
+    fn by_opaque(&self, tr: u32, args: Ty) -> bool {
+        let l = self.trargs(tr, &args)[0];
+        let Tk::Proj(it, a) = self.tys[(l & BASE) as usize] else { return false };
+        if mods(l) != 0 || !self.opaque(it) { return false; }
+        let (x, a) = (&self.atys[it as usize], self.tuple_of(a));
+        let mut l: Vec<Bound> = self.bounds.slice(x.b0 as usize, x.nb as usize).iter().map(|b| Bound { tr: b.tr, args: self.subst(b.args, a) }).collect();
+        let mut i = 0;
+        while i < l.len() {
+            let b = l[i];
+            i += 1;
+            if (b.tr, b.args) == (tr, args) { return true; }
+            if b.tr & BIND != 0 { continue; }
+            let t = &self.traits[b.tr as usize];
+            for s in self.bounds.slice(t.b0 as usize, t.na as usize) { let s = Bound { tr: s.tr, args: self.subst(s.args, self.trargs(b.tr, &b.args)) }; if !l.contains(&s) { l.push(s); } }
+        }
+        false
+    }
     /// The impl that proves `args: tr` for concrete types, if any.
     pub fn select(&self, tr: u32, args: Ty, depth: u32) -> Option<Sel> {
         let s = self.sel(tr, args, depth);
@@ -1949,15 +1974,21 @@ impl G {
     pub fn real(&self, mut m: u32) -> u32 { while self.modules[m as usize].block { m = self.modules[m as usize].parent; } m }
     /// `lookup` of a name that is not qualified: the prelude comes last.
     #[inline]
-    pub fn scoped(&self, m: u32, sym: u32, ns: usize) -> Def { let mut r = self.lexical(m, sym, ns); if r == 0 && ns == 0 && self.crates.len() > 2 { r = self.other_crate(m, sym); } if r == 0 && *self.prel != 0 { self.lookup(self.prel_in(m), sym, ns) } else { r } }
+    pub fn scoped(&self, m: u32, sym: u32, ns: usize) -> Def { let mut r = self.lexical(m, sym, ns); if r == 0 && ns == 0 && self.crates.len() > 2 { r = self.other_crate(m, sym); } if r == 0 { self.in_prel(m, sym, ns) } else { r } }
     /// The crate `sym` among those that the crate of `m` was given: such a name hides one of the prelude.
     #[cold]
     pub fn other_crate(&self, m: u32, sym: u32) -> Def { self.names.get(self.crate_of(m), EXT | sym).ty }
-    /// The prelude of module `m`.
+    /// What the prelude has for module `m` as `sym`.
     #[inline]
-    pub fn prel_in(&self, m: u32) -> u32 { if m >= *self.root { *self.prel } else if self.in_core(m) { self.prels[3] } else { self.prel_of(m) } }
+    pub fn in_prel(&self, m: u32, sym: u32, ns: usize) -> Def { if *self.prel == 0 { return 0; } let p = self.prel_in(m); if p == NONE { 0 } else { self.lookup(p, sym, ns) } }
+    /// The prelude of module `m`, or `NONE`.
+    #[inline]
+    pub fn prel_in(&self, m: u32) -> u32 { if m >= *self.root { if self.feat(crate::mac::BARE) && self.bare(m) { NONE } else { *self.prel } } else if self.in_core(m) { self.prels[3] } else { self.prel_of(m) } }
     #[cold]
-    fn prel_of(&self, m: u32) -> u32 { let r = self.crate_of(m); self.crates.iter().find(|c| c.root == r).map_or(*self.prel, |c| self.prels[edition_ix(&c.edition)]) }
+    fn prel_of(&self, m: u32) -> u32 { let r = self.crate_of(m); self.crates.iter().find(|c| c.root == r).map_or(*self.prel, |c| if c.feats & crate::mac::BARE != 0 && self.bare(m) { NONE } else { self.prels[edition_ix(&c.edition)] }) }
+    /// Is module `m` in one with `#![no_implicit_prelude]`?
+    #[cold]
+    pub fn bare(&self, mut m: u32) -> bool { loop { let x = &self.modules[m as usize]; if x.bare { return true; } if x.parent == 0 { return false; } m = x.parent; } }
     /// Is module `m` one of our core?
     #[inline]
     pub fn in_core(&self, m: u32) -> bool { m.wrapping_sub(self.core.0) < self.core.1 }

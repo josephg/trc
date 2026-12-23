@@ -37,7 +37,7 @@ const RUSTC_IGNORED: &[&str] = &["allow_const_fn_unstable", "allow_incoherent_im
     "splat", "trivial_field_reads"];
 /// Others that rustc has, but for most of its own (`rustc_..`).
 const KNOWN: &[&str] = &["alloc_error_handler", "cfg_accessible", "cfg_eval", "cfi_encoding", "coroutine", "custom_mir", "define_opaque", "derive_const", "ffi_const", "ffi_pure", "instruction_set", "patchable_function_entry", "lang", "link_ordinal", "link_section",
-    "linkage", "loop_match", "const_continue", "marker", "may_dangle", "naked", "needs_allocator", "needs_panic_runtime", "no_core", "no_implicit_prelude", "no_main", "panic_handler", "panic_runtime", "pin_v2", "prelude_import", "proc_macro",
+    "linkage", "loop_match", "const_continue", "marker", "may_dangle", "naked", "needs_allocator", "needs_panic_runtime", "no_core", "no_main", "panic_handler", "panic_runtime", "pin_v2", "prelude_import", "proc_macro",
     "proc_macro_attribute", "proc_macro_derive", "profiler_runtime", "reexport_test_harness_main", "register_tool", "register_attribute_tool", "register_lint_tool", "test_runner", "thread_local", "compiler_builtins"];
 /// Features that change what a program means without another syntax. All others are accepted: where they matter, what they allow is an error.
 const FEATURES: &[&str] = &["never_type_fallback", "no_core", "ref_pat_eat_one_layer_2024", "ref_pat_eat_one_layer_2024_structural"];
@@ -82,6 +82,7 @@ pub fn other(g: &G, p: u32, end: u32, r: &mut u32) {
         "rustc_allow_lifetime_dependent_specialization" | "rustc_unsafe_specialization_marker" => { g.needs(p, crate::mac::RUSTC); *r |= MARK; }
         "rustc_drops_only_contents" if g.core.1 == u32::MAX => *r |= INERT,
         "non_exhaustive" => *r |= INERT,
+        "no_implicit_prelude" => { if p + 1 != end { malformed(g, p, end); } g.mac.feats.fetch_or(crate::mac::BARE, Relaxed); *r |= crate::collect::BARE; }
         "link" => link(g, p, end),
         // `opts` has read them.
         "crate_type" | "crate_name" => { value(g, p, end); }
