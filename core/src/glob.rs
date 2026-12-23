@@ -370,6 +370,8 @@ pub struct G {
     pub dflts: Mutex<Vec<u32>>,
     /// Fns without parameters that have to do with opaque types, see `Fx::opqs`.
     pub lates: Mutex<Vec<u32>>,
+    /// The optimiser may look behind opaque types of libraries while bodies are still checked: no code of theirs gets to one of this crate, see `main::seen`.
+    pub seen: std::sync::atomic::AtomicBool,
     /// Auto traits of types in which there are opaque ones, asked for in bodies: token, trait, type, bounds in scope. See `leaked`.
     /// Bounds on the parameters of associated types in impls: impl, item.
     pub wheres: Mutex<Vec<(u32, u32, Vec<Bound>)>>,
@@ -685,6 +687,13 @@ thread_local! {
 }
 pub fn shown() -> bool { SHOWN.get() }
 pub fn show(on: bool) -> bool { SHOWN.replace(on) }
+/// `f()`, for which opaque types are what is behind them if `on`.
+pub fn showing<R>(on: bool, f: impl FnOnce() -> R) -> R {
+    struct Back(bool);
+    impl Drop for Back { fn drop(&mut self) { show(self.0); } }
+    let _back = Back(show(on || shown()));
+    f()
+}
 use crate::fx::wide::is_wide;
 impl G {
     #[inline]
