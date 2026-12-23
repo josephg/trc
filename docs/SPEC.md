@@ -383,6 +383,11 @@ positions, when the expected type is known:
 
 Nothing else is implicit. In particular Mini does not accept Rust's `&&T` → `&T` deref coercion; write `*r`.
 
+What is expected of the result of a call of a generic fn or method says what is expected of its arguments, as in rustc: in `let c: Cell<&dyn T> = Cell::new(&1u8)` the argument becomes a `&dyn T` and the parameter is that type.
+A type without a size, for an argument passed by value, is only a hint: `Box::new(|x| x + 1)` for a `Box<dyn Fn(u8) -> u8>`. More is accepted than by rustc: where the expected type would make a parameter
+a type without a size that must have one (`let s: &[u8] = f(&[1])` with `fn f<X>(x: &X) -> &X`, E0277), the result is coerced instead; and where the
+result is of the parameter's type and expected to be a number, that is only a hint too.
+
 ### 6.4 Operators
 Operands are never references (rustc accepts `&i32 + i32`; Mini does not).
 
