@@ -106,11 +106,11 @@ struct Alias { t: u32, slot: u32, next: u32 }
 impl Sub { fn at(self, l: &mut Loc, depth: u8) -> Sub { l.depth = depth; self } }
 pub struct Inl { g: &'static G, /** Those of the program, or if it has the usual ones those of the library, which are the same with `-O`. */ opt: crate::opt::Opt, s: Box<State>, pool: Vec<Box<State>>, /// The parts of types that are copied: where they are in `leafs`, and how many; `NONE`: it has none.
     leaf: std::collections::HashMap<Ty, (u32, u32), std::hash::BuildHasherDefault<Mix>>, leafs: Vec<(u32, u32, Ty)>, own: Vec<Own>, /// What `callee` found last, by fn and arguments: 0: nothing, 1: a body that comes later than this one in the order, 2: none, else a body.
-    seen: Vec<(u32, Ty, usize, (u32, u32))>, volatile: [u32; 2], limit: usize, empty: Ty, /// Makes the IR of a fn of another crate.
+    seen: Vec<(u32, Ty, usize, (u32, u32))>, volatile: [u32; 2], /** The instance that is made, while the image is; nothing once it has `CHECKS`. */ pub inst: u32, /** How many callees are being made. */ nest: u32, limit: usize, empty: Ty, /// Makes the IR of a fn of another crate.
     first: Option<crate::fx::Fx<'static>> }
 
 impl Inl {
-    pub fn new(g: &'static G) -> Self { let opt = if g.libopt { crate::opt::Opt::level(true) } else { g.opt }; Inl { g, opt, s: Default::default(), pool: vec![], leaf: Default::default(), leafs: vec![], own: vec![], seen: vec![(0, 0, 0, (0, 0)); 4096], volatile: ["read_volatile", "write_volatile"].map(|n| g.syms.find(n).unwrap_or(NONE)), limit: opt.limit as usize, empty: g.intern_tuple(&[]), first: None } }
+    pub fn new(g: &'static G) -> Self { let opt = if g.libopt { crate::opt::Opt::level(true) } else { g.opt }; Inl { g, opt, s: Default::default(), pool: vec![], leaf: Default::default(), leafs: vec![], own: vec![], seen: vec![(0, 0, 0, (0, 0)); 4096], volatile: ["read_volatile", "write_volatile"].map(|n| g.syms.find(n).unwrap_or(NONE)), inst: NONE, nest: 0, limit: opt.limit as usize, empty: g.intern_tuple(&[]), first: None } }
 
     // ------------------------------------------------------------ the callee
     /// The first body of fn or closure `f`, if it has one and may be taken in at all.
@@ -119,7 +119,7 @@ impl Inl {
         let p = if f & CLOF != 0 { g.clo_ir(f & !CLOF, &mut self.first) } else {
             let x = &g.fns[f as usize];
             // With a global allocator others stand for these, also in the code of the image, which knows nothing of it.
-            if (0..4).any(|i| g.lang[La::RALLOC as usize + i] == f) { return None; }
+            if (0..4).any(|i| g.lang[La::RALLOC as usize + i] == f) || matches!(x.import, 5..=9) { return None; }
             // These look at who calls them, or are something else than what is written there.
             if x.intr == intr::CALLER || g.of_linker(x.intr) { return None; }
             if f < NBF || x.body == 0 || x.cabi || x.vari || x.opaques != 0 || x.inl & NEVER != 0 || self.volatile.contains(&x.name) { return None; }
@@ -134,6 +134,15 @@ impl Inl {
     fn limit(&self, f: u32) -> usize { let g = self.g; if f & CLOF != 0 || f < g.base.fns || f >= *g.dfn0 || g.fns[f as usize].inl & HINT_ != 0 { HINTED.max(self.limit) } else { self.limit } }
     /// The finished body of `f` for arguments `t` (a tuple type), if it is small enough to be made.
     pub fn callee(&mut self, f: u32, t: Ty) -> Option<&'static Kept> {
+        let k = self.callee0(f, t);
+        // Also who does not take it in depends on what it depends on: with other checks it might be small enough.
+        if self.g.old.making {
+            let lib = k.or_else(|| self.first(f)).map_or(0, |k| k.lib) & crate::pre::DEPENDS; self.s.lib |= lib;
+            if lib != 0 && self.nest == 0 && self.inst != NONE { self.g.note_inst(self.inst, crate::pre::CHECKS); self.inst = NONE; }
+        }
+        k
+    }
+    fn callee0(&mut self, f: u32, t: Ty) -> Option<&'static Kept> {
         let t = if t == self.empty { t::UNIT } else { t };
         let c = (f.wrapping_mul(0x9E37_79B1) ^ t.wrapping_mul(0x85EB_CA77)) as usize >> 13 & 4095;
         let e = self.seen[c];
@@ -161,9 +170,10 @@ impl Inl {
                     let mut own = self.own.pop().unwrap_or_default();
                     let new = self.pool.pop().unwrap_or_default();
                     let old = std::mem::replace(&mut self.s, new);
-                    self.s.rank = rank;
+                    self.s.rank = rank; self.nest += 1;
                     let b = k.instance(g, if t == t::UNIT { self.empty } else { t }, &mut own);
                     if !busy(g, &b) { if b.deadb { b.required(g); } self.run(&b); self.s.out.rank = rank; r = self.s.out.store(g) as usize; }
+                    self.nest -= 1;
                     let used = std::mem::replace(&mut self.s, old);
                     self.pool.push(used); self.own.push(own);
                 }
@@ -175,7 +185,7 @@ impl Inl {
         } }
     }
     /// The body for code of its own, where a call of it is left.
-    pub fn alone(&mut self, f: u32, t: Ty) -> Option<&'static Kept> { self.s.rank = (u32::MAX, 0); self.callee(f, t) }
+    pub fn alone(&mut self, f: u32, t: Ty) -> Option<&'static Kept> { self.s.rank = (u32::MAX, 0); self.nest = 0; self.callee(f, t) }
 
     // ------------------------------------------------------------ making instructions
     fn put(&mut self, op: u8, x: u16, ty: Ty, a: u32, b: u32) -> Ref { let s = &mut self.s; s.ins.push(Inst { op, uses: 0, x, ty, a, b }); s.to.push(0); mk(TMP, s.ins.len() as u32 - 1) }
@@ -1146,7 +1156,7 @@ impl Inl {
     /// Makes code of `b` better, if there is anything to do: then `out` has the result.
     pub fn top(&mut self, b: &Ir) -> Option<Ir<'_>> {
         if b.cabi || b.stop != 0 || !b.hops.is_empty() || busy(self.g, b) { return None; }
-        self.s.rank = (u32::MAX, 0);
+        self.s.rank = (u32::MAX, 0); self.nest = 0;
         if !self.worth(b) { return None; }
         self.run(b);
         if self.s.took == 0 && !self.s.split && !self.s.known { return None; }
