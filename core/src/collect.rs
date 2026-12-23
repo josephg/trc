@@ -21,6 +21,7 @@ struct Fun { name: u32, module: u32, sig: u32, body: u32, gt: u32, tr: u32, inl:
 const NOCONST: &str = "functions in traits and their impls cannot be declared const";
 /// In `Fun::tr`: an `extern "C" fn`, not in an `extern` block; there are items in the body; a `const fn`; an intrinsic; an `unsafe fn`.
 const CDEF: u32 = 1 << 31; const INNER: u32 = 1 << 30; const KONST: u32 = 1 << 29; const INTRF: u32 = 1 << 28; const UNSAFE: u32 = 1 << 27; const ASYNC: u32 = 1 << 25; /** In a block that is `extern "Rust"`. */ const RUST: u32 = 1 << 26;
+const _: () = assert!(attr::apart(&[CDEF, INNER, KONST, INTRF, UNSAFE, RUST, ASYNC]));
 #[derive(Clone, Copy)]
 struct Con { name: u32, module: u32, tok: u32, tr: u32, kind: u8 }
 /// The items in a stretch of tokens, in the order of the source. All numbers in it count from its start, those of modules from that of the
@@ -109,16 +110,10 @@ fn walk1(g: &G, p: u32, end: u32, start: u8, force: Vec<u32>) -> Vec<Chunk> {
 /// The module around `m`.
 fn outer(g: &G, mods: &[Module], m: u32) -> u32 { if m & UP != 0 { m + 1 } else if mods.is_empty() { g.modules[m as usize].parent } else { mods[m as usize].parent } }
 
-/// From `attrs`: what follows is cut out by a `cfg`.
-pub const OFF: u32 = 1 << 5;
-/// The same: there is an attribute or a derive that only a foreign macro can explain.
-pub const PROC: u32 = 1 << 28;
-/// The same: `#[inline]`, a bit that means something else before a type; `#[inline(never)]` or `#[cold]`, one that does before a variant.
-const HINT: u32 = attr::INERT; const NEVER: u32 = attr::DEFAULT;
+pub use attr::{OFF, PROC};
+use attr::{DERIVED, HINT, NEVER};
 /// Of a trait of the library that can be derived: its bit.
 pub fn derive_bit(g: &G, sym: u32) -> Option<u32> { match sym { s::CLONE => Some(CLONE), s::COPY => Some(COPY), _ => DERIVES.iter().position(|x| x.0 == g.name(sym)).map(|i| 8 + i as u32) } }
-/// Traits to derive.
-const DERIVED: u32 = 1 << COPY | 1 << CLONE | 127 << 8;
 const NODERIVE: &str = "`derive` may only be applied to `struct`s, `enum`s and `union`s";
 /// Skips attributes at `p`; returns the position after them, the traits derived, as in `Adt::derive`, and `USED`, `EXPORTED` or `OFF`.
 pub fn attrs(g: &G, p: u32) -> (u32, u32) { let (q, r) = item_attrs(g, p); if r & PROC != 0 { unknown(g, p); } (q, r & !(HINT | NEVER)) }
