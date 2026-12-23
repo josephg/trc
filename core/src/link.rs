@@ -122,6 +122,7 @@ pub fn live<C: Gen>(g: &G, cgs: &[C], o: &Order, fnpos: &VArr<(u32, u32)>, fnobj
     let code: crate::HashMap<u32, u32> = fnobjs.iter().copied().collect();
     let (mut fns, mut insts, mut objs) = (vec![false; g.fns.len()], vec![false; o.ipos.len()], vec![false; g.objs.len()]);
     let mut todo = g.roots();
+    if o.unw { todo.extend(g.uws.iter().map(|x| RINST | x.load(Relaxed))); }
     while let Some(t) = todo.pop() {
         let x = t & 0x3fff_ffff;
         match t >> 30 {
@@ -158,7 +159,7 @@ pub fn live<C: Gen>(g: &G, cgs: &[C], o: &Order, fnpos: &VArr<(u32, u32)>, fnobj
 }
 /// `all`: the batches and after them the instances that are reachable; `ipos`: the place of each instance there; `lits`: the objects
 /// made for bodies that are reachable.
-pub struct Order { pub all: Vec<Batch>, pub lits: Vec<usize>, pub ipos: Vec<u32>, ext: Ext, /** `routines::REPORT`, if anything panics. */ pub report: u32, pub hook: u32 }
+pub struct Order { pub all: Vec<Batch>, pub lits: Vec<usize>, pub ipos: Vec<u32>, ext: Ext, /** `routines::REPORT`, if anything panics. */ pub report: u32, pub hook: u32, /** Has the program tables for the unwinder? Only if there is anything to do when something panics. */ pub unw: bool }
 /// Which fns from `lo` on are referred to; the imported ones are among them. `far`: the imported ones of other crates, in the order of the references: core has some, for `println!`.
 struct Ext { lo: usize, used: Vec<bool>, far: Vec<u32> }
 impl Ext {
@@ -187,18 +188,19 @@ pub fn order<C: Gen>(g: &G, cgs: &[C], batches: &[Batch], fnpos: &VArr<(u32, u32
     for x in fnobjs.iter().filter(|x| (x.0 as usize) < lit) { add(x.1, &mut all); }
     let code: crate::HashMap<u32, u32> = fnobjs.iter().copied().collect();
     if *g.has_static { for f in g.far_exports() { if f & OWN != 0 { reach(g, g.consts[(f & !OWN) as usize].obj as usize, lit, &mut seen, &mut lits); } } for o in &lits { if let Some(x) = code.get(&(*o as u32)) { add(*x, &mut all); } } }
-    let (mut report, mut hook) = (NONE, NONE);
+    let (mut report, mut hook, mut unw) = (NONE, NONE, false);
     let mut i = 0;
     while i < all.len() {
         let b = all[i];
         i += 1;
+        if g.unwind && !unw && (cgs[b.worker as usize].unw().any(&b) || cgs[b.worker as usize].relocs()[b.r0 as usize..b.r1 as usize].iter().any(|r| r.target == RPANIC | 2)) { unw = true; for x in &g.uws { add(RINST | x.load(Relaxed), &mut all); } }
         for r in &cgs[b.worker as usize].relocs()[b.r0 as usize..b.r1 as usize] {
             if r.target >> 30 == 1 { let o = (r.target & 0x3fff_ffff) as usize; if o >= lit { let n = lits.len(); reach(g, o, lit, &mut seen, &mut lits); if !code.is_empty() { for o in &lits[n..] { if let Some(x) = code.get(&(*o as u32)) { add(*x, &mut all); } } } } }
             else if r.target >> 30 != 2 { add(r.target, &mut all); }
             else if report == NONE { let r = g.report.load(Relaxed); if r != NONE { report = RINST | r; add(report, &mut all); let h = g.hook.load(Relaxed); if h != NONE { hook = RINST | h; add(hook, &mut all); } } }
         }
     }
-    Order { all, lits, ipos, ext, report, hook }
+    Order { all, lits, ipos, ext, report, hook, unw }
 }
 /// Lists object `o`, made while bodies were compiled, and all it points to.
 fn reach(g: &G, o: usize, lit: usize, seen: &mut [bool], lits: &mut Vec<usize>) {

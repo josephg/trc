@@ -239,38 +239,53 @@ unsafe fn rt_say(o: *mut u64, p: *const u8, n: u64, x: u64, y: u64, ty: u8) {
     let mut l = rt_next(&mut p);
     while l != 0 { let c = *p; if c < 3 { rt_value(o, if c == 1 { x } else { y }, ty); } else { rt_text(o, p, 1); } p = at!(p, 1, *const u8); l = l.wrapping_sub(1); }
 }
+/// The end of a message.
+unsafe fn rt_note(o: *mut u64, texts: *const u8, state: *mut u8) {
+    let said = at!(state, 1, *mut u8);
+    if *said == 0 { rt_say(o, texts, 24, 0, 0, 0); *said = 1; } else { let nl = 10u8; rt_text(o, &nl, 1); }
+    rt_flush(o);
+}
 /// Called for the code that ends at `pc`, where the stack pointer was `sp` and the registers were what is at `regs`; `t`: the table. Prints what it has to say, unless
 /// `state` is odd: then that code has called `panic::locate`, whose argument `out` is in the first register, and the place of its caller goes to `out`, or if
-/// that is null the beginning of a message is printed. Gives 1 if there was a panic before. If it has the bit 2, `write` is `panicked` of lib/intrins.rs:
-/// that gets 0 first, then the message without what is around it, as `write` would, then 1 and the place, and does not return.
+/// that is null the beginning of a message is printed; what goes on without a record then has written the rest. Gives 1 if there is a panic already.
+/// `state`: a byte each for whether a panic is being written and whether the note has been, which comes once. If it has the bit 2, `write` is `panicked`
+/// of lib/intrins.rs: that gets 0 first, then the message without what is around it, as `write` would, then 1 and the place, and does not return.
 unsafe fn rt_report(regs: *const u64, pc: u64, sp: u64, t: *const u8, write: u64, state: u64) -> u32 {
     let base = t as usize as u64;
     let head = t as *const u32;
     let arm = *at!(t, 12, *const u32) == 0;
     let asks = state & 1 != 0;
     let hook = state & 2 != 0;
-    let state = (state & !3) as usize as *mut u32;
+    let state = (state & !3) as usize as *mut u8;
     let out = *at!(regs, if arm { 0 } else { 56 }, *const u64);
     let texts = at!(t, *at!(t, 4, *const u32), *const u8);
     let (mut at, mut st, mut fp) = (pc, sp, *at!(regs, 232, *const u64));
     let (mut kind, mut what) = (0u8, t);
     let (mut file, mut line, mut col) = (0u32, 0u64, 0u64);
     let (mut first, mut over) = (true, false);
+    // The place of the last fn that tells that of its caller, if it is known.
+    let (mut dfile, mut dline, mut dcol) = (0u32, 0u64, 0u64);
+    let mut lost = false;
+    let mut buf = [0u64; 66];
+    let o = &mut buf as *mut [u64; 66] as *mut u64;
+    *at!(o, 8, *mut u64) = write;
     loop {
         // The last part that begins more than `d` before the table.
         let d = base.wrapping_sub(at);
         let (mut lo, mut hi) = (0u32, *head);
         while lo != hi { let m = lo.wrapping_add(hi) >> 1; if *at!(t, 16 + m as usize * 12, *const u32) as u64 > d { lo = m.wrapping_add(1); } else { hi = m; } }
-        if lo == 0 { break; }
+        if lo == 0 { lost = true; break; }
         let e = at!(t, 4 + lo as usize * 12, *const u32);
         let flags = *at!(e, 8, *const u32);
         let mut r = at!(t, *at!(e, 4, *const u32), *const u8);
         let end = at!(t, *at!(e, 16, *const u32), *const u8);
         let up = if flags & 1 != 0 { rt_next(&mut r) } else { 0 };
+        let mut l = 0u64;
+        let (mut nline, mut ncol) = (0u64, 0u64);
+        if flags & 5 == 1 { l = rt_next(&mut r); nline = l; ncol = rt_next(&mut r); }
         if flags & 4 != 0 { if flags & 8 != 0 && first { over = true; } }
         else if !(first && asks) {
             let mut a = base.wrapping_sub(*e as u64);
-            let mut l = 0u64;
             let mut found = false;
             while r != end && !found {
                 a = a.wrapping_add(rt_next(&mut r));
@@ -281,15 +296,18 @@ unsafe fn rt_report(regs: *const u64, pc: u64, sp: u64, t: *const u8, write: u64
                 else if k >= 12 && k <= 17 { if k > 15 { r = at!(r, 1, *const u8); } rt_operand(&mut r, 0 as *const u64, 0); rt_operand(&mut r, 0 as *const u64, 0); }
                 else if k == 18 || k == 19 { let n = rt_next(&mut r); r = at!(r, n, *const u8); }
             }
-            if !found { if what == t && !asks { return 0; } break; }
+            if !found { if what == t && !asks { if !hook && *state != 0 { rt_note(o, texts, state); } return 0; } lost = true; break; }
         }
         if flags & 1 == 0 { break; }
+        if flags & 4 == 0 { dfile = flags >> 4; dline = nline; dcol = ncol; }
         if arm {
             if flags & 2 != 0 && first { at = *(st as usize as *const u64); }
             else { let f = fp as usize as *const u64; at = *at!(f, 8, *const u64); fp = *f; }
         } else { let f = st.wrapping_add(up); at = *(f as usize as *const u64); st = f.wrapping_add(8); }
         first = false;
     }
+    // It was called through a pointer.
+    if lost && dline != 0 { file = dfile; line = dline; col = dcol; }
     let mut name = rt_nth(at!(t, *at!(t, 8, *const u32), *const u8), file as u64);
     let nn = rt_next(&mut name);
     if asks && out != 0 {
@@ -297,9 +315,6 @@ unsafe fn rt_report(regs: *const u64, pc: u64, sp: u64, t: *const u8, write: u64
         *p = name as usize as u64; *at!(p, 8, *mut u64) = nn; *at!(p, 16, *mut u64) = line | col << 32;
         return 0;
     }
-    let mut buf = [0u64; 66];
-    let o = &mut buf as *mut [u64; 66] as *mut u64;
-    *at!(o, 8, *mut u64) = write;
     let mut again = false;
     if hook { let f = *(at!(o, 8, *mut u64) as *const extern "C" fn(i32, *const u8, u64) -> i64); f(0, t, 0); } else { again = *state != 0; *state = 1; }
     let (colon, nl) = (58u8, 10u8);
@@ -319,7 +334,6 @@ unsafe fn rt_report(regs: *const u64, pc: u64, sp: u64, t: *const u8, write: u64
         }
     }
     if hook { rt_flush(o); let place = [name as usize as u64, nn, line | col << 32]; let f = *(at!(o, 8, *mut u64) as *const extern "C" fn(i32, *const u8, u64) -> i64); f(1, &place as *const [u64; 3] as *const u8, 24); }
-    if again { rt_say(o, texts, 25, 0, 0, 0); } else if !asks { rt_say(o, texts, 24, 0, 0, 0); }
-    rt_flush(o);
+    if again { rt_say(o, texts, 25, 0, 0, 0); rt_flush(o); } else if !asks { rt_note(o, texts, state); } else { rt_flush(o); }
     again as u32
 }

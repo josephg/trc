@@ -6,7 +6,7 @@
 //! is empty and there is nothing to merge.
 //!
 //! This file walks the IR and places values; `Emit` is what a machine adds to it: its registers and how each step is encoded.
-use crate::{glob::*, ir::*, link::Batch, places::*, util::VArr};
+use crate::{glob::*, ir::*, link::Batch, places::*, unwind::Unw, util::VArr};
 use std::sync::atomic::Ordering::Relaxed;
 
 /// Growable raw code buffer in reserved memory. Positions are in bytes.
@@ -33,6 +33,7 @@ pub trait Gen: Send + Sync + Sized {
     fn code(&self) -> &Code;
     fn relocs(&self) -> &Vec<Reloc>;
     fn sites(&self) -> &Sites;
+    fn unw(&self) -> &Unw;
     fn stats(&self) -> &Stats;
     /// Instantiation depth of what is compiled next.
     fn depth(&mut self, d: u32);
@@ -101,6 +102,9 @@ pub trait Emit: Sized {
     fn trap(&mut self) -> u32;
     /// How far above the stack pointer the return address is; `None` in a leaf where it is in a register.
     fn up(&self) -> Option<u32>;
+    /// How the frame looks, for the unwinder: on arm64 the encoding of compact unwind info. `NONE`: it is never below that of another fn. The same for `glue_enter`.
+    fn word(&self) -> u32;
+    fn glue_word(n: u32) -> u32;
     fn patch(&mut self, at: usize, to: u32);
     /// `CHKIDX` and the like. `k`: the kind of the operands.
     fn check(&mut self, b: &Ir, ins: Inst, k: u8);
@@ -164,7 +168,7 @@ pub struct Cg<I> {
     pub fix: Vec<(u32, u32)>, // (branch word, label)
     pub cold: Vec<Site>, /// The instruction whose code is being made; the operands of a check, where they are.
     pub cur: u32, pub opnds: (Opnd, Opnd),
-    pub sites: Sites, /** Which of `Ir::at` comes next. */ pub nat: usize,
+    pub sites: Sites, pub unw: Unw, /** In a leaf: a check has made a frame. */ pub stubs: bool, /** Which of `Ir::at` comes next. */ pub nat: usize,
     pub keys: Vec<(u32, u32)>,
     pub rets: Vec<u32>,
     pub frame: u32,
@@ -192,12 +196,13 @@ pub struct Cg<I> {
 }
 impl<I: Send + Sync> Gen for Cg<I> where Cg<I>: Emit {
     fn new(cap: usize, sure: usize) -> Self {
-        Cg { aligns: 0, code: Code::new(cap, sure), relocs: vec![], home: vec![], kinds: vec![], loc: vec![], free: 0, owner: [0; 64], labpos: vec![], fix: vec![], cold: vec![], cur: 0, opnds: (Opnd::No, Opnd::No), sites: Default::default(), nat: 0, keys: vec![], rets: vec![], frame: 0, spill_base: 0, spill_cap: 0, nspill: 0, slots_free: vec![], lazy: 0, saved: 0, overflow: false, leaf: false, start: 0, tracks: false, uses: vec![], live_lazy: vec![], stats: Stats::default(), fl: vec![], icache: vec![(0, 0, 0); 1024], busy: 0, depth: 0, out: 0, csig: None, vregs: None, isa: std::marker::PhantomData }
+        Cg { aligns: 0, code: Code::new(cap, sure), relocs: vec![], home: vec![], kinds: vec![], loc: vec![], free: 0, owner: [0; 64], labpos: vec![], fix: vec![], cold: vec![], cur: 0, opnds: (Opnd::No, Opnd::No), sites: Default::default(), unw: Default::default(), stubs: false, nat: 0, keys: vec![], rets: vec![], frame: 0, spill_base: 0, spill_cap: 0, nspill: 0, slots_free: vec![], lazy: 0, saved: 0, overflow: false, leaf: false, start: 0, tracks: false, uses: vec![], live_lazy: vec![], stats: Stats::default(), fl: vec![], icache: vec![(0, 0, 0); 1024], busy: 0, depth: 0, out: 0, csig: None, vregs: None, isa: std::marker::PhantomData }
     }
     fn link(g: &G, cgs: &[Self], batches: &[Batch], fnpos: &VArr<(u32, u32)>, insts: *const Batch, threads: usize) -> (*mut u8, usize) { <Self as Emit>::link(g, cgs, batches, fnpos, insts, threads) }
     fn code(&self) -> &Code { &self.code }
     fn relocs(&self) -> &Vec<Reloc> { &self.relocs }
     fn sites(&self) -> &Sites { &self.sites }
+    fn unw(&self) -> &Unw { &self.unw }
     fn stats(&self) -> &Stats { &self.stats }
     fn depth(&mut self, d: u32) { self.depth = d; }
     fn func(&mut self, g: &G, b: &Ir, is_main: bool) -> (u32, u32) {
@@ -214,13 +219,16 @@ impl<I: Send + Sync> Gen for Cg<I> where Cg<I>: Emit {
             self.code.hi = self.code.hi.max(self.code.n); self.code.n = n0; self.relocs.truncate(r0);
         }
         if !self.sites.raw.is_empty() || b.track { self.track(g, b); } else { self.sites.none(self.start); }
+        let w = self.word();
+        self.unw.note(n0 as u32, w);
+        if b.stop && w != NONE { self.unw.kind(crate::unwind::kind::ABORT); g.ask_unwind(); }
         self.stats.insts += b.insts.len(); self.stats.bytes += self.code.n - n0;
         (n0 as u32, self.code.n as u32)
     }
     /// The code that drops a value of type `t`: its own `drop`, then its fields.
     fn glue(&mut self, g: &G, t: Ty) {
         let [me, x, _] = Self::KEEP;
-        self.glue_enter(2);
+        self.unw.note(self.code.n as u32, Self::glue_word(2)); self.glue_enter(2);
         self.mov(me, Self::arg(0));
         if let Tk::Array(e, n) = g.tys[t as usize] {
             let (target, o) = g.drop_target(e, self.depth + 1);
@@ -253,11 +261,11 @@ impl<I: Send + Sync> Gen for Cg<I> where Cg<I>: Emit {
         } else { fields(self, &l); }
     }
     fn same(&mut self, g: &G, t: Ty) { if g.layout(t).kind != 0 { self.mov(Self::R0, Self::arg(0)); } else { self.mem(true, KPTR, Self::arg(0), Self::SRET, 0); } self.ret(); }
-    fn routine(&mut self, g: &G, n: u32) { self.sites.routine(n, self.code.n as u32, crate::routines::UP[g.target.arch as usize][n as usize]); append(g, n, &mut self.code, &mut self.relocs, self.depth); }
+    fn routine(&mut self, g: &G, n: u32) { self.unw.note(self.code.n as u32, crate::routines::FRAME[g.target.arch as usize][n as usize]); self.sites.routine(n, self.code.n as u32, crate::routines::UP[g.target.arch as usize][n as usize]); append(g, n, &mut self.code, &mut self.relocs, self.depth); }
     fn moved(&mut self, g: &G, t: Ty) {
         let l = g.layout(t);
         let z = up(l.size as u64, 16) as i64;
-        self.glue_enter(2);
+        self.unw.note(self.code.n as u32, Self::glue_word(2)); self.glue_enter(2);
         self.addi(Self::SP, Self::SP, -z);
         self.copy(Self::SP, 0, Self::arg(0), 0, l.size);
         let (target, o) = g.drop_target(t, self.depth + 1);
@@ -278,7 +286,7 @@ impl<I: Send + Sync> Gen for Cg<I> where Cg<I>: Emit {
             self.ret();
             return;
         }
-        self.glue_enter(3);
+        self.unw.note(self.code.n as u32, Self::glue_word(3)); self.glue_enter(3);
         // What travels in registers is made in the frame.
         let regs = a != t && !g.by_addr(a);
         if regs { self.addi(Self::SP, Self::SP, -16); self.mov(me, from); self.addi(to, Self::SP, 0); } else { self.mov(me, from); self.mov(to, Self::SRET); }
@@ -917,8 +925,8 @@ impl<I> Cg<I> where Cg<I>: Emit {
                 if wide { self.movi(Self::A, v >> 63); self.mem(true, 11, Self::A, n, off + ins.x as i32 + o as i32 + 8); }
             }
             _ => {
-                if !g.is_enum(t) { self.drop1(b, ins.a); let d = self.dst(b, i); self.movi(d, 0); return self.fin(b, i, d); }
                 let e = g.enc(t);
+                if g.no_enum(t) { self.drop1(b, ins.a); let d = self.dst(b, i); self.movi(d, 0); return self.fin(b, i, d); }
                 if e.one != NONE { self.drop1(b, ins.a); let d = self.dst(b, i); self.movi(d, g.disc((g.adt(t).unwrap().variants + e.one) as usize)); return self.fin(b, i, d); }
                 let (n, off) = self.base(b, ins.a, Self::A);
                 self.mem(false, e.kind, Self::A, n, off + e.off as i32);

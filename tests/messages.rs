@@ -102,6 +102,22 @@ fn main() {
         78 => { let w = W(1); w[id(0)] ; w[id(3)]; }
         79 => { println!("{}", stringify!(z == 1)); fails!(say "{}", stringify!(z  +1)); }
         80 => { const A: (u32, u32, u32) = (tracked().line(), nested().line(), std::panic::Location::caller().column()); println!("{A:?} {}", tracked().line()); }
+        81 => { println!("{} {}", core::line!(), ::std::column!()); if z == 0 { core::panic!("{}", "a {b}"); } }
+        82 => { ::std::assert_eq!(z, 1); }
+        83 => { let r: Result<u8, &str> = Err("in a const fn"); said(id(r)); }
+        84 => { let f: fn(bool) = ptrd; f(false); f(true); }
+        85 => { let d: &dyn Tr = &1u8; println!("{:?}", d.at()); println!("{:?}", d.dflt()); println!("{:?}", Tr::at(&1u8)); let f: fn(&u8) -> (u32, u32) = Tr::at; println!("{:?}", f(&1)); d.no(id(1)); }
+        86 => { fn through(f: fn(Option<u8>, &str) -> u8) -> u8 { f(None, "through a pointer") } fn e(x: Option<u8>, s: &str) -> u8 { inner(x, s) } through(e); }
+        87 => { extern "Rust" { #[track_caller] #[link_name = "defined_here"] fn declared(x: u8) -> (u32, u32); } println!("{:?}", unsafe { declared(1) }); }
         _ => {}
     }
 }
+const fn said(x: Result<u8, &'static str>) -> u8 { match x { Ok(v) => v, Err(e) => panic!("{}", e) } }
+#[track_caller] fn ptrd(x: bool) { println!("{:?}", place()); let g: fn() -> (u32, u32) = place; println!("{:?} {:?}", g(), place()); assert!(!x, "called through a pointer"); }
+#[track_caller]
+#[inline(never)] pub(crate) fn place() -> (u32, u32) { let l = std::panic::Location::caller(); (l.line(), l.column()) }
+trait Tr { #[track_caller] fn at(&self) -> (u32, u32); #[track_caller] fn dflt(&self) -> (u32, u32) { place() } fn no(&self, x: usize); }
+impl Tr for u8 { #[track_caller] fn at(&self) -> (u32, u32) { place() }
+    #[track_caller] fn no(&self, x: usize) { [1u8][..x].get(5).expect("of a dyn"); } }
+#[track_caller] fn inner(x: Option<u8>, s: &str) -> u8 { x.expect(s) }
+#[no_mangle] #[track_caller] fn defined_here(_x: u8) -> (u32, u32) { place() }
