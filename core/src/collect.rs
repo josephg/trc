@@ -589,7 +589,7 @@ impl<'g> Collect<'g> {
             if dflt { self.p += 1; }
             let konst = self.g.const_fn(self.p);
             if konst { if tr { fail(self.p, NOCONST); } if ctr { fail(self.p, "redundant `const` fn marker in const impl"); } self.p += 1; }
-            if self.t() == kw(s::ASYNC) && self.g.item_at(self.p) { self.p += 1; }
+            if self.t() == kw(s::ASYNC) && self.g.item_at(self.p) { if ctr { fail(self.p, "async functions are not allowed in `const` impls"); } self.p += 1; }
             let x = if self.eat(kw(s::FN)) { self.func(0) }
                 else if self.eat(kw(s::TYPE)) { let n = self.ident(); let q = self.p; if self.t() == k::LT { self.p = self.g.skip_angles(q); } self.to_eq(); self.want(k::EQ, "`=`"); self.skip_to_semi(); (n, mkdef(d::ATYPE, q)) }
                 else if self.eat(kw(s::CONST)) { self.konst(0) }

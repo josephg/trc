@@ -988,6 +988,18 @@ impl Fx<'_> {
             if !ok { fail(tk, format!("no such operation on type `{}`", self.tn(t))); }
         }
     }
+    /// Types of one size, also in code that is never compiled. What is not known yet waits until it is.
+    #[cold]
+    pub(super) fn check_trans(&mut self) {
+        let g = self.g;
+        for (a, b, tk) in std::mem::take(&mut self.trans) {
+            let (a, b) = (self.norm(a, true), self.norm(b, true));
+            if a == b || (a | b) & LOCAL != 0 { continue; }
+            let param = |t: Ty| t.wrapping_sub(t::PARAM0) < t::NPARAM;
+            let known = |t: Ty| self.conc(t) && !g.hasj(t) && !g.no_size(t);
+            if param(a) || param(b) || known(a) && known(b) && g.layout(a).size != g.layout(b).size { fail(tk, g.unlike(a, b)); }
+        }
+    }
     /// Publishes the closures of the fn, now that all types are known.
     #[inline(never)]
     pub(super) fn finish_closures(&mut self) {
