@@ -2,13 +2,14 @@
 # tests/unwind.sh COMPILER [FILES..]: with `-C panic=unwind`, and with abort where the test says so, stdout, stderr and exit code of tests/unwind/*.rs (or FILES) are those with rustc, but for the number of the
 # thread, places within its library and its list of frames; the bytes are the same with one thread and with several. Only where that is supported: not on wasm. FLAGS: more options for ours.
 cd "$(dirname "$0")/.."; ulimit -t 20 -c 0; export cc=$1 RUST_BACKTRACE=0; shift; [ $# != 0 ] || set -- tests/unwind/*.rs; export d=$(mktemp -d); trap 'rm -rf "$d"' EXIT
+. tests/oracle.sh; export on=$(checks $cc $FLAGS)
 norm() { sed -E "s/^thread 'main' \([0-9]+\)/thread 'main'/; s/panicked at (\/|library).*:\$/panicked at LIBRARY:/; /^stack backtrace:/d; /^ +[0-9]+: /d; /^ +at /d"; }
-one() { f=$1 n=$d/$(basename $1 .rs); rustc --edition 2021 -A warnings -C debug-assertions=on $f -o $n.r 2> $n.e || { echo "$f: rustc rejects it"; return; }
+one() { f=$1 n=$d/$(basename $1 .rs); rustc --edition 2021 -A warnings $on $f -o $n.r 2> $n.e || { echo "$f: rustc rejects it"; return; }
   $cc $FLAGS -C panic=unwind $f -o $n.d 2> $n.e && $cc $FLAGS -C panic=unwind -j 1 $f -o $n.1 || { echo "$f: not compiled: $(head -3 $n.e)"; return; }
   cmp $n.d $n.1 || return
   for x in r d; do ( $n.$x > $n.$x.out 2> $n.$x.err; echo "exit $?" >> $n.$x.out ) 2> /dev/null; norm < $n.$x.err >> $n.$x.out; done
   if grep -q '^// Also with abort' $f; then
-    rustc --edition 2021 -A warnings -C panic=abort $f -o $n.r && $cc $FLAGS -C panic=abort $f -o $n.d || return
+    rustc --edition 2021 -A warnings $on -C panic=abort $f -o $n.r && $cc $FLAGS -C panic=abort $f -o $n.d || return
     for x in r d; do ( $n.$x > $n.o 2> $n.e; echo "exit $?" >> $n.o ) 2> /dev/null; { cat $n.o; norm < $n.e; } >> $n.$x.out; done
   fi
   cmp -s $n.r.out $n.d.out && echo ok || { echo "$f: differs"; diff -a $n.r.out $n.d.out | head -12; }; }

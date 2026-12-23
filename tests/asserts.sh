@@ -11,7 +11,7 @@ else (cd core && CARGO_PROFILE_DEV_OVERFLOW_CHECKS=false CARGO_TARGET_DIR=target
 cp $A $T/derust; export T
 one() {
   n=$T/$(tr / _ <<< "$1"); m=$1; [ -d "$1" ] && m=$1/main.rs
-  perl -e 'alarm 60; exec @ARGV' $T/derust "$m" -j 2 -o $n.out > $n.log 2>&1; r=$?
+  perl -e 'alarm 60; exec @ARGV' $T/derust $FLAGS "$m" -j 2 -o $n.out > $n.log 2>&1; r=$?
   if grep -q 'panicked at src/' $n.log; then echo "BAD $1: $(grep -A1 'panicked at src/' $n.log | head -2 | tr '\n' ' ')"; elif [ $r -gt 100 ]; then echo "BAD $1: exit $r"; else echo ok; fi
   rm -rf $n.*
 }

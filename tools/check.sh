@@ -34,15 +34,16 @@ need rejects 2642 "${bad[@]}"; need tests 1073 "${here[@]}"; need wasm 1057 "${w
 export JOBS=${JOBS:-4}; ulimit -t 20
 tests/target.sh $D $host "${here[@]}" || touch $T/bad
 tests/target.sh $D wasm32-wasip1 "${wasm[@]}" || touch $T/bad
-for f in "" " -O"; do tests/messages.sh "$D$f" || touch $T/bad; tests/messages.sh "$D$f" wasm32-wasip1 wasmtime || touch $T/bad; done
+for f in "" " -O" " -O -C debug-assertions=on"; do tests/messages.sh "$D$f" || touch $T/bad; tests/messages.sh "$D$f" wasm32-wasip1 wasmtime || touch $T/bad; done
 # Panics that end the program at once.
 FLAGS="-C panic=abort" tests/target.sh $D $host tests/panic/*.rs tests/run_{drop,closures,async}/*.rs || touch $T/bad
 # Without any optimisation, and with all of them.
-for f in "-C opt=-all" -O; do echo "with $f:"; FLAGS=$f tests/target.sh $D $host "${here[@]}" || touch $T/bad; FLAGS=$f tests/target.sh $D wasm32-wasip1 "${wasm[@]}" || touch $T/bad; done
+for f in "-C opt=-all" -O "-O -C debug-assertions=on"; do echo "with $f:"; FLAGS=$f tests/target.sh $D $host "${here[@]}" || touch $T/bad; FLAGS=$f tests/target.sh $D wasm32-wasip1 "${wasm[@]}" || touch $T/bad; done
 for t in $($D --print target-list); do python3 tools/hashes.py $D -t $t "${all[@]}" "${big[@]}" >> $T/h || touch $T/bad; python3 tools/hashes.py $D -j 1,2,8 -t $t -O "${all[@]}" "${big[@]}" >> $T/h || touch $T/bad; done; cat $T/h # one by one: all would pass the limit of 20 s
 tests/chunks.sh $D "${cuts[@]}" > $T/c; grep -v '^ok' $T/c; n=$(grep -c '^ok' $T/c); echo "cut in other places: $n ok"; [ $n = ${#cuts[@]} ] || touch $T/bad
 tests/reject.sh $D "${bad[@]}" > $T/r; grep -v '^ok' $T/r; n=$(grep -c '^ok' $T/r); echo "rejected: $n ok"; [ $n = ${#bad[@]} ] || touch $T/bad
 BUILT=1 tests/asserts.sh "${here[@]}" "${bad[@]}" tests/spec_{cfg,privacy}/*.rs > $T/a || { head -20 $T/a; touch $T/bad; }; tail -1 $T/a
+BUILT=1 FLAGS=-O tests/asserts.sh "${here[@]}" > $T/a || { head -20 $T/a; touch $T/bad; }; tail -1 $T/a
 for t in tests/spec_{closures,drop,macros,traits}_err; do bash $t/check.sh $D > $T/s || { head -20 $T/s; touch $T/bad; }; tail -1 $T/s; done
 for t in tests/spec_{files,privacy,cfg}{,_err}; do bash $t/check.sh -j $JOBS $D > $T/s || { head -20 $T/s; touch $T/bad; }; tail -1 $T/s; done
 tools/routines.sh $D --check || touch $T/bad
@@ -57,7 +58,7 @@ for t in $host wasm32-wasip1; do
 for t in aarch64-apple-darwin x86_64-unknown-linux-gnu wasm32-wasip1 x86_64-unknown-freebsd; do python3 tests/crates.py tests/crates -j $JOBS --target $t --hash $D | grep '^hash' | tee -a $T/h || touch $T/bad; done
 grep '"<core>"' core/src/main.rs | grep -o 'lib/[a-z]*\.rs' | while read f; do case $f in lib/pers.rs) echo '#[cfg(panic = "unwind")] mod pers_ { use crate::unwind_::imp::*;'; cat core/src/$f; echo '}';; *) cat core/src/$f;; esac; done > $T/core.rs; for t in $($D --print target-list); do $D --target $t --edition 2024 --crate-type lib --crate-name core $T/core.rs -o $T/core.img || touch $T/bad; done # all of it, not only what a program uses
 python3 tests/procmac.py $D || touch $T/bad; python3 tools/pmfuzz.py $D -n 150 -j $JOBS > $T/s || { head -12 $T/s; touch $T/bad; }; tail -1 $T/s # macros that are programs of their own
-{ tests/unwind.sh $D && tests/unwind.sh "$D -O"; } || touch $T/bad
+{ tests/unwind.sh $D && tests/unwind.sh "$D -O" && tests/unwind.sh "$D -O -C debug-assertions=on"; } || touch $T/bad
 # The real core, alloc and std. From RUST_SRC, or rust-src next to target/bench, or the rustc at hand; with another version of it there these tests are left out.
 src=${RUST_SRC:-$(cd -P target/bench/.. && pwd)/rust-src}; R="--std real"; [ ! -d "$src/library" ] || R+=" --rust-src $src"; echo 'fn main() {}' > $T/e.rs
 if $D $R $T/e.rs -o $T/e 2> $T/s; then for x in tools/realtests.sh tests/unwind.sh tests/messages.sh; do FLAGS=$R $x $D || touch $T/bad; done; O="-O -C debug-assertions=off"; FLAGS="$R $O" tools/realtests.sh $D || touch $T/bad; for o in "" "$O"; do python3 tools/precompiled.py -j $JOBS $D tests/realstd/*.rs -- $R $o || touch $T/bad; done; tests/std_images.sh $D ${R#--std real} || touch $T/bad; for t in aarch64-apple-darwin x86_64-unknown-linux-gnu; do $D $R --target $t $T/e.rs -o $T/e || touch $T/bad; done

@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
-"""layfuzz.py --cc COMPILER [-n COUNT] [-s SEED] [-j JOBS] [--tmp DIR] [--keep] [--sizes] [-t TARGET]
+"""layfuzz.py --cc COMPILER [-n COUNT] [-s SEED] [-j JOBS] [--tmp DIR] [--keep] [--sizes] [--words] [-t TARGET]
 Random structs, enums, tuples and arrays. A program prints size, alignment and offsets of all of them, then sends values of each through locals, statics, constants, generic fns, `==`, `clone`,
-matches by value and by `ref mut`, and prints what it finds. The output must be that of the same program built by rustc. `--sizes`: only the first part. `--simd`: with vectors too."""
+matches by value and by `ref mut`, and prints what it finds. The output must be that of the same program built by rustc. `--sizes`: only the first part. `--simd`: with vectors too.
+`--words`: another program: values with a niche (`Option` of a reference, `Box`, `NonNull`, `NonZero`, `bool`, .., in structs too) go through small fns that are inlined and are
+read again through a union or `transmute` as integers and raw pointers, in between as what they are: what a type says of one value may not be believed of the word."""
 import argparse, os, random, subprocess, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor
 PRE = '''#![allow(warnings)]
@@ -157,15 +159,65 @@ class Gen:
                         if nv: y.append(f'match x {{ {t.rs}::V{k}(' + '_, ' * j + 'ref mut a' + ', ..' * (j + 1 < len(vv)) + f') => *a = {nv}, _ => out(8) }} out(h{i}(&x));')
             o.append(f'fn v{i}() {{ {" ".join(y)} nl(); }}'); b.append(f'v{i}();')
         return '\n'.join(o) + '\nfn main() { ' + ' '.join(b) + ' }\n'
+class Words:
+    """What `None` is as a number is not promised, but we do as rustc. Of an address only is told whether it is null, and what is there."""
+    B = [('&'"'static u32", ['&5u32', '&70000u32'], '*const u32'), ('Box<u32>', ['Box::new(5u32)', 'Box::new(9u32)'], '*const u32'), ('std::ptr::NonNull<u32>', ['std::ptr::NonNull::from(&6u32)'], '*const u32'), ("&'static str", ['"ab"', '""'], '*const u8'),
+        ("&'static [u32]", ['(&[1u32, 2] as &[u32])', '(&[] as &[u32])'], '*const u8'), ("&'static dyn Dn", ['(&5u32 as &dyn Dn)'], '*const u8'), ('fn() -> u64', ['f0 as fn() -> u64', 'f1 as fn() -> u64'], '*const u8'), ("&'static &'static u8", ['&&3u8'], '*const u8'), ("std::rc::Rc<u32>", ['std::rc::Rc::new(4u32)'], '*const u8'),
+        ('NonZero<u8>', ['NonZero::<u8>::new(1).unwrap()', 'NonZero::<u8>::new(255).unwrap()'], 'u8'), ('NonZero<i32>', ['NonZero::<i32>::new(-1).unwrap()', 'NonZero::<i32>::new(1 << 16).unwrap()'], 'u32'), ('NonZero<u64>', ['NonZero::<u64>::new(1 << 32).unwrap()', 'NonZero::<u64>::new(1).unwrap()'], 'u64'),
+        ('bool', ['true', 'false'], 'u8'), ('char', ["'a'", "'\\0'", "'\\u{10ffff}'"], 'u32'), ('C2', ['C2::A', 'C2::B'], 'u8'), ('CU', ['CU::A', 'CU::C'], 'u8'), ('std::cmp::Ordering', ['std::cmp::Ordering::Less', 'std::cmp::Ordering::Greater'], 'u8')]
+    # name, `Some` around X, `None`, how both are told apart, more bodies
+    W = [('Option<@>', 'Some(X)', 'None', 'Some(_)'), ('Option<Sn<@>>', 'Some(Sn(X))', 'None', 'Some(_)'), ('Sn<Option<@>>', 'Sn(Some(X))', 'Sn(None)', 'Sn(Some(_))'), ('St<Option<@>>', 'St((), Some(X))', 'St((), None)', 'St(_, Some(_))'), ('Result<@, ()>', 'Ok(X)', 'Err(())', 'Ok(_)'), ('En<@>', 'En::A(X)', 'En::N', 'En::A(_)'), ('Option<St<@>>', 'Some(St((), X))', 'None', 'Some(_)'), ('Sn<Sn<En<@>>>', 'Sn(Sn(En::A(X)))', 'Sn(Sn(En::N))', 'Sn(Sn(En::A(_)))')]
+    PRE = """struct Sn<T>(T); #[repr(transparent)] struct St<T>((), T); enum En<T> { N, A(T) }
+#[repr(C)] union Uw<T, R: Copy> { v: ManuallyDrop<T>, r: R }
+#[inline] fn raw<T, R: Copy>(v: T) -> R { unsafe { Uw { v: ManuallyDrop::new(v) }.r } }
+fn peek<T, R: Copy>(v: &T) -> R { unsafe { std::mem::transmute_copy(v) } }
+fn same<T>(t: T) -> T { t }
+fn back<T, R: Copy>(r: R) -> T { unsafe { ManuallyDrop::into_inner(Uw { r }.v) } }
+struct Ho<T> { n: u32, w: T } impl<T> Ho<T> { fn at(&self) -> &T { &self.w } fn swap(&mut self, t: T) -> T { self.n += 1; std::mem::replace(&mut self.w, t) } }
+fn dup<T>(t: &T) -> T { unsafe { std::ptr::read(t) } }
+"""
+    def __init__(s, seed): s.r = random.Random(seed)
+    def program(s, _):
+        r = s.r; o, b = [PRE, s.PRE], []
+        for i in range(24):
+            (t, vals, R), (w, some, none, pat) = r.choice(s.B), r.choice(s.W); w = w.replace('@', t); ptr = R[0] == '*'; val = lambda: some.replace('X', r.choice(vals)) if r.random() < .6 else none
+            # Nothing is dropped twice: what `dup` makes is forgotten.
+            o.append(f'type W{i} = {w}; fn n{i}() -> W{i} {{ {none} }} fn is{i}(w: &W{i}) -> bool {{ matches!(w, {pat}) }}\nfn take{i}(w: &mut W{i}) -> W{i} {{ std::mem::replace(w, {none}) }} {r.choice(["", "#[inline(never)]"])} fn pick{i}(c: bool, a: W{i}, b: W{i}) -> W{i} {{ if c {{ std::mem::forget(b); a }} else {{ std::mem::forget(a); b }} }}')
+            def make(d=2):
+                x = r.choice(['v', 'v', 'take', 'pick', 'same', 'new', 'back', 'swap', 'none', 'at']) if d else r.choice(['v', 'none'])
+                return {'v': lambda: 'dup(&v)', 'none': lambda: f'n{i}()', 'take': lambda: f'take{i}(&mut v)', 'pick': lambda: f'pick{i}(k & {r.choice([1, 2, 4])} == 0, {make(d - 1)}, {make(d - 1)})', 'same': lambda: f'same::<W{i}>({make(d - 1)})', 'new': lambda: val() if 'Box' not in t and 'Rc' not in t else 'dup(&v)',
+                    'back': lambda: f'back::<W{i}, usize>(raw::<W{i}, usize>({make(d - 1)}))' if ptr and wide is False else f'same::<W{i}>({make(d - 1)})', 'swap': lambda: f'{{ let t: W{i} = {make(d - 1)}; ho.swap(t) }}', 'at': lambda: 'dup(ho.at())'}[x]()
+            wide = 'str' in t or '[' in t or 'dyn' in t; n = 0
+            def test(x):
+                # `x`: the word as `R`.
+                if ptr: return r.choice([f'{x}.is_null()', f'{x} == std::ptr::null()', f'!{x}.is_null()', f'{x} as usize == 0', f'{x} as usize != 0', f'({x} as usize) < 1', f'std::ptr::null() != {x}'])
+                return r.choice([f'{x} == 0', f'{x} != 0', f'{x} == 1', f'{x} > 2', f'matches!({x}, 1 | 2)'])
+            def stmt(d):
+                nonlocal n
+                c = r.choice(['word', 'word', 'word', 'both', 'set', 'if', 'loop', 'is', 'tell']); n += 1; a = f'a{n}'
+                if c == 'word': return f'{{ let {a}: {R} = raw::<W{i}, _>({make()}); if {test(a)} {{ h = mix(h, {n}); }} {tell(a)} }}'
+                if c == 'both': m = f'let {a} = ManuallyDrop::<W{i}>::new({make()});'; l = [f'if is{i}(&{a}) {{ h = mix(h, {n}); {stmt(d - 1) if d else ""} }}', f'if {test(f"peek::<_, {R}>(&*{a})")} {{ h = mix(h, 77); }}', f'let q: {R} = raw(dup(&*{a})); {tell("q")}']; r.shuffle(l); return f'{{ {m} {" ".join(l[:r.randint(2, 3)])} }}'
+                if c == 'set': return r.choice([f'{{ let t: W{i} = {make()}; std::mem::forget(std::mem::replace(&mut v, t)); }}', f'{{ let t: W{i} = {make()}; std::mem::forget(ho.swap(t)); }}'])
+                if c == 'if' and d: return f'if k & {r.choice([1, 2, 4])} != 0 {{ {stmt(d - 1)} }} else {{ {stmt(d - 1)} }}'
+                if c == 'loop' and d: return f'for j in 0..{r.randint(1, 4)}u32 {{ h = mix(h, j as u64); {stmt(d - 1)} {stmt(d - 1)} }}'
+                if c == 'is': return f'if is{i}(&ManuallyDrop::new({make()})) {{ h = mix(h, {n}); }}'
+                return f'{{ let {a}: {R} = raw::<W{i}, _>({make()}); {tell(a)} }}'
+            def tell(a):
+                if not ptr: return f'h = mix(h, {a} as u64);'
+                return f'if !{a}.is_null() {{ h = mix(h, unsafe {{ *{a} }} as u64); }}' if R == '*const u32' else f'h = mix(h, {a}.is_null() as u64);'
+            body = ' '.join(stmt(2) for _ in range(r.randint(2, 6)))
+            o.append(f'#[inline(never)] fn t{i}(mut v: W{i}, w: W{i}, k: u32) -> u64 {{ let mut h = 1u64; let mut ho = Ho {{ n: 0, w }}; {body} let l: {R} = raw(v); {tell("l")} std::mem::forget(ho); h }}')
+            b.append(' '.join(f'out(t{i}({val()}, {val()}, {k}));' for k in range(8)) + ' nl();')
+        return '\n'.join(o) + '\nfn main() { ' + '\n '.join(b) + ' }\n'
 def main():
     a = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    a.add_argument('--cc', required=True); a.add_argument('-n', type=int, default=20); a.add_argument('-s', type=int, default=0); a.add_argument('-j', type=int, default=3); a.add_argument('--tmp'); a.add_argument('--keep', action='store_true'); a.add_argument('--sizes', action='store_true'); a.add_argument('-t'); a.add_argument('--simd', action='store_true')
+    a.add_argument('--cc', required=True); a.add_argument('-n', type=int, default=20); a.add_argument('-s', type=int, default=0); a.add_argument('-j', type=int, default=3); a.add_argument('--tmp'); a.add_argument('--keep', action='store_true'); a.add_argument('--sizes', action='store_true'); a.add_argument('--words', action='store_true'); a.add_argument('-t'); a.add_argument('--simd', action='store_true')
     a = a.parse_args(); tmp = a.tmp or tempfile.mkdtemp(); os.makedirs(tmp, exist_ok=True)
     tg, wt = ['--target', a.t] if a.t else [], ['wasmtime', 'run'] if a.t and 'wasm' in a.t else []
     env = dict(os.environ, RUSTC_BOOTSTRAP='1') if a.simd else None
     def run(cmd): p = subprocess.run(env=env, args=['bash', '-c', 'ulimit -t 60; exec "$@"', 'x'] + cmd, capture_output=True, text=True, errors='replace'); return p.returncode, p.stdout, p.stderr
     def one(seed):
-        f = f'{tmp}/l{seed}'; g = Gen(seed, a.simd); src = g.program(a.sizes); open(f + '.rs', 'w').write(src)
+        f = f'{tmp}/l{seed}'; g = Words(seed) if a.words else Gen(seed, a.simd); src = g.program(a.sizes); open(f + '.rs', 'w').write(src)
         c, _, e = run(['rustc', '--edition', '2021', '-A', 'warnings', '-A', 'arithmetic_overflow', '-C', 'debuginfo=0'] + tg + [f + '.rs', '-o', f + '.r'])
         if c: return seed, 'rustc: ' + next((l for l in e.splitlines() if l.startswith('error')), '?')
         c, _, e = run([a.cc] + tg + [f + '.rs', '-o', f + '.d'])

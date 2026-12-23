@@ -1,3 +1,4 @@
+// flags: -C overflow-checks=on
 // Panics: shift amount >= bit width.
 extern "C" {
     fn putchar(c: i32) -> i32;

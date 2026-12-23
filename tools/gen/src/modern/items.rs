@@ -183,7 +183,7 @@ pub fn item(w: &mut World, r: &mut Rng, k: usize) -> String {
         }
         15 => {
             let on = r.pct(50);
-            let c = if on { r.pick(&["not(feature = \"serde\")", "debug_assertions", "not(windows)", "all(not(feature = \"simd\"), not(miri))", "any(unix, windows)"]) } else { r.pick(&["feature = \"serde\"", "feature = \"std\"", "windows", "all(feature = \"simd\", target_arch = \"x86_64\")", "miri", "feature = \"tracing\""]) };
+            let c = if on { r.pick(&["not(feature = \"serde\")", "not(target_pointer_width = \"16\")", "not(windows)", "all(not(feature = \"simd\"), not(miri))", "any(unix, windows)"]) } else { r.pick(&["feature = \"serde\"", "feature = \"std\"", "windows", "all(feature = \"simd\", target_arch = \"x86_64\")", "miri", "feature = \"tracing\""]) };
             let f = n.f.clone();
             let (x, y) = (expr(w, r, &vars, &t), cond(w, r, &vars));
             let body = fill(&format!("pub fn fn_a(aa: tt, bb: tt) -> tt {{\n    if {y} {{\n        return bb;\n    }}\n    {x}\n}}\n"), &n);

@@ -1,4 +1,4 @@
-// flags: -O
+// flags: -O -C debug-assertions=on
 // Jumps that lead to a test whose outcome is known go on at once: with what was set on the way, around loops, through references that are never null.
 #[derive(Clone, Copy, PartialEq, Debug)] enum T { A(u8), B, C(u32) }
 fn opt<'a>(a: &'a [u32], i: usize) -> Option<&'a u32> { if i < a.len() { Some(&a[i]) } else { None } }
