@@ -1059,7 +1059,9 @@ fn names_that_drop(g: &'static G) {
     let show = std::env::var("DERUST_DROPS").is_ok();
     let mark = |n: u32, what: &str, bit: u8| { if show { eprintln!("{what} {}", g.name(n)); } g.mark(n, bit); };
     for i in 0..g.adts.len() { if own[i] && g.open(g.adts[i].vis & !glob::LEAK) && !g.modules[g.adts[i].module as usize].block { mark(g.adts[i].name, "type", glob::DROPS); } }
-    for i in 0..g.consts.len() { if within(g, &own, &items, g.consts[i].ty) { mark(g.consts[i].name, "const", glob::DROPS); } }
+    // Nobody gets at one that core keeps to itself; and those have plain names, as `T` or `text`.
+    let hidden = |m: u32, n: u32| { let e = g.names.get(m, n); e.val != 0 && !g.open(e.vvis) };
+    for i in 0..g.consts.len() { let c = &g.consts[i]; if within(g, &own, &items, c.ty) && !(c.self_ty == NONE && hidden(c.module, c.name)) { mark(g.consts[i].name, "const", glob::DROPS); } }
     for i in 0..g.fns.len() {
         let f = &g.fns[i];
         if f.tr & IMPLF != 0 || within(g, &own, &items, f.self_ty) || g.modules[f.module as usize].block { continue; }
@@ -1068,7 +1070,7 @@ fn names_that_drop(g: &'static G) {
         if within(g, &own, &items, f.ret) || g.tylist.slice(f.params as usize, f.nparams as usize).iter().any(|t| keeps(g, &own, &carry, &items, *t)) {
             if show && of { eprintln!("method {}", g.name(f.name)); }
             g.fns.at(i).gives = true;
-            if !of { mark(f.name, "fn", glob::DROPS); }
+            if !of && !hidden(f.module, f.name) { mark(f.name, "fn", glob::DROPS); }
         }
     }
     // The macros that make one, what drops any type, also `dyn`, and the trait whose associated type may be one without a call of its methods.
