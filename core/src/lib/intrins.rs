@@ -180,6 +180,8 @@ macro_rules! wide { ($t:ident $x:ident $y:ident $r:ident $add:expr, $sub:expr, $
     fn osub($x: $t, $y: $t) -> ($t, bool) { let $r = wrapping_sub($x, $y); ($r, $sub) }
     fn omul($x: $t, $y: $t) -> ($t, bool) { let $r = wrapping_mul($x, $y); ($r, $mul) }
 } } }
+impl Num for char { #[inline] fn cmp(x: char, y: char) -> Order { Num::cmp(x as u32, y as u32) } }
+impl Num for bool { #[inline] fn cmp(x: bool, y: bool) -> Order { Num::cmp(x as u8, y as u8) } }
 wide! { u128 x y r r < x, x < y, (x | y) >> 64 != 0 && x != 0 && r / x != y }
 wide! { i128 x y r (x ^ r) & (y ^ r) < 0, (x ^ y) & (x ^ r) < 0, if x == -1 { y == i128::MIN } else { x != 0 && r / x != y } }
 #[rustc_intrinsic] #[inline] pub const fn ctpop<T: Copy>(x: T) -> u32 { Num::ctpop(x) }

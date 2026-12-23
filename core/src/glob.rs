@@ -445,7 +445,7 @@ pub struct G {
     /// The root module of the crate being compiled. Those with lower numbers belong to crates it depends on.
     pub root: Phase<u32>,
     /// What was there before this crate.
-    pub base: Phase<crate::image::Base>,
+    pub base: Phase<crate::image::Base>, /** See `Fx::lax`. */ pub lax: std::sync::OnceLock<bool>,
     /// From here on a reference to a fn is one to its code: it is of this crate, and not declared in an `extern` block for another one of the program.
     pub direct: Phase<u32>,
     /// `Opts::loud`, and the objects with the paths of files for it.

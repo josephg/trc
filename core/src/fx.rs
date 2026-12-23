@@ -2742,7 +2742,14 @@ impl<'g> Fx<'g> {
         if from == t::NEVER { return E::new(to, self.poison(to)); }
         if is_wide(from) || is_wide(to) { return self.wcast(e, from, to); }
         if self.is_flo(to) || self.is_flo(from) { return self.fcast(e, from, to); }
-        if from & LOCAL != 0 && mods(from) == 0 { if let Lt::IntVar = self.lk(from) { // A constant takes the target type; a variable keeps its own, which is still open.
+        if from & LOCAL != 0 && mods(from) == 0 { if let Lt::IntVar = self.lk(from) {
+            // What `big` makes where literals may be too large: it is of the type `to`.
+            if let (S(r), true) = (e.v(), is_int(to)) {
+                let mut l = r;
+                while rk(l) == TMP && matches!(self.b.insts[ri(l)].op, op::NEG | op::NOT) { l = self.b.insts[ri(l)].a; }
+                if rk(l) == TMP { let i = self.b.insts[ri(l)]; if i.op == op::CAST && i.b == t::I64 && self.b.cval(i.a).is_some() { self.must(to, from); return E::new(to, S(r)); } }
+            }
+            // A constant takes the target type; a variable keeps its own, which is still open.
             if let S(r) = e.v() { if let Some(v) = self.b.cval(r) { if is_int(to) || to == t::CHAR || mods(to) != 0 && self.cls(to) != Cls::Fat { let kd = if to == t::CHAR { self.must(t::U8, from); self.g.layout(t::U8).kind } else { self.kind(to) }; if is_int(to) { self.must(to, from); } return E::new(to, S(self.imm(wrap(v, kd)))); } } }
             if to == t::CHAR { self.must(t::U8, from); }
             if is_int(to) { let S(r) = e.v() else { return e.typed(to) }; return E::new(to, S(self.e1(op::CAST, to, r, from))); }
@@ -4275,8 +4282,8 @@ impl<'g> Fx<'g> {
         E::new(ty, S(if !is_int(t) { self.lits.push((ty, v - neg as u128, tk)); if neg || !self.lax() { r } else { self.e1(op::CAST, ty, r, t::I64) } }
             else if self.fits(t, v - (neg && is_signed(t)) as u128, tk) { r } else { self.imm(wrap(v as i64, self.g.layout(t).kind)) }))
     }
-    /// The lint can be allowed; where it is so is not looked at.
-    fn lax(&self) -> bool { self.g.syms.find("overflowing_literals").is_some() }
+    /// The lint can be allowed; where it is so in the crate is not looked at.
+    fn lax(&self) -> bool { self.g.syms.find("overflowing_literals").is_some_and(|n| *self.g.lax.get_or_init(|| self.g.files.cuts[self.g.base.cuts as usize..].iter().any(|c| self.g.toks_at(c.base, c.base + c.n).contains(&(n << 6 | k::IDENT))))) }
     fn fits(&self, t: Ty, v: u128, tk: u32) -> bool {
         let l = self.g.layout(t);
         let ok = v <= u128::MAX >> (128 - 8 * l.size as u32 + is_signed(t) as u32);
