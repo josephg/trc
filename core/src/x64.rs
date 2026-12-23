@@ -384,6 +384,7 @@ impl Emit for Cg<X64> {
             if t == RCX { self.pop(t); }
         }
     }
+    fn copy16(&mut self, d: u32, doff: i32, s: u32, soff: i32) { self.rm(0, MOVUPS, 0, s, soff); self.rm(0, MOVUPS + 0x100, 0, d, doff); }
     fn objaddr(&mut self, r: u32, o: u32) { self.codeaddr(r, ROBJ | o); }
     fn codeaddr(&mut self, r: u32, target: u32) { self.head(W, LEA, 5, r, 0, 0); self.relocs.push(Reloc { at: self.code.n as u32, target }); self.e(0, 4); }
     fn jump(&mut self, b: &Ir, l: u32) { self.to_label(b, l, 16); }

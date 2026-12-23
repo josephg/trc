@@ -118,6 +118,7 @@ impl Cg<Arm64> {
         let (kinds, to) = kinds.split_once('>').unwrap();
         // First the numbers that are a part of the instruction.
         let mut patch = 0;
+        let at_ = i;
         let mut words: Vec<u32> = words.split('+').map(|w| u32::from_str_radix(w, 16).unwrap()).collect();
         let mut ks = vec![];
         { let mut l = kinds.chars().peekable(); while let Some(c) = l.next() { let mut at = 0; while let Some(d) = l.peek().and_then(|d| d.to_digit(10)) { at = at * 10 + d; l.next(); } ks.push((c, at)); } }
@@ -136,9 +137,13 @@ impl Cg<Arm64> {
         }
         words[0] ^= patch;
         let mut v = 0;
+        // What the last one made is in v0 still.
+        let mut had = [false; 2];
+        if ks.first().is_some_and(|k| k.0 == 'v') { for j in (0..2.min(n)).rev() { if ks[j].0 == 'v' && args[j].2 | number(ps[j]) == 0 && args[j].1 == 0 && self.just(g, b, i, args[j].0, ps[j]) { had[j] = true; if j == 1 { self.code.w(0x4ea0_1c01); } } } }
         for (j, &(c, _)) in ks.iter().enumerate() {
             let (a, off, k) = args[j];
             if c != 'v' { continue; }
+            if v < 2 && j < 2 && had[j] { v += 1; continue; }
             if k != 0 { let (n, o) = self.base(b, a, Self::A); self.vmem(false, 1 << (k & 3), v, n, o + off); }
             else if number(ps[j]) != 0 { let r = self.reg(b, a, Self::A); self.mov(32 + v, r); }
             else { let (n, o) = self.base(b, a, Self::A); self.vmem(false, g.layout(ps[j]).size, v, n, o + off); }
@@ -159,7 +164,7 @@ impl Cg<Arm64> {
             "-" => {}
             "x" => self.mov(0, Self::A),
             "v" if k != 0 => self.number(k),
-            _ => { let n = to.parse().unwrap_or(1); let z = g.layout(ret).size / n; let (r, o) = self.base(b, sret, Self::A); for i in 0..n { self.vmem(true, z, i, r, o + (i * z) as i32); } }
+            _ => { let n = to.parse().unwrap_or(1); let z = g.layout(ret).size / n; let (r, o) = self.base(b, sret, Self::A); for i in 0..n { self.vmem(true, z, i, r, o + (i * z) as i32); } if n == 1 { self.vlast = (at_, self.code.n, sret); } }
         }
         self.simd_end(g, b, i, ret, sret);
         true
