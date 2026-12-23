@@ -326,9 +326,9 @@ pub fn type_of(g: &G, c: usize) -> Ty {
     }
     g.consts[c].ty
 }
-/// Evaluates the expression at `p`, of scalar type `ty`, in the scope of an item. Returns the position after it, too.
-pub fn anon(g: &G, p: u32, module: u32, self_ty: Ty, ty: Ty, one: bool) -> (i64, u32) { let (v, p) = anon128(g, p, module, self_ty, ty, one); (v as i64, p) }
-pub fn anon128(g: &G, p: u32, module: u32, self_ty: Ty, ty: Ty, one: bool) -> (i128, u32) {
+/// Evaluates the expression at `p`, of scalar type `ty`, in the scope of an item: `self_ty` is `Self`, and the trait of the impl with its arguments or `NONE`. Returns the position after it, too.
+pub fn anon(g: &G, p: u32, module: u32, self_ty: (Ty, u32, Ty), ty: Ty, one: bool) -> (i64, u32) { let (v, p) = anon128(g, p, module, self_ty, ty, one); (v as i64, p) }
+pub fn anon128(g: &G, p: u32, module: u32, self_ty: (Ty, u32, Ty), ty: Ty, one: bool) -> (i128, u32) {
     let r = anon_obj(g, p, module, self_ty, ty, one, true);
     let v = r.0.map(|v| v as i128).unwrap_or_else(|| {
         let o = g.ob(r.2 as usize);
@@ -341,12 +341,12 @@ pub fn anon128(g: &G, p: u32, module: u32, self_ty: Ty, ty: Ty, one: bool) -> (i
     (v, r.1)
 }
 /// The number if it is known without running anything, or with `num` false always the object; and the token behind.
-fn anon_obj(g: &G, p: u32, module: u32, self_ty: Ty, ty: Ty, one: bool, num: bool) -> (Option<i64>, u32, u32) {
+fn anon_obj(g: &G, p: u32, module: u32, self_ty: (Ty, u32, Ty), ty: Ty, one: bool, num: bool) -> (Option<i64>, u32, u32) {
     let _none = crate::pre::Reading::none();
     let g: &'static G = unsafe { &*(g as *const G) };
     let mut fx = evaluator(g);
     let mut p1 = p;
-    let v = twice(&mut fx, |fx| { fx.reset(); if module < *g.root { fx.drops_on(); } (fx.p, fx.module, fx.self_ty, fx.cmode, fx.kctx, fx.inner) = (p, module, self_ty, true, true, true); let r = if one { fx.const_one(ty) } else { fx.const_init(ty) }; p1 = fx.p; r });
+    let v = twice(&mut fx, |fx| { fx.reset(); if module < *g.root { fx.drops_on(); } (fx.p, fx.module, (fx.self_ty, fx.own, fx.owna), fx.cmode, fx.kctx, fx.inner) = (p, module, self_ty, true, true, true); let r = if one { fx.const_one(ty) } else { fx.const_init(ty) }; p1 = fx.p; r });
     fx.finish();
     let v = v.filter(|_| num && fx.b.insts.iter().all(|i| i.op == op::NOP));
     let o = if v.is_some() { 0 } else {
@@ -360,7 +360,7 @@ fn anon_obj(g: &G, p: u32, module: u32, self_ty: Ty, ty: Ty, one: bool, num: boo
 }
 /// The constant argument at `p`, of a type that is no number: see `Fx::adt_const`.
 #[cold]
-pub fn anon_tree(g: &G, p: u32, module: u32, self_ty: Ty, ty: Ty, one: bool) -> Ty {
+pub fn anon_tree(g: &G, p: u32, module: u32, self_ty: (Ty, u32, Ty), ty: Ty, one: bool) -> Ty {
     let o = anon_obj(g, p, module, self_ty, ty, one, false).2;
     tree(g, ty, g.ob(o as usize), 0, p, 0)
 }
@@ -401,7 +401,7 @@ pub fn disc(g: &G, v: usize) -> i64 {
     if x.state == 1 { cycle(i); }
     if x.state == 0 && x.tok != 0 {
         x.state = 1;
-        let (d, p) = anon(g, x.tok, a.module, a.ty, ty, false);
+        let (d, p) = anon(g, x.tok, a.module, (a.ty, NONE, NONE), ty, false);
         if g.tok(p) != k::COMMA && g.tok(p) & 63 != k::RC { fail(p, "expected one of `,` or `}`"); }
         x.disc = d;
     }

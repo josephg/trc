@@ -401,7 +401,7 @@ impl Fx<'_> {
         if self.kctx && !self.past() && !self.g.in_core(self.module) && !matches!(self.lk_any(ty), Lt::FnDef(..)) && !(self.is_param(ty) && self.ctraits() && self.marked_const(ty)) { fail(tk, "cannot call closures and fn pointers in constants and `const fn`s"); }
         let base = self.args.len();
         let mut vari = false;
-        if let Lt::FnPtr(l) = self.lk_any(ty) { let m = marks(&self.elems(l)).1; vari = m & 4 != 0; if m & 2 != 0 { self.risky("call to unsafe function", tk); } }
+        if let Lt::FnPtr(l) = self.lk_any(ty) { let m = marks(&self.elems(l)).1; vari = m & 4 != 0; if m > 7 && self.g.win_abi(m as usize) { fail(tk, format!("unsupported: a call of an {}fn", abi_text(m))); } if m & 2 != 0 { self.risky("call to unsafe function", tk); } }
         if let Lt::FnDef(f, a) = self.lk_any(ty) { let gv = self.ltl.len() as u32; let l = self.elems(a); self.ltl.extend(l); return self.call(f as usize, base, 0, ND, gv, NONE); }
         let Some((kind, ps, ret)) = self.callable(ty) else { fail(tk, format!("expected function, found `{}`", self.tn(ty))) };
         if over && kind == 2 { e = self.own(e); }

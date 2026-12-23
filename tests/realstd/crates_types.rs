@@ -132,4 +132,37 @@ mod m32 {
 mod m33 {
     trait F<S> { fn cast(s: S) -> u8; } impl F<f32> for f64 { fn cast(s: f32) -> u8 { 1 } } impl F<u8> for f64 { fn cast(s: u8) -> u8 { s } } fn g(a: f32) -> u8 { f64::kast(a) } trait G<S> { fn kast(s: S) -> u8; } impl<T> G<T> for f64 { fn kast(s: T) -> u8 { 1 } } pub fn main() { println!("{}", g(1.5)); }
 }
-fn main() { m0::main(); m1::main(); m2::main(); m3::main(); m4::main(); m5::main(); m6::main(); m7::main(); m8::main(); m9::main(); m10::main(); m11::main(); m12::main(); m13::main(); m14::main(); m15::main(); m16::main(); m17::main(); m18::main(); m19::main(); m20::main(); m21::main(); m22::main(); m23::main(); m24::main(); m25::main(); m26::main(); m27::main(); m28::main(); m29::main(); m30::main(); m31::main(); m32::main(); m33::main(); }
+// bitvec
+mod m34 {
+    use std::cell::Cell; const fn eq<A, B>() -> bool { std::mem::size_of::<A>() == std::mem::size_of::<B>() } trait S: 'static { type M: S<M = Self::M>; type Alias: S<M = Self::M>; const W: [(); 1]; } macro_rules! s { ($($b:ty => $s:ty;)+) => { $( impl S for $b { type M = Self; type Alias = $s; const W: [(); 1] = [(); eq::<Self, Self::Alias>() as usize]; } impl S for Cell<$b> { type M = $b; type Alias = Self; const W: [(); 1] = [()]; } )+ } } s! { u8 => Cell<u8>; u16 => Cell<u16>; } pub fn main() { println!("{:?} {:?}", <u8 as S>::W, <<u16 as S>::Alias as S>::W); }
+}
+mod m35 {
+    trait S { type A; const W: [(); 1]; } impl S for u8 { type A = i8; const W: [(); 1] = [(); (std::mem::size_of::<Self::A>() == 1) as usize]; } pub fn main() { println!("{:?}", <u8 as S>::W); }
+}
+mod m36 {
+    const fn eq<A, B>() -> bool { true } trait S { type A; const W: [(); 1]; } impl S for u8 { type A = i8; const W: [(); 1] = [(); eq::<Self, Self::A>() as usize]; } pub fn main() { println!("{:?}", <u8 as S>::W); }
+}
+mod m37 {
+    const fn eq<A>() -> bool { true } trait S { type A; const W: usize; } macro_rules! s { ($($b:ty => $s:ty;)+) => { $( impl S for $b { type A = $s; const W: usize = [(); eq::<Self::A>() as usize].len(); } )+ } } s! { u8 => i8; } pub fn main() { println!("{:?}", <u8 as S>::W); }
+}
+// group
+mod m38 {
+    use std::ops::{Mul, Neg}; trait Field: Copy {} trait Group: Copy + Mul<Self::Scalar, Output = Self> + for<'a> Mul<&'a Self::Scalar, Output = Self> { type Scalar: Field; fn id() -> Self; } trait Curve: Group { type AffineRepr; fn aff(&self) -> Self::AffineRepr; }
+    trait CGroup: Group { type Sub: Group<Scalar = Self::Scalar> + Into<Self>; } trait CCurve: Curve<AffineRepr = <Self as CCurve>::Affine> + CGroup { type Affine: CAffine<Curve = Self, Scalar = Self::Scalar> + Mul<Self::Scalar, Output = Self> + for<'r> Mul<&'r Self::Scalar, Output = Self>; }
+    trait CAffine: Copy + Sized + 'static + Neg<Output = Self> + Mul<<Self as CAffine>::Scalar, Output = <Self as CAffine>::Curve> + for<'r> Mul<&'r <Self as CAffine>::Scalar, Output = <Self as CAffine>::Curve> { type Scalar: Field; type Curve: CCurve<Affine = Self, Scalar = Self::Scalar>; fn to(&self) -> Self::Curve; }
+    #[derive(Clone, Copy)] struct F(u64); impl Field for F {} #[derive(Clone, Copy)] struct G(u64); #[derive(Clone, Copy)] struct A(u64); impl Neg for A { type Output = A; fn neg(self) -> A { A(!self.0) } }
+    impl Mul<F> for G { type Output = G; fn mul(self, o: F) -> G { G(self.0 * o.0) } } impl Mul<&F> for G { type Output = G; fn mul(self, o: &F) -> G { G(self.0 * o.0) } } impl Mul<F> for A { type Output = G; fn mul(self, o: F) -> G { G(self.0 * o.0) } } impl Mul<&F> for A { type Output = G; fn mul(self, o: &F) -> G { G(self.0 * o.0) } }
+    impl Group for G { type Scalar = F; fn id() -> G { G(1) } } impl Curve for G { type AffineRepr = A; fn aff(&self) -> A { A(self.0) } } impl CGroup for G { type Sub = G; } impl CCurve for G { type Affine = A; } impl CAffine for A { type Scalar = F; type Curve = G; fn to(&self) -> G { G(self.0) } }
+    fn f<C: CAffine>(a: C, s: <C as CAffine>::Scalar) -> C::Curve { a.to() * s } pub fn main() { println!("{}", f(A(3), F(4)).0); }
+}
+mod m39 {
+    trait CC { type Affine: CA<Curve = Self>; } trait CA: Sized { type Curve: CC<Affine = Self>; fn to(&self) -> Self::Curve; } struct A; struct G(u8); impl CC for G { type Affine = A; } impl CA for A { type Curve = G; fn to(&self) -> G { G(4) } } fn f<C: CA>(a: C) -> C::Curve { a.to() } pub fn main() { println!("{}", f(A).0); }
+}
+mod m40 {
+    use std::ops::Mul; trait CC { type S; type Affine: CA<Curve = Self, S = Self::S>; } trait CA: Sized + Mul<<Self as CA>::S, Output = <Self as CA>::Curve> { type S; type Curve: CC<Affine = Self, S = Self::S>; fn to(&self) -> Self::Curve; } struct A; struct G(u8); impl CC for G { type S = u8; type Affine = A; } impl Mul<u8> for A { type Output = G; fn mul(self, o: u8) -> G { G(o) } } impl CA for A { type S = u8; type Curve = G; fn to(&self) -> G { G(4) } } fn f<C: CA>(a: C, s: C::S) -> C::Curve { a * s } pub fn main() { println!("{}", f(A, 4).0); }
+}
+// curve with AffineRepr
+mod m41 {
+    use std::ops::Mul; trait Cu { type R; type S; } trait CC: Cu<R = <Self as CC>::Affine> { type Affine: CA<Curve = Self, S = Self::S>; } trait CA: Sized + Mul<<Self as CA>::S, Output = <Self as CA>::Curve> { type S; type Curve: CC<Affine = Self, S = Self::S>; } pub fn main() { println!("1"); }
+}
+fn main() { m0::main(); m1::main(); m2::main(); m3::main(); m4::main(); m5::main(); m6::main(); m7::main(); m8::main(); m9::main(); m10::main(); m11::main(); m12::main(); m13::main(); m14::main(); m15::main(); m16::main(); m17::main(); m18::main(); m19::main(); m20::main(); m21::main(); m22::main(); m23::main(); m24::main(); m25::main(); m26::main(); m27::main(); m28::main(); m29::main(); m30::main(); m31::main(); m32::main(); m33::main(); m34::main(); m35::main(); m36::main(); m37::main(); m38::main(); m39::main(); m40::main(); m41::main(); }

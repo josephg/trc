@@ -82,7 +82,7 @@ pub fn is_ptr(t: Ty) -> bool { mods(t) != 0 }
 pub fn is_int(t: Ty) -> bool { t.wrapping_sub(t::I128) <= t::U128 - t::I128 }
 /// The signature of a fn pointer: parameters, result, and as many `CABI` as this says: 1 `extern "C"`, 2 `unsafe`, 4 `...`, 8 for each step in `ABIS`, or a sum of these. The place of the result.
 /// Types of their own, though we call all of them in the same way.
-pub const ABIS: [&str; 10] = ["C", "system", "cdecl", "sysv64", "efiapi", "C-unwind", "system-unwind", "cdecl-unwind", "sysv64-unwind", "efiapi-unwind"];
+pub const ABIS: [&str; 12] = ["C", "system", "cdecl", "sysv64", "efiapi", "C-unwind", "system-unwind", "cdecl-unwind", "sysv64-unwind", "efiapi-unwind", "win64", "win64-unwind"];
 /// `extern ".." `, of the marks `m`.
 pub fn abi_text(m: u8) -> String { if m & 1 == 0 { String::new() } else { format!("extern \"{}\" ", ABIS[m as usize >> 3]) } }
 pub fn marks(l: &[Ty]) -> (usize, u8) { let m = l.iter().rev().take_while(|x| **x == t::CABI).count(); (l.len() - 1 - m, m as u8) }
@@ -908,6 +908,9 @@ impl G {
         }
         (p + 1, true)
     }
+    /// Of the marks of a pointer: is it to a fn of Windows' calling convention, on another x86-64 system? There are such types, but nothing calls these fns yet.
+    #[cold]
+    pub fn win_abi(&self, m: usize) -> bool { self.target.arch == crate::target::Arch::X64 && m & !7 != 0 && { let n = ABIS[m >> 3]; n.starts_with("efiapi") || n.starts_with("win64") } }
     /// Is it an `extern "C-unwind"`?
     #[cold]
     pub fn lets_out(&self, mut q: u32) -> bool { while q != 0 && self.tok(q) != kw(s::FN) { q -= 1; } q != 0 && { let t = self.tok(q - 1); t & 63 == k::STR && str_bytes(self.lit(t >> 6), 0).ends_with(b"-unwind") } }

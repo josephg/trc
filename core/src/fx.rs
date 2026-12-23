@@ -276,8 +276,8 @@ pub struct Fx<'g> {
     /// Bounds in scope, closed over supertraits.
     env: Vec<Bound>,
     /// The trait (and its arguments) whose impl the item is in: in scope there even if not imported.
-    own: u32,
-    owna: Ty,
+    pub own: u32,
+    pub owna: Ty,
     /// Reading a body, with `env` complete. Elsewhere associated types of parameters are found by reading the bounds in the
     /// source: of the trait `trown` itself, those already read (`kb`), a parameter list, a `where` (or the `(` of the fn it
     /// belongs to) and a list of supertraits.
@@ -1253,7 +1253,8 @@ impl<'g> Fx<'g> {
             let (a, o) = g.own_split(it, a);
             let l = if o == t::UNIT { g.trargs(x.tr, &a).to_vec() } else { [g.trargs(x.tr, &a), g.tuple_of(o)].concat() };
             let old = std::mem::replace(&mut self.said, true);
-            for b in g.bounds.slice(x.b0 as usize, x.nb as usize) { let args = g.subst(b.args, &l); self.assume(Bound { tr: b.tr, args }); }
+            // First what its associated types are: supertraits may name them, and so on without end if they are not known.
+            for bind in [true, false] { for b in g.bounds.slice(x.b0 as usize, x.nb as usize) { if (b.tr & BIND != 0) == bind { let args = g.subst(b.args, &l); self.assume(Bound { tr: b.tr, args }); } } }
             self.said = old;
         }
         t
@@ -6252,7 +6253,7 @@ impl<'g> Fx<'g> {
                 self.for_lifetimes();
                 if t == kw(s::FOR) && !matches!(self.t(), x if x == kw(s::FN) || x == kw(s::UNSAFE) || x == kw(s::EXTERN)) { return self.bare_dyn(start); }
                 let u = self.eat(kw(s::UNSAFE));
-                let mut c = self.eat(kw(s::EXTERN)); let mut no = 0; if c { no = self.g.abi_no(self.p); (self.p, c) = self.g.abi(self.p); }
+                let mut c = self.eat(kw(s::EXTERN)); let mut no = 0; if c { no = self.g.abi_no(self.p); if no != 0 && self.g.win_abi(no) { self.p += if self.t() & 63 == k::NTO { 3 } else { 1 }; } else { (self.p, c) = self.g.abi(self.p); } }
                 self.want(kw(s::FN), "`fn`");
                 if self.t() & 63 != k::LP { self.err("expected `(`"); }
                 if self.inbody { self.g.lifes.lock().unwrap().push(self.p); }
