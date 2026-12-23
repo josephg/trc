@@ -235,10 +235,15 @@ impl G {
             (Tk::App(d, a, n), Tk::App(x, b, _)) if d == x && self.adts[d as usize].kind != 3 => {
                 // Only the last field may change, by one parameter that is the end of it.
                 let i = self.adts[d as usize].tail.wrapping_sub(t::PARAM0);
-                i < n && (0..n).all(|j| j == i || self.tylist[(a + j) as usize] == self.tylist[(b + j) as usize]) && self.unsizes(self.intern_tuple(&[self.tylist[(a + i) as usize], self.tylist[(b + i) as usize]]))
+                i < n && self.ends_alone(d) && (0..n).all(|j| j == i || self.tylist[(a + j) as usize] == self.tylist[(b + j) as usize]) && self.unsizes(self.intern_tuple(&[self.tylist[(a + i) as usize], self.tylist[(b + i) as usize]]))
             }
             _ => false,
         }
+    }
+    /// Is the last field of struct `d`, which ends in a type parameter, the only one that this is a part of?
+    pub fn ends_alone(&self, d: u32) -> bool {
+        let a = &self.adts[d as usize];
+        !self.fields.slice(a.f0 as usize, a.nf.saturating_sub(1) as usize).iter().any(|f| self.mentions(f.ty, &|i| t::PARAM0 + i == a.tail))
     }
     /// Is a call of a fn of trait `tr` with these arguments one through a vtable?
     #[inline]

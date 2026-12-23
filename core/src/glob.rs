@@ -1152,7 +1152,7 @@ impl G {
         self.hasp(t) && match self.tys[(t & BASE) as usize] { Tk::Param(j) => i == j, Tk::Array(e, n) => self.occurs(e, i) || n >= LEN && self.occurs(n & !LEN, i), Tk::Slice(e) | Tk::Ptr(e) | Tk::FnPtr(e) | Tk::Dyn(_, e) => self.occurs(e, i), Tk::Proj(..) => false, Tk::Tuple(a, n) | Tk::App(_, a, n) => self.tylist.slice(a as usize, n as usize).iter().any(|e| self.occurs(*e, i)), _ => false }
     }
     /// Does a parameter for which `f` holds occur in `t`, also in associated types?
-    fn mentions(&self, t: Ty, f: &dyn Fn(u32) -> bool) -> bool {
+    pub fn mentions(&self, t: Ty, f: &dyn Fn(u32) -> bool) -> bool {
         self.hasp(t) && match self.tys[(t & BASE) as usize] { Tk::Param(j) => f(j), Tk::Array(e, n) => self.mentions(e, f) || n >= LEN && self.mentions(n & !LEN, f), Tk::Slice(e) | Tk::Ptr(e) | Tk::FnPtr(e) | Tk::Dyn(_, e) | Tk::Proj(_, e) => self.mentions(e, f), Tk::Tuple(a, n) | Tk::App(_, a, n) => self.tylist.slice(a as usize, n as usize).iter().any(|e| self.mentions(*e, f)), _ => false }
     }
     /// Is every parameter of an impl settled by its header `args`, or by what its bounds say about those that are?

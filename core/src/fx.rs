@@ -1716,6 +1716,7 @@ impl<'g> Fx<'g> {
         let g = self.g;
         let t = g.traits[im.tr as usize];
         if im.neg { return; }
+        if *g.ready >= 3 { self.sized_head(im); }
         if !g.feat(crate::mac::SPECIAL) { for k in 0..t.nf + t.nc + t.nt { if g.iitems[(im.items + k) as usize] == 0 && (k < t.nf && { let f = &g.fns[(t.f0 + k) as usize]; f.body == 0 && f.sized } || k >= t.nf + t.nc && g.atys[(t.t0 + k - t.nf - t.nc) as usize].sized) && !g.skips(im, k) {
             fail(im.tok, format!("not all trait items implemented, missing: `{}`", g.name(if k < t.nf { g.fns[(t.f0 + k) as usize].name } else { g.atys[(t.t0 + k - t.nf - t.nc) as usize].name })));
         } } }
@@ -2038,18 +2039,36 @@ impl<'g> Fx<'g> {
         let mut szd = 0;
         // What follows the signature, up to the body.
         let wh = if fun.sig != 0 { fun.sig + (g.tok(fun.sig) >> 6) + 1 } else { 0 };
-        for (mut q, end) in [(head, 0), (fun.gt & !GC, 0), (wh, u32::MAX)] {
+        let own = fun.of_trait().map_or(0, |t| g.traits[t as usize].tok);
+        self.relaxed_in(&l, &[(head, 0), (own, u32::MAX), (fun.gt & !GC, 0), (wh, u32::MAX)], &mut r, &mut szd);
+        if fun.anon { self.relaxed_impls(fun.sig, l.len() as u32, &mut r, &mut szd); }
+        r & !szd
+    }
+    /// What the bounds in `at` (from, to: 0 for the end of the list in `<>`, `u32::MAX` for a body) say of the parameters `l`: which are `?Sized`, which `Sized`.
+    fn relaxed_in(&self, l: &[u32], at: &[(u32, u32)], r: &mut u64, szd: &mut u64) {
+        let g = self.g;
+        for (mut q, end) in at.iter().copied() {
             if q == 0 { continue; }
             let (q0, end) = (q, if end == 0 { g.skip_angles(q) } else { end });
             let mut on = None;
             while q < end {
                 let t = g.tok(q);
-                match t & 63 { k::LC | k::SEMI | k::EOF if end == u32::MAX => break, k::IDENT if g.tok(q + 1) == k::COLON => on = l.iter().position(|n| *n == t >> 6), k::LT | k::SHL if q > q0 => { q = g.skip_angles(q); continue; } k::LP | k::LB | k::LC => q += t >> 6, k::ODD if t == odd::QUEST => { q += 1; if let Some(i) = on { if i < 64 { r |= 1 << i; } } } k::IDENT if t >> 6 == s::SIZED => if let Some(i) = on { if i < 64 { szd |= 1 << i; } }, _ => {} }
+                match t & 63 { k::LC | k::SEMI | k::EOF if end == u32::MAX => break, k::IDENT if g.tok(q + 1) == k::COLON => on = l.iter().position(|n| *n == t >> 6), k::LT | k::SHL if q > q0 => { q = g.skip_angles(q); continue; } k::LP | k::LB | k::LC => q += t >> 6, k::ODD if t == odd::QUEST => { q += 1; if let Some(i) = on { if i < 64 { *r |= 1 << i; } } } k::IDENT if t >> 6 == s::SIZED => if let Some(i) = on { if i < 64 { *szd |= 1 << i; } }, _ => {} }
                 q += 1;
             }
         }
-        if fun.anon { self.relaxed_impls(fun.sig, l.len() as u32, &mut r, &mut szd); }
-        r & !szd
+    }
+    /// The arguments of a trait in the head of an impl must have a size, unless the trait says otherwise.
+    fn sized_head(&self, im: &TImpl) {
+        let g = self.g;
+        let args = g.trargs(im.tr, &im.args);
+        let Some(i) = args.iter().position(|t| g.no_size(*t)) else { return };
+        let t = &g.traits[im.tr as usize];
+        if t.gt | t.tok == 0 { return; }
+        let (mut r, mut szd, mut l) = (0, 0, vec![s::SELFTY]);
+        if t.gt != 0 { g.generics(t.gt, |n, _| l.push(n)); }
+        self.relaxed_in(&l, &[(t.gt & !GC, 0), (t.tok, u32::MAX)], &mut r, &mut szd);
+        for i in i..args.len() { if g.no_size(args[i]) && if i == 0 { g.self_sized(im.tr) } else { r & !szd & 1 << i == 0 } { self.no_size(args[i], im.tok); } }
     }
     /// Those that `impl A + ?Sized` in the parameters at `sig` stands for, which are numbered from `i` on.
     fn relaxed_impls(&self, sig: u32, mut i: u32, r: &mut u64, szd: &mut u64) {
@@ -2428,6 +2447,7 @@ impl<'g> Fx<'g> {
             (Lt::Slice(x), Lt::Array(y, n)) => { if !self.unify(x, y) { return None; } let p = self.s(e); Some(F(p, self.len_val(n))) }
             (Lt::App(d, a, n), Lt::App(_, b, _)) => {
                 let i = self.g.adts[d as usize].tail - t::PARAM0;
+                if !self.g.ends_alone(d) { return None; }
                 for j in 0..n { if j != i { let (x, y) = (self.telem(w, a, j), self.telem(f, b, j)); if !self.unify(x, y) { return None; } } }
                 let (w, f) = (self.end_arg(w), self.end_arg(f)); self.unsize_app(e, w, f)
             }
@@ -2694,6 +2714,7 @@ impl<'g> Fx<'g> {
                 }
             }
             L(p, off) => self.put(Dst { p, off }, r.typed(pl.ty())),
+            F(..) => self.has_size(pl),
             _ => {}
         }
     }
