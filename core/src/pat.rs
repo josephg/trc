@@ -640,7 +640,7 @@ impl Fx<'_> {
                 if self.incl && n != 0 { self.note_all(p, o, ty); }
                 let nd = self.pnote(pn::SEQ, ty, n as i128, 0);
                 let z = g.layout(el).size;
-                for i in 0..n { self.part_of(i); self.cpat(E::new(el, L(p, o + i * z)), el, part(c, i * z), fl, tk); }
+                for i in 0..if z == 0 { n.min(1) } else { n } { self.part_of(i); self.cpat(E::new(el, L(p, o + i * z)), el, part(c, i * z), fl, tk); }
                 self.noted(nd);
             }
             Tk::Struct(_) | Tk::Enum(_) | Tk::App(..) => {

@@ -75,7 +75,7 @@ def flags(t):
         elif x.startswith('--extern') and (t.d['aux-build'] or t.d['aux-crate']): pass # `auxiliary` names them all
         elif x.startswith('--crate-name'): out.append(x)
         elif x.startswith(('-Cmetadata', '--remap-path')): out.append(x)
-        elif x == '--test': t.need.add('--test (test harness)')
+        elif x == '--test': out.append(x)
         elif x.startswith('--target'): t.skip = 'other targets'
         elif re.match(r'-C(overflow-checks|debug-assertions|panic=abort)', x): out.append(x)
         elif x.startswith('-Cpanic') or x in ('-Zub-checks', '-Zpanic-abort-tests'): t.need.add('flag ' + x.split('=')[0])
@@ -216,6 +216,18 @@ def auxiliary(t, shim):
 # They assert sizes of futures with the drop flags that rustc saves for unwinding; ours are smaller (SPEC 11.7). Relevant and not passed, under a name of their own.
 KNOWN_SIZE = ('async-await/async-fn-size-moved-locals', 'async-await/async-fn-size-uninit-locals')
 
+def other_stdout(t, o):
+    """Did it print something else than the file next to the test says?"""
+    if 'check-run-results' not in t.d: return False
+    p = next((p for p in ([f'{t.path[:-3]}.{t.rev}.run.stdout'] if t.rev else []) + [t.path[:-3] + '.run.stdout'] if os.path.exists(p)), None)
+    if not p: return False
+    o = o.replace(os.path.dirname(t.path).encode(), b'$DIR')
+    for x in t.d['normalize-stdout']:
+        x = re.fullmatch(r'"(.*)"\s*->\s*"(.*)"', x)
+        if x: o = re.sub(x[1].encode(), lambda _, s=x[2].replace('$$', '$').encode(): s, o)
+    # Not of the program: the number of the thread.
+    thread = lambda s: re.sub(rb"(?m)^(thread '[^\n]*') \((?:\d+|\$TID)\) panicked", rb'\1 panicked', s)
+    return thread(open(p, 'rb').read()) != thread(o)
 def judge(t, src, args, shim=False):
     """(status, message)"""
     if t.d['aux-build'] or t.d['aux-crate']:
@@ -267,15 +279,12 @@ def judge(t, src, args, shim=False):
     how = f'signal {-r}' if r < 0 else f'exit {r}'
     if t.mode == 'run-pass':
         if r: return 'wrong-run', how + ' ' + e.decode('utf-8', 'replace')[:100].replace('\n', ' ')
-        if 'check-run-results' in t.d:
-            for p in ([f'{t.path[:-3]}.{t.rev}.run.stdout'] if t.rev else []) + [t.path[:-3] + '.run.stdout']:
-                if os.path.exists(p):
-                    if open(p, 'rb').read() != o.replace(os.path.dirname(t.path).encode(), b'$DIR'): return 'wrong-run', 'stdout differs'
-                    break
+        if other_stdout(t, o): return 'wrong-run', 'stdout differs'
         if getattr(t, 'output', '') and not re.match(t.output.replace('\\r', '\r').replace('\\n', '\n'), o.decode('utf-8', 'replace')): return 'wrong-run', 'stdout differs: ' + repr(o[:60])
         return 'pass', ''
     want = int((t.d['failure-status'] or ['101'])[0])
     ok = r < 0 if t.mode == 'run-crash' else r == want if t.mode == 'run-fail' else r != 0
+    if ok and other_stdout(t, o): return 'wrong-run', 'stdout differs'
     return ('pass', '') if ok else ('wrong-run', how)
 
 def one(a):
@@ -335,9 +344,9 @@ def case(path, name, rev):
     try: t.need |= uf.needs(t.src)
     except Exception as e: t.need.add(f'cannot be read: {e!r}')
     if not t.path.endswith('mod.rs') and re.search(r'^\s*(pub(\([^)]*\))? )?mod \w+;', t.src, re.M): t.need.add('modules in files')
-    if any(x.startswith(('flag ', '--test')) for x in t.need): # not what the test is about without the flag
+    if any(x.startswith('flag ') for x in t.need): # not what the test is about without the flag
         kind, msg, line, *_ = compile_(t, path, args); t.where = (line, 0)
-        st, msg = ('wrong-' + kind, msg) if kind in ('crash', 'hang') else ('gap', 'no such flag: ' + ' '.join(x for x in t.need if x.startswith(('flag ', '--test'))))
+        st, msg = ('wrong-' + kind, msg) if kind in ('crash', 'hang') else ('gap', 'no such flag: ' + ' '.join(x for x in t.need if x.startswith('flag ')))
     else: st, msg = judge(t, path, args)
     if A.shim and st == 'gap' and t.mode not in ('check-fail', 'build-fail') and not msg.startswith('no such flag') and 'check-run-results' not in t.d: # the shim prints nothing
         p = os.path.join(A.dir, 'shim.rs')
@@ -475,7 +484,10 @@ def log(a, label, files, tests, count, rel, ok):
     # One write: runs at the same time do not mix their lines.
     with open(p, 'a') as f: f.write(('\t'.join(LOG) + '\n' if new else '') + '\t'.join(map(str, row)) + '\n')
 
-def options(a): return ','.join(['shim'] * bool(a.shim) + ['helpers'] * bool(a.lib)) or '-'
+# How `judge` decides, for the chart: with the same compiler, other rules give other numbers. 2: places of errors without one place (E0282.., recursion limit), codes for some
+# syntax errors, no files of `compiletest-ignore-dir`; 3: tests with `--test` run, and what a test prints is compared after its `normalize-stdout`.
+RULES = 'rules3'
+def options(a): return ','.join(['shim'] * bool(a.shim) + ['helpers'] * bool(a.lib) + [RULES])
 
 def helpers(a):
     """Options for `librust_test_helpers.a`, the C fns that tests of extern fns call, made with the C compiler that is there."""
@@ -533,7 +545,7 @@ def suite(a, s):
     if a.mutate: return
     p = os.path.join(a.baseline, label + '.txt')
     if a.update:
-        baseline_write(p, res, f'# {label}: status of each test for tools/upstream.py, written by --update{" --shim" if a.shim else ""}{" with helpers" if a.lib else ""}, target {a.target}. Tests that are not here are missing features (gap) or not relevant (skip).\n# {dict(sorted(count.items()))}\n'); print('written', p)
+        baseline_write(p, res, f'# {label}: status of each test for tools/upstream.py, written by --update{" --shim" if a.shim else ""}{" with helpers" if a.lib else ""} {RULES}, target {a.target}. Tests that are not here are missing features (gap) or not relevant (skip).\n# {dict(sorted(count.items()))}\n'); print('written', p)
     elif os.path.exists(p):
         old, rank = baseline_read(p), {'pass': 3, 'shim': 2, 'weak': 1}
         for title, f in (('worse', lambda x, y: rank.get(y, 0) < rank.get(x, 0) or y.startswith('wrong') and not x.startswith('wrong')), ('better', lambda x, y: rank.get(y, 0) > rank.get(x, 0) or x.startswith('wrong') and not y.startswith('wrong'))):

@@ -124,6 +124,8 @@ pub struct Variant { pub name: u32, pub adt: u32, pub disc: i64 /* see `G::disc`
 pub struct Func { pub name: u32, pub module: u32, pub self_ty: Ty, pub sig: u32, pub body: u32 /* 0 = extern */, pub params: u32, pub nparams: u32, pub ret: Ty, pub import: u32, pub igt: u32, pub gt: u32 /* generics of the impl and of the fn: token of `<`, or 0 */,
     pub tr: u32 /* fn of a trait: its id + 1; of a trait impl: IMPLF | impl; else 0 */, pub b0: u32, pub nb: u16 /* bounds: the impl's, then its own */, pub nig: u16, pub np: u16 /* parameters: of the impl, in total */, pub has_self: bool, pub sized: bool /* `where Self: Sized` */, pub cabi: bool /* `extern "C"` */, pub vari: bool /* `...` after its parameters */, pub unsaf: bool, pub asyn: bool, pub inner: bool /* there are items in its body */, pub konst: bool, pub track: bool /* `#[track_caller]` */, pub anon: bool /* the last of its parameters are `impl Trait` */, pub opaques: u32 /* the last opaque type in its result, + 1 */, pub intr: u8 /* in `INTRINSICS`, + 1; else 0 */, pub gives: bool /* of core: one who calls it may get a value that needs drop, see `names_that_drop` */,
     pub vis: u32 /* of an inherent impl: where it is visible; else 0; `LEAK` */ }
+/// A `#[test]` fn; its attribute is at `at`. `flags`: 1 for `#[ignore]`, 2 for `#[should_panic]`.
+pub struct TestFn { pub f: u32, pub at: u32, pub name: String, pub flags: u32, pub why: Vec<u8>, pub expected: Vec<u8>, pub place: String }
 /// What the compiler knows of core by its `#[lang = ".."]`.
 macro_rules! langs { ($($n:ident $s:literal)*) => { pub const LANGS: &[&str] = &[$($s),*]; #[allow(non_camel_case_types, clippy::upper_case_acronyms, dead_code)] #[derive(Clone, Copy, PartialEq)] #[repr(u8)] pub enum La { $($n),* } } }
 langs! { SYNC "sync" MAYBE_UNINIT "maybe_uninit" UNSAFE_CELL "unsafe_cell" NON_NULL "non_null" NON_ZERO "non_zero" PHANTOM "phantom_data" ADD "add" SUB "sub" MUL "mul" DIV "div" REM "rem" BITAND "bitand" BITOR "bitor" BITXOR "bitxor" SHL "shl" SHR "shr"
@@ -132,7 +134,7 @@ langs! { SYNC "sync" MAYBE_UNINIT "maybe_uninit" UNSAFE_CELL "unsafe_cell" NON_N
   FULL "RangeFull" RANGE "Range" FROM "RangeFrom" TO "RangeTo" INCL "RangeInclusive" TO_INCL "RangeToInclusive" ORDERING "Ordering" OPTION "Option" RESULT "Result" CFROM "From" TEQ "eq" ORD "Ord" HASH "Hash" DEFAULT "Default" DEBUG "Debug" MANUALLY "manually_drop"
   ASYNC_ONCE "async_fn_once" TCOPY "copy" TCLONE "clone" TDROP "drop" TFNONCE "fn_once" TFNMUT "fn_mut" TFN "fn" TSIZED "sized" FNPTR "fn_ptr_trait" UNSIZE "unsize" COERCE "coerce_unsized" DISPATCH "dispatch_from_dyn" LEGACY "legacy_receiver" STRUCTEQ "structural_peq" BOX "owned_box" BOXDROP "box_drop" PIN "pin" CSTR "CStr"
   POINTEE "pointee_trait" DISCR "discriminant_kind" TUPLE "tuple_trait" DESTRUCT "destruct" DYNMETA "dyn_metadata" TRY "Try"
-  DISPLAY "Display" LOWER_HEX "LowerHex" UPPER_HEX "UpperHex" OCTAL "Octal" BINARY "Binary" LOWER_EXP "LowerExp" UPPER_EXP "UpperExp" POINTER "Pointer" ARGUMENTS "format_arguments" ARGUMENT "format_argument" FORMATTER "Formatter" FMT_ERROR "format_error" LOCATION "Location" TERMINATION "termination" EXIT_CODE "ExitCode"
+  DISPLAY "Display" LOWER_HEX "LowerHex" UPPER_HEX "UpperHex" OCTAL "Octal" BINARY "Binary" LOWER_EXP "LowerExp" UPPER_EXP "UpperExp" POINTER "Pointer" ARGUMENTS "format_arguments" ARGUMENT "format_argument" FORMATTER "Formatter" FMT_ERROR "format_error" LOCATION "Location" TERMINATION "termination" EXIT_CODE "ExitCode" TESTS "tests"
   UNPIN "unpin" FUTURE "future_trait" INTO_FUTURE "into_future" POLL "Poll" CONTEXT "Context" RALLOC "rust_alloc" RDEALLOC "rust_dealloc" RREALLOC "rust_realloc" RZEROED "rust_alloc_zeroed" GLOBAL "global_alloc_ty" GALLOC "global_alloc" GDEALLOC "global_dealloc" GREALLOC "global_realloc" GZEROED "global_alloc_zeroed" }
 /// Traits that the text of core declares and the compiler knows by number, see `collect::adopt`.
 pub const ADOPTED: [(La, u32); 6] = [(La::TCOPY, COPY), (La::TCLONE, CLONE), (La::TDROP, DROP), (La::TFNONCE, FNONCE), (La::TFNMUT, FNMUT), (La::TFN, FN)];
@@ -349,6 +351,8 @@ pub struct G {
     pub binders: Mutex<Vec<Bound>>,
     /// Bounds on types without parameters, see `Fx::closed_bounds`.
     pub flats: Mutex<Vec<(u32, Bound)>>,
+    /// With `--test`; then: the attributes `test` (0), `ignore` (1) and `should_panic` (2), and where they are.
+    pub testing: Phase<bool>, pub tests: Mutex<Vec<(u32, u32)>>,
     pub leaks: std::sync::Mutex<Vec<(u32, u32, Ty, Vec<Bound>)>>,
     /// Is `Copy` or `Clone` implemented other than by both or the latter being derived? If not, `clone` always copies the bits.
     pub hc: Phase<bool>,
@@ -682,7 +686,10 @@ impl G {
     pub fn val(&self, ty: Ty, v: i64) -> Ty { self.intern(Tk::Val(ty, v as u32, (v >> 32) as u32)) }
     /// A length in the IR, whose types are in `lt`.
     #[inline]
-    pub fn flen(&self, lt: &[Ty], n: u32) -> u32 { if n < LEN { n } else { let n = self.len_of(res(self, lt, n & !LEN)); if n >= LEN { fail(0, "array is too long"); } n } }
+    /// How many elements of `z` bytes: none if they take no memory and are too many to count.
+    pub fn flen(&self, lt: &[Ty], n: u32, z: u32) -> u32 { if n < LEN { n } else { let n = self.len_of(res(self, lt, n & !LEN)); if n >= LEN { if z == 0 { return 0; } fail(0, "unsupported: an array of 2^31 or more elements in memory"); } n } }
+    /// The length `n` of an array whose elements take no memory, or are few enough to be looked at.
+    pub fn count(&self, n: u32) -> u64 { if n < LEN { n as u64 } else { self.num(n & !LEN) as u64 } }
     /// Several threads may be here: elements of `tys`, `lay` and `gp` are claimed first and published by `tymap`.
     fn new_ty(&self, k: Tk, gp: u8) -> Ty {
         let t = self.tys.extend(&[k]);
@@ -945,7 +952,15 @@ impl G {
             intr::ISDYN => (mods(t) == 0 && self.tail(t) == DYN_TAIL) as i64,
             intr::NEEDS_DROP => (if *self.dr { self.needs_drop(t) } else { self.has_glue(t) }) as i64,
             intr::SAME => { let l = self.tuple_of(t); if self.layout(l[0]).size != self.layout(l[1]).size { fail(0, self.unlike(l[0], l[1])); } 0 }
-            _ => self.layout(t).size as i64,
+            _ => if mods(t) == 0 && matches!(self.tys[t as usize], Tk::Array(..)) { self.big_size(t) as i64 } else { self.layout(t).size as i64 },
+        }
+    }
+    /// The size of array `t`, which may be too big for `Layout`: then only its size may be asked for.
+    #[cold]
+    pub fn big_size(&self, t: Ty) -> u64 {
+        match self.tys[(t & BASE) as usize] {
+            Tk::Array(e, n) if mods(t) == 0 => { let z = self.big_size(e).saturating_mul(self.count(n)); if z >= (if self.pw == 8 { 1 << 61 } else { 1 << 31 }) { fail(0, format!("values of the type `{}` are too big for the target architecture", self.tyname(t))); } z }
+            _ => self.layout(t).size as u64,
         }
     }
     #[cold]
@@ -1758,7 +1773,7 @@ impl G {
                 (x.niche, x.un) = (l.niche, p.iter().any(|f| f.un));
                 self.lay_ok(l.size, l.align)
             }
-            Tk::Array(e, n) => { let f = self.layout(e); if n != 0 { let y = self.lx(e); (x.niche, x.un) = (y.niche, y.un); } self.lay_ok(f.size as u64 * n as u64, f.align) }
+            Tk::Array(e, n) => { let f = self.layout(e); if n != 0 { let y = self.lx(e); (x.niche, x.un) = (y.niche, y.un); } self.lay_ok((f.size as u64).saturating_mul(self.count(n)), f.align) }
             Tk::Struct(a) | Tk::Enum(a) => {
                 crate::ceval::fields(self, a);
                 let ad = self.adts[a as usize];
@@ -1821,7 +1836,7 @@ impl G {
             _ => 0,
         }
     }
-    fn lay_ok(&self, size: u64, align: u8) -> Layout { if size >= TOO_LARGE { if !GENERIC.get() { fail(0, "type too large"); } return Layout { size: TOO_LARGE as u32, align, kind: 0 }; } Layout { size: size as u32, align, kind: 0 } }
+    fn lay_ok(&self, size: u64, align: u8) -> Layout { if size >= TOO_LARGE { if !GENERIC.get() { fail(0, if size >= 1 << 61 { "values of this type are too big for the target architecture" } else { "unsupported: a type of 2 GiB or more" }); } return Layout { size: TOO_LARGE as u32, align, kind: 0 }; } Layout { size: size as u32, align, kind: 0 } }
     /// A struct or enum with these fields, those of all variants one after the other.
     fn lay_adt(&self, a: u32, p: &[Part], of: &mut Vec<u32>, ty: Ty) -> (Layout, Lx) {
         let ad = &self.adts[a as usize];

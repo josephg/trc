@@ -224,7 +224,7 @@ impl<I: Send + Sync> Gen for Cg<I> where Cg<I>: Emit {
         self.mov(me, Self::arg(0));
         if let Tk::Array(e, n) = g.tys[t as usize] {
             let (target, o) = g.drop_target(e, self.depth + 1);
-            self.movi(x, n as i64);
+            self.movi(x, g.count(n) as i64);
             let top = self.code.n as u32;
             self.addi(Self::arg(0), me, o as i64);
             self.bl(g, target);
@@ -296,7 +296,7 @@ impl<I: Send + Sync> Gen for Cg<I> where Cg<I>: Emit {
             if k != 0 { s.addi(Self::R1, to, o); s.mem(true, k, Self::R0, Self::R1, 0); } else if mods(t) != 0 { s.addi(Self::B, to, o); s.mem(true, KPTR, Self::R0, Self::B, 0); s.mem(true, KPTR, Self::R1, Self::B, 8); }
         };
         if let Tk::Array(e, n) = g.tys[t as usize] {
-            self.movi(x, n as i64);
+            self.movi(x, g.count(n) as i64);
             let top = self.code.n as u32;
             one(self, e, 0);
             for r in [me, to] { self.addi(r, r, g.layout(e).size as i64); }
