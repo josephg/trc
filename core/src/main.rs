@@ -913,8 +913,9 @@ fn same_bounds(g: &'static G, fx: &mut fx::Fx, a: &Adt, im: &TImpl) {
 /// own. Methods of these types and of traits for them are not among them, as one must have a value or the name first. Others that give one, as `to_vec`, are often names of other methods too: these get `DROPM`, and count when one is called, see `Fx::leads`.
 fn names_that_drop(g: &'static G) {
     fn within(g: &G, own: &[bool], items: &[bool], t: Ty) -> bool {
+        if t == NONE { return false; }
         let t = if mods(t) != 0 { t & glob::BASE } else { t };
-        if t == NONE || t < t::NPRIM { return false; }
+        if t < t::NPRIM { return false; }
         let any = |s: u32, n: u32| g.tylist.slice(s as usize, n as usize).iter().any(|t| within(g, own, items, *t));
         match g.tys[t as usize] {
             Tk::Struct(a) | Tk::Enum(a) => own[a as usize],
