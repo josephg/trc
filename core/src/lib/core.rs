@@ -1100,8 +1100,8 @@ pub mod iter {
         #[inline] fn forward(self, n: usize) -> Self { match self.forward_checked(n) { Some(x) => x, None => panic!("attempt to add with overflow") } } }
     // Without the surrogates.
     unsafe impl TrustedStep for char {} impl Step for char {
-        #[inline] fn up(self) -> char { unsafe { super::char::from_u32_unchecked(match self { '\u{d7ff}' => 0xe000, '\u{10ffff}' => 0, _ => self as u32 + 1 }) } }
-        #[inline] fn down(self) -> char { unsafe { super::char::from_u32_unchecked(match self { '\u{e000}' => 0xd7ff, '\0' => 0x10ffff, _ => self as u32 - 1 }) } }
+        #[inline] fn up(self) -> char { unsafe { super::char::from_u32_unchecked(match self { '\u{d7ff}' => 0xe000, '\u{10ffff}' => 0x10ffff, _ => self as u32 + 1 }) } }
+        #[inline] fn down(self) -> char { unsafe { super::char::from_u32_unchecked(match self { '\u{e000}' => 0xd7ff, '\0' => 0, _ => self as u32 - 1 }) } }
         #[inline] fn gap(self, end: char) -> Option<usize> { Some((end as u32 - self as u32 - if self < '\u{e000}' && end >= '\u{e000}' { 0x800 } else { 0 }) as usize) }
         #[inline] fn forward_checked(self, n: usize) -> Option<char> { match self.gap(char::MAX) { Some(m) if n <= m => Some(self.on(n)), _ => None } }
         #[inline] fn on(self, n: usize) -> char { let x = self as u32 + n as u32; unsafe { super::char::from_u32_unchecked(if self < '\u{e000}' && x >= 0xd800 { x + 0x800 } else { x }) } }
