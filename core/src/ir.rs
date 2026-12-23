@@ -117,9 +117,10 @@ pub struct At { pub i: u32, pub tok: u32, pub kind: u32 }
 /// Something to do when a panic goes through a call: drop the value of type `ty` at `p + off`, then what `up` says. `x`: 0 or `DF_FLAG` or `DF_OPEN`, with `b` as in
 /// `DROP` (before `elab` its path); or `DF_ONCE`; or `N_FROM`: this value goes to the place of the next one, `N_TO`, whose path is `b`; or
 /// `N_REST`: the first of a run of which this one drops, where it came out, is gone; `p` of the next one, `N_TO`, is how many there are with it.
+/// In a coroutine with these besides: `N_ENV`: the value is at `off` in field `x >> 16` of it (local 0 points to it), or that field says where, with `N_VIA`. `N_STATE`, always the last: that field, its state, becomes `PANICKED`.
 #[derive(Clone, Copy, PartialEq)]
 pub struct Node { pub ty: u32, pub p: Ref, pub off: u32, pub x: u32, pub b: u32, pub up: u32 }
-pub const N_REST: u32 = 32; pub const N_FROM: u32 = 64; pub const N_TO: u32 = 128;
+pub const N_REST: u32 = 32; pub const N_FROM: u32 = 64; pub const N_TO: u32 = 128; pub const N_ENV: u32 = 256; pub const N_VIA: u32 = 512; pub const N_STATE: u32 = 1024;
 
 /// Everything codegen needs about one function body; buffers are reused between functions.
 #[derive(Default)]
@@ -155,6 +156,7 @@ pub struct Ir<'a> {
     pub insts: &'a [Inst], pub extra: &'a [u32], pub locals: &'a [Local], pub labels: &'a [Lab], pub loops: &'a [LoopRange], pub bigs: &'a [i64], pub params: &'a [u32],
     pub ltres: &'a [u32], pub bigcross: &'a [(u32, u32)], pub gcalls: &'a [(u32, u32, u32)], pub gargs: &'a [u32], pub paths: &'a [Path], pub hops: &'a [(u32, u32)], pub at: &'a [At], pub due: &'a [(u32, u32)], pub nodes: &'a [Node],
     /// Associated types to which this body, a first one, has pointers, which it takes for thin: see `Fx::wide`.
+    /// In a second body: types of values that it passes on as having no size.
     pub open: &'a [u32],
     pub sret: u32, pub ret: crate::glob::Ty, pub ncalls: u32, pub max_args: u32, pub ndrops: u32, pub unsorted: bool, pub deadb: bool, pub cabi: bool, pub track: bool, pub stop: u8, pub def: u32, pub lib: u8, pub late: bool, pub stops: bool, pub info: u32, pub frame: u32, pub cost: u32, pub rank: (u32, u32),
 }

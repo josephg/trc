@@ -195,6 +195,7 @@ impl<'g> Fx<'g> {
             l = self.deref(l); r = self.deref(r);
         }
         let (a, b) = (self.sh(l.ty()), self.sh(r.ty()));
+        if mods(a) != 0 && self.der(a).0 > MUTREF && self.cls(a) != Cls::Scalar { self.must(a, b); return self.fat_cmp(o, l, r); }
         if self.prim(a) && self.prim(b) || self.cmp_tag(o, a) && self.cmp_tag(o, b) { self.must(a, b); if a >= t::NPRIM && a & LOCAL == 0 { (l, r) = (self.glance(l), self.glance(r)); } if self.wide(a) { return E::new(t::BOOL, S(self.wcmp(o, l, r))); } let (x, y) = (self.s(l), self.s(r)); return E::new(t::BOOL, S(self.bin(o, self.sh(a), x, y))); }
         // `[T; N]`, until core has impls for it.
         if mods(a) == 0 && mods(b) == 0 { if let (Lt::Array(x, n), Lt::Array(y, m)) = (self.lk(a), self.lk(b)) { if self.same_len(n, m) { let (S(p), S(q)) = (self.addr_of(l), self.addr_of(r)) else { unreachable!() }; if self.incl { self.note_all(p, 0, a); self.note_all(q, 0, b); } let n = self.len_val(n); let (x, y) = (self.mkslice(x), self.mkslice(y)); return self.cmp_places(o, E::new(x, F(p, n)), E::new(y, F(q, n))); } } }
@@ -263,7 +264,7 @@ impl<'g> Fx<'g> {
         // Every box needs drop: one without a path is behind a reference or an index. Without `dr` (core by itself) there are no paths to tell.
         if !self.dr || self.path_at(E::new(t, L(p, off))) != NONE { if let S(q) | F(q, _) = e.v() { self.d.boxes.push(q); } }
         let r = self.deref(e);
-        if let (true, L(q, o)) = (self.dr, r.v()) { self.note_field((p, off), t, drops::CONTENT, r.ty(), (q, o)); }
+        if self.dr { match r.v() { L(q, o) => self.note_field((p, off), t, drops::CONTENT, r.ty(), (q, o)), F(q, _) => self.d.held = ((p, off), t, q), _ => {} } }
         r
     }
     /// Coerces the reference `e` to `w`, another reference: to what `e` leads to by `*`, any number of times, builtin or not.
@@ -276,7 +277,7 @@ impl<'g> Fx<'g> {
         loop {
             let t = self.sh(e.ty());
             steps += 1;
-            if steps > self.g.mac.limit.load(std::sync::atomic::Ordering::Relaxed) { let m = format!("reached the recursion limit while auto-dereferencing `{}`", self.tn(t)); self.err(m); }
+            if steps > self.g.limit() { let m = format!("reached the recursion limit while auto-dereferencing `{}`", self.tn(t)); self.err(m); }
             if mods(t) != 0 && self.der(t).0 == REF { shared = true; }
             let next = if mods(t) == 0 { self.over_deref(e) } else if self.der(t).0 <= MUTREF { Some(self.deref(e)) } else { None };
             // What was tried in vain leaves no calls.
@@ -609,7 +610,7 @@ impl<'g> Fx<'g> {
             let h = g.deref(ptys[1]).1;
             let hash = |s: &mut Self, t: Ty, v: V| { let base = s.args.len(); s.push_arg(E::new(s.ptr_to(t, REF), v)); s.push_arg(st); s.call_tr(tr, 0, &[t, h], base, ND, NONE); };
             self.variants(&ad, ty, a, &[], &mut |s, fi| {
-                if fi == NONE { let (x, tt) = s.disc_at(ty, a.0, a.1); let to = if ad.repr >> 8 != 0 { ad.repr >> 8 } else { t::ISIZE }; let c = s.e1(op::CAST, to, x, tt); let e = s.temp(E::new(to, S(c))); let L(p, _) = e.v() else { unreachable!() }; hash(s, to, S(p)); return; }
+                if fi == NONE { let (x, tt) = s.disc_at(ty, a.0, a.1); let to = if ad.repr >> crate::attr::INT != 0 { ad.repr >> crate::attr::INT } else { t::ISIZE }; let c = s.e1(op::CAST, to, x, tt); let e = s.temp(E::new(to, S(c))); let L(p, _) = e.v() else { unreachable!() }; hash(s, to, S(p)); return; }
                 let (ft, v) = s.part_at(ty, a.0, a.1, fi, am);
                 let v = s.addr_of(E::new(ft, v)); hash(s, s.sh(ft), v);
             });

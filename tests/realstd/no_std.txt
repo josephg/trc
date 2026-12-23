@@ -1,0 +1,42 @@
+pub fn f() -> Vec<u8> { loop {} }
+pub fn f() -> String { loop {} }
+pub fn f() { println!("a"); }
+pub fn f() { let _ = vec![1]; }
+pub fn f() { let _ = Box::new(1); }
+pub fn f() { let _ = format!("a"); }
+pub fn f() -> usize { std::mem::size_of::<u8>() }
+pub fn f() { dbg!(1); }
+pub fn f() { let _ = 1.to_string(); }
+pub fn f() -> f64 { 2f64.sqrt() }
+pub fn f() { let _ = [1].to_vec(); }
+pub fn f() { let _ = "a".to_owned(); }
+use std::fmt; pub fn f(_: &fmt::Arguments) {}
+pub fn f() { let _ = alloc::vec::Vec::<u8>::new(); }
+pub fn f() { let _ = "a".to_uppercase(); }
+extern crate alloc; pub fn f() { let _ = Vec::<u8>::new(); }
+pub fn f() { eprintln!("a"); }
+pub fn f() { let _ = [[1], [2]].concat(); }
+pub fn f(x: &mut [u8]) { x.sort(); }
+pub fn f() { std::println!("a"); }
+pub fn f(x: ToString) {}
+pub fn f(x: &[u8]) { let _ = x.to_ascii_uppercase(); }
+extern crate alloc; pub fn f() { let _ = vec![1]; }
+pub fn f(a: Option<u8>) -> [u8; 8] { let mut x = [3, 1]; x.sort_unstable(); assert!(a.is_some()); if a == Some(3) { panic!("no {}", 1) } core::mem::size_of::<u8>(); 5u64.to_be_bytes() }
+extern crate alloc; use alloc::{vec, vec::Vec, string::ToString, format, boxed::Box, borrow::ToOwned}; pub fn f() -> Vec<u8> { let _ = (1.to_string(), format!("a"), Box::new(1), "a".to_owned(), [1].to_vec(), "a".to_uppercase()); vec![1] }
+extern crate std; use std::prelude::v1::*; pub fn f() -> f64 { std::println!("{}", String::new()); 2f64.sqrt() }
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Default, PartialOrd, Ord)] pub struct A { x: u8 } pub fn f(a: &A) -> A { let v: Result<u8, ()> = u8::try_from(3u32).map_err(|_| ()); let _ = v; matches!(a.x, 1); a.clone() }
+extern crate alloc; extern crate std; pub fn f(x: &mut [u8]) { x.sort(); } use std::vec::Vec; pub fn g() -> Vec<u8> { std::vec![1] }
+pub fn f() -> f64 { f64::sqrt(2.) }
+pub fn f() { let _ = <[u8]>::to_vec(&[1]); }
+pub fn f() -> f64 { core::f64::consts::PI.abs() + 1f64.max(2.) }
+extern crate std as s; pub fn f() -> f64 { s::println!("a"); 2f64.sqrt() }
+pub mod std { pub fn f() {} } pub fn f() { std::f() }
+extern crate alloc as a; pub fn f() -> a::string::String { a::string::String::new() }
+pub fn f(x: &str) { str::to_uppercase(x); }
+pub fn f() -> f64 { f64::floor(2.) + f64::abs(2.) }
+pub fn f(x: f64) -> f64 { f64::abs(x) + f64::MAX }
+macro_rules! println { ($($x:tt)*) => { () } } pub fn f() { println!("a") }
+pub trait R { fn sqrt(self) -> f64; } impl R for f64 { fn sqrt(self) -> f64 { 1. } } pub fn f() -> f64 { 2f64.sqrt() }
+pub fn f(x: &[u8]) -> bool { x.is_ascii() && x.iter().any(|b| *b == 1) && "ab".parse::<u8>().is_ok() }
+pub fn f(x: &dyn core::any::Any) -> bool { x.is::<u8>() } pub fn g(l: core::alloc::Layout) -> usize { l.size() }
+use hashbrown::HashMap; pub fn f(_: HashMap<u8, u8>) {}
