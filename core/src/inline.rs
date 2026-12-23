@@ -129,6 +129,12 @@ impl Inl {
         };
         if p.is_null() { None } else { Some(unsafe { &*p }) }
     }
+    /// What `f` makes; nothing if it cannot, which who asks for code of it will tell.
+    fn with(&mut self, f: impl FnOnce(&'static G, &mut crate::fx::Fx<'static>) -> *const Kept) -> Option<&'static Kept> {
+        let g = self.g;
+        let fx = self.first.get_or_insert_with(|| crate::fx::Fx::new(g));
+        match crate::guard(|| f(g, fx)) { Ok(k) => Some(unsafe { &*k }), Err(_) => { self.first = None; None } }
+    }
     fn limit(&self, f: u32) -> usize { let g = self.g; if f & CLOF != 0 || f < g.base.fns || f >= *g.dfn0 || g.fns[f as usize].inl & HINT_ != 0 { HINTED.max(self.limit) } else { self.limit } }
     /// The finished body of `f` for arguments `t` (a tuple type), if it is small enough to be made and calls itself nowhere, not through others either.
     pub fn callee(&mut self, f: u32, t: Ty) -> Option<&'static Kept> {
@@ -153,7 +159,7 @@ impl Inl {
     /// thread is at, so waits only if there is none; otherwise both make it.
     fn callee1(&mut self, f: u32, t: Ty) -> usize {
         let g = self.g;
-        let Some(k) = self.first(f) else { return 2 };
+        let Some(mut k) = (if f == FSPREAD { self.with(|_, fx| { fx.spread(g.tuple_of(t)); fx.b.keep(g) }) } else { self.first(f) }) else { return 2 };
         if k.insts.len() > 4 * self.limit(f) || k.stop != 0 || k.cabi || k.late || !k.hops.is_empty() { return 2; }
         if self.path.len() > 300 { return 0; }
         let slot: &'static AtomicUsize = self.g.done.maps[(f ^ t.wrapping_mul(7)) as usize & 63].lock().unwrap().entry((f, t)).or_insert_with(|| Box::leak(Box::new(AtomicUsize::new(0))));
@@ -168,7 +174,15 @@ impl Inl {
         impl Drop for Fail { fn drop(&mut self) { let _ = self.0.compare_exchange(1, 2, Release, Relaxed); } }
         let _f = Fail(slot);
         let mut r = 2;
-        if !(t != t::UNIT && (g.tuple_of(t).iter().any(|t| g.no_size(*t)) || crate::is_open(g, k, t))) {
+        // One for arguments without a size is read in another way.
+        let mut ok = true;
+        if f != FSPREAD && t != t::UNIT && (g.tuple_of(t).iter().any(|t| g.no_size(*t)) || crate::is_open(g, k, t)) {
+            match if f & CLOF != 0 { None } else { self.with(|_, fx| crate::wide_body(g, f, Some(t), fx)) } {
+                Some(w) if w.open.iter().all(|x| g.no_size(g.subst(*x, g.tuple_of(t)))) && w.insts.len() <= 4 * self.limit(f) && w.stop == 0 && !w.late && w.hops.is_empty() => k = w,
+                _ => ok = false,
+            }
+        }
+        if ok {
             let me = self.path.len() as u32;
             self.path.push((f, t, me, false));
             let mut own = self.own.pop().unwrap_or_default();
@@ -442,6 +456,8 @@ impl Inl {
         if f & CLOF != 0 || g.fns[f as usize].of_trait().is_none() { return Some((f, t)); }
         if g.fn_virt(f, t) { return None; }
         let (m, l) = g.resolved(f, t);
+        // A fn or a closure that gets its arguments in a tuple.
+        if m == FSPREAD { let t = g.tuple_of(l)[0]; return (match g.tys[(t & BASE) as usize] { Tk::FnDef(h, _) => !g.fns[h as usize].track, Tk::Closure(..) => !g.lends(t), _ => false } && mods(t) == 0).then_some((m, l)); }
         if m < NBF { return None; }
         Some((m, if l == NONE { g.intern_tuple(&[]) } else { l }))
     }
