@@ -49,6 +49,7 @@ impl Fx<'_> {
             let l: Vec<Ty> = (0..n).map(|i| t::PARAM0 + i).collect();
             let ali = at & ALI != 0;
             let it = g.atys.extend(&[AType { name: if ali { 0 } else { self.chain.1 }, tr: OPAQUE | if ali { NOFN } else { self.chain.0 }, tok: start, b0: 0, nb: 0, hid: 0, gt: 0, np: 0, w0: 0, nw: 0, rlx: false, sized: false, al: if ali { self.al } else { 0 } }]);
+            if ali { g.atys.at(it as usize).w0 = self.alw; }
             if ali { g.aliased.store(true, std::sync::atomic::Ordering::Relaxed); } else { self.chain.1 = it + 1; }
             (g.intern(Tk::Proj(it, g.intern_tuple(&l))), it)
         } else { self.psc.push((NONAME, t::PARAM0 + n, 0)); (t::PARAM0 + n, 0) };
@@ -198,13 +199,8 @@ impl Fx<'_> {
     /// Opaque type `it` for the arguments `a`.
     pub(super) fn opq(&mut self, it: u32, a: Ty) -> Ty {
         if self.bare { if let Some(h) = self.hid.iter().find(|h| h.0 == it && h.2 == NONE) { if self.itself(a) { return self.own_type(it, h.1); } } if self.defs.contains(&it) { let v = self.alias_var(it, a); return self.own_type(it, v); } }
-        // A constant looks behind it.
-        if self.cmode {
-            if it < self.g.base.atys { crate::ask_body(self.g, self.g.atys[it as usize].tr & !OPAQUE); } else { crate::ask_own(self.g, it); }
-            let h = self.g.atys[it as usize].hid;
-            if h != 0 { self.hides = true; let l = self.elems(a); let gv = self.ltl.len() as u32; self.ltl.extend_from_slice(&l); return self.inst(h - 1, gv); }
-        }
-        if a & LOCAL == 0 { let t = self.intern(Tk::Proj(it, a)); if self.inbody { self.know(t); } return t; }
+        if self.hides && self.hid.iter().any(|h| h.0 == it) { self.sawown = true; }
+        if a & LOCAL == 0 { let t = self.intern(Tk::Proj(it, a)); if self.inbody || self.cmode { self.know(t); } return t; }
         self.rigid(it, a)
     }
     /// One with variables, also an associated type that only an instance knows.
@@ -219,7 +215,6 @@ impl Fx<'_> {
     #[cold]
     pub(super) fn know(&mut self, t: Ty) {
         let t = self.sh(t);
-        if self.cmode && matches!(self.lk(t), Lt::Opq(it, _) if self.g.opaque(it)) { self.err("unsupported: a value of an opaque type in a constant"); }
         (self.opqs, self.gener) = (true, true);
         if self.seenp.contains(&t) { return; }
         self.used = true;
@@ -248,7 +243,7 @@ impl Fx<'_> {
         let g = self.g;
         let f = &g.fns[f];
         let mut i = f.opaques;
-        while i != 0 { let x = &g.atys[i as usize - 1]; if x.al == DEF | NOFN {} else if x.al & DEF != 0 { self.defs.push(x.al & !DEF); } else { let v = self.newvar(false); self.hid.push((i - 1, v, NONE)); } i = x.name; }
+        while i != 0 { let x = &g.atys[i as usize - 1]; if x.al == DEF | NOFN {} else if x.al & DEF != 0 { self.defs.push(x.al & !DEF); } else { let v = match self.known.iter().find(|k| k.0 == i - 1 && k.1 == NONE) { Some(k) => k.2, None => self.newvar(false) }; self.hid.push((i - 1, v, NONE)); } i = x.name; }
         self.hides = true;
         self.hid.reverse();
         let gv = self.ltl.len() as u32;
@@ -266,15 +261,14 @@ impl Fx<'_> {
     /// If it is taken for one of the type behind that, the body is read again, with that type for all of them: its values have another form.
     #[cold]
     pub(super) fn uncover(&mut self, f: usize) {
-        self.bare = false;
+        (self.bare, self.sawown) = (false, false);
         self.known.clear();
         let ali = { let (mut i, mut r) = (self.g.fns[f].opaques, false); while i != 0 { let x = &self.g.atys[i as usize - 1]; r |= x.al & DEF != 0 && x.al != DEF | NOFN; i = x.name; } r };
         let Err(e) = guard(|| self.func_(f)) else { return };
-        if ali && !self.rewide { return self.solve(|s| s.func_(f), true); }
-        if e.msg != OWN { std::panic::resume_unwind(Box::new(e)); }
-        self.fresh_start();
-        self.bare = true;
-        self.func_(f);
+        if self.rewide || !ali && e.msg != OWN && !self.sawown { std::panic::resume_unwind(Box::new(e)); }
+        if ali || e.msg == OWN { return self.solve(|s| s.func_(f), true); }
+        // Its bounds alone do not allow what is done with the value of a call of itself.
+        if guard(|| self.solve(|s| s.func_(f), true)).is_err() { std::panic::resume_unwind(Box::new(e)); }
     }
     /// `read` reads a body that defines opaque types of aliases, first with variables for them. What these are is known from the start when it is read again: only then all values have the
     /// form that they need, unless nothing came in with such a type (`again`).
@@ -289,10 +283,9 @@ impl Fx<'_> {
             if r.is_err() && self.rewide || r.is_ok() && !again { if let Err(e) = r { std::panic::resume_unwind(Box::new(e)); } return; }
             for i in 0..self.hid.len() {
                 let (it, v, a) = self.hid[i];
-                if a == NONE { continue; }
-                let (v, a) = (self.norm(v, r.is_ok()), self.norm(a, true));
+                let (v, a) = (self.norm(v, r.is_ok()), if a == NONE { a } else { self.norm(a, true) });
                 // Its closures are others when it is read again.
-                if (v | a) & LOCAL == 0 && !self.g.clo_in(v, nc) && !self.known.iter().any(|k| k.0 == it && k.1 == a) { self.known.push((it, a, v)); }
+                if v & LOCAL == 0 && (a == NONE || a & LOCAL == 0) && !self.g.clo_in(v, nc) && !self.known.iter().any(|k| k.0 == it && k.1 == a) { self.known.push((it, a, v)); }
             }
             if self.known.len() == n { if let Err(e) = r { std::panic::resume_unwind(Box::new(e)); } return; }
         }
@@ -305,6 +298,8 @@ impl Fx<'_> {
         let n = self.norm(a, false);
         let v = match self.known.iter().find(|k| k.0 == it && k.1 == n) { Some(k) => k.2, None => self.newvar(false) };
         self.hid.push((it, v, a));
+        // `conflict` looks at the bounds later.
+        if self.coh { return v; }
         let l = self.elems(a);
         let gv = self.ltl.len() as u32;
         self.ltl.extend_from_slice(&l);
@@ -314,6 +309,27 @@ impl Fx<'_> {
         self.hiding = old;
         for (tr, a) in l { self.oblige(tr, a, self.p.saturating_sub(1)); }
         v
+    }
+    /// Two impls overlap also if an opaque type of an alias may be what the other one is for.
+    #[cold]
+    pub(super) fn any_alias(&mut self) {
+        self.defs = (0..self.g.atys.len() as u32).filter(|i| { let x = &self.g.atys[*i as usize]; x.tr & OPAQUE != 0 && x.al != 0 && x.al & DEF == 0 }).collect();
+        (self.hides, self.bare) = (true, true);
+    }
+    /// The bounds of what `any_alias` found.
+    #[cold]
+    pub(super) fn alias_bounds(&mut self) -> Vec<(u32, Ty)> {
+        let g = self.g;
+        let mut l = vec![];
+        for i in 0..self.hid.len() {
+            let (it, _, a) = self.hid[i];
+            let e = self.elems(a);
+            let gv = self.ltl.len() as u32;
+            self.ltl.extend_from_slice(&e);
+            let x = g.atys[it as usize];
+            for b in g.bounds.slice(x.b0 as usize, x.nb as usize) { let t = self.inst(b.args, gv); l.push((b.tr, t)); }
+        }
+        l
     }
     /// The type `t` of a const that defines the opaque types in `defs`.
     pub fn hide_const(&mut self, defs: Vec<u32>, t: Ty) -> Ty {
@@ -343,7 +359,7 @@ impl Fx<'_> {
     #[cold]
     pub(super) fn own_opaque(&mut self, a: Ty, b: Ty) -> Option<bool> {
         let of = |s: &Self, t: Ty| if mods(t) != 0 { None } else if let Lt::Opq(it, l) = s.lk(t) { s.hid.iter().position(|h| h.0 == it && h.2 == NONE).filter(|_| s.itself(l)) } else { None };
-        if self.bare && !self.defs.is_empty() || self.cmode {
+        if self.bare && !self.defs.is_empty() {
             for (x, y) in [(a, b), (b, a)] { if x & LOCAL == 0 && x != NONE && self.g.hasj(x) { let z = self.nz(x); if self.sh(z) != x { return Some(self.unify(z, y)); } } }
         }
         // Another reading, with the opaque types of aliases uncovered, tells.
@@ -426,6 +442,26 @@ impl Fx<'_> {
     /// Only `Sized` and lifetimes, of which nothing is kept?
     fn sized_only(&self, start: u32) -> bool { (start + 1..self.p).any(|q| self.g.tok(q) == tok(k::IDENT, s::SIZED)) }
 }
+/// Fails if what an opaque type of an alias is does not meet its bounds with nothing but what the alias, or the impl, says of its parameters.
+#[cold]
+pub fn check(g: &G, fx: &mut Fx) {
+    for it in g.base.atys..g.atys.len() as u32 {
+        let x = g.atys[it as usize];
+        if x.tr & OPAQUE == 0 || x.al == 0 || x.al & DEF != 0 || x.hid == 0 || !g.hasp(x.hid - 1) { continue; }
+        let (b0, nb) = if x.al == ALIAS { (x.w0, x.nw) } else { let im = &g.timpls[(x.al - ALIAS - 1) as usize]; (im.b0, im.nb) };
+        fx.enter_wf(b0, nb, None, x.tok);
+        let id: Vec<Ty> = (0..t::NPARAM).map(|i| t::PARAM0 + i).collect();
+        for b in g.bounds.slice(x.b0 as usize, x.nb as usize) {
+            let old = crate::glob::show(true);
+            let a = guard(|| g.subst(b.args, &id));
+            crate::glob::show(old);
+            let Ok(a) = a else { continue };
+            let a = fx.nz(a);
+            fx.demand(b.tr, a, x.tok);
+        }
+        fx.finish();
+    }
+}
 /// Does fn `f` define the opaque type of an alias?
 pub fn defines(g: &G, f: u32) -> bool { let mut i = g.fns[f as usize].opaques; while i != 0 { let x = &g.atys[i as usize - 1]; if x.al & DEF != 0 && x.al != DEF | NOFN { return true; } i = x.name; } false }
 /// Tells who defines the opaque types of aliases and of associated types: who names the alias in `#[define_opaque(..)]`, or has it in its body; for an associated type the
@@ -471,8 +507,20 @@ pub fn link(g: &G, fx: &mut Fx) {
         }
     }
     for it in g.base.atys..last {
-        let x = g.atys[it as usize];
+        let mut x = g.atys[it as usize];
         if x.tr & OPAQUE == 0 || x.al == 0 || x.al & DEF != 0 { continue; }
+        if x.w0 != 0 {
+            // What the alias asks of its arguments.
+            let al = g.aliases[x.w0 as usize - 1];
+            fx.reset(); fx.used = true; fx.pl = al.gt; fx.module = al.module; fx.generics(al.gt, 0, false);
+            let mut l = vec![];
+            fx.param_bounds(al.gt, &mut l, false);
+            fx.p = al.gt & !GC; fx.p = g.skip_angles(fx.p); fx.where_bounds(&mut l);
+            // What stands for a constant is `Copy`: nothing to ask.
+            l.retain(|b| b.tr > CLONE || !fx.psc.iter().any(|x| x.1 == b.args && x.2 != 0));
+            (x.w0, x.nw) = (g.bounds.extend(&l), l.len() as u32);
+            let y = g.atys.at(it as usize); (y.w0, y.nw) = (x.w0, x.nw);
+        }
         if x.al == ALIAS {
             let len = |q: u32| g.tok(q) >> 6;
             if let Some(f) = fns.clone().filter(|f| { let b = g.fns[*f as usize].body; b != 0 && b < x.tok && x.tok < b + len(b) }).max_by_key(|f| g.fns[*f as usize].body) { add(f, it); continue; }

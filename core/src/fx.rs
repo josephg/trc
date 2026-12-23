@@ -308,7 +308,8 @@ pub struct Fx<'g> {
     /// The opaque types of the fn whose body this is, with the variables for what they are; in the end that, for `publish`; do they stand for these in `inst`? Was one of them returned?
     hid: Vec<(u32, Ty, Ty)>, hidt: Vec<(u32, Ty)>, hiding: bool, bare: bool, // see `uncover`
     /// Is there anything in `hid` or `defs`? The opaque types of aliases that the body defines; what they are, if that is known: arguments, type. Whose alias is read.
-    hides: bool, defs: Vec<u32>, known: Vec<(u32, Ty, Ty)>, pub al: u32,
+    /// An own opaque type was met as one.
+    sawown: bool, hides: bool, defs: Vec<u32>, known: Vec<(u32, Ty, Ty)>, pub al: u32, alw: u32,
     /// Is there an opaque type in this body? The fn whose signature is read, and its last one, + 1.
     pub opqs: bool, chain: (u32, u32),
     /// The fields of types that hold closures of this body, and the types whose fields `auto` would have needed: see `auto_in`.
@@ -383,7 +384,7 @@ impl<'g> Fx<'g> {
     pub fn new(g: &'g G) -> Self {
         Fx { g, cut: (0, NOREF), low: crate::par::low(0), tail: 0, p: 0, st: 0, last_text: (NOREF, 0), macs: !g.side.is_null(), sited: if *g.mac.decls { crate::load::X0 } else { NONE }, home: NONE, up: Default::default(), x: Box::new(X::new(g)), hy: Default::default(), module: 0, self_ty: NONE, b: Body::default(), ret: 0, lt: Default::default(), ltps: Default::default(), kept: vec![], ltl: vec![], vars: vec![], scope: vec![0; *g.nsym + 1], undo: vec![], pls: vec![], loopstack: vec![], cx: vec![], args: vec![],
             cur: u32::MAX, asked: Default::default(), fatv: vec![], rems: (vec![], false), wide: false, cread: false, unsz: false, thunk: false, relaxes: false, openp: 0, reached: [(0, 0, 0); 16], mrlx: None, pk: false, jl: vec![(0, 0)], astuple: false, gone: 0, elem1: 0, none: false, unal: vec![], argof: 0, argat: 0, argin: (0, 0), kpath: (0, 0), reps: vec![], anys: vec![], cargs: false,
-            impls: 0, hid: vec![], hidt: vec![], hiding: false, bare: false, hides: false, defs: vec![], known: vec![], al: 0, opqs: false, chain: (0, 0), held: vec![], unheld: Default::default(), apb: vec![],
+            impls: 0, hid: vec![], hidt: vec![], hiding: false, bare: false, sawown: false, hides: false, defs: vec![], known: vec![], al: 0, alw: 0, opqs: false, chain: (0, 0), held: vec![], unheld: Default::default(), apb: vec![],
             iconsts: vec![], early: vec![], roots: vec![], cpin: vec![], cmut: false, marks: vec![], cold: NONE, pn: vec![], pfi: 0,
             chk: vec![], eqp: NONE, uns: false, rawp: NONE, uasg: 0, ltat: 0, lits: vec![], neg: NONE, own: NONE, owna: 0,
             inbody: false, holes: false, trown: NONE, kb: (0, 0), pl: 0, wh: 0, supq: 0, scand: 0, cparq: vec![], spec: false,
@@ -1333,11 +1334,13 @@ impl<'g> Fx<'g> {
     /// Could both impls apply to one type?
     pub fn conflict(&mut self, a: &TImpl, b: &TImpl) -> bool {
         self.reset(); self.used = true; self.inbody = true; self.spec = true; self.coh = true; self.fuel = FUEL; self.p = a.tok;
+        if self.g.aliased.load(std::sync::atomic::Ordering::Relaxed) { self.any_alias(); }
         let (x, y) = (self.fresh(a.np), self.fresh(b.np));
         let (s, t) = (self.inst(a.args, x), self.inst(b.args, y));
         self.unify(s, t) && ![(a, x), (b, y)].iter().any(|(m, gv)| (0..m.np).any(|i| { let t = self.ltl[(gv + i) as usize]; (i > 63 || m.rlx >> i & 1 == 0) && self.unsized_(t) || self.endless(t, 0) })) && [false, true].iter().all(|auto| [(a, x), (b, y)].iter().all(|(m, gv)| self.g.bounds.slice(m.b0 as usize, m.nb as usize).iter().all(|b| self.g.is_auto(b.tr) != *auto || { let a = self.inst(b.args, *gv); self.may(b.tr, a, 1) }))) && {
             // Auto traits came last: they look into types that the other bounds may rule out.
-            let l = [(a, x), (b, y)].iter().flat_map(|(m, gv)| self.g.bounds.slice(m.b0 as usize, m.nb as usize).iter().map(|b| (b.tr, b.args, *gv)).collect::<Vec<_>>()).map(|(tr, t, gv)| (tr, self.inst(t, gv))).collect();
+            let l = [(a, x), (b, y)].iter().flat_map(|(m, gv)| self.g.bounds.slice(m.b0 as usize, m.nb as usize).iter().map(|b| (b.tr, b.args, *gv)).collect::<Vec<_>>()).map(|(tr, t, gv)| (tr, self.inst(t, gv))).collect::<Vec<_>>();
+            let l = if self.hid.is_empty() { l } else { [l, self.alias_bounds()].concat() };
             self.together(l)
         }
     }
@@ -2359,14 +2362,18 @@ impl<'g> Fx<'g> {
         let ty = self.sh(ty);
         if self.pk { let r = self.fplace1(ty, p, off, fi); self.in_packed((p, off), ty, (r.1, r.2), r.0); if self.dr { self.note_field((p, off), ty, fi, r.0, (r.1, r.2)); } return r; }
         if self.dr { let r = self.fplace1(ty, p, off, fi); self.note_field((p, off), ty, fi, r.0, (r.1, r.2)); return r; }
-        if ty & LOCAL == 0 && !matches!(self.g.tys[ty as usize], Tk::App(..)) { return (self.plain_ty(f.ty), p, off + f.off); }
+        if ty & LOCAL == 0 && self.g.plain(ty) && !matches!(self.g.tys[ty as usize], Tk::App(..)) { return (self.plain_ty(f.ty), p, off + f.off); }
         self.fplace1(ty, p, off, fi)
     }
+    /// The same in a type with one of `impl Trait` in it, whose layout is not known.
+    #[cold]
+    fn unlaid(&mut self, ty: Ty, p: Ref, off: u32, fi: u32) -> (Ty, Ref, u32) { let q = self.addr(p, off); (self.plain_ty(self.g.fields[fi as usize].ty), self.e1(op::FIELD, ty, q, fi), 0) }
     #[inline]
     pub(crate) fn fplace1(&mut self, ty: Ty, p: Ref, off: u32, fi: u32) -> (Ty, Ref, u32) {
         let f = self.g.fields[fi as usize];
-        if ty & LOCAL == 0 && !matches!(self.g.tys[ty as usize], Tk::App(..)) { return (self.plain_ty(f.ty), p, off + f.off); }
+        if ty & LOCAL == 0 && self.g.plain(ty) && !matches!(self.g.tys[ty as usize], Tk::App(..)) { return (self.plain_ty(f.ty), p, off + f.off); }
         if ty & LOCAL == 0 && self.g.canon(ty) { let q = self.addr(p, off); return (self.nz(f.ty), self.e1(op::FIELD, ty, q, fi), 0); }
+        if ty & LOCAL == 0 && !matches!(self.g.tys[ty as usize], Tk::App(..)) { return self.unlaid(ty, p, off, fi); }
         let gv = self.app_args(ty);
         let fty = self.inst(f.ty, gv);
         let n = self.norm(ty, false);
@@ -4932,7 +4939,7 @@ impl<'g> Fx<'g> {
     pub(super) fn field_tok(&self) -> u32 { if self.g.tok(self.p - 1) == k::COLON { self.p - 2 } else if self.p >= self.sited { self.p - 1 } else { self.p } }
     /// Same for field `fi` of a value of type `ty` being built at `ds`.
     fn finit(&mut self, ty: Ty, ds: Dst, fi: u32) {
-        if self.adt_of(ty).is_some_and(|a| self.g.adts[a as usize].np == 0) { let f = self.g.fields[fi as usize]; self.see_field(&f, self.field_tok()); let t = self.plain_ty(f.ty); self.init(t, Dst { p: ds.p, off: ds.off + f.off }); if self.dr { self.part(f.ty, ds.p, ds.off + f.off); } return; }
+        if self.adt_of(ty).is_some_and(|a| self.g.adts[a as usize].np == 0) { let f = self.g.fields[fi as usize]; self.see_field(&f, self.field_tok()); let t = self.plain_ty(f.ty); if !self.g.plain(ty) { let (_, p, off) = self.unlaid(ty, ds.p, ds.off, fi); self.init(t, Dst { p, off }); if self.dr { self.part(f.ty, p, off); } return; } self.init(t, Dst { p: ds.p, off: ds.off + f.off }); if self.dr { self.part(f.ty, ds.p, ds.off + f.off); } return; }
         // The offset may depend on what this very expression infers, so evaluate first.
         let f = self.g.fields[fi as usize];
         self.see_field(&f, self.field_tok());
@@ -6304,10 +6311,11 @@ impl<'g> Fx<'g> {
         let al = self.g.aliases[a];
         (self.p, self.module, self.self_ty) = (al.tok, al.module, NONE);
         self.unscope();
-        let old = (self.impls, self.al);
+        let old = (self.impls, self.al, self.alw);
         (self.impls, self.al) = (if crate::inside() || self.has_feat(crate::mac::TAIT) { opaque::RET | opaque::ALI } else { 0 }, opaque::ALIAS);
+        self.alw = if al.gt != 0 { a as u32 + 1 } else { 0 };
         let t = self.read_alias1(al);
-        (self.impls, self.al) = old;
+        (self.impls, self.al, self.alw) = old;
         t
     }
     fn read_alias1(&mut self, al: Alias) -> Ty {
