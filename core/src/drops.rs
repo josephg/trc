@@ -77,7 +77,7 @@ impl Fx<'_> {
     fn nd1(&self, t: Ty) -> bool {
         let t = self.sh(t);
         if mods(t) != 0 || t < t::NPRIM { return false; }
-        if t & LOCAL == 0 && !self.g.hasc(t) { return match self.g.nd(t) { 0 => false, 1 => self.builtin(COPY, t) != 2, _ => true }; }
+        if t & LOCAL == 0 && !self.g.hasc(t) { return match self.g.nd(t) { 0 => false, 1 => self.builtin(COPY, t) != 2 && self.nd_open(t), _ => true }; }
         let any = |s: u32, n: u32| (0..n).any(|i| self.nd(self.telem(t, s, i)));
         match self.lk(t) {
             Lt::Var => true, Lt::Opq(..) => self.builtin(COPY, t) != 2,
@@ -87,6 +87,11 @@ impl Fx<'_> {
             Lt::Link(_) if t & LOCAL == 0 && matches!(self.g.tys[t as usize], Tk::Closure(..)) => if self.pclos.is_empty() { self.g.needs_drop(t) } else { self.clo_of(t).caps.iter().any(|c| self.nd(*c)) },
             _ => false,
         }
+    }
+
+    /// Does a type that is not `Copy`, and needs drop only if a parameter does, have a part of which the bounds here do not say that it is `Copy`?
+    fn nd_open(&self, t: Ty) -> bool {
+        match self.g.tys[t as usize] { Tk::Array(e, _) => self.nd(e), Tk::Tuple(..) | Tk::Struct(_) | Tk::Enum(_) | Tk::App(..) => self.g.drop_fields(t).iter().any(|x| self.nd(x.2)), _ => true }
     }
 
     // ------------------------------------------------------------ paths

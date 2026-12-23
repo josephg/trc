@@ -1054,6 +1054,28 @@ impl<'g> Fx<'g> {
         let a = self.own_split(it, a).0;
         self.unproved(self.g.atys[it as usize].tr, a, tk)
     }
+    /// `prim` for the left operand of an operator.
+    #[inline]
+    fn prim_left(&mut self, t: Ty) -> bool { self.prim(t) && !(t & LOCAL != 0 && !self.pending.is_empty() && !self.env.is_empty() && self.is_var(t) && self.agree(t)) }
+    /// Does `v`, the type of the left operand of an operator, turn out to be known by that?
+    #[cold]
+    fn agree(&mut self, v: Ty) -> bool {
+        let v = self.sh(v);
+        let hit = self.pending.iter().find_map(|o| if o.tr & BIND != 0 { let (a, x) = self.pair(o.args); let it = o.tr & !BIND; let y = &self.g.atys[it as usize]; if self.sh(x) == v && y.np == 0 { self.agreed(it, y.tr, a) } else { None } } else { None });
+        hit.is_some_and(|t| self.unify(v, t))
+    }
+    /// The associated type `it`, if several of the bounds here may be meant which all say the same of it, as of `T: Shl<i32, Output = T> + Shl<u32, Output = T>`.
+    #[cold]
+    fn agreed(&self, it: u32, tr: u32, ta: Ty) -> Option<Ty> {
+        if self.is_var(self.trself(tr, ta)) { return None; }
+        let mut r = NONE;
+        for b in self.env.iter().filter(|b| b.tr == tr && self.same(b.args, ta) != 0) {
+            let t = self.env.iter().find_map(|x| if x.tr == BIND | it { let (x, t) = self.pair(x.args); (x == b.args).then_some(t) } else { None })?;
+            if t & LOCAL != 0 || r != NONE && r != t { return None; }
+            r = t;
+        }
+        (r != NONE).then_some(r)
+    }
     #[cold]
     fn unproved(&self, tr: u32, a: Ty, tk: u32) -> ! { let g = self.g; fail(tk, if a & LOCAL == 0 { g.unmet(tr, a) } else { format!("the trait bound `{}: {}` is not satisfied", self.tn(self.trself(tr, a)), g.name(g.traits[tr as usize].name)) }) }
     /// `None`: inference must get further first.
@@ -2578,7 +2600,7 @@ impl<'g> Fx<'g> {
         if from & LOCAL != 0 && mods(from) == 0 { if let Lt::IntVar = self.lk(from) { // A constant takes the target type; a variable keeps its own, which is still open.
             if let S(r) = e.v() { if let Some(v) = self.b.cval(r) { if is_int(to) || to == t::CHAR || mods(to) != 0 && self.cls(to) != Cls::Fat { let kd = if to == t::CHAR { self.must(t::U8, from); self.g.layout(t::U8).kind } else { self.kind(to) }; if is_int(to) { self.must(to, from); } return E::new(to, S(self.imm(wrap(v, kd)))); } } }
             if to == t::CHAR { self.must(t::U8, from); }
-            if is_int(to) { let S(r) = e.v() else { return e.typed(to) }; return E::new(to, S(self.e1(op::CAST, to, r, from))); }
+            if is_int(to) || mods(to) != 0 && self.der(to).0 >= CPTR && self.cls(to) != Cls::Fat { let S(r) = e.v() else { return e.typed(to) }; return E::new(to, S(self.e1(op::CAST, to, r, from))); }
         } }
         let (fp, tp) = (mods(from) != 0, mods(to) != 0);
         let ok = if fp && tp {
@@ -2674,7 +2696,7 @@ impl<'g> Fx<'g> {
         let clean = self.pos() == n0;
         self.p += 1;
         let at = self.p;
-        if t != k::EQ && self.on() && !self.prim(lty) { return self.over_assign(t, e); }
+        if t != k::EQ && self.on() && !self.prim_left(lty) { return self.over_assign(t, e); }
         let mut path = if DR { self.path_at(e) } else { NONE };
         if !clean && DR { self.forget(d0.0); self.trim_recs(d0.1); self.trim_paths(n0); let n = self.b.ndrops - d0.2; self.b.ndrops -= n; self.b.ncalls -= n; }
         if !clean { self.whalf.0 = NOREF; self.b.cut(n0); self.b.extra.truncate(x0); self.block_start = bs; self.dead = dead; self.last_call = self.last_call.min(n0); self.last_side = self.last_side.min(n0); if self.incl { self.trim(n0); } }
@@ -2768,7 +2790,7 @@ impl<'g> Fx<'g> {
                     // See `mac::PRELUDE`.
                     let late = self.t() == odd::TRAP && self.peek(1) == odd::TRAP;
                     if late { self.p += 2; }
-                    if self.on() && !self.prim(l.ty()) { l = self.over_cmp(t, l, late); continue; }
+                    if self.on() && !self.prim_left(l.ty()) { l = self.over_cmp(t, l, late); continue; }
                     let place = l;
                     l = self.rv(l);
                     if let M(..) = l.v() { l = self.known(l); }
@@ -2800,7 +2822,7 @@ impl<'g> Fx<'g> {
                 _ => {
                     l = self.rv(l);
                     if let M(..) = l.v() { l = self.known(l); }
-                    let own = self.on() && !self.prim(l.ty());
+                    let own = self.on() && !self.prim_left(l.ty());
                     if own { l = self.over_left(l); }
                     let (t0, hints) = (self.pos(), self.hinted);
                     let r = self.binary1::<DR>(pr + 1, if own || pr == 7 || self.strict || self.on() && self.is_blocklike(self.p) { NONE } else if self.sh(l.ty()) == t::NEVER { want } else { l.ty() }, ND);
@@ -2825,7 +2847,7 @@ impl<'g> Fx<'g> {
                 let lit = self.under_minus(tk);
                 let e = self.unary::<DR>(want, ND);
                 let e = if self.sh(e.ty()) == t::NEVER { self.coerce(e, want) } else { e };
-                if self.on() && !self.prim(e.ty()) { return self.over_un(La::NEG, e); }
+                if self.on() && !self.prim_left(e.ty()) { return self.over_un(La::NEG, e); }
                 self.need_num(e.ty(), true);
                 self.negs.push((e.ty(), tk));
                 if self.wide(e.ty()) { let e = self.rv(e); return self.wneg(e, lit); }
@@ -2846,7 +2868,7 @@ impl<'g> Fx<'g> {
                 let e = self.pre(e);
                 if self.sh(e.ty()) == t::NEVER { return e; }
                 if self.sh(e.ty()) == t::BOOL { let J(c, l) = self.boolv(e) else { unreachable!() }; let (t, f) = self.jl[l as usize]; let c = self.not(c); return E::new(t::BOOL, if l == 0 { S(c) } else { self.pend(c, f, t) }); }
-                if self.on() && !self.prim(e.ty()) { return self.over_un(La::NOT, e); }
+                if self.on() && !self.prim_left(e.ty()) { return self.over_un(La::NOT, e); }
                 self.need_num(e.ty(), false);
                 if self.wide(e.ty()) { return self.wnot(e); }
                 let a = self.s(e);
@@ -5148,11 +5170,11 @@ impl<'g> Fx<'g> {
                 let (w, d) = if !last { (NONE, ND) } else if want == t::UNIT { (want, ND) } else { (want, dst) };
                 let mut e = self.primary(w, d);
                 if self.t() == k::DOT || self.t() == odd::QUEST { e = self.postfix::<DR>(e, NONE); e = self.binary_since::<DR>(e, 1, w, s0); if self.t() & 63 == k::EQ { self.err("unsupported assignment form"); } } else {
-                    if self.p == end { if up != 0 && self.stmt_value::<DR>(e) { continue; } r = e; tail = true; tk = at; break; }
+                    if self.p == end { if up != 0 && self.stmt_value::<DR>(e, up) { continue; } r = e; tail = true; tk = at; break; }
                     if self.t() != k::SEMI { let ty = self.sh(e.ty()); if ty != t::UNIT && ty != t::NEVER { let m = format!("expected `()`, found `{}`", self.tn(ty)); self.err(m); } continue; }
                     self.p += 1; self.discard::<DR>(e); continue;
                 }
-                if self.p == end { if up != 0 && self.stmt_value::<DR>(e) { continue; } r = e; tail = true; tk = at; break; }
+                if self.p == end { if up != 0 && self.stmt_value::<DR>(e, up) { continue; } r = e; tail = true; tk = at; break; }
                 self.want(k::SEMI, "`;`"); self.discard::<DR>(e); continue;
             }
             // A call, or a path to one: core has macros, so there always are some.
@@ -5167,7 +5189,7 @@ impl<'g> Fx<'g> {
             let is_tail = want != NONE && want != t::UNIT || dst.p != NOREF;
             let is_tail = is_tail && self.is_tail(end);
             let e = if is_tail { self.expr1::<DR>(want, dst) } else { self.expr1::<DR>(NONE, ND) };
-            if self.p == end { if up != 0 && self.stmt_value::<DR>(e) { continue; } r = e; tail = true; tk = at; break; }
+            if self.p == end { if up != 0 && self.stmt_value::<DR>(e, up) { continue; } r = e; tail = true; tk = at; break; }
             self.want(k::SEMI, "`;` or `}`");
             self.discard::<DR>(e);
         }
