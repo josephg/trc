@@ -2551,7 +2551,7 @@ impl<'g> Fx<'g> {
                     let t0 = self.pos();
                     let r = self.binary1::<DR>(4, l.ty(), ND);
                     if late { l = self.reread(place, l, t0); }
-                    if self.on() && !self.prim(r.ty()) && !self.is_var(r.ty()) && mods(self.sh(l.ty())) == 0 && !matches!(self.lk_any(l.ty()), Lt::FnPtr(_)) { let r = self.rv(r); self.hzv(l.v(), t0); l = self.cmp_places((t - k::EQEQ) as u8 + op::EQ, l, r); continue; }
+                    if self.on() && !self.prim(r.ty()) && !self.is_var(r.ty()) && mods(self.sh(l.ty())) == 0 && !matches!(self.lk_any(l.ty()), Lt::FnPtr(_)) { let r = self.rv(r); if late { self.oblige(self.lang(La::DEBUG), r.ty(), self.p - 1); } self.hzv(l.v(), t0); l = self.cmp_places((t - k::EQEQ) as u8 + op::EQ, l, r); continue; }
                     let r = if self.sh(r.ty()) == t::NEVER || l.ty() >= t::NPRIM && { let t = self.sh(l.ty()); if mods(t) != 0 { self.der(t).0 >= CPTR } else { matches!(self.lk_any(t), Lt::FnPtr(_)) } } { self.coerce(r, l.ty()) } else { r };
                     if l.ty() & LOCAL != 0 && self.is_var(l.ty()) { let r = self.rv(r); self.hzv(l.v(), t0); l = self.open_op((t - k::EQEQ) as u8 + op::EQ, l, r); continue; }
                     self.must(l.ty(), r.ty());
@@ -2696,7 +2696,7 @@ impl<'g> Fx<'g> {
                 let (want, dst) = if dst.p != NOREF || want != NONE { if self.reshaped(want) || self.lone() { (NONE, ND) } else if dst.p != NOREF && want != NONE && self.prim(want) { (want, ND) } else { (want, dst) } } else { (want, dst) };
                 if !DR { let e = self.primary(want, dst); return self.postfix::<DR>(e, whole); }
                 let (ext, under) = (std::mem::take(&mut self.d.ext), std::mem::take(&mut self.d.under));
-                if ext || under { let more = self.more(); let t = self.t() & 63; (self.d.ext, self.d.under) = (ext && !more && (matches!(t, k::IDENT | k::LT | k::SHL | k::LP | k::LB | k::LC | k::MACID | k::NTO) || t == k::LIFE && self.peek(2) & 63 == k::LC || t == k::KW && !matches!(self.t() >> 6, s::MOVE | s::LOOP | s::WHILE | s::FOR | s::BREAK | s::RETURN | s::CONTINUE)), under && matches!(t, k::LP | k::MACID | k::NTO) && !more); }
+                if ext || under { let more = self.more(); let t = self.t() & 63; (self.d.ext, self.d.under) = (ext && !more && (matches!(t, k::IDENT | k::LT | k::SHL | k::LP | k::LB | k::LC | k::MACID | k::NTO) || t == k::ODD || t == k::LIFE && self.peek(2) & 63 == k::LC || t == k::KW && !matches!(self.t() >> 6, s::MOVE | s::LOOP | s::WHILE | s::FOR | s::BREAK | s::RETURN | s::CONTINUE)), under && matches!(t, k::LP | k::MACID | k::NTO) && !more); }
                 let e = self.primary(want, dst);
                 if DR { self.d.extm = under; }
                 let e = self.postfix::<DR>(e, whole);

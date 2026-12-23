@@ -101,6 +101,8 @@ impl<'g> Fx<'g> {
         let own = tag || mods(lt) != 0 || lt < t::NPRIM || self.adt_of(lt).is_none() || { let a = self.tuple(&[lt, lt]); let tr = self.lang(if o <= op::NE { La::EQ } else { La::PARTIAL_ORD }); self.fuel = FUEL; self.may(tr, a, 1) };
         let r = self.binary(4, if own { lt } else { NONE }, ND);
         let r = if own && self.sh(r.ty()) == t::NEVER { self.coerce(r, lt) } else { r };
+        // `assert_eq!` would print them.
+        if late { let d = self.lang(La::DEBUG); self.oblige(d, lt, self.p - 1); self.oblige(d, r.ty(), self.p - 1); }
         // Only of raw pointers does `==` alone take the values; all others are borrowed.
         if tag || mods(lt) != 0 && (late || self.der(lt).0 <= MUTREF) { l = self.reread(place, l, t0); }
         if tag && self.unify(lt, r.ty()) { let b = self.s(r); let a = self.s(l); self.hz(a, t0); return E::new(t::BOOL, S(self.bin(o, lt, a, b))); }

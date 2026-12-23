@@ -255,10 +255,11 @@ impl Fx<'_> {
         self.core_fn(ty, "panic_fmt", base, ND);
     }
     /// The argument at the cursor, as if behind `&`.
-    fn fmt_arg(&mut self, ext: bool, make: bool) -> (Ty, Ref) {
+    fn fmt_arg(&mut self, ext: bool, make: bool) -> (Ty, Ref) { let r = self.fmt_arg1(ext, make); self.d.extm = false; r }
+    fn fmt_arg1(&mut self, ext: bool, make: bool) -> (Ty, Ref) {
         (self.d.ext, self.d.under) = (ext, ext);
         let e = self.expr(NONE, ND);
-        (self.d.ext, self.d.under) = (false, false);
+        (self.d.ext, self.d.under, self.d.extm) = (false, false, ext);
         let ty = self.sh(e.ty());
         if ty == t::NEVER { return (ty, self.imm(0)); }
         // Nobody reads it.
