@@ -56,6 +56,7 @@ pub struct Drops {
     /// How to get from the variable to the path of each captured value.
     pub chains: Vec<Vec<(u32, Ty)>>,
 }
+impl Drops { /** The values that are due, and their places if it is not certain that they are used. */ pub fn owed(&self) -> impl Iterator<Item = (Ty, V)> + '_ { self.sch.iter().filter(|s| s.ty != NONE).map(|s| (s.ty, if s.own == Own::Part { Unit } else { L(s.p, s.off) })) } }
 /// `Drops::tail` in the last expression of a labelled block before edition 2024.
 pub const LABT: u32 = 1 << 30;
 const LIVE_IN: u32 = 1; // `Path::fld` of a root: there from the start
@@ -200,6 +201,8 @@ impl Fx<'_> {
         let r = self.raw(op::DROP, x, ty, a, path);
         self.last_call = r; self.last_side = self.pos();
     }
+    /// The same at once, for all of it.
+    pub(super) fn drop_now(&mut self, ty: Ty, p: Ref) { self.drop_at(ty, p, 0, NONE, 0); }
     fn drop_due(&mut self, s: Sch) {
         if self.dead || s.own != Own::Env && !self.nd(s.ty) { return; }
         self.drop_at(s.ty, s.p, s.off, s.path, 0);
@@ -211,7 +214,7 @@ impl Fx<'_> {
     /// The same, except for what is above `n`.
     #[inline(never)]
     pub(super) fn leave_to(&mut self, m: usize, n: usize) {
-        for i in (m..n).rev() { let s = self.d.sch[i]; if s.lim > m as u32 { self.drop_due(s); } }
+        for i in (m..n).rev() { let s = self.d.sch[i]; if s.lim > m as u32 { self.drop_due(s); if self.coro.out != NONE { self.out_of_scope(L(s.p, 0)); } } }
         let mut i = 0;
         self.d.sch.retain(|s| { i += 1; i <= m || i > n || s.lim <= m as u32 });
     }
@@ -244,15 +247,17 @@ impl Fx<'_> {
     fn declare1(&mut self, ty: Ty, v: V, init: bool) {
         let p = match v { L(p, 0) => p, Var(l) => mk(ADDR, l), _ => return };
         if !self.nd(ty) { return; }
-        let path = self.root(p, ty, 0);
-        if init { self.ev(op::INITP, path, 0); } else { self.ev(op::MOVEP, path, NONE); }
+        // An argument of an `async fn` is owned by the future, up to here.
+        let held = if self.coro.out != NONE && rk(p) == TMP { self.path_of(p, 0, ty) } else { NONE };
+        let path = if held != NONE { held } else { self.root(p, ty, 0) };
+        if held != NONE { self.d.moves += 1; } else if init { self.ev(op::INITP, path, 0); } else { self.ev(op::MOVEP, path, NONE); }
         self.d.sch.push(Sch { ty, p, off: 0, path, lim: u32::MAX, tail: u32::MAX, own: Own::Value, cond: false, out: 0 });
     }
     /// A value in flight at `p + off`, until `land` or `take_arg`.
     #[inline]
     pub(super) fn part(&mut self, ty: Ty, p: Ref, off: u32) { if ty >= t::NPRIM && mods(ty) == 0 { self.part1(ty, p, off); } }
     #[inline(never)]
-    fn part1(&mut self, ty: Ty, p: Ref, off: u32) { if self.nd(ty) { self.d.sch.push(Sch { ty, p, off, path: NONE, lim: u32::MAX, tail: u32::MAX, own: Own::Part, cond: false, out: 0 }); } }
+    fn part1(&mut self, ty: Ty, p: Ref, off: u32) { if self.nd(ty) || self.coro.out != NONE { self.d.sch.push(Sch { ty, p, off, path: NONE, lim: u32::MAX, tail: u32::MAX, own: Own::Part, cond: false, out: 0 }); } }
     #[inline]
     pub(super) fn land(&mut self, m: usize) { if self.due() > m { let mut i = 0; self.d.sch.retain(|s| { i += 1; i <= m || s.own != Own::Part }); } }
     #[inline(never)]
@@ -445,11 +450,17 @@ impl Fx<'_> {
     }
     /// Path `own[k]` is what capture `k` holds by value: a part of the closure, whose type is `clo`.
     pub(super) fn end_env(&mut self, own: &[u32], ways: Vec<Vec<(u32, Ty)>>, clo: Ty, kind: u8) {
+        // A future owns what it holds.
+        let kind = if self.coro.out != NONE { 1 } else { kind };
         self.d.chains = ways;
         for (k, &q) in own.iter().enumerate() { if q != NONE { let x = &mut self.b.paths[q as usize]; (x.par, x.fld) = (0, k as u32); } }
         self.b.paths[0].ty = clo;
         for i in 0..self.b.insts.len() { let x = &mut self.b.insts[i]; if x.op == op::DROP && x.ty == NONE { if kind == 1 { x.ty = clo; } else { *x = Inst { op: op::NOP, uses: 0, x: 0, ty: 0, a: 0, b: 0 }; self.b.ncalls -= 1; self.b.ndrops -= 1; } } }
     }
+    /// The value of type `ty` in local `p` is there up to the end of the scope.
+    pub(super) fn owe(&mut self, ty: Ty, p: Ref) { if self.nd(ty) { self.d.sch.push(Sch { ty, p, off: 0, path: NONE, lim: u32::MAX, tail: u32::MAX, own: Own::Value, cond: false, out: 0 }); } }
+    /// `f`, for which nothing is due.
+    pub(super) fn unowing(&mut self, f: impl FnOnce(&mut Self)) { let l = std::mem::take(&mut self.d.sch); f(self); self.d.sch = l; }
     /// After a call by value of the callable at `p`: only an instance knows if the closure has dropped what it holds.
     pub(super) fn drop_callee(&mut self, ty: Ty, p: Ref) { if self.nd(ty) { self.drop_at(ty, p, 0, NONE, DF_ONCE); } }
 
@@ -481,7 +492,7 @@ impl Fx<'_> {
         let mut below = |q: u32, f: &mut dyn FnMut(u32)| { todo.push(q); while let Some(q) = todo.pop() { f(q); let mut c = first[q as usize]; while c != NONE { todo.push(c); c = next[c as usize]; } } };
         let mut entry = vec![0u64; 2 * w];
         for q in 0..np as u32 { let x = b.paths[q as usize]; let on = if x.par == NONE { x.fld == LIVE_IN } else { has(&entry, x.par) }; set(&mut entry[..w], q, on); set(&mut entry[w..], q, !on); }
-        let evs: Vec<u32> = (0..b.insts.len() as u32).filter(|&i| matches!(b.insts[i as usize].op, op::LABEL | op::JMP | op::BRT | op::BRF | op::RET | op::RETG | op::TRAP | op::INITP | op::MOVEP | op::VARP | op::DROP)).collect();
+        let evs: Vec<u32> = (0..b.insts.len() as u32).filter(|&i| matches!(b.insts[i as usize].op, op::LABEL | op::JMP | op::BRT | op::BRF | op::YIELD | op::RET | op::RETG | op::TRAP | op::INITP | op::MOVEP | op::VARP | op::DROP)).collect();
         let label = |b: &Body, mut l: u32| { while b.labels[l as usize].alias != 0 { l = b.labels[l as usize].alias; } l as usize };
         let mut at = vec![0u64; 2 * w * b.labels.len()];
         let mut reached = vec![false; b.labels.len()];
@@ -499,7 +510,7 @@ impl Fx<'_> {
                 match x.op {
                     op::LABEL => { let l = label(b, x.a); if live { join(&mut at, &mut reached, l, &cur); } seen[l] = true; live = reached[l]; cur.copy_from_slice(&at[2 * w * l..2 * w * (l + 1)]); }
                     _ if !live => { if last && x.op == op::DROP { late.push((i, NONE)); } }
-                    op::JMP | op::BRT | op::BRF => { let l = label(b, if x.op == op::JMP { x.a } else { x.b }); if join(&mut at, &mut reached, l, &cur) && seen[l] { again = true; } live = x.op != op::JMP; }
+                    op::JMP | op::BRT | op::BRF | op::YIELD => { let l = label(b, if matches!(x.op, op::JMP | op::YIELD) { x.a } else { x.b }); if join(&mut at, &mut reached, l, &cur) && seen[l] { again = true; } live = x.op != op::JMP; }
                     op::RET | op::RETG | op::TRAP => live = false,
                     op::INITP => { let (a, u) = cur.split_at_mut(w); below(x.a, &mut |q| { set(a, q, true); set(u, q, false); }); }
                     op::VARP => {

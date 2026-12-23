@@ -453,7 +453,7 @@ impl Wasm {
             if l.end == 0 && l.weight == 0 && !pair { self.home[i] = i32::MAX; continue; }
             let k = &mut self.kinds[i];
             if *k == 0 { *k = g.pk; }
-            if l.flags & DFLAG != 0 { *k = 8; if !g.needs_drop(res(g, b.ltres, l.ty)) { self.home[i] = i32::MAX; continue; } }
+            if l.flags & DFLAG != 0 { *k = 8; if l.ty != NONE && !g.needs_drop(res(g, b.ltres, l.ty)) { self.home[i] = i32::MAX; continue; } }
             else if l.flags & MEM != 0 || pair {
                 let lay = if l.ty == NONE { Layout { size: g.pw, align: g.pw as u8, kind: g.pk } } else { g.layout(res(g, b.ltres, l.ty)) };
                 let al = lay.align as u32;
