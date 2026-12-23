@@ -914,6 +914,7 @@ fn same_bounds(g: &'static G, fx: &mut fx::Fx, a: &Adt, im: &TImpl) {
 }
 /// Marks the names of core through which one gets at types that need drop: of these, and of fns and constants that have such a type somewhere in their
 /// own. Methods of these types and of traits for them are not among them, as one must have a value or the name first. Others that give one, as `to_vec`, are often names of other methods too: these get `DROPM`, and count when one is called, see `Fx::leads`.
+/// A type with only a private reference to one, as `Context` to a `Waker`, is not one: what its methods return is what counts.
 fn names_that_drop(g: &'static G) {
     fn within(g: &G, own: &[bool], items: &[bool], t: Ty) -> bool {
         let t = if mods(t) != 0 { t & glob::BASE } else { t };
@@ -935,7 +936,7 @@ fn names_that_drop(g: &'static G) {
         let mut more = false;
         for i in 0..g.adts.len() {
             let a = &g.adts[i];
-            if !own[i] && a.state == 2 && a.name != 0 && g.fields.slice(a.f0 as usize, a.nf as usize).iter().any(|f| within(g, &own, &items, f.ty)) { own[i] = true; more = true; }
+            if !own[i] && a.state == 2 && a.name != 0 && g.fields.slice(a.f0 as usize, a.nf as usize).iter().any(|f| !(is_ptr(f.ty) && f.vis & !glob::LEAK == a.module) && within(g, &own, &items, f.ty)) { own[i] = true; more = true; }
         }
         for m in g.timpls.slice(0, g.timpls.len()) {
             let t = &g.traits[m.tr as usize];

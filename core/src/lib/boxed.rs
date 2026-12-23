@@ -64,6 +64,7 @@ pub mod boxed {
         #[inline] pub fn leak<'a>(b: Self) -> &'a mut T where A: 'a { let b = ManuallyDrop::new(b); unsafe { &mut *b.0.as_ptr() } }
         #[inline] pub fn into_pin(boxed: Self) -> Pin<Self> where A: StaticAllocator { unsafe { Pin::new_unchecked(boxed) } }
     }
+    impl<T: ?Sized, A: Allocator> Box<T, A> { pub(crate) unsafe fn cast_unchecked<U>(b: Self) -> Box<U, A> { let (p, a) = Box::into_non_null_with_allocator(b); Box(p.cast(), a, PhantomData) } }
     impl<T: ?Sized + CloneToUninit> Box<T> {
         #[inline] pub fn clone_from_ref(src: &T) -> Box<T> { Box::clone_from_ref_in(src, Global) }
         #[inline] pub fn try_clone_from_ref(src: &T) -> Result<Box<T>, AllocError> { Box::try_clone_from_ref_in(src, Global) }
