@@ -1382,7 +1382,7 @@ impl Inl {
         if *crate::verify::ON { crate::verify::verify(g, &self.s.out.ir(), "after inlining"); }
     }
     /// Is there something in `b` that is dropped in a way this cannot deal with?
-    fn skips(&self, b: &Ir) -> bool { if self.opt.has(crate::opt::DROPS) { b.nodes.iter().any(|n| n.x & (N_ENV | N_STATE) != 0) } else { busy(self.g, b) } }
+    fn skips(&self, b: &Ir) -> bool { if self.opt.has(crate::opt::DROPS) && b.lib & crate::pre::CORO == 0 { b.nodes.iter().any(|n| n.x & (N_ENV | N_STATE) != 0) } else { busy(self.g, b) } }
     /// Is there anything in `b` that this could make better: a local in memory that could be split, a loop, or a call that could be taken in?
     fn worth(&mut self, b: &Ir) -> bool {
         let o = self.opt;

@@ -432,6 +432,7 @@ impl Fx<'_> {
             }
         }
         // ---- the new body
+        b.lib |= crate::pre::CORO;
         const NEW: u32 = 1 << 31;
         let env = mk(LOC, 0);
         let old = std::mem::take(&mut b.insts);
