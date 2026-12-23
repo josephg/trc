@@ -32,7 +32,7 @@ class Gen:
         if c == 'un': a, b = at('(*(unsafe { &*E.v }))'); return f'Un<{t}>', f'Un {{ v: ManuallyDrop::new({i}) }}', a, b
         if c == 'mu': a, b = at('(*(unsafe { &*E.as_ptr() }))'); return f'MaybeUninit<{t}>', f'MaybeUninit::new({i})', a, b
         w = {'md': 'ManuallyDrop', 'box': 'Box', 'rc': 'Rc', 'ref': ''}[c]; a, b = at('(*E)')
-        return (f"&'static {t}", f'Box::leak(Box::new({i}))', a, b) if c == 'ref' else (f'{w}<{t}>', f'{w}::new({i})', a, b)
+        return (f"&'static {t}", f'&*Box::leak(Box::new({i}))', a, b) if c == 'ref' else (f'{w}<{t}>', f'{w}::new({i})', a, b)
     def id(s, p): s.n += 1; return f'{p}{s.n}'
     # Each guard: its value, and the pointer that is valid behind it.
     G = {'i': ('v[i]', 'pi'), 'j': ('v[j]', 'pj'), 'sub': ('(a - b)', 'ps'), 'mul': ('(a * c)', 'pm'), 'add': ('(b + d)', 'pa'), 'div': ('(a / e)', 'pd'), 'opt': ('o.unwrap()', 'po')}
