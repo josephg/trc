@@ -207,7 +207,7 @@ pub fn attr(g: &G, p: u32, end: u32, r: &mut u32) {
         s::ALLOW | s::WARN | s::DENY | s::EXPECT => attr::lints(g, p, end),
         s::DOC => {}
         s::COLD | s::MUST_USE if p + 1 == end => {}
-        s::LANG if g.tok(p + 1) == k::EQ && g.tok(p + 2) & 63 == k::STR => { g.needs(p, LANGI); let l = str_bytes(g.lit(g.tok(p + 2) >> 6), 0); if let Some(i) = LANGS.iter().position(|x| x.as_bytes() == l) { *r |= (i as u32 + 1) << 16; } }
+        s::LANG if g.tok(p + 1) == k::EQ && g.tok(p + 2) & 63 == k::STR => { g.needs(p, LANGI); let l = str_bytes(g.lit(g.tok(p + 2) >> 6), 0); /* `eq` there is `PartialEq`, see `attr::other` */ if crate::inside() && l == b"eq" { return; } if let Some(i) = LANGS.iter().position(|x| x.as_bytes() == l) { *r |= (i as u32 + 1) << 16; } }
         s::FR_PATH => if *r & OFF == 0 { path_lit(g, p, end); },
         s::MACRO_USE => { if p + 1 != end { attr::macro_use(g, p, end); } *r |= USED; }
         s::MACRO_EXPORT => { if p + 1 != end && (g.tok(p + 1) & 63 != k::LP || !(p + 4 == end && g.name(g.tok(p + 2) >> 6) == "local_inner_macros") && g.syms.find("invalid_macro_export_arguments").is_none()) { attr::malformed(g, p, end); } *r |= EXPORTED; if p + 1 != end && g.tok(p + 1) & 63 == k::LP && g.name(g.tok(p + 2) >> 6) == "local_inner_macros" { *r |= crate::mac::LOCAL_INNER; } }

@@ -56,7 +56,7 @@ const CODEGEN: &str = "opt ar code-model codegen-units collapse-macro-debuginfo 
     linker-features linker-flavor linker-plugin-lto llvm-args lto metadata no-prepopulate-passes no-redzone no-stack-check no-vectorize-loops no-vectorize-slp opt-level overflow-checks panic \
     passes prefer-dynamic profile-generate profile-sample-use profile-use relocation-model relro-level remark rpath save-temps soft-float split-debuginfo strip symbol-mangling-version \
     target-cpu target-feature unsafe-allow-abi-mismatch";
-const USAGE: &str = "usage: derust INPUT.rs [-o OUTPUT] [--crate-type bin|lib] [--crate-name NAME] [--extern NAME=FILE] [--edition YEAR] [--target T] [--cfg X] [--emit link,metadata,dep-info] [--out-dir DIR] [-C metadata=X] [-C extra-filename=X] [-O | -C opt-level=N] [-C opt=+NAME,-NAME] [-C overflow-checks=on|off] [-C debug-assertions=on|off] [-C panic=abort|unwind|immediate-abort] [--test] [--print X] [--image FILE] [-j N] [--dep-info FILE] [--reproducible] [--no-panic-messages] [--no-precompiled] [--time]";
+const USAGE: &str = "usage: derust INPUT.rs [-o OUTPUT] [--crate-type bin|lib] [--crate-name NAME] [--extern NAME=FILE] [--edition YEAR] [--target T] [--cfg X] [--emit link,metadata,dep-info] [--out-dir DIR] [-C metadata=X] [-C extra-filename=X] [-O | -C opt-level=N] [-C opt=+NAME,-NAME] [-C overflow-checks=on|off] [-C debug-assertions=on|off] [-C panic=abort|unwind|immediate-abort] [--test] [--print X] [--std own|real] [--rust-src DIR] [--image FILE] [-j N] [--dep-info FILE] [--reproducible] [--no-panic-messages] [--no-precompiled] [--time]";
 /// Pretend to be this rustc.
 const VERSION: &str = "1.100.0";
 
@@ -135,7 +135,7 @@ pub fn parse(args: &[String]) -> Opts {
             let (n, v) = a.split_once('=').map_or((a, None), |(n, v)| (n, Some(v)));
             match n {
                 "--time" | "--map" | "--library" | "--routines" | "--reproducible" | "--no-panic-messages" | "--no-precompiled" | "--core" | "--no-core" | "--verbose" | "--version" | "--help" | "--test" => l.push((n, "")),
-                "--target" | "--cfg" | "--check-cfg" | "--dep-info" | "--reps" | "--crate-type" | "--crate-name" | "--extern" | "--edition" | "--emit" | "--out-dir" | "--codegen" | "--print" | "--error-format" | "--json" | "--cap-lints" | "--color" | "--diagnostic-width" | "--remap-path-prefix" | "--remap-path-scope" | "--image"
+                "--target" | "--cfg" | "--check-cfg" | "--dep-info" | "--reps" | "--crate-type" | "--crate-name" | "--extern" | "--edition" | "--emit" | "--out-dir" | "--codegen" | "--print" | "--error-format" | "--json" | "--cap-lints" | "--color" | "--diagnostic-width" | "--remap-path-prefix" | "--remap-path-scope" | "--image" | "--std" | "--rust-src"
                     | "--warn" | "--allow" | "--deny" | "--forbid" | "--force-warn" => l.push((if n == "--codegen" { "-C" } else { n }, v.unwrap_or_else(value))),
                 _ => bad(format!("unknown option `{a}`\n{USAGE}")),
             }
@@ -176,6 +176,8 @@ pub fn parse(args: &[String]) -> Opts {
     let dir = last("--out-dir").map_or(String::new(), |d| format!("{}/", d.trim_end_matches('/')));
     if has("--print") {
         let asserts = all("-C").iter().rev().find_map(|x| x.strip_prefix("debug-assertions")).is_none_or(|v| !matches!(v, "=off" | "=no" | "=n" | "=false"));
+        // For tools/realstd.sh.
+        if last("--print") == Some("std-sum") { println!("{:016x}", crate::realstd::sum(std::path::Path::new(last("--rust-src").unwrap_or(""))).unwrap_or(0)); std::process::exit(0); }
         for p in all("--print") { print(p, target, asserts, codegen("panic") == "unwind", &types, &format!("{name}{extra}")); }
         std::process::exit(0);
     }
@@ -204,6 +206,7 @@ pub fn parse(args: &[String]) -> Opts {
     let limit = |n: &str| all("-Z").iter().rev().find_map(|x| x.strip_prefix(n)?.strip_prefix('=')).map_or(crate::crowd::CROWD, |v| v.parse().unwrap_or_else(|_| bad(format!("`-Z {n}={v}` needs a number"))));
     let stem = format!("{dir}{}{name}{extra}", if lib { "lib" } else { "" });
     crate::INSIDE.store(has("--library"), std::sync::atomic::Ordering::Relaxed);
+    if let (true, Some(d)) = (has("--library"), last("--rust-src")) { crate::realstd::overlay(d, target); }
     let mut o = Opts {
         pre: !has("--no-precompiled") && (libopt || opt.on & !crate::opt::WRAP == crate::opt::Opt::level(true).on), libopt, opt, input: input.to_string(), target, time: has("--time"), map: has("--map"), routines: has("--routines"), repro: has("--reproducible"), unwind: codegen("panic") == "unwind", abort: !matches!(&codegen("panic")[..], "" | "unwind"), loud: !has("--no-panic-messages") && codegen("panic") != "immediate-abort",
         remap: { let l: Vec<(String, String)> = all("--remap-path-prefix").iter().map(|x| x.rsplit_once('=').map(|(a, b)| (a.into(), b.into())).unwrap_or_else(|| bad("`--remap-path-prefix` must contain `=` between FROM and TO".into()))).collect(); if last("--remap-path-scope").is_some_and(|s| !s.split(',').any(|x| matches!(x, "macro" | "object" | "all"))) { vec![] } else { l } }, threads: last("-j").map_or(0, |n| n.parse().unwrap_or_else(|_| bad("-j needs a number".into()))), reps: last("--reps").map_or(1, |n| n.parse().unwrap_or_else(|_| bad("--reps needs a number".into()))),
@@ -240,6 +243,12 @@ pub fn parse(args: &[String]) -> Opts {
             "dep-info" => o.dep = given.unwrap_or(format!("{dir}{}{extra}.d", o.name)),
             _ => bad(format!("`--emit {e}` is not supported")),
         }
+    }
+    match last("--std").unwrap_or("own") {
+        "own" => {}
+        "real" if has("--library") || has("--no-core") || has("--routines") => bad("`--std real` is for programs and their libraries".into()),
+        "real" => if o.base.is_none() { match crate::realstd::image(target, last("--rust-src")) { Ok(p) => o.base = Some(p), Err(e) => { error(&e, ""); std::process::exit(1) } } },
+        v => bad(format!("`--std {v}`: own or real")),
     }
     o.about = [&o.bin, &o.rlib, &o.rmeta].into_iter().find(|x| !x.is_empty()).cloned().unwrap_or_default();
     o

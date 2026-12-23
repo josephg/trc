@@ -141,7 +141,7 @@ langs! { SYNC "sync" MAYBE_UNINIT "maybe_uninit" UNSAFE_CELL "unsafe_cell" NON_N
   NEG "neg" NOT "not" INDEX "index" INDEX_MUT "index_mut" DEREF "deref" DEREF_MUT "deref_mut" EQ "partial_eq" PARTIAL_ORD "partial_ord" ITERATOR "iterator" INTO_ITER "into_iterator"
   FULL "RangeFull" RANGE "Range" FROM "RangeFrom" TO "RangeTo" INCL "RangeInclusive" TO_INCL "RangeToInclusive" ORDERING "Ordering" OPTION "Option" RESULT "Result" CFROM "From" TEQ "eq" ORD "Ord" HASH "Hash" DEFAULT "Default" DEBUG "Debug" MANUALLY "manually_drop"
   ASYNC_ONCE "async_fn_once" TCOPY "copy" TCLONE "clone" TDROP "drop" TFNONCE "fn_once" TFNMUT "fn_mut" TFN "fn" TSIZED "sized" FNPTR "fn_ptr_trait" UNSIZE "unsize" COERCE "coerce_unsized" DISPATCH "dispatch_from_dyn" LEGACY "legacy_receiver" TRANSMUTE "transmute_trait" STRUCTEQ "structural_peq" BOX "owned_box" BOXDROP "box_drop" PIN "pin" CSTR "CStr"
-  POINTEE "pointee_trait" DISCR "discriminant_kind" TUPLE "tuple_trait" DESTRUCT "destruct" DYNMETA "dyn_metadata" TRY "Try"
+  POINTEE "pointee_trait" DISCR "discriminant_kind" TUPLE "tuple_trait" DESTRUCT "destruct" DYNMETA "dyn_metadata" TRY "Try" PSIZED "pointee_sized" MSIZED "meta_sized"
   DISPLAY "Display" LOWER_HEX "LowerHex" UPPER_HEX "UpperHex" OCTAL "Octal" BINARY "Binary" LOWER_EXP "LowerExp" UPPER_EXP "UpperExp" POINTER "Pointer" ARGUMENTS "format_arguments" ARGUMENT "format_argument" FORMATTER "Formatter" FMT_ERROR "format_error" LOCATION "Location" TERMINATION "termination" EXIT_CODE "ExitCode" TESTS "tests"
   UNPIN "unpin" FUTURE "future_trait" INTO_FUTURE "into_future" POLL "Poll" CONTEXT "Context" RALLOC "rust_alloc" RDEALLOC "rust_dealloc" RREALLOC "rust_realloc" RZEROED "rust_alloc_zeroed" UNWSTART "unwind_start" UNWMAIN "unwind_main" UNWPERS "unwind_personality" UNWBEGIN "unwind_begin" UNWSAID "unwind_said" UNWDROP "unwind_drop" GLOBAL "global_alloc_ty" GALLOC "global_alloc" GDEALLOC "global_dealloc" GREALLOC "global_realloc" GZEROED "global_alloc_zeroed" }
 /// Traits that the text of core declares and the compiler knows by number, see `collect::adopt`.
@@ -380,7 +380,7 @@ pub struct G {
     pub hc: Phase<bool>,
     /// Traits and the aliases that stand for them.
     pub stands: Phase<Vec<(u32, u32)>>,
-    /// Per type: `nd` + 1, or 0 if not known yet. One atomic byte; workers that race write the same.
+    /// Per type: `nd` + 1, or 0 if not known yet, in the lowest two bits; above them the same for `has_glue` and `cells`. One atomic byte; workers that race write the same.
     pub nds: VArr<u8>,
     /// The same for `inner`.
     pub inners: VArr<u32>,
@@ -413,7 +413,7 @@ pub struct G {
     pub arena: VArr<u64>,
     pub clos: VArr<Clo>,
     /// Objects that stand for the code of a fn: (object, `Reloc::target`).
-    pub fnobjs: Mutex<(Vec<(u32, u32)>, HashMap<u32, u32>)>, // object and target; the way back
+    pub fnobjs: Mutex<(Vec<(u32, u32)>, HashMap<u32, u32, Bh>)>, // object and target; the way back
     /// Objects that stand for the slot where the loader puts the address of a static from an `extern` block, and that static.
     pub cells: Mutex<Vec<(u32, u32)>>,
     /// Declared intrinsics without a body, see `collect::intrinsics`, and whether there were some.
@@ -834,9 +834,10 @@ impl G {
     #[inline(never)]
     fn exploding(&self, n: usize) {
         if self.mac.limit.load(Relaxed) > 128 { return; }
-        let mut by: HashMap<u32, Vec<Ty>> = HashMap::new();
         let at = self.base.insts as usize;
-        for i in (at..at + n).filter(|i| self.inst_depth(*i).load(Acquire) != 0) { let x = &self.insts[i]; if x.f >= NBF { by.entry(x.f).or_default().push(x.args); } }
+        let all = || (at..at + n).filter(|i| self.inst_depth(*i).load(Acquire) != 0).map(|i| &self.insts[i]).filter(|x| x.f >= NBF);
+        let mut by: HashMap<u32, usize, Bh> = Default::default();
+        for x in all() { *by.entry(x.f).or_default() += 1; }
         fn levels(g: &G, t: Ty, on: &HashSet<Ty>, memo: &mut HashMap<Ty, u32>) -> u32 {
             let t = t & BASE;
             if t < t::NPRIM || t & LOCAL != 0 { return 0; }
@@ -850,10 +851,10 @@ impl G {
             memo.insert(t, r);
             r
         }
-        let mut by: Vec<_> = by.into_iter().collect();
-        by.sort_unstable_by_key(|x| x.0);
-        for (f, l) in by {
-            if l.len() < n / 16 { continue; }
+        let mut by: Vec<_> = by.into_iter().filter(|x| x.1 >= n / 16).map(|x| x.0).collect();
+        by.sort_unstable();
+        for f in by {
+            let l: Vec<Ty> = all().filter(|x| x.f == f).map(|x| x.args).collect();
             let on: HashSet<Ty> = l.iter().flat_map(|a| self.tuple_of(*a).iter().map(|t| t & BASE)).filter(|t| *t >= t::NPRIM).collect();
             let mut memo = HashMap::new();
             if l.iter().any(|a| levels(self, *a, &on, &mut memo) >= 8) { self.halt.store(true, Relaxed); fail(self.ftok(f), "reached the recursion limit while instantiating a generic function"); }
@@ -994,7 +995,7 @@ impl G {
     #[inline]
     pub fn nd(&self, t: Ty) -> u8 {
         if mods(t) != 0 || t < t::NPRIM { return 0; }
-        match unsafe { AtomicU8::from_ptr(self.nds.raw().add(t as usize)).load(Relaxed) } { 0 => self.find_nd(t), x => x - 1 }
+        match unsafe { AtomicU8::from_ptr(self.nds.raw().add(t as usize)).load(Relaxed) } & 3 { 0 => self.find_nd(t), x => x - 1 }
     }
     #[inline]
     pub fn needs_drop(&self, t: Ty) -> bool { self.nd(t) == 2 }
@@ -1015,7 +1016,15 @@ impl G {
         } };
         DEPTH.set(DEPTH.get() - 1);
         // A closure may hold an opaque type, which is known only later.
-        if r != 1 || self.hasp(t) { unsafe { AtomicU8::from_ptr(self.nds.raw().add(t as usize)).store(r + 1, Relaxed); } }
+        if r != 1 || self.hasp(t) { unsafe { AtomicU8::from_ptr(self.nds.raw().add(t as usize)).fetch_or(r + 1, Relaxed); } }
+        r
+    }
+    /// `f()`, which says something about type `t`, kept in the two bits of `nds` from `at` on; not while impls are read, nor what a closure or a parameter may change.
+    fn once(&self, t: Ty, at: u8, f: impl FnOnce() -> bool) -> bool {
+        let x = unsafe { AtomicU8::from_ptr(self.nds.raw().add(t as usize)) };
+        match x.load(Relaxed) >> at & 3 { 0 => {} n => return n == 2 }
+        let r = f();
+        if *self.ready >= 3 && !self.hasp(t) && !self.hasc(t) { x.fetch_or((1 + r as u8) << at, Relaxed); }
         r
     }
     /// The value of `op::SIZEOF`: `what` it asks about `t`, as in `intr`.
@@ -1046,7 +1055,7 @@ impl G {
     pub fn unlike(&self, a: Ty, b: Ty) -> String { format!("cannot transmute between types of different sizes, or dependently-sized types: `{}` and `{}`", self.tyname(a), self.tyname(b)) }
     /// `needs_drop` in a program where no drop does anything, see `drop_impl`.
     #[cold]
-    pub fn has_glue(&self, t: Ty) -> bool { mods(t) == 0 && t >= t::NPRIM && match self.tys[t as usize] { Tk::Array(e, n) => n != 0 && self.has_glue(e), Tk::App(a, ..) if a == self.lang[La::MANUALLY as usize] || a == self.lang[La::MAYBE_UNINIT as usize] => false, _ => self.adt(t).is_some_and(|a| a.drop != 0) || !self.parts(t, |t| self.has_glue(t)).is_empty() } }
+    pub fn has_glue(&self, t: Ty) -> bool { mods(t) == 0 && t >= t::NPRIM && match self.tys[t as usize] { Tk::Array(e, n) => n != 0 && self.has_glue(e), Tk::App(a, ..) if a == self.lang[La::MANUALLY as usize] || a == self.lang[La::MAYBE_UNINIT as usize] => false, _ => self.adt(t).is_some_and(|a| a.drop != 0) || self.once(t, 2, || !self.parts(t, |t| self.has_glue(t)).is_empty()) } }
     /// How the inherent method `f` takes `self`: 0 by value, else the kind of reference.
     #[inline]
     pub fn by(&self, f: &Func) -> u32 { let t = self.tylist[f.params as usize]; if mods(t) == 0 || t == f.self_ty { 0 } else { self.deref(t).0 } }
@@ -1065,7 +1074,7 @@ impl G {
             Tk::Param(_) | Tk::Proj(..) => true,
             Tk::Array(e, n) => n != 0 && self.cells(e),
             Tk::App(a, ..) if a == self.lang[La::UNSAFE_CELL as usize] => true,
-            Tk::Struct(_) | Tk::Enum(_) | Tk::App(..) | Tk::Tuple(..) | Tk::Closure(..) => !self.parts(t, |t| self.cells(t)).is_empty(),
+            Tk::Struct(_) | Tk::Enum(_) | Tk::App(..) | Tk::Tuple(..) | Tk::Closure(..) => self.once(t, 4, || !self.parts(t, |t| self.cells(t)).is_empty()),
             _ => false,
         }
     }
@@ -1672,6 +1681,11 @@ impl G {
     /// Has a value of this (global) type no size of its own?
     #[inline]
     pub fn no_size(&self, t: Ty) -> bool { t >= t::STR && mods(t) == 0 && self.tail(t) >= LEN_TAIL }
+    /// Does a bound begin at `q` that takes `Sized` away: `?Sized`, or one of the traits above it in the hierarchy, which only core and programs with a feature name?
+    pub fn relaxing(&self, q: u32) -> bool {
+        let t = self.tok(q);
+        t == crate::lex::odd::QUEST || t & 63 == k::IDENT && matches!(t >> 6, crate::lex::s::POINTEE_SIZED | crate::lex::s::META_SIZED) && (crate::inside() || !self.own(q) || self.syms.find("sized_hierarchy").is_some())
+    }
     /// What is at the end of values of the (global) type `t`, no pointer: `SIZED`, `LEN_TAIL`, `DYN_TAIL`, or `OPEN_TAIL` if that depends on an argument.
     #[inline]
     pub fn tail(&self, t: Ty) -> u8 { let c = unsafe { AtomicU8::from_ptr(self.tails.raw().add(t as usize)).load(Relaxed) }; if c != 0 { c } else { self.find_tail(t) } }

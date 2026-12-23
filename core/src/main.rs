@@ -1,4 +1,4 @@
-mod arm64; mod arrays; mod attr; mod cabi; mod ceval; mod cfg; mod cg; mod collect; mod crowd; mod elf; mod fx; mod glob; mod heap; mod image; mod imports; mod ir; mod layout; mod lex; mod life; mod link; mod load; mod mac; mod macho; mod objs; mod opt; mod opts; mod order; mod par; mod places; mod pm; mod pre; mod routines; mod sha; mod target; mod transmute; mod unicode; mod unwind; mod util; mod wasm; mod wasmlink; mod x64;
+mod arm64; mod arrays; mod attr; mod cabi; mod ceval; mod cfg; mod cg; mod collect; mod crowd; mod elf; mod fx; mod glob; mod heap; mod image; mod imports; mod ir; mod layout; mod lex; mod life; mod link; mod load; mod mac; mod macho; mod objs; mod opt; mod opts; mod order; mod par; mod places; mod pm; mod pre; mod realstd; mod routines; mod sha; mod target; mod transmute; mod unicode; mod unwind; mod util; mod wasm; mod wasmlink; mod x64;
 use cg::Gen;
 use glob::*;
 use image::{Crate, Image};
@@ -474,7 +474,7 @@ fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops
     let mut last = t0;
     macro_rules! mark { ($n:expr) => {{ let n = Instant::now(); marks.push(($n, (n - last).as_secs_f64() * 1e3)); last = n; }}; }
     // Read.
-    let (src, len) = match match &given { None => util::map_file(input, at.text, X0 as usize + mac::TEXT), Some(l) => Ok(util::copied(l[input], at.text, X0 as usize + mac::TEXT)) } { Ok(v) => v, Err(e) => { opts::error(&format!("{input}: {e}"), ""); return 1; } };
+    let (src, len) = match match &given { None => match realstd::patched(input) { None => util::map_file(input, at.text, X0 as usize + mac::TEXT), Some(t) => t.map(|t| util::copied(t, at.text, X0 as usize + mac::TEXT)) }, Some(l) => Ok(util::copied(l[input], at.text, X0 as usize + mac::TEXT)) } { Ok(v) => v, Err(e) => { opts::error(&format!("{input}: {e}"), ""); return 1; } };
     let more = threads == 0;
     // With several threads, symbols, types and tokens get their numbers and places by chance. Programs do not show it, but images do; and those that anybody may
     // make again must fit what stands on them.
@@ -819,12 +819,13 @@ pub fn trait_bounds(g: &G, i: usize) {
     let t = *g.traits.at(i);
     if t.state != 0 { return; }
     g.traits.at(i).state = 1;
-    let mut fx = fx::Fx::new(g);
+    let mut fx = ceval::evaluator(g);
+    (fx.rlx, fx.szd, fx.sized) = (0, 0, false); fx.implied.clear();
     fx.enter_trait(i as u32, &t);
     let mut l = vec![];
     let (t0, me) = (t, fx.identity(i as u32));
     fx.super_bounds(t.tok, &mut l);
-    if fx.rlx & 1 != 0 && !g.in_core(t.module) { fail(t.tok, "relaxed bounds are not permitted in the bounds of a trait or trait alias"); }
+    if fx.rlx & 1 != 0 && fx.relaxes && !g.in_core(t.module) { fail(t.tok, "relaxed bounds are not permitted in the bounds of a trait or trait alias"); }
     // Those on `Self` in a `where` are supertraits too.
     let (mut sup, rest): (Vec<Bound>, Vec<Bound>) = l.into_iter().partition(|b| g.bself(b) == t::PARAM0);
     let ns = sup.len() as u32;
@@ -849,7 +850,7 @@ pub fn trait_bounds(g: &G, i: usize) {
         let rlx = (fx.rlx & !fx.szd) & !1 | !x.sized as u64;
         let id = g.timpls.push(TImpl { tr: i as u32, args: me, np: t.np, b0: x.b0, nb: x.nb, items: 0, next: 0, tok: t.tok, neg: false, konst: t.konst, rlx, dfl: false, par: 0 });
         g.names.set(TROWN | i as u32, HEAD | g.head(t::PARAM0), 1, id + 1);
-        return;
+        return ceval::done(fx);
     }
     let (b0, nb) = (x.b0 + na, x.nb - na);
     for f in t.f0..t.f0 + t.nf { let f = g.fns.at(f as usize); (f.b0, f.nb) = (b0, nb as u16); }
@@ -865,6 +866,7 @@ pub fn trait_bounds(g: &G, i: usize) {
             (x.b0, x.nb) = (g.bounds.extend(&l), l.len() as u32);
         }
     }
+    ceval::done(fx);
 }
 /// Do the supertraits of trait `at`, as far as they are read, lead to `i`? The first trait of the cycle; `min` is that of the way so far.
 fn sup_cycle(g: &G, i: usize, at: usize, min: usize, seen: &mut Vec<u32>) -> Option<usize> {
@@ -987,7 +989,7 @@ fn trait_impl(g: &'static G, fx: &mut fx::Fx, im: &Impl) {
     fx.rlx &= !fx.szd;
     if fx.rlx != 0 { for t in g.trargs(tr, &args) { fx.sized_args(*t, &l, im.ty_tok, true); } }
     let head = HEAD | g.head(g.trargs(tr, &args)[0]);
-    g.timpls.set(id as usize, TImpl { tr, args, np, b0, nb: l.len() as u32, items: g.iitems.extend(&items), next: head, tok: im.ty_tok, neg: im.neg, konst: im.konst || g.in_core(im.module), rlx: fx.rlx, dfl, par: 0 });
+    g.timpls.set(id as usize, TImpl { tr, args, np, b0, nb: l.len() as u32, items: g.iitems.extend(&items), next: head, tok: im.ty_tok, neg: im.neg, konst: im.konst || g.in_core(im.module) && !inside(), rlx: fx.rlx, dfl, par: 0 });
 }
 /// Is trait impl `im` for an associated type? What that is has to be known before anything can find the impl.
 fn for_proj(g: &G, im: &Impl) -> bool { let x = &g.timpls[im.id as usize]; let t = g.trargs(x.tr, &x.args)[0]; mods(t) == 0 && matches!(g.tys[t as usize], Tk::Proj(..)) }
@@ -1359,6 +1361,21 @@ fn self_by_value(g: &G) {
     }
 }
 /// Rejects impls of one trait that could apply to the same type.
+impl G {
+    /// Of the head of the impl whose type is at `tok`: 1 there are lifetimes in what it is for, 2 `'static` is anywhere, 4 a type parameter is bounded by one.
+    fn head_lifes(&self, tok: u32) -> u8 {
+        let life = |q: u32| self.tok(q) & 63 == lex::k::LIFE;
+        let mut p = tok; while p > 0 && self.tok(p) != lex::kw(lex::s::IMPL) { p -= 1; }
+        let (mut r, mut param) = (0, false);
+        while !matches!(self.tok(p) & 63, lex::k::LC | lex::k::SEMI | lex::k::EOF) {
+            if self.tok(p) == lex::k::COLON { param = !life(p - 1); }
+            if matches!(self.tok(p), lex::k::COMMA | lex::k::LT) { param = false; }
+            if life(p) { r |= (p >= tok) as u8 | ((self.tok(p) >> 6 == lex::s::STATIC) as u8) << 1 | ((param && matches!(self.tok(p - 1), lex::k::COLON | lex::k::PLUS)) as u8) << 2; }
+            p += 1;
+        }
+        r
+    }
+}
 fn overlaps(g: &'static G, fx: &mut fx::Fx) {
     let head = |x: &TImpl| g.head(g.trargs(x.tr, &x.args)[0]);
     let spec = g.feat(mac::SPECIAL);
@@ -1376,7 +1393,11 @@ fn overlaps(g: &'static G, fx: &mut fx::Fx) {
             if let (0, Tk::Struct(d) | Tk::Enum(d) | Tk::App(d, ..)) = (mods(a.args), g.tys[(a.args & BASE) as usize]) { same_bounds(g, fx, &g.adts[d as usize], &a); }
         }
         let mut test = |j: usize| { let b = g.timpls[j]; if fx.conflict(&a, &b) {
-            if g.traits[a.tr as usize].spec & 4 != 0 && !a.neg && !b.neg { return; }
+            if g.traits[a.tr as usize].spec & 4 != 0 && !a.neg && !b.neg {
+                // The same but for lifetimes: which one is meant cannot be told. Nor by us which ones differ.
+                if a.args == b.args && a.nb == 0 && b.nb == 0 && g.head_lifes(a.tok) & g.head_lifes(b.tok) & 1 != 0 { fail(a.tok.min(b.tok), format!("type annotations needed: cannot satisfy `{}: {}`", g.tyname(g.trargs(a.tr, &a.args)[0]), g.name(g.traits[a.tr as usize].name))); }
+                return;
+            }
             if spec && a.neg == b.neg { let (x, y) = (fx.specializes(&a, &b), fx.specializes(&b, &a)); let old = |i| i < g.base.timpls as usize; // all of core's are taken for const
                 if x != y && (if x { a.konst || !b.konst || old(j) } else { b.konst || !a.konst || old(i) }) { specs.push(if x { (i, j) } else { (j, i) }); return; } }
             if fx.denied(&a, &b) { return; }
