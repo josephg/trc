@@ -338,11 +338,12 @@ fn instances<C: Gen>(g: &'static G, cgs: &Mutex<Vec<(usize, C)>>, out: &VArr<lin
                                 if !by.is_empty() { let l = g.tuple_of(ins.args); if by.iter().any(|t| !g.no_size(g.subst(*t, l))) { fail(0, "unsupported: a value that has a size, passed on where another has none"); } }
                                 if ins.f & CLOF == 0 { w } else {
                                     let x = g.clos[(ins.f & !CLOF) as usize];
-                                    let y = g.clos[g.wclos.lock().unwrap()[&(fun, x.nth)] as usize];
+                                    let (y, kept) = g.wide_clo(fun, x.nth, &mut fx);
+                                    let y = g.clos[y as usize];
                                     // Callers know the first closure: the second must have the same captures.
                                     let caps = |c: &Clo| { let l = g.tuple_of(ins.args); g.tylist.slice(c.caps as usize, c.ncaps as usize).iter().map(|t| { let l = g.layout(g.subst(*t, l)); (l.size, l.lg) }).collect::<Vec<_>>() };
                                     if x.kind != y.kind || caps(&x) != caps(&y) { fail(x.tok, "unsupported: this closure with a type that has no size"); }
-                                    y.kept
+                                    kept
                                 }
                             } else { b };
                             // `()`: a fn of another crate without parameters, see `plain_fn`.
@@ -418,6 +419,28 @@ pub fn dep_body<'g>(g: &'g G, f: u32, fx: &mut fx::Fx<'g>) -> *const ir::Kept {
     }
 }
 impl G {
+    /// The `n`-th closure of generic fn `f` as its body for arguments without a size has it, which was asked for before, and its IR. Both may be of an image.
+    #[cold]
+    #[inline(never)]
+    fn wide_clo(&self, f: u32, n: u32, fx: &mut Option<fx::Fx<'static>>) -> (u32, *const ir::Kept) {
+        let g: &'static G = unsafe { &*(self as *const G) };
+        let now = || g.wclos.lock().unwrap().get(&(f, n)).copied();
+        if let Some(c) = now().or_else(|| g.made([pre::WCLO, f, n, 0])) {
+            let k = g.clos[c as usize].kept;
+            if !k.is_null() { return (c, k); }
+            if let Some(k) = g.old_ir(pre::CLOIR, c) { return (c, k); }
+        }
+        // That of the image is not right for this program.
+        let slot = g.wbodies.lock().unwrap().entry(f | 3 << 30).or_default().clone();
+        slot.get_or_init(|| {
+            let fx = fx.get_or_insert_with(|| fx::Fx::new(g));
+            fx.wide = true;
+            let k = guard(|| image::within(g, g.fns[f as usize].module, || { fx.func(f as usize); fx.b.keep(g) }));
+            fx.wide = false;
+            match k { Ok(k) => k as usize, Err(e) => std::panic::resume_unwind(Box::new(e)) }
+        });
+        let c = now().unwrap(); (c, g.clos[c as usize].kept)
+    }
     /// The IR of closure `c`. If it is from an image, the body it is in has to be read here first.
     pub fn clo_ir(&self, c: u32, fx: &mut Option<fx::Fx<'static>>) -> *const ir::Kept {
         let x = &self.clos[c as usize];
