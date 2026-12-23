@@ -3325,7 +3325,12 @@ impl<'g> Fx<'g> {
                             if !self.usable(x) { if !plain && self.g.tsym.raw_get(name) != 0 { return self.probe(e0, name, nt); } if let Some(x) = self.over_deref(e) { return self.method(x, name); } self.private(name, nt); }
                             self.see_sig(di(x), nt);
                         }
-                        if !f.has_self { fail(nt, "associated function called as a method"); }
+                        if !f.has_self {
+                            // rustc looks on, in what the type derefs to.
+                            if !plain && self.g.tsym.raw_get(name) != 0 { return self.probe(e0, name, nt); }
+                            if let Some(x) = self.over_deref(e) { return self.method(x, name); }
+                            fail(nt, "associated function called as a method");
+                        }
                         if self.ltat != 0 { self.lifes_given(f, true); }
                         let mut pt = self.g.tylist[f.params as usize];
                         let gv = if f.np != 0 {

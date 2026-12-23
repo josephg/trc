@@ -183,4 +183,19 @@ out='// `Vec`, `Cow` and their like, from library/alloc of Rust (Copyright (c) T
 # A trait with bounds on more than `Self` makes the compiler look at the bounds of every item, see `well_formed`.
 s=sub(s,'trait SpecCloneIntoVec<T, A: Allocator> {\n    fn clone_into(&self, target: &mut Vec<T, A>);','trait SpecCloneIntoVec<T, A> {\n    fn clone_into(&self, target: &mut Vec<T, A>) where A: Allocator;')
 out+=mod('collections',c,'pub ')+mod('borrow',b,'pub ')+mod('raw_vec',fix(r),'pub(crate) ')+mod('vec',fix(v),'pub ')+mod('slice_alloc',s,'pub(crate) ')+mod('box_convert',h)+mod('box_iter',n,'pub(crate) ')+mod('string',fix(t),'pub ')+mod('str_alloc',e,'pub(crate) ')
+# --- maps, queues, heaps, Rc: whole modules with their own `use`
+def tree(d,name,vis,more={}):  # the module in directory or file `d`, with its submodules in place
+    p=A+d; p=p if os.path.exists(p+'.rs') else p+'/mod'; s=rd(p[len(A):]+'.rs'); base=d
+    s=re.sub(r'#\[cfg\(test\)\]\n(mod \w+;|use [^;]*;)\n','',s); s=re.sub(r'^mod tests;\n','',s,flags=re.M)
+    s=re.sub(r'^((?:pub(?:\([^)]*\))? )?)mod (\w+);\n',lambda m: tree(base+'/'+m[2],m[2],m[1],more),s,flags=re.M)
+    for a,b in more.get(name,[]):
+        if a.startswith('item:'): s=item(s,a[5:],b)
+        else: s=sub(s,a,b)
+    s=re.sub(r'^(unsafe )?impl[^\n{]*\b(DerefPure|UnwindSafe|TrustedRandomAccess|TrustedRandomAccessNoCoerce) for[^{]*\{(\}\n|\n.*?^\}\n)','',s,flags=re.M|re.S)
+    s=re.sub(r'^impl[^\n{]*\bError for[^\n]*\{\}\n|^use crate::error::Error;\n','',s,flags=re.M)
+    return mod(name,s,vis)
+CH={}
+coll='// `BTreeMap`, `VecDeque` and their like, from library/alloc of Rust (Copyright (c) The Rust Project Contributors, MIT or Apache-2.0), by tools/takealloc.py.\n'
+coll+=fix(comments(tree('collections/btree','btree','pub(crate) ',CH)))
+open(os.path.dirname(os.path.abspath(__file__)) + '/../core/src/lib/coll.rs', 'w').write(coll)
 open(sys.argv[2] if len(sys.argv) > 2 else os.path.dirname(os.path.abspath(__file__)) + '/../core/src/lib/vec.rs', 'w').write(out)
