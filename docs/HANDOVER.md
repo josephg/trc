@@ -212,6 +212,8 @@ with `tools/leaf.sh OLD,NEW ..`. Plain builds are only for quick iteration; neve
 - Diagnostics are minimal and there is no borrow checking.
 
 ## In flight
+- Branch `featopt` (2026-12-23, on hold until the machines are back): method lookup by name and impls of one trait are no longer quadratic (`crowd.rs`), all stress programs of `featstress.py` grow by at most 2.3 per doubling (plain build, leaf). Same outputs and errors as before on 4,124 files for x86-64 and wasm, also with every list treated as crowded.
+  Not done for it: PGO timings (n100, r100, k100, r1m, m1), `check.sh`, upstream tests, `fuzzall.sh`, EXPERIMENTS. Next: `each` in main.rs makes a new `Fx` (130 KB to clear) for each item it puts off, 131 times on n100, 1.8% of the instructions; then page faults, `norm`/`inst`. Still quadratic: impls of one generic type with the same inherent names (`typestate`), 1,000 glob imports in one module, early returns past many drops, `.await`s in one fn, supertraits 200 deep.
 - No sub-agents are running. minigen and difftest are finished (sub-agent's own report, not re-verified here):
   - `minigen --lines N --seed S [--profile normal|real|traits|closures|huge_fn|tiny_fns|types|wide_match|imports|one_module] -o F`,
     `--profile real [--instances F]` (traits at real rates; F scales the instances per generic),
