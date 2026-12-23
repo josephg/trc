@@ -1,0 +1,183 @@
+//! What a panic says, and where. The code of a check that fails only calls the panic routine (`cg::RPANIC`): the address behind that call finds the
+//! message and the place in a table, which is all that both cost. It is made here; `rt_report` of core/rt/routines.rs reads it. Design: docs/design/panics.md.
+use crate::{glob::*, ir::*, load::File};
+
+/// Kinds of messages. Up to `EXPLICIT` they are in `TEXTS`, from `INDEX` on with operands.
+pub mod pn {
+    /// By the operator.
+    pub const OP: u32 = 0;
+    pub const ADD: u32 = 1; pub const SUB: u32 = 2; pub const MUL: u32 = 3; pub const NEG: u32 = 4; pub const SHL: u32 = 5; pub const SHR: u32 = 6;
+    /// `ZERO` more: by zero.
+    pub const DIV: u32 = 7; pub const REM: u32 = 8; pub const ZERO: u32 = 2; pub const EXPLICIT: u32 = 11;
+    pub const INDEX: u32 = 12; pub const END: u32 = 13; pub const START: u32 = 14; pub const ORDER: u32 = 15; /// Of integers; with their type, see `ints`.
+    pub const EQ: u32 = 16; pub const NE: u32 = 17;
+    /// The text stands there: all of it | what `assert!` was given.
+    pub const TEXT: u32 = 18; pub const COND: u32 = 19;
+    /// No panic: a call of a fn with `#[track_caller]`, whose panics tell this place.
+    pub const CALL: u32 = 21; /// The same if that is what the fn turns out to be: it is known by its trait. Not in the table.
+    pub const MAY: u32 = 22;
+}
+/// By kind: with the operands in place of the bytes 1 and 2; then the other parts of the message.
+const TEXTS: [&str; 26] = ["", "attempt to add with overflow", "attempt to subtract with overflow", "attempt to multiply with overflow", "attempt to negate with overflow", "attempt to shift left with overflow", "attempt to shift right with overflow",
+    "attempt to divide with overflow", "attempt to calculate the remainder with overflow", "attempt to divide by zero", "attempt to calculate the remainder with a divisor of zero", "explicit panic",
+    "index out of bounds: the len is \x02 but the index is \x01", "range end index \x01 out of range for slice of length \x02", "range start index \x01 out of range for slice of length \x02", "slice index starts at \x01 but ends at \x02",
+    "assertion `left == right` failed\n  left: \x01\n right: \x02", "assertion `left != right` failed\n  left: \x01\n right: \x02", "", "assertion failed: ", "", "",
+    "\nthread 'main' panicked at ", ":\n", "\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n", "\nthread panicked while processing panic. aborting.\n"];
+
+/// Where an operand of a check is when it fails.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Opnd { No, Reg(u32), Imm(i64), Slot(i32) }
+/// A call of the panic routine, or of a fn that wants to know its caller. `i`: the instruction, `BY0` if it is the check for zero.
+#[derive(Clone, Copy)]
+pub struct Site { pub at: u32, pub i: u32, pub x: Opnd, pub y: Opnd }
+pub const BY0: u32 = 1 << 31;
+/// Code from `at` on, whose records are from `rec` on.
+#[derive(Clone, Copy)]
+struct Part { at: u32, rec: u32, file: u32, flags: u32 }
+/// The place is that of the caller | and the fn, which calls nothing, has pushed the address behind the call | a routine | one that only overflows.
+const TRACK: u32 = 1; const LEAF: u32 = 2; const ROUTINE: u32 = 4; const OVER: u32 = 8;
+/// Without records, so its file means nothing. Not in the table.
+const BARE: u32 = 16;
+/// The part of the table for what one thread compiles.
+#[derive(Default)]
+pub struct Sites { /** Of the fn being compiled. */ pub raw: Vec<Site>, rec: Vec<u8>, parts: Vec<Part>, files: Vec<(&'static File, u32)> }
+
+fn var(o: &mut Vec<u8>, mut v: u64) { while v > 127 { o.push(v as u8 | 128); v >>= 7; } o.push(v as u8); }
+fn zig(v: i64) -> u64 { (v << 1 ^ v >> 63) as u64 }
+fn opnd(o: &mut Vec<u8>, x: Opnd) { match x { Opnd::No => o.push(66), Opnd::Reg(r) => o.push(r as u8), Opnd::Slot(n) => { o.push(64); var(o, n as u64); } Opnd::Imm(v) => { o.push(65); var(o, v as u64); } } }
+impl Sites {
+    /// The code of a fn, from `start` on, is there. `up`: how far above the stack pointer its return address is, or `None` if it was pushed right before the call.
+    pub fn end(&mut self, g: &G, b: &Ir, start: u32, up: Option<u32>) {
+        let mut raw = std::mem::take(&mut self.raw);
+        let (mut cur, mut line, mut at) = (None, 0, start);
+        for s in &raw {
+            let Ok(a) = b.at.binary_search_by_key(&(s.i & !BY0), |a| a.i) else { continue };
+            let (a, ins) = (b.at[a], b.insts[(s.i & !BY0) as usize]);
+            let q = g.srcpos(a.tok);
+            let Some(c) = g.cut(q) else { continue };
+            let file = self.files.iter().position(|f| std::ptr::eq(f.0, c.file)).unwrap_or_else(|| { self.files.push((c.file, q)); self.files.len() - 1 });
+            if cur != Some(file) {
+                self.parts.push(Part { at, rec: self.rec.len() as u32, file: file as u32, flags: if !b.track { 0 } else if up.is_none() { TRACK | LEAF } else { TRACK } });
+                if b.track { var(&mut self.rec, up.unwrap_or(0) as u64); }
+                cur = Some(file); line = 0;
+            }
+            let (l, col) = g.place(q);
+            var(&mut self.rec, (s.at - at) as u64);
+            let kind = match a.kind { pn::OP => op_kind(ins.op) + if s.i & BY0 != 0 { pn::ZERO } else { 0 }, pn::MAY => pn::CALL, k => k };
+            self.rec.push(kind as u8);
+            var(&mut self.rec, zig(l as i64 - line)); var(&mut self.rec, col as u64);
+            (line, at) = (l as i64, s.at);
+            match kind {
+                pn::INDEX..=pn::NE => { if kind >= pn::EQ { self.rec.push(res(g, b.ltres, ins.ty) as u8); } opnd(&mut self.rec, s.x); opnd(&mut self.rec, s.y); }
+                pn::TEXT => { let t = unsafe { &(*g.objs[ins.a as usize]).bytes }; var(&mut self.rec, t.len() as u64); self.rec.extend(t); }
+                pn::COND => { let mut t = String::new(); g.write_text(ins.a, ins.b, &mut t); var(&mut self.rec, t.len() as u64); self.rec.extend(t.as_bytes()); }
+                _ => {}
+            }
+        }
+        // What is called from there may be a fn whose panics tell the place of the caller of this one.
+        if b.track && cur.is_none() { self.parts.push(Part { at: start, rec: self.rec.len() as u32, file: 0, flags: BARE | TRACK | if up.is_none() { LEAF } else { 0 } }); var(&mut self.rec, up.unwrap_or(0) as u64); }
+        raw.clear(); self.raw = raw;
+    }
+    /// Code that says nothing starts at `at`.
+    #[inline]
+    pub fn none(&mut self, at: u32) { if self.parts.last().is_some_and(|p| p.flags & TRACK != 0) { self.parts.push(Part { at, rec: self.rec.len() as u32, file: 0, flags: BARE }); } }
+    /// `up` of the fn that starts at `at`.
+    pub fn up_of(&self, at: u32) -> u32 { let Some(p) = self.parts.iter().find(|p| p.at == at) else { return 0 }; if p.flags & TRACK == 0 { return 0; } if p.flags & LEAF != 0 { return NONE; } let (mut v, mut s) = (0, 0); for b in &self.rec[p.rec as usize..] { v |= (*b as u32 & 127) << s; s += 7; if *b < 128 { break; } } v }
+    /// The code of routine `n` starts at `at`.
+    pub fn routine(&mut self, n: u32, at: u32, up: u32) {
+        self.parts.push(Part { at, rec: self.rec.len() as u32, file: 0, flags: BARE | TRACK | ROUTINE | if up == NONE { LEAF } else { 0 } | if matches!(n, crate::routines::PANIC | crate::routines::REMI) { OVER } else { 0 } });
+        var(&mut self.rec, if up == NONE { 0 } else { up as u64 });
+    }
+}
+
+/// A `panic::Location`: that of the token at `q`; and the object with the name of its file, which it begins with a pointer to.
+pub fn location(g: &G, q: u32) -> (Vec<u8>, u32) {
+    let (file, line, col) = g.cut(q).map_or((0, 0, 0), |c| {
+        let o = *g.paths.lock().unwrap().entry(c.file as *const _ as usize).or_insert_with(|| text(g, g.shown_path(&c.file.path, q).into_bytes()));
+        let (l, n) = g.place(q); (o, l as u32, n as u32)
+    });
+    let n = unsafe { (*g.objs[file as usize]).bytes.len() as u64 };
+    let mut b = vec![0; g.pw as usize];
+    b.extend(&n.to_le_bytes()[..g.pw as usize]);
+    b.extend(line.to_le_bytes()); b.extend(col.to_le_bytes());
+    (b, file)
+}
+fn text(g: &G, bytes: Vec<u8>) -> u32 { g.obj(Obj { unset: vec![], bytes, relocs: vec![], align: 1, cst: false, own: NONE, var: false }) }
+/// What wasm has in place of the table, where no program sees its return address: an object with the place of instruction `i`, and unless that is a call what it says when
+/// it panics: the text, its length, and the type of the operands in it, 0 if there are none. A routine that is called for the instruction has two such messages: also
+/// that for overflow. `zero`: it is the check for that. Nothing for the runtime.
+pub fn record(g: &G, b: &Ir, i: usize, zero: bool) -> Option<u32> {
+    let a = &b.at[b.at.binary_search_by_key(&(i as u32), |a| a.i).ok()?];
+    let (ins, q) = (b.insts[i], g.srcpos(a.tok));
+    if g.cut(q).is_some_and(|c| c.file.rank.load(std::sync::atomic::Ordering::Relaxed) == crate::load::RUNTIME) { return None; }
+    let call = a.kind >= pn::CALL;
+    let kind = match a.kind { pn::OP => op_kind(ins.op) + if zero { pn::ZERO } else { 0 }, k => k };
+    let ty = if kind >= pn::EQ && kind <= pn::NE { res(g, b.ltres, ins.ty) } else if (pn::INDEX..=pn::ORDER).contains(&kind) { t::USIZE } else { 0 };
+    let own = if kind == pn::TEXT || kind == pn::COND { ins.a } else { 0 };
+    if let Some(o) = g.recs.lock().unwrap().get(&(q, kind << 8 | ty, own)) { return Some(*o); }
+    let (mut l, file) = location(g, q);
+    let mut rel = vec![(0, file, 0)];
+    if !call {
+        let two = matches!(ins.op, op::CALL | op::CALLG);
+        let place = l.clone();
+        for k in &[kind, if kind > pn::REM && kind < pn::EXPLICIT { kind - pn::ZERO } else { kind }][..1 + two as usize] {
+            if !rel.is_empty() && l.len() > place.len() { rel.push((l.len() as u32, file, 0)); l.extend(&place); }
+            let o = match *k {
+                pn::TEXT => ins.a,
+                pn::COND => { let mut t = TEXTS[pn::COND as usize].to_string(); g.write_text(ins.a, ins.b, &mut t); text(g, t.into_bytes()) }
+                k => *g.paths.lock().unwrap().entry(2 << 40 | k as usize).or_insert_with(|| text(g, TEXTS[k as usize].as_bytes().to_vec())),
+            };
+            rel.push((l.len() as u32, o, 0));
+            l.extend(0u32.to_le_bytes()); l.extend((unsafe { (*g.objs[o as usize]).bytes.len() } as u32).to_le_bytes()); l.extend(ty.to_le_bytes());
+        }
+    }
+    let mut m = g.recs.lock().unwrap();
+    Some(*m.entry((q, kind << 8 | ty, own)).or_insert_with(|| g.obj(Obj { unset: vec![], bytes: l, relocs: rel, align: g.pw, cst: false, own: NONE, var: false })))
+}
+/// What the operator does when it fails.
+fn op_kind(o: u8) -> u32 { match o { op::ADD => pn::ADD, op::SUB => pn::SUB, op::MUL => pn::MUL, op::NEG => pn::NEG, op::SHL => pn::SHL, op::SHR => pn::SHR, o => pn::DIV + (o == op::REM) as u32 } }
+
+/// The table: `base` + 0: number of parts, 4: offset of the texts, each with its length before it, 8: of the names of files, likewise, 12: 0 on arm64;
+/// from 16 on for each part how far before the table it begins, the offset of its records, its file and flags.
+/// A record: how far behind the one before the call ends, the kind, line (difference to the one before) and column, operands or text.
+pub struct Table { pub b: Vec<u8>, /** Batch and offset of each part. */ parts: Vec<(u32, u32)> }
+pub const HEAD: usize = 16;
+impl Table {
+    pub fn new<C: crate::cg::Gen>(g: &G, cgs: &[C], batches: &[crate::link::Batch]) -> Option<Table> {
+        if !g.loud { return None; }
+        let (mut parts, mut idx, mut rec, mut files): (Vec<(u32, u32)>, Vec<[u32; 3]>, Vec<u8>, Vec<(&'static File, u32)>) = (vec![], vec![], vec![], vec![]);
+        for (i, b) in batches.iter().enumerate() {
+            let s = cgs[b.worker as usize].sites();
+            let (mut from, to) = (s.parts.partition_point(|p| p.at < b.start), s.parts.partition_point(|p| p.at < b.end));
+            // The end of what this thread compiled before says nothing here: which that was is chance.
+            if from < to && s.parts[from].at == b.start && s.parts[from].flags == BARE { from += 1; }
+            if from == to { continue; }
+            let (r0, end) = (s.parts[from].rec, s.parts.get(to).map_or(s.rec.len(), |p| p.rec as usize));
+            // The other fns of the batch are not in the table. That one that tells the place of its caller has ended has to be there.
+            if s.parts[from].at == b.start && i != 0 && parts.last().is_some_and(|p| *p == (i as u32 - 1, batches[i - 1].end - batches[i - 1].start)) { parts.pop(); idx.pop(); }
+            for p in &s.parts[from..to] {
+                let file = if p.flags & BARE != 0 { 0 } else { let f = s.files[p.file as usize]; files.iter().position(|x| std::ptr::eq(x.0, f.0)).unwrap_or_else(|| { files.push(f); files.len() - 1 }) };
+                parts.push((i as u32, p.at - b.start));
+                idx.push([0, p.rec - r0 + rec.len() as u32, (file as u32) << 4 | p.flags & 15]);
+            }
+            rec.extend(&s.rec[r0 as usize..end]);
+            if s.parts[to - 1].flags & TRACK != 0 { parts.push((i as u32, b.end - b.start)); idx.push([0, rec.len() as u32, 0]); }
+        }
+        if parts.is_empty() { return None; }
+        let mut b = vec![0; HEAD + parts.len() * 12 + 12];
+        let texts = b.len() as u32;
+        for t in TEXTS { var(&mut b, t.len() as u64); b.extend(t.as_bytes()); }
+        let names = b.len() as u32;
+        for (f, q) in files { let t = g.shown_path(&f.path, q); var(&mut b, t.len() as u64); b.extend(t.as_bytes()); }
+        let n = b.len() as u32;
+        idx.push([0, rec.len() as u32, 0]);
+        b.extend(rec);
+        for (i, v) in [parts.len() as u32, texts, names, g.target.arch as u32].iter().enumerate() { b[i * 4..i * 4 + 4].copy_from_slice(&v.to_le_bytes()); }
+        for (i, x) in idx.iter().enumerate() { for (j, v) in [x[0], x[1] + n, x[2]].iter().enumerate() { let o = HEAD + i * 12 + j * 4; b[o..o + 4].copy_from_slice(&v.to_le_bytes()); } }
+        Some(Table { b, parts })
+    }
+    /// Fills in the distances, now that the table is at `end` and the batches at `bases`.
+    pub fn place(&mut self, bases: &[usize], end: usize) {
+        for (i, p) in self.parts.iter().enumerate() { let o = HEAD + i * 12; self.b[o..o + 4].copy_from_slice(&((end - bases[p.0 as usize] - p.1 as usize) as u32).to_le_bytes()); }
+    }
+}

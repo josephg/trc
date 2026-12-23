@@ -6,7 +6,8 @@
 //! is empty and there is nothing to merge.
 //!
 //! This file walks the IR and places values; `Emit` is what a machine adds to it: its registers and how each step is encoded.
-use crate::{glob::*, ir::*, link::Batch, util::VArr};
+use crate::{glob::*, ir::*, link::Batch, places::*, util::VArr};
+use std::sync::atomic::Ordering::Relaxed;
 
 /// Growable raw code buffer in reserved memory. Positions are in bytes.
 pub struct Code { pub p: *mut u8, pub n: usize, cap: usize, hi: usize } // hi: bytes before this may be nonzero
@@ -24,11 +25,14 @@ impl Code {
     #[inline(always)]
     pub fn at(&mut self, i: usize) -> &mut u32 { debug_assert!(i < self.n); unsafe { &mut *(self.p.add(i) as *mut u32) } }
 }
+/// The operator without a check for overflow.
+pub fn wraps(o: u8) -> u8 { match o { op::ADD => op::WADD, op::SUB => op::WSUB, op::MUL => op::WMUL, op::NEG => op::WNEG, o => o } }
 /// What the driver and the linkers need of a code generator.
 pub trait Gen: Send + Sync + Sized {
     fn new(cap: usize, sure: usize) -> Self;
     fn code(&self) -> &Code;
     fn relocs(&self) -> &Vec<Reloc>;
+    fn sites(&self) -> &Sites;
     fn stats(&self) -> &Stats;
     /// Instantiation depth of what is compiled next.
     fn depth(&mut self, d: u32);
@@ -93,9 +97,13 @@ pub trait Emit: Sized {
     fn branch(&mut self, g: &G, b: &Ir, ins: Inst);
     fn jump_end(&mut self);
     fn jump_cold(&mut self);
+    /// Calls the panic routine; in a leaf that tracks its caller the return address is pushed before. Where this code is.
     fn trap(&mut self) -> u32;
+    /// How far above the stack pointer the return address is; `None` in a leaf where it is in a register.
+    fn up(&self) -> Option<u32>;
     fn patch(&mut self, at: usize, to: u32);
-    fn check(&mut self, b: &Ir, ins: Inst);
+    /// `CHKIDX` and the like. `k`: the kind of the operands.
+    fn check(&mut self, b: &Ir, ins: Inst, k: u8);
     /// `op::FENCE`.
     fn fence(&mut self, loads: bool);
     fn enter(&mut self);
@@ -154,7 +162,9 @@ pub struct Cg<I> {
     pub owner: [u32; 64],
     pub labpos: Vec<u32>,
     pub fix: Vec<(u32, u32)>, // (branch word, label)
-    pub cold: Vec<u32>,
+    pub cold: Vec<Site>, /// The instruction whose code is being made; the operands of a check, where they are.
+    pub cur: u32, pub opnds: (Opnd, Opnd),
+    pub sites: Sites, /** Which of `Ir::at` comes next. */ pub nat: usize,
     pub keys: Vec<(u32, u32)>,
     pub rets: Vec<u32>,
     pub frame: u32,
@@ -166,6 +176,7 @@ pub struct Cg<I> {
     pub saved: u64,
     pub overflow: bool,
     pub leaf: bool, // calls nothing
+    pub start: u32, pub tracks: bool, // where the code of the fn begins; it tells the place of its caller
     pub aligns: u32, // of the locals in the frame, or-ed
     pub uses: Vec<u8>, // uses left of each temporary
     pub live_lazy: Vec<u32>,
@@ -181,11 +192,12 @@ pub struct Cg<I> {
 }
 impl<I: Send + Sync> Gen for Cg<I> where Cg<I>: Emit {
     fn new(cap: usize, sure: usize) -> Self {
-        Cg { aligns: 0, code: Code::new(cap, sure), relocs: vec![], home: vec![], kinds: vec![], loc: vec![], free: 0, owner: [0; 64], labpos: vec![], fix: vec![], cold: vec![], keys: vec![], rets: vec![], frame: 0, spill_base: 0, spill_cap: 0, nspill: 0, slots_free: vec![], lazy: 0, saved: 0, overflow: false, leaf: false, uses: vec![], live_lazy: vec![], stats: Stats::default(), fl: vec![], icache: vec![(0, 0, 0); 1024], busy: 0, depth: 0, out: 0, csig: None, vregs: None, isa: std::marker::PhantomData }
+        Cg { aligns: 0, code: Code::new(cap, sure), relocs: vec![], home: vec![], kinds: vec![], loc: vec![], free: 0, owner: [0; 64], labpos: vec![], fix: vec![], cold: vec![], cur: 0, opnds: (Opnd::No, Opnd::No), sites: Default::default(), nat: 0, keys: vec![], rets: vec![], frame: 0, spill_base: 0, spill_cap: 0, nspill: 0, slots_free: vec![], lazy: 0, saved: 0, overflow: false, leaf: false, start: 0, tracks: false, uses: vec![], live_lazy: vec![], stats: Stats::default(), fl: vec![], icache: vec![(0, 0, 0); 1024], busy: 0, depth: 0, out: 0, csig: None, vregs: None, isa: std::marker::PhantomData }
     }
     fn link(g: &G, cgs: &[Self], batches: &[Batch], fnpos: &VArr<(u32, u32)>, insts: *const Batch, threads: usize) -> (*mut u8, usize) { <Self as Emit>::link(g, cgs, batches, fnpos, insts, threads) }
     fn code(&self) -> &Code { &self.code }
     fn relocs(&self) -> &Vec<Reloc> { &self.relocs }
+    fn sites(&self) -> &Sites { &self.sites }
     fn stats(&self) -> &Stats { &self.stats }
     fn depth(&mut self, d: u32) { self.depth = d; }
     fn func(&mut self, g: &G, b: &Ir, is_main: bool) -> (u32, u32) {
@@ -197,9 +209,11 @@ impl<I: Send + Sync> Gen for Cg<I> where Cg<I>: Emit {
             self.spill_cap = cap;
             self.go(g, b, is_main);
             if !self.overflow { break; }
+            self.sites.raw.clear();
             cap = self.nspill + 8;
             self.code.hi = self.code.hi.max(self.code.n); self.code.n = n0; self.relocs.truncate(r0);
         }
+        if !self.sites.raw.is_empty() || b.track { self.track(g, b); } else { self.sites.none(self.start); }
         self.stats.insts += b.insts.len(); self.stats.bytes += self.code.n - n0;
         (n0 as u32, self.code.n as u32)
     }
@@ -239,7 +253,7 @@ impl<I: Send + Sync> Gen for Cg<I> where Cg<I>: Emit {
         } else { fields(self, &l); }
     }
     fn same(&mut self, g: &G, t: Ty) { if g.layout(t).kind != 0 { self.mov(Self::R0, Self::arg(0)); } else { self.mem(true, KPTR, Self::arg(0), Self::SRET, 0); } self.ret(); }
-    fn routine(&mut self, g: &G, n: u32) { append(g, n, &mut self.code, &mut self.relocs, self.depth); }
+    fn routine(&mut self, g: &G, n: u32) { self.sites.routine(n, self.code.n as u32, crate::routines::UP[g.target.arch as usize][n as usize]); append(g, n, &mut self.code, &mut self.relocs, self.depth); }
     fn moved(&mut self, g: &G, t: Ty) {
         let l = g.layout(t);
         let z = up(l.size as u64, 16) as i64;
@@ -411,7 +425,7 @@ impl<I> Cg<I> where Cg<I>: Emit {
             if lay.kind != 0 { self.kinds[i] = lay.kind; }
             if l.flags & MEM != 0 || pair {
                 let (mut sz, mut al) = if lay.kind == 0 { (lay.size, lay.align as u32) } else { (8, 8) };
-                if l.flags & DFLAG != 0 { if !g.needs_drop(res(g, b.ltres, l.ty)) { continue; } (sz, al) = (1, 1); }
+                if l.flags & DFLAG != 0 && l.ty != NONE { if !g.needs_drop(res(g, b.ltres, l.ty)) { continue; } (sz, al) = (1, 1); }
                 mem = (mem + al - 1) & !(al - 1); self.aligns |= al;
                 self.home[i] = !(mem as i32); mem += sz;
                 pair = l.flags & PAIR != 0;
@@ -464,7 +478,8 @@ impl<I> Cg<I> where Cg<I>: Emit {
         self.free = self.temps() | Self::FTEMPS | if b.ncalls != 0 { Self::ARGS } else { 0 };
         self.owner = [u32::MAX; 64];
         self.lazy = 0;
-        self.fix.clear(); self.cold.clear(); self.rets.clear();
+        self.fix.clear(); self.cold.clear(); self.rets.clear(); self.sites.raw.clear(); self.nat = 0;
+        (self.start, self.tracks) = (self.code.n as u32, b.track);
         self.labpos.clear(); self.labpos.resize(b.labels.len(), u32::MAX);
         if self.loc.len() < b.insts.len() { self.loc.resize(b.insts.len() * 2, DEADL); }
         self.enter();
@@ -477,6 +492,7 @@ impl<I> Cg<I> where Cg<I>: Emit {
         let mut returns = false;
         while i < n {
             let ins = &b.insts[i];
+            self.cur = i as u32;
             match ins.op {
                 op::LABEL => { self.lazy = 0; let l = Self::label(b, ins.a); self.labpos[l as usize] = self.code.n as u32; }
                 op::JMP => { if !(i + 1 < n && b.insts[i + 1].op == op::LABEL && Self::label(b, b.insts[i + 1].a) == Self::label(b, ins.a)) { self.jump(b, ins.a); } i = self.skip(b, i); continue; }
@@ -552,7 +568,7 @@ impl<I> Cg<I> where Cg<I>: Emit {
                 op::NOP | op::INITP | op::MOVEP | op::VARP => {}
                 op::DROP => self.drop_value(g, b, i),
                 op::DSET => self.set_flags(b, *ins),
-                op::CHKIDX | op::CHKLE => self.check(b, *ins),
+                op::CHKIDX | op::CHKLE | op::CHKEQ | op::CHKNE => { let k = if ins.op >= op::CHKEQ { g.layout(res(g, b.ltres, ins.ty)).kind } else { KPTR }; self.check(b, *ins, k); self.opnds = (Opnd::No, Opnd::No); }
                 op::FENCE => self.fence(ins.a != 0),
                 _ => {
                     // Pure or trapping value producers.
@@ -567,7 +583,7 @@ impl<I> Cg<I> where Cg<I>: Emit {
         for j in 0..self.rets.len() { let at = self.rets[j] as usize; self.patch(at, end); }
         if returns { self.leave(); }
         // Cold traps: one call per site, so the return address identifies it.
-        for j in 0..self.cold.len() { let at = self.cold[j] as usize; let t = self.trap(); self.patch(at, t); }
+        for j in 0..self.cold.len() { let s = self.cold[j]; let t = self.trap(); self.patch(s.at as usize, t); self.site(s); }
         let mut miss = u32::MAX;
         for j in 0..self.fix.len() {
             let (at, l) = self.fix[j];
@@ -575,6 +591,24 @@ impl<I> Cg<I> where Cg<I>: Emit {
             if t == u32::MAX { if miss == u32::MAX { miss = self.trap(); } t = miss; }
             self.patch(at as usize, t);
         }
+    }
+    /// Notes a call that ends here.
+    #[inline]
+    pub fn site(&mut self, s: Site) { self.sites.raw.push(Site { at: self.code.n as u32, ..s }); }
+    /// Call `i` ends here.
+    fn called(&mut self, g: &G, b: &Ir, i: u32, target: u32) {
+        while self.nat < b.at.len() && b.at[self.nat].i < i { self.nat += 1; }
+        let Some(a) = b.at.get(self.nat) else { return };
+        if a.i != i { return; }
+        if a.kind == pn::MAY { if target >= RPANIC { return; } let f = if target & RINST != 0 { g.insts[(target & (RINST - 1)) as usize].f } else { target }; if f & CLOF != 0 || !g.fns[f as usize].track { return; } }
+        self.site(Site { at: 0, i, x: Opnd::No, y: Opnd::No });
+    }
+    /// The jump at `at` goes to the panic routine.
+    #[inline]
+    pub fn cold_at(&mut self, at: u32) { self.cold.push(Site { at, i: self.cur, x: self.opnds.0, y: self.opnds.1 }); }
+    fn track(&mut self, g: &G, b: &Ir) {
+        if g.loud && g.report.load(Relaxed) == NONE { g.report.store(g.instance(FRT + crate::routines::REPORT, g.intern_tuple(&[t::UNIT]), 0), Relaxed); }
+        let (start, up) = (self.start, self.up()); self.sites.end(g, b, start, up);
     }
     /// Skips unreachable instructions after a jump; returns the next index to process.
     pub fn skip(&mut self, b: &Ir, i: usize) -> usize { self.free |= self.temps() | Self::FTEMPS; self.lazy = 0; let mut j = i + 1; while j < b.insts.len() && b.insts[j].op != op::LABEL { j += 1; } j }
@@ -690,6 +724,7 @@ impl<I> Cg<I> where Cg<I>: Emit {
         // System V wants to know, in `al`.
         if let Some(n) = self.vregs.take() { if g.target.arch == crate::target::Arch::X64 { self.movi(Self::R0, n as i64); } }
         if target == NONE { self.call_reg(Self::B); } else { self.call_to(g, target); }
+        if self.nat < b.at.len() { self.called(g, b, i as u32, target); }
         self.free |= Self::ARGS;
         if let Some(r) = cres { return self.c_result(r); }
         let fl = c && rt != t::NEVER && g.layout(rt).kind & FL != 0; // the result is in the first vector register
@@ -807,7 +842,7 @@ impl<I> Cg<I> where Cg<I>: Emit {
             // What is left in it, then the memory.
             if own == ST_DEAD { return; }
             let n = self.at(at, Self::A);
-            self.mem(false, KPTR, Self::A, n, at.1);
+            self.mem(false, KPTR, Self::A, n, at.1 + g.box_ptr(t));
             let s = self.slot();
             self.mem(true, KPTR, Self::A, Self::SP, s);
             self.open(g, b, st, q + 1, g.boxed(t), (Some(s), 0), u8::MAX);

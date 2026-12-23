@@ -80,9 +80,9 @@ impl Fx<'_> {
     fn wmem(&mut self, e: E) -> E { match e.v() { F(a, b) => self.wjoin(e.ty(), a, b), _ => e } }
     fn flag(&mut self, c: Ref) -> Ref { match self.b.cval(c) { Some(_) => c, _ => self.e1(op::CAST, W, c, t::BOOL) } }
     /// Panics if `c`.
-    fn never_if(&mut self, c: Ref) {
+    fn never_if(&mut self, c: Ref, kind: u32) {
         if let Some(v) = self.b.cval(c) { if v == 0 { return; } if self.cmode && !self.dead { return self.fails(); } }
-        let z = self.imm(0); self.chk(op::CHKLE, c, z);
+        let z = self.imm(0); self.chk(op::CHKLE, c, z, kind);
     }
     fn wrt(&mut self, r: u32, args: &[E], ret: Ty) -> E {
         let base = self.args.len();
@@ -112,8 +112,11 @@ impl Fx<'_> {
             _ => (self.wbin(o, a.0, b.0), self.wbin(o, a.1, b.1)),
         }
     }
+    /// Without checks for overflow. The body of a constant always has them.
+    fn nochk(&self) -> bool { self.g.opt.has(crate::opt::WRAP) && !self.cmode }
     /// `l o r` for a wide `l`; a shift also takes other types for `r`.
     pub(super) fn warith(&mut self, o: u8, l: E, r: E) -> E {
+        let o = if self.nochk() { crate::cg::wraps(o) } else { o };
         let ty = self.sh(l.ty());
         let sg = ty == t::I128;
         let a = self.halves(l);
@@ -126,17 +129,17 @@ impl Fx<'_> {
                 let (x, y) = self.wwrap(op::WADD, a, b);
                 // Unsigned: less than an operand. Signed: another sign than both.
                 let c = if small { self.imm(0) } else if sg { let p = self.bin(op::XOR, W, a.1, y); let q = self.bin(op::XOR, W, b.1, y); let p = self.bin(op::AND, W, p, q); self.sign(p) } else { self.wless((x, y), a, false) };
-                self.never_if(c); (x, y)
+                self.never_if(c, pn::ADD); (x, y)
             }
             op::SUB => {
                 let (x, y) = self.wwrap(op::WSUB, a, b);
                 let c = if sg { let p = self.bin(op::XOR, W, a.1, b.1); let q = self.bin(op::XOR, W, a.1, y); let p = self.bin(op::AND, W, p, q); self.sign(p) } else { self.wless(a, b, false) };
-                self.never_if(c); (x, y)
+                self.never_if(c, pn::SUB); (x, y)
             }
             op::MUL if !sg && small => self.wwrap(op::WMUL, a, b),
             op::MUL | op::DIV | op::REM => {
                 let (l, r) = (E::new(ty, F(a.0, a.1)), E::new(ty, F(b.0, b.1)));
-                return self.wrt(match o { op::MUL => MULU, op::DIV => DIVU, _ => REMU } + sg as u32, &[l, r], ty);
+                let e = self.wrt(match o { op::MUL => MULU, op::DIV => DIVU, _ => REMU } + sg as u32, &[l, r], ty); let i = self.last_call; self.tell_at(i, match o { op::MUL => pn::MUL, op::DIV => pn::DIV + pn::ZERO, _ => pn::REM + pn::ZERO }); return e;
             }
             _ => self.wwrap(o, a, b),
         };
@@ -164,13 +167,14 @@ impl Fx<'_> {
     }
     /// The amount of a shift, of any type, as a `u64` that is too large if it is negative or too large.
     pub(super) fn wamount(&mut self, r: E) -> Ref {
-        if self.wide(r.ty()) { let (l, h) = self.halves(r); let z = self.imm(0); let c = self.bin(op::NE, W, h, z); self.never_if(c); return l; }
+        if self.wide(r.ty()) { let (l, h) = self.halves(r); let z = self.imm(0); if !self.nochk() { let c = self.bin(op::NE, W, h, z); self.never_if(c, pn::SHL); } return l; }
         let ty = self.sh(r.ty());
         let v = self.s(r);
         if self.b.cval(v).is_some() { v } else { self.e1(op::CAST, W, v, ty) }
     }
     fn wshift(&mut self, o: u8, ty: Ty, (l, h): (Ref, Ref), n: Ref) -> E {
         let sg = ty == t::I128 && o == op::SHR;
+        let n = if !self.nochk() { n } else { let m = self.imm(127); self.bin(op::AND, W, n, m) };
         if let Some(n) = self.b.cval(n).filter(|n| (*n as u64) < 128) {
             let n = n as u32;
             let ht = if sg { t::I64 } else { W };
@@ -183,9 +187,7 @@ impl Fx<'_> {
             };
             return self.wjoin(ty, a, b);
         }
-        let top = self.imm(128);
-        let c = self.bin(op::GE, W, n, top);
-        self.never_if(c);
+        if !self.nochk() { let top = self.imm(128); let c = self.bin(op::GE, W, n, top); self.never_if(c, if o == op::SHL { pn::SHL } else { pn::SHR }); }
         self.wrt(if o == op::SHL { SHL } else if sg { SAR } else { SHR }, &[E::new(ty, F(l, h)), E::new(W, S(n))], ty)
     }
     /// `-e`; `lit`: of a literal, which may be one more than there is without the sign.

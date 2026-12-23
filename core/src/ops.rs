@@ -25,7 +25,7 @@ impl<'g> Fx<'g> {
     }
     /// Queues a value.
     pub(super) fn push_val(&mut self, e: E) { let e = self.rv(e); if self.cls(e.ty()) == Cls::Agg { let e = if let M(..) | L(..) = e.v() { self.temp(e) } else { e }; if let L(p, _) = e.v() { self.push_mem(p, e.ty()); } } else { self.push_arg(e); } }
-    fn push_ref(&mut self, e: E) { let v = self.addr_of(e); let ty = self.ptr_to(self.sh(e.ty()), REF); self.push_arg(E::new(ty, v)); }
+    fn push_ref(&mut self, e: E) { let v = self.addr_of(e); if self.incl { self.note_ref(v, REF, e.ty()); } let ty = self.ptr_to(self.sh(e.ty()), REF); self.push_arg(E::new(ty, v)); }
     /// A left operand must stay what it is while the right one is evaluated.
     #[cold]
     #[inline(never)]
@@ -77,7 +77,9 @@ impl<'g> Fx<'g> {
         let pl = self.own(pl);
         let v = self.addr_of(pl);
         let t0 = self.pos();
+        let st = self.st;
         let r = self.expr(NONE, ND);
+        self.st = st;
         self.hzv(v, t0);
         if let (S(p), 0) = (v, mods(self.sh(pl.ty()))) {
             let at = E::new(pl.ty(), L(p, 0));
@@ -106,25 +108,53 @@ impl<'g> Fx<'g> {
         let l = self.rv(place);
         if self.is_open_ptr(l.ty()) { self.unpack(l) } else { l }
     }
-    pub(super) fn over_cmp(&mut self, tk: u32, l: E, late: bool) -> E {
+    /// The value of a scalar that stays where it is.
+    fn look(&mut self, e: E) -> E { let e = if self.incl { self.leaf(e) } else { e }; let e = self.pre0::<false>(e); let e = self.rv(e); if self.incl { if let S(a) = e.v() { self.peek_at(Some(a)); } } e }
+    pub(super) fn over_cmp(&mut self, tk: u32, l: E, how: u32) -> E {
         self.gated("this comparison");
+        let (late, st) = (how != 0, self.st);
         let o = (tk - k::EQEQ) as u8 + op::EQ;
         let lt = self.sh(l.ty());
         let tag = self.cmp_tag(o, lt);
         let place = l;
-        let mut l = if tag || mods(lt) != 0 { self.rv(l) } else { match self.addr_of(l) { S(p) => E::new(lt, L(p, 0)), v => E::new(lt, v) } };
+        let mut l = if tag { self.look(l) } else if mods(lt) != 0 { self.rv(l) } else { match self.addr_of(l) { S(p) => E::new(lt, L(p, 0)), v => E::new(lt, v) } };
         let t0 = self.pos();
         // What is on the right need not be the same type.
         let own = tag || mods(lt) != 0 || lt < t::NPRIM || self.adt_of(lt).is_none() || { let a = self.tuple(&[lt, lt]); let tr = self.lang(if o <= op::NE { La::EQ } else { La::PARTIAL_ORD }); self.fuel = FUEL; self.may(tr, a, 1) };
         let r = self.binary(4, if own { lt } else { NONE }, ND);
+        self.st = st;
         let r = if own && self.sh(r.ty()) == t::NEVER { self.coerce(r, lt) } else { r };
         // `assert_eq!` would print them.
         if late { let d = self.lang(La::DEBUG); self.oblige(d, lt, self.p - 1); self.oblige(d, r.ty(), self.p - 1); }
         // Only of raw pointers does `==` alone take the values; all others are borrowed.
-        if tag || mods(lt) != 0 && (late || self.der(lt).0 <= MUTREF) { l = self.reread(place, l, t0); }
-        if tag && self.unify(lt, r.ty()) { let b = self.s(r); let a = self.s(l); self.hz(a, t0); return E::new(t::BOOL, S(self.bin(o, lt, a, b))); }
+        if tag || mods(lt) != 0 && (late || self.der(lt).0 <= MUTREF) { l = if !tag { self.reread(place, l, t0) } else if self.last_side >= t0 || self.last_call >= t0 { self.look(place) } else { l }; }
+        let (l, r) = if late { match self.asserted(how, l, r, t0) { Ok(x) => x, Err(e) => return e } } else { (l, r) };
+        if tag && self.unify(lt, r.ty()) { let r = self.look(r); let b = self.s(r); let a = self.s(l); self.hz(a, t0); return E::new(t::BOOL, S(self.bin(o, lt, a, b))); }
+        // The operands are borrowed as they stand, however far the comparison looks through them.
+        if self.incl { for e in [place, r] { if let L(p, q) = e.v() { let t = self.sh(e.ty()); if mods(t) != 0 { self.note_all(p, q, t); } } } }
         self.hzv(l.v(), t0);
         self.cmp_places(o, l, r)
+    }
+    /// `l` and `r`, about to be compared, are what `assert_eq!` or the like prints if it comes to that. `how`: see `mac::PRELUDE`. Plain integers with no message
+    /// are compared by the check itself, whose result is then known (`Err`).
+    pub(super) fn asserted(&mut self, how: u32, l: E, r: E, t0: u32) -> Result<(E, E), E> {
+        if !self.g.loud || self.cmode || self.dead { return Ok((l, r)); }
+        self.hzv(l.v(), t0);
+        let ty = self.sh(l.ty());
+        if how < 7 && (ty == t::BOOL || (t::I8..=t::USIZE).contains(&ty) || ty & LOCAL != 0 && mods(ty) == 0 && matches!(self.lt[(ty & (LOCAL - 1)) as usize], Lt::IntVar)) && self.same(ty, r.ty()) == 2 {
+            let (a, b) = (self.s(l), self.s(r));
+            let eq = how == 5;
+            if self.b.cval(a).is_none() || self.b.cval(b).is_none() { self.e2(if eq { op::CHKEQ } else { op::CHKNE }, ty, a, b); self.tell(if eq { pn::EQ } else { pn::NE }); return Err(E::new(t::BOOL, S(self.imm(eq as i64)))); }
+        }
+        let x = (self.stay(l), self.stay(r));
+        self.d.shown = Some(x);
+        Ok(x)
+    }
+    /// `e` so that it can be used in another block.
+    fn stay(&mut self, e: E) -> E {
+        let e = if let Var(_) = e.v() { self.rv(e) } else { e };
+        let f = |s: &mut Self, r: Ref, ty: Ty| if rk(r) == TMP { let l = s.newlocal(ty, 0); s.set(l, r); mk(LOC, l) } else { r };
+        E::new(e.ty(), match e.v() { S(a) => S(f(self, a, e.ty())), F(a, n) => { let a = f(self, a, t::USIZE); F(a, f(self, n, t::USIZE)) } L(p, o) => L(f(self, p, t::USIZE), o), M(p, o) => M(f(self, p, t::USIZE), o), v => v })
     }
     /// Compares two places or values, whatever they are.
     pub(super) fn cmp_places(&mut self, o: u8, mut l: E, mut r: E) -> E {
@@ -136,7 +166,7 @@ impl<'g> Fx<'g> {
         let (a, b) = (self.sh(l.ty()), self.sh(r.ty()));
         if self.prim(a) && self.prim(b) || self.cmp_tag(o, a) && self.cmp_tag(o, b) { self.must(a, b); if self.wide(a) { return E::new(t::BOOL, S(self.wcmp(o, l, r))); } let (x, y) = (self.s(l), self.s(r)); return E::new(t::BOOL, S(self.bin(o, self.sh(a), x, y))); }
         // `[T; N]`, until core has impls for it.
-        if mods(a) == 0 && mods(b) == 0 { if let (Lt::Array(x, n), Lt::Array(y, m)) = (self.lk(a), self.lk(b)) { if self.same_len(n, m) { let (S(p), S(q)) = (self.addr_of(l), self.addr_of(r)) else { unreachable!() }; let n = self.len_val(n); let (x, y) = (self.mkslice(x), self.mkslice(y)); return self.cmp_places(o, E::new(x, F(p, n)), E::new(y, F(q, n))); } } }
+        if mods(a) == 0 && mods(b) == 0 { if let (Lt::Array(x, n), Lt::Array(y, m)) = (self.lk(a), self.lk(b)) { if self.same_len(n, m) { let (S(p), S(q)) = (self.addr_of(l), self.addr_of(r)) else { unreachable!() }; if self.incl { self.note_all(p, 0, a); self.note_all(q, 0, b); } let n = self.len_val(n); let (x, y) = (self.mkslice(x), self.mkslice(y)); return self.cmp_places(o, E::new(x, F(p, n)), E::new(y, F(q, n))); } } }
         let base = self.args.len();
         self.push_ref(l); self.push_ref(r);
         let (tr, k) = match o { op::EQ => (La::EQ, 0), op::NE => (La::EQ, 1), op::LT => (La::PARTIAL_ORD, 1), op::LE => (La::PARTIAL_ORD, 2), op::GT => (La::PARTIAL_ORD, 3), _ => (La::PARTIAL_ORD, 4) };
@@ -184,15 +214,18 @@ impl<'g> Fx<'g> {
         let r = self.call_tr(self.lang(La::DEREF), 0, &[t], base, ND, NONE);
         Some(self.deref(r))
     }
+    /// Has the box `t` the allocator that has no size?
+    fn plain_box(&self, t: Ty) -> bool { let Lt::App(_, a, _) = self.lk(t) else { unreachable!() }; let a = self.telem(t, a, 1); let a = self.sh(a); self.adt_of(a) == Some(self.g.lang[La::GLOBAL as usize]) }
     /// The place in the box `e`, of type `t`. It can be moved out of.
     #[cold]
     pub(super) fn unbox(&mut self, e: E, t: Ty) -> E {
         let (p, off) = self.place(e);
-        // It begins with the pointer. As a reference, for the sake of closures.
-        let Lt::App(_, a, _) = self.lk(t) else { unreachable!() };
+        // The pointer is its first field, though not always at the beginning. As a reference, for the sake of closures.
+        let Lt::App(d, a, _) = self.lk(t) else { unreachable!() };
         let i = self.telem(t, a, 0);
+        let (q, qo) = if self.plain_box(t) { (p, off) } else { let r = self.fplace1(t, p, off, self.g.adts[d as usize].fields); (r.1, r.2) };
         let x = self.ptr_to(i, MUTREF);
-        let e = self.rv(E::new(x, L(p, off)));
+        let e = self.rv(E::new(x, L(q, qo)));
         if self.incl { if let S(q) | F(q, _) = e.v() { self.note_box(q, t); } }
         // Every box needs drop: one without a path is behind a reference or an index. Without `dr` (core by itself) there are no paths to tell.
         if !self.dr || self.path_at(E::new(t, L(p, off))) != NONE { if let S(q) | F(q, _) = e.v() { self.d.boxes.push(q); } }
@@ -255,8 +288,8 @@ impl<'g> Fx<'g> {
     /// `e[..]` for a type without builtin indexing; the cursor is at `[`.
     #[cold]
     #[inline(never)]
-    pub(super) fn over_index(&mut self, mut e: E) -> E {
-        while !self.has_lang(La::INDEX, self.sh(e.ty())) { match self.over_deref(e) { Some(x) => { e = self.autoderef(x); if mods(e.ty()) == 0 && matches!(self.lk(e.ty()), Lt::Array(..) | Lt::Slice(_)) { return self.index(e); } } _ => { let m = format!("cannot index into a value of type `{}`", self.tn(e.ty())); self.err(m) } } }
+    pub(super) fn over_index(&mut self, mut e: E, st: u32) -> E {
+        while !self.has_lang(La::INDEX, self.sh(e.ty())) { match self.over_deref(e) { Some(x) => { e = self.autoderef(x); if mods(e.ty()) == 0 && matches!(self.lk(e.ty()), Lt::Array(..) | Lt::Slice(_)) { return self.index(e, st); } } _ => { let m = format!("cannot index into a value of type `{}`", self.tn(e.ty())); self.err(m) } } }
         let end = self.p + (self.t() >> 6);
         self.p += 1;
         let v = self.addr_of(e);
@@ -267,6 +300,7 @@ impl<'g> Fx<'g> {
         if self.p != end { self.err("expected `]`"); }
         self.p += 1;
         self.hzv(v, t0);
+        self.st = st;
         self.index_by(E::new(e.ty(), if let S(p) = v { L(p, 0) } else { v }), i)
     }
     /// `e[i]` by `Index`.

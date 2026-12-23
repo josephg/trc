@@ -21,7 +21,7 @@ fn hash(b: &[u8]) -> i64 { b.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, x| (h ^ *
 
 impl Fx<'_> {
     pub(super) fn bindname(&mut self, name: u32, e: E, mode: u32) {
-        let e = if self.incl { self.leaf(e) } else { e };
+        let e = if self.incl { let e = self.leaf(e); if mode == 0 { self.note_value(e); } e } else { e };
         if self.dr && mode == 0 && self.nd(e.ty()) { self.bind_value(name, e); return; }
         let (ty, v) = if mode == 0 { (e.ty(), self.rv(e).v()) } else { let e = if mode == MUTREF { self.own(e) } else { e }; if self.pk { self.aligned(e); } let v = self.addr_of(e); if self.incl { self.note_ref(v, mode, e.ty()); } (self.ptr_to(self.sh(e.ty()), mode), v) };
         if mode == 0 && matches!(v, F(..)) && self.unsized_(ty) { self.no_size(ty, self.p - 1); }
@@ -445,7 +445,6 @@ impl Fx<'_> {
         let (p, o, n) = if let Some(n) = len {
             if rest.is_none() && k != n || k > n { fail(open, format!("pattern requires {}{k} element{} but array has {n}", if rest.is_some() { "at least " } else { "" }, if k == 1 { "" } else { "s" })); }
             let (p, o) = self.place(e);
-            if self.incl && k != 0 { self.note_all(p, o, ty); }
             (p, o, NOREF)
         } else {
             let F(p, n) = e.v() else { self.err("unsupported: this slice as a scrutinee") };
@@ -461,6 +460,7 @@ impl Fx<'_> {
             match size.map(|z| z * i as u64 + o as u64) { Some(x) if x < 1 << 30 => (p, x as u32), _ => { let i = s.imm(i as i64); (s.e2(op::ELEM, ne, p, i), o) } }
         };
         let own = self.dr && len.is_some() && self.nd(el);
+        let seen = if self.incl { self.accesses() } else { (0, 0) };
         for (i, &x) in l.iter().enumerate() {
             let after = rest.is_some_and(|r| r < i);
             if rest == Some(i) {
@@ -502,6 +502,8 @@ impl Fx<'_> {
             }
             if self.p != x.1 { self.err("unexpected token in pattern"); }
         }
+        // `[_, _]` reads nothing of an array.
+        if self.incl && len.is_some() && self.accesses() != seen { self.note_whole(seen.0, p, o, ty); }
         self.noted(nd);
         self.p = end + 1;
     }

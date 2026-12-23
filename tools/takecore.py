@@ -19,7 +19,7 @@ def close(m, i):
         i += 1
 ATTR = re.compile(r'\s*#!?\[')
 # Of these attributes derust needs nothing.
-IDLE = re.compile(r'\s*((un)?stable|rustc_(?!layout)\w+|must_use|doc|lint::|track_caller|diagnostic::|allow|deny|warn|expect|cfg_attr|rustfmt::|deprecated|cold|optimize|inline\(never|coverage|unstable_feature_bound)')
+IDLE = re.compile(r'\s*((un)?stable|rustc_(?!layout)\w+|must_use|doc|lint::|diagnostic::|allow|deny|warn|expect|cfg_attr|rustfmt::|deprecated|cold|optimize|inline\(never|coverage|unstable_feature_bound)')
 def attributes(t):
     m, out, at = mask(t), [], 0
     for x in re.finditer(r'#!?\[', m):

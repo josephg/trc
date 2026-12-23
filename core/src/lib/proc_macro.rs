@@ -7,7 +7,7 @@
 //! cannot be seen says there what they are around, as long as nobody took the group out of its stream: only then does the compiler know them. Spans: 0 to 2 are the sites, others number the tokens that this call was given;
 //! the top bit says that in the source nothing is between the token and the next, which only `to_string` asks for.
 #![allow(clippy::new_without_default, clippy::should_implement_trait)]
-use std::{cell::RefCell, collections::HashMap, ffi::CStr, fmt, rc::Rc, str::FromStr};
+use std::{cell::RefCell, collections::HashMap, ffi::CStr, fmt, rc::Rc, str::FromStr, sync::atomic::{AtomicI32, AtomicU32, Ordering::Relaxed}};
 
 pub const MAGIC: u32 = 0x6d70_7264;
 pub const HEAD: usize = 10;
@@ -26,11 +26,16 @@ thread_local! { static STATE: RefCell<State> = RefCell::new(State::default()); }
 impl State {
     fn add(&mut self, t: &str) -> u32 { let r: Rc<str> = t.into(); let i = self.texts.len() as u32; self.texts.push(r.clone()); self.ids.entry(r).or_insert(i); i }
 }
-fn number(t: &str) -> u32 { STATE.with_borrow_mut(|s| if let Some(i) = s.ids.get(t) { *i } else { s.add(t) }) }
-fn text(i: u32) -> Rc<str> { STATE.with_borrow(|s| s.texts[i as usize].clone()) }
+pub(crate) fn number(t: &str) -> u32 { STATE.with_borrow_mut(|s| if let Some(i) = s.ids.get(t) { *i } else { s.add(t) }) }
+pub(crate) fn text(i: u32) -> Rc<str> { STATE.with_borrow(|s| s.texts[i as usize].clone()) }
 
 // ---------------------------------------------------------------- the pipe
-extern "C" { fn read(f: i32, p: *mut std::ffi::c_void, n: usize) -> isize; fn write(f: i32, p: *const std::ffi::c_void, n: usize) -> isize; fn fcntl(f: i32, c: i32, ...) -> i32; fn dup2(a: i32, b: i32) -> i32; fn open(p: *const std::ffi::c_char, f: i32, ...) -> i32; fn alarm(s: u32) -> u32; fn _exit(c: i32) -> !; }
+extern "C" { fn read(f: i32, p: *mut std::ffi::c_void, n: usize) -> isize; fn write(f: i32, p: *const std::ffi::c_void, n: usize) -> isize; fn fcntl(f: i32, c: i32, ...) -> i32; fn dup2(a: i32, b: i32) -> i32; fn open(p: *const std::ffi::c_char, f: i32, ...) -> i32; fn alarm(s: u32) -> u32; fn _exit(c: i32) -> !; fn getppid() -> i32; fn signal(s: i32, f: extern "C" fn(i32)) -> usize; }
+/// The compiler, and how many more seconds the present call may take.
+static CALLER: AtomicI32 = AtomicI32::new(0);
+static LEFT: AtomicU32 = AtomicU32::new(0);
+/// Each second of a call: if the compiler is gone, nobody else would stop a macro that hangs.
+extern "C" fn tick(_: i32) { unsafe { if getppid() != CALLER.load(Relaxed) || LEFT.fetch_sub(1, Relaxed) <= 1 { _exit(1) } alarm(1); } }
 const DUP: i32 = if cfg!(target_os = "linux") { 1030 } else if cfg!(target_os = "macos") { 67 } else { 17 };
 fn get(f: i32, b: &mut [u8]) { let mut n = 0; while n < b.len() { let r = unsafe { read(f, b[n..].as_mut_ptr().cast(), b.len() - n) }; if r > 0 { n += r as usize; } else if r == 0 || std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted { unsafe { _exit(0) } } } }
 fn put(f: i32, b: &[u8]) { let mut n = 0; while n < b.len() { let r = unsafe { write(f, b[n..].as_ptr().cast(), b.len() - n) }; if r > 0 { n += r as usize; } else if std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted { unsafe { _exit(0) } } } }
@@ -55,13 +60,15 @@ fn receive() -> Frame {
         Frame { kind: h[1], new, n: h[5] as usize, args: [h[7], h[8], h[9]], buf: Buf { t: words(&b[at..at + n]), s: words(&b[at + n..]) } }
     })
 }
-fn send(kind: u32, b: &TokenStream, a: u32) {
+fn send(kind: u32, b: &TokenStream, a: u32) { send_in(kind, b, a, 0) }
+/// `us`: microseconds in the macro.
+fn send_in(kind: u32, b: &TokenStream, a: u32, us: u32) {
     STATE.with_borrow_mut(|s| {
         let new = &s.texts[s.sent..];
         let (t, sp) = b.words();
         let bytes: usize = new.iter().map(|t| t.len()).sum();
         let mut o: Vec<u8> = Vec::with_capacity(HEAD * 4 + new.len() * 4 + bytes + 4 + t.len() * 8);
-        for w in [MAGIC, kind, s.call, new.len() as u32, bytes as u32, t.len() as u32, 0, a, 0, 0] { o.extend(w.to_ne_bytes()); }
+        for w in [MAGIC, kind, s.call, new.len() as u32, bytes as u32, t.len() as u32, 0, a, 0, us] { o.extend(w.to_ne_bytes()); }
         for t in new { o.extend((t.len() as u32).to_ne_bytes()); }
         for t in new { o.extend(t.as_bytes()); }
         o.resize(o.len().next_multiple_of(4), 0);
@@ -70,11 +77,13 @@ fn send(kind: u32, b: &TokenStream, a: u32) {
         s.sent = s.texts.len();
     })
 }
-pub enum Run { One(fn(TokenStream) -> TokenStream), Two(fn(TokenStream, TokenStream) -> TokenStream) }
+pub enum Run { One(fn(TokenStream) -> TokenStream), Two(fn(TokenStream, TokenStream) -> TokenStream), Any(Box<dyn Fn(TokenStream, TokenStream) -> TokenStream>) }
 /// Serves the calls for these macros until the compiler goes away.
 pub fn run(l: &[(&str, Run)]) -> ! {
     // Macros may print, but not into the frames.
     let (i, o) = unsafe { let r = (fcntl(0, DUP, 10), fcntl(1, DUP, 10)); dup2(open(c"/dev/null".as_ptr(), 0), 0); dup2(2, 1); r };
+    const SIGALRM: i32 = 14;
+    unsafe { CALLER.store(getppid(), Relaxed); signal(SIGALRM, tick); }
     STATE.with_borrow_mut(|s| { s.on = true; s.input = i; s.output = o; });
     std::panic::set_hook(Box::new(move |p| {
         let p = p.payload();
@@ -91,11 +100,12 @@ pub fn run(l: &[(&str, Run)]) -> ! {
         let part = |s: usize, e: usize| TokenStream { b: Some(all.clone()), from: s, to: e };
         let (a, b) = (part(0, f.n), part(f.n, all.t.len()));
         let Some(m) = l.iter().find(|m| *m.0 == *name) else { panic!("there is no macro `{name}` in this program") };
-        // If the compiler is killed, nobody else would stop a macro that hangs.
-        unsafe { alarm(f.args[2]); }
-        let r = match m.1 { Run::One(f) => f(b), Run::Two(f) => f(a, b) };
+        LEFT.store(f.args[2], Relaxed);
+        let start = std::time::Instant::now();
+        unsafe { alarm(1); }
+        let r = match &m.1 { Run::One(f) => f(b), Run::Two(f) => f(a, b), Run::Any(f) => f(a, b) };
         unsafe { alarm(0); }
-        send(F_DONE, &r, 0);
+        send_in(F_DONE, &r, 0, start.elapsed().as_micros() as u32);
     }
 }
 /// How the compiler sees what macros there are without starting the program.
@@ -117,7 +127,7 @@ pub fn is_available() -> bool { STATE.with_borrow(|s| s.on) }
 
 // ---------------------------------------------------------------- spans
 #[derive(Clone, Copy)]
-pub struct Span(u32);
+pub struct Span(pub(crate) u32);
 /// File, text, line, column, last line, column after the end.
 type Place = (Rc<str>, Rc<str>, [u32; 4]);
 impl Span {
@@ -232,10 +242,13 @@ fn show(t: &[u32], s: &[u32], f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let Some(&n) = t.get(i) else { break };
         let is = |w: u32, c: char| w & 6 == W_ALONE && w >> 3 == c as u32;
         let punct = |w: u32| w & 6 == W_ALONE;
+        // One that is not part of `..`.
+        let more = |i: usize| t.get(i) == Some(&(W_JOINT | ('.' as u32) << 3));
+        let dot = |i: usize| is(t[i], '.') && !(i > 0 && more(i - 1)) && !(more(i) && t.get(i + 1).is_some_and(|w| is(*w, '.')));
         let paren = n & 31 == W_OPEN;
         let word = |w: u32| w & 7 == W_RAW || w & 7 == W_IDENT && !reserved(&text(w >> 3));
         let tight = s[i - 1] & CLOSE != 0 && !(word(w) && word(n)) || w & 7 == W_JOINT && punct(n) || is(w, '\'') || is(w, '$') && n & 7 <= W_RAW || is(w, '#') && n & 31 == (W_OPEN | 2 << 3)
-            || !punct(w) && (is(n, ',') || is(n, ';') || is(n, '.')) || word(w) && is(n, '!') || paren && (word(w) || w & 7 == W_IDENT && matches!(&*text(x), "fn" | "Self" | "pub"));
+            || !punct(w) && (is(n, ',') || is(n, ';') || dot(i)) || dot(i - 1) && !punct(n) || word(w) && is(n, '!') || paren && (word(w) || w & 7 == W_IDENT && matches!(&*text(x), "fn" | "Self" | "pub"));
         if !tight { f.write_str(" ")?; }
     }
     Ok(())
@@ -288,7 +301,7 @@ impl fmt::Display for TokenTree { fn fmt(&self, f: &mut fmt::Formatter<'_>) -> f
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Delimiter { Parenthesis, Brace, Bracket, None }
 #[derive(Clone)]
-pub struct Group { d: Delimiter, s: TokenStream, open: Span, close: Span }
+pub struct Group { pub(crate) d: Delimiter, pub(crate) s: TokenStream, pub(crate) open: Span, pub(crate) close: Span }
 impl Group {
     pub fn new(d: Delimiter, s: TokenStream) -> Group { Group { d, s, open: Span(0), close: Span(0) } }
     pub fn delimiter(&self) -> Delimiter { self.d }
@@ -318,7 +331,7 @@ impl fmt::Display for Punct { fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::
 impl fmt::Debug for Punct { fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { f.debug_struct("Punct").field("ch", &self.c).field("spacing", &self.j).field("span", &self.s).finish() } }
 
 #[derive(Clone)]
-pub struct Ident { t: u32, raw: bool, s: Span }
+pub struct Ident { pub(crate) t: u32, pub(crate) raw: bool, pub(crate) s: Span }
 impl Ident {
     // The compiler looks at it again.
     fn make(t: &str, raw: bool, s: Span) -> Ident {
@@ -336,7 +349,7 @@ impl fmt::Display for Ident { fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::
 impl fmt::Debug for Ident { fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { f.debug_struct("Ident").field("ident", &self.to_string()).field("span", &self.s).finish() } }
 
 #[derive(Clone)]
-pub struct Literal { t: u32, s: Span }
+pub struct Literal { pub(crate) t: u32, pub(crate) s: Span }
 macro_rules! numbers { ($($t:ident $a:ident $b:ident)*) => { $(
     pub fn $a(n: $t) -> Literal { Self::make(&format!("{n}{}", stringify!($t))) }
     pub fn $b(n: $t) -> Literal { Self::make(&n.to_string()) }

@@ -368,7 +368,7 @@ impl G {
         bytes[pw..2 * pw].copy_from_slice(&(y.size as u64).to_le_bytes()[..pw]);
         bytes[2 * pw..3 * pw].copy_from_slice(&(y.align as u64).to_le_bytes()[..pw]);
         let mut relocs = vec![];
-        if self.needs_drop(t) { relocs.push((0, self.fn_obj(if self.is_box(t) { self.box_drop(t, depth + 1) } else { RINST | self.instance(FDROP, t, depth + 1) }), 0)); }
+        if self.needs_drop(t) { relocs.push((0, self.fn_obj(if self.is_box(t) { self.box_drop(t, depth + 1) } else { RINST | if self.coro(t).is_some() { self.instance(FCORO, self.intern_tuple(&[t]), depth + 1) } else { self.instance(FDROP, t, depth + 1) } }), 0)); }
         for (i, s) in l.iter().enumerate() {
             let o = match *s {
                 Slot::Fn(f, args) => { let tr = self.fns[f as usize].tr - 1; let a = own(&Bound { tr, args }); let l = if self.traits[tr as usize].np == 1 { self.intern_tuple(&[a]) } else { a }; self.fn_obj(match self.resolve(f, l, depth + 1) { Ok(f) => self.plain_fn(f), Err(i) => RINST | i }) }
@@ -623,8 +623,9 @@ impl Fx<'_> {
             if self.is_var(x) { continue; }
             let mut hit = None;
             if own {
-                let Some(a) = (if mods(x) == 0 { self.adt_of(x) } else { None }) else { continue };
-                let mut f = self.assoc(g.adts[a as usize].ty, name);
+                let o = if mods(x) != 0 { NONE } else if let Some(a) = self.adt_of(x) { g.adts[a as usize].ty } else if self.on() { self.own_prim(x, name) } else { NONE };
+                if o == NONE { continue; }
+                let mut f = self.assoc(o, name);
                 if dk(f) == d::CANDS { f = self.pick(f, x, nt); }
                 if dk(f) == d::FN && self.usable(f) { hit = Some(di(f)); }
             } else {
@@ -750,6 +751,7 @@ impl Fx<'_> {
     fn shim_body(&mut self, once: bool, t: Ty) {
         let g = self.g;
         self.reset();
+        if *g.dr { self.drops_on(); }
         self.late.clear(); self.fast = crate::load::X0;
         (self.inbody, self.uns, self.gener, self.openp, self.p) = (true, true, false, 0, 0);
         let Some((_, ps, ret)) = g.callable(t) else { fail(0, format!("`{}` cannot be called", g.tyname(t))) };
@@ -771,7 +773,7 @@ impl Fx<'_> {
         self.b.gcalls.push((f, self.b.gargs.len() as u32, 1)); self.b.gargs.push(u);
         let d = self.rdst;
         let e = self.emit_call(GENF | (self.b.gcalls.len() as u32 - 1), ret, base, d, 1);
-        if eaten { let i = g.intern_app(g.lang[La::MANUALLY as usize], &[u]); let b = g.intern_app(g.lang[La::BOX as usize], &[i]); self.drop_callee(b, me); } else if once { self.drop_callee(t, me); }
+        if eaten { let i = g.intern_app(g.lang[La::MANUALLY as usize], &[u]); let Tk::App(_, s, n) = g.tys[t as usize] else { unreachable!() }; let mut l = g.tylist.slice(s as usize, n as usize).to_vec(); l[0] = i; let b = g.intern_app(g.lang[La::BOX as usize], &l); self.drop_callee(b, me); } else if once { self.drop_callee(t, me); }
         if !self.dead { self.ret_(e); }
         self.pls = pls;
         self.finish()
@@ -857,6 +859,7 @@ impl Fx<'_> {
     fn meta_body(&mut self, f: u32, t: Ty) {
         let g = self.g;
         self.reset();
+        if *self.g.dr { self.drops_on(); }
         self.late.clear(); self.fast = crate::load::X0;
         (self.inbody, self.uns, self.gener, self.openp, self.p) = (true, true, false, 0, 0);
         self.ret = if f == FDROPM { t::UNIT } else { t::USIZE };

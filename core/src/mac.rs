@@ -86,35 +86,41 @@ impl Scope {
     pub fn leave(&mut self, p: u32) { let h = self.open.pop().unwrap(); if h == self.head { return; } if h != NONE { self.head = h; } self.log(p); }
     /// The file of the module just entered starts at `p`. `keep`: like that of `enter`.
     pub fn start(&mut self, p: u32, keep: bool) { if keep { if let Some(o) = self.open.last_mut() { *o = NONE; } } self.log(p); }
+    /// The call at `p` waits, and what it defines is to be seen behind it: an entry without a name, which `link` leads to it later.
+    pub fn wait(&mut self, g: &G, p: u32) { self.head = g.mac.scopes.extend(&[(NONE, 0, self.head)]) + 1; self.log(p); }
+    /// The last macro of `h`.
+    pub fn real(g: &G, mut h: u32) -> u32 { while h != 0 && g.mac.scopes[h as usize - 1].0 == NONE { h = g.mac.scopes[h as usize - 1].2; } h }
     /// Macro `id` is `name` from position `p` on.
     pub fn define(&mut self, g: &G, name: u32, id: u32, p: u32) { self.head = g.mac.scopes.extend(&[(name, id, self.head)]) + 1; self.log(p); }
 }
 /// `MACSYM | name` in the names table: macros by path. The definition is `d::MACRO` with an index in `Shared::list`.
 pub const MACSYM: u32 = 1 << 27;
 /// Owner of the names of the macros of `core`.
-const CORE: u32 = 0;
+pub const CORE: u32 = 0;
 
-/// The macros of `core` that need no more than others. `~` is `odd::TRAP`. `assert_eq` and the like do not bind references
-/// to their operands: `==` borrows them, and scalars stay in registers. `~~` behind it: a place on the left is read after the right side has run, as with
+/// The macros of `core` that need no more than others. `~` is `odd::TRAP`, the number behind it says what, see `Fx::trap`. `assert_eq` and the like do not bind references
+/// to their operands: `==` borrows them, and scalars stay in registers. `~~`, which has the number of the check behind it, or 7 if there is a message: a place on the left is read after the right side has run, as with
 /// the references of rustc. By `match` the temporaries live until after the
 /// panic: none is dropped if it comes to that. The `;` drops them before the locals of a fn that ends with the macro.
 pub const PRELUDE: &str = r#"
-macro_rules! panic { ($($t:tt)*) => { ~($($t)*) } }
-macro_rules! unreachable { ($($t:tt)*) => { ~($($t)*) } }
-macro_rules! todo { ($($t:tt)*) => { ~($($t)*) } }
-macro_rules! unimplemented { ($($t:tt)*) => { ~($($t)*) } }
-macro_rules! assert { ($c:expr $(,)?) => { if $c {} else { ~() } }; ($c:expr, $($t:tt)+) => { if $c {} else { ~($($t)+) } } }
-macro_rules! debug_assert { ($c:expr $(,)?) => { if $c {} else { ~() } }; ($c:expr, $($t:tt)+) => { if $c {} else { ~($($t)+) } } }
-macro_rules! assert_eq { ($l:expr, $r:expr $(,)?) => { { match ($l) == ~~($r) { true => {}, false => { ~() } }; } }; ($l:expr, $r:expr, $($t:tt)+) => { { match ($l) == ~~($r) { true => {}, false => { ~($($t)+) } }; } } }
-macro_rules! assert_ne { ($l:expr, $r:expr $(,)?) => { { match ($l) == ~~($r) { false => {}, true => { ~() } }; } }; ($l:expr, $r:expr, $($t:tt)+) => { { match ($l) == ~~($r) { false => {}, true => { ~($($t)+) } }; } } }
-macro_rules! debug_assert_eq { ($l:expr, $r:expr $(,)?) => { { match ($l) == ~~($r) { true => {}, false => { ~() } }; } }; ($l:expr, $r:expr, $($t:tt)+) => { { match ($l) == ~~($r) { true => {}, false => { ~($($t)+) } }; } } }
-macro_rules! debug_assert_ne { ($l:expr, $r:expr $(,)?) => { { match ($l) == ~~($r) { false => {}, true => { ~() } }; } }; ($l:expr, $r:expr, $($t:tt)+) => { { match ($l) == ~~($r) { false => {}, true => { ~($($t)+) } }; } } }
+macro_rules! panic { ($($t:tt)*) => { ~0 ($($t)*) } }
+macro_rules! unreachable { ($($t:tt)*) => { ~1 ($($t)*) } }
+macro_rules! todo { ($($t:tt)*) => { ~2 ($($t)*) } }
+macro_rules! unimplemented { ($($t:tt)*) => { ~3 ($($t)*) } }
+macro_rules! assert { ($c:expr $(,)?) => { if $c {} else { ~4 ($c) } }; ($c:expr, $($t:tt)+) => { if $c {} else { ~0 ($($t)+) } } }
+macro_rules! assert_eq { ($l:expr, $r:expr $(,)?) => { { match ($l) == ~~5 ($r) { true => {}, false => { ~5 () } }; } }; ($l:expr, $r:expr, $($t:tt)+) => { { match ($l) == ~~7 ($r) { true => {}, false => { ~5 ($($t)+) } }; } } }
+macro_rules! assert_ne { ($l:expr, $r:expr $(,)?) => { { match ($l) == ~~6 ($r) { false => {}, true => { ~6 () } }; } }; ($l:expr, $r:expr, $($t:tt)+) => { { match ($l) == ~~7 ($r) { false => {}, true => { ~6 ($($t)+) } }; } } }
+macro_rules! debug_assert { ($c:expr $(,)?) => { if $c {} else { ~4 ($c) } }; ($c:expr, $($t:tt)+) => { if $c {} else { ~0 ($($t)+) } } }
+macro_rules! debug_assert_eq { ($l:expr, $r:expr $(,)?) => { { match ($l) == ~~5 ($r) { true => {}, false => { ~5 () } }; } }; ($l:expr, $r:expr, $($t:tt)+) => { { match ($l) == ~~7 ($r) { true => {}, false => { ~5 ($($t)+) } }; } } }
+macro_rules! debug_assert_ne { ($l:expr, $r:expr $(,)?) => { { match ($l) == ~~6 ($r) { false => {}, true => { ~6 () } }; } }; ($l:expr, $r:expr, $($t:tt)+) => { { match ($l) == ~~7 ($r) { false => {}, true => { ~6 ($($t)+) } }; } } }
+macro_rules! vec { () => { $crate::vec::Vec::new() }; ($elem:expr; $n:expr) => { $crate::vec::from_elem_global($elem, $n) }; ($($x:expr),+ $(,)?) => { $crate::vec::from_array([$($x),+]) } }
 macro_rules! format_args { ($($t:tt)*) => { ~[$($t)*] } }
 macro_rules! format_args_nl { ($($t:tt)*) => { ~[~ $($t)*] } }
 macro_rules! print { ($($t:tt)*) => { $crate::stdio::_print(~[$($t)*]) } }
 macro_rules! println { ($($t:tt)*) => { $crate::stdio::_print(~[~ $($t)*]) } }
 macro_rules! eprint { ($($t:tt)*) => { $crate::stdio::_eprint(~[$($t)*]) } }
 macro_rules! eprintln { ($($t:tt)*) => { $crate::stdio::_eprint(~[~ $($t)*]) } }
+macro_rules! dbg { () => { $crate::stdio::_eprint(~[~ "[{}:{}:{}]", file!(), line!(), column!()]) }; ($val:expr $(,)?) => { match $val { tmp => { $crate::stdio::_eprint(~[~ "[{}:{}:{}] {} = {:#?}", file!(), line!(), column!(), stringify!($val), &&tmp]); tmp } } }; ($($val:expr),+ $(,)?) => { ($(dbg!($val)),+,) } }
 macro_rules! write { ($d:expr, $($t:tt)*) => { $d.write_fmt(~[$($t)*]) } }
 macro_rules! writeln { ($d:expr $(,)?) => { $d.write_fmt(~[~]) }; ($d:expr, $($t:tt)*) => { $d.write_fmt(~[~ $($t)*]) } }
 macro_rules! matches { ($e:expr, $p:pat $(if $g:expr)? $(,)?) => { match $e { $p $(if $g)? => true, _ => false } } }
@@ -189,6 +195,8 @@ impl Macro {
     /// One that is in a program of its own. It may make items wherever it is called.
     pub fn foreign(name: u32, native: Native, open: u32) -> Self { Macro { ctxs: vec![0], open, exported: true, items: native == Native::Bang, ..Macro::new(name, native, 0, GLOBAL) } }
     pub fn def(&self) -> MDef { MDef { name: self.name, open: self.open, at: self.at.load(Relaxed), depth: self.depth, exported: self.exported, inner: self.inner, items: self.items, native: self.native } } }
+/// Where the path that ends with the name at `q` starts.
+pub fn call_start(g: &G, mut q: u32) -> u32 { while g.tok(q - 1) == k::PATH { q -= 1; if matches!(g.tok(q - 1) & 63, k::IDENT | k::KW) { q -= 1; } } q }
 impl G {
     /// Macro `i` outside of fns.
     #[inline]
@@ -899,6 +907,8 @@ pub struct X<'g> {
     /// The piece, and the next free position in it.
     base: u32, end: u32, pos: u32,
     start: u32,
+    /// What this expansion is of; those in bodies, if there are foreign macros: start, end, and what they are of.
+    call: u32, notes: Vec<(u32, u32, u64)>,
     cur: Vec<Th>, nxt: Vec<Th>, bb: Vec<Th>, ev: Vec<Ev>, order: Vec<u32>,
     /// Matched fragments: per variable and level of repetition, `(first, number)` in the next level, or `(start, end)` in the last.
     lv: Vec<Vec<(u32, u32)>>,
@@ -915,6 +925,8 @@ pub struct X<'g> {
     pub module: u32, pub live: u32, pub scope: Option<u32>,
     /// While items are collected: exported macros with a higher `Macro::order` come later, so they are not known yet.
     pub until: u32,
+    /// Is this the walk that calls foreign macros (order.rs)? Is an expression due where the call is, although there is a `scope`?
+    pub first: bool, pub expr: bool,
     /// The textual scope of the fn (`NONE`: not looked up yet), and is it in the source?
     home: Cell<(u32, bool)>,
     /// What the `use`s in bodies name, while the items there are collected: (block, name, macro), or (block, `NONE`, module) for a glob.
@@ -923,10 +935,10 @@ pub struct X<'g> {
     known: Box<[Cell<((u32, u32, u32), *const Macro)>]>,
 }
 impl<'g> X<'g> {
-    pub fn new(g: &'g G) -> Self { X { g, base: 0, end: 0, pos: 0, start: 0, cur: vec![], nxt: vec![], bb: vec![], ev: vec![], order: vec![], lv: vec![], reps: vec![], at: vec![], depth: 0, locals: vec![], home_of: vec![], module: 0, live: 0, scope: None, until: NONE, home: Cell::new((NONE, false)), uses: vec![], known: vec![Cell::new(((NONE, 0, 0), std::ptr::null())); KNOWN].into() } }
+    pub fn new(g: &'g G) -> Self { X { g, base: 0, end: 0, pos: 0, start: 0, call: 0, notes: vec![], cur: vec![], nxt: vec![], bb: vec![], ev: vec![], order: vec![], lv: vec![], reps: vec![], at: vec![], depth: 0, locals: vec![], home_of: vec![], module: 0, live: 0, scope: None, until: NONE, first: false, expr: false, home: Cell::new((NONE, false)), uses: vec![], known: vec![Cell::new(((NONE, 0, 0), std::ptr::null())); KNOWN].into() } }
     /// Forgets all expansions.
     #[inline]
-    pub fn reset(&mut self) { self.pos = self.base; self.depth = 0; self.home.set((NONE, false)); if !self.locals.is_empty() { self.locals.clear(); self.home_of.clear(); } }
+    pub fn reset(&mut self) { self.pos = self.base; self.depth = 0; self.home.set((NONE, false)); self.notes.clear(); if !self.locals.is_empty() { self.locals.clear(); self.home_of.clear(); } }
 
     /// The macro in `locals` that the context at `c` is of, or `GLOBAL`.
     #[inline]
@@ -934,6 +946,7 @@ impl<'g> X<'g> {
         let l = self.g.tok(c + 1) >> 6;
         if l < HYGIENIC { l } else if self.home_of.is_empty() { GLOBAL } else { self.home_of.iter().rev().find(|x| x.0 == c).map_or(GLOBAL, |x| x.1) }
     }
+    pub fn pos(&self) -> u32 { self.pos }
     #[inline]
     pub fn used(&self) -> bool { self.end != 0 || !self.locals.is_empty() }
 
@@ -978,11 +991,25 @@ impl<'g> X<'g> {
     /// Starts an expansion of the call at `call` with one context per entry of `ctxs`. `open`: where the macro is, or 0.
     fn begin(&mut self, call: u32, at: u32, open: u32, ctxs: &[u32]) {
         self.start = self.pos;
+        self.call = call;
         self.need(2 * ctxs.len() as u32);
         for c in ctxs { self.set(self.pos, call, *c); self.set(self.pos + 1, tok(63, at), open); self.pos += 2; }
     }
     /// The first token of the expansion, after `n` contexts, and its end.
-    fn done(&mut self, n: usize) -> (u32, u32) { self.own1(k::EOF); (self.start + 2 * n as u32, self.pos - 1) }
+    fn done(&mut self, n: usize) -> (u32, u32) { self.own1(k::EOF); if *self.g.mac.procs { self.note(); } (self.start + 2 * n as u32, self.pos - 1) }
+
+    #[cold]
+    fn note(&mut self) { let of = self.place(self.call); if self.scope.is_some() { crate::pm::note(self.start, self.pos, of); } else { self.notes.push((self.start, self.pos, of)); } }
+    /// Which token is at `p`, however often and wherever the macros that made it are expanded: a hash.
+    #[cold]
+    pub fn place(&self, p: u32) -> u64 {
+        let mix = |a, b| crate::util::mix(a ^ 0x243f_6a88_85a3_08d3, b ^ 0x9E37_79B9_7F4A_7C15);
+        if p >= X0 {
+            let i = self.notes.partition_point(|x| x.0 <= p);
+            if let Some((s, of)) = if i > 0 && p < self.notes[i - 1].1 { Some((self.notes[i - 1].0, self.notes[i - 1].2)) } else { crate::pm::made(p) } { return mix(of, (p - s) as u64); }
+        }
+        mix(1, p as u64)
+    }
 
     /// The name `s` as an expression of its own, seen from the string at `q`; and its end.
     #[cold]
@@ -997,6 +1024,16 @@ impl<'g> X<'g> {
     }
 
     // ------------------------------------------------------------ names
+    /// Is there a `macro_rules!` of this name in a fn, or in the textual scope `h`?
+    pub fn textual(&self, sym: u32, mut h: u32) -> bool {
+        let mut l = self.live;
+        while l != 0 { let x = &self.locals[l as usize - 1]; if x.m.name == sym { return true; } l = x.prev; }
+        while h != 0 { let x = self.g.mac.scopes[h as usize - 1]; if x.0 == sym { return true; } h = x.2; }
+        false
+    }
+    /// Must the call at `p` wait? Its macro is not known, or one that has not been called there yet.
+    pub fn waits(&self, p: u32) -> bool { self.held(self.find(p)) }
+    pub fn held(&self, (m, q, _): (*const Macro, u32, u32)) -> bool { m.is_null() || !self.first && unsafe { (*m).native.foreign() } && !self.g.mac.last.load(Relaxed) && !crate::pm::answered(unsafe { &*m }, self.place(q)) }
     /// The macro called at `p`, with the positions of its name and its opening bracket. The macro is 0 if there is none.
     pub fn find(&self, p: u32) -> (*const Macro, u32, u32) {
         let g = self.g;
@@ -1084,7 +1121,7 @@ impl<'g> X<'g> {
     fn builtin(&self, q: u32, name: u32) -> *const Macro { match self.g.names.get(CORE, MACSYM | name).ty { 0 => fail(q, format!("unsupported: macro `{}`", self.g.name(name))), x => self.g.mac_of(di(x)) } }
     pub fn missing(&self, q: u32) -> ! {
         let n = self.g.name(self.g.tok(q) >> 6);
-        if matches!(n, "format" | "vec" | "dbg" | "thread_local" | "asm" | "global_asm" | "concat_bytes" | "offset_of" | "addr_of" | "addr_of_mut" | "pin" | "ready") { fail(q, format!("unsupported: macro `{n}!`")); }
+        if matches!(n, "format" | "vec" | "thread_local" | "asm" | "global_asm" | "concat_bytes" | "offset_of" | "addr_of" | "addr_of_mut" | "pin" | "ready") { fail(q, format!("unsupported: macro `{n}!`")); }
         fail(q, format!("cannot find macro `{n}` in this scope"))
     }
     /// Expands the call at `p`: the first token of the expansion, its end, and the position after the call.
@@ -1495,7 +1532,7 @@ impl X<'_> {
     /// What the program of `m` makes of the tokens at `a` (arguments of an attribute) and `b`: the first token of the expansion and its end.
     pub fn foreign(&mut self, m: &Macro, call: u32, a: &[u32], b: &[u32]) -> (u32, u32) {
         if self.depth >= self.g.mac.limit.load(Relaxed) { fail(call, format!("recursion limit reached while expanding `{}`", self.g.name(m.name))); }
-        let r = crate::pm::call(self.g, m, call, a, b);
+        let r = crate::pm::call(self.g, m, call, a, b, self.place(call), self.first);
         self.begin(call, GLOBAL, 0, &[0]);
         self.need(r.t.len() as u32);
         for (t, s) in r.t.iter().zip(&r.s) { self.set(self.pos, *t, crate::pm::side(self.g, call, self.start, a, b, *s)); self.pos += 1; }
@@ -1561,7 +1598,7 @@ impl X<'_> {
     /// The items or the expression in the file `p`.
     fn include(&mut self, call: u32, p: &str) -> (u32, u32) {
         let g = self.g;
-        let items = self.scope.is_some();
+        let items = self.scope.is_some() && !self.expr;
         let c = g.asset(call, p, if items { self.module } else { NONE }).unwrap_or_else(|e| fail(call, format!("couldn't read `{p}`: {e}")));
         let (s, mut e) = (c.base, c.base + c.n);
         if !items {
@@ -1657,8 +1694,8 @@ pub fn lex_prelude(src: *const u8, end: usize, out: *mut u32, syms: &Syms) -> us
 /// Room for the tokens of `PRELUDE`.
 pub const PTOKS: usize = 4096;
 
-/// How far back `G::offset` looks for a macro call.
-const NEAR: u32 = 4096;
+// The word where `G::around` was last.
+thread_local! { static NEAR: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
 impl G {
     /// The macro `sym` of module `x`, named in module `m` at `q`.
     fn mac_at(&self, x: u32, sym: u32, m: u32, q: u32) -> (Def, u32) {
@@ -1712,26 +1749,57 @@ impl G {
     }
     /// Byte offset of the token at `q` in the source.
     pub fn offset(&self, q: u32) -> usize {
-        // Mostly the caller is a macro, and the start of the closest macro call before it is known (`lex::bang`).
-        thread_local! { static LAST: std::cell::RefCell<(u32, Vec<u32>)> = const { std::cell::RefCell::new((NONE, vec![])) }; }
+        // The stretch of source that was looked at last: its word; whose, its first token, and where those in it are.
+        thread_local! { static LAST: std::cell::RefCell<(usize, u32, Vec<u32>)> = const { std::cell::RefCell::new((0, 0, vec![])) }; }
         let Some(c) = self.cut(q) else { return 0 };
-        let (e, first) = (c.e, c.base);
-        let start = |m: u32| if self.tok(m) & 63 == k::MACID { self.sidew(m) } else { 0 };
-        let near = if self.side.is_null() { None } else { (first.max(q.saturating_sub(NEAR))..=q).rev().find(|m| start(*m) != 0) };
-        if let Some(m) = near {
-            let at = start(m) - 1;
-            if m == q { return at as usize; }
-            return LAST.with_borrow_mut(|l| {
-                if l.0 != m { (l.0, l.1) = (m, vec![]); }
-                let mut to = at as usize;
-                let mut size = 16 * (q - m) as usize;
-                while l.1.len() <= (q - m) as usize && to < e { to = e.min(at as usize + size); l.1.clear(); self.positions(c.file, at as usize, to, &mut l.1); size *= 4; }
-                *l.1.get((q - m) as usize).unwrap_or(&(e as u32)) as usize
-            });
-        }
-        let v = c.offs.get_or_init(|| { let mut pos = vec![]; self.positions(c.file, c.s, e, &mut pos); pos });
-        *v.get((q - first) as usize).unwrap_or(&(e as u32)) as usize
+        if let Some(v) = c.offs.get() { return v.get((q - c.base) as usize).map_or(c.e, |p| *p as usize); }
+        let (n, s, m, e) = NEAR.with(|near| self.around(c, q - c.base, near));
+        LAST.with_borrow_mut(|(of, first, l)| {
+            if *of != self.toks as usize || q < *first || q - *first >= l.len() as u32 {
+                (*of, *first) = (self.toks as usize, c.base + n); l.clear();
+                self.positions(c.file, s, e, l);
+                // A documentation comment in the arguments of a macro is an attribute there, which only shows from their start.
+                if l.len() as u32 != m - n { l.clear(); return c.offs.get_or_init(|| { let mut l = vec![]; self.positions(c.file, c.s, c.e, &mut l); l }).get((q - c.base) as usize).map_or(c.e, |p| *p as usize); }
+            }
+            l.get((q - *first) as usize).map_or(c.e, |p| *p as usize)
+        })
     }
+    /// Is `offset` right for all tokens?
+    #[cfg(debug_assertions)]
+    pub fn check_places(&self) {
+        for c in self.files.all() {
+            let mut l = vec![];
+            self.positions(c.file, c.s, c.e, &mut l);
+            for i in (0..c.n).step_by(7).chain(0..c.n) { assert_eq!(self.place(c.base + i), self.line(c.file, l[i as usize] as usize), "line of token {i} of {}", c.file.path); }
+            for i in 0..c.n { assert_eq!(self.offset(c.base + i), l[i as usize] as usize, "place of token {i} of {}: {:?}", c.file.path, self.around(c, i, &Default::default())); }
+        }
+    }
+    /// A small stretch of `c` with its token number `k`: how many are before it and its end, and its bounds, see `lex1`. `near`: the word that was the right one last time.
+    fn around(&self, c: &crate::load::Cut, k: u32, near: &std::cell::Cell<usize>) -> (u32, usize, u32, usize) {
+        let (lo, hi) = (c.s >> 6, (c.e.max(c.s + 1) - 1) >> 6);
+        if c.n >> 26 != 0 { return (0, c.s, c.n, c.e); }
+        // The block of word `i`, whose place within it is that of the block at `c.s`.
+        let at = |i: usize| { let m = unsafe { *self.syms.blocks.add(i) }; let b = (i << 6) + (c.s & 63); (m, m << 6 >> 6, b + (m >> 26) as usize) };
+        // Can a token not start there? What comes may belong to the name before it: `r"`, or a letter that is not ASCII.
+        let bad = |p: usize| crate::lex::word(self.src[p - 1]) && matches!(self.src[p], b'"' | b'\'' | b'#' | 128..);
+        let (mut a, mut b) = (lo, hi + 1);
+        // From one place to the next it is mostly not far.
+        let mut step = 0;
+        let m = near.get();
+        if m > lo && m < b { let x = at(m); if x.0 != 0 && x.1 <= k { (a, step) = (m, 1); } }
+        let mut end = (c.n, c.e);
+        while b - a > 1 {
+            let m = if step != 0 && a + step < b { a + step } else { (a + b) / 2 };
+            step *= 2;
+            let Some((i, n, p)) = (a + 1..=m).rev().map(|i| (i, at(i))).find(|x| x.1.0 != 0 && !bad(x.1.2)).map(|x| (x.0, x.1.1, x.1.2)) else { a = m; continue };
+            if n <= k { a = m; } else { (b, step) = (i, 0); end = (n, p); }
+        }
+        near.set(a);
+        (lo + 1..=a).rev().map(at).find(|x| x.0 != 0 && !bad(x.2)).map_or((0, c.s, end.0, end.1), |x| (x.1, x.2, end.0, end.1))
+    }
+    /// Finds those of all tokens of the file that `q` is in: for whoever asks for many.
+    #[cold]
+    pub fn offsets(&self, q: u32) { if let Some(c) = self.cut(q) { c.offs.get_or_init(|| { let mut pos = vec![]; self.positions(c.file, c.s, c.e, &mut pos); pos }); } }
     /// Byte offsets of the tokens that start in `s..e` of `file`, where one starts at `s`. May start within brackets.
     fn positions(&self, file: &crate::load::File, mut s: usize, e: usize, pos: &mut Vec<u32>) {
         let mut buf: Vec<u32> = Vec::with_capacity(e - s + 130);
@@ -1742,7 +1810,17 @@ impl G {
         }
     }
     /// Line and column of the token at `q`.
-    pub fn place(&self, q: u32) -> (usize, usize) { self.cut(q).map_or((0, 1), |c| self.line(c.file, self.offset(q))) }
+    pub fn place(&self, q: u32) -> (usize, usize) {
+        // The last one asked for: whose, the token, where it is, its line and where that begins. The next is often not far behind it.
+        thread_local! { static LAST: std::cell::Cell<(usize, u32, usize, (u32, usize))> = const { std::cell::Cell::new((0, 0, 0, (0, 0))) }; }
+        let Some(c) = self.cut(q) else { return (0, 1) };
+        let (of, t, p, l) = LAST.get();
+        let (n, s, mut l) = if of == self.toks as usize && q >= t && q - t < 64 && t >= c.base { (q - t, p, l) } else if c.n >> 26 != 0 { return self.line(c.file, self.offset(q)); }
+            else { let (n, s, ..) = NEAR.with(|near| self.around(c, q - c.base, near)); (q - c.base - n, s, self.line_in(c, s)) };
+        let p = crate::lex::nth(self.src, s, n, &mut l).unwrap_or_else(|| { let p = self.offset(q); l = self.line_in(c, p); p });
+        LAST.set((self.toks as usize, q, p, l));
+        (l.0 as usize, 1 + self.src[l.1..p].iter().filter(|c| **c as i8 >= -64).count())
+    }
     /// The text of a literal, and what follows it.
     pub fn lit(&self, sym: u32) -> &[u8] { let o = self.syms.names.raw_get(sym) as usize; &self.src[o..] }
     /// A symbol for the text of a new literal.
@@ -1847,7 +1925,7 @@ impl G {
         unsafe { std::ptr::copy_nonoverlapping(t.as_ptr(), (self.src.as_ptr() as *mut u8).add(o), t.len()); }
         o
     }
-    fn write_text(&self, s: u32, e: u32, o: &mut String) {
+    pub fn write_text(&self, s: u32, e: u32, o: &mut String) {
         let mut q = s;
         while q < e {
             let t = self.tok(q);
@@ -1865,7 +1943,8 @@ impl G {
             } else {
                 let r = if q < X0 { q } else { self.sidew(q) };
                 if r & CTX == 0 && (r >= X0 || self.tok(r) == t) && (matches!(t & 63, k::INT | k::CHAR | k::BYTE) || t == odd::SUFFIX || t & 63 == k::IDENT && self.src[self.offset(r)..].starts_with(b"r#")) { let a = self.offset(r); o.push_str(&String::from_utf8_lossy(&self.src[a..a + self.raw_len(r)])); } else { o.push_str(&self.tok_text(t)); }
-                joint = !self.spaced(q);
+                // What stands behind it may be from elsewhere: `$a == $b`.
+                joint = !self.spaced(q) && (q < X0 || q + 1 == e || self.sidew(q).wrapping_add(1) == self.sidew(q + 1));
             }
             q = last + 1;
             if q >= e { break; }
