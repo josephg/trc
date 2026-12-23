@@ -403,7 +403,7 @@ pub struct G {
     /// Fns with a name for the linker, see `attr::symbol`.
     pub exports: Mutex<Vec<(u32, u32)>>,
     /// The static that is the `#[global_allocator]`, or 0, known when code is generated; and the fns that call it, in the order of `La::RALLOC` and those behind it, made when needed.
-    pub galloc: std::sync::atomic::AtomicU32, /** `#[define_opaque(..)]` of std: where what is in the brackets begins. */ pub definers: Mutex<Vec<u32>>, pub gallocs: [std::sync::OnceLock<u32>; 4],
+    pub galloc: std::sync::atomic::AtomicU32, /** `#[define_opaque(..)]` of std: where what is in the brackets begins. */ pub definers: Mutex<Vec<u32>>, /** Types with a value of an opaque type in them that a fn defines: laid out after the bodies. */ pub later: Mutex<Vec<Ty>>, pub gallocs: [std::sync::OnceLock<u32>; 4],
     /// Libraries that `#[link]` names, see `link::LIB`, and where.
     pub libs: Mutex<Vec<(u32, String, u64)>>,
     /// Are there static libraries, which may call fns of ours?
@@ -1144,6 +1144,20 @@ impl G {
         self.appoff.publish(p as usize, r + 1);
         r
     }
+    /// Is a value of an opaque type of this crate in one of type `t`?
+    #[cold]
+    pub fn has_opaque(&self, t: Ty, depth: u32) -> bool {
+        if t == NONE || t == t::UNIT || mods(t) != 0 || depth > 60 { return false; }
+        let list = |a: u32, n: u32| (a..a + n).any(|i| self.has_opaque(self.tylist[i as usize], depth + 1));
+        match self.tys[t as usize] {
+            Tk::Proj(it, _) => self.opaque(it) && it >= self.base.atys,
+            Tk::Tuple(a, n) => list(a, n),
+            Tk::Array(e, _) => self.has_opaque(e, depth + 1),
+            Tk::App(a, ..) if a == self.lang[La::PHANTOM as usize] => false,
+            Tk::Struct(_) | Tk::Enum(_) | Tk::App(..) => self.all_fields(t).iter().any(|x| self.has_opaque(x.2, depth + 1)),
+            _ => false,
+        }
+    }
     /// Fails if an opaque type of this crate is made of itself.
     #[cold]
     pub fn endless(&self) {
@@ -1806,6 +1820,8 @@ impl G {
             Tk::Slice(e) => Layout { size: 0, align: self.layout(e).align, kind: 0 },
             Tk::Prim if ty == t::STR => Layout { size: 0, align: 1, kind: 0 },
             Tk::Dyn(..) => Layout { size: 0, align: 1, kind: 0 },
+            // A field with the opaque type of an alias: the fn that defines it was checked before all others.
+            Tk::Proj(it, a) if self.opaque(it) && self.atys[it as usize].hid != 0 && !self.definers.lock().unwrap().is_empty() => { let r = self.reveal(it, a); let l = self.layout(r); x = self.lx(r); l }
             _ => fail(0, "type has no size"),
         };
         if x.niche.is_some() || x.un || x.enc.kind != 0 || x.enc.one != NONE { self.lxi.publish(i, self.lxs.extend(&[x]) + 1); }
