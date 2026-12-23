@@ -4,7 +4,7 @@ use std::sync::atomic::Ordering::Relaxed;
 
 /// A run of consecutive functions compiled by one worker. Offsets are in bytes of its code.
 #[derive(Clone, Copy, Default)]
-pub struct Batch { pub worker: u32, pub start: u32, pub end: u32, pub r0: u32, pub r1: u32, pub f0: u32, pub f1: u32 }
+pub struct Batch { pub worker: u32, pub start: u32, pub end: u32, pub r0: u32, pub r1: u32, /** Its frames in `Unw::frs`. */ pub u0: u32, pub u1: u32, pub f0: u32, pub f1: u32 }
 pub fn a(x: usize, n: usize) -> usize { (x + n - 1) & !(n - 1) }
 /// In place of the batch in `fnpos`: the code is that of an instance, whose number is in place of the offset.
 pub const LATE: u32 = u32::MAX;

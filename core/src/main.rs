@@ -279,7 +279,7 @@ fn instances<C: Gen>(g: &'static G, cgs: &Mutex<Vec<(usize, C)>>, out: &VArr<lin
                 if next.compare_exchange(i, i + k, SeqCst, SeqCst).is_ok() {
                     for i in i..i + k {
                         let ins = g.inst_at(i);
-                        let mut r = link::Batch { worker: w as u32 + g.old.raw.is_some() as u32, start: c.code().n as u32, r0: c.relocs().len() as u32, ..Default::default() };
+                        let mut r = link::Batch { worker: w as u32 + g.old.raw.is_some() as u32, start: c.code().n as u32, r0: c.relocs().len() as u32, u0: c.unw().frs.len() as u32, ..Default::default() };
                         let e = guard(|| {
                             if ins.f < NBF { c.depth(ins.depth); return if (FSIZE..FRT).contains(&ins.f) { let fx = fx.get_or_insert_with(|| fx::Fx::new(g)); let l = g.tuple_of(ins.args); let t = l[0]; if ins.f == FCORO { fx.drop_coro(t); } else if ins.f > FCORO { fx.lent_shim(ins.f, t); } else if ins.f == FSPREAD { fx.spread(l); } else if ins.f >= FSHIM { fx.shim(ins.f == FONCE, l); } else { fx.with_meta(ins.f, t); } if *DUMP { fx.b.ir().dump(g, &format!("builtin {}", ins.f)); } c.func(g, &fx.b.ir(), false); } else if ins.f >= FRT { c.routine(g, ins.f - FRT) } else if ins.f == FDROP { c.glue(g, ins.args) } else if ins.f == FADDR { c.same(g, ins.args) } else if ins.f == FMOVED { c.moved(g, ins.args) } else { c.clone_glue(g, ins.args) }; }
                             let b = if ins.f & CLOF != 0 { g.clo_ir(ins.f & !CLOF, &mut fx) } else if ins.f >= g.base.fns && ins.f < *g.dfn0 { g.gbodies.raw_get(ins.f) } else {
@@ -316,7 +316,7 @@ fn instances<C: Gen>(g: &'static G, cgs: &Mutex<Vec<(usize, C)>>, out: &VArr<lin
                             c.func(g, &b, ins.f == *g.main);
                         });
                         if let Err(mut e) = e { r.f1 = u32::MAX; fx = None; if e.tok == 0 { e.tok = g.ftok(ins.f); } e.tok = g.srcpos(e.tok); errs.lock().unwrap().push(e); }
-                        (r.end, r.r1) = (c.code().n as u32, c.relocs().len() as u32);
+                        (r.end, r.r1, r.u1) = (c.code().n as u32, c.relocs().len() as u32, c.unw().frs.len() as u32);
                         out.set(i, r);
                     }
                 }
@@ -593,7 +593,7 @@ fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops
             let i = next.fetch_add(1, Relaxed);
             if i >= batches.len() { break; }
             let mut b = batches[i];
-            (b.worker, b.start, b.r0) = (w as u32 + g.old.raw.is_some() as u32, c.code().n as u32, c.relocs().len() as u32);
+            (b.worker, b.start, b.r0, b.u0) = (w as u32 + g.old.raw.is_some() as u32, c.code().n as u32, c.relocs().len() as u32, c.unw().frs.len() as u32);
             for f in b.f0..b.f1 {
                 if g.fns[f as usize].body == 0 { continue; }
                 if check { if let Err(mut e) = guard(|| { fx.func(f as usize); fx.publish(); }) { if e.tok == 0 { e.tok = g.fns[f as usize].sig; } e.tok = g.srcpos(e.tok); errs.lock().unwrap().push(e); fx = fx.anew(); } continue; }
@@ -608,7 +608,7 @@ fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops
                     fx.p = 0; if *DUMP { fx.b.ir().dump(g, g.name(g.fns[f as usize].name)); } c.depth(0); (i as u32, c.func(g, &fx.b.ir(), f == *g.main).0) });
                 match r { Ok(q) => fnpos.set(f as usize, q), Err(mut e) => { if e.tok == 0 { e.tok = g.fns[f as usize].sig; } e.tok = g.srcpos(e.tok); errs.lock().unwrap().push(e); fx = fx.anew(); } }
             }
-            (b.end, b.r1) = (c.code().n as u32, c.relocs().len() as u32);
+            (b.end, b.r1, b.u1) = (c.code().n as u32, c.relocs().len() as u32, c.unw().frs.len() as u32);
             done.set(i, b);
         }
         cgs.lock().unwrap().push((w, c));

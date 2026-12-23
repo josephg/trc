@@ -77,15 +77,16 @@ impl Unw {
         true
     }
     /// What the rows of a batch refer to.
-    pub fn refs(&self, b: &Batch) -> impl Iterator<Item = u32> + '_ { self.refs_in(b.start, b.end) }
+    pub fn refs(&self, b: &Batch) -> impl Iterator<Item = u32> + '_ { self.rel[self.rel_at(b.u0 as usize)..self.rel_at(b.u1 as usize)].iter().map(|r| r.1) }
+    fn rel_at(&self, f: usize) -> usize { self.frs.get(f).map_or(self.rel.len(), |f| f.rel as usize) }
     /// The same for the code from `from` to `to`.
     pub fn refs_in(&self, from: u32, to: u32) -> impl Iterator<Item = u32> + '_ {
-        let f = |at: u32| self.frs.get(self.frs.partition_point(|f| f.at < at)).map_or(self.rel.len(), |f| f.rel as usize);
+        let f = |at: u32| self.rel_at(self.frs.partition_point(|f| f.at < at));
         self.rel[f(from)..f(to).max(f(from))].iter().map(|r| r.1)
     }
     pub fn word_of(&self, at: u32) -> u32 { self.frs.binary_search_by_key(&at, |f| f.at).map_or(NONE, |i| self.frs[i].word) }
     /// Those of a batch.
-    pub fn of(&self, b: &Batch) -> &[Fr] { &self.frs[self.frs.partition_point(|f| f.at < b.start)..self.frs.partition_point(|f| f.at < b.end)] }
+    pub fn of(&self, b: &Batch) -> &[Fr] { &self.frs[b.u0 as usize..b.u1 as usize] }
     /// Is there anything to do in a frame of this batch?
     pub fn any(&self, b: &Batch) -> bool { !self.rows.is_empty() && self.of(b).iter().any(|f| f.rows != NONE) }
 }
