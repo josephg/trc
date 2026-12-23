@@ -2,7 +2,7 @@
 # tools/fuzzall.sh [--quick] [--arm64] [-t MINUTES] [-j JOBS] [--only WORD,..] [COMMIT] : every fuzzer in every mode, always with new seeds, on the machine of tools/host.sh: 10 minutes on 5 cores if nothing else is said.
 # Prints what each mode compared, which are weak (most of their programs are invalid) and which did not run; exits with 1 if there were differences. Those are kept there in
 # ~/src/derust/target/fuzzall/found/MODE-SEED-RUN: the command, its output and the programs. The time is that of the fuzzers alone; they go in rounds of 2 minutes, so that timings get their turn.
-# --quick: 2 minutes on 8 cores, at least one portion of each mode: for every merge. A third of the programs is compiled with -O.
+# --quick: 2 minutes on 8 cores, at least one portion of each mode: for every merge. A third of the programs is compiled with -O, of --unwind the first portion.
 # Nearly all of it on x86-64, a tenth of each mode's time on wasm. --arm64: on this Mac instead, without wasm, 5 minutes on 4 cores, in target/fuzzall of the main checkout.
 set -e; cd "$(dirname "$0")/.."; . tools/host.sh
 min= jobs= only= c=HEAD arm=
@@ -21,6 +21,8 @@ min=${min:-10} jobs=${jobs:-5}; put_locks
 for s in $sha $tool; do ssh "$host" "mkdir -p ~/$F/bin; test -e ~/$F/bin/$s/tools" || git archive --prefix="$s/" "$s" core tools tests | ssh "$host" "tar x -C ~/$F/bin"; done
 ssh "$host" "bash -s -- $sha $tool $min $jobs $(printf %q "$only")" <<'R'
 set -e; D=~/src/derust; cd $D/target/fuzzall; sha=$1 tool=$2 min=$3 jobs=$4 only=$5; run=$(date +%m%d-%H%M%S)-$sha
+# As long as this run holds these locks, no other one takes its compiler and tools away; the time of the last use is for those that do not know of the locks.
+mkdir -p use; exec 7> use/$sha 8> use/$tool; flock -s 7; [ $sha = $tool ] || flock -s 8; touch bin/$sha bin/$tool; [ -e bin/$sha/tools ] && [ -e bin/$tool/tools ] || { echo "bin/$sha was just removed: start again"; exit 1; }
 export CARGO_HOME=$D/target/cargo-home TMPDIR=$D/target/tmp PATH=$HOME/.cargo/bin:$PATH PYTHONDONTWRITEBYTECODE=1
 f() { python3 bin/$tool/tools/fuzzall.py --cc bin/$sha/core/target/release/derust --dir . --run $run --commit $sha --only "$only" "$@"; }
 # The builds are part of the first round: one place in the queue is enough for both.
@@ -33,8 +35,9 @@ export sha tool run only n jobs; trap 'rm -f $TMPDIR/$run.sh' EXIT
 left=$(python3 -c "print(int(float('$min') * 60))")
 while [ $left -gt 0 ]; do
   n=$((left < 120 ? left : 120)); left=$((left - n)); r=0
-  $D/busy bash $TMPDIR/$run.sh || r=$?; [ $r != 3 ] || exit 1; [ $r = 0 ] || echo "a round ended with $r"
+  touch bin/$sha bin/$tool; $D/busy bash $TMPDIR/$run.sh || r=$?; [ $r != 3 ] || exit 1; [ $r = 0 ] || echo "a round ended with $r"
 done
-ls -dt bin/* | tail -n +7 | xargs -r rm -rf # the last few commits stay
-f --report
+r=0; f --report || r=$?
+exec 7>&- 8>&-; ls -dt bin/* | tail -n +7 | while read -r x; do (flock -n 9 || exit 0; rm -rf "$x" "use/${x#bin/}") 9> "use/${x#bin/}"; done # the last few commits stay
+exit $r
 R

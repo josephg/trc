@@ -112,8 +112,8 @@ impl Fx<'_> {
             _ => (self.wbin(o, a.0, b.0), self.wbin(o, a.1, b.1)),
         }
     }
-    /// Without checks for overflow. The body of a constant always has them.
-    fn nochk(&self) -> bool { self.b.nochk(self.g) && (self.b.lib & crate::pre::NOCHK != 0 || !self.cmode) }
+    /// Without checks for overflow. The body of a constant always has them, unless it is promoted: that is code of the fn.
+    pub(super) fn nochk(&self) -> bool { self.b.nochk(self.g) && (self.b.lib & crate::pre::NOCHK != 0 || !self.cmode || self.prom) }
     /// `l o r` for a wide `l`; a shift also takes other types for `r`.
     pub(super) fn warith(&mut self, o: u8, l: E, r: E) -> E {
         let o = if self.nochk() { crate::cg::wraps(o) } else { o };

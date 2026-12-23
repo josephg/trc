@@ -401,6 +401,8 @@ pub struct G {
     /// Endless recursion was found: no more instances.
     pub halt: std::sync::atomic::AtomicBool,
     pub cbodies: Mutex<std::collections::HashMap<(u32, bool), usize>>,
+    /// Instances of constants by the numbers that they depend on, see `ceval::depends`.
+    pub cnums: Mutex<std::collections::HashMap<(u32, Vec<i64>), u32>>,
     /// Statics that have an object but no value yet, see `ceval::settle`.
     pub declared: Mutex<Vec<u32>>,
     pub kbodies: VArr<*const crate::ir::Kept>,
@@ -2140,6 +2142,8 @@ impl G {
         0
     }
     /// Do the globs of module `m` give different things for `sym`, which it does not define itself?
+    // Not within `ty_unsized`, which each type goes through: few names come from globs.
+    #[inline(never)]
     pub fn clash(&self, m: u32, sym: u32, ns: usize) -> bool {
         let own = |m: u32| { let e = self.names.get(m, sym); if ns == 0 && m & TYOWN == 0 { (e.ty, e.tvis) } else { (e.val, e.vvis) } };
         if own(m).0 != 0 { return false; }
@@ -2174,6 +2178,7 @@ impl G {
     }
     /// `STRICT`: `NONE` if an import that is not resolved yet could change the answer.
     /// `VIS`: also says where the name is visible, for `from`.
+    #[inline(never)]
     pub fn lookup_globs<const STRICT: bool, const VIS: bool>(&self, m: u32, sym: u32, ns: usize, from: u32) -> (Def, u32) {
         let mut open = self.modules[m as usize].open != 0;
         let mut seen = Few::new(m, 1, |m| m);
@@ -2267,6 +2272,7 @@ impl G {
         p.into()
     }
     /// The crate that has the name `sym` in the crate of module `m`: what `::sym` is there.
+    #[inline(never)]
     pub fn outside(&self, m: u32, sym: u32) -> Def { match self.names.get(self.crate_of(m), EXT | sym).ty { 0 if sym == crate::lex::s::STD && self.unseen.name && self.crate_of(m) == *self.root => 0, 0 if sym == crate::lex::s::ALLOC && !self.alloc.load(Relaxed) && self.crate_of(m) == *self.root => 0, 0 => self.names.get(0, sym).ty, r => r } }
     /// The root of the crate of module `m` if that is of edition 2015.
     #[inline]
@@ -2292,7 +2298,7 @@ impl G {
             let (fields, n, name) = if dk(x) == d::VARIANT { let v = &self.variants[di(x)]; (v.fields, v.nfields, v.name) } else { (a.fields, a.nfields, a.name) };
             let ps: Vec<Ty> = self.fields.slice(fields as usize, n as usize).iter().map(|f| f.ty).collect();
             let ret = if a.np == 0 { a.ty } else { self.intern_app(ai, &(0..a.np).map(|i| t::PARAM0 + i).collect::<Vec<_>>()) };
-            self.fns.push(Func { name, module: a.module, self_ty: ret, sig: a.tok, body: a.tok, params: self.tylist.extend(&ps), nparams: n, ret, import: 2, igt: x, gt: 0, tr: 0, b0: a.b0, nb: a.nb as u16, nig: 0, np: a.np as u16, has_self: false, sized: false, cabi: false, vari: false, asyn: false, unsaf: false, inner: false, konst: true, track: false, anon: false, opaques: 0, gives: false, intr: 0, inl: 0, vis: 0 })
+            self.fns.extend(&[Func { name, module: a.module, self_ty: ret, sig: a.tok, body: a.tok, params: self.tylist.extend(&ps), nparams: n, ret, import: 2, igt: x, gt: 0, tr: 0, b0: a.b0, nb: a.nb as u16, nig: 0, np: a.np as u16, has_self: false, sized: false, cabi: false, vari: false, asyn: false, unsaf: false, inner: false, konst: true, track: false, anon: false, opaques: 0, gives: false, intr: 0, inl: 0, vis: 0 }])
         })
     }
     /// The code of fn `f`, which has no parameters: `Reloc::target`. Those of other crates and derived ones are compiled when something refers to them, like instances.
@@ -2346,7 +2352,7 @@ impl G {
     pub fn to_galloc(&self, f: u32) -> u32 {
         // The real core has none of them: see `attr::connect`.
         let Some(i) = (0..4).find(|i| f != 0 && self.lang[La::RALLOC as usize + i] == f) else { return f };
-        *self.gallocs[i].get_or_init(|| self.fns.push(Func { import: 4, igt: self.lang[La::GALLOC as usize + i], ..self.fns[f as usize] }))
+        *self.gallocs[i].get_or_init(|| self.fns.extend(&[Func { import: 4, igt: self.lang[La::GALLOC as usize + i], ..self.fns[f as usize] }]))
     }
     pub fn str_obj(&self, sym: u32) -> (u32, u32) {
         let mut m = self.strs.lock().unwrap();

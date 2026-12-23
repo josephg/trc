@@ -1,4 +1,4 @@
-// flags: -O
+// flags: -O -C debug-assertions=on
 // Locals that must stay whole: read at another type, in parts that overlap, through an address; and those that may be split.
 extern "C" { fn putchar(c: i32) -> i32; }
 fn mix(h: u64, x: u64) -> u64 { (h ^ x).wrapping_mul(0x9E3779B97F4A7C15).rotate_left(23) }

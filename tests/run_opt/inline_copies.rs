@@ -1,4 +1,4 @@
-// flags: -O
+// flags: -O -C debug-assertions=on
 // What a call copies stays a copy when the callee is taken in: parameters that change, arguments that alias, results that are arguments.
 extern "C" { fn putchar(c: i32) -> i32; }
 fn mix(h: u64, x: u64) -> u64 { (h ^ x).wrapping_mul(0x9E3779B97F4A7C15).rotate_left(23) }
