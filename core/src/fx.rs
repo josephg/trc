@@ -4131,6 +4131,8 @@ impl<'g> Fx<'g> {
         let ns = std::mem::replace(&mut self.nostruct, false);
         // Tuple or parenthesised? The comma after the first element tells. Only if a tuple is expected,
         // which either could be, must that be known before parsing it.
+        // Behind `Box::new` the expected type may be one without a size, which a tuple only coerces to later.
+        let want = if want != NONE && self.unsized_(want) && self.has_comma(self.p, end) { NONE } else { want };
         let w = if want == NONE { NONE } else { self.norm(want, false) };
         let (s0, ext) = (self.due(), self.d.ext);
         if self.d.under && self.has_comma(self.p, end) { self.d.under = false; }
