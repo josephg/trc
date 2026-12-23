@@ -29,7 +29,7 @@ for f in "${all[@]}" "${big[@]}" "${bad[@]}" "${cuts[@]}"; do [ -s $f ] || { ech
 # Every directory of tests must be in a list above or be named here, as what has a line of its own below (tests/upstream: tools/upstream.py).
 own=" $(echo spec_{files,privacy,cfg}{,_err} spec_{closures,drop,macros,traits}_err) crates crates_err procmac cargo harness unwind upstream "
 for d in tests/*/; do d=${d%/}; [[ $own = *" ${d#tests/} "* ]] || printf '%s\n' "${all[@]}" "${bad[@]}" | grep -q "^$d/" || { echo "$d is run by nobody"; touch $T/bad; }; done
-need rejects 2535 "${bad[@]}"; need tests 1001 "${here[@]}"; need wasm 985 "${wasm[@]}"; need cuts 666 "${cuts[@]}"
+need rejects 2564 "${bad[@]}"; need tests 1010 "${here[@]}"; need wasm 994 "${wasm[@]}"; need cuts 666 "${cuts[@]}"
 # One after the other, each on several cores: at most $JOBS programs at once, none with more than 20 s of CPU time (HANDOVER, "Keeping the machine alive").
 export JOBS=${JOBS:-4}; ulimit -t 20
 tests/target.sh $D $host "${here[@]}" || touch $T/bad
@@ -44,6 +44,9 @@ BUILT=1 tests/asserts.sh "${here[@]}" "${bad[@]}" tests/spec_{cfg,privacy}/*.rs 
 for t in tests/spec_{closures,drop,macros,traits}_err; do bash $t/check.sh $D > $T/s || { head -20 $T/s; touch $T/bad; }; tail -1 $T/s; done
 for t in tests/spec_{files,privacy,cfg}{,_err}; do bash $t/check.sh -j $JOBS $D > $T/s || { head -20 $T/s; touch $T/bad; }; tail -1 $T/s; done
 tools/routines.sh $D --check || touch $T/bad
+# Long lists of trait items and impls are looked up in another way (crowd.rs): all lists so, and none.
+for f in tests/run_{traits,surface,closures}/*.rs; do for l in 0 4000000000; do $D "$f" -o $T/l$l -Z crowd-items=$l -Z crowd-impls=$l || touch $T/bad; done; cmp $T/l0 $T/l4000000000 || touch $T/bad; done
+NO_ORACLE=1 tests/reject.sh "$D -Z crowd-items=0 -Z crowd-impls=0" tests/reject/crowd_*.rs > $T/r; ! grep -v '^ok' $T/r || touch $T/bad
 # The same bytes with the code of the library that is in its image and without.
 for f in "--target $host" "--target $host --test" "--target $host --no-panic-messages" "--target $host -C overflow-checks=off" "--target wasm32-wasip1" "--target aarch64-apple-darwin -C panic=unwind"; do echo "precompiled, $f: $(tools/precompiled.py -j $JOBS $D "${all[@]}" -- $f > $T/s || { head -12 $T/s; touch $T/bad; }; tail -1 $T/s)"; done
 # Programs of several crates; every test once more as a library with a program on top; damaged libraries.
@@ -52,7 +55,7 @@ for t in $host wasm32-wasip1; do
 for t in aarch64-apple-darwin x86_64-unknown-linux-gnu wasm32-wasip1 x86_64-unknown-freebsd; do python3 tests/crates.py tests/crates -j $JOBS --target $t --hash $D | grep '^hash' | tee -a $T/h || touch $T/bad; done
 grep '"<core>"' core/src/main.rs | grep -o 'lib/[a-z]*\.rs' | sed 's,^,core/src/,' | xargs cat > $T/core.rs; for t in $($D --print target-list); do $D --target $t --edition 2024 --crate-type lib --crate-name core $T/core.rs -o $T/core.img || touch $T/bad; done # all of it, not only what a program uses
 python3 tests/procmac.py $D || touch $T/bad; python3 tools/pmfuzz.py $D -n 150 -j $JOBS > $T/s || { head -12 $T/s; touch $T/bad; }; tail -1 $T/s # macros that are programs of their own
-[ $host != aarch64-apple-darwin ] || tests/unwind.sh $D || touch $T/bad
+tests/unwind.sh $D || touch $T/bad
 tests/reproducible.sh $D tests/core/*.rs tests/run_surface/*.rs || touch $T/bad; tests/volatile.sh $D || touch $T/bad; tests/wasm_exports.sh $D || touch $T/bad; tests/link.sh $D || touch $T/bad; python3 tests/damage.py $D 200 || touch $T/bad; bash tests/cargo.sh $D || touch $T/bad; tests/harness/run.sh $D || touch $T/bad; tests/harness/run.sh $D wasm32-wasip1 wasmtime || touch $T/bad
 tools/cutfile.py target/bench/r100.rs $T/tree > /dev/null
 # Without messages, which name the files.
