@@ -134,7 +134,7 @@ impl Fx<'_> {
     fn ev(&mut self, o: u8, a: u32, b: u32) { if !self.dead { self.raw(o, 0, 0, a, b); if o == op::MOVEP { self.d.moves += 1; } } }
     /// The value at this place is used up by whoever reads it now.
     #[inline]
-    pub(super) fn moved(&mut self, p: Ref, off: u32, ty: Ty) { if !self.b.paths.is_empty() { self.moved1(p, off, ty); } }
+    pub(super) fn moved(&mut self, p: Ref, off: u32, ty: Ty) { if !self.b.paths.is_empty() || matches!(rk(p), OBJ | TMP) && ty & BASE >= t::NPRIM { self.moved1(p, off, ty); } }
     #[inline(never)]
     fn moved1(&mut self, p: Ref, off: u32, ty: Ty) {
         if self.dead || !self.nd(ty) { return; }
