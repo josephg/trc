@@ -380,7 +380,7 @@ fn tree(g: &G, ty: Ty, ob: &Obj, off: u32, tk: u32, deep: u32) -> Ty {
     }
     if wide::is_wide(ty) { return g.val128(ty, word(off, 8) as u64 as u128 | (word(off + 8, 8) as u64 as u128) << 64); }
     let kd = g.layout(ty).kind;
-    if (t::BOOL..t::STR).contains(&ty) || g.is_cenum(ty) && kd != 0 { return g.val(ty, wrap(word(off, 1 << (kd & 3)), kd)); }
+    if (t::BOOL..t::STR).contains(&ty) || kd != 0 && mods(ty) == 0 && g.is_cenum(ty) { return g.val(ty, wrap(word(off, 1 << (kd & 3)), kd)); }
     if let Tk::Array(e, n) = g.tys[ty as usize] { let z = g.layout(e).size; return list((0..n).map(|i| tree(g, e, ob, off + i * z, tk, deep + 1)).collect()); }
     let a = g.adt(ty).filter(|a| a.kind == 3);
     let is = a.map_or(NONE, |a| if a.nvariants == 1 { a.variants } else { variant(g, ty, ob, off).unwrap() });
@@ -560,7 +560,7 @@ fn inst1(g: &G, c: u32, args: Ty, h: u64, depth: usize) -> u32 {
     ACTIVE.with(|a| a.borrow_mut().push((c, args)));
     let _pop = Pop;
     let mut r = KInst { c, args, scalar: false, over: false, holds: 0, val: 0, obj: 0 };
-    if let (true, Tk::Val(ty, _, _)) = (c == CPAR, g.tys[args as usize]) { if !(t::BOOL..t::STR).contains(&ty) && !(g.is_cenum(ty) && g.layout(ty).kind != 0) {
+    if let (true, Tk::Val(ty, _, _)) = (c == CPAR, g.tys[args as usize]) { if !(t::BOOL..t::STR).contains(&ty) && !(mods(ty) == 0 && g.is_cenum(ty) && g.layout(ty).kind != 0) {
         let g: &'static G = unsafe { &*(g as *const G) };
         let mut fx = evaluator(g);
         fx.whole_tree(ty, args);
@@ -909,8 +909,8 @@ impl Vm<'_> {
                         while let Some((q, t, p)) = open.pop() {
                             let kids: Vec<usize> = (q + 1..st.len()).filter(|&k| b.paths[st[k].0 as usize].par == st[q].0).collect();
                             if kids.is_empty() || g.is_box(t) { if on(st[q].1) { todo.push((t, p)); } continue; }
-                            if g.adt(t).is_some_and(|a| a.kind == 3) { if on(st[q].1) || kids.iter().any(|&k| on(st[k].1)) { todo.push((t, p)); } continue; }
-                            for (_, f, ft) in g.open_fields(t, |i| kids.iter().any(|&k| b.paths[st[k].0 as usize].fld == i)) { let mut p = p; p.v += g.field_off(t, f) as i64; match kids.iter().find(|&&k| b.paths[st[k].0 as usize].fld == f) { Some(&k) => open.push((k, ft, p)), None => if on(st[q].1) { todo.push((ft, p)); } } }
+                            let is = if g.adt(t).is_some_and(|a| a.kind == 3) { self.variant(p, t) } else { NONE };
+                            for (v, f, ft) in g.open_fields(t, |i| kids.iter().any(|&k| b.paths[st[k].0 as usize].fld == i)) { if v != NONE && v != is { continue; } let mut p = p; p.v += g.field_off(t, f) as i64; match kids.iter().find(|&&k| b.paths[st[k].0 as usize].fld == f) { Some(&k) => open.push((k, ft, p)), None => if on(st[q].1) { todo.push((ft, p)); } } }
                         }
                     } else if i.x & DF_FLAG == 0 || on(i.b) { todo.push((ty, p)); }
                     while let Some((t, p)) = todo.pop() {

@@ -95,6 +95,8 @@ pub trait Emit: Sized {
     /// `movi`, `mov` and `mem` take vector registers too; `mov` copies bits.
     fn mov(&mut self, d: u32, s: u32);
     fn addi(&mut self, d: u32, n: u32, v: i64);
+    /// 64 bits, not of vector registers.
+    fn or(&mut self, d: u32, s: u32);
     fn mem(&mut self, store: bool, k: u8, r: u32, n: u32, off: i32);
     fn copy(&mut self, d: u32, doff: i32, s: u32, soff: i32, size: u32);
     fn objaddr(&mut self, r: u32, o: u32);
@@ -268,7 +270,7 @@ impl<I: Send + Sync> Gen for Cg<I> where Cg<I>: Emit {
             if i + 1 < f.len() { s.bl(g, target); } else { s.glue_leave(2); s.tail(target); }
         };
         if l.is_empty() || l[0].0 != NONE {
-            if !l.is_empty() { let e = g.enc(t); if e.one == NONE { self.mem(false, e.kind, x, me, e.off as i32); } }
+            if !l.is_empty() { let e = g.enc(t); if e.one == NONE { self.tag(e.kind, x, me, e.off as i32); } }
             for f in l.chunk_by(|x, y| x.0 == y.0) {
                 let is = g.is_variant(t, f[0].0);
                 if is == Is::Never { continue; }
@@ -339,7 +341,7 @@ impl<I: Send + Sync> Gen for Cg<I> where Cg<I>: Emit {
                 if f[0].0 != NONE {
                     let is = g.is_variant(t, f[0].0);
                     if is == Is::Never { continue; }
-                    if let Is::In(o, k, ..) | Is::Out(o, k, ..) = is { self.mem(false, k, Self::A, me, o as i32); }
+                    if let Is::In(o, k, ..) | Is::Out(o, k, ..) = is { self.tag(k, Self::A, me, o as i32); }
                     skip = self.unless(Self::A, is);
                 }
                 let mut up = NONE;
@@ -1003,7 +1005,7 @@ impl<I> Cg<I> where Cg<I>: Emit {
             if f[0].0 != NONE {
                 let is = g.is_variant(t, f[0].0);
                 if is == Is::Never { continue; }
-                if let Is::In(o, k, ..) | Is::Out(o, k, ..) = is { let n = self.at(at, Self::A); self.mem(false, k, Self::A, n, at.1 + o as i32); }
+                if let Is::In(o, k, ..) | Is::Out(o, k, ..) = is { let n = self.at(at, Self::A); self.tag(k, Self::A, n, at.1 + o as i32); }
                 skip = self.unless(Self::A, is);
             }
             for &(_, i, ty) in f {
@@ -1013,6 +1015,8 @@ impl<I> Cg<I> where Cg<I>: Emit {
             if let Some(at) = skip { let n = self.code.n as u32; self.patch(at, n); }
         }
     }
+    /// Loads what tells the variant of an enum.
+    fn tag(&mut self, k: u8, r: u32, n: u32, off: i32) { if k & BOTHW != 0 { self.mem(false, KPTR, Self::B, n, off + 8); } self.mem(false, k, r, n, off); if k & BOTHW != 0 { self.or(r, Self::B); } }
     /// Skips what follows unless `r` says so.
     fn unless(&mut self, r: u32, is: Is) -> Option<usize> { match is { Is::In(_, k, v, n) => { let c = self.among(k, r, v, n); Some(self.skip_if(c ^ 1)) } Is::Out(_, k, v, n) => { let c = self.among(k, r, v, n); Some(self.skip_if(c)) } _ => None } }
     /// `ISVAR`: known for all values, or the condition.
@@ -1021,7 +1025,7 @@ impl<I> Cg<I> where Cg<I>: Emit {
         let is = g.is_variant(res(g, b.ltres, ins.ty), ins.b);
         let (Is::In(o, k, v, n) | Is::Out(o, k, v, n)) = is else { self.drop1(b, ins.a); return Ok(is == Is::Always) };
         let (r, off) = self.base(b, ins.a, Self::A);
-        self.mem(false, k, Self::A, r, off + o as i32);
+        self.tag(k, Self::A, r, off + o as i32);
         let c = self.among(k, Self::A, v, n);
         Err(if matches!(is, Is::In(..)) { c } else { c ^ 1 })
     }
@@ -1048,7 +1052,7 @@ impl<I> Cg<I> where Cg<I>: Emit {
                 if g.no_enum(t) { self.drop1(b, ins.a); let d = self.dst(b, i); self.movi(d, 0); return self.fin(b, i, d); }
                 if e.one != NONE { self.drop1(b, ins.a); let d = self.dst(b, i); self.movi(d, g.disc((g.adt(t).unwrap().variants + e.one) as usize)); return self.fin(b, i, d); }
                 let (n, off) = self.base(b, ins.a, Self::A);
-                self.mem(false, e.kind, Self::A, n, off + e.off as i32);
+                self.tag(e.kind, Self::A, n, off + e.off as i32);
                 if e.big == NONE { if e.kind & 4 != 0 && e.kind & 3 < 3 { self.sext(Self::A); } } else {
                     // Of an enum around a niche, the discriminants are the numbers.
                     let c = self.among(e.kind, Self::A, e.start, e.n);
