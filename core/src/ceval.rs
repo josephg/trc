@@ -13,7 +13,7 @@ fn evaluator(g: &'static G) -> Box<Fx<'static>> { POOL.with(|p| p.borrow_mut().p
 struct Cv { v: i64, obj: u32, un: u8 /* a bit for each byte that is not set */ } // obj: 0 none, else local object + 1; objects >= GLOB are global
 const GLOB: u32 = 1 << 30;
 #[derive(Default)]
-struct Mem { bytes: Vec<u8>, unset: Vec<bool> /* of each byte */, relocs: Vec<(u32, Cv)> /* in the order of places */, align: u32, id: u32 }
+struct Mem { bytes: Vec<u8>, unset: Vec<bool> /* of each byte */, relocs: Vec<(u32, Cv)> /* in the order of places */, align: u32, id: u32, heap: u8 /* made by `const_allocate`: 1, `const_make_global` too: 2; 3 of what is gone */ }
 impl Mem { fn reloc(&self, at: usize) -> Result<usize, usize> { if self.relocs.last().is_none_or(|r| (r.0 as usize) < at) { Err(self.relocs.len()) } else { self.relocs.binary_search_by_key(&at, |r| r.0 as usize) } }
     /** Which addresses have a byte in the `n` from `at` on. */ fn relocs_in(&self, at: usize, n: usize, pw: usize) -> std::ops::Range<usize> {
         if self.relocs.last().is_none_or(|r| r.0 as usize + pw <= at) { let e = self.relocs.len(); return e..e; }
@@ -614,7 +614,7 @@ fn promoted(g: &G, c: u32) -> bool { g.consts[c as usize].name == s::REF }
 /// Also: did an operator overflow? That is an error unless `prom`.
 fn run1(g: &G, b: &Ir, marks: &[(u32, u32)], tk: u32, cst: bool, into: u32, prom: bool) -> (u32, bool) {
     let gone = b.locals.iter().map(|l| l.flags & NAMED != 0).collect();
-    let mut m = Vm { g, gone, tk, marks, at: 0, stat: into != NONE, mem: vec![], steps: 0, who: 0, depth: 0, prom, over: false, codes: Default::default() };
+    let mut m = Vm { g, gone, tk, marks, at: 0, stat: into != NONE, mem: vec![], steps: 0, who: 0, depth: 0, prom, over: false, heaps: 0, codes: Default::default() };
     let c = Code::new(g, *b);
     m.exec(&c, &[], Cv::default());
     (m.publish(0, cst, into), m.over)
@@ -639,7 +639,7 @@ impl<'a> Code<'a> {
 }
 /// The interpreter. All frames keep their locals in `mem`, those of the innermost last.
 /// `at`: the instruction of the initialiser itself that is running, for errors.
-struct Vm<'g> { g: &'g G, gone: Vec<bool>, tk: u32, marks: &'g [(u32, u32)], at: u32, stat: bool, mem: Vec<Mem>, steps: u32, /** Where the innermost fn with `#[track_caller]` was called. */ who: u32, depth: u32, prom: bool, over: bool, codes: std::collections::HashMap<(u32, Ty), std::rc::Rc<(Code<'static>, Box<Own>)>> }
+struct Vm<'g> { g: &'g G, gone: Vec<bool>, tk: u32, marks: &'g [(u32, u32)], at: u32, stat: bool, mem: Vec<Mem>, steps: u32, /** Where the innermost fn with `#[track_caller]` was called. */ who: u32, depth: u32, prom: bool, over: bool, /** Allocations that live. */ heaps: u32, codes: std::collections::HashMap<(u32, Ty), std::rc::Rc<(Code<'static>, Box<Own>)>> }
 impl Vm<'_> {
     fn bad(&self, m: impl Into<String>) -> ! { fail(self.tok(), m.into()) }
     #[cold]
@@ -769,7 +769,7 @@ impl Vm<'_> {
         let b = &c.ir;
         let base = self.mem.len();
         let rt = |t: Ty| if t != NONE && t & LOCAL != 0 { res(g, b.ltres, t) } else { t };
-        for l in b.locals { let m = if l.flags & MEM == 0 { Mem::default() } else { let y = g.layout(rt(l.ty)); let n = if l.flags & PAIR != 0 { 2 * g.pw } else { y.size } as usize; Mem { bytes: vec![0; n], unset: vec![true; n], relocs: vec![], align: y.align as u32, id: 0 } }; self.mem.push(m); }
+        for l in b.locals { let m = if l.flags & MEM == 0 { Mem::default() } else { let y = g.layout(rt(l.ty)); let n = if l.flags & PAIR != 0 { 2 * g.pw } else { y.size } as usize; Mem { bytes: vec![0; n], unset: vec![true; n], relocs: vec![], align: y.align as u32, id: 0, heap: 0 } }; self.mem.push(m); }
         let mut loc = vec![Cv::default(); b.locals.len()];
         let mut tmp = vec![Cv::default(); b.insts.len()];
         let mem = |l: usize| Cv { v: 0, obj: (base + l) as u32 + 1, un: 0 };
@@ -949,6 +949,7 @@ impl Vm<'_> {
                     let to = if to != NOREF { val!(to) } else { Cv::default() };
                     let who = if b.track { self.who } else { b.at.binary_search_by_key(&(pc as u32), |a| a.i).map_or_else(|_| self.tok(), |a| b.at[a].tok) };
                     if f & CLOF == 0 && g.fns[f as usize].intr == intr::CALLER { tmp[pc] = Cv { v: 0, obj: GLOB + crate::places::caller(g, who), un: 0 }; pc += 1; continue; }
+                    if f & CLOF == 0 && g.fns[f as usize].intr == intr::OTHER { if let Some(v) = self.heap(f, &l) { tmp[pc] = v; pc += 1; continue; } }
                     let who = std::mem::replace(&mut self.who, who);
                     if self.depth >= g.mac.limit.load(Relaxed).min(1000) { self.bad("reached the configured maximum number of stack frames"); }
                     let code = self.code(f, targs);
@@ -966,13 +967,42 @@ impl Vm<'_> {
             }
             pc += 1;
         };
-        if base != 0 { self.mem.truncate(base); }
+        if base != 0 { if self.heaps != 0 && self.mem[base..].iter().any(|m| m.heap.wrapping_sub(1) < 2) { for m in &mut self.mem[base..] { if m.heap == 0 { *m = Mem { heap: 3, ..Mem::default() }; } } } else { self.mem.truncate(base); } }
         r
+    }
+    /// Allocations of constants, by the name of the intrinsic; `None` if it is another one.
+    #[cold]
+    fn heap(&mut self, f: u32, l: &[Cv]) -> Option<Cv> {
+        let name = self.g.name(self.g.fns[f as usize].name);
+        if name == "const_allocate" {
+            if l[1].v < 1 || l[1].v & (l[1].v - 1) != 0 || l[1].v >> 30 != 0 { self.bad("invalid alignment passed to `const_allocate`"); }
+            if l[0].v as u64 >> 30 != 0 { self.bad("a constant needs too much memory"); }
+            let n = l[0].v as usize;
+            self.mem.push(Mem { bytes: vec![0; n], unset: vec![true; n], align: l[1].v as u32, heap: 1, ..Mem::default() });
+            self.heaps += 1;
+            return Some(Cv { v: 0, obj: self.mem.len() as u32, un: 0 });
+        }
+        if name != "const_deallocate" && name != "const_make_global" { return None; }
+        let (p, free) = (l[0], name == "const_deallocate");
+        let i = (p.obj as usize).wrapping_sub(1);
+        // A constant may free what is not its own: that does nothing.
+        if free && p.obj >= GLOB { return Some(p); }
+        let m = if p.obj >= GLOB { None } else { self.mem.get_mut(i) };
+        let Some(m) = m.filter(|m| p.v == 0 && m.heap == 1 || m.heap == 2 && free) else { self.bad(format!("the pointer passed to `{name}` does not point to a heap allocation")) };
+        if !free { m.heap = 2; return Some(p); }
+        if m.heap == 2 { self.bad("a global allocation is deallocated in a constant"); }
+        if m.bytes.len() as i64 != l[1].v || m.align as i64 != l[2].v { self.bad("an allocation is freed with another size or alignment in a constant"); }
+        *m = Mem { heap: 3, ..Mem::default() };
+        self.heaps -= 1;
+        Some(p)
     }
     /// Moves object `i`, and everything it points to, into the global object list.
     fn publish(&mut self, i: usize, cst: bool, into: u32) -> u32 {
         // The names of the initialiser itself are gone too, unless the value was built in place.
-        if i >= self.mem.len() || i != 0 && self.gone[i] { self.bad("encountered a dangling reference in a constant"); }
+        let heap = self.mem.get(i).map_or(0, |m| m.heap);
+        if heap == 1 { self.bad("encountered `const_allocate` pointer in the final value that was not made global"); }
+        let cst = cst || heap == 2;
+        if i >= self.mem.len() || heap == 3 || heap == 0 && i != 0 && self.gone[i] { self.bad("encountered a dangling reference in a constant"); }
         if self.mem[i].id != 0 { return self.mem[i].id; }
         let rel = std::mem::take(&mut self.mem[i].relocs);
         let mut relocs: Vec<_> = rel.iter().map(|&(o, c)| (o, if c.obj >= GLOB { c.obj - GLOB } else { self.publish(c.obj as usize - 1, false, NONE) }, c.v as u32)).collect();
@@ -987,7 +1017,7 @@ impl Vm<'_> {
         if m.contains(&true) { let mut a = 0; while a < m.len() { if !m[a] { a += 1; continue; } let s = a; while a < m.len() && m[a] { a += 1; } unset.push((s as u32, a as u32)); } }
         let own = if into != NONE { unsafe { &*self.g.objs[into as usize] }.own } else { NONE };
         let x = Obj { bytes, unset, relocs, align: self.mem[i].align.max(1), cst, own, var: self.stat };
-        self.mem[i].id = if into != NONE { fill(self.g, into, x); into } else { self.g.obj(x) };
+        self.mem[i].id = if into != NONE { fill(self.g, into, x); into } else if self.stat || own != NONE { self.g.obj(x) } else { self.g.same_obj(x) };
         self.mem[i].id
     }
 }

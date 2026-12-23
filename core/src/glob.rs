@@ -431,6 +431,8 @@ pub struct G {
     pub objs: VArr<*const Obj>,
     pub objlock: Mutex<()>,
     pub strs: Mutex<HashMap<(u32, bool), u32, Bh>>,
+    /// Of the values of constants, by hash: see `same_obj`.
+    pub sames: Mutex<HashMap<u64, u32, Bh>>,
     pub main: Phase<u32>,
     /// Room for the fn that calls `main` if that has a result, or `NONE`.
     pub start: Phase<u32>,
@@ -2188,6 +2190,16 @@ impl G {
         *self.gallocs[i].get_or_init(|| self.fns.push(Func { import: 4, igt: self.lang[La::GALLOC as usize + i], ..self.fns[f as usize] }))
     }
     pub fn obj(&self, o: Obj) -> u32 { let _g = self.objlock.lock().unwrap(); self.objs.push(Box::into_raw(Box::new(o))) }
+    /// The same object for the same contents: programs compare addresses of constants, such as those of `RawWakerVTable`s.
+    pub fn same_obj(&self, o: Obj) -> u32 {
+        use std::hash::BuildHasher;
+        let h = Bh::default().hash_one((&o.bytes, &o.relocs, o.align, o.cst, o.unset.len()));
+        let mut m = self.sames.lock().unwrap();
+        if let Some(&i) = m.get(&h) { let x = unsafe { &*self.objs[i as usize] }; if (&x.bytes, &x.relocs, &x.unset, x.align, x.cst) == (&o.bytes, &o.relocs, &o.unset, o.align, o.cst) { return i; } }
+        let i = self.obj(o);
+        m.insert(h, i);
+        i
+    }
     pub fn str_obj(&self, sym: u32) -> (u32, u32) {
         let mut m = self.strs.lock().unwrap();
         let o = *m.entry((sym, true)).or_insert_with(|| { let mut b = str_bytes(self.lit(sym), 0); if is_cstr(self.lit(sym)) { b.push(0); } self.obj(Obj { unset: vec![], bytes: b, relocs: vec![], align: 1, cst: false, own: NONE, var: false }) });
