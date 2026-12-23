@@ -747,9 +747,9 @@ fn orphan(g: &G, tr: u32, args: Ty, tk: u32) {
     if tr < NBT && !adt(l[0]).is_some_and(|a| a < g.base.adts) { return; }
     if g.is_auto(tr) && adt(l[0]).is_none() | (mods(l[0]) != 0) && !matches!(g.tys[(l[0] & BASE) as usize], Tk::Param(_)) { fail(tk, format!("cross-crate traits with a default impl, like `{}`, can only be implemented for a struct/enum type", g.name(g.traits[tr as usize].name))); }
     for t in l {
-        // `&T` is as local as `T`.
+        // `&T` and `Box<T>` are as local as `T`.
         let mut t = *t;
-        while mods(t) != 0 { let (k, i) = g.deref(t); if k > MUTREF { break; } t = i; }
+        loop { t = if mods(t) != 0 { let (k, i) = g.deref(t); if k > MUTREF { break; } i } else { match g.tys[t as usize] { Tk::App(a, l, _) if g.funda(a) => g.tylist[l as usize], _ => break } }; }
         if mods(t) != 0 { continue; }
         match g.tys[t as usize] {
             _ if adt(t).is_some_and(|a| a >= g.base.adts) => return,
@@ -774,6 +774,7 @@ fn trait_impl(g: &'static G, fx: &mut fx::Fx, im: &Impl) {
     let Bound { tr, args } = fx.trait_ref(ty);
     if fx.constrained() { fail(im.ty_tok, "associated item constraints are not allowed here"); }
     if g.traits[tr as usize].lang == La::TSIZED as u8 + 1 { fail(im.ty_tok, "explicit impls for the `Sized` trait are not permitted"); }
+    if g.traits[tr as usize].lang == La::UNSIZE as u8 + 1 { fail(im.ty_tok, "explicit impls for the `Unsize` trait are not permitted"); }
     if g.fn_ptr_trait(tr) { fail(im.ty_tok, "explicit impls for the `FnPtr` trait are not permitted"); }
     if tr > CLONE && tr < DROP { fail(im.ty_tok, "manual implementations of `Fn` traits are not allowed"); }
     if g.core.0 != 0 && tr == g.lang[La::DEBUG as usize] && g.core.0 != *g.root { fail(im.ty_tok, "unsupported: implementation of `Debug` by hand"); }
@@ -1045,6 +1046,32 @@ fn drop_bounds(g: &'static G, fx: &mut fx::Fx) {
         let a = &g.adts[i];
         if a.derive >> COPY & 1 != 0 && g.nd(if a.np == 0 { a.ty } else { g.intern_app(i as u32, &(0..a.np).map(|i| t::PARAM0 + i).collect::<Vec<Ty>>()) }) == 2 { fail(a.tok, "the trait `Copy` cannot be implemented for this type: a field needs drop"); }
         if a.drop != 0 { same_bounds(g, fx, a, &g.timpls[a.drop as usize - 1]); }
+    }
+}
+/// Impls of `CoerceUnsized` and `DispatchFromDyn` say that a struct can become another of its kind: one of its fields does, which must be able to.
+fn coercions(g: &'static G, fx: &mut fx::Fx) {
+    for i in g.base.timpls as usize..g.timpls.len() {
+        let im = &g.timpls[i];
+        let l = g.traits[im.tr as usize].lang;
+        let disp = l == La::DISPATCH as u8 + 1;
+        if !disp && l != La::COERCE as u8 + 1 || im.neg { continue; }
+        let name = if disp { "DispatchFromDyn" } else { "CoerceUnsized" };
+        let (from, to) = g.pair(im.args);
+        if mods(from) != 0 && g.core.0 == *g.root { continue; } // those of pointers are in core
+        let of = |t: Ty| adt_no(g, t).filter(|a| g.adts[*a as usize].kind != 3);
+        let a = match (of(from), of(to)) { (Some(a), Some(b)) if a == b => &g.adts[a as usize], _ => fail(im.tok, format!("the trait `{name}` may only be implemented for a coercion between structures")) };
+        if disp && a.repr & (attr::C | attr::PACKED) != 0 { fail(im.tok, "structs implementing `DispatchFromDyn` may not have `#[repr(packed)]` or `#[repr(C)]`"); }
+        let args = |t: Ty| match g.tys[t as usize] { Tk::App(_, s, n) => g.tylist.slice(s as usize, n as usize), _ => &[] };
+        let mut new = vec![];
+        for f in g.fields.slice(a.fields as usize, a.nfields as usize) {
+            let (x, y) = (fx.nz(g.subst(f.ty, args(from))), fx.nz(g.subst(f.ty, args(to))));
+            if adt_no(g, x) == Some(g.lang[La::PHANTOM as usize]) { continue; }
+            if x != y { new.push((x, y)); }
+            else if disp && (x & LOCAL != 0 || g.layout(x).size != 0 || g.layout(x).align != 1) { fail(im.tok, format!("the trait `DispatchFromDyn` does not allow a field like `{}`, of type `{}`, besides the one being coerced: only one without size, alignment or type parameters", g.name(f.name), g.tyname(x))); }
+        }
+        let [(x, y)] = new[..] else { fail(im.tok, format!("implementing `{name}` requires {} field to be coerced", if new.is_empty() { "a" } else { "only one" })) };
+        fx.enter_wf(im.b0, im.nb, None, im.tok - 1);
+        fx.demand(im.tr, g.intern_tuple(&[x, y]), im.tok);
     }
 }
 /// Is there a `=` before the `;` that ends the const whose `:` is at `q`?
@@ -1360,6 +1387,7 @@ fn signatures(g: &'static G, threads: usize, lib: bool) {
     // For core alone it is hardly ever needed; an alias of another crate may hide one.
     if tr { well_formed(g, &mut fx, *g.adtb && (g.wfs.load(Relaxed) || g.crates.len() > 2)); }
     if *g.dr { drop_bounds(g, &mut fx); }
+    if g.lang[La::COERCE as usize] != 0 { coercions(g, &mut fx); }
     copy_fields(g, &mut fx);
     if g.unions.load(Relaxed) { unions(g, &mut fx); }
     if *g.hc || g.packed.load(Relaxed) { copies(g, &mut fx); }

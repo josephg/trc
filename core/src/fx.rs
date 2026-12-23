@@ -1267,13 +1267,30 @@ impl<'g> Fx<'g> {
     /// What proves `args: tr`? Binds no inference variable; an impl's arguments are left in `ltl`.
     fn select(&mut self, tr: u32, args: Ty, depth: u32) -> Pick {
         let r = self.select_any(tr, args, depth);
+        if matches!(r, Pick::No) && self.g.traits[tr as usize].lang == La::UNSIZE as u8 + 1 { if let Some(l) = self.tail_pair(args) { return self.select(tr, l, depth + 1); } }
         if self.coh && matches!(r, Pick::No) && !self.knowable(tr, args) { return Pick::Maybe; }
         r
+    }
+    /// `S<.. T ..>: Unsize<S<.. U ..>>`, where the last field ends in that parameter, follows from `T: Unsize<U>`.
+    #[cold]
+    fn tail_pair(&mut self, args: Ty) -> Option<Ty> {
+        let (a, b) = self.pair(args);
+        let (a, b) = (self.sh(a), self.sh(b));
+        if (mods(a) | mods(b)) != 0 { return None; }
+        let (Lt::App(d, s, n), Lt::App(e, z, _)) = (self.lk_any(a), self.lk_any(b)) else { return None };
+        let i = self.g.adts[d as usize].tail.wrapping_sub(t::PARAM0);
+        if d != e || i >= n || self.g.adts[d as usize].kind == 3 { return None; }
+        for j in 0..n { if j != i && self.same(self.telem(a, s, j), self.telem(b, z, j)) != 2 { return None; } }
+        let l = [self.telem(a, s, i), self.telem(b, z, i)];
+        Some(self.tuple(&l))
     }
     /// May another crate not add an impl for `args: tr`? As in rustc, one that uses this crate could for a type of its own, also
     /// behind references; and one that this crate uses could for its traits, `Copy` and `Clone` among them, and types that are not this crate's.
     fn knowable(&self, tr: u32, args: Ty) -> bool {
-        let peel = |mut t: Ty| loop { let (k, i) = self.deref_ty(t); if k == 0 || k > MUTREF { return self.sh(t); } t = i; };
+        let peel = |mut t: Ty| loop {
+            let (k, i) = self.deref_ty(t);
+            t = if k != 0 && k <= MUTREF { i } else { let u = self.sh(t); match self.lk(u) { Lt::App(a, s, _) if mods(u) == 0 && self.g.funda(a) => self.telem(u, s, 0), _ => return u } };
+        };
         let own = |t: Ty| self.adt_of(peel(t)).is_some_and(|a| a >= self.g.base.adts);
         if tr <= CLONE { return own(args); }
         if tr <= FN || self.g.fn_ptr_trait(tr) { return true; } // no other impls can come up: they are `#[fundamental]`
@@ -2625,12 +2642,13 @@ impl<'g> Fx<'g> {
             k::STAR => {
                 let tk0 = self.p;
                 self.p += 1;
-                if DR { self.d.ext = self.d.under; }
+                let under = DR && self.d.under;
+                if DR { self.d.ext = under; }
                 let e = self.unary::<DR>(NONE, ND);
                 if self.uasg == self.p { self.risky(UREAD, tk0); }
                 let mut ty = self.sh(e.ty());
                 if mods(ty) == 0 && self.learn(ty) { ty = self.sh(ty); }
-                if mods(ty) == 0 { if let Some(e) = self.over_deref(e) { return e; } let m = format!("type `{}` cannot be dereferenced", self.tn(ty)); self.err(m); }
+                if mods(ty) == 0 { if DR { self.d.extm = under; } let e = self.over_deref(e); if DR { self.d.extm = false; } if let Some(e) = e { return e; } let m = format!("type `{}` cannot be dereferenced", self.tn(ty)); self.err(m); }
                 if !self.uns && self.der(ty).0 > MUTREF && self.rawp != tk0 { self.risky("dereference of raw pointer", tk0); }
                 self.deref(e)
             }
@@ -2689,7 +2707,7 @@ impl<'g> Fx<'g> {
                 let (want, dst) = if dst.p != NOREF || want != NONE { if self.reshaped(want) || self.lone() { (NONE, ND) } else if dst.p != NOREF && want != NONE && self.prim(want) { (want, ND) } else { (want, dst) } } else { (want, dst) };
                 if !DR { let e = self.primary(want, dst); return self.postfix::<DR>(e, whole); }
                 let (ext, under) = (std::mem::take(&mut self.d.ext), std::mem::take(&mut self.d.under));
-                if ext || under { let more = self.more(); let t = self.t() & 63; (self.d.ext, self.d.under) = (ext && !more && (matches!(t, k::IDENT | k::LT | k::SHL | k::LP | k::LB | k::LC | k::MACID | k::NTO) || t == k::LIFE && self.peek(2) & 63 == k::LC || t == k::KW && !matches!(self.t() >> 6, s::MOVE | s::LOOP | s::WHILE | s::FOR | s::BREAK | s::RETURN | s::CONTINUE)), under && matches!(t, k::LP | k::MACID | k::NTO) && !more); }
+                if ext || under { let more = self.more(); let t = self.t() & 63; (self.d.ext, self.d.under) = (ext && !more && (matches!(t, k::IDENT | k::LT | k::SHL | k::LP | k::LB | k::LC | k::MACID | k::NTO) || t == k::LIFE && self.peek(2) & 63 == k::LC || t == k::KW && !matches!(self.t() >> 6, s::MOVE | s::LOOP | s::WHILE | s::FOR | s::BREAK | s::RETURN | s::CONTINUE)), under && matches!(t, k::LP | k::MACID | k::NTO) && (!more || t != k::MACID && self.only_fields(self.p + (self.t() >> 6) + 1))); if more { self.d.ext = self.d.under; } }
                 let e = self.primary(want, dst);
                 if DR { self.d.extm = under; }
                 let e = self.postfix::<DR>(e, whole);
@@ -2703,6 +2721,17 @@ impl<'g> Fx<'g> {
     fn lone(&self) -> bool { self.t() & 63 == k::IDENT && { let u = self.peek(1); u == k::DOT || u == odd::QUEST || u < 64 && PREC[u as usize] >= 3 } }
     /// Does a postfix operator follow the primary at the cursor?
     fn more(&self) -> bool { let q = if matches!(self.t() & 63, k::LP | k::LB | k::LC | k::NTO) { self.p + (self.t() >> 6) + 1 } else if self.is_blocklike(self.p) { self.stmt_end(self.p) } else { return self.reshaped(NONE); }; let u = self.g.tok(q); u == k::DOT || u == odd::QUEST || matches!(u & 63, k::LB | k::LP) }
+    /// Is all that follows at `q` fields and indices, up to an operator?
+    #[cold]
+    fn only_fields(&self, mut q: u32) -> bool {
+        loop {
+            let t = self.g.tok(q);
+            if t & 63 == k::LB { q += (t >> 6) + 1; continue; }
+            if t != k::DOT { return t & 63 != k::LP && t != odd::QUEST; }
+            if !matches!(self.g.tok(q + 1) & 63, k::IDENT | k::INT | k::FLOAT) || matches!(self.g.tok(q + 2), k::PATH) || self.g.tok(q + 2) & 63 == k::LP { return false; }
+            q += 2;
+        }
+    }
     /// Does what follows the primary at the cursor (`.`, `[`, `as`, or an operator that a `bool`
     /// or, if it comes from an impl, anything else cannot come from) change its type? Then neither the expected type nor the destination of the
     /// whole expression applies to it.
@@ -2740,12 +2769,12 @@ impl<'g> Fx<'g> {
                     self.p += 1;
                     let t = self.t();
                     self.p += 1;
-                    if t & 63 == k::INT { if DR { self.d.extm = ext; } e = self.field(e, t >> 6, true); if DR { self.d.extm = false; } }
-                    else if t & 63 == k::IDENT { self.targs.clear(); if self.t() == k::PATH && self.at_lt(1) { self.p += 1; let n = self.binds.len(); self.targs = self.targ_list(); if self.binds.len() != n { self.err("associated item constraints are not allowed here"); } } if self.t() & 63 == k::LP { if want != NONE { self.expect_call(want); } e = self.method(e, t >> 6); self.mwant = NONE; } else { if DR { self.d.extm = ext; } e = self.field(e, t >> 6, false); if DR { self.d.extm = false; } } }
-                    else if t & 63 == k::FLOAT { if DR { self.d.extm = ext; } e = self.two_fields(e, t >> 6); if DR { self.d.extm = false; } }
+                    if t & 63 == k::INT { if DR { self.d.extm = ext && self.only_fields(self.p); } e = self.field(e, t >> 6, true); if DR { self.d.extm = false; } }
+                    else if t & 63 == k::IDENT { self.targs.clear(); if self.t() == k::PATH && self.at_lt(1) { self.p += 1; let n = self.binds.len(); self.targs = self.targ_list(); if self.binds.len() != n { self.err("associated item constraints are not allowed here"); } } if self.t() & 63 == k::LP { if want != NONE { self.expect_call(want); } e = self.method(e, t >> 6); self.mwant = NONE; } else { if DR { self.d.extm = ext && self.only_fields(self.p); } e = self.field(e, t >> 6, false); if DR { self.d.extm = false; } } }
+                    else if t & 63 == k::FLOAT { if DR { self.d.extm = ext && self.only_fields(self.p); } e = self.two_fields(e, t >> 6); if DR { self.d.extm = false; } }
                     else { self.p -= 1; self.err("expected field or method name"); }
                 }
-                k::LB => { if self.p == self.stop { return e; } if DR { self.d.extm = ext; } e = self.index(e); }
+                k::LB => { if self.p == self.stop { return e; } if DR { self.d.extm = ext && self.only_fields(self.p); } e = self.index(e); }
                 k::LP => e = self.call_val(e),
                 k::ODD if self.t() == odd::QUEST && self.on() => { self.p += 1; e = self.question(e); }
                 _ => return e,
@@ -4903,6 +4932,7 @@ impl<'g> Fx<'g> {
         self.p += 1;
         let m = if DR { self.due() } else { 0 };
         let old = if DR { self.begin_let() } else { (0, 0) };
+        if DR && !simple { self.d.under = (pat..pe).any(|q| self.g.tok(q) == kw(s::REF)); }
         let l = self.newlocal(ty, 0);
         self.newlocal(t::USIZE, 0);
         let d = Dst { p: mk(ADDR, l), off: 0 };

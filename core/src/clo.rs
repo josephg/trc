@@ -615,18 +615,21 @@ impl Fx<'_> {
                     if let Some(x) = self.notes.roots.iter().rev().find(|x| x.0 == i) { break x.1; }
                     let x = self.b.insts[i as usize];
                     if !matches!(x.op, op::PADD | op::FIELD | op::ELEM) && (x.op != op::LOAD || mods(x.ty) == 0) { return e; }
-                    l.push(x); r = x.a;
+                    let t = if x.op == op::LOAD { self.box_at(i) } else { NONE };
+                    l.push((x, t)); r = x.a;
                 }
                 LOC => match self.b.insts.iter().rev().find(|x| x.op == op::SET && x.a == ri(r) as u32) { Some(x) => r = x.b, None => return e },
                 _ => return e,
             }
         };
         let L(mut r, _) = self.slow_var(var).v() else { return e };
-        for x in l.iter().rev() { r = if x.op == op::ELEM { self.e2(x.op, x.ty, r, x.b) } else { self.e1(x.op, x.ty, r, x.b) }; }
+        for (x, t) in l.iter().rev() { r = if x.op == op::ELEM { self.e2(x.op, x.ty, r, x.b) } else { self.e1(x.op, x.ty, r, x.b) }; if *t != NONE { self.note_box(r, *t); } }
         let n = E::new(e.ty(), L(r, o));
         if self.dr { self.note_same(e, n); }
         n
     }
+    /// The type of the box whose pointer instruction `i` loads.
+    fn box_at(&self, i: u32) -> Ty { self.notes.boxes.iter().rev().find(|x| x.0 == i).map_or(NONE, |x| x.1) }
     /// Instruction `r`, or the last one, reads without moving.
     #[cold]
     pub(super) fn peek_at(&mut self, r: Option<Ref>) { let i = match r { Some(r) if rk(r) == TMP => ri(r) as u32, _ => self.pos().wrapping_sub(1) }; self.notes.peeks.push(i); }
@@ -885,7 +888,7 @@ impl Fx<'_> {
             v = shift(v, n.off);
             let r = match n.step {
                 Step::Field(i, ty) => { let (r, o) = self.place(E::new(e.ty(), v)); let q = self.addr(r, o); self.e1(op::FIELD, ty, q, i) }
-                Step::Deref(ty, _) => { let (S(r) | F(r, _)) = self.rv(E::new(ty, v)).v() else { self.err("unsupported capture") }; r }
+                Step::Deref(ty, t) => { let (S(r) | F(r, _)) = self.rv(E::new(ty, v)).v() else { self.err("unsupported capture") }; if t != NONE && self.incl { self.note_box(r, t); } r }
                 _ => unreachable!(),
             };
             v = L(r, 0);
