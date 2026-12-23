@@ -1906,6 +1906,7 @@ pub(super) const fn from_u32(i: u32) -> Option<char> {
     }
 }
 #[inline]
+#[track_caller]
 pub(super) const unsafe fn from_u32_unchecked(i: u32) -> char {
     unsafe {
         assert_unsafe_precondition!(
@@ -2586,6 +2587,7 @@ pub use iter::{RSplitN, SplitN};
 pub use lossy::{Utf8Chunk, Utf8Chunks};
 pub use traits::FromStr;
 pub use validations::{next_code_point, utf8_char_width};
+#[track_caller]
 #[cfg(not(panic = "immediate-abort"))]
 const fn slice_error_fail(s: &str, begin: usize, end: usize) -> ! {
     slice_error_fail_rt(s, begin, end)
@@ -2594,6 +2596,7 @@ const fn slice_error_fail(s: &str, begin: usize, end: usize) -> ! {
 const fn slice_error_fail(s: &str, begin: usize, end: usize) -> ! {
     slice_error_fail_ct(s, begin, end)
 }
+#[track_caller]
 fn slice_error_fail_rt(s: &str, begin: usize, end: usize) -> ! {
     let len = s.len();
     if begin > len {
@@ -5445,6 +5448,7 @@ type Output = str;
         }
     }
 #[inline]
+    #[track_caller]
     unsafe fn get_unchecked(self, slice: *const str) -> *const Self::Output {
         let slice = slice as *const [u8];
         assert_unsafe_precondition!(
@@ -5462,6 +5466,7 @@ type Output = str;
         }
     }
 #[inline]
+    #[track_caller]
     unsafe fn get_unchecked_mut(self, slice: *mut str) -> *mut Self::Output {
         let slice = slice as *mut [u8];
         assert_unsafe_precondition!(
@@ -6080,6 +6085,7 @@ impl usize {
 pub const fn can_not_overflow<T>(radix: u32, is_signed_ty: bool, digits: &[u8]) -> bool {
     radix <= 16 && digits.len() <= size_of::<T>() * 2 - is_signed_ty as usize
 }
+#[track_caller]
 const fn from_ascii_bytes_radix_panic(radix: u32) -> ! {
     const_panic!(
         "from_ascii_bytes_radix: radix must lie in the range `[2, 36]`",
@@ -6479,30 +6485,39 @@ fn bound(self) -> (OneSidedRangeBound, T) {
 mod num_more {
 use crate::intrinsics;
 mod imp { pub mod overflow_panic {
+#[track_caller]
 pub(crate) const fn add() -> ! {
     panic!("attempt to add with overflow")
 }
+#[track_caller]
 pub(crate) const fn sub() -> ! {
     panic!("attempt to subtract with overflow")
 }
+#[track_caller]
 pub(crate) const fn mul() -> ! {
     panic!("attempt to multiply with overflow")
 }
+#[track_caller]
 pub(crate) const fn rem() -> ! {
     panic!("attempt to calculate the remainder with overflow")
 }
+#[track_caller]
 pub(crate) const fn neg() -> ! {
     panic!("attempt to negate with overflow")
 }
+#[track_caller]
 pub(crate) const fn shr() -> ! {
     panic!("attempt to shift right with overflow")
 }
+#[track_caller]
 pub(crate) const fn shl() -> ! {
     panic!("attempt to shift left with overflow")
 }
+#[track_caller]
 pub(crate) const fn pow() -> ! {
     panic!("attempt to exponentiate with overflow")
 }
+#[track_caller]
 pub(crate) const fn cast_integer() -> ! {
     panic!("attempt to cast integer with overflow")
 }
@@ -6551,6 +6566,7 @@ pub const BITS: u32 = Self::MAX.count_ones();
             }
         }
 #[inline]
+        #[track_caller]
         pub const unsafe fn unchecked_funnel_shl(self, right: Self, n: u32) -> Self {
             assert_unsafe_precondition!(
                 check_language_ub,
@@ -6562,6 +6578,7 @@ pub const BITS: u32 = Self::MAX.count_ones();
             }
         }
 #[inline]
+        #[track_caller]
         pub const unsafe fn unchecked_funnel_shr(self, right: Self, n: u32) -> Self {
             assert_unsafe_precondition!(
                 check_language_ub,
@@ -6573,16 +6590,19 @@ pub const BITS: u32 = Self::MAX.count_ones();
             }
         }
 #[inline]
+        #[track_caller]
         pub const fn strict_add(self, rhs: Self) -> Self {
             let (a, b) = self.overflowing_add(rhs);
             if b { imp::overflow_panic::add() } else { a }
         }
 #[inline]
+        #[track_caller]
         pub const fn strict_add_signed(self, rhs: $SignedT) -> Self {
             let (a, b) = self.overflowing_add_signed(rhs);
             if b { imp::overflow_panic::add() } else { a }
         }
 #[inline]
+        #[track_caller]
         pub const fn strict_sub(self, rhs: Self) -> Self {
             let (a, b) = self.overflowing_sub(rhs);
             if b { imp::overflow_panic::sub() } else { a }
@@ -6597,42 +6617,51 @@ pub const BITS: u32 = Self::MAX.count_ones();
             }
         }
 #[inline]
+        #[track_caller]
         pub const fn strict_sub_signed(self, rhs: $SignedT) -> Self {
             let (a, b) = self.overflowing_sub_signed(rhs);
             if b { imp::overflow_panic::sub() } else { a }
         }
 #[inline]
+        #[track_caller]
         pub const fn strict_mul(self, rhs: Self) -> Self {
             let (a, b) = self.overflowing_mul(rhs);
             if b { imp::overflow_panic::mul() } else { a }
         }
 #[inline]
+        #[track_caller]
         pub const fn strict_div(self, rhs: Self) -> Self {
             self / rhs
         }
 #[inline]
+        #[track_caller]
         pub const fn strict_div_euclid(self, rhs: Self) -> Self {
             self / rhs
         }
 #[inline]
+        #[track_caller]
         pub const fn strict_rem(self, rhs: Self) -> Self {
             self % rhs
         }
 #[inline]
+        #[track_caller]
         pub const fn strict_rem_euclid(self, rhs: Self) -> Self {
             self % rhs
         }
 #[inline]
+        #[track_caller]
         pub const fn strict_neg(self) -> Self {
             let (a, b) = self.overflowing_neg();
             if b { imp::overflow_panic::neg() } else { a }
         }
 #[inline]
+        #[track_caller]
         pub const fn strict_shl(self, rhs: u32) -> Self {
             let (a, b) = self.overflowing_shl(rhs);
             if b { imp::overflow_panic::shl() } else { a }
         }
 #[inline]
+        #[track_caller]
         pub const unsafe fn unchecked_shl(self, rhs: u32) -> Self {
             assert_unsafe_precondition!(
                 check_language_ub,
@@ -6654,11 +6683,13 @@ pub const BITS: u32 = Self::MAX.count_ones();
             }
         }
 #[inline]
+        #[track_caller]
         pub const fn strict_shr(self, rhs: u32) -> Self {
             let (a, b) = self.overflowing_shr(rhs);
             if b { imp::overflow_panic::shr() } else { a }
         }
 #[inline]
+        #[track_caller]
         pub const unsafe fn unchecked_shr(self, rhs: u32) -> Self {
             assert_unsafe_precondition!(
                 check_language_ub,
@@ -6680,6 +6711,7 @@ pub const BITS: u32 = Self::MAX.count_ones();
             }
         }
 #[inline]
+        #[track_caller]
         pub const fn strict_pow(self, exp: u32) -> Self {
             match self.checked_pow(exp) {
                 None => imp::overflow_panic::pow(),
@@ -6702,10 +6734,12 @@ pub const BITS: u32 = Self::MAX.count_ones();
             self.wrapping_sub(rhs as Self)
         }
 #[inline]
+        #[track_caller]
         pub const fn wrapping_div_euclid(self, rhs: Self) -> Self {
             self / rhs
         }
 #[inline]
+        #[track_caller]
         pub const fn wrapping_rem_euclid(self, rhs: Self) -> Self {
             self % rhs
         }
@@ -6723,10 +6757,12 @@ pub const BITS: u32 = Self::MAX.count_ones();
             intrinsics::carrying_mul_add(self, rhs, carry, add)
         }
 #[inline]
+        #[track_caller]
         pub const fn overflowing_div_euclid(self, rhs: Self) -> (Self, bool) {
             (self / rhs, false)
         }
 #[inline]
+        #[track_caller]
         pub const fn overflowing_rem_euclid(self, rhs: Self) -> (Self, bool) {
             (self % rhs, false)
         }
@@ -6750,49 +6786,59 @@ pub const BITS: u32 = <$UnsignedT>::BITS;
             (self as $UnsignedT).lowest_one()
         }
 #[inline]
+        #[track_caller]
         pub const fn strict_add(self, rhs: Self) -> Self {
             let (a, b) = self.overflowing_add(rhs);
             if b { imp::overflow_panic::add() } else { a }
         }
 #[inline]
+        #[track_caller]
         pub const fn strict_add_unsigned(self, rhs: $UnsignedT) -> Self {
             let (a, b) = self.overflowing_add_unsigned(rhs);
             if b { imp::overflow_panic::add() } else { a }
         }
 #[inline]
+        #[track_caller]
         pub const fn strict_sub(self, rhs: Self) -> Self {
             let (a, b) = self.overflowing_sub(rhs);
             if b { imp::overflow_panic::sub() } else { a }
         }
 #[inline]
+        #[track_caller]
         pub const fn strict_sub_unsigned(self, rhs: $UnsignedT) -> Self {
             let (a, b) = self.overflowing_sub_unsigned(rhs);
             if b { imp::overflow_panic::sub() } else { a }
         }
 #[inline]
+        #[track_caller]
         pub const fn strict_mul(self, rhs: Self) -> Self {
             let (a, b) = self.overflowing_mul(rhs);
             if b { imp::overflow_panic::mul() } else { a }
         }
 #[inline]
+        #[track_caller]
         pub const fn strict_div(self, rhs: Self) -> Self {
             self / rhs
         }
 #[inline]
+        #[track_caller]
         pub const fn strict_div_euclid(self, rhs: Self) -> Self {
             self.div_euclid(rhs)
         }
 #[inline]
+        #[track_caller]
         pub const fn strict_rem(self, rhs: Self) -> Self {
             let (a, b) = self.overflowing_rem(rhs);
             if b { imp::overflow_panic::rem() } else { a }
         }
 #[inline]
+        #[track_caller]
         pub const fn strict_rem_euclid(self, rhs: Self) -> Self {
             let (a, b) = self.overflowing_rem_euclid(rhs);
             if b { imp::overflow_panic::rem() } else { a }
         }
 #[inline]
+        #[track_caller]
         pub const unsafe fn unchecked_neg(self) -> Self {
             assert_unsafe_precondition!(
                 check_language_ub,
@@ -6806,16 +6852,19 @@ pub const BITS: u32 = <$UnsignedT>::BITS;
             }
         }
 #[inline]
+        #[track_caller]
         pub const fn strict_neg(self) -> Self {
             let (a, b) = self.overflowing_neg();
             if b { imp::overflow_panic::neg() } else { a }
         }
 #[inline]
+        #[track_caller]
         pub const fn strict_shl(self, rhs: u32) -> Self {
             let (a, b) = self.overflowing_shl(rhs);
             if b { imp::overflow_panic::shl() } else { a }
         }
 #[inline]
+        #[track_caller]
         pub const unsafe fn unchecked_shl(self, rhs: u32) -> Self {
             assert_unsafe_precondition!(
                 check_language_ub,
@@ -6837,11 +6886,13 @@ pub const BITS: u32 = <$UnsignedT>::BITS;
             }
         }
 #[inline]
+        #[track_caller]
         pub const fn strict_shr(self, rhs: u32) -> Self {
             let (a, b) = self.overflowing_shr(rhs);
             if b { imp::overflow_panic::shr() } else { a }
         }
 #[inline]
+        #[track_caller]
         pub const unsafe fn unchecked_shr(self, rhs: u32) -> Self {
             assert_unsafe_precondition!(
                 check_language_ub,
@@ -6863,6 +6914,7 @@ pub const BITS: u32 = <$UnsignedT>::BITS;
             }
         }
 #[inline]
+        #[track_caller]
         pub const fn strict_abs(self) -> Self {
             if self.is_negative() {
                 self.strict_neg()
@@ -6871,6 +6923,7 @@ pub const BITS: u32 = <$UnsignedT>::BITS;
             }
         }
 #[inline]
+        #[track_caller]
         pub const fn strict_pow(self, exp: u32) -> Self {
             match self.checked_pow(exp) {
                 Some(x) => x,
@@ -6878,10 +6931,12 @@ pub const BITS: u32 = <$UnsignedT>::BITS;
             }
         }
 #[inline]
+        #[track_caller]
         pub const fn wrapping_div_euclid(self, rhs: Self) -> Self {
             self.overflowing_div_euclid(rhs).0
         }
 #[inline]
+        #[track_caller]
         pub const fn wrapping_rem_euclid(self, rhs: Self) -> Self {
             self.overflowing_rem_euclid(rhs).0
         }
@@ -6894,6 +6949,7 @@ pub const BITS: u32 = <$UnsignedT>::BITS;
             intrinsics::carrying_mul_add(self, rhs, carry, add)
         }
 #[inline]
+        #[track_caller]
         pub const fn overflowing_div_euclid(self, rhs: Self) -> (Self, bool) {
             if intrinsics::unlikely((self == Self::MIN) & (rhs == -1)) {
                 (self, true)
@@ -6902,6 +6958,7 @@ pub const BITS: u32 = <$UnsignedT>::BITS;
             }
         }
 #[inline]
+        #[track_caller]
         pub const fn overflowing_rem_euclid(self, rhs: Self) -> (Self, bool) {
             if intrinsics::unlikely(rhs == -1) {
                 (0, self == Self::MIN)
@@ -7488,6 +7545,7 @@ where
         unsafe { intrinsics::transmute_unchecked(n) }
     }
 #[inline]
+    #[track_caller]
     pub const unsafe fn new_unchecked(n: T) -> Self {
         match Self::new(n) {
             Some(n) => n,
@@ -7509,6 +7567,7 @@ where
         opt_n.as_mut()
     }
 #[inline]
+    #[track_caller]
     pub unsafe fn from_mut_unchecked(n: &mut T) -> &mut Self {
         match Self::from_mut(n) {
             Some(n) => n,
@@ -7667,6 +7726,7 @@ macro_rules! nonzero_integer {
                 }
             }
             #[inline]
+            #[track_caller]
             pub const fn strict_mul(self, other: Self) -> Self {
                 unsafe { Self::new_unchecked(self.get().strict_mul(other.get())) }
             }
@@ -7687,6 +7747,7 @@ macro_rules! nonzero_integer {
                 }
             }
             #[inline]
+            #[track_caller]
             pub const fn strict_pow(self, exp: u32) -> Self {
                 unsafe { Self::new_unchecked(self.get().strict_pow(exp)) }
             }
@@ -7843,6 +7904,7 @@ macro_rules! nonzero_integer_signedness_dependent_methods {
             }
         }
         #[inline]
+        #[track_caller]
         pub const fn strict_add(self, other: $Int) -> Self {
             unsafe { Self::new_unchecked(self.get().strict_add(other)) }
         }
@@ -7952,6 +8014,7 @@ macro_rules! nonzero_integer_signedness_dependent_methods {
             None
         }
         #[inline]
+        #[track_caller]
         pub const fn strict_neg(self) -> Self {
             unsafe { Self::new_unchecked(self.get().strict_neg()) }
         }
@@ -10497,6 +10560,7 @@ impl Argument<'_> {
         argument_new!(T, x, <T as UpperExp>::fmt)
     }
 #[inline]
+    #[track_caller]
     pub const fn from_usize(x: &usize) -> Argument<'_> {
         if *x > u16::MAX as usize {
             panic!("Formatting argument out of range");
@@ -13867,6 +13931,7 @@ pub const MAX: Self = Self::Delete;
         }
     }
 #[inline]
+    #[track_caller]
     pub const unsafe fn digit_unchecked(d: u8) -> Self {
         assert_unsafe_precondition!(
             check_library_ub,
@@ -14343,6 +14408,7 @@ impl<T> [T] {
         index.get_mut(self)
     }
 #[inline]
+    #[track_caller]
     pub unsafe fn get_unchecked<I>(&self, index: I) -> &I::Output
     where
         I: SliceIndex<Self>,
@@ -14350,6 +14416,7 @@ impl<T> [T] {
         unsafe { &*index.get_unchecked(self) }
     }
 #[inline]
+    #[track_caller]
     pub unsafe fn get_unchecked_mut<I>(&mut self, index: I) -> &mut I::Output
     where
         I: SliceIndex<Self>,
@@ -14388,7 +14455,8 @@ impl<T> [T] {
             None
         }
     }
-pub const unsafe fn swap_unchecked(&mut self, a: usize, b: usize) {
+#[track_caller]
+    pub const unsafe fn swap_unchecked(&mut self, a: usize, b: usize) {
         assert_unsafe_precondition!(
             check_library_ub,
             "slice::swap_unchecked requires that the indices are within the slice",
@@ -14408,31 +14476,37 @@ pub const unsafe fn swap_unchecked(&mut self, a: usize, b: usize) {
         }
     }
 #[inline]
+    #[track_caller]
     pub const fn windows(&self, size: usize) -> Windows<'_, T> {
         let size = NonZero::new(size).expect("window size must be non-zero");
         Windows::new(self, size)
     }
 #[inline]
+    #[track_caller]
     pub const fn chunks(&self, chunk_size: usize) -> Chunks<'_, T> {
         assert!(chunk_size != 0, "chunk size must be non-zero");
         Chunks::new(self, chunk_size)
     }
 #[inline]
+    #[track_caller]
     pub const fn chunks_mut(&mut self, chunk_size: usize) -> ChunksMut<'_, T> {
         assert!(chunk_size != 0, "chunk size must be non-zero");
         ChunksMut::new(self, chunk_size)
     }
 #[inline]
+    #[track_caller]
     pub const fn chunks_exact(&self, chunk_size: usize) -> ChunksExact<'_, T> {
         assert!(chunk_size != 0, "chunk size must be non-zero");
         ChunksExact::new(self, chunk_size)
     }
 #[inline]
+    #[track_caller]
     pub const fn chunks_exact_mut(&mut self, chunk_size: usize) -> ChunksExactMut<'_, T> {
         assert!(chunk_size != 0, "chunk size must be non-zero");
         ChunksExactMut::new(self, chunk_size)
     }
 #[inline]
+    #[track_caller]
     pub const unsafe fn as_chunks_unchecked< const N: usize>(
         &self,
     ) -> &[[T; N]] {
@@ -14445,6 +14519,7 @@ pub const unsafe fn swap_unchecked(&mut self, a: usize, b: usize) {
         unsafe { from_raw_parts(self.as_ptr().cast(), new_len) }
     }
 #[inline]
+    #[track_caller]
     pub const fn as_chunks< const N: usize>(&self) -> (&[[T; N]], &[T]) {
         assert!(N != 0, "chunk size must be non-zero");
         let len_rounded_down = self.len() / N * N;
@@ -14453,6 +14528,7 @@ pub const unsafe fn swap_unchecked(&mut self, a: usize, b: usize) {
         (array_slice, remainder)
     }
 #[inline]
+    #[track_caller]
     pub const fn as_rchunks< const N: usize>(&self) -> (&[T], &[[T; N]]) {
         assert!(N != 0, "chunk size must be non-zero");
         let len = self.len() / N;
@@ -14461,6 +14537,7 @@ pub const unsafe fn swap_unchecked(&mut self, a: usize, b: usize) {
         (remainder, array_slice)
     }
 #[inline]
+    #[track_caller]
     pub const unsafe fn as_chunks_unchecked_mut< const N: usize>(
         &mut self,
     ) -> &mut [[T; N]] {
@@ -14473,6 +14550,7 @@ pub const unsafe fn swap_unchecked(&mut self, a: usize, b: usize) {
         unsafe { from_raw_parts_mut(self.as_mut_ptr().cast(), new_len) }
     }
 #[inline]
+    #[track_caller]
     pub const fn as_chunks_mut< const N: usize>(
         &mut self,
     ) -> (&mut [[T; N]], &mut [T]) {
@@ -14483,6 +14561,7 @@ pub const unsafe fn swap_unchecked(&mut self, a: usize, b: usize) {
         (array_slice, remainder)
     }
 #[inline]
+    #[track_caller]
     pub const fn as_rchunks_mut< const N: usize>(
         &mut self,
     ) -> (&mut [T], &mut [[T; N]]) {
@@ -14493,6 +14572,7 @@ pub const unsafe fn swap_unchecked(&mut self, a: usize, b: usize) {
         (remainder, array_slice)
     }
 #[inline]
+    #[track_caller]
     pub const fn array_windows< const N: usize>(
         &self,
     ) -> ArrayWindows<'_, T, N> {
@@ -14500,21 +14580,25 @@ pub const unsafe fn swap_unchecked(&mut self, a: usize, b: usize) {
         ArrayWindows::new(self)
     }
 #[inline]
+    #[track_caller]
     pub const fn rchunks(&self, chunk_size: usize) -> RChunks<'_, T> {
         assert!(chunk_size != 0, "chunk size must be non-zero");
         RChunks::new(self, chunk_size)
     }
 #[inline]
+    #[track_caller]
     pub const fn rchunks_mut(&mut self, chunk_size: usize) -> RChunksMut<'_, T> {
         assert!(chunk_size != 0, "chunk size must be non-zero");
         RChunksMut::new(self, chunk_size)
     }
 #[inline]
+    #[track_caller]
     pub const fn rchunks_exact(&self, chunk_size: usize) -> RChunksExact<'_, T> {
         assert!(chunk_size != 0, "chunk size must be non-zero");
         RChunksExact::new(self, chunk_size)
     }
 #[inline]
+    #[track_caller]
     pub const fn rchunks_exact_mut(&mut self, chunk_size: usize) -> RChunksExactMut<'_, T> {
         assert!(chunk_size != 0, "chunk size must be non-zero");
         RChunksExactMut::new(self, chunk_size)
@@ -14534,6 +14618,7 @@ pub const unsafe fn swap_unchecked(&mut self, a: usize, b: usize) {
         ChunkByMut::new(self, pred)
     }
 #[inline]
+    #[track_caller]
     pub const fn split_at(&self, mid: usize) -> (&[T], &[T]) {
         match self.split_at_checked(mid) {
             Some(pair) => pair,
@@ -14541,6 +14626,7 @@ pub const unsafe fn swap_unchecked(&mut self, a: usize, b: usize) {
         }
     }
 #[inline]
+    #[track_caller]
     pub const fn split_at_mut(&mut self, mid: usize) -> (&mut [T], &mut [T]) {
         match self.split_at_mut_checked(mid) {
             Some(pair) => pair,
@@ -14548,6 +14634,7 @@ pub const unsafe fn swap_unchecked(&mut self, a: usize, b: usize) {
         }
     }
 #[inline]
+    #[track_caller]
     pub const unsafe fn split_at_unchecked(&self, mid: usize) -> (&[T], &[T]) {
         let len = self.len();
         let ptr = self.as_ptr();
@@ -14559,6 +14646,7 @@ pub const unsafe fn swap_unchecked(&mut self, a: usize, b: usize) {
         unsafe { (from_raw_parts(ptr, mid), from_raw_parts(ptr.add(mid), unchecked_sub(len, mid))) }
     }
 #[inline]
+    #[track_caller]
     pub const unsafe fn split_at_mut_unchecked(&mut self, mid: usize) -> (&mut [T], &mut [T]) {
         let len = self.len();
         let ptr = self.as_mut_ptr();
@@ -14910,13 +14998,15 @@ pub fn fill_with<F>(&mut self, mut f: F)
             *el = f();
         }
     }
-pub fn clone_from_slice(&mut self, src: &[T])
+#[track_caller]
+    pub fn clone_from_slice(&mut self, src: &[T])
     where
         T: Clone,
     {
         let mut i = 0; while i < src.len() { self[i].clone_from(&src[i]); i += 1; }
     }
 #[inline]
+    #[track_caller]
     pub const fn copy_from_slice(&mut self, src: &[T])
     where
         T: Copy,
@@ -14924,6 +15014,7 @@ pub fn clone_from_slice(&mut self, src: &[T])
         unsafe { copy_from_slice_impl(self, src) }
     }
 #[inline]
+    #[track_caller]
     pub fn copy_within<R: RangeBounds<usize>>(&mut self, src: R, dest: usize)
     where
         T: Copy,
@@ -14938,7 +15029,8 @@ pub fn clone_from_slice(&mut self, src: &[T])
             ptr::copy(src_ptr, dest_ptr, count);
         }
     }
-pub const fn swap_with_slice(&mut self, other: &mut [T]) {
+#[track_caller]
+    pub const fn swap_with_slice(&mut self, other: &mut [T]) {
         assert!(self.len() == other.len(), "destination and source slices have different lengths");
         unsafe {
             ptr::swap_nonoverlapping(self.as_mut_ptr(), other.as_mut_ptr(), self.len());
@@ -15048,6 +15140,7 @@ pub fn partition_point<P>(&self, mut pred: P) -> usize
             .unwrap_or_else(|i| i)
     }
 #[inline]
+    #[track_caller]
     pub unsafe fn get_disjoint_unchecked_mut<I, const N: usize>(
         &mut self,
         indices: [I; N],
@@ -15112,7 +15205,9 @@ pub const fn as_flattened_mut(&mut self) -> &mut [T] {
         unsafe { from_raw_parts_mut(self.as_mut_ptr().cast(), len) }
     }
 }
+#[track_caller]
 const unsafe fn copy_from_slice_impl<T: Clone>(dest: &mut [T], src: &[T]) {
+    #[track_caller]
     const fn len_mismatch_fail(dst_len: usize, src_len: usize) -> ! {
         const_panic!(
             "copy_from_slice: source slice length does not match destination slice length",
@@ -15244,6 +15339,7 @@ where
         index.index_mut(self)
     }
 }
+#[track_caller]
 const fn slice_index_fail(start: usize, end: usize, len: usize) -> ! {
     if start > len {
         const_panic!(
@@ -15302,7 +15398,9 @@ pub unsafe trait SliceIndex<T: ?Sized> {
     fn get_mut(self, slice: &mut T) -> Option<&mut Self::Output>;
     unsafe fn get_unchecked(self, slice: *const T) -> *const Self::Output;
     unsafe fn get_unchecked_mut(self, slice: *mut T) -> *mut Self::Output;
+    #[track_caller]
     fn index(self, slice: &T) -> &Self::Output;
+    #[track_caller]
     fn index_mut(self, slice: &mut T) -> &mut Self::Output;
 }
 unsafe impl<T> SliceIndex<[T]> for usize {
@@ -15324,6 +15422,7 @@ type Output = T;
         }
     }
 #[inline]
+    #[track_caller]
     unsafe fn get_unchecked(self, slice: *const [T]) -> *const T {
         assert_unsafe_precondition!(
             check_library_ub,
@@ -15336,6 +15435,7 @@ type Output = T;
         }
     }
 #[inline]
+    #[track_caller]
     unsafe fn get_unchecked_mut(self, slice: *mut [T]) -> *mut T {
         assert_unsafe_precondition!(
             check_library_ub,
@@ -15376,6 +15476,7 @@ type Output = [T];
         }
     }
 #[inline]
+    #[track_caller]
     unsafe fn get_unchecked(self, slice: *const [T]) -> *const [T] {
         assert_unsafe_precondition!(
             check_library_ub,
@@ -15392,6 +15493,7 @@ type Output = [T];
         }
     }
 #[inline]
+    #[track_caller]
     unsafe fn get_unchecked_mut(self, slice: *mut [T]) -> *mut [T] {
         assert_unsafe_precondition!(
             check_library_ub,
@@ -15593,6 +15695,7 @@ type Output = [T];
         (0..=self.end).index_mut(slice)
     }
 }
+#[track_caller]
 pub const fn range<R>(range: R, bounds: ops::RangeTo<usize>) -> ops::Range<usize>
 where
     R: ops::RangeBounds<usize>,
@@ -15630,7 +15733,8 @@ pub(crate) enum RangeError {
     StartPastEnd { start: usize, end: usize },
 }
 impl RangeError {
-const fn report(self, len: usize) -> ! {
+#[track_caller]
+    const fn report(self, len: usize) -> ! {
         match self {
             Self::EndPastLen { end } => slice_index_fail(0, end, len),
             Self::StartPastEnd { start, end } => slice_index_fail(start, end, len),
@@ -15663,6 +15767,7 @@ pub(crate) const fn try_into_slice_range(
     Ok(start..end)
 }
 #[inline]
+#[track_caller]
 pub(crate) const fn into_slice_range(
     len: usize,
     bounds: (ops::Bound<usize>, ops::Bound<usize>),
@@ -18313,6 +18418,7 @@ pub trait FromResidual<R = <Self as Try>::Residual> {
     fn from_residual(residual: R) -> Self;
 }
 #[inline]
+#[track_caller]
 #[lang = "from_yeet"]
 pub fn from_yeet<T, Y>(yeeted: Y) -> T
 where
@@ -18537,6 +18643,7 @@ type Residual = Result<!, E>;
 }
 impl<T, E, F: From<E>> ops::FromResidual<Result<!, E>> for Result<T, F> {
 #[inline]
+    #[track_caller]
     fn from_residual(residual: Result<!, E>) -> Self {
         match residual {
             Err(e) => Err(From::from(e)),

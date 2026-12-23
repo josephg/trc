@@ -3,7 +3,7 @@
 //! rax and r11 are operand scratch, as x16 and x17 are on arm64. r8-r10 hold temporaries; r8 and r9 are also arguments 4 and 5, so
 //! arguments are placed with a parallel move. Division and shifts by a variable borrow rdx and rcx. Relocations and
 //! patched jumps point at a 32-bit field that counts from its own end.
-use crate::{cg::*, glob::*, ir::*};
+use crate::{cg::*, glob::*, ir::*, places::*};
 
 pub struct X64;
 const RAX: u32 = 0; const RCX: u32 = 1; const RDX: u32 = 2; const RSP: u32 = 4; const RSI: u32 = 6; const RDI: u32 = 7;
@@ -205,7 +205,7 @@ impl Cg<X64> {
     }
     /// Prefix and step to the opcode for bytes, for register `r` of kind `k`.
     fn locked(k: u8, r: u32) -> (u32, u32) { match k & 3 { 0 => (if r > 3 { P8 } else { 0 }, 1), 1 => (P16, 0), s => (s as u32 & 1, 0) } }
-    fn trap_if(&mut self, cc: u32) { self.jcc(cc); let at = self.code.n as u32 - 4; self.cold.push(at); }
+    fn trap_if(&mut self, cc: u32) { self.jcc(cc); let at = self.code.n as u32 - 4; self.cold_at(at); }
     fn jcc(&mut self, cc: u32) { self.e((0x800f | cc << 8) as u64, 6); }
     /// Jump to a label, short if it is known to be near. `cc` 16: always.
     fn to_label(&mut self, b: &Ir, l: u32, cc: u32) {
@@ -236,7 +236,7 @@ impl Cg<X64> {
         } }
         let n = self.reg(b, x, A);
         let mut m = self.reg(b, y, B);
-        if cy.is_none() || cy == Some(0) { self.rr(s, 0x85, m, m); self.trap_if(EQ); }
+        if cy.is_none() || cy == Some(0) { self.rr(s, 0x85, m, m); self.cur |= BY0; self.trap_if(EQ); self.cur &= !BY0; }
         self.mov(A, n);
         if sg && (cy.is_none() || cy == Some(-1)) {
             // Overflow iff m == -1 and n == MIN.
@@ -348,11 +348,16 @@ impl Emit for Cg<X64> {
         } else { let r = self.reg(b, ins.a, A); self.rr(0, 0x85, r, r); self.to_label(b, ins.b, NE ^ f); }
     }
     fn jump_end(&mut self) { self.e(0xe9, 5); self.rets.push(self.code.n as u32 - 4); }
-    fn jump_cold(&mut self) { self.trap(); }
+    fn jump_cold(&mut self) { self.trap(); self.site(Site { at: 0, i: self.cur, x: self.opnds.0, y: self.opnds.1 }); }
+    fn up(&self) -> Option<u32> { Some(if self.over() { 0 } else { self.adj() + self.saved.count_ones() * 8 }) }
     fn trap(&mut self) -> u32 { let at = self.code.n as u32; self.relocs.push(Reloc { at: at + 1, target: RPANIC }); self.e(0xe8, 5); at }
     fn patch(&mut self, at: usize, to: u32) { unsafe { (self.code.p.add(at) as *mut i32).write_unaligned(to as i32 - at as i32 - 4); } }
     fn fence(&mut self, _: bool) { self.e(0xf0ae0f, 3); } // mfence
-    fn check(&mut self, b: &Ir, ins: Inst) { self.cmp(b, KPTR, ins.a, ins.b); self.trap_if(if ins.op == op::CHKIDX { HS } else { HI }); }
+    fn check(&mut self, b: &Ir, ins: Inst, k: u8) {
+        let n = self.reg(b, ins.a, A);
+        let s = self.src(b, ins.b, k, B);
+        self.opnds = (Opnd::Reg(n), match s { Src::I(v) => Opnd::Imm(v as i64), Src::R(r) => Opnd::Reg(r), Src::M(o) => Opnd::Slot(o) });
+        if let Src::I(0) = s { self.rr(wd(k), 0x85, n, n); } else { self.alu(7, k, false, n, s); } self.trap_if(match ins.op { op::CHKIDX => HS, op::CHKLE => HI, op::CHKEQ => NE, _ => EQ }); }
     fn enter(&mut self) {
         let mut m = self.saved; while m != 0 { let r = m.trailing_zeros(); m &= m - 1; self.push(r); }
         let f = self.adj();

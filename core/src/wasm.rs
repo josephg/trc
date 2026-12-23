@@ -58,7 +58,7 @@ fn od(r: Ref, ty: u8) -> Opd { Opd { r, ty, load: 0, more: 0, off: 0 } }
 type At = (u32, i32);
 
 pub struct Wasm {
-    code: Code, relocs: Vec<Reloc>, stats: Stats, depth: u32, icache: Vec<(u32, u32, u32)>,
+    code: Code, sites: crate::places::Sites, relocs: Vec<Reloc>, stats: Stats, depth: u32, icache: Vec<(u32, u32, u32)>,
     pub fns: Vec<(u32, Sig)>, pub isigs: Vec<Sig>,
     tmp: Vec<Tmp>, st: Vec<u32>, uses: Vec<u8>,
     home: Vec<i32>, // per local: wasm local, or !frame offset; i32::MAX if unused
@@ -82,11 +82,12 @@ fn result(g: &G, t: Ty) -> u64 { if t == t::NEVER || g.is_unit(t) { 0 } else if 
 
 impl Gen for Wasm {
     fn new(cap: usize, sure: usize) -> Self {
-        Wasm { code: Code::new(cap, sure), relocs: vec![], stats: Stats::default(), depth: 0, icache: vec![(0, 0, 0); 1024], fns: vec![], isigs: vec![], tmp: vec![], st: vec![], uses: vec![], home: vec![], kinds: vec![], groups: vec![], nloc: 0, idle: [const { vec![] }; 4], dying: vec![], fp: 0, osp: 0, al: 0, frame: 0, leaf: false, cold: false,
+        Wasm { code: Code::new(cap, sure), relocs: vec![], sites: Default::default(), stats: Stats::default(), depth: 0, icache: vec![(0, 0, 0); 1024], fns: vec![], isigs: vec![], tmp: vec![], st: vec![], uses: vec![], home: vec![], kinds: vec![], groups: vec![], nloc: 0, idle: [const { vec![] }; 4], dying: vec![], fp: 0, osp: 0, al: 0, frame: 0, leaf: false, cold: false,
             ctrl: vec![], start: vec![], first: vec![], last: vec![], pos: vec![], evs: vec![], top: vec![], ends: vec![], ops: vec![], fl: vec![], setat: 0, csig: None, cpar: None, seq: vec![] }
     }
     fn code(&self) -> &Code { &self.code }
     fn relocs(&self) -> &Vec<Reloc> { &self.relocs }
+    fn sites(&self) -> &crate::places::Sites { &self.sites }
     fn stats(&self) -> &Stats { &self.stats }
     fn depth(&mut self, d: u32) { self.depth = d; }
     fn link(g: &G, cgs: &[Self], batches: &[crate::link::Batch], fnpos: &crate::util::VArr<(u32, u32)>, insts: *const crate::link::Batch, threads: usize) -> (*mut u8, usize) { crate::wasmlink::link(g, cgs, batches, fnpos, insts, threads) }
@@ -166,6 +167,7 @@ impl Gen for Wasm {
                 op::FILL => self.fill(g, b, i),
                 op::DROP => self.drop_value(g, b, i),
                 op::DSET => { let l = if ins.b == 0 { std::slice::from_ref(&ins.a) } else { &b.extra[ins.a as usize..(ins.a + ins.b) as usize] }; for &l in l { let h = self.home[l as usize]; if h != i32::MAX { self.i32(ins.x as i32); self.set(h as u32); } } }
+                op::CHKEQ | op::CHKNE => { let k = g.layout(res(g, b.ltres, ins.ty)).kind; self.cmp(b, k, if ins.op == op::CHKEQ { op::NE } else { op::EQ }, ins.a, ins.b); self.trap(); }
                 op::CHKIDX | op::CHKLE => { self.cmp(b, 10, if ins.op == op::CHKIDX { op::GE } else { op::GT }, ins.a, ins.b); self.trap(); }
                 op::NOP | op::INITP | op::MOVEP | op::VARP | op::RET2 => {}
                 // Evaluated even if nobody uses it: that may fail.
@@ -365,7 +367,7 @@ impl Wasm {
                     p = self.after(b, p);
                     continue;
                 }
-                op::MUL..=op::SHR | op::NEG | op::CHKIDX | op::CHKLE => self.cold = true,
+                op::MUL..=op::SHR | op::NEG | op::CHKIDX..=op::CHKNE => self.cold = true,
                 op::ACADDR if !self.cold => self.cold = g.kinsts[crate::ceval::inst(g, ins.a, res(g, b.ltres, ins.b)) as usize].over,
                 _ => {}
             }

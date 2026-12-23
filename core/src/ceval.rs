@@ -769,6 +769,7 @@ impl Vm<'_> {
                 }
                 op::CHKIDX => if num!(i.a).v as u64 >= num!(i.b).v as u64 { self.bad("index out of bounds in constant"); },
                 op::CHKLE => if num!(i.a).v as u64 > num!(i.b).v as u64 { if self.prom && self.depth == 0 { self.over = true; } else { self.bad("slice out of bounds, or overflow, in constant"); } },
+                op::CHKEQ | op::CHKNE => if (num!(i.a).v == num!(i.b).v) != (i.op == op::CHKEQ) { self.bad("evaluation panicked"); },
                 op::LABEL | op::NOP | op::INITP | op::MOVEP | op::VARP => {}
                 op::DSET => { let l = if i.b == 0 { std::slice::from_ref(&i.a) } else { &b.extra[i.a as usize..(i.a + i.b) as usize] }; for &l in l { loc[l as usize].v = i.x as i64; } }
                 op::DROP => {

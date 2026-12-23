@@ -94,27 +94,28 @@ pub const MACSYM: u32 = 1 << 27;
 /// Owner of the names of the macros of `core`.
 const CORE: u32 = 0;
 
-/// The macros of `core` that need no more than others. `~` is `odd::TRAP`. `assert_eq` and the like do not bind references
-/// to their operands: `==` borrows them, and scalars stay in registers. `~~` behind it: a place on the left is read after the right side has run, as with
+/// The macros of `core` that need no more than others. `~` is `odd::TRAP`, the number behind it says what, see `Fx::trap`. `assert_eq` and the like do not bind references
+/// to their operands: `==` borrows them, and scalars stay in registers. `~~`, which has the number of the check behind it, or 7 if there is a message: a place on the left is read after the right side has run, as with
 /// the references of rustc. By `match` the temporaries live until after the
 /// panic: none is dropped if it comes to that. The `;` drops them before the locals of a fn that ends with the macro.
 pub const PRELUDE: &str = r#"
-macro_rules! panic { ($($t:tt)*) => { ~($($t)*) } }
-macro_rules! unreachable { ($($t:tt)*) => { ~($($t)*) } }
-macro_rules! todo { ($($t:tt)*) => { ~($($t)*) } }
-macro_rules! unimplemented { ($($t:tt)*) => { ~($($t)*) } }
-macro_rules! assert { ($c:expr $(,)?) => { if $c {} else { ~() } }; ($c:expr, $($t:tt)+) => { if $c {} else { ~($($t)+) } } }
-macro_rules! debug_assert { ($c:expr $(,)?) => { if $c {} else { ~() } }; ($c:expr, $($t:tt)+) => { if $c {} else { ~($($t)+) } } }
-macro_rules! assert_eq { ($l:expr, $r:expr $(,)?) => { { match ($l) == ~~($r) { true => {}, false => { ~() } }; } }; ($l:expr, $r:expr, $($t:tt)+) => { { match ($l) == ~~($r) { true => {}, false => { ~($($t)+) } }; } } }
-macro_rules! assert_ne { ($l:expr, $r:expr $(,)?) => { { match ($l) == ~~($r) { false => {}, true => { ~() } }; } }; ($l:expr, $r:expr, $($t:tt)+) => { { match ($l) == ~~($r) { false => {}, true => { ~($($t)+) } }; } } }
-macro_rules! debug_assert_eq { ($l:expr, $r:expr $(,)?) => { { match ($l) == ~~($r) { true => {}, false => { ~() } }; } }; ($l:expr, $r:expr, $($t:tt)+) => { { match ($l) == ~~($r) { true => {}, false => { ~($($t)+) } }; } } }
-macro_rules! debug_assert_ne { ($l:expr, $r:expr $(,)?) => { { match ($l) == ~~($r) { false => {}, true => { ~() } }; } }; ($l:expr, $r:expr, $($t:tt)+) => { { match ($l) == ~~($r) { false => {}, true => { ~($($t)+) } }; } } }
+macro_rules! panic { ($($t:tt)*) => { ~0 ($($t)*) } }
+macro_rules! unreachable { ($($t:tt)*) => { ~1 ($($t)*) } }
+macro_rules! todo { ($($t:tt)*) => { ~2 ($($t)*) } }
+macro_rules! unimplemented { ($($t:tt)*) => { ~3 ($($t)*) } }
+macro_rules! assert { ($c:expr $(,)?) => { if $c {} else { ~4 ($c) } }; ($c:expr, $($t:tt)+) => { if $c {} else { ~0 ($($t)+) } } }
+macro_rules! assert_eq { ($l:expr, $r:expr $(,)?) => { { match ($l) == ~~5 ($r) { true => {}, false => { ~5 () } }; } }; ($l:expr, $r:expr, $($t:tt)+) => { { match ($l) == ~~7 ($r) { true => {}, false => { ~5 ($($t)+) } }; } } }
+macro_rules! assert_ne { ($l:expr, $r:expr $(,)?) => { { match ($l) == ~~6 ($r) { false => {}, true => { ~6 () } }; } }; ($l:expr, $r:expr, $($t:tt)+) => { { match ($l) == ~~7 ($r) { false => {}, true => { ~6 ($($t)+) } }; } } }
+macro_rules! debug_assert { ($c:expr $(,)?) => { if $c {} else { ~4 ($c) } }; ($c:expr, $($t:tt)+) => { if $c {} else { ~0 ($($t)+) } } }
+macro_rules! debug_assert_eq { ($l:expr, $r:expr $(,)?) => { { match ($l) == ~~5 ($r) { true => {}, false => { ~5 () } }; } }; ($l:expr, $r:expr, $($t:tt)+) => { { match ($l) == ~~7 ($r) { true => {}, false => { ~5 ($($t)+) } }; } } }
+macro_rules! debug_assert_ne { ($l:expr, $r:expr $(,)?) => { { match ($l) == ~~6 ($r) { false => {}, true => { ~6 () } }; } }; ($l:expr, $r:expr, $($t:tt)+) => { { match ($l) == ~~7 ($r) { false => {}, true => { ~6 ($($t)+) } }; } } }
 macro_rules! format_args { ($($t:tt)*) => { ~[$($t)*] } }
 macro_rules! format_args_nl { ($($t:tt)*) => { ~[~ $($t)*] } }
 macro_rules! print { ($($t:tt)*) => { $crate::stdio::_print(~[$($t)*]) } }
 macro_rules! println { ($($t:tt)*) => { $crate::stdio::_print(~[~ $($t)*]) } }
 macro_rules! eprint { ($($t:tt)*) => { $crate::stdio::_eprint(~[$($t)*]) } }
 macro_rules! eprintln { ($($t:tt)*) => { $crate::stdio::_eprint(~[~ $($t)*]) } }
+macro_rules! dbg { () => { $crate::stdio::_eprint(~[~ "[{}:{}:{}]", file!(), line!(), column!()]) }; ($val:expr $(,)?) => { match $val { tmp => { $crate::stdio::_eprint(~[~ "[{}:{}:{}] {} = {:#?}", file!(), line!(), column!(), stringify!($val), &&tmp]); tmp } } }; ($($val:expr),+ $(,)?) => { ($(dbg!($val)),+,) } }
 macro_rules! write { ($d:expr, $($t:tt)*) => { $d.write_fmt(~[$($t)*]) } }
 macro_rules! writeln { ($d:expr $(,)?) => { $d.write_fmt(~[~]) }; ($d:expr, $($t:tt)*) => { $d.write_fmt(~[~ $($t)*]) } }
 macro_rules! matches { ($e:expr, $p:pat $(if $g:expr)? $(,)?) => { match $e { $p $(if $g)? => true, _ => false } } }
@@ -1084,7 +1085,7 @@ impl<'g> X<'g> {
     fn builtin(&self, q: u32, name: u32) -> *const Macro { match self.g.names.get(CORE, MACSYM | name).ty { 0 => fail(q, format!("unsupported: macro `{}`", self.g.name(name))), x => self.g.mac_of(di(x)) } }
     pub fn missing(&self, q: u32) -> ! {
         let n = self.g.name(self.g.tok(q) >> 6);
-        if matches!(n, "format" | "vec" | "dbg" | "thread_local" | "asm" | "global_asm" | "concat_bytes" | "offset_of" | "addr_of" | "addr_of_mut" | "pin" | "ready") { fail(q, format!("unsupported: macro `{n}!`")); }
+        if matches!(n, "format" | "vec" | "thread_local" | "asm" | "global_asm" | "concat_bytes" | "offset_of" | "addr_of" | "addr_of_mut" | "pin" | "ready") { fail(q, format!("unsupported: macro `{n}!`")); }
         fail(q, format!("cannot find macro `{n}` in this scope"))
     }
     /// Expands the call at `p`: the first token of the expansion, its end, and the position after the call.
@@ -1847,7 +1848,7 @@ impl G {
         unsafe { std::ptr::copy_nonoverlapping(t.as_ptr(), (self.src.as_ptr() as *mut u8).add(o), t.len()); }
         o
     }
-    fn write_text(&self, s: u32, e: u32, o: &mut String) {
+    pub fn write_text(&self, s: u32, e: u32, o: &mut String) {
         let mut q = s;
         while q < e {
             let t = self.tok(q);

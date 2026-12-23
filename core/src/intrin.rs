@@ -21,10 +21,32 @@ pub fn fold_ror(v: i64, n: i64, k: u8) -> i64 { if k & 3 == 3 { (v as u64).rotat
 const RELAXED: u32 = 0; const ACQUIRE: u32 = 2; const SEQ_CST: u32 = 4;
 
 impl Fx<'_> {
+    /// `panic::Location` of the expression that is being compiled.
+    #[cold]
+    fn here(&mut self) -> u32 {
+        let g = self.g;
+        let q = g.srcpos(self.st);
+        let (file, line, col) = g.cut(q).map_or((0, 0, 0), |c| {
+            let o = *g.paths.lock().unwrap().entry(c.file as *const _ as usize).or_insert_with(|| g.obj(Obj { unset: vec![], bytes: g.shown_path(&c.file.path, q).into_bytes(), relocs: vec![], align: 1, cst: false, own: NONE, var: false }));
+            let (l, n) = g.place(q); (o, l as u32, n as u32)
+        });
+        let n = unsafe { (*g.objs[file as usize]).bytes.len() as u64 };
+        let mut b = vec![0; g.pw as usize];
+        b.extend(&n.to_le_bytes()[..g.pw as usize]);
+        b.extend(line.to_le_bytes()); b.extend(col.to_le_bytes());
+        g.obj(Obj { unset: vec![], bytes: b, relocs: vec![(0, file, 0)], align: g.pw, cst: false, own: NONE, var: false })
+    }
     /// `None`: call its body.
     #[cold]
     #[inline(never)]
     pub(super) fn intrinsic(&mut self, fun: &Func, ret: Ty, base: usize, gv: u32) -> Option<E> {
+        match fun.intr {
+            // In a fn that tells the place of its caller its body finds out.
+            intr::CALLER if self.cmode || !self.g.loud || !self.b.track => { let o = self.here(); return Some(E::new(ret, S(mk(OBJ, o)))); }
+            intr::STOP => { self.raw(op::TRAP, 0, 0, 0, 0); (self.dead, self.div) = (true, true); return Some(Self::never()); }
+            intr::CALLER | intr::LOCATE => return None,
+            _ => {}
+        }
         if fun.intr >= intr::OLOAD && fun.intr != intr::OTHER { self.ord_lint(fun.intr); return None; }
         if fun.intr > intr::TRANSMUTE && self.g.in_core(fun.module) && !self.g.in_core(self.module) && !matches!(self.g.name(fun.name), "copy" | "copy_nonoverlapping" | "write_bytes") && self.g.syms.find("core_intrinsics").is_none() && !self.g.owned.load(std::sync::atomic::Ordering::Relaxed) {
             self.err(format!("use of unstable library feature `core_intrinsics`: `{}`", self.g.name(fun.name)));
