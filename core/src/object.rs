@@ -573,9 +573,9 @@ impl Fx<'_> {
         let g = self.g;
         if let Some(r) = self.coerce_refs(e, to, from) { return r; }
         let (a, b) = (self.der(from).1, self.der(to).1);
-        // Where only the target is an object, rustc settles for making one, whether that can be done or not.
+        // Where only the target is an object, rustc settles for making one, whether that can be done or not. But `*const` is not coerced to `*mut`.
         let (mut x, mut y) = (self.sh(a), self.sh(b));
-        loop {
+        while self.der(from).0 == MPTR || self.der(to).0 == CPTR {
             if self.dynamic(y) && !self.dynamic(x) && !self.is_var(x) { fail(self.p - 1, format!("the trait bound `{}: {}` is not satisfied, or its size cannot be known", self.tn(x), self.tn(y).trim_start_matches("dyn "))); }
             if self.adt_of(x).is_none() || self.adt_of(x) != self.adt_of(y) { break; }
             let (Some(p), Some(q)) = (self.last_ty(x), self.last_ty(y)) else { break };
