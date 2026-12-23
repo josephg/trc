@@ -30,6 +30,8 @@ pub struct Drops {
     recs: Vec<(Ref, u32, Ty, u32)>,
     /// Pointers of boxes that this body owns: what they lead to can be moved.
     pub boxes: Vec<Ref>,
+    /// Of the last box that was opened and holds something without a size: where it is, its type, and the pointer. See `push_unsized`.
+    pub held: ((Ref, u32), Ty, Ref),
     /// The place that the last index has made: a move out of it comes right behind.
     pub el: (Ref, u32, Ty),
     kids: Vec<(u32, u32)>, // per path: its first part and the next part of its parent
@@ -72,7 +74,7 @@ impl Fx<'_> {
     #[inline]
     pub(super) fn y24(&self, q: u32) -> bool { if q < crate::load::X0 { self.d.y24 } else { self.g.edition_of(q) >= "2024" } }
     #[inline(never)]
-    pub(super) fn reset_drops(&mut self) { let y24 = self.dr && self.g.since2024(); let d = &mut self.d; d.y24 = y24; d.sch.clear(); d.el.0 = NOREF; d.recs.clear(); d.boxes.clear(); d.kids.clear(); d.at.clear(); d.pend.clear(); d.roots.clear(); d.chains.clear(); d.moves = 0; (d.ext, d.under, d.extm, d.top) = (false, false, false, false); d.tail = u32::MAX; d.test = (0, 0, 0); }
+    pub(super) fn reset_drops(&mut self) { let y24 = self.dr && self.g.since2024(); let d = &mut self.d; d.y24 = y24; d.sch.clear(); d.el.0 = NOREF; d.recs.clear(); d.boxes.clear(); d.held.2 = NOREF; d.kids.clear(); d.at.clear(); d.pend.clear(); d.roots.clear(); d.chains.clear(); d.moves = 0; (d.ext, d.under, d.extm, d.top) = (false, false, false, false); d.tail = u32::MAX; d.test = (0, 0, 0); }
     /// This body may have values that need drop, though others of this crate have none, see `G::mayd`.
     pub fn drops_on(&mut self) { if !self.bdr { (self.dr, self.bdr) = (true, true); self.reset_drops(); } }
     /// May a value of this type need drop?

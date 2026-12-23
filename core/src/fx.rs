@@ -251,6 +251,8 @@ pub struct Fx<'g> {
     /// This is the second reading of a generic body, for instances with arguments that have no size. Pointers to the parameters in `openp` are
     /// then thin or fat by instance, as values of the type of a parameter are of a class that only the instance knows: such pointers are kept in memory too.
     pub wide: bool,
+    /// May this body have parameters without a size, and pass on such values?
+    unsz: bool,
     pub thunk: bool, // not the body of the fn of a trait, but one that calls it, for an object
     pub cur: u32, // the fn that is read, or `u32::MAX`
     openp: u64,
@@ -348,7 +350,7 @@ const PREC: [u8; 64] = { let mut p = [0u8; 64];
 impl<'g> Fx<'g> {
     pub fn new(g: &'g G) -> Self {
         Fx { g, cut: (0, NOREF), low: crate::par::low(0), tail: 0, p: 0, st: 0, macs: !g.side.is_null(), sited: if *g.mac.decls { crate::load::X0 } else { NONE }, home: NONE, up: Default::default(), x: Box::new(X::new(g)), hy: Default::default(), module: 0, self_ty: NONE, b: Body::default(), ret: 0, lt: Default::default(), ltps: Default::default(), kept: vec![], ltl: vec![], vars: vec![], scope: vec![0; *g.nsym + 1], undo: vec![], pls: vec![], loopstack: vec![], cx: vec![], args: vec![],
-            cur: u32::MAX, asked: Default::default(), fatv: vec![], rems: (vec![], false), wide: false, thunk: false, relaxes: false, openp: 0, mrlx: None, pk: false, jl: vec![(0, 0)], astuple: false, unal: vec![], argof: 0, argat: 0, kpath: (0, 0), reps: vec![], cargs: false,
+            cur: u32::MAX, asked: Default::default(), fatv: vec![], rems: (vec![], false), wide: false, unsz: false, thunk: false, relaxes: false, openp: 0, mrlx: None, pk: false, jl: vec![(0, 0)], astuple: false, unal: vec![], argof: 0, argat: 0, kpath: (0, 0), reps: vec![], cargs: false,
             impls: 0, hid: vec![], hidt: vec![], hiding: false, bare: false, opqs: false, chain: (0, 0), apb: vec![],
             iconsts: vec![], early: vec![], roots: vec![], cpin: vec![], cmut: false, marks: vec![], cold: NONE, pn: vec![], pfi: 0,
             chk: vec![], eqp: NONE, uns: false, rawp: NONE, uasg: 0, ltat: 0, lits: vec![], neg: NONE, own: NONE, owna: 0,
@@ -1612,6 +1614,7 @@ impl<'g> Fx<'g> {
             return r == 2;
         }
         if g.has_dyn() && self.dyn_self(tr, a) { self.dyn_items(tr, a, tk); }
+        if a & LOCAL != 0 && tr == self.lang(La::UNSIZE) && self.known_unsize(a) { return true; }
         let p = if self.conc(a) { if g.holds(tr, a, 0) { return true; } Pick::No } else { self.fuel = FUEL; self.select(tr, a, 0) };
         match p {
             Pick::No => self.unproved(tr, a, tk),
@@ -2523,6 +2526,7 @@ impl<'g> Fx<'g> {
         if mods(iw) == 0 && mods(i_f) == 0 { if let (Lt::Slice(el), Lt::Array(fe, n)) = (self.lk(iw), self.lk(i_f)) { if !self.unify(el, fe) { return None; } let p = self.s(e); return Some(E::new(w, F(p, self.len_val(n)))); }
             if let (Lt::App(x, ..), Lt::App(y, ..)) = (self.lk(iw), self.lk(i_f)) { if x == y && self.g.adts[x as usize].tail != t::UNIT && self.shrinks(iw, i_f) { let v = self.unsize_app(e, iw, i_f)?; return Some(E::new(w, v)); } } }
         if self.unify(iw, i_f) { return Some(e.typed(w)); }
+        if self.by_unsize(i_f, iw) { return self.to_param(e, w, iw, i_f); }
         if kw_ <= MUTREF { self.coerce_ref(e, w) } else { None }
     }
     /// The argument of the struct `t` that is its last field, or `NONE`.
@@ -3337,6 +3341,7 @@ impl<'g> Fx<'g> {
             if self.cls(e.ty()) == Cls::Agg { let d = self.memlocal(e.ty()); self.put(d, e); self.push_mem(d.p, e.ty()); } else { self.push_arg(e); }
             return;
         }
+        if self.unsz && self.sizeless(pt) { let e = self.expr(NONE, ND); let e = self.coerce(e, pt); return self.push_unsized(e, pt); }
         let c = self.cls(pt);
         if c == Cls::Agg {
             let d = self.memlocal(pt);
@@ -3345,6 +3350,19 @@ impl<'g> Fx<'g> {
             self.put(d, e);
             self.push_mem(d.p, pt);
         } else { let e = self.expr(pt, ND); let e = self.coerce(e, pt); let e = self.rv(e); self.push_arg(e); }
+    }
+    /// May a value of type `t` have no size?
+    fn sizeless(&mut self, t: Ty) -> bool { self.unsized_(t) || self.may_open(t) && self.lacks_size(t) }
+    /// Queues an argument of a type that may have no size: the place is passed, not a copy.
+    #[cold]
+    #[inline(never)]
+    fn push_unsized(&mut self, e: E, pt: Ty) {
+        if self.incl { self.err("unsupported: a value without a size in a closure"); }
+        match e.v() {
+            L(p, o) => { self.moved(p, o, pt); let p = self.addr(p, o); self.push_mem(p, pt); }
+            F(p, _) => { let (at, t, q) = self.d.held; if q == p && self.dr { self.note_field(at, t, drops::CONTENT, pt, (p, 0)); } self.moved(p, 0, pt); let (v, t) = (self.addr_of(e), self.ptr_to(pt, MUTREF)); if self.wide { self.b.open.get_mut().push(pt); } self.push_arg(E::new(t, v)); }
+            _ => self.err("unsupported: a value without a size that is not in a place"),
+        }
     }
     /// What the type `want`, expected of the result `ret` of a call of fn `f`, says about its arguments: rustc's `expected_inputs_for_expected_output`.
     /// An argument is coerced to the type expected of it if that has a size, and then its parameter has this type. So type arguments that
@@ -3758,7 +3776,8 @@ impl<'g> Fx<'g> {
                 let (f0, (f, gv)) = (f, match self.direct(f, x) { Some(f) => (f, 0), None => { let gv = self.fresh_on(x, fun.np as u32); self.bind_targs(nt, fun, gv); (f, gv) } });
                 let r = self.receiver(e, c, adj);
                 let base = self.args.len();
-                if self.cls(r.ty()) == Cls::Agg { let d = self.memlocal(r.ty()); self.put(d, r); self.push_mem(d.p, r.ty()); } else { let r = self.rv(r); self.push_arg(r); }
+                if self.unsz && adj == 0 && self.sizeless(r.ty()) { self.push_unsized(r, r.ty()); }
+                else if self.cls(r.ty()) == Cls::Agg { let d = self.memlocal(r.ty()); self.put(d, r); self.push_mem(d.p, r.ty()); } else { let r = self.rv(r); self.push_arg(r); }
                 let r = self.call(f, base, 1, ND, gv, NONE);
                 if fun.tr.wrapping_sub(FNONCE + 1) <= FN - FNONCE && f == f0 { self.fn_tuple(gv, nt); }
                 return r;
@@ -5349,7 +5368,7 @@ impl<'g> Fx<'g> {
             // The value of a block is not the place its tail names: copy unless the consumer is about to.
             let place = matches!(r.v(), L(..)) || matches!(r.v(), M(p, _) if rk(p) == OBJ || DR && self.due() > m && self.through(p));
             r = self.pre(r);
-            if place && (dst.p == NOREF || DR && self.due() > m) { if let M(..) = r.v() { if dst.p == NOREF { r = self.temp(r); let v = self.pre(r).v(); r.set_v(v); } else { self.put(dst, r); r.set_v(Done); } } }
+            if place && (dst.p == NOREF || DR && self.due() > m) { if let M(..) = r.v() { if dst.p == NOREF { r = self.temp(r); let v = self.pre(r).v(); r.set_v(v); } else { if want != NONE && self.convertible(want) { r = self.coerce(r, want); } self.put(dst, r); r.set_v(Done); } } }
             if let J(..) = r.v() { r = self.rv(r); } if want != NONE && mods(self.sh(r.ty())) != 0 { self.p = tk; r = self.coerce(r, want); }
         } else if self.div { r = Self::never(); }
         if DR { if y24 { self.leave(m); } else if s0 > m { self.leave_to(m, s0); } self.d.tail = under; }
@@ -5747,7 +5766,7 @@ impl<'g> Fx<'g> {
                 let q = self.p;
                 let mut m = 0;
                 if self.eat(k::AND) { m = REF; if self.t() & 63 == k::LIFE { self.life(); } if self.eat(kw(s::MUT)) { m = MUTREF; } } else { self.eat(kw(s::MUT)); }
-                if self.eat(kw(s::SELF)) { if m == 0 && fun.body != 0 && self.t() != k::COLON && self.unsized_(fun.self_ty) { self.no_size(fun.self_ty, q); } fun.has_self = true; let t = if m == 0 && self.eat(k::COLON) { self.self_type(fun) } else if m == 0 { fun.self_ty } else { g.ptr_to(fun.self_ty, m) }; out.push(t); n = 1; self.eat(k::COMMA); continue; }
+                if self.eat(kw(s::SELF)) { if m == 0 && fun.body != 0 && self.t() != k::COLON && self.unsized_(fun.self_ty) && !self.has_feat(crate::mac::UNSZ) { self.no_size(fun.self_ty, q); } fun.has_self = true; let t = if m == 0 && self.eat(k::COLON) { self.self_type(fun) } else if m == 0 { fun.self_ty } else { g.ptr_to(fun.self_ty, m) }; out.push(t); n = 1; self.eat(k::COMMA); continue; }
                 self.p = q;
             }
             let dots = |s: &Self| s.t() == k::DOT2 && s.peek(1) == k::DOT;
@@ -5756,7 +5775,7 @@ impl<'g> Fx<'g> {
             let anon = (fun.body == 0 || tr) && self.peek(1) != k::COLON && self.t() & 63 != k::NTO && { let a = tr && self.unnamed(end); if !a && fun.body == 0 { self.err("patterns aren't allowed in functions without bodies"); } a };
             if !anon { self.skip_to(k::COLON); self.p += 1; if dots(self) { self.variadic(fun, end); continue; } }
             // Without a body nothing is passed.
-            let t = if fun.body == 0 { self.ty_unsized() } else { self.ty() }; out.push(t); n += 1;
+            let t = if fun.body == 0 || self.has_feat(crate::mac::UNSZ) { self.ty_unsized() } else { self.ty() }; out.push(t); n += 1;
             if !self.eat(k::COMMA) && self.p != end { self.err("expected `,` or `)`"); }
         }
         self.impls = 0;
@@ -5827,7 +5846,7 @@ impl<'g> Fx<'g> {
         self.param_bounds(fun.gt, &mut l, false);
         l.append(&mut self.apb);
         self.rlx &= !self.szd;
-        if self.rlx != 0 && fun.body != 0 { if let Some(t) = sig.iter().chain([&fun.ret]).find(|t| t.wrapping_sub(t::PARAM0) < t::NPARAM && self.rlx >> (*t - t::PARAM0) & 1 != 0 && !g.asks_size(**t, &l)) { self.no_size(*t, fun.sig); } for t in sig.iter().chain([&fun.ret]) { self.sized_args(*t, &l, fun.sig, false); } }
+        if self.rlx != 0 && fun.body != 0 { let sig = if self.has_feat(crate::mac::UNSZ) { &[] } else { sig }; if let Some(t) = sig.iter().chain([&fun.ret]).find(|t| t.wrapping_sub(t::PARAM0) < t::NPARAM && self.rlx >> (*t - t::PARAM0) & 1 != 0 && !g.asks_size(**t, &l)) { self.no_size(*t, fun.sig); } for t in sig.iter().chain([&fun.ret]) { self.sized_args(*t, &l, fun.sig, false); } }
         if l.len() == fun.nb as usize { return; }
         self.sigf.push((f as u32, self.sigb.len() as u32, l.len() as u32));
         self.sigb.extend(l);
@@ -5860,11 +5879,15 @@ impl<'g> Fx<'g> {
         let mut pls = std::mem::take(&mut self.pls);
         pls.clear();
         for &ty in ptys {
+            if self.unsz && self.unsized_(ty) { let v = self.unsized_param(ty); pls.push(v); continue; }
             let v = match self.cls(ty) { Cls::Unit => Unit, Cls::Agg if cabi => { let d = self.memlocal(ty); self.b.params.push(ri(d.p) as u32); L(d.p, 0) } Cls::Scalar => { let l = self.newlocal(ty, 0); self.b.params.push(l); Var(l) } Cls::Fat => { let l = self.newlocal(t::USIZE, 0); self.newlocal(t::USIZE, 0); self.b.params.extend([l, l + 1]); Var(l) } Cls::Agg if self.is_param(ty) || self.is_open_ptr(ty) => { let d = self.memlocal(ty); self.b.params.push(ri(d.p) as u32 | PARAMT); L(d.p, 0) } Cls::Agg => { let l = self.newlocal(t::USIZE, OWNED); self.b.params.push(l); L(mk(LOC, l), 0) } };
             pls.push(v);
         }
         pls
     }
+    /// A parameter without a size: two locals lead to where it is.
+    #[cold]
+    fn unsized_param(&mut self, ty: Ty) -> V { let l = self.newlocal(t::USIZE, 0); self.newlocal(t::USIZE, 0); self.b.params.extend([l, l + 1]); if self.nd(ty) && self.p != 0 { fail(self.p, "unsupported: a parameter without a size that needs drop"); } F(mk(LOC, l), mk(LOC, l + 1)) }
     /// Reads the parameters of the fn at the cursor, and gives them their names.
     #[inline(always)]
     fn bind_params(&mut self, fun: &Func, ptys: &[Ty], pls: &[V]) {
@@ -5895,6 +5918,7 @@ impl<'g> Fx<'g> {
         self.cur = f as u32;
         if f < g.base.fns as usize { self.drops_on(); }
         self.openp = if self.wide { self.relaxed_of(f) } else { 0 };
+        self.unsz = self.has_feat(crate::mac::UNSZ);
         if fun.np != 0 && !fun.derived() { self.module = fun.module; self.generics(fun.igt, fun.gt, fun.of_trait().is_some()); if fun.anon { for i in self.psc.len() as u32..fun.np as u32 { self.psc.push((opaque::NONAME, t::PARAM0 + i, 0)); } } }
         if fun.tr | fun.nb as u32 != 0 { if fun.tr & IMPLF != 0 { self.check_impl_fn(fun); } self.assume_fn(fun); }
         let mut ptys = g.tylist.slice(fun.params as usize, fun.nparams as usize);

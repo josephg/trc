@@ -260,7 +260,7 @@ impl<'g> Fx<'g> {
         // Every box needs drop: one without a path is behind a reference or an index. Without `dr` (core by itself) there are no paths to tell.
         if !self.dr || self.path_at(E::new(t, L(p, off))) != NONE { if let S(q) | F(q, _) = e.v() { self.d.boxes.push(q); } }
         let r = self.deref(e);
-        if let (true, L(q, o)) = (self.dr, r.v()) { self.note_field((p, off), t, drops::CONTENT, r.ty(), (q, o)); }
+        if self.dr { match r.v() { L(q, o) => self.note_field((p, off), t, drops::CONTENT, r.ty(), (q, o)), F(q, _) => self.d.held = ((p, off), t, q), _ => {} } }
         r
     }
     /// Coerces the reference `e` to `w`, another reference: to what `e` leads to by `*`, any number of times, builtin or not.

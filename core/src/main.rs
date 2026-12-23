@@ -296,6 +296,8 @@ fn instances<C: Gen>(g: &'static G, cgs: &Mutex<Vec<(usize, C)>>, out: &VArr<lin
                             let fun = if ins.f & CLOF == 0 { ins.f } else { g.clos[(ins.f & !CLOF) as usize].own };
                             let b = if fun != NOWN && ins.f & CLOF == 0 && g.fns[fun as usize].of_trait().is_some() && g.fn_virt(fun, ins.args) { wide_body(g, fun, None, fx.get_or_insert_with(|| fx::Fx::new(g))) } else if fun != NOWN && ins.args != t::UNIT && (g.tuple_of(ins.args).iter().any(|t| g.no_size(*t)) || is_open(g, unsafe { &*b }, ins.args)) {
                                 let w = wide_body(g, fun, Some(ins.args), fx.get_or_insert_with(|| fx::Fx::new(g)));
+                                let by = unsafe { (*w).open };
+                                if !by.is_empty() { let l = g.tuple_of(ins.args); if by.iter().any(|t| !g.no_size(g.subst(*t, l))) { fail(0, "unsupported: a value that has a size, passed on where another has none"); } }
                                 if ins.f & CLOF == 0 { w } else {
                                     let x = g.clos[(ins.f & !CLOF) as usize];
                                     let y = g.clos[g.wclos.lock().unwrap()[&(fun, x.nth)] as usize];

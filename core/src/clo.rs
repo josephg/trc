@@ -407,10 +407,11 @@ impl Fx<'_> {
     /// Are the methods of the `Fn` traits there for this text?
     #[cold]
     pub(super) fn fn_methods(&self) -> bool {
-        let g = self.g;
         // A body of a library keeps to the features of that.
-        g.in_core(self.module) || match crate::image::away() { 0 => g.feat(crate::mac::FNTR) || !g.own(self.p), m => g.crates.iter().any(|c| c.root == m && c.feats & crate::mac::FNTR != 0) }
+        self.g.in_core(self.module) || crate::image::away() == 0 && !self.g.own(self.p) || self.has_feat(crate::mac::FNTR)
     }
+    /// Has the crate that is read, which may be another one, this feature?
+    pub(super) fn has_feat(&self, f: u64) -> bool { match crate::image::away() { 0 => self.g.feat(f), m => self.g.crates.iter().any(|c| c.root == m && c.feats & f != 0) } }
     /// A method of a `Fn` trait, the arguments of which are at `ltl[gv..]`, is called: they are about a tuple.
     #[cold]
     pub(super) fn fn_tuple(&self, gv: u32, tk: u32) {
