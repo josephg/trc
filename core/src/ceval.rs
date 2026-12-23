@@ -727,7 +727,7 @@ impl Vm<'_> {
                 op::ACONST => { let v = inst(g, i.a, rt(i.b)); tmp[pc] = Cv { v: g.kinsts[v as usize].val, obj: 0, un: 0 }; }
                 op::PICK => { let k = b.insts[ri(i.a)]; tmp[pc] = if g.kinsts[inst(g, k.a, rt(k.b)) as usize].holds == 0 { val!(i.a) } else { val!(i.b) }; }
                 op::ACADDR => tmp[pc] = Cv { v: 0, obj: GLOB + obj(g, inst(g, i.a, rt(i.b))), un: 0 },
-                op::FNADDR if i.a != 0 => { let (t, o) = g.pair(rt(i.b)); tmp[pc] = Cv { v: 0, obj: GLOB + g.vtable(t, o, 0), un: 0 } }
+                op::FNADDR if i.a != 0 => { tmp[pc] = Cv { v: 0, obj: GLOB + g.data_of(i.a, rt(i.b), 0), un: 0 } }
                 op::FNADDR => tmp[pc] = Cv { v: 0, obj: GLOB + g.fn_obj(g.code_of(rt(i.b), 0)), un: 0 },
                 op::ELEM => { let mut p = val!(i.a); let n = num!(i.b).v; p.v += if g.pw == 4 { n as i32 as i64 } else { n } * g.layout(ty).size as i64; tmp[pc] = p; }
                 op::COPY | op::FILL => {

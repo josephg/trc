@@ -1594,7 +1594,7 @@ impl G {
         v.push(b'"');
         self.new_text(&v)
     }
-    fn module_path(&self, m: u32) -> String {
+    pub fn module_path(&self, m: u32) -> String {
         let x = &self.modules[self.real(m) as usize];
         if x.parent != 0 { return format!("{}::{}", self.module_path(x.parent), self.name(x.name)); }
         self.crates.iter().find(|c| c.root == m).map_or(String::new(), |c| c.name.clone())

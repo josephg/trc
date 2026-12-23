@@ -507,7 +507,7 @@ impl<I> Cg<I> where Cg<I>: Emit {
                 }
                 op::FNADDR => if ins.uses != 0 {
                     let t = res(g, b.ltres, ins.b);
-                    let vt = if ins.a != 0 { let (t, o) = g.pair(t); Some(g.vtable(t, o, self.depth + 1)) } else { None };
+                    let vt = if ins.a != 0 { Some(g.data_of(ins.a, t, self.depth + 1)) } else { None };
                     let d = self.dst(b, i);
                     if let Some(o) = vt { self.objaddr(d, o); } else { let target = RADDR | g.code_of(t, self.depth + 1); self.codeaddr(d, target); }
                     self.fin(b, i, d);

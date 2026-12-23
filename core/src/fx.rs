@@ -4,6 +4,8 @@
 use crate::{glob::*, ir::*, lex::*, mac::*, util::{same, Few}};
 #[path = "clo.rs"]
 mod clo;
+#[path = "names.rs"]
+mod names;
 #[path = "object.rs"]
 mod object;
 #[path = "drops.rs"]

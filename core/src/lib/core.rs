@@ -453,6 +453,7 @@ pub mod intrinsics {
     #[rustc_intrinsic] pub unsafe fn atomic_singlethreadfence<const ORD: AtomicOrdering>() { atomic_singlethreadfence::<ORD>() }
     #[rustc_intrinsic] pub const fn size_of<T>() -> usize { size_of::<T>() }
     #[rustc_intrinsic] pub const fn align_of<T>() -> usize { align_of::<T>() }
+    #[rustc_intrinsic] pub const fn type_name<T: ?Sized>() -> &'static str;
     #[rustc_intrinsic] pub const fn needs_drop<T>() -> bool { needs_drop::<T>() }
     // The rest is not of rustc's: an error unless both types have the same size; a value that is not there yet.
     #[rustc_intrinsic] pub const fn same_size<A, B>() { same_size::<A, B>() }
@@ -1427,6 +1428,10 @@ mod tuple {
     tuples! { [] A 0 B 1 C 2 D 3 E 4 F 5 G 6 H 7 I 8 J 9 K 10 L 11 }
 }
 // The one of a crate is that of its edition.
+pub mod any {
+    pub const fn type_name<T: ?Sized>() -> &'static str { super::intrinsics::type_name::<T>() }
+    pub const fn type_name_of_val<T: ?Sized>(_val: &T) -> &'static str { type_name::<T>() }
+}
 // Of `std`.
 pub mod process {
     #[cfg(any(unix, target_os = "wasi"))] mod sys { unsafe extern "C" { pub fn exit(code: i32) -> !; } }
