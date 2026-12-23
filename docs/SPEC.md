@@ -589,7 +589,7 @@ Each has a name and can be switched alone.
 | `values` | off | what is known at a place takes the place of what is read, computed or tested there. `cse` and `jumps` need it |
 | `cse` | off | what was computed, checked or loaded before and is still the same is not done again |
 | `jumps` | off | a jump that leads to another jump, or to a test whose outcome is known on that way, goes on at once |
-| `loops` | off | what is the same in every round of an innermost loop is loaded before it; with `cse`, memory behind a parameter `&T` without cells is loaded once |
+| `loops` | off | the test of a loop comes at its end; what is the same in every round of an innermost loop is loaded or computed before it; with `cse`, memory behind a parameter `&T` without cells is loaded once |
 | `modes` | on | an element of an array is read and written by base and index in one instruction, a constant is written without a register |
 
 ## 9. Conformance and differential testing
