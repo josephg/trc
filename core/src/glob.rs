@@ -306,6 +306,8 @@ pub struct G {
     pub atys: VArr<AType>,
     /// 0 impls are being read, 1 their headers and bounds are known, 2 associated types too, 3 fields, discriminants and layouts too.
     pub ready: Phase<u8>,
+    /// Have the signatures of all fns been read? Before that a constant reads those that it needs, see `early_sig`.
+    pub sigs: Phase<bool>,
     /// Our core, if there is one: its module (or 0) and how many it has; the module of its prelude; what has a `lang` attribute.
     pub core: Phase<(u32, u32)>,
     pub prel: Phase<u32>,

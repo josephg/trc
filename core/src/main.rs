@@ -445,7 +445,7 @@ fn compile<C: Gen>(Job { o, base, externs, procs, given, assets, drops }: Job) -
         opt: o.opt, target, pw, pk, src, toks, syms: Phase::new(lex::Syms::new(len, nsym)), path: input.to_string(), files: load::Files::new(at, len), vispaths: Default::default(), lifes: Default::default(), lifeq: Default::default(), exports: Default::default(), libs: Default::default(), has_static: Phase::new(false), galloc: Default::default(), gallocs: Default::default(), bare: Default::default(), owned: Default::default(), ctors: Default::default(),
         tys: VArr::new(LOCAL as usize), lay: VArr::new(LOCAL as usize), tylist: VArr::new(cap * 2), tymap: Default::default(), gp: VArr::new(LOCAL as usize), appoff: VArr::new(LOCAL as usize), offs: VArr::new(1 << 26), shapes: VArr::new(1 << 24), dynuse: Default::default(), dynb: VArr::new(LOCAL as usize), shapemap: Default::default(), vtabs: Default::default(), lxi: VArr::new(LOCAL as usize), lxs: VArr::new(LOCAL as usize), insts: VArr::new(1 << 26), instmap: Default::default(), gbodies: VArr::new(cap), wclos: Default::default(), wbodies: Default::default(), arena: if threads > 1 { VArr::new(1 << 31) } else { VArr::large(1 << 31) }, clos: VArr::new(cap), leaks: Default::default(), wheres: Default::default(), binders: Default::default(), lates: Mutex::new(vec![]), fnobjs: Default::default(),
         modules: VArr::new(cap), globs: VArr::new(cap), fields: VArr::new(cap), adts: VArr::new(cap), variants: VArr::new(cap), fns: VArr::new(cap), consts: VArr::new(cap), aliases: VArr::new(cap),
-        imports: VArr::new(cap), steps: VArr::new(cap), impls: VArr::new(cap), assoc: VArr::new(cap), names: Phase::new(Names::new()), patsym: VArr::new(cap), odds: Default::default(), cands: VArr::new(cap), traits: VArr::new(cap), bounds: VArr::new(cap * 4), timpls: VArr::new(cap), iitems: VArr::new(cap * 4), tsym: VArr::new(cap), titems: VArr::new(cap), atys: VArr::new(cap), ready: Phase::new(0), core: Default::default(), prel: Phase::new(0), prels: Phase::new([0; 4]), intrm: Phase::new(NONE), lang: Phase::new([0; LANGS.len()]), dfn0: Phase::new(u32::MAX), adtb: Phase::new(false), wfs: false.into(), kinsts: VArr::new(1 << 24), kmap: Default::default(), declared: Default::default(), cells: Default::default(), klock: Default::default(), halt: false.into(), cbodies: Default::default(), kbodies: VArr::new(cap), sels: VArr::new(1 << 26), selmap: Default::default(), dr: Phase::new(false), alloc: Default::default(), mayd: Phase::new(drops), noisy: Default::default(), packed: Default::default(), unions: Default::default(), dflts: Default::default(), hc: Phase::new(false), stands: Phase::new(vec![]), nds: VArr::new(LOCAL as usize), dtarget: VArr::new(LOCAL as usize), objs: VArr::new(1 << 24), objlock: Default::default(), strs: Default::default(), main: Phase::new(u32::MAX), start: Phase::new(NONE), nstr0: Phase::new(0), nstr1: Phase::new(0), tails: VArr::new(LOCAL as usize),
+        imports: VArr::new(cap), steps: VArr::new(cap), impls: VArr::new(cap), assoc: VArr::new(cap), names: Phase::new(Names::new()), patsym: VArr::new(cap), odds: Default::default(), cands: VArr::new(cap), traits: VArr::new(cap), bounds: VArr::new(cap * 4), timpls: VArr::new(cap), iitems: VArr::new(cap * 4), tsym: VArr::new(cap), titems: VArr::new(cap), atys: VArr::new(cap), ready: Phase::new(0), sigs: Phase::new(false), core: Default::default(), prel: Phase::new(0), prels: Phase::new([0; 4]), intrm: Phase::new(NONE), lang: Phase::new([0; LANGS.len()]), dfn0: Phase::new(u32::MAX), adtb: Phase::new(false), wfs: false.into(), kinsts: VArr::new(1 << 24), kmap: Default::default(), declared: Default::default(), cells: Default::default(), klock: Default::default(), halt: false.into(), cbodies: Default::default(), kbodies: VArr::new(cap), sels: VArr::new(1 << 26), selmap: Default::default(), dr: Phase::new(false), alloc: Default::default(), mayd: Phase::new(drops), noisy: Default::default(), packed: Default::default(), unions: Default::default(), dflts: Default::default(), hc: Phase::new(false), stands: Phase::new(vec![]), nds: VArr::new(LOCAL as usize), dtarget: VArr::new(LOCAL as usize), objs: VArr::new(1 << 24), objlock: Default::default(), strs: Default::default(), main: Phase::new(u32::MAX), start: Phase::new(NONE), nstr0: Phase::new(0), nstr1: Phase::new(0), tails: VArr::new(LOCAL as usize),
         nsym: Phase::new(0), side: Phase::new(std::ptr::null_mut()), mac: Box::new(mac::Shared::new(X0 as usize + mac::PRELUDE.len() + 128, cap)),
         cfg: Default::default(), root: Phase::new(0), base: Default::default(), direct: Phase::new(0), loud: o.loud, paths: Default::default(), crates: Phase::new(vec![]), has_externs: Phase::new(false), e15: Phase::new((false, false)), given,
     };
@@ -681,7 +681,7 @@ fn fn_signatures(g: &'static G, fx: &mut fx::Fx, threads: usize) {
     let threads = threads.min((n - first) / 512 + 1);
     fx.resolve_aliases();
     subt(" aliases");
-    if threads == 1 { sig_batch(g, fx, first..n, false); return; }
+    if threads == 1 { let l = sig_batch(g, fx, first..n, true); return late_signatures(g, fx, l); }
     let next = AtomicUsize::new(first);
     let late: Mutex<Vec<usize>> = Mutex::new(vec![]);
     let errs: Mutex<Vec<CompileError>> = Mutex::new(vec![]);
@@ -700,9 +700,11 @@ fn fn_signatures(g: &'static G, fx: &mut fx::Fx, threads: usize) {
     let mut late = late.into_inner().unwrap();
     late.sort_unstable();
     let nlate = late.len();
-    sig_batch(g, fx, late.into_iter(), false);
+    late_signatures(g, fx, late);
     subt(&format!(" late({nlate})"));
 }
+/// Those with constants. Each is finished before the next begins, as such a constant may read signatures too, also one that has been read.
+fn late_signatures(g: &'static G, fx: &mut fx::Fx, late: Vec<usize>) { for f in late { sig_batch(g, fx, f..f + 1, false); } }
 
 /// Prints the time since the previous call when SUBT is set (profiling aid).
 pub fn subt(n: &str) {
@@ -1518,6 +1520,7 @@ fn signatures(g: &'static G, threads: usize, lib: bool) {
     let mut fx = fx::Fx::new(g);
     collect::within_check(g);
     fn_signatures(g, &mut fx, threads);
+    *g.sigs.get_mut() = true;
     if tr { for i in g.base.timpls as usize..der0 { fx.opaque_rets(&g.timpls[i]); } }
     g.check_dyns();
     g.check_odds();

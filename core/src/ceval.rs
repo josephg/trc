@@ -689,7 +689,7 @@ impl Vm<'_> {
         let fun = &g.fns[f as usize];
         if fun.body == 0 || !fun.konst && !g.in_core(fun.module) { self.bad(format!("cannot call non-const function `{}` in constants", g.name(fun.name))); }
         let body = |wide: bool| { let known = g.cbodies.lock().unwrap().get(&(f, wide)).copied(); known.unwrap_or_else(|| {
-            if *g.ready < 3 { early_sig(g, f as usize); }
+            if !*g.sigs { early_sig(g, f as usize); }
             let mut fx = evaluator(g);
             fx.wide = wide;
             crate::image::within(g, fun.module, || fx.func(f as usize));
