@@ -86,13 +86,17 @@ impl Scope {
     pub fn leave(&mut self, p: u32) { let h = self.open.pop().unwrap(); if h == self.head { return; } if h != NONE { self.head = h; } self.log(p); }
     /// The file of the module just entered starts at `p`. `keep`: like that of `enter`.
     pub fn start(&mut self, p: u32, keep: bool) { if keep { if let Some(o) = self.open.last_mut() { *o = NONE; } } self.log(p); }
+    /// The call at `p` waits, and what it defines is to be seen behind it: an entry without a name, which `link` leads to it later.
+    pub fn wait(&mut self, g: &G, p: u32) { self.head = g.mac.scopes.extend(&[(NONE, 0, self.head)]) + 1; self.log(p); }
+    /// The last macro of `h`.
+    pub fn real(g: &G, mut h: u32) -> u32 { while h != 0 && g.mac.scopes[h as usize - 1].0 == NONE { h = g.mac.scopes[h as usize - 1].2; } h }
     /// Macro `id` is `name` from position `p` on.
     pub fn define(&mut self, g: &G, name: u32, id: u32, p: u32) { self.head = g.mac.scopes.extend(&[(name, id, self.head)]) + 1; self.log(p); }
 }
 /// `MACSYM | name` in the names table: macros by path. The definition is `d::MACRO` with an index in `Shared::list`.
 pub const MACSYM: u32 = 1 << 27;
 /// Owner of the names of the macros of `core`.
-const CORE: u32 = 0;
+pub const CORE: u32 = 0;
 
 /// The macros of `core` that need no more than others. `~` is `odd::TRAP`. `assert_eq` and the like do not bind references
 /// to their operands: `==` borrows them, and scalars stay in registers. `~~` behind it: a place on the left is read after the right side has run, as with

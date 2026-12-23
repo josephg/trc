@@ -41,7 +41,8 @@ impl Piece {
 /// A macro call between items, or an impl or trait with one inside, at token `p` in module `m`; where macros are looked up from there (see
 /// `Scope`), in how many expansions it is, and is there a `macro_rules` in its arguments?
 #[derive(Clone, Copy)]
-struct Hole { p: u32, m: u32, scope: u32, depth: u32, order: u32, rules: bool }
+struct Hole { p: u32, m: u32, scope: u32, depth: u32, order: u32, rules: bool, /* is `scope` an entry for itself? See `Scope::wait` */ own: bool }
+impl Hole { /** What was in scope before it. */ fn before(&self, g: &G) -> u32 { if self.own { g.mac.scopes[self.scope as usize - 1].2 } else { self.scope } } }
 /// What matters for the textual scope of macros, in the order of the source. Of a module: `#[macro_use]`? and the position after it. Of a
 /// macro: its definition and the position after that.
 /// `Start`: a file, from this position on; with `#![macro_use]`? `Uses`: `#[macro_use] extern crate` of this name.
@@ -79,10 +80,10 @@ impl Chunk {
 /// What starts where a walk starts: nothing, the crate, a file of a module, what the target adds.
 pub const MIDDLE: u8 = 0; pub const CRATE: u8 = 1; pub const FILE: u8 = 2; pub const EXTRA: u8 = 3;
 /// What became of a hole. `leaks`: it changes what macros the code after it sees.
-struct Filled { pieces: Vec<Piece>, log: Vec<(u32, u32)>, exports: Vec<(u32, u32, u32)>, /* see `Shared::made` */ made: Vec<(u32, u32, u32)>, leaks: bool }
+struct Filled { pieces: Vec<Piece>, log: Vec<(u32, u32)>, /* the scope behind it */ head: u32, exports: Vec<(u32, u32, u32)>, /* see `Shared::made` */ made: Vec<(u32, u32, u32)>, leaks: bool }
 
 /// Walks item tokens, skipping bodies via bracket partners. Without `x` this is the walk of a chunk: macros stay holes, and nothing outside of it is written.
-pub struct Collect<'g> { g: &'g G, pub p: u32, m: u32, o: Piece, done: Vec<Piece>, mods: Vec<Module>, marks: Vec<Mark>, x: Option<Box<X<'g>>>, sc: Scope, exports: Vec<(u32, u32, u32)>, order: u32, ended: Vec<Chunk>, paths: Vec<(u32, u32)>, /* bodies of the item being read: from .. to, fn + 1 or 0 */ bodies: Vec<(u32, u32, u32)>, /* see `Chunk::calls` */ calls: Vec<u32>, /* calls in bodies that make items: what has them becomes a hole */ force: Vec<u32>, made: Vec<(u32, u32, u32)>, start: u32, /* `#[link(wasm_import_module)]` of the `extern` block being read */ from: Option<u32> }
+pub struct Collect<'g> { g: &'g G, pub p: u32, m: u32, o: Piece, done: Vec<Piece>, mods: Vec<Module>, marks: Vec<Mark>, x: Option<Box<X<'g>>>, sc: Scope, /* the call that waited before, and its place in the scope */ again: (u32, u32), exports: Vec<(u32, u32, u32)>, order: u32, ended: Vec<Chunk>, paths: Vec<(u32, u32)>, /* bodies of the item being read: from .. to, fn + 1 or 0 */ bodies: Vec<(u32, u32, u32)>, /* see `Chunk::calls` */ calls: Vec<u32>, /* calls in bodies that make items: what has them becomes a hole */ force: Vec<u32>, made: Vec<(u32, u32, u32)>, start: u32, /* `#[link(wasm_import_module)]` of the `extern` block being read */ from: Option<u32> }
 /// Lists the items in the chunk at `p..end`.
 pub fn walk(g: &G, p: u32, end: u32, start: u8) -> Vec<Chunk> { walk1(g, p, end, start, vec![]) }
 fn walk1(g: &G, p: u32, end: u32, start: u8, force: Vec<u32>) -> Vec<Chunk> {
@@ -223,7 +224,7 @@ fn path_attr(g: &G, mut p: u32, end: u32) -> u32 {
 
 const NOVIS: &str = "visibility qualifiers are not permitted here";
 impl<'g> Collect<'g> {
-    fn new(g: &'g G, p: u32, m: u32, x: Option<Box<X<'g>>>) -> Self { Collect { g, p, m, o: Default::default(), done: vec![], mods: vec![], marks: vec![], x, sc: Default::default(), exports: vec![], order: 0, ended: vec![], paths: vec![], bodies: vec![], calls: vec![], force: vec![], made: vec![], start: p, from: None } }
+    fn new(g: &'g G, p: u32, m: u32, x: Option<Box<X<'g>>>) -> Self { Collect { g, p, m, o: Default::default(), done: vec![], mods: vec![], marks: vec![], x, sc: Default::default(), again: (0, 0), exports: vec![], order: 0, ended: vec![], paths: vec![], bodies: vec![], calls: vec![], force: vec![], made: vec![], start: p, from: None } }
     #[inline]
     fn t(&self) -> u32 { self.g.tok(self.p) }
     #[inline]
@@ -539,7 +540,10 @@ impl<'g> Collect<'g> {
     /// The rest of the items goes into a new piece, after what is at `p`.
     fn hole(&mut self, p: u32, rules: bool) {
         let depth = self.x.as_ref().map_or(0, |x| x.depth);
-        self.o.hole = Some(Hole { p, m: self.m, scope: self.sc.head, depth, order: self.order, rules });
+        // It has a place in the scope already if it waited before.
+        let own = self.x.is_some() && at_mac(self.g, p);
+        let scope = if own && p == self.again.0 { self.again.1 } else { if own { self.sc.wait(self.g, p); } self.sc.head };
+        self.o.hole = Some(Hole { p, m: self.m, scope, depth, order: self.order, rules, own });
         self.done.push(std::mem::take(&mut self.o));
         if self.x.is_none() { self.marks.push(Mark::Hole); }
     }
@@ -1014,11 +1018,14 @@ impl<'g> Collect<'g> {
     /// Expands what is at `h` and reads the items that this gives.
     fn fill(&mut self, h: &Hole) -> Filled {
         (self.p, self.m, self.order) = (h.p, h.m, h.order);
-        self.sc = Scope::at(h.scope);
+        let before = h.before(self.g);
+        self.again = if h.own { (h.p, h.scope) } else { (0, 0) };
+        self.sc = Scope::at(before);
         self.x.as_mut().unwrap().depth = h.depth;
         self.item();
         self.done.push(std::mem::take(&mut self.o));
-        Filled { pieces: std::mem::take(&mut self.done), log: std::mem::take(&mut self.sc.log), made: std::mem::take(&mut self.made), leaks: self.sc.head != h.scope || !self.exports.is_empty(), exports: std::mem::take(&mut self.exports) }
+        let leaks = !self.exports.is_empty() || if h.own { Scope::real(self.g, self.sc.head) != Scope::real(self.g, before) } else { self.sc.head != before };
+        Filled { pieces: std::mem::take(&mut self.done), log: std::mem::take(&mut self.sc.log), made: std::mem::take(&mut self.made), head: self.sc.head, leaks, exports: std::mem::take(&mut self.exports) }
     }
 }
 /// What became of an item with foreign macros: it is read, or some are not known yet, or it is to be read as it is, and these traits of the library are derived.
@@ -1051,6 +1058,11 @@ fn strip(g: &G, mut q: u32, end: u32, docs: &[(u32, u32)], o: &mut Vec<u32>) {
         if opens(t) { let e = q + (t >> 6); strip(g, q + 1, e, docs, o); o.push(e); q = e; }
         q += 1;
     }
+}
+/// The code behind `h`, which had a place in the scope, sees what it defined. Between the rounds, so that nothing depends on who is first.
+fn link(g: &G, h: &Hole, r: &Filled) -> bool {
+    if h.own && h.before(g) != r.head { g.mac.scopes.at(h.scope as usize - 1).2 = r.head; }
+    h.own
 }
 /// Fills holes. Where the tokens of the expansions go depends on who makes them, the items in them do not.
 fn expand(g: &G, holes: &[Hole], threads: usize) -> Vec<Result<Filled, CompileError>> {
@@ -1177,9 +1189,12 @@ pub fn collect(g: &G, mut chunks: Vec<Chunk>, threads: usize) {
         let any = macro_imports(g);
         let old: Vec<u32> = late.iter().map(|h| h.p).collect();
         let mut list = vec![];
-        for r in expand(g, &late, threads) {
+        let new = g.mac.xnext.0.load(Relaxed) as u32;
+        for (h, r) in late.iter().zip(expand(g, &late, threads)) {
             let r = r.unwrap_or_else(|e| std::panic::resume_unwind(Box::new(e)));
-            g.mac.log.get_mut().extend(r.log);
+            // The entries around it are there, and hold behind it.
+            let l = link(g, h, &r);
+            g.mac.log.get_mut().extend(r.log.iter().filter(|x| !l || x.0 >= new));
             g.mac.made.get_mut().extend(r.made);
             for (name, id, at) in r.exports { export(g, name, id, at); }
             list.extend(r.pieces.into_iter().map(|p| (own, p)));
@@ -1327,6 +1342,7 @@ fn scopes(g: &G, chunks: &[Chunk], mods: &[Mods], threads: usize) -> Vec<Vec<Pie
         let (mut holes, mut found, mut exports, mut id, mut order) = (vec![], vec![], vec![], ids.iter(), 0);
         // Names of macros that make macros, as far as that shows in their rules.
         let mut makes = vec![false; g.syms.count()];
+        let mut known = makes.clone();
         for (ch, md) in chunks.iter().zip(mods) {
             let mut hole = ch.pieces.iter().filter_map(|p| p.hole.as_ref());
             for m in &ch.marks {
@@ -1340,6 +1356,7 @@ fn scopes(g: &G, chunks: &[Chunk], mods: &[Mods], threads: usize) -> Vec<Vec<Pie
                         let id = *id.next().unwrap();
                         m.order.store(order, Relaxed);
                         makes[m.name as usize] = m.makes(&makes);
+                        known[m.name as usize] = true;
                         if m.exported { export(g, m.name, id, *after); exports.push(m.name); }
                         sc.define(g, m.name, id, *after);
                     }
@@ -1355,7 +1372,12 @@ fn scopes(g: &G, chunks: &[Chunk], mods: &[Mods], threads: usize) -> Vec<Vec<Pie
                             sc.log.extend(&r.log);
                             sc.head = c.sc.head;
                             found.push(Some(r));
-                        } else { holes.push(h); found.push(None); }
+                        } else {
+                            let mut h = h;
+                            // Perhaps an import names it.
+                            if at && (q != h.p || !known[(g.tok(q) >> 6) as usize] && g.names.get(crate::mac::CORE, MACSYM | g.tok(q) >> 6).ty == 0) { sc.wait(g, h.p); (h.scope, h.own) = (sc.head, true); }
+                            holes.push(h); found.push(None);
+                        }
                     }
                 }
             }
@@ -1365,6 +1387,7 @@ fn scopes(g: &G, chunks: &[Chunk], mods: &[Mods], threads: usize) -> Vec<Vec<Pie
             for n in exports { g.names.set(*g.root, MACSYM | n, 0, 0); }
             continue;
         }
+        for (h, r) in holes.iter().zip(&rest) { if let Ok(r) = r { link(g, h, r); } }
         let mut rest = rest.into_iter();
         let log = g.mac.log.get_mut();
         log.append(&mut sc.log);
