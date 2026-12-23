@@ -24,7 +24,7 @@ pub const MPTR: u32 = 4;
 pub mod t {
     pub const UNIT: u32 = 0; pub const NEVER: u32 = 1; pub const BOOL: u32 = 2; pub const CHAR: u32 = 3;
     pub const I128: u32 = 4; pub const I8: u32 = 5; pub const I32: u32 = 7; pub const I64: u32 = 8; pub const ISIZE: u32 = 9;
-    pub const U8: u32 = 10; pub const U16: u32 = 11; pub const U32: u32 = 12; pub const U64: u32 = 13; pub const USIZE: u32 = 14; pub const U128: u32 = 15; pub const STR: u32 = 16; pub const F32: u32 = 17; pub const F64: u32 = 18; pub const NPRIM: u32 = 19;
+    pub const U8: u32 = 10; pub const U16: u32 = 11; pub const U32: u32 = 12; pub const U64: u32 = 13; pub const USIZE: u32 = 14; pub const U128: u32 = 15; pub const STR: u32 = 16; pub const F32: u32 = 17; pub const F64: u32 = 18; pub const F16: u32 = 19; pub const F128: u32 = 20; pub const NPRIM: u32 = 21;
     /// After the result in the tuple of a `FnPtr`: the pointer is `extern "C"`. A result is never `str`.
     pub const CABI: u32 = STR;
     /// `PARAM0 + i` is generic parameter `i` of the enclosing item (impl parameters come first).
@@ -55,7 +55,7 @@ impl Layout {
     #[inline]
     pub const fn unpack(w: u64) -> Self { Layout { size: w as u32, lg: (w >> 32) as u8, kind: (w >> 40) as u8 } }
 }
-pub const FL: u8 = 1 << 4; pub const KF32: u8 = FL | 8 | 2; pub const KF64: u8 = FL | 8 | 3;
+pub const FL: u8 = 1 << 4; pub const KF32: u8 = FL | 8 | 2; pub const KF64: u8 = FL | 8 | 3; /** Only for `fold` and `fcast`: the layout of `f16` says that it is an integer. */ pub const KF16: u8 = FL | 8 | 1;
 /// Of the tag of an enum: it is 0 if both words are, `Is::In(.., 0, 1)` or `Is::Out(.., 0, 1)`.
 pub const BOTHW: u8 = 1 << 5;
 pub const KPTR: u8 = 8 | 3; // where registers have 64 bits; else see `G::pk`
@@ -87,7 +87,7 @@ pub const ABIS: [&str; 12] = ["C", "system", "cdecl", "sysv64", "efiapi", "C-unw
 pub fn abi_text(m: u8) -> String { if m & 1 == 0 { String::new() } else { format!("extern \"{}\" ", ABIS[m as usize >> 3]) } }
 pub fn marks(l: &[Ty]) -> (usize, u8) { let m = l.iter().rev().take_while(|x| **x == t::CABI).count(); (l.len() - 1 - m, m as u8) }
 #[inline]
-pub fn is_float(t: Ty) -> bool { t.wrapping_sub(t::F32) <= 1 }
+pub fn is_float(t: Ty) -> bool { t.wrapping_sub(t::F32) <= t::F128 - t::F32 }
 #[inline]
 pub fn is_signed(t: Ty) -> bool { t.wrapping_sub(t::I128) <= t::ISIZE - t::I128 }
 
@@ -370,6 +370,8 @@ pub struct G {
     pub dflts: Mutex<Vec<u32>>,
     /// Fns without parameters that have to do with opaque types, see `Fx::opqs`.
     pub lates: Mutex<Vec<u32>>,
+    /// The optimiser may look behind opaque types of libraries while bodies are still checked: no code of theirs gets to one of this crate, see `main::seen`.
+    pub seen: std::sync::atomic::AtomicBool,
     /// Auto traits of types in which there are opaque ones, asked for in bodies: token, trait, type, bounds in scope. See `leaked`.
     /// Bounds on the parameters of associated types in impls: impl, item.
     pub wheres: Mutex<Vec<(u32, u32, Vec<Bound>)>>,
@@ -475,7 +477,7 @@ pub struct G {
     /// `Opts::loud`, and the objects with the paths of files for it.
     /// May a panic be caught? Then `ask_unwind` notes the instances of what the linker needs for that: `La::UNWSTART` and those behind it.
     pub unwind: bool, /** Could it be, on this target? */ pub unwinds: bool, /** `Opts::aborts`. */ pub aborts: bool, pub uws: [AtomicU32; 5],
-    pub loud: bool, /** Is the library made with the optimisations of `-O`? */ pub libopt: bool, /** Are there debug assertions? For `ub_checks()`. */ pub ub: bool, /** The routines of the runtime are made, which may have no objects. */ pub rt: bool, /** The instance of `routines::REPORT`, if any code may need it. */ pub report: AtomicU32, pub paths: Mutex<HashMap<u64, u32>>, /** See `places::record`. */ pub recs: Mutex<HashMap<(u32, u32, u32), u32>>,
+    pub loud: bool, /** Is the library made with the optimisations of `-O`? */ pub libopt: bool, /** `-C debug-assertions`, for `ub_checks()` and `ubchk.rs`. */ pub ub: bool, /** The routines of the runtime are made, which may have no objects. */ pub rt: bool, /** The instance of `routines::REPORT`, if any code may need it. */ pub report: AtomicU32, pub paths: Mutex<HashMap<u64, u32>>, /** See `places::record`. */ pub recs: Mutex<HashMap<(u32, u32, u32), u32>>,
     /// All crates, the one being compiled last.
     pub crates: Phase<Vec<crate::image::Crate>>,
     /// Do crates before this one declare fns in `extern` blocks?
@@ -685,6 +687,13 @@ thread_local! {
 }
 pub fn shown() -> bool { SHOWN.get() }
 pub fn show(on: bool) -> bool { SHOWN.replace(on) }
+/// `f()`, for which opaque types are what is behind them if `on`.
+pub fn showing<R>(on: bool, f: impl FnOnce() -> R) -> R {
+    struct Back(bool);
+    impl Drop for Back { fn drop(&mut self) { show(self.0); } }
+    let _back = Back(show(on || shown()));
+    f()
+}
 use crate::fx::wide::is_wide;
 impl G {
     #[inline]
@@ -1427,6 +1436,7 @@ impl G {
             // Of something packed, copies of the fields are cloned.
             Tk::App(d, a, n) => { let l = list(a, n); let x = &self.adts[d as usize]; x.derive & if x.repr & attr::PACKED != 0 { (l & 1) * 3 } else { l } }
             Tk::Tuple(a, n) => list(a, n),
+            Tk::Closure(..) if self.coro(t).is_some() => 0,
             Tk::Closure(c, a) => { let c = &self.clos[c as usize]; let a = self.tuple_of(a); let l: Vec<Ty> = self.tylist.slice(c.caps as usize, c.ncaps as usize).iter().map(|t| self.subst(*t, a)).collect(); if l.iter().any(|t| self.hasp(*t)) { return false; } self.builtin(COPY, self.intern_tuple(&l)) as u8 | (self.builtin(CLONE, self.intern_tuple(&l)) as u8) << 1 }
             Tk::FnDef(..) | Tk::FnPtr(_) | Tk::Val(..) => 3,
             Tk::Proj(..) => (COPY..=CLONE).map(|i| (self.by_opaque(i, t) as u8) << i).sum(),
@@ -2091,7 +2101,7 @@ impl G {
         if is_ptr(t) { let (k, i) = self.deref(t); return format!("{}{}", ["", "&", "&mut ", "*const ", "*mut "][k as usize], self.tyname(i)); }
         if t & LOCAL != 0 { return "_".into(); }
         match self.tys[t as usize] {
-            Tk::Prim => ["()", "!", "bool", "char", "i128", "i8", "i16", "i32", "i64", "isize", "u8", "u16", "u32", "u64", "usize", "u128", "str", "f32", "f64"][t as usize].into(),
+            Tk::Prim => ["()", "!", "bool", "char", "i128", "i8", "i16", "i32", "i64", "isize", "u8", "u16", "u32", "u64", "usize", "u128", "str", "f32", "f64", "f16", "f128"][t as usize].into(),
             Tk::Struct(a) | Tk::Enum(a) => self.name(self.adts[a as usize].name).into(),
             Tk::Tuple(a, n) => format!("({})", self.tylist.slice(a as usize, n as usize).iter().map(|x| self.tyname(*x)).collect::<Vec<_>>().join(", ")),
             Tk::Array(e, n) => format!("[{}; {}]", self.tyname(e), if n < LEN { n.to_string() } else { self.tyname(n & !LEN) }),
@@ -2111,7 +2121,7 @@ impl G {
         let mut d = 0;
         loop {
             let t = self.tok(q);
-            match t & 63 { k::COMMA | k::GT if d == 0 => return q, k::SHR if d < 2 => return q, k::EOF => return q, k::LT => d += 1, k::SHL => d += 2, k::GT => d -= 1, k::SHR => d -= 2, k::LP | k::LB | k::LC => q += t >> 6, _ => {} }
+            match t & 63 { k::COMMA | k::GT if d == 0 => return q, k::SHR if d < 2 => return q, k::EOF => return q, k::LT => d += 1, k::SHL => d += 2, k::GT => d -= 1, k::SHR => d -= 2, k::GE if d > 0 => d -= 1, k::SHREQ if d > 1 => d -= 2, k::LP | k::LB | k::LC => q += t >> 6, _ => {} }
             q += 1;
         }
     }
@@ -2122,6 +2132,19 @@ impl G {
             match t & 63 { k::LT => d += 1, k::GT => d -= 1, k::SHR => d -= 2, k::GE | k::SHREQ => { d -= if t == k::GE { 1 } else { 2 }; if d <= 0 { return q; } } k::SHL => d += 2, k::LP | k::LB | k::LC => q += t >> 6, k::EOF | k::SEMI | k::RC => fail(q, "expected `>`"), _ => {} }
             q += 1;
             if d <= 0 { return q; }
+        }
+    }
+    /// The default at `q` of a parameter of the list `q0..end` names neither that one nor any behind it.
+    #[cold]
+    #[inline(never)]
+    fn forward(&self, q0: u32, q: u32, end: u32) {
+        let to = self.skip_default(q);
+        let mut p = q0 + 1;
+        while p < end {
+            while self.tok(p) == k::HASH { p = self.generic_attrs(p); }
+            let (n, e) = (self.tok(p + (self.tok(p) == kw(s::CONST)) as u32), self.skip_default(p));
+            if e >= to && n & 63 == k::IDENT { if let Some(x) = (q..to).find(|&x| self.tok(x) == n && !matches!(self.tok(x - 1), k::DOT | k::PATH) && self.tok(x + 1) != k::COLON) { fail(x, "generic parameter defaults cannot reference parameters before they are declared"); } }
+            p = e + 1;
         }
     }
     /// The lifetime parameter at `q` of the list at `q0`.
@@ -2148,7 +2171,7 @@ impl G {
         while q < end {
             let t = self.tok(q);
             match t & 63 { k::HASH if head => { q = self.generic_attrs(q); continue; } k::LIFE if head => { if n != 0 { fail(q, "lifetime parameters must be declared prior to type and const parameters"); } self.lifetime(q0, q); } k::LT => d += 1, k::GT | k::GE => d -= 1, k::SHR | k::SHREQ => d -= 2, k::SHL => d += 2, k::LP | k::LB | k::LC => q += t >> 6, k::COMMA if d == 1 => { if head { fail(q, "expected a generic parameter, found `,`"); } head = true; q += 1; continue; } k::IDENT if head => { if miss != 0 { break; } if dflt { miss = q; } f(t >> 6, q); n += 1; } _ => {} }
-            match t { k::EQ | k::ADDEQ | k::GE | k::SHREQ if d == 1 => { if self.tok(q0 - 1) == kw(s::IMPL) || self.tok(q0 - 2) == kw(s::FN) { fail(q, "defaults for generic parameters are not allowed here"); } (dflt, miss) = (true, 0); } _ => {} }
+            match t { k::EQ | k::ADDEQ | k::GE | k::SHREQ if d == 1 => { if self.tok(q0 - 1) == kw(s::IMPL) || self.tok(q0 - 2) == kw(s::FN) { fail(q, "defaults for generic parameters are not allowed here"); } (dflt, miss) = (true, 0); self.forward(q0, q + (t == k::EQ) as u32, end); } _ => {} }
             if q + 1 < end && t != k::LT && t != kw(s::CONST) { head = false; }
             q += 1;
         }
@@ -2422,7 +2445,7 @@ impl G {
     }
 }
 pub fn prim(sym: u32) -> Def {
-    match sym { s::BOOL => mkdef(d::TYPE, t::BOOL), s::TCHAR => mkdef(d::TYPE, t::CHAR), s::TSTR => mkdef(d::TYPE, t::STR), s::F32 | s::F64 => mkdef(d::TYPE, sym - s::F32 + t::F32), s::I128..=s::U128 => mkdef(d::TYPE, sym - s::I128 + t::I128), s::COPY => mkdef(d::TRAIT, COPY), s::CLONE => mkdef(d::TRAIT, CLONE), s::FNONCE => mkdef(d::TRAIT, FNONCE), s::FNMUT => mkdef(d::TRAIT, FNMUT), s::TFN => mkdef(d::TRAIT, FN), s::TDROP => mkdef(d::TRAIT, DROP), _ => 0 }
+    match sym { s::BOOL => mkdef(d::TYPE, t::BOOL), s::TCHAR => mkdef(d::TYPE, t::CHAR), s::TSTR => mkdef(d::TYPE, t::STR), s::F32..=s::F128 => mkdef(d::TYPE, sym - s::F32 + t::F32), s::I128..=s::U128 => mkdef(d::TYPE, sym - s::I128 + t::I128), s::COPY => mkdef(d::TRAIT, COPY), s::CLONE => mkdef(d::TRAIT, CLONE), s::FNONCE => mkdef(d::TRAIT, FNONCE), s::FNMUT => mkdef(d::TRAIT, FNMUT), s::TFN => mkdef(d::TRAIT, FN), s::TDROP => mkdef(d::TRAIT, DROP), _ => 0 }
 }
 #[inline]
 pub fn up(x: u64, lg: u8) -> u64 { (x + (1 << lg) - 1) & !((1 << lg) - 1) }
