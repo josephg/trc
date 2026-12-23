@@ -926,7 +926,7 @@ impl Fx<'_> {
                     let ty = if mods(ins.ty) != 0 { ins.ty } else { self.sh(ins.ty) };
                     let m = (m.0, m.1.wrapping_add(ins.b), m.2);
                     // The length that belongs to the address just loaded.
-                    if ty == t::USIZE && i != 0 { let q = b.insts[i - 1]; if q.op == op::LOAD && q.a == ins.a && q.b + self.g.pw == ins.b && mods(q.ty) != 0 && self.is_fat(q.ty) { im[i].2 = m.2; if ins.uses != 0 { used!(im[i - 1], NONE, READ); } continue; } }
+                    if ty == t::USIZE && i != 0 { let q = b.insts[i - 1]; if q.op == op::LOAD && q.a == ins.a && q.b + self.g.pw == ins.b && mods(q.ty) != 0 && self.is_fat(q.ty) { im[i].2 = m.2; if ins.uses != 0 && im[i - 1].0 != 0 { used!(im[i - 1], NONE, READ); } continue; } }
                     // The second reading of the body copies such a pointer, and must capture the same.
                     if ins.uses != 0 && mods(ty) != 0 && mods(ty) >> 3 == 0 && ty & BASE >= t::PARAM0 && self.may_open(ty & BASE) { used!(m, ty, READ); }
                     if mods(ty) != 0 && self.der(ty).0 <= MUTREF { im[i] = (add(&mut nodes, Node { par: m.0 - 1, off: m.1, step: Step::Deref(ty, notes.boxes.iter().find(|x| x.0 == i as u32).map_or(NONE, |x| self.sh(x.1))) }), 0, m.2); }

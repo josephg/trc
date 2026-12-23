@@ -973,6 +973,7 @@ impl<'g> Fx<'g> {
     }
     /// Adds a bound to those in scope, with the supertraits it implies.
     pub fn assume(&mut self, b: Bound) {
+        if b.tr & BIND == 0 && b.args & LOCAL == 0 && self.g.hasj(b.args) { self.assume_first(b); }
         let b = Bound { tr: b.tr, args: self.nz(b.args) };
         if self.env.contains(&b) { return; }
         self.used = true;
@@ -985,6 +986,16 @@ impl<'g> Fx<'g> {
         if b.args & LOCAL != 0 { return self.assume_more(b); }
         for s in g.bounds.slice(t.b0 as usize, t.na as usize) { let a = g.subst(s.args, g.trargs(b.tr, &b.args)); self.assume(Bound { tr: s.tr, args: a }); }
     }
+    /// `A: B<A>` with `trait B<A: K, C = <A as K>::K>: K`: what makes it a type is what follows from it.
+    #[cold]
+    fn assume_first(&mut self, b: Bound) {
+        let old = std::mem::replace(&mut self.missed, 1);
+        self.nz(b.args);
+        if std::mem::replace(&mut self.missed, old) == 1 { return; }
+        let g = self.g;
+        let t = g.traits[b.tr as usize];
+        for s in g.bounds.slice(t.b0 as usize, t.na as usize) { let a = g.subst(s.args, g.trargs(b.tr, &b.args)); if !g.hasj(a) { self.assume(Bound { tr: s.tr, args: a }); } }
+    }
     /// Those about associated types come after the ones that say what these are.
     pub fn assume_all(&mut self, l: &[Bound]) {
         let g = self.g;
@@ -995,11 +1006,9 @@ impl<'g> Fx<'g> {
             let n = left.len();
             left.retain(|b| { self.missed = 1; let a = self.nz(b.args); let ok = self.missed == 1; self.missed = 0; if ok { self.assume(Bound { tr: b.tr, args: a }); } !ok });
             if left.len() == n {
-                // `A: B<A>` with `trait B<A: K, C = <A as K>::K>: K`: what makes it a type is what follows from it.
                 let b = left[0];
                 if !std::mem::take(&mut again) || b.tr & BIND != 0 { self.assume(b); break; }
-                let t = g.traits[b.tr as usize];
-                for s in g.bounds.slice(t.b0 as usize, t.na as usize) { let a = g.subst(s.args, g.trargs(b.tr, &b.args)); if !g.hasj(a) { self.assume(Bound { tr: s.tr, args: a }); } }
+                self.assume_first(b);
             }
         }
     }
@@ -4603,7 +4612,7 @@ impl<'g> Fx<'g> {
     }
     fn const_place(&mut self, c: usize) -> E {
         let k = &self.g.consts[c];
-        if k.unsaf && !self.uns && !(self.rawp < self.p && !matches!(self.t() & 63, k::DOT | k::LB) && !(self.rawp..self.p).any(|q| !matches!(self.g.tok(q) & 63, k::IDENT | k::PATH | k::KW))) { self.risky(if k.kind == 2 { "use of mutable static" } else { "use of extern static" }, self.p - 1); }
+        if k.unsaf && !self.uns && !self.raw_static() { self.risky(if k.kind == 2 { "use of mutable static" } else { "use of extern static" }, self.p - 1); }
         if self.g.consts[c].import != 0 { return self.outer_static(c); }
         if self.incl && !self.cmode && crate::ceval::within(self.g, c) { return self.const_own(c); }
         // Of a static another constant needs no more than the address; the evaluator asks for the value when it reads it. Nothing is read of
@@ -5890,10 +5899,11 @@ impl<'g> Fx<'g> {
             if t == kw(s::SUPER) && self.peek(1) == kw(s::LET) { self.super_let(m, ext, under); if DR { s0 = self.due(); } continue; }
             if (t & 63 == k::KW || t == UNI) && (ITEMS | 1 << s::PUB | 1 << s::UNSAFE | 1 << s::ASYNC) >> (t >> 6) & 1 != 0 && self.g.item_at(at) { if up != 0 && at >= self.g.mac.xitems.load(std::sync::atomic::Ordering::Relaxed) || !self.inner { self.err("unsupported: an item that a macro makes in a fn"); } self.p = self.g.skip_item(at); continue; }
             if self.is_blocklike(self.p) {
-                let last = (want != NONE || dst.p != NOREF) && self.stmt_end(self.p) == end;
+                let last = (want != NONE || dst.p != NOREF) && { let q = self.stmt_end(self.p); if self.g.tok(q) == k::HASH && self.off_from(q, end) { end = q; } q == end };
                 let (w, d) = if !last { (NONE, ND) } else if want == t::UNIT { (want, ND) } else { (want, dst) };
                 let m0 = self.mark();
                 let mut e = self.primary(w, d);
+                if self.t() == k::HASH && self.off_from(self.p, end) { end = self.p; }
                 if self.t() == k::DOT || self.t() == odd::QUEST { e = self.postfix::<DR>(e, NONE, at); e = self.binary_since::<DR>(e, 1, w, s0, at); if self.t().wrapping_sub(k::EQ) <= k::OREQ - k::EQ { self.rewind(&m0); e = self.expr1::<DR>(w, d); } } else {
                     if self.p == end { if up != 0 && self.stmt_value::<DR>(e, up) { continue; } r = e; tail = true; tk = at; break; }
                     if self.t() != k::SEMI { let ty = self.sh(e.ty()); if ty != t::UNIT && ty != t::NEVER { let m = format!("expected `()`, found `{}`", self.tn(ty)); self.err(m); } continue; }
@@ -5950,9 +5960,15 @@ impl<'g> Fx<'g> {
         if off(r) { self.p = g.skip_stmt(q, end); return end; }
         self.p = q;
         let e = g.skip_stmt(q, end);
-        let mut z = e;
-        while z < end && g.tok(z) == k::HASH { let (q, r) = crate::collect::stmt_attrs(g, z); if !off(r) { return end; } z = g.skip_stmt(q, end); }
-        if z >= end { e } else { end }
+        if e >= end || self.off_from(e, end) { e } else { end }
+    }
+    /// Does a `cfg` cut out all statements from `z` to `end`? The one before them is the last one then.
+    #[cold]
+    fn off_from(&self, mut z: u32, end: u32) -> bool {
+        let g = self.g;
+        if z >= end { return false; }
+        while z < end { if g.tok(z) != k::HASH { return false; } let (q, r) = crate::collect::stmt_attrs(g, z); if r & crate::collect::OFF == 0 { return false; } z = g.skip_stmt(q, end); }
+        true
     }
     /// Force side effects of a pending bool.
     fn discard<const DR: bool>(&mut self, e: E) {
@@ -5961,9 +5977,16 @@ impl<'g> Fx<'g> {
         if DR { return self.drop_unused(e); }
         if let J(..) = e.v() { self.rv(e); }
     }
+    /// Is the static just read all that `&raw` takes the address of, also as a fragment? Then it is not used.
+    #[cold]
+    fn raw_static(&self) -> bool {
+        let mut q = self.p;
+        while self.g.tok(q) & 63 == k::NTC { q += 1; }
+        self.rawp < self.p && !matches!(self.g.tok(q) & 63, k::DOT | k::LB) && !(self.rawp..self.p).any(|q| !matches!(self.g.tok(q) & 63, k::IDENT | k::PATH | k::KW | k::NTO | k::NTC))
+    }
     fn is_tail(&self, end: u32) -> bool { let mut q = self.p; while q < end { let t = self.g.tok(q); match t & 63 { k::LP | k::LB | k::LC => q += t >> 6, k::SEMI => return false, _ => {} } q += 1; } true }
     /// The same, when a block-like expression at the cursor may be a statement without `;`.
-    fn is_last(&self, end: u32) -> bool { if self.is_blocklike(self.p) { let q = self.stmt_end(self.p); return q == end || matches!(self.g.tok(q), k::DOT | odd::QUEST) && self.is_tail(end); } self.is_tail(end) }
+    fn is_last(&self, end: u32) -> bool { if self.is_blocklike(self.p) { let q = self.stmt_end(self.p); return q == end || matches!(self.g.tok(q), k::DOT | odd::QUEST) && self.is_tail(end) || self.g.tok(q) == k::HASH && self.off_from(q, end); } self.is_tail(end) }
     /// End of the block-like expression starting at `q`. In a head, a `{` where an operand is due opens a
     /// nested block; any other one is the body.
     fn stmt_end(&self, mut q: u32) -> u32 {

@@ -234,4 +234,28 @@ mod m56 {
 mod m57 {
     mod m { pub struct N<const O: u16>; impl<const O: u16> N<O> { pub fn g(&self) -> u16 { O } pub fn h<const K: i64>() -> i64 { K + O as i64 } } pub fn f<const K: u8>() -> u8 { K } pub type A<const X: u16> = N<X>; } pub fn main() { const T: u32 = 300; println!("{} {} {} {}", m::f::<{ T as _ }>(), m::N::<{ T as _ }>.g(), m::N::<{ T as _ }>::h::<{ -(T as i64) as _ }>(), m::A::<{ T as _ }>::h::<{ T as _ }>()); }
 }
-fn main() { m0::main(); m1::main(); m2::main(); m3::main(); m4::main(); m5::main(); m6::main(); m7::main(); m8::main(); m9::main(); m10::main(); m11::main(); m12::main(); m13::main(); m14::main(); m15::main(); m16::main(); m17::main(); m18::main(); m19::main(); m20::main(); m21::main(); m22::main(); m23::main(); m24::main(); m25::main(); m26::main(); m27::main(); m28::main(); m29::main(); m30::main(); m31::main(); m32::main(); m33::main(); m34::main(); m35::main(); m36::main(); m37::main(); m38::main(); m39::main(); m40::main(); m41::main(); m42::main(); m43::main(); m44::main(); m45::main(); m46::main(); m47::main(); m48::main(); m49::main(); m50::main(); m51::main(); m52::main(); m53::main(); m54::main(); m55::main(); m56::main(); m57::main(); }
+// webpki
+mod m58 {
+    fn f(r: Option<Result<u8, u8>>) -> Result<u8, u8> { match r { Some(r) => return r, #[cfg(nope)] None => {} #[cfg(not(nope))] None => Err(1), } #[cfg(nope)] { Err(2) } } pub fn main() { println!("{:?} {:?}", f(None), f(Some(Ok(1)))); }
+}
+// if, block, macro before what is cut out
+mod m59 {
+    macro_rules! m { ($e:expr) => { $e } } fn a(x: bool) -> u8 { if x { 1 } else { 2 } #[cfg(nope)] return 3; } fn b() -> u8 { { 4 } #[cfg(nope)] { 5 } #[cfg(nope)] let x = 1; } fn c() -> u8 { m! { 6 } #[cfg(nope)] { 5 } } fn d() -> u8 { unsafe { 7 } #[cfg(nope)] fn x() {} } pub fn main() { println!("{} {} {} {} {}", a(true), a(false), b(), c(), d()); }
+}
+// windows
+mod m60 {
+    trait TypeKind { type TypeKind; } trait Type<T: TypeKind, C = <T as TypeKind>::TypeKind>: TypeKind + Sized + Clone { fn abi(&self) -> u8 { 4 } } trait Rt: Type<Self> { const S: u8; } trait CanInto<T>: Sized where T: Clone { fn ci(&self) -> T; } #[derive(Clone)] struct U; struct Ref<T: Rt + 'static>(T); impl<T: Rt + 'static> CanInto<U> for Ref<T> { fn ci(&self) -> U { U } } impl TypeKind for u8 { type TypeKind = (); } impl Type<u8> for u8 {} impl Rt for u8 { const S: u8 = 3; } fn f<T: Rt>(t: T) -> u8 { T::S + t.abi() } pub fn main() { let _ = Ref(1u8).ci(); println!("{}", f(1u8)); }
+}
+// bitvec
+mod m61 {
+    struct B<T>([T]); impl<T> B<T> { fn t(s: &mut [T]) -> Result<&mut Self, u8> { if s.len() > 3 { return Err(1); } Ok(unsafe { &mut *(s as *mut [T] as *mut B<T>) }) } } impl<'a, T> TryFrom<&'a mut [T]> for &'a mut B<T> where T: Copy { type Error = &'a mut [T]; fn try_from(slice: &'a mut [T]) -> Result<Self, Self::Error> { let slice_ptr = slice as *mut [T]; B::t(slice).map_err(|_| unsafe { &mut *slice_ptr }) } } pub fn main() { let mut a = [1, 2, 3, 4]; println!("{}", <&mut B<i32>>::try_from(&mut a[..]).is_err()); println!("{}", <&mut B<i32>>::try_from(&mut a[1..]).is_ok()); }
+}
+// raw static as fragments
+mod m62 {
+    #![allow(static_mut_refs)] mod ffi { pub static mut X: i32 = 7; } macro_rules! a { ($t:expr) => { |_p: u8| &raw mut $t } } macro_rules! b { ($n:ty, $t:expr) => { fn f() -> *mut $n { $t(1) } } } b!(i32, a!(ffi::X)); pub fn main() { println!("{}", unsafe { *f() }); }
+}
+// drops of a tail before what is cut out
+mod m63 {
+    struct D(u8); impl Drop for D { fn drop(&mut self) { println!("d{}", self.0); } } fn f(x: Option<D>) -> D { let _a = D(1); match x { Some(d) => d, None => D(9) } #[cfg(nope)] { D(3) } } pub fn main() { let r = f(Some(D(2))); println!("{}", r.0); if r.0 == 2 { println!("x"); } #[cfg(nope)] { 3 } }
+}
+fn main() { m0::main(); m1::main(); m2::main(); m3::main(); m4::main(); m5::main(); m6::main(); m7::main(); m8::main(); m9::main(); m10::main(); m11::main(); m12::main(); m13::main(); m14::main(); m15::main(); m16::main(); m17::main(); m18::main(); m19::main(); m20::main(); m21::main(); m22::main(); m23::main(); m24::main(); m25::main(); m26::main(); m27::main(); m28::main(); m29::main(); m30::main(); m31::main(); m32::main(); m33::main(); m34::main(); m35::main(); m36::main(); m37::main(); m38::main(); m39::main(); m40::main(); m41::main(); m42::main(); m43::main(); m44::main(); m45::main(); m46::main(); m47::main(); m48::main(); m49::main(); m50::main(); m51::main(); m52::main(); m53::main(); m54::main(); m55::main(); m56::main(); m57::main(); m58::main(); m59::main(); m60::main(); m61::main(); m62::main(); m63::main(); }
