@@ -1428,6 +1428,7 @@ impl Inl {
         // Backwards: what nobody needs goes, and with it what only that needed.
         for k in (0..n).rev() {
             let mut i = s.ins[k];
+            if s.jump && matches!(i.op, op::BRT | op::BRF) && rk(i.a) == TMP && (op::LT..=op::GE).contains(&s.ins[ri(i.a)].op) && rk(s.ins[ri(i.a)].b) == IMM { s.range(g, k); i = s.ins[k]; }
             let gone = match i.op { op::SET => s.locals[i.a as usize].reads == 0 && s.locals[i.a as usize].flags & MEM == 0, op::LABEL => s.refs[i.a as usize] == 0, o => READS[o as usize] & 8 != 0 && s.to[k] == 0 };
             if gone {
                 let (to, locals) = (&mut s.to, &mut s.locals);
@@ -1523,6 +1524,34 @@ impl Inl {
         o.frame = frame;
         // What it adds where it is taken in: the jumps to its end and what puts the result together mostly go there.
         o.cost = o.insts.iter().filter(|i| match i.op { op::NOP | op::LABEL | op::RET | op::RETG | op::JMP | op::SETVAR => false, op::STORE => i.a != b.sret || b.sret == NOREF, _ => true }).count() as u32;
+    }
+}
+impl State {
+    /// `x >= lo && x <= hi` with constants, whose second branch is at `k`, is one test: `x - lo <= hi - lo` without a sign.
+    fn range(&mut self, g: &G, k: usize) {
+        let prev = |s: &Self, mut j: usize| loop { if j == 0 { return usize::MAX; } j -= 1; if s.ins[j].op != op::NOP || s.ins[j].a != 0 { return j; } };
+        let q = prev(self, k); if q != ri(self.ins[k].a) { return; }
+        let r = prev(self, q); if r == usize::MAX || !matches!(self.ins[r].op, op::BRT | op::BRF) { return; }
+        let p = prev(self, r); if p == usize::MAX || self.ins[r].a != mk(TMP, p as u32) || self.to[p] != 1 || self.to[q] != 1 { return; }
+        let (c, b, d, e) = (self.ins[p], self.ins[r], self.ins[q], self.ins[k]);
+        if !(op::LT..=op::GE).contains(&c.op) || c.ty != d.ty || c.a != d.a || !matches!(rk(c.a), TMP | LOC) || c.x != 0 || d.x != 0 || rk(c.b) != IMM || !(t::I8..=t::USIZE).contains(&c.ty) && c.ty != t::CHAR { return; }
+        // Who is out of the range goes to `b.b`, by the second branch or past it.
+        let past = self.ins[k + 1..].iter().take_while(|i| i.op == op::LABEL || i.op == op::NOP && i.a == 0).any(|i| i.op == op::LABEL && i.a == b.b);
+        let takes = if e.b == b.b { false } else if past { true } else { return };
+        // The first and the last value for which the test is `yes`.
+        let end = |i: Inst, yes: bool| { let v = ((i.b << 3) as i32 >> 3) as i64; match (i.op, yes) { (op::GE, true) | (op::LT, false) => (Some(v), None), (op::GT, true) | (op::LE, false) => (Some(v + 1), None), (op::LE, true) | (op::GT, false) => (None, Some(v)), _ => (None, Some(v - 1)) } };
+        let (lo, hi) = match (end(c, b.op == op::BRF), end(d, (e.op == op::BRT) == takes)) { ((Some(l), _), (_, Some(h))) | ((_, Some(h)), (Some(l), _)) => (l, h), _ => return };
+        if lo > hi || kind(g, c.ty) & 4 == 0 && lo < 0 || !(-(1 << 28)..1 << 28).contains(&hi) || hi - lo >= 1 << 28 || !(-(1 << 28)..1 << 28).contains(&lo) { return; }
+        let u = if g.layout(c.ty).size == 8 { t::U64 } else { t::U32 };
+        let imm = |v: i64| mk(IMM, v as u32 & 0x1fff_ffff);
+        match rk(c.a) { TMP => self.to[ri(c.a)] -= 1, _ => self.locals[ri(c.a)].reads -= 1 }
+        self.ins[p] = Inst { op: op::CAST, ty: u, a: c.a, b: c.ty, ..c };
+        // An addition: the constant of a value without a sign is not negative.
+        self.ins[r] = if lo < 0 { Inst { op: op::WADD, ty: u, a: mk(TMP, p as u32), b: imm(-lo), ..c } } else { Inst { op: op::WSUB, ty: u, a: mk(TMP, p as u32), b: imm(lo), ..c } };
+        self.to[r] = 1;
+        self.ins[q] = Inst { op: op::LE, ty: u, a: mk(TMP, r as u32), b: imm(hi - lo), ..d };
+        self.ins[k].op = if takes { op::BRT } else { op::BRF };
+        self.refs[b.b as usize] -= 1;
     }
 }
 #[derive(Clone, Copy)]
