@@ -1,6 +1,6 @@
 //! wasm32: calls of `simd_*` intrinsics and of LLVM's names in core_arch that are one instruction of `simd128` or `relaxed-simd`, as neon.rs has them for arm64.
 //! Vectors are in memory here as well: operands are loaded onto the stack, and the result is stored. What has no line here is a call of the fn in lib/simd.rs.
-use crate::{cg::*, glob::*, ir::*, neon::*, wasm::{od, wt, Opd, Wasm, I32}};
+use crate::{glob::*, ir::*, neon::*, wasm::{od, wt, Opd, Wasm, I32}};
 
 /// The kinds of the operands (v: 16 bytes; h: 8, into the lower half; n: a number; s: a number that all lanes are) in the order of the instruction, each with its place, and its number.
 type Row = (&'static [(char, usize)], u32);
@@ -111,7 +111,7 @@ impl Wasm {
         if let Some(p) = args.iter().map(|a| a.0).chain([sret]).filter(|r| self.pending(b, *r)).map(|r| self.st.iter().position(|t| *t == r).unwrap()).min() { self.spill(p); }
         let to = if k == 0 { let d = self.at(b, sret); self.get(d.0); d.1 } else { 0 };
         for (j, &(r, _)) in args.iter().enumerate() { if lane.is_none() && !ops.iter().any(|o| o.1 == j && (o.0 != 's' || shift.is_some_and(|s| s.2.is_none()))) { self.drop1(b, r); } }
-        let mut push = |s: &mut Self, c: char, j: usize| {
+        let push = |s: &mut Self, c: char, j: usize| {
             let (r, load) = args[j];
             if c == 'n' { let nk = g.layout(g.inner(ps[j])).kind; let o = s.push(b, Opd { r, ty: wt(nk), load, more: 0, off: 0 }, false); debug_assert!(o == 0); return; }
             let o = s.push(b, od(r, I32), true);
