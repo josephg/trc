@@ -411,7 +411,7 @@ impl<I> Cg<I> where Cg<I>: Emit {
             if lay.kind != 0 { self.kinds[i] = lay.kind; }
             if l.flags & MEM != 0 || pair {
                 let (mut sz, mut al) = if lay.kind == 0 { (lay.size, lay.align as u32) } else { (8, 8) };
-                if l.flags & DFLAG != 0 { if !g.needs_drop(res(g, b.ltres, l.ty)) { continue; } (sz, al) = (1, 1); }
+                if l.flags & DFLAG != 0 && l.ty != NONE { if !g.needs_drop(res(g, b.ltres, l.ty)) { continue; } (sz, al) = (1, 1); }
                 mem = (mem + al - 1) & !(al - 1); self.aligns |= al;
                 self.home[i] = !(mem as i32); mem += sz;
                 pair = l.flags & PAIR != 0;

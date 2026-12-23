@@ -117,7 +117,7 @@ pub const SIZED: u8 = 1; pub const OPEN_TAIL: u8 = 2; pub const LEN_TAIL: u8 = 3
 pub struct Variant { pub name: u32, pub adt: u32, pub disc: i64 /* see `G::disc` */, pub fields: u32, pub nfields: u32, pub tok: u32 /* after the `=`, or 0 */, pub kind: u8, pub state: u8 /* of `disc`: 0 not known, 1 being evaluated, 2 known */, pub dflt: bool /* that of `derive(Default)` */ }
 #[derive(Clone, Copy)]
 pub struct Func { pub name: u32, pub module: u32, pub self_ty: Ty, pub sig: u32, pub body: u32 /* 0 = extern */, pub params: u32, pub nparams: u32, pub ret: Ty, pub import: u32, pub igt: u32, pub gt: u32 /* generics of the impl and of the fn: token of `<`, or 0 */,
-    pub tr: u32 /* fn of a trait: its id + 1; of a trait impl: IMPLF | impl; else 0 */, pub b0: u32, pub nb: u16 /* bounds: the impl's, then its own */, pub nig: u16, pub np: u16 /* parameters: of the impl, in total */, pub has_self: bool, pub sized: bool /* `where Self: Sized` */, pub cabi: bool /* `extern "C"` */, pub vari: bool /* `...` after its parameters */, pub unsaf: bool, pub inner: bool /* there are items in its body */, pub konst: bool, pub anon: bool /* the last of its parameters are `impl Trait` */, pub opaques: u32 /* the last opaque type in its result, + 1 */, pub intr: u8 /* in `INTRINSICS`, + 1; else 0 */, pub gives: bool /* of core: one who calls it may get a value that needs drop, see `names_that_drop` */,
+    pub tr: u32 /* fn of a trait: its id + 1; of a trait impl: IMPLF | impl; else 0 */, pub b0: u32, pub nb: u16 /* bounds: the impl's, then its own */, pub nig: u16, pub np: u16 /* parameters: of the impl, in total */, pub has_self: bool, pub sized: bool /* `where Self: Sized` */, pub cabi: bool /* `extern "C"` */, pub vari: bool /* `...` after its parameters */, pub unsaf: bool, pub asyn: bool, pub inner: bool /* there are items in its body */, pub konst: bool, pub anon: bool /* the last of its parameters are `impl Trait` */, pub opaques: u32 /* the last opaque type in its result, + 1 */, pub intr: u8 /* in `INTRINSICS`, + 1; else 0 */, pub gives: bool /* of core: one who calls it may get a value that needs drop, see `names_that_drop` */,
     pub vis: u32 /* of an inherent impl: where it is visible; else 0; `LEAK` */ }
 /// What the compiler knows of core by its `#[lang = ".."]`.
 macro_rules! langs { ($($n:ident $s:literal)*) => { pub const LANGS: &[&str] = &[$($s),*]; #[allow(non_camel_case_types, clippy::upper_case_acronyms, dead_code)] #[derive(Clone, Copy, PartialEq)] #[repr(u8)] pub enum La { $($n),* } } }
@@ -126,7 +126,8 @@ langs! { SYNC "sync" MAYBE_UNINIT "maybe_uninit" UNSAFE_CELL "unsafe_cell" NON_N
   NEG "neg" NOT "not" INDEX "index" INDEX_MUT "index_mut" DEREF "deref" DEREF_MUT "deref_mut" EQ "partial_eq" PARTIAL_ORD "partial_ord" ITERATOR "iterator" INTO_ITER "into_iterator"
   FULL "RangeFull" RANGE "Range" FROM "RangeFrom" TO "RangeTo" INCL "RangeInclusive" TO_INCL "RangeToInclusive" ORDERING "Ordering" OPTION "Option" RESULT "Result" CFROM "From" TEQ "eq" ORD "Ord" HASH "Hash" DEFAULT "Default" DEBUG "Debug" MANUALLY "manually_drop"
   TCOPY "copy" TCLONE "clone" TDROP "drop" TFNONCE "fn_once" TFNMUT "fn_mut" TFN "fn" TSIZED "sized" FNPTR "fn_ptr_trait" UNSIZE "unsize" COERCE "coerce_unsized" DISPATCH "dispatch_from_dyn" LEGACY "legacy_receiver" STRUCTEQ "structural_peq" BOX "owned_box" BOXDROP "box_drop" PIN "pin" CSTR "CStr" TRY "Try" FROM_RESIDUAL "FromResidual" FLOW "ControlFlow"
-  DISPLAY "Display" LOWER_HEX "LowerHex" UPPER_HEX "UpperHex" OCTAL "Octal" BINARY "Binary" LOWER_EXP "LowerExp" UPPER_EXP "UpperExp" POINTER "Pointer" ARGUMENTS "format_arguments" ARGUMENT "format_argument" FORMATTER "Formatter" FMT_ERROR "format_error" LOCATION "Location" TERMINATION "termination" EXIT_CODE "ExitCode" RALLOC "rust_alloc" RDEALLOC "rust_dealloc" RREALLOC "rust_realloc" RZEROED "rust_alloc_zeroed" GLOBAL "global_alloc_ty" GALLOC "global_alloc" GDEALLOC "global_dealloc" GREALLOC "global_realloc" GZEROED "global_alloc_zeroed" }
+  DISPLAY "Display" LOWER_HEX "LowerHex" UPPER_HEX "UpperHex" OCTAL "Octal" BINARY "Binary" LOWER_EXP "LowerExp" UPPER_EXP "UpperExp" POINTER "Pointer" ARGUMENTS "format_arguments" ARGUMENT "format_argument" FORMATTER "Formatter" FMT_ERROR "format_error" LOCATION "Location" TERMINATION "termination" EXIT_CODE "ExitCode"
+  UNPIN "unpin" FUTURE "future_trait" INTO_FUTURE "into_future" POLL "Poll" CONTEXT "Context" RALLOC "rust_alloc" RDEALLOC "rust_dealloc" RREALLOC "rust_realloc" RZEROED "rust_alloc_zeroed" GLOBAL "global_alloc_ty" GALLOC "global_alloc" GDEALLOC "global_dealloc" GREALLOC "global_realloc" GZEROED "global_alloc_zeroed" }
 /// Traits that the text of core declares and the compiler knows by number, see `collect::adopt`.
 pub const ADOPTED: [(La, u32); 6] = [(La::TCOPY, COPY), (La::TCLONE, CLONE), (La::TDROP, DROP), (La::TFNONCE, FNONCE), (La::TFNMUT, FNMUT), (La::TFN, FN)];
 /// The place of `Default` in there.
@@ -160,8 +161,10 @@ pub const FADDR: u32 = 6;
 pub const FSIZE: u32 = 7; pub const FALIGN: u32 = 8; pub const FDROPM: u32 = 9;
 /// A callable type's code for those who know nothing of it: called with the address of the value and the arguments. `FONCE` drops the value too. See `Fx::shim`.
 pub const FSHIM: u32 = 10; pub const FONCE: u32 = 11;
+/// Drops a future made of an async block, given its address. See `Fx::drop_coro`.
+pub const FCORO: u32 = 12;
 /// The first of the routines of the runtime, which are as generic fns that do not use their parameter.
-pub const FRT: u32 = 12; pub const NBF: u32 = FRT + crate::routines::N;
+pub const FRT: u32 = 13; pub const NBF: u32 = FRT + crate::routines::N;
 /// In `Instance::f`: a closure. In `Reloc::target`: a generic instance.
 pub const CLOF: u32 = 1 << 31; pub const RINST: u32 = 1 << 29;
 /// Those that the compiler knows. Others with `#[rustc_intrinsic]` are what their bodies say.
@@ -211,8 +214,10 @@ pub struct Sel { pub tr: u32, pub args: Ty, pub im: u32, pub iargs: Ty }
 /// A closure expression. Types are in terms of the parameters of the fn it is in. `caps`: `ncaps` types in `tylist`.
 /// `params` is a tuple. `kind`: 1 `FnOnce` only, 2 `FnMut` too, 3 `Fn` too. Complete once that fn has been checked.
 #[derive(Clone, Copy)]
-pub struct Clo { pub tok: u32, pub caps: u32, pub real: u32 /* the same with what a captured reference points to: `caps` has `&()` for it */, pub ncaps: u32, pub kind: u8, pub params: Ty, pub ret: Ty, pub kept: *const crate::ir::Kept, pub own: u32 /* the fn it is in, `NOWN` in a second body */, pub nth: u32 /* of the closures there */ }
+pub struct Clo { pub tok: u32, pub st: u32 /* `CORO`: the field with its state, behind the captures */, pub caps: u32, pub inner: (u32, u32) /* `CORO`: what is there at some `.await`, in `tylist` */, pub at: u32 /* and for each field behind the state the only state that needs it, or `NONE` */, pub real: u32 /* the same with what a captured reference points to: `caps` has `&()` for it */, pub ncaps: u32, pub kind: u8, pub params: Ty, pub ret: Ty, pub kept: *const crate::ir::Kept, pub own: u32 /* the fn it is in, `NOWN` in a second body */, pub nth: u32 /* of the closures there */ }
 pub const NOWN: u32 = !0;
+/// `Clo::kind` of an async block, which is no closure: `caps` has the captures, the state, and what lives across an `.await`. `ret`: the value.
+pub const CORO: u8 = 9;
 /// A monomorphic instance of a generic fn; `args` is a tuple type.
 #[derive(Clone, Copy)]
 pub struct Instance { pub f: u32, pub args: Ty, pub depth: u32 }
@@ -809,6 +814,7 @@ impl G {
         match self.tys[t as usize] {
             Tk::FnPtr(l) => { let (p, r, m) = self.ptr_sig(l); if m != 0 { return None; } Some((3, self.intern_tuple(p), r)) }
             Tk::FnDef(f, a) => { let f = &self.fns[f as usize]; if f.cabi || f.unsaf { return None; } let a = self.tuple_of(a); let l: Vec<Ty> = self.tylist.slice(f.params as usize, f.nparams as usize).iter().map(|t| self.subst(*t, a)).collect(); Some((3, self.intern_tuple(&l), self.subst(f.ret, a))) }
+            Tk::Closure(c, _) if self.clos[c as usize].kind == CORO => None,
             Tk::Closure(c, a) => { let c = &self.clos[c as usize]; let a = self.tuple_of(a); Some((c.kind, self.subst(c.params, a), self.subst(c.ret, a))) }
             Tk::Dyn(..) => self.dyn_call(t),
             Tk::App(..) if self.is_box(t) => self.callable(self.boxed(t)),
@@ -979,6 +985,7 @@ impl G {
         let (mut u, mut off) = (t, 0);
         let r = loop {
             if self.is_box(u) { break self.box_drop(u, depth); }
+            if self.coro(u).is_some() { break RINST | self.instance(FCORO, self.intern_tuple(&[u]), depth); }
             if let Tk::Array(e, n) = self.tys[u as usize] { if n == 1 { u = e; continue; } break NONE; }
             let l = self.drop_fields(u);
             if let Some(a) = self.adt(u).filter(|a| a.drop != 0) { break if l.is_empty() { self.own_drop(a, u, depth) } else { NONE }; }
@@ -1011,6 +1018,7 @@ impl G {
         if it == OUTPUT { let (f, a) = self.pair(args); let (_, q, r) = self.callable(f)?; if q != a { return None; } self.appoff.publish(p as usize, r + 1); return Some(self.known(r)); }
         if self.virt(tr, args) { let r = self.dyn_bounds(self.trargs(tr, &args)[0]).iter().find_map(|b| if b.tr == BIND | it { let (a, t) = self.pair(b.args); (a == args).then_some(t) } else { None })?; self.appoff.publish(p as usize, r + 1); return Some(self.known(r)); }
         DEPTH.set(DEPTH.get() + 1);
+        if let Some((c, a)) = if tr == self.lang[La::FUTURE as usize] { self.coro(args) } else { None } { let r = self.subst(self.clos[c as usize].ret, self.tuple_of(a)); DEPTH.set(DEPTH.get() - 1); self.appoff.publish(p as usize, r + 1); return Some(self.known(r)); }
         let s = self.select(tr, args, 0);
         DEPTH.set(DEPTH.get() - 1);
         let s = s?;
@@ -1054,18 +1062,33 @@ impl G {
     /// Fails if an opaque type of this crate is made of itself.
     #[cold]
     pub fn endless(&self) {
+        /// The same for what a value of type `t` consists of.
+        fn inside(g: &G, t: Ty, depth: u32, on: &mut Vec<u32>, done: &mut Vec<bool>) {
+            if t == NONE || t == t::UNIT || mods(t) != 0 || depth > 60 { return; }
+            match g.tys[t as usize] {
+                Tk::Tuple(a, n) => for i in a..a + n { inside(g, g.tylist[i as usize], depth + 1, on, done); },
+                Tk::Closure(c, _) => { let c = &g.clos[c as usize]; for i in c.caps..c.caps + c.ncaps { inside(g, g.tylist[i as usize], depth + 1, on, done); } }
+                Tk::Array(e, _) => inside(g, e, depth + 1, on, done),
+                Tk::App(a, ..) if a == g.lang[La::PHANTOM as usize] => {}
+                Tk::Struct(_) | Tk::Enum(_) | Tk::App(..) => for x in g.all_fields(t) { inside(g, x.2, depth + 1, on, done); },
+                Tk::Proj(it, _) if g.opaque(it) => walk(g, t, on, done),
+                _ => {}
+            }
+        }
         fn walk(g: &G, t: Ty, on: &mut Vec<u32>, done: &mut Vec<bool>) {
             let list = |a: u32, n: u32, on: &mut Vec<u32>, done: &mut Vec<bool>| for i in a..a + n { walk(g, g.tylist[i as usize], on, done); };
             if t == NONE { return; }
             match g.tys[(t & BASE) as usize] {
                 Tk::Tuple(a, n) | Tk::App(_, a, n) => list(a, n, on, done),
                 Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) | Tk::FnPtr(e) | Tk::FnDef(_, e) | Tk::Dyn(_, e) => walk(g, e, on, done),
+                // A future may hold itself behind a pointer.
+                Tk::Closure(c, _) if g.clos[c as usize].kind == CORO => inside(g, t, 0, on, done),
                 Tk::Closure(c, _) => { let c = &g.clos[c as usize]; list(c.caps, c.ncaps, on, done); }
                 Tk::Proj(it, a) => {
                     walk(g, a, on, done);
                     let x = &g.atys[it as usize];
                     if x.tr & OPAQUE == 0 || it < g.base.atys || done[(it - g.base.atys) as usize] { return; }
-                    if on.contains(&it) { fail(x.tok, "cannot resolve opaque type"); }
+                    if on.contains(&it) { fail(x.tok, if x.hid != 0 && g.coro(x.hid - 1).is_some() { "recursion in an async fn requires boxing" } else { "cannot resolve opaque type" }); }
                     on.push(it);
                     if x.hid != 0 { walk(g, x.hid - 1, on, done); }
                     on.pop();
@@ -1254,17 +1277,26 @@ impl G {
             Tk::Dyn(..) => self.dyn_bounds(t).contains(&Bound { tr, args: t }) as u8 * 2,
             Tk::Tuple(a, n) => all(self.tylist.slice(a as usize, n as usize)),
             Tk::App(d, a, n) if d == self.lang[La::PHANTOM as usize] => all(self.tylist.slice(a as usize, n as usize)),
+            Tk::Closure(c, _) if tr == self.lang[La::UNPIN as usize] && self.clos[c as usize].kind == CORO => 0,
             // The captures are a tuple in rustc: one step more.
-            Tk::Closure(c, a) => { let _up = Above::new(self, tr, NONE, false); match caps(c) { Some(l) => all(&l), None => { let c = &self.clos[c as usize]; let a = self.tuple_of(a); all(&self.tylist.slice(c.real as usize, c.ncaps as usize).iter().map(|t| self.subst(*t, a)).collect::<Vec<_>>()) } } },
+            Tk::Closure(c, a) => { let _up = Above::new(self, tr, NONE, false); match caps(c) { Some(l) => all(&l), None => { let c = &self.clos[c as usize]; let a = self.tuple_of(a); let l = |a: u32, n: u32| self.tylist.slice(a as usize, n as usize); all(&l(c.real, if c.kind == CORO { c.st } else { c.ncaps }).iter().chain(l(c.inner.0, c.inner.1)).map(|t| self.subst(*t, a)).collect::<Vec<_>>()) } } },
             Tk::Struct(_) | Tk::Enum(_) | Tk::App(..) => all(&self.all_fields(t).iter().map(|x| x.2).collect::<Vec<_>>()),
         }
+    }
+    /// The error where `t: tr` does not hold.
+    #[cold]
+    pub fn unmet(&self, tr: u32, t: Ty) -> String {
+        let mut l = if t & LOCAL != 0 { t::UNIT } else { self.trargs(tr, &t)[0] };
+        if let (0, Tk::Proj(it, a)) = (mods(l), self.tys[(l & BASE) as usize]) { if self.opaque(it) && shown() && !self.hasp(a) && self.atys[it as usize].hid != 0 { l = self.reveal(it, a); } }
+        let future = self.coro(l).is_some();
+        match self.name(self.traits[tr as usize].name) { "Send" if future => "future cannot be sent between threads safely".into(), "Sync" if future => "future cannot be shared between threads safely".into(), _ => format!("the trait bound `{}` is not satisfied", self.brname(tr, t)) }
     }
     /// The questions in `leaks`, once opaque types are known.
     #[cold]
     pub fn leaked(&self) {
         let mut l = std::mem::take(&mut *self.leaks.lock().unwrap());
         l.sort_by_key(|x| (x.0, x.1));
-        for (tk, tr, t, env) in l { if self.auto(tr, t, &env, &|_| None, &mut vec![]) != 2 { fail(tk, format!("the trait bound `{}` is not satisfied", self.brname(tr, t))); } }
+        for (tk, tr, t, env) in l { if self.auto(tr, t, &env, &|_| None, &mut vec![]) != 2 { fail(tk, self.unmet(tr, t)); } }
     }
     /// The same for a type without parameters, remembered.
     fn auto_held(&self, tr: u32, t: Ty) -> bool {
@@ -1318,6 +1350,7 @@ impl G {
     pub fn is_default(&self, im: &TImpl, k: u32) -> bool { im.dfl && { let t = &self.traits[im.tr as usize]; self.iitems[(im.items + t.nf + t.nc + t.nt + k) as usize] != 0 } }
     #[inline(never)]
     fn find_impl(&self, tr: u32, args: Ty, depth: u32) -> Sel {
+        if tr == self.lang[La::FUTURE as usize] && self.coro(args).is_some() { return Sel { tr, args, im: VIRT, iargs: NONE }; }
         if depth > 128 { fail(0, format!("overflow evaluating the requirement `{}`", self.brname(tr, args))); }
         let h = self.head(self.trargs(tr, &args)[0]);
         let mut r = Sel { tr, args, im: 0, iargs: 0 };
@@ -1358,6 +1391,8 @@ impl G {
         let (m, l) = self.resolved(f, args);
         if l == NONE { Ok(m) } else { Err(self.instance(m, l, depth)) }
     }
+    /// Is `t` the type of an async block? Its number and arguments.
+    pub fn coro(&self, t: Ty) -> Option<(u32, Ty)> { if mods(t) != 0 { return None; } match self.tys[t as usize] { Tk::Closure(c, a) if self.clos[c as usize].kind == CORO => Some((c, a)), _ => None } }
     /// The definition that trait fn `f` applied to `args` means, and its arguments, `NONE` if it has none.
     pub fn resolved(&self, f: u32, args: Ty) -> (u32, Ty) {
         let Tk::Tuple(a, n) = self.tys[args as usize] else { unreachable!() };
@@ -1367,9 +1402,10 @@ impl G {
         let f = if f == FCLONE { t.f0 } else { f };
         let (own, rest) = l.split_at(t.np as usize);
         let ta = if t.np == 1 { own[0] } else { self.intern_tuple(own) };
+        if let Some((c, a)) = if tr == self.lang[La::FUTURE as usize] { self.coro(ta) } else { None } { return (CLOF | c, a); }
         if tr == CLONE && !self.by_hand(CLONE, ta) { return if f == t.f0 { (FCLONE, ta) } else { (f, args) }; }
         if t.auto && self.fn_ptr_trait(tr) && self.holds(tr, ta, 0) { let f0 = &self.fns[f as usize]; return if f0.body != 0 { (f, args) } else { (FADDR, f0.ret) }; }
-        let Some(s) = self.select(tr, ta, 0) else { if self.virt(tr, ta) { return (f, args); } fail(0, format!("the trait bound `{}` is not satisfied", self.brname(tr, ta))) };
+        let Some(s) = self.select(tr, ta, 0) else { if self.virt(tr, ta) { return (f, args); } fail(0, self.unmet(tr, ta)) };
         let (m, iargs) = self.slot(&s, f - t.f0);
         if m == 0 {
             return (f, args);
@@ -1386,7 +1422,7 @@ impl G {
         let tr = k.tr - 1;
         let Tk::Tuple(a, _) = self.tys[args as usize] else { unreachable!() };
         let ta = if k.np == 1 { self.tylist[a as usize] } else { args };
-        let Some(s) = self.select(tr, ta, 0) else { fail(0, format!("the trait bound `{}` is not satisfied", self.brname(tr, ta))) };
+        let Some(s) = self.select(tr, ta, 0) else { fail(0, self.unmet(tr, ta)) };
         let (m, iargs) = self.slot(&s, self.iitem(mkdef(d::CONST, c), tr));
         if m == 0 { (c, args) } else { (di(m) as u32, iargs) }
     }
@@ -1537,6 +1573,27 @@ impl G {
                 self.lay_ok(l.size, l.align)
             }
             Tk::FnDef(..) => Layout { size: 0, align: 1, kind: 0 },
+            // What only one state needs is behind the rest and shares its room with that of others.
+            Tk::Closure(c, a) if self.clos[c as usize].kind == CORO => {
+                let c = &self.clos[c as usize];
+                let a = self.tuple_of(a);
+                let p: Vec<Part> = self.tylist.slice(c.caps as usize, c.ncaps as usize).iter().map(|t| self.part(self.subst(*t, a))).collect();
+                let at = self.tylist.slice(c.at as usize, (c.ncaps - c.st - 1) as usize);
+                let state = |i: usize| if i <= c.st as usize { NONE } else { at[i - c.st as usize - 1] };
+                let mut l: Vec<usize> = (0..p.len()).collect();
+                l.sort_by_key(|i| state(*i).wrapping_add(1));
+                of.resize(p.len(), 0);
+                let (mut size, mut align, mut head) = (0, 1, None);
+                for l in l.chunk_by(|a, b| state(*a) == state(*b)) {
+                    let mut o = vec![];
+                    let r = layout::fields(&l.iter().map(|i| p[*i]).collect::<Vec<_>>(), 0, head.map_or(Shape::Sized, |(s, a)| Shape::After(s, a)), &mut o);
+                    for (i, o) in l.iter().zip(o) { of[*i] = o; }
+                    if head.is_none() { head = Some((r.size, r.align)); }
+                    (size, align) = (r.size.max(size), r.align.max(align));
+                }
+                self.appoff.publish(i, self.offs.extend(&of));
+                self.lay_ok(up(size, align), align)
+            }
             Tk::Closure(c, a) => {
                 let c = &self.clos[c as usize];
                 let a = self.tuple_of(a);
@@ -1650,7 +1707,7 @@ impl G {
             Tk::Val(ty, lo, hi) => { let v = lo as i64 | (hi as i64) << 32; if ty == t::BOOL { (v != 0).to_string() } else if ty == t::CHAR { char::from_u32(lo).map_or("?".into(), |c| format!("{c:?}")) } else if ty >= t::U8 { (v as u64).to_string() } else { v.to_string() } }
             Tk::Slice(e) => format!("[{}]", self.tyname(e)), Tk::Ptr(i) => self.tyname(i), Tk::Param(i) => format!("T{i}"), Tk::Proj(it, _) if self.opaque(it) => "impl Trait".into(), Tk::Proj(it, a) => { let x = &self.atys[it as usize]; let (a, o) = self.own_split(it, a); let own = if o == t::UNIT { String::new() } else { format!("<{}>", self.tuple_of(o).iter().map(|x| self.tyname(*x)).collect::<Vec<_>>().join(", ")) }; format!("<{} as {}>::{}{own}", self.tyname(self.trargs(x.tr, &a)[0]), self.name(self.traits[x.tr as usize].name), self.name(x.name)) }
             Tk::FnPtr(l) => { let (p, r, m) = self.ptr_sig(l); format!("{}{}fn({}{}){}", if m & 2 != 0 { "unsafe " } else { "" }, if m & 1 != 0 { "extern \"C\" " } else { "" }, p.iter().map(|x| self.tyname(*x)).collect::<Vec<_>>().join(", "), if m & 4 == 0 { "" } else if p.is_empty() { "..." } else { ", ..." }, if r == t::UNIT { String::new() } else { format!(" -> {}", self.tyname(r)) }) }
-            Tk::FnDef(f, _) => format!("fn item {{{}}}", self.name(self.fns[f as usize].name)), Tk::Closure(..) => "{closure}".into(), Tk::Dyn(..) => self.dyn_name(t),
+            Tk::FnDef(f, _) => format!("fn item {{{}}}", self.name(self.fns[f as usize].name)), Tk::Closure(..) => if self.coro(t).is_some() { "{async block}" } else { "{closure}" }.into(), Tk::Dyn(..) => self.dyn_name(t),
             Tk::App(d, a, n) => format!("{}<{}>", self.name(self.adts[d as usize].name), self.tylist.slice(a as usize, n as usize).iter().map(|x| self.tyname(*x)).collect::<Vec<_>>().join(", ")),
         }
     }
@@ -1889,7 +1946,7 @@ impl G {
             let (fields, n, name) = if dk(x) == d::VARIANT { let v = &self.variants[di(x)]; (v.fields, v.nfields, v.name) } else { (a.fields, a.nfields, a.name) };
             let ps: Vec<Ty> = self.fields.slice(fields as usize, n as usize).iter().map(|f| f.ty).collect();
             let ret = if a.np == 0 { a.ty } else { self.intern_app(ai, &(0..a.np).map(|i| t::PARAM0 + i).collect::<Vec<_>>()) };
-            self.fns.push(Func { name, module: a.module, self_ty: ret, sig: a.tok, body: a.tok, params: self.tylist.extend(&ps), nparams: n, ret, import: 2, igt: x, gt: 0, tr: 0, b0: a.b0, nb: a.nb as u16, nig: 0, np: a.np as u16, has_self: false, sized: false, cabi: false, vari: false, unsaf: false, inner: false, konst: true, anon: false, opaques: 0, gives: false, intr: 0, vis: 0 })
+            self.fns.push(Func { name, module: a.module, self_ty: ret, sig: a.tok, body: a.tok, params: self.tylist.extend(&ps), nparams: n, ret, import: 2, igt: x, gt: 0, tr: 0, b0: a.b0, nb: a.nb as u16, nig: 0, np: a.np as u16, has_self: false, sized: false, cabi: false, vari: false, asyn: false, unsaf: false, inner: false, konst: true, anon: false, opaques: 0, gives: false, intr: 0, vis: 0 })
         })
     }
     /// The code of fn `f`, which has no parameters: `Reloc::target`. Those of other crates and derived ones are compiled when something refers to them, like instances.
