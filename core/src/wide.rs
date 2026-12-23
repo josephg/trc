@@ -113,7 +113,7 @@ impl Fx<'_> {
         }
     }
     /// Without checks for overflow. The body of a constant always has them.
-    fn nochk(&self) -> bool { self.b.lib & crate::pre::NOCHK != 0 || self.g.opt.has(crate::opt::WRAP) && !self.cmode }
+    fn nochk(&self) -> bool { self.b.nochk(self.g) && (self.b.lib & crate::pre::NOCHK != 0 || !self.cmode) }
     /// `l o r` for a wide `l`; a shift also takes other types for `r`.
     pub(super) fn warith(&mut self, o: u8, l: E, r: E) -> E {
         let o = if self.nochk() { crate::cg::wraps(o) } else { o };

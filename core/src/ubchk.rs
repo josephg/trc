@@ -2,20 +2,34 @@
 //! borrowed through null or not aligned, and does `transmute` give a value that the enum has? Not in the library, and nothing for code without raw pointers and `transmute`.
 //! A check that fails ends the program: `pn::NULL` and what follows it.
 use super::*;
-use crate::{ir::un, places::pn};
+use crate::{ir::un, places::pn, pre::{CHECKED, NOCHK}};
 
 impl Fx<'_> {
-    /// Is the code that of a crate made without debug assertions, such as the library? Then it stays without these checks wherever it is used, as with rustc.
-    fn unchecked(&self) -> bool {
+    /// The checks of a fn of another crate, as in rustc: those for raw pointers are where that crate has them, and those for overflow too; but if it is generic or `#[inline]`,
+    /// this one has to have them as well. Returns the bits of `Body::lib`.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn checks(&mut self, fun: &Func) -> u8 {
         let g = self.g;
-        g.in_core(self.module) || self.module < *g.root && { let r = g.crate_of(self.module); g.crates.iter().any(|c| c.root == r && !c.cfgs.iter().any(|x| x == "debug_assertions")) }
+        if self.theirs.0 != fun.module {
+            let r = g.crate_of(fun.module);
+            let has = |n: &str| g.crates.iter().any(|c| c.root == r && c.cfgs.iter().any(|x| x == n));
+            self.theirs = (fun.module, has("overflow_checks"), has("ub_checks"));
+        }
+        self.ub = self.theirs.2;
+        if !self.theirs.1 { if self.unmarked(fun.sig) { NOCHK } else { 0 } } else if fun.np != 0 || !g.opt.has(crate::opt::WRAP) || self.inline(fun.sig) { 0 } else { CHECKED }
+    }
+    fn inline(&self, sig: u32) -> bool {
+        let Some(n) = self.g.syms.find("inline") else { return false };
+        let (g, mut q) = (self.g, sig - 1);
+        loop { q -= 1; let t = g.tok(q); match t & 63 { k::SEMI | k::LC | k::RC => return false, k::IDENT if t >> 6 == n => return g.tok(q + 1) & 63 != k::LP || g.name(g.tok(q + 2) >> 6) != "never", _ => {} } }
     }
     /// `e` is `*p`, with `p` a raw pointer: only what is done with that place says whether, and what, there is to check.
     #[cold]
     #[inline(never)]
     pub(super) fn note_raw(&mut self, e: E, mut tk: u32) {
         let V::L(p, 0) = e.v() else { return };
-        if self.cmode || self.unchecked() || self.unsized_(e.ty()) { return; }
+        if self.cmode || self.unsized_(e.ty()) { return; }
         // Where the whole place begins: `(*p).x`.
         while self.g.tok(tk - 1) & 63 == k::LP && !matches!(self.g.tok(tk - 2) & 63, k::IDENT | k::RP | k::RB | k::GT) { tk -= 1; }
         if let Some(x) = self.raws.iter_mut().rev().find(|x| x.0 == p) { (x.1, x.2) = (e.ty(), tk); return; }
@@ -84,7 +98,7 @@ impl Fx<'_> {
     pub(super) fn enum_ok(&mut self, e: E, d: Dst, gv: u32) -> E {
         let g = self.g;
         let (from, to) = (self.sh(self.ltl[gv as usize]), self.sh(self.ltl[gv as usize + 1]));
-        if self.cmode || self.kctx || self.dead || self.unchecked() || !self.conc(to) || mods(to) != 0 || self.adt_of(to).is_none_or(|a| g.adts[a as usize].kind != 3) { return e; }
+        if self.cmode || self.kctx || self.dead || !self.conc(to) || mods(to) != 0 || self.adt_of(to).is_none_or(|a| g.adts[a as usize].kind != 3) { return e; }
         let lx = g.lx(to);
         let z = self.imm(0);
         if lx.un { if !self.conc(from) || !g.lx(from).un { self.chk(op::CHKIDX, z, z, pn::ENUM); } return e; }

@@ -736,7 +736,7 @@ impl Wasm {
         let (ty, small, sg) = (wt(k), k & 3 < 2, k & 4 != 0);
         let u = !sg as u8;
         let bits = 8i64 << (k & 3);
-        let nochk = b.lib & crate::pre::NOCHK != 0 || g.opt.has(crate::opt::WRAP);
+        let nochk = b.nochk(g);
         if nochk { ins.op = wraps(ins.op); }
         match ins.op {
             op::LOAD => { let o = self.take(b, &[od(x, I32)]); self.mem(false, k, o + y as i32); }

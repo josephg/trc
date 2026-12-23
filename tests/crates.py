@@ -41,7 +41,7 @@ def one(name):
         d = f'{T}/{name}{mode}'; os.mkdir(d)
         for f, _, t in parts:
             if f not in ('expected', 'env', 'gone'): os.makedirs(os.path.dirname(f'{d}/{f}'), exist_ok=True); open(f'{d}/{f}', 'w').write(t)
-        opts = ['--edition', '2021', '-A', 'warnings', '-C', 'panic=abort', '-C', 'debug-assertions=on', '-L', '.'] if rustc else ['-j', mode]
+        opts = ['--edition', '2021', '-A', 'warnings', '-C', 'debug-assertions=on', '-L', '.'] if rustc else ['-j', mode]
         made, env = {}, dict(os.environ)
         for f, deps, t in parts:
             if f == 'env': env.update(x.split('=', 1) for x in t.splitlines()); continue

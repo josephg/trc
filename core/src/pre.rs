@@ -9,8 +9,9 @@ use std::sync::{atomic::{AtomicPtr, AtomicU32, Ordering::*}, Mutex};
 /// Why a program cannot use the code of an instance (`Instance::depth` of those of the image), as far as `Old::mask` has the bit: it could not be made | the program
 /// has other checks for overflow, and it has some of its own | it is one of the four fns behind `Global`, and the program has an allocator | any other reason.
 pub const FAILED: u32 = 1; pub const CHECKS: u32 = 2; pub const GALLOC: u32 = 4; pub const ALL: u32 = 0x80;
-/// Bits of `Body::lib`: made with the optimisations for the library | without checks for overflow | the program's flags decide something.
-pub const OPT: u8 = 1; pub const NOCHK: u8 = 2; pub const DEPENDS: u8 = 4;
+/// Bits of `Body::lib`: made with the optimisations for the library | without checks for overflow | the program's flags decide something | with checks for overflow,
+/// also if the program has none.
+pub const OPT: u8 = 1; pub const NOCHK: u8 = 2; pub const DEPENDS: u8 = 4; pub const CHECKED: u8 = 8;
 
 /// Kinds of keys. `CODE`: `fn_obj`; `OBJ` and `CLO`: the n-th object or closure that reading a body made.
 pub const STR: u32 = 1; pub const CODE: u32 = 2; pub const VTABLE: u32 = 3; pub const PATH: u32 = 4; pub const REC: u32 = 5; pub const OBJ: u32 = 6; pub const CLO: u32 = 7;
