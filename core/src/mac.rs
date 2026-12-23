@@ -687,7 +687,7 @@ impl Def_<'_> {
                 self.arm.ops.push(Op::Tok(g.tok(q)));
                 q += 1;
             } else if t == odd::SUFFIX { fail(q, "unsupported: a literal with a suffix in the pattern of a macro");
-            } else { self.arm.ops.push(if norm(t) & 63 == k::IDENT && g.syms.raws.load(Relaxed) { Op::Name(norm(t), q) } else { Op::Tok(if t & 63 == k::NTO { u32::MAX } else { norm(t) }) }); q += 1; }
+            } else { self.arm.ops.push(if norm(t) & 63 == k::IDENT && g.syms.raws.load(Relaxed) != 0 { Op::Name(norm(t), q) } else { Op::Tok(if t & 63 == k::NTO { u32::MAX } else { norm(t) }) }); q += 1; }
         }
     }
     /// Can everything from step `i` on match nothing?
@@ -1779,7 +1779,7 @@ impl G {
     }
     /// The token `t` at `q`, as it is compared with that of a pattern: `r#a` is another than `a`.
     #[inline]
-    fn rawed(&self, t: u32, q: u32) -> u32 { if t & 63 == k::IDENT && self.syms.raws.load(Relaxed) && self.is_raw(q) { t | 1 << 31 } else { t } }
+    fn rawed(&self, t: u32, q: u32) -> u32 { if t & 63 == k::IDENT && self.syms.raws.load(Relaxed) & crate::lex::raw_bit(t >> 6) != 0 && self.is_raw(q) { t | 1 << 31 } else { t } }
     #[cold]
     fn is_raw(&self, q: u32) -> bool { let r = if q < X0 { q } else { self.sidew(q) }; r & CTX == 0 && self.tok(r) & 63 == k::IDENT && self.src[self.offset(r)..].starts_with(b"r#") }
     /// The `side` word of a token in an expansion.

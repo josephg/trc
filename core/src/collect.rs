@@ -1421,7 +1421,9 @@ pub fn collect(g: &G, mut chunks: Vec<Chunk>, threads: usize) {
         let m = g.fns[di(f)]; let q = m.sig;
         if di(f) < g.base.fns as usize || g.real_std("rt", "lang_start", 1).is_some() || g.tok(q + (g.tok(q) >> 6) + 1) == k::ARROW { *g.start.get_mut() = g.fns.push(Func { import: 3, body: 0, ..m }); }
     }
-    g.mac.log.get_mut().sort_by_key(|x| x.0);
+    // With the real library there are thousands, and few programs add some.
+    let log = g.mac.log.get_mut();
+    if !log.is_sorted_by_key(|x| x.0) { log.sort_by_key(|x| x.0); }
     g.mac.made.get_mut().sort_unstable();
     g.check_features();
     g.mac.xitems.store(g.mac.xnext.0.load(Relaxed) as u32, Relaxed);

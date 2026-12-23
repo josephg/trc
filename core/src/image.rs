@@ -32,10 +32,10 @@ pub struct Crate { pub id: u64, pub name: String, pub metadata: String, pub edit
 struct Sec { region: u32, _pad: u32, at: u64, off: u64, len: u64 }
 #[derive(Clone, Copy)]
 #[repr(C)]
-struct Head { magic: u64, compiler: u64, target: u64, size: u64, /* of the images behind it in the file, see `bundle` */ tail: u64, /* of all behind the head */ sum: u64, /* where `Info` and the list of sections are */ info: (u64, u64), secs: (u64, u64), symtab: (u64, u64), keys: (u64, u64), names: (u64, u64), types: (u64, u64), parts: [u64; 16], /* see pre.rs: its parts, then the tables of instances and of values of constants with parameters */ pre: [(u64, u64); 22], iparts: [u64; 16], /* `G::report` */ report: u64, /* `G::uws` */ uws: [u64; 5], patches: (u64, u64), /* number in the row */ nth: u64, /* that of the last one, up to this, which is whole: its sections, names and types are also those of all below it */ whole: u64, /* numbers of modules, traits and types */ bound: [u64; 3], /* the first symbol of `keys` */ key0: u64, nsym: u64, text: u64, toks: u64, mactext: u64, xnext: u64, flags: u64, /* of the head up to here */ hsum: u64, mtime: u64 }
+struct Head { magic: u64, compiler: u64, target: u64, size: u64, /* of the images behind it in the file, see `bundle` */ tail: u64, /* of all behind the head */ sum: u64, /* where `Info` and the list of sections are */ info: (u64, u64), secs: (u64, u64), symtab: (u64, u64), keys: (u64, u64), names: (u64, u64), types: (u64, u64), parts: [u64; 16], /* see pre.rs: its parts, then the tables of instances and of values of constants with parameters */ pre: [(u64, u64); 23], iparts: [u64; 16], /* `G::report` */ report: u64, /* `G::uws` */ uws: [u64; 5], patches: (u64, u64), /* number in the row */ nth: u64, /* that of the last one, up to this, which is whole: its sections, names and types are also those of all below it */ whole: u64, /* numbers of modules, traits and types */ bound: [u64; 3], /* the first symbol of `keys` */ key0: u64, nsym: u64, text: u64, toks: u64, mactext: u64, xnext: u64, /* `Syms::raws` */ raws: u64, flags: u64, /* of the head up to here */ hsum: u64, mtime: u64 }
 const HEAD_LEN: usize = std::mem::size_of::<Head>();
 /// Of the crate alone, but for `lang`.
-struct Info { /* path, or nothing for our core, and `Head::sum` */ below: Option<(String, u64)>, krate: Crate, /* path, text from .. to, rank */ files: Vec<(String, u64, u64, u32)>, /* text from .. to, first token, number, file */ cuts: Vec<[u64; 5]>, log: Vec<(u32, u32)>, /* see `Shared::made`, two for each */ made: Vec<(u32, u32)>, exports: Vec<(u32, u32)>, /* our core and how many modules it has, its prelude, `G::lang` */ lang: Vec<u32>, ctors: Vec<(u32, u32)>, /* `Old::decls` */ decls: Vec<(u32, u32)> }
+struct Info { /* path, or nothing for our core, and `Head::sum` */ below: Option<(String, u64)>, krate: Crate, /* path, text from .. to, rank */ files: Vec<(String, u64, u64, u32)>, /* text from .. to, first token, number, file */ cuts: Vec<[u64; 5]>, log: Vec<(u32, u32)>, /* see `Shared::made`, two for each */ made: Vec<(u32, u32)>, exports: Vec<(u32, u32)>, /* our core and how many modules it has, its prelude, `G::lang` */ lang: Vec<u32>, ctors: Vec<(u32, u32)>, /* `Old::decls` and `named` */ decls: Vec<(u32, u32)>, named: Vec<(u32, u32)> }
 
 /// Eight bytes at a time, four sums side by side.
 pub fn hash(t: &[u8]) -> u64 {
@@ -87,7 +87,7 @@ impl Info {
         o.l(&self.files, |o, f| { o.s(&f.0); o.n(f.1); o.n(f.2); o.n(f.3 as u64); });
         o.l(&self.cuts, |o, c| for x in c { o.n(*x); });
         o.l(&self.lang, |o, x| o.n(*x as u64));
-        for l in [&self.log, &self.made, &self.exports, &self.ctors, &self.decls] { o.l(l, |o, x| o.n((x.0 as u64) << 32 | x.1 as u64)); }
+        for l in [&self.log, &self.made, &self.exports, &self.ctors, &self.decls, &self.named] { o.l(l, |o, x| o.n((x.0 as u64) << 32 | x.1 as u64)); }
         o.0
     }
     fn unpack(b: &[u8]) -> Option<Info> {
@@ -98,7 +98,7 @@ impl Info {
         let cuts = i.l(|i| Some([i.n()?, i.n()?, i.n()?, i.n()?, i.n()?]))?;
         let lang = i.l(|i| i.n().map(|x| x as u32)).filter(|l| l.len() == 3 + LANGS.len())?;
         let mut pairs = || i.l(|i| i.n().map(|x| ((x >> 32) as u32, x as u32)));
-        Some(Info { below, krate, files, cuts, log: pairs()?, made: pairs()?, exports: pairs()?, ctors: pairs()?, decls: pairs()?, lang })
+        Some(Info { below, krate, files, cuts, log: pairs()?, made: pairs()?, exports: pairs()?, ctors: pairs()?, decls: pairs()?, named: pairs()?, lang })
     }
 }
 
@@ -258,7 +258,7 @@ pub fn save(g: &G, base: Option<&Arc<Image>>, threads: usize, exact: bool) -> &'
         }
         let mut ctors: Vec<_> = g.ctors.lock().unwrap().iter().map(|x| (*x.0, *x.1)).filter(|x| x.1 >= g.base.fns).collect();
         ctors.sort_unstable();
-        Info { below: base.map(|b| (if b.is_core() && !crate::inside() { String::new() } else { b.path.clone() }, b.head.sum)), krate: Crate { libs: crate::link::own_libs(g), feats: g.mac.feats.load(std::sync::atomic::Ordering::Relaxed), limit: g.mac.limit.load(std::sync::atomic::Ordering::Relaxed), named: g.mac.named.lock().unwrap().iter().map(|n| g.name(*n).to_string()).collect(), ..g.crates.last().unwrap().clone() }, files: files.into_iter().map(|f| f.1).collect(), cuts, made: g.mac.made.iter().filter(|x| x.0 >= if x.0 < X0 { g.base.tok } else { g.base.xtok }).flat_map(|x| [(x.0, x.1), (x.2, 0)]).collect(), log: g.mac.log.iter().filter(|x| x.0 >= if x.0 < X0 { g.base.tok } else { g.base.xtok }).copied().collect(), exports: g.exports.lock().unwrap()[base.map_or(vec![], |b| b.row()).iter().map(|m| m.info.exports.len()).sum()..].to_vec(), ctors, decls: if whole { g.old.found.lock().unwrap().clone() } else { vec![] }, lang: [g.core.0, if g.core.0 == *g.root { g.modules.len() as u32 - g.core.0 } else { g.core.1 }, *g.prel].into_iter().chain(*g.lang).collect() }
+        Info { below: base.map(|b| (if b.is_core() && !crate::inside() { String::new() } else { b.path.clone() }, b.head.sum)), krate: Crate { libs: crate::link::own_libs(g), feats: g.mac.feats.load(std::sync::atomic::Ordering::Relaxed), limit: g.mac.limit.load(std::sync::atomic::Ordering::Relaxed), named: g.mac.named.lock().unwrap().iter().map(|n| g.name(*n).to_string()).collect(), ..g.crates.last().unwrap().clone() }, files: files.into_iter().map(|f| f.1).collect(), cuts, made: g.mac.made.iter().filter(|x| x.0 >= if x.0 < X0 { g.base.tok } else { g.base.xtok }).flat_map(|x| [(x.0, x.1), (x.2, 0)]).collect(), log: g.mac.log.iter().filter(|x| x.0 >= if x.0 < X0 { g.base.tok } else { g.base.xtok }).copied().collect(), exports: g.exports.lock().unwrap()[base.map_or(vec![], |b| b.row()).iter().map(|m| m.info.exports.len()).sum()..].to_vec(), ctors, decls: if whole { g.old.found.lock().unwrap()[0].clone() } else { vec![] }, named: if whole { g.old.found.lock().unwrap()[1].clone() } else { vec![] }, lang: [g.core.0, if g.core.0 == *g.root { g.modules.len() as u32 - g.core.0 } else { g.core.1 }, *g.prel].into_iter().chain(*g.lang).collect() }
     };
     // Regions: what, where in it, content.
     let mut l: Vec<(u32, usize, &[u8])> = tables(g, nsym).into_iter().enumerate().map(|(i, t)| (i as u32, 0, unsafe { std::slice::from_raw_parts(t.0 as *const u8, t.1) })).collect();
@@ -281,9 +281,9 @@ pub fn save(g: &G, base: Option<&Arc<Image>>, threads: usize, exact: bool) -> &'
     // Text ends with whole pages, so what is free begins at one.
     let ends = |i: usize| info.cuts.iter().map(|c| if i == 0 { c[1] as usize + PAD } else { (c[2] + c[3]) as usize + 2 }).chain(info.files.iter().map(|f| if i == 0 { f.2 as usize + PAD } else { 0 })).chain(base.map(|b| if i == 0 { b.head.text } else { b.head.toks } as usize)).max().unwrap_or(0).next_multiple_of(PAGE);
     let nth = base.map_or(0, |b| b.head.nth + 1);
-    let mut h = Head { magic: MAGIC, compiler: ID, target: g.target.id as u64, size: 0, tail: 0, sum: 0, info: (0, 0), secs: (0, 0), symtab: (0, 0), keys: (0, 0), names: (0, 0), types: (0, 0), parts: [0; 16], pre: [(0, 0); 22], iparts: [0; 16], report: g.report.load(Relaxed) as u64, uws: std::array::from_fn(|i| g.uws[i].load(Relaxed) as u64), patches: (0, 0), nth, whole: if whole { nth } else { base.map_or(0, |b| b.head.whole) }, bound: [g.modules.len() as u64, g.traits.len() as u64, g.tys.len() as u64], key0: 0, nsym: nsym as u64, text: ends(0) as u64, toks: ends(1) as u64, // Those of the next one begin at a page, so that only tables share pages.
+    let mut h = Head { magic: MAGIC, compiler: ID, target: g.target.id as u64, size: 0, tail: 0, sum: 0, info: (0, 0), secs: (0, 0), symtab: (0, 0), keys: (0, 0), names: (0, 0), types: (0, 0), parts: [0; 16], pre: [(0, 0); 23], iparts: [0; 16], report: g.report.load(Relaxed) as u64, uws: std::array::from_fn(|i| g.uws[i].load(Relaxed) as u64), patches: (0, 0), nth, whole: if whole { nth } else { base.map_or(0, |b| b.head.whole) }, bound: [g.modules.len() as u64, g.traits.len() as u64, g.tys.len() as u64], key0: 0, nsym: nsym as u64, text: ends(0) as u64, toks: ends(1) as u64, // Those of the next one begin at a page, so that only tables share pages.
         mactext: (mactext + 1).next_multiple_of(ALIGN) as u64, xnext: ((xnext * 4 + 256).next_multiple_of(ALIGN) / 4) as u64,
-        flags: *g.dr as u64 | (*g.hc as u64) << 1 | (*g.adtb as u64) << 2 | (macs as u64) << 3 | (*g.mac.core as u64) << 4 | (g.externs() as u64) << 5 | (g.packed.load(Relaxed) as u64) << 6 | (g.owned.load(Relaxed) as u64) << 7 | (*g.mac.procs as u64) << 8 | ((*g.mayd && g.core.0 != *g.root) as u64) << 9 | ((g.core.0 != *g.root && g.syms.raws.load(Relaxed)) as u64) << 10 | (if g.old.making { g.opt.has(crate::opt::WRAP) } else { base.is_some_and(|b| b.bare()) } as u64) << 11, hsum: 0, mtime: 0 };
+        raws: if g.core.0 != *g.root { g.syms.raws.load(Relaxed) } else { 0 }, flags: *g.dr as u64 | (*g.hc as u64) << 1 | (*g.adtb as u64) << 2 | (macs as u64) << 3 | (*g.mac.core as u64) << 4 | (g.externs() as u64) << 5 | (g.packed.load(Relaxed) as u64) << 6 | (g.owned.load(Relaxed) as u64) << 7 | (*g.mac.procs as u64) << 8 | ((*g.mayd && g.core.0 != *g.root) as u64) << 9 | (if g.old.making { g.opt.has(crate::opt::WRAP) } else { base.is_some_and(|b| b.bare()) } as u64) << 11, hsum: 0, mtime: 0 };
     // The images whose tables are taken over. Each has its last crates again, 1 2 1 4 1 2 1 8 .. of them: so there are few tables to ask, and each crate is in few.
     let over: Vec<&Image> = base.map_or(vec![], |b| { let n = h.nth - h.whole; b.tables().into_iter().take_while(|m| whole || m.head.nth - h.whole > n - lowbit(n)).collect() });
     h.key0 = over.last().or(base.map(|b| &**b).as_ref()).map_or(0, |m| if over.is_empty() { m.head.nsym } else { m.head.key0 });
@@ -521,7 +521,7 @@ impl Image {
         self.regions(g, for_lexer)?;
         g.mac.text.0.store(self.head.mactext as usize, Relaxed);
         g.syms.get_mut().stand_on(self.head.nsym as usize, self.tables().iter().map(|m| m.syms()).collect(), g.patsym.raw());
-        g.syms.raws.store(self.head.flags & 1024 != 0, Relaxed);
+        g.syms.raws.store(self.head.raws, Relaxed);
         Ok(())
     }
     /// Puts the regions that `which` names in place, also of what is below; returns where all are.
@@ -550,12 +550,12 @@ impl Image {
         let tables = self.tables();
         if h.flags & 8 != 0 { g.syms.macs.store(true, Relaxed); }
         for m in row.iter().filter(|m| m.head.pre[1].1 != 0) {
-            let (p, im) = (m.head.pre.map(|x| cut(m.map, x)), list::<u64>(cut(m.map, m.head.pre[17])));
-            g.take(std::array::from_fn(|i| p[i]), crate::pre::Raw { code: p[10], relocs: p[11], parts: p[12], rec: p[13], files: list(p[14]), sigs: p[15], isigs: p[16], unw: [p[19], p[20], p[21]] });
+            let (p, im) = (m.head.pre.map(|x| cut(m.map, x)), list::<u64>(cut(m.map, m.head.pre[18])));
+            g.take(std::array::from_fn(|i| p[i]), crate::pre::Raw { code: p[11], relocs: p[12], parts: p[13], rec: p[14], files: list(p[15]), sigs: p[16], isigs: p[17], unw: [p[20], p[21], p[22]] });
             g.instmap.stand_on(std::iter::once(std::array::from_fn(|i| &im[m.head.iparts[i] as usize] as *const u64)));
             (g.old.get_mut().nsym, g.old.get_mut().modules) = (m.head.nsym as u32, m.head.bound[0] as u32);
             g.report.store(m.head.report as u32, Relaxed);
-            g.kmap.stand_on(std::iter::once([list::<u64>(p[18]).as_ptr()]));
+            g.kmap.stand_on(std::iter::once([list::<u64>(p[19]).as_ptr()]));
             for (x, i) in g.uws.iter().zip(m.head.uws) { x.store(i as u32, Relaxed); }
         }
         g.names.get_mut().stand_on(tables.iter().map(|m| { let t: &[NameSlot] = list(cut(m.map, m.head.names)); (t.as_ptr(), t.len() - 1, m.head.bound.map(|b| b as u32)) }).collect());
@@ -571,19 +571,20 @@ impl Image {
         (*g.core.get_mut(), *g.prel.get_mut()) = ((l[0], l[1]), l[2]);
         g.lang.get_mut().copy_from_slice(&l[3..]);
         let (mut exports, mut ctors) = (g.exports.lock().unwrap(), g.ctors.lock().unwrap());
+        // By position: expansions are behind all text.
+        let log = g.mac.log.get_mut();
+        for text in [true, false] { for m in &row { let (a, b) = m.info.log.split_at(m.info.log.partition_point(|x| x.0 < X0)); log.extend(if text { a } else { b }); } }
+        debug_assert!(log.is_sorted_by_key(|x| x.0));
         for m in row {
             let i = &m.info;
-            g.mac.log.get_mut().extend(&i.log);
             g.mac.made.get_mut().extend(i.made.chunks(2).map(|x| (x[0].0, x[0].1, x[1].0)));
             exports.extend(&i.exports);
-            if !i.decls.is_empty() { g.old.get_mut().decls = i.decls.clone(); }
+            if !i.decls.is_empty() { let o = g.old.get_mut(); (o.decls, o.named) = (i.decls.clone(), i.named.clone()); }
             ctors.extend(i.ctors.iter().copied());
             g.crates.get_mut().push(i.krate.clone());
             let files: Vec<&'static File> = i.files.iter().map(|f| &*Box::leak(Box::new(File::old(f.0.clone(), f.1 as usize, f.2 as usize, f.3)))).collect();
             g.files.cuts.get_mut().extend(i.cuts.iter().map(|c| &*Box::leak(Box::new(Cut::new(c[0] as usize, c[1] as usize, c[2] as u32, c[3] as u32, files[c[4] as usize])))));
         }
-        // By position: expansions are behind all text.
-        g.mac.log.get_mut().sort_by_key(|x| x.0);
         Ok(())
     }
 }
