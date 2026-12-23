@@ -308,11 +308,18 @@ pub fn special(path: &str) -> bool { std::fs::metadata(path).is_ok_and(|m| !m.is
 pub fn write(path: &str, b: &mut [u8], plain: bool) -> std::io::Result<()> {
     if special(path) { return std::fs::write(path, b); }
     static N: AtomicU64 = AtomicU64::new(0);
-    let t = std::time::SystemTime::now();
-    let ns = t.duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.as_nanos() as u64);
-    b[HEAD_LEN - 8..HEAD_LEN].copy_from_slice(&if plain { 0 } else { ns }.to_le_bytes());
+    b[HEAD_LEN - 8..HEAD_LEN].fill(0);
     let tmp = format!("{path}.{}-{}", std::process::id(), N.fetch_add(1, Relaxed));
-    let r = (|| { let mut f = std::fs::File::create(&tmp)?; std::io::Write::write_all(&mut f, b)?; f.set_modified(t)?; std::fs::rename(&tmp, path) })();
+    let r = (|| {
+        let mut f = std::fs::File::create(&tmp)?;
+        std::io::Write::write_all(&mut f, b)?;
+        // The time that the file has already: that of files is some milliseconds behind the clock, and with a later one cargo takes what is made next from this library for older than it.
+        let t = f.metadata()?.modified()?;
+        let ns = if plain { 0 } else { t.duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.as_nanos() as u64) };
+        std::os::unix::fs::FileExt::write_all_at(&f, &ns.to_le_bytes(), HEAD_LEN as u64 - 8)?;
+        f.set_modified(t)?;
+        std::fs::rename(&tmp, path)
+    })();
     if r.is_err() { let _ = std::fs::remove_file(&tmp); }
     r
 }
