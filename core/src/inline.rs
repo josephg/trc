@@ -350,7 +350,15 @@ impl Inl {
                 op::FCONST => { let v = b.cval(if kind(g, ty) == KF32 { i.b } else { i.a }).unwrap(); (self.imm(v), 0) }
                 op::SIZEOF => { if i.uses != 0 || i.a == intr::SAME as u32 { let v = g.about(i.a, ty); (self.imm(v), 0) } else { continue } }
                 op::NOP | op::DROP | op::DSET | op::INITP | op::MOVEP | op::VARP => continue,
-                op::TRAP => { self.put(op::TRAP, 0, 0, i.a, i.b); self.say(told); self.s.dead = true; continue; }
+                op::TRAP => {
+                    let k = self.s.ins.len();
+                    // Nothing gets here: a branch around it is always taken.
+                    if i.x == 1 && k != 0 && matches!(self.s.ins[k - 1].op, op::BRT | op::BRF) {
+                        let j = self.s.ins[k - 1]; if j.a != NOREF && rk(j.a) == TMP { self.s.to[ri(j.a)] -= 1; }
+                        self.s.ins[k - 1] = Inst { op: op::JMP, uses: 0, x: 0, ty: 0, a: j.b, b: 0 };
+                    } else { self.put(op::TRAP, i.x, 0, i.a, i.b); self.say(told); }
+                    self.s.dead = true; continue;
+                }
                 op::RET | op::RETG => {
                     let all = ty; let ty = if i.op == op::RETG { word(g, ty) } else { ty };
                     let Some(o) = own else {
@@ -1034,7 +1042,7 @@ impl Inl {
                 }
                 op::COPY => self.move_(&i),
                 op::RET | op::RETG => { let (x, y) = (self.now(i.a), self.now(i.b)); self.u(x); self.u(y); self.put(i.op, i.x, i.ty, x, y); self.s.dead = true; }
-                op::TRAP => { self.put(op::TRAP, 0, 0, i.a, i.b); self.say_old(); self.s.dead = true; }
+                op::TRAP => { self.put(op::TRAP, i.x, 0, i.a, i.b); self.say_old(); self.s.dead = true; }
                 op::CHKIDX..=op::CHKNE => {
                     let (x, y) = (self.now(i.a), self.now(i.b));
                     if let (Some(p), Some(q)) = (self.cval(x), self.cval(y)) { if holds(i.op, p, q) { continue; } }
