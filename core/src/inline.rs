@@ -21,6 +21,7 @@ pub const SINGLE: u32 = 1; /** It may write to memory that is not its own, or wh
 const READ: u8 = 32;
 /// The finished bodies, by fn and arguments. 0: not there yet, 1: being made, 2: none, else an address of a `Kept`.
 pub struct Done { maps: [std::sync::Mutex<std::collections::HashMap<(u32, Ty), &'static AtomicUsize, std::hash::BuildHasherDefault<Mix>>>; 64] }
+impl Done { pub fn slot(&self, f: u32, t: Ty) -> &'static AtomicUsize { self.maps[(f ^ t.wrapping_mul(7)) as usize & 63].lock().unwrap().entry((f, t)).or_insert_with(|| Box::leak(Box::new(AtomicUsize::new(0)))) } }
 impl Default for Done { fn default() -> Self { Done { maps: std::array::from_fn(|_| Default::default()) } } }
 #[derive(Default)]
 pub struct Mix(u64);
@@ -37,7 +38,7 @@ fn plain(t: Ty) -> Ty { if is_ref(t) { t::USIZE } else { t } }
 /// `G::inner`, but not the type of a reference for what only has one in it, such as an `Option`: that may be 0.
 fn word(g: &G, t: Ty) -> Ty { let i = g.inner(t); if i == t || !is_ref(i) || g.is_fat(i) { i } else { t::USIZE } }
 /// Is there something to drop in `b`, or on the way of a panic through it?
-fn busy(g: &G, b: &Ir) -> bool { b.ndrops != 0 && b.drops(g) || b.nodes.iter().any(|n| n.x & N_STATE != 0 || n.x & N_TO == 0 && g.needs_drop(res(g, b.ltres, n.ty))) }
+pub fn busy(g: &G, b: &Ir) -> bool { b.ndrops != 0 && b.drops(g) || b.nodes.iter().any(|n| n.x & N_STATE != 0 || n.x & N_TO == 0 && g.needs_drop(res(g, b.ltres, n.ty))) }
 /// Not of `STORE` and `COPY`: may it write to memory?
 fn writes(o: u8) -> bool { matches!(o, op::FILL | op::CALL | op::CALLG | op::SETVAR | op::PICK | op::DROP | op::FENCE | op::ALOAD..=op::ACAS) }
 #[inline(always)]
@@ -106,17 +107,17 @@ impl Default for Fact { fn default() -> Self { Fact { r: NOREF, v: 0, not: false
 struct Alias { t: u32, slot: u32, next: u32 }
 
 impl Sub { fn at(self, l: &mut Loc, depth: u8) -> Sub { l.depth = depth; self } }
-pub struct Inl { g: &'static G, /** Those of the program, or if it has the usual ones those of the library, which are the same with `-O`. */ opt: crate::opt::Opt, s: Box<State>, pool: Vec<Box<State>>, /// The parts of types that are copied: where they are in `leafs`, and how many; `NONE`: it has none.
+pub struct Inl { pub g: &'static G, /** See `flat.rs`. */ pub flats: bool, pub flatter: Option<crate::flat::Flat>, /** Those of the program, or if it has the usual ones those of the library, which are the same with `-O`. */ opt: crate::opt::Opt, s: Box<State>, pool: Vec<Box<State>>, /// The parts of types that are copied: where they are in `leafs`, and how many; `NONE`: it has none.
     leaf: std::collections::HashMap<Ty, (u32, u32), std::hash::BuildHasherDefault<Mix>>, leafs: Vec<(u32, u32, Ty)>, own: Vec<Own>, /// What `callee` found last, by fn and arguments: 0: nothing, 1: a body that comes later than this one in the order, 2: none, else a body.
     seen: Vec<(u32, Ty, usize, (u32, u32))>, volatile: [u32; 2], /** The instance that is made, while the image is; nothing once it has `CHECKS`. */ pub inst: u32, /** How many callees are being made. */ nest: u32, limit: usize, empty: Ty, /// Makes the IR of a fn of another crate.
     first: Option<crate::fx::Fx<'static>> }
 
 impl Inl {
-    pub fn new(g: &'static G) -> Self { let opt = if g.libopt { crate::opt::Opt::level(true) } else { g.opt }; Inl { g, opt, s: Default::default(), pool: vec![], leaf: Default::default(), leafs: vec![], own: vec![], seen: vec![(0, 0, 0, (0, 0)); 4096], volatile: ["read_volatile", "write_volatile"].map(|n| g.syms.find(n).unwrap_or(NONE)), inst: NONE, nest: 0, limit: opt.limit as usize, empty: g.intern_tuple(&[]), first: None } }
+    pub fn new(g: &'static G) -> Self { let opt = if g.libopt { crate::opt::Opt::level(true) } else { g.opt }; Inl { g, flats: g.libopt, flatter: None, opt, s: Default::default(), pool: vec![], leaf: Default::default(), leafs: vec![], own: vec![], seen: vec![(0, 0, 0, (0, 0)); 4096], volatile: ["read_volatile", "write_volatile"].map(|n| g.syms.find(n).unwrap_or(NONE)), inst: NONE, nest: 0, limit: opt.limit as usize, empty: g.intern_tuple(&[]), first: None } }
 
     // ------------------------------------------------------------ the callee
     /// The first body of fn or closure `f`, if it has one and may be taken in at all.
-    fn first(&mut self, f: u32) -> Option<&'static Kept> {
+    pub fn first(&mut self, f: u32) -> Option<&'static Kept> {
         let g = self.g;
         let p = if f & CLOF != 0 { g.clo_ir(f & !CLOF, &mut self.first) } else {
             let x = &g.fns[f as usize];
@@ -162,7 +163,7 @@ impl Inl {
         if k.insts.len() > 4 * self.limit(f) || k.stop != 0 || k.cabi || k.late || !k.hops.is_empty() { return Ok(2); }
         let rank = self.rank(f, k);
         if rank >= self.s.rank { return Err(rank); }
-        let slot: &'static AtomicUsize = self.g.done.maps[(f ^ t.wrapping_mul(7)) as usize & 63].lock().unwrap().entry((f, t)).or_insert_with(|| Box::leak(Box::new(AtomicUsize::new(0))));
+        let slot = self.g.done.slot(f, t);
         loop { match slot.load(Acquire) {
             0 => if slot.compare_exchange(0, 1, Acquire, Relaxed).is_ok() {
                 struct Fail(&'static AtomicUsize);
@@ -174,6 +175,7 @@ impl Inl {
                     let new = self.pool.pop().unwrap_or_default();
                     let old = std::mem::replace(&mut self.s, new);
                     self.s.rank = rank; self.nest += 1;
+                    let k = self.flat(f, k).filter(|k| !crate::is_open(g, k, t)).unwrap_or(k);
                     let b = k.instance(g, if t == t::UNIT { self.empty } else { t }, &mut own);
                     if !busy(g, &b) { if b.deadb { b.required(g); } self.run(&b); self.s.out.rank = rank; r = self.s.out.store(g) as usize; }
                     self.nest -= 1;
