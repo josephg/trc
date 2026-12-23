@@ -132,8 +132,8 @@ pub fn punch(_f: &std::fs::File, _l: &[(usize, usize)]) {
     for &(at, n) in _l {
         use std::os::fd::AsRawFd;
         extern "C" { fn fcntl(f: i32, cmd: i32, ...) -> i32; }
-        // F_PUNCHHOLE: flags, nothing, start, length.
-        unsafe { fcntl(_f.as_raw_fd(), 99, &(0u64, at as i64, n as i64) as *const (u64, i64, i64)); }
+        // F_PUNCHHOLE: two words of 32 bits that are zero, start, length.
+        unsafe { fcntl(_f.as_raw_fd(), 99, &[0, at as i64, n as i64] as *const [i64; 3]); }
     }
 }
 /// Puts them at `p`, over a reservation. What is written there does not get into the file.
@@ -188,7 +188,7 @@ impl<T: Copy> VArr<T> {
         let n = self.count().load(Relaxed);
         assert!(n < self.cap, "table full");
         unsafe { self.ptr.add(n).write(v) };
-        self.count().store(n + 1, Release);
+        if cfg!(debug_assertions) { assert_eq!(self.count().swap(n + 1, AcqRel), n, "two threads push to one table"); } else { self.count().store(n + 1, Release); }
         n as u32
     }
     /// Appends a run of elements. Safe to call from several threads as long as nobody uses `push`.

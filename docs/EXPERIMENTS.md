@@ -1356,6 +1356,18 @@ a frame of 72 to 44,807 and 456, with the lookup through globs in it four times.
 then `lookup_globs`, `clash`, `outside`, `tpath1`, `if_`, `rv`, `path_expr` and `block_` together n100l -2.1%, n100 -1.7%, r100 -1.8%, k100 -2.0%, m1 -1.2%, r1m -1.0%; nothing sure at `-j 8`. No gain: `call_fin`; `coerce_refs` with
 `coerce_fn` and `reify`. `tools/creep.sh` prints the frames.
 
+**What a panic has to drop** (`Fx::note_due`, `Fx::elab`). Both made the whole list again at each call, so a fn with n values took n^2 steps, also for values that were moved long ago. Now `Stack` knows from where on it has changed,
+and `elab` from which node on the state of a path has. ms on an M1 (plain build, `-j 1`), before, after, and with `-C panic=abort`:
+
+| One fn, lines | | before | after | abort |
+|---|---|---|---|---|
+| `let b = Box::new(..); let v = Vec::new(); drop((b, v));` | 4000 | 2603 | 14 | 8 (61 before) |
+| `let a = g();`, all alive at the end | 4000 | 210 | 4 | 4 |
+| `let a = match h() { Some(s) => s, None => return };` (the code itself is quadratic) | 500 | 840 | 39 | 9 |
+| the first in an `async fn` | 2000 | 70 | 12 | 2.5 |
+
+On `n100l`, whose fns are small, unwinding costs 65 instead of 80 of 1,060 million instructions. The rest is spread: larger code, tables, linking. In a long `async fn` `Fx::states` still walks the list for each instruction (`asks`).
+
 **Constants per type** (`ceval::depends`). With the real library a program evaluates `SizedTypeProperties::LAYOUT` for each type that it puts in a `Box` or `Vec`: 690 times 18 us on `n100l`. Its value depends on the size and alignment alone.
 Constants whose parameters reach them only through such numbers are now looked up by these. 12,000 types with a `Layout` each: 204 -> 26 ms for bodies; `n100l` with `--image` 200 -> 188 ms in all (M1, plain build, `-j 1`).
 

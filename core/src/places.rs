@@ -95,6 +95,7 @@ impl Sites {
     pub fn none(&mut self, at: u32) { if self.parts.last().is_some_and(|p| p.flags & TRACK != 0) { self.parts.push(Part { at, rec: self.rec.len() as u32, file: 0, flags: BARE }); } }
     /// `up` of the fn that starts at `at`.
     pub fn up_of(&self, at: u32) -> u32 { let Some(p) = self.parts.iter().find(|p| p.at == at) else { return 0 }; if p.flags & TRACK == 0 { return 0; } if p.flags & LEAF != 0 { return NONE; } let (mut v, mut s) = (0, 0); for b in &self.rec[p.rec as usize..] { v |= (*b as u32 & 127) << s; s += 7; if *b < 128 { break; } } v }
+    pub fn count(&self) -> u32 { self.parts.len() as u32 }
     /// For an image, and from one.
     pub fn raw(&self) -> (&[u8], &[u8], Vec<u32>) { (crate::pre::bytes(&self.parts), &self.rec, self.files.iter().map(|f| f.1).collect()) }
     pub fn lent(g: &G, r: &crate::pre::Raw) -> Sites { use crate::pre::{lent, list}; Sites { raw: vec![], rec: lent(r.rec), parts: lent(list(r.parts)), files: r.files.iter().map(|q| (g.cut(*q).unwrap().file, *q)).collect() } }
@@ -168,7 +169,7 @@ impl Table {
         let (mut parts, mut idx, mut rec, mut files): (Vec<(u32, u32)>, Vec<[u32; 3]>, Vec<u8>, Vec<(&'static File, u32)>) = (vec![], vec![], vec![], vec![]);
         for (i, b) in batches.iter().enumerate() {
             let s = cgs[b.worker as usize].sites();
-            let (mut from, to) = (s.parts.partition_point(|p| p.at < b.start), s.parts.partition_point(|p| p.at < b.end));
+            let (mut from, to) = (b.p0 as usize, b.p1 as usize);
             // The end of what this thread compiled before says nothing here: which that was is chance.
             if from < to && s.parts[from].at == b.start && s.parts[from].flags == BARE { from += 1; }
             if from == to { continue; }

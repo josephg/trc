@@ -19,13 +19,13 @@ def edits(old, new):
     return l + [(1 << 30, i, '+' + x.decode()) for i, x in enumerate(more)]
 sets = {t: set() for t in dirs}
 for t, d in dirs.items():
-    for c, parts in dict(core=['core'], alloc=['alloc'], std=['std', 'backtrace']).items():
+    for c in 'core', 'alloc', 'std':
         top = f'{d}/{c}/library'
-        for x in parts:
-            for at, _, l in os.walk(f'{top}/{x}/src'):
-                for n in l:
-                    p = os.path.relpath(f'{at}/{n}', top); a, b = open(f'{rust}/library/{p}', 'rb').read(), open(f'{top}/{p}', 'rb').read()
-                    if n.endswith('.rs') and a != b: sets[t] |= {(p, *e) for e in edits(a, b)}
+        for at, _, l in os.walk(top):
+            for n in l:
+                if not n.endswith('.rs') or os.path.islink(f'{at}/{n}'): continue
+                p = os.path.relpath(f'{at}/{n}', top); a, b = open(f'{rust}/library/{p}', 'rb').read(), open(f'{top}/{p}', 'rb').read()
+                if a != b: sets[t] |= {(p, *e) for e in edits(a, b)}
 version = subprocess.run(['rustc', '-vV'], capture_output=True, text=True).stdout; field = lambda n: next(l.split(': ')[1] for l in version.splitlines() if l.startswith(n))
 total = subprocess.run([cc, '--rust-src', rust, '--print', 'std-sum'], capture_output=True, text=True, check=True).stdout.strip()
 print('rust', field('release'), field('commit-hash'), total)

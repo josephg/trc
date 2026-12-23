@@ -1,7 +1,7 @@
 //! Direct ELF executable writer (x86-64 Linux, dynamically linked with glibc, and x86-64 FreeBSD). No linker, and nothing of the target is
 //! needed here: symbols are looked up by name and version when the program starts. What differs between the two is in `Os` and behind `bsd`.
-use crate::{cg::*, glob::*, link::*, objs::*, par::par, unwind::*, util::*};
-use std::sync::atomic::{AtomicUsize, Ordering::*};
+use crate::{cg::*, glob::*, link::*, objs::*, unwind::*, util::*};
+use std::sync::atomic::Ordering::*;
 
 const PAGE: usize = 0x1000;
 type Part = (&'static str, &'static str, &'static [u8]);
@@ -254,10 +254,7 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
     put(mfile, os.interp); put(mfile + osym, &sym); put(mfile + ostr, &strs); put64(mfile + orela, &rela); put(mfile + oneed, &need); put(mfile + over, &versym);
     if let Some((t, at)) = &eh { t.write(unsafe { img.0.add(mfile + at) }, maddr + at, part_of(2), &code, threads); }
     // Code: copy and relocate per batch.
-    let next = AtomicUsize::new(0);
-    par(threads, |_| loop {
-        let i = next.fetch_add(1, Relaxed);
-        if i >= batches.len() { break; }
+    each(threads, bases, |i| {
         let b = &batches[i];
         let c = &cgs[b.worker as usize];
         let o = site.copy(cgs, b, i, bases[i]);
