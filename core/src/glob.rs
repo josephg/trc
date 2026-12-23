@@ -1890,8 +1890,8 @@ impl G {
             Tk::Slice(e) => Layout { size: 0, align: self.layout(e).align, kind: 0 },
             Tk::Prim if ty == t::STR => Layout { size: 0, align: 1, kind: 0 },
             Tk::Dyn(..) => Layout { size: 0, align: 1, kind: 0 },
-            // A field with the opaque type of an alias: the fn that defines it was checked before all others.
-            Tk::Proj(it, a) if self.opaque(it) && self.atys[it as usize].hid != 0 && !self.definers.lock().unwrap().is_empty() => { let r = self.reveal(it, a); let l = self.layout(r); x = self.lx(r); l }
+            // A field with the opaque type of an alias: the fn that defines it was checked before all others, or is one of another crate.
+            Tk::Proj(it, a) if self.opaque(it) && (it < self.base.atys || self.atys[it as usize].hid != 0 && !self.definers.lock().unwrap().is_empty()) => { let r = self.reveal(it, a); let l = self.layout(r); x = self.lx(r); l }
             _ => fail(0, "type has no size"),
         };
         if x.niche.is_some() || x.un || x.enc.kind != 0 || x.enc.one != NONE { self.lxi.publish(i, self.lxs.extend(&[x.keep()]) + 1); }
