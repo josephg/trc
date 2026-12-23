@@ -1849,7 +1849,7 @@ impl<'g> Fx<'g> {
         let im = g.timpls[(f.tr & !IMPLF) as usize];
         let tf = &g.fns[di(g.names.get(TROWN | im.tr, f.name).val)];
         let bad = |m: &str| fail(f.sig - 1, format!("method `{}` {m}", g.name(f.name)));
-        if g.feat(crate::mac::UNBOXED) && g.rust_call(tf.sig) != g.rust_call(f.sig) { bad("has an incompatible type for trait: only one of them is `extern \"rust-call\"`"); }
+        if g.feat(crate::mac::UNBOXED) && !f.derived() && g.rust_call(tf.sig) != g.rust_call(f.sig) { bad("has an incompatible type for trait: only one of them is `extern \"rust-call\"`"); }
         if tf.np - tf.nig != f.np - f.nig { bad("has the wrong number of type parameters for its trait"); }
         if tf.anon != f.anon { bad("has an incompatible signature for its trait: one of them has `impl Trait` where the other has a type parameter"); }
         if (tf.gt | f.gt) & GC != 0 && self.cpars(tf.gt, tf.module) != self.cpars(f.gt, f.module) { bad("has an incompatible generic parameter for its trait"); }

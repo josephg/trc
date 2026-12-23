@@ -1422,7 +1422,7 @@ fn intrinsics(g: &G) {
         if m == NONE { continue; }
         let t = g.names.get(m, x.name).val;
         // Its types say more here: see `intr::TWIN`.
-        if dk(t) == d::FN && g.fns[di(t)].body != 0 && !g.in_core(x.module) && crate::inside() { (x.intr, x.import) = (intr::TWIN, attr::OWN | di(t) as u32); continue; }
+        if dk(t) == d::FN && g.fns[di(t)].body != 0 && !g.in_core(x.module) && crate::inside() { (x.intr, x.import, x.konst) = (intr::TWIN, attr::OWN | di(t) as u32, g.fns[di(t)].konst); continue; }
         if dk(t) == d::FN && g.fns[di(t)].body != 0 { g.names.at(x.module, x.name).mean(1, t); }
     }
 }
