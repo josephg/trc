@@ -200,6 +200,8 @@ pub mod intr { pub const SIZE: u8 = 1; pub const ALIGN: u8 = 2; pub const NEEDS_
     pub const WADD: u8 = 44; pub const WMUL: u8 = 46; pub const UADD: u8 = 47; pub const UMUL: u8 = 49; pub const OFFSET: u8 = 50; pub const ELEM: u8 = 51; pub const READ: u8 = 52; pub const TYPE_NAME: u8 = 53; pub const DISCR: u8 = 54; pub const OFLOW: u8 = 55; pub const UB: u8 = 56; /* `Location::caller`; `panic::locate`, which the linker makes; `panic::stop`: the end */ pub const CALLER: u8 = 245; pub const LOCATE: u8 = 246; pub const STOP: u8 = 247; pub const PANICF: u8 = 253; /** `unwind_::attempt`, which the linker makes. The number of `NAME`, which no fn has. */ pub const TRY: u8 = 236; pub const BEGIN: u8 = 235; pub const ENDS: u8 = 234;
     /// Only for lib/intrins.rs: is a constant being computed (by `SIZEOF`); the number of a variant.
     pub const CONSTS: u8 = 239; pub const NUMBER: u8 = 238; /* `write_box_via_move`: `import` is the fn with its body */ pub const TWIN: u8 = 237;
+    // `NonNull` and `Unique` of the real core, structs of one word: the word passes on, is read behind a reference, moves by so many elements, is compared.
+    pub const WORD: u8 = 60; pub const WORDAT: u8 = 61; pub const WORDADD: u8 = 62; pub const WORDEQ: u8 = 63;
     // Not known, but looked at: `ord_lint`, those of `core::intrinsics` that only programs with a feature may name.
     pub const OLOAD: u8 = 240; pub const OSTORE: u8 = 241; pub const OCAS: u8 = 242; pub const OUPDATE: u8 = 243; pub const OFENCE: u8 = 244; pub const OTHER: u8 = 254;
     pub const PER: u8 = 250; pub const FIXED: u8 = 251; /* only in `SIZEOF`: the size of a value is `PER` times the length, plus `FIXED` */
@@ -355,6 +357,9 @@ pub struct G {
     pub packed: AtomicBool,
     /// Has this crate an `extern crate alloc`? Only then does it know the name.
     pub alloc: AtomicBool,
+    /// And std?
+    pub std: AtomicBool,
+    pub unseen: Phase<Unseen>,
     /// Is there a union in this crate?
     pub unions: AtomicBool,
     /// Where the `default` items of this crate are: of fns `sig`, of consts `tok`, of types the token behind the name.
@@ -566,6 +571,9 @@ pub const HEAD: u32 = 1 << 28;
 pub const SCOPE: u32 = 1 << 29;
 /// `EXT | name` in the root of a crate: what the crate calls another one. `$crate` has a symbol of its own for each crate, defined in module 0.
 pub const EXT: u32 = 1 << 30;
+/// What a crate with `#![no_std]` does not see: the name `std`, and the inherent methods in crates with these roots.
+#[derive(Clone, Copy)]
+pub struct Unseen { pub name: bool, pub alloc: u32, pub std: u32 }
 /// `G::head` of a type parameter: impls for every type.
 pub const ANY: u32 = 1 << 25 | 8;
 impl Names {
@@ -735,6 +743,16 @@ impl G {
     /// Neither a parameter nor a closure occurs in it: the layout can be computed while bodies are checked.
     #[inline]
     pub fn plain(&self, t: Ty) -> bool { self.gp(t & BASE) & 65 == 0 }
+    /// Forgets what the walk of tokens `l` has put into lists: they are lexed again and will be elsewhere.
+    /// Only that walk (`Collect` without `x`) sees a wrong cut. All else it finds is in its `Chunk`s, which are thrown away: names, exports, `#[path]`, the files of `mod x;`.
+    /// Those are read, and `files.late`, `files.dirs`, `vispaths`, `bare`, `exports` are filled, once the cuts are right; `lifes`, `lifeq`, `lates`, `noisy`, `dynuse` come from
+    /// later passes. Flags (`unions`, `packed`, `syms.macs`) may be set for nothing: they only make us look. A file of `mod x;` goes the same way, one out of a macro or of
+    /// `include!` is never cut.
+    #[cold]
+    pub fn unnote(&self, l: std::ops::Range<u32>) {
+        self.dflts.lock().unwrap().retain(|q| !l.contains(q)); self.tests.lock().unwrap().retain(|x| !l.contains(&x.0)); self.libs.lock().unwrap().retain(|x| !l.contains(&x.0));
+        self.mac.needs.lock().unwrap().retain(|x| !l.contains(&x.0));
+    }
     /// Does an associated type occur in this (global) type?
     #[inline]
     pub fn hasj(&self, t: Ty) -> bool { self.gp(t & BASE) & 32 != 0 }
@@ -2218,7 +2236,7 @@ impl G {
         p.into()
     }
     /// The crate that has the name `sym` in the crate of module `m`: what `::sym` is there.
-    pub fn outside(&self, m: u32, sym: u32) -> Def { match self.names.get(self.crate_of(m), EXT | sym).ty { 0 if sym == crate::lex::s::ALLOC && !self.alloc.load(Relaxed) && self.crate_of(m) == *self.root => 0, 0 => self.names.get(0, sym).ty, r => r } }
+    pub fn outside(&self, m: u32, sym: u32) -> Def { match self.names.get(self.crate_of(m), EXT | sym).ty { 0 if sym == crate::lex::s::STD && self.unseen.name && self.crate_of(m) == *self.root => 0, 0 if sym == crate::lex::s::ALLOC && !self.alloc.load(Relaxed) && self.crate_of(m) == *self.root => 0, 0 => self.names.get(0, sym).ty, r => r } }
     /// The root of the crate of module `m` if that is of edition 2015.
     #[inline]
     pub fn root15(&self, m: u32) -> Option<u32> { if self.e15.1 { self.root15_(m) } else { None } }
@@ -2325,13 +2343,13 @@ impl Above {
         let l = AUTO.with(|l| { let mut l = l.borrow_mut(); let r = (l.len(), first && l.contains(&(tr, t))); l.push((tr, t)); r });
         let up = Above; // before `fail`, which may unwind
         // The type may be too long to print.
-        if l.1 || l.0 > g.mac.limit.load(Relaxed).min(1000) as usize && Above::deep(g) { fail(0, format!("overflow evaluating the requirement `_: {}`", g.name(g.traits[tr as usize].name))); }
+        if l.1 || l.0 > g.limits().min(1000) as usize && Above::deep(g) { fail(0, format!("overflow evaluating the requirement `_: {}`", g.name(g.traits[tr as usize].name))); }
         up
     }
     /// What an async block holds, and what is behind an opaque type, does not count as a step.
     #[cold]
     fn deep(g: &G) -> bool {
-        AUTO.with(|l| { let l = l.borrow(); l.len() > 1000 || l.iter().filter(|x| mods(x.1) != 0 || g.coro(x.1).is_none() && !matches!(g.tys[x.1 as usize], Tk::Proj(it, _) if g.opaque(it))).count() > g.mac.limit.load(Relaxed) as usize })
+        AUTO.with(|l| { let l = l.borrow(); l.len() > 1000 || l.iter().filter(|x| mods(x.1) != 0 || g.coro(x.1).is_none() && !matches!(g.tys[x.1 as usize], Tk::Proj(it, _) if g.opaque(it))).count() > g.limits() as usize })
     }
 }
 impl Drop for Above { fn drop(&mut self) { AUTO.with(|l| { l.borrow_mut().pop(); }); } }

@@ -4057,7 +4057,18 @@ impl<'g> Fx<'g> {
         (m != 0 && g.fns[di(m)].np == 0).then_some(di(m))
     }
     /// What inherent impls of core on type `ty`, which is not nominal, are entered under, if one has `name`.
-    pub(super) fn own_prim(&self, ty: Ty, name: u32) -> Ty { if self.g.patsym.raw_get(name) & 2 == 0 { NONE } else { self.own_prim1(ty, name) } }
+    pub(super) fn own_prim(&self, ty: Ty, name: u32) -> Ty { if self.g.patsym.raw_get(name) & 2 == 0 { NONE } else { match self.own_prim1(ty, name) { o if o != NONE && self.g.unseen.name && self.unseen(o, name) => NONE, o => o } } }
+    /// Is what `o` has as `name` of a crate that this one, with `#![no_std]`, does not see?
+    #[cold]
+    fn unseen(&self, o: Ty, name: u32) -> bool {
+        let (g, u) = (self.g, *self.g.unseen);
+        let far = |x: Def| { let r = g.crate_of(match dk(x) { d::FN => g.fns[di(x)].module, d::CONST => g.consts[di(x)].module, _ => return false }); r == u.alloc || r == u.std };
+        let x = self.assoc(o, name);
+        if !g.own(self.p) { return false; }
+        if dk(x) != d::CANDS { return far(x); }
+        let mut c = di(x);
+        loop { let y = g.cands[c]; if !far(y.def) { return false; } if y.next == 0 { return true; } c = y.next as usize - 1; }
+    }
     #[cold]
     #[inline(never)]
     fn own_prim1(&self, ty: Ty, name: u32) -> Ty { let o = if mods(ty) != 0 { match self.der(ty).0 { CPTR => t::PARAM0, MPTR => t::PARAM0 + 1, _ => return NONE } } else if ty < t::NPRIM { ty } else { match self.lk(ty) { Lt::Slice(_) => t::NEVER, Lt::Array(..) => t::UNIT, Lt::Dyn(d, _) => self.g.dyn_owner(d), _ => return NONE } }; if !(is_int(ty) && matches!(name, s::WADD | s::WSUB | s::WMUL | s::WNEG)) && self.assoc(o, name) != 0 { o } else { NONE } }
@@ -4198,7 +4209,7 @@ impl<'g> Fx<'g> {
                 self.targs = l;
             }
             if self.t() != k::PATH {
-                if dk(cur) == d::TYPE { let ty = di(cur) as u32; if ty < t::NPRIM { if is_int(ty) && (t >> 6 == s::MIN || t >> 6 == s::MAX) { return P::MinMax(ty, t >> 6 == s::MAX); } if self.has_builtin(ty, t >> 6) { return P::Method(ty, t >> 6); } } let mut r = self.g.names.get(TYOWN | ty, t >> 6).val; if dk(r) == d::CANDS { r = self.pick(r, self.pty, self.p - 1); } else if self.pty != NONE && r != 0 && !self.of_pty(r) { r = 0; }
+                if dk(cur) == d::TYPE { let ty = di(cur) as u32; if ty < t::NPRIM { if is_int(ty) && (t >> 6 == s::MIN || t >> 6 == s::MAX) { return P::MinMax(ty, t >> 6 == s::MAX); } if self.has_builtin(ty, t >> 6) { return P::Method(ty, t >> 6); } } let mut r = self.g.names.get(TYOWN | ty, t >> 6).val; if self.g.unseen.name && r != 0 && ty < t::NPRIM && self.unseen(ty, t >> 6) { r = 0; } if dk(r) == d::CANDS { r = self.pick(r, self.pty, self.p - 1); } else if self.pty != NONE && r != 0 && !self.of_pty(r) { r = 0; }
                     let hid = r != 0 && !self.usable(r);
                     if hid { r = 0; }
                     if r == 0 && self.g.tsym.raw_get(t >> 6) != 0 {

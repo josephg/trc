@@ -197,6 +197,7 @@ impl<'g> Fx<'g> {
         let (a, b) = (self.sh(l.ty()), self.sh(r.ty()));
         if mods(a) != 0 && self.der(a).0 > MUTREF && self.cls(a) != Cls::Scalar { self.must(a, b); return self.fat_cmp(o, l, r); }
         if self.prim(a) && self.prim(b) || self.cmp_tag(o, a) && self.cmp_tag(o, b) { self.must(a, b); if a >= t::NPRIM && a & LOCAL == 0 { (l, r) = (self.glance(l), self.glance(r)); } if self.wide(a) { return E::new(t::BOOL, S(self.wcmp(o, l, r))); } let (x, y) = (self.s(l), self.s(r)); return E::new(t::BOOL, S(self.bin(o, self.sh(a), x, y))); }
+        if matches!(o, op::EQ | op::NE) && !self.kctx { if let (Some(p), Some(_)) = (self.word_of(a), self.word_of(b)) { self.must(a, b); let (S(x), S(y)) = (self.addr_of(l), self.addr_of(r)) else { unreachable!() }; let (x, y) = (self.load(p, x, 0), self.load(p, y, 0)); return E::new(t::BOOL, S(self.bin(o, p, x, y))); } }
         // `[T; N]`, until core has impls for it.
         if mods(a) == 0 && mods(b) == 0 { if let (Lt::Array(x, n), Lt::Array(y, m)) = (self.lk(a), self.lk(b)) { if self.same_len(n, m) { let (S(p), S(q)) = (self.addr_of(l), self.addr_of(r)) else { unreachable!() }; if self.incl { self.note_all(p, 0, a); self.note_all(q, 0, b); } let n = self.len_val(n); let (x, y) = (self.mkslice(x), self.mkslice(y)); return self.cmp_places(o, E::new(x, F(p, n)), E::new(y, F(q, n))); } } }
         let base = self.args.len();
@@ -277,7 +278,7 @@ impl<'g> Fx<'g> {
         loop {
             let t = self.sh(e.ty());
             steps += 1;
-            if steps > self.g.mac.limit.load(std::sync::atomic::Ordering::Relaxed) { let m = format!("reached the recursion limit while auto-dereferencing `{}`", self.tn(t)); self.err(m); }
+            if steps > self.g.limit() { let m = format!("reached the recursion limit while auto-dereferencing `{}`", self.tn(t)); self.err(m); }
             if mods(t) != 0 && self.der(t).0 == REF { shared = true; }
             let next = if mods(t) == 0 { self.over_deref(e) } else if self.der(t).0 <= MUTREF { Some(self.deref(e)) } else { None };
             // What was tried in vain leaves no calls.

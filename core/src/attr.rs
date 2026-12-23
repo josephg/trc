@@ -44,6 +44,13 @@ const KNOWN: &[&str] = &["alloc_error_handler", "cfg_accessible", "cfg_eval", "c
 /// Features that change what a program means without another syntax. All others are accepted: where they matter, what they allow is an error.
 const FEATURES: &[&str] = &["never_type_fallback", "no_core", "ref_pat_eat_one_layer_2024", "ref_pat_eat_one_layer_2024_structural"];
 
+/// Is the attribute at `p` one of those `#![..]` at the start of the crate?
+#[cold]
+fn on_top(g: &G, p: u32) -> bool {
+    let mut q = g.mac.top.load(Relaxed);
+    while q < p && g.tok(q) == k::HASH && g.tok(q + 1) == k::BANG { q += 3 + (g.tok(q + 2) >> 6); if p < q { return true; } }
+    false
+}
 /// The attribute at `p`, which ends before `end`, and to which something stays that no `cfg` cut out.
 #[cold]
 #[inline(never)]
@@ -94,13 +101,23 @@ pub fn other(g: &G, p: u32, end: u32, r: &mut u32) {
         "link" => link(g, p, end),
         // `opts` has read them.
         "crate_type" | "crate_name" => { value(g, p, end); }
+        // For the crate only where it starts. Anywhere else they do nothing, but must be right, as with rustc; that may also be in what a wrong cut takes for a module.
         "recursion_limit" => {
             let v = value(g, p, end);
-            match std::str::from_utf8(&str_bytes(g.lit(v), 0)).ok().and_then(|x| x.parse().ok()) { Some(n) => g.mac.limit.store(n, Relaxed), None => fail(p, "`limit` must be a non-negative integer") }
+            match std::str::from_utf8(&str_bytes(g.lit(v), 0)).ok().and_then(|x| x.parse().ok()) { Some(n) => if on_top(g, p) { g.mac.limit.store(n, Relaxed); }, None => fail(p, "`limit` must be a non-negative integer") }
         }
         "feature" => {
             if g.tok(p + 1) & 63 != k::LP { fail(p, "malformed `feature` attribute input"); }
-            for q in p + 2..end - 1 { let t = g.tok(q); if t & 63 == k::IDENT { let n = g.name(t >> 6); g.mac.named.lock().unwrap().push(t >> 6); if let Some(f) = crate::mac::FEATS.iter().find(|x| x.0 == n) { g.mac.feats.fetch_or(f.1, Relaxed); } if FEATURES.contains(&n) && !lib { fail(q, format!("unsupported feature `{n}`")); } } else if t != k::COMMA { fail(q, "malformed `feature` attribute input"); } }
+            let on = on_top(g, p);
+            for q in p + 2..end - 1 {
+                let t = g.tok(q);
+                if (q - p) % 2 != 0 { if t != k::COMMA { fail(q, "malformed `feature` attribute input"); } continue; }
+                if t & 63 != k::IDENT { fail(q, "malformed `feature` attribute input"); }
+                if !on { continue; }
+                let n = g.name(t >> 6); g.mac.named.lock().unwrap().push(t >> 6);
+                if let Some(f) = crate::mac::FEATS.iter().find(|x| x.0 == n) { g.mac.feats.fetch_or(f.1, Relaxed); }
+                if FEATURES.contains(&n) && !lib { fail(q, format!("unsupported feature `{n}`")); }
+            }
         }
         "no_std" | "no_core" if n == "no_std" || lib => { g.mac.feats.fetch_or(crate::mac::NOSTD, Relaxed); }
         // The one named `prelude`, see `prelude_of`.

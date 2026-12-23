@@ -97,6 +97,7 @@ fn walk1(g: &G, p: u32, end: u32, start: u8, force: Vec<u32>) -> Vec<Chunk> {
     let mut bare = false;
     c.o = Piece::new((end - p) as usize / 128);
     if start != MIDDLE {
+        if start == CRATE { g.mac.top.store(p, Relaxed); }
         let r;
         (c.p, r) = inner(g, p);
         if r & OFF != 0 { return vec![Chunk { end: UP, off: true, pieces: vec![Piece::default()], ..Default::default() }]; }
@@ -517,6 +518,7 @@ impl<'g> Collect<'g> {
         let name = if self.eat(kw(s::AS)) { if self.eat(kw(s::UNDERSCORE)) { s::UNDERSCORE } else { self.ident() } } else if own { fail(tk, "`extern crate self;` requires renaming") } else { sym };
         self.want(k::SEMI, "`;`");
         if sym == s::ALLOC { g.alloc.store(true, std::sync::atomic::Ordering::Relaxed); }
+        if sym == s::STD { g.std.store(true, std::sync::atomic::Ordering::Relaxed); }
         // What there is of the library needs no crate yet.
         if !own && matches!(g.name(sym), "core" | "std" | "alloc") && g.outside(*g.root, sym) == 0 {
             if name != sym && name != s::UNDERSCORE { fail(tk, "unsupported: another name for a crate of the library"); }
@@ -1278,6 +1280,17 @@ pub fn is_final(g: &G, sig: u32) -> bool {
     while matches!(g.tok(q - 1) & 63, k::STR) || matches!(g.tok(q - 1), x if x == kw(s::EXTERN) || x == kw(s::UNSAFE)) { q -= 1; }
     g.tok(q - 1) == kw(s::FINAL)
 }
+/// `#![no_std]`, on the real library: what is of alloc and std is out of reach unless something here names them, or a crate that this one uses has them.
+#[cold]
+fn no_std(g: &G) {
+    let root = |sym| di(g.names.get(0, sym).ty) as u32;
+    let (alloc, std) = (root(s::ALLOC), root(s::STD));
+    if std == 0 || std == g.core.0 || !g.feat(crate::mac::NOSTD) || g.std.load(std::sync::atomic::Ordering::Relaxed) { return; }
+    let n = g.crates.len() - 1;
+    let k = g.crates.iter().position(|c| c.root == std).unwrap();
+    let used = g.crates[k + 1..n].iter().any(|c| c.feats & crate::mac::NOSTD == 0);
+    *g.unseen.get_mut() = Unseen { name: true, alloc: if g.alloc.load(std::sync::atomic::Ordering::Relaxed) || k + 1 < n { NONE } else { alloc }, std: if used { NONE } else { std } };
+}
 /// Is fn `f` of the library, with a method of that name in a trait, one that this program needs a feature for which it does not have?
 #[cold]
 #[inline(never)]
@@ -1359,7 +1372,7 @@ pub fn collect(g: &G, mut chunks: Vec<Chunk>, threads: usize) {
     let mut list = vec![];
     for (i, c) in chunks.into_iter().enumerate() { for p in c.pieces { let h = p.hole.is_some(); list.push((i, p)); if h { list.extend(filled.next().unwrap().into_iter().map(|p| (own, p))); } } }
     let mut late = enter(g, &list, &mods, threads);
-    if crate::inside() || g.feat(crate::mac::NOSTD) { crate::prelude_of(g, &g.crates.last().unwrap().edition); }
+    if crate::inside() || g.feat(crate::mac::NOSTD) { crate::prelude_of(g, &g.crates.last().unwrap().edition); if !crate::inside() { no_std(g); } }
     crate::subt(" enter");
     // Imports, and what waits for macros by path, which in turn may make items and imports.
     let mut im = imports::Imports::default();
