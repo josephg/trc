@@ -417,7 +417,7 @@ impl<'g> Fx<'g> {
     #[inline(never)]
     fn around(&self, mut m: u32, sym: u32, ns: usize) -> Def {
         while self.g.modules[m as usize].block { m = self.g.modules[m as usize].parent; let r = self.lookup(m, sym, ns); if r != 0 { return r; } }
-        if ns == 0 && self.g.crates.len() > 2 { let r = self.g.other_crate(m, sym); if r != 0 { return r; } }
+        if ns == 0 && *self.g.others { let r = self.g.other_crate(m, sym); if r != 0 { return r; } }
         if *self.g.prel == 0 { return 0; }
         // The one of std is globs of globs.
         let p = self.g.prel_in(m);
@@ -6156,6 +6156,7 @@ impl<'g> Fx<'g> {
         let ty = self.alias_ty(a);
         let np = { let x = &self.g.aliases[a]; if x.lt != 0 { self.lf |= 1; } x.np };
         if np == 0 && l.is_empty() { if self.inbody && *self.g.adtb { self.wf(ty, tk); } return ty; }
+        if a < self.g.base.aliases as usize && !self.inbody && self.g.asks(ty) { self.g.wfs.store(true, std::sync::atomic::Ordering::Relaxed); }
         if l.len() < np as usize && !(open && l.is_empty()) { let x = self.g.aliases.at(a); self.defaults(x.gt, x.module, None, &mut l); }
         if l.len() != np as usize && !(open && l.is_empty()) { fail(tk, format!("this type alias takes {np} generic arguments but {} were supplied", l.len())); }
         if self.deferred { return t::UNIT; }

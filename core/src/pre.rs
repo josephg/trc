@@ -43,6 +43,8 @@ pub struct Old {
     pub nsym: u32,
     /// See `G::declared`, and what of `G::exports` these declarations name; what is found of both for an image being made.
     pub decls: Vec<(u32, u32)>, pub named: Vec<(u32, u32)>, pub found: Mutex<[Vec<(u32, u32)>; 2]>,
+    /// Of the real std, in order: a name that leads to what needs drop, and one of a module that has it.
+    pub leads: Vec<(u32, u32)>,
     /// The modules up to here are library: those of the images with code and of what is below them. All of them while an image is made.
     pub modules: u32,
     packed: Mutex<([Vec<u32>; 4], Vec<u64>, Vec<(u32, u32, u32)>)>,

@@ -192,7 +192,7 @@ impl Imports {
         }
         // Only in a module with several globs can they clash.
         let mut last = ((NONE, 0), 0);
-        for i in 0..if self.several || g.crates.len() > 2 && (0..g.globs.len()).any(|i| g.globs[i].next != 0) { g.imports.len() } else { 0 } {
+        for i in 0..if self.several || *g.others && (0..g.globs.len()).any(|i| g.globs[i].next != 0) { g.imports.len() } else { 0 } {
             let im = &g.imports[i];
             if im.flags & GLOB != 0 || im.up == 0 { continue; }
             if last.0 != (im.module, im.up) { last = ((im.module, im.up), path(g, im.module, im.up, false)); }
