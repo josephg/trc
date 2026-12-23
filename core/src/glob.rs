@@ -1308,7 +1308,7 @@ impl G {
     pub fn fn_ptr_trait(&self, tr: u32) -> bool { self.traits[tr as usize].lang == La::FNPTR as u8 + 1 }
     /// Does auto trait `tr` hold for `t`, given `env`? 0 no, 1 not known yet, 2 yes. An impl for the type constructor decides; without one, it is what
     /// all that a value holds has. `caps`: captures of a closure in the body being read. `seen`: goals around this one, or found to hold. One that comes up again holds.
-    pub fn auto(&self, tr: u32, t: Ty, env: &[Bound], caps: &dyn Fn(u32) -> Option<Vec<Ty>>, seen: &mut Vec<(u32, Ty)>) -> u8 {
+    pub fn auto(&self, tr: u32, t: Ty, env: &[Bound], caps: &dyn Fn(Ty) -> Option<Vec<Ty>>, seen: &mut Vec<(u32, Ty)>) -> u8 {
         if let Some(l) = self.innate(tr) { return if l != La::TUPLE || t & LOCAL == 0 && mods(t) == 0 && (t == t::UNIT || matches!(self.tys[t as usize], Tk::Tuple(..))) || env.iter().any(|b| (b.tr, b.args) == (tr, t)) { 2 } else { 0 }; }
         if t & LOCAL != 0 { return 1; }
         if seen.contains(&(tr, t)) || env.iter().any(|b| (b.tr, b.args) == (tr, t)) { return 2; }
@@ -1323,7 +1323,7 @@ impl G {
         if r == 0 { seen.truncate(n); }
         r
     }
-    fn auto1(&self, tr: u32, t: Ty, env: &[Bound], caps: &dyn Fn(u32) -> Option<Vec<Ty>>, seen: &mut Vec<(u32, Ty)>) -> u8 {
+    fn auto1(&self, tr: u32, t: Ty, env: &[Bound], caps: &dyn Fn(Ty) -> Option<Vec<Ty>>, seen: &mut Vec<(u32, Ty)>) -> u8 {
         if self.fn_ptr_trait(tr) { return matches!(self.tys[(t & BASE) as usize], Tk::FnPtr(_) if mods(t) == 0) as u8 * 2; }
         let h = self.head(t);
         for h in [h, ANY] {
@@ -1351,15 +1351,17 @@ impl G {
             Tk::Prim | Tk::Val(..) | Tk::FnDef(..) | Tk::FnPtr(_) => 2,
             // An opaque type has those of the type it is, which is known after all bodies.
             Tk::Proj(it, a) if self.opaque(it) => if shown() { self.auto(tr, self.reveal(it, a), env, caps, seen) } else { GRANTED.set(true); 2 },
-            Tk::Ptr(_) | Tk::Param(_) | Tk::Proj(..) => 0,
+            // What its trait says of it.
+            Tk::Proj(it, a) => { let x = &self.atys[it as usize]; let (a, own) = self.own_split(it, a); let mut l = self.trargs(x.tr, &a).to_vec(); if own != t::UNIT { l.extend(self.tuple_of(own)); } self.bounds.slice(x.b0 as usize, x.nb as usize).iter().any(|b| b.tr == tr && self.subst(b.args, &l) == t) as u8 * 2 }
+            Tk::Ptr(_) | Tk::Param(_) => 0,
             Tk::Array(e, _) | Tk::Slice(e) => all(&[e]),
             Tk::Dyn(..) => self.dyn_bounds(t).contains(&Bound { tr, args: t }) as u8 * 2,
             Tk::Tuple(a, n) => all(self.tylist.slice(a as usize, n as usize)),
             Tk::App(d, a, n) if d == self.lang[La::PHANTOM as usize] => all(self.tylist.slice(a as usize, n as usize)),
             Tk::Closure(c, _) if tr == self.lang[La::UNPIN as usize] && self.clos[c as usize].kind == CORO => 0,
             // The captures are a tuple in rustc: one step more.
-            Tk::Closure(c, a) => { let _up = Above::new(self, tr, NONE, false); match caps(c) { Some(l) => all(&l), None => { let c = &self.clos[c as usize]; let a = self.tuple_of(a); let l = |a: u32, n: u32| self.tylist.slice(a as usize, n as usize); all(&l(c.real, if c.kind == CORO { c.st } else { c.ncaps }).iter().chain(l(c.inner.0, c.inner.1)).map(|t| self.subst(*t, a)).collect::<Vec<_>>()) } } },
-            Tk::Struct(_) | Tk::Enum(_) | Tk::App(..) => all(&self.all_fields(t).iter().map(|x| x.2).collect::<Vec<_>>()),
+            Tk::Closure(c, a) => { let _up = Above::new(self, tr, NONE, false); match caps(t) { Some(l) => all(&l), None => { let c = &self.clos[c as usize]; let a = self.tuple_of(a); let l = |a: u32, n: u32| self.tylist.slice(a as usize, n as usize); all(&l(c.real, if c.kind == CORO { c.st } else { c.ncaps }).iter().chain(l(c.inner.0, c.inner.1)).map(|t| self.subst(*t, a)).collect::<Vec<_>>()) } } },
+            Tk::Struct(_) | Tk::Enum(_) | Tk::App(..) => match caps(t) { Some(l) => all(&l), None => all(&self.all_fields(t).iter().map(|x| x.2).collect::<Vec<_>>()) },
         }
     }
     /// The error where `t: tr` does not hold.

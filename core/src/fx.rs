@@ -290,6 +290,8 @@ pub struct Fx<'g> {
     hid: Vec<(u32, Ty)>, hidt: Vec<(u32, Ty)>, hiding: bool, bare: bool, // see `uncover`
     /// Is there an opaque type in this body? The fn whose signature is read, and its last one, + 1.
     pub opqs: bool, chain: (u32, u32),
+    /// The fields of types that hold closures of this body, and the types whose fields `auto` would have needed: see `auto_in`.
+    held: Vec<(Ty, Vec<Ty>)>, unheld: std::cell::RefCell<Vec<Ty>>,
     /// Of an operand that `apart` reads: 1 a place behind a pointer in a constant is to be left as its address, 2 it was one.
     bhd: u8,
     seenp: Vec<Ty>, // opaque associated types whose bounds are in `env`
@@ -355,7 +357,7 @@ impl<'g> Fx<'g> {
     pub fn new(g: &'g G) -> Self {
         Fx { g, cut: (0, NOREF), low: crate::par::low(0), tail: 0, p: 0, st: 0, macs: !g.side.is_null(), sited: if *g.mac.decls { crate::load::X0 } else { NONE }, home: NONE, up: Default::default(), x: Box::new(X::new(g)), hy: Default::default(), module: 0, self_ty: NONE, b: Body::default(), ret: 0, lt: Default::default(), ltps: Default::default(), kept: vec![], ltl: vec![], vars: vec![], scope: vec![0; *g.nsym + 1], undo: vec![], pls: vec![], loopstack: vec![], cx: vec![], args: vec![],
             cur: u32::MAX, asked: Default::default(), fatv: vec![], rems: (vec![], false), wide: false, thunk: false, relaxes: false, openp: 0, mrlx: None, pk: false, jl: vec![(0, 0)], astuple: false, unal: vec![], argof: 0, argat: 0, kpath: (0, 0), reps: vec![], cargs: false,
-            impls: 0, hid: vec![], hidt: vec![], hiding: false, bare: false, opqs: false, chain: (0, 0), apb: vec![],
+            impls: 0, hid: vec![], hidt: vec![], hiding: false, bare: false, opqs: false, chain: (0, 0), held: vec![], unheld: Default::default(), apb: vec![],
             iconsts: vec![], early: vec![], roots: vec![], cpin: vec![], cmut: false, marks: vec![], cold: NONE, pn: vec![], pfi: 0,
             chk: vec![], eqp: NONE, uns: false, rawp: NONE, uasg: 0, ltat: 0, lits: vec![], neg: NONE, own: NONE, owna: 0,
             inbody: false, holes: false, trown: NONE, kb: (0, 0), pl: 0, wh: 0, supq: 0, scand: 0, spec: false,
@@ -481,7 +483,7 @@ impl<'g> Fx<'g> {
         // Bodies of core may have used `d` before one of a crate that does not.
         let used = std::mem::replace(&mut self.bdr, *self.g.mayd);
         self.dr = self.bdr;
-        self.opqs = false; self.ufld = (0, vec![]); self.hid.clear(); self.hidt.clear();
+        self.held.clear(); self.opqs = false; self.ufld = (0, vec![]); self.hid.clear(); self.hidt.clear();
         self.cur = u32::MAX; self.asked.get_mut().clear(); self.pn.clear(); self.chk.clear(); self.iconsts.clear(); self.roots.clear(); self.early.clear(); self.cmut = false; self.marks.clear(); self.cold = NONE;
         self.pk = self.g.packed.load(std::sync::atomic::Ordering::Relaxed); if self.pk { self.unal.clear(); }
         self.d.el.0 = NOREF; if self.dr || used { self.reset_drops(); }
@@ -1635,7 +1637,31 @@ impl<'g> Fx<'g> {
         // Of other types it is known early that they are none.
         if self.g.fn_ptr_trait(tr) && t & LOCAL != 0 { let t = self.sh(t); if t & LOCAL != 0 { return if mods(t) != 0 { 0 } else { match self.lk(t) { Lt::Var => 1, Lt::FnPtr(_) => 2, _ => 0 } }; } }
         let t = self.norm(t, false);
-        self.g.auto(tr, t, &self.env, &|c| self.pclos.binary_search_by_key(&c, |x| x.id).ok().map(|i| self.pclos[i].real.iter().map(|t| self.norm(*t, false)).collect()), &mut vec![])
+        let list = |l: &[Ty]| l.iter().map(|t| self.norm(*t, false)).collect();
+        let parts = |t: Ty| if self.pclos.is_empty() { None } else if let Tk::Closure(c, _) = self.g.tys[t as usize] { self.pclos.binary_search_by_key(&c, |x| x.id).ok().map(|i| list(&self.pclos[i].real)) }
+            else if self.g.plain(t) { None } else if let Some(x) = self.held.iter().find(|x| x.0 == t) { Some(list(&x.1)) } else { self.unheld.borrow_mut().push(t); Some(vec![LOCAL]) };
+        self.g.auto(tr, t, &self.env, &parts, &mut vec![])
+    }
+    /// The same; finds the fields of types with a closure of this body in them, which `G` does not know yet: they may name what it returns.
+    fn auto_in(&mut self, tr: u32, t: Ty) -> u8 {
+        loop {
+            self.unheld.get_mut().clear();
+            let r = self.auto(tr, t);
+            let l = std::mem::take(self.unheld.get_mut());
+            if r == 0 || l.is_empty() { return r; }
+            for t in l {
+                if self.held.iter().any(|x| x.0 == t) { continue; }
+                let gv = self.app_args(t);
+                let g = self.g;
+                let a = self.adt_of(t).unwrap();
+                crate::ceval::fields(g, a);
+                let a = &g.adts[a as usize];
+                let vs: Vec<_> = if a.kind != 3 { vec![(a.fields, a.nfields)] } else { (a.variants..a.variants + a.nvariants).map(|v| (g.variants[v as usize].fields, g.variants[v as usize].nfields)).collect() };
+                let mut f = vec![];
+                for (i, n) in vs { for i in i..i + n { f.push(self.inst(g.fields[i as usize].ty, gv)); } }
+                self.held.push((t, f));
+            }
+        }
     }
     /// `G::builtin` with inference variables and parameters: 0 no, 1 maybe, 2 yes.
     pub fn builtin(&self, tr: u32, t: Ty) -> u8 {
@@ -1668,7 +1694,7 @@ impl<'g> Fx<'g> {
         }
         if g.is_auto(tr) {
             GRANTED.set(false);
-            let r = self.auto(tr, a);
+            let r = self.auto_in(tr, a);
             if r == 0 { self.unproved(tr, a, tk); }
             if r == 2 && GRANTED.get() { let env = self.env.iter().map(|b| Bound { tr: b.tr, args: self.norm(b.args, false) }).filter(|b| b.args & LOCAL == 0).collect(); g.leaks.lock().unwrap().push((tk, tr, a, env)); }
             return r == 2;
