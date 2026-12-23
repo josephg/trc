@@ -330,27 +330,45 @@ const fn sticky(x: u128, n: i32) -> u128 { if n == 0 { x } else if n > 127 { (x 
     m = if x >= 2046 { 2047 << 52 } else { m + ((x as u64) << 52) };
     f64::from_bits(if neg { m | 1 << 63 } else { m })
 }
+// `f16` and `f128`, see soft.rs: the routines are those of compiler_builtins.
+macro_rules! soft { ($($n:ident $s:ident ($($a:ident: $t:ident)*) $r:ident)*) => { mod soft_ { unsafe extern "C" { $( pub fn $s($($a: $t),*) -> $r; )* } } $( const fn $n($($a: $t),*) -> $r { unsafe { soft_::$s($($a),*) } } )* } }
+    soft! { h2s __extendhfsf2(a: f16) f32 s2h __truncsfhf2(a: f32) f16 d2h __truncdfhf2(a: f64) f16 h2q __extendhftf2(a: f16) f128 s2q __extendsftf2(a: f32) f128 d2q __extenddftf2(a: f64) f128 q2h __trunctfhf2(a: f128) f16 q2s __trunctfsf2(a: f128) f32 q2d __trunctfdf2(a: f128) f64
+        qmul __multf3(a: f128 b: f128) f128 qdiv __divtf3(a: f128 b: f128) f128 qrem fmodf128(a: f128 b: f128) f128 qadd __addtf3(a: f128 b: f128) f128 qsub __subtf3(a: f128 b: f128) f128
+        i2q __floattitf(a: i128) f128 u2q __floatuntitf(a: u128) f128 q2i128 __fixtfti(a: f128) i128 q2u128 __fixunstfti(a: f128) u128
+        qfma fmaf128(a: f128 b: f128 c: f128) f128 qsqrt sqrtf128(a: f128) f128 qfloor floorf128(a: f128) f128 qceil ceilf128(a: f128) f128 qtrunc truncf128(a: f128) f128 qeven rintf128(a: f128) f128 qround roundf128(a: f128) f128 }
+    // The result is not of the same type everywhere.
+    #[cfg(any(target_arch = "aarch64", target_arch = "wasm32"))] type Cmp = i32; #[cfg(not(any(target_arch = "aarch64", target_arch = "wasm32")))] type Cmp = isize;
+    macro_rules! cmps { ($($n:ident $s:ident $o:tt)*) => { mod cmp_ { unsafe extern "C" { $( pub fn $s(a: f128, b: f128) -> super::Cmp; )* } } $( const fn $n(a: f128, b: f128) -> bool { unsafe { cmp_::$s(a, b) $o 0 } } )* } }
+    cmps! { qeq __eqtf2 == qne __netf2 != qlt __lttf2 < qgt __gttf2 > qle __letf2 <= qge __getf2 >= }
+    // Those out of range get as near as they can, NaN is 0.
+    macro_rules! ints { ($($n:ident $t:ident)*) => { $( const fn $n(a: f128) -> $t { let v = q2i128(a); if v < $t::MIN as i128 { $t::MIN } else if v > $t::MAX as i128 { $t::MAX } else { v as $t } } )* } }
+    ints! { q2i8 i8 q2i16 i16 q2i32 i32 q2i64 i64 q2isize isize q2u8 u8 q2u16 u16 q2u32 u32 q2u64 u64 q2usize usize }
+floats! { floorf128 qfloor f128 ceilf128 qceil f128 truncf128 qtrunc f128 round_ties_even_f128 qeven f128 roundf128 qround f128 }
+#[rustc_intrinsic] pub fn sqrtf128(x: f128) -> f128 { qsqrt(x) } #[rustc_intrinsic] pub const fn fmaf128(a: f128, b: f128, c: f128) -> f128 { qfma(a, b, c) }
+powi! { powif128 f128 }
 trait Real: Copy { fn add(a: Self, b: Self) -> Self; fn sub(a: Self, b: Self) -> Self; fn mul(a: Self, b: Self) -> Self; fn div(a: Self, b: Self) -> Self; fn rem(a: Self, b: Self) -> Self; fn to<I: Copy>(a: Self) -> I; }
 impl<T: Copy> Real for T { default fn add(a: T, b: T) -> T { stop() } default fn sub(a: T, b: T) -> T { stop() } default fn mul(a: T, b: T) -> T { stop() } default fn div(a: T, b: T) -> T { stop() } default fn rem(a: T, b: T) -> T { stop() } default fn to<I: Copy>(a: T) -> I { stop() } }
 /// To an integer of type `Self`.
-trait Whole: Copy { fn f32(x: f32) -> Self; fn f64(x: f64) -> Self; }
-impl<T: Copy> Whole for T { default fn f32(x: f32) -> T { stop() } default fn f64(x: f64) -> T { stop() } }
-macro_rules! whole { ($($t:ident)*) => { $( impl Whole for $t { #[inline] fn f32(x: f32) -> $t { x as $t } #[inline] fn f64(x: f64) -> $t { x as $t } } )* } }
+trait Whole: Copy { fn f32(x: f32) -> Self; fn f64(x: f64) -> Self; fn f16(x: f16) -> Self; fn f128(x: f128) -> Self; }
+impl<T: Copy> Whole for T { default fn f32(x: f32) -> T { stop() } default fn f64(x: f64) -> T { stop() } default fn f16(x: f16) -> T { stop() } default fn f128(x: f128) -> T { stop() } }
+macro_rules! whole { ($($t:ident)*) => { $( impl Whole for $t { #[inline] fn f32(x: f32) -> $t { x as $t } #[inline] fn f64(x: f64) -> $t { x as $t } fn f16(x: f16) -> $t { x as $t } fn f128(x: f128) -> $t { x as $t } } )* } }
 whole! { i8 i16 i32 i64 i128 isize u8 u16 u32 u64 u128 usize }
 macro_rules! real { ($($t:ident)*) => { $( impl Real for $t { #[inline] fn add(a: $t, b: $t) -> $t { a + b } #[inline] fn sub(a: $t, b: $t) -> $t { a - b } #[inline] fn mul(a: $t, b: $t) -> $t { a * b } #[inline] fn div(a: $t, b: $t) -> $t { a / b } #[inline] fn rem(a: $t, b: $t) -> $t { a % b } #[inline] fn to<I: Copy>(a: $t) -> I { <I as Whole>::$t(a) } } )* } }
-real! { f32 f64 }
+real! { f32 f64 f16 f128 }
 macro_rules! arith { ($($n:ident $m:ident $f:ident)*) => { $( #[rustc_intrinsic] #[inline] pub unsafe fn $n<T: Copy>(a: T, b: T) -> T { Real::$f(a, b) } #[rustc_intrinsic] #[inline] pub const fn $m<T: Copy>(a: T, b: T) -> T { Real::$f(a, b) } )* } }
 arith! { fadd_fast fadd_algebraic add fsub_fast fsub_algebraic sub fmul_fast fmul_algebraic mul fdiv_fast fdiv_algebraic div frem_fast frem_algebraic rem }
 #[rustc_intrinsic] #[inline] pub unsafe fn float_to_int_unchecked<Float: Copy, Int: Copy>(value: Float) -> Int { Real::to(value) }
 
-macro_rules! libm { ($($n:ident $s:ident $d:ident)*) => {
-    unsafe extern "C" { $( fn $s(x: f32) -> f32; fn $d(x: f64) -> f64; )* }
+macro_rules! libm { ($($n:ident $s:ident $d:ident $q:ident)*) => {
+    unsafe extern "C" { $( fn $s(x: f32) -> f32; fn $d(x: f64) -> f64; fn $q(x: f128) -> f128; )* }
     trait Libm: Copy { $( fn $n(self) -> Self; )* }
     impl<T: Copy> Libm for T { $( default fn $n(self) -> T { stop() } )* }
     impl Libm for f32 { $( fn $n(self) -> f32 { unsafe { $s(self) } } )* }
     impl Libm for f64 { $( fn $n(self) -> f64 { unsafe { $d(self) } } )* }
+    impl Libm for f16 { $( fn $n(self) -> f16 { unsafe { $s(self as f32) as f16 } } )* }
+    impl Libm for f128 { $( fn $n(self) -> f128 { unsafe { $q(self) } } )* }
 } }
-mod libm_ { use super::stop; libm! { sin sinf sin cos cosf cos exp expf exp exp2 exp2f exp2 log logf log log10 log10f log10 log2 log2f log2 }
+mod libm_ { use super::stop; libm! { sin sinf sin sinf128 cos cosf cos cosf128 exp expf exp expf128 exp2 exp2f exp2 exp2f128 log logf log logf128 log10 log10f log10 log10f128 log2 log2f log2 log2f128 }
     macro_rules! calls { ($($n:ident $m:ident)*) => { $( pub fn $m<T: Copy>(x: T) -> T { Libm::$n(x) } )* } } calls! { sin sin_ cos cos_ exp exp_ exp2 exp2_ log log_ log10 log10_ log2 log2_ } }
 macro_rules! calls { ($($n:ident $m:ident)*) => { $( #[rustc_intrinsic] pub fn $n<T: Copy>(x: T) -> T { libm_::$m(x) } )* } } calls! { sin sin_ cos cos_ exp exp_ exp2 exp2_ log log_ log10 log10_ log2 log2_ }
 

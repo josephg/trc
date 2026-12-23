@@ -380,8 +380,9 @@ impl Fx<'_> {
         let r = self.ror(u, a, n);
         let r = self.recast(r, u, own); self.recast(r, own, ty)
     }
-    fn funary(&mut self, w: u8, ty: Ty, a: Ref) -> Ref {
+    pub(super) fn funary(&mut self, w: u8, ty: Ty, a: Ref) -> Ref {
         let w = w as u32;
+        if ty == t::F16 { return self.half_un(w, a); }
         // `sqrt` and `abs` everywhere; SSE2 does not round, wasm not away from zero.
         let rt = match (self.g.target.arch, w) { (_, un::SQRT | un::ABS) | (Arch::Arm64, _) => NONE, (Arch::Wasm32, w) if w != un::ROUND => NONE, (_, un::FLOOR) => crate::routines::FLOOR, (_, un::CEIL) => crate::routines::CEIL, (_, un::TRUNC) => crate::routines::TRUNC, (_, un::RINT) => crate::routines::RINT, _ => crate::routines::ROUND };
         if rt == NONE { return self.un(w, ty, a); }

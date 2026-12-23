@@ -11,137 +11,14 @@ rust 1.100.1 20ddd01716a87c0fcf06ae4752d85a4abc15bcdf 55a8e82ee489d910
 444 8 51 not(backtrace_in_libstd
 = backtrace/src/windows_sys.rs
 668-668
-= core/src/clone.rs
-443 13 16     f32 f64     
-731 8 16     f32 f64     
-= core/src/cmp.rs
-2185 70 16     f32 f64     
-2290 24 16     f32 f64     
-= core/src/cmp/clamp.rs
-102-103
-106-107
-= core/src/convert/num.rs
-81-81
-84-84
-109-109
-110 28 19      f32, f64      
-111 28 19      f32, f64      
-112-112
-222-223
-226-226
-229-229
-231-232
-234-235
-238-238
-241-241
-243-244
-248-257
-259-260
-295-308
-317-328
-= core/src/default.rs
-183-183
-186-186
-= core/src/fmt/float.rs
-247-254
-256-263
-265-272
-274-281
-283-289
-= core/src/intrinsics/bounds.rs
-56-67
-95-106
-= core/src/intrinsics/mod.rs
-1104-1113
-1128-1134
-1136-1145
-1160-1166
-1178-1178
-1186-1186
-1199-1199
-1207-1207
-1210-1219
-1243-1252
-1264-1264
-1272-1272
-1285-1285
-1293-1293
-1306-1306
-1314-1314
-1327-1327
-1335-1335
-1348-1348
-1356-1356
-1359-1371
-1388-1395
-1397-1412
-1445-1460
-1462-1472
-1489-1496
-1498-1508
-1525-1532
-1534-1544
-1561-1568
-1570-1581
-1603-1611
-1613-1623
-1640-1647
-3275-3298
-3352-3375
-3377-3400
-3452-3475
-3477-3500
-3554-3577
-3579-3601
-3651-3673
-3689-3698
-3723-3732
-= core/src/iter/traits/accum.rs
-208 21 16     f32 f64     
 = core/src/lib.rs
-255-258
 403-403
 408-408
 413-413
 +
 +pub struct DynAny;
-= core/src/marker.rs
-476 8 20      f32, f64,      
 = core/src/mem/mod.rs
 195-227
-= core/src/num/float_parse.rs
-83-87
-89-93
-= core/src/num/imp/libm.rs
-15-16
-19-20
-23-24
-27-28
-31-32
-35-36
-39-40
-43-44
-47-48
-51-52
-55-56
-59-60
-64-65
-67-68
-71-72
-75-76
-148-167
-= core/src/ops/arith.rs
-113 64 16     f32 f64     
-225 64 16     f32 f64     
-359 64 16     f32 f64     
-524 18 16     f32 f64     
-648 18 16     f32 f64     
-728 38 16     f32 f64     
-799 71 16     f32 f64     
-870 71 16     f32 f64     
-932 71 16     f32 f64     
-993 71 16     f32 f64     
-1058 71 16     f32 f64     
 = core/src/ops/async_function.rs
 1 26 0  use crate::marker::Tuple;
 2 0 25 #[lang = "async_fn_once"] pub trait AsyncFnOnce<Args: Tuple>: FnOnce<Args, Output: Future<Output = <Self as AsyncFnOnce<Args>>::Output>> { type Output; }
@@ -209,12 +86,9 @@ rust 1.100.1 20ddd01716a87c0fcf06ae4752d85a4abc15bcdf 55a8e82ee489d910
 = portable-simd/crates/std_float/src/lib.rs
 163-168
 = std/src/lib.rs
-619-622
 801-801
 806-806
 811-811
-= std/src/sys/cmath.rs
-34-51
 = stdarch/crates/core_arch/src/aarch64/neon/generated.rs
 212-221
 741-772
@@ -1721,9 +1595,6 @@ rust 1.100.1 20ddd01716a87c0fcf06ae4752d85a4abc15bcdf 55a8e82ee489d910
 316-322
 = stdarch/crates/core_arch/src/x86_64/mod.rs
 114-116
-? wasm32-unknown-unknown wasm32-wasip1 x86_64-unknown-linux-gnu
-= core/src/ffi/va_list.rs
-461-463
 ? wasm32-unknown-unknown wasm32-wasip1
 = core/src/hint.rs
 281 15 4 none
