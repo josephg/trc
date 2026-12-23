@@ -1593,7 +1593,7 @@ pub mod num {
     #[cfg(target_pointer_width = "64")] ints! { isize usize isize 8 s usize usize isize 8 u }
     #[cfg(target_pointer_width = "32")] ints! { isize usize isize 4 s usize usize isize 4 u }
 }
-pub mod sync { pub use crate::arc::{Arc, UniqueArc, Weak}; pub mod atomic {
+pub mod sync { pub use crate::arc::{Arc, UniqueArc, Weak}; pub use crate::once::{Once, OnceState}; pub mod atomic {
     use super::super::{cell::UnsafeCell, marker::{Send, Sync}, intrinsics::{self, AtomicOrdering as AO}};
     #[derive(Copy, Clone, Debug, Eq, PartialEq, Hash)] pub enum Ordering { Relaxed, Release, Acquire, AcqRel, SeqCst }
     #[track_caller] pub fn fence(order: Ordering) { unsafe { match order { Ordering::Relaxed => panic!("there is no such thing as a relaxed fence"), Ordering::Release => intrinsics::atomic_fence::<{ AO::Release }>(), Ordering::Acquire => intrinsics::atomic_fence::<{ AO::Acquire }>(), Ordering::AcqRel => intrinsics::atomic_fence::<{ AO::AcqRel }>(), Ordering::SeqCst => intrinsics::atomic_fence::<{ AO::SeqCst }>() } } }
@@ -1720,6 +1720,39 @@ pub mod any {
     any! { dyn Any, dyn Any + Send, dyn Any + Send + Sync }
 }
 // Of `std`.
+/// As there is one thread, nothing waits here: who comes while the fn runs has called from it. With threads, `RUNNING` is to be waited for (as in std's sys/sync/once/futex.rs).
+mod once {
+    use crate::{fmt, sync::atomic::{AtomicU8, Ordering::{Acquire, Relaxed, Release}}};
+    const NEW: u8 = 0; const RUNNING: u8 = 1; const DONE: u8 = 2;
+    pub struct Once { state: AtomicU8 }
+    pub struct OnceState { _p: () }
+    impl Once {
+        #[inline] pub const fn new() -> Once { Once { state: AtomicU8::new(NEW) } }
+        #[inline] #[track_caller] pub fn call_once<F: FnOnce()>(&self, f: F) { if !self.is_completed() { self.run(|_| f()); } }
+        // A panic ends the program, so none is ever poisoned.
+        #[inline] #[track_caller] pub fn call_once_force<F: FnOnce(&OnceState)>(&self, f: F) { if !self.is_completed() { self.run(f); } }
+        #[inline] pub fn is_completed(&self) -> bool { self.state.load(Acquire) == DONE }
+        #[cold] #[track_caller] fn run<F: FnOnce(&OnceState)>(&self, f: F) {
+            if self.state.compare_exchange(NEW, RUNNING, Acquire, Relaxed).is_err() { panic!("one-time initialization may not be performed recursively"); }
+            f(&OnceState { _p: () });
+            self.state.store(DONE, Release);
+        }
+        #[track_caller] pub fn wait(&self) { if !self.is_completed() { panic!("no other thread can complete this"); } }
+        pub fn wait_force(&self) { self.wait() }
+    }
+    impl OnceState { #[inline] pub fn is_poisoned(&self) -> bool { false } }
+    impl fmt::Debug for Once { fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { f.debug_struct("Once").finish_non_exhaustive() } }
+    impl fmt::Debug for OnceState { fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { f.debug_struct("OnceState").field("poisoned", &false).finish() } }
+}
+/// Only the main thread, which is number 1. With threads, `current` has to look in memory of the thread, and `Thread` to hold an `Arc`.
+pub mod thread {
+    use crate::{fmt, num::NonZero};
+    #[derive(Eq, PartialEq, Clone, Copy, Hash, Debug)] pub struct ThreadId(NonZero<u64>);
+    #[derive(Clone)] pub struct Thread { id: ThreadId }
+    #[must_use] pub fn current() -> Thread { Thread { id: ThreadId(NonZero::<u64>::MIN) } }
+    impl Thread { #[must_use] pub fn id(&self) -> ThreadId { self.id } #[must_use] pub fn name(&self) -> Option<&str> { Some("main") } }
+    impl fmt::Debug for Thread { fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { f.debug_struct("Thread").field("id", &self.id()).field("name", &self.name()).finish_non_exhaustive() } }
+}
 pub mod process {
     #[cfg(any(unix, target_os = "wasi"))] mod sys { unsafe extern "C" { pub fn exit(code: i32) -> !; } }
     #[cfg(unix)] mod c { unsafe extern "C" { pub fn abort() -> !; } }
