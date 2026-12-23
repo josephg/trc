@@ -30,10 +30,11 @@ trait N { fn n(&self) -> u32; }
 impl<X: ?Sized> N for P<X> where X: Sized { fn n(&self) -> u32 { std::mem::size_of::<X>() as u32 } }
 impl<X: ?Sized> N for Q<X> { fn n(&self) -> u32 { std::mem::size_of_val(&self.1) as u32 } }
 impl<X: ?Sized> N for (P<&X>, u8) { fn n(&self) -> u32 { std::mem::size_of_val(self.0.0) as u32 } }
+fn size<X: ?Sized>(_: &X) -> usize where X: Sized { std::mem::size_of::<X>() }
 
 fn main() {
     let q: &Q<[u16]> = &Q(1, [1u16, 2, 3]);
-    println!("{} {} {}", P(1u16).n(), q.n(), (P("abcde"), 1u8).n());
+    assert!((P(1u16).n(), q.n(), (P("abcde"), 1u8).n(), size(&1u32)) == (2, 6, 5, 4));
     let s = String0([1]);
     assert!((all(1i32), all(2u8), all(&*"a"), all((1, 2)), all(3u16), all([1, 2]), all(s)) == (1, 2, 3, 4, 50, 51, 1));
     assert!((all(Sorted(1, 2)), all(Sorted(2, 1)), 1u8.y(), F.y(), G(1u8).e(), H(1).e()) == (6, 7, 8, 9, 11, 10));

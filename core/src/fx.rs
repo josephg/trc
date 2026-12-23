@@ -1864,20 +1864,23 @@ impl<'g> Fx<'g> {
         let mut l = vec![];
         if let Some(t) = fun.of_trait() { l.push(s::SELFTY); if !fun.sized && !g.self_sized(t) { r = 1; } }
         for q in [fun.igt, fun.gt] { if q != 0 { g.generics(q, |n, _| l.push(n)); } }
-        if fun.tr & IMPLF != 0 { r = g.timpls[(fun.tr & !IMPLF) as usize].rlx; }
+        // The head of a trait impl has been read.
+        let head = if fun.tr & IMPLF != 0 { r = g.timpls[(fun.tr & !IMPLF) as usize].rlx; 0 } else { fun.igt & !GC };
+        // Parameters that are `Sized` elsewhere, which outdoes `?Sized`.
+        let mut szd = 0;
         // What follows the signature, up to the body.
         let wh = if fun.sig != 0 { fun.sig + (g.tok(fun.sig) >> 6) + 1 } else { 0 };
-        for (mut q, end) in [(fun.igt & !GC, 0), (fun.gt & !GC, 0), (wh, u32::MAX)] {
+        for (mut q, end) in [(head, 0), (fun.gt & !GC, 0), (wh, u32::MAX)] {
             if q == 0 { continue; }
             let (q0, end) = (q, if end == 0 { g.skip_angles(q) } else { end });
             let mut on = None;
             while q < end {
                 let t = g.tok(q);
-                match t & 63 { k::LC | k::SEMI | k::EOF if end == u32::MAX => break, k::IDENT if g.tok(q + 1) == k::COLON => on = l.iter().position(|n| *n == t >> 6), k::LT | k::SHL if q > q0 => { q = g.skip_angles(q); continue; } k::LP | k::LB | k::LC => q += t >> 6, k::ODD if t == odd::QUEST => if let Some(i) = on { if i < 64 { r |= 1 << i; } }, _ => {} }
+                match t & 63 { k::LC | k::SEMI | k::EOF if end == u32::MAX => break, k::IDENT if g.tok(q + 1) == k::COLON => on = l.iter().position(|n| *n == t >> 6), k::LT | k::SHL if q > q0 => { q = g.skip_angles(q); continue; } k::LP | k::LB | k::LC => q += t >> 6, k::ODD if t == odd::QUEST => { q += 1; if let Some(i) = on { if i < 64 { r |= 1 << i; } } } k::IDENT if t >> 6 == s::SIZED => if let Some(i) = on { if i < 64 { szd |= 1 << i; } }, _ => {} }
                 q += 1;
             }
         }
-        r
+        r & !szd
     }
     pub fn relaxed(&self, a: u32, i: u32) -> bool { relaxed(self.g, a, i) }
     /// Applies nominal type `ty` (a definition) to arguments.
