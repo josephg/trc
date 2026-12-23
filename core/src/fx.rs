@@ -1667,7 +1667,7 @@ impl<'g> Fx<'g> {
         let (mut n, mut hit) = (0, Pick::No);
         let known = (self.env.len(), self.seenp.len());
         // An integer variable may be any integer type, one of floats either.
-        let num = if me & LOCAL != 0 && mods(me) == 0 { match self.lk(me) { Lt::IntVar => t::U128, Lt::FloatVar => t::F64, _ => 0 } } else { 0 };
+        let num = if me & LOCAL != 0 && mods(me) == 0 { match self.lk(me) { Lt::IntVar => t::U128, Lt::FloatVar => t::F128, _ => 0 } } else { 0 };
         let h = self.head(me);
         let last = if num != 0 { num } else { h };
         for h in (h..=last).chain((h != ANY).then_some(ANY)) {
