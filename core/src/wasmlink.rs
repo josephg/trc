@@ -1,8 +1,8 @@
 //! Direct writer of wasm modules, and the runtime that goes with them.
 //!
 //! Function numbers: imports, a few of our own (`OWN`), ordinary fns in source order, instances. Memory: stack, data, zeros, heap.
-use crate::{cg::*, glob::*, link::*, par::par, util::*, wasm::*};
-use std::{collections::HashMap, sync::atomic::{AtomicUsize, Ordering::*}};
+use crate::{cg::*, glob::*, link::*, util::*, wasm::*};
+use std::collections::HashMap;
 
 const STACK: usize = 1 << 20;
 const RT: &str = include_str!("wasmrt.rs");
@@ -165,10 +165,7 @@ pub fn link(g: &G, cgs: &[Wasm], batches: &[Batch], fnpos: &VArr<(u32, u32)>, mu
         for &(q, t, add) in &ob(i).relocs { put(p + q as usize, &(oaddr[t as usize] + add as u32).to_le_bytes()); }
     }
     for x in &ends { let v = match names[x.1] { "__data_end" => dend, "__heap_base" => heap, _ => heap.next_multiple_of(65536) }; put(data + oaddr[x.0] as usize - STACK, &(v as u32).to_le_bytes()); }
-    let next = AtomicUsize::new(0);
-    par(threads, |_| loop {
-        let i = next.fetch_add(1, Relaxed);
-        if i >= all.len() { break; }
+    each(threads, &bases, |i| {
         let b = &all[i];
         let c = &cgs[b.worker as usize];
         let o = unsafe { let o = { let r = &img; r.0 }.add(bases[i]); std::ptr::copy_nonoverlapping(c.code().p.add(b.start as usize), o, (b.end - b.start) as usize); o };

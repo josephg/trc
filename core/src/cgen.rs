@@ -186,6 +186,8 @@ impl Fx<'_> {
         // An `unsafe` around it does not reach into it.
         let uns = std::mem::replace(&mut self.uns, false);
         let inner = std::mem::replace(&mut self.inner, true);
+        // In a borrowed constant a length is still a constant of its own: what fails there is an error.
+        let prom = std::mem::replace(&mut self.prom, false);
         // Neither parameters nor variables may be used.
         let psc = std::mem::take(&mut self.psc);
         // What a path around it has so far.
@@ -196,7 +198,7 @@ impl Fx<'_> {
         self.psc = psc;
         (self.pty, self.targs, self.tq) = path;
         (self.cmode, self.dr, self.holes, self.kctx) = old;
-        (self.uns, self.inner) = (uns, inner);
+        (self.uns, self.inner, self.prom) = (uns, inner, prom);
         let ty = self.norm(e.ty(), false);
         let int = ty & LOCAL != 0 && mods(ty) == 0 && matches!(self.lk(ty), Lt::IntVar);
         if ty & LOCAL != 0 && !int { fail(p, "type annotations needed"); }
