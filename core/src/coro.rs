@@ -49,17 +49,18 @@ impl Fx<'_> {
         if self.kctx && !self.g.in_core(self.module) { fail(tk, "`async` blocks are not allowed in constant functions"); }
         if self.t() & 63 != k::LC { self.err("expected `{`"); }
         let out = self.newvar(false);
-        self.coroutine(tk, mv, out, dst, |_| (), |_, _| ())
+        self.coroutine(tk, mv, out, dst, None, |_| (), |_, _| ())
     }
     /// A block, to which `f` moves the cursor, as a future of `out`. What `pre` computes is computed again each time it goes on.
-    pub(super) fn coroutine<T>(&mut self, tk: u32, mv: bool, out: Ty, dst: Dst, pre: impl FnOnce(&mut Self) -> T, f: impl FnOnce(&mut Self, T)) -> E {
+    /// `asy`: the body of an `async` closure, whose variables begin there. With `mv` it takes from the closure only what it uses up.
+    pub(super) fn coroutine<T>(&mut self, tk: u32, mv: bool, out: Ty, dst: Dst, asy: Option<u32>, pre: impl FnOnce(&mut Self) -> T, f: impl FnOnce(&mut Self, T)) -> E {
         if self.lang(La::FUTURE) == 0 { fail(tk, "unsupported: async without the traits of core"); }
         let pin = self.g.adts[self.lang(La::PIN) as usize].ty;
         let me = { let t = self.ptr_to(t::UNIT, MUTREF); self.apply(tk, pin, &[t]) };
         let cx = self.context(tk);
         let poll = self.g.adts[self.lang(La::POLL) as usize].ty;
         let ret = self.apply(tk, poll, &[out]);
-        let old = std::mem::replace(&mut self.coro, Coro { out, cx: NOREF, env: 0, end: 0, held: vec![], ends: vec![] });
+        let old = std::mem::replace(&mut self.coro, Coro { out, cx: NOREF, env: 0, end: 0, held: vec![], ends: vec![], own: vec![], asy: asy.is_some(), base: asy.unwrap_or(0) });
         self.is_coro = true;
         let e = self.closure_with(tk, mv, &[me, cx], ret, dst, |s, vals| {
             // The first parameter, `Pin<&mut Self>`, says where the captures are.
@@ -73,9 +74,10 @@ impl Fx<'_> {
             let x = pre(s);
             // The switch over the states goes here.
             (s.coro.cx, s.coro.env, s.block_start) = (mk(LOC, c), s.pos(), s.pos());
+            if asy.is_some() && mv { s.lent_call(FBEGIN); }
             f(s, x);
             s.coro.end = s.p + (s.t() >> 6);
-            let e = s.block(out, ND);
+            let e = if asy.is_none() { s.block(out, ND) } else { s.coro.end = s.expr_end(); s.d.tail = s.due() as u32; s.expr(out, ND) };
             if !s.dead { s.ret_(e); } else { s.coerce(e, out); }
             Self::never()
         });
@@ -526,6 +528,7 @@ impl Fx<'_> {
         let z = self.imm(0); let c = self.e2(op::EQ, t::U8, mk(LOC, r), z);
         self.br(false, c, begun);
         for (_, i, ty) in g.drop_fields(t) { if i < n { let f = self.e1(op::FIELD, t, p, i); self.drop_now(ty, f); } }
+        self.lent_end(t, p);
         self.jmp(end);
         self.bind(begun);
         let one = self.imm(1); let c = self.e2(op::EQ, t::U8, mk(LOC, r), one);
@@ -542,6 +545,81 @@ impl Fx<'_> {
         self.push_arg(E::new(ct, S(z)));
         self.call_tr(self.lang(La::FUTURE), 0, &[t], base, ND, NONE);
         self.bind(end);
+        self.ret_(E::new(t::UNIT, Unit));
+        self.finish();
+    }
+
+    // ------------------------------------------------------------ async closures
+    // `async move |x| b` is `move |x| async { b }` with `x` moved into the block. If the block uses up what the closure holds, that is moved into it too, and the closure is `FnOnce`.
+    // Else the future has references to the closure, which must stay where it is. But a call by value gives the closure away: `FONCE` moves it into the future, where there is room
+    // for it, and when that begins, and does not move any more, its references are set right.
+    /// Does an `async` closure begin at `q`?
+    #[cold]
+    pub(super) fn async_clo(&self, q: u32) -> bool { self.g.tok(q) == kw(s::ASYNC) && matches!(self.g.tok(q + 1 + (self.g.tok(q + 1) == kw(s::MOVE)) as u32), k::OR | k::OROR) }
+    /// Behind the last expression in a list or statement, which begins at the cursor.
+    fn expr_end(&self) -> u32 { let mut q = self.p; loop { let t = self.g.tok(q); match t & 63 { k::COMMA | k::SEMI | k::RP | k::RB | k::RC | k::EOF => return q, k::LP | k::LB | k::LC | k::NTO => q += (t >> 6) + 1, _ => q += 1 } } }
+    /// Calls `f` for the future that this body is.
+    #[cold]
+    pub(super) fn lent_call(&mut self, f: u32) { self.coro.own.push(self.b.gargs.len() as u32); self.meta_call(f, t::UNIT, &[mk(LOC, 0)], t::UNIT); }
+    /// Room for the closure in the future of type `t` at `p`: its address, the type of the closure, and the closure's address.
+    fn lent_room(&mut self, t: Ty, p: Ref) -> Option<(Ref, Ty, Ref)> { let (c, o) = self.g.room(t)?; let n = self.g.clos[self.g.coro(t).unwrap().0 as usize].ncaps; let r = self.e1(op::FIELD, t, p, n); Some((r, c, self.e1(op::PADD, t::USIZE, r, o))) }
+    /// The closure of type `c` at `me` was called by value, and its future of type `t` is at `to`.
+    #[cold]
+    pub(super) fn keep(&mut self, me: Ref, c: Ty, to: Dst, t: Ty) {
+        if self.dead { return; }
+        let q = self.addr(to.p, to.off);
+        let (r, _, to) = self.lent_room(t, q).unwrap();
+        self.store(t::USIZE, r, 0, me);
+        let n = self.imm(self.g.layout(c).size as i64);
+        let end = self.e2(op::ADD, t::USIZE, me, n);
+        self.store(t::USIZE, r, self.g.pw, end);
+        self.copy(c, to, 0, me, 0);
+    }
+    /// Drops the closure in the future of type `t` at `p`, if there is one.
+    fn lent_end(&mut self, t: Ty, p: Ref) {
+        let Some((r, c, q)) = self.lent_room(t, p) else { return };
+        let no = self.label();
+        let (b, z) = (self.load(t::USIZE, r, 0), self.imm(0));
+        let x = self.e2(op::NE, t::USIZE, b, z);
+        self.br(false, x, no);
+        self.drop_now(c, q);
+        self.bind(no);
+    }
+    /// The body of `FBEGIN` and `FEND` for a future of type `t`.
+    #[cold]
+    pub fn lent_shim(&mut self, f: u32, t: Ty) { self.retry(|s| s.lent_body(f, t)) }
+    fn lent_body(&mut self, f: u32, t: Ty) {
+        let g = self.g;
+        self.reset();
+        self.late.clear(); self.fast = crate::load::X0;
+        (self.inbody, self.uns, self.gener, self.openp, self.p) = (true, true, false, 0, 0);
+        (self.ret, self.b.ret, self.b.cabi) = (t::UNIT, t::UNIT, false);
+        let l = self.newlocal(t::USIZE, 0); self.b.params.push(l);
+        let p = mk(LOC, l);
+        if f == FEND { self.lent_end(t, p); } else if let Some((r, _, to)) = self.lent_room(t, p) {
+            let (c, a) = g.coro(t).unwrap();
+            let c = &g.clos[c as usize];
+            let no = self.label();
+            let (b, z) = (self.load(t::USIZE, r, 0), self.imm(0));
+            let x = self.e2(op::NE, t::USIZE, b, z);
+            self.br(false, x, no);
+            // All its references into where the closure was.
+            for i in 0..c.st {
+                let y = g.subst(g.tylist[(c.caps + i) as usize], g.tuple_of(a));
+                if mods(y) == 0 || g.deref(y).0 > MUTREF { continue; }
+                let next = self.label();
+                let f = self.e1(op::FIELD, t, p, i);
+                let (v, b) = (self.load(t::USIZE, f, 0), self.load(t::USIZE, r, 0));
+                let (d, e) = (self.e2(op::WSUB, t::USIZE, v, b), self.load(t::USIZE, r, g.pw));
+                let n = self.e2(op::WSUB, t::USIZE, e, b);
+                let x = self.e2(op::LT, t::USIZE, d, n);
+                self.br(false, x, next);
+                let v = self.e2(op::WADD, t::USIZE, to, d);
+                self.store(t::USIZE, f, 0, v);
+                self.bind(next);
+            }
+            self.bind(no);
+        }
         self.ret_(E::new(t::UNIT, Unit));
         self.finish();
     }

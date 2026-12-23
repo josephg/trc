@@ -692,7 +692,7 @@ The state of temporary *t* is `Dead`, `Reg`, `Slot` (spilled) or `Addr` (base re
 
 #### 4.7.5 Calls
 
-Internal convention: scalars in x0-x7, fat pointers in two registers, unit types in none, aggregates by address of a copy made by the caller, aggregate results through x8, further arguments in 8-byte stack slots. Outgoing stack arguments have a fixed area at the bottom of the frame.
+Internal convention: scalars in x0-x7, fat pointers in two registers, unit types in none, aggregates by address of a copy made by the caller, `repr(transparent)` structs as their field (`G::inner`; in memory inside a body, `moves` in fx.rs says how they travel, or that only the instance knows), aggregate results through x8, further arguments in 8-byte stack slots. Outgoing stack arguments have a fixed area at the bottom of the frame.
 
 Frame, from low to high addresses: outgoing arguments, memory locals, evicted locals, spill slots; then the saved x29, x30 and callee-saved registers, which are pushed first. A function without calls and without callee-saved registers saves nothing.
 

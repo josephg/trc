@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""asyncfuzz.py --cc COMPILER [-n COUNT] [-s SEED] [-j JOBS] [--tmp DIR] [--keep] [-v] [--drops] [--edition E] [--target T]
+"""asyncfuzz.py --cc COMPILER [-n COUNT] [-s SEED] [-j JOBS] [--tmp DIR] [--keep] [-v] [--drops] [--closures] [--edition E] [--target T]
 Random async fns and blocks: `.await` within operands, places and aggregates that are half done, in loops, conditions and patterns, borrows
-across it. Each program polls its future 0, 1, 2 .. times and drops it then, until it is ready. With --drops values say when they are dropped.
+across it. Each program polls its future 0, 1, 2 .. times and drops it then, until it is ready. With --drops values say when they are dropped, with --closures there are
+`async` closures, called by reference and by value, that borrow, copy or use up what is around them.
 All are accepted by rustc, whose output is compared with that of COMPILER."""
 import argparse, os, random, sys
 from concurrent.futures import ThreadPoolExecutor
@@ -35,6 +36,9 @@ fn refs<A: V, B: V>(a: &A, b: B) -> u64 { a.say() ^ b.v() }
 async fn gener<T: V>(x: T, n: u8) -> T { x.say(); y(n, ()).await; x.say(); x }
 async fn pass<F: Future>(f: F) -> F::Output { ch(b'<'); let r = f.await; ch(b'>'); r }
 async fn sum(a: &[i32], n: u8) -> i32 { let mut s = 0i32; for x in a.iter() { s = s.wrapping_add(*x); y(n, ()).await; } s }
+async fn once<A, R>(a: A, f: impl AsyncFnOnce(A) -> R) -> R { ch(b'('); let r = f(a).await; ch(b')'); r }
+async fn twice<A: Clone, R>(a: A, mut f: impl AsyncFnMut(A) -> R) -> R { f(a.clone()).await; ch(b'2'); f(a).await }
+fn plain<A, F: Future>(a: A, f: impl FnOnce(A) -> F) -> F { let r = f(a); ch(b'f'); r }
 fn main() { let mut k = 0; loop {
     let mut done = false;
     { let f = test(k as i32); let mut f = std::pin::pin!(f); let mut cx = Context::from_waker(Waker::noop()); num(k); ch(b':');
@@ -45,7 +49,7 @@ fn main() { let mut k = 0; loop {
 PRIM = ['i32', 'i32', 'i32', 'u8', 'u64', 'bool', 'u128', 'f64', 'f32']
 COPY = PRIM + ['&str', '[i32; 4]', '(u8, u64)', 'S', 'S', 'Option<i32>', 'Result<i32, u8>']
 FIELDS = {'S': [('a', 'i32'), ('b', 'u8'), ('c', 'u64'), ('d', '[i32; 4]'), ('e', '(u8, u64)')], '(u8, u64)': [('0', 'u8'), ('1', 'u64')], '[i32; 4]': None}
-DROPS = False
+DROPS = CLOS = False
 class Var:
     def __init__(s, name, ty, mut): s.name, s.ty, s.mut, s.gone = name, ty, mut, False
 class Gen:
@@ -95,6 +99,13 @@ class Gen:
         if c == 9: return f'pass(gener({s.expr(t, d - 1)}, {n})).await'
         l = [f for f in s.fns if f[1] == t]
         if l: f = s.r.choice(l); return f'{f[0]}(' + ', '.join(s.expr(a, d - 1) for a in f[2]) + ').await'
+        if CLOS and s.p(.6):
+            # an `async` closure with one parameter
+            u = s.r.choice(COPY if s.p(.8) else s.types()); x = s.expr(u, d - 1); v = s.new(); how = s.r.choice(['once', 'once', 'plain', 'twice', 'call', 'let']); mv = s.r.choice(['', ' move'])
+            if u in ('D', 'P') and how == 'twice': how = 'once'
+            keep = (s.loops, s.ret); s.loops, s.ret = [], t; s.vars.append(Var(v, u, True)); b = s.block(t, d - 1, fresh=how == 'twice'); s.vars.pop(); s.loops, s.ret = keep
+            f = f'async{mv} |mut {v}: {u}| {b}'
+            return f'{how}({x}, {f}).await' if how in ('once', 'plain', 'twice') else f'({f})({x}).await' if how == 'call' else f'{{ let mut f{v} = {f}; f{v}({x}).await }}'
         # a block: by reference, or with `move`
         keep = (s.loops, s.ret); s.loops, s.ret = [], t; b = s.block(t, d - 1, fresh=True); s.loops, s.ret = keep
         return f'async {b}.await' if s.p(.7) else f'pass(async {b}).await'
@@ -220,9 +231,9 @@ def program(seed):
 if __name__ == '__main__':
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--cc', required=True); p.add_argument('-n', type=int, default=100); p.add_argument('-s', type=int, default=0); p.add_argument('-j', type=int, default=3)
-    p.add_argument('--tmp', default='/tmp/asyncfuzz'); p.add_argument('--keep', action='store_true'); p.add_argument('-v', action='store_true'); p.add_argument('--drops', action='store_true', help='with values that have a `drop`')
+    p.add_argument('--tmp', default='/tmp/asyncfuzz'); p.add_argument('--keep', action='store_true'); p.add_argument('-v', action='store_true'); p.add_argument('--drops', action='store_true', help='with values that have a `drop`'); p.add_argument('--closures', action='store_true', help='with `async` closures')
     p.add_argument('--edition', default='2021'); p.add_argument('--target', default='', help='for rustc and COMPILER; default: the host')
-    a = p.parse_args(); dropfuzz.setup(a); DROPS = a.drops; dropfuzz.program = program; os.makedirs(a.tmp, exist_ok=True); a.cc = os.path.abspath(a.cc)
+    a = p.parse_args(); dropfuzz.setup(a); DROPS = a.drops; CLOS = a.closures; dropfuzz.program = program; os.makedirs(a.tmp, exist_ok=True); a.cc = os.path.abspath(a.cc)
     count = {}
     with ThreadPoolExecutor(a.j) as ex:
         for seed, (k, msg) in ex.map(lambda s: dropfuzz.one(a, s), range(a.s, a.s + a.n)):

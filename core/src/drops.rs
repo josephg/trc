@@ -77,7 +77,7 @@ impl Fx<'_> {
     fn nd1(&self, t: Ty) -> bool {
         let t = self.sh(t);
         if mods(t) != 0 || t < t::NPRIM { return false; }
-        if t & LOCAL == 0 && !self.g.hasc(t) { return match self.g.nd(t) { 0 => false, 1 => self.builtin(COPY, t) != 2, _ => true }; }
+        if t & LOCAL == 0 && !self.g.hasc(t) { return match self.g.nd(t) { 0 => false, 1 => !self.copied(t), _ => true }; }
         let any = |s: u32, n: u32| (0..n).any(|i| self.nd(self.telem(t, s, i)));
         match self.lk(t) {
             Lt::Var => true, Lt::Opq(..) => self.builtin(COPY, t) != 2,
@@ -87,6 +87,11 @@ impl Fx<'_> {
             Lt::Link(_) if t & LOCAL == 0 && matches!(self.g.tys[t as usize], Tk::Closure(..)) => if self.pclos.is_empty() { self.g.needs_drop(t) } else { self.clo_of(t).caps.iter().any(|c| self.nd(*c)) },
             _ => false,
         }
+    }
+
+    /// Does a value of generic type `t` need no drop, as the parameters in it are `Copy`?
+    fn copied(&self, t: Ty) -> bool {
+        self.env.iter().any(|b| b.tr == COPY) && (self.builtin(COPY, t) == 2 || !self.is_param(t) && self.g.adt(t).is_none_or(|a| a.drop == 0) && { let l = self.g.drop_fields(t); !l.is_empty() && l.iter().all(|x| !self.nd(x.2)) })
     }
 
     // ------------------------------------------------------------ paths
@@ -208,6 +213,7 @@ impl Fx<'_> {
     fn drop_due(&mut self, s: Sch) {
         if self.dead || s.own != Own::Env && !self.nd(s.ty) { return; }
         self.drop_at(s.ty, s.p, s.off, s.path, 0);
+        if s.own == Own::Env && !self.coro.own.is_empty() { self.lent_call(FEND); }
         if s.cond { self.ev(op::MOVEP, s.path, NONE); }
     }
     /// The end of a scope: drops what became due since the stack was `m` high.

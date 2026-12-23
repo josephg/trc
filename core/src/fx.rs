@@ -110,8 +110,8 @@ struct Merge { /* where the arms so far go */ out: u32, /* whether earlier arms 
 enum P { Mac, Var(u32), Def(Def, Def), SizeOf(Ty), MinMax(Ty, bool), /** A const parameter and its type. */ Par(Ty, Ty), /** A method of a type that has no definition. */ Method(Ty, u32) }
 
 /// See `Fx::coro`.
-struct Coro { out: Ty, cx: Ref, env: u32, end: u32, held: Vec<(u32, Ty, V)>, ends: Vec<(u32, u32)> }
-const NO_CORO: Coro = Coro { out: NONE, cx: NOREF, env: 0, end: 0, held: vec![], ends: vec![] };
+struct Coro { out: Ty, cx: Ref, env: u32, end: u32, held: Vec<(u32, Ty, V)>, ends: Vec<(u32, u32)>, own: Vec<u32> /* in `gargs`: where its own type belongs, if it is that of an `async move` closure */, asy: bool /* of an `async` closure */, base: u32 /* the first variable of that */ }
+const NO_CORO: Coro = Coro { out: NONE, cx: NOREF, env: 0, end: 0, held: vec![], ends: vec![], own: vec![], asy: false, base: 0 };
 
 /// `Fx::tagc`: a place with an enum, a local with what tells its variant, whether that is the discriminant, and the type: another enum may begin there too.
 const NOTAG: (Ref, u32, Ref, bool, Ty) = (NOREF, 0, NOREF, false, NONE);
@@ -308,6 +308,8 @@ pub struct Fx<'g> {
     coro: Coro, /// The type after `->` of the `async fn` whose body is read.
     aout: Ty, /// The closure that comes next is one.
     is_coro: bool,
+    /// An `AsyncFn` bound is being looked at, for which closures will do whose futures refer to them.
+    lend_ok: bool,
     /// The type of the operand that `prom_unary` read last.
     pt: Ty,
     /// Behind `&mut`: what is here must be a new value.
@@ -349,7 +351,7 @@ impl<'g> Fx<'g> {
             chk: vec![], eqp: NONE, uns: false, rawp: NONE, uasg: 0, ltat: 0, lits: vec![], neg: NONE, own: NONE, owna: 0,
             inbody: false, holes: false, trown: NONE, kb: (0, 0), pl: 0, wh: 0, supq: 0, scand: 0, spec: false,
             coh: false, missed: 0, projd: 0, derefs: (0, 0), goals: vec![], proofs: vec![], waits: 0,
-            bhd: 0, seenp: vec![], binds: vec![], implied: vec![], sized: false, rlx: 0, szd: 0, lf: 0, gener: false, used: false, halfo: false, half_or: 0, stop: 0, whole: false, unsure: false, prom: false, over: false, coro: NO_CORO, aout: NONE, is_coro: false, pt: 0, mutp: 0,
+            bhd: 0, seenp: vec![], binds: vec![], implied: vec![], sized: false, rlx: 0, szd: 0, lf: 0, gener: false, used: false, halfo: false, half_or: 0, stop: 0, whole: false, unsure: false, prom: false, over: false, coro: NO_CORO, aout: NONE, is_coro: false, lend_ok: false, pt: 0, mutp: 0,
             block_start: 0, last_call: 0, last_side: 0, dead: false, div: false, nostruct: false, safe: false,
             need_safe: false, hints: vec![], mwant: NONE, hinted: 0, guess: false, strict: false, opens: vec![], alt_lo: usize::MAX,
             again: vec![], choosing: false, choice: vec![], chosen: 0, cmode: false, kclo: false, inner: false, kctx: false,
@@ -601,6 +603,19 @@ impl<'g> Fx<'g> {
     /// may fix. Such values live in memory. Reading one after its type became known loads it (`pre`).
     #[inline]
     fn is_open(&self, t: Ty) -> bool { (t & LOCAL != 0 || self.gener) && (self.is_param(t) || self.is_var(t) || self.gener && self.is_open_ptr(t)) }
+    /// As what a value travels whose class is `Agg`: `t` if by address, `NONE` if the instance says that. `G::inner` with what is known here.
+    fn moves(&self, t: Ty) -> Ty {
+        if self.is_open(t) { return NONE; }
+        let t = self.sh(t);
+        let a = if mods(t) != 0 || t < t::NPRIM { return t; } else if t & LOCAL != 0 { let Lt::App(a, ..) = self.lt[(t & (LOCAL - 1)) as usize] else { return t }; a } else { let (Tk::Struct(a) | Tk::App(a, ..)) = self.g.tys[t as usize] else { return t }; a };
+        if self.g.adts[a as usize].repr & crate::attr::TRANSPARENT == 0 { return t; }
+        if t & LOCAL != 0 || !self.g.plain(t) { return NONE; }
+        let a = self.g.inner(t);
+        if self.g.by_addr(a) { t } else { a }
+    }
+    /// Does it travel in another way than by address, or may it?
+    #[inline]
+    fn regs(&self, t: Ty) -> bool { self.moves(t) != self.sh(t) }
     fn is_fat(&self, t: Ty) -> bool { if t & LOCAL == 0 { return self.g.is_fat(t); } if mods(t) >> 3 != 0 { return false; } let b = self.sh(t & BASE); mods(b) == 0 && self.no_len(b) }
     /// Is the pointee `b` something without a size? What it is may be found later: see `late_var`.
     fn no_len(&self, b: Ty) -> bool { if b & LOCAL == 0 { return self.g.no_size(b); } match self.lt[(b & (LOCAL - 1)) as usize] { Lt::Slice(_) | Lt::Dyn(..) => true, Lt::Var => self.late_var(b & (LOCAL - 1), false), Lt::App(d, ..) if self.g.adts[d as usize].tail != t::UNIT => { let e = self.end_var(b); mods(e) == 0 && e != t::UNIT && (e & LOCAL == 0 && self.g.no_size(e) || e & LOCAL != 0 && self.no_len(e)) } _ => false } }
@@ -739,6 +754,9 @@ impl<'g> Fx<'g> {
         self.tuple(&l)
     }
     fn tuple(&mut self, l: &[Ty]) -> Ty { if l.iter().all(|x| x & LOCAL == 0) { self.intern_tuple(l) } else { let s = self.ltl.len() as u32; self.ltl.extend(l); self.newlt(Lt::Tuple(s, l.len() as u32)) } }
+    /// Is it one of `AsyncFnOnce`, `AsyncFnMut` and `AsyncFn`, which core declares in a row?
+    #[inline(never)]
+    fn async_fns(&self, tr: u32) -> bool { let a = self.lang(La::ASYNC_ONCE); a != 0 && tr.wrapping_sub(a) < 3 }
     fn trself(&self, tr: u32, args: Ty) -> Ty { if self.g.traits[tr as usize].np == 1 { return self.sh(args); } let Lt::Tuple(s, _) = self.lk(args) else { unreachable!() }; self.sh(self.telem(args, s, 0)) }
     /// Reads `Trait<..>`, applied to `me`.
     pub fn trait_ref(&mut self, me: Ty) -> Bound {
@@ -751,7 +769,8 @@ impl<'g> Fx<'g> {
         if dk(cur) != d::TRAIT { fail(start, format!("cannot find trait `{}` in this scope", self.g.name(self.g.tok(self.p - 1) >> 6))); }
         let tr = di(cur) as u32;
         let old = self.binds.len();
-        let l = if self.at_lt(0) { if tr.wrapping_sub(FNONCE) <= FN - FNONCE && self.g.syms.find("unboxed_closures").is_none() && !self.g.in_core(self.module) { fail(start, "the precise format of `Fn`-family traits' type parameters is subject to change: write `Fn(A) -> B`"); } self.argof = cur; let mut l = self.targ_list(); if tr.wrapping_sub(FNONCE) <= FN - FNONCE && l.first() == Some(&t::UNIT) { l[0] = self.intern_tuple(&[]); } l } else if tr.wrapping_sub(FNONCE) <= FN - FNONCE && self.t() & 63 == k::LP {
+        let fns = tr.wrapping_sub(FNONCE) <= FN - FNONCE || matches!(self.t() & 63, k::LP | k::LT) && self.async_fns(tr);
+        let l = if self.at_lt(0) { if fns && self.g.syms.find("unboxed_closures").is_none() && !self.g.in_core(self.module) { fail(start, "the precise format of `Fn`-family traits' type parameters is subject to change: write `Fn(A) -> B`"); } self.argof = cur; let mut l = self.targ_list(); if fns && l.first() == Some(&t::UNIT) { l[0] = self.intern_tuple(&[]); } l } else if fns && self.t() & 63 == k::LP {
             let im = std::mem::replace(&mut self.impls, 0);
             let a = self.ty_list(false);
             let r = if self.eat(k::ARROW) { self.lf |= 1; self.ty() } else { t::UNIT };
@@ -893,7 +912,7 @@ impl<'g> Fx<'g> {
         if self.env.contains(&b) { return; }
         self.used = true; self.env.push(b);
         // What an associated type is may say more about the bounds before, as in `trait A: B<Self::T>` with `X: A<T = u8>`.
-        if b.tr & BIND != 0 { for i in 0..self.env.len() - 1 { let a = self.env[i].args; if self.g.hasj(a) && self.env[i].tr & BIND == 0 { self.env[i].args = self.nz(a); } } return; }
+        if b.tr & BIND != 0 { for i in 0..self.env.len() - 1 { let a = self.env[i].args; if self.g.hasj(a) { self.env[i].args = self.nz(a); } } return; }
         let g = self.g;
         let t = g.traits[b.tr as usize];
         if b.args & LOCAL != 0 { return self.assume_more(b); }
@@ -1399,9 +1418,10 @@ impl<'g> Fx<'g> {
                 self.mrlx = old;
                 if ok {
                     for i in gv..gv + im.np { if self.ltl[i as usize] == NONE { let v = self.newvar(false); self.ltl[i as usize] = v; } }
+                    let asy = self.async_fns(tr); let lend = std::mem::replace(&mut self.lend_ok, asy);
                     let old = std::mem::replace(&mut self.spec, true);
                     ok = g.bounds.slice(im.b0 as usize, im.nb as usize).iter().all(|b| { let a = self.inst(b.args, gv); self.may(b.tr, a, depth + 1) });
-                    self.spec = old;
+                    (self.spec, self.lend_ok) = (old, lend);
                 }
                 if ok && n != 0 {
                     // Of several the one that specializes the others: like rustc even if that settles a variable. With none it must be proved.
@@ -1482,6 +1502,7 @@ impl<'g> Fx<'g> {
                 if self.projd > 128 { fail(tk, format!("overflow evaluating the requirement `{}`", g.brname(tr, self.norm(a, false)))); }
                 for b in g.bounds.slice(im.b0 as usize, im.nb as usize) {
                     let a = self.inst(b.args, gv);
+                    if b.tr.wrapping_sub(FNMUT) <= FN - FNMUT && self.async_fns(tr) && self.lending(self.pair(a).0) { continue; }
                     // One that needs itself waits: something else may say more of it. A few times.
                     if a & LOCAL != 0 && self.proofs.iter().any(|x| x.0 == b.tr && self.alike(x.1, a, &mut vec![])) {
                         self.waits += 1;
@@ -3141,7 +3162,7 @@ impl<'g> Fx<'g> {
     #[inline]
     fn hint(&self, pt: Ty, h: usize) -> Ty { if self.hints.len() == h { return NONE; } let t = self.sh(pt); self.hints[h..].iter().find(|x| self.sh(x.0) == t).map_or(NONE, |x| x.1) }
     /// Queues an argument passed by address, or a value of open type living at `p`.
-    fn push_mem(&mut self, p: Ref, ty: Ty) { if self.dr { self.part(ty, p, 0); } let t = if self.is_open(ty) { ARGT | self.sh(ty) } else { NONE }; self.args.push((p, t)); }
+    fn push_mem(&mut self, p: Ref, ty: Ty) { if self.dr { self.part(ty, p, 0); } let t = if self.regs(ty) { ARGT | self.sh(ty) } else { NONE }; self.args.push((p, t)); }
     fn push_arg(&mut self, mut e: E) {
         if let L(p, o) | M(p, o) = e.v() { if self.is_open_ptr(e.ty()) { let p = self.addr(p, o); return self.push_mem(p, e.ty()); } }
         // Operands on a wasm stack have a type, which a constant alone does not tell.
@@ -3250,7 +3271,7 @@ impl<'g> Fx<'g> {
     fn emit_call(&mut self, target: u32, ret: Ty, base: usize, dst: Dst, how: u32) -> E {
         if self.due() != 0 { self.take_args(base); }
         let c = self.cls(ret);
-        let gret = c == Cls::Agg && self.is_open(ret);
+        let gret = c == Cls::Agg && self.regs(ret);
         let typed = how & 1 != 0 || gret || self.args[base..].iter().any(|a| a.1 >= ARGT && a.1 != NONE);
         let (mut sret, mut res) = (NOREF, Done);
         if gret { let d = self.memlocal(ret); sret = d.p; res = M(d.p, 0); self.u(sret); }
@@ -3840,6 +3861,7 @@ impl<'g> Fx<'g> {
                 s::IF => self.if_(want, dst),
                 s::MATCH => self.match_(want, dst),
                 s::MOVE => self.closure(want, dst),
+                s::ASYNC if self.async_clo(self.p) => self.closure(want, dst),
                 s::ASYNC if matches!(self.g.tok(self.p + 1), t if t & 63 == k::LC || t == kw(s::MOVE)) => { self.p += 1; self.async_block(dst) }
                 s::CONST if self.peek(1) & 63 == k::LC => self.inline_const(want),
                 s::UNSAFE => { if let Some(e) = self.borrowed(tk + 1) { return e; } self.p += 1; let old = std::mem::replace(&mut self.uns, true); let e = self.block(want, dst); self.uns = old; e }
@@ -3851,7 +3873,9 @@ impl<'g> Fx<'g> {
                     let rt = self.ret;
                     let mut d = self.rdst;
                     if self.dr && self.clash(d, 0) { d = ND; }
-                    let e = if self.at_end() { Self::unit() } else { let ns = self.nostruct; let e = self.expr(rt, d); self.nostruct = ns; e };
+                    let ns = std::mem::replace(&mut self.nostruct, false);
+                    let e = if self.at_end() { Self::unit() } else { self.expr(rt, d) };
+                    self.nostruct = ns;
                     self.ret_(e);
                     self.div = true;
                     Self::never()
@@ -4742,7 +4766,7 @@ impl<'g> Fx<'g> {
     fn break_(&mut self, i: usize, whole: bool) {
         let m = self.cx[i].sofar();
         self.div = false;
-        let e = if whole && self.cx[i].label >= TRYBIKE { self.try_tail(i) } else if whole { let (w, mut d) = self.mw(&m); if self.dr && self.clash(d, self.cx[i].due) { d = ND; } self.block(w, d) } else if self.at_end() { Self::unit() } else { if !self.cx[i].is_loop { self.err("break with value outside `loop`"); } let (w, mut d) = self.mw(&m); if self.dr && self.clash(d, self.cx[i].due) { d = ND; } self.expr(w, d) };
+        let e = if whole && self.cx[i].label >= TRYBIKE { self.try_tail(i) } else if whole { let (w, mut d) = self.mw(&m); if self.dr && self.clash(d, self.cx[i].due) { d = ND; } self.block(w, d) } else if self.at_end() { Self::unit() } else { let ns = std::mem::replace(&mut self.nostruct, false); if !self.cx[i].is_loop { self.err("break with value outside `loop`"); } let (w, mut d) = self.mw(&m); if self.dr && self.clash(d, self.cx[i].due) { d = ND; } let e = self.expr(w, d); self.nostruct = ns; e };
         self.break_with(i, e);
     }
     fn break_with(&mut self, i: usize, e: E) {
@@ -5485,16 +5509,21 @@ impl<'g> Fx<'g> {
     pub(super) fn params(&mut self, ptys: &[Ty], fret: Ty, cabi: bool) -> Vec<V> {
         if self.cls(fret) == Cls::Agg {
             let l = self.newlocal(t::USIZE, 0); self.b.sret = mk(LOC, l); self.rdst = Dst { p: self.b.sret, off: 0 };
-            if cabi || self.is_param(fret) || self.is_open_ptr(fret) { self.gret = self.b.sret; self.rdst = self.memlocal(fret); }
+            if cabi || self.regs(fret) { self.gret = self.b.sret; self.rdst = self.memlocal(fret); }
         }
         // First give every parameter its registers, then bind patterns.
         let mut pls = std::mem::take(&mut self.pls);
         pls.clear();
         for &ty in ptys {
-            let v = match self.cls(ty) { Cls::Unit => Unit, Cls::Agg if cabi => { let d = self.memlocal(ty); self.b.params.push(ri(d.p) as u32); L(d.p, 0) } Cls::Scalar => { let l = self.newlocal(ty, 0); self.b.params.push(l); Var(l) } Cls::Fat => { let l = self.newlocal(t::USIZE, 0); self.newlocal(t::USIZE, 0); self.b.params.extend([l, l + 1]); Var(l) } Cls::Agg if self.is_param(ty) || self.is_open_ptr(ty) => { let d = self.memlocal(ty); self.b.params.push(ri(d.p) as u32 | PARAMT); L(d.p, 0) } Cls::Agg => { let l = self.newlocal(t::USIZE, OWNED); self.b.params.push(l); L(mk(LOC, l), 0) } };
+            let v = match self.cls(ty) { Cls::Unit => Unit, Cls::Agg if cabi => { let d = self.memlocal(ty); self.b.params.push(ri(d.p) as u32); L(d.p, 0) } Cls::Scalar => { let l = self.newlocal(ty, 0); self.b.params.push(l); Var(l) } Cls::Fat => { let l = self.newlocal(t::USIZE, 0); self.newlocal(t::USIZE, 0); self.b.params.extend([l, l + 1]); Var(l) } Cls::Agg if self.regs(ty) => { let d = self.memlocal(ty); self.reg_param(ty, ri(d.p) as u32); L(d.p, 0) } Cls::Agg => { let l = self.newlocal(t::USIZE, OWNED); self.b.params.push(l); L(mk(LOC, l), 0) } };
             pls.push(v);
         }
         pls
+    }
+    /// The parameter in memory local `l` arrives in registers, as far as is known.
+    pub(super) fn reg_param(&mut self, ty: Ty, l: u32) {
+        let t = self.moves(ty);
+        if t == NONE { self.b.params.push(l | PARAMT); } else if self.g.is_fat(t) { self.b.params.extend([l | PM_LO << 30, l | PM_HI << 30]); } else if !self.g.is_unit(t) { self.b.params.push(l | PM_LO << 30); }
     }
     /// Reads the parameters of the fn at the cursor, and gives them their names.
     #[inline(always)]
@@ -5543,7 +5572,7 @@ impl<'g> Fx<'g> {
             let v0 = self.vars.len();
             for (ty, v) in ptys.iter().zip(&pls) { if self.dr { self.declare(*ty, *v, true); } self.vars.push(E::new(*ty, *v)); }
             let (out, d) = (self.aout, self.rdst);
-            let e = self.coroutine(fun.sig, true, out, d, |s| (0..ptys.len()).map(|i| s.argument((v0 + i) as u32)).collect::<Vec<V>>(), |s, pls| { let u = s.undo.len(); s.bind_params(fun, ptys, &pls); if (u..s.undo.len()).any(|i| s.undo[u..i].iter().any(|x| x.0 == s.undo[i].0)) { s.err("two parameters have the same name"); } s.p = fun.body; });
+            let e = self.coroutine(fun.sig, true, out, d, None, |s| (0..ptys.len()).map(|i| s.argument((v0 + i) as u32)).collect::<Vec<V>>(), |s, pls| { let u = s.undo.len(); s.bind_params(fun, ptys, &pls); if (u..s.undo.len()).any(|i| s.undo[u..i].iter().any(|x| x.0 == s.undo[i].0)) { s.err("two parameters have the same name"); } s.p = fun.body; });
             self.pls = pls;
             self.ret_(e);
             return self.finish();
@@ -5566,7 +5595,7 @@ impl<'g> Fx<'g> {
     #[cold]
     fn const_drops(&self, tk: u32) {
         if self.g.in_core(self.module) { return; }
-        for i in &self.b.insts { if i.op == op::DROP && i.x & DF_OPEN == 0 && matches!(rk(i.a), LOC | ADDR) && self.b.params.iter().any(|p| (p & 0x3fff_ffff) as usize == ri(i.a)) && self.g.nd(self.norm(i.ty, true)) != 0 { fail(tk, format!("destructor of `{}` cannot be evaluated at compile-time", self.tn(i.ty))); } }
+        for i in &self.b.insts { if i.op == op::DROP && i.x & DF_OPEN == 0 && matches!(rk(i.a), LOC | ADDR) && self.b.params.iter().any(|p| (p & 0x3fff_ffff) as usize == ri(i.a)) && self.nd(self.norm(i.ty, true)) { fail(tk, format!("destructor of `{}` cannot be evaluated at compile-time", self.tn(i.ty))); } }
     }
     /// Rejects a provided body that has a value of type `Self`, or passes `Self` as a type argument, though it may not be `Sized`.
     #[inline(never)]
@@ -5594,7 +5623,7 @@ impl<'g> Fx<'g> {
     /// Constant initialiser: returns the value if it folded, else leaves the value for `store_init`.
     pub fn const_init(&mut self, ty: Ty) -> Option<i64> { self.const_expr(ty, false, false).1 }
     /// The same for an operand.
-    pub fn const_one(&mut self, ty: Ty) -> Option<i64> { self.const_expr(ty, true, false).1 }
+    pub fn const_one(&mut self, ty: Ty) -> Option<i64> { let (t, v) = self.const_expr(ty, true, false); self.unify(t, ty); v }
     /// Reads an expression into local 0, or if `one` an operand, for which `ty` is but a hint, or just a `block`. Returns its type, and the value if that is a known number.
     fn const_expr(&mut self, ty: Ty, one: bool, block: bool) -> (Ty, Option<i64>) {
         (self.d.ext, self.d.lim) = (self.dr, 0);
