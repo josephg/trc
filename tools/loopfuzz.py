@@ -2,20 +2,44 @@
 """loopfuzz.py --cc COMPILER [--flags=OPTIONS_FOR_IT] [-n PROGRAMS] [-s SEED] [-j JOBS] [-t TARGET,..] [--show SEED]
 Random loops in which checks fail: what an optimiser moves out of a loop, or past a check, must not be seen. There are raw pointers that are only valid if a certain check before them did not fail
 (else they point nowhere), checked arithmetic and bounds checks on values that are the same in each round, loops of no rounds, `continue` and `break`, writes through other pointers to what is read, and
-output between, so that the order counts. What is expected is what rustc's program prints, with and without optimisations, and if it panics.
+output between, so that the order counts. Half of the programs also get `&T` of random types, with and without a cell somewhere in them (in arrays, enums, unions, closures, ..), that are written in
+the loop through another reference, a raw pointer out of the cell or a call, and read next to their parts that never change. What is expected is what rustc's program prints, with and without optimisations, and if it panics.
 20 programs go into one file, with 8 sets of arguments each; which one is run comes through stdin, as a panic ends the process. (`regfuzz.py` has all in one process, so nothing panics there.)"""
 import argparse, os, random, shutil, subprocess, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor
 PER = 20; SETS = 8
 class Gen:
     """`ok`: checks that did not fail if we get here."""
-    def __init__(s, seed): s.r = random.Random(seed); s.n = 0; s.calm = s.r.random() < .5 # calm: no writes, calls and jumps
+    def __init__(s, seed):
+        s.r = random.Random(seed); s.n = 0; s.calm = s.r.random() < .5 # calm: no writes, calls and jumps
+        # Parameters `&T`: their types, how one is made, what can be read (`E`: the parameter), and what leads to a `*mut u32` in a cell.
+        s.h = [s.shape() for _ in range(2)] if s.r.random() < .5 else []; s.reads = [x.replace('E', f'(*h{i})') for i, t in enumerate(s.h) for x in t[2]]; s.ways = [x.replace('E', f'(*h{i})') for i, t in enumerate(s.h) for x in t[3]]
+        if s.h: s.reads += [x.replace('E', '(*h2)') for x in s.h[0][2]] + ['cl(0)', 'dy(0)']; s.ways += [x.replace('E', '(*h2)') for x in s.h[0][3]]
+    def shape(s, d=3):
+        r = s.r; k = r.random()
+        if d == 0 or k < .1:
+            v = f'{r.randint(1, 60)}'
+            return r.choice([('u32', v, ['E'], []), ('Cell<u32>', f'Cell::new({v})', ['E.get()'], ['E.as_ptr()']), ('Cell<u32>', f'Cell::new({v})', ['E.get()'], ['E.as_ptr()']), ('UnsafeCell<u32>', f'UnsafeCell::new({v})', ['(unsafe { *E.get() })'], ['E.get()']),
+                ('AtomicU32', f'AtomicU32::new({v})', ['E.load(Relaxed)'], ['E.as_ptr()']), ('MaybeUninit<Cell<u32>>', f'MaybeUninit::new(Cell::new({v}))', ['(unsafe { (*E.as_ptr()).get() })'], ['(unsafe { (*E.as_ptr()).as_ptr() })']),
+                ('RefCell<u32>', f'RefCell::new({v})', ['*E.borrow()'], ['E.as_ptr()'])])
+        t, i, rd, wr = s.shape(d - 1); at = lambda p: ([x.replace('E', p) for x in rd], [x.replace('E', p) for x in wr]); n = str(r.randint(1, 60))
+        c = r.choice(['tup', 'tup', 'arr', 'st', 'st', 'opt', 'en', 'un', 'md', 'box', 'rc', 'ref', 'mu'])
+        if c == 'tup': a, b = at('E.1'); return f'(u32, {t}, u8)', f'({n}, {i}, 3)', a + ['E.0', '(E.2 as u32)'], b
+        if c == 'arr': (a, b), (e, g) = at('E[1]'), at('E[0]'); return f'[{t}; 2]', f'[{i}, {i}]', a + e, b + g
+        if c == 'st': a, b = at('E.b'); return f'St<{t}>', f'St {{ a: {n}, b: {i}, c: [{n}, 4] }}', a + ['E.a', 'E.c[1]', 'E.c[i & 1]'], b
+        # Only parts that are read with `match`: what comes out is a `&`.
+        if c in ('opt', 'en'): q = 'E.as_ref().unwrap()' if c == 'opt' else 'E.a()'; a, b = at('(*' + q + ')'); return (f'Option<{t}>', f'Some({i})', a + ['(E.is_some() as u32)'], b) if c == 'opt' else (f'En<{t}>', f'En::A({n}, {i})', a + ['E.n()'], b)
+        if c == 'un': a, b = at('(*(unsafe { &*E.v }))'); return f'Un<{t}>', f'Un {{ v: ManuallyDrop::new({i}) }}', a, b
+        if c == 'mu': a, b = at('(*(unsafe { &*E.as_ptr() }))'); return f'MaybeUninit<{t}>', f'MaybeUninit::new({i})', a, b
+        w = {'md': 'ManuallyDrop', 'box': 'Box', 'rc': 'Rc', 'ref': ''}[c]; a, b = at('(*E)')
+        return (f"&'static {t}", f'Box::leak(Box::new({i}))', a, b) if c == 'ref' else (f'{w}<{t}>', f'{w}::new({i})', a, b)
     def id(s, p): s.n += 1; return f'{p}{s.n}'
     # Each guard: its value, and the pointer that is valid behind it.
     G = {'i': ('v[i]', 'pi'), 'j': ('v[j]', 'pj'), 'sub': ('(a - b)', 'ps'), 'mul': ('(a * c)', 'pm'), 'add': ('(b + d)', 'pa'), 'div': ('(a / e)', 'pd'), 'opt': ('o.unwrap()', 'po')}
     def val(s, ok, ix):
         r = s.r; k = r.random()
         if s.calm and k > .5: k = r.random() * .5 if r.random() < .6 else k
+        if s.h and r.random() < .35: return r.choice(s.reads)
         valid = sorted(g for g in ok if g in s.G or g == 'n')
         if k < .35 and valid: g = r.choice(valid); return 'unsafe { *pn }' if g == 'n' else f'unsafe {{ *{s.G[g][1]} }}'
         if k < .5: return r.choice(['*y', 'unsafe { *q }', 'cell.get()', 'unsafe { *w.add(1) }', 'unsafe { *q.add(1) }'])
@@ -26,6 +50,10 @@ class Gen:
     def cond(s, ok, ix): return f'{s.val(ok, ix)} {r_op(s.r)} {s.val(ok, ix)}' if s.r.random() < .5 else f'{s.val(ok, ix)} % {s.r.randint(2, 4)} == {s.r.randint(0, 1)}'
     def stmt(s, d, ok, ix, lab):
         r = s.r; k = r.random() * (.47 if s.calm and r.random() < .9 else 1)
+        if s.h and r.random() < (.05 if s.calm else .25):
+            p = r.choice(s.ways + ['zz', 'zz'])
+            if r.random() < .5: x, y = r.choice(s.reads), r.choice(s.reads); return f's = s.wrapping_mul(31) ^ {x}; ' + r.choice([f'unsafe {{ *{p} ^= 9; }} ', f'poke({p}); ', f's ^= cl(1); ', f'unsafe {{ *{p} = (s & 255) + 1; }} ']) + f's = s.wrapping_mul(31) ^ {x} ^ {y}; '
+            x = s.val(ok, ix); return r.choice([f'unsafe {{ *{p} = {x}; }} ', f'poke({p}); ', f'unsafe {{ *{p} ^= 9; }} ', f's ^= cl({r.randint(0, 3)}); ', f's ^= dy({r.randint(0, 3)}); ', f'{{ let x_ = {x}; unsafe {{ *zz = x_; }} }} '])
         if k < .22: g = r.choice(list(s.G)); ok.add(g); return f's ^= {s.G[g][0]}; '
         if k < .47: return f's = s.wrapping_mul(31) ^ {s.val(ok, ix)}; '
         if k < .52: return f's = s {r.choice("+-")} {s.val(ok, ix)}; ' if r.random() < .3 else f'if s > 1 << 30 {{ s = 1; }} s = s + ({s.val(ok, ix)} & 7); '
@@ -48,11 +76,19 @@ class Gen:
         o.discard('n'); return f'let mut {i} = 0; {l}: loop {{ {i} += 1; if {i} > {r.randint(0, 4)} {{ break; }} {inside()}}} '
     def text(s):
         ok = set(); b = s.loop(2, ok, [], []); b += s.stmt(1, ok, [], []) if s.r.random() < .5 else ''
+        if s.h:
+            (a, i, _, w), (e, g, _, u) = s.h; T = 'n: usize, m: usize, i: usize, j: usize, a: u32, b: u32, c: u32, d: u32, e: u32, o: Option<u32>, v: &[u32], y: &u32, cell: &Cell<u32>, q: *const u32, w: *mut u32, p: &P'; N = 'n, m, i, j, a, b, c, d, e, o, v, y, cell, q, w, p'
+            z = s.r.choice([x.replace('E', 'x0') for x in w] + [x.replace('E', 'x1') for x in u] or ['cell.as_ptr()'])
+            return (f'#[inline(never)] fn f({T}) -> u32 {{ let x0: {a} = {i}; let x1: {e} = {g}; let zz: *mut u32 = {z}; let k = Cell::new(b); let cl = move |x: u32| {{ k.set(k.get() ^ x); k.get() ^ (x + c) }}; let t = Cell::new(3u32); let dy = |x: u32| {{ t.set(t.get() ^ x); t.get() ^ d }}; '
+                f'let r = g({N}, &x0, &x1, {s.r.choice(["&x0", "&x0", "&" + i])}, zz, &cl, &dy); std::mem::forget((x0, x1)); r }}\n#[inline(never)] fn g<C: Fn(u32) -> u32>({T}, h0: &{a}, h1: &{e}, h2: &{a}, zz: *mut u32, cl: &C, dy: &dyn Fn(u32) -> u32) -> u32 {{ let P {{ pn, pi, pj, ps, pm, pa, pd, po }} = *p; let mut s = 1u32; {b}s }}\n')
         return ('#[inline(never)] fn f(n: usize, m: usize, i: usize, j: usize, a: u32, b: u32, c: u32, d: u32, e: u32, o: Option<u32>, v: &[u32], y: &u32, cell: &Cell<u32>, q: *const u32, w: *mut u32, p: &P) -> u32 { '
             'let P { pn, pi, pj, ps, pm, pa, pd, po } = *p; let mut s = 1u32; ' + b + 's }\n')
 def r_op(r): return r.choice(['<', '==', '>', '!='])
 PRE = '''#![allow(warnings)]
-use std::cell::Cell;
+use std::{cell::{Cell, RefCell, UnsafeCell}, mem::{ManuallyDrop, MaybeUninit}, rc::Rc, sync::atomic::{AtomicU32, Ordering::Relaxed}};
+pub struct St<T> { a: u32, b: T, c: [u32; 2] } pub enum En<T> { N, A(u32, T) } pub union Un<T> { v: ManuallyDrop<T>, b: u8 }
+impl<T> En<T> { fn a(&self) -> &T { match self { En::A(_, x) => x, En::N => panic!() } } fn n(&self) -> u32 { match self { En::A(n, _) => *n, En::N => 0 } } }
+#[inline(never)] fn poke(p: *mut u32) { unsafe { *p = (*p).wrapping_mul(5) & 1023; } }
 extern "C" { fn putchar(c: i32) -> i32; }
 #[cfg(not(target_family = "wasm"))] extern "C" { fn getchar() -> i32; fn fflush(f: *const u8) -> i32; }
 #[cfg(target_family = "wasm")] #[link(wasm_import_module = "wasi_snapshot_preview1")] extern "C" { fn fd_read(f: i32, v: *const (*mut u8, usize), n: usize, got: *mut usize) -> i32; }
