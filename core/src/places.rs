@@ -103,10 +103,11 @@ pub fn location(g: &G, q: u32) -> (Vec<u8>, u32) {
 fn text(g: &G, bytes: Vec<u8>) -> u32 { g.obj(Obj { unset: vec![], bytes, relocs: vec![], align: 1, cst: false, own: NONE, var: false }) }
 /// What wasm has in place of the table, where no program sees its return address: an object with the place of instruction `i`, and unless that is a call what it says when
 /// it panics: the text, its length, and the type of the operands in it, 0 if there are none. A routine that is called for the instruction has two such messages: also
-/// that for overflow. `zero`: it is the check for that.
+/// that for overflow. `zero`: it is the check for that. Nothing for the runtime.
 pub fn record(g: &G, b: &Ir, i: usize, zero: bool) -> Option<u32> {
     let a = &b.at[b.at.binary_search_by_key(&(i as u32), |a| a.i).ok()?];
     let (ins, q) = (b.insts[i], g.srcpos(a.tok));
+    if g.cut(q).is_some_and(|c| c.file.rank.load(std::sync::atomic::Ordering::Relaxed) == crate::load::RUNTIME) { return None; }
     let call = a.kind >= pn::CALL;
     let kind = match a.kind { pn::OP => op_kind(ins.op) + if zero { pn::ZERO } else { 0 }, k => k };
     let ty = if kind >= pn::EQ && kind <= pn::NE { res(g, b.ltres, ins.ty) } else if (pn::INDEX..=pn::ORDER).contains(&kind) { t::USIZE } else { 0 };

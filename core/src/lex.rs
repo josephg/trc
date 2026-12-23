@@ -350,6 +350,28 @@ pub fn lex(src: &[u8], begin: usize, end: usize, out: *mut u32, syms: &Syms, pos
     if syms.e15 { if let Ok(n) = r { unkey(unsafe { std::slice::from_raw_parts_mut(out, n) }, syms); } }
     r
 }
+/// Where the token is that comes `n` after the one at `p`, if there is nothing but names, simple numbers and punctuation in between: what `lex` says, only sooner.
+pub fn nth(src: &[u8], mut p: usize, mut n: u32) -> Option<usize> {
+    let at = |i: usize| unsafe { *src.get_unchecked(i) }; // behind the last token are 128 NUL bytes, and those end it
+    loop {
+        while CLASS[at(p) as usize] & 8 != 0 { p += 1; }
+        let (c, d) = (at(p), at(p + 1));
+        if n == 0 { return if c == b'/' && (c == d || d == b'*') || c > 127 || c == 0 { None } else { Some(p) }; }
+        n -= 1;
+        if CLASS[c as usize] & 1 != 0 {
+            while CLASS[at(p) as usize] & 1 != 0 { p += 1; }
+            if matches!(at(p), b'"' | b'\'' | b'#' | 128..) || c <= b'9' && matches!(at(p), b'.' | b'+' | b'-') { return None; }
+            continue;
+        }
+        let t = if c < 128 { PUNCT[c as usize] } else { return None };
+        if t[0] == 0 { match c {
+            b'(' | b')' | b'[' | b']' | b'{' | b'}' | b'#' | b'$' | b'?' | b'~' => p += 1,
+            b'!' | b'/' if d != b'*' && (c, d) != (b'/', b'/') || c == b'!' => p += 1 + (d == b'=') as usize,
+            _ => return None,
+        } continue; }
+        p += if d == b'=' && t[1] != 0 { 2 } else if d == c && t[2] != 0 { 2 + (at(p + 2) == b'=' && matches!(c, b'<' | b'>' | b'.')) as usize } else if d == b'>' && (c == b'-' || c == b'=') { 2 } else { 1 };
+    }
+}
 /// See `Syms::e15`.
 fn unkey(l: &mut [u32], syms: &Syms) {
     for i in 0..l.len() {

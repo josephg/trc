@@ -276,7 +276,7 @@ A `macro_rules!` has no say in this: a name is checked as seen from the module i
 `#![cfg(..)]` that is off takes out the module or file it is in; in blocks, impls and the like it is unsupported.
 Attributes stand before items, fields, variants, statements, expressions, arms, elements of lists (arguments, arrays, tuples but for the first element, fields in literals and patterns), parameters and generic parameters.
 `#[cfg]` that is off removes what follows it, but not an expression that is no element of a list. A name that rustc does not know is an error, also after a tool other than `rustfmt clippy diagnostic miri rust_analyzer`. What it does (`attr.rs`):
-- *nothing*: lints, hints, `deprecated`, `must_use`, `track_caller` (our panics name no place), `non_exhaustive` (also for users of the crate, where rustc rejects), `target_feature`, `no_std` and others, see `IGNORED`;
+- *nothing*: lints, hints, `deprecated`, `must_use`, `non_exhaustive` (also for users of the crate, where rustc rejects), `target_feature`, `no_std` and others, see `IGNORED`;
 - `test`, `bench`: the fn does not exist. `derive(...)` accepts `Clone` and `Copy`. `recursion_limit`: for macros as rustc; instances may nest at least 128 deep;
 - `no_mangle`, `export_name` (also in `unsafe(..)`): a declaration in an `extern` block of the same name, or `link_name`, is this fn, which must be `extern "C"`. Two of one name: error. Executables export nothing, so the name has no other effect;
 - `link(name = .., kind = ..)`, and `-l [KIND=]NAME`: dynamic and static libraries and, on macOS, frameworks (docs/design/targets.md, "Other libraries"; not with wasm). `c m pthread dl rt util System` are there anyway; `crate_type`: `bin`, `lib`, `rlib`;
@@ -288,7 +288,7 @@ Attributes stand before items, fields, variants, statements, expressions, arms, 
 - `repr`: `C`, `Rust`, `packed`, `packed(N)`, `align(N)` up to 128 (a frame with more than 16 is aligned at entry; what is there is reached from the stack pointer, parameters on the stack from the frame pointer), `transparent` on structs, integer types on enums. `C` keeps structs in declaration order.
   The tag of an enum has the integer type that `repr` names, with `C` at least the size of an `int`; fields follow the tag, with `C` all variants at one offset. Without either see 5. A reference to a field that may not be aligned is an error (E0793); `&raw const|mut place` is there for that.
   "Unsupported": `simd`, larger alignment, `transparent` on enums; in signatures of C fns, by value: `packed`, `align`, and `transparent` around integers of less than 32 bits (arm64, on the stack: 64); addresses of statics and fns at an unaligned place of a constant;
-- all others that rustc knows: "unsupported". Those accepted without effect cannot change what a program does, as we have nothing that shows it (`track_caller`: no message names a place, `Location` is missing).
+- all others that rustc knows: "unsupported". Those accepted without effect cannot change what a program does, as we have nothing that shows it.
 Not checked: whether an attribute fits the kind of item (but for `repr`), its arguments if it does nothing, feature gates but for those in `mac::FEATS`.
 `impl(crate) trait T` (`impl_restriction`) and `final fn` in traits (`final_associated_functions`) are read, but nobody checks who implements the trait or overrides the fn.
 `extern crate name as x;` works for all crates and `self`. An `extern "C" fn` may be in impls and traits too.
@@ -510,7 +510,7 @@ Messages of panics are the short ones, those for constants.
 - `print!` and `eprint!` behave as in std, though there is no `std::io` yet: standard output is buffered by lines, also into a file or pipe, and flushed at the end of `main` and by `process::exit`, not by `abort` or a signal; standard error is not buffered. A write error of standard output panics, but one of a file that was closed
   before is ignored. On wasm32-wasip1 through `fd_write`; on wasm32-unknown-unknown nothing is printed. The buffer has no lock: there are no threads yet.
 - `main` may return what implements `Termination`: `()`, `!`, `ExitCode`, `Result<T, E>` with `E: Debug`, whose error is printed as `Error: {e:?}`, exit code 1.
-- **Panics print nothing** by default. `--panic-messages` prints them as std does, with the place. Not complete: checks that the compiler makes (overflow, index, division) and panics of core say less than std's, `#[track_caller]` is ignored, so `unwrap` reports a place in core, and
+- **Panics** print what std does, with the place, also those that the compiler makes and with `#[track_caller]`: docs/design/panics.md, with the few differences (places in core, called through a pointer, no hooks, no backtrace). `--no-panic-messages` turns it off;
   in editions up to 2018 `panic!(value)` says `Box<dyn Any>` also for a `&str`.
 - **`--remap-path-prefix`** changes what `file!()` and the places of panics say, for the text of the crate that is compiled with it; not what the compiler's own messages say. `--remap-path-scope` without `macro` or `object` turns it off.
 - **`#[non_exhaustive]`** on an enum with one variant: a closure that matches on it captures the fields that it uses, where rustc captures all of the value (closures/2229_closure_analysis/match/partial-move-drop-order).
@@ -559,9 +559,7 @@ pointer access and so on).
 
 **Panic action**: control goes to a cold `noreturn` runtime routine that calls libc `exit(101)`. This flushes stdio, so
 all output before the panic is observable, which a bare `brk`/`udf` trap would lose. No unwinding; no destructors. A
-message on stderr is printed with `--panic-messages` only (7.3). Temporaries of a failing `assert_eq!` or `assert_ne!` are not dropped either (with unwinding, rustc drops them after the message); those of `assert!` are gone by then, as in rustc. Each check site should pass a reason and a source position (say, a 32-bit packed value),
-because rustc also materialises a location per site, and it keeps code size honest. Sites with identical arguments may
-be merged.
+message on stderr is that of rustc (7.3). Temporaries of a failing `assert_eq!` or `assert_ne!` are not dropped either (with unwinding, rustc drops them after the message); those of `assert!` are gone by then, as in rustc. Where a check is and what it says is in a table, see docs/design/panics.md.
 
 ### 8.4 Foreign functions
 C ABI. `printf` declared without `...` prints garbage on arm64 macOS, which passes variadic arguments on the stack. Parameter and return types are integers up to 128 bits, floats, `bool`, thin raw
@@ -780,10 +778,10 @@ macros that define macros, and calls as expressions, statements, patterns, types
   bind variables for the statements after it.
 - **Built in**: `stringify! concat! line! column! file! module_path! cfg! cfg_select! compile_error! matches! assert! assert_eq! assert_ne! debug_assert! debug_assert_eq! debug_assert_ne! panic! unreachable! todo! unimplemented!`,
   also as `std::m!` and `core::m!`. A panic exits like any other (8.3).
-- **Messages** (of `panic!`, `assert!`, ..): a string literal, whose `{}`, `{:?}`, `{name}`, .. are matched against the arguments. Arguments are checked and evaluated; formatted and printed only with `--panic-messages`.
+- **Messages** (of `panic!`, `assert!`, ..): a string literal, whose `{}`, `{:?}`, `{name}`, .. are matched against the arguments. With `--no-panic-messages` arguments are checked and evaluated, but not formatted.
 - **Formatting**: 7.3.
 - **Proc macros** are programs that the compiler starts and asks over a pipe; `--extern m=FILE` takes one as it takes a library. Derives (with helper attributes), attributes and calls work on items, on items and statements in bodies, and calls also as expressions, patterns and types. derust cannot compile a macro crate itself yet: docs/design/proc-macros.md, "As built".
-- **Not there**: `format!`, `vec!`, `dbg!`, `include!`, `asm!`.
+- **Not there**: `format!`, `vec!`, `include!`, `asm!`.
 
 **Differences from rustc.** Accepted, though rustc rejects it:
 - errors inside the brackets of a fragment that is not used; `(1)` and the like as `ty` or `path`; `macro_rules! x {}` as an `expr` or `ty` fragment; a lifetime as `block`;

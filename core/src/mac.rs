@@ -1711,12 +1711,15 @@ impl G {
     }
     /// Byte offset of the token at `q` in the source.
     pub fn offset(&self, q: u32) -> usize {
-        // The stretch of source that was looked at last: whose, its word, its first token, and where those in it are.
-        thread_local! { static LAST: std::cell::RefCell<(usize, usize, u32, Vec<u32>)> = const { std::cell::RefCell::new((0, 0, 0, vec![])) }; }
+        // The stretch of source that was looked at last: its word; whose, its first token, and where those in it are.
+        thread_local! { static LAST: std::cell::RefCell<(usize, u32, Vec<u32>)> = const { std::cell::RefCell::new((0, 0, vec![])) }; static NEAR: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
         let Some(c) = self.cut(q) else { return 0 };
-        LAST.with_borrow_mut(|(of, near, first, l)| {
+        let mut near = NEAR.get();
+        let (n, s, m, e) = self.around(c, q - c.base, &mut near);
+        NEAR.set(near);
+        if c.n >> 26 == 0 { if let Some(p) = crate::lex::nth(self.src, s, q - c.base - n) { return p; } }
+        LAST.with_borrow_mut(|(of, first, l)| {
             if *of != self.toks as usize || q < *first || q - *first >= l.len() as u32 {
-                let (n, s, m, e) = self.around(c, q - c.base, near);
                 (*of, *first) = (self.toks as usize, c.base + n); l.clear();
                 self.positions(c.file, s, e, l);
                 // A documentation comment in the arguments of a macro is an attribute there, which only shows from their start.

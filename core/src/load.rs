@@ -11,6 +11,8 @@ use std::sync::{atomic::{AtomicU32, AtomicUsize, Ordering::*}, Mutex, OnceLock};
 
 /// Text of files lies below this offset, and their tokens and those of `PRELUDE` below this position; behind it what macros make.
 pub const X0: u32 = 1 << 27;
+/// The rank of the file with the runtime of a target.
+pub const RUNTIME: u32 = u32::MAX - 1;
 /// NUL bytes behind each file, see `lex`.
 pub const PAD: usize = 256;
 /// More than there are chunks in a file: the tokens of each start one further from its bytes than those of the one before.
@@ -362,7 +364,7 @@ pub fn load(g: &G, at: crate::image::Free, len: usize, rt: &str, threads: &mut u
         let mut got: Vec<Option<Got>> = got.into_iter().map(|x| Some(x.1)).collect();
         chunks = in_order(g, chunks, 0, &mut got)?;
     }
-    if !rt.is_empty() { chunks.extend(own_file(g, "<runtime>", rt, u32::MAX - 1, collect::EXTRA)?); }
+    if !rt.is_empty() { chunks.extend(own_file(g, "<runtime>", rt, RUNTIME, collect::EXTRA)?); }
     Ok(chunks)
 }
 /// A file that comes with the compiler.
