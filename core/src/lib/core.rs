@@ -638,6 +638,7 @@ pub mod ptr {
         #[inline] pub const fn cast<U>(self) -> NonNull<U> { NonNull { pointer: self.pointer as *const U } }
         #[inline] pub unsafe fn drop_in_place(self) { drop_in_place(self.as_ptr()) }
     }
+    impl<T> NonNull<[T]> { #[inline] pub const fn len(self) -> usize { unsafe { (&*self.pointer).len() } } #[inline] pub const fn is_empty(self) -> bool { self.len() == 0 } #[inline] pub const fn slice_from_raw_parts(data: NonNull<T>, len: usize) -> Self { NonNull { pointer: slice_from_raw_parts(data.pointer, len) } } }
     impl<T> NonNull<T> {
         #[inline] pub const fn dangling() -> NonNull<T> { NonNull { pointer: dangling() } }
         #[inline] pub const unsafe fn add(self, count: usize) -> NonNull<T> { NonNull { pointer: self.pointer.add(count) } }

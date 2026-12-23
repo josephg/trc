@@ -573,6 +573,14 @@ impl Fx<'_> {
         let g = self.g;
         if let Some(r) = self.coerce_refs(e, to, from) { return r; }
         let (a, b) = (self.der(from).1, self.der(to).1);
+        // Where only the target is an object, rustc settles for making one, whether that can be done or not.
+        let (mut x, mut y) = (self.sh(a), self.sh(b));
+        loop {
+            if self.dynamic(y) && !self.dynamic(x) && !self.is_var(x) { fail(self.p - 1, format!("the trait bound `{}: {}` is not satisfied, or its size cannot be known", self.tn(x), self.tn(y).trim_start_matches("dyn "))); }
+            if self.adt_of(x).is_none() || self.adt_of(x) != self.adt_of(y) { break; }
+            let (Some(p), Some(q)) = (self.last_ty(x), self.last_ty(y)) else { break };
+            (x, y) = (p, q);
+        }
         let (a, b) = (self.end_ty(a), self.end_ty(b));
         if self.is_var(a) || self.is_var(b) { return e.typed(to); }
         let len = |s: &Self, t: Ty| t == t::STR || mods(t) == 0 && matches!(s.lk(t), Lt::Slice(_));
@@ -587,15 +595,18 @@ impl Fx<'_> {
     /// What a value of type `t` ends in: of a struct, the last field of the last field and so on.
     pub(super) fn end_ty(&mut self, t: Ty) -> Ty {
         let mut t = self.sh(t);
-        loop {
-            let (d, s, n) = match if mods(t) != 0 { return t } else { self.lk(t) } { Lt::App(d, s, n) => (d, s, n), _ => match self.adt_of(t) { Some(d) => (d, 0, 0), None => return t } };
-            let x = self.g.adts[d as usize].tail;
-            if x == t::UNIT { return t; }
-            let gv = self.ltl.len() as u32;
-            for i in 0..n { let a = self.telem(t, s, i); self.ltl.push(a); }
-            let x = self.inst(x, gv);
-            t = self.sh(x);
-        }
+        while let Some(x) = self.last_ty(t) { t = x; }
+        t
+    }
+    /// Of a struct that may end in a type without a size, the last field's type.
+    fn last_ty(&mut self, t: Ty) -> Option<Ty> {
+        let (d, s, n) = match if mods(t) != 0 { return None } else { self.lk(t) } { Lt::App(d, s, n) => (d, s, n), _ => (self.adt_of(t)?, 0, 0) };
+        let x = self.g.adts[d as usize].tail;
+        if x == t::UNIT { return None; }
+        let gv = self.ltl.len() as u32;
+        for i in 0..n { let a = self.telem(t, s, i); self.ltl.push(a); }
+        let x = self.inst(x, gv);
+        Some(self.sh(x))
     }
     /// A method called `name` whose `self` is a value of type `c`, or a reference to one, and is written as something else than `Self`, `&Self` or `&mut Self`; and its `Self`.
     #[cold]
