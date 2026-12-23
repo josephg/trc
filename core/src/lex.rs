@@ -448,18 +448,18 @@ fn lex1<const POS: bool>(src: &[u8], begin: usize, end: usize, out: *mut u32, sy
     // Notes for `G::offset` how many tokens are before the block at `base`, but for the first one, and above that where in it the next can start. Blocks within
     // comments and literals have 0. Two stretches of source never have the same word.
     let marks = if POS { std::ptr::null_mut() } else { syms.blocks };
-    macro_rules! mark { ($from:expr) => { if !marks.is_null() && base != begin && base < end { unsafe { *marks.add(base >> 6) = n as u32 | (($from).max(base) - base << 26) as u32; } } }; }
-    // Loads the block at `base`; `$from` is the first position that still counts.
-    macro_rules! block { ($from:expr) => {{
+    macro_rules! mark { ($from:expr) => { mark!($from, 0) }; ($from:expr, $more:expr) => { if !marks.is_null() && base != begin && base < end { unsafe { *marks.add(base >> 6) = (n + $more) as u32 | (($from).max(base) - base << 26) as u32; } } }; }
+    // Loads the block at `base`; `$from` is the first position that still counts, before which so many tokens end that are not there yet.
+    macro_rules! block { ($from:expr) => { block!($from, 0) }; ($from:expr, $more:expr) => {{
         let (id, ws, nl) = classify(unsafe { src.as_ptr().add(base) });
         let prev = base > begin && CLASS[at!(base - 1) as usize] & 1 != 0;
         b = Bits { id, start: !ws & !(id & (id << 1 | prev as u64)), nl };
-        mark!($from);
+        mark!($from, $more);
         if $from > base { b.start &= !0 << ($from - base); }
         if end < base + 64 { b.start &= if end > base { !(!0 << (end - base)) } else { 0 }; }
     }}; }
     // Continues after a token that ended at `$e`, which may lie blocks ahead.
-    macro_rules! seek { ($e:expr) => {{ let e = $e; if e - base < 64 { b.start &= !0 << (e - base); } else { base += (e - base) & !63; block!(e); } }}; }
+    macro_rules! seek { ($e:expr) => { seek!($e, 0) }; ($e:expr, $more:expr) => {{ let e = $e; if e - base < 64 { b.start &= !0 << (e - base); } else { base += (e - base) & !63; block!(e, $more); } }}; }
     block!(begin);
     let mut tail = begin;
     loop {
@@ -472,7 +472,7 @@ fn lex1<const POS: bool>(src: &[u8], begin: usize, end: usize, out: *mut u32, sy
             // Identifier, keyword or number: the run ends at the next clear bit.
             b.start &= b.start - 1;
             let mut len = (!(b.id >> off)).trailing_zeros() as usize;
-            if off + len >= 64 { let mut e = st + len; while CLASS[at!(e) as usize] & 1 != 0 { e += 1; } len = e - st; seek!(e); }
+            if off + len >= 64 { let mut e = st + len; while CLASS[at!(e) as usize] & 1 != 0 { e += 1; } len = e - st; seek!(e, 1); }
             let e = st + len;
             tail = e;
             if c > b'9' {
@@ -486,12 +486,11 @@ fn lex1<const POS: bool>(src: &[u8], begin: usize, end: usize, out: *mut u32, sy
                 let key = if len <= 8 { rd8(src, st) & (!0u64 >> (64 - 8 * len as u32)) } else { key_of(src, st, len) };
                 let id = syms.intern(key, st as u32);
                 push!(id << 6 | (k::IDENT + (id < NKW) as u32), st);
-                if off + len >= 64 { mark!(e); }
             } else {
                 let mut v = 0u64;
                 let mut p = st;
                 while at!(p).is_ascii_digit() { v = v.wrapping_mul(10).wrapping_add((at!(p) - b'0') as u64); p += 1; }
-                if p == e && len < 8 && (c != b'0' || len == 1) && !(at!(e) == b'.' && fraction(at!(e + 1))) { push!(tok(k::INT, v as u32), st); if off + len >= 64 { mark!(e); } continue; }
+                if p == e && len < 8 && (c != b'0' || len == 1) && !(at!(e) == b'.' && fraction(at!(e + 1))) { push!(tok(k::INT, v as u32), st); continue; }
                 let (f, kind) = number(src, st)?;
                 push!(tok(kind, syms.intern(key_of(src, st, f - st), st as u32)), st);
                 // `e` can be within the number.
