@@ -6190,8 +6190,8 @@ impl<'g> Fx<'g> {
         let e = if block { self.primary(ty, d) } else if !one || std::mem::take(&mut self.whole) { self.expr(ty, d) } else if self.dr { self.unary::<true>(ty, d) } else { self.unary::<false>(ty, d) };
         let e = if one { let e = self.behind(e); self.b.locals[0].ty = e.ty(); e } else { self.coerce(e, ty) };
         // What is borrowed is the place: its value is no move out of it.
+        self.within = match e.v() { L(p, o) | M(p, o) if one && rk(p) == OBJ && unsafe { &*self.g.objs[ri(p)] }.cst => Some((p, o)), _ => None };
         let e = if self.prom && !self.nd(e.ty()) { self.pre0::<false>(e) } else { e };
-        self.within = match e.v() { L(p, o) if one && rk(p) == OBJ && unsafe { &*self.g.objs[ri(p)] }.cst => Some((p, o)), _ => None };
         let e = self.rv(e);
         self.leave(0);
         self.cinit = e.v();
