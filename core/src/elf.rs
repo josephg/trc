@@ -167,9 +167,8 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
     }
     let msize = over + versym.len();
     let total = mfile + msize;
-    let c0 = cgs[batches[0].worker as usize].code();
-    let inplace = batches[0].start == 0 && total <= c0.bytes() && batches.windows(2).all(|w| w[1].worker == w[0].worker && w[1].start == w[0].end);
-    let img = Img(if inplace { c0.clear_tail(); unsafe { c0.p.sub(crate::macho::HDR) } } else { let p = reserve(total); all_used(threads, &[(p, total)]); p });
+    let site = Around::new(cgs, batches, total, true, threads);
+    let img = Img(site.img.0);
     let put = |off: usize, b: &[u8]| unsafe { std::ptr::copy_nonoverlapping(b.as_ptr(), img.0.add(off), b.len()) };
     let put64 = |off: usize, v: &[u64]| for (i, x) in v.iter().enumerate() { put(off + i * 8, &x.to_le_bytes()); };
     // Headers.
@@ -256,7 +255,7 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
         if i >= batches.len() { break; }
         let b = &batches[i];
         let c = &cgs[b.worker as usize];
-        let o = unsafe { let o = { let r = &img; r.0 }.add(bases[i]); if !inplace { std::ptr::copy_nonoverlapping(c.code().p.add(b.start as usize), o, (b.end - b.start) as usize); } o };
+        let o = site.copy(cgs, b, i, bases[i]);
         for r in &c.relocs()[b.r0 as usize..b.r1 as usize] {
             let w = (r.at - b.start) as usize;
             let x = r.target & 0x3fff_ffff;

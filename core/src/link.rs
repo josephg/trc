@@ -256,6 +256,32 @@ fn reach(g: &G, o: usize, lit: usize, seen: &mut [bool], lits: &mut Vec<usize>) 
 }
 /// Objects backing `static`s must stay writable/addressable in data.
 pub fn g_static(g: &G, i: usize) -> bool { i >= *g.nstr0 as usize && i < *g.nstr1 as usize }
+/// Where the image is made: around the code of the first `kept` batches, which one worker made one behind the other, in the room that `Code` keeps in front of its buffer
+/// and after it. The rest of its code is put aside: between its instances there may be some of the library's image. Without such batches it is a new place.
+pub struct Around { pub img: Img, kept: usize, by: u32, from: usize, aside: Vec<u8> }
+impl Around {
+    pub fn new<C: Gen>(cgs: &[C], batches: &[Batch], total: usize, room: bool, threads: usize) -> Self {
+        let (by, c) = (batches[0].worker, cgs[batches[0].worker as usize].code());
+        if room && batches[0].start == 0 && total <= c.bytes() {
+            let kept = 1 + batches.windows(2).take_while(|w| w[1].worker == by && w[1].start == w[0].end).count();
+            let from = batches[kept - 1].end as usize;
+            if kept == batches.len() || c.n - from <= from { return Around { img: Img(unsafe { c.p.sub(crate::macho::HDR) }), kept, by, from, aside: c.cut_tail(from) }; }
+        }
+        let img = reserve(total);
+        all_used(threads, &[(img, total)]);
+        Around { img: Img(img), kept: 0, by: NONE, from: 0, aside: vec![] }
+    }
+    /// Copies the code of batch `i` to its place, offset `at`, if it is not there.
+    #[inline]
+    pub fn copy<C: Gen>(&self, cgs: &[C], b: &Batch, i: usize, at: usize) -> *mut u8 {
+        let to = unsafe { self.img.0.add(at) };
+        if i >= self.kept {
+            let from = if b.worker == self.by { self.aside[b.start as usize - self.from..].as_ptr() } else { unsafe { cgs[b.worker as usize].code().p.add(b.start as usize) } };
+            unsafe { std::ptr::copy_nonoverlapping(from, to, (b.end - b.start) as usize); }
+        }
+        to
+    }
+}
 /// What a format needs: room for its header in front; size of the stubs of imported fns, which begin the `extra` bytes after the
 /// code; bytes in front of the data; page size.
 pub struct Shape { pub hdr: usize, pub stub: usize, pub extra: usize, pub dhead: usize, pub page: usize }
