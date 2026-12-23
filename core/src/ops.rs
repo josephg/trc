@@ -118,7 +118,7 @@ impl<'g> Fx<'g> {
         let mut l = if tag || mods(lt) != 0 { self.rv(l) } else { match self.addr_of(l) { S(p) => E::new(lt, L(p, 0)), v => E::new(lt, v) } };
         let t0 = self.pos();
         // What is on the right need not be the same type.
-        let own = tag || mods(lt) != 0 || lt < t::NPRIM || self.adt_of(lt).is_none() || { let a = self.tuple(&[lt, lt]); let tr = self.lang(if o <= op::NE { La::EQ } else { La::PARTIAL_ORD }); self.fuel = FUEL; self.may(tr, a, 1) };
+        let own = tag || mods(lt) != 0 || lt < t::NPRIM || self.adt_of(lt).is_none() && !self.is_param(lt) || { let a = self.tuple(&[lt, lt]); let tr = self.lang(if o <= op::NE { La::EQ } else { La::PARTIAL_ORD }); self.fuel = FUEL; self.may(tr, a, 1) };
         let r = self.binary(4, if own { lt } else { NONE }, ND);
         let r = if own && self.sh(r.ty()) == t::NEVER { self.coerce(r, lt) } else { r };
         // `assert_eq!` would print them.

@@ -30,7 +30,7 @@ impl Fx<'_> {
             self.err(format!("use of unstable library feature `core_intrinsics`: `{}`", self.g.name(fun.name)));
         }
         if fun.intr == intr::OTHER { return None; }
-        if fun.intr >= intr::WADD { return self.simple(fun, ret, base, gv); }
+        if (intr::WADD..=intr::READ).contains(&fun.intr) { return self.simple(fun, ret, base, gv); }
         // A program can declare one wrongly.
         let (tys, args) = match fun.intr {
             intr::TYPE_NAME => (1, 0),

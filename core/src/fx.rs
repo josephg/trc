@@ -279,7 +279,7 @@ pub struct Fx<'g> {
     goals: Vec<(u32, Ty)>, // with variables, being selected
     proofs: Vec<(u32, Ty)>, waits: u32, // whose bounds are being proved; how often one of those waited
     /// The opaque types of the fn whose body this is, with the variables for what they are; in the end that, for `publish`; do they stand for these in `inst`? Was one of them returned?
-    hid: Vec<(u32, Ty)>, hidt: Vec<(u32, Ty)>, hiding: bool,
+    hid: Vec<(u32, Ty)>, hidt: Vec<(u32, Ty)>, hiding: bool, bare: bool, // see `uncover`
     /// Is there an opaque type in this body? The fn whose signature is read, and its last one, + 1.
     pub opqs: bool, chain: (u32, u32),
     /// Of an operand that `apart` reads: 1 a place behind a pointer in a constant is to be left as its address, 2 it was one.
@@ -344,7 +344,7 @@ impl<'g> Fx<'g> {
     pub fn new(g: &'g G) -> Self {
         Fx { g, cut: (0, NOREF), low: crate::par::low(0), tail: 0, p: 0, macs: !g.side.is_null(), sited: if *g.mac.decls { crate::load::X0 } else { NONE }, home: NONE, up: Default::default(), x: Box::new(X::new(g)), hy: Default::default(), module: 0, self_ty: NONE, b: Body::default(), ret: 0, lt: Default::default(), ltps: Default::default(), kept: vec![], ltl: vec![], vars: vec![], scope: vec![0; *g.nsym + 1], undo: vec![], pls: vec![], loopstack: vec![], cx: vec![], args: vec![],
             cur: u32::MAX, asked: Default::default(), fatv: vec![], rems: (vec![], false), wide: false, thunk: false, relaxes: false, openp: 0, mrlx: None, pk: false, jl: vec![(0, 0)], astuple: false, unal: vec![], argof: 0, argat: 0, kpath: (0, 0), reps: vec![], cargs: false,
-            impls: 0, hid: vec![], hidt: vec![], hiding: false, opqs: false, chain: (0, 0), apb: vec![],
+            impls: 0, hid: vec![], hidt: vec![], hiding: false, bare: false, opqs: false, chain: (0, 0), apb: vec![],
             iconsts: vec![], early: vec![], roots: vec![], cpin: vec![], cmut: false, marks: vec![], cold: NONE, pn: vec![], pfi: 0,
             chk: vec![], eqp: NONE, uns: false, rawp: NONE, uasg: 0, ltat: 0, lits: vec![], neg: NONE, own: NONE, owna: 0,
             inbody: false, holes: false, trown: NONE, kb: (0, 0), pl: 0, wh: 0, supq: 0, scand: 0, spec: false,
@@ -2118,7 +2118,7 @@ impl<'g> Fx<'g> {
     }
     fn lk_any(&self, t: Ty) -> Lt { let t = self.sh(t); if mods(t) != 0 { Lt::Link(t) } else { self.lk(t) } }
     fn tn(&self, t: Ty) -> String { let n = self.norm(t, false); if n & LOCAL != 0 && n != NONE && mods(n) == 0 { match self.lt[(n & (LOCAL - 1)) as usize] { Lt::IntVar => return "{integer}".into(), Lt::FloatVar => return "{float}".into(), _ => {} } } self.g.tyname(n) }
-    fn must(&mut self, a: Ty, b: Ty) { if !self.unify(a, b) { let m = format!("mismatched types: expected `{}`, found `{}`", self.tn(a), self.tn(b)); self.err(m); } }
+    fn must(&mut self, a: Ty, b: Ty) { if !self.unify(a, b) { self.uncover_for(a, b); let m = format!("mismatched types: expected `{}`, found `{}`", self.tn(a), self.tn(b)); self.err(m); } }
     #[inline(never)]
     fn cls_ptr(&self, t: Ty) -> Cls { if self.is_open_ptr(t) { return Cls::Agg; } if t & LOCAL == 0 && self.g.hasj(t) { self.note_open(t); } Cls::Scalar }
     fn cls(&self, t: Ty) -> Cls {
@@ -5605,8 +5605,8 @@ impl<'g> Fx<'g> {
         self.sigb.extend(l);
     }
     /// Compiles a body to IR in `self.b`.
-    pub fn func(&mut self, f: usize) { self.retry(|s| s.func_(f)) }
-    fn func_(&mut self, f: usize) {
+    pub fn func(&mut self, f: usize) { self.retry(|s| if s.g.fns[f].opaques == 0 { s.func_(f) } else { s.uncover(f) }) }
+    pub(super) fn func_(&mut self, f: usize) {
         self.strict = false;
         self.safe = false;
         self.unfat();

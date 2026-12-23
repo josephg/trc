@@ -15,3 +15,7 @@ fn main() {
     assert!(unsafe { DROPS } == 2);
     drop(s); assert!(unsafe { DROPS } == 3);
 }
+// What is on the right is not expected to be of the type of the left if only a bound says what that can be compared with.
+#[allow(dead_code)] fn pair<T: PartialEq<(u8, u64)>>(x: T) -> bool { x == (6, 32) }
+#[allow(dead_code)] fn opaque() -> impl PartialEq<(u8, u64)> { (6u8, 32u64) }
+#[allow(dead_code)] const _: fn() = || assert!(pair((6, 32)) && opaque() == (6, 32));

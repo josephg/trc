@@ -271,13 +271,16 @@ impl Fx<'_> {
     fn next_wide(&mut self) { self.wnext = self.wides.get(self.wat).filter(|w| w.0 == self.strict).map_or(NONE, |w| w.1); }
     #[cold]
     pub(super) fn first_wide(&mut self) { let n = self.lt.len() as u32; self.wat = self.wides.partition_point(|w| (w.0, w.1) < (self.strict, n)); self.next_wide(); }
+    /// After an error, to go on with another attempt.
+    #[cold]
+    pub(super) fn fresh_start(&mut self) { let w = std::mem::take(&mut self.wides); let l = (self.nolazy, self.deferred); let new = Fx::new(self.g); let old = std::mem::replace(self, new); self.x = old.x; (self.nolazy, self.deferred) = l; self.wides = w; }
     /// Runs `f`, again and again while it finds types to be wide that it took for others.
     pub fn retry<R>(&mut self, mut f: impl FnMut(&mut Self) -> R) -> R {
         loop {
             match guard(|| f(self)) {
                 Ok(r) => { if !self.wides.is_empty() { self.wides.clear(); self.wnext = NONE; } return r; }
                 Err(e) if !self.rewide || self.wides.len() > 2000 => std::panic::resume_unwind(Box::new(e)),
-                Err(_) => { let w = std::mem::take(&mut self.wides); let l = (self.nolazy, self.deferred); let new = Fx::new(self.g); let old = std::mem::replace(self, new); self.x = old.x; (self.nolazy, self.deferred) = l; self.wides = w; }
+                Err(_) => self.fresh_start(),
             }
         }
     }

@@ -662,7 +662,7 @@ MethodCall  = "." IDENT ( "::" GenericArgs )? "(" Expr,* ")"
 - **`impl Trait`.** As the type of a parameter of a fn, also within it (`&[impl A]`): a type parameter without a name. Such a fn takes explicit arguments
   for its named parameters only. In the result of a free fn or an inherent method, also within it (`Option<impl A>`): an opaque type, one for each fn, place and
   list of the fn's generic arguments. Users of the fn see its bounds and nothing else, but for auto traits: it has those of the type behind it, also if
-  that is in another crate. The body must return one type per `impl`, which meets the bounds. A fn may call itself: that value has the opaque type;
+  that is in another crate. The body must return one type per `impl`, which meets the bounds. A fn may call itself: that value has the opaque type, or that behind it where it is used as such;
   if nothing else tells the type it is `()`, and a type that would hold itself is an error.
   `impl A + use<'a, T>` must name all type and constant parameters; what it says of lifetimes is not checked. `impl A + ?Sized` may only stand behind a pointer.
   In the result of a trait's fn each `impl` is an associated type without a name, whose parameters are those of the fn. An impl gives it by the result of its

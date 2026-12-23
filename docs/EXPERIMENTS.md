@@ -1054,6 +1054,8 @@ and expected types say, in which order, was most of it. Of 14 first programs on 
 
 **Found on the way**: a comparison borrows what is on its right also when the left side is a number (`22 == *x` with `i32: PartialEq<T>` was a move out of `*x`); `&(impl Tr + ?Sized)` in an argument did not take types without a size, as only the written list of parameters was searched for `?`; and a body of a library that is read again keeps to the features of its own crate, for which the image now holds them.
 
+**A fn that knows what its `impl Trait` is**: `let x: u32 = f(n - 1)` inside `f` had been an honest error, as values of an opaque type are kept as those of a type parameter are, `u32` in a register. Now such a body is read twice: first with the opaque type, of which only the bounds are known, and if it is taken for another type there, again with one type variable for both. So most bodies cost nothing, and no value has to change its form.
+
 ## 38. What unused features cost at `-j 1` (branch `crates-2`)
 User cycles and instructions, leaf, PGO, `-j 1`, minimum of 7, against 4e0b906 (before attributes). d6b253d is what this was put on.
 
