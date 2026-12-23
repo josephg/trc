@@ -20,7 +20,7 @@ cp $D $T/derust && D=$T/derust # a build meanwhile does no harm
 tests/asserts.sh --build || exit 1 # before the limit on CPU time
 # need WHAT AT-LEAST LIST.. : is the list complete?
 need() { [ $(($# - 2)) -ge $2 ] || { echo "$1: only $(($# - 2)) tests, there were $2"; touch $T/bad; }; }
-all=(tests/run*/*.rs tests/spec_{closures,drop,macros,traits}/*.rs tests/run_files/* tests/panic/*.rs tests/core/*.rs target/bench/{k10,k100}.rs); wasm=(); for f in "${all[@]}"; do case $f in tests/run_libc/*|tests/run_linux/*|tests/run_freebsd/*|tests/panic/08_mul_usize.rs|tests/spec_macros/31_assoc_items.rs) ;; # libc; rejected with 32-bit usize; `labs` of 64 bits
+all=(tests/run*/*.rs tests/spec_{closures,drop,macros,traits}/*.rs tests/run_files/* tests/panic/*.rs tests/core/*.rs target/bench/{k10,k100}.rs); wasm=(); for f in "${all[@]}"; do case $f in tests/run_libc/*|tests/run_linux/*|tests/run_freebsd/*|tests/panic/08_mul_usize.rs) ;; # libc; rejected with 32-bit usize
   *) wasm+=("$f");; esac; done
 here=(); for f in "${all[@]}"; do case $host$f in *darwin*tests/run_linux/*|*tests/run_freebsd/*) ;; *) here+=("$f");; esac; done
 big=(target/bench/{r100,r100cd,r100m,m1}.rs); bad=(tests/reject*/*.rs tests/reject_files/*); cuts=(tests/*_{chunks,privacy,lex}/*.rs tests/{run,reject}_files/* tests/run_macros/*.rs tests/run_cfg/*.rs tests/run/*.rs tests/core/*.rs)
