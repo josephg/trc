@@ -54,6 +54,7 @@ impl Fx<'_> {
         if fun.np < tys || fun.nparams != args { return None; }
         let ty = self.sh(self.ltl[gv as usize]);
         if matches!(fun.intr, intr::SIZE | intr::ALIGN) && (self.unsized_(ty) || !self.g.in_core(self.module) && self.may_open(ty) && !self.g.asks_size(ty, &self.env)) { self.no_size(ty, self.p - 1); }
+        if fun.intr == intr::TRANSMUTE && !self.g.in_core(self.module) { self.trans.push((self.ltl[gv as usize], self.ltl[gv as usize + 1], self.p - 1)); }
         let v = match fun.intr {
             intr::UNINIT => { let d = self.memlocal(ty); let e = self.pre(E::new(ty, L(d.p, 0))); return Some(e); }
             intr::DROP => {
