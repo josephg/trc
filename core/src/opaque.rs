@@ -199,7 +199,6 @@ impl Fx<'_> {
     /// Opaque type `it` for the arguments `a`.
     pub(super) fn opq(&mut self, it: u32, a: Ty) -> Ty {
         if self.bare { if let Some(h) = self.hid.iter().find(|h| h.0 == it && h.2 == NONE) { if self.itself(a) { return self.own_type(it, h.1); } } if self.defs.contains(&it) { let v = self.alias_var(it, a); return self.own_type(it, v); } }
-        if self.hides && self.hid.iter().any(|h| h.0 == it) { self.sawown = true; }
         if a & LOCAL == 0 { let t = self.intern(Tk::Proj(it, a)); if self.inbody || self.cmode { self.know(t); } return t; }
         self.rigid(it, a)
     }
@@ -261,14 +260,13 @@ impl Fx<'_> {
     /// If it is taken for one of the type behind that, the body is read again, with that type for all of them: its values have another form.
     #[cold]
     pub(super) fn uncover(&mut self, f: usize) {
-        (self.bare, self.sawown) = (false, false);
+        self.bare = false;
         self.known.clear();
         let ali = { let (mut i, mut r) = (self.g.fns[f].opaques, false); while i != 0 { let x = &self.g.atys[i as usize - 1]; r |= x.al & DEF != 0 && x.al != DEF | NOFN; i = x.name; } r };
         let Err(e) = guard(|| self.func_(f)) else { return };
-        if self.rewide || !ali && e.msg != OWN && !self.sawown { std::panic::resume_unwind(Box::new(e)); }
-        if ali || e.msg == OWN { return self.solve(|s| s.func_(f), true); }
-        // Its bounds alone do not allow what is done with the value of a call of itself.
-        if guard(|| self.solve(|s| s.func_(f), true)).is_err() { std::panic::resume_unwind(Box::new(e)); }
+        // As rustc: only where types are compared may a fn look behind the type of a call of itself, not where a method or an impl is looked for.
+        if self.rewide || !ali && e.msg != OWN { std::panic::resume_unwind(Box::new(e)); }
+        self.solve(|s| s.func_(f), true);
     }
     /// `read` reads a body that defines opaque types of aliases, first with variables for them. What these are is known from the start when it is read again: only then all values have the
     /// form that they need, unless nothing came in with such a type (`again`).
