@@ -1711,10 +1711,12 @@ impl G {
         if mods(t) != 0 { return self.deref(t).0 <= MUTREF; }
         match self.tys[t as usize] {
             Tk::FnPtr(_) => true,
-            Tk::Struct(a) | Tk::App(a, ..) => a == self.lang[La::NON_NULL as usize] || a == self.lang[La::NON_ZERO as usize] && self.layout(t).size != 16 || matches!(self.adts[a as usize].thin, 1 | 3) && self.thin_field(t).is_some_and(|x| self.never_null(x)),
+            Tk::Struct(a) | Tk::App(a, ..) => a == self.lang[La::NON_NULL as usize] || a == self.lang[La::NON_ZERO as usize] && self.layout(t).size != 16 || matches!(self.adts[a as usize].thin, 1 | 3) && !self.hides(a) && self.thin_field(t).is_some_and(|x| self.never_null(x)),
             _ => false,
         }
     }
+    /// May what is in it be anything, for an enum around it?
+    fn hides(&self, a: u32) -> bool { self.adts[a as usize].repr & attr::UNION != 0 || a == self.lang[La::UNSAFE_CELL as usize] || a == self.lang[La::MAYBE_UNINIT as usize] }
     /// The same for a C fn, where a struct of a fat pointer is one of two words.
     pub fn c_inner(&self, t: Ty) -> Ty { let i = self.inner(t); if self.is_fat(i) && self.target.arch != crate::target::Arch::Wasm32 { t } else { i } }
     /// Is that by the address of a copy? `t` as `inner` gives it.
