@@ -22,13 +22,13 @@ fn stop() -> ! { loop {} }
 #[repr(C)] union Same<A, B> { a: MD<A>, b: MD<B> }
 /// The first bytes of a value as another one.
 #[inline] const unsafe fn cut<A, B>(a: &A) -> B { read_via_copy(a as *const A as *const B) }
-#[inline] const unsafe fn conv<A, B>(a: A) -> B { MD::into_inner(Same::<A, B> { a: MD::new(a) }.b) }
-#[rustc_intrinsic] pub const unsafe fn transmute<Src, Dst>(src: Src) -> Dst { conv(src) }
+use self::transmute as conv;
+#[rustc_intrinsic] pub const unsafe fn transmute<Src, Dst>(src: Src) -> Dst { MD::into_inner(Same::<Src, Dst> { a: MD::new(src) }.b) }
 #[rustc_intrinsic] pub const unsafe fn transmute_unchecked<Src, Dst>(src: Src) -> Dst { conv(src) }
-#[rustc_intrinsic] pub const fn forget<T>(x: T) { let _ = MD::new(x); }
+#[rustc_intrinsic] pub const fn forget<T>(x: T) { let _ = unsafe { conv::<T, MD<T>>(x) }; }
 #[rustc_intrinsic] pub const fn black_box<T>(dummy: T) -> T { dummy }
 #[rustc_intrinsic] pub fn rustc_peek<T>(x: T) -> T { x }
-#[rustc_intrinsic] pub const unsafe fn write_via_move<T>(ptr: *mut T, value: T) { *(ptr as *mut MD<T>) = MD::new(value); }
+#[rustc_intrinsic] pub const unsafe fn write_via_move<T>(ptr: *mut T, value: T) { *(ptr as *mut MD<T>) = conv(value); }
 /// Of alloc: `B` is the box.
 #[rustc_intrinsic] pub const fn write_box_via_move<B, T>(b: B, x: T) -> B { unsafe { write_via_move(cut::<B, *mut T>(&b), x); } b }
 #[rustc_intrinsic] pub const unsafe fn volatile_load<T>(src: *const T) -> T { read_via_copy(src) }
@@ -91,7 +91,7 @@ impl<T: ?Sized> Points for &T { type To = T; } impl<T: ?Sized> Points for &mut T
 #[rustc_intrinsic] pub fn ptr_mask<T>(ptr: *const T, mask: usize) -> *const T { (ptr as usize & mask) as *const T }
 #[rustc_intrinsic] pub const unsafe fn ptr_offset_from<T>(ptr: *const T, base: *const T) -> isize { conv::<_, isize>(ptr).wrapping_sub(conv(base)) / size_of::<T>() as isize }
 #[rustc_intrinsic] pub const unsafe fn ptr_offset_from_unsigned<T>(ptr: *const T, base: *const T) -> usize { conv::<_, usize>(ptr).wrapping_sub(conv(base)) / size_of::<T>() }
-#[rustc_intrinsic] pub const fn ptr_metadata<P: Pointee<Metadata = M> + ?Sized, M>(ptr: *const P) -> M { unsafe { MD::into_inner(Same::<*const P, Fat<*const (), M>> { a: MD::new(ptr) }.b).m } }
+#[rustc_intrinsic] pub const fn ptr_metadata<P: Pointee<Metadata = M> + ?Sized, M>(ptr: *const P) -> M { unsafe { cut::<*const P, Fat<*const (), M>>(&ptr).m } }
 #[rustc_intrinsic] pub const fn aggregate_raw_ptr<P, D, M>(data: D, meta: M) -> P { unsafe { conv(Fat { d: data, m: meta }) } }
 #[rustc_intrinsic] pub unsafe fn vtable_size(ptr: *const ()) -> usize { *(ptr as *const usize).wrapping_add(1) }
 #[rustc_intrinsic] pub unsafe fn vtable_align(ptr: *const ()) -> usize { *(ptr as *const usize).wrapping_add(2) }
