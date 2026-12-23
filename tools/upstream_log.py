@@ -3,7 +3,7 @@
 
 tools/upstream.py adds a line for each run to upstream-runs.tsv, on the machine where it runs (in the main checkout; not in git).
 tools/upstream_log.py brings these together with the baselines in the history of git and writes docs/upstream-history.tsv, sorted by time.
-  --remote HOST   also take HOST:src/derust/upstream-runs.tsv (default: leaf; '' for none)
+  --remote HOST   also take HOST:src/derust/upstream-runs.tsv (default: simbox; '' for none)
 
 Columns: time (of the run, of a baseline that of its commit), commit (that was tested; `+`: with changes that are in no commit), commit_time, branch, source (`run` or
 `baseline`), system, suite, options, files, tests, relevant, pass, percent (of the relevant), wrong_accept (invalid programs that are accepted), wrong_run (wrong results),
@@ -13,7 +13,7 @@ import argparse, ast, os, re, subprocess, sys
 sys.dont_write_bytecode = True
 from upstream import LOG, ROOT
 git = lambda *c: subprocess.run(['git', '-C', ROOT, *c], capture_output=True, text=True, check=True).stdout
-p = argparse.ArgumentParser(formatter_class=argparse.RawDescriptionHelpFormatter, description=__doc__); p.add_argument('--remote', default='leaf'); a = p.parse_args()
+p = argparse.ArgumentParser(formatter_class=argparse.RawDescriptionHelpFormatter, description=__doc__); p.add_argument('--remote', default='simbox'); a = p.parse_args()
 out, rows = os.path.join(ROOT, 'docs/upstream-history.tsv'), {}
 
 def take(text, where):
