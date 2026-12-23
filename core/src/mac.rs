@@ -1480,8 +1480,8 @@ impl X<'_> {
         let t = match n {
             Native::Stringify => string(g.text(s, e).as_bytes()),
             Native::Concat => { let mut b = vec![]; let mut q = s; while q < e { q = self.piece(q, true, &mut b); if q < e { if g.tok(q) != k::COMMA { fail(q, "expected `,`"); } q += 1; } } string(&b) }
-            Native::Line => { none(); number(g.place(g.srcpos(call)).0) }
-            Native::Column => { none(); number(g.place(g.srcpos(call)).1) }
+            Native::Line => { none(); number(g.place(g.callpos(call)).0) }
+            Native::Column => { none(); number(g.place(g.callpos(call)).1) }
             Native::File => { none(); let q = g.srcpos(call); string(g.shown_path(g.cut(q).map_or(&g.path, |c| &c.file.path), q).as_bytes()) }
             Native::ModulePath => { none(); string(g.module_path(self.module).as_bytes()) }
             Native::Cfg => { let mut q = s; let r = g.cfg(&mut q); if q < e && g.tok(q) == k::COMMA { q += 1; } if q != e { fail(q, "expected `)`"); } kw(if r { s::TRUE } else { s::FALSE }) }
@@ -1742,6 +1742,13 @@ impl G {
     pub fn root(&self, mut q: u32, lim: u32) -> u32 { while q >= lim.max(X0) { let w = self.sidew(q); q = if w & CTX == 0 { w } else { self.tok(w & !CTX) }; } q }
     /// The position in the source that the token at `q` comes from, or of the outermost call if it was written in a macro.
     pub fn srcpos(&self, q: u32) -> u32 { if q == NONE { q } else { self.root(q, 0) } }
+    /// The same; the name of a macro stands for its whole path.
+    #[inline(never)]
+    pub fn callpos(&self, q: u32) -> u32 {
+        let mut q = self.srcpos(q);
+        if q != NONE && q > 2 && self.tok(q) & 63 == k::MACID { while self.tok(q - 1) & 63 == k::PATH { q -= 1; if matches!(self.tok(q - 1) & 63, k::IDENT | k::KW) { q -= 1; } } }
+        q
+    }
     /// The edition of the crate where the token at `q` was written.
     pub fn edition_of(&self, mut q: u32) -> &str {
         while q >= X0 { let w = self.sidew(q); q = if w & CTX == 0 { w } else { match self.sidew((w & !CTX) + 1) & !INNER { 0 => self.tok(w & !CTX), o => o } }; }

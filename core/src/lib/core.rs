@@ -1763,6 +1763,9 @@ pub mod prelude {
     pub mod rust_2021 { pub use super::v1::*; pub use crate::convert::{TryFrom, TryInto}; pub use crate::iter::FromIterator; }
     pub mod rust_2024 { pub use super::v1::*; pub use crate::convert::{TryFrom, TryInto}; pub use crate::iter::FromIterator; }
 }
+mod primitive_ { pub type bool_ = bool; pub type char_ = char; pub type str_ = str; pub type i8_ = i8; pub type i16_ = i16; pub type i32_ = i32; pub type i64_ = i64; pub type i128_ = i128; pub type isize_ = isize; pub type u8_ = u8; pub type u16_ = u16; pub type u32_ = u32; pub type u64_ = u64; pub type u128_ = u128; pub type usize_ = usize; pub type f32_ = f32; pub type f64_ = f64; }
+/// Aliases, not the types themselves.
+#[allow(non_camel_case_types)] pub mod primitive { pub type bool = super::primitive_::bool_; pub type char = super::primitive_::char_; pub type str = super::primitive_::str_; pub type i8 = super::primitive_::i8_; pub type i16 = super::primitive_::i16_; pub type i32 = super::primitive_::i32_; pub type i64 = super::primitive_::i64_; pub type i128 = super::primitive_::i128_; pub type isize = super::primitive_::isize_; pub type u8 = super::primitive_::u8_; pub type u16 = super::primitive_::u16_; pub type u32 = super::primitive_::u32_; pub type u64 = super::primitive_::u64_; pub type u128 = super::primitive_::u128_; pub type usize = super::primitive_::usize_; pub type f32 = super::primitive_::f32_; pub type f64 = super::primitive_::f64_; }
 /// Only of the `std` that we stand for.
 pub mod os { pub mod raw { pub use crate::ffi::{c_char, c_double, c_float, c_int, c_long, c_longlong, c_schar, c_short, c_uchar, c_uint, c_ulong, c_ulonglong, c_ushort, c_void}; } }
 /// The names of C's types; `char` is signed on all our targets.

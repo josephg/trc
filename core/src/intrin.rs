@@ -28,7 +28,7 @@ impl Fx<'_> {
     pub(super) fn intrinsic(&mut self, fun: &Func, ret: Ty, base: usize, gv: u32) -> Option<E> {
         match fun.intr {
             // In a fn that tells the place of its caller its body finds out.
-            intr::CALLER if !self.g.loud || !self.b.track => { let q = self.g.srcpos(self.st); let o = crate::places::caller(self.g, q); return Some(E::new(ret, S(mk(OBJ, o)))); }
+            intr::CALLER if !self.g.loud || !self.b.track => { let q = self.g.callpos(self.st); let o = crate::places::caller(self.g, q); return Some(E::new(ret, S(mk(OBJ, o)))); }
             intr::STOP => { self.raw(op::TRAP, 0, 0, 0, 0); (self.dead, self.div) = (true, true); return Some(Self::never()); }
             intr::CALLER | intr::LOCATE | intr::PANICF => return None,
             _ => {}

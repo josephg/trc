@@ -2091,7 +2091,7 @@ impl<'g> Fx<'g> {
     }
     /// `st` in the source. Tokens of macros are only there while the body is read, but instances are made later.
     #[inline]
-    fn told(&self) -> u32 { if self.st < crate::load::X0 { self.st } else { self.g.srcpos(self.st) } }
+    fn told(&self) -> u32 { if self.st < crate::load::X0 { self.st } else { self.g.callpos(self.st) } }
     /// The last instruction may panic, with a message of this kind.
     #[inline]
     pub(super) fn tell(&mut self, kind: u32) { if self.g.loud { let i = self.pos() - 1; let tok = self.told(); self.b.at.push(At { i, tok, kind }); } }
@@ -2454,6 +2454,7 @@ impl<'g> Fx<'g> {
             if let S(r) = e.v() { if let Some(v) = self.b.cval(r) { if is_int(to) || to == t::CHAR || mods(to) != 0 && self.cls(to) != Cls::Fat { let kd = if to == t::CHAR { self.must(t::U8, from); self.g.layout(t::U8).kind } else { self.kind(to) }; if is_int(to) { self.must(to, from); } return E::new(to, S(self.imm(wrap(v, kd)))); } } }
             if to == t::CHAR { self.must(t::U8, from); }
             if is_int(to) { let S(r) = e.v() else { return e.typed(to) }; return E::new(to, S(self.e1(op::CAST, to, r, from))); }
+            if mods(to) != 0 && self.cls(to) == Cls::Scalar && self.der(to).0 >= CPTR { let S(r) = e.v() else { return e.typed(to) }; return E::new(to, S(self.e1(op::CAST, t::USIZE, r, from))); }
         } }
         let (fp, tp) = (mods(from) != 0, mods(to) != 0);
         let ok = if fp && tp {
@@ -4594,6 +4595,7 @@ impl<'g> Fx<'g> {
             self.pop_scope(mark);
             if !std::mem::take(&mut self.div) || !has_else { div = div.or(Some(false)); }
             if !has_else {
+                if m.any && self.is_var(m.ty) { self.unify(m.ty, t::UNIT); }
                 if m.any && self.sh(m.ty) != t::UNIT || !m.any && want != NONE && { let w = self.sh(want); w != t::UNIT && w & LOCAL == 0 } { self.err("`if` without `else` has type `()`"); }
                 m.any = true; m.ty = t::UNIT;
                 if self.due() > base {

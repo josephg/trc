@@ -102,6 +102,10 @@ fn main() {
         78 => { let w = W(1); w[id(0)] ; w[id(3)]; }
         79 => { println!("{}", stringify!(z == 1)); fails!(say "{}", stringify!(z  +1)); }
         80 => { const A: (u32, u32, u32) = (tracked().line(), nested().line(), std::panic::Location::caller().column()); println!("{A:?} {}", tracked().line()); }
+        81 => { println!("{} {}", core::line!(), ::std::column!()); if z == 0 { core::panic!("{}", "a {b}"); } }
+        82 => { ::std::assert_eq!(z, 1); }
+        83 => { let r: Result<u8, &str> = Err("in a const fn"); said(id(r)); }
         _ => {}
     }
 }
+const fn said(x: Result<u8, &'static str>) -> u8 { match x { Ok(v) => v, Err(e) => panic!("{}", e) } }
