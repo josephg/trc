@@ -459,6 +459,8 @@ impl G {
             let x = &self.fns[i];
             if x.body != 0 || x.tr != 0 { continue; }
             let n = self.link_name(x);
+            // The real alloc declares these. With a global allocator they are calls of it.
+            if self.galloc.load(Relaxed) != 0 { if let Some(k) = ["__rust_alloc", "__rust_dealloc", "__rust_realloc", "__rust_alloc_zeroed"].iter().position(|x| *x == n) { let x = self.fns.at(i); (x.body, x.import) = (x.sig, 6 + k as u32); continue; } }
             // What rustc puts between alloc and std.
             let f = names.get(n).or_else(|| names.get(match n { "__rust_alloc" => "__rdl_alloc", "__rust_dealloc" => "__rdl_dealloc", "__rust_realloc" => "__rdl_realloc", "__rust_alloc_zeroed" => "__rdl_alloc_zeroed", "__rust_alloc_error_handler" => "__rdl_alloc_error_handler", _ => return None }));
             if f.is_none() && n == "__rust_no_alloc_shim_is_unstable_v2" { let x = self.fns.at(i); (x.body, x.import) = (x.sig, 5); continue; }

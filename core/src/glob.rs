@@ -2145,6 +2145,15 @@ impl G {
         let f = if self.galloc.load(Relaxed) != 0 { self.to_galloc(f) } else { f };
         if f >= self.base.fns && f < *self.dfn0 || self.fns[f as usize].body == 0 { f } else { RINST | self.instance(f, t::UNIT, 0) }
     }
+    /// The real core's trait `GlobalAlloc`, and its fn for the `k`th of those that alloc declares, see `attr::connect`.
+    #[cold]
+    pub fn galloc_fn(&self, k: u32) -> Option<(u32, u32)> {
+        let m = self.lookup(self.core.0, self.syms.find("alloc")?, 0);
+        let t = if dk(m) == d::MOD { self.lookup(di(m) as u32, self.syms.find("GlobalAlloc")?, 0) } else { 0 };
+        if dk(t) != d::TRAIT { return None; }
+        let (n, tr) = (self.syms.find(["alloc", "dealloc", "realloc", "alloc_zeroed"][k as usize])?, &self.traits[di(t)]);
+        Some((di(t) as u32, (tr.f0..tr.f0 + tr.nf).find(|&f| self.fns[f as usize].name == n)?))
+    }
     /// With a global allocator: what stands for `f` if that is one of the fns that `Global` calls.
     #[cold]
     fn to_galloc(&self, f: u32) -> u32 {
