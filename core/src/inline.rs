@@ -181,7 +181,7 @@ impl Inl {
         let Some(mut k) = (if f == FSPREAD { self.with(|_, fx| { fx.spread(g.tuple_of(t)); fx.b.keep(g) }) } else { self.first(f) }) else { return 2 };
         if k.insts.len() > 4 * self.limit(f) || k.stop != 0 || k.cabi || !k.hops.is_empty() { return 2; }
         // What is behind an `impl Trait` is known once all bodies are done: those of a library are.
-        let done = f & CLOF == 0 && f < g.base.fns; if k.late && !done { return 2; }
+        let done = f & CLOF == 0 && f < g.base.fns && g.seen.load(Relaxed); if k.late && !done { return 2; }
         if self.path.len() > 300 { return 0; }
         let slot: &'static AtomicUsize = self.g.done.maps[(f ^ t.wrapping_mul(7)) as usize & 63].lock().unwrap().entry((f, t)).or_insert_with(|| Box::leak(Box::new(AtomicUsize::new(0))));
         loop { match slot.load(Acquire) {
