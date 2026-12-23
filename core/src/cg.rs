@@ -722,7 +722,7 @@ impl<I> Cg<I> where Cg<I>: Emit {
         match g.tys[t as usize] {
             Tk::FnPtr(l) => { self.csig = g.ptr_csig(l, rest); self.fl.remove(0); (NONE, (a, d + (f != FPTR) as u32), 0) }
             Tk::Dyn(..) if d == 0 => (RVIRT | g.call_slot(t), (NOREF, 0), 0),
-            _ if g.is_dyn(t) || g.is_box(t) => (self.callee(g, FSHIM, g.intern_tuple(&[me])), (NOREF, 0), 0),
+            _ if g.is_dyn(t) || g.adt(t).is_some() => (self.callee(g, FSHIM, g.intern_tuple(&[me])), (NOREF, 0), 0),
             Tk::Closure(c, args) if g.clos[c as usize].ncaps != 0 => {
                 if d != 0 { self.fl[0].2 = KPTR; }
                 (self.callee(g, CLOF | c, args), (NOREF, 0), if d > 1 { d - 1 } else { 0 })

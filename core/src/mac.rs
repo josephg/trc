@@ -1743,6 +1743,7 @@ impl G {
     /// The edition of the crate where the token at `q` was written.
     pub fn edition_of(&self, mut q: u32) -> &str {
         while q >= X0 { let w = self.sidew(q); q = if w & CTX == 0 { w } else { match self.sidew((w & !CTX) + 1) & !INNER { 0 => self.tok(w & !CTX), o => o } }; }
+        if q >= X0 - PTOKS as u32 { return self.edition(q); }
         &self.crate_at(q).edition
     }
     /// Byte offset of the token at `q` in the source.

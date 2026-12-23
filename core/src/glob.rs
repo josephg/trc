@@ -56,6 +56,9 @@ impl Layout {
 pub const FL: u8 = 1 << 4; pub const KF32: u8 = FL | 8 | 2; pub const KF64: u8 = FL | 8 | 3;
 pub const KPTR: u8 = 8 | 3; // where registers have 64 bits; else see `G::pk`
 const UNSET: Layout = Layout { size: u32::MAX, align: 0, kind: 0 };
+/// No type may have so many bytes. While the body of a generic fn is checked that is no error: impls by macro for arrays of all lengths are never used.
+pub const TOO_LARGE: u64 = (1 << 31) - (1 << 16);
+thread_local!(pub static GENERIC: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
 thread_local!(static LAYING: std::cell::RefCell<Vec<Ty>> = const { std::cell::RefCell::new(vec![]) });
 /// A type whose layout this thread is computing.
 struct Inside;
@@ -636,8 +639,8 @@ impl G {
     }
     /// `[e; n]`, `n` a type that stands for the length.
     pub fn array(&self, e: Ty, n: Ty) -> Ty { self.intern(Tk::Array(e, self.len_of(n))) }
-    pub fn len_of(&self, n: Ty) -> u32 { match self.tys[n as usize] { Tk::Val(_, lo, hi) => { if hi != 0 || lo >= LEN { fail(0, "array is too long"); } lo } _ => LEN | n } }
-    /// The type that stands for a length.
+    pub fn len_of(&self, n: Ty) -> u32 { match self.tys[n as usize] { Tk::Val(_, lo, hi) if hi == 0 && lo < LEN => lo, _ => LEN | n } }
+    /// The type that stands for a length. One of 2^31 or more is always that: what needs a layout then fails, as the type is too large.
     pub fn len_ty(&self, n: u32) -> Ty { if n < LEN { self.val(t::USIZE, n as i64) } else { n & !LEN } }
     /// `i128` and `u128`: two types for the halves.
     pub fn val128(&self, ty: Ty, v: u128) -> Ty { let (a, b) = (self.val(t::U64, v as i64), self.val(t::U64, (v >> 64) as i64)); self.intern(Tk::Val(ty, a, b)) }
@@ -646,7 +649,7 @@ impl G {
     pub fn val(&self, ty: Ty, v: i64) -> Ty { self.intern(Tk::Val(ty, v as u32, (v >> 32) as u32)) }
     /// A length in the IR, whose types are in `lt`.
     #[inline]
-    pub fn flen(&self, lt: &[Ty], n: u32) -> u32 { if n < LEN { n } else { self.len_of(res(self, lt, n & !LEN)) } }
+    pub fn flen(&self, lt: &[Ty], n: u32) -> u32 { if n < LEN { n } else { let n = self.len_of(res(self, lt, n & !LEN)); if n >= LEN { fail(0, "array is too long"); } n } }
     /// Several threads may be here: elements of `tys`, `lay` and `gp` are claimed first and published by `tymap`.
     fn new_ty(&self, k: Tk, gp: u8) -> Ty {
         let t = self.tys.extend(&[k]);
@@ -788,6 +791,8 @@ impl G {
             b"efiapi" if self.target.arch == crate::target::Arch::Arm64 => {}
             b"sysv64" if x64 => {}
             b"win64" | b"vectorcall" | b"efiapi" if x64 => fail(p, "unsupported: this ABI"),
+            // The arguments are a tuple. Only core has such fns.
+            b"rust-call" if !un => return (p + 1, false),
             b"Rust" if !un => return (p + 1, false),
             _ => fail(p, "invalid or unsupported ABI"),
         }
@@ -807,11 +812,31 @@ impl G {
             Tk::Closure(c, a) => { let c = &self.clos[c as usize]; let a = self.tuple_of(a); Some((c.kind, self.subst(c.params, a), self.subst(c.ret, a))) }
             Tk::Dyn(..) => self.dyn_call(t),
             Tk::App(..) if self.is_box(t) => self.callable(self.boxed(t)),
+            Tk::Struct(_) | Tk::Enum(_) | Tk::App(..) => self.hand_call(t),
             _ => None,
         }
     }
+    /// The same for a type with an impl of these traits, which only core may have: the parameters are those of the only impl.
+    #[cold]
+    #[inline(never)]
+    fn hand_call(&self, t: Ty) -> Option<(u8, Ty, Ty)> {
+        let h = HEAD | self.head(t);
+        let c = self.names.get(TROWN | FNONCE, h).val;
+        if c == 0 { return None; }
+        let im = self.timpls[c as usize - 1];
+        let (me, ps) = self.pair(im.args);
+        let mut b = vec![NONE; im.np as usize];
+        if !self.matr(me, t, &mut b, im.rlx) || b.contains(&NONE) && !self.bind_rest(self.bounds.slice(im.b0 as usize, im.nb as usize), &mut b) { return None; }
+        let args = self.intern_tuple(&[t, self.subst(ps, &b)]);
+        let ok = |tr: u32| { let mut c = self.names.get(TROWN | tr, h).val; while c != 0 { let im = &self.timpls[c as usize - 1]; if self.fit(im, args, 1).is_some() { return true; } c = im.next; } false };
+        let k = [FN, FNMUT, FNONCE].into_iter().find(|tr| ok(*tr))?;
+        let r = self.iitems[(im.items + self.iitem(mkdef(d::ATYPE, OUTPUT), FNONCE)) as usize];
+        Some(((k - FNONCE) as u8 + 1, self.pair(args).1, self.subst(r - 1, &b)))
+    }
+    /// Is that what makes `t` callable?
+    pub fn by_impl(&self, t: Ty) -> bool { mods(t) == 0 && matches!(self.tys[t as usize], Tk::Struct(_) | Tk::Enum(_) | Tk::App(..)) && !self.is_box(t) }
     /// Does a call of a value of type `t` also drop it?
-    pub fn consumed(&self, t: Ty) -> bool { mods(t) == 0 && match self.tys[t as usize] { Tk::Closure(c, _) => self.clos[c as usize].kind == 1, Tk::App(..) => self.is_box(t) && self.callable(t).is_some_and(|x| x.0 == 1), _ => false } }
+    pub fn consumed(&self, t: Ty) -> bool { mods(t) == 0 && match self.tys[t as usize] { Tk::Closure(c, _) => self.clos[c as usize].kind == 1, Tk::App(..) | Tk::Struct(_) | Tk::Enum(_) => self.callable(t).is_some_and(|x| x.0 == 1), _ => false } }
     /// The code of a fn item or closure type without captures: `Reloc::target`.
     pub fn code_of(&self, t: Ty, depth: u32) -> u32 {
         match self.tys[t as usize] {
@@ -1616,8 +1641,8 @@ impl G {
             _ => fail(0, "type has no size"),
         };
         if x.niche.is_some() || x.un || x.enc.kind != 0 || x.enc.one != NONE { self.lxi.publish(i, self.lxs.extend(&[x]) + 1); }
-        // `align > 1 || size != MAX` marks completion.
-        self.lay.publish(i, l.pack());
+        // `align > 1 || size != MAX` marks completion. One that is too large is never complete: it is an error for the instance.
+        if l.size as u64 != TOO_LARGE { self.lay.publish(i, l.pack()); }
         l
     }
     /// The discriminant of variant `v`. Those that a constant asks for before all are known are evaluated then.
@@ -1651,7 +1676,7 @@ impl G {
             _ => 0,
         }
     }
-    fn lay_ok(&self, size: u64, align: u8) -> Layout { if size >= 1 << 31 { fail(0, "type too large"); } Layout { size: size as u32, align, kind: 0 } }
+    fn lay_ok(&self, size: u64, align: u8) -> Layout { if size >= TOO_LARGE { if !GENERIC.get() { fail(0, "type too large"); } return Layout { size: TOO_LARGE as u32, align, kind: 0 }; } Layout { size: size as u32, align, kind: 0 } }
     /// A struct or enum with these fields, those of all variants one after the other.
     fn lay_adt(&self, a: u32, p: &[Part], of: &mut Vec<u32>, ty: Ty) -> (Layout, Lx) {
         let ad = &self.adts[a as usize];
@@ -1913,7 +1938,7 @@ impl G {
     pub fn colons(&self, m: u32, sym: u32, ns: usize) -> Def { match self.root15(m).map_or(0, |r| self.lookup(r, sym, ns)) { 0 if ns == 0 => self.outside(m, sym), x => x } }
     /// The edition of the crate with the token `q`; that of our core for the macros that are built in.
     #[cold]
-    pub fn edition(&self, q: u32) -> &str { self.crates.iter().rev().find(|c| q >= if q >= crate::load::X0 { c.xtok } else { c.tok }).map_or("2021", |c| &c.edition) }
+    pub fn edition(&self, q: u32) -> &str { use crate::{load::X0, mac::PTOKS}; if q < X0 && q >= X0 - PTOKS as u32 { return "2024"; } self.crates.iter().rev().find(|c| q >= if q >= X0 { c.xtok } else { c.tok }).map_or("2021", |c| &c.edition) }
     /// Is it the `$crate` of this one?
     pub fn is_root(&self, t: u32) -> bool { crate::mac::dollar(t) && self.names.get(0, t >> 6).ty == mkdef(d::MOD, *self.root) }
     /// The root of the crate that module `m` is in.

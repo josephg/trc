@@ -25,7 +25,7 @@ impl<'g> Fx<'g> {
     }
     /// Queues a value.
     pub(super) fn push_val(&mut self, e: E) { let e = self.rv(e); if self.cls(e.ty()) == Cls::Agg { let e = if let M(..) | L(..) = e.v() { self.temp(e) } else { e }; if let L(p, _) = e.v() { self.push_mem(p, e.ty()); } } else { self.push_arg(e); } }
-    fn push_ref(&mut self, e: E) { let v = self.addr_of(e); let ty = self.ptr_to(self.sh(e.ty()), REF); self.push_arg(E::new(ty, v)); }
+    pub(super) fn push_ref(&mut self, e: E) { let v = self.addr_of(e); let ty = self.ptr_to(self.sh(e.ty()), REF); self.push_arg(E::new(ty, v)); }
     /// A left operand must stay what it is while the right one is evaluated.
     #[cold]
     #[inline(never)]
@@ -97,32 +97,59 @@ impl<'g> Fx<'g> {
     pub(super) fn over_un(&mut self, l: La, e: E) -> E { let base = self.args.len(); self.push_val(e); let t = self.sh(e.ty()); self.call_tr(self.lang(l), 0, &[t], base, ND, NONE) }
     /// Enums without fields that derive the comparison: registers are compared.
     fn cmp_tag(&self, o: u8, t: Ty) -> bool { t & LOCAL == 0 && mods(t) == 0 && t >= t::NPRIM && self.adt_of(t).is_some_and(|a| self.g.adts[a as usize].der >> if o <= op::NE { 0 } else { 2 } & 1 != 0) && self.is_cenum(t) }
+    /// The value of `e`, which is only looked at: nothing is moved.
+    fn glance(&mut self, e: E) -> E {
+        if !matches!(e.v(), Var(_) | L(..)) { return self.rv(e); }
+        let e = if self.incl { self.leaf(e) } else { e };
+        let e = self.pre0::<false>(e);
+        if self.incl { if let S(r) = e.v() { self.peek_at(Some(r)); } }
+        e
+    }
+    /// `l` was read from `place`: again, if calls or stores have come since `t0`.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn reread(&mut self, place: E, l: E, t0: u32) -> E {
+        if !matches!(place.v(), Var(_) | L(..)) || self.last_side < t0 && self.last_call < t0 { return l; }
+        let l = self.glance(place);
+        if self.is_open_ptr(l.ty()) { self.unpack(l) } else { l }
+    }
+    /// What is expected on the right of a comparison by trait `tr` with something of type `lt`: what the one impl for it says, and `NONE` if there are several.
+    fn other(&mut self, tr: u32, lt: Ty) -> Ty {
+        let (mut t, mut refs) = (lt, 0);
+        while mods(t) != 0 && self.der(t).0 <= MUTREF { refs += 1; t = self.deref_ty(t).1; t = self.sh(t); }
+        if t < t::NPRIM || mods(t) != 0 || self.adt_of(t).is_none() { return lt; }
+        self.fuel = FUEL;
+        let v = self.newvar(false);
+        let a = self.tuple(&[t, v]);
+        let mut r = match self.select(tr, a, 1) {
+            Pick::Impl(i, gv) => { let t = self.inst(self.g.timpls[i as usize].args, gv); self.pair(t).1 }
+            Pick::Env(i) => self.pair(self.env[i].args).1,
+            Pick::Builtin | Pick::No => t,
+            Pick::Maybe => return NONE,
+        };
+        for _ in 0..refs { r = self.ptr_to(r, REF); }
+        r
+    }
     /// A comparison with a left operand that is not builtin; the cursor is after the operator.
     #[cold]
     #[inline(never)]
-    /// `l` was read from `place`: again, if calls or stores have come since `t0`.
-    pub(super) fn reread(&mut self, place: E, l: E, t0: u32) -> E {
-        if !matches!(place.v(), Var(_) | L(..)) || self.last_side < t0 && self.last_call < t0 { return l; }
-        let l = self.rv(place);
-        if self.is_open_ptr(l.ty()) { self.unpack(l) } else { l }
-    }
     pub(super) fn over_cmp(&mut self, tk: u32, l: E, late: bool) -> E {
         self.gated("this comparison");
         let o = (tk - k::EQEQ) as u8 + op::EQ;
         let lt = self.sh(l.ty());
         let tag = self.cmp_tag(o, lt);
         let place = l;
-        let mut l = if tag || mods(lt) != 0 { self.rv(l) } else { match self.addr_of(l) { S(p) => E::new(lt, L(p, 0)), v => E::new(lt, v) } };
+        let mut l = if tag { self.glance(l) } else if mods(lt) != 0 { self.rv(l) } else { match self.addr_of(l) { S(p) => E::new(lt, L(p, 0)), v => E::new(lt, v) } };
         let t0 = self.pos();
         // What is on the right need not be the same type.
-        let own = tag || mods(lt) != 0 || lt < t::NPRIM || self.adt_of(lt).is_none() || { let a = self.tuple(&[lt, lt]); let tr = self.lang(if o <= op::NE { La::EQ } else { La::PARTIAL_ORD }); self.fuel = FUEL; self.may(tr, a, 1) };
-        let r = self.binary(4, if own { lt } else { NONE }, ND);
-        let r = if own && self.sh(r.ty()) == t::NEVER { self.coerce(r, lt) } else { r };
+        let w = if tag { lt } else { let tr = self.lang(if o <= op::NE { La::EQ } else { La::PARTIAL_ORD }); self.other(tr, lt) };
+        let r = self.binary(4, w, ND);
+        let r = if w != NONE && self.sh(r.ty()) == t::NEVER { self.coerce(r, w) } else { r };
         // `assert_eq!` would print them.
         if late { let d = self.lang(La::DEBUG); self.oblige(d, lt, self.p - 1); self.oblige(d, r.ty(), self.p - 1); }
         // Only of raw pointers does `==` alone take the values; all others are borrowed.
         if tag || mods(lt) != 0 && (late || self.der(lt).0 <= MUTREF) { l = self.reread(place, l, t0); }
-        if tag && self.unify(lt, r.ty()) { let b = self.s(r); let a = self.s(l); self.hz(a, t0); return E::new(t::BOOL, S(self.bin(o, lt, a, b))); }
+        if tag && self.unify(lt, r.ty()) { let r = self.glance(r); let b = self.s(r); let a = self.s(l); self.hz(a, t0); return E::new(t::BOOL, S(self.bin(o, lt, a, b))); }
         self.hzv(l.v(), t0);
         self.cmp_places(o, l, r)
     }
@@ -134,7 +161,7 @@ impl<'g> Fx<'g> {
             l = self.deref(l); r = self.deref(r);
         }
         let (a, b) = (self.sh(l.ty()), self.sh(r.ty()));
-        if self.prim(a) && self.prim(b) || self.cmp_tag(o, a) && self.cmp_tag(o, b) { self.must(a, b); if self.wide(a) { return E::new(t::BOOL, S(self.wcmp(o, l, r))); } let (x, y) = (self.s(l), self.s(r)); return E::new(t::BOOL, S(self.bin(o, self.sh(a), x, y))); }
+        if self.prim(a) && self.prim(b) || self.cmp_tag(o, a) && self.cmp_tag(o, b) { self.must(a, b); if a >= t::NPRIM && a & LOCAL == 0 { (l, r) = (self.glance(l), self.glance(r)); } if self.wide(a) { return E::new(t::BOOL, S(self.wcmp(o, l, r))); } let (x, y) = (self.s(l), self.s(r)); return E::new(t::BOOL, S(self.bin(o, self.sh(a), x, y))); }
         // `[T; N]`, until core has impls for it.
         if mods(a) == 0 && mods(b) == 0 { if let (Lt::Array(x, n), Lt::Array(y, m)) = (self.lk(a), self.lk(b)) { if self.same_len(n, m) { let (S(p), S(q)) = (self.addr_of(l), self.addr_of(r)) else { unreachable!() }; let n = self.len_val(n); let (x, y) = (self.mkslice(x), self.mkslice(y)); return self.cmp_places(o, E::new(x, F(p, n)), E::new(y, F(q, n))); } } }
         let base = self.args.len();

@@ -283,6 +283,7 @@ impl G {
                 if !std::mem::take(&mut first) && !out.contains(&Slot::Up(s)) { out.push(Slot::Up(s)); }
             }
             if b.tr == FNONCE || b.tr == FNMUT { out.push(Slot::Call(b.tr, b.args)); }
+            if (FNONCE..=FN).contains(&b.tr) { return; }
             for f in x.f0..x.f0 + x.nf { if g.has_slot(f) { out.push(Slot::Fn(f, b.args)); } }
         }
         let mut out = vec![];
@@ -766,12 +767,29 @@ impl Fx<'_> {
         loop {
             if mods(u) != 0 { at = self.deref(at); u = g.deref(u).1; } else if g.is_box(u) { at = self.unbox(at, u); u = g.boxed(u); if eaten { break; } } else { break; }
         }
+        if g.by_impl(u) { return self.call_impl(at, u, ps, ret, &l[1..], pls); }
         let f = match at.v() { F(p, m) => { let t0 = self.pos(); self.args.push((p, t0)); self.args.push((m, t0)); FCALLM } _ => { let S(p) = self.addr_of(at) else { unreachable!() }; let t0 = self.pos(); self.args.push((p, t0)); FCALL } };
         self.pass_args(&l[1..], &pls[1..]);
         self.b.gcalls.push((f, self.b.gargs.len() as u32, 1)); self.b.gargs.push(u);
         let d = self.rdst;
         let e = self.emit_call(GENF | (self.b.gcalls.len() as u32 - 1), ret, base, d, 1);
         if eaten { let i = g.intern_app(g.lang[La::MANUALLY as usize], &[u]); let b = g.intern_app(g.lang[La::BOX as usize], &[i]); self.drop_callee(b, me); } else if once { self.drop_callee(t, me); }
+        if !self.dead { self.ret_(e); }
+        self.pls = pls;
+        self.finish()
+    }
+
+    /// The rest of the body for a type `u` with impls of these traits, of which `at` is the value: their fns take the arguments as a tuple.
+    fn call_impl(&mut self, at: E, u: Ty, ps: Ty, ret: Ty, l: &[Ty], pls: Vec<V>) {
+        let kind = self.g.callable(u).unwrap().0;
+        let tup = self.memlocal(ps);
+        for (i, (t, v)) in l.iter().zip(&pls[1..]).enumerate() { let off = self.g.field_off(ps, i as u32) as u32; self.put(Dst { p: tup.p, off: tup.off + off }, E::new(*t, *v)); }
+        let base = self.args.len();
+        if kind == 1 { self.push_val(at); } else { self.push_ref(at); }
+        self.push_val(E::new(ps, M(tup.p, tup.off)));
+        let tr = FNONCE + kind as u32 - 1;
+        let e = self.call_tr(tr, 0, &[u, ps], base, ND, NONE);
+        debug_assert!(self.sh(e.ty()) == ret);
         if !self.dead { self.ret_(e); }
         self.pls = pls;
         self.finish()

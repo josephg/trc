@@ -1108,7 +1108,41 @@ impl<'g> Fx<'g> {
         self.reset(); self.used = true; self.inbody = true; self.spec = true; self.coh = true; self.fuel = FUEL; self.p = a.tok;
         let (x, y) = (self.fresh(a.np), self.fresh(b.np));
         let (s, t) = (self.inst(a.args, x), self.inst(b.args, y));
-        self.unify(s, t) && ![(a, x), (b, y)].iter().any(|(m, gv)| (0..m.np).any(|i| { let t = self.ltl[(gv + i) as usize]; (i > 63 || m.rlx >> i & 1 == 0) && self.unsized_(t) || self.endless(t, 0) })) && [(a, x), (b, y)].iter().all(|(m, gv)| self.g.bounds.slice(m.b0 as usize, m.nb as usize).iter().all(|b| { let a = self.inst(b.args, *gv); self.may(b.tr, a, 1) }))
+        self.unify(s, t) && ![(a, x), (b, y)].iter().any(|(m, gv)| (0..m.np).any(|i| { let t = self.ltl[(gv + i) as usize]; (i > 63 || m.rlx >> i & 1 == 0) && self.unsized_(t) || self.endless(t, 0) })) && [(a, x), (b, y)].iter().all(|(m, gv)| self.g.bounds.slice(m.b0 as usize, m.nb as usize).iter().all(|b| { let a = self.inst(b.args, *gv); self.may(b.tr, a, 1) })) && {
+            let l = [(a, x), (b, y)].iter().flat_map(|(m, gv)| self.g.bounds.slice(m.b0 as usize, m.nb as usize).iter().map(|b| (b.tr, b.args, *gv)).collect::<Vec<_>>()).map(|(tr, t, gv)| (tr, self.inst(t, gv))).collect();
+            self.together(l)
+        }
+    }
+    /// The last word on a conflict: may all of these bounds hold together? Where one impl alone can prove a bound, its types are those of the impl.
+    #[cold]
+    #[inline(never)]
+    fn together(&mut self, mut todo: Vec<(u32, Ty)>) -> bool {
+        for _ in 0..200 {
+            let (mut on, mut left) = (false, vec![]);
+            for (tr, args) in todo {
+                if tr & BIND != 0 {
+                    let (a, t) = self.pair(args);
+                    let a = self.norm(a, false);
+                    match self.try_proj(tr & !BIND, a, self.p) { Some(x) => { if !self.unify(x, t) { return false; } on = true; } None => left.push((tr, args)) }
+                    continue;
+                }
+                match self.select(tr, args, 1) {
+                    Pick::No => return false,
+                    Pick::Impl(i, gv) if self.knowable(tr, args) => {
+                        let im = self.g.timpls[i as usize];
+                        let t = self.inst(im.args, gv);
+                        if !self.unify(t, args) { return false; }
+                        for b in self.g.bounds.slice(im.b0 as usize, im.nb as usize) { left.push((b.tr, self.inst(b.args, gv))); }
+                        on = true;
+                    }
+                    Pick::Maybe | Pick::Impl(..) => left.push((tr, args)),
+                    _ => {}
+                }
+            }
+            if !on || left.is_empty() { return true; }
+            todo = left;
+        }
+        true
     }
     /// Is each type that impl `a` is for also one of impl `b`?
     #[cold]
@@ -1427,7 +1461,12 @@ impl<'g> Fx<'g> {
         match self.lk(t) {
             Lt::Ptr(_) => unreachable!(), Lt::Var => 1, Lt::IntVar | Lt::FloatVar => 2, Lt::Slice(_) | Lt::Dyn(..) => 0,
             Lt::Array(e, _) => self.builtin(tr, e), Lt::Tuple(s, n) => list(s, n),
-            Lt::App(d, s, n) => { let a = &self.g.adts[d as usize]; if a.derive >> tr & 1 == 0 { 0 } else if a.repr & crate::attr::PACKED != 0 { (0..n).map(|i| self.builtin(COPY, self.telem(t, s, i))).min().unwrap_or(2) } else { list(s, n) } }
+            Lt::App(d, s, n) => {
+                let a = &self.g.adts[d as usize];
+                let r = if a.derive >> tr & 1 == 0 { 0 } else if a.repr & crate::attr::PACKED != 0 { (0..n).map(|i| self.builtin(COPY, self.telem(t, s, i))).min().unwrap_or(2) } else { list(s, n) };
+                // `where S<T>: Copy`.
+                if r == 0 && self.env.iter().any(|b| b.tr == tr && self.same(b.args, t) == 2) { 2 } else { r }
+            }
             Lt::FnDef(..) | Lt::FnPtr(_) => 2,
             Lt::Opq(..) => self.env.iter().any(|b| b.tr == tr && self.same(b.args, t) == 2) as u8 * 2,
             Lt::Link(_) if matches!(self.g.tys[t as usize], Tk::Closure(..)) => self.clo_of(t).caps.iter().map(|c| self.builtin(tr, *c)).min().unwrap_or(2),
@@ -1658,6 +1697,9 @@ impl<'g> Fx<'g> {
     }
     /// The scope of a type outside bodies that must be well-formed, see `wf`.
     pub fn enter_wf(&mut self, b0: u32, nb: u32, f: Option<&Func>, tk: u32) { self.reset(); self.inbody = true; self.p = tk + 1; if let Some(f) = f { self.assume_fn(f); } else { self.assume_all(self.g.bounds.slice(b0 as usize, nb as usize)); } }
+    /// The header of trait impl `x` with its associated types replaced; one that nothing is known of leaves a variable.
+    #[cold]
+    pub fn head_as_bound(&mut self, x: &TImpl) -> Ty { let m = self.module; self.enter_wf(x.b0, x.nb, None, x.tok); (self.module, self.spec, self.fuel) = (m, true, FUEL); let t = self.nz(x.args); self.norm(t, false) }
     /// Fails unless `args: tr` follows from the bounds in scope.
     pub fn demand(&mut self, tr: u32, args: Ty, tk: u32) { self.oblige(tr, args, tk); }
     /// Item `sym` of a trait that `ty` implements, by a bound or a trait in scope.
@@ -1943,7 +1985,12 @@ impl<'g> Fx<'g> {
         let mut szd = 0;
         // What follows the signature, up to the body.
         let wh = if fun.sig != 0 { fun.sig + (g.tok(fun.sig) >> 6) + 1 } else { 0 };
-        for (mut q, end) in [(head, 0), (fun.gt & !GC, 0), (wh, u32::MAX)] {
+        // The `where` of an impl without a trait.
+        let iw = if head == 0 { 0 } else {
+            let mut q = g.skip_angles(head);
+            loop { match g.tok(q) & 63 { k::LC => break 0, k::LT | k::SHL => q = g.skip_angles(q), k::LP | k::LB => q += (g.tok(q) >> 6) + 1, _ if g.tok(q) == kw(s::WHERE) => break q, _ => q += 1 } }
+        };
+        for (mut q, end) in [(head, 0), (iw, u32::MAX), (fun.gt & !GC, 0), (wh, u32::MAX)] {
             if q == 0 { continue; }
             let (q0, end) = (q, if end == 0 { g.skip_angles(q) } else { end });
             let mut on = None;
@@ -2429,6 +2476,14 @@ impl<'g> Fx<'g> {
             if let S(r) = e.v() { if let Some(v) = self.b.cval(r) { if is_int(to) || to == t::CHAR || mods(to) != 0 && self.cls(to) != Cls::Fat { let kd = if to == t::CHAR { self.must(t::U8, from); self.g.layout(t::U8).kind } else { self.kind(to) }; if is_int(to) { self.must(to, from); } return E::new(to, S(self.imm(wrap(v, kd)))); } } }
             if to == t::CHAR { self.must(t::U8, from); }
             if is_int(to) { let S(r) = e.v() else { return e.typed(to) }; return E::new(to, S(self.e1(op::CAST, to, r, from))); }
+            // `!0 as *mut T`: the literal is a `usize`; the type of a variable is still open.
+            if mods(to) != 0 && self.der(to).0 >= CPTR && self.cls(to) == Cls::Scalar {
+                let S(r) = e.v() else { return e.typed(to) };
+                let mut l = r;
+                while rk(l) == TMP && matches!(self.b.insts[ri(l)].op, op::NEG | op::NOT) { l = self.b.insts[ri(l)].a; }
+                if self.b.cval(l).is_some() { self.must(t::USIZE, from); return E::new(to, S(r)); }
+                return E::new(to, S(self.e1(op::CAST, to, r, from)));
+            }
         } }
         let (fp, tp) = (mods(from) != 0, mods(to) != 0);
         let ok = if fp && tp {
@@ -2457,9 +2512,9 @@ impl<'g> Fx<'g> {
     fn open_enum(&self, from: Ty) { if let Some(a) = self.adt_of(from) { let x = &self.g.adts[a as usize]; if x.repr >> 8 != 0 && self.g.variants.slice(x.variants as usize, x.nvariants as usize).iter().any(|v| v.kind != 2 && v.tok != 0) { self.bad_cast(from, t::ISIZE); } } }
     /// `e as T` where `T` has a `_`: what is around it says more, if the cast is all there is, or else `e` does.
     #[cold]
-    fn open_cast(&mut self, e: E, ty: Ty, want: Ty) {
+    fn open_cast(&mut self, e: E, ty: Ty, want: Ty, min: u8) {
         if !self.is_var(ty) { return; }
-        if want != NONE && !self.is_var(want) && (self.t() >= 64 || PREC[self.t() as usize] == 0) { self.hinted += 1; self.unify(ty, want); return; }
+        if want != NONE && !self.is_var(want) && (self.t() >= 64 || PREC[self.t() as usize] < min.max(1)) { self.hinted += 1; self.unify(ty, want); return; }
         if self.is_var(e.ty()) || mods(self.sh(e.ty())) != 0 { return; }
         self.err("type annotations needed");
     }
@@ -2580,7 +2635,7 @@ impl<'g> Fx<'g> {
     fn binary_since<const DR: bool>(&mut self, mut l: E, min: u8, want: Ty, m: usize) -> E {
         loop {
             let t = self.t();
-            if t == kw(s::AS) { self.p += 1; let ty = self.ty(); if ty & LOCAL != 0 { self.open_cast(l, ty, want); } l = self.cast(l, ty); if matches!(self.t(), k::LT | k::SHL) && !matches!(self.g.tok(self.p - 1) & 63, k::RP | k::RB) { self.err("`<` after a cast is parsed as generics"); } continue; }
+            if t == kw(s::AS) { self.p += 1; let ty = self.ty(); if ty & LOCAL != 0 { self.open_cast(l, ty, want, min); } l = self.cast(l, ty); if matches!(self.t(), k::LT | k::SHL) && !matches!(self.g.tok(self.p - 1) & 63, k::RP | k::RB) { self.err("`<` after a cast is parsed as generics"); } continue; }
             if t >= 64 { return l; }
             let pr = PREC[t as usize];
             if pr < min || pr == 0 { return l; }
@@ -3491,6 +3546,8 @@ impl<'g> Fx<'g> {
     }
     /// May `x` implement trait `tr`, by a bound on it (`env`) or else by an impl of a trait in scope?
     fn applies(&mut self, tr: u32, x: Ty, env: bool) -> bool {
+        // Their fns are unstable.
+        if (FNONCE..=FN).contains(&tr) && !self.g.in_core(self.module) { return false; }
         if env && !self.env.iter().any(|b| b.tr == tr && self.same(self.trself(tr, b.args), x) == 2) { return false; }
         // Bounds on a parameter bring its methods with them; those on other types do not.
         if (!env || x.wrapping_sub(t::PARAM0) >= t::NPARAM && !self.dynamic(x)) && tr > CLONE && tr != self.own && self.scoped(self.module, SCOPE | tr, 0) == 0 { return false; }
@@ -3619,11 +3676,14 @@ impl<'g> Fx<'g> {
         }
         unreachable!()
     }
+    /// Was `Self` all of the type at `q`, perhaps as a macro fragment?
+    fn just_self(&self, mut q: u32) -> bool { while self.g.tok(q) & 63 == k::NTO { q += 1; } self.g.tok(q) == kw(s::SELFTY) && matches!(self.g.tok(q + 1) & 63, k::NTC | k::GT | k::GE | k::SHR | k::SHREQ) }
     /// `<T>::item` or `<T as Trait>::item`, after the `<`.
     #[inline(never)]
     fn qpath(&mut self) -> P {
+        let q = self.p;
         let ty = self.ty_unsized();
-        if !self.eat(kw(s::AS)) { self.close_gt(); return self.tyrel(ty, false); }
+        if !self.eat(kw(s::AS)) { let own = self.just_self(q); self.close_gt(); return self.tyrel(ty, own); }
         let b = self.trait_ref(ty);
         if self.constrained() { self.err("associated item constraints are not allowed here"); }
         self.close_gt(); self.want(k::PATH, "`::`");
@@ -5279,8 +5339,10 @@ impl<'g> Fx<'g> {
             k::LT | k::SHL => {
                 self.open_lt();
                 let at = std::mem::take(&mut self.impls);
+                let q = self.p;
                 let me = self.ty_unsized();
-                let r = if self.eat(kw(s::AS)) { let b = self.trait_ref(me); if self.constrained() { self.err("associated item constraints are not allowed here"); } self.impls = at; self.close_gt(); self.want(k::PATH, "`::`"); let n = self.ident(); self.item_ty(b, n, self.p - 1) } else { self.impls = at; self.close_gt(); self.want(k::PATH, "`::`"); let n = self.ident(); self.assoc_ty(me, n, false, self.p - 1) };
+                let own = self.just_self(q);
+                let r = if self.eat(kw(s::AS)) { let b = self.trait_ref(me); if self.constrained() { self.err("associated item constraints are not allowed here"); } self.impls = at; self.close_gt(); self.want(k::PATH, "`::`"); let n = self.ident(); self.item_ty(b, n, self.p - 1) } else { self.impls = at; self.close_gt(); self.want(k::PATH, "`::`"); let n = self.ident(); self.assoc_ty(me, n, own, self.p - 1) };
                 if self.t() == k::PATH { self.err("ambiguous associated type"); }
                 r
             }
@@ -5449,7 +5511,12 @@ impl<'g> Fx<'g> {
         self.sigb.extend(l);
     }
     /// Compiles a body to IR in `self.b`.
-    pub fn func(&mut self, f: usize) { self.retry(|s| s.func_(f)) }
+    pub fn func(&mut self, f: usize) {
+        let generic = self.g.fns[f].np != 0;
+        if generic { crate::glob::GENERIC.set(true); }
+        self.retry(|s| s.func_(f));
+        if generic { crate::glob::GENERIC.set(false); }
+    }
     fn func_(&mut self, f: usize) {
         self.strict = false;
         self.safe = false;

@@ -168,12 +168,31 @@ impl<'g> Fx<'g> {
         if t == tok(k::MACID, s::MACRO_RULES) { self.local_mac(); return 1; }
         let outer = if up == 0 { None } else { self.up.last().copied() };
         let Some((after, semi)) = self.stmt_call(end, outer) else { return 0 };
-        let last = !semi && after == end && outer.is_none_or(|f| f.last);
+        let last = !semi && outer.is_none_or(|f| f.last) && (after == end || matches!(self.g.tok(after) & 63, k::MACID | k::HASH) && self.vanishes(after, end, 0));
         let (a, b, _) = self.expand();
         self.x.depth += 1;
         self.up.push(Frame { after, end, want, dst, last, semi });
         self.p = a;
         b
+    }
+    /// Are there only macro calls from `q` to `end` that make nothing? The statement before them is the last one then.
+    #[cold]
+    fn vanishes(&mut self, mut q: u32, end: u32, depth: u32) -> bool {
+        let g = self.g;
+        while q < end {
+            if g.tok(q) == k::HASH { let (r, f) = crate::collect::stmt_attrs(g, q); if f & crate::collect::OFF != 0 { q = g.skip_stmt(r, end); continue; } q = r; }
+            if g.tok(q) & 63 != k::MACID || g.tok(q) == tok(k::MACID, s::MACRO_RULES) || g.tok(q + 2) & 63 != k::LC || depth > 100 { return false; }
+            let after = q + (g.tok(q + 2) >> 6) + 3;
+            let p = std::mem::replace(&mut self.p, q);
+            self.x.depth += 1;
+            let (a, b, _) = self.expand();
+            self.p = p;
+            let r = self.vanishes(a, b, depth + 1);
+            self.x.depth -= 1;
+            if !r { return false; }
+            q = after;
+        }
+        true
     }
     /// Leaves `n` expansions; the outermost of them is returned.
     #[inline(never)]

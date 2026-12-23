@@ -1174,13 +1174,13 @@ pub fn is_final(g: &G, sig: u32) -> bool {
 }
 /// The visibility at `*q` of something in module `m`, and moves past it.
 pub fn vis_at(g: &G, m: u32, q: &mut u32) -> u32 {
-    if g.tok(*q) != kw(s::PUB) { return m; }
+    if g.tok(*q) != kw(s::PUB) { return g.real(m); }
     *q += 1;
     let t = g.tok(*q);
     if t & 63 != k::LP { return 0; }
     // `pub (T)` in a tuple struct is not a restriction.
     let (a, one) = (*q + 1, t >> 6 == 2);
-    let r = match g.tok(a) { x if (x == kw(s::CRATE) || g.is_root(x)) && one => *g.root, x if x == kw(s::SELF) && one => m, x if x == kw(s::SUPER) && one => within(g, m, a), x if x == kw(s::IN) => within(g, m, a + 1), _ => return 0 };
+    let r = match g.tok(a) { x if (x == kw(s::CRATE) || g.is_root(x)) && one => *g.root, x if x == kw(s::SELF) && one => g.real(m), x if x == kw(s::SUPER) && one => within(g, m, a), x if x == kw(s::IN) => within(g, m, a + 1), _ => return 0 };
     *q += (g.tok(*q) >> 6) + 1;
     r
 }
@@ -1522,7 +1522,7 @@ fn adopt(g: &G, i0: u32, t0: u32) {
             let x = g.titems.at(k as usize);
             if x.tr != i { continue; }
             x.tr = to;
-            if to == FNONCE { x.def = mkdef(d::ATYPE, OUTPUT); }
+            if to == FNONCE && dk(x.def) == d::ATYPE { x.def = mkdef(d::ATYPE, OUTPUT); }
             g.names.set(TROWN | to, x.next, (dk(x.def) != d::ATYPE) as usize, x.def);
             // `drop` is only entered in programs where something has one, see `signatures`.
             if to == DROP { x.next = s::DERIVE; }

@@ -798,7 +798,7 @@ fn trait_impl(g: &'static G, fx: &mut fx::Fx, im: &Impl) {
     if g.traits[tr as usize].lang == La::TSIZED as u8 + 1 { fail(im.ty_tok, "explicit impls for the `Sized` trait are not permitted"); }
     if g.traits[tr as usize].lang == La::UNSIZE as u8 + 1 { fail(im.ty_tok, "explicit impls for the `Unsize` trait are not permitted"); }
     if g.fn_ptr_trait(tr) { fail(im.ty_tok, "explicit impls for the `FnPtr` trait are not permitted"); }
-    if tr > CLONE && tr < DROP { fail(im.ty_tok, "manual implementations of `Fn` traits are not allowed"); }
+    if tr > CLONE && tr < DROP && !g.in_core(im.module) { fail(im.ty_tok, "manual implementations of `Fn` traits are not allowed"); }
     if fx.p != im.for_tok { fail(fx.p, "expected `for`"); }
     if !fx.deferred && !g.hasj(args) { orphan(g, tr, args, im.ty_tok); }
     fx.enter_impl(im, tr, args);
@@ -870,6 +870,11 @@ fn plain_head(g: &'static G, fx: &mut fx::Fx, im: &Impl) {
     let new = for_proj(g, im);
     if new && x.tr == DROP { fail(im.ty_tok, "the `Drop` trait may only be implemented for local structs and enums"); }
     x.args = fx.nz(x.args);
+    if g.hasj(x.args) && g.hasp(x.args) {
+        // One of a type with parameters, as far as the bounds of the impl tell.
+        let t = fx.head_as_bound(x);
+        if t & LOCAL == 0 { x.args = t; }
+    }
     orphan(g, x.tr, x.args, im.ty_tok);
     let ty = g.trargs(x.tr, &x.args)[0];
     for &(_, i, _) in g.items(im) { match dk(i) { d::FN => g.fns.at(di(i)).self_ty = ty, d::CONST => g.consts.at(di(i)).self_ty = ty, _ => {} } }

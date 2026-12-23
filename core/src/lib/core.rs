@@ -46,10 +46,10 @@ pub mod ops {
         u128 [i8 i16 i32 i64 i128 isize u8 u16 u32 u64 usize]
         usize [i8 i16 i32 i64 i128 isize u8 u16 u32 u64 u128]
     }
-    // Their methods are not there yet: calls are made by the compiler.
-    #[lang = "fn_once"] pub const trait FnOnce<Args> { type Output; }
-    #[lang = "fn_mut"] pub const trait FnMut<Args>: FnOnce<Args> {}
-    #[lang = "fn"] pub const trait Fn<Args>: FnMut<Args> {}
+    // Calls are made by the compiler. It uses the methods only for types that have impls of these traits, which only core may.
+    #[lang = "fn_once"] pub const trait FnOnce<Args> { type Output; extern "rust-call" fn call_once(self, args: Args) -> Self::Output; }
+    #[lang = "fn_mut"] pub const trait FnMut<Args>: FnOnce<Args> { extern "rust-call" fn call_mut(&mut self, args: Args) -> Self::Output; }
+    #[lang = "fn"] pub const trait Fn<Args>: FnMut<Args> { extern "rust-call" fn call(&self, args: Args) -> Self::Output; }
     #[lang = "fn_ptr_trait"] pub trait FnPtr: Copy { fn addr(self) -> usize; }
     #[lang = "drop"] pub const trait Drop { fn drop(&mut self); }
     #[lang = "neg"] pub const trait Neg { type Output; fn neg(self) -> Self::Output; }
@@ -503,6 +503,10 @@ pub mod marker {
     impl<T: ?Sized> Default for PhantomData<T> { #[inline] fn default() -> Self { PhantomData } }
 }
 pub mod clone { #[lang = "clone"] pub const trait Clone: Sized { fn clone(&self) -> Self; #[inline] fn clone_from(&mut self, source: &Self) { *self = source.clone() } } }
+pub mod primitive {
+    pub use bool; pub use char; pub use str; pub use f32; pub use f64; pub use i8; pub use i16; pub use i32; pub use i64; pub use i128; pub use isize;
+    pub use u8; pub use u16; pub use u32; pub use u64; pub use u128; pub use usize;
+}
 pub mod hint {
     #[inline] pub const fn black_box<T>(dummy: T) -> T { dummy }
     #[inline] pub const unsafe fn unreachable_unchecked() -> ! { panic!("unreachable code was reached") }
@@ -717,7 +721,7 @@ pub mod panic {
     impl super::fmt::Display for Location<'_> { fn fmt(&self, f: &mut super::fmt::Formatter<'_>) -> super::fmt::Result { write!(f, "{}:{}:{}", self.file, self.line, self.col) } }
     pub use self::unwind_safe::{AssertUnwindSafe, RefUnwindSafe, UnwindSafe};
     pub mod unwind_safe {
-        use crate::{cell::UnsafeCell, ops::{Deref, DerefMut}, ptr::NonNull};
+        use crate::{cell::UnsafeCell, future_::Future, pin_::Pin, task_::{Context, Poll}, ops::{Deref, DerefMut}, ptr::NonNull};
         #[lang = "unwind_safe"] pub auto trait UnwindSafe {}
         #[lang = "ref_unwind_safe"] pub auto trait RefUnwindSafe {}
         pub struct AssertUnwindSafe<T>(pub T);
@@ -726,6 +730,8 @@ pub mod panic {
         impl<T> UnwindSafe for AssertUnwindSafe<T> {}
         impl<T> !RefUnwindSafe for UnsafeCell<T> {}
         impl<T> RefUnwindSafe for AssertUnwindSafe<T> {}
+        impl<R, F: FnOnce() -> R> FnOnce<()> for AssertUnwindSafe<F> { type Output = R; extern "rust-call" fn call_once(self, _: ()) -> R { (self.0)() } }
+        impl<F: Future> Future for AssertUnwindSafe<F> { type Output = F::Output; fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<F::Output> { unsafe { Pin::new_unchecked(&mut self.get_unchecked_mut().0) }.poll(cx) } }
         impl<T> Deref for AssertUnwindSafe<T> { type Target = T; fn deref(&self) -> &T { &self.0 } }
         impl<T> DerefMut for AssertUnwindSafe<T> { fn deref_mut(&mut self) -> &mut T { &mut self.0 } }
     }
