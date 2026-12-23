@@ -1381,7 +1381,7 @@ pub fn collect(g: &G, mut chunks: Vec<Chunk>, threads: usize) {
     g.mac.xitems.store(g.mac.xnext.0.load(Relaxed) as u32, Relaxed);
 }
 /// `#[rustc_intrinsic] fn name(..);`: such a name means the intrinsic of core that has a body or, in core itself, the fn of that name in
-/// `crate::intrinsics_`. What then still has none can be called only where the compiler makes instructions of the call.
+/// `crate::intrinsics_`, for the real core lib/intrins.rs. What then still has none can be called only where the compiler makes instructions of the call.
 /// Those of a program must be known and look like the real ones: `intrinsics.txt` has their safety and numbers of types, constants, parameters and results.
 fn intrinsics(g: &G) {
     let l = std::mem::take(&mut *g.bare.lock().unwrap());
@@ -1413,7 +1413,7 @@ fn intrinsics(g: &G) {
         }
         // Nothing for the linker.
         (x.import, x.cabi) = (attr::OWN, false);
-        if x.intr == 0 { x.intr = intr::OTHER; }
+        if x.intr == 0 { x.intr = match g.name(x.name) { "in_const" => intr::CONSTS, "number_of" => intr::NUMBER, _ => intr::OTHER }; }
         let m = if !g.in_core(x.module) { *g.intrm } else { match g.syms.find("intrinsics_").map(|s| g.names.get(*g.root, s).ty) { Some(d) if dk(d) == d::MOD => di(d) as u32, _ => NONE } };
         if m == NONE { continue; }
         let t = g.names.get(m, x.name).val;

@@ -83,7 +83,7 @@ def file(p):
     return files[p]
 
 # (name, pattern in the masked text, replacement; or a fn from a match to one). Applied to all files that are part of the crate.
-INTRINSICS = set(re.findall(r'"(\w+)"', re.search(r'INTRINSICS: [^=]*=(.*?);', open(os.path.join(os.path.dirname(os.path.abspath(__file__)), '../core/src/glob.rs')).read(), re.S).group(1)))
+
 A = r'(?:[^\[\]]|\[(?:[^\[\]]|\[[^\[\]]*\])*\])*'
 def attr(n): return rf'#!?\[\s*(?:{n})\b{A}\]'
 src = f'{out}/library'; root = f'{src}/{crate}/src/lib.rs'
@@ -96,58 +96,6 @@ def lang(m, f):
     if n in LANGS: return None
     langs[n] += 1; return ''
 A2 = r'\[(?:[^\[\]]|\[[^\[\]]*\])*\]'
-MD = 'crate::mem::ManuallyDrop'
-BODIES = dict(transmute=f'{{ union U<A, B> {{ a: {MD}<A>, b: {MD}<B> }} unsafe {{ {MD}::into_inner(U::<Src, Dst> {{ a: {MD}::new(src) }}.b) }} }}')
-def bits(f, hi, lo): return '{ unsafe { let p = &raw const x as *const u8; match size_of::<T>() { ' + ' '.join(f'{n} => {f}::<u{8 * n}>(*(p as *const u{8 * n})),' for n in (1, 2, 4, 8)) + f' _ => {{ let v = *(p as *const u128); let (h, l) = ((v >> 64) as u64, v as u64); if {hi} != 0 {{ {f}::<u64>({hi}) }} else {{ 64 + {f}::<u64>({lo}) }} }} }} }} }}'
-for n in 'ctlz', 'ctlz_nonzero': BODIES[n] = bits('ctlz', 'h', 'l')
-for n in 'cttz', 'cttz_nonzero': BODIES[n] = bits('cttz', 'l', 'h')
-for n in ('transmute_unchecked',): BODIES[n] = BODIES['transmute']
-BODIES['ctpop'] = bits('ctpop', 'h', 'l').replace('if h != 0 { ctpop::<u64>(h) } else { 64 + ctpop::<u64>(l) }', 'ctpop::<u64>(h) + ctpop::<u64>(l)')
-# Of numbers: what they do says a trait that all types have, of which only that for numbers is worth anything.
-INTS = 'unchecked_div unchecked_rem exact_div saturating_add saturating_sub add_with_overflow sub_with_overflow mul_with_overflow bswap bitreverse three_way_compare'.split()
-for n in INTS: BODIES[n] = '{ <T as DerustNum>::%s(%s) }' % (n, dict(bswap='x', bitreverse='x', three_way_compare='lhs, rhss').get(n, 'a, b' if n[0] in 'ws' and '_with_' not in n else 'x, y'))
-for n in 'shl', 'shr': BODIES['unchecked_' + n] = '{ <T as DerustNum>::%s(x, <U as DerustNum>::int(y)) }' % n
-REPR = '{ #[repr(C)] struct Parts<D, M> { d: D, m: M } union U<A, B> { a: %s<A>, b: %s<B> } ' % (MD, MD)
-BODIES.update(
-    ptr_metadata=REPR + f'unsafe {{ {MD}::into_inner(U::<*const P, Parts<*const (), M>> {{ a: {MD}::new(ptr) }}.b).m }} }}',
-    aggregate_raw_ptr=REPR + f'unsafe {{ {MD}::into_inner(U::<Parts<D, M>, P> {{ a: {MD}::new(Parts {{ d: data, m: meta }}) }}.b) }} }}',
-    ptr_mask='{ (ptr as usize & mask) as *const T }',
-    ptr_offset_from='{ (ptr as isize - base as isize) / size_of::<T>() as isize }', ptr_offset_from_unsigned='{ (ptr as usize - base as usize) / size_of::<T>() }',
-    write_via_move='{ *(ptr as *mut {MD}<T>) = {MD}::new(value); }'.replace('{MD}', MD), black_box='{ dummy }',
-    volatile_load='{ read_via_copy(src) }', unaligned_volatile_load='{ read_via_copy(src) }', volatile_store='{ write_via_move(dst, val); }', unaligned_volatile_store='{ write_via_move(dst, val); }',
-    assert_inhabited='{ }', assert_zero_valid='{ }', assert_mem_uninitialized_valid='{ }',
-    raw_eq='{ compare_bytes(a as *const T as *const u8, b as *const T as *const u8, size_of::<T>()) == 0 }',
-    compare_bytes='{ let mut i = 0; while i < bytes { let (x, y) = (*offset(left, i), *offset(right, i)); if x != y { return x as i32 - y as i32; } i += 1; } 0 }',
-    copy_nonoverlapping='{ let mut i = 0; while i < count { write_via_move(offset(dst, i), read_via_copy(offset(src, i))); i += 1; } }',
-    copy='{ let mut i = 0; if src as usize >= dst as usize { while i < count { write_via_move(offset(dst, i), read_via_copy(offset(src, i))); i += 1; } } else { i = count; while i > 0 { i -= 1; write_via_move(offset(dst, i), read_via_copy(offset(src, i))); } } }',
-    write_bytes='{ let d = dst as *mut u8; let mut i = 0; while i < count * size_of::<T>() { *offset(d, i) = val; i += 1; } }')
-def num():
-    sig = dict(shl='(x: Self, n: u32) -> Self', shr='(x: Self, n: u32) -> Self', int='(x: Self) -> u32', bswap='(x: Self) -> Self', bitreverse='(x: Self) -> Self', three_way_compare='(x: Self, y: Self) -> crate::cmp::Ordering')
-    sig.update((n, '(x: Self, y: Self) -> ' + ('(Self, bool)' if '_with_' in n else 'Self')) for n in INTS if n not in sig)
-    ops = dict(add='+', sub='-', mul='*', div='/', rem='%')
-    def body(n, t):
-        big, s = t[1:] == '128', t[0] == 'i'
-        if n == 'int': return 'x as u32'
-        if n in ('shl', 'shr'): return f'x {"<<" if n == "shl" else ">>"} n'
-        if n == 'three_way_compare': return 'if x < y { crate::cmp::Ordering::Less } else if x == y { crate::cmp::Ordering::Equal } else { crate::cmp::Ordering::Greater }'
-        if n in ('unchecked_div', 'unchecked_rem', 'exact_div'): return f'x {ops[n[-3:]]} y'
-        if '_with_' not in n and n not in ('bswap', 'bitreverse'): return f'let (r, o) = Self::{n[-3:]}_with_overflow(x, y); if !o {{ r }} else ' + ('if y < 0 { %s::%s } else { %s::%s }' % ((t, 'MIN', t, 'MAX') if n[-3:] == 'add' else (t, 'MAX', t, 'MIN')) if s else f'{{ {t}::{"MAX" if n[-3:] == "add" else "MIN"} }}')
-        if not big: return f'{n}(x, y)' if '_with_' in n else f'{n}(x)'
-        if '_with_' not in n: return f'(({n}(x as u64) as u128) << 64 | {n}((x as u128 >> 64) as u64) as u128) as {t}'
-        o = n[:3]; r = f'let r = wrapping_{o}(x, y); '
-        return r + dict(add='(r, (x ^ r) & (y ^ r) < 0)' if s else '(r, r < x)', sub='(r, (x ^ y) & (x ^ r) < 0)' if s else '(r, x < y)', mul='(r, if x == -1 { y == i128::MIN } else { x != 0 && r / x != y })' if s else '(r, (x | y) >> 64 != 0 && x != 0 && r / x != y)')[o]
-    ts = [s + n for s in 'iu' for n in ('8', '16', '32', '64', 'size', '128')]
-    return '\ntrait DerustNum: Sized { ' + ' '.join(f'fn {n}{s};' for n, s in sig.items()) + ' }\nimpl<T> DerustNum for T { ' + ' '.join(f'default fn {n}{s} {{ loop {{}} }}' for n, s in sig.items()) + ' }\n' + \
-        '\n'.join(f'impl DerustNum for {t} {{ ' + ' '.join(f'#[inline] fn {n}{s} {{ {body(n, t)} }}' for n, s in sig.items()) + ' }' for t in ts)
-lost = set()
-def intrinsic(m, f):
-    """All have a body, so that what calls them stays; those that derust makes itself are named by the attribute."""
-    i = m.end(); n = re.compile(r'(?s).*?\bfn\s+(\w+)').match(f.mask, i); j = n.end()
-    while f.mask[j] not in '{;': j = f.pair[j] if f.mask[j] in '([' else j + 1
-    if f.mask[j] == '{': return None
-    if n[1] not in INTRINSICS: lost.add(n[1])
-    if n[1] == 'forget': return m.start(), j + 1, 'pub const fn forget<T>(x: T) { let _ = %s::new(x); }' % MD
-    return m.start(), j + 1, f.text[m.start():j] + BODIES.get(n[1], '{ loop {} }')
 def whole(m, f):
     """The item with this is blanked."""
     p, q, (what, name) = f.item(m.start()); n = re.match(r'\w+', name)
@@ -177,8 +125,6 @@ RULES = [
     ('lang items that only our core has', r'\bpub\s+(?:const\s+)?(?:trait|enum)\s+(Debug|Default|Hash|Eq|Ord|IntoIterator|Result)\b', lambda m, f: f'#[lang = "{dict(IntoIterator="into_iterator", Eq="eq").get(m[1], m[1])}"] ' + m[0]),
     ('lang items that derust does not know', attr('lang'), lang),
     ('macros that are built in, `use`', r'\buse\s+crate::(?:' + NATIVE + r')\s*;', whole),
-    ('`const_eval_select!` calls the one for constants', r'\bconst_eval_select\(\(\$\(\$val,\)\*\), compiletime, runtime\)', 'compiletime($($val),*)'),
-    ('intrinsics: a body', attr('rustc_intrinsic'), intrinsic),
     ('`panic!`, `unreachable!`: which one the edition says', r'#\[rustc_builtin_macro\((?:core_panic|unreachable)\)\]', ''),
     ('`panic!`, `unreachable!`: which one the edition says', r'\bmacro_rules!\s*(?P<n>panic|unreachable)\s*\{\s*\(\$\(\$arg:tt\)\*\)\s*=>\s*\{(?P<x>\s*)\}', lambda m, f: f' $crate::panic::{m["n"]}_2021!($($arg)*) '),
     ('`PointeeSized` and `MetaSized` in bounds: `?Sized`', r'(?:(?<=[^:]:)|(?<=\+))\s*(?P<x>(?:marker::)?(?:PointeeSized|MetaSized)\b)', sizes),
@@ -208,7 +154,6 @@ os.makedirs(out); shutil.copytree(f'{rust}/library', src, ignore=shutil.ignore_p
 for d, _, l in os.walk(f'{src}/{crate}/src'):
     for n in l:
         if n.endswith('.rs'): f = file(f'{d}/{n}'); rules(f); f.save()
-if crate == 'core' and any(r[0].startswith('intrinsics') for r in RULES): f = file(f'{src}/core/src/intrinsics/mod.rs'); f.text += num(); f.look(); f.save()
 if crate == 'core': f = file(f'{src}/core/src/prelude/mod.rs'); f.text += '\npub use self::rust_2024::*;\n'; f.look(); f.save(); f = file(f'{src}/core/src/lib.rs'); f.text += '\npub struct DynAny;\n'; f.look(); f.save()
 shutil.copytree(src, f'{out}/before')
 flags = [x for n, t in dict(char='i8', short='i16', int='i32', long='i64', longlong='i64', float='f32', double='f64').items() for x in ('--cfg', f'target_c_{n}="{t}"')] + ['--cfg', 'target_has_atomic', '--cfg', 'target_has_atomic_load_store', '--no-core', '--library'] if crate == 'core' else ['--library', '--image', f'{on or out}/libcore', *more]
@@ -225,6 +170,7 @@ while steps < most and time.time() - start < limit:
     code, errs = ask(); steps += 1
     if code == 0: print('compiles'); break
     if isinstance(errs, str): print('stops:', code, errs); break
+    if own := [e for e in errs if e[1] == '<runtime>']: print('stops: core/src/lib/intrins.rs:', *own); break
     seen = set(); progress = False
     for msg, path, line, col in errs:
         f = file(path); i = min(f.lines[int(line) - 1] + int(col) - 1, len(f.text) - 1)
@@ -259,7 +205,7 @@ while steps < most and time.time() - start < limit:
 print(f'\n{steps} runs, {time.time() - start:.0f} s')
 print('\nRewritten (times, files):')
 for n, (k, fs) in sorted(used.items(), key=lambda x: -x[1][0]): print(f'{k:6} {len(fs):4}  {n}')
-print('\nlang items:', ' '.join(f'{k}' for k in sorted(langs)), '\n\nintrinsics that derust does not know:', ' '.join(sorted(lost)))
+print('\nlang items:', ' '.join(f'{k}' for k in sorted(langs)))
 t = collections.defaultdict(lambda: [0, 0, 0, 0, set(), ''])
 for why, what, name, at, items, lines, msg, follows, top in log:
     x = t[why]; x[0] += 1; x[1] += follows; x[2] += items; x[3] += lines; x[4].add(at.split(':')[0]); x[5] = x[5] or f'{what} {name} {at}'
