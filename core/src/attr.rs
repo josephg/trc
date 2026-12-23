@@ -53,7 +53,7 @@ pub const HINT: u32 = INERT;
 /// Before a fn: `#[inline(never)]` or `#[cold]`.
 pub const NEVER: u32 = DEFAULT;
 /// Before a trait: `#[marker]`, its impls may overlap.
-pub const OVERLAP: u32 = DEFAULT;
+pub const OVERLAP: u32 = HELPER;
 const _: () = assert!(LANGS.len() < 255);
 /// In `Adt::der`.
 pub const OPEN: u8 = 1 << 7;
