@@ -111,9 +111,9 @@ impl Gen for Wasm {
         self.enter(g, b);
         self.place = NONE;
         if b.track && g.loud { 
-            // Who calls through a pointer tells nothing: then it is the place of this fn. So nothing may be left for the next one.
+            // 0 if it was called through a pointer: then it is the place of this fn.
             let l = self.new_local(I32);
-            self.op2(GGET, CALLER); self.set(l); self.cons(I32, 0); self.op2(GSET, CALLER);
+            self.op2(GGET, CALLER); self.set(l);
             if b.def != 0 { let o = crate::places::caller(g, b.def); self.op(0x41); self.rel(ROBJ | o, 5); self.get(l); self.get(l); self.op(0x45); self.op(SELECT); self.set(l); }
             self.place = l;
         }
@@ -912,7 +912,8 @@ impl Wasm {
         if o != 0 { if ops.len() == 1 { self.addi(o); } else { self.shift(&ops, b, o); } }
         self.ops = ops;
         if virt.is_some() { self.mem(false, g.pk, ((target & SLOT) * g.pw) as i32); target = NONE; }
-        if g.loud { self.called(g, b, target); }
+        // What is called there may be `track_caller` without that this is known here.
+        if g.loud { if target == NONE && !g.rt { self.cons(I32, 0); self.op2(GSET, CALLER); } self.called(g, b, target); }
         if target == RPANIC | 1 { if self.place != NONE { self.get(self.place); } else { self.i32(0); } target = LOCATE; }
         if target == NONE { let small = if c.is_some() && result(g, rt) == 1 { self.kt(g, rt) } else { 0 }; let s = self.isigs.iter().position(|x| *x == sig).unwrap_or_else(|| { self.isigs.push(sig); self.isigs.len() - 1 }); self.op(0x11); self.rel(RSIG | s as u32, 4); self.op(0); if small != 0 && small & 3 < 2 { self.ext(small); } } else { self.bl(target); if target < RINST && g.fns[target as usize].body == 0 { let k = if rt == t::NEVER { 0 } else { self.kt(g, rt) }; if k != 0 && k & 3 < 2 { self.ext(k); } } }
         if let Some(k) = one { let l = self.local(wt(k)); self.set(l); let d = self.at(b, sret); self.get(d.0); self.get(l); self.mem(true, k, d.1); self.free(l, wt(k)); return 0; }

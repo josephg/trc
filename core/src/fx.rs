@@ -2053,7 +2053,7 @@ impl<'g> Fx<'g> {
         // What follows the signature, up to the body.
         let wh = if fun.sig != 0 { fun.sig + (g.tok(fun.sig) >> 6) + 1 } else { 0 };
         let own = fun.of_trait().map_or(0, |t| g.traits[t as usize].tok);
-        self.relaxed_in(&l, &[(head, 0), (own, u32::MAX), (fun.gt & !GC, 0), (wh, u32::MAX)], &mut r, &mut szd);
+        self.relaxed_in(&l, &[(head, 0), (if head != 0 { g.skip_angles(head) } else { 0 }, u32::MAX), (own, u32::MAX), (fun.gt & !GC, 0), (wh, u32::MAX)], &mut r, &mut szd);
         if fun.anon { self.relaxed_impls(fun.sig, l.len() as u32, &mut r, &mut szd); }
         r & !szd
     }

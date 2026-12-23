@@ -39,7 +39,7 @@ A panic while the message of another is being made (`panics/panic-in-message-fmt
 
 ## wasm
 
-No program sees its return address there. A check that fails passes a record to the runtime (`places::record`: an object with the place and the text), and a call of a `track_caller` fn sets a global to the place first, which that fn reads when it begins. That is cheap, but not nothing. The fn sets the global back to 0, so that if it is called through a pointer it finds 0 there and takes its own place. Only `wasm32-wasip1` prints; on `wasm32-unknown-unknown` a panic is a trap, and `Location::caller` works.
+No program sees its return address there. A check that fails passes a record to the runtime (`places::record`: an object with the place and the text), and a call of a `track_caller` fn sets a global to the place first, which that fn reads when it begins. That is cheap, but not nothing. A call through a pointer sets it to 0, and then the fn takes its own place. Only `wasm32-wasip1` prints; on `wasm32-unknown-unknown` a panic is a trap, and `Location::caller` works.
 
 The runtime of a wasm program is always all there, so an empty program is larger by the part that prints.
 
