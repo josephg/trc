@@ -11,7 +11,7 @@ const NO: Def = NONE - 1;
 
 /// What is left to do, globs apart from the others; imports that name nothing, and that say `pub` of something private; how many have been seen.
 #[derive(Default)]
-pub struct Imports { more: Vec<Open>, globs: Vec<u32>, none: Vec<u32>, wide: Vec<u32>, n: usize }
+pub struct Imports { more: Vec<Open>, globs: Vec<u32>, none: Vec<u32>, wide: Vec<u32>, n: usize, /* with a glob of this crate in a module that has others */ several: bool }
 
 /// A definition, and where it is visible under the name that was looked up.
 type Seen = (Def, u32);
@@ -155,6 +155,7 @@ impl Imports {
                 if x == 0 || x == WAIT { return true; }
                 let im = &g.imports[*i as usize];
                 let m = g.modules.at(im.module as usize);
+                self.several |= m.globs != 0;
                 m.globs = g.globs.push(Glob { target: x, vis: im.vis, next: m.globs }) + 1;
                 m.open -= 1; any = true;
                 false
@@ -165,8 +166,12 @@ impl Imports {
     }
     /// Rejects those that name neither anything nor a macro.
     pub fn check(&self, g: &G) {
-        let cp = g.syms.find("ConstParamTy_");
-        if let Some(n) = g.syms.find("intrinsics") { for i in 0..g.imports.len() {
+        // Names that this crate does not have are in none of its imports, unless a macro of another one made them.
+        let made = g.mac.xnext.0.load(std::sync::atomic::Ordering::Relaxed) as u32 != g.base.xtok;
+        let has = |n: &str| if made { g.syms.find(n) } else { g.syms.occurs(n).then(|| g.syms.find(n).unwrap()) };
+        let cp = has("ConstParamTy_");
+        let n = has("intrinsics");
+        if cp.is_some() || n.is_some() { let n = n.unwrap_or(NONE); for i in 0..g.imports.len() {
             let im = &g.imports[i];
             if Some(im.sym) == cp { g.needs(im.tok, crate::mac::CPTT); }
             if im.up == 0 || im.sym != n && g.steps[im.up as usize - 1].sym != n || g.in_core(im.module) { continue; }
@@ -175,7 +180,7 @@ impl Imports {
             if dk(y) == d::MOD && g.gated(di(y) as u32, NONE) || dk(x) == d::MOD && g.gated(di(x) as u32, im.sym) { fail(im.tok, format!("use of unstable library feature `core_intrinsics`: `{}`", g.name(im.sym))); }
         } }
         let left = self.more.iter().filter(|o| o.nothing()).map(|o| o.i);
-        if let Some(i) = left.chain(self.none.iter().copied()).filter(|i| { let im = &g.imports[*i as usize]; im.name == s::UNDERSCORE || g.names.get(im.module, MACSYM | im.name).ty == 0 }).chain(self.globs.iter().copied()).min() {
+        if let Some(i) = left.chain(self.none.iter().copied()).filter(|i| { let im = &g.imports[*i as usize]; (im.name == s::UNDERSCORE || g.names.get(im.module, MACSYM | im.name).ty == 0) && !attribute(g, im) }).chain(self.globs.iter().copied()).min() {
             let im = &g.imports[i as usize];
             let x = if im.up == 0 { 0 } else { path(g, im.module, im.up, false) };
             if dk(x) == d::MOD && (0..2).any(|ns| g.lookup_vis(di(x) as u32, im.sym, ns, im.module).0 != 0) { fail(im.tok, format!("`{}` is private", g.name(im.sym))); }
@@ -184,7 +189,7 @@ impl Imports {
         }
         // Only in a module with several globs can they clash.
         let mut last = ((NONE, 0), 0);
-        for i in 0..if (0..g.globs.len()).any(|i| g.globs[i].next != 0) { g.imports.len() } else { 0 } {
+        for i in 0..if self.several || g.crates.len() > 2 && (0..g.globs.len()).any(|i| g.globs[i].next != 0) { g.imports.len() } else { 0 } {
             let im = &g.imports[i];
             if im.flags & GLOB != 0 || im.up == 0 { continue; }
             if last.0 != (im.module, im.up) { last = ((im.module, im.up), path(g, im.module, im.up, false)); }
@@ -193,7 +198,7 @@ impl Imports {
         }
         // A macro of the name may be as public as that.
         let left = self.more.iter().filter(|o| !o.ok).map(|o| o.i);
-        if let Some(i) = left.chain(self.wide.iter().chain(&self.none).copied()).filter(|i| { let im = &g.imports[*i as usize]; let e = g.names.get(im.module, MACSYM | im.name); im.name == s::UNDERSCORE || e.ty == 0 || !g.is_visible(e.tvis, im.vis) }).min() {
+        if let Some(i) = left.chain(self.wide.iter().chain(&self.none).copied()).filter(|i| { let im = &g.imports[*i as usize]; let e = g.names.get(im.module, MACSYM | im.name); (im.name == s::UNDERSCORE || e.ty == 0 || !g.is_visible(e.tvis, im.vis)) && !attribute(g, im) }).min() {
             let im = &g.imports[i as usize];
             fail(im.tok, format!("`{}` is not visible in all places where this import is, and cannot be re-exported", g.name(im.sym)));
         }
@@ -206,4 +211,11 @@ impl Imports {
         let i = bad.iter().map(|i| last(*i)).min().unwrap();
         fail(g.imports[i as usize].tok, format!("`{}` is defined multiple times", g.name(g.imports[i as usize].name)))
     }
+}
+/// `use core::prelude::v1::derive;`: an attribute, or a macro of `derive`, that the compiler knows by its name, wherever that is.
+#[cold]
+fn attribute(g: &G, im: &Import) -> bool {
+    if im.name != im.sym || im.up == 0 || !matches!(g.name(im.sym), "derive" | "test" | "bench" | "global_allocator" | "cfg_eval" | "derive_const" | "Debug" | "Hash") { return false; }
+    let x = path(g, im.module, im.up, false);
+    dk(x) == d::MOD && g.in_core(di(x) as u32) && matches!(g.name(g.modules[di(x)].name), "v1" | "rust_2015" | "rust_2018" | "rust_2021" | "rust_2024")
 }

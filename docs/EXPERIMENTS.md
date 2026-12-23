@@ -1039,6 +1039,30 @@ has where more is accepted). It costs programs without use for it 0.2 to 1.1% at
 finished has a list of ranges, empty for most. Values are looked at once, when a constant is done, not at every move. Two old bugs came to light since accesses outside of an object are no longer let pass: a block with `let` in the
 type of a constant (`[u8; { let n = 3; n }]`) left its variables behind, so that the value went to the wrong one, and variables of fat type had room for one half only.
 
+**The real core compiles** (`tools/realcore.py`): 198 items are blanked, 153 of them for `f16` and `f128`, which have no code here, against 2,555 runs that ended in the middle before. What it took were some thirty small things rather than one large: what bounds
+and expected types say, in which order, was most of it. Of 14 first programs on it (arm64 macOS) those with `for` over a range, `Cell`, `try_from`,
+`"12".parse()` and a failing `assert!` do what they should. The others do not yet: all that can panic with a message lack `panic_impl` (a `#[panic_handler]`), `write!` with arguments never ends, `Option<NonZeroU32>` has no niche, and `split` stops because a derived `Debug` has no real `fmt` here yet.
+
+**`?` on any type.** `Option` and `Result` keep their own code. For all others `branch` and `from_residual` are called, as rustc does for every type; that would be two calls and a value in memory at each `?`, as nothing is inlined here.
+
+**The `Fn` traits by impls.** A callable type had been one of four things that the compiler knows. Now what calls a value of a parameter type asks for the instance (`FSHIM`): the shim of a type with impls puts the arguments into a tuple and calls the method. The other way round,
+`f.call((1, 2))` on a closure takes the tuple apart (`FSPREAD`). Closures are called with their arguments one by one as before, so programs without such impls pay for none of this. A vtable of `dyn Fn` has a slot for each of the three traits, one more than before.
+
+**Closures in constants.** The evaluator runs the body kept for the closure, with the address of what it captured as first argument; a call through a parameter looks through references for the closure or fn item, as code generation does.
+
+**Trait aliases** are traits with one impl for all types, made when their bounds are read: `impl<T: B + C, ..> A for T`. Selection, implied bounds and errors then need no new rule. Three places had to know them: `use` (methods come from the traits behind the alias), `dyn` (replaced by what is behind it) and the check of lifetimes, whose head ends at `;`.
+
+**Found on the way**: a comparison borrows what is on its right also when the left side is a number (`22 == *x` with `i32: PartialEq<T>` was a move out of `*x`); `&(impl Tr + ?Sized)` in an argument did not take types without a size, as only the written list of parameters was searched for `?`; and a body of a library that is read again keeps to the features of its own crate, for which the image now holds them.
+
+**A fn that knows what its `impl Trait` is**: `let x: u32 = f(n - 1)` inside `f` had been an honest error, as values of an opaque type are kept as those of a type parameter are, `u32` in a register. Now such a body is read twice: first with the opaque type, of which only the bounds are known, and if it is taken for another type there, again with one type variable for both. So most bodies cost nothing, and no value has to change its form.
+
+**Items in types.** The blocks of array lengths, const arguments and discriminants may hold items, like bodies. The heads of items are searched for a `{` after `;`, `=`, `<` or `,`, a pass over tokens that have just been skipped.
+**`no_implicit_prelude`** is a bit of the module and one like a feature of the crate: the prelude is only asked about modules if some module has it. **The real core** compiles in 198 runs of tools/realcore.py, nearly all that is taken out being f16 and f128.
+
+**Constants in signatures.** `fn f() -> [u8; S.n()]` needs the signature of `n` while signatures are read. So they are read in two rounds: what fails for want of another comes last, one by one, and the evaluator asks for a signature it lacks (`ceval::early_sig`, `G::sigs`). With one thread, that is for small programs, there was no second round before.
+
+**`&raw` of a temporary** (E0745) is decided by the tokens of the operand: a variable, a static, `*x`, or a part of something that is reached through a reference. The type of a part is only looked at if what it is taken from has no name: then that is read once more on its own (`Fx::raw_place`).
+
 ## 38. What unused features cost at `-j 1` (branch `crates-2`)
 User cycles and instructions, leaf, PGO, `-j 1`, minimum of 7, against 4e0b906 (before attributes). d6b253d is what this was put on.
 
@@ -1133,3 +1157,124 @@ about 3 ms are the parts of `fmt` that each program compiles once (floats above 
 What is left is flat: many small fns of core that are not inlined.
 
 **The image of core** differed from one time to the next, by padding in one kind of record (`Niche`, `Lx`) and by the order of threads. Now one thread makes it, in 40 to 50 ms once per installation, and the padding is a field. Two compilers that make it at the same time: the first file stays (`tests/first.sh`).
+## 42. What programs pay for features they do not use (branch `lean`)
+Between fdc9bf8 and 627880b0 compiling `r100`, `k100`, `r1m` and `m1` got 27 to 34% slower at `-j 1` and 22 to 52% at `-j 8` (simbox), though none of them uses what came in between. `tools/creep.sh` measures this from now on, docs/CREEP.md keeps the account.
+
+**Where it goes.** The counters of the 7950X on r100 at `-j 1`, old and new: operations retired 265 -> 341 M (+28%), cycles +32%. The shares hardly move: waiting for instructions 49 -> 52% of all slots, wrong guesses 15 -> 13%, waiting for data 9.5 -> 8.7%, useful 28 -> 27%. So the compiler does more, and does it as well as before. No single place stands out. In instructions, without the lexer (M, under valgrind): types +8, code generation +5.5, method calls +11 (half of it was waste, see below), layouts +5, items +5, expressions +4, the frame of a fn +3; the rest is a hundred fns with less than 2 each.
+The target does not matter: fdc9bf8 always made arm64 code, and the new compiler takes the same time for arm64 and x86-64.
+
+**What helped**
+| Step | Gain |
+|---|---|
+| All tables cut from one reservation instead of 70 `mmap` | 0.10 ms per run at `-j 1`, 0.16 at `-j 8` (7950X). On simbox, with the next step, the kernel's part of r100 at `-j 8` falls from 152 to 65 M cycles: the threads waited for each other's `mmap` |
+| At `-j` > 1 one thread lays out core's image while the others lex | r100 -3%, k100 -6.7% at `-j 8` (7950X) |
+| LLVM orders blocks by ext-tsp (a flag in `tools/pgo.sh`) | -2.5% on r100 and k100; fdc9bf8 gains it too |
+| UTF-8 is checked only where a file is not ASCII | -0.6% instructions |
+| Imports: no walks over all of them for names and globs that only core has | -1.3% at `-j 8` |
+| Methods: if the type's own method comes first by the rules, no search through the traits (`Fx::at_once`); `len` of arrays | -1.0 to -1.4% cycles; r100 looked up 3552 of its 26,000 methods twice, m1 14,387 calls of `len` in seven steps each |
+
+**What did not**
+| Idea | Result |
+|---|---|
+| `Fx` for several fns, then `cg` for them, 100 to 5000 instructions of IR at a time | misses of the instruction cache -9 to -25%, cycles at `-j 1` 0 to -1.4%, time the same; r100 at `-j 8` +11 to +28% |
+| A short path in front of `unary` and `binary_since` for variables, small numbers and plain types | -1.0 to -1.9% instructions, time -0.1 to +0.5% |
+| Hot and cold code in sections of their own, functions split, other limits for what counts as cold | no better than ext-tsp alone, some worse |
+| No tail duplication, partial inlining, functions aligned to 64, no unrolling, vectors of 128 bits | within 0.5% |
+| No vectorising | +3.4 to 4% |
+| `opt-level = "s"` | +21% |
+| No walk through all tokens for calls of item macros, if no macro of core that can be called has its name here | -0.3% instructions, no time |
+| A look for non-ASCII text inside the lexer's blocks of 64 | lexer 10% slower |
+
+**Lessons.** Count work, not cache misses. What paid was work done twice: `tools/prof.sh` does not show it, but the number of calls of each fn in callgrind, old against new, does.
+Calls of each fn are now close to what they were, so what is left is that each visit does a little more; no single change will bring it back.
+A short way has to do all that the long way did. `len` of an array gave the constant and forgot the array, so that `[D(1), D(2)].len()` dropped nothing: the outputs differed, the difference looked harmless in one place, and only running all tests showed it. Core compiled as a library by several threads, and the build with assertions, found two more faults, in the image that is loaded beside the lexer. So: `tools/check.sh` after each step, not after several.
+Timings of one machine do not hold for another: the `mmap`s cost 5% on the 7950X and 25% on simbox.
+
+
+## 43. Programs that use the newer features (branch `newbench`)
+**Programs.** `minigen --profile modern` (`n100`, `n1m`; `bench/inputs/README.md`) and `tools/featstress.py`, one program per feature. Output equal to that of rustc 1.100.1 for 101 generated programs
+of 300 to 6000 lines, for `n100` and for `n1m`. No `Vec`, `Box` of the real library or `async` in the profile yet.
+
+**Rates.** `experiments/measure/src/bin/features.rs` counts features in a corpus of 747,015 lines of crates and in the generated file. Per 1000 code lines, corpus / `n100` where they differ most:
+literals 79 / 292, string literals 35 / 81, struct literals 14 / 54, `let` 65 / 127, arithmetic 21 / 55, comparisons 18 / 40, casts 8 / 18, `len` and `is_empty` 11 / 26 (denser in `n100`);
+`?` 30 / 17, index 8.9 / 3.7, `where` predicates 8.7 / 2.4, `unwrap` 5.7 / 1.5 (thinner). So no tuning to these. Measured before one last small change of the generator.
+
+**Times.** 91bc2d24 (main at 3cacdf17), PGO, simbox, `-j 1`, minimum, ms:
+
+| | total | lex | collect | sigs | bodies | link | ns per token |
+|---|---|---|---|---|---|---|---|
+| `r100` | 52.9 | 8.3 | 2.0 | 3.7 | 36.4 | 0.5 | 74 |
+| `n100` | 148.1 | 10.1 | 3.1 | 5.8 | 122.6 | 3.0 | 189 |
+
+Same build, `tools/leaf.sh`, minimum of 15, total ms (ns per token), `-j 1` / `-j 8`: `r100` 54.0 (76) / 18.3 (26); `r1m` 559 (76) / 144 (20); `n100` 146.9 (188) / 47.0 (60); `n1m` 1486 (192) / 392 (51).
+So ten times the program costs ten times as much, and `-j 8` helps `n1m` 3.8 times. Of the 47 ms of `n100` at `-j 8`, 26 are bodies.
+
+rustc 1.100.1 (flags of SPEC 9): 2841 ms for `r100`, 5421 for `n100`; with `-Zthreads=8` 1277 and 2497. `r100` to `n100`: user instructions 330M to 759M, instructions per cycle 1.47 to 1.19, page faults
+2260 to 6155.
+
+**Where it goes** (an instrumented build without PGO, so shares only; bodies 157 ms there). Front end of plain fns 93.5 ms, 13 us per fn (`r100` 5.9); their code 22 ms; 10,321 instances of fns of core
+15.7 ms; 7516 instances of the program's own 15.2 ms; generic fns checked once 7 ms; closures 3 ms. All instances are a fifth of bodies.
+
+**Quadratic.** `Fx::probe` and `trait_item` walk all traits that have a method of the name, and ask for each whether it is in scope before whether there is an impl: 77 to 94% of `box_dyn`, `dyn_calls`,
+`gats`, `impl_trait_arg` below, where 2000 traits share a method name; 2% of `n100`. `overlaps` (28%) and `find_impl` (12%) in `traits_std`: many impls of one trait.
+Then, linear: the table of types (`Ids::seek`) 3.4% of `n100` against 1.7% of `r100`, cache misses; the kernel 9.8%, for page faults.
+
+**Per feature.** One copy is a small group of items that uses the feature a few times; "beyond plain" is what it takes more than as many tokens of `plain` (31.3 ns each). us:
+
+| program | copies | tokens per copy | per copy | beyond plain |
+|---|---|---|---|---|
+| gats | 2000 | 318 | 463.15 | 453.21 |
+| box_dyn | 2000 | 240 | 446.75 | 439.25 |
+| dyn_calls | 2500 | 240 | 412.40 | 404.87 |
+| impl_trait_arg | 2500 | 165 | 58.04 | 52.86 |
+| adapters | 1500 | 245 | 58.27 | 50.61 |
+| traits_std | 2000 | 357 | 60.70 | 49.54 |
+| assoc_bounds | 1800 | 343 | 55.83 | 45.11 |
+| macro_items | 900 | 269 | 41.89 | 33.48 |
+| option_methods | 1500 | 199 | 31.33 | 25.12 |
+| const_eval | 1200 | 211 | 28.75 | 22.16 |
+| derive_ord_hash | 1500 | 226 | 28.20 | 21.14 |
+| impl_trait_result | 2000 | 158 | 21.90 | 16.97 |
+| display_write | 2000 | 209 | 20.40 | 13.87 |
+| str_methods | 2500 | 220 | 20.64 | 13.74 |
+| slices | 2500 | 214 | 15.60 | 8.89 |
+| derive_debug | 2000 | 179 | 14.00 | 8.41 |
+| const_generics | 2000 | 315 | 17.85 | 8.01 |
+| question_mark | 2500 | 302 | 16.64 | 7.17 |
+| wide_integers | 3000 | 126 | 9.73 | 5.77 |
+| for_loops | 3000 | 160 | 10.67 | 5.64 |
+| operators | 2500 | 252 | 13.32 | 5.42 |
+| derive_copy_eq | 3000 | 186 | 10.47 | 4.63 |
+| patterns | 3000 | 342 | 14.33 | 3.61 |
+| statics | 3000 | 216 | 10.37 | 3.59 |
+| macros_2 | 2000 | 140 | 7.80 | 3.43 |
+| panic_messages | 3000 | 122 | 7.00 | 3.17 |
+| slice_patterns | 3000 | 191 | 7.37 | 1.37 |
+| let_else | 3000 | 155 | 6.20 | 1.33 |
+| floats | 3500 | 138 | 5.34 | 1.01 |
+| let_chains | 2500 | 135 | 5.08 | 0.84 |
+| plain | 4000 | 146 | 4.58 | -0.01 |
+| unions_repr | 3000 | 290 | 8.73 | -0.36 |
+| cfg_attributes | 3500 | 333 | 5.03 | -5.41 |
+
+**With the real library (`n100l`).** `--with lib,async`: `Vec`, `String`, `format!`, `Arc`, `Box<dyn Error>` and `async fn`; only `BTreeMap` is a stand-in. Same output as with rustc for 46 programs of 300 and 3000 lines.
+Per 1000 code lines, corpus / `n100l`: `Vec` as a type 7.1 / 6.1, methods of `Vec` and `String` 9.4 / 9.6, `vec!` 2.1 / 3.5, `String` 1.7 / 3.8, `to_string` and `to_owned` 1.3 / 3.7, `format!` 2.0 / 0.9, `Rc` and `Arc` 3.3 / 2.4 (nearly all
+`Arc` in both), `Box` 2.0 / 2.0, `Box<dyn ..>` 0.95 / 1.12, `async fn` 0.46 / 0.34, `.await` 0.73 / 0.51. Corrected against `n100`: `?` 30 / 22 (was 17), arithmetic 21 / 40 (was 55), `let` 65 / 101 (was 127). Still too many: literals that
+are no strings 79 / 237, struct literals 14 / 42; too few: index 8.9 / 3.9, `unwrap` 5.7 / 1.3. That is not a matter of rates: the generated fns are small and seldom find a value of the right type in scope.
+
+## 44. Programs with many traits and impls (branch `featopt`)
+`tools/featstress.py --grow COMPILER` makes a program per feature in four sizes and prints how the time grows with each doubling. Two searches were linear in the size of the program and ran once per call or impl: all traits' items of one name, all impls of a trait for one kind of type.
+Lists of more than 64 entries are now sorted once, by the kinds of types in them (`crowd.rs`); shorter ones are read as before. `-Z crowd-items=N` and `-Z crowd-impls=N` set the two limits.
+
+| Program (leaf, `-j 1`, plain build) | before | after |
+|---|---|---|
+| dyn_calls | 695 ms | 37 ms |
+| gats | 707 | 40 |
+| box_dyn | 666 | 86 |
+| impl_trait_arg | 101 | 28 |
+| traits_std | 110 | 49 |
+| assoc_bounds | 77 | 52 |
+
+The worst growth per doubling fell from 5.79 to 2.23. n100, r100, k100, m1 have no such lists: within 0.5% at `-j 1` (PGO).
+The limit hardly matters: 16 to 256 are within 3% on these programs. 16 made n100 sort the names that core itself has often, 0.12% of its instructions.
+What it finds is what the old search found: with limits of 0 and of 4 billion the outputs and errors are the same for all tests.

@@ -4,13 +4,16 @@
 //! or in another order, moves to a wasm local. Locals are wasm locals, or are in a frame in memory if they have an address.
 //! Blocks and loops are recovered from the order of the labels, see `nest`. Everything is LEB128 of minimal size, except what
 //! only the linker knows, which has a fixed size, so that code can be made in parallel and does not depend on who makes it.
-use crate::{cabi::{callee, classify, sig_of, By, CSig, Pass}, cg::*, glob::*, ir::*};
+use crate::{cabi::{callee, classify, sig_of, By, CSig, Pass}, cg::*, glob::*, ir::*, places::pn};
 use std::sync::Mutex;
 
 /// Relocation targets beside those of `cg`: types of indirect calls, from `isigs`; `RPANIC` is one of `HELP`.
 pub const RSIG: u32 = RPANIC | 1 << 29;
-/// Fns of the runtime that generated code calls.
-pub const HELP: [&str; 3] = ["__panic", "__umul", "__smul"];
+/// Fns of the runtime that generated code calls, but for the first and the last, which are ours: they panic with what is in the globals `WHAT` and `CALLER`, the last for overflow.
+pub const HELP: [&str; 8] = ["__trap", "__umul", "__smul", "__fail", "__report", "__panic", "__locate", "__over"];
+const FAIL: u32 = RPANIC | 3; const REPORT: u32 = RPANIC | 4; const QUIET: u32 = RPANIC | 5; const LOCATE: u32 = RPANIC | 6; const OVER: u32 = RPANIC | 7;
+/// Globals: the place that a fn with `track_caller` was called from; what a routine says if it panics, see `places::record`.
+pub const CALLER: u8 = 1; pub const WHAT: u8 = 2;
 const I32: u8 = 0; const I64: u8 = 1; const F32: u8 = 2;
 /// Parameters and results of a function: result (0 none, 1 + type, 5 two i32) in 3 bits, number of parameters in 5, then 2 bits for each: its type.
 /// With more than `SMAX` parameters: `1 << 63` and a place in `MANY`, where that is for the first of them, and the types of the others.
@@ -58,7 +61,9 @@ fn od(r: Ref, ty: u8) -> Opd { Opd { r, ty, load: 0, more: 0, off: 0 } }
 type At = (u32, i32);
 
 pub struct Wasm {
-    code: Code, relocs: Vec<Reloc>, stats: Stats, depth: u32, icache: Vec<(u32, u32, u32)>,
+    /// Do panics say what and where? The instruction being compiled; the wasm local with the place of the caller, or `NONE`.
+    says: bool, cur: u32, place: u32,
+    code: Code, sites: crate::places::Sites, relocs: Vec<Reloc>, stats: Stats, depth: u32, icache: Vec<(u32, u32, u32)>,
     pub fns: Vec<(u32, Sig)>, pub isigs: Vec<Sig>,
     tmp: Vec<Tmp>, st: Vec<u32>, uses: Vec<u8>,
     home: Vec<i32>, // per local: wasm local, or !frame offset; i32::MAX if unused
@@ -77,23 +82,28 @@ pub struct Wasm {
 #[inline]
 fn wt(k: u8) -> u8 { (k & 3 == 3) as u8 | (k & FL) >> 3 }
 /// Is a result of this type written to where the caller says?
-fn agg(g: &G, t: Ty) -> bool { t != t::NEVER && !g.is_unit(t) && !(mods(t) != 0) && g.layout(t).kind == 0 }
-fn result(g: &G, t: Ty) -> u64 { if t == t::NEVER || g.is_unit(t) { 0 } else if mods(t) != 0 && g.is_fat(t) { TWO } else { let k = if mods(t) != 0 { KPTR } else { g.layout(t).kind }; if k == 0 { 0 } else { 1 + wt(if mods(t) != 0 { 10 } else { k }) as u64 } } }
+fn agg(g: &G, t: Ty) -> bool { let t = g.inner(t); t != t::NEVER && !g.is_unit(t) && !(mods(t) != 0) && g.layout(t).kind == 0 }
+fn result(g: &G, t: Ty) -> u64 { let t = g.inner(t); if t == t::NEVER || g.is_unit(t) { 0 } else if mods(t) != 0 && g.is_fat(t) { TWO } else { let k = if mods(t) != 0 { KPTR } else { g.layout(t).kind }; if k == 0 { 0 } else { 1 + wt(if mods(t) != 0 { 10 } else { k }) as u64 } } }
 
 impl Gen for Wasm {
     fn new(cap: usize, sure: usize) -> Self {
-        Wasm { code: Code::new(cap, sure), relocs: vec![], stats: Stats::default(), depth: 0, icache: vec![(0, 0, 0); 1024], fns: vec![], isigs: vec![], tmp: vec![], st: vec![], uses: vec![], home: vec![], kinds: vec![], groups: vec![], nloc: 0, idle: [const { vec![] }; 4], dying: vec![], fp: 0, osp: 0, al: 0, frame: 0, leaf: false, cold: false,
+        Wasm { says: false, cur: 0, place: NONE, code: Code::new(cap, sure), relocs: vec![], sites: Default::default(), stats: Stats::default(), depth: 0, icache: vec![(0, 0, 0); 1024], fns: vec![], isigs: vec![], tmp: vec![], st: vec![], uses: vec![], home: vec![], kinds: vec![], groups: vec![], nloc: 0, idle: [const { vec![] }; 4], dying: vec![], fp: 0, osp: 0, al: 0, frame: 0, leaf: false, cold: false,
             ctrl: vec![], start: vec![], first: vec![], last: vec![], pos: vec![], evs: vec![], top: vec![], ends: vec![], ops: vec![], fl: vec![], setat: 0, csig: None, cpar: None, seq: vec![] }
     }
+    fn old(g: &G, r: &crate::pre::Raw) -> Self { use crate::pre::{lent, list}; let mut x = Self::new(0, 0); (x.code, x.relocs, x.sites, x.fns, x.isigs) = (Code::old(r.code), lent(list(r.relocs)), crate::places::Sites::lent(g, r), lent(list(r.sigs)), lent(list(r.isigs))); x }
+    fn raw_sigs(&self) -> (&[u8], &[u8]) { (crate::pre::bytes(&self.fns), crate::pre::bytes(&self.isigs)) }
     fn code(&self) -> &Code { &self.code }
     fn relocs(&self) -> &Vec<Reloc> { &self.relocs }
+    fn sites(&self) -> &crate::places::Sites { &self.sites }
+    fn unw(&self) -> &crate::unwind::Unw { const { &crate::unwind::Unw { frs: vec![], rows: vec![], rel: vec![] } } }
     fn stats(&self) -> &Stats { &self.stats }
     fn depth(&mut self, d: u32) { self.depth = d; }
-    fn link(g: &G, cgs: &[Self], batches: &[crate::link::Batch], fnpos: &crate::util::VArr<(u32, u32)>, insts: *const crate::link::Batch, threads: usize) -> (*mut u8, usize) { crate::wasmlink::link(g, cgs, batches, fnpos, insts, threads) }
+    fn link(g: &G, cgs: &[Self], batches: &[crate::link::Batch], fnpos: &crate::util::VArr<(u32, u32)>, o: crate::link::Order, threads: usize) -> (*mut u8, usize) { crate::wasmlink::link(g, cgs, batches, fnpos, o, threads) }
     fn func(&mut self, g: &G, b: &Ir, is_main: bool) -> (u32, u32) {
         if self.code.n + b.insts.len() * 96 + 16384 >= self.code.bytes() { fail(0, "program too large"); }
         let n0 = self.begin();
         let r0 = self.relocs.len();
+        self.says = g.loud && g.target.name == "wasm32-wasip1";
         self.uses.clear(); self.uses.extend(b.insts.iter().map(|i| i.uses));
         if self.tmp.len() < b.insts.len() { self.tmp.resize(b.insts.len() * 2, Tmp { k: Tk_::Dead, ty: 0, own: false, n: 0, off: 0 }); }
         let rt = res(g, b.ltres, b.ret);
@@ -102,6 +112,14 @@ impl Gen for Wasm {
         self.nest(g, b);
         let sig = self.homes(g, b, rt);
         self.enter(g, b);
+        self.place = NONE;
+        if b.track && g.loud { 
+            // 0 if it was called through a pointer: then it is the place of this fn.
+            let l = self.new_local(I32);
+            self.op2(GGET, CALLER); self.set(l);
+            if b.def != 0 { let o = crate::places::caller(g, b.def); self.op(0x41); self.rel(ROBJ | o, 5); self.get(l); self.get(l); self.op(0x45); self.op(SELECT); self.set(l); }
+            self.place = l;
+        }
         self.ctrl.clear(); self.ctrl.push(NONE);
         if self.cold { self.op2(BLOCK, 0x40); self.ctrl.push(NONE); }
         self.start.sort_unstable();
@@ -111,6 +129,7 @@ impl Gen for Wasm {
         while p < n {
             let i = self.sq(p);
             let ins = b.insts[i];
+            self.cur = i as u32;
             self.flush();
             match ins.op {
                 op::LABEL => {
@@ -127,7 +146,7 @@ impl Gen for Wasm {
                     self.br(BR_IF, l);
                     self.loops(p); self.open(&mut next, 2 * p as u32 + 2);
                 }
-                op::TRAP => { self.br(BR, NONE - 1); p = self.skip(b, p, &mut next); continue; }
+                op::TRAP => { if self.says { self.fail(g, b, false, None); } else { self.br(BR, NONE - 1); } p = self.skip(b, p, &mut next); continue; }
                 op::RET | op::RETG => {
                     if ins.op == op::RETG {
                         let r = result(g, rt);
@@ -166,10 +185,11 @@ impl Gen for Wasm {
                 op::FILL => self.fill(g, b, i),
                 op::DROP => self.drop_value(g, b, i),
                 op::DSET => { let l = if ins.b == 0 { std::slice::from_ref(&ins.a) } else { &b.extra[ins.a as usize..(ins.a + ins.b) as usize] }; for &l in l { let h = self.home[l as usize]; if h != i32::MAX { self.i32(ins.x as i32); self.set(h as u32); } } }
-                op::CHKIDX | op::CHKLE => { self.cmp(b, 10, if ins.op == op::CHKIDX { op::GE } else { op::GT }, ins.a, ins.b); self.trap(); }
+                op::CHKEQ | op::CHKNE => { let k = g.layout(res(g, b.ltres, ins.ty)).kind; self.check(g, b, k, if ins.op == op::CHKEQ { op::NE } else { op::EQ }, ins); }
+                op::CHKIDX | op::CHKLE => { self.check(g, b, 10, if ins.op == op::CHKIDX { op::GE } else { op::GT }, ins); }
                 op::NOP | op::INITP | op::MOVEP | op::VARP | op::RET2 => {}
                 // Evaluated even if nobody uses it: that may fail.
-                op::ACONST | op::ACADDR if ins.uses == 0 => { let v = crate::ceval::inst(g, ins.a, res(g, b.ltres, ins.b)); if g.kinsts[v as usize].over { self.i32(1); self.trap(); } }
+                op::ACONST | op::ACADDR if ins.uses == 0 => { let v = crate::ceval::inst(g, ins.a, res(g, b.ltres, ins.b)); if g.kinsts[v as usize].over { self.i32(1); self.trap(g, b); } }
                 _ => {
                     if ins.uses == 0 && matches!(ins.op, op::LOAD | op::PADD | op::FIELD | op::ELEM | op::CAST | op::FCONST | op::ISVAR | op::DISC | op::PICK | op::UN | op::ROR | op::BITS | op::WMUL..=op::GE | op::AND..=op::OR | op::NOT | op::SIZEOF | op::FNADDR) && !(ins.op == op::SIZEOF && ins.a == intr::SAME as u32) { if !matches!(ins.op, op::SIZEOF | op::FNADDR | op::FCONST) { self.drop1(b, ins.a); } if matches!(ins.op, op::ELEM | op::ROR | op::WMUL..=op::GE | op::AND..=op::OR) { self.drop1(b, ins.b); } }
                     else if ins.x != FUSED { self.value(g, b, i); }
@@ -219,16 +239,19 @@ impl Gen for Wasm {
         if a { self.get(1); self.get(0); self.mem(true, g.pk, 0); } else { self.get(0); }
         self.end(n0, r0, r | (1 + a as u64) << 3, 0);
     }
-    fn routine(&mut self, g: &G, n: u32) { let n0 = self.code.n as u32; let sig = append(g, n, &mut self.code, &mut self.relocs, self.depth); self.fns.push((n0, sig)); }
+    fn routine(&mut self, g: &G, n: u32) { let (n0, r0) = (self.code.n as u32, self.relocs.len()); let sig = append(g, n, &mut self.code, &mut self.relocs, self.depth); if matches!(n, crate::routines::PANIC | crate::routines::REMI) { for r in &mut self.relocs[r0..] { if r.target == RPANIC { r.target = OVER; } } } self.fns.push((n0, sig)); }
     fn sig_at(&self, at: u32) -> u64 { self.fns[self.fns.partition_point(|f| f.0 < at)].1 }
     fn clone_glue(&mut self, g: &G, t: Ty) {
         let n0 = self.begin(); let r0 = self.relocs.len();
         let (r, a) = (result(g, t), agg(g, t));
         (self.nloc, self.frame, self.cold) = (1 + a as u32, 0, false);
-        if r != 0 { let k = if r == TWO { g.pk } else { self.kt(g, t) }; self.load(k, (0, 0)); if r == TWO { self.load(k, (0, 4)); } }
+        let give = |s: &mut Self, p: u32| if r != 0 { let k = if r == TWO { g.pk } else { s.kt(g, t) }; s.load(k, (p, 0)); if r == TWO { s.load(k, (p, 4)); } };
+        if r != 0 && g.flat(t) { give(self, 0); }
         else if g.flat(t) { if a { self.copy((1, 0), (0, 0), g.layout(t).size); } }
         else {
             let al = g.packed_to(t);
+            // What travels in registers is made in the frame; its address is the first local, as that of the caller's place is the second parameter.
+            if !a { let f = self.local(I32); debug_assert!(f == 1); self.op2(GGET, 0); self.i32(16); self.op(SUB); self.tee(f); self.op2(GSET, 0); }
             let one = |s: &mut Self, t: Ty, o: i32| {
                 let args = g.intern_tuple(&[t]);
                 let target = s.callee(g, FCLONE, args);
@@ -251,6 +274,7 @@ impl Gen for Wasm {
                     if f[0].0 != NONE { self.op(END); }
                 }
             }
+            if !a { give(self, 1); self.get(1); self.i32(16); self.op(ADD); self.op2(GSET, 0); }
         }
         self.end(n0, r0, r | (1 + a as u64) << 3, 0);
     }
@@ -294,7 +318,43 @@ impl Wasm {
     fn rel(&mut self, target: u32, n: usize) { self.relocs.push(Reloc { at: self.code.n as u32, target }); self.code.n += n; }
     fn bl(&mut self, target: u32) { self.op(0x10); self.rel(target, 4); }
     /// Traps if what is on the stack is not 0.
-    fn trap(&mut self) { self.br(BR_IF, NONE - 1); }
+    /// Panics if what is on the stack is not 0.
+    fn trap(&mut self, g: &G, b: &Ir) { self.trap_if(g, b, false, None); }
+    fn trap_if(&mut self, g: &G, b: &Ir, zero: bool, x: Option<[(u32, i64); 2]>) {
+        if !self.says { return self.br(BR_IF, NONE - 1); }
+        self.op2(IF, 0x40); self.fail(g, b, zero, x); self.op(END);
+    }
+    /// The panic of the current instruction. `zero`: see `places::record`; `x`: the locals with its operands, or `NONE` and what they are.
+    fn fail(&mut self, g: &G, b: &Ir, zero: bool, x: Option<[(u32, i64); 2]>) {
+        let Some(o) = crate::places::record(g, b, self.cur as usize, zero) else { self.bl(QUIET); return self.op(0); };
+        // What is not in the message is not needed.
+        let x = x.filter(|_| b.at.binary_search_by_key(&self.cur, |a| a.i).is_ok_and(|a| b.at[a].kind >= pn::INDEX));
+        self.op(0x41); self.rel(ROBJ | o, 5);
+        if x.is_none() && self.place == NONE { self.bl(FAIL); return self.op(0); }
+        if self.place != NONE { self.get(self.place); } else { self.op(0x41); self.rel(ROBJ | o, 5); }
+        let ins = b.insts[self.cur as usize];
+        let k = if matches!(ins.op, op::CHKEQ | op::CHKNE) { self.k(g, b, ins.ty) } else { g.pk };
+        for i in 0..2 { match x { None => self.cons(I64, 0), Some(x) if x[i].0 == NONE => self.cons(I64, x[i].1), Some(x) => { self.get(x[i].0); if wt(k) == I32 { self.op(if k & 4 != 0 { EXT_S } else { EXT_U }); } } } }
+        self.bl(REPORT); self.op(0);
+    }
+    /// Panics if `o` holds of the operands of `ins`, of kind `k`.
+    fn check(&mut self, g: &G, b: &Ir, k: u8, o: u8, ins: Inst) {
+        if !self.says { self.cmp(b, k, o, ins.a, ins.b); return self.br(BR_IF, NONE - 1); }
+        let ty = wt(k);
+        let one = |s: &mut Self, r: Ref| if let Some(c) = b.cval(r) { (NONE, c) } else { (s.dup(b, r, ty), 0) };
+        let y = one(self, ins.b); let x = one(self, ins.a);
+        for v in [x, y] { if v.0 == NONE { self.cons(ty, v.1); } else { self.get(v.0); } }
+        let u = (k & 4 == 0) as u8;
+        self.num(match o { op::EQ => EQ, op::NE => EQ + 1, op::GT => GT + u, _ => GE + u }, ty);
+        self.trap_if(g, b, false, Some([x, y]));
+    }
+    /// Tells what is called next where that is, or `what` it says when it panics.
+    fn tell(&mut self, g: &G, b: &Ir, what: bool) {
+        let Some(o) = crate::places::record(g, b, self.cur as usize, false) else { return };
+        if what { self.op(0x41); self.rel(ROBJ | o, 5); self.op2(GSET, WHAT); }
+        if self.place != NONE { self.get(self.place); } else { self.op(0x41); self.rel(ROBJ | o, 5); }
+        self.op2(GSET, CALLER);
+    }
     fn br(&mut self, o: u8, l: u32) { let i = if l == NONE - 1 || self.pos[l as usize] == NONE { 1 } else { self.ctrl.iter().rposition(|x| *x == l).expect("target of a jump is open") }; let d = self.ctrl.len() - 1 - i; self.opl(o, d as u32); }
     // ---- functions
     fn begin(&mut self) -> usize { let n = self.code.n; self.code.n += GAP; self.groups.clear(); for l in &mut self.idle { l.clear(); } self.dying.clear(); self.st.clear(); self.setat = 0; n }
@@ -361,12 +421,12 @@ impl Wasm {
                 op::BRT | op::BRF => { jump(self, ins.b, p, bb); bb = 2 * p as u32 + 2; }
                 op::JMP | op::TRAP | op::RET | op::RETG => {
                     if ins.op == op::JMP && !self.falls(b, p, root(b, ins.a)) { jump(self, ins.a, p, bb); }
-                    if ins.op == op::TRAP { self.cold = true; }
+                    if ins.op == op::TRAP { self.cold = !self.says; }
                     p = self.after(b, p);
                     continue;
                 }
-                op::MUL..=op::SHR | op::NEG | op::CHKIDX | op::CHKLE => self.cold = true,
-                op::ACADDR if !self.cold => self.cold = g.kinsts[crate::ceval::inst(g, ins.a, res(g, b.ltres, ins.b)) as usize].over,
+                op::MUL..=op::SHR | op::NEG | op::CHKIDX..=op::CHKNE => self.cold = !self.says,
+                op::ACADDR if !self.cold && !self.says => self.cold = g.kinsts[crate::ceval::inst(g, ins.a, res(g, b.ltres, ins.b)) as usize].over,
                 _ => {}
             }
             p += 1;
@@ -439,7 +499,7 @@ impl Wasm {
         } else {
             for &p in b.params {
                 let l = (p & 0x3fff_ffff) as usize;
-                let i = param(if matches!(p >> 30, PM_REG | PM_LO) && !(p >> 30 == PM_LO && g.is_fat(res(g, b.ltres, b.locals[l].ty))) { wt(self.kinds[l]) } else { I32 });
+                let i = param(match p >> 30 { PM_REG => wt(self.kinds[l]), PM_LO => match g.layout(g.inner(res(g, b.ltres, b.locals[l].ty))).kind { 0 => I32, k => wt(k) }, _ => I32 });
                 if p >> 30 == PM_REG { self.home[l] = i; }
             }
             if agg(g, rt) { self.home[ri(b.sret)] = param(I32); }
@@ -490,7 +550,7 @@ impl Wasm {
             let t = res(g, b.ltres, b.locals[l].ty);
             match p >> 30 {
                 PM_REG => { self.get(self.fp); self.get(i); self.mem(true, self.kinds[l], !h); }
-                PM_LO => { let k = if g.is_fat(t) { g.pk } else { self.kt(g, t) }; self.get(self.fp); self.get(i); self.mem(true, k, !h); }
+                PM_LO => { let k = if g.is_fat(g.inner(t)) { g.pk } else { self.kt(g, t) }; self.get(self.fp); self.get(i); self.mem(true, k, !h); }
                 PM_HI => { self.get(self.fp); self.get(i); self.mem(true, g.pk, !h + 4); }
                 _ => self.copy((self.fp, !h), (i, 0), g.layout(t).size),
             }
@@ -500,8 +560,9 @@ impl Wasm {
     /// Gives the frame back; leaves alone what is on the stack.
     fn leave(&mut self) { if self.al != 0 && self.frame != 0 { if !self.leaf { self.get(self.osp); self.op2(GSET, 0); } } else if self.frame != 0 && !self.leaf { self.get(self.fp); self.i32(self.frame as i32); self.op(ADD); self.op2(GSET, 0); } }
     // ---- operands
-    fn k(&self, g: &G, b: &Ir, t: Ty) -> u8 { if mods(t) != 0 { return g.pk; } self.kt(g, res(g, b.ltres, t)) }
-    fn kt(&self, g: &G, t: Ty) -> u8 { if mods(t) != 0 { g.pk } else { g.layout(t).kind } }
+    fn k(&self, g: &G, b: &Ir, t: Ty) -> u8 { if mods(t) != 0 { g.pk } else { g.layout(res(g, b.ltres, t)).kind } }
+    /// Of a value that travels.
+    fn kt(&self, g: &G, t: Ty) -> u8 { g.layout(g.inner(t)).kind }
     fn is_tmp(b: &Ir, r: Ref) -> bool { rk(r) == TMP && b.insts[ri(r)].x & CROSS == 0 }
     fn pending(&self, b: &Ir, r: Ref) -> bool { Self::is_tmp(b, r) && self.tmp[ri(r)].k == Tk_::Stack }
     /// Moves the temporaries on the stack from the `from`th on to locals.
@@ -617,8 +678,8 @@ impl Wasm {
     fn fill(&mut self, g: &G, b: &Ir, i: usize) {
         let ins = b.insts[i];
         let e = ins.a as usize;
-        let (dp, doff, val, cnt) = (b.extra[e], b.extra[e + 1] as i32, b.extra[e + 2], g.flen(b.ltres, b.extra[e + 3]));
         let l = g.layout(res(g, b.ltres, ins.ty));
+        let (dp, doff, val, cnt) = (b.extra[e], b.extra[e + 1] as i32, b.extra[e + 2], g.flen(b.ltres, b.extra[e + 3], l.size));
         if l.size == 0 || cnt == 0 { self.drop1(b, dp); self.drop1(b, val); return; }
         let scalar = l.kind != 0 && ins.x == 0;
         let v = b.cval(val);
@@ -654,7 +715,7 @@ impl Wasm {
             op::SIZEOF => { self.i32(g.about(ins.a, res(g, b.ltres, ins.ty)) as i32); return self.out(b, i, I32, 0); }
             op::ACONST | op::ACADDR => {
                 let v = crate::ceval::inst(g, x, res(g, b.ltres, y));
-                if g.kinsts[v as usize].over { self.i32(1); self.trap(); }
+                if g.kinsts[v as usize].over { self.i32(1); self.trap(g, b); }
                 let ty = if ins.op == op::ACONST { let ty = wt(self.k(g, b, ins.ty)); self.cons(ty, g.kinsts[v as usize].val); ty } else { let o = crate::ceval::obj(g, v); self.op(0x41); self.rel(ROBJ | o, 5); I32 };
                 return self.out(b, i, ty, 0);
             }
@@ -668,7 +729,7 @@ impl Wasm {
         let (ty, small, sg) = (wt(k), k & 3 < 2, k & 4 != 0);
         let u = !sg as u8;
         let bits = 8i64 << (k & 3);
-        let nochk = g.opt.has(crate::opt::WRAP);
+        let nochk = b.lib & crate::pre::NOCHK != 0 || g.opt.has(crate::opt::WRAP);
         if nochk { ins.op = wraps(ins.op); }
         match ins.op {
             op::LOAD => { let o = self.take(b, &[od(x, I32)]); self.mem(false, k, o + y as i32); }
@@ -688,10 +749,10 @@ impl Wasm {
             op::WNEG => { let l = self.dup(b, x, ty); self.cons(ty, 0); self.get(l); self.num(SUB, ty); if small { self.ext(k); } }
             op::NEG => {
                 let l = self.dup(b, x, ty);
-                self.get(l); self.cons(ty, -1 << (bits - 1)); self.num(EQ, ty); self.trap();
+                self.get(l); self.cons(ty, -1 << (bits - 1)); self.num(EQ, ty); self.trap(g, b);
                 self.cons(ty, 0); self.get(l); self.num(SUB, ty);
             }
-            op::ADD | op::SUB | op::MUL => self.checked(b, ins.op, k, x, y),
+            op::ADD | op::SUB | op::MUL => self.checked(g, b, ins.op, k, x, y),
             op::WADD | op::WSUB | op::WMUL | op::AND | op::OR | op::XOR => {
                 let o = match ins.op { op::WADD => ADD, op::WSUB => SUB, op::WMUL => MUL, op::AND => AND, op::OR => OR, _ => XOR };
                 let (x, y) = if o != SUB && self.pending(b, y) && !self.pending(b, x) { (y, x) } else { (x, y) };
@@ -705,8 +766,8 @@ impl Wasm {
                     c => {
                         let m = self.dup(b, y, ty);
                         let n = self.dup(b, x, ty);
-                        if c != Some(-1) { self.get(m); self.num(EQZ, ty); self.trap(); }
-                        if sg { self.get(n); self.cons(ty, -1 << (bits - 1)); self.num(EQ, ty); self.get(m); self.cons(ty, -1); self.num(EQ, ty); self.op(AND); self.trap(); }
+                        if c != Some(-1) { self.get(m); self.num(EQZ, ty); self.trap_if(g, b, true, None); }
+                        if sg { self.get(n); self.cons(ty, -1 << (bits - 1)); self.num(EQ, ty); self.get(m); self.cons(ty, -1); self.num(EQ, ty); self.op(AND); self.trap(g, b); }
                         self.get(n); self.get(m); self.num(o, ty);
                     }
                 }
@@ -718,9 +779,9 @@ impl Wasm {
                     _ => {
                         let yt = self.wty(b, y);
                         let m = self.dup(b, y, yt);
-                        if !nochk { self.get(m); self.cons(yt, bits); self.num(GE + 1, yt); self.trap(); }
+                        if !nochk && !b.below(y, bits as u32) { self.get(m); self.cons(yt, bits); self.num(GE + 1, yt); self.trap(g, b); }
                         self.take1(b, x, ty); self.get(m);
-                        if nochk && small { self.cons(yt, bits - 1); self.num(AND, yt); }
+                        if nochk && small && !b.below(y, bits as u32) { self.cons(yt, bits - 1); self.num(AND, yt); }
                         match (yt, ty) { (I32, I64) => self.op(EXT_U), (I64, I32) => self.op(WRAP), _ => {} }
                         self.num(o, ty);
                     }
@@ -772,7 +833,7 @@ impl Wasm {
     fn wty(&self, b: &Ir, r: Ref) -> u8 { match rk(r) { TMP if b.insts[ri(r)].x & CROSS != 0 => wt(self.kinds[cross(b, ri(r))]), TMP => self.tmp[ri(r)].ty, LOC => wt(self.kinds[ri(r)]), _ => I32 } }
     fn scale(&mut self, sz: u32) { if sz == 1 { return; } if sz.is_power_of_two() { self.i32(sz.trailing_zeros() as i32); self.op(SHL); } else { self.i32(sz as i32); self.op(MUL); } }
     /// Sum, difference or product, or trap.
-    fn checked(&mut self, b: &Ir, o: u8, k: u8, x: Ref, y: Ref) {
+    fn checked(&mut self, g: &G, b: &Ir, o: u8, k: u8, x: Ref, y: Ref) {
         let (ty, sg) = (wt(k), k & 4 != 0);
         let w = match o { op::ADD => ADD, op::SUB => SUB, _ => MUL };
         let (x, y) = if o != op::SUB && (b.cval(x).is_some() || self.pending(b, y) && !self.pending(b, x)) { (y, x) } else { (x, y) };
@@ -781,25 +842,25 @@ impl Wasm {
             let r = self.local(I32);
             self.take2(b, x, y, I32); self.op(w); self.tee(r);
             if sg { self.ext(k); self.get(r); self.op(EQ + 1); } else { self.i32((1 << (8 << (k & 3))) - 1); self.op(GT + 1); }
-            self.trap(); self.get(r);
+            self.trap(g, b); self.get(r);
             return self.dying.push((r, I32));
         }
         if o == op::MUL {
-            if ty == I64 { self.take2(b, x, y, I64); return self.bl(RPANIC | 1 + sg as u32); }
+            if ty == I64 { self.take2(b, x, y, I64); if self.says { self.tell(g, b, true); } return self.bl(RPANIC | 1 + sg as u32); }
             let e = if sg { EXT_S } else { EXT_U };
             let r = self.local(I64);
             if b.cval(y).is_none() && self.pending(b, y) && self.pending(b, x) { let l = self.dup(b, y, I32); self.take1(b, x, I32); self.op(e); self.get(l); self.op(e); }
             else { self.take1(b, x, I32); self.op(e); if let Some(v) = b.cval(y) { self.cons(I64, v); } else { self.take1(b, y, I32); self.op(e); } }
             self.num(MUL, I64); self.tee(r);
             if sg { self.op(X32); self.get(r); self.num(EQ + 1, I64); } else { self.cons(I64, 32); self.num(SHR + 1, I64); self.op(WRAP); }
-            self.trap(); self.get(r); self.op(WRAP);
+            self.trap(g, b); self.get(r); self.op(WRAP);
             return self.dying.push((r, I64));
         }
         let c = b.cval(y);
         let l = if c.is_none() { Some(self.dup(b, y, ty)) } else { None };
         let n = self.dup(b, x, ty);
         let val = |s: &mut Self| if let Some(l) = l { s.get(l) } else { s.cons(ty, c.unwrap()) };
-        if !sg && o == op::SUB { self.get(n); val(self); self.num(LT + 1, ty); self.trap(); self.get(n); val(self); return self.num(SUB, ty); }
+        if !sg && o == op::SUB { self.get(n); val(self); self.num(LT + 1, ty); self.trap(g, b); self.get(n); val(self); return self.num(SUB, ty); }
         let r = self.local(ty);
         self.get(n); val(self); self.num(w, ty); self.tee(r);
         if !sg { self.get(n); self.num(LT + 1, ty); }
@@ -808,7 +869,7 @@ impl Wasm {
             // The sign is wrong: ((r ^ n) & (r ^ m)) < 0, for a difference ((n ^ m) & (n ^ r)) < 0.
             self.get(n); self.num(XOR, ty); if o == op::ADD { self.get(r) } else { self.get(n) } val(self); self.num(XOR, ty); self.num(AND, ty); self.cons(ty, 0); self.num(LT, ty);
         }
-        self.trap(); self.get(r);
+        self.trap(g, b); self.get(r);
         self.dying.push((r, ty));
     }
     // ---- calls
@@ -827,7 +888,7 @@ impl Wasm {
             for j in 0..n {
                 let (a, t) = (b.extra[x + 2 + j], b.extra[x + 2 + n + j]);
                 if t == NONE { self.fl.push((a, 0, 0)); continue; }
-                let t = res(g, b.ltres, t);
+                let t = g.inner(res(g, b.ltres, t));
                 if mods(t) != 0 && g.is_fat(t) { self.fl.push((a, 0, g.pk)); self.fl.push((a, g.pw as i32, g.pk)); } else { let k = self.kt(g, t); if k != 0 { self.fl.push((a, 0, k)); } else if !g.is_unit(t) { self.fl.push((a, 0, 0)); } }
             }
             let mut more = 0;
@@ -847,7 +908,7 @@ impl Wasm {
             let cs = classify(g, ps, *r);
             // Aggregates are at addresses already, of copies that nobody else uses.
             let mut j = 0;
-            for (a, t) in cs.args.iter().zip(ps) { if g.is_unit(*t) { continue; } match a.by { By::None => { let o = ops.remove(j); self.drop1(b, o.r); continue; } By::One(k) => ops[j].load = k, By::Two => { ops[j].load = KPTR; let o = ops[j]; if Self::is_tmp(b, o.r) && self.uses[ri(o.r)] != 255 { self.uses[ri(o.r)] += 1; } j += 1; ops.insert(j, Opd { off: o.off + 8, ..o }); } _ => {} } j += 1; }
+            for (a, t) in cs.args.iter().zip(ps) { if g.is_unit(g.inner(*t)) { continue; } match a.by { By::None => { let o = ops.remove(j); self.drop1(b, o.r); continue; } By::One(k) => ops[j].load = k, By::Two => { ops[j].load = KPTR; let o = ops[j]; if Self::is_tmp(b, o.r) && self.uses[ri(o.r)] != 255 { self.uses[ri(o.r)] += 1; } j += 1; ops.insert(j, Opd { off: o.off + 8, ..o }); } _ => {} } j += 1; }
             if agg(g, rt) { match cs.ret.by { By::Ref => ops.insert(0, od(sret, I32)), By::One(k) => { s.0 = 1 + wt(k) as u64; one = Some(k); } _ => self.drop1(b, sret) } }
         }
         for (j, o) in ops.iter().enumerate() { let ty = if o.load != 0 { wt(o.load) } else { self.wty(b, o.r) }; add(&mut s, j, ty); }
@@ -859,7 +920,10 @@ impl Wasm {
         if o != 0 { if ops.len() == 1 { self.addi(o); } else { self.shift(&ops, b, o); } }
         self.ops = ops;
         if virt.is_some() { self.mem(false, g.pk, ((target & SLOT) * g.pw) as i32); target = NONE; }
-        if target == NONE { let small = if c.is_some() && result(g, rt) == 1 { self.kt(g, rt) } else { 0 }; let s = self.isigs.iter().position(|x| *x == sig).unwrap_or_else(|| { self.isigs.push(sig); self.isigs.len() - 1 }); self.op(0x11); self.rel(RSIG | s as u32, 4); self.op(0); if small != 0 && small & 3 < 2 { self.ext(small); } } else { self.bl(target); if target & RINST == 0 && g.fns[target as usize].body == 0 { let k = if rt == t::NEVER { 0 } else { self.kt(g, rt) }; if k != 0 && k & 3 < 2 { self.ext(k); } } }
+        // What is called there may be `track_caller` without that this is known here.
+        if g.loud { if target == NONE && !g.rt { self.cons(I32, 0); self.op2(GSET, CALLER); } self.called(g, b, target); }
+        if target == RPANIC | 1 { if self.place != NONE { self.get(self.place); } else { self.i32(0); } target = LOCATE; }
+        if target == NONE { let small = if c.is_some() && result(g, rt) == 1 { self.kt(g, rt) } else { 0 }; let s = self.isigs.iter().position(|x| *x == sig).unwrap_or_else(|| { self.isigs.push(sig); self.isigs.len() - 1 }); self.op(0x11); self.rel(RSIG | s as u32, 4); self.op(0); if small != 0 && small & 3 < 2 { self.ext(small); } } else { self.bl(target); if target < RINST && g.fns[target as usize].body == 0 { let k = if rt == t::NEVER { 0 } else { self.kt(g, rt) }; if k != 0 && k & 3 < 2 { self.ext(k); } } }
         if let Some(k) = one { let l = self.local(wt(k)); self.set(l); let d = self.at(b, sret); self.get(d.0); self.get(l); self.mem(true, k, d.1); self.free(l, wt(k)); return 0; }
         let r = result(g, rt);
         if b.extra[x] & GRET != 0 {
@@ -876,6 +940,12 @@ impl Wasm {
         else if single(self, i + 1) { for t in [i, i + 1] { self.tmp[t] = Tmp { k: Tk_::Stack, ty: I32, own: true, n: 0, off: 0 }; self.st.push(t as u32); } }
         else { self.out(b, i + 1, I32, 0); self.out(b, i, I32, 0); }
         1
+    }
+    /// `Cg::called`.
+    fn called(&mut self, g: &G, b: &Ir, target: u32) {
+        let Ok(a) = b.at.binary_search_by_key(&self.cur, |a| a.i) else { return };
+        let f = if target == NONE { None } else if target & RINST != 0 { Some(g.insts[(target & (RINST - 1)) as usize].f) } else { Some(target) };
+        match b.at[a].kind { pn::MAY => if f.is_some_and(|f| f & CLOF == 0 && f < RPANIC && g.fns[f as usize].track) { self.tell(g, b, false); }, pn::CALL => self.tell(g, b, false), _ => if self.says { self.tell(g, b, true); } }
     }
     /// Puts the arguments behind the parameters of a variadic fn into memory, at the last operand, which is what the fn gets.
     #[cold]
@@ -902,12 +972,14 @@ impl Wasm {
         while mods(t) != 0 { t = g.deref(t).1; d += 1; }
         if f == FCALLM && !(d == 0 && g.is_dyn(t)) { let m = self.fl.remove(1).0; self.drop1(b, m); }
         match g.tys[t as usize] {
-            Tk::FnPtr(l) => { self.csig = g.ptr_csig(l, rest); self.fl.remove(0); (NONE, (a, d + (f != FPTR) as u32), 0) }
+            Tk::FnPtr(l) => { self.csig = g.ptr_csig(l, if f == FPTR { rest } else { &[] }); self.fl.remove(0); (NONE, (a, d + (f != FPTR) as u32), 0) }
             Tk::Dyn(..) if d == 0 => (RVIRT | g.call_slot(t), (NOREF, 0), 0),
-            _ if g.is_dyn(t) || g.is_box(t) => (self.callee(g, FSHIM, g.intern_tuple(&[me])), (NOREF, 0), 0),
+            _ if d == 0 && matches!(rest.last(), Some(&(t::UNIT | t::U8))) && g.lends(t) => (self.callee(g, FONCE, g.intern_tuple(&[t])), (NOREF, 0), 0),
+            _ if (g.is_dyn(t) || g.is_box(t)) && g.callable(me).is_some() => (self.callee(g, FSHIM, g.intern_tuple(&[me])), (NOREF, 0), 0),
             Tk::Closure(c, args) if g.clos[c as usize].ncaps != 0 => { if d != 0 { self.fl[0].2 = g.pk; } (self.callee(g, CLOF | c, args), (NOREF, 0), if d > 1 { d - 1 } else { 0 }) }
             Tk::Closure(c, args) => { self.fl.remove(0); self.drop1(b, a); (self.callee(g, CLOF | c, args), (NOREF, 0), 0) }
             Tk::FnDef(f, args) => { self.fl.remove(0); self.drop1(b, a); (if g.fns[f as usize].np == 0 { g.plain_fn(f) } else { self.callee(g, f, args) }, (NOREF, 0), 0) }
+            _ if l.len() == 3 => (self.callee(g, FSHIM, g.intern_tuple(l)), (NOREF, 0), 0),
             _ => fail(0, format!("`{}` cannot be called", g.tyname(t))),
         }
     }
@@ -950,6 +1022,7 @@ impl Wasm {
     fn disc(&mut self, g: &G, b: &Ir, ins: Inst) {
         let t = res(g, b.ltres, ins.ty);
         let e = g.enc(t);
+        if g.no_enum(t) { self.drop1(b, ins.a); return self.cons(I64, 0); }
         if e.one != NONE { self.drop1(b, ins.a); return self.cons(I64, g.disc((g.adt(t).unwrap().variants + e.one) as usize)); }
         let at = self.take(b, &[od(ins.a, I32)]);
         self.mem(false, e.kind, at + e.off as i32);

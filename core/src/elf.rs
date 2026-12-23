@@ -52,10 +52,11 @@ fn soname(b: &[u8]) -> Option<String> {
 }
 fn hash(s: &str) -> u32 { let mut h = 0u32; for c in s.bytes() { h = (h << 4).wrapping_add(c as u32); let g = h & 0xf000_0000; h = (h ^ g >> 24) & !g; } h }
 
-pub fn link<C: Gen>(g: &G, cgs: &[C], batches: &[Batch], fnpos: &VArr<(u32, u32)>, insts: *const Batch, threads: usize) -> (*mut u8, usize) {
+/// Size of the code that calls `rt_report`: for a panic, and for `panic::locate`.
+const TELL: usize = 384;
+pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, threads: usize) -> (*mut u8, usize) {
     // Position-independent, like what rustc makes. The code always is; only pointers in data need the loader.
-    let fnobjs = g.fnobjs.lock().unwrap(); let fnobjs = &fnobjs.0;
-    let o = order(g, cgs, batches, fnpos, insts, &fnobjs);
+    let fnobjs = std::mem::take(&mut o.fnobjs);
     let bsd = g.target.os == "freebsd";
     let os = if bsd { &FREEBSD } else { &LINUX };
     let mut ext = externs(g, &o, false);
@@ -67,6 +68,7 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], batches: &[Batch], fnpos: &VArr<(u32, u32)
     let mut import = |n| names.iter().position(|x| *x == n).unwrap_or_else(|| { names.push(n); names.len() - 1 });
     let vars: Vec<usize> = os.vars.iter().map(|n| import(n)).collect();
     let start = import(os.start);
+    let mut pan = Panics::new(g, cgs, &o, &mut names);
     let mut parts = vec![]; // import, the one behind it, code
     for i in 0..names.len() { if let Some(p) = os.parts.iter().find(|p| p.0 == names[i]) { let j = names.iter().position(|n| *n == p.1).unwrap_or_else(|| { names.push(p.1); names.len() - 1 }); parts.push((i, j, p.2)); } }
     let n = names.len();
@@ -79,17 +81,20 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], batches: &[Batch], fnpos: &VArr<(u32, u32)
     for k in &known { vers.push(k.map(|(f, v)| { let i = files.iter().position(|x| x.0 == f).unwrap(); let l = &mut files[i].1; (i, l.iter().position(|x| *x == v).unwrap_or_else(|| { l.push(v); l.len() - 1 })) })); }
     let ndyn = 12 + files.len() + bsd as usize + libs.len();
     // After the code: a stub per import, for those whose address is taken; the panic routine; the entry point; `parts`.
-    let (panic, entry) = (n * 6, n * 6 + 16);
-    let mut p = place(g, o, &fnobjs, fnpos, Shape { hdr: crate::macho::HDR, stub: 6, extra: entry + 48 + parts.len() * 24 + if c.text == 0 { 0 } else { c.align + c.text }, dhead: a(n * 8 + ndyn * 16 + vars.len() * 8, c.align) + c.data, page: PAGE });
+    let (panic, entry) = (n * 6, (n * 6 + 16 + pan.as_ref().map_or(0, |p| p.size(TELL))).next_multiple_of(8));
+    // The state of the panic routine comes last in front of the data.
+    let state = n * 8 + ndyn * 16 + vars.len() * 8;
+    let ptrs = state + pan.is_some() as usize * 8;
+    let mut p = place(g, o, &fnobjs, fnpos, Shape { hdr: crate::macho::HDR, stub: 6, extra: entry + 48 + parts.len() * 24 + if c.text == 0 { 0 } else { c.align + c.text }, dhead: a(ptrs, c.align) + c.data, page: PAGE });
     if c.align > PAGE { fail(0, "unsupported: section of a C library with an alignment of more than a page"); }
-    (c.tb, c.db) = (a(p.extra + entry + 48 + parts.len() * 24, c.align), p.text + a(n * 8 + ndyn * 16 + vars.len() * 8, c.align));
+    (c.tb, c.db) = (a(p.extra + entry + 48 + parts.len() * 24, c.align), p.text + a(ptrs, c.align));
     for &(o, i) in &cells { p.oaddr[o] = (p.text + i * 8) as u64; }
     let (batches, bases, got) = (&p.batches[..], &p.bases[..], p.text);
     let own = |i: usize| vars.iter().position(|v| *v == i).map(|k| (got + n * 8 + ndyn * 16 + k * 8) as u64);
     let (stubs, panic, entry) = (p.extra, p.extra + panic, p.extra + entry);
     let code = |t: u32| code_at(g, batches, bases, &p.ipos, fnpos, stubs, 6, t);
     if p.vend > 2 << 30 { fail(0, "program too large"); }
-    let ob = |i: usize| unsafe { &*g.objs[i] };
+    let ob = |i: usize| g.ob(i);
     // Tables for the loader, in the file after the data and mapped on their own.
     let mut strs = vec![0u8];
     let str = |s: &[u8], strs: &mut Vec<u8>| { let o = strs.len(); strs.extend(s); strs.push(0); o };
@@ -166,7 +171,30 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], batches: &[Batch], fnpos: &VArr<(u32, u32)
     let rel = |at: usize, to: usize| put(at, &(to as i32 - at as i32 - 4).to_le_bytes());
     for i in 0..n { put(stubs + i * 6, &[0xff, 0x25]); rel(stubs + i * 6 + 2, got + i * 8); }
     for (k, &(_, j, c)) in parts.iter().enumerate() { let at = part + k * 24; put(at, c); put(at + c.len(), &[0xff, 0x25]); rel(at + c.len() + 2, got + j * 8); }
-    put(panic, &[0x48, 0x83, 0xe4, 0xf0, 0xbf, 101, 0, 0, 0, 0xff, 0x15]); rel(panic + 11, got + exit * 8); // and rsp, -16; mov edi, 101; call [exit]
+    // and rsp, -16; mov edi, 101; call [exit]
+    let quit = |at: usize| { put(at, &[0x48, 0x83, 0xe4, 0xf0, 0xbf, 101, 0, 0, 0, 0xff, 0x15]); rel(at + 11, got + exit * 8); };
+    if let Some(q) = &mut pan {
+        let table = panic + TELL;
+        q.t.place(bases, table);
+        put(table, &q.t.b);
+        for (at, asks) in [(panic, 0), (panic + TELL / 2, 1)] {
+            // sub rsp, 136; then all registers but rsp go there; `rt_report(registers, return address, rsp, table, write, state)`
+            let mut w: Vec<u8> = vec![0x48, 0x81, 0xec, 136, 0, 0, 0];
+            for r in (0..16u8).filter(|r| *r != 4) { w.extend([0x48 | r >> 3 << 2, 0x89, 0x44 | (r & 7) << 3, 0x24, r * 8]); }
+            // mov rdi, rsp; mov rsi, [rsp+136]; lea rdx, [rsp+144]; mov rbx, rsp; and rsp, -16
+            w.extend([0x48, 0x89, 0xe7, 0x48, 0x8b, 0xb4, 0x24, 136, 0, 0, 0, 0x48, 0x8d, 0x94, 0x24, 144, 0, 0, 0, 0x48, 0x89, 0xe3, 0x48, 0x83, 0xe4, 0xf0]);
+            let far = |w: &mut Vec<u8>, op: &[u8], to: usize| { w.extend(op); let d = to as i32 - (at + w.len() + 4) as i32; w.extend(d.to_le_bytes()); };
+            far(&mut w, &[0x48, 0x8d, 0x0d], table); far(&mut w, &[0x4c, 0x8b, 0x05], got + q.write * 8); far(&mut w, &[0x4c, 0x8d, 0x0d], got + state + asks);
+            far(&mut w, &[0xe8], code(q.report));
+            // test eax, eax; jne: abort
+            w.extend([0x85, 0xc0, 0x75, if asks == 0 { 11 } else { 16 }]);
+            // mov edi, 101; call [exit] | mov rsp, rbx; mov rbx, [rsp+24]; add rsp, 136; ret
+            if asks == 0 { w.extend([0xbf, 101, 0, 0, 0]); far(&mut w, &[0xff, 0x15], got + exit * 8); } else { w.extend([0x48, 0x89, 0xdc, 0x48, 0x8b, 0x5c, 0x24, 24, 0x48, 0x81, 0xc4, 136, 0, 0, 0, 0xc3]); }
+            far(&mut w, &[0xff, 0x15], got + q.abort * 8);
+            debug_assert!(w.len() <= TELL / 2, "{}", w.len());
+            put(at, &w);
+        }
+    } else { quit(panic); }
     if bsd {
         // What `crt1.o` does, rdi: argc, argv, envp; rsi: what the loader wants to have called at the end. Libraries since 14.0 have `__libc_start1` for this.
         // xor ebp, ebp; mov rbx, rdi; and rsp, -16; mov rdi, rsi; call [atexit]; mov edi, [rbx]; lea rsi, [rbx+8]; lea rdx, [rsi+rdi*8+8]; call main; mov edi, eax; call [exit]; ud2
@@ -196,7 +224,7 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], batches: &[Batch], fnpos: &VArr<(u32, u32)
         for r in &c.relocs()[b.r0 as usize..b.r1 as usize] {
             let w = (r.at - b.start) as usize;
             let x = r.target & 0x3fff_ffff;
-            let t = match r.target >> 30 { 0 if x & RINST == 0 && g.fns[x as usize].body == 0 && g.fns[x as usize].import & crate::attr::OWN == 0 => got + g.fns[x as usize].import as usize * 8, 1 => p.oaddr[x as usize] as usize, 2 => panic, _ => code(x) };
+            let t = match r.target >> 30 { 0 if x & RINST == 0 && g.fns[x as usize].body == 0 && g.fns[x as usize].import & crate::attr::OWN == 0 => got + g.fns[x as usize].import as usize * 8, 1 => p.oaddr[x as usize] as usize, 2 => if x == 0 { panic } else { panic + TELL / 2 }, _ => code(x) };
             unsafe { (o.add(w) as *mut i32).write_unaligned(t as i32 - (bases[i] + w + 4) as i32); }
         }
     });

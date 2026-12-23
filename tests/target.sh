@@ -2,7 +2,7 @@
 # tests/target.sh COMPILER TARGET FILES.. : differential test for a target other than the host's, against rustc for the same target.
 # Runs on a machine that can run the programs: wasm needs wasmtime. Expected results are kept in ORACLE (default target/oracle/TARGET).
 # A test may be a directory with a main.rs. Fails unless every file is ok.
-# A first line `// flags: ..` has options for both compilers; FLAGS are options for ours alone.
+# A first line `// flags: ..` has options for both compilers; FLAGS are options for ours alone, but `-C panic=unwind` counts for both.
 # WITH_BIN=DIR: do not compile, take DIR/<file with _ for /> (made on another machine).
 # WITH_GOT=DIR: neither compile nor run, compare what is in DIR/<the same name>: output and `exit CODE` (tools/freebsd_host.sh).
 # REMOTE=HOST: run the programs there by ssh (tests/remote.sh, which is careful with it); the only way for x86_64-unknown-freebsd. ORACLE_TARGET: the target
@@ -12,12 +12,14 @@ case $T in *freebsd) [ -n "$REMOTE$WITH_GOT" ] || { echo "$T: needs REMOTE=HOST"
 O=${ORACLE:-$PWD/target/oracle}/$OT; mkdir -p "$O"; export cc T OT O W GOT=$WITH_GOT
 # abort() loses what stdout still holds (not on macOS); our programs end with exit(101), which does not. So the oracle runs without a
 # buffer, or where that is not possible (wasm), its output need only be the beginning of ours if it panics.
+how=; case "$FLAGS" in *panic=unwind*) how=unwind;; esac; export how
 run= ora=; case $OT in wasm32-wasip1) run="wasmtime run" ora=$run;; *linux-gnu) ora="stdbuf -o0";; esac; export run ora V=$(rustc -V | cut -d' ' -f2)
 flags() { [ -f "$1" ] && sed -n '1s,^// flags: ,,p' "$1"; }
 limit() { perl -e 'alarm shift; exec @ARGV or exit 127' "$@"; }
-one() { f=${1%/} k=${1//\//_} all=$1 fl=$(flags "$1"); [ -d "$1" ] && { all=$(find "$1" -type f | LC_ALL=C sort); f=$f/main.rs; }; h=$( (echo 2 $ora $V; cat $all) | git hash-object --stdin); e=$O/$k.$h; case $f in tests/run_freebsd/*) e=$W/$k.said; sed -n 's|^//= ||p' "$f" > "$e";; esac
+one() { f=${1%/} k=${1//\//_} all=$1 fl=$(flags "$1"); [ -d "$1" ] && { all=$(find "$1" -type f | LC_ALL=C sort); f=$f/main.rs; }; h=$( (echo 2 $ora $V $how; cat $all) | git hash-object --stdin); e=$O/$k.$h; case $f in tests/run_freebsd/*) e=$W/$k.said; sed -n 's|^//= ||p' "$f" > "$e";; esac
   if [ ! -s "$e" ]; then # oracle: 134 and 101 are both a panic
-    RUSTC_BOOTSTRAP=1 limit 60 rustc --edition 2021 -A warnings -C debug-assertions=on -C overflow-checks=on -C panic=abort $fl --target $OT "$f" -o "$W/$k.rs" 2>"$W/$k.rerr" || { echo "ORACLE-REJECTS $f"; return; }
+    on='-C debug-assertions=on -C overflow-checks=on'; case $fl in *debug-assertions*) on=;; esac
+    RUSTC_BOOTSTRAP=1 limit 60 rustc --edition 2021 -A warnings $on -C panic=${how:-abort} $fl --target $OT "$f" -o "$W/$k.rs" 2>"$W/$k.rerr" || { echo "ORACLE-REJECTS $f"; return; }
     limit 20 $ora "$W/$k.rs" > "$W/$k.exp" 2>/dev/null; r=$?; [ $r = 134 ] && r=101
     case $r in 124|137|142|143|152) echo "ORACLE-HANGS $f ($r; not kept)"; return;; esac; echo "exit $r" >> "$W/$k.exp"; cp "$W/$k.exp" "$e.$$" && mv "$e.$$" "$e"; rm -f "$W/$k.rs"
   fi
@@ -35,4 +37,4 @@ close() { paste "$1" "$2" | perl -ne '($a, $b) = /^(\w{16})\t(\w{16})$/ or (($a,
 make() { f=${1%/} k=${1//\//_} fl=$(flags "$1"); [ -d "$1" ] && f=$f/main.rs; if [ -n "$WITH_BIN" ]; then cp "$WITH_BIN/$k" "$W/bin/"; else limit 10 "$cc" $fl $FLAGS --target $T "$f" -o "$W/bin/$k" 2> "$W/bin.$k.err"; fi; }
 export -f one limit make close flags
 if [ -n "$REMOTE" ] && [ -z "$GOT" ]; then mkdir "$W/bin"; printf '%s\n' "$@" | xargs -P ${JOBS:-4} -I{} bash -c 'make {}'; tests/remote.sh "$REMOTE" "$W/bin" "$W/remote" || { rm -rf "$W"; exit 1; }; GOT=$W/remote; fi
-printf '%s\n' "$@" | xargs -P ${JOBS:-4} -I{} bash -c 'one {}' 2>/dev/null > "$W/log"; grep -v '^ok' "$W/log"; echo "$T: $(grep -c '^ok' "$W/log") ok, $(grep -cE '^(FAIL|ORACLE|MISS|COMPILE)' "$W/log") bad"; [ $# -ge 1 ] && [ $(grep -c '^ok' "$W/log") = $# ]; r=$?; rm -rf "$W"; exit $r
+printf '%s\n' "$@" | xargs -P ${JOBS:-4} -I{} bash -c 'one {}' 2>/dev/null > "$W/log"; grep -av '^ok' "$W/log"; echo "$T: $(grep -c '^ok' "$W/log") ok, $(grep -cE '^(FAIL|ORACLE|MISS|COMPILE)' "$W/log") bad"; [ $# -ge 1 ] && [ $(grep -c '^ok' "$W/log") = $# ]; r=$?; rm -rf "$W"; exit $r

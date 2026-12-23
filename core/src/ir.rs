@@ -29,6 +29,7 @@ ops! {
   COPY FILL // extra[a..]: dst, doff, src, soff | dst, doff, val, count (FILL with x = 1: val is an address)
   CHKIDX    // trap unless a < b (unsigned)
   CHKLE     // trap unless a <= b
+  CHKEQ CHKNE // trap unless a == b | a != b; ty = operand type
   CALL      // ty = ret, a = fn or GENF | gcalls index, b = extra[nargs, sret, args..]
   CALLG     // call in a generic body with operands whose register class depends on the instance:
             // extra[nargs, sret, args.., types..]; an argument with a type (!= NONE) is the address of the value
@@ -41,7 +42,7 @@ ops! {
   SIZEOF    // size of ty
   ACONST ACADDR // value (a scalar) | address of the value of const a for its arguments b (a tuple type)
   FNADDR    // address of the code of b, a fn item or closure type
-  TRAP
+  TRAP      // a = data object with the text | a, b = tokens of the condition | 0, 0. Which: `At::kind`
   NOP
   FCONST    // a float literal: a = as f64, b = as f32 (constants with the bits)
   UMULH     // the high half of the product of two u64
@@ -85,6 +86,7 @@ pub const NAMED: u8 = 16; // in a constant: has a name, so it is gone when the c
 pub const DFLAG: u8 = 8; // drop flag of a value of type `ty`: nothing at all if that needs no drop. `depth`: 1 or 2 if it starts as 0 or 1. Without a type it is there in any case
 pub const OWNED: u8 = 32; // the address of an argument, which is the callee's
 #[derive(Clone, Copy)]
+#[repr(C)]
 pub struct Local { pub ty: u32, pub start: u32, pub end: u32, pub weight: u32, pub call_s: u32, pub call_e: u32, pub last_mod: u32, pub loopid: u32, pub depth: u8, pub flags: u8 }
 /// Flag in `CALLG`'s nargs: the result has parameter type and is expected at `sret` whatever its class.
 pub const GRET: u32 = 1 << 31;
@@ -93,9 +95,9 @@ pub const CCALL: u32 = 1 << 30; pub const NARGS: u32 = CCALL - 1;
 pub const TUPLE: u32 = u32::MAX;
 /// `CALL`: the callee is generic, see `Body::gcalls`.
 pub const GENF: u32 = 1 << 29;
-/// `Body::params` in a generic body: value of parameter type, kept in memory local `p & !PARAMT`.
-pub const PARAMT: u32 = 1 << 31;
-/// `Body::params` after instantiation: how incoming register `i` reaches the local (top 2 bits).
+/// `Body::params`: a value that travels as the instance says, kept in memory local `p & !PARAMT`.
+pub const PARAMT: u32 = 3 << 30;
+/// `Body::params` after instantiation, or where it is known before: how incoming register `i` reaches the local (top 2 bits). The body before says `PARAMT` instead of `PM_PTR`.
 pub const PM_REG: u32 = 0; pub const PM_LO: u32 = 1; pub const PM_HI: u32 = 2; pub const PM_PTR: u32 = 3;
 #[derive(Clone, Copy)]
 pub struct LoopRange { pub start: u32, pub end: u32, pub calls: u32 }
@@ -108,19 +110,34 @@ pub struct Lab { /** With `NOWAY`: behind the last arm of a `match`, where no va
 #[derive(Clone, Copy)]
 pub struct Path { pub par: u32, pub fld: u32, pub ty: u32 }
 
+/// What message a panic of instruction `i` has (`crate::places::k`), and the token whose place it tells.
+#[derive(Clone, Copy)]
+pub struct At { pub i: u32, pub tok: u32, pub kind: u32 }
+
+/// Something to do when a panic goes through a call: drop the value of type `ty` at `p + off`, then what `up` says. `x`: 0 or `DF_FLAG` or `DF_OPEN`, with `b` as in
+/// `DROP` (before `elab` its path); or `DF_ONCE`; or `N_FROM`: this value goes to the place of the next one, `N_TO`, whose path is `b`; or
+/// `N_REST`: the first of a run of which this one drops, where it came out, is gone; `p` of the next one, `N_TO`, is how many there are with it.
+#[derive(Clone, Copy, PartialEq)]
+pub struct Node { pub ty: u32, pub p: Ref, pub off: u32, pub x: u32, pub b: u32, pub up: u32 }
+pub const N_REST: u32 = 32; pub const N_FROM: u32 = 64; pub const N_TO: u32 = 128;
+
 /// Everything codegen needs about one function body; buffers are reused between functions.
 #[derive(Default)]
 pub struct Body {
     pub insts: Vec<Inst>, pub extra: Vec<u32>, pub locals: Vec<Local>, pub labels: Vec<Lab>, pub loops: Vec<LoopRange>,
-    pub bigs: Vec<i64>, pub params: Vec<u32>, pub sret: u32, pub ret: crate::glob::Ty, pub ncalls: u32, pub unsorted: bool, /// There is a `DEADB`.
+    pub bigs: Vec<i64>, pub params: Vec<u32>, pub sret: u32, pub ret: crate::glob::Ty, pub ncalls: u32, pub unsorted: bool, /// Of a fn with `#[track_caller]`.
+    pub track: bool, /** Where the fn begins, if `track`. */ pub def: u32, /** See `pre::NOCHK`. */ pub lib: u8, /// There is a `DEADB`.
     pub deadb: bool, pub max_args: u32, /// See `inline.rs`.
     pub info: u32, pub frame: u32, pub cost: u32, /// It has opaque types, which are known when all bodies are checked.
-    pub late: bool, /** See `Fx::states`: it stops and goes on. */ pub stops: bool, pub cabi: bool, // `extern "C"`: `params` has the local of each parameter that is not `()`, in memory for aggregates
+    pub late: bool, /** See `Fx::states`: it stops and goes on. */ pub stops: bool, /** `unwind::kind`: a panic must not get out of it. */ pub stop: u8, pub cabi: bool, // `extern "C"`: `params` has the local of each parameter that is not `()`, in memory for aggregates
     pub ltres: Vec<u32>, slots: Vec<u32>, pub bigcross: Vec<(u32, u32)>,
     /// Calls of generic fns: (fn, first type argument in `gargs`, count) or, in a kept body, (fn, tuple type of the arguments, `TUPLE`).
     pub gcalls: Vec<(u32, u32, u32)>, pub gargs: Vec<u32>,
     /// Where execution continues instead of (.0): from the end of one deferred argument to the next in the order written.
-    pub hops: Vec<(u32, u32)>,
+    pub hops: Vec<(u32, u32)>, /// In the order of the instructions; those that may panic and are not in it say nothing.
+    pub at: Vec<At>,
+    /// With unwinding: which of `nodes` is due from an instruction on that may panic, or `NONE`.
+    pub due: Vec<(u32, u32)>, pub nodes: Vec<Node>,
     /// See `Ir::open`.
     pub open: std::cell::RefCell<Vec<u32>>,
     /// Array literals that may be constant, see `arrays.rs`.
@@ -136,10 +153,10 @@ pub struct Body {
 #[derive(Clone, Copy)]
 pub struct Ir<'a> {
     pub insts: &'a [Inst], pub extra: &'a [u32], pub locals: &'a [Local], pub labels: &'a [Lab], pub loops: &'a [LoopRange], pub bigs: &'a [i64], pub params: &'a [u32],
-    pub ltres: &'a [u32], pub bigcross: &'a [(u32, u32)], pub gcalls: &'a [(u32, u32, u32)], pub gargs: &'a [u32], pub paths: &'a [Path], pub hops: &'a [(u32, u32)],
+    pub ltres: &'a [u32], pub bigcross: &'a [(u32, u32)], pub gcalls: &'a [(u32, u32, u32)], pub gargs: &'a [u32], pub paths: &'a [Path], pub hops: &'a [(u32, u32)], pub at: &'a [At], pub due: &'a [(u32, u32)], pub nodes: &'a [Node],
     /// Associated types to which this body, a first one, has pointers, which it takes for thin: see `Fx::wide`.
     pub open: &'a [u32],
-    pub sret: u32, pub ret: crate::glob::Ty, pub ncalls: u32, pub max_args: u32, pub ndrops: u32, pub unsorted: bool, pub deadb: bool, pub cabi: bool, pub late: bool, pub stops: bool, pub info: u32, pub frame: u32, pub cost: u32,
+    pub sret: u32, pub ret: crate::glob::Ty, pub ncalls: u32, pub max_args: u32, pub ndrops: u32, pub unsorted: bool, pub deadb: bool, pub cabi: bool, pub track: bool, pub stop: u8, pub def: u32, pub lib: u8, pub late: bool, pub stops: bool, pub info: u32, pub frame: u32, pub cost: u32,
 }
 pub type Kept = Ir<'static>;
 /// Copies a list to `*p`, which has room for it, and moves `*p` past it.
@@ -156,7 +173,7 @@ pub struct Own { ltres: Vec<u32>, params: Vec<u32> }
 impl Body {
     /// Drops what comes from `n` on. Locals made there stay in the list, and start behind those that are made from now on;
     /// loops stay as empty ones, for the locals that name them.
-    pub fn cut(&mut self, n: u32) { self.insts.truncate(n as usize); while self.arrs.last().is_some_and(|x| x.b > n) { self.arrs.pop(); } if self.locals.last().is_some_and(|l| l.start > n) { self.unsorted = true; } for l in self.loops.iter_mut().rev() { if l.start >= n && l.start != 0 { *l = LoopRange { start: 0, end: 0, calls: 0 }; } else if l.start != 0 { break; } } }
+    pub fn cut(&mut self, n: u32) { self.insts.truncate(n as usize); while self.at.last().is_some_and(|a| a.i >= n) { self.at.pop(); } while self.due.last().is_some_and(|d| d.0 >= n) { self.due.pop(); } while self.arrs.last().is_some_and(|x| x.b > n) { self.arrs.pop(); } if self.locals.last().is_some_and(|l| l.start > n) { self.unsorted = true; } for l in self.loops.iter_mut().rev() { if l.start >= n && l.start != 0 { *l = LoopRange { start: 0, end: 0, calls: 0 }; } else if l.start != 0 { break; } } }
     /// Replaces inferred types by what they are, and moves every type that depends on generic parameters to a new `ltres`,
     /// one entry per distinct type without its outer pointers. So an instance substitutes only what it needs.
     fn slot_types(&mut self, g: &crate::glob::G) {
@@ -184,6 +201,7 @@ impl Body {
         slot(&mut self.ret);
         for l in &mut self.locals { slot(&mut l.ty); }
         for p in &mut self.paths { slot(&mut p.ty); }
+        for n in &mut self.nodes { slot(&mut n.ty); }
         for c in &mut self.gcalls { let mut t = g.intern_tuple(&self.gargs[c.1 as usize..(c.1 + c.2) as usize]); slot(&mut t); *c = (c.0, t, TUPLE); }
         (self.ltres, self.slots) = (new, old);
     }
@@ -201,12 +219,13 @@ impl Body {
         f(&mut self.ret);
         for l in &mut self.locals { f(&mut l.ty); }
         for p in &mut self.paths { f(&mut p.ty); }
+        for n in &mut self.nodes { f(&mut n.ty); }
         self.ltres = lt;
     }
     pub fn keep(&mut self, g: &crate::glob::G) -> *const Kept { self.slot_types(g); self.store(g) }
     pub fn store(&mut self, g: &crate::glob::G) -> *const Kept {
         let head = std::mem::size_of::<Kept>() / 8;
-        let n = head + words(&self.insts) + words(&self.extra) + words(&self.locals) + words(&self.labels) + words(&self.loops) + words(&self.bigs) + words(&self.params) + words(&self.ltres) + words(&self.bigcross) + words(&self.gcalls) + words(&self.paths) + words(&self.hops) + words(&self.open.borrow());
+        let n = head + words(&self.insts) + words(&self.extra) + words(&self.locals) + words(&self.labels) + words(&self.loops) + words(&self.bigs) + words(&self.params) + words(&self.ltres) + words(&self.bigcross) + words(&self.gcalls) + words(&self.paths) + words(&self.hops) + words(&self.at) + words(&self.due) + words(&self.nodes) + words(&self.open.borrow());
         // Each thread fills a part of its own, so that their page faults do not meet.
         const PART: usize = 16 << 10;
         let (k, left) = match self.room { Some(r) if r.1 >= n => r, _ => { let n = n.max(PART); let p = g.arena.alloc(n); crate::util::soon_used(p as *mut u8, n * 8); (p, n) } };
@@ -214,25 +233,68 @@ impl Body {
         let mut q = unsafe { k.add(head) };
         let p = &mut q;
         let r = Kept { insts: keep(p, &self.insts), extra: keep(p, &self.extra), locals: keep(p, &self.locals), labels: keep(p, &self.labels), loops: keep(p, &self.loops), bigs: keep(p, &self.bigs), params: keep(p, &self.params),
-            ltres: keep(p, &self.ltres), bigcross: keep(p, &self.bigcross), gcalls: keep(p, &self.gcalls), gargs: &[], paths: keep(p, &self.paths), hops: keep(p, &self.hops), open: keep(p, &self.open.borrow()), ndrops: self.ndrops, sret: self.sret, ret: self.ret, ncalls: self.ncalls, max_args: self.max_args, unsorted: self.unsorted, deadb: self.deadb, cabi: self.cabi, late: self.late, stops: self.stops, info: self.info, frame: self.frame, cost: self.cost };
+            ltres: keep(p, &self.ltres), bigcross: keep(p, &self.bigcross), gcalls: keep(p, &self.gcalls), gargs: &[], paths: keep(p, &self.paths), hops: keep(p, &self.hops), at: keep(p, &self.at), due: keep(p, &self.due), nodes: keep(p, &self.nodes), open: keep(p, &self.open.borrow()), ndrops: self.ndrops, sret: self.sret, ret: self.ret, ncalls: self.ncalls, max_args: self.max_args, unsorted: self.unsorted, deadb: self.deadb, cabi: self.cabi, track: self.track, stop: self.stop, def: self.def, lib: self.lib, late: self.late, stops: self.stops, info: self.info, frame: self.frame, cost: self.cost };
         unsafe { (k as *mut Kept).write(r); }
         k as *const Kept
     }
     pub fn clear(&mut self) {
-        self.stops = false; self.insts.clear(); self.extra.clear(); self.locals.clear(); self.labels.clear(); self.loops.clear(); self.bigs.clear(); self.params.clear(); self.bigcross.clear(); self.gcalls.clear(); self.gargs.clear(); self.hops.clear(); self.open.get_mut().clear();
+        self.stops = false; self.insts.clear(); self.extra.clear(); self.locals.clear(); self.labels.clear(); self.loops.clear(); self.bigs.clear(); self.params.clear(); self.bigcross.clear(); self.gcalls.clear(); self.gargs.clear(); self.hops.clear(); self.at.clear(); self.due.clear(); self.nodes.clear(); self.open.get_mut().clear();
         if self.ndrops != 0 || !self.paths.is_empty() { self.paths.clear(); self.lroot.clear(); self.ndrops = 0; }
         self.shared.clear(); self.arrs.clear();
-        self.sret = NOREF; self.ret = 0; self.ncalls = 0; self.unsorted = false; self.deadb = false; self.cabi = false; self.max_args = 0;
+        self.sret = NOREF; self.ret = 0; self.ncalls = 0; self.unsorted = false; self.deadb = false; self.cabi = false; self.track = false; self.stop = 0; self.def = 0; self.lib = 0; self.max_args = 0;
         self.labels.push(Lab { refs: 0, alias: 0 }); self.loops.push(LoopRange { start: 0, end: 0, calls: 0 });
     }
     /// Forgets the instructions from `n` on.
     #[inline]
     pub fn ir(&self) -> Ir<'_> {
-        Ir { insts: &self.insts, extra: &self.extra, locals: &self.locals, labels: &self.labels, loops: &self.loops, bigs: &self.bigs, params: &self.params, ltres: &self.ltres, bigcross: &self.bigcross, gcalls: &self.gcalls, gargs: &self.gargs, paths: &self.paths, hops: &self.hops, open: &[], ndrops: self.ndrops,
-            sret: self.sret, ret: self.ret, ncalls: self.ncalls, max_args: self.max_args, unsorted: self.unsorted, deadb: self.deadb, cabi: self.cabi, late: self.late, stops: self.stops, info: self.info, frame: self.frame, cost: self.cost }
+        Ir { insts: &self.insts, extra: &self.extra, locals: &self.locals, labels: &self.labels, loops: &self.loops, bigs: &self.bigs, params: &self.params, ltres: &self.ltres, bigcross: &self.bigcross, gcalls: &self.gcalls, gargs: &self.gargs, paths: &self.paths, hops: &self.hops, at: &self.at, due: &self.due, nodes: &self.nodes, open: &[], ndrops: self.ndrops,
+            sret: self.sret, ret: self.ret, ncalls: self.ncalls, max_args: self.max_args, unsorted: self.unsorted, deadb: self.deadb, cabi: self.cabi, track: self.track, stop: self.stop, def: self.def, lib: self.lib, late: self.late, stops: self.stops, info: self.info, frame: self.frame, cost: self.cost }
     }
     #[inline]
     pub fn cval(&self, r: Ref) -> Option<i64> { cval(&self.bigs, r) }
+}
+/// How a `Kept` lies in an image: how long its lists are, and the rest of it. The lists follow, in this order, each from a new word on.
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct Packed { n: [u32; 16], sret: u32, ret: u32, ncalls: u32, max_args: u32, ndrops: u32, def: u32, /* one bit each, `lib` from bit 8 on, `stop` from bit 16 on */ flags: u32, zero: u32 }
+impl Ir<'_> {
+    /// Appends it to `out`, for an image. The place where it is.
+    pub fn pack(&self, out: &mut Vec<u64>) -> u32 {
+        fn put<T: Copy>(out: &mut Vec<u64>, l: &[T]) -> u32 {
+            const { assert!(std::mem::align_of::<T>() <= 8) };
+            let n = out.len(); out.resize(n + words(l), 0);
+            unsafe { std::ptr::copy_nonoverlapping(l.as_ptr() as *const u8, out.as_mut_ptr().add(n) as *mut u8, std::mem::size_of_val(l)); }
+            l.len() as u32
+        }
+        const HEAD: usize = std::mem::size_of::<Packed>() / 8;
+        // Every field is named, so that a new one is not forgotten.
+        let Ir { insts, extra, locals, labels, loops, bigs, params, ltres, bigcross, gcalls, gargs: _, paths, hops, at, due, nodes, open, sret, ret, ncalls, max_args, ndrops, unsorted, deadb, cabi, track, stop, def, lib, late, stops, /* only of finished bodies, which are not kept */ info: _, frame: _, cost: _ } = *self;
+        let start = out.len();
+        out.resize(start + HEAD, 0);
+        let flags = unsorted as u32 | (deadb as u32) << 1 | (cabi as u32) << 2 | (track as u32) << 3 | (late as u32) << 4 | (stops as u32) << 5 | (stop as u32) << 16 | (lib as u32) << 8;
+        let mut h = Packed { sret, ret, ncalls, max_args, ndrops, def, flags, zero: 0, n: [0; 16] };
+        h.n[0] = put(out, insts); h.n[1] = put(out, extra);
+        let l = out.len();
+        h.n[2] = put(out, locals);
+        // The last two bytes of one are padding, without a value.
+        const SIZE: usize = std::mem::size_of::<Local>();
+        const { assert!(SIZE == 36 && std::mem::offset_of!(Local, flags) == 33) };
+        for i in 0..locals.len() { unsafe { (out.as_mut_ptr().add(l) as *mut u8).add(i * SIZE + 34).cast::<[u8; 2]>().write([0; 2]); } }
+        h.n[3] = put(out, labels); h.n[4] = put(out, loops); h.n[5] = put(out, bigs); h.n[6] = put(out, params); h.n[7] = put(out, ltres); h.n[8] = put(out, bigcross);
+        h.n[9] = put(out, gcalls); h.n[10] = put(out, paths); h.n[11] = put(out, hops); h.n[12] = put(out, at); h.n[13] = put(out, open); h.n[14] = put(out, due); h.n[15] = put(out, nodes);
+        unsafe { (out.as_mut_ptr().add(start) as *mut Packed).write(h); }
+        start as u32
+    }
+    /// The one that `pack` has put at the beginning of `b`.
+    pub fn unpack(b: &'static [u64]) -> Kept {
+        fn get<T>(b: &mut &'static [u64], n: u32) -> &'static [T] { let l = unsafe { std::slice::from_raw_parts(b.as_ptr() as *const T, n as usize) }; *b = &b[words(l)..]; l }
+        let h = unsafe { *(b.as_ptr() as *const Packed) };
+        let (mut b, n) = (&b[std::mem::size_of::<Packed>() / 8..], h.n);
+        let b = &mut b;
+        Kept { insts: get(b, n[0]), extra: get(b, n[1]), locals: get(b, n[2]), labels: get(b, n[3]), loops: get(b, n[4]), bigs: get(b, n[5]), params: get(b, n[6]), ltres: get(b, n[7]), bigcross: get(b, n[8]), gcalls: get(b, n[9]), gargs: &[],
+            paths: get(b, n[10]), hops: get(b, n[11]), at: get(b, n[12]), open: get(b, n[13]), due: get(b, n[14]), nodes: get(b, n[15]), sret: h.sret, ret: h.ret, ncalls: h.ncalls, max_args: h.max_args, ndrops: h.ndrops, def: h.def,
+            unsorted: h.flags & 1 != 0, deadb: h.flags & 2 != 0, cabi: h.flags & 4 != 0, track: h.flags & 8 != 0, late: h.flags & 16 != 0, stops: h.flags & 32 != 0, info: 0, frame: 0, cost: 0, stop: (h.flags >> 16) as u8, lib: (h.flags >> 8) as u8 }
+    }
 }
 #[inline]
 fn cval(bigs: &[i64], r: Ref) -> Option<i64> { match rk(r) { IMM => Some(((r << 3) as i32 >> 3) as i64), BIG => Some(bigs[ri(r)]), _ => None } }
@@ -254,7 +316,7 @@ impl<'a> Ir<'a> {
                 op::LABEL | op::JMP => format!(" L{}", x.a), op::BRT | op::BRF => format!(" {} L{}", r(x.a), x.b),
                 op::LOAD => format!(" [{} + {}]", r(x.a), x.b), op::STORE => format!(" [{} + {}] = {}", r(x.a), x.x, r(x.b)), op::PADD => format!(" {} + {}", r(x.a), x.b), op::ISVAR | op::DISC | op::SETVAR => format!(" {} v{}", r(x.a), x.b), op::FIELD => format!(" {} .{}", r(x.a), x.b), op::CAST => format!(" {} from {}", r(x.a), ty(x.b)), op::SET => format!(" l{} = {}", x.a, r(x.b)),
                 op::COPY => { let e = &self.extra[x.a as usize..]; format!(" [{} + {}] = [{} + {}]", r(e[0]), e[1], r(e[2]), e[3]) }
-                op::RET | op::RETG => format!(" {} {}", r(x.a), r(x.b)), _ if x.op <= op::GE || x.op == op::ELEM || x.op == op::CHKIDX || x.op == op::CHKLE => format!(" {} {}", r(x.a), r(x.b)), _ => format!(" {:x} {:x}", x.a, x.b) };
+                op::RET | op::RETG => format!(" {} {}", r(x.a), r(x.b)), _ if x.op <= op::GE || x.op == op::ELEM || (op::CHKIDX..=op::CHKNE).contains(&x.op) => format!(" {} {}", r(x.a), r(x.b)), _ => format!(" {:x} {:x}", x.a, x.b) };
             if x.x != 0 && x.op != op::STORE { s += &format!("   x{:x}", x.x); }
             s += "\n";
         }
@@ -262,6 +324,8 @@ impl<'a> Ir<'a> {
     }
     #[inline]
     pub fn cval(&self, r: Ref) -> Option<i64> { cval(self.bigs, r) }
+    /// Is `r` surely below `n`, a power of two: the outcome of an `&` with a constant below it?
+    pub fn below(&self, r: Ref, n: u32) -> bool { rk(r) == TMP && r != NOREF && { let i = self.insts[ri(r)]; i.op == op::AND && self.cval(i.b).is_some_and(|v| (0..n as i64).contains(&v)) } }
     /// Evaluates what follows a `DEADB`: that may fail.
     #[cold]
     #[inline(never)]
@@ -291,9 +355,9 @@ impl<'a> Ir<'a> {
         for &t in self.ltres { own.ltres.push(if t & LOCAL != 0 { t } else if own_args(t) { targs } else { g.subst(t, args) }); }
         let b = Ir { ltres: &own.ltres, ..*self };
         for &p in self.params {
-            if p & PARAMT == 0 { own.params.push(p); continue; }
+            if p >> 30 != PM_PTR { own.params.push(p); continue; }
             let l = p & !PARAMT;
-            let t = res(g, b.ltres, b.locals[l as usize].ty);
+            let t = g.inner(res(g, b.ltres, b.locals[l as usize].ty));
             let y = g.layout(t);
             if mods(t) != 0 && g.is_fat(t) { own.params.extend([l | PM_LO << 30, l | PM_HI << 30]); } else if y.kind != 0 { own.params.push(l | PM_LO << 30); } else if !g.is_unit(t) { own.params.push(l | PM_PTR << 30); }
         }

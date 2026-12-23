@@ -7,12 +7,19 @@ pub struct Niche { pub off: u32, pub lg: u32 /* no padding, which would be diffe
 /// How an enum says which variant it is, all by number in it. The scalar of `kind` at `off` is `start + (v - from)` for variant `v`, one of the `n` from `from` on; anything else there
 /// means `big`. If `big` is `NONE` it is the discriminant. `wide`: 16 bytes are written, of which 8 tell. `one`: there is no tag, it is always this variant.
 #[derive(Clone, Copy, Debug)]
-pub struct Enc { pub off: u32, pub kind: u8, pub wide: bool, pub big: u32, pub from: u32, pub n: u32, pub start: i64, pub one: u32 }
+pub struct Enc { pub off: u32, pub kind: u8, pub wide: bool, pub big: u32, pub from: u32, pub n: u32, pub start: i64, pub one: u32, /* 0, as there is no padding */ pub z: [u8; 2] }
 /// What is known of a type besides its `Layout`. `un`: it has no values.
 #[derive(Clone, Copy, Debug)]
-pub struct Lx { pub niche: Option<Niche>, pub un: bool, pub pad: [u8; 7], pub enc: Enc }
-pub const NOENC: Enc = Enc { off: 0, kind: 0, wide: false, big: NONE, from: 0, n: 0, start: 0, one: NONE };
-pub const PLAIN: Lx = Lx { pad: [0; 7], niche: None, un: false, enc: NOENC };
+pub struct Lx { pub niche: Option<Niche>, pub un: bool, pub enc: Enc }
+/// An `Lx` in `G::lxs`: every byte has a value, so that images are the same each time. `niche` counts if `some` is not 0.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct LxKept { some: u32, un: u32, niche: Niche, pub enc: Enc }
+const _: () = assert!(std::mem::size_of::<Niche>() == 4 + 4 + 8 + 8 && std::mem::size_of::<Enc>() == 5 * 4 + 1 + 1 + 8 + 2 && std::mem::size_of::<LxKept>() == 8 + 24 + 32);
+impl Lx { pub fn keep(&self) -> LxKept { LxKept { some: self.niche.is_some() as u32, un: self.un as u32, niche: self.niche.unwrap_or(Niche { off: 0, lg: 0, lo: 0, hi: 0 }), enc: self.enc } } }
+impl LxKept { pub fn lx(&self) -> Lx { Lx { niche: (self.some != 0).then_some(self.niche), un: self.un != 0, enc: self.enc } } }
+pub const NOENC: Enc = Enc { off: 0, kind: 0, wide: false, big: NONE, from: 0, n: 0, start: 0, one: NONE, z: [0; 2] };
+pub const PLAIN: Lx = Lx { niche: None, un: false, enc: NOENC };
 
 fn mask(lg: u32) -> u128 { u128::MAX >> (128 - (8u32 << lg)) }
 impl Niche {
@@ -142,7 +149,7 @@ pub fn variants(vs: &[&[Part]], discs: &[i64], repr: u32, int: u8, of: &mut Vec<
         if a.is_none() || b.is_none() {
             let mut r = Laid { size: 0, align: 1, niche: None };
             for (i, v) in vs.iter().enumerate() { if a == Some(i) { r = fields(v, repr, Shape::Sized, of); } else { of.resize(of.len() + v.len(), 0); } }
-            let x = Lx { pad: [0; 7], niche: r.niche, un: a.is_none_or(|a| un(vs[a])), enc: Enc { one: a.unwrap_or(0) as u32, ..NOENC } };
+            let x = Lx { niche: r.niche, un: a.is_none_or(|a| un(vs[a])), enc: Enc { one: a.unwrap_or(0) as u32, ..NOENC } };
             return (r, x);
         }
     }
@@ -175,15 +182,15 @@ fn tagged(vs: &[&[Part]], discs: &[i64], repr: u32, int: u8, of: &mut Vec<u32>) 
         if let Some(f) = (0..v.len()).filter(|i| !v[*i].nothing()).min_by_key(|i| (of[o + i], *i)) { first = first.min(v[f].align); }
     }
     let size = up(size, align);
-    // As wide as there is room in front of the fields.
-    let to = if c || int != 0 || first == u8::MAX { lg } else { (first.trailing_zeros() as u8).max(lg) };
+    // As wide as there is room in front of the fields, if an integer can be.
+    let to = if c || int != 0 || first > 16 { lg } else { (first.trailing_zeros() as u8).max(lg) };
     if to > lg { for o in &mut of[at..] { if *o <= 1 << lg { *o = 1 << to; } } }
     // Mostly the smallest and the largest will do.
     let least = ds.iter().min().copied().unwrap_or(0);
     let (a, b) = if least >= 0 && (hi - least) as u128 <= 1 << ((8u32 << to) - 1) { (least as u128, if ds.is_empty() { 0 } else { hi as u128 }) } else { range(ds.iter().map(|d| *d as i128 as u128 & mask(to as u32)).collect(), to) };
     let niche = Niche::new(0, to as u32, a, b);
     let enc = Enc { kind: 8 | kind & 4 | to.min(3), wide: to == 4, ..NOENC };
-    (Laid { size, align, niche }, Lx { pad: [0; 7], niche, un: vs.iter().all(|v| un(v)), enc })
+    (Laid { size, align, niche }, Lx { niche, un: vs.iter().all(|v| un(v)), enc })
 }
 /// Kind of the smallest integer with all from `lo` to `hi`, of which one is 0.
 pub fn smallest(lo: i64, hi: i64) -> u8 {
@@ -209,6 +216,6 @@ fn around(vs: &[&[Part]], repr: u32, of: &mut Vec<u32>) -> Option<(Laid, Lx)> {
         if by + r.size > size { return None; }
         for x in &mut of[*o..*o + vs[i].len()] { *x += by as u32; }
     }
-    let enc = Enc { off: n.off, kind: 8 | n.lg.min(3) as u8, wide: n.lg == 4, big: big as u32, from: from as u32, n: (to - from) as u32 + 1, start: start as i64, one: NONE };
-    Some((Laid { size, align, niche: left }, Lx { pad: [0; 7], niche: left, un: vs.iter().all(|v| un(v)), enc }))
+    let enc = Enc { off: n.off, kind: 8 | n.lg.min(3) as u8, wide: n.lg == 4, big: big as u32, from: from as u32, n: (to - from) as u32 + 1, start: start as i64, one: NONE, z: [0; 2] };
+    Some((Laid { size, align, niche: left }, Lx { niche: left, un: vs.iter().all(|v| un(v)), enc }))
 }

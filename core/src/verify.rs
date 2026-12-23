@@ -64,6 +64,8 @@ pub fn verify(g: &G, b: &Ir, what: &str) {
             _ => {}
         }
     }
+    if b.at.windows(2).any(|w| w[0].i >= w[1].i) || b.at.last().is_some_and(|a| a.i as usize >= n) { wrong.push("the places of panics are not in order".into()); }
+    for a in b.at { if let Some(i) = b.insts.get(a.i as usize) { if !(matches!(i.op, op::ADD | op::SUB | op::MUL | op::DIV | op::REM | op::SHL | op::SHR | op::NEG | op::TRAP | op::CALL | op::CALLG) || (op::CHKIDX..=op::CHKNE).contains(&i.op)) { wrong.push(format!("%{}: has a place, but does not panic", a.i)); } } }
     for (p, i) in b.insts.iter().enumerate() { if i.uses as u32 != uses[p].min(255) { wrong.push(format!("%{p}: {} uses, not {}", uses[p], i.uses)); } }
     for (l, n) in refs.iter().enumerate() { if *n != b.labels[l].refs { wrong.push(format!("L{l}: {n} jumps, not {}", b.labels[l].refs)); } if *n != 0 && !at[l] { wrong.push(format!("L{l} is nowhere")); } }
     if !wrong.is_empty() { if std::env::var_os("VERIFY").is_some_and(|x| x == "2") { b.dump(g, what); } wrong.truncate(12); fail(0, format!("internal: {what}: {}", wrong.join("; "))); }

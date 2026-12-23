@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""dropfuzz.py --cc COMPILER [-n COUNT] [-s SEED] [-j JOBS] [--tmp DIR] [--keep] [--let-else] [--core] [--labels] [--box] [--half] [--edition E]
+"""dropfuzz.py --cc COMPILER [-n COUNT] [-s SEED] [-j JOBS] [--tmp DIR] [--keep] [--let-else] [--core] [--labels] [--box [--rc]] [--half] [--macros] [--unwind] [--edition E]
 Random programs about what is dropped when: moves of variables and their parts, conditional initialisation, temporaries, patterns,
 closures, and every way out of a scope. All are accepted by rustc, whose output is compared with that of COMPILER."""
-import argparse, copy, os, random, signal, subprocess, sys, tempfile
+import re, argparse, copy, os, random, signal, subprocess, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor
 
 HEAD = '''extern "C" { fn putchar(c: i32) -> i32; }
@@ -50,12 +50,38 @@ impl From<D> for W { fn from(d: D) -> W { ch(87); W(d) } }
 fn res<T>(x: T, n: i32) -> Result<T, D> { if c() { Ok(x) } else { Err(mk(n)) } }
 fn opt<T>(x: T) -> Option<T> { if c() { Some(x) } else { None } }
 '''
+# With --macros: those of core around operands that move. What `Eq` holds is equal to all, what `Ne` holds to nothing.
+MAC_HEAD = '''struct Eq<T>(T); struct Ne<T>(T); struct Out;
+impl<T: Val, U: Val> PartialEq<Eq<U>> for Eq<T> { fn eq(&self, o: &Eq<U>) -> bool { look(&self.0); look(&o.0); true } }
+impl<T: Val, U: Val> PartialEq<Ne<U>> for Ne<T> { fn eq(&self, o: &Ne<U>) -> bool { look(&self.0); look(&o.0); false } }
+impl<T: Val> std::fmt::Debug for Eq<T> { fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result { write!(f, "<{}>", self.0.v()) } }
+impl<T: Val> std::fmt::Debug for Ne<T> { fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result { write!(f, "<{}>", self.0.v()) } }
+impl std::fmt::Write for Out { fn write_str(&mut self, s: &str) -> std::fmt::Result { for b in s.as_bytes() { ch(*b as i32); } Ok(()) } }
+'''
+MACROS = False
 # What can be read, borrowed or assigned to: also below types with a `drop`, out of which nothing can be moved.
 READS = {'D': [('0', 'i32')], 'P': [('a', 'D'), ('b', 'D')], 'O': [('d', 'D'), ('e', 'P')], 'H<P>': [('t', 'P')], '(D, P)': [('0', 'D'), ('1', 'P')], 'G<D>': [('x', 'D'), ('y', 'D')], 'G<P>': [('x', 'P'), ('y', 'D')], 'G<(D, P)>': [('x', '(D, P)'), ('y', 'D')]}
 PARTS = {'P': [('a', 'D'), ('b', 'D')], '(D, P)': [('0', 'D'), ('1', 'P')], 'G<D>': [('x', 'D'), ('y', 'D')], 'G<P>': [('x', 'P'), ('y', 'D')], 'G<(D, P)>': [('x', '(D, P)'), ('y', 'D')]}
 TYPES = ['D', 'D', 'D', 'P', 'P', '(D, P)', 'G<D>', 'G<P>', 'G<(D, P)>', 'O', 'H<P>', 'E', 'E', 'Opt<D>', 'Opt<P>', '[D; 2]']
 
+# An allocator that counts. `live` prints how many blocks there are more than at `at`, and if none, whether each was freed as what and where it was made.
+ALLOC = '''struct Al; static mut LIVE: [u64; 2] = [0; 2]; #[global_allocator] static AL: Al = Al;
+fn mix(p: *mut u8, l: std::alloc::Layout) -> u64 { (p as usize as u64).wrapping_mul(l.size() as u64 * 64 + l.align() as u64 + 1) }
+unsafe impl std::alloc::GlobalAlloc for Al {
+    unsafe fn alloc(&self, l: std::alloc::Layout) -> *mut u8 { unsafe { let p = std::alloc::GlobalAlloc::alloc(&std::alloc::System, l); LIVE[0] = LIVE[0].wrapping_add(1); LIVE[1] = LIVE[1].wrapping_add(mix(p, l)); p } }
+    unsafe fn dealloc(&self, p: *mut u8, l: std::alloc::Layout) { unsafe { LIVE[0] = LIVE[0].wrapping_sub(1); LIVE[1] = LIVE[1].wrapping_sub(mix(p, l)); std::alloc::GlobalAlloc::dealloc(&std::alloc::System, p, l) } }
+}
+fn live(at: [u64; 2]) { unsafe { let mut n = LIVE[0].wrapping_sub(at[0]); putchar(if n != 0 { 35 } else if LIVE[1] == at[1] { 61 } else { 33 }); while n != 0 { putchar(48 + (n % 10) as i32); n /= 10; } } }
+'''
 # With --box, and `Vec`: out of a box its content can be moved, whole or in parts.
+# With --rc also counted ones.
+RC_HEAD = '''use std::{rc::{Rc, Weak}, sync::Arc};
+impl Val for Rc<D> { fn v(&self) -> i32 { self.0 + Rc::strong_count(self) as i32 } fn me(self) -> Rc<D> { let w = Rc::downgrade(&self); if c() { let r = self.clone(); drop(self); say(w.upgrade().map_or(-1, |x| x.v())); return r; } if c() { drop(w); return match Rc::try_unwrap(self) { Ok(d) => { ch(61); Rc::new(d) } Err(r) => r }; } if c() { drop(self); say(w.upgrade().is_none() as i32); return Rc::new(mk(810)); } self } fn eat(self) { if let Some(d) = Rc::into_inner(self) { say(d.0); } } }
+impl Val for Arc<P> { fn v(&self) -> i32 { self.a.0 - self.b.0 } fn me(mut self) -> Arc<P> { if let Some(p) = Arc::get_mut(&mut self) { p.a = mk(820); } let l = [self.clone(), self]; if c() { let [a, _b] = l; a } else { l.into_iter().last().unwrap() } } }
+struct Node { d: D, up: Weak<Node>, kids: std::cell::RefCell<Vec<Rc<Node>>> }
+fn rn(r: Rc<D>) -> i32 { let n = r.v(); let top = Rc::new_cyclic(|w| Node { d: mk(830), up: w.clone(), kids: Default::default() }); for i in 0..2 { let k = Rc::new(Node { d: mk(831 + i), up: Rc::downgrade(&top), kids: Default::default() }); top.kids.borrow_mut().push(k); }
+    let k = top.kids.borrow()[1].clone(); if c() { drop(top); say(k.up.upgrade().is_none() as i32); return n + k.d.0; } let u = k.up.upgrade().unwrap(); drop(top); say(Rc::weak_count(&u) as i32); if c() { let l = std::mem::take(&mut *u.kids.borrow_mut()); say(l.len() as i32); } n + u.d.0 }
+'''
 BOX_HEAD = '''impl<T: Val> Val for Box<T> { fn v(&self) -> i32 { (**self).v() } fn me(self) -> Box<T> { if self.v() > 60 { return Box::new((*self).me()); } self } }
 trait Any_ { fn w(&self) -> i32; fn eaten(self: Box<Self>) -> i32; }
 impl<T: Val> Any_ for T { fn w(&self) -> i32 { self.v() } fn eaten(self: Box<Self>) -> i32 { let x = *self; x.v() } }
@@ -91,7 +117,19 @@ fn h6<T>(a: T, b: T) -> Option<(T, T)> { let mut x = Some((a, opt(b)?)); let y =
 '''
 HALF = False
 BOXED = ['P', '(D, P)', 'G<D>']
-BOX = False
+# Types that others are coerced to where they are expected, see `Gen.coerced`: the fn that uses one up, and what is around it and what becomes it.
+UNSIZED = {'Box<dyn Any_>': ('u0', ['Box<%s>' % t for t in BOXED]), 'Box<[D]>': ('u1', ['Box<[D; 2]>'])}
+UNSIZED_RC = {'Rc<dyn Any_>': ('u2', ['Rc<D>']), 'Rc<[D]>': ('u3', ['Rc<[D; 2]>']), 'Arc<dyn Any_>': ('u4', ['Arc<P>'])}
+COERCE_HEAD = '''fn u0(x: Box<dyn Any_>) -> i32 { if c() { x.eaten() } else { x.w() } }
+fn u1(x: Box<[D]>) -> i32 { let n = x.len() as i32; if c() { let mut v = x.into_vec(); let y = v.pop().unwrap(); return y.0 + v.len() as i32; } n + x[1].0 }
+struct Fd<T> { n: D, o: T }
+impl<T> Fd<T> { fn new(n: i32, o: T) -> Fd<T> { Fd { n: mk(n), o } } }
+'''
+COERCE_RC = '''fn u2(x: Rc<dyn Any_>) -> i32 { let y = x.clone(); drop(x); y.w() + Rc::strong_count(&y) as i32 }
+fn u3(x: Rc<[D]>) -> i32 { let y = x.clone(); if c() { drop(x); } y[0].0 + y.len() as i32 + Rc::strong_count(&y) as i32 }
+fn u4(x: Arc<dyn Any_>) -> i32 { let y = x.clone(); drop(y); x.w() + Arc::strong_count(&x) as i32 }
+'''
+BOX = False; RC = False
 CORE = False # `for` over iterators, `?`: with our core
 LABELS = False # labelled blocks
 LET_ELSE = False # without it, a seed means the same program as before
@@ -183,6 +221,8 @@ class Gen:
         if ty == '[D; 2]': return '[%s, %s]' % (e('D'), e('D'))
         if ty[:6] in ('Result', 'Option'): t = ty[7:-1] if ty[0] == 'O' else ty[7:-4]; return ('Some(%s)' if ty[0] == 'O' else 'Ok(%s)') % e(t)
         if ty[:4] == 'Box<': return 'Box::new(%s)' % e(ty[4:-1])
+        if ty[:3] == 'Rc<': return 'Rc::new(%s)' % e(ty[3:-1])
+        if ty == 'Arc<P>': return 'Arc::new(%s)' % e('P')
         if ty == 'Vec<D>': return s.pick(['Vec::new()', 'vec![%s]' % s.leaf('D')]) if s.p(.3) else 'vec![%s, %s, %s]' % (e('D'), e('D'), e('D'))
         if ty == '()': return '()'
         if ty == 'i32': return str(n)
@@ -223,8 +263,18 @@ class Gen:
                 'if YES { %s } else { unreachable!() }' if CORE else '{ %s }', 'match 1 { _ => %s }', 'match Some(()) { Some(()) => { %s } None => loop {} }', f'{{ let v{k} = %s; v{k} }}', 'id(%s)', '(%s)', '(%s, 1).0']); x = w % x
         s.dead = s.dead or e == 'return'; del s.vars[n:]
         return '{ ' + ' '.join(out + ([f'let mut {b} = Box::new({e});', s.pick(['', '', f'look(&*{b});']), x] if e != 'return' else [] if out else ['return'])) + ' }'
+    def macro(s, ty, d):
+        e = lambda: s.expr(s.pick(TYPES), d - 1); k = s.r.randrange(10); x = lambda: s.expr(ty, d - 1)
+        if k < 3: a, b = e(), e(); return f'{{ assert_eq!(Eq({a}), Eq({b}){s.pick(["", ",", ", {}{}, 7, 8".replace("{}{}", chr(34) + "{}{}" + chr(34))])}); {x()} }}'
+        if k == 3: a, b = e(), e(); return f'{{ assert_ne!(Ne({a}), Ne({b})); {x()} }}'
+        if k == 4: a, b = e(), e(); return f'{{ assert!(Eq({a}) == Eq({b})); {x()} }}'
+        if k == 5: a, b = e(), e(); return f'{{ let s = format!("{{:?}},{{:?}}", Eq({a}), Eq({b})); for b in s.as_bytes() {{ ch(*b as i32); }} {x()} }}'
+        if k == 6: a, b = e(), e(); return f'{{ use std::fmt::Write; write!(Out, "{{:?}}{{0:?}}{{1:?}}", Eq({a}), Eq({b})).unwrap(); {x()} }}'
+        if k == 7: return f'dbg!(Eq({x()})).0'
+        a = e(); n = f'm{s.fresh()}'; b, c = s.branches([x, x]); return f'(if matches!({a}, ref {n} if {n}.v() > 20) {{ {b} }} else {{ {c} }})'
     def expr(s, ty, d):
         s.fuel -= 1
+        if MACROS and d > 0 and s.fuel >= 0 and not s.dead and ty in TYPES and s.p(.15): return s.macro(ty, d)
         if HALF and d > 0 and s.fuel >= 0 and not s.dead:
             if ty == 'bool': return s.bool(d)
             if ty != '()' and ty != 'i32' and ty[:6] not in ('Result', 'Option') and s.p(.25):
@@ -266,6 +316,9 @@ class Gen:
     def leaf(s, ty):
         n = s.fresh()
         if ty[:4] == 'Box<': return 'Box::new(%s)' % s.leaf(ty[4:-1])
+        if ty == 'Rc<D>': return f'Rc::new(mk({n}))'
+        if ty == 'Rc<[D; 2]>': return 'Rc::new(%s)' % s.leaf('[D; 2]')
+        if ty == 'Arc<P>': return 'Arc::new(%s)' % s.leaf('P')
         if ty == 'Vec<D>': return f'vec![mk({n})]'
         if ty[:6] == 'Option': return s.pick(['None', 'Some(%s)' % s.leaf(ty[7:-1])])
         if ty[:6] == 'Result': return s.pick(['Err(D(%d)%s)' % (n, '.into()' if ty[-2] == 'W' else ''), 'Ok(%s)' % s.leaf(ty[7:-4])])
@@ -291,6 +344,8 @@ class Gen:
         return s.pick(o)
     def scalar(s, d):
         """An `i32` from temporaries."""
+        if RC and s.p(.1): return 'rn(%s)' % s.expr('Rc<D>', d - 1)
+        if BOX and s.p(.2): return s.coerced(d)
         if BOX and s.p(.2): return s.pick(['dy', 'dc', 'dd', 'dq', 'dt']) + '(%s)' % s.expr('Box<%s>' % s.pick(BOXED), d - 1)
         t = s.pick(TYPES); k = s.r.random()
         if k < .3:
@@ -298,6 +353,40 @@ class Gen:
             if l: return f'look(&{s.name(s.pick(l)[0])})'
         if k < .7: return '%s.v()' % s.paren(s.expr(t, d - 1))
         return 'look(&%s)' % s.expr(t, d - 1)
+    def thin(s, ty, d, leaf=False):
+        """A value of type `ty` that is about to be coerced: from a variable, a local of a block, a call, or new."""
+        e = s.leaf(ty) if leaf or s.dead or d <= 0 else s.expr(ty, d - 1)
+        k = s.r.randrange(6); v = f'v{s.fresh()}'
+        if s.dead or k < 2: return e
+        if k == 2: return f'id({e})'
+        if k == 3: return f'{{ let {v} = {e}; say({v}.v()); {v} }}'
+        return f'{{ let {v} = {e}; {v} }}'
+    def coerced(s, d):
+        """A coercion to an object or a slice at a place with an expected type; an `i32` from the result."""
+        t, (u, l) = s.pick(sorted({**UNSIZED, **(UNSIZED_RC if RC else {})}.items())); ty = s.pick(l); v = f'v{s.fresh()}'; n = s.fresh(); s.lab += 1; lab = f"'c{s.lab}"
+        one = lambda leaf=False: s.thin(ty, d, leaf)
+        def two(): return s.branches([one, one])
+        def inside(f):
+            # Nothing in there may leave the new loop by a `break` without a label.
+            s.loops.append(None)
+            try: return f()
+            finally: s.loops.pop()
+        w = s.pick([f'let {v}: {t} = %s; {u}({v})', f'{u}(%s)', f'let {v}: {t} = {{ let _v{n} = mk({n}); %s }}; {u}({v})'])
+        k = s.r.randrange(12)
+        if k == 0: x = one()
+        elif k == 1: a, b = two(); x = f'if c() {{ {a} }} else {{ {b} }}'
+        elif k == 2: a, b = two(); x = f'match c() {{ true => {a}, _ => {{ {b} }} }}'
+        elif k == 3: a, b = inside(two); x = f'loop {{ if c() {{ break {a}; }} break {b}; }}'
+        elif k == 4: a, b = inside(two); x = f'{lab}: {{ if c() {{ break {lab} {a}; }} {b} }}'
+        elif k == 5: x = f'Fd::<{t}> {{ n: mk({n}), o: {one()} }}.o'
+        elif k == 6: x = f'Fd::<{t}>::new({n}, {one()}).o'
+        elif k == 7: x = f'match Opt::<{t}>::Some({one()}) {{ Opt::Some(x) => x, _ => loop {{}} }}'
+        elif k == 8: x = f'(|| -> {t} {{ if c() {{ return {one(True)}; }} {one(True)} }})()'
+        elif k == 9: a = one(); b = one() if not s.dead else 'loop {}'; return f'{{ let mut {v}: Vec<{t}> = vec![{a}, {b}]; if c() {{ {v}.swap(0, 1); }} {u}({v}.pop().unwrap()) }}'
+        elif k == 10: a = one(); b = one() if not s.dead else 'loop {}'; return f'{{ let {v}: ({t}, {t}) = ({a}, {b}); {u}({v}.{s.r.randrange(2)}) }}'
+        else:
+            a = one(); st = s.snap(); b = one() if not s.dead else 'loop {}'; s.merge([st, None if s.dead else s.snap()]); return f'{{ let mut {v}: {t} = {a}; if c() {{ {v} = {b}; }} {u}({v}) }}'
+        return '{ ' + w % x + ' }'
     def paren(s, e): return f'({e})'
     def head(s, e): return f'({e})' if '{' in e else e
     def cond(s, d):
@@ -526,34 +615,48 @@ class Gen:
         return f'fn {name}({", ".join(ps)}) -> {s.ret} {{\n    ' + '\n    '.join(body + [t]) + '\n}\n', ', '.join(calls)
 
 def program(seed):
-    g = Gen(seed); out = HEAD + CORE_HEAD * CORE + BOX_HEAD * BOX + HALF_HEAD * HALF; main = ''
+    g = Gen(seed); out = HEAD + CORE_HEAD * CORE + (ALLOC + BOX_HEAD + COERCE_HEAD) * BOX + COERCE_RC * (BOX and RC) + HALF_HEAD * HALF + MAC_HEAD * MACROS; main = ''
     for i in range(4):
         f, a = g.fn(f'f{i}'); out += f
-        main += f'    let mut i = 0; while i < 12 {{ unsafe {{ SEED = i * 77 + {i}; }} ch(10); sink(f{i}({a})); i += 1; }}\n'
-    return out + 'fn main() {\n' + main + '    ch(10);\n}\n'
+        main += f'    let mut i = 0; while i < 12 {{ unsafe {{ SEED = i * 77 + {i}; }} ch(10); {"let at = unsafe { LIVE }; " * BOX}sink(f{i}({a})); {"live(at); " * BOX}i += 1; }}\n'
+    return out + 'fn main() {\n' + '    dbg!(1);\n' * MACROS + main + '    ch(10);\n}\n'
 
 # What is freed is overwritten at once, by glibc and on macOS.
 SPOIL = dict(os.environ, MALLOC_PERTURB_='165', MallocScribble='1')
 def run(cmd, timeout=None, env=None):
     """Output and CPU time are limited: some programs never end."""
     with tempfile.TemporaryFile() as o, tempfile.TemporaryFile() as e:
-        r = subprocess.run(['bash', '-c', 'ulimit -t 20; ulimit -f 40000; exec "$@"', 'sh', *cmd], stdin=subprocess.DEVNULL, stdout=o, stderr=e, timeout=timeout, env=env)
+        try: r = subprocess.run(['bash', '-c', 'ulimit -t 20; ulimit -f 40000; exec "$@"', 'sh', *cmd], stdin=subprocess.DEVNULL, stdout=o, stderr=e, timeout=timeout, env=env)
+        except subprocess.TimeoutExpired: o.seek(0); raise subprocess.TimeoutExpired(cmd, timeout, o.read(1 << 20)) # on a loaded machine this comes before the limit of CPU time
         if r.returncode in (-signal.SIGXFSZ, -signal.SIGXCPU) or o.tell() > 19 << 20: o.seek(0); raise subprocess.TimeoutExpired(cmd, 20, o.read(1 << 20))
         o.seek(0); e.seek(0); r.stdout, r.stderr = o.read(), e.read(); return r
 def same(a, x, y):
     """Output and exit code of rustc's program against ours. An abort of rustc's programs loses what stdout still held, on
     wasm and with glibc; there `stdbuf` helps."""
+    if UNWIND: return x == y
     want, got = (101 if x[0] in (-6, 134) else x[0]), y[0]
     return want == got and (y[1].startswith(x[1]) if a.wasm and want == 101 else x[1] == y[1])
 def setup(a):
     a.wasm = a.target.startswith('wasm'); a.run = ['wasmtime', 'run'] if a.wasm else []; a.ref = a.run or (['stdbuf', '-o0'] if sys.platform == 'linux' else []); a.t = ['--target', a.target] if a.target else []
+UNWIND = False
+def unwinding(p, ends):
+    """The program run again and again, each time with a panic after one more of the things it says, until none comes. With `ends` there is one at the end
+    in any case, so that no code comes behind it."""
+    if ends: assert p.endswith('    ch(10);\n}\n'); p = p[:-2] + '    let _last = (mk(1), 0); let _p = std::panic::resume_unwind(Box::new(0));\n}\n'
+    a = 'fn ch(c: i32) { unsafe { putchar(c); } }'
+    assert p.count(a) == 1 and p.count('fn main() {') == 1
+    p = p.replace(a, 'static mut EV: i32 = 0; fn ch(c: i32) { unsafe { putchar(c); if EV > 0 && (c < 48 || c > 57) { EV -= 1; if EV == 0 { std::panic::resume_unwind(Box::new(c)); } } } }')
+    # Fns that call nothing fail a check instead.
+    p = re.sub(r'(fn (?:swap|fst|either)<[^{]*\{ )', r'\1let z = [0u8; 1]; let _z = z[unsafe { if EV > 0 { EV -= 1; (EV == 0) as usize } else { 0 } }]; ', p)
+    return p.replace('fn main() {', 'fn main() { let mut n = 1; loop { unsafe { SEED = 0; EV = n; } let r = std::panic::catch_unwind(run); let over = unsafe { let e = EV; EV = 0; e > 0 }; ch(if r.is_ok() { 43 } else { 124 }); ch(10); if over || r.is_ok() { return; } n += 1 + n / 32; } }\nfn run() {')
 def one(a, seed):
     b = f'{a.tmp}/d{seed}'
-    open(b + '.rs', 'w').write(program(seed).replace('extern "C" {', 'unsafe extern "C" {') if a.edition >= '2024' else program(seed))
-    r = run(['rustc', '--edition', a.edition, '-A', 'warnings', '-C', 'opt-level=0', '-C', 'debuginfo=0', '-C', 'panic=abort'] + a.t + [b + '.rs', '-o', b + '.ref'])
+    how = ['-C', 'panic=unwind'] if UNWIND else ['-C', 'panic=abort']
+    open(b + '.rs', 'w').write((lambda p: unwinding(p, seed & 1) if UNWIND else p)(program(seed).replace('extern "C" {', 'unsafe extern "C" {') if a.edition >= '2024' else program(seed)))
+    r = run(['rustc', '--edition', a.edition, '-A', 'warnings', '-C', 'opt-level=0', '-C', 'debuginfo=0'] + how + a.t + [b + '.rs', '-o', b + '.ref'])
     if r.returncode: res = 'rejected', r.stderr.decode()
     else:
-        m = run([a.cc, '--edition', a.edition] + a.t + [b + '.rs', '-o', b + '.out'])
+        m = run([a.cc, '--edition', a.edition] + how + a.t + [b + '.rs', '-o', b + '.out'])
         if m.returncode: res = 'COMPILE', m.stderr.decode()
         else:
             def end(cmd, env=None):
@@ -561,8 +664,12 @@ def one(a, seed):
                 except subprocess.TimeoutExpired as e: return None, e.output or b''
             x, y = end(a.ref + [b + '.ref']), end(a.run + [b + '.out'], SPOIL)
             # Some programs never end. Ours must not either then, and begin with the same output; a hang of ours alone is wrong code.
+            # `SLOW`: rustc's alone ran out of time, which says nothing.
             if x[0] is None and y[0] is None: n = min(len(x[1]), len(y[1])); res = ('endless', '') if x[1][:n] == y[1][:n] else ('DIFF', '')
-            else: res = ('ok', '') if None not in (x[0], y[0]) and same(a, x, y) else ('HANG' if y[0] is None else 'DIFF', '')
+            else: res = ('ok', '') if None not in (x[0], y[0]) and same(a, x, y) else ('HANG' if y[0] is None else 'SLOW' if x[0] is None else 'DIFF', '')
+            if res[0] in ('DIFF', 'HANG', 'SLOW'):   # both are kept, as not every run may differ
+                for e, (c, o) in (('.want', x), ('.got', y)): open(b + e, 'wb').write(o + f'\nexit {c}\n'.encode())
+                res = res[0], f'rustc: exit {x[0]}, {len(x[1])} bytes; ours: exit {y[0]}, {len(y[1])} bytes'
     if res[0] in ('ok', 'rejected', 'endless') and not a.keep:
         for e in ('.rs', '.ref', '.out'):
             if os.path.exists(b + e): os.remove(b + e)
@@ -571,11 +678,14 @@ if __name__ == '__main__':
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--cc', required=True); p.add_argument('-n', type=int, default=100); p.add_argument('-s', type=int, default=0); p.add_argument('-j', type=int, default=3)
     p.add_argument('--tmp', default='/tmp/dropfuzz'); p.add_argument('--keep', action='store_true'); p.add_argument('-v', action='store_true'); p.add_argument('--let-else', action='store_true', help='with `let .. else`'); p.add_argument('--core', action='store_true', help='with `for` over iterators and `?`')
-    p.add_argument('--box', action='store_true', help='with `Box` and `Vec`'); p.add_argument('--half', action='store_true', help='with ways out of half-built values, blocks around boxes, constant conditions; turns on all of the others'); p.add_argument('--labels', action='store_true', help='with labelled blocks'); p.add_argument('--edition', default='2021')
+    p.add_argument('--box', action='store_true', help='with `Box` and `Vec`'); p.add_argument('--rc', action='store_true', help='with `Rc` and `Arc`; needs --box or --half'); p.add_argument('--half', action='store_true', help='with ways out of half-built values, blocks around boxes, constant conditions; turns on all of the others'); p.add_argument('--labels', action='store_true', help='with labelled blocks'); p.add_argument('--edition', default='2021')
+    p.add_argument('--macros', action='store_true', help='with `assert_eq!`, `format!`, `matches!` and others around what moves')
+    p.add_argument('--unwind', action='store_true', help='with a panic in every place in turn, which is caught')
     p.add_argument('--target', default='', help='for rustc and COMPILER; default: the host')
-    a = p.parse_args(); setup(a); LET_ELSE = a.let_else; LABELS = a.labels; CORE = a.core; BOX = a.box; HALF = a.half
+    a = p.parse_args(); setup(a); LET_ELSE = a.let_else; LABELS = a.labels; CORE = a.core; BOX = a.box; RC = a.rc; HALF = a.half; MACROS = a.macros; UNWIND = a.unwind
     if HALF:
         LET_ELSE = LABELS = CORE = BOX = True; BOXED.append('L'); TYPES += ['L', 'L', 'bool', 'bool']; PARTS['L'] = [('d', 'D'), ('e', 'D')]; READS['L'] = [('d', 'D'), ('e', 'D')]
+    if RC: TYPES += ['Rc<D>', 'Rc<D>', 'Arc<P>']; BOX_HEAD = RC_HEAD + BOX_HEAD
     if BOX:
         TYPES += [f'Box<{t}>' for t in BOXED] + ['Vec<D>', 'Vec<D>']
         for l in (READS, PARTS): l.update({f'Box<{t}>': l[t] for t in BOXED})

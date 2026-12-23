@@ -1,5 +1,6 @@
 //! What the writers of all file formats share: which code and data get into the program, and in which order.
 use crate::{attr::OWN, cg::*, glob::*, util::*};
+use std::sync::atomic::Ordering::Relaxed;
 
 /// A run of consecutive functions compiled by one worker. Offsets are in bytes of its code.
 #[derive(Clone, Copy, Default)]
@@ -77,6 +78,18 @@ pub fn imports<'g>(g: &'g G, ext: &[u32]) -> (Vec<&'g str>, usize) {
     let exit = names.iter().position(|x| *x == "exit").unwrap_or_else(|| { names.push("exit"); names.len() - 1 });
     (names, exit)
 }
+/// Code that a program has if it can panic, and the table behind it. See `Table`.
+pub struct Panics { pub t: crate::places::Table, /** The numbers of `write` and `abort`. */ pub write: usize, pub abort: usize, pub report: u32 }
+impl Panics {
+    pub fn new<C: Gen>(g: &G, cgs: &[C], o: &Order, names: &mut Vec<&str>) -> Option<Panics> {
+        if o.report == NONE { return None; }
+        let t = crate::places::Table::new(g, cgs, &o.all)?;
+        let mut import = |n| names.iter().position(|x| *x == n).unwrap_or_else(|| { names.push(n); names.len() - 1 });
+        Some(Panics { t, write: import("write"), abort: import("abort"), report: o.report })
+    }
+    /// How much room it needs with `code` bytes of code.
+    pub fn size(&self, code: usize) -> usize { (code + self.t.b.len()).next_multiple_of(16) }
+}
 /// The slots of statics from `extern` blocks that code or data refer to, as (object, import), in the order of the references. Puts the names among the imports.
 #[inline]
 pub fn cells<'g, C: Gen>(g: &'g G, cgs: &[C], o: &Order, names: &mut Vec<&'g str>) -> Vec<(usize, usize)> {
@@ -91,7 +104,7 @@ pub fn cells<'g, C: Gen>(g: &'g G, cgs: &[C], o: &Order, names: &mut Vec<&'g str
         out.push((ob as usize, names.iter().position(|x| *x == n).unwrap_or_else(|| { names.push(n); names.len() - 1 })));
     };
     for b in &o.all { for r in &cgs[b.worker as usize].relocs()[b.r0 as usize..b.r1 as usize] { if r.target >> 30 == 1 { add(r.target & 0x3fff_ffff); } } }
-    for i in (g.base.objs as usize..*g.nstr1 as usize).chain(o.lits.iter().copied()) { for r in unsafe { &(*g.objs[i]).relocs } { add(r.1); } }
+    for i in (g.base.objs as usize..*g.nstr1 as usize).chain(o.lits.iter().copied()) { for r in &g.ob(i).relocs { add(r.1); } }
     out
 }
 /// Names that are in every libc, so that nobody need look for whether they are used.
@@ -109,13 +122,14 @@ pub fn live<C: Gen>(g: &G, cgs: &[C], o: &Order, fnpos: &VArr<(u32, u32)>, fnobj
     let code: crate::HashMap<u32, u32> = fnobjs.iter().copied().collect();
     let (mut fns, mut insts, mut objs) = (vec![false; g.fns.len()], vec![false; o.ipos.len()], vec![false; g.objs.len()]);
     let mut todo = g.roots();
+    if o.unw { todo.extend(g.uws.iter().map(|x| RINST | x.load(Relaxed))); }
     while let Some(t) = todo.pop() {
         let x = t & 0x3fff_ffff;
         match t >> 30 {
             1 => {
                 if std::mem::replace(&mut objs[x as usize], true) { continue; }
                 if cells.contains_key(&x) { left.remove(&t); if left.is_empty() { return; } } else if let Some(c) = code.get(&x) { todo.push(*c); }
-                todo.extend(unsafe { &(*g.objs[x as usize]).relocs }.iter().map(|r| 1 << 30 | r.1));
+                todo.extend(g.ob(x as usize).relocs.iter().map(|r| 1 << 30 | r.1));
             }
             2 => {}
             _ => {
@@ -136,6 +150,7 @@ pub fn live<C: Gen>(g: &G, cgs: &[C], o: &Order, fnpos: &VArr<(u32, u32)>, fnobj
                 let l = &cgs[b.worker as usize].relocs()[b.r0 as usize..b.r1 as usize];
                 let l = &l[l.partition_point(|r| r.at < from)..];
                 todo.extend(l.iter().take_while(|r| r.at < to).map(|r| r.target));
+                if o.unw { todo.extend(cgs[b.worker as usize].unw().refs_in(from.max(b.start), to.min(b.end))); }
             }
         }
     }
@@ -145,7 +160,7 @@ pub fn live<C: Gen>(g: &G, cgs: &[C], o: &Order, fnpos: &VArr<(u32, u32)>, fnobj
 }
 /// `all`: the batches and after them the instances that are reachable; `ipos`: the place of each instance there; `lits`: the objects
 /// made for bodies that are reachable.
-pub struct Order { pub all: Vec<Batch>, pub lits: Vec<usize>, pub ipos: Vec<u32>, ext: Ext }
+pub struct Order { /** Objects that stand for code, and it: those of the program, and those of the image that something refers to. */ pub fnobjs: Vec<(u32, u32)>, pub all: Vec<Batch>, pub lits: Vec<usize>, pub ipos: Vec<u32>, ext: Ext, /** `routines::REPORT`, if anything panics. */ pub report: u32, /** Has the program tables for the unwinder? Only if there is anything to do when something panics. */ pub unw: bool, /** Does it call `unwind_::attempt`? */ pub tries: bool }
 /// Which fns from `lo` on are referred to; the imported ones are among them. `far`: the imported ones of other crates, in the order of the references: core has some, for `println!`.
 struct Ext { lo: usize, used: Vec<bool>, far: Vec<u32> }
 impl Ext {
@@ -159,37 +174,80 @@ impl Ext {
 }
 /// Generic instances and string literals were numbered in whatever order the workers met them.
 /// Walks references breadth-first from the ordinary functions: that order is reproducible.
-pub fn order<C: Gen>(g: &G, cgs: &[C], batches: &[Batch], fnpos: &VArr<(u32, u32)>, insts: *const Batch, fnobjs: &[(u32, u32)]) -> Order {
-    let mut ext = Ext::new(g);
-    let mut all = batches.to_vec();
-    let lit = *g.nstr1 as usize;
-    let mut lits: Vec<usize> = vec![];
-    let mut ipos = vec![u32::MAX; g.insts.len()];
-    let mut seen = vec![false; g.objs.len()];
-    // Code that the values of constants point to.
-    let mut add = |t: u32, all: &mut Vec<Batch>| if t & RINST != 0 { let id = (t & (RINST - 1)) as usize; if ipos[id] == u32::MAX { ipos[id] = all.len() as u32; all.push(unsafe { *insts.add(id) }); } } else { ext.note(g, t & (RINST - 1)); };
+/// `miss`: instances of an image that are to be compiled here, see `pre::ALL`: then the result is of no use.
+pub fn order<C: Gen>(g: &G, cgs: &[C], batches: &[Batch], fnpos: &VArr<(u32, u32)>, insts: *const Batch, miss: &mut Vec<u32>) -> Order {
+    let (lit, base) = (*g.nstr1 as usize, g.base.objs as usize);
+    let fnobjs = g.fnobjs.lock().unwrap().0.clone();
+    let own = fnobjs.len();
+    let mut w = Walk { g, insts, miss, base, n: 0, code: fnobjs.iter().copied().collect(), seen: vec![false; g.objs.len()], o: Order { fnobjs, all: batches.to_vec(), lits: vec![], ipos: vec![u32::MAX; g.insts.len()], ext: Ext::new(g), report: NONE, unw: false, tries: false } };
     let mut lates = g.lates.lock().unwrap().clone();
     lates.sort_unstable();
-    for f in lates { add(RINST | fnpos[f as usize].1, &mut all); }
-    for x in fnobjs.iter().filter(|x| (x.0 as usize) < lit) { add(x.1, &mut all); }
-    let code: crate::HashMap<u32, u32> = fnobjs.iter().copied().collect();
-    if *g.has_static { for f in g.far_exports() { if f & OWN != 0 { reach(g, g.consts[(f & !OWN) as usize].obj as usize, lit, &mut seen, &mut lits); } } for o in &lits { if let Some(x) = code.get(&(*o as u32)) { add(*x, &mut all); } } }
+    for f in lates { w.add(RINST | fnpos[f as usize].1); }
+    // Code that the values of constants point to.
+    for i in 0..own { let x = w.o.fnobjs[i]; if (x.0 as usize) < lit { w.add(x.1); } }
+    if *g.has_static { for f in g.far_exports() { if f & OWN != 0 { reach(g, g.consts[(f & !OWN) as usize].obj as usize, lit, &mut w.seen, &mut w.o.lits); } } w.found(); }
+    if base > 1 { for o in base..lit { for r in &g.ob(o).relocs { if (r.1 as usize) < base { reach(g, r.1 as usize, lit, &mut w.seen, &mut w.o.lits); } } } w.found(); }
+    let mut uws = false;
     let mut i = 0;
-    while i < all.len() {
-        let b = all[i];
+    while i < w.o.all.len() {
+        let b = w.o.all[i];
         i += 1;
+        if g.unwind { let u = cgs[b.worker as usize].unw(); w.o.unw |= u.any(&b); for t in u.refs(&b) { w.add(t); } }
         for r in &cgs[b.worker as usize].relocs()[b.r0 as usize..b.r1 as usize] {
-            if r.target >> 30 == 1 { let o = (r.target & 0x3fff_ffff) as usize; if o >= lit { let n = lits.len(); reach(g, o, lit, &mut seen, &mut lits); if !code.is_empty() { for o in &lits[n..] { if let Some(x) = code.get(&(*o as u32)) { add(*x, &mut all); } } } } }
-            else if r.target >> 30 != 2 { add(r.target, &mut all); }
+            if r.target >> 30 == 1 { let o = (r.target & 0x3fff_ffff) as usize; if (o >= lit || o < base) && !w.seen[o] { reach(g, o, lit, &mut w.seen, &mut w.o.lits); w.found(); } }
+            else if r.target >> 30 != 2 { w.add(r.target); }
+            else if !w.o.tries && r.target == RPANIC | 2 && g.unwinds { w.o.tries = true; w.o.unw |= g.unwind; }
+            else if w.o.report == NONE { let r = g.report.load(Relaxed); if r != NONE { w.o.report = RINST | r; w.add(RINST | r); } }
+        }
+        if w.o.unw && !uws { uws = true; for x in &g.uws { w.add(RINST | x.load(Relaxed)); } }
+    }
+    w.o
+}
+struct Walk<'g> { g: &'g G, insts: *const Batch, miss: &'g mut Vec<u32>, /** Objects below it are of an image. */ base: usize, /** So many of `lits` are done. */ n: usize, code: crate::HashMap<u32, u32>, seen: Vec<bool>, o: Order }
+impl Walk<'_> {
+    /// Most are known by now, or are ordinary fns of the program.
+    #[inline]
+    fn add(&mut self, t: u32) {
+        if t & RINST != 0 { if self.o.ipos[(t & (RINST - 1)) as usize] != u32::MAX { return; } } else if t & (RINST - 1) >= self.g.base.fns { return self.o.ext.note(self.g, t & (RINST - 1)); }
+        self.add1(t);
+    }
+    #[inline(never)]
+    fn add1(&mut self, t: u32) {
+        let g = self.g;
+        if t & RINST != 0 {
+            let id = (t & (RINST - 1)) as usize;
+            let i = if id < g.base.insts as usize && g.unfit(id as u32) { match g.again_of(id as u32) { Some(i) => i as usize, None => { self.miss.push(id as u32); return; } } } else { id };
+            if self.o.ipos[i] == u32::MAX { self.o.ipos[i] = self.o.all.len() as u32; self.o.all.push(unsafe { *self.insts.add(i) }); }
+            self.o.ipos[id] = self.o.ipos[i];
+        } else {
+            // What the image declares may be in this program.
+            let t = t & (RINST - 1);
+            let f = &g.fns[t as usize];
+            self.o.ext.note(g, if t < g.base.fns && f.body == 0 && f.import & OWN != 0 { f.import & !OWN } else { t });
         }
     }
-    Order { all, lits, ipos, ext }
+    /// The code behind what is new in `lits`.
+    fn found(&mut self) {
+        let g = self.g;
+        while self.n < self.o.lits.len() {
+            let o = self.o.lits[self.n];
+            self.n += 1;
+            if o >= self.base { if !self.code.is_empty() { if let Some(x) = self.code.get(&(o as u32)) { self.add(*x); } } continue; }
+            let x = g.old_code(o);
+            if x != NONE { self.o.fnobjs.push((o as u32, x)); self.add(x); }
+            let c = g.ob(o).own;
+            if c != NONE && g.consts[c as usize].import != 0 {
+                if g.consts[c as usize].import & OWN != 0 { fail(g.consts[c as usize].tok, "unsupported: a static that the library declares"); }
+                g.cells.lock().unwrap().push((o as u32, c));
+            }
+        }
+    }
 }
-/// Lists object `o`, made while bodies were compiled, and all it points to.
+/// Lists object `o`, made while bodies were compiled or in an image, and all it points to.
 fn reach(g: &G, o: usize, lit: usize, seen: &mut [bool], lits: &mut Vec<usize>) {
-    if o < lit || seen[o] { return; }
+    if o < lit && o >= g.base.objs as usize || seen[o] { return; }
     seen[o] = true; lits.push(o);
-    for r in unsafe { &(*g.objs[o]).relocs } { reach(g, r.1 as usize, lit, seen, lits); }
+    for r in &g.ob(o).relocs { reach(g, r.1 as usize, lit, seen, lits); }
 }
 /// Objects backing `static`s must stay writable/addressable in data.
 pub fn g_static(g: &G, i: usize) -> bool { i >= *g.nstr0 as usize && i < *g.nstr1 as usize }
@@ -220,7 +278,7 @@ pub fn place(g: &G, o: Order, fnobjs: &[(u32, u32)], fnpos: &VArr<(u32, u32)>, s
     at += s.extra;
     // Objects: pointer-free, immutable byte strings go to text, the rest to data.
     let mut oaddr = vec![0u64; g.objs.len()];
-    let ob = |i: usize| unsafe { &*g.objs[i] };
+    let ob = |i: usize| g.ob(i);
     let cstart = at;
     for x in fnobjs.iter() { if x.1 & RINST == 0 || ipos[(x.1 & (RINST - 1)) as usize] != u32::MAX { oaddr[x.0 as usize] = code_at(g, &batches, &bases, &ipos, fnpos, extra, s.stub, x.1) as u64; } }
     for i in first..lit { let o = ob(i); if o.align == 1 && o.relocs.is_empty() && !g_static(g, i) { oaddr[i] = at as u64; at += o.bytes.len(); } }
@@ -235,6 +293,6 @@ pub fn place(g: &G, o: Order, fnobjs: &[(u32, u32)], fnpos: &VArr<(u32, u32)>, s
     for &i in &lits { let o = ob(i); if oaddr[i] == 0 && (o.align != 1 || !o.relocs.is_empty() || o.var) { if o.var && zero(o) { zeros.push(i); continue; } dat = a(dat, o.align.max(8) as usize); oaddr[i] = dat as u64; dat += o.bytes.len(); } }
     let dend = a(dat, s.page);
     let mut vend = dend;
-    for &i in &zeros { vend = a(vend, 16); oaddr[i] = vend as u64; vend += ob(i).bytes.len(); }
+    for &i in &zeros { vend = a(vend, ob(i).align.max(16) as usize); oaddr[i] = vend as u64; vend += ob(i).bytes.len(); }
     Place { bases, ipos, extra, cstart, at, text, dat, dend, vend: a(vend, s.page), oaddr, batches }
 }

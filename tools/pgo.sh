@@ -49,12 +49,13 @@ real_cd   --profile real --closures --drop --lines 6000 --seed 9202
 ma_k1     --profile macros --lines 2000 --uses 1 --seed 9300
 ma_k8     --profile macros --lines 3000 --uses 8 --seed 9301
 real_m    --profile real --closures --drop --macros --lines 6000 --seed 9302
+modern    --profile modern --lines 6000 --seed 9400
 P
 }                                        # one minigen program per line: name, options. Seeds are consecutive from --seed, unless given (closures with seed 9017 do not compile).
 RUNS="1-O 1 4"                           # thread counts, one training run each; -O: with optimisations
 # ---
 
-if [ -n "$id" ]; then cd "$R"; { cat tools/pgo.sh; for d in $TESTS; do find tests/$d -name '*.rs' | sort | xargs cat; done; cat tools/gen/Cargo.* tools/gen/src/*.rs; rustc -vV; } | git hash-object --stdin | cut -c1-8; exit; fi
+if [ -n "$id" ]; then cd "$R"; { cat tools/pgo.sh; for d in $TESTS; do find tests/$d -name '*.rs' | sort | xargs cat; done; cat tools/gen/Cargo.* tools/gen/src/*.rs tools/gen/src/modern/*; rustc -vV; } | git hash-object --stdin | cut -c1-8; exit; fi
 names=() all=" " # tests as directory/name, minigen programs as minigen/name
 for d in $TESTS; do n=0; for f in "$R"/tests/$d/*.rs "$R"/tests/$d/*/main.rs; do [ -f "$f" ] || continue; f=${f#"$R"/tests/}; all="$all${f%.rs} "; n=1; done; [ $n = 1 ] || die "no programs in tests/$d"; done
 while read -r n _; do all="${all}minigen/$n "; done < <(programs)
@@ -151,7 +152,8 @@ mv "$out/new.profdata" "$prof"
 nf=$("$pd" show "$prof" | sed -n 's/^Total functions: //p'); [ "${nf:-0}" -gt 100 ] || die "the merged profile covers only ${nf:-0} functions"
 lap merge
 opt=(); [ -n "$release" ] || opt=(-Clto=off)
-stage use "-Cprofile-use=$prof" -Cllvm-args=-disable-vp=true -Cllvm-args=-pgo-warn-missing-function ${opt[@]+"${opt[@]}"}
+# The compiler waits for instructions more than for anything else: this order of blocks makes for 8% fewer misses of the instruction cache and 2.5% less time (EXPERIMENTS.md, 42).
+stage use "-Cprofile-use=$prof" -Cllvm-args=-disable-vp=true -Cllvm-args=-enable-ext-tsp-block-placement -Cllvm-args=-pgo-warn-missing-function ${opt[@]+"${opt[@]}"}
 # LLVM reports a function whose profile is stale or missing. A few unexecuted ones that stage 1 inlined away are normal.
 # The build script gets the same flags.
 grep -E '^warning: .*(profil|hash mismatch|prof data)' "$out/use.log" | grep -v build_script > "$out/warn.log" || true

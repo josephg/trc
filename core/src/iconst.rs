@@ -370,7 +370,7 @@ impl Fx<'_> {
                     self.targs.clear(); self.tq.clear();
                     return (c.ty != 0 && (!self.nd(c.ty) && !g.cells(c.ty) || c.np == 0 && !c.scalar && c.holds == 0)).then_some(q);
                 }
-                let td = if u & 63 == k::LC && !self.nostruct { self.unalias(td) } else { 0 };
+                let (td, vd) = if u & 63 == k::LC && !self.nostruct { (self.unalias(td), braced(td, vd)) } else { (0, vd) };
                 let own = self.pty;
                 self.pt = t::NEVER;
                 let adt = match dk(vd) {
@@ -387,6 +387,8 @@ impl Fx<'_> {
                         return Some(q + 2);
                     }
                     d::VARIANT => g.variants[di(vd)].adt,
+                    // A unit struct may have a `Fn` trait.
+                    d::CTOR if u & 63 == k::LP && g.adts[di(vd)].kind == 2 => return None,
                     d::CTOR => di(vd) as u32,
                     // What an opaque type stands for is not known to constants.
                     d::FN if u & 63 != k::LP => return (g.fns[di(vd)].opaques == 0).then_some(q),
@@ -463,10 +465,12 @@ impl Fx<'_> {
         (self.block_start, self.last_call, self.last_side, self.dead, self.div, self.nostruct, (self.cmode, self.kctx), self.holes, self.cold, self.cmut) = flow;
         self.unal.truncate(up.5);
         (self.incl, self.fast, self.vbase, self.dr, self.d) = (up.0, up.1, up.2, up.3, up.4);
-        if over && !self.dead { self.raw(op::TRAP, 0, 0, 0, 0); self.dead = true; }
+        if over && !self.dead { self.raw(op::TRAP, 0, 0, 0, 0); self.tell(pn::EXPLICIT); self.dead = true; }
+        // A part of a constant keeps its place in it, and with that the alignment of the whole.
+        if let Some((p, o)) = self.within.take() { if body.insts.iter().all(|i| !matches!(i.op, op::CALL | op::TRAP)) && !over { self.pool.push(body); return E::new(ty, L(p, o)); } }
         if let Some(v) = plain { self.pool.push(body); return E::new(ty, S(self.imm(v))); }
         let np = self.psc.len() as u32;
-        let c = g.consts.extend(&[Konst { name: if one { s::REF } else { s::UNDERSCORE }, module: self.module, self_ty: NONE, tok: tk, ty: NONE, state: 1, kind: 0, unsaf: false, val: 0, obj: 0, scalar: false, holds: 0, import: 0, igt: 0, tr: 0, np, b0: 0, nb: 0, vis: 0 }]);
+        let c = g.new_const(Konst { name: if one { s::REF } else { s::UNDERSCORE }, module: self.module, self_ty: NONE, tok: tk, ty: NONE, state: 1, kind: 0, unsaf: false, val: 0, obj: 0, scalar: false, holds: 0, import: 0, igt: 0, tr: 0, np, b0: 0, nb: 0, vis: 0 });
         self.iconsts.push(IConst { c, ty, tok: tk, body, off, cmut });
         let l: Vec<Ty> = (0..np).map(|i| t::PARAM0 + i).collect();
         let a = self.intern_tuple(&l);

@@ -89,6 +89,8 @@ pub struct Syms {
     pub strict: bool,
     /// Edition 2015: `async`, `await` and `try` are no keywords.
     pub e15: bool,
+    /// For each 64 bytes of source what tells which token is where, see `lex1`.
+    pub blocks: *mut u32,
 }
 #[repr(C, align(16))]
 struct Slot {
@@ -134,7 +136,7 @@ impl Syms {
     pub fn new(src_len: usize, old: usize) -> Self {
         // Large files have a name per 500 bytes and more, those of 1 MB one per 400, small ones written by hand one per 130. Room
         // to spare costs a few page faults, too little a second probe for some names.
-        let t = Syms { tabs: Self::levels((src_len / 400).max(4096).next_power_of_two()), next: Alone(AtomicU32::new(0)), names: VArr::new(old + src_len + PRE.len() + 2 + FRESH), old: vec![], marks: std::ptr::null(), drops: Default::default(), macs: false.into(), raws: false.into(), rules: false.into(), room: std::ptr::null(), text: 0, end: 0, strict: true, e15: false };
+        let t = Syms { tabs: Self::levels((src_len / 400).max(4096).next_power_of_two()), next: Alone(AtomicU32::new(0)), names: VArr::new(old + src_len + PRE.len() + 2 + FRESH), old: vec![], marks: std::ptr::null(), drops: Default::default(), macs: false.into(), raws: false.into(), rules: false.into(), room: std::ptr::null(), text: 0, end: 0, strict: true, e15: false, blocks: std::ptr::null_mut() };
         t
     }
     pub fn text_at(&mut self, room: *const std::sync::atomic::AtomicUsize, src: &[u8], strict: bool) { (self.room, self.text, self.end, self.strict) = (room, src.as_ptr() as usize, src.len(), strict); }
@@ -215,8 +217,9 @@ impl Syms {
     /// Does the name occur in this crate? Without a library below, all names of `PRE` do.
     pub fn occurs(&self, n: &str) -> bool { self.here(Self::key(n)).is_some() }
     fn key(n: &str) -> u64 { let mut b = [0u8; 40]; b[..n.len()].copy_from_slice(n.as_bytes()); key_of(&b, 0, n.len()) }
+    /// Another thread may be entering it: its number comes after the key.
     fn here(&self, key: u64) -> Option<u32> {
-        self.tabs.iter().find_map(|(t, mask)| { let h = home(key) & mask; (h..h + WIN).find_map(|i| { let s = unsafe { &*t.add(i as usize) }; (s.key.load(Acquire) == key).then(|| s.id.load(Acquire) - 1) }) })
+        self.tabs.iter().find_map(|(t, mask)| { let h = home(key) & mask; (h..h + WIN).find_map(|i| { let s = unsafe { &*t.add(i as usize) }; (s.key.load(Acquire) == key).then(|| loop { let id = s.id.load(Acquire); if id != 0 { return id - 1; } std::hint::spin_loop(); }) }) })
     }
     #[cold]
     #[inline(never)]
@@ -249,6 +252,8 @@ pub fn key_of(b: &[u8], p: usize, n: usize) -> u64 {
 }
 
 #[rustfmt::skip]
+/// May names go on with it?
+pub fn word(c: u8) -> bool { CLASS[c as usize] & 1 != 0 }
 static CLASS: [u8; 256] = { // 1 ident-continue, 2 ident-start, 4 digit, 8 whitespace
     let mut t = [0u8; 256]; let mut i = 0;
     while i < 256 { let c = i as u8;
@@ -348,6 +353,65 @@ pub fn lex(src: &[u8], begin: usize, end: usize, out: *mut u32, syms: &Syms, pos
     if syms.e15 { if let Ok(n) = r { unkey(unsafe { std::slice::from_raw_parts_mut(out, n) }, syms); } }
     r
 }
+/// Where the token is that comes `n` after the one at `p`, if there is nothing but names, punctuation, and simple numbers and strings in between: what `lex` says, only sooner.
+/// `line`: the number of the line and where it begins.
+pub fn nth(src: &[u8], p: usize, mut n: u32, line: &mut (u32, usize)) -> Option<usize> {
+    let at = |i: usize| unsafe { *src.get_unchecked(i) }; // behind the last token are 128 NUL bytes, and those end it
+    let (mut base, mut prev, mut skip) = (p, 0, 0);
+    loop {
+        let (id, ws, nl) = classify(unsafe { src.as_ptr().add(base) });
+        let mut start = !ws & !(id & (id << 1 | prev)) & !0 << skip;
+        prev = id >> 63; skip = 0;
+        let mut next = base + 64;
+        // A line that begins in here before bit `to`.
+        let mut lines = |to: u32| { let m = nl & ((1u64 << (to & 63)).wrapping_sub(1) | (to > 63) as u64 * !0); if m != 0 { *line = (line.0 + m.count_ones(), base + 64 - m.leading_zeros() as usize); } };
+        while start != 0 {
+            let off = start.trailing_zeros() as usize;
+            let p = base + off;
+            let (c, d) = (at(p), at(p + 1));
+            if n == 0 { if c == b'/' && (c == d || d == b'*') || c > 127 || c == 0 { return None; } lines(off as u32); return Some(p); }
+            n -= 1;
+            start &= start - 1;
+            if id >> off & 1 != 0 {
+                let mut e = p + (!(id >> off)).trailing_zeros() as usize;
+                if e >= base + 64 { e = base + 64; while CLASS[at(e) as usize] & 1 != 0 { e += 1; } }
+                if matches!(at(e), b'"' | b'\'' | b'#' | 128..) || c <= b'9' && matches!(at(e), b'.' | b'+' | b'-') { return None; }
+                continue;
+            }
+            let t = if c < 128 { PUNCT[c as usize] } else { return None };
+            let e = p + if t[0] == 0 { match c {
+                b'(' | b')' | b'[' | b']' | b'{' | b'}' | b'#' | b'$' | b'?' | b'~' => 1,
+                b'!' | b'/' if d != b'*' && (c, d) != (b'/', b'/') || c == b'!' => 1 + (d == b'=') as usize,
+                // Most strings are short and simple.
+                b'"' => { let mut e = p + 1; while at(e) != b'"' { if matches!(at(e), b'\\' | b'\n' | 0) { return None; } e += 1; } e += 1; if CLASS[at(e) as usize] & 1 != 0 || at(e) > 127 { return None; } e - p }
+                _ => return None,
+            } } else { { if d == b'=' && t[1] != 0 { 2 } else if d == c && t[2] != 0 { 2 + (at(p + 2) == b'=' && matches!(c, b'<' | b'>' | b'.')) as usize } else if d == b'>' && (c == b'-' || c == b'=') { 2 } else { 1 } } };
+            if e == p + 1 { continue; }
+            if e - base < 64 { start &= !0 << (e - base); } else { (next, prev) = (e, 0); break; }
+        }
+        lines(64);
+        base = next;
+    }
+}
+/// Where the last line up to `p` begins, but not before `s`; and how many end in the at most 128 bytes from `from` on to `p`.
+pub fn line_at(src: &[u8], s: usize, from: usize, p: usize) -> (usize, u32) {
+    let nl = |i: usize| classify(unsafe { src.as_ptr().add(i) }).2;
+    let up_to = |i: usize, n: usize| { let m = nl(i); if n > 63 { m } else { m & ((1 << n) - 1) } };
+    let n = up_to(from, p - from).count_ones() + if p - from > 64 { up_to(from + 64, p - from - 64).count_ones() } else { 0 };
+    let mut e = p;
+    while e >= s + 64 { let m = nl(e - 64); if m != 0 { return (e - m.leading_zeros() as usize, n); } e -= 64; }
+    (src[s..e].iter().rposition(|c| *c == b'\n').map_or(s, |a| s + a + 1), n)
+}
+/// How many lines end before each 128 bytes of `src[s..e]`, and in all of it.
+pub fn ends(src: &[u8], s: usize, e: usize) -> Vec<u32> {
+    let mut o = Vec::with_capacity((e - s) / 128 + 2);
+    let nl = |i: usize| classify(unsafe { src.as_ptr().add(i) }).2;
+    let (mut n, mut p) = (0, s);
+    while p + 128 <= e { o.push(n); n += nl(p).count_ones() + nl(p + 64).count_ones(); p += 128; }
+    if p < e { o.push(n); n += src[p..e].iter().filter(|c| **c == b'\n').count() as u32; }
+    o.push(n);
+    o
+}
 /// See `Syms::e15`.
 fn unkey(l: &mut [u32], syms: &Syms) {
     for i in 0..l.len() {
@@ -382,16 +446,21 @@ fn lex1<const POS: bool>(src: &[u8], begin: usize, end: usize, out: *mut u32, sy
         let m = if usual { NONE } else { doc(src, begin, ($s, $s + 3, e), out, n, if !inside { None } else { Some(if POS { 128 } else { 0 }) }, &open, syms)? }; if m == NONE { about = (n, $s); } else { if POS { if let Some(v) = &mut pos { v.extend((0..m).map(|_| $s as u32)); } } n += m; } }}; }
     let mut base = begin;
     let mut b;
-    // Loads the block at `base`; `$from` is the first position that still counts.
-    macro_rules! block { ($from:expr) => {{
+    // Notes for `G::offset` how many tokens are before the block at `base`, but for the first one, and above that where in it the next can start. Blocks within
+    // comments and literals have 0. Two stretches of source never have the same word.
+    let marks = if POS { std::ptr::null_mut() } else { syms.blocks };
+    macro_rules! mark { ($from:expr) => { mark!($from, 0) }; ($from:expr, $more:expr) => { if !marks.is_null() && base != begin && base < end { unsafe { *marks.add(base >> 6) = (n + $more) as u32 | (($from).max(base) - base << 26) as u32; } } }; }
+    // Loads the block at `base`; `$from` is the first position that still counts, before which so many tokens end that are not there yet.
+    macro_rules! block { ($from:expr) => { block!($from, 0) }; ($from:expr, $more:expr) => {{
         let (id, ws, nl) = classify(unsafe { src.as_ptr().add(base) });
         let prev = base > begin && CLASS[at!(base - 1) as usize] & 1 != 0;
         b = Bits { id, start: !ws & !(id & (id << 1 | prev as u64)), nl };
+        mark!($from, $more);
         if $from > base { b.start &= !0 << ($from - base); }
         if end < base + 64 { b.start &= if end > base { !(!0 << (end - base)) } else { 0 }; }
     }}; }
     // Continues after a token that ended at `$e`, which may lie blocks ahead.
-    macro_rules! seek { ($e:expr) => {{ let e = $e; if e - base < 64 { b.start &= !0 << (e - base); } else { base += (e - base) & !63; block!(e); } }}; }
+    macro_rules! seek { ($e:expr) => { seek!($e, 0) }; ($e:expr, $more:expr) => {{ let e = $e; if e - base < 64 { b.start &= !0 << (e - base); } else { base += (e - base) & !63; block!(e, $more); } }}; }
     block!(begin);
     let mut tail = begin;
     loop {
@@ -404,7 +473,7 @@ fn lex1<const POS: bool>(src: &[u8], begin: usize, end: usize, out: *mut u32, sy
             // Identifier, keyword or number: the run ends at the next clear bit.
             b.start &= b.start - 1;
             let mut len = (!(b.id >> off)).trailing_zeros() as usize;
-            if off + len >= 64 { let mut e = st + len; while CLASS[at!(e) as usize] & 1 != 0 { e += 1; } len = e - st; seek!(e); }
+            if off + len >= 64 { let mut e = st + len; while CLASS[at!(e) as usize] & 1 != 0 { e += 1; } len = e - st; seek!(e, 1); }
             let e = st + len;
             tail = e;
             if c > b'9' {
@@ -425,7 +494,10 @@ fn lex1<const POS: bool>(src: &[u8], begin: usize, end: usize, out: *mut u32, sy
                 if p == e && len < 8 && (c != b'0' || len == 1) && !(at!(e) == b'.' && fraction(at!(e + 1))) { push!(tok(k::INT, v as u32), st); continue; }
                 let (f, kind) = number(src, st)?;
                 push!(tok(kind, syms.intern(key_of(src, st, f - st), st as u32)), st);
+                // `e` can be within the number.
+                if off + len >= 64 && !marks.is_null() { unsafe { *marks.add(base >> 6) = 0; } }
                 if f != e { tail = f; seek!(f); }
+                if off + len >= 64 { mark!(f); }
             }
             continue;
         }
@@ -454,7 +526,7 @@ fn lex1<const POS: bool>(src: &[u8], begin: usize, end: usize, out: *mut u32, sy
                 let m = b.nl & !0 << off;
                 if m != 0 { let q = m.trailing_zeros(); tail = base + q as usize; b.start &= !0 << q; }
                 else { loop { base += 64; if base >= end { tail = end; b.start = 0; break; } let (_, _, nl) = classify(unsafe { src.as_ptr().add(base) }); if nl != 0 { tail = base + nl.trailing_zeros() as usize; block!(tail); break; } } }
-                if is_doc { doc!(st, tail - (at!(tail) == b'\n' && at!(tail - 1) == b'\r') as usize); }
+                if is_doc { doc!(st, tail - (at!(tail) == b'\n' && at!(tail - 1) == b'\r') as usize); mark!(tail); }
             }
             b'/' if d == b'*' => {
                 let (mut depth, mut p) = (1, st + 2);
@@ -514,7 +586,7 @@ fn lex1<const POS: bool>(src: &[u8], begin: usize, end: usize, out: *mut u32, sy
                         tail = e; seek!(e);
                         continue;
                     } }
-                    if c == b'!' { if d == b'=' { two!(k::NE) } else { if n > 0 && unsafe { *out.add(n - 1) } & 63 == k::IDENT && !(open.len() > mac.0 as usize && open[mac.0 as usize] - mac.1 < 3) { mac = (open.len() as u32, n as u32); } bang(out, n, syms, if POS { None } else { Some((src, st)) }, loose.is_some() || !open.is_empty()); push!(k::BANG, st) } } else if c == b'#' { push!(k::HASH, st) } else { push!(odd_tok(c, st)?, st) }
+                    if c == b'!' { if d == b'=' { two!(k::NE) } else { if n > 0 && unsafe { *out.add(n - 1) } & 63 == k::IDENT && !(open.len() > mac.0 as usize && open[mac.0 as usize] - mac.1 < 3) { mac = (open.len() as u32, n as u32); } bang(out, n, syms, loose.is_some() || !open.is_empty()); push!(k::BANG, st) } } else if c == b'#' { push!(k::HASH, st) } else { push!(odd_tok(c, st)?, st) }
                     continue;
                 }
                 if d == b'=' && t[1] != 0 { two!(t[1]) }
@@ -537,22 +609,16 @@ fn lex1<const POS: bool>(src: &[u8], begin: usize, end: usize, out: *mut u32, sy
     Ok(n)
 }
 
-/// Notes that the last token is directly before a `!`, and as its `side` word where it starts (+ 1): `line!` wants to know.
+/// Notes that the last token is directly before a `!`.
 #[cold]
 #[inline(never)]
-fn bang(out: *mut u32, n: usize, syms: &Syms, at: Option<(&[u8], usize)>, inside: bool) {
+fn bang(out: *mut u32, n: usize, syms: &Syms, inside: bool) {
     if n == 0 { return; }
     let t = unsafe { &mut *out.add(n - 1) };
     if *t & 63 != k::IDENT { return; }
     *t += k::MACID - k::IDENT;
     if inside && *t >> 6 == s::MACRO_RULES { syms.rules.store(true, Relaxed); }
     if !syms.macs.load(Relaxed) { syms.macs.store(true, Relaxed); }
-    let Some((src, mut p)) = at else { return };
-    while p > 0 && src[p - 1].is_ascii_whitespace() { p -= 1; }
-    let e = p;
-    while p > 0 && CLASS[src[p - 1] as usize] & 1 != 0 { p -= 1; }
-    // Not known if there is a comment in between.
-    if p != e { unsafe { *out.add(n - 1 + XMAX) = p as u32 + 1; } }
 }
 /// The token for a character that only macros use.
 #[cold]

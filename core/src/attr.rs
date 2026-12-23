@@ -44,6 +44,10 @@ marks! {
 // Those that share a bit, each with one that something else than its own kind of item has.
 /// Before a macro: with `local_inner_macros`.
 pub const LOCAL_INNER: u32 = MARK;
+/// `#![no_implicit_prelude]`.
+pub const BARE: u32 = GALLOC;
+/// Before a fn: `#[track_caller]`.
+pub const TRACK: u32 = ALWAYS;
 /// Before a fn: `#[inline]`.
 pub const HINT: u32 = INERT;
 /// Before a fn: `#[inline(never)]` or `#[cold]`.
@@ -56,9 +60,9 @@ pub const OPEN: u8 = 1 << 7;
 const IGNORED: &[&str] = &["allow_internal_unsafe", "allow_internal_unstable", "automatically_derived", "collapse_debuginfo", "coverage", "debugger_visualizer", "deprecated", "forbid",
     "fundamental", "ignore", "must_not_suspend", "no_builtins", "no_link", "no_std", "non_exhaustive", "optimize", "pattern_complexity_limit", "move_size_limit", "must_use", "rustc_const_stable",
     "rustc_const_unstable", "sanitize",
-    "should_panic", "stable", "target_feature", "track_caller", "type_length_limit", "unstable", "unstable_feature_bound", "used", "windows_subsystem"];
+    "should_panic", "stable", "target_feature", "type_length_limit", "unstable", "unstable_feature_bound", "used", "windows_subsystem"];
 /// Those of them that need a feature, by its bit in `mac::FEATS`.
-const GATED: &[(&str, u32)] = &[("allow_internal_unsafe", AIUNSAFE), ("allow_internal_unstable", AIUNSTABLE), ("coverage", COVERAGE), ("fundamental", FUNDAMENTAL), ("move_size_limit", MOVELIMIT), ("must_not_suspend", SUSPEND),
+const GATED: &[(&str, u64)] = &[("allow_internal_unsafe", AIUNSAFE), ("allow_internal_unstable", AIUNSTABLE), ("coverage", COVERAGE), ("fundamental", FUNDAMENTAL), ("move_size_limit", MOVELIMIT), ("must_not_suspend", SUSPEND),
     ("pattern_complexity_limit", RUSTC), ("sanitize", SANITIZE), ("stable", STAGED), ("unstable", STAGED), ("unstable_feature_bound", STAGED), ("rustc_const_stable", STAGED), ("rustc_const_unstable", STAGED)];
 /// The same with `rustc_` before it: for messages, lints, stability, constants, and what may be implemented where. `splat`: only the calls that need it are rejected.
 const RUSTC_IGNORED: &[&str] = &["allow_const_fn_unstable", "allow_incoherent_impl", "allowed_through_unstable_modules", "as_ptr", "assert_variance", "clean", "coherence_is_core", "coinductive",
@@ -68,7 +72,7 @@ const RUSTC_IGNORED: &[&str] = &["allow_const_fn_unstable", "allow_incoherent_im
     "splat", "trivial_field_reads"];
 /// Others that rustc has, but for most of its own (`rustc_..`).
 const KNOWN: &[&str] = &["alloc_error_handler", "cfg_accessible", "cfg_eval", "cfi_encoding", "coroutine", "custom_mir", "define_opaque", "derive_const", "ffi_const", "ffi_pure", "instruction_set", "patchable_function_entry", "lang", "link_ordinal", "link_section",
-    "linkage", "loop_match", "const_continue", "marker", "may_dangle", "naked", "needs_allocator", "needs_panic_runtime", "no_core", "no_implicit_prelude", "no_main", "panic_handler", "panic_runtime", "pin_v2", "prelude_import", "proc_macro",
+    "linkage", "loop_match", "const_continue", "marker", "may_dangle", "naked", "needs_allocator", "needs_panic_runtime", "no_core", "no_main", "panic_handler", "panic_runtime", "pin_v2", "prelude_import", "proc_macro",
     "proc_macro_attribute", "proc_macro_derive", "profiler_runtime", "reexport_test_harness_main", "register_tool", "register_attribute_tool", "register_lint_tool", "test_runner", "thread_local", "compiler_builtins"];
 /// Features that change what a program means without another syntax. All others are accepted: where they matter, what they allow is an error.
 const FEATURES: &[&str] = &["never_type_fallback", "no_core", "ref_pat_eat_one_layer_2024", "ref_pat_eat_one_layer_2024_structural"];
@@ -100,10 +104,12 @@ pub fn other(g: &G, p: u32, end: u32, r: &mut u32) {
     }
     form(g, p, end, n);
     match n {
+        "test" | "ignore" | "should_panic" if *g.testing => g.tests.lock().unwrap().push((p, match n { "test" => 0, "ignore" => 1, _ => 2 })),
         // Without `--test` these fns do not exist.
         "test" | "bench" | "test_case" => *r |= OFF,
         "no_mangle" | "export_name" | "link_name" => { if n != "no_mangle" && str_bytes(g.lit(value(g, p, end)), 0).contains(&0) { fail(p, format!("`{n}` may not contain null characters")); } *r |= SYMBOL; }
         "rustc_intrinsic" => *r |= INTR,
+        "track_caller" => *r |= TRACK,
         "global_allocator" => *r |= GALLOC,
         "rustc_builtin_macro" => { g.needs(p, crate::mac::RUSTC); *r |= BUILTIN; }
         "default" if *r & HELPER != 0 => { if p + 1 != end { fail(p, "`#[default]` attribute does not accept a value"); } if *r & DEFAULT != 0 { fail(p, "multiple `#[default]` attributes"); } *r |= DEFAULT; }
@@ -112,6 +118,7 @@ pub fn other(g: &G, p: u32, end: u32, r: &mut u32) {
         "rustc_allow_lifetime_dependent_specialization" | "rustc_unsafe_specialization_marker" => { g.needs(p, crate::mac::RUSTC); *r |= MARK; }
         "rustc_drops_only_contents" if g.core.1 == u32::MAX => *r |= INERT,
         "non_exhaustive" => *r |= INERT,
+        "no_implicit_prelude" => { if p + 1 != end { malformed(g, p, end); } g.mac.feats.fetch_or(crate::mac::BARE, Relaxed); *r |= crate::collect::BARE; }
         "link" => link(g, p, end),
         // `opts` has read them.
         "crate_type" | "crate_name" => { value(g, p, end); }
@@ -384,7 +391,6 @@ pub fn repr(g: &G, p: u32, end: u32, a: &Adt) -> u32 {
     if rust && r & !(ALIGNED | PACKED | 7) != 0 { fail(p, "conflicting representation hints"); }
     if en && any && a.nvariants == 0 { fail(p, "an enum without variants cannot have this representation"); }
     if en && r & TRANSPARENT != 0 && a.nvariants != 1 { fail(a.tok, format!("transparent enum needs exactly one variant, but has {}", a.nvariants)); }
-    if en && r & TRANSPARENT != 0 { fail(p, "unsupported: `repr(transparent)` on an enum"); }
     if r & PACKED != 0 { g.packed.store(true, Relaxed); }
     r
 }
@@ -459,7 +465,7 @@ impl G {
         if self.short != 0 { for x in l.iter() { if x.0 & OWN == 0 { self.fns.at(x.0 as usize).inl |= crate::inline::OUT; } } }
         let mut names = std::collections::HashMap::new();
         for &(f, lit) in l.iter() {
-            if lit == ALLOCATOR { if self.galloc.swap(f & !OWN, Relaxed) != 0 { fail(self.consts[(f & !OWN) as usize].tok - 1, "cannot define multiple global allocators"); } continue; }
+            if lit == ALLOCATOR { if self.galloc.swap(f & !OWN, Relaxed) != 0 { fail(self.consts[(f & !OWN) as usize].tok - 1, "cannot define multiple global allocators"); } self.old.mask.fetch_or(crate::pre::GALLOC, Relaxed); continue; }
             if f & OWN != 0 {
                 let x = self.consts.at((f & !OWN) as usize);
                 if x.import != 0 { x.import = lit | LINK; continue; }
@@ -478,15 +484,78 @@ impl G {
             let Some(&f) = names.get(self.link_name(x)) else { continue };
             if f & OWN != 0 { fail(x.sig, "unsupported: this names a static of the program"); }
             if self.fns[f as usize].cabi != x.cabi { fail(x.sig, "unsupported: this names a fn of the program that has another ABI"); }
-            self.fns.at(i).import = f | OWN;
+            let old = std::mem::replace(&mut self.fns.at(i).import, f | OWN);
+            // Its code is not there yet.
+            if old != f | OWN && i < self.base.fns as usize && f < self.base.fns { self.old.mask.fetch_or(crate::pre::ALL, Relaxed); }
         }
         for i in 0..self.consts.len() {
             let x = self.consts.at(i);
             if x.import == 0 { continue; }
             let Some(&f) = names.get(self.link_name_of(x)) else { continue };
             if f & OWN == 0 { fail(x.tok - 1, "unsupported: this names a fn of the program"); }
-            x.import = f;
+            if std::mem::replace(&mut x.import, f) != f && i < self.base.consts as usize { self.old.mask.fetch_or(crate::pre::ALL, Relaxed); }
         }
         true
     }
+}
+
+/// Where the parameters are of the fn behind the attribute at `p`.
+fn fn_behind(g: &G, mut p: u32) -> Option<u32> {
+    // Out of a `cfg_attr`: to the end of the attribute.
+    loop { match g.tok(p) & 63 { k::RB => break, k::EOF | k::SEMI => return None, k::LP | k::LB | k::LC | k::NTO => p += g.tok(p) >> 6, _ => {} } p += 1; }
+    p += 1;
+    while g.tok(p) == k::HASH && g.tok(p + 1) & 63 == k::LB { p += 2 + (g.tok(p + 1) >> 6); }
+    loop { match g.tok(p) { t if t == kw(s::FN) => break, t if t & 63 == k::LP => p += t >> 6, t if t & 63 == k::NTO => {} t if !matches!(t & 63, k::KW | k::STR) => return None, _ => {} } p += 1; }
+    p += 2;
+    if g.tok(p) == k::LT { p = g.skip_angles(p); }
+    (g.tok(p) & 63 == k::LP).then_some(p)
+}
+impl G {
+    /// The tests, sorted by name.
+    pub fn test_fns(&self) -> Vec<TestFn> {
+        let g = self;
+        let mut at = g.tests.lock().unwrap().clone();
+        at.sort_unstable(); at.dedup();
+        let of: std::collections::HashMap<u32, u32> = (g.base.fns as usize..g.fns.len()).filter(|f| g.fns[*f].import == 0).map(|f| (g.fns[f].sig, f as u32)).collect();
+        let mut l: Vec<TestFn> = vec![];
+        for &(p, _) in at.iter().filter(|x| x.1 == 0) {
+            // It is not there if a `cfg` cuts it out.
+            let Some(q) = fn_behind(g, p) else { continue }; let Some(&f) = of.get(&q) else { continue };
+            let x = &g.fns[f as usize];
+            // Nobody can name one in a body.
+            if g.real(x.module) != x.module || l.iter().any(|t| t.f == f) { continue; }
+            let path = g.module_path(x.module);
+            let name = path.split_once("::").map_or(String::new(), |x| format!("{}::", x.1)) + g.name(x.name);
+            let mut n = q - 1; while g.tok(n - 1) != kw(s::FN) { n -= 1; }
+            let n = g.srcpos(n);
+            let (line, col) = g.place(n);
+            l.push(TestFn { f, at: p, name, flags: 0, why: vec![], expected: vec![], place: format!("{}:{line}:{col}", g.shown_path(g.cut(n).map_or(&g.path, |c| &c.file.path), n)) });
+        }
+        for &(p, what) in at.iter().filter(|x| x.1 != 0) {
+            let Some(q) = fn_behind(g, p) else { continue }; let Some(t) = l.iter_mut().find(|t| g.fns[t.f as usize].sig == q) else { continue };
+            t.flags |= what;
+            // `= ".."` or `(expected = "..")`.
+            let q = if g.tok(p + 1) == k::EQ { p + 2 } else if g.tok(p + 1) & 63 == k::LP && g.tok(p + 3) == k::EQ { p + 4 } else { continue };
+            let s = str_bytes(g.lit(g.tok(q) >> 6), 0);
+            if what == 1 { t.why = s; } else { t.expected = s; }
+        }
+        l.sort_by(|a, b| a.name.cmp(&b.name));
+        l
+    }
+}
+
+/// Where a `derive` of the type whose name is at `q` names trait `name`: rustc says that calls in what it wrote are there. `q` if that is not found.
+pub fn derive_at(g: &G, q: u32, name: u32) -> u32 {
+    let mut p = q;
+    while !matches!(g.tok(p - 1) & 63, k::RB | k::SEMI | k::LC | k::RC | k::NTO | k::EOF) { p -= 1; if q - p > 12 { return q; } }
+    while g.tok(p - 1) & 63 == k::RB {
+        let (end, mut d) = (p - 1, 0);
+        loop { p -= 1; match g.tok(p) & 63 { k::RB => d += 1, k::LB => d -= 1, k::EOF => return q, _ => {} } if d == 0 { break; } }
+        if g.tok(p - 1) != k::HASH { return q; }
+        if matches!(g.tok(p + 1), t if t & 63 == k::IDENT && matches!(g.name(t >> 6), "derive" | "cfg_attr")) {
+            if let Some(mut x) = (p + 2..end).find(|x| g.tok(*x) == tok(k::IDENT, name) && matches!(g.tok(*x + 1) & 63, k::COMMA | k::RP)) { while g.tok(x - 1) == k::PATH { x -= 1; if g.tok(x - 1) & 63 == k::IDENT { x -= 1; } } return x; }
+        }
+        p -= 1;
+    }
+    q
 }

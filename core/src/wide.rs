@@ -80,9 +80,9 @@ impl Fx<'_> {
     fn wmem(&mut self, e: E) -> E { match e.v() { F(a, b) => self.wjoin(e.ty(), a, b), _ => e } }
     fn flag(&mut self, c: Ref) -> Ref { match self.b.cval(c) { Some(_) => c, _ => self.e1(op::CAST, W, c, t::BOOL) } }
     /// Panics if `c`.
-    fn never_if(&mut self, c: Ref) {
+    fn never_if(&mut self, c: Ref, kind: u32) {
         if let Some(v) = self.b.cval(c) { if v == 0 { return; } if self.cmode && !self.dead { return self.fails(); } }
-        let z = self.imm(0); self.chk(op::CHKLE, c, z);
+        let z = self.imm(0); self.chk(op::CHKLE, c, z, kind);
     }
     fn wrt(&mut self, r: u32, args: &[E], ret: Ty) -> E {
         let base = self.args.len();
@@ -113,7 +113,7 @@ impl Fx<'_> {
         }
     }
     /// Without checks for overflow. The body of a constant always has them.
-    fn nochk(&self) -> bool { self.g.opt.has(crate::opt::WRAP) && !self.cmode }
+    fn nochk(&self) -> bool { self.b.lib & crate::pre::NOCHK != 0 || self.g.opt.has(crate::opt::WRAP) && !self.cmode }
     /// `l o r` for a wide `l`; a shift also takes other types for `r`.
     pub(super) fn warith(&mut self, o: u8, l: E, r: E) -> E {
         let o = if self.nochk() { crate::cg::wraps(o) } else { o };
@@ -129,17 +129,17 @@ impl Fx<'_> {
                 let (x, y) = self.wwrap(op::WADD, a, b);
                 // Unsigned: less than an operand. Signed: another sign than both.
                 let c = if small { self.imm(0) } else if sg { let p = self.bin(op::XOR, W, a.1, y); let q = self.bin(op::XOR, W, b.1, y); let p = self.bin(op::AND, W, p, q); self.sign(p) } else { self.wless((x, y), a, false) };
-                self.never_if(c); (x, y)
+                self.never_if(c, pn::ADD); (x, y)
             }
             op::SUB => {
                 let (x, y) = self.wwrap(op::WSUB, a, b);
                 let c = if sg { let p = self.bin(op::XOR, W, a.1, b.1); let q = self.bin(op::XOR, W, a.1, y); let p = self.bin(op::AND, W, p, q); self.sign(p) } else { self.wless(a, b, false) };
-                self.never_if(c); (x, y)
+                self.never_if(c, pn::SUB); (x, y)
             }
             op::MUL if !sg && small => self.wwrap(op::WMUL, a, b),
             op::MUL | op::DIV | op::REM => {
                 let (l, r) = (E::new(ty, F(a.0, a.1)), E::new(ty, F(b.0, b.1)));
-                return self.wrt(match o { op::MUL => MULU, op::DIV => DIVU, _ => REMU } + sg as u32, &[l, r], ty);
+                let e = self.wrt(match o { op::MUL => MULU, op::DIV => DIVU, _ => REMU } + sg as u32, &[l, r], ty); let i = self.last_call; self.tell_at(i, match o { op::MUL => pn::MUL, op::DIV => pn::DIV + pn::ZERO, _ => pn::REM + pn::ZERO }); return e;
             }
             _ => self.wwrap(o, a, b),
         };
@@ -157,6 +157,7 @@ impl Fx<'_> {
     /// A comparison: a `bool`.
     pub(super) fn wcmp(&mut self, o: u8, l: E, r: E) -> Ref {
         let sg = self.sh(l.ty()) == t::I128;
+        let (l, r) = (self.rv(l), self.rv(r));
         let (a, b) = (self.halves(l), self.halves(r));
         if let (Some(x), Some(y)) = (self.wval(a), self.wval(b)) { return self.imm(fold128(o, x, y, sg).unwrap() as i64); }
         match o {
@@ -167,7 +168,7 @@ impl Fx<'_> {
     }
     /// The amount of a shift, of any type, as a `u64` that is too large if it is negative or too large.
     pub(super) fn wamount(&mut self, r: E) -> Ref {
-        if self.wide(r.ty()) { let (l, h) = self.halves(r); let z = self.imm(0); if !self.nochk() { let c = self.bin(op::NE, W, h, z); self.never_if(c); } return l; }
+        if self.wide(r.ty()) { let (l, h) = self.halves(r); let z = self.imm(0); if !self.nochk() { let c = self.bin(op::NE, W, h, z); self.never_if(c, pn::SHL); } return l; }
         let ty = self.sh(r.ty());
         let v = self.s(r);
         if self.b.cval(v).is_some() { v } else { self.e1(op::CAST, W, v, ty) }
@@ -187,7 +188,7 @@ impl Fx<'_> {
             };
             return self.wjoin(ty, a, b);
         }
-        if !self.nochk() { let top = self.imm(128); let c = self.bin(op::GE, W, n, top); self.never_if(c); }
+        if !self.nochk() { let top = self.imm(128); let c = self.bin(op::GE, W, n, top); self.never_if(c, if o == op::SHL { pn::SHL } else { pn::SHR }); }
         self.wrt(if o == op::SHL { SHL } else if sg { SAR } else { SHR }, &[E::new(ty, F(l, h)), E::new(W, S(n))], ty)
     }
     /// `-e`; `lit`: of a literal, which may be one more than there is without the sign.
@@ -219,14 +220,14 @@ impl Fx<'_> {
         if self.is_flo(from) {
             let r = self.s(e);
             let v = self.e1(op::CAST, t::F64, r, from);
-            if self.is_var(from) { self.later.push((from, self.p - 1 | 1 << 31)); }
+            if self.is_var(from) { self.later.push((from, self.p - 1, 1)); }
             return self.wrt(if to == t::I128 { D2I } else { D2U }, &[E::new(t::F64, S(v))], to);
         }
         // An enum that is not held in a register goes by its discriminant.
         if self.cls(from) != Cls::Scalar && self.adt_of(from).is_some() { return self.cast_fn(e, from, to); }
         let e = if is_int(from) || self.is_var(from) { e } else { self.decay(e) };
         let ptr = mods(from) != 0 && self.g.deref(from).0 >= CPTR || matches!(self.lk_any(e.ty()), Lt::FnPtr(_));
-        if self.is_var(from) { self.narrow_(from); self.later.push((from, self.p - 1)); }
+        if self.is_var(from) { self.narrow_(from); self.later.push((from, self.p - 1, 0)); }
         else if self.cls(from) != Cls::Scalar || mods(from) != 0 && !ptr { return self.bad_cast(from, to); }
         if self.kctx && ptr { self.err("pointers cannot be cast to integers in constants"); }
         let r = self.s(e);
@@ -273,13 +274,16 @@ impl Fx<'_> {
     fn next_wide(&mut self) { self.wnext = self.wides.get(self.wat).filter(|w| w.0 == self.strict).map_or(NONE, |w| w.1); }
     #[cold]
     pub(super) fn first_wide(&mut self) { let n = self.lt.len() as u32; self.wat = self.wides.partition_point(|w| (w.0, w.1) < (self.strict, n)); self.next_wide(); }
+    /// After an error, to go on with another attempt.
+    #[cold]
+    pub(super) fn fresh_start(&mut self) { let w = std::mem::take(&mut self.wides); let l = (self.nolazy, self.deferred); let new = Fx::new(self.g); let old = std::mem::replace(self, new); self.x = old.x; (self.nolazy, self.deferred) = l; self.wides = w; }
     /// Runs `f`, again and again while it finds types to be wide that it took for others.
     pub fn retry<R>(&mut self, mut f: impl FnMut(&mut Self) -> R) -> R {
         loop {
             match guard(|| f(self)) {
                 Ok(r) => { if !self.wides.is_empty() { self.wides.clear(); self.wnext = NONE; } return r; }
                 Err(e) if !self.rewide || self.wides.len() > 2000 => std::panic::resume_unwind(Box::new(e)),
-                Err(_) => { let w = std::mem::take(&mut self.wides); let l = (self.nolazy, self.deferred); let new = Fx::new(self.g); let old = std::mem::replace(self, new); self.x = old.x; (self.nolazy, self.deferred) = l; self.wides = w; }
+                Err(_) => self.fresh_start(),
             }
         }
     }
