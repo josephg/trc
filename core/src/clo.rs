@@ -321,6 +321,19 @@ impl Fx<'_> {
     /// Do arguments or the result of a C fn go where only its whole signature tells?
     #[inline(never)]
     pub(super) fn c_open(&self, f: &Func) -> bool { f.nparams > 6 || self.g.tylist.slice(f.params as usize, f.nparams as usize).iter().chain([&f.ret]).any(|t| is_float(*t) || !matches!(self.cls(*t), Cls::Unit | Cls::Scalar)) }
+    /// May type parameter `ty` have a bound with `const` or `[const]`, without which a constant cannot call it? Whether there is any in the heads around the body.
+    #[cold]
+    fn marked_const(&self, ty: Ty) -> bool {
+        let g = self.g;
+        if self.cur == u32::MAX || self.sh(ty).wrapping_sub(t::PARAM0) >= t::NPARAM { return true; }
+        let f = &g.fns[self.cur as usize];
+        // What a trait says of `Self` is not looked at.
+        if f.of_trait().is_some() && f.tr & IMPLF == 0 { return true; }
+        [f.igt & !GC, if f.gt != 0 { f.gt & !GC } else { f.sig }].into_iter().filter(|q| *q != 0).any(|mut q| {
+            while !matches!(g.tok(q) & 63, k::LC | k::SEMI | k::EOF) { if g.tok(q) == kw(s::CONST) && matches!(g.tok(q - 1) & 63, k::COLON | k::PLUS | k::LB | k::KW) { return true; } q += 1; }
+            false
+        })
+    }
     /// Calls the value `e`; the cursor is at `(`.
     #[inline(never)]
     pub(super) fn call_val(&mut self, e: E) -> E {
@@ -331,7 +344,7 @@ impl Fx<'_> {
 
         if self.is_var(ty) { fail(tk, "type annotations needed"); }
         if self.may_impl_fn(ty) && self.callable(ty).is_none() { if let Some(r) = self.call_own(e0) { return r; } }
-        if self.kctx && !self.g.in_core(self.module) && !matches!(self.lk_any(ty), Lt::FnDef(..)) && !(self.is_param(ty) && self.ctraits()) { fail(tk, "cannot call closures and fn pointers in constants and `const fn`s"); }
+        if self.kctx && !self.g.in_core(self.module) && !matches!(self.lk_any(ty), Lt::FnDef(..)) && !(self.is_param(ty) && self.ctraits() && self.marked_const(ty)) { fail(tk, "cannot call closures and fn pointers in constants and `const fn`s"); }
         let base = self.args.len();
         let mut vari = false;
         if let Lt::FnPtr(l) = self.lk_any(ty) { let m = marks(&self.elems(l)).1; vari = m & 4 != 0; if m & 2 != 0 { self.risky("call to unsafe function", tk); } }
@@ -379,6 +392,15 @@ impl Fx<'_> {
         // A body of a library keeps to the features of that.
         g.in_core(self.module) || match crate::image::away() { 0 => g.feat(crate::mac::FNTR) || !g.own(self.p), m => g.crates.iter().any(|c| c.root == m && c.feats & crate::mac::FNTR != 0) }
     }
+    /// A method of a `Fn` trait, the arguments of which are at `ltl[gv..]`, is called: they are about a tuple.
+    #[cold]
+    pub(super) fn fn_tuple(&self, gv: u32, tk: u32) {
+        let t = self.sh(self.ltl[gv as usize + 1]);
+        let ok = |t: Ty| t & LOCAL == 0 && matches!(self.g.tys[t as usize], Tk::Param(_) | Tk::Proj(..)) || matches!(self.lk(t), Lt::Var | Lt::Tuple(..) | Lt::Opq(..));
+        if mods(t) != 0 || t != t::UNIT && !ok(t) { fail(tk, "the parameters of a `Fn` trait are not a tuple"); }
+    }
+    /// The path at the cursor names a member of trait `tr`.
+    pub(super) fn fn_member(&self, tr: u32) { if tr.wrapping_sub(FNONCE) <= FN - FNONCE && !self.fn_methods() { self.g.needs(self.p - 1, crate::mac::FNTR); } }
     /// The call, with the arguments at the cursor, of a value that has a `Fn` trait by an impl, or what it refers to: the arguments become a tuple.
     #[cold]
     fn call_own(&mut self, mut e: E) -> Option<E> {

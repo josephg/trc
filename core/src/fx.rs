@@ -1651,6 +1651,7 @@ impl<'g> Fx<'g> {
         let im = g.timpls[(f.tr & !IMPLF) as usize];
         let tf = &g.fns[di(g.names.get(TROWN | im.tr, f.name).val)];
         let bad = |m: &str| fail(f.sig - 1, format!("method `{}` {m}", g.name(f.name)));
+        if g.feat(crate::mac::UNBOXED) && g.rust_call(tf.sig) != g.rust_call(f.sig) { bad("has an incompatible type for trait: only one of them is `extern \"rust-call\"`"); }
         if tf.np - tf.nig != f.np - f.nig { bad("has the wrong number of type parameters for its trait"); }
         if tf.anon != f.anon { bad("has an incompatible signature for its trait: one of them has `impl Trait` where the other has a type parameter"); }
         if (tf.gt | f.gt) & GC != 0 && self.cpars(tf.gt, tf.module) != self.cpars(f.gt, f.module) { bad("has an incompatible generic parameter for its trait"); }
@@ -1696,6 +1697,8 @@ impl<'g> Fx<'g> {
                 let v = self.nz(v - 1);
                 let on = |tr: u32, a: Ty| g.on_self(v, &g.trargs(tr, &a)[1..]);
                 let args = if tr & BIND == 0 { on(tr, args) } else { let (a, y) = g.pair(args); g.intern_tuple(&[on(g.atys[(tr & !BIND) as usize].tr, a), y]) };
+                // Within its bounds the associated type is that one.
+                let args = g.swap(args, g.intern(Tk::Proj(it, im.args)), v);
                 self.prove(tr, args, at);
             }
         }
@@ -3553,11 +3556,13 @@ impl<'g> Fx<'g> {
                 let fun = &self.g.fns[f];
                 if fun.vis != 0 { self.see_sig(f, nt); }
                 if self.ltat != 0 { self.lifes_given(fun, true); }
-                let (f, gv) = match self.direct(f, x) { Some(f) => (f, 0), None => { let gv = self.fresh_on(x, fun.np as u32); self.bind_targs(nt, fun, gv); (f, gv) } };
+                let (f0, (f, gv)) = (f, match self.direct(f, x) { Some(f) => (f, 0), None => { let gv = self.fresh_on(x, fun.np as u32); self.bind_targs(nt, fun, gv); (f, gv) } });
                 let r = self.receiver(e, c, adj);
                 let base = self.args.len();
                 if self.cls(r.ty()) == Cls::Agg { let d = self.memlocal(r.ty()); self.put(d, r); self.push_mem(d.p, r.ty()); } else { let r = self.rv(r); self.push_arg(r); }
-                return self.call(f, base, 1, ND, gv, NONE);
+                let r = self.call(f, base, 1, ND, gv, NONE);
+                if fun.tr.wrapping_sub(FNONCE + 1) <= FN - FNONCE && f == f0 { self.fn_tuple(gv, nt); }
+                return r;
             }
             if mods(c) != 0 { if self.der(c).0 > MUTREF { break; } e = self.deref(e); continue; }
             if let Some(x) = self.over_deref(e) { e = x; continue; }
@@ -3733,7 +3738,7 @@ impl<'g> Fx<'g> {
                     return P::Def(0, r); }
                 // `use std::f64;`: what the module does not have the type may have.
                 if dk(cur) == d::MOD && self.p == start + 3 && prim(sym) != 0 && (0..2).all(|ns| self.g.lookup(di(cur) as u32, t >> 6, ns) == 0) { self.p = start + 1; return self.segments(start, sym, prim(sym)); }
-                if dk(cur) == d::TRAIT { return P::Def(0, self.g.names.get(TROWN | di(cur) as u32, t >> 6).val); }
+                if dk(cur) == d::TRAIT { self.fn_member(di(cur) as u32); return P::Def(0, self.g.names.get(TROWN | di(cur) as u32, t >> 6).val); }
                 return self.both(cur, t >> 6);
             }
             cur = self.member(cur, t >> 6, 0);
@@ -3756,6 +3761,7 @@ impl<'g> Fx<'g> {
         if inner { let t = self.item_ty(b, sym, self.p - 1); return self.tyrel(t, false); }
         self.pty = ty;
         if let Lt::Tuple(s, n) = self.lk_any(b.args) { if self.g.traits[b.tr as usize].np != 1 { self.used = true; self.tq = (1..n).map(|i| self.telem(self.sh(b.args), s, i)).collect(); } }
+        self.fn_member(b.tr);
         P::Def(0, self.g.names.get(TROWN | b.tr, sym).val)
     }
     /// Rest of a path after a type that is not (just) a definition; the cursor is at `::`.
@@ -5764,7 +5770,7 @@ impl<'g> Fx<'g> {
         if !self.later.is_empty() { self.check_later(); }
         if !self.pclos.is_empty() { self.finish_closures(); }
         if !self.iconsts.is_empty() { self.finish_consts(); }
-        if !self.hid.is_empty() { self.hidt = self.hid.iter().map(|h| (h.0, self.norm(h.1, true))).collect(); }
+        if !self.hid.is_empty() { self.settled_hid(); }
     }
     #[cold]
     fn unsolved(&self) {

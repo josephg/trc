@@ -725,6 +725,19 @@ impl G {
         };
         self.remod(r, mods(t))
     }
+    /// `t` with `to` for `from`.
+    #[cold]
+    pub fn swap(&self, t: Ty, from: Ty, to: Ty) -> Ty {
+        let on = |t: Ty| self.swap(t, from, to);
+        if t & BASE == from { return self.remod(to, mods(t)); }
+        let r = match self.tys[(t & BASE) as usize] {
+            Tk::Array(e, n) => self.intern(Tk::Array(on(e), n)), Tk::Slice(e) => self.intern(Tk::Slice(on(e))), Tk::Ptr(e) => self.intern(Tk::Ptr(on(e))), Tk::FnDef(f, e) => self.intern(Tk::FnDef(f, on(e))), Tk::FnPtr(e) => self.intern(Tk::FnPtr(on(e))),
+            Tk::Dyn(d, e) => self.intern(Tk::Dyn(d, on(e))), Tk::Proj(it, a) => self.intern(Tk::Proj(it, on(a))),
+            Tk::Tuple(a, n) => self.intern_tuple(&Few::new(a, n, |i| on(self.tylist[i as usize]))), Tk::App(d, a, n) => self.intern_app(d, &Few::new(a, n, |i| on(self.tylist[i as usize]))),
+            _ => return t,
+        };
+        self.remod(r, mods(t))
+    }
     /// The instance of generic fn `f` for the tuple type `args`.
     pub fn instance(&self, f: u32, args: Ty, depth: u32) -> u32 {
         self.instmap.get(mix((f as u64) << 32 | args as u64, 0x9E37_79B9_7F4A_7C15), |i| { let x = &self.insts[i as usize]; (x.f, x.args) == (f, args) }, || {
