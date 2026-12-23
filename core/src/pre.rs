@@ -9,11 +9,13 @@ use std::sync::{atomic::{AtomicPtr, AtomicU32, Ordering::*}, Mutex};
 /// Why a program cannot use the code of an instance (`Instance::depth` of those of the image), as far as `Old::mask` has the bit: it could not be made | the program
 /// has other checks for overflow, and it has some of its own | it is one of the four fns behind `Global`, and the program has an allocator | any other reason.
 pub const FAILED: u32 = 1; pub const CHECKS: u32 = 2; pub const GALLOC: u32 = 4; pub const ALL: u32 = 0x80;
-/// Bits of `Body::lib`: made with the optimisations for the library | without checks for overflow | the program's flags decide something.
-pub const OPT: u8 = 1; pub const NOCHK: u8 = 2; pub const DEPENDS: u8 = 4; /** The code of a `naked_asm!` and nothing else. */ pub const NAKED: u8 = 8;
+/// More bits there, never in `Old::mask`: without the checks of `ub_checks()`, which it or a generic fn that it calls would have; there is another one with them | that one.
+pub const LAX: u32 = 8; pub const STRICT: u32 = 16;
+/// Bits of `Body::lib`: made with the optimisations for the library | without checks for overflow | the program's flags decide something | see there.
+pub const OPT: u8 = 1; pub const NOCHK: u8 = 2; pub const DEPENDS: u8 = 4; /** It asks `ub_checks()`, in the real library. */ pub const ASKS: u8 = 16; /** The code of a `naked_asm!` and nothing else. */ pub const NAKED: u8 = 8;
 
 /// Kinds of keys. `CODE`: `fn_obj`; `OBJ`, `CLO` and `CON`: the n-th object, closure or constant with parameters that reading a body made.
-pub const STR: u32 = 1; pub const CODE: u32 = 2; pub const VTABLE: u32 = 3; pub const PATH: u32 = 4; pub const REC: u32 = 5; pub const OBJ: u32 = 6; pub const CLO: u32 = 7; pub const CON: u32 = 8;
+pub const STR: u32 = 1; pub const CODE: u32 = 2; pub const VTABLE: u32 = 3; pub const PATH: u32 = 4; pub const REC: u32 = 5; pub const OBJ: u32 = 6; pub const CLO: u32 = 7; pub const CON: u32 = 8; /** Of an instance with `LAX`, the one with the checks. */ pub const TWIN: u32 = 9; /** Of one with `STRICT`, the one without, if that came later. */ pub const PLAIN: u32 = 10;
 type Key = [u32; 4];
 #[derive(Clone, Copy)]
 #[repr(C)]
@@ -23,7 +25,7 @@ struct Head { align: u32, flags: u32, own: u32, /* `Reloc::target`, or `NONE` */
 pub struct Part {
     from: [u32; 4], heads: &'static [Head], bytes: &'static [u8], relocs: &'static [(u32, u32, u32)], unset: &'static [(u32, u32)],
     /// IR: of each generic fn, closure and const with parameters (`FNIR` ..) its place in `ir`, or 0.
-    irs: [&'static [u32]; 3], ir: &'static [u64],
+    irs: [&'static [u32]; 4], ir: &'static [u64],
     /// Line and column of each token that these name for a panic, in order: finding them takes longer than compiling most fns.
     spots: &'static [(u32, u32, u32)],
     /// See `Gen::old`.
@@ -39,15 +41,17 @@ pub struct Old {
     pub parts: Vec<Part>,
     /// The symbols of the image with the code.
     pub nsym: u32,
-    /// See `G::declared`; what is found of this for an image being made.
-    pub decls: Vec<(u32, u32)>, pub found: Mutex<Vec<(u32, u32)>>,
+    /// See `G::declared`, and what of `G::exports` these declarations name; what is found of both for an image being made.
+    pub decls: Vec<(u32, u32)>, pub named: Vec<(u32, u32)>, pub found: Mutex<[Vec<(u32, u32)>; 2]>,
     /// The modules up to here are library: those of the images with code and of what is below them. All of them while an image is made.
     pub modules: u32,
-    packed: Mutex<([Vec<u32>; 3], Vec<u64>, Vec<(u32, u32, u32)>)>,
+    packed: Mutex<([Vec<u32>; 4], Vec<u64>, Vec<(u32, u32, u32)>)>,
     /// The instances that this program had to make in place of some of the image, and the way back.
     again: Mutex<(HashMap<u32, u32>, HashMap<u32, u32>)>, some: std::sync::atomic::AtomicBool,
     /// Is this image being made? What gets a key, and flags of instances.
     pub making: bool, pub new: Option<Raw>, made: Mutex<HashMap<Key, u32>>, notes: Mutex<Vec<(u32, u32)>>,
+    /// The instances with the checks are being made.
+    /** Which of two is made: 0: there are no second ones yet, 1: those with the checks, 2: those without. */ phase: std::sync::atomic::AtomicU32,
 }
 /// What a code generator had made. `sigs`, `isigs`: for wasm; `unw`: the lists of `Unw`.
 #[derive(Clone, Copy)]
@@ -59,7 +63,19 @@ pub fn list<T>(b: &'static [u8]) -> &'static [T] { unsafe { std::slice::from_raw
 fn hash(k: &Key) -> usize { let h = mix((k[0] as u64) << 32 | k[1] as u64, 0x9E37_79B9_7F4A_7C15); mix(h ^ ((k[2] as u64) << 32 | k[3] as u64), 0x9E37_79B9_7F4A_7C15) as usize }
 
 thread_local! { /** The body of an image that is being read, + 1, or 0, and how many objects and closures it has made. */ static READ: std::cell::Cell<(u32, u32)> = const { std::cell::Cell::new((0, 0)) }; }
-pub const FNIR: usize = 0; pub const CLOIR: usize = 1; pub const CONSTIR: usize = 2;
+thread_local! { static QUIET: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
+/// Is the code that is being made without the checks of `ub_checks()` because it is the library's own?
+pub fn quiet() -> bool { QUIET.get() }
+pub fn loud() { QUIET.set(false); }
+impl G {
+    /// Does `f` for data, which there is once: what a program makes has the fns with checks, whoever is the first to need it.
+    pub fn for_data<R>(&self, f: impl FnOnce() -> R) -> R {
+        if self.old.making || !quiet() { return f(); }
+        struct Back; impl Drop for Back { fn drop(&mut self) { QUIET.set(true); } }
+        QUIET.set(false); let _b = Back; f()
+    }
+}
+pub const FNIR: usize = 0; pub const CLOIR: usize = 1; pub const CONSTIR: usize = 2; /* of fns, for arguments without a size, see `Fx::wide` */ pub const WIDEIR: usize = 3;
 const CONST: u32 = 7;
 /// While it lives, what is made belongs to a certain body, or to none.
 pub struct Reading((u32, u32));
@@ -137,6 +153,36 @@ impl G {
         if self.old.making { self.old.made.lock().unwrap().insert(k, i); }
         i
     }
+    /// Instance `i` is to be made: is it the library's own code? That calls what is without checks of `ub_checks()`, and has none.
+    pub fn whose(&self, i: u32) {
+        QUIET.set(if self.old.making { self.old.phase.load(Relaxed) != 1 } else {
+            let o = if self.old.some.load(Acquire) { self.old.again.lock().unwrap().1.get(&i).copied().unwrap_or(i) } else { i };
+            o < self.base.insts && self.insts[o as usize].depth & STRICT == 0 });
+    }
+    /// If there are two of `i`, the one for the code that is being made.
+    #[cold]
+    #[inline(never)]
+    pub fn twin(&self, i: u32) -> u32 { let k = [if quiet() || !self.ub { PLAIN } else { TWIN }, i, 0, 0]; self.made(k).or_else(|| self.made_now(k)).unwrap_or(i) }
+    /// Is the library in the image the real one, whose bodies ask? Then one that is read again must ask as well.
+    pub fn asking(&self) -> bool { self.made([TWIN, u32::MAX, 0, 0]).is_some() }
+    /// Are there second ones among those that are being made?
+    #[inline]
+    pub fn twins(&self) -> bool { self.old.making && self.old.phase.load(Relaxed) != 0 }
+    /// The instances from `from` on that have to be there twice, and the second ones, still without code. Those that are generic or `#[inline]` and ask `ub_checks()` or call one that does: rustc makes these in the crate that calls them.
+    /// `asks`: which of those before do; `have`: these have a second one.
+    fn doubles(&self, from: usize, have: std::ops::Range<usize>, asks: &mut Vec<bool>, relocs: &[Reloc]) {
+        let n = self.insts.len();
+        let on = |i: usize| { let x = &self.insts[i]; x.f >= NBF && if x.f & CLOF != 0 { x.args != t::UNIT && !self.tuple_of(x.args).is_empty() } else { let f = &self.fns[x.f as usize]; f.np != 0 || f.inl & crate::inline::HINT_ != 0 } };
+        asks.resize(n, false);
+        let mut todo = vec![];
+        for (i, f) in self.old.notes.lock().unwrap().iter() { if f & LAX != 0 && *i as usize >= from && on(*i as usize) && !std::mem::replace(&mut asks[*i as usize], true) { todo.push(*i); } }
+        let mut by: HashMap<u32, Vec<u32>> = HashMap::new();
+        for i in from..n { if on(i) { let b = &self.pbatch[i]; for r in &relocs[b.r0 as usize..b.r1 as usize] { if r.target >> 30 == 0 && r.target & RINST != 0 {
+            let t = r.target & (RINST - 1); if (t as usize) < from { if asks[t as usize] && !std::mem::replace(&mut asks[i], true) { todo.push(i as u32); } } else { by.entry(t).or_default().push(i as u32); } } } } }
+        while let Some(i) = todo.pop() { for &c in by.get(&i).map_or(&[][..], |v| v) { if !std::mem::replace(&mut asks[c as usize], true) { todo.push(c); } } }
+        for i in from..n { if asks[i] && !have.contains(&i) && self.pbatch[i].f1 == 0 { self.other_of(i, TWIN); } }
+    }
+    fn other_of(&self, i: usize, k: u32) { let x = self.insts[i]; let j = self.push_inst(x.f, x.args, 0); self.old.made.lock().unwrap().insert([k, i as u32, 0, 0], j); }
     /// Can the program not use the code of instance `i` of the image?
     #[inline]
     pub fn unfit(&self, i: u32) -> bool { self.insts[i as usize].depth & self.old.mask.load(Relaxed) != 0 }
@@ -168,8 +214,9 @@ impl G {
     /// The IR of fn, closure or const `i`, if the image has it and it is right for this program.
     pub fn old_ir(&self, kind: usize, i: u32) -> Option<*const crate::ir::Kept> {
         let o = &*self.old;
-        let p = o.parts.iter().rfind(|p| p.from[1 + kind] <= i)?;
-        let at = *p.irs[kind].get((i - p.from[1 + kind]) as usize)?;
+        let of = if kind == WIDEIR { 1 } else { 1 + kind };
+        let p = o.parts.iter().rfind(|p| p.from[of] <= i)?;
+        let at = *p.irs[kind].get((i - p.from[of]) as usize)?;
         let mask = o.mask.load(Relaxed);
         if at == 0 || mask & ALL != 0 { return None; }
         let k = crate::ir::Ir::unpack(&p.ir[at as usize..]);
@@ -187,7 +234,7 @@ impl G {
         self.old.parts.iter().find_map(|p| p.spots.binary_search_by_key(&q, |x| x.0).ok().map(|i| (p.spots[i].1 as usize, p.spots[i].2 as usize)))
     }
     /// The parts for the image, in the order in which `take` gets them.
-    pub fn to_image(&self) -> [Vec<u8>; 10] {
+    pub fn to_image(&self) -> [Vec<u8>; 11] {
         let mut l: Vec<(Key, u32)> = self.old.made.lock().unwrap().iter().map(|(k, i)| (*k, *i)).collect();
         l.extend(self.strs.lock().unwrap().iter().map(|(k, o)| ([STR, k.0, k.1 as u32, 0], *o)));
         l.extend(self.vtabs.lock().unwrap().iter().map(|(k, o)| ([VTABLE, k.0, k.1, k.2], *o)));
@@ -208,19 +255,19 @@ impl G {
             by.extend(&o.bytes); re.extend(&o.relocs); un.extend(&o.unset);
         }
         let ir = self.old.packed.lock().unwrap();
-        [bytes(&keys).to_vec(), bytes(&heads).to_vec(), by, bytes(&re).to_vec(), bytes(&un).to_vec(), bytes(&ir.0[0]).to_vec(), bytes(&ir.0[1]).to_vec(), bytes(&ir.0[2]).to_vec(), bytes(&ir.1).to_vec(), bytes(&ir.2).to_vec()]
+        [bytes(&keys).to_vec(), bytes(&heads).to_vec(), by, bytes(&re).to_vec(), bytes(&un).to_vec(), bytes(&ir.0[0]).to_vec(), bytes(&ir.0[1]).to_vec(), bytes(&ir.0[2]).to_vec(), bytes(&ir.0[3]).to_vec(), bytes(&ir.1).to_vec(), bytes(&ir.2).to_vec()]
     }
-    pub fn take(&self, p: [&'static [u8]; 10], raw: Raw) {
+    pub fn take(&self, p: [&'static [u8]; 11], raw: Raw) {
         let o = self.old.get_mut();
         o.keys = list(p[0]);
-        let x = Part { from: o.parts.last().map_or([0; 4], |p| p.end()), heads: list(p[1]), bytes: p[2], relocs: list(p[3]), unset: list(p[4]), irs: std::array::from_fn(|i| list(p[5 + i])), ir: list(p[8]), spots: list(p[9]), raw };
+        let x = Part { from: o.parts.last().map_or([0; 4], |p| p.end()), heads: list(p[1]), bytes: p[2], relocs: list(p[3]), unset: list(p[4]), irs: std::array::from_fn(|i| list(p[5 + i])), ir: list(p[9]), spots: list(p[10]), raw };
         self.objs.set_len(x.end()[0] as usize);
         o.parts.push(x);
         *o.mask.get_mut() = FAILED;
     }
 }
 /// Compiles the fns of the crate just read that have no parameters, and what they use, for its image. `run` makes the code of all instances.
-pub fn make<C: crate::cg::Gen + 'static>(g: &'static G, c: C, run: impl FnOnce(C) -> (C, Vec<CompileError>)) -> Vec<CompileError> {
+pub fn make<C: crate::cg::Gen + 'static>(g: &'static G, c: C, run: impl Fn(C, usize) -> (C, Vec<CompileError>)) -> Vec<CompileError> {
     // What is read now is read as in a program: as if this crate were done.
     let (base, direct) = (*g.base, *g.direct);
     g.base.get_mut().fns = g.fns.len() as u32; *g.direct.get_mut() = u32::MAX;
@@ -236,15 +283,48 @@ pub fn make<C: crate::cg::Gen + 'static>(g: &'static G, c: C, run: impl FnOnce(C
     let mut errs = vec![];
     let mut fx = crate::fx::Fx::new(g);
     for f in first..g.fns.len() as u32 { let x = &g.fns[f as usize]; if x.body != 0 && (x.np != 0 || x.opaques != 0) { if let Err(mut e) = guard(|| crate::dep_body(g, f, &mut fx)) { fx = fx.anew(); if e.tok == 0 { e.tok = x.sig; } e.tok = g.srcpos(e.tok); errs.push(e); } } }
-    let (c, more) = run(c);
+    // And for arguments without a size. What cannot be made is left to the program, if it asks.
+    for f in first..g.fns.len() as u32 { let x = &g.fns[f as usize]; if x.body != 0 && x.np != 0 && fx.relaxed_of(f as usize) != 0 && guard(|| crate::wide_ir(g, f, false, &mut fx)).is_err() { fx = fx.anew(); } }
+    let (mut c, more) = run(c, i0);
     errs.extend(more);
+    if crate::inside() && g.ub {
+        let mut asks: Vec<bool> = (0..i0).map(|i| g.insts[i].depth & LAX != 0).collect();
+        let (mut from, mut have, mut strict) = (i0, 0..0, vec![]);
+        loop {
+            let n = g.insts.len();
+            g.doubles(from, have, &mut asks, c.relocs());
+            let end = g.insts.len();
+            if end == n { break; }
+            g.old.phase.store(1, Relaxed);
+            let (d, more) = run(c, n);
+            c = d; errs.extend(more);
+            strict.push(n..g.insts.len());
+            // Those that came up only now have the checks: what is without them calls others.
+            from = g.insts.len();
+            for i in end..from { g.other_of(i, PLAIN); }
+            have = from..g.insts.len();
+            if have.is_empty() { break; }
+            asks.resize(from, false);
+            g.old.phase.store(2, Relaxed);
+            let (d, more) = run(c, from);
+            c = d; errs.extend(more);
+        }
+        let mut l = g.old.notes.lock().unwrap();
+        l.retain(|x| x.1 != LAX);
+        l.extend(strict.into_iter().flatten().map(|i| (i as u32, STRICT)));
+        let m = g.old.made.lock().unwrap();
+        l.extend(m.keys().filter(|k| k[0] == TWIN).map(|k| (k[1], LAX)));
+    } else { g.old.notes.lock().unwrap().retain(|x| x.1 != LAX); }
+    if crate::inside() { g.old.made.lock().unwrap().insert([TWIN, u32::MAX, 0, 0], 0); }
     {
         let mut l = g.old.packed.lock().unwrap();
-        let ([fns, clos, consts], ir, spots) = &mut *l;
+        let ([fns, clos, consts, wide], ir, spots) = &mut *l;
         let mut toks = vec![];
         ir.push(0);
         let mut one = |k: *const crate::ir::Kept| if k as usize > 2 { let k = unsafe { &*k }; toks.extend(k.at.iter().map(|a| a.tok)); toks.push(k.def); k.pack(ir) } else { 0 };
         fns.extend((from[1] as usize..g.fns.len()).map(|f| one(g.gbodies.raw_get(f as u32))));
+        let made = g.wbodies.lock().unwrap();
+        wide.extend((from[1]..g.fns.len() as u32).map(|f| made.get(&f).and_then(|k| k.get()).map_or(0, |k| one(*k as *const _))));
         clos.extend((from[2] as usize..g.clos.len()).map(|c| one(g.clos[c].kept)));
         consts.extend((from[3] as usize..g.consts.len()).map(|c| if g.consts[c].state == 2 && g.consts[c].np != 0 { one(g.kbodies.raw_get(c as u32)) } else { 0 }));
         for q in toks { spots.extend([g.srcpos(q), g.callpos(q)].map(|q| (q, 0, 0))); }

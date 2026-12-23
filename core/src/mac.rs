@@ -128,6 +128,7 @@ macro_rules! writeln { ($d:expr $(,)?) => { $d.write_fmt(~[~]) }; ($d:expr, $($t
 macro_rules! matches { ($e:expr, $p:pat $(if $g:expr)? $(,)?) => { match $e { $p $(if $g)? => true, _ => false } } }
 macro_rules! __asm { ($($t:tt)*) => { builtin # asm($($t)*) } }
 macro_rules! __naked_asm { ($($t:tt)*) => { builtin # naked_asm($($t)*) } }
+macro_rules! __global_asm { ($($t:tt)*) => { const _: () = { fn global_asm_() { builtin # global_asm($($t)*) } }; } }
 macro_rules! pattern_type { ($($t:tt)*) => { ~8 ($($t)*) } }
 macro_rules! r#try { ($e:expr $(,)?) => { match $e { $crate::result::Result::Ok(v) => v, $crate::result::Result::Err(e) => { return $crate::result::Result::Err($crate::convert::From::from(e)); } } } }
 "#;
@@ -144,10 +145,10 @@ pub const FEATS: &[(&str, u64, &str)] = &[("macro_metavar_expr", METAVAR, "meta-
     ("const_closures", CONSTCLO, "const closures are experimental"), ("offset_of_enum", OFFENUM, "using enums in offset_of is experimental"), ("arbitrary_self_types_pointers", SELFPTR, "raw pointers as the type of `self` are experimental"),
     ("unboxed_closures", UNBOXED, "the precise format of `Fn`-family traits' type parameters is subject to change: write `Fn(A) -> B`"), ("fn_traits", FNTR, "use of unstable library feature `fn_traits`"), ("trait_alias", ALIAS, "trait aliases are experimental"), ("super_let", SUPERLET, "`super let` is experimental"), ("unsized_fn_params", UNSZ, ""), ("with_negative_coherence", NEGCO, ""), ("dropck_eyepatch", EYEPATCH, "`may_dangle` has unstable semantics and may be removed in the future"), ("marker_trait_attr", MARKER, "marker traits is an experimental feature")];
 // Each feature has a bit of its own, also after a merge.
-const _: () = { let all = [METAVAR, CONCAT, DECL, RUSTC, TOOL, IMPLR, FINALF, CONSTT, DERIVEC, STAGED, AIUNSAFE, AIUNSTABLE, COVERAGE, FUNDAMENTAL, MOVELIMIT, SUSPEND, SANITIZE, TUNION, LANGI, EXPRA, FNSTATIC, SPECIAL, TRYB, TRYH, SPECALL, ADTC, CPTT, CONSTCLO, OFFENUM, SELFPTR, UNBOXED, FNTR, ALIAS, BARE, NOSTD, UNSZ, SUPERLET, NEGCO, MARKER, UCP, EYEPATCH, SIMDR, LLVMI, UNADJ]; let (mut i, mut seen) = (0, 0); while i < all.len() { assert!(seen & all[i] == 0 && all[i].is_power_of_two()); seen |= all[i]; i += 1; } };
+const _: () = { let all = [METAVAR, CONCAT, DECL, RUSTC, TOOL, IMPLR, FINALF, CONSTT, DERIVEC, STAGED, AIUNSAFE, AIUNSTABLE, COVERAGE, FUNDAMENTAL, MOVELIMIT, SUSPEND, SANITIZE, TUNION, LANGI, EXPRA, FNSTATIC, SPECIAL, TRYB, TRYH, SPECALL, ADTC, CPTT, CONSTCLO, OFFENUM, SELFPTR, UNBOXED, FNTR, ALIAS, BARE, NOSTD, UNSZ, SUPERLET, NEGCO, MARKER, UCP, EYEPATCH, SIMDR, LLVMI, UNADJ, WITHSTD]; let (mut i, mut seen) = (0, 0); while i < all.len() { assert!(seen & all[i] == 0 && all[i].is_power_of_two()); seen |= all[i]; i += 1; } };
 pub const METAVAR: u64 = 1; pub const CONCAT: u64 = 2; pub const DECL: u64 = 4; pub const RUSTC: u64 = 8; pub const TOOL: u64 = 16; pub const IMPLR: u64 = 32; pub const FINALF: u64 = 64; pub const CONSTT: u64 = 128; pub const DERIVEC: u64 = 256;
 pub const STAGED: u64 = 1 << 9; pub const AIUNSAFE: u64 = 1 << 10; pub const AIUNSTABLE: u64 = 1 << 11; pub const COVERAGE: u64 = 1 << 12; pub const FUNDAMENTAL: u64 = 1 << 13; pub const MOVELIMIT: u64 = 1 << 14; pub const SUSPEND: u64 = 1 << 15; pub const SANITIZE: u64 = 1 << 16; pub const TUNION: u64 = 1 << 17; pub const LANGI: u64 = 1 << 18; pub const EXPRA: u64 = 1 << 19; pub const FNSTATIC: u64 = 1 << 20; pub const SPECIAL: u64 = 1 << 21; pub const TRYB: u64 = 1 << 22; pub const TRYH: u64 = 1 << 23; pub const SPECALL: u64 = 1 << 24; pub const ADTC: u64 = 1 << 25; pub const CPTT: u64 = 1 << 26; pub const CONSTCLO: u64 = 1 << 27; pub const OFFENUM: u64 = 1 << 28; pub const SELFPTR: u64 = 1 << 29; /* `default` before something else than a fn */
-pub const UNBOXED: u64 = 1 << 30; pub const FNTR: u64 = 1 << 31; pub const ALIAS: u64 = 1 << 32; /* no feature: some module has `#![no_implicit_prelude]` */ pub const BARE: u64 = 1 << 33; /* `#![no_std]` */ pub const NOSTD: u64 = 1 << 34; pub const UNSZ: u64 = 1 << 35; pub const SUPERLET: u64 = 1 << 36; pub const NEGCO: u64 = 1 << 37; pub const MARKER: u64 = 1 << 38; pub const UCP: u64 = 1 << 39; pub const EYEPATCH: u64 = 1 << 40; pub const SIMDR: u64 = 1 << 41; pub const LLVMI: u64 = 1 << 42; pub const UNADJ: u64 = 1 << 43;
+pub const UNBOXED: u64 = 1 << 30; pub const FNTR: u64 = 1 << 31; pub const ALIAS: u64 = 1 << 32; /* no feature: some module has `#![no_implicit_prelude]` */ pub const BARE: u64 = 1 << 33; /* `#![no_std]` */ pub const NOSTD: u64 = 1 << 34; pub const UNSZ: u64 = 1 << 35; pub const SUPERLET: u64 = 1 << 36; pub const NEGCO: u64 = 1 << 37; pub const MARKER: u64 = 1 << 38; pub const UCP: u64 = 1 << 39; pub const EYEPATCH: u64 = 1 << 40; pub const SIMDR: u64 = 1 << 41; pub const LLVMI: u64 = 1 << 42; pub const UNADJ: u64 = 1 << 43; /* `extern crate std` */ pub const WITHSTD: u64 = 1 << 44;
 
 /// What all threads know about macros, apart from the tokens.
 pub struct Shared {
@@ -687,7 +688,7 @@ impl Def_<'_> {
                 self.arm.ops.push(Op::Tok(g.tok(q)));
                 q += 1;
             } else if t == odd::SUFFIX { fail(q, "unsupported: a literal with a suffix in the pattern of a macro");
-            } else { self.arm.ops.push(if norm(t) & 63 == k::IDENT && g.syms.raws.load(Relaxed) { Op::Name(norm(t), q) } else { Op::Tok(if t & 63 == k::NTO { u32::MAX } else { norm(t) }) }); q += 1; }
+            } else { self.arm.ops.push(if norm(t) & 63 == k::IDENT && g.syms.raws.load(Relaxed) != 0 { Op::Name(norm(t), q) } else { Op::Tok(if t & 63 == k::NTO { u32::MAX } else { norm(t) }) }); q += 1; }
         }
     }
     /// Can everything from step `i` on match nothing?
@@ -1094,7 +1095,7 @@ impl<'g> X<'g> {
             if found.is_null() && c.get().0 == key { return self.real(c.get().1, q); }
             while h != 0 { let x = macs.scopes[h as usize - 1]; if x.0 == sym { let m = g.mac_of(x.1 as usize); twice(found, m); found = m; if m.depth <= depth { break; } } h = x.2; }
             if found.is_null() && !self.uses.is_empty() { found = global(self.by_use(sym)); }
-            if found.is_null() { found = global(g.lexical(self.module, MACSYM | sym, 0)); if found.is_null() && (*macs.uses || self.module < *g.root) { found = global(g.names.get(g.crate_of(self.module), EXT | MACSYM | sym).ty); } if found.is_null() { let p = g.prel_in(self.module); if p != 0 && p != NONE { found = global(g.lookup(p, MACSYM | sym, 0)); } } if found.is_null() { found = core(); } if !found.is_null() && g.feat(BARE) && !self.in_bare(q) { found = std::ptr::null(); } }
+            if found.is_null() { found = global(g.lexical(self.module, MACSYM | sym, 0)); if found.is_null() && (*macs.uses || self.module < *g.root) { found = global(g.names.get(g.crate_of(self.module), EXT | MACSYM | sym).ty); } if found.is_null() { let p = g.prel_in(self.module); if p != 0 && p != NONE { found = global(g.lookup(p, MACSYM | sym, 0)); } } if found.is_null() && (q >= X0 || !g.name(sym).starts_with("__") || crate::inside()) { found = core(); } if !found.is_null() && g.feat(BARE) && !self.in_bare(q) { found = std::ptr::null(); } }
             // While items are collected, more may become known; and whether one made by a macro may be meant depends on where.
             if self.scope.is_none() && !found.is_null() && unsafe { &*found }.depth == 0 { c.set((key, found)); }
             found
@@ -1149,10 +1150,10 @@ impl<'g> X<'g> {
     }
     fn real(&self, m: *const Macro, q: u32) -> (*const Macro, u32, u32) { (if !m.is_null() && unsafe { &*m }.native == Native::Item { self.builtin(q, unsafe { &*m }.name) } else { m }, q, q + 2) }
     #[cold]
-    fn builtin(&self, q: u32, name: u32) -> *const Macro { match self.g.names.get(CORE, MACSYM | match self.g.name(name) { "const_format_args" => self.g.syms.find("format_args").unwrap(), "asm" => self.g.syms.find("__asm").unwrap(), "naked_asm" => self.g.syms.find("__naked_asm").unwrap(), _ => name }).ty { 0 => fail(q, format!("unsupported: macro `{}`", self.g.name(name))), x => self.g.mac_of(di(x)) } }
+    fn builtin(&self, q: u32, name: u32) -> *const Macro { match self.g.names.get(CORE, MACSYM | match self.g.name(name) { "const_format_args" => self.g.syms.find("format_args").unwrap(), "asm" => self.g.syms.find("__asm").unwrap(), "naked_asm" => self.g.syms.find("__naked_asm").unwrap(), "global_asm" => self.g.syms.find("__global_asm").unwrap(), _ => name }).ty { 0 => fail(q, format!("unsupported: macro `{}`", self.g.name(name))), x => self.g.mac_of(di(x)) } }
     pub fn missing(&self, q: u32) -> ! {
         let n = self.g.name(self.g.tok(q) >> 6);
-        if matches!(n, "format" | "vec" | "thread_local" | "global_asm" | "concat_bytes" | "offset_of" | "addr_of" | "addr_of_mut" | "pin" | "ready") { fail(q, format!("unsupported: macro `{n}!`")); }
+        if matches!(n, "format" | "vec" | "thread_local" | "concat_bytes" | "offset_of" | "addr_of" | "addr_of_mut" | "pin" | "ready") { fail(q, format!("unsupported: macro `{n}!`")); }
         fail(q, format!("cannot find macro `{n}` in this scope"))
     }
     /// Expands the call at `p`: the first token of the expansion, its end, and the position after the call.
@@ -1743,6 +1744,8 @@ impl G {
     /// The macro `sym` of module `x`, named in module `m` at `q`.
     fn mac_at(&self, x: u32, sym: u32, m: u32, q: u32) -> (Def, u32) {
         let (r, v) = self.lookup_vis(x, MACSYM | sym, 0, m);
+        // A `use` may still mean the fn or type of that name.
+        if !self.sees(v, m) && [0, 1].iter().any(|n| { let (d, v) = self.lookup_vis(x, sym, *n, m); d != 0 && self.sees(v, m) }) { return (0, v); }
         if !self.sees(v, m) { fail(q, format!("macro import `{}` is private", self.name(sym))); }
         (r, v)
     }
@@ -1779,7 +1782,7 @@ impl G {
     }
     /// The token `t` at `q`, as it is compared with that of a pattern: `r#a` is another than `a`.
     #[inline]
-    fn rawed(&self, t: u32, q: u32) -> u32 { if t & 63 == k::IDENT && self.syms.raws.load(Relaxed) && self.is_raw(q) { t | 1 << 31 } else { t } }
+    fn rawed(&self, t: u32, q: u32) -> u32 { if t & 63 == k::IDENT && self.syms.raws.load(Relaxed) & crate::lex::raw_bit(t >> 6) != 0 && self.is_raw(q) { t | 1 << 31 } else { t } }
     #[cold]
     fn is_raw(&self, q: u32) -> bool { let r = if q < X0 { q } else { self.sidew(q) }; r & CTX == 0 && self.tok(r) & 63 == k::IDENT && self.src[self.offset(r)..].starts_with(b"r#") }
     /// The `side` word of a token in an expansion.
@@ -1834,9 +1837,9 @@ impl G {
         LAST.with_borrow_mut(|(of, first, l)| {
             if *of != self.toks as usize || q < *first || q - *first >= l.len() as u32 {
                 (*of, *first) = (self.toks as usize, c.base + n); l.clear();
-                self.positions(c.file, s, e, l);
+                self.positions(c, s, e, l);
                 // A documentation comment in the arguments of a macro is an attribute there, which only shows from their start.
-                if l.len() as u32 != m - n { l.clear(); return c.offs.get_or_init(|| { let mut l = vec![]; self.positions(c.file, c.s, c.e, &mut l); l }).get((q - c.base) as usize).map_or(c.e, |p| *p as usize); }
+                if l.len() as u32 != m - n { l.clear(); return c.offs.get_or_init(|| { let mut l = vec![]; self.positions(c, c.s, c.e, &mut l); l }).get((q - c.base) as usize).map_or(c.e, |p| *p as usize); }
             }
             l.get((q - *first) as usize).map_or(c.e, |p| *p as usize)
         })
@@ -1846,7 +1849,7 @@ impl G {
     pub fn check_places(&self) {
         for c in self.files.all() {
             let mut l = vec![];
-            self.positions(c.file, c.s, c.e, &mut l);
+            self.positions(c, c.s, c.e, &mut l);
             for i in (0..c.n).step_by(7).chain(0..c.n) { assert_eq!(self.place(c.base + i), self.line(c.file, l[i as usize] as usize), "line of token {i} of {}", c.file.path); }
             for i in 0..c.n { assert_eq!(self.offset(c.base + i), l[i as usize] as usize, "place of token {i} of {}: {:?}", c.file.path, self.around(c, i, &Default::default())); }
         }
@@ -1878,11 +1881,13 @@ impl G {
     }
     /// Finds those of all tokens of the file that `q` is in: for whoever asks for many.
     #[cold]
-    pub fn offsets(&self, q: u32) { if let Some(c) = self.cut(q) { c.offs.get_or_init(|| { let mut pos = vec![]; self.positions(c.file, c.s, c.e, &mut pos); pos }); } }
-    /// Byte offsets of the tokens that start in `s..e` of `file`, where one starts at `s`. May start within brackets.
-    fn positions(&self, file: &crate::load::File, mut s: usize, e: usize, pos: &mut Vec<u32>) {
+    pub fn offsets(&self, q: u32) { if let Some(c) = self.cut(q) { c.offs.get_or_init(|| { let mut pos = vec![]; self.positions(c, c.s, c.e, &mut pos); pos }); } }
+    /// Byte offsets of the tokens that start in `s..e` of the file of `c`, where one starts at `s`. May start within brackets.
+    fn positions(&self, c: &crate::load::Cut, mut s: usize, e: usize, pos: &mut Vec<u32>) {
+        // As its own edition has it.
+        let strict = Some(self.crate_at(c.base).edition.as_str() >= "2021");
         let mut buf: Vec<u32> = Vec::with_capacity(e - s + 130);
-        while let Err(LexErr(at, m)) = lex(&self.src[..file.e + PAD], s, e, buf.as_mut_ptr(), &self.syms, Some(pos), Some(&mut Loose::default())) {
+        while let Err(LexErr(at, m)) = lex(&self.src[..c.file.e + PAD], s, e, buf.as_mut_ptr(), &self.syms, Some(pos), Some(&mut Loose { strict, ..Default::default() })) {
             if m != UNMATCHED { break; }
             pos.push(at as u32);
             s = at + 1;

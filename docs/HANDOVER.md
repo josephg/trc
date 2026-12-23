@@ -226,6 +226,7 @@ with `tools/leaf.sh OLD,NEW ..`. Plain builds are only for quick iteration; neve
   and `python3 tools/takealloc.py ~/3rdparty/rust` writes `vec.rs` and `coll.rs`. `core.rs`, `alloc.rs` and `boxed.rs` are written by hand and merged as usual.
 - **`tools/fuzzall.sh --quick COMMIT`: before every merge.** Every fuzzer in every mode with new seeds for 2 minutes; without `--quick` 10 minutes. A third of the programs is compiled with `-O`, a tenth of the time goes to wasm; `--arm64` runs on the Mac instead.
   It says which modes are weak or did not run and keeps what it finds. Its exit code is 1 if there were differences. A new fuzzer or mode gets a line in MODES of `tools/fuzzall.py`.
+- Order of drops, not as rustc: in a plain statement `f(a, g(&t)) && c`, if `g` panics or leaves, the operand `a` goes before the temporary `t` (`Drops::term` is set only where such an expression begins, and here only what follows makes it one).
 - `tools/dropfuzz.py --half`: values that are left half made, moved or matched by a jump out of an expression. `tools/dropfuzz.py --let-else` adds `let .. else` to its programs.
 - An arm with a guard whose pattern has alternatives inside of which several may match is compiled once per choice of alternatives, so its size is their product.
 - Spec errors reported by the baseline agent: match arm bodies (3.5), `a[i]` order through a reassigned reference (8.1), guards on

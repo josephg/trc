@@ -142,7 +142,7 @@ langs! { SYNC "sync" MAYBE_UNINIT "maybe_uninit" UNSAFE_CELL "unsafe_cell" NON_N
   FULL "RangeFull" RANGE "Range" FROM "RangeFrom" TO "RangeTo" INCL "RangeInclusive" TO_INCL "RangeToInclusive" ORDERING "Ordering" OPTION "Option" RESULT "Result" CFROM "From" TEQ "eq" ORD "Ord" HASH "Hash" DEFAULT "Default" DEBUG "Debug" MANUALLY "manually_drop"
   ASYNC_ONCE "async_fn_once" TCOPY "copy" TCLONE "clone" TDROP "drop" TFNONCE "fn_once" TFNMUT "fn_mut" TFN "fn" TSIZED "sized" FNPTR "fn_ptr_trait" UNSIZE "unsize" COERCE "coerce_unsized" DISPATCH "dispatch_from_dyn" LEGACY "legacy_receiver" TRANSMUTE "transmute_trait" STRUCTEQ "structural_peq" BOX "owned_box" BOXDROP "box_drop" PIN "pin" CSTR "CStr"
   POINTEE "pointee_trait" DISCR "discriminant_kind" TUPLE "tuple_trait" DESTRUCT "destruct" DYNMETA "dyn_metadata" TRY "Try" PSIZED "pointee_sized" MSIZED "meta_sized"
-  DISPLAY "Display" LOWER_HEX "LowerHex" UPPER_HEX "UpperHex" OCTAL "Octal" BINARY "Binary" LOWER_EXP "LowerExp" UPPER_EXP "UpperExp" POINTER "Pointer" ARGUMENTS "format_arguments" ARGUMENT "format_argument" FORMATTER "Formatter" FMT_ERROR "format_error" LOCATION "Location" TERMINATION "termination" EXIT_CODE "ExitCode" TESTS "tests"
+  DISPLAY "Display" LOWER_HEX "LowerHex" UPPER_HEX "UpperHex" OCTAL "Octal" BINARY "Binary" LOWER_EXP "LowerExp" UPPER_EXP "UpperExp" POINTER "Pointer" ARGUMENTS "format_arguments" ARGUMENT "format_argument" FORMATTER "Formatter" FMT_ERROR "format_error" LOCATION "Location" TERMINATION "termination" EXIT_CODE "ExitCode" BEGIN "program_begin" TESTS "tests"
   UNPIN "unpin" FUTURE "future_trait" INTO_FUTURE "into_future" POLL "Poll" CONTEXT "Context" RALLOC "rust_alloc" RDEALLOC "rust_dealloc" RREALLOC "rust_realloc" RZEROED "rust_alloc_zeroed" UNWSTART "unwind_start" UNWMAIN "unwind_main" UNWPERS "unwind_personality" UNWBEGIN "unwind_begin" UNWSAID "unwind_said" UNWDROP "unwind_drop" GLOBAL "global_alloc_ty" GALLOC "global_alloc" GDEALLOC "global_dealloc" GREALLOC "global_realloc" GZEROED "global_alloc_zeroed" }
 /// Traits that the text of core declares and the compiler knows by number, see `collect::adopt`.
 pub const ADOPTED: [(La, u32); 6] = [(La::TCOPY, COPY), (La::TCLONE, CLONE), (La::TDROP, DROP), (La::TFNONCE, FNONCE), (La::TFNMUT, FNMUT), (La::TFN, FN)];
@@ -199,7 +199,7 @@ pub mod intr { pub const SIZE: u8 = 1; pub const ALIGN: u8 = 2; pub const NEEDS_
     pub const ALOAD: u8 = 29; pub const ASTORE: u8 = 30; pub const AXCHG: u8 = 31; pub const AADD: u8 = 32; pub const AAND: u8 = 33; pub const AMAX: u8 = 36; pub const AUMAX: u8 = 38; pub const AUMIN: u8 = 39; pub const ACAS: u8 = 40; pub const ACASW: u8 = 41; pub const FENCE: u8 = 42; pub const CFENCE: u8 = 43;
     pub const WADD: u8 = 44; pub const WMUL: u8 = 46; pub const UADD: u8 = 47; pub const UMUL: u8 = 49; pub const OFFSET: u8 = 50; pub const ELEM: u8 = 51; pub const READ: u8 = 52; pub const TYPE_NAME: u8 = 53; pub const DISCR: u8 = 54; pub const OFLOW: u8 = 55; pub const UB: u8 = 56; /* `Location::caller`; `panic::locate`, which the linker makes; `panic::stop`: the end */ pub const CALLER: u8 = 245; pub const LOCATE: u8 = 246; pub const STOP: u8 = 247; /* `intrinsics::abort` */ pub const HALT: u8 = 232; pub const PANICF: u8 = 253; /** `unwind_::attempt`, which the linker makes. The number of `NAME`, which no fn has. */ pub const TRY: u8 = 236; pub const BEGIN: u8 = 235; pub const ENDS: u8 = 234;
     /// Only for lib/intrins.rs: is a constant being computed (by `SIZEOF`); the number of a variant.
-    pub const CONSTS: u8 = 239; pub const NUMBER: u8 = 238; /* what the lanes of a vector are */ pub const LANES: u8 = 233; /* `write_box_via_move`: `import` is the fn with its body */ pub const TWIN: u8 = 237;
+    pub const CONSTS: u8 = 239; pub const NUMBER: u8 = 238; /* what the lanes of a vector are */ pub const LANES: u8 = 233; /* `write_box_via_move`: `import` is the fn with its body */ pub const TWIN: u8 = 237; /* `const_eval_select` */ pub const CHOOSE: u8 = 231; /* `intrinsics_::nowhere`: nothing gets there */ pub const NOWHERE: u8 = 230;
     // `NonNull` and `Unique` of the real core, structs of one word: the word passes on, is read behind a reference, moves by so many elements, is compared.
     pub const WORD: u8 = 60; pub const WORDAT: u8 = 61; pub const WORDADD: u8 = 62; pub const WORDEQ: u8 = 63;
     // Not known, but looked at: `ord_lint`, those of `core::intrinsics` that only programs with a feature may name.
@@ -286,7 +286,7 @@ pub struct NameSlot { pub key: u64, pub ty: Def, pub tvis: u32, pub val: Def, pu
 pub struct G {
     pub opt: crate::opt::Opt,
     /// Bodies of up to so many tokens are read first and only get code if a call of them is left; 0: none.
-    pub short: u32, pub done: crate::inline::Done,
+    pub short: u32, pub done: [crate::inline::Done; 2],
     pub target: &'static crate::target::Target,
     /// What the target has, or the options say.
     pub features: Vec<String>,
@@ -392,8 +392,8 @@ pub struct G {
     pub inners: VArr<u32>,
     /// See `G::tail`; 0: not asked yet.
     pub tails: VArr<u8>,
-    /// Per type, memoised (`publish`): `drop_target` + 1.
-    pub dtarget: VArr<u64>,
+    /// Per type, memoised (`publish`): `drop_target` + 1. The second is for `pre::quiet`.
+    pub dtarget: [VArr<u64>; 2],
     /// Do any structs or enums have bounds?
     pub adtb: Phase<bool>,
     /// Does a type outside of bodies apply one that has such, and is of a crate before this one?
@@ -831,6 +831,7 @@ impl G {
     /// The instance of generic fn `f` for the tuple type `args`.
     pub fn instance(&self, f: u32, args: Ty, depth: u32) -> u32 {
         let i = self.instmap.get(mix((f as u64) << 32 | args as u64, 0x9E37_79B9_7F4A_7C15), |i| { let x = &self.insts[i as usize]; (x.f, x.args) == (f, args) }, || self.push_inst(f, args, depth));
+        let i = if i < self.base.insts && self.insts[i as usize].depth & (crate::pre::LAX | crate::pre::STRICT) != 0 || self.twins() { self.twin(i) } else { i };
         if i < self.base.insts && self.unfit(i) { self.again(i, depth) } else { i }
     }
     pub fn push_inst(&self, f: u32, args: Ty, depth: u32) -> u32 {
@@ -1069,6 +1070,7 @@ impl G {
             intr::UPCAST => { let l = self.tuple_of(t); self.up_slot(l[0], l[1]) as i64 * self.pw as i64 }
             intr::NAME => self.name_obj(t).1 as i64,
             intr::CONSTS => 0,
+            intr::UB => (self.ub && !crate::pre::quiet()) as i64,
             intr::LANES => self.lanes(t),
             intr::ISDYN => (mods(t) == 0 && self.tail(t) == DYN_TAIL) as i64,
             intr::NEEDS_DROP => (if *self.dr { self.needs_drop(t) } else { self.has_glue(t) }) as i64,
@@ -1194,7 +1196,8 @@ impl G {
     /// What to call, and with what offset into the value, to drop a value of type `t`, which needs it: the one `drop` that is
     /// concerned if there is only one, else the drop glue of the type.
     pub fn drop_target(&self, t: Ty, depth: u32) -> (u32, u32) {
-        let w = self.dtarget.read(t);
+        let known = &self.dtarget[crate::pre::quiet() as usize];
+        let w = known.read(t);
         if w != 0 { return ((w >> 32) as u32, w as u32 - 1); }
         if self.no_size(t) { fail(0, format!("unsupported: dropping a value of type `{}` in place", self.tyname(t))); }
         let (mut u, mut off) = (t, 0);
@@ -1208,7 +1211,7 @@ impl G {
             off += self.field_off(u, l[0].1) as u32; u = l[0].2;
         };
         let r = if r == NONE { RINST | self.instance(FDROP, u, depth) } else { r };
-        self.dtarget.publish(t as usize, (r as u64) << 32 | (off + 1) as u64);
+        known.publish(t as usize, (r as u64) << 32 | (off + 1) as u64);
         (r, off)
     }
     /// The most that fields of `t` are aligned to.
@@ -2374,6 +2377,8 @@ impl G {
     }
     /// Does the program stand on the real core? Then its panics go to `panic_impl`, and lib/intrins.rs has the parts.
     pub fn real_core(&self) -> bool { self.lang[La::UNWSAID as usize] != 0 && self.lang[La::UNWBEGIN as usize] == 0 }
+    /// Does the program begin with `__program_begin` of our own std?
+    pub fn has_begin(&self) -> bool { self.target.is_unix() && self.lang[La::BEGIN as usize] != 0 && !self.feat(crate::mac::NOSTD) && self.real_std("rt", "lang_start", 1).is_none() }
     /// `name` of module `m` of the real std, if the program stands on that.
     #[cold]
     pub fn real_std(&self, m: &str, name: &str, ns: usize) -> Option<Def> {

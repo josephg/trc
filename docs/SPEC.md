@@ -516,7 +516,7 @@ Messages of panics are the full ones.
   in editions up to 2018 `panic!(value)` says `Box<dyn Any>` also for a `&str`.
 - **`--remap-path-prefix`** changes what `file!()` and the places of panics say, for the text of the crate that is compiled with it; not what the compiler's own messages say. `--remap-path-scope` without `macro` or `object` turns it off.
 - **`#[non_exhaustive]`** on an enum with one variant: a closure that matches on it captures the fields that it uses, where rustc captures all of the value (closures/2229_closure_analysis/match/partial-move-drop-order).
-- Different from rustc: the size of a slice behind a wide raw pointer prints as `usize`; a name from the scope is also accepted in a string made by `concat!`; libc's `exit`, called directly, flushes standard output; `SIGPIPE` is ignored only from the first `print!` on.
+- Different from rustc: the size of a slice behind a wide raw pointer prints as `usize`; a name from the scope is also accepted in a string made by `concat!`; libc's `exit`, called directly, flushes standard output. Before `main` ours does what rustc's std does (ignores `SIGPIPE`, opens files 0 to 2 that are closed on `/dev/null`, tells of a stack that overflows and aborts), except that on macOS the thread is not called `main` for debuggers. An overflow is a fault in the 1 MB below the stack, not only in the first page, as we do not touch the pages of a large frame in order; a frame larger than that gets the plain signal.
 
 ## 8. Evaluation
 

@@ -42,7 +42,7 @@ ops! {
   SIZEOF    // size of ty
   ACONST ACADDR // value (a scalar) | address of the value of const a for its arguments b (a tuple type)
   FNADDR    // address of the code of b, a fn item or closure type
-  TRAP      // a = data object with the text | a, b = tokens of the condition | 0, 0. Which: `At::kind`. 0, 1: `intrinsics::abort`
+  TRAP      // x: 1 if nothing gets here; a = data object with the text | a, b = tokens of the condition | 0, 0. Which: `At::kind`. 0, 1: `intrinsics::abort`
   NOP
   FCONST    // a float literal: a = as f64, b = as f32 (constants with the bits)
   UMULH     // the high half of the product of two u64
@@ -91,7 +91,7 @@ pub struct Local { pub ty: u32, pub start: u32, pub end: u32, pub weight: u32, p
 /// Flag in `CALLG`'s nargs: the result has parameter type and is expected at `sret` whatever its class.
 pub const GRET: u32 = 1 << 31;
 /// There too: the callee is a certain `extern "C"` fn. `NARGS`: the number itself.
-pub const CCALL: u32 = 1 << 30; pub const NARGS: u32 = (1 << LEVEL) - 1;
+pub const CCALL: u32 = 1 << 30; /** A constant calls the next one of `gcalls` instead, see `Fx::choice`. */ pub const CHOICE: u32 = 1 << 24; pub const NARGS: u32 = CHOICE - 1;
 /// There too: an intrinsic for which `Emit::simd` may have code.
 pub const SIMDC: u32 = 1 << 29;
 /// `x` of a `COPY` of 16 bytes: in one piece, either a vector or `memmove`.
