@@ -1350,6 +1350,7 @@ impl<'g> Fx<'g> {
             if r == 2 && GRANTED.get() { let env = self.env.iter().map(|b| Bound { tr: b.tr, args: self.norm(b.args, false) }).filter(|b| b.args & LOCAL == 0).collect(); g.leaks.lock().unwrap().push((tk, tr, a, env)); }
             return r == 2;
         }
+        if g.has_dyn() && self.dyn_self(tr, a) { self.dyn_items(tr, a, tk); }
         let p = if self.conc(a) { if g.holds(tr, a, 0) { return true; } Pick::No } else { self.fuel = FUEL; self.select(tr, a, 0) };
         match p {
             Pick::No => self.unproved(tr, a, tk),
@@ -1379,7 +1380,30 @@ impl<'g> Fx<'g> {
     }
     /// Most bounds are about a known type, or are literally one of those in scope. `tr >> 7` moves `BIND` to where `LOCAL` is: not for those either.
     #[inline]
-    fn plainly(&self, tr: u32, a: Ty) -> bool { (a | tr >> 7) & LOCAL == 0 && !self.g.hasj(a) && if self.g.hasp(a) { self.env.iter().any(|b| (b.tr, b.args) == (tr, a)) } else { self.g.plain(a) && self.g.holds(tr, a, 0) } }
+    /// Is `a: tr` what a `dyn` type is by itself, and may its associated types say more than that?
+    fn dyn_self(&self, tr: u32, a: Ty) -> bool { let g = self.g; a & LOCAL == 0 && tr & BIND == 0 && !g.is_auto(tr) && { let t = &g.traits[tr as usize]; t.nt | t.ns != 0 } && g.virt(tr, a) }
+    /// The types that `dyn` names must be what the trait and those above it ask of them.
+    #[cold]
+    #[inline(never)]
+    fn dyn_items(&mut self, tr: u32, a: Ty, tk: u32) {
+        if self.proofs.contains(&(tr, a)) { return; }
+        self.proofs.push((tr, a));
+        let g = self.g;
+        let mut l = vec![Bound { tr, args: a }];
+        g.supers(&mut l);
+        for b in l.into_iter().filter(|b| b.tr & BIND == 0 && !g.is_auto(b.tr)) {
+            let t = g.traits[b.tr as usize];
+            let args = g.trargs(b.tr, &b.args);
+            for it in t.t0..t.t0 + t.nt {
+                let x = g.atys[it as usize];
+                if x.np != 0 || x.sized || x.name == s::IMPL { continue; }
+                if !x.rlx { let v = self.nz(g.intern(Tk::Proj(it, b.args))); if self.unsized_(v) || self.may_open(v) && !g.asks_size(v, &self.env) { self.no_size(v, tk); } }
+                for y in g.bounds.slice(x.b0 as usize, x.nb as usize) { let v = self.nz(g.subst(y.args, args)); self.oblige(y.tr, v, tk); }
+            }
+        }
+        self.proofs.pop();
+    }
+    fn plainly(&self, tr: u32, a: Ty) -> bool { (a | tr >> 7) & LOCAL == 0 && !self.g.hasj(a) && if self.g.hasp(a) { self.env.iter().any(|b| (b.tr, b.args) == (tr, a)) } else { self.g.plain(a) && self.g.holds(tr, a, 0) && !(self.g.has_dyn() && self.dyn_self(tr, a)) } }
     fn oblige(&mut self, tr: u32, args: Ty, tk: u32) { let args = self.sh(args); if !self.plainly(tr, args) && !self.prove(tr, args, tk) { self.used = true; let watch = self.open_var(args); self.pending.push(Ob { tr, args, watch, tk }); } }
     /// The first unsolved variable in a type.
     fn open_var(&self, t: Ty) -> u32 {
