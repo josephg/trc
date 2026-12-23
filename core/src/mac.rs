@@ -1135,6 +1135,7 @@ impl<'g> X<'g> {
                 k::IDENT => {
                     let (name, end) = if g.tok(q + 1) == kw(s::AS) { (g.tok(q + 2) >> 6, q + 3) } else { (t >> 6, q + 1) };
                     if dk(x) == d::MOD { let (r, v) = g.lookup_vis(di(x) as u32, MACSYM | t >> 6, 0, m); if r != 0 && g.sees(v, m) { self.uses.push((m, name, r)); } }
+                    else if !any && name != t >> 6 && !g.bare(m) && g.lexical(m, MACSYM | t >> 6, 0) == 0 { let r = g.names.get(CORE, MACSYM | t >> 6).ty; if r != 0 { self.uses.push((m, name, r)); } }
                     return end;
                 }
                 _ => return q + if g.tok(q + 1) == kw(s::AS) { 3 } else { 1 },
@@ -2075,6 +2076,8 @@ pub fn macro_imports(g: &G) -> bool {
             let mut x; (x, v) = g.lookup_vis(im.module, MACSYM | sym, 0, im.module);
             new = x != 0;
             if x == 0 { let mut h = macs.log.iter().filter(|l| l.0 <= tk && l.0 >= if tk >= X0 { g.base.xtok } else { g.base.tok }).max_by_key(|l| l.0).map_or(0, |l| l.1); while h != 0 { let y = macs.scopes[h as usize - 1]; if y.0 == sym { x = mkdef(d::MACRO, y.1); break; } h = y.2; } }
+            // One that every module has.
+            if x == 0 && macs.paths.raw_get(sym) != 0 && !g.in_core(im.module) && !g.bare(im.module) && g.lexical(im.module, MACSYM | sym, 0) == 0 { x = g.names.get(CORE, MACSYM | sym).ty; if x != 0 { (v, new) = (0, true); } }
             x
         } else {
             let cur = crate::imports::path(g, im.module, im.up, false);
