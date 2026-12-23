@@ -3292,6 +3292,7 @@ impl<'g> Fx<'g> {
             }
             k::STAR => {
                 let tk0 = self.p;
+                let raw = self.rawp == tk0; // before the operand has others
                 self.p += 1;
                 let under = DR && self.d.under;
                 if DR { self.d.ext = under; }
@@ -3301,7 +3302,7 @@ impl<'g> Fx<'g> {
                 let mut ty = self.sh(e.ty());
                 if mods(ty) == 0 && self.learn(ty) { ty = self.sh(ty); }
                 if mods(ty) == 0 { self.ufld.0 = 0; if DR { self.d.extm = under; } let e = self.over_deref(e); if DR { self.d.extm = false; } if let Some(e) = e { return e; } let m = format!("type `{}` cannot be dereferenced", self.tn(ty)); self.err(m); }
-                if !self.uns && self.der(ty).0 > MUTREF && self.rawp != tk0 { self.risky("dereference of raw pointer", tk0); }
+                if !self.uns && self.der(ty).0 > MUTREF && !raw { self.risky("dereference of raw pointer", tk0); }
                 let raw = self.ub && self.der(ty).0 > MUTREF;
                 let e = if self.incl && self.der(ty).0 > MUTREF { self.raw_value(e) } else { e };
                 let e = self.deref(e);
@@ -3313,7 +3314,7 @@ impl<'g> Fx<'g> {
                 let raw = self.t() & 63 == k::IDENT && matches!(self.peek(1), x if x == kw(s::CONST) || x == kw(s::MUT)) && t == k::AND && self.g.name(self.t() >> 6) == "raw";
                 if raw { self.p += 1; if self.eat(kw(s::CONST)) {} }
                 let m = self.eat(kw(s::MUT));
-                if raw { self.rawp = self.p; }
+                if raw { self.rawp = self.raw_from(self.p); }
                 if m { self.mutp = self.p; }
                 let kd = if m { MUTREF } else { REF };
                 let mut iw = NONE;
@@ -3377,6 +3378,18 @@ impl<'g> Fx<'g> {
     /// Is there a name of one token, say `None`, before `.`, `?` or an operator?
     #[inline]
     fn lone(&self) -> bool { self.t() & 63 == k::IDENT && { let u = self.peek(1); u == k::DOT || u == odd::QUEST || u < 64 && PREC[u as usize] >= 3 } }
+    /// Where the operand at `q` begins if it is in parentheses or an argument of a macro as a whole.
+    #[cold]
+    #[inline(never)]
+    fn raw_from(&self, mut q: u32) -> u32 {
+        loop {
+            let t = self.g.tok(q);
+            if !matches!(t & 63, k::LP | k::NTO) { return q; }
+            let n = self.g.tok(q + (t >> 6) + 1);
+            if matches!(n & 63, k::DOT | k::LB | k::LP) || n == odd::QUEST { return q; }
+            q += 1;
+        }
+    }
     /// Is the operand of a `&raw`, from `q` to the cursor, a place that has a name, or something behind a pointer?
     #[cold]
     #[inline(never)]
