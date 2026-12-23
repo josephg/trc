@@ -2189,6 +2189,33 @@ impl<'g> Fx<'g> {
         self.ltl.truncate(gv); self.lt.truncate(lv); self.env.truncate(known.0); self.seenp.truncate(known.1);
         ok
     }
+    /// Does type `t` name an associated type of what a parameter stands for?
+    fn asks(&self, t: Ty) -> bool {
+        let g = self.g;
+        g.hasp(t) && match g.tys[(t & BASE) as usize] { Tk::Proj(it, _) => g.atys[it as usize].name != s::IMPL, Tk::App(_, a, n) | Tk::Tuple(a, n) => (a..a + n).any(|i| self.asks(g.tylist[i as usize])), Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) => self.asks(e), _ => false }
+    }
+    /// Is there what the type names that method `f` of an inherent impl returns, for `x`? If not, rustc does not see the method, and looks on in what `x` derefs to.
+    #[cold]
+    #[inline(never)]
+    fn returns(&mut self, f: &Func, x: Ty) -> bool {
+        let g = self.g;
+        let (gv, lv, known) = (self.ltl.len(), self.lt.len(), (self.env.len(), self.seenp.len()));
+        self.ltl.resize(gv + t::NPARAM as usize, NONE);
+        let old = self.mrlx.replace(u64::MAX);
+        self.mat(f.self_ty, x, gv as u32);
+        self.mrlx = old;
+        for i in gv..gv + f.np as usize { if self.ltl[i] == NONE { let v = self.newvar(false); self.ltl[i] = v; } }
+        self.fuel = FUEL;
+        let (mut l, mut ok) = (vec![f.ret], true);
+        while let Some(t) = l.pop() {
+            if !self.asks(t) { continue; }
+            // Of one in another only the inner one is asked for: the outer one has no type to be of without it.
+            if let Tk::Proj(it, a) = g.tys[(t & BASE) as usize] { if !self.asks(a) { let (own, tr) = (self.own_split(it, a).0, g.atys[it as usize].tr); let a = self.inst(own, gv as u32); ok = ok && self.may(tr, a, 0); continue; } }
+            l.extend(g.parts_of(t & BASE));
+        }
+        self.ltl.truncate(gv); self.lt.truncate(lv); self.env.truncate(known.0); self.seenp.truncate(known.1);
+        ok
+    }
     /// Is `def` in an impl for `self.pty`, not for other arguments of the same type?
     fn of_pty(&mut self, def: Def) -> bool {
         let st = match dk(def) { d::FN => self.g.fns[di(def)].self_ty, d::CONST => self.g.consts[di(def)].self_ty, _ => return true };
@@ -2496,13 +2523,18 @@ impl<'g> Fx<'g> {
     }
     /// What is at `p` or behind it has to be found from here if a panic comes up: in the frame or in a register that calls keep.
     #[cold]
-    pub(super) fn findable(&mut self, p: Ref) {
+    pub(super) fn findable(&mut self, p: Ref) -> Option<u32> {
         let l = match rk(p) {
-            ADDR => { let x = &mut self.b.locals[ri(p)]; x.flags |= MEM; x.end = u32::MAX; return; }
+            ADDR => { let x = &mut self.b.locals[ri(p)]; x.flags |= MEM; x.end = u32::MAX; return None; }
             LOC => ri(p) as u32,
             TMP => { let i = ri(p); if self.b.insts[i].x & CROSS == 0 { self.make_cross(i as u32); } self.b.insts[i].uses = 255; self.cross_local(i as u32) }
-            _ => return,
+            _ => return None,
         };
+        self.stays(l);
+        Some(l)
+    }
+    /// A panic here reads local `l`.
+    pub(super) fn stays(&mut self, l: u32) {
         self.use_local(l as usize);
         self.b.locals[l as usize].call_s = u32::MAX;
     }
@@ -2626,6 +2658,7 @@ impl<'g> Fx<'g> {
         };
         E::new(e.ty(), v)
     }
+    #[inline(never)]
     fn rv(&mut self, e: E) -> E {
         let e = self.pre(e);
         debug_assert!(!matches!(e.v(), F(..)) || !self.is_open_ptr(e.ty()));
@@ -3932,6 +3965,7 @@ impl<'g> Fx<'g> {
                             if let Some(x) = self.over_deref(e) { return self.method(x, name); }
                             fail(nt, "associated function called as a method");
                         }
+                        if f.np != 0 && self.g.hasj(f.ret) && self.asks(f.ret) && !self.returns(f, ty) { if let Some(x) = self.over_deref(e) { return self.method(x, name); } }
                         if self.ltat != 0 { self.lifes_given(f, true); }
                         let mut pt = self.g.tylist[f.params as usize];
                         let gv = if f.np != 0 {
@@ -4632,6 +4666,7 @@ impl<'g> Fx<'g> {
         }
         self.dead = true;
     }
+    #[inline(never)]
     fn path_expr(&mut self, want: Ty, dst: Dst) -> E {
         let tk = self.p;
         let ext = self.d.ext;
@@ -5266,6 +5301,7 @@ impl<'g> Fx<'g> {
     }
     fn skip_to(&mut self, t: u32) { loop { let x = self.t(); if x == t { return; } match x & 63 { k::LP | k::LB | k::LC => { self.p += x >> 6; } k::EOF | k::RC | k::SEMI => self.err("unexpected token in pattern"), _ => {} } self.p += 1; } }
     fn body(&mut self, want: Ty, dst: Dst) -> E { if self.t() & 63 != k::LC { self.err("expected `{`"); } self.block(want, dst) }
+    #[inline(never)]
     fn if_(&mut self, want: Ty, dst: Dst) -> E {
         let mut m = self.merge(want, dst);
         m.out = self.label();
@@ -5368,7 +5404,7 @@ impl<'g> Fx<'g> {
     }
     /// A condition that is used once. Where there is something to drop after it, jumps out of it would come too early.
     fn rv_cond(&mut self, e: E) -> E { let e = self.given(e); if self.due() > 0 { self.rv(e) } else { e } }
-    // Within `primary` it doubles the stack that every expression takes.
+    // This and others that are `inline(never)`: within `primary` they make every expression take more stack, see tools/creep.sh.
     #[inline(never)]
     fn match_(&mut self, want: Ty, dst: Dst) -> E {
         self.p += 1;
@@ -5730,7 +5766,7 @@ impl<'g> Fx<'g> {
         self.module = old;
         r
     }
-    #[inline]
+    #[inline(never)]
     fn block_(&mut self, want: Ty, dst: Dst) -> E { if self.dr { self.block1::<true>(want, dst) } else { self.block1::<false>(want, dst) } }
     fn block1<const DR: bool>(&mut self, want: Ty, dst: Dst) -> E {
         // `end`, `want` and `dst` change while the expansions of macros that are statements are read in place: `up` is their number.
@@ -6065,7 +6101,10 @@ impl<'g> Fx<'g> {
         let half = (std::mem::take(&mut self.half), std::mem::take(&mut self.halfo), self.eqp);
         let save = (self.p, self.module, self.self_ty, self.holes, self.inbody, (self.own, self.trown, self.kb, self.pl, self.wh), std::mem::take(&mut self.psc));
         (self.module, self.holes, self.inbody) = (al.module, false, false);
+        // What is not there for its trait is an error only where the alias is used.
+        let missed = std::mem::replace(&mut self.missed, 1);
         let ty = self.read_alias(a);
+        self.missed = missed;
         (self.p, self.module, self.self_ty, self.holes, self.inbody, (self.own, self.trown, self.kb, self.pl, self.wh), self.psc) = save;
         (self.half, self.halfo, self.eqp) = half;
         al.ty = ty; al.state = 2;
@@ -6115,7 +6154,7 @@ impl<'g> Fx<'g> {
     fn applied_alias1(&mut self, a: usize, mut l: Vec<Ty>, tk: u32, open: bool) -> Ty {
         let ty = self.alias_ty(a);
         let np = { let x = &self.g.aliases[a]; if x.lt != 0 { self.lf |= 1; } x.np };
-        if np == 0 && l.is_empty() { if self.inbody && *self.g.adtb { self.wf(ty, tk); } return ty; }
+        if np == 0 && l.is_empty() { let ty = if ty & LOCAL == 0 && self.g.hasj(ty) && *self.g.ready >= 2 { self.nz(ty) } else { ty }; if self.inbody && *self.g.adtb { self.wf(ty, tk); } return ty; }
         if l.len() < np as usize && !(open && l.is_empty()) { let x = self.g.aliases.at(a); self.defaults(x.gt, x.module, None, &mut l); }
         if l.len() != np as usize && !(open && l.is_empty()) { fail(tk, format!("this type alias takes {np} generic arguments but {} were supplied", l.len())); }
         if self.deferred { return t::UNIT; }
@@ -6215,6 +6254,7 @@ impl<'g> Fx<'g> {
 
     /// Rest of a path to a type or trait whose first token `t` was consumed.
     fn tpath(&mut self, t: u32) -> Def { if self.p > self.sited { self.p -= 1; return self.at_site(|s| { s.p += 1; s.tpath1(t) }); } self.tpath1(t) }
+    #[inline(never)]
     fn tpath1(&mut self, t: u32) -> Def {
         let sym = t >> 6;
         let mut cur = if t == k::PATH { let n = self.ident(); self.g.colons(self.module, n, 0) } else if sym == s::SELFTY { if self.self_ty == NONE || mods(self.self_ty) != 0 { fail(self.p - 1, "`Self` outside an impl"); } mkdef(d::TYPE, self.self_ty) } else { self.first(self.module, sym, 0) };

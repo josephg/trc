@@ -2,17 +2,20 @@
 # tools/realtests.sh COMPILER [FILES..] : programs with the real std (`$FLAGS`, by default `--std real`), those of tests/realstd and tests/core if no others are given, print what those of rustc print. For the host.
 # Each line of tests/realstd/no_std.txt is a library with `#![no_std]`, which we take if rustc does.
 cd "$(dirname "$0")/.." || exit 2; [ $# -ge 1 ] || { sed -n 2p tools/realtests.sh; exit 2; }
-export D=$(cd "$(dirname "$1")" && pwd)/$(basename "$1") T=$(mktemp -d) X=${FLAGS:---std real}; shift; trap 'rm -rf "$T"' EXIT; ulimit -t 20 -c 0
+export D=$(cd "$(dirname "$1")" && pwd)/$(basename "$1") T=$(mktemp -d) X=${FLAGS:---std real}; export A=on; [[ $X != *debug-assertions=off* ]] || A=off; shift; trap 'rm -rf "$T"' EXIT; ulimit -t 20 -c 0
 [ $# != 0 ] || set -- tests/realstd/*.rs tests/core/*.rs
 [[ " $* " != *" tests/realstd/"* ]] || {
     n=0 bad=; while read -r l; do
         n=$((n + 1)); { echo '#![no_std]'; echo "$l"; } > "$T/l.rs"; r=ok o=ok
         rustc --edition 2021 -A warnings --crate-type lib --emit metadata "$T/l.rs" -o "$T/l.r" 2> /dev/null || r=no; "$D" $X --edition 2021 --crate-type lib "$T/l.rs" -o "$T/l.d" 2> "$T/l.err" || o=no
         [ $r = $o ] || { bad=1; echo "FAIL no_std: rustc $r, ours $o $(head -1 "$T/l.err"): $l"; }
-    done < tests/realstd/no_std.txt; echo "no_std: $n cases"; }
+    done < tests/realstd/no_std.txt; echo "no_std: $n cases"
+    # The methods of std are there for a program with `#![no_std]` if a library that it uses has std, also one that says `no_std` and `extern crate std`.
+    { echo '#![no_std] extern crate std; pub fn f() {}'; } > "$T/l.rs"; echo '#![no_std] fn main() { l::f(); assert!(2.5f64.floor() == 2.0); }' > "$T/m.rs"
+    "$D" $X --edition 2021 --crate-type lib --crate-name l "$T/l.rs" -o "$T/libl.rlib" && "$D" $X --edition 2021 "$T/m.rs" --extern l="$T/libl.rlib" -o "$T/m" && "$T/m" || { bad=1; echo "FAIL no_std: a library that uses std"; }; }
 one() {
     n=$T/$(echo "$1" | tr / _); p=; ! grep -q "catch_unwind\|spawn" "$1" || p="-C panic=unwind"
-    RUSTC_BOOTSTRAP=1 rustc --edition 2021 -A warnings -C debug-assertions=on ${p:--C panic=abort} "$1" -o "$n.r" 2>/dev/null || { echo "rustc rejects $1"; return; }
+    RUSTC_BOOTSTRAP=1 rustc --edition 2021 -A warnings -C debug-assertions=$A ${p:--C panic=abort} "$1" -o "$n.r" 2>/dev/null || { echo "rustc rejects $1"; return; }
     "$D" $X --edition 2021 ${p:--C panic=abort} "$1" -o "$n.d" 2> "$n.err" || { echo "FAIL $1: $(head -1 "$n.err")"; return; }
     for k in r d; do "$n.$k" > "$n.$k.out" 2>/dev/null; echo "exit $?" >> "$n.$k.out"; done
     if cmp -s "$n.r.out" "$n.d.out"; then echo ok; else echo "FAIL $1: another output"; fi; rm -f "$n".*
