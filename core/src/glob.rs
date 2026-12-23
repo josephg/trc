@@ -734,6 +734,12 @@ impl G {
     /// Neither a parameter nor a closure occurs in it: the layout can be computed while bodies are checked.
     #[inline]
     pub fn plain(&self, t: Ty) -> bool { self.gp(t & BASE) & 65 == 0 }
+    /// Forgets what the walk of tokens `l` has put into lists: they are lexed again and will be elsewhere.
+    #[cold]
+    pub fn unnote(&self, l: std::ops::Range<u32>) {
+        self.dflts.lock().unwrap().retain(|q| !l.contains(q)); self.tests.lock().unwrap().retain(|x| !l.contains(&x.0)); self.libs.lock().unwrap().retain(|x| !l.contains(&x.0));
+        self.mac.needs.lock().unwrap().retain(|x| !l.contains(&x.0)); self.definers.lock().unwrap().retain(|q| !l.contains(q)); self.weaks.lock().unwrap().retain(|q| !l.contains(q));
+    }
     /// Does an associated type occur in this (global) type?
     #[inline]
     pub fn hasj(&self, t: Ty) -> bool { self.gp(t & BASE) & 32 != 0 }

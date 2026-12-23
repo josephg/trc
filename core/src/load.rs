@@ -335,6 +335,7 @@ fn lex_all(g: &G, first: impl FnOnce() -> Result<(), CompileError> + Send, file:
             return Ok(walks.into_iter().flatten().collect());
         }
         // What the first go has noted is from other places.
+        g.unnote(base as u32..(at(l.len() - 1) + l[l.len() - 1].1 - l[l.len() - 1].0) as u32 + 1);
         unsafe { std::ptr::write_bytes(g.syms.blocks.add(p >> 6), 0, (file.e >> 6) + 1 - (p >> 6)); }
         l = vec![(p, file.e)];
     }
