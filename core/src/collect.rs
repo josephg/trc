@@ -96,6 +96,7 @@ fn walk1(g: &G, p: u32, end: u32, start: u8, force: Vec<u32>) -> Vec<Chunk> {
     let mut bare = false;
     c.o = Piece::new((end - p) as usize / 128);
     if start != MIDDLE {
+        if start == CRATE { g.mac.top.store(p, Relaxed); }
         let r;
         (c.p, r) = inner(g, p);
         if r & OFF != 0 { return vec![Chunk { end: UP, off: true, pieces: vec![Piece::default()], ..Default::default() }]; }
