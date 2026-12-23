@@ -151,7 +151,7 @@ mv "$out/new.profdata" "$prof"
 nf=$("$pd" show "$prof" | sed -n 's/^Total functions: //p'); [ "${nf:-0}" -gt 100 ] || die "the merged profile covers only ${nf:-0} functions"
 lap merge
 opt=(); [ -n "$release" ] || opt=(-Clto=off)
-# The compiler waits for instructions more than for anything else: this order of blocks makes for 8% fewer misses of the instruction cache and 2.5% less time (EXPERIMENTS.md, 41).
+# The compiler waits for instructions more than for anything else: this order of blocks makes for 8% fewer misses of the instruction cache and 2.5% less time (EXPERIMENTS.md, 42).
 stage use "-Cprofile-use=$prof" -Cllvm-args=-disable-vp=true -Cllvm-args=-enable-ext-tsp-block-placement -Cllvm-args=-pgo-warn-missing-function ${opt[@]+"${opt[@]}"}
 # LLVM reports a function whose profile is stale or missing. A few unexecuted ones that stage 1 inlined away are normal.
 # The build script gets the same flags.
