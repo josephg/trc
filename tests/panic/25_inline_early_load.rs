@@ -1,4 +1,4 @@
-// flags: -O
+// flags: -O -C debug-assertions=on
 // A load that is the same in every round of a loop stays behind the check that panics in the first one.
 #[inline(never)]
 fn f(v: &[u32], p: *const u32, n: usize) -> u32 { let mut s = 0; for k in 0..n { s ^= v[k]; s ^= unsafe { *p }; } s }

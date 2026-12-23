@@ -473,7 +473,7 @@ pub struct G {
     /// `Opts::loud`, and the objects with the paths of files for it.
     /// May a panic be caught? Then `ask_unwind` notes the instances of what the linker needs for that: `La::UNWSTART` and those behind it.
     pub unwind: bool, /** Could it be, on this target? */ pub unwinds: bool, /** `Opts::aborts`. */ pub aborts: bool, pub uws: [AtomicU32; 5],
-    pub loud: bool, /** Is the library made with the optimisations of `-O`? */ pub libopt: bool, /** `-C debug-assertions`, for `ub_checks()`. */ pub ub: bool, /** The routines of the runtime are made, which may have no objects. */ pub rt: bool, /** The instance of `routines::REPORT`, if any code may need it. */ pub report: AtomicU32, pub paths: Mutex<HashMap<u64, u32>>, /** See `places::record`. */ pub recs: Mutex<HashMap<(u32, u32, u32), u32>>,
+    pub loud: bool, /** Is the library made with the optimisations of `-O`? */ pub libopt: bool, /** Are there debug assertions? For `ub_checks()`. */ pub ub: bool, /** The routines of the runtime are made, which may have no objects. */ pub rt: bool, /** The instance of `routines::REPORT`, if any code may need it. */ pub report: AtomicU32, pub paths: Mutex<HashMap<u64, u32>>, /** See `places::record`. */ pub recs: Mutex<HashMap<(u32, u32, u32), u32>>,
     /// All crates, the one being compiled last.
     pub crates: Phase<Vec<crate::image::Crate>>,
     /// Do crates before this one declare fns in `extern` blocks?
@@ -2285,7 +2285,7 @@ impl G {
             let (fields, n, name) = if dk(x) == d::VARIANT { let v = &self.variants[di(x)]; (v.fields, v.nfields, v.name) } else { (a.fields, a.nfields, a.name) };
             let ps: Vec<Ty> = self.fields.slice(fields as usize, n as usize).iter().map(|f| f.ty).collect();
             let ret = if a.np == 0 { a.ty } else { self.intern_app(ai, &(0..a.np).map(|i| t::PARAM0 + i).collect::<Vec<_>>()) };
-            self.fns.push(Func { name, module: a.module, self_ty: ret, sig: a.tok, body: a.tok, params: self.tylist.extend(&ps), nparams: n, ret, import: 2, igt: x, gt: 0, tr: 0, b0: a.b0, nb: a.nb as u16, nig: 0, np: a.np as u16, has_self: false, sized: false, cabi: false, vari: false, asyn: false, unsaf: false, inner: false, konst: true, track: false, anon: false, opaques: 0, gives: false, intr: 0, inl: 0, vis: 0 })
+            self.fns.extend(&[Func { name, module: a.module, self_ty: ret, sig: a.tok, body: a.tok, params: self.tylist.extend(&ps), nparams: n, ret, import: 2, igt: x, gt: 0, tr: 0, b0: a.b0, nb: a.nb as u16, nig: 0, np: a.np as u16, has_self: false, sized: false, cabi: false, vari: false, asyn: false, unsaf: false, inner: false, konst: true, track: false, anon: false, opaques: 0, gives: false, intr: 0, inl: 0, vis: 0 }])
         })
     }
     /// The code of fn `f`, which has no parameters: `Reloc::target`. Those of other crates and derived ones are compiled when something refers to them, like instances.
@@ -2339,7 +2339,7 @@ impl G {
     pub fn to_galloc(&self, f: u32) -> u32 {
         // The real core has none of them: see `attr::connect`.
         let Some(i) = (0..4).find(|i| f != 0 && self.lang[La::RALLOC as usize + i] == f) else { return f };
-        *self.gallocs[i].get_or_init(|| self.fns.push(Func { import: 4, igt: self.lang[La::GALLOC as usize + i], ..self.fns[f as usize] }))
+        *self.gallocs[i].get_or_init(|| self.fns.extend(&[Func { import: 4, igt: self.lang[La::GALLOC as usize + i], ..self.fns[f as usize] }]))
     }
     pub fn str_obj(&self, sym: u32) -> (u32, u32) {
         let mut m = self.strs.lock().unwrap();

@@ -1,4 +1,4 @@
-// flags: -O
+// flags: -O -C debug-assertions=on
 // A panic in a callee of a callee, from a value in parts.
 extern "C" { fn putchar(c: i32) -> i32; }
 fn say(c: u8) -> u32 { unsafe { putchar(c as i32); putchar(10); } c as u32 }

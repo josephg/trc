@@ -2766,7 +2766,10 @@ impl<'g> Fx<'g> {
             if kd == 0 && (op::EQ..=op::GE).contains(&o) { kd = 8 | 7; }
             if kd != 0 {
                 if let Some(v) = fold(o, x, y, kd) { return self.imm(v); }
-                if self.cmode && !self.dead { self.fails(); return self.imm(0); }
+                if self.cmode && !self.dead {
+                    if self.nochk() { let y = if matches!(o, op::SHL | op::SHR) { y & ((8 << (kd & 3)) - 1) } else { y }; if let Some(v) = fold(crate::cg::wraps(o), x, y, kd) { return self.imm(v); } }
+                    self.fails(); return self.imm(0);
+                }
             }
         }
         if o == op::REM && !self.cmode && self.is_flo(ty) { return self.frem(ty, a, b); }

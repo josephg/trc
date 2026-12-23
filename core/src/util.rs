@@ -188,7 +188,7 @@ impl<T: Copy> VArr<T> {
         let n = self.count().load(Relaxed);
         assert!(n < self.cap, "table full");
         unsafe { self.ptr.add(n).write(v) };
-        self.count().store(n + 1, Release);
+        if cfg!(debug_assertions) { assert_eq!(self.count().swap(n + 1, AcqRel), n, "two threads push to one table"); } else { self.count().store(n + 1, Release); }
         n as u32
     }
     /// Appends a run of elements. Safe to call from several threads as long as nobody uses `push`.
