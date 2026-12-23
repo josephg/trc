@@ -197,7 +197,7 @@ impl World {
     pub fn int(&self, r: &mut Rng) -> T { T::I(["usize", "u32", "u64", "u8", "i32", "u16", "i64"][r.weighted(&[46.0, 28.0, 9.0, 8.0, 5.0, 2.0, 2.0])]) }
     /// Of a local, a parameter, a field.
     pub fn some_type(&self, r: &mut Rng, d: usize) -> T {
-        match r.weighted(&[20.0, 7.0, 2.0, 1.2, 5.0, 3.0, if self.seen_adts.is_empty() { 0.0 } else { 28.0 }, if d == 0 { 0.0 } else { 9.0 }, if d == 0 { 0.0 } else { 9.0 }, if d == 0 { 0.0 } else { 1.2 }, if d == 0 { 0.0 } else { 1.5 }, if d == 0 { 0.0 } else { 1.2 }, if d == 0 { 0.0 } else { 0.8 }, if d == 0 { 0.0 } else { 0.8 }, if d == 0 || self.boxable().is_empty() { 0.0 } else { 1.0 }]) {
+        match r.weighted(&[20.0, 7.0, 2.0, 1.2, 5.0, 3.0, if self.seen_adts.is_empty() { 0.0 } else { 28.0 }, if d == 0 { 0.0 } else { 9.0 }, if d == 0 { 0.0 } else { 9.0 }, if d == 0 { 0.0 } else { 1.2 }, if d == 0 { 0.0 } else { 1.5 }, if d == 0 { 0.0 } else { 1.2 }, if d == 0 { 0.0 } else if self.later.lib { 3.0 } else { 0.8 }, if d == 0 { 0.0 } else { 0.8 }, if d == 0 || self.boxable().is_empty() { 0.0 } else { 1.0 }]) {
             0 => self.int(r), 1 => T::Bool, 2 => T::Char, 3 => T::F64, 4 => T::Stat, 5 => T::String,
             6 => { let n = self.seen_adts.len(); T::Adt(self.seen_adts[n - 1 - r.zipf(n)]) }
             7 => T::Opt(bx(self.some_type(r, d - 1))), 8 => T::Vec(bx(self.some_type(r, d - 1))), 9 => T::Arr(bx(self.int(r)), r.range(2, 6) as usize),

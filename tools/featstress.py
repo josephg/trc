@@ -2,7 +2,7 @@
 """featstress.py OUTDIR [-n FACTOR] [FEATURE..] : one program per feature that uses it far more than real code does, so that a slow one shows.
 Each is a few items that use the feature, again and again with other names and numbers, called from main, which prints one number. `plain` has no feature
 at all and is the measure for the others: compare ns per token (tools/bench.py). -n multiplies the number of copies (default 1: 10 to 40 ms at -j 1).
-`let_chains` needs --edition 2024, `async_*` 2021. Later: String, format!, HashMap (add them to F when the compiler has them)."""
+`let_chains` needs --edition 2024, `async_*` 2021. Later: HashMap (when the compiler has it)."""
 import os, sys
 # name: (copies, text). In the text @ is the number of the copy (but ` @ ` is itself), #1 to #9 numbers that differ from copy to copy; each has `fn f@(x: u64) -> u64`.
 F = {
@@ -326,6 +326,43 @@ impl T@ for P@ { async fn a(&self, n: u64) -> u64 { self.0 ^ n } }
 impl T@ for Q@ { async fn a(&self, n: u64) -> u64 { self.k as u64 & n } async fn b(&self) -> u64 { #2 } }
 async fn g@(p: &impl T@, x: u64) -> u64 { p.a(x).await ^ p.b().await }
 fn f@(x: u64) -> u64 { block(g@(&P@(x), #3)) ^ block(g@(&Q@ { k: #4 }, x)) }'''),
+'string': (900, '''
+fn f@(x: u64) -> u64 {
+    let mut s = String::from("a#1");
+    s.push_str("bc#2"); s.push('d');
+    let t = s.clone() + "ef";
+    let u: Vec<&str> = t.split('d').collect();
+    let w = u.join("-").to_uppercase().replace("B", "xy");
+    if w.contains("xy#3") || w == "#4" { return x; }
+    s.len() as u64 ^ w.trim().len() as u64 ^ t.find('e').unwrap_or(3) as u64 ^ x
+}'''),
+'format_string': (900, '''
+fn f@(x: u64) -> u64 {
+    let s = format!("{x} and {:>8} #1", x % 1000);
+    let t = x.to_string() + &format!("{:?}:{}", Some(#2u32), s.to_owned());
+    s.len() as u64 ^ t.parse::<u64>().unwrap_or(#3)
+}'''),
+'arc_rc': (600, '''
+struct A@ { a: std::cell::Cell<u64>, s: String }
+struct B@ { a: std::rc::Rc<A@>, b: std::sync::Arc<str>, w: std::rc::Weak<A@> }
+fn f@(x: u64) -> u64 {
+    let a = std::rc::Rc::new(A@ { a: std::cell::Cell::new(x), s: String::from("#1") });
+    let b = B@ { a: a.clone(), b: std::sync::Arc::from("#2"), w: std::rc::Rc::downgrade(&a) };
+    let c = std::sync::Arc::clone(&b.b);
+    b.a.a.set(x ^ #3);
+    a.a.get() ^ c.len() as u64 ^ std::rc::Rc::strong_count(&a) as u64 ^ b.w.upgrade().map_or(0, |x| x.s.len() as u64)
+}'''),
+'box_dyn_error': (500, '''
+#[derive(Debug)] pub struct E@ { a: u64 }
+impl std::fmt::Display for E@ { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { write!(f, "bad {}", self.a) } }
+impl std::error::Error for E@ {}
+fn g@(s: &str, x: u64) -> Result<u64, Box<dyn std::error::Error>> {
+    let n: u64 = s.parse()?;
+    if n ^ x == #1 { return Err(Box::new(E@ { a: x })); }
+    if n > #2 { return Err("too large".into()); }
+    Ok(n.checked_add(#3).ok_or_else(|| format!("no {n}"))?)
+}
+fn f@(x: u64) -> u64 { let a = match g@("#4", x) { Ok(n) => n, Err(e) => e.to_string().len() as u64 }; a ^ match g@("z", x) { Err(e) if e.is::<E@>() => 1, Err(_) => 2, Ok(n) => n } }'''),
 }
 HEAD = '''#![feature(decl_macro)]
 #![allow(warnings)]

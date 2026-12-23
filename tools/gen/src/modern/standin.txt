@@ -27,6 +27,7 @@ pub mod alloc {
     }
     //--
 
+    //++ lib
     #[macro_export]
     macro_rules! format {
         ($($arg:tt)*) => { $crate::alloc::format(std::format_args!($($arg)*)) };
@@ -37,6 +38,7 @@ pub mod alloc {
         let _ = s.write_fmt(args);
         s
     }
+    //--
 
     //++ vec
     pub struct Vec<T> {
@@ -309,6 +311,7 @@ pub mod alloc {
     }
     //--
 
+    //++ lib
     #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
     pub struct String {
         bytes: Vec<u8>,
@@ -393,6 +396,7 @@ pub mod alloc {
             Display::fmt(&**self, f)
         }
     }
+    //--
 
     //++ vec
     impl<T: Debug> Debug for Vec<T> {
@@ -408,6 +412,7 @@ pub mod alloc {
         }
     }
 
+    //++ lib
     impl<T: Display> Display for Rc<T> {
         fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
             Display::fmt(&**self, f)
@@ -419,6 +424,7 @@ pub mod alloc {
             Debug::fmt(&**self, f)
         }
     }
+    //--
 
     /// A sorted list; the real one is a tree.
     #[derive(Clone)]
@@ -499,6 +505,7 @@ pub mod alloc {
         }
     }
 
+    //++ lib
     pub struct Rc<T> {
         ptr: *mut (usize, T),
     }
@@ -538,4 +545,5 @@ pub mod alloc {
             }
         }
     }
+    //--
 }

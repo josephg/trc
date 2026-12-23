@@ -4,7 +4,7 @@ use super::gen::G;
 use super::*;
 
 /// Of each kind per 1000 lines; the kinds in the order of `item`. From the rates of impls, macros, bounds and types in features.rs.
-pub const RATES: [f64; 20] = [
+pub const RATES: [f64; 22] = [
     0.45, // an iterator: struct, impl Iterator, `impl Iterator` as a result
     0.20, // a container with a type and a constant as parameters: Index, IntoIterator, Extend, FromIterator
     0.90, // a trait with an associated type, a fn with `where I::Item: ..`
@@ -25,6 +25,8 @@ pub const RATES: [f64; 20] = [
     0.30, // `impl Trait` as argument
     0.15, // let chains are of edition 2024; here nested `if let`, labelled blocks, `while let` with a stack
     0.30, // async, only `--with async`
+    0.10, // `Box<dyn Error>`, only `--with lib`
+    0.18, // `Arc` around what several change, only `--with lib`
 ];
 
 struct N { ty: String, ty2: String, f: String, f2: String, c: String, a: S, b: S, d: S, t: S, k: i64, n: i64, e: S }
@@ -45,7 +47,7 @@ fn fill(t: &str, n: &N) -> String {
     for (a, b) in [("TyA", n.ty.as_str()), ("TyB", &n.ty2), ("fn_a", &n.f), ("fn_b", &n.f2), ("CONST_A", &n.c), ("aa", n.a), ("bb", n.b), ("dd", n.d), ("tt", n.t), ("ee", n.e), ("99", &k), ("88", &m)] { s = replace_word(&s, a, b); }
     s
 }
-fn replace_word(s: &str, a: &str, b: &str) -> String {
+pub fn replace_word(s: &str, a: &str, b: &str) -> String {
     let (mut o, mut i) = (String::new(), 0);
     let w = |c: u8| c.is_ascii_alphanumeric() || c == b'_';
     while let Some(j) = s[i..].find(a) { let j = i + j; let e = j + a.len(); let ok = (j == 0 || !w(s.as_bytes()[j - 1])) && (e == s.len() || !w(s.as_bytes()[e])); o += &s[i..j]; o += if ok { b } else { a }; i = e; }
@@ -116,7 +118,7 @@ pub fn item(w: &mut World, r: &mut Rng, k: usize) -> String {
             add(w, &n.f, vec![T::Str], T::Opt(bx(T::I("u32"))), 200);
             let sep = r.pick(&["b','", "b' '", "b'e'", "b';'"]);
             let extra = r.pick(&["", "            b'-' | b'+' => {\n                self.bb += 1;\n                Ok(TyB::Sign(byte == b'-'))\n            }\n", "            b'(' => {\n                self.bb += 1;\n                let inside = self.next()?;\n                self.expect(b')')?;\n                Ok(inside)\n            }\n"]);
-            fill(&format!("#[derive(Clone, Copy, PartialEq)]\nenum TyB<'a> {{\n    Number(u32),\n    Word(&'a str),\n    Sign(bool),\n    Other(u8),\n    End,\n}}\n\npub struct TyA<'a> {{\n    aa: &'a str,\n    bb: usize,\n}}\n\nimpl<'a> TyA<'a> {{\n    pub fn new(aa: &'a str) -> Self {{\n        TyA {{ aa, bb: 0 }}\n    }}\n\n    fn peek(&self) -> Option<u8> {{\n        self.aa.as_bytes().get(self.bb).copied()\n    }}\n\n    fn expect(&mut self, byte: u8) -> Result<(), usize> {{\n        match self.peek() {{\n            Some(found) if found == byte => {{\n                self.bb += 1;\n                Ok(())\n            }}\n            _ => Err(self.bb),\n        }}\n    }}\n\n    fn run(&mut self, test: impl Fn(u8) -> bool) -> &'a str {{\n        let start = self.bb;\n        while self.peek().is_some_and(&test) {{\n            self.bb += 1;\n        }}\n        &self.aa[start..self.bb]\n    }}\n\n    fn next(&mut self) -> Result<TyB<'a>, usize> {{\n        self.run(|c| c.is_ascii_whitespace());\n        let Some(byte) = self.peek() else {{\n            return Ok(TyB::End);\n        }};\n        match byte {{\n            b'0'..=b'9' => {{\n                let digits = self.run(|c| c.is_ascii_digit());\n                digits.parse().map(TyB::Number).map_err(|_| self.bb)\n            }}\n            b'a'..=b'z' | b'A'..=b'Z' | b'_' => Ok(TyB::Word(self.run(|c| c.is_ascii_alphanumeric()))),\n{extra}            {sep} => Err(self.bb),\n            _ => {{\n                self.bb += 1;\n                Ok(TyB::Other(byte))\n            }}\n        }}\n    }}\n}}\n\nfn fn_b(text: &str) -> Result<u32, usize> {{\n    let mut scanner = TyA::new(text);\n    let mut total = 99u32;\n    loop {{\n        total = match scanner.next()? {{\n            TyB::End => return Ok(total),\n            TyB::Number(n) => total.wrapping_add(n),\n            TyB::Word(word) => total.rotate_left(word.len() as u32),\n            TyB::Sign(minus) => total ^ minus as u32,\n            TyB::Other(byte) => total.wrapping_mul(byte as u32 | 1),\n        }};\n    }}\n}}\n\npub fn fn_a(text: &str) -> Option<u32> {{\n    fn_b(text).ok().or_else(|| fn_b(\"12 abc 99\").ok())\n}}\n"), &n).replace(&format!("            {sep} => Err(self.bb),\n"), if r.pct(50) { "" } else { "            b'!' => Err(self.bb),\n" })
+            fill(&format!("#[derive(Clone, Copy, PartialEq)]\nenum TyB<'a> {{\n    Number(u32),\n    Word(&'a str),\n    Sign(bool),\n    Other(u8),\n    End,\n}}\n\npub struct TyA<'a> {{\n    aa: &'a str,\n    bb: usize,\n}}\n\nimpl<'a> TyA<'a> {{\n    pub fn new(aa: &'a str) -> Self {{\n        TyA {{ aa, bb: 0 }}\n    }}\n\n    fn peek(&self) -> Option<u8> {{\n        self.aa.as_bytes().get(self.bb).copied()\n    }}\n\n    fn expect(&mut self, byte: u8) -> Result<(), usize> {{\n        match self.peek() {{\n            Some(found) if found == byte => {{\n                self.bb += 1;\n                Ok(())\n            }}\n            _ => Err(self.bb),\n        }}\n    }}\n\n    fn run(&mut self, test: impl Fn(u8) -> bool) -> &'a str {{\n        let start = self.bb;\n        while self.peek().is_some_and(&test) {{\n            self.bb += 1;\n        }}\n        &self.aa[start..self.bb]\n    }}\n\n    fn next(&mut self) -> Result<TyB<'a>, usize> {{\n        self.run(|c| c.is_ascii_whitespace());\n        let Some(byte) = self.peek() else {{\n            return Ok(TyB::End);\n        }};\n        match byte {{\n            b'0'..=b'9' => {{\n                let digits = self.run(|c| c.is_ascii_digit());\n                digits.parse().map(TyB::Number).map_err(|_| self.bb)\n            }}\n            b'a'..=b'z' | b'A'..=b'Z' => Ok(TyB::Word(self.run(|c| c.is_ascii_alphanumeric()))),\n{extra}            {sep} => Err(self.bb),\n            _ => {{\n                self.bb += 1;\n                Ok(TyB::Other(byte))\n            }}\n        }}\n    }}\n}}\n\nfn fn_b(text: &str) -> Result<u32, usize> {{\n    let mut scanner = TyA::new(text);\n    let mut total = 99u32;\n    loop {{\n        total = match scanner.next()? {{\n            TyB::End => return Ok(total),\n            TyB::Number(n) => total.wrapping_add(n),\n            TyB::Word(word) => total.rotate_left(word.len() as u32),\n            TyB::Sign(minus) => total ^ minus as u32,\n            TyB::Other(byte) => total.wrapping_mul(byte as u32 | 1),\n        }};\n    }}\n}}\n\npub fn fn_a(text: &str) -> Option<u32> {{\n    fn_b(text).ok().or_else(|| fn_b(\"12 abc 99\").ok())\n}}\n"), &n).replace(&format!("            {sep} => Err(self.bb),\n"), if r.pct(50) { "" } else { "            b'!' => Err(self.bb),\n" })
         }
         4 => {
             let m = n.f.clone();
@@ -202,6 +204,15 @@ pub fn item(w: &mut World, r: &mut Rng, k: usize) -> String {
         18 => {
             add(w, &n.f, vec![T::Sl(bx(t.clone())), t.clone()], t.clone(), 200);
             fill("pub fn fn_a(items: &[tt], dd: tt) -> tt {\n    let mut stack = vec![items];\n    let mut best = dd;\n    'outer: while let Some(part) = stack.pop() {\n        if let [first, .., last] = part {\n            if let Some(sum) = first.checked_add(*last) {\n                best = best.max(sum);\n            }\n            let (left, right) = part.split_at(part.len() / 2);\n            for side in [left, right] {\n                if side.len() > 88 {\n                    stack.push(side);\n                } else if side.contains(&99) {\n                    break 'outer;\n                }\n            }\n        }\n    }\n    best\n}\n", &n)
+        }
+        20 | 21 if !w.later.lib => return String::new(),
+        20 => {
+            add(w, &n.f, vec![T::Str], T::String, 200);
+            fill("#[derive(Debug)]\npub struct TyA {\n    aa: String,\n    bb: usize,\n}\n\nimpl fmt::Display for TyA {\n    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {\n        write!(f, \"{} at {}\", self.aa, self.bb)\n    }\n}\n\nimpl std::error::Error for TyA {}\n\nfn fn_b(text: &str) -> Result<u32, Box<dyn std::error::Error>> {\n    let (name, value) = text.split_once(' ').ok_or(\"no value\")?;\n    if name.len() > 5 {\n        return Err(Box::new(TyA { aa: name.to_owned(), bb: 99 }));\n    }\n    if value.len() > 88 {\n        return Err(format!(\"{name}: {value} is too long\").into());\n    }\n    let value: u32 = value.trim().parse()?;\n    Ok(value)\n}\n\npub fn fn_a(text: &str) -> String {\n    match fn_b(text) {\n        Ok(value) => value.to_string(),\n        Err(error) => match error.downcast_ref::<TyA>() {\n            Some(own) => own.aa.clone(),\n            None => error.to_string(),\n        },\n    }\n}\n", &n)
+        }
+        21 => {
+            add(w, &n.f, vec![T::Str], T::String, 300);
+            fill("#[derive(Debug, Default)]\nstruct TyB {\n    aa: std::cell::RefCell<Vec<String>>,\n    dd: std::cell::Cell<usize>,\n}\n\npub struct TyA {\n    inner: Rc<TyB>,\n    name: Rc<str>,\n}\n\nimpl TyA {\n    fn bb(&self, text: &str) {\n        self.inner.aa.borrow_mut().push(format!(\"{}.{text}\", self.name));\n        self.inner.dd.set(self.inner.dd.get() + text.len());\n    }\n}\n\npub fn fn_a(text: &str) -> String {\n    let first = TyA { inner: Rc::default(), name: Rc::from(\"aa\") };\n    let second = TyA { inner: Rc::clone(&first.inner), name: first.name.clone() };\n    for part in text.split(' ').filter(|part| !part.is_empty()) {\n        first.bb(part);\n    }\n    second.bb(\"99\");\n    let mut all = String::with_capacity(second.inner.dd.get());\n    for (i, line) in second.inner.aa.borrow().iter().enumerate() {\n        if i > 0 {\n            all.push_str(\", \");\n        }\n        all.push_str(line);\n    }\n    all\n}\n", &n)
         }
         // --with async
         _ => {

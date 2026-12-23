@@ -1,7 +1,7 @@
 #!/bin/bash
 # tools/creep.sh [-n RUNS] [--note "WHAT LANDED"] [COMMIT [BASE]] : did compiling get slower for programs that use nothing new? About a minute, once the builds are there.
 # Times COMMIT (HEAD) against BASE (main) and against $REF, the last commit before the features, on programs that need none of them: an empty `main`,
-# r100, k100, r1m, m1; and n100, which uses them, against BASE alone. PGO builds of tools/leaf.sh, on the machine of tools/host.sh, alone. For each file: milliseconds at -j 1 and -j 8 (minimum), instructions
+# r100, k100, r1m, m1; and n100, n100l, which use them, against BASE alone. PGO builds of tools/leaf.sh, on the machine of tools/host.sh, alone. For each file: milliseconds at -j 1 and -j 8 (minimum), instructions
 # at -j 1, and the phases that grew against BASE. Use it at each landing, before the merge.
 #   --note adds a line to docs/CREEP.md, the account of what each landing cost against $REF, so that the sum is seen and not only the last tenth.
 # Times are good to 1% (0.5% for instructions, which do not say what a change costs in time: most of the time goes to fetching code).
@@ -30,11 +30,11 @@ def run(b, f, j):
 pc = lambda a, b: f'{100 * a / b - 100:+.1f}%'
 print(f"{'':10}{'before the features':>20}{'base':>9}{'new':>9}{'to base':>9}{'since':>9}   phases that grew against base, ms")
 row = []
-for name in ['empty', 'r100', 'k100', 'r1m', 'm1', 'n100']:
+for name in ['empty', 'r100', 'k100', 'r1m', 'm1', 'n100', 'n100l']:
     f = tmp + '/empty.rs' if name == 'empty' else f'target/bench/{name}.rs'
     for j in [1, 8]:
         l = [{} for _ in exe]
-        new = name == 'n100' # needs the features: only against the base, and in no row of the account
+        new = name[:4] == 'n100' # needs the features: only against the base, and in no row of the account
         for _ in range(max(5, n // 2) if name in ('r1m', 'm1') else n * 3 if name == 'empty' else n):
             for x, b in list(zip(l, exe))[new:]:
                 for k, v in run(b, f, j).items(): x[k] = min(v, x.get(k, v))
@@ -49,7 +49,7 @@ for name in ['empty', 'r100', 'k100', 'r1m', 'm1', 'n100']:
         if j == 8: row.append(ins)
 for x in os.listdir(tmp): os.remove(tmp + '/' + x)
 os.rmdir(tmp)
-print('n100 uses the features, so nothing before them compiles it: only `to base` counts.')
+print('n100 and n100l use the features, so nothing before them compiles them: only `to base` counts.')
 print('ROW ' + ' | '.join(row))
 P
 )
