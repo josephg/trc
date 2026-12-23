@@ -938,7 +938,8 @@ fn drop_impl(g: &'static G, ty: Ty, id: u32, np: u32, im: &Impl) {
     // One that only drops what the value holds has nothing to do as long as no other type has a `Drop`, and is no reason to track moves. All others are.
     if !im.inert {
         *g.dr.get_mut() = true;
-        if g.core.0 == *g.root && !HOLDS.contains(&g.name(x.name)) { fail(im.ty_tok, "a type of core with a `Drop` must be in `HOLDS`"); }
+        // The real core has no such list.
+        if g.core.0 == *g.root && !g.feat(mac::STAGED) && !HOLDS.contains(&g.name(x.name)) { fail(im.ty_tok, "a type of core with a `Drop` must be in `HOLDS`"); }
     }
 }
 /// Notes in the definition of `ty` that impl `im` is that of `tr`, `Copy` or `Clone`.
@@ -1388,7 +1389,7 @@ fn signatures(g: &'static G, threads: usize, lib: bool) {
     let der0 = g.timpls.len();
     if g.core.0 != 0 { subt(" headers"); derives(g); subt(" derives"); } else if let Some(a) = (g.base.adts as usize..g.adts.len()).map(|i| &g.adts[i]).find(|a| a.der & 127 != 0) { fail(a.tok, "unsupported derive without our core"); }
     // What core has to drop only matters to those who can hold it: tracking moves costs 6% of the time.
-    if g.core.0 != 0 && g.core.0 != *g.root && !*g.dr && HOLDS.iter().any(|x| g.syms.occurs(x)) { *g.dr.get_mut() = true; }
+    if g.core.0 != 0 && g.core.0 != *g.root && !*g.dr && (HOLDS.iter().any(|x| g.syms.occurs(x)) || g.crates.iter().any(|c| c.root == g.core.0 && c.feats & mac::STAGED != 0)) { *g.dr.get_mut() = true; }
     if *g.dr && !g.base.dr { let n = lex::s::FDROP; g.tsym.set(n as usize, g.titems.push(TItem { def: mkdef(d::FN, g.traits[DROP as usize].f0), tr: DROP, next: g.tsym.raw_get(n) }) + 1); }
     let tr = tr || *g.dr || *g.hc;
     *g.ready.get_mut() = 1;
