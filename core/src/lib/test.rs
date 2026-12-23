@@ -121,6 +121,8 @@ mod testing {
                     _ => wrong(text(format_args!("Unrecognized option: '{}'", opt.trim_start_matches('-')))),
                 }
             }
+            // rustc's asks terminfo, which knows nothing of a terminal without a name.
+            self.color &= sys::env("TERM\0").is_some_and(|t| t != b"" && t != b"dumb");
             if let Some(v) = sys::env("RUST_TEST_THREADS\0") { if !crate::str::from_utf8(v).ok().and_then(|v| v.parse::<usize>().ok()).is_some_and(|n| n > 0) { panic!("RUST_TEST_THREADS is `{}`, should be a positive integer.", String::from_utf8_lossy(v)); } }
             if ignored && all { wrong(String::from("the options --include-ignored and --ignored are mutually exclusive")); }
             for t in &mut self.all {
