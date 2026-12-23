@@ -43,12 +43,12 @@ impl<'g> Fx<'g> {
         let (a, b) = (self.sh(l.ty()), self.sh(r.ty()));
         self.call_tr(self.lang(o[(tk - k::STAR) as usize]), 0, &[a, b], base, ND, NONE)
     }
-    /// Integers of which one is behind a `&`: the operator is builtin (`enforce_builtin_binop_types`), which matters while the type of a literal is open.
+    /// Numbers of which one is behind a `&`: the operator is builtin (`enforce_builtin_binop_types`), which matters while the type of a literal is open.
     fn lit_refs(&mut self, tk: u32, l: E, r: E) -> Option<(E, E)> {
-        let at = |s: &Self, e: E| { let t = s.sh(e.ty()); let (k, i) = if mods(t) == 0 { (0, t) } else { s.der(t) }; let i = s.sh(i); (k <= REF && (is_int(i) || i & LOCAL != 0 && mods(i) == 0 && matches!(s.lk(i), Lt::IntVar))).then_some((k, i)) };
-        let ((a, x), (b, y)) = (at(self, l)?, at(self, r)?);
+        let at = |s: &Self, e: E| { let t = s.sh(e.ty()); let (k, i) = if mods(t) == 0 { (0, t) } else { s.der(t) }; let i = s.sh(i); let n = is_int(i) || i & LOCAL != 0 && mods(i) == 0 && matches!(s.lk(i), Lt::IntVar); (k <= REF && (n || s.is_flo(i))).then_some((k, i, n)) };
+        let ((a, x, n), (b, y, m)) = (at(self, l)?, at(self, r)?);
         let shift = tk == k::SHL || tk == k::SHR;
-        if x & LOCAL == 0 && y & LOCAL == 0 && (shift || x != y) { return None; }
+        if n != m || !n && tk > k::MINUS || x & LOCAL == 0 && y & LOCAL == 0 && !shift && x != y { return None; }
         let (l, r) = (self.rv(l), self.rv(r));
         Some((if a != 0 { self.deref(l) } else { l }, if b != 0 { self.deref(r) } else { r }))
     }
@@ -66,7 +66,7 @@ impl<'g> Fx<'g> {
         if let (S(p), 0) = (v, mods(self.sh(pl.ty()))) {
             let at = E::new(pl.ty(), L(p, 0));
             let tb = tk - k::MULEQ + k::STAR;
-            if self.sh(r.ty()) & LOCAL != 0 || mods(self.sh(r.ty())) != 0 && self.sh(self.der(self.sh(r.ty())).1) & LOCAL != 0 { if let Some((l, r)) = self.lit_refs(tb, at, r) { let x = self.arith(tb, l, r, u32::MAX); self.assign(at, x); return Self::unit(); } }
+            if tb == k::SHL || tb == k::SHR || self.sh(r.ty()) & LOCAL != 0 || mods(self.sh(r.ty())) != 0 && self.sh(self.der(self.sh(r.ty())).1) & LOCAL != 0 { if let Some((l, r)) = self.lit_refs(tb, at, r) { let x = self.arith(tb, l, r, u32::MAX); self.assign(at, x); return Self::unit(); } }
         }
         let base = self.args.len();
         let (a, b) = (self.sh(pl.ty()), self.sh(r.ty()));

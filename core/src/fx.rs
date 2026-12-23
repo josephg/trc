@@ -1413,7 +1413,7 @@ impl<'g> Fx<'g> {
         for it in t.t0..t.t0 + t.nt {
             let x = g.atys[it as usize];
             let (e, s) = (self.env.len(), self.seenp.len());
-            let l = if x.np | x.nw != 0 || x.gt != 0 { self.gat_impl(id, im, it) } else { g.trargs(im.tr, &im.args).to_vec() };
+            let l = if x.np | x.nw != 0 || x.gt != 0 || g.wheres.lock().unwrap().iter().any(|w| (w.0, w.1) == (id, it)) { self.gat_impl(id, im, it) } else { g.trargs(im.tr, &im.args).to_vec() };
             for b in g.bounds.slice(x.b0 as usize, x.nb as usize) { self.prove_item(b.tr, g.subst(b.args, &l), im, it); }
             if x.np != 0 { self.nz(g.iitems[(im.items + t.nf + t.nc + it - t.t0) as usize] - 1); }
             self.env.truncate(e); self.seenp.truncate(s);
@@ -1671,7 +1671,7 @@ impl<'g> Fx<'g> {
         self.open_lt();
         let mut l = vec![];
         while !matches!(self.t(), k::GT | k::SHR | k::GE | k::SHREQ) {
-            if self.t() & 63 == k::LIFE { if !l.is_empty() { self.err("type provided when a lifetime was expected"); } self.life(); } else if self.t() & 63 == k::IDENT && (matches!(self.peek(1), k::EQ | k::COLON) || self.gat_bind().is_some()) { let n = self.ident(); let own = if self.at_lt(0) { self.bind_args() } else { t::UNIT }; self.p += 1; self.used = true; if self.g.tok(self.p - 1) == k::COLON { self.binds.push((n, NONE, own, self.p)); self.skip_bounds(); if !self.eat(k::COMMA) { break; } continue; } let im = self.impls; self.impls &= 3; let t = self.ty(); self.impls = im; self.binds.push((n, t, own, 0)); } else if self.at_carg() { let t = self.carg(of, l.len()); l.push(t); } else { self.argat = self.p; let t = self.ty_unsized(); l.push(t); }
+            if self.t() & 63 == k::LIFE { if !l.is_empty() { self.err("type provided when a lifetime was expected"); } self.life(); } else if self.t() & 63 == k::IDENT && (matches!(self.peek(1), k::EQ | k::COLON) || self.gat_bind().is_some()) { let n = self.ident(); let own = if self.at_lt(0) { self.bind_args() } else { t::UNIT }; self.p += 1; self.used = true; if self.g.tok(self.p - 1) == k::COLON { self.binds.push((n, NONE, own, self.p)); self.skip_bounds(); if !self.eat(k::COMMA) { break; } continue; } let im = self.impls; self.impls &= 3; let t = self.ty_unsized(); self.impls = im; self.binds.push((n, t, own, 0)); } else if self.at_carg() { let t = self.carg(of, l.len()); l.push(t); } else { self.argat = self.p; let t = self.ty_unsized(); l.push(t); }
             if !self.eat(k::COMMA) { break; }
         }
         self.close_gt();
@@ -3127,7 +3127,7 @@ impl<'g> Fx<'g> {
         let start = self.p;
         self.p += 1;
         self.pty = NONE; self.targs.clear();
-        if self.t() != k::PATH {
+        if self.t() != k::PATH || t == k::LT || t == k::SHL {
             if t & 63 == k::IDENT { let v = self.var_at(start, sym); if v != 0 { return P::Var(v - 1); } if let Some((t, c)) = self.cpar(sym) { return P::Par(t, c); } let v = self.scoped(self.module, sym, 1);
                 // `Name { .. }` is a type's or a variant's: a type with that name declared or imported here comes before a variant from a glob.
                 if dk(v) == d::VARIANT && self.t() & 63 == k::LC { let e = self.g.names.get(self.module, sym); if e.ty != 0 && dk(e.ty) != d::IMPORT && e.val == 0 { return P::Def(e.ty, 0); } }
@@ -3244,6 +3244,8 @@ impl<'g> Fx<'g> {
         let hid = r != 0 && !self.usable(r);
         if r == 0 || hid { r = self.trait_item(ty, sym, tk); }
         if hid && r == 0 { self.private(sym, tk); }
+        // `T::A { x: 1 }`; `<T>::A {..}` is not stable.
+        if r == 0 && self.t() & 63 == k::LC && self.targs.is_empty() && self.g.tok(tk - 2) != k::GT { let t = self.assoc_ty(ty, sym, kwself, tk); if let Some(d) = self.nominal(t) { return P::Def(d, 0); } }
         P::Def(0, r)
     }
     /// Is the cursor at a `=`? It may be the end of a `>=`.
@@ -3540,7 +3542,7 @@ impl<'g> Fx<'g> {
                 if matches!(e.v(), M(..)) && !(self.dr && self.nd(e.ty())) && self.g.tok(q) == kw(s::MUT) && matches!(self.g.tok(q - 1), k::AND | k::ANDAND) { self.temp(e) } else { e }
             }
             _ if self.t() == k::HASH && self.p == tk + 1 && self.g.name(self.g.tok(tk) >> 6) == "builtin" => self.offset_of(),
-            _ => fail(tk, format!("cannot find value `{}` in this scope", self.g.name(self.g.tok(self.p - 1) >> 6))),
+            _ => { let q = (tk..self.p).find(|q| self.g.tok(*q) == k::PATH && self.g.tok(q + 1) & 63 == k::LT).unwrap_or(self.p) - 1; fail(tk, format!("cannot find value `{}` in this scope", self.g.name(self.g.tok(q) >> 6))) }
         }
     }
     /// Evaluates an expression straight into a field or element.

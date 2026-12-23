@@ -136,6 +136,12 @@ fn place(g: &G, p: u32, end: u32) -> u32 {
         };
     }
 }
+/// Does the fn after the attribute that ends before `q` have another ABI than Rust's?
+fn other_abi(g: &G, mut q: u32) -> bool {
+    while g.tok(q) == k::HASH && g.tok(q + 1) & 63 == k::LB { q += 2 + (g.tok(q + 1) >> 6); }
+    while matches!(g.tok(q) & 63, k::KW | k::LP | k::IDENT) && !matches!(g.tok(q), x if x == kw(s::FN) || x == kw(s::EXTERN)) { q += if g.tok(q) & 63 == k::LP { (g.tok(q) >> 6) + 1 } else { 1 }; }
+    g.tok(q) == kw(s::EXTERN) && (g.tok(q + 1) == kw(s::FN) || g.tok(q + 1) & 63 == k::STR && str_bytes(g.lit(g.tok(q + 1) >> 6), 0) != b"Rust")
+}
 /// Are the arguments of attribute `n` at `p` in one of its forms, and is it before something that may have it?
 fn form(g: &G, p: u32, end: u32, n: &str) {
     let (t, word) = (g.tok(p + 1), p + 1 == end);
@@ -164,6 +170,7 @@ fn form(g: &G, p: u32, end: u32, n: &str) {
         _ => true
     };
     if !ok { return malformed(g, p, end); }
+    if n == "track_caller" && other_abi(g, end + 1) { fail(p, "`#[track_caller]` can only be used with the Rust ABI"); }
     placed(g, p, end, match n { "non_exhaustive" => STRUCT | ENUM | MACRO, "export_name" => FNS | STATIC | MACRO, "track_caller" | "target_feature" => FNS | MACRO, "used" => STATIC, "test" => FNS, "no_link" => CRATE | MACRO,
         "collapse_debuginfo" => MACRO, "debugger_visualizer" => MODULE | CRATE, _ => return });
 }
