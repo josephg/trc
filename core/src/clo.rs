@@ -1271,8 +1271,9 @@ impl Fx<'_> {
         let known = |s: &Self, t: Ty, tk: u32| { let t = s.norm(t, true); if t & LOCAL != 0 { fail(tk, "type annotations needed"); } t };
         for (n, c) in l.iter().enumerate() {
             // One of an image is as it was: others may be looking at it.
-            if c.id < g.base.clos { if self.wide { g.wclos.lock().unwrap().insert((self.cur, n as u32), c.id); } continue; }
-            if self.wide { g.wclos.lock().unwrap().insert((self.cur, n as u32), c.id); } else { let x = g.clos.at(c.id as usize); (x.own, x.nth) = (self.cur, if self.cur == NOWN { crate::pre::Reading::of() } else { n as u32 }); }
+            if self.wide { g.wclos.lock().unwrap().insert((self.cur, n as u32), c.id); if !self.thunk { g.note_wide(self.cur, n as u32, c.id); } }
+            if c.id < g.base.clos { continue; }
+            if !self.wide { let x = g.clos.at(c.id as usize); (x.own, x.nth) = (self.cur, if self.cur == NOWN { crate::pre::Reading::of() } else { n as u32 }); }
             let (params, ret) = (known(self, c.params, c.tok), known(self, c.ret, c.tok));
             let caps: Vec<Ty> = c.caps.iter().map(|t| known(self, *t, c.tok)).collect();
             let caps0 = g.tylist.extend(&caps);
