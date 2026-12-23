@@ -2,7 +2,7 @@
 """featstress.py OUTDIR [-n FACTOR] [FEATURE..] : one program per feature that uses it far more than real code does, so that a slow one shows.
 Each is a few items that use the feature, again and again with other names and numbers, called from main, which prints one number. `plain` has no feature
 at all and is the measure for the others: compare ns per token (tools/bench.py). -n multiplies the number of copies (default 1: 10 to 40 ms at -j 1).
-`let_chains` needs --edition 2024. Later: format, println, Vec, String, HashMap, async (add them to F when the compiler has them)."""
+`let_chains` needs --edition 2024. Later: Vec, String, format!, HashMap, async (add them to F when the compiler has them)."""
 import os, sys
 # name: (copies, text). In the text @ is the number of the copy (but ` @ ` is itself), #1 to #9 numbers that differ from copy to copy; each has `fn f@(x: u64) -> u64`.
 F = {
@@ -164,7 +164,7 @@ fn f@(x: u64) -> u64 { let a = [x, #3, x ^ 1, 9]; let [p, .., q] = a; let mut n 
 'patterns': (3000, '''
 enum E@ { A(u32), B { p: Option<u8>, q: i16 }, C(char, bool), D }
 fn g@(e: &E@) -> u64 {
-    match e { E@::A(0..=9) => 1, E@::A(n @ (10..=99 | 200..)) => *n as u64, E@::A(n) if n % 2 == 0 => 2, E@::A(_) => 3, E@::B { p: Some(1 | 3 | #1), .. } => 4, E@::B { p: None, q: ..=-1 } => 5, E@::B { q, .. } => *q as u64, E@::C('a'..='f' | '0'..='9', true) => 6, E@::C(c, false) => *c as u64, E@::C(..) | E@::D => 7 }
+    match e { E@::A(0..=9) => 1, E@::A(n @ (10..=99 | 200..)) => *n as u64, E@::A(n) if n % 2 == 0 => 2, E@::A(_) => 3, E@::B { p: Some(1 | 3 | 77), .. } => 4, E@::B { p: None, q: ..=-1 } => 5, E@::B { q, .. } => *q as u64, E@::C('a'..='f' | '0'..='9', true) => 6, E@::C(c, false) => *c as u64, E@::C(..) | E@::D => 7 }
 }
 fn f@(x: u64) -> u64 { let k = match (x % 7, x & 1 == 0) { (0, _) => 1, (n @ 1..=3, true) => n, (_, false) => #2, (4.., _) => 3, }; k ^ g@(&E@::A(x as u32)) ^ g@(&E@::B { p: Some(x as u8), q: -5 }) ^ g@(&E@::C('x', k > 2)) ^ g@(&E@::D) }'''),
 'let_else': (3000, '''
@@ -240,12 +240,42 @@ impl AsRef<u32> for A@ { fn as_ref(&self) -> &u32 { &self.0 } }
 impl std::ops::Index<usize> for A@ { type Output = u32; fn index(&self, _: usize) -> &u32 { &self.0 } }
 impl std::ops::Deref for A@ { type Target = u32; fn deref(&self) -> &u32 { &self.0 } }
 fn f@(x: u64) -> u64 { let a: A@ = (x as u32).into(); let b: u64 = a.into(); let c = A@::try_from(x).unwrap_or_default(); let d: Result<A@, _> = b.try_into(); b ^ c[0] as u64 ^ *a.as_ref() as u64 ^ d.is_ok() as u64 ^ a.count_ones() as u64 ^ u64::from(*c) }'''),
+'derive_debug': (2000, '''
+#[derive(Debug)] pub struct A@ { a: u64, b: u32, c: (u8, bool), d: Option<u16> }
+#[derive(Debug)] pub enum B@ { X, Y(A@), Z { p: u16, q: u64 } }
+fn f@(x: u64) -> u64 {
+    let mut s = Sum(#1);
+    let _ = std::fmt::Write::write_fmt(&mut s, format_args!("{:?}", if x % 2 == 0 { B@::Y(A@ { a: x, b: #2, c: (1, true), d: None }) } else { B@::Z { p: 3, q: x } }));
+    s.0
+}'''),
+'display_write': (2000, '''
+pub struct A@ { a: u64, b: u32 }
+impl std::fmt::Display for A@ { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { write!(f, "a #1 {} of {}", self.a, self.b)?; if self.b > 5 { f.write_str("; ")?; } Ok(()) } }
+fn f@(x: u64) -> u64 {
+    use std::fmt::Write;
+    let mut s = Sum(#2);
+    let v = A@ { a: x, b: #3 };
+    let _ = write!(s, "{v} and {}: {x:#x} {:>8} {:?}", v.b, x % 100, "t#4");
+    let _ = writeln!(s, "{:.2} {:05}", x as f64 / 3.0, #5);
+    if s.0 == 1 { eprintln!("never {} {x}", s.0); }
+    s.0
+}'''),
+'panic_messages': (3000, '''
+fn f@(x: u64) -> u64 {
+    let n = x ^ #1;
+    assert!(n < u64::MAX, "n is {n} at #2");
+    assert_eq!(n ^ #1, x);
+    debug_assert_ne!(n, u64::MAX, "not {}", x);
+    if n == u64::MAX - #3 { panic!("bad value {:?} of {}", n, x); }
+    match n % 4 { 0 => 1, 1 | 2 => n, 3 => n / 3, _ => unreachable!("{n}") }
+}'''),
 }
 HEAD = '''#![feature(decl_macro)]
 #![allow(warnings)]
 unsafe extern "C" { fn putchar(c: i32) -> i32; }
 struct Sum(u64);
 impl std::hash::Hasher for Sum { fn finish(&self) -> u64 { self.0 } fn write(&mut self, b: &[u8]) { for x in b { self.0 = (self.0 ^ *x as u64).wrapping_mul(0x100000001b3); } } }
+impl std::fmt::Write for Sum { fn write_str(&mut self, s: &str) -> std::fmt::Result { std::hash::Hasher::write(self, s.as_bytes()); Ok(()) } }
 #[inline(never)] fn hide(x: u64) -> u64 { x }
 '''
 def make(name, factor):

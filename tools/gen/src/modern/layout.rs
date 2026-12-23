@@ -65,7 +65,7 @@ fn put(s: &[char], mut col: usize, ind: usize, out: &mut String) -> usize {
                         if c == END { d -= 1 }
                         if c == SEP && d == 0 { part(from, j, out); from = j + 1; }
                     }
-                    if from < body.len() { part(from, body.len(), out); if k != BLOCK && k != BODY { out.push(','); } }
+                    if from < body.len() { part(from, body.len(), out); if k != BLOCK && k != BODY && !body[from..].starts_with(&['.', '.']) { out.push(','); } }
                     out.push('\n'); out.push_str(&"    ".repeat(ind)); col = 4 * ind;
                 }
                 i = e;

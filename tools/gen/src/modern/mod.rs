@@ -143,7 +143,7 @@ fn header(w: &World, m: usize, text: &str) -> String {
         ("FromStr", "std::str"), ("TryFrom", "std::convert")] {
         if words.contains(n) && !(n == "Hash" && !text.contains("Hash for") && !text.contains("Hash>") && !text.contains(": Hash")) { add(p, n); }
     }
-    if text.contains("write!(out") || text.contains("writeln!(out") { add("std::fmt", "Write"); }
+    if text.contains("let _ = write") { add("std::fmt", "Write"); }
     if text.contains(" fmt::") { add("std", "fmt"); }
     if text.contains("mem::") { add("std", "mem"); }
     let dir = w.mods[m].path.split("::").next().unwrap();

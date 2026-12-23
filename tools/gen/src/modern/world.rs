@@ -51,6 +51,9 @@ pub struct Adt {
     pub default: bool,
     pub debug: bool,
     pub display: bool,
+    /// Types in types in types.
+    pub rank: usize,
+    pub hash: bool,
     /// Parameters of `new`, if it has one.
     pub new: Option<Vec<T>>,
     /// Operators, `|` and the like, that take and give the type.
@@ -112,7 +115,7 @@ pub struct World {
 
 impl World {
     pub fn new(cfg: &Cfg, r: &mut Rng) -> World {
-        World { later: cfg.later, vocab: names::vocabulary(r, 400 + cfg.lines / 60), adts: vec![], fns: vec![], traits: vec![], provided: HashMap::new(), mods: vec![], taken: ["Vec", "String", "Box", "Option", "Result", "Digest", "Out", "Entry", "Rc", "Cell", "Range", "Index", "Hash", "Deref"].iter().map(|s| s.to_string()).collect(), from: HashSet::new(), m: 0,
+        World { later: cfg.later, vocab: names::vocabulary(r, 400 + cfg.lines / 60), adts: vec![], fns: vec![], traits: vec![], provided: HashMap::new(), mods: vec![], taken: ["ToText", "BTreeMap", "Write", "Debug", "Display", "Ordering", "PhantomData", "Hasher", "Iterator", "FromStr", "Add", "Sub", "Vec", "String", "Box", "Option", "Result", "Digest", "Out", "Entry", "Rc", "Cell", "Range", "Index", "Hash", "Deref"].iter().map(|s| s.to_string()).collect(), from: HashSet::new(), m: 0,
             by_ret: HashMap::new(), seen_adts: vec![], seen_traits: vec![], seen_consts: vec![] }
     }
     /// A name nothing else in the program has.
@@ -163,6 +166,12 @@ impl World {
     }
     pub fn eq(&self, t: &T) -> bool {
         match t { T::Adt(a) => self.adts[*a].eq, T::Opt(t) | T::Arr(t, _) | T::Vec(t) | T::Bx(t) | T::Sl(t) | T::Ref(t) => self.eq(t), T::Tup(a, b) => self.eq(a) && self.eq(b), T::I(_) | T::Bool | T::Char | T::Stat | T::Str | T::String => true, _ => false }
+    }
+    pub fn rank(&self, t: &T) -> usize {
+        match t { T::Adt(a) => self.adts[*a].rank, T::Opt(t) | T::Arr(t, _) | T::Vec(t) | T::Bx(t) | T::Rc(t) => self.rank(t), T::Tup(a, b) | T::Map(a, b) => self.rank(a).max(self.rank(b)), T::Dyn(_) => 1, _ => 0 }
+    }
+    pub fn hash(&self, t: &T) -> bool {
+        match t { T::Adt(a) => self.adts[*a].hash, T::Opt(t) | T::Arr(t, _) => self.hash(t), T::Tup(a, b) => self.hash(a) && self.hash(b), T::I(_) | T::Bool | T::Char | T::Stat => true, _ => false }
     }
     pub fn ord(&self, t: &T) -> bool {
         match t { T::Adt(a) => self.adts[*a].ord, T::Opt(t) | T::Arr(t, _) | T::Vec(t) => self.ord(t), T::Tup(a, b) => self.ord(a) && self.ord(b), T::I(_) | T::Bool | T::Char | T::Stat | T::String => true, _ => false }
