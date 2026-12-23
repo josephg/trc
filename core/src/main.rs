@@ -969,7 +969,7 @@ fn occur(g: &G) {
             Tk::Param(i) => 1 << i,
             Tk::App(d, a, n) if d >= g.base.adts => (0..n).filter(|i| seen[(d - g.base.adts) as usize] >> i & 1 != 0).fold(0, |m, i| m | of(g, seen, g.tylist[(a + i) as usize])),
             Tk::App(_, a, n) | Tk::Tuple(a, n) => all(a, n),
-            Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) | Tk::FnPtr(e) | Tk::FnDef(_, e) | Tk::Proj(_, e) => of(g, seen, e),
+            Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) | Tk::FnPtr(e) | Tk::FnDef(_, e) | Tk::Proj(_, e) | Tk::Dyn(_, e) => of(g, seen, e),
             _ => 0,
         }
     }
@@ -1047,7 +1047,7 @@ fn impl_types(g: &'static G, fx: &mut fx::Fx, im: &Impl, id: usize) {
         let ty = fx.ty_unsized();
         g.check_area(ti.tr, ti.args, ty, fx.p - 1);
         if ty & LOCAL == 0 && g.no_size(ty) && !g.atys[it as usize].rlx { fail(fx.p - 1, format!("the size of `{}` is not known, as an associated type must be", g.tyname(ty))); }
-        if g.tok(fx.p) != lex::k::SEMI && plain { fail(fx.p, "expected `;`"); }
+        if g.tok(fx.p) != lex::k::SEMI && plain && g.tok(fx.p) != lex::kw(lex::s::WHERE) { fail(fx.p, "expected `;`"); }
         if g.atys[it as usize].np != 0 { fx.generics(im.gt, 0, false); }
         g.iitems.set((ti.items + g.iitem(g.names.get(TROWN | ti.tr, n).ty, ti.tr)) as usize, ty + 1);
     }

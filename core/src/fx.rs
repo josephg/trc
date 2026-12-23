@@ -4689,10 +4689,13 @@ impl<'g> Fx<'g> {
         if self.nolazy { self.deferred = true; return t::UNIT; }
         if al.state == 1 { fail(al.tok, "cycle in type alias"); }
         al.state = 1;
+        // It may be inside of a `>>`.
+        let half = (std::mem::take(&mut self.half), std::mem::take(&mut self.halfo), self.eqp);
         let save = (self.p, self.module, self.self_ty, self.holes, self.inbody, (self.own, self.trown, self.kb, self.pl, self.wh), std::mem::take(&mut self.psc));
         (self.module, self.holes, self.inbody) = (al.module, false, false);
         let ty = self.read_alias(a);
         (self.p, self.module, self.self_ty, self.holes, self.inbody, (self.own, self.trown, self.kb, self.pl, self.wh), self.psc) = save;
+        (self.half, self.halfo, self.eqp) = half;
         al.ty = ty; al.state = 2;
         self.see_ty(ty, self.p - 1);
         ty

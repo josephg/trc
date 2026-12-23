@@ -248,7 +248,8 @@ impl<'g> Fx<'g> {
             let old = self.g.edition_of(tk) < "2021";
             if old && !self.texts(tk) {
                 let e = self.expr(NONE, ND);
-                self.rv(e);
+                let e = self.rv(e);
+                if self.cmode && self.sh(e.ty()) != t::STR | REF << 24 { fail(tk, "argument to `panic!()` in a const context must have type `&str`"); }
                 if self.t() == k::COMMA { self.p += 1; }
                 if self.p != end { fail(tk, "format argument must be a string literal"); }
             } else {
