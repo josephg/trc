@@ -195,6 +195,7 @@ pub mod convert {
     impl<T> AsMut<[T]> for [T] { #[inline(always)] fn as_mut(&mut self) -> &mut [T] { self } }
     impl AsRef<str> for str { #[inline(always)] fn as_ref(&self) -> &str { self } }
     impl AsMut<str> for str { #[inline(always)] fn as_mut(&mut self) -> &mut str { self } }
+    impl<T, const N: usize> crate::borrow::Borrow<[T]> for [T; N] { fn borrow(&self) -> &[T] { self } } impl<T, const N: usize> crate::borrow::BorrowMut<[T]> for [T; N] { fn borrow_mut(&mut self) -> &mut [T] { self } }
     impl<T, const N: usize> AsRef<[T]> for [T; N] { #[inline] fn as_ref(&self) -> &[T] { self } }
     impl<T, const N: usize> AsMut<[T]> for [T; N] { #[inline] fn as_mut(&mut self) -> &mut [T] { self } }
     impl<T> From<T> for T { #[inline] fn from(t: T) -> T { t } }

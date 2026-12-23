@@ -8144,6 +8144,7 @@ nonzero_integer! {
 }
 }
 pub mod fmt {
+use crate::cell::{Cell, Ref, RefCell, RefMut, SyncUnsafeCell, UnsafeCell};
 use crate::hint::assert_unchecked;
 use crate::marker::{PhantomData};
 use crate::num::imp::fmt as numfmt;
@@ -9162,13 +9163,37 @@ fn fmt(&self, f: &mut Formatter<'_>) -> Result {
         write!(f, "PhantomData<{}>", crate::any::type_name::<T>())
     }
 }
+impl<T: Copy + Debug> Debug for Cell<T> {
+fn fmt(&self, f: &mut Formatter<'_>) -> Result {
+        f.debug_struct("Cell").field("value", &self.get()).finish()
+    }
+}
+impl<T: ?Sized + Debug> Debug for RefCell<T> {
+fn fmt(&self, f: &mut Formatter<'_>) -> Result {
+        let mut d = f.debug_struct("RefCell");
+        match self.try_borrow() {
+            Ok(borrow) => d.field("value", &borrow),
+            Err(_) => d.field("value", &format_args!("<borrowed>")),
+        };
+        d.finish()
+    }
+}
+impl<T: ?Sized + Debug> Debug for Ref<'_, T> {
+fn fmt(&self, f: &mut Formatter<'_>) -> Result {
+        Debug::fmt(&**self, f)
+    }
+}
+impl<T: ?Sized + Debug> Debug for RefMut<'_, T> {
+fn fmt(&self, f: &mut Formatter<'_>) -> Result {
+        Debug::fmt(self.deref(), f)
+    }
+}
 impl<T: ?Sized> Debug for UnsafeCell<T> {
 fn fmt(&self, f: &mut Formatter<'_>) -> Result {
         f.debug_struct("UnsafeCell").finish_non_exhaustive()
     }
 }
-use crate::{cell::{Cell, UnsafeCell}, char::EscapeDebugExtArgs};
-impl<T: Copy + Debug> Debug for Cell<T> { fn fmt(&self, f: &mut Formatter<'_>) -> Result { f.debug_struct("Cell").field("value", &self.get()).finish() } }
+use crate::char::EscapeDebugExtArgs;
 mod builders {
 use crate::cell::Cell;
 use crate::fmt::{self, Debug, Formatter};
