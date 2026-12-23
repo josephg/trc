@@ -915,6 +915,7 @@ impl<I> Cg<I> where Cg<I>: Emit {
             }
             _ => {
                 let e = g.enc(t);
+                if g.no_enum(t) { self.drop1(b, ins.a); let d = self.dst(b, i); self.movi(d, 0); return self.fin(b, i, d); }
                 if e.one != NONE { self.drop1(b, ins.a); let d = self.dst(b, i); self.movi(d, g.disc((g.adt(t).unwrap().variants + e.one) as usize)); return self.fin(b, i, d); }
                 let (n, off) = self.base(b, ins.a, Self::A);
                 self.mem(false, e.kind, Self::A, n, off + e.off as i32);

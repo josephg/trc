@@ -446,7 +446,7 @@ fn compile<C: Gen>(Job { o, base, externs, procs, given, assets, drops }: Job) -
         modules: VArr::new(cap), globs: VArr::new(cap), fields: VArr::new(cap), adts: VArr::new(cap), variants: VArr::new(cap), fns: VArr::new(cap), consts: VArr::new(cap), aliases: VArr::new(cap),
         imports: VArr::new(cap), steps: VArr::new(cap), impls: VArr::new(cap), assoc: VArr::new(cap), names: Phase::new(Names::new()), patsym: VArr::new(cap), odds: Default::default(), cands: VArr::new(cap), inners: VArr::new(cap), traits: VArr::new(cap), bounds: VArr::new(cap * 4), timpls: VArr::new(cap), iitems: VArr::new(cap * 4), tsym: VArr::new(cap), titems: VArr::new(cap), atys: VArr::new(cap), ready: Phase::new(0), sigs: Phase::new(false), core: Default::default(), prel: Phase::new(0), prels: Phase::new([0; 4]), intrm: Phase::new(NONE), lang: Phase::new([0; LANGS.len()]), dfn0: Phase::new(u32::MAX), adtb: Phase::new(false), wfs: false.into(), kinsts: VArr::new(1 << 24), kmap: Default::default(), declared: Default::default(), cells: Default::default(), klock: Default::default(), halt: false.into(), cbodies: Default::default(), kbodies: VArr::new(cap), sels: VArr::new(1 << 26), selmap: Default::default(), dr: Phase::new(false), alloc: Default::default(), mayd: Phase::new(drops), noisy: Default::default(), packed: Default::default(), unions: Default::default(), dflts: Default::default(), hc: Phase::new(false), stands: Phase::new(vec![]), nds: VArr::new(LOCAL as usize), dtarget: VArr::new(LOCAL as usize), objs: VArr::new(1 << 24), objlock: Default::default(), strs: Default::default(), main: Phase::new(u32::MAX), start: Phase::new(NONE), nstr0: Phase::new(0), nstr1: Phase::new(0), tails: VArr::new(LOCAL as usize),
         nsym: Phase::new(0), side: Phase::new(std::ptr::null_mut()), mac: Box::new(mac::Shared::new(X0 as usize + mac::PRELUDE.len() + 128, cap)),
-        cfg: Default::default(), root: Phase::new(0), base: Default::default(), direct: Phase::new(0), loud: o.loud, report: NONE.into(), paths: Default::default(), recs: Default::default(), crates: Phase::new(vec![]), has_externs: Phase::new(false), e15: Phase::new((false, false)), given,
+        cfg: Default::default(), root: Phase::new(0), base: Default::default(), direct: Phase::new(0), loud: o.loud, rt: o.routines, report: NONE.into(), paths: Default::default(), recs: Default::default(), crates: Phase::new(vec![]), has_externs: Phase::new(false), e15: Phase::new((false, false)), given,
     };
     let g: &'static G = Box::leak(Box::new(g));
     let r = guard(|| {
@@ -1441,8 +1441,9 @@ fn cands(g: &'static G, fx: &mut fx::Fx, clash: &[(Ty, u32, Def)]) {
     if bad.2 != NONE { fail(bad.2, bad.1); }
 }
 /// `f(fx, i, out)` for all `i < n`, by several threads in batches of `N`, each with a list `out`; these in order. What needs a constant evaluated or an
-/// alias resolved (`Fx::deferred`: `f` must then write nothing) is done afterwards by one thread, because that memoises into shared tables.
-fn each<R: Send>(g: &'static G, fx: &mut fx::Fx, threads: usize, n: usize, f: impl Fn(&mut fx::Fx, usize, &mut Vec<R>) + Sync) -> Vec<R> {
+/// alias resolved (`Fx::deferred`: `f` must then write nothing) is done afterwards by one thread, because that memoises into shared tables;
+/// `before` gets the numbers of these first.
+fn each<R: Send>(g: &'static G, fx: &mut fx::Fx, threads: usize, n: usize, f: impl Fn(&mut fx::Fx, usize, &mut Vec<R>) + Sync, before: impl FnOnce(&[usize])) -> Vec<R> {
     const N: usize = 128;
     let l = par::map(threads.min(n / (4 * N) + 1), n.div_ceil(N), |_| fx::Fx::new(g), |fx, b| {
         let (mut out, mut late) = (vec![], vec![]);
@@ -1457,6 +1458,7 @@ fn each<R: Send>(g: &'static G, fx: &mut fx::Fx, threads: usize, n: usize, f: im
     let (mut out, mut late) = (vec![], vec![]);
     for r in l { match r { Ok((o, l)) => { out.extend(o); late.extend(l); } Err(e) => std::panic::resume_unwind(Box::new(e)) } }
     fx.nolazy = false;
+    before(&late);
     for i in late { fx.deferred = false; f(fx, i, &mut out); }
     out
 }
@@ -1481,13 +1483,18 @@ fn signatures(g: &'static G, threads: usize, lib: bool) {
     let tr = g.traits.len() as u32 > NBT;
     if tr { traits(g); }
     let impls = g.impls.slice(0, g.impls.len());
+    let late = std::cell::RefCell::new(vec![]);
     let clash = each(g, &mut fx, threads, impls.len(), |fx, i, clash| {
         fx.lf = 0;
         if impls[i].for_tok != 0 { trait_impl(g, fx, &impls[i]) } else { inherent_impl(g, fx, &impls[i], clash) }
         if fx.lf != 0 || impls[i].lt != 0 { g.note_life(0, i); }
+    }, |l| {
+        // What those run, for constants in their headers, may need the others.
+        let mut l = l.iter().peekable();
+        for (i, im) in impls.iter().enumerate() { if l.next_if_eq(&&i).is_some() { late.borrow_mut().push(i); } else if im.for_tok != 0 && !for_proj(g, im) { link_impl(g, im); } }
     });
     cands(g, &mut fx, &clash);
-    for im in impls { if im.for_tok != 0 && !for_proj(g, im) { link_impl(g, im); } }
+    for i in late.into_inner() { let im = &impls[i]; if im.for_tok != 0 && !for_proj(g, im) { link_impl(g, im); } }
     let der0 = g.timpls.len();
     if g.core.0 != 0 { subt(" headers"); derives(g); subt(" derives"); } else if let Some(a) = (g.base.adts as usize..g.adts.len()).map(|i| &g.adts[i]).find(|a| a.der & 127 != 0) { fail(a.tok, "unsupported derive without our core"); }
     // What core has to drop only matters to those who use it. What macros that are programs will write is not known. The future of an `async fn` counts as one that has something to drop, which tells if it is kept until its scope ends.
