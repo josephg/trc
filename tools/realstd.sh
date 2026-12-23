@@ -2,7 +2,7 @@
 # tools/realstd.sh COMPILER OUT [--src RUST] [OPTIONS OF THE COMPILER..] : the real core, alloc and std as images, for programs with `--image OUT/std/libstd`. Experimental.
 # From the component rust-src of the installed rustc, or RUST, a directory with library/ (and library/vendor). core, alloc and std go through tools/realcore.py: it rewrites a copy
 # and blanks what does not compile; OUT/{core,alloc,std}.log tell what. OUT/dep has the crates that std needs. OUT must be new. About half a minute.
-cd "$(dirname "$0")/.." || exit 2; [ $# -ge 2 ] || { sed -n 2,4p tools/realstd.sh; exit 2; }
+export RUSTUP_AUTO_INSTALL=0; cd "$(dirname "$0")/.." || exit 2; [ $# -ge 2 ] || { sed -n 2,4p tools/realstd.sh; exit 2; }
 D=$(cd "$(dirname "$1")" && pwd)/$(basename "$1"); mkdir -p "$(dirname "$2")"; O=$(cd "$(dirname "$2")" && pwd)/$(basename "$2"); shift 2
 rust=; [ "$1" != --src ] || { rust=$(cd "$2" && pwd); shift 2; }
 rust=${rust:-$(rustc --print sysroot)/lib/rustlib/src/rust}; L=$rust/library V=$rust/library/vendor

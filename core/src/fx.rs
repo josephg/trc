@@ -6225,7 +6225,8 @@ impl<'g> Fx<'g> {
         let mut l = g.bounds.slice(fun.b0 as usize, fun.nb as usize).to_vec();
         self.sized = false;
         self.where_bounds(&mut l);
-        fun.sized = self.sized;
+        // `where Self: Copy` asks for a size too.
+        fun.sized = self.sized || fun.of_trait().is_some() && g.asks_size(t::PARAM0, &l[fun.nb as usize..]);
         self.param_bounds(fun.gt, &mut l, false);
         l.append(&mut self.apb);
         self.rlx &= !self.szd;

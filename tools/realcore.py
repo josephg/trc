@@ -6,6 +6,7 @@ If a name is missing that was blanked before, the reason is that of the first. L
 `--without TEXT`: leaves out the rules with TEXT in their names (several: with | between them; `.` for all).
 `--on`: where a run for core has left its library, for the others; `--flags`: more options of the compiler, such as `--extern`."""
 import bisect, collections, os, re, shutil, subprocess, sys, time
+os.environ['RUSTUP_AUTO_INSTALL'] = '0' # some crates have a rust-toolchain.toml: rustup would download what it names
 a = sys.argv[1:]
 def opt(n, d=None):
     if n not in a: return d
@@ -135,7 +136,7 @@ RULES = [
     ('extern types', r'(?:\bunsafe\s+)?\bextern\s+(?:~+\s*)?\{\s*((?:#\[' + A + r'\]\s*)*(?:pub(?:\([^)]*\))?\s+)?)type\s+(\w+)\s*;\s*\}', lambda m, f: f'{m[1]}struct {m[2]};'),
 ]
 # Without vectors on wasm there is no `core::arch` yet.
-if not any('wasm' in x for x in more): RULES = [r for r in RULES if r[0] != 'stdarch' and not r[0].startswith('code for processors')]
+if not any('wasm' in x for x in more): RULES = [r for r in RULES if r[0] not in ('stdarch', 'portable-simd') and not r[0].startswith('code for processors')]
 if without: RULES = [r for r in RULES if not re.search(without, r[0])]
 used, RULE, dropped = collections.defaultdict(lambda: [0, set()]), [''], {}
 def rules(f):
