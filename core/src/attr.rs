@@ -93,6 +93,9 @@ pub fn other(g: &G, p: u32, end: u32, r: &mut u32) {
             if g.tok(p + 1) & 63 != k::LP { fail(p, "malformed `feature` attribute input"); }
             for q in p + 2..end - 1 { let t = g.tok(q); if t & 63 == k::IDENT { let n = g.name(t >> 6); if let Some(f) = crate::mac::FEATS.iter().find(|x| x.0 == n) { g.mac.feats.fetch_or(f.1, Relaxed); } if FEATURES.contains(&n) { fail(q, format!("unsupported feature `{n}`")); } } else if t != k::COMMA { fail(q, "malformed `feature` attribute input"); } }
         }
+        "no_std" | "no_core" => { g.mac.feats.fetch_or(crate::mac::NOSTD, Relaxed); }
+        // The one named `prelude`, see `prelude_of`.
+        "prelude_import" if crate::inside() || g.core.1 == u32::MAX => {}
         "register_tool" => g.needs(p, crate::mac::TOOL),
         // Of a macro: `semiopaque` is what a `macro_rules!` is, `opaque` a `macro`.
         "rustc_macro_transparency" => { g.needs(p, crate::mac::RUSTC); match &str_bytes(g.lit(value(g, p, end)), 0)[..] { b"semiopaque" | b"semitransparent" => *r |= crate::mac::SEMI, b"opaque" => {} _ => fail(p, "unsupported attribute `rustc_macro_transparency` with this value") } }

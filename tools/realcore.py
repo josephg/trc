@@ -177,7 +177,6 @@ RULES = [
     ('stdarch and portable-simd', r'\bmod\s+(?:core_arch|arch|core_simd|simd)\b\s*(?=[;{])', whole),
     ('lang items with another name here', attr('lang'), lambda m, f: next(('#[lang = "' + v + '"]' for k, v in dict(eq='partial_eq').items() if f'"{k}"' in f.text[m.start():m.end()]), None)),
     ('lang items that only our core has', r'\bpub\s+(?:const\s+)?(?:trait|enum)\s+(Debug|Default|Hash|Eq|Ord|IntoIterator|Result)\b', lambda m, f: f'#[lang = "{dict(IntoIterator="into_iterator", Eq="eq").get(m[1], m[1])}"] ' + m[0]),
-    ('prelude_import', attr('prelude_import'), ''),
     ('lang items that derust does not know', attr('lang'), lang),
     ('macros that are built in, `use`', r'\buse\s+crate::(?:' + NATIVE + r')\s*;', whole),
     ('`const_eval_select!` calls the one for constants', r'\bconst_eval_select\(\(\$\(\$val,\)\*\), compiletime, runtime\)', 'compiletime($($val),*)'),
@@ -215,7 +214,7 @@ for d, _, l in os.walk(f'{src}/{crate}/src'):
 if crate == 'core' and any(r[0].startswith('intrinsics') for r in RULES): f = file(f'{src}/core/src/intrinsics/mod.rs'); f.text += num(); f.look(); f.save()
 if crate == 'core': f = file(f'{src}/core/src/prelude/mod.rs'); f.text += '\npub use self::rust_2024::*;\n'; f.look(); f.save(); f = file(f'{src}/core/src/lib.rs'); f.text += '\npub struct DynAny;\n'; f.look(); f.save()
 shutil.copytree(src, f'{out}/before')
-flags = [x for n, t in dict(char='i8', short='i16', int='i32', long='i64', longlong='i64', float='f32', double='f64').items() for x in ('--cfg', f'target_c_{n}="{t}"')] + ['--cfg', 'target_has_atomic', '--cfg', 'target_has_atomic_load_store', '--no-core'] if crate == 'core' else ['--library', '--image', f'{on or out}/libcore', *more]
+flags = [x for n, t in dict(char='i8', short='i16', int='i32', long='i64', longlong='i64', float='f32', double='f64').items() for x in ('--cfg', f'target_c_{n}="{t}"')] + ['--cfg', 'target_has_atomic', '--cfg', 'target_has_atomic_load_store', '--no-core', '--library'] if crate == 'core' else ['--library', '--image', f'{on or out}/libcore', *more]
 def ask(emit=False):
     try: r = subprocess.run([cc, '--crate-type', 'lib', '--crate-name', crate, '--edition', '2024', *flags, root, '-o', f'{out}/lib{crate}'], capture_output=True, text=True, timeout=30)
     except subprocess.TimeoutExpired: return 'hangs', []

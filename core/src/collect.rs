@@ -1287,6 +1287,7 @@ pub fn collect(g: &G, mut chunks: Vec<Chunk>, threads: usize) {
     let mut list = vec![];
     for (i, c) in chunks.into_iter().enumerate() { for p in c.pieces { let h = p.hole.is_some(); list.push((i, p)); if h { list.extend(filled.next().unwrap().into_iter().map(|p| (own, p))); } } }
     let mut late = enter(g, &list, &mods, threads);
+    if crate::inside() || g.feat(crate::mac::NOSTD) { crate::prelude_of(g, &g.crates.last().unwrap().edition); }
     crate::subt(" enter");
     // Imports, and what waits for macros by path, which in turn may make items and imports.
     let mut im = imports::Imports::default();

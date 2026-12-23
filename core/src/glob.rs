@@ -313,7 +313,8 @@ pub struct G {
     pub core: Phase<(u32, u32)>,
     pub prel: Phase<u32>,
     /// The preludes of all editions: bodies of other crates are compiled here too.
-    pub prels: Phase<[u32; 4]>,
+    /// The preludes of core and of std, by edition; the same if std is a part of core.
+    pub prelc: Phase<[u32; 4]>, pub prels: Phase<[u32; 4]>,
     /// `core::intrinsics`, which other crates may not use without its feature; else `NONE`.
     pub intrm: Phase<u32>,
     pub lang: Phase<[u32; LANGS.len()]>,
@@ -1955,9 +1956,9 @@ impl G {
     pub fn other_crate(&self, m: u32, sym: u32) -> Def { self.names.get(self.crate_of(m), EXT | sym).ty }
     /// The prelude of module `m`.
     #[inline]
-    pub fn prel_in(&self, m: u32) -> u32 { if m >= *self.root { *self.prel } else if self.in_core(m) { self.prels[3] } else { self.prel_of(m) } }
+    pub fn prel_in(&self, m: u32) -> u32 { if m >= *self.root { *self.prel } else if self.in_core(m) { self.prelc[3] } else { self.prel_of(m) } }
     #[cold]
-    fn prel_of(&self, m: u32) -> u32 { let r = self.crate_of(m); self.crates.iter().find(|c| c.root == r).map_or(*self.prel, |c| self.prels[edition_ix(&c.edition)]) }
+    fn prel_of(&self, m: u32) -> u32 { let r = self.crate_of(m); self.crates.iter().find(|c| c.root == r).map_or(*self.prel, |c| if c.feats & crate::mac::NOSTD != 0 { *self.prelc } else { *self.prels }[edition_ix(&c.edition)]) }
     /// Is module `m` one of our core?
     #[inline]
     pub fn in_core(&self, m: u32) -> bool { m.wrapping_sub(self.core.0) < self.core.1 }
