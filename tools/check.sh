@@ -56,8 +56,10 @@ for t in aarch64-apple-darwin x86_64-unknown-linux-gnu wasm32-wasip1 x86_64-unkn
 grep '"<core>"' core/src/main.rs | grep -o 'lib/[a-z]*\.rs' | while read f; do case $f in lib/pers.rs) echo '#[cfg(panic = "unwind")] mod pers_ { use crate::unwind_::imp::*;'; cat core/src/$f; echo '}';; *) cat core/src/$f;; esac; done > $T/core.rs; for t in $($D --print target-list); do $D --target $t --edition 2024 --crate-type lib --crate-name core $T/core.rs -o $T/core.img || touch $T/bad; done # all of it, not only what a program uses
 python3 tests/procmac.py $D || touch $T/bad; python3 tools/pmfuzz.py $D -n 150 -j $JOBS > $T/s || { head -12 $T/s; touch $T/bad; }; tail -1 $T/s # macros that are programs of their own
 tests/unwind.sh $D || touch $T/bad
-# REALSTD=DIR: what tools/realstd.sh made with this compiler for this host.
-if [ "$REALSTD" ]; then tools/realtests.sh $D $REALSTD || touch $T/bad; FLAGS="--image $REALSTD/std/libstd" tests/unwind.sh $D || touch $T/bad; FLAGS="--image $REALSTD/std/libstd" tests/messages.sh $D || touch $T/bad; else echo "tests/realstd: not run, there is no image of the real std (REALSTD=DIR)"; fi
+# The real core, alloc and std. From RUST_SRC, or rust-src next to target/bench, or the rustc at hand; with another version of it there these tests are left out.
+src=${RUST_SRC:-$(cd -P target/bench/.. && pwd)/rust-src}; R="--std real"; [ ! -d "$src/library" ] || R+=" --rust-src $src"; echo 'fn main() {}' > $T/e.rs
+if $D $R $T/e.rs -o $T/e 2> $T/s; then for x in tools/realtests.sh tests/unwind.sh tests/messages.sh; do FLAGS=$R $x $D || touch $T/bad; done; for t in aarch64-apple-darwin x86_64-unknown-linux-gnu; do $D $R --target $t $T/e.rs -o $T/e || touch $T/bad; done
+elif grep -q "needs the source" $T/s; then echo "tests/realstd: not run: $(tail -1 $T/s)"; else cat $T/s; touch $T/bad; fi
 tests/reproducible.sh $D tests/core/*.rs tests/run_surface/*.rs || touch $T/bad; tests/volatile.sh $D || touch $T/bad; tests/wasm_exports.sh $D || touch $T/bad; tests/link.sh $D || touch $T/bad; python3 tests/damage.py $D 200 || touch $T/bad; bash tests/cargo.sh $D || touch $T/bad; tests/harness/run.sh $D || touch $T/bad; tests/harness/run.sh $D wasm32-wasip1 wasmtime || touch $T/bad
 tools/cutfile.py target/bench/r100.rs $T/tree > /dev/null
 # Without messages, which name the files.

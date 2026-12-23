@@ -1,4 +1,4 @@
-mod arm64; mod arrays; mod attr; mod cabi; mod ceval; mod cfg; mod cg; mod collect; mod crowd; mod elf; mod fx; mod glob; mod heap; mod image; mod imports; mod ir; mod layout; mod lex; mod life; mod link; mod load; mod mac; mod macho; mod objs; mod opt; mod opts; mod order; mod par; mod places; mod pm; mod pre; mod routines; mod sha; mod target; mod transmute; mod unicode; mod unwind; mod util; mod wasm; mod wasmlink; mod x64;
+mod arm64; mod arrays; mod attr; mod cabi; mod ceval; mod cfg; mod cg; mod collect; mod crowd; mod elf; mod fx; mod glob; mod heap; mod image; mod imports; mod ir; mod layout; mod lex; mod life; mod link; mod load; mod mac; mod macho; mod objs; mod opt; mod opts; mod order; mod par; mod places; mod pm; mod pre; mod realstd; mod routines; mod sha; mod target; mod transmute; mod unicode; mod unwind; mod util; mod wasm; mod wasmlink; mod x64;
 use cg::Gen;
 use glob::*;
 use image::{Crate, Image};
@@ -474,7 +474,7 @@ fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops
     let mut last = t0;
     macro_rules! mark { ($n:expr) => {{ let n = Instant::now(); marks.push(($n, (n - last).as_secs_f64() * 1e3)); last = n; }}; }
     // Read.
-    let (src, len) = match match &given { None => util::map_file(input, at.text, X0 as usize + mac::TEXT), Some(l) => Ok(util::copied(l[input], at.text, X0 as usize + mac::TEXT)) } { Ok(v) => v, Err(e) => { opts::error(&format!("{input}: {e}"), ""); return 1; } };
+    let (src, len) = match match &given { None => match realstd::patched(input) { None => util::map_file(input, at.text, X0 as usize + mac::TEXT), Some(t) => t.map(|t| util::copied(t, at.text, X0 as usize + mac::TEXT)) }, Some(l) => Ok(util::copied(l[input], at.text, X0 as usize + mac::TEXT)) } { Ok(v) => v, Err(e) => { opts::error(&format!("{input}: {e}"), ""); return 1; } };
     let more = threads == 0;
     // With several threads, symbols, types and tokens get their numbers and places by chance. Programs do not show it, but images do; and those that anybody may
     // make again must fit what stands on them.
