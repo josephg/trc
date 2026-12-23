@@ -915,6 +915,7 @@ mod slice_ {
     impl<'a, T> Iterator for IterMut<'a, T> { type Item = &'a mut T;
         #[inline] fn next(&mut self) -> Option<&'a mut T> { if self.n == 0 { None } else { unsafe { let p = self.p; self.p = p.add(1); self.n -= 1; Some(&mut *p) } } }
         #[inline] fn size_hint(&self) -> (usize, Option<usize>) { (self.n, Some(self.n)) } }
+    impl<'a, T> ExactSizeIterator for IterMut<'a, T> { #[inline] fn len(&self) -> usize { self.n } }
     impl<'a, T> DoubleEndedIterator for IterMut<'a, T> { #[inline] fn next_back(&mut self) -> Option<&'a mut T> { if self.n == 0 { None } else { unsafe { self.n -= 1; Some(&mut *self.p.add(self.n)) } } } }
     impl<'a, T> IntoIterator for &'a [T] { type Item = &'a T; type IntoIter = Iter<'a, T>; #[inline] fn into_iter(self) -> Iter<'a, T> { self.iter() } }
     impl<'a, T> IntoIterator for &'a mut [T] { type Item = &'a mut T; type IntoIter = IterMut<'a, T>; #[inline] fn into_iter(self) -> IterMut<'a, T> { self.iter_mut() } }
