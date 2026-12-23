@@ -338,11 +338,12 @@ fn instances<C: Gen>(g: &'static G, cgs: &Mutex<Vec<(usize, C)>>, out: &VArr<lin
                                 if !by.is_empty() { let l = g.tuple_of(ins.args); if by.iter().any(|t| !g.no_size(g.subst(*t, l))) { fail(0, "unsupported: a value that has a size, passed on where another has none"); } }
                                 if ins.f & CLOF == 0 { w } else {
                                     let x = g.clos[(ins.f & !CLOF) as usize];
-                                    let y = g.clos[g.wclos.lock().unwrap()[&(fun, x.nth)] as usize];
+                                    let (y, kept) = g.wide_clo(fun, x.nth, &mut fx);
+                                    let y = g.clos[y as usize];
                                     // Callers know the first closure: the second must have the same captures.
                                     let caps = |c: &Clo| { let l = g.tuple_of(ins.args); g.tylist.slice(c.caps as usize, c.ncaps as usize).iter().map(|t| { let l = g.layout(g.subst(*t, l)); (l.size, l.lg) }).collect::<Vec<_>>() };
                                     if x.kind != y.kind || caps(&x) != caps(&y) { fail(x.tok, "unsupported: this closure with a type that has no size"); }
-                                    y.kept
+                                    kept
                                 }
                             } else { b };
                             // `()`: a fn of another crate without parameters, see `plain_fn`.
@@ -418,6 +419,28 @@ pub fn dep_body<'g>(g: &'g G, f: u32, fx: &mut fx::Fx<'g>) -> *const ir::Kept {
     }
 }
 impl G {
+    /// The `n`-th closure of generic fn `f` as its body for arguments without a size has it, which was asked for before, and its IR. Both may be of an image.
+    #[cold]
+    #[inline(never)]
+    fn wide_clo(&self, f: u32, n: u32, fx: &mut Option<fx::Fx<'static>>) -> (u32, *const ir::Kept) {
+        let g: &'static G = unsafe { &*(self as *const G) };
+        let now = || g.wclos.lock().unwrap().get(&(f, n)).copied();
+        if let Some(c) = now().or_else(|| g.made([pre::WCLO, f, n, 0])) {
+            let k = g.clos[c as usize].kept;
+            if !k.is_null() { return (c, k); }
+            if let Some(k) = g.old_ir(pre::CLOIR, c) { return (c, k); }
+        }
+        // That of the image is not right for this program.
+        let slot = g.wbodies.lock().unwrap().entry(f | 3 << 30).or_default().clone();
+        slot.get_or_init(|| {
+            let fx = fx.get_or_insert_with(|| fx::Fx::new(g));
+            fx.wide = true;
+            let k = guard(|| image::within(g, g.fns[f as usize].module, || { fx.func(f as usize); fx.b.keep(g) }));
+            fx.wide = false;
+            match k { Ok(k) => k as usize, Err(e) => std::panic::resume_unwind(Box::new(e)) }
+        });
+        let c = now().unwrap(); (c, g.clos[c as usize].kept)
+    }
     /// The IR of closure `c`. If it is from an image, the body it is in has to be read here first.
     pub fn clo_ir(&self, c: u32, fx: &mut Option<fx::Fx<'static>>) -> *const ir::Kept {
         let x = &self.clos[c as usize];
@@ -570,7 +593,9 @@ fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops
         if o.lib && g.crates.iter().any(|c| (&c.name, &c.metadata) == (&o.name, &o.metadata)) { fail(0, format!("the current crate is indistinguishable from one of its dependencies: it has the same crate-name `{}` and was compiled with the same `-C metadata` arguments", o.name)); }
         let mut cfgs = o.cfgs.clone();
         if !o.lib && g.unwind { if let Some(c) = g.crates.iter().find(|c| c.cfgs.iter().any(|x| x == "panic=\"abort\"")) { fail(0, format!("the crate `{}` requires panic strategy `abort` which is incompatible with this crate's strategy of `unwind`", c.name)); } }
-        if !trusted { cfgs.splice(0..0, target.cfgs(o.asserts && !making, !g.opt.has(opt::WRAP) && !making, g.ub && !making, g.unwind, &o.features)); }
+        // `f16` and `f128` are there with the real library and in it.
+        let real = inside() || g.crates.iter().any(|c| c.name == "compiler_builtins");
+        if !trusted { cfgs.splice(0..0, target.cfgs(o.asserts && !making, !g.opt.has(opt::WRAP) && !making, g.ub && !making, g.unwind, &o.features).into_iter().filter(|c| real || !c.contains("_has_reliable_"))); }
         g.crates.get_mut().push(Crate { id: 0, name: o.name.clone(), metadata: o.metadata.clone(), edition: o.edition.clone(), cfgs, remap: o.remap.clone(), externs, root, dollar, tok: g.base.tok, xtok: g.base.xtok, libs: o.libs.clone(), procs: procs.iter().map(|p| (p.name.clone(), p.path.clone())).collect(), feats: 0, named: vec![], limit: 0 });
         for (n, id) in &g.crates.last().unwrap().externs { let m = g.crates.iter().find(|c| c.id == *id).unwrap().root; g.names.set(root, EXT | g.sym_of(n, false), 0, mkdef(d::MOD, m)); }
         g.names.get_mut().reserve(foreign.len());

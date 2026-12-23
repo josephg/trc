@@ -16,7 +16,7 @@ pub const LAX: u32 = 8; pub const STRICT: u32 = 16;
 pub const OPT: u8 = 1; pub const NOCHK: u8 = 2; pub const DEPENDS: u8 = 4; /** It asks `ub_checks()`, in the real library. */ pub const ASKS: u8 = 16; /** The code of a `naked_asm!` and nothing else. */ pub const NAKED: u8 = 8; pub const CHECKED: u8 = 32;
 
 /// Kinds of keys. `CODE`: `fn_obj`; `OBJ`, `CLO` and `CON`: the n-th object, closure or constant with parameters that reading a body made.
-pub const STR: u32 = 1; pub const CODE: u32 = 2; pub const VTABLE: u32 = 3; pub const PATH: u32 = 4; pub const REC: u32 = 5; pub const OBJ: u32 = 6; pub const CLO: u32 = 7; pub const CON: u32 = 8; /** Of an instance with `LAX`, the one with the checks. */ pub const TWIN: u32 = 9; /** Of one with `STRICT`, the one without, if that came later. */ pub const PLAIN: u32 = 10;
+pub const STR: u32 = 1; pub const CODE: u32 = 2; pub const VTABLE: u32 = 3; pub const PATH: u32 = 4; pub const REC: u32 = 5; pub const OBJ: u32 = 6; pub const CLO: u32 = 7; pub const CON: u32 = 8; /** Of an instance with `LAX`, the one with the checks. */ pub const TWIN: u32 = 9; /** Of one with `STRICT`, the one without, if that came later. */ pub const PLAIN: u32 = 10; /** The n-th closure of a fn as its body for arguments without a size has it, see `G::wclos`. */ pub const WCLO: u32 = 11;
 type Key = [u32; 4];
 #[derive(Clone, Copy)]
 #[repr(C)]
@@ -137,6 +137,8 @@ impl G {
         if self.old.making { self.old.made.lock().unwrap().insert(k, i); }
         i
     }
+    /// For the image: see `WCLO`.
+    pub fn note_wide(&self, f: u32, n: u32, c: u32) { if self.old.making { self.old.made.lock().unwrap().insert([WCLO, f, n, 0], c); } }
     pub fn new_clo(&self, c: Clo) -> u32 {
         if READ.get().0 == 0 { return self.clos.extend(&[c]); }
         let k = next(CLO);
