@@ -265,13 +265,13 @@ impl Body {
 /// How a `Kept` lies in an image: how long its lists are, and the rest of it. The lists follow, in this order, each from a new word on.
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
-struct Packed { n: [u32; 16], sret: u32, ret: u32, ncalls: u32, max_args: u32, ndrops: u32, def: u32, /* one bit each, `lib` from bit 8 on, `stop` from bit 16 on */ flags: u32, zero: u32 }
+struct Packed { n: [u32; 16], sret: u32, ret: u32, ncalls: u32, max_args: u32, ndrops: u32, def: u32, /* one bit each, `lib` from bit 8 on, `stop` from bit 16 on */ flags: u32, /* how far before it the one with small callees in it is (`flat.rs`), or 0 */ flat: u32 }
 impl Ir<'_> {
     /// Without checks for overflow?
     #[inline]
     pub fn nochk(&self, g: &crate::glob::G) -> bool { use crate::pre::*; self.lib & NOCHK != 0 || g.opt.has(crate::opt::WRAP) && self.lib & CHECKED == 0 }
     /// Appends it to `out`, for an image. The place where it is.
-    pub fn pack(&self, out: &mut Vec<u64>) -> u32 {
+    pub fn pack(&self, out: &mut Vec<u64>, flat: u32) -> u32 {
         fn put<T: Copy>(out: &mut Vec<u64>, l: &[T]) -> u32 {
             const { assert!(std::mem::align_of::<T>() <= 8) };
             let n = out.len(); out.resize(n + words(l), 0);
@@ -284,7 +284,7 @@ impl Ir<'_> {
         let start = out.len();
         out.resize(start + HEAD, 0);
         let flags = unsorted as u32 | (deadb as u32) << 1 | (cabi as u32) << 2 | (track as u32) << 3 | (late as u32) << 4 | (stops as u32) << 5 | (stop as u32) << 16 | (lib as u32) << 8;
-        let mut h = Packed { sret, ret, ncalls, max_args, ndrops, def, flags, zero: 0, n: [0; 16] };
+        let mut h = Packed { sret, ret, ncalls, max_args, ndrops, def, flags, flat: if flat != 0 { start as u32 - flat } else { 0 }, n: [0; 16] };
         h.n[0] = put(out, insts); h.n[1] = put(out, extra);
         let l = out.len();
         h.n[2] = put(out, locals);
@@ -297,6 +297,8 @@ impl Ir<'_> {
         unsafe { (out.as_mut_ptr().add(start) as *mut Packed).write(h); }
         start as u32
     }
+    /// See `Packed::flat`.
+    pub fn flat_of(b: &[u64]) -> usize { unsafe { (*(b.as_ptr() as *const Packed)).flat as usize } }
     /// The one that `pack` has put at the beginning of `b`.
     pub fn unpack(b: &'static [u64]) -> Kept {
         fn get<T>(b: &mut &'static [u64], n: u32) -> &'static [T] { let l = unsafe { std::slice::from_raw_parts(b.as_ptr() as *const T, n as usize) }; *b = &b[words(l)..]; l }

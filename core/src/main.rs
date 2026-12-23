@@ -1,4 +1,4 @@
-mod arm64; mod arrays; mod attr; mod cabi; mod ceval; mod asm; mod asm_arm; mod asm_x86; mod cfg; mod cg; mod collect; mod crowd; mod elf; mod fx; mod glob; mod heap; mod image; mod imports; mod inline; mod ir; mod layout; mod lex; mod life; mod link; mod load; mod mac; mod macho; mod neon; mod features; mod sse; mod objs; mod opt; mod opts; mod order; mod par; mod places; mod pm; mod pre; mod realstd; mod routines; mod sha; mod target; mod transmute; mod unicode; mod unwind; mod util; mod v128; mod verify; mod wasm; mod wasmlink; mod x64;
+mod arm64; mod arrays; mod attr; mod cabi; mod ceval; mod asm; mod asm_arm; mod asm_x86; mod cfg; mod cg; mod collect; mod crowd; mod elf; mod flat; mod fx; mod glob; mod heap; mod image; mod imports; mod inline; mod ir; mod layout; mod lex; mod life; mod link; mod load; mod mac; mod macho; mod neon; mod features; mod sse; mod objs; mod opt; mod opts; mod order; mod par; mod places; mod pm; mod pre; mod realstd; mod routines; mod sha; mod target; mod transmute; mod unicode; mod unwind; mod util; mod v128; mod verify; mod wasm; mod wasmlink; mod x64;
 use cg::Gen;
 use glob::*;
 use image::{Crate, Image};
@@ -288,6 +288,7 @@ fn instances<C: Gen>(g: &'static G, cgs: &Mutex<Vec<(usize, C)>>, out: &VArr<lin
         let mut own = ir::Own::default();
         let mut fx: Option<fx::Fx> = None;
         let mut inl: Option<inline::Inl> = None;
+        let lib = g.libopt && g.opt.has(opt::LIB);
         show(true);
         loop {
             // Announce work before looking for it: idle workers may leave only once nobody can add more.
@@ -306,8 +307,12 @@ fn instances<C: Gen>(g: &'static G, cgs: &Mutex<Vec<(usize, C)>>, out: &VArr<lin
                         let mut r = link::Batch { worker: (w + g.old.parts.len()) as u32, start: c.code().n as u32, r0: c.relocs().len() as u32, u0: c.unw().frs.len() as u32, p0: c.sites().count(), ..Default::default() };
                         let e = guard(|| {
                             if ins.f < NBF { c.depth(ins.depth); return if (FSIZE..FRT).contains(&ins.f) { let fx = fx.get_or_insert_with(|| fx::Fx::new(g)); let l = g.tuple_of(ins.args); let t = l[0]; if ins.f == FCORO { fx.drop_coro(t); } else if ins.f > FCORO { fx.lent_shim(ins.f, t); } else if ins.f == FSPREAD { fx.spread(l); } else if ins.f >= FSHIM { fx.shim(ins.f == FONCE, l); } else { fx.with_meta(ins.f, t); } if *DUMP { fx.b.ir().dump(g, &format!("builtin {}", ins.f)); } c.func(g, &fx.b.ir(), false); } else if ins.f >= FRT { c.routine(g, ins.f - FRT) } else if ins.f == FDROP { c.glue(g, ins.args) } else if ins.f == FADDR { c.same(g, ins.args) } else if ins.f == FMOVED { c.moved(g, ins.args) } else { c.clone_glue(g, ins.args) }; }
+                            // Bodies of the library always have all optimisations, those in the image and those that the program makes the code of.
+                            let whose = |f: u32| if f & CLOF != 0 { g.clos[(f & !CLOF) as usize].own } else { f };
                             // Bodies of the library in the image always have all optimisations.
-                            let better = g.opt.has(opt::INLINE) || g.of_image(i as u32);
+                            let all = g.opt.has(opt::INLINE) || g.of_image(i as u32);
+                            let better = all || lib && { let f = whose(ins.f); f != NOWN && g.in_lib(g.fns[f as usize].module) };
+                            let better = better && (all || inl.get_or_insert_with(|| inline::Inl::new(g)).gains(ins.f));
                             if better { inl.get_or_insert_with(|| inline::Inl::new(g)); }
                             let mut inl = inl.as_mut().filter(|_| better); if let Some(x) = &mut inl { x.inst = i as u32; }
                             let depends = |lib: u8| if g.old.making { if lib & pre::DEPENDS != 0 { g.note_inst(i as u32, pre::CHECKS); } if lib & pre::ASKS != 0 { g.note_inst(i as u32, pre::LAX); } };
@@ -325,6 +330,7 @@ fn instances<C: Gen>(g: &'static G, cgs: &Mutex<Vec<(usize, C)>>, out: &VArr<lin
                                 }
                                 dep_body(g, ins.f, fx)
                             };
+                            let b0 = b;
                             let fun = if ins.f & CLOF == 0 { ins.f } else { g.clos[(ins.f & !CLOF) as usize].own };
                             let b = if fun != NOWN && ins.f & CLOF == 0 && g.fns[fun as usize].of_trait().is_some() && g.fn_virt(fun, ins.args) { wide_body(g, fun, None, fx.get_or_insert_with(|| fx::Fx::new(g))) } else if fun != NOWN && ins.args != t::UNIT && (g.tuple_of(ins.args).iter().any(|t| g.no_size(*t)) || is_open(g, unsafe { &*b }, ins.args)) {
                                 let w = wide_body(g, fun, Some(ins.args), fx.get_or_insert_with(|| fx::Fx::new(g)));
@@ -340,12 +346,19 @@ fn instances<C: Gen>(g: &'static G, cgs: &Mutex<Vec<(usize, C)>>, out: &VArr<lin
                                 }
                             } else { b };
                             // `()`: a fn of another crate without parameters, see `plain_fn`.
-                            let b = unsafe { &*b }.instance(g, if ins.args == t::UNIT { g.intern_tuple(&[]) } else { ins.args }, &mut own);
+                            let args = if ins.args == t::UNIT { g.intern_tuple(&[]) } else { ins.args };
+                            // The same body with its small callees in it. It is for the pass only.
+                            let raw = unsafe { &*b }; let mut tried = false;
+                            let b = raw.instance(g, args, &mut own);
                             if b.deadb { b.required(g); }
                             depends(b.lib);
                             c.depth(ins.depth);
                             if *DUMP { b.dump(g, &format!("instance {}", if ins.f & CLOF != 0 { "closure" } else { g.name(g.fns[ins.f as usize].name) })); }
-                            let better = inl.as_mut().and_then(|x| x.top(&b));
+                            if let Some(x) = inl.as_mut().filter(|_| std::ptr::eq(raw, b0)) { if !inline::busy(g, &b) { if let Some(k) = x.flat(ins.f, raw).filter(|k| !is_open(g, k, args)) {
+                                let mut own = ir::Own::default(); tried = true;
+                                if let Some(b) = x.top(&k.instance(g, args, &mut own)) { depends(b.lib); if *DUMP { b.dump(g, "better"); } c.func(g, &b, false); return; }
+                            } } }
+                            let better = inl.as_mut().filter(|_| !tried).and_then(|x| x.top(&b));
                             if let Some(k) = &better { depends(k.lib); if *DUMP { k.dump(g, "better"); } }
                             c.func(g, better.as_ref().unwrap_or(&b), ins.f == *g.main);
                         });
@@ -613,7 +626,7 @@ fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops
             c.id = crate_id(g, c, &files);
             if g.core.0 == *g.root { names_that_drop(g); }
             if g.old.making {
-                let errs = pre::make(g, C::new(1 << 28, 1 << 20), |c, from| {
+                let errs = pre::make(g, threads, C::new(1 << 28, 1 << 20), |c, from| {
                     let (l, errs) = (Mutex::new(vec![(0, c)]), Mutex::new(vec![]));
                     instances(g, &l, &g.pbatch, &AtomicUsize::new(from), false, &errs);
                     (l.into_inner().unwrap().pop().unwrap().1, errs.into_inner().unwrap())
