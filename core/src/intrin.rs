@@ -36,6 +36,7 @@ impl Fx<'_> {
             intr::CONSTS => { let r = self.raw(op::SIZEOF, 0, t::U8, intr::CONSTS as u32, 0); return Some(E::new(ret, S(r))); }
             intr::LANES => { let ty = self.sh(self.ltl[gv as usize]); let r = self.raw(op::SIZEOF, 0, ty, intr::LANES as u32, 0); return Some(E::new(ret, S(r))); }
             intr::NUMBER => { let ty = self.sh(self.ltl[gv as usize]); let (p, t0) = self.args[base]; self.hz(p, t0); self.args.truncate(base); let r = self.e1(op::DISC, ty, p, 0); return Some(E::new(ret, S(r))); }
+            intr::WORD..=intr::WORDEQ => return self.word(fun, ret, base, gv),
             _ => {}
         }
         if fun.intr >= intr::OLOAD && fun.intr != intr::OTHER { self.ord_lint(fun.intr); return None; }
@@ -119,6 +120,21 @@ impl Fx<'_> {
                 return Some(Self::unit());
             }
             what if what >= intr::ALOAD => return self.atomic(what, ty, base, gv + fun.np as u32 - 1 - (what <= intr::ASTORE) as u32),
+            // A thin pointer as a `NonNull`, or back.
+            intr::TRANSMUTE if self.cls(ty) != self.cls(self.ltl[gv as usize + 1]) => {
+                let to = self.sh(self.ltl[gv as usize + 1]);
+                let (from, back) = (self.cls(ty) == Cls::Scalar, self.cls(to) == Cls::Scalar);
+                let ptr = self.word_of(if from { to } else { ty })?;
+                if !from && !back || self.dead || self.kind(if from { ty } else { to }) != self.g.pk { return None; }
+                if self.due() != 0 { self.take_args(base); }
+                let (a, t0) = self.args[base];
+                if t0 < ARGT { self.hz(a, t0); }
+                self.args.truncate(base);
+                if back { return Some(E::new(to, S(self.load(to, a, 0)))); }
+                let d = self.memlocal(to);
+                self.store(ptr, d.p, 0, a);
+                return Some(E::new(to, M(d.p, 0)));
+            }
             what => {
                 if !self.conc(ty) || self.cls(ty) != Cls::Scalar || self.g.layout(ty).kind == 0 { return None; }
                 let to = if what == intr::TRANSMUTE { let to = self.sh(self.ltl[gv as usize + 1]); if !self.conc(to) || self.cls(to) != Cls::Scalar || self.g.layout(to).size != self.g.layout(ty).size { return None; } to } else { ret };
@@ -136,6 +152,43 @@ impl Fx<'_> {
             }
         };
         Some(E::new(ret, S(v)))
+    }
+    /// The pointer in a `NonNull<T>`, if that is one word.
+    pub(super) fn word_of(&self, t: Ty) -> Option<Ty> {
+        let t = self.sh(t);
+        if mods(t) != 0 { return None; }
+        let Lt::App(a, l, _) = self.lk(t) else { return None };
+        if a != self.g.lang[La::NON_NULL as usize] { return None; }
+        let x = self.sh(self.telem(t, l, 0));
+        let ptr = self.ptr_to(x, CPTR);
+        (!self.is_var(x) && self.cls(ptr) == Cls::Scalar).then_some(ptr)
+    }
+    /// Fns of `NonNull<T>` and `Unique<T>` for a `T` with a size: they would be calls that put a word into memory and take it out again, and a step of a slice's iterator has ten.
+    /// Where the type is not known yet, or has no size, they are called.
+    fn word(&mut self, fun: &Func, ret: Ty, base: usize, gv: u32) -> Option<E> {
+        let what = fun.intr;
+        if fun.np == 0 || fun.self_ty == NONE || self.args.len() != base + if what >= intr::WORDADD { 2 } else { 1 } { return None; }
+        let t = self.sh(self.ltl[gv as usize]);
+        if self.is_var(t) { return None; }
+        let ptr = self.ptr_to(t, CPTR);
+        let ret = self.sh(ret);
+        if self.cls(ptr) != Cls::Scalar || what <= intr::WORDAT && !matches!(self.cls(ret), Cls::Scalar | Cls::Agg) { return None; }
+        if self.dead { return None; }
+        if self.due() != 0 { self.take_args(base); }
+        let (a, b) = (self.args[base], self.args[self.args.len() - 1]);
+        for (r, t0) in [a, b] { if t0 < ARGT { self.hz(r, t0); } }
+        self.args.truncate(base);
+        // The struct itself lies in memory; a pointer or a reference is a value.
+        let v = if a.1 >= ARGT || what == intr::WORDAT || what == intr::WORDEQ { self.load(ptr, a.0, 0) } else { a.0 };
+        let v = match what {
+            intr::WORDEQ => { let w = self.load(ptr, b.0, 0); return Some(E::new(ret, S(self.bin(op::EQ, ptr, v, w)))); }
+            intr::WORDADD => self.e2(op::ELEM, t, v, b.0),
+            _ => v,
+        };
+        if self.cls(ret) == Cls::Scalar { return Some(E::new(ret, S(v))); }
+        let d = self.memlocal(ret);
+        self.store(ptr, d.p, 0, v);
+        Some(E::new(ret, M(d.p, 0)))
     }
     /// Arithmetic that wraps, also where rustc says it may not, that of pointers, and reading a value.
     fn simple(&mut self, fun: &Func, ret: Ty, base: usize, gv: u32) -> Option<E> {
@@ -191,6 +244,7 @@ impl Fx<'_> {
     fn atomic(&mut self, what: u8, ty: Ty, base: usize, ord: u32) -> Option<E> {
         if !self.of_lib() && (ty == t::BOOL || ty == t::CHAR || mods(ty) != 0 && self.is_fat(ty) || mods(ty) == 0 && ty & LOCAL == 0 && !self.is_param(ty) && matches!(self.g.tys[ty as usize], Tk::Struct(_) | Tk::Enum(_) | Tk::App(..) | Tk::Array(..) | Tk::Tuple(..) | Tk::Closure(..))) { let m = format!("invalid monomorphization of an atomic intrinsic: expected basic integer or pointer type, found `{}`", self.tn(ty)); self.err(m); }
         let arch = self.g.target.arch;
+        if !self.g.in_core(self.module) && self.conc(ty) && !(is_int(ty) || mods(ty) != 0 && matches!(self.g.deref(ty).0, CPTR | MPTR)) { let n = self.tn(ty); self.err(format!("invalid monomorphization of an atomic intrinsic: expected basic integer or pointer type, found `{n}`")); }
         if arch == Arch::Wasm32 || arch == Arch::X64 && (intr::AAND..=intr::AUMIN).contains(&what) || !self.conc(ty) || self.cls(ty) != Cls::Scalar { return None; }
         if self.due() != 0 { self.take_args(base); }
         let mut a = [NOREF; 3];

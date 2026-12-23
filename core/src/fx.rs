@@ -891,8 +891,11 @@ impl<'g> Fx<'g> {
                 // `Fn(&T)` has a `for<'a>` that is not written.
                 if b.tr.wrapping_sub(FNONCE) <= FN - FNONCE { hr |= (tk..self.p).any(|q| matches!(self.g.tok(q) & 63, k::AND | k::ANDAND | k::LIFE)); }
                 let sized = self.g.traits[b.tr as usize].lang == La::TSIZED as u8 + 1;
+                const PSZ: u8 = La::PSIZED as u8; const MSZ: u8 = La::MSIZED as u8;
                 if part { self.want(tok(k::NTC, fr::PATH), "the end of a macro fragment"); }
-                if sized { self.sized |= me == t::PARAM0; self.says_sized(me); if me.wrapping_sub(t::PARAM0) >= t::NPARAM { out.push(b); } } else { out.push(b); }
+                if sized { self.sized |= me == t::PARAM0; self.says_sized(me); if me.wrapping_sub(t::PARAM0) >= t::NPARAM { out.push(b); } }
+                else if matches!(self.g.traits[b.tr as usize].lang.wrapping_sub(1), PSZ | MSZ) { let i = me.wrapping_sub(t::PARAM0); if i < t::NPARAM { self.rlx |= 1 << i; } else { self.relaxes = true; if self.impls != 0 { self.relaxed_opaque(me); } } }
+                else { out.push(b); }
                 for (sym, ty, own, at) in std::mem::take(&mut self.binds) {
                     let Some((it, a)) = self.sup_type(b, sym) else { fail(tk, format!("associated type `{}` not found for `{}`", self.g.name(sym), self.g.name(self.g.traits[b.tr as usize].name))) };
                     let a = self.bind_own(it, a, own, tk);
@@ -1270,7 +1273,7 @@ impl<'g> Fx<'g> {
     #[cold]
     #[inline(never)]
     pub fn denied(&mut self, a: &TImpl, b: &TImpl) -> bool {
-        let g = self.g;
+        let (g, a_, b_) = (self.g, a, b);
         if !g.feat(crate::mac::NEGCO) { return false; }
         self.reset(); self.used = true; self.inbody = true; self.spec = true; self.fuel = FUEL; self.p = a.tok;
         let (x, y) = (self.fresh(a.np), self.fresh(b.np));
@@ -1295,7 +1298,7 @@ impl<'g> Fx<'g> {
         let r = [(&l, &m), (&m, &l)].into_iter().any(|(env, l)| {
             self.env.clear();
             self.env.extend(env.iter().copied());
-            l.iter().any(|b| (0..g.timpls.len()).any(|j| { let m = g.timpls[j]; m.neg && m.tr == b.tr && self.is_for(&m, b.args, 0) }))
+            l.iter().any(|b| (0..g.timpls.len()).any(|j| { let m = g.timpls[j]; m.neg && m.tr == b.tr && self.is_for(&m, b.args, 0) && !(g.head_lifes(m.tok) & 6 != 0 && (g.head_lifes(a_.tok) | g.head_lifes(b_.tok)) & 2 == 0) }))
         });
         r
     }
@@ -2320,7 +2323,7 @@ impl<'g> Fx<'g> {
             let mut on = None;
             while q < end {
                 let t = g.tok(q);
-                match t & 63 { k::LC | k::SEMI | k::EOF if end == u32::MAX => break, k::IDENT if g.tok(q + 1) == k::COLON => on = l.iter().position(|n| *n == t >> 6), k::LT | k::SHL if q > q0 => { q = g.skip_angles(q); continue; } k::LP | k::LB | k::LC => q += t >> 6, k::ODD if t == odd::QUEST => { q = unasked(g, q); if let Some(i) = on { if i < 64 { *r |= 1 << i; } } } k::IDENT if t >> 6 == s::SIZED => if let Some(i) = on { if i < 64 { *szd |= 1 << i; } }, _ => {} }
+                match t & 63 { k::LC | k::SEMI | k::EOF if end == u32::MAX => break, k::IDENT if g.tok(q + 1) == k::COLON => on = l.iter().position(|n| *n == t >> 6), k::LT | k::SHL if q > q0 => { q = g.skip_angles(q); continue; } k::LP | k::LB | k::LC => q += t >> 6, k::ODD | k::IDENT if g.relaxing(q) => { if t == odd::QUEST { q = unasked(g, q); } if let Some(i) = on { if i < 64 { *r |= 1 << i; } } } k::IDENT if t >> 6 == s::SIZED => if let Some(i) = on { if i < 64 { *szd |= 1 << i; } }, _ => {} }
                 q += 1;
             }
         }
@@ -2349,7 +2352,7 @@ impl<'g> Fx<'g> {
                 match t & 63 {
                     k::LT | k::SHL => { p = g.skip_angles(p); continue; }
                     k::LP if g.tok(p + 1) != odd::QUEST => p += t >> 6,
-                    k::ODD if t == odd::QUEST => { *r |= 1 << i; p = unasked(g, p); }
+                    k::ODD | k::IDENT if g.relaxing(p) => { *r |= 1 << i; if t == odd::QUEST { p = unasked(g, p); } }
                     k::IDENT if t >> 6 == s::SIZED => *szd |= 1 << i,
                     k::COMMA | k::GT | k::SHR | k::RP | k::RB | k::EQ | k::SEMI | k::EOF => break,
                     _ => {}
@@ -6542,7 +6545,7 @@ pub fn relaxed_in(g: &G, gt: u32, wh: u32, i: u32) -> bool {
         let mut on = false;
         while q != 0 && q < end {
             let t = g.tok(q);
-            match t & 63 { k::LC if q < wh || wh == 0 => q += t >> 6, k::LC | k::SEMI | k::EOF => break, k::IDENT if g.tok(q + 1) == k::COLON => on = t >> 6 == n, k::LT | k::SHL if q > gt + 1 => { q = g.skip_angles(q); continue; } k::LP | k::LB => q += t >> 6, k::ODD if on && t == odd::QUEST => return true, _ => {} }
+            match t & 63 { k::LC if q < wh || wh == 0 => q += t >> 6, k::LC | k::SEMI | k::EOF => break, k::IDENT if g.tok(q + 1) == k::COLON => on = t >> 6 == n, k::LT | k::SHL if q > gt + 1 => { q = g.skip_angles(q); continue; } k::LP | k::LB => q += t >> 6, k::ODD | k::IDENT if on && g.relaxing(q) => return true, _ => {} }
             q += 1;
         }
         false
