@@ -751,7 +751,8 @@ MethodCall  = "." IDENT ( "::" GenericArgs )? "(" Expr,* ")"
 - Each closure expression has its own type, implementing `FnOnce`, plus `FnMut` if it does not move out of captures,
   plus `Fn` if it also does not mutate them. It is `Copy` if it captures only `Copy` values and shared references.
 - Capture mode per place, from its uses in the body: moved → by value; mutated or `&mut` → by unique reference;
-  otherwise by shared reference. With `move`, all by value. Captures are disjoint places as in edition 2021: `|| s.a.0`
+  otherwise by shared reference. With `move`, all by value. Before edition 2021 a closure captures all of each variable
+  that is in it, even if only in `let _ = x`. Since then captures are disjoint places: `|| s.a.0`
   captures only that field, array elements capture the array, `let _ = s;` captures nothing. This is observable in
   `size_of::<F>()` and in whether the closure is `Copy`.
 - Parameter types come from annotations, or from an `Fn*` bound on the callee's type parameter, which must be consulted

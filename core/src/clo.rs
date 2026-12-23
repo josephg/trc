@@ -713,6 +713,7 @@ impl Fx<'_> {
         let (outer, n0) = (replace(&mut self.b, inner), self.pclos.len());
         let saved = (replace(&mut self.ret, ret), self.rdst, self.gret, take(&mut self.loopstack), take(&mut self.cx), (self.block_start, self.last_call, self.last_side, self.dead, self.div, self.nostruct, self.cmode, self.kctx), self.tagc, self.bind_base);
         let up = (self.incl, self.fast, self.vbase, { let x = self.npool.pop().unwrap_or_default(); replace(&mut self.notes, x) });
+        let about = self.other_body();
         let mark = self.undo.len();
         (self.incl, self.fast, self.vbase) = (true, 0, self.vars.len() as u32);
         (self.rdst, self.gret, self.block_start, self.last_call, self.last_side, self.dead, self.div, self.cmode, self.kctx, self.tagc) = (ND, NOREF, 0, 0, 0, false, false, false, false, NOTAG);
@@ -746,7 +747,7 @@ impl Fx<'_> {
         for k in 0..if coro { self.coro.own.len() } else { 0 } { self.b.gargs[self.coro.own[k] as usize] = ty; }
         let lent = if coro { self.lent() } else { vec![] };
         let asy = coro && self.coro.asy;
-        let (nodes, items, kind) = self.captures(mv && !asy, ty);
+        let (nodes, items, kind) = self.captures(mv && !asy, self.g.edition_of(tk) < "2021", ty);
         // It may also have a `&mut` of the closure's to itself: that is all the same to a call by value.
         let lends = if asy && mv && items.iter().any(|i| !i.val) { 1 } else if asy && items.iter().any(|i| i.mode == WRITE && (!i.val || i.reborrow)) { NONE } else { 0 };
         if self.dr { self.elab(); }
@@ -756,7 +757,7 @@ impl Fx<'_> {
         let (across, out) = if coro { (self.states(&lent, ty, &items.iter().map(|i| if i.val { i.at.ty } else { NONE }).collect::<Vec<_>>()), self.coro.out) } else { ((vec![], vec![], vec![]), NONE) };
         if let Some(c) = old_coro { self.coro = c; }
         // Back in the enclosing body.
-        self.whalf.0 = NOREF;
+        self.whalf.0 = NOREF; self.this_body(about);
         let body = replace(&mut self.b, outer);
         let chains = match outer_d { Some((d, dr)) => { let c = take(&mut self.d.chains); self.d = d; self.dr = dr; c } None => vec![] };
         (self.ret, self.rdst, self.gret, self.loopstack, self.cx, (self.block_start, self.last_call, self.last_side, self.dead, self.div, self.nostruct, self.cmode, self.kctx), self.tagc, self.bind_base) = saved; self.kclo = kclo;
@@ -817,6 +818,18 @@ impl Fx<'_> {
     /// The address `r` of a place of type `ty` was taken, by a reference of kind `m`.
     #[cold]
     pub(super) fn note_ref(&mut self, v: V, m: u32, ty: Ty) { if let S(r) | F(r, _) = v { self.note(r, 0, if m == MUTREF { WRITE } else { READ }, ty, r); } }
+    fn is_raw(&self, t: Ty) -> bool { let t = self.sh(t); mods(t) != 0 && self.der(t).0 > MUTREF }
+    /// `e` is a raw pointer that is followed, or a reference that `transmute` makes another of: what it points to, maybe as another type, is no place in a variable that is captured. That is only what its address was taken of.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn raw_value(&mut self, e: E) -> E {
+        let S(p) = e.v() else { return e };
+        if rk(p) != TMP { return e; }
+        let i = &self.b.insts[ri(p)];
+        if matches!(i.op, op::CALL | op::CALLG) || i.op == op::LOAD && self.is_raw(i.ty) { return e; }
+        let z = self.imm(0);
+        E::new(e.ty(), S(self.e2(op::OR, t::USIZE, p, z)))
+    }
     /// The place at `r + off` is used, by means of the reference `by`.
     fn note(&mut self, r: Ref, off: u32, mode: u8, ty: Ty, by: Ref) { if self.incl { self.notes.uses.push((r, off, mode, ty)); if rk(by) == TMP { self.notes.taken.push(ri(by) as u32); } } }
     /// The value `e` is used, even if nothing comes of it.
@@ -889,8 +902,8 @@ impl Fx<'_> {
     // ------------------------------------------------------------ captures
     pub(super) fn size_of(&self, ty: Ty) -> u64 { if ty == NONE { return INF; } let t = self.norm(ty, true); if mods(t) != 0 { return self.g.pw as u64 * if self.is_fat(t) { 2 } else { 1 }; } if self.conc(t) && !self.unsized_(t) { self.g.layout(t).size as u64 } else { INF } }
     /// Works out from the finished body what it captures, makes its accesses use the captured values, and tells which `Fn` traits it has.
-    /// The rules are those of edition 2021.
-    fn captures(&mut self, mv: bool, clo: Ty) -> (Vec<Node>, Vec<Item>, u8) {
+    /// `old`: the rules before edition 2021, all of each variable that is in it, if only in `let _ = x`.
+    fn captures(&mut self, mv: bool, old: bool, clo: Ty) -> (Vec<Node>, Vec<Item>, u8) {
         if self.notes.roots.is_empty() { self.notes.clear(); if self.dr { self.end_env(&[], vec![], clo, 3); } return (vec![], vec![], 3); }
         let mut notes = std::mem::take(&mut self.notes);
         let mut b = std::mem::take(&mut self.b);
@@ -926,7 +939,7 @@ impl Fx<'_> {
                     let ty = if mods(ins.ty) != 0 { ins.ty } else { self.sh(ins.ty) };
                     let m = (m.0, m.1.wrapping_add(ins.b), m.2);
                     // The length that belongs to the address just loaded.
-                    if ty == t::USIZE && i != 0 { let q = b.insts[i - 1]; if q.op == op::LOAD && q.a == ins.a && q.b + self.g.pw == ins.b && mods(q.ty) != 0 && self.is_fat(q.ty) { im[i].2 = m.2; if ins.uses != 0 { used!(im[i - 1], NONE, READ); } continue; } }
+                    if ty == t::USIZE && i != 0 { let q = b.insts[i - 1]; if q.op == op::LOAD && q.a == ins.a && q.b + self.g.pw == ins.b && mods(q.ty) != 0 && self.is_fat(q.ty) { im[i].2 = m.2; if ins.uses != 0 && im[i - 1].0 != 0 { used!(im[i - 1], NONE, READ); } continue; } }
                     // The second reading of the body copies such a pointer, and must capture the same.
                     if ins.uses != 0 && mods(ty) != 0 && mods(ty) >> 3 == 0 && ty & BASE >= t::PARAM0 && self.may_open(ty & BASE) { used!(m, ty, READ); }
                     if mods(ty) != 0 && self.der(ty).0 <= MUTREF { im[i] = (add(&mut nodes, Node { par: m.0 - 1, off: m.1, step: Step::Deref(ty, notes.boxes.iter().find(|x| x.0 == i as u32).map_or(NONE, |x| self.sh(x.1))) }), 0, m.2); }
@@ -954,7 +967,7 @@ impl Fx<'_> {
                 }
                 op::CALL | op::CALLG => { let x = ins.b as usize; let c = (b.extra[x] & NARGS) as usize; if b.extra[x + 1] != NOREF { let m = at!(b.extra[x + 1]); if m.0 != 0 { used!(m, ins.ty, WRITE); } } for j in 0..c { val!(b.extra[x + 2 + j]); } }
                 // Locals that hold an address for good, as patterns make them, stand for it.
-                op::SET => { let m = at!(ins.b); if m.0 != 0 && nset[ins.a as usize] == 1 { lm[ins.a as usize] = m; ltaken[ins.a as usize] = known!(ins.b); } else { val!(ins.b); } }
+                op::SET => { let m = at!(ins.b); if m.0 != 0 && nset[ins.a as usize] == 1 && !self.is_raw(b.locals[ins.a as usize].ty) { lm[ins.a as usize] = m; ltaken[ins.a as usize] = known!(ins.b); } else { val!(ins.b); } }
                 op::RET | op::RETG => { if ins.a != NOREF { val!(ins.a); } if ins.b != NOREF { val!(ins.b); } }
                 op::CAST | op::NEG | op::NOT | op::WNEG | op::UN | op::BITS | op::ALOAD | op::BRT | op::BRF => val!(ins.a),
                 op::ACAS => { val!(ins.a); for j in 0..2 { val!(b.extra[ins.b as usize + j]); } }
@@ -967,7 +980,7 @@ impl Fx<'_> {
         if !mv && !self.coro.own.is_empty() && uses.iter().any(|u| u.it.mode == MOVE_ && u.it.var < self.coro.base) {
             b.paths = std::mem::take(&mut self.b.paths);
             (self.b, self.notes, self.scratch) = (b, notes, Scratch { im, lm, nset, peek, taken, uses, of });
-            return self.captures(true, clo);
+            return self.captures(true, old, clo);
         }
         // One variable at a time, in the order in which they are first used: `let _ = x` is no use.
         let mut items: Vec<Item> = vec![];
@@ -987,7 +1000,7 @@ impl Fx<'_> {
             let k0 = items.len();
             for u in us { self.merge_use(&mut items, k0, u.it, &nodes); }
             for u in us { let k = items[k0..].iter().position(|i| self.covers(&nodes, i.at, u.it.at) == 2).map_or(NONE, |x| (k0 + x) as u32); let o = &mut of[u.acc as usize]; if k == NONE || *o != NONE && *o != k { *o = NONE - 1; } else { *o = k; } }
-            if us.iter().any(|u| of[u.acc as usize] == NONE - 1) || items[k0..].iter().any(|i| i.val && i.at.ty == NONE) || twins.contains(&v) {
+            if us.iter().any(|u| of[u.acc as usize] == NONE - 1) || items[k0..].iter().any(|i| i.val && i.at.ty == NONE) || twins.contains(&v) || old {
                 // An access that no single part serves: all of the variable.
                 items.truncate(k0);
                 let node = nodes.iter().position(|n| n.step == Step::Var(v)).unwrap() as u32;
@@ -995,6 +1008,10 @@ impl Fx<'_> {
                 for u in us { of[u.acc as usize] = k0 as u32; }
             }
         }
+        if old { for &v in &vars { if !items.iter().any(|i| i.var == v) {
+            let node = nodes.iter().position(|n| n.step == Step::Var(v)).unwrap() as u32;
+            items.push(Item { var: v, at: Place { node, off: 0, size: INF, ty: self.vars[v as usize].ty() }, val: mv, mode: READ, reborrow: false, bx: NONE });
+        } } }
         for it in &mut items {
             let Node { par, off, step: Step::Deref(t, bx) } = nodes[it.at.node as usize] else { continue };
             // A reference to all that one points to is a copy of that one. So is one to what a box holds, if that has a length or a vtable: these are only in the box.
@@ -1186,7 +1203,9 @@ impl Fx<'_> {
             let f = field(self);
             self.store(t::USIZE, f, 0, r);
             let t = self.sh(if it.at.ty == NONE { e.ty() } else { it.at.ty });
-            return (m << 24, self.ptr_to(t, m));
+            // Those of an `async` closure's future into the closure, for `lent_body`: `&!`, which nobody else has.
+            let own = matches!(self.g.tys[clo as usize], Tk::Closure(c, _) if self.g.clos[c as usize].asy) && path.iter().all(|n| !matches!(nodes[*n as usize].step, Step::Deref(..)));
+            return (m << 24 | if own { t::NEVER } else { 0 }, self.ptr_to(t, m));
         }
         let ty = self.sh(if it.at.ty == NONE { e.ty() } else { it.at.ty });
         let v = if chain.is_empty() { shift(v, it.at.off) } else { v };
