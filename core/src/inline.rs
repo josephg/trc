@@ -798,6 +798,8 @@ impl Inl {
         if rk(c) != TMP { return Fact::default(); }
         let i = self.s.ins[ri(c)];
         if matches!(i.op, op::EQ | op::NE) && rk(i.a) == TMP { if let Some(v) = self.cval(i.b) { return Fact { r: i.a, v, not: (i.op == op::EQ) != yes, at: self.s.tick }; } }
+        // A condition is 0 or 1.
+        debug_assert!((op::EQ..=op::GE).contains(&i.op) || i.op == op::ISVAR || i.ty == t::BOOL, "a branch on what is no bool: op {} type {}", i.op, i.ty);
         Fact { r: c, v: yes as i64, not: false, at: self.s.tick }
     }
     /// Is `r` the constant `v`? `None` if that is not known.

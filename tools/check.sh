@@ -29,7 +29,7 @@ for f in "${all[@]}" "${big[@]}" "${bad[@]}" "${cuts[@]}"; do [ -s $f ] || { ech
 # Every directory of tests must be in a list above or be named here, as what has a line of its own below (tests/upstream: tools/upstream.py; tests/realstd: tools/realtests.sh).
 own=" $(echo spec_{files,privacy,cfg}{,_err} spec_{closures,drop,macros,traits}_err) crates crates_err procmac cargo harness unwind realstd upstream "
 for d in tests/*/; do d=${d%/}; [[ $own = *" ${d#tests/} "* ]] || printf '%s\n' "${all[@]}" "${bad[@]}" | grep -q "^$d/" || { echo "$d is run by nobody"; touch $T/bad; }; done
-need rejects 2588 "${bad[@]}"; need tests 1053 "${here[@]}"; need wasm 1037 "${wasm[@]}"; need cuts 680 "${cuts[@]}"
+need rejects 2588 "${bad[@]}"; need tests 1054 "${here[@]}"; need wasm 1038 "${wasm[@]}"; need cuts 680 "${cuts[@]}"
 # One after the other, each on several cores: at most $JOBS programs at once, none with more than 20 s of CPU time (HANDOVER, "Keeping the machine alive").
 export JOBS=${JOBS:-4}; ulimit -t 20
 tests/target.sh $D $host "${here[@]}" || touch $T/bad
@@ -43,6 +43,7 @@ for t in $($D --print target-list); do python3 tools/hashes.py $D -t $t "${all[@
 tests/chunks.sh $D "${cuts[@]}" > $T/c; grep -v '^ok' $T/c; n=$(grep -c '^ok' $T/c); echo "cut in other places: $n ok"; [ $n = ${#cuts[@]} ] || touch $T/bad
 tests/reject.sh $D "${bad[@]}" > $T/r; grep -v '^ok' $T/r; n=$(grep -c '^ok' $T/r); echo "rejected: $n ok"; [ $n = ${#bad[@]} ] || touch $T/bad
 BUILT=1 tests/asserts.sh "${here[@]}" "${bad[@]}" tests/spec_{cfg,privacy}/*.rs > $T/a || { head -20 $T/a; touch $T/bad; }; tail -1 $T/a
+BUILT=1 FLAGS=-O tests/asserts.sh "${here[@]}" > $T/a || { head -20 $T/a; touch $T/bad; }; tail -1 $T/a
 for t in tests/spec_{closures,drop,macros,traits}_err; do bash $t/check.sh $D > $T/s || { head -20 $T/s; touch $T/bad; }; tail -1 $T/s; done
 for t in tests/spec_{files,privacy,cfg}{,_err}; do bash $t/check.sh -j $JOBS $D > $T/s || { head -20 $T/s; touch $T/bad; }; tail -1 $T/s; done
 tools/routines.sh $D --check || touch $T/bad
