@@ -25,6 +25,9 @@ pub struct Old {
     keys: &'static [[u32; 5]], heads: &'static [Head], bytes: &'static [u8], relocs: &'static [(u32, u32, u32)], unset: &'static [(u32, u32)],
     /// The symbols of the image with the code.
     pub nsym: u32,
+    /// IR: of each generic fn, closure and const with parameters (`FNIR` ..) its place in `ir`, or 0.
+    irs: [&'static [u32]; 3], ir: &'static [u64],
+    packed: Mutex<([Vec<u32>; 3], Vec<u64>)>,
     /// See `Gen::old`.
     pub raw: Option<Raw>,
     /// The instances that this program had to make in place of some of the image, and the way back.
@@ -42,6 +45,7 @@ pub fn list<T>(b: &'static [u8]) -> &'static [T] { unsafe { std::slice::from_raw
 fn hash(k: &Key) -> usize { let h = mix((k[0] as u64) << 32 | k[1] as u64, 0x9E37_79B9_7F4A_7C15); mix(h ^ ((k[2] as u64) << 32 | k[3] as u64), 0x9E37_79B9_7F4A_7C15) as usize }
 
 thread_local! { /** The body of an image that is being read, + 1, or 0, and how many objects and closures it has made. */ static READ: std::cell::Cell<(u32, u32)> = const { std::cell::Cell::new((0, 0)) }; }
+pub const FNIR: usize = 0; pub const CLOIR: usize = 1; pub const CONSTIR: usize = 2;
 const CONST: u32 = 7;
 /// While it lives, what is made belongs to a certain body, or to none.
 pub struct Reading((u32, u32));
@@ -129,8 +133,22 @@ impl G {
     pub fn as_named(&self, target: u32) -> u32 { if target & RINST == 0 || !self.old.some.load(Acquire) { return target; } self.old.again.lock().unwrap().1.get(&(target & (RINST - 1))).map_or(target, |i| RINST | i) }
     /// Instance `i` of the image being made has something for `mask`.
     pub fn note_inst(&self, i: u32, flags: u32) { self.old.notes.lock().unwrap().push((i, flags)); }
+    /// The IR of fn, closure or const `i`, if the image has it and it is right for this program.
+    pub fn old_ir(&self, kind: usize, i: u32) -> Option<*const crate::ir::Kept> {
+        let o = &*self.old;
+        let at = *o.irs[kind].get(i as usize)?;
+        let mask = o.mask.load(Relaxed);
+        if at == 0 || mask & ALL != 0 { return None; }
+        let k = crate::ir::Ir::unpack(&o.ir[at as usize..]);
+        // The value of a constant is always checked.
+        if kind != CONSTIR && k.lib & DEPENDS != 0 && mask & CHECKS != 0 { return None; }
+        // Two threads may do the same: either will do.
+        let p = self.arena.alloc(std::mem::size_of_val(&k).div_ceil(8)) as *mut crate::ir::Kept;
+        unsafe { p.write(k); }
+        Some(p)
+    }
     /// The parts for the image, in the order in which `take` gets them.
-    pub fn to_image(&self) -> [Vec<u8>; 5] {
+    pub fn to_image(&self) -> [Vec<u8>; 9] {
         let mut l: Vec<(Key, u32)> = self.old.made.lock().unwrap().clone();
         l.extend(self.strs.lock().unwrap().iter().map(|(k, o)| ([STR, k.0, k.1 as u32, 0], *o)));
         l.extend(self.vtabs.lock().unwrap().iter().map(|(k, o)| ([VTABLE, k.0, k.1, k.2], *o)));
@@ -147,11 +165,13 @@ impl G {
             heads.push(Head { align: o.align, flags: o.cst as u32 | (o.var as u32) << 1, own: o.own, code: codes.get(&(i as u32)).copied().unwrap_or(NONE), bytes: (by.len() as u32, o.bytes.len() as u32), relocs: (re.len() as u32, o.relocs.len() as u32), unset: (un.len() as u32, o.unset.len() as u32) });
             by.extend(&o.bytes); re.extend(&o.relocs); un.extend(&o.unset);
         }
-        [bytes(&keys).to_vec(), bytes(&heads).to_vec(), by, bytes(&re).to_vec(), bytes(&un).to_vec()]
+        let ir = self.old.packed.lock().unwrap();
+        [bytes(&keys).to_vec(), bytes(&heads).to_vec(), by, bytes(&re).to_vec(), bytes(&un).to_vec(), bytes(&ir.0[0]).to_vec(), bytes(&ir.0[1]).to_vec(), bytes(&ir.0[2]).to_vec(), bytes(&ir.1).to_vec()]
     }
-    pub fn take(&self, p: [&'static [u8]; 5], raw: Raw) {
+    pub fn take(&self, p: [&'static [u8]; 9], raw: Raw) {
         let o = self.old.get_mut();
         (o.keys, o.heads, o.bytes, o.relocs, o.unset, o.raw) = (list(p[0]), list(p[1]), p[2], list(p[3]), list(p[4]), Some(raw));
+        (o.irs, o.ir) = (std::array::from_fn(|i| list(p[5 + i])), list(p[8]));
         self.objs.set_len(o.heads.len());
         *o.mask.get_mut() = FAILED;
     }
@@ -163,7 +183,21 @@ pub fn make<C: crate::cg::Gen + 'static>(g: &'static G, c: C, run: impl FnOnce(C
     g.base.get_mut().fns = g.fns.len() as u32; *g.direct.get_mut() = u32::MAX;
     g.pbatch.set_len(0);
     for f in NBF as usize..g.fns.len() { let x = &g.fns[f]; if x.np == 0 && x.body != 0 && x.of_trait().is_none() { g.instance(f as u32, t::UNIT, 0); } }
-    let (c, errs) = run(c);
+    // Generic bodies, for programs to make instances of.
+    let mut errs = vec![];
+    let mut fx = crate::fx::Fx::new(g);
+    for f in NBF..g.fns.len() as u32 { let x = &g.fns[f as usize]; if x.body != 0 && (x.np != 0 || x.opaques != 0) { if let Err(mut e) = guard(|| crate::dep_body(g, f, &mut fx)) { fx = fx.anew(); if e.tok == 0 { e.tok = x.sig; } e.tok = g.srcpos(e.tok); errs.push(e); } } }
+    let (c, more) = run(c);
+    errs.extend(more);
+    {
+        let mut l = g.old.packed.lock().unwrap();
+        let ([fns, clos, consts], ir) = &mut *l;
+        ir.push(0);
+        let mut one = |k: *const crate::ir::Kept| if k as usize > 2 { unsafe { &*k }.pack(ir) } else { 0 };
+        fns.extend((0..g.fns.len()).map(|f| one(g.gbodies.raw_get(f as u32))));
+        clos.extend((0..g.clos.len()).map(|c| one(g.clos[c].kept)));
+        consts.extend((0..g.consts.len()).map(|c| if g.consts[c].state == 2 && g.consts[c].np != 0 { one(g.kbodies.raw_get(c as u32)) } else { 0 }));
+    }
     let c: &'static C = Box::leak(Box::new(c));
     let n = g.insts.len(); g.pbatch.set_len(n);
     for i in 0..n { let x = g.insts.at(i); x.depth = ALL | (g.pbatch[i].f1 != 0) as u32 * FAILED | (0..4).any(|k| g.lang[La::RALLOC as usize + k] == x.f) as u32 * GALLOC; let b = g.pbatch.at(i); (b.f0, b.f1) = (0, 0); }

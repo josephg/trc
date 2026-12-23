@@ -86,6 +86,7 @@ pub const NAMED: u8 = 16; // in a constant: has a name, so it is gone when the c
 pub const DFLAG: u8 = 8; // drop flag of a value of type `ty`: nothing at all if that needs no drop. `depth`: 1 or 2 if it starts as 0 or 1. Without a type it is there in any case
 pub const OWNED: u8 = 32; // the address of an argument, which is the callee's
 #[derive(Clone, Copy)]
+#[repr(C)]
 pub struct Local { pub ty: u32, pub start: u32, pub end: u32, pub weight: u32, pub call_s: u32, pub call_e: u32, pub last_mod: u32, pub loopid: u32, pub depth: u8, pub flags: u8 }
 /// Flag in `CALLG`'s nargs: the result has parameter type and is expected at `sret` whatever its class.
 pub const GRET: u32 = 1 << 31;
@@ -235,6 +236,49 @@ impl Body {
     }
     #[inline]
     pub fn cval(&self, r: Ref) -> Option<i64> { cval(&self.bigs, r) }
+}
+/// How a `Kept` lies in an image: how long its lists are, and the rest of it. The lists follow, in this order, each from a new word on.
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct Packed { n: [u32; 14], sret: u32, ret: u32, ncalls: u32, max_args: u32, ndrops: u32, def: u32, /* one bit each, and `lib` from bit 8 on */ flags: u32, zero: u32 }
+impl Ir<'_> {
+    /// Appends it to `out`, for an image. The place where it is.
+    pub fn pack(&self, out: &mut Vec<u64>) -> u32 {
+        fn put<T: Copy>(out: &mut Vec<u64>, l: &[T]) -> u32 {
+            const { assert!(std::mem::align_of::<T>() <= 8) };
+            let n = out.len(); out.resize(n + words(l), 0);
+            unsafe { std::ptr::copy_nonoverlapping(l.as_ptr() as *const u8, out.as_mut_ptr().add(n) as *mut u8, std::mem::size_of_val(l)); }
+            l.len() as u32
+        }
+        const HEAD: usize = std::mem::size_of::<Packed>() / 8;
+        // Every field is named, so that a new one is not forgotten.
+        let Ir { insts, extra, locals, labels, loops, bigs, params, ltres, bigcross, gcalls, gargs: _, paths, hops, at, open, sret, ret, ncalls, max_args, ndrops, unsorted, deadb, cabi, track, stop, def, lib } = *self;
+        let start = out.len();
+        out.resize(start + HEAD, 0);
+        let flags = unsorted as u32 | (deadb as u32) << 1 | (cabi as u32) << 2 | (track as u32) << 3 | (stop as u32) << 4 | (lib as u32) << 8;
+        let mut h = Packed { sret, ret, ncalls, max_args, ndrops, def, flags, zero: 0, n: [0; 14] };
+        h.n[0] = put(out, insts); h.n[1] = put(out, extra);
+        let l = out.len();
+        h.n[2] = put(out, locals);
+        // The last two bytes of one are padding, without a value.
+        const SIZE: usize = std::mem::size_of::<Local>();
+        const { assert!(SIZE == 36 && std::mem::offset_of!(Local, flags) == 33) };
+        for i in 0..locals.len() { unsafe { (out.as_mut_ptr().add(l) as *mut u8).add(i * SIZE + 34).cast::<[u8; 2]>().write([0; 2]); } }
+        h.n[3] = put(out, labels); h.n[4] = put(out, loops); h.n[5] = put(out, bigs); h.n[6] = put(out, params); h.n[7] = put(out, ltres); h.n[8] = put(out, bigcross);
+        h.n[9] = put(out, gcalls); h.n[10] = put(out, paths); h.n[11] = put(out, hops); h.n[12] = put(out, at); h.n[13] = put(out, open);
+        unsafe { (out.as_mut_ptr().add(start) as *mut Packed).write(h); }
+        start as u32
+    }
+    /// The one that `pack` has put at the beginning of `b`.
+    pub fn unpack(b: &'static [u64]) -> Kept {
+        fn get<T>(b: &mut &'static [u64], n: u32) -> &'static [T] { let l = unsafe { std::slice::from_raw_parts(b.as_ptr() as *const T, n as usize) }; *b = &b[words(l)..]; l }
+        let h = unsafe { *(b.as_ptr() as *const Packed) };
+        let (mut b, n) = (&b[std::mem::size_of::<Packed>() / 8..], h.n);
+        let b = &mut b;
+        Kept { insts: get(b, n[0]), extra: get(b, n[1]), locals: get(b, n[2]), labels: get(b, n[3]), loops: get(b, n[4]), bigs: get(b, n[5]), params: get(b, n[6]), ltres: get(b, n[7]), bigcross: get(b, n[8]), gcalls: get(b, n[9]), gargs: &[],
+            paths: get(b, n[10]), hops: get(b, n[11]), at: get(b, n[12]), open: get(b, n[13]), sret: h.sret, ret: h.ret, ncalls: h.ncalls, max_args: h.max_args, ndrops: h.ndrops, def: h.def,
+            unsorted: h.flags & 1 != 0, deadb: h.flags & 2 != 0, cabi: h.flags & 4 != 0, track: h.flags & 8 != 0, stop: h.flags & 16 != 0, lib: (h.flags >> 8) as u8 }
+    }
 }
 #[inline]
 fn cval(bigs: &[i64], r: Ref) -> Option<i64> { match rk(r) { IMM => Some(((r << 3) as i32 >> 3) as i64), BIG => Some(bigs[ri(r)]), _ => None } }

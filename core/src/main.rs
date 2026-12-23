@@ -350,11 +350,11 @@ fn wide_body<'g>(g: &'g G, f: u32, args: Option<Ty>, fx: &mut fx::Fx<'g>) -> *co
     }) as *const ir::Kept
 }
 /// The IR of generic fn `f` of another crate, which is made by whoever asks first. The others wait: that depends on no other body.
-fn dep_body<'g>(g: &'g G, f: u32, fx: &mut fx::Fx<'g>) -> *const ir::Kept {
+pub fn dep_body<'g>(g: &'g G, f: u32, fx: &mut fx::Fx<'g>) -> *const ir::Kept {
     let slot = unsafe { AtomicUsize::from_ptr(g.gbodies.raw().add(f as usize) as *mut usize) };
     loop {
         match slot.load(Acquire) {
-            0 => if slot.compare_exchange(0, 1, Acquire, Relaxed).is_ok() {
+            0 => if let Some(k) = g.old_ir(pre::FNIR, f) { slot.store(k as usize, Release); return k; } else if slot.compare_exchange(0, 1, Acquire, Relaxed).is_ok() {
                 match guard(|| image::within(g, g.fns[f as usize].module, || { fx.func(f as usize); fx.publish(); fx.b.keep(g) })) { Ok(k) => { slot.store(k as usize, Release); return k; } Err(e) => { slot.store(2, Release); std::panic::resume_unwind(Box::new(e)); } }
             },
             1 => std::thread::yield_now(),
@@ -367,11 +367,18 @@ impl G {
     /// The IR of closure `c`. If it is from an image, the body it is in has to be read here first.
     pub fn clo_ir(&self, c: u32, fx: &mut Option<fx::Fx<'static>>) -> *const ir::Kept {
         let x = &self.clos[c as usize];
-        if c >= self.base.clos { return x.kept; }
+        if c >= self.base.clos || !x.kept.is_null() { return x.kept; }
+        if let Some(k) = self.old_ir(pre::CLOIR, c) { return k; }
         let g: &'static G = unsafe { &*(self as *const G) };
         if x.own == NOWN && x.nth != NONE { ceval::closure(self, x.nth as usize, c as usize); return self.clos[c as usize].kept; }
         if x.own == NOWN { fail(x.tok, "internal compiler error: a closure of a constant of the library is not in its image"); }
-        dep_body(g, x.own, fx.get_or_insert_with(|| fx::Fx::new(g)));
+        let fx = fx.get_or_insert_with(|| fx::Fx::new(g));
+        dep_body(g, x.own, fx);
+        // The body may have been there without being read.
+        if self.clos[c as usize].kept.is_null() {
+            let slot = g.wbodies.lock().unwrap().entry(x.own | 1 << 30).or_default().clone();
+            slot.get_or_init(|| match guard(|| image::within(g, g.fns[x.own as usize].module, || { fx.func(x.own as usize); fx.b.keep(g) })) { Ok(k) => k as usize, Err(e) => std::panic::resume_unwind(Box::new(e)) });
+        }
         self.clos[c as usize].kept
     }
 }
