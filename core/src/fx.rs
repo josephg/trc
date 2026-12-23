@@ -4346,6 +4346,8 @@ impl<'g> Fx<'g> {
         if k.import & crate::attr::OWN != 0 { /* What counts is how it is declared here. */ let u = std::mem::replace(&mut self.uns, true); let v = self.const_place((k.import & !crate::attr::OWN) as usize).v(); self.uns = u; if !self.cmode { return E::new(k.ty, v); } }
         // No constant can read it. `ceval::publish` or the writers of files make an address in a constant that of the static, not of its slot.
         if self.cmode { return E::new(k.ty, L(mk(OBJ, k.obj), 0)); }
+        // The slot itself is what has the address as its value.
+        if k.val != 0 { return E::new(k.ty, L(mk(OBJ, k.obj), 0)); }
         let p = self.load(t::USIZE, mk(OBJ, k.obj), 0);
         E::new(k.ty, L(p, 0))
     }

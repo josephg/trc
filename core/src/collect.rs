@@ -90,6 +90,7 @@ struct Filled { pieces: Vec<Piece>, log: Vec<(u32, u32)>, /* the scope behind it
 pub struct Collect<'g> { g: &'g G, pub p: u32, m: u32, o: Piece, done: Vec<Piece>, mods: Vec<Module>, marks: Vec<Mark>, pub x: Option<Box<X<'g>>>, sc: Scope, /* see `fill` */ unsure: bool, /* the call that waited before, and its place in the scope */ again: (u32, u32), exports: Vec<(u32, u32, u32)>, order: u32, ended: Vec<Chunk>, paths: Vec<(u32, u32)>, /* bodies of the item being read: from .. to, fn + 1 or 0 */ bodies: Vec<(u32, u32, u32)>, /* see `Chunk::calls` */ calls: Vec<u32>, /* calls in bodies that make items: what has them becomes a hole */ force: Vec<u32>, made: Vec<(u32, u32, u32)>, start: u32, /* `#[link(wasm_import_module)]` of the `extern` block being read */ from: Option<u32> }
 /// Lists the items in the chunk at `p..end`.
 pub fn walk(g: &G, p: u32, end: u32, start: u8) -> Vec<Chunk> { walk1(g, p, end, start, vec![]) }
+const WEAK: u8 = 16;
 fn walk1(g: &G, p: u32, end: u32, start: u8, force: Vec<u32>) -> Vec<Chunk> {
     let mut c = Collect::new(g, p, UP, None);
     c.force = force;
@@ -635,7 +636,7 @@ impl<'g> Collect<'g> {
                 self.p += 1;
             }
             if self.eat(kw(s::STATIC)) {
-                let m = self.eat(kw(s::MUT)); let at = self.p; let (n, c) = self.konst(5 + m as u8 | (safe as u8) << 3);
+                let m = self.eat(kw(s::MUT)); let at = self.p; let (n, c) = self.konst(5 + m as u8 | (safe as u8) << 3 | (crate::inside() && self.g.weaks.lock().unwrap().iter().any(|p| (first..start).contains(p))) as u8 * WEAK);
                 if flags & attr::SYMBOL != 0 { self.symbol(first, start, c, true); }
                 self.define(n, 0, c, vis, at); continue;
             }
@@ -925,6 +926,7 @@ impl<'g> Collect<'g> {
             }
         }
     }
+    /// `kind`: that of `Konst`, and 4 in an `extern` block, 8 if it is safe there, `WEAK`.
     fn konst(&mut self, kind: u8) -> (u32, Def) {
         let name = if kind == 0 && self.eat(kw(s::UNDERSCORE)) { s::UNDERSCORE } else { self.ident() };
         self.o.consts.push(Con { name, module: self.m, tok: self.p, tr: 0, kind });
@@ -1676,7 +1678,7 @@ fn put(g: &G, p: &Piece, b: &Base, mods: &Mods) -> Vec<(u32, u32)> {
     if !p.exports.is_empty() { g.exports.lock().unwrap().extend(p.exports.iter().map(|x| (x.0 + if x.0 & attr::OWN != 0 { b.consts } else { b.fns }, x.1))); }
     for (i, x) in p.consts.iter().enumerate() {
         let (tr, self_ty, igt, np) = of(x.tr);
-        g.consts.set(b.consts as usize + i, Konst { name: x.name, module: md(x.module), self_ty, tok: x.tok, import: if x.kind & 4 != 0 { attr::EXT } else { 0 }, ty: NONE, state: 0, kind: x.kind & 3, unsaf: x.kind & 3 == 2 || x.kind & 12 == 4, val: 0, obj: 0, scalar: false, holds: 0, igt, tr, np, b0: 0, nb: 0, vis: 0 });
+        g.consts.set(b.consts as usize + i, Konst { name: x.name, module: md(x.module), self_ty, tok: x.tok, import: if x.kind & 4 != 0 { attr::EXT } else { 0 }, ty: NONE, state: 0, kind: x.kind & 3, unsaf: x.kind & 3 == 2 || x.kind & 12 == 4, val: (x.kind & WEAK != 0) as i64, obj: 0, scalar: false, holds: 0, igt, tr, np, b0: 0, nb: 0, vis: 0 });
     }
     for (i, x) in p.adts.iter().enumerate() {
         let (id, ty) = (b.adts + i as u32, b.ty + i as u32);

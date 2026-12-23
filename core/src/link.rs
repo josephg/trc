@@ -36,6 +36,8 @@ pub fn natives(g: &G, soname: &dyn Fn(&[u8]) -> Option<String>) -> (Vec<String>,
     let find = |file: &str| dirs.iter().map(|d| &d[..]).chain(system.iter().copied()).map(|d| format!("{d}/{file}")).find(|p| std::path::Path::new(p).is_file());
     for (n, k) in l {
         if k != FRAMEWORK && matches!(&n[..], "c" | "m" | "pthread" | "dl" | "rt" | "util" | "System") { continue; }
+        // What gets a panic up the stack. For linkers there is only a script somewhere, the loader knows it by this name.
+        if !mac && k == LIB && n == "gcc_s" { out.push("libgcc_s.so.1".into()); continue; }
         if k == FRAMEWORK && !mac { fail(0, "link kind `framework` is only supported on Apple targets"); }
         let file = if k == FRAMEWORK { format!("{n}.framework/{n}") } else if mac { format!("lib{n}.dylib") } else { format!("lib{n}.so") };
         let ar = || find(&format!("lib{n}.a"));
@@ -106,6 +108,12 @@ pub fn cells<'g, C: Gen>(g: &'g G, cgs: &[C], o: &Order, names: &mut Vec<&'g str
     for b in &o.all { for r in &cgs[b.worker as usize].relocs()[b.r0 as usize..b.r1 as usize] { if r.target >> 30 == 1 { add(r.target & 0x3fff_ffff); } } }
     for i in (g.base.objs as usize..*g.nstr1 as usize).chain(o.lits.iter().copied()) { for r in &g.ob(i).relocs { add(r.1); } }
     out
+}
+/// The imports that a program can do without: all but the first `n` that only `cells` for `G::weaks` are for.
+pub fn weak(g: &G, cells: &[(usize, usize)], n: usize) -> Vec<usize> {
+    let l = g.cells.lock().unwrap();
+    let is = |o: usize| l.iter().any(|x| x.0 as usize == o && g.consts[x.1 as usize].val != 0);
+    cells.iter().filter(|c| c.1 >= n && cells.iter().all(|x| x.1 != c.1 || is(x.0))).map(|c| c.1).collect()
 }
 /// Names that are in every libc, so that nobody need look for whether they are used.
 const LIBC: [&str; 73] = ["__cxa_atexit", "__errno_location", "__error", "_exit", "abort", "abs", "atoi", "bsearch", "calloc", "clock", "clock_gettime", "close", "dup", "dup2", "execve", "exit", "fclose", "fflush", "fgets", "fopen", "fork", "fprintf", "fputc", "fputs", "fread", "free", "fwrite",

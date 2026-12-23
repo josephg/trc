@@ -138,7 +138,7 @@ for d, _, l in [x for c in [crate] + ['backtrace'] * (crate == 'std') for x in o
         if n.endswith('.rs'): f = file(f'{d}/{n}'); rules(f); f.save()
 if crate == 'core': f = file(f'{src}/core/src/prelude/mod.rs'); f.text += '\npub use self::rust_2024::*;\n'; f.look(); f.save(); f = file(f'{src}/core/src/lib.rs'); f.text += '\npub struct DynAny;\n'; f.look(); f.save()
 shutil.copytree(src, f'{out}/before')
-flags = [x for n, t in dict(char='i8', short='i16', int='i32', long='i64', longlong='i64', float='f32', double='f64').items() for x in ('--cfg', f'target_c_{n}="{t}"')] + ['--cfg', 'target_has_atomic', '--cfg', 'target_has_atomic_load_store', '--no-core', '--library'] if crate == 'core' else ['--library', '--image', f'{on or out}/libcore', *more]
+flags = [x for n, t in dict(char='i8', short='i16', int='i32', long='i64', longlong='i64', float='f32', double='f64').items() for x in ('--cfg', f'target_c_{n}="{t}"')] + ['--cfg', 'target_has_atomic', '--cfg', 'target_has_atomic_load_store', '--no-core', '--library', *more] if crate == 'core' else ['--library', '--image', f'{on or out}/libcore', *more]
 def ask(emit=False):
     try: r = subprocess.run([cc, '--crate-type', 'lib', '--crate-name', crate, '--edition', '2024', *flags, root, '-o', f'{out}/lib{crate}'], capture_output=True, text=True, timeout=30)
     except subprocess.TimeoutExpired: return 'hangs', []

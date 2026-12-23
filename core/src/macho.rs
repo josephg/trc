@@ -37,7 +37,9 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
     let mut ext = externs(g, &o, false);
     live(g, cgs, &o, fnpos, &fnobjs, &mut ext);
     let (mut imp_names, exit) = imports(g, &ext);
+    let strong = imp_names.len();
     let cells = cells(g, cgs, &o, &mut imp_names);
+    let weak = if cells.is_empty() { vec![] } else { weak(g, &cells, strong) };
     let mut pan = Panics::new(g, cgs, &o, &mut imp_names);
     let (natives, archives) = natives(g, &id);
     // What the unwinder reads comes behind the code around, and has a frame more for each part of that and one for the end.
@@ -95,7 +97,7 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
     for s in &starts { fx.0.extend(s.to_le_bytes()); }
     fx.0.resize(imp_off, 0);
     // All are in libSystem; with others, whichever has the name.
-    for o in &noff { fx.u32(if natives.is_empty() { 1 } else { 0xFE } | o << 9); }
+    for (i, o) in noff.iter().enumerate() { fx.u32(if natives.is_empty() { 1 } else { 0xFE } | (weak.contains(&i) as u32) << 8 | o << 9); }
     fx.0.extend(&names);
     let le = dend;
     let sig = a(le + fx.0.len(), 16);

@@ -62,7 +62,9 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
     let mut ext = externs(g, &o, false);
     live(g, cgs, &o, fnpos, &fnobjs, &mut ext);
     let (mut names, exit) = imports(g, &ext);
+    let strong = names.len();
     let cells = cells(g, cgs, &o, &mut names);
+    let weak = if cells.is_empty() { vec![] } else { weak(g, &cells, strong) };
     let (libs, archives) = natives(g, &soname);
     let mut c = Objects::load(g, &archives, &mut names, &|n| version(os.libs, n).is_some());
     let mut import = |n| names.iter().position(|x| *x == n).unwrap_or_else(|| { names.push(n); names.len() - 1 });
@@ -76,7 +78,9 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
     let mut files: Vec<(&str, Vec<&str>)> = vec![];
     let mut vers: Vec<Option<(usize, usize)>> = vec![];
     // `#[link_name = "name@VERSION"]` asks for a certain one, as with any linker.
-    let known: Vec<_> = names.iter_mut().map(|n| match n.split_once('@') { None => version(os.libs, n), Some((a, v)) => { *n = a; Some((version(os.libs, a).map_or(os.libc, |x| x.0), v.trim_start_matches('@'))) } }).collect();
+    let mut known: Vec<_> = names.iter_mut().map(|n| match n.split_once('@') { None => version(os.libs, n), Some((a, v)) => { *n = a; Some((version(os.libs, a).map_or(os.libc, |x| x.0), v.trim_start_matches('@'))) } }).collect();
+    // If a version is not there the program does not start, so nothing is said of it.
+    for &i in &weak { known[i] = None; }
     for pass in [false, true] { for (f, _) in known.iter().flatten() { if (*f == os.libc) == pass && files.iter().all(|x| x.0 != *f) { files.push((f, vec![])); } } }
     for k in &known { vers.push(k.map(|(f, v)| { let i = files.iter().position(|x| x.0 == f).unwrap(); let l = &mut files[i].1; (i, l.iter().position(|x| *x == v).unwrap_or_else(|| { l.push(v); l.len() - 1 })) })); }
     let ndyn = 12 + files.len() + bsd as usize + libs.len();
@@ -102,7 +106,7 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
     for (i, s) in names.iter().enumerate() {
         let o = str(s.as_bytes(), &mut strs) as u32;
         sym.extend(o.to_le_bytes());
-        match own(i) { None => { sym.extend([0x12, 0, 0, 0]); sym.extend([0; 16]); } Some(v) => { sym.extend([0x11, 0, 1, 0]); sym.extend(v.to_le_bytes()); sym.extend(8u64.to_le_bytes()); } }
+        match own(i) { None => { sym.extend([if weak.contains(&i) { 0x22 } else { 0x12 }, 0, 0, 0]); sym.extend([0; 16]); } Some(v) => { sym.extend([0x11, 0, 1, 0]); sym.extend(v.to_le_bytes()); sym.extend(8u64.to_le_bytes()); } }
     }
     // A number per symbol (1: no version), and what the numbers mean.
     let first: Vec<usize> = files.iter().scan(2, |n, f| { let x = *n; *n += f.1.len(); Some(x) }).collect();
