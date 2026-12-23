@@ -438,7 +438,7 @@ impl<'g> Fx<'g> {
     fn see_field(&self, f: &Field, tk: u32) { if !self.g.open(f.vis) && f.vis != self.module { self.see_field1(f, tk); } }
     #[cold]
     fn see_field1(&self, f: &Field, tk: u32) {
-        if !self.sees_at(f.vis & !LEAK, tk) { fail(tk, format!("field `{}` is private", if f.name < NKW { f.name.to_string() } else { self.g.name(f.name).to_string() })); }
+        if !self.sees_at(self.g.real(f.vis & !LEAK), tk) { fail(tk, format!("field `{}` is private", if f.name < NKW { f.name.to_string() } else { self.g.name(f.name).to_string() })); }
         self.see_ty(f.ty, tk);
     }
     /// The module around `x`, for `super`.

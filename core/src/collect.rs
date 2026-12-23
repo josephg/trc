@@ -889,10 +889,22 @@ impl<'g> Collect<'g> {
             }
             if l.next().unwrap().2 == 2 { self.made(at); continue; }
             self.p = at;
+            let m = self.m;
+            if exp && *g.mac.decls && open.is_empty() { if let Some(w) = scribe_of(g, at) { self.m = self.veiled(w); } }
             self.item();
+            self.m = m;
             // The items in a module that has begun.
             if g.tok(self.p) & 63 != k::EOF { let mut a = at; while g.tok(a) == k::HASH { a += (g.tok(a + 1) >> 6) + 2; } while self.p < g.skip_item(a) { let e = g.skip_item(a); self.items(e); } }
         }
+    }
+    /// The module for items of a block that a `macro` has named itself, which wrote the context `w`: only what it wrote there sees them.
+    #[cold]
+    fn veiled(&mut self, w: u32) -> u32 {
+        let key = BLOCK | w & !CTX;
+        if let Some(n) = self.o.names.iter().rev().find(|n| n.m == AT && n.sym == key) { return di(n.ty) as u32; }
+        let id = self.g.modules.extend(&[Module { block: true, parent: self.m, ..Default::default() }]);
+        self.o.names.push(Name { m: AT, sym: key, ty: mkdef(d::MOD, id), val: 0, vis: AT, tok: w & !CTX });
+        id
     }
     /// Macros that a `use` in the block at `b` names, or that are defined there, may make items there.
     fn note_uses(&mut self, b: u32, l: &[(u32, u32, u8)]) {
@@ -1704,6 +1716,19 @@ impl Base {
         Name { m, ty, val, vis: mods.get(g, x.vis, m), ..*x }
     }
 }
+/// What `G::scribe` says of the name of the item at `q`, if it defines one that is no macro. A `use` counts if all of it is of one context.
+#[cold]
+fn scribe_of(g: &G, mut q: u32) -> Option<u32> {
+    while g.tok(q) == k::HASH { q += (g.tok(q + 1) >> 6) + 2; }
+    if g.tok(q) == kw(s::PUB) { q += 1; if g.tok(q) & 63 == k::LP { q += (g.tok(q) >> 6) + 1; } }
+    loop {
+        let t = g.tok(q);
+        if t & 63 == k::IDENT && t != tok(k::IDENT, s::AUTO) && t != UNI { return g.scribe(q); }
+        if t == kw(s::USE) { let w = g.scribe(q)?; while g.tok(q) != k::SEMI { q += 1; if g.scribe(q) != Some(w) { return None; } } return Some(w); }
+        if t == kw(s::UNDERSCORE) || t != UNI && t != tok(k::IDENT, s::AUTO) && t & 63 != k::STR && (t & 63 != k::KW || matches!(t >> 6, s::IMPL | s::MACRO | s::CRATE)) { return None; }
+        q += 1;
+    }
+}
 /// Reports the first of the names in `bad` that is defined twice. Which of its definitions came first is not known: that depended on the threads.
 #[cold]
 fn twice(g: &G, list: &[(usize, Piece)], bases: &[Base], mods: &[Mods], bad: &[(u32, u32)]) -> ! {
@@ -1728,6 +1753,6 @@ fn twice(g: &G, list: &[(usize, Piece)], bases: &[Base], mods: &[Mods], bad: &[(
             if let Some(x) = l.get(1 - old as usize) { let q = g.srcpos(x.2); worst = worst.min((g.order(q), format!("`{}` is defined multiple times", g.name(sym)), q)); }
         }
     }
-    if worst.1.is_empty() { for &(o, sym) in bad { eprintln!("TWICE {o:x} {} {sym:x} {:?} {:?}", g.name(sym), all.iter().filter(|x| x.0.0 == o).count(), all.iter().filter(|x| x.0.1 == sym).map(|x| (x.0, x.1, x.2)).collect::<Vec<_>>()); } }
+    if worst.1.is_empty() { let (o, sym) = bad[0]; let q = all.iter().find(|x| (x.0.0, x.0.1) == (o, sym)).map_or(0, |x| g.srcpos(x.2)); fail(q, format!("`{}` is defined multiple times", g.name(sym))) }
     fail(worst.2, worst.1)
 }

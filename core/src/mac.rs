@@ -1738,6 +1738,10 @@ impl G {
     pub fn near(&self, q: u32, m: u32, sym: u32) -> u32 { if q < X0 || !*self.mac.decls { m } else { self.near1(q, m, sym) } }
     #[cold]
     fn near1(&self, q: u32, m: u32, sym: u32) -> u32 {
+        if let Some(w) = self.scribe(q) {
+            let h = self.names.get(0, crate::glob::BLOCK | w & !CTX).ty;
+            if h != 0 { let h = di(h) as u32; if self.lookup(h, sym, 0) | self.lookup(h, sym, 1) | self.lookup(h, MACSYM | sym, 0) != 0 { return h; } }
+        }
         let s = self.site(q, m);
         if s == m || matches!(sym, s::CRATE | s::SELF | s::SUPER) || self.first(s, sym, 0) != 0 || self.scoped(s, sym, 1) != 0 || self.scoped(s, MACSYM | sym, 0) != 0 { return s; }
         // Code of a library: that has looked at it.
@@ -1747,12 +1751,15 @@ impl G {
     }
     /// The module of the `macro` that wrote the token at `q`, or `m`. What a `macro_rules!` writes counts as written where it is called.
     #[cold]
-    pub fn site(&self, mut q: u32, m: u32) -> u32 {
+    pub fn site(&self, q: u32, m: u32) -> u32 { self.scribe(q).map_or(m, |w| (self.tok((w & !CTX) + 1) >> 6) - HYGIENIC) }
+    /// The context of the token at `q` or of the innermost call around it that a `macro` wrote.
+    #[cold]
+    pub fn scribe(&self, mut q: u32) -> Option<u32> {
         loop {
             let w = self.ctx(q);
-            if w == 0 { return m; }
+            if w == 0 { return None; }
             let at = self.tok((w & !CTX) + 1) >> 6;
-            if at >= HYGIENIC && at != GLOBAL { return at - HYGIENIC; }
+            if at >= HYGIENIC && at != GLOBAL { return Some(w); }
             q = self.tok(w & !CTX);
         }
     }

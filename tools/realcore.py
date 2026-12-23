@@ -192,7 +192,6 @@ RULES = [
     ('f16, f128: their modules', r'\bmod\s+(?=(?:f16|f128)\s*;)', whole),
     ('code for processors, which needs `core::arch`: that is another repository', r'\btarget_arch(?=\s*=\s*~|\s*=>)', lambda m, f: 'target_none' if f.path.endswith(('/hint.rs', '/slice/ascii.rs', '/str/pattern.rs')) else None),
     ('extern types', r'(?:\bunsafe\s+)?\bextern\s+(?:~+\s*)?\{\s*((?:#\[' + A + r'\]\s*)*(?:pub(?:\([^)]*\))?\s+)?)type\s+(\w+)\s*;\s*\}', lambda m, f: f'{m[1]}struct {m[2]};'),
-    ('items that a `macro` names itself are not hygienic', r'\bstatic DLSYM\b(?=[^;]*\{)|\blet \$name = &DLSYM;', lambda m, f: ('let $name = { static DLSYM' if m[0][0] == 's' else '&DLSYM };') if 'weak/dlsym' in f.path else None),
 ]
 if without: RULES = [r for r in RULES if not re.search(without, r[0])]
 used, RULE, dropped = collections.defaultdict(lambda: [0, set()]), [''], {}
