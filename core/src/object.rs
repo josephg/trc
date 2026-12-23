@@ -280,18 +280,21 @@ impl G {
         go(self, b, &mut vec![], &mut out);
         out
     }
-    /// The slot of the vtable of `dyn` type `from` that leads to that of `to`, for a supertrait. 0: it begins with it.
-    pub fn up_slot(&self, from: Ty, to: Ty) -> u32 {
-        let Some(want) = self.dyn_ref(to, from) else { return 0 };
-        let begins = |mut b: Bound| loop {
+    /// Does the vtable of `b` begin with that of `want`?
+    fn begins(&self, mut b: Bound, want: Bound) -> bool {
+        loop {
             if b == want { return true; }
             let x = self.traits[b.tr as usize];
             let Some(s) = self.bounds.slice(x.b0 as usize, x.ns as usize).iter().find(|s| s.tr & BIND == 0 && !self.is_auto(s.tr)) else { return false };
             b = Bound { tr: s.tr, args: self.subst(s.args, self.trargs(b.tr, &b.args)) };
-        };
+        }
+    }
+    /// The slot of the vtable of `dyn` type `from` that leads to that of `to`, for a supertrait. 0: it begins with it.
+    pub fn up_slot(&self, from: Ty, to: Ty) -> u32 {
+        let Some(want) = self.dyn_ref(to, from) else { return 0 };
         let b = self.dyn_ref(from, from).unwrap();
-        if begins(b) { return 0; }
-        self.slots(b).iter().position(|s| matches!(s, Slot::Up(b) if begins(*b))).unwrap() as u32 + 3
+        if self.begins(b, want) { return 0; }
+        self.slots(b).iter().position(|s| matches!(s, Slot::Up(b) if self.begins(*b, want))).unwrap() as u32 + 3
     }
     /// The slot of fn `f` in the vtable of the object that is `Self` in `args`, those of the trait of `f`.
     pub fn slot_of(&self, f: u32, args: Ty) -> u32 {
@@ -324,6 +327,19 @@ impl G {
         if direct { return self.code_of(t, depth); }
         RINST | self.instance(if once { FONCE } else { FSHIM }, self.intern_tuple(&[t]), depth)
     }
+    /// The last field of struct `t`, and its type.
+    pub fn last_field(&self, t: Ty) -> (u32, Ty) { let l = self.all_fields(t); let x = l.last().unwrap(); (x.1, x.2) }
+    /// The type that object `o` is a vtable of, unless `o` is from a library.
+    #[cold]
+    pub fn vtable_of(&self, o: u32) -> Option<Ty> { self.vtabs.lock().unwrap().iter().find(|x| *x.1 == o).map(|x| x.0.0) }
+    /// Is object `o` a vtable for `dyn` type `d`? What libraries have is believed.
+    #[cold]
+    pub fn is_vtable(&self, o: u32, d: Ty) -> bool {
+        if o < self.base.objs { return true; }
+        let Some((t, tr, l)) = self.vtabs.lock().unwrap().iter().find(|x| *x.1 == o).map(|x| *x.0) else { return false };
+        let Some(b) = self.dyn_ref(d, d) else { return true };
+        tr != NONE && self.begins(Bound { tr, args: l }, Bound { tr: b.tr, args: self.on_self(t, &self.trargs(b.tr, &b.args)[1..]) })
+    }
     /// The object with the vtable of `t` for the `dyn` type `o`.
     pub fn vtable(&self, t: Ty, o: Ty, depth: u32) -> u32 {
         let Some(b) = self.dyn_ref(o, o) else { return self.vtable_for(t, None, depth) };
@@ -350,7 +366,7 @@ impl G {
             };
             relocs.push((((3 + i) * pw) as u32, o, 0));
         }
-        let o = self.obj(Obj { bytes, relocs, align: self.pw, cst: false, own: NONE, var: false });
+        let o = self.obj(Obj { unset: vec![], bytes, relocs, align: self.pw, cst: false, own: NONE, var: false });
         *self.vtabs.lock().unwrap().entry(key).or_insert(o)
     }
     /// The name of `dyn` type `t`.
@@ -821,7 +837,6 @@ impl Fx<'_> {
         self.finish();
     }
     /// The last field of the struct `t` and its type.
-    fn last_field(&self, t: Ty) -> (u32, Ty) { let l = self.g.all_fields(t); let x = l.last().unwrap(); (x.1, x.2) }
     fn dyn_size(&mut self, f: u32, t: Ty, m: Ref) -> Ref {
         let g = self.g;
         let va = self.load(t::USIZE, m, 2 * g.pw);
@@ -832,7 +847,7 @@ impl Fx<'_> {
     fn dyn_layout(&mut self, t: Ty, va: Ref, m: Ref, size: bool) -> (Ref, Ref) {
         let g = self.g;
         if g.is_dyn(t) { return (va, if size { self.load(t::USIZE, m, g.pw) } else { NOREF }); }
-        let (i, n) = self.last_field(t);
+        let (i, n) = self.g.last_field(t);
         let (al, sz) = self.dyn_layout(n, va, m, size);
         let end = self.at_most(al, g.packed_to(t));
         let al = self.choose(end, g.layout(t).align as i64, op::GE);
@@ -892,7 +907,7 @@ impl Fx<'_> {
             self.emit_call(to, t::UNIT, base, ND, 0);
         }
         if g.adt(t).is_some_and(|_| matches!(g.tys[t as usize], Tk::App(a, ..) if a == g.lang[La::MANUALLY as usize])) { return; }
-        let last = self.last_field(t);
+        let last = self.g.last_field(t);
         for (_, i, ty) in g.drop_fields(t) {
             let o = self.imm(g.field_off(t, i) as i64);
             let q = self.e2(op::WADD, t::USIZE, p, o);
