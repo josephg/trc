@@ -20,7 +20,7 @@ struct Name { m: u32, sym: u32, ty: Def, val: Def, vis: u32, tok: u32 }
 struct Fun { name: u32, module: u32, sig: u32, body: u32, gt: u32, tr: u32 }
 const NOCONST: &str = "functions in traits and their impls cannot be declared const";
 /// In `Fun::tr`: an `extern "C" fn`, not in an `extern` block; there are items in the body; a `const fn`; an intrinsic; an `unsafe fn`.
-const CDEF: u32 = 1 << 31; const INNER: u32 = 1 << 30; const KONST: u32 = 1 << 29; const INTRF: u32 = 1 << 28; const UNSAFE: u32 = 1 << 27; const ASYNC: u32 = 1 << 25; /** In a block that is `extern "Rust"`. */ const RUST: u32 = 1 << 26; const TRACKED: u32 = 1 << 24;
+const CDEF: u32 = 1 << 31; const INNER: u32 = 1 << 30; const KONST: u32 = 1 << 29; const INTRF: u32 = 1 << 28; const UNSAFE: u32 = 1 << 27; const ASYNC: u32 = 1 << 25; /** In a block that is `extern "Rust"`. */ const RUST: u32 = 1 << 26; const TRACKED: u32 = 1 << 24; /** `#[target_feature]`. */ const FEATF: u32 = 1 << 23;
 #[derive(Clone, Copy)]
 struct Con { name: u32, module: u32, tok: u32, tr: u32, kind: u8 }
 /// The items in a stretch of tokens, in the order of the source. All numbers in it count from its start, those of modules from that of the
@@ -507,6 +507,7 @@ impl<'g> Collect<'g> {
         // The fns in its body come before it.
         if konst { self.o.fns.last_mut().unwrap().tr |= KONST; }
         if flags & attr::TRACK != 0 && matches!(t >> 6, s::FN | s::UNSAFE | s::EXTERN) { self.o.fns.last_mut().unwrap().tr |= TRACKED; }
+        if flags & attr::FEAT != 0 && (konst || matches!(t >> 6, s::FN | s::UNSAFE | s::EXTERN | s::ASYNC)) { self.o.fns.last_mut().unwrap().tr |= FEATF; }
         if flags & attr::INTR != 0 && matches!(t >> 6, s::FN | s::UNSAFE) { self.o.fns.last_mut().unwrap().tr |= INTRF; }
     }
     /// `extern crate name as other;`, with the cursor at `crate`.
@@ -670,6 +671,7 @@ impl<'g> Collect<'g> {
                 else { self.qualified(0) };
             if konst { self.o.fns[di(x.1)].tr |= KONST; }
             if flags & attr::TRACK != 0 && dk(x.1) == d::FN { self.o.fns[di(x.1)].tr |= TRACKED; }
+            if flags & attr::FEAT != 0 && dk(x.1) == d::FN { self.o.fns[di(x.1)].tr |= FEATF; }
             if dflt { self.g.needs(start, if dk(x.1) == d::FN { SPECIAL } else { SPECALL }); self.g.dflts.lock().unwrap().push(match dk(x.1) { d::FN => self.o.fns[di(x.1)].sig, d::CONST => self.o.consts[di(x.1)].tok, _ => di(x.1) as u32 }); }
             if flags & attr::SYMBOL != 0 && dk(x.1) == d::FN { self.symbol(first, start, x.1, false); }
             self.o.assoc.push((x.0, x.1, vis));
@@ -700,7 +702,7 @@ impl<'g> Collect<'g> {
             }
             else if self.eat(kw(s::CONST)) { (nm, x) = self.konst(0); self.o.consts[di(x)].tr = id + 1; }
             else if !matches!(self.t(), x if x == kw(s::UNSAFE) || x == kw(s::EXTERN)) && at_mac(self.g, self.p) { if self.x.is_none() { return false; } self.mac(flags, false, &mut |c, e| if !c.trait_items(e, id) { c.nobody() }); continue; }
-            else { (nm, x) = self.qualified(2); self.o.fns[di(x)].tr |= id + 1 | if flags & attr::TRACK != 0 { TRACKED } else { 0 }; let q = self.o.fns[di(x)].sig; if self.o.fns[di(x)].tr & ASYNC != 0 { self.ret_type(q, id); } let q = q + (self.g.tok(q) >> 6) + 1; if self.g.tok(q) == k::ARROW { self.rets(q, id); } }
+            else { (nm, x) = self.qualified(2); self.o.fns[di(x)].tr |= id + 1 | if flags & attr::TRACK != 0 { TRACKED } else { 0 }; if flags & attr::FEAT != 0 { self.o.fns[di(x)].tr |= FEATF; } let q = self.o.fns[di(x)].sig; if self.o.fns[di(x)].tr & ASYNC != 0 { self.ret_type(q, id); } let q = q + (self.g.tok(q) >> 6) + 1; if self.g.tok(q) == k::ARROW { self.rets(q, id); } }
             self.o.titems.push(TItem { def: x, tr: id, next: nm, n: 0 });
         }
         true
@@ -794,7 +796,8 @@ impl<'g> Collect<'g> {
             q += 1;
         }
         q = start;
-        // What is in the arguments of a call may be cut out, by `cfg_select!` say: in the end nothing waits for that.
+        // What is in the arguments of a call may be cut out, by `cfg_select!` say, and what `in_bodies` only guesses to come from a file may be defined by another macro
+        // of the body: in the end nothing waits for these.
         let mut args = 0;
         while q < end {
             if g.tok(q) == k::HASH { if let Some(e) = cut_out(g, q, end) { q = e; continue; } }
@@ -805,7 +808,7 @@ impl<'g> Collect<'g> {
             else if opens(g.tok(open)) && hot(g, q) && !(g.tok(q - 1) != k::PATH && local.contains(&sym)) {
                 let x = self.x.as_mut().unwrap();
                 (x.module, x.scope, x.until) = (self.m, Some(self.sc.head), self.order);
-                if g.tok(q - 1) != k::PATH && ahead.contains(&sym) || x.waits(call_start(g, q)) && !(globs && g.tok(q - 1) != k::PATH) && !(q < args && g.mac.last.load(Relaxed)) { return true; }
+                if g.tok(q - 1) != k::PATH && ahead.contains(&sym) || x.waits(call_start(g, q)) && !(globs && g.tok(q - 1) != k::PATH) && !(g.mac.last.load(Relaxed) && (q < args || g.mac.guess.get(sym as usize) == Some(&true))) { return true; }
             }
             // It may define macros by the names that it is given.
             else if opens(g.tok(open)) && g.tok(q - 1) != k::PATH && local.contains(&sym) { for q in open..open + (g.tok(open) >> 6) { if g.tok(q) & 63 == k::IDENT { local.push(g.tok(q) >> 6); } } }
@@ -1455,10 +1458,12 @@ fn intrinsics(g: &G) {
         }
         // Nothing for the linker.
         (x.import, x.cabi) = (attr::OWN, false);
-        if x.intr == 0 { x.intr = match g.name(x.name) { "in_const" => intr::CONSTS, "number_of" => intr::NUMBER, _ => intr::OTHER }; }
+        if x.intr == 0 { x.intr = match g.name(x.name) { "in_const" => intr::CONSTS, "number_of" => intr::NUMBER, "lanes_of" => intr::LANES, _ => intr::OTHER }; }
         let m = if !g.in_core(x.module) && !crate::inside() { *g.intrm } else { own };
         if m == NONE { continue; }
-        let t = g.names.get(m, x.name).val;
+        let mut t = g.names.get(m, x.name).val;
+        // The other module of ours, lib/simd.rs.
+        if t == 0 && g.name(x.name).starts_with("simd_") { if let Some(m) = g.syms.find("simd_").map(|s| g.names.get(*g.root, s).ty).filter(|m| dk(*m) == d::MOD) { t = g.names.get(di(m) as u32, x.name).val; } }
         // Its types say more here: see `intr::TWIN`.
         if dk(t) == d::FN && g.fns[di(t)].body != 0 && !g.in_core(x.module) && crate::inside() { x.konst |= g.fns[di(t)].konst; (x.intr, x.import) = (intr::TWIN, attr::OWN | di(t) as u32); continue; }
         if dk(t) == d::FN && g.fns[di(t)].body != 0 { g.names.at(x.module, x.name).mean(1, t); }
@@ -1468,7 +1473,7 @@ fn intrinsics(g: &G) {
 fn hot(g: &G, q: u32) -> bool { let o = call_group(g, q); named(g, q) || opens(g.tok(o)) && (o..o + (g.tok(o) >> 6)).any(|q| g.item_kw(q) || named(g, q)) }
 fn named(g: &G, q: u32) -> bool { let t = g.tok(q); t & 63 == k::MACID && g.mac.items.get((t >> 6) as usize) == Some(&true) }
 /// The bracket after the name of a macro at `q`, and that of a new one for `macro_rules`.
-fn call_group(g: &G, q: u32) -> u32 { q + 2 + (g.tok(q + 2) & 63 == k::IDENT) as u32 }
+pub fn call_group(g: &G, q: u32) -> u32 { q + 2 + (g.tok(q + 2) & 63 == k::IDENT) as u32 }
 /// Calls in bodies of macros that make items: what is around them must wait until macros are known. That is rare, so the walk of a chunk does not
 /// look at calls; here the chunks with some are walked once more.
 fn in_bodies(g: &G, chunks: &mut [Chunk]) {
@@ -1493,9 +1498,11 @@ fn in_bodies(g: &G, chunks: &mut [Chunk]) {
     // The arguments of one have `mod a;`: the macros in that file are not known yet. Any that is called and not known may be one of them.
     if holes.iter().any(|h| (h.0..h.1).any(|q| g.tok(q) == kw(s::MOD) && g.tok(q + 1) & 63 == k::IDENT && g.tok(q + 2) == k::SEMI)) {
         let mut known = vec![false; names.len()];
+        let mut guess = vec![false; names.len()];
         for n in (0..g.base.macs as usize).map(|i| g.mac.defs[i].name).chain(local.iter().map(|l| l.0)).chain(chunks.iter().flat_map(|c| c.marks.iter().filter_map(|m| if let Mark::Macro(m, _) = m { Some(m.name) } else { None }).chain(c.pieces.iter().flat_map(|p| p.macros.iter().map(|m| m.0.name))))) { known[n as usize] = true; }
         known[s::MACRO_RULES as usize] = true;
-        for q in chunks.iter().filter_map(|c| Some(c.from.0..c.args?.0)).flatten() { let t = g.tok(q); if t & 63 == k::MACID && !known[(t >> 6) as usize] { names[(t >> 6) as usize] = true; any = true; } }
+        for q in chunks.iter().filter_map(|c| Some(c.from.0..c.args?.0)).flatten() { let t = g.tok(q); if t & 63 == k::MACID && !known[(t >> 6) as usize] { let n = (t >> 6) as usize; guess[n] |= !names[n]; names[n] = true; any = true; } }
+        *g.mac.guess.get_mut() = guess;
     }
     loop {
         let mut more = false;
@@ -1706,12 +1713,14 @@ fn put(g: &G, p: &Piece, b: &Base, mods: &Mods) -> Vec<(u32, u32)> {
     let of = |tr: u32| if tr == 0 { (0, NONE, 0, 0) } else { let t = &p.traits[tr as usize - 1]; (tr + b.traits, t::PARAM0, t.gt, t.np) };
     for (i, x) in p.fns.iter().enumerate() {
         let c = x.tr & CDEF != 0;
-        let (tr, self_ty, igt, _) = of(x.tr & !(CDEF | INNER | KONST | INTRF | UNSAFE | RUST | ASYNC | TRACKED));
-        g.fns.set(b.fns as usize + i, Func { name: x.name, module: md(x.module), self_ty, sig: x.sig, body: x.body, params: 0, nparams: 0, ret: 0, has_self: false, sized: false, cabi: c || tr == 0 && x.body == 0 && x.tr & RUST == 0, vari: false, unsaf: x.tr & UNSAFE != 0, asyn: x.tr & ASYNC != 0, inner: x.tr & INNER != 0, konst: x.tr & KONST != 0, track: x.tr & TRACKED != 0, anon: false, opaques: 0, gives: false, intr: if x.tr & INTRF != 0 { INTRINSICS.iter().position(|n| *n == g.name(x.name)).map_or(0, |i| i as u8 + 1) } else { 0 }, import: 0, igt, gt: x.gt, tr, b0: 0, nb: 0, nig: 0, np: 0, vis: 0 });
+        let (tr, self_ty, igt, _) = of(x.tr & !(CDEF | INNER | KONST | INTRF | UNSAFE | RUST | ASYNC | TRACKED | FEATF));
+        let feat = x.tr & (FEATF | UNSAFE) == FEATF && x.body != 0;
+        if feat && tr != 0 { fail(x.sig, "cannot be applied to safe trait method: `#[target_feature(..)]`"); }
+        g.fns.set(b.fns as usize + i, Func { name: x.name, module: md(x.module), self_ty, sig: x.sig, body: x.body, params: 0, nparams: 0, ret: 0, has_self: false, sized: false, cabi: c || tr == 0 && x.body == 0 && x.tr & RUST == 0, vari: false, unsaf: x.tr & UNSAFE != 0 || feat, feat, asyn: x.tr & ASYNC != 0, inner: x.tr & INNER != 0, konst: x.tr & KONST != 0, track: x.tr & TRACKED != 0, anon: false, opaques: 0, gives: false, intr: if x.tr & INTRF != 0 { INTRINSICS.iter().position(|n| *n == g.name(x.name)).map_or(0, |i| i as u8 + 1) } else { 0 }, import: 0, igt, gt: x.gt, tr, b0: 0, nb: 0, nig: 0, np: 0, vis: 0 });
     }
     let bare = |x: &Fun| x.tr & (INTRF | CDEF) == INTRF && (x.body == 0 || crate::inside());
     if p.fns.iter().any(bare) { g.bare.lock().unwrap().extend((0..p.fns.len()).filter(|&i| bare(&p.fns[i])).map(|i| b.fns + i as u32)); }
-    if !p.exports.is_empty() { g.exports.lock().unwrap().extend(p.exports.iter().map(|x| (x.0 + if x.0 & attr::OWN != 0 { b.consts } else { b.fns }, x.1))); }
+    if !p.exports.is_empty() { g.exports.lock().unwrap().extend(p.exports.iter().filter(|x| !attr::llvm(g, **x, b.fns)).map(|x| (x.0 + if x.0 & attr::OWN != 0 { b.consts } else { b.fns }, x.1))); }
     for (i, x) in p.consts.iter().enumerate() {
         let (tr, self_ty, igt, np) = of(x.tr);
         g.consts.set(b.consts as usize + i, Konst { name: x.name, module: md(x.module), self_ty, tok: x.tok, import: if x.kind & 4 != 0 { attr::EXT } else { 0 }, ty: NONE, state: 0, kind: x.kind & 3, unsaf: x.kind & 3 == 2 || x.kind & 12 == 4, val: (x.kind & WEAK != 0) as i64, obj: 0, scalar: false, holds: 0, igt, tr, np, b0: 0, nb: 0, vis: 0 });

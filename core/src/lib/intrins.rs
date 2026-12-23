@@ -8,10 +8,12 @@ use crate::{cmp::Ordering as Order, intrinsics::{AtomicOrdering::{self, SeqCst},
 #[lang = "pattern_type"] #[derive(Clone, Copy)] #[repr(transparent)] pub struct Is<T, const LO: u128, const HI: u128>(T);
 
 /// Ends the program without a word.
-fn stop() -> ! { loop {} }
+pub fn stop() -> ! { loop {} }
 #[rustc_intrinsic] pub fn abort() -> ! { stop() }
 #[rustc_intrinsic] pub const unsafe fn unreachable() -> ! { stop() }
 #[rustc_intrinsic] pub fn breakpoint() { stop() }
+/// The code of `asm!`, and the block with what goes in and what comes out.
+#[rustc_intrinsic] pub unsafe fn asm_(block: *mut u8, code: *const u8);
 /// Is this a constant that is being computed?
 #[rustc_intrinsic] const fn in_const() -> bool;
 /// The discriminant of an enum with 64 bits, or 0.
@@ -207,6 +209,21 @@ fn known(l: Place) -> &'static Location<'static> {
             BUSY.store(0, Release);
             let at = known(f.at);
             match fixed { Some(t) => panic_impl(&PanicInfo::new(&Arguments::from_str(t), at, true, false)), None => panic_impl(&PanicInfo::new(&crate::format_args!("{}", said), at, true, false)) }
+        }
+    }
+}
+
+/// The same for wasm, where the runtime of the program has made the text (wasmrt.rs). Without messages in the program `p` is null.
+#[cfg(target_family = "wasm")] mod said {
+    use super::*;
+    use crate::{panic::PanicInfo, fmt::Arguments};
+    unsafe extern "Rust" { fn panic_impl(pi: &PanicInfo<'_>) -> !; }
+    #[unsafe(no_mangle)] unsafe extern "C" fn __derust_said(at: *const Place, p: *const u8, n: usize, fixed: i32) -> ! {
+        unsafe {
+            if p.is_null() { panic_impl(&PanicInfo::new(&Arguments::from_str("explicit panic"), Location::caller(), true, false)) }
+            let (at, s) = (known(*at), conv::<Fat<*const u8, usize>, &'static str>(Fat { d: p, m: n }));
+            if fixed != 0 { panic_impl(&PanicInfo::new(&Arguments::from_str(s), at, true, false)) }
+            panic_impl(&PanicInfo::new(&crate::format_args!("{}", s), at, true, false))
         }
     }
 }

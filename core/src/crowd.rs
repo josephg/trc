@@ -15,7 +15,7 @@ pub struct Crowds {
 }
 impl Crowds { pub fn new(limits: (u32, u32)) -> Crowds { Crowds { limits, items: OnceLock::new(), impls: OnceLock::new() } } }
 /// What a sorted list has for the keys from `a` up to `b`, without that.
-fn between<K: Ord + Copy>(l: &[(K, u32)], a: K, b: K) -> &[(K, u32)] { let l = &l[l.partition_point(|x| x.0 < a)..]; &l[..l.partition_point(|x| x.0 < b)] }
+fn between<K: Ord + Copy>(l: &[(K, u32)], a: K, b: K) -> &[(K, u32)] { let l = &l[l.partition_point(|x| x.0 < a)..]; &l[..l.iter().take_while(|x| x.0 < b).count()] }
 
 /// Items of traits that have one name, each with its trait: those from `next` on in the list of `G::tsym`, or `some`.
 pub struct Named { next: u32, some: Option<Vec<(u32, Def)>> }

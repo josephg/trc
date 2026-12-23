@@ -10,7 +10,7 @@ mod __derust_rt {
     struct At { file: *const u8, n: usize, line: u32, col: u32, text: *const u8, len: usize, ty: u32 }
     fn __place(out: *mut At, at: *const At) { unsafe { if at as usize != 0 { (*out).file = (*at).file; (*out).n = (*at).n; (*out).line = (*at).line; (*out).col = (*at).col; } } }
 }
-//--- with WASI: a small libc
+//--- with WASI: a small libc for our own core. The real std gets that of wasi/libc.rs instead.
 #[allow(dead_code)]
 mod __derust_c {
     struct Iov { p: *const u8, n: usize }
@@ -60,6 +60,11 @@ mod __derust_c {
         __out(2, &SAY[0], SAID); exit(101)
     } }
     fn __fail(what: *const At) -> ! { __report(what, what, 0, 0) }
+}
+//--- memory
+#[allow(dead_code)]
+mod __derust_m {
+    extern "C" { fn __memory_grow(pages: usize) -> usize; fn __memory_size() -> usize; fn __heap_base() -> usize; fn __memory_copy(d: *mut u8, s: *const u8, n: usize); fn __memory_fill(d: *mut u8, v: i32, n: usize); }
     fn abs(n: i32) -> i32 { if n < 0 { 0i32.wrapping_sub(n) } else { n } }
     fn labs(n: i32) -> i32 { abs(n) }
     fn llabs(n: i64) -> i64 { if n < 0 { 0i64.wrapping_sub(n) } else { n } }
@@ -170,4 +175,37 @@ mod __derust_c {
         if q as usize != 0 { __memory_copy(q, p, have - 4); free(p); }
         q
     } }
+}
+//--- with the real std, also without WASI: panics that the compiler wrote go to its handler
+#[allow(dead_code)]
+mod __derust_p {
+    struct At { file: *const u8, n: usize, line: u32, col: u32, text: *const u8, len: usize, ty: u32 }
+    extern "C" { fn __place(out: *mut At, at: *const At); fn __derust_said(at: *const At, p: *const u8, n: usize, fixed: i32) -> !; }
+    // What is longer is cut off.
+    static mut SAY: [u8; 4096] = [0; 4096];
+    static mut SAID: usize = 0;
+    fn __say(p: *const u8, n: usize) { unsafe { let mut i = 0; while i < n && SAID < 4096 { SAY[SAID] = *p.add(i); SAID += 1; i += 1; } } }
+    fn __number(v: u64) { let mut b = [0u8; 20]; let mut i = 20; let mut v = v; loop { i -= 1; b[i] = 48 + (v % 10) as u8; v /= 10; if v == 0 { break; } } __say(&b[i], 20 - i); }
+    fn __locate(out: *mut At, at: *const At) { if out as usize != 0 { unsafe { __place(out, at); } } }
+    fn __report(what: *const At, at: *const At, x: i64, y: i64) -> ! { unsafe {
+        let mut what = what;
+        // Overflow in a routine.
+        if x == 1 && (*what).ty == 0 { what = what.add(1); }
+        let (p, n, t) = ((*what).text, (*what).len, (*what).ty);
+        if t == 0 { __derust_said(at, p, n, 1); }
+        SAID = 0;
+        let mut i = 0;
+        while i < n {
+            let c = *p.add(i);
+            if c < 3 {
+                let v = if c == 1 { x } else { y };
+                if t == 2 { let s = if v & 1 != 0 { "true" } else { "false" }; __say(s as *const str as *const u8, 5 - (v & 1) as usize); }
+                else if t < 10 && v < 0 { let m = 45u8; __say(&m, 1); __number(0u64.wrapping_sub(v as u64)); } else { __number(v as u64); }
+            } else { __say(p.add(i), 1); }
+            i += 1;
+        }
+        __derust_said(at, &SAY[0], SAID, 0)
+    } }
+    fn __fail(what: *const At) -> ! { __report(what, what, 0, 0) }
+    fn __panic() -> ! { unsafe { __derust_said(0 as *const At, 0 as *const u8, 0, 0) } }
 }

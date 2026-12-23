@@ -269,10 +269,10 @@ impl Fx<'_> {
     pub(super) fn reify(&mut self, e: E) -> E {
         let (_, p, r) = self.callable(e.ty()).unwrap();
         let mut l = self.elems(p); l.push(r);
-        if let Lt::FnDef(f, _) = self.lk_any(e.ty()) {
-            let f = &self.g.fns[f as usize];
+        if let Lt::FnDef(fi, _) = self.lk_any(e.ty()) {
+            let f = &self.g.fns[fi as usize];
             if f.intr != 0 && self.g.in_core(f.module) && !self.g.in_core(self.module) && (f.module == *self.g.intrm || f.intr == intr::TRANSMUTE) { self.err(format!("cannot make a fn pointer of the intrinsic `{}`", self.g.name(f.name))); }
-            let n = l.len() + self.g.fn_marks(f); l.resize(n, t::CABI);
+            let n = l.len() + self.g.fn_marks(f) - if f.feat && self.g.has_features(fi, self.cur) { 2 } else { 0 }; l.resize(n, t::CABI);
         }
         let l = self.tuple(&l);
         E::new(self.mkfnptr(l), S(self.raw(op::FNADDR, 0, t::USIZE, 0, self.sh(e.ty()))))

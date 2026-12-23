@@ -42,7 +42,7 @@ ops! {
   SIZEOF    // size of ty
   ACONST ACADDR // value (a scalar) | address of the value of const a for its arguments b (a tuple type)
   FNADDR    // address of the code of b, a fn item or closure type
-  TRAP      // a = data object with the text | a, b = tokens of the condition | 0, 0. Which: `At::kind`
+  TRAP      // a = data object with the text | a, b = tokens of the condition | 0, 0. Which: `At::kind`. 0, 1: `intrinsics::abort`
   NOP
   FCONST    // a float literal: a = as f64, b = as f32 (constants with the bits)
   UMULH     // the high half of the product of two u64
@@ -91,7 +91,11 @@ pub struct Local { pub ty: u32, pub start: u32, pub end: u32, pub weight: u32, p
 /// Flag in `CALLG`'s nargs: the result has parameter type and is expected at `sret` whatever its class.
 pub const GRET: u32 = 1 << 31;
 /// There too: the callee is a certain `extern "C"` fn. `NARGS`: the number itself.
-pub const CCALL: u32 = 1 << 30; pub const NARGS: u32 = CCALL - 1;
+pub const CCALL: u32 = 1 << 30; pub const NARGS: u32 = (1 << LEVEL) - 1;
+/// There too: an intrinsic for which `Emit::simd` may have code.
+pub const SIMDC: u32 = 1 << 29;
+/// Four bits from here on, on x86-64: which vector instructions the fn may use that calls an intrinsic. See `Fx::level`.
+pub const LEVEL: u32 = 25;
 pub const TUPLE: u32 = u32::MAX;
 /// `CALL`: the callee is generic, see `Body::gcalls`.
 pub const GENF: u32 = 1 << 29;

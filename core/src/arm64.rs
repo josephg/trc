@@ -5,9 +5,9 @@ pub struct Arm64;
 const ZR: u32 = 31;
 const SP: u32 = 31;
 const FP: u32 = 29;
-const X8: u32 = 8; // address scratch; also the sret register at calls
-const A: u32 = 16; // operand scratch
-const B: u32 = 17;
+pub const X8: u32 = 8; // address scratch; also the sret register at calls
+pub const A: u32 = 16; // operand scratch
+pub const B: u32 = 17;
 
 #[inline]
 fn rrr(op: u32, d: u32, n: u32, m: u32) -> u32 { op | d | n << 5 | m << 16 }
@@ -18,7 +18,7 @@ fn sf(k: u8) -> u32 { if k & 3 == 3 { 1 << 31 } else { 0 } }
 fn fty(k: u8) -> u32 { ((k & 1) as u32) << 22 }
 const EQ: u32 = 0; const NE: u32 = 1; const HS: u32 = 2; const LO: u32 = 3; const VS: u32 = 6; const HI: u32 = 8; const LS: u32 = 9; const GE: u32 = 10; const LT: u32 = 11; const GT: u32 = 12; const LE: u32 = 13;
 /// N:immr:imms for a logical immediate, if encodable.
-fn logimm(v: u64, is64: bool) -> Option<u32> {
+pub fn logimm(v: u64, is64: bool) -> Option<u32> {
     let v = if is64 { v } else { let x = v & 0xffff_ffff; x | x << 32 };
     if v == 0 || v == !0 { return None; }
     let mut size = 64;
@@ -26,7 +26,7 @@ fn logimm(v: u64, is64: bool) -> Option<u32> {
     let mask = if size == 64 { !0 } else { (1u64 << size) - 1 };
     let e = v & mask;
     let ones = e.count_ones();
-    let rot = if e & 1 == 0 { e.trailing_zeros() } else { let lead = (!(e | !mask)).leading_zeros() - (64 - size); size - lead };
+    let rot = if e & 1 == 0 { e.trailing_zeros() } else { let lead = (!(e | !mask)).leading_zeros() - (64 - size); (size - lead) % size };
     let un = if rot == 0 { e } else { (e >> rot | e << (size - rot)) & mask };
     if un != if ones == 64 { !0 } else { (1u64 << ones) - 1 } { return None; }
     let immr = (size - rot) % size;
@@ -226,6 +226,7 @@ impl Emit for Cg<Arm64> {
         } else { let r = self.reg(b, ins.a, A); self.to_label(b, ins.b, 0x34000000 | (t as u32) << 24 | r); }
     }
     fn jump_end(&mut self) { self.rets.push(self.code.n as u32); self.w(0x14000000); }
+    fn halt(&mut self) { self.w(0xd4200020); } // brk #1
     fn jump_cold(&mut self) { self.cold_at(self.code.n as u32); self.w(0x14000000); }
     fn up(&self) -> Option<u32> { Some(0) }
     fn word(&self) -> u32 { if self.save() == 0 && !self.stubs { return NONE; } let p = self.pairs(); 0x0400_0000 | (0..5).map(|i| (p >> (2 * i) & 1) << i).sum::<u32>() | (0..4).map(|i| (p >> (10 + 2 * i) & 1) << (8 + i)).sum::<u32>() }
@@ -490,6 +491,8 @@ impl Emit for Cg<Arm64> {
             self.owner[j] = u32::MAX;
         }
     }
+    fn simd(&mut self, g: &G, b: &Ir, i: usize) -> bool { self.simd1(g, b, i) }
+    fn blob(&mut self, g: &G, b: &Ir, x: usize) { self.blob1(g, b, x) }
     fn result(&mut self, b: &Ir, i: usize) {
         let ins = b.insts[i];
         if ins.x & CROSS != 0 { let h = self.home[cross(b, i)]; if h < 0 { self.mem(true, KPTR, 0, SP, !h); } else if h != i32::MAX { self.mov(h as u32, 0); } }

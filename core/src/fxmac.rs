@@ -81,6 +81,7 @@ impl<'g> Fx<'g> {
         self.x.depth += 1;
         let ns = std::mem::replace(&mut self.nostruct, false);
         self.p = s;
+        if self.gone == q { self.gone = s; }
         let r = f(self);
         if self.p != e { self.err(format!("the expansion of a macro has more than one {what}")); }
         self.nostruct = ns;
@@ -224,7 +225,7 @@ impl<'g> Fx<'g> {
         if t & 63 != k::MACID && !((t == k::PATH || matches!(t & 63, k::IDENT | k::KW) && self.peek(1) == k::PATH) && self.at_mac_path()) { return 0; }
         if t == tok(k::MACID, s::MACRO_RULES) { self.local_mac(); return 1; }
         let outer = if up == 0 { None } else { self.up.last().copied() };
-        let Some((after, semi)) = self.stmt_call(end, outer) else { return 0 };
+        let Some((after, semi)) = self.stmt_call(end, outer) else { self.gone = self.p; return 0 };
         let last = !semi && outer.is_none_or(|f| f.last) && (after == end || matches!(self.g.tok(after) & 63, k::MACID | k::HASH) && self.vanishes(after, end, 0));
         let (a, b, _) = self.expand();
         self.x.depth += 1;
