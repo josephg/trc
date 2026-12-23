@@ -1699,12 +1699,12 @@ impl G {
             _ => { let y = f(a.f0 + 1); (self.plain(y) && mods(y) == 0 && self.layout(y).size == 0).then(|| f(a.f0)) }
         }
     }
-    /// Is a null in a `t` promised to mean the other variant of an enum around it?
+    /// Is a null in a `t` promised to mean the other variant of an enum around it? One of 16 bytes has no niche with us.
     fn never_null(&self, t: Ty) -> bool {
         if mods(t) != 0 { return self.deref(t).0 <= MUTREF; }
         match self.tys[t as usize] {
             Tk::FnPtr(_) => true,
-            Tk::Struct(a) | Tk::App(a, ..) => a == self.lang[La::NON_NULL as usize] || a == self.lang[La::NON_ZERO as usize] || matches!(self.adts[a as usize].thin, 1 | 3) && self.thin_field(t).is_some_and(|x| self.never_null(x)),
+            Tk::Struct(a) | Tk::App(a, ..) => a == self.lang[La::NON_NULL as usize] || a == self.lang[La::NON_ZERO as usize] && self.layout(t).size != 16 || matches!(self.adts[a as usize].thin, 1 | 3) && self.thin_field(t).is_some_and(|x| self.never_null(x)),
             _ => false,
         }
     }
