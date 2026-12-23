@@ -54,6 +54,8 @@ impl Layout {
     pub const fn unpack(w: u64) -> Self { Layout { size: w as u32, align: (w >> 32) as u8, kind: (w >> 40) as u8 } }
 }
 pub const FL: u8 = 1 << 4; pub const KF32: u8 = FL | 8 | 2; pub const KF64: u8 = FL | 8 | 3;
+/// Of the tag of an enum: it is 0 if both words are, `Is::In(.., 0, 1)` or `Is::Out(.., 0, 1)`.
+pub const BOTHW: u8 = 1 << 5;
 pub const KPTR: u8 = 8 | 3; // where registers have 64 bits; else see `G::pk`
 const UNSET: Layout = Layout { size: u32::MAX, align: 0, kind: 0 };
 /// No type may have so many bytes. While the body of a generic fn is checked that is no error: impls by macro for arrays of all lengths are never used.
@@ -1796,13 +1798,13 @@ impl G {
         if e.big == NONE { return Some((e.off, e.kind, wrap(self.disc(v as usize), e.kind), e.wide)); }
         // One that cannot be needs none.
         if i.wrapping_sub(e.from) >= e.n { return None; }
-        Some((e.off, e.kind, wrap(e.start.wrapping_add((i - e.from) as i64), e.kind), e.wide))
+        Some((e.off, e.kind & !BOTHW, wrap(e.start.wrapping_add((i - e.from) as i64), e.kind), e.wide))
     }
     /// The variant of an enum of concrete type `t`, by what is at an offset in it: `None` is an address, which is not 0.
     pub fn variant_of(&self, t: Ty, at: impl Fn(u32, u8) -> Option<i64>) -> Option<u32> {
         let (e, a) = (self.enc(t), self.adt(t).unwrap());
         if e.one != NONE { return Some(a.variants + e.one); }
-        let x = at(e.off, e.kind);
+        let x = if e.kind & BOTHW == 0 { at(e.off, e.kind) } else { at(e.off, KPTR).and_then(|x| Some(x | at(e.off + 8, KPTR)?)) };
         (a.variants..a.variants + a.nvariants).find(|v| match (self.is_variant(t, *v), x) { (Is::In(.., s, n), Some(x)) => holds(e.kind, x, s, n), (Is::Out(.., s, n), Some(x)) => !holds(e.kind, x, s, n), (Is::Out(.., 0, 1), None) => true, _ => false })
     }
     fn part(&self, t: Ty) -> Part { let l = self.layout(t); let x = self.lx(t); Part::new(l.size as u64, l.align, x.un, x.niche) }
@@ -1931,11 +1933,10 @@ impl G {
             let mut x = Lx { niche: l.niche, un: p.iter().any(|f| f.un), enc: NOENC };
             // What `UnsafeCell` holds may change behind the back of whoever looks, and what `MaybeUninit` holds may be nothing.
             if a == self.lang[La::UNSAFE_CELL as usize] { x.niche = None; } else if a == self.lang[La::MAYBE_UNINIT as usize] { x = PLAIN; } else if a == self.lang[La::NON_NULL as usize] { x.niche = self.nonnull(0); }
-            // `pattern_type!`: the arguments behind the type say from where to where, both as numbers without a sign. A fat pointer has it in its address. Of 16 bytes only the lower half would be looked at.
-            else if a != 0 && a == self.lang[La::PATTERN as usize] { let Tk::App(_, s, _) = self.tys[ty as usize] else { unreachable!() }; let at = |i| crate::ceval::wide_of(self, self.tylist[(s + i) as usize]); x.niche = if l.size == 16 { None } else { Niche::within(if mods(self.tylist[s as usize]) != 0 { (self.pk & 3) as u32 } else { l.size.trailing_zeros() }, at(1), at(2)) }; }
-            // An integer or `char` that is not 0. A niche of 16 bytes does not exist, so `Option<NonZero<u128>>` is larger than with rustc.
-            else if a == self.lang[La::NON_ZERO as usize] && l.size == 16 { x.niche = None; }
-            else if a == self.lang[La::NON_ZERO as usize] { x.niche = Some(p[0].niche.map_or(Niche { off: 0, lg: l.size.trailing_zeros(), lo: 1, hi: u64::MAX >> (64 - 8 * l.size) }, |n| Niche { lo: 1, ..n })); }
+            // `pattern_type!`: the arguments behind the type say from where to where, both as numbers without a sign. A fat pointer has it in its address.
+            else if a != 0 && a == self.lang[La::PATTERN as usize] { let Tk::App(_, s, _) = self.tys[ty as usize] else { unreachable!() }; let at = |i| crate::ceval::wide_of(self, self.tylist[(s + i) as usize]); x.niche = Niche::within(if mods(self.tylist[s as usize]) != 0 { (self.pk & 3) as u32 } else { l.size.trailing_zeros() }, at(1), at(2)); }
+            // An integer or `char` that is not 0.
+            else if a == self.lang[La::NON_ZERO as usize] { x.niche = Some(p[0].niche.map_or(Niche { off: 0, lg: l.size.trailing_zeros(), lo: 1, hi: u64::MAX >> (64 - 8 * l.size.min(8)) }, |n| Niche { lo: 1, ..n })); }
             else if a == self.lang[La::NANOS as usize] { x.niche = Some(Niche { off: 0, lg: 2, lo: 0, hi: 999_999_999 }); }
             return (self.lay_ok(l.size, l.align), x);
         }

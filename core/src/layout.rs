@@ -25,8 +25,8 @@ fn mask(lg: u32) -> u128 { u128::MAX >> (128 - (8u32 << lg)) }
 impl Niche {
     fn new(off: u32, lg: u32, lo: u128, hi: u128) -> Option<Niche> { let n = Niche { off, lg, lo: lo as u64, hi: hi as u64 }; if n.spare() == 0 { None } else { Some(n) } }
     /// Of a number of which all values from `lo` to `hi` are allowed, around zero if `hi` is less.
-    pub fn within(lg: u32, lo: u128, hi: u128) -> Option<Niche> { let m = mask(lg); let n = Niche::new(0, lg, lo & m, hi & m)?; if (n.wide(n.lo) & m, n.wide(n.hi) & m) == (lo & m, hi & m) { Some(n) } else { None } }
-    /// Of 16 bytes only the lower half is kept: they are tags, whose values are small.
+    pub fn within(lg: u32, lo: u128, hi: u128) -> Option<Niche> { let m = mask(lg); let n = Niche::new(0, lg, lo & m, hi & m)?; if (n.wide(n.lo) & m, n.wide(n.hi) & m) == (lo & m, hi & m) { Some(n).filter(|_| lg < 4 || (lo & m, hi & m) == (1, m)) } else { None } }
+    /// Of 16 bytes only the lower half is kept: they are tags, whose values are small, or anything but 0.
     fn wide(self, x: u64) -> u128 { if self.lg == 4 { x as i64 as i128 as u128 } else { x as u128 } }
     /// How many values are free.
     fn spare(self) -> u128 { self.wide(self.lo).wrapping_sub(self.wide(self.hi)).wrapping_sub(1) & mask(self.lg) }
@@ -218,6 +218,6 @@ fn around(vs: &[&[Part]], repr: u32, of: &mut Vec<u32>) -> Option<(Laid, Lx)> {
         if by + r.size > size { return None; }
         for x in &mut of[*o..*o + vs[i].len()] { *x += by as u32; }
     }
-    let enc = Enc { off: n.off, kind: 8 | n.lg.min(3) as u8, wide: n.lg == 4, big: big as u32, from: from as u32, n: (to - from) as u32 + 1, start: start as i64, one: NONE, z: [0; 2] };
+    let enc = Enc { off: n.off, kind: 8 | n.lg.min(3) as u8 | if (n.lg, start, to) == (4, 0, from) { BOTHW } else { 0 }, wide: n.lg == 4, big: big as u32, from: from as u32, n: (to - from) as u32 + 1, start: start as i64, one: NONE, z: [0; 2] };
     Some((Laid { size, align, niche: left }, Lx { niche: left, un: vs.iter().all(|v| un(v)), enc }))
 }

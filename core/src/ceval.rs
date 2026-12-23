@@ -355,7 +355,7 @@ fn tree(g: &G, ty: Ty, ob: &Obj, off: u32) -> Ty {
     }
     if wide::is_wide(ty) { return g.val128(ty, word(off, 8) as u64 as u128 | (word(off + 8, 8) as u64 as u128) << 64); }
     let kd = g.layout(ty).kind;
-    if (t::BOOL..t::STR).contains(&ty) || g.is_cenum(ty) && kd != 0 { return g.val(ty, wrap(word(off, 1 << (kd & 3)), kd)); }
+    if (t::BOOL..t::STR).contains(&ty) || kd != 0 && mods(ty) == 0 && g.is_cenum(ty) { return g.val(ty, wrap(word(off, 1 << (kd & 3)), kd)); }
     if let Tk::Array(e, n) = g.tys[ty as usize] { let z = g.layout(e).size; return list((0..n).map(|i| tree(g, e, ob, off + i * z)).collect()); }
     let a = g.adt(ty).filter(|a| a.kind == 3);
     let is = a.map_or(NONE, |a| if a.nvariants == 1 { a.variants } else { variant(g, ty, ob, off).unwrap() });
@@ -533,7 +533,7 @@ fn inst1(g: &G, c: u32, args: Ty, h: u64, depth: usize) -> u32 {
     ACTIVE.with(|a| a.borrow_mut().push((c, args)));
     let _pop = Pop;
     let mut r = KInst { c, args, scalar: false, over: false, holds: 0, val: 0, obj: 0 };
-    if let (true, Tk::Val(ty, _, _)) = (c == CPAR, g.tys[args as usize]) { if !(t::BOOL..t::STR).contains(&ty) && !(g.is_cenum(ty) && g.layout(ty).kind != 0) {
+    if let (true, Tk::Val(ty, _, _)) = (c == CPAR, g.tys[args as usize]) { if !(t::BOOL..t::STR).contains(&ty) && !(mods(ty) == 0 && g.is_cenum(ty) && g.layout(ty).kind != 0) {
         let g: &'static G = unsafe { &*(g as *const G) };
         let mut fx = evaluator(g);
         fx.whole_tree(ty, args);

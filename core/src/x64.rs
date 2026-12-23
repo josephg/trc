@@ -342,6 +342,7 @@ impl Emit for Cg<X64> {
     }
     #[inline]
     fn mov(&mut self, d: u32, s: u32) { if d != s { if (d | s) > 31 { return self.vmov(d, s); } self.rr(W, 0x89, s, d); } }
+    fn or(&mut self, d: u32, s: u32) { self.rr(W, 0x09, s, d); }
     /// Leaves the flags alone.
     fn addi(&mut self, d: u32, n: u32, v: i64) { if v == 0 { return self.mov(d, n); } if v as i32 as i64 != v { fail(0, "offset too large"); } self.rm(W, LEA, d, n, v as i32); }
     fn mem(&mut self, store: bool, k: u8, r: u32, n: u32, off: i32) {

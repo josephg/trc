@@ -3253,9 +3253,9 @@ impl<'g> Fx<'g> {
             k::LP | k::LB | k::LC | k::NTO => q += (t >> 6) + 1,
             k::MACID => q += (self.peek(2) >> 6) + 3,
             k::LIFE => q = self.stmt_end(q + 2),
-            k::IDENT | k::KW | k::LT | k::SHL => {
+            k::IDENT | k::KW | k::LT | k::SHL | k::PATH => {
                 if t & 63 == k::KW && matches!(t >> 6, s::IF | s::MATCH | s::UNSAFE | s::LOOP | s::CONST) { q = self.stmt_end(q); } else {
-                    q = if t == k::LT || t == k::SHL { self.g.skip_angles(q) } else { q + 1 };
+                    q = if t == k::LT || t == k::SHL { self.g.skip_angles(q) } else { q + (t != k::PATH) as u32 };
                     let q0 = q;
                     while self.g.tok(q) == k::PATH { if matches!(self.g.tok(q + 1), k::LT | k::SHL) { q = self.g.skip_angles(q + 1); } else { q += 2; } }
                     let u = self.g.tok(q);
@@ -3429,7 +3429,7 @@ impl<'g> Fx<'g> {
         let from = if self.macs { self.range_in() } else { vec![] };
         let (end0, end) = (end, from.last().map_or(end, |x| x.1));
         let mut lo = None;
-        if !matches!(self.t(), k::DOT2 | k::DOT2EQ) { let i = self.binary(1, t::USIZE, ND);
+        if !matches!(self.t(), k::DOT2 | k::DOT2EQ) { let w = if self.t() & 63 == k::LP && self.has_comma(self.p + 1, self.p + (self.t() >> 6)) { NONE } else { t::USIZE }; let i = self.binary(1, w, ND);
             if self.on() && !self.prim(i.ty()) && self.sh(i.ty()) != t::NEVER {
                 let i = self.rv(i);
                 self.hzv(e.v(), t0);
@@ -3456,8 +3456,8 @@ impl<'g> Fx<'g> {
             let base = self.addr(p, off);
             let mut h = hi.unwrap_or(ln);
             self.st = lb;
-            if incl { let one = self.imm(1); h = self.bin(op::ADD, t::USIZE, h, one); }
-            if hi.is_some() { self.chk(op::CHKLE, h, ln, pn::END); }
+            if hi.is_some() { self.chk(if incl { op::CHKIDX } else { op::CHKLE }, h, ln, pn::END); }
+            if incl { let one = self.imm(1); h = self.bin(op::WADD, t::USIZE, h, one); }
             let mut v = (base, h);
             if let Some(l) = lo { self.chk(op::CHKLE, l, h, if hi.is_some() { pn::ORDER } else { pn::START }); v.1 = self.bin(op::WSUB, t::USIZE, h, l); v.0 = self.e2(op::ELEM, el, base, l); }
             let e = E::new(self.mkslice(el), F(v.0, v.1)); self.begin(e); e
@@ -4576,6 +4576,8 @@ impl<'g> Fx<'g> {
     }
     /// The integer type of a kind.
     fn kty(k: u8) -> Ty { (if k & 4 != 0 { t::I8 } else { t::U8 }) + (k & 3) as u32 }
+    /// The scalar of kind `k` that tells the variant.
+    fn tag_at(&mut self, k: u8, p: Ref, o: u32) -> Ref { let r = self.load(Self::kty(k), p, o); if k & BOTHW == 0 { return r; } let x = self.load(Self::kty(k), p, o + 8); self.bin(op::OR, Self::kty(k), r, x) }
     /// Is the enum of type `ty` at `p` + `o` of variant `x`?
     pub(super) fn has(&mut self, ty: Ty, p: Ref, o: u32, x: u32) -> Ref {
         let t = self.norm(ty, false);
@@ -4587,7 +4589,7 @@ impl<'g> Fx<'g> {
         let is = self.g.is_variant(t, x);
         let (Is::In(at, k, v, n) | Is::Out(at, k, v, n)) = is else { return self.imm((is == Is::Always) as i64) };
         let tt = Self::kty(k);
-        let r = c.map_or_else(|| self.load(tt, p, o + at), |c| c.0);
+        let r = c.map_or_else(|| self.tag_at(k, p, o + at), |c| c.0);
         let (yes, v) = (matches!(is, Is::In(..)), self.imm(v));
         if n == 1 { return self.bin(if yes { op::EQ } else { op::NE }, tt, r, v); }
         let r = self.bin(op::WSUB, tt, r, v);
@@ -5167,7 +5169,7 @@ impl<'g> Fx<'g> {
             if a.nvariants == 2 && a.np != 0 || self.is_cenum(t) { return e; }
             let x = self.g.enc(t);
             if x.one != NONE { return e; }
-            (self.load(Self::kty(x.kind), p, o + x.off), Self::kty(x.kind), false)
+            (self.tag_at(x.kind, p, o + x.off), Self::kty(x.kind), false)
         } else if a.nvariants > 2 { let (r, tt) = self.disc_at(t, p, o); (r, tt, true) } else { return e };
         let l = self.newlocal(tt, 0); self.set(l, r);
         self.tagc = (p, o, mk(LOC, l), disc, t);
