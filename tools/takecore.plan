@@ -46,7 +46,10 @@ def ints(kind, names):
     have = {title(b[h:x]) for _, _, h, x in items(b)}; assert names <= have, (kind, names - have)
     return f'macro_rules! more_{kind} {{ ($SelfT:ident $ActualT:ident ${"Signed" if kind == "uint" else "Unsigned"}T:ident) => {{ impl $SelfT {{\n' + pick(b, lambda n, inner: n in names).replace(old('highest'), new('Self::BITS - 1 - self.leading_zeros()')).replace(old('lowest'), new('self.trailing_zeros()')) + '} }; }\n'
 def no128(t): return re.sub(r', [ui]128\b', '', re.sub(r'\n\w+!\([ui]128\b.*\);|\n\w+!\(.*=> [ui]128\);', '', t))
-TRY = 'Output Residual TryType from_output branch from_residual'
+# Folds are those that the traits have: no program can tell but by the time, and with us not by that either.
+FOLDS = '\ntry_fold? try_rfold? fold? rfold? impl_fold_via_try_fold!?\n' + ITER
+ADAPT = FMT + FOLDS + '\nis_empty?\nuse crate::fmt?\nuse crate::iter::InPlaceIterable?\nuse crate::iter::adapters::SourceIter?\nuse crate::iter::{?\nuse crate::iter::FusedIterator?\nuse crate::num::NonZero?\nuse crate::ops::?\nimpl InPlaceIterable for?\nimpl SourceIter for?\nimpl TrustedFused for?\n'
+UNSIZE = '\nimpl<T: ?Sized> DerefPure for?\nimpl DerefPure for?\n'
 PLAN = [
     ('', MACROS),
     ('unicode', '#![allow(non_snake_case)]\n' + file('unicode/mod.rs', 'unicode_data') + write('unicode_data', file('unicode/unicode_data.rs'))),
@@ -61,7 +64,7 @@ PLAN = [
         file('str/mod.rs', INTERNAL + '''
             use iter::{EscapeDebug
             use crate::char::
-            slice_error_fail_ct lossy as_ascii as_ascii_unchecked escape_debug escape_default escape_unicode len as_bytes substr_range as_str copy_from_str eq_ignore_case_unnormalized
+            slice_error_fail_ct lossy as_ascii as_ascii_unchecked escape_debug escape_default escape_unicode len as_bytes as_str copy_from_str eq_ignore_case_unnormalized
             impl_fn_for_zst!
             impl !crate::error::Error for''', change=[('; it is inside {ch:?} (bytes {range:?} of string)', '', 2), ('use crate::{ascii, mem};', 'use crate::mem;', 1), ('crate::intrinsics::const_eval_select((s, begin, end), slice_error_fail_ct, slice_error_fail_rt)', 'slice_error_fail_rt(s, begin, end)', 1)])
         + write('count', ('', file('str/count.rs')))
@@ -83,10 +86,9 @@ PLAN = [
             impl PartialEq for str
             impl Eq for str
             impl PartialOrd for str
-            impl SliceIndex<str> for ops::Range<
-            impl SliceIndex<str> for range::RangeFrom
-            impl SliceIndex<str> for range::RangeInclusive
-            impl SliceIndex<str> for range::RangeToInclusive''', change=[('use crate::{ops, range};', 'use crate::{ops, ops as range};', 1)])))
+            impl SliceIndex<str> for ops::Range<''', change=[('range: crate::range::Range<usize>', 'start: usize, end: usize', 1), ('    let crate::range::Range { start, end } = range;\n', '', 1), ('check_range(slice, self)', 'check_range(slice, self.start, self.end)', None)])
+            # As it is for the new range, instead of making one.
+            + between('str/traits.rs', 'unsafe impl SliceIndex<str> for range::Range<usize>', 'unsafe impl SliceIndex<str> for (').rpartition('}\n')[0].replace('range::Range<usize>', 'ops::Range<usize>').replace('check_range(slice, self)', 'check_range(slice, self.start, self.end)') + '}\n'))
         + write('validations', ('', file('str/validations.rs', INTERNAL + 'use crate::num::niche_types', change=[('NonAsciiCodePoint::new_unchecked(ch) }.as_inner()', 'ch }', 2)])))),
     ('num_', ('', file('num/error.rs', FMT + 'impl From<!> for TryFromIntError') + file('num/float_parse.rs', 'impl Error for ParseFloatError\nimpl ParseFloatError\nimpl FromStr for f16\nuse crate::error::Error\nuse crate::fmt', change=[('#[cfg(target_has_reliable_f16)]\nfrom_str_float_impl!(f16);\n', '', 1)]) + file('num/mod.rs', only='''can_not_overflow ASCII_CASE_MASK from_ascii_bytes_radix_panic from_str_int_impl
         from_str_int_impl!
@@ -100,6 +102,7 @@ PLAN = [
         impl<Idx
         use crate::hash
         use crate::marker::Destruct?'''))),
+    ('range', file('range.rs', FMT) + write('iter', ('', 'use crate::iter::{FusedIterator, Step};\n' + file('range/iter.rs', FMT + INTERNAL + ITER + 'use crate::iter::{\nunsafe_range_trusted_random_access_impl!\nunsafe_range_trusted_random_access_impl'))) + write('legacy', file('range/legacy.rs'))),
     # Integer methods that ours lacks; most of the others are ours, small and quick to compile.
     ('num_more', ('', 'use crate::intrinsics;\nmod imp { ' + write('overflow_panic', file('num/imp/overflow_panic.rs', change=[('pub(in crate::num)', 'pub(crate)', None)])) + '}\n'
         + ints('uint', '''BITS checked_sub_signed overflowing_sub_signed saturating_sub_signed wrapping_sub_signed strict_add strict_add_signed strict_sub strict_sub_signed strict_mul strict_div strict_div_euclid strict_rem
@@ -129,13 +132,8 @@ more_int! { i8 i8 u8 } more_int! { i16 i16 u16 } more_int! { i32 i32 u32 } more_
             ('use super::{IntErrorKind', 'use crate::num_::{IntErrorKind', 1), ('imp::int_log10::$Int(self)', 'self.get().ilog10()', 1), ('forward_ref_unop! { impl Neg, neg for NonZero<$Int>,\n         }', "impl<'a> Neg for &'a NonZero<$Int> { type Output = NonZero<$Int>; #[inline] fn neg(self) -> NonZero<$Int> { -*self } }", 1)]))),
     # Without what is of 16 and 128 bits, and of `cell` for now. With us a struct of one pointer is not passed as a pointer is, so a pointer goes to `formatter`.
     ('fmt', 'pub use crate::string::format;\n' + file('fmt/mod.rs', '''
-        use crate::cell::
         use crate::char::EscapeDebugExtArgs
         use macros::Debug
-        impl Debug for Cell
-        impl Debug for RefCell
-        impl Debug for Ref
-        impl Debug for RefMut
         impl Debug for SyncUnsafeCell
         maybe_tuple_doc nofloat num_buffer builders float num rt macros''', change=[(between('fmt/mod.rs', '        trait SpecWriteFmt {', '    }\n}\nimpl<W: Write + ?Sized> Write for &mut W'), '        let mut s = self; write(&mut s, args)\n', 1), ('        maybe_tuple_doc! {\n            $($name)+ @\n', '        keep! {\n', 1), ('if core::intrinsics::is_val_statically_known(s.is_some()) { s } else { None }', 's', 1), ('<<T as core::ptr::Pointee>::Metadata as core::unit::IsUnit>::IS_UNIT', 'size_of::<*const T>() == size_of::<usize>()', 1), ('&core::ptr::metadata(ptr)', 'unsafe { &(&raw const ptr).cast::<usize>().add(1).read() }', 1), ('''            let remaining = match iter.advance_by(usize::from(max_char_count)) {
                 Ok(()) => 0,
@@ -143,7 +141,7 @@ more_int! { i8 i8 u8 } more_int! { i16 i16 u16 } more_int! { i32 i32 u32 } more_
             };
 ''', '''            let mut remaining = usize::from(max_char_count);
             while remaining > 0 && iter.next().is_some() { remaining -= 1; }
-''', 1), ('pub trait Display: ?Sized {', '#[lang = "Display"] pub trait Display: ?Sized {', 1), ('pub trait LowerHex: ?Sized {', '#[lang = "LowerHex"] pub trait LowerHex: ?Sized {', 1), ('pub trait UpperHex: ?Sized {', '#[lang = "UpperHex"] pub trait UpperHex: ?Sized {', 1), ('pub trait Octal: ?Sized {', '#[lang = "Octal"] pub trait Octal: ?Sized {', 1), ('pub trait Binary: ?Sized {', '#[lang = "Binary"] pub trait Binary: ?Sized {', 1), ('pub trait LowerExp: ?Sized {', '#[lang = "LowerExp"] pub trait LowerExp: ?Sized {', 1), ('pub trait UpperExp: ?Sized {', '#[lang = "UpperExp"] pub trait UpperExp: ?Sized {', 1), ('pub trait Pointer: ?Sized {', '#[lang = "Pointer"] pub trait Pointer: ?Sized {', 1), ('pub struct Formatter<', '#[lang = "Formatter"] pub struct Formatter<', 1), ('pub struct Error;', '#[lang = "format_error"] pub struct Error;', 1), ('pub trait Debug: ?Sized {', '#[lang = "Debug"] pub trait Debug: ?Sized {', 1)]) + 'use crate::{cell::{Cell, UnsafeCell}, char::EscapeDebugExtArgs};\nimpl<T: Copy + Debug> Debug for Cell<T> { fn fmt(&self, f: &mut Formatter<\'_>) -> Result { f.debug_struct("Cell").field("value", &self.get()).finish() } }\n'
+''', 1), ('pub trait Display: ?Sized {', '#[lang = "Display"] pub trait Display: ?Sized {', 1), ('pub trait LowerHex: ?Sized {', '#[lang = "LowerHex"] pub trait LowerHex: ?Sized {', 1), ('pub trait UpperHex: ?Sized {', '#[lang = "UpperHex"] pub trait UpperHex: ?Sized {', 1), ('pub trait Octal: ?Sized {', '#[lang = "Octal"] pub trait Octal: ?Sized {', 1), ('pub trait Binary: ?Sized {', '#[lang = "Binary"] pub trait Binary: ?Sized {', 1), ('pub trait LowerExp: ?Sized {', '#[lang = "LowerExp"] pub trait LowerExp: ?Sized {', 1), ('pub trait UpperExp: ?Sized {', '#[lang = "UpperExp"] pub trait UpperExp: ?Sized {', 1), ('pub trait Pointer: ?Sized {', '#[lang = "Pointer"] pub trait Pointer: ?Sized {', 1), ('pub struct Formatter<', '#[lang = "Formatter"] pub struct Formatter<', 1), ('pub struct Error;', '#[lang = "format_error"] pub struct Error;', 1), ('pub trait Debug: ?Sized {', '#[lang = "Debug"] pub trait Debug: ?Sized {', 1)]) + 'use crate::char::EscapeDebugExtArgs;\n'
         + write('builders', ('', file('fmt/builders.rs'))) + write('float', ('', file('fmt/float.rs', 'impl Debug for f16\nimpl Display for f16\nimpl LowerExp for f16\nimpl UpperExp for f16\nimpl Debug for f128')))
         + write('num', ('', file('fmt/num.rs'))) + write('num_buffer', ('', file('fmt/num_buffer.rs'))) + write('rt', file('fmt/rt.rs', change=[('formatter: unsafe fn(NonNull<()>, &mut', 'formatter: unsafe fn(*mut (), &mut', 1), ('formatter(value, f)', 'formatter(value.as_ptr(), f)', 1)]))),
     ('imp_', ('pub(crate) ', 'pub(crate) use self::traits::{Float, FloatExt, Int, CastInto};\n' + write('fmt', file('num/imp/fmt.rs')) + write('bignum', file('num/imp/bignum.rs', 'tests', change=[('        impl crate::clone::UseCloned for $name {}\n', '', 1)])) + write('diy_float', file('num/imp/diy_float.rs')) + write('traits', file('num/imp/traits.rs', 'impl Float for f16\nimpl FloatExt for f16'))
@@ -152,6 +150,48 @@ more_int! { i8 i8 u8 } more_int! { i16 i16 u16 } more_int! { i32 i32 u32 } more_
         + write('dec2flt', file('num/imp/dec2flt/mod.rs', 'common decimal decimal_seq fpu lemire parse slow table\nimpl Lemire for f16') + write('common', file('num/imp/dec2flt/common.rs')) + write('decimal', file('num/imp/dec2flt/decimal.rs')) + write('decimal_seq', file('num/imp/dec2flt/decimal_seq.rs', change=[('(x_a >> 11) as _', '(x_a >> 11) as usize', 1)])) + write('fpu', file('num/imp/dec2flt/fpu.rs')) + write('lemire', file('num/imp/dec2flt/lemire.rs')) + write('parse', file('num/imp/dec2flt/parse.rs', change=[('offset_from(start) as _', 'offset_from(start) as usize', 1)])) + write('slow', file('num/imp/dec2flt/slow.rs')) + write('table', file('num/imp/dec2flt/table.rs'))))),
     ('ascii', file('ascii.rs', ITER + 'ascii_char') + write('ascii_char', ('', 'use crate::fmt;\n' + file('ascii/ascii_char.rs', 'use crate::{assert_unsafe_precondition', change=[('= *b"0123456789abcdef".as_ascii().unwrap()', '= unsafe { transmute(*b"0123456789abcdef") }', 1)])))),
     ('escape', ('pub(crate) ', file('escape.rs', ITER, change=[('= *b"0123456789abcdef".as_ascii().unwrap()', '= unsafe { crate::mem::transmute(*b"0123456789abcdef") }', 1)]))),
+    ('drop_guard', file('mem/drop_guard.rs')),
+    ('borrow', 'pub use crate::borrow_alloc::{Cow, ToOwned};\n' + file('borrow.rs')),
+    ('option_', ('', 'use crate::option::Option;\nuse crate::{iter::FusedIterator, marker::Destruct, ops::{self, ControlFlow, Deref, DerefMut, Residual, Try}, hint, mem, slice};\n' + file('option.rs', '''
+        use crate::
+        is_some is_some_and is_none is_none_or as_ref as_mut as_pin_ref as_pin_mut expect unwrap unwrap_or unwrap_or_else unwrap_or_default unwrap_unchecked map map_or map_or_else ok_or ok_or_else and and_then filter or or_else insert get_or_insert_with take replace into_flat_iter len
+        impl<T, const N: usize> [Option<T>; N]
+        impl<T> Option<&T>
+        unwrap_failed expect_failed
+        impl Clone for Option
+        impl crate::clone::UseCloned for
+        impl TrivialClone for
+        impl TrustedLen for
+        impl Default for Option
+        impl<T> From<T> for Option
+        impl crate::marker::StructuralPartialEq for
+        impl PartialEq for Option
+        impl PartialOrd for Option
+        impl Ord for Option
+        impl<T, V: FromIterator<T>> FromIterator
+        Option OptionFlatten*''', change=[(between('option.rs', '        unsafe {\n            slice::from_raw_parts(', '    }\n    #[inline]\n    pub const fn as_mut_slice'), '        match self { Some(x) => slice::from_ref(x), None => &[] }\n', 1),
+            (between('option.rs', '        unsafe {\n            slice::from_raw_parts_mut(', '    }\n    #[inline]\n    pub const fn expect'), '        match self { Some(x) => slice::from_mut(x), None => &mut [] }\n', 1)]))),
+    ('result_', ('', 'use crate::result::Result;\nuse crate::{fmt, hint, iter::FusedIterator, marker::Destruct, ops::{self, ControlFlow, Deref, DerefMut}};\n' + file('result.rs', '''
+        use crate::
+        is_ok is_err ok err as_ref as_mut map map_or map_err and_then or_else unwrap_or unwrap_or_else unwrap_or_default unwrap expect unwrap_unchecked unwrap_err unwrap_failed
+        impl Clone for Result
+        impl crate::clone::UseCloned for
+        impl TrustedLen for
+        impl<T, E, V: FromIterator<T>> FromIterator
+        Result''', change=[('unwrap_failed(msg, t)', 'panic!("{}", msg)', 1)]))),
+    ('cell', 'use crate::ops;\n' + file('cell.rs', FMT + INTERNAL + UNSIZE + '''
+        use crate::marker::{
+        use crate::ops::{
+        use crate::pin::
+        use covariant_unsafe_cell
+        impl CloneFromCell for
+        impl<T: CloneFromCell> Cell<T>
+        CloneFromCell
+        use crate::range
+        use crate::fmt::{
+        covariant_unsafe_cell assert_coerce_unsized''') + 'use crate::{fmt::{self, Debug, Display}, marker::{Destruct, PhantomData, Unsize}, ops::{CoerceUnsized, Deref, DerefMut, DispatchFromDyn}, pin::PinSafePointer};\n'
+        + write('once', ('', file('cell/once.rs', FMT))) + write('lazy', ('', file('cell/lazy.rs', FMT)))),
+    ('iter_more', ('', 'use crate::{fmt, iter::FusedIterator, marker, mem::MaybeUninit, num::NonZero};\n' + ''.join(file(f'iter/sources/{n}.rs', ADAPT + d) for n, d in (('empty', 'use crate::{fmt, marker}'), ('from_fn', ''), ('once', ''), ('once_with', ''), ('repeat', ''), ('repeat_n', ''), ('repeat_with', ''), ('successors', ''))))),
     # Ours stay: iterators over all of a slice, and small methods whose bodies are compiled again for each type.
     ('slice',
         'pub use crate::slice_::{Iter, IterMut, from_mut, from_raw_parts, from_raw_parts_mut, from_ref};\n' + file('slice/mod.rs', FMT + INTERNAL + '''
@@ -162,19 +202,16 @@ more_int! { i8 i8 u8 } more_int! { i16 i16 u16 } more_int! { i32 i32 u32 } more_
             use ascii::
             use iter::{Iter, IterMut}
             use raw::
-            memchr sort ascii cmp index iter raw rotate specialize
+            memchr ascii cmp index iter raw rotate specialize
             len is_empty as_ptr as_mut_ptr first last iter iter_mut swap reverse contains fill
-            partial_sort_unstable partial_sort_unstable_by partial_sort_unstable_by_key
             as_simd as_simd_mut align_to_uninit_mut CloneFromSpec
-            split_off split_off_mut split_off_first split_off_first_mut split_off_last split_off_last_mut split_point_of Direction subslice_range
             impl<T> CloneFromSpec
             impl [f32]
-            impl [f64]
-            impl GetDisjointMutIndex for range::''', change=[('self.spec_clone_from(src);', 'let mut i = 0; while i < src.len() { self[i].clone_from(&src[i]); i += 1; }', 1), ('crate::ptr::align_offset(ptr, align_of::<U>())', 'ptr.align_offset(align_of::<U>())', None),
+            impl [f64]''', change=[('self.spec_clone_from(src);', 'let mut i = 0; while i < src.len() { self[i].clone_from(&src[i]); i += 1; }', 1), ('crate::ptr::align_offset(ptr, align_of::<U>())', 'ptr.align_offset(align_of::<U>())', None),
             # Unstable: the method of another trait goes first.
 ('    #[inline]\n    pub const fn as_slice(&self) -> &[T] {\n        self\n    }\n', '', 1), ('    #[inline]\n    pub const fn as_mut_slice(&mut self) -> &mut [T] {\n        self\n    }\n', '', 1)])
-        + 'use crate::{fmt, hint, ops as range, ptr, slice};\n'
-        + write('index', ('pub(crate) ', 'use crate::slice_::slice_get_unchecked;\n' + file('slice/index.rs', INTERNAL + 'use crate::intrinsics::slice_get_unchecked\nuse crate::marker::Destruct\nimpl<T> SliceIndex<[T]> for range::\nimpl<T> SliceIndex<[T]> for ops::IndexRange', change=[('use crate::{ops, range};', 'use crate::ops;', 1), ('crate::intrinsics::offset(ptr, offset)', 'ptr.add(offset)', 2), ('crate::intrinsics::aggregate_raw_ptr(ptr, len)', 'ptr.cast_slice(len)', 2)])))
+        + 'use crate::{fmt, hint, ptr, range, slice};\n'
+        + write('index', ('pub(crate) ', 'use crate::slice_::slice_get_unchecked;\n' + file('slice/index.rs', INTERNAL + 'use crate::intrinsics::slice_get_unchecked\nuse crate::marker::Destruct\nimpl<T> SliceIndex<[T]> for ops::IndexRange', change=[('crate::intrinsics::offset(ptr, offset)', 'ptr.add(offset)', 2), ('crate::intrinsics::aggregate_raw_ptr(ptr, len)', 'ptr.cast_slice(len)', 2)])))
         + write('rotate', ('', file('slice/rotate.rs')))
         + write('sort', ('pub ', write('select', file('slice/sort/select.rs')) + write('shared', file('slice/sort/shared/mod.rs') + write('pivot', file('slice/sort/shared/pivot.rs')) + write('smallsort', file('slice/sort/shared/smallsort.rs')))
             + write('stable', file('slice/sort/stable/mod.rs') + ''.join(write(m, file(f'slice/sort/stable/{m}.rs')) for m in ('drift', 'merge', 'quicksort')))
@@ -202,11 +239,9 @@ more_int! { i8 i8 u8 } more_int! { i16 i16 u16 } more_int! { i32 i32 u32 } more_
     ('byte_str', ('pub(crate) ', file('byte_str/mod.rs', 'impl fmt::Display for', only='ByteStr from_bytes fmt\nimpl fmt::Debug for ByteStr\nimpl ByteStr\nuse crate::fmt', change=[('for chunk in self.', 'for chunk in self.0.', 1), ('{self, Alignment}', '{self}', 1), ('write!(f, "{}", chunk.invalid().escape_ascii())?;', 'for c in chunk.invalid() { write!(f, "{}", c.escape_ascii())?; }', 1)]))),
     ('c_str_', 'use crate::iter::Iterator;\n' + file('ffi/c_str.rs', FMT + INTERNAL + '''
         use crate::num::niche_types
-        impl ops::Index<range::
-        as_c_str display Display*''', change=[('fmt, ops, range, slice', 'fmt, ops, slice', 1), ('UsizeNoHighBitMinusOne::new(len).unwrap()', 'len', 1), ('len.as_inner()', 'len', 1), ('.as_inner()', '', 1), ('-> UsizeNoHighBitMinusOne', '-> usize', 2),
+        as_c_str display Display*''', change=[('UsizeNoHighBitMinusOne::new(len).unwrap()', 'len', 1), ('len.as_inner()', 'len', 1), ('.as_inner()', '', 1), ('-> UsizeNoHighBitMinusOne', '-> usize', 2),
             ('c""', 'unsafe { CStr::from_bytes_with_nul_unchecked(b"\\0") }', 1)])),
-    ('try_', ('', 'use crate::{ops, convert};\n' + file('ops/try_trait.rs', 'use crate::ops::ControlFlow\nwrap_mut_1 wrap_mut_2', change=[('pub trait FromResidual', '#[lang = "FromResidual"]\npub trait FromResidual', 1)]) + 'pub use self::flow::ControlFlow;\n' + write('flow', ('', file('ops/control_flow.rs', change=[('pub enum ControlFlow', '#[lang = "ControlFlow"]\npub enum ControlFlow', 1)])))
-        + file('option.rs', 'impl<T> ops::FromResidual<ops::Yeet', only=TRY) + file('result.rs', 'impl<T, E, F: From<E>> ops::FromResidual<ops::Yeet', only=TRY))),
+    ('try_', ('', 'use crate::{ops, convert};\n' + file('ops/try_trait.rs', 'use crate::ops::ControlFlow\nwrap_mut_1 wrap_mut_2', change=[('pub trait FromResidual', '#[lang = "FromResidual"]\npub trait FromResidual', 1)]) + 'pub use self::flow::ControlFlow;\n' + write('flow', ('', file('ops/control_flow.rs', change=[('pub enum ControlFlow', '#[lang = "ControlFlow"]\npub enum ControlFlow', 1)]))))),
     # `pin!` as it was before `super let`.
     ('pin_', '#[macro_export] macro_rules! __pin { ($value:expr $(,)?) => { $crate::pin::Pin::<&mut _> { __pointer: &mut { $value } } }; }\n' + file('pin.rs', FMT + '''
         unsafe_pinned

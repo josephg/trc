@@ -422,7 +422,7 @@ impl Fx<'_> {
         self.bound_list(t::NEVER, &mut l);
         if std::mem::replace(&mut self.relaxes, relaxes) { fail(start, "`?Trait` is not permitted in trait object types"); }
         (self.binds, self.sized) = (binds, sized);
-        if near { let mut q = start; while q < self.p { match g.tok(q) & 63 { k::LP | k::LB => q += g.tok(q) >> 6, k::LT | k::SHL => { q = g.skip_angles(q); continue; } _ => if g.tok(q) == k::PLUS { fail(start, "ambiguous `+` in a type"); } } q += 1; } }
+        if near { let mut q = start; while q < self.p { match g.tok(q) & 63 { k::LP | k::LB | k::NTO => q += g.tok(q) >> 6, k::LT | k::SHL => { q = g.skip_angles(q); continue; } _ => if g.tok(q) == k::PLUS { fail(start, "ambiguous `+` in a type"); } } q += 1; } }
         let mut autos: Vec<u32> = l.iter().filter(|b| g.is_auto(b.tr)).map(|b| b.tr).collect();
         autos.sort_unstable(); autos.dedup();
         let mut own = l.iter().filter(|b| b.tr & BIND == 0 && !g.is_auto(b.tr));

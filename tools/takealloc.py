@@ -94,10 +94,10 @@ macro_rules! zeroed { ($($t:ty)*) => { $(impl SpecFromElem for $t {
 zeroed! { i8 i16 i32 i64 i128 isize u8 u16 u32 u64 u128 usize }
 '''
     if f=='into_iter':
+        t=sub(t,'-> VecDeque<T, A>','-> crate::vec_deque::VecDeque<T, A>'); t=sub(t,' VecDeque::from',' crate::vec_deque::VecDeque::from'); t=sub(t,'this.ptr.offset_from_unsigned(this.buf)','(this.ptr.as_ptr() as *const T).offset_from_unsigned(this.buf.as_ptr())')
         i=t.index('macro non_null'); j=t.index('pub struct IntoIter'); t=t[:i]+t[j:]
         t=re.sub(r'non_null!\((\w+(?:\.\w+)*), T\)',r'\1',t)
         t=t.replace('impl<T: UnwindSafe, A: Allocator + UnwindSafe> UnwindSafe for IntoIter<T, A> {}\n','')
-        t=item(t,'    #[inline]\n    pub(crate) fn into_vecdeque')
         for n in ('advance_by','next_chunk<','next_chunk_back<','advance_back_by','try_fold<'): t=item(t,re.search(r'    #\[inline\]\n    fn '+n,t)[0])
         t=item(t,'    unsafe fn __iterator_get_unchecked'); t=t[:t.index('#[unsafe(rustc_allow')]+t[t.index('impl<T: Clone, A: Allocator + Clone> Clone for IntoIter'):t.index('unsafe impl<T, A: Allocator> InPlaceIterable')]
         t=t.replace('unsafe impl<T, A: Allocator> TrustedFused for IntoIter<T, A> {}\n','')
@@ -131,20 +131,15 @@ pub fn from_array<T, const N: usize>(a: [T; N]) -> Vec<T> { let mut v = Vec::wit
 c=rd('collections/mod.rs'); c=c[c.index('#[derive(Clone, PartialEq, Eq, Debug)]'):c.index('trait SpecExtend<I')]; c=re.sub(r'#\[cfg\(test\)\]\npub use .*\n','',c); c=c.replace('#[cfg(not(test))]\n','')
 c=re.sub(r'^impl Display for','impl fmt::Display for',c,flags=re.M); c=fin(c)
 rt=nouse(rd('collections/retain.rs'))
-c='use crate::{alloc::{Layout, LayoutError}, fmt};\n'+c+'pub(crate) mod retain {\n'+ind('use crate::{cmp, hint, mem, ptr};\n'+rt)+'}\n'
+c='''use crate::{alloc::{Layout, LayoutError}, fmt};
+pub use crate::{binary_heap, linked_list, vec_deque, binary_heap::BinaryHeap, btree::{map::BTreeMap, set::BTreeSet}, linked_list::LinkedList, vec_deque::VecDeque};
+pub mod btree_map { pub use crate::btree::map::*; }
+pub mod btree_set { pub use crate::btree::set::*; }
+'''+c+'pub(crate) mod retain {\n'+ind('use crate::{cmp, hint, mem, ptr};\n'+rt)+'}\n'
 # --- borrow
 b=nouse(rd('borrow.rs')); b=fin(b); b=re.sub(r'unsafe impl[^\n]*DerefPure for[^\n]*\{\}\n','',b)
-b='''use crate::{cmp::Ordering, fmt, hash::{Hash, Hasher}, ops::{Add, AddAssign, Deref}, string::String};
+b='''use crate::{borrow::{Borrow, BorrowMut}, cmp::Ordering, fmt, hash::{Hash, Hasher}, ops::{Add, AddAssign, Deref}, string::String};
 use Cow::*;
-pub trait Borrow<Borrowed: ?Sized> { fn borrow(&self) -> &Borrowed; }
-pub trait BorrowMut<Borrowed: ?Sized>: Borrow<Borrowed> { fn borrow_mut(&mut self) -> &mut Borrowed; }
-impl<T: ?Sized> Borrow<T> for T { fn borrow(&self) -> &T { self } }
-impl<T: ?Sized> BorrowMut<T> for T { fn borrow_mut(&mut self) -> &mut T { self } }
-impl<T: ?Sized> Borrow<T> for &T { fn borrow(&self) -> &T { &**self } }
-impl<T: ?Sized> Borrow<T> for &mut T { fn borrow(&self) -> &T { &**self } }
-impl<T: ?Sized> BorrowMut<T> for &mut T { fn borrow_mut(&mut self) -> &mut T { &mut **self } }
-impl<T, const N: usize> Borrow<[T]> for [T; N] { fn borrow(&self) -> &[T] { self } }
-impl<T, const N: usize> BorrowMut<[T]> for [T; N] { fn borrow_mut(&mut self) -> &mut [T] { self } }
 '''+b
 if not FMT: b=b.replace(' + ToOwned<Owned: fmt::Debug>',' + ToOwned')
 # --- slice
@@ -176,13 +171,13 @@ e=sub(e,'.try_fold(n, usize::checked_add)','.fold(Some(n), |n, x| n?.checked_add
 # --- boxed
 h=nouse(rd('boxed/convert.rs')); h=h[:h.index("impl<T: ?Sized + 'static, A: Allocator> Box<T, A>")]
 h='use crate::{alloc::{Allocator, StaticAllocator}, borrow::Cow, boxed::Box, pin::Pin, vec::Vec};\n'+fin(h)
-n=nouse(rd('boxed/iter.rs')); n=re.sub(r'(unsafe )?impl<[^\n]*(!Iterator|TrustedLen|AsyncIterator) for[^\n]*\{\}\n','',n); n=item(n,'impl<S: ?Sized + AsyncIterator'); n=re.sub(r'    fn (advance_by|advance_back_by|next_chunk|next_chunk_back)\b.*?\n    \}\n','',n,flags=re.S); n=re.sub(r'(    fn is_empty\(&self\)[^}]*\}\n)','',n)
+n=nouse(rd('boxed/iter.rs')); n=re.sub(r'(unsafe )?impl<[^\n]*(!Iterator|TrustedLen|AsyncIterator|AsVecIntoIter|UseCloned|Share|CloneFromCell|Error) for[^\n]*\{\}\n','',n); n=item(n,'impl<S: ?Sized + AsyncIterator'); n=re.sub(r'    fn (advance_by|advance_back_by|next_chunk|next_chunk_back)\b.*?\n    \}\n','',n,flags=re.S); n=re.sub(r'(    fn is_empty\(&self\)[^}]*\}\n)','',n)
 n='use crate::{alloc::{Allocator, Global}, borrow::Cow, boxed::Box, fmt, iter::FusedIterator, slice, string::String, vec::{self, Vec}};\n'+fin(n)
 fix=lambda s: re.sub(r'unsafe (impl<[^{]*?\bDrop\b)',r'\1',s)
 out='// `Vec`, `Cow` and their like, from library/alloc of Rust (Copyright (c) The Rust Project Contributors, MIT or Apache-2.0). Changed where our core has less, and what is called often calls less: nothing is inlined.\n'
 # A trait with bounds on more than `Self` makes the compiler look at the bounds of every item, see `well_formed`.
 s=sub(s,'trait SpecCloneIntoVec<T, A: Allocator> {\n    fn clone_into(&self, target: &mut Vec<T, A>);','trait SpecCloneIntoVec<T, A> {\n    fn clone_into(&self, target: &mut Vec<T, A>) where A: Allocator;')
-out+=mod('collections',c,'pub ')+mod('borrow',b,'pub ')+mod('raw_vec',fix(r),'pub(crate) ')+mod('vec',fix(v),'pub ')+mod('slice_alloc',s,'pub(crate) ')+mod('box_convert',h)+mod('box_iter',n,'pub(crate) ')+mod('string',fix(t),'pub ')+mod('str_alloc',e,'pub(crate) ')
+out+=mod('collections',c,'pub ')+mod('borrow_alloc',b,'pub(crate) ')+mod('raw_vec',fix(r),'pub(crate) ')+mod('vec',fix(v),'pub ')+mod('slice_alloc',s,'pub(crate) ')+mod('box_convert',h)+mod('box_iter',n,'pub(crate) ')+mod('string',fix(t),'pub ')+mod('str_alloc',e,'pub(crate) ')
 # --- maps, queues, heaps, Rc: whole modules with their own `use`
 def tree(d,name,vis,more={}):  # the module in directory or file `d`, with its submodules in place
     p=A+d; p=p if os.path.exists(p+'.rs') else p+'/mod'; s=rd(p[len(A):]+'.rs'); base=d
@@ -191,11 +186,21 @@ def tree(d,name,vis,more={}):  # the module in directory or file `d`, with its s
     for a,b in more.get(name,[]):
         if a.startswith('item:'): s=item(s,a[5:],b)
         else: s=sub(s,a,b)
-    s=re.sub(r'^(unsafe )?impl[^\n{]*\b(DerefPure|UnwindSafe|TrustedRandomAccess|TrustedRandomAccessNoCoerce) for[^{]*\{(\}\n|\n.*?^\}\n)','',s,flags=re.M|re.S)
+    s=re.sub(r'^(unsafe )?impl[^{;]*\b(DerefPure|UnwindSafe|RefUnwindSafe|TrustedRandomAccess|TrustedRandomAccessNoCoerce|InPlaceIterable|SourceIter|TrustedFused|AsyncIterator|AsVecIntoIter|UseCloned|Share|CloneFromCell|Error)\s+for\b[^{]*\{(\}\n|\n.*?^\}\n)','',s,flags=re.M|re.S)
     s=re.sub(r'^impl[^\n{]*\bError for[^\n]*\{\}\n|^use crate::error::Error;\n','',s,flags=re.M)
+    k=0
+    while (m:=re.compile(r'^impl[^\n{;]*\bExactSizeIterator\s+for\b',re.M).search(s,k)):
+        t=item(s[m.start():],'impl'); body=s[m.start():len(s)-len(t)]; b2=body
+        if 'fn is_empty' in body: b2=item(body,re.search(r'(    #\[inline\]\n)?    fn is_empty',body)[0])
+        s=s[:m.start()]+b2+t; k=m.start()+len(b2)
+    # What our `Iterator` does not have, and what needs `try` blocks of any type.
+    for n in LACK:
+        while (m:=re.search(r'(    #\[inline\]\n)?    (pub )?(unsafe )?fn '+n+r'\b',s)): s=item(s,m[0])
     return mod(name,s,vis)
-CH={}
+LACK=('try_map','advance_by','advance_back_by','next_chunk','next_chunk_back','__iterator_get_unchecked','try_rfold','rfold')
+CH={'arc': [('{self, Atomic}','{self, AtomicUsize}'), ('Atomic<usize>','AtomicUsize'), ('{CloneToUninit, Share, UseCloned}','CloneToUninit'), ('DerefMut, DerefPure, ','DerefMut, '), ('use crate::panic::{RefUnwindSafe, UnwindSafe};\n',''), ('use crate::ops::{Residual, Try};\n',''), ('use crate::cell::CloneFromCell;\n','')], 'rc': [('{Cell, CloneFromCell}','Cell'), ('{CloneToUninit, Share, UseCloned}','CloneToUninit'), ('DerefMut, DerefPure, ','DerefMut, '), ('use crate::panic::{RefUnwindSafe, UnwindSafe};\n',''), ('use crate::ops::{Residual, Try};\n','')], 'spec_extend': [('self.spec_extend(iterator.copied())','<Self as SpecExtend<T, Copied<I>>>::spec_extend(self, iterator.copied())')], 'linked_list': [('source_iter.is_empty()','(source_iter.len() == 0)'), ('use super::SpecExtend;\n','trait SpecExtend<I: IntoIterator> { fn spec_extend(&mut self, iter: I); }\n')], 'binary_heap': [('use crate::vec::AsVecIntoIter;\n',''), ('InPlaceIterable, SourceIter, TrustedFused, ','')], 'vec_deque': [('ByRefSized, ',''),('ByRefSized(&mut iter)','iter.by_ref()')], **{n: [(', TrustedRandomAccess, TrustedRandomAccessNoCoerce','')] for n in ('iter','iter_mut')}}
 coll='// `BTreeMap`, `VecDeque` and their like, from library/alloc of Rust (Copyright (c) The Rust Project Contributors, MIT or Apache-2.0), by tools/takealloc.py.\n'
-coll+=fix(comments(tree('collections/btree','btree','pub(crate) ',CH)))
+coll+=fix(comments(''.join(tree('collections/'+m,m,'pub ' if m!='btree' else 'pub(crate) ',CH) for m in ('btree','vec_deque','binary_heap','linked_list'))))
+coll+=fix(comments(tree('rcs/rc','rc','pub ',CH)+tree('rcs/arc','arc','pub(crate) ',CH)))
 open(os.path.dirname(os.path.abspath(__file__)) + '/../core/src/lib/coll.rs', 'w').write(coll)
 open(sys.argv[2] if len(sys.argv) > 2 else os.path.dirname(os.path.abspath(__file__)) + '/../core/src/lib/vec.rs', 'w').write(out)

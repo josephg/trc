@@ -83,6 +83,11 @@ pub mod boxed {
             Ok(unsafe { Box::from_raw_in(p.with_metadata_of(src), alloc) })
         }
     }
+    macro_rules! downcast { ($($t:ty),*) => { $( impl<A: Allocator> Box<$t, A> {
+        pub fn downcast<T: crate::any::Any>(self) -> Result<Box<T, A>, Self> { if self.is::<T>() { unsafe { Ok(Box::cast_unchecked(self)) } } else { Err(self) } }
+        pub unsafe fn downcast_unchecked<T: crate::any::Any>(self) -> Box<T, A> { unsafe { Box::cast_unchecked(self) } }
+    } )* } }
+    downcast! { dyn crate::any::Any, dyn crate::any::Any + Send, dyn crate::any::Any + Send + Sync }
     impl<T: ?Sized, A: Allocator> Deref for Box<T, A> { type Target = T; #[inline] fn deref(&self) -> &T { unsafe { &*(self.0.as_ptr() as *const T) } } }
     impl<T: ?Sized, A: Allocator> DerefMut for Box<T, A> { #[inline] fn deref_mut(&mut self) -> &mut T { unsafe { &mut *self.0.as_ptr() } } }
     impl<T: ?Sized, A: Allocator> LegacyReceiver for Box<T, A> {}

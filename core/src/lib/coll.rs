@@ -5697,3 +5697,7171 @@ pub(crate) mod btree {
         }
     }
 }
+pub mod vec_deque {
+
+    use crate::clone::TrivialClone;
+    use crate::cmp::{self, Ordering};
+    use crate::hash::{Hash, Hasher};
+    use crate::iter::{repeat_n, repeat_with};
+    use crate::mem;
+    use crate::mem::{ManuallyDrop, SizedTypeProperties};
+    use crate::ops::{Index, IndexMut, Range, RangeBounds};
+    use crate::{fmt, ptr, slice};
+    use crate::alloc::{Allocator, AllocatorNightly, Global};
+    use crate::collections::retain::retain_raw;
+    use crate::collections::{TryReserveError, TryReserveErrorKind};
+    use crate::raw_vec::RawVec;
+    use crate::vec::Vec;
+    #[macro_use]
+    mod macros {
+        macro_rules! __impl_slice_eq1 {
+            ([$($vars:tt)*] $lhs:ty, $rhs:ty, $($constraints:tt)*) => {
+                impl<T, U, A: Allocator, $($vars)*> PartialEq<$rhs> for $lhs
+                where
+                    T: PartialEq<U>,
+                    $($constraints)*
+                {
+                    fn eq(&self, other: &$rhs) -> bool {
+                        if self.len() != other.len() {
+                            return false;
+                        }
+                        let (sa, sb) = self.as_slices();
+                        let (oa, ob) = other[..].split_at(sa.len());
+                        sa == oa && sb == ob
+                    }
+                }
+            }
+        }
+    }
+    pub use self::drain::Drain;
+    mod drain {
+        use crate::iter::FusedIterator;
+        use crate::marker::PhantomData;
+        use crate::mem::{self, SizedTypeProperties};
+        use crate::ptr::NonNull;
+        use crate::{fmt, ptr};
+        use super::VecDeque;
+        use super::index::WrappedIndex;
+        use crate::alloc::{Allocator, Global};
+        pub struct Drain<
+            'a,
+            T: 'a,
+        A: Allocator = Global,
+        > {
+            pub(super) deque: NonNull<VecDeque<T, A>>,
+            pub(super) drain_len: usize,
+            pub(super) idx: usize,
+            pub(super) tail_len: usize,
+            pub(super) remaining: usize,
+            _marker: PhantomData<&'a T>,
+        }
+        impl<'a, T, A: Allocator> Drain<'a, T, A> {
+            pub(super) unsafe fn new(
+                deque: &'a mut VecDeque<T, A>,
+                drain_start: usize,
+                drain_len: usize,
+            ) -> Self {
+                let orig_len = mem::replace(&mut deque.len, drain_start);
+                let tail_len = orig_len - drain_start - drain_len;
+                Drain {
+                    deque: NonNull::from(deque),
+                    drain_len,
+                    idx: drain_start,
+                    tail_len,
+                    remaining: drain_len,
+                    _marker: PhantomData,
+                }
+            }
+            pub(super) unsafe fn as_slices(&self) -> (*mut [T], *mut [T]) {
+                unsafe {
+                    let deque = self.deque.as_ref();
+                    let logical_remaining_range = self.idx..self.idx + self.remaining;
+                    let (a_range, b_range) =
+                        deque.slice_ranges(logical_remaining_range.clone(), logical_remaining_range.end);
+                    (deque.buffer_range(a_range), deque.buffer_range(b_range))
+                }
+            }
+            #[inline]
+            pub fn allocator(&self) -> &A {
+                unsafe { self.deque.as_ref().allocator() }
+            }
+        }
+        impl<T: fmt::Debug, A: Allocator> fmt::Debug for Drain<'_, T, A> {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.debug_tuple("Drain")
+                    .field(&self.drain_len)
+                    .field(&self.idx)
+                    .field(&self.tail_len)
+                    .field(&self.remaining)
+                    .finish()
+            }
+        }
+        unsafe impl<T: Sync, A: Allocator + Sync> Sync for Drain<'_, T, A> {}
+        unsafe impl<T: Send, A: Allocator + Send> Send for Drain<'_, T, A> {}
+        impl<T, A: Allocator> Drop for Drain<'_, T, A> {
+            fn drop(&mut self) {
+                struct DropGuard<'r, 'a, T, A: Allocator>(&'r mut Drain<'a, T, A>);
+                let guard = DropGuard(self);
+                if mem::needs_drop::<T>() && guard.0.remaining != 0 {
+                    let (front, back) = unsafe { guard.0.as_slices() };
+                    guard.0.idx += front.len();
+                    guard.0.remaining -= front.len();
+                    unsafe { ptr::drop_in_place(front) };
+                    guard.0.remaining = 0;
+                    unsafe { ptr::drop_in_place(back) };
+                }
+                impl<'r, 'a, T, A: Allocator> Drop for DropGuard<'r, 'a, T, A> {
+                    #[inline]
+                    fn drop(&mut self) {
+                        if mem::needs_drop::<T>() && self.0.remaining != 0 {
+                            unsafe {
+                                let (front, back) = self.0.as_slices();
+                                ptr::drop_in_place(front);
+                                ptr::drop_in_place(back);
+                            }
+                        }
+                        let source_deque = unsafe { self.0.deque.as_mut() };
+                        let drain_len = self.0.drain_len;
+                        let head_len = source_deque.len;
+                        let tail_len = self.0.tail_len;
+                        let new_len = head_len + tail_len;
+                        if T::IS_ZST {
+                            source_deque.len = new_len;
+                            return;
+                        }
+                        if head_len != 0 && tail_len != 0 {
+                            join_head_and_tail_wrapping(source_deque, drain_len, head_len, tail_len);
+                            #[cold]
+                            fn join_head_and_tail_wrapping<T, A: Allocator>(
+                                source_deque: &mut VecDeque<T, A>,
+                                drain_len: usize,
+                                head_len: usize,
+                                tail_len: usize,
+                            ) {
+                                let (src, dst, len);
+                                if head_len < tail_len {
+                                    src = source_deque.head;
+                                    dst = source_deque.to_wrapped_index(drain_len);
+                                    len = head_len;
+                                } else {
+                                    src = source_deque.to_wrapped_index(head_len + drain_len);
+                                    dst = source_deque.to_wrapped_index(head_len);
+                                    len = tail_len;
+                                };
+                                unsafe {
+                                    source_deque.wrap_copy(src, dst, len);
+                                }
+                            }
+                        }
+                        if new_len == 0 {
+                            source_deque.head = WrappedIndex::zero();
+                        } else if head_len < tail_len {
+                            source_deque.head = source_deque.to_wrapped_index(drain_len);
+                        }
+                        source_deque.len = new_len;
+                    }
+                }
+            }
+        }
+        impl<T, A: Allocator> Iterator for Drain<'_, T, A> {
+            type Item = T;
+            #[inline]
+            fn next(&mut self) -> Option<T> {
+                if self.remaining == 0 {
+                    return None;
+                }
+                let wrapped_idx = unsafe { self.deque.as_ref().to_wrapped_index(self.idx) };
+                self.idx += 1;
+                self.remaining -= 1;
+                Some(unsafe { self.deque.as_mut().buffer_read(wrapped_idx) })
+            }
+            #[inline]
+            fn size_hint(&self) -> (usize, Option<usize>) {
+                let len = self.remaining;
+                (len, Some(len))
+            }
+        }
+        impl<T, A: Allocator> DoubleEndedIterator for Drain<'_, T, A> {
+            #[inline]
+            fn next_back(&mut self) -> Option<T> {
+                if self.remaining == 0 {
+                    return None;
+                }
+                self.remaining -= 1;
+                let wrapped_idx =
+                    unsafe { self.deque.as_ref().to_wrapped_index(self.idx + self.remaining) };
+                Some(unsafe { self.deque.as_mut().buffer_read(wrapped_idx) })
+            }
+        }
+        impl<T, A: Allocator> ExactSizeIterator for Drain<'_, T, A> {}
+        impl<T, A: Allocator> FusedIterator for Drain<'_, T, A> {}
+    }
+    pub use self::extract_if::ExtractIf;
+    mod extract_if {
+        use crate::ops::{Range, RangeBounds};
+        use crate::{fmt, ptr, slice};
+        use super::VecDeque;
+        use crate::alloc::{Allocator, Global};
+        pub struct ExtractIf<
+            'a,
+            T,
+            F,
+        A: Allocator = Global,
+        > {
+            vec: &'a mut VecDeque<T, A>,
+            idx: usize,
+            end: usize,
+            del: usize,
+            old_len: usize,
+            pred: F,
+        }
+        impl<'a, T, F, A: Allocator> ExtractIf<'a, T, F, A> {
+            pub(super) fn new<R: RangeBounds<usize>>(
+                vec: &'a mut VecDeque<T, A>,
+                pred: F,
+                range: R,
+            ) -> Self {
+                let old_len = vec.len();
+                let Range { start, end } = slice::range(range, ..old_len);
+                vec.len = 0;
+                ExtractIf { vec, idx: start, del: 0, end, old_len, pred }
+            }
+            #[inline]
+            pub fn allocator(&self) -> &A {
+                self.vec.allocator()
+            }
+        }
+        impl<T, F, A: Allocator> Iterator for ExtractIf<'_, T, F, A>
+        where
+            F: FnMut(&mut T) -> bool,
+        {
+            type Item = T;
+            fn next(&mut self) -> Option<T> {
+                while self.idx < self.end {
+                    let i = self.idx;
+                    let idx = self.vec.to_wrapped_index(i);
+                    let cur = unsafe { &mut *self.vec.ptr().add(idx.as_index()) };
+                    let drained = (self.pred)(cur);
+                    self.idx += 1;
+                    if drained {
+                        self.del += 1;
+                        return Some(unsafe { ptr::read(cur) });
+                    } else if self.del > 0 {
+                        let hole_slot = self.vec.to_wrapped_index(i - self.del);
+                        unsafe { self.vec.wrap_copy(idx, hole_slot, 1) };
+                    }
+                }
+                None
+            }
+            fn size_hint(&self) -> (usize, Option<usize>) {
+                (0, Some(self.end - self.idx))
+            }
+        }
+        impl<T, F, A: Allocator> Drop for ExtractIf<'_, T, F, A> {
+            fn drop(&mut self) {
+                if self.del > 0 {
+                    let src = self.vec.to_wrapped_index(self.idx);
+                    let dst = self.vec.to_wrapped_index(self.idx - self.del);
+                    let len = self.old_len - self.idx;
+                    unsafe { self.vec.wrap_copy(src, dst, len) };
+                }
+                self.vec.len = self.old_len - self.del;
+            }
+        }
+        impl<T, F, A> fmt::Debug for ExtractIf<'_, T, F, A>
+        where
+            T: fmt::Debug,
+            A: Allocator,
+        {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                let peek = if self.idx < self.end {
+                    let idx = self.vec.to_wrapped_index(self.idx);
+                    Some(unsafe { &*self.vec.ptr().add(idx.as_index()) })
+                } else {
+                    None
+                };
+                f.debug_struct("ExtractIf").field("peek", &peek).finish_non_exhaustive()
+            }
+        }
+    }
+    pub use self::iter_mut::IterMut;
+    mod iter_mut {
+        use crate::iter::{FusedIterator, TrustedLen};
+        use crate::num::NonZero;
+        use crate::ops::Try;
+        use crate::{fmt, mem, slice};
+        pub struct IterMut<'a, T: 'a> {
+            i1: slice::IterMut<'a, T>,
+            i2: slice::IterMut<'a, T>,
+        }
+        impl<'a, T> IterMut<'a, T> {
+            pub(super) fn new(i1: slice::IterMut<'a, T>, i2: slice::IterMut<'a, T>) -> Self {
+                Self { i1, i2 }
+            }
+            pub fn into_slices(self) -> (&'a mut [T], &'a mut [T]) {
+                (self.i1.into_slice(), self.i2.into_slice())
+            }
+            pub fn as_slices(&self) -> (&[T], &[T]) {
+                (self.i1.as_slice(), self.i2.as_slice())
+            }
+            pub fn as_mut_slices(&mut self) -> (&mut [T], &mut [T]) {
+                (self.i1.as_mut_slice(), self.i2.as_mut_slice())
+            }
+        }
+        impl<T: fmt::Debug> fmt::Debug for IterMut<'_, T> {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.debug_tuple("IterMut").field(&self.i1.as_slice()).field(&self.i2.as_slice()).finish()
+            }
+        }
+        impl<T> Default for IterMut<'_, T> {
+            fn default() -> Self {
+                IterMut { i1: Default::default(), i2: Default::default() }
+            }
+        }
+        impl<'a, T> Iterator for IterMut<'a, T> {
+            type Item = &'a mut T;
+            #[inline]
+            fn next(&mut self) -> Option<&'a mut T> {
+                match self.i1.next() {
+                    Some(val) => Some(val),
+                    None => {
+                        mem::swap(&mut self.i1, &mut self.i2);
+                        self.i1.next()
+                    }
+                }
+            }
+            #[inline]
+            fn size_hint(&self) -> (usize, Option<usize>) {
+                let len = self.len();
+                (len, Some(len))
+            }
+            fn fold<Acc, F>(self, accum: Acc, mut f: F) -> Acc
+            where
+                F: FnMut(Acc, Self::Item) -> Acc,
+            {
+                let accum = self.i1.fold(accum, &mut f);
+                self.i2.fold(accum, &mut f)
+            }
+            fn try_fold<B, F, R>(&mut self, init: B, mut f: F) -> R
+            where
+                F: FnMut(B, Self::Item) -> R,
+                R: Try<Output = B>,
+            {
+                let acc = self.i1.try_fold(init, &mut f)?;
+                self.i2.try_fold(acc, &mut f)
+            }
+            #[inline]
+            fn last(mut self) -> Option<&'a mut T> {
+                self.next_back()
+            }
+        }
+        impl<'a, T> DoubleEndedIterator for IterMut<'a, T> {
+            #[inline]
+            fn next_back(&mut self) -> Option<&'a mut T> {
+                match self.i2.next_back() {
+                    Some(val) => Some(val),
+                    None => {
+                        mem::swap(&mut self.i1, &mut self.i2);
+                        self.i2.next_back()
+                    }
+                }
+            }
+        }
+        impl<T> ExactSizeIterator for IterMut<'_, T> {
+            fn len(&self) -> usize {
+                self.i1.len() + self.i2.len()
+            }
+        }
+        impl<T> FusedIterator for IterMut<'_, T> {}
+        unsafe impl<T> TrustedLen for IterMut<'_, T> {}
+    }
+    pub use self::into_iter::IntoIter;
+    mod into_iter {
+        use crate::iter::{FusedIterator, TrustedLen};
+        use crate::mem::MaybeUninit;
+        use crate::num::NonZero;
+        use crate::ops::Try;
+        use crate::{array, fmt, ptr};
+        use super::VecDeque;
+        use super::index::WrappedIndex;
+        use crate::alloc::{Allocator, Global};
+        #[derive(Clone)]
+        pub struct IntoIter<
+            T,
+        A: Allocator = Global,
+        > {
+            inner: VecDeque<T, A>,
+        }
+        impl<T, A: Allocator> IntoIter<T, A> {
+            pub(super) fn new(inner: VecDeque<T, A>) -> Self {
+                IntoIter { inner }
+            }
+            pub(super) fn into_vecdeque(self) -> VecDeque<T, A> {
+                self.inner
+            }
+            #[inline]
+            pub fn allocator(&self) -> &A {
+                self.inner.allocator()
+            }
+        }
+        impl<T: fmt::Debug, A: Allocator> fmt::Debug for IntoIter<T, A> {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.debug_tuple("IntoIter").field(&self.inner).finish()
+            }
+        }
+        impl<T, A: Allocator> Iterator for IntoIter<T, A> {
+            type Item = T;
+            #[inline]
+            fn next(&mut self) -> Option<T> {
+                self.inner.pop_front()
+            }
+            #[inline]
+            fn size_hint(&self) -> (usize, Option<usize>) {
+                let len = self.inner.len();
+                (len, Some(len))
+            }
+            #[inline]
+            fn count(self) -> usize {
+                self.inner.len
+            }
+            fn try_fold<B, F, R>(&mut self, mut init: B, mut f: F) -> R
+            where
+                F: FnMut(B, Self::Item) -> R,
+                R: Try<Output = B>,
+            {
+                struct Guard<'a, T, A: Allocator> {
+                    deque: &'a mut VecDeque<T, A>,
+                    consumed: usize,
+                }
+                impl<'a, T, A: Allocator> Drop for Guard<'a, T, A> {
+                    fn drop(&mut self) {
+                        self.deque.len -= self.consumed;
+                        self.deque.head = self.deque.to_wrapped_index(self.consumed);
+                    }
+                }
+                let mut guard = Guard { deque: &mut self.inner, consumed: 0 };
+                let (head, tail) = guard.deque.as_slices();
+                init = head
+                    .iter()
+                    .map(|elem| {
+                        guard.consumed += 1;
+                        unsafe { ptr::read(elem) }
+                    })
+                    .try_fold(init, &mut f)?;
+                tail.iter()
+                    .map(|elem| {
+                        guard.consumed += 1;
+                        unsafe { ptr::read(elem) }
+                    })
+                    .try_fold(init, &mut f)
+            }
+            #[inline]
+            fn fold<B, F>(mut self, init: B, mut f: F) -> B
+            where
+                F: FnMut(B, Self::Item) -> B,
+            {
+                match self.try_fold(init, |b, item| Ok::<B, !>(f(b, item))) {
+                    Ok(b) => b,
+                }
+            }
+            #[inline]
+            fn last(mut self) -> Option<Self::Item> {
+                self.inner.pop_back()
+            }
+        }
+        impl<T, A: Allocator> DoubleEndedIterator for IntoIter<T, A> {
+            #[inline]
+            fn next_back(&mut self) -> Option<T> {
+                self.inner.pop_back()
+            }
+        }
+        impl<T, A: Allocator> ExactSizeIterator for IntoIter<T, A> {
+        }
+        impl<T, A: Allocator> FusedIterator for IntoIter<T, A> {}
+        unsafe impl<T, A: Allocator> TrustedLen for IntoIter<T, A> {}
+    }
+    pub use self::iter::Iter;
+    mod iter {
+        use crate::iter::{FusedIterator, TrustedLen};
+        use crate::num::NonZero;
+        use crate::ops::Try;
+        use crate::{fmt, mem, slice};
+        pub struct Iter<'a, T: 'a> {
+            i1: slice::Iter<'a, T>,
+            i2: slice::Iter<'a, T>,
+        }
+        impl<'a, T> Iter<'a, T> {
+            pub(super) fn new(i1: slice::Iter<'a, T>, i2: slice::Iter<'a, T>) -> Self {
+                Self { i1, i2 }
+            }
+            pub fn as_slices(&self) -> (&'a [T], &'a [T]) {
+                (self.i1.as_slice(), self.i2.as_slice())
+            }
+        }
+        impl<T: fmt::Debug> fmt::Debug for Iter<'_, T> {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.debug_tuple("Iter").field(&self.i1.as_slice()).field(&self.i2.as_slice()).finish()
+            }
+        }
+        impl<T> Default for Iter<'_, T> {
+            fn default() -> Self {
+                Iter { i1: Default::default(), i2: Default::default() }
+            }
+        }
+        impl<T> Clone for Iter<'_, T> {
+            fn clone(&self) -> Self {
+                Iter { i1: self.i1.clone(), i2: self.i2.clone() }
+            }
+        }
+        impl<'a, T> Iterator for Iter<'a, T> {
+            type Item = &'a T;
+            #[inline]
+            fn next(&mut self) -> Option<&'a T> {
+                match self.i1.next() {
+                    Some(val) => Some(val),
+                    None => {
+                        mem::swap(&mut self.i1, &mut self.i2);
+                        self.i1.next()
+                    }
+                }
+            }
+            #[inline]
+            fn size_hint(&self) -> (usize, Option<usize>) {
+                let len = self.len();
+                (len, Some(len))
+            }
+            fn fold<Acc, F>(self, accum: Acc, mut f: F) -> Acc
+            where
+                F: FnMut(Acc, Self::Item) -> Acc,
+            {
+                let accum = self.i1.fold(accum, &mut f);
+                self.i2.fold(accum, &mut f)
+            }
+            fn try_fold<B, F, R>(&mut self, init: B, mut f: F) -> R
+            where
+                F: FnMut(B, Self::Item) -> R,
+                R: Try<Output = B>,
+            {
+                let acc = self.i1.try_fold(init, &mut f)?;
+                self.i2.try_fold(acc, &mut f)
+            }
+            #[inline]
+            fn last(mut self) -> Option<&'a T> {
+                self.next_back()
+            }
+        }
+        impl<'a, T> DoubleEndedIterator for Iter<'a, T> {
+            #[inline]
+            fn next_back(&mut self) -> Option<&'a T> {
+                match self.i2.next_back() {
+                    Some(val) => Some(val),
+                    None => {
+                        mem::swap(&mut self.i1, &mut self.i2);
+                        self.i2.next_back()
+                    }
+                }
+            }
+        }
+        impl<T> ExactSizeIterator for Iter<'_, T> {
+            fn len(&self) -> usize {
+                self.i1.len() + self.i2.len()
+            }
+        }
+        impl<T> FusedIterator for Iter<'_, T> {}
+        unsafe impl<T> TrustedLen for Iter<'_, T> {}
+    }
+    use self::spec_extend::{SpecExtend, SpecExtendFront};
+    mod spec_extend {
+        use crate::iter::{Copied, Rev, TrustedLen};
+        use crate::slice;
+        use super::{Drain, VecDeque};
+        use crate::alloc::Allocator;
+        #[cfg(not(test))]
+        use crate::vec;
+        pub(super) trait SpecExtend<T, I> {
+            fn spec_extend(&mut self, iter: I);
+        }
+        impl<T, I, A: Allocator> SpecExtend<T, I> for VecDeque<T, A>
+        where
+            I: Iterator<Item = T>,
+        {
+            default fn spec_extend(&mut self, mut iter: I) {
+                while let Some(element) = iter.next() {
+                    let (lower, _) = iter.size_hint();
+                    self.reserve(lower.saturating_add(1));
+                    unsafe { self.push_unchecked(element) };
+                    while self.len < self.capacity() {
+                        let Some(element) = iter.next() else {
+                            return;
+                        };
+                        unsafe { self.push_unchecked(element) };
+                    }
+                }
+            }
+        }
+        impl<T, I, A: Allocator> SpecExtend<T, I> for VecDeque<T, A>
+        where
+            I: TrustedLen<Item = T>,
+        {
+            default fn spec_extend(&mut self, iter: I) {
+                let (low, high) = iter.size_hint();
+                if let Some(additional) = high {
+                    debug_assert_eq!(
+                        low,
+                        additional,
+                        "TrustedLen iterator's size hint is not exact: {:?}",
+                        (low, high)
+                    );
+                    self.reserve(additional);
+                    let written = unsafe {
+                        self.write_iter_wrapping(self.to_wrapped_index(self.len), iter, additional)
+                    };
+                    debug_assert_eq!(
+                        additional, written,
+                        "The number of items written to VecDeque doesn't match the TrustedLen size hint"
+                    );
+                } else {
+                    panic!("capacity overflow");
+                }
+            }
+        }
+        #[cfg(not(test))]
+        impl<T, A1: Allocator, A2: Allocator> SpecExtend<T, vec::IntoIter<T, A2>> for VecDeque<T, A1> {
+            fn spec_extend(&mut self, iterator: vec::IntoIter<T, A2>) {
+                let slice = iterator.as_slice();
+                self.reserve(slice.len());
+                unsafe {
+                    self.copy_slice(self.to_wrapped_index(self.len), slice);
+                }
+                self.len += slice.len();
+                iterator.forget_remaining_elements_and_dealloc();
+            }
+        }
+        impl<'a, T: 'a, I, A: Allocator> SpecExtend<&'a T, I> for VecDeque<T, A>
+        where
+            I: Iterator<Item = &'a T>,
+            T: Copy,
+        {
+            default fn spec_extend(&mut self, iterator: I) {
+                <Self as SpecExtend<T, Copied<I>>>::spec_extend(self, iterator.copied())
+            }
+        }
+        impl<'a, T: 'a, A: Allocator> SpecExtend<&'a T, slice::Iter<'a, T>> for VecDeque<T, A>
+        where
+            T: Copy,
+        {
+            fn spec_extend(&mut self, iterator: slice::Iter<'a, T>) {
+                let slice = iterator.as_slice();
+                self.reserve(slice.len());
+                unsafe {
+                    self.copy_slice(self.to_wrapped_index(self.len), slice);
+                }
+                self.len += slice.len();
+            }
+        }
+        pub(super) trait SpecExtendFront<T, I> {
+            fn spec_extend_front(&mut self, iter: I);
+        }
+        impl<T, I, A: Allocator> SpecExtendFront<T, I> for VecDeque<T, A>
+        where
+            I: Iterator<Item = T>,
+        {
+            default fn spec_extend_front(&mut self, mut iter: I) {
+                while let Some(element) = iter.next() {
+                    let (lower, _) = iter.size_hint();
+                    self.reserve(lower.saturating_add(1));
+                    unsafe { self.push_front_unchecked(element) };
+                    while self.len < self.capacity() {
+                        let Some(element) = iter.next() else {
+                            return;
+                        };
+                        unsafe { self.push_front_unchecked(element) };
+                    }
+                }
+            }
+        }
+        #[cfg(not(test))]
+        impl<T, A1: Allocator, A2: Allocator> SpecExtendFront<T, vec::IntoIter<T, A2>> for VecDeque<T, A1> {
+            fn spec_extend_front(&mut self, iterator: vec::IntoIter<T, A2>) {
+                let slice = iterator.as_slice();
+                self.reserve(slice.len());
+                unsafe { prepend_reversed(self, slice) };
+                iterator.forget_remaining_elements_and_dealloc();
+            }
+        }
+        #[cfg(not(test))]
+        impl<T, A1: Allocator, A2: Allocator> SpecExtendFront<T, Rev<vec::IntoIter<T, A2>>>
+            for VecDeque<T, A1>
+        {
+            fn spec_extend_front(&mut self, iterator: Rev<vec::IntoIter<T, A2>>) {
+                let iterator = iterator.into_inner();
+                let slice = iterator.as_slice();
+                self.reserve(slice.len());
+                unsafe { prepend(self, slice) };
+                iterator.forget_remaining_elements_and_dealloc();
+            }
+        }
+        impl<'a, T, A: Allocator> SpecExtendFront<T, Copied<slice::Iter<'a, T>>> for VecDeque<T, A>
+        where
+            Copied<slice::Iter<'a, T>>: Iterator<Item = T>,
+        {
+            fn spec_extend_front(&mut self, iter: Copied<slice::Iter<'a, T>>) {
+                let slice = iter.into_inner().as_slice();
+                self.reserve(slice.len());
+                unsafe { prepend_reversed(self, slice) };
+            }
+        }
+        impl<'a, T, A: Allocator> SpecExtendFront<T, Rev<Copied<slice::Iter<'a, T>>>> for VecDeque<T, A>
+        where
+            Rev<Copied<slice::Iter<'a, T>>>: Iterator<Item = T>,
+        {
+            fn spec_extend_front(&mut self, iter: Rev<Copied<slice::Iter<'a, T>>>) {
+                let slice = iter.into_inner().into_inner().as_slice();
+                self.reserve(slice.len());
+                unsafe { prepend(self, slice) };
+            }
+        }
+        impl<'a, T, A1: Allocator, A2: Allocator> SpecExtendFront<T, Drain<'a, T, A2>> for VecDeque<T, A1> {
+            fn spec_extend_front(&mut self, mut iter: Drain<'a, T, A2>) {
+                if iter.remaining == 0 {
+                    return;
+                }
+                self.reserve(iter.remaining);
+                let (left, right) = unsafe { iter.as_slices() };
+                unsafe {
+                    prepend_reversed(self, &*left);
+                    prepend_reversed(self, &*right)
+                };
+                iter.idx += iter.remaining;
+                iter.remaining = 0;
+            }
+        }
+        impl<'a, T, A1: Allocator, A2: Allocator> SpecExtendFront<T, Rev<Drain<'a, T, A2>>>
+            for VecDeque<T, A1>
+        {
+            fn spec_extend_front(&mut self, iter: Rev<Drain<'a, T, A2>>) {
+                let mut iter = iter.into_inner();
+                if iter.remaining == 0 {
+                    return;
+                }
+                self.reserve(iter.remaining);
+                let (left, right) = unsafe { iter.as_slices() };
+                unsafe {
+                    prepend(self, &*right);
+                    prepend(self, &*left);
+                }
+                iter.idx += iter.remaining;
+                iter.remaining = 0;
+            }
+        }
+        unsafe fn prepend<T, A: Allocator>(deque: &mut VecDeque<T, A>, slice: &[T]) {
+            unsafe {
+                deque.head = deque.wrap_sub(deque.head, slice.len());
+                deque.copy_slice(deque.head, slice);
+                deque.len += slice.len();
+            }
+        }
+        unsafe fn prepend_reversed<T, A: Allocator>(deque: &mut VecDeque<T, A>, slice: &[T]) {
+            unsafe {
+                deque.head = deque.wrap_sub(deque.head, slice.len());
+                deque.copy_slice_reversed(deque.head, slice);
+                deque.len += slice.len();
+            }
+        }
+    }
+    use self::spec_from_iter::SpecFromIter;
+    mod spec_from_iter {
+        use super::{IntoIter, VecDeque};
+        pub(super) trait SpecFromIter<T, I> {
+            fn spec_from_iter(iter: I) -> Self;
+        }
+        impl<T, I> SpecFromIter<T, I> for VecDeque<T>
+        where
+            I: Iterator<Item = T>,
+        {
+            default fn spec_from_iter(iterator: I) -> Self {
+                crate::vec::Vec::from_iter(iterator).into()
+            }
+        }
+        #[cfg(not(test))]
+        impl<T> SpecFromIter<T, crate::vec::IntoIter<T>> for VecDeque<T> {
+            #[inline]
+            fn spec_from_iter(iterator: crate::vec::IntoIter<T>) -> Self {
+                iterator.into_vecdeque()
+            }
+        }
+        impl<T> SpecFromIter<T, IntoIter<T>> for VecDeque<T> {
+            #[inline]
+            fn spec_from_iter(iterator: IntoIter<T>) -> Self {
+                iterator.into_vecdeque()
+            }
+        }
+    }
+    pub use self::splice::Splice;
+    mod splice {
+        use crate::alloc::Allocator;
+        use crate::alloc::Global;
+        use crate::collections::vec_deque::Drain;
+        use crate::vec::Vec;
+        #[derive(Debug)]
+        pub struct Splice<
+            'a,
+            I: Iterator + 'a,
+        A: Allocator + 'a = Global,
+        > {
+            pub(super) drain: Drain<'a, I::Item, A>,
+            pub(super) replace_with: I,
+        }
+        impl<I: Iterator, A: Allocator> Iterator for Splice<'_, I, A> {
+            type Item = I::Item;
+            fn next(&mut self) -> Option<Self::Item> {
+                self.drain.next()
+            }
+            fn size_hint(&self) -> (usize, Option<usize>) {
+                self.drain.size_hint()
+            }
+        }
+        impl<I: Iterator, A: Allocator> DoubleEndedIterator for Splice<'_, I, A> {
+            fn next_back(&mut self) -> Option<Self::Item> {
+                self.drain.next_back()
+            }
+        }
+        impl<I: Iterator, A: Allocator> ExactSizeIterator for Splice<'_, I, A> {}
+        impl<I: Iterator, A: Allocator> Drop for Splice<'_, I, A> {
+            fn drop(&mut self) {
+                self.drain.by_ref().for_each(drop);
+                let tail_len = self.drain.tail_len;
+                unsafe {
+                    if tail_len == 0 {
+                        self.drain.deque.as_mut().extend(self.replace_with.by_ref());
+                        return;
+                    }
+                    if !self.drain.fill(&mut self.replace_with) {
+                        return;
+                    }
+                    let (lower_bound, _upper_bound) = self.replace_with.size_hint();
+                    if lower_bound > 0 {
+                        self.drain.move_tail(lower_bound);
+                        if !self.drain.fill(&mut self.replace_with) {
+                            return;
+                        }
+                    }
+                    let mut collected = self.replace_with.by_ref().collect::<Vec<I::Item>>().into_iter();
+                    if collected.len() > 0 {
+                        self.drain.move_tail(collected.len());
+                        let filled = self.drain.fill(&mut collected);
+                        debug_assert!(filled);
+                        debug_assert_eq!(collected.len(), 0);
+                    }
+                }
+            }
+        }
+        impl<T, A: Allocator> Drain<'_, T, A> {
+            unsafe fn fill<I: Iterator<Item = T>>(&mut self, replace_with: &mut I) -> bool {
+                let deque = unsafe { self.deque.as_mut() };
+                let range_start = deque.len;
+                let range_end = range_start + self.drain_len;
+                for idx in range_start..range_end {
+                    if let Some(new_item) = replace_with.next() {
+                        let index = deque.to_wrapped_index(idx);
+                        unsafe { deque.buffer_write(index, new_item) };
+                        deque.len += 1;
+                        self.drain_len -= 1;
+                    } else {
+                        return false;
+                    }
+                }
+                true
+            }
+            unsafe fn move_tail(&mut self, additional: usize) {
+                let deque = unsafe { self.deque.as_mut() };
+                let drain_start = deque.len;
+                let tail_start = drain_start + self.drain_len;
+                let actual_len = drain_start + self.tail_len + self.drain_len;
+                let new_cap = actual_len.checked_add(additional).expect("capacity overflow");
+                let old_cap = deque.capacity();
+                if new_cap > old_cap {
+                    deque.buf.reserve(actual_len, additional);
+                    deque.len = actual_len;
+                    unsafe {
+                        deque.handle_capacity_increase(old_cap);
+                    }
+                }
+                let new_tail_start = tail_start + additional;
+                unsafe {
+                    deque.wrap_copy(
+                        deque.to_wrapped_index(tail_start),
+                        deque.to_wrapped_index(new_tail_start),
+                        self.tail_len,
+                    );
+                }
+                deque.len = drain_start;
+                self.drain_len += additional;
+            }
+        }
+    }
+    pub struct VecDeque<
+        T,
+    A: Allocator = Global,
+    > {
+        head: WrappedIndex,
+        len: usize,
+        buf: RawVec<T, A>,
+    }
+    impl<T: Clone, A: Allocator + Clone> Clone for VecDeque<T, A> {
+        fn clone(&self) -> Self {
+            let mut deq = Self::with_capacity_in(self.len(), self.allocator().clone());
+            deq.extend(self.iter().cloned());
+            deq
+        }
+        fn clone_from(&mut self, source: &Self) {
+            self.clear();
+            self.extend(source.iter().cloned());
+        }
+    }
+    struct Dropper<'a, T>(&'a mut [T]);
+    impl<T> Drop for Dropper<'_, T> {
+        fn drop(&mut self) {
+            unsafe {
+                ptr::drop_in_place(self.0);
+            }
+        }
+    }
+    impl<T, A: Allocator> Drop for VecDeque<T, A> {
+        fn drop(&mut self) {
+            let (front, back) = self.as_mut_slices();
+            unsafe {
+                let _back_dropper = Dropper(back);
+                ptr::drop_in_place(front);
+            }
+        }
+    }
+    impl<T> Default for VecDeque<T> {
+        #[inline]
+        fn default() -> VecDeque<T> {
+            VecDeque::new()
+        }
+    }
+    impl<T, A: Allocator> VecDeque<T, A> {
+        #[inline]
+        fn ptr(&self) -> *mut T {
+            self.buf.ptr()
+        }
+        #[inline]
+        unsafe fn push_unchecked(&mut self, element: T) {
+            unsafe { self.buffer_write(self.to_wrapped_index(self.len), element) };
+            self.len += 1;
+        }
+        #[inline]
+        unsafe fn push_front_unchecked(&mut self, element: T) {
+            self.head = self.wrap_sub(self.head, 1);
+            unsafe { self.buffer_write(self.head, element) };
+            self.len += 1;
+        }
+        #[inline]
+        unsafe fn buffer_read(&mut self, off: WrappedIndex) -> T {
+            unsafe { ptr::read(self.ptr().add(off.as_index())) }
+        }
+        #[inline]
+        unsafe fn buffer_write(&mut self, off: WrappedIndex, value: T) -> &mut T {
+            unsafe {
+                let ptr = self.ptr().add(off.as_index());
+                ptr::write(ptr, value);
+                &mut *ptr
+            }
+        }
+        #[inline]
+        unsafe fn buffer_range(&self, range: Range<usize>) -> *mut [T] {
+            unsafe { self.ptr().add(range.start).cast_slice(range.end - range.start) }
+        }
+        #[inline]
+        fn is_full(&self) -> bool {
+            self.len == self.capacity()
+        }
+        #[inline]
+        fn wrap_add(&self, idx: WrappedIndex, addend: usize) -> WrappedIndex {
+            wrap_index(idx.as_index().wrapping_add(addend), self.capacity())
+        }
+        #[inline]
+        fn to_wrapped_index(&self, idx: usize) -> WrappedIndex {
+            self.wrap_add(self.head, idx)
+        }
+        #[inline]
+        fn wrap_sub(&self, idx: WrappedIndex, subtrahend: usize) -> WrappedIndex {
+            wrap_index(
+                idx.as_index().wrapping_sub(subtrahend).wrapping_add(self.capacity()),
+                self.capacity(),
+            )
+        }
+        unsafe fn nonoverlapping_ranges(
+            &mut self,
+            src: usize,
+            dst: usize,
+            count: usize,
+            head: WrappedIndex,
+        ) -> [(*const T, *mut T, usize); 2] {
+            debug_assert!(
+                src.abs_diff(dst) >= count,
+                "`src` and `dst` must not overlap. src={src} dst={dst} count={count}",
+            );
+            debug_assert!(
+                src.max(dst) + count <= self.capacity(),
+                "ranges must be in bounds. src={src} dst={dst} count={count} cap={}",
+                self.capacity(),
+            );
+            let wrapped_src = self.wrap_add(head, src);
+            let wrapped_dst = self.wrap_add(head, dst);
+            let room_after_src = self.capacity() - wrapped_src.as_index();
+            let room_after_dst = self.capacity() - wrapped_dst.as_index();
+            let src_wraps = room_after_src < count;
+            let dst_wraps = room_after_dst < count;
+            debug_assert!(
+                !(src_wraps && dst_wraps),
+                "BUG: at most one of src and dst can wrap. src={src} dst={dst} count={count} cap={}",
+                self.capacity(),
+            );
+            unsafe {
+                let ptr = self.ptr();
+                let src_ptr = ptr.add(wrapped_src.as_index());
+                let dst_ptr = ptr.add(wrapped_dst.as_index());
+                if src_wraps {
+                    [
+                        (src_ptr, dst_ptr, room_after_src),
+                        (ptr, dst_ptr.add(room_after_src), count - room_after_src),
+                    ]
+                } else if dst_wraps {
+                    [
+                        (src_ptr, dst_ptr, room_after_dst),
+                        (src_ptr.add(room_after_dst), ptr, count - room_after_dst),
+                    ]
+                } else {
+                    [
+                        (src_ptr, dst_ptr, count),
+                        (ptr::null(), ptr::null_mut(), 0),
+                    ]
+                }
+            }
+        }
+        #[inline]
+        unsafe fn copy(&mut self, src: WrappedIndex, dst: WrappedIndex, len: usize) {
+            debug_assert!(
+                dst + len <= self.capacity(),
+                "cpy dst={} src={} len={} cap={}",
+                dst,
+                src,
+                len,
+                self.capacity()
+            );
+            debug_assert!(
+                src + len <= self.capacity(),
+                "cpy dst={} src={} len={} cap={}",
+                dst,
+                src,
+                len,
+                self.capacity()
+            );
+            unsafe {
+                ptr::copy(self.ptr().add(src.as_index()), self.ptr().add(dst.as_index()), len);
+            }
+        }
+        #[inline]
+        unsafe fn copy_nonoverlapping(&mut self, src: WrappedIndex, dst: WrappedIndex, len: usize) {
+            debug_assert!(
+                dst + len <= self.capacity(),
+                "cno dst={} src={} len={} cap={}",
+                dst,
+                src,
+                len,
+                self.capacity()
+            );
+            debug_assert!(
+                src + len <= self.capacity(),
+                "cno dst={} src={} len={} cap={}",
+                dst,
+                src,
+                len,
+                self.capacity()
+            );
+            unsafe {
+                ptr::copy_nonoverlapping(
+                    self.ptr().add(src.as_index()),
+                    self.ptr().add(dst.as_index()),
+                    len,
+                );
+            }
+        }
+        unsafe fn wrap_copy(&mut self, src: WrappedIndex, dst: WrappedIndex, len: usize) {
+            debug_assert!(
+                cmp::min(src.abs_diff(dst), self.capacity() - src.abs_diff(dst)) + len
+                    <= self.capacity(),
+                "wrc dst={} src={} len={} cap={}",
+                dst,
+                src,
+                len,
+                self.capacity()
+            );
+            if T::IS_ZST || src == dst || len == 0 {
+                return;
+            }
+            let dst_after_src = self.wrap_sub(dst, src.as_index()) < len;
+            let src_pre_wrap_len = self.capacity() - src.as_index();
+            let dst_pre_wrap_len = self.capacity() - dst.as_index();
+            let src_wraps = src_pre_wrap_len < len;
+            let dst_wraps = dst_pre_wrap_len < len;
+            match (dst_after_src, src_wraps, dst_wraps) {
+                (_, false, false) => {
+                    unsafe {
+                        self.copy(src, dst, len);
+                    }
+                }
+                (false, false, true) => {
+                    unsafe {
+                        self.copy(src, dst, dst_pre_wrap_len);
+                        self.copy(
+                            src.add(dst_pre_wrap_len),
+                            WrappedIndex::zero(),
+                            len - dst_pre_wrap_len,
+                        );
+                    }
+                }
+                (true, false, true) => {
+                    unsafe {
+                        self.copy(
+                            src.add(dst_pre_wrap_len),
+                            WrappedIndex::zero(),
+                            len - dst_pre_wrap_len,
+                        );
+                        self.copy(src, dst, dst_pre_wrap_len);
+                    }
+                }
+                (false, true, false) => {
+                    unsafe {
+                        self.copy(src, dst, src_pre_wrap_len);
+                        self.copy(
+                            WrappedIndex::zero(),
+                            dst.add(src_pre_wrap_len),
+                            len - src_pre_wrap_len,
+                        );
+                    }
+                }
+                (true, true, false) => {
+                    unsafe {
+                        self.copy(
+                            WrappedIndex::zero(),
+                            dst.add(src_pre_wrap_len),
+                            len - src_pre_wrap_len,
+                        );
+                        self.copy(src, dst, src_pre_wrap_len);
+                    }
+                }
+                (false, true, true) => {
+                    debug_assert!(dst_pre_wrap_len > src_pre_wrap_len);
+                    let delta = dst_pre_wrap_len - src_pre_wrap_len;
+                    unsafe {
+                        self.copy(src, dst, src_pre_wrap_len);
+                        self.copy(WrappedIndex::zero(), dst.add(src_pre_wrap_len), delta);
+                        self.copy(
+                            WrappedIndex::from_arbitrary_number(delta),
+                            WrappedIndex::zero(),
+                            len - dst_pre_wrap_len,
+                        );
+                    }
+                }
+                (true, true, true) => {
+                    debug_assert!(src_pre_wrap_len > dst_pre_wrap_len);
+                    let delta = src_pre_wrap_len - dst_pre_wrap_len;
+                    unsafe {
+                        self.copy(
+                            WrappedIndex::zero(),
+                            WrappedIndex::from_arbitrary_number(delta),
+                            len - src_pre_wrap_len,
+                        );
+                        self.copy(
+                            WrappedIndex::from_arbitrary_number(self.capacity() - delta),
+                            WrappedIndex::zero(),
+                            delta,
+                        );
+                        self.copy(src, dst, dst_pre_wrap_len);
+                    }
+                }
+            }
+        }
+        #[inline]
+        unsafe fn copy_slice(&mut self, dst: WrappedIndex, src: &[T]) {
+            debug_assert!(src.len() <= self.capacity());
+            let head_room = self.capacity() - dst.as_index();
+            if src.len() <= head_room {
+                unsafe {
+                    ptr::copy_nonoverlapping(src.as_ptr(), self.ptr().add(dst.as_index()), src.len());
+                }
+            } else {
+                let (left, right) = src.split_at(head_room);
+                unsafe {
+                    ptr::copy_nonoverlapping(left.as_ptr(), self.ptr().add(dst.as_index()), left.len());
+                    ptr::copy_nonoverlapping(right.as_ptr(), self.ptr(), right.len());
+                }
+            }
+        }
+        #[inline]
+        unsafe fn copy_slice_reversed(&mut self, dst: WrappedIndex, src: &[T]) {
+            unsafe fn copy_nonoverlapping_reversed<T>(src: *const T, dst: *mut T, count: usize) {
+                for i in 0..count {
+                    unsafe { ptr::copy_nonoverlapping(src.add(count - 1 - i), dst.add(i), 1) };
+                }
+            }
+            debug_assert!(src.len() <= self.capacity());
+            let head_room = self.capacity() - dst.as_index();
+            if src.len() <= head_room {
+                unsafe {
+                    copy_nonoverlapping_reversed(
+                        src.as_ptr(),
+                        self.ptr().add(dst.as_index()),
+                        src.len(),
+                    );
+                }
+            } else {
+                let (left, right) = src.split_at(src.len() - head_room);
+                unsafe {
+                    copy_nonoverlapping_reversed(
+                        right.as_ptr(),
+                        self.ptr().add(dst.as_index()),
+                        right.len(),
+                    );
+                    copy_nonoverlapping_reversed(left.as_ptr(), self.ptr(), left.len());
+                }
+            }
+        }
+        #[inline]
+        unsafe fn write_iter(
+            &mut self,
+            dst: WrappedIndex,
+            iter: impl Iterator<Item = T>,
+            written: &mut usize,
+        ) {
+            iter.enumerate().for_each(|(i, element)| unsafe {
+                self.buffer_write(dst.add(i), element);
+                *written += 1;
+            });
+        }
+        unsafe fn write_iter_wrapping(
+            &mut self,
+            dst: WrappedIndex,
+            mut iter: impl Iterator<Item = T>,
+            len: usize,
+        ) -> usize {
+            struct Guard<'a, T, A: Allocator> {
+                deque: &'a mut VecDeque<T, A>,
+                written: usize,
+            }
+            impl<'a, T, A: Allocator> Drop for Guard<'a, T, A> {
+                fn drop(&mut self) {
+                    self.deque.len += self.written;
+                }
+            }
+            let head_room = self.capacity() - dst.as_index();
+            let mut guard = Guard { deque: self, written: 0 };
+            if head_room >= len {
+                unsafe { guard.deque.write_iter(dst, iter, &mut guard.written) };
+            } else {
+                unsafe {
+                    guard.deque.write_iter(
+                        dst,
+                        iter.by_ref().take(head_room),
+                        &mut guard.written,
+                    );
+                    guard.deque.write_iter(WrappedIndex::zero(), iter, &mut guard.written)
+                };
+            }
+            guard.written
+        }
+        #[inline]
+        unsafe fn handle_capacity_increase(&mut self, old_capacity: usize) {
+            let new_capacity = self.capacity();
+            debug_assert!(new_capacity >= old_capacity);
+            if self.head <= old_capacity - self.len {
+            } else {
+                let head_len = old_capacity - self.head.as_index();
+                let tail_len = self.len - head_len;
+                if head_len > tail_len && new_capacity - old_capacity >= tail_len {
+                    unsafe {
+                        self.copy_nonoverlapping(
+                            WrappedIndex::zero(),
+                            WrappedIndex::from_arbitrary_number(old_capacity),
+                            tail_len,
+                        );
+                    }
+                } else {
+                    let new_head = WrappedIndex::from_arbitrary_number(new_capacity - head_len);
+                    unsafe {
+                        self.copy(self.head, new_head, head_len);
+                    }
+                    self.head = new_head;
+                }
+            }
+            debug_assert!(self.head < self.capacity() || self.capacity() == 0);
+        }
+        pub fn extract_if<F, R>(&mut self, range: R, filter: F) -> ExtractIf<'_, T, F, A>
+        where
+            F: FnMut(&mut T) -> bool,
+            R: RangeBounds<usize>,
+        {
+            ExtractIf::new(self, filter, range)
+        }
+    }
+    impl<T> VecDeque<T> {
+        #[inline]
+        pub const fn new() -> VecDeque<T> {
+            VecDeque { head: WrappedIndex::zero(), len: 0, buf: RawVec::new() }
+        }
+        #[inline]
+        pub fn with_capacity(capacity: usize) -> VecDeque<T> {
+            Self::with_capacity_in(capacity, Global)
+        }
+        #[inline]
+        pub fn try_with_capacity(capacity: usize) -> Result<VecDeque<T>, TryReserveError> {
+            Ok(VecDeque {
+                head: WrappedIndex::zero(),
+                len: 0,
+                buf: RawVec::try_with_capacity_in(capacity, Global)?,
+            })
+        }
+    }
+    impl<T, A: Allocator> VecDeque<T, A> {
+        #[inline]
+        pub const fn new_in(alloc: A) -> VecDeque<T, A> {
+            VecDeque { head: WrappedIndex::zero(), len: 0, buf: RawVec::new_in(alloc) }
+        }
+        pub fn with_capacity_in(capacity: usize, alloc: A) -> VecDeque<T, A> {
+            VecDeque {
+                head: WrappedIndex::zero(),
+                len: 0,
+                buf: RawVec::with_capacity_in(capacity, alloc),
+            }
+        }
+        #[inline]
+        #[cfg(not(test))]
+        pub(crate) unsafe fn from_contiguous_raw_parts_in(
+            ptr: *mut T,
+            initialized: Range<usize>,
+            capacity: usize,
+            alloc: A,
+        ) -> Self {
+            debug_assert!(initialized.start <= initialized.end);
+            debug_assert!(initialized.end <= capacity);
+            debug_assert!(initialized.start == 0 && capacity == 0 || initialized.start < capacity);
+            unsafe {
+                VecDeque {
+                    head: WrappedIndex::from_arbitrary_number(initialized.start),
+                    len: initialized.end.unchecked_sub(initialized.start),
+                    buf: RawVec::from_raw_parts_in(ptr, capacity, alloc),
+                }
+            }
+        }
+        pub fn get(&self, index: usize) -> Option<&T> {
+            if index < self.len {
+                let idx = self.to_wrapped_index(index);
+                unsafe { Some(&*self.ptr().add(idx.as_index())) }
+            } else {
+                None
+            }
+        }
+        pub fn get_mut(&mut self, index: usize) -> Option<&mut T> {
+            if index < self.len {
+                let idx = self.to_wrapped_index(index);
+                unsafe { Some(&mut *self.ptr().add(idx.as_index())) }
+            } else {
+                None
+            }
+        }
+        pub fn swap(&mut self, i: usize, j: usize) {
+            assert!(i < self.len());
+            assert!(j < self.len());
+            let ri = self.to_wrapped_index(i);
+            let rj = self.to_wrapped_index(j);
+            let ptr = self.ptr();
+            let ptr_i = unsafe { ptr.add(ri.as_index()) };
+            let ptr_j = unsafe { ptr.add(rj.as_index()) };
+            if const { size_of::<T>() > 256 } {
+                if ptr_i != ptr_j {
+                    unsafe { ptr::swap_nonoverlapping(ptr_i, ptr_j, 1) };
+                }
+            } else {
+                unsafe { ptr::swap(ptr_i, ptr_j) };
+            }
+        }
+        #[inline]
+        pub fn capacity(&self) -> usize {
+            if T::IS_ZST { usize::MAX } else { self.buf.capacity() }
+        }
+        pub fn reserve_exact(&mut self, additional: usize) {
+            let new_cap = self.len.checked_add(additional).expect("capacity overflow");
+            let old_cap = self.capacity();
+            if new_cap > old_cap {
+                self.buf.reserve_exact(self.len, additional);
+                unsafe {
+                    self.handle_capacity_increase(old_cap);
+                }
+            }
+        }
+        pub fn reserve(&mut self, additional: usize) {
+            let new_cap = self.len.checked_add(additional).expect("capacity overflow");
+            let old_cap = self.capacity();
+            if new_cap > old_cap {
+                self.buf.reserve(self.len, additional);
+                unsafe {
+                    self.handle_capacity_increase(old_cap);
+                }
+            }
+        }
+        pub fn try_reserve_exact(&mut self, additional: usize) -> Result<(), TryReserveError> {
+            let new_cap =
+                self.len.checked_add(additional).ok_or(TryReserveErrorKind::CapacityOverflow)?;
+            let old_cap = self.capacity();
+            if new_cap > old_cap {
+                self.buf.try_reserve_exact(self.len, additional)?;
+                unsafe {
+                    self.handle_capacity_increase(old_cap);
+                }
+            }
+            Ok(())
+        }
+        pub fn try_reserve(&mut self, additional: usize) -> Result<(), TryReserveError> {
+            let new_cap =
+                self.len.checked_add(additional).ok_or(TryReserveErrorKind::CapacityOverflow)?;
+            let old_cap = self.capacity();
+            if new_cap > old_cap {
+                self.buf.try_reserve(self.len, additional)?;
+                unsafe {
+                    self.handle_capacity_increase(old_cap);
+                }
+            }
+            Ok(())
+        }
+        pub fn shrink_to_fit(&mut self) {
+            self.shrink_to(0);
+        }
+        pub fn shrink_to(&mut self, min_capacity: usize) {
+            let target_cap = min_capacity.max(self.len);
+            if T::IS_ZST || self.capacity() <= target_cap {
+                return;
+            }
+            let tail_outside = (target_cap + 1..=self.capacity()).contains(&(self.head + self.len));
+            let old_head = self.head;
+            if self.len == 0 {
+                self.head = WrappedIndex::zero();
+            } else if self.head.as_index() >= target_cap && tail_outside {
+                unsafe {
+                    self.copy_nonoverlapping(self.head, WrappedIndex::zero(), self.len);
+                }
+                self.head = WrappedIndex::zero();
+            } else if self.head < target_cap && tail_outside {
+                let len = self.head + self.len - target_cap;
+                unsafe {
+                    self.copy_nonoverlapping(
+                        WrappedIndex::from_arbitrary_number(target_cap),
+                        WrappedIndex::zero(),
+                        len,
+                    );
+                }
+            } else if !self.is_contiguous() {
+                let head_len = self.capacity() - self.head.as_index();
+                let new_head = WrappedIndex::from_arbitrary_number(target_cap - head_len);
+                unsafe {
+                    self.copy(self.head, new_head, head_len);
+                }
+                self.head = new_head;
+            }
+            struct Guard<'a, T, A: Allocator> {
+                deque: &'a mut VecDeque<T, A>,
+                old_head: WrappedIndex,
+                target_cap: usize,
+            }
+            impl<T, A: Allocator> Drop for Guard<'_, T, A> {
+                #[cold]
+                fn drop(&mut self) {
+                    unsafe { self.deque.abort_shrink(self.old_head, self.target_cap) }
+                }
+            }
+            let guard = Guard { deque: self, old_head, target_cap };
+            guard.deque.buf.shrink_to_fit(target_cap);
+            mem::forget(guard);
+            debug_assert!(self.head < self.capacity() || self.capacity() == 0);
+            debug_assert!(self.len <= self.capacity());
+        }
+        unsafe fn abort_shrink(&mut self, old_head: WrappedIndex, target_cap: usize) {
+            if self.head <= target_cap - self.len {
+                return;
+            }
+            let head_len = target_cap - self.head.as_index();
+            let tail_len = self.len - head_len;
+            if tail_len <= cmp::min(head_len, self.capacity() - target_cap) {
+                unsafe {
+                    self.copy_nonoverlapping(
+                        WrappedIndex::zero(),
+                        WrappedIndex::from_arbitrary_number(target_cap),
+                        tail_len,
+                    );
+                }
+            } else {
+                unsafe {
+                    self.copy(self.head, old_head, head_len);
+                    self.head = old_head;
+                }
+            }
+        }
+        pub fn truncate(&mut self, len: usize) {
+            if len >= self.len {
+                return;
+            }
+            let (front, back) = self.as_mut_slices();
+            unsafe {
+                if len > front.len() {
+                    let begin = len - front.len();
+                    let drop_back = back.get_unchecked_mut(begin..) as *mut _;
+                    self.len = len;
+                    ptr::drop_in_place(drop_back);
+                } else {
+                    let drop_back = back as *mut _;
+                    let drop_front = front.get_unchecked_mut(len..) as *mut _;
+                    self.len = len;
+                    let _back_dropper = Dropper(&mut *drop_back);
+                    ptr::drop_in_place(drop_front);
+                }
+            }
+        }
+        pub fn retain_back(&mut self, len: usize) {
+            if len >= self.len {
+                return;
+            }
+            let (front, back) = self.as_mut_slices();
+            unsafe {
+                if len > back.len() {
+                    let end = front.len() - (len - back.len());
+                    let drop_front = front.get_unchecked_mut(..end) as *mut _;
+                    self.head = self.head.add(end);
+                    self.len = len;
+                    ptr::drop_in_place(drop_front);
+                } else {
+                    let drop_front = front as *mut _;
+                    let end = back.len() - len;
+                    let drop_back = back.get_unchecked_mut(..end) as *mut _;
+                    self.head = self.to_wrapped_index(self.len - len);
+                    self.len = len;
+                    let _back_dropper = Dropper(&mut *drop_back);
+                    ptr::drop_in_place(drop_front);
+                }
+            }
+        }
+        pub fn truncate_to_range<R>(&mut self, range: R)
+        where
+            R: RangeBounds<usize>,
+        {
+            let Range { start, end } = slice::range(range, ..self.len);
+            if start == 0 && end == self.len {
+                return;
+            } else if start == end {
+                self.clear();
+                return;
+            } else if start == 0 {
+                self.truncate(end);
+                return;
+            } else if end == self.len {
+                self.retain_back(self.len - start);
+                return;
+            }
+            let (front, back) = self.as_mut_slices();
+            let flen = front.len();
+            let blen = back.len();
+            let fptr = front.as_mut_ptr();
+            let bptr = back.as_mut_ptr();
+            unsafe {
+                let (drop_a, drop_b, drop_c) = if end <= flen {
+                    let pre = ptr::slice_from_raw_parts_mut(fptr, start);
+                    let mid = ptr::slice_from_raw_parts_mut(fptr.add(end), flen - end);
+                    (pre, mid, Some(back as *mut [T]))
+                } else if start >= flen {
+                    let mid = ptr::slice_from_raw_parts_mut(bptr, start - flen);
+                    let suf = ptr::slice_from_raw_parts_mut(bptr.add(end - flen), blen - (end - flen));
+                    (front as *mut [T], mid, Some(suf))
+                } else {
+                    let pre = ptr::slice_from_raw_parts_mut(fptr, start);
+                    let suf = ptr::slice_from_raw_parts_mut(bptr.add(end - flen), blen - (end - flen));
+                    (pre, suf, None)
+                };
+                self.head = self.to_wrapped_index(start);
+                self.len = end - start;
+                match drop_c {
+                    Some(c) => {
+                        let _g_a = Dropper(&mut *drop_a);
+                        let _g_b = Dropper(&mut *drop_b);
+                        ptr::drop_in_place(c);
+                    }
+                    None => {
+                        let _g_a = Dropper(&mut *drop_a);
+                        ptr::drop_in_place(drop_b);
+                    }
+                }
+            }
+        }
+        #[inline]
+        pub fn allocator(&self) -> &A {
+            self.buf.allocator()
+        }
+        pub fn iter(&self) -> Iter<'_, T> {
+            let (a, b) = self.as_slices();
+            Iter::new(a.iter(), b.iter())
+        }
+        pub fn iter_mut(&mut self) -> IterMut<'_, T> {
+            let (a, b) = self.as_mut_slices();
+            IterMut::new(a.iter_mut(), b.iter_mut())
+        }
+        #[inline]
+        pub fn as_slices(&self) -> (&[T], &[T]) {
+            let (a_range, b_range) = self.slice_ranges(.., self.len);
+            unsafe { (&*self.buffer_range(a_range), &*self.buffer_range(b_range)) }
+        }
+        #[inline]
+        pub fn as_mut_slices(&mut self) -> (&mut [T], &mut [T]) {
+            let (a_range, b_range) = self.slice_ranges(.., self.len);
+            unsafe { (&mut *self.buffer_range(a_range), &mut *self.buffer_range(b_range)) }
+        }
+        pub const fn len(&self) -> usize {
+            self.len
+        }
+        pub const fn is_empty(&self) -> bool {
+            self.len == 0
+        }
+        fn slice_ranges<R>(&self, range: R, len: usize) -> (Range<usize>, Range<usize>)
+        where
+            R: RangeBounds<usize>,
+        {
+            let Range { start, end } = slice::range(range, ..len);
+            let len = end - start;
+            if len == 0 {
+                (0..0, 0..0)
+            } else {
+                let wrapped_start = self.to_wrapped_index(start);
+                let head_len = self.capacity() - wrapped_start.as_index();
+                if head_len >= len {
+                    (wrapped_start.as_index()..wrapped_start + len, 0..0)
+                } else {
+                    let tail_len = len - head_len;
+                    (wrapped_start.as_index()..self.capacity(), 0..tail_len)
+                }
+            }
+        }
+        #[inline]
+        pub fn range<R>(&self, range: R) -> Iter<'_, T>
+        where
+            R: RangeBounds<usize>,
+        {
+            let (a_range, b_range) = self.slice_ranges(range, self.len);
+            let (a, b) = unsafe { (&*self.buffer_range(a_range), &*self.buffer_range(b_range)) };
+            Iter::new(a.iter(), b.iter())
+        }
+        #[inline]
+        pub fn range_mut<R>(&mut self, range: R) -> IterMut<'_, T>
+        where
+            R: RangeBounds<usize>,
+        {
+            let (a_range, b_range) = self.slice_ranges(range, self.len);
+            let (a, b) =
+                unsafe { (&mut *self.buffer_range(a_range), &mut *self.buffer_range(b_range)) };
+            IterMut::new(a.iter_mut(), b.iter_mut())
+        }
+        #[inline]
+        pub fn drain<R>(&mut self, range: R) -> Drain<'_, T, A>
+        where
+            R: RangeBounds<usize>,
+        {
+            let Range { start, end } = slice::range(range, ..self.len);
+            let drain_start = start;
+            let drain_len = end - start;
+            unsafe { Drain::new(self, drain_start, drain_len) }
+        }
+        pub fn splice<R, I>(&mut self, range: R, replace_with: I) -> Splice<'_, I::IntoIter, A>
+        where
+            R: RangeBounds<usize>,
+            I: IntoIterator<Item = T>,
+        {
+            Splice { drain: self.drain(range), replace_with: replace_with.into_iter() }
+        }
+        #[expect(clippy::manual_clear, reason = "implements clear")]
+        #[inline]
+        pub fn clear(&mut self) {
+            self.truncate(0);
+            self.head = WrappedIndex::zero();
+        }
+        pub fn contains(&self, x: &T) -> bool
+        where
+            T: PartialEq<T>,
+        {
+            let (a, b) = self.as_slices();
+            a.contains(x) || b.contains(x)
+        }
+        pub fn front(&self) -> Option<&T> {
+            self.get(0)
+        }
+        pub fn front_mut(&mut self) -> Option<&mut T> {
+            self.get_mut(0)
+        }
+        pub fn back(&self) -> Option<&T> {
+            self.get(self.len.wrapping_sub(1))
+        }
+        pub fn back_mut(&mut self) -> Option<&mut T> {
+            self.get_mut(self.len.wrapping_sub(1))
+        }
+        pub fn pop_front(&mut self) -> Option<T> {
+            if self.is_empty() {
+                None
+            } else {
+                let old_head = self.head;
+                self.head = self.to_wrapped_index(1);
+                self.len -= 1;
+                unsafe {
+                    crate::hint::assert_unchecked(self.len < self.capacity());
+                    Some(self.buffer_read(old_head))
+                }
+            }
+        }
+        pub fn pop_back(&mut self) -> Option<T> {
+            if self.is_empty() {
+                None
+            } else {
+                self.len -= 1;
+                unsafe {
+                    crate::hint::assert_unchecked(self.len < self.capacity());
+                    Some(self.buffer_read(self.to_wrapped_index(self.len)))
+                }
+            }
+        }
+        pub fn pop_front_if(&mut self, predicate: impl FnOnce(&mut T) -> bool) -> Option<T> {
+            let first = self.front_mut()?;
+            if predicate(first) { self.pop_front() } else { None }
+        }
+        pub fn pop_back_if(&mut self, predicate: impl FnOnce(&mut T) -> bool) -> Option<T> {
+            let last = self.back_mut()?;
+            if predicate(last) { self.pop_back() } else { None }
+        }
+        pub fn push_front(&mut self, value: T) {
+            let _ = self.push_front_mut(value);
+        }
+        pub fn push_front_mut(&mut self, value: T) -> &mut T {
+            if self.is_full() {
+                self.grow();
+            }
+            self.head = self.wrap_sub(self.head, 1);
+            self.len += 1;
+            unsafe { self.buffer_write(self.head, value) }
+        }
+        pub fn push_back(&mut self, value: T) {
+            let _ = self.push_back_mut(value);
+        }
+        pub fn push_back_mut(&mut self, value: T) -> &mut T {
+            if self.is_full() {
+                self.grow();
+            }
+            let len = self.len;
+            self.len += 1;
+            unsafe { self.buffer_write(self.to_wrapped_index(len), value) }
+        }
+        pub fn prepend<I: IntoIterator<Item = T, IntoIter: DoubleEndedIterator>>(&mut self, other: I) {
+            self.extend_front(other.into_iter().rev())
+        }
+        pub fn extend_front<I: IntoIterator<Item = T>>(&mut self, iter: I) {
+            <Self as SpecExtendFront<T, I::IntoIter>>::spec_extend_front(self, iter.into_iter());
+        }
+        #[inline]
+        fn is_contiguous(&self) -> bool {
+            self.head <= self.capacity() - self.len
+        }
+        pub fn swap_remove_front(&mut self, index: usize) -> Option<T> {
+            let length = self.len;
+            if index < length && index != 0 {
+                self.swap(index, 0);
+            } else if index >= length {
+                return None;
+            }
+            self.pop_front()
+        }
+        pub fn swap_remove_back(&mut self, index: usize) -> Option<T> {
+            let length = self.len;
+            if length > 0 && index < length - 1 {
+                self.swap(index, length - 1);
+            } else if index >= length {
+                return None;
+            }
+            self.pop_back()
+        }
+        pub fn insert(&mut self, index: usize, value: T) {
+            let _ = self.insert_mut(index, value);
+        }
+        pub fn insert_mut(&mut self, index: usize, value: T) -> &mut T {
+            assert!(index <= self.len(), "index out of bounds");
+            if self.is_full() {
+                self.grow();
+            }
+            let k = self.len - index;
+            if k < index {
+                unsafe {
+                    self.wrap_copy(self.to_wrapped_index(index), self.to_wrapped_index(index + 1), k);
+                    self.len += 1;
+                    self.buffer_write(self.to_wrapped_index(index), value)
+                }
+            } else {
+                let old_head = self.head;
+                self.head = self.wrap_sub(self.head, 1);
+                unsafe {
+                    self.wrap_copy(old_head, self.head, index);
+                    self.len += 1;
+                    self.buffer_write(self.to_wrapped_index(index), value)
+                }
+            }
+        }
+        pub fn remove(&mut self, index: usize) -> Option<T> {
+            if self.len <= index {
+                return None;
+            }
+            let wrapped_idx = self.to_wrapped_index(index);
+            let elem = unsafe { Some(self.buffer_read(wrapped_idx)) };
+            let k = self.len - index - 1;
+            if k < index {
+                unsafe { self.wrap_copy(self.wrap_add(wrapped_idx, 1), wrapped_idx, k) };
+                self.len -= 1;
+            } else {
+                let old_head = self.head;
+                self.head = self.to_wrapped_index(1);
+                unsafe { self.wrap_copy(old_head, self.head, index) };
+                self.len -= 1;
+            }
+            elem
+        }
+        #[inline]
+        pub fn split_off(&mut self, at: usize) -> Self
+        where
+            A: Clone,
+        {
+            let len = self.len;
+            assert!(at <= len, "`at` out of bounds");
+            let other_len = len - at;
+            let mut other = VecDeque::with_capacity_in(other_len, self.allocator().clone());
+            let (first_half, second_half) = self.as_slices();
+            let first_len = first_half.len();
+            let second_len = second_half.len();
+            unsafe {
+                if at < first_len {
+                    let amount_in_first = first_len - at;
+                    ptr::copy_nonoverlapping(first_half.as_ptr().add(at), other.ptr(), amount_in_first);
+                    ptr::copy_nonoverlapping(
+                        second_half.as_ptr(),
+                        other.ptr().add(amount_in_first),
+                        second_len,
+                    );
+                } else {
+                    let offset = at - first_len;
+                    let amount_in_second = second_len - offset;
+                    ptr::copy_nonoverlapping(
+                        second_half.as_ptr().add(offset),
+                        other.ptr(),
+                        amount_in_second,
+                    );
+                }
+            }
+            self.len = at;
+            other.len = other_len;
+            other
+        }
+        #[inline]
+        pub fn append(&mut self, other: &mut Self) {
+            if T::IS_ZST {
+                self.len = self.len.checked_add(other.len).expect("capacity overflow");
+                other.len = 0;
+                other.head = WrappedIndex::zero();
+                return;
+            }
+            self.reserve(other.len);
+            let (left, right) = other.as_slices();
+            unsafe {
+                self.copy_slice(self.to_wrapped_index(self.len), left);
+                self.copy_slice(self.to_wrapped_index(self.len + left.len()), right);
+            }
+            self.len += other.len;
+            other.len = 0;
+            other.head = WrappedIndex::zero();
+        }
+        pub fn retain<F>(&mut self, mut f: F)
+        where
+            F: FnMut(&T) -> bool,
+        {
+            self.retain_mut(|elem| f(elem));
+        }
+        pub fn retain_mut<F>(&mut self, f: F)
+        where
+            F: FnMut(&mut T) -> bool,
+        {
+            let (buf, head, cap) = (self.ptr(), self.head.as_index(), self.capacity());
+            let front_len = cmp::min(cap - head, self.len());
+            unsafe { retain_raw::<false, _, _>(buf.add(head), front_len, buf, &mut self.len, f) }
+        }
+        #[inline(never)]
+        fn grow(&mut self) {
+            debug_assert!(self.is_full());
+            let old_cap = self.capacity();
+            self.buf.grow_one();
+            unsafe {
+                self.handle_capacity_increase(old_cap);
+            }
+            debug_assert!(!self.is_full());
+        }
+        pub fn resize_with(&mut self, new_len: usize, generator: impl FnMut() -> T) {
+            let len = self.len;
+            if new_len > len {
+                self.extend(repeat_with(generator).take(new_len - len))
+            } else {
+                self.truncate(new_len);
+            }
+        }
+        pub fn make_contiguous(&mut self) -> &mut [T] {
+            if T::IS_ZST {
+                self.head = WrappedIndex::zero();
+            }
+            if self.is_contiguous() {
+                unsafe {
+                    return slice::from_raw_parts_mut(self.ptr().add(self.head.as_index()), self.len);
+                }
+            }
+            let &mut Self { head, len, .. } = self;
+            let ptr = self.ptr();
+            let cap = self.capacity();
+            let free = cap - len;
+            let head_len = cap - head.as_index();
+            let tail = WrappedIndex::from_arbitrary_number(len - head_len);
+            let tail_len = tail.as_index();
+            if free >= head_len {
+                unsafe {
+                    self.copy(
+                        WrappedIndex::zero(),
+                        WrappedIndex::from_arbitrary_number(head_len),
+                        tail_len,
+                    );
+                    self.copy_nonoverlapping(head, WrappedIndex::zero(), head_len);
+                }
+                self.head = WrappedIndex::zero();
+            } else if free >= tail_len {
+                unsafe {
+                    self.copy(head, tail, head_len);
+                    self.copy_nonoverlapping(WrappedIndex::zero(), tail.add(head_len), tail_len);
+                }
+                self.head = tail;
+            } else {
+                if head_len > tail_len {
+                    unsafe {
+                        if free != 0 {
+                            self.copy(
+                                WrappedIndex::zero(),
+                                WrappedIndex::from_arbitrary_number(free),
+                                tail_len,
+                            );
+                        }
+                        let slice = &mut *self.buffer_range(free..self.capacity());
+                        slice.rotate_left(tail_len);
+                        self.head = WrappedIndex::from_arbitrary_number(free);
+                    }
+                } else {
+                    unsafe {
+                        if free != 0 {
+                            self.copy(
+                                self.head,
+                                WrappedIndex::from_arbitrary_number(tail_len),
+                                head_len,
+                            );
+                        }
+                        let slice = &mut *self.buffer_range(0..self.len);
+                        slice.rotate_right(head_len);
+                        self.head = WrappedIndex::zero();
+                    }
+                }
+            }
+            unsafe { slice::from_raw_parts_mut(ptr.add(self.head.as_index()), self.len) }
+        }
+        pub fn rotate_left(&mut self, n: usize) {
+            assert!(n <= self.len());
+            let k = self.len - n;
+            if n <= k {
+                unsafe { self.rotate_left_inner(n) }
+            } else {
+                unsafe { self.rotate_right_inner(k) }
+            }
+        }
+        pub fn rotate_right(&mut self, n: usize) {
+            assert!(n <= self.len());
+            let k = self.len - n;
+            if n <= k {
+                unsafe { self.rotate_right_inner(n) }
+            } else {
+                unsafe { self.rotate_left_inner(k) }
+            }
+        }
+        unsafe fn rotate_left_inner(&mut self, mid: usize) {
+            debug_assert!(mid * 2 <= self.len());
+            unsafe {
+                self.wrap_copy(self.head, self.to_wrapped_index(self.len), mid);
+            }
+            self.head = self.to_wrapped_index(mid);
+        }
+        unsafe fn rotate_right_inner(&mut self, k: usize) {
+            debug_assert!(k * 2 <= self.len());
+            self.head = self.wrap_sub(self.head, k);
+            unsafe {
+                self.wrap_copy(self.to_wrapped_index(self.len), self.head, k);
+            }
+        }
+        #[inline]
+        pub fn binary_search(&self, x: &T) -> Result<usize, usize>
+        where
+            T: Ord,
+        {
+            self.binary_search_by(|e| e.cmp(x))
+        }
+        pub fn binary_search_by<'a, F>(&'a self, mut f: F) -> Result<usize, usize>
+        where
+            F: FnMut(&'a T) -> Ordering,
+        {
+            let (front, back) = self.as_slices();
+            let cmp_back = back.first().map(&mut f);
+            if let Some(Ordering::Equal) = cmp_back {
+                Ok(front.len())
+            } else if let Some(Ordering::Less) = cmp_back {
+                back.binary_search_by(f).map(|idx| idx + front.len()).map_err(|idx| idx + front.len())
+            } else {
+                front.binary_search_by(f)
+            }
+        }
+        #[inline]
+        pub fn binary_search_by_key<'a, B, F>(&'a self, b: &B, mut f: F) -> Result<usize, usize>
+        where
+            F: FnMut(&'a T) -> B,
+            B: Ord,
+        {
+            self.binary_search_by(|k| f(k).cmp(b))
+        }
+        pub fn partition_point<P>(&self, mut pred: P) -> usize
+        where
+            P: FnMut(&T) -> bool,
+        {
+            let (front, back) = self.as_slices();
+            if let Some(true) = back.first().map(&mut pred) {
+                back.partition_point(pred) + front.len()
+            } else {
+                front.partition_point(pred)
+            }
+        }
+    }
+    impl<T: Clone, A: Allocator> VecDeque<T, A> {
+        pub fn resize(&mut self, new_len: usize, value: T) {
+            if new_len > self.len() {
+                let extra = new_len - self.len();
+                self.extend(repeat_n(value, extra))
+            } else {
+                self.truncate(new_len);
+            }
+        }
+        pub fn extend_from_within<R>(&mut self, src: R)
+        where
+            R: RangeBounds<usize>,
+        {
+            let range = slice::range(src, ..self.len());
+            self.reserve(range.len());
+            unsafe {
+                self.spec_extend_from_within(range);
+            }
+        }
+        pub fn prepend_from_within<R>(&mut self, src: R)
+        where
+            R: RangeBounds<usize>,
+        {
+            let range = slice::range(src, ..self.len());
+            self.reserve(range.len());
+            unsafe {
+                self.spec_prepend_from_within(range);
+            }
+        }
+    }
+    trait SpecExtendFromWithin {
+        unsafe fn spec_extend_from_within(&mut self, src: Range<usize>);
+        unsafe fn spec_prepend_from_within(&mut self, src: Range<usize>);
+    }
+    impl<T: Clone, A: Allocator> SpecExtendFromWithin for VecDeque<T, A> {
+        default unsafe fn spec_extend_from_within(&mut self, src: Range<usize>) {
+            let dst = self.len();
+            let count = src.end - src.start;
+            let src = src.start;
+            let ranges = unsafe { self.nonoverlapping_ranges(src, dst, count, self.head) };
+            for (src, dst, count) in ranges {
+                for offset in 0..count {
+                    unsafe { dst.add(offset).write((*src.add(offset)).clone()) };
+                    self.len += 1;
+                }
+            }
+        }
+        default unsafe fn spec_prepend_from_within(&mut self, src: Range<usize>) {
+            let dst = 0;
+            let count = src.end - src.start;
+            let src = src.start + count;
+            let new_head = self.wrap_sub(self.head, count);
+            let cap = self.capacity();
+            let ranges = unsafe { self.nonoverlapping_ranges(src, dst, count, new_head) };
+            let (src, dst, count) = ranges[1];
+            for offset in (0..count).rev() {
+                unsafe { dst.add(offset).write((*src.add(offset)).clone()) };
+                self.head = unsafe { self.head.sub(1) };
+                self.len += 1;
+            }
+            let (src, dst, count) = ranges[0];
+            let mut iter = (0..count).rev();
+            if let Some(offset) = iter.next() {
+                unsafe { dst.add(offset).write((*src.add(offset)).clone()) };
+                if self.head.is_zero() {
+                    self.head = WrappedIndex::from_arbitrary_number(cap);
+                }
+                self.head = unsafe { self.head.sub(1) };
+                self.len += 1;
+                for offset in iter {
+                    unsafe { dst.add(offset).write((*src.add(offset)).clone()) };
+                    self.head = unsafe { self.head.sub(1) };
+                    self.len += 1;
+                }
+            }
+        }
+    }
+    impl<T: TrivialClone, A: Allocator> SpecExtendFromWithin for VecDeque<T, A> {
+        unsafe fn spec_extend_from_within(&mut self, src: Range<usize>) {
+            let dst = self.len();
+            let count = src.end - src.start;
+            let src = src.start;
+            let ranges = unsafe { self.nonoverlapping_ranges(src, dst, count, self.head) };
+            for (src, dst, count) in ranges {
+                unsafe { ptr::copy_nonoverlapping(src, dst, count) };
+            }
+            self.len += count;
+        }
+        unsafe fn spec_prepend_from_within(&mut self, src: Range<usize>) {
+            let dst = 0;
+            let count = src.end - src.start;
+            let src = src.start + count;
+            let new_head = self.wrap_sub(self.head, count);
+            let ranges = unsafe { self.nonoverlapping_ranges(src, dst, count, new_head) };
+            for (src, dst, count) in ranges {
+                unsafe { ptr::copy_nonoverlapping(src, dst, count) };
+            }
+            self.head = new_head;
+            self.len += count;
+        }
+    }
+    use index::{WrappedIndex, wrap_index};
+    mod index {
+        use crate::cmp::Ordering;
+        #[inline]
+        pub(super) fn wrap_index(logical_index: usize, capacity: usize) -> WrappedIndex {
+            debug_assert!(
+                (logical_index == 0 && capacity == 0)
+                    || logical_index < capacity
+                    || (logical_index - capacity) < capacity
+            );
+            if logical_index >= capacity {
+                WrappedIndex(logical_index - capacity)
+            } else {
+                WrappedIndex(logical_index)
+            }
+        }
+        #[derive(Copy, Clone, Debug, PartialOrd, Ord, PartialEq, Eq)]
+        #[repr(transparent)]
+        pub(super) struct WrappedIndex(usize);
+        impl WrappedIndex {
+            #[inline(always)]
+            pub(super) fn from_arbitrary_number(index: usize) -> Self {
+                Self(index)
+            }
+            #[inline(always)]
+            pub(super) unsafe fn add(self, offset: usize) -> Self {
+                Self(self.0 + offset)
+            }
+            #[inline(always)]
+            pub(super) unsafe fn sub(self, offset: usize) -> Self {
+                debug_assert!(self.0 >= offset);
+                Self(self.0 - offset)
+            }
+            #[inline(always)]
+            pub(super) const fn zero() -> Self {
+                Self(0)
+            }
+            #[inline(always)]
+            pub(super) fn abs_diff(self, other: Self) -> usize {
+                self.0.abs_diff(other.0)
+            }
+            #[inline(always)]
+            pub(super) fn as_index(self) -> usize {
+                self.0
+            }
+            #[inline(always)]
+            pub(super) fn is_zero(self) -> bool {
+                self.0 == 0
+            }
+        }
+        impl crate::ops::Add<usize> for WrappedIndex {
+            type Output = usize;
+            #[inline(always)]
+            fn add(self, rhs: usize) -> Self::Output {
+                self.0 + rhs
+            }
+        }
+        impl crate::fmt::Display for WrappedIndex {
+            fn fmt(&self, f: &mut crate::fmt::Formatter<'_>) -> crate::fmt::Result {
+                self.0.fmt(f)
+            }
+        }
+        impl crate::cmp::PartialEq<usize> for WrappedIndex {
+            #[inline(always)]
+            fn eq(&self, other: &usize) -> bool {
+                self.0.eq(other)
+            }
+        }
+        impl crate::cmp::PartialOrd<usize> for WrappedIndex {
+            #[inline(always)]
+            fn partial_cmp(&self, other: &usize) -> Option<Ordering> {
+                self.0.partial_cmp(other)
+            }
+        }
+    }
+    impl<T: PartialEq, A: Allocator> PartialEq for VecDeque<T, A> {
+        fn eq(&self, other: &Self) -> bool {
+            if self.len != other.len() {
+                return false;
+            }
+            let (sa, sb) = self.as_slices();
+            let (oa, ob) = other.as_slices();
+            if sa.len() == oa.len() {
+                sa == oa && sb == ob
+            } else if sa.len() < oa.len() {
+                let front = sa.len();
+                let mid = oa.len() - front;
+                let (oa_front, oa_mid) = oa.split_at(front);
+                let (sb_mid, sb_back) = sb.split_at(mid);
+                debug_assert_eq!(sa.len(), oa_front.len());
+                debug_assert_eq!(sb_mid.len(), oa_mid.len());
+                debug_assert_eq!(sb_back.len(), ob.len());
+                sa == oa_front && sb_mid == oa_mid && sb_back == ob
+            } else {
+                let front = oa.len();
+                let mid = sa.len() - front;
+                let (sa_front, sa_mid) = sa.split_at(front);
+                let (ob_mid, ob_back) = ob.split_at(mid);
+                debug_assert_eq!(sa_front.len(), oa.len());
+                debug_assert_eq!(sa_mid.len(), ob_mid.len());
+                debug_assert_eq!(sb.len(), ob_back.len());
+                sa_front == oa && sa_mid == ob_mid && sb == ob_back
+            }
+        }
+    }
+    impl<T: Eq, A: Allocator> Eq for VecDeque<T, A> {}
+    __impl_slice_eq1! { [] VecDeque<T, A>, Vec<U, A>, }
+    __impl_slice_eq1! { [] VecDeque<T, A>, &[U], }
+    __impl_slice_eq1! { [] VecDeque<T, A>, &mut [U], }
+    __impl_slice_eq1! { [const N: usize] VecDeque<T, A>, [U; N], }
+    __impl_slice_eq1! { [const N: usize] VecDeque<T, A>, &[U; N], }
+    __impl_slice_eq1! { [const N: usize] VecDeque<T, A>, &mut [U; N], }
+    impl<T: PartialOrd, A: Allocator> PartialOrd for VecDeque<T, A> {
+        fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+            self.iter().partial_cmp(other.iter())
+        }
+    }
+    impl<T: Ord, A: Allocator> Ord for VecDeque<T, A> {
+        #[inline]
+        fn cmp(&self, other: &Self) -> Ordering {
+            self.iter().cmp(other.iter())
+        }
+    }
+    impl<T: Hash, A: Allocator> Hash for VecDeque<T, A> {
+        fn hash<H: Hasher>(&self, state: &mut H) {
+            state.write_length_prefix(self.len);
+            self.iter().for_each(|elem| elem.hash(state));
+        }
+    }
+    impl<T, A: Allocator> Index<usize> for VecDeque<T, A> {
+        type Output = T;
+        #[inline]
+        fn index(&self, index: usize) -> &T {
+            self.get(index).expect("out of bounds access")
+        }
+    }
+    impl<T, A: Allocator> IndexMut<usize> for VecDeque<T, A> {
+        #[inline]
+        fn index_mut(&mut self, index: usize) -> &mut T {
+            self.get_mut(index).expect("out of bounds access")
+        }
+    }
+    impl<T> FromIterator<T> for VecDeque<T> {
+        fn from_iter<I: IntoIterator<Item = T>>(iter: I) -> VecDeque<T> {
+            SpecFromIter::spec_from_iter(iter.into_iter())
+        }
+    }
+    impl<T, A: Allocator> IntoIterator for VecDeque<T, A> {
+        type Item = T;
+        type IntoIter = IntoIter<T, A>;
+        fn into_iter(self) -> IntoIter<T, A> {
+            IntoIter::new(self)
+        }
+    }
+    impl<'a, T, A: Allocator> IntoIterator for &'a VecDeque<T, A> {
+        type Item = &'a T;
+        type IntoIter = Iter<'a, T>;
+        fn into_iter(self) -> Iter<'a, T> {
+            self.iter()
+        }
+    }
+    impl<'a, T, A: Allocator> IntoIterator for &'a mut VecDeque<T, A> {
+        type Item = &'a mut T;
+        type IntoIter = IterMut<'a, T>;
+        fn into_iter(self) -> IterMut<'a, T> {
+            self.iter_mut()
+        }
+    }
+    impl<T, A: Allocator> Extend<T> for VecDeque<T, A> {
+        fn extend<I: IntoIterator<Item = T>>(&mut self, iter: I) {
+            <Self as SpecExtend<T, I::IntoIter>>::spec_extend(self, iter.into_iter());
+        }
+        #[inline]
+        fn extend_one(&mut self, elem: T) {
+            self.push_back(elem);
+        }
+        #[inline]
+        fn extend_reserve(&mut self, additional: usize) {
+            self.reserve(additional);
+        }
+        #[inline]
+        unsafe fn extend_one_unchecked(&mut self, item: T) {
+            unsafe {
+                self.push_unchecked(item);
+            }
+        }
+    }
+    impl<'a, T: 'a + Copy, A: Allocator> Extend<&'a T> for VecDeque<T, A> {
+        fn extend<I: IntoIterator<Item = &'a T>>(&mut self, iter: I) {
+            self.spec_extend(iter.into_iter());
+        }
+        #[inline]
+        fn extend_one(&mut self, &elem: &'a T) {
+            self.push_back(elem);
+        }
+        #[inline]
+        fn extend_reserve(&mut self, additional: usize) {
+            self.reserve(additional);
+        }
+        #[inline]
+        unsafe fn extend_one_unchecked(&mut self, &item: &'a T) {
+            unsafe {
+                self.push_unchecked(item);
+            }
+        }
+    }
+    impl<T: fmt::Debug, A: Allocator> fmt::Debug for VecDeque<T, A> {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.debug_list().entries(self.iter()).finish()
+        }
+    }
+    impl<T, A: AllocatorNightly> From<Vec<T, A>> for VecDeque<T, A> {
+        #[inline]
+        fn from(other: Vec<T, A>) -> Self {
+            let (ptr, len, cap, alloc) = other.into_raw_parts_with_allocator();
+            Self {
+                head: WrappedIndex::zero(),
+                len,
+                buf: unsafe { RawVec::from_raw_parts_in(ptr, cap, alloc) },
+            }
+        }
+    }
+    impl<T, A: Allocator> From<VecDeque<T, A>> for Vec<T, A> {
+        fn from(mut other: VecDeque<T, A>) -> Self {
+            other.make_contiguous();
+            unsafe {
+                let other = ManuallyDrop::new(other);
+                let buf = other.buf.ptr();
+                let len = other.len();
+                let cap = other.capacity();
+                let alloc = ptr::read(other.allocator());
+                if !other.head.is_zero() {
+                    ptr::copy(buf.add(other.head.as_index()), buf, len);
+                }
+                Vec::from_raw_parts_in(buf, len, cap, alloc)
+            }
+        }
+    }
+    impl<T, const N: usize> From<[T; N]> for VecDeque<T> {
+        fn from(arr: [T; N]) -> Self {
+            let mut deq = VecDeque::with_capacity(N);
+            let arr = ManuallyDrop::new(arr);
+            if !<T>::IS_ZST {
+                unsafe {
+                    ptr::copy_nonoverlapping(arr.as_ptr(), deq.ptr(), N);
+                }
+            }
+            deq.head = WrappedIndex::zero();
+            deq.len = N;
+            deq
+        }
+    }
+}
+pub mod binary_heap {
+
+    use crate::alloc::Allocator;
+    use crate::iter::{FusedIterator, TrustedLen};
+    use crate::mem::{self, ManuallyDrop, swap};
+    use crate::num::NonZero;
+    use crate::ops::{Deref, DerefMut};
+    use crate::{fmt, ptr};
+    use crate::alloc::{AllocatorNightly, Global};
+    use crate::collections::TryReserveError;
+    use crate::slice;
+    #[cfg(not(test))]
+    use crate::vec::{self, Vec};
+    pub struct BinaryHeap<
+        T,
+    A: Allocator = Global,
+    > {
+        data: Vec<T, A>,
+    }
+    pub struct PeekMut<
+        'a,
+        T: 'a + Ord,
+    A: Allocator = Global,
+    > {
+        heap: &'a mut BinaryHeap<T, A>,
+        original_len: Option<NonZero<usize>>,
+    }
+    impl<T: Ord + fmt::Debug, A: Allocator> fmt::Debug for PeekMut<'_, T, A> {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.debug_tuple("PeekMut").field(&self.heap.data[0]).finish()
+        }
+    }
+    impl<T: Ord, A: Allocator> Drop for PeekMut<'_, T, A> {
+        fn drop(&mut self) {
+            if let Some(original_len) = self.original_len {
+                unsafe { self.heap.data.set_len(original_len.get()) };
+                unsafe { self.heap.sift_down(0) };
+            }
+        }
+    }
+    impl<T: Ord, A: Allocator> Deref for PeekMut<'_, T, A> {
+        type Target = T;
+        fn deref(&self) -> &T {
+            debug_assert!(!self.heap.is_empty());
+            unsafe { self.heap.data.get_unchecked(0) }
+        }
+    }
+    impl<T: Ord, A: Allocator> DerefMut for PeekMut<'_, T, A> {
+        fn deref_mut(&mut self) -> &mut T {
+            debug_assert!(!self.heap.is_empty());
+            let len = self.heap.len();
+            if len > 1 {
+                self.original_len = Some(unsafe { NonZero::new_unchecked(len) });
+                unsafe { self.heap.data.set_len(1) };
+            }
+            unsafe { self.heap.data.get_unchecked_mut(0) }
+        }
+    }
+    impl<'a, T: Ord, A: Allocator> PeekMut<'a, T, A> {
+        pub fn refresh(&mut self) -> bool {
+            if let Some(original_len) = self.original_len.take() {
+                unsafe { self.heap.data.set_len(original_len.get()) };
+                (unsafe { self.heap.sift_down(0) }) != 0
+            } else {
+                false
+            }
+        }
+        pub fn pop(mut this: PeekMut<'a, T, A>) -> T {
+            if let Some(original_len) = this.original_len.take() {
+                unsafe { this.heap.data.set_len(original_len.get()) };
+            }
+            unsafe { this.heap.pop().unwrap_unchecked() }
+        }
+    }
+    impl<T: Clone, A: Allocator + Clone> Clone for BinaryHeap<T, A> {
+        fn clone(&self) -> Self {
+            BinaryHeap { data: self.data.clone() }
+        }
+        fn clone_from(&mut self, source: &Self) {
+            if size_of::<A>() == 0 {
+                self.data.clone_from(&source.data);
+            } else {
+                *self = source.clone();
+            }
+        }
+    }
+    impl<T> Default for BinaryHeap<T> {
+        #[inline]
+        fn default() -> BinaryHeap<T> {
+            BinaryHeap::new()
+        }
+    }
+    impl<T: fmt::Debug, A: Allocator> fmt::Debug for BinaryHeap<T, A> {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.debug_list().entries(self.iter()).finish()
+        }
+    }
+    struct RebuildOnDrop<
+        'a,
+        T: Ord,
+    A: Allocator = Global,
+    > {
+        heap: &'a mut BinaryHeap<T, A>,
+        rebuild_from: usize,
+    }
+    impl<T: Ord, A: Allocator> Drop for RebuildOnDrop<'_, T, A> {
+        fn drop(&mut self) {
+            self.heap.rebuild_tail(self.rebuild_from);
+        }
+    }
+    impl<T> BinaryHeap<T> {
+        pub const fn new() -> BinaryHeap<T> {
+            BinaryHeap { data: vec![] }
+        }
+        pub fn with_capacity(capacity: usize) -> BinaryHeap<T> {
+            BinaryHeap { data: Vec::with_capacity(capacity) }
+        }
+    }
+    impl<T, A: Allocator> BinaryHeap<T, A> {
+        pub const fn new_in(alloc: A) -> BinaryHeap<T, A> {
+            BinaryHeap { data: Vec::new_in(alloc) }
+        }
+        pub fn with_capacity_in(capacity: usize, alloc: A) -> BinaryHeap<T, A> {
+            BinaryHeap { data: Vec::with_capacity_in(capacity, alloc) }
+        }
+        pub unsafe fn from_raw_vec(vec: Vec<T, A>) -> BinaryHeap<T, A> {
+            BinaryHeap { data: vec }
+        }
+    }
+    impl<T: Ord, A: Allocator> BinaryHeap<T, A> {
+        pub fn peek_mut(&mut self) -> Option<PeekMut<'_, T, A>> {
+            if self.is_empty() { None } else { Some(PeekMut { heap: self, original_len: None }) }
+        }
+        pub fn pop(&mut self) -> Option<T> {
+            self.data.pop().map(|mut item| {
+                if !self.is_empty() {
+                    swap(&mut item, &mut self.data[0]);
+                    unsafe { self.sift_down_to_bottom(0) };
+                }
+                item
+            })
+        }
+        pub fn pop_if(&mut self, predicate: impl FnOnce(&T) -> bool) -> Option<T> {
+            let first = self.peek()?;
+            if predicate(first) { self.pop() } else { None }
+        }
+        pub fn push(&mut self, item: T) {
+            let old_len = self.len();
+            self.data.push(item);
+            unsafe { self.sift_up(0, old_len) };
+        }
+        pub fn into_sorted_vec(mut self) -> Vec<T, A> {
+            let mut end = self.len();
+            while end > 1 {
+                end -= 1;
+                unsafe {
+                    let ptr = self.data.as_mut_ptr();
+                    ptr::swap(ptr, ptr.add(end));
+                }
+                unsafe { self.sift_down_range(0, end) };
+            }
+            self.into_vec()
+        }
+        unsafe fn sift_up(&mut self, start: usize, pos: usize) -> usize {
+            let mut hole = unsafe { Hole::new(&mut self.data, pos) };
+            while hole.pos() > start {
+                let parent = (hole.pos() - 1) / 2;
+                if hole.element() <= unsafe { hole.get(parent) } {
+                    break;
+                }
+                unsafe { hole.move_to(parent) };
+            }
+            hole.pos()
+        }
+        unsafe fn sift_down_range(&mut self, pos: usize, end: usize) -> usize {
+            let mut hole = unsafe { Hole::new(&mut self.data, pos) };
+            let mut child = 2 * hole.pos() + 1;
+            while child <= end.saturating_sub(2) {
+                child += unsafe { hole.get(child) <= hole.get(child + 1) } as usize;
+                if hole.element() >= unsafe { hole.get(child) } {
+                    return hole.pos();
+                }
+                unsafe { hole.move_to(child) };
+                child = 2 * hole.pos() + 1;
+            }
+            if child == end - 1 && hole.element() < unsafe { hole.get(child) } {
+                unsafe { hole.move_to(child) };
+            }
+            hole.pos()
+        }
+        unsafe fn sift_down(&mut self, pos: usize) -> usize {
+            let len = self.len();
+            unsafe { self.sift_down_range(pos, len) }
+        }
+        unsafe fn sift_down_to_bottom(&mut self, mut pos: usize) {
+            let end = self.len();
+            let start = pos;
+            let mut hole = unsafe { Hole::new(&mut self.data, pos) };
+            let mut child = 2 * hole.pos() + 1;
+            while child <= end.saturating_sub(2) {
+                child += unsafe { hole.get(child) <= hole.get(child + 1) } as usize;
+                unsafe { hole.move_to(child) };
+                child = 2 * hole.pos() + 1;
+            }
+            if child == end - 1 {
+                unsafe { hole.move_to(child) };
+            }
+            pos = hole.pos();
+            drop(hole);
+            unsafe { self.sift_up(start, pos) };
+        }
+        fn rebuild_tail(&mut self, start: usize) {
+            if start == self.len() {
+                return;
+            }
+            let tail_len = self.len() - start;
+            #[inline(always)]
+            fn log2_fast(x: usize) -> usize {
+                (usize::BITS - x.leading_zeros() - 1) as usize
+            }
+            let better_to_rebuild = if start < tail_len {
+                true
+            } else if self.len() <= 2048 {
+                2 * self.len() < tail_len * log2_fast(start)
+            } else {
+                2 * self.len() < tail_len * 11
+            };
+            if better_to_rebuild {
+                self.rebuild();
+            } else {
+                for i in start..self.len() {
+                    unsafe { self.sift_up(0, i) };
+                }
+            }
+        }
+        fn rebuild(&mut self) {
+            let mut n = self.len() / 2;
+            while n > 0 {
+                n -= 1;
+                unsafe { self.sift_down(n) };
+            }
+        }
+        pub fn append(&mut self, other: &mut Self) {
+            if size_of::<A>() == 0 && self.len() < other.len() {
+                swap(self, other);
+            }
+            let start = self.data.len();
+            self.data.append(&mut other.data);
+            self.rebuild_tail(start);
+        }
+        #[inline]
+        pub fn drain_sorted(&mut self) -> DrainSorted<'_, T, A> {
+            DrainSorted { inner: self }
+        }
+        pub fn retain<F>(&mut self, mut f: F)
+        where
+            F: FnMut(&T) -> bool,
+        {
+            let mut guard = RebuildOnDrop { rebuild_from: self.len(), heap: self };
+            let mut i = 0;
+            guard.heap.data.retain(|e| {
+                let keep = f(e);
+                if !keep && i < guard.rebuild_from {
+                    guard.rebuild_from = i;
+                }
+                i += 1;
+                keep
+            });
+        }
+    }
+    impl<T, A: Allocator> BinaryHeap<T, A> {
+        pub fn iter(&self) -> Iter<'_, T> {
+            Iter { iter: self.data.iter() }
+        }
+        pub fn into_iter_sorted(self) -> IntoIterSorted<T, A> {
+            IntoIterSorted { inner: self }
+        }
+        pub fn peek(&self) -> Option<&T> {
+            self.data.get(0)
+        }
+        pub fn capacity(&self) -> usize {
+            self.data.capacity()
+        }
+        pub fn reserve_exact(&mut self, additional: usize) {
+            self.data.reserve_exact(additional);
+        }
+        pub fn reserve(&mut self, additional: usize) {
+            self.data.reserve(additional);
+        }
+        pub fn try_reserve_exact(&mut self, additional: usize) -> Result<(), TryReserveError> {
+            self.data.try_reserve_exact(additional)
+        }
+        pub fn try_reserve(&mut self, additional: usize) -> Result<(), TryReserveError> {
+            self.data.try_reserve(additional)
+        }
+        pub fn shrink_to_fit(&mut self) {
+            self.data.shrink_to_fit();
+        }
+        #[inline]
+        pub fn shrink_to(&mut self, min_capacity: usize) {
+            self.data.shrink_to(min_capacity)
+        }
+        pub fn as_slice(&self) -> &[T] {
+            self.data.as_slice()
+        }
+        pub unsafe fn as_mut_slice(&mut self) -> &mut [T] {
+            self.data.as_mut_slice()
+        }
+        pub fn into_vec(self) -> Vec<T, A> {
+            self.into()
+        }
+        #[inline]
+        pub fn allocator(&self) -> &A {
+            self.data.allocator()
+        }
+        pub const fn len(&self) -> usize {
+            self.data.len()
+        }
+        pub const fn is_empty(&self) -> bool {
+            self.len() == 0
+        }
+        #[inline]
+        pub fn drain(&mut self) -> Drain<'_, T, A>
+        where
+            A: AllocatorNightly,
+        {
+            Drain { iter: self.data.drain(..) }
+        }
+        pub fn clear(&mut self) {
+            self.data.clear();
+        }
+    }
+    struct Hole<'a, T: 'a> {
+        data: &'a mut [T],
+        elt: ManuallyDrop<T>,
+        pos: usize,
+    }
+    impl<'a, T> Hole<'a, T> {
+        #[inline]
+        unsafe fn new(data: &'a mut [T], pos: usize) -> Self {
+            debug_assert!(pos < data.len());
+            let elt = unsafe { ptr::read(data.get_unchecked(pos)) };
+            Hole { data, elt: ManuallyDrop::new(elt), pos }
+        }
+        #[inline]
+        fn pos(&self) -> usize {
+            self.pos
+        }
+        #[inline]
+        fn element(&self) -> &T {
+            &self.elt
+        }
+        #[inline]
+        unsafe fn get(&self, index: usize) -> &T {
+            debug_assert!(index != self.pos);
+            debug_assert!(index < self.data.len());
+            unsafe { self.data.get_unchecked(index) }
+        }
+        #[inline]
+        unsafe fn move_to(&mut self, index: usize) {
+            debug_assert!(index != self.pos);
+            debug_assert!(index < self.data.len());
+            let ptr = self.data.as_mut_ptr();
+            unsafe {
+                let index_ptr: *const _ = ptr.add(index);
+                let hole_ptr = ptr.add(self.pos);
+                ptr::copy_nonoverlapping(index_ptr, hole_ptr, 1);
+            }
+            self.pos = index;
+        }
+    }
+    impl<T> Drop for Hole<'_, T> {
+        #[inline]
+        fn drop(&mut self) {
+            let pos = self.pos;
+            unsafe {
+                ptr::copy_nonoverlapping(&*self.elt, self.data.get_unchecked_mut(pos), 1);
+            }
+        }
+    }
+    pub struct Iter<'a, T: 'a> {
+        iter: slice::Iter<'a, T>,
+    }
+    impl<T> Default for Iter<'_, T> {
+        fn default() -> Self {
+            Iter { iter: Default::default() }
+        }
+    }
+    impl<T: fmt::Debug> fmt::Debug for Iter<'_, T> {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.debug_tuple("Iter").field(&self.iter.as_slice()).finish()
+        }
+    }
+    impl<T> Clone for Iter<'_, T> {
+        fn clone(&self) -> Self {
+            Iter { iter: self.iter.clone() }
+        }
+    }
+    impl<'a, T> Iterator for Iter<'a, T> {
+        type Item = &'a T;
+        #[inline]
+        fn next(&mut self) -> Option<&'a T> {
+            self.iter.next()
+        }
+        #[inline]
+        fn size_hint(&self) -> (usize, Option<usize>) {
+            self.iter.size_hint()
+        }
+        #[inline]
+        fn last(self) -> Option<&'a T> {
+            self.iter.last()
+        }
+    }
+    impl<'a, T> DoubleEndedIterator for Iter<'a, T> {
+        #[inline]
+        fn next_back(&mut self) -> Option<&'a T> {
+            self.iter.next_back()
+        }
+    }
+    impl<T> ExactSizeIterator for Iter<'_, T> {
+    }
+    impl<T> FusedIterator for Iter<'_, T> {}
+    #[derive(Clone)]
+    pub struct IntoIter<
+        T,
+    A: Allocator = Global,
+    > {
+        iter: vec::IntoIter<T, A>,
+    }
+    impl<T, A: Allocator> IntoIter<T, A> {
+        pub fn allocator(&self) -> &A {
+            self.iter.allocator()
+        }
+    }
+    impl<T: fmt::Debug, A: Allocator> fmt::Debug for IntoIter<T, A> {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.debug_tuple("IntoIter").field(&self.iter.as_slice()).finish()
+        }
+    }
+    impl<T, A: Allocator> Iterator for IntoIter<T, A> {
+        type Item = T;
+        #[inline]
+        fn next(&mut self) -> Option<T> {
+            self.iter.next()
+        }
+        #[inline]
+        fn size_hint(&self) -> (usize, Option<usize>) {
+            self.iter.size_hint()
+        }
+    }
+    impl<T, A: Allocator> DoubleEndedIterator for IntoIter<T, A> {
+        #[inline]
+        fn next_back(&mut self) -> Option<T> {
+            self.iter.next_back()
+        }
+    }
+    impl<T, A: Allocator> ExactSizeIterator for IntoIter<T, A> {
+    }
+    impl<T, A: Allocator> FusedIterator for IntoIter<T, A> {}
+    impl<T> Default for IntoIter<T> {
+        fn default() -> Self {
+            IntoIter { iter: Default::default() }
+        }
+    }
+    #[cfg(not(test))]
+    #[derive(Clone, Debug)]
+    pub struct IntoIterSorted<
+        T,
+    A: Allocator = Global,
+    > {
+        inner: BinaryHeap<T, A>,
+    }
+    impl<T, A: Allocator> IntoIterSorted<T, A> {
+        pub fn allocator(&self) -> &A {
+            self.inner.allocator()
+        }
+    }
+    impl<T: Ord, A: Allocator> Iterator for IntoIterSorted<T, A> {
+        type Item = T;
+        #[inline]
+        fn next(&mut self) -> Option<T> {
+            self.inner.pop()
+        }
+        #[inline]
+        fn size_hint(&self) -> (usize, Option<usize>) {
+            let exact = self.inner.len();
+            (exact, Some(exact))
+        }
+    }
+    impl<T: Ord, A: Allocator> ExactSizeIterator for IntoIterSorted<T, A> {}
+    impl<T: Ord, A: Allocator> FusedIterator for IntoIterSorted<T, A> {}
+    unsafe impl<T: Ord, A: Allocator> TrustedLen for IntoIterSorted<T, A> {}
+    #[derive(Debug)]
+    pub struct Drain<
+        'a,
+        T: 'a,
+    A: Allocator = Global,
+    > {
+        iter: vec::Drain<'a, T, A>,
+    }
+    impl<T, A: Allocator> Drain<'_, T, A> {
+        pub fn allocator(&self) -> &A {
+            self.iter.allocator()
+        }
+    }
+    impl<T, A: Allocator> Iterator for Drain<'_, T, A> {
+        type Item = T;
+        #[inline]
+        fn next(&mut self) -> Option<T> {
+            self.iter.next()
+        }
+        #[inline]
+        fn size_hint(&self) -> (usize, Option<usize>) {
+            self.iter.size_hint()
+        }
+    }
+    impl<T, A: Allocator> DoubleEndedIterator for Drain<'_, T, A> {
+        #[inline]
+        fn next_back(&mut self) -> Option<T> {
+            self.iter.next_back()
+        }
+    }
+    impl<T, A: Allocator> ExactSizeIterator for Drain<'_, T, A> {
+    }
+    impl<T, A: Allocator> FusedIterator for Drain<'_, T, A> {}
+    #[derive(Debug)]
+    pub struct DrainSorted<
+        'a,
+        T: Ord,
+    A: Allocator = Global,
+    > {
+        inner: &'a mut BinaryHeap<T, A>,
+    }
+    impl<'a, T: Ord, A: Allocator> DrainSorted<'a, T, A> {
+        pub fn allocator(&self) -> &A {
+            self.inner.allocator()
+        }
+    }
+    impl<'a, T: Ord, A: Allocator> Drop for DrainSorted<'a, T, A> {
+        fn drop(&mut self) {
+            struct DropGuard<'r, 'a, T: Ord, A: Allocator>(&'r mut DrainSorted<'a, T, A>);
+            impl<'r, 'a, T: Ord, A: Allocator> Drop for DropGuard<'r, 'a, T, A> {
+                fn drop(&mut self) {
+                    while self.0.inner.pop().is_some() {}
+                }
+            }
+            while let Some(item) = self.inner.pop() {
+                let guard = DropGuard(self);
+                drop(item);
+                mem::forget(guard);
+            }
+        }
+    }
+    impl<T: Ord, A: Allocator> Iterator for DrainSorted<'_, T, A> {
+        type Item = T;
+        #[inline]
+        fn next(&mut self) -> Option<T> {
+            self.inner.pop()
+        }
+        #[inline]
+        fn size_hint(&self) -> (usize, Option<usize>) {
+            let exact = self.inner.len();
+            (exact, Some(exact))
+        }
+    }
+    impl<T: Ord, A: Allocator> ExactSizeIterator for DrainSorted<'_, T, A> {}
+    impl<T: Ord, A: Allocator> FusedIterator for DrainSorted<'_, T, A> {}
+    unsafe impl<T: Ord, A: Allocator> TrustedLen for DrainSorted<'_, T, A> {}
+    impl<T: Ord, A: AllocatorNightly> From<Vec<T, A>> for BinaryHeap<T, A> {
+        fn from(vec: Vec<T, A>) -> BinaryHeap<T, A> {
+            let mut heap = BinaryHeap { data: vec };
+            heap.rebuild();
+            heap
+        }
+    }
+    impl<T: Ord, const N: usize> From<[T; N]> for BinaryHeap<T> {
+        fn from(arr: [T; N]) -> Self {
+            Self::from_iter(arr)
+        }
+    }
+    impl<T, A: Allocator> From<BinaryHeap<T, A>> for Vec<T, A> {
+        fn from(heap: BinaryHeap<T, A>) -> Vec<T, A> {
+            heap.data
+        }
+    }
+    impl<T: Ord> FromIterator<T> for BinaryHeap<T> {
+        fn from_iter<I: IntoIterator<Item = T>>(iter: I) -> BinaryHeap<T> {
+            BinaryHeap::from(iter.into_iter().collect::<Vec<_>>())
+        }
+    }
+    impl<T, A: Allocator> IntoIterator for BinaryHeap<T, A> {
+        type Item = T;
+        type IntoIter = IntoIter<T, A>;
+        fn into_iter(self) -> IntoIter<T, A> {
+            IntoIter { iter: self.data.into_iter() }
+        }
+    }
+    impl<'a, T, A: Allocator> IntoIterator for &'a BinaryHeap<T, A> {
+        type Item = &'a T;
+        type IntoIter = Iter<'a, T>;
+        fn into_iter(self) -> Iter<'a, T> {
+            self.iter()
+        }
+    }
+    impl<T: Ord, A: Allocator> Extend<T> for BinaryHeap<T, A> {
+        #[inline]
+        fn extend<I: IntoIterator<Item = T>>(&mut self, iter: I) {
+            let guard = RebuildOnDrop { rebuild_from: self.len(), heap: self };
+            guard.heap.data.extend(iter);
+        }
+        #[inline]
+        fn extend_one(&mut self, item: T) {
+            self.push(item);
+        }
+        #[inline]
+        fn extend_reserve(&mut self, additional: usize) {
+            self.reserve(additional);
+        }
+    }
+    impl<'a, T: 'a + Ord + Copy, A: Allocator> Extend<&'a T> for BinaryHeap<T, A> {
+        fn extend<I: IntoIterator<Item = &'a T>>(&mut self, iter: I) {
+            self.extend(iter.into_iter().cloned());
+        }
+        #[inline]
+        fn extend_one(&mut self, &item: &'a T) {
+            self.push(item);
+        }
+        #[inline]
+        fn extend_reserve(&mut self, additional: usize) {
+            self.reserve(additional);
+        }
+    }
+}
+pub mod linked_list {
+
+    use crate::alloc::AllocatorClone;
+    use crate::cmp::Ordering;
+    use crate::hash::{Hash, Hasher};
+    use crate::iter::{FusedIterator, TrustedLen};
+    use crate::marker::PhantomData;
+    use crate::ptr::NonNull;
+    use crate::{fmt, mem};
+    trait SpecExtend<I: IntoIterator> { fn spec_extend(&mut self, iter: I); }
+    use crate::alloc::{Allocator, Global};
+    use crate::boxed::Box;
+    pub struct LinkedList<
+        T,
+    A: Allocator = Global,
+    > {
+        head: Option<NonNull<Node<T>>>,
+        tail: Option<NonNull<Node<T>>>,
+        len: usize,
+        alloc: A,
+        marker: PhantomData<Box<Node<T>, A>>,
+    }
+    struct Node<T> {
+        next: Option<NonNull<Node<T>>>,
+        prev: Option<NonNull<Node<T>>>,
+        element: T,
+    }
+    pub struct Iter<'a, T: 'a> {
+        head: Option<NonNull<Node<T>>>,
+        tail: Option<NonNull<Node<T>>>,
+        len: usize,
+        marker: PhantomData<&'a Node<T>>,
+    }
+    impl<T: fmt::Debug> fmt::Debug for Iter<'_, T> {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.debug_tuple("Iter")
+                .field(&*mem::ManuallyDrop::new(LinkedList {
+                    head: self.head,
+                    tail: self.tail,
+                    len: self.len,
+                    alloc: Global,
+                    marker: PhantomData,
+                }))
+                .field(&self.len)
+                .finish()
+        }
+    }
+    impl<T> Clone for Iter<'_, T> {
+        fn clone(&self) -> Self {
+            Iter { ..*self }
+        }
+    }
+    pub struct IterMut<'a, T: 'a> {
+        head: Option<NonNull<Node<T>>>,
+        tail: Option<NonNull<Node<T>>>,
+        len: usize,
+        marker: PhantomData<&'a mut Node<T>>,
+    }
+    impl<T: fmt::Debug> fmt::Debug for IterMut<'_, T> {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.debug_tuple("IterMut")
+                .field(&*mem::ManuallyDrop::new(LinkedList {
+                    head: self.head,
+                    tail: self.tail,
+                    len: self.len,
+                    alloc: Global,
+                    marker: PhantomData,
+                }))
+                .field(&self.len)
+                .finish()
+        }
+    }
+    #[derive(Clone)]
+    pub struct IntoIter<
+        T,
+    A: Allocator = Global,
+    > {
+        list: LinkedList<T, A>,
+    }
+    impl<T: fmt::Debug, A: Allocator> fmt::Debug for IntoIter<T, A> {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.debug_tuple("IntoIter").field(&self.list).finish()
+        }
+    }
+    impl<T, A: Allocator> IntoIter<T, A> {
+        #[inline]
+        pub fn allocator(&self) -> &A {
+            self.list.allocator()
+        }
+    }
+    impl<T> Node<T> {
+        fn new(element: T) -> Self {
+            Node { next: None, prev: None, element }
+        }
+        fn into_element<A: Allocator>(self: Box<Self, A>) -> T {
+            self.element
+        }
+    }
+    impl<T, A: Allocator> LinkedList<T, A> {
+        #[inline]
+        unsafe fn push_front_node(&mut self, node: NonNull<Node<T>>) {
+            unsafe {
+                (*node.as_ptr()).next = self.head;
+                (*node.as_ptr()).prev = None;
+                let node = Some(node);
+                match self.head {
+                    None => self.tail = node,
+                    Some(head) => (*head.as_ptr()).prev = node,
+                }
+                self.head = node;
+                self.len += 1;
+            }
+        }
+        #[inline]
+        fn pop_front_node(&mut self) -> Option<Box<Node<T>, &A>> {
+            self.head.map(|node| unsafe {
+                let node = Box::from_raw_in(node.as_ptr(), &self.alloc);
+                self.head = node.next;
+                match self.head {
+                    None => self.tail = None,
+                    Some(head) => (*head.as_ptr()).prev = None,
+                }
+                self.len -= 1;
+                node
+            })
+        }
+        #[inline]
+        unsafe fn push_back_node(&mut self, node: NonNull<Node<T>>) {
+            unsafe {
+                (*node.as_ptr()).next = None;
+                (*node.as_ptr()).prev = self.tail;
+                let node = Some(node);
+                match self.tail {
+                    None => self.head = node,
+                    Some(tail) => (*tail.as_ptr()).next = node,
+                }
+                self.tail = node;
+                self.len += 1;
+            }
+        }
+        #[inline]
+        fn pop_back_node(&mut self) -> Option<Box<Node<T>, &A>> {
+            self.tail.map(|node| unsafe {
+                let node = Box::from_raw_in(node.as_ptr(), &self.alloc);
+                self.tail = node.prev;
+                match self.tail {
+                    None => self.head = None,
+                    Some(tail) => (*tail.as_ptr()).next = None,
+                }
+                self.len -= 1;
+                node
+            })
+        }
+        #[inline]
+        unsafe fn unlink_node(&mut self, mut node: NonNull<Node<T>>) {
+            let node = unsafe { node.as_mut() };
+            match node.prev {
+                Some(prev) => unsafe { (*prev.as_ptr()).next = node.next },
+                None => self.head = node.next,
+            };
+            match node.next {
+                Some(next) => unsafe { (*next.as_ptr()).prev = node.prev },
+                None => self.tail = node.prev,
+            };
+            self.len -= 1;
+        }
+        #[inline]
+        unsafe fn splice_nodes(
+            &mut self,
+            existing_prev: Option<NonNull<Node<T>>>,
+            existing_next: Option<NonNull<Node<T>>>,
+            mut splice_start: NonNull<Node<T>>,
+            mut splice_end: NonNull<Node<T>>,
+            splice_length: usize,
+        ) {
+            if let Some(mut existing_prev) = existing_prev {
+                unsafe {
+                    existing_prev.as_mut().next = Some(splice_start);
+                }
+            } else {
+                self.head = Some(splice_start);
+            }
+            if let Some(mut existing_next) = existing_next {
+                unsafe {
+                    existing_next.as_mut().prev = Some(splice_end);
+                }
+            } else {
+                self.tail = Some(splice_end);
+            }
+            unsafe {
+                splice_start.as_mut().prev = existing_prev;
+                splice_end.as_mut().next = existing_next;
+            }
+            self.len += splice_length;
+        }
+        #[inline]
+        fn detach_all_nodes(mut self) -> Option<(NonNull<Node<T>>, NonNull<Node<T>>, usize)> {
+            let head = self.head.take();
+            let tail = self.tail.take();
+            let len = mem::replace(&mut self.len, 0);
+            if let Some(head) = head {
+                let tail = unsafe { tail.unwrap_unchecked() };
+                Some((head, tail, len))
+            } else {
+                None
+            }
+        }
+        #[inline]
+        unsafe fn split_off_before_node(
+            &mut self,
+            split_node: Option<NonNull<Node<T>>>,
+            at: usize,
+        ) -> Self
+        where
+            A: AllocatorClone,
+        {
+            if let Some(mut split_node) = split_node {
+                let first_part_head;
+                let first_part_tail;
+                unsafe {
+                    first_part_tail = split_node.as_mut().prev.take();
+                }
+                if let Some(mut tail) = first_part_tail {
+                    unsafe {
+                        tail.as_mut().next = None;
+                    }
+                    first_part_head = self.head;
+                } else {
+                    first_part_head = None;
+                }
+                let first_part = LinkedList {
+                    head: first_part_head,
+                    tail: first_part_tail,
+                    len: at,
+                    alloc: self.alloc.clone(),
+                    marker: PhantomData,
+                };
+                self.head = Some(split_node);
+                self.len -= at;
+                first_part
+            } else {
+                mem::replace(self, LinkedList::new_in(self.alloc.clone()))
+            }
+        }
+        #[inline]
+        unsafe fn split_off_after_node(
+            &mut self,
+            split_node: Option<NonNull<Node<T>>>,
+            at: usize,
+        ) -> Self
+        where
+            A: AllocatorClone,
+        {
+            if let Some(mut split_node) = split_node {
+                let second_part_head;
+                let second_part_tail;
+                unsafe {
+                    second_part_head = split_node.as_mut().next.take();
+                }
+                if let Some(mut head) = second_part_head {
+                    unsafe {
+                        head.as_mut().prev = None;
+                    }
+                    second_part_tail = self.tail;
+                } else {
+                    second_part_tail = None;
+                }
+                let second_part = LinkedList {
+                    head: second_part_head,
+                    tail: second_part_tail,
+                    len: self.len - at,
+                    alloc: self.alloc.clone(),
+                    marker: PhantomData,
+                };
+                self.tail = Some(split_node);
+                self.len = at;
+                second_part
+            } else {
+                mem::replace(self, LinkedList::new_in(self.alloc.clone()))
+            }
+        }
+    }
+    impl<T> Default for LinkedList<T> {
+        #[inline]
+        fn default() -> Self {
+            Self::new()
+        }
+    }
+    impl<T> LinkedList<T> {
+        #[inline]
+        pub const fn new() -> Self {
+            LinkedList { head: None, tail: None, len: 0, alloc: Global, marker: PhantomData }
+        }
+        pub fn append(&mut self, other: &mut Self) {
+            match self.tail {
+                None => mem::swap(self, other),
+                Some(mut tail) => {
+                    if let Some(mut other_head) = other.head.take() {
+                        unsafe {
+                            tail.as_mut().next = Some(other_head);
+                            other_head.as_mut().prev = Some(tail);
+                        }
+                        self.tail = other.tail.take();
+                        self.len += mem::replace(&mut other.len, 0);
+                    }
+                }
+            }
+        }
+    }
+    impl<T, A: Allocator> LinkedList<T, A> {
+        #[inline]
+        pub const fn new_in(alloc: A) -> Self {
+            LinkedList { head: None, tail: None, len: 0, alloc, marker: PhantomData }
+        }
+        #[inline]
+        pub const fn allocator(&self) -> &A {
+            &self.alloc
+        }
+        #[inline]
+        pub fn iter(&self) -> Iter<'_, T> {
+            Iter { head: self.head, tail: self.tail, len: self.len, marker: PhantomData }
+        }
+        #[inline]
+        pub fn iter_mut(&mut self) -> IterMut<'_, T> {
+            IterMut { head: self.head, tail: self.tail, len: self.len, marker: PhantomData }
+        }
+        #[inline]
+        pub fn cursor_front(&self) -> Cursor<'_, T, A> {
+            Cursor { index: 0, current: self.head, list: self }
+        }
+        #[inline]
+        pub fn cursor_front_mut(&mut self) -> CursorMut<'_, T, A> {
+            CursorMut { index: 0, current: self.head, list: self }
+        }
+        #[inline]
+        pub fn cursor_back(&self) -> Cursor<'_, T, A> {
+            Cursor { index: self.len.saturating_sub(1), current: self.tail, list: self }
+        }
+        #[inline]
+        pub fn cursor_back_mut(&mut self) -> CursorMut<'_, T, A> {
+            CursorMut { index: self.len.saturating_sub(1), current: self.tail, list: self }
+        }
+        #[inline]
+        pub const fn is_empty(&self) -> bool {
+            self.head.is_none()
+        }
+        #[inline]
+        pub const fn len(&self) -> usize {
+            self.len
+        }
+        #[inline]
+        pub fn clear(&mut self) {
+            drop(LinkedList {
+                head: self.head.take(),
+                tail: self.tail.take(),
+                len: mem::take(&mut self.len),
+                alloc: &self.alloc,
+                marker: PhantomData,
+            });
+        }
+        pub fn contains(&self, x: &T) -> bool
+        where
+            T: PartialEq<T>,
+        {
+            self.iter().any(|e| e == x)
+        }
+        #[inline]
+        pub fn front(&self) -> Option<&T> {
+            unsafe { self.head.as_ref().map(|node| &node.as_ref().element) }
+        }
+        #[inline]
+        pub fn front_mut(&mut self) -> Option<&mut T> {
+            unsafe { self.head.as_mut().map(|node| &mut node.as_mut().element) }
+        }
+        #[inline]
+        pub fn back(&self) -> Option<&T> {
+            unsafe { self.tail.as_ref().map(|node| &node.as_ref().element) }
+        }
+        #[inline]
+        pub fn back_mut(&mut self) -> Option<&mut T> {
+            unsafe { self.tail.as_mut().map(|node| &mut node.as_mut().element) }
+        }
+        pub fn push_front(&mut self, elt: T) {
+            let _ = self.push_front_mut(elt);
+        }
+        pub fn push_front_mut(&mut self, elt: T) -> &mut T {
+            let mut node =
+                Box::into_non_null_with_allocator(Box::new_in(Node::new(elt), &self.alloc)).0;
+            unsafe {
+                self.push_front_node(node);
+                &mut node.as_mut().element
+            }
+        }
+        pub fn pop_front(&mut self) -> Option<T> {
+            self.pop_front_node().map(Node::into_element)
+        }
+        pub fn push_back(&mut self, elt: T) {
+            let _ = self.push_back_mut(elt);
+        }
+        pub fn push_back_mut(&mut self, elt: T) -> &mut T {
+            let mut node =
+                Box::into_non_null_with_allocator(Box::new_in(Node::new(elt), &self.alloc)).0;
+            unsafe {
+                self.push_back_node(node);
+                &mut node.as_mut().element
+            }
+        }
+        pub fn pop_back(&mut self) -> Option<T> {
+            self.pop_back_node().map(Node::into_element)
+        }
+        pub fn split_off(&mut self, at: usize) -> LinkedList<T, A>
+        where
+            A: AllocatorClone,
+        {
+            let len = self.len();
+            assert!(at <= len, "Cannot split off at a nonexistent index");
+            if at == 0 {
+                return mem::replace(self, Self::new_in(self.alloc.clone()));
+            } else if at == len {
+                return Self::new_in(self.alloc.clone());
+            }
+            let split_node = if at - 1 <= len - 1 - (at - 1) {
+                let mut iter = self.iter_mut();
+                for _ in 0..at - 1 {
+                    iter.next();
+                }
+                iter.head
+            } else {
+                let mut iter = self.iter_mut();
+                for _ in 0..len - 1 - (at - 1) {
+                    iter.next_back();
+                }
+                iter.tail
+            };
+            unsafe { self.split_off_after_node(split_node, at) }
+        }
+        pub fn remove(&mut self, at: usize) -> T {
+            let len = self.len();
+            assert!(at < len, "Cannot remove at an index outside of the list bounds");
+            let offset_from_end = len - at - 1;
+            if at <= offset_from_end {
+                let mut cursor = self.cursor_front_mut();
+                for _ in 0..at {
+                    cursor.move_next();
+                }
+                cursor.remove_current().unwrap()
+            } else {
+                let mut cursor = self.cursor_back_mut();
+                for _ in 0..offset_from_end {
+                    cursor.move_prev();
+                }
+                cursor.remove_current().unwrap()
+            }
+        }
+        pub fn retain<F>(&mut self, mut f: F)
+        where
+            F: FnMut(&mut T) -> bool,
+        {
+            let mut cursor = self.cursor_front_mut();
+            while let Some(node) = cursor.current() {
+                if !f(node) {
+                    cursor.remove_current().unwrap();
+                } else {
+                    cursor.move_next();
+                }
+            }
+        }
+        pub fn extract_if<F>(&mut self, filter: F) -> ExtractIf<'_, T, F, A>
+        where
+            F: FnMut(&mut T) -> bool,
+        {
+            let it = self.head;
+            let old_len = self.len;
+            ExtractIf { list: self, it, pred: filter, idx: 0, old_len }
+        }
+    }
+    impl<T, A: Allocator> Drop for LinkedList<T, A> {
+        fn drop(&mut self) {
+            struct DropGuard<'a, T, A: Allocator>(&'a mut LinkedList<T, A>);
+            impl<'a, T, A: Allocator> Drop for DropGuard<'a, T, A> {
+                fn drop(&mut self) {
+                    while self.0.pop_front_node().is_some() {}
+                }
+            }
+            let guard = DropGuard(self);
+            while guard.0.pop_front_node().is_some() {}
+            mem::forget(guard);
+        }
+    }
+    impl<'a, T> Iterator for Iter<'a, T> {
+        type Item = &'a T;
+        #[inline]
+        fn next(&mut self) -> Option<&'a T> {
+            if self.len == 0 {
+                return None;
+            }
+            Some(unsafe {
+                let node = &*self.head.unwrap_unchecked().as_ptr();
+                self.len -= 1;
+                self.head = node.next;
+                &node.element
+            })
+        }
+        #[inline]
+        fn size_hint(&self) -> (usize, Option<usize>) {
+            (self.len, Some(self.len))
+        }
+        #[inline]
+        fn last(mut self) -> Option<&'a T> {
+            self.next_back()
+        }
+    }
+    impl<'a, T> DoubleEndedIterator for Iter<'a, T> {
+        #[inline]
+        fn next_back(&mut self) -> Option<&'a T> {
+            if self.len == 0 {
+                return None;
+            }
+            Some(unsafe {
+                let node = &*self.tail.unwrap_unchecked().as_ptr();
+                self.len -= 1;
+                self.tail = node.prev;
+                &node.element
+            })
+        }
+    }
+    impl<T> ExactSizeIterator for Iter<'_, T> {}
+    impl<T> FusedIterator for Iter<'_, T> {}
+    unsafe impl<T> TrustedLen for Iter<'_, T> {}
+    impl<T> Default for Iter<'_, T> {
+        fn default() -> Self {
+            Iter { head: None, tail: None, len: 0, marker: Default::default() }
+        }
+    }
+    impl<'a, T> Iterator for IterMut<'a, T> {
+        type Item = &'a mut T;
+        #[inline]
+        fn next(&mut self) -> Option<&'a mut T> {
+            if self.len == 0 {
+                return None;
+            }
+            Some(unsafe {
+                let node = &mut *self.head.unwrap_unchecked().as_ptr();
+                self.len -= 1;
+                self.head = node.next;
+                &mut node.element
+            })
+        }
+        #[inline]
+        fn size_hint(&self) -> (usize, Option<usize>) {
+            (self.len, Some(self.len))
+        }
+        #[inline]
+        fn last(mut self) -> Option<&'a mut T> {
+            self.next_back()
+        }
+    }
+    impl<'a, T> DoubleEndedIterator for IterMut<'a, T> {
+        #[inline]
+        fn next_back(&mut self) -> Option<&'a mut T> {
+            if self.len == 0 {
+                return None;
+            }
+            Some(unsafe {
+                let node = &mut *self.tail.unwrap_unchecked().as_ptr();
+                self.len -= 1;
+                self.tail = node.prev;
+                &mut node.element
+            })
+        }
+    }
+    impl<T> ExactSizeIterator for IterMut<'_, T> {}
+    impl<T> FusedIterator for IterMut<'_, T> {}
+    unsafe impl<T> TrustedLen for IterMut<'_, T> {}
+    impl<T> Default for IterMut<'_, T> {
+        fn default() -> Self {
+            IterMut { head: None, tail: None, len: 0, marker: Default::default() }
+        }
+    }
+    pub struct Cursor<
+        'a,
+        T: 'a,
+    A: Allocator = Global,
+    > {
+        index: usize,
+        current: Option<NonNull<Node<T>>>,
+        list: &'a LinkedList<T, A>,
+    }
+    impl<T, A: Allocator> Clone for Cursor<'_, T, A> {
+        fn clone(&self) -> Self {
+            let Cursor { index, current, list } = *self;
+            Cursor { index, current, list }
+        }
+    }
+    impl<T: fmt::Debug, A: Allocator> fmt::Debug for Cursor<'_, T, A> {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.debug_tuple("Cursor").field(&self.list).field(&self.index()).finish()
+        }
+    }
+    pub struct CursorMut<
+        'a,
+        T: 'a,
+    A: Allocator = Global,
+    > {
+        index: usize,
+        current: Option<NonNull<Node<T>>>,
+        list: &'a mut LinkedList<T, A>,
+    }
+    impl<T: fmt::Debug, A: Allocator> fmt::Debug for CursorMut<'_, T, A> {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.debug_tuple("CursorMut").field(&self.list).field(&self.index()).finish()
+        }
+    }
+    impl<'a, T, A: Allocator> Cursor<'a, T, A> {
+        pub fn index(&self) -> Option<usize> {
+            let _ = self.current?;
+            Some(self.index)
+        }
+        pub fn move_next(&mut self) {
+            match self.current.take() {
+                None => {
+                    self.current = self.list.head;
+                    self.index = 0;
+                }
+                Some(current) => unsafe {
+                    self.current = current.as_ref().next;
+                    self.index += 1;
+                },
+            }
+        }
+        pub fn move_prev(&mut self) {
+            match self.current.take() {
+                None => {
+                    self.current = self.list.tail;
+                    self.index = self.list.len().saturating_sub(1);
+                }
+                Some(current) => unsafe {
+                    self.current = current.as_ref().prev;
+                    self.index = self.index.checked_sub(1).unwrap_or_else(|| self.list.len());
+                },
+            }
+        }
+        pub fn current(&self) -> Option<&'a T> {
+            unsafe { self.current.map(|current| &(*current.as_ptr()).element) }
+        }
+        pub fn peek_next(&self) -> Option<&'a T> {
+            unsafe {
+                let next = match self.current {
+                    None => self.list.head,
+                    Some(current) => current.as_ref().next,
+                };
+                next.map(|next| &(*next.as_ptr()).element)
+            }
+        }
+        pub fn peek_prev(&self) -> Option<&'a T> {
+            unsafe {
+                let prev = match self.current {
+                    None => self.list.tail,
+                    Some(current) => current.as_ref().prev,
+                };
+                prev.map(|prev| &(*prev.as_ptr()).element)
+            }
+        }
+        pub fn front(&self) -> Option<&'a T> {
+            self.list.front()
+        }
+        pub fn back(&self) -> Option<&'a T> {
+            self.list.back()
+        }
+        #[inline(always)]
+        pub fn as_list(&self) -> &'a LinkedList<T, A> {
+            self.list
+        }
+    }
+    impl<'a, T, A: Allocator> CursorMut<'a, T, A> {
+        pub fn index(&self) -> Option<usize> {
+            let _ = self.current?;
+            Some(self.index)
+        }
+        pub fn move_next(&mut self) {
+            match self.current.take() {
+                None => {
+                    self.current = self.list.head;
+                    self.index = 0;
+                }
+                Some(current) => unsafe {
+                    self.current = current.as_ref().next;
+                    self.index += 1;
+                },
+            }
+        }
+        pub fn move_prev(&mut self) {
+            match self.current.take() {
+                None => {
+                    self.current = self.list.tail;
+                    self.index = self.list.len().saturating_sub(1);
+                }
+                Some(current) => unsafe {
+                    self.current = current.as_ref().prev;
+                    self.index = self.index.checked_sub(1).unwrap_or_else(|| self.list.len());
+                },
+            }
+        }
+        pub fn current(&mut self) -> Option<&mut T> {
+            unsafe { self.current.map(|current| &mut (*current.as_ptr()).element) }
+        }
+        pub fn peek_next(&mut self) -> Option<&mut T> {
+            unsafe {
+                let next = match self.current {
+                    None => self.list.head,
+                    Some(current) => current.as_ref().next,
+                };
+                next.map(|next| &mut (*next.as_ptr()).element)
+            }
+        }
+        pub fn peek_prev(&mut self) -> Option<&mut T> {
+            unsafe {
+                let prev = match self.current {
+                    None => self.list.tail,
+                    Some(current) => current.as_ref().prev,
+                };
+                prev.map(|prev| &mut (*prev.as_ptr()).element)
+            }
+        }
+        pub fn as_cursor(&self) -> Cursor<'_, T, A> {
+            Cursor { list: self.list, current: self.current, index: self.index }
+        }
+        #[inline(always)]
+        pub fn as_list(&self) -> &LinkedList<T, A> {
+            self.list
+        }
+    }
+    impl<'a, T> CursorMut<'a, T> {
+        pub fn splice_after(&mut self, list: LinkedList<T>) {
+            let Some((splice_head, splice_tail, splice_len)) = list.detach_all_nodes() else {
+                return;
+            };
+            unsafe {
+                let node_next = match self.current {
+                    None => self.list.head,
+                    Some(node) => node.as_ref().next,
+                };
+                self.list.splice_nodes(self.current, node_next, splice_head, splice_tail, splice_len);
+            }
+            if self.current.is_none() {
+                self.index = self.list.len;
+            }
+        }
+        pub fn splice_before(&mut self, list: LinkedList<T>) {
+            let (splice_head, splice_tail, splice_len) = match list.detach_all_nodes() {
+                Some(parts) => parts,
+                _ => return,
+            };
+            unsafe {
+                let node_prev = match self.current {
+                    None => self.list.tail,
+                    Some(node) => node.as_ref().prev,
+                };
+                self.list.splice_nodes(node_prev, self.current, splice_head, splice_tail, splice_len);
+            }
+            self.index += splice_len;
+        }
+    }
+    impl<'a, T, A: Allocator> CursorMut<'a, T, A> {
+        pub fn insert_after(&mut self, item: T) {
+            let spliced_node =
+                Box::into_non_null_with_allocator(Box::new_in(Node::new(item), &self.list.alloc)).0;
+            unsafe {
+                let node_next = match self.current {
+                    None => self.list.head,
+                    Some(node) => node.as_ref().next,
+                };
+                self.list.splice_nodes(self.current, node_next, spliced_node, spliced_node, 1);
+            }
+            if self.current.is_none() {
+                self.index = self.list.len;
+            }
+        }
+        pub fn insert_before(&mut self, item: T) {
+            let spliced_node =
+                Box::into_non_null_with_allocator(Box::new_in(Node::new(item), &self.list.alloc)).0;
+            unsafe {
+                let node_prev = match self.current {
+                    None => self.list.tail,
+                    Some(node) => node.as_ref().prev,
+                };
+                self.list.splice_nodes(node_prev, self.current, spliced_node, spliced_node, 1);
+            }
+            self.index += 1;
+        }
+        pub fn remove_current(&mut self) -> Option<T> {
+            let unlinked_node = self.current?;
+            unsafe {
+                self.current = unlinked_node.as_ref().next;
+                self.list.unlink_node(unlinked_node);
+                let unlinked_node = Box::from_raw_in(unlinked_node.as_ptr(), &self.list.alloc);
+                Some(unlinked_node.element)
+            }
+        }
+        pub fn remove_current_as_list(&mut self) -> Option<LinkedList<T, A>>
+        where
+            A: AllocatorClone,
+        {
+            let mut unlinked_node = self.current?;
+            unsafe {
+                self.current = unlinked_node.as_ref().next;
+                self.list.unlink_node(unlinked_node);
+                unlinked_node.as_mut().prev = None;
+                unlinked_node.as_mut().next = None;
+            }
+            Some(LinkedList {
+                head: Some(unlinked_node),
+                tail: Some(unlinked_node),
+                len: 1,
+                alloc: self.list.alloc.clone(),
+                marker: PhantomData,
+            })
+        }
+        pub fn split_after(&mut self) -> LinkedList<T, A>
+        where
+            A: AllocatorClone,
+        {
+            let split_off_idx = if self.index == self.list.len { 0 } else { self.index + 1 };
+            if self.index == self.list.len {
+                self.index = 0;
+            }
+            unsafe { self.list.split_off_after_node(self.current, split_off_idx) }
+        }
+        pub fn split_before(&mut self) -> LinkedList<T, A>
+        where
+            A: AllocatorClone,
+        {
+            let split_off_idx = self.index;
+            self.index = 0;
+            unsafe { self.list.split_off_before_node(self.current, split_off_idx) }
+        }
+        pub fn push_front(&mut self, elt: T) {
+            self.list.push_front(elt);
+            self.index += 1;
+        }
+        pub fn push_back(&mut self, elt: T) {
+            self.list.push_back(elt);
+            if self.current().is_none() {
+                self.index += 1;
+            }
+        }
+        pub fn pop_front(&mut self) -> Option<T> {
+            if self.list.is_empty() {
+                None
+            } else {
+                if self.list.head == self.current {
+                    self.move_next();
+                }
+                self.index = self.index.saturating_sub(1);
+                self.list.pop_front()
+            }
+        }
+        pub fn pop_back(&mut self) -> Option<T> {
+            if self.list.is_empty() {
+                None
+            } else {
+                if self.list.tail == self.current {
+                    self.current = None;
+                } else if self.current.is_none() {
+                    self.index = self.list.len - 1;
+                }
+                self.list.pop_back()
+            }
+        }
+        pub fn front(&self) -> Option<&T> {
+            self.list.front()
+        }
+        pub fn front_mut(&mut self) -> Option<&mut T> {
+            self.list.front_mut()
+        }
+        pub fn back(&self) -> Option<&T> {
+            self.list.back()
+        }
+        pub fn back_mut(&mut self) -> Option<&mut T> {
+            self.list.back_mut()
+        }
+    }
+    pub struct ExtractIf<
+        'a,
+        T: 'a,
+        F: 'a,
+    A: Allocator = Global,
+    > {
+        list: &'a mut LinkedList<T, A>,
+        it: Option<NonNull<Node<T>>>,
+        pred: F,
+        idx: usize,
+        old_len: usize,
+    }
+    impl<T, F, A: Allocator> Iterator for ExtractIf<'_, T, F, A>
+    where
+        F: FnMut(&mut T) -> bool,
+    {
+        type Item = T;
+        fn next(&mut self) -> Option<T> {
+            while let Some(mut node) = self.it {
+                unsafe {
+                    self.it = node.as_ref().next;
+                    self.idx += 1;
+                    if (self.pred)(&mut node.as_mut().element) {
+                        self.list.unlink_node(node);
+                        return Some(Box::from_raw_in(node.as_ptr(), &self.list.alloc).element);
+                    }
+                }
+            }
+            None
+        }
+        fn size_hint(&self) -> (usize, Option<usize>) {
+            (0, Some(self.old_len - self.idx))
+        }
+    }
+    impl<T, F, A> fmt::Debug for ExtractIf<'_, T, F, A>
+    where
+        T: fmt::Debug,
+        A: Allocator,
+    {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            let peek = self.it.map(|node| unsafe { &node.as_ref().element });
+            f.debug_struct("ExtractIf").field("peek", &peek).finish_non_exhaustive()
+        }
+    }
+    impl<T, A: Allocator> Iterator for IntoIter<T, A> {
+        type Item = T;
+        #[inline]
+        fn next(&mut self) -> Option<T> {
+            self.list.pop_front()
+        }
+        #[inline]
+        fn size_hint(&self) -> (usize, Option<usize>) {
+            (self.list.len, Some(self.list.len))
+        }
+    }
+    impl<T, A: Allocator> DoubleEndedIterator for IntoIter<T, A> {
+        #[inline]
+        fn next_back(&mut self) -> Option<T> {
+            self.list.pop_back()
+        }
+    }
+    impl<T, A: Allocator> ExactSizeIterator for IntoIter<T, A> {}
+    impl<T, A: Allocator> FusedIterator for IntoIter<T, A> {}
+    unsafe impl<T, A: Allocator> TrustedLen for IntoIter<T, A> {}
+    impl<T> Default for IntoIter<T> {
+        fn default() -> Self {
+            LinkedList::new().into_iter()
+        }
+    }
+    impl<T> FromIterator<T> for LinkedList<T> {
+        fn from_iter<I: IntoIterator<Item = T>>(iter: I) -> Self {
+            let mut list = Self::new();
+            list.extend(iter);
+            list
+        }
+    }
+    impl<T, A: Allocator> IntoIterator for LinkedList<T, A> {
+        type Item = T;
+        type IntoIter = IntoIter<T, A>;
+        #[inline]
+        fn into_iter(self) -> IntoIter<T, A> {
+            IntoIter { list: self }
+        }
+    }
+    impl<'a, T, A: Allocator> IntoIterator for &'a LinkedList<T, A> {
+        type Item = &'a T;
+        type IntoIter = Iter<'a, T>;
+        fn into_iter(self) -> Iter<'a, T> {
+            self.iter()
+        }
+    }
+    impl<'a, T, A: Allocator> IntoIterator for &'a mut LinkedList<T, A> {
+        type Item = &'a mut T;
+        type IntoIter = IterMut<'a, T>;
+        fn into_iter(self) -> IterMut<'a, T> {
+            self.iter_mut()
+        }
+    }
+    impl<T, A: Allocator> Extend<T> for LinkedList<T, A> {
+        fn extend<I: IntoIterator<Item = T>>(&mut self, iter: I) {
+            <Self as SpecExtend<I>>::spec_extend(self, iter);
+        }
+        #[inline]
+        fn extend_one(&mut self, elem: T) {
+            self.push_back(elem);
+        }
+    }
+    impl<I: IntoIterator, A: Allocator> SpecExtend<I> for LinkedList<I::Item, A> {
+        default fn spec_extend(&mut self, iter: I) {
+            iter.into_iter().for_each(move |elt| self.push_back(elt));
+        }
+    }
+    impl<T> SpecExtend<LinkedList<T>> for LinkedList<T> {
+        fn spec_extend(&mut self, ref mut other: LinkedList<T>) {
+            self.append(other);
+        }
+    }
+    impl<'a, T: 'a + Copy, A: Allocator> Extend<&'a T> for LinkedList<T, A> {
+        fn extend<I: IntoIterator<Item = &'a T>>(&mut self, iter: I) {
+            self.extend(iter.into_iter().cloned());
+        }
+        #[inline]
+        fn extend_one(&mut self, &elem: &'a T) {
+            self.push_back(elem);
+        }
+    }
+    impl<T: PartialEq, A: Allocator> PartialEq for LinkedList<T, A> {
+        fn eq(&self, other: &Self) -> bool {
+            self.len() == other.len() && self.iter().eq(other)
+        }
+        fn ne(&self, other: &Self) -> bool {
+            self.len() != other.len() || self.iter().ne(other)
+        }
+    }
+    impl<T: Eq, A: Allocator> Eq for LinkedList<T, A> {}
+    impl<T: PartialOrd, A: Allocator> PartialOrd for LinkedList<T, A> {
+        fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+            self.iter().partial_cmp(other)
+        }
+    }
+    impl<T: Ord, A: Allocator> Ord for LinkedList<T, A> {
+        #[inline]
+        fn cmp(&self, other: &Self) -> Ordering {
+            self.iter().cmp(other)
+        }
+    }
+    impl<T: Clone, A: Allocator + Clone> Clone for LinkedList<T, A> {
+        fn clone(&self) -> Self {
+            let mut list = Self::new_in(self.alloc.clone());
+            list.extend(self.iter().cloned());
+            list
+        }
+        fn clone_from(&mut self, source: &Self) {
+            let mut source_iter = source.iter();
+            for elem in self.iter_mut() {
+                let Some(source_elem) = source_iter.next() else {
+                    break;
+                };
+                elem.clone_from(source_elem);
+            }
+            while self.len() > source.len() {
+                self.pop_back();
+            }
+            if !(source_iter.len() == 0) {
+                self.extend(source_iter.cloned());
+            }
+        }
+    }
+    impl<T: fmt::Debug, A: Allocator> fmt::Debug for LinkedList<T, A> {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.debug_list().entries(self).finish()
+        }
+    }
+    impl<T: Hash, A: Allocator> Hash for LinkedList<T, A> {
+        fn hash<H: Hasher>(&self, state: &mut H) {
+            state.write_length_prefix(self.len());
+            for elt in self {
+                elt.hash(state);
+            }
+        }
+    }
+    impl<T, const N: usize> From<[T; N]> for LinkedList<T> {
+        fn from(arr: [T; N]) -> Self {
+            Self::from_iter(arr)
+        }
+    }
+    fn assert_covariance() {
+        fn a<'a>(x: LinkedList<&'static str>) -> LinkedList<&'a str> {
+            x
+        }
+        fn b<'i, 'a>(x: Iter<'i, &'static str>) -> Iter<'i, &'a str> {
+            x
+        }
+        fn c<'a>(x: IntoIter<&'static str>) -> IntoIter<&'a str> {
+            x
+        }
+    }
+    unsafe impl<T: Send, A: Allocator + Send> Send for LinkedList<T, A> {}
+    unsafe impl<T: Sync, A: Allocator + Sync> Sync for LinkedList<T, A> {}
+    unsafe impl<T: Sync> Send for Iter<'_, T> {}
+    unsafe impl<T: Sync> Sync for Iter<'_, T> {}
+    unsafe impl<T: Send> Send for IterMut<'_, T> {}
+    unsafe impl<T: Sync> Sync for IterMut<'_, T> {}
+    unsafe impl<T: Sync, A: Allocator + Sync> Send for Cursor<'_, T, A> {}
+    unsafe impl<T: Sync, A: Allocator + Sync> Sync for Cursor<'_, T, A> {}
+    unsafe impl<T: Send, A: Allocator + Send> Send for CursorMut<'_, T, A> {}
+    unsafe impl<T: Sync, A: Allocator + Sync> Sync for CursorMut<'_, T, A> {}
+}
+pub mod rc {
+
+    use crate::any::Any;
+    use crate::cell::Cell;
+    use crate::clone::TrivialClone;
+    use crate::clone::CloneToUninit;
+    use crate::cmp::Ordering;
+    use crate::hash::{Hash, Hasher};
+    use crate::iter;
+    use crate::marker::{PhantomData, Unsize};
+    use crate::mem::{self, Alignment, ManuallyDrop};
+    use crate::num::NonZeroUsize;
+    use crate::ops::{CoerceUnsized, Deref, DerefMut, DispatchFromDyn, LegacyReceiver};
+    use crate::pin::Pin;
+    use crate::pin::PinSafePointer;
+    use crate::ptr::{self, NonNull, drop_in_place};
+    use crate::slice::from_raw_parts_mut;
+    use crate::{borrow, fmt, hint, intrinsics};
+    use crate::alloc::handle_alloc_error;
+    use crate::alloc::{
+        AllocError, Allocator, AllocatorClone, AllocatorNightly, Global, Layout, StaticAllocator,
+    };
+    use crate::borrow::{Cow, ToOwned};
+    use crate::boxed::Box;
+    use crate::string::String;
+    use crate::vec::Vec;
+    #[repr(C, align(2))]
+    struct RcInner<#[rustc_assert_variance(covariant)] T: ?Sized> {
+        strong: Cell<usize>,
+        weak: Cell<usize>,
+        value: T,
+    }
+    fn rc_inner_layout_for_value_layout(layout: Layout) -> Layout {
+        Layout::new::<RcInner<()>>()
+            .extend(layout)
+            .unwrap_or_else(|_| panic!("capacity overflow"))
+            .0
+            .pad_to_align()
+    }
+    pub struct Rc<
+    T: ?Sized,
+    A: Allocator = Global,
+    > {
+        ptr: NonNull<RcInner<T>>,
+        phantom: PhantomData<RcInner<T>>,
+        alloc: A,
+    }
+    impl<T: ?Sized, A: Allocator> !Send for Rc<T, A> {}
+    impl<T: ?Sized, A: Allocator> !Sync for Rc<T, A> {}
+    impl<T: ?Sized + Unsize<U>, U: ?Sized, A: Allocator> CoerceUnsized<Rc<U, A>> for Rc<T, A> {}
+    impl<T: ?Sized + Unsize<U>, U: ?Sized> DispatchFromDyn<Rc<U>> for Rc<T> {}
+    impl<T: ?Sized> Rc<T> {
+        #[inline]
+        unsafe fn from_inner(ptr: NonNull<RcInner<T>>) -> Self {
+            unsafe { Self::from_inner_in(ptr, Global) }
+        }
+        #[inline]
+        unsafe fn from_ptr(ptr: *mut RcInner<T>) -> Self {
+            unsafe { Self::from_inner(NonNull::new_unchecked(ptr)) }
+        }
+    }
+    impl<T: ?Sized, A: Allocator> Rc<T, A> {
+        #[inline(always)]
+        fn inner(&self) -> &RcInner<T> {
+            unsafe { self.ptr.as_ref() }
+        }
+        #[inline]
+        fn into_inner_with_allocator(this: Self) -> (NonNull<RcInner<T>>, A) {
+            let this = mem::ManuallyDrop::new(this);
+            (this.ptr, unsafe { ptr::read(&this.alloc) })
+        }
+        #[inline]
+        unsafe fn from_inner_in(ptr: NonNull<RcInner<T>>, alloc: A) -> Self {
+            Self { ptr, phantom: PhantomData, alloc }
+        }
+        #[inline]
+        unsafe fn from_ptr_in(ptr: *mut RcInner<T>, alloc: A) -> Self {
+            unsafe { Self::from_inner_in(NonNull::new_unchecked(ptr), alloc) }
+        }
+        #[inline(never)]
+        unsafe fn drop_slow(&mut self) {
+            let _weak = Weak { ptr: self.ptr, alloc: &self.alloc };
+            unsafe {
+                ptr::drop_in_place(&mut (*self.ptr.as_ptr()).value);
+            }
+        }
+    }
+    impl<T> Rc<T> {
+        pub fn new(value: T) -> Rc<T> {
+            unsafe {
+                Self::from_inner(Box::into_non_null(Box::new(RcInner {
+                    strong: Cell::new(1),
+                    weak: Cell::new(1),
+                    value,
+                })))
+            }
+        }
+        pub fn new_cyclic<F>(data_fn: F) -> Rc<T>
+        where
+            F: FnOnce(&Weak<T>) -> T,
+        {
+            Self::new_cyclic_in(data_fn, Global)
+        }
+        pub fn new_uninit() -> Rc<mem::MaybeUninit<T>> {
+            unsafe {
+                Rc::from_ptr(Rc::allocate_for_layout(
+                    Layout::new::<T>(),
+                    |layout| Global.allocate(layout),
+                    <*mut u8>::cast,
+                ))
+            }
+        }
+        pub fn new_zeroed() -> Rc<mem::MaybeUninit<T>> {
+            unsafe {
+                Rc::from_ptr(Rc::allocate_for_layout(
+                    Layout::new::<T>(),
+                    |layout| Global.allocate_zeroed(layout),
+                    <*mut u8>::cast,
+                ))
+            }
+        }
+        pub fn try_new(value: T) -> Result<Rc<T>, AllocError> {
+            unsafe {
+                Ok(Self::from_inner(Box::into_non_null(Box::try_new(RcInner {
+                    strong: Cell::new(1),
+                    weak: Cell::new(1),
+                    value,
+                })?)))
+            }
+        }
+        pub fn try_new_uninit() -> Result<Rc<mem::MaybeUninit<T>>, AllocError> {
+            unsafe {
+                Ok(Rc::from_ptr(Rc::try_allocate_for_layout(
+                    Layout::new::<T>(),
+                    |layout| Global.allocate(layout),
+                    <*mut u8>::cast,
+                )?))
+            }
+        }
+        pub fn try_new_zeroed() -> Result<Rc<mem::MaybeUninit<T>>, AllocError> {
+            unsafe {
+                Ok(Rc::from_ptr(Rc::try_allocate_for_layout(
+                    Layout::new::<T>(),
+                    |layout| Global.allocate_zeroed(layout),
+                    <*mut u8>::cast,
+                )?))
+            }
+        }
+        pub fn pin(value: T) -> Pin<Rc<T>> {
+            unsafe { Pin::new_unchecked(Rc::new(value)) }
+        }
+    }
+    impl<T, A: Allocator> Rc<T, A> {
+        #[inline]
+        pub fn new_in(value: T, alloc: A) -> Rc<T, A> {
+            match Self::try_new_in(value, alloc) {
+                Ok(m) => m,
+                Err(_) => handle_alloc_error(Layout::new::<RcInner<T>>()),
+            }
+        }
+        #[inline]
+        pub fn new_uninit_in(alloc: A) -> Rc<mem::MaybeUninit<T>, A> {
+            unsafe {
+                Rc::from_ptr_in(
+                    Rc::allocate_for_layout(
+                        Layout::new::<T>(),
+                        |layout| alloc.allocate(layout),
+                        <*mut u8>::cast,
+                    ),
+                    alloc,
+                )
+            }
+        }
+        #[inline]
+        pub fn new_zeroed_in(alloc: A) -> Rc<mem::MaybeUninit<T>, A> {
+            unsafe {
+                Rc::from_ptr_in(
+                    Rc::allocate_for_layout(
+                        Layout::new::<T>(),
+                        |layout| alloc.allocate_zeroed(layout),
+                        <*mut u8>::cast,
+                    ),
+                    alloc,
+                )
+            }
+        }
+        pub fn new_cyclic_in<F>(data_fn: F, alloc: A) -> Rc<T, A>
+        where
+            F: FnOnce(&Weak<T, A>) -> T,
+        {
+            let (uninit_ptr, alloc) = Box::into_non_null_with_allocator(Box::new_in(
+                RcInner {
+                    strong: Cell::new(0),
+                    weak: Cell::new(1),
+                    value: mem::MaybeUninit::<T>::uninit(),
+                },
+                alloc,
+            ));
+            let init_ptr: NonNull<RcInner<T>> = uninit_ptr.cast();
+            let weak = Weak { ptr: init_ptr, alloc };
+            let data = data_fn(&weak);
+            unsafe {
+                let inner = init_ptr.as_ptr();
+                ptr::write(&raw mut (*inner).value, data);
+                let prev_value = (*inner).strong.get();
+                debug_assert_eq!(prev_value, 0, "No prior strong references should exist");
+                (*inner).strong.set(1);
+                let alloc = weak.into_raw_with_allocator().1;
+                Rc::from_inner_in(init_ptr, alloc)
+            }
+        }
+        #[inline]
+        pub fn try_new_in(value: T, alloc: A) -> Result<Self, AllocError> {
+            let (ptr, alloc) = Box::into_non_null_with_allocator(Box::try_new_in(
+                RcInner { strong: Cell::new(1), weak: Cell::new(1), value },
+                alloc,
+            )?);
+            Ok(unsafe { Self::from_inner_in(ptr, alloc) })
+        }
+        #[inline]
+        pub fn try_new_uninit_in(alloc: A) -> Result<Rc<mem::MaybeUninit<T>, A>, AllocError> {
+            unsafe {
+                Ok(Rc::from_ptr_in(
+                    Rc::try_allocate_for_layout(
+                        Layout::new::<T>(),
+                        |layout| alloc.allocate(layout),
+                        <*mut u8>::cast,
+                    )?,
+                    alloc,
+                ))
+            }
+        }
+        #[inline]
+        pub fn try_new_zeroed_in(alloc: A) -> Result<Rc<mem::MaybeUninit<T>, A>, AllocError> {
+            unsafe {
+                Ok(Rc::from_ptr_in(
+                    Rc::try_allocate_for_layout(
+                        Layout::new::<T>(),
+                        |layout| alloc.allocate_zeroed(layout),
+                        <*mut u8>::cast,
+                    )?,
+                    alloc,
+                ))
+            }
+        }
+        #[inline]
+        pub fn pin_in(value: T, alloc: A) -> Pin<Self>
+        where
+            A: StaticAllocator,
+        {
+            unsafe { Pin::new_unchecked(Rc::new_in(value, alloc)) }
+        }
+        #[inline]
+        pub fn try_unwrap(this: Self) -> Result<T, Self> {
+            if Rc::strong_count(&this) == 1 {
+                let this = ManuallyDrop::new(this);
+                let val: T = unsafe { ptr::read(&**this) };
+                let alloc: A = unsafe { ptr::read(&this.alloc) };
+                this.inner().dec_strong();
+                let _weak = Weak { ptr: this.ptr, alloc };
+                Ok(val)
+            } else {
+                Err(this)
+            }
+        }
+        #[inline]
+        pub fn into_inner(this: Self) -> Option<T> {
+            Rc::try_unwrap(this).ok()
+        }
+        pub fn map<U>(this: Self, f: impl FnOnce(&T) -> U) -> Rc<U, A> {
+            if size_of::<T>() == size_of::<U>()
+                && align_of::<T>() == align_of::<U>()
+                && Rc::is_unique(&this)
+            {
+                unsafe {
+                    let (ptr, alloc) = Rc::into_raw_with_allocator(this);
+                    let value = ptr.read();
+                    let mut allocation = Rc::from_raw_in(ptr.cast::<mem::MaybeUninit<U>>(), alloc);
+                    Rc::get_mut_unchecked(&mut allocation).write(f(&value));
+                    allocation.assume_init()
+                }
+            } else {
+                let output = f(&*this);
+                let (ptr, alloc) = Rc::into_raw_with_allocator(this);
+                unsafe { Rc::decrement_strong_count_in(ptr, &alloc) }
+                Rc::new_in(output, alloc)
+            }
+        }
+    }
+    impl<T> Rc<[T]> {
+        pub fn new_uninit_slice(len: usize) -> Rc<[mem::MaybeUninit<T>]> {
+            unsafe { Rc::from_ptr(Rc::allocate_for_slice(len)) }
+        }
+        pub fn new_zeroed_slice(len: usize) -> Rc<[mem::MaybeUninit<T>]> {
+            unsafe {
+                Rc::from_ptr(Rc::allocate_for_layout(
+                    Layout::array::<T>(len).unwrap(),
+                    |layout| Global.allocate_zeroed(layout),
+                    |mem| mem.cast::<T>().cast_slice(len) as *mut RcInner<[mem::MaybeUninit<T>]>,
+                ))
+            }
+        }
+    }
+    impl<T, A: Allocator> Rc<[T], A> {
+        #[inline]
+        pub fn new_uninit_slice_in(len: usize, alloc: A) -> Rc<[mem::MaybeUninit<T>], A> {
+            unsafe { Rc::from_ptr_in(Rc::allocate_for_slice_in(len, &alloc), alloc) }
+        }
+        #[inline]
+        pub fn new_zeroed_slice_in(len: usize, alloc: A) -> Rc<[mem::MaybeUninit<T>], A> {
+            unsafe {
+                Rc::from_ptr_in(
+                    Rc::allocate_for_layout(
+                        Layout::array::<T>(len).unwrap(),
+                        |layout| alloc.allocate_zeroed(layout),
+                        |mem| mem.cast::<T>().cast_slice(len) as *mut RcInner<[mem::MaybeUninit<T>]>,
+                    ),
+                    alloc,
+                )
+            }
+        }
+        #[inline]
+        pub fn into_array<const N: usize>(self) -> Result<Rc<[T; N], A>, Self> {
+            if self.len() == N {
+                let (ptr, alloc) = Self::into_raw_with_allocator(self);
+                let ptr = ptr as *const [T; N];
+                let me = unsafe { Rc::from_raw_in(ptr, alloc) };
+                Ok(me)
+            } else {
+                Err(self)
+            }
+        }
+    }
+    impl<T, A: Allocator> Rc<mem::MaybeUninit<T>, A> {
+        #[inline]
+        pub unsafe fn assume_init(self) -> Rc<T, A> {
+            let (ptr, alloc) = Rc::into_inner_with_allocator(self);
+            unsafe { Rc::from_inner_in(ptr.cast(), alloc) }
+        }
+    }
+    impl<T: ?Sized + CloneToUninit> Rc<T> {
+        pub fn clone_from_ref(value: &T) -> Rc<T> {
+            Rc::clone_from_ref_in(value, Global)
+        }
+        pub fn try_clone_from_ref(value: &T) -> Result<Rc<T>, AllocError> {
+            Rc::try_clone_from_ref_in(value, Global)
+        }
+    }
+    impl<T: ?Sized + CloneToUninit, A: Allocator> Rc<T, A> {
+        pub fn clone_from_ref_in(value: &T, alloc: A) -> Rc<T, A> {
+            let mut in_progress: UniqueRcUninit<T, A> = UniqueRcUninit::new(value, alloc);
+            unsafe {
+                value.clone_to_uninit(in_progress.data_ptr().cast());
+                in_progress.into_rc()
+            }
+        }
+        pub fn try_clone_from_ref_in(value: &T, alloc: A) -> Result<Rc<T, A>, AllocError> {
+            let mut in_progress: UniqueRcUninit<T, A> = UniqueRcUninit::try_new(value, alloc)?;
+            let initialized_clone = unsafe {
+                value.clone_to_uninit(in_progress.data_ptr().cast());
+                in_progress.into_rc()
+            };
+            Ok(initialized_clone)
+        }
+    }
+    impl<T, A: Allocator> Rc<[mem::MaybeUninit<T>], A> {
+        #[inline]
+        pub unsafe fn assume_init(self) -> Rc<[T], A> {
+            let (ptr, alloc) = Rc::into_inner_with_allocator(self);
+            unsafe { Rc::from_ptr_in(ptr.as_ptr() as _, alloc) }
+        }
+    }
+    impl<T: ?Sized> Rc<T> {
+        #[inline]
+        pub unsafe fn from_raw(ptr: *const T) -> Self {
+            unsafe { Self::from_raw_in(ptr, Global) }
+        }
+        #[lint::never_returns_null_ptr]
+        pub fn into_raw(this: Self) -> *const T {
+            let this = ManuallyDrop::new(this);
+            Self::as_ptr(&*this)
+        }
+        #[inline]
+        pub unsafe fn increment_strong_count(ptr: *const T) {
+            unsafe { Self::increment_strong_count_in(ptr, Global) }
+        }
+        #[inline]
+        pub unsafe fn decrement_strong_count(ptr: *const T) {
+            unsafe { Self::decrement_strong_count_in(ptr, Global) }
+        }
+        #[inline]
+        pub unsafe fn strong_count_from_raw(ptr: *const T) -> usize {
+            let offset = unsafe { data_offset(ptr) };
+            let rc_ptr = unsafe { ptr.byte_sub(offset) as *mut RcInner<T> };
+            unsafe { (*rc_ptr).strong.get() }
+        }
+    }
+    impl<T: ?Sized, A: Allocator> Rc<T, A> {
+        #[inline]
+        pub fn allocator(this: &Self) -> &A {
+            &this.alloc
+        }
+        pub fn into_raw_with_allocator(this: Self) -> (*const T, A) {
+            let this = mem::ManuallyDrop::new(this);
+            let ptr = Self::as_ptr(&this);
+            let alloc = unsafe { ptr::read(&this.alloc) };
+            (ptr, alloc)
+        }
+        #[lint::never_returns_null_ptr]
+        pub fn as_ptr(this: &Self) -> *const T {
+            let ptr: *mut RcInner<T> = NonNull::as_ptr(this.ptr);
+            unsafe { &raw mut (*ptr).value }
+        }
+        pub unsafe fn from_raw_in(ptr: *const T, alloc: A) -> Self {
+            let offset = unsafe { data_offset(ptr) };
+            let rc_ptr = unsafe { ptr.byte_sub(offset) as *mut RcInner<T> };
+            unsafe { Self::from_ptr_in(rc_ptr, alloc) }
+        }
+        pub fn downgrade(this: &Self) -> Weak<T, A>
+        where
+            A: AllocatorClone,
+        {
+            this.inner().inc_weak();
+            debug_assert!(!is_dangling(this.ptr.as_ptr()));
+            Weak { ptr: this.ptr, alloc: this.alloc.clone() }
+        }
+        #[inline]
+        pub fn weak_count(this: &Self) -> usize {
+            this.inner().weak() - 1
+        }
+        #[inline]
+        pub fn strong_count(this: &Self) -> usize {
+            this.inner().strong()
+        }
+        #[inline]
+        pub unsafe fn increment_strong_count_in(ptr: *const T, alloc: A)
+        where
+            A: AllocatorClone,
+        {
+            let rc = unsafe { mem::ManuallyDrop::new(Rc::<T, A>::from_raw_in(ptr, alloc)) };
+            let _rc_clone: mem::ManuallyDrop<_> = rc.clone();
+        }
+        #[inline]
+        pub unsafe fn decrement_strong_count_in(ptr: *const T, alloc: A) {
+            unsafe { drop(Rc::from_raw_in(ptr, alloc)) };
+        }
+        #[inline]
+        pub fn is_unique(this: &Self) -> bool {
+            Rc::weak_count(this) == 0 && Rc::strong_count(this) == 1
+        }
+        #[inline]
+        pub fn get_mut(this: &mut Self) -> Option<&mut T> {
+            if Rc::is_unique(this) { unsafe { Some(Rc::get_mut_unchecked(this)) } } else { None }
+        }
+        #[inline]
+        pub unsafe fn get_mut_unchecked(this: &mut Self) -> &mut T {
+            unsafe { &mut (*this.ptr.as_ptr()).value }
+        }
+        #[inline]
+        pub fn ptr_eq(this: &Self, other: &Self) -> bool {
+            ptr::addr_eq(this.ptr.as_ptr(), other.ptr.as_ptr())
+        }
+    }
+    impl<T: ?Sized + CloneToUninit, A: AllocatorClone> Rc<T, A> {
+        #[inline]
+        pub fn make_mut(this: &mut Self) -> &mut T {
+            let size_of_val = size_of_val::<T>(&**this);
+            if Rc::strong_count(this) != 1 {
+                *this = Rc::clone_from_ref_in(&**this, this.alloc.clone());
+            } else if Rc::weak_count(this) != 0 {
+                let mut in_progress: UniqueRcUninit<T, A> =
+                    UniqueRcUninit::new(&**this, this.alloc.clone());
+                unsafe {
+                    ptr::copy_nonoverlapping(
+                        ptr::from_ref(&**this).cast::<u8>(),
+                        in_progress.data_ptr().cast::<u8>(),
+                        size_of_val,
+                    );
+                    this.inner().dec_strong();
+                    this.inner().dec_weak();
+                    let _alloc = ptr::read(&this.alloc);
+                    ptr::write(this, in_progress.into_rc());
+                }
+            }
+            unsafe { &mut this.ptr.as_mut().value }
+        }
+    }
+    impl<T: Clone, A: Allocator> Rc<T, A> {
+        #[inline]
+        pub fn unwrap_or_clone(this: Self) -> T {
+            Rc::try_unwrap(this).unwrap_or_else(|rc| (*rc).clone())
+        }
+    }
+    impl<A: Allocator> Rc<dyn Any, A> {
+        #[inline]
+        pub fn downcast<T: Any>(self) -> Result<Rc<T, A>, Self> {
+            if (*self).is::<T>() {
+                unsafe {
+                    let (ptr, alloc) = Rc::into_inner_with_allocator(self);
+                    Ok(Rc::from_inner_in(ptr.cast(), alloc))
+                }
+            } else {
+                Err(self)
+            }
+        }
+        #[inline]
+        pub unsafe fn downcast_unchecked<T: Any>(self) -> Rc<T, A> {
+            unsafe {
+                let (ptr, alloc) = Rc::into_inner_with_allocator(self);
+                Rc::from_inner_in(ptr.cast(), alloc)
+            }
+        }
+    }
+    impl<T: ?Sized> Rc<T> {
+        unsafe fn allocate_for_layout(
+            value_layout: Layout,
+            allocate: impl FnOnce(Layout) -> Result<NonNull<[u8]>, AllocError>,
+            mem_to_rc_inner: impl FnOnce(*mut u8) -> *mut RcInner<T>,
+        ) -> *mut RcInner<T> {
+            let layout = rc_inner_layout_for_value_layout(value_layout);
+            unsafe {
+                Rc::try_allocate_for_layout(value_layout, allocate, mem_to_rc_inner)
+                    .unwrap_or_else(|_| handle_alloc_error(layout))
+            }
+        }
+        #[inline]
+        unsafe fn try_allocate_for_layout(
+            value_layout: Layout,
+            allocate: impl FnOnce(Layout) -> Result<NonNull<[u8]>, AllocError>,
+            mem_to_rc_inner: impl FnOnce(*mut u8) -> *mut RcInner<T>,
+        ) -> Result<*mut RcInner<T>, AllocError> {
+            let layout = rc_inner_layout_for_value_layout(value_layout);
+            let ptr = allocate(layout)?;
+            let inner = mem_to_rc_inner(ptr.as_non_null_ptr().as_ptr());
+            unsafe {
+                debug_assert_eq!(Layout::for_value_raw(inner), layout);
+                (&raw mut (*inner).strong).write(Cell::new(1));
+                (&raw mut (*inner).weak).write(Cell::new(1));
+            }
+            Ok(inner)
+        }
+    }
+    impl<T: ?Sized, A: Allocator> Rc<T, A> {
+        unsafe fn allocate_for_ptr_in(ptr: *const T, alloc: &A) -> *mut RcInner<T> {
+            unsafe {
+                Rc::<T>::allocate_for_layout(
+                    Layout::for_value_raw(ptr),
+                    |layout| alloc.allocate(layout),
+                    |mem| mem.with_metadata_of(ptr as *const RcInner<T>),
+                )
+            }
+        }
+        fn from_box_in(src: Box<T, A>) -> Rc<T, A> {
+            let value_size = size_of_val(&*src);
+            unsafe {
+                let ptr = Self::allocate_for_ptr_in(&*src, Box::allocator(&src));
+                ptr::copy_nonoverlapping(
+                    (&raw const *src) as *const u8,
+                    (&raw mut (*ptr).value) as *mut u8,
+                    value_size,
+                );
+                let (bptr, alloc) = Box::into_raw_with_allocator(src);
+                let src = Box::from_raw_in(bptr as *mut mem::ManuallyDrop<T>, &alloc);
+                drop(src);
+                Self::from_ptr_in(ptr, alloc)
+            }
+        }
+    }
+    impl<T> Rc<[T]> {
+        unsafe fn allocate_for_slice(len: usize) -> *mut RcInner<[T]> {
+            unsafe {
+                Self::allocate_for_layout(
+                    Layout::array::<T>(len).unwrap(),
+                    |layout| Global.allocate(layout),
+                    |mem| mem.cast::<T>().cast_slice(len) as *mut RcInner<[T]>,
+                )
+            }
+        }
+        unsafe fn copy_from_slice(v: &[T]) -> Rc<[T]> {
+            unsafe {
+                let ptr = Self::allocate_for_slice(v.len());
+                ptr::copy_nonoverlapping(v.as_ptr(), (&raw mut (*ptr).value) as *mut T, v.len());
+                Self::from_ptr(ptr)
+            }
+        }
+        unsafe fn from_iter_exact(iter: impl Iterator<Item = T>, len: usize) -> Rc<[T]> {
+            struct Guard<T> {
+                mem: NonNull<u8>,
+                elems: *mut T,
+                layout: Layout,
+                n_elems: usize,
+            }
+            impl<T> Drop for Guard<T> {
+                fn drop(&mut self) {
+                    unsafe {
+                        let slice = from_raw_parts_mut(self.elems, self.n_elems);
+                        ptr::drop_in_place(slice);
+                        Global.deallocate(self.mem, self.layout);
+                    }
+                }
+            }
+            unsafe {
+                let ptr = Self::allocate_for_slice(len);
+                let mem = ptr as *mut _ as *mut u8;
+                let layout = Layout::for_value_raw(ptr);
+                let elems = (&raw mut (*ptr).value) as *mut T;
+                let mut guard = Guard { mem: NonNull::new_unchecked(mem), elems, layout, n_elems: 0 };
+                for (i, item) in iter.enumerate() {
+                    ptr::write(elems.add(i), item);
+                    guard.n_elems += 1;
+                }
+                mem::forget(guard);
+                Self::from_ptr(ptr)
+            }
+        }
+    }
+    impl<T, A: Allocator> Rc<[T], A> {
+        #[inline]
+        unsafe fn allocate_for_slice_in(len: usize, alloc: &A) -> *mut RcInner<[T]> {
+            unsafe {
+                Rc::<[T]>::allocate_for_layout(
+                    Layout::array::<T>(len).unwrap(),
+                    |layout| alloc.allocate(layout),
+                    |mem| mem.cast::<T>().cast_slice(len) as *mut RcInner<[T]>,
+                )
+            }
+        }
+    }
+    trait RcFromSlice<T> {
+        fn from_slice(slice: &[T]) -> Self;
+    }
+    impl<T: Clone> RcFromSlice<T> for Rc<[T]> {
+        #[inline]
+        default fn from_slice(v: &[T]) -> Self {
+            unsafe { Self::from_iter_exact(v.iter().cloned(), v.len()) }
+        }
+    }
+    impl<T: TrivialClone> RcFromSlice<T> for Rc<[T]> {
+        #[inline]
+        fn from_slice(v: &[T]) -> Self {
+            unsafe { Rc::copy_from_slice(v) }
+        }
+    }
+    impl<T: ?Sized, A: Allocator> Deref for Rc<T, A> {
+        type Target = T;
+        #[inline(always)]
+        fn deref(&self) -> &T {
+            &self.inner().value
+        }
+    }
+    unsafe impl<T: ?Sized, A: StaticAllocator> PinSafePointer for Rc<T, A> {}
+    unsafe impl<T: ?Sized, A: StaticAllocator> PinSafePointer for UniqueRc<T, A> {}
+    impl<T: ?Sized> LegacyReceiver for Rc<T> {}
+    impl<T: ?Sized, A: Allocator> Drop for Rc<T, A> {
+        #[inline]
+        fn drop(&mut self) {
+            self.inner().dec_strong();
+            if self.inner().strong() == 0 {
+                unsafe {
+                    self.drop_slow();
+                }
+            }
+        }
+    }
+    impl<T: ?Sized, A: AllocatorClone> Clone for Rc<T, A> {
+        #[inline]
+        fn clone(&self) -> Self {
+            self.inner().inc_strong();
+            unsafe { Self::from_inner_in(self.ptr, self.alloc.clone()) }
+        }
+    }
+    impl<T: Default> Default for Rc<T> {
+        #[inline]
+        fn default() -> Self {
+            unsafe {
+                Self::from_inner(Box::into_non_null(Box::write(
+                    Box::new_uninit(),
+                    RcInner { strong: Cell::new(1), weak: Cell::new(1), value: T::default() },
+                )))
+            }
+        }
+    }
+    impl Default for Rc<str> {
+        #[inline]
+        fn default() -> Self {
+            let rc = Rc::<[u8]>::default();
+            unsafe { Rc::from_raw(Rc::into_raw(rc) as *const str) }
+        }
+    }
+    impl<T> Default for Rc<[T]> {
+        #[inline]
+        fn default() -> Self {
+            let arr: [T; 0] = [];
+            Rc::from(arr)
+        }
+    }
+    impl<T> Default for Pin<Rc<T>>
+    where
+        T: ?Sized,
+        Rc<T>: Default,
+    {
+        #[inline]
+        fn default() -> Self {
+            unsafe { Pin::new_unchecked(Rc::<T>::default()) }
+        }
+    }
+    trait RcEqIdent<T: ?Sized + PartialEq, A: Allocator> {
+        fn eq(&self, other: &Rc<T, A>) -> bool;
+        fn ne(&self, other: &Rc<T, A>) -> bool;
+    }
+    impl<T: ?Sized + PartialEq, A: Allocator> RcEqIdent<T, A> for Rc<T, A> {
+        #[inline]
+        default fn eq(&self, other: &Rc<T, A>) -> bool {
+            **self == **other
+        }
+        #[inline]
+        default fn ne(&self, other: &Rc<T, A>) -> bool {
+            **self != **other
+        }
+    }
+    #[unsafe(rustc_allow_lifetime_dependent_specialization)]
+    pub(crate) trait MarkerEq: PartialEq<Self> {}
+    impl<T: ?Sized + Eq> MarkerEq for T {}
+    impl<T: ?Sized + MarkerEq, A: Allocator> RcEqIdent<T, A> for Rc<T, A> {
+        #[inline]
+        fn eq(&self, other: &Rc<T, A>) -> bool {
+            ptr::eq(self.ptr.as_ptr(), other.ptr.as_ptr()) || **self == **other
+        }
+        #[inline]
+        fn ne(&self, other: &Rc<T, A>) -> bool {
+            !ptr::eq(self.ptr.as_ptr(), other.ptr.as_ptr()) && **self != **other
+        }
+    }
+    impl<T: ?Sized + PartialEq, A: Allocator> PartialEq for Rc<T, A> {
+        #[inline]
+        fn eq(&self, other: &Rc<T, A>) -> bool {
+            RcEqIdent::eq(self, other)
+        }
+        #[inline]
+        fn ne(&self, other: &Rc<T, A>) -> bool {
+            RcEqIdent::ne(self, other)
+        }
+    }
+    impl<T: ?Sized + Eq, A: Allocator> Eq for Rc<T, A> {}
+    impl<T: ?Sized + PartialOrd, A: Allocator> PartialOrd for Rc<T, A> {
+        #[inline(always)]
+        fn partial_cmp(&self, other: &Rc<T, A>) -> Option<Ordering> {
+            (**self).partial_cmp(&**other)
+        }
+        #[inline(always)]
+        fn lt(&self, other: &Rc<T, A>) -> bool {
+            **self < **other
+        }
+        #[inline(always)]
+        fn le(&self, other: &Rc<T, A>) -> bool {
+            **self <= **other
+        }
+        #[inline(always)]
+        fn gt(&self, other: &Rc<T, A>) -> bool {
+            **self > **other
+        }
+        #[inline(always)]
+        fn ge(&self, other: &Rc<T, A>) -> bool {
+            **self >= **other
+        }
+    }
+    impl<T: ?Sized + Ord, A: Allocator> Ord for Rc<T, A> {
+        #[inline]
+        fn cmp(&self, other: &Rc<T, A>) -> Ordering {
+            (**self).cmp(&**other)
+        }
+    }
+    impl<T: ?Sized + Hash, A: Allocator> Hash for Rc<T, A> {
+        fn hash<H: Hasher>(&self, state: &mut H) {
+            (**self).hash(state);
+        }
+    }
+    impl<T: ?Sized + fmt::Display, A: Allocator> fmt::Display for Rc<T, A> {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            fmt::Display::fmt(&**self, f)
+        }
+    }
+    impl<T: ?Sized + fmt::Debug, A: Allocator> fmt::Debug for Rc<T, A> {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            fmt::Debug::fmt(&**self, f)
+        }
+    }
+    impl<T: ?Sized, A: Allocator> fmt::Pointer for Rc<T, A> {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            fmt::Pointer::fmt(&(&raw const **self), f)
+        }
+    }
+    impl<T> From<T> for Rc<T> {
+        fn from(t: T) -> Self {
+            Rc::new(t)
+        }
+    }
+    impl<T, const N: usize> From<[T; N]> for Rc<[T]> {
+        #[inline]
+        fn from(v: [T; N]) -> Rc<[T]> {
+            Rc::<[T; N]>::from(v)
+        }
+    }
+    impl<T: Clone> From<&[T]> for Rc<[T]> {
+        #[inline]
+        fn from(v: &[T]) -> Rc<[T]> {
+            <Self as RcFromSlice<T>>::from_slice(v)
+        }
+    }
+    impl<T: Clone> From<&mut [T]> for Rc<[T]> {
+        #[inline]
+        fn from(v: &mut [T]) -> Rc<[T]> {
+            Rc::from(&*v)
+        }
+    }
+    impl From<&str> for Rc<str> {
+        #[inline]
+        fn from(v: &str) -> Rc<str> {
+            let rc = Rc::<[u8]>::from(v.as_bytes());
+            unsafe { Rc::from_raw(Rc::into_raw(rc) as *const str) }
+        }
+    }
+    impl From<&mut str> for Rc<str> {
+        #[inline]
+        fn from(v: &mut str) -> Rc<str> {
+            Rc::from(&*v)
+        }
+    }
+    impl From<String> for Rc<str> {
+        #[inline]
+        fn from(v: String) -> Rc<str> {
+            Rc::from(&v[..])
+        }
+    }
+    impl<T: ?Sized, A: AllocatorNightly> From<Box<T, A>> for Rc<T, A> {
+        #[inline]
+        fn from(v: Box<T, A>) -> Rc<T, A> {
+            Rc::from_box_in(v)
+        }
+    }
+    impl<T, A: AllocatorNightly> From<Vec<T, A>> for Rc<[T], A> {
+        #[inline]
+        fn from(v: Vec<T, A>) -> Rc<[T], A> {
+            unsafe {
+                let (vec_ptr, len, cap, alloc) = v.into_raw_parts_with_allocator();
+                let rc_ptr = Self::allocate_for_slice_in(len, &alloc);
+                ptr::copy_nonoverlapping(vec_ptr, (&raw mut (*rc_ptr).value) as *mut T, len);
+                let _ = Vec::from_raw_parts_in(vec_ptr, 0, cap, &alloc);
+                Self::from_ptr_in(rc_ptr, alloc)
+            }
+        }
+    }
+    impl<'a, B> From<Cow<'a, B>> for Rc<B>
+    where
+        B: ToOwned + ?Sized,
+        Rc<B>: From<&'a B> + From<B::Owned>,
+    {
+        #[inline]
+        fn from(cow: Cow<'a, B>) -> Rc<B> {
+            match cow {
+                Cow::Borrowed(s) => Rc::from(s),
+                Cow::Owned(s) => Rc::from(s),
+            }
+        }
+    }
+    impl From<Rc<str>> for Rc<[u8]> {
+        #[inline]
+        fn from(rc: Rc<str>) -> Self {
+            unsafe { Rc::from_raw(Rc::into_raw(rc) as *const [u8]) }
+        }
+    }
+    impl<T, A: Allocator, const N: usize> TryFrom<Rc<[T], A>> for Rc<[T; N], A> {
+        type Error = Rc<[T], A>;
+        fn try_from(boxed_slice: Rc<[T], A>) -> Result<Self, Self::Error> {
+            if boxed_slice.len() == N {
+                let (ptr, alloc) = Rc::into_inner_with_allocator(boxed_slice);
+                Ok(unsafe { Rc::from_inner_in(ptr.cast(), alloc) })
+            } else {
+                Err(boxed_slice)
+            }
+        }
+    }
+    impl<T> FromIterator<T> for Rc<[T]> {
+        fn from_iter<I: IntoIterator<Item = T>>(iter: I) -> Self {
+            ToRcSlice::to_rc_slice(iter.into_iter())
+        }
+    }
+    trait ToRcSlice<T>: Iterator<Item = T> + Sized {
+        fn to_rc_slice(self) -> Rc<[T]>;
+    }
+    impl<T, I: Iterator<Item = T>> ToRcSlice<T> for I {
+        default fn to_rc_slice(self) -> Rc<[T]> {
+            self.collect::<Vec<T>>().into()
+        }
+    }
+    impl<T, I: iter::TrustedLen<Item = T>> ToRcSlice<T> for I {
+        fn to_rc_slice(self) -> Rc<[T]> {
+            let (low, high) = self.size_hint();
+            if let Some(high) = high {
+                debug_assert_eq!(
+                    low,
+                    high,
+                    "TrustedLen iterator's size hint is not exact: {:?}",
+                    (low, high)
+                );
+                unsafe { Rc::from_iter_exact(self, low) }
+            } else {
+                panic!("capacity overflow");
+            }
+        }
+    }
+    pub struct Weak<
+        T: ?Sized,
+    A: Allocator = Global,
+    > {
+        ptr: NonNull<RcInner<T>>,
+        alloc: A,
+    }
+    impl<T: ?Sized, A: Allocator> !Send for Weak<T, A> {}
+    impl<T: ?Sized, A: Allocator> !Sync for Weak<T, A> {}
+    impl<T: ?Sized + Unsize<U>, U: ?Sized, A: Allocator> CoerceUnsized<Weak<U, A>> for Weak<T, A> {}
+    impl<T: ?Sized + Unsize<U>, U: ?Sized> DispatchFromDyn<Weak<U>> for Weak<T> {}
+    impl<T> Weak<T> {
+        #[inline]
+        pub const fn new() -> Weak<T> {
+            Weak { ptr: NonNull::without_provenance(NonZeroUsize::MAX), alloc: Global }
+        }
+    }
+    impl<T, A: Allocator> Weak<T, A> {
+        #[inline]
+        pub fn new_in(alloc: A) -> Weak<T, A> {
+            Weak { ptr: NonNull::without_provenance(NonZeroUsize::MAX), alloc }
+        }
+    }
+    pub(crate) fn is_dangling<T: ?Sized>(ptr: *const T) -> bool {
+        (ptr.cast::<()>()).addr() == usize::MAX
+    }
+    struct WeakInner<'a> {
+        weak: &'a Cell<usize>,
+        strong: &'a Cell<usize>,
+    }
+    impl<T: ?Sized> Weak<T> {
+        #[inline]
+        pub unsafe fn from_raw(ptr: *const T) -> Self {
+            unsafe { Self::from_raw_in(ptr, Global) }
+        }
+        pub fn into_raw(self) -> *const T {
+            mem::ManuallyDrop::new(self).as_ptr()
+        }
+    }
+    impl<T: ?Sized, A: Allocator> Weak<T, A> {
+        #[inline]
+        pub fn allocator(&self) -> &A {
+            &self.alloc
+        }
+        pub fn as_ptr(&self) -> *const T {
+            let ptr: *mut RcInner<T> = NonNull::as_ptr(self.ptr);
+            if is_dangling(ptr) {
+                ptr as *const T
+            } else {
+                unsafe { &raw mut (*ptr).value }
+            }
+        }
+        #[inline]
+        pub fn into_raw_with_allocator(self) -> (*const T, A) {
+            let this = mem::ManuallyDrop::new(self);
+            let result = this.as_ptr();
+            let alloc = unsafe { ptr::read(&this.alloc) };
+            (result, alloc)
+        }
+        #[inline]
+        pub unsafe fn from_raw_in(ptr: *const T, alloc: A) -> Self {
+            let ptr = if is_dangling(ptr) {
+                ptr as *mut RcInner<T>
+            } else {
+                let offset = unsafe { data_offset(ptr) };
+                unsafe { ptr.byte_sub(offset) as *mut RcInner<T> }
+            };
+            Weak { ptr: unsafe { NonNull::new_unchecked(ptr) }, alloc }
+        }
+        pub fn upgrade(&self) -> Option<Rc<T, A>>
+        where
+            A: AllocatorClone,
+        {
+            let inner = self.inner()?;
+            if inner.strong() == 0 {
+                None
+            } else {
+                unsafe {
+                    inner.inc_strong();
+                    Some(Rc::from_inner_in(self.ptr, self.alloc.clone()))
+                }
+            }
+        }
+        pub fn strong_count(&self) -> usize {
+            if let Some(inner) = self.inner() { inner.strong() } else { 0 }
+        }
+        pub fn weak_count(&self) -> usize {
+            if let Some(inner) = self.inner() {
+                if inner.strong() > 0 {
+                    inner.weak() - 1 // subtract the implicit weak ptr
+                } else {
+                    0
+                }
+            } else {
+                0
+            }
+        }
+        #[inline]
+        fn inner(&self) -> Option<WeakInner<'_>> {
+            if is_dangling(self.ptr.as_ptr()) {
+                None
+            } else {
+                Some(unsafe {
+                    let ptr = self.ptr.as_ptr();
+                    WeakInner { strong: &(*ptr).strong, weak: &(*ptr).weak }
+                })
+            }
+        }
+        #[inline]
+        pub fn ptr_eq(&self, other: &Self) -> bool {
+            ptr::addr_eq(self.ptr.as_ptr(), other.ptr.as_ptr())
+        }
+    }
+    impl<T: ?Sized, A: Allocator> Drop for Weak<T, A> {
+        fn drop(&mut self) {
+            let inner = if let Some(inner) = self.inner() { inner } else { return };
+            inner.dec_weak();
+            if inner.weak() == 0 {
+                unsafe {
+                    self.alloc.deallocate(self.ptr.cast(), Layout::for_value_raw(self.ptr.as_ptr()));
+                }
+            }
+        }
+    }
+    impl<T: ?Sized, A: AllocatorClone> Clone for Weak<T, A> {
+        #[inline]
+        fn clone(&self) -> Weak<T, A> {
+            if let Some(inner) = self.inner() {
+                inner.inc_weak()
+            }
+            Weak { ptr: self.ptr, alloc: self.alloc.clone() }
+        }
+    }
+    impl<T: ?Sized, A: Allocator> fmt::Debug for Weak<T, A> {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            write!(f, "(Weak)")
+        }
+    }
+    impl<T> Default for Weak<T> {
+        fn default() -> Weak<T> {
+            Weak::new()
+        }
+    }
+    trait RcInnerPtr {
+        fn weak_ref(&self) -> &Cell<usize>;
+        fn strong_ref(&self) -> &Cell<usize>;
+        #[inline]
+        fn strong(&self) -> usize {
+            self.strong_ref().get()
+        }
+        #[inline]
+        fn inc_strong(&self) {
+            let strong = self.strong();
+            unsafe {
+                hint::assert_unchecked(strong != 0);
+            }
+            let strong = strong.wrapping_add(1);
+            self.strong_ref().set(strong);
+            if intrinsics::unlikely(strong == 0) {
+                intrinsics::abort_immediate();
+            }
+        }
+        #[inline]
+        fn dec_strong(&self) {
+            self.strong_ref().set(self.strong() - 1);
+        }
+        #[inline]
+        fn weak(&self) -> usize {
+            self.weak_ref().get()
+        }
+        #[inline]
+        fn inc_weak(&self) {
+            let weak = self.weak();
+            unsafe {
+                hint::assert_unchecked(weak != 0);
+            }
+            let weak = weak.wrapping_add(1);
+            self.weak_ref().set(weak);
+            if intrinsics::unlikely(weak == 0) {
+                intrinsics::abort_immediate();
+            }
+        }
+        #[inline]
+        fn dec_weak(&self) {
+            self.weak_ref().set(self.weak() - 1);
+        }
+    }
+    impl<T: ?Sized> RcInnerPtr for RcInner<T> {
+        #[inline(always)]
+        fn weak_ref(&self) -> &Cell<usize> {
+            &self.weak
+        }
+        #[inline(always)]
+        fn strong_ref(&self) -> &Cell<usize> {
+            &self.strong
+        }
+    }
+    impl<'a> RcInnerPtr for WeakInner<'a> {
+        #[inline(always)]
+        fn weak_ref(&self) -> &Cell<usize> {
+            self.weak
+        }
+        #[inline(always)]
+        fn strong_ref(&self) -> &Cell<usize> {
+            self.strong
+        }
+    }
+    impl<T: ?Sized, A: Allocator> borrow::Borrow<T> for Rc<T, A> {
+        fn borrow(&self) -> &T {
+            self
+        }
+    }
+    impl<T: ?Sized, A: Allocator> AsRef<T> for Rc<T, A> {
+        fn as_ref(&self) -> &T {
+            self
+        }
+    }
+    impl<T: ?Sized, A: Allocator> Unpin for Rc<T, A> {}
+    unsafe fn data_offset<T: ?Sized>(ptr: *const T) -> usize {
+        unsafe { data_offset_alignment(Alignment::of_val_raw(ptr)) }
+    }
+    #[inline]
+    fn data_offset_alignment(alignment: Alignment) -> usize {
+        let layout = Layout::new::<RcInner<()>>();
+        layout.size() + layout.padding_needed_for(alignment)
+    }
+    pub struct UniqueRc<
+        T: ?Sized,
+    A: Allocator = Global,
+    > {
+        ptr: NonNull<RcInner<T>>,
+        _marker: PhantomData<RcInner<T>>,
+        _marker2: PhantomData<*mut T>,
+        alloc: A,
+    }
+    impl<T: ?Sized, A: Allocator> !Send for UniqueRc<T, A> {}
+    impl<T: ?Sized, A: Allocator> !Sync for UniqueRc<T, A> {}
+    impl<T: ?Sized + Unsize<U>, U: ?Sized, A: Allocator> CoerceUnsized<UniqueRc<U, A>>
+        for UniqueRc<T, A>
+    {
+    }
+    impl<T: ?Sized + Unsize<U>, U: ?Sized> DispatchFromDyn<UniqueRc<U>> for UniqueRc<T> {}
+    impl<T: ?Sized + fmt::Display, A: Allocator> fmt::Display for UniqueRc<T, A> {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            fmt::Display::fmt(&**self, f)
+        }
+    }
+    impl<T: ?Sized + fmt::Debug, A: Allocator> fmt::Debug for UniqueRc<T, A> {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            fmt::Debug::fmt(&**self, f)
+        }
+    }
+    impl<T: ?Sized, A: Allocator> fmt::Pointer for UniqueRc<T, A> {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            fmt::Pointer::fmt(&(&raw const **self), f)
+        }
+    }
+    impl<T: ?Sized, A: Allocator> borrow::Borrow<T> for UniqueRc<T, A> {
+        fn borrow(&self) -> &T {
+            self
+        }
+    }
+    impl<T: ?Sized, A: Allocator> borrow::BorrowMut<T> for UniqueRc<T, A> {
+        fn borrow_mut(&mut self) -> &mut T {
+            self
+        }
+    }
+    impl<T: ?Sized, A: Allocator> AsRef<T> for UniqueRc<T, A> {
+        fn as_ref(&self) -> &T {
+            self
+        }
+    }
+    impl<T: ?Sized, A: Allocator> AsMut<T> for UniqueRc<T, A> {
+        fn as_mut(&mut self) -> &mut T {
+            self
+        }
+    }
+    impl<T: ?Sized, A: Allocator> Unpin for UniqueRc<T, A> {}
+    impl<T> From<T> for UniqueRc<T> {
+        #[inline(always)]
+        fn from(value: T) -> Self {
+            Self::new(value)
+        }
+    }
+    impl<T: ?Sized + PartialEq, A: Allocator> PartialEq for UniqueRc<T, A> {
+        #[inline]
+        fn eq(&self, other: &Self) -> bool {
+            PartialEq::eq(&**self, &**other)
+        }
+        #[inline]
+        fn ne(&self, other: &Self) -> bool {
+            PartialEq::ne(&**self, &**other)
+        }
+    }
+    impl<T: ?Sized + PartialOrd, A: Allocator> PartialOrd for UniqueRc<T, A> {
+        #[inline(always)]
+        fn partial_cmp(&self, other: &UniqueRc<T, A>) -> Option<Ordering> {
+            (**self).partial_cmp(&**other)
+        }
+        #[inline(always)]
+        fn lt(&self, other: &UniqueRc<T, A>) -> bool {
+            **self < **other
+        }
+        #[inline(always)]
+        fn le(&self, other: &UniqueRc<T, A>) -> bool {
+            **self <= **other
+        }
+        #[inline(always)]
+        fn gt(&self, other: &UniqueRc<T, A>) -> bool {
+            **self > **other
+        }
+        #[inline(always)]
+        fn ge(&self, other: &UniqueRc<T, A>) -> bool {
+            **self >= **other
+        }
+    }
+    impl<T: ?Sized + Ord, A: Allocator> Ord for UniqueRc<T, A> {
+        #[inline]
+        fn cmp(&self, other: &UniqueRc<T, A>) -> Ordering {
+            (**self).cmp(&**other)
+        }
+    }
+    impl<T: ?Sized + Eq, A: Allocator> Eq for UniqueRc<T, A> {}
+    impl<T: ?Sized + Hash, A: Allocator> Hash for UniqueRc<T, A> {
+        fn hash<H: Hasher>(&self, state: &mut H) {
+            (**self).hash(state);
+        }
+    }
+    impl<T> UniqueRc<T> {
+        pub fn new(value: T) -> Self {
+            Self::new_in(value, Global)
+        }
+        pub fn try_new(value: T) -> Result<Self, AllocError> {
+            Self::try_new_in(value, Global)
+        }
+    }
+    impl<T, A: Allocator> UniqueRc<T, A> {
+        pub fn new_in(value: T, alloc: A) -> Self {
+            let (ptr, alloc) = Box::into_non_null_with_allocator(Box::new_in(
+                RcInner {
+                    strong: Cell::new(0),
+                    weak: Cell::new(1),
+                    value,
+                },
+                alloc,
+            ));
+            Self { ptr, _marker: PhantomData, _marker2: PhantomData, alloc }
+        }
+        pub fn try_new_in(value: T, alloc: A) -> Result<Self, AllocError> {
+            let (ptr, alloc) = Box::into_non_null_with_allocator(Box::try_new_in(
+                RcInner {
+                    strong: Cell::new(0),
+                    weak: Cell::new(1),
+                    value,
+                },
+                alloc,
+            )?);
+            Ok(Self { ptr, _marker: PhantomData, _marker2: PhantomData, alloc })
+        }
+        pub fn unwrap_with_allocator(this: Self) -> (T, A) {
+            let inner_ptr = this.ptr;
+            let (data_ptr, alloc) = Self::into_raw_with_allocator(this);
+            let val = unsafe { data_ptr.read() };
+            drop(Weak { ptr: inner_ptr, alloc: &alloc });
+            (val, alloc)
+        }
+        pub fn unwrap(this: Self) -> T {
+            Self::unwrap_with_allocator(this).0
+        }
+        pub fn map<U>(this: Self, f: impl FnOnce(T) -> U) -> UniqueRc<U, A> {
+            if size_of::<T>() == size_of::<U>()
+                && align_of::<T>() == align_of::<U>()
+                && UniqueRc::weak_count(&this) == 0
+            {
+                unsafe {
+                    let (ptr, alloc) = UniqueRc::into_raw_with_allocator(this);
+                    let value = ptr.read();
+                    let allocation =
+                        UniqueRc::from_raw_with_allocator(ptr.cast::<mem::MaybeUninit<U>>(), alloc);
+                    UniqueRc::write(allocation, f(value))
+                }
+            } else {
+                let (val, alloc) = UniqueRc::unwrap_with_allocator(this);
+                UniqueRc::new_in(f(val), alloc)
+            }
+        }
+    }
+    impl<T: ?Sized, A: Allocator> UniqueRc<T, A> {
+        unsafe fn from_raw_with_allocator(ptr: *const T, alloc: A) -> Self {
+            let offset = unsafe { data_offset(ptr) };
+            let rc_ptr = unsafe { ptr.byte_sub(offset) as *mut RcInner<T> };
+            Self {
+                ptr: unsafe { NonNull::new_unchecked(rc_ptr) },
+                _marker: PhantomData,
+                _marker2: PhantomData,
+                alloc,
+            }
+        }
+        fn into_raw_with_allocator(this: Self) -> (*const T, A) {
+            let this = ManuallyDrop::new(this);
+            (Self::as_ptr(&this), unsafe { ptr::read(&this.alloc) })
+        }
+        pub fn into_rc(this: Self) -> Rc<T, A> {
+            let mut this = ManuallyDrop::new(this);
+            let alloc: A = unsafe { ptr::read(&this.alloc) };
+            unsafe {
+                this.ptr.as_mut().strong.set(1);
+                Rc::from_inner_in(this.ptr, alloc)
+            }
+        }
+        fn weak_count(this: &Self) -> usize {
+            this.inner().weak() - 1
+        }
+        fn inner(&self) -> &RcInner<T> {
+            unsafe { self.ptr.as_ref() }
+        }
+        fn as_ptr(this: &Self) -> *const T {
+            let ptr: *mut RcInner<T> = NonNull::as_ptr(this.ptr);
+            unsafe { &raw mut (*ptr).value }
+        }
+        #[inline]
+        fn into_inner_with_allocator(this: Self) -> (NonNull<RcInner<T>>, A) {
+            let this = mem::ManuallyDrop::new(this);
+            (this.ptr, unsafe { ptr::read(&this.alloc) })
+        }
+        #[inline]
+        unsafe fn from_inner_in(ptr: NonNull<RcInner<T>>, alloc: A) -> Self {
+            Self { ptr, _marker: PhantomData, _marker2: PhantomData, alloc }
+        }
+    }
+    impl<T: ?Sized, A: AllocatorClone> UniqueRc<T, A> {
+        pub fn downgrade(this: &Self) -> Weak<T, A> {
+            unsafe {
+                this.ptr.as_ref().inc_weak();
+            }
+            Weak { ptr: this.ptr, alloc: this.alloc.clone() }
+        }
+    }
+    impl<T, A: Allocator> UniqueRc<mem::MaybeUninit<T>, A> {
+        pub fn write(mut this: Self, value: T) -> UniqueRc<T, A> {
+            unsafe {
+                this.write(value);
+                this.assume_init()
+            }
+        }
+        pub unsafe fn assume_init(self) -> UniqueRc<T, A> {
+            let (ptr, alloc) = UniqueRc::into_inner_with_allocator(self);
+            unsafe { UniqueRc::from_inner_in(ptr.cast(), alloc) }
+        }
+    }
+    impl<T: ?Sized, A: Allocator> Deref for UniqueRc<T, A> {
+        type Target = T;
+        fn deref(&self) -> &T {
+            unsafe { &self.ptr.as_ref().value }
+        }
+    }
+    impl<T: ?Sized, A: Allocator> DerefMut for UniqueRc<T, A> {
+        fn deref_mut(&mut self) -> &mut T {
+            unsafe { &mut (*self.ptr.as_ptr()).value }
+        }
+    }
+    impl<T: ?Sized, A: Allocator> Drop for UniqueRc<T, A> {
+        fn drop(&mut self) {
+            unsafe {
+                drop_in_place(DerefMut::deref_mut(self));
+                self.ptr.as_ref().dec_weak();
+                if self.ptr.as_ref().weak() == 0 {
+                    self.alloc.deallocate(self.ptr.cast(), Layout::for_value_raw(self.ptr.as_ptr()));
+                }
+            }
+        }
+    }
+    struct UniqueRcUninit<T: ?Sized, A: Allocator> {
+        ptr: NonNull<RcInner<T>>,
+        layout_for_value: Layout,
+        alloc: Option<A>,
+    }
+    impl<T: ?Sized, A: Allocator> UniqueRcUninit<T, A> {
+        fn new(for_value: &T, alloc: A) -> UniqueRcUninit<T, A> {
+            let layout = Layout::for_value(for_value);
+            let ptr = unsafe {
+                Rc::allocate_for_layout(
+                    layout,
+                    |layout_for_rc_inner| alloc.allocate(layout_for_rc_inner),
+                    |mem| mem.with_metadata_of(ptr::from_ref(for_value) as *const RcInner<T>),
+                )
+            };
+            Self { ptr: NonNull::new(ptr).unwrap(), layout_for_value: layout, alloc: Some(alloc) }
+        }
+        fn try_new(for_value: &T, alloc: A) -> Result<UniqueRcUninit<T, A>, AllocError> {
+            let layout = Layout::for_value(for_value);
+            let ptr = unsafe {
+                Rc::try_allocate_for_layout(
+                    layout,
+                    |layout_for_rc_inner| alloc.allocate(layout_for_rc_inner),
+                    |mem| mem.with_metadata_of(ptr::from_ref(for_value) as *const RcInner<T>),
+                )?
+            };
+            Ok(Self { ptr: NonNull::new(ptr).unwrap(), layout_for_value: layout, alloc: Some(alloc) })
+        }
+        fn data_ptr(&mut self) -> *mut T {
+            let offset = data_offset_alignment(self.layout_for_value.alignment());
+            unsafe { self.ptr.as_ptr().byte_add(offset) as *mut T }
+        }
+        unsafe fn into_rc(self) -> Rc<T, A> {
+            let mut this = ManuallyDrop::new(self);
+            let ptr = this.ptr;
+            let alloc = this.alloc.take().unwrap();
+            unsafe { Rc::from_ptr_in(ptr.as_ptr(), alloc) }
+        }
+    }
+    impl<T: ?Sized, A: Allocator> Drop for UniqueRcUninit<T, A> {
+        fn drop(&mut self) {
+            unsafe {
+                self.alloc.take().unwrap().deallocate(
+                    self.ptr.cast(),
+                    rc_inner_layout_for_value_layout(self.layout_for_value),
+                );
+            }
+        }
+    }
+    unsafe impl<T: ?Sized + Allocator, A: Allocator> Allocator for Rc<T, A> {
+        #[inline]
+        fn allocate(&self, layout: Layout) -> Result<NonNull<[u8]>, AllocError> {
+            (**self).allocate(layout)
+        }
+        #[inline]
+        fn allocate_zeroed(&self, layout: Layout) -> Result<NonNull<[u8]>, AllocError> {
+            (**self).allocate_zeroed(layout)
+        }
+        #[inline]
+        unsafe fn deallocate(&self, ptr: NonNull<u8>, layout: Layout) {
+            unsafe { (**self).deallocate(ptr, layout) }
+        }
+        #[inline]
+        unsafe fn grow(
+            &self,
+            ptr: NonNull<u8>,
+            old_layout: Layout,
+            new_layout: Layout,
+        ) -> Result<NonNull<[u8]>, AllocError> {
+            unsafe { (**self).grow(ptr, old_layout, new_layout) }
+        }
+        #[inline]
+        unsafe fn grow_zeroed(
+            &self,
+            ptr: NonNull<u8>,
+            old_layout: Layout,
+            new_layout: Layout,
+        ) -> Result<NonNull<[u8]>, AllocError> {
+            unsafe { (**self).grow_zeroed(ptr, old_layout, new_layout) }
+        }
+        #[inline]
+        unsafe fn shrink(
+            &self,
+            ptr: NonNull<u8>,
+            old_layout: Layout,
+            new_layout: Layout,
+        ) -> Result<NonNull<[u8]>, AllocError> {
+            unsafe { (**self).shrink(ptr, old_layout, new_layout) }
+        }
+    }
+    impl<T: ?Sized + Allocator, A: Allocator> AllocatorNightly for Rc<T, A> {}
+    unsafe impl<T: Allocator + ?Sized, A: AllocatorClone> AllocatorClone for Rc<T, A> {}
+}
+pub(crate) mod arc {
+    use crate::any::Any;
+    use crate::clone::TrivialClone;
+    use crate::clone::CloneToUninit;
+    use crate::cmp::Ordering;
+    use crate::hash::{Hash, Hasher};
+    use crate::iter;
+    use crate::marker::{PhantomData, Unsize};
+    use crate::mem::{self, Alignment, ManuallyDrop};
+    use crate::num::NonZeroUsize;
+    use crate::ops::{CoerceUnsized, Deref, DerefMut, DispatchFromDyn, LegacyReceiver};
+    use crate::pin::{Pin, PinSafePointer};
+    use crate::ptr::{self, NonNull};
+    use crate::slice::from_raw_parts_mut;
+    use crate::sync::atomic::Ordering::{Acquire, Relaxed, Release};
+    use crate::sync::atomic::{self, AtomicUsize};
+    use crate::{borrow, fmt, hint, intrinsics};
+    use crate::alloc::handle_alloc_error;
+    use crate::alloc::{
+        AllocError, Allocator, AllocatorClone, AllocatorNightly, Global, Layout, StaticAllocator,
+    };
+    use crate::borrow::{Cow, ToOwned};
+    use crate::boxed::Box;
+    use crate::rc::is_dangling;
+    use crate::string::String;
+    use crate::vec::Vec;
+    const MAX_REFCOUNT: usize = (isize::MAX) as usize;
+    #[cold]
+    fn panic_arc_overflow() -> ! {
+        panic!("Arc counter overflow");
+    }
+    #[cfg(not(sanitize = "thread"))]
+    macro_rules! acquire {
+        ($x:expr) => {
+            atomic::fence(Acquire)
+        };
+    }
+    #[cfg(sanitize = "thread")]
+    macro_rules! acquire {
+        ($x:expr) => {
+            $x.load(Acquire)
+        };
+    }
+    pub struct Arc<
+    T: ?Sized,
+    A: Allocator = Global,
+    > {
+        ptr: NonNull<ArcInner<T>>,
+        phantom: PhantomData<ArcInner<T>>,
+        alloc: A,
+    }
+    unsafe impl<T: ?Sized + Sync + Send, A: Allocator + Send + Sync> Send for Arc<T, A> {}
+    unsafe impl<T: ?Sized + Sync + Send, A: Allocator + Send + Sync> Sync for Arc<T, A> {}
+    impl<T: ?Sized + Unsize<U>, U: ?Sized, A: Allocator> CoerceUnsized<Arc<U, A>> for Arc<T, A> {}
+    impl<T: ?Sized + Unsize<U>, U: ?Sized> DispatchFromDyn<Arc<U>> for Arc<T> {}
+    impl<T: ?Sized> Arc<T> {
+        unsafe fn from_inner(ptr: NonNull<ArcInner<T>>) -> Self {
+            unsafe { Self::from_inner_in(ptr, Global) }
+        }
+        unsafe fn from_ptr(ptr: *mut ArcInner<T>) -> Self {
+            unsafe { Self::from_ptr_in(ptr, Global) }
+        }
+    }
+    impl<T: ?Sized, A: Allocator> Arc<T, A> {
+        #[inline]
+        fn into_inner_with_allocator(this: Self) -> (NonNull<ArcInner<T>>, A) {
+            let this = mem::ManuallyDrop::new(this);
+            (this.ptr, unsafe { ptr::read(&this.alloc) })
+        }
+        #[inline]
+        unsafe fn from_inner_in(ptr: NonNull<ArcInner<T>>, alloc: A) -> Self {
+            Self { ptr, phantom: PhantomData, alloc }
+        }
+        #[inline]
+        unsafe fn from_ptr_in(ptr: *mut ArcInner<T>, alloc: A) -> Self {
+            unsafe { Self::from_inner_in(NonNull::new_unchecked(ptr), alloc) }
+        }
+    }
+    pub struct Weak<
+        T: ?Sized,
+    A: Allocator = Global,
+    > {
+        ptr: NonNull<ArcInner<T>>,
+        alloc: A,
+    }
+    unsafe impl<T: ?Sized + Sync + Send, A: Allocator + Send + Sync> Send for Weak<T, A> {}
+    unsafe impl<T: ?Sized + Sync + Send, A: Allocator + Send + Sync> Sync for Weak<T, A> {}
+    impl<T: ?Sized + Unsize<U>, U: ?Sized, A: Allocator> CoerceUnsized<Weak<U, A>> for Weak<T, A> {}
+    impl<T: ?Sized + Unsize<U>, U: ?Sized> DispatchFromDyn<Weak<U>> for Weak<T> {}
+    impl<T: ?Sized, A: Allocator> fmt::Debug for Weak<T, A> {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            write!(f, "(Weak)")
+        }
+    }
+    #[repr(C, align(2))]
+    struct ArcInner<T: ?Sized> {
+        strong: AtomicUsize,
+        weak: AtomicUsize,
+        data: T,
+    }
+    fn arcinner_layout_for_value_layout(layout: Layout) -> Layout {
+        Layout::new::<ArcInner<()>>()
+            .extend(layout)
+            .unwrap_or_else(|_| panic!("capacity overflow"))
+            .0
+            .pad_to_align()
+    }
+    unsafe impl<T: ?Sized + Sync + Send> Send for ArcInner<T> {}
+    unsafe impl<T: ?Sized + Sync + Send> Sync for ArcInner<T> {}
+    impl<T> Arc<T> {
+        #[inline]
+        pub fn new(data: T) -> Arc<T> {
+            let x: Box<_> = Box::new(ArcInner {
+                strong: atomic::AtomicUsize::new(1),
+                weak: atomic::AtomicUsize::new(1),
+                data,
+            });
+            unsafe { Self::from_inner(Box::into_non_null(x)) }
+        }
+        #[inline]
+        pub fn new_cyclic<F>(data_fn: F) -> Arc<T>
+        where
+            F: FnOnce(&Weak<T>) -> T,
+        {
+            Self::new_cyclic_in(data_fn, Global)
+        }
+        #[inline]
+        pub fn new_uninit() -> Arc<mem::MaybeUninit<T>> {
+            unsafe {
+                Arc::from_ptr(Arc::allocate_for_layout(
+                    Layout::new::<T>(),
+                    |layout| Global.allocate(layout),
+                    <*mut u8>::cast,
+                ))
+            }
+        }
+        #[inline]
+        pub fn new_zeroed() -> Arc<mem::MaybeUninit<T>> {
+            unsafe {
+                Arc::from_ptr(Arc::allocate_for_layout(
+                    Layout::new::<T>(),
+                    |layout| Global.allocate_zeroed(layout),
+                    <*mut u8>::cast,
+                ))
+            }
+        }
+        pub fn pin(data: T) -> Pin<Arc<T>> {
+            unsafe { Pin::new_unchecked(Arc::new(data)) }
+        }
+        #[inline]
+        pub fn try_pin(data: T) -> Result<Pin<Arc<T>>, AllocError> {
+            unsafe { Ok(Pin::new_unchecked(Arc::try_new(data)?)) }
+        }
+        #[inline]
+        pub fn try_new(data: T) -> Result<Arc<T>, AllocError> {
+            let x: Box<_> = Box::try_new(ArcInner {
+                strong: atomic::AtomicUsize::new(1),
+                weak: atomic::AtomicUsize::new(1),
+                data,
+            })?;
+            unsafe { Ok(Self::from_inner(Box::into_non_null(x))) }
+        }
+        pub fn try_new_uninit() -> Result<Arc<mem::MaybeUninit<T>>, AllocError> {
+            unsafe {
+                Ok(Arc::from_ptr(Arc::try_allocate_for_layout(
+                    Layout::new::<T>(),
+                    |layout| Global.allocate(layout),
+                    <*mut u8>::cast,
+                )?))
+            }
+        }
+        pub fn try_new_zeroed() -> Result<Arc<mem::MaybeUninit<T>>, AllocError> {
+            unsafe {
+                Ok(Arc::from_ptr(Arc::try_allocate_for_layout(
+                    Layout::new::<T>(),
+                    |layout| Global.allocate_zeroed(layout),
+                    <*mut u8>::cast,
+                )?))
+            }
+        }
+    }
+    impl<T, A: Allocator> Arc<T, A> {
+        #[inline]
+        pub fn new_in(data: T, alloc: A) -> Arc<T, A> {
+            let x = Box::new_in(
+                ArcInner {
+                    strong: atomic::AtomicUsize::new(1),
+                    weak: atomic::AtomicUsize::new(1),
+                    data,
+                },
+                alloc,
+            );
+            let (ptr, alloc) = Box::into_non_null_with_allocator(x);
+            unsafe { Self::from_inner_in(ptr, alloc) }
+        }
+        #[inline]
+        pub fn new_uninit_in(alloc: A) -> Arc<mem::MaybeUninit<T>, A> {
+            unsafe {
+                Arc::from_ptr_in(
+                    Arc::allocate_for_layout(
+                        Layout::new::<T>(),
+                        |layout| alloc.allocate(layout),
+                        <*mut u8>::cast,
+                    ),
+                    alloc,
+                )
+            }
+        }
+        #[inline]
+        pub fn new_zeroed_in(alloc: A) -> Arc<mem::MaybeUninit<T>, A> {
+            unsafe {
+                Arc::from_ptr_in(
+                    Arc::allocate_for_layout(
+                        Layout::new::<T>(),
+                        |layout| alloc.allocate_zeroed(layout),
+                        <*mut u8>::cast,
+                    ),
+                    alloc,
+                )
+            }
+        }
+        #[inline]
+        pub fn new_cyclic_in<F>(data_fn: F, alloc: A) -> Arc<T, A>
+        where
+            F: FnOnce(&Weak<T, A>) -> T,
+        {
+            let (uninit_ptr, alloc) = Box::into_non_null_with_allocator(Box::new_in(
+                ArcInner {
+                    strong: atomic::AtomicUsize::new(0),
+                    weak: atomic::AtomicUsize::new(1),
+                    data: mem::MaybeUninit::<T>::uninit(),
+                },
+                alloc,
+            ));
+            let init_ptr: NonNull<ArcInner<T>> = uninit_ptr.cast();
+            let weak = Weak { ptr: init_ptr, alloc };
+            let data = data_fn(&weak);
+            let inner = init_ptr.as_ptr();
+            unsafe {
+                ptr::write(&raw mut (*inner).data, data);
+                let prev_value = (*inner).strong.fetch_add(1, Release);
+                debug_assert_eq!(prev_value, 0, "No prior strong references should exist");
+                let alloc = weak.into_raw_with_allocator().1;
+                Arc::from_inner_in(init_ptr, alloc)
+            }
+        }
+        #[inline]
+        pub fn pin_in(data: T, alloc: A) -> Pin<Arc<T, A>>
+        where
+            A: StaticAllocator,
+        {
+            unsafe { Pin::new_unchecked(Arc::new_in(data, alloc)) }
+        }
+        #[inline]
+        pub fn try_pin_in(data: T, alloc: A) -> Result<Pin<Arc<T, A>>, AllocError>
+        where
+            A: StaticAllocator,
+        {
+            unsafe { Ok(Pin::new_unchecked(Arc::try_new_in(data, alloc)?)) }
+        }
+        #[inline]
+        pub fn try_new_in(data: T, alloc: A) -> Result<Arc<T, A>, AllocError> {
+            let x = Box::try_new_in(
+                ArcInner {
+                    strong: atomic::AtomicUsize::new(1),
+                    weak: atomic::AtomicUsize::new(1),
+                    data,
+                },
+                alloc,
+            )?;
+            let (ptr, alloc) = Box::into_non_null_with_allocator(x);
+            Ok(unsafe { Self::from_inner_in(ptr, alloc) })
+        }
+        #[inline]
+        pub fn try_new_uninit_in(alloc: A) -> Result<Arc<mem::MaybeUninit<T>, A>, AllocError> {
+            unsafe {
+                Ok(Arc::from_ptr_in(
+                    Arc::try_allocate_for_layout(
+                        Layout::new::<T>(),
+                        |layout| alloc.allocate(layout),
+                        <*mut u8>::cast,
+                    )?,
+                    alloc,
+                ))
+            }
+        }
+        #[inline]
+        pub fn try_new_zeroed_in(alloc: A) -> Result<Arc<mem::MaybeUninit<T>, A>, AllocError> {
+            unsafe {
+                Ok(Arc::from_ptr_in(
+                    Arc::try_allocate_for_layout(
+                        Layout::new::<T>(),
+                        |layout| alloc.allocate_zeroed(layout),
+                        <*mut u8>::cast,
+                    )?,
+                    alloc,
+                ))
+            }
+        }
+        #[inline]
+        pub fn try_unwrap(this: Self) -> Result<T, Self> {
+            if this.inner().strong.compare_exchange(1, 0, Relaxed, Relaxed).is_err() {
+                return Err(this);
+            }
+            acquire!(this.inner().strong);
+            let this = ManuallyDrop::new(this);
+            let elem: T = unsafe { ptr::read(&this.ptr.as_ref().data) };
+            let alloc: A = unsafe { ptr::read(&this.alloc) };
+            let _weak = Weak { ptr: this.ptr, alloc };
+            Ok(elem)
+        }
+        #[inline]
+        pub fn into_inner(this: Self) -> Option<T> {
+            let mut this = mem::ManuallyDrop::new(this);
+            if this.inner().strong.fetch_sub(1, Release) != 1 {
+                unsafe { ptr::drop_in_place(&mut this.alloc) };
+                return None;
+            }
+            acquire!(this.inner().strong);
+            let inner = unsafe { ptr::read(Self::get_mut_unchecked(&mut this)) };
+            let alloc = unsafe { ptr::read(&this.alloc) };
+            drop(Weak { ptr: this.ptr, alloc });
+            Some(inner)
+        }
+        pub fn map<U>(this: Self, f: impl FnOnce(&T) -> U) -> Arc<U, A> {
+            if size_of::<T>() == size_of::<U>()
+                && align_of::<T>() == align_of::<U>()
+                && Arc::is_unique(&this)
+            {
+                unsafe {
+                    let (ptr, alloc) = Arc::into_raw_with_allocator(this);
+                    let value = ptr.read();
+                    let mut allocation = Arc::from_raw_in(ptr.cast::<mem::MaybeUninit<U>>(), alloc);
+                    Arc::get_mut_unchecked(&mut allocation).write(f(&value));
+                    allocation.assume_init()
+                }
+            } else {
+                let output = f(&*this);
+                let (ptr, alloc) = Arc::into_raw_with_allocator(this);
+                unsafe { Arc::decrement_strong_count_in(ptr, &alloc) }
+                Arc::new_in(output, alloc)
+            }
+        }
+    }
+    impl<T> Arc<[T]> {
+        #[inline]
+        pub fn new_uninit_slice(len: usize) -> Arc<[mem::MaybeUninit<T>]> {
+            unsafe { Arc::from_ptr(Arc::allocate_for_slice(len)) }
+        }
+        #[inline]
+        pub fn new_zeroed_slice(len: usize) -> Arc<[mem::MaybeUninit<T>]> {
+            unsafe {
+                Arc::from_ptr(Arc::allocate_for_layout(
+                    Layout::array::<T>(len).unwrap(),
+                    |layout| Global.allocate_zeroed(layout),
+                    |mem| mem.cast::<T>().cast_slice(len) as *mut ArcInner<[mem::MaybeUninit<T>]>,
+                ))
+            }
+        }
+    }
+    impl<T, A: Allocator> Arc<[T], A> {
+        #[inline]
+        pub fn new_uninit_slice_in(len: usize, alloc: A) -> Arc<[mem::MaybeUninit<T>], A> {
+            unsafe { Arc::from_ptr_in(Arc::allocate_for_slice_in(len, &alloc), alloc) }
+        }
+        #[inline]
+        pub fn new_zeroed_slice_in(len: usize, alloc: A) -> Arc<[mem::MaybeUninit<T>], A> {
+            unsafe {
+                Arc::from_ptr_in(
+                    Arc::allocate_for_layout(
+                        Layout::array::<T>(len).unwrap(),
+                        |layout| alloc.allocate_zeroed(layout),
+                        |mem| mem.cast::<T>().cast_slice(len) as *mut ArcInner<[mem::MaybeUninit<T>]>,
+                    ),
+                    alloc,
+                )
+            }
+        }
+        #[inline]
+        pub fn into_array<const N: usize>(self) -> Result<Arc<[T; N], A>, Self> {
+            if self.len() == N {
+                let (ptr, alloc) = Self::into_raw_with_allocator(self);
+                let ptr = ptr as *const [T; N];
+                let me = unsafe { Arc::from_raw_in(ptr, alloc) };
+                Ok(me)
+            } else {
+                Err(self)
+            }
+        }
+    }
+    impl<T, A: Allocator> Arc<mem::MaybeUninit<T>, A> {
+        #[inline]
+        pub unsafe fn assume_init(self) -> Arc<T, A> {
+            let (ptr, alloc) = Arc::into_inner_with_allocator(self);
+            unsafe { Arc::from_inner_in(ptr.cast(), alloc) }
+        }
+    }
+    impl<T: ?Sized + CloneToUninit> Arc<T> {
+        pub fn clone_from_ref(value: &T) -> Arc<T> {
+            Arc::clone_from_ref_in(value, Global)
+        }
+        pub fn try_clone_from_ref(value: &T) -> Result<Arc<T>, AllocError> {
+            Arc::try_clone_from_ref_in(value, Global)
+        }
+    }
+    impl<T: ?Sized + CloneToUninit, A: Allocator> Arc<T, A> {
+        pub fn clone_from_ref_in(value: &T, alloc: A) -> Arc<T, A> {
+            let mut in_progress: UniqueArcUninit<T, A> = UniqueArcUninit::new(value, alloc);
+            unsafe {
+                value.clone_to_uninit(in_progress.data_ptr().cast());
+                in_progress.into_arc()
+            }
+        }
+        pub fn try_clone_from_ref_in(value: &T, alloc: A) -> Result<Arc<T, A>, AllocError> {
+            let mut in_progress: UniqueArcUninit<T, A> = UniqueArcUninit::try_new(value, alloc)?;
+            let initialized_clone = unsafe {
+                value.clone_to_uninit(in_progress.data_ptr().cast());
+                in_progress.into_arc()
+            };
+            Ok(initialized_clone)
+        }
+    }
+    impl<T, A: Allocator> Arc<[mem::MaybeUninit<T>], A> {
+        #[inline]
+        pub unsafe fn assume_init(self) -> Arc<[T], A> {
+            let (ptr, alloc) = Arc::into_inner_with_allocator(self);
+            unsafe { Arc::from_ptr_in(ptr.as_ptr() as _, alloc) }
+        }
+    }
+    impl<T: ?Sized> Arc<T> {
+        #[inline]
+        pub unsafe fn from_raw(ptr: *const T) -> Self {
+            unsafe { Arc::from_raw_in(ptr, Global) }
+        }
+        #[lint::never_returns_null_ptr]
+        pub fn into_raw(this: Self) -> *const T {
+            let this = ManuallyDrop::new(this);
+            Self::as_ptr(&*this)
+        }
+        #[inline]
+        pub unsafe fn increment_strong_count(ptr: *const T) {
+            unsafe { Arc::increment_strong_count_in(ptr, Global) }
+        }
+        #[inline]
+        pub unsafe fn decrement_strong_count(ptr: *const T) {
+            unsafe { Arc::decrement_strong_count_in(ptr, Global) }
+        }
+        #[inline]
+        pub unsafe fn strong_count_from_raw(ptr: *const T) -> usize {
+            let offset = unsafe { data_offset(ptr) };
+            let arc_ptr = unsafe { ptr.byte_sub(offset) as *mut ArcInner<T> };
+            unsafe { (*arc_ptr).strong.load(Relaxed) }
+        }
+    }
+    impl<T: ?Sized, A: Allocator> Arc<T, A> {
+        #[inline]
+        pub fn allocator(this: &Self) -> &A {
+            &this.alloc
+        }
+        pub fn into_raw_with_allocator(this: Self) -> (*const T, A) {
+            let this = mem::ManuallyDrop::new(this);
+            let ptr = Self::as_ptr(&this);
+            let alloc = unsafe { ptr::read(&this.alloc) };
+            (ptr, alloc)
+        }
+        #[lint::never_returns_null_ptr]
+        pub fn as_ptr(this: &Self) -> *const T {
+            let ptr: *mut ArcInner<T> = NonNull::as_ptr(this.ptr);
+            unsafe { &raw mut (*ptr).data }
+        }
+        #[inline]
+        pub unsafe fn from_raw_in(ptr: *const T, alloc: A) -> Self {
+            unsafe {
+                let offset = data_offset(ptr);
+                let arc_ptr = ptr.byte_sub(offset) as *mut ArcInner<T>;
+                Self::from_ptr_in(arc_ptr, alloc)
+            }
+        }
+        pub fn downgrade(this: &Self) -> Weak<T, A>
+        where
+            A: AllocatorClone,
+        {
+            let mut cur = this.inner().weak.load(Relaxed);
+            loop {
+                if cur == usize::MAX {
+                    hint::spin_loop();
+                    cur = this.inner().weak.load(Relaxed);
+                    continue;
+                }
+                if cur > MAX_REFCOUNT {
+                    panic_arc_overflow();
+                }
+                match this.inner().weak.compare_exchange_weak(cur, cur + 1, Acquire, Relaxed) {
+                    Ok(_) => {
+                        debug_assert!(!is_dangling(this.ptr.as_ptr()));
+                        return Weak { ptr: this.ptr, alloc: this.alloc.clone() };
+                    }
+                    Err(old) => cur = old,
+                }
+            }
+        }
+        #[inline]
+        pub fn weak_count(this: &Self) -> usize {
+            let cnt = this.inner().weak.load(Relaxed);
+            if cnt == usize::MAX { 0 } else { cnt - 1 }
+        }
+        #[inline]
+        pub fn strong_count(this: &Self) -> usize {
+            this.inner().strong.load(Relaxed)
+        }
+        #[inline]
+        pub unsafe fn increment_strong_count_in(ptr: *const T, alloc: A)
+        where
+            A: AllocatorClone,
+        {
+            let arc = unsafe { mem::ManuallyDrop::new(Arc::from_raw_in(ptr, alloc)) };
+            let _arc_clone: mem::ManuallyDrop<_> = arc.clone();
+        }
+        #[inline]
+        pub unsafe fn decrement_strong_count_in(ptr: *const T, alloc: A) {
+            unsafe { drop(Arc::from_raw_in(ptr, alloc)) };
+        }
+        #[inline]
+        fn inner(&self) -> &ArcInner<T> {
+            unsafe { self.ptr.as_ref() }
+        }
+        #[inline(never)]
+        unsafe fn drop_slow(&mut self) {
+            let _weak = Weak { ptr: self.ptr, alloc: &self.alloc };
+            unsafe { ptr::drop_in_place(&mut (*self.ptr.as_ptr()).data) };
+        }
+        #[inline]
+        pub fn ptr_eq(this: &Self, other: &Self) -> bool {
+            ptr::addr_eq(this.ptr.as_ptr(), other.ptr.as_ptr())
+        }
+    }
+    impl<T: ?Sized> Arc<T> {
+        unsafe fn allocate_for_layout(
+            value_layout: Layout,
+            allocate: impl FnOnce(Layout) -> Result<NonNull<[u8]>, AllocError>,
+            mem_to_arcinner: impl FnOnce(*mut u8) -> *mut ArcInner<T>,
+        ) -> *mut ArcInner<T> {
+            let layout = arcinner_layout_for_value_layout(value_layout);
+            let ptr = allocate(layout).unwrap_or_else(|_| handle_alloc_error(layout));
+            unsafe { Self::initialize_arcinner(ptr, layout, mem_to_arcinner) }
+        }
+        unsafe fn try_allocate_for_layout(
+            value_layout: Layout,
+            allocate: impl FnOnce(Layout) -> Result<NonNull<[u8]>, AllocError>,
+            mem_to_arcinner: impl FnOnce(*mut u8) -> *mut ArcInner<T>,
+        ) -> Result<*mut ArcInner<T>, AllocError> {
+            let layout = arcinner_layout_for_value_layout(value_layout);
+            let ptr = allocate(layout)?;
+            let inner = unsafe { Self::initialize_arcinner(ptr, layout, mem_to_arcinner) };
+            Ok(inner)
+        }
+        unsafe fn initialize_arcinner(
+            ptr: NonNull<[u8]>,
+            layout: Layout,
+            mem_to_arcinner: impl FnOnce(*mut u8) -> *mut ArcInner<T>,
+        ) -> *mut ArcInner<T> {
+            let inner = mem_to_arcinner(ptr.as_non_null_ptr().as_ptr());
+            debug_assert_eq!(unsafe { Layout::for_value_raw(inner) }, layout);
+            unsafe {
+                (&raw mut (*inner).strong).write(atomic::AtomicUsize::new(1));
+                (&raw mut (*inner).weak).write(atomic::AtomicUsize::new(1));
+            }
+            inner
+        }
+    }
+    impl<T: ?Sized, A: Allocator> Arc<T, A> {
+        #[inline]
+        unsafe fn allocate_for_ptr_in(ptr: *const T, alloc: &A) -> *mut ArcInner<T> {
+            unsafe {
+                Arc::allocate_for_layout(
+                    Layout::for_value_raw(ptr),
+                    |layout| alloc.allocate(layout),
+                    |mem| mem.with_metadata_of(ptr as *const ArcInner<T>),
+                )
+            }
+        }
+        fn from_box_in(src: Box<T, A>) -> Arc<T, A> {
+            unsafe {
+                let value_size = size_of_val(&*src);
+                let ptr = Self::allocate_for_ptr_in(&*src, Box::allocator(&src));
+                ptr::copy_nonoverlapping(
+                    (&raw const *src) as *const u8,
+                    (&raw mut (*ptr).data) as *mut u8,
+                    value_size,
+                );
+                let (bptr, alloc) = Box::into_raw_with_allocator(src);
+                let src = Box::from_raw_in(bptr as *mut mem::ManuallyDrop<T>, &alloc);
+                drop(src);
+                Self::from_ptr_in(ptr, alloc)
+            }
+        }
+    }
+    impl<T> Arc<[T]> {
+        unsafe fn allocate_for_slice(len: usize) -> *mut ArcInner<[T]> {
+            unsafe {
+                Self::allocate_for_layout(
+                    Layout::array::<T>(len).unwrap(),
+                    |layout| Global.allocate(layout),
+                    |mem| mem.cast::<T>().cast_slice(len) as *mut ArcInner<[T]>,
+                )
+            }
+        }
+        unsafe fn copy_from_slice(v: &[T]) -> Arc<[T]> {
+            unsafe {
+                let ptr = Self::allocate_for_slice(v.len());
+                ptr::copy_nonoverlapping(v.as_ptr(), (&raw mut (*ptr).data) as *mut T, v.len());
+                Self::from_ptr(ptr)
+            }
+        }
+        unsafe fn from_iter_exact(iter: impl Iterator<Item = T>, len: usize) -> Arc<[T]> {
+            struct Guard<T> {
+                mem: NonNull<u8>,
+                elems: *mut T,
+                layout: Layout,
+                n_elems: usize,
+            }
+            impl<T> Drop for Guard<T> {
+                fn drop(&mut self) {
+                    unsafe {
+                        let slice = from_raw_parts_mut(self.elems, self.n_elems);
+                        ptr::drop_in_place(slice);
+                        Global.deallocate(self.mem, self.layout);
+                    }
+                }
+            }
+            unsafe {
+                let ptr = Self::allocate_for_slice(len);
+                let mem = ptr as *mut _ as *mut u8;
+                let layout = Layout::for_value_raw(ptr);
+                let elems = (&raw mut (*ptr).data) as *mut T;
+                let mut guard = Guard { mem: NonNull::new_unchecked(mem), elems, layout, n_elems: 0 };
+                for (i, item) in iter.enumerate() {
+                    ptr::write(elems.add(i), item);
+                    guard.n_elems += 1;
+                }
+                mem::forget(guard);
+                Self::from_ptr(ptr)
+            }
+        }
+    }
+    impl<T, A: Allocator> Arc<[T], A> {
+        #[inline]
+        unsafe fn allocate_for_slice_in(len: usize, alloc: &A) -> *mut ArcInner<[T]> {
+            unsafe {
+                Arc::allocate_for_layout(
+                    Layout::array::<T>(len).unwrap(),
+                    |layout| alloc.allocate(layout),
+                    |mem| mem.cast::<T>().cast_slice(len) as *mut ArcInner<[T]>,
+                )
+            }
+        }
+    }
+    trait ArcFromSlice<T> {
+        fn from_slice(slice: &[T]) -> Self;
+    }
+    impl<T: Clone> ArcFromSlice<T> for Arc<[T]> {
+        #[inline]
+        default fn from_slice(v: &[T]) -> Self {
+            unsafe { Self::from_iter_exact(v.iter().cloned(), v.len()) }
+        }
+    }
+    impl<T: TrivialClone> ArcFromSlice<T> for Arc<[T]> {
+        #[inline]
+        fn from_slice(v: &[T]) -> Self {
+            unsafe { Arc::copy_from_slice(v) }
+        }
+    }
+    impl<T: ?Sized, A: AllocatorClone> Clone for Arc<T, A> {
+        #[inline]
+        fn clone(&self) -> Arc<T, A> {
+            let old_size = self.inner().strong.fetch_add(1, Relaxed);
+            if old_size > MAX_REFCOUNT {
+                intrinsics::abort_immediate();
+            }
+            unsafe { Self::from_inner_in(self.ptr, self.alloc.clone()) }
+        }
+    }
+    impl<T: ?Sized, A: Allocator> Deref for Arc<T, A> {
+        type Target = T;
+        #[inline]
+        fn deref(&self) -> &T {
+            &self.inner().data
+        }
+    }
+    unsafe impl<T: ?Sized, A: StaticAllocator> PinSafePointer for Arc<T, A> {}
+    impl<T: ?Sized> LegacyReceiver for Arc<T> {}
+    impl<T: ?Sized + CloneToUninit, A: AllocatorClone> Arc<T, A> {
+        #[inline]
+        pub fn make_mut(this: &mut Self) -> &mut T {
+            let size_of_val = size_of_val::<T>(&**this);
+            if this.inner().strong.compare_exchange(1, 0, Acquire, Relaxed).is_err() {
+                *this = Arc::clone_from_ref_in(&**this, this.alloc.clone());
+            } else if this.inner().weak.load(Relaxed) != 1 {
+                struct Guard<'a, T: ?Sized> {
+                    inner: &'a ArcInner<T>,
+                }
+                impl<'a, T: ?Sized> Drop for Guard<'a, T> {
+                    fn drop(&mut self) {
+                        self.inner.strong.store(1, Release);
+                    }
+                }
+                let guard = Guard { inner: this.inner() };
+                let mut in_progress: UniqueArcUninit<T, A> =
+                    UniqueArcUninit::new(&**this, this.alloc.clone());
+                unsafe {
+                    ptr::copy_nonoverlapping(
+                        ptr::from_ref(&**this).cast::<u8>(),
+                        in_progress.data_ptr().cast::<u8>(),
+                        size_of_val,
+                    );
+                    mem::forget(guard);
+                    let _weak = Weak { ptr: this.ptr, alloc: ptr::read(&this.alloc) };
+                    ptr::write(this, in_progress.into_arc());
+                }
+            } else {
+                this.inner().strong.store(1, Release);
+            }
+            unsafe { Self::get_mut_unchecked(this) }
+        }
+    }
+    impl<T: Clone, A: Allocator> Arc<T, A> {
+        #[inline]
+        pub fn unwrap_or_clone(this: Self) -> T {
+            Arc::try_unwrap(this).unwrap_or_else(|arc| (*arc).clone())
+        }
+    }
+    impl<T: ?Sized, A: Allocator> Arc<T, A> {
+        #[inline]
+        pub fn get_mut(this: &mut Self) -> Option<&mut T> {
+            if Self::is_unique(this) {
+                unsafe { Some(Arc::get_mut_unchecked(this)) }
+            } else {
+                None
+            }
+        }
+        #[inline]
+        pub unsafe fn get_mut_unchecked(this: &mut Self) -> &mut T {
+            unsafe { &mut (*this.ptr.as_ptr()).data }
+        }
+        #[inline]
+        pub fn is_unique(this: &Self) -> bool {
+            if this.inner().weak.compare_exchange(1, usize::MAX, Acquire, Relaxed).is_ok() {
+                let unique = this.inner().strong.load(Acquire) == 1;
+                this.inner().weak.store(1, Release);
+                unique
+            } else {
+                false
+            }
+        }
+    }
+    impl<T: ?Sized, A: Allocator> Drop for Arc<T, A> {
+        #[inline]
+        fn drop(&mut self) {
+            if self.inner().strong.fetch_sub(1, Release) != 1 {
+                return;
+            }
+            acquire!(self.inner().strong);
+            debug_assert!(
+                !ptr::addr_eq(self.ptr.as_ptr(), &STATIC_INNER_SLICE.inner),
+                "Arcs backed by a static should never reach a strong count of 0. \
+                Likely decrement_strong_count or from_raw were called too many times.",
+            );
+            unsafe {
+                self.drop_slow();
+            }
+        }
+    }
+    impl<A: Allocator> Arc<dyn Any + Send + Sync, A> {
+        #[inline]
+        pub fn downcast<T>(self) -> Result<Arc<T, A>, Self>
+        where
+            T: Any,
+        {
+            if (*self).is::<T>() {
+                unsafe {
+                    let (ptr, alloc) = Arc::into_inner_with_allocator(self);
+                    Ok(Arc::from_inner_in(ptr.cast(), alloc))
+                }
+            } else {
+                Err(self)
+            }
+        }
+        #[inline]
+        pub unsafe fn downcast_unchecked<T>(self) -> Arc<T, A>
+        where
+            T: Any,
+        {
+            unsafe {
+                let (ptr, alloc) = Arc::into_inner_with_allocator(self);
+                Arc::from_inner_in(ptr.cast(), alloc)
+            }
+        }
+    }
+    impl<T> Weak<T> {
+        #[inline]
+        pub const fn new() -> Weak<T> {
+            Weak { ptr: NonNull::without_provenance(NonZeroUsize::MAX), alloc: Global }
+        }
+    }
+    impl<T, A: Allocator> Weak<T, A> {
+        #[inline]
+        pub fn new_in(alloc: A) -> Weak<T, A> {
+            Weak { ptr: NonNull::without_provenance(NonZeroUsize::MAX), alloc }
+        }
+    }
+    struct WeakInner<'a> {
+        weak: &'a AtomicUsize,
+        strong: &'a AtomicUsize,
+    }
+    impl<T: ?Sized> Weak<T> {
+        #[inline]
+        pub unsafe fn from_raw(ptr: *const T) -> Self {
+            unsafe { Weak::from_raw_in(ptr, Global) }
+        }
+        pub fn into_raw(self) -> *const T {
+            ManuallyDrop::new(self).as_ptr()
+        }
+    }
+    impl<T: ?Sized, A: Allocator> Weak<T, A> {
+        #[inline]
+        pub fn allocator(&self) -> &A {
+            &self.alloc
+        }
+        pub fn as_ptr(&self) -> *const T {
+            let ptr: *mut ArcInner<T> = NonNull::as_ptr(self.ptr);
+            if is_dangling(ptr) {
+                ptr as *const T
+            } else {
+                unsafe { &raw mut (*ptr).data }
+            }
+        }
+        pub fn into_raw_with_allocator(self) -> (*const T, A) {
+            let this = mem::ManuallyDrop::new(self);
+            let result = this.as_ptr();
+            let alloc = unsafe { ptr::read(&this.alloc) };
+            (result, alloc)
+        }
+        #[inline]
+        pub unsafe fn from_raw_in(ptr: *const T, alloc: A) -> Self {
+            let ptr = if is_dangling(ptr) {
+                ptr as *mut ArcInner<T>
+            } else {
+                let offset = unsafe { data_offset(ptr) };
+                unsafe { ptr.byte_sub(offset) as *mut ArcInner<T> }
+            };
+            Weak { ptr: unsafe { NonNull::new_unchecked(ptr) }, alloc }
+        }
+    }
+    impl<T: ?Sized, A: Allocator> Weak<T, A> {
+        pub fn upgrade(&self) -> Option<Arc<T, A>>
+        where
+            A: AllocatorClone,
+        {
+            #[inline]
+            fn checked_increment(n: usize) -> Option<usize> {
+                if n == 0 {
+                    return None;
+                }
+                if n > MAX_REFCOUNT {
+                    panic_arc_overflow();
+                }
+                Some(n + 1)
+            }
+            if self.inner()?.strong.try_update(Acquire, Relaxed, checked_increment).is_ok() {
+                unsafe { Some(Arc::from_inner_in(self.ptr, self.alloc.clone())) }
+            } else {
+                None
+            }
+        }
+        pub fn strong_count(&self) -> usize {
+            if let Some(inner) = self.inner() { inner.strong.load(Relaxed) } else { 0 }
+        }
+        pub fn weak_count(&self) -> usize {
+            if let Some(inner) = self.inner() {
+                let weak = inner.weak.load(Acquire);
+                let strong = inner.strong.load(Relaxed);
+                if strong == 0 {
+                    0
+                } else {
+                    weak - 1
+                }
+            } else {
+                0
+            }
+        }
+        #[inline]
+        fn inner(&self) -> Option<WeakInner<'_>> {
+            let ptr = self.ptr.as_ptr();
+            if is_dangling(ptr) {
+                None
+            } else {
+                Some(unsafe { WeakInner { strong: &(*ptr).strong, weak: &(*ptr).weak } })
+            }
+        }
+        #[inline]
+        pub fn ptr_eq(&self, other: &Self) -> bool {
+            ptr::addr_eq(self.ptr.as_ptr(), other.ptr.as_ptr())
+        }
+    }
+    impl<T: ?Sized, A: AllocatorClone> Clone for Weak<T, A> {
+        #[inline]
+        fn clone(&self) -> Weak<T, A> {
+            if let Some(inner) = self.inner() {
+                let old_size = inner.weak.fetch_add(1, Relaxed);
+                if old_size > MAX_REFCOUNT {
+                    intrinsics::abort_immediate();
+                }
+            }
+            Weak { ptr: self.ptr, alloc: self.alloc.clone() }
+        }
+    }
+    impl<T> Default for Weak<T> {
+        fn default() -> Weak<T> {
+            Weak::new()
+        }
+    }
+    impl<T: ?Sized, A: Allocator> Drop for Weak<T, A> {
+        fn drop(&mut self) {
+            let inner = if let Some(inner) = self.inner() { inner } else { return };
+            if inner.weak.fetch_sub(1, Release) == 1 {
+                acquire!(inner.weak);
+                debug_assert!(
+                    !ptr::addr_eq(self.ptr.as_ptr(), &STATIC_INNER_SLICE.inner),
+                    "Arc/Weaks backed by a static should never be deallocated. \
+                    Likely decrement_strong_count or from_raw were called too many times.",
+                );
+                unsafe {
+                    self.alloc.deallocate(self.ptr.cast(), Layout::for_value_raw(self.ptr.as_ptr()))
+                }
+            }
+        }
+    }
+    trait ArcEqIdent<T: ?Sized + PartialEq, A: Allocator> {
+        fn eq(&self, other: &Arc<T, A>) -> bool;
+        fn ne(&self, other: &Arc<T, A>) -> bool;
+    }
+    impl<T: ?Sized + PartialEq, A: Allocator> ArcEqIdent<T, A> for Arc<T, A> {
+        #[inline]
+        default fn eq(&self, other: &Arc<T, A>) -> bool {
+            **self == **other
+        }
+        #[inline]
+        default fn ne(&self, other: &Arc<T, A>) -> bool {
+            **self != **other
+        }
+    }
+    impl<T: ?Sized + crate::rc::MarkerEq, A: Allocator> ArcEqIdent<T, A> for Arc<T, A> {
+        #[inline]
+        fn eq(&self, other: &Arc<T, A>) -> bool {
+            ptr::eq(self.ptr.as_ptr(), other.ptr.as_ptr()) || **self == **other
+        }
+        #[inline]
+        fn ne(&self, other: &Arc<T, A>) -> bool {
+            !ptr::eq(self.ptr.as_ptr(), other.ptr.as_ptr()) && **self != **other
+        }
+    }
+    impl<T: ?Sized + PartialEq, A: Allocator> PartialEq for Arc<T, A> {
+        #[inline]
+        fn eq(&self, other: &Arc<T, A>) -> bool {
+            ArcEqIdent::eq(self, other)
+        }
+        #[inline]
+        fn ne(&self, other: &Arc<T, A>) -> bool {
+            ArcEqIdent::ne(self, other)
+        }
+    }
+    impl<T: ?Sized + PartialOrd, A: Allocator> PartialOrd for Arc<T, A> {
+        fn partial_cmp(&self, other: &Arc<T, A>) -> Option<Ordering> {
+            (**self).partial_cmp(&**other)
+        }
+        fn lt(&self, other: &Arc<T, A>) -> bool {
+            *(*self) < *(*other)
+        }
+        fn le(&self, other: &Arc<T, A>) -> bool {
+            *(*self) <= *(*other)
+        }
+        fn gt(&self, other: &Arc<T, A>) -> bool {
+            *(*self) > *(*other)
+        }
+        fn ge(&self, other: &Arc<T, A>) -> bool {
+            *(*self) >= *(*other)
+        }
+    }
+    impl<T: ?Sized + Ord, A: Allocator> Ord for Arc<T, A> {
+        fn cmp(&self, other: &Arc<T, A>) -> Ordering {
+            (**self).cmp(&**other)
+        }
+    }
+    impl<T: ?Sized + Eq, A: Allocator> Eq for Arc<T, A> {}
+    impl<T: ?Sized + fmt::Display, A: Allocator> fmt::Display for Arc<T, A> {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            fmt::Display::fmt(&**self, f)
+        }
+    }
+    impl<T: ?Sized + fmt::Debug, A: Allocator> fmt::Debug for Arc<T, A> {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            fmt::Debug::fmt(&**self, f)
+        }
+    }
+    impl<T: ?Sized, A: Allocator> fmt::Pointer for Arc<T, A> {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            fmt::Pointer::fmt(&(&raw const **self), f)
+        }
+    }
+    impl<T: Default> Default for Arc<T> {
+        fn default() -> Arc<T> {
+            unsafe {
+                Self::from_inner(Box::into_non_null(Box::write(
+                    Box::new_uninit(),
+                    ArcInner {
+                        strong: atomic::AtomicUsize::new(1),
+                        weak: atomic::AtomicUsize::new(1),
+                        data: T::default(),
+                    },
+                )))
+            }
+        }
+    }
+    #[repr(C, align(16))]
+    struct SliceArcInnerForStatic {
+        inner: ArcInner<[u8; 1]>,
+    }
+    const MAX_STATIC_INNER_SLICE_ALIGNMENT: usize = 16;
+    static STATIC_INNER_SLICE: SliceArcInnerForStatic = SliceArcInnerForStatic {
+        inner: ArcInner {
+            strong: atomic::AtomicUsize::new(1),
+            weak: atomic::AtomicUsize::new(1),
+            data: [0],
+        },
+    };
+    impl Default for Arc<str> {
+        #[inline]
+        fn default() -> Self {
+            let arc: Arc<[u8]> = Default::default();
+            debug_assert!(crate::str::from_utf8(&arc).is_ok());
+            let (ptr, alloc) = Arc::into_inner_with_allocator(arc);
+            unsafe { Arc::from_ptr_in(ptr.as_ptr() as *mut ArcInner<str>, alloc) }
+        }
+    }
+    impl Default for Arc<crate::ffi::CStr> {
+        #[inline]
+        fn default() -> Self {
+            use crate::ffi::CStr;
+            let inner: NonNull<ArcInner<[u8]>> = NonNull::from(&STATIC_INNER_SLICE.inner);
+            let inner: NonNull<ArcInner<CStr>> =
+                NonNull::new(inner.as_ptr() as *mut ArcInner<CStr>).unwrap();
+            let this: mem::ManuallyDrop<Arc<CStr>> =
+                unsafe { mem::ManuallyDrop::new(Arc::from_inner(inner)) };
+            (*this).clone()
+        }
+    }
+    impl<T> Default for Arc<[T]> {
+        #[inline]
+        fn default() -> Self {
+            if align_of::<T>() <= MAX_STATIC_INNER_SLICE_ALIGNMENT {
+                let inner: NonNull<SliceArcInnerForStatic> = NonNull::from(&STATIC_INNER_SLICE);
+                let inner: NonNull<ArcInner<[T; 0]>> = inner.cast();
+                let this: mem::ManuallyDrop<Arc<[T; 0]>> =
+                    unsafe { mem::ManuallyDrop::new(Arc::from_inner(inner)) };
+                return (*this).clone();
+            }
+            let arr: [T; 0] = [];
+            Arc::from(arr)
+        }
+    }
+    impl<T> Default for Pin<Arc<T>>
+    where
+        T: ?Sized,
+        Arc<T>: Default,
+    {
+        #[inline]
+        fn default() -> Self {
+            unsafe { Pin::new_unchecked(Arc::<T>::default()) }
+        }
+    }
+    impl<T: ?Sized + Hash, A: Allocator> Hash for Arc<T, A> {
+        fn hash<H: Hasher>(&self, state: &mut H) {
+            (**self).hash(state)
+        }
+    }
+    impl<T> From<T> for Arc<T> {
+        fn from(t: T) -> Self {
+            Arc::new(t)
+        }
+    }
+    impl<T, const N: usize> From<[T; N]> for Arc<[T]> {
+        #[inline]
+        fn from(v: [T; N]) -> Arc<[T]> {
+            Arc::<[T; N]>::from(v)
+        }
+    }
+    impl<T: Clone> From<&[T]> for Arc<[T]> {
+        #[inline]
+        fn from(v: &[T]) -> Arc<[T]> {
+            <Self as ArcFromSlice<T>>::from_slice(v)
+        }
+    }
+    impl<T: Clone> From<&mut [T]> for Arc<[T]> {
+        #[inline]
+        fn from(v: &mut [T]) -> Arc<[T]> {
+            Arc::from(&*v)
+        }
+    }
+    impl From<&str> for Arc<str> {
+        #[inline]
+        fn from(v: &str) -> Arc<str> {
+            let arc = Arc::<[u8]>::from(v.as_bytes());
+            unsafe { Arc::from_raw(Arc::into_raw(arc) as *const str) }
+        }
+    }
+    impl From<&mut str> for Arc<str> {
+        #[inline]
+        fn from(v: &mut str) -> Arc<str> {
+            Arc::from(&*v)
+        }
+    }
+    impl From<String> for Arc<str> {
+        #[inline]
+        fn from(v: String) -> Arc<str> {
+            Arc::from(&v[..])
+        }
+    }
+    impl<T: ?Sized, A: AllocatorNightly> From<Box<T, A>> for Arc<T, A> {
+        #[inline]
+        fn from(v: Box<T, A>) -> Arc<T, A> {
+            Arc::from_box_in(v)
+        }
+    }
+    impl<T, A: AllocatorNightly> From<Vec<T, A>> for Arc<[T], A> {
+        #[inline]
+        fn from(v: Vec<T, A>) -> Arc<[T], A> {
+            unsafe {
+                let (vec_ptr, len, cap, alloc) = v.into_raw_parts_with_allocator();
+                let rc_ptr = Self::allocate_for_slice_in(len, &alloc);
+                ptr::copy_nonoverlapping(vec_ptr, (&raw mut (*rc_ptr).data) as *mut T, len);
+                let _ = Vec::from_raw_parts_in(vec_ptr, 0, cap, &alloc);
+                Self::from_ptr_in(rc_ptr, alloc)
+            }
+        }
+    }
+    impl<'a, B> From<Cow<'a, B>> for Arc<B>
+    where
+        B: ToOwned + ?Sized,
+        Arc<B>: From<&'a B> + From<B::Owned>,
+    {
+        #[inline]
+        fn from(cow: Cow<'a, B>) -> Arc<B> {
+            match cow {
+                Cow::Borrowed(s) => Arc::from(s),
+                Cow::Owned(s) => Arc::from(s),
+            }
+        }
+    }
+    impl From<Arc<str>> for Arc<[u8]> {
+        #[inline]
+        fn from(rc: Arc<str>) -> Self {
+            unsafe { Arc::from_raw(Arc::into_raw(rc) as *const [u8]) }
+        }
+    }
+    impl<T, A: Allocator, const N: usize> TryFrom<Arc<[T], A>> for Arc<[T; N], A> {
+        type Error = Arc<[T], A>;
+        fn try_from(boxed_slice: Arc<[T], A>) -> Result<Self, Self::Error> {
+            if boxed_slice.len() == N {
+                let (ptr, alloc) = Arc::into_inner_with_allocator(boxed_slice);
+                Ok(unsafe { Arc::from_inner_in(ptr.cast(), alloc) })
+            } else {
+                Err(boxed_slice)
+            }
+        }
+    }
+    impl<T> FromIterator<T> for Arc<[T]> {
+        fn from_iter<I: IntoIterator<Item = T>>(iter: I) -> Self {
+            ToArcSlice::to_arc_slice(iter.into_iter())
+        }
+    }
+    trait ToArcSlice<T>: Iterator<Item = T> + Sized {
+        fn to_arc_slice(self) -> Arc<[T]>;
+    }
+    impl<T, I: Iterator<Item = T>> ToArcSlice<T> for I {
+        default fn to_arc_slice(self) -> Arc<[T]> {
+            self.collect::<Vec<T>>().into()
+        }
+    }
+    impl<T, I: iter::TrustedLen<Item = T>> ToArcSlice<T> for I {
+        fn to_arc_slice(self) -> Arc<[T]> {
+            let (low, high) = self.size_hint();
+            if let Some(high) = high {
+                debug_assert_eq!(
+                    low,
+                    high,
+                    "TrustedLen iterator's size hint is not exact: {:?}",
+                    (low, high)
+                );
+                unsafe { Arc::from_iter_exact(self, low) }
+            } else {
+                panic!("capacity overflow");
+            }
+        }
+    }
+    impl<T: ?Sized, A: Allocator> borrow::Borrow<T> for Arc<T, A> {
+        fn borrow(&self) -> &T {
+            self
+        }
+    }
+    impl<T: ?Sized, A: Allocator> AsRef<T> for Arc<T, A> {
+        fn as_ref(&self) -> &T {
+            self
+        }
+    }
+    impl<T: ?Sized, A: Allocator> Unpin for Arc<T, A> {}
+    unsafe fn data_offset<T: ?Sized>(ptr: *const T) -> usize {
+        unsafe { data_offset_alignment(Alignment::of_val_raw(ptr)) }
+    }
+    #[inline]
+    fn data_offset_alignment(alignment: Alignment) -> usize {
+        let layout = Layout::new::<ArcInner<()>>();
+        layout.size() + layout.padding_needed_for(alignment)
+    }
+    struct UniqueArcUninit<T: ?Sized, A: Allocator> {
+        ptr: NonNull<ArcInner<T>>,
+        layout_for_value: Layout,
+        alloc: Option<A>,
+    }
+    impl<T: ?Sized, A: Allocator> UniqueArcUninit<T, A> {
+        fn new(for_value: &T, alloc: A) -> UniqueArcUninit<T, A> {
+            let layout = Layout::for_value(for_value);
+            let ptr = unsafe {
+                Arc::allocate_for_layout(
+                    layout,
+                    |layout_for_arcinner| alloc.allocate(layout_for_arcinner),
+                    |mem| mem.with_metadata_of(ptr::from_ref(for_value) as *const ArcInner<T>),
+                )
+            };
+            Self { ptr: NonNull::new(ptr).unwrap(), layout_for_value: layout, alloc: Some(alloc) }
+        }
+        fn try_new(for_value: &T, alloc: A) -> Result<UniqueArcUninit<T, A>, AllocError> {
+            let layout = Layout::for_value(for_value);
+            let ptr = unsafe {
+                Arc::try_allocate_for_layout(
+                    layout,
+                    |layout_for_arcinner| alloc.allocate(layout_for_arcinner),
+                    |mem| mem.with_metadata_of(ptr::from_ref(for_value) as *const ArcInner<T>),
+                )?
+            };
+            Ok(Self { ptr: NonNull::new(ptr).unwrap(), layout_for_value: layout, alloc: Some(alloc) })
+        }
+        fn data_ptr(&mut self) -> *mut T {
+            let offset = data_offset_alignment(self.layout_for_value.alignment());
+            unsafe { self.ptr.as_ptr().byte_add(offset) as *mut T }
+        }
+        unsafe fn into_arc(self) -> Arc<T, A> {
+            let mut this = ManuallyDrop::new(self);
+            let ptr = this.ptr.as_ptr();
+            let alloc = this.alloc.take().unwrap();
+            unsafe { Arc::from_ptr_in(ptr, alloc) }
+        }
+    }
+    impl<T: ?Sized, A: Allocator> Drop for UniqueArcUninit<T, A> {
+        fn drop(&mut self) {
+            unsafe {
+                self.alloc.take().unwrap().deallocate(
+                    self.ptr.cast(),
+                    arcinner_layout_for_value_layout(self.layout_for_value),
+                );
+            }
+        }
+    }
+    pub struct UniqueArc<
+        T: ?Sized,
+    A: Allocator = Global,
+    > {
+        ptr: NonNull<ArcInner<T>>,
+        _marker: PhantomData<ArcInner<T>>,
+        _marker2: PhantomData<*mut T>,
+        alloc: A,
+    }
+    unsafe impl<T: ?Sized + Sync + Send, A: Allocator + Send + Sync> Send for UniqueArc<T, A> {}
+    unsafe impl<T: ?Sized + Sync + Send, A: Allocator + Send + Sync> Sync for UniqueArc<T, A> {}
+    impl<T: ?Sized + Unsize<U>, U: ?Sized, A: Allocator> CoerceUnsized<UniqueArc<U, A>>
+        for UniqueArc<T, A>
+    {
+    }
+    impl<T: ?Sized + Unsize<U>, U: ?Sized> DispatchFromDyn<UniqueArc<U>> for UniqueArc<T> {}
+    impl<T: ?Sized + fmt::Display, A: Allocator> fmt::Display for UniqueArc<T, A> {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            fmt::Display::fmt(&**self, f)
+        }
+    }
+    impl<T: ?Sized + fmt::Debug, A: Allocator> fmt::Debug for UniqueArc<T, A> {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            fmt::Debug::fmt(&**self, f)
+        }
+    }
+    impl<T: ?Sized, A: Allocator> fmt::Pointer for UniqueArc<T, A> {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            fmt::Pointer::fmt(&(&raw const **self), f)
+        }
+    }
+    impl<T: ?Sized, A: Allocator> borrow::Borrow<T> for UniqueArc<T, A> {
+        fn borrow(&self) -> &T {
+            self
+        }
+    }
+    impl<T: ?Sized, A: Allocator> borrow::BorrowMut<T> for UniqueArc<T, A> {
+        fn borrow_mut(&mut self) -> &mut T {
+            self
+        }
+    }
+    impl<T: ?Sized, A: Allocator> AsRef<T> for UniqueArc<T, A> {
+        fn as_ref(&self) -> &T {
+            self
+        }
+    }
+    impl<T: ?Sized, A: Allocator> AsMut<T> for UniqueArc<T, A> {
+        fn as_mut(&mut self) -> &mut T {
+            self
+        }
+    }
+    impl<T> From<T> for UniqueArc<T> {
+        #[inline(always)]
+        fn from(value: T) -> Self {
+            Self::new(value)
+        }
+    }
+    impl<T: ?Sized, A: Allocator> Unpin for UniqueArc<T, A> {}
+    impl<T: ?Sized + PartialEq, A: Allocator> PartialEq for UniqueArc<T, A> {
+        #[inline]
+        fn eq(&self, other: &Self) -> bool {
+            PartialEq::eq(&**self, &**other)
+        }
+    }
+    impl<T: ?Sized + PartialOrd, A: Allocator> PartialOrd for UniqueArc<T, A> {
+        #[inline(always)]
+        fn partial_cmp(&self, other: &UniqueArc<T, A>) -> Option<Ordering> {
+            (**self).partial_cmp(&**other)
+        }
+        #[inline(always)]
+        fn lt(&self, other: &UniqueArc<T, A>) -> bool {
+            **self < **other
+        }
+        #[inline(always)]
+        fn le(&self, other: &UniqueArc<T, A>) -> bool {
+            **self <= **other
+        }
+        #[inline(always)]
+        fn gt(&self, other: &UniqueArc<T, A>) -> bool {
+            **self > **other
+        }
+        #[inline(always)]
+        fn ge(&self, other: &UniqueArc<T, A>) -> bool {
+            **self >= **other
+        }
+    }
+    impl<T: ?Sized + Ord, A: Allocator> Ord for UniqueArc<T, A> {
+        #[inline]
+        fn cmp(&self, other: &UniqueArc<T, A>) -> Ordering {
+            (**self).cmp(&**other)
+        }
+    }
+    impl<T: ?Sized + Eq, A: Allocator> Eq for UniqueArc<T, A> {}
+    impl<T: ?Sized + Hash, A: Allocator> Hash for UniqueArc<T, A> {
+        fn hash<H: Hasher>(&self, state: &mut H) {
+            (**self).hash(state);
+        }
+    }
+    impl<T> UniqueArc<T, Global> {
+        pub fn new(value: T) -> Self {
+            Self::new_in(value, Global)
+        }
+        pub fn try_new(value: T) -> Result<Self, AllocError> {
+            Self::try_new_in(value, Global)
+        }
+    }
+    impl<T, A: Allocator> UniqueArc<T, A> {
+        pub fn new_in(data: T, alloc: A) -> Self {
+            let (ptr, alloc) = Box::into_non_null_with_allocator(Box::new_in(
+                ArcInner {
+                    strong: atomic::AtomicUsize::new(0),
+                    weak: atomic::AtomicUsize::new(1),
+                    data,
+                },
+                alloc,
+            ));
+            Self { ptr, _marker: PhantomData, _marker2: PhantomData, alloc }
+        }
+        pub fn try_new_in(data: T, alloc: A) -> Result<Self, AllocError> {
+            let (ptr, alloc) = Box::into_non_null_with_allocator(Box::try_new_in(
+                ArcInner {
+                    strong: atomic::AtomicUsize::new(0),
+                    weak: atomic::AtomicUsize::new(1),
+                    data,
+                },
+                alloc,
+            )?);
+            Ok(Self { ptr, _marker: PhantomData, _marker2: PhantomData, alloc })
+        }
+        pub fn unwrap_with_allocator(this: Self) -> (T, A) {
+            let inner_ptr = this.ptr;
+            let (data_ptr, alloc) = Self::into_raw_with_allocator(this);
+            let val = unsafe { data_ptr.read() };
+            drop(Weak { ptr: inner_ptr, alloc: &alloc });
+            (val, alloc)
+        }
+        pub fn unwrap(this: Self) -> T {
+            Self::unwrap_with_allocator(this).0
+        }
+        pub fn map<U>(this: Self, f: impl FnOnce(T) -> U) -> UniqueArc<U, A> {
+            if size_of::<T>() == size_of::<U>()
+                && align_of::<T>() == align_of::<U>()
+                && UniqueArc::weak_count(&this) == 0
+            {
+                unsafe {
+                    let (ptr, alloc) = UniqueArc::into_raw_with_allocator(this);
+                    let value = ptr.read();
+                    let allocation =
+                        UniqueArc::from_raw_with_allocator(ptr.cast::<mem::MaybeUninit<U>>(), alloc);
+                    UniqueArc::write(allocation, f(value))
+                }
+            } else {
+                let (val, alloc) = UniqueArc::unwrap_with_allocator(this);
+                UniqueArc::new_in(f(val), alloc)
+            }
+        }
+    }
+    impl<T: ?Sized, A: Allocator> UniqueArc<T, A> {
+        unsafe fn from_raw_with_allocator(ptr: *const T, alloc: A) -> Self {
+            let offset = unsafe { data_offset(ptr) };
+            let rc_ptr = unsafe { ptr.byte_sub(offset) as *mut ArcInner<T> };
+            Self {
+                ptr: unsafe { NonNull::new_unchecked(rc_ptr) },
+                _marker: PhantomData,
+                _marker2: PhantomData,
+                alloc,
+            }
+        }
+        fn into_raw_with_allocator(this: Self) -> (*const T, A) {
+            let this = ManuallyDrop::new(this);
+            (Self::as_ptr(&*this), unsafe { ptr::read(&this.alloc) })
+        }
+        pub fn into_arc(this: Self) -> Arc<T, A> {
+            let this = ManuallyDrop::new(this);
+            let alloc: A = unsafe { ptr::read(&this.alloc) };
+            unsafe {
+                (*this.ptr.as_ptr()).strong.store(1, Release);
+                Arc::from_inner_in(this.ptr, alloc)
+            }
+        }
+        fn weak_count(this: &Self) -> usize {
+            this.inner().weak.load(Acquire) - 1
+        }
+        fn inner(&self) -> &ArcInner<T> {
+            unsafe { self.ptr.as_ref() }
+        }
+        fn as_ptr(this: &Self) -> *const T {
+            let ptr: *mut ArcInner<T> = NonNull::as_ptr(this.ptr);
+            unsafe { &raw mut (*ptr).data }
+        }
+        #[inline]
+        fn into_inner_with_allocator(this: Self) -> (NonNull<ArcInner<T>>, A) {
+            let this = mem::ManuallyDrop::new(this);
+            (this.ptr, unsafe { ptr::read(&this.alloc) })
+        }
+        #[inline]
+        unsafe fn from_inner_in(ptr: NonNull<ArcInner<T>>, alloc: A) -> Self {
+            Self { ptr, _marker: PhantomData, _marker2: PhantomData, alloc }
+        }
+    }
+    impl<T: ?Sized, A: AllocatorClone> UniqueArc<T, A> {
+        pub fn downgrade(this: &Self) -> Weak<T, A> {
+            let old_size = unsafe { (*this.ptr.as_ptr()).weak.fetch_add(1, Relaxed) };
+            if old_size > MAX_REFCOUNT {
+                intrinsics::abort_immediate();
+            }
+            Weak { ptr: this.ptr, alloc: this.alloc.clone() }
+        }
+    }
+    impl<T, A: Allocator> UniqueArc<mem::MaybeUninit<T>, A> {
+        pub fn write(mut this: Self, value: T) -> UniqueArc<T, A> {
+            unsafe {
+                this.write(value);
+                this.assume_init()
+            }
+        }
+        pub unsafe fn assume_init(self) -> UniqueArc<T, A> {
+            let (ptr, alloc) = UniqueArc::into_inner_with_allocator(self);
+            unsafe { UniqueArc::from_inner_in(ptr.cast(), alloc) }
+        }
+    }
+    impl<T: ?Sized, A: Allocator> Deref for UniqueArc<T, A> {
+        type Target = T;
+        fn deref(&self) -> &T {
+            unsafe { &self.ptr.as_ref().data }
+        }
+    }
+    unsafe impl<T: ?Sized, A: StaticAllocator> PinSafePointer for UniqueArc<T, A> {}
+    impl<T: ?Sized, A: Allocator> DerefMut for UniqueArc<T, A> {
+        fn deref_mut(&mut self) -> &mut T {
+            unsafe { &mut (*self.ptr.as_ptr()).data }
+        }
+    }
+    impl<T: ?Sized, A: Allocator> Drop for UniqueArc<T, A> {
+        fn drop(&mut self) {
+            let _weak = Weak { ptr: self.ptr, alloc: &self.alloc };
+            unsafe { ptr::drop_in_place(&mut (*self.ptr.as_ptr()).data) };
+        }
+    }
+    unsafe impl<T: ?Sized + Allocator, A: Allocator> Allocator for Arc<T, A> {
+        #[inline]
+        fn allocate(&self, layout: Layout) -> Result<NonNull<[u8]>, AllocError> {
+            (**self).allocate(layout)
+        }
+        #[inline]
+        fn allocate_zeroed(&self, layout: Layout) -> Result<NonNull<[u8]>, AllocError> {
+            (**self).allocate_zeroed(layout)
+        }
+        #[inline]
+        unsafe fn deallocate(&self, ptr: NonNull<u8>, layout: Layout) {
+            unsafe { (**self).deallocate(ptr, layout) }
+        }
+        #[inline]
+        unsafe fn grow(
+            &self,
+            ptr: NonNull<u8>,
+            old_layout: Layout,
+            new_layout: Layout,
+        ) -> Result<NonNull<[u8]>, AllocError> {
+            unsafe { (**self).grow(ptr, old_layout, new_layout) }
+        }
+        #[inline]
+        unsafe fn grow_zeroed(
+            &self,
+            ptr: NonNull<u8>,
+            old_layout: Layout,
+            new_layout: Layout,
+        ) -> Result<NonNull<[u8]>, AllocError> {
+            unsafe { (**self).grow_zeroed(ptr, old_layout, new_layout) }
+        }
+        #[inline]
+        unsafe fn shrink(
+            &self,
+            ptr: NonNull<u8>,
+            old_layout: Layout,
+            new_layout: Layout,
+        ) -> Result<NonNull<[u8]>, AllocError> {
+            unsafe { (**self).shrink(ptr, old_layout, new_layout) }
+        }
+    }
+    impl<T: ?Sized + Allocator, A: Allocator> AllocatorNightly for Arc<T, A> {}
+    unsafe impl<T: Allocator + ?Sized, A: AllocatorClone> AllocatorClone for Arc<T, A> {}
+}
