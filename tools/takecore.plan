@@ -145,7 +145,7 @@ more_int! { i8 i8 u8 } more_int! { i16 i16 u16 } more_int! { i32 i32 u32 } more_
             use raw::
             memchr sort ascii cmp index iter raw rotate specialize
             len is_empty as_ptr as_mut_ptr first last iter iter_mut swap reverse contains fill
-            sort_unstable sort_unstable_by sort_unstable_by_key partial_sort_unstable partial_sort_unstable_by partial_sort_unstable_by_key select_nth_unstable select_nth_unstable_by select_nth_unstable_by_key
+            partial_sort_unstable partial_sort_unstable_by partial_sort_unstable_by_key
             as_simd as_simd_mut align_to_uninit_mut CloneFromSpec
             split_off split_off_mut split_off_first split_off_first_mut split_off_last split_off_last_mut split_point_of Direction subslice_range
             impl<T> CloneFromSpec
@@ -157,6 +157,9 @@ more_int! { i8 i8 u8 } more_int! { i16 i16 u16 } more_int! { i32 i32 u32 } more_
         + 'use crate::{hint, ops as range, ptr, slice};\n'
         + write('index', ('pub(crate) ', 'use crate::slice_::slice_get_unchecked;\n' + file('slice/index.rs', INTERNAL + 'use crate::intrinsics::slice_get_unchecked\nuse crate::marker::Destruct\nimpl<T> SliceIndex<[T]> for range::\nimpl<T> SliceIndex<[T]> for ops::IndexRange', change=[('use crate::{ops, range};', 'use crate::ops;', 1), ('crate::intrinsics::offset(ptr, offset)', 'ptr.add(offset)', 2), ('crate::intrinsics::aggregate_raw_ptr(ptr, len)', 'ptr.cast_slice(len)', 2)])))
         + write('rotate', ('', file('slice/rotate.rs')))
+        + write('sort', ('pub ', write('select', file('slice/sort/select.rs')) + write('shared', file('slice/sort/shared/mod.rs') + write('pivot', file('slice/sort/shared/pivot.rs')) + write('smallsort', file('slice/sort/shared/smallsort.rs')))
+            + write('stable', file('slice/sort/stable/mod.rs') + ''.join(write(m, file(f'slice/sort/stable/{m}.rs')) for m in ('drift', 'merge', 'quicksort')))
+            + write('unstable', file('slice/sort/unstable/mod.rs') + ''.join(write(m, file(f'slice/sort/unstable/{m}.rs')) for m in ('heapsort', 'quicksort')))))
         + write('ascii', ('', 'use crate::{iter::{self, Filter, FusedIterator}, ops, slice::Split, str::{BytesIsNotEmpty, IsAsciiWhitespace}};\n' + file('slice/ascii.rs', FMT + INTERNAL + '''EscapeAscii* as_ascii as_ascii_unchecked escape_ascii
             use core::ascii::EscapeDefault
             use crate::{

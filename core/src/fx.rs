@@ -1108,7 +1108,7 @@ impl<'g> Fx<'g> {
         let t = g.traits[a.tr as usize];
         // The arguments of the impl above, but for those that an associated type of others tells.
         let mut up = g.trargs(a.tr, &args).to_vec();
-        let mut has = vec![];
+        let (mut has, mut tells) = (vec![], false);
         if let Some(b) = &b {
             if (0..t.nf + t.nc + t.nt).all(|k| g.iitems[(a.items + k) as usize] == 0) { fail(a.tok, "specialization impl does not specialize any associated items"); }
             let gv = self.ltl.len() as u32;
@@ -1120,12 +1120,13 @@ impl<'g> Fx<'g> {
             let (mut free, mut told) = (vec![], vec![]);
             for x in l.iter().filter(|x| x.tr & BIND != 0) { let (x, y) = g.pair(x.args); g.params_in(x, &mut free); let mut l = vec![]; g.params_in(y, &mut l); told.extend(l.into_iter().filter(|p| !free.contains(p))); }
             for i in 0..up.len() { if told.contains(&(i as u32)) { up[i] = t::UNIT; } }
+            tells = !told.is_empty();
         }
         let mut l = vec![];
         for t in &up { g.params_in(*t, &mut l); }
         l.sort_unstable();
         if let Some(w) = l.windows(2).find(|w| w[0] == w[1]) { fail(a.tok, format!("specializing impl repeats parameter `{}`", g.tyname(t::PARAM0 + w[0]))); }
-        self.lifes_once(a, b.as_ref());
+        self.lifes_once(a, b.as_ref(), tells);
         let clause = |s: &mut Self, l: &[Bound]| { let mut l: Vec<Bound> = l.iter().map(|b| Bound { tr: b.tr, args: s.nz(b.args) }).collect(); g.supers(&mut l); l };
         let own = clause(self, g.bounds.slice(a.b0 as usize, a.nb as usize));
         // What the types in the head need holds too.
@@ -1142,7 +1143,8 @@ impl<'g> Fx<'g> {
         }
     }
     /// Types say nothing of lifetimes, so this looks at the text of the head: `'static`, or one twice, where the impl above does not have it.
-    fn lifes_once(&self, a: &TImpl, b: Option<&TImpl>) {
+    /// `tells`: an associated type tells parameters of that one, as in `I: Iterator<Item = &'a T>`; that may include the lifetime.
+    fn lifes_once(&self, a: &TImpl, b: Option<&TImpl>, tells: bool) {
         let g = self.g;
         let of = |im: &TImpl| {
             let (mut q, mut own) = (im.tok, vec![]);
@@ -1157,7 +1159,7 @@ impl<'g> Fx<'g> {
         };
         let ((s, t), (s0, t0)) = (of(a), b.map_or((false, None), of));
         if s && !s0 { fail(a.tok, "cannot specialize on `'static` lifetime"); }
-        if let (Some(t), None) = (t, t0) { fail(a.tok, format!("specializing impl repeats parameter `'{}`", g.name(t >> 6).trim_start_matches('\''))); }
+        if let (Some(t), None, false) = (t, t0, tells) { fail(a.tok, format!("specializing impl repeats parameter `'{}`", g.name(t >> 6).trim_start_matches('\''))); }
     }
     /// Is `b` an impl for `t`, without variables?
     #[cold]
@@ -2965,6 +2967,8 @@ impl<'g> Fx<'g> {
             let w = self.hint(pt, h);
             let w = if w == NONE && self.has_clo() { pt } else { w };
             let e = self.expr(w, ND);
+            // A number whose type is open is of the expected one.
+            if w < t::NPRIM && e.ty() & LOCAL != 0 { let t = self.sh(e.ty()); if t & LOCAL != 0 && mods(t) == 0 && matches!((self.lk_any(t), self.kind(w) != 0), (Lt::IntVar, true)) { self.hinted += 1; self.unify(t, w); } }
             let e = self.coerce(e, pt);
             let e = self.rv(e);
             if self.sh(e.ty()) == t::NEVER { return; }

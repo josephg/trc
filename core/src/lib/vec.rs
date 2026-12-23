@@ -2471,8 +2471,62 @@ pub mod vec {
     pub fn from_array<T, const N: usize>(a: [T; N]) -> Vec<T> { let mut v = Vec::with_capacity(N); unsafe { ptr::write(v.as_mut_ptr() as *mut [T; N], a); v.set_len(N); } v }
 }
 pub(crate) mod slice_alloc {
-    use crate::{alloc::{Allocator, Global}, borrow::{Borrow, BorrowMut, ToOwned}, boxed::Box, clone::TrivialClone, iter::Extend, ptr, vec::Vec};
+    use crate::{alloc::{Allocator, Global}, borrow::{Borrow, BorrowMut, ToOwned}, boxed::Box, clone::TrivialClone, cmp::Ordering::{self, Less}, iter::Extend, mem::{self, MaybeUninit}, ptr, slice::sort, vec::Vec};
     impl<T> [T] {
+        #[inline]
+        pub fn sort(&mut self)
+        where
+            T: Ord,
+        {
+            stable_sort(self, T::lt);
+        }
+        #[inline]
+        pub fn sort_by<F>(&mut self, mut compare: F)
+        where
+            F: FnMut(&T, &T) -> Ordering,
+        {
+            stable_sort(self, |a, b| compare(a, b) == Less);
+        }
+        #[inline]
+        pub fn sort_by_key<K, F>(&mut self, mut f: F)
+        where
+            F: FnMut(&T) -> K,
+            K: Ord,
+        {
+            stable_sort(self, |a, b| f(a).lt(&f(b)));
+        }
+        #[inline]
+        pub fn sort_by_cached_key<K, F>(&mut self, f: F)
+        where
+            F: FnMut(&T) -> K,
+            K: Ord,
+        {
+            macro_rules! sort_by_key {
+                ($t:ty, $slice:ident, $f:ident) => {{
+                    let mut indices: Vec<_> =
+                        $slice.iter().map($f).enumerate().map(|(i, k)| (k, i as $t)).collect();
+                    indices.sort_unstable();
+                    for i in 0..$slice.len() {
+                        let mut index = indices[i].1;
+                        while (index as usize) < i {
+                            index = indices[index as usize].1;
+                        }
+                        indices[i].1 = index;
+                        $slice.swap(i, index as usize);
+                    }
+                }};
+            }
+            let len = self.len();
+            if len < 2 {
+                return;
+            }
+            let is_using_u32_as_idx_type_helpful =
+                const { size_of::<(K, u32)>() < size_of::<(K, usize)>() };
+            if is_using_u32_as_idx_type_helpful && len <= (u32::MAX as usize) {
+                return sort_by_key!(u32, self, f);
+            }
+            sort_by_key!(usize, self, f)
+        }
         #[inline]
         pub fn to_vec(&self) -> Vec<T>
         where
@@ -2598,6 +2652,16 @@ pub(crate) mod slice_alloc {
             Join::join(self, sep)
         }
     }
+    impl [u8] {
+        #[inline]
+        pub fn to_ascii_uppercase(&self) -> Vec<u8> {
+            self.iter().map(|b| b.to_ascii_uppercase()).collect()
+        }
+        #[inline]
+        pub fn to_ascii_lowercase(&self) -> Vec<u8> {
+            self.iter().map(|b| b.to_ascii_lowercase()).collect()
+        }
+    }
     pub trait Concat<Item: ?Sized> {
         type Output;
         fn concat(slice: &Self) -> Self::Output;
@@ -2688,6 +2752,21 @@ pub(crate) mod slice_alloc {
         }
         fn clone_into(&self, target: &mut Vec<T>) {
             SpecCloneIntoVec::clone_into(self, target);
+        }
+    }
+    #[inline]
+    fn stable_sort<T, F>(v: &mut [T], mut is_less: F)
+    where
+        F: FnMut(&T, &T) -> bool,
+    {
+        sort::stable::sort::<T, F, Vec<T>>(v, &mut is_less);
+    }
+    impl<T> sort::stable::BufGuard<T> for Vec<T> {
+        fn with_capacity(capacity: usize) -> Self {
+            Vec::with_capacity(capacity)
+        }
+        fn as_uninit_slice_mut(&mut self) -> &mut [MaybeUninit<T>] {
+            self.spare_capacity_mut()
         }
     }
 }
