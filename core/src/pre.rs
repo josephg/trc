@@ -13,6 +13,8 @@ pub const FAILED: u32 = 1; pub const CHECKS: u32 = 2; pub const GALLOC: u32 = 4;
 pub const LAX: u32 = 8; pub const STRICT: u32 = 16;
 /// More than any caller takes in, whatever the flags: who meets a call of it need not look. Not of one in a circle, see `Inl::callee1`.
 pub const BIG: u32 = 32;
+/// A plain fn that calls others and has no `#[inline]`: as in rustc it is not taken in outside of the library.
+pub const OWN: u32 = 64;
 /// Bits of `Body::lib`: made with the optimisations for the library | without checks for overflow | the program's flags decide something | see there.
 pub const OPT: u8 = 1; pub const NOCHK: u8 = 2; pub const DEPENDS: u8 = 4; /** It asks `ub_checks()`, in the real library. */ pub const ASKS: u8 = 16; /** The code of a `naked_asm!` and nothing else. */ pub const NAKED: u8 = 8; /** The body of a coroutine: what it drops, and the flags for that, are in its state. */ pub const CORO: u8 = 32;
 
@@ -211,8 +213,8 @@ impl G {
     pub fn of_image(&self, i: u32) -> bool { self.libopt && (self.old.making || self.old.some.load(Acquire) && self.old.again.lock().unwrap().1.get(&i).is_some_and(|o| self.galloc.load(Relaxed) == 0 || self.insts[*o as usize].depth & GALLOC == 0)) }
     /// The code `target` as the image names it.
     pub fn as_named(&self, target: u32) -> u32 { if target & RINST == 0 || !self.old.some.load(Acquire) { return target; } self.old.again.lock().unwrap().1.get(&(target & (RINST - 1))).map_or(target, |i| RINST | i) }
-    /// What the image found out of an instance: `BIG`. With the checks of `ub_checks()` another one may be short: it has less taken in.
-    pub fn is_big(&self, f: u32, args: Ty) -> bool { self.peek(f, args).is_some_and(|i| i < self.base.insts && { let d = self.insts[i as usize].depth; (if d & (LAX | STRICT) != 0 { self.insts[self.twin(i) as usize].depth } else { d }) & BIG != 0 }) }
+    /// What the image found out of an instance: `BIG`, `OWN`. With the checks of `ub_checks()` another one may be short: it has less taken in. So may one without messages.
+    pub fn noted(&self, f: u32, args: Ty) -> u32 { self.peek(f, args).filter(|i| *i < self.base.insts).map_or(0, |i| { let d = self.insts[i as usize].depth; if d & (LAX | STRICT) != 0 { self.insts[self.twin(i) as usize].depth } else { d } }) & if self.loud { BIG | OWN } else { OWN } }
     /// Instance `i` of the image being made has something for `mask`.
     pub fn note_inst(&self, i: u32, flags: u32) { self.old.notes.lock().unwrap().push((i, flags)); }
     /// The IR of fn, closure or const `i`, if the image has it and it is right for this program.

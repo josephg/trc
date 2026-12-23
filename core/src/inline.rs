@@ -112,11 +112,11 @@ struct Alias { t: u32, slot: u32, next: u32 }
 impl Sub { fn at(self, l: &mut Loc, depth: u8) -> Sub { l.depth = depth; self } }
 pub struct Inl { g: &'static G, /** Those of the program, or if it has the usual ones those of the library, which are the same with `-O`. */ opt: crate::opt::Opt, s: Box<State>, pool: Vec<Box<State>>, /// The parts of types that are copied: where they are in `leafs`, and how many; `NONE`: it has none.
     leaf: std::collections::HashMap<Ty, (u32, u32), std::hash::BuildHasherDefault<Mix>>, leafs: Vec<(u32, u32, Ty)>, own: Vec<Own>, /// What `callee` found last, by fn and arguments: 0: nothing, 1: a body that comes later than this one in the order, 2: none, else a body.
-    seen: [Vec<(u32, Ty, usize)>; 2], /** See `pre::quiet`. */ quiet: usize, /** What is made for itself: see `pre::BIG`. */ alone: (u32, Ty), path: Vec<(u32, Ty, u32, bool)>, ring: Vec<(u32, Ty, u32)>, volatile: [u32; 2], /** The real library's fns that ask `ub_checks()`, and whether there are any. */ ub: [u32; 2], asks: bool, /** The instance that is made, while the image is; nothing once it has `CHECKS`. */ pub inst: u32, limit: usize, empty: Ty, /// Makes the IR of a fn of another crate.
+    seen: [Vec<(u32, Ty, usize)>; 2], /** See `pre::quiet`. */ quiet: usize, /** What is made for itself: see `pre::BIG`. */ alone: (u32, Ty), /** The fn that is made. */ root: u32, path: Vec<(u32, Ty, u32, bool)>, ring: Vec<(u32, Ty, u32)>, volatile: [u32; 2], /** The real library's fns that ask `ub_checks()`, and whether there are any. */ ub: [u32; 2], asks: bool, /** The instance that is made, while the image is; nothing once it has `CHECKS`. */ pub inst: u32, limit: usize, empty: Ty, /// Makes the IR of a fn of another crate.
     first: Option<crate::fx::Fx<'static>> }
 
 impl Inl {
-    pub fn new(g: &'static G) -> Self { let opt = if g.libopt { crate::opt::Opt::level(true) } else { g.opt }; let ub = ["check_language_ub", "check_library_ub"].map(|n| g.syms.find(n).unwrap_or(NONE)); Inl { g, opt, s: Default::default(), pool: vec![], leaf: Default::default(), leafs: vec![], own: vec![], seen: [vec![(0, 0, 0); 4096], vec![]], alone: (NONE, 0), quiet: 0, ub, asks: ub[0] != NONE, path: vec![], ring: vec![], volatile: ["read_volatile", "write_volatile"].map(|n| g.syms.find(n).unwrap_or(NONE)), inst: NONE, limit: opt.limit as usize, empty: g.intern_tuple(&[]), first: None } }
+    pub fn new(g: &'static G) -> Self { let opt = if g.libopt { crate::opt::Opt::level(true) } else { g.opt }; let ub = ["check_language_ub", "check_library_ub"].map(|n| g.syms.find(n).unwrap_or(NONE)); Inl { g, opt, root: NONE, s: Default::default(), pool: vec![], leaf: Default::default(), leafs: vec![], own: vec![], seen: [vec![(0, 0, 0); 4096], vec![]], alone: (NONE, 0), quiet: 0, ub, asks: ub[0] != NONE, path: vec![], ring: vec![], volatile: ["read_volatile", "write_volatile"].map(|n| g.syms.find(n).unwrap_or(NONE)), inst: NONE, limit: opt.limit as usize, empty: g.intern_tuple(&[]), first: None } }
 
     // ------------------------------------------------------------ the callee
     /// The first body of fn or closure `f`, if it has one and may be taken in at all.
@@ -172,14 +172,17 @@ impl Inl {
         if e.2 == 0 || (e.0, e.1) != (f, t) {
             // One that is being made, or was found to be in a circle with one that is.
             if let Some(n) = self.path.iter().position(|x| (x.0, x.1) == (f, t)).map(|n| n as u32).or_else(|| self.ring.iter().find(|x| (x.0, x.1) == (f, t)).map(|x| x.2)) { let x = self.path.last_mut().unwrap(); x.2 = x.2.min(n); self.path[n as usize].3 = true; return None; }
-            if self.alone != (f, t) && self.g.is_big(f, t) { return None; }
+            if self.alone != (f, t) { let n = self.g.noted(f, t); if n & crate::pre::BIG != 0 || n & crate::pre::OWN != 0 && !self.at_home() { return None; } }
             let r = self.callee1(f, t);
             if r == 0 { return None; }
             // While a circle is not all seen, each call into it counts.
             if r != RING || self.ring.is_empty() { self.seen[self.quiet][c] = (f, t, r); }
             return if r <= RING { None } else { Some(unsafe { &*(r as *const Kept) }) };
         }
-        if e.2 <= RING { None } else { Some(unsafe { &*(e.2 as *const Kept) }) }
+        if e.2 <= RING { return None; }
+        let k = unsafe { &*(e.2 as *const Kept) };
+        if f < self.g.base.fns && self.own_fn(f) && self.alone != (f, t) && !self.at_home() && self.g.noted(f, t) & crate::pre::OWN != 0 { return None; }
+        Some(k)
     }
     /// 0: not known yet; 2: never; `RING`: it calls itself.
     ///
@@ -229,11 +232,16 @@ impl Inl {
         // The first result counts.
         match slot.compare_exchange(1, r, AcqRel, Acquire) { Ok(_) => r, Err(p) => p }
     }
-    /// See `pre::BIG`. As in rustc a plain fn that calls others and has no `#[inline]` is for its own crate only.
-    pub fn is_big(g: &G, f: u32, k: &Kept) -> bool { k.cost as usize > MOST || k.frame > FRAME || f & CLOF == 0 && k.ncalls > 0 && { let x = &g.fns[f as usize]; x.np == 0 && x.inl & HINT_ == 0 } }
+    /// See `pre::BIG`.
+    pub fn is_big(k: &Kept) -> bool { k.cost as usize > MOST || k.frame > FRAME }
+    /// See `pre::OWN`.
+    pub fn is_own(&self, f: u32, k: &Kept) -> bool { k.ncalls > 0 && self.own_fn(f) }
+    fn own_fn(&self, f: u32) -> bool { f & CLOF == 0 && { let x = &self.g.fns[f as usize]; x.np == 0 && x.inl & HINT_ == 0 } }
+    /// Is what asks for a body itself written in the library?
+    fn at_home(&self) -> bool { let f = self.path.last().map_or(self.root, |x| x.0); if f & CLOF != 0 { let c = f & !CLOF; c < self.g.base.clos || f != NONE && self.g.clos[c as usize].own < self.g.base.fns } else { f < self.g.base.fns } }
     /// The body for code of its own, where a call of it is left.
-    pub fn alone(&mut self, f: u32, t: Ty) -> Option<&'static Kept> { self.start(); self.alone = (f, if t == self.empty { t::UNIT } else { t }); self.callee(f, t) }
-    fn start(&mut self) { self.alone = (NONE, 0); self.path.clear(); self.ring.clear(); self.quiet = crate::pre::quiet() as usize; if self.seen[self.quiet].is_empty() { self.seen[self.quiet] = vec![(0, 0, 0); 4096]; } }
+    pub fn alone(&mut self, f: u32, t: Ty) -> Option<&'static Kept> { self.start(f); self.alone = (f, if t == self.empty { t::UNIT } else { t }); self.callee(f, t) }
+    fn start(&mut self, root: u32) { self.root = root; self.alone = (NONE, 0); self.path.clear(); self.ring.clear(); self.quiet = crate::pre::quiet() as usize; if self.seen[self.quiet].is_empty() { self.seen[self.quiet] = vec![(0, 0, 0); 4096]; } }
 
     // ------------------------------------------------------------ making instructions
     fn put(&mut self, op: u8, x: u16, ty: Ty, a: u32, b: u32) -> Ref { let s = &mut self.s; s.ins.push(Inst { op, uses: 0, x, ty, a, b }); s.to.push(0); mk(TMP, s.ins.len() as u32 - 1) }
@@ -1453,10 +1461,10 @@ impl Inl {
             _ => false,
         })
     }
-    /// Makes code of `b` better, if there is anything to do: then `out` has the result.
-    pub fn top(&mut self, b: &Ir) -> Option<Ir<'_>> {
+    /// Makes code of `b`, the body of `f`, better, if there is anything to do: then `out` has the result.
+    pub fn top(&mut self, f: u32, b: &Ir) -> Option<Ir<'_>> {
         if b.cabi || b.stop != 0 || !b.hops.is_empty() || self.skips(b) { return None; }
-        self.start();
+        self.start(f);
         if !self.worth(b) { return None; }
         self.run(b);
         if self.s.took == 0 && !self.s.split && !self.s.known { return None; }
