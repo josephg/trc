@@ -16,7 +16,7 @@ cc, rust = os.path.abspath(a[0]), os.path.expanduser(a[1]) if a[1:] else subproc
 assert out and not os.path.exists(out), '--out must name a new directory'
 LEX = re.compile(r'''(?P<c>//[^\n]*|/\*(?:[^*]|\*(?!/))*\*/)|(?P<s>\b(?:b|c)?r(?P<h>#*)"(?s:.*?)"(?P=h)|(?:\b[bc])?"(?:[^"\\]|\\(?s:.))*"|(?:\bb)?'(?:[^'\\\n]|\\x..|\\u\{[^}]*\}|\\.)')|(?P<b>[()\[\]{}])|'(?=[a-zA-Z_])''')
 class File:
-    def __init__(s, path): s.path = path; s.text = re.sub(r'(?m)^(\s*)//[/!]', r'\1// ', open(path, encoding='utf8').read()); s.look()
+    def __init__(s, path): s.path = path; s.text = open(path, encoding='utf8').read(); s.look()
     def look(s):
         """`mask`: the text with comments and strings blank. `pair`: brackets."""
         t = s.text; m = list(t); s.pair, st = {}, []
@@ -85,26 +85,13 @@ def file(p):
 # (name, pattern in the masked text, replacement; or a fn from a match to one). Applied to all files that are part of the crate.
 
 A = r'(?:[^\[\]]|\[(?:[^\[\]]|\[[^\[\]]*\])*\])*'
-def attr(n): return rf'#!?\[\s*(?:{n})\b{A}\]'
 src = f'{out}/library'; root = f'{src}/{crate}/src/lib.rs'
-SRC = os.path.join(os.path.dirname(os.path.abspath(__file__)), '../core/src/')
-LANGS = re.search(r'\nlangs! \{(.*?)\n\}', open(SRC + 'glob.rs').read(), re.S)
-LANGS = set(re.findall(r'"(\w+)"', LANGS.group(1))) if LANGS else set()
-langs = collections.Counter()
-def lang(m, f):
-    n = re.search(r'"(\w+)"', f.text[m.start():m.end()]); n = n.group(1) if n else '?'
-    if n in LANGS: return None
-    langs[n] += 1; return ''
 A2 = r'\[(?:[^\[\]]|\[[^\[\]]*\])*\]'
 def whole(m, f):
     """The item with this is blanked."""
     p, q, (what, name) = f.item(m.start()); n = re.match(r'\w+', name)
     if n and what not in ('impl', 'use') and not re.match('[A-Z]', n.group()): dropped.setdefault(n.group(), (RULE[0], n.group()))
     return f.docs(p), q, ''
-def sizes(m, f):
-    """Not for `Self` of a trait, which needs no size unless it says so, nor for associated types."""
-    b = f.mask[max(0, m.start() - 300):m.start()]; b = b[max(b.rfind(c) for c in ';{}') + 1:]; d = b.count('<') - b.count('->') - (b.count('>') - b.count('->'))
-    return '' if re.search(r'\b(?:trait|type)\s', b) and d <= 0 else '?Sized'
 ASYNC = """use crate::future::Future; use crate::marker::Tuple;
 #[lang = "async_fn_once"] pub trait AsyncFnOnce<Args: Tuple>: FnOnce<Args, Output: Future<Output = <Self as AsyncFnOnce<Args>>::Output>> { type Output; }
 #[lang = "async_fn_mut"] pub trait AsyncFnMut<Args: Tuple>: AsyncFnOnce<Args> + FnMut<Args> {}
@@ -116,10 +103,6 @@ impl<A: Tuple, F: ?Sized + Fn<A, Output: Future>> AsyncFn<A> for F {}
 RULES = [
     ('files with documentation', r'\binclude!\(~+\);', ''),
     ('stdarch and portable-simd', r'\bmod\s+(?:core_arch|arch|core_simd|simd|std_float)\b\s*(?=[;{])', lambda m, f: None if f.path.endswith('/raw.rs') else whole(m, f)),
-    ('lang items with another name here', attr('lang'), lambda m, f: next(('#[lang = "' + v + '"]' for k, v in dict(eq='partial_eq').items() if f'"{k}"' in f.text[m.start():m.end()]), None)),
-    ('lang items that only our core has', r'\bpub\s+(?:const\s+)?(?:trait|enum)\s+(Debug|Default|Hash|Eq|Ord|IntoIterator|Result)\b', lambda m, f: f'#[lang = "{dict(IntoIterator="into_iterator", Eq="eq").get(m[1], m[1])}"] ' + m[0]),
-    ('lang items that derust does not know', attr('lang'), lang),
-    ('`PointeeSized` and `MetaSized` in bounds: `?Sized`', r'(?:(?<=[^:]:)|(?<=\+))\s*(?P<x>(?:marker::)?(?:PointeeSized|MetaSized)\b)', sizes),
     ('f16, f128: their modules', r'\bmod\s+(?=(?:f16|f128)\s*;)', whole),
     ('f16, f128: their modules', r'(?<=\n)    f(?:16|128) => (?=\{ (?:\w+::)*\w+\(x)', lambda m, f: (m.start(), f.pair[m.end()] + 1, '')),
     ('code for processors, which needs `core::arch`: that is another repository', r'\btarget_arch(?=\s*=\s*~|\s*=>)', lambda m, f: 'target_none' if f.path.endswith(('/hint.rs', '/slice/ascii.rs', '/str/pattern.rs')) else None),
@@ -197,7 +180,6 @@ while steps < most and time.time() - start < limit:
 print(f'\n{steps} runs, {time.time() - start:.0f} s')
 print('\nRewritten (times, files):')
 for n, (k, fs) in sorted(used.items(), key=lambda x: -x[1][0]): print(f'{k:6} {len(fs):4}  {n}')
-print('\nlang items:', ' '.join(f'{k}' for k in sorted(langs)))
 t = collections.defaultdict(lambda: [0, 0, 0, 0, set(), ''])
 for why, what, name, at, items, lines, msg, follows, top in log:
     x = t[why]; x[0] += 1; x[1] += follows; x[2] += items; x[3] += lines; x[4].add(at.split(':')[0]); x[5] = x[5] or f'{what} {name} {at}'
