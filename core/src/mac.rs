@@ -1779,10 +1779,15 @@ impl G {
     /// The position in the source that the token at `q` comes from, or of the outermost call if it was written in a macro.
     pub fn srcpos(&self, q: u32) -> u32 { if q == NONE { q } else { self.root(q, 0) } }
     /// The edition of the crate where the token at `q` was written.
-    pub fn edition_of(&self, mut q: u32) -> &str {
-        while q >= X0 { let w = self.sidew(q); q = if w & CTX == 0 { w } else { match self.sidew((w & !CTX) + 1) & !INNER { 0 => self.tok(w & !CTX), o => o } }; }
+    pub fn edition_of(&self, q: u32) -> &str {
+        let q = self.written(q);
         if q >= X0 - PTOKS as u32 { return self.edition(q); }
         &self.crate_at(q).edition
+    }
+    /// The token that a macro copied to `q`: in its own text or in its arguments.
+    fn written(&self, mut q: u32) -> u32 {
+        while q >= X0 { let w = self.sidew(q); q = if w & CTX == 0 { w } else { match self.sidew((w & !CTX) + 1) & !INNER { 0 => self.tok(w & !CTX), o => o } }; }
+        q
     }
     /// Byte offset of the token at `q` in the source.
     pub fn offset(&self, q: u32) -> usize {
@@ -1881,6 +1886,9 @@ impl G {
     #[cold]
     pub fn needs(&self, q: u32, f: u64) {
         if self.core.1 == u32::MAX || crate::inside() || !self.own(q) { return; }
+        // The macros of a library may use what they like.
+        let w = self.written(q);
+        if !self.mine(w) || w < X0 && w >= X0 - PTOKS as u32 { return; }
         if self.mac.xitems.load(Relaxed) == 0 { self.mac.needs.lock().unwrap().push((q, f)); } else { self.has(q, f); }
     }
     fn has(&self, q: u32, f: u64) { if self.mac.feats.load(Relaxed) & f == 0 { fail(q, FEATS.iter().find(|x| x.1 & f != 0).unwrap().2); } }

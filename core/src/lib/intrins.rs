@@ -95,7 +95,8 @@ impl<T: ?Sized> Points for &T { type To = T; } impl<T: ?Sized> Points for &mut T
 #[rustc_intrinsic] pub const fn assert_inhabited<T>() {}
 #[rustc_intrinsic] pub const fn assert_zero_valid<T>() {}
 #[rustc_intrinsic] pub const fn assert_mem_uninitialized_valid<T>() {}
-#[rustc_intrinsic] pub fn type_id<T: ?Sized>() -> crate::any::TypeId { crate::any::TypeId { data: [type_name::<T>() as *const str as *const (); 16 / size_of::<*const ()>()] } }
+#[rustc_intrinsic] pub const fn type_id_eq(a: crate::any::TypeId, b: crate::any::TypeId) -> bool { a.data[0] == b.data[0] }
+#[rustc_intrinsic] pub const fn type_id<T: ?Sized>() -> crate::any::TypeId { crate::any::TypeId { data: [type_name::<T>() as *const str as *const (); 16 / size_of::<*const ()>()] } }
 #[rustc_intrinsic] pub const fn discriminant_value<T>(v: &T) -> <T as DiscriminantKind>::Discriminant {
     let n = number_of(v);
     unsafe { match size_of::<<T as DiscriminantKind>::Discriminant>() { 1 => cut(&(n as u8)), 2 => cut(&(n as u16)), 4 => cut(&(n as u32)), 8 => cut(&n), _ => cut(&(n as i64 as i128)) } }
