@@ -135,7 +135,7 @@ langs! { SYNC "sync" MAYBE_UNINIT "maybe_uninit" UNSAFE_CELL "unsafe_cell" NON_N
   ASYNC_ONCE "async_fn_once" TCOPY "copy" TCLONE "clone" TDROP "drop" TFNONCE "fn_once" TFNMUT "fn_mut" TFN "fn" TSIZED "sized" FNPTR "fn_ptr_trait" UNSIZE "unsize" COERCE "coerce_unsized" DISPATCH "dispatch_from_dyn" LEGACY "legacy_receiver" STRUCTEQ "structural_peq" BOX "owned_box" BOXDROP "box_drop" PIN "pin" CSTR "CStr"
   POINTEE "pointee_trait" DISCR "discriminant_kind" TUPLE "tuple_trait" DESTRUCT "destruct" DYNMETA "dyn_metadata" TRY "Try"
   DISPLAY "Display" LOWER_HEX "LowerHex" UPPER_HEX "UpperHex" OCTAL "Octal" BINARY "Binary" LOWER_EXP "LowerExp" UPPER_EXP "UpperExp" POINTER "Pointer" ARGUMENTS "format_arguments" ARGUMENT "format_argument" FORMATTER "Formatter" FMT_ERROR "format_error" LOCATION "Location" TERMINATION "termination" EXIT_CODE "ExitCode" TESTS "tests"
-  UNPIN "unpin" FUTURE "future_trait" INTO_FUTURE "into_future" POLL "Poll" CONTEXT "Context" RALLOC "rust_alloc" RDEALLOC "rust_dealloc" RREALLOC "rust_realloc" RZEROED "rust_alloc_zeroed" GLOBAL "global_alloc_ty" GALLOC "global_alloc" GDEALLOC "global_dealloc" GREALLOC "global_realloc" GZEROED "global_alloc_zeroed" }
+  UNPIN "unpin" FUTURE "future_trait" INTO_FUTURE "into_future" POLL "Poll" CONTEXT "Context" RALLOC "rust_alloc" RDEALLOC "rust_dealloc" RREALLOC "rust_realloc" RZEROED "rust_alloc_zeroed" UNWSTART "unwind_start" UNWMAIN "unwind_main" UNWPERS "unwind_personality" GLOBAL "global_alloc_ty" GALLOC "global_alloc" GDEALLOC "global_dealloc" GREALLOC "global_realloc" GZEROED "global_alloc_zeroed" }
 /// Traits that the text of core declares and the compiler knows by number, see `collect::adopt`.
 pub const ADOPTED: [(La, u32); 6] = [(La::TCOPY, COPY), (La::TCLONE, CLONE), (La::TDROP, DROP), (La::TFNONCE, FNONCE), (La::TFNMUT, FNMUT), (La::TFN, FN)];
 /// The place of `Default` in there.
@@ -189,7 +189,7 @@ pub const INTRINSICS: &[&str] = &["size_of", "align_of", "needs_drop", "same_siz
 pub mod intr { pub const SIZE: u8 = 1; pub const ALIGN: u8 = 2; pub const NEEDS_DROP: u8 = 3; pub const SAME: u8 = 4; pub const UNINIT: u8 = 5; pub const DROP: u8 = 6; pub const SIZE_VAL: u8 = 7; pub const ALIGN_VAL: u8 = 8; pub const SLICE: u8 = 9; pub const SLICE_MUT: u8 = 10;
     pub const TRANSMUTE: u8 = 11; pub const ADD: u8 = 12; pub const SUB: u8 = 13; pub const MUL: u8 = 14; pub const ROL: u8 = 15; pub const ROR: u8 = 16; pub const CTPOP: u8 = 17;
     pub const ALOAD: u8 = 29; pub const ASTORE: u8 = 30; pub const AXCHG: u8 = 31; pub const AADD: u8 = 32; pub const AAND: u8 = 33; pub const AMAX: u8 = 36; pub const AUMAX: u8 = 38; pub const AUMIN: u8 = 39; pub const ACAS: u8 = 40; pub const ACASW: u8 = 41; pub const FENCE: u8 = 42; pub const CFENCE: u8 = 43;
-    pub const WADD: u8 = 44; pub const WMUL: u8 = 46; pub const UADD: u8 = 47; pub const UMUL: u8 = 49; pub const OFFSET: u8 = 50; pub const ELEM: u8 = 51; pub const READ: u8 = 52; pub const TYPE_NAME: u8 = 53; pub const DISCR: u8 = 54; /* `Location::caller`; `panic::locate`, which the linker makes; `panic::stop`: the end */ pub const CALLER: u8 = 245; pub const LOCATE: u8 = 246; pub const STOP: u8 = 247; pub const PANICF: u8 = 253;
+    pub const WADD: u8 = 44; pub const WMUL: u8 = 46; pub const UADD: u8 = 47; pub const UMUL: u8 = 49; pub const OFFSET: u8 = 50; pub const ELEM: u8 = 51; pub const READ: u8 = 52; pub const TYPE_NAME: u8 = 53; pub const DISCR: u8 = 54; /* `Location::caller`; `panic::locate`, which the linker makes; `panic::stop`: the end */ pub const CALLER: u8 = 245; pub const LOCATE: u8 = 246; pub const STOP: u8 = 247; pub const PANICF: u8 = 253; /** `unwind_::attempt`, which the linker makes. */ pub const TRY: u8 = 55;
     // Not known, but looked at: `ord_lint`, those of `core::intrinsics` that only programs with a feature may name.
     pub const OLOAD: u8 = 240; pub const OSTORE: u8 = 241; pub const OCAS: u8 = 242; pub const OUPDATE: u8 = 243; pub const OFENCE: u8 = 244; pub const OTHER: u8 = 254;
     pub const PER: u8 = 250; pub const FIXED: u8 = 251; /* only in `SIZEOF`: the size of a value is `PER` times the length, plus `FIXED` */
@@ -445,6 +445,8 @@ pub struct G {
     /// From here on a reference to a fn is one to its code: it is of this crate, and not declared in an `extern` block for another one of the program.
     pub direct: Phase<u32>,
     /// `Opts::loud`, and the objects with the paths of files for it.
+    /// May a panic be caught? Then `ask_unwind` notes the instances of what the linker needs for that: `La::UNWSTART` and those behind it.
+    pub unwind: bool, pub uws: [AtomicU32; 3],
     pub loud: bool, /** The routines of the runtime are made, which may have no objects. */ pub rt: bool, /** The instance of `routines::REPORT`, if any code may need it. */ pub report: AtomicU32, pub paths: Mutex<HashMap<usize, u32>>, /** See `places::record`. */ pub recs: Mutex<HashMap<(u32, u32, u32), u32>>,
     /// All crates, the one being compiled last.
     pub crates: Phase<Vec<crate::image::Crate>>,
@@ -853,6 +855,9 @@ impl G {
         }
         (p + 1, true)
     }
+    /// Is it an `extern "C-unwind"`?
+    #[cold]
+    pub fn lets_out(&self, mut q: u32) -> bool { while q != 0 && self.tok(q) != kw(s::FN) { q -= 1; } q != 0 && { let t = self.tok(q - 1); t & 63 == k::STR && str_bytes(self.lit(t >> 6), 0).ends_with(b"-unwind") } }
     /// Is the fn whose name or parameters are at `q` an `extern "rust-call"`?
     #[cold]
     #[inline(never)]
@@ -1323,7 +1328,7 @@ impl G {
     pub fn fn_ptr_trait(&self, tr: u32) -> bool { self.traits[tr as usize].lang == La::FNPTR as u8 + 1 }
     /// Does auto trait `tr` hold for `t`, given `env`? 0 no, 1 not known yet, 2 yes. An impl for the type constructor decides; without one, it is what
     /// all that a value holds has. `caps`: captures of a closure in the body being read. `seen`: goals around this one, or found to hold. One that comes up again holds.
-    pub fn auto(&self, tr: u32, t: Ty, env: &[Bound], caps: &dyn Fn(u32) -> Option<Vec<Ty>>, seen: &mut Vec<(u32, Ty)>) -> u8 {
+    pub fn auto(&self, tr: u32, t: Ty, env: &[Bound], caps: &dyn Fn(Ty) -> Option<Vec<Ty>>, seen: &mut Vec<(u32, Ty)>) -> u8 {
         if let Some(l) = self.innate(tr) { return if l != La::TUPLE || t & LOCAL == 0 && mods(t) == 0 && (t == t::UNIT || matches!(self.tys[t as usize], Tk::Tuple(..))) || env.iter().any(|b| (b.tr, b.args) == (tr, t)) { 2 } else { 0 }; }
         if t & LOCAL != 0 { return 1; }
         if seen.contains(&(tr, t)) || env.iter().any(|b| (b.tr, b.args) == (tr, t)) { return 2; }
@@ -1338,7 +1343,7 @@ impl G {
         if r == 0 { seen.truncate(n); }
         r
     }
-    fn auto1(&self, tr: u32, t: Ty, env: &[Bound], caps: &dyn Fn(u32) -> Option<Vec<Ty>>, seen: &mut Vec<(u32, Ty)>) -> u8 {
+    fn auto1(&self, tr: u32, t: Ty, env: &[Bound], caps: &dyn Fn(Ty) -> Option<Vec<Ty>>, seen: &mut Vec<(u32, Ty)>) -> u8 {
         if self.fn_ptr_trait(tr) { return matches!(self.tys[(t & BASE) as usize], Tk::FnPtr(_) if mods(t) == 0) as u8 * 2; }
         let h = self.head(t);
         for h in [h, ANY] {
@@ -1366,15 +1371,17 @@ impl G {
             Tk::Prim | Tk::Val(..) | Tk::FnDef(..) | Tk::FnPtr(_) => 2,
             // An opaque type has those of the type it is, which is known after all bodies.
             Tk::Proj(it, a) if self.opaque(it) => if shown() { self.auto(tr, self.reveal(it, a), env, caps, seen) } else { GRANTED.set(true); 2 },
-            Tk::Ptr(_) | Tk::Param(_) | Tk::Proj(..) => 0,
+            // What its trait says of it.
+            Tk::Proj(it, a) => { let x = &self.atys[it as usize]; let (a, own) = self.own_split(it, a); let mut l = self.trargs(x.tr, &a).to_vec(); if own != t::UNIT { l.extend(self.tuple_of(own)); } self.bounds.slice(x.b0 as usize, x.nb as usize).iter().any(|b| b.tr == tr && self.subst(b.args, &l) == t) as u8 * 2 }
+            Tk::Ptr(_) | Tk::Param(_) => 0,
             Tk::Array(e, _) | Tk::Slice(e) => all(&[e]),
             Tk::Dyn(..) => self.dyn_bounds(t).contains(&Bound { tr, args: t }) as u8 * 2,
             Tk::Tuple(a, n) => all(self.tylist.slice(a as usize, n as usize)),
             Tk::App(d, a, n) if d == self.lang[La::PHANTOM as usize] => all(self.tylist.slice(a as usize, n as usize)),
             Tk::Closure(c, _) if tr == self.lang[La::UNPIN as usize] && self.clos[c as usize].kind == CORO => 0,
             // The captures are a tuple in rustc: one step more.
-            Tk::Closure(c, a) => { let _up = Above::new(self, tr, NONE, false); match caps(c) { Some(l) => all(&l), None => { let c = &self.clos[c as usize]; let a = self.tuple_of(a); let l = |a: u32, n: u32| self.tylist.slice(a as usize, n as usize); all(&l(c.real, if c.kind == CORO { c.st } else { c.ncaps }).iter().chain(l(c.inner.0, c.inner.1)).map(|t| self.subst(*t, a)).collect::<Vec<_>>()) } } },
-            Tk::Struct(_) | Tk::Enum(_) | Tk::App(..) => all(&self.all_fields(t).iter().map(|x| x.2).collect::<Vec<_>>()),
+            Tk::Closure(c, a) => { let _up = Above::new(self, tr, NONE, false); match caps(t) { Some(l) => all(&l), None => { let c = &self.clos[c as usize]; let a = self.tuple_of(a); let l = |a: u32, n: u32| self.tylist.slice(a as usize, n as usize); all(&l(c.real, if c.kind == CORO { c.st } else { c.ncaps }).iter().chain(l(c.inner.0, c.inner.1)).map(|t| self.subst(*t, a)).collect::<Vec<_>>()) } } },
+            Tk::Struct(_) | Tk::Enum(_) | Tk::App(..) => match caps(t) { Some(l) => all(&l), None => all(&self.all_fields(t).iter().map(|x| x.2).collect::<Vec<_>>()) },
         }
     }
     /// The error where `t: tr` does not hold.
@@ -2137,9 +2144,16 @@ impl G {
     fn dep_fn(&self, f: u32) -> u32 {
         let x = &self.fns[f as usize];
         if x.intr == intr::LOCATE { return crate::cg::RPANIC | 1; }
+        if x.intr == intr::TRY && self.unwind { self.ask_unwind(); return crate::cg::RPANIC | 2; }
         let f = if x.body == 0 && x.import & attr::OWN != 0 { x.import & !attr::OWN } else { f };
         let f = if self.galloc.load(Relaxed) != 0 { self.to_galloc(f) } else { f };
         if f >= self.base.fns && f < *self.dfn0 || self.fns[f as usize].body == 0 { f } else { RINST | self.instance(f, t::UNIT, 0) }
+    }
+    /// There is something to do on the way of a panic.
+    #[cold]
+    pub fn ask_unwind(&self) {
+        if self.uws[2].load(Relaxed) != NONE { return; }
+        for i in 0..3 { let f = self.lang[La::UNWSTART as usize + i]; self.uws[i].store(self.instance(f, t::UNIT, 0), Relaxed); }
     }
     /// With a global allocator: what stands for `f` if that is one of the fns that `Global` calls.
     #[cold]

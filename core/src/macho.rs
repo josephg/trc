@@ -1,5 +1,5 @@
 //! Direct Mach-O executable writer (arm64 macOS), including the ad-hoc signature. No linker.
-use crate::{cg::*, glob::*, link::*, objs::*, par::par, util::*};
+use crate::{cg::*, glob::*, link::*, objs::*, par::par, unwind::*, util::*};
 use std::sync::atomic::{AtomicUsize, Ordering::*};
 
 const PAGE: usize = 0x4000;
@@ -27,7 +27,9 @@ fn id(b: &[u8]) -> Option<String> {
 pub const HDR: usize = 0x400;
 
 /// Size of the code that calls `rt_report`: for a panic, and for `panic::locate`.
-const TELL: usize = 256;
+const TELL: usize = 288;
+/// Of the code around `main` and of `unwind_::attempt`.
+const AROUND: usize = 112;
 /// Lays out, relocates, hashes and returns the finished image as (pointer, length).
 /// `fnpos[f]` holds (batch, offset) for compiled functions.
 pub fn link<C: Gen>(g: &G, cgs: &[C], batches: &[Batch], fnpos: &VArr<(u32, u32)>, insts: *const Batch, threads: usize) -> (*mut u8, usize) {
@@ -39,6 +41,8 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], batches: &[Batch], fnpos: &VArr<(u32, u32)
     let cells = cells(g, cgs, &o, &mut imp_names);
     let mut pan = Panics::new(g, cgs, &o, &mut imp_names);
     let (natives, archives) = natives(g, &id);
+    // What the unwinder reads comes behind the code around, and has a frame more for each part of that and one for the end.
+    let uw = o.unw.then(|| Compact::room(cgs, &o.all, 5));
     let mut c = Objects::load(g, &archives, &mut imp_names, &|_| true);
     let ob = |i: usize| unsafe { &*g.objs[i] };
     let mut libs = W(vec![]);
@@ -47,7 +51,8 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], batches: &[Batch], fnpos: &VArr<(u32, u32)
     let hdr = a(HDR + libs.0.len(), HDR);
     let ni = imp_names.len();
     // The stubs, then the panic routine; the pointers, then its state.
-    let (code_n, ptrs) = (ni * 12 + pan.as_ref().map_or(8, |p| p.size(TELL)), ni * 8 + pan.is_some() as usize * 8);
+    let around = ni * 12 + pan.as_ref().map_or(8, |p| p.size(TELL)).next_multiple_of(16);
+    let (code_n, ptrs) = (around + uw.map_or(0, |n| (AROUND + n).next_multiple_of(16)), ni * 8 + pan.is_some() as usize * 8 + uw.is_some() as usize * 8);
     let Place { batches, bases, ipos, extra: stubs, cstart, at, text, dat, dend, vend, mut oaddr } = place(g, o, &fnobjs, fnpos, Shape { hdr, stub: 12, extra: if c.text == 0 { code_n } else { code_n + c.align + c.text }, dhead: a(ptrs, c.align) + c.data, page: PAGE });
     if c.align > PAGE { fail(0, "unsupported: section of a C library with an alignment of more than a page"); }
     (c.tb, c.db) = (a(stubs + code_n, c.align), text + a(ptrs, c.align));
@@ -80,6 +85,8 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], batches: &[Batch], fnpos: &VArr<(u32, u32)
             slots.push((oaddr[i] as usize + o as usize, bind(c.1, add as i64))); continue;
         }
         slots.push((oaddr[i] as usize + o as usize, oaddr[t as usize] + add as u64)); } }
+    let (around, pers, starts_at) = (stubs + around, got + ni * 8 + pan.is_some() as usize * 8, |i: usize| code(RINST | g.uws[i].load(Relaxed)));
+    if uw.is_some() { slots.push((pers, starts_at(2) as u64)); }
     slots.sort_unstable();
     let mut starts = vec![0xffffu16; npages];
     for i in 0..slots.len() { let p = (slots[i].0 - text) / PAGE; if starts[p] == 0xffff { starts[p] = (slots[i].0 % PAGE) as u16; } if i + 1 < slots.len() && (slots[i + 1].0 - text) / PAGE == p { slots[i].1 |= ((slots[i + 1].0 - slots[i].0) as u64 / 4) << 51; } }
@@ -106,11 +113,13 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], batches: &[Batch], fnpos: &VArr<(u32, u32)
     let mut h = W(vec![]);
     let nlibs = natives.len() as u32;
     for v in [0xFEEDFACF, 0x0100000C, 0, 2, 11 + nlibs, 0, 0x00200085, 0] { h.u32(v); }
-    let main = code(*g.main);
+    let main = if uw.is_some() { around } else { code(*g.main) };
     h.seg("__PAGEZERO", 0, BASE, 0, 0, 0, 0);
-    h.seg("__TEXT", BASE, text as u64, 0, text as u64, 5, 2);
-    h.sect("__text", "__TEXT", BASE + hdr as u64, (cstart - hdr) as u64, hdr as u32, 2, 0x80000400);
+    h.seg("__TEXT", BASE, text as u64, 0, text as u64, 5, 2 + uw.is_some() as u32);
+    // Sections may not overlap: with tables this one ends in front of them, though code of C libraries comes behind.
+    h.sect("__text", "__TEXT", BASE + hdr as u64, (if uw.is_some() { around + AROUND } else { cstart } - hdr) as u64, hdr as u32, 2, 0x80000400);
     h.sect("__const", "__TEXT", BASE + cstart as u64, (at - cstart) as u64, cstart as u32, 0, 0);
+    if let Some(n) = uw { h.sect("__unwind_info", "__TEXT", BASE + (around + AROUND) as u64, n as u64, (around + AROUND) as u32, 2, 0); }
     h.seg("__DATA", BASE + text as u64, (vend - text) as u64, text as u64, (dend - text) as u64, 3, 1);
     h.sect("__data", "__DATA", BASE + text as u64, (dat - text) as u64, text as u32, 3, 0);
     h.seg("__LINKEDIT", BASE + vend as u64, a(total - le, PAGE) as u64, le as u64, (total - le) as u64, 1, 0);
@@ -145,13 +154,31 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], batches: &[Batch], fnpos: &VArr<(u32, u32)
             let pc = at + w.len() * 4; w.extend([adr(pc, write, 4), 0xf9400084 | ((write as u32 & 4095) / 8) << 10, adr(pc + 8, state, 5), 0x910000a5 | ((state as u32 & 4095) + asks) << 10]);
             let bl = |w: &mut Vec<u32>, to: usize| { let d = to as i64 - (at + w.len() * 4) as i64; w.push(0x94000000 | (d / 4) as u32 & 0x3ffffff); };
             bl(&mut w, code(p.report));
-            if asks == 0 { w.extend([0x35000060, 0x52800ca0]); bl(&mut w, stubs + exit * 12); } else { w.extend([0x35000080, 0xf9407bfe, 0x910443ff, 0xd65f03c0]); }
+            if asks == 0 && uw.is_some() {
+                // As if the check had called it: the registers of the caller again, and no panic is being written.
+                w.push(0x350000e0); let pc = at + w.len() * 4; w.extend([adr(pc, state, 8), 0x91000108 | (state as u32 & 4095) << 10, 0x3900011f, 0xf9407bfe, 0x910443ff]);
+                let d = starts_at(0) as i64 - (at + w.len() * 4) as i64; w.push(0x14000000 | (d / 4) as u32 & 0x3ffffff);
+            } else if asks == 0 { w.extend([0x35000060, 0x52800ca0]); bl(&mut w, stubs + exit * 12); } else { w.extend([0x35000080, 0xf9407bfe, 0x910443ff, 0xd65f03c0]); }
             bl(&mut w, stubs + p.abort * 12);
             debug_assert!(w.len() * 4 <= TELL / 2);
             for (i, x) in w.iter().enumerate() { put(at + i * 4, &x.to_le_bytes()); }
         }
-    } else {
+    } else if uw.is_some() { put(panic, &(0x14000000 | ((starts_at(0) as i64 - panic as i64) / 4) as u32 & 0x3ffffff).to_le_bytes()); }
+    else {
     put(panic, &0x52800ca0u32.to_le_bytes()); put(panic + 4, &(0x94000000 | (d / 4) as u32 & 0x3ffffff).to_le_bytes());
+    }
+    if uw.is_some() {
+        let bl = |at: usize, to: usize| 0x94000000 | ((to as i64 - at as i64) / 4) as u32 & 0x3ffffff;
+        // stp x29,x30,[sp,#-16]!; mov x29,sp; bl main; 1: ldp x29,x30,[sp],#16; ret. Pad: bl __unwind_main; mov w0,#101; b 1b
+        let start = [0xa9bf7bfd, 0x910003fd, bl(around + 8, code(*g.main)), 0xa8c17bfd, 0xd65f03c0, bl(around + 20, starts_at(1)), 0x52800ca0, 0x17fffffc];
+        // The frame of glue; mov x19,x1; mov x20,x2; mov x8,x0; mov x0,x1; blr x8; mov w0,#0; 1: ldp x29,x30,[sp,#16]; ldp x20,x19,[sp],#32; ret. Pad: mov x1,x0; mov x0,x19; blr x20; mov w0,#1; b 1b
+        let attempt = [0xa9be4ff4, 0xa9017bfd, 0x910043fd, 0xaa0103f3, 0xaa0203f4, 0xaa0003e8, 0xaa0103e0, 0xd63f0100u32, 0x52800000, 0xa9417bfd, 0xa8c24ff4, 0xd65f03c0, 0xaa0003e1, 0xaa1303e0, 0xd63f0280, 0x52800020, 0x17fffff9];
+        for (i, w) in start.iter().chain(&attempt).enumerate() { put(around + i * 4, &w.to_le_bytes()); }
+        let at = around as u32;
+        let c = Compact::new(cgs, batches, bases, &[(stubs as u32, 0, vec![]), (at, 0x0400_0000, vec![kind::TRY, 20]), (at + 32, 0x0400_0001, vec![kind::TRY, 48]), (at + AROUND as u32, 0, vec![])], text as u32);
+        let b = c.bytes(around + AROUND, pers as u32, &code);
+        if b.len() > uw.unwrap() { fail(0, "internal: tables for the unwinder"); }
+        put(around + AROUND, &b);
     }
     for i in 0..nobj { if oaddr[i] != 0 && oaddr[i] < dend as u64 { put(oaddr[i] as usize, &ob(i).bytes); } }
     c.put(img.0, &own, &|i| (stubs + i * 12) as i64, &|i| (got + i * 8) as i64);
@@ -175,7 +202,7 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], batches: &[Batch], fnpos: &VArr<(u32, u32)
                     0 => { let t = code(r.target); *p |= ((t as i64 - pc as i64) / 4) as u32 & 0x3ffffff; }
                     3 => { let t = code(r.target & 0x3fff_ffff) as u64; *p |= adr(pc, t, 0); *p.add(1) |= (t as u32 & 4095) << 10; }
                     1 => { let t = oaddr[(r.target & 0x3fff_ffff) as usize]; *p |= adr(pc, t, 0); *p.add(1) |= (t as u32 & 4095) << 10; }
-                    _ => *p |= (((if r.target == RPANIC { panic } else { panic + TELL / 2 }) as i64 - pc as i64) / 4) as u32 & 0x3ffffff,
+                    _ => *p |= (((match r.target - RPANIC { 0 => panic, 1 => panic + TELL / 2, _ => around + 32 }) as i64 - pc as i64) / 4) as u32 & 0x3ffffff,
                 }
             }
         }

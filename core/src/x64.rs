@@ -395,6 +395,8 @@ impl Emit for Cg<X64> {
     }
     fn jump_end(&mut self) { self.e(0xe9, 5); self.rets.push(self.code.n as u32 - 4); }
     fn jump_cold(&mut self) { self.trap(); self.site(Site { at: 0, i: self.cur, x: self.opnds.0, y: self.opnds.1 }); }
+    fn word(&self) -> u32 { NONE }
+    fn glue_word(_: u32) -> u32 { NONE }
     fn up(&self) -> Option<u32> { Some(if self.over() { 0 } else { self.adj() + self.saved.count_ones() * 8 }) }
     fn trap(&mut self) -> u32 { let at = self.code.n as u32; self.relocs.push(Reloc { at: at + 1, target: RPANIC }); self.e(0xe8, 5); at }
     fn patch(&mut self, at: usize, to: u32) { unsafe { (self.code.p.add(at) as *mut i32).write_unaligned(to as i32 - at as i32 - 4); } }

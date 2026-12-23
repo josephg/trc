@@ -239,15 +239,22 @@ unsafe fn rt_say(o: *mut u64, p: *const u8, n: u64, x: u64, y: u64, ty: u8) {
     let mut l = rt_next(&mut p);
     while l != 0 { let c = *p; if c < 3 { rt_value(o, if c == 1 { x } else { y }, ty); } else { rt_text(o, p, 1); } p = at!(p, 1, *const u8); l = l.wrapping_sub(1); }
 }
+/// The end of a message.
+unsafe fn rt_note(o: *mut u64, texts: *const u8, state: *mut u8) {
+    let said = at!(state, 1, *mut u8);
+    if *said == 0 { rt_say(o, texts, 24, 0, 0, 0); *said = 1; } else { let nl = 10u8; rt_text(o, &nl, 1); }
+    rt_flush(o);
+}
 /// Called for the code that ends at `pc`, where the stack pointer was `sp` and the registers were what is at `regs`; `t`: the table. Prints what it has to say, unless
 /// `state` is odd: then that code has called `panic::locate`, whose argument `out` is in the first register, and the place of its caller goes to `out`, or if
-/// that is null the beginning of a message is printed. Gives 1 if there was a panic before.
+/// that is null the beginning of a message is printed; what goes on without a record then has written the rest. Gives 1 if there is a panic already.
+/// `state`: a byte each for whether a panic is being written and whether the note has been, which comes once.
 unsafe fn rt_report(regs: *const u64, pc: u64, sp: u64, t: *const u8, write: u64, state: u64) -> u32 {
     let base = t as usize as u64;
     let head = t as *const u32;
     let arm = *at!(t, 12, *const u32) == 0;
     let asks = state & 1 != 0;
-    let state = (state & !1) as usize as *mut u32;
+    let state = (state & !1) as usize as *mut u8;
     let out = *at!(regs, if arm { 0 } else { 56 }, *const u64);
     let texts = at!(t, *at!(t, 4, *const u32), *const u8);
     let (mut at, mut st, mut fp) = (pc, sp, *at!(regs, 232, *const u64));
@@ -257,6 +264,9 @@ unsafe fn rt_report(regs: *const u64, pc: u64, sp: u64, t: *const u8, write: u64
     // The place of the last fn that tells that of its caller, if it is known.
     let (mut dfile, mut dline, mut dcol) = (0u32, 0u64, 0u64);
     let mut lost = false;
+    let mut buf = [0u64; 66];
+    let o = &mut buf as *mut [u64; 66] as *mut u64;
+    *at!(o, 8, *mut u64) = write;
     loop {
         // The last part that begins more than `d` before the table.
         let d = base.wrapping_sub(at);
@@ -284,7 +294,7 @@ unsafe fn rt_report(regs: *const u64, pc: u64, sp: u64, t: *const u8, write: u64
                 else if k >= 12 && k <= 17 { if k > 15 { r = at!(r, 1, *const u8); } rt_operand(&mut r, 0 as *const u64, 0); rt_operand(&mut r, 0 as *const u64, 0); }
                 else if k == 18 || k == 19 { let n = rt_next(&mut r); r = at!(r, n, *const u8); }
             }
-            if !found { if what == t && !asks { return 0; } lost = true; break; }
+            if !found { if what == t && !asks { if *state != 0 { rt_note(o, texts, state); } return 0; } lost = true; break; }
         }
         if flags & 1 == 0 { break; }
         if flags & 4 == 0 { dfile = flags >> 4; dline = nline; dcol = ncol; }
@@ -303,9 +313,6 @@ unsafe fn rt_report(regs: *const u64, pc: u64, sp: u64, t: *const u8, write: u64
         *p = name as usize as u64; *at!(p, 8, *mut u64) = nn; *at!(p, 16, *mut u64) = line | col << 32;
         return 0;
     }
-    let mut buf = [0u64; 66];
-    let o = &mut buf as *mut [u64; 66] as *mut u64;
-    *at!(o, 8, *mut u64) = write;
     let again = *state != 0;
     *state = 1;
     let (colon, nl) = (58u8, 10u8);
@@ -322,7 +329,6 @@ unsafe fn rt_report(regs: *const u64, pc: u64, sp: u64, t: *const u8, write: u64
             rt_say(o, texts, kind as u64, x, y, if ty == 0 { 14 } else { ty });
         }
     }
-    if again { rt_say(o, texts, 25, 0, 0, 0); } else if !asks { rt_say(o, texts, 24, 0, 0, 0); }
-    rt_flush(o);
+    if again { rt_say(o, texts, 25, 0, 0, 0); rt_flush(o); } else if !asks { rt_note(o, texts, state); } else { rt_flush(o); }
     again as u32
 }
