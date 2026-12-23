@@ -4903,13 +4903,13 @@ impl<'g> Fx<'g> {
             if off(r) { fail(self.p, "unsupported: `#![cfg]` here"); }
             self.p = q; return end;
         }
-        let (q, r) = crate::collect::attrs(g, self.p);
+        let (q, r) = crate::collect::stmt_attrs(g, self.p);
         if q >= end { fail(q - 1, "expected a statement after this attribute"); }
         if off(r) { self.p = g.skip_stmt(q, end); return end; }
         self.p = q;
         let e = g.skip_stmt(q, end);
         let mut z = e;
-        while z < end && g.tok(z) == k::HASH { let (q, r) = crate::collect::attrs(g, z); if !off(r) { return end; } z = g.skip_stmt(q, end); }
+        while z < end && g.tok(z) == k::HASH { let (q, r) = crate::collect::stmt_attrs(g, z); if !off(r) { return end; } z = g.skip_stmt(q, end); }
         if z >= end { e } else { end }
     }
     /// Force side effects of a pending bool.
