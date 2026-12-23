@@ -131,7 +131,9 @@ impl G {
     pub fn again(&self, i: u32, depth: u32) -> u32 {
         if let Some(j) = self.again_of(i) { return j; }
         let x = self.insts[i as usize];
-        let own = if x.depth & GALLOC != 0 && self.galloc.load(Relaxed) != 0 { Some(self.instance(self.to_galloc(x.f), t::UNIT, depth)) } else { None };
+        let f = if x.depth & GALLOC != 0 && self.galloc.load(Relaxed) != 0 { self.to_galloc(x.f) } else { x.f };
+        // What the real alloc declares stays itself, but has another body now.
+        let own = if f != x.f { Some(self.instance(f, t::UNIT, depth)) } else { None };
         let mut l = self.old.again.lock().unwrap();
         if let Some(j) = l.0.get(&i) { return *j; }
         let j = own.unwrap_or_else(|| self.push_inst(x.f, x.args, depth));
