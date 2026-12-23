@@ -2796,13 +2796,16 @@ impl<'g> Fx<'g> {
         let ret = if fun.np != 0 || fun.opaques != 0 { self.inst(fun.ret, gv) } else { fun.ret };
         let ns = std::mem::replace(&mut self.nostruct, false);
         self.p += 1;
-        let mut obliged = false;
+        // What the trait asks may tell the types of parameters, which arguments are then coerced to.
+        let mut obliged = skip < fun.nparams && fun.tr != 0 && fun.of_trait().is_some_and(|t| (1..g.traits[t as usize].np).any(|i| self.is_var(self.ltl[(gv + i) as usize]))) && !(fun.nb != 0 && self.has_clo());
+        if obliged { self.oblige_call(f, gv); }
         for i in skip..fun.nparams {
             if self.t() == k::HASH { self.elem(); }
             if fun.nb != 0 && self.has_clo() { self.clo_args(f, i, gv); obliged = true; break; }
             if self.t() == k::RP { self.err(format!("this function takes {} arguments", fun.nparams)); }
             let mut pt = self.g.tylist[(fun.params + i) as usize];
             if fun.np != 0 { pt = self.inst(pt, gv); }
+            if obliged && !self.pending.is_empty() { self.poll(false); }
             self.arg(pt, if fun.np != 0 { (ret, want) } else { (NONE, NONE) });
             if !self.eat(k::COMMA) && self.t() != k::RP { self.err("expected `,` or `)`"); }
         }
