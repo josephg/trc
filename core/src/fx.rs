@@ -2847,7 +2847,7 @@ impl<'g> Fx<'g> {
             if !((o == op::AND || o == op::OR || o == op::XOR) && self.sh(l.ty()) == t::BOOL) { self.need_num(l.ty(), o <= op::SUB); }
         }
         if !matches!(l.v(), S(_)) && self.wide(l.ty()) { return self.warith(o, l, r); }
-        let (a, b) = (self.s(l), if (o == op::SHL || o == op::SHR) && self.wide(r.ty()) { self.wamount(r) } else { self.s(r) });
+        let (a, b) = (self.s(l), if (o == op::SHL || o == op::SHR) && self.wide(r.ty()) { self.wamount(r, if o == op::SHL { crate::places::pn::SHL } else { crate::places::pn::SHR }) } else { self.s(r) });
         if o == op::SHL || o == op::SHR {
             // Shift amounts have their own type: range-check here unless constant.
             if let (Some(x), Some(y)) = (self.b.cval(a), self.b.cval(b)) { let kd = self.kind(l.ty()); if kd != 0 { if let Some(v) = fold(o, x, y, kd) { return E::new(l.ty(), S(self.imm(v))); } } }
