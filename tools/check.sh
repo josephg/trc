@@ -29,7 +29,7 @@ for f in "${all[@]}" "${big[@]}" "${bad[@]}" "${cuts[@]}"; do [ -s $f ] || { ech
 # Every directory of tests must be in a list above or be named here, as what has a line of its own below (tests/upstream: tools/upstream.py).
 own=" $(echo spec_{files,privacy,cfg}{,_err} spec_{closures,drop,macros,traits}_err) crates crates_err procmac cargo harness unwind upstream "
 for d in tests/*/; do d=${d%/}; [[ $own = *" ${d#tests/} "* ]] || printf '%s\n' "${all[@]}" "${bad[@]}" | grep -q "^$d/" || { echo "$d is run by nobody"; touch $T/bad; }; done
-need rejects 2564 "${bad[@]}"; need tests 1031 "${here[@]}"; need wasm 1015 "${wasm[@]}"; need cuts 667 "${cuts[@]}"
+need rejects 2564 "${bad[@]}"; need tests 1032 "${here[@]}"; need wasm 1016 "${wasm[@]}"; need cuts 668 "${cuts[@]}"
 # One after the other, each on several cores: at most $JOBS programs at once, none with more than 20 s of CPU time (HANDOVER, "Keeping the machine alive").
 export JOBS=${JOBS:-4}; ulimit -t 20
 tests/target.sh $D $host "${here[@]}" || touch $T/bad
@@ -48,7 +48,7 @@ tools/routines.sh $D --check || touch $T/bad
 for f in tests/run_{traits,surface,closures}/*.rs; do for l in 0 4000000000; do $D "$f" -o $T/l$l -Z crowd-items=$l -Z crowd-impls=$l || touch $T/bad; done; cmp $T/l0 $T/l4000000000 || touch $T/bad; done
 NO_ORACLE=1 tests/reject.sh "$D -Z crowd-items=0 -Z crowd-impls=0" tests/reject/crowd_*.rs > $T/r; ! grep -v '^ok' $T/r || touch $T/bad
 # The same bytes with the code of the library that is in its image and without.
-for f in "--target $host" "--target $host -O" "--target wasm32-wasip1 -O" "--target aarch64-apple-darwin -O -C panic=unwind" "--target $host --test" "--target $host --no-panic-messages" "--target $host -C overflow-checks=off" "--target wasm32-wasip1" "--target aarch64-apple-darwin -C panic=unwind"; do echo "precompiled, $f: $(tools/precompiled.py -j $JOBS $D "${all[@]}" -- $f > $T/s || { head -12 $T/s; touch $T/bad; }; tail -1 $T/s)"; done
+for f in "--target $host" "--target $host -O" "--target wasm32-wasip1 -O" "--target aarch64-apple-darwin -O -C panic=unwind" "--target x86_64-unknown-linux-gnu -O -C panic=unwind" "--target $host --test" "--target $host --no-panic-messages" "--target $host -C overflow-checks=off" "--target wasm32-wasip1" "--target aarch64-apple-darwin -C panic=unwind"; do echo "precompiled, $f: $(tools/precompiled.py -j $JOBS $D "${all[@]}" -- $f > $T/s || { head -12 $T/s; touch $T/bad; }; tail -1 $T/s)"; done
 # Programs of several crates; every test once more as a library with a program on top; damaged libraries.
 for t in $host wasm32-wasip1; do
   python3 tests/crates.py tests/crates -j $JOBS --target $t $D > $T/s && python3 tests/crates.py tests/crates_err -j $JOBS --target $t $D >> $T/s && if [ $t = $host ]; then python3 tools/split.py $D -j $JOBS "${here[@]}" tests/spec_{cfg,privacy}/*.rs tests/spec_files/*/; else python3 tools/split.py $D --target $t -j $JOBS "${wasm[@]}"; fi >> $T/s || touch $T/bad; tail -5 $T/s | cut -c1-400; done
