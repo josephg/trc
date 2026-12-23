@@ -70,7 +70,7 @@ impl Fx<'_> {
     fn nd1(&self, t: Ty) -> bool {
         let t = self.sh(t);
         if mods(t) != 0 || t < t::NPRIM { return false; }
-        if t & LOCAL == 0 && !self.g.hasc(t) { return match self.g.nd(t) { 0 => false, 1 => !self.is_param(t) || self.builtin(COPY, t) != 2, _ => true }; }
+        if t & LOCAL == 0 && !self.g.hasc(t) { return match self.g.nd(t) { 0 => false, 1 => self.builtin(COPY, t) != 2, _ => true }; }
         let any = |s: u32, n: u32| (0..n).any(|i| self.nd(self.telem(t, s, i)));
         match self.lk(t) {
             Lt::Var => true, Lt::Opq(..) => self.builtin(COPY, t) != 2,

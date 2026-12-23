@@ -1100,7 +1100,10 @@ impl<'g> Fx<'g> {
         self.enter_wf(a.b0, a.nb, None, a.tok);
         self.spec = true; self.fuel = FUEL;
         let t = self.nz(a.args);
-        self.is_for(b, t)
+        self.rlx = a.rlx;
+        let r = self.is_for(b, t);
+        self.rlx = 0;
+        r
     }
     /// What `min_specialization` asks of impl `a`, which specializes one or is for a trait that others may specialize on: whether it applies must not
     /// depend on lifetimes, which are not known when one is chosen. See rustc's `impl_wf_check/min_specialization.rs`.
@@ -1499,6 +1502,20 @@ impl<'g> Fx<'g> {
         self.proofs.pop();
     }
     fn plainly(&self, tr: u32, a: Ty) -> bool { (a | tr >> 7) & LOCAL == 0 && !self.g.hasj(a) && if self.g.hasp(a) { self.env.iter().any(|b| (b.tr, b.args) == (tr, a)) && !(self.g.has_dyn() && self.g.traits[tr as usize].nt != 0) } else { self.g.plain(a) && self.g.holds(tr, a, 0) && !(self.g.has_dyn() && self.dyn_self(tr, a)) } }
+    /// The right operand of an operator of trait `tr`: with one impl for the left one, `a`, it is coerced to what that takes, as in `String + &String`.
+    #[cold]
+    #[inline(never)]
+    fn right(&mut self, tr: u32, a: Ty, r: E) -> E {
+        let t = self.sh(r.ty());
+        let (k, i) = if mods(t) == 0 { return r } else { self.der(t) };
+        if k != MUTREF && (k != REF || { let i = self.sh(i); i < t::NPRIM || i & LOCAL != 0 && mods(i) == 0 && self.is_var(i) }) { return r; }
+        let gv = self.ltl.len() as u32;
+        let x = self.newvar(false); self.ltl.extend([a, x]);
+        let args = self.trref(tr, gv);
+        let t = match self.select(tr, args, 0) { Pick::Impl(i, gv) => self.inst(self.g.timpls[i as usize].args, gv), Pick::Env(i) => self.env[i].args, _ => return r };
+        if !self.unify(t, args) || self.is_var(x) { return r; }
+        self.coerce(r, x).typed(x)
+    }
     fn oblige(&mut self, tr: u32, args: Ty, tk: u32) { let args = self.sh(args); if !self.plainly(tr, args) && !self.prove(tr, args, tk) { self.used = true; let watch = self.open_var(args); self.pending.push(Ob { tr, args, watch, tk }); } }
     /// The first unsolved variable in a type.
     fn open_var(&self, t: Ty) -> u32 {
@@ -1631,6 +1648,7 @@ impl<'g> Fx<'g> {
             let x = g.atys[it as usize];
             let (e, s) = (self.env.len(), self.seenp.len());
             if g.iitems[(im.items + t.nf + t.nc + it - t.t0) as usize] == 0 && g.skips(im, t.nf + t.nc + it - t.t0) { continue; }
+            if x.name == s::IMPL { let f = g.iitems[(im.items + g.fn_around(&t, &x) - t.f0) as usize]; if f != 0 { let f = &g.fns[di(f)]; self.assume_all(g.bounds.slice(f.b0 as usize, f.nb as usize)); } }
             let l = if x.np | x.nw != 0 || x.gt != 0 || x.sized || says { self.gat_impl(id, im, it) } else { g.trargs(im.tr, &im.args).to_vec() };
             for b in g.bounds.slice(x.b0 as usize, x.nb as usize) { self.prove_item(b.tr, g.subst(b.args, &l), im, it); }
             if x.np != 0 { self.nz(g.iitems[(im.items + t.nf + t.nc + it - t.t0) as usize] - 1); }
@@ -1721,7 +1739,7 @@ impl<'g> Fx<'g> {
         }
         if let Tk::Param(i) = self.g.tys[p as usize] {
             let s = (gv + i) as usize;
-            if self.unsized_(t) && self.mrlx.is_none_or(|r| i > 63 || r >> i & 1 == 0) { return 0; }
+            if (self.unsized_(t) || self.rlx != 0 && self.spec && mods(t) == 0 && matches!(self.g.tys[if t & LOCAL == 0 { t as usize } else { 0 }], Tk::Param(i) if i < 64 && self.rlx >> i & 1 != 0)) && self.mrlx.is_none_or(|r| i > 63 || r >> i & 1 == 0) { return 0; }
             if self.ltl[s] == NONE { self.ltl[s] = t; return 2; }
             return self.same(self.ltl[s], t);
         }
@@ -3369,7 +3387,7 @@ impl<'g> Fx<'g> {
                             if dk(it.def) != d::FN { continue; }
                             if *self.g.ready < 3 { crate::ceval::early_sig(self.g, di(it.def)); }
                             let f = &self.g.fns[di(it.def)];
-                            if !f.has_self || mods(self.g.tylist[f.params as usize]) != rm || odd && self.g.odd_self(f) || !self.applies(it.tr, x, env) { continue; }
+                            if !f.has_self || mods(self.g.tylist[f.params as usize]) != rm || odd && self.g.odd_self(f) || adj | rm == 0 && it.tr == self.lang(La::INTO_ITER) && self.by_ref_before(x, nt) || !self.applies(it.tr, x, env) { continue; }
                             if hit.is_some() { fail(nt, format!("multiple applicable items in scope: `{}`", self.g.name(name))); }
                             hit = Some((di(it.def), x));
                         }
@@ -3394,6 +3412,12 @@ impl<'g> Fx<'g> {
             e = E::new(self.mkslice(el), F(p, self.len_val(n)));
         }
         fail(nt, format!("no method named `{}` found for type `{}` in the current scope", self.g.name(name), self.tn(e0.ty())))
+    }
+    /// Does `.into_iter()` at `tk` not know that `x` is an iterator by value, as that came later: for arrays in 2021, for boxed slices in 2024?
+    #[cold]
+    fn by_ref_before(&self, x: Ty, tk: u32) -> bool {
+        let ed = self.g.edition_of(tk);
+        match self.lk_any(x) { Lt::Array(..) => ed < "2021", Lt::App(a, s, _) => a == self.lang(La::BOX) && ed < "2024" && { let t = self.telem(x, s, 0); mods(t) == 0 && matches!(self.lk_any(t), Lt::Slice(_)) }, _ => false }
     }
     /// The place `e` of type `c`, or if `adj` says so a reference to it.
     #[inline]

@@ -940,6 +940,8 @@ impl G {
         RINST | self.instance(f, s.iargs, depth)
     }
     #[inline]
+    /// The fn of trait `t` that has the `impl Trait` for which `x` stands.
+    pub fn fn_around(&self, t: &Trait, x: &AType) -> u32 { (t.f0..t.f0 + t.nf).filter(|f| self.fns[*f as usize].sig < x.tok).max_by_key(|f| self.fns[*f as usize].sig).unwrap() }
     /// Where in a box of type `t` the pointer is.
     pub fn box_ptr(&self, t: Ty) -> i32 { self.field_off(t, self.adts[self.lang[La::BOX as usize] as usize].fields) as i32 }
     /// Is struct `a` `#[fundamental]`, that is `Box<T>` or `Pin<T>`? It is as local as `T`.

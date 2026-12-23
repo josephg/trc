@@ -38,10 +38,12 @@ impl<'g> Fx<'g> {
         if let Some((l, r)) = self.lit_refs(tk, l, r) { return self.arith(tk, l, r, t0); }
         self.hzv(l.v(), t0);
         let r = if self.sh(r.ty()) == t::NEVER { let t = self.newvar(false); self.coerce(r, t).typed(t) } else { r };
+        let tr = self.lang(o[(tk - k::STAR) as usize]);
+        let r = self.right(tr, l.ty(), r);
         let base = self.args.len();
         self.push_val(l); self.push_val(r);
         let (a, b) = (self.sh(l.ty()), self.sh(r.ty()));
-        self.call_tr(self.lang(o[(tk - k::STAR) as usize]), 0, &[a, b], base, ND, NONE)
+        self.call_tr(tr, 0, &[a, b], base, ND, NONE)
     }
     /// Numbers of which one is behind a `&`: the operator is builtin (`enforce_builtin_binop_types`), which matters while the type of a literal is open.
     fn lit_refs(&mut self, tk: u32, l: E, r: E) -> Option<(E, E)> {
@@ -68,11 +70,13 @@ impl<'g> Fx<'g> {
             let tb = tk - k::MULEQ + k::STAR;
             if tb == k::SHL || tb == k::SHR || self.sh(r.ty()) & LOCAL != 0 || mods(self.sh(r.ty())) != 0 && self.sh(self.der(self.sh(r.ty())).1) & LOCAL != 0 { if let Some((l, r)) = self.lit_refs(tb, at, r) { let x = self.arith(tb, l, r, u32::MAX); self.assign(at, x); return Self::unit(); } }
         }
+        let tr = self.lang(o[(tk - k::MULEQ) as usize]);
+        let r = self.right(tr, pl.ty(), r);
         let base = self.args.len();
         let (a, b) = (self.sh(pl.ty()), self.sh(r.ty()));
         let ty = self.ptr_to(a, REF);
         self.push_arg(E::new(ty, v)); self.push_val(r);
-        self.call_tr(self.lang(o[(tk - k::MULEQ) as usize]), 0, &[a, b], base, ND, NONE);
+        self.call_tr(tr, 0, &[a, b], base, ND, NONE);
         Self::unit()
     }
     #[cold]

@@ -133,8 +133,8 @@ c=re.sub(r'^impl Display for','impl fmt::Display for',c,flags=re.M); c=fin(c)
 rt=nouse(rd('collections/retain.rs'))
 c='use crate::{alloc::{Layout, LayoutError}, fmt};\n'+c+'pub(crate) mod retain {\n'+ind('use crate::{cmp, hint, mem, ptr};\n'+rt)+'}\n'
 # --- borrow
-b=nouse(rd('borrow.rs')); b=b[:b.index("impl<'a> Add<&'a str>")]; b=fin(b); b=re.sub(r'unsafe impl[^\n]*DerefPure for[^\n]*\{\}\n','',b)
-b='''use crate::{cmp::Ordering, fmt, hash::{Hash, Hasher}, ops::Deref};
+b=nouse(rd('borrow.rs')); b=fin(b); b=re.sub(r'unsafe impl[^\n]*DerefPure for[^\n]*\{\}\n','',b)
+b='''use crate::{cmp::Ordering, fmt, hash::{Hash, Hasher}, ops::{Add, AddAssign, Deref}, string::String};
 use Cow::*;
 pub trait Borrow<Borrowed: ?Sized> { fn borrow(&self) -> &Borrowed; }
 pub trait BorrowMut<Borrowed: ?Sized>: Borrow<Borrowed> { fn borrow_mut(&mut self) -> &mut Borrowed; }
@@ -173,7 +173,14 @@ t+='''pub fn format(args: fmt::Arguments<'_>) -> String {
 # --- str
 e=nouse(rd('str.rs')); e='use crate::{borrow::{Borrow, BorrowMut, ToOwned}, boxed::Box, iter::FusedIterator, mem::{self, MaybeUninit}, ptr, slice::SliceIndex, slice_alloc::{Concat, Join}, str::{self, *, pattern::{DoubleEndedSearcher, Pattern, ReverseSearcher, Searcher, Utf8Pattern}}, string::String, unicode::conversions, vec::Vec};\n'+e; e=fin(e)
 e=sub(e,'.try_fold(n, usize::checked_add)','.fold(Some(n), |n, x| n?.checked_add(x))'); e=sub(e,'match iter.skip_while(|&c| c.is_case_ignorable()).next() {','let mut iter = iter;\n        match iter.find(|c| !c.is_case_ignorable()) {')
+# --- boxed
+h=nouse(rd('boxed/convert.rs')); h=h[:h.index("impl<T: ?Sized + 'static, A: Allocator> Box<T, A>")]
+h='use crate::{alloc::{Allocator, StaticAllocator}, borrow::Cow, boxed::Box, pin::Pin, vec::Vec};\n'+fin(h)
+n=nouse(rd('boxed/iter.rs')); n=re.sub(r'(unsafe )?impl<[^\n]*(!Iterator|TrustedLen|AsyncIterator) for[^\n]*\{\}\n','',n); n=item(n,'impl<S: ?Sized + AsyncIterator'); n=re.sub(r'    fn (advance_by|advance_back_by|next_chunk|next_chunk_back)\b.*?\n    \}\n','',n,flags=re.S); n=re.sub(r'(    fn is_empty\(&self\)[^}]*\}\n)','',n)
+n='use crate::{alloc::{Allocator, Global}, borrow::Cow, boxed::Box, fmt, iter::FusedIterator, slice, string::String, vec::{self, Vec}};\n'+fin(n)
 fix=lambda s: re.sub(r'unsafe (impl<[^{]*?\bDrop\b)',r'\1',s)
 out='// `Vec`, `Cow` and their like, from library/alloc of Rust (Copyright (c) The Rust Project Contributors, MIT or Apache-2.0). Changed where our core has less, and what is called often calls less: nothing is inlined.\n'
-out+=mod('collections',c,'pub ')+mod('borrow',b,'pub ')+mod('raw_vec',fix(r),'pub(crate) ')+mod('vec',fix(v),'pub ')+mod('slice_alloc',s,'pub(crate) ')+mod('string',fix(t),'pub ')+mod('str_alloc',e,'pub(crate) ')
+# A trait with bounds on more than `Self` makes the compiler look at the bounds of every item, see `well_formed`.
+s=sub(s,'trait SpecCloneIntoVec<T, A: Allocator> {\n    fn clone_into(&self, target: &mut Vec<T, A>);','trait SpecCloneIntoVec<T, A> {\n    fn clone_into(&self, target: &mut Vec<T, A>) where A: Allocator;')
+out+=mod('collections',c,'pub ')+mod('borrow',b,'pub ')+mod('raw_vec',fix(r),'pub(crate) ')+mod('vec',fix(v),'pub ')+mod('slice_alloc',s,'pub(crate) ')+mod('box_convert',h)+mod('box_iter',n,'pub(crate) ')+mod('string',fix(t),'pub ')+mod('str_alloc',e,'pub(crate) ')
 open(sys.argv[2] if len(sys.argv) > 2 else os.path.dirname(os.path.abspath(__file__)) + '/../core/src/lib/vec.rs', 'w').write(out)
