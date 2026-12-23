@@ -638,7 +638,7 @@ impl Emit for Cg<X64> {
         if f.is_some_and(|f| f.import & crate::attr::OWN == 0) { self.e(0x15ff, 2); } else { self.e(0xe8, 1); } // an imported fn: through its slot
         self.relocs.push(Reloc { at: self.code.n as u32, target }); self.e(0, 4);
         // C leaves the upper bits of small results open.
-        if let Some(f) = f { let k = if f.ret == t::NEVER { 0 } else { g.layout(f.ret).kind }; if k != 0 && k & 3 < 2 { self.ext(A, A, k); } }
+        if let Some(f) = f { let k = if f.ret == t::NEVER { 0 } else { g.layout(g.inner(f.ret)).kind }; if k != 0 && k & 3 < 2 { self.ext(A, A, k); } }
     }
     fn call_reg(&mut self, r: u32) { self.rr(0, 0xff, 2, r); }
     fn result(&mut self, b: &Ir, i: usize) {
@@ -675,8 +675,8 @@ impl Emit for Cg<X64> {
     fn fill(&mut self, g: &G, b: &Ir, i: usize) {
         let ins = b.insts[i];
         let e = ins.a as usize;
-        let (dp, doff, val, cnt) = (b.extra[e], b.extra[e + 1] as i32, b.extra[e + 2], g.flen(b.ltres, b.extra[e + 3]));
         let l = g.layout(res(g, b.ltres, ins.ty));
+        let (dp, doff, val, cnt) = (b.extra[e], b.extra[e + 1] as i32, b.extra[e + 2], g.flen(b.ltres, b.extra[e + 3], l.size));
         if l.size == 0 || cnt == 0 { self.drop1(b, dp); self.drop1(b, val); return; }
         if l.kind != 0 && ins.x == 0 {
             let bytes = (cnt as u64 * l.size as u64) as u32;

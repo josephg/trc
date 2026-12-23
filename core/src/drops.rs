@@ -83,7 +83,7 @@ impl Fx<'_> {
     fn nd1(&self, t: Ty) -> bool {
         let t = self.sh(t);
         if mods(t) != 0 || t < t::NPRIM { return false; }
-        if t & LOCAL == 0 && !self.g.hasc(t) { return match self.g.nd(t) { 0 => false, 1 => self.builtin(COPY, t) != 2, _ => true }; }
+        if t & LOCAL == 0 && !self.g.hasc(t) { return match self.g.nd(t) { 0 => false, 1 => !self.env.iter().any(|b| b.tr == COPY) || self.builtin(COPY, t) != 2 && self.nd_open(t), _ => true }; }
         let any = |s: u32, n: u32| (0..n).any(|i| self.nd(self.telem(t, s, i)));
         match self.lk(t) {
             Lt::Var => true, Lt::Opq(..) => self.builtin(COPY, t) != 2,
@@ -93,6 +93,11 @@ impl Fx<'_> {
             Lt::Link(_) if t & LOCAL == 0 && matches!(self.g.tys[t as usize], Tk::Closure(..)) => if self.pclos.is_empty() { self.g.needs_drop(t) } else { self.clo_of(t).caps.iter().any(|c| self.nd(*c)) },
             _ => false,
         }
+    }
+
+    /// Does a type that is not `Copy`, and needs drop only if a parameter does, have a part of which the bounds here do not say that it is `Copy`?
+    fn nd_open(&self, t: Ty) -> bool {
+        match self.g.tys[t as usize] { Tk::Array(e, _) => self.nd(e), Tk::Tuple(..) | Tk::Struct(_) | Tk::Enum(_) | Tk::App(..) => self.g.drop_fields(t).iter().any(|x| self.nd(x.2)), _ => true }
     }
 
     // ------------------------------------------------------------ paths
@@ -203,7 +208,8 @@ impl Fx<'_> {
     /// Emits the drop of the value at `p + off`. It counts as a call.
     pub(super) fn drop_at(&mut self, ty: Ty, p: Ref, off: u32, path: u32, x: u16) {
         if self.dead { return; }
-        let a = self.addr(p, off);
+        // `states` and `const_drops` want to see a place as it is, also if `safe`: it is read at once.
+        let a = if off == 0 { p } else { self.addr(p, off) };
         self.b.ncalls += 1; self.b.ndrops += 1;
         self.u(a);
         let r = self.raw(op::DROP, x, ty, a, path);
@@ -214,6 +220,7 @@ impl Fx<'_> {
     fn drop_due(&mut self, s: Sch) {
         if self.dead || s.own != Own::Env && !self.nd(s.ty) { return; }
         self.drop_at(s.ty, s.p, s.off, s.path, 0);
+        if s.own == Own::Env && !self.coro.own.is_empty() { self.lent_call(FEND); }
         if s.cond { self.ev(op::MOVEP, s.path, NONE); }
     }
     /// The end of a scope: drops what became due since the stack was `m` high.

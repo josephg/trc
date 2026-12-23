@@ -94,9 +94,9 @@ pub const CCALL: u32 = 1 << 30; pub const NARGS: u32 = CCALL - 1;
 pub const TUPLE: u32 = u32::MAX;
 /// `CALL`: the callee is generic, see `Body::gcalls`.
 pub const GENF: u32 = 1 << 29;
-/// `Body::params` in a generic body: value of parameter type, kept in memory local `p & !PARAMT`.
-pub const PARAMT: u32 = 1 << 31;
-/// `Body::params` after instantiation: how incoming register `i` reaches the local (top 2 bits).
+/// `Body::params`: a value that travels as the instance says, kept in memory local `p & !PARAMT`.
+pub const PARAMT: u32 = 3 << 30;
+/// `Body::params` after instantiation, or where it is known before: how incoming register `i` reaches the local (top 2 bits). The body before says `PARAMT` instead of `PM_PTR`.
 pub const PM_REG: u32 = 0; pub const PM_LO: u32 = 1; pub const PM_HI: u32 = 2; pub const PM_PTR: u32 = 3;
 #[derive(Clone, Copy)]
 pub struct LoopRange { pub start: u32, pub end: u32, pub calls: u32 }
@@ -257,7 +257,7 @@ impl<'a> Ir<'a> {
                 op::LABEL | op::JMP => format!(" L{}", x.a), op::BRT | op::BRF => format!(" {} L{}", r(x.a), x.b),
                 op::LOAD => format!(" [{} + {}]", r(x.a), x.b), op::STORE => format!(" [{} + {}] = {}", r(x.a), x.x, r(x.b)), op::PADD => format!(" {} + {}", r(x.a), x.b), op::ISVAR | op::DISC | op::SETVAR => format!(" {} v{}", r(x.a), x.b), op::FIELD => format!(" {} .{}", r(x.a), x.b), op::CAST => format!(" {} from {}", r(x.a), ty(x.b)), op::SET => format!(" l{} = {}", x.a, r(x.b)),
                 op::COPY => { let e = &self.extra[x.a as usize..]; format!(" [{} + {}] = [{} + {}]", r(e[0]), e[1], r(e[2]), e[3]) }
-                op::RET | op::RETG => format!(" {} {}", r(x.a), r(x.b)), _ if x.op <= op::GE || x.op == op::ELEM || x.op == op::CHKIDX || x.op == op::CHKLE => format!(" {} {}", r(x.a), r(x.b)), _ => format!(" {:x} {:x}", x.a, x.b) };
+                op::RET | op::RETG => format!(" {} {}", r(x.a), r(x.b)), _ if x.op <= op::GE || x.op == op::ELEM || (op::CHKIDX..=op::CHKNE).contains(&x.op) => format!(" {} {}", r(x.a), r(x.b)), _ => format!(" {:x} {:x}", x.a, x.b) };
             if x.x != 0 && x.op != op::STORE { s += &format!("   x{:x}", x.x); }
             s += "\n";
         }
@@ -294,9 +294,9 @@ impl<'a> Ir<'a> {
         for &t in self.ltres { own.ltres.push(if t & LOCAL != 0 { t } else if own_args(t) { targs } else { g.subst(t, args) }); }
         let b = Ir { ltres: &own.ltres, ..*self };
         for &p in self.params {
-            if p & PARAMT == 0 { own.params.push(p); continue; }
+            if p >> 30 != PM_PTR { own.params.push(p); continue; }
             let l = p & !PARAMT;
-            let t = res(g, b.ltres, b.locals[l as usize].ty);
+            let t = g.inner(res(g, b.ltres, b.locals[l as usize].ty));
             let y = g.layout(t);
             if mods(t) != 0 && g.is_fat(t) { own.params.extend([l | PM_LO << 30, l | PM_HI << 30]); } else if y.kind != 0 { own.params.push(l | PM_LO << 30); } else if !g.is_unit(t) { own.params.push(l | PM_PTR << 30); }
         }

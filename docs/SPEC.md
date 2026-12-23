@@ -252,7 +252,7 @@ first segment uses the type namespace.
 1. Value namespace only: local bindings, innermost scope first.
 2. The enclosing module's own items and explicit `use` imports (a clash between these is an error).
 3. The module's glob imports. Two globs supplying *different* items: error only if the name is used (E0659), also in a longer path. (Not checked yet in `use` and for macros.) The same item by several ways is no clash.
-4. The prelude. 5. Primitive types, and other crates. Lookup does **not** continue into the parent module.
+4. The prelude, unless the module or one around it has `#![no_implicit_prelude]`; then no trait of the prelude is in scope there either, and of the macros of the library only those that are built in, but in edition 2015 all. 5. Primitive types, and other crates. Lookup does **not** continue into the parent module.
 
 ### 4.4 `use`
 Paths in `use` resolve like other paths, including through other imports, so resolution is a fixpoint over the crate. An
@@ -285,9 +285,9 @@ Attributes stand before items, fields, variants, statements, expressions, arms, 
   `rustc_macro_transparency`: `opaque` and `semiopaque`, of a `macro`. `lint::..` with the feature `register_tool`: nothing;
 - `feature`: any name, except the few that change what a program means without any syntax of their own. What a feature allows and we lack is an error where it is used;
 - `crate_name`: what `module_path!` begins with;
-- `repr`: `C`, `Rust`, `packed`, `packed(N)`, `align(N)` up to 128 (a frame with more than 16 is aligned at entry; what is there is reached from the stack pointer, parameters on the stack from the frame pointer), `transparent` on structs, integer types on enums. `C` keeps structs in declaration order.
+- `repr`: `C`, `Rust`, `packed`, `packed(N)`, `align(N)` up to 128 (a frame with more than 16 is aligned at entry; what is there is reached from the stack pointer, parameters on the stack from the frame pointer), `transparent` on structs and enums (such a type is passed and returned as its only field with a size, in Rust fns and C fns; what else the docs of fn pointers promise to be compatible is too: `Box` and pointers, and `Option`, or an enum like it, around a reference, `Box`, `NonNull`, fn pointer or `NonZero`), integer types on enums. `C` keeps structs in declaration order.
   The tag of an enum has the integer type that `repr` names, with `C` at least the size of an `int`; fields follow the tag, with `C` all variants at one offset. Without either see 5. A reference to a field that may not be aligned is an error (E0793); `&raw const|mut place` is there for that.
-  "Unsupported": `simd`, larger alignment, `transparent` on enums; in signatures of C fns, by value: `packed`, `align`, and `transparent` around integers of less than 32 bits (arm64, on the stack: 64); addresses of statics and fns at an unaligned place of a constant;
+  "Unsupported": `simd`, larger alignment; in signatures of C fns, by value: `packed` and `align`; addresses of statics and fns at an unaligned place of a constant;
 - all others that rustc knows: "unsupported". Those accepted without effect cannot change what a program does, as we have nothing that shows it.
 Not checked: whether an attribute fits the kind of item (but for `repr`), its arguments if it does nothing, feature gates but for those in `mac::FEATS`.
 `impl(crate) trait T` (`impl_restriction`) and `final fn` in traits (`final_associated_functions`) are read, but nobody checks who implements the trait or overrides the fn.
@@ -425,6 +425,7 @@ Places: locals, statics, `*e`, `e.f`, `e[i]`, and temporaries holding any other 
   at least as long as rustc's; without `Drop` the difference is invisible, so function-long slots work.
 - `e.f` and `e[i]` dereference `e` automatically through any number of `&`/`&mut`, never raw pointers.
 - `e[i]`: base is an array or slice, `i: usize`, bounds-checked.
+- Lengths of arrays are any `usize`. A type of 2 GiB or more is an error (rustc allows more on 64 bits) unless its elements have no size.
 - `&e[a..b]`, `&mut e[a..b]`, also `a..`, `..b`, `..`, `a..=b`: the result is a slice reference. Range indexing must be
   directly under `&`/`&mut`, or be the receiver of a method call. `str` cannot be indexed or sliced.
 - A static of an `extern` block is the static of this program with that name for the linker (`no_mangle`, `export_name`, `link_name`), else one of a library that is there when the program starts; on wasm that is an error. Constants
@@ -576,6 +577,9 @@ Each has a name and can be switched alone.
 | `-O`, `-C opt-level=N` | `N` from 1 to 3, `s` or `z`: the whole set; 0: only what is on by default. The last one counts, as in rustc |
 | `-C opt=+NAME,-NAME,..` | on top of that, from left to right; `all` stands for every name |
 | `-C overflow-checks=on\|off` | `off`: `+`, `-`, `*` and unary `-` wrap, shifts take the amount modulo the width, also in the bodies of the library. On by default, **also with `-O`** (unlike rustc). `/`, `%` and indices always panic. The value of a constant is always checked |
+| `-C debug-assertions=on\|off` | `off`: `cfg(debug_assertions)` is not set, `debug_assert!`, `debug_assert_eq!` and `debug_assert_ne!` check the types of their operands and do not run them, and the checks for overflow go too, unless `-C overflow-checks=on` keeps them. On by default, also with `-O` (unlike rustc). The library's own assertions are not concerned |
+| `--test` | the program runs the `#[test]` fns and prints what rustc's does (docs/design/cargo-test.md): `#[ignore]`, `#[should_panic]`, `expected`, the usual arguments of libtest. Each test runs in a process of its own, one after the other; on wasm all in one, where `#[should_panic]` tests are ignored and the first that fails ends it. Unsupported: `#[bench]`, doc tests, JSON |
+| `-C panic=abort` | how it is anyhow. `-C panic=unwind` is an error: nothing unwinds |
 
 | Name | Without `-O` | What it does |
 |---|---|---|
@@ -618,6 +622,7 @@ A Mini compiler may accept these although rustc rejects them. Programs in the te
 - Borrow rules and what lifetimes mean (that they are declared, and there where they cannot be left out, is checked, see `life.rs`, but not in macros in place of a type), use after move, `Copy`-ness, use before
   initialisation, mutability.
 - Reachability of patterns.
+- That a constant or `const fn` calls a type parameter only through a bound with `const` or `[const]`: it is asked if there is any such bound in the heads around the body. The rest shows when the call is evaluated.
 - Literals out of range are rejected unless the program names the lint `overflowing_literals` anywhere;
   atomic orderings that make a call panic (`invalid_atomic_ordering`) likewise, if the ordering is written as the name of the variant, in the calls that rustc looks at;
   `&` to a cell in the final value of a const or static, if it is not a static's (E0492). What counts is the value: `&None` is fine, and so is a cell that was overwritten with `None`,
@@ -705,7 +710,7 @@ MethodCall  = "." IDENT ( "::" GenericArgs )? "(" Expr,* ")"
 - **`where` at an associated type**, with or without parameters: must hold of the impl, which may say it again but not ask for more, and wherever the type is named. An item `where Self: Sized`, type or fn,
   is only there for types with a size: impls for others leave it out, and there nobody can name it.
 - **Well-formed items.** Outside of bodies too, a type that applies a struct or names `<X as Tr>::A` needs what these ask for, and a bound `T: Tr<U>` needs what `Tr` asks for besides its supertraits
-  and besides bounds on its own associated types (both follow from the bound). As in rustc, nothing is asked of a bound with `for<'a>`, written or implied by `Fn(&T)`. An impl must prove the supertraits
+  and besides bounds on its own associated types and on theirs, `<Self::A as B>::C: D` (both follow from the bound). As in rustc, nothing is asked of a bound with `for<'a>`, written or implied by `Fn(&T)`. An impl must prove the supertraits
   of its supertraits too, and an associated type's `where` clauses that do not name its own parameters. Bounds of type aliases are ignored. Not checked: anything about lifetimes (E0195, E0276 for `'a: 'b`,
   "missing required bound" on associated types with lifetimes: they need the regions of the borrow checker), and the type in a bound `X: Sized`.
 - **Selection.** To prove `T: Tr<..>`: use matching where-clauses of the enclosing item (including supertraits of those
@@ -774,8 +779,8 @@ variant's fields for enums). References and raw pointers never drop.
   condition of an `if let` leaves (temporaries and bindings) drops before the `else` part begins.
 - **`let` in conditions.** `if`, `while` (edition 2024 only) and guards (all editions) take a chain `a && let P = e && b`, read from left to right; `||` cannot
   stand beside a `let`, and `e` ends at `&&` or `||`. If a part fails, what those before it left is dropped, last first, then what `else`, the next arm or the
-  end of the loop does follows. In an arm, what a `let` in the guard binds drops before what the pattern binds. Unsupported, with an error: such a guard
-  behind alternatives of which several may match a value.
+  end of the loop does follows. In an arm, what a `let` in the guard binds drops before what the pattern binds. Behind alternatives of which
+  several may match a value, guard and body are compiled once for each of them (`Again` in fx.rs), as the variables of the guard have one place.
 - An exit in the middle of an expression drops finished owned operands first, then temporaries.
 - By-value captures are fields of the closure: dropped in the order of first use, parts of one variable in field order. With
   `move`, a `Copy` field is copied and its owner stays outside. Moving out of a type with `Drop` captures all of it.
@@ -816,7 +821,7 @@ Rejected, though rustc accepts it: what Mini lacks anyway (items and `use` in fn
 a macro as an item whose definition arrives by import and that defines macros for the text after it.
 
 ### 11.7 `async`
-Design and reasons: docs/design/async.md. From edition 2018. `async { .. }`, `async move { .. }`, `async fn`, `e.await`. Not yet: async closures, `AsyncFn*`.
+Design and reasons: docs/design/async.md. From edition 2018. `async { .. }`, `async move { .. }`, `async fn`, `e.await`, `async |x| e`, `AsyncFn*`.
 - A block has a type of its own that implements `Future`, never `Unpin`, `Copy` or `Clone`. It captures as a closure does (11.4), by reference without `move`; the body runs from the first `poll` on. An `async fn` returns
   `impl Future<Output = T>` whose body owns all arguments, also those that it does not name.
 - In a trait an `async fn` is a fn `-> impl Future<Output = T>`: an impl may write it either way, or name another type that is such a future; the trait is then not dyn compatible, and generic code cannot know if the future is `Send`.
@@ -826,6 +831,9 @@ Design and reasons: docs/design/async.md. From edition 2018. `async { .. }`, `as
 - **Auto traits** (`Send`, `Sync`) hold if they hold for the captures and for all that is there at some `.await`: a variable from its initialisation to where it is moved out whole on all paths or its scope ends, and temporaries of the statement.
   A variable that a reference was made to counts to the end of its scope if the reference may still be used. It is meant to be what rustc says; for an `async fn` it is asked when all bodies are known, as for any `impl Trait`.
 - A future that holds itself is an error (E0733); behind a pointer (`Box::pin(f(n - 1)).await`) it is fine.
+- **Closures.** `async [move] |x| e` is a closure (11.4) whose result is a future that owns the arguments. Without `move` the future captures by itself what `e` uses, as a block would. With `move` the closure owns that and the future refers to it;
+  but if `e` moves something out, all goes into the future, and the closure is `FnOnce`. A closure whose future refers to it, or has a `&mut` of its, is `AsyncFn` or `AsyncFnMut`, but of the others only `FnOnce`: called by value, it lives on in the future, and is dropped after the body.
+  `AsyncFn(A) -> R`, `AsyncFnMut`, `AsyncFnOnce` hold for anything callable whose result is a `Future<Output = R>`. No `dyn` of them, no impls by hand. Accepted here and not by rustc: `F: AsyncFn()` used as `F: Fn()`, and a `Box<dyn Fn() -> Future>` as `AsyncFn`.
 - **Size.** Not guaranteed by Rust, and ours is not always rustc's. What only one `.await` needs shares its room with what only others need. A captured argument *is* the variable, where rustc makes a second one: `async fn f(x: [u8; 100])` that uses `x`
   after an `.await` has about 100 bytes here and 200 there. rustc also keeps drop flags that only matter when a call unwinds; we have no unwinding. So the asserts in upstream's async-fn-size-moved-locals (1026, 6157; ours 1025, 6151) and
   -uninit-locals (3, 3078; ours 2, 3074) fail; `tools/upstream.py` counts both as relevant and not passed, with the status `known-size`.

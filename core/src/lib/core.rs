@@ -69,6 +69,14 @@ pub mod ops {
     impl<A, F: ?Sized + Fn<A>> FnOnce<A> for &F { type Output = F::Output; extern "rust-call" fn call_once(self, args: A) -> F::Output { (*self).call(args) } }
     impl<A, F: ?Sized + FnMut<A>> FnMut<A> for &mut F { extern "rust-call" fn call_mut(&mut self, args: A) -> F::Output { (*self).call_mut(args) } }
     impl<A, F: ?Sized + FnMut<A>> FnOnce<A> for &mut F { type Output = F::Output; extern "rust-call" fn call_once(self, args: A) -> F::Output { (*self).call_mut(args) } }
+    // What `rustc` makes of a closure type is here what they say. A plain `Fn` bound of a closure that gives futures would do.
+    #[lang = "async_fn_once"] pub trait AsyncFnOnce<Args>: FnOnce<Args, Output: Future<Output = <Self as AsyncFnOnce<Args>>::Output>> { type Output; }
+    #[lang = "async_fn_mut"] pub trait AsyncFnMut<Args>: AsyncFnOnce<Args> + FnMut<Args> {}
+    #[lang = "async_fn"] pub trait AsyncFn<Args>: AsyncFnMut<Args> + Fn<Args> {}
+    impl<A, F: ?Sized + FnOnce<A, Output: Future>> AsyncFnOnce<A> for F { type Output = <<F as FnOnce<A>>::Output as Future>::Output; }
+    impl<A, F: ?Sized + FnMut<A, Output: Future>> AsyncFnMut<A> for F {}
+    impl<A, F: ?Sized + Fn<A, Output: Future>> AsyncFn<A> for F {}
+    use crate::future::Future;
     #[lang = "fn_ptr_trait"] pub trait FnPtr: Copy { fn addr(self) -> usize; }
     #[lang = "drop"] pub const trait Drop { fn drop(&mut self); }
     #[lang = "neg"] pub const trait Neg { type Output; fn neg(self) -> Self::Output; }
@@ -204,7 +212,7 @@ pub mod cmp {
     }
     impl<A: Ord> Ord for [A] { fn cmp(&self, o: &[A]) -> Ordering { let n = if self.len() < o.len() { self.len() } else { o.len() }; for i in 0..n { match self[i].cmp(&o[i]) { Equal => {} x => return x } } self.len().cmp(&o.len()) } }
     impl Ord for str { #[inline] fn cmp(&self, o: &str) -> Ordering { Ord::cmp(self.as_bytes(), o.as_bytes()) } }
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] pub struct Reverse<T>(pub T);
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] #[repr(transparent)] pub struct Reverse<T>(pub T);
     impl<T: PartialOrd> PartialOrd for Reverse<T> { fn partial_cmp(&self, o: &Self) -> Option<Ordering> { o.0.partial_cmp(&self.0) } }
     impl<T: Ord> Ord for Reverse<T> { fn cmp(&self, o: &Self) -> Ordering { o.0.cmp(&self.0) } }
 }
@@ -577,7 +585,7 @@ pub mod mem {
     #[inline] pub const fn replace<T>(dest: &mut T, src: T) -> T { unsafe { let p = dest as *mut T; let r = p.read(); p.write(src); r } }
     #[inline] pub const fn swap<T>(a: &mut T, b: &mut T) { unsafe { let (p, q) = (a as *mut T, b as *mut T); let x = p.read(); p.write(q.read()); q.write(x); } }
     /// Its value is not dropped with it.
-    #[lang = "manually_drop"] #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)] pub struct ManuallyDrop<T: ?Sized> { value: T }
+    #[lang = "manually_drop"] #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)] #[repr(transparent)] pub struct ManuallyDrop<T: ?Sized> { value: T }
     impl<T> ManuallyDrop<T> { #[inline] pub const fn new(value: T) -> ManuallyDrop<T> { ManuallyDrop { value } } #[inline] pub const fn into_inner(slot: ManuallyDrop<T>) -> T { slot.value }
         #[inline] pub unsafe fn take(slot: &mut ManuallyDrop<T>) -> T { (&slot.value as *const T).read() }
     }
@@ -1690,6 +1698,7 @@ pub mod process {
     impl ExitCode {
         pub const SUCCESS: ExitCode = ExitCode(0); pub const FAILURE: ExitCode = ExitCode(1);
         /// What is left to do after a `main` with a result.
+        pub(crate) fn code(self) -> i32 { self.0 as i32 }
         fn end<T: Termination>(x: T) { let c = x.report(); if c.0 != 0 { exit(c.0 as i32) } }
     }
     impl From<u8> for ExitCode { fn from(code: u8) -> Self { ExitCode(code) } }
@@ -1724,8 +1733,8 @@ pub mod stdio {
     mod sys { pub fn put(_: i32, _: &[u8]) -> bool { true } pub fn at_exit(_: extern "C" fn(*mut u8)) {} }
 
     /// Once there are threads, it needs a lock.
-    struct Stdout { n: usize, open: bool, buf: [u8; 1024] }
-    static mut OUT: Stdout = Stdout { n: 0, open: false, buf: [0; 1024] };
+    struct Stdout { n: usize, /* 2: nothing is kept back */ open: u8, buf: [u8; 1024] }
+    static mut OUT: Stdout = Stdout { n: 0, open: 0, buf: [0; 1024] };
     impl Stdout {
         fn flush(&mut self) -> bool { let n = self.n; self.n = 0; n == 0 || sys::put(1, &self.buf[..n]) }
         fn push(&mut self, s: &[u8]) -> bool {
@@ -1737,14 +1746,17 @@ pub mod stdio {
         }
         /// Up to the last line feed in `s` it is written.
         fn put(&mut self, s: &[u8]) -> bool {
-            if !self.open { self.open = true; sys::at_exit(end); }
+            if self.open != 1 { if self.open == 2 { return sys::put(1, s); } self.open = 1; sys::at_exit(end); }
             let mut i = s.len();
             while i > 0 && s[i - 1] != b'\n' { i -= 1; }
             if i == 0 { return (self.n == 0 || self.buf[self.n - 1] != b'\n' || self.flush()) && self.push(s); }
             if self.n == 0 { sys::put(1, &s[..i]) && self.push(&s[i..]) } else { self.push(&s[..i]) && self.flush() && self.push(&s[i..]) }
         }
     }
-    extern "C" fn end(_: *mut u8) { unsafe { (*&raw mut OUT).flush(); } }
+    extern "C" fn end(_: *mut u8) { flush(); }
+    pub(crate) fn at_once() { unsafe { (*&raw mut OUT).open = 2; } }
+    pub(crate) fn flush() { unsafe { (*&raw mut OUT).flush(); } }
+    pub(crate) fn raw(fd: i32, s: &[u8]) { sys::put(fd, s); }
     struct Out;
     struct Err;
     impl Write for Out { fn write_str(&mut self, s: &str) -> fmt::Result { unsafe { let o = &raw mut OUT; if (*o).put(s.as_bytes()) { Ok(()) } else { Result::Err(fmt::Error) } } } }
@@ -1760,7 +1772,7 @@ pub mod prelude {
         pub use crate::default::Default;
         pub use crate::marker::{Copy, Send, Sized, Sync, Unpin};
         pub use crate::clone::Clone;
-        pub use crate::ops::{Drop, Fn, FnMut, FnOnce};
+        pub use crate::ops::{AsyncFn, AsyncFnMut, AsyncFnOnce, Drop, Fn, FnMut, FnOnce};
         pub use crate::iter::{DoubleEndedIterator, ExactSizeIterator, Extend, IntoIterator, Iterator};
         pub use crate::option::Option::{self, None, Some};
         pub use crate::result::Result::{self, Err, Ok};

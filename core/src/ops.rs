@@ -184,13 +184,14 @@ impl<'g> Fx<'g> {
     fn stay(&mut self, e: E) -> E {
         let e = if let Var(_) = e.v() { self.rv(e) } else { e };
         let f = |s: &mut Self, r: Ref, ty: Ty| if rk(r) == TMP { let l = s.newlocal(ty, 0); s.set(l, r); mk(LOC, l) } else { r };
-        E::new(e.ty(), match e.v() { S(a) => S(f(self, a, e.ty())), F(a, n) => { let a = f(self, a, t::USIZE); F(a, f(self, n, t::USIZE)) } L(p, o) => L(f(self, p, t::USIZE), o), M(p, o) => M(f(self, p, t::USIZE), o), v => v })
+        E::new(e.ty(), match e.v() { S(a) => S(f(self, a, e.ty())), F(a, n) => { let w = if self.wide(e.ty()) { t::U64 } else { t::USIZE }; let a = f(self, a, w); F(a, f(self, n, w)) } L(p, o) => L(f(self, p, t::USIZE), o), M(p, o) => M(f(self, p, t::USIZE), o), v => v })
     }
     /// Compares two places or values, whatever they are.
     pub(super) fn cmp_places(&mut self, o: u8, mut l: E, mut r: E) -> E {
         loop {
             let (a, b) = (self.sh(l.ty()), self.sh(r.ty()));
             if mods(a) == 0 || mods(b) == 0 || self.der(a).0 > MUTREF || self.der(b).0 > MUTREF { break; }
+            if self.kctx && !self.g.in_core(self.module) && self.g.own(self.p) && self.g.syms.find("const_cmp").is_none() { self.err("`PartialEq` is not yet stable as a const trait"); }
             l = self.deref(l); r = self.deref(r);
         }
         let (a, b) = (self.sh(l.ty()), self.sh(r.ty()));
@@ -220,7 +221,7 @@ impl<'g> Fx<'g> {
         E::new(t::BOOL, S(x))
     }
     /// Does `t` implement the lang trait by an impl or a bound on it?
-    fn has_lang(&mut self, l: La, t: Ty) -> bool {
+    pub(super) fn has_lang(&mut self, l: La, t: Ty) -> bool {
         let tr = self.lang(l);
         if tr == 0 || mods(t) != 0 { return false; }
         if t == t::STR && l as u32 == La::INDEX as u32 { return true; }
@@ -242,6 +243,8 @@ impl<'g> Fx<'g> {
         let base = self.args.len();
         self.push_ref(e);
         let r = self.call_tr(self.lang(La::DEREF), 0, &[t], base, ND, NONE);
+        let u = self.ufld.0;
+        if u != 0 && (self.p > u || self.t() & 63 == k::LB) && (u..self.p).all(|q| matches!(self.g.tok(q) & 63, k::DOT | k::IDENT | k::INT | k::FLOAT | k::RP)) && self.adt_of(t) == Some(self.g.lang[La::MANUALLY as usize]) { let n = self.b.gcalls.len() as u32; self.ufld.1.push(n - 1); }
         Some(self.deref(r))
     }
     /// Has the box `t` the allocator that has no size?
@@ -352,6 +355,7 @@ impl<'g> Fx<'g> {
     pub(super) fn mutably(&mut self, i: usize) -> Ref {
         let x = self.b.insts[i];
         if x.a & GENF == 0 { return NOREF; }
+        if self.ufld.1.contains(&(x.a & !GENF)) { self.err("not automatically applying `DerefMut` on `ManuallyDrop` union field"); }
         let c = &mut self.b.gcalls[(x.a & !GENF) as usize];
         for (a, b) in [(La::INDEX, La::INDEX_MUT), (La::DEREF, La::DEREF_MUT)] {
             let (a, b) = (self.g.lang[a as usize], self.g.lang[b as usize]);
