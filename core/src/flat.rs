@@ -99,7 +99,7 @@ impl Flat {
                 op::CALL | op::CALLG => {
                     let x = i.b as usize; let na = (k.extra[x] & NARGS) as usize;
                     let gc = (i.a & GENF != 0).then(|| { let c = k.gcalls[(i.a & !GENF) as usize]; (c.0, f.ty(g, c.1)) });
-                    if k.extra[x] & CCALL == 0 && !unread && self.b.insts.len() < FULL {
+                    if k.extra[x] & (CCALL | SIMDC) == 0 && !unread && self.b.insts.len() < FULL {
                         let (c, t) = gc.unwrap_or((i.a, t::UNIT));
                         let two = n + 1 < k.insts.len() && k.insts[n + 1].op == op::RET2;
                         if let Some(r) = self.call(inl, f, i, c, t, told, depth) { self.map[f.m0 + n] = r.0; if two { self.map[f.m0 + n + 1] = r.1; skip = n + 1; } continue; }
