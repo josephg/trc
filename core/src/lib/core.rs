@@ -1250,6 +1250,7 @@ pub mod array {
     impl<T: Ord, const N: usize> Ord for [T; N] { #[inline] fn cmp(&self, o: &[T; N]) -> Ordering { let a: &[T] = self; a.cmp(o) } }
     impl<T: Debug, const N: usize> Debug for [T; N] { fn fmt(&self, f: &mut super::fmt::Formatter<'_>) -> super::fmt::Result { Debug::fmt(&self[..], f) } }
     #[derive(Debug, Copy, Clone)] pub struct TryFromSliceError(());
+    impl crate::fmt::Display for TryFromSliceError { fn fmt(&self, f: &mut crate::fmt::Formatter<'_>) -> crate::fmt::Result { f.pad("could not convert slice to array") } }
     impl From<super::convert::Infallible> for TryFromSliceError { fn from(x: super::convert::Infallible) -> TryFromSliceError { match x {} } }
     impl<T: Copy, const N: usize> TryFrom<&[T]> for [T; N] { type Error = TryFromSliceError; #[inline] fn try_from(slice: &[T]) -> Result<[T; N], TryFromSliceError> { if slice.len() == N { Ok(unsafe { *(slice.as_ptr() as *const [T; N]) }) } else { Err(TryFromSliceError(())) } } }
     impl<T: Copy, const N: usize> TryFrom<&mut [T]> for [T; N] { type Error = TryFromSliceError; #[inline] fn try_from(slice: &mut [T]) -> Result<[T; N], TryFromSliceError> { <Self>::try_from(&*slice) } }
@@ -1767,5 +1768,5 @@ pub mod ffi {
     #[cfg(target_pointer_width = "64")] pub type c_long = i64; #[cfg(target_pointer_width = "64")] pub type c_ulong = u64;
     #[cfg(target_pointer_width = "32")] pub type c_long = i32; #[cfg(target_pointer_width = "32")] pub type c_ulong = u32;
     pub type c_longlong = i64; pub type c_ulonglong = u64; pub type c_float = f32; pub type c_double = f64;
-    pub use crate::c_str_ as c_str; pub use self::c_str::CStr;
+    pub use crate::c_str_ as c_str; pub use self::c_str::{CStr, FromBytesUntilNulError, FromBytesWithNulError};
 }

@@ -117,6 +117,8 @@ impl<'g> Fx<'g> {
     }
     /// The value of a scalar that stays where it is.
     fn look(&mut self, e: E) -> E { let e = if self.incl { self.leaf(e) } else { e }; let e = self.pre0::<false>(e); let e = self.rv(e); if self.incl { if let S(a) = e.v() { self.peek_at(Some(a)); } } e }
+    /// `e`, of type `ty`, as a place whose address is known. What has no size in some instances stays a pair, which is an address already.
+    pub(super) fn at_place(&mut self, e: E, ty: Ty) -> E { if let F(..) = e.v() { return e.typed(ty); } match self.addr_of(e) { S(p) => E::new(ty, L(p, 0)), v => E::new(ty, v) } }
     /// A comparison with a left operand that is not builtin; the cursor is after the operator.
     #[cold]
     #[inline(never)]
@@ -127,7 +129,7 @@ impl<'g> Fx<'g> {
         let lt = self.sh(l.ty());
         let tag = self.cmp_tag(o, lt);
         let place = l;
-        let mut l = if tag { self.look(l) } else if mods(lt) != 0 { self.rv(l) } else { match self.addr_of(l) { S(p) => E::new(lt, L(p, 0)), v => E::new(lt, v) } };
+        let mut l = if tag { self.look(l) } else if mods(lt) != 0 { self.rv(l) } else { self.at_place(l, lt) };
         let t0 = self.pos();
         // What is on the right need not be the same type.
         let own = tag || mods(lt) != 0 || lt < t::NPRIM || self.adt_of(lt).is_none() && !self.is_param(lt) || { let a = self.tuple(&[lt, lt]); let tr = self.lang(if o <= op::NE { La::EQ } else { La::PARTIAL_ORD }); self.fuel = FUEL; self.may(tr, a, 1) };

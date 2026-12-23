@@ -309,7 +309,7 @@ impl Fx<'_> {
                         if uni && !self.uns && (short || !(self.p + 2..end).all(|q| matches!(self.g.tok(q) & 63, k::OR | k::COMMA) || self.g.tok(q) == kw(s::UNDERSCORE))) { self.risky(UREAD, self.p); }
                         let (fty, p, o) = self.fplace(ty, pl.0, pl.1, fields + i);
                         let fe = E::new(fty, self.part_v(ty, fty, p, o, pm));
-                        if short { let m = if self.g.tok(q) == kw(s::REF) { if self.g.tok(q + 1) == kw(s::MUT) { MUTREF } else { REF } } else if q != self.p { 0 } else { mode }; let n = self.bsym(self.p, nt >> 6); self.p += 1; self.bindname(n, fe, m); } else { self.p += 2; self.part_of(i); self.pattern(fe, mode, fl); }
+                        if short && (q != self.p || self.g.patsym.raw_get(nt >> 6) & 1 == 0) { if q != self.p { self.no_shadow(self.p, nt >> 6); } let m = if self.g.tok(q) == kw(s::REF) { if self.g.tok(q + 1) == kw(s::MUT) { MUTREF } else { REF } } else if q != self.p { 0 } else { mode }; let n = self.bsym(self.p, nt >> 6); self.p += 1; self.bindname(n, fe, m); } else { if !short { self.p += 2; } self.part_of(i); self.pattern(fe, mode, fl); } // `K { a }` where `a` may be a constant
                     }
                     cnt += 1;
                     if !self.eat(k::COMMA) && self.p != end { self.err("expected `,`"); }

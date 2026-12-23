@@ -24075,6 +24075,312 @@ unsafe impl<P: PinSafePointer> PinSafePointer for Pin<P> {
 
 }
 }
+pub mod error {
+use crate::any::TypeId;
+use crate::fmt::{self, Debug, Display, Formatter};
+pub trait Error: Debug + Display {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        None
+    }
+    fn type_id(&self, _: private::Internal) -> TypeId
+    where
+        Self: 'static,
+    {
+        TypeId::of::<Self>()
+    }
+    fn description(&self) -> &str {
+        "description() is deprecated; use Display"
+    }
+    fn cause(&self) -> Option<&dyn Error> {
+        self.source()
+    }
+    fn provide<'a>(&'a self, request: &mut Request<'a>) {}
+}
+mod private {
+    #[derive(Debug)]
+    pub struct Internal;
+}
+impl Error for ! {
+
+}
+pub fn error_type_id<E: ?Sized + Error + 'static>(err: &E) -> TypeId {
+    E::type_id(err, private::Internal)
+}
+impl dyn Error + 'static {
+#[inline]
+    pub fn is<T: Error + 'static>(&self) -> bool {
+        let t = TypeId::of::<T>();
+        let concrete = error_type_id::<Self>(self);
+        t == concrete
+    }
+#[inline]
+    pub fn downcast_ref<T: Error + 'static>(&self) -> Option<&T> {
+        if self.is::<T>() {
+            unsafe { Some(&*(self as *const dyn Error as *const T)) }
+        } else {
+            None
+        }
+    }
+#[inline]
+    pub fn downcast_mut<T: Error + 'static>(&mut self) -> Option<&mut T> {
+        if self.is::<T>() {
+            unsafe { Some(&mut *(self as *mut dyn Error as *mut T)) }
+        } else {
+            None
+        }
+    }
+}
+impl dyn Error + 'static + Send {
+#[inline]
+    pub fn is<T: Error + 'static>(&self) -> bool {
+        <dyn Error + 'static>::is::<T>(self)
+    }
+#[inline]
+    pub fn downcast_ref<T: Error + 'static>(&self) -> Option<&T> {
+        <dyn Error + 'static>::downcast_ref::<T>(self)
+    }
+#[inline]
+    pub fn downcast_mut<T: Error + 'static>(&mut self) -> Option<&mut T> {
+        <dyn Error + 'static>::downcast_mut::<T>(self)
+    }
+}
+impl dyn Error + 'static + Send + Sync {
+#[inline]
+    pub fn is<T: Error + 'static>(&self) -> bool {
+        <dyn Error + 'static>::is::<T>(self)
+    }
+#[inline]
+    pub fn downcast_ref<T: Error + 'static>(&self) -> Option<&T> {
+        <dyn Error + 'static>::downcast_ref::<T>(self)
+    }
+#[inline]
+    pub fn downcast_mut<T: Error + 'static>(&mut self) -> Option<&mut T> {
+        <dyn Error + 'static>::downcast_mut::<T>(self)
+    }
+}
+impl dyn Error {
+#[inline]
+    pub fn sources(&self) -> Source<'_> {
+        Source { current: Some(self) }
+    }
+}
+pub fn request_value<'a, T>(err: &'a (impl Error + ?Sized)) -> Option<T>
+where
+    T: 'static,
+{
+    request_by_type_tag::<'a, tags::Value<T>>(err)
+}
+pub fn request_ref<'a, T>(err: &'a (impl Error + ?Sized)) -> Option<&'a T>
+where
+    T: 'static + ?Sized,
+{
+    request_by_type_tag::<'a, tags::Ref<tags::MaybeSizedValue<T>>>(err)
+}
+fn request_by_type_tag<'a, I>(err: &'a (impl Error + ?Sized)) -> Option<I::Reified>
+where
+    I: tags::Type<'a>,
+{
+    let mut tagged = Tagged { tag_id: TypeId::of::<I>(), value: TaggedOption::<'a, I>(None) };
+    err.provide(tagged.as_request());
+    tagged.value.0
+}
+#[repr(transparent)]
+pub struct Request<'a>(Tagged<dyn Erased<'a> + 'a>);
+impl<'a> Request<'a> {
+pub fn provide_value<T>(&mut self, value: T) -> &mut Self
+    where
+        T: 'static,
+    {
+        self.provide::<tags::Value<T>>(value)
+    }
+pub fn provide_value_with<T>(&mut self, fulfil: impl FnOnce() -> T) -> &mut Self
+    where
+        T: 'static,
+    {
+        self.provide_with::<tags::Value<T>>(fulfil)
+    }
+pub fn provide_ref<T: ?Sized + 'static>(&mut self, value: &'a T) -> &mut Self {
+        self.provide::<tags::Ref<tags::MaybeSizedValue<T>>>(value)
+    }
+pub fn provide_ref_with<T: ?Sized + 'static>(
+        &mut self,
+        fulfil: impl FnOnce() -> &'a T,
+    ) -> &mut Self {
+        self.provide_with::<tags::Ref<tags::MaybeSizedValue<T>>>(fulfil)
+    }
+fn provide<I>(&mut self, value: I::Reified) -> &mut Self
+    where
+        I: tags::Type<'a>,
+    {
+        if let Some(res @ TaggedOption(None)) = self.0.downcast_mut::<I>() {
+            res.0 = Some(value);
+        }
+        self
+    }
+fn provide_with<I>(&mut self, fulfil: impl FnOnce() -> I::Reified) -> &mut Self
+    where
+        I: tags::Type<'a>,
+    {
+        if let Some(res @ TaggedOption(None)) = self.0.downcast_mut::<I>() {
+            res.0 = Some(fulfil());
+        }
+        self
+    }
+pub fn would_be_satisfied_by_value_of<T>(&self) -> bool
+    where
+        T: 'static,
+    {
+        self.would_be_satisfied_by::<tags::Value<T>>()
+    }
+pub fn would_be_satisfied_by_ref_of<T>(&self) -> bool
+    where
+        T: ?Sized + 'static,
+    {
+        self.would_be_satisfied_by::<tags::Ref<tags::MaybeSizedValue<T>>>()
+    }
+fn would_be_satisfied_by<I>(&self) -> bool
+    where
+        I: tags::Type<'a>,
+    {
+        matches!(self.0.downcast::<I>(), Some(TaggedOption(None)))
+    }
+}
+impl<'a> Debug for Request<'a> {
+fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Request").finish_non_exhaustive()
+    }
+}
+pub(crate) mod tags {
+    use crate::marker::PhantomData;
+    pub(crate) trait Type<'a>: Sized + 'static {
+        type Reified: 'a;
+    }
+    pub(crate) trait MaybeSizedType<'a>: Sized + 'static {
+        type Reified: 'a + ?Sized;
+    }
+    impl<'a, T: Type<'a>> MaybeSizedType<'a> for T {
+        type Reified = T::Reified;
+    }
+    #[derive(Debug)]
+    pub(crate) struct Value<T: 'static>(PhantomData<T>);
+    impl<'a, T: 'static> Type<'a> for Value<T> {
+        type Reified = T;
+    }
+    #[derive(Debug)]
+    pub(crate) struct MaybeSizedValue<T: ?Sized + 'static>(PhantomData<T>);
+    impl<'a, T: ?Sized + 'static> MaybeSizedType<'a> for MaybeSizedValue<T> {
+        type Reified = T;
+    }
+    #[derive(Debug)]
+    pub(crate) struct Ref<I>(PhantomData<I>);
+    impl<'a, I: MaybeSizedType<'a>> Type<'a> for Ref<I> {
+        type Reified = &'a I::Reified;
+    }
+}
+#[repr(transparent)]
+pub(crate) struct TaggedOption<'a, I: tags::Type<'a>>(pub Option<I::Reified>);
+impl<'a, I: tags::Type<'a>> Tagged<TaggedOption<'a, I>> {
+pub(crate) fn as_request(&mut self) -> &mut Request<'a> {
+        let erased = self as &mut Tagged<dyn Erased<'a> + 'a>;
+        unsafe { &mut *(erased as *mut Tagged<dyn Erased<'a>> as *mut Request<'a>) }
+    }
+}
+unsafe trait Erased<'a>: 'a {}
+unsafe impl<'a, I: tags::Type<'a>> Erased<'a> for TaggedOption<'a, I> {
+
+}
+struct Tagged<E: ?Sized> {
+    tag_id: TypeId,
+    value: E,
+}
+impl<'a> Tagged<dyn Erased<'a> + 'a> {
+#[inline]
+    fn downcast<I>(&self) -> Option<&TaggedOption<'a, I>>
+    where
+        I: tags::Type<'a>,
+    {
+        if self.tag_id == TypeId::of::<I>() {
+            Some(&unsafe { &*(self as *const Self).cast::<Tagged<TaggedOption<'a, I>>>() }.value)
+        } else {
+            None
+        }
+    }
+#[inline]
+    fn downcast_mut<I>(&mut self) -> Option<&mut TaggedOption<'a, I>>
+    where
+        I: tags::Type<'a>,
+    {
+        if self.tag_id == TypeId::of::<I>() {
+            Some(
+                &mut unsafe { &mut *(self as *mut Self).cast::<Tagged<TaggedOption<'a, I>>>() }
+                    .value,
+            )
+        } else {
+            None
+        }
+    }
+}
+#[derive(Clone, Debug)]
+pub struct Source<'a> {
+    current: Option<&'a (dyn Error + 'static)>,
+}
+impl<'a> Iterator for Source<'a> {
+type Item = &'a (dyn Error + 'static);
+fn next(&mut self) -> Option<Self::Item> {
+        let current = self.current;
+        self.current = self.current.and_then(Error::source);
+        current
+    }
+fn size_hint(&self) -> (usize, Option<usize>) {
+        if self.current.is_some() { (1, None) } else { (0, Some(0)) }
+    }
+}
+impl<'a> crate::iter::FusedIterator for Source<'a> {
+
+}
+impl<'a, T: Error + ?Sized> Error for &'a T {
+fn cause(&self) -> Option<&dyn Error> {
+        Error::cause(&**self)
+    }
+fn source(&self) -> Option<&(dyn Error + 'static)> {
+        Error::source(&**self)
+    }
+fn provide<'b>(&'b self, request: &mut Request<'b>) {
+        Error::provide(&**self, request);
+    }
+}
+impl Error for crate::fmt::Error {
+
+}
+impl Error for crate::cell::BorrowError {
+
+}
+impl Error for crate::cell::BorrowMutError {
+
+}
+impl Error for crate::char::CharTryFromError {
+
+}
+impl Error for crate::ffi::FromBytesUntilNulError {
+
+}
+impl Error for crate::slice::GetDisjointMutError {
+
+}
+impl !Error for &str {}
+impl Error for crate::char::ParseCharError {}
+impl Error for crate::char::TryFromCharError {}
+impl Error for crate::char::DecodeUtf16Error {}
+impl Error for crate::alloc::LayoutError {}
+impl Error for crate::alloc::AllocError {}
+impl Error for crate::array::TryFromSliceError {}
+impl Error for crate::num::ParseFloatError {}
+impl Error for crate::num::TryFromIntError {}
+impl Error for crate::num::ParseIntError {}
+impl Error for crate::ffi::FromBytesWithNulError {}
+impl Error for crate::str::Utf8Error {}
+impl Error for crate::str::ParseBoolError {}
+}
 pub mod task_ {
 pub use self::{poll::Poll, wake::{Context, ContextBuilder, LocalWaker, RawWaker, RawWakerVTable, Waker}};
 #[macro_export] macro_rules! __ready { ($e:expr $(,)?) => { match $e { $crate::task::Poll::Ready(t) => t, $crate::task::Poll::Pending => { return $crate::task::Poll::Pending; } } }; }

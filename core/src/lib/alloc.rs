@@ -139,7 +139,7 @@ pub mod alloc {
                 unsafe { unchecked_sub(isize::MAX as usize + 1, alignment.as_usize()) }
             }
             #[inline]
-            pub const fn from_size_alignment(
+            pub(crate) const fn from_size_alignment(
                 size: usize,
                 alignment: Alignment,
             ) -> Result<Self, LayoutError> {
@@ -154,7 +154,7 @@ pub mod alloc {
                 unsafe { Layout { size, align: mem::transmute(align) } }
             }
             #[inline]
-            pub const unsafe fn from_size_alignment_unchecked(size: usize, alignment: Alignment) -> Self {
+            pub(crate) const unsafe fn from_size_alignment_unchecked(size: usize, alignment: Alignment) -> Self {
                 Layout { size, align: alignment }
             }
             #[inline]
@@ -166,7 +166,7 @@ pub mod alloc {
                 self.align.as_usize()
             }
             #[inline]
-            pub const fn alignment(&self) -> Alignment {
+            pub(crate) const fn alignment(&self) -> Alignment {
                 self.align
             }
             #[inline]
@@ -196,11 +196,11 @@ pub mod alloc {
                 }
             }
             #[inline]
-            pub const fn adjust_alignment_to(&self, alignment: Alignment) -> Result<Self, LayoutError> {
+            pub(crate) const fn adjust_alignment_to(&self, alignment: Alignment) -> Result<Self, LayoutError> {
                 Layout::from_size_alignment(self.size, Alignment::max(self.align, alignment))
             }
             #[inline]
-            pub const fn padding_needed_for(&self, alignment: Alignment) -> usize {
+            pub(crate) const fn padding_needed_for(&self, alignment: Alignment) -> usize {
                 let len_rounded_up = self.size_rounded_up_to_custom_alignment(alignment);
                 unsafe { unchecked_sub(len_rounded_up, self.size) }
             }
