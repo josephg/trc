@@ -205,11 +205,17 @@ pub fn order<C: Gen>(g: &G, cgs: &[C], batches: &[Batch], fnpos: &VArr<(u32, u32
 }
 struct Walk<'g> { g: &'g G, insts: *const Batch, miss: &'g mut Vec<u32>, /** Objects below it are of an image. */ base: usize, /** So many of `lits` are done. */ n: usize, code: crate::HashMap<u32, u32>, seen: Vec<bool>, o: Order }
 impl Walk<'_> {
+    /// Most are known by now, or are ordinary fns of the program.
+    #[inline]
     fn add(&mut self, t: u32) {
+        if t & RINST != 0 { if self.o.ipos[(t & (RINST - 1)) as usize] != u32::MAX { return; } } else if t & (RINST - 1) >= self.g.base.fns { return self.o.ext.note(self.g, t & (RINST - 1)); }
+        self.add1(t);
+    }
+    #[inline(never)]
+    fn add1(&mut self, t: u32) {
         let g = self.g;
         if t & RINST != 0 {
             let id = (t & (RINST - 1)) as usize;
-            if self.o.ipos[id] != u32::MAX { return; }
             let i = if id < g.base.insts as usize && g.unfit(id as u32) { match g.again_of(id as u32) { Some(i) => i as usize, None => { self.miss.push(id as u32); return; } } } else { id };
             if self.o.ipos[i] == u32::MAX { self.o.ipos[i] = self.o.all.len() as u32; self.o.all.push(unsafe { *self.insts.add(i) }); }
             self.o.ipos[id] = self.o.ipos[i];
