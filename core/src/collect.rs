@@ -794,7 +794,8 @@ impl<'g> Collect<'g> {
             q += 1;
         }
         q = start;
-        // What is in the arguments of a call may be cut out, by `cfg_select!` say: in the end nothing waits for that.
+        // What is in the arguments of a call may be cut out, by `cfg_select!` say, and what `in_bodies` only guesses to come from a file may be defined by another macro
+        // of the body: in the end nothing waits for these.
         let mut args = 0;
         while q < end {
             if g.tok(q) == k::HASH { if let Some(e) = cut_out(g, q, end) { q = e; continue; } }
@@ -805,7 +806,7 @@ impl<'g> Collect<'g> {
             else if opens(g.tok(open)) && hot(g, q) && !(g.tok(q - 1) != k::PATH && local.contains(&sym)) {
                 let x = self.x.as_mut().unwrap();
                 (x.module, x.scope, x.until) = (self.m, Some(self.sc.head), self.order);
-                if g.tok(q - 1) != k::PATH && ahead.contains(&sym) || x.waits(call_start(g, q)) && !(globs && g.tok(q - 1) != k::PATH) && !(q < args && g.mac.last.load(Relaxed)) { return true; }
+                if g.tok(q - 1) != k::PATH && ahead.contains(&sym) || x.waits(call_start(g, q)) && !(globs && g.tok(q - 1) != k::PATH) && !(g.mac.last.load(Relaxed) && (q < args || g.mac.guess.get(sym as usize) == Some(&true))) { return true; }
             }
             // It may define macros by the names that it is given.
             else if opens(g.tok(open)) && g.tok(q - 1) != k::PATH && local.contains(&sym) { for q in open..open + (g.tok(open) >> 6) { if g.tok(q) & 63 == k::IDENT { local.push(g.tok(q) >> 6); } } }
@@ -1493,9 +1494,11 @@ fn in_bodies(g: &G, chunks: &mut [Chunk]) {
     // The arguments of one have `mod a;`: the macros in that file are not known yet. Any that is called and not known may be one of them.
     if holes.iter().any(|h| (h.0..h.1).any(|q| g.tok(q) == kw(s::MOD) && g.tok(q + 1) & 63 == k::IDENT && g.tok(q + 2) == k::SEMI)) {
         let mut known = vec![false; names.len()];
+        let mut guess = vec![false; names.len()];
         for n in (0..g.base.macs as usize).map(|i| g.mac.defs[i].name).chain(local.iter().map(|l| l.0)).chain(chunks.iter().flat_map(|c| c.marks.iter().filter_map(|m| if let Mark::Macro(m, _) = m { Some(m.name) } else { None }).chain(c.pieces.iter().flat_map(|p| p.macros.iter().map(|m| m.0.name))))) { known[n as usize] = true; }
         known[s::MACRO_RULES as usize] = true;
-        for q in chunks.iter().filter_map(|c| Some(c.from.0..c.args?.0)).flatten() { let t = g.tok(q); if t & 63 == k::MACID && !known[(t >> 6) as usize] { names[(t >> 6) as usize] = true; any = true; } }
+        for q in chunks.iter().filter_map(|c| Some(c.from.0..c.args?.0)).flatten() { let t = g.tok(q); if t & 63 == k::MACID && !known[(t >> 6) as usize] { let n = (t >> 6) as usize; guess[n] |= !names[n]; names[n] = true; any = true; } }
+        *g.mac.guess.get_mut() = guess;
     }
     loop {
         let mut more = false;
