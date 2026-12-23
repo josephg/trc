@@ -38,5 +38,5 @@ compare it with `r100m` per line only. `minigen --profile numbers --lines 20000`
 
 `n100` is `minigen --profile modern --seed 1 --lines 100000`, generator of the commit that adds the file. With `--lines 1000000` that generator makes `n1m` (37145134 bytes,
 SHA-1 88506208273c370403a2d8bfe58062043fbc91dd), not stored here. Another program than `r100`, not `r100` plus something: compare per token only. `Vec`, `String`, `BTreeMap` and `Rc` in it are
-stand-ins written in the program. Rates and what is off: EXPERIMENTS 42. `tools/featstress.py target/bench/feat` makes one program per feature, which use it far more than real code: they show what is
+stand-ins written in the program. Rates and what is off: EXPERIMENTS 43. `tools/featstress.py target/bench/feat` makes one program per feature, which use it far more than real code: they show what is
 slow, not what matters. The rule about PGO holds for these too; the recipe trains on seed 9400.
