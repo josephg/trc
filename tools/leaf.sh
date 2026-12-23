@@ -3,7 +3,8 @@
 # benchmark machine and time them there. Builds are profile-guided (tools/pgo.sh); --plain uses `cargo build --release`, --both compares the two.
 #   tools/leaf.sh HEAD k100 m1 -- -n 20 -j 1,8        FILE is a name in target/bench without .rs; no FILE = build only
 # Each commit is built once: plain in ~/src/derust/target/builds/<commit>, PGO in builds/<commit>-pgo-<recipe>[-<skipped>]. Every
-# commit is trained on its own, but with the recipe of HEAD and with one set of programs: what one commit rejects is left out for all.
+# commit is trained on its own, but with the recipe of HEAD and with one set of programs: what one commit rejects is left out for all,
+# with a warning; a commit whose own recipe it is must reject nothing, or the build fails.
 # A program that crashes or hangs a commit stops the build; leave it out for all of them with --skip. The machine is that of
 # tools/host.sh: builds run as `busy`, timings as `quiet`, alone. Time by hand with `~/src/derust/quiet ...` too. Uncommitted changes are not seen.
 set -e; cd "$(dirname "$0")/.."
@@ -41,6 +42,11 @@ missing() { local s k; for s in "${shas[@]}"; do for k in $kinds; do [ -x "$(bin
 given=$skip
 for try in 1 2; do # a second time if some commit turned out to reject a program
   skip=$( (tr , '\n' <<< "$given"; for s in "${shas[@]}"; do cat "$W/${s:0:12}-$recipe.rejects" 2>/dev/null || true; done) | sed '/^$/d' | sort -u | paste -sd,)
+  for s in "${shas[@]}"; do # said aloud; and a commit that has this very recipe must accept all of it, or the recipe or the compiler is broken
+    l=$(comm -23 <(sort -u "$W/${s:0:12}-$recipe.rejects" 2>/dev/null) <(tr , '\n' <<< "$given" | sort -u) | paste -sd,); [ -n "$l" ] || continue
+    echo "leaf.sh: WARNING: ${s:0:12} rejects $l: NOT trained on, for any of the commits" >&2
+    [ "$("$B/${s:0:12}/tools/pgo.sh" --recipe-id 2>/dev/null)" != "$recipe" ] || { grep 'is rejected' "$W/${s:0:12}-$recipe.log" >&2 || true; echo "leaf.sh: this is the training set of ${s:0:12} itself: fix the program or the compiler, or say --skip $l" >&2; exit 1; }
+  done
   ! missing || under build builds
   again=; for s in "${shas[@]}"; do w=$W/${s:0:12}-$recipe; if [ -s "$w/rejects" ]; then mv "$w/rejects" "$w.rejects"; again=1; fi; done
   [ -n "$again" ] || break

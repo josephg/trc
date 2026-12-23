@@ -276,7 +276,7 @@ A `macro_rules!` has no say in this: a name is checked as seen from the module i
 `#![cfg(..)]` that is off takes out the module or file it is in; in blocks, impls and the like it is unsupported.
 Attributes stand before items, fields, variants, statements, expressions, arms, elements of lists (arguments, arrays, tuples but for the first element, fields in literals and patterns), parameters and generic parameters.
 `#[cfg]` that is off removes what follows it, but not an expression that is no element of a list. A name that rustc does not know is an error, also after a tool other than `rustfmt clippy diagnostic miri rust_analyzer`. What it does (`attr.rs`):
-- *nothing*: lints, hints, `deprecated`, `must_use`, `non_exhaustive` (also for users of the crate, where rustc rejects), `target_feature`, `no_std` and others, see `IGNORED`;
+- *nothing*: lints, hints, `deprecated`, `must_use`, `non_exhaustive` (also for users of the crate, where rustc rejects), `target_feature`, `no_std` and others, see `IGNORED`. On the real std (`--std real`) `no_std` counts: neither the name `std` nor methods of alloc and std on primitive types;
 - `test`, `bench`: the fn does not exist. `derive(...)` accepts `Clone` and `Copy`. `recursion_limit`: for macros as rustc; instances may nest at least 128 deep; auto traits count neither async blocks nor opaque types as a step, as rustc's next solver does and its old one does not;
 - `no_mangle`, `export_name` (also in `unsafe(..)`): a declaration in an `extern` block of the same name, or `link_name`, is this fn, which must be `extern "C"`. Two of one name: error. Executables export nothing, so the name has no other effect;
 - `link(name = .., kind = ..)`, and `-l [KIND=]NAME`: dynamic and static libraries and, on macOS, frameworks (docs/design/targets.md, "Other libraries"; not with wasm). `c m pthread dl rt util System` are there anyway; `crate_type`: `bin`, `lib`, `rlib`;
@@ -559,7 +559,7 @@ Casts and `wrapping_*` never panic. A program must also avoid undefined behaviou
 pointer access and so on).
 
 **Panic action**: control goes to a cold `noreturn` runtime routine that writes the message and unwinds (docs/design/unwind.md); a program in which nobody could see that ends at once with libc's `exit(101)`, as those do that
-cannot unwind (wasm, FreeBSD without `-C panic=unwind`). `exit` flushes stdio, so all output before the panic is observable. With `-C panic=abort` it is `abort()`: no destructors, and what stdout still holds is lost, as with rustc. The
+cannot unwind (wasm). `exit` flushes stdio, so all output before the panic is observable. With `-C panic=abort` it is `abort()`: no destructors, and what stdout still holds is lost, as with rustc. The
 message on stderr is that of rustc (7.3). Where a check is and what it says is in a table, see docs/design/panics.md.
 
 ### 8.4 Foreign functions
@@ -581,7 +581,7 @@ Each has a name and can be switched alone.
 | `-C overflow-checks=on\|off` | `off`: `+`, `-`, `*` and unary `-` wrap, shifts take the amount modulo the width. On by default, **also with `-O`** (unlike rustc). As with rustc the bodies of the library are without these checks whatever is given, and without debug assertions; only its fns with `#[rustc_inherit_overflow_checks]` (`x.add(y)`, `pow`, `abs`, `sum`, `count`, `enumerate`, ...) and what `intrinsics::overflow_checks()` decides follow the option. `/`, `%` and indices always panic. The value of a constant is always checked |
 | `-C debug-assertions=on\|off` | `off`: `cfg(debug_assertions)` is not set, `debug_assert!`, `debug_assert_eq!` and `debug_assert_ne!` check the types of their operands and do not run them, and the checks for overflow go too, unless `-C overflow-checks=on` keeps them. On by default, also with `-O` (unlike rustc). |
 | `--test` | the program runs the `#[test]` fns and prints what rustc's does (docs/design/cargo-test.md): `#[ignore]`, `#[should_panic]`, `expected`, the usual arguments of libtest. Each test runs in a process of its own, one after the other; on wasm all in one, where `#[should_panic]` tests are ignored and the first that fails ends it. Unsupported: `#[bench]`, doc tests, JSON |
-| `-C panic=unwind\|abort` | `unwind`: `catch_unwind` works, and what is due is dropped on the way up (docs/design/unwind.md). By itself so on arm64 macOS and x86-64 Linux, as in rustc; on x86-64 FreeBSD only if asked for; an error on wasm. `abort`: a panic ends the program with SIGABRT after its message, and nothing is dropped. A program that unwinds cannot use a library made with `abort` |
+| `-C panic=unwind\|abort` | `unwind`: `catch_unwind` works, and what is due is dropped on the way up (docs/design/unwind.md). By itself so on arm64 macOS, x86-64 Linux and x86-64 FreeBSD, as in rustc; an error on wasm. `abort`: a panic ends the program with SIGABRT after its message, and nothing is dropped. A program that unwinds cannot use a library made with `abort` |
 
 | Name | Without `-O` | What it does |
 |---|---|---|
@@ -603,7 +603,7 @@ Run both executables with stdout captured to a file and a timeout, then compare:
   stdout. Do not compare stderr.
 - Anything else: the test is invalid (UB, stack overflow, …).
 
-For wasm and FreeBSD the oracle needs `-C panic=abort`, as an unwinding one runs destructors, which may print, and Mini exits with 101 there. macOS `abort` was observed to
+For wasm the oracle needs `-C panic=abort`, as an unwinding one runs destructors, which may print, and Mini exits with 101 there. macOS `abort` was observed to
 flush stdio (rustc 1.100.1, macOS 27); glibc's does not, so there the oracle's stdout may be only a prefix of Mini's.
 
 **rustc rejects some programs through deny-by-default lints.** They are not valid Mini, so tests and the generator must

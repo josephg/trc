@@ -64,7 +64,7 @@ def items(T, i, e):
         if T.t[i] == '#' and T.t[i + 1] == '!': i = T.mate[i + 2] + 1; continue
         if T.t[i] == ';': i += 1; continue
         v = i = attrs(T, i, e); w = i = vis(T, i)
-        while T.t[i] in ('unsafe', 'const', 'extern') and (T.t[i + 1] in ('fn', 'unsafe', 'extern', 'impl', 'trait') or T.k[i + 1] == 'l' and T.t[i + 2] == 'fn'): i += 1 + (T.k[i + 1] == 'l')
+        while T.t[i] in ('unsafe', 'const', 'extern', 'async', 'default') and (T.t[i + 1] in ('fn', 'unsafe', 'extern', 'impl', 'trait', 'async') or T.t[i] == 'default' and T.t[i + 1] in ('const', 'type') or T.k[i + 1] == 'l' and T.t[i + 2] == 'fn'): i += 1 + (T.k[i + 1] == 'l')
         kw, name, body = T.t[i], None, None
         if kw not in KINDS: kw = 'call'
         if kw == 'macro_rules': name = T.t[i + 2]; q = i + 3

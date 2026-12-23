@@ -260,7 +260,7 @@ unsafe fn rt_note(o: *mut u64, texts: *const u8, state: *mut u8) {
 /// Called for the code that ends at `pc`, where the stack pointer was `sp` and the registers were what is at `regs`; `t`: the table. Prints what it has to say, unless
 /// `state` is odd: then that code has called `panic::locate`, whose argument `out` is in the first register, and the place of its caller goes to `out`, or if
 /// that is null the beginning of a message is printed; what goes on without a record then has written the rest. Gives 1 if there is a panic already, or if this one ends the program.
-/// With `state | 2` nothing is printed: `write` gets the message, then with -1 for the file 6 words: where the name of the file is and its length, line and column,
+/// With `state | 2` nothing is printed: `write` gets 0 as a sign that there is something, then the message, then with -1 for the file 6 words: where the name of the file is and its length, line and column,
 /// the text if the message is one that stays, its length, and 1 if it is always the same, 2 more if nobody can catch the panic.
 /// `state`: a byte each for whether a panic is being written and whether the note has been, which comes once.
 unsafe fn rt_report(regs: *const u64, pc: u64, sp: u64, t: *const u8, write: u64, state: u64) -> u32 {
@@ -329,7 +329,7 @@ unsafe fn rt_report(regs: *const u64, pc: u64, sp: u64, t: *const u8, write: u64
         return 0;
     }
     let again = !gives && *state != 0;
-    if !gives { *state = 1; }
+    if !gives { *state = 1; } else { let f = *(at!(o, 8, *mut u64) as *const extern "C" fn(i32, *const u8, u64) -> i64); f(0, t, 0); }
     let (colon, nl) = (58u8, 10u8);
     if !gives {
     if again { let s = 0x2064656b63696e61u64; let c = 112u8; rt_text(o, &c, 1); rt_text(o, &s as *const u64 as *const u8, 8); let s = 0x207461u32; rt_text(o, &s as *const u32 as *const u8, 3); } else { rt_say(o, texts, 26, 0, 0, 0); }

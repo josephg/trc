@@ -94,7 +94,7 @@ Each is mergeable, with tests against rustc on all three targets.
    - Which traits have objects is checked where the text names the type, once per shape, as soon as the signatures are known (`check_shape`).
 4. `Unsize`, `CoerceUnsized`, `DispatchFromDyn`, other types of `self`. **Built**:
    - A bit in `Adt.repr` (`COERCE`) says that a struct has an impl of `CoerceUnsized`; then two of its instances are compared field by field (`differs`), so the impl's bounds need not be solved in bodies.
-   - `T: Unsize<U>` as a bound is answered by `G::unsizes`, for known types only. Missing: a coercion that rests on such a bound of a parameter.
+   - `T: Unsize<U>` as a bound is answered by `G::unsizes`, for known types only. A coercion may rest on such a bound of a parameter (`by_unsize` in `object.rs`).
    - Types of `self` other than `Self`, `&Self`, `&mut Self` are rare: a bit in the name table (`ODD`) sends calls of such methods to `probe`. A struct as receiver is an address, the vtable is the second word there (`cg::AGGR`).
 5. `Box<dyn A>`. **Built**; `fmt` comes with the real files of core:
    - `Box<T>` is a struct of the library as in alloc, found by `#[lang = "owned_box"]`. `*b` is not `Deref::deref` but the place behind the pointer (`Fx::unbox`), so it can be moved out of, borrowed in part and written anew.
@@ -122,4 +122,4 @@ Each is mergeable, with tests against rustc on all three targets.
 The rule for receivers is in one function: that structs are passed by address may change when small ones travel in registers.
 The limit of 1% is for all five steps together. `latefuzz.py` is extended with each: sized and unsized instances of one body; random traits, supertraits and impls.
 
-Not in this design: `dyn*`, unsized locals other than `self`, `async` in objects, arbitrary `Receiver` types.
+Arguments without a size (`unsized_fn_params`) are passed as their place, see `Fx::unsz`. Not in this design: `dyn*`, other unsized locals, `async` in objects, arbitrary `Receiver` types.

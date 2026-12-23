@@ -435,7 +435,7 @@ impl Fx<'_> {
         let other = label_new(&mut b);
         if panicked { out.push(ins(op::EQ, 1, FUSED, t::U8, mk(LOC, sl), num(PANICKED))); let c = out.len() as u32 - 1; out.push(ins(op::BRF, 0, 0, 0, c, other)); b.locals[sl as usize].end = out.len() as u32; }
         if self.g.loud {
-            let text = self.g.obj(Obj { unset: vec![], bytes: if panicked { b"`async fn` resumed after panicking".to_vec() } else { b"`async fn` resumed after completion".to_vec() }, relocs: vec![], align: 1, cst: false, own: NONE, var: false });
+            let text = self.g.obj(Obj { unset: vec![], bytes: if panicked { b"`async fn` resumed after panicking".to_vec() } else { b"`async fn` resumed after completion".to_vec() }, relocs: vec![], align: 1, cst: false, own: NONE, var: false, val: false });
             b.at.insert(b.at.partition_point(|a| a.i < head || a.i & NEW != 0), At { i: out.len() as u32 | NEW, tok: self.g.srcpos(self.coro.tk), kind: crate::places::pn::TEXT });
             out.push(ins(op::TRAP, 0, 0, 0, text, 0));
         } else { out.push(ins(op::TRAP, 0, 0, 0, 0, 0)); }

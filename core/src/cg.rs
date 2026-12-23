@@ -95,6 +95,8 @@ pub trait Emit: Sized {
     /// `movi`, `mov` and `mem` take vector registers too; `mov` copies bits.
     fn mov(&mut self, d: u32, s: u32);
     fn addi(&mut self, d: u32, n: u32, v: i64);
+    /// 64 bits, not of vector registers.
+    fn or(&mut self, d: u32, s: u32);
     fn mem(&mut self, store: bool, k: u8, r: u32, n: u32, off: i32);
     fn copy(&mut self, d: u32, doff: i32, s: u32, soff: i32, size: u32);
     fn objaddr(&mut self, r: u32, o: u32);
@@ -268,7 +270,7 @@ impl<I: Send + Sync> Gen for Cg<I> where Cg<I>: Emit {
             if i + 1 < f.len() { s.bl(g, target); } else { s.glue_leave(2); s.tail(target); }
         };
         if l.is_empty() || l[0].0 != NONE {
-            if !l.is_empty() { let e = g.enc(t); if e.one == NONE { self.mem(false, e.kind, x, me, e.off as i32); } }
+            if !l.is_empty() { let e = g.enc(t); if e.one == NONE { self.tag(e.kind, x, me, e.off as i32); } }
             for f in l.chunk_by(|x, y| x.0 == y.0) {
                 let is = g.is_variant(t, f[0].0);
                 if is == Is::Never { continue; }
@@ -280,11 +282,11 @@ impl<I: Send + Sync> Gen for Cg<I> where Cg<I>: Emit {
         } else { fields(self, &l); }
         if rows { self.wrote(g, kind::ROWS, start); }
     }
-    fn same(&mut self, g: &G, t: Ty) { if g.layout(t).kind != 0 { self.mov(Self::R0, Self::arg(0)); } else { self.mem(true, KPTR, Self::arg(0), Self::SRET, 0); } self.ret(); }
+    fn same(&mut self, g: &G, t: Ty) { if g.layout(g.inner(t)).kind != 0 { self.mov(Self::R0, Self::arg(0)); } else { self.mem(true, KPTR, Self::arg(0), Self::SRET, 0); } self.ret(); }
     fn routine(&mut self, g: &G, n: u32) { self.unw.note(self.code.n as u32, crate::routines::FRAME[g.target.arch as usize][n as usize]); self.sites.routine(n, self.code.n as u32, crate::routines::UP[g.target.arch as usize][n as usize]); append(g, n, &mut self.code, &mut self.relocs, self.depth); }
     fn moved(&mut self, g: &G, t: Ty) {
         let l = g.layout(t);
-        let z = up(l.size as u64, 16) as i64;
+        let z = up(l.size as u64, 4) as i64;
         self.unw.note(self.code.n as u32, Self::glue_word(2, z as u32)); self.glue_enter(2);
         self.addi(Self::SP, Self::SP, -z);
         self.copy(Self::SP, 0, Self::arg(0), 0, l.size);
@@ -309,7 +311,7 @@ impl<I: Send + Sync> Gen for Cg<I> where Cg<I>: Emit {
         let start = self.code.n as u32;
         let al = g.packed_to(t);
         // A field that is not aligned enough is copied. The room for that is there from the beginning: the frame has one size.
-        let copy = |t: Ty| if g.layout(t).align > al { up(g.layout(t).size as u64, 16) as i64 } else { 0 };
+        let copy = |t: Ty| if g.layout(t).lg > al { up(g.layout(t).size as u64, 4) as i64 } else { 0 };
         let room = if al == u8::MAX { 0 } else if let Tk::Array(e, _) = g.tys[t as usize] { copy(e) } else { g.clone_fields(t).iter().map(|f| copy(f.2)).max().unwrap_or(0) };
         // What travels in registers is made in the frame.
         let regs = a != t && !g.by_addr(a);
@@ -342,7 +344,7 @@ impl<I: Send + Sync> Gen for Cg<I> where Cg<I>: Emit {
                 if f[0].0 != NONE {
                     let is = g.is_variant(t, f[0].0);
                     if is == Is::Never { continue; }
-                    if let Is::In(o, k, ..) | Is::Out(o, k, ..) = is { self.mem(false, k, Self::A, me, o as i32); }
+                    if let Is::In(o, k, ..) | Is::Out(o, k, ..) = is { self.tag(k, Self::A, me, o as i32); }
                     skip = self.unless(Self::A, is);
                 }
                 let mut up = NONE;
@@ -469,10 +471,10 @@ impl<I> Cg<I> where Cg<I>: Emit {
         for i in 0..n {
             let l = b.locals[i];
             if l.end == 0 && l.weight == 0 && !pair { continue; }
-            let lay = if l.ty == NONE { Layout { size: 8, align: 8, kind: KPTR } } else { g.layout(res(g, b.ltres, l.ty)) };
+            let lay = if l.ty == NONE { Layout { size: 8, lg: 3, kind: KPTR } } else { g.layout(res(g, b.ltres, l.ty)) };
             if lay.kind != 0 { self.kinds[i] = lay.kind; }
             if l.flags & MEM != 0 || pair {
-                let (mut sz, mut al) = if lay.kind == 0 { (lay.size, lay.align as u32) } else { (8, 8) };
+                let (mut sz, mut al) = if lay.kind == 0 { (lay.size, lay.align()) } else { (8, 8) };
                 if l.flags & DFLAG != 0 && l.ty != NONE { if !g.needs_drop(res(g, b.ltres, l.ty)) { continue; } (sz, al) = (1, 1); }
                 mem = (mem + al - 1) & !(al - 1); self.aligns |= al;
                 self.home[i] = !(mem as i32); mem += sz;
@@ -585,7 +587,7 @@ impl<I> Cg<I> where Cg<I>: Emit {
                 op::RET => {
                     if b.cabi && ins.a != NOREF && self.k(g, b, b.ret) & FL != 0 { let r = self.reg(b, ins.a, 32); if r != 32 { self.mov(32, r); } } else if ins.a != NOREF { self.give(b, *ins); }
                     returns = true;
-                    if is_main { self.movi(Self::R0, 0); }
+                    if is_main && b.ret == t::UNIT { self.movi(Self::R0, 0); }
                     i = self.skip(b, i);
                     if i < n { self.jump_end(); }
                     continue;
@@ -662,14 +664,17 @@ impl<I> Cg<I> where Cg<I>: Emit {
         while self.nat < b.at.len() && b.at[self.nat].i < i { self.nat += 1; }
         let Some(a) = b.at.get(self.nat) else { return };
         if a.i != i { return; }
-        if a.kind == pn::MAY { if target >= RPANIC { return; } let f = if target & RINST != 0 { g.insts[(target & (RINST - 1)) as usize].f } else { target }; if f & CLOF != 0 || !g.fns[f as usize].track { return; } }
+        if a.kind == pn::MAY { if target >= RPANIC { return; } let f = if target & RINST != 0 { g.told_of(target & (RINST - 1)) } else { target }; if f & CLOF != 0 || !g.fns[f as usize].track { return; } }
         self.site(Site { at: 0, i, x: Opnd::No, y: Opnd::No });
     }
     /// The jump at `at` goes to the panic routine.
     #[inline]
     pub fn cold_at(&mut self, at: u32) { self.cold.push(Site { at, i: self.cur, x: self.opnds.0, y: self.opnds.1 }); }
     fn track(&mut self, g: &G, b: &Ir) {
-        if g.loud && g.report.load(Relaxed) == NONE { g.report.store(g.instance(FRT + crate::routines::REPORT, g.intern_tuple(&[t::UNIT]), 0), Relaxed); }
+        if g.loud && g.report.load(Relaxed) == NONE {
+            if g.unwinds && g.real_core() { g.ask_unwind(); }
+            g.report.store(g.instance(FRT + crate::routines::REPORT, g.intern_tuple(&[t::UNIT]), 0), Relaxed);
+        }
         let (start, up) = (self.start, self.up()); self.sites.end(g, b, start, up);
     }
     /// Skips unreachable instructions after a jump; returns the next index to process.
@@ -952,7 +957,7 @@ impl<I> Cg<I> where Cg<I>: Emit {
         let ins = b.insts[i];
         let t = res(g, b.ltres, ins.ty);
         if !g.needs_drop(t) || ins.x & DF_ONCE != 0 && g.consumed(t) { return self.drop1(b, ins.a); }
-        let al = if ins.x & DF_PACK != 0 { 1 } else { u8::MAX };
+        let al = if ins.x & DF_PACK != 0 { 0 } else { u8::MAX };
         if ins.x & DF_OPEN != 0 {
             let x = ins.b as usize;
             let st: Vec<(u32, u32)> = b.extra[x + 1..x + 1 + 2 * b.extra[x] as usize].chunks(2).map(|c| (c[0], c[1])).collect();
@@ -1021,7 +1026,7 @@ impl<I> Cg<I> where Cg<I>: Emit {
             if f[0].0 != NONE {
                 let is = g.is_variant(t, f[0].0);
                 if is == Is::Never { continue; }
-                if let Is::In(o, k, ..) | Is::Out(o, k, ..) = is { let n = self.at(at, Self::A); self.mem(false, k, Self::A, n, at.1 + o as i32); }
+                if let Is::In(o, k, ..) | Is::Out(o, k, ..) = is { let n = self.at(at, Self::A); self.tag(k, Self::A, n, at.1 + o as i32); }
                 skip = self.unless(Self::A, is);
             }
             for &(_, i, ty) in f {
@@ -1031,6 +1036,8 @@ impl<I> Cg<I> where Cg<I>: Emit {
             if let Some(at) = skip { let n = self.code.n as u32; self.patch(at, n); }
         }
     }
+    /// Loads what tells the variant of an enum.
+    fn tag(&mut self, k: u8, r: u32, n: u32, off: i32) { if k & BOTHW != 0 { self.mem(false, KPTR, Self::B, n, off + 8); } self.mem(false, k, r, n, off); if k & BOTHW != 0 { self.or(r, Self::B); } }
     /// Skips what follows unless `r` says so.
     fn unless(&mut self, r: u32, is: Is) -> Option<usize> { match is { Is::In(_, k, v, n) => { let c = self.among(k, r, v, n); Some(self.skip_if(c ^ 1)) } Is::Out(_, k, v, n) => { let c = self.among(k, r, v, n); Some(self.skip_if(c)) } _ => None } }
     /// `ISVAR`: known for all values, or the condition.
@@ -1039,7 +1046,7 @@ impl<I> Cg<I> where Cg<I>: Emit {
         let is = g.is_variant(res(g, b.ltres, ins.ty), ins.b);
         let (Is::In(o, k, v, n) | Is::Out(o, k, v, n)) = is else { self.drop1(b, ins.a); return Ok(is == Is::Always) };
         let (r, off) = self.base(b, ins.a, Self::A);
-        self.mem(false, k, Self::A, r, off + o as i32);
+        self.tag(k, Self::A, r, off + o as i32);
         let c = self.among(k, Self::A, v, n);
         Err(if matches!(is, Is::In(..)) { c } else { c ^ 1 })
     }
@@ -1066,7 +1073,7 @@ impl<I> Cg<I> where Cg<I>: Emit {
                 if g.no_enum(t) { self.drop1(b, ins.a); let d = self.dst(b, i); self.movi(d, 0); return self.fin(b, i, d); }
                 if e.one != NONE { self.drop1(b, ins.a); let d = self.dst(b, i); self.movi(d, g.disc((g.adt(t).unwrap().variants + e.one) as usize)); return self.fin(b, i, d); }
                 let (n, off) = self.base(b, ins.a, Self::A);
-                self.mem(false, e.kind, Self::A, n, off + e.off as i32);
+                self.tag(e.kind, Self::A, n, off + e.off as i32);
                 if e.big == NONE { if e.kind & 4 != 0 && e.kind & 3 < 3 { self.sext(Self::A); } } else {
                     // Of an enum around a niche, the discriminants are the numbers.
                     let c = self.among(e.kind, Self::A, e.start, e.n);

@@ -1,0 +1,30 @@
+#!/bin/bash
+# tools/realstd.sh COMPILER OUT [--src RUST] [OPTIONS OF THE COMPILER..] : the real core, alloc and std as images, for programs with `--image OUT/std/libstd`. Experimental.
+# From the component rust-src of the installed rustc, or RUST, a directory with library/ (and library/vendor). core, alloc and std go through tools/realcore.py: it rewrites a copy
+# and blanks what does not compile; OUT/{core,alloc,std}.log tell what. OUT/dep has the crates that std needs. OUT must be new. About half a minute.
+cd "$(dirname "$0")/.." || exit 2; [ $# -ge 2 ] || { sed -n 2,4p tools/realstd.sh; exit 2; }
+D=$(cd "$(dirname "$1")" && pwd)/$(basename "$1"); mkdir -p "$(dirname "$2")"; O=$(cd "$(dirname "$2")" && pwd)/$(basename "$2"); shift 2
+rust=; [ "$1" != --src ] || { rust=$(cd "$2" && pwd); shift 2; }
+rust=${rust:-$(rustc --print sysroot)/lib/rustlib/src/rust}; L=$rust/library V=$rust/library/vendor
+[ -d "$V" ] || { echo "no $V: rustup component add rust-src, or --src"; exit 2; }
+mkdir "$O" "$O/dep" || exit 2
+opts=(-C debug-assertions=off "$@"); case " $*" in *" wasm32"*) ;; *) opts=(-C panic=unwind "${opts[@]}");; esac; # as rustc has it, also for programs with -C panic=abort
+t=$(printf '%s\n' "$@" | grep -A1 '^--target$' | tail -1); export STD_ENV_ARCH=${t%%-*}; [ "$t" ] || case $(uname -m) in arm64|aarch64) STD_ENV_ARCH=aarch64;; *) STD_ENV_ARCH=x86_64;; esac
+real() { local c=$1; shift; python3 tools/realcore.py "$D" "$rust" --crate $c --out "$O/$c" --time 600 "$@" > "$O/$c.log" 2>&1; [ -f "$O/$c/lib$c" ] || { tail -5 "$O/$c.log"; exit 1; }; sed -n '/^Blanked/,/^$/p' "$O/$c.log" | awk -v c=$c 'NR > 1 { n += $1 } END { print c ": " n + 0 " items blanked" }'; }
+real core --flags "${opts[*]}"
+real alloc --on "$O/core" --flags "${opts[*]}"
+im=$O/alloc/liballoc x=()
+# With metadata of their own: a program may use another cfg_if or libc.
+one() { local n=$1 e=$2 f=$3; shift 3; "$D" --library --crate-type lib --crate-name $n -C metadata=std --edition $e --image "$im" "${x[@]}" "${opts[@]}" "$@" $f -o "$O/dep/lib$n" || exit 1; im=$O/dep/lib$n; x+=(--extern "$n=$im"); }
+one cfg_if 2018 "$V"/cfg-if-*/src/lib.rs
+one libc 2021 "$V"/libc-0.2*/src/lib.rs --cfg 'feature="extra_traits"'
+# `miri`: its groups without core::arch, which we do not have yet.
+one hashbrown 2024 "$V"/hashbrown-*/src/lib.rs --cfg 'feature="nightly"' --cfg 'feature="rustc-internal-api"' --cfg 'feature="core"' --cfg 'feature="alloc"' --cfg miri
+one rustc_demangle 2018 "$V"/rustc-demangle-*/src/lib.rs
+one unwind 2024 "$L"/unwind/src/lib.rs
+one std_detect 2024 "$L"/std_detect/src/lib.rs --cfg miri # that has no core::arch, and says that the CPU has nothing special
+x+=(--extern "alloc=$O/alloc/liballoc")
+one panic_abort 2024 "$L"/panic_abort/src/lib.rs
+# Which of the two a program gets is told by its `-C panic`.
+one panic_unwind 2024 "$L"/panic_unwind/src/lib.rs
+real std --on "$O/core" --flags "--image $im ${x[*]} ${opts[*]} --cfg backtrace_in_libstd --cfg feature=\"backtrace\""

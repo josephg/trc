@@ -8,7 +8,7 @@ impl G {
     pub fn name_obj(&self, t: Ty) -> (u32, usize) {
         let b = self.long(t, false).into_bytes();
         let n = b.len();
-        (*self.paths.lock().unwrap().entry(1 << 40 | t as u64).or_insert_with(|| if let Some(o) = self.made([crate::pre::PATH, 1 << 8, t, 0]) { o } else { self.new_obj(Obj { unset: vec![], bytes: b, relocs: vec![], align: 1, cst: false, own: NONE, var: false }) }), n)
+        (*self.paths.lock().unwrap().entry(1 << 40 | t as u64).or_insert_with(|| if let Some(o) = self.made([crate::pre::PATH, 1 << 8, t, 0]) { o } else { self.new_obj(Obj { unset: vec![], bytes: b, relocs: vec![], align: 1, cst: false, own: NONE, var: false, val: false }) }), n)
     }
     /// `bound`: in the signature of a fn pointer, where lifetimes left out show.
     fn long(&self, t: Ty, bound: bool) -> String {
@@ -56,8 +56,16 @@ impl G {
     fn lifes_of(&self, lt: u32) -> std::ops::Range<u32> { let mut n = 0; let mut q = lt; if lt != 0 { while self.tok(q + 1) & 63 == k::LIFE { n += 1; q += 2; while !matches!(self.tok(q) & 63, k::COMMA | k::GT | k::EOF) && self.tok(q) & 63 != k::SHR { q += 1; } if self.tok(q) & 63 != k::COMMA { break; } } } 0..n }
     fn adt_path(&self, a: u32, l: &[Ty], bound: bool) -> String {
         let x = &self.adts[a as usize];
+        let l = &l[..l.len() - self.by_default(a, l)];
         let l: Vec<String> = self.lifes_of(x.lt).map(|_| "'_".into()).chain(l.iter().map(|t| self.long(*t, bound))).collect();
         self.item_path(x.module, x.tok, x.name) + &if l.is_empty() { String::new() } else { format!("<{}>", l.join(", ")) }
+    }
+    /// How many of the last arguments `l` of type `a` are what its parameters have by default: those do not show.
+    fn by_default(&self, a: u32, l: &[Ty]) -> usize {
+        let x = &self.adts[a as usize];
+        if l.is_empty() || !(x.gt & !GC..self.skip_angles(x.gt & !GC)).any(|q| self.tok(q) == k::EQ) { return 0; }
+        let mut fx = crate::fx::Fx::new(self);
+        (0..l.len()).take_while(|n| { let k = l.len() - 1 - n; let mut v = l[..k].to_vec(); fx.defaults(x.gt, x.module, None, &mut v); v.get(k) == Some(&l[k]) }).count()
     }
     /// Path of an item of module `m` with a token at `tok`. Of core it is the one in the real core, as far as we know it.
     fn item_path(&self, m: u32, tok: u32, name: u32) -> String {

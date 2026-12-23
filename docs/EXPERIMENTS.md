@@ -1262,6 +1262,57 @@ Per 1000 code lines, corpus / `n100l`: `Vec` as a type 7.1 / 6.1, methods of `Ve
 `Arc` in both), `Box` 2.0 / 2.0, `Box<dyn ..>` 0.95 / 1.12, `async fn` 0.46 / 0.34, `.await` 0.73 / 0.51. Corrected against `n100`: `?` 30 / 22 (was 17), arithmetic 21 / 40 (was 55), `let` 65 / 101 (was 127). Still too many: literals that
 are no strings 79 / 237, struct literals 14 / 42; too few: index 8.9 / 3.9, `unwrap` 5.7 / 1.3. That is not a matter of rates: the generated fns are small and seldom find a value of the right type in scope.
 
+**A day of landings.** d4919af9 (23 December, 18:52) against e6653438 (that night), both PGO with one training set, leaf (Ryzen 9 7950X, governor `powersave`), alone, runs interleaved, minimum of 15 (45 for small
+programs, 5 for those over 20 MB), total ms. "Saves" is e6653438 against itself with `--no-precompiled`. d4919af9 has no `Arc`, so cannot compile `n100l`.
+
+| | d4919af9 `-j 1` | e6653438 | | d4919af9 `-j 8` | e6653438 | | precompiled saves `-j 1` | `-j 8` |
+|---|---|---|---|---|---|---|---|---|
+| `empty` | 0.59 | 0.65 | +10% | 0.76 | 0.86 | +13% | 0.01 (-2%) | -0.01 (+1%) |
+| `hello` | 1.14 | 0.83 | -27% | 1.37 | 1.03 | -25% | 2.02 (-71%) | 2.35 (-70%) |
+| `print` | 3.11 | 1.18 | -62% | 3.55 | 1.38 | -61% | 2.57 (-69%) | 2.91 (-68%) |
+| `format` | 4.41 | 1.47 | -67% | 3.77 | 1.78 | -53% | 3.85 (-72%) | 3.53 (-66%) |
+| `vec_tree` | 3.44 | 2.65 | -23% | 2.86 | 3.16 | +10% | 1.96 (-43%) | 0.58 (-16%) |
+| `vec_map` | 3.16 | 2.54 | -20% | 2.86 | 3.09 | +8% | 1.98 (-44%) | 0.96 (-24%) |
+| `k10` | 3.90 | 4.46 | +14% | 1.94 | 2.17 | +12% | 0.01 (-0%) | 0.01 (-0%) |
+| `r30` | 12.6 | 14.2 | +13% | 4.16 | 4.58 | +10% | -0.08 (+1%) | -0.14 (+3%) |
+| `k100` | 28.1 | 32.0 | +14% | 6.90 | 7.66 | +11% | -0.07 (+0%) | 0.05 (-1%) |
+| `r100` | 37.6 | 42.7 | +14% | 9.44 | 10.4 | +11% | -0.04 (+0%) | 0.19 (-2%) |
+| `r100c` | 46.9 | 53.9 | +15% | 12.0 | 13.4 | +12% | -0.01 (+0%) | 0.18 (-1%) |
+| `r100cd` | 54.1 | 59.3 | +9% | 13.4 | 14.1 | +5% | -0.06 (+0%) | 0.62 (-4%) |
+| `r100m` | 69.4 | 75.6 | +9% | 21.3 | 23.1 | +8% | 2.74 (-3%) | 2.74 (-11%) |
+| `r100n` | 71.4 | 77.3 | +8% | 22.9 | 24.2 | +6% | 3.93 (-5%) | 2.27 (-9%) |
+| `r100f` | 78.3 | 79.8 | +2% | 24.9 | 25.1 | +1% | 5.80 (-7%) | 2.29 (-8%) |
+| `n100` | 106 | 111 | +5% | 30.6 | 31.7 | +4% | 8.79 (-7%) | 3.12 (-9%) |
+| `n100l` | - | 121 | - | - | 35.9 | - | 10.2 (-8%) | 3.13 (-8%) |
+| `m1` | 279 | 327 | +17% | 53.3 | 59.7 | +12% | -1.51 (+0%) | 0.60 (-1%) |
+| `r1m` | 416 | 471 | +13% | 86.2 | 94.2 | +9% | 3.73 (-1%) | 2.38 (-2%) |
+| `n1m` | 1137 | 1235 | +9% | 282 | 301 | +7% | 30.0 (-2%) | 23.2 (-7%) |
+| `n1ml` | - | 1277 | - | - | 329 | - | 29.6 (-2%) | 23.7 (-7%) |
+
+What prints or uses the library a lot gained; what uses nothing new lost 13 to 17% at `-j 1`. `r100`: user instructions 320M to 355M, page faults 2636 to 3368, instruction cache misses 402k to 583k; bodies 25.7 to
+29.1 ms, link 0.41 to 1.16. Against fdc9bf8, before the features (`tools/creep.sh`): `r100` +51% at `-j 1`, +47% at `-j 8`; `k100` +44% and +43%.
+
+rustc 1.100.0 on leaf, `n100l`: metadata 3362 ms, default 4818, `codegen-units=1` 5686, `-Zthreads=8` 2365; ours 121 and 35.9.
+
+**Where `n100l` spends what `r100` does not** (e6653438, leaf, `-j 1`; much the same number of tokens, 770k and 714k). 42.7 to 121 ms: bodies +71 (of that instances of generic fns after the batches +23), link +3.5,
+sigs +1.9, lex +1.3, collect +1.1. User instructions 372M to 885M, page faults 3368 to 9010, code 1.78 to 4.61 MB, types 13,778 to 43,491. By source: `glob.rs` +15, `fx.rs` +15, `util.rs` +8.5, kernel +7, `cg.rs` +5, `drops.rs` +3.
+- 26,807 instances after the batches with 2.52 MB (94 bytes each), `r100` 4374 with 0.63 MB. Most time in `next`, closures, `from_iter`, `drop`, `digest`, `new`, `index`: small fns.
+- `subst`, `inst`, `norm`, `intern_list` with their temporary lists (`Few`): together about +12 ms. 359,000 steps of `subst` for 64,000 different (type, arguments), 215,000 lists interned for 27,000 different.
+- `cells` and `has_glue`: 133,000 and 138,000 calls for 793 and 705 types, from `seek` in `ceval.rs`, each walks all fields (241,000 `parts`). Remembering both per type, tried in a copy: `n100l` -2.8% of user instructions
+  (1059M to 1030M, build without PGO), `n100` -0.8%, `r100` 0, same output.
+
+merge-next12 (01c5d9cf, with the index of section 44) against e6653438, simbox, PGO of two different training sets, minimum of 9, `-j 1` / `-j 8`: `r100` 56.3 to 54.7 / 13.5 to 13.3 ms, `n100` 145.2 to 146.7 / 40.9 to 41.2, `n100l` 158.0 to 155.6 / 45.4 to 45.6.
+
+**With the features of that day** (e6653438, leaf, us per copy beyond `plain` at 26.9 ns per token): `gats` 295, `box_dyn` 285, `dyn_calls` 219, `vec_box_dyn` 183, `vec_sort` 138 (much code: 177 bytes per token), `async_trait` 81,
+`vec_many_types` 71, `async_fn` 48, `traits_std` 47, `adapters` 44, `impl_trait_arg` 35, `arc_rc` 32, `box_dyn_error` 25, `vec_one_type` 18, `panic_messages` 13, `string` 7.7, `format_string` 5.8.
+Twice the copies cost 4.7 times in `gats` and `box_dyn`, 4.3 `dyn_calls`, 4.0 `vec_box_dyn`, 3.8 `impl_trait_arg`, 3.6 `traits_std`, 3.0 `assoc_bounds`, 2.5 `async_trait`; the others are linear (up to 2.25). Before the index of section 44.
+
+**Run time** (`bench/runtime/vec_*.rs`, leaf, user ms, derust / rustc `-O0` / `-O2`): sort 783 / 464 / 71, map 259 / 122 / 46, matrix 641 / 518 / 16, tree 1323 / 395 / 142. `-O` of that build changes nothing here. rustc's
+`-O0` calls a library that was compiled with optimisation, ours makes `Vec` without.
+
+With the index of section 44 (merge-next15, Mac, no PGO): twice the copies cost 1.7 to 2.2 times as much in all eight that grew faster before (`gats`, `box_dyn`, `dyn_calls`, `vec_box_dyn`, `impl_trait_arg`, `traits_std`,
+`assoc_bounds`, `async_trait`).
+
 ## 44. Programs with many traits and impls (branch `featopt`)
 `tools/featstress.py --grow COMPILER` makes a program per feature in four sizes and prints how the time grows with each doubling. Two searches were linear in the size of the program and ran once per call or impl: all traits' items of one name, all impls of a trait for one kind of type.
 Lists of more than 64 entries are now sorted once, by the kinds of types in them (`crowd.rs`); shorter ones are read as before. `-Z crowd-items=N` and `-Z crowd-impls=N` set the two limits.
@@ -1278,3 +1329,20 @@ Lists of more than 64 entries are now sorted once, by the kinds of types in them
 The worst growth per doubling fell from 5.79 to 2.23. n100, r100, k100, m1 have no such lists: within 0.5% at `-j 1` (PGO).
 The limit hardly matters: 16 to 256 are within 3% on these programs. 16 made n100 sort the names that core itself has often, 0.12% of its instructions.
 What it finds is what the old search found: with limits of 0 and of 4 billion the outputs and errors are the same for all tests.
+
+**The rest of n100** (114,381 lines with traits, closures, iterators, formatting). Its profile is flat: past code generation (9%) and the lexer (6.5%) no fn has more than 2.2% of the instructions. Together the steps below take 1.4% of the instructions (plain build, M1) and, on leaf with PGO, 0.9% of the time at `-j 1` and 2% at `-j 8`; r100 -0.4%.
+
+| Step | Gain |
+|---|---|
+| Whether a type has a cell or drop glue in it is kept per type; each constant in a body asked for all types in its type again | -1.15% instructions |
+| `G::exploding` collects arguments only of fns that have many instances | -0.3% |
+| `trait_bounds` takes a used `Fx`, not a new one per trait (131 on n100) | 0.1 ms |
+| One binary search per kind in long lists, our own hash for the objects of fns | box_dyn -6% |
+
+| Idea | Result |
+|---|---|
+| Page faults | The 17,000 once counted were of the run that made core's image. A second run has 7,800, a quarter of them the output and moved lists: nothing to gain in one place |
+| Instances of equal layout share their code | At most 1,325 of n100's 7,157 fns are the same down to their calls, but only 2.9% of the bytes of code: not built |
+| A used `Fx` after each error in `each` and `retry` | no time on n100: it has few of them |
+| Liveness in `async` bodies reads only loops again (`Fx::states`) | async_fn -1.7%, taken out |
+| Remembering `select` within a body | not tried: what has no open variable is already remembered for all bodies |

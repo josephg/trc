@@ -12,7 +12,7 @@ ulimit -t 20; cc=$1 T=$2; shift 2; cd "$(dirname "$0")/.."; W=$(mktemp -d); OT=$
 case $T in *freebsd) [ -n "$REMOTE$WITH_GOT" ] || { echo "$T: needs REMOTE=HOST"; exit 1; }; OT=${ORACLE_TARGET:-$(rustc -vV | sed -n 's/^host: //p')};; esac
 O=${ORACLE:-$PWD/target/oracle}/$OT; mkdir -p "$O"; export cc T OT O W GOT=$WITH_GOT
 # abort() loses what stdout still holds (not on macOS), and exit(101) does not. So all run without a buffer, or where that is not possible (wasm), its output need only be the beginning of ours if it panics.
-how=unwind; case $T$FLAGS in *panic=abort*) how=;; *panic=unwind*) ;; wasm*|*freebsd*) how=;; esac; export how
+how=unwind; case $T$FLAGS in *panic=abort*) how=;; *panic=unwind*) ;; wasm*) how=;; esac; export how
 run= ora=; case $OT in wasm32-wasip1) run="wasmtime run" ora=$run;; *linux-gnu) ora="stdbuf -o0" run="stdbuf -o0";; esac; export run ora V=$(rustc -V | cut -d' ' -f2)
 flags() { [ -f "$1" ] && sed -n '1s,^// flags: ,,p' "$1"; }
 limit() { perl -e 'alarm shift; exec @ARGV or exit 127' "$@"; }
@@ -23,8 +23,8 @@ one() { f=${1%/} k=${1//\//_} all=$1 fl=$(flags "$1"); [ -d "$1" ] && { all=$(fi
     limit 20 $ora "$W/$k.rs" > "$W/$k.exp" 2>/dev/null; r=$?; [ $r = 134 ] && r=101
     case $r in 124|137|142|143|152) echo "ORACLE-HANGS $f ($r; not kept)"; return;; esac; echo "exit $r" >> "$W/$k.exp"; cp "$W/$k.exp" "$e.$$" && mv "$e.$$" "$e"; rm -f "$W/$k.rs"
   fi
-  # A test that panics with rustc too shows nothing of what comes behind; one that means to is in tests/panic* or in the list.
-  case $f in tests/panic*) ;; tests/*) [ "$(tail -c 9 "$e")" != "exit 101" ] || grep -qxF "$f" tests/panics.txt || { echo "ORACLE-PANICS $f (if it is meant to: tests/panics.txt)"; return; };; esac
+  # A test that panics with rustc too shows nothing of what comes behind; one that means to is in tests/panic* or tests/unwind, or in the list.
+  case $f in tests/panic*|tests/unwind/*) ;; tests/*) [ "$(tail -c 9 "$e")" != "exit 101" ] || grep -qxF "$f" tests/panics.txt || { echo "ORACLE-PANICS $f (if it is meant to: tests/panics.txt)"; return; };; esac
   if [ -n "$GOT" ]; then [ -f "$GOT/$k" ] || { echo "COMPILE-FAIL $f: $(head -2 "$W/bin.$k.err" 2>/dev/null | tr '\n' ' ')"; return; }; sed '$s/^exit 134$/exit 101/' "$GOT/$k" > "$W/$k.said" && cat "$W/$k.said" > "$GOT/$k"; cmp -s "$e" "$GOT/$k" || { [ $k = tests_run_libc_21_libm.rs ] && close "$e" "$GOT/$k"; } && echo "ok $f" || { echo "FAIL $f"; diff -a "$e" "$GOT/$k" | head -${LINES_:-4} | cut -c1-200; }; return; fi
   if [ -n "$WITH_BIN" ]; then b=$WITH_BIN/$k; [ -f "$b" ] || { echo "MISSING $f"; return; }
   else b=$W/$k.out; limit 10 "$cc" $fl $FLAGS --target $T "$f" -o "$b" 2>"$W/$k.err" || { echo "COMPILE-FAIL $f: $(head -2 "$W/$k.err" | tr '\n' ' ')"; return; }; fi

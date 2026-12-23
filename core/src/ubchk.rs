@@ -5,12 +5,17 @@ use super::*;
 use crate::{ir::un, places::pn};
 
 impl Fx<'_> {
+    /// Is the code that of a crate made without debug assertions, such as the library? Then it stays without these checks wherever it is used, as with rustc.
+    fn unchecked(&self) -> bool {
+        let g = self.g;
+        g.in_core(self.module) || self.module < *g.root && { let r = g.crate_of(self.module); g.crates.iter().any(|c| c.root == r && !c.cfgs.iter().any(|x| x == "debug_assertions")) }
+    }
     /// `e` is `*p`, with `p` a raw pointer: only what is done with that place says whether, and what, there is to check.
     #[cold]
     #[inline(never)]
     pub(super) fn note_raw(&mut self, e: E, mut tk: u32) {
         let V::L(p, 0) = e.v() else { return };
-        if self.cmode || self.g.in_core(self.module) || self.unsized_(e.ty()) { return; }
+        if self.cmode || self.unchecked() || self.unsized_(e.ty()) { return; }
         // Where the whole place begins: `(*p).x`.
         while self.g.tok(tk - 1) & 63 == k::LP && !matches!(self.g.tok(tk - 2) & 63, k::IDENT | k::RP | k::RB | k::GT) { tk -= 1; }
         if let Some(x) = self.raws.iter_mut().rev().find(|x| x.0 == p) { (x.1, x.2) = (e.ty(), tk); return; }
@@ -66,7 +71,7 @@ impl Fx<'_> {
     pub(super) fn enum_ok(&mut self, e: E, d: Dst, gv: u32) -> E {
         let g = self.g;
         let (from, to) = (self.sh(self.ltl[gv as usize]), self.sh(self.ltl[gv as usize + 1]));
-        if self.cmode || self.kctx || self.dead || g.in_core(self.module) || !self.conc(to) || mods(to) != 0 || self.adt_of(to).is_none_or(|a| g.adts[a as usize].kind != 3) { return e; }
+        if self.cmode || self.kctx || self.dead || self.unchecked() || !self.conc(to) || mods(to) != 0 || self.adt_of(to).is_none_or(|a| g.adts[a as usize].kind != 3) { return e; }
         let lx = g.lx(to);
         let z = self.imm(0);
         if lx.un { if !self.conc(from) || !g.lx(from).un { self.chk(op::CHKIDX, z, z, pn::ENUM); } return e; }

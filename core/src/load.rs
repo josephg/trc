@@ -106,7 +106,7 @@ fn inner_dir(g: &G, (dir, rel): Place, name: u32, path: u32) -> Place {
 /// Where text comes from: the file system, or an image (`G::given`).
 enum From { File(std::fs::File), Text(&'static [u8]) }
 impl From {
-    fn open(g: &G, p: &str) -> std::io::Result<From> { match &g.given { None => std::fs::File::open(p).map(From::File), Some(l) => l.get(p).map(|t| From::Text(t)).ok_or(std::io::ErrorKind::NotFound.into()) } }
+    fn open(g: &G, p: &str) -> std::io::Result<From> { match &g.given { None => match crate::realstd::patched(p) { None => std::fs::File::open(p).map(From::File), Some(t) => t.map(From::Text) }, Some(l) => l.get(p).map(|t| From::Text(t)).ok_or(std::io::ErrorKind::NotFound.into()) } }
     fn read(&mut self, b: &mut [u8]) -> std::io::Result<usize> { use std::io::Read; match self { From::File(f) => f.read(b), From::Text(t) => t.read(b) } }
     fn len(&self) -> usize { match self { From::File(f) => f.metadata().map_or(0, |m| m.len() as usize), From::Text(t) => t.len() } }
 }
@@ -374,7 +374,7 @@ pub fn dep_info(g: &G, out: &str) -> String {
 }
 /// Loads the crate: `len` bytes of the root file are in place. `rt`: what the target adds. `threads`: how many there are; if `more`, they may be more, depending on the size.
 /// `first`: see `lex_all`.
-pub fn load(g: &G, first: impl FnOnce() -> Result<(), CompileError> + Send, at: crate::image::Free, len: usize, rt: &str, threads: &mut usize, more: bool) -> Result<Vec<Chunk>, CompileError> {
+pub fn load(g: &G, first: impl FnOnce() -> Result<(), CompileError> + Send, at: crate::image::Free, len: usize, (rt, start): (&str, u8), threads: &mut usize, more: bool) -> Result<Vec<Chunk>, CompileError> {
     if at.text.max(at.toks) + len > X0 as usize - mac::PTOKS - GAPS - 2 * crate::util::PAGE { fail(0, "file too large"); }
     let end = at.text + len;
     let (s, p) = head(g, at.text, end);
@@ -420,7 +420,7 @@ pub fn load(g: &G, first: impl FnOnce() -> Result<(), CompileError> + Send, at: 
         let mut got: Vec<Option<Got>> = got.into_iter().map(|x| Some(x.1)).collect();
         chunks = in_order(g, chunks, 0, &mut got)?;
     }
-    if !rt.is_empty() { chunks.extend(own_file(g, "<runtime>", rt, RUNTIME, collect::EXTRA)?); }
+    if !rt.is_empty() { chunks.extend(own_file(g, "<runtime>", rt, RUNTIME, start)?); }
     Ok(chunks)
 }
 /// A file that comes with the compiler.
