@@ -22,6 +22,8 @@ pub struct Opts {
     pub remap: Vec<(String, String)>,
     /// Files to write; none if empty.
     pub bin: String, pub rlib: String, pub rmeta: String, pub dep: String,
+    /// See `opt.rs`.
+    pub opt: crate::opt::Opt,
     /// The program or library that a file for make is about.
     pub about: String,
 }
@@ -40,10 +42,10 @@ pub fn error(msg: &str, at: &str) {
 pub fn wrote(file: &str, what: &str) { if JSON.get() == Some(&true) { eprintln!("{{\"$message_type\":\"artifact\",\"artifact\":{},\"emit\":\"{what}\"}}", json(file)); } }
 impl Opts {
     /// For a library that the compiler needs itself.
-    pub fn none(target: &'static Target) -> Opts { Opts { input: String::new(), target, threads: 0, time: false, cdylib: false, map: false, loud: false, remap: vec![], repro: false, reps: 1, routines: false, cfgs: vec![], name: String::new(), lib: true, edition: "2021".into(), metadata: String::new(), externs: vec![], libs: vec![], base: None, core: false, bin: String::new(), rlib: String::new(), rmeta: String::new(), dep: String::new(), about: String::new() } }
+    pub fn none(target: &'static Target) -> Opts { Opts { input: String::new(), target, opt: crate::opt::Opt::level(false), threads: 0, time: false, cdylib: false, map: false, loud: false, remap: vec![], repro: false, reps: 1, routines: false, cfgs: vec![], name: String::new(), lib: true, edition: "2021".into(), metadata: String::new(), externs: vec![], libs: vec![], base: None, core: false, bin: String::new(), rlib: String::new(), rmeta: String::new(), dep: String::new(), about: String::new() } }
 }
 fn bad(m: String) -> ! { eprintln!("error: {m}"); std::process::exit(1) }
-const USAGE: &str = "usage: derust INPUT.rs [-o OUTPUT] [--crate-type bin|lib] [--crate-name NAME] [--extern NAME=FILE] [--edition YEAR] [--target T] [--cfg X] [--emit link,metadata,dep-info] [--out-dir DIR] [-C metadata=X] [-C extra-filename=X] [--print X] [--image FILE] [-j N] [--dep-info FILE] [--reproducible] [--no-panic-messages] [--time]";
+const USAGE: &str = "usage: derust INPUT.rs [-o OUTPUT] [--crate-type bin|lib] [--crate-name NAME] [--extern NAME=FILE] [--edition YEAR] [--target T] [--cfg X] [--emit link,metadata,dep-info] [--out-dir DIR] [-C metadata=X] [-C extra-filename=X] [-O | -C opt-level=N] [-C opt=+NAME,-NAME] [-C overflow-checks=on|off] [--print X] [--image FILE] [-j N] [--dep-info FILE] [--reproducible] [--no-panic-messages] [--time]";
 /// Pretend to be this rustc.
 const VERSION: &str = "1.100.0";
 
@@ -168,9 +170,15 @@ pub fn parse(args: &[String]) -> Opts {
     for t in types { let l = match t { "bin" => false, "cdylib" if cdylib => false, "lib" | "rlib" => true, _ => bad(format!("crate type `{t}` is not supported")) }; if lib.is_some_and(|x| x != l) { bad("several crate types are not supported".into()); } lib = Some(l); }
     let lib = lib.unwrap_or(false);
     let out = last("-o");
+    // The last of these counts, as in rustc; what `-C opt` says comes on top.
+    let level = l.iter().rev().find_map(|x| match *x { ("-O", _) => Some("3"), ("-C", v) => v.strip_prefix("opt-level="), _ => None }).unwrap_or("0");
+    if !matches!(level, "0" | "1" | "2" | "3" | "s" | "z") { bad(format!("`-C opt-level={level}`: 0, 1, 2, 3, s or z")); }
+    let mut opt = crate::opt::Opt::level(level != "0");
+    for x in all("-C") { if let Some(x) = x.strip_prefix("opt=") { opt.change(x).unwrap_or_else(|e| bad(e)); } }
+    match codegen("overflow-checks").as_str() { "" | "on" | "yes" | "y" | "true" => {} "off" | "no" | "n" | "false" => opt.on |= crate::opt::WRAP, v => bad(format!("`-C overflow-checks={v}`: on or off")) }
     let stem = format!("{dir}{}{name}{extra}", if lib { "lib" } else { "" });
     let mut o = Opts {
-        input: input.to_string(), target, time: has("--time"), map: has("--map"), routines: has("--routines"), repro: has("--reproducible"), loud: !has("--no-panic-messages") && codegen("panic") != "immediate-abort",
+        opt, input: input.to_string(), target, time: has("--time"), map: has("--map"), routines: has("--routines"), repro: has("--reproducible"), loud: !has("--no-panic-messages") && codegen("panic") != "immediate-abort",
         remap: { let l: Vec<(String, String)> = all("--remap-path-prefix").iter().map(|x| x.rsplit_once('=').map(|(a, b)| (a.into(), b.into())).unwrap_or_else(|| bad("`--remap-path-prefix` must contain `=` between FROM and TO".into()))).collect(); if last("--remap-path-scope").is_some_and(|s| !s.split(',').any(|x| matches!(x, "macro" | "object" | "all"))) { vec![] } else { l } }, threads: last("-j").map_or(0, |n| n.parse().unwrap_or_else(|_| bad("-j needs a number".into()))), reps: last("--reps").map_or(1, |n| n.parse().unwrap_or_else(|_| bad("--reps needs a number".into()))),
         cfgs: all("--cfg").iter().map(|x| x.to_string()).collect(), edition: last("--edition").unwrap_or("2021").into(), metadata: codegen("metadata"), lib, cdylib, base: last("--image").filter(|x| *x != "none").map(|x| x.into()),
         core: !(has("--no-core") || has("--routines") || last("--image") == Some("none") || lib && name == "core"),

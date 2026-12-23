@@ -119,7 +119,7 @@ fn tables(g: &G, nsym: usize) -> Vec<(*mut u8, usize)> {
         t(&g.tsym, nsym), t(&g.patsym, nsym), t(&g.syms.names, nsym), t(&g.mac.paths, nsym)]
 }
 const NAMES: [&str; 35] = ["modules", "globs", "adts", "variants", "fields", "fns", "consts", "aliases", "traits", "atys", "titems", "timpls", "iitems", "bounds", "cands", "tys", "tylist", "gp", "lay", "appoff", "offs", "lxi", "lxs", "shapes", "clos", "macros", "scopes", "tsym", "patsym", "syms", "paths", "text", "tokens", "side", "marks"];
-/// Behind the tables: text, tokens, their side words, `Syms::marks`.
+/// Behind the tables: text, tokens, their side words, `Syms::blocks`.
 const TEXT: usize = 31;
 /// The parts of a region that are used, in whole pages.
 fn pages(l: impl Iterator<Item = (usize, usize)>) -> Vec<(usize, usize)> {
@@ -224,7 +224,7 @@ pub fn save(g: &G, base: Option<&Arc<Image>>, threads: usize) -> &'static mut [u
     let mut marks: Vec<(usize, usize)> = info.cuts.iter().map(|c| (((c[0] >> 6) as usize + 1) * 4, ((c[1] >> 6) as usize + 1) * 4)).filter(|x| x.0 < x.1).collect();
     marks.sort_unstable();
     marks.dedup_by(|b, a| { let near = b.0 <= a.1 + 1024; if near { a.1 = a.1.max(b.1); } near });
-    for s in marks { let (at, b) = part(g.syms.marks as *const u8, s); l.push((TEXT as u32 + 3, at, b)); }
+    for s in marks { let (at, b) = part(g.syms.blocks as *const u8, s); l.push((TEXT as u32 + 3, at, b)); }
     if macs { for s in &toks { let (at, b) = part(*g.side as *const u8, *s); l.push((TEXT as u32 + 2, at, b)); } }
     let (l, patches) = news(&below, l, threads);
     assert!(patches.iter().all(|p| (p.0 as usize) < TEXT), "text of another crate has changed");
@@ -232,7 +232,7 @@ pub fn save(g: &G, base: Option<&Arc<Image>>, threads: usize) -> &'static mut [u
     let ends = |i: usize| info.cuts.iter().map(|c| if i == 0 { c[1] as usize + PAD } else { (c[2] + c[3]) as usize + 2 }).chain(info.files.iter().map(|f| if i == 0 { f.2 as usize + PAD } else { 0 })).chain(base.map(|b| if i == 0 { b.head.text } else { b.head.toks } as usize)).max().unwrap_or(0).next_multiple_of(PAGE);
     let mut h = Head { magic: MAGIC, compiler: ID, target: g.target.id as u64, size: 0, sum: 0, info: (0, 0), secs: (0, 0), symtab: (0, 0), keys: (0, 0), names: (0, 0), types: (0, 0), parts: [0; 16], patches: (0, 0), nth: below.len() as u64, bound: [g.modules.len() as u64, g.traits.len() as u64, g.tys.len() as u64], key0: 0, nsym: nsym as u64, text: ends(0) as u64, toks: ends(1) as u64, // Those of the next one begin at a page, so that only tables share pages.
         mactext: (mactext + 1).next_multiple_of(ALIGN) as u64, xnext: ((xnext * 4 + 256).next_multiple_of(ALIGN) / 4) as u64,
-        flags: (*g.dr && g.core.0 != *g.root) as u64 | ((*g.dr || g.base.dr) as u64) << 9 | (*g.hc as u64) << 1 | (*g.adtb as u64) << 2 | (macs as u64) << 3 | (*g.mac.core as u64) << 4 | (g.externs() as u64) << 5 | (g.packed.load(Relaxed) as u64) << 6 | (g.owned.load(Relaxed) as u64) << 7 | (*g.mac.procs as u64) << 8 | ((g.core.0 != *g.root && g.syms.raws.load(Relaxed)) as u64) << 10, hsum: 0, mtime: 0 };
+        flags: *g.dr as u64 | (*g.hc as u64) << 1 | (*g.adtb as u64) << 2 | (macs as u64) << 3 | (*g.mac.core as u64) << 4 | (g.externs() as u64) << 5 | (g.packed.load(Relaxed) as u64) << 6 | (g.owned.load(Relaxed) as u64) << 7 | (*g.mac.procs as u64) << 8 | ((*g.mayd && g.core.0 != *g.root) as u64) << 9 | ((g.core.0 != *g.root && g.syms.raws.load(Relaxed)) as u64) << 10, hsum: 0, mtime: 0 };
     // The images whose tables are taken over. Each has its last crates again, 1 2 1 4 1 2 1 8 .. of them: so there are few tables to ask, and each crate is in few.
     let over: Vec<&Image> = base.map_or(vec![], |b| b.tables().into_iter().take_while(|m| m.head.nth > h.nth - lowbit(h.nth)).collect());
     h.key0 = over.last().or(base.map(|b| &**b).as_ref()).map_or(0, |m| if over.is_empty() { m.head.nsym } else { m.head.key0 });
@@ -313,11 +313,18 @@ pub fn special(path: &str) -> bool { std::fs::metadata(path).is_ok_and(|m| !m.is
 pub fn write(path: &str, b: &mut [u8], plain: bool) -> std::io::Result<()> {
     if special(path) { return std::fs::write(path, b); }
     static N: AtomicU64 = AtomicU64::new(0);
-    let t = std::time::SystemTime::now();
-    let ns = t.duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.as_nanos() as u64);
-    b[HEAD_LEN - 8..HEAD_LEN].copy_from_slice(&if plain { 0 } else { ns }.to_le_bytes());
+    b[HEAD_LEN - 8..HEAD_LEN].fill(0);
     let tmp = format!("{path}.{}-{}", std::process::id(), N.fetch_add(1, Relaxed));
-    let r = (|| { let mut f = std::fs::File::create(&tmp)?; std::io::Write::write_all(&mut f, b)?; f.set_modified(t)?; std::fs::rename(&tmp, path) })();
+    let r = (|| {
+        let mut f = std::fs::File::create(&tmp)?;
+        std::io::Write::write_all(&mut f, b)?;
+        // The time that the file has already: that of files is some milliseconds behind the clock, and with a later one cargo takes what is made next from this library for older than it.
+        let t = f.metadata()?.modified()?;
+        let ns = if plain { 0 } else { t.duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.as_nanos() as u64) };
+        std::os::unix::fs::FileExt::write_all_at(&f, &ns.to_le_bytes(), HEAD_LEN as u64 - 8)?;
+        f.set_modified(t)?;
+        std::fs::rename(&tmp, path)
+    })();
     if r.is_err() { let _ = std::fs::remove_file(&tmp); }
     r
 }
@@ -403,7 +410,7 @@ impl Image {
         let h = &self.head;
         let row = self.row();
         let mut to: Vec<*mut u8> = tables(g, 0).into_iter().map(|t| t.0).collect();
-        to.extend([g.src.as_ptr() as *mut u8, g.toks as *mut u8, unsafe { g.toks.add(crate::lex::XMAX) } as *mut u8, g.syms.marks as *mut u8]);
+        to.extend([g.src.as_ptr() as *mut u8, g.toks as *mut u8, unsafe { g.toks.add(crate::lex::XMAX) } as *mut u8, g.syms.blocks as *mut u8]);
         for m in &row {
             for s in m.secs() {
                 let (p, n) = (unsafe { to[s.region as usize].add(s.at as usize) }, s.len as usize);
@@ -416,11 +423,12 @@ impl Image {
         let mut l = In(cut(self.map, h.patches));
         while let Some(r) = l.n() { let (at, n) = (l.n().unwrap() as usize, l.n().unwrap() as usize); let (a, b) = l.0.split_at(n); l.0 = b; unsafe { std::ptr::copy_nonoverlapping(a.as_ptr(), to[r as usize].add(at), n); } }
         let tables = self.tables();
-        g.syms.get_mut().stand_on(h.nsym as usize, tables.iter().map(|m| m.syms()).collect());
+        g.syms.get_mut().stand_on(h.nsym as usize, tables.iter().map(|m| m.syms()).collect(), g.patsym.raw());
         g.syms.macs.store(h.flags & 8 != 0, Relaxed); g.syms.raws.store(h.flags & 1024 != 0, Relaxed);
         g.names.get_mut().stand_on(tables.iter().map(|m| { let t: &[NameSlot] = list(cut(m.map, m.head.names)); (t.as_ptr(), t.len() - 1, m.head.bound.map(|b| b as u32)) }).collect());
         g.tymap.stand_on(tables.iter().map(|m| m.types()));
         (*g.dr.get_mut(), *g.hc.get_mut(), *g.adtb.get_mut(), *g.mac.core.get_mut(), *g.has_externs.get_mut()) = (h.flags & 1 != 0, h.flags & 2 != 0, h.flags & 4 != 0, h.flags & 16 != 0, h.flags & 32 != 0);
+        *g.mayd.get_mut() |= h.flags & 512 != 0;
         g.mac.list.set_len(g.mac.defs.len());
         g.mac.text.0.store(h.mactext as usize, Relaxed);
         g.mac.xnext.0.store(h.xnext as usize, Relaxed);

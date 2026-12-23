@@ -468,7 +468,7 @@ impl<'g> Collect<'g> {
                 self.define(name, mkdef(d::TRAIT, id), 0, vis, at);
             }
             s::CONST => { let (n, c) = self.konst(0); if n != s::UNDERSCORE { self.define(n, 0, c, vis, at); } }
-            s::STATIC => { let m = self.eat(kw(s::MUT)); let at = self.p; let (n, c) = self.konst(1 + m as u8); if flags & attr::SYMBOL != 0 { self.symbol(first, start, c, false); } self.define(n, 0, c, vis, at); }
+            s::STATIC => { let m = self.eat(kw(s::MUT)); let at = self.p; let (n, c) = self.konst(1 + m as u8); if flags & attr::SYMBOL != 0 { self.symbol(first, start, c, false); } if flags & attr::GALLOC != 0 { self.o.exports.push((di(c) as u32 | attr::OWN, attr::ALLOCATOR)); } self.define(n, 0, c, vis, at); }
             s::TYPE => { let n = self.ident(); let lt = self.lt(); let (gt, np) = self.skip_generics(); self.to_eq(); if gt != 0 && matches!(self.t(), k::GE | k::SHREQ) { self.p += 1; } else { self.want(k::EQ, "`=`"); } self.o.aliases.push(Alias { module: self.m, tok: self.p, ty: 0, state: 0, gt, lt, np }); let a = self.o.aliases.len() as u32 - 1; self.define(n, mkdef(d::ALIAS, a), 0, vis, at);
                 let q = self.p; self.skip_to_semi(); if let Some(q) = (q..self.p).find(|q| g.tok(*q) == kw(s::WHERE)) { fail(q, "where clauses are not allowed after the type for type aliases"); } }
             _ => { self.p = start; if at_mac(g, start) { return self.mac(flags, true, &mut |c, e| c.items(e)); } fail(start, if self.asyn(start) { "expected `extern` or `fn`, found `async`" } else { "expected item" }) }
@@ -486,6 +486,7 @@ impl<'g> Collect<'g> {
         let sym = if own { self.p += 1; s::CRATE } else { self.ident() };
         let name = if self.eat(kw(s::AS)) { if self.eat(kw(s::UNDERSCORE)) { s::UNDERSCORE } else { self.ident() } } else if own { fail(tk, "`extern crate self;` requires renaming") } else { sym };
         self.want(k::SEMI, "`;`");
+        if sym == s::ALLOC { g.alloc.store(true, std::sync::atomic::Ordering::Relaxed); }
         // What there is of the library needs no crate yet.
         if !own && matches!(g.name(sym), "core" | "std" | "alloc") && g.outside(*g.root, sym) == 0 {
             if name != sym && name != s::UNDERSCORE { fail(tk, "unsupported: another name for a crate of the library"); }
@@ -1541,7 +1542,7 @@ fn put(g: &G, p: &Piece, b: &Base, mods: &Mods) -> Vec<(u32, u32)> {
     for (i, x) in p.fns.iter().enumerate() {
         let c = x.tr & CDEF != 0;
         let (tr, self_ty, igt, _) = of(x.tr & !(CDEF | INNER | KONST | INTRF | UNSAFE | RUST | ASYNC | TRACKED));
-        g.fns.set(b.fns as usize + i, Func { name: x.name, module: md(x.module), self_ty, sig: x.sig, body: x.body, params: 0, nparams: 0, ret: 0, has_self: false, sized: false, cabi: c || tr == 0 && x.body == 0 && x.tr & RUST == 0, vari: false, unsaf: x.tr & UNSAFE != 0, asyn: x.tr & ASYNC != 0, inner: x.tr & INNER != 0, konst: x.tr & KONST != 0, track: x.tr & TRACKED != 0, anon: false, opaques: 0, intr: if x.tr & INTRF != 0 { INTRINSICS.iter().position(|n| *n == g.name(x.name)).map_or(0, |i| i as u8 + 1) } else { 0 }, import: 0, igt, gt: x.gt, tr, b0: 0, nb: 0, nig: 0, np: 0, vis: 0 });
+        g.fns.set(b.fns as usize + i, Func { name: x.name, module: md(x.module), self_ty, sig: x.sig, body: x.body, params: 0, nparams: 0, ret: 0, has_self: false, sized: false, cabi: c || tr == 0 && x.body == 0 && x.tr & RUST == 0, vari: false, unsaf: x.tr & UNSAFE != 0, asyn: x.tr & ASYNC != 0, inner: x.tr & INNER != 0, konst: x.tr & KONST != 0, track: x.tr & TRACKED != 0, anon: false, opaques: 0, gives: false, intr: if x.tr & INTRF != 0 { INTRINSICS.iter().position(|n| *n == g.name(x.name)).map_or(0, |i| i as u8 + 1) } else { 0 }, import: 0, igt, gt: x.gt, tr, b0: 0, nb: 0, nig: 0, np: 0, vis: 0 });
     }
     if p.fns.iter().any(|x| x.tr & (INTRF | CDEF) == INTRF && x.body == 0) { g.bare.lock().unwrap().extend((0..p.fns.len()).filter(|&i| p.fns[i].tr & (INTRF | CDEF) == INTRF && p.fns[i].body == 0).map(|i| b.fns + i as u32)); }
     if !p.exports.is_empty() { g.exports.lock().unwrap().extend(p.exports.iter().map(|x| (x.0 + if x.0 & attr::OWN != 0 { b.consts } else { b.fns }, x.1))); }

@@ -141,6 +141,18 @@ mod __derust_c {
         if __is_free(n) { __unlink(__at(n)); s += (*__at(n)).size & !15; }
         __link(b, s);
     } }
+    fn posix_memalign(out: *mut *mut u8, align: usize, n: usize) -> i32 { unsafe {
+        if n > 0x7fff0000 - align { return 48; }
+        let p = malloc(if align <= 16 { n } else { n + align });
+        if p as usize == 0 { return 48; }
+        let (b, d) = (p as usize - 8, (align - 1 & !(p as usize - 1)) & !15);
+        let have = (*__at(b)).size & !15;
+        // What is before the aligned address becomes a block of its own, and is free again.
+        if d != 0 { (*__at(b + d)).size = have - d | 1; (*__at(b)).size = d | (*__at(b)).size & 1; free(p); }
+        if align > 16 { __trim(b + d, have - d, __size(n)); }
+        *out = (b + d + 8) as *mut u8;
+        0
+    } }
     fn calloc(n: usize, m: usize) -> *mut u8 { if m != 0 && n > 0x7fff0000 / m { return 0 as *mut u8; } let p = malloc(n * m); if p as usize != 0 { unsafe { __memory_fill(p, 0, n * m); } } p }
     fn realloc(p: *mut u8, n: usize) -> *mut u8 { unsafe {
         if p as usize == 0 { return malloc(n); }

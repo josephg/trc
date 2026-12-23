@@ -126,6 +126,8 @@ pub struct Body {
     pub at: Vec<At>,
     /// See `Ir::open`.
     pub open: std::cell::RefCell<Vec<u32>>,
+    /// Array literals that may be constant, see `arrays.rs`.
+    pub arrs: Vec<crate::arrays::Arr>,
     /// Values whose moves are tracked, the path + 1 of each local that is one, and how many of `ncalls` are `DROP`s.
     pub paths: Vec<Path>, pub lroot: Vec<u32>, /// Temporaries with a const that is not known yet, and its ACADDR.
     pub shared: Vec<(u32, Ref)>, pub ndrops: u32,
@@ -156,7 +158,7 @@ fn words<T>(v: &[T]) -> usize { std::mem::size_of_val(v).div_ceil(8) }
 pub struct Own { ltres: Vec<u32>, params: Vec<u32> }
 impl Body {
     /// Drops what comes from `n` on. Locals made there stay in the list, and start behind those that are made from now on.
-    pub fn cut(&mut self, n: u32) { self.insts.truncate(n as usize); while self.at.last().is_some_and(|a| a.i >= n) { self.at.pop(); } if self.locals.last().is_some_and(|l| l.start > n) { self.unsorted = true; } }
+    pub fn cut(&mut self, n: u32) { self.insts.truncate(n as usize); while self.at.last().is_some_and(|a| a.i >= n) { self.at.pop(); } while self.arrs.last().is_some_and(|x| x.b > n) { self.arrs.pop(); } if self.locals.last().is_some_and(|l| l.start > n) { self.unsorted = true; } }
     /// Replaces inferred types by what they are, and moves every type that depends on generic parameters to a new `ltres`,
     /// one entry per distinct type without its outer pointers. So an instance substitutes only what it needs.
     fn slot_types(&mut self, g: &crate::glob::G) {
@@ -221,10 +223,12 @@ impl Body {
     pub fn clear(&mut self) {
         self.insts.clear(); self.extra.clear(); self.locals.clear(); self.labels.clear(); self.loops.clear(); self.bigs.clear(); self.params.clear(); self.bigcross.clear(); self.gcalls.clear(); self.gargs.clear(); self.hops.clear(); self.at.clear(); self.open.get_mut().clear();
         if self.ndrops != 0 || !self.paths.is_empty() { self.paths.clear(); self.lroot.clear(); self.ndrops = 0; }
-        self.shared.clear();
+        self.shared.clear(); self.arrs.clear();
         self.sret = NOREF; self.ret = 0; self.ncalls = 0; self.unsorted = false; self.deadb = false; self.cabi = false; self.track = false; self.max_args = 0;
         self.labels.push(Lab { refs: 0, alias: 0 }); self.loops.push(LoopRange { start: 0, end: 0, calls: 0 });
     }
+    /// Forgets the instructions from `n` on.
+    #[inline]
     pub fn ir(&self) -> Ir<'_> {
         Ir { insts: &self.insts, extra: &self.extra, locals: &self.locals, labels: &self.labels, loops: &self.loops, bigs: &self.bigs, params: &self.params, ltres: &self.ltres, bigcross: &self.bigcross, gcalls: &self.gcalls, gargs: &self.gargs, paths: &self.paths, hops: &self.hops, at: &self.at, open: &[], ndrops: self.ndrops,
             sret: self.sret, ret: self.ret, ncalls: self.ncalls, max_args: self.max_args, unsorted: self.unsorted, deadb: self.deadb, cabi: self.cabi, track: self.track }

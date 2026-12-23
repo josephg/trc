@@ -297,7 +297,7 @@ pub fn anon128(g: &G, p: u32, module: u32, self_ty: Ty, ty: Ty, one: bool) -> (i
     let g: &'static G = unsafe { &*(g as *const G) };
     let mut fx = evaluator(g);
     let mut p1 = p;
-    let v = twice(&mut fx, |fx| { fx.reset(); (fx.p, fx.module, fx.self_ty, fx.cmode, fx.kctx) = (p, module, self_ty, true, true); let r = if one { fx.const_one(ty) } else { fx.const_init(ty) }; p1 = fx.p; r });
+    let v = twice(&mut fx, |fx| { fx.reset(); if module < *g.root { fx.drops_on(); } (fx.p, fx.module, fx.self_ty, fx.cmode, fx.kctx) = (p, module, self_ty, true, true); let r = if one { fx.const_one(ty) } else { fx.const_init(ty) }; p1 = fx.p; r });
     fx.finish();
     let v = v.filter(|_| fx.b.insts.iter().all(|i| i.op == op::NOP)).map(|v| v as i128).unwrap_or_else(|| {
         fx.store_init(ty);
@@ -660,17 +660,31 @@ impl Vm<'_> {
     fn code(&mut self, f: u32, args: Ty) -> std::rc::Rc<(Code<'static>, Box<Own>)> {
         if let Some(c) = self.codes.get(&(f, args)) { return c.clone(); }
         let g: &'static G = unsafe { &*(self.g as *const G) };
+        if f < NBF {
+            // The size or alignment of a type that ends in one without.
+            let mut fx = evaluator(g);
+            fx.with_meta(f, g.tuple_of(args)[0]);
+            let c = std::rc::Rc::new((Code::new(g, unsafe { *fx.b.keep(g) }), Box::default()));
+            POOL.with(|p| p.borrow_mut().push(fx));
+            self.codes.insert((f, args), c.clone());
+            return c;
+        }
         let fun = &g.fns[f as usize];
         if fun.body == 0 || !fun.konst && !g.in_core(fun.module) { self.bad(format!("cannot call non-const function `{}` in constants", g.name(fun.name))); }
-        let known = g.cbodies.lock().unwrap().get(&f).copied();
+        // For a type without a size there is a second body, as in `wide_body` of main.rs.
+        let wide = fun.np != 0 && g.tuple_of(args).iter().any(|t| g.no_size(*t));
+        let key = if wide { f | 1 << 31 } else { f };
+        let known = g.cbodies.lock().unwrap().get(&key).copied();
         let k = known.unwrap_or_else(|| {
             if *g.ready < 3 { early_sig(g, f as usize); }
             let mut fx = evaluator(g);
+            fx.wide = wide;
             crate::image::within(g, fun.module, || fx.func(f as usize));
+            fx.wide = false;
             if fx.opqs { self.bad("unsupported: `impl Trait` in the result of a fn that a constant calls"); }
             let k = fx.b.keep(g) as usize;
             POOL.with(|p| p.borrow_mut().push(fx));
-            g.cbodies.lock().unwrap().insert(f, k);
+            g.cbodies.lock().unwrap().insert(key, k);
             k
         });
         let k: Kept = unsafe { *(k as *const Kept) };
@@ -822,7 +836,7 @@ impl Vm<'_> {
                     let n = (b.extra[x] & NARGS) as usize;
                     let (f, targs) = if i.a & GENF == 0 { (i.a, NONE) } else { let (f, s, n) = b.gcalls[(i.a & !GENF) as usize]; (f, if n == TUPLE { rt(s) } else { let l: Vec<Ty> = b.gargs[s as usize..(s + n) as usize].iter().map(|t| rt(*t)).collect(); g.intern_tuple(&l) }) };
                     let (f, targs) = if f < g.fns.len() as u32 && g.fns[f as usize].of_trait().is_some() { if g.fn_virt(f, targs) { self.bad("methods of trait objects cannot be called in constants"); } g.resolved(f, targs) } else { (f, targs) };
-                    if f < NBF || f as usize >= g.fns.len() { self.bad("calls of closures, fn pointers and `clone` are not allowed in constants"); }
+                    if f < NBF && !matches!(f, FSIZE | FALIGN) || f as usize >= g.fns.len() { self.bad("calls of closures, fn pointers and `clone` are not allowed in constants"); }
                     if g.fns[f as usize].intr == intr::PANICF { self.bad("evaluation panicked"); }
                     self.step();
                     let mut l: Vec<Cv> = Vec::with_capacity(n);

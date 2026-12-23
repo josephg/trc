@@ -113,6 +113,7 @@ macro_rules! assert_ne { ($l:expr, $r:expr $(,)?) => { { match ($l) == ~~6 ($r) 
 macro_rules! debug_assert { ($c:expr $(,)?) => { if $c {} else { ~4 ($c) } }; ($c:expr, $($t:tt)+) => { if $c {} else { ~0 ($($t)+) } } }
 macro_rules! debug_assert_eq { ($l:expr, $r:expr $(,)?) => { { match ($l) == ~~5 ($r) { true => {}, false => { ~5 () } }; } }; ($l:expr, $r:expr, $($t:tt)+) => { { match ($l) == ~~7 ($r) { true => {}, false => { ~5 ($($t)+) } }; } } }
 macro_rules! debug_assert_ne { ($l:expr, $r:expr $(,)?) => { { match ($l) == ~~6 ($r) { false => {}, true => { ~6 () } }; } }; ($l:expr, $r:expr, $($t:tt)+) => { { match ($l) == ~~7 ($r) { false => {}, true => { ~6 ($($t)+) } }; } } }
+macro_rules! vec { () => { $crate::vec::Vec::new() }; ($elem:expr; $n:expr) => { $crate::vec::from_elem_global($elem, $n) }; ($($x:expr),+ $(,)?) => { $crate::vec::from_array([$($x),+]) } }
 macro_rules! format_args { ($($t:tt)*) => { ~[$($t)*] } }
 macro_rules! format_args_nl { ($($t:tt)*) => { ~[~ $($t)*] } }
 macro_rules! print { ($($t:tt)*) => { $crate::stdio::_print(~[$($t)*]) } }
@@ -1778,7 +1779,7 @@ impl G {
         let (lo, hi) = (c.s >> 6, (c.e.max(c.s + 1) - 1) >> 6);
         if c.n >> 26 != 0 { return (0, c.s, c.n, c.e); }
         // The block of word `i`, whose place within it is that of the block at `c.s`.
-        let at = |i: usize| { let m = unsafe { *self.syms.marks.add(i) }; let b = (i << 6) + (c.s & 63); (m, m << 6 >> 6, b + (m >> 26) as usize) };
+        let at = |i: usize| { let m = unsafe { *self.syms.blocks.add(i) }; let b = (i << 6) + (c.s & 63); (m, m << 6 >> 6, b + (m >> 26) as usize) };
         // Can a token not start there? What comes may belong to the name before it: `r"`, or a letter that is not ASCII.
         let bad = |p: usize| crate::lex::word(self.src[p - 1]) && matches!(self.src[p], b'"' | b'\'' | b'#' | 128..);
         let (mut a, mut b) = (lo, hi + 1);

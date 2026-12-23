@@ -79,6 +79,8 @@ pub struct Syms {
     pub names: VArr<u32>,
     /// The symbols of images. Asked only about names that are new here.
     old: Vec<crate::image::OldSyms>,
+    /// `G::patsym`, and the names with `DROPS` that occur here.
+    marks: *const u8, pub drops: std::sync::Mutex<Vec<u32>>,
     /// Was there a `MACID`?
     pub macs: std::sync::atomic::AtomicBool, /* an `r#name`, here or below */ pub raws: std::sync::atomic::AtomicBool, /* a `macro_rules` within brackets */ pub rules: std::sync::atomic::AtomicBool,
     /// Room for names that are not in the source as they should be, where macros put their text: how much of it is used, and all text up to its end.
@@ -88,7 +90,7 @@ pub struct Syms {
     /// Edition 2015: `async`, `await` and `try` are no keywords.
     pub e15: bool,
     /// For each 64 bytes of source what tells which token is where, see `lex1`.
-    pub marks: *mut u32,
+    pub blocks: *mut u32,
 }
 #[repr(C, align(16))]
 struct Slot {
@@ -134,7 +136,7 @@ impl Syms {
     pub fn new(src_len: usize, old: usize) -> Self {
         // Large files have a name per 500 bytes and more, those of 1 MB one per 400, small ones written by hand one per 130. Room
         // to spare costs a few page faults, too little a second probe for some names.
-        let t = Syms { tabs: Self::levels((src_len / 400).max(4096).next_power_of_two()), next: Alone(AtomicU32::new(0)), names: VArr::new(old + src_len + PRE.len() + 2 + FRESH), old: vec![], macs: false.into(), raws: false.into(), rules: false.into(), room: std::ptr::null(), text: 0, end: 0, strict: true, e15: false, marks: std::ptr::null_mut() };
+        let t = Syms { tabs: Self::levels((src_len / 400).max(4096).next_power_of_two()), next: Alone(AtomicU32::new(0)), names: VArr::new(old + src_len + PRE.len() + 2 + FRESH), old: vec![], marks: std::ptr::null(), drops: Default::default(), macs: false.into(), raws: false.into(), rules: false.into(), room: std::ptr::null(), text: 0, end: 0, strict: true, e15: false, blocks: std::ptr::null_mut() };
         t
     }
     pub fn text_at(&mut self, room: *const std::sync::atomic::AtomicUsize, src: &[u8], strict: bool) { (self.room, self.text, self.end, self.strict) = (room, src.as_ptr() as usize, src.len(), strict); }
@@ -147,7 +149,7 @@ impl Syms {
         }
     }
     /// The symbols of an image keep their numbers; new ones go behind.
-    pub fn stand_on(&mut self, n: usize, l: Vec<crate::image::OldSyms>) { self.next.0.store(n as u32, Relaxed); self.old = l; }
+    pub fn stand_on(&mut self, n: usize, l: Vec<crate::image::OldSyms>, marks: *const u8) { self.next.0.store(n as u32, Relaxed); self.old = l; self.marks = marks; }
     /// The names that occur here, by their keys.
     pub fn each(&self, mut f: impl FnMut(u64, u32)) {
         for (t, mask) in self.tabs { let mut any = false; for i in 0..mask + WIN { let s = unsafe { &*t.add(i as usize) }; let key = s.key.load(Relaxed); if key != 0 { any = true; f(key, s.id.load(Relaxed) - 1); } } if !any { break; } }
@@ -183,7 +185,7 @@ impl Syms {
             }
             if cur == 0 {
                 if s.key.compare_exchange(0, key, AcqRel, Acquire).is_err() { continue; }
-                if !self.old.is_empty() { if let Some(id) = self.older(key) { s.id.store(id + 1, Release); return Some(id); } }
+                if !self.old.is_empty() { if let Some(id) = self.older(key) { if unsafe { *self.marks.add(id as usize) } & crate::glob::DROPS != 0 { self.drops.lock().unwrap().push(id); } s.id.store(id + 1, Release); return Some(id); } }
                 let id = self.next.0.fetch_add(1, Relaxed);
                 self.names.set(id as usize, off);
                 s.id.store(id + 1, Release);
@@ -411,7 +413,7 @@ fn lex1<const POS: bool>(src: &[u8], begin: usize, end: usize, out: *mut u32, sy
     let mut b;
     // Notes for `G::offset` how many tokens are before the block at `base`, but for the first one, and above that where in it the next can start. Blocks within
     // comments and literals have 0. Two stretches of source never have the same word.
-    let marks = if POS { std::ptr::null_mut() } else { syms.marks };
+    let marks = if POS { std::ptr::null_mut() } else { syms.blocks };
     macro_rules! mark { ($from:expr) => { if !marks.is_null() && base != begin && base < end { unsafe { *marks.add(base >> 6) = n as u32 | (($from).max(base) - base << 26) as u32; } } }; }
     // Loads the block at `base`; `$from` is the first position that still counts.
     macro_rules! block { ($from:expr) => {{

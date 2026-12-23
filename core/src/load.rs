@@ -292,7 +292,7 @@ fn lex_all(g: &G, file: &'static File, p: usize, base: usize, threads: usize, st
             return Ok(walks.into_iter().flatten().collect());
         }
         // What the first go has noted is from other places.
-        unsafe { std::ptr::write_bytes(g.syms.marks.add(p >> 6), 0, (file.e >> 6) + 1 - (p >> 6)); }
+        unsafe { std::ptr::write_bytes(g.syms.blocks.add(p >> 6), 0, (file.e >> 6) + 1 - (p >> 6)); }
         l = vec![(p, file.e)];
     }
 }

@@ -1,20 +1,22 @@
 #!/usr/bin/env python3
-"""run.py [-n ROUNDS] [-c CPU] [-t TARGET] [-o OUT.json] [-p PROG,..] DERUST[=LABEL].. [+VARIANT..]
+"""run.py [-n ROUNDS] [-k PLACES] [-c CPU] [-t TARGET] [-o OUT.json] [-p PROG,..] DERUST[=LABEL].. [+VARIANT..]
 Builds the programs of this directory with derust and with rustc and times them: rounds are interleaved, one program at a time on one core.
-A compiler `a/derust` is a path; options for it may follow after commas: `a/derust,--flag=label`. Variants of rustc: +O0 +O1 +O2 +O3 (as users get
+A compiler `a/derust` is a path; options for it may follow after commas: `a/derust,-C,opt=-div=label` (with a `=` in them there must be a label). Variants of rustc: +O0 +O1 +O2 +O3 (as users get
 them), +O2c (with overflow checks, as derust has them), and so on; +X:FLAGS=label passes any flags. A directory
 holds finished programs, one per source. Default: +O0 +O1c +O2c +O3c +O2 +O3.
+-k: each round takes the next of so many builds of ours, with an unused fn of another size in front. Where a loop lies relative to the lines of the
+cache changes the cycles of some programs by up to 30% at the same instructions; so compare medians over places (-n 8 -k 8).
 All outputs must agree. Prints user time (median, ms), and with `perf` instructions and cycles; then ratios to the last variant named +O2c or +O2.
 Linux: `flock target/bench.lock taskset -c 2 bench/runtime/run.py ..`"""
 import shlex, subprocess, sys, os, json, re, tempfile, math, shutil, statistics as st
-here = os.path.dirname(os.path.abspath(__file__)); a = sys.argv[1:]; opt = dict(n=5, c=None, t=None, o=None, p=None)
-while a and re.fullmatch('-[nctop]', a[0]): opt[a[0][1]] = a[1]; a = a[2:]
+here = os.path.dirname(os.path.abspath(__file__)); a = sys.argv[1:]; opt = dict(n=5, k=1, c=None, t=None, o=None, p=None)
+while a and re.fullmatch('-[nkctop]', a[0]): opt[a[0][1]] = a[1]; a = a[2:]
 if not a: sys.exit(__doc__)
 progs = opt['p'].split(',') if opt['p'] else sorted(f[:-3] for f in os.listdir(here) if f.endswith('.rs'))
 T = ['--target', opt['t']] if opt['t'] else []; run = ['wasmtime', 'run'] if opt['t'] and 'wasm' in opt['t'] else []
 V = []
 for x in a if any(x[0] == '+' for x in a) else a + ['+O0', '+O1c', '+O2c', '+O3c', '+O2', '+O3']:
-    cmd, _, lab = x.partition('=') if x[0] != '+' or ':' not in x else x.rpartition('=')
+    cmd, _, lab = x.rpartition('=') if '=' in x and (x[0] != '+' or ':' in x) else x.partition('=')
     if x[0] == '+':
         if ':' in x: flags = shlex.split(cmd.split(':', 1)[1])
         else: flags = ['-Copt-level=' + cmd[2]] + (['-Coverflow-checks=on'] if cmd.endswith('c') else [])
@@ -23,15 +25,18 @@ for x in a if any(x[0] == '+' for x in a) else a + ['+O0', '+O1c', '+O2c', '+O3c
 names = [v[0] for v in V]; D = tempfile.mkdtemp(); perf = bool(shutil.which('perf')); pin = ['taskset', '-c', opt['c']] if opt['c'] else []
 R = {}
 for p in progs:
-    want = None
+    want = None; src = open(f'{here}/{p}.rs').read().split('\n'); at = next(i for i, l in enumerate(src) if not l.startswith(('//!', '#![')))
+    for k in range(1, int(opt['k'])): open(f'{D}/{p}{k}.rs', 'w').write('\n'.join(src[:at] + ['#[allow(dead_code)] fn pad_(x: &mut [u8; 16]) { ' + 'x[3] = 7; ' * k + '}'] + src[at:]))
     for lab, cmd in V:
-        out = f'{D}/{p}.{lab}'
-        if os.path.isdir(cmd[0]): shutil.copy(f'{cmd[0]}/{p}', out); continue
-        e = subprocess.run(pin + cmd + [f'{here}/{p}.rs', '-o', out], capture_output=True, text=True, timeout=60)
-        if e.returncode: sys.exit(f'{p} {lab}: {e.stderr[:600]}')
+        out = f'{D}/{p}.{lab}.'
+        if os.path.isdir(cmd[0]): shutil.copy(f'{cmd[0]}/{p}', out + '0'); continue
+        for k in range(int(opt['k']) if cmd[0] != 'rustc' else 1):
+            e = subprocess.run(pin + cmd + [f'{D}/{p}{k}.rs' if k else f'{here}/{p}.rs', '-o', f'{out}{k}'], capture_output=True, text=True, timeout=60)
+            if e.returncode: sys.exit(f'{p} {lab}: {e.stderr[:600]}')
     for r in range(int(opt['n'])):
-        for lab, _ in V:
-            cmd = pin + (['perf', 'stat', '-x,', '-e', 'instructions:u,cycles:u', '-o', D + '/perf'] if perf and not run else []) + run + [f'{D}/{p}.{lab}']
+        for lab, c in V:
+            k = r % int(opt['k']) if c[0] != 'rustc' and not os.path.isdir(c[0]) else 0
+            cmd = pin + (['perf', 'stat', '-x,', '-e', 'instructions:u,cycles:u', '-o', D + '/perf'] if perf and not run else []) + run + [f'{D}/{p}.{lab}.{k}']
             f = subprocess.Popen(cmd, stdout=subprocess.PIPE); got = f.stdout.read(); _, s, u = os.wait4(f.pid, 0)
             if s: sys.exit(f'{p} {lab}: exit {s}')
             want = want or got

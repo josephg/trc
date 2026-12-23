@@ -1,5 +1,6 @@
 // Our own small core: a stand-in for Rust's until that can be compiled (docs/design/core.md). Names, signatures and `lang` names are those of the
 // real one, so that the compiler knows nothing that is true of this one only. Compiled on demand: what a program does not use costs reading only.
+#![feature(min_specialization)]
 pub mod ops {
     pub use crate::{range_::*, try_::*};
     macro_rules! binary { ($($l:literal $L:literal $T:ident $f:ident $A:ident $g:ident $o:tt $p:tt [$($t:ty)*])*) => { $(
@@ -334,12 +335,15 @@ pub mod intrinsics {
     #[inline] pub const fn wrapping_mul<T: Bits>(x: T, y: T) -> T { x.wmul(y) }
     #[inline] pub const fn saturating_add<T: Bits>(x: T, y: T) -> T { x.sadd(y) }
     #[inline] pub const fn saturating_sub<T: Bits>(x: T, y: T) -> T { x.ssub(y) }
+    #[inline] pub const fn is_val_statically_known<T: Copy>(_arg: T) -> bool { false }
     #[inline] pub const unsafe fn unchecked_add<T: Bits>(x: T, y: T) -> T { x.wadd(y) }
     #[inline] pub const unsafe fn unchecked_sub<T: Bits>(x: T, y: T) -> T { x.wsub(y) }
     #[inline] pub const unsafe fn unchecked_mul<T: Bits>(x: T, y: T) -> T { x.wmul(y) }
     #[inline] pub const unsafe fn unchecked_div<T: Bits>(x: T, y: T) -> T { x.div(y) }
     #[inline] pub const unsafe fn unchecked_rem<T: Bits>(x: T, y: T) -> T { x.rem(y) }
     #[inline] pub const unsafe fn transmute_unchecked<Src, Dst>(src: Src) -> Dst { super::mem::transmute_copy(&super::mem::MaybeUninit::new(src)) }
+    /// Only where the library itself is wrong.
+    #[inline] pub fn abort_immediate() -> ! { panic!("aborted") }
     #[inline] pub const unsafe fn unreachable() -> ! { super::hint::unreachable_unchecked() }
     #[inline] pub const fn overflow_checks() -> bool { true }
     use crate::intrinsics_::{CarryingMulAdd, FunnelShift};
@@ -489,6 +493,9 @@ pub mod marker {
     #[lang = "sync"] pub unsafe auto trait Sync {}
     impl<T: ?Sized> !Sync for *const T {} impl<T: ?Sized> !Sync for *mut T {}
     #[lang = "unpin"] pub auto trait Unpin {}
+    /// No `UnsafeCell` in it, but for behind pointers.
+    pub unsafe auto trait Freeze {}
+    unsafe impl<T: ?Sized> Freeze for PhantomData<T> {} unsafe impl<T: ?Sized> Freeze for *const T {} unsafe impl<T: ?Sized> Freeze for *mut T {} unsafe impl<T: ?Sized> Freeze for &T {} unsafe impl<T: ?Sized> Freeze for &mut T {}
     #[derive(Debug, Default, Copy, Clone, Eq, PartialEq, Ord, PartialOrd, Hash)] pub struct PhantomPinned;
     impl !Unpin for PhantomPinned {}
     impl<T: ?Sized> Unpin for &T {} impl<T: ?Sized> Unpin for &mut T {} impl<T: ?Sized> Unpin for *const T {} impl<T: ?Sized> Unpin for *mut T {}
@@ -502,8 +509,11 @@ pub mod marker {
     impl<T: ?Sized> super::hash::Hash for PhantomData<T> { #[inline] fn hash<H: super::hash::Hasher>(&self, _: &mut H) {} }
     impl<T: ?Sized> Default for PhantomData<T> { #[inline] fn default() -> Self { PhantomData } }
 }
-pub mod clone { #[lang = "clone"] pub const trait Clone: Sized { fn clone(&self) -> Self; #[inline] fn clone_from(&mut self, source: &Self) { *self = source.clone() } } }
+pub mod clone { /// Its `clone` copies the bytes: of all that is `Copy`, with us.
+    #[rustc_unsafe_specialization_marker] pub trait TrivialClone: Clone {} impl<T: Copy> TrivialClone for T {}
+    #[lang = "clone"] pub const trait Clone: Sized { fn clone(&self) -> Self; #[inline] fn clone_from(&mut self, source: &Self) { *self = source.clone() } } }
 pub mod hint {
+    pub(crate) use super::intrinsics::unlikely;
     #[inline] pub const fn black_box<T>(dummy: T) -> T { dummy }
     #[inline] pub const unsafe fn unreachable_unchecked() -> ! { panic!("unreachable code was reached") }
     #[inline] pub const unsafe fn assert_unchecked(cond: bool) { if !cond { panic!("unreachable code was reached") } }
@@ -523,6 +533,9 @@ pub mod mem {
     // For a type with a size as a fn value; calls look at what the pointer carries.
     #[rustc_intrinsic] pub const fn size_of_val<T: ?Sized>(val: &T) -> usize { size_of::<T>() }
     #[rustc_intrinsic] pub const fn align_of_val<T: ?Sized>(val: &T) -> usize { align_of::<T>() }
+    #[inline] pub const unsafe fn size_of_val_raw<T: ?Sized>(val: *const T) -> usize { size_of_val(&*val) }
+    #[inline] pub const unsafe fn align_of_val_raw<T: ?Sized>(val: *const T) -> usize { align_of_val(&*val) }
+    pub use crate::alignment::Alignment;
     #[inline] pub const fn replace<T>(dest: &mut T, src: T) -> T { unsafe { let p = dest as *mut T; let r = p.read(); p.write(src); r } }
     #[inline] pub const fn swap<T>(a: &mut T, b: &mut T) { unsafe { let (p, q) = (a as *mut T, b as *mut T); let x = p.read(); p.write(q.read()); q.write(x); } }
     /// Its value is not dropped with it.
@@ -681,7 +694,6 @@ pub mod ptr {
     impl<T: ?Sized> super::fmt::Debug for NonNull<T> { fn fmt(&self, f: &mut super::fmt::Formatter<'_>) -> super::fmt::Result { super::fmt::Pointer::fmt(&self.as_ptr(), f) } }
     impl<T: ?Sized> super::fmt::Pointer for NonNull<T> { fn fmt(&self, f: &mut super::fmt::Formatter<'_>) -> super::fmt::Result { super::fmt::Pointer::fmt(&self.as_ptr(), f) } }
     impl<T> NonNull<T> { #[inline] pub const fn cast_array<const N: usize>(self) -> NonNull<[T; N]> { self.cast() } }
-    impl<T> NonNull<[T]> { #[inline] pub const fn len(self) -> usize { self.as_ptr().len() } #[inline] pub const fn as_non_null_ptr(self) -> NonNull<T> { self.cast() } #[inline] pub const fn as_mut_ptr(self) -> *mut T { self.as_ptr() as *mut T } }
     impl<T: ?Sized> NonNull<T> {
         #[inline] pub const unsafe fn new_unchecked(ptr: *mut T) -> NonNull<T> { NonNull { pointer: ptr as *const T } }
         #[inline] pub const fn new(ptr: *mut T) -> Option<NonNull<T>> { if ptr.is_null() { None } else { Some(NonNull { pointer: ptr as *const T }) } }
@@ -693,7 +705,6 @@ pub mod ptr {
         #[inline] pub const fn cast<U>(self) -> NonNull<U> { NonNull { pointer: self.pointer as *const U } }
         #[inline] pub unsafe fn drop_in_place(self) { drop_in_place(self.as_ptr()) }
     }
-    impl<T> NonNull<[T]> { #[inline] pub const fn is_empty(self) -> bool { self.len() == 0 } #[inline] pub const fn slice_from_raw_parts(data: NonNull<T>, len: usize) -> Self { NonNull { pointer: slice_from_raw_parts(data.pointer, len) } } }
     impl<T> NonNull<T> {
         #[inline] pub const fn dangling() -> NonNull<T> { NonNull { pointer: dangling() } }
         #[inline] pub const unsafe fn add(self, count: usize) -> NonNull<T> { NonNull { pointer: self.pointer.add(count) } }
@@ -701,6 +712,19 @@ pub mod ptr {
         #[inline] pub const unsafe fn offset(self, count: isize) -> NonNull<T> { NonNull { pointer: self.pointer.offset(count) } }
         #[inline] pub const unsafe fn read(self) -> T { self.pointer.read() }
         #[inline] pub const unsafe fn write(self, val: T) { self.as_ptr().write(val) }
+    }
+    impl<T> NonNull<T> {
+        #[inline] pub const fn cast_slice(self, len: usize) -> NonNull<[T]> { NonNull { pointer: slice_from_raw_parts(self.pointer, len) } }
+        #[inline] pub const unsafe fn write_bytes(self, val: u8, count: usize) { write_bytes(self.as_ptr(), val, count) }
+    }
+    impl<T> *mut super::mem::MaybeUninit<T> { #[inline] pub const fn cast_init(self) -> *mut T { self as *mut T } }
+    impl<T> *const super::mem::MaybeUninit<T> { #[inline] pub const fn cast_init(self) -> *const T { self as *const T } }
+    impl<T> NonNull<[T]> {
+        #[inline] pub const fn slice_from_raw_parts(data: NonNull<T>, len: usize) -> Self { data.cast_slice(len) }
+        #[inline] pub const fn len(self) -> usize { unsafe { (&*self.pointer).len() } }
+        #[inline] pub const fn is_empty(self) -> bool { self.len() == 0 }
+        #[inline] pub const fn as_non_null_ptr(self) -> NonNull<T> { NonNull { pointer: self.pointer as *const T } }
+        #[inline] pub const fn as_mut_ptr(self) -> *mut T { self.pointer as *mut T }
     }
     impl<T: ?Sized + super::marker::Unsize<U>, U: ?Sized> super::ops::CoerceUnsized<NonNull<U>> for NonNull<T> {} impl<T: ?Sized + super::marker::Unsize<U>, U: ?Sized> super::ops::DispatchFromDyn<NonNull<U>> for NonNull<T> {}
     impl<T: ?Sized> From<&mut T> for NonNull<T> { #[inline] fn from(r: &mut T) -> Self { NonNull::from_mut(r) } }
@@ -763,7 +787,7 @@ pub mod panic {
 }
 pub mod cell {
     #[lang = "unsafe_cell"] #[repr(transparent)] pub struct UnsafeCell<T: ?Sized> { value: T }
-    impl<T: ?Sized> !Sync for UnsafeCell<T> {}
+    impl<T: ?Sized> !Sync for UnsafeCell<T> {} impl<T: ?Sized> !super::marker::Freeze for UnsafeCell<T> {}
     impl<T> UnsafeCell<T> { #[inline] pub const fn new(value: T) -> UnsafeCell<T> { UnsafeCell { value } } #[inline] pub const fn into_inner(self) -> T { self.value } }
     impl<T: ?Sized> UnsafeCell<T> {
         #[inline] pub const fn get(&self) -> *mut T { self as *const UnsafeCell<T> as *const T as *mut T }
@@ -802,73 +826,7 @@ pub mod pin { pub use crate::pin_::*; pub use crate::__pin as pin; }
 pub mod task { pub use crate::task_::*; pub use crate::__ready as ready; }
 pub use crate::future_ as future;
 /// From alloc. A box is dropped by the compiler: what is in it, by `BoxDrop`, or after a move out of `*b` the memory alone, by `Drop`.
-pub mod boxed {
-    use super::{cmp::Ordering, hash::{Hash, Hasher}, marker::{PhantomData, Unpin, Unsize}, mem::{self, ManuallyDrop}, ops::{CoerceUnsized, Deref, DerefMut, DispatchFromDyn, LegacyReceiver}, pin::Pin, ptr::{self, NonNull}};
-    extern "C" { fn malloc(n: usize) -> *mut u8; fn free(p: *mut u8); }
-    // What `malloc` gives everywhere: 16, and 8 where pointers have 32 bits.
-    const PLAIN: usize = 2 * mem::size_of::<usize>();
-    /// Memory for a value of that size and alignment, freed by `release`.
-    unsafe fn obtain(size: usize, align: usize) -> *mut u8 {
-        if size == 0 { return align as *mut u8; }
-        // One that is aligned to more has before it where the memory begins.
-        let p = malloc(if align <= PLAIN { size } else { size + align });
-        if p as usize == 0 { panic!("out of memory"); }
-        if align <= PLAIN { return p; }
-        let q = (p as usize + align & !(align - 1)) as *mut u8;
-        *(q as *mut *mut u8).sub(1) = p;
-        q
-    }
-    unsafe fn release(p: *mut u8, size: usize, align: usize) { if size != 0 { free(if align <= PLAIN { p } else { *(p as *mut *mut u8).sub(1) }); } }
-    #[lang = "owned_box"] pub struct Box<T: ?Sized>(NonNull<T>, PhantomData<T>);
-    unsafe impl<T: ?Sized + Send> Send for Box<T> {} unsafe impl<T: ?Sized + Sync> Sync for Box<T> {}
-    impl<T: ?Sized> Unpin for Box<T> {}
-    #[rustc_drops_only_contents] impl<T: ?Sized> Drop for Box<T> { fn drop(&mut self) { unsafe { let p = self.0.as_ptr(); release(p as *mut u8, mem::size_of_val(&*p), mem::align_of_val(&*p)); } } }
-    #[lang = "box_drop"] pub trait BoxDrop { fn whole(&mut self); }
-    impl<T: ?Sized> BoxDrop for Box<T> { fn whole(&mut self) { unsafe { let p = self.0.as_ptr(); let (size, align) = (mem::size_of_val(&*p), mem::align_of_val(&*p)); ptr::drop_in_place(p); release(p as *mut u8, size, align); } } }
-    impl<T> Box<T> {
-        #[inline] pub fn new(x: T) -> Self { unsafe { let p = obtain(mem::size_of::<T>(), mem::align_of::<T>()) as *mut T; p.write(x); Box::from_raw(p) } }
-        #[inline] pub fn pin(x: T) -> Pin<Box<T>> { Box::into_pin(Box::new(x)) }
-        #[inline] pub fn into_inner(boxed: Self) -> T { *boxed }
-        pub fn into_boxed_slice(boxed: Self) -> Box<[T]> { let p = Box::into_raw(boxed); unsafe { Box::from_raw(ptr::slice_from_raw_parts_mut(p, 1)) } }
-    }
-    impl<T: ?Sized> Box<T> {
-        #[inline] pub unsafe fn from_raw(raw: *mut T) -> Self { Box(NonNull::new_unchecked(raw), PhantomData) }
-        #[inline] pub fn into_raw(b: Self) -> *mut T { let b = ManuallyDrop::new(b); b.0.as_ptr() }
-        #[inline] pub fn as_ptr(b: &Self) -> *const T { b.0.as_ptr() as *const T }
-        #[inline] pub fn as_mut_ptr(b: &mut Self) -> *mut T { b.0.as_ptr() }
-        #[inline] pub fn leak<'a>(b: Self) -> &'a mut T where T: 'a { unsafe { &mut *Box::into_raw(b) } }
-        #[inline] pub fn into_pin(boxed: Self) -> Pin<Self> where { unsafe { Pin::new_unchecked(boxed) } }
-    }
-    impl<T: ?Sized> Deref for Box<T> { type Target = T; #[inline] fn deref(&self) -> &T { unsafe { &*(self.0.as_ptr() as *const T) } } }
-    impl<T: ?Sized> DerefMut for Box<T> { #[inline] fn deref_mut(&mut self) -> &mut T { unsafe { &mut *self.0.as_ptr() } } }
-    impl<T: ?Sized> LegacyReceiver for Box<T> {}
-    unsafe impl<T: ?Sized> super::pin::PinSafePointer for Box<T> {}
-    impl<F: ?Sized + super::future::Future + Unpin> super::future::Future for Box<F> { type Output = F::Output; fn poll(mut self: Pin<&mut Self>, cx: &mut super::task::Context<'_>) -> super::task::Poll<Self::Output> { F::poll(Pin::new(&mut *self), cx) } }
-    impl<T: ?Sized + Unsize<U>, U: ?Sized> CoerceUnsized<Box<U>> for Box<T> {}
-    impl<T: ?Sized + Unsize<U>, U: ?Sized> DispatchFromDyn<Box<U>> for Box<T> {}
-    impl<T: Default> Default for Box<T> { fn default() -> Self { Box::new(T::default()) } }
-    impl<T: Clone> Clone for Box<T> { fn clone(&self) -> Self { Box::new((**self).clone()) } fn clone_from(&mut self, source: &Self) { (**self).clone_from(&**source); } }
-    impl<T: ?Sized + PartialEq> PartialEq for Box<T> { #[inline] fn eq(&self, other: &Self) -> bool { PartialEq::eq(&**self, &**other) } #[inline] fn ne(&self, other: &Self) -> bool { PartialEq::ne(&**self, &**other) } }
-    impl<T: ?Sized + PartialOrd> PartialOrd for Box<T> { #[inline] fn partial_cmp(&self, other: &Self) -> Option<Ordering> { PartialOrd::partial_cmp(&**self, &**other) } }
-    impl<T: ?Sized + Ord> Ord for Box<T> { #[inline] fn cmp(&self, other: &Self) -> Ordering { Ord::cmp(&**self, &**other) } }
-    impl<T: ?Sized + Eq> Eq for Box<T> {}
-    impl<T: ?Sized + Hash> Hash for Box<T> { fn hash<H: Hasher>(&self, state: &mut H) { (**self).hash(state); } }
-    impl<T: ?Sized + Hasher> Hasher for Box<T> { fn finish(&self) -> u64 { (**self).finish() } fn write(&mut self, bytes: &[u8]) { (**self).write(bytes) } }
-    impl<T: super::fmt::Debug + ?Sized> super::fmt::Debug for Box<T> { fn fmt(&self, f: &mut super::fmt::Formatter<'_>) -> super::fmt::Result { super::fmt::Debug::fmt(&**self, f) } }
-    impl<T: super::fmt::Display + ?Sized> super::fmt::Display for Box<T> { fn fmt(&self, f: &mut super::fmt::Formatter<'_>) -> super::fmt::Result { super::fmt::Display::fmt(&**self, f) } }
-    impl<T: ?Sized> super::fmt::Pointer for Box<T> { fn fmt(&self, f: &mut super::fmt::Formatter<'_>) -> super::fmt::Result { let ptr: *const T = &**self; super::fmt::Pointer::fmt(&ptr, f) } }
-    impl<T> From<T> for Box<T> { fn from(t: T) -> Self { Box::new(t) } }
-    impl<T: ?Sized> From<Box<T>> for Pin<Box<T>> { fn from(boxed: Box<T>) -> Self { Box::into_pin(boxed) } }
-    impl<T: Clone> From<&[T]> for Box<[T]> { fn from(s: &[T]) -> Self { unsafe { let p = obtain(mem::size_of_val(s), mem::align_of::<T>()) as *mut T; for i in 0..s.len() { p.add(i).write(s[i].clone()); } Box::from_raw(ptr::slice_from_raw_parts_mut(p, s.len())) } } }
-    impl From<&str> for Box<str> { fn from(s: &str) -> Self { let b: Box<[u8]> = Box::from(s.as_bytes()); unsafe { Box::from_raw(Box::into_raw(b) as *mut str) } } }
-    impl<T, const N: usize> From<[T; N]> for Box<[T]> { fn from(a: [T; N]) -> Self { Box::new(a) } }
-    impl<T: Clone> Clone for Box<[T]> { fn clone(&self) -> Self { Box::from(&**self) } }
-    impl Clone for Box<str> { fn clone(&self) -> Self { Box::from(&**self) } }
-    impl<T> Default for Box<[T]> { fn default() -> Self { Box::new([]) } }
-    impl<T: ?Sized> AsRef<T> for Box<T> { fn as_ref(&self) -> &T { &**self } }
-    impl<T: ?Sized> AsMut<T> for Box<T> { fn as_mut(&mut self) -> &mut T { &mut **self } }
-    impl<I: Iterator + ?Sized> Iterator for Box<I> { type Item = I::Item; fn next(&mut self) -> Option<I::Item> { (**self).next() } fn size_hint(&self) -> (usize, Option<usize>) { (**self).size_hint() } }
-}
+
 pub mod option {
     use self::Option::*;
     impl bool { #[inline] pub fn then<T, F: FnOnce() -> T>(self, f: F) -> Option<T> { if self { Some(f()) } else { None } } #[inline] pub fn then_some<T>(self, t: T) -> Option<T> { if self { Some(t) } else { None } } }
@@ -970,6 +928,7 @@ mod slice_ {
         #[inline] fn next(&mut self) -> Option<&'a T> { if self.n == 0 { None } else { unsafe { let p = self.p; self.p = p.add(1); self.n -= 1; Some(&*p) } } }
         #[inline] fn size_hint(&self) -> (usize, Option<usize>) { (self.n, Some(self.n)) } }
     impl<'a, T> DoubleEndedIterator for Iter<'a, T> { #[inline] fn next_back(&mut self) -> Option<&'a T> { if self.n == 0 { None } else { unsafe { self.n -= 1; Some(&*self.p.add(self.n)) } } } }
+    impl<'a, T> Default for Iter<'a, T> { fn default() -> Self { (&[]).into_iter() } } impl<'a, T> Default for IterMut<'a, T> { fn default() -> Self { (&mut []).into_iter() } }
     impl<'a, T> ExactSizeIterator for Iter<'a, T> { #[inline] fn len(&self) -> usize { self.n } }
     impl<'a, T> Iterator for IterMut<'a, T> { type Item = &'a mut T;
         #[inline] fn next(&mut self) -> Option<&'a mut T> { if self.n == 0 { None } else { unsafe { let p = self.p; self.p = p.add(1); self.n -= 1; Some(&mut *p) } } }
@@ -986,6 +945,7 @@ pub mod iter {
         type Item;
         #[lang = "next"] fn next(&mut self) -> Option<Self::Item>;
         #[inline] fn size_hint(&self) -> (usize, Option<usize>) { (0, None) }
+        #[inline] fn by_ref(&mut self) -> &mut Self where Self: Sized { self }
         fn count(self) -> usize where Self: Sized { let mut n = 0; let mut it = self; while let Some(_) = it.next() { n += 1; } n }
         fn last(self) -> Option<Self::Item> where Self: Sized { let mut r = None; let mut it = self; while let Some(x) = it.next() { r = Some(x); } r }
         fn nth(&mut self, n: usize) -> Option<Self::Item> { let mut i = 0; while i < n { if self.next().is_none() { return None; } i += 1; } self.next() }
@@ -1018,11 +978,12 @@ pub mod iter {
         fn cmp<I: IntoIterator<Item = Self::Item>>(self, other: I) -> super::cmp::Ordering where Self::Item: Ord, Self: Sized { let (mut a, mut b) = (self, other.into_iter()); loop { let (x, y) = (a.next(), b.next()); match (x, y) { (None, None) => return super::cmp::Ordering::Equal, (None, _) => return super::cmp::Ordering::Less, (_, None) => return super::cmp::Ordering::Greater, (Some(x), Some(y)) => match x.cmp(&y) { super::cmp::Ordering::Equal => {} o => return o } } } }
         fn min(self) -> Option<Self::Item> where Self: Sized, Self::Item: Ord { let mut it = self; let mut r = match it.next() { Some(x) => x, None => return None }; while let Some(x) = it.next() { r = r.min(x); } Some(r) }
         #[inline] fn sum<S: Sum<Self::Item>>(self) -> S where Self: Sized { S::sum(self) }
+        fn reduce<F: FnMut(Self::Item, Self::Item) -> Self::Item>(mut self, f: F) -> Option<Self::Item> where Self: Sized { let first = self.next()?; Some(self.fold(first, f)) }
         #[inline] fn collect<B: FromIterator<Self::Item>>(self) -> B where Self: Sized { B::from_iter(self) }
     }
     #[lang = "into_iterator"] pub const trait IntoIterator { type Item; type IntoIter: Iterator<Item = Self::Item>; #[lang = "into_iter"] fn into_iter(self) -> Self::IntoIter; }
     impl<I: Iterator> IntoIterator for I { type Item = I::Item; type IntoIter = I; #[inline] fn into_iter(self) -> I { self } }
-    impl<I: Iterator + ?Sized> Iterator for &mut I { type Item = I::Item; #[inline] fn next(&mut self) -> Option<I::Item> { (**self).next() } }
+    impl<I: Iterator + ?Sized> Iterator for &mut I { type Item = I::Item; #[inline] fn next(&mut self) -> Option<I::Item> { (**self).next() } #[inline] fn size_hint(&self) -> (usize, Option<usize>) { (**self).size_hint() } #[inline] fn nth(&mut self, n: usize) -> Option<I::Item> { (**self).nth(n) } }
     pub const trait DoubleEndedIterator: Iterator {
         fn next_back(&mut self) -> Option<Self::Item>;
         fn nth_back(&mut self, n: usize) -> Option<Self::Item> { let mut i = 0; while i < n { if self.next_back().is_none() { return None; } i += 1; } self.next_back() }
@@ -1047,12 +1008,23 @@ pub mod iter {
         } }
     impl<I: DoubleEndedIterator, U: IntoIterator, F: FnMut(I::Item) -> U> DoubleEndedIterator for FlatMap<I, U, F> where U::IntoIter: DoubleEndedIterator {
         fn next_back(&mut self) -> Option<U::Item> { loop { if let Some(ref mut a) = self.back { if let Some(x) = a.next_back() { return Some(x); } } match self.iter.next_back() { Some(x) => self.back = Some((self.f)(x).into_iter()), None => return match self.front { Some(ref mut b) => b.next_back(), None => None } } } } }
-    pub trait Extend<A> { fn extend<T: IntoIterator<Item = A>>(&mut self, iter: T); }
+    pub trait Extend<A> { fn extend<T: IntoIterator<Item = A>>(&mut self, iter: T); fn extend_one(&mut self, item: A) { self.extend(Some(item)); } fn extend_reserve(&mut self, additional: usize) { let _ = additional; } unsafe fn extend_one_unchecked(&mut self, item: A) where Self: Sized { self.extend_one(item); } }
+    pub struct RepeatWith<F> { repeater: F }
+    pub fn repeat_with<A, F: FnMut() -> A>(repeater: F) -> RepeatWith<F> { RepeatWith { repeater } }
+    impl<A, F: FnMut() -> A> Iterator for RepeatWith<F> { type Item = A; #[inline] fn next(&mut self) -> Option<A> { Some((self.repeater)()) } #[inline] fn size_hint(&self) -> (usize, Option<usize>) { (usize::MAX, None) } }
+    /// Its `size_hint` is exact, or there are more than `usize::MAX`.
+    #[unsafe(rustc_allow_lifetime_dependent_specialization)] pub unsafe trait TrustedLen: Iterator {}
+    unsafe impl<I: TrustedLen + ?Sized> TrustedLen for &mut I {}
+    unsafe impl<A: TrustedStep> TrustedLen for super::ops::Range<A> {} unsafe impl<A: TrustedStep> TrustedLen for super::ops::RangeInclusive<A> {} unsafe impl<A: TrustedStep> TrustedLen for super::ops::RangeFrom<A> {}
+    unsafe impl<'a, T> TrustedLen for super::slice::Iter<'a, T> {} unsafe impl<'a, T> TrustedLen for super::slice::IterMut<'a, T> {} unsafe impl<T, const N: usize> TrustedLen for super::array::IntoIter<T, N> {}
+    unsafe impl<B, I: TrustedLen, F: FnMut(I::Item) -> B> TrustedLen for Map<I, F> {} unsafe impl<I: TrustedLen> TrustedLen for Enumerate<I> {} unsafe impl<A: TrustedLen, B: TrustedLen> TrustedLen for Zip<A, B> {}
+    unsafe impl<A: TrustedLen, B: TrustedLen<Item = A::Item>> TrustedLen for Chain<A, B> {} unsafe impl<I: TrustedLen + DoubleEndedIterator> TrustedLen for Rev<I> {} unsafe impl<I: TrustedLen> TrustedLen for Take<I> {} unsafe impl<I: TrustedLen> TrustedLen for Peekable<I> {}
+    unsafe impl<'a, I: TrustedLen<Item = &'a T>, T: Copy> TrustedLen for Copied<I> {} unsafe impl<'a, I: TrustedLen<Item = &'a T>, T: Clone> TrustedLen for Cloned<I> {} unsafe impl<A, F: FnMut() -> A> TrustedLen for RepeatWith<F> {}
     pub trait Sum<A = Self> { fn sum<I: Iterator<Item = A>>(iter: I) -> Self; }
     macro_rules! ints { ($($t:ty)*) => { $(
         impl Sum for $t { #[inline] fn sum<I: Iterator<Item = $t>>(iter: I) -> $t { let mut it = iter; let mut n = 0; while let Some(x) = it.next() { n += x; } n } }
         impl<'a> Sum<&'a $t> for $t { #[inline] fn sum<I: Iterator<Item = &'a $t>>(iter: I) -> $t { let mut it = iter; let mut n = 0; while let Some(x) = it.next() { n += *x; } n } }
-        impl Step for $t { #[inline] fn up(self) -> $t { self.wrapping_add(1) } #[inline] fn down(self) -> $t { self.wrapping_sub(1) }
+        unsafe impl TrustedStep for $t {} impl Step for $t { #[inline] fn up(self) -> $t { self.wrapping_add(1) } #[inline] fn down(self) -> $t { self.wrapping_sub(1) }
             #[inline] fn gap(self, end: $t) -> Option<usize> { let d = end.abs_diff(self); if super::mem::size_of::<$t>() <= super::mem::size_of::<usize>() || d as u128 <= usize::MAX as u128 { Some(d as usize) } else { None } }
             #[inline] fn on(self, n: usize) -> $t { self.wrapping_add(n as $t) } }
     )* } }
@@ -1061,9 +1033,11 @@ pub mod iter {
         impl<'a> Sum<&'a $t> for $t { #[inline] fn sum<I: Iterator<Item = &'a $t>>(iter: I) -> $t { let mut it = iter; let mut n = -0.0; while let Some(x) = it.next() { n += *x; } n } }
     )* } }
     floats! { f32 f64 }
+    /// Its steps are what they should be, as those of numbers.
+    #[rustc_specialization_trait] pub unsafe trait TrustedStep: Step {}
     pub trait Step: Copy + PartialOrd { fn up(self) -> Self; fn down(self) -> Self; /* how many up to `end`, which is not less; none if too many */ fn gap(self, end: Self) -> Option<usize>; /* so many up */ fn on(self, n: usize) -> Self; }
     // Without the surrogates.
-    impl Step for char {
+    unsafe impl TrustedStep for char {} impl Step for char {
         #[inline] fn up(self) -> char { unsafe { super::char::from_u32_unchecked(if self == '\u{d7ff}' { 0xe000 } else { self as u32 + 1 }) } }
         #[inline] fn down(self) -> char { unsafe { super::char::from_u32_unchecked(if self == '\u{e000}' { 0xd7ff } else { self as u32 - 1 }) } }
         #[inline] fn gap(self, end: char) -> Option<usize> { Some((end as u32 - self as u32 - if self < '\u{e000}' && end >= '\u{e000}' { 0x800 } else { 0 }) as usize) }
@@ -1635,7 +1609,7 @@ pub mod stdio {
 }
 pub mod prelude {
     pub mod v1 {
-        pub use crate::boxed::Box;
+        pub use crate::{borrow::ToOwned, boxed::Box, vec::Vec};
         pub use crate::cmp::{Eq, Ord, PartialEq, PartialOrd};
         pub use crate::convert::{AsMut, AsRef, From, Into};
         pub use crate::default::Default;
