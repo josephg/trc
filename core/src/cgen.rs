@@ -64,13 +64,56 @@ impl Fx<'_> {
         // Without the feature it must be a name, not what a path through a type leads to.
         let path = matches!(self.t(), k::LT | k::SHL) && !self.g.in_core(self.module) && self.g.own(at) && !self.g.feat(crate::mac::ADTC);
         let ty = self.ty();
-        if !self.deferred && (path || !(t::BOOL..t::STR).contains(&ty) && !self.adt_const(ty)) { fail(at, { let n = self.tn(ty); if self.g.feat(crate::mac::ADTC) && self.conc(ty) && self.adt_of(ty).is_some() { format!("unsupported: constant parameter of type `{n}`") } else { format!("`{n}` is forbidden as the type of a const generic parameter") } }); }
+        if !self.deferred && (path || !(t::BOOL..t::STR).contains(&ty) && !self.adt_const(ty)) { fail(at, { let n = self.tn(ty); if self.g.feat(crate::mac::ADTC) && self.conc(ty) && self.adt_of(ty).is_some() { format!("`{n}` can't be used as a const parameter type") } else { format!("`{n}` is forbidden as the type of a const generic parameter") } }); }
         self.p = p;
         ty
     }
-    /// An enum without fields, which may be the type of a constant with a feature that core uses. (That it derives `ConstParamTy` is not checked.)
+    /// May a constant argument be of this type, which is no number? One of an enum without fields is the number of the variant, others are `Tk::Val(type, tuple, 0)`,
+    /// where the tuple has a constant for each field, after the variant of an enum. See `ceval::tree`. (That it derives `ConstParamTy` is not checked, but it must derive `PartialEq`.)
     #[cold]
-    fn adt_const(&self, ty: Ty) -> bool { ty & LOCAL == 0 && mods(ty) == 0 && self.g.is_cenum(ty) && (self.g.in_core(self.module) || self.g.feat(crate::mac::ADTC) || !self.g.own(self.p)) }
+    fn adt_const(&self, ty: Ty) -> bool {
+        let g = self.g;
+        let lib = g.in_core(self.module) || !g.own(self.p);
+        ty & LOCAL == 0 && (lib || g.feat(crate::mac::ADTC)) && (mods(ty) == 0 && g.is_cenum(ty) || self.conc(ty) && self.in_tree(ty, lib || g.feat(crate::mac::UCP)))
+    }
+    fn in_tree(&self, ty: Ty, refs: bool) -> bool {
+        let g = self.g;
+        if mods(ty) != 0 { let (k, to) = g.deref(ty); return k == REF && refs && (to == t::STR || self.in_tree(match g.tys[(to & BASE) as usize] { Tk::Slice(e) if mods(to) == 0 => e, _ => to }, refs)); }
+        if ty == t::UNIT || (t::BOOL..t::STR).contains(&ty) { return true; }
+        match g.tys[ty as usize] {
+            Tk::Array(e, _) => self.in_tree(e, refs),
+            Tk::Tuple(..) => g.all_fields(ty).iter().all(|f| self.in_tree(f.2, refs)),
+            Tk::Struct(a) | Tk::Enum(a) | Tk::App(a, ..) => !g.is_union(ty) && g.adts[a as usize].drop == 0 && g.adts[a as usize].der & 1 << DERIVES.iter().position(|d| d.1 == La::EQ).unwrap() != 0 && g.all_fields(ty).iter().all(|f| self.in_tree(f.2, refs)),
+            _ => false,
+        }
+    }
+    /// Is a constant of this type a number?
+    pub(super) fn plain(&self, ty: Ty) -> bool { mods(ty) == 0 && self.cls(ty) == Cls::Scalar || is_wide(ty) }
+    /// A body that makes constant argument `v`, of type `ty`, in local 0.
+    pub fn whole_tree(&mut self, ty: Ty, v: Ty) { self.reset(); (self.cmode, self.inbody) = (true, true); self.newlocal(ty, MEM); self.plant(v, 0); }
+    /// Writes constant argument `v` into local 0, at `off`.
+    fn plant(&mut self, v: Ty, off: u32) {
+        let g = self.g;
+        let Tk::Val(ty, lo, _) = g.tys[v as usize] else { unreachable!() };
+        let d = Dst { p: mk(ADDR, 0), off };
+        if is_wide(ty) { let v = crate::ceval::wide_of(g, v); let e = self.wlit(ty, v); return self.put(d, e); }
+        if self.plain(ty) { let c = self.imm(g.num(v)); return self.put(d, E::new(ty, S(c))); }
+        let l = g.tuple_of(lo);
+        if mods(ty) != 0 {
+            let to = g.deref(ty).1;
+            let el = if to == t::STR { t::U8 } else if let (0, Tk::Slice(e)) = (mods(to), g.tys[(to & BASE) as usize]) { e } else {
+                let o = crate::ceval::obj(g, crate::ceval::inst(g, crate::ceval::CPAR, l[0]));
+                return self.put(d, E::new(ty, S(mk(OBJ, o))));
+            };
+            let a = g.intern(Tk::Val(g.intern(Tk::Array(el, l.len() as u32)), lo, 0));
+            let (p, n) = (mk(OBJ, crate::ceval::obj(g, crate::ceval::inst(g, crate::ceval::CPAR, a))), self.imm(l.len() as i64));
+            return self.put(d, E::new(ty, F(p, n)));
+        }
+        if let Tk::Array(e, _) = g.tys[ty as usize] { let z = g.layout(e).size; for (i, v) in l.iter().enumerate() { self.plant(*v, off + i as u32 * z); } return; }
+        let (is, l) = if g.adt(ty).is_some_and(|a| a.kind == 3) { (g.num(l[0]) as u32, &l[1..]) } else { (NONE, l) };
+        if is != NONE { self.tag(mkdef(d::VARIANT, is), d, ty); }
+        for ((_, f, _), v) in g.all_fields(ty).into_iter().filter(|f| f.0 == is).zip(l) { self.plant(*v, off + g.field_off(ty, f) as u32); }
+    }
     /// Of each parameter in the list at `gt`, in `module`: its type if it is a constant, else 0.
     pub(super) fn cpars(&mut self, gt: u32, module: u32) -> Vec<Ty> {
         let mut l = vec![];
@@ -114,6 +157,7 @@ impl Fx<'_> {
         let (ty, v) = self.const_num(want, true);
         if ty == t::NEVER { return self.g.val(ty, v as i64); }
         if !(t::BOOL..t::STR).contains(&ty) && !self.adt_const(ty) { fail(p, "unsupported: a constant of this type as generic argument"); }
+        if !self.plain(ty) { return v as Ty; }
         if is_wide(ty) { self.g.val128(ty, v as u128) } else { self.g.val(ty, v as i64) }
     }
     /// An operand (`one`) or expression that must be a constant number: its type (`NEVER` for an integer of any type) and value.
@@ -137,7 +181,7 @@ impl Fx<'_> {
         let int = ty & LOCAL != 0 && mods(ty) == 0 && matches!(self.lk(ty), Lt::IntVar);
         if ty & LOCAL != 0 && !int { fail(p, "type annotations needed"); }
         if is_wide(ty) { self.chk.truncate(checks); return (ty, crate::ceval::anon128(self.g, p, self.module, self.self_ty, ty, one).0); }
-        if self.cls(ty) != Cls::Scalar { return (t::UNIT, 0); }
+        if !int && !self.plain(ty) { return if ty == want && self.adt_const(ty) { self.chk.truncate(checks); (ty, crate::ceval::anon_tree(self.g, p, self.module, self.self_ty, ty, one) as i128) } else { (t::UNIT, 0) }; }
         let r = self.s(e);
         // What does not fold on the way is run; so is what may fail on the way, or has a pattern to check, which only the end of a body does.
         let known = self.b.cval(r).filter(|_| self.chk.len() == checks && self.pos() == n0);

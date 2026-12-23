@@ -236,9 +236,13 @@ fn object_layout(g: &G, t: Ty, vt: u32) -> (u32, u64) {
 }
 /// Is there nothing to say against any value of type `t` in `ob`: it is a number, all bytes are set, and none belongs to an address?
 fn numbers(g: &G, t: Ty, ob: &Obj) -> bool { ob.unset.is_empty() && ob.relocs.is_empty() && mods(t) == 0 && match t { t::NEVER | t::BOOL | t::CHAR | t::STR => false, _ => t < t::NPRIM || matches!(g.tys[t as usize], Tk::Array(e, _) if numbers(g, e, ob)) } }
+/// Which variant is at `off`.
+fn variant(g: &G, t: Ty, ob: &Obj, off: u32) -> Option<u32> {
+    g.variant_of(t, |at, k| { let at = off + at; if ob.reloc(at as usize).is_some() { return None; } let n = 1usize << (k & 3); let mut x = [0; 8]; x[..n].copy_from_slice(&ob.bytes[at as usize..at as usize + n]); Some(wrap(i64::from_le_bytes(x), k)) })
+}
 /// The types and places of the fields that the value of type `t` at `off` in `ob` has, of an enum those of its variant.
 fn live(g: &G, t: Ty, ob: &Obj, off: u32) -> Vec<(Ty, u32)> {
-    let is = if g.adt(t).is_some_and(|a| a.kind == 3 && a.nvariants > 1) { g.variant_of(t, |at, k| { let at = off + at; if ob.reloc(at as usize).is_some() { return None; } let n = 1usize << (k & 3); let mut x = [0; 8]; x[..n].copy_from_slice(&ob.bytes[at as usize..at as usize + n]); Some(wrap(i64::from_le_bytes(x), k)) }) } else { None };
+    let is = if g.adt(t).is_some_and(|a| a.kind == 3 && a.nvariants > 1) { variant(g, t, ob, off) } else { None };
     g.all_fields(t).into_iter().filter(|f| f.0 == NONE || is.is_none_or(|x| x == f.0)).map(|(_, i, ft)| (ft, off + g.field_off(t, i) as u32)).collect()
 }
 /// What is in the value of type `ty` at `off` in `o`, not what its type allows: 1 an `UnsafeCell`, 2 something that needs drop. If neither, all uses can share it: `&NONE` is `'static`,
@@ -300,24 +304,62 @@ pub fn type_of(g: &G, c: usize) -> Ty {
 /// Evaluates the expression at `p`, of scalar type `ty`, in the scope of an item. Returns the position after it, too.
 pub fn anon(g: &G, p: u32, module: u32, self_ty: Ty, ty: Ty, one: bool) -> (i64, u32) { let (v, p) = anon128(g, p, module, self_ty, ty, one); (v as i64, p) }
 pub fn anon128(g: &G, p: u32, module: u32, self_ty: Ty, ty: Ty, one: bool) -> (i128, u32) {
-    let g: &'static G = unsafe { &*(g as *const G) };
-    let mut fx = evaluator(g);
-    let mut p1 = p;
-    let v = twice(&mut fx, |fx| { fx.reset(); if module < *g.root { fx.drops_on(); } (fx.p, fx.module, fx.self_ty, fx.cmode, fx.kctx, fx.inner) = (p, module, self_ty, true, true, true); let r = if one { fx.const_one(ty) } else { fx.const_init(ty) }; p1 = fx.p; r });
-    fx.finish();
-    let v = v.filter(|_| fx.b.insts.iter().all(|i| i.op == op::NOP)).map(|v| v as i128).unwrap_or_else(|| {
-        fx.store_init(ty);
-        let o = outer(g, || run(g, &fx.b.ir(), &fx.marks, p, false, NONE));
-        valid(g, ty, o, p);
-        let o = unsafe { &*g.objs[o as usize] };
+    let r = anon_obj(g, p, module, self_ty, ty, one, true);
+    let v = r.0.map(|v| v as i128).unwrap_or_else(|| {
+        let o = unsafe { &*g.objs[r.2 as usize] };
         if wide::is_wide(ty) { return i128::from_le_bytes(o.bytes[..16].try_into().unwrap()); }
         let (mut x, kd) = ([0u8; 8], g.layout(ty).kind);
         let n = 1 << (kd & 3);
         x[..n].copy_from_slice(&o.bytes[..n]);
         wrap(i64::from_le_bytes(x), kd) as i128
     });
+    (v, r.1)
+}
+/// The number if it is known without running anything, or with `num` false always the object; and the token behind.
+fn anon_obj(g: &G, p: u32, module: u32, self_ty: Ty, ty: Ty, one: bool, num: bool) -> (Option<i64>, u32, u32) {
+    let g: &'static G = unsafe { &*(g as *const G) };
+    let mut fx = evaluator(g);
+    let mut p1 = p;
+    let v = twice(&mut fx, |fx| { fx.reset(); if module < *g.root { fx.drops_on(); } (fx.p, fx.module, fx.self_ty, fx.cmode, fx.kctx, fx.inner) = (p, module, self_ty, true, true, true); let r = if one { fx.const_one(ty) } else { fx.const_init(ty) }; p1 = fx.p; r });
+    fx.finish();
+    let v = v.filter(|_| num && fx.b.insts.iter().all(|i| i.op == op::NOP));
+    let o = if v.is_some() { 0 } else {
+        fx.store_init(ty);
+        let o = outer(g, || run(g, &fx.b.ir(), &fx.marks, p, false, NONE));
+        valid(g, ty, o, p);
+        o
+    };
     POOL.with(|p| p.borrow_mut().push(fx));
-    (v, p1)
+    (v, p1, o)
+}
+/// The constant argument at `p`, of a type that is no number: see `Fx::adt_const`.
+#[cold]
+pub fn anon_tree(g: &G, p: u32, module: u32, self_ty: Ty, ty: Ty, one: bool) -> Ty {
+    let o = anon_obj(g, p, module, self_ty, ty, one, false).2;
+    tree(g, ty, unsafe { &*g.objs[o as usize] }, 0)
+}
+/// The value of an `i128` or `u128` that is a constant argument.
+pub fn wide_of(g: &G, v: Ty) -> u128 { let Tk::Val(_, a, b) = g.tys[v as usize] else { unreachable!() }; g.num(a) as u64 as u128 | (g.num(b) as u64 as u128) << 64 }
+/// The value of type `ty` at `off` as a constant argument.
+fn tree(g: &G, ty: Ty, ob: &Obj, off: u32) -> Ty {
+    let word = |off: u32, n: usize| { let mut x = [0; 8]; x[..n].copy_from_slice(&ob.bytes[off as usize..off as usize + n]); i64::from_le_bytes(x) };
+    let list = |l: Vec<Ty>| g.intern(Tk::Val(ty, g.intern_tuple(&l), 0));
+    if mods(ty) != 0 {
+        let to = g.deref(ty).1;
+        let el = if to == t::STR { t::U8 } else if let (0, Tk::Slice(e)) = (mods(to), g.tys[(to & BASE) as usize]) { e } else { NONE };
+        let none = Obj { bytes: vec![], unset: vec![], relocs: vec![], align: 1, cst: true, own: NONE, var: false };
+        let (o, at) = match ob.reloc(off as usize) { Some(&(_, x, at)) => (unsafe { &*g.objs[x as usize] }, at), None => (&none, 0) };
+        if el == NONE { return list(vec![tree(g, to, o, at)]); }
+        let z = g.layout(el).size;
+        return list((0..word(off + g.pw, g.pw as usize) as u32).map(|i| tree(g, el, o, at + i * z)).collect());
+    }
+    if wide::is_wide(ty) { return g.val128(ty, word(off, 8) as u64 as u128 | (word(off + 8, 8) as u64 as u128) << 64); }
+    let kd = g.layout(ty).kind;
+    if (t::BOOL..t::STR).contains(&ty) || g.is_cenum(ty) && kd != 0 { return g.val(ty, wrap(word(off, 1 << (kd & 3)), kd)); }
+    if let Tk::Array(e, n) = g.tys[ty as usize] { let z = g.layout(e).size; return list((0..n).map(|i| tree(g, e, ob, off + i * z)).collect()); }
+    let a = g.adt(ty).filter(|a| a.kind == 3);
+    let is = a.map_or(NONE, |a| if a.nvariants == 1 { a.variants } else { variant(g, ty, ob, off).unwrap() });
+    list(a.map(|_| g.val(t::U32, is as i64)).into_iter().chain(g.all_fields(ty).into_iter().filter(|f| f.0 == is).map(|(_, f, t)| tree(g, t, ob, off + g.field_off(ty, f) as u32))).collect())
 }
 /// See `G::disc`. Serial, like `fields`: later on all are known.
 #[cold]
@@ -491,6 +533,15 @@ fn inst1(g: &G, c: u32, args: Ty, h: u64, depth: usize) -> u32 {
     ACTIVE.with(|a| a.borrow_mut().push((c, args)));
     let _pop = Pop;
     let mut r = KInst { c, args, scalar: false, over: false, holds: 0, val: 0, obj: 0 };
+    if let (true, Tk::Val(ty, _, _)) = (c == CPAR, g.tys[args as usize]) { if !(t::BOOL..t::STR).contains(&ty) && !(g.is_cenum(ty) && g.layout(ty).kind != 0) {
+        let g: &'static G = unsafe { &*(g as *const G) };
+        let mut fx = evaluator(g);
+        fx.whole_tree(ty, args);
+        fx.finish();
+        r.obj = run(g, &fx.b.ir(), &fx.marks, 0, false, NONE);
+        POOL.with(|p| p.borrow_mut().push(fx));
+        return g.kmap.get(h, eq, || g.kinsts.push(r));
+    } }
     if c >= CPAR_HI {
         let half = match g.tys[args as usize] { Tk::Val(_, lo, _) if c == CPAR_LO => lo, Tk::Val(_, _, hi) if c == CPAR_HI => hi, _ => args };
         (r.scalar, r.val) = (true, g.num(half));

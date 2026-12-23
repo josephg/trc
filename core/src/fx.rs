@@ -1506,6 +1506,7 @@ impl<'g> Fx<'g> {
     fn select(&mut self, tr: u32, args: Ty, depth: u32) -> Pick {
         let r = self.select_any(tr, args, depth);
         if matches!(r, Pick::No) && self.g.traits[tr as usize].lang == La::UNSIZE as u8 + 1 { if let Some(l) = self.tail_pair(args) { return self.select(tr, l, depth + 1); } }
+        if matches!(r, Pick::No) && self.g.traits[tr as usize].lang == La::TRANSMUTE as u8 + 1 { let a = self.norm(args, false); return if self.conc(a) && self.g.transmutes(a) { Pick::Builtin } else if a & LOCAL != 0 { Pick::Maybe } else { r }; }
         if self.coh && matches!(r, Pick::No) && !self.knowable(tr, args) { return Pick::Maybe; }
         r
     }
@@ -4389,6 +4390,7 @@ impl<'g> Fx<'g> {
             P::MinMax(ty, max) => { let kd = self.g.layout(ty).kind; let bits = 8 << (kd & 3); let v = if kd & 4 != 0 { let m = i64::MIN >> (64 - bits); if max { !m } else { m } } else if max { (u64::MAX >> (64 - bits)) as i64 } else { 0 }; return E::new(ty, S(self.imm(v))); }
             P::Def(a, b) => (a, b),
             P::Par(x, ty) if is_wide(ty) => { let (a, b) = (self.raw(op::ACONST, 0, t::U64, crate::ceval::CPAR_LO, x), self.raw(op::ACONST, 0, t::U64, crate::ceval::CPAR_HI, x)); return self.wjoin(ty, a, b); }
+            P::Par(x, ty) if !self.plain(ty) => return self.const_late(crate::ceval::CPAR as usize, x, ty),
             P::Par(x, ty) => return E::new(ty, S(self.raw(op::ACONST, 0, ty, crate::ceval::CPAR, x))),
             P::Method(ty, name) => return self.method_value(ty, name, tk),
         };
