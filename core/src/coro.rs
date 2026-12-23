@@ -100,7 +100,7 @@ impl Fx<'_> {
             if asy.is_some() && mv { s.lent_call(FBEGIN); }
             f(s, x);
             s.coro.end = s.p + (s.t() >> 6);
-            let e = if asy.is_none() { s.block(out, ND) } else { s.coro.end = s.expr_end(); s.d.tail = s.due() as u32; s.expr(out, ND) };
+            let e = if asy.is_none() { s.block(out, ND) } else { s.coro.end = s.expr_end(); s.d.tail = s.due() as u32; s.term(NONE); s.expr(out, ND) };
             if !s.dead { s.ret_(e); } else { s.coerce(e, out); }
             Self::never()
         });
