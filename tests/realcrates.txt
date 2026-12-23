@@ -2,7 +2,7 @@
 adler 1.0.2 no
 adler2 2.0.1 no
 alloc-no-stdlib 2.0.4 no
-alloca 0.4.0 no
+alloca 0.4.0 ok
 allocator-api2 0.2.22 no
 anes 0.1.6 no
 ansi_term 0.12.1 no
@@ -48,7 +48,7 @@ cranelift-isle 0.139.0-rc.1 no
 cranelift-srcgen 0.139.0-rc.1 no
 crc-catalog 2.4.0 ok
 crossbeam-utils 0.8.23 no
-cty 0.2.2 no
+cty 0.2.2 ok
 datafusion-doc 55.2.0 no
 debug_unsafe 0.1.4 no
 der 0.7.9 no
@@ -76,7 +76,7 @@ futures-sink 0.3.34 no
 futures-task 0.3.34 no
 glob 0.3.1 no
 heck 0.5.0 no
-hermit-abi 0.5.2 no
+hermit-abi 0.5.2 ok
 hex 0.4.3 no
 home 0.5.12 no
 http-range-header 0.4.2 no
@@ -112,7 +112,7 @@ litemap 0.8.3 no
 log 0.4.35 no
 lru-slab 0.1.3 no
 lzxd 0.2.6 no
-mach2 0.6.0 no
+mach2 0.6.0 ok
 managed 0.8.0 no
 maybe-owned 0.3.4 no
 memchr 2.8.4 no
@@ -138,7 +138,7 @@ oxc_index 5.0.0 no
 parking 2.2.1 no
 pathdiff 0.2.1 no
 percent-encoding 2.3.2 no
-pin-project-lite 0.2.19 no
+pin-project-lite 0.2.19 ok
 pin-utils 0.1.0 ok
 pkg-config 0.3.34 no
 plain 0.2.3 no
@@ -146,7 +146,7 @@ portable-atomic 1.15.0 no
 potential_utf 0.1.6 no
 psm 0.1.32 ok
 quick-error 1.2.3 ok
-r-efi 6.0.0 no
+r-efi 6.0.0 ok
 radium 0.7.0 ok
 rand_core 0.10.1 no
 rangemap 1.5.1 no
@@ -253,4 +253,4 @@ zeroize 1.9.1 no
 zlib-rs 0.6.8 no
 zmij 1.0.23 no
 zmij_ecma 1.0.23 no
-zstd-sys 2.2.0+zstd.1.6.0 no
+zstd-sys 2.2.0+zstd.1.6.0 ok

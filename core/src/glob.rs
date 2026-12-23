@@ -352,6 +352,10 @@ pub struct G {
     pub bare: Mutex<Vec<u32>>, pub owned: AtomicBool,
     /// Fns with a name for the linker, see `attr::symbol`.
     pub exports: Mutex<Vec<(u32, u32)>>,
+    /// Libraries that `#[link]` names, see `link::LIB`, and where.
+    pub libs: Mutex<Vec<(u32, String, u64)>>,
+    /// Are there static libraries, which may call fns of ours?
+    pub has_static: Phase<bool>,
     /// See `ctor_fn`.
     pub ctors: Mutex<HashMap<Def, u32>>,
     pub modules: VArr<Module>,
@@ -767,6 +771,7 @@ impl G {
         let x64 = self.target.arch == crate::target::Arch::X64;
         match s {
             b"C" | b"system" | b"cdecl" => {}
+            b"efiapi" if self.target.arch == crate::target::Arch::Arm64 => {}
             b"sysv64" if x64 => {}
             b"win64" | b"vectorcall" | b"efiapi" if x64 => fail(p, "unsupported: this ABI"),
             b"Rust" if !un => return (p + 1, false),

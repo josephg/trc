@@ -1,0 +1,61 @@
+#!/bin/bash
+# link.sh COMPILER : programs that need other dynamic libraries than C's: one made here with `cc`, named by an attribute or by `-l`, also of a library crate; frameworks on a Mac.
+D=$(cd "$(dirname "$1")" && pwd)/$(basename "$1"); T=$(mktemp -d); cd $T; ulimit -t 20; n=0; bad=0
+command -v cc > /dev/null || { echo "link: skipped, no cc"; rm -rf "$T"; exit 0; }
+ok() { if [ "$2" = "$3" ]; then n=$((n + 1)); else echo "BAD link, $1: $2, not $3"; bad=1; fi; }
+echo 'int twice(int x) { return 2 * x; } int counter = 5;' > dy.c
+case $(uname) in Darwin) cc -dynamiclib dy.c -o libdy.dylib -install_name $T/libdy.dylib;; *) cc -shared -fPIC dy.c -Wl,-soname,libdy.so.1 -o libdy.so; ln -s libdy.so libdy.so.1;; esac || { echo "BAD link: cc"; rm -rf "$T"; exit 1; }
+export LD_LIBRARY_PATH=$T
+echo '#![crate_type = "lib"]
+#[link(name = "dy")] extern "C" { fn twice(x: i32) -> i32; pub static mut counter: i32; }
+pub fn four(x: i32) -> i32 { unsafe { twice(twice(x)) } }' > a.rs
+echo 'extern crate a; extern "C" { fn printf(f: *const u8, ...) -> i32; fn strlen(s: *const u8) -> usize; }
+fn main() { unsafe { a::counter += 1; printf(b"%d %d %d\n\0".as_ptr(), a::four(3), a::counter, strlen(b"abc\0".as_ptr()) as i32); } }' > m.rs
+$D a.rs -L native=$T -o liba.rlib && $D m.rs --extern a=liba.rlib -L native=$T -o m; ok "attribute in a library" "$(./m)" "12 6 3"
+sed 's/#\[link(name = "dy")\]//' a.rs > b.rs
+$D b.rs --crate-name a -l dylib=dy -o liba.rlib && $D m.rs --extern a=liba.rlib -L $T -o m; ok "-l for a library" "$(./m)" "12 6 3"
+$D b.rs --crate-name a -o liba.rlib && $D m.rs --extern a=liba.rlib -L $T -ldy -o m; ok "-l for the program" "$(./m)" "12 6 3"
+echo 'fn main() {}' > e.rs
+says() { local e=$1; shift; ok "$*" "$($D e.rs "$@" -o e 2>&1 | grep -c "$e")" 1; }
+says 'cannot find the library `nope`' -l nope; says 'could not find native static library `x`' -l static=x; says 'unknown library kind `odd`' -l odd=x
+# Static libraries: data with pointers, calls in both directions, names of C's library, two files of which one needs the other, and one that nothing needs.
+cat > s1.c <<'C'
+#include <stdio.h>
+#include <string.h>
+#include <stdlib.h>
+#include <errno.h>
+extern int rust_cb(int); extern long rust_static; int other(const char *); extern const char *names[];
+static int hidden = 40; int zeros[3000]; char common[64]; __attribute__((weak)) int weak(void) { return 1; }
+static int add(int a, int b) { return a + b; } static int mul(int a, int b) { return a * b; }
+int (*ops[])(int, int) = { add, mul }; const char *names[] = { "one", "two", "three" }; const char **second = &names[1]; int *in = &zeros[7]; int (*cb)(int) = rust_cb; int (*pr)(const char *, ...) = printf;
+int sw(int x) { switch (x) { case 0: return 7; case 1: return 11; case 2: return 13; case 3: return 17; case 4: return 5; case 5: return 23; case 6: return 1; default: return -1; } }
+int work(int x) { static double d = 1.5; hidden += x; zeros[7] = 3; strcpy(common, "abc"); d *= 2; errno = 0; char *m = malloc(10); sprintf(m, "%d", *in); int r = atoi(m); free(m);
+  return ops[0](hidden, 1) * 100 + ops[1](r, 2) + rust_cb(x) + (int)rust_static + (int)strlen(common) + other(*second) + sw(x) + weak() + (int)d + cb(1) + errno; }
+double fl(double x, float y) { return x * y + 0.25; }
+struct big { long a, b, c; }; struct big mk(long a) { struct big b = { a, a + 1, a + 2 }; return b; }
+void show(void) { pr("%s %s\n", names[2], *second); fflush(stdout); }
+C
+echo 'extern const char *names[]; extern int zeros[]; int other(const char *s) { return s[0] == 116 ? 1000 : names[0][0]; } __attribute__((weak)) int weak(void) { return 2; }' > s2.c
+echo 'int nowhere(void); int unused(void) { return nowhere(); }' > s3.c
+echo '#[repr(C)] pub struct Big { a: i64, b: i64, c: i64 }
+#[link(name = "st", kind = "static")] extern "C" { fn work(x: i32) -> i32; fn fl(x: f64, y: f32) -> f64; fn mk(a: i64) -> Big; fn show(); static zeros: [i32; 3000]; static mut common: [u8; 64]; static names: [*const u8; 3]; fn sw(x: i32) -> i32; }
+#[no_mangle] extern "C" fn rust_cb(x: i32) -> i32 { x * 3 } #[no_mangle] static mut rust_static: i64 = 9;
+static F: unsafe extern "C" fn(i32) -> i32 = sw; static P: &[i32; 3000] = unsafe { &zeros };
+fn main() { unsafe { rust_static += 1; let b = mk(5); assert!(work(2) == 5345 && fl(2.0, 1.5) == 3.25 && b.a + b.b + b.c == 18 && zeros[7] == 3 && P[7] == 3 && common[1] == 98 && *names[2] == 116 && F(3) == 17); show(); } }' > s.rs
+for o in "-O2" "-O0" "-Os -fcommon"; do
+  cc -fPIC $o -c s1.c s2.c s3.c && rm -f libst.a && ar rcs libst.a s3.o s2.o s1.o 2> /dev/null || { echo "BAD link: cc $o"; bad=1; }
+  $D s.rs -L native=$T -o s; ok "static, $o" "$(./s)" "three two"
+done
+grep -v 'fn main' s.rs > sl.rs; echo 'pub fn go() -> i32 { unsafe { work(2) } }' >> sl.rs; echo 'extern crate sl; fn main() { assert!(sl::go() == 5344); }' > sm.rs
+$D sl.rs --crate-type lib -o libsl.rlib 2> /dev/null; ok "a library without its static one" $? 1
+$D sl.rs --crate-type lib -L $T -o libsl.rlib && $D sm.rs --extern sl=libsl.rlib -L $T -o sm && ./sm; ok "static, of a library" $? 0
+$D e.rs -lm -lc -lpthread -o e && ./e; ok "those of C" $? 0
+if [ $(uname) = Darwin ]; then
+  echo '#[link(name = "CoreFoundation", kind = "framework")] extern "C" { fn CFStringGetTypeID() -> usize; }
+#[link(name = "z")] extern "C" { fn crc32(c: usize, p: *const u8, n: u32) -> usize; }
+fn main() { unsafe { assert!(CFStringGetTypeID() > 0 && crc32(0, b"hello".as_ptr(), 5) == 0x3610a686); } }' > f.rs
+  $D f.rs -o f && codesign -v f && ./f; ok "framework" $? 0
+  # More than fit in front of the code.
+  $D f.rs $(printf -- '-l %s ' z iconv xml2 sqlite3 bz2 ncurses curl resolv expat ffi) -o f && codesign -v f && ./f; ok "ten libraries" $? 0
+else says 'only supported on Apple targets' -l framework=x; fi
+rm -rf "$T"; [ $bad = 0 ] && echo "link: $n ok"; exit $bad

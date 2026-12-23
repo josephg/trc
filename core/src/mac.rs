@@ -225,6 +225,9 @@ impl Skim<'_> {
     #[inline]
     fn t(&self, q: u32) -> u32 { let t = self.g.tok(q); if t == k::SHR && self.half { k::GT } else if t == k::SHL && self.halfo { k::LT } else if self.half && matches!(t, k::GE | k::SHREQ) { if t == k::GE || self.eq { k::EQ } else { k::GE } } else { t } }
     fn group(&self, q: u32) -> u32 { q + (self.g.tok(q) >> 6) + 1 }
+    /// Behind the token `t` at `q`; a literal has its suffix with it.
+    #[inline]
+    fn behind(&self, q: u32, t: u32) -> u32 { q + 1 + (matches!(t & 63, k::CHAR | k::BYTE | k::STR | k::BSTR) && self.g.tok(q + 1) == odd::SUFFIX) as u32 }
     /// Kind of the fragment whose `NTO` is at `q`.
     fn nt(&self, q: u32) -> u32 { self.g.tok(q + (self.g.tok(q) >> 6)) >> 6 }
     fn want(&self, q: u32, t: u32, what: &str) -> u32 { if self.t(q) != t { fail(q, format!("expected {what}")); } q + 1 }
@@ -529,11 +532,11 @@ impl Skim<'_> {
         let t = self.t(q);
         if t & 63 == k::NTO && self.fits(kind, q) == b'e' { fail(q, format!("expected {}, found a matched fragment", PRE[(s::FR_BLOCK + kind) as usize])); }
         match kind {
-            fr::TT => if opens(t) { self.group(q) } else { q + 1 },
+            fr::TT => if opens(t) { self.group(q) } else { self.behind(q, t) },
             fr::EXPR | fr::EXPR21 => if (k::IDENT..=k::BSTR).contains(&(t & 63)) && t & 63 != k::KW && matches!(self.t(q + 1) & 63, k::COMMA | k::SEMI | k::RP | k::RB | k::RC | k::FATARROW) { q + 1 } else { self.expr(q, false) },
             fr::IDENT | fr::LIFETIME => q + 1,
             fr::BLOCK => self.group(q),
-            fr::LITERAL => { if t & 63 == k::NTO { return self.group(q); } let q = q + (t == k::MINUS) as u32; if !literal(self.t(q)) { fail(q, "unexpected token: expected a literal"); } q + 1 }
+            fr::LITERAL => { if t & 63 == k::NTO { return self.group(q); } let q = q + (t == k::MINUS) as u32; if !literal(self.t(q)) { fail(q, "unexpected token: expected a literal"); } self.behind(q, self.t(q)) }
             fr::PAT => self.pat(q, true),
             fr::PATP => self.pat(q, false),
             fr::PATH => self.path(q, true),
@@ -616,7 +619,7 @@ impl Def_<'_> {
                 if sep != 0 { self.arm.ops.push(Op::Sep(norm(g.tok(sep)))); self.arm.ops.push(Op::After { first, id }); } else { self.arm.ops.push(Op::Again { first, id, once: op == odd::QUEST }); }
                 self.arm.ops[at] = Op::Seq { end: self.arm.ops.len() as u32, id, opt: op != k::PLUS };
                 q = after;
-            } else if t == odd::DOLLAR {
+            } else if t == odd::DOLLAR && q + 1 < end {
                 let n = norm(g.tok(q + 1));
                 if !matches!(n & 63, k::IDENT | k::KW) || q + 1 >= end { fail(q + 1, "expected identifier or `(` after `$`"); }
                 if n == kw(s::CRATE) { self.arm.ops.push(Op::Tok(n)); q += 2; continue; }
@@ -639,6 +642,7 @@ impl Def_<'_> {
                 q += t >> 6;
                 self.arm.ops.push(Op::Tok(g.tok(q)));
                 q += 1;
+            } else if t == odd::SUFFIX { fail(q, "unsupported: a literal with a suffix in the pattern of a macro");
             } else { self.arm.ops.push(Op::Tok(if t & 63 == k::NTO { u32::MAX } else { norm(t) })); q += 1; }
         }
     }

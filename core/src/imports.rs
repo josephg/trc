@@ -182,6 +182,15 @@ impl Imports {
             if im.flags & XCRATE != 0 { fail(im.tok, format!("can't find crate for `{}`", g.name(im.sym))); }
             fail(im.tok, format!("unresolved import `{}`", g.name(im.sym)));
         }
+        // Only in a module with several globs can they clash.
+        let mut last = ((NONE, 0), 0);
+        for i in 0..if (0..g.globs.len()).any(|i| g.globs[i].next != 0) { g.imports.len() } else { 0 } {
+            let im = &g.imports[i];
+            if im.flags & GLOB != 0 || im.up == 0 { continue; }
+            if last.0 != (im.module, im.up) { last = ((im.module, im.up), path(g, im.module, im.up, false)); }
+            let x = last.1;
+            if dk(x) == d::MOD && g.modules[di(x)].globs != 0 && (0..2).any(|ns| g.clash(di(x) as u32, im.sym, ns)) { fail(im.tok, format!("`{}` is ambiguous: several glob imports have the name", g.name(im.sym))); }
+        }
         // A macro of the name may be as public as that.
         let left = self.more.iter().filter(|o| !o.ok).map(|o| o.i);
         if let Some(i) = left.chain(self.wide.iter().chain(&self.none).copied()).filter(|i| { let im = &g.imports[*i as usize]; let e = g.names.get(im.module, MACSYM | im.name); im.name == s::UNDERSCORE || e.ty == 0 || !g.is_visible(e.tvis, im.vis) }).min() {
