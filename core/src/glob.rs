@@ -470,7 +470,7 @@ pub struct G {
     pub direct: Phase<u32>,
     /// `Opts::loud`, and the objects with the paths of files for it.
     /// May a panic be caught? Then `ask_unwind` notes the instances of what the linker needs for that: `La::UNWSTART` and those behind it.
-    pub unwind: bool, /** Could it be, on this target? */ pub unwinds: bool, pub uws: [AtomicU32; 5],
+    pub unwind: bool, /** Could it be, on this target? */ pub unwinds: bool, /** `Opts::aborts`. */ pub aborts: bool, pub uws: [AtomicU32; 5],
     pub loud: bool, /** Is the library made with the optimisations of `-O`? */ pub libopt: bool, /** `-C debug-assertions`, for `ub_checks()`. */ pub ub: bool, /** The routines of the runtime are made, which may have no objects. */ pub rt: bool, /** The instance of `routines::REPORT`, if any code may need it. */ pub report: AtomicU32, pub paths: Mutex<HashMap<u64, u32>>, /** See `places::record`. */ pub recs: Mutex<HashMap<(u32, u32, u32), u32>>,
     /// All crates, the one being compiled last.
     pub crates: Phase<Vec<crate::image::Crate>>,
@@ -2146,7 +2146,7 @@ impl G {
                 let t = di(gb.target) as u32;
                 let (r, v) = own(if is_mod { t } else { TYOWN | t });
                 if r != 0 && if is_mod { self.is_visible(v, m) } else { dk(r) == d::VARIANT } { if found != 0 && found != r { return true; } found = r; }
-                else if is_mod && !seen.contains(&t) { seen.push(t); }
+                else if is_mod && self.modules[t as usize].globs != 0 && !seen.contains(&t) { seen.push(t); }
             }
         }
         false
@@ -2190,6 +2190,8 @@ impl G {
                 }
                 else if tm != NONE {
                     if STRICT { open |= r != 0 && dk(r) == d::IMPORT || self.modules[tm as usize].open != 0; }
+                    // Nothing arrives through a module without globs but its own names.
+                    if self.modules[tm as usize].globs == 0 { continue; }
                     if !VIS { if !seen.contains(&tm) { seen.push(tm); } }
                     else if !seen.iter().zip(area.iter()).any(|(s, a)| *s == tm && self.is_visible(*a, gv)) { seen.push(tm); area.push(gv); }
                 }

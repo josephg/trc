@@ -1,10 +1,10 @@
 # Unwinding: design
 
-Built: steps 1 to 4 on arm64 macOS and x86-64 Linux, behind `-C panic=unwind` (below, "As built"): what is due is dropped on the way up. Marks: [M] measured or tried on the Mac, 2026-12-23; [R] read in rustc's source; [I] inferred, to be checked in the step named.
+Built: steps 1 to 4 on arm64 macOS and x86-64 Linux, and the default there (below, "As built"): what is due is dropped on the way up. Marks: [M] measured or tried on the Mac, 2026-12-23; [R] read in rustc's source; [I] inferred, to be checked in the step named.
 
 ## Goal
 `panic=unwind` is the default, as in rustc: a panic drops what is alive on its way up, `catch_unwind` and `JoinHandle::join` get the payload, `resume_unwind` goes on with one.
-A panic aborts if it leaves a drop that ran because of another panic, or an `extern "C"` fn. `-C panic=abort` gives what we emit today. On wasm it is always abort, as with rustc's own targets there.
+A panic aborts if it leaves a drop that ran because of another panic, or an `extern "C"` fn. `-C panic=abort` emits no tables and ends with SIGABRT. On wasm it is always abort, as with rustc's own targets there.
 
 ## Decision
 **No landing pads.** rustc emits code for each cleanup, which the unwinder jumps to. We emit a table: which calls have something to drop, and what. The *personality fn*, which the
@@ -186,7 +186,7 @@ Checks and calls proven not to panic lose their rows. The other way round nothin
   (`N_TO`, `N_FROM`); the rest of a slice (`N_REST`); a closure called by value (`DF_ONCE`). `Cg::apart`: the other pieces of a value that is partly moved out.
 - The personality runs the steps in the second phase, through `__unwind_drop`: a panic that leaves it ends with "panic in a destructor during cleanup".
 - Not done: if the own `drop` of a struct with an unsized last field panics, that field is not dropped, the sized ones are. The memory of a `Box` leaks if dropping
-  what is in it panics; only an allocator of one's own can tell. An rlib made with `-C panic=abort` can be used with unwinding, which rustc refuses; it unwinds, since it is compiled with the program.
+  what is in it panics; only an allocator of one's own can tell. An rlib made with `-C panic=abort` cannot be used with unwinding, as in rustc.
 
 - If a drop panics during cleanup the program ends, but what is printed before that may be more than with rustc. rustc has one cleanup block per variable for all panics in its scope. If a field is moved out anywhere, that block drops the
   fields one by one, each with `unwind terminate(cleanup)` [M: `-Zunpretty=mir`], also for a panic at which the value is still whole; so it stops at the field that panics. We know that it is whole and call its glue, which drops the
@@ -195,7 +195,7 @@ Checks and calls proven not to panic lose their rows. The other way round nothin
 **Payloads, hook, count (step 3)**, in core/src/lib/unwind.rs after std/src/panicking.rs
 - Which way a panic takes is decided by the linker, so abort programs pay next to nothing. *Plain*: as ever, the runtime prints and the program ends. *Full* (`Order::full`): the program has tables, or calls `unwind_::unwinds`, as `set_hook`,
   `take_hook`, `panic_any` and `resume_unwind` do; then all goes through `panic_with`, which makes the message first, counts, calls the hook and raises. Without tables `raise` ends the program with 101.
-- `RPANIC | 3` is `begin`, which `panic_fmt` calls first: a `nop` in a plain program, else `__unwind_begin`. `RPANIC | 4` is `unwinds`: 1 if there are tables.
+- `RPANIC | 3` is `begin`, which `panic_fmt` calls first: a `nop` in a plain program, else `__unwind_begin`. `RPANIC | 4` is `unwinds`: 1 if there are tables, 2 if `-C panic=abort` was asked for (`G::aborts`; `link::ending` for plain programs).
 - A check that has failed: the stub calls `rt_report` with `state | 2`. That prints nothing but gives the text and the place to `__unwind_said`, then `__unwind_start` goes on. Payloads are `&'static str` where rustc's are, else a `String`.
   The text of an `assert!` that is caught is leaked each time, as it is put together at run time and has to be `'static`.
 - The harness of `--test` is told the payload by the child through a pipe of its own, so that `should_panic(expected = ..)` does not depend on what a hook prints. Each test is a process of its own: a hook that one test sets is not there in
@@ -209,15 +209,15 @@ program is 24% longer: `.eh_frame` has 28 bytes per fn where macOS has 4.
 `tests/unwind.sh` compares stdout, stderr and exit code with rustc. Cost of step 1 at `-j 1`, instructions, with and without the option alike: r100 +0.2%, k100 +0.2%, r1m +0.1%, m1 +0.3%, r100cd +0.2%; programs +0.3% where they are long (r1m, m1).
 
 ## Steps
-Each can be merged by itself; until 3 is done behind `-C panic=unwind`.
+Each can be merged by itself.
 
 1. **Frames and tables without drops.** arm64 prologue, leaf stubs, `__unwind_info`; `.eh_frame` and header; `rt_try`, personality, stubs for `_Unwind_*`; a catch at the start. *Done when* `catch_unwind` works across fns that own nothing, on arm64 and x86-64; k100 and r1m byte for byte as long as class 1 says so, apart from prologues.
-   Done on arm64 macOS and x86-64 Linux. FreeBSD: made in the same way; seven programs of tests/unwind give there what rustc's give here (`FLAGS="-C panic=unwind" REMOTE=HOST tools/freebsd.sh`), the others and `extern "C"` have not been run.
+   Done on arm64 macOS, x86-64 Linux and x86-64 FreeBSD, and the default there. On FreeBSD tests/unwind and tests/panic give on stdout, and as exit status, what rustc's programs give here (`REMOTE=HOST tools/freebsd.sh COMPILER tests/unwind/*.rs`); stderr is not compared there.
 2. **Nodes** from the body pass, `elab`, glue. *Done when* `order.rs` agrees and `dropfuzz --unwind` is quiet: each program counts its events and panics at event n, for all n, against rustc. The generator exists; that one switch tests everything here.
    Done on arm64 macOS and x86-64.
 3. **Aborts and std's side**: `extern "C"`, panic in cleanup, hook, payloads, count. Default on. *Done when* the 21 files with `needs-unwind` in tests/ui/panics and the 11 in tests/ui/drop pass or have another reason.
-   Built; not the default yet. tools/upstream.py gives `-C panic=unwind` to tests with `needs-unwind`: on macOS 55 of 219 pass, 67 are not for us, 75 want something else that is missing, mostly threads. Not passed because of unwinding:
-   `panics/panic-main` with abort, where we end with 101 by decision. `drop/array-partial-move-drop-order` asks for the order of a rustc newer than 1.100.1, which fails it as we do.
+   Built. Of the tests with `needs-unwind`, on macOS 55 of 219 pass, 67 are not for us, 75 want something else that is missing, mostly threads. Not passed because of unwinding:
+   `drop/array-partial-move-drop-order` asks for the order of a rustc newer than 1.100.1, which fails it as we do.
 4. **Coroutines**: state 2, flags. `asyncfuzz --unwind`. Built.
 5. **Real std** over it: threads and `join`. 245 files of tests/ui use `catch_unwind`, `resume_unwind`, `spawn` or the like; 161 have `needs-unwind`.
    Done on arm64 macOS: `tests/realstd/unwind.rs` and `poison.rs` print what rustc's programs print. As built:
