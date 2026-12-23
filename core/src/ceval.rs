@@ -6,8 +6,10 @@ use std::{cell::RefCell, sync::atomic::Ordering::*};
 // Boxed: they are large, and move for each constant.
 thread_local! { static POOL: RefCell<Vec<Box<Fx<'static>>>> = const { RefCell::new(Vec::new()) }; }
 
+/// Keeps one that is no longer needed: to make another takes as long as compiling a fn.
+pub fn done(fx: Box<Fx<'static>>) { POOL.with(|p| p.borrow_mut().push(fx)); }
 /// An evaluator; not one that belongs to an earlier compilation.
-fn evaluator(g: &'static G) -> Box<Fx<'static>> { POOL.with(|p| p.borrow_mut().pop()).filter(|f| std::ptr::eq(f.g, g)).unwrap_or_else(|| Box::new(Fx::new(g))) }
+pub fn evaluator(g: &'static G) -> Box<Fx<'static>> { POOL.with(|p| p.borrow_mut().pop()).filter(|f| std::ptr::eq(f.g, g)).unwrap_or_else(|| Box::new(Fx::new(g))) }
 
 #[derive(Clone, Copy, Default)]
 struct Cv { v: i64, obj: u32, un: u8 /* a bit for each byte that is not set */ } // obj: 0 none, else local object + 1; objects >= GLOB are global
@@ -94,7 +96,7 @@ pub fn closure(g: &G, c: usize, x: usize) {
             let mut fx = evaluator(g);
             initial(g, c, &mut fx);
             fx.finish();
-            POOL.with(|p| p.borrow_mut().push(fx));
+            done(fx);
         });
     });
 }
@@ -116,7 +118,7 @@ pub fn eval(g: &G, c: usize) {
     }
     if g.tok(fx.p) != k::SEMI { fail(fx.p, "expected `;`"); }
     fx.finish();
-    if kc.import != 0 { state(g, c).store(2, Release); POOL.with(|p| p.borrow_mut().push(fx)); return; }
+    if kc.import != 0 { state(g, c).store(2, Release); done(fx); return; }
     let kd = g.layout(ty).kind;
     // The value may be known, but what was computed on the way can still fail.
     if v.is_some() && fx.b.insts.iter().any(|i| i.op != op::NOP) { fx.store_init(ty); let o = run(g, &fx.b.ir(), &fx.marks, kc.tok, false, if kc.kind != 0 { kc.obj } else { NONE }); valid(g, ty, o, kc.tok); if fx.cmut { legit(g, kc.kind, ty, o, kc.tok); } }
@@ -133,7 +135,7 @@ pub fn eval(g: &G, c: usize) {
         if kc.kind == 0 { kc.holds = holds(g, ty, kc.obj, 0); (kc.scalar, kc.val) = scalar(g, kc.obj, ty); if kc.scalar { kc.obj = 0; } }
     }
     state(g, c).store(2, Release);
-    POOL.with(|p| p.borrow_mut().push(fx));
+    done(fx);
 }
 /// The value in `o` of a const or static (`kind`) must not contain a `&mut` or `*mut` to a temporary, but in a `static mut`, and no `&` to one with a cell in it.
 /// (Of `*const T` nobody knows what was borrowed.)
@@ -299,7 +301,7 @@ pub fn declare(g: &G, c: usize) {
     kc.state = 0;
     reserve(g, c);
     g.declared.lock().unwrap().push(c as u32);
-    POOL.with(|p| p.borrow_mut().push(fx));
+    done(fx);
 }
 /// Is this thread evaluating const `c`?
 pub fn active(g: &G, c: usize) -> bool { HELD.get() && state(g, c).load(Acquire) == 1 }
@@ -314,7 +316,7 @@ pub fn type_of(g: &G, c: usize) -> Ty {
             kc.state = 1; // `ty` is still NONE, unless it was read before: then other threads may be looking at it
             crate::image::within(g, kc.module, || kc.ty = head(g, &mut fx, kc));
             kc.state = 0;
-            POOL.with(|p| p.borrow_mut().push(fx));
+            done(fx);
         }
         if kc.ty == NONE { cycle(g, c as u32); }
     }
@@ -340,7 +342,7 @@ pub fn anon128(g: &G, p: u32, module: u32, self_ty: Ty, ty: Ty, one: bool) -> (i
         x[..n].copy_from_slice(&o.bytes[..n]);
         wrap(i64::from_le_bytes(x), kd) as i128
     });
-    POOL.with(|p| p.borrow_mut().push(fx));
+    done(fx);
     (v, p1)
 }
 /// See `G::disc`. Serial, like `fields`: later on all are known.
@@ -381,7 +383,7 @@ pub fn early_sig(g: &G, f: usize) {
     let mut fx = evaluator(g);
     crate::image::within(g, g.fns[f].module, || crate::sig_batch(g, &mut fx, f..f + 1, false));
     BUSY.with(|b| b.borrow_mut().pop());
-    POOL.with(|p| p.borrow_mut().push(fx));
+    done(fx);
 }
 /// Reads the fields of `adt`, unless that is done. Serial until all are read.
 #[inline]
@@ -444,7 +446,7 @@ fn read_fields(g: &G, adt: u32) {
     if let (true, Some(f)) = (a.kind != 3, l.last()) { x.tail = tail(g, &a, adt, f.ty, &fx); }
     if a.kind == 3 { for v in a.variants..a.variants + a.nvariants { g.variants.at(v as usize).fields += f0; } }
     x.state = 2;
-    POOL.with(|p| p.borrow_mut().push(fx));
+    done(fx);
 }
 /// What a struct ends in whose last field has type `t`: see `Adt::tail`.
 fn tail(g: &G, a: &Adt, adt: u32, mut t: Ty, fx: &Fx) -> Ty {
@@ -490,7 +492,7 @@ pub fn build(g: &G, c: usize) {
         g.kbodies.set(c, fx.b.keep(g));
     } else if kc.tr == 0 || kc.tr & IMPLF != 0 || g.tok(fx.p) != k::SEMI { fail(fx.p, "expected `=`"); }
     state(g, c).store(2, Release);
-    POOL.with(|p| p.borrow_mut().push(fx));
+    done(fx);
 }
 
 fn cycle(g: &G, c: u32) -> ! { let k = &g.consts[c as usize]; fail(k.tok, format!("cycle while evaluating constant `{}`", g.name(k.name))) }
@@ -708,7 +710,7 @@ impl Vm<'_> {
             let mut fx = evaluator(g);
             fx.with_meta(f, g.tuple_of(args)[0]);
             let c = std::rc::Rc::new((Code::new(g, unsafe { *fx.b.keep(g) }), Box::default()));
-            POOL.with(|p| p.borrow_mut().push(fx));
+            done(fx);
             self.codes.insert((f, args), c.clone());
             return c;
         }
@@ -723,7 +725,7 @@ impl Vm<'_> {
             if fx.opqs { self.bad("unsupported: `impl Trait` in the result of a fn that a constant calls"); }
             let k = fx.b.keep(g) as usize;
             (fx.wide, fx.cread) = (false, false);
-            POOL.with(|p| p.borrow_mut().push(fx));
+            done(fx);
             g.cbodies.lock().unwrap().insert((f, wide), k);
             k
         }) };
