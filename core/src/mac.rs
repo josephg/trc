@@ -1095,7 +1095,7 @@ impl<'g> X<'g> {
             if found.is_null() && c.get().0 == key { return self.real(c.get().1, q); }
             while h != 0 { let x = macs.scopes[h as usize - 1]; if x.0 == sym { let m = g.mac_of(x.1 as usize); twice(found, m); found = m; if m.depth <= depth { break; } } h = x.2; }
             if found.is_null() && !self.uses.is_empty() { found = global(self.by_use(sym)); }
-            if found.is_null() { found = global(g.lexical(self.module, MACSYM | sym, 0)); if found.is_null() && (*macs.uses || self.module < *g.root) { found = global(g.names.get(g.crate_of(self.module), EXT | MACSYM | sym).ty); } if found.is_null() { let p = g.prel_in(self.module); if p != 0 && p != NONE { found = global(g.lookup(p, MACSYM | sym, 0)); } } if found.is_null() { found = core(); } if !found.is_null() && g.feat(BARE) && !self.in_bare(q) { found = std::ptr::null(); } }
+            if found.is_null() { found = global(g.lexical(self.module, MACSYM | sym, 0)); if found.is_null() && (*macs.uses || self.module < *g.root) { found = global(g.names.get(g.crate_of(self.module), EXT | MACSYM | sym).ty); } if found.is_null() { let p = g.prel_in(self.module); if p != 0 && p != NONE { found = global(g.lookup(p, MACSYM | sym, 0)); } } if found.is_null() && (q >= X0 || !g.name(sym).starts_with("__") || crate::inside()) { found = core(); } if !found.is_null() && g.feat(BARE) && !self.in_bare(q) { found = std::ptr::null(); } }
             // While items are collected, more may become known; and whether one made by a macro may be meant depends on where.
             if self.scope.is_none() && !found.is_null() && unsafe { &*found }.depth == 0 { c.set((key, found)); }
             found

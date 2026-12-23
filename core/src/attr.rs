@@ -203,10 +203,30 @@ pub fn other(g: &G, p: u32, end: u32, r: &mut u32) {
 fn naked(g: &G, end: u32, p: u32) {
     let mut q = end + 2;
     // Other attributes, and what is in front of the body.
+    let other = |q: u32| if g.tok(q + 1) & 63 == k::IDENT && matches!(g.name(g.tok(q + 1) >> 6), "inline" | "track_caller" | "target_feature" | "test" | "optimize" | "no_sanitize") { fail(q + 1, "attribute incompatible with `#[unsafe(naked)]`"); };
+    let mut b = p;
+    while g.tok(b) & 63 != k::LB { b -= 1; }
+    while b > 1 && g.tok(b - 1) == k::HASH && g.tok(b - 2) & 63 == k::RB {
+        let mut d = 1;
+        b -= 2;
+        while d > 0 { b -= 1; match g.tok(b) & 63 { k::RB => d += 1, k::LB => d -= 1, _ => {} } }
+        other(b);
+    }
     while !matches!(g.tok(q), t if t == kw(s::FN)) {
-        if g.tok(q) & 63 == k::LB && g.tok(q + 1) & 63 == k::IDENT && matches!(g.name(g.tok(q + 1) >> 6), "inline" | "track_caller" | "target_feature" | "test") { fail(q + 1, "attribute incompatible with `#[unsafe(naked)]`"); }
+        if g.tok(q) & 63 == k::LB { other(q); }
         if matches!(g.tok(q) & 63, k::LB | k::LP) { q += g.tok(q) >> 6; } else if matches!(g.tok(q) & 63, k::LC | k::EOF) { fail(p, "`#[naked]` can only be applied to functions with a body"); } q += 1; }
-    while g.tok(q) & 63 != k::LC { if matches!(g.tok(q) & 63, k::LB | k::LP) { q += g.tok(q) >> 6; } else if matches!(g.tok(q), k::SEMI | k::EOF) { fail(p, "`#[naked]` can only be applied to functions with a body"); } q += 1; }
+    // The first group in parentheses has the parameters: a name or `_` before each colon.
+    let mut params = true;
+    while g.tok(q) & 63 != k::LC { if params && g.tok(q) & 63 == k::LP {
+        params = false;
+        let (from, e) = (q + 1, q + (g.tok(q) >> 6));
+        let mut i = from;
+        while i < e {
+            if g.tok(i) == k::COLON && !((g.tok(i - 1) & 63 == k::IDENT || g.tok(i - 1) == kw(s::UNDERSCORE) || g.tok(i - 1) == kw(s::SELF)) && (i - 1 == from || matches!(g.tok(i - 2) & 63, k::COMMA | k::RB | k::LT))) { fail(i - 1, "patterns not allowed in naked function parameters"); }
+            i += if matches!(g.tok(i) & 63, k::LB | k::LP | k::LC) { (g.tok(i) >> 6) + 1 } else { 1 };
+        }
+    }
+        if matches!(g.tok(q) & 63, k::LB | k::LP) { q += g.tok(q) >> 6; } else if matches!(g.tok(q), k::SEMI | k::EOF) { fail(p, "`#[naked]` can only be applied to functions with a body"); } q += 1; }
     g.nakeds.lock().unwrap().push(q);
     let mut e = q + (g.tok(q) >> 6);
     // Blocks around it, then the path of the macro.
