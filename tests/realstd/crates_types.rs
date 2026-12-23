@@ -165,4 +165,73 @@ mod m40 {
 mod m41 {
     use std::ops::Mul; trait Cu { type R; type S; } trait CC: Cu<R = <Self as CC>::Affine> { type Affine: CA<Curve = Self, S = Self::S>; } trait CA: Sized + Mul<<Self as CA>::S, Output = <Self as CA>::Curve> { type S; type Curve: CC<Affine = Self, S = Self::S>; } pub fn main() { println!("1"); }
 }
-fn main() { m0::main(); m1::main(); m2::main(); m3::main(); m4::main(); m5::main(); m6::main(); m7::main(); m8::main(); m9::main(); m10::main(); m11::main(); m12::main(); m13::main(); m14::main(); m15::main(); m16::main(); m17::main(); m18::main(); m19::main(); m20::main(); m21::main(); m22::main(); m23::main(); m24::main(); m25::main(); m26::main(); m27::main(); m28::main(); m29::main(); m30::main(); m31::main(); m32::main(); m33::main(); m34::main(); m35::main(); m36::main(); m37::main(); m38::main(); m39::main(); m40::main(); m41::main(); }
+mod m42 {
+    mod cfg_u { pub mod v { pub fn f() -> u8 { macro_rules! b { ($(($e:expr, $i:ident)),*) => { #[cfg(any($(target_os = $e),*))] fn imp() -> u8 { 1 } #[cfg(all($(not(target_os = $e)),*))] fn imp() -> u8 { 1 } } } b! { ("a", a), ("b", b) } imp() } } } pub fn main() { println!("{}", cfg_u::v::f()); }
+}
+// last with comma in rep of cfg
+mod m43 {
+    macro_rules! b { ($(($e:expr, $i:ident)),*) => { #[cfg(any($(target_os = $e),*))] fn imp() -> u8 { $(#[cfg(target_os = $e)] use std::$i::x;)* 1 } #[cfg(all($(not(target_os = $e)),*))] fn imp() -> u8 { 1 } } } pub fn main() { b! { ("a", a), ("b", b), ("c", c), ("d", d), ("e", e) } println!("{}", imp()); }
+}
+// pyo3
+mod m44 {
+    struct I { a: u8 } fn new(a: u8, #[cfg(not(feature = "m"))] b: &'static u8, #[cfg(feature = "m")] b: Box<dyn Iterator<Item = &'static u8>,>,) -> I { I { a: a + *b } } pub fn main() { println!("{}", new(1, &2).a); }
+}
+// windows-core
+mod m45 {
+    trait TypeKind { type TypeKind; } struct CopyT; impl TypeKind for u8 { type TypeKind = CopyT; } trait Type<T: TypeKind, C = <T as TypeKind>::TypeKind>: TypeKind + Sized { fn abi(&self) -> u8; } impl Type<u8> for u8 { fn abi(&self) -> u8 { *self } } trait Into2<T: TypeKind, C = <T as TypeKind>::TypeKind>: Sized where T: Type<T> { fn ip(self) -> u8; } impl<T> Into2<T> for Option<&T> where T: Type<T> { fn ip(self) -> u8 { match self { Some(x) => x.abi(), None => 0 } } } pub fn main() { println!("{}", Into2::<u8>::ip(Some(&3u8))); }
+}
+// doc of a macro call inside
+mod m46 {
+    macro_rules! sc { (#[doc = r" SAFETY:"] $($(#[$attr:meta])* $m:ident!$a:tt;)*) => { const _: () = { $($(#[$attr])* $m!$a;)* }; } } macro_rules! im { ($t:ty) => { impl T for $t {} } } trait T { fn f(&self) -> u8 { 3 } }
+    sc! {
+     /// SAFETY:
+     /// - more
+     ///   text
+     #[cfg(all())] im!(u8);
+     im!(u16);
+    }
+    pub fn main() { println!("{}", 1u8.f() + 1u16.f()); }
+}
+// default naming the parameter before, no bound at the impl
+mod m47 {
+    trait K { type K; } trait T<A: K, C = <A as K>::K> { fn f(&self) -> u8 { 1 } } struct S; impl<A> T<A> for S where A: K {} impl K for u8 { type K = u8; } pub fn main() { println!("{}", T::<u8>::f(&S)); }
+}
+// the bound comes from another trait
+mod m48 {
+    trait K { type K; } trait B<A: K>: K {} trait T<A: K, C = <A as K>::K> { fn f(&self) -> u8 { 1 } } struct S; impl<A> T<A> for S where A: B<A> {} impl K for u8 { type K = u8; } impl B<u8> for u8 {} pub fn main() { println!("{}", T::<u8>::f(&S)); }
+}
+// the same with a default
+mod m49 {
+    trait K { type K; } trait B<A: K, C = <A as K>::K>: K {} trait T<A: K, C = <A as K>::K> { fn f(&self) -> u8 { 1 } } struct S; impl<A> T<A> for S where A: B<A> {} impl K for u8 { type K = u8; } impl B<u8> for u8 {} pub fn main() { println!("{}", T::<u8>::f(&S)); }
+}
+// the simplest
+mod m50 {
+    trait K { type K; } trait B<A: K, C = <A as K>::K>: K { fn g(&self) -> u8 { 2 } } impl K for u8 { type K = u8; } impl B<u8> for u8 {} fn f<A: B<A>>(a: A) -> u8 { a.g() } pub fn main() { println!("{}", f(1u8)); }
+}
+// a fragment that is cut out
+mod m51 {
+    macro_rules! u { ($b:expr) => {{ #[cfg(not(nope))] { #[cfg(not(nope))] $b #[cfg(nope)] false } #[cfg(nope)] true }}; } pub fn main() { println!("{}", u!({ let a = 1; a == 1 })); }
+}
+mod m52 {
+    trait T { const K: bool; } struct R<'a>(&'a u8); impl<'a> T for R<'a> { const K: bool = if !cfg!(doc) { panic!("a") } else { false }; } impl T for u8 { const K: bool = true; } pub fn main() { println!("{}", u8::K); }
+}
+mod m53 {
+    struct R<'a>(&'a u8); impl<'a> R<'a> { const K: bool = panic!("a"); } pub fn main() { println!("{}", 1); }
+}
+// long chain
+mod m54 {
+    struct S(u8); fn u<I: Iterator<Item = u8>>(i: I) -> u32 { i.map(|x| x as u32).sum() } pub fn main() { let (a, b): (Vec<S>, Option<S>) = (vec![S(1)], Some(S(2))); println!("{}", u(core::iter::once(1).chain(a.iter().map(|i| i.0)).chain(b.iter().map(|i| i.0)).chain(a.iter().map(|i| i.0)).chain(b.iter().map(|i| i.0)).chain(a.iter().map(|i| i.0)).chain(b.iter().map(|i| i.0)).chain(a.iter().map(|i| i.0)).chain(core::iter::once(1)).chain(a.iter().map(|i| i.0)).chain(b.iter().map(|i| i.0)).chain(a.iter().map(|i| i.0)).chain(b.iter().map(|i| i.0)).chain(a.iter().map(|i| i.0)).chain(b.iter().map(|i| i.0)).chain(a.iter().map(|i| i.0)).chain(b.iter().map(|i| i.0)).chain(b.iter().map(|i| i.0)).chain(b.iter().map(|i| i.0)))); }
+}
+// packed
+mod m55 {
+    use std::{marker::PhantomData, hash::{Hash, Hasher}}; #[repr(transparent)] struct Ix<R>(u8, PhantomData<R>); impl<R> Hash for Ix<R> { fn hash<H: Hasher>(&self, h: &mut H) { self.0.hash(h); } } #[repr(C, packed)] struct P<T> { p: *const T, b: Ix<T> } impl<T> Hash for P<T> { fn hash<H: Hasher>(&self, h: &mut H) { self.b.hash(h); } } pub fn main() { let p = P::<u64> { p: std::ptr::null(), b: Ix(3, PhantomData) }; let mut h = std::hash::DefaultHasher::new(); p.hash(&mut h); println!("{}", h.finish()); }
+}
+// a private import hides a glob
+mod m56 {
+    mod m { use super::*; pub use c::*; mod c { use super::super::R; mod r { pub struct R; } pub use r::*; pub fn f() -> R { 1 } } pub fn g() -> R { f() } } pub type R = u8; pub fn main() { println!("{}", m::g()); }
+}
+// type of a constant argument behind a path
+mod m57 {
+    mod m { pub struct N<const O: u16>; impl<const O: u16> N<O> { pub fn g(&self) -> u16 { O } pub fn h<const K: i64>() -> i64 { K + O as i64 } } pub fn f<const K: u8>() -> u8 { K } pub type A<const X: u16> = N<X>; } pub fn main() { const T: u32 = 300; println!("{} {} {} {}", m::f::<{ T as _ }>(), m::N::<{ T as _ }>.g(), m::N::<{ T as _ }>::h::<{ -(T as i64) as _ }>(), m::A::<{ T as _ }>::h::<{ T as _ }>()); }
+}
+fn main() { m0::main(); m1::main(); m2::main(); m3::main(); m4::main(); m5::main(); m6::main(); m7::main(); m8::main(); m9::main(); m10::main(); m11::main(); m12::main(); m13::main(); m14::main(); m15::main(); m16::main(); m17::main(); m18::main(); m19::main(); m20::main(); m21::main(); m22::main(); m23::main(); m24::main(); m25::main(); m26::main(); m27::main(); m28::main(); m29::main(); m30::main(); m31::main(); m32::main(); m33::main(); m34::main(); m35::main(); m36::main(); m37::main(); m38::main(); m39::main(); m40::main(); m41::main(); m42::main(); m43::main(); m44::main(); m45::main(); m46::main(); m47::main(); m48::main(); m49::main(); m50::main(); m51::main(); m52::main(); m53::main(); m54::main(); m55::main(); m56::main(); m57::main(); }

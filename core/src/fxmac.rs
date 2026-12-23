@@ -85,6 +85,7 @@ impl<'g> Fx<'g> {
         let ns = std::mem::replace(&mut self.nostruct, false);
         self.p = s;
         if self.gone == q { self.gone = s; }
+        if self.elem1 == q { self.elem1 = s; }
         let r = f(self);
         // `;` behind an expression is an error only in this crate: `semicolon_in_expressions_from_macros`.
         if self.p != e && !(what == "expression" && self.far_semi(e)) { self.err(format!("the expansion of a macro has more than one {what}")); }

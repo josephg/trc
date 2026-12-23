@@ -1271,6 +1271,20 @@ impl G {
         self.appoff.publish(p as usize, r + 1);
         r
     }
+    /// log2 of the alignment of type `t`, if that is the same whatever its parameters are.
+    #[cold]
+    pub fn needs_lg(&self, t: Ty, depth: u32) -> Option<u32> {
+        if t & LOCAL != 0 || depth > 30 { return None; }
+        if mods(t) != 0 { return Some(self.pw.ilog2()); }
+        if !self.hasp(t) { return Some(self.layout(t).lg as u32); }
+        match self.tys[t as usize] {
+            Tk::Array(e, _) => self.needs_lg(e, depth + 1),
+            Tk::Tuple(a, n) => (a..a + n).try_fold(0, |l, i| Some(l.max(self.needs_lg(self.tylist[i as usize], depth + 1)?))),
+            Tk::App(a, ..) if a == self.lang[La::PHANTOM as usize] => Some(0),
+            Tk::App(a, ..) if self.adts[a as usize].repr & crate::attr::UNION == 0 && self.adts[a as usize].kind != 3 => { let r = self.adts[a as usize].repr; if r & (crate::attr::ALIGNED | crate::attr::PACKED) != 0 { return None; } self.all_fields(t).iter().try_fold(0, |l, x| Some(l.max(self.needs_lg(x.2, depth + 1)?))) }
+            _ => None,
+        }
+    }
     /// Is a value of an opaque type of this crate in one of type `t`?
     #[cold]
     pub fn has_opaque(&self, t: Ty, depth: u32) -> bool {
@@ -2203,7 +2217,8 @@ impl G {
                 let t = di(gb.target) as u32;
                 let (r, v) = own(if is_mod { t } else { TYOWN | t });
                 if r != 0 && if is_mod { self.is_visible(v, m) } else { dk(r) == d::VARIANT } { if found != 0 && found != r { return true; } found = r; }
-                else if is_mod && self.modules[t as usize].globs != 0 && !seen.contains(&t) { seen.push(t); }
+                // A name of its own hides what comes from globs there, seen or not.
+                else if is_mod && r == 0 && self.modules[t as usize].globs != 0 && !seen.contains(&t) { seen.push(t); }
             }
         }
         false
@@ -2246,7 +2261,8 @@ impl G {
                     let v = self.narrower(gv, if tm == NONE { self.adt(di(gb.target) as u32).unwrap().vis } else { v });
                     if found == 0 { (found, fvis) = (r, v); } else if found == r && self.is_visible(v, fvis) { fvis = v; }
                 }
-                else if tm != NONE {
+                // A name of its own hides what comes from globs there, seen or not.
+                else if tm != NONE && (r == 0 || dk(r) == d::IMPORT) {
                     if STRICT { open |= r != 0 && dk(r) == d::IMPORT || self.modules[tm as usize].open != 0; }
                     // Nothing arrives through a module without globs but its own names.
                     if self.modules[tm as usize].globs == 0 { continue; }

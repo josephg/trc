@@ -209,7 +209,15 @@ pub fn one(n: &str, l: &[String], short: bool, to: &dyn Fn(&str) -> Result<i64, 
         }
     }
     // `vfmadd213sd` and the like.
-    if let Some((k, x, t)) = ["vfmadd", "vfmsub", "vfnmadd", "vfnmsub"].iter().zip(0..).find_map(|(p, k)| { let r = n.strip_prefix(p)?; Some((k, r.get(..3)?, r.get(3..)?)) }) {
+    if let Some((k, x, t)) = ["vfmadd", "vfmsub", "vfnmadd", "vfnmsub"].iter().zip(0..).find_map(|(p, k)| { let r = n.strip_prefix(p)?; let (x, t) = r.split_at_checked(r.len().checked_sub(2)?)?; Some((k, x, t)) }) {
+        // AMD's with a register of its own for the result.
+        if let ([X(r, y), X(v, z), a, b], "", Some(t)) = (&o[..], x, ["ps", "pd", "ss", "sd"].iter().position(|y| *y == t)) {
+            let op = 0x3a68 + [0, 4, 16, 20][k as usize] + t as u32;
+            let fits = |m: &O| matches!(m, X(_, w) if w == y) || matches!(m, A(m) if m.z.is_none_or(|k| k == if t > 1 { t as u32 } else { *y }));
+            let (w, m, i) = match (a, b) { (X(i, _), m) => (true, m, i), (m, X(i, _)) => (false, m, i), _ => return Err(bad()) };
+            if y != z || t > 1 && *y != 4 || !fits(a) || !fits(b) { return Err(bad()); }
+            return vexed(0x66, op, w, *r, *v, m, *y, 1, to).map(|mut l| { l.push((i << 4) as u8); l });
+        }
         let (Some(x), Some(t)) = (["132", "213", "231"].iter().position(|y| *y == x), ["ps", "ss", "pd", "sd"].iter().position(|y| *y == t)) else { return Err(bad()) };
         let one = t & 1 != 0;
         return match &o[..] {

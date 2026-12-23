@@ -134,7 +134,9 @@ pub fn inner(g: &G, p: u32) -> (u32, u32) { let r = attrs1(g, p, 2, 0); if r.1 &
 /// If the attributes at `q` in a body cut out what is behind them, a statement, an arm, a field or an element: where that ends.
 #[cold]
 pub fn cut_out(g: &G, mut q: u32, mut end: u32) -> Option<u32> {
-    fn one(g: &G, a: u32, r: &mut bool) { if g.tok(a) == tok(k::IDENT, s::CFG_ATTR) { each_cfg_attr(g, a, |a, _| one(g, a, r)); } else if g.tok(a) == tok(k::IDENT, s::CFG) && g.tok(a + 1) & 63 == k::LP { *r |= !g.cfg(&mut (a + 2)); } }
+    fn one(g: &G, a: u32, r: &mut bool) { if g.tok(a) == tok(k::IDENT, s::CFG_ATTR) { each_cfg_attr(g, a, |a, _| one(g, a, r)); } else if g.tok(a) == tok(k::IDENT, s::CFG) && g.tok(a + 1) & 63 == k::LP && plain(g, a + 1) { *r |= !g.cfg(&mut (a + 2)); } }
+    // Not in a macro's rule or in the arguments of `quote!`.
+    fn plain(g: &G, a: u32) -> bool { (a..a + (g.tok(a) >> 6)).all(|q| matches!(g.tok(q) & 63, k::IDENT | k::KW | k::LP | k::RP | k::EQ | k::COMMA | k::STR | k::NTO | k::NTC)) }
     let (mut r, first) = (false, q);
     while g.tok(q) == k::HASH && g.tok(q + 1) & 63 == k::LB { one(g, q + 2, &mut r); q += (g.tok(q + 1) >> 6) + 2; }
     if !r { return None; }
@@ -336,7 +338,7 @@ impl<'g> Collect<'g> {
         let mut flags = self.attrs();
         let start = self.p;
         if start != first { self.g.attributed(start, NONE); if flags & OFF != 0 { self.p = self.g.skip_item(start); return; } }
-        if !self.force.is_empty() || self.x.is_some() && !self.g.mac.items.is_empty() { if self.must_wait(start) { self.p = self.g.skip_item(start); return self.hole(first, false); } }
+        if !self.force.is_empty() || self.x.is_some() && !self.g.mac.no_items() { if self.must_wait(start) { self.p = self.g.skip_item(start); return self.hole(first, false); } }
         if flags & PROC != 0 {
             if self.x.is_none() { self.p = self.g.skip_item(start); return self.hole(first, false); }
             match self.foreign(first, start, &mut |c, e| c.items(e)) { Foreign::Done => return, Foreign::Later => { self.p = self.g.skip_item(start); return self.hole(first, false); } Foreign::Rest(b) => flags |= b }
@@ -575,6 +577,7 @@ impl<'g> Collect<'g> {
         // Out of a macro.
         let (id, up, after) = (g.modules.extend(&[new]), self.m, self.p);
         let (s, e) = g.load_late(id, up, name, kid.path, at);
+        late_macros(g, s, e);
         let (p, r) = inner(g, s);
         if r & OFF != 0 { return; }
         if r & BARE != 0 { g.modules.at(id as usize).bare = true; }
@@ -604,7 +607,7 @@ impl<'g> Collect<'g> {
         let mut off = false;
         let known = (self.x.is_none() || !self.waits()) && { self.p += 1; if self.t() == k::HASH { let r; (self.p, r) = inner(self.g, self.p); off = r & OFF != 0; } !off && f(self, end) };
         // What the macros in it made may call others.
-        let known = known && !(self.x.is_some() && !self.g.mac.items.is_empty() && (nb..self.bodies.len()).any(|i| { let (b, e, _) = self.bodies[i]; self.unknown(b, e) }));
+        let known = known && !(self.x.is_some() && !self.g.mac.no_items() && (nb..self.bodies.len()).any(|i| { let (b, e, _) = self.bodies[i]; self.unknown(b, e) }));
         self.p = end + 1;
         if !known {
             self.o.names.truncate(l.0); self.o.fns.truncate(l.1); self.o.consts.truncate(l.2); self.o.atys.truncate(l.3); self.o.titems.truncate(l.4); self.o.assoc.truncate(l.5); self.o.exports.truncate(l.6); self.bodies.truncate(nb);
@@ -779,7 +782,7 @@ impl<'g> Collect<'g> {
     #[inline(never)]
     fn unknown(&mut self, mut q: u32, end: u32) -> bool {
         let g = self.g;
-        let (mut local, mut ahead, mut globs) = (vec![], vec![], false);
+        let (mut local, mut ahead, mut globs, mut libs) = (vec![], vec![], false, vec![]);
         let start = q;
         while q < end {
             if g.tok(q) == k::HASH { if let Some(e) = cut_out(g, q, end) { q = e; continue; } }
@@ -789,7 +792,9 @@ impl<'g> Collect<'g> {
                 let n = x.uses.len();
                 x.note_use(self.m, q + 1, 0);
                 let new = x.uses.split_off(n);
-                let (glob, last) = (new.iter().any(|x| x.1 == NONE), g.mac.last.load(Relaxed));
+                // What is in modules of other crates is known.
+                libs.extend(new.iter().filter(|x| x.1 == NONE && x.2 != 0 && di(x.2) < *g.root as usize).map(|x| di(x.2) as u32));
+                let (glob, last) = (new.iter().any(|x| x.1 == NONE && di(x.2) >= *g.root as usize), g.mac.last.load(Relaxed));
                 globs |= glob || last;
                 while q < end && g.tok(q) != k::SEMI { if g.tok(q) & 63 == k::IDENT { let s = g.tok(q) >> 6; if new.iter().any(|x| x.1 == s) || glob || last { local.push(s); } else { ahead.push(s); } } q += 1; }
                 local.extend(new.iter().map(|x| x.1));
@@ -807,7 +812,7 @@ impl<'g> Collect<'g> {
             let sym = g.tok(q) >> 6;
             let open = call_group(g, q);
             if sym == s::MACRO_RULES { local.push(g.tok(q + 2) >> 6); }
-            else if opens(g.tok(open)) && hot(g, q) && !(g.tok(q - 1) != k::PATH && local.contains(&sym)) {
+            else if opens(g.tok(open)) && hot(g, q) && !(g.tok(q - 1) != k::PATH && (local.contains(&sym) || libs.iter().any(|m| g.lookup_vis(*m, MACSYM | sym, 0, self.m).0 != 0))) {
                 let x = self.x.as_mut().unwrap();
                 (x.module, x.scope, x.until) = (self.m, Some(self.sc.head), self.order);
                 if g.tok(q - 1) != k::PATH && ahead.contains(&sym) || x.waits(call_start(g, q)) && !(globs && g.tok(q - 1) != k::PATH) && !(g.mac.last.load(Relaxed) && (q < args || g.mac.guess.get(sym as usize) == Some(&true))) { return true; }
@@ -1290,6 +1295,15 @@ pub fn is_final(g: &G, sig: u32) -> bool {
     while matches!(g.tok(q - 1) & 63, k::STR) || matches!(g.tok(q - 1), x if x == kw(s::EXTERN) || x == kw(s::UNSAFE)) { q -= 1; }
     g.tok(q - 1) == kw(s::FINAL)
 }
+/// In edition 2015 the root has an `extern crate std;`, or `core`, unless it is another's name there.
+#[cold]
+fn old_root(g: &G, root: u32) {
+    let sym = if g.feat(crate::mac::NOSTD) { s::CORE } else { s::STD };
+    let x = g.outside(root, sym);
+    if x == 0 || dk(x) != d::MOD || g.names.get(root, sym).ty != 0 { return; }
+    g.names.get_mut().reserve(1);
+    g.names.at(root, sym).define(0, x, root);
+}
 /// `#![no_std]`, on the real library: what is of alloc and std is out of reach unless something here names them, or a crate that this one uses has them.
 #[cold]
 fn no_std(g: &G) {
@@ -1390,6 +1404,7 @@ pub fn collect(g: &G, mut chunks: Vec<Chunk>, threads: usize) {
     let mut list = vec![];
     for (i, c) in chunks.into_iter().enumerate() { for p in c.pieces { let h = p.hole.is_some(); list.push((i, p)); if h { list.extend(filled.next().unwrap().into_iter().map(|p| (own, p))); } } }
     let mut late = enter(g, &list, &mods, threads);
+    if !crate::inside() && g.crates.last().unwrap().edition == "2015" { old_root(g, root); }
     if crate::inside() || g.feat(crate::mac::NOSTD) { crate::prelude_of(g, &g.crates.last().unwrap().edition); if !crate::inside() { no_std(g); } }
     crate::subt(" enter");
     // Imports, and what waits for macros by path, which in turn may make items and imports.
@@ -1486,9 +1501,25 @@ fn intrinsics(g: &G) {
 }
 /// May the call of the macro named at `q` make items, going by its name or its arguments?
 fn hot(g: &G, q: u32) -> bool { let o = call_group(g, q); named(g, q) || opens(g.tok(o)) && (o..o + (g.tok(o) >> 6)).any(|q| g.item_kw(q) || named(g, q)) }
-fn named(g: &G, q: u32) -> bool { let t = g.tok(q); t & 63 == k::MACID && g.mac.items.get((t >> 6) as usize) == Some(&true) }
+fn named(g: &G, q: u32) -> bool { let t = g.tok(q); t & 63 == k::MACID && g.mac.makes(t >> 6) }
 /// The bracket after the name of a macro at `q`, and that of a new one for `macro_rules`.
 pub fn call_group(g: &G, q: u32) -> u32 { q + 2 + (g.tok(q + 2) & 63 == k::IDENT) as u32 }
+/// Which macros of the file at `p..end`, that another one has asked for, make items?
+#[cold]
+fn late_macros(g: &G, p: u32, end: u32) {
+    let mut l: Vec<u32> = (p..end).filter(|q| g.tok(*q) == tok(k::MACID, s::MACRO_RULES) && g.tok(q + 2) & 63 == k::IDENT).collect();
+    loop {
+        let n = l.len();
+        l.retain(|q| {
+            let (sym, o) = (g.tok(q + 2) >> 6, call_group(g, *q));
+            if g.mac.makes(sym) { return false; }
+            let yes = opens(g.tok(o)) && (o..o + (g.tok(o) >> 6)).any(|q| g.item_kw(q) || named(g, q));
+            if yes { g.mac.more.lock().unwrap().push(sym); g.mac.grown.store(true, Relaxed); }
+            !yes
+        });
+        if l.len() == n { break; }
+    }
+}
 /// Calls in bodies of macros that make items: what is around them must wait until macros are known. That is rare, so the walk of a chunk does not
 /// look at calls; here the chunks with some are walked once more.
 fn in_bodies(g: &G, chunks: &mut [Chunk]) {
