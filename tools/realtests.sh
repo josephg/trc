@@ -13,6 +13,9 @@ export D=$(cd "$(dirname "$1")" && pwd)/$(basename "$1") T=$(mktemp -d) X=${FLAG
     # The methods of std are there for a program with `#![no_std]` if a library that it uses has std, also one that says `no_std` and `extern crate std`.
     { echo '#![no_std] extern crate std; pub fn f() {}'; } > "$T/l.rs"; echo '#![no_std] fn main() { l::f(); assert!(2.5f64.floor() == 2.0); }' > "$T/m.rs"
     "$D" $X --edition 2021 --crate-type lib --crate-name l "$T/l.rs" -o "$T/libl.rlib" && "$D" $X --edition 2021 "$T/m.rs" --extern l="$T/libl.rlib" -o "$T/m" && "$T/m" || { bad=1; echo "FAIL no_std: a library that uses std"; }
+    # Without messages for panics bodies of the library are read again.
+    echo 'fn main() { let r = std::panic::catch_unwind(|| [1, 2][std::hint::black_box(2)]); println!("{:?} {}", vec![1.5], r.is_err()); }' > "$T/q.rs"
+    for o in "" -O; do "$D" $X $o --no-panic-messages "$T/q.rs" -o "$T/q" 2> /dev/null && [ "$("$T/q" 2> /dev/null)" = "[1.5] true" ] || { bad=1; echo "FAIL --no-panic-messages $o"; }; done
     # The code of the library for wasm, with and without `-O`, at least once.
     ! command -v wasmtime > /dev/null || { echo 'fn main() { let v: Vec<String> = (0..3).map(|i| format!("{i}")).collect(); println!("{}", v.join(" ")); }' > "$T/w.rs"
     for o in "" -O; do "$D" $X $o --target wasm32-wasip1 "$T/w.rs" -o "$T/w" 2> /dev/null && [ "$(wasmtime "$T/w" 2>&1)" = "0 1 2" ] || { bad=1; echo "FAIL wasm $o"; }; done; }; }
