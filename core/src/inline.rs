@@ -134,7 +134,7 @@ impl Inl {
             if (0..4).any(|i| g.lang[La::RALLOC as usize + i] == f) || matches!(x.import, 5..=9) { return None; }
             // These look at who calls them, or are something else than what is written there.
             if x.intr == intr::CALLER || g.of_linker(x.intr) { return None; }
-            if f < NBF || x.body == 0 || x.cabi || x.vari || x.opaques != 0 && f >= g.base.fns /* see `callee1` */ || x.inl & NEVER != 0 && g.tok(x.body) >> 6 > 1 /* `cold_path` has nothing in it */ || self.volatile.contains(&x.name) { return None; }
+            if f < NBF || x.body == 0 || x.cabi || x.vari || x.opaques != 0 && !self.known(f) || x.inl & NEVER != 0 && g.tok(x.body) >> 6 > 1 /* `cold_path` has nothing in it */ || self.volatile.contains(&x.name) { return None; }
             if !x.derived() && g.tok(x.body) >> 6 > 8 * self.limit.max(HINTED) as u32 { return None; }
             let p = g.gbodies.raw_get(f);
             if (p as usize) < 3 { if let Some(k) = g.old_ir(crate::pre::FNIR, f) { g.gbodies.set(f as usize, k); return Some(unsafe { &*k }); } if f >= g.base.fns && f < *g.dfn0 { return None; } let fx = self.first.get_or_insert_with(|| crate::fx::Fx::new(g)); crate::dep_body(g, f, fx) } else { p }
@@ -142,6 +142,8 @@ impl Inl {
         // The text of a naked fn is all of its code.
         if p.is_null() || unsafe { &*p }.lib & crate::pre::NAKED != 0 { None } else { Some(unsafe { &*p }) }
     }
+    /// Is it known what is behind an `impl Trait` in `f`? For a library it is, and the code that is made for its image has to be that which a program would make.
+    fn known(&self, f: u32) -> bool { let g = self.g; f & CLOF == 0 && (g.old.making || f < g.base.fns && g.seen.load(Relaxed)) }
     /// What `f` makes; nothing if it cannot, which who asks for code of it will tell.
     fn with(&mut self, f: impl FnOnce(&'static G, &mut crate::fx::Fx<'static>) -> *const Kept) -> Option<&'static Kept> {
         let g = self.g;
@@ -183,8 +185,7 @@ impl Inl {
         let g = self.g;
         let Some(mut k) = (if f == FSPREAD { self.with(|_, fx| { fx.spread(g.tuple_of(t)); fx.b.keep(g) }) } else { self.first(f) }) else { return 2 };
         if k.insts.len() > 4 * self.limit(f) || k.stop != 0 || k.cabi || !k.hops.is_empty() { return 2; }
-        // What is behind an `impl Trait` is known once all bodies are done: those of a library are.
-        let done = f & CLOF == 0 && f < g.base.fns && g.seen.load(Relaxed); if k.late && !done { return 2; }
+        let done = self.known(f); if k.late && !done { return 2; }
         if self.path.len() > 300 { return 0; }
         let slot: &'static AtomicUsize = self.g.done.maps[(f ^ t.wrapping_mul(7)) as usize & 63].lock().unwrap().entry((f, t)).or_insert_with(|| Box::leak(Box::new(AtomicUsize::new(0))));
         loop { match slot.load(Acquire) {
