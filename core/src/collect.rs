@@ -276,6 +276,7 @@ impl<'g> Collect<'g> {
         // A union is a struct, the fields of which are all in the same place.
         let uni = t == UNI && g.tok(self.p + 1) & 63 == k::IDENT;
         if uni { t = kw(s::STRUCT); }
+        if t & 63 == k::IDENT && crate::cfg::default_item(g, self.p) { fail(self.p, if g.tok(self.p + 1) == kw(s::IMPL) { "unsupported: `default impl`" } else { "an item cannot be `default`" }); }
         if t & 63 != k::KW { if self.p == start && at_mac(g, self.p) { return self.mac(flags, true, &mut |c, e| c.items(e)); } fail(self.p, "expected item"); }
         if g.tok(start) == kw(s::PUB) && t == kw(s::IMPL) { fail(start, NOVIS); }
         if flags & DERIVED != 0 && t != kw(s::STRUCT) && t != kw(s::ENUM) { fail(start, NODERIVE); }
@@ -525,6 +526,9 @@ impl<'g> Collect<'g> {
             if flags & DERIVED != 0 { fail(self.p, NODERIVE); }
             if tr && self.t() == kw(s::PUB) { fail(self.p, NOVIS); }
             let vis = self.vis();
+            let dflt = self.t() & 63 == k::IDENT && crate::cfg::default_item(self.g, self.p);
+            // In an impl without a trait it says nothing.
+            if dflt { self.p += 1; }
             let konst = self.g.const_fn(self.p);
             if konst { if tr { fail(self.p, NOCONST); } if ctr { fail(self.p, "redundant `const` fn marker in const impl"); } self.p += 1; }
             let x = if self.eat(kw(s::FN)) { self.func(0) }
@@ -533,6 +537,7 @@ impl<'g> Collect<'g> {
                 else if !matches!(self.t(), x if x == kw(s::UNSAFE) || x == kw(s::EXTERN)) && at_mac(self.g, self.p) { if self.x.is_none() { return false; } self.mac(flags, false, &mut |c, e| { c.impl_items(e, tr, ctr); }); continue; }
                 else { self.qualified(0) };
             if konst { self.o.fns[di(x.1)].tr |= KONST; }
+            if dflt { self.g.needs(start, if dk(x.1) == d::FN { SPECIAL } else { SPECALL }); self.g.dflts.lock().unwrap().push(match dk(x.1) { d::FN => self.o.fns[di(x.1)].sig, d::CONST => self.o.consts[di(x.1)].tok, _ => di(x.1) as u32 }); }
             if flags & attr::SYMBOL != 0 && dk(x.1) == d::FN { self.symbol(first, start, x.1, false); }
             self.o.assoc.push((x.0, x.1, vis));
         }
@@ -552,7 +557,7 @@ impl<'g> Collect<'g> {
             }
             if self.g.const_fn(self.p) { fail(self.p, NOCONST); }
             if self.eat(kw(s::TYPE)) {
-                nm = self.ident(); let (gt, np) = self.skip_generics(); x = mkdef(d::ATYPE, self.o.atys.len() as u32); self.o.atys.push(AType { name: nm, tr: id, tok: self.p, b0: 0, nb: 0, hid: 0, gt, np, w0: 0, nw: 0, rlx: false });
+                nm = self.ident(); let (gt, np) = self.skip_generics(); x = mkdef(d::ATYPE, self.o.atys.len() as u32); self.o.atys.push(AType { name: nm, tr: id, tok: self.p, b0: 0, nb: 0, hid: 0, gt, np, w0: 0, nw: 0, rlx: false, sized: false });
                 if !matches!(self.t(), k::COLON | k::SEMI) && self.t() != kw(s::WHERE) { fail(self.p, "expected `:` or `;`"); }
                 self.skip_to_semi();
             }
@@ -568,7 +573,7 @@ impl<'g> Collect<'g> {
         loop {
             let t = self.g.tok(q);
             if matches!(t & 63, k::LC | k::SEMI | k::EOF) || t == kw(s::WHERE) { return; }
-            if t == kw(s::IMPL) { self.o.atys.push(AType { name: s::IMPL, tr: id, tok: q, b0: 0, nb: 0, hid: 0, gt: 0, np: 0, w0: 0, nw: 0, rlx: false }); }
+            if t == kw(s::IMPL) { self.o.atys.push(AType { name: s::IMPL, tr: id, tok: q, b0: 0, nb: 0, hid: 0, gt: 0, np: 0, w0: 0, nw: 0, rlx: false, sized: false }); }
             q += 1;
         }
     }
@@ -1235,7 +1240,7 @@ fn put(g: &G, p: &Piece, b: &Base, mods: &Mods) -> Vec<(u32, u32)> {
     for (i, x) in p.fns.iter().enumerate() {
         let c = x.tr & CDEF != 0;
         let (tr, self_ty, igt, _) = of(x.tr & !(CDEF | INNER | KONST | INTRF | UNSAFE | RUST));
-        g.fns.set(b.fns as usize + i, Func { name: x.name, module: md(x.module), self_ty, sig: x.sig, body: x.body, params: 0, nparams: 0, ret: 0, has_self: false, sized: false, cabi: c || tr == 0 && x.body == 0 && x.tr & RUST == 0, unsaf: x.tr & UNSAFE != 0, inner: x.tr & INNER != 0, konst: x.tr & KONST != 0, anon: false, opaques: 0, intr: if x.tr & INTRF != 0 { INTRINSICS.iter().position(|n| *n == g.name(x.name)).map_or(0, |i| i as u8 + 1) } else { 0 }, import: 0, igt, gt: x.gt, tr, b0: 0, nb: 0, nig: 0, np: 0, vis: 0 });
+        g.fns.set(b.fns as usize + i, Func { name: x.name, module: md(x.module), self_ty, sig: x.sig, body: x.body, params: 0, nparams: 0, ret: 0, has_self: false, sized: false, cabi: c || tr == 0 && x.body == 0 && x.tr & RUST == 0, vari: false, unsaf: x.tr & UNSAFE != 0, inner: x.tr & INNER != 0, konst: x.tr & KONST != 0, anon: false, opaques: 0, intr: if x.tr & INTRF != 0 { INTRINSICS.iter().position(|n| *n == g.name(x.name)).map_or(0, |i| i as u8 + 1) } else { 0 }, import: 0, igt, gt: x.gt, tr, b0: 0, nb: 0, nig: 0, np: 0, vis: 0 });
     }
     if p.fns.iter().any(|x| x.tr & (INTRF | CDEF) == INTRF && x.body == 0) { g.bare.lock().unwrap().extend((0..p.fns.len()).filter(|&i| p.fns[i].tr & (INTRF | CDEF) == INTRF && p.fns[i].body == 0).map(|i| b.fns + i as u32)); }
     if !p.exports.is_empty() { g.exports.lock().unwrap().extend(p.exports.iter().map(|x| (x.0 + if x.0 & attr::OWN != 0 { b.consts } else { b.fns }, x.1))); }

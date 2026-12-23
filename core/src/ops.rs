@@ -83,17 +83,26 @@ impl<'g> Fx<'g> {
     /// A comparison with a left operand that is not builtin; the cursor is after the operator.
     #[cold]
     #[inline(never)]
-    pub(super) fn over_cmp(&mut self, tk: u32, l: E) -> E {
+    /// `l` was read from `place`: again, if calls or stores have come since `t0`.
+    pub(super) fn reread(&mut self, place: E, l: E, t0: u32) -> E {
+        if !matches!(place.v(), Var(_) | L(..)) || self.last_side < t0 && self.last_call < t0 { return l; }
+        let l = self.rv(place);
+        if self.is_open_ptr(l.ty()) { self.unpack(l) } else { l }
+    }
+    pub(super) fn over_cmp(&mut self, tk: u32, l: E, late: bool) -> E {
         self.gated("this comparison");
         let o = (tk - k::EQEQ) as u8 + op::EQ;
         let lt = self.sh(l.ty());
         let tag = self.cmp_tag(o, lt);
-        let l = if tag || mods(lt) != 0 { self.rv(l) } else { match self.addr_of(l) { S(p) => E::new(lt, L(p, 0)), v => E::new(lt, v) } };
+        let place = l;
+        let mut l = if tag || mods(lt) != 0 { self.rv(l) } else { match self.addr_of(l) { S(p) => E::new(lt, L(p, 0)), v => E::new(lt, v) } };
         let t0 = self.pos();
         // What is on the right need not be the same type.
         let own = tag || mods(lt) != 0 || lt < t::NPRIM || self.adt_of(lt).is_none() || { let a = self.tuple(&[lt, lt]); let tr = self.lang(if o <= op::NE { La::EQ } else { La::PARTIAL_ORD }); self.fuel = FUEL; self.may(tr, a, 1) };
         let r = self.binary(4, if own { lt } else { NONE }, ND);
         let r = if own && self.sh(r.ty()) == t::NEVER { self.coerce(r, lt) } else { r };
+        // Only of raw pointers does `==` alone take the values; all others are borrowed.
+        if tag || mods(lt) != 0 && (late || self.der(lt).0 <= MUTREF) { l = self.reread(place, l, t0); }
         if tag && self.unify(lt, r.ty()) { let b = self.s(r); let a = self.s(l); self.hz(a, t0); return E::new(t::BOOL, S(self.bin(o, lt, a, b))); }
         self.hzv(l.v(), t0);
         self.cmp_places(o, l, r)
@@ -372,10 +381,13 @@ impl<'g> Fx<'g> {
         self.br(true, c, ok);
         let div = self.div;
         // The other variant.
-        let rt = if self.is_var(self.ret) { let n = self.fresh(a.np); let l: Vec<Ty> = (n..n + a.np).map(|i| self.ltl[i as usize]).collect(); let t = self.apply(tk, a.ty, &l); let r = self.ret; self.unify(r, t); t } else { self.sh(self.ret) };
-        if self.adt_of(rt) != ai { fail(tk, "the `?` operator can only be used in a function that returns the same kind of type"); }
+        // Within a `try` block.
+        let to = self.cx.iter().rposition(|c| c.label >= TRYBIKE);
+        let whole = to.map_or(self.ret, |i| self.cx[i].hint);
+        let rt = if self.is_var(whole) { let n = self.fresh(a.np); let l: Vec<Ty> = (n..n + a.np).map(|i| self.ltl[i as usize]).collect(); let t = self.apply(tk, a.ty, &l); self.unify(whole, t); t } else { self.sh(whole) };
+        if self.adt_of(rt) != ai { fail(tk, "the `?` operator can only be used in a function or `try` block that returns the same kind of type"); }
         let bad = self.g.variants[(a.variants + 1 - good) as usize];
-        let dst = if self.dr || self.incl { ND } else { self.rdst };
+        let dst = if self.dr || self.incl || to.is_some() { ND } else { self.rdst };
         let (d, v) = self.aggdst(rt, dst);
         let mut pay = None;
         if !opt {
@@ -383,7 +395,7 @@ impl<'g> Fx<'g> {
             let (ft, _, _) = self.fplace(rt, d.p, d.off, bad.fields);
             let (et, ft) = (self.sh(et), self.sh(ft));
             let mut e = E::new(et, L(ep, eo));
-            if self.same(et, ft) == 2 { self.unify(et, ft); } else {
+            if self.same(et, ft) == 2 { self.unify(et, ft); } else if to.is_some_and(|i| self.cx[i].label == TRY) { e = self.coerce(e, ft); } else {
                 let base = self.args.len();
                 self.push_val(e);
                 e = self.call_tr(self.lang(La::CFROM), 0, &[ft, et], base, ND, NONE);
@@ -393,7 +405,7 @@ impl<'g> Fx<'g> {
         if let Some(e) = pay { let (_, dp, doff) = self.fplace(rt, d.p, d.off, bad.fields); self.put(Dst { p: dp, off: doff }, e); }
         let vi = a.variants + 1 - good;
         self.tag(mkdef(d::VARIANT, vi), d, rt);
-        self.ret_(E::new(rt, v));
+        if let Some(i) = to { self.break_with(i, E::new(rt, v)); } else { self.ret_(E::new(rt, v)); }
         self.div = div;
         self.dead = true;
         self.bind(ok);

@@ -166,11 +166,11 @@ fn derives(g: &'static G) {
             if x.nf != 0 {
                 let r = ty | REF << 24;
                 let (ps, ret) = match lang { La::DEFAULT => (vec![], ty), La::HASH => (vec![r, (t::PARAM0 + a.np) | MUTREF << 24], t::UNIT), _ => (vec![r, r], if lang == La::EQ { t::BOOL } else { let o = g.adts[g.lang[La::ORDERING as usize] as usize].ty; if lang == La::ORD { o } else { g.intern_app(g.lang[La::OPTION as usize], &[o]) } }) };
-                let f = Func { name: g.fns[x.f0 as usize].name, module: a.module, self_ty: ty, sig: a.tok, body: a.tok, params: g.tylist.extend(&ps), nparams: ps.len() as u32, ret, import: 1, igt: a.gt, gt: 0, tr: IMPLF | id, b0, nb: b.len() as u16, nig: a.np as u16, np: (a.np + hash as u32) as u16, has_self: !ps.is_empty(), sized: false, cabi: false, unsaf: false, inner: false, konst: dconst, anon: false, opaques: 0, intr: 0, vis: 0 };
+                let f = Func { name: g.fns[x.f0 as usize].name, module: a.module, self_ty: ty, sig: a.tok, body: a.tok, params: g.tylist.extend(&ps), nparams: ps.len() as u32, ret, import: 1, igt: a.gt, gt: 0, tr: IMPLF | id, b0, nb: b.len() as u16, nig: a.np as u16, np: (a.np + hash as u32) as u16, has_self: !ps.is_empty(), sized: false, cabi: false, vari: false, unsaf: false, inner: false, konst: dconst, anon: false, opaques: 0, intr: 0, vis: 0 };
                 items[0] = mkdef(d::FN, g.fns.push(f));
             }
             let head = HEAD | g.head(ty);
-            g.timpls.push(TImpl { tr, args, np: a.np, b0, nb: nb as u32, items: g.iitems.extend(&items), next: 0, tok: a.tok, neg: false, konst: dconst, rlx: (0..a.np.min(64)).filter(|j| fx::relaxed(g, i as u32, *j)).map(|j| 1 << j).sum() });
+            g.timpls.push(TImpl { tr, args, np: a.np, b0, nb: nb as u32, items: g.iitems.extend(&items), next: 0, tok: a.tok, neg: false, konst: dconst, rlx: (0..a.np.min(64)).filter(|j| fx::relaxed(g, i as u32, *j)).map(|j| 1 << j).sum(), dfl: false, par: 0 });
             let n = g.names.get(TROWN | tr, head).val;
             g.timpls.at(id as usize).next = n;
             g.names.set(TROWN | tr, head, 1, id + 1);
@@ -222,7 +222,7 @@ fn derived_fields(g: &'static G, fx: &mut fx::Fx, from: usize) {
         let a = g.adt(ty).unwrap();
         if a.kind == 3 && im.tr == g.lang[La::DEFAULT as usize] { continue; }
         let l = if let Tk::App(_, s, n) = g.tys[ty as usize] { g.tylist.slice(s as usize, n as usize) } else { &[] };
-        fx.enter_wf(im.b0, im.nb, None);
+        fx.enter_wf(im.b0, im.nb, None, im.tok);
         for f in g.fields.slice(a.f0 as usize, a.nf as usize) { let t = fx.nz(g.subst(f.ty, l)); if im.tr == g.lang[La::DEBUG as usize] && !shows(g, t) { continue; } fx.demand(im.tr, if np == 1 { t } else { g.intern_tuple(&[t, t]) }, a.tok - 1); if a.repr & attr::PACKED != 0 && im.tr != g.lang[La::DEFAULT as usize] { fx.demand(COPY, t, a.tok - 1); } }
     }
 }
@@ -366,9 +366,9 @@ fn builtin(g: &G) {
     for (name, up) in [(lex::s::FNMUT, FNONCE), (lex::s::TFN, FNMUT)] { g.traits.push(Trait { name, np: 2, b0: g.bounds.push(Bound { tr: up, args: fa }), ..own }); }
     // `trait Drop { fn drop(&mut self); }`
     g.traits.push(Trait { name: lex::s::TDROP, f0: FDROP, nf: 1, ns: 0, nb: 0, ..own });
-    let x = mkdef(d::ATYPE, g.atys.push(AType { name: lex::s::OUTPUT, tr: FNONCE, tok: 0, b0: 0, nb: 0, hid: 0, gt: 0, np: 0, w0: 0, nw: 0, rlx: false }));
+    let x = mkdef(d::ATYPE, g.atys.push(AType { name: lex::s::OUTPUT, tr: FNONCE, tok: 0, b0: 0, nb: 0, hid: 0, gt: 0, np: 0, w0: 0, nw: 0, rlx: false, sized: false }));
     g.names.set(TROWN | FNONCE, lex::s::OUTPUT, 0, x);
-    let x = mkdef(d::FN, g.fns.push(Func { name: lex::s::FCLONE, module: 0, self_ty: t::PARAM0, sig: 0, body: 0, params: g.tylist.push(t::PARAM0 | REF << 24), nparams: 1, ret: t::PARAM0, import: 0, igt: 0, gt: 0, tr: CLONE + 1, b0: 0, nb: 0, nig: 1, np: 1, has_self: true, sized: true, cabi: false, unsaf: false, inner: false, konst: false, anon: false, opaques: 0, intr: 0, vis: 0 }));
+    let x = mkdef(d::FN, g.fns.push(Func { name: lex::s::FCLONE, module: 0, self_ty: t::PARAM0, sig: 0, body: 0, params: g.tylist.push(t::PARAM0 | REF << 24), nparams: 1, ret: t::PARAM0, import: 0, igt: 0, gt: 0, tr: CLONE + 1, b0: 0, nb: 0, nig: 1, np: 1, has_self: true, sized: true, cabi: false, vari: false, unsaf: false, inner: false, konst: false, anon: false, opaques: 0, intr: 0, vis: 0 }));
     g.names.set(TROWN | CLONE, lex::s::FCLONE, 1, x);
     for _ in FCALL..FDROP { g.fns.push(Func { name: 0, tr: FN + 1, nparams: 0, np: 1, sized: false, ..g.fns[FCLONE as usize] }); }
     g.fns.push(Func { name: lex::s::FDROP, tr: DROP + 1, params: g.tylist.push(t::PARAM0 | MUTREF << 24), ret: t::UNIT, ..g.fns[FCLONE as usize] });
@@ -413,9 +413,9 @@ fn compile<C: Gen>(Job { o, base, externs, given }: Job) -> i32 {
     let (pw, pk) = (1u32 << target.lg, 8 | target.lg);
     let g = G {
         target, pw, pk, src, toks, syms: Phase::new(lex::Syms::new(len, nsym)), path: input.to_string(), files: load::Files::new(at, len), vispaths: Default::default(), lifes: Default::default(), lifeq: Default::default(), exports: Default::default(), bare: Default::default(), owned: Default::default(), ctors: Default::default(),
-        tys: VArr::new(LOCAL as usize), lay: VArr::new(LOCAL as usize), tylist: VArr::new(cap * 2), tymap: Default::default(), gp: VArr::new(LOCAL as usize), appoff: VArr::new(LOCAL as usize), offs: VArr::new(1 << 26), shapes: VArr::new(1 << 24), dynuse: Default::default(), dynb: VArr::new(LOCAL as usize), shapemap: Default::default(), vtabs: Default::default(), lxi: VArr::new(LOCAL as usize), lxs: VArr::new(LOCAL as usize), insts: VArr::new(1 << 26), instmap: Default::default(), gbodies: VArr::new(cap), wclos: Default::default(), wbodies: Default::default(), arena: if threads > 1 { VArr::new(1 << 31) } else { VArr::large(1 << 31) }, clos: VArr::new(cap), leaks: Default::default(), wheres: Default::default(), lates: Mutex::new(vec![]), fnobjs: Default::default(),
+        tys: VArr::new(LOCAL as usize), lay: VArr::new(LOCAL as usize), tylist: VArr::new(cap * 2), tymap: Default::default(), gp: VArr::new(LOCAL as usize), appoff: VArr::new(LOCAL as usize), offs: VArr::new(1 << 26), shapes: VArr::new(1 << 24), dynuse: Default::default(), dynb: VArr::new(LOCAL as usize), shapemap: Default::default(), vtabs: Default::default(), lxi: VArr::new(LOCAL as usize), lxs: VArr::new(LOCAL as usize), insts: VArr::new(1 << 26), instmap: Default::default(), gbodies: VArr::new(cap), wclos: Default::default(), wbodies: Default::default(), arena: if threads > 1 { VArr::new(1 << 31) } else { VArr::large(1 << 31) }, clos: VArr::new(cap), leaks: Default::default(), wheres: Default::default(), binders: Default::default(), lates: Mutex::new(vec![]), fnobjs: Default::default(),
         modules: VArr::new(cap), globs: VArr::new(cap), fields: VArr::new(cap), adts: VArr::new(cap), variants: VArr::new(cap), fns: VArr::new(cap), consts: VArr::new(cap), aliases: VArr::new(cap),
-        imports: VArr::new(cap), steps: VArr::new(cap), impls: VArr::new(cap), assoc: VArr::new(cap), names: Phase::new(Names::new()), patsym: VArr::new(cap), odds: Default::default(), cands: VArr::new(cap), traits: VArr::new(cap), bounds: VArr::new(cap * 4), timpls: VArr::new(cap), iitems: VArr::new(cap * 4), tsym: VArr::new(cap), titems: VArr::new(cap), atys: VArr::new(cap), ready: Phase::new(0), core: Default::default(), prel: Phase::new(0), intrm: Phase::new(NONE), lang: Phase::new([0; LANGS.len()]), dfn0: Phase::new(u32::MAX), adtb: Phase::new(false), wfs: false.into(), kinsts: VArr::new(1 << 24), kmap: Default::default(), declared: Default::default(), cells: Default::default(), klock: Default::default(), halt: false.into(), cbodies: Default::default(), kbodies: VArr::new(cap), sels: VArr::new(1 << 26), selmap: Default::default(), dr: Phase::new(false), packed: Default::default(), unions: Default::default(), hc: Phase::new(false), nds: VArr::new(LOCAL as usize), dtarget: VArr::new(LOCAL as usize), objs: VArr::new(1 << 24), objlock: Default::default(), strs: Default::default(), main: Phase::new(u32::MAX), nstr0: Phase::new(0), nstr1: Phase::new(0), tails: VArr::new(LOCAL as usize),
+        imports: VArr::new(cap), steps: VArr::new(cap), impls: VArr::new(cap), assoc: VArr::new(cap), names: Phase::new(Names::new()), patsym: VArr::new(cap), odds: Default::default(), cands: VArr::new(cap), traits: VArr::new(cap), bounds: VArr::new(cap * 4), timpls: VArr::new(cap), iitems: VArr::new(cap * 4), tsym: VArr::new(cap), titems: VArr::new(cap), atys: VArr::new(cap), ready: Phase::new(0), core: Default::default(), prel: Phase::new(0), intrm: Phase::new(NONE), lang: Phase::new([0; LANGS.len()]), dfn0: Phase::new(u32::MAX), adtb: Phase::new(false), wfs: false.into(), kinsts: VArr::new(1 << 24), kmap: Default::default(), declared: Default::default(), cells: Default::default(), klock: Default::default(), halt: false.into(), cbodies: Default::default(), kbodies: VArr::new(cap), sels: VArr::new(1 << 26), selmap: Default::default(), dr: Phase::new(false), packed: Default::default(), unions: Default::default(), dflts: Default::default(), hc: Phase::new(false), nds: VArr::new(LOCAL as usize), dtarget: VArr::new(LOCAL as usize), objs: VArr::new(1 << 24), objlock: Default::default(), strs: Default::default(), main: Phase::new(u32::MAX), nstr0: Phase::new(0), nstr1: Phase::new(0), tails: VArr::new(LOCAL as usize),
         nsym: Phase::new(0), side: Phase::new(std::ptr::null_mut()), mac: Box::new(mac::Shared::new(X0 as usize + mac::PRELUDE.len() + 128, cap)),
         cfg: Default::default(), root: Phase::new(0), base: Default::default(), direct: Phase::new(0), crates: Phase::new(vec![]), has_externs: Phase::new(false), given,
     };
@@ -425,7 +425,7 @@ fn compile<C: Gen>(Job { o, base, externs, given }: Job) -> i32 {
         match &base { None => builtin(g), Some(b) => b.load(g).unwrap_or_else(|e| fail(0, format!("cannot read `{}`: {e}", b.path))) }
         let n = |l: usize| l as u32;
         *g.base.get_mut() = image::Base { fns: n(g.fns.len()), consts: n(g.consts.len()), adts: n(g.adts.len()), aliases: n(g.aliases.len()), traits: n(g.traits.len()), timpls: n(g.timpls.len()), tys: n(g.tys.len()), atys: n(g.atys.len()), macs: n(g.mac.list.len()), objs: 1, cuts: n(g.files.cuts.len()), tok: at.toks as u32, xtok: g.mac.xnext.0.load(Relaxed) as u32, dr: *g.dr };
-        g.objs.push(Box::into_raw(Box::new(Obj { bytes: vec![], relocs: vec![], align: 1, cst: false, own: NONE, var: false })));
+        g.objs.push(Box::into_raw(Box::new(Obj { unset: vec![], bytes: vec![], relocs: vec![], align: 1, cst: false, own: NONE, var: false })));
         let root = g.modules.push(Module::default());
         *g.root.get_mut() = root;
         // Our core is the first crate of all.
@@ -793,15 +793,26 @@ fn trait_impl(g: &'static G, fx: &mut fx::Fx, im: &Impl) {
         *slot = x;
     }
     let nc = if im.neg { items.fill(0); 0 } else { t.nc };
-    if !im.neg {
+    // Of a crate with specialization `inherit` asks what is missing.
+    let spec = g.feat(mac::SPECIAL);
+    // Not what is `where Self: Sized`, perhaps: see `Fx::check_impl`.
+    let may = |mut q: u32| { while !matches!(g.tok(q) & 63, lex::k::SEMI | lex::k::LC | lex::k::EOF) { if g.tok(q) == lex::tok(lex::k::IDENT, s::SIZED) { return true; } q += 1; } false };
+    if !im.neg && !spec {
     for i in 0..nc { let c = &g.consts[(t.c0 + i) as usize]; if items[(t.nf + i) as usize] == 0 && !has_init(g, c.tok) { fail(im.ty_tok, format!("not all trait items implemented, missing: `{}`", g.name(c.name))); } }
-    for i in 0..t.nt { if items[(t.nf + t.nc + i) as usize] == 0 && g.atys[(t.t0 + i) as usize].name != s::IMPL { fail(im.ty_tok, format!("not all trait items implemented, missing: `{}`", g.name(g.atys[(t.t0 + i) as usize].name))); } }
-    for i in 0..t.nf { let f = &g.fns[(t.f0 + i) as usize]; if f.body == 0 && items[i as usize] == 0 { fail(im.ty_tok, format!("not all trait items implemented, missing: `{}`", g.name(f.name))); } }
+    for i in 0..t.nt { if items[(t.nf + t.nc + i) as usize] == 0 && g.atys[(t.t0 + i) as usize].name != s::IMPL && !may(g.atys[(t.t0 + i) as usize].tok) { fail(im.ty_tok, format!("not all trait items implemented, missing: `{}`", g.name(g.atys[(t.t0 + i) as usize].name))); } }
+    for i in 0..t.nf { let f = &g.fns[(t.f0 + i) as usize]; if f.body == 0 && items[i as usize] == 0 && !may(f.sig) { fail(im.ty_tok, format!("not all trait items implemented, missing: `{}`", g.name(f.name))); } }
+    }
+    let mut dfl = false;
+    let l0 = if im.neg { vec![] } else { g.dflts.lock().unwrap().clone() };
+    if !l0.is_empty() {
+        let marks: Vec<Def> = items.iter().map(|&x| (x != 0 && l0.contains(&match dk(x) { d::FN => g.fns[di(x)].sig, d::CONST => g.consts[di(x)].tok, _ => di(x) as u32 })) as Def).collect();
+        dfl = marks.contains(&1);
+        if dfl { items.extend(&marks); }
     }
     // Associated types keep their token until `impl_types`.
-    for x in &mut items[(t.nf + t.nc) as usize..] { *x = 0; }
+    for x in &mut items[(t.nf + t.nc) as usize..(t.nf + t.nc + t.nt) as usize] { *x = 0; }
     let head = HEAD | g.head(g.trargs(tr, &args)[0]);
-    g.timpls.set(id as usize, TImpl { tr, args, np, b0, nb: l.len() as u32, items: g.iitems.extend(&items), next: head, tok: im.ty_tok, neg: im.neg, konst: im.konst || g.in_core(im.module), rlx: fx.rlx });
+    g.timpls.set(id as usize, TImpl { tr, args, np, b0, nb: l.len() as u32, items: g.iitems.extend(&items), next: head, tok: im.ty_tok, neg: im.neg, konst: im.konst || g.in_core(im.module), rlx: fx.rlx, dfl, par: 0 });
 }
 /// Is trait impl `im` for an associated type? What that is has to be known before anything can find the impl.
 fn for_proj(g: &G, im: &Impl) -> bool { let x = &g.timpls[im.id as usize]; let t = g.trargs(x.tr, &x.args)[0]; mods(t) == 0 && matches!(g.tys[t as usize], Tk::Proj(..)) }
@@ -848,7 +859,7 @@ fn same_bounds(g: &'static G, fx: &mut fx::Fx, a: &Adt, im: &TImpl) {
     // From the parameters of the impl to those of the type.
     let mut to = vec![0; im.np as usize];
     if let Tk::App(_, s, n) = g.tys[im.args as usize] { for (i, t) in g.tylist.slice(s as usize, n as usize).iter().enumerate() { to[(t - t::PARAM0) as usize] = t::PARAM0 + i as u32; } }
-    fx.enter_wf(a.b0, a.nb, None);
+    fx.enter_wf(a.b0, a.nb, None, a.tok - 1);
     for b in g.bounds.slice(im.b0 as usize, im.nb as usize) { let t = g.subst(b.args, &to); let t = fx.nz(t); fx.demand(b.tr, t, im.tok); }
 }
 /// Notes in the definition of `ty` that impl `id` is its `Drop`. That must be for all types of the kind.
@@ -875,13 +886,13 @@ fn copies(g: &'static G, fx: &mut fx::Fx) {
     for i in g.base.adts as usize..g.adts.len() {
         let a = &g.adts[i];
         if a.derive & 3 == 1 << CLONE && a.repr & attr::PACKED != 0 {
-            fx.enter_wf(a.b0, a.nb, None);
+            fx.enter_wf(a.b0, a.nb, None, a.tok - 1);
             fx.assume_all(&(0..a.np).map(|i| Bound { tr: COPY, args: t::PARAM0 + i }).collect::<Vec<_>>());
             for f in g.fields.slice(a.f0 as usize, a.nf as usize) { let t = fx.nz(f.ty); fx.demand(COPY, t, a.tok - 1); }
         }
         if a.derive & 3 != 1 << COPY { continue; }
         let l: Vec<Ty> = (0..a.np).map(|i| t::PARAM0 + i).collect();
-        fx.enter_wf(a.b0, a.nb, None);
+        fx.enter_wf(a.b0, a.nb, None, a.tok - 1);
         fx.assume_all(&l.iter().map(|t| Bound { tr: COPY, args: *t }).collect::<Vec<_>>());
         fx.demand(CLONE, if a.np == 0 { a.ty } else { g.intern_app(i as u32, &l) }, a.tok - 1);
     }
@@ -891,7 +902,7 @@ fn copies(g: &'static G, fx: &mut fx::Fx) {
         let a = g.adt(im.args).unwrap();
         if a.drop != 0 { fail(im.tok, "the trait `Copy` cannot be implemented for a type with a destructor"); }
         let l = if let Tk::App(_, s, n) = g.tys[im.args as usize] { g.tylist.slice(s as usize, n as usize) } else { &[] };
-        fx.enter_wf(im.b0, im.nb, None);
+        fx.enter_wf(im.b0, im.nb, None, im.tok);
         for f in g.fields.slice(a.f0 as usize, a.nf as usize) { let t = fx.nz(g.subst(f.ty, l)); if fx.builtin(COPY, t) != 2 { fail(im.tok, format!("the trait `Copy` cannot be implemented for this type: a field is `{}`, which is not `Copy`", g.tyname(t))); } }
     }
 }
@@ -911,7 +922,7 @@ fn unions(g: &'static G, fx: &mut fx::Fx) {
         let a = &g.adts[i];
         if a.repr & attr::UNION == 0 { continue; }
         if a.nf == 0 { fail(a.tok - 1, "unions cannot have zero fields"); }
-        fx.enter_wf(a.b0, a.nb, None);
+        fx.enter_wf(a.b0, a.nb, None, a.tok - 1);
         for f in g.fields.slice(a.f0 as usize, a.nf as usize) { let t = fx.nz(f.ty); if !fits(g, fx, t) { fail(a.tok, format!("the field `{}` of a union must implement `Copy` or be wrapped in `ManuallyDrop<...>`", g.name(f.name))); } }
         // What `derive(Clone)` makes for a union is a copy.
         if a.derive & 3 == 1 << CLONE {
@@ -923,21 +934,22 @@ fn unions(g: &'static G, fx: &mut fx::Fx) {
 }
 /// Where `Copy` or `Clone` is derived, all fields must have it if the parameters do.
 fn copy_fields(g: &'static G, fx: &mut fx::Fx) {
-    let easy = |t: Ty| if mods(t) != 0 { g.deref(t).0 != MUTREF } else { t < t::NPRIM };
-    for i in g.base.adts as usize..g.adts.len() {
-        let a = &g.adts[i];
-        if a.derive & 3 == 0 { continue; }
+    // Most fields, without `Fx`: they derive what is asked for themselves.
+    let easy = |t: Ty, d: u8| if mods(t) != 0 { g.deref(t).0 != MUTREF } else { t < t::NPRIM || matches!(g.tys[t as usize], Tk::Struct(a) | Tk::Enum(a) if g.adts[a as usize].derive & (d | 3 << HAND) == d) };
+    for a in g.adts.slice(g.base.adts as usize, g.adts.len() - g.base.adts as usize) {
+        let d = a.derive & 3;
+        if d == 0 { continue; }
         let fs = g.fields.slice(a.f0 as usize, a.nf as usize);
-        if fs.iter().all(|f| easy(f.ty)) { continue; }
+        if fs.iter().all(|f| easy(f.ty, d)) { continue; }
         for tr in [CLONE, COPY] {
             // What a union does is said in `unions`.
             if a.derive >> tr & 1 == 0 || tr == CLONE && a.repr & attr::UNION != 0 { continue; }
-            fx.enter_wf(a.b0, a.nb, None);
+            fx.enter_wf(a.b0, a.nb, None, a.tok - 1);
             // As in `derived_bounds`.
             let mut l: Vec<_> = (0..a.np).map(|i| Bound { tr, args: t::PARAM0 + i }).collect();
             if a.np != 0 { for f in fs { projs(g, f.ty, &mut |t| l.push(Bound { tr, args: t })); } }
             fx.assume_all(&l);
-            for f in fs { if easy(f.ty) { continue; } let t = fx.nz(f.ty); if fx.builtin(tr, t) != 2 { fail(a.tok, if tr == CLONE { format!("the trait bound `{}: Clone` is not satisfied", g.tyname(t)) } else { format!("the trait `Copy` cannot be implemented for this type: a field is `{}`, which is not `Copy`", g.tyname(t)) }); } }
+            for f in fs { if easy(f.ty, d) { continue; } let t = fx.nz(f.ty); if fx.builtin(tr, t) != 2 { fail(a.tok, if tr == CLONE { format!("the trait bound `{}: Clone` is not satisfied", g.tyname(t)) } else { format!("the trait `Copy` cannot be implemented for this type: a field is `{}`, which is not `Copy`", g.tyname(t)) }); } }
         }
     }
 }
@@ -1032,7 +1044,8 @@ fn impl_types(g: &'static G, fx: &mut fx::Fx, im: &Impl, id: usize) {
         let ty = fx.ty_unsized();
         g.check_area(ti.tr, ti.args, ty, fx.p - 1);
         if ty & LOCAL == 0 && g.no_size(ty) && !g.atys[it as usize].rlx { fail(fx.p - 1, format!("the size of `{}` is not known, as an associated type must be", g.tyname(ty))); }
-        if g.tok(fx.p) != lex::k::SEMI && plain { fail(fx.p, "expected `;`"); }
+        if plain && g.tok(fx.p) == lex::kw(lex::s::WHERE) { fx.p = di(x) as u32; fx.gat_value(im, id as u32, it); fx.ty_unsized(); }
+        else if g.tok(fx.p) != lex::k::SEMI && plain { fail(fx.p, "expected `;`"); }
         if g.atys[it as usize].np != 0 { fx.generics(im.gt, 0, false); }
         g.iitems.set((ti.items + g.iitem(g.names.get(TROWN | ti.tr, n).ty, ti.tr)) as usize, ty + 1);
     }
@@ -1052,6 +1065,8 @@ fn self_by_value(g: &G) {
 /// Rejects impls of one trait that could apply to the same type.
 fn overlaps(g: &'static G, fx: &mut fx::Fx) {
     let head = |x: &TImpl| g.head(g.trargs(x.tr, &x.args)[0]);
+    let spec = g.feat(mac::SPECIAL);
+    let mut specs = vec![];
     for i in g.base.timpls as usize..g.timpls.len() {
         let a = g.timpls[i];
         if a.neg {
@@ -1063,22 +1078,36 @@ fn overlaps(g: &'static G, fx: &mut fx::Fx) {
             }
             if let (0, Tk::Struct(d) | Tk::Enum(d) | Tk::App(d, ..)) = (mods(a.args), g.tys[(a.args & BASE) as usize]) { same_bounds(g, fx, &g.adts[d as usize], &a); }
         }
-        let mut test = |j: usize| { let b = g.timpls[j]; if fx.conflict(&a, &b) { let l = i.max(j); fail(g.timpls[l].tok, format!("conflicting implementations of trait `{}` for type `{}`", g.name(g.traits[a.tr as usize].name), g.tyname(g.trargs(a.tr, &g.timpls[l].args)[0]))); } };
+        let mut test = |j: usize| { let b = g.timpls[j]; if fx.conflict(&a, &b) {
+            if spec && a.neg == b.neg { let (x, y) = (fx.specializes(&a, &b), fx.specializes(&b, &a)); if x != y { specs.push(if x { (i, j) } else { (j, i) }); return; } }
+            let l = i.max(j); fail(g.timpls[l].tok, format!("conflicting implementations of trait `{}` for type `{}`", g.name(g.traits[a.tr as usize].name), g.tyname(g.trargs(a.tr, &g.timpls[l].args)[0]))); } };
         if head(&a) == ANY { for j in 0..g.timpls.len() { let b = &g.timpls[j]; if b.tr == a.tr && j != i && (j < i || head(b) != ANY) { test(j); } } }
         else { let mut c = a.next; while c != 0 { test(c as usize - 1); c = g.timpls[c as usize - 1].next; }
             // Those for all types in this crate test this one; those of other crates do not.
             let mut c = if g.base.timpls == 0 { 0 } else { g.names.get(TROWN | a.tr, HEAD | ANY).val };
             while c != 0 { if c <= g.base.timpls { test(c as usize - 1); } c = g.timpls[c as usize - 1].next; } }
     }
+    if spec { inherit(g, &specs); }
 }
-/// Checks that the bounds of items meet those of the traits they name.
-fn wf_bounds(g: &'static G, fx: &mut fx::Fx) {
-    let asks = |l: &[Bound]| l.iter().any(|b| b.tr & BIND == 0 && { let t = &g.traits[b.tr as usize]; t.nb != t.ns });
-    let of = |b0: u32, nb: u32| g.bounds.slice(b0 as usize, nb as usize);
-    for f in g.base.fns as usize..g.fns.len() { let f = g.fns[f]; let l = of(f.b0, f.nb as u32); if asks(l) { fx.enter_wf(0, 0, Some(&f)); fx.wf_bounds(l, f.sig); } }
-    for (b0, nb, tok, tr) in g.adts.slice(g.base.adts as usize, g.adts.len() - g.base.adts as usize).iter().map(|a| (a.b0, a.nb, a.tok - 1, NONE)).chain(g.timpls.slice(g.base.timpls as usize, g.timpls.len() - g.base.timpls as usize).iter().map(|i| (i.b0, i.nb, i.tok, NONE))).chain(g.traits.slice(g.base.traits as usize, g.traits.len() - g.base.traits as usize).iter().zip(g.base.traits..).map(|(t, i)| (t.b0, t.nb, t.tok - 1, i))) {
-        let l = of(b0, nb);
-        if asks(l) { fx.enter_wf(b0, nb, None); if tr != NONE { fx.assume_self(tr); } fx.wf_bounds(l, tok); }
+/// Notes which impl each specializes: `l` has all pairs. Of the impls that one specializes each specializes the next, as they overlap there. Then checks what the impls of this crate lack
+/// or replace, now that it is known what they inherit.
+#[cold]
+fn inherit(g: &'static G, l: &[(usize, usize)]) {
+    let above = |c: usize| { let (mut n, mut p) = (l.iter().filter(|x| x.0 == c).count(), g.timpls[c].par); while p != 0 { n += 1; p = g.timpls[p as usize - 1].par; } n };
+    let near: Vec<_> = l.iter().map(|&(c, p)| (c, above(p), p)).collect();
+    for &(c, n, p) in &near { if near.iter().all(|x| x.0 != c || x.1 <= n) { g.timpls.at(c).par = p as u32 + 1; } }
+    for i in g.base.timpls as usize..g.timpls.len() {
+        let im = g.timpls[i];
+        if im.neg || im.items as usize + 1 > g.iitems.len() { continue; }
+        let t = g.traits[im.tr as usize];
+        if im.tr <= CLONE && !g.by_hand(im.tr, im.args) { continue; }
+        for k in 0..t.nf + t.nc + t.nt {
+            let up = if im.par != 0 { g.climb(im.par, k) } else { (0, 0) };
+            let (name, given) = if k < t.nf { let f = &g.fns[(t.f0 + k) as usize]; (f.name, f.body != 0) } else if k < t.nf + t.nc { let c = &g.consts[(t.c0 + k - t.nf) as usize]; (c.name, has_init(g, c.tok)) } else { let n = g.atys[(t.t0 + k - t.nf - t.nc) as usize].name; (n, n == lex::s::IMPL) };
+            // What the impl right above leaves out is final as well.
+            if g.iitems[(im.items + k) as usize] == 0 { if !given && up.1 == 0 && !g.skips(&im, k) { fail(im.tok, format!("not all trait items implemented, missing: `{}`", g.name(name))); } }
+            else if im.par != 0 && !g.is_default(&g.timpls[im.par as usize - 1], k) { let v = g.iitems[(im.items + k) as usize]; fail(if k < t.nf { g.fns[di(v)].sig } else if k < t.nf + t.nc { g.consts[di(v)].tok } else { im.tok }, format!("`{}` specializes an item from a parent `impl`, but that item is not marked `default`", g.name(name))); }
+        }
     }
 }
 /// A value is moved out of a packed struct to be dropped: its last field must have a size, unless there is nothing to drop.
@@ -1095,31 +1124,58 @@ fn packed_tail(g: &G, a: &Adt) {
     drops |= matches!(g.tys[t as usize], Tk::Param(_) | Tk::Proj(..));
     if drops { fail(a.tok - 1, format!("the size for values of type `{}` cannot be known: the last field of a packed struct may only be unsized if it does not need drop", g.tyname(t))); }
 }
-/// Checks that types outside of bodies meet the bounds of the structs and enums they apply.
-fn well_formed(g: &'static G, fx: &mut fx::Fx) {
-    for f in g.base.fns as usize..g.fns.len() {
-        let f = g.fns[f];
+/// Checks that types outside of bodies meet the bounds of the structs and enums they apply (if `full`), that the traits of which they name
+/// associated types are implemented, and that the bounds of items meet those of the traits in them.
+fn well_formed(g: &'static G, fx: &mut fx::Fx, full: bool) {
+    // Hardly any trait asks for something other than its supertraits.
+    let more = full || g.traits.slice(0, g.traits.len()).iter().any(|t| t.nb > t.ns);
+    let j = |t: &Ty| *t != NONE && g.hasj(*t);
+    let own = g.atys.slice(0, g.atys.len()).iter().any(|x| x.sized || x.nw != 0);
+    for i in g.base.fns as usize..g.fns.len() {
+        let f = &g.fns[i];
         let l = g.tylist.slice(f.params as usize, f.nparams as usize);
-        if !l.iter().chain([&f.ret, &f.self_ty]).any(|t| *t != NONE && *t & BASE >= t::NPRIM) { continue; }
-        fx.enter_wf(0, 0, Some(&f));
-        for t in l.iter().chain([&f.ret, &f.self_ty]) { if *t != NONE { let t = fx.nz(*t); fx.wf(t, f.sig); } }
+        // A body looks at the types itself, but not at what associated types ask for.
+        let a = if full { l.iter().chain([&f.ret, &f.self_ty]).any(|t| *t != NONE && *t & BASE >= t::NPRIM) } else { (f.body == 0 || own) && l.iter().chain([&f.ret]).any(j) };
+        let b = more && f.nb != 0;
+        if !(a || b) { continue; }
+        fx.enter_wf(0, 0, Some(f), f.sig); fx.cur = i as u32;
+        if a { for t in l.iter().chain([&f.ret, &f.self_ty]) { if *t != NONE { let t = fx.nz(*t); fx.wf(t, f.sig); } } }
+        if b { fx.wf_bounds(f.b0, f.nb as u32, f.sig); }
     }
     for i in g.base.adts as usize..g.adts.len() {
-        let a = g.adts[i];
-        fx.enter_wf(a.b0, a.nb, None);
-        for f in g.fields.slice(a.f0 as usize, a.nf as usize) { let t = fx.nz(f.ty); fx.wf(t, a.tok - 1); }
+        let a = &g.adts[i];
+        let l = g.fields.slice(a.f0 as usize, a.nf as usize);
+        if !(full || more && a.nb != 0 || a.np != 0 && l.iter().any(|f| j(&f.ty))) { continue; }
+        fx.enter_wf(a.b0, a.nb, None, a.tok - 1);
+        for f in l { let t = fx.nz(f.ty); fx.wf(t, a.tok - 1); }
+        if more { fx.wf_bounds(a.b0, a.nb, a.tok - 1); }
+    }
+    if full { for i in g.base.consts as usize..g.consts.len() { let c = &g.consts[i]; if c.kind == 1 { fx.enter_wf(0, 0, None, c.tok + 1); fx.wf(c.ty, c.tok + 1); } } }
+    if more {
+        for i in g.base.traits as usize..g.traits.len() {
+            let t = &g.traits[i];
+            if t.nb == 0 && !(t.t0..t.t0 + t.nt).any(|a| g.atys[a as usize].nb != 0) { continue; }
+            fx.enter_wf(0, 0, None, t.tok - 1);
+            fx.assume_self(i as u32);
+            fx.assume_all(g.bounds.slice(t.b0 as usize, t.nb as usize));
+            fx.wf_bounds(t.b0, t.nb, t.tok - 1);
+            for x in g.atys.slice(t.t0 as usize, t.nt as usize) { fx.assume_all(g.bounds.slice(x.w0 as usize, x.nw as usize)); fx.wf_bounds(x.b0, x.nb, x.tok - 1); }
+        }
     }
     for i in g.base.timpls as usize..g.timpls.len() {
         let m = g.timpls[i];
-        if m.neg { continue; }
+        if m.neg || !(full || more && m.nb != 0) { continue; }
         let t = g.traits[m.tr as usize];
-        fx.enter_wf(m.b0, m.nb, None);
+        fx.enter_wf(m.b0, m.nb, None, m.tok);
+        fx.wf_bounds(m.b0, m.nb, m.tok);
+        if !full { continue; }
         for t in g.trargs(m.tr, &m.args) { let t = fx.nz(*t); fx.wf(t, m.tok); }
         for (k, v) in g.iitems.slice((m.items + t.nf + t.nc) as usize, t.nt as usize).iter().enumerate() {
             let it = t.t0 + k as u32;
-            if g.atys[it as usize].np != 0 { fx.enter_wf(m.b0, m.nb, None); fx.gat_impl(i as u32, &m, it); }
+            if g.atys[it as usize].np != 0 { fx.enter_wf(m.b0, m.nb, None, m.tok); fx.gat_impl(i as u32, &m, it); }
+            if *v == 0 { continue; } // inherited, or not needed
             let t = fx.nz(*v - 1); fx.wf(t, m.tok);
-            if g.atys[it as usize].np != 0 { fx.enter_wf(m.b0, m.nb, None); }
+            if g.atys[it as usize].np != 0 { fx.enter_wf(m.b0, m.nb, None, m.tok); }
         }
     }
 }
@@ -1243,6 +1299,9 @@ fn signatures(g: &'static G, threads: usize, lib: bool) {
         if fx.lf != 0 { g.note_life(1, i); }
         if !l.is_empty() { let x = g.adts.at(i); (x.b0, x.nb) = (g.bounds.extend(&l), l.len() as u32); *g.adtb.get_mut() = true; g.wfs.store(true, Relaxed); }
     }
+    // What a constant means may depend on it.
+    let spec = tr && g.feat(mac::SPECIAL);
+    if spec { overlaps(g, &mut fx); }
     subt("impls");
     // A constant that one of these needs may need others.
     for i in g.base.adts as usize..g.adts.len() { placed(g.adts[i].tok, || ceval::fields(g, i as u32)); }
@@ -1266,16 +1325,15 @@ fn signatures(g: &'static G, threads: usize, lib: bool) {
     g.check_odds();
     subt("fnsigs");
     cabi::check(g);
-    if tr { self_by_value(g); overlaps(g, &mut fx); }
+    if tr { self_by_value(g); if !spec { overlaps(g, &mut fx); } }
     subt("overlaps");
     for i in g.base.timpls as usize..der0 { fx.check_impl(i as u32, &g.timpls[i]); }
     subt("check impls");
     if der0 != g.timpls.len() { derived_fields(g, &mut fx, der0); }
     subt("derived fields");
-    if tr && g.traits.slice(0, g.traits.len()).iter().any(|t| t.nb != t.ns) { wf_bounds(g, &mut fx); }
     if g.packed.load(Relaxed) { for a in g.adts.slice(g.base.adts as usize, g.adts.len() - g.base.adts as usize) { if a.repr & attr::PACKED != 0 && a.tail != t::UNIT { packed_tail(g, a); } } }
     // For core alone it is hardly ever needed; an alias of another crate may hide one.
-    if *g.adtb && (g.wfs.load(Relaxed) || g.crates.len() > 2) { well_formed(g, &mut fx); }
+    if tr { well_formed(g, &mut fx, *g.adtb && (g.wfs.load(Relaxed) || g.crates.len() > 2)); }
     if *g.dr { drop_bounds(g, &mut fx); }
     copy_fields(g, &mut fx);
     if g.unions.load(Relaxed) { unions(g, &mut fx); }
