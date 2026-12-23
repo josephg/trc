@@ -229,8 +229,8 @@ impl Inl {
         // The first result counts.
         match slot.compare_exchange(1, r, AcqRel, Acquire) { Ok(_) => r, Err(p) => p }
     }
-    /// See `pre::BIG`.
-    pub fn is_big(k: &Kept) -> bool { k.cost as usize > MOST || k.frame > FRAME }
+    /// See `pre::BIG`. As in rustc a plain fn that calls others and has no `#[inline]` is for its own crate only.
+    pub fn is_big(g: &G, f: u32, k: &Kept) -> bool { k.cost as usize > MOST || k.frame > FRAME || f & CLOF == 0 && k.ncalls > 0 && { let x = &g.fns[f as usize]; x.np == 0 && x.inl & HINT_ == 0 } }
     /// The body for code of its own, where a call of it is left.
     pub fn alone(&mut self, f: u32, t: Ty) -> Option<&'static Kept> { self.start(); self.alone = (f, if t == self.empty { t::UNIT } else { t }); self.callee(f, t) }
     fn start(&mut self) { self.alone = (NONE, 0); self.path.clear(); self.ring.clear(); self.quiet = crate::pre::quiet() as usize; if self.seen[self.quiet].is_empty() { self.seen[self.quiet] = vec![(0, 0, 0); 4096]; } }
