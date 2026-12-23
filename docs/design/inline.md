@@ -39,6 +39,17 @@ Items 1, 2, 5, 7 and 11 of docs/research/runtime.md in one pass over the finishe
 - A callee may bring 256 bytes of locals in memory to the frame, all of them together 1,024: an array in a callee does not stay in the frame of its caller.
 - A small fn that is taken in everywhere gets no code of its own, unless the linker knows its name. Its errors are reported all the same.
 
+## Bodies of the library
+
+Instances of library fns go through the pass also without `-O` if the library is the real one (`-C opt=-lib`: not; `-C opt=+lib`: with our own core too), unless their body has neither a loop nor a call of something that may be small (`Inl::gains`, from the generic body). To the pass most of them look alike: the same `ptr::add` goes into the same `next` for each type. So `flat.rs` does that part once, on the generic body, when an image is made (or, with `--no-precompiled`, at the first instance):
+
+- A callee is taken in if it is known which fn it is (no trait), its code runs straight from start to end in at most 40 instructions, it drops nothing, and it is known how what is passed travels: by its type, or as a value of open type on both sides, which is copied.
+- Nothing is folded, not even sizes; types under parameters are substituted by types of the caller. So the outcome depends on the bodies alone, not on who asks and when.
+- The result is only for `expand`. Uses, ranges and hints are not right in it, and constants never run it. Bodies that drop something in this instance (`busy`) are compiled from the body itself.
+- Its `Kept::open` also has the types that a callee takes pointers to.
+
+For a program with a `HashMap` on the real std 182 callees are finished in place of 338.
+
 ## What stays as it is
 - A panic keeps its place in the order: checks are never dropped unless both sides are known, and never moved. An operation that may panic is kept without a use.
 - Floats are folded with the same operations as at run time; not if the result is NaN, whose bits differ between machines.
