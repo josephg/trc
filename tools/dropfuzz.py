@@ -556,7 +556,8 @@ class Gen:
                 q = True if q is True else q[f]
             if s.dead: return [e + ';']
             whole = s.full(q)
-            if whole and s.p(.25): return [f'swap(&mut {s.name(path)}, {e});']
+            # Borrowed before the value is made, which may move or assign it.
+            if whole and s.p(.25) and not re.search(rf'\b{v[0]}\b', e): return [f'swap(&mut {s.name(path)}, {e});']
             s.put(path, True); return [f'{s.name(path)} = {e};']
         if k < .50: return [s.expr(ty, d) + ';']
         if k < .54: return [s.scalar(d) + ';']
