@@ -2126,6 +2126,8 @@ impl G {
         0
     }
     /// Do the globs of module `m` give different things for `sym`, which it does not define itself?
+    // Not within `ty_unsized`, which each type goes through: few names come from globs.
+    #[inline(never)]
     pub fn clash(&self, m: u32, sym: u32, ns: usize) -> bool {
         let own = |m: u32| { let e = self.names.get(m, sym); if ns == 0 && m & TYOWN == 0 { (e.ty, e.tvis) } else { (e.val, e.vvis) } };
         if own(m).0 != 0 { return false; }
@@ -2160,6 +2162,7 @@ impl G {
     }
     /// `STRICT`: `NONE` if an import that is not resolved yet could change the answer.
     /// `VIS`: also says where the name is visible, for `from`.
+    #[inline(never)]
     pub fn lookup_globs<const STRICT: bool, const VIS: bool>(&self, m: u32, sym: u32, ns: usize, from: u32) -> (Def, u32) {
         let mut open = self.modules[m as usize].open != 0;
         let mut seen = Few::new(m, 1, |m| m);
@@ -2250,6 +2253,7 @@ impl G {
         p.into()
     }
     /// The crate that has the name `sym` in the crate of module `m`: what `::sym` is there.
+    #[inline(never)]
     pub fn outside(&self, m: u32, sym: u32) -> Def { match self.names.get(self.crate_of(m), EXT | sym).ty { 0 if sym == crate::lex::s::STD && self.unseen.name && self.crate_of(m) == *self.root => 0, 0 if sym == crate::lex::s::ALLOC && !self.alloc.load(Relaxed) && self.crate_of(m) == *self.root => 0, 0 => self.names.get(0, sym).ty, r => r } }
     /// The root of the crate of module `m` if that is of edition 2015.
     #[inline]
