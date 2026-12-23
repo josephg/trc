@@ -1089,6 +1089,7 @@ impl Fx<'_> {
             self.unsolved();
             self.settle_calls();
             self.b.settle(g);
+            if !self.b.arrs.is_empty() { crate::arrays::arrays(g, &mut self.b); }
             c.body.ltres = std::mem::take(&mut self.b.ltres);
             g.clos.at(c.id as usize).kept = self.b.keep(g);
             std::mem::swap(&mut self.b, &mut c.body);
