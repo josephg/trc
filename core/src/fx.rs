@@ -2876,7 +2876,9 @@ impl<'g> Fx<'g> {
     fn open_cast(&mut self, e: E, ty: Ty, want: Ty, min: u8) -> E {
         if !self.is_var(ty) { return self.cast(e, ty); }
         if want != NONE && !self.is_var(want) && (self.t() >= 64 || PREC[self.t() as usize] < min.max(1)) { self.hinted += 1; self.unify(ty, want); return self.cast(e, ty); }
-        let from = self.sh(e.ty());
+        let mut from = self.sh(e.ty());
+        // A literal: nothing else can tell its type.
+        if let (S(r), true) = (e.v(), from & LOCAL != 0 && matches!(self.lk_any(from), Lt::IntVar)) { if self.b.cval(r).is_some_and(|v| v as i32 as i64 == v) { self.unify(from, t::I32); from = t::I32; } }
         if self.is_var(from) || mods(from) != 0 { return self.cast(e, ty); }
         // What is done with it later on tells the number that it is.
         if !(is_int(from) && !is_wide(from) || is_float(from) || from == t::BOOL) { self.err("type annotations needed"); }
@@ -4504,7 +4506,7 @@ impl<'g> Fx<'g> {
                 _ => self.err("expected expression"),
             },
             k::DOT2 | k::DOT2EQ if self.on() => self.range_val(None, want),
-            k::HASH => { let (q, r) = crate::collect::attrs(self.g, self.p); if self.g.tok(q) & 63 != k::LC { self.g.needs(self.p, crate::mac::EXPRA); } if r & crate::collect::OFF != 0 { if self.gone != self.p { self.err("removing an expression is not supported in this position"); } self.p = self.g.stmt_end(q); return Self::unit(); } self.p = q; if self.dr { self.unary::<true>(want, dst) } else { self.unary::<false>(want, dst) } }
+            k::HASH => { let (q, r) = crate::collect::attrs(self.g, self.p); if self.g.tok(q) & 63 != k::LC && self.gone != self.p { self.g.needs(self.p, crate::mac::EXPRA); } if r & crate::collect::OFF != 0 { if self.gone != self.p { self.err("removing an expression is not supported in this position"); } self.p = self.g.stmt_end(q); return Self::unit(); } self.p = q; if self.dr { self.unary::<true>(want, dst) } else { self.unary::<false>(want, dst) } }
             _ => self.mac_expr(want, dst),
         }
     }

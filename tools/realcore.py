@@ -160,6 +160,12 @@ if crate == 'core' and 'stdarch' not in [r[0] for r in RULES]:
     for d, _, l in os.walk(f'{src}/stdarch/crates/core_arch/src'):
         for n in l:
             if n.endswith('.rs'): f = file(f'{d}/{n}'); rules(f); f.save()
+# `core::simd` likewise: what names f16 there.
+if crate == 'core' and 'portable-simd' not in [r[0] for r in RULES]:
+    RULES = [('f16 in portable-simd', x, '') for x in (r'\bf16 = \{[^}]*\}', r'\bunsafe impl Simd(?:Element|Cast) for f16 \{[^}]*\}', r'\bf16 \{[^}]*\},', r'\bf16,(?= f32)', r'\bpub use super::\{f16x1[^;]*;', r'\bimpl<const N: usize> Neg for Simd<f16, N>', r'\bfrom_transmute! \{ unsafe f16\w* => \w+ \}', r'\btuple!\(f16[^;]*;')]
+    for d, _, l in os.walk(f'{src}/portable-simd/crates/core_simd/src'):
+        for n in l:
+            if n.endswith('.rs'): f = file(f'{d}/{n}'); rules(f); f.save()
 if crate == 'core': f = file(f'{src}/core/src/prelude/mod.rs'); f.text += '\npub use self::rust_2024::*;\n'; f.look(); f.save(); f = file(f'{src}/core/src/lib.rs'); f.text += '\npub struct DynAny;\n'; f.look(); f.save()
 shutil.copytree(src, f'{out}/before')
 flags = [x for n, t in dict(char='i8', short='i16', int='i32', long='i64', longlong='i64', float='f32', double='f64').items() for x in ('--cfg', f'target_c_{n}="{t}"')] + ['--cfg', 'target_has_atomic', '--cfg', 'target_has_atomic_load_store', '--no-core', '--library', *more] if crate == 'core' else ['--library', '--image', f'{on or out}/libcore', *more]
