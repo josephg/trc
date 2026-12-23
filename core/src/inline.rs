@@ -726,7 +726,7 @@ impl Inl {
             for c in &mut cops {
                 let (a, b) = (if c.d == NONE { 0 } else { self.s.when[c.d as usize] }, if c.s == NONE { 0 } else { self.s.when[c.s as usize] });
                 if a <= c.at && b <= c.at { continue; }
-                c.at = now;
+                c.at = now; let mut lost = c.d == c.s;
                 let size = g.layout(c.ty).size;
                 for (x, xo, y, yo, w) in [(c.d, c.doff, c.s, c.soff, 1), (c.s, c.soff, c.d, c.doff, 0)] {
                     if x == NONE || self.s.locals[x as usize].esc { continue; }
@@ -739,9 +739,11 @@ impl Inl {
                     // One that straddles the end of what is copied cannot be moved.
                     let mut p = self.s.first[x as usize];
                     while p != 0 { let q = self.s.parts[p as usize - 1]; if q.off < xo + size && q.off + q.size > xo && !(q.off >= xo && q.off + q.size <= xo + size) { ok = false; } p = q.next; }
-                    if !ok { self.s.locals[x as usize].esc = true; any = true; }
+                    if !ok { self.s.locals[x as usize].esc = true; any = true; lost = true; }
                     if any { now += 1; self.s.when[x as usize] = now; }
                 }
+                // Now both sides have the same parts there: what it has changed itself is no news to it.
+                if !lost { c.at = now; }
             }
             if now == t0 { break; }
         }
