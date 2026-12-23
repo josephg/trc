@@ -83,6 +83,13 @@ Not there: `def_site` is `mixed_site`; `located_at` and `resolved_at` keep only 
 
 Measured: 1,000 calls of a macro that returns its input add 30 to 100 ms on a busy Mac. `syn` 2.0.119, `quote` and `proc-macro2` compile unchanged against our `proc_macro` (by rustc), and `Serialize` of `serde_derive` 1.0.228 gives a program with the same output as rustc's.
 
+## As built: step 2
+`tools/macrohost.rs` loads a macro crate as rustc made it (`dlopen`) and is rustc's side of `proc_macro::bridge` for it. Our `proc_macro` is a module in it and does everything else: rustc's `Server` is a page of conversions, so the frames, the checks and what tokens mean are the same as for programs. `tests/procmac.py` builds it and runs every case through it as well.
+
+- For tests alone. The interface is not stable (hence `RUSTC_BOOTSTRAP` when it is built), and it refuses a file that was not made by the very rustc that built it.
+- The functions are behind a symbol, their names and helper attributes only in rustc's metadata. The host reads just those records, and checks them against the number of functions and the list of distances behind them. If that does not fit, it says so and stops.
+- By hand: `DERUST_MACRO_HOST=macrohost tools/realcrates.py COMPILER --trees`. Without it derust takes no dylib, and cargo projects with macros from rustc do not build.
+
 ## What the library must have
 In order, by what is named in the code of the four crates (lines of 2.0.117 and its companions), without comments:
 
