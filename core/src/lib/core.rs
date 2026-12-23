@@ -644,9 +644,13 @@ pub mod ptr {
     impl<T> Default for *const T { #[inline] fn default() -> Self { null() } } impl<T> Default for *mut T { #[inline] fn default() -> Self { null_mut() } }
     macro_rules! raw { ($($P:ty;)*) => { $(
         impl<T: ?Sized> PartialEq for $P { #[inline] fn eq(&self, o: &$P) -> bool { *self == *o } } impl<T: ?Sized> Eq for $P {}
-        impl<T> PartialOrd for $P { #[inline] fn partial_cmp(&self, o: &$P) -> Option<Ordering> { Some(self.cmp(o)) } }
-        impl<T> Ord for $P { #[inline] fn cmp(&self, o: &$P) -> Ordering { (*self as usize).cmp(&(*o as usize)) } }
-        impl<T> super::hash::Hash for $P { #[inline] fn hash<H: super::hash::Hasher>(&self, state: &mut H) { state.write_usize(*self as usize) } }
+        impl<T: ?Sized> PartialOrd for $P { #[inline] fn partial_cmp(&self, o: &$P) -> Option<Ordering> { Some(self.cmp(o)) } }
+        impl<T: ?Sized> Ord for $P { #[inline] fn cmp(&self, o: &$P) -> Ordering { if *self < *o { Ordering::Less } else if *self == *o { Ordering::Equal } else { Ordering::Greater } } }
+        impl<T: ?Sized> super::hash::Hash for $P { #[inline] fn hash<H: super::hash::Hasher>(&self, state: &mut H) {
+            state.write_usize(*self as *const () as usize);
+            // The length or the address of the vtable.
+            if super::mem::size_of::<$P>() > super::mem::size_of::<usize>() { state.write_usize(unsafe { *(self as *const $P as *const usize).add(1) }) }
+        } }
     )* } }
     raw! { *const T; *mut T; }
     #[lang = "non_null"] #[repr(transparent)] pub struct NonNull<T: ?Sized> { pointer: *const T }
@@ -655,9 +659,9 @@ pub mod ptr {
     impl<T: ?Sized> Clone for NonNull<T> { #[inline] fn clone(&self) -> Self { *self } }
     impl<T: ?Sized> PartialEq for NonNull<T> { #[inline] fn eq(&self, o: &Self) -> bool { self.pointer == o.pointer } }
     impl<T: ?Sized> Eq for NonNull<T> {}
-    impl<T> PartialOrd for NonNull<T> { #[inline] fn partial_cmp(&self, o: &Self) -> Option<Ordering> { self.pointer.partial_cmp(&o.pointer) } }
-    impl<T> Ord for NonNull<T> { #[inline] fn cmp(&self, o: &Self) -> Ordering { self.pointer.cmp(&o.pointer) } }
-    impl<T> super::hash::Hash for NonNull<T> { #[inline] fn hash<H: super::hash::Hasher>(&self, state: &mut H) { self.pointer.hash(state) } }
+    impl<T: ?Sized> PartialOrd for NonNull<T> { #[inline] fn partial_cmp(&self, o: &Self) -> Option<Ordering> { self.pointer.partial_cmp(&o.pointer) } }
+    impl<T: ?Sized> Ord for NonNull<T> { #[inline] fn cmp(&self, o: &Self) -> Ordering { self.pointer.cmp(&o.pointer) } }
+    impl<T: ?Sized> super::hash::Hash for NonNull<T> { #[inline] fn hash<H: super::hash::Hasher>(&self, state: &mut H) { self.pointer.hash(state) } }
     impl<T: ?Sized> super::fmt::Debug for NonNull<T> {}
     impl<T: ?Sized> NonNull<T> {
         #[inline] pub const unsafe fn new_unchecked(ptr: *mut T) -> NonNull<T> { NonNull { pointer: ptr as *const T } }
@@ -1136,6 +1140,8 @@ macro_rules! float { ($t:ident [$($c:ident $v:literal)*] [$($i:ident $it:ty = $i
     pub mod $t { pub mod consts { $( pub const $c: $t = $v; )* } $( pub const $i: $it = $t::$i; )* }
     impl $t { $( pub const $i: $it = $iv; )* }
 } }
+macro_rules! ints { ($($t:ident)*) => { $( pub mod $t { pub const MIN: $t = $t::MIN; pub const MAX: $t = $t::MAX; } )* } }
+ints! { i8 i16 i32 i64 i128 isize u8 u16 u32 u64 u128 usize }
 macro_rules! floats { ($($t:ident [$($i:tt)*])*) => { $( float! { $t [
     PI 3.14159265358979323846264338327950288 TAU 6.28318530717958647692528676655900577 GOLDEN_RATIO 1.618033988749894848204586834365638118
     EULER_GAMMA 0.577215664901532860606512090082402431 FRAC_PI_2 1.57079632679489661923132169163975144

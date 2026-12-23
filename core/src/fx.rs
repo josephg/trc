@@ -286,6 +286,8 @@ pub struct Fx<'g> {
     whole: bool,
     /// There is a `const { .. }` in it: only if its type has no `Cell` and needs no drop may it be borrowed itself.
     unsure: bool,
+    /// Is a promoted constant read, and did an operator in it overflow?
+    prom: bool, over: bool,
     /// The type of the operand that `prom_unary` read last.
     pt: Ty,
     /// Behind `&mut`: what is here must be a new value.
@@ -327,7 +329,7 @@ impl<'g> Fx<'g> {
             chk: vec![], eqp: NONE, uns: false, rawp: NONE, uasg: 0, ltat: 0, lits: vec![], neg: NONE, own: NONE, owna: 0,
             inbody: false, holes: false, trown: NONE, kb: (0, 0), pl: 0, wh: 0, supq: 0, scand: 0, spec: false,
             coh: false, missed: 0, projd: 0, derefs: (0, 0), goals: vec![], proofs: vec![], waits: 0,
-            bhd: 0, seenp: vec![], binds: vec![], implied: vec![], sized: false, rlx: 0, szd: 0, lf: 0, gener: false, used: false, halfo: false, half_or: 0, stop: 0, whole: false, unsure: false, pt: 0, mutp: 0,
+            bhd: 0, seenp: vec![], binds: vec![], implied: vec![], sized: false, rlx: 0, szd: 0, lf: 0, gener: false, used: false, halfo: false, half_or: 0, stop: 0, whole: false, unsure: false, prom: false, over: false, pt: 0, mutp: 0,
             block_start: 0, last_call: 0, last_side: 0, dead: false, div: false, nostruct: false, safe: false,
             need_safe: false, hints: vec![], mwant: NONE, hinted: 0, guess: false, strict: false, opens: vec![], alt_lo: usize::MAX,
             again: vec![], choosing: false, choice: vec![], chosen: 0, cmode: false, inner: false, kctx: false,
@@ -1433,6 +1435,7 @@ impl<'g> Fx<'g> {
             if r == 2 && GRANTED.get() { let env = self.env.iter().map(|b| Bound { tr: b.tr, args: self.norm(b.args, false) }).filter(|b| b.args & LOCAL == 0).collect(); g.leaks.lock().unwrap().push((tk, tr, a, env)); }
             return r == 2;
         }
+        if g.has_dyn() && self.dyn_self(tr, a) { self.dyn_items(tr, a, tk); }
         let p = if self.conc(a) { if g.holds(tr, a, 0) { return true; } Pick::No } else { self.fuel = FUEL; self.select(tr, a, 0) };
         match p {
             Pick::No => self.unproved(tr, a, tk),
@@ -1462,7 +1465,30 @@ impl<'g> Fx<'g> {
     }
     /// Most bounds are about a known type, or are literally one of those in scope. `tr >> 7` moves `BIND` to where `LOCAL` is: not for those either.
     #[inline]
-    fn plainly(&self, tr: u32, a: Ty) -> bool { (a | tr >> 7) & LOCAL == 0 && !self.g.hasj(a) && if self.g.hasp(a) { self.env.iter().any(|b| (b.tr, b.args) == (tr, a)) && !(self.g.has_dyn() && self.g.traits[tr as usize].nt != 0) } else { self.g.plain(a) && self.g.holds(tr, a, 0) } }
+    /// Is `a: tr` what a `dyn` type is by itself, and may its associated types say more than that?
+    fn dyn_self(&self, tr: u32, a: Ty) -> bool { let g = self.g; a & LOCAL == 0 && tr & BIND == 0 && !g.is_auto(tr) && { let t = &g.traits[tr as usize]; t.nt | t.ns != 0 } && g.virt(tr, a) }
+    /// The types that `dyn` names must be what the trait and those above it ask of them.
+    #[cold]
+    #[inline(never)]
+    fn dyn_items(&mut self, tr: u32, a: Ty, tk: u32) {
+        if self.proofs.contains(&(tr, a)) { return; }
+        self.proofs.push((tr, a));
+        let g = self.g;
+        let mut l = vec![Bound { tr, args: a }];
+        g.supers(&mut l);
+        for b in l.into_iter().filter(|b| b.tr & BIND == 0 && !g.is_auto(b.tr)) {
+            let t = g.traits[b.tr as usize];
+            let args = g.trargs(b.tr, &b.args);
+            for it in t.t0..t.t0 + t.nt {
+                let x = g.atys[it as usize];
+                if x.np != 0 || x.sized || x.name == s::IMPL { continue; }
+                if !x.rlx { let v = self.nz(g.intern(Tk::Proj(it, b.args))); if self.unsized_(v) || self.may_open(v) && !g.asks_size(v, &self.env) { self.no_size(v, tk); } }
+                for y in g.bounds.slice(x.b0 as usize, x.nb as usize) { let v = self.nz(g.subst(y.args, args)); self.oblige(y.tr, v, tk); }
+            }
+        }
+        self.proofs.pop();
+    }
+    fn plainly(&self, tr: u32, a: Ty) -> bool { (a | tr >> 7) & LOCAL == 0 && !self.g.hasj(a) && if self.g.hasp(a) { self.env.iter().any(|b| (b.tr, b.args) == (tr, a)) && !(self.g.has_dyn() && self.g.traits[tr as usize].nt != 0) } else { self.g.plain(a) && self.g.holds(tr, a, 0) && !(self.g.has_dyn() && self.dyn_self(tr, a)) } }
     fn oblige(&mut self, tr: u32, args: Ty, tk: u32) { let args = self.sh(args); if !self.plainly(tr, args) && !self.prove(tr, args, tk) { self.used = true; let watch = self.open_var(args); self.pending.push(Ob { tr, args, watch, tk }); } }
     /// The first unsolved variable in a type.
     fn open_var(&self, t: Ty) -> u32 {
@@ -1856,7 +1882,7 @@ impl<'g> Fx<'g> {
         self.open_lt();
         let mut l = vec![];
         while !matches!(self.t(), k::GT | k::SHR | k::GE | k::SHREQ) {
-            if self.t() & 63 == k::LIFE { if !l.is_empty() { self.err("type provided when a lifetime was expected"); } self.life(); } else if self.t() & 63 == k::IDENT && (matches!(self.peek(1), k::EQ | k::COLON) || self.gat_bind().is_some()) { let n = self.ident(); let own = if self.at_lt(0) { self.bind_args() } else { t::UNIT }; self.p += 1; self.used = true; if self.g.tok(self.p - 1) == k::COLON { self.binds.push((n, NONE, own, self.p)); self.skip_bounds(); if !self.eat(k::COMMA) { break; } continue; } let im = self.impls; self.impls &= 3; let t = self.ty(); self.impls = im; self.binds.push((n, t, own, 0)); } else if self.at_carg() { let t = self.carg(of, l.len()); l.push(t); } else { self.argat = self.p; let t = self.ty_unsized(); l.push(t); }
+            if self.t() & 63 == k::LIFE { if !l.is_empty() { self.err("type provided when a lifetime was expected"); } self.life(); } else if self.t() & 63 == k::IDENT && (matches!(self.peek(1), k::EQ | k::COLON) || self.gat_bind().is_some()) { let n = self.ident(); let own = if self.at_lt(0) { self.bind_args() } else { t::UNIT }; self.p += 1; self.used = true; if self.g.tok(self.p - 1) == k::COLON { self.binds.push((n, NONE, own, self.p)); self.skip_bounds(); if !self.eat(k::COMMA) { break; } continue; } let im = self.impls; self.impls &= 3; let t = self.ty_unsized(); self.impls = im; self.binds.push((n, t, own, 0)); } else if self.at_carg() { let t = self.carg(of, l.len()); l.push(t); } else { self.argat = self.p; let t = self.ty_unsized(); l.push(t); }
             if !self.eat(k::COMMA) { break; }
         }
         self.close_gt();
@@ -2064,7 +2090,8 @@ impl<'g> Fx<'g> {
         self.b.extra.extend([dp, doff, sp, soff]);
         self.raw(op::COPY, 0, ty, x, 0); self.last_side = self.pos();
     }
-    fn addr(&mut self, p: Ref, off: u32) -> Ref { if off == 0 { p } else { self.e1(op::PADD, 0, p, off) } }
+    /// The address of a place. Of what a variable points to at offset 0, it is the variable, which may change before the address is used.
+    fn addr(&mut self, p: Ref, off: u32) -> Ref { if off == 0 && (rk(p) != LOC || !self.safe) { p } else { self.e1(op::PADD, 0, p, off) } }
     fn label(&mut self) -> u32 { self.b.labels.push(Lab { refs: 0, alias: 0 }); self.b.labels.len() as u32 - 1 }
     fn lref(&mut self, l: u32) { if !self.dead { self.b.labels[l as usize].refs += 1; } }
     fn bind(&mut self, l: u32) { if self.b.labels[l as usize].refs > 0 { self.dead = false; self.raw(op::LABEL, 0, 0, l, 0); self.block_start = self.pos(); } }
@@ -2119,7 +2146,7 @@ impl<'g> Fx<'g> {
                     Cls::Fat => if mem { let a = mk(ADDR, l); F(self.load(t::USIZE, a, 0), self.load(t::USIZE, a, self.g.pw)) } else if self.safe && !self.lazy_base() { let z = self.imm(0); F(self.e2(op::WADD, t::USIZE, mk(LOC, l), z), self.e2(op::WADD, t::USIZE, mk(LOC, l + 1), z)) } else { F(mk(LOC, l), mk(LOC, l + 1)) },
                     Cls::Unit => Unit,
                     Cls::Agg if mem => M(mk(ADDR, l), 0),
-                    _ => if mem { S(self.load(e.ty(), mk(ADDR, l), 0)) } else if self.safe && !self.lazy_base() { let z = self.imm(0); S(self.e2(op::OR, e.ty(), mk(LOC, l), z)) } else { S(mk(LOC, l)) },
+                    _ => if mem { S(self.load(e.ty(), mk(ADDR, l), 0)) } else if self.safe && !self.lazy_base() { if self.is_flo(e.ty()) { S(self.e1(op::CAST, e.ty(), mk(LOC, l), e.ty())) } else { let z = self.imm(0); S(self.e2(op::OR, e.ty(), mk(LOC, l), z)) } } else { S(mk(LOC, l)) },
                 }
             }
             M(..) if self.opent.get() == 0 => return e,
@@ -2307,7 +2334,7 @@ impl<'g> Fx<'g> {
             if kd == 0 && (op::EQ..=op::GE).contains(&o) { kd = 8 | 7; }
             if kd != 0 {
                 if let Some(v) = fold(o, x, y, kd) { return self.imm(v); }
-                if self.cmode && !self.dead { self.err("constant evaluation overflows or panics"); }
+                if self.cmode && !self.dead { self.fails(); return self.imm(0); }
             }
         }
         if o == op::REM && !self.cmode && self.is_flo(ty) { return self.frem(ty, a, b); }
@@ -2357,7 +2384,7 @@ impl<'g> Fx<'g> {
         // As with integers, a literal takes the target type.
         let mut l = r;
         while rk(l) == TMP && self.b.insts[ri(l)].op == op::NEG { l = self.b.insts[ri(l)].a; }
-        if rk(l) == TMP && self.b.insts[ri(l)].op == op::FCONST && self.is_flo(to) { self.must(to, from); }
+        if from & LOCAL != 0 && rk(l) == TMP && self.b.insts[ri(l)].op == op::FCONST && self.is_flo(to) { self.must(to, from); }
         if self.sh(from) == to { return E::new(to, S(r)); }
         let (kf, kt) = (if int { KPTR | 4 } else { self.kind(from) }, self.kind(to));
         if let Some(v) = self.b.cval(r) { if kf != 0 && kt != 0 { return E::new(to, S(self.imm(fcast(v, kf, kt)))); } }
@@ -3446,7 +3473,7 @@ impl<'g> Fx<'g> {
         let start = self.p;
         self.p += 1;
         self.pty = NONE; self.targs.clear();
-        if self.t() != k::PATH {
+        if self.t() != k::PATH || t == k::LT || t == k::SHL {
             if t & 63 == k::IDENT { let v = self.var_at(start, sym); if v != 0 { return P::Var(v - 1); } if let Some((t, c)) = self.cpar(sym) { return P::Par(t, c); } let v = self.scoped(self.module, sym, 1);
                 // `Name { .. }` is a type's or a variant's: a type with that name declared or imported here comes before a variant from a glob.
                 if dk(v) == d::VARIANT && self.t() & 63 == k::LC { let e = self.g.names.get(self.module, sym); if e.ty != 0 && dk(e.ty) != d::IMPORT && e.val == 0 { return P::Def(e.ty, 0); } }
@@ -3563,6 +3590,8 @@ impl<'g> Fx<'g> {
         let hid = r != 0 && !self.usable(r);
         if r == 0 || hid { r = self.trait_item(ty, sym, tk); }
         if hid && r == 0 { self.private(sym, tk); }
+        // `T::A { x: 1 }`; `<T>::A {..}` is not stable.
+        if r == 0 && self.t() & 63 == k::LC && self.targs.is_empty() && self.g.tok(tk - 2) != k::GT { let t = self.assoc_ty(ty, sym, kwself, tk); if let Some(d) = self.nominal(t) { return P::Def(d, 0); } }
         P::Def(0, r)
     }
     /// Is the cursor at a `=`? It may be the end of a `>=`.

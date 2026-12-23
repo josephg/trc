@@ -139,7 +139,15 @@ impl Fx<'_> {
     fn moved1(&mut self, p: Ref, off: u32, ty: Ty) {
         if self.dead || !self.nd(ty) { return; }
         let q = self.path_of(p, off, ty);
-        if q != NONE && self.builtin(COPY, ty) != 2 { self.movable(q); let tk = self.p.saturating_sub(1); self.ev(op::MOVEP, q, tk); }
+        if q == NONE { return self.unowned(p, ty); }
+        if self.builtin(COPY, ty) != 2 { self.movable(q); let tk = self.p.saturating_sub(1); self.ev(op::MOVEP, q, tk); }
+    }
+    /// A place whose moves are not tracked: a static keeps what it has.
+    fn unowned(&self, mut p: Ref, ty: Ty) {
+        while rk(p) == TMP && matches!(self.b.insts[ri(p)].op, op::ELEM | op::FIELD | op::PADD) { p = self.b.insts[ri(p)].a; }
+        if rk(p) != OBJ || self.builtin(COPY, ty) == 2 { return; }
+        let o = ri(p) as u32;
+        if let Some(c) = (0..self.g.consts.len()).map(|i| &self.g.consts[i]).find(|c| c.kind != 0 && c.obj == o) { self.err(format!("cannot move out of static item `{}`", self.g.name(c.name))); }
     }
     /// Has it a `drop` of its own that needs all of it? That of a box does not touch what is in it.
     fn solid(&self, t: Ty) -> bool { self.adt_of(t).is_some_and(|d| self.g.adts[d as usize].drop != 0 && d != self.g.lang[La::BOX as usize]) }
@@ -322,7 +330,7 @@ impl Fx<'_> {
     #[inline(never)]
     pub(super) fn bind_value(&mut self, name: u32, e: E) -> V {
         let src = self.path_at(e);
-        if src != NONE && !self.dead { self.movable(src); }
+        if !self.dead { if src != NONE { self.movable(src); } else if let L(p, _) = e.v() { if self.nd(e.ty()) { self.unowned(p, e.ty()); } } }
         let v = self.pre0(e).v();
         let e = E::new(e.ty(), v);
         let old = self.bound(name);

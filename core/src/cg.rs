@@ -496,7 +496,7 @@ impl<I> Cg<I> where Cg<I>: Emit {
                 }
                 op::SIZEOF => if ins.uses != 0 || ins.a == intr::SAME as u32 { let v = g.about(ins.a, res(g, b.ltres, ins.ty)); if ins.uses != 0 { let d = self.dst(b, i); self.movi(d, v); self.fin(b, i, d); } },
                 // Evaluated even if nobody uses it: that may fail.
-                op::ACONST | op::ACADDR => { let v = crate::ceval::inst(g, ins.a, res(g, b.ltres, ins.b)); if ins.uses != 0 {
+                op::ACONST | op::ACADDR => { let v = crate::ceval::inst(g, ins.a, res(g, b.ltres, ins.b)); if g.kinsts[v as usize].over { self.jump_cold(); } if ins.uses != 0 {
                     let d = self.dst(b, i);
                     if ins.op == op::ACONST { self.movi(d, g.kinsts[v as usize].val); } else { let o = crate::ceval::obj(g, v); self.objaddr(d, o); }
                     self.fin(b, i, d);
@@ -607,7 +607,8 @@ impl<I> Cg<I> where Cg<I>: Emit {
             self.addi(h, h, l.off as i64); self.mem(true, KPTR, h, Self::SP, s); self.addi(h, h, -(l.off as i64));
             self.loc[t] = Loc { k: Lk::Slot, own: false, r: 0, off: s };
         } }
-        self.live_lazy.clear();
+        // Those that refer to other registers still wait.
+        let mut v = std::mem::take(&mut self.live_lazy); v.retain(|&t| self.loc[t as usize].k == Lk::Addr); self.live_lazy = v;
         self.lazy &= !(1 << h);
     }
 
