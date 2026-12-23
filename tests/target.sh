@@ -16,7 +16,8 @@ limit() { perl -e 'alarm shift; exec @ARGV or exit 127' "$@"; }
 one() { f=${1%/} k=${1//\//_} all=$1; [ -d "$1" ] && { all=$(find "$1" -type f | LC_ALL=C sort); f=$f/main.rs; }; h=$( (echo 2 $ora $V; cat $all) | git hash-object --stdin); e=$O/$k.$h; case $f in tests/run_freebsd/*) e=$W/$k.said; sed -n 's|^//= ||p' "$f" > "$e";; esac
   if [ ! -s "$e" ]; then # oracle: 134 and 101 are both a panic
     RUSTC_BOOTSTRAP=1 limit 60 rustc --edition 2021 -A warnings -C debug-assertions=on -C overflow-checks=on -C panic=abort --target $OT "$f" -o "$W/$k.rs" 2>"$W/$k.rerr" || { echo "ORACLE-REJECTS $f"; return; }
-    limit 20 $ora "$W/$k.rs" > "$W/$k.exp" 2>/dev/null; r=$?; [ $r = 134 ] && r=101; echo "exit $r" >> "$W/$k.exp"; cp "$W/$k.exp" "$e.$$" && mv "$e.$$" "$e"; rm -f "$W/$k.rs"
+    limit 20 $ora "$W/$k.rs" > "$W/$k.exp" 2>/dev/null; r=$?; [ $r = 134 ] && r=101
+    case $r in 124|137|142|143|152) echo "ORACLE-HANGS $f ($r; not kept)"; return;; esac; echo "exit $r" >> "$W/$k.exp"; cp "$W/$k.exp" "$e.$$" && mv "$e.$$" "$e"; rm -f "$W/$k.rs"
   fi
   # A test that panics with rustc too shows nothing of what comes behind; one that means to is in tests/panic* or in the list.
   case $f in tests/panic*) ;; tests/*) [ "$(tail -c 9 "$e")" != "exit 101" ] || grep -qxF "$f" tests/panics.txt || { echo "ORACLE-PANICS $f (if it is meant to: tests/panics.txt)"; return; };; esac
