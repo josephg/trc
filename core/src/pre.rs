@@ -27,7 +27,9 @@ pub struct Old {
     pub nsym: u32,
     /// IR: of each generic fn, closure and const with parameters (`FNIR` ..) its place in `ir`, or 0.
     irs: [&'static [u32]; 3], ir: &'static [u64],
-    packed: Mutex<([Vec<u32>; 3], Vec<u64>)>,
+    /// Line and column of each token that these name for a panic, in order: finding them takes longer than compiling most fns.
+    spots: &'static [(u32, u32, u32)],
+    packed: Mutex<([Vec<u32>; 3], Vec<u64>, Vec<(u32, u32, u32)>)>,
     /// See `Gen::old`.
     pub raw: Option<Raw>,
     /// The instances that this program had to make in place of some of the image, and the way back.
@@ -147,8 +149,15 @@ impl G {
         unsafe { p.write(k); }
         Some(p)
     }
+    /// The line and column of token `q`, if the image knows them.
+    #[inline]
+    pub fn old_spot(&self, q: u32) -> Option<(usize, usize)> {
+        let l = self.old.spots;
+        if l.last().is_none_or(|x| x.0 < q) || self.old.mask.load(Relaxed) & ALL != 0 { return None; }
+        l.binary_search_by_key(&q, |x| x.0).ok().map(|i| (l[i].1 as usize, l[i].2 as usize))
+    }
     /// The parts for the image, in the order in which `take` gets them.
-    pub fn to_image(&self) -> [Vec<u8>; 9] {
+    pub fn to_image(&self) -> [Vec<u8>; 10] {
         let mut l: Vec<(Key, u32)> = self.old.made.lock().unwrap().clone();
         l.extend(self.strs.lock().unwrap().iter().map(|(k, o)| ([STR, k.0, k.1 as u32, 0], *o)));
         l.extend(self.vtabs.lock().unwrap().iter().map(|(k, o)| ([VTABLE, k.0, k.1, k.2], *o)));
@@ -166,12 +175,12 @@ impl G {
             by.extend(&o.bytes); re.extend(&o.relocs); un.extend(&o.unset);
         }
         let ir = self.old.packed.lock().unwrap();
-        [bytes(&keys).to_vec(), bytes(&heads).to_vec(), by, bytes(&re).to_vec(), bytes(&un).to_vec(), bytes(&ir.0[0]).to_vec(), bytes(&ir.0[1]).to_vec(), bytes(&ir.0[2]).to_vec(), bytes(&ir.1).to_vec()]
+        [bytes(&keys).to_vec(), bytes(&heads).to_vec(), by, bytes(&re).to_vec(), bytes(&un).to_vec(), bytes(&ir.0[0]).to_vec(), bytes(&ir.0[1]).to_vec(), bytes(&ir.0[2]).to_vec(), bytes(&ir.1).to_vec(), bytes(&ir.2).to_vec()]
     }
-    pub fn take(&self, p: [&'static [u8]; 9], raw: Raw) {
+    pub fn take(&self, p: [&'static [u8]; 10], raw: Raw) {
         let o = self.old.get_mut();
         (o.keys, o.heads, o.bytes, o.relocs, o.unset, o.raw) = (list(p[0]), list(p[1]), p[2], list(p[3]), list(p[4]), Some(raw));
-        (o.irs, o.ir) = (std::array::from_fn(|i| list(p[5 + i])), list(p[8]));
+        (o.irs, o.ir, o.spots) = (std::array::from_fn(|i| list(p[5 + i])), list(p[8]), list(p[9]));
         self.objs.set_len(o.heads.len());
         *o.mask.get_mut() = FAILED;
     }
@@ -191,12 +200,16 @@ pub fn make<C: crate::cg::Gen + 'static>(g: &'static G, c: C, run: impl FnOnce(C
     errs.extend(more);
     {
         let mut l = g.old.packed.lock().unwrap();
-        let ([fns, clos, consts], ir) = &mut *l;
+        let ([fns, clos, consts], ir, spots) = &mut *l;
+        let mut toks = vec![];
         ir.push(0);
-        let mut one = |k: *const crate::ir::Kept| if k as usize > 2 { unsafe { &*k }.pack(ir) } else { 0 };
+        let mut one = |k: *const crate::ir::Kept| if k as usize > 2 { let k = unsafe { &*k }; toks.extend(k.at.iter().map(|a| a.tok)); toks.push(k.def); k.pack(ir) } else { 0 };
         fns.extend((0..g.fns.len()).map(|f| one(g.gbodies.raw_get(f as u32))));
         clos.extend((0..g.clos.len()).map(|c| one(g.clos[c].kept)));
         consts.extend((0..g.consts.len()).map(|c| if g.consts[c].state == 2 && g.consts[c].np != 0 { one(g.kbodies.raw_get(c as u32)) } else { 0 }));
+        for q in toks { spots.extend([g.srcpos(q), g.callpos(q)].map(|q| (q, 0, 0))); }
+        spots.sort_unstable(); spots.dedup();
+        spots.retain_mut(|x| x.0 != 0 && g.cut(x.0).is_some() && { let (l, c) = g.place(x.0); *x = (x.0, l as u32, c as u32); true });
     }
     let c: &'static C = Box::leak(Box::new(c));
     let n = g.insts.len(); g.pbatch.set_len(n);
