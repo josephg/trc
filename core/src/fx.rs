@@ -346,7 +346,7 @@ const NCB: u32 = 11;
 const FAR: u32 = 1 << 29;
 const UREAD: &str = "access to union field";
 /// `Ob::tr` of an operator on operands not known yet: this plus the operation; the arguments are the types of both and of the result.
-const OPQ: u32 = BIND | 1 << 29;
+pub const OPQ: u32 = BIND | 1 << 29;
 /// In the second word of a queued argument: the first is the address of a value of this (open) type.
 const ARGT: u32 = 1 << 31;
 /// Impl headers `select` may accept for one question.
