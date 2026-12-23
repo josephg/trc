@@ -1,6 +1,6 @@
 #!/bin/bash
 # tests/unwind.sh COMPILER [FILES..]: with `-C panic=unwind`, stdout, stderr and exit code of tests/unwind/*.rs (or FILES) are those with rustc, but for the number of the
-# thread, places within its library and its list of frames; the bytes are the same with one thread and with several. Only where that is supported: arm64 macOS.
+# thread, places within its library and its list of frames; the bytes are the same with one thread and with several. Only where that is supported: not on wasm.
 cd "$(dirname "$0")/.."; ulimit -t 20 -c 0; export cc=$1 RUST_BACKTRACE=0; shift; [ $# != 0 ] || set -- tests/unwind/*.rs; export d=$(mktemp -d); trap 'rm -rf "$d"' EXIT
 norm() { sed -E "s/^thread 'main' \([0-9]+\)/thread 'main'/; s/panicked at (\/|library).*:\$/panicked at LIBRARY:/; /^stack backtrace:/d; /^ +[0-9]+: /d; /^ +at /d"; }
 one() { f=$1 n=$d/$(basename $1 .rs); rustc --edition 2021 -A warnings -C debug-assertions=on $f -o $n.r 2> $n.e || { echo "$f: rustc rejects it"; return; }

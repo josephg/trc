@@ -66,7 +66,7 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], batches: &[Batch], fnpos: &VArr<(u32, u32)
     live(g, cgs, &o, fnpos, &fnobjs, &mut ext);
     let (mut names, exit) = imports(g, &ext);
     let cells = cells(g, cgs, &o, &mut names);
-    let (libs, archives) = natives(g, &soname);
+    let (mut libs, archives) = natives(g, &soname);
     let (tries, full, unw) = (o.tries, o.full, o.unw);
     let mut c = Objects::load(g, &archives, &mut names, &|n| version(os.libs, n).is_some());
     let mut import = |n| names.iter().position(|x| *x == n).unwrap_or_else(|| { names.push(n); names.len() - 1 });
@@ -75,6 +75,8 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], batches: &[Batch], fnpos: &VArr<(u32, u32)
     let mut pan = Panics::new(g, cgs, &o, &mut names);
     let mut parts = vec![]; // import, the one behind it, code
     for i in 0..names.len() { if let Some(p) = os.parts.iter().find(|p| p.0 == names[i]) { let j = names.iter().position(|n| *n == p.1).unwrap_or_else(|| { names.push(p.1); names.len() - 1 }); parts.push((i, j, p.2)); } }
+    // Where the unwinder is, for a program that names it itself. Else it is opened when something panics.
+    if names.iter().any(|n| n.starts_with("_Unwind_")) && !libs.iter().any(|l| l == "libgcc_s.so.1") { libs.push("libgcc_s.so.1".into()); }
     let n = names.len();
     // Files and versions. As with a linker, libc comes last.
     let mut files: Vec<(&str, Vec<&str>)> = vec![];
