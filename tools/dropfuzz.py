@@ -47,6 +47,8 @@ impl<T, U> std::ops::Shl<U> for Op<T> { type Output = U; fn shl(self, u: U) -> U
 impl<T, U> std::ops::AddAssign<U> for Op<T> { fn add_assign(&mut self, _: U) { ch(61); } }
 impl<T, U> std::ops::Index<U> for Op<T> { type Output = T; fn index(&self, _: U) -> &T { ch(35); &self.0 } }
 impl<T, U> PartialEq<Op<U>> for Op<T> { fn eq(&self, _: &Op<U>) -> bool { ch(63); c() } }
+// Loops that would never end panic, whatever is said of overflow.
+fn up(n: i32) -> i32 { if n > 40 { panic!(); } n + 1 }
 fn less(n: i32) -> i32 { if n == 0 { panic!(); } n - 1 }
 fn look<T: Val>(x: &T) -> i32 { say(x.v()); x.v() }
 '''
@@ -504,7 +506,7 @@ class Gen:
         if kind == 'iter':
             t = s.pick(TYPES); nx = s.fresh(); a, b = s.pick([('%s', ''), ('%s', ''), ('%s', '.map(id)'), ('(_, %s)', '.enumerate()'), ('(%s, _)', '.zip(It { n: 2, f: mk, _d: D(700) })')])
             head = '%s in %s%s' % (a % s.pat(t), '(It { n: %d, f: |_| %s, _d: mk(%d) })' % (s.r.randrange(1, 4), s.leaf(t), nx), b)
-        out = [f'{i} += 1;'] if kind not in ('for', 'iter') else []
+        out = [f'{i} = up({i});'] if kind not in ('for', 'iter') else []
         for _ in range(s.r.randrange(1, 4)):
             if s.dead: break
             out += s.stmt(d - 1)
