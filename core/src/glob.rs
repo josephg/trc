@@ -2036,7 +2036,7 @@ impl G {
         let mut d = 0;
         loop {
             let t = self.tok(q);
-            match t & 63 { k::COMMA | k::GT if d == 0 => return q, k::SHR if d < 2 => return q, k::EOF => return q, k::LT => d += 1, k::SHL => d += 2, k::GT => d -= 1, k::SHR => d -= 2, k::LP | k::LB | k::LC => q += t >> 6, _ => {} }
+            match t & 63 { k::COMMA | k::GT if d == 0 => return q, k::SHR if d < 2 => return q, k::EOF => return q, k::LT => d += 1, k::SHL => d += 2, k::GT => d -= 1, k::SHR => d -= 2, k::GE if d > 0 => d -= 1, k::SHREQ if d > 1 => d -= 2, k::LP | k::LB | k::LC => q += t >> 6, _ => {} }
             q += 1;
         }
     }
@@ -2047,6 +2047,19 @@ impl G {
             match t & 63 { k::LT => d += 1, k::GT => d -= 1, k::SHR => d -= 2, k::GE | k::SHREQ => { d -= if t == k::GE { 1 } else { 2 }; if d <= 0 { return q; } } k::SHL => d += 2, k::LP | k::LB | k::LC => q += t >> 6, k::EOF | k::SEMI | k::RC => fail(q, "expected `>`"), _ => {} }
             q += 1;
             if d <= 0 { return q; }
+        }
+    }
+    /// The default at `q` of a parameter of the list `q0..end` names neither that one nor any behind it.
+    #[cold]
+    #[inline(never)]
+    fn forward(&self, q0: u32, q: u32, end: u32) {
+        let to = self.skip_default(q);
+        let mut p = q0 + 1;
+        while p < end {
+            while self.tok(p) == k::HASH { p = self.generic_attrs(p); }
+            let (n, e) = (self.tok(p + (self.tok(p) == kw(s::CONST)) as u32), self.skip_default(p));
+            if e >= to && n & 63 == k::IDENT { if let Some(x) = (q..to).find(|&x| self.tok(x) == n && !matches!(self.tok(x - 1), k::DOT | k::PATH) && self.tok(x + 1) != k::COLON) { fail(x, "generic parameter defaults cannot reference parameters before they are declared"); } }
+            p = e + 1;
         }
     }
     /// The lifetime parameter at `q` of the list at `q0`.
@@ -2073,7 +2086,7 @@ impl G {
         while q < end {
             let t = self.tok(q);
             match t & 63 { k::HASH if head => { q = self.generic_attrs(q); continue; } k::LIFE if head => { if n != 0 { fail(q, "lifetime parameters must be declared prior to type and const parameters"); } self.lifetime(q0, q); } k::LT => d += 1, k::GT | k::GE => d -= 1, k::SHR | k::SHREQ => d -= 2, k::SHL => d += 2, k::LP | k::LB | k::LC => q += t >> 6, k::COMMA if d == 1 => { if head { fail(q, "expected a generic parameter, found `,`"); } head = true; q += 1; continue; } k::IDENT if head => { if miss != 0 { break; } if dflt { miss = q; } f(t >> 6, q); n += 1; } _ => {} }
-            match t { k::EQ | k::ADDEQ | k::GE | k::SHREQ if d == 1 => { if self.tok(q0 - 1) == kw(s::IMPL) || self.tok(q0 - 2) == kw(s::FN) { fail(q, "defaults for generic parameters are not allowed here"); } (dflt, miss) = (true, 0); } _ => {} }
+            match t { k::EQ | k::ADDEQ | k::GE | k::SHREQ if d == 1 => { if self.tok(q0 - 1) == kw(s::IMPL) || self.tok(q0 - 2) == kw(s::FN) { fail(q, "defaults for generic parameters are not allowed here"); } (dflt, miss) = (true, 0); self.forward(q0, q + (t == k::EQ) as u32, end); } _ => {} }
             if q + 1 < end && t != k::LT && t != kw(s::CONST) { head = false; }
             q += 1;
         }

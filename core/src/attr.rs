@@ -69,6 +69,7 @@ pub fn other(g: &G, p: u32, end: u32, r: &mut u32) {
     if t == kw(s::UNSAFE) {
         if g.tok(p + 1) & 63 != k::LP { fail(p + 1, "expected `(`"); }
         let n = g.tok(p + 2);
+        if n == kw(s::UNSAFE) { fail(p + 2, "expected identifier, found keyword `unsafe`"); }
         if n & 63 == k::IDENT && matches!(g.name(n >> 6), "inline" | "cold" | "derive" | "repr" | "allow" | "warn" | "deny" | "expect" | "test" | "must_use" | "macro_use" | "macro_export" | "doc" | "path") || n & 63 == k::IDENT && IGNORED.contains(&g.name(n >> 6)) { refuse(g, end, p + 2, format!("`{}` is not an unsafe attribute", g.name(n >> 6))); }
         return attr(g, p + 2, p + 1 + (g.tok(p + 1) >> 6), r);
     }
