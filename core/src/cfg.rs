@@ -138,6 +138,7 @@ impl G {
             match t & 63 {
                 k::EOF | k::RC => fail(q, "unexpected end of an item"),
                 k::LT => d += 1, k::SHL => d += 2, k::GT => d -= 1, k::SHR => d -= 2, k::GE if d > 0 => d -= 1, k::SHREQ if d > 0 => d -= 2,
+                k::KW if t == kw(s::UNSAFE) && self.tok(q + 1) == kw(s::ASYNC) => fail(q + 1, "expected `extern` or `fn`, found `async`"),
                 k::SEMI => return q + 1,
                 // A module that ends in another chunk: only a walk in one piece can skip it.
                 k::LC if t >> 6 == 0 => fail(q, "unclosed bracket"),
