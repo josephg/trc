@@ -24,29 +24,39 @@ pub mod ops {
         "bitand" "bitand_assign" BitAnd bitand BitAndAssign bitand_assign & &= [bool i8 i16 i32 i64 i128 isize u8 u16 u32 u64 u128 usize]
         "bitor" "bitor_assign" BitOr bitor BitOrAssign bitor_assign | |= [bool i8 i16 i32 i64 i128 isize u8 u16 u32 u64 u128 usize]
         "bitxor" "bitxor_assign" BitXor bitxor BitXorAssign bitxor_assign ^ ^= [bool i8 i16 i32 i64 i128 isize u8 u16 u32 u64 u128 usize]
-        "shl" "shl_assign" Shl shl ShlAssign shl_assign << <<= [i8 i16 i32 i64 i128 isize u8 u16 u32 u64 u128 usize]
-        "shr" "shr_assign" Shr shr ShrAssign shr_assign >> >>= [i8 i16 i32 i64 i128 isize u8 u16 u32 u64 u128 usize]
+        "shl" "shl_assign" Shl shl ShlAssign shl_assign << <<= []
+        "shr" "shr_assign" Shr shr ShrAssign shr_assign >> >>= []
     }
-    // Shifts by an integer of another type.
-    macro_rules! shifts { ($($t:ident [$($r:ident)*])*) => { $($(
+    // Shifts by an integer of any type. By a reference to one: a single impl for all of them, where the real core has twelve.
+    /// The integers; those and references to them.
+    pub trait By_: super::marker::Copy {} pub trait ByRef_ {} impl<T: By_> ByRef_ for &T {}
+    macro_rules! shifts { ($($t:ident [$($r:ident)*])*) => { $(
+        impl By_ for $t {} impl ByRef_ for $t {}
+        impl<'a, T: By_> Shl<&'a T> for $t where $t: Shl<T, Output = $t> { type Output = $t; #[inline] #[track_caller] fn shl(self, rhs: &T) -> $t { Shl::shl(self, *rhs) } }
+        impl<'a, T: By_> Shr<&'a T> for $t where $t: Shr<T, Output = $t> { type Output = $t; #[inline] #[track_caller] fn shr(self, rhs: &T) -> $t { Shr::shr(self, *rhs) } }
+        impl<'b, T: ByRef_> Shl<T> for &'b $t where $t: Shl<T, Output = $t> { type Output = $t; #[inline] #[track_caller] fn shl(self, rhs: T) -> $t { Shl::shl(*self, rhs) } }
+        impl<'b, T: ByRef_> Shr<T> for &'b $t where $t: Shr<T, Output = $t> { type Output = $t; #[inline] #[track_caller] fn shr(self, rhs: T) -> $t { Shr::shr(*self, rhs) } }
+        impl<'a, T: By_> ShlAssign<&'a T> for $t where $t: ShlAssign<T> { #[inline] #[track_caller] fn shl_assign(&mut self, rhs: &T) { ShlAssign::shl_assign(self, *rhs) } }
+        impl<'a, T: By_> ShrAssign<&'a T> for $t where $t: ShrAssign<T> { #[inline] #[track_caller] fn shr_assign(&mut self, rhs: &T) { ShrAssign::shr_assign(self, *rhs) } }
+    $(
         impl Shl<$r> for $t { type Output = $t; #[inline] #[track_caller] fn shl(self, rhs: $r) -> $t { self << rhs } }
         impl Shr<$r> for $t { type Output = $t; #[inline] #[track_caller] fn shr(self, rhs: $r) -> $t { self >> rhs } }
         impl ShlAssign<$r> for $t { #[inline] #[track_caller] fn shl_assign(&mut self, rhs: $r) { *self <<= rhs } }
         impl ShrAssign<$r> for $t { #[inline] #[track_caller] fn shr_assign(&mut self, rhs: $r) { *self >>= rhs } }
-    )*)* } }
+    )* )* } }
     shifts! {
-        i8 [i16 i32 i64 i128 isize u8 u16 u32 u64 u128 usize]
-        i16 [i8 i32 i64 i128 isize u8 u16 u32 u64 u128 usize]
-        i32 [i8 i16 i64 i128 isize u8 u16 u32 u64 u128 usize]
-        i64 [i8 i16 i32 i128 isize u8 u16 u32 u64 u128 usize]
-        i128 [i8 i16 i32 i64 isize u8 u16 u32 u64 u128 usize]
-        isize [i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 usize]
-        u8 [i8 i16 i32 i64 i128 isize u16 u32 u64 u128 usize]
-        u16 [i8 i16 i32 i64 i128 isize u8 u32 u64 u128 usize]
-        u32 [i8 i16 i32 i64 i128 isize u8 u16 u64 u128 usize]
-        u64 [i8 i16 i32 i64 i128 isize u8 u16 u32 u128 usize]
-        u128 [i8 i16 i32 i64 i128 isize u8 u16 u32 u64 usize]
-        usize [i8 i16 i32 i64 i128 isize u8 u16 u32 u64 u128]
+        i8 [i8 i16 i32 i64 i128 isize u8 u16 u32 u64 u128 usize]
+        i16 [i8 i16 i32 i64 i128 isize u8 u16 u32 u64 u128 usize]
+        i32 [i8 i16 i32 i64 i128 isize u8 u16 u32 u64 u128 usize]
+        i64 [i8 i16 i32 i64 i128 isize u8 u16 u32 u64 u128 usize]
+        i128 [i8 i16 i32 i64 i128 isize u8 u16 u32 u64 u128 usize]
+        isize [i8 i16 i32 i64 i128 isize u8 u16 u32 u64 u128 usize]
+        u8 [i8 i16 i32 i64 i128 isize u8 u16 u32 u64 u128 usize]
+        u16 [i8 i16 i32 i64 i128 isize u8 u16 u32 u64 u128 usize]
+        u32 [i8 i16 i32 i64 i128 isize u8 u16 u32 u64 u128 usize]
+        u64 [i8 i16 i32 i64 i128 isize u8 u16 u32 u64 u128 usize]
+        u128 [i8 i16 i32 i64 i128 isize u8 u16 u32 u64 u128 usize]
+        usize [i8 i16 i32 i64 i128 isize u8 u16 u32 u64 u128 usize]
     }
     // Of closures and the like the compiler knows how to call them, as of references to them. The impls below are for what a program implements them for.
     #[lang = "fn_once"] pub const trait FnOnce<Args> { type Output; extern "rust-call" fn call_once(self, args: Args) -> Self::Output; }

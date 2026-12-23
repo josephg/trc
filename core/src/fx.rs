@@ -1465,6 +1465,8 @@ impl<'g> Fx<'g> {
                     for i in gv..gv + im.np { if self.ltl[i as usize] == NONE { let v = self.newvar(false); self.ltl[i as usize] = v; } }
                     let old = std::mem::replace(&mut self.spec, true);
                     ok = g.bounds.slice(im.b0 as usize, im.nb as usize).iter().all(|b| { let a = self.inst(b.args, gv); self.may(b.tr, a, depth + 1) });
+                    // What `mat` does not compare: an associated type in the head.
+                    if ok && g.hasj(im.args) { let a = self.inst(im.args, gv); ok = self.same(a, args) != 0; }
                     self.spec = old;
                 }
                 if ok && n != 0 {
@@ -1836,7 +1838,10 @@ impl<'g> Fx<'g> {
             let s = (gv + i) as usize;
             if self.unsized_(t) && self.mrlx.is_none_or(|r| i > 63 || r >> i & 1 == 0) { return 0; }
             if self.ltl[s] == NONE { self.ltl[s] = t; return 2; }
-            return self.same(self.ltl[s], t);
+            let r = self.same(self.ltl[s], t);
+            // What tells more is kept: bounds are asked about it.
+            if r == 1 && self.is_var(self.ltl[s]) { self.ltl[s] = t; }
+            return r;
         }
         if let Tk::Proj(..) = self.g.tys[p as usize] { return 1; }
         if mods(t) != 0 { return 0; }
@@ -5813,11 +5818,19 @@ impl<'g> Fx<'g> {
         if byval { self.check_unsized(fun.body); } else if self.gener && !self.wide && fun.np != 0 && !g.in_core(self.module) { self.check_values(fun.body); }
         if fun.konst && self.b.ndrops != 0 { self.const_drops(fun.body); }
     }
+    /// May a value of this (global) type need drop, by the bounds here? `Pair<T>` does not where `T: Copy`.
+    fn may_drop(&self, t: Ty) -> bool {
+        match self.g.nd(t) { 0 => false, 2 => true, _ => match self.g.tys[t as usize] {
+            Tk::Param(_) | Tk::Proj(..) => self.builtin(COPY, t) != 2,
+            Tk::Array(e, _) | Tk::Slice(e) => self.may_drop(e),
+            _ => self.g.drop_fields(t).iter().any(|x| self.may_drop(x.2)),
+        } }
+    }
     /// Rejects a `const fn` that drops a parameter. Other values may turn out to need none, which shows when it runs.
     #[cold]
     fn const_drops(&self, tk: u32) {
         if self.g.in_core(self.module) { return; }
-        for i in &self.b.insts { if i.op == op::DROP && i.x & DF_OPEN == 0 && matches!(rk(i.a), LOC | ADDR) && self.b.params.iter().any(|p| (p & 0x3fff_ffff) as usize == ri(i.a)) && self.g.nd(self.norm(i.ty, true)) != 0 { fail(tk, format!("destructor of `{}` cannot be evaluated at compile-time", self.tn(i.ty))); } }
+        for i in &self.b.insts { if i.op == op::DROP && i.x & DF_OPEN == 0 && matches!(rk(i.a), LOC | ADDR) && self.b.params.iter().any(|p| (p & 0x3fff_ffff) as usize == ri(i.a)) && self.may_drop(self.norm(i.ty, true)) { fail(tk, format!("destructor of `{}` cannot be evaluated at compile-time", self.tn(i.ty))); } }
     }
     /// Rejects a provided body that has a value of type `Self`, or passes `Self` as a type argument, though it may not be `Sized`.
     #[inline(never)]
