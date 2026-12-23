@@ -4,7 +4,9 @@
 # FLAGS: more options of the compiler, such as `--image` of the real std.
 cd "$(dirname "$0")"; ulimit -t 20 -c 0; cc=$1 target=$2 run=$3; d=$(mktemp -d); trap 'rm -rf "$d"' EXIT; bad=0; export RUST_BACKTRACE=0
 . ./oracle.sh; rustc --edition 2021 -A warnings $(checks $cc $FLAGS) --cfg oracle messages.rs -o $d/r || exit 1
-norm() { sed -E "s/^thread 'main' \([0-9]+\)/thread 'main'/; s/panicked at (\/|<core>).*:\$/panicked at LIBRARY:/"; }
+# rustc's program is one of the host: there -1 has 64 bits.
+export wrap=; case $target in wasm32*) wrap='; s/18446744073709551615/4294967295/';; esac
+norm() { sed -E "s/^thread 'main' \([0-9]+\)/thread 'main'/; s/panicked at (\/|<core>).*:\$/panicked at LIBRARY:/$wrap"; }
 all=$(sed -n 's/^        \([0-9]*\) => .*/\1/p' messages.rs)
 one() { n=$1; mkdir $d/$n; { cat messages.rs; echo "const CASE: u32 = $n;"; } > $d/$n/messages.rs
   ( cd $d/$n; $cc $FLAGS --edition 2021 ${target:+--target $target} messages.rs -o m 2> e ) || { echo "$n: not compiled: $(head -3 $d/$n/e)"; return; }
