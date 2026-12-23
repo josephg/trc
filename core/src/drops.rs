@@ -195,7 +195,7 @@ impl Fx<'_> {
 
     // ------------------------------------------------------------ what is due
     /// Emits the drop of the value at `p + off`. It counts as a call.
-    fn drop_at(&mut self, ty: Ty, p: Ref, off: u32, path: u32, x: u16) {
+    pub(super) fn drop_at(&mut self, ty: Ty, p: Ref, off: u32, path: u32, x: u16) {
         if self.dead { return; }
         let a = self.addr(p, off);
         self.b.ncalls += 1; self.b.ndrops += 1;
