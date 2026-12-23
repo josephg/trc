@@ -2195,6 +2195,33 @@ impl<'g> Fx<'g> {
         self.ltl.truncate(gv); self.lt.truncate(lv); self.env.truncate(known.0); self.seenp.truncate(known.1);
         ok
     }
+    /// Does type `t` name an associated type of what a parameter stands for?
+    fn asks(&self, t: Ty) -> bool {
+        let g = self.g;
+        g.hasp(t) && match g.tys[(t & BASE) as usize] { Tk::Proj(it, _) => !g.opaque(it), Tk::App(_, a, n) | Tk::Tuple(a, n) => (a..a + n).any(|i| self.asks(g.tylist[i as usize])), Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) => self.asks(e), _ => false }
+    }
+    /// Is there what the type names that method `f` of an inherent impl returns, for `x`? If not, rustc does not see the method, and looks on in what `x` derefs to.
+    #[cold]
+    #[inline(never)]
+    fn returns(&mut self, f: &Func, x: Ty) -> bool {
+        let g = self.g;
+        let (gv, lv, known) = (self.ltl.len(), self.lt.len(), (self.env.len(), self.seenp.len()));
+        self.ltl.resize(gv + t::NPARAM as usize, NONE);
+        let old = self.mrlx.replace(u64::MAX);
+        self.mat(f.self_ty, x, gv as u32);
+        self.mrlx = old;
+        for i in gv..gv + f.np as usize { if self.ltl[i] == NONE { let v = self.newvar(false); self.ltl[i] = v; } }
+        self.fuel = FUEL;
+        let (mut l, mut ok) = (vec![f.ret], true);
+        while let Some(t) = l.pop() {
+            if !self.asks(t) { continue; }
+            // Of one in another only the inner one is asked for: the outer one has no type to be of without it.
+            if let Tk::Proj(it, a) = g.tys[(t & BASE) as usize] { if !self.asks(a) { let (own, tr) = (self.own_split(it, a).0, g.atys[it as usize].tr); let a = self.inst(own, gv as u32); ok = ok && self.may(tr, a, 0); continue; } }
+            l.extend(g.parts_of(t & BASE));
+        }
+        self.ltl.truncate(gv); self.lt.truncate(lv); self.env.truncate(known.0); self.seenp.truncate(known.1);
+        ok
+    }
     /// Is `def` in an impl for `self.pty`, not for other arguments of the same type?
     fn of_pty(&mut self, def: Def) -> bool {
         let st = match dk(def) { d::FN => self.g.fns[di(def)].self_ty, d::CONST => self.g.consts[di(def)].self_ty, _ => return true };
@@ -3963,6 +3990,7 @@ impl<'g> Fx<'g> {
                             if let Some(x) = self.over_deref(e) { return self.method(x, name); }
                             fail(nt, "associated function called as a method");
                         }
+                        if f.np != 0 && self.g.hasj(f.ret) && self.asks(f.ret) && !self.returns(f, ty) { if let Some(x) = self.over_deref(e) { return self.method(x, name); } }
                         if self.ltat != 0 { self.lifes_given(f, true); }
                         let mut pt = self.g.tylist[f.params as usize];
                         let gv = if f.np != 0 {
@@ -4846,7 +4874,7 @@ impl<'g> Fx<'g> {
     #[inline(never)]
     fn offset_of(&mut self) -> E {
         self.p += 1;
-        if self.t() & 63 == k::IDENT && self.peek(1) & 63 == k::LP { match self.g.name(self.t() >> 6) { "asm" => return self.asm(false), "naked_asm" => return self.asm(true), _ => {} } }
+        if self.t() & 63 == k::IDENT && self.peek(1) & 63 == k::LP { match self.g.name(self.t() >> 6) { "asm" => return self.asm(false), "naked_asm" | "global_asm" => return self.asm(true), _ => {} } }
         if self.t() & 63 != k::IDENT || self.g.name(self.t() >> 6) != "offset_of" || self.peek(1) & 63 != k::LP { self.err("unknown `builtin #` construct"); }
         self.p += 1;
         let end = self.p + (self.t() >> 6);
@@ -6104,7 +6132,10 @@ impl<'g> Fx<'g> {
         let half = (std::mem::take(&mut self.half), std::mem::take(&mut self.halfo), self.eqp);
         let save = (self.p, self.module, self.self_ty, self.holes, self.inbody, (self.own, self.trown, self.kb, self.pl, self.wh), std::mem::take(&mut self.psc));
         (self.module, self.holes, self.inbody) = (al.module, false, false);
+        // What is not there for its trait is an error only where the alias is used.
+        let missed = std::mem::replace(&mut self.missed, 1);
         let ty = self.read_alias(a);
+        self.missed = missed;
         (self.p, self.module, self.self_ty, self.holes, self.inbody, (self.own, self.trown, self.kb, self.pl, self.wh), self.psc) = save;
         (self.half, self.halfo, self.eqp) = half;
         al.ty = ty; al.state = 2;
@@ -6154,7 +6185,7 @@ impl<'g> Fx<'g> {
     fn applied_alias1(&mut self, a: usize, mut l: Vec<Ty>, tk: u32, open: bool) -> Ty {
         let ty = self.alias_ty(a);
         let np = { let x = &self.g.aliases[a]; if x.lt != 0 { self.lf |= 1; } x.np };
-        if np == 0 && l.is_empty() { if self.inbody && *self.g.adtb { self.wf(ty, tk); } return ty; }
+        if np == 0 && l.is_empty() { let ty = if ty & LOCAL == 0 && self.g.hasj(ty) && *self.g.ready >= 2 { self.nz(ty) } else { ty }; if self.inbody && *self.g.adtb { self.wf(ty, tk); } return ty; }
         if l.len() < np as usize && !(open && l.is_empty()) { let x = self.g.aliases.at(a); self.defaults(x.gt, x.module, None, &mut l); }
         if l.len() != np as usize && !(open && l.is_empty()) { fail(tk, format!("this type alias takes {np} generic arguments but {} were supplied", l.len())); }
         if self.deferred { return t::UNIT; }
