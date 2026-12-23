@@ -43,7 +43,7 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], batches: &[Batch], fnpos: &VArr<(u32, u32)
     let (natives, archives) = natives(g, &id);
     // What the unwinder reads comes behind the code around, and has a frame more for each part of that and one for the end.
     let (tries, full) = (o.tries, o.full);
-    let uw = o.unw.then(|| Compact::room(cgs, &o.all, 5));
+    let uw = o.unw.then(|| Tables::room(cgs, &o.all, 5));
     let mut c = Objects::load(g, &archives, &mut imp_names, &|_| true);
     let ob = |i: usize| unsafe { &*g.objs[i] };
     let mut libs = W(vec![]);
@@ -182,8 +182,8 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], batches: &[Batch], fnpos: &VArr<(u32, u32)
         let start = [0xa9bf7bfd, 0x910003fd, bl(around + 8, code(*g.main)), 0xa8c17bfd, 0xd65f03c0, bl(around + 20, starts_at(1)), 0x52800ca0, 0x17fffffc];
         for (i, w) in start.iter().enumerate() { put(around + i * 4, &w.to_le_bytes()); }
         let at = around as u32;
-        let c = Compact::new(cgs, batches, bases, &[(stubs as u32, 0, vec![]), (at, 0x0400_0000, vec![kind::TRY, 20]), (at + 32, 0x0400_0001, vec![kind::TRY, 48]), (at + AROUND as u32, 0, vec![])], text as u32);
-        let b = c.bytes(around + AROUND, pers as u32, &code);
+        let c = Tables::new(cgs, batches, bases, &[(stubs as u32, 0, vec![]), (at, 0x0400_0000, vec![kind::TRY, 20]), (at + 32, 0x0400_0001, vec![kind::TRY, 48]), (at + AROUND as u32, 0, vec![])], text as u32);
+        let b = c.compact(around + AROUND, pers as u32, &code);
         if b.len() > uw.unwrap() { fail(0, "internal: tables for the unwinder"); }
         put(around + AROUND, &b);
     }
