@@ -324,9 +324,6 @@ impl G {
 }
 
 impl Fx<'_> {
-    /// `dyn A + B`. `near`: right behind `&` or `*`, where rustc does not take a `+`.
-    #[cold]
-    #[inline(never)]
     /// Until 2018, a trait at `start` where a type is due is one without the `dyn`.
     #[cold]
     #[inline(never)]
@@ -337,6 +334,9 @@ impl Fx<'_> {
         let near = start > 0 && matches!(g.tok(start - 1), x if x == k::AND || x == k::ANDAND || x & 63 == k::LIFE || x == kw(s::MUT) || x == kw(s::CONST));
         self.dyn_ty(near)
     }
+    /// `dyn A + B`. `near`: right behind `&` or `*`, where rustc does not take a `+`.
+    #[cold]
+    #[inline(never)]
     pub(super) fn dyn_ty(&mut self, near: bool) -> Ty {
         let g = self.g;
         let start = self.p;
