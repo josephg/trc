@@ -721,7 +721,9 @@ pub fn trait_bounds(g: &G, i: usize) {
     // Those on `Self` in a `where` are supertraits too.
     let (mut sup, rest): (Vec<Bound>, Vec<Bound>) = l.into_iter().partition(|b| g.bself(b) == t::PARAM0);
     let ns = sup.len() as u32;
-    let (mut imp, mut rest): (Vec<Bound>, Vec<Bound>) = rest.into_iter().partition(|b| fx.implied.contains(b));
+    // So is what is said of an associated type of one of its own: `<Self::A as B>::C: D`.
+    let inner = |b: &Bound| { let (mut t, mut n) = (g.bself(b), 0); while let Tk::Proj(a, x) = g.tys[(t & BASE) as usize] { if mods(t) != 0 || t & LOCAL != 0 { return false; } let (tr, x) = (g.atys[a as usize].tr, g.own_split(a, x).0); if (t0.t0..t0.t0 + t0.nt).contains(&a) { return n > 0 && x == me; } if tr & OPAQUE != 0 { return false; } n += 1; t = g.trargs(tr, &x)[0]; } false };
+    let (mut imp, mut rest): (Vec<Bound>, Vec<Bound>) = rest.into_iter().partition(|b| fx.implied.contains(b) || inner(b));
     // All that is said in an alias is implied by it.
     if t.spec == 3 { imp.append(&mut rest); }
     if imp.iter().any(|b| b.tr == i as u32) { fail(t.tok, format!("cycle in the supertraits of `{}`: what is said of an associated type names the trait itself", g.name(t.name))); }
