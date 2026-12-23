@@ -155,7 +155,7 @@ def whole(m, f):
     return f.docs(p), q, ''
 # Those that derust reads over stay. The others get the name of one of these: macros that take attributes must still match.
 OVER = re.findall(r'"(\w+)"', re.search(r'RUSTC_IGNORED[^=]*=(.*?);', open(SRC + 'attr.rs').read(), re.S).group(1))
-IGN = r"rustc_(?!(?:intrinsic|builtin_macro|specialization_trait|unsafe_specialization_marker|allow_lifetime_dependent_specialization|macro_transparency|const_stable|const_unstable|" + '|'.join(OVER) + r")\b)\w+|marker|link_section"
+IGN = r"rustc_(?!(?:intrinsic|builtin_macro|specialization_trait|unsafe_specialization_marker|allow_incoherent_impl|has_incoherent_inherent_impls|allow_lifetime_dependent_specialization|macro_transparency|const_stable|const_unstable|" + '|'.join(OVER) + r")\b)\w+|link_section"
 FEATS = set(re.findall(r'\("(\w+)", [A-Z]', re.search(r'pub const FEATS.*?\];', open(SRC + 'mac.rs').read(), re.S).group()))
 def features(m, f):
     """Only those that derust knows."""
@@ -188,6 +188,7 @@ RULES = [
     ('pattern types', r'(?:\bcrate::(?:pat::)?)?\bpattern_type!\s*\(\s*([^()]*?)\s+is\s[^()]*\)', lambda m, f: f.text[m.start(1):m.end(1)]),
     ('f16, f128: their modules', r'\bmod\s+(?=(?:f16|f128)\s*;)', whole),
     ('code for processors, which needs `core::arch`: that is another repository', r'\btarget_arch(?=\s*=\s*~|\s*=>)', lambda m, f: 'target_none' if f.path.endswith(('/hint.rs', '/slice/ascii.rs', '/str/pattern.rs')) else None),
+    ('what drops a box and what is in it', r'\bunsafe impl<#\[may_dangle\] T: \?Sized, A: Allocator> Drop for Box<T, A>', lambda m, f: '#[lang = "box_drop"] trait BoxDrop { fn whole(&mut self); } impl<T: ?Sized, A: Allocator> BoxDrop for Box<T, A> { fn whole(&mut self) { unsafe { ptr::drop_in_place(self.0.as_ptr()); Drop::drop(self); ptr::drop_in_place(&mut self.1); } } } ' + m[0]),
     ('extern types', r'(?:\bunsafe\s+)?\bextern\s+(?:~+\s*)?\{\s*((?:#\[' + A + r'\]\s*)*(?:pub(?:\([^)]*\))?\s+)?)type\s+(\w+)\s*;\s*\}', lambda m, f: f'{m[1]}struct {m[2]};'),
 ]
 if without: RULES = [r for r in RULES if not re.search(without, r[0])]
