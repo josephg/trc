@@ -80,7 +80,7 @@ def main():
     if lost: print('NOT IN MODES of fuzzall.py: ' + ', '.join(sorted(lost)))
     if a.list: print('\n'.join(m[0] for m in MODES)); return bool(lost)
     if a.report: return report(a) or bool(lost)
-    a.cc = os.path.abspath(a.cc); end = time.time() + a.t; lock = threading.Lock(); busy = set(); tmp = os.path.join(os.environ.get('TMPDIR', '/tmp'), f'fuzzall-{a.run}-{os.getpid()}'); procs = set()
+    a.cc = os.path.abspath(a.cc); end = time.time() + a.t; lock = threading.Lock(); busy = set(); gone = []; tmp = os.path.join(os.environ.get('TMPDIR', '/tmp'), f'fuzzall-{a.run}-{os.getpid()}'); procs = set()
     todo = [m for m in MODES if not missing(m[0]) and (not a.only or any(w in m[0] for w in a.only.split(',')))]
     hello = tempfile.mkdtemp(); open(hello + '/a.rs', 'w').write('fn main() {}\n'); has_o = subprocess.run([a.cc, '-O', hello + '/a.rs', '-o', hello + '/a'], capture_output=True).returncode == 0; shutil.rmtree(hello)
     if not has_o: print('no -O in this compiler')
@@ -113,6 +113,9 @@ def main():
         while True:
             with lock:
                 if end - time.time() < 8: return
+                if not os.path.exists(a.cc):
+                    if gone: return
+                    gone.append(1); print(f'THE COMPILER IS GONE: {a.cc}: nothing after this counts', flush=True); return
                 with Json(a.state) as d:
                     l = [m for m in todo if m[0] not in busy] or todo; m = min(l, key=lambda m: d.get(m[0], {}).get('time', 0) / share(m[0])); busy.add(m[0]); x = d.get(m[0], {})
                 n = x.get('next', m[2])
@@ -127,7 +130,7 @@ def main():
                     x = d.setdefault(m[0], {'all': 0, 'good': 0, 'bad': 0, 'odd': 0, 'time': 0, 'from': s, 'to': 0, 'note': {}})
                     x['all'] += r[0]; x['good'] += r[1]; x['bad'] += r[2]; x['odd'] += odd; x['time'] += t; x['to'] = s + n
                     for k, v in [*r[3].items()] + ([(f'with {FL[opt]}:', r[0])] if opt else []): x['note'][k] = x['note'].get(k, 0) + v
-                    x['next'] = max(1, min(int(n * 12 / max(t, .1)), 4 * n))
+                    x['next'] = n if odd else max(1, min(int(n * 12 / max(t, .1)), 4 * n)) # a fuzzer that ends at once with an error is not fast
                 if r[2] or odd: print(f'{m[0]}, seeds {s}..{s + n - 1}: {f"{r[2]} differences" if r[2] else "broken"}{" with " + FL[opt] if opt else ""}', flush=True)
     os.makedirs(tmp, exist_ok=True); rustc = shutil.which('rustc') or 'rustc'; W_ = WASMCC.replace('$CC', a.cc); sh = {'wasmcc': W_, 'w/rustc': WASMCC.replace('$CC', rustc), 'r/rustc': f'#!/bin/sh\nexec "{rustc}" "$@" {OFF}\n', 'rw/rustc': WASMCC.replace('$CC', rustc).replace(' -o "$out.wasm"', f' {OFF} -o "$out.wasm"')}
     for v, x in FL.items(): sh[v + 'cc'] = f'#!/bin/sh\nexec "{a.cc}" {x} "$@"\n'; sh[v + 'wasmcc'] = W_.replace('--target', x + ' --target')
