@@ -68,6 +68,9 @@ impl Fx<'_> {
     #[inline]
     pub(super) fn due(&self) -> usize { self.d.sch.len() }
     #[inline(never)]
+    /// The same where the token at `q` was written: a macro may be of a crate of another edition.
+    #[inline]
+    pub(super) fn y24(&self, q: u32) -> bool { if q < crate::load::X0 { self.d.y24 } else { self.g.edition_of(q) >= "2024" } }
     pub(super) fn reset_drops(&mut self) { let y24 = self.dr && self.g.since2024(); let d = &mut self.d; d.y24 = y24; d.sch.clear(); d.el.0 = NOREF; d.recs.clear(); d.boxes.clear(); d.kids.clear(); d.at.clear(); d.pend.clear(); d.roots.clear(); d.chains.clear(); d.moves = 0; (d.ext, d.under, d.extm, d.top) = (false, false, false, false); d.tail = u32::MAX; d.test = (0, 0, 0); }
     /// This body may have values that need drop, though others of this crate have none, see `G::mayd`.
     pub fn drops_on(&mut self) { if !self.bdr { (self.dr, self.bdr) = (true, true); self.reset_drops(); } }

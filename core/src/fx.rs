@@ -4438,7 +4438,7 @@ impl<'g> Fx<'g> {
         let ns = std::mem::replace(&mut self.nostruct, true);
         let start = self.p;
         let f = if self.eat(kw(s::LET)) {
-            if self.dr && self.d.y24 { self.let_chain(start, false) } else {
+            if self.dr && self.y24(start - 1) { self.let_chain(start, false) } else {
                 let m = self.due();
                 let f = self.let_cond();
                 if self.t() == k::ANDAND { self.let_chain_on(start, false, m, vec![(f, self.d.scr)]) } else { f }
@@ -4777,7 +4777,7 @@ impl<'g> Fx<'g> {
         let (due, tail, div) = (self.due(), self.d.tail, self.div);
         // Before edition 2024 the temporaries of its last expression live as long as those of the statement around it.
         let old = self.d.out;
-        if !self.dr || self.d.y24 { self.d.tail = due as u32; } else if tail != drops::LABT { (self.d.out, self.d.tail) = ((self.cx.len() as u32 + 1, tail.min(due as u32)), drops::LABT); }
+        if !self.dr || self.y24(self.p) { self.d.tail = due as u32; } else if tail != drops::LABT { (self.d.out, self.d.tail) = ((self.cx.len() as u32 + 1, tail.min(due as u32)), drops::LABT); }
         let lab = self.d.tail == drops::LABT;
         let brk = self.label();
         let m = self.merge(want, dst);
@@ -4947,6 +4947,7 @@ impl<'g> Fx<'g> {
     fn block1<const DR: bool>(&mut self, want: Ty, dst: Dst) -> E {
         // `end`, `want` and `dst` change while the expansions of macros that are statements are read in place: `up` is their number.
         let mut end = self.p + (self.t() >> 6);
+        let open = self.p;
         let close = end; // `end` stops before statements at the end that a `cfg` cuts out
         let (mut want, mut dst, mut up) = (want, dst, 0);
         if self.t() & 63 != k::LC { self.err("expected `{`"); }
@@ -4958,6 +4959,7 @@ impl<'g> Fx<'g> {
         let div = std::mem::take(&mut self.div);
         let (m, ext, under) = if DR { (self.due(), std::mem::take(&mut self.d.ext), self.d.tail) } else { (0, false, 0) };
         let mut s0 = m;
+        let y24 = DR && self.y24(open);
         loop {
             if self.p >= end {
                 if up == 0 { break; }
@@ -4967,7 +4969,7 @@ impl<'g> Fx<'g> {
                 continue;
             }
             if self.cmode { let m = (self.pos(), self.p); self.marks.push(m); }
-            if DR { self.end_stmt(s0); s0 = self.due(); let last = self.is_last(end) && (up == 0 || self.up.last().unwrap().last); self.d.ext = ext && last; self.d.tail = if !last || self.d.y24 { s0 as u32 } else if under == drops::LABT { under } else { under.min(m as u32) }; }
+            if DR { self.end_stmt(s0); s0 = self.due(); let last = self.is_last(end) && (up == 0 || self.up.last().unwrap().last); self.d.ext = ext && last; self.d.tail = if !last || y24 { s0 as u32 } else if under == drops::LABT { under } else { under.min(m as u32) }; }
             let (t, at) = (self.t(), self.p);
             if matches!(t, k::SEMI | k::HASH) { if t == k::SEMI { self.p += 1; } else { end = self.attr_stmt(end); } continue; }
             if t == kw(s::LET) { self.let_::<DR>(); if DR { s0 = self.due(); } continue; }
@@ -5009,7 +5011,7 @@ impl<'g> Fx<'g> {
             if place && (dst.p == NOREF || DR && self.due() > m) { if let M(..) = r.v() { if dst.p == NOREF { r = self.temp(r); let v = self.pre(r).v(); r.set_v(v); } else { self.put(dst, r); r.set_v(Done); } } }
             if let J(..) = r.v() { r = self.rv(r); } if want != NONE && mods(self.sh(r.ty())) != 0 { self.p = tk; r = self.coerce(r, want); }
         } else if self.div { r = Self::never(); }
-        if DR { if self.d.y24 { self.leave(m); } else if s0 > m { self.leave_to(m, s0); } self.d.tail = under; }
+        if DR { if y24 { self.leave(m); } else if s0 > m { self.leave_to(m, s0); } self.d.tail = under; }
         self.pop_scope(mark);
         self.nostruct = ns;
         self.div |= div;

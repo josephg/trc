@@ -685,14 +685,14 @@ impl Fx<'_> {
                     let x = self.b.insts[i as usize];
                     if !matches!(x.op, op::PADD | op::FIELD | op::ELEM) && (x.op != op::LOAD || mods(x.ty) == 0) { return e; }
                     let t = if x.op == op::LOAD { self.box_at(i) } else { NONE };
-                    l.push((x, t)); r = x.a;
+                    l.push((x, t, self.dr && self.d.boxes.contains(&r))); r = x.a;
                 }
                 LOC => match self.b.insts.iter().rev().find(|x| x.op == op::SET && x.a == ri(r) as u32) { Some(x) => r = x.b, None => return e },
                 _ => return e,
             }
         };
         let L(mut r, _) = self.slow_var(var).v() else { return e };
-        for (x, t) in l.iter().rev() { r = if x.op == op::ELEM { self.e2(x.op, x.ty, r, x.b) } else { self.e1(x.op, x.ty, r, x.b) }; if *t != NONE { self.note_box(r, *t); } }
+        for (x, t, own) in l.iter().rev() { r = if x.op == op::ELEM { self.e2(x.op, x.ty, r, x.b) } else { self.e1(x.op, x.ty, r, x.b) }; if *t != NONE { self.note_box(r, *t); } if *own { self.d.boxes.push(r); } }
         let n = E::new(e.ty(), L(r, o));
         if self.dr { self.note_same(e, n); }
         n
