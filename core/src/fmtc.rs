@@ -92,7 +92,12 @@ impl Fx<'_> {
         if u != k::LP { self.err("expected `(`"); }
         let end = self.p + (self.t() >> 6);
         self.p += 1;
-        if self.p < end { self.format(end, false, false); }
+        let tk = self.p;
+        // Without the option only what the arguments do matters. With it the texts of `assert!` and others that say what failed are still missing, and those of panics that no macro makes.
+        if self.p < end || self.g.loud {
+            let e = if self.p < end { self.format(end, false, self.g.loud) } else { let d = self.memlocal(self.g.adts[self.lang(La::ARGUMENTS) as usize].ty); self.fmt_text(d, b"explicit panic".to_vec()) };
+            if self.g.loud && !self.dead && !self.cmode { self.fmt_panic(e, tk - 2); }
+        }
         self.p += 1;
         if !self.dead { self.raw(op::TRAP, 0, 0, 0, 0); self.dead = true; }
         self.div = true;
@@ -185,13 +190,42 @@ impl Fx<'_> {
         }
         let ty = g.adts[self.lang(La::ARGUMENTS) as usize].ty;
         let d = self.memlocal(ty);
-        let (at, rest) = if code.is_empty() { (text, None) } else { flush(&mut code, &mut text); code.push(0); (code, Some(slots)) };
-        let n = at.len();
-        let o = mk(OBJ, g.obj(Obj { bytes: at, relocs: vec![], align: 1, cst: false, own: NONE, var: false }));
+        if code.is_empty() { return self.fmt_text(d, text); }
+        flush(&mut code, &mut text);
+        code.push(0);
+        let o = mk(OBJ, g.obj(Obj { bytes: code, relocs: vec![], align: 1, cst: false, own: NONE, var: false }));
         self.store(t::USIZE, d.p, 0, o);
-        let a = match rest { None => self.imm((n << 1 | 1) as i64), Some(slots) => self.fmt_slots(&slots, &args) };
+        let a = self.fmt_slots(&slots, &args);
         self.store(t::USIZE, d.p, g.pw, a);
         E::new(ty, L(d.p, 0))
+    }
+    /// `fmt::Arguments` at `d` of a text only.
+    fn fmt_text(&mut self, d: Dst, text: Vec<u8>) -> E {
+        let n = self.imm((text.len() << 1 | 1) as i64);
+        let o = mk(OBJ, self.g.obj(Obj { bytes: text, relocs: vec![], align: 1, cst: false, own: NONE, var: false }));
+        self.store(t::USIZE, d.p, 0, o);
+        self.store(t::USIZE, d.p, self.g.pw, n);
+        E::new(self.g.adts[self.lang(La::ARGUMENTS) as usize].ty, L(d.p, 0))
+    }
+    /// Calls `Location::panic_fmt` with the message `e`, for the macro called at `tk`.
+    fn fmt_panic(&mut self, e: E, tk: u32) {
+        let g = self.g;
+        let q = g.srcpos(tk);
+        let (file, line, col) = g.cut(q).map_or((0, 0, 0), |c| {
+            let o = *g.paths.lock().unwrap().entry(c.file as *const _ as usize).or_insert_with(|| g.obj(Obj { bytes: c.file.path.as_bytes().to_vec(), relocs: vec![], align: 1, cst: false, own: NONE, var: false }));
+            let (l, n) = g.place(q); (o, l as u32, n as u32)
+        });
+        let n = unsafe { (*g.objs[file as usize]).bytes.len() as u64 };
+        let mut b = vec![0; g.pw as usize];
+        b.extend(&n.to_le_bytes()[..g.pw as usize]);
+        b.extend(line.to_le_bytes()); b.extend(col.to_le_bytes());
+        let at = mk(OBJ, g.obj(Obj { bytes: b, relocs: vec![(0, file, 0)], align: g.pw, cst: false, own: NONE, var: false }));
+        let ty = g.adts[self.lang(La::LOCATION) as usize].ty;
+        let base = self.args.len();
+        let e = self.rv(e);
+        if let L(p, o) | M(p, o) = e.v() { let p = self.addr(p, o); self.push_mem(p, e.ty()); }
+        self.push_arg(E::new(ty | REF << 24, S(at)));
+        self.core_fn(ty, "panic_fmt", base, ND);
     }
     /// The argument at the cursor, as if behind `&`.
     fn fmt_arg(&mut self, ext: bool, make: bool) -> (Ty, Ref) {
@@ -200,6 +234,8 @@ impl Fx<'_> {
         (self.d.ext, self.d.under) = (false, false);
         let ty = self.sh(e.ty());
         if ty == t::NEVER { return (ty, self.imm(0)); }
+        // Nobody reads it.
+        if !make && !self.incl && !self.pk && matches!(e.v(), Var(_)) { return (ty, NOREF); }
         if self.pk { self.aligned(e); }
         let v = self.addr_of(e);
         if self.incl { self.note_ref(v, REF, e.ty()); }

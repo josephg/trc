@@ -22,7 +22,8 @@ mod __derust_c {
     fn __nothing(p: *mut u8) {}
     static mut AT_EXIT: fn(*mut u8) = __nothing; // one is enough: that of `core::stdio`
     fn __cxa_atexit(f: fn(*mut u8), p: *mut u8, d: *mut u8) -> i32 { unsafe { AT_EXIT = f; } 0 }
-    fn exit(c: i32) -> ! { unsafe { AT_EXIT(0 as *mut u8); __flush(); proc_exit(c) } }
+    fn __end() { unsafe { AT_EXIT(0 as *mut u8); } __flush(); }
+    fn exit(c: i32) -> ! { __end(); unsafe { proc_exit(c) } }
     fn __panic() -> ! { __flush(); unsafe { proc_exit(101) } }
     fn abs(n: i32) -> i32 { if n < 0 { 0i32.wrapping_sub(n) } else { n } }
     fn labs(n: i32) -> i32 { abs(n) }

@@ -686,6 +686,14 @@ pub mod ptr {
     impl<T: ?Sized> From<&T> for NonNull<T> { #[inline] fn from(r: &T) -> Self { NonNull::from_ref(r) } }
 }
 pub mod panic {
+    /// Of a call of `panic!` and the like. There is no `Location::caller` yet.
+    #[lang = "Location"] #[derive(Copy, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)] pub struct Location<'a> { file: &'a str, line: u32, col: u32 }
+    impl<'a> Location<'a> {
+        pub const fn file(&self) -> &'a str { self.file } pub const fn line(&self) -> u32 { self.line } pub const fn column(&self) -> u32 { self.col }
+        /// All panics with a message come here, before they stop the program. Only with `--panic-messages`.
+        #[cold] #[inline(never)] fn panic_fmt(message: super::fmt::Arguments<'_>, at: &'static Location<'static>) { super::stdio::_eprint(format_args!("\nthread 'main' panicked at {at}:\n{message}\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n")); }
+    }
+    impl super::fmt::Display for Location<'_> { fn fmt(&self, f: &mut super::fmt::Formatter<'_>) -> super::fmt::Result { write!(f, "{}:{}:{}", self.file, self.line, self.col) } }
     pub use self::unwind_safe::{AssertUnwindSafe, RefUnwindSafe, UnwindSafe};
     pub mod unwind_safe {
         use crate::{cell::UnsafeCell, ops::{Deref, DerefMut}, ptr::NonNull};
@@ -1418,6 +1426,13 @@ mod tuple {
     tuples! { [] A 0 B 1 C 2 D 3 E 4 F 5 G 6 H 7 I 8 J 9 K 10 L 11 }
 }
 // The one of a crate is that of its edition.
+// Of `std`.
+pub mod process {
+    #[cfg(any(unix, target_os = "wasi"))] mod sys { unsafe extern "C" { pub fn exit(code: i32) -> !; } }
+    #[cfg(unix)] mod c { unsafe extern "C" { pub fn abort() -> !; } }
+    pub fn exit(code: i32) -> ! { #[cfg(any(unix, target_os = "wasi"))] unsafe { sys::exit(code) } #[cfg(not(any(unix, target_os = "wasi")))] super::intrinsics::abort() }
+    pub fn abort() -> ! { #[cfg(unix)] unsafe { c::abort() } #[cfg(not(unix))] super::intrinsics::abort() }
+}
 // What `print!` and `eprint!` call, until there is `std::io`: standard output is line buffered, also if it is a pipe, and standard error is not buffered.
 #[doc(hidden)]
 pub mod stdio {
