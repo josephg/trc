@@ -38,7 +38,13 @@ fn print_routines<C: Gen>(g: &G, cgs: &[C], batches: &[link::Batch], fnpos: &VAr
 #[derive(Clone)]
 struct Job<'a> { o: &'a opts::Opts, base: Option<Arc<Image>>, externs: Vec<(String, u64)>, procs: Vec<pm::Lib>, given: Option<HashMap<String, &'static [u8]>>, assets: Vec<String>, drops: bool }
 fn drive(o: &opts::Opts) -> i32 {
-    match stand(o) { Ok((base, externs, procs)) => run(Job { o, base, externs, procs, given: None, assets: vec![], drops: false }), Err(e) => { if !e.is_empty() { opts::error(&e, ""); } 1 } }
+    let mut o = std::borrow::Cow::Borrowed(o);
+    loop {
+        let r = stand(&o).map(|(base, externs, procs)| run(Job { o: &o, base, externs, procs, given: None, assets: vec![], drops: false }));
+        let l = std::mem::take(&mut *realstd::WANTED.lock().unwrap());
+        let r = r.and_then(|r| { for n in l.into_iter().filter(|_| r == MORE) { o.to_mut().externs.push((n.into(), realstd::more(n)?)); } Ok(r) });
+        match r { Ok(MORE) => {} Ok(r) => return r, Err(e) => { if !e.is_empty() { opts::error(&e, ""); } return 1; } }
+    }
 }
 fn run(mut j: Job) -> i32 {
     loop {
@@ -54,6 +60,8 @@ fn run(mut j: Job) -> i32 {
 pub static DROPS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// What `compile` returns if bodies needed files that were not read before, or `DROPS`.
 const AGAIN: i32 = -1;
+/// The same if it needs crates of the library that are not there: `realstd::WANTED`.
+const MORE: i32 = -2;
 fn once(j: Job) -> i32 { show(false); let r = once1(j); pm::end(); r }
 fn once1(j: Job) -> i32 { match j.o.target.arch { target::Arch::Arm64 => compile::<cg::Cg<arm64::Arm64>>(j), target::Arch::X64 => compile::<cg::Cg<x64::X64>>(j), target::Arch::Wasm32 => compile::<wasm::Wasm>(j) } }
 /// Where to keep an image that can be made again: at `dir`, or where one may always write, if nobody else has put something there.
@@ -98,7 +106,7 @@ fn stand(o: &opts::Opts) -> Result<(Option<Arc<Image>>, Vec<(String, u64)>, Vec<
     if l.is_empty() { return Ok((None, vec![], procs)); }
     let mut externs: Vec<(String, u64)> = externs.into_iter().map(|(n, i)| (n, l[i].krate().id)).collect();
     // Not what only std is made of.
-    if o.base.is_some() { let row = l[0].row(); let k = if inside() { 0 } else { row.iter().position(|m| m.krate().name == "std").map_or(0, |i| i + 1) }; for m in &row[k..] { let c = m.krate(); if !externs.iter().any(|e| e.0 == c.name) { externs.push((c.name.clone(), c.id)); } } }
+    if o.base.is_some() { let row = l[0].row(); let k = if inside() { 0 } else { row.iter().position(|m| m.krate().name == "std").map_or(0, |i| i + 1) }; for m in &row[k..] { let c = m.krate(); if (k == 0 || c.metadata != "std") && !externs.iter().any(|e| e.0 == c.name) { externs.push((c.name.clone(), c.id)); } } }
     // In an order in which each comes after what it needs.
     let mut all: Vec<(&Image, &Image)> = vec![];
     let (mut seen, mut at) = (std::collections::HashSet::new(), HashMap::new());
@@ -338,7 +346,7 @@ fn instances<C: Gen>(g: &'static G, cgs: &Mutex<Vec<(usize, C)>>, out: &VArr<lin
                                 if !by.is_empty() { let l = g.tuple_of(ins.args); if by.iter().any(|t| !g.no_size(g.subst(*t, l))) { fail(0, "unsupported: a value that has a size, passed on where another has none"); } }
                                 if ins.f & CLOF == 0 { w } else {
                                     let x = g.clos[(ins.f & !CLOF) as usize];
-                                    let y = g.clos[g.wclos.lock().unwrap()[&(fun, x.nth)] as usize];
+                                    let y = g.clos[wide_clo(g, fun, x.nth, fx.get_or_insert_with(|| fx::Fx::new(g))) as usize];
                                     // Callers know the first closure: the second must have the same captures.
                                     let caps = |c: &Clo| { let l = g.tuple_of(ins.args); g.tylist.slice(c.caps as usize, c.ncaps as usize).iter().map(|t| { let l = g.layout(g.subst(*t, l)); (l.size, l.lg) }).collect::<Vec<_>>() };
                                     if x.kind != y.kind || caps(&x) != caps(&y) { fail(x.tok, "unsupported: this closure with a type that has no size"); }
@@ -402,6 +410,19 @@ pub fn wide_ir<'g>(g: &'g G, f: u32, thunk: bool, fx: &mut fx::Fx<'g>) -> *const
         (fx.wide, fx.thunk) = (false, false);
         match k { Ok(k) => k as usize, Err(e) => std::panic::resume_unwind(Box::new(e)) }
     }) as *const ir::Kept
+}
+/// Closure `nth` of fn `f`, as the body for arguments without a size has it. If that came from an image, the fn has to be read here first.
+fn wide_clo<'g>(g: &'g G, f: u32, nth: u32, fx: &mut fx::Fx<'g>) -> u32 {
+    let find = || g.wclos.lock().unwrap().get(&(f, nth)).copied();
+    if let Some(c) = find() { return c; }
+    let slot = g.wbodies.lock().unwrap().entry(f | 1 << 29).or_default().clone();
+    slot.get_or_init(|| {
+        fx.wide = true;
+        let k = guard(|| image::within(g, g.fns[f as usize].module, || { fx.func(f as usize); fx.b.keep(g) }));
+        fx.wide = false;
+        match k { Ok(k) => k as usize, Err(e) => std::panic::resume_unwind(Box::new(e)) }
+    });
+    find().unwrap_or_else(|| fail(0, "internal compiler error: a closure of the library is not found"))
 }
 /// The IR of generic fn `f` of another crate, which is made by whoever asks first. The others wait: that depends on no other body.
 pub fn dep_body<'g>(g: &'g G, f: u32, fx: &mut fx::Fx<'g>) -> *const ir::Kept {
@@ -608,6 +629,7 @@ fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops
         *g.direct.get_mut() = if g.connect() { u32::MAX } else { g.base.fns };
         subt("imports");
     }));
+    if !realstd::WANTED.lock().unwrap().is_empty() { return MORE; }
     if let Err(e) = r { report(g, &e); return 1; }
     let nt: usize = g.files.cuts[g.base.cuts as usize..].iter().map(|c| c.n as usize).sum();
     let len: usize = g.files.cuts[g.base.cuts as usize..].iter().map(|c| c.e - c.s).sum();
@@ -1802,15 +1824,17 @@ fn signatures(g: &'static G, threads: usize, lib: bool) {
         for t in &g.test_fns() { let mf = g.fns[t.f as usize];
             if mf.self_ty != NONE || mf.tr != 0 { fail(t.at, "the `#[test]` attribute may only be used on a free function"); }
             if mf.asyn { fail(t.at, "async functions cannot be used for tests"); }
-            if mf.nparams != 0 { fail(t.at, "functions used as tests can not have any arguments"); }
+            if t.flags & 4 != 0 { if mf.nparams != 1 { fail(t.at, "functions used as benches must have signature `fn(&mut Bencher) -> impl Termination`"); } }
+            else if mf.nparams != 0 { fail(t.at, "functions used as tests can not have any arguments"); }
             if mf.np != 0 { fail(t.at, "functions used as tests can not have any non-lifetime generic parameters"); }
             if t.flags & 2 != 0 && g.tok(mf.sig + (g.tok(mf.sig) >> 6) + 1) == lex::k::ARROW { fail(t.at, "functions using `#[should_panic]` must return `()`"); }
-            if mf.opaques == 0 && mf.ret != t::UNIT && mf.ret != t::NEVER && !g.holds(g.lang[La::TERMINATION as usize], mf.ret, 0) { fail(mf.sig, format!("the trait bound `{}: Termination` is not satisfied", g.tyname(mf.ret))); }
+            if mf.opaques == 0 && mf.ret != t::UNIT && mf.ret != t::NEVER && !g.holds(g.real_std("process", "Termination", 0).map_or(g.lang[La::TERMINATION as usize], |t| di(t) as u32), mf.ret, 0) { fail(mf.sig, format!("the trait bound `{}: Termination` is not satisfied", g.tyname(mf.ret))); }
         }
+        let real = g.real_std("rt", "lang_start", 1).is_some();
         let f = g.fns.at(*g.start as usize);
         // Only native programs get the arguments that way.
-        let l = if g.pw == 8 { vec![t::USIZE, g.ptr_to(g.ptr_to(t::U8, CPTR), CPTR)] } else { vec![] };
-        (f.body, f.params, f.nparams, f.ret) = (f.sig, g.tylist.extend(&l), l.len() as u32, t::UNIT);
+        let l = if g.pw == 8 { vec![if real { t::ISIZE } else { t::USIZE }, g.ptr_to(g.ptr_to(t::U8, CPTR), CPTR)] } else { vec![] };
+        (f.body, f.params, f.nparams, f.ret) = (f.sig, g.tylist.extend(&l), l.len() as u32, if real { t::ISIZE } else { t::UNIT });
     }
     else if !lib && *g.main != u32::MAX { let mf = g.fns[*g.main as usize]; 
         if mf.asyn { fail(mf.sig, "`main` function is not allowed to be `async`"); }

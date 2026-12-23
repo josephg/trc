@@ -2,6 +2,9 @@
 use crate::target::{self, Target};
 use std::sync::OnceLock;
 
+/// Lints that the options turn off or make a warning, `*` for all.
+static OFF: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+pub fn lint_off(name: &str) -> bool { OFF.get().is_some_and(|l| l.iter().any(|x| x == "*" || x == name)) }
 #[derive(Clone)]
 pub struct Opts {
     pub input: String, pub target: &'static Target, pub threads: usize, pub time: bool, pub map: bool, pub reps: usize,
@@ -210,6 +213,7 @@ pub fn parse(args: &[String]) -> Opts {
     let limit = |n: &str| all("-Z").iter().rev().find_map(|x| x.strip_prefix(n)?.strip_prefix('=')).map_or(crate::crowd::CROWD, |v| v.parse().unwrap_or_else(|_| bad(format!("`-Z {n}={v}` needs a number"))));
     let stem = format!("{dir}{}{name}{extra}", if lib { "lib" } else { "" });
     crate::INSIDE.store(has("--library"), std::sync::atomic::Ordering::Relaxed);
+    let _ = OFF.set(if last("--cap-lints").is_some_and(|x| matches!(x, "allow" | "warn")) { vec!["*".into()] } else { l.iter().filter(|x| matches!(x.0, "-A" | "-W" | "--allow" | "--warn" | "--force-warn")).map(|x| x.1.replace('-', "_")).collect() });
     if let (true, Some(d)) = (has("--library"), last("--rust-src")) { crate::realstd::overlay(d, target); }
     let mut o = Opts {
         features,
@@ -252,7 +256,7 @@ pub fn parse(args: &[String]) -> Opts {
     match last("--std").unwrap_or("own") {
         "own" => {}
         "real" if has("--library") || has("--no-core") || has("--routines") => bad("`--std real` is for programs and their libraries".into()),
-        "real" => if o.base.is_none() { match crate::realstd::image(target, last("--rust-src"), o.opt.has(crate::opt::WRAP) && !o.asserts) { Ok(p) => o.base = Some(p), Err(e) => { error(&e, ""); std::process::exit(1) } } },
+        "real" => if o.base.is_none() { match crate::realstd::image(target, last("--rust-src"), o.opt.has(crate::opt::WRAP) && !o.asserts) { Ok(p) => { o.base = Some(p); if test { match crate::realstd::more("test") { Ok(p) => o.externs.push(("<test>".into(), p)), Err(e) => { error(&e, ""); std::process::exit(1) } } } } Err(e) => { error(&e, ""); std::process::exit(1) } } },
         v => bad(format!("`--std {v}`: own or real")),
     }
     o.about = [&o.bin, &o.rlib, &o.rmeta].into_iter().find(|x| !x.is_empty()).cloned().unwrap_or_default();

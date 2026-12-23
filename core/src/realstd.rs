@@ -27,6 +27,39 @@ const CRATES: &[(&str, &str, &str, &str, &str)] = &[
     ("panic_unwind", "2024", "panic_unwind", "", ""),
     ("std", "2024", "std", "backtrace_in_libstd feature=\"backtrace\"", ""),
 ];
+/// Crates of the library that a program has only if it names them, or with `--test`: (name, edition, where, what it stands on, `` for std).
+const MORE: &[(&str, &str, &str, &str)] = &[
+    ("getopts", "2021", "vendor/getopts-", ""),
+    ("test", "2024", "test", "getopts"),
+    ("rustc_literal_escaper", "2021", "vendor/rustc-literal-escaper-", ""),
+    ("proc_macro", "2024", "proc_macro", "rustc_literal_escaper"),
+];
+/// Of these a program may name.
+pub const NAMED: &[&str] = &["test", "proc_macro"];
+/// How `image` was called, and those of `NAMED` that turned out to be needed.
+static FROM: OnceLock<(&'static Target, Option<String>, bool)> = OnceLock::new();
+pub static WANTED: std::sync::Mutex<Vec<&'static str>> = std::sync::Mutex::new(vec![]);
+/// Is `name` one that is not there yet, but can be? Then another go has it.
+#[cold]
+pub fn want(name: &str) -> bool { FROM.get().is_some() && NAMED.iter().find(|n| **n == name).is_some_and(|n| { WANTED.lock().unwrap().push(n); true }) }
+/// Path of the image of `name`, one of `MORE`.
+pub fn more(name: &str) -> Result<String, String> {
+    let (target, src, bare) = FROM.get().ok_or("there is no real std")?;
+    let std = image(target, src.as_deref(), *bare)?;
+    let (d, exe) = (Path::new(&std).parent().unwrap(), std::env::current_exe().map_err(|e| e.to_string())?);
+    let to = d.join(format!("lib{name}"));
+    if !to.exists() {
+        let &(_, edition, at, below) = MORE.iter().find(|c| c.0 == name).unwrap();
+        let below = if below.is_empty() { std.clone() } else { more(below)? };
+        // If several compilers do it at once, the first file stays: a library works only with the image that it was made with.
+        let new = d.join(format!("lib{name}.{}-0", std::process::id()));
+        one(&exe, target, &source(src.as_deref())?, *bare, (name, edition, at), Some(&below), &["-C", "metadata=std"], &new)?;
+        let r = std::fs::hard_link(&new, &to);
+        let _ = std::fs::remove_file(&new);
+        if let (Err(e), false) = (r, to.exists()) { return Err(format!("cannot write to `{}`: {e}", to.display())); }
+    }
+    Ok(to.to_string_lossy().into_owned())
+}
 const CORE_CFGS: &str = "target_c_char=\"i8\" target_c_short=\"i16\" target_c_int=\"i32\" target_c_long=\"i64\" target_c_longlong=\"i64\" target_c_float=\"f32\" target_c_double=\"f64\" target_has_atomic target_has_atomic_load_store";
 
 /// `library/` and what the patch says, by the files below it: while a crate of these is compiled (`--rust-src` with `--library`).
@@ -77,7 +110,7 @@ fn root(lib: &Path, at: &str) -> Option<PathBuf> {
 pub fn sum(src: &Path) -> Option<u64> {
     let lib = src.join("library");
     let mut l = vec![];
-    let mut dirs: Vec<PathBuf> = CRATES.iter().map(|c| Some(root(&lib, c.2)?.parent()?.to_path_buf())).collect::<Option<_>>()?;
+    let mut dirs: Vec<PathBuf> = CRATES.iter().map(|c| c.2).chain(MORE.iter().map(|c| c.2)).map(|c| Some(root(&lib, c)?.parent()?.to_path_buf())).collect::<Option<_>>()?;
     dirs.extend(["backtrace/src", "stdarch/crates/core_arch/src", "portable-simd/crates/core_simd/src", "portable-simd/crates/std_float/src", "compiler-builtins/libm/src"].map(|d| lib.join(d)));
     while let Some(d) = dirs.pop() { for e in std::fs::read_dir(d).ok()?.flatten() { let p = e.path(); if p.is_dir() { dirs.push(p); } else if p.extension().is_some_and(|x| x == "rs") { l.push(p); } } }
     l.sort();
@@ -111,6 +144,7 @@ const LONE: &str = "std.0-0";
 pub fn image(target: &'static Target, src: Option<&str>, bare: bool) -> Result<String, String> {
     use std::{io::Write, os::{fd::AsRawFd, unix::fs::MetadataExt}};
     if !PATCH.lines().any(|l| l.strip_prefix("? ").is_some_and(|l| l.split(' ').any(|t| t == target.name))) { return Err(format!("`--std real` is not supported for {}", target.name)); }
+    let _ = FROM.set((target, src.map(|s| s.into()), bare));
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let (name, own) = (format!("{NAME}{:016x}-{}{}", crate::image::ID, target.name, if bare { BARE } else { "" }), exe.parent().map(|p| p.to_path_buf()).unwrap_or_default());
     let mut why = String::new();
@@ -134,34 +168,41 @@ pub fn image(target: &'static Target, src: Option<&str>, bare: bool) -> Result<S
     Err(why)
 }
 fn make(exe: &Path, target: &'static Target, src: &Path, d: &Path, bare: bool) -> Result<(), String> {
-    let (version, commit, _) = head();
+    let (version, ..) = head();
     eprintln!("derust: making the images of core, alloc and std {version} for {}{} from `{}`: once for this compiler, some seconds. `--std real` is experimental.", target.name, if bare { " and `-O` (without checks for overflow)" } else { "" }, src.display());
-    let (lib, file) = (src.join("library"), |n: &str| d.join(format!("lib{n}")));
+    let file = |n: &str| d.join(format!("lib{n}"));
     let l: Vec<_> = CRATES.iter().filter(|c| c.4.is_empty() || c.4 == target.name).collect();
     for (i, &&(name, edition, at, cfgs, _)) in l.iter().enumerate() {
-        let mut c = std::process::Command::new(exe);
-        // As rustc has it; `panic=unwind` also for programs with `-C panic=abort`.
-        c.args(["--library", "--crate-type", "lib", "--crate-name", name, "--edition", edition, "--target", target.name, "-C", "debug-assertions=off"]).arg("--rust-src").arg(src);
-        if target.unwinds() { c.args(["-C", "panic=unwind"]); }
-        if bare { c.arg("--no-checks"); }
-        c.arg("--remap-path-prefix").arg(format!("{}=/rustc/{commit}/library", lib.display()));
-        for x in if i == 0 { CORE_CFGS } else { cfgs }.split_whitespace() { c.args(["--cfg", x]); }
+        let mut c = vec![];
+        for x in if i == 0 { CORE_CFGS } else { cfgs }.split_whitespace() { c.extend(["--cfg", x]); }
         // It then has `sin`, `pow` and so on, which our libc for WASI does not.
-        if name == "compiler_builtins" && target.name == "wasm32-wasip1" { c.args(["--cfg", "target_os=\"unknown\""]); }
+        if name == "compiler_builtins" && target.name == "wasm32-wasip1" { c.extend(["--cfg", "target_os=\"unknown\""]); }
         // With metadata of their own: a program may use another cfg_if or libc.
-        match i { 0 => { c.arg("--no-core"); } 1 => { c.arg("--image").arg(file("core")); } _ => {
-            c.arg("--image").arg(file(l[i - 1].0));
-            if name != "std" { c.args(["-C", "metadata=std"]); }
-        } }
-        let r = root(&lib, at).ok_or_else(|| format!("no `{at}` in `{}`", lib.display()))?;
-        c.arg(r).arg("-o").arg(if name == "std" { file(LONE) } else { file(name) }).env("STD_ENV_ARCH", target.name.split('-').next().unwrap());
-        let o = c.output().map_err(|e| format!("cannot run `{}`: {e}", exe.display()))?;
-        if !o.status.success() { return Err(format!("the real {name} does not compile\n{}", String::from_utf8_lossy(&o.stderr).lines().take(8).collect::<Vec<_>>().join("\n"))); }
+        if i == 0 { c.push("--no-core"); } else if i > 1 && name != "std" { c.extend(["-C", "metadata=std"]); }
+        let on = (i != 0).then(|| file(l[i - 1].0).to_string_lossy().into_owned());
+        one(exe, target, src, bare, (name, edition, at), on.as_deref(), &c, &if name == "std" { file(LONE) } else { file(name) })?;
     }
     // That of std has the tables of all; of the others the code goes into the same file.
     let l: Vec<String> = l.iter().map(|c| file(if c.0 == "std" { LONE } else { c.0 }).to_string_lossy().into_owned()).collect();
     crate::image::bundle(&l, target, &file("std").to_string_lossy())?;
     for p in l { let _ = std::fs::remove_file(p); }
+    Ok(())
+}
+/// Compiles a crate of the library on the image `on`.
+#[allow(clippy::too_many_arguments)]
+fn one(exe: &Path, target: &'static Target, src: &Path, bare: bool, (name, edition, at): (&str, &str, &str), on: Option<&str>, args: &[&str], to: &Path) -> Result<(), String> {
+    let lib = src.join("library");
+    let mut c = std::process::Command::new(exe);
+    // As rustc has it; `panic=unwind` also for programs with `-C panic=abort`.
+    c.args(["--library", "--crate-type", "lib", "--crate-name", name, "--edition", edition, "--target", target.name, "-C", "debug-assertions=off"]).arg("--rust-src").arg(src);
+    if target.unwinds() { c.args(["-C", "panic=unwind"]); }
+    if bare { c.arg("--no-checks"); }
+    c.arg("--remap-path-prefix").arg(format!("{}=/rustc/{}/library", lib.display(), head().1));
+    if let Some(p) = on { c.args(["--image", p]); }
+    let r = root(&lib, at).ok_or_else(|| format!("no `{at}` in `{}`", lib.display()))?;
+    c.args(args).arg(r).arg("-o").arg(to).env("STD_ENV_ARCH", target.name.split('-').next().unwrap());
+    let o = c.output().map_err(|e| format!("cannot run `{}`: {e}", exe.display()))?;
+    if !o.status.success() { return Err(format!("the real {name} does not compile\n{}", String::from_utf8_lossy(&o.stderr).lines().take(8).collect::<Vec<_>>().join("\n"))); }
     Ok(())
 }
 /// Takes away the images that other builds of this compiler have made next to it, a day ago or more: 100 MB each. Only a directory of ours with nothing in it but what we
@@ -170,7 +211,7 @@ fn old(dir: &Path, target: &Target) {
     use std::{io::Read, os::unix::fs::MetadataExt};
     let digits = |s: &str| !s.is_empty() && s.bytes().all(|c| c.is_ascii_digit());
     // `libcore`, or `libcore.PID-N`, which a compiler that was killed has left.
-    let image = |n: &str| n.strip_prefix("lib").is_some_and(|n| { let (n, r) = n.split_once('.').unwrap_or((n, "0-0")); CRATES.iter().any(|c| c.0 == n) && r.split_once('-').is_some_and(|(a, b)| digits(a) && digits(b)) });
+    let image = |n: &str| n.strip_prefix("lib").is_some_and(|n| { let (n, r) = n.split_once('.').unwrap_or((n, "0-0")); (CRATES.iter().any(|c| c.0 == n) || MORE.iter().any(|c| c.0 == n)) && r.split_once('-').is_some_and(|(a, b)| digits(a) && digits(b)) });
     let begins = |p: &Path, with: &[u8]| { let mut b = vec![0; with.len()]; std::fs::File::open(p).and_then(|mut f| f.read_exact(&mut b)).is_ok() && b == with };
     for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
         let n = e.file_name(); let Some(n) = n.to_str() else { continue };

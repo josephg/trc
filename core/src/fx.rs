@@ -177,7 +177,7 @@ pub struct Fx<'g> {
     choosing: bool, choice: Vec<(u32, u32)>, chosen: usize,
     pub cmode: bool, /** In a closure in a constant? */ pub kclo: bool,
     /// In a constant or a `const fn`.
-    pub kctx: bool,
+    pub kctx: bool, /** What a `&mut` in a `const fn` is made to. */ lents: Vec<Ref>,
     /// Start and end of the last path to a constant; element types that must be `Copy` unless there is at most one, once the number is known.
     /// The parentheses at the cursor are a tuple, also with one element: arguments of a call.
     astuple: bool,
@@ -379,7 +379,7 @@ const PREC: [u8; 64] = { let mut p = [0u8; 64];
 type About = (Vec<(Ref, u32, Ty, u32)>, Vec<(u32, Ref)>, Vec<(Ref, Ty)>);
 impl<'g> Fx<'g> {
     pub fn new(g: &'g G) -> Self {
-        Fx { g, cut: (0, NOREF), low: crate::par::low(0), tail: 0, p: 0, st: 0, last_text: (NOREF, 0), macs: !g.side.is_null(), sited: if *g.mac.decls { crate::load::X0 } else { NONE }, home: NONE, up: Default::default(), x: Box::new(X::new(g)), hy: Default::default(), module: 0, self_ty: NONE, b: Body::default(), ret: 0, lt: Default::default(), ltps: Default::default(), kept: vec![], ltl: vec![], vars: vec![], scope: vec![0; *g.nsym + 1], undo: vec![], pls: vec![], loopstack: vec![], cx: vec![], args: vec![],
+        Fx { g, lents: vec![], cut: (0, NOREF), low: crate::par::low(0), tail: 0, p: 0, st: 0, last_text: (NOREF, 0), macs: !g.side.is_null(), sited: if *g.mac.decls { crate::load::X0 } else { NONE }, home: NONE, up: Default::default(), x: Box::new(X::new(g)), hy: Default::default(), module: 0, self_ty: NONE, b: Body::default(), ret: 0, lt: Default::default(), ltps: Default::default(), kept: vec![], ltl: vec![], vars: vec![], scope: vec![0; *g.nsym + 1], undo: vec![], pls: vec![], loopstack: vec![], cx: vec![], args: vec![],
             cur: u32::MAX, asked: Default::default(), fatv: vec![], rems: (vec![], false), wide: false, cread: false, unsz: false, thunk: false, relaxes: false, openp: 0, reached: [(0, 0, 0); 16], mrlx: None, pk: false, jl: vec![(0, 0)], astuple: false, gone: 0, elem1: 0, none: false, unal: vec![], argof: 0, argat: 0, argin: (0, 0), kpath: (0, 0), reps: vec![], anys: vec![], cargs: false,
             impls: 0, hid: vec![], hidt: vec![], hiding: false, bare: false, opqs: false, chain: (0, 0), held: vec![], unheld: Default::default(), apb: vec![],
             iconsts: vec![], early: vec![], roots: vec![], cpin: vec![], cmut: false, marks: vec![], cold: NONE, pn: vec![], pfi: 0,
@@ -520,6 +520,7 @@ impl<'g> Fx<'g> {
         let used = std::mem::replace(&mut self.bdr, *self.g.mayd);
         self.dr = self.bdr; self.unw = self.bdr && self.g.unwinds;
         self.held.clear(); self.opqs = false; self.ufld = (0, vec![]); self.hid.clear(); self.hidt.clear();
+        self.lents.clear();
         self.st = 0; // what a fn that the compiler makes says must not depend on the one read before
         self.cur = u32::MAX; self.asked.get_mut().clear(); self.pn.clear(); self.chk.clear(); self.iconsts.clear(); self.roots.clear(); self.early.clear(); self.cparq.clear(); self.cmut = false; self.marks.clear(); self.cold = NONE;
         self.pk = self.g.packed.load(std::sync::atomic::Ordering::Relaxed); if self.pk { self.unal.clear(); }
@@ -3422,6 +3423,7 @@ impl<'g> Fx<'g> {
                 let v = self.addr_of(e);
                 if DR { self.d.extm = false; }
                 if self.incl { self.note_ref(v, kd, e.ty()); }
+                if m && self.kctx { if let S(a) = v { self.lents.push(a); } }
                 let mut r = E::new(self.ptr_to(self.sh(e.ty()), if raw { if m { CPTR + 1 } else { CPTR } } else { kd }), v);
                 if t == k::ANDAND { let v = self.addr_of(r); r = E::new(self.ptr_to(r.ty(), REF), v); }
                 r
@@ -6688,11 +6690,21 @@ impl<'g> Fx<'g> {
         if self.is_param(t) { return d != 0 && self.env.iter().any(|b| b.tr == d && self.sh(b.args) == t); }
         mods(t) == 0 && t & LOCAL == 0 && !matches!(self.g.tys[t as usize], Tk::Proj(..) | Tk::Dyn(..) | Tk::Tuple(..)) && self.adt_of(t).is_none_or(|a| { let a = &self.g.adts[a as usize]; a.drop == 0 || !self.g.in_core(a.module) && self.g.timpls[a.drop as usize - 1].konst }) && self.g.drop_fields(t).iter().all(|x| self.const_drop(x.2))
     }
-    /// Rejects a `const fn` that drops a parameter. Other values may turn out to need none, which shows when it runs.
+    /// Has every value of type `t` something to drop that is no `const`? One of an enum may have none.
+    #[cold]
+    fn sure_drop(&self, t: Ty) -> bool {
+        if mods(t) != 0 || t & LOCAL != 0 || self.const_drop(t) { return false; }
+        if self.is_param(t) { return true; }
+        let g = self.g;
+        if let Some(a) = self.adt_of(t) { let a = &g.adts[a as usize]; if a.drop != 0 && (g.in_core(a.module) || !g.timpls[a.drop as usize - 1].konst) { return true; } if a.kind == 3 { return false; } }
+        matches!(g.tys[t as usize], Tk::App(..) | Tk::Tuple(..)) && g.drop_fields(t).iter().any(|x| self.sure_drop(x.2))
+    }
+    /// Rejects a `const fn` that drops a parameter, what surely needs it, or what a `&mut` may have changed. Other values may turn out to need none, which shows when it runs.
     #[cold]
     fn const_drops(&self, tk: u32) {
         if self.of_lib() { return; }
-        for i in &self.b.insts { if i.op == op::DROP && i.x & (DF_OPEN | DF_ONCE) == 0 && matches!(rk(i.a), LOC | ADDR) && self.b.params.iter().any(|p| (p & 0x3fff_ffff) as usize == ri(i.a)) && !self.const_drop(self.norm(i.ty, true)) { fail(tk, format!("destructor of `{}` cannot be evaluated at compile-time", self.tn(i.ty))); } }
+        let lent: Vec<usize> = self.lents.iter().filter_map(|p| { let mut p = *p; while rk(p) == TMP { let i = self.b.insts.get(ri(p))?; if !matches!(i.op, op::FIELD | op::PADD | op::ELEM) { return None; } p = i.a; } matches!(rk(p), LOC | ADDR).then_some(ri(p)) }).collect();
+        for i in &self.b.insts { if i.op == op::DROP && i.x & (DF_OPEN | DF_ONCE) == 0 && (matches!(rk(i.a), LOC | ADDR) && (self.b.params.iter().any(|p| (p & 0x3fff_ffff) as usize == ri(i.a)) || lent.contains(&ri(i.a))) || self.sure_drop(self.norm(i.ty, true))) && !self.const_drop(self.norm(i.ty, true)) { fail(tk, format!("destructor of `{}` cannot be evaluated at compile-time", self.tn(i.ty))); } }
     }
     /// Rejects a provided body that has a value of type `Self`, or passes `Self` as a type argument, though it may not be `Sized`.
     #[inline(never)]

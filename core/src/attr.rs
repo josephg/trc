@@ -126,6 +126,7 @@ pub fn other(g: &G, p: u32, end: u32, r: &mut u32) {
     let lib = crate::inside() || !g.own(p);
     match n {
         "test" | "ignore" | "should_panic" if *g.testing => g.tests.lock().unwrap().push((p, match n { "test" => 0, "ignore" => 1, _ => 2 })),
+        "bench" if *g.testing && g.real_std("rt", "lang_start", 1).is_some() => g.tests.lock().unwrap().push((p, 4)),
         // Without `--test` these fns do not exist.
         "test" | "bench" | "test_case" => *r |= OFF,
         "no_mangle" | "export_name" | "link_name" => { if n != "no_mangle" && str_bytes(g.lit(value(g, p, end)), 0).contains(&0) { fail(p, format!("`{n}` may not contain null characters")); } *r |= SYMBOL; }
@@ -773,7 +774,7 @@ impl G {
         at.sort_unstable(); at.dedup();
         let of: std::collections::HashMap<u32, u32> = (g.base.fns as usize..g.fns.len()).filter(|f| g.fns[*f].import == 0).map(|f| (g.fns[f].sig, f as u32)).collect();
         let mut l: Vec<TestFn> = vec![];
-        for &(p, _) in at.iter().filter(|x| x.1 == 0) {
+        for &(p, what) in at.iter().filter(|x| x.1 & 3 == 0) {
             // It is not there if a `cfg` cuts it out.
             let Some(q) = fn_behind(g, p) else { continue }; let Some(&f) = of.get(&q) else { continue };
             let x = &g.fns[f as usize];
@@ -784,9 +785,9 @@ impl G {
             let mut n = q - 1; while g.tok(n - 1) != kw(s::FN) { n -= 1; }
             let n = g.srcpos(n);
             let (line, col) = g.place(n);
-            l.push(TestFn { f, at: p, name, flags: 0, why: vec![], expected: vec![], place: format!("{}:{line}:{col}", g.shown_path(g.cut(n).map_or(&g.path, |c| &c.file.path), n)) });
+            l.push(TestFn { f, at: p, name, flags: what, why: vec![], expected: vec![], file: g.shown_path(g.cut(n).map_or(&g.path, |c| &c.file.path), n).to_string(), line, col });
         }
-        for &(p, what) in at.iter().filter(|x| x.1 != 0) {
+        for &(p, what) in at.iter().filter(|x| x.1 & 3 != 0) {
             let Some(q) = fn_behind(g, p) else { continue }; let Some(t) = l.iter_mut().find(|t| g.fns[t.f as usize].sig == q) else { continue };
             t.flags |= what;
             // `= ".."` or `(expected = "..")`.

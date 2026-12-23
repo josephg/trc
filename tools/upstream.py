@@ -78,6 +78,7 @@ def flags(t):
         elif x.startswith('--crate-name'): out.append(x)
         elif x.startswith(('-Cmetadata', '--remap-path')): out.append(x)
         elif x == '--test': out.append(x)
+        elif re.match(r'(--(force-warn|warn|allow|cap-lints)|-[AW])', x): out.append(x)
         elif x.startswith('--target'): t.skip = 'other targets'
         elif re.match(r'-C(overflow-checks|debug-assertions|panic=abort)', x) or x == '-Cpanic=unwind' and unwinds(): out.append(x)
         elif x.startswith('-Cpanic') or x in ('-Zub-checks', '-Zpanic-abort-tests'): t.need.add('flag ' + x.split('=')[0])
