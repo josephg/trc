@@ -404,7 +404,7 @@ impl Fx<'_> {
         }
         b.locals[sl as usize].end = out.len() as u32;
         if self.g.loud {
-            let text = self.g.obj(Obj { unset: vec![], bytes: b"`async fn` resumed after completion".to_vec(), relocs: vec![], align: 1, cst: false, own: NONE, var: false });
+            let text = self.g.obj(Obj { unset: vec![], bytes: b"`async fn` resumed after completion".to_vec(), relocs: vec![], align: 1, cst: false, own: NONE, var: false, val: false });
             b.at.insert(b.at.partition_point(|a| a.i < head), At { i: out.len() as u32 | NEW, tok: self.g.srcpos(self.coro.tk), kind: crate::places::pn::TEXT });
             out.push(ins(op::TRAP, 0, 0, 0, text, 0));
         } else { out.push(ins(op::TRAP, 0, 0, 0, 0, 0)); }

@@ -272,7 +272,7 @@ pub struct Impl { pub module: u32, pub gt: u32, pub lt: u32, pub ty_tok: u32, pu
 impl Obj { /** The address at `off`. */ pub fn reloc(&self, off: usize) -> Option<&(u32, u32, u32)> { self.relocs.binary_search_by_key(&off, |r| r.0 as usize).ok().map(|i| &self.relocs[i]) }
     /** Is one of the `n` bytes from `at` on not set? */ pub fn is_unset(&self, at: u32, n: u32) -> bool { !self.unset.is_empty() && self.unset.get(self.unset.partition_point(|r| r.1 <= at)).is_some_and(|r| r.0 < at + n) } }
 /// Static data object (string, static, promoted constant).
-pub struct Obj { pub bytes: Vec<u8>, pub unset: Vec<(u32, u32)> /* from, to: which of them are not set, in order */, pub relocs: Vec<(u32, u32, u32)> /* off, target obj, addend; in this order */, pub align: u32 /* 0: a static that is not evaluated yet, `own` */, pub cst: bool /* value of a `const` */, pub var: bool /* in a `static`: must be in memory that can be written to */, pub own: u32 /* the static whose value this is, or NONE */ }
+pub struct Obj { pub bytes: Vec<u8>, pub unset: Vec<(u32, u32)> /* from, to: which of them are not set, in order */, pub relocs: Vec<(u32, u32, u32)> /* off, target obj, addend; in this order */, pub align: u32 /* 0: a static that is not evaluated yet, `own` */, pub cst: bool /* value of a `const` */, pub var: bool /* in a `static`: must be in memory that can be written to */, pub own: u32 /* the static whose value this is, or NONE */, pub val: bool /* the value of a constant, or what one points to: see `link::twins` */ }
 
 /// What a name stands for, and the modules in which that is visible. Each namespace is one word (`Names::word`).
 #[derive(Clone, Copy)]
@@ -960,7 +960,7 @@ impl G {
         // Those from an image are not in the map yet.
         if m.len() != l.len() { m.extend(l.iter().map(|x| (x.1, x.0))); }
         if let Some(x) = m.get(&target) { return *x; }
-        let o = self.new_obj(Obj { unset: vec![], bytes: vec![], relocs: vec![], align: self.pw, cst: false, own: NONE, var: false });
+        let o = self.new_obj(Obj { unset: vec![], bytes: vec![], relocs: vec![], align: self.pw, cst: false, own: NONE, var: false, val: false });
         l.push((o, target)); m.insert(target, o);
         o
     }
@@ -2280,7 +2280,7 @@ impl G {
     }
     pub fn str_obj(&self, sym: u32) -> (u32, u32) {
         let mut m = self.strs.lock().unwrap();
-        let o = *m.entry((sym, true)).or_insert_with(|| { if let Some(o) = self.made([crate::pre::STR, sym, 1, 0]) { return o; } let mut b = str_bytes(self.lit(sym), 0); if is_cstr(self.lit(sym)) { b.push(0); } self.new_obj(Obj { unset: vec![], bytes: b, relocs: vec![], align: 1, cst: false, own: NONE, var: false }) });
+        let o = *m.entry((sym, true)).or_insert_with(|| { if let Some(o) = self.made([crate::pre::STR, sym, 1, 0]) { return o; } let mut b = str_bytes(self.lit(sym), 0); if is_cstr(self.lit(sym)) { b.push(0); } self.new_obj(Obj { unset: vec![], bytes: b, relocs: vec![], align: 1, cst: false, own: NONE, var: false, val: false }) });
         (o, self.ob(o as usize).bytes.len() as u32)
     }
 }

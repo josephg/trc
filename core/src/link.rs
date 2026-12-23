@@ -268,7 +268,7 @@ pub fn twins(g: &G, of: impl Iterator<Item = usize>) -> Vec<(usize, usize)> {
     let (mut l, mut seen) = (vec![], crate::HashMap::<u64, usize>::default());
     for i in of {
         let o = g.ob(i);
-        if !o.cst || o.var || o.own != NONE || o.bytes.is_empty() || o.bytes.len() > 256 { continue; }
+        if !o.val || o.var || o.own != NONE || o.bytes.is_empty() || o.bytes.len() > 256 { continue; }
         match seen.entry(Bh::default().hash_one((&o.bytes, &o.relocs, o.align))) {
             Entry::Occupied(e) => { let x = g.ob(*e.get()); if (&x.bytes, &x.relocs, x.align, &x.unset) == (&o.bytes, &o.relocs, o.align, &o.unset) { l.push((i, *e.get())); } }
             Entry::Vacant(e) => { e.insert(i); }
