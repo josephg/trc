@@ -159,7 +159,7 @@ impl Cg<Arm64> {
     }
 }
 impl Emit for Cg<Arm64> {
-    fn link(g: &G, cgs: &[Self], batches: &[crate::link::Batch], fnpos: &crate::util::VArr<(u32, u32)>, insts: *const crate::link::Batch, threads: usize) -> (*mut u8, usize) { crate::macho::link(g, cgs, batches, fnpos, insts, threads) }
+    fn link(g: &G, cgs: &[Self], batches: &[crate::link::Batch], fnpos: &crate::util::VArr<(u32, u32)>, o: crate::link::Order, threads: usize) -> (*mut u8, usize) { crate::macho::link(g, cgs, batches, fnpos, o, threads) }
     const TEMPS: u64 = 0b1111 << 9; // x9-x12
     const ARGS: u64 = 0xff; const NARG: usize = 8; const LEAF: u64 = 0xff;
     const LOCALS: u64 = 0b111 << 13; // x13-x15
@@ -343,7 +343,7 @@ impl Emit for Cg<Arm64> {
         let s = sf(k);
         let small = k & 3 < 2;
         let sg = k & 4 != 0;
-        let nochk = g.opt.has(crate::opt::WRAP);
+        let nochk = b.lib & crate::pre::NOCHK != 0 || g.opt.has(crate::opt::WRAP);
         if nochk { ins.op = wraps(ins.op); }
         match ins.op {
             op::EQ..=op::GE => { self.cmp(b, k, x, y); let d = self.dst(b, i); self.w(0x1a9f07e0 | d | (Self::cc(ins.op, k) ^ 1) << 12); self.fin(b, i, d); }
@@ -424,7 +424,7 @@ impl Emit for Cg<Arm64> {
                     if rem { if v == 1 { self.movi(d, 0); } else { let e = logimm(v as u64 - 1, k & 3 == 3).unwrap(); self.w(0x12000000 | s | d | n << 5 | e); } } else if lg == 0 { self.mov(d, n); } else if k & 3 == 3 { self.w(0xd3400000 | d | n << 5 | lg << 16 | 63 << 10); } else { self.w(0x53000000 | d | n << 5 | lg << 16 | 31 << 10); }
                     return self.fin(b, i, d);
                 } }
-                if let (Some(v), true) = (cy, g.opt.has(crate::opt::DIV)) { if self.div_by(b, i, k, v) { return; } }
+                if let (Some(v), true) = (cy, b.lib & crate::pre::OPT != 0 || g.opt.has(crate::opt::DIV)) { if self.div_by(b, i, k, v) { return; } }
                 let n = self.reg(b, x, A); let m = self.reg(b, y, B);
                 if cy.is_none() || cy == Some(0) { self.cur |= BY0; self.cold_at(self.code.n as u32); self.cur &= !BY0; self.w(0x34000000 | s | m); }
                 if sg && (cy.is_none() || cy == Some(-1)) {

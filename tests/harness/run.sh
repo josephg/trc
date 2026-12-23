@@ -1,7 +1,7 @@
 #!/bin/bash
 # tests/harness/run.sh COMPILER [TARGET RUNNER]: the program that `--test` makes prints what that of rustc does and ends the same way, for each line of arguments below.
 # The time and the number of a thread are left out. On wasm, where a test that fails ends the program, only some of them.
-cd "$(dirname "$0")" || exit 1; ulimit -t 20 -c 0; cc=$1 target=$2 run=$3; d=$(mktemp -d); trap 'rm -rf "$d"' EXIT; bad=0 n=0; export RUST_BACKTRACE=0 RUST_TEST_THREADS=1
+cd "$(dirname "$0")" || exit 1; ulimit -t 20 -c 0; cc=$1 target=$2 run=$3; d=$(mktemp -d); trap 'rm -rf "$d"' EXIT; bad=0 n=0; export RUST_BACKTRACE=0 RUST_TEST_THREADS=1 TERM=xterm; [ -z "$run" ] || unset TERM # which a program for wasm cannot ask for
 rustc --edition 2021 -A warnings --test tests.rs -o $d/r || exit 1
 $cc --edition 2021 ${target:+--target $target} --test tests.rs -o $d/m || exit 1
 norm() { sed -E 's/finished in [0-9.]+s/finished in T/; s/^(thread .*) \([0-9]+\)/\1/'; }
@@ -39,6 +39,7 @@ wasm -- zoo
 wasm --skip e --skip s --skip a --skip b
 L
 if [ ! "$run" ]; then $d/m quits | grep -q '^test quits ... FAILED' || { echo "harness: a test that ends the program"; bad=1; }; fi
+if [ ! "$run" ]; then for t in '' dumb; do n=$((n + 1)); cmp -s <(TERM=$t $d/r --color always zoo | norm) <(TERM=$t $d/m --color always zoo | norm) || { echo "harness: colours with TERM=$t"; bad=1; }; done; fi
 # Rejected by both.
 while read -r a; do n=$((n + 1)); echo "$a" > $d/e.rs
   rustc -A warnings --test $d/e.rs -o $d/e 2> /dev/null && { echo "harness: rustc accepts $a"; bad=1; }

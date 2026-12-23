@@ -8,7 +8,7 @@ impl G {
     pub fn name_obj(&self, t: Ty) -> (u32, usize) {
         let b = self.long(t, false).into_bytes();
         let n = b.len();
-        (*self.paths.lock().unwrap().entry(1 << 40 | t as usize).or_insert_with(|| self.obj(Obj { unset: vec![], bytes: b, relocs: vec![], align: 1, cst: false, own: NONE, var: false })), n)
+        (*self.paths.lock().unwrap().entry(1 << 40 | t as u64).or_insert_with(|| if let Some(o) = self.made([crate::pre::PATH, 1 << 8, t, 0]) { o } else { self.new_obj(Obj { unset: vec![], bytes: b, relocs: vec![], align: 1, cst: false, own: NONE, var: false }) }), n)
     }
     /// `bound`: in the signature of a fn pointer, where lifetimes left out show.
     fn long(&self, t: Ty, bound: bool) -> String {

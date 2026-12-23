@@ -109,6 +109,9 @@ fn main() {
         85 => { let d: &dyn Tr = &1u8; println!("{:?}", d.at()); println!("{:?}", d.dflt()); println!("{:?}", Tr::at(&1u8)); let f: fn(&u8) -> (u32, u32) = Tr::at; println!("{:?}", f(&1)); d.no(id(1)); }
         86 => { fn through(f: fn(Option<u8>, &str) -> u8) -> u8 { f(None, "through a pointer") } fn e(x: Option<u8>, s: &str) -> u8 { inner(x, s) } through(e); }
         87 => { extern "Rust" { #[track_caller] #[link_name = "defined_here"] fn declared(x: u8) -> (u32, u32); } println!("{:?}", unsafe { declared(1) }); }
+        88 => { let k = std::hint::black_box(2u32); assert_eq!(1u128 << k, 5); }
+        89 => { let k = std::hint::black_box(2u32); assert_eq!(7, -1i128 << (k + 70), "k {k}"); }
+        90 => { fn f<T: std::ops::Add<Output = T> + PartialEq + std::fmt::Debug + Copy>(a: T, b: T) { assert_eq!(a + b, a); } f(std::hint::black_box(1u128 << 70), 3) }
         _ => {}
     }
 }

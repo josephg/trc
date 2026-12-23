@@ -6,7 +6,7 @@
 //! know nothing. An image holds one crate and names the image it stands on, by path and the sum of its content, and so on down to our core; of these it
 //! has only what its crate changed there. So a compilation stands on a row of images: if its dependencies are in several rows, `stand` makes one that has
 //! them all, from the text that is in the others.
-use crate::{glob::*, lex::Syms, load::{Cut, File, PAD, X0}, mac, par, target::{self, Target}, util::*};
+use crate::{glob::*, lex::Syms, load::{Cut, File, PAD, X0}, mac::{self, MDef}, par, target::{self, Target}, util::*};
 use std::{collections::HashMap, sync::atomic::{AtomicU64, Ordering::*}, sync::{Arc, Mutex}};
 
 /// Which compiler this is.
@@ -23,7 +23,7 @@ const LONG: usize = 1 << 24;
 
 /// Lengths of the tables, and of the source, when the crate being compiled begins: what is below belongs to the compiler or to crates it depends on.
 #[derive(Clone, Copy, Default)]
-pub struct Base { pub fns: u32, pub consts: u32, pub adts: u32, pub aliases: u32, pub traits: u32, pub timpls: u32, pub tys: u32, pub atys: u32, pub bounds: u32, pub macs: u32, pub objs: u32, pub cuts: u32, /* its first token, and that of its expansions */ pub tok: u32, pub xtok: u32, pub dr: bool }
+pub struct Base { pub fns: u32, pub consts: u32, pub adts: u32, pub aliases: u32, pub traits: u32, pub timpls: u32, pub tys: u32, pub atys: u32, pub bounds: u32, pub macs: u32, pub objs: u32, pub insts: u32, pub clos: u32, pub kinsts: u32, pub cuts: u32, /* its first token, and that of its expansions */ pub tok: u32, pub xtok: u32, pub dr: bool }
 /// A crate, as a compilation knows it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Crate { pub id: u64, pub name: String, pub metadata: String, pub edition: String, pub cfgs: Vec<String>, /* `Opts::remap` */ pub remap: Vec<(String, String)>, /* (name, id) */ pub externs: Vec<(String, u64)>, pub root: u32, /* symbol of `$crate`, or 0 */ pub dollar: u32, pub tok: u32, pub xtok: u32, /* other libraries it links, see `link::own_libs` */ pub libs: Vec<(String, u64)>, /* crates of macros: name, file */ pub procs: Vec<(String, String)>, /* see `mac::FEATS`; known when its image is made */ pub feats: u64 }
@@ -32,7 +32,7 @@ pub struct Crate { pub id: u64, pub name: String, pub metadata: String, pub edit
 struct Sec { region: u32, _pad: u32, at: u64, off: u64, len: u64 }
 #[derive(Clone, Copy)]
 #[repr(C)]
-struct Head { magic: u64, compiler: u64, target: u64, size: u64, /* of all behind the head */ sum: u64, /* where `Info` and the list of sections are */ info: (u64, u64), secs: (u64, u64), symtab: (u64, u64), keys: (u64, u64), names: (u64, u64), types: (u64, u64), parts: [u64; 16], patches: (u64, u64), /* number in the row */ nth: u64, /* numbers of modules, traits and types */ bound: [u64; 3], /* the first symbol of `keys` */ key0: u64, nsym: u64, text: u64, toks: u64, mactext: u64, xnext: u64, flags: u64, /* of the head up to here */ hsum: u64, mtime: u64 }
+struct Head { magic: u64, compiler: u64, target: u64, size: u64, /* of all behind the head */ sum: u64, /* where `Info` and the list of sections are */ info: (u64, u64), secs: (u64, u64), symtab: (u64, u64), keys: (u64, u64), names: (u64, u64), types: (u64, u64), parts: [u64; 16], /* see pre.rs: its parts, then the tables of instances and of values of constants with parameters */ pre: [(u64, u64); 17], iparts: [u64; 16], /* `G::report` */ report: u64, /* `G::uws` */ uws: [u64; 3], patches: (u64, u64), /* number in the row */ nth: u64, /* numbers of modules, traits and types */ bound: [u64; 3], /* the first symbol of `keys` */ key0: u64, nsym: u64, text: u64, toks: u64, mactext: u64, xnext: u64, flags: u64, /* of the head up to here */ hsum: u64, mtime: u64 }
 const HEAD_LEN: usize = std::mem::size_of::<Head>();
 /// Of the crate alone, but for `lang`.
 struct Info { /* path, or nothing for our core, and `Head::sum` */ below: Option<(String, u64)>, krate: Crate, /* path, text from .. to, rank */ files: Vec<(String, u64, u64, u32)>, /* text from .. to, first token, number, file */ cuts: Vec<[u64; 5]>, log: Vec<(u32, u32)>, /* see `Shared::made`, two for each */ made: Vec<(u32, u32)>, exports: Vec<(u32, u32)>, /* our core and how many modules it has, its prelude, `G::lang` */ lang: Vec<u32>, ctors: Vec<(u32, u32)> }
@@ -114,14 +114,16 @@ pub struct Free { pub text: usize, pub toks: usize }
 fn tables(g: &G, nsym: usize) -> Vec<(*mut u8, usize)> {
     fn t<T: Copy>(v: &VArr<T>, n: usize) -> (*mut u8, usize) { (unsafe { (v.raw() as *mut u8).sub(FRONT) }, FRONT + n * std::mem::size_of::<T>()) }
     let nt = g.tys.len();
+    // Those of a crate without code are of no use to others.
+    let old = |n: usize, base: u32| if g.old.making { n } else { base as usize };
     vec![t(&g.modules, g.modules.len()), t(&g.globs, g.globs.len()), t(&g.adts, g.adts.len()), t(&g.variants, g.variants.len()), t(&g.fields, g.fields.len()), t(&g.fns, g.fns.len()), t(&g.consts, g.consts.len()),
         t(&g.aliases, g.aliases.len()), t(&g.traits, g.traits.len()), t(&g.atys, g.atys.len()), t(&g.titems, g.titems.len()), t(&g.timpls, g.timpls.len()), t(&g.iitems, g.iitems.len()), t(&g.bounds, g.bounds.len()), t(&g.cands, g.cands.len()),
         t(&g.tys, nt), t(&g.tylist, g.tylist.len()), t(&g.gp, nt), t(&g.lay, nt), t(&g.appoff, nt), t(&g.offs, g.offs.len()), t(&g.lxi, nt), t(&g.lxs, g.lxs.len()), t(&g.shapes, g.shapes.len()), t(&g.clos, g.clos.len()), t(&g.mac.defs, g.mac.defs.len()), t(&g.mac.scopes, g.mac.scopes.len()),
-        t(&g.tsym, nsym), t(&g.patsym, nsym), t(&g.syms.names, nsym), t(&g.mac.paths, nsym)]
+        t(&g.tsym, nsym), t(&g.patsym, nsym), t(&g.syms.names, nsym), t(&g.mac.paths, nsym), t(&g.insts, old(g.insts.len(), g.base.insts)), t(&g.pbatch, old(g.pbatch.len(), g.base.insts)), t(&g.kinsts, old(g.kinsts.len(), g.base.kinsts))]
 }
-const NAMES: [&str; 35] = ["modules", "globs", "adts", "variants", "fields", "fns", "consts", "aliases", "traits", "atys", "titems", "timpls", "iitems", "bounds", "cands", "tys", "tylist", "gp", "lay", "appoff", "offs", "lxi", "lxs", "shapes", "clos", "macros", "scopes", "tsym", "patsym", "syms", "paths", "text", "tokens", "side", "marks"];
+const NAMES: [&str; 38] = ["modules", "globs", "adts", "variants", "fields", "fns", "consts", "aliases", "traits", "atys", "titems", "timpls", "iitems", "bounds", "cands", "tys", "tylist", "gp", "lay", "appoff", "offs", "lxi", "lxs", "shapes", "clos", "macros", "scopes", "tsym", "patsym", "syms", "paths", "insts", "pbatch", "kinsts", "text", "tokens", "side", "marks"];
 /// Behind the tables: text, tokens, their side words, `Syms::blocks`.
-const TEXT: usize = 31;
+const TEXT: usize = 34;
 /// `Syms::names`, which the lexer adds to, and `G::patsym`, whose marks it reads.
 const SYMS: usize = 29; const MARKS: usize = 28;
 /// `Syms::blocks`.
@@ -144,9 +146,11 @@ fn close(g: &G) {
     let b = &*g.base;
     // For consts with closures: numbers of these are not used again.
     for i in 0..g.clos.len() { let c = g.clos.at(i); if !c.kept.is_null() { c.kept = std::ptr::null(); } }
-    for i in b.atys as usize..g.atys.len() { if g.opaque(i as u32) { g.atys.at(i).hid = 0; } }
-    // Also those of other crates, which this one may have asked for.
-    for i in 0..g.consts.len() { let c = g.consts.at(i); if (c.state != 0 || c.obj != 0) && (c.np != 0 || !c.scalar || c.kind != 0) { (c.state, c.obj) = (0, 0); } }
+    if !g.old.making { for i in b.atys as usize..g.atys.len() { if g.opaque(i as u32) { g.atys.at(i).hid = 0; } } }
+    // Also those of other crates, which this one may have asked for. What has an object in an image is as it was there; with code, so are all.
+    let old = |o: u32| o != 0 && o < b.objs;
+    for i in 0..b.kinsts as usize { let k = g.kinsts.at(i); if k.obj >= b.objs { k.obj = 0; } }
+    for i in 0..g.consts.len() { let c = g.consts.at(i); if c.np == 0 && (g.old.making || i < b.consts as usize && old(c.obj)) { continue; } if (c.state != 0 || c.obj != 0) && (c.np != 0 || !c.scalar || c.kind != 0) { (c.state, c.obj) = (0, 0); } }
     let gp = |t: Ty| if t == NONE || t & BASE >= LOCAL { 0 } else { g.gp.raw_get(t & BASE) & 128 };
     for t in b.tys as usize..g.tys.len() {
         let list = |a: u32, n: u32| g.tylist.slice(a as usize, n as usize).iter().fold(0, |x, t| x | gp(*t));
@@ -171,6 +175,39 @@ fn plain(l: &mut [Tk]) {
         let n = match t { Tk::Prim => 1, Tk::Struct(_) | Tk::Enum(_) | Tk::Slice(_) | Tk::Ptr(_) | Tk::Param(_) | Tk::FnPtr(_) => 2, Tk::Tuple(..) | Tk::Array(..) | Tk::Proj(..) | Tk::FnDef(..) | Tk::Closure(..) | Tk::Dyn(..) => 3, Tk::App(..) | Tk::Val(..) => 4 };
         unsafe { std::ptr::write_bytes((t as *mut Tk as *mut u32).add(n), 0, 4 - n); }
     }
+}
+/// Writes zeros where rows of the tables have no field: anything may be there, which differs from run to run.
+fn no_holes(g: &G) {
+    trait Row { fn fields(at: &mut dyn FnMut(usize, usize)); }
+    // A field that is not listed does not compile.
+    macro_rules! rows { ($($t:ident { $($f:ident)* })*) => { $(impl Row for $t { fn fields(at: &mut dyn FnMut(usize, usize)) {
+        fn size<T, F>(_: fn(&T) -> &F) -> usize { std::mem::size_of::<F>() }
+        let _ = |x: $t| { let $t { $($f: _),* } = x; };
+        $(at(std::mem::offset_of!($t, $f), size(|x: &$t| &x.$f));)*
+    } })* } }
+    rows! {
+        Module { block bare name parent globs open }
+        Adt { tail name module tok ty fields nfields kind thin state lang der derive repr variants nvariants gt lt np f0 nf wh b0 nb drop vis }
+        Variant { name adt disc fields nfields tok kind state dflt }
+        Func { name module self_ty sig body params nparams ret import igt gt tr b0 nb nig np has_self sized cabi vari unsaf asyn inner konst track anon opaques intr gives vis }
+        Clo { tok st caps inner at real ncaps kind params ret kept up asy own nth lends }
+        Konst { name module self_ty tok ty state kind unsaf val obj scalar holds igt tr np b0 nb vis import }
+        Alias { module tok ty state gt lt np }
+        Trait { lang name module gt lt tok np f0 nf c0 nc t0 nt b0 ns na nb state sized auto uns konst spec }
+        AType { name tr tok b0 nb hid gt np w0 nw rlx sized }
+        TImpl { tr args np b0 nb items next tok neg konst rlx dfl par }
+        KInst { c args scalar over holds val obj }
+        MDef { name open at depth exported inner items native }
+    }
+    fn clear<T: Row + Copy>(v: &VArr<T>, base: u32) {
+        let mut hole = vec![true; std::mem::size_of::<T>()];
+        T::fields(&mut |at, n| hole[at..at + n].fill(false));
+        let hole: Vec<usize> = (0..hole.len()).filter(|i| hole[*i]).collect();
+        for i in base as usize..v.len() { for h in &hole { unsafe { *(v.raw().add(i) as *mut u8).add(*h) = 0; } } }
+    }
+    let b = &*g.base;
+    clear(&g.fns, b.fns); clear(&g.consts, b.consts); clear(&g.adts, b.adts); clear(&g.aliases, b.aliases); clear(&g.traits, b.traits); clear(&g.timpls, b.timpls); clear(&g.atys, b.atys);
+    clear(&g.modules, 0); clear(&g.variants, 0); clear(&g.clos, b.clos); clear(&g.mac.defs, 0); clear(&g.kinsts, b.kinsts);
 }
 /// What of `l` is in no section of the images `below`, and what is there but differs.
 fn news<'a>(below: &[&Image], l: Vec<(u32, usize, &'a [u8])>, threads: usize) -> (Vec<(u32, usize, &'a [u8])>, Vec<(u32, usize, &'a [u8])>) {
@@ -202,12 +239,13 @@ fn news<'a>(below: &[&Image], l: Vec<(u32, usize, &'a [u8])>, threads: usize) ->
     });
     (new, diff.into_iter().flatten().collect())
 }
-/// The image of the crate just read, which stands on `base`. Its bodies need not have been checked yet. Changes `G`, but nothing the rest of a compilation would notice.
-pub fn save(g: &G, base: Option<&Arc<Image>>, threads: usize) -> &'static mut [u8] {
+/// The image of the crate just read, which stands on `base`. `exact`: its bytes depend on nothing but what it is made from. Its bodies need not have been checked yet. Changes `G`, but nothing the rest of a compilation would notice.
+pub fn save(g: &G, base: Option<&Arc<Image>>, threads: usize, exact: bool) -> &'static mut [u8] {
     close(g);
     let nsym = g.syms.count();
     for i in g.mac.defs.len()..g.mac.list.len() { let mut d = unsafe { (*g.mac.list.read(i as u32)).def() }; d.items |= g.mac.items.get(d.name as usize) == Some(&true); g.mac.defs.push(d); }
     plain(unsafe { std::slice::from_raw_parts_mut(g.tys.raw().add(g.base.tys as usize) as *mut Tk, g.tys.len() - g.base.tys as usize) });
+    if exact { no_holes(g); }
     let below = base.map_or(vec![], |b| b.row());
     let info = {
         let (mut files, mut cuts): (Vec<(&'static File, (String, u64, u64, u32))>, Vec<[u64; 5]>) = (vec![], vec![]);
@@ -233,12 +271,13 @@ pub fn save(g: &G, base: Option<&Arc<Image>>, threads: usize) -> &'static mut [u
     marks.sort_unstable();
     marks.dedup_by(|b, a| { let near = b.0 <= a.1 + 1024; if near { a.1 = a.1.max(b.1); } near });
     for s in marks { let (at, b) = part(g.syms.blocks as *const u8, s); l.push((BLOCKS as u32, at, b)); }
-    if macs { for s in &toks { let (at, b) = part(*g.side as *const u8, *s); l.push((TEXT as u32 + 2, at, b)); } }
+    // Tokens that are not from macros have none: all zero, as memory is anyhow.
+    if macs { for s in &toks { let (at, b) = part(*g.side as *const u8, *s); if !list::<u64>(b).iter().all(|x| *x == 0) { l.push((TEXT as u32 + 2, at, b)); } } }
     let (l, patches) = news(&below, l, threads);
     assert!(patches.iter().all(|p| (p.0 as usize) < TEXT), "text of another crate has changed");
     // Text ends with whole pages, so what is free begins at one.
     let ends = |i: usize| info.cuts.iter().map(|c| if i == 0 { c[1] as usize + PAD } else { (c[2] + c[3]) as usize + 2 }).chain(info.files.iter().map(|f| if i == 0 { f.2 as usize + PAD } else { 0 })).chain(base.map(|b| if i == 0 { b.head.text } else { b.head.toks } as usize)).max().unwrap_or(0).next_multiple_of(PAGE);
-    let mut h = Head { magic: MAGIC, compiler: ID, target: g.target.id as u64, size: 0, sum: 0, info: (0, 0), secs: (0, 0), symtab: (0, 0), keys: (0, 0), names: (0, 0), types: (0, 0), parts: [0; 16], patches: (0, 0), nth: below.len() as u64, bound: [g.modules.len() as u64, g.traits.len() as u64, g.tys.len() as u64], key0: 0, nsym: nsym as u64, text: ends(0) as u64, toks: ends(1) as u64, // Those of the next one begin at a page, so that only tables share pages.
+    let mut h = Head { magic: MAGIC, compiler: ID, target: g.target.id as u64, size: 0, sum: 0, info: (0, 0), secs: (0, 0), symtab: (0, 0), keys: (0, 0), names: (0, 0), types: (0, 0), parts: [0; 16], pre: [(0, 0); 17], iparts: [0; 16], report: g.report.load(Relaxed) as u64, uws: std::array::from_fn(|i| g.uws[i].load(Relaxed) as u64), patches: (0, 0), nth: below.len() as u64, bound: [g.modules.len() as u64, g.traits.len() as u64, g.tys.len() as u64], key0: 0, nsym: nsym as u64, text: ends(0) as u64, toks: ends(1) as u64, // Those of the next one begin at a page, so that only tables share pages.
         mactext: (mactext + 1).next_multiple_of(ALIGN) as u64, xnext: ((xnext * 4 + 256).next_multiple_of(ALIGN) / 4) as u64,
         flags: *g.dr as u64 | (*g.hc as u64) << 1 | (*g.adtb as u64) << 2 | (macs as u64) << 3 | (*g.mac.core as u64) << 4 | (g.externs() as u64) << 5 | (g.packed.load(Relaxed) as u64) << 6 | (g.owned.load(Relaxed) as u64) << 7 | (*g.mac.procs as u64) << 8 | ((*g.mayd && g.core.0 != *g.root) as u64) << 9 | ((g.core.0 != *g.root && g.syms.raws.load(Relaxed)) as u64) << 10, hsum: 0, mtime: 0 };
     // The images whose tables are taken over. Each has its last crates again, 1 2 1 4 1 2 1 8 .. of them: so there are few tables to ask, and each crate is in few.
@@ -261,6 +300,10 @@ pub fn save(g: &G, base: Option<&Arc<Image>>, threads: usize) -> &'static mut [u
     let mut put = |b: &[u8]| put_at(b, 0);
     let mut patch: Vec<u8> = vec![];
     for (r, at, b) in &patches { let mut o = Out(patch); o.n(*r as u64); o.n(*at as u64); o.n(b.len() as u64); patch = o.0; patch.extend(*b); }
+    let mut im: Vec<u64> = vec![];
+    let (mut parts, mut kmap) = (Default::default(), vec![]);
+    if g.old.making { for i in 0..16 { h.iparts[i] = im.len() as u64; im.extend(g.instmap.dump(i, std::iter::empty())); } parts = g.to_image(); kmap = g.kmap.dump(0, std::iter::empty()); }
+    if let Some(r) = &g.old.raw { if g.old.making { for (i, b) in parts.iter().map(|p| &p[..]).chain([r.code, r.relocs, r.parts, r.rec, bytes(r.files), r.sigs, r.isigs, bytes(&im), bytes(&kmap), r.unw[0], r.unw[1], r.unw[2]]).enumerate() { h.pre[i] = put(b); } } }
     let info = info.pack();
     h.info = put(&info); h.secs = put(bytes(&secs)); h.symtab = put(bytes(&symtab)); h.keys = put(bytes(&keys)); h.names = put(bytes(&names)); h.types = put(bytes(&types)); h.patches = put(&patch);
     if std::env::var_os("SUBT").is_some() {
@@ -446,6 +489,15 @@ impl Image {
         self.regions(g, |r| !for_lexer(r))?;
         let tables = self.tables();
         if h.flags & 8 != 0 { g.syms.macs.store(true, Relaxed); }
+        if let Some(m) = row.iter().find(|m| m.head.pre[1].1 != 0) {
+            let (p, im) = (m.head.pre.map(|x| cut(m.map, x)), list::<u64>(cut(m.map, m.head.pre[12])));
+            g.take([p[0], p[1], p[2], p[3], p[4]], crate::pre::Raw { code: p[5], relocs: p[6], parts: p[7], rec: p[8], files: list(p[9]), sigs: p[10], isigs: p[11], unw: [p[14], p[15], p[16]] });
+            g.instmap.stand_on(std::iter::once(std::array::from_fn(|i| &im[m.head.iparts[i] as usize] as *const u64)));
+            g.old.get_mut().nsym = m.head.nsym as u32;
+            g.report.store(m.head.report as u32, Relaxed);
+            for (x, i) in g.uws.iter().zip(m.head.uws) { x.store(i as u32, Relaxed); }
+            g.kmap.stand_on(std::iter::once([list::<u64>(p[13]).as_ptr()]));
+        }
         g.names.get_mut().stand_on(tables.iter().map(|m| { let t: &[NameSlot] = list(cut(m.map, m.head.names)); (t.as_ptr(), t.len() - 1, m.head.bound.map(|b| b as u32)) }).collect());
         g.tymap.stand_on(tables.iter().map(|m| m.types()));
         (*g.dr.get_mut(), *g.hc.get_mut(), *g.adtb.get_mut(), *g.mac.core.get_mut(), *g.has_externs.get_mut()) = (h.flags & 1 != 0, h.flags & 2 != 0, h.flags & 4 != 0, h.flags & 16 != 0, h.flags & 32 != 0);
