@@ -69,7 +69,7 @@ impl G {
         let (x, y) = (self.layout(s), self.layout(d));
         // Behind `&` nothing may change.
         if b == REF && self.cells(d) { return false; }
-        (how.align || x.align >= y.align) && x.size >= y.size && self.reads_as(s, d, how, seen) && (b == REF || self.reads_as(d, s, how, seen))
+        (how.align || x.lg >= y.lg) && x.size >= y.size && self.reads_as(s, d, how, seen) && (b == REF || self.reads_as(d, s, how, seen))
     }
     /// May the library that made the type rely on more than what the compiler knows of its values? That is so of all structs, enums and unions.
     fn invariants(&self, t: Ty) -> bool { if mods(t) != 0 { return false; } match self.tys[t as usize] { Tk::Array(e, _) => self.invariants(e), Tk::Tuple(..) => self.all_fields(t).iter().any(|f| self.invariants(f.2)), _ => self.adt(t).is_some() } }

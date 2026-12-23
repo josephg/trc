@@ -91,7 +91,7 @@ impl G {
     fn old_ob(&self, i: usize) -> &Obj {
         let (o, h) = self.old_head(i);
         fn part<T>(l: &'static [T], x: (u32, u32)) -> Vec<T> { lent(&l[x.0 as usize..(x.0 + x.1) as usize]) }
-        let n = Box::into_raw(Box::new(Obj { bytes: part(o.bytes, h.bytes), relocs: part(o.relocs, h.relocs), unset: part(o.unset, h.unset), align: h.align, cst: h.flags & 1 != 0, var: h.flags & 2 != 0, own: h.own }));
+        let n = Box::into_raw(Box::new(Obj { bytes: part(o.bytes, h.bytes), relocs: part(o.relocs, h.relocs), unset: part(o.unset, h.unset), align: h.align, cst: h.flags & 1 != 0, var: h.flags & 2 != 0, own: h.own, val: h.flags & 4 != 0 }));
         match unsafe { AtomicPtr::from_ptr(self.objs.raw().add(i) as *mut *mut Obj) }.compare_exchange(std::ptr::null_mut(), n, AcqRel, Acquire) { Ok(_) => unsafe { &*n }, Err(p) => unsafe { &*p } }
     }
     fn old_head(&self, i: usize) -> (&Part, &Head) { let p = self.old.parts.iter().rfind(|p| p.from[0] as usize <= i).unwrap(); (p, &p.heads[i - p.from[0] as usize]) }
@@ -100,18 +100,6 @@ impl G {
     /// Object with a key of its own.
     pub fn new_obj(&self, o: Obj) -> u32 { let _g = self.objlock.lock().unwrap(); self.objs.push(Box::into_raw(Box::new(o))) }
     pub fn obj(&self, o: Obj) -> u32 { if READ.get().0 == 0 { self.new_obj(o) } else { self.read_obj(o) } }
-    /// The same object for the same contents: programs compare addresses of constants, such as those of `RawWakerVTable`s.
-    pub fn same_obj(&self, o: Obj) -> u32 {
-        // Those of a body of an image have numbers by which they are found again.
-        if READ.get().0 != 0 && (self.old.making || !self.old.keys.is_empty()) { return self.read_obj(o); }
-        use std::hash::BuildHasher;
-        let h = Bh::default().hash_one((&o.bytes, &o.relocs, o.align, o.cst, o.unset.len()));
-        let mut m = self.sames.lock().unwrap();
-        if let Some(&i) = m.get(&h) { let x = self.ob(i as usize); if (&x.bytes, &x.relocs, &x.unset, x.align, x.cst) == (&o.bytes, &o.relocs, &o.unset, o.align, o.cst) { return i; } }
-        let i = self.new_obj(o);
-        m.insert(h, i);
-        i
-    }
     #[cold]
     #[inline(never)]
     fn read_obj(&self, o: Obj) -> u32 {
@@ -195,7 +183,7 @@ impl G {
         let (mut heads, mut by, mut re, mut un): (_, _, Vec<(u32, u32, u32)>, Vec<(u32, u32)>) = (vec![], vec![], vec![], vec![]);
         for i in self.old.parts.last().map_or(0, |p| p.end()[0]) as usize..self.objs.len() {
             let o = self.ob(i);
-            heads.push(Head { align: o.align, flags: o.cst as u32 | (o.var as u32) << 1, own: o.own, code: codes.get(&(i as u32)).copied().unwrap_or(NONE), bytes: (by.len() as u32, o.bytes.len() as u32), relocs: (re.len() as u32, o.relocs.len() as u32), unset: (un.len() as u32, o.unset.len() as u32) });
+            heads.push(Head { align: o.align, flags: o.cst as u32 | (o.var as u32) << 1 | (o.val as u32) << 2, own: o.own, code: codes.get(&(i as u32)).copied().unwrap_or(NONE), bytes: (by.len() as u32, o.bytes.len() as u32), relocs: (re.len() as u32, o.relocs.len() as u32), unset: (un.len() as u32, o.unset.len() as u32) });
             by.extend(&o.bytes); re.extend(&o.relocs); un.extend(&o.unset);
         }
         let ir = self.old.packed.lock().unwrap();
@@ -244,7 +232,7 @@ pub fn make<C: crate::cg::Gen + 'static>(g: &'static G, c: C, run: impl FnOnce(C
     }
     let c: &'static C = Box::leak(Box::new(c));
     let n = g.insts.len(); g.pbatch.set_len(n);
-    let galloc = |f: u32| (0..4).any(|k| g.lang[La::RALLOC as usize + k] == f) || f >= NBF && f & CLOF == 0 && g.fns[f as usize].body == g.fns[f as usize].sig && matches!(g.fns[f as usize].import, crate::attr::TOALLOC..=crate::attr::TOALLOC3);
+    let galloc = |f: u32| f != 0 && (0..4).any(|k| g.lang[La::RALLOC as usize + k] == f) || f >= NBF && f & CLOF == 0 && g.fns[f as usize].body == g.fns[f as usize].sig && matches!(g.fns[f as usize].import, crate::attr::TOALLOC..=crate::attr::TOALLOC3);
     for i in i0..n { let x = g.insts.at(i); x.depth = ALL | (g.pbatch[i].f1 != 0) as u32 * FAILED | galloc(x.f) as u32 * GALLOC; let b = g.pbatch.at(i); (b.f0, b.f1) = (0, 0); }
     for (i, f) in g.old.notes.lock().unwrap().iter() { g.insts.at(*i as usize).depth |= f; }
     let (parts, rec, files) = c.sites().raw();

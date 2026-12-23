@@ -186,6 +186,7 @@ impl Emit for Cg<Arm64> {
     }
     #[inline]
     fn mov(&mut self, d: u32, s: u32) { if d != s { if (d | s) > 31 { return self.vmov(d, s); } self.w(0xaa0003e0 | d | s << 16); } }
+    fn or(&mut self, d: u32, s: u32) { self.w(0xaa000000 | d | d << 5 | s << 16); }
     /// d = n + imm (n may be SP).
     fn addi(&mut self, d: u32, n: u32, v: i64) {
         let (op, a) = if v < 0 { (0xd1000000, v.unsigned_abs()) } else { (0x91000000u32, v as u64) };
@@ -228,7 +229,7 @@ impl Emit for Cg<Arm64> {
     fn jump_cold(&mut self) { self.cold_at(self.code.n as u32); self.w(0x14000000); }
     fn up(&self) -> Option<u32> { Some(0) }
     fn word(&self) -> u32 { if self.save() == 0 && !self.stubs { return NONE; } let p = self.pairs(); 0x0400_0000 | (0..5).map(|i| (p >> (2 * i) & 1) << i).sum::<u32>() | (0..4).map(|i| (p >> (10 + 2 * i) & 1) << (8 + i)).sum::<u32>() }
-    fn glue_word(n: u32) -> u32 { 0x0400_0000 | if n < 3 { 1 } else { 3 } }
+    fn glue_word(n: u32, _: u32) -> u32 { 0x0400_0000 | if n < 3 { 1 } else { 3 } }
     fn trap(&mut self) -> u32 { let t = self.code.n as u32; if self.save() == 0 { self.stand(); } let at = self.code.n as u32; self.relocs.push(Reloc { at, target: RPANIC }); self.w(0x94000000); t }
     fn fence(&mut self, loads: bool) { self.w(if loads { 0xd50339bf } else { 0xd5033bbf }); } // dmb ishld, dmb ish
     fn check(&mut self, b: &Ir, ins: Inst, k: u8) {

@@ -402,7 +402,7 @@ impl Fx<'_> {
     }
     /// Tokens of a `..` at `q` that is no range: 1, 3 if a macro put it there, or 0.
     #[inline]
-    fn rest_at(&self, q: u32) -> u32 {
+    pub(super) fn rest_at(&self, q: u32) -> u32 {
         match self.g.tok(q) & 63 {
             k::DOT2 if matches!(self.g.tok(q + 1) & 63, k::COMMA | k::RP | k::RB | k::RC) => 1,
             k::NTO if self.g.tok(q + 1) == k::DOT2 && self.g.tok(q + 2) & 63 == k::NTC => 3,
@@ -653,7 +653,7 @@ impl Fx<'_> {
                 let ai = self.adt_of(ty).unwrap();
                 let a = g.adts[ai as usize];
                 // A `==` by hand may do anything.
-                if a.der & 1 == 0 && !g.holds(self.lang(La::STRUCTEQ), ty, 0) { fail(tk, format!("constant of non-structural type `{}` in a pattern: `PartialEq` must be derived", g.tyname(ty))); }
+                if a.der & 1 == 0 && !g.holds(self.lang(La::STRUCTEQ), ty, 0) && (ai == 0 || ai != g.lang[La::PATTERN as usize]) { fail(tk, format!("constant of non-structural type `{}` in a pattern: `PartialEq` must be derived", g.tyname(ty))); }
                 let (mut f0, mut n, mut pl, nd) = (a.fields, a.nfields, (NOREF, 0), self.pn.len());
                 if a.kind == 3 {
                     let x = if self.is_cenum(ty) { let v = num(c, l.kind); (a.variants..a.variants + a.nvariants).find(|x| g.disc(*x as usize) == v) } else { g.variant_of(ty, |o, k| { let Cv::At(q, off) = c else { return Some(0) }; if g.ob(q as usize).relocs.iter().any(|r| r.0 == off + o) { None } else { Some(num(Cv::At(q, off + o), k)) } }) }.unwrap();

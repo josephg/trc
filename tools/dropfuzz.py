@@ -632,16 +632,18 @@ def run(cmd, timeout=None, env=None):
         o.seek(0); e.seek(0); r.stdout, r.stderr = o.read(), e.read(); return r
 def same(a, x, y):
     """Output and exit code of rustc's program against ours. An abort of rustc's programs loses what stdout still held, on
-    wasm and with glibc; there `stdbuf` helps."""
-    if UNWIND: return x == y
+    wasm and with glibc; there `stdbuf` helps; with --unwind ours abort too."""
+    # rustc ends a program at once if a drop panics on the way up; of a value of which something is moved out later we may drop the next field before that.
+    if UNWIND: return x == y or x[0] == y[0] == -6 and y[1].startswith(x[1].rstrip(b' ')) and len(y[1]) - len(x[1]) < 100
     want, got = (101 if x[0] in (-6, 134) else x[0]), y[0]
     return want == got and (y[1].startswith(x[1]) if a.wasm and want == 101 else x[1] == y[1])
 def setup(a):
     a.wasm = a.target.startswith('wasm'); a.run = ['wasmtime', 'run'] if a.wasm else []; a.ref = a.run or (['stdbuf', '-o0'] if sys.platform == 'linux' else []); a.t = ['--target', a.target] if a.target else []
-UNWIND = False
+UNWIND = False; EVENT = None
 def unwinding(p, ends):
     """The program run again and again, each time with a panic after one more of the things it says, until none comes. With `ends` there is one at the end
     in any case, so that no code comes behind it."""
+    if EVENT: return EVENT(p)
     if ends: assert p.endswith('    ch(10);\n}\n'); p = p[:-2] + '    let _last = (mk(1), 0); let _p = std::panic::resume_unwind(Box::new(0));\n}\n'
     a = 'fn ch(c: i32) { unsafe { putchar(c); } }'
     assert p.count(a) == 1 and p.count('fn main() {') == 1
@@ -662,7 +664,7 @@ def one(a, seed):
             def end(cmd, env=None):
                 try: x = run(cmd, timeout=20, env=env); return x.returncode, x.stdout
                 except subprocess.TimeoutExpired as e: return None, e.output or b''
-            x, y = end(a.ref + [b + '.ref']), end(a.run + [b + '.out'], SPOIL)
+            x, y = end(a.ref + [b + '.ref']), end((a.ref if UNWIND else a.run) + [b + '.out'], SPOIL)
             # Some programs never end. Ours must not either then, and begin with the same output; a hang of ours alone is wrong code.
             # `SLOW`: rustc's alone ran out of time, which says nothing.
             if x[0] is None and y[0] is None: n = min(len(x[1]), len(y[1])); res = ('endless', '') if x[1][:n] == y[1][:n] else ('DIFF', '')

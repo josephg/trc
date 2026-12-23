@@ -4,7 +4,7 @@ use std::sync::atomic::Ordering::Relaxed;
 
 /// A run of consecutive functions compiled by one worker. Offsets are in bytes of its code.
 #[derive(Clone, Copy, Default)]
-pub struct Batch { pub worker: u32, pub start: u32, pub end: u32, pub r0: u32, pub r1: u32, pub f0: u32, pub f1: u32 }
+pub struct Batch { pub worker: u32, pub start: u32, pub end: u32, pub r0: u32, pub r1: u32, /** Its frames in `Unw::frs`. */ pub u0: u32, pub u1: u32, pub f0: u32, pub f1: u32 }
 pub fn a(x: usize, n: usize) -> usize { (x + n - 1) & !(n - 1) }
 /// In place of the batch in `fnpos`: the code is that of an instance, whose number is in place of the offset.
 pub const LATE: u32 = u32::MAX;
@@ -36,6 +36,8 @@ pub fn natives(g: &G, soname: &dyn Fn(&[u8]) -> Option<String>) -> (Vec<String>,
     let find = |file: &str| dirs.iter().map(|d| &d[..]).chain(system.iter().copied()).map(|d| format!("{d}/{file}")).find(|p| std::path::Path::new(p).is_file());
     for (n, k) in l {
         if k != FRAMEWORK && matches!(&n[..], "c" | "m" | "pthread" | "dl" | "rt" | "util" | "System") { continue; }
+        // What gets a panic up the stack. For linkers there is only a script somewhere, the loader knows it by this name.
+        if !mac && k == LIB && n == "gcc_s" { out.push("libgcc_s.so.1".into()); continue; }
         if k == FRAMEWORK && !mac { fail(0, "link kind `framework` is only supported on Apple targets"); }
         let file = if k == FRAMEWORK { format!("{n}.framework/{n}") } else if mac { format!("lib{n}.dylib") } else { format!("lib{n}.so") };
         let ar = || find(&format!("lib{n}.a"));
@@ -79,13 +81,13 @@ pub fn imports<'g>(g: &'g G, ext: &[u32]) -> (Vec<&'g str>, usize) {
     (names, exit)
 }
 /// Code that a program has if it can panic, and the table behind it. See `Table`.
-pub struct Panics { pub t: crate::places::Table, /** The numbers of `write` and `abort`. */ pub write: usize, pub abort: usize, pub report: u32, /** See `G::hook`. */ pub hook: u32 }
+pub struct Panics { pub t: crate::places::Table, /** The numbers of `write` and `abort`. */ pub write: usize, pub abort: usize, pub report: u32 }
 impl Panics {
     pub fn new<C: Gen>(g: &G, cgs: &[C], o: &Order, names: &mut Vec<&str>) -> Option<Panics> {
         if o.report == NONE { return None; }
         let t = crate::places::Table::new(g, cgs, &o.all)?;
         let mut import = |n| names.iter().position(|x| *x == n).unwrap_or_else(|| { names.push(n); names.len() - 1 });
-        Some(Panics { t, write: import("write"), abort: import("abort"), report: o.report, hook: o.hook })
+        Some(Panics { t, write: import("write"), abort: import("abort"), report: o.report })
     }
     /// How much room it needs with `code` bytes of code.
     pub fn size(&self, code: usize) -> usize { (code + self.t.b.len()).next_multiple_of(16) }
@@ -107,8 +109,14 @@ pub fn cells<'g, C: Gen>(g: &'g G, cgs: &[C], o: &Order, names: &mut Vec<&'g str
     for i in (g.base.objs as usize..*g.nstr1 as usize).chain(o.lits.iter().copied()) { for r in &g.ob(i).relocs { add(r.1); } }
     out
 }
+/// The imports that a program can do without: all but the first `n` that only `cells` for `G::weaks` are for.
+pub fn weak(g: &G, cells: &[(usize, usize)], n: usize) -> Vec<usize> {
+    let l = g.cells.lock().unwrap();
+    let is = |o: usize| l.iter().any(|x| x.0 as usize == o && g.consts[x.1 as usize].val != 0);
+    cells.iter().filter(|c| c.1 >= n && cells.iter().all(|x| x.1 != c.1 || is(x.0))).map(|c| c.1).collect()
+}
 /// Names that are in every libc, so that nobody need look for whether they are used.
-const LIBC: [&str; 73] = ["__cxa_atexit", "__errno_location", "__error", "_exit", "abort", "abs", "atoi", "bsearch", "calloc", "clock", "clock_gettime", "close", "dup", "dup2", "execve", "exit", "fclose", "fflush", "fgets", "fopen", "fork", "fprintf", "fputc", "fputs", "fread", "free", "fwrite",
+const LIBC: [&str; 75] = ["__cxa_atexit", "__errno_location", "__error", "_exit", "abort", "abs", "atoi", "bsearch", "calloc", "clock", "clock_gettime", "close", "dlopen", "dlsym", "dup", "dup2", "execve", "exit", "fclose", "fflush", "fgets", "fopen", "fork", "fprintf", "fputc", "fputs", "fread", "free", "fwrite",
     "getchar", "getenv", "getpid", "gettimeofday", "isatty", "kill", "labs", "lseek", "malloc", "memchr", "memcmp", "memcpy", "memmove", "memset", "mmap", "munmap", "nanosleep", "open", "perror", "pipe", "posix_memalign", "pthread_create", "pthread_join",
     "putchar", "puts", "qsort", "rand", "read", "realloc", "sbrk", "signal", "sleep", "snprintf", "sprintf", "srand", "strcmp", "strcpy", "strlen", "strncmp", "strtol", "time", "unlink", "usleep", "waitpid", "write", "printf"];
 /// Those of the imported fns `ext` and slots `cells` that something refers to that `main` gets to. A program does not start if an import does not
@@ -118,11 +126,13 @@ pub fn live<C: Gen>(g: &G, cgs: &[C], o: &Order, fnpos: &VArr<(u32, u32)>, fnobj
     use std::collections::{HashMap, HashSet};
     let cells: HashMap<u32, u32> = g.cells.lock().unwrap().iter().copied().collect();
     let mut left: HashSet<u32> = ext.iter().copied().chain(cells.keys().map(|c| 1 << 30 | c)).collect();
-    if cells.is_empty() && ext.iter().all(|&f| LIBC.contains(&g.link_name(&g.fns[f as usize]))) { return; }
+    // Nor for what need not be there (`name@`), nor for the unwinder's on a Mac, which are in the library that has all of `LIBC`.
+    let sure = |n: &str| LIBC.contains(&n) || n.ends_with('@') || g.target.os == "macos" && n.starts_with("_Unwind_");
+    if cells.values().all(|&c| sure(g.link_name_of(&g.consts[c as usize]))) && ext.iter().all(|&f| sure(g.link_name(&g.fns[f as usize]))) { return; }
     let code: crate::HashMap<u32, u32> = fnobjs.iter().copied().collect();
     let (mut fns, mut insts, mut objs) = (vec![false; g.fns.len()], vec![false; o.ipos.len()], vec![false; g.objs.len()]);
     let mut todo = g.roots();
-    if o.unw { todo.extend(g.uws.iter().map(|x| RINST | x.load(Relaxed))); }
+    for (on, l) in PARTS { if if on { o.unw } else { o.full } { todo.extend(l.iter().map(|&i| g.uws[i].load(Relaxed)).filter(|&x| x != NONE).map(|x| RINST | x)); } }
     while let Some(t) = todo.pop() {
         let x = t & 0x3fff_ffff;
         match t >> 30 {
@@ -158,9 +168,11 @@ pub fn live<C: Gen>(g: &G, cgs: &[C], o: &Order, fnpos: &VArr<(u32, u32)>, fnobj
     ext.retain(|&f| { let l = left.contains(&f); if l { g.fns.at(f as usize).import = 0; } !l });
     g.cells.lock().unwrap().retain(|c| !left.contains(&(1 << 30 | c.0)));
 }
+/// Which of `G::uws` a program has if `Order::unw` (true) or `full`.
+const PARTS: [(bool, &[usize]); 2] = [(false, &[0, 3, 4]), (true, &[1, 2])];
 /// `all`: the batches and after them the instances that are reachable; `ipos`: the place of each instance there; `lits`: the objects
 /// made for bodies that are reachable.
-pub struct Order { /** Objects that stand for code, and it: those of the program, and those of the image that something refers to. */ pub fnobjs: Vec<(u32, u32)>, pub all: Vec<Batch>, pub lits: Vec<usize>, pub ipos: Vec<u32>, ext: Ext, /** `routines::REPORT`, if anything panics. */ pub report: u32, pub hook: u32, /** Has the program tables for the unwinder? Only if there is anything to do when something panics. */ pub unw: bool, /** Does it call `unwind_::attempt`? */ pub tries: bool }
+pub struct Order { /** Objects that stand for code, and it: those of the program, and those of the image that something refers to. */ pub fnobjs: Vec<(u32, u32)>, pub all: Vec<Batch>, pub lits: Vec<usize>, pub ipos: Vec<u32>, ext: Ext, /** `routines::REPORT`, if anything panics. */ pub report: u32, /** Has the program tables for the unwinder? Only if there is anything to do when something panics. */ pub unw: bool, /** Does it call `unwind_::attempt`? */ pub tries: bool, /** Do panics go through `lib/unwind.rs`, for the hook and what is caught, or the real core? Else the runtime prints them and the program ends. */ pub full: bool }
 /// Which fns from `lo` on are referred to; the imported ones are among them. `far`: the imported ones of other crates, in the order of the references: core has some, for `println!`.
 struct Ext { lo: usize, used: Vec<bool>, far: Vec<u32> }
 impl Ext {
@@ -179,7 +191,7 @@ pub fn order<C: Gen>(g: &G, cgs: &[C], batches: &[Batch], fnpos: &VArr<(u32, u32
     let (lit, base) = (*g.nstr1 as usize, g.base.objs as usize);
     let fnobjs = g.fnobjs.lock().unwrap().0.clone();
     let own = fnobjs.len();
-    let mut w = Walk { g, fnpos, insts, miss, base, n: 0, code: fnobjs.iter().copied().collect(), seen: vec![false; g.objs.len()], o: Order { fnobjs, all: batches.to_vec(), lits: vec![], ipos: vec![u32::MAX; g.insts.len()], ext: Ext::new(g), report: NONE, hook: NONE, unw: false, tries: false } };
+    let mut w = Walk { g, fnpos, insts, miss, base, n: 0, code: fnobjs.iter().copied().collect(), seen: vec![false; g.objs.len()], o: Order { fnobjs, all: batches.to_vec(), lits: vec![], ipos: vec![u32::MAX; g.insts.len()], ext: Ext::new(g), report: NONE, unw: false, tries: false, full: false } };
     let mut lates = g.lates.lock().unwrap().clone();
     lates.sort_unstable();
     for f in lates { w.add(RINST | fnpos[f as usize].1); }
@@ -187,7 +199,7 @@ pub fn order<C: Gen>(g: &G, cgs: &[C], batches: &[Batch], fnpos: &VArr<(u32, u32
     for i in 0..own { let x = w.o.fnobjs[i]; if (x.0 as usize) < lit { w.add(x.1); } }
     if *g.has_static { for f in g.far_exports() { if f & OWN != 0 { reach(g, g.consts[(f & !OWN) as usize].obj as usize, lit, &mut w.seen, &mut w.o.lits); } } w.found(); }
     if base > 1 { for o in base..lit { for r in &g.ob(o).relocs { if (r.1 as usize) < base { reach(g, r.1 as usize, lit, &mut w.seen, &mut w.o.lits); } } } w.found(); }
-    let mut uws = false;
+    let mut uws = 0;
     let mut i = 0;
     while i < w.o.all.len() {
         let b = w.o.all[i];
@@ -196,25 +208,32 @@ pub fn order<C: Gen>(g: &G, cgs: &[C], batches: &[Batch], fnpos: &VArr<(u32, u32
         for r in &cgs[b.worker as usize].relocs()[b.r0 as usize..b.r1 as usize] {
             if r.target >> 30 == 1 { let o = (r.target & 0x3fff_ffff) as usize; if (o >= lit || o < base) && !w.seen[o] { reach(g, o, lit, &mut w.seen, &mut w.o.lits); w.found(); } }
             else if r.target >> 30 != 2 { w.add(r.target); }
-            else if !w.o.tries && r.target == RPANIC | 2 && g.unwinds { w.o.tries = true; w.o.unw |= g.unwind; }
-            else if w.o.report == NONE { let r = g.report.load(Relaxed); if r != NONE { w.o.report = RINST | r; w.add(RINST | r); let h = g.hook.load(Relaxed); if h != NONE { w.o.hook = RINST | h; w.add(RINST | h); } } }
+            else if g.unwinds && r.target >= RPANIC | 2 && r.target <= RPANIC | 4 { match r.target - RPANIC { 2 => { w.o.tries = true; w.o.unw |= g.unwind; } 4 => w.o.full = true, _ => {} } }
+            else if w.o.report == NONE { let r = g.report.load(Relaxed); if r != NONE { w.o.report = RINST | r; w.add(RINST | r); w.o.full |= g.real_core(); } }
         }
-        if w.o.unw && !uws { uws = true; for x in &g.uws { w.add(RINST | x.load(Relaxed)); } }
+        w.o.full |= w.o.unw;
+        for (on, l) in PARTS { if if on { w.o.unw } else { w.o.full } { for &i in l { let x = g.uws[i].load(Relaxed); if uws >> i & 1 == 0 && x != NONE { uws |= 1 << i; w.add(RINST | x); } } } }
     }
     w.o
 }
 struct Walk<'g> { g: &'g G, fnpos: &'g VArr<(u32, u32)>, insts: *const Batch, miss: &'g mut Vec<u32>, /** Objects below it are of an image. */ base: usize, /** So many of `lits` are done. */ n: usize, code: crate::HashMap<u32, u32>, seen: Vec<bool>, o: Order }
 impl Walk<'_> {
+    /// Most are known by now, or are ordinary fns of the program.
+    #[inline]
     fn add(&mut self, t: u32) {
+        if t & RINST != 0 { if self.o.ipos[(t & (RINST - 1)) as usize] != u32::MAX { return; } } else if t & (RINST - 1) >= self.g.base.fns { return self.o.ext.note(self.g, t & (RINST - 1)); }
+        self.add1(t);
+    }
+    #[inline(never)]
+    fn add1(&mut self, t: u32) {
         let g = self.g;
         if t & RINST != 0 {
             let id = (t & (RINST - 1)) as usize;
-            if self.o.ipos[id] != u32::MAX { return; }
             let i = if id < g.base.insts as usize && g.unfit(id as u32) { match g.again_of(id as u32) { Some(i) => i as usize, None => { self.miss.push(id as u32); return; } } } else { id };
             if self.o.ipos[i] == u32::MAX { self.o.ipos[i] = self.o.all.len() as u32; self.o.all.push(unsafe { *self.insts.add(i) }); }
             self.o.ipos[id] = self.o.ipos[i];
         } else {
-            // What the image declares may be in this program, or in another part of the library.
+            // What the image declares may be in this program, or in another image.
             let t = t & (RINST - 1);
             let f = &g.fns[t as usize];
             let t = if t < g.base.fns && f.body == 0 && f.import & OWN != 0 { f.import & !OWN } else { t };
@@ -224,11 +243,10 @@ impl Walk<'_> {
     /// Fn `t` of an image, which code there names as itself: when that was made it was only declared.
     #[cold]
     fn far(&mut self, t: u32) {
-        let r = self.g.plain_fn(t);
-        let i = r & (RINST - 1);
+        let i = self.g.plain_fn(t) & (RINST - 1);
         if i as usize >= self.o.ipos.len() { self.miss.push(i); return; }
         self.fnpos.set(t as usize, (LATE, i));
-        self.add(r);
+        self.add(RINST | i);
     }
     /// The code behind what is new in `lits`.
     fn found(&mut self) {
@@ -255,12 +273,38 @@ fn reach(g: &G, o: usize, lit: usize, seen: &mut [bool], lits: &mut Vec<usize>) 
 }
 /// Objects backing `static`s must stay writable/addressable in data.
 pub fn g_static(g: &G, i: usize) -> bool { i >= *g.nstr0 as usize && i < *g.nstr1 as usize }
+/// Where the image is made: around the code of the first `kept` batches, which one worker made one behind the other, in the room that `Code` keeps in front of its buffer
+/// and after it. The rest of its code is put aside: between its instances there may be some of the library's image. Without such batches it is a new place.
+pub struct Around { pub img: Img, kept: usize, by: u32, from: usize, aside: Vec<u8> }
+impl Around {
+    pub fn new<C: Gen>(cgs: &[C], batches: &[Batch], total: usize, room: bool, threads: usize) -> Self {
+        let (by, c) = (batches[0].worker, cgs[batches[0].worker as usize].code());
+        if room && batches[0].start == 0 && total <= c.bytes() {
+            let kept = 1 + batches.windows(2).take_while(|w| w[1].worker == by && w[1].start == w[0].end).count();
+            let from = batches[kept - 1].end as usize;
+            if kept == batches.len() || c.n - from <= from { return Around { img: Img(unsafe { c.p.sub(crate::macho::HDR) }), kept, by, from, aside: c.cut_tail(from) }; }
+        }
+        let img = reserve(total);
+        all_used(threads, &[(img, total)]);
+        Around { img: Img(img), kept: 0, by: NONE, from: 0, aside: vec![] }
+    }
+    /// Copies the code of batch `i` to its place, offset `at`, if it is not there.
+    #[inline]
+    pub fn copy<C: Gen>(&self, cgs: &[C], b: &Batch, i: usize, at: usize) -> *mut u8 {
+        let to = unsafe { self.img.0.add(at) };
+        if i >= self.kept {
+            let from = if b.worker == self.by { self.aside[b.start as usize - self.from..].as_ptr() } else { unsafe { cgs[b.worker as usize].code().p.add(b.start as usize) } };
+            unsafe { std::ptr::copy_nonoverlapping(from, to, (b.end - b.start) as usize); }
+        }
+        to
+    }
+}
 /// What a format needs: room for its header in front; size of the stubs of imported fns, which begin the `extra` bytes after the
 /// code; bytes in front of the data; page size.
 pub struct Shape { pub hdr: usize, pub stub: usize, pub extra: usize, pub dhead: usize, pub page: usize }
 /// Where everything goes, as offsets from the start of the image, which is also the file up to `dend`: code of each batch, `extra`,
 /// constants from `cstart` to `at`; a new page at `text`: data from there to `dat`, zeros from `dend` to `vend`. `oaddr`: per object, 0 if left out.
-pub struct Place { pub batches: Vec<Batch>, pub bases: Vec<usize>, pub ipos: Vec<u32>, pub extra: usize, pub cstart: usize, pub at: usize, pub text: usize, pub dat: usize, pub dend: usize, pub vend: usize, pub oaddr: Vec<u64> }
+pub struct Place { pub batches: Vec<Batch>, pub bases: Vec<usize>, pub ipos: Vec<u32>, pub extra: usize, pub cstart: usize, pub at: usize, pub text: usize, pub dat: usize, pub dend: usize, pub vend: usize, pub most: usize /* that a static is aligned to, or 0 */, pub oaddr: Vec<u64> }
 /// Large and all zeros: takes no room in the file.
 pub fn zero(o: &Obj) -> bool { o.bytes.len() > 4096 && o.relocs.is_empty() && o.bytes.iter().all(|b| *b == 0) }
 /// The address of the code `t` (`Reloc::target`); of an imported fn, that of its stub.
@@ -271,6 +315,20 @@ pub fn code_at(g: &G, batches: &[Batch], bases: &[usize], ipos: &[u32], fnpos: &
     let fi = &g.fns[t as usize];
     if fi.import & OWN != 0 { return code_at(g, batches, bases, ipos, fnpos, stubs, stub, fi.import & !OWN); }
     if fi.body == 0 { stubs + fi.import as usize * stub } else { let q = fnpos[t as usize]; if q.0 == LATE { return bases[ipos[q.1 as usize] as usize]; } bases[q.0 as usize] + (q.1 - batches[q.0 as usize].start) as usize }
+}
+/// Equal constants are one object, the first: programs compare addresses of some, such as those of `RawWakerVTable`s. Large ones are not looked at.
+pub fn twins(g: &G, of: impl Iterator<Item = usize>) -> Vec<(usize, usize)> {
+    use std::{collections::hash_map::Entry, hash::BuildHasher};
+    let (mut l, mut seen) = (vec![], crate::HashMap::<u64, usize>::default());
+    for i in of {
+        let o = g.ob(i);
+        if !o.val || o.var || o.own != NONE || o.bytes.is_empty() || o.bytes.len() > 256 { continue; }
+        match seen.entry(Bh::default().hash_one((&o.bytes, &o.relocs, o.align))) {
+            Entry::Occupied(e) => { let x = g.ob(*e.get()); if (&x.bytes, &x.relocs, x.align, &x.unset) == (&o.bytes, &o.relocs, o.align, &o.unset) { l.push((i, *e.get())); } }
+            Entry::Vacant(e) => { e.insert(i); }
+        }
+    }
+    l
 }
 pub fn place(g: &G, o: Order, fnobjs: &[(u32, u32)], fnpos: &VArr<(u32, u32)>, s: Shape) -> Place {
     let (first, lit) = (g.base.objs as usize, *g.nstr1 as usize);
@@ -285,18 +343,21 @@ pub fn place(g: &G, o: Order, fnobjs: &[(u32, u32)], fnpos: &VArr<(u32, u32)>, s
     let ob = |i: usize| g.ob(i);
     let cstart = at;
     for x in fnobjs.iter() { if x.1 & RINST == 0 || ipos[(x.1 & (RINST - 1)) as usize] != u32::MAX { oaddr[x.0 as usize] = code_at(g, &batches, &bases, &ipos, fnpos, extra, s.stub, x.1) as u64; } }
-    for i in first..lit { let o = ob(i); if o.align == 1 && o.relocs.is_empty() && !g_static(g, i) { oaddr[i] = at as u64; at += o.bytes.len(); } }
+    let same = twins(g, (first..lit).chain(lits.iter().copied()));
+    for x in &same { oaddr[x.0] = 1; }
+    for i in first..lit { let o = ob(i); if o.align == 1 && oaddr[i] == 0 && o.relocs.is_empty() && !g_static(g, i) { oaddr[i] = at as u64; at += o.bytes.len(); } }
     // String literals of function bodies were numbered in whatever order the workers met them. Laying
     // them out by first use makes the output reproducible and drops those used only by dead code.
-    for &i in &lits { let o = ob(i); if o.align == 1 && o.relocs.is_empty() && !o.var { oaddr[i] = at as u64; at += o.bytes.len(); } }
+    for &i in &lits { let o = ob(i); if o.align == 1 && oaddr[i] == 0 && o.relocs.is_empty() && !o.var { oaddr[i] = at as u64; at += o.bytes.len(); } }
     let text = a(at, s.page);
     let mut dat = text + s.dhead;
-    let mut zeros = vec![];
-    for i in first..lit { let o = ob(i); if oaddr[i] != 0 { continue; } if zero(o) { zeros.push(i); continue; } dat = a(dat, o.align.max(8) as usize); oaddr[i] = dat as u64; dat += o.bytes.len(); }
+    let (mut zeros, mut most) = (vec![], 0);
+    for i in first..lit { let o = ob(i); if oaddr[i] != 0 { continue; } if zero(o) { zeros.push(i); continue; } most = most.max(o.align as usize); dat = a(dat, o.align.max(8) as usize); oaddr[i] = dat as u64; dat += o.bytes.len(); }
     // Values of associated consts, evaluated for instances, and of consts and statics of other crates.
-    for &i in &lits { let o = ob(i); if oaddr[i] == 0 && (o.align != 1 || !o.relocs.is_empty() || o.var) { if o.var && zero(o) { zeros.push(i); continue; } dat = a(dat, o.align.max(8) as usize); oaddr[i] = dat as u64; dat += o.bytes.len(); } }
+    for &i in &lits { let o = ob(i); if oaddr[i] == 0 && (o.align != 1 || !o.relocs.is_empty() || o.var) { if o.var && zero(o) { zeros.push(i); continue; } most = most.max(o.align as usize); dat = a(dat, o.align.max(8) as usize); oaddr[i] = dat as u64; dat += o.bytes.len(); } }
     let dend = a(dat, s.page);
     let mut vend = dend;
-    for &i in &zeros { vend = a(vend, 16); oaddr[i] = vend as u64; vend += ob(i).bytes.len(); }
-    Place { bases, ipos, extra, cstart, at, text, dat, dend, vend: a(vend, s.page), oaddr, batches }
+    for &i in &zeros { let al = ob(i).align; most = most.max(al as usize); vend = a(vend, al.max(16) as usize); oaddr[i] = vend as u64; vend += ob(i).bytes.len(); }
+    for &(i, j) in &same { oaddr[i] = oaddr[j]; }
+    Place { most, bases, ipos, extra, cstart, at, text, dat, dend, vend: a(vend, s.page), oaddr, batches }
 }

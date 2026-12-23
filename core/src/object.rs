@@ -386,7 +386,7 @@ impl G {
         let l = b.map_or(vec![], |b| self.slots(b));
         let mut bytes = vec![0; (3 + l.len()) * pw];
         bytes[pw..2 * pw].copy_from_slice(&(y.size as u64).to_le_bytes()[..pw]);
-        bytes[2 * pw..3 * pw].copy_from_slice(&(y.align as u64).to_le_bytes()[..pw]);
+        bytes[2 * pw..3 * pw].copy_from_slice(&(y.align() as u64).to_le_bytes()[..pw]);
         let mut relocs = vec![];
         if self.needs_drop(t) { relocs.push((0, self.fn_obj(if self.is_box(t) { self.box_drop(t, depth + 1) } else { RINST | if self.coro(t).is_some() { self.instance(FCORO, self.intern_tuple(&[t]), depth + 1) } else { self.instance(FDROP, t, depth + 1) } }), 0)); }
         for (i, s) in l.iter().enumerate() {
@@ -397,7 +397,7 @@ impl G {
             };
             relocs.push((((3 + i) * pw) as u32, o, 0));
         }
-        let o = self.new_obj(Obj { unset: vec![], bytes, relocs, align: self.pw, cst: false, own: NONE, var: false });
+        let o = self.new_obj(Obj { unset: vec![], bytes, relocs, align: self.pw, cst: false, own: NONE, var: false, val: false });
         *self.vtabs.lock().unwrap().entry(key).or_insert(o)
     }
     /// The name of `dyn` type `t`.
@@ -693,13 +693,11 @@ impl Fx<'_> {
                 if dk(f) == d::FN && self.usable(f) { hit = Some(di(f)); }
             } else {
                 for env in [true, false] {
-                    let mut i = g.tsym.raw_get(name);
-                    while i != 0 && hit.is_none() {
-                        let it = g.titems[i as usize - 1];
-                        i = it.next;
-                        if dk(it.def) != d::FN { continue; }
-                        let f = &g.fns[di(it.def)];
-                        if f.has_self && g.odd_self(f) && self.takes(f, want, x) && self.applies(it.tr, x, env) { hit = Some(di(it.def)); }
+                    let mut l = self.named(name, x);
+                    while let (None, Some((tr, m))) = (hit, l.next(g)) {
+                        if dk(m) != d::FN { continue; }
+                        let f = &g.fns[di(m)];
+                        if f.has_self && g.odd_self(f) && self.takes(f, want, x) && self.applies(tr, x, env) { hit = Some(di(m)); }
                     }
                 }
             }
@@ -882,7 +880,10 @@ impl Fx<'_> {
         (self.inbody, self.uns, self.gener, self.openp, self.p) = (true, true, false, 0, 0);
         let Some((_, _, ret)) = g.callable(t) else { fail(0, format!("`{}` cannot be called", g.tyname(t))) };
         // What `const_eval_select` calls tells of the caller of that.
-        self.b.track = g.loud && g.fns[g.tracked(t) as usize].track;
+        let f = &g.fns[g.tracked(t) as usize];
+        self.b.track = g.loud && f.track;
+        // Not where the body was that this thread read before.
+        if self.b.track { self.st = g.fn_start(f.sig); }
         let me = if once { t } else { g.ptr_to(t, if x[2] == FKIND[1] { MUTREF } else { REF }) };
         (self.ret, self.b.ret, self.b.cabi) = (ret, ret, false);
         self.unsz = once && g.no_size(t);
@@ -965,9 +966,9 @@ impl Fx<'_> {
         self.by_kind(ty, |s| if s.dynamic(ty) { s.load(t::USIZE, m, 2 * pw) } else { let e = s.meta_call(FALIGN, ty, &[m], t::USIZE); s.s(e) }, |s| s.raw(op::SIZEOF, 0, ty, intr::ALIGN as u32, 0))
     }
     /// Where a last field of type `ty` with metadata `m` is that would be at `p` if it were aligned to no more than is known of it.
-    /// `pack`: what the struct is packed to.
-    pub(super) fn end_at(&mut self, ty: Ty, pack: u8, p: Ref, m: Ref) -> Ref { if pack == 1 || self.ends_dyn(ty) == Some(false) { return p; } let al = self.align_with(ty, m); let al = self.at_most(al, pack); self.round(p, al) }
-    fn at_most(&mut self, al: Ref, pack: u8) -> Ref { if pack == u8::MAX { al } else { self.choose(al, pack as i64, op::LE) } }
+    /// `pack`: log2 of what the struct is packed to.
+    pub(super) fn end_at(&mut self, ty: Ty, pack: u8, p: Ref, m: Ref) -> Ref { if pack == 0 || self.ends_dyn(ty) == Some(false) { return p; } let al = self.align_with(ty, m); let al = self.at_most(al, pack); self.round(p, al) }
+    fn at_most(&mut self, al: Ref, pack: u8) -> Ref { if pack == u8::MAX { al } else { self.choose(al, 1 << pack, op::LE) } }
     /// `a`, if it is so to `b`, or `b`.
     fn choose(&mut self, a: Ref, b: i64, how: u8) -> Ref {
         let b = self.imm(b);
@@ -1014,7 +1015,7 @@ impl Fx<'_> {
         let (i, n) = self.g.last_field(t);
         let (al, sz) = self.dyn_layout(n, va, m, size);
         let end = self.at_most(al, g.packed_to(t));
-        let al = self.choose(end, g.layout(t).align as i64, op::GE);
+        let al = self.choose(end, g.layout(t).align() as i64, op::GE);
         if !size { return (al, NOREF); }
         let o = self.imm(g.field_off(t, i) as i64);
         let x = self.round(o, end);

@@ -20,7 +20,7 @@ pub const TARGETS: [Target; 5] = [
 ];
 impl Target {
     /// Can a panic be caught there?
-    pub fn unwinds(&self) -> bool { self.arch == Arch::Arm64 }
+    pub fn unwinds(&self) -> bool { self.arch != Arch::Wasm32 }
     /// What is set for `cfg`, as rustc prints it.
     pub fn cfgs(&self, asserts: bool, unwind: bool) -> Vec<String> {
         let mut l = vec!["debug_assertions".to_string(), format!("panic=\"{}\"", if unwind { "unwind" } else { "abort" }), "target_endian=\"little\"".into(), "target_abi=\"\"".into(), "overflow_checks".into()];
