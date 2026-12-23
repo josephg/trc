@@ -19,7 +19,8 @@ mod testing {
                 if pipe(&raw mut p as *mut i32) != 0 || pipe(&raw mut q as *mut i32) != 0 { panic!("cannot make a pipe"); }
                 let id = fork();
                 if id < 0 { panic!("cannot start a process"); }
-                if id == 0 { if through.is_none() { dup2(p[1], 1); crate::stdio::at_once(); } dup2(p[1], 2); close(p[0]); close(p[1]); close(q[0]); WANT = (q[1], expected); #[cfg(panic = "unwind")] if !expected.is_empty() { crate::unwind_::imp::LAST = Some(tell); } return None; }
+                // A Mac takes the stack for the handler from who is forked.
+                if id == 0 { crate::process::overflow::watch(); if through.is_none() { dup2(p[1], 1); crate::stdio::at_once(); } dup2(p[1], 2); close(p[0]); close(p[1]); close(q[0]); WANT = (q[1], expected); #[cfg(panic = "unwind")] if !expected.is_empty() { crate::unwind_::imp::LAST = Some(tell); } return None; }
                 close(p[1]); close(q[1]);
                 loop {
                     let n = read(p[0], &raw mut b as *mut u8, 4096);
