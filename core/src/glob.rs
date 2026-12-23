@@ -139,7 +139,7 @@ langs! { SYNC "sync" MAYBE_UNINIT "maybe_uninit" UNSAFE_CELL "unsafe_cell" NON_N
   ASYNC_ONCE "async_fn_once" TCOPY "copy" TCLONE "clone" TDROP "drop" TFNONCE "fn_once" TFNMUT "fn_mut" TFN "fn" TSIZED "sized" FNPTR "fn_ptr_trait" UNSIZE "unsize" COERCE "coerce_unsized" DISPATCH "dispatch_from_dyn" LEGACY "legacy_receiver" STRUCTEQ "structural_peq" BOX "owned_box" BOXDROP "box_drop" PIN "pin" CSTR "CStr"
   POINTEE "pointee_trait" DISCR "discriminant_kind" TUPLE "tuple_trait" DESTRUCT "destruct" DYNMETA "dyn_metadata" TRY "Try"
   DISPLAY "Display" LOWER_HEX "LowerHex" UPPER_HEX "UpperHex" OCTAL "Octal" BINARY "Binary" LOWER_EXP "LowerExp" UPPER_EXP "UpperExp" POINTER "Pointer" ARGUMENTS "format_arguments" ARGUMENT "format_argument" FORMATTER "Formatter" FMT_ERROR "format_error" LOCATION "Location" TERMINATION "termination" EXIT_CODE "ExitCode" TESTS "tests"
-  UNPIN "unpin" FUTURE "future_trait" INTO_FUTURE "into_future" POLL "Poll" CONTEXT "Context" RALLOC "rust_alloc" RDEALLOC "rust_dealloc" RREALLOC "rust_realloc" RZEROED "rust_alloc_zeroed" UNWSTART "unwind_start" UNWMAIN "unwind_main" UNWPERS "unwind_personality" GLOBAL "global_alloc_ty" GALLOC "global_alloc" GDEALLOC "global_dealloc" GREALLOC "global_realloc" GZEROED "global_alloc_zeroed" }
+  UNPIN "unpin" FUTURE "future_trait" INTO_FUTURE "into_future" POLL "Poll" CONTEXT "Context" RALLOC "rust_alloc" RDEALLOC "rust_dealloc" RREALLOC "rust_realloc" RZEROED "rust_alloc_zeroed" UNWSTART "unwind_start" UNWMAIN "unwind_main" UNWPERS "unwind_personality" UNWDROP "unwind_drop" GLOBAL "global_alloc_ty" GALLOC "global_alloc" GDEALLOC "global_dealloc" GREALLOC "global_realloc" GZEROED "global_alloc_zeroed" }
 /// Traits that the text of core declares and the compiler knows by number, see `collect::adopt`.
 pub const ADOPTED: [(La, u32); 6] = [(La::TCOPY, COPY), (La::TCLONE, CLONE), (La::TDROP, DROP), (La::TFNONCE, FNONCE), (La::TFNMUT, FNMUT), (La::TFN, FN)];
 /// The place of `Default` in there.
@@ -454,7 +454,7 @@ pub struct G {
     pub direct: Phase<u32>,
     /// `Opts::loud`, and the objects with the paths of files for it.
     /// May a panic be caught? Then `ask_unwind` notes the instances of what the linker needs for that: `La::UNWSTART` and those behind it.
-    pub unwind: bool, pub uws: [AtomicU32; 3],
+    pub unwind: bool, /** Could it be, on this target? */ pub unwinds: bool, pub uws: [AtomicU32; 3],
     pub loud: bool, /** Is the library made with the optimisations of `-O`? */ pub libopt: bool, /** `-C debug-assertions`, for `ub_checks()`. */ pub ub: bool, /** The routines of the runtime are made, which may have no objects. */ pub rt: bool, /** The instance of `routines::REPORT`, if any code may need it. */ pub report: AtomicU32, pub paths: Mutex<HashMap<u64, u32>>, /** See `places::record`. */ pub recs: Mutex<HashMap<(u32, u32, u32), u32>>,
     /// All crates, the one being compiled last.
     pub crates: Phase<Vec<crate::image::Crate>>,
@@ -2192,7 +2192,7 @@ impl G {
     fn dep_fn(&self, f: u32) -> u32 {
         let x = &self.fns[f as usize];
         if x.intr == intr::LOCATE { return crate::cg::RPANIC | 1; }
-        if x.intr == intr::TRY && self.unwind { self.ask_unwind(); return crate::cg::RPANIC | 2; }
+        if x.intr == intr::TRY && self.unwinds { if self.unwind { self.ask_unwind(); } return crate::cg::RPANIC | 2; }
         let f = if x.body == 0 && x.import & attr::OWN != 0 { x.import & !attr::OWN } else { f };
         let f = if self.galloc.load(Relaxed) != 0 { self.to_galloc(f) } else { f };
         if f >= self.base.fns && f < *self.dfn0 || self.fns[f as usize].body == 0 { f } else { RINST | self.instance(f, t::UNIT, 0) }

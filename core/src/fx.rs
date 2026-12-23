@@ -210,6 +210,8 @@ pub struct Fx<'g> {
     dr: bool,
     /// The same of the body as a whole: in some constants `dr` is off.
     bdr: bool,
+    /// Shall the body say what a panic drops? Those of core and those that no crate has written always do where that is possible at all, as they are for both ways to end.
+    unw: bool,
     /// Nodes of patterns, see `pat::Pn`; what the next one is part of. Matches to check at the end of the body.
     pn: Vec<pat::Pn>, pfi: u32, chk: Vec<exh::Chk>,
     /// Is any struct packed? Then: the places found in such, with their types, and how much they are aligned at least (log2).
@@ -370,7 +372,7 @@ impl<'g> Fx<'g> {
             ncache: vec![std::cell::Cell::new((0, [0; 2])); 1 << NCB], tagc: NOTAG, bind_base: 0,
             negs: vec![], wides: vec![], wat: 0, wnext: NONE, whalf: (NOREF, 0, 0, 0), narrow: vec![],
             rewide: false, late: vec![], incl: false, vbase: 0, fast: 0, notes: Default::default(),
-            scratch: Default::default(), npool: vec![], dr: false, bdr: false, d: Default::default(), pclos: vec![],
+            scratch: Default::default(), npool: vec![], dr: false, bdr: false, unw: false, d: Default::default(), pclos: vec![],
             pool: vec![], later: vec![], trans: vec![], divs: vec![], cinit: Unit, psc: vec![], half: false, pty: NONE,
             targs: vec![], rdst: ND, gret: NOREF, opent: Default::default(), env: vec![], pending: vec![],
             fuel: 0, plain: false, tq: vec![], sigb: vec![], sigf: vec![] }
@@ -482,7 +484,7 @@ impl<'g> Fx<'g> {
     pub fn reset(&mut self) {
         // Bodies of core may have used `d` before one of a crate that does not.
         let used = std::mem::replace(&mut self.bdr, *self.g.mayd);
-        self.dr = self.bdr;
+        self.dr = self.bdr; self.unw = self.bdr && self.g.unwinds;
         self.held.clear(); self.opqs = false; self.ufld = (0, vec![]); self.hid.clear(); self.hidt.clear();
         self.cur = u32::MAX; self.asked.get_mut().clear(); self.pn.clear(); self.chk.clear(); self.iconsts.clear(); self.roots.clear(); self.early.clear(); self.cmut = false; self.marks.clear(); self.cold = NONE;
         self.pk = self.g.packed.load(std::sync::atomic::Ordering::Relaxed); if self.pk { self.unal.clear(); }
@@ -2362,6 +2364,18 @@ impl<'g> Fx<'g> {
         let h = self.b.insts[i as usize].x & HINT;
         if h != HINT { h as u32 } else { self.b.bigcross.iter().find(|c| c.0 == i).unwrap().1 }
     }
+    /// What is at `p` or behind it has to be found from here if a panic comes up: in the frame or in a register that calls keep.
+    #[cold]
+    pub(super) fn findable(&mut self, p: Ref) {
+        let l = match rk(p) {
+            ADDR => { let x = &mut self.b.locals[ri(p)]; x.flags |= MEM; x.end = u32::MAX; return; }
+            LOC => ri(p) as u32,
+            TMP => { let i = ri(p); if self.b.insts[i].x & CROSS == 0 { self.make_cross(i as u32); } self.b.insts[i].uses = 255; self.cross_local(i as u32) }
+            _ => return,
+        };
+        self.use_local(l as usize);
+        self.b.locals[l as usize].call_s = u32::MAX;
+    }
     #[cold]
     fn make_cross(&mut self, i: u32) {
         let n = self.b.insts[i as usize];
@@ -2383,7 +2397,7 @@ impl<'g> Fx<'g> {
     /// The same for instruction `i`, one of the last.
     pub(super) fn tell_at(&mut self, i: u32, kind: u32) { if self.g.loud { let at = At { i, tok: self.told(), kind }; let l = &mut self.b.at; let n = l.iter().rposition(|a| a.i < i).map_or(0, |n| n + 1); l.insert(n, at); } }
     #[inline]
-    fn raw(&mut self, op: u8, x: u16, ty: Ty, a: u32, b: u32) -> Ref { self.b.insts.push(Inst { op, uses: 0, x, ty, a, b }); self.pos() - 1 }
+    fn raw(&mut self, op: u8, x: u16, ty: Ty, a: u32, b: u32) -> Ref { self.b.insts.push(Inst { op, uses: 0, x, ty, a, b }); if self.unw { self.may_unwind(op); } self.pos() - 1 }
     #[inline]
     fn e1(&mut self, op: u8, ty: Ty, a: Ref, b: u32) -> Ref { self.u(a); self.raw(op, 0, ty, a, b) }
     #[inline]
@@ -2892,7 +2906,7 @@ impl<'g> Fx<'g> {
         };
         let pl = self.own(pl);
         self.hzv(r.v(), t1);
-        if t == k::EQ { if DR { self.drop_old(pl, path); } self.assign(pl, r); if DR { self.filled(path); } } else {
+        if t == k::EQ { if DR { r = self.drop_old(pl, path, r); } self.assign(pl, r); if DR { self.filled(path); } } else {
             if self.on() && !self.prim(r.ty()) {
                 // Not builtin after all: the place comes first. What is there so far is made again in that order.
                 self.rewind(&Mark { p: p0, n: n0, x: x0, bs, dead, due: d0.0, recs: d0.1, drops: d0.2 });
@@ -5666,7 +5680,7 @@ impl<'g> Fx<'g> {
             let (ty, v) = self.settle(e, l);
             let n = self.bsym(q, nt >> 6);
             self.push_var(n, ty, v);
-            if DR { self.end_let(m, old); self.declare(ty, v, true); }
+            if DR { self.end_let_of(m, old, ty, v); self.declare(ty, v, true); }
         } else {
             let e = if DR && self.nd(e.ty()) { let by_ref = (pat..pe).any(|q| self.g.tok(q) == kw(s::REF)); match e.v() { Done => self.let_scrut(E::new(e.ty(), M(d.p, 0)), by_ref), M(..) => self.let_scrut(e, by_ref), _ => e } } else { e };
             let (ty, v) = if e.v() == Done { (e.ty(), L(d.p, 0)) } else { let e = self.scrut(e); (e.ty(), e.v()) };
@@ -6115,7 +6129,8 @@ impl<'g> Fx<'g> {
         (self.p, self.module, self.self_ty, self.ret) = (fun.sig + 1, fun.module, fun.self_ty, fret);
         if fun.opaques != 0 { self.ret = self.hide(f); }
         self.b.ret = fret; self.b.cabi = fun.cabi; self.b.track = fun.track; if g.in_core(fun.module) { use crate::pre::*; self.b.lib = g.libopt as u8 * OPT | if self.unmarked(fun.sig) { NOCHK } else { DEPENDS }; } if fun.track && self.g.loud && !self.g.rt { self.b.def = self.g.srcpos(self.g.fn_start(fun.sig)); }
-        if g.unwind && fun.cabi && !fun.derived() { self.b.stop = !g.lets_out(fun.sig) && (!g.in_core(fun.module) || fun.module == g.fns[g.lang[La::UNWPERS as usize] as usize].module); }
+        self.unw = self.bdr && (g.unwind || g.unwinds && g.in_core(fun.module));
+        if g.unwinds && fun.cabi && !fun.derived() { self.b.stop = if f as u32 == g.lang[La::UNWDROP as usize] { crate::unwind::kind::DROP } else if !g.lets_out(fun.sig) && (!g.in_core(fun.module) || fun.module == g.fns[g.lang[La::UNWPERS as usize] as usize].module) { crate::unwind::kind::ABORT } else { 0 }; }
         let pls = self.params(ptys, fret, fun.cabi);
         if self.thunk { return self.pass_on(f, ptys, pls); }
         if fun.derived() { let l: Vec<Ty> = ptys.to_vec(); if fun.import == 2 { self.ctor_body(fun.igt, fret, &l, &pls); } else if fun.import == 3 { if *g.testing { let l: Vec<E> = l.iter().zip(&pls).map(|(t, v)| E::new(*t, *v)).collect(); self.tests(&l); } else { self.start(); } } else if fun.import == 4 { self.galloc_body(fun.igt, &l, &pls); } else { self.derived(f, &l, &pls); } self.pls = pls; return self.finish(); }

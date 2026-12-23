@@ -45,8 +45,8 @@ impl Fx<'_> {
             let pl = self.own(pl);
             let path = if dr { self.path_at(pl) } else { NONE };
             let r = self.pre(E::new(x.ty, x.v));
-            let r = self.coerce(r, pl.ty());
-            if dr { self.drop_old(pl, path); }
+            let mut r = self.coerce(r, pl.ty());
+            if dr { r = self.drop_old(pl, path, r); }
             self.assign(pl, r);
             if dr { self.filled(path); }
         }
