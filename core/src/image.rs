@@ -283,7 +283,7 @@ pub fn save(g: &G, base: Option<&Arc<Image>>, threads: usize, exact: bool) -> &'
     let nth = base.map_or(0, |b| b.head.nth + 1);
     let mut h = Head { magic: MAGIC, compiler: ID, target: g.target.id as u64, size: 0, sum: 0, info: (0, 0), secs: (0, 0), symtab: (0, 0), keys: (0, 0), names: (0, 0), types: (0, 0), parts: [0; 16], pre: [(0, 0); 22], iparts: [0; 16], report: g.report.load(Relaxed) as u64, uws: std::array::from_fn(|i| g.uws[i].load(Relaxed) as u64), patches: (0, 0), nth, whole: if whole { nth } else { base.map_or(0, |b| b.head.whole) }, bound: [g.modules.len() as u64, g.traits.len() as u64, g.tys.len() as u64], key0: 0, nsym: nsym as u64, text: ends(0) as u64, toks: ends(1) as u64, // Those of the next one begin at a page, so that only tables share pages.
         mactext: (mactext + 1).next_multiple_of(ALIGN) as u64, xnext: ((xnext * 4 + 256).next_multiple_of(ALIGN) / 4) as u64,
-        flags: *g.dr as u64 | (*g.hc as u64) << 1 | (*g.adtb as u64) << 2 | (macs as u64) << 3 | (*g.mac.core as u64) << 4 | (g.externs() as u64) << 5 | (g.packed.load(Relaxed) as u64) << 6 | (g.owned.load(Relaxed) as u64) << 7 | (*g.mac.procs as u64) << 8 | ((*g.mayd && g.core.0 != *g.root) as u64) << 9 | ((g.core.0 != *g.root && g.syms.raws.load(Relaxed)) as u64) << 10, hsum: 0, mtime: 0 };
+        flags: *g.dr as u64 | (*g.hc as u64) << 1 | (*g.adtb as u64) << 2 | (macs as u64) << 3 | (*g.mac.core as u64) << 4 | (g.externs() as u64) << 5 | (g.packed.load(Relaxed) as u64) << 6 | (g.owned.load(Relaxed) as u64) << 7 | (*g.mac.procs as u64) << 8 | ((*g.mayd && g.core.0 != *g.root) as u64) << 9 | ((g.core.0 != *g.root && g.syms.raws.load(Relaxed)) as u64) << 10 | (if g.old.making { g.opt.has(crate::opt::WRAP) } else { base.is_some_and(|b| b.bare()) } as u64) << 11, hsum: 0, mtime: 0 };
     // The images whose tables are taken over. Each has its last crates again, 1 2 1 4 1 2 1 8 .. of them: so there are few tables to ask, and each crate is in few.
     let over: Vec<&Image> = base.map_or(vec![], |b| { let n = h.nth - h.whole; b.tables().into_iter().take_while(|m| whole || m.head.nth - h.whole > n - lowbit(n)).collect() });
     h.key0 = over.last().or(base.map(|b| &**b).as_ref()).map_or(0, |m| if over.is_empty() { m.head.nsym } else { m.head.key0 });
@@ -470,6 +470,8 @@ impl Image {
     }
     /// Does the method name `drop` belong to `Drop` in it?
     pub fn drops(&self) -> bool { self.head.flags >> 9 & 1 != 0 }
+    /// Is its code made for programs without checks for overflow and `ub_checks()`?
+    pub fn bare(&self) -> bool { self.head.flags >> 11 & 1 != 0 }
     /// What the lexer needs of it: afterwards it may run while another thread does `load`.
     pub fn load_syms(&self, g: &G) -> std::io::Result<()> {
         self.regions(g, for_lexer)?;
