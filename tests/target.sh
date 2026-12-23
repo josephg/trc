@@ -37,4 +37,4 @@ close() { paste "$1" "$2" | perl -ne '($a, $b) = /^(\w{16})\t(\w{16})$/ or (($a,
 make() { f=${1%/} k=${1//\//_} fl=$(flags "$1"); [ -d "$1" ] && f=$f/main.rs; if [ -n "$WITH_BIN" ]; then cp "$WITH_BIN/$k" "$W/bin/"; else limit 10 "$cc" $fl $FLAGS --target $T "$f" -o "$W/bin/$k" 2> "$W/bin.$k.err"; fi; }
 export -f one limit make close flags
 if [ -n "$REMOTE" ] && [ -z "$GOT" ]; then mkdir "$W/bin"; printf '%s\n' "$@" | xargs -P ${JOBS:-4} -I{} bash -c 'make {}'; tests/remote.sh "$REMOTE" "$W/bin" "$W/remote" || { rm -rf "$W"; exit 1; }; GOT=$W/remote; fi
-printf '%s\n' "$@" | xargs -P ${JOBS:-4} -I{} bash -c 'one {}' 2>/dev/null > "$W/log"; grep -v '^ok' "$W/log"; echo "$T: $(grep -c '^ok' "$W/log") ok, $(grep -cE '^(FAIL|ORACLE|MISS|COMPILE)' "$W/log") bad"; [ $# -ge 1 ] && [ $(grep -c '^ok' "$W/log") = $# ]; r=$?; rm -rf "$W"; exit $r
+printf '%s\n' "$@" | xargs -P ${JOBS:-4} -I{} bash -c 'one {}' 2>/dev/null > "$W/log"; grep -av '^ok' "$W/log"; echo "$T: $(grep -c '^ok' "$W/log") ok, $(grep -cE '^(FAIL|ORACLE|MISS|COMPILE)' "$W/log") bad"; [ $# -ge 1 ] && [ $(grep -c '^ok' "$W/log") = $# ]; r=$?; rm -rf "$W"; exit $r

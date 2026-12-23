@@ -588,6 +588,12 @@ Each has a name and can be switched alone.
 | `floats` | on | a float that lives across a jump or a call waits in a float register, or in the frame, and not in an integer register |
 | `div` | off | `/` and `%` by a constant by a multiplication (arm64, x86-64; engines for wasm do it themselves) |
 | `arrays` | on | an array literal of four or more constants (numbers, structs and tuples of them, `&'static str`) is data that is copied as a whole, not stored element by element; one that is only read, and whose address goes nowhere, is not copied at all |
+| `inline` | off | the body of a small fn takes the place of a call. `inline=N`: up to `N` instructions (16); fns with `#[inline]`, closures, derived fns and those of other crates up to 100. Never fns with `#[inline(never)]` |
+| `split` | off | a local struct, tuple, enum or array of up to 8 elements whose address goes nowhere is kept as one local per part, so in registers |
+| `values` | off | what is known at a place takes the place of what is read, computed or tested there. `cse` and `jumps` need it |
+| `cse` | off | what was computed, checked or loaded before and is still the same is not done again |
+| `jumps` | off | a jump that leads to another jump, or to a test whose outcome is known on that way, goes on at once |
+| `loops` | off | what is the same in every round of an innermost loop is loaded before it; with `cse`, memory behind a parameter `&T` without cells is loaded once |
 
 ## 9. Conformance and differential testing
 
