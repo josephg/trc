@@ -131,7 +131,11 @@ Those of numbers are all there. Done by the compiler (`intrin.rs`): the bits, ro
 
 **Where it lives.** In an image below every crate, see "Our core" in crates.md. `core`, `std` and `alloc` all name it. It costs a program that does not use it 0.05 ms, one that does no more than its bodies. Is it the crate being compiled? Then `lang` attributes count and `lang_items` fills
 `G::lang` and `G::prel`, which the image keeps. `g.in_core(module)` asks whether something is of it. After a change of `core.rs` nothing has to be done: the hash of the compiler changes, and with it the name of the image. Check all of it, not only what programs use, with
-`derust --crate-type lib --crate-name core core/src/lib/core.rs -o FILE`.
+`derust --edition 2024 --crate-type lib --crate-name core FILE_OF_ALL_THREE -o FILE`, as check.sh does.
+
+**Files of the real core.** Core is `core.rs`, `libm.rs` and `real.rs`, one after the other, in edition 2024. `real.rs` is written by `tools/takecore.py RUST_CHECKOUT` as `tools/takecore.plan` says; do not edit it. The plan lists modules: `file(path, drop, only=, change=)` takes a file of
+`library/core/src` without documentation and tests, leaves out items (`?`: may be absent), or takes only some, and makes changes that must each fit as often as stated, so that another commit of rust cannot change something unseen. A module that ours has too gets its real parts by `pub use`.
+Prefer this to writing by hand: what is missing in the plan is mostly there because it needs `dyn`, specialisation, or 16-byte niches.
 
 **`wasmrt.rs`** is not part of it. It is what libc is elsewhere (`malloc`, `memcpy`, `write`): C names, one target. Later it is a crate of its own beside core, like `compiler_builtins`, through the same mechanism: bodies on demand, in the image of the wasm target. Core must not refer to
 it, since on the other targets the same names come from the system.

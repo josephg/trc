@@ -103,8 +103,8 @@ struct Merge { /* where the arms so far go */ out: u32, /* whether earlier arms 
 /// `Mac`: the path names a macro; the cursor is back at its start.
 enum P { Mac, Var(u32), Def(Def, Def), SizeOf(Ty), MinMax(Ty, bool), /** A const parameter and its type. */ Par(Ty, Ty), /** A method of a type that has no definition. */ Method(Ty, u32) }
 
-/// `Fx::tagc`: a place with an enum, a local with what tells its variant, and whether that is the discriminant.
-const NOTAG: (Ref, u32, Ref, bool) = (NOREF, 0, NOREF, false);
+/// `Fx::tagc`: a place with an enum, a local with what tells its variant, whether that is the discriminant, and the type: another enum may begin there too.
+const NOTAG: (Ref, u32, Ref, bool, Ty) = (NOREF, 0, NOREF, false, NONE);
 pub struct Fx<'g> {
     pub g: &'g G,
     /// The crate it was made for: it knows no names of later ones.
@@ -172,7 +172,7 @@ pub struct Fx<'g> {
     /// Labels of pending bools, see `V::J`. The first is of those without any.
     jl: Vec<(u32, u32)>,
     ncache: Vec<std::cell::Cell<(u64, [Def; 2])>>,
-    tagc: (Ref, u32, Ref, bool),
+    tagc: (Ref, u32, Ref, bool, Ty),
     bind_base: usize,
     negs: Vec<(Ty, u32)>,
     /// See `wide`: type variables that are, and are next, known to be wide; the halves of the last value; variables that must not be.
@@ -1695,7 +1695,8 @@ impl<'g> Fx<'g> {
         if a == b { return 2; }
         if (a | b) & LOCAL == 0 { return 0; }
         if mods(a) != 0 && mods(b) != 0 { let ((ka, ia), (kb, ib)) = (self.der(a), self.der(b)); return if ka == kb { self.same(ia, ib) } else { 0 }; }
-        if self.is_var(a) || self.is_var(b) { return 1; }
+        // No type contains itself, so other crates can add nothing here.
+        if self.is_var(a) || self.is_var(b) { return !(self.coh && (self.is_var(a) && self.occurs(a, b) || self.is_var(b) && self.occurs(b, a))) as u8; }
         if mods(a) | mods(b) != 0 { return 0; }
         let (s, u, n) = match (self.lk(a), self.lk(b)) {
             (Lt::IntVar, Lt::IntVar) | (Lt::FloatVar, Lt::FloatVar) => return 1,
@@ -3014,6 +3015,7 @@ impl<'g> Fx<'g> {
         let fun = &g.fns[f];
         let ret = if fun.np != 0 || fun.opaques != 0 { self.inst(fun.ret, gv) } else { fun.ret };
         let ns = std::mem::replace(&mut self.nostruct, false);
+        let at = self.p;
         self.p += 1;
         let h = self.hints.len();
         let want = if skip == 0 { want } else { std::mem::replace(&mut self.mwant, NONE) };
@@ -3026,7 +3028,7 @@ impl<'g> Fx<'g> {
         let early = obliged && self.pending.len() > own;
         for i in skip..fun.nparams {
             if self.t() == k::HASH { self.elem(); }
-            if fun.nb != 0 && self.has_clo() { self.clo_args(f, i, gv, h); obliged = true; break; }
+            if fun.nb != 0 && self.has_clo() { self.number_ret(at, ret, want); self.clo_args(f, i, gv, h); obliged = true; break; }
             if self.t() == k::RP { self.err(format!("this function takes {} arguments", fun.nparams)); }
             let mut pt = self.g.tylist[(fun.params + i) as usize];
             if fun.np != 0 { pt = self.inst(pt, gv); }
@@ -3347,7 +3349,6 @@ impl<'g> Fx<'g> {
     }
     /// Does type `x` itself have method `name`, taking `self` as `rm` says (0 by value, else kind of reference)?
     fn has_inherent(&mut self, x: Ty, name: u32, rm: u32) -> bool {
-        if mods(x) != 0 && (!self.on() || self.own_prim(x, name) == NONE) { return rm == 0 && self.der(x).0 > MUTREF && matches!(name, s::IS_NULL | s::READ | s::WRITE | s::PADD); }
         if let (0, Some(a)) = (mods(x), self.adt_of(x)) {
             let mut f = self.assoc(self.g.adts[a as usize].ty, name);
             if dk(f) == d::CANDS { f = self.pick(f, x, self.p); }
@@ -3357,6 +3358,7 @@ impl<'g> Fx<'g> {
             return f.has_self && self.g.by(f) == rm && !self.g.odd_self(f) && self.g.sees(f.vis & !LEAK, self.module);
         }
         if self.on() { let o = self.own_prim(x, name); if o != NONE { let mut f = self.assoc(o, name); if dk(f) == d::CANDS { f = self.pick(f, x, self.p); } if dk(f) == d::FN { let f = &self.g.fns[di(f)]; return f.has_self && self.g.by(f) == rm; } } }
+        if mods(x) != 0 { return rm == 0 && self.der(x).0 > MUTREF && matches!(name, s::IS_NULL | s::READ | s::WRITE | s::PADD); }
         if is_int(x) { return rm == 0 && matches!(name, s::WADD | s::WSUB | s::WMUL | s::WNEG); }
         rm == REF && match self.lk(x) { Lt::Slice(_) => name == s::LEN, Lt::Link(t::STR) => name == s::LEN || name == s::AS_BYTES, _ => false }
     }
@@ -3871,7 +3873,7 @@ impl<'g> Fx<'g> {
     pub(super) fn has(&mut self, ty: Ty, p: Ref, o: u32, x: u32) -> Ref {
         let t = self.norm(ty, false);
         let c = self.tagc;
-        let c = if (c.0, c.1) == (p, o) { Some((c.2, c.3)) } else { None };
+        let c = if (c.0, c.1, c.4) == (p, o, t) { Some((c.2, c.3)) } else { None };
         if let Some((r, true)) = c { let v = self.imm(self.g.disc(x as usize)); return self.bin(op::EQ, self.discty(x), r, v); }
         // For the captures of closures it is a use of the whole.
         if self.incl || !self.conc(t) { let q = self.addr(p, o); return self.e1(op::ISVAR, t, q, x); }
@@ -4418,7 +4420,7 @@ impl<'g> Fx<'g> {
             (self.load(Self::kty(x.kind), p, o + x.off), Self::kty(x.kind), false)
         } else if a.nvariants > 2 { let (r, tt) = self.disc_at(t, p, o); (r, tt, true) } else { return e };
         let l = self.newlocal(tt, 0); self.set(l, r);
-        self.tagc = (p, o, mk(LOC, l), disc);
+        self.tagc = (p, o, mk(LOC, l), disc, t);
         e
     }
     /// Are `true => .., false => ..` all arms of the `match` at whose `{` the cursor is? 1, or 2 if `false` is first; else 0.
