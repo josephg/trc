@@ -64,6 +64,7 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
     let mut ext = externs(g, &o, false);
     live(g, cgs, &o, fnpos, &fnobjs, &mut ext);
     let (mut names, exit) = imports(g, &ext);
+    let end = ending(g, &mut names, exit);
     let strong = names.len();
     let cells = cells(g, cgs, &o, &mut names);
     let mut weak = if cells.is_empty() { vec![] } else { weak(g, &cells, strong) };
@@ -160,16 +161,15 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
         versym.extend(NOTE.iter().chain(&h).flat_map(|x| x.to_le_bytes()));
         dynamic.extend([4, (maddr + note + 24) as u64]);
     }
-    let mut ehf = 0..0;
+    // The panic routine, where it goes on with `__unwind_start`, has the frame of `push rbp; mov rbp, rsp`.
+    let (mut ehf, l, mut eh) = (0..0, [(stubs, 0, vec![]), (panic, 0x42, vec![]), (entry, NONE, vec![]), (around, 1 << 7, vec![kind::TRY, 8]), (around + 32, 1 << 7 | 5, vec![kind::TRY, 28]), (around + 80, 0, vec![]), (own_end, NONE, vec![])].map(|x| (x.0 as u32, x.1, x.2)), None);
     if unw {
         versym.resize(a(over + versym.len(), 4) - over, 0);
-        // The panic routine, where it goes on with `__unwind_start`, has the frame of `push rbp; mov rbp, rsp`.
-        let l = [(stubs, 0, vec![]), (panic, 0x42, vec![]), (entry, NONE, vec![]), (around, 1 << 7, vec![kind::TRY, 8]), (around + 32, 1 << 7 | 5, vec![kind::TRY, 28]), (around + 80, 0, vec![]), (own_end, NONE, vec![])].map(|x| (x.0 as u32, x.1, x.2));
         let at = over + versym.len();
-        let (t, hdr) = Tables::new(cgs, batches).place(bases, &l, own_end as u32).eh_frame(maddr + at, part_of(2), &code);
-        versym.extend(t); ehf = at..at + hdr;
+        let t = Eh::new(cgs, batches, bases, &l, own_end as u32, threads);
+        ehf = at..at + t.sizes().0; eh = Some((t, at));
     }
-    let msize = over + versym.len();
+    let msize = eh.as_ref().map_or(over + versym.len(), |(t, at)| at + t.sizes().1);
     let total = mfile + msize;
     let site = Around::new(cgs, batches, total, true, threads);
     let img = Img(site.img.0);
@@ -196,10 +196,10 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
     let rel = |at: usize, to: usize| put(at, &(to as i32 - at as i32 - 4).to_le_bytes());
     for i in 0..n { put(stubs + i * 6, &[0xff, 0x25]); rel(stubs + i * 6 + 2, got + i * 8); }
     for (k, &(_, j, c)) in parts.iter().enumerate() { let at = part + k * 24; put(at, c); put(at + c.len(), &[0xff, 0x25]); rel(at + c.len() + 2, got + j * 8); }
-    // and rsp, -16; mov edi, 101; call [exit]
+    // and rsp, -16; mov edi, 101; call [exit] or [abort]
     // push rbp; mov rbp, rsp; and rsp, -16; call __unwind_start
     let begin = |at: usize, w: &mut Vec<u8>| { w.extend([0x55, 0x48, 0x89, 0xe5, 0x48, 0x83, 0xe4, 0xf0, 0xe8]); let d = part_of(0) as i32 - (at + w.len() + 4) as i32; w.extend(d.to_le_bytes()); };
-    let quit = |at: usize| { put(at, &[0x48, 0x83, 0xe4, 0xf0, 0xbf, 101, 0, 0, 0, 0xff, 0x15]); rel(at + 11, got + exit * 8); };
+    let quit = |at: usize| { put(at, &[0x48, 0x83, 0xe4, 0xf0, 0xbf, 101, 0, 0, 0, 0xff, 0x15]); rel(at + 11, got + end * 8); };
     if let Some(q) = &mut pan {
         let table = panic + TELL;
         q.t.place(bases, table);
@@ -218,7 +218,7 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
             // test eax, eax; jne: abort
             w.extend([0x85, 0xc0, 0x75, if asks == 0 { 11 } else { 16 }]);
             // mov edi, 101; call [exit] | mov rsp, rbx; mov rbx, [rsp+24]; add rsp, 136; ret
-            if asks == 0 { w.extend([0xbf, 101, 0, 0, 0]); far(&mut w, &[0xff, 0x15], got + exit * 8); } else { w.extend([0x48, 0x89, 0xdc, 0x48, 0x8b, 0x5c, 0x24, 24, 0x48, 0x81, 0xc4, 136, 0, 0, 0, 0xc3]); }
+            if asks == 0 { w.extend([0xbf, 101, 0, 0, 0]); far(&mut w, &[0xff, 0x15], got + end * 8); } else { w.extend([0x48, 0x89, 0xdc, 0x48, 0x8b, 0x5c, 0x24, 24, 0x48, 0x81, 0xc4, 136, 0, 0, 0, 0xc3]); }
             far(&mut w, &[0xff, 0x15], got + q.abort * 8);
             debug_assert!(w.len() <= TELL / 2, "{}", w.len());
             put(at, &w);
@@ -233,7 +233,7 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
         put(around + 32, &[0x53, 0x41, 0x54, 0x50, 0x48, 0x89, 0xf3, 0x49, 0x89, 0xd4, 0x48, 0x89, 0xf8, 0x48, 0x89, 0xf7, 0xff, 0xd0, 0x31, 0xc0, 0x59, 0x41, 0x5c, 0x5b, 0xc3, 0x90, 0x90, 0x90, 0x48, 0x89, 0xc6, 0x48, 0x89, 0xdf, 0x41, 0xff, 0xd4, 0xb8, 1, 0, 0, 0, 0xeb, 0xe8]);
     }
     // `unwind_::unwinds`: mov eax, ..; ret
-    if full { put(around + 80, &[0xb8, unw as u8, 0, 0, 0, 0xc3]); }
+    if full { put(around + 80, &[0xb8, unw as u8 | (g.aborts as u8) << 1, 0, 0, 0, 0xc3]); }
     if bsd {
         // What `crt1.o` does, rdi: argc, argv, envp; rsi: what the loader wants to have called at the end. Libraries since 14.0 have `__libc_start1` for this.
         // xor ebp, ebp; mov rbx, rdi; and rsp, -16; mov rdi, rsi; call [atexit]; mov edi, [rbx]; lea rsi, [rbx+8]; lea rdx, [rsi+rdi*8+8]; call main; mov edi, eax; call [exit]; ud2
@@ -252,6 +252,7 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
     dynamic.extend([5, m + ostr as u64, 6, m + osym as u64, 10, strs.len() as u64, 11, 24, 7, m + orela as u64, 8, rela.len() as u64 * 8, 9, 24, 0x6fff_fffb, 0x0800_0000, 0x6fff_fff0, m + over as u64, 0x6fff_fffe, m + oneed as u64, 0x6fff_ffff, files.len() as u64, 0, 0]);
     put64(got + n * 8, &dynamic);
     put(mfile, os.interp); put(mfile + osym, &sym); put(mfile + ostr, &strs); put64(mfile + orela, &rela); put(mfile + oneed, &need); put(mfile + over, &versym);
+    if let Some((t, at)) = &eh { t.write(unsafe { img.0.add(mfile + at) }, maddr + at, part_of(2), &code, threads); }
     // Code: copy and relocate per batch.
     let next = AtomicUsize::new(0);
     par(threads, |_| loop {

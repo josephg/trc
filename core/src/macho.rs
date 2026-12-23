@@ -37,6 +37,7 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
     let mut ext = externs(g, &o, false);
     live(g, cgs, &o, fnpos, &fnobjs, &mut ext);
     let (mut imp_names, exit) = imports(g, &ext);
+    let end = ending(g, &mut imp_names, exit);
     let strong = imp_names.len();
     let cells = cells(g, cgs, &o, &mut imp_names);
     let weak = if cells.is_empty() { vec![] } else { weak(g, &cells, strong) };
@@ -140,7 +141,7 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
     // Stubs and panic routine.
     let adr = |pc: usize, t: u64, r: u32| { let d = (t as i64 >> 12) - (pc as i64 >> 12); 0x90000000 | r | (d as u32 & 3) << 29 | ((d >> 2) as u32 & 0x7ffff) << 5 };
     for i in 0..imp_names.len() { let pc = stubs + i * 12; let t = (got + i * 8) as u64; for (j, w) in [adr(pc, t, 16), 0xf9400210 | ((t as u32 & 4095) / 8) << 10, 0xd61f0200].iter().enumerate() { put(pc + j * 4, &w.to_le_bytes()); } }
-    let d = (stubs + exit * 12) as i64 - (panic + 4) as i64;
+    let d = (stubs + end * 12) as i64 - (panic + 4) as i64;
     if let Some(p) = &mut pan {
         let table = panic + TELL;
         p.t.place(bases, table);
@@ -160,7 +161,7 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
                 // As if the check had called it: the registers of the caller again.
                 w.extend([0xf9407bfe, 0x910443ff]);
                 let d = starts_at(0) as i64 - (at + w.len() * 4) as i64; w.push(0x14000000 | (d / 4) as u32 & 0x3ffffff);
-            } else if asks == 0 { w.extend([0x35000060, 0x52800ca0]); bl(&mut w, stubs + exit * 12); } else { w.extend([0x35000080, 0xf9407bfe, 0x910443ff, 0xd65f03c0]); }
+            } else if asks == 0 { w.extend([0x35000060, 0x52800ca0]); bl(&mut w, stubs + end * 12); } else { w.extend([0x35000080, 0xf9407bfe, 0x910443ff, 0xd65f03c0]); }
             bl(&mut w, stubs + p.abort * 12);
             debug_assert!(w.len() * 4 <= TELL / 2);
             for (i, x) in w.iter().enumerate() { put(at + i * 4, &x.to_le_bytes()); }
@@ -175,7 +176,7 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
         for (i, w) in attempt.iter().enumerate() { put(around + 32 + i * 4, &w.to_le_bytes()); }
     }
     // `unwind_::unwinds`: mov w0,#..; ret
-    if full { for (i, w) in [0x52800000 | (uw.is_some() as u32) << 5, 0xd65f03c0].iter().enumerate() { put(around + 100 + i * 4, &w.to_le_bytes()); } }
+    if full { for (i, w) in [0x52800000 | (uw.is_some() as u32 | (g.aborts as u32) << 1) << 5, 0xd65f03c0].iter().enumerate() { put(around + 100 + i * 4, &w.to_le_bytes()); } }
     if let Some(uw) = uw {
         let room = uw.room(5);
         let bl = |at: usize, to: usize| 0x94000000 | ((to as i64 - at as i64) / 4) as u32 & 0x3ffffff;

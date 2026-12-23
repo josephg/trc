@@ -1,4 +1,4 @@
-// flags: -O
+// flags: -O -C debug-assertions=on
 // What is made in one loop and used in the next: it stays where it is for all of that one, not just up to its first use.
 extern "C" { fn putchar(c: i32) -> i32; }
 fn out(mut v: u64) { while v != 0 { unsafe { putchar(97 + (v & 15) as i32); } v >>= 4; } unsafe { putchar(10); } }

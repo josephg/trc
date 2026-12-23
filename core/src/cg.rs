@@ -676,7 +676,17 @@ impl<I> Cg<I> where Cg<I>: Emit {
         for j in 0..self.rets.len() { let at = self.rets[j] as usize; self.patch(at, end); }
         if returns { self.leave(); }
         // Cold traps: one call per site, so the return address identifies it.
-        for j in 0..self.cold.len() { let s = self.cold[j]; if g.unwind && !b.due.is_empty() { let k = b.due.partition_point(|d| d.0 <= s.i & !BY0); let d = self.node(g, b, if k == 0 { NONE } else { b.due[k - 1].1 }); self.row(d); } let t = self.trap(); self.patch(s.at as usize, t); self.site(s); }
+        let (mut k, mut was) = (0, usize::MAX);
+        for j in 0..self.cold.len() {
+            let s = self.cold[j];
+            if g.unwind && !b.due.is_empty() {
+                // Mostly in the order of the instructions.
+                let i = s.i & !BY0;
+                if k != 0 && b.due[k - 1].0 > i { k = b.due.partition_point(|d| d.0 <= i); } else { while k < b.due.len() && b.due[k].0 <= i { k += 1; } }
+                if k != was { was = k; let d = self.node(g, b, if k == 0 { NONE } else { b.due[k - 1].1 }); self.row(d); }
+            }
+            let t = self.trap(); self.patch(s.at as usize, t); self.site(s);
+        }
         let mut miss = u32::MAX;
         for j in 0..self.fix.len() {
             let (at, l) = self.fix[j];

@@ -203,7 +203,7 @@ pub fn attr(g: &G, p: u32, end: u32, r: &mut u32) {
         s::DOC => {}
         s::COLD if p + 1 == end => if *r & attr::HELPER == 0 { *r |= NEVER; },
         s::MUST_USE if p + 1 == end => {}
-        s::LANG if g.tok(p + 1) == k::EQ && g.tok(p + 2) & 63 == k::STR => { g.needs(p, LANGI); let l = str_bytes(g.lit(g.tok(p + 2) >> 6), 0); if let Some(i) = LANGS.iter().position(|x| x.as_bytes() == l) { *r |= (i as u32 + 1) << 16; } }
+        s::LANG if g.tok(p + 1) == k::EQ && g.tok(p + 2) & 63 == k::STR => { g.needs(p, LANGI); let l = str_bytes(g.lit(g.tok(p + 2) >> 6), 0); /* `eq` there is `PartialEq`, see `attr::other` */ if crate::inside() && l == b"eq" { return; } if let Some(i) = LANGS.iter().position(|x| x.as_bytes() == l) { *r |= (i as u32 + 1) << 16; } }
         s::FR_PATH => if *r & OFF == 0 { path_lit(g, p, end); },
         s::MACRO_USE => { if p + 1 != end { attr::macro_use(g, p, end); } *r |= USED; }
         s::MACRO_EXPORT => { if p + 1 != end && (g.tok(p + 1) & 63 != k::LP || !(p + 4 == end && g.name(g.tok(p + 2) >> 6) == "local_inner_macros") && g.syms.find("invalid_macro_export_arguments").is_none()) { attr::malformed(g, p, end); } *r |= EXPORTED; if p + 1 != end && g.tok(p + 1) & 63 == k::LP && g.name(g.tok(p + 2) >> 6) == "local_inner_macros" { *r |= crate::mac::LOCAL_INNER; } }
@@ -470,7 +470,7 @@ impl<'g> Collect<'g> {
             s::TRAIT => {
                 let name = self.ident(); let lt = self.lt(); let (gt, n) = self.skip_generics();
                 let id = self.o.traits.len() as u32;
-                let mut a = Trait { lang: (flags >> 16) as u8, name, module: self.m, gt, lt, tok: self.p, np: n + 1, f0: self.o.fns.len() as u32, nf: 0, c0: self.o.consts.len() as u32, nc: 0, t0: self.o.atys.len() as u32, nt: 0, b0: 0, ns: 0, na: 0, nb: 0, state: 0, sized: false, auto: auto || flags >> 16 == La::FNPTR as u32 + 1, uns, konst: ctr, spec: (flags / attr::MARK & 3 | (flags & attr::OVERLAP) >> 29) as u8 };
+                let mut a = Trait { lang: (flags >> 16) as u8, name, module: self.m, gt, lt, tok: self.p, np: n + 1, f0: self.o.fns.len() as u32, nf: 0, c0: self.o.consts.len() as u32, nc: 0, t0: self.o.atys.len() as u32, nt: 0, b0: 0, ns: 0, na: 0, nb: 0, state: 0, sized: false, auto: auto || flags >> 16 == La::FNPTR as u32 + 1, uns, konst: ctr, spec: (flags / attr::MARK & 3 | ((flags & attr::OVERLAP != 0) as u32) << 2) as u8 };
                 if auto && ctr { fail(at, "auto traits cannot be const"); }
                 if auto && n != 0 { fail(gt, "auto traits cannot have generic parameters"); }
                 if auto && self.t() & 63 != k::LC { fail(self.p, "auto traits cannot have super traits or lifetime bounds"); }
@@ -790,7 +790,8 @@ impl<'g> Collect<'g> {
             q += 1;
         }
         q = start;
-        // What is in the arguments of a call may be cut out, by `cfg_select!` say: in the end nothing waits for that.
+        // What is in the arguments of a call may be cut out, by `cfg_select!` say, and what `in_bodies` only guesses to come from a file may be defined by another macro
+        // of the body: in the end nothing waits for these.
         let mut args = 0;
         while q < end {
             if g.tok(q) == k::HASH { if let Some(e) = cut_out(g, q, end) { q = e; continue; } }
@@ -801,7 +802,7 @@ impl<'g> Collect<'g> {
             else if opens(g.tok(open)) && hot(g, q) && !(g.tok(q - 1) != k::PATH && local.contains(&sym)) {
                 let x = self.x.as_mut().unwrap();
                 (x.module, x.scope, x.until) = (self.m, Some(self.sc.head), self.order);
-                if g.tok(q - 1) != k::PATH && ahead.contains(&sym) || x.waits(call_start(g, q)) && !(globs && g.tok(q - 1) != k::PATH) && !(q < args && g.mac.last.load(Relaxed)) { return true; }
+                if g.tok(q - 1) != k::PATH && ahead.contains(&sym) || x.waits(call_start(g, q)) && !(globs && g.tok(q - 1) != k::PATH) && !(g.mac.last.load(Relaxed) && (q < args || g.mac.guess.get(sym as usize) == Some(&true))) { return true; }
             }
             // It may define macros by the names that it is given.
             else if opens(g.tok(open)) && g.tok(q - 1) != k::PATH && local.contains(&sym) { for q in open..open + (g.tok(open) >> 6) { if g.tok(q) & 63 == k::IDENT { local.push(g.tok(q) >> 6); } } }
@@ -1490,9 +1491,11 @@ fn in_bodies(g: &G, chunks: &mut [Chunk]) {
     // The arguments of one have `mod a;`: the macros in that file are not known yet. Any that is called and not known may be one of them.
     if holes.iter().any(|h| (h.0..h.1).any(|q| g.tok(q) == kw(s::MOD) && g.tok(q + 1) & 63 == k::IDENT && g.tok(q + 2) == k::SEMI)) {
         let mut known = vec![false; names.len()];
+        let mut guess = vec![false; names.len()];
         for n in (0..g.base.macs as usize).map(|i| g.mac.defs[i].name).chain(local.iter().map(|l| l.0)).chain(chunks.iter().flat_map(|c| c.marks.iter().filter_map(|m| if let Mark::Macro(m, _) = m { Some(m.name) } else { None }).chain(c.pieces.iter().flat_map(|p| p.macros.iter().map(|m| m.0.name))))) { known[n as usize] = true; }
         known[s::MACRO_RULES as usize] = true;
-        for q in chunks.iter().filter_map(|c| Some(c.from.0..c.args?.0)).flatten() { let t = g.tok(q); if t & 63 == k::MACID && !known[(t >> 6) as usize] { names[(t >> 6) as usize] = true; any = true; } }
+        for q in chunks.iter().filter_map(|c| Some(c.from.0..c.args?.0)).flatten() { let t = g.tok(q); if t & 63 == k::MACID && !known[(t >> 6) as usize] { let n = (t >> 6) as usize; guess[n] |= !names[n]; names[n] = true; any = true; } }
+        *g.mac.guess.get_mut() = guess;
     }
     loop {
         let mut more = false;

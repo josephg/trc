@@ -1,4 +1,4 @@
-// flags: -O
+// flags: -O -C debug-assertions=on
 // Borrows of constants of a type parameter in a fn that is taken in: whether it is the constant or a copy of it depends on the type.
 use std::cell::Cell;
 trait Has { type V; const Z: Self::V; const W: Self::V; fn hit(v: &Self::V) -> u32; }

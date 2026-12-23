@@ -176,49 +176,119 @@ impl Tables {
         o.extend(&self.rows);
         for &(p, t) in &self.rel { let d = code(t) as i64 - (at + rows + p) as i64; o[rows + p..rows + p + 4].copy_from_slice(&(d as i32).to_le_bytes()); }
     }
-    /// For x86-64 ELF, to begin at `at`: `.eh_frame_hdr` with its sorted table, which `PT_GNU_EH_FRAME` points to and which has the length that comes with it, `.eh_frame`, the rows.
-    /// `pers`: the address of the personality fn. Where the word is `NONE` there is no frame of ours.
-    pub fn eh_frame(&self, at: usize, pers: usize, code: &dyn Fn(u32) -> usize) -> (Vec<u8>, usize) {
-        let n = self.l.iter().filter(|x| x.1 != NONE).count();
-        let hdr = 12 + 8 * n;
-        let mut o: Vec<u8> = Vec::with_capacity(hdr + 64 + n * 36 + self.rows.len());
-        let near = |o: &mut Vec<u8>, to: usize| { let d = to as i64 - (at + o.len()) as i64; o.extend((d as i32).to_le_bytes()); };
+}
+
+/// The same for x86-64 ELF: `.eh_frame_hdr` with its sorted table, which `PT_GNU_EH_FRAME` points to, `.eh_frame`, the rows. First how much room each part of
+/// the batches takes, then all threads write.
+pub struct Eh<'a, C> { cgs: &'a [C], batches: &'a [Batch], bases: &'a [usize], extra: &'a [(u32, u32, Vec<u8>)], end: u32, /** Per part, and at last for `extra`, what is before it; then of all. */ at: Vec<Room>, /** The first address of each of them. */ first: Vec<u32> }
+/// Entries, bytes of their records, of rows.
+#[derive(Clone, Copy, Default)]
+struct Room { n: usize, recs: usize, rows: usize }
+/// Batches in a part, always the same ones.
+const PART: usize = 8;
+const CIES: usize = 24 + 32;
+/// Length of the record of a frame, see `Emit::word`.
+fn eh_len(word: u32, rows: bool) -> usize {
+    let regs = (word & 63).count_ones() as usize;
+    let up = if word & 64 != 0 { 3 } else { let n = (regs + 1) * 8 + (word >> 7) as usize * 8; 1 + (64 - (n as u64 | 1).leading_zeros() as usize).div_ceil(7) };
+    (17 + rows as usize * 4 + up + 2 * regs).next_multiple_of(4)
+}
+impl<'a, C: Gen> Eh<'a, C> {
+    /// `extra` as for `Tables::place`; where the word is `NONE` there is no frame of ours.
+    pub fn new(cgs: &'a [C], batches: &'a [Batch], bases: &'a [usize], extra: &'a [(u32, u32, Vec<u8>)], end: u32, threads: usize) -> Self {
+        let mut e = Eh { cgs, batches, bases, extra, end, at: vec![], first: vec![] };
+        let l = crate::par::map(threads, batches.len().div_ceil(PART) + 1, |_| (), |_, i| {
+            let (mut r, mut first) = (Room::default(), NONE);
+            e.each(i, |at, word, rows| { if first == NONE { first = at; } if word != NONE { r.n += 1; r.recs += eh_len(word, rows.is_some()); r.rows += rows.map_or(0, |r| r.0.len()); } });
+            (r, first)
+        });
+        let mut r = Room::default();
+        for (x, first) in l { e.at.push(r); e.first.push(first); r = Room { n: r.n + x.n, recs: r.recs + x.recs, rows: r.rows + x.rows }; }
+        e.at.push(r);
+        e
+    }
+    fn all(&self) -> Room { self.at[self.at.len() - 1] }
+    /// Of the header with its table, and of all.
+    pub fn sizes(&self) -> (usize, usize) { let r = self.all(); let h = 12 + 8 * r.n; (h, h + CIES + r.recs + 4 + r.rows) }
+    /// The frames of part `i`, without those that say the same as the one before: address, word, rows with what they refer to and where that counts from.
+    #[inline]
+    #[allow(clippy::type_complexity)]
+    fn each(&self, i: usize, mut f: impl FnMut(u32, u32, Option<(&[u8], &[(u32, u32)], u32)>)) {
+        let from = i * PART;
+        if from >= self.batches.len() && i + 1 == self.batches.len().div_ceil(PART) + 1 { for (at, w, r) in self.extra { f(*at, *w, if r.is_empty() { None } else { Some((r, &[], 0)) }); } return; }
+        // Word of the last one, if it has no rows.
+        let mut last = NONE;
+        for j in from..(from + PART).min(self.batches.len()) {
+            let b = &self.batches[j];
+            let u = self.cgs[b.worker as usize].unw();
+            let add = (self.bases[j] as u32).wrapping_sub(b.start);
+            for k in b.u0 as usize..b.u1 as usize {
+                let x = &u.frs[k];
+                if x.rows == NONE { if x.word != last { last = x.word; f(x.at.wrapping_add(add), x.word, None); } continue; }
+                last = NONE;
+                let to = u.frs[k + 1..].iter().find(|x| x.rows != NONE).map_or(u.rows.len(), |x| x.rows as usize);
+                f(x.at.wrapping_add(add), x.word, Some((&u.rows[x.rows as usize..to], &u.rel[x.rel as usize..u.rel_at(k + 1)], x.rows)));
+            }
+        }
+    }
+    /// Writes all to `out`, whose address will be `at`. `pers`: that of the personality fn; `code`: of a target.
+    pub fn write(&self, out: *mut u8, at: usize, pers: usize, code: &(dyn Fn(u32) -> usize + Sync), threads: usize) {
+        struct To(*mut u8);
+        unsafe impl Sync for To {}
+        impl To {
+            fn put(&self, b: &[u8], p: &mut usize) { unsafe { std::ptr::copy_nonoverlapping(b.as_ptr(), self.0.add(*p), b.len()); } *p += b.len(); }
+            fn w(&self, v: u32, p: &mut usize) { unsafe { (self.0.add(*p) as *mut u32).write_unaligned(v.to_le()); } *p += 4; }
+        }
+        let (o, all, (hdr, size)) = (&To(out), self.all(), self.sizes());
+        let (recs, rows) = (hdr + CIES, size - all.rows);
         // Version; how these are given: a distance from here, a number, distances from the beginning of this.
-        o.extend([1, 0x1b, 3, 0x3b]); near(&mut o, at + hdr); o.extend((n as u32).to_le_bytes());
-        o.resize(hdr, 0);
+        let p = &mut 0;
+        o.put(&[1, 0x1b, 3, 0x3b], p); o.w((hdr - 4) as u32, p); o.w(all.n as u32, p);
         // A record begins with its length, without that itself.
-        let close = |o: &mut Vec<u8>, from: usize| { while o.len() % 4 != 0 { o.push(0); } let n = (o.len() - from - 4) as u32; o[from..from + 4].copy_from_slice(&n.to_le_bytes()); };
-        let mut cie = [0; 2];
-        for (i, c) in cie.iter_mut().enumerate() {
-            *c = o.len();
-            o.extend([0; 8]); o.push(1);
-            if i == 0 { o.extend(b"zR\0"); } else { o.extend(b"zPLR\0"); }
+        let cie = [hdr, hdr + 24];
+        for (i, c) in cie.into_iter().enumerate() {
             // The units of code and of the stack, -8; register 16 is the return address. Then how things are given: the personality fn, rows, code.
-            o.extend([1, 0x78, 16]);
-            if i == 0 { o.extend([1, 0x1b]); } else { o.extend([7, 0x1b]); near(&mut o, pers); o.extend([0x1b, 0x1b]); }
+            let mut b = vec![[20, 28][i], 0, 0, 0, 0, 0, 0, 0, 1];
+            b.extend_from_slice([&b"zR\0"[..], b"zPLR\0"][i]);
+            b.extend([1, 0x78, 16]);
+            if i == 0 { b.extend([1, 0x1b]); } else { b.extend([7, 0x1b]); let d = pers as i64 - (at + c + b.len()) as i64; b.extend((d as i32).to_le_bytes()); b.extend([0x1b, 0x1b]); }
             // Before the first push: the frame of the caller ends 8 above rsp, the return address is right below that.
-            o.extend([0x0c, 7, 8, 0x80 | 16, 1]);
-            close(&mut o, *c);
+            b.extend([0x0c, 7, 8, 0x80 | 16, 1]);
+            let n = [24, 32][i]; assert!(b.len() <= n && n - b.len() < 8); b.resize(n, 0);
+            o.put(&b, &mut { c });
         }
-        let mut rows = vec![];
-        let mut k = 0;
-        for (i, x) in self.l.iter().enumerate() {
-            if x.1 == NONE { continue; }
-            let f = o.len();
-            for (j, v) in [x.0 as i64 - at as i64, f as i64].into_iter().enumerate() { o[12 + k * 8 + j * 4..16 + k * 8 + j * 4].copy_from_slice(&(v as i32).to_le_bytes()); }
-            k += 1;
-            o.extend([0; 4]); let c = o.len() - cie[(x.2 != 0) as usize]; o.extend((c as u32).to_le_bytes());
-            near(&mut o, x.0 as usize); o.extend((self.l.get(i + 1).map_or(self.end, |y| y.0) - x.0).to_le_bytes());
-            if x.2 != 0 { o.push(4); rows.push((o.len(), x.2)); o.extend([0; 4]); } else { o.push(0); }
-            let up = ((x.1 & 63).count_ones() + 1) as u64 * 8;
-            if x.1 & 64 != 0 { o.extend([0x0c, 6]); var(&mut o, up); } else { o.push(0x0e); var(&mut o, up + (x.1 >> 7) as u64 * 8); }
-            for (j, r) in [3, 6, 12, 13, 14, 15].into_iter().enumerate().filter(|r| x.1 >> r.0 & 1 != 0) { o.push(0x80 | r); var(&mut o, 2 + (x.1 & ((1 << j) - 1)).count_ones() as u64); }
-            close(&mut o, f);
-        }
-        o.extend([0; 4]);
-        let base = o.len();
-        for (p, r) in rows { let d = (base + r as usize - 1 - p) as u32; o[p..p + 4].copy_from_slice(&d.to_le_bytes()); }
-        self.add_rows(&mut o, at, code);
-        (o, hdr)
+        crate::par::map(threads, self.first.len(), |_| (), |_, i| {
+            let r = self.at[i];
+            let (mut h, mut p, mut q) = (12 + 8 * r.n, recs + r.recs, rows + r.rows);
+            // The size in the last record is still missing.
+            let mut open: Option<(usize, u32)> = None;
+            let close = |open: &mut Option<(usize, u32)>, to: u32| if let Some((p, from)) = open.take() { o.w(to - from, &mut { p }); };
+            self.each(i, |a, word, rw| {
+                close(&mut open, a);
+                if word == NONE { return; }
+                o.w((a as usize).wrapping_sub(at) as u32, &mut h); o.w(p as u32, &mut h);
+                let n = eh_len(word, rw.is_some());
+                let from = p;
+                o.w(n as u32 - 4, &mut p); o.w((p - cie[rw.is_some() as usize]) as u32, &mut p);
+                o.w((a as usize).wrapping_sub(at + p) as u32, &mut p);
+                open = Some((p, a)); p += 4;
+                if let Some((b, rel, base)) = rw {
+                    o.put(&[4], &mut p); o.w((q - p) as u32, &mut p);
+                    let q0 = q; o.put(b, &mut q);
+                    for &(x, t) in rel { let x = q0 + (x - base) as usize; o.w(code(t).wrapping_sub(at + x) as u32, &mut { x }); }
+                } else { o.put(&[0], &mut p); }
+                let mut b = [0u8; 24]; let mut k = 0;
+                let mut push = |v: u8| { b[k] = v; k += 1; };
+                let regs = word & 63;
+                let mut up = (regs.count_ones() + 1) as u64 * 8;
+                if word & 64 != 0 { push(0x0c); push(6); push(up as u8); } else { push(0x0e); up += (word >> 7) as u64 * 8; while up > 127 { push(up as u8 | 128); up >>= 7; } push(up as u8); }
+                let mut m = regs; let mut at = 2;
+                while m != 0 { push(0x80 | [3, 6, 12, 13, 14, 15][m.trailing_zeros() as usize]); push(at); at += 1; m &= m - 1; }
+                // What fills it up is 0: `DW_CFA_nop`.
+                o.put(&b[..n - (p - from)], &mut p);
+            });
+            close(&mut open, self.first[i + 1..].iter().copied().find(|x| *x != NONE).unwrap_or(self.end));
+        });
+        o.w(0, &mut { recs + all.recs });
     }
 }

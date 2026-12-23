@@ -1329,3 +1329,36 @@ Lists of more than 64 entries are now sorted once, by the kinds of types in them
 The worst growth per doubling fell from 5.79 to 2.23. n100, r100, k100, m1 have no such lists: within 0.5% at `-j 1` (PGO).
 The limit hardly matters: 16 to 256 are within 3% on these programs. 16 made n100 sort the names that core itself has often, 0.12% of its instructions.
 What it finds is what the old search found: with limits of 0 and of 4 billion the outputs and errors are the same for all tests.
+
+**The rest of n100** (114,381 lines with traits, closures, iterators, formatting). Its profile is flat: past code generation (9%) and the lexer (6.5%) no fn has more than 2.2% of the instructions. Together the steps below take 1.4% of the instructions (plain build, M1) and, on leaf with PGO, 0.9% of the time at `-j 1` and 2% at `-j 8`; r100 -0.4%.
+
+| Step | Gain |
+|---|---|
+| Whether a type has a cell or drop glue in it is kept per type; each constant in a body asked for all types in its type again | -1.15% instructions |
+| `G::exploding` collects arguments only of fns that have many instances | -0.3% |
+| `trait_bounds` takes a used `Fx`, not a new one per trait (131 on n100) | 0.1 ms |
+| One binary search per kind in long lists, our own hash for the objects of fns | box_dyn -6% |
+
+| Idea | Result |
+|---|---|
+| Page faults | The 17,000 once counted were of the run that made core's image. A second run has 7,800, a quarter of them the output and moved lists: nothing to gain in one place |
+| Instances of equal code share it | Much: 11,700 of n100's 22,700 instances and 13,900 of n100l's 28,300 have the code of another one, down to their calls: 37% of the bytes of all instances of n100l, at most some 8 of 121 ms if it were known beforehand. (An earlier count said 2.9%: it had left out the instances.) Many are fns such as `cast`, `as_ptr`, `new_unchecked`, `deref`, which are better put in place at the call. Not built: count again after that |
+| A used `Fx` after each error in `each` and `retry` | no time on n100: it has few of them |
+| Liveness in `async` bodies reads only loops again (`Fx::states`) | async_fn -1.7%, taken out |
+| Remembering `select` within a body | not tried: what has no open variable is already remembered for all bodies |
+
+**Types worked out again** (`n100l`, 113,509 lines). `subst` and `intern_list` take 8% of the time, but little of it can be spared: of 252,000 steps of `subst` 160,000 are a parameter by itself and 66,000 could be
+looked up by type and list of arguments, of which 22,000 would be hits. A third of the lists are the types of generic bodies, once per instance (`Ir::instance`): 18% hits in a cache of 256, not built. Built: `Fx::intern_app`,
+a cache for applied types as there was for tuples, 85% hits on `n100l`, 90% on `r100`; -0.2% instructions.
+
+**Still more than linear.** Programs written for it, ms on an M1 (plain build, `-j 1`), before and after:
+
+| Program | size | before | after | |
+|---|---|---|---|---|
+| Modules with `pub use mI::*` each, all in one | 500 | 40 | 13 | a module without globs of its own is not kept in the list of a search |
+| | 1000 | 206 | 29 | |
+| | 4000 | 8091 | 377 | still quadratic: each name asks each module |
+| One `async fn` with as many `.await`s | 400 | 25 | 13 | `Fx::states` works on whole sets |
+| | 1600 | 385 | 74 | |
+| `let v = g()?;`, each with a destructor | 400 | 12 | 12 | each exit drops all that is alive: the code itself is quadratic. At 800 "function too large" |
+| One module with that many items, `use ffi::*` | 8000 | 19 | 19 | linear |

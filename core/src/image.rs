@@ -11,7 +11,7 @@ use std::{collections::HashMap, sync::atomic::{AtomicU64, Ordering::*}, sync::{A
 
 /// Which compiler this is.
 pub const ID: u64 = { let s = env!("DERUST_ID").as_bytes(); let (mut v, mut i) = (0u64, 0); while i < s.len() { v = v * 10 + (s[i] - b'0') as u64; i += 1; } v ^ if cfg!(target_os = "macos") { 0 } else if cfg!(target_os = "linux") { 1 } else { 2 } };
-const MAGIC: u64 = u64::from_le_bytes(*b"derust 1");
+pub const MAGIC: u64 = u64::from_le_bytes(*b"derust 1");
 /// Sections start at multiples of this in the file and in memory: no page is larger on the machines at hand.
 const ALIGN: usize = 1 << 14;
 /// Below this, copying is cheaper than a mapping of its own.

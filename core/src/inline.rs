@@ -34,6 +34,8 @@ const fn has_a(o: u8) -> bool { !matches!(o, op::LABEL | op::JMP | op::CALL | op
 fn is_ref(t: Ty) -> bool { let m = mods(t); t != NONE && matches!(if m >> 3 != 0 { m >> 3 } else { m }, 1..=2) }
 /// A part of a value may have the type of a reference though it is 0 (`None`): as an integer that is copied.
 fn plain(t: Ty) -> Ty { if is_ref(t) { t::USIZE } else { t } }
+/// `G::inner`, but not the type of a reference for what only has one in it, such as an `Option`: that may be 0.
+fn word(g: &G, t: Ty) -> Ty { let i = g.inner(t); if i == t || !is_ref(i) || g.is_fat(i) { i } else { t::USIZE } }
 /// Is there something to drop in `b`, or on the way of a panic through it?
 fn busy(g: &G, b: &Ir) -> bool { b.ndrops != 0 && b.drops(g) || b.nodes.iter().any(|n| n.x & N_STATE != 0 || n.x & N_TO == 0 && g.needs_drop(res(g, b.ltres, n.ty))) }
 /// Not of `STORE` and `COPY`: may it write to memory?
@@ -106,11 +108,11 @@ struct Alias { t: u32, slot: u32, next: u32 }
 impl Sub { fn at(self, l: &mut Loc, depth: u8) -> Sub { l.depth = depth; self } }
 pub struct Inl { g: &'static G, /** Those of the program, or if it has the usual ones those of the library, which are the same with `-O`. */ opt: crate::opt::Opt, s: Box<State>, pool: Vec<Box<State>>, /// The parts of types that are copied: where they are in `leafs`, and how many; `NONE`: it has none.
     leaf: std::collections::HashMap<Ty, (u32, u32), std::hash::BuildHasherDefault<Mix>>, leafs: Vec<(u32, u32, Ty)>, own: Vec<Own>, /// What `callee` found last, by fn and arguments: 0: nothing, 1: a body that comes later than this one in the order, 2: none, else a body.
-    seen: Vec<(u32, Ty, usize)>, path: Vec<(u32, Ty, u32, bool)>, ring: Vec<(u32, Ty, u32)>, volatile: [u32; 2], limit: usize, empty: Ty, /// Makes the IR of a fn of another crate.
+    seen: Vec<(u32, Ty, usize)>, path: Vec<(u32, Ty, u32, bool)>, ring: Vec<(u32, Ty, u32)>, volatile: [u32; 2], /** The instance that is made, while the image is; nothing once it has `CHECKS`. */ pub inst: u32, limit: usize, empty: Ty, /// Makes the IR of a fn of another crate.
     first: Option<crate::fx::Fx<'static>> }
 
 impl Inl {
-    pub fn new(g: &'static G) -> Self { let opt = if g.libopt { crate::opt::Opt::level(true) } else { g.opt }; Inl { g, opt, s: Default::default(), pool: vec![], leaf: Default::default(), leafs: vec![], own: vec![], seen: vec![(0, 0, 0); 4096], path: vec![], ring: vec![], volatile: ["read_volatile", "write_volatile"].map(|n| g.syms.find(n).unwrap_or(NONE)), limit: opt.limit as usize, empty: g.intern_tuple(&[]), first: None } }
+    pub fn new(g: &'static G) -> Self { let opt = if g.libopt { crate::opt::Opt::level(true) } else { g.opt }; Inl { g, opt, s: Default::default(), pool: vec![], leaf: Default::default(), leafs: vec![], own: vec![], seen: vec![(0, 0, 0); 4096], path: vec![], ring: vec![], volatile: ["read_volatile", "write_volatile"].map(|n| g.syms.find(n).unwrap_or(NONE)), inst: NONE, limit: opt.limit as usize, empty: g.intern_tuple(&[]), first: None } }
 
     // ------------------------------------------------------------ the callee
     /// The first body of fn or closure `f`, if it has one and may be taken in at all.
@@ -119,7 +121,7 @@ impl Inl {
         let p = if f & CLOF != 0 { g.clo_ir(f & !CLOF, &mut self.first) } else {
             let x = &g.fns[f as usize];
             // With a global allocator others stand for these, also in the code of the image, which knows nothing of it.
-            if (0..4).any(|i| g.lang[La::RALLOC as usize + i] == f) { return None; }
+            if (0..4).any(|i| g.lang[La::RALLOC as usize + i] == f) || matches!(x.import, 5..=9) { return None; }
             // These look at who calls them, or are something else than what is written there.
             if x.intr == intr::CALLER || g.of_linker(x.intr) { return None; }
             if f < NBF || x.body == 0 || x.cabi || x.vari || x.opaques != 0 || x.inl & NEVER != 0 || self.volatile.contains(&x.name) { return None; }
@@ -138,6 +140,15 @@ impl Inl {
     fn limit(&self, f: u32) -> usize { let g = self.g; if f & CLOF != 0 || f < g.base.fns || f >= *g.dfn0 || g.fns[f as usize].inl & HINT_ != 0 { HINTED.max(self.limit) } else { self.limit } }
     /// The finished body of `f` for arguments `t` (a tuple type), if it is small enough to be made and calls itself nowhere, not through others either.
     pub fn callee(&mut self, f: u32, t: Ty) -> Option<&'static Kept> {
+        let k = self.callee0(f, t);
+        // Also who does not take it in depends on what it depends on: with other checks it might be small enough.
+        if self.g.old.making {
+            let lib = k.or_else(|| self.first(f)).map_or(0, |k| k.lib) & crate::pre::DEPENDS; self.s.lib |= lib;
+            if lib != 0 && self.path.is_empty() && self.inst != NONE { self.g.note_inst(self.inst, crate::pre::CHECKS); self.inst = NONE; }
+        }
+        k
+    }
+    fn callee0(&mut self, f: u32, t: Ty) -> Option<&'static Kept> {
         let t = if t == self.empty { t::UNIT } else { t };
         let c = (f.wrapping_mul(0x9E37_79B1) ^ t.wrapping_mul(0x85EB_CA77)) as usize >> 13 & 4095;
         let e = self.seen[c];
@@ -365,7 +376,7 @@ impl Inl {
                 op::NOP | op::DROP | op::DSET | op::INITP | op::MOVEP | op::VARP => continue,
                 op::TRAP => { self.put(op::TRAP, 0, 0, i.a, i.b); self.say(told); self.s.dead = true; continue; }
                 op::RET | op::RETG => {
-                    let all = ty; let ty = if i.op == op::RETG { g.inner(ty) } else { ty };
+                    let all = ty; let ty = if i.op == op::RETG { word(g, ty) } else { ty };
                     let Some(o) = own else {
                         if i.op == op::RETG && self.s.split {
                             let (x, y) = (self.at(b, &w, i.a), self.at(b, &w, i.b));
@@ -382,7 +393,7 @@ impl Inl {
                         else if g.layout(ty).kind != 0 { ((self.load(x, 0, ty), 0), none) }
                         else { if !g.is_unit(ty) { self.copy(op::COPY, 0, ty, y, x); } (none, none) };
                     if o.gret {
-                        let t = if b.ret == NONE { NONE } else { g.inner(rt(b.ret)) }; let fat = t == NONE || mods(t) != 0 && g.is_fat(t);
+                        let t = if b.ret == NONE { NONE } else { word(g, rt(b.ret)) }; let fat = t == NONE || mods(t) != 0 && g.is_fat(t);
                         for (j, v) in [x, y].into_iter().enumerate() { if v.0 != NOREF { let v = self.solid(v); self.store((o.sret.0, o.sret.1 + j as u32 * g.pw), if fat { t::USIZE } else { t }, v); } }
                     } else if o.single { result = (x, y); } else { for (l, v) in [(o.l.0, x), (o.l.1, y)] { if v.0 != NOREF { let v = self.solid(v); self.set(l, v); } } }
                     // From its end it goes on behind the call.
@@ -474,7 +485,7 @@ impl Inl {
             Some((f, _)) if f < NBF && f != FCLONE => None,
             Some((f, t)) => match self.target(f, t) {
                 None if g.fns[f as usize].tr == CLONE + 1 => { // `clone`
-                    let ta = g.inner(g.tuple_of(t)[0]);
+                    let ta = word(g, g.tuple_of(t)[0]);
                     if na == 1 && !g.fn_virt(f, t) && g.flat(g.tuple_of(t)[0]) && !g.is_fat(ta) {
                         let p = if i.op == op::CALLG && b.extra[x + 3] != NONE { let a = self.at(b, w, b.extra[x + 2]); (self.load(a, 0, t::USIZE), 0) } else { self.at(b, w, b.extra[x + 2]) };
                         let sret = if b.extra[x + 1] != NOREF { self.at(b, w, b.extra[x + 1]) } else { none };
@@ -509,7 +520,7 @@ impl Inl {
             // The first argument of the call of a value is where that is.
             if j == 0 { if let Some(d) = skip { for _ in 0..d { a = (self.load(a, 0, t::USIZE), 0); } self.s.args.push(Arg::Val(a.0, a.1)); continue; } }
             if t == NONE { self.s.args.push(Arg::Val(a.0, a.1)); continue; }
-            let t = g.inner(res(g, b.ltres, t));
+            let t = word(g, res(g, b.ltres, t));
             if mods(t) != 0 && g.is_fat(t) { self.s.args.extend([Arg::Mem(a, 0, t::USIZE), Arg::Mem(a, g.pw, t::USIZE)]); } else if g.layout(t).kind != 0 { self.s.args.push(Arg::Mem(a, 0, t)); } else if !g.is_unit(t) { self.s.args.push(Arg::Val(a.0, a.1)); }
         }
         let sret = if b.extra[x + 1] != NOREF { self.at(b, w, b.extra[x + 1]) } else { none };
@@ -529,7 +540,7 @@ impl Inl {
                 PM_REG => self.give(k, s0, pl, v),
                 PM_PTR if k.locals[pl].flags & READ != 0 && k.info & WRITES == 0 && (k.info & PUTS == 0 || rk(sret.0) == ADDR && rk(v.0) == ADDR && sret.0 != v.0) => self.s.subs[s0 + pl] = Sub { r: v.0, off: v.1, ty: t::USIZE, mem: true },
                 PM_PTR => { let d = self.sub(k, s0, pl); self.copy(op::COPY, 0, k.locals[pl].ty, (d.r, d.off), v); }
-                h => { let t = g.inner(k.locals[pl].ty); let d = self.sub(k, s0, pl); let v = self.solid(v); self.store((d.r, d.off + if h == PM_HI { g.pw } else { 0 }), if mods(t) != 0 && g.is_fat(t) { t::USIZE } else { t }, v); }
+                h => { let t = word(g, k.locals[pl].ty); let d = self.sub(k, s0, pl); let v = self.solid(v); self.store((d.r, d.off + if h == PM_HI { g.pw } else { 0 }), if mods(t) != 0 && g.is_fat(t) { t::USIZE } else { t }, v); }
             }
         }
         self.s.args.truncate(a0);
@@ -1261,7 +1272,7 @@ impl Inl {
         o.clear();
         (o.track, o.def, o.lib) = (b.track, b.def, b.lib & crate::pre::OPT | s.lib & crate::pre::DEPENDS);
         o.sret = b.sret; o.ltres.clear(); o.unsorted = true; o.params.extend(b.params); o.info = 0; o.frame = 0;
-        o.ret = if b.ret == NONE { NONE } else { g.inner(res(g, b.ltres, b.ret)) };
+        o.ret = if b.ret == NONE { NONE } else { word(g, res(g, b.ltres, b.ret)) };
         o.labels.resize(s.refs.len(), Lab { refs: 0, alias: 0 });
         std::mem::swap(&mut o.bigs, &mut s.bigs); std::mem::swap(&mut o.gcalls, &mut s.gcalls); std::mem::swap(&mut o.extra, &mut s.extra);
         for l in &s.locals { o.locals.push(Local { ty: l.ty, start: u32::MAX, end: 0, weight: 0, call_s: 0, call_e: 0, last_mod: 0, loopid: 0, depth: l.depth, flags: if l.flags & MEM != 0 && !l.esc && l.flags & PAIR == 0 { l.flags | READ } else { l.flags } }); }
