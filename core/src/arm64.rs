@@ -229,7 +229,7 @@ impl Emit for Cg<Arm64> {
     fn jump_cold(&mut self) { self.cold_at(self.code.n as u32); self.w(0x14000000); }
     fn up(&self) -> Option<u32> { Some(0) }
     fn word(&self) -> u32 { if self.save() == 0 && !self.stubs { return NONE; } let p = self.pairs(); 0x0400_0000 | (0..5).map(|i| (p >> (2 * i) & 1) << i).sum::<u32>() | (0..4).map(|i| (p >> (10 + 2 * i) & 1) << (8 + i)).sum::<u32>() }
-    fn glue_word(n: u32) -> u32 { 0x0400_0000 | if n < 3 { 1 } else { 3 } }
+    fn glue_word(n: u32, _: u32) -> u32 { 0x0400_0000 | if n < 3 { 1 } else { 3 } }
     fn trap(&mut self) -> u32 { let t = self.code.n as u32; if self.save() == 0 { self.stand(); } let at = self.code.n as u32; self.relocs.push(Reloc { at, target: RPANIC }); self.w(0x94000000); t }
     fn fence(&mut self, loads: bool) { self.w(if loads { 0xd50339bf } else { 0xd5033bbf }); } // dmb ishld, dmb ish
     fn check(&mut self, b: &Ir, ins: Inst, k: u8) {

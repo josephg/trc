@@ -52,7 +52,7 @@ for t in $host wasm32-wasip1; do
 for t in aarch64-apple-darwin x86_64-unknown-linux-gnu wasm32-wasip1 x86_64-unknown-freebsd; do python3 tests/crates.py tests/crates -j $JOBS --target $t --hash $D | grep '^hash' | tee -a $T/h || touch $T/bad; done
 grep '"<core>"' core/src/main.rs | grep -o 'lib/[a-z]*\.rs' | sed 's,^,core/src/,' | xargs cat > $T/core.rs; for t in $($D --print target-list); do $D --target $t --edition 2024 --crate-type lib --crate-name core $T/core.rs -o $T/core.img || touch $T/bad; done # all of it, not only what a program uses
 python3 tests/procmac.py $D || touch $T/bad; python3 tools/pmfuzz.py $D -n 150 -j $JOBS > $T/s || { head -12 $T/s; touch $T/bad; }; tail -1 $T/s # macros that are programs of their own
-[ $host != aarch64-apple-darwin ] || tests/unwind.sh $D || touch $T/bad
+tests/unwind.sh $D || touch $T/bad
 tests/reproducible.sh $D tests/core/*.rs tests/run_surface/*.rs || touch $T/bad; tests/volatile.sh $D || touch $T/bad; tests/wasm_exports.sh $D || touch $T/bad; tests/link.sh $D || touch $T/bad; python3 tests/damage.py $D 200 || touch $T/bad; bash tests/cargo.sh $D || touch $T/bad; tests/harness/run.sh $D || touch $T/bad; tests/harness/run.sh $D wasm32-wasip1 wasmtime || touch $T/bad
 tools/cutfile.py target/bench/r100.rs $T/tree > /dev/null
 # Without messages, which name the files.

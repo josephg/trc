@@ -8,7 +8,8 @@ rust=; [ "$1" != --src ] || { rust=$(cd "$2" && pwd); shift 2; }
 rust=${rust:-$(rustc --print sysroot)/lib/rustlib/src/rust}; L=$rust/library V=$rust/library/vendor
 [ -d "$V" ] || { echo "no $V: rustup component add rust-src, or --src"; exit 2; }
 mkdir "$O" "$O/dep" || exit 2
-opts=(-C debug-assertions=off "$@"); t=$(printf '%s\n' "$@" | grep -A1 '^--target$' | tail -1); export STD_ENV_ARCH=${t%%-*}; [ "$t" ] || case $(uname -m) in arm64|aarch64) STD_ENV_ARCH=aarch64;; *) STD_ENV_ARCH=x86_64;; esac
+opts=(-C debug-assertions=off "$@"); case " $*" in *" wasm32"*) ;; *) opts=(-C panic=unwind "${opts[@]}");; esac; # as rustc has it, also for programs with -C panic=abort
+t=$(printf '%s\n' "$@" | grep -A1 '^--target$' | tail -1); export STD_ENV_ARCH=${t%%-*}; [ "$t" ] || case $(uname -m) in arm64|aarch64) STD_ENV_ARCH=aarch64;; *) STD_ENV_ARCH=x86_64;; esac
 real() { local c=$1; shift; python3 tools/realcore.py "$D" "$rust" --crate $c --out "$O/$c" --time 600 "$@" > "$O/$c.log" 2>&1; [ -f "$O/$c/lib$c" ] || { tail -5 "$O/$c.log"; exit 1; }; sed -n '/^Blanked/,/^$/p' "$O/$c.log" | awk -v c=$c 'NR > 1 { n += $1 } END { print c ": " n + 0 " items blanked" }'; }
 real core --flags "${opts[*]}"
 real alloc --on "$O/core" --flags "${opts[*]}"
@@ -23,4 +24,6 @@ one unwind 2024 "$L"/unwind/src/lib.rs
 one std_detect 2024 "$L"/std_detect/src/lib.rs --cfg miri # that has no core::arch, and says that the CPU has nothing special
 x+=(--extern "alloc=$O/alloc/liballoc")
 one panic_abort 2024 "$L"/panic_abort/src/lib.rs
+# Which of the two a program gets is told by its `-C panic`.
+one panic_unwind 2024 "$L"/panic_unwind/src/lib.rs
 real std --on "$O/core" --flags "--image $im ${x[*]} ${opts[*]} --cfg backtrace_in_libstd --cfg feature=\"backtrace\""

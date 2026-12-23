@@ -454,6 +454,7 @@ impl G {
         let l = self.exports.lock().unwrap();
         if l.is_empty() { return false; }
         let mut names = std::collections::HashMap::new();
+        let others: Vec<u32> = self.crates.iter().filter(|c| match c.name.as_str() { "panic_abort" => self.unwind || crate::inside(), "panic_unwind" => !self.unwind, _ => false }).map(|c| c.root).collect();
         for &(f, lit) in l.iter() {
             if lit == ALLOCATOR { if self.galloc.swap(f & !OWN, Relaxed) != 0 { fail(self.consts[(f & !OWN) as usize].tok - 1, "cannot define multiple global allocators"); } self.old.mask.fetch_or(crate::pre::GALLOC, Relaxed); continue; }
             if f & OWN != 0 {
@@ -465,6 +466,8 @@ impl G {
             }
             let x = self.fns.at(f as usize);
             if x.body == 0 { x.import = lit | LINK; continue; }
+            // The real std has two crates for that, with the same names.
+            if f < self.base.fns && others.contains(&self.crate_of(x.module)) { continue; }
             let n = self.linked(x.name, lit);
             if n == "main" || names.insert(n, f).is_some() { fail(x.sig, format!("symbol `{n}` is already defined")); }
         }
