@@ -63,7 +63,7 @@ type At = (u32, i32);
 pub struct Wasm {
     /// Do panics say what and where? The instruction being compiled; the wasm local with the place of the caller, or `NONE`.
     says: bool, cur: u32, place: u32,
-    code: Code, sites: crate::places::Sites, relocs: Vec<Reloc>, stats: Stats, depth: u32, icache: Vec<(u32, u32, u32)>,
+    code: Code, sites: crate::places::Sites, relocs: Vec<Reloc>, stats: Stats, depth: u32, icache: Vec<(u32, u32, u32)>, /** See `pre::quiet`. */ quiet: bool,
     pub fns: Vec<(u32, Sig)>, pub isigs: Vec<Sig>,
     tmp: Vec<Tmp>, st: Vec<u32>, uses: Vec<u8>,
     home: Vec<i32>, // per local: wasm local, or !frame offset; i32::MAX if unused
@@ -87,7 +87,7 @@ fn result(g: &G, t: Ty) -> u64 { let t = g.inner(t); if t == t::NEVER || g.is_un
 
 impl Gen for Wasm {
     fn new(cap: usize, sure: usize) -> Self {
-        Wasm { says: false, cur: 0, place: NONE, code: Code::new(cap, sure), relocs: vec![], sites: Default::default(), stats: Stats::default(), depth: 0, icache: vec![(0, 0, 0); 1024], fns: vec![], isigs: vec![], tmp: vec![], st: vec![], uses: vec![], home: vec![], kinds: vec![], groups: vec![], nloc: 0, idle: [const { vec![] }; 4], dying: vec![], fp: 0, osp: 0, al: 0, frame: 0, leaf: false, cold: false,
+        Wasm { says: false, cur: 0, place: NONE, code: Code::new(cap, sure), relocs: vec![], sites: Default::default(), stats: Stats::default(), depth: 0, icache: vec![(0, 0, 0); 1024], quiet: false, fns: vec![], isigs: vec![], tmp: vec![], st: vec![], uses: vec![], home: vec![], kinds: vec![], groups: vec![], nloc: 0, idle: [const { vec![] }; 4], dying: vec![], fp: 0, osp: 0, al: 0, frame: 0, leaf: false, cold: false,
             ctrl: vec![], start: vec![], first: vec![], last: vec![], pos: vec![], evs: vec![], top: vec![], ends: vec![], ops: vec![], fl: vec![], setat: 0, csig: None, cpar: None, seq: vec![] }
     }
     fn old(g: &G, r: &crate::pre::Raw) -> Self { use crate::pre::{lent, list}; let mut x = Self::new(0, 0); (x.code, x.relocs, x.sites, x.fns, x.isigs) = (Code::old(r.code), lent(list(r.relocs)), crate::places::Sites::lent(g, r), lent(list(r.sigs)), lent(list(r.isigs))); x }
@@ -97,7 +97,11 @@ impl Gen for Wasm {
     fn sites(&self) -> &crate::places::Sites { &self.sites }
     fn unw(&self) -> &crate::unwind::Unw { const { &crate::unwind::Unw { frs: vec![], rows: vec![], rel: vec![] } } }
     fn stats(&self) -> &Stats { &self.stats }
-    fn depth(&mut self, d: u32) { self.depth = d; }
+    fn depth(&mut self, d: u32) {
+        self.depth = d;
+        // Then a fn may mean another instance: see `pre::LAX`.
+        let q = crate::pre::quiet(); if q != self.quiet { self.quiet = q; self.icache.fill((0, 0, 0)); }
+    }
     fn link(g: &G, cgs: &[Self], batches: &[crate::link::Batch], fnpos: &crate::util::VArr<(u32, u32)>, o: crate::link::Order, threads: usize) -> (*mut u8, usize) { crate::wasmlink::link(g, cgs, batches, fnpos, o, threads) }
     fn func(&mut self, g: &G, b: &Ir, is_main: bool) -> (u32, u32) {
         if self.code.n + b.insts.len() * 96 + 16384 >= self.code.bytes() { fail(0, "program too large"); }
@@ -995,7 +999,7 @@ impl Wasm {
         let c = (f.wrapping_mul(0x9E37_79B1) ^ t.wrapping_mul(0x85EB_CA77)) as usize >> 13 & 1023;
         let e = self.icache[c];
         if e.2 != 0 && (e.0, e.1) == (f, t) { return e.2 - 1; }
-        let r = if f & CLOF == 0 && g.fns[f as usize].vari { g.plain_fn(f) } else if f & CLOF == 0 && g.fns[f as usize].of_trait().is_some() { if g.fn_virt(f, t) { RVIRT | g.slot_of(f, t) } else { match g.resolve(f, t, self.depth + 1) { Ok(f) => g.plain_fn(f), Err(i) => RINST | i } } } else { RINST | g.instance(f, t, self.depth + 1) };
+        let r = if f & CLOF == 0 && (g.fns[f as usize].vari || g.fns[f as usize].np == 0) { g.plain_fn(f) } else if f & CLOF == 0 && g.fns[f as usize].of_trait().is_some() { if g.fn_virt(f, t) { RVIRT | g.slot_of(f, t) } else { match g.resolve(f, t, self.depth + 1) { Ok(f) => g.plain_fn(f), Err(i) => RINST | i } } } else { RINST | g.instance(f, t, self.depth + 1) };
         self.icache[c] = (f, t, r + 1);
         r
     }

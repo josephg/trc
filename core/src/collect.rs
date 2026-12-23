@@ -1417,11 +1417,13 @@ pub fn collect(g: &G, mut chunks: Vec<Chunk>, threads: usize) {
         (*g.main.get_mut(), *g.start.get_mut()) = (f, f);
     } else if dk(f) == d::FN && g.fns[di(f)].body != 0 {
         *g.main.get_mut() = di(f) as u32;
-        // Room for the fn that calls it and looks at its result, see `Fx::start`.
+        // Room for the fn that calls it and does what comes before and after, see `Fx::start`.
         let m = g.fns[di(f)]; let q = m.sig;
-        if di(f) < g.base.fns as usize || g.real_std("rt", "lang_start", 1).is_some() || g.tok(q + (g.tok(q) >> 6) + 1) == k::ARROW { *g.start.get_mut() = g.fns.push(Func { import: 3, body: 0, ..m }); }
+        if di(f) < g.base.fns as usize || g.real_std("rt", "lang_start", 1).is_some() || g.tok(q + (g.tok(q) >> 6) + 1) == k::ARROW || g.has_begin() { *g.start.get_mut() = g.fns.push(Func { import: 3, body: 0, ..m }); }
     }
-    g.mac.log.get_mut().sort_by_key(|x| x.0);
+    // With the real library there are thousands, and few programs add some.
+    let log = g.mac.log.get_mut();
+    if !log.is_sorted_by_key(|x| x.0) { log.sort_by_key(|x| x.0); }
     g.mac.made.get_mut().sort_unstable();
     g.check_features();
     g.mac.xitems.store(g.mac.xnext.0.load(Relaxed) as u32, Relaxed);
@@ -1452,7 +1454,7 @@ fn intrinsics(g: &G) {
     for f in l {
         let x = g.fns.at(f as usize);
         // One of the real core with a body has another here only where that is for run time alone, as `type_id_eq`.
-        if x.body != 0 { if g.in_core(x.module) && own != NONE && x.module != own { let t = g.names.get(own, x.name).val; if dk(t) == d::FN && g.fns[di(t)].body != 0 { g.names.at(x.module, x.name).mean(1, t); } } continue; }
+        if x.body != 0 { if g.in_core(x.module) && g.name(x.name) == "const_eval_select" { x.intr = intr::CHOOSE; } if g.in_core(x.module) && own != NONE && x.module != own { let t = g.names.get(own, x.name).val; if dk(t) == d::FN && g.fns[di(t)].body != 0 { g.names.at(x.module, x.name).mean(1, t); } } continue; }
         if !g.in_core(x.module) && !crate::inside() {
             g.owned.store(true, Relaxed);
             let n = g.name(x.name);

@@ -106,6 +106,8 @@ impl Flat {
                     }
                     let e = self.b.extra.len(); let len = 2 + if i.op == op::CALLG { 2 * na } else { na };
                     self.b.extra.extend(&k.extra[x..x + len]);
+                    // What a constant would call instead: these bodies are not for constants.
+                    self.b.extra[e] &= !CHOICE;
                     if i.op == op::CALLG { for t in &mut self.b.extra[e + 2 + na..] { *t = f.ty(g, *t); } }
                     j.b = e as u32;
                     if let Some((c, t)) = gc { let l = g.tuple_of(t); j.a = GENF | self.b.gcalls.len() as u32; self.b.gcalls.push((c, self.b.gargs.len() as u32, l.len() as u32)); self.b.gargs.extend(l); }
@@ -137,7 +139,7 @@ impl Flat {
         if c < NBF || c & CLOF != 0 || self.stack.len() > DEEP || self.stack.contains(&c) || g.fns[c as usize].of_trait().is_some() || !g.in_lib(g.fns[c as usize].module) { return None; }
         let k = inl.first(c)?;
         // Who looks at it depends on what it depends on.
-        self.lib |= k.lib & crate::pre::DEPENDS;
+        self.lib |= k.lib & (crate::pre::DEPENDS | crate::pre::ASKS);
         if k.insts.len() > LONG || k.labels.len() > 1 || k.loops.len() > 1 || k.ndrops != 0 || k.deadb || k.late || k.stops || k.cabi || k.stop != 0 || !(k.nodes.is_empty() && k.hops.is_empty() && k.open.is_empty()) { return None; }
         if !k.insts.last().is_some_and(|i| matches!(i.op, op::RET | op::RETG)) || k.insts.iter().filter(|i| matches!(i.op, op::RET | op::RETG | op::TRAP)).count() != 1 { return None; }
         // Whether a fn checks for overflow goes with it, and `expand` goes by the body that all of this ends up in, not by the caller here.
@@ -216,7 +218,7 @@ impl Inl {
         if !self.flats { return None; }
         let own = if f & CLOF != 0 { g.clos[(f & !CLOF) as usize].own } else { f };
         if own == NOWN || !g.in_lib(g.fns[own as usize].module) { return None; }
-        let slot = g.done.slot(f, NONE);
+        let slot = g.done[0].slot(f, NONE);
         let p = match slot.load(Acquire) { 0 => { let p = match g.old_flat(f) { Some(p) => p.map_or(2, |p| p as *const Kept as usize), None => self.flatten(f, k) }; slot.store(p, Release); p } p => p };
         if p == 2 { None } else { Some(unsafe { &*(p as *const Kept) }) }
     }
