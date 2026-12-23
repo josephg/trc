@@ -130,7 +130,7 @@ pub const SIZED: u8 = 1; pub const OPEN_TAIL: u8 = 2; pub const LEN_TAIL: u8 = 3
 pub struct Variant { pub name: u32, pub adt: u32, pub disc: i64 /* see `G::disc` */, pub fields: u32, pub nfields: u32, pub tok: u32 /* after the `=`, or 0 */, pub kind: u8, pub state: u8 /* of `disc`: 0 not known, 1 being evaluated, 2 known */, pub dflt: bool /* that of `derive(Default)` */ }
 #[derive(Clone, Copy)]
 pub struct Func { pub name: u32, pub module: u32, pub self_ty: Ty, pub sig: u32, pub body: u32 /* 0 = extern */, pub params: u32, pub nparams: u32, pub ret: Ty, pub import: u32, pub igt: u32, pub gt: u32 /* generics of the impl and of the fn: token of `<`, or 0 */,
-    pub tr: u32 /* fn of a trait: its id + 1; of a trait impl: IMPLF | impl; else 0 */, pub b0: u32, pub nb: u16 /* bounds: the impl's, then its own */, pub nig: u16, pub np: u16 /* parameters: of the impl, in total */, pub has_self: bool, pub sized: bool /* `where Self: Sized` */, pub cabi: bool /* `extern "C"` */, pub vari: bool /* `...` after its parameters */, pub unsaf: bool, pub feat: bool /* safe, but with features: a call needs these, or `unsafe` */, pub asyn: bool, pub inner: bool /* there are items in its body */, pub konst: bool, pub track: bool /* `#[track_caller]` */, pub anon: bool /* the last of its parameters are `impl Trait` */, pub opaques: u32 /* the last opaque type in its result, + 1 */, pub intr: u8 /* in `INTRINSICS`, + 1; else 0 */, pub gives: bool /* of core: one who calls it may get a value that needs drop, see `names_that_drop` */,
+    pub tr: u32 /* fn of a trait: its id + 1; of a trait impl: IMPLF | impl; else 0 */, pub b0: u32, pub nb: u16 /* bounds: the impl's, then its own */, pub nig: u16, pub nib: u16 /* of an inherent impl: how many of the bounds are its own */, pub np: u16 /* parameters: of the impl, in total */, pub has_self: bool, pub sized: bool /* `where Self: Sized` */, pub cabi: bool /* `extern "C"` */, pub vari: bool /* `...` after its parameters */, pub unsaf: bool, pub feat: bool /* safe, but with features: a call needs these, or `unsafe` */, pub asyn: bool, pub inner: bool /* there are items in its body */, pub konst: bool, pub track: bool /* `#[track_caller]` */, pub anon: bool /* the last of its parameters are `impl Trait` */, pub opaques: u32 /* the last opaque type in its result, + 1 */, pub inl: u8 /* `inline::HINT_` or `NEVER` */, pub intr: u8 /* in `INTRINSICS`, + 1; else 0 */, pub gives: bool /* of core: one who calls it may get a value that needs drop, see `names_that_drop` */,
     pub vis: u32 /* of an inherent impl: where it is visible; else 0; `LEAK` */ }
 /// A `#[test]` fn; its attribute is at `at`. `flags`: 1 for `#[ignore]`, 2 for `#[should_panic]`.
 pub struct TestFn { pub f: u32, pub at: u32, pub name: String, pub flags: u32, pub why: Vec<u8>, pub expected: Vec<u8>, pub place: String }
@@ -197,7 +197,7 @@ pub const INTRINSICS: &[&str] = &["size_of", "align_of", "needs_drop", "same_siz
 pub mod intr { pub const SIZE: u8 = 1; pub const ALIGN: u8 = 2; pub const NEEDS_DROP: u8 = 3; pub const SAME: u8 = 4; pub const UNINIT: u8 = 5; pub const DROP: u8 = 6; pub const SIZE_VAL: u8 = 7; pub const ALIGN_VAL: u8 = 8; pub const SLICE: u8 = 9; pub const SLICE_MUT: u8 = 10;
     pub const TRANSMUTE: u8 = 11; pub const ADD: u8 = 12; pub const SUB: u8 = 13; pub const MUL: u8 = 14; pub const ROL: u8 = 15; pub const ROR: u8 = 16; pub const CTPOP: u8 = 17;
     pub const ALOAD: u8 = 29; pub const ASTORE: u8 = 30; pub const AXCHG: u8 = 31; pub const AADD: u8 = 32; pub const AAND: u8 = 33; pub const AMAX: u8 = 36; pub const AUMAX: u8 = 38; pub const AUMIN: u8 = 39; pub const ACAS: u8 = 40; pub const ACASW: u8 = 41; pub const FENCE: u8 = 42; pub const CFENCE: u8 = 43;
-    pub const WADD: u8 = 44; pub const WMUL: u8 = 46; pub const UADD: u8 = 47; pub const UMUL: u8 = 49; pub const OFFSET: u8 = 50; pub const ELEM: u8 = 51; pub const READ: u8 = 52; pub const TYPE_NAME: u8 = 53; pub const DISCR: u8 = 54; pub const OFLOW: u8 = 55; pub const UB: u8 = 56; /* `Location::caller`; `panic::locate`, which the linker makes; `panic::stop`: the end */ pub const CALLER: u8 = 245; pub const LOCATE: u8 = 246; pub const STOP: u8 = 247; pub const PANICF: u8 = 253; /** `unwind_::attempt`, which the linker makes. The number of `NAME`, which no fn has. */ pub const TRY: u8 = 236; pub const BEGIN: u8 = 235; pub const ENDS: u8 = 234;
+    pub const WADD: u8 = 44; pub const WMUL: u8 = 46; pub const UADD: u8 = 47; pub const UMUL: u8 = 49; pub const OFFSET: u8 = 50; pub const ELEM: u8 = 51; pub const READ: u8 = 52; pub const TYPE_NAME: u8 = 53; pub const DISCR: u8 = 54; pub const OFLOW: u8 = 55; pub const UB: u8 = 56; /* `Location::caller`; `panic::locate`, which the linker makes; `panic::stop`: the end */ pub const CALLER: u8 = 245; pub const LOCATE: u8 = 246; pub const STOP: u8 = 247; /* `intrinsics::abort` */ pub const HALT: u8 = 232; pub const PANICF: u8 = 253; /** `unwind_::attempt`, which the linker makes. The number of `NAME`, which no fn has. */ pub const TRY: u8 = 236; pub const BEGIN: u8 = 235; pub const ENDS: u8 = 234;
     /// Only for lib/intrins.rs: is a constant being computed (by `SIZEOF`); the number of a variant.
     pub const CONSTS: u8 = 239; pub const NUMBER: u8 = 238; /* what the lanes of a vector are */ pub const LANES: u8 = 233; /* `write_box_via_move`: `import` is the fn with its body */ pub const TWIN: u8 = 237;
     // `NonNull` and `Unique` of the real core, structs of one word: the word passes on, is read behind a reference, moves by so many elements, is compared.
@@ -285,6 +285,8 @@ pub struct NameSlot { pub key: u64, pub ty: Def, pub tvis: u32, pub val: Def, pu
 
 pub struct G {
     pub opt: crate::opt::Opt,
+    /// Bodies of up to so many tokens are read first and only get code if a call of them is left; 0: none.
+    pub short: u32, pub done: crate::inline::Done,
     pub target: &'static crate::target::Target,
     /// What the target has, or the options say.
     pub features: Vec<String>,
@@ -470,7 +472,7 @@ pub struct G {
     pub direct: Phase<u32>,
     /// `Opts::loud`, and the objects with the paths of files for it.
     /// May a panic be caught? Then `ask_unwind` notes the instances of what the linker needs for that: `La::UNWSTART` and those behind it.
-    pub unwind: bool, /** Could it be, on this target? */ pub unwinds: bool, pub uws: [AtomicU32; 5],
+    pub unwind: bool, /** Could it be, on this target? */ pub unwinds: bool, /** `Opts::aborts`. */ pub aborts: bool, pub uws: [AtomicU32; 5],
     pub loud: bool, /** Is the library made with the optimisations of `-O`? */ pub libopt: bool, /** `-C debug-assertions`, for `ub_checks()`. */ pub ub: bool, /** The routines of the runtime are made, which may have no objects. */ pub rt: bool, /** The instance of `routines::REPORT`, if any code may need it. */ pub report: AtomicU32, pub paths: Mutex<HashMap<u64, u32>>, /** See `places::record`. */ pub recs: Mutex<HashMap<(u32, u32, u32), u32>>,
     /// All crates, the one being compiled last.
     pub crates: Phase<Vec<crate::image::Crate>>,
@@ -537,6 +539,7 @@ impl<const P: usize> Ids<P> {
         for e in l { let mut i = (e >> 32) as usize; while v[1 + (i & m)] != 0 { i += 1; } v[1 + (i & m)] = e; }
         v
     }
+    pub fn below(&self, i: usize) -> impl Iterator<Item = *const u64> + '_ { self.old.iter().map(move |t| t[i] as *const u64) }
     pub fn stand_on(&self, l: impl Iterator<Item = [*const u64; P]>) { *self.old.get_mut() = l.map(|t| t.map(|t| t as *const AtomicU64)).collect(); }
     #[inline(never)]
     fn add(&self, h: u64, eq: impl Fn(u32) -> bool, new: impl FnOnce() -> u32) -> u32 {
@@ -763,7 +766,7 @@ impl G {
     /// Is this (global, pointer-free) type a tuple of, or a generic type applied to exactly the parameters `0..n`, as `Self` is in most impls?
     /// Substituting its arguments then changes nothing.
     #[inline]
-    pub fn canon(&self, t: Ty) -> bool { self.gp(t) & 2 != 0 }
+    pub fn canon(&self, t: Ty) -> bool { debug_assert!(t & !BASE == 0); self.gp(t) & 2 != 0 }
     pub fn intern_tuple(&self, l: &[Ty]) -> Ty { self.intern_list(NONE, l) }
     pub fn intern_app(&self, adt: u32, l: &[Ty]) -> Ty { self.intern_list(adt, l) }
     /// Tuple (`adt == NONE`) or applied generic type.
@@ -2193,7 +2196,7 @@ impl G {
                 let t = di(gb.target) as u32;
                 let (r, v) = own(if is_mod { t } else { TYOWN | t });
                 if r != 0 && if is_mod { self.is_visible(v, m) } else { dk(r) == d::VARIANT } { if found != 0 && found != r { return true; } found = r; }
-                else if is_mod && !seen.contains(&t) { seen.push(t); }
+                else if is_mod && self.modules[t as usize].globs != 0 && !seen.contains(&t) { seen.push(t); }
             }
         }
         false
@@ -2237,6 +2240,8 @@ impl G {
                 }
                 else if tm != NONE {
                     if STRICT { open |= r != 0 && dk(r) == d::IMPORT || self.modules[tm as usize].open != 0; }
+                    // Nothing arrives through a module without globs but its own names.
+                    if self.modules[tm as usize].globs == 0 { continue; }
                     if !VIS { if !seen.contains(&tm) { seen.push(tm); } }
                     else if !seen.iter().zip(area.iter()).any(|(s, a)| *s == tm && self.is_visible(*a, gv)) { seen.push(tm); area.push(gv); }
                 }
@@ -2276,6 +2281,9 @@ impl G {
     /// Is module `m` one of our core?
     #[inline]
     pub fn in_core(&self, m: u32) -> bool { m.wrapping_sub(self.core.0) < self.core.1 }
+    /// Or of the real alloc or std, or of a crate that they use? Then its code is that of the library, however the program is made.
+    #[inline]
+    pub fn in_lib(&self, m: u32) -> bool { m < self.old.modules || self.in_core(m) }
     /// May a program not name `sym` of module `m`, or that module itself (`NONE`)? Without its feature `core::intrinsics` has only what was stable before it.
     #[cold]
     pub fn gated(&self, m: u32, sym: u32) -> bool { m == *self.intrm && (sym == NONE || !matches!(self.name(sym), "transmute" | "copy" | "copy_nonoverlapping" | "write_bytes")) && self.syms.find("core_intrinsics").is_none() }
@@ -2321,22 +2329,27 @@ impl G {
             let (fields, n, name) = if dk(x) == d::VARIANT { let v = &self.variants[di(x)]; (v.fields, v.nfields, v.name) } else { (a.fields, a.nfields, a.name) };
             let ps: Vec<Ty> = self.fields.slice(fields as usize, n as usize).iter().map(|f| f.ty).collect();
             let ret = if a.np == 0 { a.ty } else { self.intern_app(ai, &(0..a.np).map(|i| t::PARAM0 + i).collect::<Vec<_>>()) };
-            self.fns.push(Func { name, module: a.module, self_ty: ret, sig: a.tok, body: a.tok, params: self.tylist.extend(&ps), nparams: n, ret, import: 2, igt: x, gt: 0, tr: 0, b0: a.b0, nb: a.nb as u16, nig: 0, np: a.np as u16, has_self: false, sized: false, cabi: false, vari: false, asyn: false, unsaf: false, feat: false, inner: false, konst: true, track: false, anon: false, opaques: 0, gives: false, intr: 0, vis: 0 })
+            self.fns.push(Func { name, module: a.module, self_ty: ret, sig: a.tok, body: a.tok, params: self.tylist.extend(&ps), nparams: n, ret, import: 2, igt: x, gt: 0, tr: 0, b0: a.b0, nb: a.nb as u16, nig: 0, nib: 0, np: a.np as u16, has_self: false, sized: false, cabi: false, vari: false, asyn: false, unsaf: false, feat: false, inner: false, konst: true, track: false, anon: false, opaques: 0, gives: false, intr: 0, inl: 0, vis: 0 })
         })
     }
     /// The code of fn `f`, which has no parameters: `Reloc::target`. Those of other crates and derived ones are compiled when something refers to them, like instances.
     #[inline]
-    pub fn plain_fn(&self, f: u32) -> u32 { if f < *self.direct || f >= *self.dfn0 { self.dep_fn(f) } else { f } }
+    pub fn plain_fn(&self, f: u32) -> u32 { if f < *self.direct || f >= *self.dfn0 || self.is_short(f) { self.dep_fn(f) } else { f } }
+    /// See `short`.
+    pub fn is_short(&self, f: u32) -> bool { let x = &self.fns[f as usize]; self.short != 0 && x.body != 0 && x.np == 0 && x.opaques == 0 && !x.cabi && f >= self.base.fns && f < *self.dfn0 && f != *self.main && x.inl & (crate::inline::NEVER | crate::inline::OUT) == 0 && self.tok(x.body) >> 6 <= if x.inl != 0 { 8 * crate::inline::HINTED as u32 } else { self.short } && !(self.pw == 4 && self.modules[x.module as usize].parent == *self.files.rt) }
+    /// Is the body of such a fn only in place of what the linker puts there?
+    pub fn of_linker(&self, intr: u8) -> bool { matches!(intr, intr::LOCATE | intr::TRY | intr::BEGIN | intr::ENDS) }
     #[cold]
     fn dep_fn(&self, f: u32) -> u32 {
         let x = &self.fns[f as usize];
+        // A new one has to go into `of_linker` too.
         if x.intr == intr::LOCATE { return crate::cg::RPANIC | 1; }
         if x.intr == intr::TRY && self.unwinds { if self.unwind { self.ask_unwind(); } return crate::cg::RPANIC | 2; }
         if x.intr == intr::BEGIN && self.unwinds { return crate::cg::RPANIC | 3; }
         if x.intr == intr::ENDS && self.unwinds { self.ask_unwind(); return crate::cg::RPANIC | 4; }
         let f = if x.body == 0 && x.import & attr::OWN != 0 { x.import & !attr::OWN } else { f };
         let f = if self.galloc.load(Relaxed) != 0 { self.to_galloc(f) } else { f };
-        if f >= self.base.fns && f < *self.dfn0 || self.fns[f as usize].body == 0 { f } else { RINST | self.instance(f, t::UNIT, 0) }
+        if f >= self.base.fns && f < *self.dfn0 && !self.is_short(f) || self.fns[f as usize].body == 0 { f } else { RINST | self.instance(f, t::UNIT, 0) }
     }
     /// There is something to do on the way of a panic.
     #[cold]

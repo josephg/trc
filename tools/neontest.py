@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """neontest.py [-x] OUTDIR [N] [REGEX]: programs that call each stable fn of core::arch::aarch64, with -x of x86_64 up to AVX2, with some operands and print a hash of what it gives, N fns (300) in each.
 
-They need neither std nor our core: rustc compiles them as they are, derust with `--cfg derust_real --extern core=..`, a real core with core_arch (tools/realcore.py).
+rustc compiles them as they are (RUSTC_BOOTSTRAP=1), derust with `--std real`.
 """
 import re, sys, os, subprocess, zlib
 X86 = sys.argv[1] == '-x' and sys.argv.pop(1)
@@ -45,17 +45,9 @@ for f in XF if X86 else ('arm_shared/neon/generated.rs', 'arm_shared/neon/mod.rs
             if re.match('vcvt.*32', name) and '64' not in name: hi = min(hi, 32)
             cs = [c + [v] for c in cs for v in sorted({lo, hi, (lo + hi) // 2} | ({hi // 3, 14, 5, 6, 200} & set(range(hi)) if X86 else set()))]
         calls[name] = (ps, ret, cs[:9], fs)
-HEAD = '''#![no_std]
-#![cfg_attr(not(derust_real), no_main)]
-#![allow(warnings)]
+HEAD = '''#![allow(warnings)]
 #![feature(stdarch_neon_dotprod, stdarch_neon_i8mm, stdarch_neon_sha3, stdarch_neon_fcma, stdarch_neon_ftts)]
 use core::arch::aarch64::*;
-#[cfg(not(derust_real))]
-#[panic_handler]
-fn ph(_: &core::panic::PanicInfo) -> ! { unsafe { abort() } }
-#[cfg(derust_real)]
-#[export_name = "panic_impl"]
-fn ph(_: &core::panic::PanicInfo) -> ! { unsafe { abort() } }
 #[link(name = "System")]
 extern "C" { fn abort() -> !; fn printf(f: *const u8, ...) -> i32; fn fflush(f: *mut u8) -> i32; }
 type p128 = u128; type p64 = u64; type p16 = u16; type p8 = u8;
@@ -77,11 +69,7 @@ fn val<T>(how: usize) -> T { let mut x = core::mem::MaybeUninit::<T>::uninit(); 
 struct Buf([u8; 128]);
 struct H(u64);
 impl H { fn add<T>(&mut self, x: T) { let p = &x as *const T as *const u8; for i in 0..size_of::<T>() { self.0 = (self.0 ^ unsafe { *p.add(i) } as u64).wrapping_mul(0x100000001b3); } } }
-#[cfg(derust_real)]
 fn main() { run(); }
-#[cfg(not(derust_real))]
-#[no_mangle]
-pub extern "C" fn main() -> i32 { run() }
 '''
 if X86: HEAD = HEAD.replace('aarch64', 'x86_64').replace('name = "System"', 'name = "c"'); HEAD = re.sub(r'#!\[feature.*\n', '', HEAD)
 os.makedirs(out)

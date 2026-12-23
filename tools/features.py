@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""tools/features.py [RUST..] : writes core/src/langfeatures.txt, the names that `#![feature(..)]` may have, from checkouts of rustc or rust-src (default: ~/3rdparty/rust and the installed rust-src).
+"""tools/features.py [RUST..] : writes core/src/features.txt, the names that `#![feature(..)]` may have, from checkouts of rustc or rust-src (default: ~/3rdparty/rust and the installed rust-src).
 Several, since the compiler and the library may be of different versions. `-NAME`: was removed. Run it with a new version of rustc."""
 import os, re, subprocess, sys
 root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -14,5 +14,5 @@ for r in rust:
         for f in l:
             if f.endswith('.rs'): ok |= set(re.findall(r'\bfeature\s*=\s*"(\w+)"\s*[,)]', open(f'{d}/{f}', encoding='utf-8').read()))
 gone -= ok
-open(f'{root}/core/src/langfeatures.txt', 'w').write('\n'.join(sorted(ok) + ['-' + x for x in sorted(gone)]) + '\n')
+open(f'{root}/core/src/features.txt', 'w').write('\n'.join(sorted(ok) + ['-' + x for x in sorted(gone)]) + '\n')
 print(len(ok), 'and removed', len(gone))

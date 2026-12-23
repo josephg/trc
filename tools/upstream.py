@@ -335,10 +335,7 @@ def case(path, name, rev):
     t.need = set(); args = flags(t); gates(t, *UN)
     if t.d['aux-bin'] or t.d['aux-codegen-backend']: t.need.add('other crates (aux-build)')
     if t.d['proc-macro']: t.need.add('proc macros')
-    # rustc unwinds unless told otherwise; ours has to be told, until that is its default too.
-    if 'needs-unwind' in t.d:
-        if not unwinds(): t.need.add('unwinding (catch_unwind, drops after a panic)')
-        elif not any(x.startswith('-Cpanic') for x in args): args.append('-Cpanic=unwind')
+    if 'needs-unwind' in t.d and not unwinds(): t.need.add('unwinding (catch_unwind, drops after a panic)')
     if t.mode == 'any':
         kind, msg, line, *_ = compile_(t, path, args)
         return t.name, {'ok': 'pass', 'error': 'pass', 'crash': 'wrong-crash', 'hang': 'wrong-hang'}[kind], msg, line, [], t.mode, t.edition

@@ -1094,7 +1094,7 @@ impl<'g> X<'g> {
             if found.is_null() && c.get().0 == key { return self.real(c.get().1, q); }
             while h != 0 { let x = macs.scopes[h as usize - 1]; if x.0 == sym { let m = g.mac_of(x.1 as usize); twice(found, m); found = m; if m.depth <= depth { break; } } h = x.2; }
             if found.is_null() && !self.uses.is_empty() { found = global(self.by_use(sym)); }
-            if found.is_null() { found = global(g.lexical(self.module, MACSYM | sym, 0)); if found.is_null() && *macs.uses { found = global(g.names.get(g.crate_of(self.module), EXT | MACSYM | sym).ty); } if found.is_null() { let p = g.prel_in(self.module); if p != 0 && p != NONE { found = global(g.lookup(p, MACSYM | sym, 0)); } } if found.is_null() { found = core(); } if !found.is_null() && g.feat(BARE) && !self.in_bare(q) { found = std::ptr::null(); } }
+            if found.is_null() { found = global(g.lexical(self.module, MACSYM | sym, 0)); if found.is_null() && (*macs.uses || self.module < *g.root) { found = global(g.names.get(g.crate_of(self.module), EXT | MACSYM | sym).ty); } if found.is_null() { let p = g.prel_in(self.module); if p != 0 && p != NONE { found = global(g.lookup(p, MACSYM | sym, 0)); } } if found.is_null() { found = core(); } if !found.is_null() && g.feat(BARE) && !self.in_bare(q) { found = std::ptr::null(); } }
             // While items are collected, more may become known; and whether one made by a macro may be meant depends on where.
             if self.scope.is_none() && !found.is_null() && unsafe { &*found }.depth == 0 { c.set((key, found)); }
             found
@@ -1820,7 +1820,7 @@ impl G {
         &self.crate_at(q).edition
     }
     /// The token that a macro copied to `q`: in its own text or in its arguments.
-    fn written(&self, mut q: u32) -> u32 {
+    pub fn written(&self, mut q: u32) -> u32 {
         while q >= X0 { let w = self.sidew(q); q = if w & CTX == 0 { w } else { match self.sidew((w & !CTX) + 1) & !INNER { 0 => self.tok(w & !CTX), o => o } }; }
         q
     }
@@ -2069,17 +2069,9 @@ pub fn at_mac(g: &G, p: u32) -> bool {
     while matches!(g.tok(q) & 63, k::IDENT | k::KW) && g.tok(q + 1) == k::PATH { q += 2; }
     q != p && g.tok(q) & 63 == k::MACID
 }
-/// In what `collect::attrs` returns: `#[macro_use]`, `#[macro_export]`.
-pub const USED: u32 = 1 << 6;
-pub const EXPORTED: u32 = 1 << 7;
+pub use crate::attr::{BUILTIN, EXPORTED, LOCAL_INNER, SEMI, USED};
 /// In the word next to `Macro::open`: `Macro::inner`.
 const INNER: u32 = 1 << 30;
-/// The same as `USED`: with `local_inner_macros`.
-pub const LOCAL_INNER: u32 = 1 << 26;
-/// The same: `#[rustc_builtin_macro]`.
-pub const BUILTIN: u32 = 1 << 24;
-/// The same: a `macro` with the hygiene of a `macro_rules!`.
-pub const SEMI: u32 = 1 << 25;
 
 /// Resolves imports of macros; is there progress? Those of the prelude, as in `use format_args as f`, stand behind all others.
 pub fn macro_imports(g: &G) -> bool { imports_of(g, false) || imports_of(g, true) }

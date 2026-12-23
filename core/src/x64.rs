@@ -593,7 +593,7 @@ impl Emit for Cg<X64> {
                         let m = self.reg(b, y, B);
                         // Negative amounts are huge when viewed unsigned at the register width of canonical small values.
                         // Without the check the shift itself takes the amount modulo 32 or 64.
-                        let m = if !nochk { self.alu(7, KPTR, false, m, Src::I(bits as i32)); self.trap_if(HS); m } else if small { self.mov(B, m); self.alu(4, KPTR, false, B, Src::I(bits as i32 - 1)); B } else { m };
+                        let m = if b.below(y, bits) { m } else if !nochk { self.alu(7, KPTR, false, m, Src::I(bits as i32)); self.trap_if(HS); m } else if small { self.mov(B, m); self.alu(4, KPTR, false, B, Src::I(bits as i32 - 1)); B } else { m };
                         self.mov(A, n); self.by_cl(o, k, m);
                         if small && o == 4 { self.ext(A, A, k); }
                         let d = self.dst(b, i); self.mov(d, A);

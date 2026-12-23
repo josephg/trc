@@ -22,8 +22,7 @@ impl Fx<'_> {
         let t = g.target;
         let slot = crate::asm::slot(t);
         if !naked { self.risky("use of inline assembly", tk); }
-        // Images do not say which fns are naked; these have been looked at.
-        else if self.cur == u32::MAX || self.cur >= g.base.fns && !g.nakeds.lock().unwrap().contains(&g.fns[self.cur as usize].body) { fail(tk, "the `naked_asm!` macro can only be used in functions marked with `#[unsafe(naked)]`"); }
+        else if self.cur == u32::MAX || g.own(tk) && !g.nakeds.lock().unwrap().contains(&g.fns[self.cur as usize].body) { fail(tk, "the `naked_asm!` macro can only be used in functions marked with `#[unsafe(naked)]`"); }
         if self.cmode || self.kctx { self.err("inline assembly is not allowed in constant functions"); }
         if !matches!(t.arch, Arch::Arm64 | Arch::X64) { self.err("unsupported: `asm!` for this target"); }
         self.p += 1;

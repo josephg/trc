@@ -2,7 +2,7 @@
 use crate::{glob::*, lex::*, target::Arch};
 
 /// A letter for the processor, the name, `-` or the feature of the language that it needs, and those that come with it.
-static TABLE: &str = include_str!("features.txt");
+static TABLE: &str = include_str!("target_features.txt");
 /// Some processors with what they have.
 const CPUS: &[(&str, &str)] = &[("x x86-64", ""), ("x x86-64-v2", "cmpxchg16b popcnt sse4.2 lahfsahf"), ("x x86-64-v3", "cmpxchg16b popcnt lahfsahf avx2 bmi1 bmi2 f16c fma lzcnt movbe xsave"),
     ("x x86-64-v4", "cmpxchg16b popcnt lahfsahf avx2 bmi1 bmi2 f16c fma lzcnt movbe xsave avx512bw avx512cd avx512dq avx512vl"), ("a generic", ""), ("x generic", ""), ("w generic", ""), ("w mvp", ""),
