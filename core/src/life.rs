@@ -342,10 +342,10 @@ fn undeclared(g: &G, q: u32) -> ! { fail(q, format!("use of undeclared lifetime 
 /// The names of what has lifetimes.
 fn long(g: &G) -> Vec<u64> {
     let mut long = vec![0u64; g.syms.count() as usize / 64 + 1];
-    let mut note = |lt: u32| if lt != 0 { let n = g.tok(lt - 1) >> 6; long[n as usize / 64] |= 1 << (n % 64); };
-    for a in g.adts.slice(0, g.adts.len()) { note(a.lt); }
-    for a in g.aliases.slice(0, g.aliases.len()) { note(a.lt); }
-    for a in g.traits.slice(0, g.traits.len()) { note(a.lt); }
+    let mut note = |n: u32| long[n as usize / 64] |= 1 << (n % 64);
+    for a in g.adts.slice(0, g.adts.len()) { if a.lt != 0 { note(a.name); } }
+    for a in g.aliases.slice(0, g.aliases.len()) { if a.lt != 0 { note(g.tok(a.lt - 1) >> 6); } }
+    for a in g.traits.slice(0, g.traits.len()) { if a.lt != 0 { note(a.name); } }
     // Other names for them.
     for i in g.imports.slice(0, g.imports.len()) { if i.name != i.sym && long[i.sym as usize / 64] >> (i.sym % 64) & 1 != 0 { long[i.name as usize / 64] |= 1 << (i.name % 64); } }
     long
