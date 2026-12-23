@@ -482,9 +482,10 @@ impl G {
 
 /// The fn that says `#[define_opaque(..)]` of the alias called `name`.
 pub fn definer(g: &G, name: u32) -> Option<u32> {
-    let q = *g.definers.lock().unwrap().iter().find(|q| g.tok(**q) >> 6 == name)?;
-    let sig = fn_behind(g, q)?;
-    (g.base.fns as usize..g.fns.len()).find(|f| g.fns[*f].sig == sig).map(|f| f as u32)
+    // What waited for a macro was read twice, at two places.
+    let l: Vec<u32> = g.definers.lock().unwrap().iter().filter(|q| g.tok(**q) >> 6 == name).filter_map(|q| fn_behind(g, *q)).collect();
+    if l.is_empty() { return None; }
+    (g.base.fns as usize..g.fns.len()).find(|f| l.contains(&g.fns[*f].sig)).map(|f| f as u32)
 }
 /// The fns that define the opaque types of aliases.
 pub fn definers(g: &G) -> Vec<u32> {

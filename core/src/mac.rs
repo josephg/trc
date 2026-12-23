@@ -2047,7 +2047,7 @@ pub fn macro_imports(g: &G) -> bool {
             x
         } else {
             let cur = crate::imports::path(g, im.module, im.up, false);
-            if dk(cur) == d::MOD { let mut x; (x, v) = g.mac_at(di(cur) as u32, sym, im.module, tk); if x == 0 && g.core.0 != 0 && di(cur) as u32 == g.core.0 { x = g.names.get(CORE, MACSYM | sym).ty; } x } else { 0 }
+            if dk(cur) == d::MOD { let mut x; (x, v) = g.mac_at(di(cur) as u32, sym, im.module, tk); if x == 0 && g.core.0 != 0 && di(cur) as u32 == g.core.0 && g.core.0 != *g.root { x = g.names.get(CORE, MACSYM | sym).ty; } x } else { 0 }
         };
         if x == 0 { continue; }
         let old = g.names.get(im.module, MACSYM | im.name).ty;
