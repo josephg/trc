@@ -1209,12 +1209,13 @@ pub fn collect(g: &G, mut chunks: Vec<Chunk>, threads: usize) {
     for c in &chunks {
         let mut m = Mods { base: g.modules.len() as u32, up: vec![cur] };
         while cur != root { cur = g.modules[cur as usize].parent; m.up.push(cur); }
-        for x in &c.mods { g.modules.push(Module { parent: m.get(g, x.parent, 0), ..*x }); }
+        for x in &c.mods { let parent = m.get(g, x.parent, 0); assert!(parent < g.modules.len() as u32, "module inside itself"); g.modules.push(Module { parent, ..*x }); }
         g.note_dirs(c, m.up[0], |x| m.get(g, x, 0));
         // What the target adds.
         if c.mods.first().is_some_and(|m| m.name == s::UNDERSCORE) { *g.files.rt.get_mut() = m.base; }
         cur = m.get(g, c.end, 0);
         mods.push(m);
+        if let Some(k) = &c.kid { assert!(g.modules[cur as usize].name == k.name, "file for another module"); }
     }
     if g.syms.macs.load(Relaxed) { *g.mac.decls.get_mut() = (0..g.base.macs as usize).any(|i| (HYGIENIC..GLOBAL).contains(&g.mac.defs[i].at)); }
     macro_uses(g, &chunks);
@@ -1362,7 +1363,8 @@ fn in_bodies(g: &G, chunks: &mut [Chunk]) {
         let mut new = walk1(g, p, a.0, a.1, l);
         for c in chunks.iter_mut().filter(|c| c.from.0 == p) {
             let n = &mut new[c.from.1 as usize];
-            (c.mods, c.marks, c.pieces) = (std::mem::take(&mut n.mods), std::mem::take(&mut n.marks), std::mem::take(&mut n.pieces));
+            // There may be more modules now, so what counts them is new too.
+            (c.mods, c.end, c.paths, c.marks, c.pieces) = (std::mem::take(&mut n.mods), n.end, std::mem::take(&mut n.paths), std::mem::take(&mut n.marks), std::mem::take(&mut n.pieces));
             if c.unnamed { c.unname(); }
         }
     }
