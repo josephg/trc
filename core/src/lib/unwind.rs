@@ -171,7 +171,8 @@ pub mod unwind_ {
                 let said = String::from_utf8_unchecked(mem::take(&mut *&raw mut SAID));
                 let at = Location::of(str::from_utf8_unchecked(slice::from_raw_parts(f.file, f.n)), f.line, f.col);
                 if f.fixed == 0 { panic_with(&mut Own(Some(said)), at, true, false) }
-                panic_with(&mut if f.text.is_null() { &*String::leak(said) } else { str::from_utf8_unchecked(slice::from_raw_parts(f.text, f.len)) }, at, true, false)
+                let catch = f.fixed & 2 == 0;
+                panic_with(&mut if f.text.is_null() { &*String::leak(said) } else { str::from_utf8_unchecked(slice::from_raw_parts(f.text, f.len)) }, at, catch, false)
             }
         }
         /// Nobody but the start of the program has caught it.

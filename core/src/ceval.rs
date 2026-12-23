@@ -836,6 +836,8 @@ impl Vm<'_> {
                 op::NEG if kd(ty) & FL != 0 => tmp[pc] = Cv { v: num!(i.a).v ^ 1 << ((8 << (kd(ty) & 3)) - 1), obj: 0, un: 0 },
                 op::FCONST => tmp[pc] = val!(if kd(ty) == KF32 { i.b } else { i.a }),
                 op::UN => tmp[pc] = Cv { v: fold_un(i.b, num!(i.a).v, kd(ty)), obj: 0, un: 0 },
+                // Is an address aligned? The access itself will tell.
+                op::ROR if val!(i.a).obj != 0 => tmp[pc] = Cv { v: 0, obj: 0, un: 0 },
                 op::ROR => tmp[pc] = Cv { v: fold_ror(num!(i.a).v, num!(i.b).v, kd(ty)), obj: 0, un: 0 },
                 op::BITS => { let k = kd(ty); let Cv { v, un, .. } = val!(i.a); if un != 0 { tmp[pc] = Cv { v, obj: 0, un: un & (u8::MAX >> (8 - (1 << (k & 3)))) }; pc += 1; continue; } tmp[pc] = Cv { v: if k & FL != 0 { v & (u64::MAX >> (64 - (8 << (k & 3)))) as i64 } else { wrap(v, k) }, obj: 0, un: 0 } }
                 op::UMULH => tmp[pc] = Cv { v: native(UMULH, &[num!(i.a).v as u64 as u128, num!(i.b).v as u64 as u128]).unwrap() as i64, obj: 0, un: 0 },
@@ -870,6 +872,7 @@ impl Vm<'_> {
                 }
                 op::CHKIDX => if num!(i.a).v as u64 >= num!(i.b).v as u64 { self.bad("index out of bounds in constant"); },
                 op::CHKLE => if num!(i.a).v as u64 > num!(i.b).v as u64 { if self.prom && self.depth == 0 { self.over = true; } else { self.bad("slice out of bounds, or overflow, in constant"); } },
+                op::CHKNE if b.cval(i.b) == Some(0) && val!(i.a).obj != 0 => {}
                 op::CHKEQ | op::CHKNE => if (num!(i.a).v == num!(i.b).v) != (i.op == op::CHKEQ) { self.bad("evaluation panicked"); },
                 op::LABEL | op::NOP | op::INITP | op::MOVEP | op::VARP => {}
                 op::DSET => { let l = if i.b == 0 { std::slice::from_ref(&i.a) } else { &b.extra[i.a as usize..(i.a + i.b) as usize] }; for &l in l { loc[l as usize].v = i.x as i64; } }

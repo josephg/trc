@@ -23,6 +23,8 @@ pub mod wide;
 use wide::is_wide;
 #[path = "intrin.rs"]
 pub mod intrin;
+#[path = "ubchk.rs"]
+mod ubchk;
 #[path = "pat.rs"]
 mod pat;
 #[path = "cgen.rs"]
@@ -181,6 +183,8 @@ pub struct Fx<'g> {
     uns: bool, // in an unsafe block or fn
     ltat: u32, // the `<` of the last list of arguments in a body, if it begins with a lifetime
     uasg: u32, // the `=` that makes a field of a union a place to write to
+    /// See `ubchk.rs`.
+    pub raws: Vec<(Ref, Ty, u32)>,
     rawp: u32, // here begins the operand of a `&raw`, which may be `*p` or a static
     /// Parallel signature pass: give up (set `deferred`) instead of evaluating constants or resolving aliases.
     pub nolazy: bool,
@@ -361,7 +365,7 @@ impl<'g> Fx<'g> {
             cur: u32::MAX, asked: Default::default(), fatv: vec![], rems: (vec![], false), wide: false, cread: false, thunk: false, relaxes: false, openp: 0, mrlx: None, pk: false, jl: vec![(0, 0)], astuple: false, unal: vec![], argof: 0, argat: 0, kpath: (0, 0), reps: vec![], anys: vec![], cargs: false,
             impls: 0, hid: vec![], hidt: vec![], hiding: false, bare: false, opqs: false, chain: (0, 0), held: vec![], unheld: Default::default(), apb: vec![],
             iconsts: vec![], early: vec![], roots: vec![], cpin: vec![], cmut: false, marks: vec![], cold: NONE, pn: vec![], pfi: 0,
-            chk: vec![], eqp: NONE, uns: false, rawp: NONE, uasg: 0, ltat: 0, lits: vec![], neg: NONE, own: NONE, owna: 0,
+            chk: vec![], eqp: NONE, uns: false, raws: vec![], rawp: NONE, uasg: 0, ltat: 0, lits: vec![], neg: NONE, own: NONE, owna: 0,
             inbody: false, holes: false, trown: NONE, kb: (0, 0), pl: 0, wh: 0, supq: 0, scand: 0, spec: false,
             coh: false, missed: 0, projd: 0, derefs: (0, 0), goals: vec![], proofs: vec![], waits: 0,
             bhd: 0, within: None, seenp: vec![], said: false, saids: vec![], binds: vec![], implied: vec![], sized: false, rlx: 0, szd: 0, lf: 0, gener: false, used: false, halfo: false, half_or: 0, stop: 0, ufld: (0, vec![]), whole: false, unsure: false, prom: false, over: false, coro: NO_CORO, aout: NONE, is_coro: false, lend_ok: false, pt: 0, mutp: 0,
@@ -492,7 +496,7 @@ impl<'g> Fx<'g> {
         self.d.el.0 = NOREF; if self.dr || used { self.reset_drops(); }
         self.b.clear(); self.jl.truncate(1); self.lt.clear(); self.kept.clear(); self.cut = (0, NOREF); self.ltl.clear(); self.vars.clear(); self.loopstack.clear(); self.cx.clear(); self.args.clear(); self.negs.clear(); self.lits.clear(); self.narrow.clear(); self.whalf.0 = NOREF; if !self.wides.is_empty() { self.first_wide(); } self.uns = false;
         self.pop_scope(0); if self.macs { self.reset_mac(); } self.psc.clear(); self.half = false; self.ltat = 0; self.targs.clear(); self.pty = NONE; self.rdst = ND; self.gret = NOREF; self.opent.set(0); self.inbody = false; self.holes = false; self.gener = false; self.halfo = false; if self.used { self.untrait(); } self.plain = false;
-        self.reps.clear(); self.anys.clear(); self.block_start = 0; self.last_call = 0; self.last_side = 0; self.dead = false; self.div = false; self.nostruct = false; self.inner = false; self.need_safe = false; self.hints.clear(); self.mwant = NONE; self.hinted = 0; self.guess = false; self.alt_lo = usize::MAX; self.choosing = false; self.cmode = false; self.kctx = false; self.tagc = NOTAG; self.bind_base = 0;
+        self.raws.clear(); self.reps.clear(); self.anys.clear(); self.block_start = 0; self.last_call = 0; self.last_side = 0; self.dead = false; self.div = false; self.nostruct = false; self.inner = false; self.need_safe = false; self.hints.clear(); self.mwant = NONE; self.hinted = 0; self.guess = false; self.alt_lo = usize::MAX; self.choosing = false; self.cmode = false; self.kctx = false; self.tagc = NOTAG; self.bind_base = 0;
     }
 
     // ------------------------------------------------------------ tokens
@@ -2514,7 +2518,7 @@ impl<'g> Fx<'g> {
                 }
             }
             M(..) if self.opent.get() == 0 => return e,
-            v @ (L(p, off) | M(p, off)) => { if MOVE && e.ty() >= t::NPRIM && mods(e.ty()) == 0 && !self.dead && matches!(v, L(..)) { self.unowned(p, off, e.ty()); } match self.cls(e.ty()) { Cls::Unit => Unit, Cls::Scalar => S(self.load(e.ty(), p, off)), Cls::Fat => { let a = self.load(if self.incl { e.ty() } else { t::USIZE }, p, off); F(a, self.load(t::USIZE, p, off + self.g.pw)) } Cls::Agg => M(p, off) } }
+            v @ (L(p, off) | M(p, off)) => { if MOVE && !self.raws.is_empty() && matches!(v, L(..)) { self.raw_ok(p, e.ty(), false); } if MOVE && e.ty() >= t::NPRIM && mods(e.ty()) == 0 && !self.dead && matches!(v, L(..)) { self.unowned(p, off, e.ty()); } match self.cls(e.ty()) { Cls::Unit => Unit, Cls::Scalar => S(self.load(e.ty(), p, off)), Cls::Fat => { let a = self.load(if self.incl { e.ty() } else { t::USIZE }, p, off); F(a, self.load(t::USIZE, p, off + self.g.pw)) } Cls::Agg => M(p, off) } }
             _ => return e,
         };
         E::new(e.ty(), v)
@@ -2578,10 +2582,12 @@ impl<'g> Fx<'g> {
         if rk(p) == ADDR { self.b.shared.iter().position(|x| x.0 == ri(p) as u32) } else { None }
     }
     /// Address of a place, spilling rvalues to a function-long temporary.
-    fn addr_of(&mut self, e: E) -> V {
+    #[inline]
+    fn addr_of(&mut self, e: E) -> V { if !self.raws.is_empty() { if let L(p, _) = e.v() { self.raw_ok(p, e.ty(), true); } } self.addr_of0(e) }
+    fn addr_of0(&mut self, e: E) -> V {
         match e.v() {
             // An async body asks what is there at an `.await`.
-            M(..) if self.dr && (self.nd(e.ty()) || self.coro.out != NONE) => { let e = self.own_temp(e, false); self.addr_of(e) }
+            M(..) if self.dr && (self.nd(e.ty()) || self.coro.out != NONE) => { let e = self.own_temp(e, false); self.addr_of0(e) }
             L(p, o) if !self.b.shared.is_empty() && let Some(i) = self.shared(p) => {
                 // The same place in the const itself, should nothing in it need drop.
                 let (l, q) = self.b.shared[i];
@@ -2960,7 +2966,7 @@ impl<'g> Fx<'g> {
                     _ => {}
                 }
             }
-            L(p, off) => self.put(Dst { p, off }, r.typed(pl.ty())),
+            L(p, off) => { if !self.raws.is_empty() { self.raw_ok(p, pl.ty(), false); } self.put(Dst { p, off }, r.typed(pl.ty())); }
             F(..) => self.has_size(pl),
             _ => {}
         }
@@ -3108,7 +3114,10 @@ impl<'g> Fx<'g> {
                 if mods(ty) == 0 && self.learn(ty) { ty = self.sh(ty); }
                 if mods(ty) == 0 { self.ufld.0 = 0; if DR { self.d.extm = under; } let e = self.over_deref(e); if DR { self.d.extm = false; } if let Some(e) = e { return e; } let m = format!("type `{}` cannot be dereferenced", self.tn(ty)); self.err(m); }
                 if !self.uns && self.der(ty).0 > MUTREF && self.rawp != tk0 { self.risky("dereference of raw pointer", tk0); }
-                self.deref(e)
+                let raw = self.g.ub && self.der(ty).0 > MUTREF;
+                let e = self.deref(e);
+                if raw { self.note_raw(e, tk0); }
+                e
             }
             k::AND | k::ANDAND => {
                 self.p += 1;
@@ -3138,7 +3147,7 @@ impl<'g> Fx<'g> {
                 if self.pk && !raw { self.aligned(e); }
                 if self.cmode && (m || { let t = self.sh(e.ty()); t & LOCAL != 0 || self.g.cells(t) }) { self.cmut = true; }
                 if raw && !self.is_place(e) && e.v() != Unit && self.sh(e.ty()) != t::NEVER { self.p = q; self.err("cannot take address of a temporary"); }
-                let v = self.addr_of(e);
+                let v = if raw { self.addr_of0(e) } else { self.addr_of(e) };
                 if DR { self.d.extm = false; }
                 if self.incl { self.note_ref(v, kd, e.ty()); }
                 let mut r = E::new(self.ptr_to(self.sh(e.ty()), if raw { if m { CPTR + 1 } else { CPTR } } else { kd }), v);
@@ -3677,13 +3686,14 @@ impl<'g> Fx<'g> {
         }
         if fun.unsaf && !self.uns { self.risky("call to unsafe function", self.p - 1); }
         if (f as u32) < NBF || fun.tr == DROP + 1 && !(self.g.in_core(self.module) && self.trown == DROP) || fun.tr == CLONE + 1 && self.g.traits[CLONE as usize].f0 == f as u32 { if fun.tr == DROP + 1 { self.explicit_drop(); } return self.clone_(base, ret, dst); }
-        if fun.intr != 0 { if let Some(e) = self.intrinsic(fun, ret, base, gv) { return e; } if fun.body == 0 { self.err(format!("unsupported: intrinsic `{}`", self.g.name(fun.name))); } }
+        if fun.intr != 0 { if let Some(e) = self.intrinsic(fun, ret, base, gv) { return if fun.intr == intr::TRANSMUTE && self.g.ub { self.enum_ok(e, ND, gv) } else { e }; } if fun.body == 0 { self.err(format!("unsupported: intrinsic `{}`", self.g.name(fun.name))); } }
         let target = if fun.np == 0 { f as u32 } else { let a = self.b.gargs.len() as u32; for i in 0..fun.np as u32 { let v = self.ltl[(gv + i) as usize]; self.b.gargs.push(v); } self.b.gcalls.push((f as u32, a, fun.np as u32)); GENF | (self.b.gcalls.len() as u32 - 1) };
         let how = if fun.cabi { CCALL | self.c_open(fun) as u32 } else { 0 };
         // Which fn of a trait it is may only be known later.
         let track = self.g.loud && (fun.track || fun.tr != 0 && fun.tr & IMPLF == 0);
         let e = self.emit_call(target, ret, base, dst, how);
         if track { let i = self.last_call; self.tell_at(i, if fun.track { pn::CALL } else { pn::MAY }); }
+        if fun.intr == intr::TRANSMUTE && self.g.ub { return self.enum_ok(e, dst, gv); }
         e
     }
     /// Emits a call with the arguments queued from `base` on. `any`: in the form that leaves register classes open.

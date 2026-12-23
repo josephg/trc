@@ -1,0 +1,111 @@
+//! Checks that builds for debugging have, as those of rustc (`compiler/rustc_mir_transform/src/check_{alignment,null,enums}.rs`): is a raw pointer that is read, written or
+//! borrowed through null or not aligned, and does `transmute` give a value that the enum has? Not in the library, and nothing for code without raw pointers and `transmute`.
+//! A check that fails ends the program: `pn::NULL` and what follows it.
+use super::*;
+use crate::{ir::un, places::pn};
+
+impl Fx<'_> {
+    /// `e` is `*p`, with `p` a raw pointer: only what is done with that place says whether, and what, there is to check.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn note_raw(&mut self, e: E, mut tk: u32) {
+        let V::L(p, 0) = e.v() else { return };
+        if self.cmode || self.g.in_core(self.module) || self.unsized_(e.ty()) { return; }
+        // Where the whole place begins: `(*p).x`.
+        while self.g.tok(tk - 1) & 63 == k::LP && !matches!(self.g.tok(tk - 2) & 63, k::IDENT | k::RP | k::RB | k::GT) { tk -= 1; }
+        if let Some(x) = self.raws.iter_mut().rev().find(|x| x.0 == p) { (x.1, x.2) = (e.ty(), tk); return; }
+        // Places are used soon.
+        if self.raws.len() == 64 { self.raws.drain(..32); }
+        self.raws.push((p, e.ty(), tk));
+    }
+    /// The place at `p`, of type `ty`, is borrowed, or read or written: is it behind a raw pointer, and that a good one?
+    #[cold]
+    #[inline(never)]
+    pub(super) fn raw_ok(&mut self, mut p: Ref, ty: Ty, borrow: bool) {
+        while rk(p) == TMP { let i = &self.b.insts[ri(p)]; if !matches!(i.op, op::FIELD | op::PADD | op::ELEM) { break; } p = i.a; }
+        let Some(&(_, of, tk)) = self.raws.iter().rev().find(|x| x.0 == p) else { return };
+        if self.dead { return; }
+        let ty = self.sh(if borrow { ty } else { of });
+        if self.unsized_(ty) || self.sh(of) == t::NEVER { return; }
+        let g = self.g;
+        // `&*p`, `&mut *p`
+        let amp = tk - 1 - (g.tok(tk - 1) == kw(s::MUT)) as u32;
+        let st = std::mem::replace(&mut self.st, if borrow && g.tok(amp) == k::AND { amp } else { tk });
+        let known = self.conc(ty);
+        // Is it a multiple? The low bits come to the top, where they make it too large.
+        let al = if known { g.about(intr::ALIGN as u32, ty) } else { 0 };
+        if al != 1 {
+            let (u, all) = if g.pw == 8 { (t::U64, -1) } else { (t::U32, u32::MAX as i64) };
+            let (n, max) = if known { let n = al.trailing_zeros(); (self.imm(n as i64), self.imm((all as u64 >> n) as i64)) } else {
+                let a = self.raw(op::SIZEOF, 0, ty, intr::ALIGN as u32, 0);
+                let (n, z) = (self.e1(op::UN, u, a, un::CTZ), self.imm(0));
+                let m = self.e2(op::WSUB, u, z, a);
+                (n, self.e2(op::ROR, u, m, n))
+            };
+            let x = if known { self.ror(u, p, n) } else { self.e2(op::ROR, u, p, n) };
+            self.chk(op::CHKLE, x, max, pn::ALIGN);
+        }
+        // Nothing of a value without a size is read.
+        let mut x = p;
+        if !borrow && !(known && g.about(0, ty) != 0) {
+            if known || self.kctx { self.st = st; return; }
+            let (n, z) = (self.raw(op::SIZEOF, 0, ty, 0, 0), self.imm(0));
+            let no = self.bin(op::EQ, t::USIZE, n, z);
+            x = self.e2(op::OR, t::USIZE, p, no);
+        }
+        self.nonnull(x, if borrow { pn::NULLREF } else { pn::NULL });
+        self.st = st;
+    }
+    fn nonnull(&mut self, x: Ref, kind: u32) {
+        let z = self.imm(0);
+        match self.b.cval(x) { Some(0) => self.chk(op::CHKIDX, z, z, kind), Some(_) => {} None => { self.e2(op::CHKNE, t::USIZE, x, z); self.tell(kind); } }
+    }
+    /// `e`, or if that says nothing what is at `d`, comes from a `transmute` with the type arguments `gv`: if it is an enum, is it of one of its variants?
+    #[cold]
+    #[inline(never)]
+    pub(super) fn enum_ok(&mut self, e: E, d: Dst, gv: u32) -> E {
+        let g = self.g;
+        let (from, to) = (self.sh(self.ltl[gv as usize]), self.sh(self.ltl[gv as usize + 1]));
+        if self.cmode || self.kctx || self.dead || g.in_core(self.module) || !self.conc(to) || mods(to) != 0 || self.adt_of(to).is_none_or(|a| g.adts[a as usize].kind != 3) { return e; }
+        let lx = g.lx(to);
+        let z = self.imm(0);
+        if lx.un { if !self.conc(from) || !g.lx(from).un { self.chk(op::CHKIDX, z, z, pn::ENUM); } return e; }
+        let enc = lx.enc;
+        if enc.one != NONE || g.layout(to).size == 0 { return e; }
+        let lg = enc.kind & 3;
+        // The runs of values that it may have.
+        let all = u64::MAX >> (64 - (8 << lg));
+        let runs: Vec<(u64, u64)> = if enc.big == NONE {
+            let a = &g.adts[self.adt_of(to).unwrap() as usize];
+            let mut l: Vec<u64> = (a.variants..a.variants + a.nvariants).map(|v| g.disc(v as usize) as u64 & all).collect();
+            l.sort_unstable();
+            let mut r: Vec<(u64, u64)> = vec![];
+            for v in l { match r.last_mut() { Some(x) if x.1.wrapping_add(1) == v => x.1 = v, _ => r.push((v, v)) } }
+            if r.len() > 1 && r[0].0 == 0 && r[r.len() - 1].1 == all { r[0].0 = r.pop().unwrap().0; }
+            r
+        } else { match lx.niche { Some(n) if n.off == enc.off && n.lg == lg as u32 => vec![(n.lo, n.hi)], _ => return e } };
+        if runs.iter().any(|r| r.1.wrapping_sub(r.0) & all == all) { return e; }
+        let u = t::U8 + lg as u32;
+        let (e, x) = match e.v() {
+            V::S(v) if g.layout(to).size == 1 << lg => (e, self.retype(v, to, u)),
+            V::S(_) => { let e = self.temp(e); let V::L(p, o) = e.v() else { return e }; (e, self.load(u, p, o + enc.off)) }
+            V::L(p, o) | V::M(p, o) => (e, self.load(u, p, o + enc.off)),
+            V::Done if d.p != NOREF => (e, self.load(u, d.p, d.off + enc.off)),
+            _ => return e,
+        };
+        let mut c = NOREF;
+        for (lo, hi) in runs {
+            let (l, n) = (self.imm(wrap(lo as i64, lg)), self.imm(wrap((hi.wrapping_sub(lo) & all) as i64, lg)));
+            let y = if lo == 0 { x } else { self.bin(op::WSUB, u, x, l) };
+            let is = self.bin(op::LE, u, y, n);
+            c = if c == NOREF { is } else { self.bin(op::OR, t::BOOL, c, is) };
+        }
+        if self.b.cval(c) == Some(1) { return e; }
+        let ok = self.label();
+        if self.b.cval(c).is_none() { self.br(true, c, ok); }
+        let x = if lg == 3 { x } else { self.retype(x, u, t::U64) };
+        self.e2(op::CHKNE, t::U64, x, x); self.tell(pn::ENUM);
+        self.bind(ok);
+        e
+    }
+}
