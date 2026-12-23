@@ -824,9 +824,12 @@ impl Fx<'_> {
     #[inline(never)]
     pub(super) fn raw_value(&mut self, e: E) -> E {
         let S(p) = e.v() else { return e };
-        if rk(p) != TMP { return e; }
-        let i = &self.b.insts[ri(p)];
-        if matches!(i.op, op::CALL | op::CALLG) || i.op == op::LOAD && self.is_raw(i.ty) { return e; }
+        let own = match rk(p) {
+            TMP => { let i = &self.b.insts[ri(p)]; matches!(i.op, op::CALL | op::CALLG) || i.op == op::LOAD && self.is_raw(i.ty) }
+            LOC => self.is_raw(self.b.locals[ri(p)].ty),
+            _ => true,
+        };
+        if own { return e; }
         let z = self.imm(0);
         E::new(e.ty(), S(self.e2(op::OR, t::USIZE, p, z)))
     }
