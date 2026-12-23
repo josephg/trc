@@ -286,7 +286,7 @@ def one(a, seed):
             for e in ('.rs', '.a', '.b'):
                 try: os.remove(f + e)
                 except OSError: pass
-    r = run(['rustc', '--edition', '2021', '-A', 'warnings', '-A', 'arithmetic_overflow', '-A', 'unconditional_panic', '-C', 'debug-assertions=on', '-C', 'panic=abort'] + a.t + [f + '.rs', '-o', f + '.a'], 60)
+    r = run(['rustc', '--edition', '2021', '-A', 'warnings', '-A', 'arithmetic_overflow', '-A', 'unconditional_panic', '-C', 'debug-assertions=on'] + a.t + [f + '.rs', '-o', f + '.a'], 60)
     if r[0] != 0:
         # Both should say no; borrows and the like are not checked by COMPILER, so that is not an error.
         c = run([a.cc] + a.t + [f + '.rs', '-o', f + '.b'])

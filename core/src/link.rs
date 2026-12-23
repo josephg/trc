@@ -78,6 +78,8 @@ pub fn imports<'g>(g: &'g G, ext: &[u32]) -> (Vec<&'g str>, usize) {
     let exit = names.iter().position(|x| *x == "exit").unwrap_or_else(|| { names.push("exit"); names.len() - 1 });
     (names, exit)
 }
+/// The import that ends the program when nobody catches a panic; it gets 101.
+pub fn ending<'g>(g: &'g G, names: &mut Vec<&'g str>, exit: usize) -> usize { if !g.aborts { return exit; } names.iter().position(|x| *x == "abort").unwrap_or_else(|| { names.push("abort"); names.len() - 1 }) }
 /// Code that a program has if it can panic, and the table behind it. See `Table`.
 pub struct Panics { pub t: crate::places::Table, /** The numbers of `write` and `abort`. */ pub write: usize, pub abort: usize, pub report: u32 }
 impl Panics {

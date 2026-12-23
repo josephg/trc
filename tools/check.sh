@@ -35,6 +35,8 @@ export JOBS=${JOBS:-4}; ulimit -t 20
 tests/target.sh $D $host "${here[@]}" || touch $T/bad
 tests/target.sh $D wasm32-wasip1 "${wasm[@]}" || touch $T/bad
 tests/messages.sh $D || touch $T/bad; tests/messages.sh $D wasm32-wasip1 wasmtime || touch $T/bad
+# Panics that end the program at once.
+FLAGS="-C panic=abort" tests/target.sh $D $host tests/panic/*.rs tests/run_{drop,closures,async}/*.rs || touch $T/bad
 # Without any optimisation, and with all of them.
 for f in "-C opt=-all" -O; do echo "with $f:"; FLAGS=$f tests/target.sh $D $host "${here[@]}" || touch $T/bad; FLAGS=$f tests/target.sh $D wasm32-wasip1 "${wasm[@]}" || touch $T/bad; done
 for t in $($D --print target-list); do python3 tools/hashes.py $D -t $t "${all[@]}" "${big[@]}" >> $T/h || touch $T/bad; done; cat $T/h # one by one: all would pass the limit of 20 s
@@ -48,7 +50,7 @@ tools/routines.sh $D --check || touch $T/bad
 for f in tests/run_{traits,surface,closures}/*.rs; do for l in 0 4000000000; do $D "$f" -o $T/l$l -Z crowd-items=$l -Z crowd-impls=$l || touch $T/bad; done; cmp $T/l0 $T/l4000000000 || touch $T/bad; done
 NO_ORACLE=1 tests/reject.sh "$D -Z crowd-items=0 -Z crowd-impls=0" tests/reject/crowd_*.rs > $T/r; ! grep -v '^ok' $T/r || touch $T/bad
 # The same bytes with the code of the library that is in its image and without.
-for f in "--target $host" "--target $host --test" "--target $host --no-panic-messages" "--target $host -C overflow-checks=off" "--target wasm32-wasip1" "--target aarch64-apple-darwin -C panic=unwind"; do echo "precompiled, $f: $(tools/precompiled.py -j $JOBS $D "${all[@]}" -- $f > $T/s || { head -12 $T/s; touch $T/bad; }; tail -1 $T/s)"; done
+for f in "--target $host" "--target $host --test" "--target $host --no-panic-messages" "--target $host -C overflow-checks=off" "--target wasm32-wasip1" "--target aarch64-apple-darwin -C panic=abort"; do echo "precompiled, $f: $(tools/precompiled.py -j $JOBS $D "${all[@]}" -- $f > $T/s || { head -12 $T/s; touch $T/bad; }; tail -1 $T/s)"; done
 # Programs of several crates; every test once more as a library with a program on top; damaged libraries.
 for t in $host wasm32-wasip1; do
   python3 tests/crates.py tests/crates -j $JOBS --target $t $D > $T/s && python3 tests/crates.py tests/crates_err -j $JOBS --target $t $D >> $T/s && if [ $t = $host ]; then python3 tools/split.py $D -j $JOBS "${here[@]}" tests/spec_{cfg,privacy}/*.rs tests/spec_files/*/; else python3 tools/split.py $D --target $t -j $JOBS "${wasm[@]}"; fi >> $T/s || touch $T/bad; tail -5 $T/s | cut -c1-400; done
