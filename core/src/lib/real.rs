@@ -2555,6 +2555,12 @@ pub const fn encode_utf16_raw(mut code: u32, dst: &mut [u16]) -> &mut [u16] {
 pub mod str {
 type LinesMap = for<'a> fn(&'a str) -> &'a str;
 const LinesMap: LinesMap = |line| { let Some(line) = line.strip_suffix('\n') else { return line }; let Some(line) = line.strip_suffix('\r') else { return line }; line };
+type CharEscapeDebug = fn(char) -> crate::char::EscapeDebug;
+const CharEscapeDebug: CharEscapeDebug = |c| c.escape_debug_ext(crate::char::EscapeDebugExtArgs::ESCAPE_ALL);
+type CharEscapeUnicode = fn(char) -> crate::char::EscapeUnicode;
+const CharEscapeUnicode: CharEscapeUnicode = |c| c.escape_unicode();
+type CharEscapeDefault = fn(char) -> crate::char::EscapeDefault;
+const CharEscapeDefault: CharEscapeDefault = |c| c.escape_default();
 type IsWhitespace = fn(char) -> bool;
 const IsWhitespace: IsWhitespace = |c| c.is_whitespace();
 pub(crate) type IsAsciiWhitespace = for<'a> fn(&'a u8) -> bool;
@@ -2579,6 +2585,7 @@ pub use iter::LinesAny;
 pub use iter::SplitAsciiWhitespace;
 pub use iter::SplitInclusive;
 pub use iter::{Bytes, CharIndices, Chars, Lines, SplitWhitespace};
+pub use iter::{EscapeDebug, EscapeDefault, EscapeUnicode};
 pub use iter::{MatchIndices, RMatchIndices};
 use iter::{MatchIndicesInternal, MatchesInternal, SplitInternal, SplitNInternal};
 pub use iter::{Matches, RMatches};
@@ -3057,6 +3064,15 @@ pub fn trim_right_matches<P: Pattern>(&self, pat: P) -> &str
     pub const fn trim_ascii(&self) -> &str {
         unsafe { core::str::from_utf8_unchecked(self.as_bytes().trim_ascii()) }
     }
+pub fn escape_debug(&self) -> EscapeDebug<'_> {
+        EscapeDebug { inner: self.chars().flat_map(CharEscapeDebug) }
+    }
+pub fn escape_default(&self) -> EscapeDefault<'_> {
+        EscapeDefault { inner: self.chars().flat_map(CharEscapeDefault) }
+    }
+pub fn escape_unicode(&self) -> EscapeUnicode<'_> {
+        EscapeUnicode { inner: self.chars().flat_map(CharEscapeUnicode) }
+    }
 pub fn substr_range(&self, substr: &str) -> Option<Range<usize>> {
         self.as_bytes().subslice_range(substr.as_bytes())
     }
@@ -3358,12 +3374,13 @@ fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
 }
 }
 mod iter {
-use crate::iter::{Copied, Filter, FusedIterator, Map};
-use super::{BytesIsNotEmpty, IsAsciiWhitespace, IsNotEmpty, IsWhitespace, LinesMap, UnsafeBytesToStr, from_utf8_unchecked};
+use crate::iter::{Copied, Filter, FlatMap, FusedIterator, Map};
+use super::{BytesIsNotEmpty, CharEscapeDebug, CharEscapeDefault, CharEscapeUnicode, IsAsciiWhitespace, IsNotEmpty, IsWhitespace, LinesMap, UnsafeBytesToStr, from_utf8_unchecked};
 use super::pattern::{DoubleEndedSearcher, Pattern, ReverseSearcher, Searcher};
 use super::validations::{next_code_point, next_code_point_reverse};
 use crate::char as char_mod;
 use crate::fmt::{self, Write};
+use crate::ops::Try;
 use crate::slice::{self, Split as SliceSplit};
 #[derive(Clone)]
 pub struct Chars<'a> {
@@ -4246,6 +4263,51 @@ type Item = u16;
 impl FusedIterator for EncodeUtf16<'_> {
 
 }
+#[derive(Clone, Debug)]
+pub struct EscapeDebug<'a> {
+    pub(super) inner: FlatMap<Chars<'a>, char_mod::EscapeDebug, CharEscapeDebug>,
+}
+#[derive(Clone, Debug)]
+pub struct EscapeDefault<'a> {
+    pub(super) inner: FlatMap<Chars<'a>, char_mod::EscapeDefault, CharEscapeDefault>,
+}
+impl<'a> EscapeDefault<'a> {
+
+}
+#[derive(Clone, Debug)]
+pub struct EscapeUnicode<'a> {
+    pub(super) inner: FlatMap<Chars<'a>, char_mod::EscapeUnicode, CharEscapeUnicode>,
+}
+macro_rules! escape_types_impls {
+    ($( $Name: ident ),+) => {$(
+        impl<'a> fmt::Display for $Name<'a> {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                self.clone().try_for_each(|c| f.write_char(c))
+            }
+        }
+        impl<'a> Iterator for $Name<'a> {
+            type Item = char;
+            #[inline]
+            fn next(&mut self) -> Option<char> { self.inner.next() }
+            #[inline]
+            fn size_hint(&self) -> (usize, Option<usize>) { self.inner.size_hint() }
+            #[inline]
+            fn try_fold<Acc, Fold, R>(&mut self, init: Acc, fold: Fold) -> R where
+                Self: Sized, Fold: FnMut(Acc, Self::Item) -> R, R: Try<Output = Acc>
+            {
+                self.inner.try_fold(init, fold)
+            }
+            #[inline]
+            fn fold<Acc, Fold>(self, init: Acc, fold: Fold) -> Acc
+                where Fold: FnMut(Acc, Self::Item) -> Acc,
+            {
+                self.inner.fold(init, fold)
+            }
+        }
+        impl<'a> FusedIterator for $Name<'a> {}
+    )+}
+}
+escape_types_impls!(EscapeDebug, EscapeDefault, EscapeUnicode);
 }
 pub mod pattern {
 use crate::cmp::Ordering;

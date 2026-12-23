@@ -1005,6 +1005,7 @@ impl Wasm {
     fn disc(&mut self, g: &G, b: &Ir, ins: Inst) {
         let t = res(g, b.ltres, ins.ty);
         let e = g.enc(t);
+        if g.no_enum(t) { self.drop1(b, ins.a); return self.cons(I64, 0); }
         if e.one != NONE { self.drop1(b, ins.a); return self.cons(I64, g.disc((g.adt(t).unwrap().variants + e.one) as usize)); }
         let at = self.take(b, &[od(ins.a, I32)]);
         self.mem(false, e.kind, at + e.off as i32);

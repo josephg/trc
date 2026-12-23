@@ -109,6 +109,10 @@ pub mod cmp {
     #[lang = "partial_eq"] pub const trait PartialEq<Rhs: ?Sized = Self> { fn eq(&self, other: &Rhs) -> bool; #[inline] fn ne(&self, other: &Rhs) -> bool { !self.eq(other) } }
     #[lang = "eq"] pub const trait Eq: PartialEq {}
     #[lang = "Ordering"] #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)] #[repr(i8)] pub enum Ordering { Less = -1, Equal = 0, Greater = 1 }
+    #[inline] pub fn min_by<T, F: FnOnce(&T, &T) -> Ordering>(v1: T, v2: T, compare: F) -> T { if compare(&v2, &v1).is_lt() { v2 } else { v1 } }
+    #[inline] pub fn min_by_key<T, F: FnMut(&T) -> K, K: Ord>(v1: T, v2: T, mut f: F) -> T { if f(&v2) < f(&v1) { v2 } else { v1 } }
+    #[inline] pub fn max_by<T, F: FnOnce(&T, &T) -> Ordering>(v1: T, v2: T, compare: F) -> T { if compare(&v2, &v1).is_lt() { v1 } else { v2 } }
+    #[inline] pub fn max_by_key<T, F: FnMut(&T) -> K, K: Ord>(v1: T, v2: T, mut f: F) -> T { if f(&v2) < f(&v1) { v1 } else { v2 } }
     impl Ordering {
         #[inline] pub const fn reverse(self) -> Ordering { match self { Less => Greater, Equal => Equal, Greater => Less } }
         #[inline] pub const fn then(self, o: Ordering) -> Ordering { match self { Equal => o, _ => self } }
@@ -474,6 +478,8 @@ pub mod intrinsics {
     #[rustc_intrinsic] pub const fn size_of<T>() -> usize { size_of::<T>() }
     #[rustc_intrinsic] pub const fn align_of<T>() -> usize { align_of::<T>() }
     #[rustc_intrinsic] pub const fn type_name<T: ?Sized>() -> &'static str;
+    /// 0 of what is no enum. With 64 bits, whatever `repr` says.
+    #[rustc_intrinsic] pub const fn discriminant_value<T>(v: &T) -> i64;
     #[rustc_intrinsic] pub const fn needs_drop<T>() -> bool { needs_drop::<T>() }
     // The rest is not of rustc's: an error unless both types have the same size; a value that is not there yet.
     #[rustc_intrinsic] pub const fn same_size<A, B>() { same_size::<A, B>() }
@@ -536,6 +542,13 @@ pub mod mem {
     #[rustc_intrinsic] pub const fn align_of<T>() -> usize { align_of::<T>() }
     #[rustc_intrinsic] pub const fn needs_drop<T>() -> bool { needs_drop::<T>() }
     #[inline] pub fn min_align_of<T>() -> usize { align_of::<T>() }
+    #[inline] pub fn min_align_of_val<T: ?Sized>(val: &T) -> usize { align_of_val(val) }
+    pub struct Discriminant<T>(i64, super::marker::PhantomData<fn() -> T>);
+    impl<T> Copy for Discriminant<T> {} impl<T> Clone for Discriminant<T> { #[inline] fn clone(&self) -> Self { *self } }
+    impl<T> PartialEq for Discriminant<T> { #[inline] fn eq(&self, o: &Self) -> bool { self.0 == o.0 } } impl<T> Eq for Discriminant<T> {}
+    impl<T> super::hash::Hash for Discriminant<T> { fn hash<H: super::hash::Hasher>(&self, state: &mut H) { state.write_isize(self.0 as isize) } }
+    impl<T> super::fmt::Debug for Discriminant<T> { fn fmt(&self, f: &mut super::fmt::Formatter<'_>) -> super::fmt::Result { f.debug_tuple("Discriminant").field(&self.0).finish() } }
+    #[inline] pub const fn discriminant<T>(v: &T) -> Discriminant<T> { Discriminant(super::intrinsics::discriminant_value(v), super::marker::PhantomData) }
     // For a type with a size as a fn value; calls look at what the pointer carries.
     #[rustc_intrinsic] pub const fn size_of_val<T: ?Sized>(val: &T) -> usize { size_of::<T>() }
     #[rustc_intrinsic] pub const fn align_of_val<T: ?Sized>(val: &T) -> usize { align_of::<T>() }
@@ -617,6 +630,7 @@ pub mod ptr {
     pub const unsafe fn write_bytes<T>(dst: *mut T, val: u8, count: usize) { let (p, n) = (dst as *mut u8, count * super::mem::size_of::<T>()); let mut i = 0; while i < n { p.add(i).write(val); i += 1; } }
     #[inline] pub unsafe fn drop_in_place<T: ?Sized>(to_drop: *mut T) { intrinsics::drop_in_place(to_drop) }
     #[inline] pub fn eq<T: ?Sized>(a: *const T, b: *const T) -> bool { a == b }
+    pub fn hash<T: ?Sized, S: super::hash::Hasher>(p: *const T, into: &mut S) { super::hash::Hash::hash(&p, into) }
     #[inline] pub fn addr_eq<T: ?Sized, U: ?Sized>(p: *const T, q: *const U) -> bool { p as *const u8 == q as *const u8 }
     macro_rules! pointer { ($P:ty, $k:ident, [$($a:tt)*] $($m:tt)*) => { impl<T: ?Sized> $P {
         #[inline] pub const fn is_null(self) -> bool { self as *const u8 == 0 as *const u8 }
@@ -720,6 +734,31 @@ pub mod ptr {
         #[inline] pub const unsafe fn offset(self, count: isize) -> NonNull<T> { NonNull { pointer: self.pointer.offset(count) } }
         #[inline] pub const unsafe fn read(self) -> T { self.pointer.read() }
         #[inline] pub const unsafe fn write(self, val: T) { self.as_ptr().write(val) }
+        #[inline] pub const unsafe fn byte_add(self, count: usize) -> Self { NonNull { pointer: self.pointer.byte_add(count) } }
+        #[inline] pub const unsafe fn byte_sub(self, count: usize) -> Self { NonNull { pointer: self.pointer.byte_sub(count) } }
+        #[inline] pub const unsafe fn byte_offset(self, count: isize) -> Self { NonNull { pointer: self.pointer.byte_offset(count) } }
+        #[inline] pub const unsafe fn offset_from(self, origin: NonNull<T>) -> isize { self.pointer.offset_from(origin.pointer) }
+        #[inline] pub const unsafe fn offset_from_unsigned(self, origin: NonNull<T>) -> usize { self.pointer.offset_from_unsigned(origin.pointer) }
+        #[inline] pub const unsafe fn byte_offset_from<U>(self, origin: NonNull<U>) -> isize { self.pointer.byte_offset_from(origin.pointer) }
+        #[inline] pub const unsafe fn byte_offset_from_unsigned<U>(self, origin: NonNull<U>) -> usize { self.pointer.byte_offset_from(origin.pointer) as usize }
+        #[inline] pub unsafe fn read_volatile(self) -> T { self.pointer.read_volatile() }
+        #[inline] pub const unsafe fn read_unaligned(self) -> T { self.pointer.read_unaligned() }
+        #[inline] pub unsafe fn write_volatile(self, val: T) { self.as_ptr().write_volatile(val) }
+        #[inline] pub const unsafe fn write_unaligned(self, val: T) { self.as_ptr().write_unaligned(val) }
+        #[inline] pub const unsafe fn copy_to(self, dest: NonNull<T>, count: usize) { copy(self.pointer, dest.as_ptr(), count) }
+        #[inline] pub const unsafe fn copy_to_nonoverlapping(self, dest: NonNull<T>, count: usize) { copy_nonoverlapping(self.pointer, dest.as_ptr(), count) }
+        #[inline] pub const unsafe fn copy_from(self, src: NonNull<T>, count: usize) { copy(src.pointer, self.as_ptr(), count) }
+        #[inline] pub const unsafe fn copy_from_nonoverlapping(self, src: NonNull<T>, count: usize) { copy_nonoverlapping(src.pointer, self.as_ptr(), count) }
+        #[inline] pub const unsafe fn replace(self, src: T) -> T { replace(self.as_ptr(), src) }
+        #[inline] pub const unsafe fn swap(self, with: NonNull<T>) { swap(self.as_ptr(), with.as_ptr()) }
+        #[inline] pub fn align_offset(self, align: usize) -> usize { self.pointer.align_offset(align) }
+        #[inline] pub fn is_aligned(self) -> bool { self.pointer.is_aligned() }
+        #[inline] pub fn addr(self) -> super::num::NonZero<usize> { unsafe { super::num::NonZero::new_unchecked(self.pointer as usize) } }
+        #[inline] pub fn expose_provenance(self) -> super::num::NonZero<usize> { self.addr() }
+        #[inline] pub fn with_addr(self, addr: super::num::NonZero<usize>) -> Self { NonNull { pointer: addr.get() as *const T } }
+        #[inline] pub fn map_addr(self, f: impl FnOnce(super::num::NonZero<usize>) -> super::num::NonZero<usize>) -> Self { self.with_addr(f(self.addr())) }
+        #[inline] pub const fn without_provenance(addr: super::num::NonZero<usize>) -> Self { NonNull { pointer: without_provenance(addr.get()) } }
+        #[inline] pub fn with_exposed_provenance(addr: super::num::NonZero<usize>) -> Self { NonNull { pointer: addr.get() as *const T } }
     }
     impl<T> NonNull<T> {
         #[inline] pub const fn cast_slice(self, len: usize) -> NonNull<[T]> { NonNull { pointer: slice_from_raw_parts(self.pointer, len) } }
@@ -1225,6 +1264,9 @@ pub mod array {
     use super::{cmp::Ordering::{self, *}, fmt::Debug, hash::{Hash, Hasher}, mem::ManuallyDrop, slice::{Iter, IterMut}};
     macro_rules! eq { ($($b:ty, $a:ty;)*) => { $( impl<T: PartialEq<U>, U, const N: usize> PartialEq<$b> for $a { #[inline] fn eq(&self, o: &$b) -> bool { let a: &[T] = &self[..]; let b: &[U] = &o[..]; *a == *b } } )* } }
     eq! { [U; N], [T; N]; [U], [T; N]; [U; N], [T]; &[U], [T; N]; [U; N], &[T]; &mut [U], [T; N]; [U; N], &mut [T]; }
+    #[inline] pub fn repeat<T: Clone, const N: usize>(val: T) -> [T; N] { let mut iter = super::iter::repeat_n(val, N); from_fn(move |_| unsafe { iter.next().unwrap_unchecked() }) }
+    #[inline] pub const fn from_ref<T>(s: &T) -> &[T; 1] { unsafe { &*(s as *const T as *const [T; 1]) } }
+    #[inline] pub const fn from_mut<T>(s: &mut T) -> &mut [T; 1] { unsafe { &mut *(s as *mut T as *mut [T; 1]) } }
     impl<T: Eq, const N: usize> Eq for [T; N] {}
     impl<T: PartialOrd, const N: usize> PartialOrd for [T; N] { #[inline] fn partial_cmp(&self, o: &[T; N]) -> Option<Ordering> { let a: &[T] = self; let b: &[T] = o; a.partial_cmp(b) } }
     impl<T: Ord, const N: usize> Ord for [T; N] { #[inline] fn cmp(&self, o: &[T; N]) -> Ordering { let a: &[T] = self; a.cmp(o) } }
