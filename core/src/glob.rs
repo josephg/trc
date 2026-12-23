@@ -400,7 +400,7 @@ pub struct G {
     pub arena: VArr<u64>,
     pub clos: VArr<Clo>,
     /// Objects that stand for the code of a fn: (object, `Reloc::target`).
-    pub fnobjs: Mutex<(Vec<(u32, u32)>, HashMap<u32, u32>)>, // object and target; the way back
+    pub fnobjs: Mutex<(Vec<(u32, u32)>, HashMap<u32, u32, Bh>)>, // object and target; the way back
     /// Objects that stand for the slot where the loader puts the address of a static from an `extern` block, and that static.
     pub cells: Mutex<Vec<(u32, u32)>>,
     /// Declared intrinsics without a body, see `collect::intrinsics`, and whether there were some.

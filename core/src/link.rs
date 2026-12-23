@@ -119,7 +119,7 @@ pub fn live<C: Gen>(g: &G, cgs: &[C], o: &Order, fnpos: &VArr<(u32, u32)>, fnobj
     let cells: HashMap<u32, u32> = g.cells.lock().unwrap().iter().copied().collect();
     let mut left: HashSet<u32> = ext.iter().copied().chain(cells.keys().map(|c| 1 << 30 | c)).collect();
     if cells.is_empty() && ext.iter().all(|&f| LIBC.contains(&g.link_name(&g.fns[f as usize]))) { return; }
-    let code: crate::HashMap<u32, u32> = fnobjs.iter().copied().collect();
+    let code: crate::HashMap<u32, u32, Bh> = fnobjs.iter().copied().collect();
     let (mut fns, mut insts, mut objs) = (vec![false; g.fns.len()], vec![false; o.ipos.len()], vec![false; g.objs.len()]);
     let mut todo = g.roots();
     if o.unw { todo.extend(g.uws.iter().map(|x| RINST | x.load(Relaxed))); }
@@ -203,7 +203,7 @@ pub fn order<C: Gen>(g: &G, cgs: &[C], batches: &[Batch], fnpos: &VArr<(u32, u32
     }
     w.o
 }
-struct Walk<'g> { g: &'g G, insts: *const Batch, miss: &'g mut Vec<u32>, /** Objects below it are of an image. */ base: usize, /** So many of `lits` are done. */ n: usize, code: crate::HashMap<u32, u32>, seen: Vec<bool>, o: Order }
+struct Walk<'g> { g: &'g G, insts: *const Batch, miss: &'g mut Vec<u32>, /** Objects below it are of an image. */ base: usize, /** So many of `lits` are done. */ n: usize, code: crate::HashMap<u32, u32, Bh>, seen: Vec<bool>, o: Order }
 impl Walk<'_> {
     fn add(&mut self, t: u32) {
         let g = self.g;
