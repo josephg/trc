@@ -168,8 +168,10 @@ while steps < most and time.time() - start < limit:
         f = file(path); i = min(f.lines[int(line) - 1] + int(col) - 1, len(f.text) - 1)
         if f.mask[i].isspace() and (path, line) in seen: continue
         it = f.item(i); w = re.compile(r'(?:[ui]128|f(?:16|32|64|128))\b').match(f.mask, i)
-        if w: # an element of a list for a macro: only that
-            if any(re.search(r'!\s*$', f.mask[max(0, k - 60):k]) for k in f.around(i)[:2]): it = i, w.end() + (f.mask[w.end()] == ','), ('type in a list', w[0])
+        if w: # an element of a list for a macro: only that and its comma, for the last one that before it
+            if any(re.search(r'!\s*$', f.mask[max(0, k - 60):k]) for k in f.around(i)[:2]):
+                b = len(f.mask[:i].rstrip()) - 1; more = f.mask[w.end()] == ','
+                it = b if not more and f.mask[b] == ',' else i, w.end() + more, ('type in a list', w[0])
         if not it: print('no item:', msg, path, line, col); continue
         p, q, (what, name) = it
         if what == 'use':
