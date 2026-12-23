@@ -157,6 +157,7 @@ impl Fx<'_> {
     /// A comparison: a `bool`.
     pub(super) fn wcmp(&mut self, o: u8, l: E, r: E) -> Ref {
         let sg = self.sh(l.ty()) == t::I128;
+        let (l, r) = (self.rv(l), self.rv(r));
         let (a, b) = (self.halves(l), self.halves(r));
         if let (Some(x), Some(y)) = (self.wval(a), self.wval(b)) { return self.imm(fold128(o, x, y, sg).unwrap() as i64); }
         match o {

@@ -1189,3 +1189,20 @@ The target does not matter: fdc9bf8 always made arm64 code, and the new compiler
 Calls of each fn are now close to what they were, so what is left is that each visit does a little more; no single change will bring it back.
 A short way has to do all that the long way did. `len` of an array gave the constant and forgot the array, so that `[D(1), D(2)].len()` dropped nothing: the outputs differed, the difference looked harmless in one place, and only running all tests showed it. Core compiled as a library by several threads, and the build with assertions, found two more faults, in the image that is loaded beside the lexer. So: `tools/check.sh` after each step, not after several.
 Timings of one machine do not hold for another: the `mmap`s cost 5% on the 7950X and 25% on simbox.
+
+## 43. Programs with many traits and impls (branch `featopt`)
+`tools/featstress.py --grow COMPILER` makes a program per feature in four sizes and prints how the time grows with each doubling. Two searches were linear in the size of the program and ran once per call or impl: all traits' items of one name, all impls of a trait for one kind of type.
+Lists of more than 64 entries are now sorted once, by the kinds of types in them (`crowd.rs`); shorter ones are read as before. `-Z crowd-items=N` and `-Z crowd-impls=N` set the two limits.
+
+| Program (leaf, `-j 1`, plain build) | before | after |
+|---|---|---|
+| dyn_calls | 695 ms | 37 ms |
+| gats | 707 | 40 |
+| box_dyn | 666 | 86 |
+| impl_trait_arg | 101 | 28 |
+| traits_std | 110 | 49 |
+| assoc_bounds | 77 | 52 |
+
+The worst growth per doubling fell from 5.79 to 2.23. n100, r100, k100, m1 have no such lists: within 0.5% at `-j 1` (PGO).
+The limit hardly matters: 16 to 256 are within 3% on these programs. 16 made n100 sort the names that core itself has often, 0.12% of its instructions.
+What it finds is what the old search found: with limits of 0 and of 4 billion the outputs and errors are the same for all tests.
