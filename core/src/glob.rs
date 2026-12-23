@@ -142,7 +142,7 @@ langs! { SYNC "sync" MAYBE_UNINIT "maybe_uninit" UNSAFE_CELL "unsafe_cell" NON_N
   FULL "RangeFull" RANGE "Range" FROM "RangeFrom" TO "RangeTo" INCL "RangeInclusive" TO_INCL "RangeToInclusive" ORDERING "Ordering" OPTION "Option" RESULT "Result" CFROM "From" TEQ "eq" ORD "Ord" HASH "Hash" DEFAULT "Default" DEBUG "Debug" MANUALLY "manually_drop"
   ASYNC_ONCE "async_fn_once" TCOPY "copy" TCLONE "clone" TDROP "drop" TFNONCE "fn_once" TFNMUT "fn_mut" TFN "fn" TSIZED "sized" FNPTR "fn_ptr_trait" UNSIZE "unsize" COERCE "coerce_unsized" DISPATCH "dispatch_from_dyn" LEGACY "legacy_receiver" TRANSMUTE "transmute_trait" STRUCTEQ "structural_peq" BOX "owned_box" BOXDROP "box_drop" PIN "pin" CSTR "CStr"
   POINTEE "pointee_trait" DISCR "discriminant_kind" TUPLE "tuple_trait" DESTRUCT "destruct" DYNMETA "dyn_metadata" TRY "Try" PSIZED "pointee_sized" MSIZED "meta_sized"
-  DISPLAY "Display" LOWER_HEX "LowerHex" UPPER_HEX "UpperHex" OCTAL "Octal" BINARY "Binary" LOWER_EXP "LowerExp" UPPER_EXP "UpperExp" POINTER "Pointer" ARGUMENTS "format_arguments" ARGUMENT "format_argument" FORMATTER "Formatter" FMT_ERROR "format_error" LOCATION "Location" TERMINATION "termination" EXIT_CODE "ExitCode" TESTS "tests"
+  DISPLAY "Display" LOWER_HEX "LowerHex" UPPER_HEX "UpperHex" OCTAL "Octal" BINARY "Binary" LOWER_EXP "LowerExp" UPPER_EXP "UpperExp" POINTER "Pointer" ARGUMENTS "format_arguments" ARGUMENT "format_argument" FORMATTER "Formatter" FMT_ERROR "format_error" LOCATION "Location" TERMINATION "termination" EXIT_CODE "ExitCode" BEGIN "program_begin" TESTS "tests"
   UNPIN "unpin" FUTURE "future_trait" INTO_FUTURE "into_future" POLL "Poll" CONTEXT "Context" RALLOC "rust_alloc" RDEALLOC "rust_dealloc" RREALLOC "rust_realloc" RZEROED "rust_alloc_zeroed" UNWSTART "unwind_start" UNWMAIN "unwind_main" UNWPERS "unwind_personality" UNWBEGIN "unwind_begin" UNWSAID "unwind_said" UNWDROP "unwind_drop" GLOBAL "global_alloc_ty" GALLOC "global_alloc" GDEALLOC "global_dealloc" GREALLOC "global_realloc" GZEROED "global_alloc_zeroed" }
 /// Traits that the text of core declares and the compiler knows by number, see `collect::adopt`.
 pub const ADOPTED: [(La, u32); 6] = [(La::TCOPY, COPY), (La::TCLONE, CLONE), (La::TDROP, DROP), (La::TFNONCE, FNONCE), (La::TFNMUT, FNMUT), (La::TFN, FN)];
@@ -2378,6 +2378,8 @@ impl G {
     }
     /// Does the program stand on the real core? Then its panics go to `panic_impl`, and lib/intrins.rs has the parts.
     pub fn real_core(&self) -> bool { self.lang[La::UNWSAID as usize] != 0 && self.lang[La::UNWBEGIN as usize] == 0 }
+    /// Does the program begin with `__program_begin` of our own std?
+    pub fn has_begin(&self) -> bool { self.target.is_unix() && self.lang[La::BEGIN as usize] != 0 && !self.feat(crate::mac::NOSTD) && self.real_std("rt", "lang_start", 1).is_none() }
     /// `name` of module `m` of the real std, if the program stands on that.
     #[cold]
     pub fn real_std(&self, m: &str, name: &str, ns: usize) -> Option<Def> {

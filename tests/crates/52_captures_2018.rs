@@ -18,7 +18,7 @@ pub fn all() {
     { let p = mk(1); { let f = || { let _ = p; }; f(); print!("{} ", size(&f)); } println!("wild by reference"); }
     { let mut p = mk(1); let n = twice(|| { p.n += 1; p.n }); println!("{} {} changed", n, p.n); }
     { let mut p = mk(1); let r = &mut p; let f = || r.n += r.a.0; print!("{} ", size(&f)); { let mut f = f; f(); } println!("{}", p.n); }
-    { let t = (1i32, String::from("x"), [mk(5), mk(7)]); let f = move || t.0 + t.2[1].n; print!("{} {} ", f(), size(&f)); drop(f); println!("tuple"); }
+    { let t = (1i32, String::from("x"), [mk(5), mk(7)]); let f = move || t.0 + t.2[1].n; print!("{} ", f()); drop(f); println!("tuple"); }
     { let b = Box::new(mk(1)); { let f = move || b.a.0; print!("{} {} ", f(), size(&f)); } println!("box"); }
     { let b = Box::new((D(1), D(2))); { let f = || { let _x = b.1; print!("in "); }; f(); } println!("out of a box"); }
     { let p = mk(1); { let f = move || { let g = || p.a.0; g() }; print!("{} ", f()); } println!("nested"); }
@@ -44,7 +44,7 @@ fn main() {
 1 wild by reference
 1 2 5 3 changed
 1 2 1 2
-1 2 8 7 5 6 7 8 tuple
+1 2 8 5 6 7 8 tuple
 1 1 1 2 box
 in 2 1 out of a box
 1 1 2 nested

@@ -169,7 +169,7 @@ fn lang_items(g: &G) {
     }
     let l = g.lang.get_mut();
     // Fns, by name.
-    for i in g.base.fns as usize..g.fns.len() { let f = &g.fns[i]; if matches!(g.name(g.modules[f.module as usize].name), "alloc" | "imp" | "pers_") { if let Some(k) = g.name(f.name).strip_prefix("__").and_then(|n| LANGS.iter().position(|x| *x == n)) { l[k] = i as u32; } } }
+    for i in g.base.fns as usize..g.fns.len() { let f = &g.fns[i]; if matches!(g.name(g.modules[f.module as usize].name), "alloc" | "imp" | "pers_" | "process") { if let Some(k) = g.name(f.name).strip_prefix("__").and_then(|n| LANGS.iter().position(|x| *x == n)) { l[k] = i as u32; } } }
     for i in 0..g.traits.len() { let t = &g.traits[i]; if t.lang != 0 { l[t.lang as usize - 1] = i as u32; } }
     for i in 0..g.adts.len() { let t = &g.adts[i]; if t.lang != 0 { l[t.lang as usize - 1] = i as u32; } }
     // The real core has no attribute for these.
@@ -375,9 +375,14 @@ pub fn is_open(g: &G, b: &ir::Kept, args: Ty) -> bool { !b.open.is_empty() && { 
 pub fn wide_body<'g>(g: &'g G, f: u32, args: Option<Ty>, fx: &mut fx::Fx<'g>) -> *const ir::Kept {
     // Where a generic body passes on an associated type, the argument is only known now.
     if let Some(args) = args { for (i, t) in g.tuple_of(args).iter().enumerate() { if g.no_size(*t) && (i > 63 || fx.relaxed_of(f as usize) >> i & 1 == 0) { fail(0, format!("the size for values of type `{}` cannot be known, as a type argument of `{}` needs one", g.tyname(*t), g.name(g.fns[f as usize].name))); } } }
-    let slot = g.wbodies.lock().unwrap().entry(if args.is_none() { f | 1 << 31 } else { f }).or_default().clone();
+    wide_ir(g, f, args.is_none(), fx)
+}
+/// The same, when the arguments need no look.
+pub fn wide_ir<'g>(g: &'g G, f: u32, thunk: bool, fx: &mut fx::Fx<'g>) -> *const ir::Kept {
+    let slot = g.wbodies.lock().unwrap().entry(if thunk { f | 1 << 31 } else { f }).or_default().clone();
     *slot.get_or_init(|| {
-        (fx.wide, fx.thunk) = (true, args.is_none());
+        if !thunk { if let Some(k) = g.old_ir(pre::WIDEIR, f) { return k as usize; } }
+        (fx.wide, fx.thunk) = (true, thunk);
         let k = guard(|| image::within(g, g.fns[f as usize].module, || { fx.func(f as usize); fx.b.keep(g) }));
         (fx.wide, fx.thunk) = (false, false);
         match k { Ok(k) => k as usize, Err(e) => std::panic::resume_unwind(Box::new(e)) }
@@ -484,6 +489,7 @@ fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops
     macro_rules! mark { ($n:expr) => {{ let n = Instant::now(); marks.push(($n, (n - last).as_secs_f64() * 1e3)); last = n; }}; }
     // Read.
     let (src, len) = match match &given { None => match realstd::patched(input) { None => util::map_file(input, at.text, X0 as usize + mac::TEXT), Some(t) => t.map(|t| util::copied(t, at.text, X0 as usize + mac::TEXT)) }, Some(l) => Ok(util::copied(l[input], at.text, X0 as usize + mac::TEXT)) } { Ok(v) => v, Err(e) => { opts::error(&format!("{input}: {e}"), ""); return 1; } };
+    if len < util::MUCH { util::huge_pages(false); }
     let more = threads == 0;
     // With several threads, symbols, types and tokens get their numbers and places by chance. Programs do not show it, but images do; and those that anybody may
     // make again must fit what stands on them.
@@ -552,7 +558,7 @@ fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops
         for (p, m) in procs.iter().zip(foreign) { g.names.set(root, EXT | g.sym_of(&p.name, false), 0, mkdef(d::MOD, m)); }
         *g.e15.get_mut() = (o.edition == "2015", g.crates.iter().any(|c| c.edition == "2015"));
         if base.is_some() && g.core.0 != 0 { prelude_of(g, &o.edition); }
-        if base.is_some() { g.mac.log.get_mut().extend([(g.base.tok, 0), (g.base.xtok, 0)]); }
+        if base.is_some() { let l = g.mac.log.get_mut(); let i = l.partition_point(|x| x.0 < g.base.tok); l.insert(i, (g.base.tok, 0)); l.push((g.base.xtok, 0)); }
     });
     mark!("setup");
     let r = guard(|| load::load(g, rest, at, len, if base.is_none() && inside() && !trusted { (concat!(include_str!("lib/intrins.rs"), include_str!("lib/simd.rs"), "#[cfg(not(target_family = \"wasm\"))] mod pers_ { use crate::{intrinsics_::imp::*, prelude::v1::*};\n", include_str!("lib/pers.rs"), "}\n"), collect::MIDDLE) } else if o.lib { ("", collect::EXTRA) } else { (wasmlink::runtime(target, base.as_ref().is_some_and(|b| b.row().iter().any(|m| m.krate().name == "std"))), collect::EXTRA) }, &mut threads, more && !one));
@@ -769,7 +775,7 @@ fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops
 fn times(marks: &[(&str, f64)]) -> String { marks.iter().map(|m| format!("{} {:.2}", m.0, m.1)).collect::<Vec<_>>().join("  ") }
 /// Writes all files that were asked for.
 fn outputs(g: &G, o: &opts::Opts, lib: &mut [u8], bin: &[u8]) -> i32 {
-    use std::{io::Write, os::unix::fs::OpenOptionsExt};
+    use std::os::unix::fs::OpenOptionsExt;
     let one = |f: &str, what: &str, r: std::io::Result<()>| match r { Ok(()) => { opts::wrote(f, what); true } Err(e) => { opts::error(&format!("cannot write `{f}`: {e}"), ""); false } };
     if !o.dep.is_empty() && !one(&o.dep, "dep-info", std::fs::write(&o.dep, load::dep_info(g, &o.about))) { return 1; }
     if !o.rmeta.is_empty() && !one(&o.rmeta, "metadata", if o.lib { image::write(&o.rmeta, lib, o.repro) } else { std::fs::write(&o.rmeta, "") }) { return 1; }
@@ -781,7 +787,7 @@ fn outputs(g: &G, o: &opts::Opts, lib: &mut [u8], bin: &[u8]) -> i32 {
     if !o.bin.is_empty() {
         let dev = image::special(&o.bin);
         if !dev { let _ = std::fs::remove_file(&o.bin); }
-        if !one(&o.bin, "link", if dev { std::fs::write(&o.bin, bin) } else { std::fs::OpenOptions::new().write(true).create_new(true).mode(0o755).open(&o.bin).and_then(|mut f| f.write_all(bin)) }) { return 1; }
+        if !one(&o.bin, "link", if dev { std::fs::write(&o.bin, bin) } else { std::fs::OpenOptions::new().write(true).create_new(true).mode(0o755).open(&o.bin).and_then(|mut f| util::write_all(&mut f, bin)) }) { return 1; }
     }
     0
 }
@@ -1784,10 +1790,10 @@ fn signatures(g: &'static G, threads: usize, lib: bool) {
         if g.find_where(mf.sig) != 0 { fail(mf.sig, "`main` function is not allowed to have a `where` clause"); }
         if mf.nparams != 0 { fail(mf.sig, "`main` function must take no arguments"); }
         let real = g.real_std("rt", "lang_start", 1);
-        if mf.ret != t::UNIT && mf.ret != t::NEVER || *g.main < g.base.fns || real.is_some() {
+        if mf.ret != t::UNIT && mf.ret != t::NEVER || *g.main < g.base.fns || real.is_some() || g.has_begin() {
             let tr = if real.is_some() { g.real_std("process", "Termination", 0).map_or(NONE, |t| di(t) as u32) } else { g.lang[La::TERMINATION as usize] };
             // An opaque type is looked at in the call.
-            if tr == NONE || mf.opaques == 0 && !g.holds(tr, mf.ret, 0) { fail(mf.sig, format!("`main` has invalid return type `{}`", g.tyname(mf.ret))); }
+            if tr == NONE || mf.opaques == 0 && mf.ret != t::UNIT && !g.holds(tr, mf.ret, 0) { fail(mf.sig, format!("`main` has invalid return type `{}`", g.tyname(mf.ret))); }
             let f = g.fns.at(*g.start as usize);
             let l = if real.is_some() && g.target.os != "wasi" { vec![t::ISIZE, g.ptr_to(g.ptr_to(t::U8, CPTR), CPTR)] } else { vec![] };
             (f.body, f.params, f.nparams, f.ret) = (mf.sig, g.tylist.extend(&l), l.len() as u32, if real.is_some() { t::ISIZE } else { t::UNIT }); *g.main.get_mut() = *g.start;

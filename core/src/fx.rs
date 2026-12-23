@@ -369,6 +369,8 @@ pub struct Fx<'g> {
 }
 
 const NCB: u32 = 11;
+/// In place of a name in `cached`, for a fn: 2 if it is unstable, else 1.
+const UNSTABLE: u32 = NONE - 1;
 /// In a key of `ncache`: seen from outside the module.
 const FAR: u32 = 1 << 29;
 const UREAD: &str = "access to union field";
@@ -383,6 +385,8 @@ const PREC: [u8; 64] = { let mut p = [0u8; 64];
     p[k::STAR as usize] = 9; p[k::SLASH as usize] = 9; p[k::PCT as usize] = 9; p[k::PLUS as usize] = 8; p[k::MINUS as usize] = 8; p[k::SHL as usize] = 7; p[k::SHR as usize] = 7;
     p[k::AND as usize] = 6; p[k::XOR as usize] = 5; p[k::OR as usize] = 4; let mut i = k::EQEQ; while i <= k::GE { p[i as usize] = 3; i += 1; } p[k::ANDAND as usize] = 2; p[k::OROR as usize] = 1; p };
 
+/// See `Fx::other_body`.
+type About = (Vec<(Ref, Ty, u32)>, Vec<(Ref, u32, u32)>, Vec<(Ref, u32, Ty, u32)>, Vec<(u32, Ref)>, Vec<(Ref, Ty)>);
 impl<'g> Fx<'g> {
     pub fn new(g: &'g G) -> Self {
         Fx { g, cut: (0, NOREF), low: crate::par::low(0), tail: 0, p: 0, st: 0, last_text: (NOREF, 0), macs: !g.side.is_null(), sited: if *g.mac.decls { crate::load::X0 } else { NONE }, home: NONE, up: Default::default(), x: Box::new(X::new(g)), hy: Default::default(), module: 0, self_ty: NONE, b: Body::default(), ret: 0, lt: Default::default(), ltps: Default::default(), kept: vec![], ltl: vec![], vars: vec![], scope: vec![0; *g.nsym + 1], undo: vec![], pls: vec![], loopstack: vec![], cx: vec![], args: vec![],
@@ -430,7 +434,10 @@ impl<'g> Fx<'g> {
     fn around(&self, mut m: u32, sym: u32, ns: usize) -> Def {
         while self.g.modules[m as usize].block { m = self.g.modules[m as usize].parent; let r = self.lookup(m, sym, ns); if r != 0 { return r; } }
         if ns == 0 && self.g.crates.len() > 2 { let r = self.g.other_crate(m, sym); if r != 0 { return r; } }
-        self.g.in_prel(m, sym, ns)
+        if *self.g.prel == 0 { return 0; }
+        // The one of std is globs of globs.
+        let p = self.g.prel_in(m);
+        if p == NONE { 0 } else { self.cached(p, sym, ns, || self.g.lookup(p, sym, ns)) }
     }
     /// `r` is what `sym` was found to be in module `m`: fails if globs also give something else.
     fn one(&self, m: u32, sym: u32, ns: usize, r: Def) {
@@ -2253,6 +2260,13 @@ impl<'g> Fx<'g> {
         let n = self.norm(ty, false);
         if !self.conc(n) || self.g.layout(n).lg as u32 > al { self.err("reference to field of packed struct is unaligned"); }
     }
+    /// Another body begins, whose instructions and locals have the same numbers: what is noted of those of this one, for `this_body` to put back.
+    pub(super) fn other_body(&mut self) -> About { self.last_text.0 = NOREF; { use std::mem::take; (take(&mut self.raws), take(&mut self.good), take(&mut self.unal), take(&mut self.kept), take(&mut self.roots)) } }
+    pub(super) fn this_body(&mut self, a: About) { self.last_text.0 = NOREF; (self.raws, self.good, self.unal, self.kept, self.roots) = a; }
+    /// The instructions from `n` on are thrown away, and others will have their numbers.
+    #[cold]
+    #[inline(never)]
+    fn cut_notes(&mut self, n: u32) { let old = |r: Ref| rk(r) != TMP || (ri(r) as u32) < n; self.raws.retain(|x| old(x.0)); self.good.retain(|x| x.2 <= n); self.unal.retain(|x| old(x.0)); }
     /// Type and place of field `fi` (global index) of nominal type `ty` at `p + off`.
     fn fplace(&mut self, ty: Ty, p: Ref, off: u32, fi: u32) -> (Ty, Ref, u32) {
         let f = self.g.fields[fi as usize];
@@ -3052,7 +3066,7 @@ impl<'g> Fx<'g> {
         if t != k::EQ && self.on() && !self.prim(lty) { return self.over_assign(t, e); }
         let mut path = if DR { self.path_at(e) } else { NONE };
         if !clean && DR { self.forget(d0.0); self.trim_recs(d0.1); self.trim_paths(n0); let n = self.b.ndrops - d0.2; self.b.ndrops -= n; self.b.ncalls -= n; }
-        if !clean { self.whalf.0 = NOREF; if !self.raws.is_empty() { self.cut_raws(n0); } self.b.cut(n0); self.again_due(); self.b.extra.truncate(x0); self.block_start = bs; self.dead = dead; self.last_call = self.last_call.min(n0); self.last_side = self.last_side.min(n0); if self.incl { self.trim(n0); } }
+        if !clean { self.whalf.0 = NOREF; if !self.raws.is_empty() || !self.unal.is_empty() { self.cut_notes(n0); } self.b.cut(n0); self.again_due(); self.b.extra.truncate(x0); self.block_start = bs; self.dead = dead; self.last_call = self.last_call.min(n0); self.last_side = self.last_side.min(n0); if self.incl { self.trim(n0); } }
         let agg = self.cls(lty) == Cls::Agg;
         let shift = t == k::SHLEQ || t == k::SHREQ;
         let (t0, hints) = (self.pos(), self.hinted);
@@ -4201,7 +4215,13 @@ impl<'g> Fx<'g> {
         self.adt_of(x).is_none() && !self.is_var(x) && (self.has_inherent(x, name, 0) || self.has_inherent(x, name, REF))
     }
     #[inline]
-    fn unstable(&self, f: usize) -> bool { f < self.g.base.fns as usize && !(self.g.own(self.p) && self.g.in_lib(self.module)) && crate::collect::is_unstable(self.g, f as u32, self.p) }
+    fn unstable(&self, f: usize) -> bool {
+        if f >= self.g.base.fns as usize { return false; }
+        let ask = || crate::collect::is_unstable(self.g, f as u32, self.p);
+        // For the program's own code only the fn matters.
+        if !self.g.own(self.p) { return ask(); }
+        !self.g.in_lib(self.module) && self.cached(f as u32, UNSTABLE, 0, || 1 + ask() as Def) == 2
+    }
     /// Does type `x` itself have method `name`, taking `self` as `rm` says (0 by value, else kind of reference)?
     fn has_inherent(&mut self, x: Ty, name: u32, rm: u32) -> bool {
         if let (0, Some(a)) = (mods(x), self.adt_of(x)) {

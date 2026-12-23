@@ -20,13 +20,14 @@ pub const TARGETS: [Target; 5] = [
 ];
 impl Target {
     pub fn has(&self) -> Vec<String> { self.base.split(' ').map(|x| x.to_string()).collect() }
+    pub fn is_unix(&self) -> bool { self.family == "unix" }
     /// Can a panic be caught there?
     pub fn unwinds(&self) -> bool { self.arch != Arch::Wasm32 }
     /// What is set for `cfg`, as rustc prints it. What is the case for the checks is also asked where fns of the crate are compiled in others, see `Fx::checks`.
     pub fn cfgs(&self, asserts: bool, over: bool, ub: bool, unwind: bool, features: &[String]) -> Vec<String> {
         let mut l = vec!["debug_assertions".to_string(), format!("panic=\"{}\"", if unwind { "unwind" } else { "abort" }), "target_endian=\"little\"".into(), "target_abi=\"\"".into()];
         for (n, on) in [("overflow_checks", over), ("ub_checks", ub)] { if on { l.push(n.into()); } }
-        if self.family == "unix" { l.push("unix".into()); }
+        if self.is_unix() { l.push("unix".into()); }
         for (n, v) in [("arch", self.arch_name), ("os", self.os), ("family", self.family), ("vendor", self.vendor), ("env", self.env), ("pointer_width", if self.lg == 3 { "64" } else { "32" })] { l.push(format!("target_{n}=\"{v}\"")); }
         for n in ["8", "16", "32", "64", "128", "ptr"] { if n != "128" || self.arch == Arch::Arm64 { l.push(format!("target_has_atomic=\"{n}\"")); l.push(format!("target_has_atomic_primitive_alignment=\"{n}\"")); l.push(format!("target_has_atomic_load_store=\"{n}\"")); } }
         if !asserts { l.remove(0); }

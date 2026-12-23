@@ -713,8 +713,7 @@ impl Fx<'_> {
         let (outer, n0) = (replace(&mut self.b, inner), self.pclos.len());
         let saved = (replace(&mut self.ret, ret), self.rdst, self.gret, take(&mut self.loopstack), take(&mut self.cx), (self.block_start, self.last_call, self.last_side, self.dead, self.div, self.nostruct, self.cmode, self.kctx), self.tagc, self.bind_base);
         let up = (self.incl, self.fast, self.vbase, { let x = self.npool.pop().unwrap_or_default(); replace(&mut self.notes, x) });
-        // They name instructions of the other body.
-        let raws = (take(&mut self.raws), take(&mut self.good));
+        let about = self.other_body();
         let mark = self.undo.len();
         (self.incl, self.fast, self.vbase) = (true, 0, self.vars.len() as u32);
         (self.rdst, self.gret, self.block_start, self.last_call, self.last_side, self.dead, self.div, self.cmode, self.kctx, self.tagc) = (ND, NOREF, 0, 0, 0, false, false, false, false, NOTAG);
@@ -758,7 +757,7 @@ impl Fx<'_> {
         let (across, out) = if coro { (self.states(&lent, ty, &items.iter().map(|i| if i.val { i.at.ty } else { NONE }).collect::<Vec<_>>()), self.coro.out) } else { ((vec![], vec![], vec![]), NONE) };
         if let Some(c) = old_coro { self.coro = c; }
         // Back in the enclosing body.
-        self.whalf.0 = NOREF; (self.raws, self.good) = raws;
+        self.whalf.0 = NOREF; self.this_body(about);
         let body = replace(&mut self.b, outer);
         let chains = match outer_d { Some((d, dr)) => { let c = take(&mut self.d.chains); self.d = d; self.dr = dr; c } None => vec![] };
         (self.ret, self.rdst, self.gret, self.loopstack, self.cx, (self.block_start, self.last_call, self.last_side, self.dead, self.div, self.nostruct, self.cmode, self.kctx), self.tagc, self.bind_base) = saved; self.kclo = kclo;

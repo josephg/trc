@@ -420,7 +420,7 @@ impl Fx<'_> {
         // An enum without variants.
         if !self.dead { self.raw(op::TRAP, 0, 0, 0, 0); self.dead = true; }
     }
-    /// The body of the fn that calls `main` if that has a result: `ExitCode::end(main())`.
+    /// The body of the fn that calls `main`: `__program_begin(); ExitCode::end(main())`, or without `end` if that has no result.
     pub(super) fn start(&mut self, args: &[E]) {
         let g = self.g;
         // `main` may be one of another crate.
@@ -439,7 +439,9 @@ impl Fx<'_> {
             let e = self.call_end(di(l), base, ND, gv, NONE);
             return self.ret_(e);
         }
+        if g.has_begin() { self.call_end(self.lang(La::BEGIN) as usize, base, ND, 0, NONE); }
         let e = self.call_end(f, base, ND, 0, NONE);
+        if g.fns[f].ret == t::UNIT { return self.ret_(e); }
         let gv = self.fresh_on(e.ty(), 1);
         if let L(p, o) | M(p, o) = e.v() { let p = self.addr(p, o); self.push_mem(p, e.ty()); } else { self.push_arg(e); }
         let f = self.core_def(g.adts[self.lang(La::EXIT_CODE) as usize].ty, "end");
