@@ -399,6 +399,8 @@ pub struct G {
     /// Endless recursion was found: no more instances.
     pub halt: std::sync::atomic::AtomicBool,
     pub cbodies: Mutex<std::collections::HashMap<(u32, bool), usize>>,
+    /// Instances of constants by the numbers that they depend on, see `ceval::depends`.
+    pub cnums: Mutex<std::collections::HashMap<(u32, Vec<i64>), u32>>,
     /// Statics that have an object but no value yet, see `ceval::settle`.
     pub declared: Mutex<Vec<u32>>,
     pub kbodies: VArr<*const crate::ir::Kept>,
