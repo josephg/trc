@@ -17,8 +17,8 @@ pub const PLAIN: Lx = Lx { pad: [0; 7], niche: None, un: false, enc: NOENC };
 fn mask(lg: u32) -> u128 { u128::MAX >> (128 - (8u32 << lg)) }
 impl Niche {
     fn new(off: u32, lg: u32, lo: u128, hi: u128) -> Option<Niche> { let n = Niche { off, lg, lo: lo as u64, hi: hi as u64 }; if n.spare() == 0 { None } else { Some(n) } }
-    /// Of a number of which all values from `lo` to `hi` are allowed, around zero if `hi` is less.
-    pub fn within(lg: u32, lo: u128, hi: u128) -> Option<Niche> { let m = mask(lg); let n = Niche::new(0, lg, lo & m, hi & m)?; if (n.wide(n.lo) & m, n.wide(n.hi) & m) == (lo & m, hi & m) { Some(n) } else { None } }
+    /// Of a number of which all values from `lo` to `hi` are allowed, around zero if `hi` is less. Of one with 16 bytes nothing is made of it: what looks for a variant reads 8.
+    pub fn within(lg: u32, lo: u128, hi: u128) -> Option<Niche> { if lg == 4 { None } else { Niche::new(0, lg, lo & mask(lg), hi & mask(lg)) } }
     /// Of 16 bytes only the lower half is kept: they are tags, whose values are small.
     fn wide(self, x: u64) -> u128 { if self.lg == 4 { x as i64 as i128 as u128 } else { x as u128 } }
     /// How many values are free.

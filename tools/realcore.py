@@ -112,6 +112,7 @@ RULES = [
     ('lang items that only our core has', r'\bpub\s+(?:const\s+)?(?:trait|enum)\s+(Debug|Default|Hash|Eq|Ord|IntoIterator|Result)\b', lambda m, f: f'#[lang = "{dict(IntoIterator="into_iterator", Eq="eq").get(m[1], m[1])}"] ' + m[0]),
     ('lang items that derust does not know', attr('lang'), lang),
     ('`PointeeSized` and `MetaSized` in bounds: `?Sized`', r'(?:(?<=[^:]:)|(?<=\+))\s*(?P<x>(?:marker::)?(?:PointeeSized|MetaSized)\b)', sizes),
+    ('`Option<NonZero<u128>>` is not as large as `u128`', r'(?<=-> Option<Self> \{\n)\s*unsafe \{ intrinsics::transmute_unchecked\(n\) \}|(?<=\n)        unsafe \{ intrinsics::transmute_unchecked\(n\) \}', 'if size_of::<Option<Self>>() == size_of::<T>() { return unsafe { intrinsics::transmute_unchecked(n) }; } let p = &raw const n as *const u8; let (mut i, mut z) = (0, true); while i < size_of::<T>() { if unsafe { *p.add(i) } != 0 { z = false; } i += 1; } if z { None } else { Some(unsafe { intrinsics::transmute_unchecked(n) }) }'),
     ('f16, f128: their modules', r'\bmod\s+(?=(?:f16|f128)\s*;)', whole),
     ('f16, f128: their modules', r'(?<=\n)    f(?:16|128) => (?=\{ (?:\w+::)*\w+\(x)', lambda m, f: (m.start(), f.pair[m.end()] + 1, '')),
     ('code for processors, which needs `core::arch`: that is another repository', r'\btarget_arch(?=\s*=\s*~|\s*=>)', lambda m, f: 'target_none' if f.path.endswith(('/hint.rs', '/slice/ascii.rs', '/str/pattern.rs')) else None),
