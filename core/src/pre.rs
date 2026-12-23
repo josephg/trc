@@ -211,8 +211,8 @@ impl G {
     pub fn of_image(&self, i: u32) -> bool { self.libopt && (self.old.making || self.old.some.load(Acquire) && self.old.again.lock().unwrap().1.get(&i).is_some_and(|o| self.galloc.load(Relaxed) == 0 || self.insts[*o as usize].depth & GALLOC == 0)) }
     /// The code `target` as the image names it.
     pub fn as_named(&self, target: u32) -> u32 { if target & RINST == 0 || !self.old.some.load(Acquire) { return target; } self.old.again.lock().unwrap().1.get(&(target & (RINST - 1))).map_or(target, |i| RINST | i) }
-    /// What the image found out of an instance: `BIG`.
-    pub fn is_big(&self, f: u32, args: Ty) -> bool { self.peek(f, args).is_some_and(|i| i < self.base.insts && self.insts[i as usize].depth & BIG != 0) }
+    /// What the image found out of an instance: `BIG`. With the checks of `ub_checks()` another one may be short: it has less taken in.
+    pub fn is_big(&self, f: u32, args: Ty) -> bool { self.peek(f, args).is_some_and(|i| i < self.base.insts && { let d = self.insts[i as usize].depth; (if d & (LAX | STRICT) != 0 { self.insts[self.twin(i) as usize].depth } else { d }) & BIG != 0 }) }
     /// Instance `i` of the image being made has something for `mask`.
     pub fn note_inst(&self, i: u32, flags: u32) { self.old.notes.lock().unwrap().push((i, flags)); }
     /// The IR of fn, closure or const `i`, if the image has it and it is right for this program.
