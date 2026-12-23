@@ -465,7 +465,9 @@ impl<'g> Fx<'g> {
     fn want(&mut self, t: u32, what: &str) { if !self.eat(t) { self.err(format!("expected {what}")); } }
     #[cold]
     fn err(&self, m: impl Into<String>) -> ! { fail(self.p, m) }
-    fn ident(&mut self) -> u32 { let t = self.t(); if t & 63 != k::IDENT { self.err("expected identifier"); } self.p += 1; t >> 6 }
+    #[cold]
+    fn no_ident(&self) -> ! { if self.p > 0 && self.g.tok(self.p - 1) == k::PATH && self.t() == kw(s::CRATE) { self.err("global paths cannot start with `crate`"); } self.err("expected identifier") }
+    fn ident(&mut self) -> u32 { let t = self.t(); if t & 63 != k::IDENT { self.no_ident(); } self.p += 1; t >> 6 }
 
     // ------------------------------------------------------------ inference
     fn newvar(&mut self, int: bool) -> Ty { if self.lt.len() as u32 == self.wnext { return self.forced(); } self.lt.push(if int { Lt::IntVar } else { Lt::Var }); LOCAL | (self.lt.len() as u32 - 1) }
@@ -778,7 +780,7 @@ impl<'g> Fx<'g> {
     fn relax(&mut self, me: Ty) {
         let q = self.p;
         while matches!(self.t() & 63, k::IDENT | k::PATH) || self.t() & 63 == k::KW && self.t() != kw(s::WHERE) { self.p += 1; }
-        if self.p == q { self.err("expected identifier"); }
+        if self.p == q { self.no_ident(); }
         self.relaxes = true;
         let i = me.wrapping_sub(t::PARAM0); if i < t::NPARAM { self.rlx |= 1 << i; } else if self.impls != 0 { self.relaxed_opaque(me); }
         if self.g.tok(self.p - 1) != tok(k::IDENT, s::SIZED) { fail(q, "bounds can only be relaxed with `?Sized`"); }
@@ -3430,7 +3432,7 @@ impl<'g> Fx<'g> {
             if !matches!(t & 63, k::IDENT | k::KW) { if t & 63 == k::MACID { self.p = start; return P::Mac; } self.err("expected path segment"); }
             self.p += 1;
             if sup && t == kw(s::SUPER) { cur = self.up(cur); continue; }
-            if t & 63 == k::KW { fail(self.p - 1, format!("expected identifier, found keyword `{}`", self.g.name(t >> 6))); }
+            if t & 63 == k::KW { let n = self.g.name(t >> 6); fail(self.p - 1, if matches!(t >> 6, s::CRATE | s::SELF | s::SUPER) { format!("`{n}` in paths can only be used in start position") } else { format!("expected identifier, found keyword `{n}`") }); }
             sup = false;
             if self.t() == k::PATH && self.at_lt(1) {
                 self.p += 1;
