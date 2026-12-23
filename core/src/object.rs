@@ -317,10 +317,10 @@ impl G {
         let me = self.tuple_of(args)[0];
         let b = self.dyn_ref(me, me).unwrap();
         let tr = self.fns[f as usize].tr - 1;
-        let args = self.on_self(me, &self.tuple_of(args)[1..self.traits[tr as usize].np as usize]);
-        // The one place that says how a receiver travels: a pointer as its first word, which is the thin pointer to the value; a struct around one by address, where
-        // the first word is that pointer too. It changes if small structs ever travel in registers.
-        let me = self.tylist[self.fns[f as usize].params as usize];
+        let (all, args) = (self.tuple_of(args), self.on_self(me, &self.tuple_of(args)[1..self.traits[tr as usize].np as usize]));
+        // The one place that says how a receiver travels: a pointer (also in a transparent struct) as its first word, which is the thin pointer to the value; another struct
+        // around one by address, where the first word is that pointer too. It changes if small structs ever travel in registers.
+        let me = match self.tylist[self.fns[f as usize].params as usize] { t::PARAM0 => t::PARAM0, t => self.inner(self.subst(t, all)) };
         let held = if mods(me) == 0 && me != t::PARAM0 { crate::cg::AGGR } else { 0 };
         match self.slots(b).iter().position(|s| *s == Slot::Fn(f, args)) { Some(i) => held | (i as u32 + 3), None => fail(self.fns[f as usize].sig, format!("the method `{}` cannot be invoked on a trait object", self.name(self.fns[f as usize].name))) }
     }
@@ -341,7 +341,7 @@ impl G {
     fn shared(&self, t: Ty, tr: u32, args: Ty, depth: u32) -> u32 {
         let once = tr == FNONCE;
         if self.callable(t).is_none() { return RINST | self.instance(if once { FONCE } else { FSHIM }, self.intern_tuple(&[t, self.pair(args).1, FKIND[(tr - FNONCE) as usize]]), depth); }
-        let direct = mods(t) == 0 && matches!(self.tys[t as usize], Tk::Closure(c, _) if { let c = &self.clos[c as usize]; c.ncaps != 0 && (!once || c.kind == 1 || !self.needs_drop(t)) });
+        let direct = mods(t) == 0 && matches!(self.tys[t as usize], Tk::Closure(c, _) if { let c = &self.clos[c as usize]; c.ncaps != 0 && (!once || c.kind == 1 || !self.needs_drop(t) && c.lends == 0) });
         if direct { return self.code_of(t, depth); }
         RINST | self.instance(if once { FONCE } else { FSHIM }, self.intern_tuple(&[t]), depth)
     }
@@ -780,9 +780,10 @@ impl Fx<'_> {
         // Through references as far as they go; the last step finds the object, if it is one.
         let (mut at, mut u) = (E::new(t, L(me, 0)), t);
         // A box whose call drops what is in it is left with memory to free.
-        let eaten = g.is_box(t) && g.consumed(t) && own.is_none_or(|x| x.0 == FNONCE);
+        let lends = once && own.is_none() && g.lends(t);
+        let eaten = g.is_box(t) && (lends || g.eaten(t)) && own.is_none_or(|x| x.0 == FNONCE);
         loop {
-            if mods(u) != 0 && own.is_none() { at = self.deref(at); u = g.deref(u).1; } else if g.is_box(u) { at = self.unbox(at, u); u = g.boxed(u); if eaten { break; } } else { break; }
+            if mods(u) != 0 && own.is_none() { at = self.deref(at); u = g.deref(u).1; } else if g.is_box(u) { at = self.unbox(at, u); u = g.boxed(u); if eaten && !lends { break; } } else { break; }
         }
         if let Some((tr, a)) = own {
             let k = match tr { FNONCE => 0, FNMUT => MUTREF, _ => REF };
@@ -797,11 +798,13 @@ impl Fx<'_> {
             self.pls = pls;
             return self.finish();
         }
-        let f = match at.v() { F(p, m) => { let t0 = self.pos(); self.args.push((p, t0)); self.args.push((m, t0)); FCALLM } _ => { let S(p) = self.addr_of(at) else { unreachable!() }; let t0 = self.pos(); self.args.push((p, t0)); FCALL } };
+        let mut held = NOREF;
+        let f = match at.v() { F(p, m) => { let t0 = self.pos(); self.args.push((p, t0)); self.args.push((m, t0)); FCALLM } _ => { let S(p) = self.addr_of(at) else { unreachable!() }; held = p; let t0 = self.pos(); self.args.push((p, t0)); FCALL } };
         self.pass_args(&l[1..], &pls[1..]);
         self.b.gcalls.push((f, self.b.gargs.len() as u32, 1)); self.b.gargs.push(u);
         let d = self.rdst;
         let e = self.emit_call(GENF | (self.b.gcalls.len() as u32 - 1), ret, base, d, 1);
+        if lends { self.keep(held, u, d, ret); }
         if eaten { self.drop_eaten(t, u, me); } else if once { self.drop_callee(t, me); }
         if !self.dead { self.ret_(e); }
         self.pls = pls;
@@ -838,7 +841,8 @@ impl Fx<'_> {
             let o = o + g.field_off(a, i as u32) as u32;
             match self.cls(*y) { Cls::Unit => {} Cls::Agg => { let q = self.addr(p, o); self.push_mem(q, *y); } _ => { let e = self.rv(E::new(*y, L(p, o))); self.push_arg(e); } }
         }
-        self.b.gcalls.push((f, self.b.gargs.len() as u32, 1)); self.b.gargs.push(t);
+        // By value: see `Cg::call_val`.
+        self.b.gcalls.push((f, self.b.gargs.len() as u32, 1 + once as u32)); self.b.gargs.push(t); if once { self.b.gargs.push(t::UNIT); }
         let d = self.rdst;
         let e = self.emit_call(GENF | (self.b.gcalls.len() as u32 - 1), ret, base, d, 1);
         if once { if let L(p, _) | M(p, _) = at.v() { self.drop_callee(t, p); } }
@@ -849,7 +853,7 @@ impl Fx<'_> {
 
     // ---- values with metadata
     /// Calls `FSIZE`, `FALIGN` or `FDROPM` for type `ty`.
-    fn meta_call(&mut self, f: u32, ty: Ty, args: &[Ref], ret: Ty) -> E {
+    pub(super) fn meta_call(&mut self, f: u32, ty: Ty, args: &[Ref], ret: Ty) -> E {
         let base = self.args.len();
         for a in args { self.push_arg(E::new(t::USIZE, S(*a))); }
         self.b.gcalls.push((f, self.b.gargs.len() as u32, 1)); self.b.gargs.push(ty);

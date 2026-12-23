@@ -161,7 +161,7 @@ fn legit(g: &G, kind: u8, ty: Ty, o: u32, tk: u32) {
             continue;
         }
         if t < t::NPRIM || ob.relocs.is_empty() || g.is_union(t) { continue; }
-        if let Tk::Array(el, n) = g.tys[t as usize] { for i in 0..n { todo.push((el, o, off + i * g.layout(el).size, false)); } continue; }
+        if let Tk::Array(el, n) = g.tys[t as usize] { for i in 0..if g.layout(el).size == 0 { n.min(1) } else { n } { todo.push((el, o, off + i * g.layout(el).size, false)); } continue; }
         for (ft, at) in live(g, t, ob, off) { todo.push((ft, o, at, false)); }
     }
 }
@@ -327,7 +327,7 @@ pub fn anon128(g: &G, p: u32, module: u32, self_ty: Ty, ty: Ty, one: bool) -> (i
     let g: &'static G = unsafe { &*(g as *const G) };
     let mut fx = evaluator(g);
     let mut p1 = p;
-    let v = twice(&mut fx, |fx| { fx.reset(); if module < *g.root { fx.drops_on(); } (fx.p, fx.module, fx.self_ty, fx.cmode, fx.kctx) = (p, module, self_ty, true, true); let r = if one { fx.const_one(ty) } else { fx.const_init(ty) }; p1 = fx.p; r });
+    let v = twice(&mut fx, |fx| { fx.reset(); if module < *g.root { fx.drops_on(); } (fx.p, fx.module, fx.self_ty, fx.cmode, fx.kctx, fx.inner) = (p, module, self_ty, true, true, true); let r = if one { fx.const_one(ty) } else { fx.const_init(ty) }; p1 = fx.p; r });
     fx.finish();
     let v = v.filter(|_| fx.b.insts.iter().all(|i| i.op == op::NOP)).map(|v| v as i128).unwrap_or_else(|| {
         fx.store_init(ty);
@@ -715,7 +715,7 @@ impl Vm<'_> {
         let fun = &g.fns[f as usize];
         if fun.body == 0 || !fun.konst && !g.in_core(fun.module) { self.bad(format!("cannot call non-const function `{}` in constants", g.name(fun.name))); }
         let body = |wide: bool| { let known = g.cbodies.lock().unwrap().get(&(f, wide)).copied(); known.unwrap_or_else(|| {
-            if *g.ready < 3 { early_sig(g, f as usize); }
+            if !*g.sigs { early_sig(g, f as usize); }
             let mut fx = evaluator(g);
             (fx.wide, fx.cread) = (wide, true);
             crate::image::within(g, fun.module, || fx.func(f as usize));
@@ -756,10 +756,16 @@ impl Vm<'_> {
         macro_rules! set { ($l:expr, $v:expr) => {{ let (l, v) = ($l as usize, $v); let (o, at, n, _) = c.home[l]; if o == 0 { loc[l] = v; } else { self.put(Cv { v: 0, obj: base as u32 + o, un: 0 }, at as usize, n as usize, v); } }}; }
         if b.ndrops != 0 { for (l, x) in b.locals.iter().zip(&mut loc) { if l.flags & DFLAG != 0 { x.v = (l.depth == 2) as i64; } } }
         if b.sret != NOREF { set!(ri(b.sret), sret); }
-        for (&p, &a) in b.params.iter().zip(args) {
+        let mut args = args.iter();
+        for &p in b.params {
             let l = (p & 0x3fff_ffff) as usize;
             let ty = rt(b.locals[l].ty);
+            // Here a transparent struct goes by address, as others do: parts of it may be unset.
+            let whole = p >> 30 != PM_REG && g.by_addr(ty);
+            if whole && p >> 30 == PM_HI { continue; }
+            let Some(&a) = args.next() else { break };
             match p >> 30 {
+                PM_LO if whole => self.copy(mem(l), a, ty, 1),
                 PM_REG if b.cabi && c.home[l].0 == 0 && b.locals[l].flags & MEM != 0 => self.copy(mem(l), a, ty, 1),
                 PM_REG => set!(l, a),
                 PM_LO => { let n = if g.is_fat(ty) { g.pw } else { g.layout(ty).size as u32 }; self.put(mem(l), 0, n as usize, a); }
@@ -810,7 +816,7 @@ impl Vm<'_> {
                 op::PADD => { let mut p = val!(i.a); p.v += i.b as i64; tmp[pc] = p; }
                 op::FIELD => { let mut p = val!(i.a); p.v += g.field_off(ty, i.b) as i64; tmp[pc] = p; }
                 op::ISVAR => { let v = self.variant(val!(i.a), ty); tmp[pc] = Cv { v: (v == i.b) as i64, obj: 0, un: 0 }; }
-                op::DISC => { let v = self.variant(val!(i.a), ty); tmp[pc] = Cv { v: g.disc(v as usize), obj: 0, un: 0 }; }
+                op::DISC => { let v = if g.no_enum(ty) { 0 } else { let v = self.variant(val!(i.a), ty); g.disc(v as usize) }; tmp[pc] = Cv { v, obj: 0, un: 0 }; }
                 op::SETVAR => if let Some((o, k, v, wide)) = g.says(ty, i.b) { let (p, o) = (val!(i.a), i.x as usize + o as usize); self.put(p, o, 1 << (k & 3), Cv { v, obj: 0, un: 0 }); if wide { self.put(p, o + 8, 8, Cv { v: v >> 63, obj: 0, un: 0 }); } },
                 op::SIZEOF => tmp[pc] = Cv { v: g.about(i.a, ty), obj: 0, un: 0 },
                 op::ACONST => { let v = inst(g, i.a, rt(i.b)); tmp[pc] = Cv { v: g.kinsts[v as usize].val, obj: 0, un: 0 }; }
@@ -826,8 +832,8 @@ impl Vm<'_> {
                     d.v += x[1] as i64;
                     let mut src = val!(x[2]);
                     if i.op == op::COPY { src.v += x[3] as i64; self.copy(d, src, ty, 1); }
-                    else if l.kind != 0 && i.x == 0 { let n = g.flen(b.ltres, x[3]); if src.v != 0 || src.obj != 0 || src.un != 0 { for _ in 0..n { self.put(d, 0, l.size as usize, src); d.v += l.size as i64; } } else if n != 0 { self.zero(d, n as usize * l.size as usize); } }
-                    else { self.copy(d, src, ty, g.flen(b.ltres, x[3])); }
+                    else if l.kind != 0 && i.x == 0 { let n = g.flen(b.ltres, x[3], l.size); if src.v != 0 || src.obj != 0 || src.un != 0 { for _ in 0..n { self.put(d, 0, l.size as usize, src); d.v += l.size as i64; } } else if n != 0 { self.zero(d, n as usize * l.size as usize); } }
+                    else { self.copy(d, src, ty, g.flen(b.ltres, x[3], l.size)); }
                 }
                 op::CHKIDX => if num!(i.a).v as u64 >= num!(i.b).v as u64 { self.bad("index out of bounds in constant"); },
                 op::CHKLE => if num!(i.a).v as u64 > num!(i.b).v as u64 { if self.prom && self.depth == 0 { self.over = true; } else { self.bad("slice out of bounds, or overflow, in constant"); } },
@@ -853,7 +859,7 @@ impl Vm<'_> {
                     while let Some((t, p)) = todo.pop() {
                         if !g.needs_drop(t) { continue; }
                         let bad = || self.bad(format!("destructor of `{}` cannot be evaluated at compile-time", g.tyname(t)));
-                        if let Tk::Array(e, n) = g.tys[t as usize] { for k in 0..n { let mut p = p; p.v += k as i64 * g.layout(e).size as i64; todo.push((e, p)); } continue; }
+                        if let Tk::Array(e, n) = g.tys[t as usize] { for k in 0..if n >> 31 != 0 { 0 } else { n } { let mut p = p; p.v += k as i64 * g.layout(e).size as i64; todo.push((e, p)); } continue; }
                         let a = g.adt(t);
                         if a.is_some_and(|a| a.drop != 0) { bad() }
                         let is = if a.is_some_and(|a| a.kind == 3) { Some(self.variant(p, t)) } else { None };
@@ -907,7 +913,7 @@ impl Vm<'_> {
                         if t == NONE { l.push(a); continue; }
                         // The address of a value whose class this body does not know.
                         let t = rt(t);
-                        if mods(t) != 0 && g.is_fat(t) { for o in [0, g.pw] { l.push(self.get(a, o as usize, g.pw as usize, false)); } } else { let k = kd(t); if k != 0 { l.push(self.get(a, 0, 1 << (k & 3), k & 4 != 0)); } else if !g.is_unit(t) { l.push(a); } }
+                        if mods(t) != 0 && g.is_fat(t) { for o in [0, g.pw] { l.push(self.get(a, o as usize, g.pw as usize, false)); } } else { let k = kd(t); if k != 0 { l.push(self.get(a, 0, 1 << (k & 3), k & 4 != 0)); } else if !g.is_unit(g.inner(t)) { l.push(a); } }
                     }
                     let to = b.extra[x + 1];
                     let to = if to != NOREF { val!(to) } else { Cv::default() };

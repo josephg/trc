@@ -26,7 +26,7 @@ fn leaves(g: &G, t: Ty, off: u32, f: &mut dyn FnMut(u32, u8)) {
     if mods(t) != 0 { f(off, g.pk); return f(off + g.pw, g.pk); }
     if is_wide(t) { f(off, HALF); return f(off + 8, HALF); }
     match g.tys[t as usize] {
-        Tk::Array(e, n) => { let z = g.layout(e).size; for i in 0..n { leaves(g, e, off + i * z, f); } }
+        Tk::Array(e, n) => { let z = g.layout(e).size; for i in 0..if z == 0 { n.min(1) } else { n } { leaves(g, e, off + i * z, f); } }
         Tk::Tuple(a, n) => for i in 0..n { leaves(g, g.tylist[(a + i) as usize], off + g.field_off(t, i) as u32, f); },
         Tk::Closure(c, a) => { let c = &g.clos[c as usize]; for i in 0..c.ncaps { leaves(g, g.subst(g.tylist[(c.caps + i) as usize], g.tuple_of(a)), off + g.field_off(t, i) as u32, f); } }
         _ => {
@@ -38,36 +38,22 @@ fn leaves(g: &G, t: Ty, off: u32, f: &mut dyn FnMut(u32, u8)) {
         }
     }
 }
-/// Stops at types that travel in ways of their own. `on`: on the stack of arm64.
+/// Stops at types that travel in ways of their own.
 #[cold]
-fn special(g: &G, t: Ty, on: bool) {
+fn special(g: &G, t: Ty) {
     if mods(t) != 0 { return; }
     let Some(a) = g.adt(t) else { return };
-    let no = || fail(a.tok, format!("unsupported: type `{}` with this `repr` in a call from or to C", g.tyname(t)));
-    if g.inside(t, attr::ALIGNED | attr::PACKED) { no(); }
-    // Transparent: as the only field with a size. Small integers are extended, and packed on the stack; a struct of one is not.
-    let (mut t, mut any) = (t, false);
-    while let Some(a) = g.adt(t) {
-        let l = if let Tk::App(_, s, n) = g.tys[t as usize] { g.tylist.slice(s as usize, n as usize) } else { &[] };
-        if a.repr & attr::TRANSPARENT == 0 { break; }
-        any = true;
-        let mut it = (a.f0..a.f0 + a.nf).map(|i| g.subst(g.fields[i as usize].ty, l)).filter(|f| !g.is_unit(*f) && g.layout(*f).size != 0);
-        let Some(f) = it.next() else { return };
-        if it.next().is_some() { fail(a.tok, "transparent struct needs at most one field with non-trivial size or alignment"); }
-        t = f;
-        if mods(t) != 0 { break; }
-    }
-    let l = g.layout(t);
-    if any && l.kind != 0 && l.size < if on { 8 } else { 4 } && g.target.arch != Arch::Wasm32 { no(); }
+    if g.inside(t, attr::ALIGNED | attr::PACKED) { fail(a.tok, format!("unsupported: type `{}` with this `repr` in a call from or to C", g.tyname(t))); }
 }
 pub fn classify(g: &G, params: &[Ty], ret: Ty) -> CSig { classify_v(g, params, ret, NONE) }
 /// With `fixed` parameters before `...`. For wasm only those may be given.
 pub fn classify_v(g: &G, params: &[Ty], ret: Ty, fixed: u32) -> CSig {
     let arch = g.target.arch;
     let by = |t: Ty| -> (By, Layout, u8) {
+        let t = g.c_inner(t);
         if g.is_unit(t) { return (By::None, Layout { size: 0, align: 1, kind: 0 }, 0); }
         let l = g.layout(t);
-        if l.kind == 0 { special(g, t, false); }
+        if l.kind == 0 { special(g, t); }
         if mods(t) != 0 && l.kind == 0 { fail(0, format!("unsupported: `{}` in the signature of an extern fn", g.tyname(t))); }
         let mut sse = 0;
         (if l.size == 0 { By::None } else if l.kind != 0 { By::Val } else if arch == Arch::Arm64 {
@@ -101,7 +87,6 @@ pub fn classify_v(g: &G, params: &[Ty], ret: Ty, fixed: u32) -> CSig {
         let copy = arch == Arch::X64 && b == By::Ref;
         if arch == Arch::Wasm32 && lay.size == 16 && lay.align == 16 && { let (mut n, mut w) = (0, true); leaves(g, *t, 0, &mut |_, k| { n += 1; w &= k == HALF; }); n == 2 && w } { reg += 2; return Pass { reg: reg - 2, vreg: 0, sse: 0, off: 0, by: By::Two, lay }; }
         if copy { b = By::Bytes; } else if n <= nreg - reg && v <= 8 - vreg { reg += n; vreg += v; return Pass { reg: reg - n, vreg: vreg - v, sse, off: 0, by: b, lay }; }
-        if lay.kind == 0 { special(g, *t, arch == Arch::Arm64); }
         // arm64: nothing goes to a register of the same sort after the first that did not fit. Apple packs scalars and floats.
         if arch == Arch::Arm64 { if v != 0 { vreg = 8; } else { reg = nreg; } }
         let (al, size) = if arch == Arch::Arm64 && b == By::Val && !on { (lay.size, lay.size) } else if let By::Hfa(..) = b { (lay.align as u32, lay.size) } else if b == By::Bytes { ((lay.align as u32).max(8), (lay.size + 7) & !7) } else { (8, 8) };
@@ -130,7 +115,7 @@ pub fn check(g: &G) {
         let f = &g.fns[i];
         if !f.cabi { continue; }
         let l = g.tylist.slice(f.params as usize, f.nparams as usize);
-        for t in l.iter().chain([&f.ret]) { if !g.hasp(*t) && g.is_fat(*t) { fail(f.sig, format!("unsupported: `{}` in the signature of an extern fn", g.tyname(*t))); } }
+        for t in l.iter().chain([&f.ret]) { if !g.hasp(*t) && g.is_fat(g.c_inner(*t)) { fail(f.sig, format!("unsupported: `{}` in the signature of an extern fn", g.tyname(*t))); } }
     }
 }
 
@@ -189,8 +174,10 @@ impl<I> Cg<I> where Cg<I>: Emit {
         } }
         let mut it = fl.iter();
         for (a, t) in s.args.iter().zip(ps) {
-            if g.is_unit(*t) { continue; }
-            let &(r, o, k) = it.next().unwrap();
+            if g.is_unit(g.inner(*t)) { continue; }
+            let &(r, o, mut k) = it.next().unwrap();
+            // Of a struct of a fat pointer `call` made two.
+            if k != 0 && g.is_fat(g.inner(*t)) { it.next(); k = 0; }
             match a.by {
                 By::None => self.drop1(b, r),
                 By::Bytes | By::Hfa(..) if a.reg != NONE => {

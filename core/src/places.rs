@@ -55,11 +55,11 @@ impl Sites {
             let (a, ins) = (b.at[a], b.insts[(s.i & !BY0) as usize]);
             let q = g.srcpos(a.tok);
             let Some(c) = g.cut(q) else { continue };
-            let file = self.files.iter().position(|f| std::ptr::eq(f.0, c.file)).unwrap_or_else(|| { self.files.push((c.file, q)); self.files.len() - 1 });
+            let file = self.file(c.file, q);
             if cur != Some(file) {
                 self.parts.push(Part { at, rec: self.rec.len() as u32, file: file as u32, flags: if !b.track { 0 } else if up.is_none() { TRACK | LEAF } else { TRACK } });
-                if b.track { var(&mut self.rec, up.unwrap_or(0) as u64); }
-                cur = Some(file); line = 0;
+                line = if b.track { self.tracked(g, b, up) } else { 0 };
+                cur = Some(file);
             }
             let (l, col) = g.place(q);
             var(&mut self.rec, (s.at - at) as u64);
@@ -75,8 +75,20 @@ impl Sites {
             }
         }
         // What is called from there may be a fn whose panics tell the place of the caller of this one.
-        if b.track && cur.is_none() { self.parts.push(Part { at: start, rec: self.rec.len() as u32, file: 0, flags: BARE | TRACK | if up.is_none() { LEAF } else { 0 } }); var(&mut self.rec, up.unwrap_or(0) as u64); }
+        if b.track && cur.is_none() {
+            let (file, flags) = g.cut(b.def).map_or((0, BARE), |c| (self.file(c.file, b.def) as u32, 0));
+            self.parts.push(Part { at: start, rec: self.rec.len() as u32, file, flags: flags | TRACK | if up.is_none() { LEAF } else { 0 } });
+            self.tracked(g, b, up);
+        }
         raw.clear(); self.raw = raw;
+    }
+    fn file(&mut self, f: &'static File, q: u32) -> usize { self.files.iter().position(|x| std::ptr::eq(x.0, f)).unwrap_or_else(|| { self.files.push((f, q)); self.files.len() - 1 }) }
+    /// What stands before the records of a fn that tells the place of its caller: `up`, and the place of the fn itself, which counts if it was called through a pointer:
+    /// such calls have no record. It is taken to be in the file of the records. Gives its line.
+    fn tracked(&mut self, g: &G, b: &Ir, up: Option<u32>) -> i64 {
+        let (l, col) = if b.def == 0 { (0, 0) } else { g.place(b.def) };
+        var(&mut self.rec, up.unwrap_or(0) as u64); var(&mut self.rec, l as u64); var(&mut self.rec, col as u64);
+        l as i64
     }
     /// Code that says nothing starts at `at`.
     #[inline]
@@ -146,6 +158,7 @@ fn op_kind(o: u8) -> u32 { match o { op::ADD => pn::ADD, op::SUB => pn::SUB, op:
 
 /// The table: `base` + 0: number of parts, 4: offset of the texts, each with its length before it, 8: of the names of files, likewise, 12: 0 on arm64;
 /// from 16 on for each part how far before the table it begins, the offset of its records, its file and flags.
+/// The records of a part begin, if its fn is `TRACK`, with where the return address is, and unless it is a routine line and column of the fn, from which the lines go on.
 /// A record: how far behind the one before the call ends, the kind, line (difference to the one before) and column, operands or text.
 pub struct Table { pub b: Vec<u8>, /** Batch and offset of each part. */ parts: Vec<(u32, u32)> }
 pub const HEAD: usize = 16;

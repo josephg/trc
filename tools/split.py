@@ -19,11 +19,14 @@ def one(x):
     else: os.mkdir(d); s = d + '/main.rs'; shutil.copy(f, s)
     t = open(s, encoding='utf8', errors='surrogateescape', newline='').read()
     flags = next((shlex.split(l[9:]) for l in t.splitlines()[:4] if l.startswith('// flags:')), [])
+    # What a `use` brings has to be seen by the program.
+    if not re.search(r'(?m)^(?:pub )?fn main\s*\(', t): t, used = re.subn(r'(?m)^use (?=.*(?: as main|\*);)', 'pub use ', t)
+    else: used = 0
     # The one in the root starts a line, if there are others.
     for q in r'(?m)^fn main\s*\(', r'(?m)^(?:pub(?:\([^)]*\))? )?fn main\s*\(', r'(?:pub(?:\([^)]*\))? )?\bfn main\s*\(':
         t, k = re.subn(q, 'pub fn main(', t, count=1)
         if k: break
-    if k != 1: return f'{f}: no main'
+    if k != 1 and not used: return f'{f}: no main'
     open(s, 'w', encoding='utf8', errors='surrogateescape', newline='').write(t)
     open(d + '/user_.rs', 'w').write('fn main() { main::main(); }')
     r, _, e = run([cc, 'main.rs', '-o', 'whole'] + target + flags, d)

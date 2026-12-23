@@ -136,3 +136,4 @@ Steps 1 and 2 can be done now, and give most of what users see as long as they h
 - Cross compilation: the macro crate is for the host, the library as well. The compiler has both libraries, as it is one binary for all targets; two libraries in one process are tried nowhere yet, but the macro crate is compiled by a run of its own.
 - On the Mac 2 to 3 ms per macro crate is as much as a small crate takes. If that hurts: one child for all macro crates of a compilation, linked from their `.rlib`s once and kept by cargo's hash; or a resident process.
 - `mixed_site` for items: a name that a proc macro writes with it is seen under its plain name, the same gap as with `macro` (macros.md).
+- `r#a` in what a macro returns becomes `a`; seen only by `stringify!` and by rules that name one of them.

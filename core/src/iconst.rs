@@ -370,7 +370,7 @@ impl Fx<'_> {
                     self.targs.clear(); self.tq.clear();
                     return (c.ty != 0 && (!self.nd(c.ty) && !g.cells(c.ty) || c.np == 0 && !c.scalar && c.holds == 0)).then_some(q);
                 }
-                let td = if u & 63 == k::LC && !self.nostruct { self.unalias(td) } else { 0 };
+                let (td, vd) = if u & 63 == k::LC && !self.nostruct { (self.unalias(td), braced(td, vd)) } else { (0, vd) };
                 let own = self.pty;
                 self.pt = t::NEVER;
                 let adt = match dk(vd) {

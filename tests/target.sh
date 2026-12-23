@@ -17,7 +17,8 @@ flags() { [ -f "$1" ] && sed -n '1s,^// flags: ,,p' "$1"; }
 limit() { perl -e 'alarm shift; exec @ARGV or exit 127' "$@"; }
 one() { f=${1%/} k=${1//\//_} all=$1 fl=$(flags "$1"); [ -d "$1" ] && { all=$(find "$1" -type f | LC_ALL=C sort); f=$f/main.rs; }; h=$( (echo 2 $ora $V; cat $all) | git hash-object --stdin); e=$O/$k.$h; case $f in tests/run_freebsd/*) e=$W/$k.said; sed -n 's|^//= ||p' "$f" > "$e";; esac
   if [ ! -s "$e" ]; then # oracle: 134 and 101 are both a panic
-    RUSTC_BOOTSTRAP=1 limit 60 rustc --edition 2021 -A warnings -C debug-assertions=on -C overflow-checks=on -C panic=abort $fl --target $OT "$f" -o "$W/$k.rs" 2>"$W/$k.rerr" || { echo "ORACLE-REJECTS $f"; return; }
+    on='-C debug-assertions=on -C overflow-checks=on'; case $fl in *debug-assertions*) on=;; esac
+    RUSTC_BOOTSTRAP=1 limit 60 rustc --edition 2021 -A warnings $on -C panic=abort $fl --target $OT "$f" -o "$W/$k.rs" 2>"$W/$k.rerr" || { echo "ORACLE-REJECTS $f"; return; }
     limit 20 $ora "$W/$k.rs" > "$W/$k.exp" 2>/dev/null; r=$?; [ $r = 134 ] && r=101
     case $r in 124|137|142|143|152) echo "ORACLE-HANGS $f ($r; not kept)"; return;; esac; echo "exit $r" >> "$W/$k.exp"; cp "$W/$k.exp" "$e.$$" && mv "$e.$$" "$e"; rm -f "$W/$k.rs"
   fi
