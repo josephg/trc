@@ -18,7 +18,7 @@ fn sf(k: u8) -> u32 { if k & 3 == 3 { 1 << 31 } else { 0 } }
 fn fty(k: u8) -> u32 { ((k & 1) as u32) << 22 }
 const EQ: u32 = 0; const NE: u32 = 1; const HS: u32 = 2; const LO: u32 = 3; const VS: u32 = 6; const HI: u32 = 8; const LS: u32 = 9; const GE: u32 = 10; const LT: u32 = 11; const GT: u32 = 12; const LE: u32 = 13;
 /// N:immr:imms for a logical immediate, if encodable.
-fn logimm(v: u64, is64: bool) -> Option<u32> {
+pub fn logimm(v: u64, is64: bool) -> Option<u32> {
     let v = if is64 { v } else { let x = v & 0xffff_ffff; x | x << 32 };
     if v == 0 || v == !0 { return None; }
     let mut size = 64;
@@ -26,7 +26,7 @@ fn logimm(v: u64, is64: bool) -> Option<u32> {
     let mask = if size == 64 { !0 } else { (1u64 << size) - 1 };
     let e = v & mask;
     let ones = e.count_ones();
-    let rot = if e & 1 == 0 { e.trailing_zeros() } else { let lead = (!(e | !mask)).leading_zeros() - (64 - size); size - lead };
+    let rot = if e & 1 == 0 { e.trailing_zeros() } else { let lead = (!(e | !mask)).leading_zeros() - (64 - size); (size - lead) % size };
     let un = if rot == 0 { e } else { (e >> rot | e << (size - rot)) & mask };
     if un != if ones == 64 { !0 } else { (1u64 << ones) - 1 } { return None; }
     let immr = (size - rot) % size;

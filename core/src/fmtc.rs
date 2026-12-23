@@ -178,7 +178,7 @@ impl Fx<'_> {
         Some((vec![Piece::Text(text)], vec![], vec![]))
     }
     /// Is what starts at `q` a string literal, or a macro that gives one?
-    fn texts(&self, mut q: u32) -> bool {
+    pub(super) fn texts(&self, mut q: u32) -> bool {
         while self.g.tok(q) & 63 == k::NTO { q += 1; }
         let t = self.g.tok(q);
         t & 63 == k::STR && !matches!(self.g.tok(q + 1) & 63, k::DOT | k::LB) || t & 63 == k::MACID && matches!(self.g.name(t >> 6), "concat" | "stringify" | "include_str" | "env" | "file" | "module_path")

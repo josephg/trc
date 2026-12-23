@@ -18,6 +18,8 @@ mod assign;
 mod fxmac;
 #[path = "fmtc.rs"]
 mod fmtc;
+#[path = "asmx.rs"]
+mod asmx;
 #[path = "wide.rs"]
 pub mod wide;
 use wide::is_wide;
@@ -165,6 +167,8 @@ pub struct Fx<'g> {
     /// Expected of arguments for parameters of a type not known yet: see `expect`; and of the method call that comes next.
     hints: Vec<(Ty, Ty)>, mwant: Ty,
     hinted: u32, guess: bool, strict: bool, opens: Vec<(Ty, Ty, u32)>,
+    /// Operands of `asm!`: type, class, place, does it go in?
+    asms: Vec<(Ty, crate::asm::Class, u32, bool)>,
     /// Bindings from here on may be bound again by the alternative that is read (`usize::MAX`: this is the first); those that were.
     alt_lo: usize, again: Vec<u32>,
     /// While `choosing`: which alternative to read of each pattern with alternatives inside the one of an arm, and how many it has.
@@ -366,7 +370,7 @@ impl<'g> Fx<'g> {
             coh: false, missed: 0, projd: 0, derefs: (0, 0), goals: vec![], proofs: vec![], waits: 0,
             bhd: 0, seenp: vec![], said: false, saids: vec![], binds: vec![], implied: vec![], sized: false, rlx: 0, szd: 0, lf: 0, gener: false, used: false, halfo: false, half_or: 0, stop: 0, ufld: (0, vec![]), whole: false, unsure: false, prom: false, over: false, coro: NO_CORO, aout: NONE, is_coro: false, lend_ok: false, pt: 0, mutp: 0,
             block_start: 0, last_call: 0, last_side: 0, dead: false, div: false, nostruct: false, safe: false,
-            need_safe: false, hints: vec![], mwant: NONE, hinted: 0, guess: false, strict: false, opens: vec![], alt_lo: usize::MAX,
+            need_safe: false, hints: vec![], mwant: NONE, hinted: 0, guess: false, strict: false, opens: vec![], asms: vec![], alt_lo: usize::MAX,
             again: vec![], choosing: false, choice: vec![], chosen: 0, cmode: false, kclo: false, inner: false, kctx: false,
             nolazy: false, deferred: false, tycache: vec![std::cell::Cell::new((Tk::Prim, 0)); 512],
             ncache: vec![std::cell::Cell::new((0, [0; 2])); 1 << NCB], tagc: NOTAG, bind_base: 0,
@@ -491,7 +495,7 @@ impl<'g> Fx<'g> {
         self.d.el.0 = NOREF; if self.dr || used { self.reset_drops(); }
         self.b.clear(); self.jl.truncate(1); self.lt.clear(); self.kept.clear(); self.cut = (0, NOREF); self.ltl.clear(); self.vars.clear(); self.loopstack.clear(); self.cx.clear(); self.args.clear(); self.negs.clear(); self.lits.clear(); self.narrow.clear(); self.whalf.0 = NOREF; if !self.wides.is_empty() { self.first_wide(); } self.uns = false;
         self.pop_scope(0); if self.macs { self.reset_mac(); } self.psc.clear(); self.half = false; self.ltat = 0; self.targs.clear(); self.pty = NONE; self.rdst = ND; self.gret = NOREF; self.opent.set(0); self.inbody = false; self.holes = false; self.gener = false; self.halfo = false; if self.used { self.untrait(); } self.plain = false;
-        self.reps.clear(); self.anys.clear(); self.block_start = 0; self.last_call = 0; self.last_side = 0; self.dead = false; self.div = false; self.nostruct = false; self.inner = false; self.need_safe = false; self.hints.clear(); self.mwant = NONE; self.hinted = 0; self.guess = false; self.alt_lo = usize::MAX; self.choosing = false; self.cmode = false; self.kctx = false; self.tagc = NOTAG; self.bind_base = 0;
+        self.reps.clear(); self.anys.clear(); self.block_start = 0; self.last_call = 0; self.last_side = 0; self.dead = false; self.div = false; self.nostruct = false; self.inner = false; self.need_safe = false; self.hints.clear(); self.mwant = NONE; self.hinted = 0; self.guess = false; self.asms.clear(); self.alt_lo = usize::MAX; self.choosing = false; self.cmode = false; self.kctx = false; self.tagc = NOTAG; self.bind_base = 0;
     }
 
     // ------------------------------------------------------------ tokens
@@ -4657,6 +4661,7 @@ impl<'g> Fx<'g> {
     #[inline(never)]
     fn offset_of(&mut self) -> E {
         self.p += 1;
+        if self.t() & 63 == k::IDENT && self.g.name(self.t() >> 6) == "asm" && self.peek(1) & 63 == k::LP { return self.asm(); }
         if self.t() & 63 != k::IDENT || self.g.name(self.t() >> 6) != "offset_of" || self.peek(1) & 63 != k::LP { self.err("unknown `builtin #` construct"); }
         self.p += 1;
         let end = self.p + (self.t() >> 6);
@@ -6317,6 +6322,7 @@ impl<'g> Fx<'g> {
             let mut un = 0;
             for i in 0..self.lt.len() { let r = self.norm(LOCAL | i as u32, true); un |= r; self.b.ltres.push(r); if r & LOCAL == 0 { self.lt[i] = Lt::Link(r); } }
             if un & LOCAL != 0 { self.unsolved(); }
+            if !self.asms.is_empty() { self.asm_settle(); }
             for &(v, _) in &self.late { if self.norm(self.vars[v as usize].ty(), true) & LOCAL != 0 { fail(self.p - 1, "type annotations needed"); } }
         }
         if !self.b.gcalls.is_empty() { self.settle_calls(); }

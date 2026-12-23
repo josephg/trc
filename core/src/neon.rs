@@ -89,6 +89,7 @@ impl Cg<Arm64> {
         if ps.len() != n { return false; }
         let fun = &g.fns[f as usize];
         let name = g.name(fun.name);
+        if name == "asm_" { return self.asm(g, b, i); }
         if fun.body != 0 && !name.starts_with("simd_") { return false; }
         // Reference, offset, and the kind of a number that is in memory there.
         let mut args = vec![];
@@ -172,6 +173,28 @@ impl Cg<Arm64> {
         let k = g.layout(g.inner(ret)).kind;
         if b.extra[ins.b as usize] & GRET != 0 { if k != 0 && sret != NOREF { let h = !self.home[ri(sret)]; self.mem(true, k & 7, 0, Self::SP, h); } return; }
         if k != 0 && ins.uses != 0 { self.result(b, i); }
+    }
+    /// `asm_(block, code)`: see asmx.rs.
+    fn asm(&mut self, g: &G, b: &Ir, i: usize) -> bool {
+        let x = b.insts[i].b as usize;
+        let (block, code) = (b.extra[x + 2], b.extra[x + 3]);
+        if rk(block) != ADDR || rk(code) != OBJ { fail(g.fns[b.insts[i].a as usize].sig, "unsupported: `asm!` in a coroutine"); }
+        let o = unsafe { &*g.objs[ri(code)] };
+        let w: Vec<u32> = o.bytes.as_chunks::<4>().0.iter().map(|b| u32::from_le_bytes(*b)).collect();
+        let (n, o) = self.base(b, block, Self::A);
+        let (ins, r) = w[3..].split_at(w[0] as usize);
+        let (outs, r) = r.split_at(w[1] as usize);
+        let (saves, code) = r.split_at(w[2] as usize);
+        if o + (w[3..].len() as i32) * 16 > 32000 { fail(g.fns[b.insts[i].a as usize].sig, "unsupported: `asm!` in a fn with that many variables"); }
+        // Register, class, place.
+        let mut go = |s: &mut Self, store: bool, w: u32| { let (r, at) = (w & 255, o + (w >> 16) as i32); if w >> 8 & 15 == 0 { s.mem(store, 3, r, n, at); } else { s.vmem(store, 16, r, n, at); } };
+        for w in saves { go(self, true, *w); }
+        for w in ins { go(self, false, *w); }
+        for w in code { self.code.w(*w); }
+        for w in outs { go(self, true, *w); }
+        for w in saves { go(self, false, *w); }
+        self.free |= Self::ARGS;
+        true
     }
     fn extract(&mut self, g: &G, b: &Ir, ps: &[Ty], ret: Ty, args: &[(Ref, i32, u8)]) -> bool {
         let k = g.layout(g.inner(ret)).kind;

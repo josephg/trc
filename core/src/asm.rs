@@ -1,0 +1,167 @@
+//! `asm!`: the text becomes machine code here, by an assembler of our own, see docs/design/simd.md.
+use crate::target::{Arch, Target};
+
+/// Of a register. `Low`: one of the first 16 vectors.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Class { Reg, Vreg, Low, Const }
+pub fn class(t: &Target, s: &str) -> Option<Class> { match (t.arch, s) { (Arch::Arm64, "reg") => Some(Class::Reg), (Arch::Arm64, "vreg") => Some(Class::Vreg), (Arch::Arm64, "vreg_low16") => Some(Class::Low), _ => None } }
+/// The register that is called `s`.
+pub fn register(t: &Target, s: &str) -> Result<(Class, u32), String> {
+    let no = |m: &str| Err(format!("invalid register `{s}`: {m}"));
+    let n = |p: &str| s.strip_prefix(p).filter(|n| !n.starts_with('0') || n.len() == 1).and_then(|n| n.parse::<u32>().ok());
+    if t.arch != Arch::Arm64 { return no("unknown register"); }
+    match s {
+        "sp" | "wsp" => return no("the stack pointer cannot be used as an operand for inline asm"), "xzr" | "wzr" => return no("the zero register cannot be used as an operand for inline asm"),
+        "x29" | "fp" | "w29" => return no("the frame pointer cannot be used as an operand for inline asm"), "x19" | "w19" => return no("x19 is used internally by LLVM and cannot be used as an operand for inline asm"),
+        "x18" | "w18" if t.os == "macos" => return no("x18 is a reserved register on this target"), "lr" => return Ok((Class::Reg, 30)), _ => {}
+    }
+    if let Some(i) = n("x").or_else(|| n("w")).filter(|i| *i < 31) { return Ok((Class::Reg, i)); }
+    if let Some(i) = ["v", "b", "h", "s", "d", "q"].iter().find_map(|p| n(p)).filter(|i| *i < 32) { return Ok((if i < 16 { Class::Low } else { Class::Vreg }, i)); }
+    no("unknown register")
+}
+/// Those to choose from. The caller of a fn keeps nothing in any of them.
+pub fn pool(t: &Target, c: Class) -> &'static [u32] {
+    match (t.arch, c) {
+        (Arch::Arm64, Class::Reg) => &[8, 9, 10, 11, 12, 13, 14, 15, 0, 1, 2, 3, 4, 5, 6, 7, 17, 16, 20, 21, 22, 23, 24, 25, 26, 27, 28],
+        (Arch::Arm64, Class::Vreg) => &[16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15],
+        (Arch::Arm64, Class::Low) => &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15],
+        _ => &[],
+    }
+}
+/// Does a fn have to give it back as it was?
+pub fn kept(t: &Target, c: Class, r: u32) -> bool { t.arch == Arch::Arm64 && if c == Class::Reg { (19..31).contains(&r) } else { (8..16).contains(&r) } }
+/// What it is called in the text, with the modifier `m`.
+pub fn regname(t: &Target, c: Class, r: u32, m: Option<char>) -> Result<String, String> {
+    match (t.arch, c, m) {
+        (Arch::Arm64, Class::Reg, None | Some('x')) => Ok(if r == 30 { "lr".into() } else { format!("x{r}") }), (Arch::Arm64, Class::Reg, Some('w')) => Ok(format!("w{r}")),
+        (Arch::Arm64, Class::Vreg | Class::Low, None | Some('v')) => Ok(format!("v{r}")), (Arch::Arm64, Class::Vreg | Class::Low, Some(m @ ('b' | 'h' | 's' | 'd' | 'q'))) => Ok(format!("{m}{r}")),
+        _ => Err("invalid asm template modifier for this register class".into()),
+    }
+}
+
+/// The parts of `s` between commas that are in no brackets.
+pub fn split(s: &str) -> Vec<String> {
+    let (mut l, mut d, mut a) = (vec![], 0, 0);
+    for (i, c) in s.char_indices() { match c { '[' | '(' | '{' => d += 1, ']' | ')' | '}' => d -= 1, ',' if d == 0 => { l.push(s[a..i].trim().to_string()); a = i + 1; } _ => {} } }
+    let e = s[a..].trim();
+    if !(l.is_empty() && e.is_empty()) { l.push(e.to_string()); }
+    l
+}
+/// The value of an expression of numbers.
+pub fn num(s: &str) -> Option<i64> {
+    struct P<'a> { s: &'a [u8], i: usize }
+    impl P<'_> {
+        fn sp(&mut self) -> u8 { while self.s.get(self.i).is_some_and(|c| c.is_ascii_whitespace()) { self.i += 1; } self.s.get(self.i).copied().unwrap_or(0) }
+        fn one(&mut self) -> Option<i64> {
+            match self.sp() {
+                b'-' => { self.i += 1; Some(self.one()?.wrapping_neg()) } b'+' => { self.i += 1; self.one() } b'~' => { self.i += 1; Some(!self.one()?) }
+                b'(' => { self.i += 1; let v = self.bin(0)?; if self.sp() != b')' { return None; } self.i += 1; Some(v) }
+                c if c.is_ascii_digit() => {
+                    let a = self.i;
+                    while self.s.get(self.i).is_some_and(|c| c.is_ascii_alphanumeric()) { self.i += 1; }
+                    let t = std::str::from_utf8(&self.s[a..self.i]).ok()?.to_ascii_lowercase();
+                    let v = if let Some(t) = t.strip_prefix("0x") { u64::from_str_radix(t, 16) } else if let Some(t) = t.strip_prefix("0b") { u64::from_str_radix(t, 2) } else if let Some(t) = t.strip_suffix('h') { u64::from_str_radix(t, 16) } else if t.len() > 1 && t.starts_with('0') { u64::from_str_radix(&t, 8) } else { t.parse() };
+                    Some(v.ok()? as i64)
+                }
+                _ => None,
+            }
+        }
+        fn bin(&mut self, min: u8) -> Option<i64> {
+            let mut l = self.one()?;
+            loop {
+                let c = self.sp();
+                let (p, n) = match c { b'|' => (1, 1), b'^' => (2, 1), b'&' => (3, 1), b'<' | b'>' if self.s.get(self.i + 1) == Some(&c) => (4, 2), b'+' | b'-' => (5, 1), b'*' | b'/' | b'%' => (6, 1), _ => return Some(l) };
+                if p <= min { return Some(l); }
+                self.i += n;
+                let r = self.bin(p)?;
+                l = match c { b'|' => l | r, b'^' => l ^ r, b'&' => l & r, b'<' => l.checked_shl(r.try_into().ok()?)?, b'>' => l.checked_shr(r.try_into().ok()?)?, b'+' => l.wrapping_add(r), b'-' => l.wrapping_sub(r), b'*' => l.wrapping_mul(r), b'/' => l.checked_div(r)?, _ => l.checked_rem(r)? };
+            }
+        }
+    }
+    let mut p = P { s: s.as_bytes(), i: 0 };
+    let v = p.bin(0)?;
+    (p.sp() == 0 && p.i >= s.len()).then_some(v)
+}
+/// A line without comments: labels before it, then the instruction and its operands.
+struct Line { labels: Vec<String>, op: String, args: Vec<String> }
+fn lines(t: &Target, text: &str) -> Result<Vec<Line>, String> {
+    // Between C comments, those at the end of a line; and where else a line ends.
+    let mut s = String::new();
+    let mut r = text;
+    while let Some(i) = r.find("/*") { s += &r[..i]; s.push(' '); r = &r[i + 2..]; r = &r[r.find("*/").ok_or("unterminated comment")? + 2..]; }
+    s += r;
+    let (ends, notes): (&str, &[&str]) = match (t.arch, t.os) { (Arch::Arm64, "macos") => ("%%", &["//", ";", "#!"]), (Arch::Arm64, _) => (";", &["//"]), _ => (";", &["##", "#", "//"]) };
+    let mut l = vec![];
+    for s in s.lines() {
+        let s = notes.iter().filter_map(|n| s.find(n)).min().map_or(s, |i| &s[..i]);
+        for s in s.split(ends) {
+            let (mut s, mut labels) = (s.trim(), vec![]);
+            while let Some((a, b)) = s.split_once(':') { let a = a.trim(); if a.is_empty() || !a.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'.' | b'$')) { break; } labels.push(a.to_string()); s = b.trim(); }
+            let (op, args) = s.split_once(char::is_whitespace).unwrap_or((s, ""));
+            if labels.is_empty() && op.is_empty() { continue; }
+            l.push(Line { labels, op: op.to_ascii_lowercase(), args: split(args) });
+        }
+    }
+    Ok(l)
+}
+/// The code of `text`.
+pub fn assemble(t: &Target, text: &str) -> Result<Vec<u8>, String> {
+    let l = lines(t, text)?;
+    let mut at = vec![0usize; l.len() + 1];
+    let mut out = vec![];
+    // Where a label is that a line names, from its own start on.
+    let find = |i: usize, s: &str, at: &[usize]| -> Result<i64, String> {
+        let digits = s.trim_end_matches(['b', 'f']);
+        let j = if s.len() == digits.len() + 1 && !digits.is_empty() && digits.bytes().all(|c| c.is_ascii_digit()) {
+            if s.ends_with('b') { (0..=i).rev().find(|j| l[*j].labels.iter().any(|x| x == digits)) } else { (i + 1..l.len()).find(|j| l[*j].labels.iter().any(|x| x == digits)) }
+        } else { l.iter().position(|x| x.labels.iter().any(|x| x == s)) };
+        j.map(|j| at[j] as i64 - at[i] as i64).ok_or_else(|| format!("unknown label `{s}`"))
+    };
+    // The first time around the distances are not known; on x86-64 jumps are as short as they can be, so again until nothing moves.
+    for round in 0.. {
+        let old = at.clone();
+        out.clear();
+        for (i, x) in l.iter().enumerate() {
+            at[i] = out.len();
+            if x.op.is_empty() { continue; }
+            if x.op.starts_with('.') { directive(t, x, &mut out)?; continue; }
+            let to = |s: &str| if round == 0 { find(i, s, &at).map(|_| 0) } else { find(i, s, &old).map(|d| d + old[i] as i64 - at[i] as i64) };
+            match t.arch {
+                Arch::Arm64 => { let args: Vec<String> = x.args.iter().map(|a| a.to_ascii_lowercase()).collect(); let _ = &args; out.extend(crate::asm_arm::one(&x.op, if matches!(x.op.as_str(), "b" | "bl" | "cbz" | "cbnz" | "tbz" | "tbnz" | "adr") || x.op.starts_with("b.") { &x.args } else { &args }, &|s| find(i, s, if round == 0 { &at } else { &old }).map(|d| if round == 0 { 0 } else { d }))?.to_le_bytes()); let _ = to; }
+                _ => return Err("unsupported: `asm!` for this target".into()),
+            }
+        }
+        at[l.len()] = out.len();
+        if round > 0 && at == old { break; }
+        if round > 20 { return Err("labels do not come to rest".into()); }
+    }
+    Ok(out)
+}
+fn directive(t: &Target, x: &Line, out: &mut Vec<u8>) -> Result<(), String> {
+    let n = |s: &String| num(s).ok_or_else(|| format!("expected a number: `{s}`"));
+    let size = match x.op.as_str() {
+        ".byte" => 1, ".2byte" | ".short" | ".hword" | ".value" => 2, ".4byte" | ".long" | ".word" | ".int" | ".inst" => 4, ".8byte" | ".quad" | ".xword" => 8,
+        ".p2align" | ".balign" | ".align" => {
+            let a = n(x.args.first().ok_or("expected a number")?)?;
+            let a = if x.op == ".balign" || x.op == ".align" && t.arch == Arch::X64 && t.os != "macos" { a } else if (0..16).contains(&a) { 1 << a } else { 0 };
+            if a <= 0 || a & (a - 1) != 0 || a > 16 { return Err(format!("unsupported: `{}` of more than 16 bytes", x.op)); }
+            while out.len() as i64 & (a - 1) != 0 { if t.arch == Arch::Arm64 && out.len() & 3 == 0 { out.extend(0xd503_201fu32.to_le_bytes()); } else { out.push(if t.arch == Arch::X64 { 0x90 } else { 0 }); } }
+            return Ok(());
+        }
+        // For the unwinder and the debugger.
+        s if s.starts_with(".cfi_") || matches!(s, ".arch" | ".arch_extension" | ".cpu") => return Ok(()),
+        s => return Err(format!("unsupported: directive `{s}`")),
+    };
+    for a in &x.args { let v = n(a)?; if size < 8 && !(-(1i64 << (8 * size - 1))..1i64 << (8 * size)).contains(&v) { return Err(format!("`{a}` is out of range")); } out.extend(&v.to_le_bytes()[..size]); }
+    Ok(())
+}
+#[cfg(test)]
+mod tests {
+    /// tools/asmtest.py has the lines and what the system's assembler makes of them.
+    #[test]
+    fn table() {
+        let (Ok(f), Ok(t)) = (std::env::var("ASM_IN"), std::env::var("ASM_TARGET")) else { return };
+        let t = crate::target::find(&t).unwrap();
+        for l in std::fs::read_to_string(f).unwrap().lines() { match super::assemble(t, l) { Ok(b) => println!("= {} | {l}", b.iter().map(|b| format!("{b:02x}")).collect::<String>()), Err(e) => println!("= error {e} | {l}") } }
+    }
+}

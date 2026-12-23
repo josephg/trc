@@ -257,7 +257,7 @@ impl Fx<'_> {
         match self.lk_any(t) { Lt::FnDef(..) => true, Lt::Link(_) => t & LOCAL == 0 && mods(t) == 0 && matches!(self.g.tys[t as usize], Tk::Closure(..)) && self.clo_of(t).caps.is_empty(), _ => false }
     }
     /// Makes a fn pointer of a fn item or a closure without captures.
-    fn reify(&mut self, e: E) -> E {
+    pub(super) fn reify(&mut self, e: E) -> E {
         let (_, p, r) = self.callable(e.ty()).unwrap();
         let mut l = self.elems(p); l.push(r);
         if let Lt::FnDef(fi, _) = self.lk_any(e.ty()) {

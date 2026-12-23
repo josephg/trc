@@ -9,6 +9,8 @@ pub fn stop() -> ! { loop {} }
 #[rustc_intrinsic] pub fn abort() -> ! { stop() }
 #[rustc_intrinsic] pub const unsafe fn unreachable() -> ! { stop() }
 #[rustc_intrinsic] pub fn breakpoint() { stop() }
+/// The code of `asm!`, and the block with what goes in and what comes out.
+#[rustc_intrinsic] pub unsafe fn asm_(block: *mut u8, code: *const u8);
 /// Is this a constant that is being computed?
 #[rustc_intrinsic] const fn in_const() -> bool;
 /// The discriminant of an enum with 64 bits, or 0.
