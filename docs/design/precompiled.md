@@ -188,6 +188,9 @@ Recommended here is thus: Go's time of building, rustc's split between code and 
 ## Threads that sleep
 After the parallel phase, linking and writing read what other cores made. On an AMD desktop with 8 cores these sleep by then, and each line from their caches wakes one: n100l with the real std at `-j8` writes in 9.5 ms, at `-j4` in 3.7. Helpers that wait 1 ms awake before they sleep make the whole 9 % faster (78.8 to 71.4 ms) for 12 % more processor time, 3 ms 12 % for 30 % [M]. With our core or at `-j4` nothing changes, and under a build with many compilers it would only cost: not built. Writing with all threads wins nothing.
 
+## Smaller tables: tried, not kept
+macOS makes and takes down each 32 MB of address space with a page in it for about 20 us, and some 45 tables have 64 MB and more each: about 0.4 ms of the 9 that hello takes. Linux needs 1 to 2 us for it. Tables with room for 2^19 entries win that time on the Mac. But where a table lies must be fixed before the images are put in place, which is while the source is read, and nothing that is known then limits how many types and instances there will be: four lines make 3.4 million types. So the compiler started itself anew (`exec`) with large tables when one got full. Dropped: programs with a restart must neither print nor write before it, while one thread is in `exec` others seem to get no new threads on Linux ("cannot start a thread" in 2 of 150 runs), and what reads behind a table crashes only then. The work is worth more than the time as a test: it found such reads, which a build with debug assertions now finds in all tables (`VArr::spot`).
+
 ## Left open
 - With several threads, may a program's thread need an instance of the image that was left out and be waiting for it? No new case, as it is compiled like all others [I].
 - Whether checked variants of the 60 marked fns are worth a place in the image, or are compiled on demand.
