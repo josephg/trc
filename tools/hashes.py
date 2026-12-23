@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """hashes.py COMPILER [-j LIST] [-t TARGET] [-O] FILES.. : for each target one hash over what COMPILER makes of all FILES (or directories with a main.rs). The output must be the same for every -j, and
 the hash on every host. tests/run_libc, run_linux and run_freebsd are not for wasm. Fails if a file is missing or rejected, or if the compiler crashes or hangs."""
-import hashlib, os, resource, subprocess, sys, tempfile
+import hashlib, os, resource, subprocess, sys, tempfile, shlex
 from concurrent.futures import ThreadPoolExecutor
 resource.setrlimit(resource.RLIMIT_CPU, (20, resource.getrlimit(resource.RLIMIT_CPU)[1])) # for the children, which inherit it
 cc, *files = sys.argv[1:]; js = '1,2,5,8'
@@ -13,9 +13,12 @@ if not files: sys.exit('hashes: no files')
 files = [f.rstrip('/') + '/main.rs' if os.path.isdir(f) else f for f in files]
 T, bad, js, files = ts, [], js.split(','), sorted(files)
 with tempfile.TemporaryDirectory() as d:
+    def flags(f):
+        l = open(f, errors='replace').readline(); return shlex.split(l[10:]) if l.startswith('// flags: ') else []
+    fl = {f: ['-O'] * opt + ['-C', 'debug-assertions=on'] * (opt and '/bench/' in f) + flags(f) for f in files} # n100 uses fns that are there only with debug assertions
     def one(x):
         n, (t, f, j) = x; o = f'{d}/{n}'
-        try: r = subprocess.run([cc, *(['-O'] + ['-C', 'debug-assertions=on'] * ('/bench/' in f))[:3 * opt], '--target', t, '-j', j, f, '-o', o], capture_output=True, text=True, timeout=20); e = r.stderr if r.returncode else '' # n100 uses fns that are there only with debug assertions
+        try: r = subprocess.run([cc, *fl[f], '--target', t, '-j', j, f, '-o', o], capture_output=True, text=True, timeout=20); e = r.stderr if r.returncode else ''
         except subprocess.TimeoutExpired: r, e = None, 'hangs'
         if e or r.returncode: bad.append(f'{f} for {t} with -j {j}: {e[:300] or r.returncode}'); return ''
         h = hashlib.sha256(open(o, 'rb').read()).hexdigest(); os.unlink(o); return h
