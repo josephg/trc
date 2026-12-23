@@ -176,7 +176,11 @@ impl<'a> G<'a> {
         if self.cheap { return None; }
         let v = self.w.by_ret.get(t)?;
         let n = v.len();
-        for _ in 0..3 { let f = self.w.by_ret[t][n - 1 - self.r.zipf(n)]; if let Some(e) = self.call_of(f, d, stay) { return Some(e); } }
+        // People call what they have the arguments for.
+        let mut c: Vec<(usize, usize)> = (0..6).map(|_| self.w.by_ret[t][n - 1 - self.r.zipf(n)]).map(|f| (f, f)).collect();
+        for x in &mut c { let ps = self.w.fns[x.1].params.clone(); x.0 = ps.iter().filter(|t| **t != T::Out && self.place_of(t).is_none()).count(); }
+        c.sort_by_key(|x| x.0);
+        for (_, f) in c.drain(..3) { if let Some(e) = self.call_of(f, d, stay) { return Some(e); } }
         None
     }
     /// A method of a trait of the program.
@@ -209,12 +213,18 @@ impl<'a> G<'a> {
     }
     fn lit(&mut self, t: &T) -> String { self.with(true, |g| g.make(t)) }
 
+    /// A constant that can be seen from here.
+    fn a_const(&mut self, t: &T) -> Option<String> {
+        let c: Vec<(String, usize)> = self.w.seen_consts.iter().filter(|c| c.1 == *t).map(|c| (c.0.clone(), c.2)).collect();
+        if c.is_empty() { return None; }
+        let c = &c[self.r.below(c.len())]; self.w.uses(&c.0, c.1); Some(c.0.clone())
+    }
     pub fn expr(&mut self, t: &T, d: usize) -> String {
         // `?` is more frequent than any operator.
-        if self.leave && d > 0 && self.r.pct(17) { if let Some(e) = self.try_expr(t, d) { return e; } }
-        if self.r.pct(if d == 0 { 85 } else { 42 }) { if let Some(p) = self.place_of(t) { if let Some(e) = self.value(&p) { return e; } } }
+        if self.leave && d > 0 && self.r.pct(30) { if let Some(e) = self.try_expr(t, d) { return e; } }
+        if self.r.pct(if d == 0 { 93 } else { 52 }) { if let Some(p) = self.place_of(t) { if let Some(e) = self.value(&p) { return e; } } }
         // Values come from fns more than they are written out.
-        if d == 0 { if self.deep == 0 && matches!(t, T::Adt(_) | T::String | T::Vec(_)) && self.r.pct(60) { self.deep = 1; let e = self.call(t, 0, true); self.deep = 0; if let Some(e) = e { return e; } } return self.make(t); }
+        if d == 0 { if self.deep == 0 && matches!(t, T::Adt(_) | T::String | T::Vec(_)) && self.r.pct(60) { self.deep = 1; let e = self.call(t, 0, true); self.deep = 0; if let Some(e) = e { return e; } } if matches!(t, T::I(_) | T::Stat | T::F64) && self.r.pct(45) { if let Some(c) = self.a_const(t) { return c; } } return self.make(t); }
         if self.r.pct(46) { if let Some(e) = self.call(t, d, false) { return e; } }
         if self.r.pct(20) { if let Some(e) = self.trait_call(t, d) { return e; } }
         if self.known && self.r.pct(3) && !matches!(t, T::Ref(_) | T::Str | T::Sl(_) | T::Has(_) | T::Out | T::Unit) {
@@ -223,7 +233,7 @@ impl<'a> G<'a> {
             return format!("if {} {{{BODY}{a}{END}}} else {{{BODY}{b}{END}}}", head(&c));
         }
         if self.r.pct(3) && !matches!(t, T::Ref(_) | T::Str | T::Sl(_) | T::Has(_) | T::Out | T::Unit | T::Opt(_) | T::Res(..)) { if let Some(e) = self.of_opt(t, d) { return e; } }
-        if self.known && self.r.pct(4) { let c: Vec<(String, T, usize)> = self.w.seen_consts.iter().filter(|c| c.1 == *t).cloned().collect(); if !c.is_empty() { let c = &c[self.r.below(c.len())]; self.w.uses(&c.0, c.2); return c.0.clone(); } }
+        if self.known && self.r.pct(4) { if let Some(c) = self.a_const(t) { return c; } }
         match t {
             T::I(s) => self.int_expr(s, d),
             T::F64 => match self.r.below(6) { 0 => { let p = self.place(|_, t| is_int(t)); p.map_or("1.0f64".into(), |p| format!("{} as f64", p.val)) } 1 => format!("{} * {}", self.operand(t, d - 1), self.lit(t)), 2 => format!("{} + {}", self.operand(t, d - 1), self.operand(t, d - 1)), 3 => format!("{}.{}()", self.typed_f(d), self.r.pick(&["sqrt", "abs", "floor", "round"])), 4 => format!("{}.max({})", self.typed_f(d), self.lit(t)), _ => self.make(t) },
@@ -298,10 +308,12 @@ impl<'a> G<'a> {
     /// Unsigned and signed the same: nothing here can overflow or divide by zero.
     fn int_expr(&mut self, s: S, d: usize) -> String {
         let t = T::I(s);
+        // Nobody calculates with two numbers.
+        if self.r.pct(80) && self.place_of(&t).is_none() { return match self.call(&t, d, false) { Some(e) if self.r.pct(70) => e, _ => self.make(&t) }; }
         let w = |x: bool, n: f64| if x { n } else { 0.0 };
         let big = ["u32", "u64", "usize"].contains(&s);
-        match self.r.weighted(&[16.0, w(s == "usize", 26.0), 8.0, 12.0, 5.0, 2.5, 1.6, 1.0, w(big, 1.2), w(s == "usize", 0.8), 0.8, w(s == "usize", 6.0)]) {
-            0 => self.make(&t),
+        match self.r.weighted(&[8.0, w(s == "usize", 18.0), 5.0, 6.0, 2.0, 2.5, 1.6, 1.0, w(big, 1.2), w(s == "usize", 0.8), 0.8, w(s == "usize", 16.0)]) {
+            0 => if self.r.pct(70) { if let Some(p) = self.place_of(&t) { return p.val; } self.make(&t) } else { self.make(&t) },
             1 => { if let Some(p) = self.place(|_, t| matches!(t, T::Vec(_) | T::Sl(_) | T::Str | T::Stat | T::String | T::Map(..) | T::Arr(..))) { let e = format!("{}.len()", p.recv); return match self.r.below(8) { 0 => format!("{e} + 1"), 1 => format!("{e} / 2"), 2 => format!("{e}.min({})", self.r.range(2, 20)), _ => e }; } self.make(&t) }
             2 => if let Some(p) = self.place(|_, u| is_int(u) && *u != t || matches!(u, T::Bool | T::Char)) {
                 let from = match &p.t { T::I(s) => *s, T::Bool => "bool", _ => "char" };
@@ -327,7 +339,7 @@ impl<'a> G<'a> {
         let not = if self.r.pct(25) { "!" } else { "" };
         match &p.t {
             T::Bool => format!("{not}{}", p.val),
-            T::I(_) => { let op = self.r.pick(&["==", "!=", "<", ">", "==", ">=", "<="]); let b = if self.r.pct(55) { self.lit(&p.t) } else { self.operand(&p.t, d.saturating_sub(1)) }; format!("{} {op} {b}", p.val) }
+            T::I(_) => { if d > 0 && self.r.pct(50) { if let Some(e) = self.call(&T::Bool, d, false) { return e; } } let op = self.r.pick(&["==", "!=", "<", ">", "==", ">=", "<="]); let b = if self.r.pct(35) { self.lit(&p.t) } else { self.operand(&p.t, d.saturating_sub(1)) }; format!("{} {op} {b}", p.val) }
             T::F64 => format!("{} {} {}", p.val, self.r.pick(&["<", ">"]), self.lit(&p.t)),
             T::Char => { let c = self.recv_star(&p); match self.r.below(4) { 0 => format!("{} == {}", p.val, self.make(&T::Char)), 1 => format!("matches!({}, 'a'..='z' | '_')", p.val), _ => format!("{not}{c}.{}()", self.r.pick(&["is_ascii_digit", "is_alphabetic", "is_whitespace", "is_ascii_uppercase"])) } }
             T::Str | T::Stat | T::String => match self.r.below(6) { 0 | 1 => format!("{not}{}.is_empty()", p.recv), 2 => { let s = self.text(); format!("{not}{}.starts_with({s})", p.recv) } 3 => format!("{not}{}.contains({})", p.recv, self.make(&T::Char)), 4 => { let s = self.text(); if p.t == T::String { format!("{} == {s}", p.val) } else { format!("{} == {s}", p.val) } } _ => format!("{}.len() > {}", p.recv, self.r.range(1, 20)) },
@@ -335,7 +347,7 @@ impl<'a> G<'a> {
             T::Map(..) => { let k = self.operand(&T::I("u32"), 0); format!("{not}{}.contains_key(&{k})", p.recv) }
             T::Opt(u) => { let u = (**u).clone(); if d > 0 && self.w.copy(&u) && self.r.pct(30) { let (q, n) = self.param(&u, false); let c = self.closed(|g| g.cond(d - 1)); self.done(n); format!("{}.is_some_and(|{q}| {c})", self.recv_star(&p)) } else { format!("{}.{}()", p.recv, self.r.pick(&["is_some", "is_none"])) } }
             T::Res(..) => format!("{}.{}()", p.recv, self.r.pick(&["is_ok", "is_err"])),
-            T::Adt(a) => { let a = *a; if let Kind::Enum(vs) = &self.w.adts[a].kind { let vs = vs.clone(); let n = self.w.adt(a); let mut pat = |g: &mut Self| { let v = &vs[g.r.below(vs.len())]; format!("{n}::{}{}", v.0, match v.1 { Payload::Unit => "", Payload::Tuple(_) => "(..)", _ => " { .. }" }) }; let one = pat(self); /* Without Copy ours takes `*p == E::A` for a move: EXPERIMENTS 41. */ if self.w.eq(&p.t) && self.w.copy(&p.t) && !one.ends_with([')', '}']) && self.r.pct(50) { return format!("{} {} {one}", p.val, self.r.pick(&["==", "!="])); } return if self.r.pct(35) && vs.len() > 1 { let two = pat(self); if two == one { format!("{not}matches!({}, {one})", p.val) } else { format!("{not}matches!({}, {one} | {two})", p.val) } } else { format!("{not}matches!({}, {one})", p.val) }; }
+            T::Adt(a) => { let a = *a; if let Kind::Enum(vs) = &self.w.adts[a].kind { let vs = vs.clone(); let n = self.w.adt(a); let mut pat = |g: &mut Self| { let v = &vs[g.r.below(vs.len())]; format!("{n}::{}{}", v.0, match v.1 { Payload::Unit => "", Payload::Tuple(_) => "(..)", _ => " { .. }" }) }; let one = pat(self); /* Without Copy ours takes `*p == E::A` for a move: EXPERIMENTS 43. */ if self.w.eq(&p.t) && self.w.copy(&p.t) && !one.ends_with([')', '}']) && self.r.pct(50) { return format!("{} {} {one}", p.val, self.r.pick(&["==", "!="])); } return if self.r.pct(35) && vs.len() > 1 { let two = pat(self); if two == one { format!("{not}matches!({}, {one})", p.val) } else { format!("{not}matches!({}, {one} | {two})", p.val) } } else { format!("{not}matches!({}, {one})", p.val) }; }
                 if self.w.ord(&p.t) && self.r.pct(50) { let e = self.operand(&p.t, 0); return format!("{} {} {}", p.val, self.r.pick(&["<", ">", "<="]), e); }
                 if self.w.eq(&p.t) && (self.w.copy(&p.t) || !matches!(&self.w.adts[a].kind, Kind::Enum(vs) if vs.iter().all(|v| matches!(v.1, Payload::Unit)))) { let e = self.operand(&p.t, 0); return format!("{} == {e}", p.val); } self.make(&T::Bool) }
             T::Tup(..) if self.w.eq(&p.t) => { let e = self.operand(&p.t, 0); format!("{} == {e}", p.val) }
@@ -537,10 +549,10 @@ impl G<'_> {
         let w = |x: bool, n: f64| if x { n } else { 0.0 };
         let (big, muts) = (left > 2 && !deep, self.vars.iter().any(|v| v.set && !v.off));
         let inner = |g: &mut Self| 1 + g.r.zipf(left.min(14));
-        match self.r.weighted(&[24.0, w(muts, 11.0), w(big, 11.0), w(big, 7.0), w(big && left > 4, 7.0), w(big, 5.0), w(self.leave, 3.0), w(self.leave && matches!(self.ret, T::Res(..)), 3.0), w(self.vars.iter().any(|v| v.t == T::Out && !v.off), 12.0), 1.6, w(muts, 9.0), 0.5, w(big, 1.2), 4.0, 2.2, w(big, 7.0), w(self.leave && matches!(self.ret, T::Res(..) | T::Opt(_)), 34.0)]) {
+        match self.r.weighted(&[6.0, w(muts, 11.0), w(big, 8.0), w(big, 7.0), w(big && left > 4, 6.0), w(big, 3.5), w(self.leave, 2.0), w(self.leave && matches!(self.ret, T::Res(..)), 3.0), w(self.vars.iter().any(|v| v.t == T::Out && !v.off), 12.0), 0.8, w(muts, 11.0), 0.5, w(big, 0.6), 1.6, 1.0, w(big, 9.0), w(self.leave && matches!(self.ret, T::Res(..) | T::Opt(_)), 40.0), if big && self.w.later.vec { 6.0 } else { 0.0 }]) {
             0 => {
                 let t = self.w.some_type(self.r, 1);
-                let set = self.r.pct(22);
+                let set = self.r.pct(14);
                 let known = self.r.pct(8) || matches!(t, T::Dyn(_));
                 let d = 1 + self.r.pct(45) as usize;
                 let e = self.with(known, |g| g.expr(&t, d));
@@ -706,6 +718,27 @@ impl G<'_> {
                 self.block(n, ind + 1, out, |_, _| {});
                 self.vars.truncate(k); self.frozen = f;
                 line("}", ind, out);
+            }
+            17 => {
+                // A vector that is filled here and then changed.
+                let Some(p) = self.place(|w, t| matches!(t, T::Vec(u) | T::Sl(u) if w.clone(u) && !matches!(**u, T::Ref(_) | T::Str))) else { return };
+                let (T::Vec(u) | T::Sl(u)) = p.t.clone() else { unreachable!() };
+                let (x, y) = (self.local(), self.local());
+                let (copy, v) = (self.w.copy(&u), p.recv.clone());
+                line(&format!("let mut {x} = {};", if self.r.pct(35) { format!("Vec::with_capacity({v}.len())") } else { "Vec::new()".into() }), ind, out);
+                line(&format!("for {y} in {v}.iter() {{"), ind, out);
+                let one = if copy { format!("*{y}") } else { format!("{y}.clone()") };
+                if self.r.pct(50) { let c = self.cond(0); line(&format!("if {} {{", head(&c)), ind + 1, out); line(&format!("{x}.push({one});"), ind + 2, out); line("}", ind + 1, out); } else { line(&format!("{x}.push({one});"), ind + 1, out); }
+                line("}", ind, out);
+                for _ in 0..1 + self.r.below(3) {
+                    let e = match self.r.below(9) {
+                        0 => format!("{x}.truncate({});", self.r.range(4, 64)), 1 => format!("{x}.extend_from_slice(&{v}[..{v}.len() / {}]);", self.r.range(2, 8)), 2 => format!("{x}.reverse();"), 3 => format!("{x}.extend({v}.iter().take({}).cloned());", self.r.range(1, 9)),
+                        4 => format!("if let Some({y}) = {x}.pop() {{\n{0}    {x}.insert(0, {y});\n{0}}}", "    ".repeat(ind)), 5 => format!("if {x}.len() > {} {{\n{1}    {x}.remove(0);\n{1}}}", self.r.range(1, 5), "    ".repeat(ind)),
+                        6 if self.w.ord(&u) => format!("{x}.sort();"), 7 if self.w.eq(&u) => format!("{x}.dedup();"), _ => format!("{x}.retain(|{y}| {});", { let c = self.closed(|g| g.with(false, |g| g.cond(0))); c }),
+                    };
+                    line(&e, ind, out);
+                }
+                self.new_var(&x, T::Vec(u), true);
             }
             16 => {
                 let Some((e, t)) = self.question() else { return };
@@ -990,7 +1023,7 @@ fn make_type(w: &mut World, r: &mut Rng, is_enum: bool, error: bool) -> String {
     let clone = ts.iter().all(|t| w.clone(t)) && (error || small || r.pct(62));
     let copy = clone && ts.iter().all(|t| w.copy(t)) && (small || r.pct(75));
     let eq = ts.iter().all(|t| w.eq(t)) && (small || r.pct(38));
-    // Ours takes `a.b == c.b` for a move if the type is an enum without payloads that is not `Copy` (EXPERIMENTS 41).
+    // Ours takes `a.b == c.b` for a move if the type is an enum without payloads that is not `Copy` (EXPERIMENTS 43).
     let units = matches!(&kind, Kind::Enum(vs) if vs.iter().all(|v| matches!(v.1, Payload::Unit)));
     let (clone, copy) = (clone || eq && units, copy || eq && units);
     let ord = eq && ts.iter().all(|t| w.ord(t)) && r.pct(45);

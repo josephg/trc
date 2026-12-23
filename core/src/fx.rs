@@ -486,6 +486,7 @@ impl<'g> Fx<'g> {
         let used = std::mem::replace(&mut self.bdr, *self.g.mayd);
         self.dr = self.bdr; self.unw = self.bdr && self.g.unwinds;
         self.held.clear(); self.opqs = false; self.ufld = (0, vec![]); self.hid.clear(); self.hidt.clear();
+        self.st = 0; // what a fn that the compiler makes says must not depend on the one read before
         self.cur = u32::MAX; self.asked.get_mut().clear(); self.pn.clear(); self.chk.clear(); self.iconsts.clear(); self.roots.clear(); self.early.clear(); self.cmut = false; self.marks.clear(); self.cold = NONE;
         self.pk = self.g.packed.load(std::sync::atomic::Ordering::Relaxed); if self.pk { self.unal.clear(); }
         self.d.el.0 = NOREF; if self.dr || used { self.reset_drops(); }
@@ -621,7 +622,7 @@ impl<'g> Fx<'g> {
         if self.is_open(t) { return NONE; }
         let t = self.sh(t);
         let a = if mods(t) != 0 || t < t::NPRIM { return t; } else if t & LOCAL != 0 { let Lt::App(a, ..) = self.lt[(t & (LOCAL - 1)) as usize] else { return t }; a } else { let (Tk::Struct(a) | Tk::Enum(a) | Tk::App(a, ..)) = self.g.tys[t as usize] else { return t }; a };
-        if self.g.adts[a as usize].thin == 0 { return t; }
+        if self.g.adts[a as usize].thin == 0 || t & LOCAL == 0 && self.g.own_inner(t) { return t; }
         // It may be known by now.
         let t1 = if t & LOCAL != 0 { self.norm(t, false) } else { t };
         if t1 & LOCAL != 0 || !self.g.plain(t1) { return NONE; }

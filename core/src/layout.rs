@@ -182,8 +182,8 @@ fn tagged(vs: &[&[Part]], discs: &[i64], repr: u32, int: u8, of: &mut Vec<u32>) 
         if let Some(f) = (0..v.len()).filter(|i| !v[*i].nothing()).min_by_key(|i| (of[o + i], *i)) { first = first.min(v[f].align); }
     }
     let size = up(size, align);
-    // As wide as there is room in front of the fields.
-    let to = if c || int != 0 || first == u8::MAX { lg } else { (first.trailing_zeros() as u8).max(lg) };
+    // As wide as there is room in front of the fields, if an integer can be.
+    let to = if c || int != 0 || first > 16 { lg } else { (first.trailing_zeros() as u8).max(lg) };
     if to > lg { for o in &mut of[at..] { if *o <= 1 << lg { *o = 1 << to; } } }
     // Mostly the smallest and the largest will do.
     let least = ds.iter().min().copied().unwrap_or(0);

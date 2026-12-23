@@ -10,7 +10,7 @@ usage: minigen --lines N [--seed S] [--profile P] [-o FILE]
        minigen --profile drop --lines N [--instances K] [--uses U] [--handwritten] [--seed S] [-o FILE]
        minigen --profile macros --lines N [--uses U] [--handwritten] [--seed S] [-o FILE]
        minigen --profile numbers --lines N [--seed S] [-o FILE]
-       minigen --profile modern --lines N [--with alloc,async] [--seed S] [-o FILE]
+       minigen --profile modern --lines N [--with vec,lib,alloc,async] [--seed S] [-o FILE]
        minigen --fuzz [--panics] [--ptr32] [--lines N] [--seed S] [-o FILE]
        minigen --stats FILE
   --similar-names  with any profile: most names are in long runs with a common beginning, like `field0` to `field89`
@@ -18,7 +18,7 @@ usage: minigen --lines N [--seed S] [--profile P] [-o FILE]
   --profile  normal huge_fn tiny_fns types wide_match imports one_module generics traits closures drop
              macros numbers real
              modern: what came after r100, at the rates of real code; `Vec`, `String`, `BTreeMap` and `Rc` are stand-ins in the program,
-             --with alloc takes the real ones, async adds `async fn`: for compilers that have these
+             --with vec takes the first, lib all but `BTreeMap`, alloc all of the real ones, async adds `async fn`: for compilers that have these
              (real: the mix of normal plus traits and generics at the rates of real code)
  real only:
   --instances    factor on the number of instances per generic item, whose distribution is that of three
@@ -95,7 +95,7 @@ fn main() {
             "--numbers" => with_numbers = true,
             "--prints" => with_prints = true,
             "--mix" => mix = true,
-            "--with" => for x in val().split(',') { match x { "alloc" => later.alloc = true, "async" => later.asyn = true, _ => die("--with takes alloc and async") } },
+            "--with" => for x in val().split(',') { match x { "alloc" => later.alloc = true, "vec" => later.vec = true, "lib" => (later.vec, later.lib) = (true, true), "async" => later.asyn = true, _ => die("--with takes vec, lib, alloc and async") } },
             "--handwritten" => handwritten = true,
             "--paren-commas" => paren_commas = true,
             "--panics" => panics = true,
