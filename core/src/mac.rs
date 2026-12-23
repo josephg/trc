@@ -32,7 +32,7 @@ const FITS: [&[u8; 15]; 15] = [
 
 /// One step of a matcher. Repetitions: `Seq`, what is repeated, then `Again` or `Sep`, `After`.
 #[derive(Clone, Copy, Debug)]
-enum Op { Tok(u32), Open(u32), Seq { end: u32, id: u32, opt: bool }, Again { first: u32, id: u32, once: bool }, Sep(u32), After { first: u32, id: u32 }, Frag(u32, u32), End }
+enum Op { Tok(u32), /* the same, where some name is raw: with its place, for `G::rawed` */ Name(u32, u32), Open(u32), Seq { end: u32, id: u32, opt: bool }, Again { first: u32, id: u32, once: bool }, Sep(u32), After { first: u32, id: u32 }, Frag(u32, u32), End }
 /// One step of a transcriber. `Run`: tokens copied as they are, brackets with their partners. `Rep` ends before `end`; `sep` is the
 /// position of the separator, or 0. `Nt`: an invisible group within the macro's body. `Count`, `Index`, `Len`: variable, depth, where it is. `Concat`: its name.
 #[derive(Clone, Copy, Debug)]
@@ -657,7 +657,7 @@ impl Def_<'_> {
                 self.arm.ops.push(Op::Tok(g.tok(q)));
                 q += 1;
             } else if t == odd::SUFFIX { fail(q, "unsupported: a literal with a suffix in the pattern of a macro");
-            } else { self.arm.ops.push(Op::Tok(if t & 63 == k::NTO { u32::MAX } else { norm(t) })); q += 1; }
+            } else { self.arm.ops.push(if norm(t) & 63 == k::IDENT && g.syms.raws.load(Relaxed) { Op::Name(norm(t), q) } else { Op::Tok(if t & 63 == k::NTO { u32::MAX } else { norm(t) }) }); q += 1; }
         }
     }
     /// Can everything from step `i` on match nothing?
@@ -680,7 +680,7 @@ impl Def_<'_> {
             let mut l = vec![];
             self.next(i as u32 + 1, &mut l);
             for j in l {
-                let (t, f) = match self.arm.ops[j as usize] { Op::Tok(t) | Op::Sep(t) => (t, NONE), Op::Open(t) => (t, NONE), Op::Frag(f, _) => (0, f), _ => continue };
+                let (t, f) = match self.arm.ops[j as usize] { Op::Tok(t) | Op::Name(t, _) | Op::Sep(t) => (t, NONE), Op::Open(t) => (t, NONE), Op::Frag(f, _) => (0, f), _ => continue };
                 if closes(t) { continue; }
                 let ok = match kind {
                     fr::EXPR | fr::EXPR21 | fr::STMT => matches!(t, k::FATARROW | k::COMMA | k::SEMI),
@@ -1138,7 +1138,7 @@ impl<'g> X<'g> {
             if self.cur.len() == 1 && !sk.half {
                 let mut th = self.cur[0];
                 loop {
-                    let t = if q == e { k::EOF } else { norm(g.tok(q)) };
+                    let t = if q == e { k::EOF } else { g.rawed(norm(g.tok(q)), q) };
                     match arm.ops[th.ip as usize] {
                         Op::Tok(x) if x == t => q += 1,
                         Op::Open(x) if x == t & 63 => q += 1,
@@ -1149,7 +1149,8 @@ impl<'g> X<'g> {
                             th.ev = self.event(th.ev, v, a, q | if sk.half { HALF } else { 0 });
                             if sk.half { th.ip += 1; break; }
                         }
-                        Op::Tok(_) | Op::Open(_) | Op::Frag(..) => return false,
+                        Op::Name(x, p) if g.rawed(x, p) == t => q += 1,
+                        Op::Tok(_) | Op::Name(..) | Op::Open(_) | Op::Frag(..) => return false,
                         Op::Sep(x) if x != t => th.ip += 1,
                         Op::End => { if q == e { self.matched(arm, th.ev); } return q == e; }
                         _ => break,
@@ -1158,7 +1159,7 @@ impl<'g> X<'g> {
                 }
                 self.cur[0] = th;
             }
-            let t = if q == e { k::EOF } else { norm(sk.t(q)) };
+            let t = if q == e { k::EOF } else { g.rawed(norm(sk.t(q)), q) };
             let mut ends = 0;
             let mut end = NONE;
             self.nxt.clear(); self.bb.clear();
@@ -1166,6 +1167,7 @@ impl<'g> X<'g> {
                 loop {
                     match arm.ops[th.ip as usize] {
                         Op::Tok(x) => { if x == t { self.nxt.push(Th { ip: th.ip + 1, ev: th.ev }); } break; }
+                        Op::Name(x, p) => { if g.rawed(x, p) == t { self.nxt.push(Th { ip: th.ip + 1, ev: th.ev }); } break; }
                         Op::Open(x) => { if x == t & 63 { self.nxt.push(Th { ip: th.ip + 1, ev: th.ev }); } break; }
                         Op::Frag(kind, _) => { if q != e && sk.starts(kind, q) { self.bb.push(th); } break; }
                         Op::Seq { end, id, opt } => {
@@ -1688,6 +1690,11 @@ impl G {
             q = self.tok(w & !CTX);
         }
     }
+    /// The token `t` at `q`, as it is compared with that of a pattern: `r#a` is another than `a`.
+    #[inline]
+    fn rawed(&self, t: u32, q: u32) -> u32 { if t & 63 == k::IDENT && self.syms.raws.load(Relaxed) && self.is_raw(q) { t | 1 << 31 } else { t } }
+    #[cold]
+    fn is_raw(&self, q: u32) -> bool { let r = if q < X0 { q } else { self.sidew(q) }; r & CTX == 0 && self.tok(r) & 63 == k::IDENT && self.src[self.offset(r)..].starts_with(b"r#") }
     /// The `side` word of a token in an expansion.
     #[inline]
     pub fn sidew(&self, q: u32) -> u32 { unsafe { *self.side.add(q as usize) } }
