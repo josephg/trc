@@ -355,6 +355,9 @@ pub struct G {
     pub packed: AtomicBool,
     /// Has this crate an `extern crate alloc`? Only then does it know the name.
     pub alloc: AtomicBool,
+    /// And std?
+    pub std: AtomicBool,
+    pub unseen: Phase<Unseen>,
     /// Is there a union in this crate?
     pub unions: AtomicBool,
     /// Where the `default` items of this crate are: of fns `sig`, of consts `tok`, of types the token behind the name.
@@ -565,6 +568,9 @@ pub const HEAD: u32 = 1 << 28;
 pub const SCOPE: u32 = 1 << 29;
 /// `EXT | name` in the root of a crate: what the crate calls another one. `$crate` has a symbol of its own for each crate, defined in module 0.
 pub const EXT: u32 = 1 << 30;
+/// What a crate with `#![no_std]` does not see: the name `std`, and the inherent methods in crates with these roots.
+#[derive(Clone, Copy)]
+pub struct Unseen { pub name: bool, pub alloc: u32, pub std: u32 }
 /// `G::head` of a type parameter: impls for every type.
 pub const ANY: u32 = 1 << 25 | 8;
 impl Names {
@@ -2224,7 +2230,7 @@ impl G {
         p.into()
     }
     /// The crate that has the name `sym` in the crate of module `m`: what `::sym` is there.
-    pub fn outside(&self, m: u32, sym: u32) -> Def { match self.names.get(self.crate_of(m), EXT | sym).ty { 0 if sym == crate::lex::s::ALLOC && !self.alloc.load(Relaxed) && self.crate_of(m) == *self.root => 0, 0 => self.names.get(0, sym).ty, r => r } }
+    pub fn outside(&self, m: u32, sym: u32) -> Def { match self.names.get(self.crate_of(m), EXT | sym).ty { 0 if sym == crate::lex::s::STD && self.unseen.name && self.crate_of(m) == *self.root => 0, 0 if sym == crate::lex::s::ALLOC && !self.alloc.load(Relaxed) && self.crate_of(m) == *self.root => 0, 0 => self.names.get(0, sym).ty, r => r } }
     /// The root of the crate of module `m` if that is of edition 2015.
     #[inline]
     pub fn root15(&self, m: u32) -> Option<u32> { if self.e15.1 { self.root15_(m) } else { None } }
