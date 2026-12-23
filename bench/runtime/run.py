@@ -28,15 +28,15 @@ for p in progs:
     want = None; src = open(f'{here}/{p}.rs').read().split('\n'); at = next(i for i, l in enumerate(src) if not l.startswith(('//!', '#![')))
     for k in range(1, int(opt['k'])): open(f'{D}/{p}{k}.rs', 'w').write('\n'.join(src[:at] + ['#[allow(dead_code)] fn pad_(x: &mut [u8; 16]) { ' + 'x[3] = 7; ' * k + '}'] + src[at:]))
     for lab, cmd in V:
-        out = f'{D}/{p}.{lab}'
-        if os.path.isdir(cmd[0]): shutil.copy(f'{cmd[0]}/{p}', out); continue
+        out = f'{D}/{p}.{lab}.'
+        if os.path.isdir(cmd[0]): shutil.copy(f'{cmd[0]}/{p}', out + '0'); continue
         for k in range(int(opt['k']) if cmd[0] != 'rustc' else 1):
-            e = subprocess.run(pin + cmd + [f'{D}/{p}{k}.rs' if k else f'{here}/{p}.rs', '-o', f'{out}{k or ""}'], capture_output=True, text=True, timeout=60)
+            e = subprocess.run(pin + cmd + [f'{D}/{p}{k}.rs' if k else f'{here}/{p}.rs', '-o', f'{out}{k}'], capture_output=True, text=True, timeout=60)
             if e.returncode: sys.exit(f'{p} {lab}: {e.stderr[:600]}')
     for r in range(int(opt['n'])):
         for lab, c in V:
             k = r % int(opt['k']) if c[0] != 'rustc' and not os.path.isdir(c[0]) else 0
-            cmd = pin + (['perf', 'stat', '-x,', '-e', 'instructions:u,cycles:u', '-o', D + '/perf'] if perf and not run else []) + run + [f'{D}/{p}.{lab}{k or ""}']
+            cmd = pin + (['perf', 'stat', '-x,', '-e', 'instructions:u,cycles:u', '-o', D + '/perf'] if perf and not run else []) + run + [f'{D}/{p}.{lab}.{k}']
             f = subprocess.Popen(cmd, stdout=subprocess.PIPE); got = f.stdout.read(); _, s, u = os.wait4(f.pid, 0)
             if s: sys.exit(f'{p} {lab}: exit {s}')
             want = want or got
