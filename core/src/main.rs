@@ -164,7 +164,7 @@ fn lang_items(g: &G) {
             ("non_null" | "unique", n) => match n { "as_ptr" | "cast" | "from_ref" | "from_mut" | "from" | "from_non_null" => intr::WORD, /* that of `NonNull<[T]>` has two words */ "as_non_null_ptr" if g.name(g.modules[f.module as usize].name) == "unique" => intr::WORD, "as_ref" | "as_mut" => intr::WORDAT, "add" | "offset" => intr::WORDADD, "eq" => intr::WORDEQ, _ => 0 },
             ("atomic", "load") => intr::OLOAD, ("atomic", "store") => intr::OSTORE, ("atomic", "compare_exchange" | "compare_exchange_weak") => intr::OCAS,
             ("atomic", "update" | "try_update" | "fetch_update") => intr::OUPDATE, ("atomic", "fence" | "compiler_fence") => intr::OFENCE, ("panic", "caller") => intr::CALLER, ("panic", "locate") => intr::LOCATE, ("panic", "stop") => intr::STOP, ("unwind_", "attempt") => intr::TRY, ("unwind_", "begin") => intr::BEGIN, ("imp", "unwinds") => intr::ENDS, ("intrinsics_", "attempt") => intr::TRY, ("panic" | "panicking", "panic_fmt") => intr::PANICF,
-            ("ptr", "drop_glue") if f.self_ty == NONE => intr::DROP, ("intrinsics_", "stop") => intr::HALT, ("intrinsics_", "nowhere") => intr::NOWHERE, ("intrinsics_", "locate") => intr::LOCATE, ("intrinsics_", "caller_location") | ("location", "caller") => intr::CALLER, ("intrinsics" | "intrinsics_", _) if f.self_ty == NONE => intr::OTHER, ("simd_", n) if f.self_ty == NONE && n.starts_with("simd_") => intr::OTHER, _ => 0,
+            ("ptr", "drop_glue") if f.self_ty == NONE => intr::DROP, ("intrinsics_", "stop") => intr::HALT, ("intrinsics_", "nowhere") => intr::NOWHERE, ("intrinsics_", "aggregate_raw_ptr") => intr::PAIR, ("intrinsics_", "ptr_metadata") => intr::META, ("intrinsics_", "locate") => intr::LOCATE, ("intrinsics_", "caller_location") | ("location", "caller") => intr::CALLER, ("intrinsics" | "intrinsics_", _) if f.self_ty == NONE => intr::OTHER, ("simd_", n) if f.self_ty == NONE && n.starts_with("simd_") => intr::OTHER, _ => 0,
         };
     }
     let l = g.lang.get_mut();
@@ -316,7 +316,7 @@ fn instances<C: Gen>(g: &'static G, cgs: &Mutex<Vec<(usize, C)>>, out: &VArr<lin
                             if better { inl.get_or_insert_with(|| inline::Inl::new(g)); }
                             let mut inl = inl.as_mut().filter(|_| better); if let Some(x) = &mut inl { x.inst = i as u32; }
                             let depends = |lib: u8| if g.old.making { if lib & pre::DEPENDS != 0 { g.note_inst(i as u32, pre::CHECKS); } if lib & pre::ASKS != 0 { g.note_inst(i as u32, pre::LAX); } };
-                            if let Some(k) = inl.as_mut().and_then(|x| x.alone(ins.f, ins.args)) { c.depth(ins.depth); depends(k.lib); if *DUMP { k.dump(g, &format!("finished {}", if ins.f & CLOF != 0 { "closure" } else { g.name(g.fns[ins.f as usize].name) })); } c.func(g, k, false); return; }
+                            if let Some(k) = inl.as_mut().and_then(|x| x.alone(ins.f, ins.args)) { c.depth(ins.depth); depends(k.lib); if g.old.making { let n = if inline::Inl::is_big(k) && k.lib & pre::DEPENDS == 0 { pre::BIG } else { 0 } | if inl.as_ref().is_some_and(|x| x.is_own(ins.f, k)) { pre::OWN } else { 0 }; if n != 0 { g.note_inst(i as u32, n); } } if *DUMP { k.dump(g, &format!("finished {}", if ins.f & CLOF != 0 { "closure" } else { g.name(g.fns[ins.f as usize].name) })); } c.func(g, k, false); return; }
                             let b = if ins.f & CLOF != 0 { g.clo_ir(ins.f & !CLOF, &mut fx) } else if ins.f >= g.base.fns && ins.f < *g.dfn0 { g.gbodies.raw_get(ins.f) } else {
                                 let fx = fx.get_or_insert_with(|| fx::Fx::new(g));
                                 let x = &g.fns[ins.f as usize];
@@ -325,7 +325,7 @@ fn instances<C: Gen>(g: &'static G, cgs: &Mutex<Vec<(usize, C)>>, out: &VArr<lin
                                     fx.p = 0; c.depth(0);
                                     depends(fx.b.lib);
                                     if *DUMP { fx.b.ir().dump(g, &format!("other {}", g.name(x.name))); }
-                                    if fx.opqs { let k = fx.b.keep(g); c.func(g, &unsafe { &*k }.instance(g, g.intern_tuple(&[]), &mut own), false); } else { let b = fx.b.ir(); let better = inl.as_mut().and_then(|x| x.top(&b)); if let Some(b) = &better { depends(b.lib); if *DUMP { b.dump(g, "better"); } } c.func(g, better.as_ref().unwrap_or(&b), false); }
+                                    if fx.opqs { let k = fx.b.keep(g); c.func(g, &unsafe { &*k }.instance(g, g.intern_tuple(&[]), &mut own), false); } else { let b = fx.b.ir(); let better = inl.as_mut().and_then(|x| x.top(ins.f, &b)); if let Some(b) = &better { depends(b.lib); if *DUMP { b.dump(g, "better"); } } c.func(g, better.as_ref().unwrap_or(&b), false); }
                                     return;
                                 }
                                 dep_body(g, ins.f, fx)
@@ -357,9 +357,9 @@ fn instances<C: Gen>(g: &'static G, cgs: &Mutex<Vec<(usize, C)>>, out: &VArr<lin
                             if *DUMP { b.dump(g, &format!("instance {}", if ins.f & CLOF != 0 { "closure" } else { g.name(g.fns[ins.f as usize].name) })); }
                             if let Some(x) = inl.as_mut().filter(|_| std::ptr::eq(raw, b0)) { if !inline::busy(g, &b) { if let Some(k) = x.flat(ins.f, raw).filter(|k| !is_open(g, k, args)) {
                                 let mut own = ir::Own::default(); tried = true;
-                                if let Some(b) = x.top(&k.instance(g, args, &mut own)) { depends(b.lib); if *DUMP { b.dump(g, "better"); } c.func(g, &b, false); return; }
+                                if let Some(b) = x.top(ins.f, &k.instance(g, args, &mut own)) { depends(b.lib); if *DUMP { b.dump(g, "better"); } c.func(g, &b, false); return; }
                             } } }
-                            let better = inl.as_mut().filter(|_| !tried).and_then(|x| x.top(&b));
+                            let better = inl.as_mut().filter(|_| !tried).and_then(|x| x.top(ins.f, &b));
                             if let Some(k) = &better { depends(k.lib); if *DUMP { k.dump(g, "better"); } }
                             c.func(g, better.as_ref().unwrap_or(&b), ins.f == *g.main);
                         });
@@ -736,7 +736,7 @@ fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops
                 let r = guard(|| { fx.func(f as usize);
                     // With opaque types it is compiled after all bodies are checked, as an instance.
                     if fx.opqs { fx.publish(); g.gbodies.set(f as usize, fx.b.keep(g)); g.lates.lock().unwrap().push(f); return (link::LATE, g.instance(f, g.intern_tuple(&[]), 0)); }
-                    fx.p = 0; if *DUMP { fx.b.ir().dump(g, g.name(g.fns[f as usize].name)); } c.depth(0); let better = inl.as_mut().and_then(|x| glob::showing(seen, || x.top(&fx.b.ir()))); if *DUMP { if let Some(k) = &better { k.dump(g, "better"); } } (i as u32, c.func(g, &better.unwrap_or(fx.b.ir()), f == *g.main).0) });
+                    fx.p = 0; if *DUMP { fx.b.ir().dump(g, g.name(g.fns[f as usize].name)); } c.depth(0); let better = inl.as_mut().and_then(|x| glob::showing(seen, || x.top(f as u32, &fx.b.ir()))); if *DUMP { if let Some(k) = &better { k.dump(g, "better"); } } (i as u32, c.func(g, &better.unwrap_or(fx.b.ir()), f == *g.main).0) });
                 match r { Ok(q) => fnpos.set(f as usize, q), Err(mut e) => { if e.tok == 0 { e.tok = g.fns[f as usize].sig; } e.tok = g.srcpos(e.tok); errs.lock().unwrap().push(e); fx = fx.anew(); } }
             }
             (b.end, b.r1, b.u1, b.p1) = (c.code().n as u32, c.relocs().len() as u32, c.unw().frs.len() as u32, c.sites().count());
