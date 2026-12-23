@@ -102,6 +102,8 @@ fn source(given: Option<&str>) -> Result<PathBuf, String> {
 }
 
 const NAME: &str = "derust-std-"; const BARE: &str = "-O";
+/// The image of std before the others are in its file. Whoever sees `libstd` takes it for finished.
+const LONE: &str = "std.0-0";
 /// Path of the image of std, on which programs stand; makes it and those below it if they are not there. `bare`: that for programs without checks for overflow and
 /// `ub_checks()`, which lies in a directory of its own: they would have to compile again whatever has such checks. Other compilers may ask for it at the same time.
 pub fn image(target: &'static Target, src: Option<&str>, bare: bool) -> Result<String, String> {
@@ -129,7 +131,7 @@ pub fn image(target: &'static Target, src: Option<&str>, bare: bool) -> Result<S
     }
     Err(why)
 }
-fn make(exe: &Path, target: &Target, src: &Path, d: &Path, bare: bool) -> Result<(), String> {
+fn make(exe: &Path, target: &'static Target, src: &Path, d: &Path, bare: bool) -> Result<(), String> {
     let (version, commit, _) = head();
     eprintln!("derust: making the images of core, alloc and std {version} for {}{} from `{}`: once for this compiler, some seconds. `--std real` is experimental.", target.name, if bare { " and `-O` (without checks for overflow)" } else { "" }, src.display());
     let (lib, file) = (src.join("library"), |n: &str| d.join(format!("lib{n}")));
@@ -147,10 +149,14 @@ fn make(exe: &Path, target: &Target, src: &Path, d: &Path, bare: bool) -> Result
             if name != "std" { c.args(["-C", "metadata=std"]); }
         } }
         let r = root(&lib, at).ok_or_else(|| format!("no `{at}` in `{}`", lib.display()))?;
-        c.arg(r).arg("-o").arg(file(name)).env("STD_ENV_ARCH", target.name.split('-').next().unwrap());
+        c.arg(r).arg("-o").arg(if name == "std" { file(LONE) } else { file(name) }).env("STD_ENV_ARCH", target.name.split('-').next().unwrap());
         let o = c.output().map_err(|e| format!("cannot run `{}`: {e}", exe.display()))?;
         if !o.status.success() { return Err(format!("the real {name} does not compile\n{}", String::from_utf8_lossy(&o.stderr).lines().take(8).collect::<Vec<_>>().join("\n"))); }
     }
+    // That of std has the tables of all; of the others the code goes into the same file.
+    let l: Vec<String> = CRATES.iter().map(|c| file(if c.0 == "std" { LONE } else { c.0 }).to_string_lossy().into_owned()).collect();
+    crate::image::bundle(&l, target, &file("std").to_string_lossy())?;
+    for p in l { let _ = std::fs::remove_file(p); }
     Ok(())
 }
 /// Takes away the images that other builds of this compiler have made next to it, a day ago or more: 100 MB each. Only a directory of ours with nothing in it but what we
