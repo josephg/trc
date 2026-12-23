@@ -1,7 +1,7 @@
 //! What makes programs faster and can be switched on and off, and the numbers for divisions by a constant.
 
 /// Name; is it on without `-O`?
-const TABLE: &[(&str, bool)] = &[("floats", true), ("div", false), ("arrays", true), ("inline", false), ("split", false), ("values", false), ("cse", false), ("jumps", false), ("loops", false)];
+const TABLE: &[(&str, bool)] = &[("floats", true), ("div", false), ("arrays", true), ("inline", false), ("split", false), ("values", false), ("cse", false), ("jumps", false), ("loops", false), ("modes", true)];
 /// Temporaries that wait across jumps and calls stay in float registers if they are floats.
 pub const FLOATS: u32 = 1;
 /// Division by a constant without a division.
@@ -18,9 +18,11 @@ pub const CSE: u32 = 64;
 pub const JUMPS: u32 = 128;
 /// What is the same in every round of a loop is loaded or computed before it.
 pub const LOOPS: u32 = 256;
+/// An element of an array is read and written by base and index in one instruction, a constant is written without a register.
+pub const MODES: u32 = 512;
 /// Without the checks for overflow; not in the table, since it changes what a program does.
 pub const WRAP: u32 = 1 << 31;
-const _: () = assert!(crate::attr::apart(&[FLOATS, DIV, ARRAYS, INLINE, SPLIT, VALUES, CSE, JUMPS, LOOPS, WRAP]));
+const _: () = assert!(crate::attr::apart(&[FLOATS, DIV, ARRAYS, INLINE, SPLIT, VALUES, CSE, JUMPS, LOOPS, MODES, WRAP]));
 
 #[derive(Clone, Copy)]
 pub struct Opt { pub on: u32, /// How many instructions a fn may have to be taken in.

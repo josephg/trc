@@ -112,6 +112,15 @@ fn main() {
         88 => { let k = std::hint::black_box(2u32); assert_eq!(1u128 << k, 5); }
         89 => { let k = std::hint::black_box(2u32); assert_eq!(7, -1i128 << (k + 70), "k {k}"); }
         90 => { fn f<T: std::ops::Add<Output = T> + PartialEq + std::fmt::Debug + Copy>(a: T, b: T) { assert_eq!(a + b, a); } f(std::hint::black_box(1u128 << 70), 3) }
+        // Checks that are the same in each round of a loop: an optimiser makes them before it.
+        91 => println!("{}", rounds(id(3), id(1 << 20), id(1 << 20), 2, s, 1)),
+        92 => println!("{}", rounds(id(3), 7, 9, id(8), s, 1)),
+        93 => println!("{}", rounds(id(3), 7, 9, 2, s, id(4))),
+        94 => println!("{}", rounds(id(0), 1 << 20, 1 << 20, 9, s, 7)),
+        95 => println!("{}", rounds(id(2), 7, u32::MAX - 60, 3, s, 1)),
+        96 => { let mut i = 0; while i < id(3) { let mut j = 0; while j < id(2) { println!("{}", idx(&[1, 2, id(3)], id(i) + 1)); j += 1; } i += 1; } }
+        97 => { let (n, k) = (id(3), id(5)); let mut x = 0; for i in 0..n { for j in 0..n { x += s[k - 2] + s[k - 1 + (i & 0)]; } } println!("{x}"); }
+        98 => { let (a, b) = (id(40u8), id(7u8)); let mut t = 0u8; loop { t += a; println!("{t}"); if t > a * b { break; } } }
         _ => {}
     }
 }
@@ -122,5 +131,6 @@ const fn said(x: Result<u8, &'static str>) -> u8 { match x { Ok(v) => v, Err(e) 
 trait Tr { #[track_caller] fn at(&self) -> (u32, u32); #[track_caller] fn dflt(&self) -> (u32, u32) { place() } fn no(&self, x: usize); }
 impl Tr for u8 { #[track_caller] fn at(&self) -> (u32, u32) { place() }
     #[track_caller] fn no(&self, x: usize) { [1u8][..x].get(5).expect("of a dyn"); } }
+#[inline(never)] fn rounds(n: usize, a: u32, b: u32, c: u32, v: &[i32], i: usize) -> u32 { let (mut k, mut s) = (0, 0); while k < n { println!("{k}"); s ^= a - c; s ^= a * b; s ^= v[i] as u32; s ^= b + 60; k += 1; } s }
 #[track_caller] fn inner(x: Option<u8>, s: &str) -> u8 { x.expect(s) }
 #[no_mangle] #[track_caller] fn defined_here(_x: u8) -> (u32, u32) { place() }
