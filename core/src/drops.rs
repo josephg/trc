@@ -52,7 +52,7 @@ pub struct Drops {
     pub scr: usize,
     /// Before a pattern is read: nothing after its last alternative can fail.
     pub top: bool,
-    roots: Vec<(u32, u32)>, // in a closure: variables of enclosing bodies and their paths
+    pub(super) roots: Vec<(u32, u32)>, // in a closure: variables of enclosing bodies and their paths
     /// How to get from the variable to the path of each captured value.
     pub chains: Vec<Vec<(u32, Ty)>>,
 }

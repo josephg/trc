@@ -196,6 +196,7 @@ with `tools/leaf.sh OLD,NEW ..`. Plain builds are only for quick iteration; neve
 - Spec errors reported by the baseline agent: match arm bodies (3.5), `a[i]` order through a reassigned reference (8.1), guards on
   or-patterns (8.3), `char` ranges (3.4). `core` now follows rustc on the second and top-level third; the spec text is unchanged.
 - `fma` is done in software on all targets. Read-modify-write atomics ignore the ordering (always sequentially consistent).
+- Closures: two parts of one variable that have one type with a `drop` but no size, and share an address, are not told apart: if both are moved, all of the variable is captured (`twins` in clo.rs), so its other parts are dropped with the closure and not at the end of their scope.
 - Numbers: `%` of floats in a closure whose type is only known later is rejected ("annotate it"). C strings have no type yet. rustc takes some literals with unknown suffixes as arguments of macros; we do not.
   `stringify!` of a doc comment gives `#[doc = ".."]`. `r#foo` and `foo` are the same to the rules of a macro. EXPERIMENTS 35.
 - Two globs with different items of one name (E0659) are found where the name is used in a body or signature, but not when `use a::f;` names it through module `a`, nor for macros: there one of the two is taken.
