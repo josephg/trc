@@ -639,7 +639,7 @@ fn named(src: &[u8], p: usize) -> bool { let c = src[p]; if c < 128 { CLASS[c as
 #[cold]
 fn suffix(src: &[u8], p: usize) -> Result<usize, LexErr> {
     let e = if named(src, p) { p + unicode::more(&src[p..]) } else { p };
-    if &src[p..e] == b"_" { return Err(LexErr(p, "underscore literal suffix is not allowed")); }
+    if e == p + 1 && src[p] == b'_' { return Err(LexErr(p, "underscore literal suffix is not allowed")); }
     Ok(e)
 }
 #[derive(Clone, Copy, PartialEq)]

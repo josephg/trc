@@ -2460,13 +2460,18 @@ impl<'g> Fx<'g> {
     }
     /// What is at `p` or behind it has to be found from here if a panic comes up: in the frame or in a register that calls keep.
     #[cold]
-    pub(super) fn findable(&mut self, p: Ref) {
+    pub(super) fn findable(&mut self, p: Ref) -> Option<u32> {
         let l = match rk(p) {
-            ADDR => { let x = &mut self.b.locals[ri(p)]; x.flags |= MEM; x.end = u32::MAX; return; }
+            ADDR => { let x = &mut self.b.locals[ri(p)]; x.flags |= MEM; x.end = u32::MAX; return None; }
             LOC => ri(p) as u32,
             TMP => { let i = ri(p); if self.b.insts[i].x & CROSS == 0 { self.make_cross(i as u32); } self.b.insts[i].uses = 255; self.cross_local(i as u32) }
-            _ => return,
+            _ => return None,
         };
+        self.stays(l);
+        Some(l)
+    }
+    /// A panic here reads local `l`.
+    pub(super) fn stays(&mut self, l: u32) {
         self.use_local(l as usize);
         self.b.locals[l as usize].call_s = u32::MAX;
     }

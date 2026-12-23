@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """dropfuzz.py --cc COMPILER [-n COUNT] [-s SEED] [-j JOBS] [--tmp DIR] [--keep] [--let-else] [--core] [--labels] [--box [--rc]] [--half] [--macros] [--unwind] [--edition E]
 Random programs about what is dropped when: moves of variables and their parts, conditional initialisation, temporaries, patterns,
-closures, and every way out of a scope. All are accepted by rustc, whose output is compared with that of COMPILER."""
+closures, and every way out of a scope; a third of them end in a fn that cannot return, only panic. All are accepted by rustc, whose output is compared with that of COMPILER."""
 import re, argparse, copy, os, random, signal, subprocess, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor
 
@@ -41,6 +41,7 @@ fn either<T>(a: T, b: T) -> T { if c() { a } else { b } }
 fn swap<T>(p: &mut T, x: T) { *p = x; }
 fn call<T, F: FnOnce() -> T>(f: F) -> T { ch(99); f() }
 fn call_mut<F: FnMut()>(mut f: F) { f(); f(); }
+fn less(n: i32) -> i32 { if n == 0 { panic!(); } n - 1 }
 fn look<T: Val>(x: &T) -> i32 { say(x.v()); x.v() }
 '''
 CORE_HEAD = '''struct It<F> { n: i32, f: F, _d: D }
@@ -601,23 +602,32 @@ class Gen:
             x = s.exit() if s.p(.4) else None
             if x: return [x + ';']
         return [f'say({s.fresh()});']
-    def fn(s, name):
+    def stuck(s):
+        """Nothing is made, moved or dropped any more, but scalars want registers, until a check fails or a callee panics: only the panic still finds the values."""
+        x = [f'x{s.fresh()}' for _ in range(s.r.choice([0, 1, 3, 8, 14]))]; i = f'i{s.fresh()}'; n = s.r.randrange(1, 9)
+        out = [f'let mut {v}: i32 = id({s.r.randrange(99)});' for v in x]
+        turn = [f'{a} = {a}.wrapping_mul(3) ^ {b};' for a, b in zip(x, x[1:] + x[:1])] + ([f'say({x[0]} & 63);'] if x and s.p(.4) else [])
+        a, b = s.pick([(f'i32::MAX - {n}', f'{i} += 1;'), (f'{n}u8', f'{i} -= 1;'), (f'{n}', f'{i} -= 1; say(60 / {i});'), ('0usize', f'say([1, 2, 3][{i}]); {i} += 1;'), (f'{n}', f'{i} = less({i});')])
+        t = [b] + turn if s.p(.5) else turn + [b]
+        s.dead = True; return out + [f'let mut {i} = {a};', 'loop { ' + ' '.join(t) + ' }']
+    def fn(s, name, stuck=False):
         s.vars, s.loops, s.dead, s.fuel = [], [], False, s.r.choice([12, 25, 45])
         s.ret = s.pick(['()', 'i32', 'D', 'P', 'E', '(D, P)', 'G<P>'])
         ps = []; calls = []
-        for _ in range(s.r.randrange(3)):
-            t = s.pick(TYPES); ps.append(f'{s.pat(t, 2, True) if s.p(.4) else s.bind(t)}: {t}'); calls.append(s.leaf(t))
+        for _ in range(s.r.randrange(1, 4) if stuck else s.r.randrange(3)):
+            t = s.pick(TYPES); ps.append(f'{s.pat(t, 2, True) if not stuck and s.p(.4) else s.bind(t)}: {t}'); calls.append(s.leaf(t))
         body = []
-        for _ in range(s.r.randrange(2, 8)):
+        for _ in range(s.r.randrange(3) if stuck else s.r.randrange(2, 8)):
             if s.dead: break
             body += s.stmt(3)
+        if stuck and not s.dead: body += [x for x in (s.peek(), s.peek()) if x] + s.stuck()
         t = s.expr(s.ret, 2) if not s.dead and s.ret != '()' else ''
         return f'fn {name}({", ".join(ps)}) -> {s.ret} {{\n    ' + '\n    '.join(body + [t]) + '\n}\n', ', '.join(calls)
 
 def program(seed):
     g = Gen(seed); out = HEAD + CORE_HEAD * CORE + (ALLOC + BOX_HEAD + COERCE_HEAD) * BOX + COERCE_RC * (BOX and RC) + HALF_HEAD * HALF + MAC_HEAD * MACROS; main = ''
     for i in range(4):
-        f, a = g.fn(f'f{i}'); out += f
+        f, a = g.fn(f'f{i}', i == 3 and seed % 3 == 0); out += f
         main += f'    let mut i = 0; while i < 12 {{ unsafe {{ SEED = i * 77 + {i}; }} ch(10); {"let at = unsafe { LIVE }; " * BOX}sink(f{i}({a})); {"live(at); " * BOX}i += 1; }}\n'
     return out + 'fn main() {\n' + '    dbg!(1);\n' * MACROS + main + '    ch(10);\n}\n'
 

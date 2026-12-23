@@ -50,7 +50,7 @@ pub struct Drops {
     /// `low`: what a pattern has bound goes below what is due from this height on.
     chain: Vec<(Node, u32)>, low: usize, /** The variable of a `let`, whose temporaries are being dropped. */ newest: Option<Node>, /** For `note_due`. */ bufs: (Vec<(u32, u32)>, Vec<Node>), pub more: Vec<Node>,
     /// `sch` when `chain` was made, if nothing else was due then; the last instruction that `note_due` saw; has a path changed since?
-    seen: Vec<Sch>, plain: bool, noted: u32, moved: bool,
+    seen: Vec<Sch>, /** The locals that say where what is in `chain` is: a panic reads them. */ keep: Vec<u32>, plain: bool, noted: u32, moved: bool,
     /// `Sch::out` and `Sch::tail` for `LABT`.
     pub out: (u32, u32),
     labs: u32,
@@ -221,6 +221,7 @@ impl Fx<'_> {
         let (last, moved) = (std::mem::replace(&mut self.d.noted, i), std::mem::replace(&mut self.d.moved, drop) || drop);
         if plain && self.d.plain && self.d.sch == self.d.seen {
             // The same, and it is not another way that leads here: what `last` has found counts on.
+            for k in 0..self.d.keep.len() { let l = self.d.keep[k]; self.stays(l); }
             if moved || self.block_start > last { let top = self.d.chain.last().map_or(NONE, |x| x.1); self.due_at(i, top); }
             return;
         }
@@ -239,7 +240,10 @@ impl Fx<'_> {
         ns.extend(self.d.newest);
         ns.extend(l[k..].iter().filter_map(|x| node(self.d.sch[x.1 as usize])));
         ns.extend_from_slice(&self.d.more);
-        for n in &ns { self.findable(n.p); }
+        let mut keep = std::mem::take(&mut self.d.keep);
+        keep.clear();
+        for n in &ns { keep.extend(self.findable(n.p)); }
+        self.d.keep = keep;
         let top = Self::nodes(&mut self.b.nodes, &mut self.d.chain, &ns);
         self.due_at(i, top);
         self.d.bufs = (l, ns);
