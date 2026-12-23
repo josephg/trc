@@ -22,29 +22,41 @@ pub mod ops {
         "bitand" "bitand_assign" BitAnd bitand BitAndAssign bitand_assign & &= [bool i8 i16 i32 i64 i128 isize u8 u16 u32 u64 u128 usize]
         "bitor" "bitor_assign" BitOr bitor BitOrAssign bitor_assign | |= [bool i8 i16 i32 i64 i128 isize u8 u16 u32 u64 u128 usize]
         "bitxor" "bitxor_assign" BitXor bitxor BitXorAssign bitxor_assign ^ ^= [bool i8 i16 i32 i64 i128 isize u8 u16 u32 u64 u128 usize]
-        "shl" "shl_assign" Shl shl ShlAssign shl_assign << <<= [i8 i16 i32 i64 i128 isize u8 u16 u32 u64 u128 usize]
-        "shr" "shr_assign" Shr shr ShrAssign shr_assign >> >>= [i8 i16 i32 i64 i128 isize u8 u16 u32 u64 u128 usize]
     }
-    // Shifts by an integer of another type.
-    macro_rules! shifts { ($($t:ident [$($r:ident)*])*) => { $($(
+    // Shifts take integers of every type.
+    #[lang = "shl"] pub const trait Shl<Rhs = Self> { type Output; fn shl(self, rhs: Rhs) -> Self::Output; }
+    #[lang = "shr"] pub const trait Shr<Rhs = Self> { type Output; fn shr(self, rhs: Rhs) -> Self::Output; }
+    #[lang = "shl_assign"] pub const trait ShlAssign<Rhs = Self> { fn shl_assign(&mut self, rhs: Rhs); }
+    #[lang = "shr_assign"] pub const trait ShrAssign<Rhs = Self> { fn shr_assign(&mut self, rhs: Rhs); }
+    mod by { pub trait Amount: Copy {} /* or a reference to one */ pub trait Any {} }
+    use self::by::Amount;
+    macro_rules! shifts { ($($t:ident [$($r:ident)*])*) => { $(
+        impl Amount for $t {} impl by::Any for $t {} impl by::Any for &$t {}
+        impl<R: Amount> Shl<&R> for $t where $t: Shl<R, Output = $t> { type Output = $t; #[inline] fn shl(self, rhs: &R) -> $t { Shl::shl(self, *rhs) } }
+        impl<R: Amount> Shr<&R> for $t where $t: Shr<R, Output = $t> { type Output = $t; #[inline] fn shr(self, rhs: &R) -> $t { Shr::shr(self, *rhs) } }
+        impl<R: by::Any> Shl<R> for &$t where $t: Shl<R, Output = $t> { type Output = $t; #[inline] fn shl(self, rhs: R) -> $t { Shl::shl(*self, rhs) } }
+        impl<R: by::Any> Shr<R> for &$t where $t: Shr<R, Output = $t> { type Output = $t; #[inline] fn shr(self, rhs: R) -> $t { Shr::shr(*self, rhs) } }
+        impl<R: Amount> ShlAssign<&R> for $t where $t: ShlAssign<R> { #[inline] fn shl_assign(&mut self, rhs: &R) { ShlAssign::shl_assign(self, *rhs) } }
+        impl<R: Amount> ShrAssign<&R> for $t where $t: ShrAssign<R> { #[inline] fn shr_assign(&mut self, rhs: &R) { ShrAssign::shr_assign(self, *rhs) } }
+        $(
         impl Shl<$r> for $t { type Output = $t; #[inline] fn shl(self, rhs: $r) -> $t { self << rhs } }
         impl Shr<$r> for $t { type Output = $t; #[inline] fn shr(self, rhs: $r) -> $t { self >> rhs } }
         impl ShlAssign<$r> for $t { #[inline] fn shl_assign(&mut self, rhs: $r) { *self <<= rhs } }
         impl ShrAssign<$r> for $t { #[inline] fn shr_assign(&mut self, rhs: $r) { *self >>= rhs } }
-    )*)* } }
+    )* )* } }
     shifts! {
-        i8 [i16 i32 i64 i128 isize u8 u16 u32 u64 u128 usize]
-        i16 [i8 i32 i64 i128 isize u8 u16 u32 u64 u128 usize]
-        i32 [i8 i16 i64 i128 isize u8 u16 u32 u64 u128 usize]
-        i64 [i8 i16 i32 i128 isize u8 u16 u32 u64 u128 usize]
-        i128 [i8 i16 i32 i64 isize u8 u16 u32 u64 u128 usize]
-        isize [i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 usize]
-        u8 [i8 i16 i32 i64 i128 isize u16 u32 u64 u128 usize]
-        u16 [i8 i16 i32 i64 i128 isize u8 u32 u64 u128 usize]
-        u32 [i8 i16 i32 i64 i128 isize u8 u16 u64 u128 usize]
-        u64 [i8 i16 i32 i64 i128 isize u8 u16 u32 u128 usize]
-        u128 [i8 i16 i32 i64 i128 isize u8 u16 u32 u64 usize]
-        usize [i8 i16 i32 i64 i128 isize u8 u16 u32 u64 u128]
+        i8 [i8 i16 i32 i64 i128 isize u8 u16 u32 u64 u128 usize]
+        i16 [i8 i16 i32 i64 i128 isize u8 u16 u32 u64 u128 usize]
+        i32 [i8 i16 i32 i64 i128 isize u8 u16 u32 u64 u128 usize]
+        i64 [i8 i16 i32 i64 i128 isize u8 u16 u32 u64 u128 usize]
+        i128 [i8 i16 i32 i64 i128 isize u8 u16 u32 u64 u128 usize]
+        isize [i8 i16 i32 i64 i128 isize u8 u16 u32 u64 u128 usize]
+        u8 [i8 i16 i32 i64 i128 isize u8 u16 u32 u64 u128 usize]
+        u16 [i8 i16 i32 i64 i128 isize u8 u16 u32 u64 u128 usize]
+        u32 [i8 i16 i32 i64 i128 isize u8 u16 u32 u64 u128 usize]
+        u64 [i8 i16 i32 i64 i128 isize u8 u16 u32 u64 u128 usize]
+        u128 [i8 i16 i32 i64 i128 isize u8 u16 u32 u64 u128 usize]
+        usize [i8 i16 i32 i64 i128 isize u8 u16 u32 u64 u128 usize]
     }
     // Calls are made by the compiler. It uses the methods only for types that have impls of these traits, which only core may.
     #[lang = "fn_once"] pub const trait FnOnce<Args> { type Output; extern "rust-call" fn call_once(self, args: Args) -> Self::Output; }

@@ -1008,6 +1008,23 @@ impl<'g> Fx<'g> {
         let a = self.own_split(it, a).0;
         self.unproved(self.g.atys[it as usize].tr, a, tk)
     }
+    /// `T: Shl<i32, Output = T> + Shl<u32, Output = T>`: the result of an operator with a literal on the right is known before the type of that is.
+    #[cold]
+    #[inline(never)]
+    fn agreed(&mut self, it: u32, tr: u32, a: Ty) -> Option<Ty> {
+        if ![La::SHL, La::SHR, La::ADD, La::SUB, La::MUL, La::DIV, La::REM, La::BITAND, La::BITOR, La::BITXOR].iter().any(|l| self.lang(*l) == tr) { return None; }
+        let me = self.pair(a).0;
+        if me & LOCAL != 0 || mods(me) != 0 || !matches!(self.g.tys[me as usize], Tk::Param(_) | Tk::Proj(..)) { return None; }
+        let mut r = None;
+        for i in 0..self.env.len() {
+            let b = self.env[i];
+            if b.tr != tr || self.same(b.args, a) == 0 { continue; }
+            let t = self.env.iter().find_map(|c| if c.tr == BIND | it { let (x, t) = self.pair(c.args); (x == b.args).then_some(t) } else { None })?;
+            if t & LOCAL != 0 || r.is_some_and(|r| r != t) { return None; }
+            r = Some(t);
+        }
+        r
+    }
     #[cold]
     fn unproved(&self, tr: u32, a: Ty, tk: u32) -> ! { let g = self.g; fail(tk, if a & LOCAL == 0 { g.unmet(tr, a) } else { format!("the trait bound `{}: {}` is not satisfied", self.tn(self.trself(tr, a)), g.name(g.traits[tr as usize].name)) }) }
     /// `None`: inference must get further first.
@@ -1024,7 +1041,7 @@ impl<'g> Fx<'g> {
             Pick::Builtin if it == OUTPUT => { let (f, l) = self.pair(a); let (_, p, r) = self.callable(f).unwrap(); if !self.spec { self.unify(p, l); } Some(r) }
             Pick::Builtin if tr == self.lang(La::FUTURE) => { let t = self.sh(a); Some(if self.pclos.is_empty() { let (c, l) = g.coro(t).unwrap(); g.subst(g.clos[c as usize].ret, g.tuple_of(l)) } else { self.clo_of(t).ret }) }
             Pick::No | Pick::Builtin => Some(self.noproj(it, a, tk)),
-            Pick::Maybe => None,
+            Pick::Maybe => if own.is_none() { self.agreed(it, tr, a) } else { None },
             Pick::Env(i) => {
                 if !self.spec { let b = self.env[i].args; self.unify(b, ta); a = self.norm(a, false); }
                 if own.is_some() && a & LOCAL != 0 && self.norm(ta, false) & LOCAL == 0 && !self.env.iter().any(|b| b.tr == BIND | it && self.same(self.pair(b.args).0, a) != 0) { Some(self.rigid(it, a)) }

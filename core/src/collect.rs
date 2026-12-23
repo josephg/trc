@@ -171,6 +171,10 @@ fn unknown(g: &G, mut p: u32) {
     }
     while g.tok(p) == k::HASH { let a = p + 1 + (g.tok(p + 1) == k::BANG) as u32; let e = a + (g.tok(a) >> 6); one(g, a + 1, e); p = e + 1; }
 }
+/// Is the attribute at `a` named like one of a crate of macros? `test` and `bench` are macros themselves, which others may hide.
+#[cold]
+#[inline(never)]
+fn twin(g: &G, a: u32) -> bool { g.tok(a) & 63 == k::IDENT && g.tok(a + 1) != k::PATH && { let n = g.name(g.tok(a) >> 6); !matches!(n, "test" | "bench" | "test_case" | "derive") && g.mac.attrs.iter().any(|x| x == n) } }
 /// `n`: 2 with `!`, or 1.
 fn attrs1(g: &G, mut p: u32, n: u32, mut r: u32) -> (u32, u32) {
     while g.tok(p) == k::HASH && (g.tok(p + 1) == k::BANG) as u32 == n - 1 {
@@ -274,7 +278,10 @@ impl<'g> Collect<'g> {
     #[cold]
     fn skip_call(&mut self) { if self.g.tok(self.p - 1) & 63 == k::MACID { self.p += 1; self.skip_group(); } else { self.p += 1; } }
     fn skip_group(&mut self) { self.p += (self.t() >> 6) + 1; }
-    fn attrs(&mut self) -> u32 { if self.t() != k::HASH { return 0; } let r; (self.p, r) = item_attrs(self.g, self.p); r }
+    fn attrs(&mut self) -> u32 { if self.t() != k::HASH { return 0; } let (r, first); (first, (self.p, r)) = (self.p, item_attrs(self.g, self.p)); if !self.g.mac.attrs.is_empty() { r | self.twins(first) } else { r } }
+    #[cold]
+    #[inline(never)]
+    fn twins(&self, mut p: u32) -> u32 { while p < self.p { if twin(self.g, p + 2) { return PROC; } p += (self.g.tok(p + 1) >> 6) + 2; } 0 }
     /// Returns the module within which the item is visible.
     fn vis(&mut self) -> u32 {
         if self.eat(kw(s::PUB)) { self.area() } else { self.real() }
@@ -986,6 +993,10 @@ impl<'g> Collect<'g> {
             let mut r = 0;
             if g.tok(a) & 63 == k::IDENT && matches!(g.tok(a) >> 6, s::DERIVE | s::DOC) || g.tok(a) & 63 == k::IDENT && g.name(g.tok(a) >> 6) == "link" { continue; }
             attr(g, a, e, &mut r);
+            if r & PROC == 0 && twin(g, a) {
+                if x.named(a, a).is_some_and(|m| m.native == crate::mac::Native::Attribute) { fail(a, format!("`{}` is ambiguous: a macro and a builtin attribute", g.name(g.tok(a) >> 6))); }
+                if !last { lost.get_or_insert((i, a, "attribute")); }
+            }
             if r & PROC == 0 { continue; }
             let q = name(a, e);
             if q == a && ds.iter().any(|d| g.is_helper(d.2, g.name(g.tok(a) >> 6))) { continue; }
