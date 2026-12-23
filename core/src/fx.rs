@@ -4402,10 +4402,10 @@ impl<'g> Fx<'g> {
             else if self.fits(t, v - (neg && is_signed(t)) as u128, tk) { r } else { self.imm(wrap(v as i64, self.g.layout(t).kind)) }))
     }
     /// The lint can be allowed; where it is so in the crate is not looked at.
-    /// For the library only what it says itself counts.
+    /// For the library only what it says itself counts, and for code of an image being made what a program will find later.
     fn lax(&self, tk: u32) -> bool {
         let g = self.g;
-        g.syms.find("overflowing_literals").is_some_and(|n| if g.in_core(self.module) { g.old.making || g.old.nsym == 0 || n < g.old.nsym } else { self.module < *g.root || !g.own(tk) || *g.lax.get_or_init(|| g.files.cuts[g.base.cuts as usize..].iter().any(|c| g.toks_at(c.base, c.base + c.n).contains(&(n << 6 | k::IDENT)))) })
+        g.syms.find("overflowing_literals").is_some_and(|n| if g.in_core(self.module) { g.old.making || g.old.nsym == 0 || n < g.old.nsym } else { g.old.making || self.module < *g.root || !g.own(tk) || *g.lax.get_or_init(|| g.files.cuts[g.base.cuts as usize..].iter().any(|c| g.toks_at(c.base, c.base + c.n).contains(&(n << 6 | k::IDENT)))) })
     }
     fn fits(&self, t: Ty, v: u128, tk: u32) -> bool {
         let l = self.g.layout(t);
