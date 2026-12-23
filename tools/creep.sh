@@ -1,0 +1,53 @@
+#!/bin/bash
+# tools/creep.sh [-n RUNS] [--note "WHAT LANDED"] [COMMIT [BASE]] : did compiling get slower for programs that use nothing new? About a minute, once the builds are there.
+# Times COMMIT (HEAD) against BASE (main) and against $REF, the last commit before the features, on programs that need none of them: an empty `main`,
+# r100, k100, r1m, m1. PGO builds of tools/leaf.sh, on the machine of tools/host.sh, alone. For each file: milliseconds at -j 1 and -j 8 (minimum), instructions
+# at -j 1, and the phases that grew against BASE. Use it at each landing, before the merge.
+#   --note adds a line to docs/CREEP.md, the account of what each landing cost against $REF, so that the sum is seen and not only the last tenth.
+# Times are good to 1% (0.5% for instructions, which do not say what a change costs in time: most of the time goes to fetching code).
+set -e; cd "$(dirname "$0")/.."
+REF=fdc9bf8; n=15; note=
+while :; do case $1 in -n) n=$2; shift 2;; --note) note=$2; shift 2;; *) break;; esac; done
+case $1 in -*) sed -n '2,8s/^# \{0,1\}//p' "$0"; exit 2;; esac
+. tools/host.sh
+new=$(git rev-parse --verify "${1:-HEAD}^{commit}") base=$(git rev-parse --verify "${2:-main}^{commit}")
+[ $new != $base ] || base=$(git rev-parse --verify "$new^1^{commit}") # main itself: against what it was before
+built=$(tools/leaf.sh $REF,$base,$new)
+exe=($(sed -n 's/^pgo build \([^ ]*\).*/\1/p' <<< "$built")); [ ${#exe[@]} = 3 ] || { echo "$built" >&2; exit 1; }
+r=$(ssh $host "cd ~/src/derust && ./quiet python3 - $n ${exe[*]}" <<'P'
+import subprocess, sys, re, os, tempfile
+n, exe = int(sys.argv[1]), sys.argv[2:]
+tmp = tempfile.mkdtemp(dir='target/tmp'); out = tmp + '/out'
+open(tmp + '/empty.rs', 'w').write('fn main() {}\n')
+def run(b, f, j):
+    r = subprocess.run((['taskset', '-c', '2' if j == 1 else '0-7'] + (['perf', 'stat', '-x,', '-e', 'instructions:u'] if j == 1 else [])) + [b, f, '-o', out, '-j', str(j), '--time'], capture_output=True, text=True, timeout=60)
+    if r.returncode: sys.exit(f'{b} {f}: {r.stderr[:300]}')
+    d = {k: float(v) for k, v in re.findall(r'(\w+) ([\d.]+)', r.stderr.split('| ')[0])}
+    d['total'] = float(re.search(r'total ([\d.]+)', r.stderr)[1])
+    i = re.search(r'^(\d+),,instructions', r.stderr, re.M)
+    if i: d['instr'] = float(i[1])
+    return d
+pc = lambda a, b: f'{100 * a / b - 100:+.1f}%'
+print(f"{'':10}{'before the features':>20}{'base':>9}{'new':>9}{'to base':>9}{'since':>9}   phases that grew against base, ms")
+row = []
+for name in ['empty', 'r100', 'k100', 'r1m', 'm1']:
+    f = tmp + '/empty.rs' if name == 'empty' else f'target/bench/{name}.rs'
+    for j in [1, 8]:
+        l = [{} for _ in exe]
+        for _ in range(max(5, n // 2) if name in ('r1m', 'm1') else n * 3 if name == 'empty' else n):
+            for x, b in zip(l, exe):
+                for k, v in run(b, f, j).items(): x[k] = min(v, x.get(k, v))
+        a, b, c = (x['total'] for x in l)
+        grew = sorted(((l[2][k] - l[1].get(k, 0), k) for k in l[2] if k not in ('total', 'instr')), reverse=True)
+        grew = ', '.join(f'{k} +{d:.2f}' for d, k in grew if d > max(.005 * b, .02))
+        print(f'{name:6} -j{j}{a:20.2f}{b:9.2f}{c:9.2f}{pc(c, b):>9}{pc(c, a):>9}   {grew}')
+        if j == 1: i = [x['instr'] / 1e6 for x in l]; print(f'  M instr.{i[0]:20.1f}{i[1]:9.1f}{i[2]:9.1f}{pc(i[2], i[1]):>9}{pc(i[2], i[0]):>9}'); ins = pc(i[2], i[0])
+        row.append(f'{c:.2f} ({pc(c, a)})')
+        if j == 8: row.append(ins)
+for x in os.listdir(tmp): os.remove(tmp + '/' + x)
+os.rmdir(tmp)
+print('ROW ' + ' | '.join(row))
+P
+)
+grep -v '^ROW ' <<< "$r"
+[ -z "$note" ] || echo "| $(git log -1 --format=%cs $new) | $(git rev-parse --short=8 $new) | $note | $(sed -n 's/^ROW //p' <<< "$r") |" >> docs/CREEP.md

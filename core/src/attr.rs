@@ -6,6 +6,8 @@ use std::sync::atomic::Ordering::*;
 pub const SYMBOL: u32 = 1 << 2;
 /// From `attrs`: `#[rustc_intrinsic]`.
 pub const INTR: u32 = 1 << 4;
+/// From `attrs`: `#[track_caller]`; before a trait it is `ALWAYS`.
+pub const TRACK: u32 = 1 << 27;
 /// From `attrs`: `#[rustc_drops_only_contents]`, see `drop_impl`.
 pub const INERT: u32 = 1 << 15; // before a type: `#[non_exhaustive]`, see `OPEN`
 /// In `Adt::der`.
@@ -23,9 +25,9 @@ pub const HELPER: u32 = 1 << 30; pub const DEFAULT: u32 = 1 << 31;
 const IGNORED: &[&str] = &["allow_internal_unsafe", "allow_internal_unstable", "automatically_derived", "collapse_debuginfo", "coverage", "debugger_visualizer", "deprecated", "forbid",
     "fundamental", "ignore", "must_not_suspend", "no_builtins", "no_link", "no_std", "non_exhaustive", "optimize", "pattern_complexity_limit", "move_size_limit", "must_use", "rustc_const_stable",
     "rustc_const_unstable", "sanitize",
-    "should_panic", "stable", "target_feature", "track_caller", "type_length_limit", "unstable", "unstable_feature_bound", "used", "windows_subsystem"];
+    "should_panic", "stable", "target_feature", "type_length_limit", "unstable", "unstable_feature_bound", "used", "windows_subsystem"];
 /// Those of them that need a feature, by its bit in `mac::FEATS`.
-const GATED: &[(&str, u32)] = &[("allow_internal_unsafe", AIUNSAFE), ("allow_internal_unstable", AIUNSTABLE), ("coverage", COVERAGE), ("fundamental", FUNDAMENTAL), ("move_size_limit", MOVELIMIT), ("must_not_suspend", SUSPEND),
+const GATED: &[(&str, u64)] = &[("allow_internal_unsafe", AIUNSAFE), ("allow_internal_unstable", AIUNSTABLE), ("coverage", COVERAGE), ("fundamental", FUNDAMENTAL), ("move_size_limit", MOVELIMIT), ("must_not_suspend", SUSPEND),
     ("pattern_complexity_limit", RUSTC), ("sanitize", SANITIZE), ("stable", STAGED), ("unstable", STAGED), ("unstable_feature_bound", STAGED), ("rustc_const_stable", STAGED), ("rustc_const_unstable", STAGED)];
 /// The same with `rustc_` before it: for messages, lints, stability, constants, and what may be implemented where. `splat`: only the calls that need it are rejected.
 const RUSTC_IGNORED: &[&str] = &["allow_const_fn_unstable", "allow_incoherent_impl", "allowed_through_unstable_modules", "as_ptr", "assert_variance", "clean", "coherence_is_core", "coinductive",
@@ -71,6 +73,7 @@ pub fn other(g: &G, p: u32, end: u32, r: &mut u32) {
         "test" | "bench" | "test_case" => *r |= OFF,
         "no_mangle" | "export_name" | "link_name" => { if n != "no_mangle" && str_bytes(g.lit(value(g, p, end)), 0).contains(&0) { fail(p, format!("`{n}` may not contain null characters")); } *r |= SYMBOL; }
         "rustc_intrinsic" => *r |= INTR,
+        "track_caller" => *r |= TRACK,
         "global_allocator" => *r |= GALLOC,
         "rustc_builtin_macro" => { g.needs(p, crate::mac::RUSTC); *r |= crate::mac::BUILTIN; }
         "default" if *r & HELPER != 0 => { if p + 1 != end { fail(p, "`#[default]` attribute does not accept a value"); } if *r & DEFAULT != 0 { fail(p, "multiple `#[default]` attributes"); } *r |= DEFAULT; }

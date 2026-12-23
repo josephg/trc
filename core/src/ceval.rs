@@ -21,6 +21,8 @@ impl Mem { fn reloc(&self, at: usize) -> Result<usize, usize> { if self.relocs.l
     } }
 
 thread_local! { static HELD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
+// The constants that this thread is evaluating and whose types it has read. In `G::consts` nothing may change that others read meanwhile, not for a moment either.
+thread_local! { static HEADS: RefCell<Vec<usize>> = const { RefCell::new(Vec::new()) }; }
 struct Held<'g>(#[allow(dead_code)] std::sync::MutexGuard<'g, ()>);
 impl Drop for Held<'_> { fn drop(&mut self) { HELD.set(false); } }
 /// One thread at a time evaluates constants; what it evaluates may need others.
@@ -31,6 +33,8 @@ fn state(g: &G, c: usize) -> &std::sync::atomic::AtomicU8 { unsafe { std::sync::
 pub fn need(g: &G, c: usize) { if state(g, c).load(Acquire) != 2 { make(g, c); } }
 #[cold]
 fn make(g: &G, c: usize) { outer(g, || crate::image::within(g, g.consts[c].module, || if g.consts[c].np == 0 { eval(g, c); } else { build(g, c); })) }
+/// Is this thread evaluating const `c`, of which it knows the type? A closure in there may name it.
+pub fn within(g: &G, c: usize) -> bool { HELD.get() && g.consts[c].state == 1 && HEADS.with(|h| h.borrow().contains(&c)) }
 /// Evaluates something under the lock, and the statics whose addresses it took when nothing is being evaluated any more: they may read what it was.
 fn outer<R>(g: &G, f: impl FnOnce() -> R) -> R {
     let held = hold(g);
@@ -70,6 +74,7 @@ pub fn eval(g: &G, c: usize) {
     let v = twice(&mut fx, |fx| {
         fx.lf = 0;
         kc.ty = head(g, fx, kc);
+        HEADS.with(|h| h.borrow_mut().push(c));
         if fx.lf & 1 != 0 { g.note_life(3, c); }
         if kc.import != 0 { return None; }
         if kc.kind != 0 { reserve(g, c); }
@@ -78,6 +83,7 @@ pub fn eval(g: &G, c: usize) {
         (fx.cmode, fx.kctx) = (true, true);
         fx.const_init(kc.ty)
     });
+    HEADS.with(|h| h.borrow_mut().retain(|x| *x != c));
     let ty = kc.ty;
     if kc.import != 0 {
         if g.tok(fx.p) == k::EQ { fail(kc.tok - 1, "incorrect `static` inside `extern` block: it cannot have a body"); }
@@ -557,7 +563,7 @@ fn promoted(g: &G, c: u32) -> bool { g.consts[c as usize].name == s::REF }
 /// Also: did an operator overflow? That is an error unless `prom`.
 fn run1(g: &G, b: &Ir, marks: &[(u32, u32)], tk: u32, cst: bool, into: u32, prom: bool) -> (u32, bool) {
     let gone = b.locals.iter().map(|l| l.flags & NAMED != 0).collect();
-    let mut m = Vm { g, gone, tk, marks, at: 0, stat: into != NONE, mem: vec![], steps: 0, depth: 0, prom, over: false, codes: Default::default() };
+    let mut m = Vm { g, gone, tk, marks, at: 0, stat: into != NONE, mem: vec![], steps: 0, who: 0, depth: 0, prom, over: false, codes: Default::default() };
     let c = Code::new(g, *b);
     m.exec(&c, &[], Cv::default());
     (m.publish(0, cst, into), m.over)
@@ -582,7 +588,7 @@ impl<'a> Code<'a> {
 }
 /// The interpreter. All frames keep their locals in `mem`, those of the innermost last.
 /// `at`: the instruction of the initialiser itself that is running, for errors.
-struct Vm<'g> { g: &'g G, gone: Vec<bool>, tk: u32, marks: &'g [(u32, u32)], at: u32, stat: bool, mem: Vec<Mem>, steps: u32, depth: u32, prom: bool, over: bool, codes: std::collections::HashMap<(u32, Ty), std::rc::Rc<(Code<'static>, Box<Own>)>> }
+struct Vm<'g> { g: &'g G, gone: Vec<bool>, tk: u32, marks: &'g [(u32, u32)], at: u32, stat: bool, mem: Vec<Mem>, steps: u32, /** Where the innermost fn with `#[track_caller]` was called. */ who: u32, depth: u32, prom: bool, over: bool, codes: std::collections::HashMap<(u32, Ty), std::rc::Rc<(Code<'static>, Box<Own>)>> }
 impl Vm<'_> {
     fn bad(&self, m: impl Into<String>) -> ! { fail(self.tok(), m.into()) }
     #[cold]
@@ -646,6 +652,8 @@ impl Vm<'_> {
     fn unset(&self) -> ! { self.bad("using uninitialized data, but this operation requires initialized memory") }
     /// Is there an address at `off`? Of a type with less alignment than that.
     fn relocated(&self, p: Cv, off: usize) -> bool { let at = p.v as usize + off; if p.obj >= GLOB { object(self.g, p.obj - GLOB, || self.tok(), self.stat).reloc(at).is_some() } else { p.obj != 0 && self.mem.get(p.obj as usize - 1).is_some_and(|m| m.reloc(at).is_ok()) } }
+    /// What object `o` is aligned to.
+    fn aligned(&self, o: u32) -> u32 { if o >= GLOB { unsafe { &*self.g.objs[(o - GLOB) as usize] }.align } else { self.mem.get(o as usize - 1).map_or(0, |m| m.align) } }
     /// Copies a value of type `ty` to `n` places, one after the other.
     fn copy(&mut self, mut d: Cv, src: Cv, ty: Ty, n: u32) {
         let l = self.g.layout(ty);
@@ -660,6 +668,15 @@ impl Vm<'_> {
     fn code(&mut self, f: u32, args: Ty) -> std::rc::Rc<(Code<'static>, Box<Own>)> {
         if let Some(c) = self.codes.get(&(f, args)) { return c.clone(); }
         let g: &'static G = unsafe { &*(self.g as *const G) };
+        if f & CLOF != 0 {
+            let x = &g.clos[(f & !CLOF) as usize];
+            if g.tok(x.tok) != kw(s::CONST) { self.bad("cannot call non-const closure in constants"); }
+            let mut own = Box::new(Own::default());
+            let ir = unsafe { &*x.kept }.instance(g, args, unsafe { &mut *(&mut *own as *mut Own) });
+            let c = std::rc::Rc::new((Code::new(g, ir), own));
+            self.codes.insert((f, args), c.clone());
+            return c;
+        }
         if f < NBF {
             // The size or alignment of a type that ends in one without.
             let mut fx = evaluator(g);
@@ -671,11 +688,7 @@ impl Vm<'_> {
         }
         let fun = &g.fns[f as usize];
         if fun.body == 0 || !fun.konst && !g.in_core(fun.module) { self.bad(format!("cannot call non-const function `{}` in constants", g.name(fun.name))); }
-        // For a type without a size there is a second body, as in `wide_body` of main.rs.
-        let wide = fun.np != 0 && g.tuple_of(args).iter().any(|t| g.no_size(*t));
-        let key = if wide { f | 1 << 31 } else { f };
-        let known = g.cbodies.lock().unwrap().get(&key).copied();
-        let k = known.unwrap_or_else(|| {
+        let body = |wide: bool| { let known = g.cbodies.lock().unwrap().get(&(f, wide)).copied(); known.unwrap_or_else(|| {
             if *g.ready < 3 { early_sig(g, f as usize); }
             let mut fx = evaluator(g);
             fx.wide = wide;
@@ -683,10 +696,14 @@ impl Vm<'_> {
             fx.wide = false;
             if fx.opqs { self.bad("unsupported: `impl Trait` in the result of a fn that a constant calls"); }
             let k = fx.b.keep(g) as usize;
+            fx.wide = false;
             POOL.with(|p| p.borrow_mut().push(fx));
-            g.cbodies.lock().unwrap().insert(key, k);
+            g.cbodies.lock().unwrap().insert((f, wide), k);
             k
-        });
+        }) };
+        // One where pointers to parameters may be fat, see `Fx::wide`.
+        let mut k = body(false);
+        if fun.np != 0 && (g.tuple_of(args).iter().any(|t| g.no_size(*t)) || crate::is_open(g, unsafe { &*(k as *const Kept) }, args)) { k = body(true); }
         let k: Kept = unsafe { *(k as *const Kept) };
         // Boxed, so that it stays where it is; `Code` goes first.
         let mut own = Box::new(Own::default());
@@ -748,6 +765,9 @@ impl Vm<'_> {
                             op::EQ | op::NE if x.obj == y.obj || x.obj * y.obj == 0 && (if x.obj == 0 { x.v } else { y.v }) == 0 => Some(((x.obj == y.obj && x.v == y.v) == (i.op == op::EQ)) as i64),
                             op::LT..=op::GE if x.obj * y.obj != 0 => fold(i.op, (x.obj as i64) << 32 | x.v as u32 as i64, (y.obj as i64) << 32 | y.v as u32 as i64, 11),
                             op::SUB | op::WSUB if x.obj == y.obj => Some(x.v - y.v),
+                            // To a multiple of an alignment that the object has, or an offset in it.
+                            op::AND if y.obj == 0 && x.un == 0 && y.v < 0 && y.v & (y.v - 1) == y.v << 1 && self.aligned(x.obj) as i64 >= -y.v => { tmp[pc] = Cv { v: x.v & y.v, ..x }; pc += 1; continue; }
+                            op::WADD if (x.obj == 0) != (y.obj == 0) && x.un | y.un == 0 => { tmp[pc] = Cv { v: x.v.wrapping_add(y.v), obj: x.obj | y.obj, un: 0 }; pc += 1; continue; }
                             _ => None,
                         };
                         if let Some(v) = r { tmp[pc] = Cv { v, obj: 0, un: 0 }; pc += 1; continue; } if y.obj != 0 || y.v != 0 || i.op != op::OR && i.op != op::WADD { self.bad("pointers cannot be compared or computed with in constants"); } tmp[pc] = x; pc += 1; continue; }
@@ -789,6 +809,7 @@ impl Vm<'_> {
                 }
                 op::CHKIDX => if num!(i.a).v as u64 >= num!(i.b).v as u64 { self.bad("index out of bounds in constant"); },
                 op::CHKLE => if num!(i.a).v as u64 > num!(i.b).v as u64 { if self.prom && self.depth == 0 { self.over = true; } else { self.bad("slice out of bounds, or overflow, in constant"); } },
+                op::CHKEQ | op::CHKNE => if (num!(i.a).v == num!(i.b).v) != (i.op == op::CHKEQ) { self.bad("evaluation panicked"); },
                 op::LABEL | op::NOP | op::INITP | op::MOVEP | op::VARP => {}
                 op::DSET => { let l = if i.b == 0 { std::slice::from_ref(&i.a) } else { &b.extra[i.a as usize..(i.a + i.b) as usize] }; for &l in l { loc[l as usize].v = i.x as i64; } }
                 op::DROP => {
@@ -840,11 +861,25 @@ impl Vm<'_> {
                     let x = i.b as usize;
                     let n = (b.extra[x] & NARGS) as usize;
                     let (f, targs) = if i.a & GENF == 0 { (i.a, NONE) } else { let (f, s, n) = b.gcalls[(i.a & !GENF) as usize]; (f, if n == TUPLE { rt(s) } else { let l: Vec<Ty> = b.gargs[s as usize..(s + n) as usize].iter().map(|t| rt(*t)).collect(); g.intern_tuple(&l) }) };
-                    let (f, targs) = if f < g.fns.len() as u32 && g.fns[f as usize].of_trait().is_some() { if g.fn_virt(f, targs) { self.bad("methods of trait objects cannot be called in constants"); } g.resolved(f, targs) } else { (f, targs) };
-                    if f < NBF && !matches!(f, FSIZE | FALIGN) || f as usize >= g.fns.len() { self.bad("calls of closures, fn pointers and `clone` are not allowed in constants"); }
+                    let (f, targs) = if f < g.fns.len() as u32 && f.wrapping_sub(FCALL) > FPTR - FCALL && g.fns[f as usize].of_trait().is_some() { if g.fn_virt(f, targs) { self.bad("methods of trait objects cannot be called in constants"); } g.resolved(f, targs) } else { (f, targs) };
+                    // Of a closure or fn item, as `Cg::call_val` finds it: `skip` first arguments are not passed on.
+                    let (mut f, mut targs, mut skip, mut own) = (f, targs, 0, Cv::default());
+                    if f == FCALL {
+                        let mut t = g.tuple_of(targs)[0];
+                        own = val!(b.extra[x + 2]);
+                        while mods(t) != 0 { t = g.deref(t).1; if g.is_fat(t) { break; } own = self.get(own, 0, g.pw as usize, false); }
+                        match g.tys[t as usize] {
+                            Tk::Closure(c, a) if mods(t) == 0 => { (f, targs, skip) = (CLOF | c, a, 1); }
+                            Tk::FnDef(h, a) if mods(t) == 0 => { (f, targs, skip) = (h, if g.fns[h as usize].np == 0 { NONE } else { a }, 1); if g.fns[h as usize].of_trait().is_some() { (f, targs) = g.resolved(h, a); } }
+                            _ => {}
+                        }
+                    }
+                    if f < NBF && !matches!(f, FSIZE | FALIGN) || f & CLOF == 0 && f as usize >= g.fns.len() { self.bad("calls of closures, fn pointers and `clone` are not allowed in constants"); }
+                    if f & CLOF == 0 && g.fns[f as usize].intr == intr::PANICF { self.bad("evaluation panicked"); }
                     self.step();
                     let mut l: Vec<Cv> = Vec::with_capacity(n);
-                    for j in 0..n {
+                    if f & CLOF != 0 && g.clos[(f & !CLOF) as usize].ncaps != 0 { l.push(own); }
+                    for j in skip..n {
                         let a = val!(b.extra[x + 2 + j]);
                         let t = if i.op == op::CALLG { b.extra[x + 2 + n + j] } else { NONE };
                         if t == NONE { l.push(a); continue; }
@@ -854,11 +889,14 @@ impl Vm<'_> {
                     }
                     let to = b.extra[x + 1];
                     let to = if to != NOREF { val!(to) } else { Cv::default() };
+                    let who = if b.track { self.who } else { b.at.binary_search_by_key(&(pc as u32), |a| a.i).map_or_else(|_| self.tok(), |a| b.at[a].tok) };
+                    if f & CLOF == 0 && g.fns[f as usize].intr == intr::CALLER { tmp[pc] = Cv { v: 0, obj: GLOB + crate::places::caller(g, who), un: 0 }; pc += 1; continue; }
+                    let who = std::mem::replace(&mut self.who, who);
                     if self.depth >= g.mac.limit.load(Relaxed).min(1000) { self.bad("reached the configured maximum number of stack frames"); }
                     let code = self.code(f, targs);
                     self.depth += 1;
                     let r = self.exec(&code.0, &l, to);
-                    self.depth -= 1;
+                    self.depth -= 1; self.who = who;
                     if b.extra[x] & GRET != 0 {
                         if mods(ty) != 0 && g.is_fat(ty) { self.put(to, 0, g.pw as usize, r[0]); self.put(to, g.pw as usize, g.pw as usize, r[1]); } else { let y = g.layout(ty); if y.kind != 0 { self.put(to, 0, y.size as usize, r[0]); } }
                     }

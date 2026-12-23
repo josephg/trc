@@ -40,6 +40,7 @@ pub struct Drops {
     pub ext: bool,
     pub under: bool,
     pub extm: bool, // the next temporary is of that kind
+    pub shown: Option<(E, E)>, // see `Fx::asserted`
     pub lim: u32,
     /// `Sch::tail` of what becomes due now, or `LABT`.
     pub tail: u32,
@@ -67,6 +68,9 @@ pub const CONTENT: u32 = NONE - 1;
 impl Fx<'_> {
     #[inline]
     pub(super) fn due(&self) -> usize { self.d.sch.len() }
+    /// The same where the token at `q` was written: a macro may be of a crate of another edition.
+    #[inline]
+    pub(super) fn y24(&self, q: u32) -> bool { if q < crate::load::X0 { self.d.y24 } else { self.g.edition_of(q) >= "2024" } }
     #[inline(never)]
     pub(super) fn reset_drops(&mut self) { let y24 = self.dr && self.g.since2024(); let d = &mut self.d; d.y24 = y24; d.sch.clear(); d.el.0 = NOREF; d.recs.clear(); d.boxes.clear(); d.kids.clear(); d.at.clear(); d.pend.clear(); d.roots.clear(); d.chains.clear(); d.moves = 0; (d.ext, d.under, d.extm, d.top) = (false, false, false, false); d.tail = u32::MAX; d.test = (0, 0, 0); }
     /// This body may have values that need drop, though others of this crate have none, see `G::mayd`.
@@ -200,7 +204,7 @@ impl Fx<'_> {
 
     // ------------------------------------------------------------ what is due
     /// Emits the drop of the value at `p + off`. It counts as a call.
-    fn drop_at(&mut self, ty: Ty, p: Ref, off: u32, path: u32, x: u16) {
+    pub(super) fn drop_at(&mut self, ty: Ty, p: Ref, off: u32, path: u32, x: u16) {
         if self.dead { return; }
         // `states` and `const_drops` want to see a place as it is, also if `safe`: it is read at once.
         let a = if off == 0 { p } else { self.addr(p, off) };

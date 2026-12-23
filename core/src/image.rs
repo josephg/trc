@@ -26,7 +26,7 @@ const LONG: usize = 1 << 24;
 pub struct Base { pub fns: u32, pub consts: u32, pub adts: u32, pub aliases: u32, pub traits: u32, pub timpls: u32, pub tys: u32, pub atys: u32, pub bounds: u32, pub macs: u32, pub objs: u32, pub cuts: u32, /* its first token, and that of its expansions */ pub tok: u32, pub xtok: u32, pub dr: bool }
 /// A crate, as a compilation knows it.
 #[derive(Clone, Debug, PartialEq)]
-pub struct Crate { pub id: u64, pub name: String, pub metadata: String, pub edition: String, pub cfgs: Vec<String>, /* `Opts::remap` */ pub remap: Vec<(String, String)>, /* (name, id) */ pub externs: Vec<(String, u64)>, pub root: u32, /* symbol of `$crate`, or 0 */ pub dollar: u32, pub tok: u32, pub xtok: u32, /* other libraries it links, see `link::own_libs` */ pub libs: Vec<(String, u64)>, /* crates of macros: name, file */ pub procs: Vec<(String, String)> }
+pub struct Crate { pub id: u64, pub name: String, pub metadata: String, pub edition: String, pub cfgs: Vec<String>, /* `Opts::remap` */ pub remap: Vec<(String, String)>, /* (name, id) */ pub externs: Vec<(String, u64)>, pub root: u32, /* symbol of `$crate`, or 0 */ pub dollar: u32, pub tok: u32, pub xtok: u32, /* other libraries it links, see `link::own_libs` */ pub libs: Vec<(String, u64)>, /* crates of macros: name, file */ pub procs: Vec<(String, String)>, /* see `mac::FEATS`; known when its image is made */ pub feats: u64 }
 #[derive(Clone, Copy)]
 #[repr(C)]
 struct Sec { region: u32, _pad: u32, at: u64, off: u64, len: u64 }
@@ -82,6 +82,7 @@ impl Info {
             for x in [c.root, c.dollar, c.tok, c.xtok] { o.n(x as u64); }
             o.l(&c.libs, |o, x| { o.s(&x.0); o.n(x.1); });
             o.l(&c.procs, |o, x| { o.s(&x.0); o.s(&x.1); });
+            o.n(c.feats);
         });
         o.l(&self.files, |o, f| { o.s(&f.0); o.n(f.1); o.n(f.2); o.n(f.3 as u64); });
         o.l(&self.cuts, |o, c| for x in c { o.n(*x); });
@@ -92,7 +93,7 @@ impl Info {
     fn unpack(b: &[u8]) -> Option<Info> {
         let mut i = In(b);
         let below = i.l(|i| Some((i.s()?, i.n()?)))?.pop();
-        let krate = i.l(|i| Some(Crate { id: i.n()?, name: i.s()?, metadata: i.s()?, edition: i.s()?, cfgs: i.l(|i| i.s())?, remap: i.l(|i| Some((i.s()?, i.s()?)))?, externs: i.l(|i| Some((i.s()?, i.n()?)))?, root: i.n()? as u32, dollar: i.n()? as u32, tok: i.n()? as u32, xtok: i.n()? as u32, libs: i.l(|i| Some((i.s()?, i.n()?)))?, procs: i.l(|i| Some((i.s()?, i.s()?)))? }))?.pop()?;
+        let krate = i.l(|i| Some(Crate { id: i.n()?, name: i.s()?, metadata: i.s()?, edition: i.s()?, cfgs: i.l(|i| i.s())?, remap: i.l(|i| Some((i.s()?, i.s()?)))?, externs: i.l(|i| Some((i.s()?, i.n()?)))?, root: i.n()? as u32, dollar: i.n()? as u32, tok: i.n()? as u32, xtok: i.n()? as u32, libs: i.l(|i| Some((i.s()?, i.n()?)))?, procs: i.l(|i| Some((i.s()?, i.s()?)))?, feats: i.n()? }))?.pop()?;
         let files = i.l(|i| Some((i.s()?, i.n()?, i.n()?, i.n()? as u32)))?;
         let cuts = i.l(|i| Some([i.n()?, i.n()?, i.n()?, i.n()?, i.n()?]))?;
         let lang = i.l(|i| i.n().map(|x| x as u32)).filter(|l| l.len() == 3 + LANGS.len())?;
@@ -118,9 +119,16 @@ fn tables(g: &G, nsym: usize) -> Vec<(*mut u8, usize)> {
         t(&g.tys, nt), t(&g.tylist, g.tylist.len()), t(&g.gp, nt), t(&g.lay, nt), t(&g.appoff, nt), t(&g.offs, g.offs.len()), t(&g.lxi, nt), t(&g.lxs, g.lxs.len()), t(&g.shapes, g.shapes.len()), t(&g.clos, g.clos.len()), t(&g.mac.defs, g.mac.defs.len()), t(&g.mac.scopes, g.mac.scopes.len()),
         t(&g.tsym, nsym), t(&g.patsym, nsym), t(&g.syms.names, nsym), t(&g.mac.paths, nsym)]
 }
-const NAMES: [&str; 34] = ["modules", "globs", "adts", "variants", "fields", "fns", "consts", "aliases", "traits", "atys", "titems", "timpls", "iitems", "bounds", "cands", "tys", "tylist", "gp", "lay", "appoff", "offs", "lxi", "lxs", "shapes", "clos", "macros", "scopes", "tsym", "patsym", "syms", "paths", "text", "tokens", "side"];
-/// Behind the tables: text, tokens, their side words.
+const NAMES: [&str; 35] = ["modules", "globs", "adts", "variants", "fields", "fns", "consts", "aliases", "traits", "atys", "titems", "timpls", "iitems", "bounds", "cands", "tys", "tylist", "gp", "lay", "appoff", "offs", "lxi", "lxs", "shapes", "clos", "macros", "scopes", "tsym", "patsym", "syms", "paths", "text", "tokens", "side", "marks"];
+/// Behind the tables: text, tokens, their side words, `Syms::blocks`.
 const TEXT: usize = 31;
+/// `Syms::names`, which the lexer adds to, and `G::patsym`, whose marks it reads.
+const SYMS: usize = 29; const MARKS: usize = 28;
+/// `Syms::blocks`.
+const BLOCKS: usize = TEXT + 3;
+/// The regions that the lexer needs, which may run while the others are put in place. It reads the text of names too, and makes some behind it.
+/// The last page of `BLOCKS` has the first ones of the program, which it writes.
+fn for_lexer(r: usize) -> bool { matches!(r, SYMS | MARKS | TEXT | BLOCKS) }
 /// The parts of a region that are used, in whole pages.
 fn pages(l: impl Iterator<Item = (usize, usize)>) -> Vec<(usize, usize)> {
     let mut l: Vec<(usize, usize)> = l.filter(|x| x.0 < x.1).map(|(s, e)| (s & !(ALIGN - 1), e.next_multiple_of(ALIGN))).collect();
@@ -209,7 +217,7 @@ pub fn save(g: &G, base: Option<&Arc<Image>>, threads: usize) -> &'static mut [u
         }
         let mut ctors: Vec<_> = g.ctors.lock().unwrap().iter().map(|x| (*x.0, *x.1)).filter(|x| x.1 >= g.base.fns).collect();
         ctors.sort_unstable();
-        Info { below: base.map(|b| (if b.is_core() { String::new() } else { b.path.clone() }, b.head.sum)), krate: Crate { libs: crate::link::own_libs(g), ..g.crates.last().unwrap().clone() }, files: files.into_iter().map(|f| f.1).collect(), cuts, made: g.mac.made.iter().filter(|x| x.0 >= if x.0 < X0 { g.base.tok } else { g.base.xtok }).flat_map(|x| [(x.0, x.1), (x.2, 0)]).collect(), log: g.mac.log.iter().filter(|x| x.0 >= if x.0 < X0 { g.base.tok } else { g.base.xtok }).copied().collect(), exports: g.exports.lock().unwrap()[below.iter().map(|m| m.info.exports.len()).sum()..].to_vec(), ctors, lang: [g.core.0, if g.core.0 == *g.root { g.modules.len() as u32 - g.core.0 } else { g.core.1 }, *g.prel].into_iter().chain(*g.lang).collect() }
+        Info { below: base.map(|b| (if b.is_core() { String::new() } else { b.path.clone() }, b.head.sum)), krate: Crate { libs: crate::link::own_libs(g), feats: g.mac.feats.load(std::sync::atomic::Ordering::Relaxed), ..g.crates.last().unwrap().clone() }, files: files.into_iter().map(|f| f.1).collect(), cuts, made: g.mac.made.iter().filter(|x| x.0 >= if x.0 < X0 { g.base.tok } else { g.base.xtok }).flat_map(|x| [(x.0, x.1), (x.2, 0)]).collect(), log: g.mac.log.iter().filter(|x| x.0 >= if x.0 < X0 { g.base.tok } else { g.base.xtok }).copied().collect(), exports: g.exports.lock().unwrap()[below.iter().map(|m| m.info.exports.len()).sum()..].to_vec(), ctors, lang: [g.core.0, if g.core.0 == *g.root { g.modules.len() as u32 - g.core.0 } else { g.core.1 }, *g.prel].into_iter().chain(*g.lang).collect() }
     };
     // Regions: what, where in it, content.
     let mut l: Vec<(u32, usize, &[u8])> = tables(g, nsym).into_iter().enumerate().map(|(i, t)| (i as u32, 0, unsafe { std::slice::from_raw_parts(t.0 as *const u8, t.1) })).collect();
@@ -220,6 +228,11 @@ pub fn save(g: &G, base: Option<&Arc<Image>>, threads: usize) -> &'static mut [u
     let toks = pages(info.cuts.iter().map(|c| (c[2] as usize * 4, (c[2] + c[3] + 2) as usize * 4)).chain(if macs { [((X0 as usize - mac::PTOKS) * 4, X0 as usize * 4), (base.map_or(X0 as usize, |b| b.head.xnext as usize) * 4, xnext * 4 + 256)] } else { [(0, 0); 2] }));
     for s in text { let (at, b) = part(g.src.as_ptr(), s); l.push((TEXT as u32, at, b)); }
     for s in &toks { let (at, b) = part(g.toks as *const u8, *s); l.push((TEXT as u32 + 1, at, b)); }
+    // Those of the chunks of a file are close together.
+    let mut marks: Vec<(usize, usize)> = info.cuts.iter().map(|c| (((c[0] >> 6) as usize + 1) * 4, ((c[1] >> 6) as usize + 1) * 4)).filter(|x| x.0 < x.1).collect();
+    marks.sort_unstable();
+    marks.dedup_by(|b, a| { let near = b.0 <= a.1 + 1024; if near { a.1 = a.1.max(b.1); } near });
+    for s in marks { let (at, b) = part(g.syms.blocks as *const u8, s); l.push((BLOCKS as u32, at, b)); }
     if macs { for s in &toks { let (at, b) = part(*g.side as *const u8, *s); l.push((TEXT as u32 + 2, at, b)); } }
     let (l, patches) = news(&below, l, threads);
     assert!(patches.iter().all(|p| (p.0 as usize) < TEXT), "text of another crate has changed");
@@ -400,14 +413,21 @@ impl Image {
     }
     /// Does the method name `drop` belong to `Drop` in it?
     pub fn drops(&self) -> bool { self.head.flags >> 9 & 1 != 0 }
-    /// Puts all of it in place, and what is below. The tables of `g` are still empty.
-    pub fn load(&self, g: &G) -> std::io::Result<()> {
-        let h = &self.head;
+    /// What the lexer needs of it: afterwards it may run while another thread does `load`.
+    pub fn load_syms(&self, g: &G) -> std::io::Result<()> {
+        self.regions(g, for_lexer)?;
+        g.mac.text.0.store(self.head.mactext as usize, Relaxed);
+        g.syms.get_mut().stand_on(self.head.nsym as usize, self.tables().iter().map(|m| m.syms()).collect(), g.patsym.raw());
+        g.syms.raws.store(self.head.flags & 1024 != 0, Relaxed);
+        Ok(())
+    }
+    /// Puts the regions that `which` names in place, also of what is below; returns where all are.
+    fn regions(&self, g: &G, which: impl Fn(usize) -> bool) -> std::io::Result<Vec<*mut u8>> {
         let row = self.row();
         let mut to: Vec<*mut u8> = tables(g, 0).into_iter().map(|t| t.0).collect();
-        to.extend([g.src.as_ptr() as *mut u8, g.toks as *mut u8, unsafe { g.toks.add(crate::lex::XMAX) } as *mut u8]);
+        to.extend([g.src.as_ptr() as *mut u8, g.toks as *mut u8, unsafe { g.toks.add(crate::lex::XMAX) } as *mut u8, g.syms.blocks as *mut u8]);
         for m in &row {
-            for s in m.secs() {
+            for s in m.secs().iter().filter(|s| which(s.region as usize)) {
                 let (p, n) = (unsafe { to[s.region as usize].add(s.at as usize) }, s.len as usize);
                 // The first page may be in part that of the image below.
                 let own = if n <= SMALL { n } else { (ALIGN - s.at as usize % ALIGN) % ALIGN };
@@ -415,17 +435,22 @@ impl Image {
                 if own < n { map_over(unsafe { p.add(own) }, &m.file, m.at + s.off + own as u64, n - own)?; }
             }
         }
-        let mut l = In(cut(self.map, h.patches));
-        while let Some(r) = l.n() { let (at, n) = (l.n().unwrap() as usize, l.n().unwrap() as usize); let (a, b) = l.0.split_at(n); l.0 = b; unsafe { std::ptr::copy_nonoverlapping(a.as_ptr(), to[r as usize].add(at), n); } }
+        let mut l = In(cut(self.map, self.head.patches));
+        while let Some(r) = l.n() { let (at, n) = (l.n().unwrap() as usize, l.n().unwrap() as usize); let (a, b) = l.0.split_at(n); l.0 = b; if which(r as usize) { unsafe { std::ptr::copy_nonoverlapping(a.as_ptr(), to[r as usize].add(at), n); } } }
+        Ok(to)
+    }
+    /// Puts the rest of it in place, and of what is below. The tables of `g` are still empty.
+    pub fn load(&self, g: &G) -> std::io::Result<()> {
+        let h = &self.head;
+        let row = self.row();
+        self.regions(g, |r| !for_lexer(r))?;
         let tables = self.tables();
-        g.syms.get_mut().stand_on(h.nsym as usize, tables.iter().map(|m| m.syms()).collect(), g.patsym.raw());
-        g.syms.macs.store(h.flags & 8 != 0, Relaxed); g.syms.raws.store(h.flags & 1024 != 0, Relaxed);
+        if h.flags & 8 != 0 { g.syms.macs.store(true, Relaxed); }
         g.names.get_mut().stand_on(tables.iter().map(|m| { let t: &[NameSlot] = list(cut(m.map, m.head.names)); (t.as_ptr(), t.len() - 1, m.head.bound.map(|b| b as u32)) }).collect());
         g.tymap.stand_on(tables.iter().map(|m| m.types()));
         (*g.dr.get_mut(), *g.hc.get_mut(), *g.adtb.get_mut(), *g.mac.core.get_mut(), *g.has_externs.get_mut()) = (h.flags & 1 != 0, h.flags & 2 != 0, h.flags & 4 != 0, h.flags & 16 != 0, h.flags & 32 != 0);
         *g.mayd.get_mut() |= h.flags & 512 != 0;
         g.mac.list.set_len(g.mac.defs.len());
-        g.mac.text.0.store(h.mactext as usize, Relaxed);
         g.mac.xnext.0.store(h.xnext as usize, Relaxed);
         g.packed.store(h.flags & 64 != 0, Relaxed);
         g.owned.store(h.flags & 128 != 0, Relaxed);
@@ -442,7 +467,7 @@ impl Image {
             ctors.extend(i.ctors.iter().copied());
             g.crates.get_mut().push(i.krate.clone());
             let files: Vec<&'static File> = i.files.iter().map(|f| &*Box::leak(Box::new(File::old(f.0.clone(), f.1 as usize, f.2 as usize, f.3)))).collect();
-            g.files.cuts.get_mut().extend(i.cuts.iter().map(|c| &*Box::leak(Box::new(Cut { s: c[0] as usize, e: c[1] as usize, base: c[2] as u32, n: c[3] as u32, file: files[c[4] as usize], offs: Default::default() }))));
+            g.files.cuts.get_mut().extend(i.cuts.iter().map(|c| &*Box::leak(Box::new(Cut::new(c[0] as usize, c[1] as usize, c[2] as u32, c[3] as u32, files[c[4] as usize])))));
         }
         // By position: expansions are behind all text.
         g.mac.log.get_mut().sort_by_key(|x| x.0);
@@ -453,7 +478,7 @@ impl G {
     /// Are there fns declared in `extern` blocks?
     fn externs(&self) -> bool { *self.has_externs || (self.base.fns as usize..self.fns.len()).any(|f| { let f = &self.fns[f]; f.body == 0 && f.tr == 0 && f.import & crate::attr::OWN == 0 }) }
     /// The crate that has the token at `q`, or whose macros made it.
-    pub fn crate_at(&self, q: u32) -> &Crate { let l = &*self.crates; l.iter().rfind(|c| if q >= X0 { c.xtok <= q } else { c.tok <= q }).unwrap_or(&l[0]) }
+    pub fn crate_at(&self, q: u32) -> &Crate { let q = if crate::mac::in_prelude(q) { 0 } else { q }; let l = &*self.crates; l.iter().rfind(|c| if q >= X0 { c.xtok <= q } else { c.tok <= q }).unwrap_or(&l[0]) }
 }
 thread_local! {
     /// The root of the crate whose code this thread compiles, if that is not the one being compiled: `cfg` in its bodies asks for this.

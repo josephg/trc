@@ -11,6 +11,8 @@ use std::sync::{atomic::{AtomicU32, AtomicUsize, Ordering::*}, Mutex, OnceLock};
 
 /// Text of files lies below this offset, and their tokens and those of `PRELUDE` below this position; behind it what macros make.
 pub const X0: u32 = 1 << 27;
+/// The rank of the file with the runtime of a target.
+pub const RUNTIME: u32 = u32::MAX - 1;
 /// NUL bytes behind each file, see `lex`.
 pub const PAD: usize = 256;
 /// More than there are chunks in a file: the tokens of each start one further from its bytes than those of the one before.
@@ -27,7 +29,8 @@ pub static WANTED: Mutex<Vec<String>> = Mutex::new(vec![]);
 /// A source file. Text `s..e`, without a BOM; `dir`, `rel`: where the files of its modules are, see `inner_dir`.
 pub struct File { pub path: String, pub s: usize, pub e: usize, dir: String, rel: u32, up: Option<&'static File>, deep: u32, /* place in the order of the source */ pub rank: AtomicU32, lines: OnceLock<Vec<u32>>, /* `include!`d into this module, or `NONE` */ inc: u32 }
 /// Text `s..e` of `file` became the `n` tokens from `base` on. `offs`: their offsets, on demand.
-pub struct Cut { pub s: usize, pub e: usize, pub base: u32, pub n: u32, pub file: &'static File, pub offs: OnceLock<Vec<u32>> }
+pub struct Cut { pub s: usize, pub e: usize, pub base: u32, pub n: u32, pub file: &'static File, /** Where its tokens are, if that had to be found out in one go. */ pub offs: OnceLock<Vec<u32>>, /** How many lines end before each `LINES` bytes of it, and in all of it. */ lines: OnceLock<Vec<u32>>, /** The number of its first line. */ line: OnceLock<u32> }
+const LINES: usize = 128; // Looking for a place should not read more of the source than it must: that is no longer in the cache.
 /// Where the files of a module are, if not simply in a directory below that of the module around it: that of a file, or `#[path]` on `mod x {..}`.
 #[derive(Clone, Copy)]
 enum Dir { File(&'static File), Path(u32) }
@@ -160,17 +163,27 @@ fn lex_whole(g: &G, file: &'static File, p: usize, room: &mut Room) -> Result<&'
     let base = room.t;
     let n = lex::lex(&g.src[..file.e + PAD], p, file.e, unsafe { (g.toks as *mut u32).add(base) }, &g.syms, None, None).and_then(|n| text(g, p, file.e).map(|_| n)).map_err(|e| lex_err(g, file, p, e))?;
     room.t += n + 1;
-    Ok(Box::leak(Box::new(Cut { s: p, e: file.e, base: base as u32, n: n as u32, file, offs: OnceLock::new() })))
+    Ok(Box::leak(Box::new(Cut::new(p, file.e, base as u32, n as u32, file))))
 }
 /// Text must be UTF-8, and a CR must be before a LF. The lexer sees that only outside of comments and literals, the CR also not in documentation.
 fn text(g: &G, s: usize, e: usize) -> Result<(), LexErr> {
     let t = &g.src[s..e];
-    let (or, cr) = t.iter().fold((0, 0), |(a, b), c| (a | c, b | (*c == b'\r') as u8));
-    if cr != 0 && t.windows(2).any(|w| w[0] == b'\r' && w[1] != b'\n') {
+    let (mut cr, mut bad, mut i) = (0, false, 0);
+    while i < t.len() {
+        let mut j = (i + 4096).min(t.len());
+        // Not within a character.
+        while j < t.len() && t[j] & 0xc0 == 0x80 { j += 1; }
+        let (a, b) = t[i..j].iter().fold((0, 0), |(a, b), c| (a | c, b | (*c == b'\r') as u8));
+        cr |= b;
+        // Few places have any other character.
+        if a >= 128 && std::str::from_utf8(&t[i..j]).is_err() { bad = true; break; }
+        i = j;
+    }
+    if (cr != 0 || bad) && t.windows(2).any(|w| w[0] == b'\r' && w[1] != b'\n') {
         let mut buf: Vec<u32> = Vec::with_capacity(e - s + 130);
         if let Err(x) = lex::lex(&g.src[..e + PAD], s, e, buf.as_mut_ptr(), &g.syms, Some(&mut vec![]), Some(&mut Default::default())) { if x.1.starts_with("bare CR") { return Err(x); } }
     }
-    if or < 128 { return Ok(()); }
+    if !bad { return Ok(()); }
     std::str::from_utf8(t).map(|_| ()).map_err(|x| LexErr(s + x.valid_up_to(), "the file is not valid UTF-8"))
 }
 /// The error with its place, which for some takes another go.
@@ -255,24 +268,59 @@ fn stitch(toks: *mut u32, cuts: &[Cut], res: Vec<lex::Loose>) -> bool {
 }
 /// Lexes a file in chunks and walks the items in each; its text from `p` on, the tokens to `base` and after. If anything is wrong and there are several, then maybe with the guess
 /// where to cut, and all is done again in one piece: so errors never depend on the number of threads.
-fn lex_all(g: &G, file: &'static File, p: usize, base: usize, threads: usize, start: u8, cuts: &mut Vec<&'static Cut>) -> Result<Vec<Chunk>, CompileError> {
+/// `first`: what must be done before any item is walked, but not before the lexer runs.
+fn lex_all(g: &G, first: impl FnOnce() -> Result<(), CompileError> + Send, file: &'static File, p: usize, base: usize, threads: usize, start: u8, cuts: &mut Vec<&'static Cut>) -> Result<Vec<Chunk>, CompileError> {
     let mut l = chunks(g.src, p, file.e, threads);
+    let mut first = Some(first);
+    if l.len() == 1 || threads == 1 { first.take().unwrap()()?; }
     loop {
         let one = l.len() == 1;
         let tp = g.toks as usize;
         let at = |i: usize| base + l[i].0 - p + i;
-        let res = par::map(threads, l.len(), |_| (), |_, i| {
+        let lex = |i: usize| {
             let ((s, e), base, mut open) = (l[i], at(i), lex::Loose::default());
             let out = unsafe { (tp as *mut u32).add(base) };
             if !one { soon_used(out as *mut u8, (e - s) / 2); }
             let n = lex::lex(&g.src[..file.e + PAD], s, e, out, &g.syms, None, if one { None } else { Some(&mut open) })?;
             text(g, s, e)?;
+            // Who needs a place later should not have to wait for others.
+            let lines = if one || !g.loud { OnceLock::new() } else { ends(&g.src[s..e]).into() };
             if open.open.iter().any(|o| *o < 2 || g.tok((base + *o as usize - 2) as u32) != kw(s::MOD)) { return Err(LexErr(0, "")); }
-            Ok((n, open, guard(|| collect::walk(g, base as u32, (base + n) as u32, if i == 0 { start } else { collect::MIDDLE }))))
-        });
+            Ok(((n, lines), open))
+        };
+        let walk = |i: usize, r: Result<((usize, OnceLock<Vec<u32>>), lex::Loose), LexErr>| r.map(|((n, lines), open)| ((n, lines), open, guard(|| collect::walk(g, at(i) as u32, (at(i) + n) as u32, if i == 0 { start } else { collect::MIDDLE }))));
+        let res = if let Some(f) = first.take() {
+            // 1: `first` is done, 2: it failed.
+            let (state, f, next, out) = (AtomicU32::new(0), Mutex::new(Some(f)), AtomicUsize::new(0), Mutex::new((vec![], None)));
+            par(threads, |w| {
+                if w == 0 {
+                    let f = f.lock().unwrap().take().unwrap();
+                    // Whatever happens, the others must not wait for ever.
+                    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f));
+                    let bad = match &r { Ok(Ok(())) => false, _ => true };
+                    match r { Ok(Err(e)) => out.lock().unwrap().1 = Some(e), Err(e) => { state.store(2, Release); std::panic::resume_unwind(e) } _ => {} }
+                    state.store(1 + bad as u32, Release);
+                }
+                let (mut later, mut done) = (vec![], vec![]);
+                loop {
+                    let i = next.fetch_add(1, Relaxed);
+                    if i >= l.len() { break; }
+                    let r = lex(i);
+                    if state.load(Acquire) == 1 { done.push((i, walk(i, r))); } else { later.push((i, r)); }
+                }
+                let mut n = 0u32;
+                while state.load(Acquire) == 0 { n += 1; if n % 256 == 0 { std::thread::yield_now(); } else { std::hint::spin_loop(); } }
+                if state.load(Acquire) == 1 { done.extend(later.into_iter().map(|(i, r)| (i, walk(i, r)))); }
+                out.lock().unwrap().0.extend(done);
+            });
+            let (mut v, e) = out.into_inner().unwrap();
+            if let Some(e) = e { return Err(e); }
+            v.sort_unstable_by_key(|x| x.0);
+            v.into_iter().map(|x| x.1).collect()
+        } else { par::map(threads, l.len(), |_| (), |_, i| walk(i, lex(i))) };
         let (mut loose, mut walks, mut bad, mut done) = (vec![], vec![], None, vec![]);
         for (i, r) in res.into_iter().enumerate() {
-            let mut add = |n: usize| done.push(Cut { s: l[i].0, e: l[i].1, base: at(i) as u32, n: n as u32, file, offs: OnceLock::new() });
+            let mut add = |(n, lines): (usize, OnceLock<Vec<u32>>)| done.push(Cut { s: l[i].0, e: l[i].1, base: at(i) as u32, n: n as u32, file, offs: OnceLock::new(), lines, line: OnceLock::new() });
             match r {
                 Ok((n, x, Ok(w))) => { add(n); loose.push(x); walks.push(w); }
                 Ok((n, _, Err(e))) => { add(n); bad = Some(e); break; }
@@ -286,10 +334,18 @@ fn lex_all(g: &G, file: &'static File, p: usize, base: usize, threads: usize, st
             if walks[0][0].off { walks.truncate(1); }
             return Ok(walks.into_iter().flatten().collect());
         }
+        // What the first go has noted is from other places.
+        unsafe { std::ptr::write_bytes(g.syms.blocks.add(p >> 6), 0, (file.e >> 6) + 1 - (p >> 6)); }
         l = vec![(p, file.e)];
     }
 }
 
+fn newlines(s: &[u8]) -> u32 { s.chunks(128).map(|s| s.iter().map(|c| (*c == b'\n') as u8).sum::<u8>() as u32).sum() }
+/// `Cut::lines` of `s`.
+fn ends(s: &[u8]) -> Vec<u32> { let mut n = 0; s.chunks(LINES).chain([&[][..]]).map(|s| { let m = n; n += newlines(s); m }).collect() }
+impl Cut {
+    pub fn new(s: usize, e: usize, base: u32, n: u32, file: &'static File) -> Cut { Cut { s, e, base, n, file, offs: OnceLock::new(), lines: OnceLock::new(), line: OnceLock::new() } }
+}
 impl File { /// One of an image.
     pub fn old(path: String, s: usize, e: usize, rank: u32) -> File { File { path, s, e, dir: String::new(), rel: 0, up: None, deep: 0, rank: rank.into(), lines: OnceLock::new(), inc: NONE } } }
 impl Files {
@@ -318,14 +374,18 @@ pub fn dep_info(g: &G, out: &str) -> String {
     format!("{}: {}\n\n{}{}", out.replace(' ', "\\ "), l.join(" "), l.iter().map(|f| format!("{f}:\n")).collect::<String>(), env.concat())
 }
 /// Loads the crate: `len` bytes of the root file are in place. `rt`: what the target adds. `threads`: how many there are; if `more`, they may be more, depending on the size.
-pub fn load(g: &G, at: crate::image::Free, len: usize, rt: &str, threads: &mut usize, more: bool) -> Result<Vec<Chunk>, CompileError> {
+/// `first`: see `lex_all`.
+pub fn load(g: &G, first: impl FnOnce() -> Result<(), CompileError> + Send, at: crate::image::Free, len: usize, rt: &str, threads: &mut usize, more: bool) -> Result<Vec<Chunk>, CompileError> {
     if at.text.max(at.toks) + len > X0 as usize - mac::PTOKS - GAPS - 2 * crate::util::PAGE { fail(0, "file too large"); }
     let end = at.text + len;
     let (s, p) = head(g, at.text, end);
     let root: &'static File = Box::leak(Box::new(File { path: g.path.clone(), s, e: end, dir: dir_of(&g.path), rel: 0, up: None, deep: 0, rank: 0.into(), lines: OnceLock::new(), inc: NONE }));
+    let mut own = vec![]; // `first` adds those of other crates
+    let chunks = lex_all(g, first, root, p, at.toks + p - at.text, *threads, collect::CRATE, &mut own);
     let all = g.files.cuts.get_mut();
+    all.extend(own); // also with an error, to find its line
+    let mut chunks = chunks?;
     g.files.dirs.lock().unwrap().insert(*g.root, Dir::File(root));
-    let mut chunks = lex_all(g, root, p, at.toks + p - at.text, *threads, collect::CRATE, all)?;
     if chunks.iter().any(|c| c.kid.is_some()) {
         let w = Work { g, queue: Default::default(), left: 0.into(), large: Default::default(), size: if more || *threads > 1 { small().unwrap_or(PIECE) } else { usize::MAX }, ids: 0.into(), bytes: len.into(), got: Default::default(), cuts: Default::default() };
         w.kids(root, &chunks);
@@ -348,7 +408,7 @@ pub fn load(g: &G, at: crate::image::Free, len: usize, rt: &str, threads: &mut u
             if l.is_empty() { break; }
             for (id, file, p) in l {
                 let r = guard(|| { let base = Room::take(&g.files.toks, file.e - p + GAPS); if more { *threads = (*threads).max(8.min(1 + (file.e - p) / (32 << 10))); } base })
-                    .and_then(|base| lex_all(g, file, p, base, *threads, collect::FILE, all)).map(|l| { let k = w.kids(file, &l); (file, l, k) });
+                    .and_then(|base| lex_all(g, || Ok(()), file, p, base, *threads, collect::FILE, all)).map(|l| { let k = w.kids(file, &l); (file, l, k) });
                 w.got.lock().unwrap().push((id, r));
             }
         }
@@ -360,7 +420,7 @@ pub fn load(g: &G, at: crate::image::Free, len: usize, rt: &str, threads: &mut u
         let mut got: Vec<Option<Got>> = got.into_iter().map(|x| Some(x.1)).collect();
         chunks = in_order(g, chunks, 0, &mut got)?;
     }
-    if !rt.is_empty() { chunks.extend(own_file(g, "<runtime>", rt, u32::MAX - 1, collect::EXTRA)?); }
+    if !rt.is_empty() { chunks.extend(own_file(g, "<runtime>", rt, RUNTIME, collect::EXTRA)?); }
     Ok(chunks)
 }
 /// A file that comes with the compiler.
@@ -437,7 +497,7 @@ impl G {
         let q = self.srcpos(at);
         let not_set = name.strip_prefix(ENV).map(|n| format!("{UNSET}{n}"));
         let is = |c: &&&'static Cut| (c.file.path == name || Some(&c.file.path) == not_set.as_ref()) && c.file.inc == NONE;
-        if !self.own(q) { let k = self.crate_at(q).root; return self.files.cuts.iter().filter(|c| self.crate_at(c.base).root == k).find(is).copied().ok_or_else(|| format!("couldn't find `{name}` in the library")); }
+        if !self.mine(q) { let k = self.crate_at(q).root; return self.files.cuts.iter().filter(|c| self.crate_at(c.base).root == k).find(is).copied().ok_or_else(|| format!("couldn't find `{name}` in the library")); }
         let mut room = self.files.room.lock().unwrap_or_else(|e| e.into_inner());
         if into == NONE { if let Some(c) = self.files.late.lock().unwrap().iter().find(is) { return Ok(c); } }
         let toks = !name.starts_with('<');
@@ -459,7 +519,7 @@ impl G {
         let c = if toks { lex_whole(self, file, p, &mut room).unwrap_or_else(|e| std::panic::resume_unwind(Box::new(e))) } else {
             if room.te - room.t < 2 { room.toks(self, PIECE); }
             room.t += 2;
-            &*Box::leak(Box::new(Cut { s, e, base: room.t as u32 - 2, n: 0, file, offs: OnceLock::new() }))
+            &*Box::leak(Box::new(Cut::new(s, e, room.t as u32 - 2, 0, file)))
         };
         self.files.late.lock().unwrap().push(c);
         Ok(c)
@@ -512,6 +572,18 @@ impl G {
     }
     /// For sorting by place in the source: the order in which files were read, and so of tokens in different ones, is not always the same.
     pub fn order(&self, q: u32) -> (u32, &'static str, u32) { match self.cut(q) { None => (if q == NONE { NONE } else { 0 }, "", q), Some(c) => { let r = c.file.rank.load(Relaxed); (r, if r == u32::MAX { &c.file.path } else { "" }, q - if r == u32::MAX { c.base } else { 0 }) } } }
+    /// Line of offset `o` in `c`, and where that begins.
+    pub fn line_in(&self, c: &'static Cut, o: usize) -> (u32, usize) {
+        let lines = |c: &'static Cut| c.lines.get_or_init(|| ends(&self.src[c.s..c.e]));
+        let first = *c.line.get_or_init(|| {
+            let i = self.files.cuts.partition_point(|x| x.base < c.base);
+            // The cuts of a file are next to each other.
+            match self.files.cuts[..i].last() { Some(b) if std::ptr::eq(b.file, c.file) && b.e == c.s => self.line_in(b, b.s).0 + lines(b).last().unwrap(), _ => 1 + newlines(&self.src[c.file.s..c.s]) }
+        });
+        let i = (o - c.s) / LINES;
+        let b = self.src[c.file.s..o].iter().rposition(|c| *c == b'\n').map_or(c.file.s, |a| c.file.s + a + 1);
+        (first + lines(c)[i] + newlines(&self.src[c.s + i * LINES..o]), b)
+    }
     /// Line and column at offset `o` of `file`.
     pub fn line(&self, file: &File, o: usize) -> (usize, usize) {
         // The number of newlines before each block.

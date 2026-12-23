@@ -8,14 +8,16 @@ const BEGUN: u32 = 2;
 /// Calls `f` with each operand of instruction `x` that is a `Ref`, also those in `extra`.
 fn operands(x: &mut Inst, extra: &mut [u32], f: &mut dyn FnMut(&mut Ref)) {
     match x.op {
-        op::MUL..=op::GE | op::UMULH | op::ROR | op::CHKIDX | op::CHKLE | op::ASTORE..=op::AMIN | op::ELEM | op::PICK | op::STORE => { f(&mut x.a); f(&mut x.b); }
+        op::MUL..=op::GE | op::UMULH | op::ROR | op::CHKIDX..=op::CHKNE | op::ASTORE..=op::AMIN | op::ELEM | op::PICK | op::STORE => { f(&mut x.a); f(&mut x.b); }
         op::NEG | op::NOT | op::WNEG | op::CAST | op::LOAD | op::PADD | op::FIELD | op::UN | op::BITS | op::ALOAD | op::BRT | op::BRF | op::ISVAR | op::DISC | op::SETVAR | op::DROP => f(&mut x.a),
         op::RET | op::RETG => { if x.a != NOREF { f(&mut x.a); } if x.b != NOREF { f(&mut x.b); } }
         op::SET => f(&mut x.b),
         op::COPY | op::FILL => { let e = &mut extra[x.a as usize..]; f(&mut e[0]); f(&mut e[2]); }
         op::CALL | op::CALLG => { let e = &mut extra[x.b as usize..]; let n = (e[0] & NARGS) as usize; if e[1] != NOREF { f(&mut e[1]); } for r in &mut e[2..2 + n] { f(r); } }
         op::ACAS => { f(&mut x.a); let e = &mut extra[x.b as usize..]; f(&mut e[0]); f(&mut e[1]); }
-        _ => {}
+        op::RET2 | op::LABEL | op::JMP | op::SIZEOF | op::ACONST | op::ACADDR | op::FNADDR | op::TRAP | op::NOP | op::FCONST | op::FENCE | op::DSET | op::YIELD | op::INITP | op::MOVEP | op::VARP => {}
+        // A new one must be in a list here.
+        o => unreachable!("operands of {}", OPS[o as usize]),
     }
 }
 /// The flags that a `DROP` asks.
@@ -60,7 +62,7 @@ impl Fx<'_> {
         let cx = self.context(tk);
         let poll = self.g.adts[self.lang(La::POLL) as usize].ty;
         let ret = self.apply(tk, poll, &[out]);
-        let old = std::mem::replace(&mut self.coro, Coro { out, cx: NOREF, env: 0, end: 0, held: vec![], ends: vec![], own: vec![], asy: asy.is_some(), base: asy.unwrap_or(0) });
+        let old = std::mem::replace(&mut self.coro, Coro { tk, out, cx: NOREF, env: 0, end: 0, held: vec![], ends: vec![], own: vec![], asy: asy.is_some(), base: asy.unwrap_or(0) });
         self.is_coro = true;
         let e = self.closure_with(tk, mv, &[me, cx], ret, dst, |s, vals| {
             // The first parameter, `Pin<&mut Self>`, says where the captures are.
@@ -372,6 +374,7 @@ impl Fx<'_> {
             }
         }
         // ---- the new body
+        const NEW: u32 = 1 << 31;
         let env = mk(LOC, 0);
         let old = std::mem::take(&mut b.insts);
         let mut out: Vec<Inst> = Vec::with_capacity(len + len / 4 + 16 * yields.len() + 16);
@@ -400,7 +403,11 @@ impl Fx<'_> {
             out.push(ins(op::BRT, 0, 0, 0, c, l));
         }
         b.locals[sl as usize].end = out.len() as u32;
-        out.push(ins(op::TRAP, 0, 0, 0, 0, 0));
+        if self.g.loud {
+            let text = self.g.obj(Obj { unset: vec![], bytes: b"`async fn` resumed after completion".to_vec(), relocs: vec![], align: 1, cst: false, own: NONE, var: false });
+            b.at.insert(b.at.partition_point(|a| a.i < head), At { i: out.len() as u32 | NEW, tok: self.g.srcpos(self.coro.tk), kind: crate::places::pn::TEXT });
+            out.push(ins(op::TRAP, 0, 0, 0, text, 0));
+        } else { out.push(ins(op::TRAP, 0, 0, 0, 0, 0)); }
         for (k, &y) in yields.iter().enumerate() {
             out.push(ins(op::LABEL, 0, 0, 0, stubs[k], 0));
             let to = label(&b, old[y].a);
@@ -500,6 +507,7 @@ impl Fx<'_> {
             if l.end != 0 && l.end != u32::MAX { l.end = to(l.end); }
         }
         for l in b.loops.iter_mut().skip(1) { (l.start, l.end) = (to(l.start), to(l.end)); }
+        b.at.retain_mut(|a| { let i = a.i as usize; if a.i & NEW != 0 { a.i &= !NEW; return true; } a.i = map[i]; !gone[i] });
         for c in &mut b.bigcross { c.0 = map[c.0 as usize]; }
         for h in &mut b.hops { *h = (to(h.0), to(h.1)); }
         for x in &mut b.shared { if rk(x.1) == TMP { x.1 = map[ri(x.1)]; } }

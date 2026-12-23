@@ -16,6 +16,8 @@ pub const MET: u8 = 16;
 const NEST: u8 = 4;
 /// In `Fx::impls`: this one has `use<..>`.
 const USES: u8 = 32;
+/// See `Fx::uncover`.
+const OWN: &str = "unsupported: the value of an opaque type where the fn that defines it knows what it is";
 /// In `Fx::impls`: this one has `?Sized`.
 const UNSIZED: u8 = 8;
 
@@ -183,6 +185,7 @@ impl Fx<'_> {
     pub(super) fn relaxed_opaque(&mut self, me: Ty) { if me < LOCAL && mods(me) == 0 && matches!(self.g.tys[me as usize], Tk::Proj(it, _) if self.g.opaque(it)) { self.impls |= UNSIZED; } }
     /// Opaque type `it` for the arguments `a`.
     pub(super) fn opq(&mut self, it: u32, a: Ty) -> Ty {
+        if self.bare { if let Some(h) = self.hid.iter().find(|h| h.0 == it) { if self.itself(a) { return self.own_type(it, h.1); } } }
         if a & LOCAL == 0 { let t = self.intern(Tk::Proj(it, a)); if self.inbody { self.know(t); } return t; }
         self.rigid(it, a)
     }
@@ -207,7 +210,9 @@ impl Fx<'_> {
         let g = self.g;
         let gv = if g.opaque(it) { let l = self.elems(a); self.ltl.extend_from_slice(&l); self.ltl.len() as u32 - l.len() as u32 } else { self.gat_args(it, a) };
         let x = &g.atys[it as usize];
+        let old = std::mem::replace(&mut self.said, true);
         for b in g.bounds.slice(x.b0 as usize, x.nb as usize) { let args = self.inst(b.args, gv); self.assume(Bound { tr: b.tr, args }); }
+        self.said = old;
     }
     /// `assume` of the supertraits of a bound with variables.
     #[cold]
@@ -238,15 +243,43 @@ impl Fx<'_> {
         for (tr, a, tk) in l { self.oblige(tr, a, tk); }
         r
     }
+    /// Reads the body of `f`, which has opaque types. What a call of `f` gives in there is a value of an opaque type, of which only the bounds are known.
+    /// If it is taken for one of the type behind that, the body is read again, with that type for all of them: its values have another form.
+    #[cold]
+    pub(super) fn uncover(&mut self, f: usize) {
+        self.bare = false;
+        let Err(e) = guard(|| self.func_(f)) else { return };
+        if e.msg != OWN { std::panic::resume_unwind(Box::new(e)); }
+        self.fresh_start();
+        self.bare = true;
+        self.func_(f);
+    }
+    /// `a` and `b` are not the same type: does that need another look, with own opaque types uncovered?
+    #[cold]
+    pub(super) fn uncover_for(&mut self, a: Ty, b: Ty) {
+        if self.hid.is_empty() || self.bare { return; }
+        for t in [a, b] { let t = self.norm(t, false); for i in 0..self.hid.len() { if self.names_opaque(t, self.hid[i].0) { fail(self.p.saturating_sub(1), OWN); } } }
+    }
+    /// Is opaque type `it` a part of `t`?
+    fn names_opaque(&self, t: Ty, it: u32) -> bool {
+        let t = self.sh(t);
+        if mods(t) != 0 { return self.names_opaque(self.deref_ty(t).1, it); }
+        match self.lk_any(t) {
+            Lt::Opq(i, a) => i == it || self.names_opaque(a, it),
+            Lt::Tuple(s, n) | Lt::App(_, s, n) => (0..n).any(|i| self.names_opaque(self.telem(t, s, i), it)),
+            Lt::Array(e, _) | Lt::Slice(e) | Lt::FnPtr(e) | Lt::FnDef(_, e) | Lt::Dyn(_, e) => self.names_opaque(e, it),
+            _ => false,
+        }
+    }
+    /// Are the arguments `a` the parameters of the fn itself?
+    fn itself(&self, a: Ty) -> bool { a & LOCAL == 0 && self.g.tuple_of(a).iter().enumerate().all(|(i, t)| *t == t::PARAM0 + i as u32) }
     /// `unify` where one side may be an opaque type of the fn whose body this is, as after a call of itself.
     #[cold]
     pub(super) fn own_opaque(&mut self, a: Ty, b: Ty) -> Option<bool> {
-        let of = |s: &Self, t: Ty| if mods(t) != 0 { None } else if let Lt::Opq(it, l) = s.lk(t) { s.hid.iter().position(|h| h.0 == it).filter(|_| l & LOCAL == 0 && s.g.tuple_of(l).iter().enumerate().all(|(i, t)| *t == t::PARAM0 + i as u32)) } else { None };
+        let of = |s: &Self, t: Ty| if mods(t) != 0 { None } else if let Lt::Opq(it, l) = s.lk(t) { s.hid.iter().position(|h| h.0 == it).filter(|_| s.itself(l)) } else { None };
         let (i, x) = match (of(self, a), of(self, b)) { (Some(i), None) => (i, b), (None, Some(i)) => (i, a), _ => return None };
-        let h = self.sh(self.hid[i].1);
-        if h == x { return Some(true); }
-        // Its values have another form than those of the type it is.
-        if self.is_var(x) { None } else { fail(self.p.saturating_sub(1), "unsupported: the value of an opaque type where the fn that defines it knows what it is") }
+        // Its values have another form than those of the type it is. If that is not known yet it can be returned as it is: that says nothing new.
+        if self.is_var(x) { (self.sh(self.hid[i].1) == x).then_some(true) } else { fail(self.p.saturating_sub(1), OWN) }
     }
     /// What nothing in the body tells: that is `()` if the body never returns, or only what it gets from itself.
     #[cold]
@@ -256,9 +289,25 @@ impl Fx<'_> {
             if self.is_var(v) {
                 // A part of another type that nothing tells, unless it is that of what never returns.
                 let me = self.sh(v);
-                if !self.divs.iter().any(|d| self.sh(*d) == me) && (me != v || self.lt.iter().any(|x| matches!(x, Lt::Link(t) if *t == me))) { fail(self.g.atys[self.hid[i].0 as usize].tok, "type annotations needed"); }
+                if !self.divs.iter().any(|d| self.sh(*d) == me) && (me != v || self.ret != NONE && self.sh(self.ret) != me || self.lt.iter().any(|x| matches!(x, Lt::Link(t) if *t == me))) { fail(self.g.atys[self.hid[i].0 as usize].tok, "type annotations needed"); }
                 self.unify(v, t::UNIT);
             }
+        }
+    }
+    /// `t`, which is what own opaque type `it` is.
+    fn own_type(&self, it: u32, t: Ty) -> Ty {
+        let t = self.sh(t);
+        if self.names_opaque(t, it) { fail(self.g.atys[it as usize].tok, "cannot resolve opaque type: it would hold itself"); }
+        t
+    }
+    /// Fills `hidt`.
+    #[cold]
+    pub(super) fn settled_hid(&mut self) {
+        for i in 0..self.hid.len() {
+            let (it, v) = self.hid[i];
+            let t = self.norm(v, true);
+            self.own_type(it, t);
+            self.hidt.push((it, t));
         }
     }
     /// The body that was just checked is the one to be compiled: tells all what its opaque types are.

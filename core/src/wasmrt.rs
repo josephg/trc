@@ -6,12 +6,15 @@ mod __derust_rt {
     extern "C" { fn __trap() -> !; }
     fn __umul(a: u64, b: u64) -> u64 { let r = a.wrapping_mul(b); if (a | b) >> 32 != 0 && a != 0 && r / a != b { unsafe { __trap(); } } r }
     fn __smul(a: i64, b: i64) -> i64 { let r = a.wrapping_mul(b); if (a as i32 as i64 != a || b as i32 as i64 != b) && a != 0 && (a == -1 && b == -9223372036854775808 || a != -1 && r / a != b) { unsafe { __trap(); } } r }
+    // `panic::Location`, and what `places::record` puts behind it. For `panic::locate`: `at` is the place of the caller of the fn that calls it, or null.
+    struct At { file: *const u8, n: usize, line: u32, col: u32, text: *const u8, len: usize, ty: u32 }
+    fn __place(out: *mut At, at: *const At) { unsafe { if at as usize != 0 { (*out).file = (*at).file; (*out).n = (*at).n; (*out).line = (*at).line; (*out).col = (*at).col; } } }
 }
 //--- with WASI: a small libc
 #[allow(dead_code)]
 mod __derust_c {
     struct Iov { p: *const u8, n: usize }
-    extern "C" { fn fd_write(fd: i32, v: *const Iov, n: i32, out: *mut usize) -> i32; fn proc_exit(c: i32) -> !; fn __memory_grow(pages: usize) -> usize; fn __memory_size() -> usize; fn __heap_base() -> usize; fn __memory_copy(d: *mut u8, s: *const u8, n: usize); fn __memory_fill(d: *mut u8, v: i32, n: usize); }
+    extern "C" { fn __place(out: *mut At, at: *const At); fn __trap() -> !; fn fd_write(fd: i32, v: *const Iov, n: i32, out: *mut usize) -> i32; fn proc_exit(c: i32) -> !; fn __memory_grow(pages: usize) -> usize; fn __memory_size() -> usize; fn __heap_base() -> usize; fn __memory_copy(d: *mut u8, s: *const u8, n: usize); fn __memory_fill(d: *mut u8, v: i32, n: usize); }
     static mut BUF: [u8; 4096] = [0; 4096];
     static mut LEN: usize = 0;
     fn __out(fd: i32, p: *const u8, n: usize) -> isize { unsafe { let mut at = 0; while at < n { let v = Iov { p: p.add(at), n: n - at }; let mut w = 0; if fd_write(fd, &v, 1, &mut w) != 0 { return -1; } at += w; } n as isize } }
@@ -24,7 +27,39 @@ mod __derust_c {
     fn __cxa_atexit(f: fn(*mut u8), p: *mut u8, d: *mut u8) -> i32 { unsafe { AT_EXIT = f; } 0 }
     fn __end() { unsafe { AT_EXIT(0 as *mut u8); } __flush(); }
     fn exit(c: i32) -> ! { __end(); unsafe { proc_exit(c) } }
-    fn __panic() -> ! { __flush(); unsafe { proc_exit(101) } }
+    fn __panic() -> ! { exit(101) }
+    // What a panic says, on standard error, in one go if it is short.
+    struct At { file: *const u8, n: usize, line: u32, col: u32, text: *const u8, len: usize, ty: u32 }
+    static mut SAY: [u8; 1024] = [0; 1024];
+    static mut SAID: usize = 0;
+    static mut PANICS: bool = false;
+    fn __say(p: *const u8, n: usize) { unsafe { let mut i = 0; while i < n { if SAID == 1024 { SAID = 0; __out(2, &SAY[0], 1024); } SAY[SAID] = *p.add(i); SAID += 1; i += 1; } } }
+    fn __tell(s: &str) { __say(s as *const str as *const u8, unsafe { *(&s as *const &str as *const usize).add(1) }); }
+    fn __number(v: u64) { let mut b = [0u8; 20]; let mut i = 20; let mut v = v; loop { i -= 1; b[i] = 48 + (v % 10) as u8; v /= 10; if v == 0 { break; } } __say(&b[i], 20 - i); }
+    fn __where(at: *const At) { unsafe {
+        __flush();
+        if PANICS { __tell("\npanicked at "); } else { __tell("\nthread 'main' panicked at "); }
+        if at as usize != 0 { __say((*at).file, (*at).n); __tell(":"); __number((*at).line as u64); __tell(":"); __number((*at).col as u64); }
+        __tell(":\n");
+        if PANICS { __tell("\nthread panicked while processing panic. aborting.\n"); __out(2, &SAY[0], SAID); __trap(); }
+        PANICS = true;
+    } }
+    fn __locate(out: *mut At, at: *const At) { unsafe { if out as usize != 0 { __place(out, at); } else { __where(at); __out(2, &SAY[0], SAID); SAID = 0; } } }
+    fn __report(what: *const At, at: *const At, x: i64, y: i64) -> ! { unsafe {
+        let mut what = what;
+        // Overflow in a routine.
+        if x == 1 && (*what).ty == 0 { what = what.add(1); }
+        __where(at);
+        let mut i = 0;
+        while i < (*what).len {
+            let p = (*what).text.add(i); let t = (*what).ty;
+            if t != 0 && *p < 3 { let v = if *p == 1 { x } else { y }; if t == 2 { __tell(if v & 1 != 0 { "true" } else { "false" }); } else if t < 10 && v < 0 { __tell("-"); __number(0u64.wrapping_sub(v as u64)); } else { __number(v as u64); } } else { __say(p, 1); }
+            i += 1;
+        }
+        __tell("\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n");
+        __out(2, &SAY[0], SAID); exit(101)
+    } }
+    fn __fail(what: *const At) -> ! { __report(what, what, 0, 0) }
     fn abs(n: i32) -> i32 { if n < 0 { 0i32.wrapping_sub(n) } else { n } }
     fn labs(n: i32) -> i32 { abs(n) }
     fn llabs(n: i64) -> i64 { if n < 0 { 0i64.wrapping_sub(n) } else { n } }

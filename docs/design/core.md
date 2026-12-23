@@ -145,8 +145,7 @@ it, since on the other targets the same names come from the system.
 `flt2dec`, `Formatter`, the builders. `core/src/fmtc.rs` reads the string when the call is compiled, checks it against the arguments, writes the template as a constant and the array into the frame, both straight as IR, and `println!` is then a call of `_print`. A string without arguments has
 no array. `{{`, `{}` with a literal: joined with the text as in rustc, so that `as_str()` gives the same.
 **Temporaries** in the arguments of `format_args!` live to the end of the statement, or as long as the variable in `let a = format_args!(..)` (`Drops::extm`).
-**Printing** is `pub mod stdio` in `core.rs` until there is `std::io`: a buffer of 1024 bytes in a static, `write` of libc, `__cxa_atexit` at the first print. `_print` and `_eprint` are the only entries, so std can take their place. Panics have one entry too, `panic_fmt(Arguments, Location)`:
-with `--panic-messages` all macros go there, without it their arguments are only evaluated and `unwrap` needs no `Debug` code. If std turns messages on for good, a program without any other formatting grows from 33 to 50 KB, and r100n costs 1.5% more instructions of the compiler.
+**Printing** is `pub mod stdio` in `core.rs` until there is `std::io`: a buffer of 1024 bytes in a static, `write` of libc, `__cxa_atexit` at the first print. `_print` and `_eprint` are the only entries, so std can take their place. Panics: docs/design/panics.md.
 **`Debug` as a bound** is that of the real core: `unwrap`, `expect_err`, `assert_eq!` ask for it, `derive` asks it of all fields.
 
 ## 4b. `?`, futures
