@@ -106,6 +106,10 @@ pub fn other(g: &G, p: u32, end: u32, r: &mut u32) {
         "rustc_macro_transparency" => { g.needs(p, crate::mac::RUSTC); match &str_bytes(g.lit(value(g, p, end)), 0)[..] { b"semiopaque" | b"semitransparent" => *r |= crate::mac::SEMI, b"opaque" => {} _ => fail(p, "unsupported attribute `rustc_macro_transparency` with this value") } }
         _ if IGNORED.contains(&n) => if let Some(x) = GATED.iter().find(|x| x.0 == n) { g.needs(p, x.1); }
         _ if n.strip_prefix("rustc_").is_some_and(|n| RUSTC_IGNORED.contains(&n)) => g.needs(p, crate::mac::RUSTC),
+        // Of std: the fns that core and alloc call without knowing them, and what says nothing here or, for `linkage`, only to the linker.
+        "panic_handler" | "rustc_std_internal_symbol" if crate::inside() => *r |= SYMBOL,
+        "define_opaque" if crate::inside() => g.definers.lock().unwrap().push(p + 2),
+        "alloc_error_handler" | "ffi_const" | "ffi_pure" | "linkage" if crate::inside() => {}
         _ if KNOWN.contains(&n) || n.starts_with("rustc_") => refuse(g, end, p, format!("unsupported attribute `{n}`")),
         // Of a derive, or a macro.
         _ if *g.mac.procs => if !g.mac.helpers.iter().any(|h| h == n) || g.mac.attrs.iter().any(|a| a == n) { *r |= PROC; },
@@ -279,7 +283,7 @@ fn each(g: &G, mut p: u32, end: u32, f: &mut dyn FnMut(u32, u32)) {
 #[cold]
 pub fn symbol(g: &G, p: u32, end: u32, ext: bool) -> Option<u32> {
     let mut r = None;
-    each(g, p, end, &mut |p, end| match g.name(g.tok(p) >> 6) { "no_mangle" if !ext && r.is_none() => r = Some(NONE), "export_name" if !ext => r = Some(value(g, p, end)), "link_name" if ext => r = Some(value(g, p, end)), _ => {} });
+    each(g, p, end, &mut |p, end| match g.name(g.tok(p) >> 6) { "no_mangle" | "rustc_std_internal_symbol" if !ext && r.is_none() => r = Some(NONE), "panic_handler" if !ext => r = Some(HANDLER), "export_name" if !ext => r = Some(value(g, p, end)), "link_name" if ext => r = Some(value(g, p, end)), _ => {} });
     r
 }
 /// The module of a wasm program's imports that the attributes at `p..end` of an `extern` block name.
@@ -404,6 +408,8 @@ impl G {
 /// `EXT`: none of these, for statics. `OWN` is also set in `G::exports` for statics.
 /// In `G::exports`, in place of a name: the static is the global allocator.
 pub const ALLOCATOR: u32 = u32::MAX - 1;
+/// The same of `#[panic_handler]`.
+const HANDLER: u32 = u32::MAX - 2;
 pub const OWN: u32 = 1 << 31; const LINK: u32 = 1 << 30; pub const EXT: u32 = 1 << 29;
 impl G {
     /// What the linker calls a fn from outside.
@@ -411,6 +417,7 @@ impl G {
     pub fn link_name_of(&self, c: &Konst) -> &str { if c.import & (LINK | OWN) != LINK { self.name(c.name) } else { self.linked(c.name, c.import & !LINK) } }
     fn linked(&self, name: u32, lit: u32) -> &str {
         if lit == NONE { return self.name(name); }
+        if lit == HANDLER { return "panic_impl"; }
         let b = str_bytes(self.lit(lit), 0);
         // `\x01` says that nothing may be put in front, as `_` on macOS.
         Box::leak(String::from_utf8_lossy(b.strip_prefix(b"\x01_").unwrap_or(&b)).into_owned().into_boxed_str())
@@ -451,7 +458,11 @@ impl G {
         for i in 0..self.fns.len() {
             let x = &self.fns[i];
             if x.body != 0 || x.tr != 0 { continue; }
-            let Some(&f) = names.get(self.link_name(x)) else { continue };
+            let n = self.link_name(x);
+            // What rustc puts between alloc and std.
+            let f = names.get(n).or_else(|| names.get(match n { "__rust_alloc" => "__rdl_alloc", "__rust_dealloc" => "__rdl_dealloc", "__rust_realloc" => "__rdl_realloc", "__rust_alloc_zeroed" => "__rdl_alloc_zeroed", "__rust_alloc_error_handler" => "__rdl_alloc_error_handler", _ => return None }));
+            if f.is_none() && n == "__rust_no_alloc_shim_is_unstable_v2" { let x = self.fns.at(i); (x.body, x.import) = (x.sig, 5); continue; }
+            let Some(&f) = f else { continue };
             if f & OWN != 0 { fail(x.sig, "unsupported: this names a static of the program"); }
             if self.fns[f as usize].cabi != x.cabi { fail(x.sig, "unsupported: this names a fn of the program that has another ABI"); }
             self.fns.at(i).import = f | OWN;
@@ -467,6 +478,12 @@ impl G {
     }
 }
 
+/// The fn that says `#[define_opaque(..)]` of the alias called `name`.
+pub fn definer(g: &G, name: u32) -> Option<u32> {
+    let q = *g.definers.lock().unwrap().iter().find(|q| g.tok(**q) >> 6 == name)?;
+    let sig = fn_behind(g, q)?;
+    (g.base.fns as usize..g.fns.len()).find(|f| g.fns[*f].sig == sig).map(|f| f as u32)
+}
 /// Where the parameters are of the fn behind the attribute at `p`.
 fn fn_behind(g: &G, mut p: u32) -> Option<u32> {
     // Out of a `cfg_attr`: to the end of the attribute.

@@ -188,6 +188,7 @@ RULES = [
     ('pattern types', r'(?:\bcrate::(?:pat::)?)?\bpattern_type!\s*\(\s*([^()]*?)\s+is\s[^()]*\)', lambda m, f: f.text[m.start(1):m.end(1)]),
     ('f16, f128: their modules', r'\bmod\s+(?=(?:f16|f128)\s*;)', whole),
     ('code for processors, which needs `core::arch`: that is another repository', r'\btarget_arch(?=\s*=\s*~|\s*=>)', lambda m, f: 'target_none' if f.path.endswith(('/hint.rs', '/slice/ascii.rs', '/str/pattern.rs')) else None),
+    ('what drops a box and what is in it', r'\bunsafe impl<#\[may_dangle\] T: \?Sized, A: Allocator> Drop for Box<T, A>', lambda m, f: '#[lang = "box_drop"] trait BoxDrop { fn whole(&mut self); } impl<T: ?Sized, A: Allocator> BoxDrop for Box<T, A> { fn whole(&mut self) { unsafe { ptr::drop_in_place(self.0.as_ptr()); Drop::drop(self); ptr::drop_in_place(&mut self.1); } } } ' + m[0]),
     ('extern types', r'(?:\bunsafe\s+)?\bextern\s+(?:~+\s*)?\{\s*((?:#\[' + A + r'\]\s*)*(?:pub(?:\([^)]*\))?\s+)?)type\s+(\w+)\s*;\s*\}', lambda m, f: f'{m[1]}struct {m[2]};'),
 ]
 if without: RULES = [r for r in RULES if not re.search(without, r[0])]

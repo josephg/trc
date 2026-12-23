@@ -401,7 +401,7 @@ pub struct G {
     /// Fns with a name for the linker, see `attr::symbol`.
     pub exports: Mutex<Vec<(u32, u32)>>,
     /// The static that is the `#[global_allocator]`, or 0, known when code is generated; and the fns that call it, in the order of `La::RALLOC` and those behind it, made when needed.
-    pub galloc: std::sync::atomic::AtomicU32, pub gallocs: [std::sync::OnceLock<u32>; 4],
+    pub galloc: std::sync::atomic::AtomicU32, /** `#[define_opaque(..)]` of std: where what is in the brackets begins. */ pub definers: Mutex<Vec<u32>>, pub gallocs: [std::sync::OnceLock<u32>; 4],
     /// Libraries that `#[link]` names, see `link::LIB`, and where.
     pub libs: Mutex<Vec<(u32, String, u64)>>,
     /// Are there static libraries, which may call fns of ours?

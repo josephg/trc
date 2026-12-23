@@ -2767,7 +2767,7 @@ impl<'g> Fx<'g> {
         } else if fp { self.der(from).0 >= CPTR && is_int(to) && self.cls(from) != Cls::Fat } else if tp { is_int(from) && self.der(to).0 >= CPTR && self.cls(to) != Cls::Fat }
         else { self.cls(from) == Cls::Scalar && (is_int(to) || from == to || to == t::CHAR && from == t::U8) };
         if !ok { if from == to { return e; } return self.cast_fn(e, from, to); }
-        if self.kctx && !self.g.in_core(self.module) && !tp && is_int(to) && (fp || matches!(self.lk_any(from), Lt::FnPtr(_))) { self.err("pointers cannot be cast to integers in constants"); }
+        if self.kctx && !self.of_lib() && !tp && is_int(to) && (fp || matches!(self.lk_any(from), Lt::FnPtr(_))) { self.err("pointers cannot be cast to integers in constants"); }
         if from >= t::NPRIM && !fp && is_int(to) { self.open_enum(from); }
         let S(r) = e.v() else { return e.typed(to) };
         let kt = self.kind(to);
@@ -2963,14 +2963,14 @@ impl<'g> Fx<'g> {
                     if is_wide(ty) { self.hzv(l.v(), t0); l = E::new(t::BOOL, S(self.wcmp((t - k::EQEQ) as u8 + op::EQ, l, r))); if PREC[(self.t() & 63) as usize] == 3 { self.err("comparison operators cannot be chained"); } continue; }
                     if mods(ty) != 0 && self.der(ty).0 > MUTREF && self.cls(ty) != Cls::Scalar {
                         self.hzv(l.v(), t0);
-                        if self.kctx && !self.g.in_core(self.module) { self.err("pointers cannot be compared in constants"); }
+                        if self.kctx && !self.of_lib() { self.err("pointers cannot be compared in constants"); }
                         let o = (t - k::EQEQ) as u8 + op::EQ;
                         l = self.fat_cmp(o, l, r);
                         if PREC[(self.t() & 63) as usize] == 3 { self.err("comparison operators cannot be chained"); }
                         continue;
                     }
                     if mods(ty) != 0 && self.der(ty).0 <= MUTREF || ty != t::NEVER && self.cls(ty) != Cls::Scalar || ty >= t::NPRIM && ty & LOCAL == 0 && mods(ty) == 0 { if !matches!(self.lk_any(ty), Lt::FnPtr(_)) { let m = format!("type `{}` cannot be compared", self.tn(ty)); self.err(m); } }
-                    if self.kctx && !self.g.in_core(self.module) && (mods(ty) != 0 || matches!(self.lk_any(ty), Lt::FnPtr(_))) { self.err("pointers cannot be compared in constants"); }
+                    if self.kctx && !self.of_lib() && (mods(ty) != 0 || matches!(self.lk_any(ty), Lt::FnPtr(_))) { self.err("pointers cannot be compared in constants"); }
                     self.hzv(l.v(), t0);
                     let (a, b) = (self.s(l), self.s(r));
                     l = E::new(t::BOOL, S(self.bin((t - k::EQEQ) as u8 + op::EQ, ty, a, b)));
@@ -3618,7 +3618,7 @@ impl<'g> Fx<'g> {
     fn call_end(&mut self, f: usize, base: usize, dst: Dst, gv: u32, want: Ty) -> E { let g = self.g; let fun = &g.fns[f]; let ret = if fun.np != 0 || fun.opaques != 0 { self.inst(fun.ret, gv) } else { fun.ret }; self.call_fin(f, fun, ret, false, base, dst, gv, want) }
     #[inline(always)]
     fn call_fin(&mut self, f: usize, fun: &Func, mut ret: Ty, obliged: bool, base: usize, dst: Dst, gv: u32, want: Ty) -> E {
-        if self.kctx && (!fun.konst || fun.tr != 0) && !self.g.in_core(self.module) { self.const_call(fun, gv); }
+        if self.kctx && (!fun.konst || fun.tr != 0) && !self.of_lib() { self.const_call(fun, gv); }
         // The expected type is only a hint, so it comes last, for results nothing else determines.
         if fun.np != 0 {
             let mut obliged = obliged;
@@ -3632,7 +3632,7 @@ impl<'g> Fx<'g> {
             ret = self.sh(ret);
         }
         if fun.unsaf && !self.uns { self.risky("call to unsafe function", self.p - 1); }
-        if (f as u32) < NBF || fun.tr == DROP + 1 && !(self.g.in_core(self.module) && self.trown == DROP) || fun.tr == CLONE + 1 && self.g.traits[CLONE as usize].f0 == f as u32 { if fun.tr == DROP + 1 { self.explicit_drop(); } return self.clone_(base, ret, dst); }
+        if (f as u32) < NBF || fun.tr == DROP + 1 && !(if self.g.in_core(self.module) { self.trown == DROP } else { self.of_lib() }) || fun.tr == CLONE + 1 && self.g.traits[CLONE as usize].f0 == f as u32 { if fun.tr == DROP + 1 { self.explicit_drop(); } return self.clone_(base, ret, dst); }
         if fun.intr != 0 { if let Some(e) = self.intrinsic(fun, ret, base, gv) { return e; } if fun.body == 0 { self.err(format!("unsupported: intrinsic `{}`", self.g.name(fun.name))); } }
         let target = if fun.np == 0 { f as u32 } else { let a = self.b.gargs.len() as u32; for i in 0..fun.np as u32 { let v = self.ltl[(gv + i) as usize]; self.b.gargs.push(v); } self.b.gcalls.push((f as u32, a, fun.np as u32)); GENF | (self.b.gcalls.len() as u32 - 1) };
         let how = if fun.cabi { CCALL | self.c_open(fun) as u32 } else { 0 };
@@ -3690,6 +3690,8 @@ impl<'g> Fx<'g> {
         if self.incl { self.peek_at(None); }
         e
     }
+    /// Is this body one of the library, or of another crate, which has been checked? Where the library does in constants what others may not, it says `rustc_do_not_const_check`.
+    fn of_lib(&self) -> bool { self.module < *self.g.root || self.g.in_core(self.module) || crate::inside() }
     /// May a constant call `fun`? One of a trait if the impl is `const`, which may show only when it runs.
     #[cold]
     fn const_call(&mut self, fun: &Func, gv: u32) {
@@ -5766,10 +5768,27 @@ impl<'g> Fx<'g> {
         self.see_ty(ty, self.p - 1);
         ty
     }
+    /// The opaque types that aliases gave to `f`, see `read_alias`. Its signature may have been read before.
+    #[cold]
+    fn aliased(&self, f: &Func) -> u32 { let mut i = f.opaques; while i != 0 && (f.sig..f.body).contains(&self.g.atys[i as usize - 1].tok) { i = self.g.atys[i as usize - 1].name; } i }
     fn read_alias(&mut self, a: usize) -> Ty {
         let al = self.g.aliases[a];
         (self.p, self.module, self.self_ty) = (al.tok, al.module, NONE);
         self.unscope();
+        // `type A = impl Tr` is as if the fn that defines it had this in its result.
+        if crate::inside() {
+            let name = { let mut q = al.tok; while self.g.tok(q) != kw(s::TYPE) { q -= 1; } self.g.tok(q + 1) >> 6 };
+            if let Some(f) = crate::attr::definer(self.g, name) {
+                let old = (self.impls, self.chain);
+                if al.gt != 0 { self.used = true; self.pl = al.gt; self.generics(al.gt, 0, false); }
+                if !self.psc.is_empty() { fail(al.tok, "unsupported: an opaque type with parameters as alias"); }
+                (self.impls, self.chain) = (opaque::RET, (f, self.g.fns[f as usize].opaques));
+                let ty = self.ty_unsized();
+                self.g.fns.at(f as usize).opaques = self.chain.1;
+                (self.impls, self.chain) = old;
+                return ty;
+            }
+        }
         if al.gt == 0 { return self.ty_unsized(); }
         self.used = true; self.pl = al.gt;
         self.generics(al.gt, 0, false);
@@ -5944,7 +5963,7 @@ impl<'g> Fx<'g> {
         if g.feat(crate::mac::UNBOXED) && g.rust_call(fun.sig) && !(n == 1 + fun.has_self as u32 && { let t = out[out.len() - 1]; t == t::UNIT || t & LOCAL != 0 || mods(t) == 0 && matches!(g.tys[t as usize], Tk::Tuple(..) | Tk::Param(_) | Tk::Proj(..)) }) { fail(fun.sig, "functions with the \"rust-call\" ABI must take a single non-self tuple argument"); }
         if !self.apb.is_empty() || self.psc.len() > fun.np as usize { (fun.np, fun.anon) = (self.psc.len() as u16, true); }
         self.p += 1;
-        (self.impls, self.chain) = (if fun.body == 0 { 0 } else { opaque::RET }, (f as u32, 0));
+        (self.impls, self.chain) = (if fun.body == 0 { 0 } else { opaque::RET }, (f as u32, if crate::inside() { self.aliased(fun) } else { 0 }));
         // What is left out in the result needs a look at the parameters, but mostly `&self` says what it is.
         self.lf &= 1;
         let mut own = t::UNIT;
@@ -6098,7 +6117,7 @@ impl<'g> Fx<'g> {
         self.b.ret = fret; self.b.cabi = fun.cabi; self.b.track = fun.track;
         let pls = self.params(ptys, fret, fun.cabi);
         if self.thunk { return self.pass_on(f, ptys, pls); }
-        if fun.derived() { let l: Vec<Ty> = ptys.to_vec(); if fun.import == 2 { self.ctor_body(fun.igt, fret, &l, &pls); } else if fun.import == 3 { if *g.testing { let l: Vec<E> = l.iter().zip(&pls).map(|(t, v)| E::new(*t, *v)).collect(); self.tests(&l); } else { self.start(); } } else if fun.import == 4 { self.galloc_body(fun.igt, &l, &pls); } else { self.derived(f, &l, &pls); } self.pls = pls; return self.finish(); }
+        if fun.derived() { let l: Vec<Ty> = ptys.to_vec(); if fun.import == 2 { self.ctor_body(fun.igt, fret, &l, &pls); } else if fun.import == 3 { if *g.testing { let l: Vec<E> = l.iter().zip(&pls).map(|(t, v)| E::new(*t, *v)).collect(); self.tests(&l); } else { self.start(); } } else if fun.import == 4 { self.galloc_body(fun.igt, &l, &pls); } else if fun.import == 5 { self.ret_(Self::unit()); } else { self.derived(f, &l, &pls); } self.pls = pls; return self.finish(); }
         if fun.asyn {
             let v0 = self.vars.len();
             for (ty, v) in ptys.iter().zip(&pls) { if self.dr { self.declare(*ty, *v, true); } self.vars.push(E::new(*ty, *v)); }
@@ -6132,7 +6151,7 @@ impl<'g> Fx<'g> {
     /// Rejects a `const fn` that drops a parameter. Other values may turn out to need none, which shows when it runs.
     #[cold]
     fn const_drops(&self, tk: u32) {
-        if self.g.in_core(self.module) { return; }
+        if self.of_lib() { return; }
         for i in &self.b.insts { if i.op == op::DROP && i.x & DF_OPEN == 0 && matches!(rk(i.a), LOC | ADDR) && self.b.params.iter().any(|p| (p & 0x3fff_ffff) as usize == ri(i.a)) && !self.const_drop(self.norm(i.ty, true)) { fail(tk, format!("destructor of `{}` cannot be evaluated at compile-time", self.tn(i.ty))); } }
     }
     /// Rejects a provided body that has a value of type `Self`, or passes `Self` as a type argument, though it may not be `Sized`.
