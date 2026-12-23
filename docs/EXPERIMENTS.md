@@ -1149,6 +1149,9 @@ literals 79 / 292, string literals 35 / 81, struct literals 14 / 54, `let` 65 / 
 | `r100` | 52.9 | 8.3 | 2.0 | 3.7 | 36.4 | 0.5 | 74 |
 | `n100` | 148.1 | 10.1 | 3.1 | 5.8 | 122.6 | 3.0 | 189 |
 
+Same build, `tools/leaf.sh`, minimum of 15, total ms (ns per token), `-j 1` / `-j 8`: `r100` 54.0 (76) / 18.3 (26); `r1m` 559 (76) / 144 (20); `n100` 146.9 (188) / 47.0 (60); `n1m` 1486 (192) / 392 (51).
+So ten times the program costs ten times as much, and `-j 8` helps `n1m` 3.8 times. Of the 47 ms of `n100` at `-j 8`, 26 are bodies.
+
 rustc 1.100.1 (flags of SPEC 9): 2841 ms for `r100`, 5421 for `n100`; with `-Zthreads=8` 1277 and 2497. `r100` to `n100`: user instructions 330M to 759M, instructions per cycle 1.47 to 1.19, page faults
 2260 to 6155.
 
