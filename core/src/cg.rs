@@ -494,7 +494,7 @@ impl<I> Cg<I> where Cg<I>: Emit {
                 }
                 op::SIZEOF => if ins.uses != 0 || ins.a == intr::SAME as u32 { let v = g.about(ins.a, res(g, b.ltres, ins.ty)); if ins.uses != 0 { let d = self.dst(b, i); self.movi(d, v); self.fin(b, i, d); } },
                 // Evaluated even if nobody uses it: that may fail.
-                op::ACONST | op::ACADDR => { let v = crate::ceval::inst(g, ins.a, res(g, b.ltres, ins.b)); if ins.uses != 0 {
+                op::ACONST | op::ACADDR => { let v = crate::ceval::inst(g, ins.a, res(g, b.ltres, ins.b)); if g.kinsts[v as usize].over { self.jump_cold(); } if ins.uses != 0 {
                     let d = self.dst(b, i);
                     if ins.op == op::ACONST { self.movi(d, g.kinsts[v as usize].val); } else { let o = crate::ceval::obj(g, v); self.objaddr(d, o); }
                     self.fin(b, i, d);

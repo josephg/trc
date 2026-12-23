@@ -465,14 +465,14 @@ fn inst1(g: &G, c: u32, args: Ty, h: u64, depth: usize) -> u32 {
     impl Drop for Pop { fn drop(&mut self) { ACTIVE.with(|a| a.borrow_mut().pop()); } }
     ACTIVE.with(|a| a.borrow_mut().push((c, args)));
     let _pop = Pop;
-    let mut r = KInst { c, args, scalar: false, holds: 0, val: 0, obj: 0 };
+    let mut r = KInst { c, args, scalar: false, over: false, holds: 0, val: 0, obj: 0 };
     if c >= CPAR_HI {
         let half = match g.tys[args as usize] { Tk::Val(_, lo, _) if c == CPAR_LO => lo, Tk::Val(_, _, hi) if c == CPAR_HI => hi, _ => args };
         (r.scalar, r.val) = (true, g.num(half));
         return g.kmap.get(h, eq, || g.kinsts.push(r)); }
     let (c2, a2) = g.resolve_const(c, args);
     let k2 = &g.consts[c2 as usize];
-    if k2.np == 0 { need(g, c2 as usize); let k2 = &g.consts[c2 as usize]; (r.scalar, r.val, r.obj, r.holds) = (k2.scalar, k2.val, k2.obj, k2.holds); }
+    if k2.np == 0 { need(g, c2 as usize); let k2 = &g.consts[c2 as usize]; (r.scalar, r.val, r.obj, r.holds, r.over) = (k2.scalar, k2.val, k2.obj, k2.holds, k2.name == s::REF && k2.vis != 0); }
     else if (c2, a2) != (c, args) { let x = g.kinsts[inst(g, c2, a2) as usize]; (r.scalar, r.val, r.obj, r.holds) = (x.scalar, x.val, x.obj, x.holds); }
     else {
         need(g, c as usize);
@@ -481,7 +481,7 @@ fn inst1(g: &G, c: u32, args: Ty, h: u64, depth: usize) -> u32 {
         let mut own = Own::default();
         let l = g.tylist.slice(s as usize, n as usize);
         let b = unsafe { &*g.kbodies.raw_get(c) }.instance(g, args, &mut own);
-        r.obj = run(g, &b, &[], k2.tok, true, NONE);
+        (r.obj, r.over) = run1(g, &b, &[], k2.tok, true, NONE, promoted(g, c));
         let ty = g.subst(g.consts[c as usize].ty, l);
         valid(g, ty, r.obj, k2.tok);
         (r.scalar, r.val) = scalar(g, r.obj, ty);
@@ -492,7 +492,8 @@ fn inst1(g: &G, c: u32, args: Ty, h: u64, depth: usize) -> u32 {
 /// Runs the body of const `c`, a block in a fn without type parameters.
 pub fn settle_value(g: &G, c: usize, b: &Body, cmut: bool) {
     let k = g.consts.at(c);
-    let obj = outer(g, || run(g, &b.ir(), &[], k.tok, true, NONE));
+    let (obj, over) = outer(g, || run1(g, &b.ir(), &[], k.tok, true, NONE, promoted(g, c as u32)));
+    if over { k.vis = 1; }
     valid(g, k.ty, obj, k.tok);
     if cmut { legit(g, 0, k.ty, obj, k.tok); }
     (k.obj, (k.scalar, k.val), k.holds) = (obj, scalar(g, obj, k.ty), holds(g, k.ty, obj, 0));
@@ -530,12 +531,17 @@ fn object(g: &G, o: u32, tk: impl Fn() -> u32, stat: bool) -> &Obj {
     unsafe { &*g.objs[o as usize] }
 }
 /// Runs a constant's initialiser, `marks` as `Fx::marks`; local 0 holds the result. Returns the global object: `into`, of a static, unless that is NONE.
-fn run(g: &G, b: &Ir, marks: &[(u32, u32)], tk: u32, cst: bool, into: u32) -> u32 {
+fn run(g: &G, b: &Ir, marks: &[(u32, u32)], tk: u32, cst: bool, into: u32) -> u32 { run1(g, b, marks, tk, cst, into, false).0 }
+const OVER: &str = "constant evaluation overflows or panics";
+/// Is `c` a promoted constant? Its place panics if an operator in it overflows, and nothing is wrong if that is never reached.
+fn promoted(g: &G, c: u32) -> bool { g.consts[c as usize].name == s::REF }
+/// Also: did an operator overflow? That is an error unless `prom`.
+fn run1(g: &G, b: &Ir, marks: &[(u32, u32)], tk: u32, cst: bool, into: u32, prom: bool) -> (u32, bool) {
     let gone = b.locals.iter().map(|l| l.flags & NAMED != 0).collect();
-    let mut m = Vm { g, gone, tk, marks, at: 0, stat: into != NONE, mem: vec![], steps: 0, depth: 0, codes: Default::default() };
+    let mut m = Vm { g, gone, tk, marks, at: 0, stat: into != NONE, mem: vec![], steps: 0, depth: 0, prom, over: false, codes: Default::default() };
     let c = Code::new(g, *b);
     m.exec(&c, &[], Cv::default());
-    m.publish(0, cst, into)
+    (m.publish(0, cst, into), m.over)
 }
 /// rustc's lint `long_running_const_eval`, which is an error unless allowed: at most so many calls and jumps back.
 const STEPS: u32 = 2_000_000;
@@ -557,9 +563,11 @@ impl<'a> Code<'a> {
 }
 /// The interpreter. All frames keep their locals in `mem`, those of the innermost last.
 /// `at`: the instruction of the initialiser itself that is running, for errors.
-struct Vm<'g> { g: &'g G, gone: Vec<bool>, tk: u32, marks: &'g [(u32, u32)], at: u32, stat: bool, mem: Vec<Mem>, steps: u32, depth: u32, codes: std::collections::HashMap<(u32, Ty), std::rc::Rc<(Code<'static>, Box<Own>)>> }
+struct Vm<'g> { g: &'g G, gone: Vec<bool>, tk: u32, marks: &'g [(u32, u32)], at: u32, stat: bool, mem: Vec<Mem>, steps: u32, depth: u32, prom: bool, over: bool, codes: std::collections::HashMap<(u32, Ty), std::rc::Rc<(Code<'static>, Box<Own>)>> }
 impl Vm<'_> {
     fn bad(&self, m: impl Into<String>) -> ! { fail(self.tok(), m.into()) }
+    #[cold]
+    fn fails(&mut self) -> i64 { if !self.prom || self.depth != 0 { self.bad(OVER); } self.over = true; 0 }
     /// Where the statement is that is running.
     #[cold]
     fn tok(&self) -> u32 { self.marks.iter().rev().find(|m| m.0 <= self.at).map_or(self.tk, |m| m.1) }
@@ -704,14 +712,14 @@ impl Vm<'_> {
                             _ => None,
                         };
                         if let Some(v) = r { tmp[pc] = Cv { v, obj: 0, un: 0 }; pc += 1; continue; } if y.obj != 0 || y.v != 0 || i.op != op::OR && i.op != op::WADD { self.bad("pointers cannot be compared or computed with in constants"); } tmp[pc] = x; pc += 1; continue; }
-                    tmp[pc] = Cv { v: fold(i.op, x.v, y.v, kd(ty)).unwrap_or_else(|| self.bad("constant evaluation overflows or panics")), obj: 0, un: 0 } }
+                    tmp[pc] = Cv { v: fold(i.op, x.v, y.v, kd(ty)).unwrap_or_else(|| self.fails()), obj: 0, un: 0 } }
                 op::NEG if kd(ty) & FL != 0 => tmp[pc] = Cv { v: num!(i.a).v ^ 1 << ((8 << (kd(ty) & 3)) - 1), obj: 0, un: 0 },
                 op::FCONST => tmp[pc] = val!(if kd(ty) == KF32 { i.b } else { i.a }),
                 op::UN => tmp[pc] = Cv { v: fold_un(i.b, num!(i.a).v, kd(ty)), obj: 0, un: 0 },
                 op::ROR => tmp[pc] = Cv { v: fold_ror(num!(i.a).v, num!(i.b).v, kd(ty)), obj: 0, un: 0 },
                 op::BITS => { let k = kd(ty); let Cv { v, un, .. } = val!(i.a); if un != 0 { tmp[pc] = Cv { v, obj: 0, un: un & (u8::MAX >> (8 - (1 << (k & 3)))) }; pc += 1; continue; } tmp[pc] = Cv { v: if k & FL != 0 { v & (u64::MAX >> (64 - (8 << (k & 3)))) as i64 } else { wrap(v, k) }, obj: 0, un: 0 } }
                 op::UMULH => tmp[pc] = Cv { v: native(UMULH, &[num!(i.a).v as u64 as u128, num!(i.b).v as u64 as u128]).unwrap() as i64, obj: 0, un: 0 },
-                op::NEG => tmp[pc] = Cv { v: fold(op::SUB, 0, num!(i.a).v, kd(ty)).unwrap_or_else(|| self.bad("constant evaluation overflows")), obj: 0, un: 0 },
+                op::NEG => tmp[pc] = Cv { v: fold(op::SUB, 0, num!(i.a).v, kd(ty)).unwrap_or_else(|| self.fails()), obj: 0, un: 0 },
                 op::WNEG => tmp[pc] = Cv { v: wrap(num!(i.a).v.wrapping_neg(), kd(ty)), obj: 0, un: 0 },
                 op::NOT => tmp[pc] = Cv { v: wrap(!num!(i.a).v, kd(ty)), obj: 0, un: 0 },
                 op::CAST => tmp[pc] = if num!(i.a).obj != 0 { self.bad("pointers cannot be cast to integers in constants") } else { Cv { v: fcast(num!(i.a).v, kd(rt(i.b)), kd(ty)), obj: 0, un: 0 } },
@@ -726,7 +734,7 @@ impl Vm<'_> {
                 op::SIZEOF => tmp[pc] = Cv { v: g.about(i.a, ty), obj: 0, un: 0 },
                 op::ACONST => { let v = inst(g, i.a, rt(i.b)); tmp[pc] = Cv { v: g.kinsts[v as usize].val, obj: 0, un: 0 }; }
                 op::PICK => { let k = b.insts[ri(i.a)]; tmp[pc] = if g.kinsts[inst(g, k.a, rt(k.b)) as usize].holds == 0 { val!(i.a) } else { val!(i.b) }; }
-                op::ACADDR => tmp[pc] = Cv { v: 0, obj: GLOB + obj(g, inst(g, i.a, rt(i.b))), un: 0 },
+                op::ACADDR => { let k = inst(g, i.a, rt(i.b)); if g.kinsts[k as usize].over { self.bad(OVER); } tmp[pc] = Cv { v: 0, obj: GLOB + obj(g, k), un: 0 }; }
                 op::FNADDR if i.a != 0 => { let (t, o) = g.pair(rt(i.b)); tmp[pc] = Cv { v: 0, obj: GLOB + g.vtable(t, o, 0), un: 0 } }
                 op::FNADDR => tmp[pc] = Cv { v: 0, obj: GLOB + g.fn_obj(g.code_of(rt(i.b), 0)), un: 0 },
                 op::ELEM => { let mut p = val!(i.a); let n = num!(i.b).v; p.v += if g.pw == 4 { n as i32 as i64 } else { n } * g.layout(ty).size as i64; tmp[pc] = p; }
@@ -741,7 +749,7 @@ impl Vm<'_> {
                     else { self.copy(d, src, ty, g.flen(b.ltres, x[3])); }
                 }
                 op::CHKIDX => if num!(i.a).v as u64 >= num!(i.b).v as u64 { self.bad("index out of bounds in constant"); },
-                op::CHKLE => if num!(i.a).v as u64 > num!(i.b).v as u64 { self.bad("slice out of bounds, or overflow, in constant"); },
+                op::CHKLE => if num!(i.a).v as u64 > num!(i.b).v as u64 { if self.prom && self.depth == 0 { self.over = true; } else { self.bad("slice out of bounds, or overflow, in constant"); } },
                 op::LABEL | op::NOP | op::INITP | op::MOVEP | op::VARP => {}
                 op::DSET => { let l = if i.b == 0 { std::slice::from_ref(&i.a) } else { &b.extra[i.a as usize..(i.a + i.b) as usize] }; for &l in l { loc[l as usize].v = i.x as i64; } }
                 op::DROP => {
@@ -786,7 +794,7 @@ impl Vm<'_> {
                     let r = b.gcalls[(i.a & !GENF) as usize].0 - FRT;
                     let (x, (wide, big)) = (i.b as usize, shape(r));
                     let l: Vec<u128> = (0..(b.extra[x] & NARGS) as usize).map(|j| { let v = num!(b.extra[x + 2 + j]); if wide >> j & 1 != 0 { let word = |o| self.get(v, o, 8, false).v as u64 as u128; word(0) | word(8) << 64 } else { v.v as u64 as u128 } }).collect();
-                    let Some(v) = native(r, &l) else { self.bad("constant evaluation overflows or panics") };
+                    let v = native(r, &l).unwrap_or_else(|| self.fails() as u128);
                     if big { let p = val!(b.extra[x + 1]); for (o, v) in [(0, v), (8, v >> 64)] { self.put(p, o, 8, Cv { v: v as i64, obj: 0, un: 0 }); } } else { tmp[pc] = Cv { v: v as i64, obj: 0, un: 0 }; }
                 }
                 op::CALL | op::CALLG => {
