@@ -557,7 +557,7 @@ fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops
         for (p, m) in procs.iter().zip(foreign) { g.names.set(root, EXT | g.sym_of(&p.name, false), 0, mkdef(d::MOD, m)); }
         *g.e15.get_mut() = (o.edition == "2015", g.crates.iter().any(|c| c.edition == "2015"));
         if base.is_some() && g.core.0 != 0 { prelude_of(g, &o.edition); }
-        if base.is_some() { g.mac.log.get_mut().extend([(g.base.tok, 0), (g.base.xtok, 0)]); }
+        if base.is_some() { let l = g.mac.log.get_mut(); let i = l.partition_point(|x| x.0 < g.base.tok); l.insert(i, (g.base.tok, 0)); l.push((g.base.xtok, 0)); }
     });
     mark!("setup");
     let r = guard(|| load::load(g, rest, at, len, if base.is_none() && inside() && !trusted { (concat!(include_str!("lib/intrins.rs"), include_str!("lib/simd.rs"), "#[cfg(not(target_family = \"wasm\"))] mod pers_ { use crate::{intrinsics_::imp::*, prelude::v1::*};\n", include_str!("lib/pers.rs"), "}\n"), collect::MIDDLE) } else if o.lib { ("", collect::EXTRA) } else { (wasmlink::runtime(target, base.as_ref().is_some_and(|b| b.row().iter().any(|m| m.krate().name == "std"))), collect::EXTRA) }, &mut threads, more && !one));
