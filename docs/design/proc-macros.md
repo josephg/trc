@@ -67,6 +67,22 @@ A frame is a header and arrays of `u32`; both sides map them, nobody parses. All
 **Parsing text**: `TokenStream::from_str` and `Literal::from_str` need our lexer in the child: `lex.rs` compiled into our `proc_macro` crate, which has few ties to the rest (its names table). `quote!` without `syn` does not need it; `paste`, `strum` and `clap_derive` do.
 **Failure**: the child writes a panic's text into a frame and exits; we say "proc macro panicked", start a new child for the next call, and go on to report more. Time limit as for constants. `compile_error!` in the output needs nothing.
 
+## As built: step 1
+`core/src/pm.rs` (the compiler's side), `core/src/lib/proc_macro.rs` (the crate that macros use, with the child's loop), `tests/procmac.py`, `tools/pmfuzz.py`. Where it differs from the text above:
+
+- **Names first, program later.** A macro crate holds a table as text, on a multiple of 16 bytes: `derive Name helpers..`, `attribute name`, `bang name`. The compiler reads it from the file, so `use`, globs, re-exports and images know every macro without a process; the child starts at the first call. A crate that is named and not used costs a read of its file.
+- **One child per macro crate**, calls one after the other. Several children are step 5. A macro that keeps state sees calls in an order that depends on the threads.
+- **Answers are remembered** by place of the call, macro and input, since bodies are read more than once; so the open question below is decided for one run of the compiler, and only for the same call.
+- **Words of their own** and not our tokens: one per name, literal, bracket and character of punctuation. Our kinds of tokens can change without the macros being compiled anew.
+- **Lexing by request**: `from_str` sends the text to the compiler; `lex.rs` is not in the child.
+- **Invisible brackets** that a macro made count for nothing in what it returns, as with rustc; those of `$x:expr` stay as long as nobody takes the group out of its stream.
+- **Nothing in a frame is trusted**: lengths, numbers of texts and spans, partners of brackets, and each name and literal are checked. An answer has 60 s (`DERUST_MACRO_SECONDS`) and at most 64 MB of text and 32 M words. A child is stopped and waited for when the compiler ends, also with an error; if the compiler itself is killed, an alarm ends the child 5 s after its time.
+- `DERUST_MACRO_HOST` names the program of step 2: it is started in place of a `.so` or `.dylib`.
+
+Not there: `def_site` is `mixed_site`; `located_at` and `resolved_at` keep only what decides names; an attribute macro with the name of a builtin attribute is not seen; `r#` is lost before names that are no keywords.
+
+Measured: 1,000 calls of a macro that returns its input add 30 to 100 ms on a busy Mac. `syn` 2.0.119, `quote` and `proc-macro2` compile unchanged against our `proc_macro` (by rustc), and `Serialize` of `serde_derive` 1.0.228 gives a program with the same output as rustc's.
+
 ## What the library must have
 In order, by what is named in the code of the four crates (lines of 2.0.117 and its companions), without comments:
 
