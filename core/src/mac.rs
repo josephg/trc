@@ -65,6 +65,7 @@ impl Macro {
     fn new(name: u32, native: Native, depth: u32, at: u32) -> Self { Macro { name, arms: vec![], native, depth, exported: false, inner: false, at: at.into(), ctxs: vec![], order: 0.into(), rules: false, items: false, calls: vec![], open: 0, dollar: 0 } }
     /// Can it be seen in the rules that expansions define macros? `known`: names of macros that do.
     pub fn makes(&self, known: &[bool]) -> bool { self.rules || self.calls.iter().any(|c| known[*c as usize]) }
+    pub fn rules(&self) -> bool { self.rules }
     pub fn makes_items(&self, known: &[bool]) -> bool { self.items || self.calls.iter().any(|c| known[*c as usize]) }
 }
 /// How `Out::Var` puts its fragment: within the arguments of another macro (then it stays recognisable), no brackets needed,
@@ -1052,9 +1053,10 @@ impl<'g> X<'g> {
         } else if q == p {
             let mut l = self.live;
             // What another macro made must not hide anything from code outside of it.
-            let twice = |m: *const Macro| { if !m.is_null() { fail(q, format!("`{}` is ambiguous", g.name(sym))); } };
+            // One that an expansion in this fn defines may be on both lists.
+            let twice = |m: *const Macro, n: *const Macro| { if !m.is_null() && unsafe { (*m).open != (*n).open } { fail(q, format!("`{}` is ambiguous", g.name(sym))); } };
             let mut found: *const Macro = std::ptr::null();
-            while l != 0 { let x = &self.locals[l as usize - 1]; if x.m.name == sym { twice(found); found = &*x.m; if x.m.depth <= self.depth { return (found, q, q + 2); } } l = x.prev; }
+            while l != 0 { let x = &self.locals[l as usize - 1]; if x.m.name == sym { twice(found, &*x.m); found = &*x.m; if x.m.depth <= self.depth { return (found, q, q + 2); } } l = x.prev; }
             let (mut h, depth) = match self.scope {
                 Some(h) => (h, self.depth),
                 None => {
@@ -1067,7 +1069,7 @@ impl<'g> X<'g> {
             let key = (h, sym, self.module);
             let c = &self.known[(sym ^ h.wrapping_mul(37)) as usize % KNOWN];
             if found.is_null() && c.get().0 == key { return (c.get().1, q, q + 2); }
-            while h != 0 { let x = macs.scopes[h as usize - 1]; if x.0 == sym { twice(found); let m = g.mac_of(x.1 as usize); found = m; if m.depth <= depth { break; } } h = x.2; }
+            while h != 0 { let x = macs.scopes[h as usize - 1]; if x.0 == sym { let m = g.mac_of(x.1 as usize); twice(found, m); found = m; if m.depth <= depth { break; } } h = x.2; }
             if found.is_null() && !self.uses.is_empty() { found = global(self.by_use(sym)); }
             if found.is_null() { found = global(g.lexical(self.module, MACSYM | sym, 0)); if found.is_null() && *macs.uses { found = global(g.names.get(g.crate_of(self.module), EXT | MACSYM | sym).ty); } if found.is_null() { found = core(); } }
             // While items are collected, more may become known; and whether one made by a macro may be meant depends on where.

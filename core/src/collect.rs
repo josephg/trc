@@ -735,6 +735,8 @@ impl<'g> Collect<'g> {
                 (x.module, x.scope, x.until) = (self.m, Some(self.sc.head), self.order);
                 if g.tok(q - 1) != k::PATH && ahead.contains(&sym) || x.waits(call_start(g, q)) && !(globs && g.tok(q - 1) != k::PATH) { return true; }
             }
+            // It may define macros by the names that it is given.
+            else if opens(g.tok(open)) && g.tok(q - 1) != k::PATH && local.contains(&sym) { for q in open..open + (g.tok(open) >> 6) { if g.tok(q) & 63 == k::IDENT { local.push(g.tok(q) >> 6); } } }
             // There may be more of them in the arguments.
             q = open + if opens(g.tok(open)) && sym == s::MACRO_RULES { g.tok(open) >> 6 } else { 0 };
         }
@@ -787,8 +789,9 @@ impl<'g> Collect<'g> {
             if t & 63 == k::LC { open.push(q); }
             q += 1;
         }
-        if !l.iter().any(|x| x.2 != 1) { return false; }
-        let (n, items) = (self.made.len(), l.iter().any(|x| x.2 == 0));
+        // Macros that an expansion defines are seen by the calls behind it, which may make items.
+        if !l.iter().any(|x| x.2 != 1) { if exp { l.retain(|x| x.0 == NONE); } if !exp || l.is_empty() { return false; } }
+        let (n, items) = (self.made.len(), l.iter().any(|x| x.2 == 0) || !l.iter().any(|x| x.2 != 1));
         if f != 0 { self.o.fns[f as usize - 1].tr |= INNER; }
         // The blocks that this opens: where it ends, the module around it.
         let mut open: Vec<(u32, u32)> = vec![];
@@ -1334,6 +1337,10 @@ fn in_bodies(g: &G, chunks: &mut [Chunk]) {
         if !more { break; }
         any = true;
     }
+    // `macro_rules! $name` in the rules of one: what its calls name may be a macro that makes items.
+    let namer = |o: u32| (o..o + (g.tok(o) >> 6)).any(|q| g.tok(q) == tok(k::MACID, s::MACRO_RULES) && g.tok(q + 2) == crate::lex::odd::DOLLAR);
+    let made: Vec<u32> = if !any { vec![] } else { local.iter().filter(|l| namer(l.1)).map(|l| l.0).chain(chunks.iter().flat_map(|c| &c.marks).filter_map(|m| if let Mark::Macro(m, _) = m { Some(m) } else { None }).filter(|m| m.rules() && namer(m.open)).map(|m| m.name)).collect() };
+    if !made.is_empty() { for c in chunks.iter() { let Some(a) = c.args else { continue }; for q in c.from.0..a.0 { let t = g.tok(q); if t & 63 == k::MACID && made.contains(&(t >> 6)) && names[(t >> 6) as usize] { let o = call_group(g, q); if opens(g.tok(o)) { for q in o..o + (g.tok(o) >> 6) { if g.tok(q) & 63 == k::IDENT { names[(g.tok(q) >> 6) as usize] = true; } } } } } } }
     let calls = chunks.iter().any(|c| !c.calls.is_empty());
     if !any && !calls { return; }
     *g.mac.items.get_mut() = names;

@@ -785,7 +785,7 @@ impl Fx<'_> {
         let tup = self.memlocal(ps);
         for (i, (t, v)) in l.iter().zip(&pls[1..]).enumerate() { let off = self.g.field_off(ps, i as u32) as u32; self.put(Dst { p: tup.p, off: tup.off + off }, E::new(*t, *v)); }
         let base = self.args.len();
-        if kind == 1 { self.push_val(at); } else { self.push_ref(at); }
+        if kind == 1 { let L(p, o) = at.v() else { unreachable!() }; let v = E::new(u, M(p, o)); let v = if self.cls(u) == Cls::Agg { v } else { self.pre0::<false>(E::new(u, L(p, o))) }; self.push_val(v); } else { self.push_ref(at); }
         self.push_val(E::new(ps, M(tup.p, tup.off)));
         let tr = FNONCE + kind as u32 - 1;
         let e = self.call_tr(tr, 0, &[u, ps], base, ND, NONE);

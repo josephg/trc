@@ -1642,6 +1642,8 @@ impl<'g> Fx<'g> {
         for b in &g.bounds.slice(f.b0 as usize, f.nb as usize)[im.nb as usize..] { self.prove(b.tr, b.args, f.sig); }
         for (a, b) in sig {
             let (a, b) = (self.nz(a), self.nz(b));
+            // The empty list of arguments is a type of its own.
+            if b == t::UNIT && a == self.intern_tuple(&[]) { continue; }
             if a != b { bad(&format!("has an incompatible type for its trait: expected `{}`, found `{}`", g.tyname(a), g.tyname(b))); }
         }
         self.env.clear(); self.seenp.clear();
@@ -2699,6 +2701,7 @@ impl<'g> Fx<'g> {
                 _ => {
                     l = self.rv(l);
                     if let M(..) = l.v() { l = self.known(l); }
+                    self.learn(l.ty());
                     let own = self.on() && !self.prim(l.ty());
                     if own { l = self.over_left(l); }
                     let (t0, hints) = (self.pos(), self.hinted);
