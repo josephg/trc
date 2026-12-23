@@ -1,0 +1,137 @@
+#!/usr/bin/env python3
+"""fuzzall.py --cc COMPILER [-t SECONDS] [-j JOBS] [--dir DIR] [--run NAME] [--report] [--only WORD,..] [--commit C]
+Every fuzzer in every mode for SECONDS, each always with seeds that were not used before (DIR/seeds.json), the mode with the least time spent first, on wasm a tenth of it. All that is found is kept in
+DIR/found. --run NAME: several calls add up to one table, which --report prints. Usually called by tools/fuzzall.sh. A new fuzzer or a new option of one gets a line in MODES;
+--native leaves wasm out. A third of the portions is compiled with -O, if the compiler knows that.
+--list compares that with the files that are there."""
+import argparse, ast, fcntl, glob, json, os, re, shutil, signal, subprocess, sys, tempfile, threading, time
+T = os.path.dirname(os.path.abspath(__file__)); W = 'wasm32-wasip1'
+# How to read what they print: each gives (programs, compared, differences, note).
+def counts(good, bad):
+    def f(o, n):
+        d = ast.literal_eval([l for l in o.splitlines() if l.startswith('{')][-1]); g, b = sum(d.get(k, 0) for k in good), sum(d.get(k, 0) for k in bad)
+        return sum(d.values()) - d.get('not run', 0), g + b, b, {k: v for k, v in d.items() if k not in good and k not in bad and k != 'not run'}
+    return f
+def rx(pat, f):
+    def g(o, n): m = re.findall(pat, o)[-1]; r = f(n, *map(int, [m] if isinstance(m, str) else m)); return (*r, {}) if len(r) == 3 else r
+    return g
+DROP, FILE, LATE = counts(['ok', 'endless'], ['DIFF', 'COMPILE', 'HANG']), counts(['ok', 'both accept', 'both reject'], ['FAIL']), counts(['same'], ['DIFFERENT', 'rejected'])
+def lay(o, n): bad = n - int(re.findall(r'(\d+) of \d+ programs agree', o)[-1]); inv = len(re.findall(r'^\d+: rustc: ', o, re.M)); return n, n - inv, bad - inv, {}
+def pat(o, n): l = re.findall(r'^seed \d+ fns (\d+) accepted (\d+) bad (\d+)', o, re.M); bad = int(re.findall(r'programs, (\d+) bad', o)[-1]); f = sum(int(x[0]) for x in l); return max(n * 150, f), f, bad, {'exhaustive': sum(int(x[1]) for x in l)}
+lit = lambda o, n: (n, n, n - int(re.findall(r'(\d+) literals ok', o)[-1]) // 2000, {})
+OKBAD = rx(r'(\d+) (?:programs )?ok, (\d+) bad', lambda n, g, b: (g + b, g + b, b)); BADOF = rx(r'(\d+) bad of (\d+)', lambda n, b, t: (t, t, b))
+REG = rx(r'(\d+) programs compared, (\d+) rejected by rustc, (\d+) differences', lambda n, g, r, b: (g + r, g, b))
+PROM = rx(r'(\d+) forms, (\d+) valid in rustc: (\d+) rejected, (\d+) wrong', lambda n, t, v, r, w: (t, v, r + w)); LEX = rx(r'(\d+) accepted, (\d+) rejected by both, (\d+) differ', lambda n, a, r, d: (a + r + d, a + r + d, d, {'accepted': a}))
+DIFFT = rx(r'(\d+) passed, (\d+) failed, (\d+) invalid', lambda n, p, f, i: (p + f + i, p + f, f))
+# name, command (P: python3 tools/), programs in the first portion, how to read it
+MODES = [(f'dropfuzz {m}'.strip(), f'P/dropfuzz.py --cc CC -j 1 -n N -s S --tmp TMP {m}', 60, DROP) for m in ('', '--let-else', '--core', '--labels', '--box', '--half', '--half --edition 2024')] \
+  + [(f'asyncfuzz {m}'.strip(), f'P/asyncfuzz.py --cc CC -j 1 -n N -s S --tmp TMP {m}', 40, DROP) for m in ('', '--drops', '--drops --edition 2024')] \
+  + [('macrofuzz', 'P/macrofuzz.py --cc CC -j 1 -n N -s S --tmp TMP', 40, counts(['ok'], ['FAIL'])), ('regfuzz', 'P/regfuzz.py --cc CC -j 1 -n N -s S', 40, REG), ('numfuzz', 'P/numfuzz.py CC -j 1 -n N -s S', 10, OKBAD)] \
+  + [(f'layfuzz {m}'.strip(), f'P/layfuzz.py --cc CC -j 1 -n N -s S --tmp TMP {m}', 10, lay) for m in ('', '--sizes')] \
+  + [(f'latefuzz {m}'.strip(), f'P/latefuzz.py CC -j 1 -n N -s S {m}', 30, LATE) for m in ('', '-g', '-d')] \
+  + [(f'filefuzz {m}'.strip(), f'P/filefuzz.py --cc CC -j 1 -n N -s S -t 200 --tmp TMP {m}', 60, FILE) for m in ('', '--flat', '--vis', '--gen MINIGEN')] \
+  + [(f'difftest --fuzz {m}'.strip(), f'DIFFTEST --cc CC -j 1 --fuzz N --seed S --tmp TMP --cache TMP/cache {m}', 24, DIFFT) for m in ('', '--panics', '--numbers', '--lines 900')] \
+  + [('abifuzz', 'P/abifuzz.py --cc CC -j 1 -n N -s S --tmp TMP', 20, OKBAD), ('patfuzz', 'P/patfuzz.py --cc CC -j 1 -n N -s S', 2, pat), ('promfuzz', 'P/promfuzz.py CC -j 1 -n N -s S', 3000, PROM), ('litfuzz', 'P/litfuzz.py CC -j 1 -n N -s S', 5, lit),
+     ('lexfuzz', 'P/lexfuzz.py CC -j 1 -n N -s S', 100, LEX), ('pmfuzz', 'P/pmfuzz.py CC -j 1 -n N --seed S', 60, BADOF), ('damage', 'P/../tests/damage.py CC N S', 100, BADOF)]
+# Each mode whose programs run is there for wasm too, with a tenth of the time: with the option that the fuzzer has for it, or with a compiler, and a rustc, whose programs are scripts that call wasmtime.
+OPT = {'dropfuzz': '--target', 'asyncfuzz': '--target', 'macrofuzz': '--target', 'regfuzz': '-t', 'numfuzz': '-t', 'layfuzz': '-t', 'abifuzz': '-t'}; VIA = 'latefuzz', 'filefuzz', 'litfuzz' # not difftest: its programs have literals of 64 bits for `usize`
+MODES += [(f'{m} (wasm)', f'{c} {OPT[f]} {W}' if f in OPT else c.replace(' CC ', ' WASMCC '), (n + 3) // 4, r) for m, c, n, r in MODES for f in [m.split()[0]] if f in OPT or f in VIA]
+WASMCC = f"""#!/bin/bash
+# The compiler for {W}; what it writes to -o FILE is a script.
+out= a=(); while [ $# -gt 0 ]; do if [ "$1" = -o ]; then out=$2; shift 2; else a+=("$1"); shift; fi; done
+"$CC" --target {W} "${{a[@]}}" -o "$out.wasm" || exit
+printf '#!/bin/sh\\nwasmtime run "$0.wasm"; r=$?; [ $r != 134 ] || r=101; exit $r\\n' > "$out"; chmod +x "$out"
+"""
+share = lambda m: .1 if m.endswith('(wasm)') else 1
+NEEDS = {'abifuzz (wasm)': ['clang', 'wasm-merge', 'wasm-tools', 'wasmtime']}
+NO_O = 'lexfuzz', 'pmfuzz', 'damage'
+def missing(m): return [x for x in NEEDS.get(m, ['wasmtime'] if '(wasm)' in m else []) if not shutil.which(x)]
+class Json:
+    """A file that several processes change."""
+    def __init__(s, f): s.f = f
+    def __enter__(s): s.l = open(s.f + '.lock', 'a'); fcntl.flock(s.l, fcntl.LOCK_EX); s.d = json.load(open(s.f)) if os.path.exists(s.f) else {}; return s.d
+    def __exit__(s, *e): open(s.f + '.new', 'w').write(json.dumps(s.d, indent=1)); os.replace(s.f + '.new', s.f); s.l.close()
+def report(a):
+    with Json(a.state) as d: d = dict(d)
+    print(f'{"mode":40} {"programs":>9} {"compared":>9}  valid  {"diff":>4} {"s":>5}  seeds'); weak, worse, idle = [], [], []
+    for m, *_ in MODES:
+        if a.only and not any(w in m for w in a.only.split(',')): continue
+        x = d.get(m)
+        if not x: idle.append(m + (f' (needs {", ".join(missing(m))})' if missing(m) else '')); continue
+        v = 100 * x['good'] / max(x['all'], 1); w = []
+        if v < 50: w.append('WEAK'); weak.append(m)
+        if x['bad']: w.append('DIFFERENCES'); worse.append(m)
+        if x['odd']: w.append(f'{x["odd"]} portions BROKEN'); worse.append(m)
+        w += [f'{k} {n}' for k, n in x['note'].items()]
+        print(f'{m:40} {x["all"]:9} {x["good"]:9} {v:5.0f}%  {x["bad"]:4} {x["time"]:5.0f}  {x["from"]}..{x["to"] - 1}  {", ".join(w)}')
+    if idle: print('NOT RUN: ' + '; '.join(idle))
+    if weak: print('WEAK, less than half of the programs are valid: ' + '; '.join(weak))
+    print(f'{sum(x["good"] for x in d.values())} programs compared, {sum(x["bad"] for x in d.values())} differences, {sum(x["odd"] for x in d.values())} portions broken' + (f': see {a.dir}/found/*{a.run}*' if worse else ''))
+    return bool(worse or any('(needs' not in m for m in idle))
+def main():
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument('--cc'); p.add_argument('-t', type=float, default=600); p.add_argument('-j', type=int, default=5); p.add_argument('--dir', default=os.path.join(T, '../target/fuzzall')); p.add_argument('--run', default=time.strftime('%m%d-%H%M%S'))
+    p.add_argument('--report', action='store_true'); p.add_argument('--list', action='store_true'); p.add_argument('--native', action='store_true'); p.add_argument('--only', default=''); p.add_argument('--commit', default='?'); p.add_argument('--gen', default=os.path.join(T, 'gen/target/release/minigen')); p.add_argument('--difftest', default=os.path.join(T, 'difftest/target/release/difftest'))
+    a = p.parse_args(); a.dir = os.path.abspath(a.dir); os.makedirs(a.dir + '/found', exist_ok=True); os.makedirs(a.dir + '/runs', exist_ok=True); a.state = f'{a.dir}/runs/{a.run}.json'
+    if a.native: MODES[:] = [m for m in MODES if share(m[0]) == 1]
+    lost = {os.path.basename(f)[:-3] for f in glob.glob(T + '/*fuzz.py')} - {m[0].split()[0] for m in MODES}
+    if lost: print('NOT IN MODES of fuzzall.py: ' + ', '.join(sorted(lost)))
+    if a.list: print('\n'.join(m[0] for m in MODES)); return bool(lost)
+    if a.report: return report(a) or bool(lost)
+    a.cc = os.path.abspath(a.cc); end = time.time() + a.t; lock = threading.Lock(); busy = set(); tmp = os.path.join(os.environ.get('TMPDIR', '/tmp'), f'fuzzall-{a.run}-{os.getpid()}'); procs = set()
+    todo = [m for m in MODES if not missing(m[0]) and (not a.only or any(w in m[0] for w in a.only.split(',')))]
+    hello = tempfile.mkdtemp(); open(hello + '/a.rs', 'w').write('fn main() {}\n'); has_o = subprocess.run([a.cc, '-O', hello + '/a.rs', '-o', hello + '/a'], capture_output=True).returncode == 0; shutil.rmtree(hello)
+    if not has_o: print('no -O in this compiler')
+    def one(m, n, s, opt):
+        cc, wasmcc = (tmp + '/occ', tmp + '/owasmcc') if opt else (a.cc, tmp + '/wasmcc'); name, cmd, _, read = m; d = f'{tmp}/{re.sub(r"[^a-z0-9]+", "-", name)}-{s}'; os.makedirs(d); t0 = time.time()
+        sub = {'P': T, 'CC': cc, 'WASMCC': wasmcc, 'N': str(n), 'S': str(s), 'TMP': d, 'MINIGEN': a.gen, 'DIFFTEST': a.difftest}
+        c = [sub.get(x) or (sub['P'] + x[1:] if x.startswith('P/') else x.replace('TMP', d) if x.startswith('TMP') else x) for x in cmd.split()]
+        if c[0].endswith('.py'): c.insert(0, sys.executable)
+        with open(d + '.log', 'w+', errors='replace') as o:
+            q = subprocess.Popen(c, stdin=subprocess.DEVNULL, stdout=o, stderr=subprocess.STDOUT, env={**os.environ, 'PATH': (tmp + '/w:' if wasmcc in c else '') + os.environ['PATH'], 'TMPDIR': d, 'CC': a.cc, 'PYTHONDONTWRITEBYTECODE': '1'}, start_new_session=True); procs.add(q)
+            try: code = q.wait(400)
+            except subprocess.TimeoutExpired: code = 'not done after 400 s'
+            try: os.killpg(q.pid, signal.SIGKILL)
+            except OSError: pass
+            q.wait(); procs.discard(q); o.seek(0); out = o.read()
+        try: r = read(out, n); odd = code not in (0, 1) or code == 1 and not r[2] and r[1] > 0 and r[1] == r[0] # invalid programs may be an error too
+        except (IndexError, ValueError, SyntaxError): r, odd = (0, 0, 0, {}), True
+        if r[2] or odd:
+            f = f'{a.dir}/found/{os.path.basename(d)}-{a.run}'; os.makedirs(f, exist_ok=True)
+            open(f + '/log', 'w').write(f'commit {a.commit}, exit {code}{", compiled with -O" if opt else ""}\n{" ".join(c)}\n\n{out[:400000]}'); k = 0
+            for x, _, l in os.walk(d):
+                for y in l:
+                    y = os.path.join(x, y)
+                    if y.endswith('.rs') and os.path.getsize(y) < 1 << 20 and k < 200: k += 1; z = os.path.join(f, os.path.relpath(y, d)); os.makedirs(os.path.dirname(z), exist_ok=True); shutil.copy(y, z)
+        shutil.rmtree(d, ignore_errors=True); os.unlink(d + '.log'); return r, odd, time.time() - t0
+    def work():
+        while True:
+            with lock:
+                if end - time.time() < 8: return
+                with Json(a.state) as d:
+                    l = [m for m in todo if m[0] not in busy] or todo; m = min(l, key=lambda m: d.get(m[0], {}).get('time', 0) / share(m[0])); busy.add(m[0]); x = d.get(m[0], {})
+                n = x.get('next', m[2])
+                with Json(a.dir + '/seeds.json') as d: s = d.get(m[0], 1000000); d[m[0]] = s + n; k = d.get('#' + m[0], 0); d['#' + m[0]] = k + 1
+            opt = has_o and m[0] not in NO_O and (k + MODES.index(m)) % 3 == 0
+            try: r, odd, t = one(m, n, s, opt)
+            except Exception as e: r, odd, t = (0, 0, 0, {}), True, 1; print(f'{m[0]}: {e!r}', flush=True)
+            with lock:
+                busy.discard(m[0])
+                with Json(a.state) as d:
+                    x = d.setdefault(m[0], {'all': 0, 'good': 0, 'bad': 0, 'odd': 0, 'time': 0, 'from': s, 'to': 0, 'note': {}})
+                    x['all'] += r[0]; x['good'] += r[1]; x['bad'] += r[2]; x['odd'] += odd; x['time'] += t; x['to'] = s + n
+                    for k, v in [*r[3].items()] + [('with -O:', r[0])] * opt: x['note'][k] = x['note'].get(k, 0) + v
+                    x['next'] = max(1, min(int(n * 12 / max(t, .1)), 4 * n))
+                if r[2] or odd: print(f'{m[0]}, seeds {s}..{s + n - 1}: {f"{r[2]} differences" if r[2] else "broken"}{" with -O" if opt else ""}', flush=True)
+    os.makedirs(tmp, exist_ok=True); sh = {'wasmcc': WASMCC.replace('$CC', a.cc), 'owasmcc': WASMCC.replace('$CC', a.cc).replace('--target', '-O --target'), 'w/rustc': WASMCC.replace('$CC', shutil.which('rustc') or 'rustc'), 'occ': f'#!/bin/sh\nexec "{a.cc}" -O "$@"\n'}
+    os.makedirs(tmp + '/w')
+    for f, x in sh.items(): open(f'{tmp}/{f}', 'w').write(x); os.chmod(f'{tmp}/{f}', 0o755)
+    th = [threading.Thread(target=work) for _ in range(a.j)]
+    try: [t.start() for t in th]; [t.join() for t in th]
+    finally:
+        for q in list(procs):
+            try: os.killpg(q.pid, signal.SIGKILL)
+            except OSError: pass
+        shutil.rmtree(tmp, ignore_errors=True)
+if __name__ == '__main__':
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(1)); sys.exit(main())

@@ -199,7 +199,9 @@ with `tools/leaf.sh OLD,NEW ..`. Plain builds are only for quick iteration; neve
 - Enums with fields live in memory also when they would fit in a register (`Option<&T>`, `Option<u32>`): keeping them there is an optimisation to come.
 - A constant whose final value points to a temporary that is gone (`Cell::new(42).as_ptr()`) is accepted: the evaluator does not know which temporaries live on (consts/std/cell).
 - `tools/promfuzz.py COMPILER [--all]`: borrowed constants that must live on, every way to write the constant x every way to borrow it (`--all`: 40,000 valid forms, 11 s). Run it after merges that touch `iconst.rs`, `unary` or paths. Division by a constant and what has no type yet are decided in `prom_*`, before the operand is read.
-- `tools/dropfuzz.py --let-else` adds `let .. else` to its programs.
+- **`tools/fuzzall.sh --quick COMMIT`: before every merge.** Every fuzzer in every mode with new seeds for 2 minutes; without `--quick` 10 minutes. A third of the programs is compiled with `-O`, a tenth of the time goes to wasm; `--arm64` runs on the Mac instead.
+  It says which modes are weak or did not run and keeps what it finds. Its exit code is 1 if there were differences. A new fuzzer or mode gets a line in MODES of `tools/fuzzall.py`.
+- `tools/dropfuzz.py --half`: values that are left half made, moved or matched by a jump out of an expression. `tools/dropfuzz.py --let-else` adds `let .. else` to its programs.
 - An arm with a guard whose pattern has alternatives inside of which several may match is compiled once per choice of alternatives, so its size is their product.
 - Spec errors reported by the baseline agent: match arm bodies (3.5), `a[i]` order through a reassigned reference (8.1), guards on
   or-patterns (8.3), `char` ranges (3.4). `core` now follows rustc on the second and top-level third; the spec text is unchanged.
