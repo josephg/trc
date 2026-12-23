@@ -24,7 +24,7 @@ enum Arg { Val(Ref), At(Ref, u32, Ty), Open(Ref) }
 /// The body that is copied: its types, what its locals from `l0` on are here if something else, and the first of its instructions in `map`.
 struct From<'a> { k: &'a Kept, lt: &'a [Ty], subs: &'a [Ref], l0: u32, b0: u32, m0: usize, /** Loops around it. */ depth: u8, /** The token that its panics tell, or 0. */ place: u32, sret: Ref, gret: bool }
 #[derive(Default)]
-pub struct Flat { b: Body, map: Vec<Ref>, stack: Vec<u32>, took: u32, track: bool, lib: u8 }
+pub struct Flat { b: Body, map: Vec<Ref>, stack: Vec<u32>, took: u32, track: bool, lib: u8, /** That of the body which all of it goes into. */ own: u8 }
 
 impl From<'_> {
     fn ty(&self, g: &G, t: Ty) -> Ty { if t == NONE { t } else { res(g, self.lt, t) } }
@@ -140,8 +140,8 @@ impl Flat {
         self.lib |= k.lib & crate::pre::DEPENDS;
         if k.insts.len() > LONG || k.labels.len() > 1 || k.loops.len() > 1 || k.ndrops != 0 || k.deadb || k.late || k.stops || k.cabi || k.stop != 0 || !(k.nodes.is_empty() && k.hops.is_empty() && k.open.is_empty()) { return None; }
         if !k.insts.last().is_some_and(|i| matches!(i.op, op::RET | op::RETG)) || k.insts.iter().filter(|i| matches!(i.op, op::RET | op::RETG | op::TRAP)).count() != 1 { return None; }
-        // The checks for overflow of a fn go with it, and `expand` goes by the body it is in.
-        if (k.lib ^ f.k.lib) & crate::pre::NOCHK != 0 && k.insts.iter().any(|i| crate::cg::wraps(i.op) != i.op || matches!(i.op, op::SHL | op::SHR)) { return None; }
+        // Whether a fn checks for overflow goes with it, and `expand` goes by the body that all of this ends up in, not by the caller here.
+        if (k.lib ^ self.own) & crate::pre::NOCHK != 0 && k.insts.iter().any(|i| crate::cg::wraps(i.op) != i.op || matches!(i.op, op::SHL | op::SHR)) { return None; }
         if !k.at.is_empty() && if k.track { told.is_none() } else { self.track } { return None; }
         let l = g.tuple_of(t);
         if l.iter().any(|t| g.no_size(*t)) { return None; }
@@ -226,7 +226,7 @@ impl Inl {
         if k.stops || k.stop != 0 || k.cabi || k.late || !k.hops.is_empty() || !k.insts.iter().any(|i| matches!(i.op, op::CALL | op::CALLG)) { return 2; }
         let mut s = self.flatter.take().unwrap_or_default();
         s.b.clear(); s.map.clear(); s.stack.clear(); s.stack.push(f);
-        (s.took, s.track, s.lib) = (0, k.track, k.lib);
+        (s.took, s.track, s.lib, s.own) = (0, k.track, k.lib, k.lib);
         s.b.locals.extend(k.locals.iter().map(|y| Local { ty: if y.ty == NONE { NONE } else { res(g, k.ltres, y.ty) }, ..*y }));
         s.b.bigs.extend(k.bigs); s.b.open.get_mut().extend(k.open);
         s.body(self, &From { k, lt: k.ltres, subs: &[], l0: 0, b0: 0, m0: 0, depth: 0, place: 0, sret: NOREF, gret: false });
