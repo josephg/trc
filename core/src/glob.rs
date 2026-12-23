@@ -1449,7 +1449,7 @@ impl G {
         self.layout(t);
         match self.lxi.read(t) { 0 => PLAIN, i => self.lxs[i as usize - 1] }
     }
-    fn nonnull(&self, off: u32) -> Option<Niche> { Some(Niche { off, lg: self.pk & 3, lo: 1, hi: u64::MAX >> (64 - 8 * self.pw) }) }
+    fn nonnull(&self, off: u32) -> Option<Niche> { Some(Niche { off, lg: (self.pk & 3) as u32, lo: 1, hi: u64::MAX >> (64 - 8 * self.pw) }) }
     #[inline]
     pub fn enc(&self, t: Ty) -> &Enc {
         static NO: Enc = NOENC;
@@ -1581,11 +1581,11 @@ impl G {
             let mut l = layout::fields(p, ad.repr, if ad.tail == t::UNIT { Shape::Sized } else { Shape::Tail }, of);
             // Without a size: where the elements of its last field begin.
             if self.no_size(ty) { l.size = of[of.len() - 1] as u64 + p[p.len() - 1].size; }
-            let mut x = Lx { niche: l.niche, un: p.iter().any(|f| f.un), enc: NOENC };
+            let mut x = Lx { pad: [0; 7], niche: l.niche, un: p.iter().any(|f| f.un), enc: NOENC };
             // What `UnsafeCell` holds may change behind the back of whoever looks, and what `MaybeUninit` holds may be nothing.
             if a == self.lang[La::UNSAFE_CELL as usize] { x.niche = None; } else if a == self.lang[La::MAYBE_UNINIT as usize] { x = PLAIN; } else if a == self.lang[La::NON_NULL as usize] { x.niche = self.nonnull(0); }
             // An integer or `char` that is not 0. A niche of 16 bytes does not exist: core has no `NonZero<u128>`.
-            else if a == self.lang[La::NON_ZERO as usize] { x.niche = Some(p[0].niche.map_or(Niche { off: 0, lg: l.size.trailing_zeros() as u8, lo: 1, hi: u64::MAX >> (64 - 8 * l.size) }, |n| Niche { lo: 1, ..n })); }
+            else if a == self.lang[La::NON_ZERO as usize] { x.niche = Some(p[0].niche.map_or(Niche { off: 0, lg: l.size.trailing_zeros(), lo: 1, hi: u64::MAX >> (64 - 8 * l.size) }, |n| Niche { lo: 1, ..n })); }
             return (self.lay_ok(l.size, l.align), x);
         }
         let vs = self.variants.slice(ad.variants as usize, ad.nvariants as usize);
