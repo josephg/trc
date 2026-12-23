@@ -467,7 +467,8 @@ impl<'g> Fx<'g> {
         if self.dr { self.is_variant(p, o, ty, a.variants + good, 0); }
         let (gt, gp, go) = self.fplace(ty, p, o, self.g.variants[(a.variants + good) as usize].fields);
         // As for the `match` that this is, one arm of which returns: nothing says what the value is, then it is `()`.
-        let gt = self.sh(gt); if self.is_var(gt) { self.divs.push(gt); }
+        // `cls` notes that there is a value whose type is open: it may turn out to be a number, though it is an `M` here.
+        let gt = self.sh(gt); if self.is_var(gt) { self.divs.push(gt); self.cls(gt); }
         // A value, not a place: moved out of the operand, it lives as long as what it is used in.
         if self.dr && self.nd(gt) { self.moved(gp, go, gt); return E::new(gt, M(gp, go)); }
         E::new(gt, L(gp, go))
@@ -497,7 +498,7 @@ impl<'g> Fx<'g> {
         self.bind(ok);
         if self.dr { self.is_variant(p, o, ty, v, 0); }
         let (gt, gp, go) = self.fplace(ty, p, o, g.variants[v as usize].fields);
-        let gt = self.sh(gt); if self.is_var(gt) { self.divs.push(gt); }
+        let gt = self.sh(gt); if self.is_var(gt) { self.divs.push(gt); self.cls(gt); }
         if self.dr && self.nd(gt) { self.moved(gp, go, gt); return E::new(gt, M(gp, go)); }
         E::new(gt, L(gp, go))
     }
