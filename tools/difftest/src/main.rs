@@ -173,7 +173,9 @@ fn oracle(cfg: &Cfg, src_path: &Path, src: &[u8], work: &Path) -> Result<Oracle,
         let mut msg = err.lines().filter(|l| l.starts_with("error"));
         Oracle { status: Err(format!("rustc: {}", msg.next().unwrap_or("failed"))), stdout: vec![] }
     } else {
-        let r = run(&mut Command::new(&exe), work, cfg.timeout)?;
+        // What rustc's `println!` still has in glibc's buffer is lost when the program aborts.
+        let mut c = if cfg!(target_os = "linux") { let mut c = Command::new("stdbuf"); c.arg("-o0").arg(&exe); c } else { Command::new(&exe) };
+        let r = run(&mut c, work, cfg.timeout)?;
         let _ = fs::remove_file(&exe);
         let panicked = String::from_utf8_lossy(&r.stderr).contains("panicked at");
         // Timeouts depend on the machine's load, so they are not remembered.
