@@ -403,6 +403,17 @@ impl Fx<'_> {
         self.ret_(e);
     }
     /// The fn `name` of core's type `ty`.
-    fn core_def(&mut self, ty: Ty, name: &str) -> usize { let mut f = self.assoc(ty, self.g.syms.find(name).unwrap()); if dk(f) == d::CANDS { f = self.pick(f, ty, self.p); } if dk(f) != d::FN { self.err(format!("the library has no `{name}`")); } di(f) }
+    fn core_def(&mut self, ty: Ty, name: &str) -> usize {
+        // The real core has it as a fn of its own.
+        if name == "panic_fmt" { if let Some(f) = self.panic_fn(name) { return f; } }
+        let mut f = self.assoc(ty, self.g.syms.find(name).unwrap()); if dk(f) == d::CANDS { f = self.pick(f, ty, self.p); } if dk(f) != d::FN { self.err(format!("the library has no `{name}`")); } di(f) }
+    /// The fn `core::panicking::NAME`, which only the real core has.
+    fn panic_fn(&self, name: &str) -> Option<usize> {
+        let g = self.g;
+        let m = g.lookup(g.core.0, g.syms.find("panicking")?, 0);
+        if dk(m) != d::MOD { return None; }
+        let f = g.lookup(di(m) as u32, g.syms.find(name)?, 1);
+        (dk(f) == d::FN).then(|| di(f))
+    }
     fn core_fn(&mut self, ty: Ty, name: &str, base: usize, dst: Dst) -> E { let f = self.core_def(ty, name); self.call_end(f, base, dst, 0, NONE) }
 }
