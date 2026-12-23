@@ -8,7 +8,7 @@ calls() {
   "$D" "$d/a.rs" -o "$d/a" || exit 1
   "$dis" -d "$d/a" | grep -cE '[[:space:]](bl|callq?)[[:space:]]'
 }
-dis=$(command -v llvm-objdump || echo objdump) # GNU's wants sections in ELF, and our files have none; macOS has LLVM's as objdump
+dis=$(command -v llvm-objdump || ls "$(rustc --print sysroot)"/lib/rustlib/*/bin/llvm-objdump 2>/dev/null | head -1); dis=${dis:-objdump} # GNU's wants sections in ELF, and our files have none; macOS has LLVM's as objdump
 D=$1; ops='w(p, 1); w(p, 1); r(p); r(p); w(p, r(p)); p.read_volatile(); p.write_volatile(2); p.write_volatile(3);'
 none=$(calls ''); all=$(calls "$ops")
 # Without LLVM's nothing is checked on Linux; which calls there are does not depend on the target.

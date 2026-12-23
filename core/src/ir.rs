@@ -60,6 +60,7 @@ ops! {
   INITP MOVEP VARP
   DROP      // drops the value of type ty at address a. Before `elab`: b = path or NONE; after: see DF_*
   DSET      // drop flag (a local) a = x, or b flags at extra[a..]
+  YIELD     // for `Fx::states` only: an async body stops here, and goes on at label a
 }
 /// `DROP`: unless ty is a closure that is only `FnOnce`, whose call has done it | b is the flag that decides | extra[b..] says
 /// what is left: count, then per path, parents first, (path, `ST_*` or flag local).
@@ -82,7 +83,7 @@ pub const MEM: u8 = 1; // must live in memory (aggregate or address taken)
 pub const HELD: u8 = 4; // was read, then used after a store or call
 pub const PAIR: u8 = 2; // the following local must be adjacent in memory
 pub const NAMED: u8 = 16; // in a constant: has a name, so it is gone when the constant has its value
-pub const DFLAG: u8 = 8; // drop flag of a value of type `ty`: nothing at all if that needs no drop. `depth`: 1 or 2 if it starts as 0 or 1
+pub const DFLAG: u8 = 8; // drop flag of a value of type `ty`: nothing at all if that needs no drop. `depth`: 1 or 2 if it starts as 0 or 1. Without a type it is there in any case
 pub const OWNED: u8 = 32; // the address of an argument, which is the callee's
 #[derive(Clone, Copy)]
 pub struct Local { pub ty: u32, pub start: u32, pub end: u32, pub weight: u32, pub call_s: u32, pub call_e: u32, pub last_mod: u32, pub loopid: u32, pub depth: u8, pub flags: u8 }
