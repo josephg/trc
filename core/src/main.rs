@@ -372,7 +372,7 @@ pub fn is_open(g: &G, b: &ir::Kept, args: Ty) -> bool { !b.open.is_empty() && { 
 /// The IR of generic fn `f` for instances with arguments that have no size, see `Fx::wide`. Without `args`: that of a trait's fn, called through a vtable.
 #[cold]
 #[inline(never)]
-fn wide_body<'g>(g: &'g G, f: u32, args: Option<Ty>, fx: &mut fx::Fx<'g>) -> *const ir::Kept {
+pub fn wide_body<'g>(g: &'g G, f: u32, args: Option<Ty>, fx: &mut fx::Fx<'g>) -> *const ir::Kept {
     // Where a generic body passes on an associated type, the argument is only known now.
     if let Some(args) = args { for (i, t) in g.tuple_of(args).iter().enumerate() { if g.no_size(*t) && (i > 63 || fx.relaxed_of(f as usize) >> i & 1 == 0) { fail(0, format!("the size for values of type `{}` cannot be known, as a type argument of `{}` needs one", g.tyname(*t), g.name(g.fns[f as usize].name))); } } }
     wide_ir(g, f, args.is_none(), fx)
