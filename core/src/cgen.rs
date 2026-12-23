@@ -224,7 +224,7 @@ impl Fx<'_> {
     fn no_generics(&self, p: u32) {
         let g = self.g;
         if self.of_lib() || !g.own(p) || ["generic_const_exprs", "min_generic_const_args", "generic_const_args"].iter().any(|n| g.feature(n)) { return; }
-        if (p..self.p).any(|q| matches!(g.tok(q), t if t == kw(s::FOR) || t == kw(s::FN) || t == kw(s::IMPL))) { return; }
+        if (p..self.p).any(|q| matches!(g.tok(q), t if [s::FOR, s::FN, s::IMPL, s::STRUCT, s::ENUM, s::TRAIT, s::TYPE].iter().any(|x| t == kw(*x)))) { return; }
         for q in p..self.p {
             let t = g.tok(q);
             if t & 63 == k::LIFE && t >> 6 != s::STATIC && t >> 6 != s::UNDERSCORE && g.tok(q + 1) != k::COLON && !matches!(g.tok(q - 1), t if t == kw(s::BREAK) || t == kw(s::CONTINUE)) { fail(q, "generic parameters may not be used in const operations"); }
@@ -232,7 +232,13 @@ impl Fx<'_> {
                 let e = crate::attrform::around(g, p);
                 let mut a = e;
                 while a > 1 && !matches!(g.tok(a - 1) & 63, k::LC | k::RC | k::SEMI | k::EOF | k::RB) { a -= 1; }
-                if (a..e).any(|i| g.tok(i) & 63 == k::LIFE && g.tok(i) >> 6 != s::STATIC) { fail(q, "generic `Self` types are currently not permitted in anonymous constants"); }
+                // The type alone: a trait before it may have lifetimes that it does not.
+                while a < e && g.tok(a) != kw(s::IMPL) { a += 1; }
+                if a >= e { continue; }
+                a = if g.tok(a + 1) == k::LT { g.skip_angles(a + 1) } else { a + 1 };
+                let to = (a..e).find(|i| g.tok(*i) == kw(s::WHERE)).unwrap_or(e);
+                if let Some(i) = (a..to).find(|i| g.tok(*i) == kw(s::FOR) && g.tok(*i + 1) != k::LT) { a = i + 1; }
+                if (a..to).any(|i| g.tok(i) & 63 == k::LIFE && g.tok(i) >> 6 != s::STATIC) { fail(q, "generic `Self` types are currently not permitted in anonymous constants"); }
             }
         }
     }

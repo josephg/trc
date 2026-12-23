@@ -21,7 +21,11 @@ impl<const N: usize> Buf<N> { fn len(&self) -> usize { N + self.1.len() } }
 #[forbid(dead_code)] mod quiet { #[deny(dead_code)] pub fn f() -> u8 { 1 } }
 #[cold] #[track_caller] #[allow(non_snake_case)] fn Loud(#[allow(unused)] x: &i32) -> i32 { *x }
 enum Foo { Foo, Bar }
+struct Y([u8; 4]); struct X([u8; 4]); impl Y { const N: usize = 4; }
+impl<'a> From<&'a X> for Y { fn from(x: &'a X) -> Y { let a: [u8; Self::N] = x.0; Y(a) } }
+fn inner<'a>(x: &'a u8) -> usize { [*x; { struct Q<'c>(&'c u8); Q(&2); 2 }].len() }
 fn main() {
+    println!("{:?} {}", Y::from(&X([1, 2, 3, 4])).0, inner(&1));
     let f = |x: u32| x + 1;
     let e = Dynamic(vec![1, 2, 3]);
     println!("{A} {B} {} {} {}", any(&e), any(&Pair(Dynamic(vec![4]), e)), Sq::NAME);
