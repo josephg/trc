@@ -371,7 +371,6 @@ fn report(g: &G, e: &CompileError) {
 /// The types, traits and fns that the compiler knows by number.
 fn builtin(g: &G) {
     let (pw, pk) = (g.pw, g.pk);
-    g.syms.known();
     g.names.get_mut().reserve(16);
     for _ in 0..t::NPRIM { g.tys.push(Tk::Prim); g.gp.push(0); }
     for (sz, kd) in [(0, 0), (0, 0), (1, 8), (4, 10), (16, 0), (1, 12), (2, 13), (4, 14), (8, 15), (pw, pk | 4), (1, 8), (2, 9), (4, 10), (8, 11), (pw, pk), (16, 0), (0, 0), (4, KF32), (8, KF64)] { g.lay.push(Layout { size: sz, align: if sz == u32::MAX { 2 } else { sz.max(1) as u8 }, kind: kd }.pack()); }
@@ -446,7 +445,8 @@ fn compile<C: Gen>(Job { o, base, externs, procs, given, assets }: Job) -> i32 {
     let g: &'static G = Box::leak(Box::new(g));
     let r = guard(|| {
         g.syms.get_mut().text_at(&g.mac.text.0, g.src, o.edition.as_str() >= "2021"); g.syms.get_mut().e15 = o.edition == "2015";
-        if let Some(b) = &base { b.load_syms(g).unwrap_or_else(|e| fail(0, format!("cannot read `{}`: {e}", b.path))) }
+        // Before any name is seen: these have fixed numbers.
+        match &base { Some(b) => b.load_syms(g).unwrap_or_else(|e| fail(0, format!("cannot read `{}`: {e}", b.path))), None => g.syms.known() }
     });
     if let Err(e) = r { report(g, &e); return 1; }
     // With several threads, one does this while the others lex.
