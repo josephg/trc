@@ -54,7 +54,7 @@ fn run(mut j: Job) -> i32 {
 pub static DROPS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// What `compile` returns if bodies needed files that were not read before, or `DROPS`.
 const AGAIN: i32 = -1;
-fn once(j: Job) -> i32 { let r = once1(j); pm::end(); r }
+fn once(j: Job) -> i32 { show(false); let r = once1(j); pm::end(); r }
 fn once1(j: Job) -> i32 { match j.o.target.arch { target::Arch::Arm64 => compile::<cg::Cg<arm64::Arm64>>(j), target::Arch::X64 => compile::<cg::Cg<x64::X64>>(j), target::Arch::Wasm32 => compile::<wasm::Wasm>(j) } }
 /// Where to keep an image that can be made again: at `dir`, or where one may always write, if nobody else has put something there.
 fn places(dir: &str, name: &str) -> impl Iterator<Item = std::path::PathBuf> {
