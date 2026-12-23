@@ -54,7 +54,8 @@ def attrs(T, i, e):
         if T.t[i + 1] == '!': return i
         i = T.mate[i + 1] + 1
     return i
-KINDS = {'mod', 'struct', 'enum', 'fn', 'impl', 'trait', 'const', 'static', 'type', 'use', 'extern', 'macro_rules', 'call'}
+KINDS = {'mod', 'struct', 'enum', 'fn', 'impl', 'trait', 'const', 'static', 'type', 'use', 'extern', 'macro_rules', 'macro', 'call'}
+MACROS = 'macro_rules', 'macro'
 def items(T, i, e):
     """The items in the tokens i..e, which are those of a module, an impl, a trait or an `extern` block."""
     out = []
@@ -129,7 +130,7 @@ def widen(T, l, eds):
         elif x.kw == 'extern':
             for y in items(T, x.body + 1, T.mate[x.body]):
                 if private(y.v, y.w): grow(y.v)
-        elif x.kw != 'macro_rules':
+        elif x.kw not in MACROS:
             if private(x.v, x.w): grow(x.v)
             if x.kw == 'struct':
                 q, d = x.i + 2, 0
@@ -157,7 +158,7 @@ def deeper(T, a, e, eds):
         q += 1
 def move(text, R, new):
     T = Toks(text); L = levels(T)
-    for x in (x for _, _, l, _ in L for x in l if x.kw == 'macro_rules'):   # its paths mean something else at each use
+    for x in (x for _, _, l, _ in L for x in l if x.kw in MACROS):   # its paths mean something else at each use
         if any(T.t[q] in ('super', 'self') and T.t[q + 1] in ('::', ')') for q in range(x.i, x.e)): return text
     a, e, l, path = R.choice(L)
     count, leaf = {}, set()
@@ -168,7 +169,7 @@ def move(text, R, new):
         if x.kw in ('use', 'call') or x.name == 'main' and not path or x.name == '_' or x.kw == 'mod' and not x.body: return False
         if x.kw == 'impl' and any(y.kw == 'call' for y in items(T, x.body + 1, T.mate[x.body])): return False
         if x.kw == 'extern': return x.body and all(count[y.name] == 1 and y.name not in leaf and y.kw != 'call' for y in items(T, x.body + 1, T.mate[x.body]))
-        return x.name is None or x.kw == 'macro_rules' or count[x.name] == 1 and x.name not in leaf
+        return x.name is None or x.kw in MACROS or count[x.name] == 1 and x.name not in leaf
     at = [i for i, x in enumerate(l) if ok(x)]
     if not at: return text
     i = j = R.choice(at)
@@ -178,10 +179,10 @@ def move(text, R, new):
     use = {}
     for x in run:
         for y in items(T, x.body + 1, T.mate[x.body]) if x.kw == 'extern' else [x]:
-            if y.name and y.kw != 'macro_rules': use.setdefault(text[T.at[y.v]:T.end(y.w - 1)] if y.w > y.v else '', []).append(y.name)
+            if y.name and y.kw not in MACROS: use.setdefault(text[T.at[y.v]:T.end(y.w - 1)] if y.w > y.v else '', []).append(y.name)
     s, f = T.at[run[0].a], T.end(run[-1].e - 1)
     body = edit(text[:f], eds)[s:]
-    m, ma = new(), any(x.kw == 'macro_rules' or x.kw == 'mod' and 'macro_use' in T.t[x.a:x.v] for x in run)
+    m, ma = new(), any(x.kw in MACROS or x.kw == 'mod' and 'macro_use' in T.t[x.a:x.v] for x in run)
     names = [f'{v} use {R.choice(["", "self::"])}{m}::{{{", ".join(n)}}};'.strip() if len(n) > 1 or R.random() < .5 else f'{v} use {m}::{n[0]};'.strip() for v, n in use.items()]
     R.shuffle(names); k = R.randrange(len(names) + 1)
     inner = R.choice(['use super::*;\n', '#[allow(unused_imports)] use super::*;\n']) + body if R.random() < .7 or ma else body + '\nuse super::*;'
