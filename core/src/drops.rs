@@ -721,7 +721,8 @@ impl Fx<'_> {
                 let x = b.insts[i as usize];
                 let join = |at: &mut Vec<u64>, reached: &mut Vec<bool>, l: usize, cur: &[u64]| { let mut grew = !reached[l]; reached[l] = true; for (a, c) in at[2 * w * l..2 * w * (l + 1)].iter_mut().zip(cur) { grew |= *c & !*a != 0; *a |= *c; } grew };
                 while b.due.get(nd).is_some_and(|d| d.0 < i) { nd += 1; }
-                if last && live && b.due.get(nd).is_some_and(|d| d.0 == i) {
+                // Often nothing has changed since the last entry.
+                if last && live && b.due.get(nd).is_some_and(|d| d.0 == i && !((x.op != op::DROP || x.b == NONE) && tos.is_empty() && run.last().map_or(NONE, |r| r.0) == d.1 && was == cur)) {
                     // What a drop is about is gone if it panics, or the new value is there instead.
                     then.clone_from(&cur);
                     let cur = &mut then;
