@@ -876,7 +876,7 @@ impl<I> Cg<I> where Cg<I>: Emit {
     fn next_piece(&mut self) { if let Some(d) = self.left.pop() { self.row(d); } }
     /// Where `p + off` is while something is being called, see `Fx::findable`.
     fn held(&self, b: &Ir, p: Ref, off: i32) -> Seat {
-        let l = match rk(p) { ADDR => return Seat { r: NONE, off: vec![!self.home[ri(p)] + off] }, LOC => ri(p), _ => cross(b, ri(p)) };
+        let l = match rk(p) { ADDR => return Seat { r: NONE, off: vec![!self.home[ri(p)] + off] }, LOC => ri(p), TMP => cross(b, ri(p)), _ => fail(0, "internal: a panic does not find what to drop") };
         let h = self.home[l];
         if h < 0 { return Seat { r: NONE, off: vec![!h, off] }; }
         if h == i32::MAX || Self::CALLEE >> h & 1 == 0 { fail(0, "internal: a panic does not find what to drop"); }
