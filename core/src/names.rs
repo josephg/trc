@@ -8,7 +8,7 @@ impl G {
     pub fn name_obj(&self, t: Ty) -> (u32, usize) {
         let b = self.long(t, false).into_bytes();
         let n = b.len();
-        (*self.paths.lock().unwrap().entry(1 << 40 | t as usize).or_insert_with(|| self.obj(Obj { unset: vec![], bytes: b, relocs: vec![], align: 1, cst: false, own: NONE, var: false })), n)
+        (*self.paths.lock().unwrap().entry(1 << 40 | t as u64).or_insert_with(|| if let Some(o) = self.made([crate::pre::PATH, 1 << 8, t, 0]) { o } else { self.new_obj(Obj { unset: vec![], bytes: b, relocs: vec![], align: 1, cst: false, own: NONE, var: false }) }), n)
     }
     /// `bound`: in the signature of a fn pointer, where lifetimes left out show.
     fn long(&self, t: Ty, bound: bool) -> String {
@@ -63,7 +63,7 @@ impl G {
     /// How many of the last arguments `l` of type `a` are what its parameters have by default: those do not show.
     fn by_default(&self, a: u32, l: &[Ty]) -> usize {
         let x = &self.adts[a as usize];
-        if l.is_empty() || !(x.gt..self.skip_angles(x.gt)).any(|q| self.tok(q) == k::EQ) { return 0; }
+        if l.is_empty() || !(x.gt & !GC..self.skip_angles(x.gt & !GC)).any(|q| self.tok(q) == k::EQ) { return 0; }
         let mut fx = crate::fx::Fx::new(self);
         (0..l.len()).take_while(|n| { let k = l.len() - 1 - n; let mut v = l[..k].to_vec(); fx.defaults(x.gt, x.module, None, &mut v); v.get(k) == Some(&l[k]) }).count()
     }

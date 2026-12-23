@@ -6,7 +6,7 @@
 //! is empty and there is nothing to merge.
 //!
 //! This file walks the IR and places values; `Emit` is what a machine adds to it: its registers and how each step is encoded.
-use crate::{glob::*, ir::*, link::Batch, places::*, unwind::Unw, util::VArr};
+use crate::{glob::*, ir::*, link::Batch, places::*, unwind::*, util::VArr};
 use std::sync::atomic::Ordering::Relaxed;
 
 /// Growable raw code buffer in reserved memory. Positions are in bytes.
@@ -17,6 +17,8 @@ impl Code {
     /// Room for the header in front lets the linker build the image around the code (see `macho::link`).
     /// `sure`: bytes of code to expect at least.
     pub fn new(cap: usize, sure: usize) -> Self { Code { p: unsafe { crate::util::reserve_sure(crate::macho::HDR + cap, sure).add(crate::macho::HDR) }, n: 0, cap, hi: 0 } }
+    /// That of an image: nobody adds to it.
+    pub fn old(b: &'static [u8]) -> Self { Code { p: b.as_ptr() as *mut u8, n: b.len(), cap: 0, hi: 0 } }
     pub fn bytes(&self) -> usize { self.cap }
     /// Erases what abandoned attempts left after the end.
     pub fn clear_tail(&self) { if self.hi > self.n { unsafe { std::ptr::write_bytes(self.p.add(self.n), 0, self.hi - self.n) } } }
@@ -30,6 +32,10 @@ pub fn wraps(o: u8) -> u8 { match o { op::ADD => op::WADD, op::SUB => op::WSUB, 
 /// What the driver and the linkers need of a code generator.
 pub trait Gen: Send + Sync + Sized {
     fn new(cap: usize, sure: usize) -> Self;
+    /// Stands for what is compiled in an image.
+    fn old(g: &G, r: &crate::pre::Raw) -> Self;
+    /// What `Raw` has for wasm.
+    fn raw_sigs(&self) -> (&[u8], &[u8]) { (&[], &[]) }
     fn code(&self) -> &Code;
     fn relocs(&self) -> &Vec<Reloc>;
     fn sites(&self) -> &Sites;
@@ -49,7 +55,7 @@ pub trait Gen: Send + Sync + Sized {
     /// The signature of the fn at `at`, where the code needs it.
     fn sig_at(&self, _at: u32) -> u64 { 0 }
     /// Writes the program.
-    fn link(g: &G, cgs: &[Self], batches: &[Batch], fnpos: &VArr<(u32, u32)>, insts: *const Batch, threads: usize) -> (*mut u8, usize);
+    fn link(g: &G, cgs: &[Self], batches: &[Batch], fnpos: &VArr<(u32, u32)>, o: crate::link::Order, threads: usize) -> (*mut u8, usize);
 }
 #[derive(Clone, Copy)]
 pub struct Reloc { pub at: u32, pub target: u32 } // target: kind in the top 2 bits
@@ -82,7 +88,7 @@ pub trait Emit: Sized {
     const HAS_ZR: bool; const ZR: u32; const SP: u32;
     /// Operand scratch registers, never allocated; the address of an aggregate result; results; registers that glue may keep.
     const A: u32; const B: u32; const SRET: u32; const R0: u32; const R1: u32; const KEEP: [u32; 3];
-    fn link(g: &G, cgs: &[Self], batches: &[Batch], fnpos: &VArr<(u32, u32)>, insts: *const Batch, threads: usize) -> (*mut u8, usize);
+    fn link(g: &G, cgs: &[Self], batches: &[Batch], fnpos: &VArr<(u32, u32)>, o: crate::link::Order, threads: usize) -> (*mut u8, usize);
     fn arg(i: usize) -> u32;
     fn temps(&self) -> u64;
     fn movi(&mut self, r: u32, v: i64);
@@ -168,7 +174,7 @@ pub struct Cg<I> {
     pub fix: Vec<(u32, u32)>, // (branch word, label)
     pub cold: Vec<Site>, /// The instruction whose code is being made; the operands of a check, where they are.
     pub cur: u32, pub opnds: (Opnd, Opnd),
-    pub sites: Sites, pub unw: Unw, /** In a leaf: a check has made a frame. */ pub stubs: bool, /** Which of `Ir::at` comes next. */ pub nat: usize,
+    pub sites: Sites, pub unw: Unw, /** What is due from where on, and the steps. */ pub rows: Vec<(u32, u32)>, pub steps: Vec<Act>, /** Per node its step, or `NONE - 1`; what is due now; what else is while a value is dropped in pieces, the last piece first. */ pub nodes: Vec<u32>, pub now: u32, pub left: Vec<u32>, /** In a leaf: a check has made a frame. */ pub stubs: bool, /** Which of `Ir::at` comes next. */ pub nat: usize,
     pub keys: Vec<(u32, u32)>,
     pub rets: Vec<u32>,
     pub frame: u32,
@@ -196,9 +202,10 @@ pub struct Cg<I> {
 }
 impl<I: Send + Sync> Gen for Cg<I> where Cg<I>: Emit {
     fn new(cap: usize, sure: usize) -> Self {
-        Cg { aligns: 0, code: Code::new(cap, sure), relocs: vec![], home: vec![], kinds: vec![], loc: vec![], free: 0, owner: [0; 64], labpos: vec![], fix: vec![], cold: vec![], cur: 0, opnds: (Opnd::No, Opnd::No), sites: Default::default(), unw: Default::default(), stubs: false, nat: 0, keys: vec![], rets: vec![], frame: 0, spill_base: 0, spill_cap: 0, nspill: 0, slots_free: vec![], lazy: 0, saved: 0, overflow: false, leaf: false, start: 0, tracks: false, uses: vec![], live_lazy: vec![], stats: Stats::default(), fl: vec![], icache: vec![(0, 0, 0); 1024], busy: 0, depth: 0, out: 0, csig: None, vregs: None, isa: std::marker::PhantomData }
+        Cg { aligns: 0, code: Code::new(cap, sure), relocs: vec![], home: vec![], kinds: vec![], loc: vec![], free: 0, owner: [0; 64], labpos: vec![], fix: vec![], cold: vec![], cur: 0, opnds: (Opnd::No, Opnd::No), sites: Default::default(), unw: Default::default(), rows: vec![], steps: vec![], nodes: vec![], now: NONE, left: vec![], stubs: false, nat: 0, keys: vec![], rets: vec![], frame: 0, spill_base: 0, spill_cap: 0, nspill: 0, slots_free: vec![], lazy: 0, saved: 0, overflow: false, leaf: false, start: 0, tracks: false, uses: vec![], live_lazy: vec![], stats: Stats::default(), fl: vec![], icache: vec![(0, 0, 0); 1024], busy: 0, depth: 0, out: 0, csig: None, vregs: None, isa: std::marker::PhantomData }
     }
-    fn link(g: &G, cgs: &[Self], batches: &[Batch], fnpos: &VArr<(u32, u32)>, insts: *const Batch, threads: usize) -> (*mut u8, usize) { <Self as Emit>::link(g, cgs, batches, fnpos, insts, threads) }
+    fn link(g: &G, cgs: &[Self], batches: &[Batch], fnpos: &VArr<(u32, u32)>, o: crate::link::Order, threads: usize) -> (*mut u8, usize) { <Self as Emit>::link(g, cgs, batches, fnpos, o, threads) }
+    fn old(g: &G, r: &crate::pre::Raw) -> Self { let mut x = Self::new(0, 0); (x.code, x.relocs, x.sites, x.unw) = (Code::old(r.code), crate::pre::lent(crate::pre::list(r.relocs)), Sites::lent(g, r), Unw::lent(r)); x }
     fn code(&self) -> &Code { &self.code }
     fn relocs(&self) -> &Vec<Reloc> { &self.relocs }
     fn sites(&self) -> &Sites { &self.sites }
@@ -221,29 +228,41 @@ impl<I: Send + Sync> Gen for Cg<I> where Cg<I>: Emit {
         if !self.sites.raw.is_empty() || b.track { self.track(g, b); } else { self.sites.none(self.start); }
         let w = self.word();
         self.unw.note(n0 as u32, w);
-        if b.stop && w != NONE { self.unw.kind(crate::unwind::kind::ABORT); g.ask_unwind(); }
+        if g.unwind && w != NONE && (b.stop != 0 || !self.rows.is_empty()) { self.wrote(g, b.stop, self.start); }
         self.stats.insts += b.insts.len(); self.stats.bytes += self.code.n - n0;
         (n0 as u32, self.code.n as u32)
     }
     /// The code that drops a value of type `t`: its own `drop`, then its fields.
     fn glue(&mut self, g: &G, t: Ty) {
         let [me, x, _] = Self::KEEP;
-        self.unw.note(self.code.n as u32, Self::glue_word(2)); self.glue_enter(2);
+        let start = self.code.n as u32;
+        self.unw.note(start, Self::glue_word(2)); self.glue_enter(2);
         self.mov(me, Self::arg(0));
+        self.rows.clear(); self.steps.clear();
+        let (rows, own) = (g.unwind, Seat { r: me, off: vec![0] });
         if let Tk::Array(e, n) = g.tys[t as usize] {
             let (target, o) = g.drop_target(e, self.depth + 1);
             self.movi(x, g.count(n) as i64);
+            if rows { let s = self.step(Do::Rest(Seat { r: x, off: vec![0] }, g.layout(e).size, target), own.at(o as i32), None, vec![], NONE); self.row(s); }
             let top = self.code.n as u32;
             self.addi(Self::arg(0), me, o as i64);
             self.bl(g, target);
             self.addi(me, me, g.layout(e).size as i64);
             self.count_down(x, top);
             self.glue_leave(2); self.ret();
+            if rows { self.wrote(g, kind::ROWS, start); }
             return;
         }
-        if let Some(a) = g.adt(t).filter(|a| a.drop != 0) { let f = g.own_drop(a, t, self.depth + 1); self.bl(g, f); }
         let (l, al) = (g.drop_fields(t), g.packed_to(t));
+        // The steps for these fields, the first of them on top.
+        let due = |s: &mut Self, f: &[(u32, u32, Ty)], only: &Only, up: u32| f.iter().rev().fold(up, |up, x| { let (target, o) = g.drop_at(x.2, al, s.depth + 1); s.step(Do::Drop(target), own.at(g.field_off(t, x.1) as i32 + o as i32), None, only.clone(), up) });
+        if let Some(a) = g.adt(t).filter(|a| a.drop != 0) {
+            if rows { let mut up = NONE; for f in l.chunk_by(|x, y| x.0 == y.0) { if let Some(only) = Self::variant(g, t, f[0].0, &own, &vec![]) { up = due(self, f, &only, up); } } self.row(up); }
+            let f = g.own_drop(a, t, self.depth + 1); self.bl(g, f);
+            self.row(NONE);
+        }
         let fields = |s: &mut Self, f: &[(u32, u32, Ty)]| for (i, x) in f.iter().enumerate() {
+            if rows { let up = due(s, &f[i + 1..], &vec![], NONE); s.row(up); }
             let (target, o) = g.drop_at(x.2, al, s.depth + 1);
             s.addi(Self::arg(0), me, g.field_off(t, x.1) as i64 + o as i64);
             if i + 1 < f.len() { s.bl(g, target); } else { s.glue_leave(2); s.tail(target); }
@@ -259,6 +278,7 @@ impl<I: Send + Sync> Gen for Cg<I> where Cg<I>: Emit {
             }
             self.glue_leave(2); self.ret();
         } else { fields(self, &l); }
+        if rows { self.wrote(g, kind::ROWS, start); }
     }
     fn same(&mut self, g: &G, t: Ty) { if g.layout(t).kind != 0 { self.mov(Self::R0, Self::arg(0)); } else { self.mem(true, KPTR, Self::arg(0), Self::SRET, 0); } self.ret(); }
     fn routine(&mut self, g: &G, n: u32) { self.unw.note(self.code.n as u32, crate::routines::FRAME[g.target.arch as usize][n as usize]); self.sites.routine(n, self.code.n as u32, crate::routines::UP[g.target.arch as usize][n as usize]); append(g, n, &mut self.code, &mut self.relocs, self.depth); }
@@ -286,7 +306,9 @@ impl<I: Send + Sync> Gen for Cg<I> where Cg<I>: Emit {
             self.ret();
             return;
         }
-        self.unw.note(self.code.n as u32, Self::glue_word(3)); self.glue_enter(3);
+        let start = self.code.n as u32;
+        self.unw.note(start, Self::glue_word(3)); self.glue_enter(3);
+        self.rows.clear(); self.steps.clear();
         // What travels in registers is made in the frame.
         let regs = a != t && !g.by_addr(a);
         if regs { self.addi(Self::SP, Self::SP, -16); self.mov(me, from); self.addi(to, Self::SP, 0); } else { self.mov(me, from); self.mov(to, Self::SRET); }
@@ -305,6 +327,7 @@ impl<I: Send + Sync> Gen for Cg<I> where Cg<I>: Emit {
         };
         if let Tk::Array(e, n) = g.tys[t as usize] {
             self.movi(x, g.count(n) as i64);
+            if g.unwind && g.needs_drop(e) { let (f, o) = g.drop_target(e, self.depth + 1); let s = self.step(Do::Made(Seat { r: x, off: vec![0] }, g.layout(e).size, g.count(n) as u32, f), Seat { r: to, off: vec![o as i32] }, None, vec![], NONE); self.row(s); }
             let top = self.code.n as u32;
             one(self, e, 0);
             for r in [me, to] { self.addi(r, r, g.layout(e).size as i64); }
@@ -319,12 +342,18 @@ impl<I: Send + Sync> Gen for Cg<I> where Cg<I>: Emit {
                     if let Is::In(o, k, ..) | Is::Out(o, k, ..) = is { self.mem(false, k, Self::A, me, o as i32); }
                     skip = self.unless(Self::A, is);
                 }
-                for x in f { one(self, x.2, g.field_off(t, x.1) as i64); }
+                let mut up = NONE;
+                for x in f {
+                    if g.unwind { self.row(up); }
+                    one(self, x.2, g.field_off(t, x.1) as i64);
+                    if g.unwind && g.needs_drop(x.2) { let (f, o) = g.drop_at(x.2, al, self.depth + 1); up = self.step(Do::Drop(f), Seat { r: to, off: vec![g.field_off(t, x.1) as i32 + o as i32] }, None, vec![], up); }
+                }
                 if let Some(at) = skip { let n = self.code.n as u32; self.patch(at, n); }
             }
         }
         if regs { let k = g.layout(a).kind; if k != 0 { self.mem(false, k, Self::R0, Self::SP, 0); } else if mods(a) != 0 { self.mem(false, KPTR, Self::R0, Self::SP, 0); self.mem(false, KPTR, Self::R1, Self::SP, 8); } self.addi(Self::SP, Self::SP, 16); }
         self.glue_leave(3); self.ret();
+        if g.unwind { self.wrote(g, kind::ROWS, start); }
     }
 }
 impl<I> Cg<I> where Cg<I>: Emit {
@@ -424,7 +453,8 @@ impl<I> Cg<I> where Cg<I>: Emit {
     /// Is something in the frame aligned to more than the stack is?
     pub fn over(&self) -> bool { self.aligns > 31 }
     pub fn homes(&mut self, g: &G, b: &Ir) -> u32 {
-        let leaf = b.ncalls == 0; self.leaf = leaf; self.aligns = 0;
+        // What a panic drops has to outlive the call of its check.
+        let leaf = b.ncalls == 0 && !b.nodes.iter().any(|n| n.x != N_TO && g.needs_drop(res(g, b.ltres, n.ty))); self.leaf = leaf; self.aligns = 0;
         let n = b.locals.len();
         let quiet = leaf && b.ndrops != 0; // its only calls were drops, which turned out to do nothing
         self.home.clear(); self.home.resize(n, i32::MAX);
@@ -492,7 +522,7 @@ impl<I> Cg<I> where Cg<I>: Emit {
         self.free = self.temps() | Self::FTEMPS | if b.ncalls != 0 { Self::ARGS } else { 0 };
         self.owner = [u32::MAX; 64];
         self.lazy = 0;
-        self.fix.clear(); self.cold.clear(); self.rets.clear(); self.sites.raw.clear(); self.nat = 0;
+        self.fix.clear(); self.cold.clear(); self.rets.clear(); self.sites.raw.clear(); self.rows.clear(); self.steps.clear(); self.now = NONE; self.nodes.clear(); self.nodes.resize(b.nodes.len(), NONE - 1); self.nat = 0;
         (self.start, self.tracks) = (self.code.n as u32, b.track);
         self.labpos.clear(); self.labpos.resize(b.labels.len(), u32::MAX);
         if self.loc.len() < b.insts.len() { self.loc.resize(b.insts.len() * 2, DEADL); }
@@ -504,8 +534,12 @@ impl<I> Cg<I> where Cg<I>: Emit {
         let n_ = n;
         let mut i = 0;
         let mut returns = false;
+        // Where something else is due next; the program may not want to know.
+        let at = |k: usize| if g.unwind { b.due.get(k).map_or(usize::MAX, |d| d.0 as usize) } else { usize::MAX };
+        let (mut nd, mut next) = (0, at(0));
         while i < n {
             let ins = &b.insts[i];
+            if next <= i { while next <= i { nd += 1; next = at(nd); } self.now = self.node(g, b, b.due[nd - 1].1); self.row(self.now); }
             self.cur = i as u32;
             match ins.op {
                 op::LABEL => { self.lazy = 0; let l = Self::label(b, ins.a); self.labpos[l as usize] = self.code.n as u32; }
@@ -576,7 +610,7 @@ impl<I> Cg<I> where Cg<I>: Emit {
                 op::COPY => { let x = [b.extra[ins.a as usize], b.extra[ins.a as usize + 1], b.extra[ins.a as usize + 2], b.extra[ins.a as usize + 3]]; let l = g.layout(res(g, b.ltres, ins.ty)); let (s, so) = self.base(b, x[2], Self::B); let (d, d0) = self.base(b, x[0], Self::A); self.copy(d, d0 + x[1] as i32, s, so + x[3] as i32, l.size); }
                 op::FILL => { // the same where it is a constant, `[const { MaybeUninit::uninit() }; N]`
                     let v = b.extra[ins.a as usize + 2];
-                    if rk(v) == TMP && b.insts[ri(v)].op == op::ACADDR && { let k = b.insts[ri(v)]; let o = crate::ceval::obj(g, crate::ceval::inst(g, k.a, res(g, b.ltres, k.b))); let o = unsafe { &*g.objs[o as usize] }; o.unset.first().is_some_and(|r| *r == (0, o.bytes.len() as u32)) } { self.drop1(b, b.extra[ins.a as usize]); self.drop1(b, v); }
+                    if rk(v) == TMP && b.insts[ri(v)].op == op::ACADDR && { let k = b.insts[ri(v)]; let o = crate::ceval::obj(g, crate::ceval::inst(g, k.a, res(g, b.ltres, k.b))); let o = g.ob(o as usize); o.unset.first().is_some_and(|r| *r == (0, o.bytes.len() as u32)) } { self.drop1(b, b.extra[ins.a as usize]); self.drop1(b, v); }
                     else { self.fill(g, b, i); }
                 }
                 op::NOP | op::INITP | op::MOVEP | op::VARP => {}
@@ -597,7 +631,7 @@ impl<I> Cg<I> where Cg<I>: Emit {
         for j in 0..self.rets.len() { let at = self.rets[j] as usize; self.patch(at, end); }
         if returns { self.leave(); }
         // Cold traps: one call per site, so the return address identifies it.
-        for j in 0..self.cold.len() { let s = self.cold[j]; let t = self.trap(); self.patch(s.at as usize, t); self.site(s); }
+        for j in 0..self.cold.len() { let s = self.cold[j]; if g.unwind && !b.due.is_empty() { let k = b.due.partition_point(|d| d.0 <= s.i & !BY0); let d = self.node(g, b, if k == 0 { NONE } else { b.due[k - 1].1 }); self.row(d); } let t = self.trap(); self.patch(s.at as usize, t); self.site(s); }
         let mut miss = u32::MAX;
         for j in 0..self.fix.len() {
             let (at, l) = self.fix[j];
@@ -798,6 +832,88 @@ impl<I> Cg<I> where Cg<I>: Emit {
         self.icache[c] = (f, t, r + 1);
         r
     }
+    // ---- what a panic drops
+    /// From here on node or step `d` is due.
+    pub fn row(&mut self, d: u32) { if self.rows.last().map_or(NONE, |r| r.1) != d { self.rows.push((self.code.n as u32, d)); } }
+    /// A new step on top of `up`; its number.
+    fn step(&mut self, what: Do, at: Seat, flag: Option<i32>, only: Only, up: u32) -> u32 { self.steps.push(Act { what, at, flag, only, up }); self.steps.len() as u32 - 1 }
+    fn wrote(&mut self, g: &G, k: u8, at: u32) { if self.unw.due(k, at, &self.rows, &self.steps) { g.ask_unwind(); } }
+    /// The step for a node.
+    fn node(&mut self, g: &G, b: &Ir, i: u32) -> u32 {
+        // From the lowest one up that has no step yet.
+        let (mut l, mut i, mut up) = (vec![], i, NONE);
+        while i != NONE { if self.nodes[i as usize] != NONE - 1 { up = self.nodes[i as usize]; break; } l.push(i); i = b.nodes[i as usize].up; }
+        for i in l.into_iter().rev() {
+            let n = b.nodes[i as usize];
+            let t = res(g, b.ltres, n.ty);
+            if g.needs_drop(t) && n.x != N_TO && !(n.x == DF_ONCE as u32 && g.consumed(t)) {
+                let at = self.held(b, n.p, n.off as i32);
+                if n.x == N_FROM { let to = b.nodes[n.up as usize]; let to = self.held(b, to.p, to.off as i32); up = self.step(Do::Store(to, g.layout(t).size), at, None, vec![], up); }
+                else if n.x == N_REST { let n = b.nodes[n.up as usize].p; let n = self.held(b, n, 0); let (f, o) = g.drop_target(t, self.depth + 1); up = self.step(Do::Rest(n, g.layout(t).size, f), at.at(o as i32), None, vec![], up); }
+                else if n.x == DF_OPEN as u32 {
+                    let x = n.b as usize;
+                    let st: Vec<(u32, u32)> = b.extra[x + 1..x + 1 + 2 * b.extra[x] as usize].chunks(2).map(|c| (c[0], c[1])).collect();
+                    let mut l = vec![]; self.pieces(g, b, &st, 0, t, at, u8::MAX, &vec![], &mut l);
+                    for (what, at, flag, only) in l.into_iter().rev() { up = self.step(what, at, flag, only, up); }
+                } else { let (f, o) = g.drop_target(t, self.depth + 1); let flag = (n.x == DF_FLAG as u32).then(|| !self.home[n.b as usize]); up = self.step(Do::Drop(f), at.at(o as i32), flag, vec![], up); }
+            }
+            self.nodes[i as usize] = up;
+        }
+        up
+    }
+    /// Before `open`: if one of the pieces panics, those behind it are due, then the rest.
+    #[allow(clippy::too_many_arguments)]
+    fn apart(&mut self, g: &G, b: &Ir, st: &[(u32, u32)], t: Ty, slot: Option<i32>, off: i32, al: u8) {
+        self.left.clear();
+        if !g.unwind { return; }
+        let at = Seat { r: NONE, off: slot.into_iter().chain([off]).collect() };
+        let mut l = vec![]; self.pieces(g, b, st, 0, t, at, al, &vec![], &mut l);
+        let mut up = self.now;
+        for (what, at, flag, only) in l.into_iter().rev() { self.left.push(up); up = self.step(what, at, flag, only, up); }
+    }
+    /// The next piece is about to be dropped.
+    fn next_piece(&mut self) { if let Some(d) = self.left.pop() { self.row(d); } }
+    /// Where `p + off` is while something is being called, see `Fx::findable`.
+    fn held(&self, b: &Ir, p: Ref, off: i32) -> Seat {
+        let l = match rk(p) { ADDR => return Seat { r: NONE, off: vec![!self.home[ri(p)] + off] }, LOC => ri(p), _ => cross(b, ri(p)) };
+        let h = self.home[l];
+        if h < 0 { return Seat { r: NONE, off: vec![!h, off] }; }
+        if h == i32::MAX || Self::CALLEE >> h & 1 == 0 { fail(0, "internal: a panic does not find what to drop"); }
+        Seat { r: h as u32, off: vec![off] }
+    }
+    /// What `open` drops, in this order.
+    #[allow(clippy::too_many_arguments, clippy::type_complexity)]
+    fn pieces(&self, g: &G, b: &Ir, st: &[(u32, u32)], q: usize, t: Ty, at: Seat, al: u8, only: &Only, out: &mut Vec<(Do, Seat, Option<i32>, Only)>) {
+        let (path, own) = st[q];
+        if !g.needs_drop(t) { return; }
+        let flag = (own != ST_LIVE && own != ST_DEAD).then(|| !self.home[own as usize]);
+        if !st[q + 1..].iter().any(|x| b.paths[x.0 as usize].par == path) {
+            if own != ST_DEAD { let (f, o) = g.drop_at(t, al, self.depth + 1); out.push((Do::Drop(f), at.at(o as i32), flag, only.clone())); }
+            return;
+        }
+        if g.is_box(t) {
+            if own == ST_DEAD { return; }
+            self.pieces(g, b, st, q + 1, g.boxed(t), at.at(g.box_ptr(t)).to(0), u8::MAX, only, out);
+            out.push((Do::Drop(g.own_drop(g.adt(t).unwrap(), t, self.depth + 1)), at, flag, only.clone()));
+            return;
+        }
+        let al = al.min(g.packed_to(t));
+        let kid = |i: u32| (q + 1..st.len()).find(|&k| { let p = b.paths[st[k].0 as usize]; p.par == path && p.fld == i });
+        for f in g.open_fields(t, |i| kid(i).is_some()).chunk_by(|x, y| x.0 == y.0) {
+            if own == ST_DEAD && f.iter().all(|x| kid(x.1).is_none()) { continue; }
+            let Some(only) = Self::variant(g, t, f[0].0, &at, only) else { continue };
+            for &(_, i, ty) in f {
+                let at = at.at(g.field_off(t, i) as i32);
+                match kid(i) { Some(k) => self.pieces(g, b, st, k, ty, at, al, &only, out), None => self.pieces(g, b, &[(NONE, own)], 0, ty, at, al, &only, out) }
+            }
+        }
+    }
+    /// `only`, and that the value at `at` is of variant `v`; `None` if it never is.
+    fn variant(g: &G, t: Ty, v: u32, at: &Seat, only: &Only) -> Option<Only> {
+        let mut l = only.clone();
+        if v != NONE { match g.is_variant(t, v) { Is::Never => return None, Is::Always => {} Is::In(o, k, v, n) => l.push((at.at(o as i32), k, v, n, false)), Is::Out(o, k, v, n) => l.push((at.at(o as i32), k, v, n, true)) } }
+        Some(l)
+    }
     // ---- drop
     /// Drop flags that something may ask for before anything has set them.
     #[inline(never)]
@@ -822,12 +938,13 @@ impl<I> Cg<I> where Cg<I>: Emit {
         if ins.x & DF_OPEN != 0 {
             let x = ins.b as usize;
             let st: Vec<(u32, u32)> = b.extra[x + 1..x + 1 + 2 * b.extra[x] as usize].chunks(2).map(|c| (c[0], c[1])).collect();
-            if rk(ins.a) == ADDR { return self.open(g, b, &st, 0, t, (None, !self.home[ri(ins.a)]), al); }
+            if rk(ins.a) == ADDR { self.apart(g, b, &st, t, None, !self.home[ri(ins.a)], al); return self.open(g, b, &st, 0, t, (None, !self.home[ri(ins.a)]), al); }
             // The address has to outlast several calls.
             let (n, off) = self.base(b, ins.a, Self::A);
             self.addi(Self::A, n, off as i64);
             let s = self.slot();
             self.mem(true, KPTR, Self::A, Self::SP, s);
+            self.apart(g, b, &st, t, Some(s), 0, al);
             self.open(g, b, &st, 0, t, (Some(s), 0), al);
             self.slots_free.push((s as u32 - self.spill_base) / 8);
             return;
@@ -854,6 +971,7 @@ impl<I> Cg<I> where Cg<I>: Emit {
             let (target, o) = g.drop_at(t, al, self.depth + 1);
             let n = self.at(at, Self::arg(0));
             self.addi(Self::arg(0), n, at.1 as i64 + o as i64);
+            self.next_piece();
             self.bl(g, target);
             if let Some(at) = skip { let n = self.code.n as u32; self.patch(at, n); }
             return;
@@ -871,6 +989,7 @@ impl<I> Cg<I> where Cg<I>: Emit {
             let target = g.own_drop(g.adt(t).unwrap(), t, self.depth + 1);
             let n = self.at(at, Self::arg(0));
             self.addi(Self::arg(0), n, at.1 as i64);
+            self.next_piece();
             self.bl(g, target);
             if let Some(at) = skip { let n = self.code.n as u32; self.patch(at, n); }
             return;

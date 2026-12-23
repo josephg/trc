@@ -19,6 +19,8 @@ pub const TARGETS: [Target; 5] = [
     Target { name: "x86_64-unknown-freebsd", arch: Arch::X64, id: 5, lg: 3, arch_name: "x86_64", os: "freebsd", family: "unix", vendor: "unknown", env: "", features: "fxsr sse sse2" },
 ];
 impl Target {
+    /// Can a panic be caught there?
+    pub fn unwinds(&self) -> bool { self.arch == Arch::Arm64 }
     /// What is set for `cfg`, as rustc prints it.
     pub fn cfgs(&self, asserts: bool, unwind: bool) -> Vec<String> {
         let mut l = vec!["debug_assertions".to_string(), format!("panic=\"{}\"", if unwind { "unwind" } else { "abort" }), "target_endian=\"little\"".into(), "target_abi=\"\"".into(), "overflow_checks".into()];

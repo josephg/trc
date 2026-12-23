@@ -9,17 +9,80 @@ use crate::{cg::Gen, glob::*, link::Batch};
 pub struct Fr { pub at: u32, pub word: u32, pub rows: u32, pub rel: u32 }
 /// The first byte of the rows of a fn.
 pub mod kind {
-    /// Drops what the rows say | catches: a varint has the distance of its landing pad from its beginning | the program ends.
-    pub const TRY: u8 = 1; pub const ABORT: u8 = 2;
+    /// Drops what the rows say | catches: a varint has the distance of its landing pad from its beginning | rows, then the program ends | the same, for a drop on the way.
+    pub const ROWS: u8 = 0; pub const TRY: u8 = 1; pub const ABORT: u8 = 2; pub const DROP: u8 = 3;
 }
+
+/// Where a value is: from a register, or from the stack pointer if that is `NONE`, the first offset on; then through a pointer there for each further one.
+#[derive(Clone, PartialEq)]
+pub struct Seat { pub r: u32, pub off: Vec<i32> }
+impl Seat { pub fn at(&self, o: i32) -> Seat { let mut p = self.clone(); *p.off.last_mut().unwrap() += o; p } pub fn to(&self, o: i32) -> Seat { let mut p = self.clone(); p.off.push(o); p } }
+#[derive(Clone, PartialEq)]
+pub enum Do {
+    /// Calls this for the value.
+    Drop(u32),
+    /// The same for elements this many bytes apart, of which that place in a register says how many there are with the first one, where it came out | how many are not yet made from there on, of so many.
+    Rest(Seat, u32, u32), Made(Seat, u32, u32, u32),
+    /// Copies so many bytes there.
+    Store(Seat, u32),
+}
+pub type Only = Vec<(Seat, u8, i64, u32, bool)>;
+/// What one step of a panic does in a frame: `what`, if the flag (an offset from the stack pointer) is set and what is at each place, of a kind, is one of so many values from one on, or none of them.
+#[derive(Clone, PartialEq)]
+pub struct Act { pub what: Do, pub at: Seat, pub flag: Option<i32>, pub only: Only, pub up: u32 }
+fn var(o: &mut Vec<u8>, mut v: u64) { while v >= 128 { o.push(v as u8 | 128); v >>= 7; } o.push(v as u8); }
+fn sig(o: &mut Vec<u8>, v: i64) { var(o, (v << 1 ^ v >> 63) as u64); }
+fn spot(o: &mut Vec<u8>, p: &Seat) { o.push(p.r.wrapping_add(1) as u8); o.push(p.off.len() as u8); for x in &p.off { sig(o, *x as i64); } }
 /// `rel`: at this byte of `rows` belongs the distance to what `Reloc::target` means.
 #[derive(Default)]
 pub struct Unw { pub frs: Vec<Fr>, pub rows: Vec<u8>, pub rel: Vec<(u32, u32)> }
 impl Unw {
+    /// From an image.
+    pub fn lent(r: &crate::pre::Raw) -> Unw { use crate::pre::{lent, list}; Unw { frs: lent(list(r.unw[0])), rows: lent(r.unw[1]), rel: lent(list(r.unw[2])) } }
     #[inline]
     pub fn note(&mut self, at: u32, word: u32) { if word != NONE { self.frs.push(Fr { at, word, rows: NONE, rel: self.rel.len() as u32 }); } }
-    /// The rows of what `note` has got last are only what kind of frame it is.
-    pub fn kind(&mut self, k: u8) { if let Some(f) = self.frs.last_mut() { f.rows = self.rows.len() as u32; self.rows.push(k); } }
+    /// What is due in the code that `note` has got last, which begins at `at`: from each offset on that step, or `NONE`. Gives if there is anything.
+    pub fn due(&mut self, k: u8, at: u32, rows: &[(u32, u32)], steps: &[Act]) -> bool {
+        let Some(f) = self.frs.last_mut() else { return false };
+        if k == kind::ROWS && rows.iter().all(|r| r.1 == NONE) { return false; }
+        f.rows = self.rows.len() as u32;
+        self.rows.push(k);
+        // Only steps that somebody needs, each behind the one it goes on with.
+        let (mut b, mut pos, mut rel): (Vec<u8>, _, Vec<(usize, u32)>) = (vec![], vec![NONE; steps.len()], vec![]);
+        for r in rows {
+            let mut l = vec![]; let mut i = r.1;
+            while i != NONE && pos[i as usize] == NONE { l.push(i); i = steps[i as usize].up; }
+            for i in l.into_iter().rev() {
+                let s = &steps[i as usize];
+                pos[i as usize] = b.len() as u32;
+                let up = if s.up == NONE { 0 } else { pos[s.up as usize] as u64 + 1 };
+                b.push(match s.what { Do::Drop(_) => 0, Do::Rest(..) => 1, Do::Made(..) => 2, Do::Store(..) => 3 } | (s.flag.is_some() as u8) << 2 | (s.only.len() as u8) << 3);
+                // First whether it is to be done: else what is there may be no pointer.
+                var(&mut b, up);
+                if let Some(f) = s.flag { var(&mut b, f as u64); }
+                for (p, k, v, n, not) in &s.only { spot(&mut b, p); b.push(*k & 3 | (*not as u8) << 7); sig(&mut b, *v); var(&mut b, *n as u64); }
+                spot(&mut b, &s.at);
+                match &s.what { Do::Drop(_) => {} Do::Rest(r, z, _) => { spot(&mut b, r); var(&mut b, *z as u64); } Do::Made(r, z, n, _) => { spot(&mut b, r); var(&mut b, *z as u64); var(&mut b, *n as u64); } Do::Store(to, z) => { spot(&mut b, to); var(&mut b, *z as u64); } }
+                if let Do::Drop(t) | Do::Rest(_, _, t) | Do::Made(_, _, _, t) = s.what { rel.push((b.len(), t)); b.extend([0; 4]); }
+            }
+        }
+        let mut l: Vec<(u32, u32)> = vec![];
+        for r in rows { let n = if r.1 == NONE { NONE } else { pos[r.1 as usize] }; if l.last().map_or(NONE, |x| x.1) != n { l.push((r.0 - at, n)); } }
+        var(&mut self.rows, l.len() as u64);
+        let mut old = 0;
+        for (a, n) in l { var(&mut self.rows, (a - old) as u64); old = a; var(&mut self.rows, n.wrapping_add(1) as u64); }
+        let o = self.rows.len();
+        self.rel.extend(rel.into_iter().map(|(p, t)| ((o + p) as u32, t)));
+        self.rows.extend(b);
+        true
+    }
+    /// What the rows of a batch refer to.
+    pub fn refs(&self, b: &Batch) -> impl Iterator<Item = u32> + '_ { self.refs_in(b.start, b.end) }
+    /// The same for the code from `from` to `to`.
+    pub fn refs_in(&self, from: u32, to: u32) -> impl Iterator<Item = u32> + '_ {
+        let f = |at: u32| self.frs.get(self.frs.partition_point(|f| f.at < at)).map_or(self.rel.len(), |f| f.rel as usize);
+        self.rel[f(from)..f(to).max(f(from))].iter().map(|r| r.1)
+    }
     pub fn word_of(&self, at: u32) -> u32 { self.frs.binary_search_by_key(&at, |f| f.at).map_or(NONE, |i| self.frs[i].word) }
     /// Those of a batch.
     pub fn of(&self, b: &Batch) -> &[Fr] { &self.frs[self.frs.partition_point(|f| f.at < b.start)..self.frs.partition_point(|f| f.at < b.end)] }
@@ -38,13 +101,12 @@ impl Compact {
         for (b, base) in batches.iter().zip(bases) {
             let u = cgs[b.worker as usize].unw();
             let (l, base) = (u.of(b), *base as u32);
-            for (i, f) in l.iter().enumerate() {
+            for f in l {
                 let next = |x: Option<&Fr>, n: usize| x.map_or(n, |x| x.rel as usize);
                 let at = f.at - b.start + base;
                 if f.rows == NONE { c.push(at, f.word, 0); continue; }
                 let k = (f as *const Fr as usize - u.frs.as_ptr() as usize) / std::mem::size_of::<Fr>();
-                let _ = i;
-                let to = u.frs[k + 1..].iter().find(|x| x.rows != NONE).map_or(u.rows.len(), |x| x.rows as usize);
+                                let to = u.frs[k + 1..].iter().find(|x| x.rows != NONE).map_or(u.rows.len(), |x| x.rows as usize);
                 let o = c.rows.len();
                 c.push(at, f.word | LSDA | PERS, 1 + o as u32);
                 c.rows.extend(&u.rows[f.rows as usize..to]);

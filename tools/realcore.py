@@ -116,6 +116,7 @@ RULES = [
     ('f16, f128: their modules', r'(?<=\n)    f(?:16|128) => (?=\{ (?:\w+::)*\w+\(x)', lambda m, f: (m.start(), f.pair[m.end()] + 1, '')),
     ('code for processors, which needs `core::arch`: that is another repository', r'\btarget_arch(?=\s*=\s*~|\s*=>)', lambda m, f: 'target_none' if f.path.endswith(('/hint.rs', '/slice/ascii.rs', '/str/pattern.rs')) else None),
     ('what drops a box and what is in it', r'\bunsafe impl<#\[may_dangle\] T: \?Sized, A: Allocator> Drop for Box<T, A>', lambda m, f: '#[lang = "box_drop"] trait BoxDrop { fn whole(&mut self); } impl<T: ?Sized, A: Allocator> BoxDrop for Box<T, A> { fn whole(&mut self) { unsafe { ptr::drop_in_place(self.0.as_ptr()); Drop::drop(self); ptr::drop_in_place(&mut self.1); } } } ' + m[0]),
+    ('names in backtraces: they need gimli and object, and these memchr with `core::arch`', r'\bany\(not\(backtrace_in_libstd\), feature = ~+\)', lambda m, f: 'not(backtrace_in_libstd)' if f.path.endswith('symbolize/mod.rs') else None),
     ('extern types', r'(?:\bunsafe\s+)?\bextern\s+(?:~+\s*)?\{\s*((?:#\[' + A + r'\]\s*)*(?:pub(?:\([^)]*\))?\s+)?)type\s+(\w+)\s*;\s*\}', lambda m, f: f'{m[1]}struct {m[2]};'),
 ]
 if without: RULES = [r for r in RULES if not re.search(without, r[0])]
@@ -132,7 +133,7 @@ def rules(f):
         if n: f.text = ''.join(out) + f.text[at:]; f.look(); used[name][0] += n; used[name][1].add(f.path)
 
 os.makedirs(out); shutil.copytree(f'{rust}/library', src, ignore=shutil.ignore_patterns('target', 'tests', 'benches', 'testsuite'), symlinks=True)
-for d, _, l in os.walk(f'{src}/{crate}/src'):
+for d, _, l in [x for c in [crate] + ['backtrace'] * (crate == 'std') for x in os.walk(f'{src}/{c}/src')]:
     for n in l:
         if n.endswith('.rs'): f = file(f'{d}/{n}'); rules(f); f.save()
 if crate == 'core': f = file(f'{src}/core/src/prelude/mod.rs'); f.text += '\npub use self::rust_2024::*;\n'; f.look(); f.save(); f = file(f'{src}/core/src/lib.rs'); f.text += '\npub struct DynAny;\n'; f.look(); f.save()
