@@ -59,6 +59,7 @@ ops! {
   INITP MOVEP VARP
   DROP      // drops the value of type ty at address a. Before `elab`: b = path or NONE; after: see DF_*
   DSET      // drop flag (a local) a = x, or b flags at extra[a..]
+  YIELD     // for `Fx::states` only: an async body stops here, and goes on at label a
 }
 /// `DROP`: unless ty is a closure that is only `FnOnce`, whose call has done it | b is the flag that decides | extra[b..] says
 /// what is left: count, then per path, parents first, (path, `ST_*` or flag local).
@@ -81,7 +82,7 @@ pub const MEM: u8 = 1; // must live in memory (aggregate or address taken)
 pub const HELD: u8 = 4; // was read, then used after a store or call
 pub const PAIR: u8 = 2; // the following local must be adjacent in memory
 pub const NAMED: u8 = 16; // in a constant: has a name, so it is gone when the constant has its value
-pub const DFLAG: u8 = 8; // drop flag of a value of type `ty`: nothing at all if that needs no drop. `depth`: 1 or 2 if it starts as 0 or 1
+pub const DFLAG: u8 = 8; // drop flag of a value of type `ty`: nothing at all if that needs no drop. `depth`: 1 or 2 if it starts as 0 or 1. Without a type it is there in any case
 pub const OWNED: u8 = 32; // the address of an argument, which is the callee's
 #[derive(Clone, Copy)]
 pub struct Local { pub ty: u32, pub start: u32, pub end: u32, pub weight: u32, pub call_s: u32, pub call_e: u32, pub last_mod: u32, pub loopid: u32, pub depth: u8, pub flags: u8 }
@@ -118,6 +119,8 @@ pub struct Body {
     pub hops: Vec<(u32, u32)>,
     /// See `Ir::open`.
     pub open: std::cell::RefCell<Vec<u32>>,
+    /// Array literals that may be constant, see `arrays.rs`.
+    pub arrs: Vec<crate::arrays::Arr>,
     /// Values whose moves are tracked, the path + 1 of each local that is one, and how many of `ncalls` are `DROP`s.
     pub paths: Vec<Path>, pub lroot: Vec<u32>, /// Temporaries with a const that is not known yet, and its ACADDR.
     pub shared: Vec<(u32, Ref)>, pub ndrops: u32,
@@ -148,7 +151,7 @@ fn words<T>(v: &[T]) -> usize { std::mem::size_of_val(v).div_ceil(8) }
 pub struct Own { ltres: Vec<u32>, params: Vec<u32> }
 impl Body {
     /// Drops what comes from `n` on. Locals made there stay in the list, and start behind those that are made from now on.
-    pub fn cut(&mut self, n: u32) { self.insts.truncate(n as usize); if self.locals.last().is_some_and(|l| l.start > n) { self.unsorted = true; } }
+    pub fn cut(&mut self, n: u32) { self.insts.truncate(n as usize); while self.arrs.last().is_some_and(|x| x.b > n) { self.arrs.pop(); } if self.locals.last().is_some_and(|l| l.start > n) { self.unsorted = true; } }
     /// Replaces inferred types by what they are, and moves every type that depends on generic parameters to a new `ltres`,
     /// one entry per distinct type without its outer pointers. So an instance substitutes only what it needs.
     fn slot_types(&mut self, g: &crate::glob::G) {
@@ -213,10 +216,12 @@ impl Body {
     pub fn clear(&mut self) {
         self.insts.clear(); self.extra.clear(); self.locals.clear(); self.labels.clear(); self.loops.clear(); self.bigs.clear(); self.params.clear(); self.bigcross.clear(); self.gcalls.clear(); self.gargs.clear(); self.hops.clear(); self.open.get_mut().clear();
         if self.ndrops != 0 || !self.paths.is_empty() { self.paths.clear(); self.lroot.clear(); self.ndrops = 0; }
-        self.shared.clear();
+        self.shared.clear(); self.arrs.clear();
         self.sret = NOREF; self.ret = 0; self.ncalls = 0; self.unsorted = false; self.deadb = false; self.cabi = false; self.max_args = 0;
         self.labels.push(Lab { refs: 0, alias: 0 }); self.loops.push(LoopRange { start: 0, end: 0, calls: 0 });
     }
+    /// Forgets the instructions from `n` on.
+    #[inline]
     pub fn ir(&self) -> Ir<'_> {
         Ir { insts: &self.insts, extra: &self.extra, locals: &self.locals, labels: &self.labels, loops: &self.loops, bigs: &self.bigs, params: &self.params, ltres: &self.ltres, bigcross: &self.bigcross, gcalls: &self.gcalls, gargs: &self.gargs, paths: &self.paths, hops: &self.hops, open: &[], ndrops: self.ndrops,
             sret: self.sret, ret: self.ret, ncalls: self.ncalls, max_args: self.max_args, unsorted: self.unsorted, deadb: self.deadb, cabi: self.cabi }

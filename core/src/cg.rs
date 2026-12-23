@@ -24,6 +24,8 @@ impl Code {
     #[inline(always)]
     pub fn at(&mut self, i: usize) -> &mut u32 { debug_assert!(i < self.n); unsafe { &mut *(self.p.add(i) as *mut u32) } }
 }
+/// The operator without a check for overflow.
+pub fn wraps(o: u8) -> u8 { match o { op::ADD => op::WADD, op::SUB => op::WSUB, op::MUL => op::WMUL, op::NEG => op::WNEG, o => o } }
 /// What the driver and the linkers need of a code generator.
 pub trait Gen: Send + Sync + Sized {
     fn new(cap: usize, sure: usize) -> Self;
@@ -411,7 +413,7 @@ impl<I> Cg<I> where Cg<I>: Emit {
             if lay.kind != 0 { self.kinds[i] = lay.kind; }
             if l.flags & MEM != 0 || pair {
                 let (mut sz, mut al) = if lay.kind == 0 { (lay.size, lay.align as u32) } else { (8, 8) };
-                if l.flags & DFLAG != 0 { if !g.needs_drop(res(g, b.ltres, l.ty)) { continue; } (sz, al) = (1, 1); }
+                if l.flags & DFLAG != 0 && l.ty != NONE { if !g.needs_drop(res(g, b.ltres, l.ty)) { continue; } (sz, al) = (1, 1); }
                 mem = (mem + al - 1) & !(al - 1); self.aligns |= al;
                 self.home[i] = !(mem as i32); mem += sz;
                 pair = l.flags & PAIR != 0;
@@ -807,7 +809,7 @@ impl<I> Cg<I> where Cg<I>: Emit {
             // What is left in it, then the memory.
             if own == ST_DEAD { return; }
             let n = self.at(at, Self::A);
-            self.mem(false, KPTR, Self::A, n, at.1);
+            self.mem(false, KPTR, Self::A, n, at.1 + g.box_ptr(t));
             let s = self.slot();
             self.mem(true, KPTR, Self::A, Self::SP, s);
             self.open(g, b, st, q + 1, g.boxed(t), (Some(s), 0), u8::MAX);

@@ -568,6 +568,23 @@ C ABI. `printf` declared without `...` prints garbage on arm64 macOS, which pass
 pointers, structs, `()` and `!`. On arm64 macOS the *caller* must sign- or zero-extend arguments narrower than 32 bits, and stack
 arguments are packed at natural alignment. The internal calling convention between Mini fns is free.
 
+### 8.5 Options that change the code
+
+Optimisations change how fast a program runs and nothing else: output, panics with their message and place, and the order of effects stay.
+Each has a name and can be switched alone.
+
+| Option | Meaning |
+|---|---|
+| `-O`, `-C opt-level=N` | `N` from 1 to 3, `s` or `z`: the whole set; 0: only what is on by default. The last one counts, as in rustc |
+| `-C opt=+NAME,-NAME,..` | on top of that, from left to right; `all` stands for every name |
+| `-C overflow-checks=on\|off` | `off`: `+`, `-`, `*` and unary `-` wrap, shifts take the amount modulo the width, also in the bodies of the library. On by default, **also with `-O`** (unlike rustc). `/`, `%` and indices always panic. The value of a constant is always checked |
+
+| Name | Without `-O` | What it does |
+|---|---|---|
+| `floats` | on | a float that lives across a jump or a call waits in a float register, or in the frame, and not in an integer register |
+| `div` | off | `/` and `%` by a constant by a multiplication (arm64, x86-64; engines for wasm do it themselves) |
+| `arrays` | on | an array literal of four or more constants (numbers, structs and tuples of them, `&'static str`) is data that is copied as a whole, not stored element by element; one that is only read, and whose address goes nowhere, is not copied at all |
+
 ## 9. Conformance and differential testing
 
 Oracle build:
@@ -684,6 +701,7 @@ MethodCall  = "." IDENT ( "::" GenericArgs )? "(" Expr,* ")"
   with the same arguments, where the target has no auto trait that the source lacks (E0606, E0607, E0804). To a pointer of one word always.
 - **`Box<T>`**, `T` with or without a size, is in the prelude. `*b` is a place that `b` owns: it can be moved out of, whole or in parts, and be given a value again; only what is still there is dropped, the memory is freed always.
   `Box<T>` to `Box<dyn A>` and `Box<[T; N]>` to `Box<[T]>` coerce. `self: Box<Self>`; a `Box` of something callable can be called, `Box<dyn FnOnce(A) -> B>` once.
+- **`Vec<T>`**, `vec!`, `Cow`, `ToOwned`, `Box<T, A>`, `std::alloc` with `#[global_allocator]`, sorting and the other methods of slices that allocate are those of the real library (rust 1.103.0, commit df51ae0817a, written by `tools/takealloc.py`). `Debug` of them is an impl without a method until there is formatting.
 - **Coercion of structs**: `S<T>` to `S<U>` with an impl of `CoerceUnsized`: the one field that differs is coerced, the others are copied.
 - No higher-ranked bounds except in `dyn` and `Fn`.
 - **`where` at an associated type**, with or without parameters: must hold of the impl, which may say it again but not ask for more, and wherever the type is named. An item `where Self: Sized`, type or fn,
@@ -796,13 +814,28 @@ Different result: literals in matchers are compared by value, so `00` matches `0
 Rejected, though rustc accepts it: what Mini lacks anyway (items and `use` in fns, attributes on blocks, comparing `()`); `...`, `<-`; `#![macro_use]` inside a file; `macro_export(local_inner_macros)`; `{:1$}` and `{:.*}` in messages;
 a macro as an item whose definition arrives by import and that defines macros for the text after it.
 
+### 11.7 `async`
+Design and reasons: docs/design/async.md. From edition 2018. `async { .. }`, `async move { .. }`, `async fn`, `e.await`. Not yet: async closures, `AsyncFn*`.
+- A block has a type of its own that implements `Future`, never `Unpin`, `Copy` or `Clone`. It captures as a closure does (11.4), by reference without `move`; the body runs from the first `poll` on. An `async fn` returns
+  `impl Future<Output = T>` whose body owns all arguments, also those that it does not name.
+- In a trait an `async fn` is a fn `-> impl Future<Output = T>`: an impl may write it either way, or name another type that is such a future; the trait is then not dyn compatible, and generic code cannot know if the future is `Send`.
+- `e.await` is `IntoFuture::into_future(e)` in a temporary, polled until it is ready, and allowed only in an `async` body, not in a closure within one (E0728). `return` and `?` leave the block; `break` and `continue` cannot (E0267).
+  No `async` in constants, no `async fn main`; `async` stands before `unsafe`. Polling a future again that is done traps.
+- A future dropped before its first `poll` drops its captures in their order; one that waits drops what is alive there as a `return` would, the awaited future first; one that is done nothing.
+- **Auto traits** (`Send`, `Sync`) hold if they hold for the captures and for all that is there at some `.await`: a variable from its initialisation to where it is moved out whole on all paths or its scope ends, and temporaries of the statement.
+  A variable that a reference was made to counts to the end of its scope if the reference may still be used. It is meant to be what rustc says; for an `async fn` it is asked when all bodies are known, as for any `impl Trait`.
+- A future that holds itself is an error (E0733); behind a pointer (`Box::pin(f(n - 1)).await`) it is fine.
+- **Size.** Not guaranteed by Rust, and ours is not always rustc's. What only one `.await` needs shares its room with what only others need. A captured argument *is* the variable, where rustc makes a second one: `async fn f(x: [u8; 100])` that uses `x`
+  after an `.await` has about 100 bytes here and 200 there. rustc also keeps drop flags that only matter when a call unwinds; we have no unwinding. So the asserts in upstream's async-fn-size-moved-locals (1026, 6157; ours 1025, 6151) and
+  -uninit-locals (3, 3078; ours 2, 3074) fail; `tools/upstream.py` counts both as relevant and not passed, with the status `known-size`.
+
 ## 12. Left out, and why
 
 | Omitted | Why it is safe to omit, or what it costs |
 |---|---|
 | Macros | 27 call sites per kLOC, with nested ones and those that make items 32 (13.4); their arguments are 5% of all tokens. **A real phase Mini does not represent**: expansion is interleaved with name resolution in Rust. The resolver should allow items to arrive in rounds. |
 | `?`, iterators, `Option`/`Result`, operator traits | Desugar to `match` and calls. The generator emits the desugared form (§13.3). They need lang items rather than new machinery. |
-| `dyn Trait`, `async` | Large and separable; after Tier 1. |
+| `dyn Trait`, `async` | Large and separable; after Tier 1 (`async`: 11.7). |
 | Borrow checking | A per-fn analysis on an IR that parallelises trivially. It will add time to a real compiler; benchmark conclusions should allow for that. |
 | Items in fn bodies, `const fn` | Each rare (≤ 2.4 per kLOC) or a small desugaring. |
 | Incremental builds, debug info | not there yet. Several crates: docs/design/crates.md. |
