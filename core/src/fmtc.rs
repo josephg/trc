@@ -327,6 +327,18 @@ impl Fx<'_> {
         // An enum without variants.
         if !self.dead { self.raw(op::TRAP, 0, 0, 0, 0); self.dead = true; }
     }
+    /// The body of the fn that calls `main` if that has a result: `ExitCode::end(main())`.
+    pub(super) fn start(&mut self) {
+        let g = self.g;
+        let f = (g.base.fns as usize..*g.start as usize).find(|f| g.fns[*f].sig == g.fns[*g.start as usize].sig).unwrap();
+        let base = self.args.len();
+        let e = self.call_end(f, base, ND, 0, NONE);
+        let gv = self.fresh_on(e.ty(), 1);
+        if let L(p, o) | M(p, o) = e.v() { let p = self.addr(p, o); self.push_mem(p, e.ty()); } else { self.push_arg(e); }
+        let f = self.core_def(g.adts[self.lang(La::EXIT_CODE) as usize].ty, "end");
+        let e = self.call_end(f, base, ND, gv, NONE);
+        self.ret_(e);
+    }
     /// The fn `name` of core's type `ty`.
     fn core_def(&mut self, ty: Ty, name: &str) -> usize { let mut f = self.assoc(ty, self.g.syms.find(name).unwrap()); if dk(f) == d::CANDS { f = self.pick(f, ty, self.p); } if dk(f) != d::FN { self.err(format!("the library has no `{name}`")); } di(f) }
     fn core_fn(&mut self, ty: Ty, name: &str, base: usize, dst: Dst) -> E { let f = self.core_def(ty, name); self.call_end(f, base, dst, 0, NONE) }

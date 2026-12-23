@@ -1433,6 +1433,18 @@ pub mod process {
     #[cfg(unix)] mod c { unsafe extern "C" { pub fn abort() -> !; } }
     pub fn exit(code: i32) -> ! { #[cfg(any(unix, target_os = "wasi"))] unsafe { sys::exit(code) } #[cfg(not(any(unix, target_os = "wasi")))] super::intrinsics::abort() }
     pub fn abort() -> ! { #[cfg(unix)] unsafe { c::abort() } #[cfg(not(unix))] super::intrinsics::abort() }
+    #[lang = "ExitCode"] #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)] pub struct ExitCode(u8);
+    impl ExitCode {
+        pub const SUCCESS: ExitCode = ExitCode(0); pub const FAILURE: ExitCode = ExitCode(1);
+        /// What is left to do after a `main` with a result.
+        fn end<T: Termination>(x: T) { let c = x.report(); if c.0 != 0 { exit(c.0 as i32) } }
+    }
+    impl From<u8> for ExitCode { fn from(code: u8) -> Self { ExitCode(code) } }
+    #[lang = "termination"] pub trait Termination { fn report(self) -> ExitCode; }
+    impl Termination for () { fn report(self) -> ExitCode { ExitCode::SUCCESS } }
+    impl Termination for ! { fn report(self) -> ExitCode { self } }
+    impl Termination for ExitCode { fn report(self) -> ExitCode { self } }
+    impl<T: Termination, E: super::fmt::Debug> Termination for Result<T, E> { fn report(self) -> ExitCode { match self { Ok(val) => val.report(), Err(err) => { eprintln!("Error: {err:?}"); ExitCode::FAILURE } } } }
 }
 // What `print!` and `eprint!` call, until there is `std::io`: standard output is line buffered, also if it is a pipe, and standard error is not buffered.
 #[doc(hidden)]
