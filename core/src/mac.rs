@@ -619,7 +619,7 @@ impl Def_<'_> {
                 if sep != 0 { self.arm.ops.push(Op::Sep(norm(g.tok(sep)))); self.arm.ops.push(Op::After { first, id }); } else { self.arm.ops.push(Op::Again { first, id, once: op == odd::QUEST }); }
                 self.arm.ops[at] = Op::Seq { end: self.arm.ops.len() as u32, id, opt: op != k::PLUS };
                 q = after;
-            } else if t == odd::DOLLAR {
+            } else if t == odd::DOLLAR && q + 1 < end {
                 let n = norm(g.tok(q + 1));
                 if !matches!(n & 63, k::IDENT | k::KW) || q + 1 >= end { fail(q + 1, "expected identifier or `(` after `$`"); }
                 if n == kw(s::CRATE) { self.arm.ops.push(Op::Tok(n)); q += 2; continue; }
