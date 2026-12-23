@@ -138,6 +138,10 @@ pub trait Emit: Sized {
     fn call_to(&mut self, g: &G, target: u32);
     fn call_reg(&mut self, r: u32);
     fn result(&mut self, b: &Ir, i: usize);
+    /// Emits only the code in the call of `asm_` whose operands are at `x` of `b.extra`.
+    fn blob(&mut self, _: &G, _: &Ir, _: usize) {}
+    /// Emits the call at `i`, one with `SIMDC`, as instructions, if there are some for it.
+    fn simd(&mut self, _: &G, _: &Ir, _: usize) -> bool { false }
     fn tail(&mut self, target: u32);
     /// Jumps, to where the result gets patched to, if flag `off` in the frame is not set.
     fn unless_flag(&mut self, off: i32) -> usize;
@@ -203,6 +207,7 @@ pub struct Cg<I> {
     pub ix: Option<(u32, u32)>, // index register and shift for the load or store that comes next
     pub stats: Stats,
     pub fl: Vec<(Ref, i32, u8)>, // flattened arguments of a generic call: operand, or address + offset with a load kind
+    pub insts: crate::neon::Rows,
     pub icache: Vec<(u32, u32, u32)>, // direct-mapped (fn, args tuple) -> instance + 1
     pub busy: u64, // registers that hold a local at some time
     pub depth: u32, // instantiation depth of the function being compiled
@@ -213,7 +218,7 @@ pub struct Cg<I> {
 }
 impl<I: Send + Sync> Gen for Cg<I> where Cg<I>: Emit {
     fn new(cap: usize, sure: usize) -> Self {
-        Cg { modes: false, extra: 0, more: 0, ix: None, aligns: 0, code: Code::new(cap, sure), relocs: vec![], home: vec![], kinds: vec![], loc: vec![], free: 0, owner: [0; 64], labpos: vec![], fix: vec![], cold: vec![], cur: 0, opnds: (Opnd::No, Opnd::No), sites: Default::default(), unw: Default::default(), rows: vec![], steps: vec![], fut: NONE, nodes: vec![], now: NONE, left: vec![], stubs: false, nat: 0, keys: vec![], rets: vec![], frame: 0, spill_base: 0, spill_cap: 0, nspill: 0, slots_free: vec![], lazy: 0, saved: 0, overflow: false, leaf: false, start: 0, tracks: false, uses: vec![], live_lazy: vec![], stats: Stats::default(), fl: vec![], icache: vec![(0, 0, 0); 1024], busy: 0, depth: 0, out: 0, csig: None, vregs: None, isa: std::marker::PhantomData }
+        Cg { insts: Default::default(), modes: false, extra: 0, more: 0, ix: None, aligns: 0, code: Code::new(cap, sure), relocs: vec![], home: vec![], kinds: vec![], loc: vec![], free: 0, owner: [0; 64], labpos: vec![], fix: vec![], cold: vec![], cur: 0, opnds: (Opnd::No, Opnd::No), sites: Default::default(), unw: Default::default(), rows: vec![], steps: vec![], fut: NONE, nodes: vec![], now: NONE, left: vec![], stubs: false, nat: 0, keys: vec![], rets: vec![], frame: 0, spill_base: 0, spill_cap: 0, nspill: 0, slots_free: vec![], lazy: 0, saved: 0, overflow: false, leaf: false, start: 0, tracks: false, uses: vec![], live_lazy: vec![], stats: Stats::default(), fl: vec![], icache: vec![(0, 0, 0); 1024], busy: 0, depth: 0, out: 0, csig: None, vregs: None, isa: std::marker::PhantomData }
     }
     fn link(g: &G, cgs: &[Self], batches: &[Batch], fnpos: &VArr<(u32, u32)>, o: crate::link::Order, threads: usize) -> (*mut u8, usize) { <Self as Emit>::link(g, cgs, batches, fnpos, o, threads) }
     fn old(g: &G, r: &crate::pre::Raw) -> Self { let mut x = Self::new(0, 0); (x.code, x.relocs, x.sites, x.unw) = (Code::old(r.code), crate::pre::lent(crate::pre::list(r.relocs)), Sites::lent(g, r), Unw::lent(r)); x }
@@ -226,6 +231,12 @@ impl<I: Send + Sync> Gen for Cg<I> where Cg<I>: Emit {
     fn func(&mut self, g: &G, b: &Ir, is_main: bool) -> (u32, u32) {
         let (n0, r0) = (self.code.n, self.relocs.len());
         if n0 + b.insts.len() * 96 + 16384 >= self.code.cap { fail(0, "program too large"); }
+        if b.lib & crate::pre::NAKED != 0 {
+            self.start = n0 as u32;
+            for i in b.insts { if matches!(i.op, op::CALL | op::CALLG) && b.extra[i.b as usize] & SIMDC != 0 { self.blob(g, b, i.b as usize); } }
+            self.sites.none(self.start); self.unw.note(n0 as u32, NONE);
+            return (n0 as u32, self.code.n as u32);
+        }
         let mut cap = 0; self.out = 0; self.more = 0;
         loop {
             self.overflow = false;
@@ -771,9 +782,22 @@ impl<I> Cg<I> where Cg<I>: Emit {
         self.addi(d, n, (o + off) as i64);
         self.fin(b, i, d);
     }
+    /// The instructions of a call with `SIMDC` use registers of arguments as they like: its operands at `x` go elsewhere.
+    #[cold]
+    fn clear_extra(&mut self, b: &Ir, x: usize) {
+        for j in 1..2 + (b.extra[x] & NARGS) as usize {
+            let r = b.extra[x + j];
+            if r == NOREF || rk(r) != TMP { continue; }
+            let l = self.loc[ri(r)];
+            if !l.own || !matches!(l.k, Lk::Reg | Lk::Addr) || 1 << l.r & self.extra & Self::EXTRA == 0 { continue; }
+            let d = self.take(self.temps(), ri(r) as u32);
+            self.mov(d, l.r as u32); self.release(l.r as u32); self.loc[ri(r)].r = d as u8;
+        }
+    }
     pub fn call(&mut self, g: &G, b: &Ir, i: usize) {
         let ins = b.insts[i];
         let x = ins.b as usize;
+        if b.extra[x] & SIMDC != 0 { if self.extra != 0 { self.clear_extra(b, x); } if self.simd(g, b, i) { return; } }
         let mut n = (b.extra[x] & NARGS) as usize;
         let mut sret = b.extra[x + 1];
         let typed = ins.op == op::CALLG;

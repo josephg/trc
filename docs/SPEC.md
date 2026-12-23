@@ -287,7 +287,8 @@ Attributes stand before items, fields, variants, statements, expressions, arms, 
 - `crate_name`: what `module_path!` begins with;
 - `repr`: `C`, `Rust`, `packed`, `packed(N)`, `align(N)` up to 128 (a frame with more than 16 is aligned at entry; what is there is reached from the stack pointer, parameters on the stack from the frame pointer), `transparent` on structs and enums (such a type is passed and returned as its only field with a size, in Rust fns and C fns; what else the docs of fn pointers promise to be compatible is too: `Box` and pointers, and `Option`, or an enum like it, around a reference, `Box`, `NonNull`, fn pointer or `NonZero`), integer types on enums. `C` keeps structs in declaration order.
   The tag of an enum has the integer type that `repr` names, with `C` at least the size of an `int`; fields follow the tag, with `C` all variants at one offset. Without either see 5. A reference to a field that may not be aligned is an error (E0793); `&raw const|mut place` is there for that.
-  "Unsupported": `simd`, larger alignment; in signatures of C fns, by value: `packed` and `align`; addresses of statics and fns at an unaligned place of a constant;
+  `simd` (needs `repr_simd`): a vector, one field that is an array of numbers or pointers; its size is that of the array, up to the next power of two (with `packed` as it is), its alignment the size, at most 128.
+  "Unsupported": larger alignment; in signatures of C fns, by value: `packed`, `align` and `simd`; addresses of statics and fns at an unaligned place of a constant;
 - all others that rustc knows: "unsupported". Those accepted without effect cannot change what a program does, as we have nothing that shows it.
 Not checked: whether an attribute fits the kind of item (but for `repr`), its arguments if it does nothing, feature gates but for those in `mac::FEATS`.
 `impl(crate) trait T` (`impl_restriction`) and `final fn` in traits (`final_associated_functions`) are read, but nobody checks who implements the trait or overrides the fn.
@@ -819,7 +820,8 @@ macros that define macros, and calls as expressions, statements, patterns, types
 - **Messages** (of `panic!`, `assert!`, ..): a string literal, whose `{}`, `{:?}`, `{name}`, .. are matched against the arguments. With `--no-panic-messages` arguments are checked and evaluated, but not formatted.
 - **Formatting**: 7.3.
 - **Proc macros** are programs that the compiler starts and asks over a pipe; `--extern m=FILE` takes one as it takes a library. Derives (with helper attributes), attributes and calls work on items, on items and statements in bodies, and calls also as expressions, patterns and types. derust cannot compile a macro crate itself yet: docs/design/proc-macros.md, "As built".
-- **Not there**: `format!`, `vec!`, `include!`, `asm!`.
+- **`asm!`** (not on wasm): `in`, `out`, `lateout`, `inout`, `inlateout` with classes and registers by name, `const` (also of generics), `sym` for fns and own statics (jumps, `adrp` with the `add` behind it, `lea` and `mov` from `rip`), `clobber_abi`, `options`, names, numbers and modifiers; `naked_asm!` with `#[unsafe(naked)]`. Our own assembler (core/src/asm*.rs) knows the instructions that crates use, those of vectors in part; another one is an error. "Unsupported": `label`, `att_syntax`, `may_unwind`; `global_asm!`. The patterns of the parameters of a naked fn are not checked. The errors of rustc for operands and options are there; that an operand is initialised or may be changed is for the borrow checker.
+- **Not there**: `format!`, `vec!`, `include!`.
 
 **Differences from rustc.** Accepted, though rustc rejects it:
 - errors inside the brackets of a fragment that is not used; `(1)` and the like as `ty` or `path`; `macro_rules! x {}` as an `expr` or `ty` fragment; a lifetime as `block`;

@@ -19,7 +19,7 @@ def edits(old, new):
     return l + [(1 << 30, i, '+' + x.decode()) for i, x in enumerate(more)]
 sets = {t: set() for t in dirs}
 for t, d in dirs.items():
-    for c, parts in dict(core=['core'], alloc=['alloc'], std=['std', 'backtrace']).items():
+    for c, parts in dict(core=['core', 'stdarch/crates/core_arch', 'portable-simd/crates/core_simd'], alloc=['alloc'], std=['std', 'backtrace', 'portable-simd/crates/std_float']).items():
         top = f'{d}/{c}/library'
         for x in parts:
             for at, _, l in os.walk(f'{top}/{x}/src'):

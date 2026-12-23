@@ -8,10 +8,12 @@ use crate::{cmp::Ordering as Order, intrinsics::{AtomicOrdering::{self, SeqCst},
 #[lang = "pattern_type"] #[derive(Clone, Copy)] #[repr(transparent)] pub struct Is<T, const LO: u128, const HI: u128>(T);
 
 /// Ends the program without a word.
-fn stop() -> ! { loop {} }
+pub fn stop() -> ! { loop {} }
 #[rustc_intrinsic] pub fn abort() -> ! { stop() }
 #[rustc_intrinsic] pub const unsafe fn unreachable() -> ! { stop() }
 #[rustc_intrinsic] pub fn breakpoint() { stop() }
+/// The code of `asm!`, and the block with what goes in and what comes out.
+#[rustc_intrinsic] pub unsafe fn asm_(block: *mut u8, code: *const u8);
 /// Is this a constant that is being computed?
 #[rustc_intrinsic] const fn in_const() -> bool;
 /// The discriminant of an enum with 64 bits, or 0.
