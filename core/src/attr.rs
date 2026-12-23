@@ -112,6 +112,7 @@ pub fn other(g: &G, p: u32, end: u32, r: &mut u32) {
         // Of a macro: `semiopaque` is what a `macro_rules!` is, `opaque` a `macro`.
         "rustc_macro_transparency" => { g.needs(p, crate::mac::RUSTC); match &str_bytes(g.lit(value(g, p, end)), 0)[..] { b"semiopaque" | b"semitransparent" | b"transparent" => *r |= crate::mac::SEMI, b"opaque" => {} _ => fail(p, "unsupported attribute `rustc_macro_transparency` with this value") } }
         _ if IGNORED.contains(&n) => if let Some(x) = GATED.iter().find(|x| x.0 == n) { g.needs(p, x.1); }
+        "rustc_scalable_vector" if g.target.arch != crate::target::Arch::Arm64 => fail(p, "scalable vectors are not supported on this architecture"),
         _ if n.strip_prefix("rustc_").is_some_and(|n| RUSTC_IGNORED.contains(&n)) => g.needs(p, crate::mac::RUSTC),
         // Of std: the fns that core and alloc call without knowing them, and what says nothing here or, for `linkage`, only to the linker.
         "panic_handler" | "rustc_std_internal_symbol" if lib => *r |= SYMBOL,

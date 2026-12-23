@@ -114,8 +114,12 @@ pub fn check(g: &G) {
     for i in g.base.fns as usize..g.fns.len() {
         let f = &g.fns[i];
         // One that is only declared may never be called; a call fails in `classify`.
-        if !f.cabi || f.body == 0 { continue; }
+        if !f.cabi { continue; }
         let l = g.tylist.slice(f.params as usize, f.nparams as usize);
+        if f.body == 0 {
+            if l.iter().chain([&f.ret]).any(|t| g.vector(*t).is_some()) && g.syms.find("simd_ffi").is_none() { fail(f.sig, "use of a SIMD type in FFI is highly experimental and may result in invalid code"); }
+            continue;
+        }
         for t in l.iter().chain([&f.ret]) { if !g.hasp(*t) && g.is_fat(g.c_inner(*t)) { fail(f.sig, format!("unsupported: `{}` in the signature of an extern fn", g.tyname(*t))); } }
     }
 }

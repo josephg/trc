@@ -57,7 +57,7 @@ mod a {
 #[cfg(target_arch = "aarch64")]
 extern "C" fn twice(x: u64) -> u64 { x * 2 }
 #[cfg(target_arch = "aarch64")]
-fn main() {
+fn all() {
     use a::*;
     println!("{} {}", add(3, 4), small(255, -3));
     println!("{} {}", sum(&[1, 2, u32::MAX]), sum(&[]));
@@ -72,4 +72,5 @@ fn main() {
     println!("{} {}", never(false), time());
 }
 #[cfg(not(target_arch = "aarch64"))]
-fn main() { println!("7 252\n4294967298 0\n(18446744073709551606, 9) (1.4142135623730951, 2.5, 1075838976)\n7 9\n9 [101, 100, 21] 5"); }
+fn all() { println!("7 252\n4294967298 0\n(18446744073709551606, 9) (1.4142135623730951, 2.5, 1075838976)\n7 9\n9 [101, 100, 21] 5"); }
+fn main() { all() }

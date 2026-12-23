@@ -1037,7 +1037,7 @@ impl G {
     /// The element of a vector, a type with `repr(simd)`, and how many it has.
     #[cold]
     pub fn vector(&self, t: Ty) -> Option<(Ty, u32)> {
-        let a = self.adt(t).filter(|a| a.repr & attr::SIMD != 0 && a.kind != 3)?;
+        let a = self.adt(t).filter(|a| a.repr & attr::SIMD != 0 && a.kind != 3 && a.nfields != 0)?;
         let l = if let Tk::App(_, s, n) = self.tys[t as usize] { self.tylist.slice(s as usize, n as usize) } else { &[] };
         let f = self.subst(self.fields[a.f0 as usize].ty, l);
         if let Tk::Array(e, n) = self.tys[(f & BASE) as usize] { Some((e, self.count(n) as u32)) } else { None }
@@ -1989,6 +1989,7 @@ impl G {
     #[cold]
     fn lay_vector(&self, ad: &Adt, ty: Ty, size: u64) {
         let name = || self.tyname(ty);
+        if ad.nfields == 0 { fail(ad.tok, "SIMD vector cannot be empty"); }
         let Some((e, n)) = self.vector(ty) else { fail(ad.tok, format!("SIMD vector's only field must be an array: `{}`", name())) };
         if n == 0 { fail(ad.tok, "SIMD vector cannot be empty"); }
         if n > 1 << 15 { fail(ad.tok, format!("the SIMD type `{}` has more elements than the limit 32768", name())); }
@@ -2002,7 +2003,7 @@ impl G {
         if ad.kind != 3 {
             // The order is the same for all arguments, so that one with a size can be seen as one without.
             let mut l = layout::fields(p, ad.repr, if ad.tail == t::UNIT { Shape::Sized } else { Shape::Tail }, of);
-            if ad.repr & attr::SIMD != 0 && !GENERIC.get() { self.lay_vector(ad, ty, p[0].size); let n = p[0].size; l.size = if ad.repr & attr::PACKED != 0 { n } else { n.next_power_of_two() }; l.lg = l.size.trailing_zeros().min(7) as u8; }
+            if ad.repr & attr::SIMD != 0 && !GENERIC.get() { let n = p.first().map_or(0, |p| p.size); self.lay_vector(ad, ty, n); l.size = if ad.repr & attr::PACKED != 0 { n } else { n.next_power_of_two() }; l.lg = l.size.trailing_zeros().min(7) as u8; }
             // Without a size: where the elements of its last field begin.
             if self.no_size(ty) { l.size = of[of.len() - 1] as u64 + p[p.len() - 1].size; }
             let mut x = Lx { niche: l.niche, un: p.iter().any(|f| f.un), enc: NOENC };
