@@ -384,6 +384,7 @@ impl Emit for Cg<Arm64> {
                 } else { self.w(word | d | s | fl); if chk { self.trap_if(if sg { VS } else if isub { LO } else { HS }); } }
                 self.fin(b, i, d);
             }
+            op::ALOAD if y != 0 => { let (n, off) = self.base(b, x, A); let d = self.dst(b, i); self.memx(false, k, d, n, None, off); self.fin(b, i, d); }
             op::ALOAD => { let n = self.plain_at(b, x); let d = self.dst(b, i); self.w(0x08dffc00 | ((k & 3) as u32) << 30 | n << 5 | d); if small && sg { self.ext(d, d, k); } self.fin(b, i, d); }
             op::ASTORE => { let m = self.reg(b, y, B); let n = self.plain_at(b, x); self.w(0x089ffc00 | ((k & 3) as u32) << 30 | n << 5 | m); }
             op::AXCHG..=op::AMIN => {

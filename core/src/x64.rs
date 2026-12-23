@@ -509,6 +509,7 @@ impl Emit for Cg<X64> {
                 if small && matches!(o, 0 | 5) { self.ext(d, d, k); }
                 self.fin(b, i, d);
             }
+            op::ALOAD => { let (n, off) = self.base(b, x, A); let d = self.dst(b, i); self.memx(false, k, d, n, None, off); self.fin(b, i, d); }
             op::ASTORE | op::AXCHG | op::AADD => {
                 let m = self.reg(b, y, A); self.mov(A, m);
                 let (n, off) = self.base(b, x, B);
