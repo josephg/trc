@@ -1217,7 +1217,7 @@ fn well_formed(g: &'static G, fx: &mut fx::Fx, full: bool) {
             fx.wf_bounds(t.b0, t.nb, t.tok - 1);
             for x in g.atys.slice(t.t0 as usize, t.nt as usize) {
                 // One that stands for `impl Trait` in a fn names the parameters of that.
-                if x.name == lex::s::IMPL { if let Some(f) = g.fns.slice(t.f0 as usize, t.nf as usize).iter().filter(|f| f.sig < x.tok).max_by_key(|f| f.sig) { fx.assume_all(g.bounds.slice(f.b0 as usize, f.nb as usize)); } }
+                if x.name == lex::s::IMPL { let f = &g.fns[g.fn_around(t, x) as usize]; fx.assume_all(g.bounds.slice(f.b0 as usize, f.nb as usize)); }
                 fx.assume_all(g.bounds.slice(x.w0 as usize, x.nw as usize)); fx.wf_bounds(x.b0, x.nb, x.tok - 1);
             }
         }
@@ -1234,8 +1234,11 @@ fn well_formed(g: &'static G, fx: &mut fx::Fx, full: bool) {
             let it = t.t0 + k as u32;
             if g.atys[it as usize].np != 0 { fx.enter_wf(m.b0, m.nb, None, m.tok); fx.gat_impl(i as u32, &m, it); }
             if *v == 0 { continue; } // inherited, or not needed
+            let x = &g.atys[it as usize];
+            let own = if x.name == lex::s::IMPL { g.iitems[(m.items + g.fn_around(&t, x) - t.f0) as usize] } else { 0 };
+            if own != 0 { let f = &g.fns[di(own)]; fx.assume_all(g.bounds.slice(f.b0 as usize, f.nb as usize)); }
             let t = fx.nz(*v - 1); fx.wf(t, m.tok);
-            if g.atys[it as usize].np != 0 { fx.enter_wf(m.b0, m.nb, None, m.tok); }
+            if own != 0 || x.np != 0 { fx.enter_wf(m.b0, m.nb, None, m.tok); }
         }
     }
 }
