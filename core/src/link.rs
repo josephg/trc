@@ -285,7 +285,7 @@ impl Around {
             if kept == batches.len() || c.n - from <= from { return Around { img: Img(unsafe { c.p.sub(crate::macho::HDR) }), kept, by, from, aside: c.cut_tail(from) }; }
         }
         let img = reserve(total);
-        all_used(threads, &[(img, total)]);
+        if threads == 1 { will_fill(img, total); } else { all_used(threads, &[(img, total)]); }
         Around { img: Img(img), kept: 0, by: NONE, from: 0, aside: vec![] }
     }
     /// Copies the code of batch `i` to its place, offset `at`, if it is not there.

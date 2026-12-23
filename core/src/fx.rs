@@ -6307,7 +6307,7 @@ impl<'g> Fx<'g> {
         (self.p, self.module, self.self_ty, self.ret) = (fun.sig + 1, fun.module, fun.self_ty, fret);
         if fun.opaques != 0 { self.ret = self.hide(f); }
         self.b.ret = fret; self.b.cabi = fun.cabi; self.b.track = fun.track; if g.in_lib(fun.module) { use crate::pre::*; self.b.lib = g.libopt as u8 * OPT | if self.unmarked(fun.sig) { NOCHK } else { DEPENDS }; } if fun.track && self.g.loud && !self.g.rt { self.b.def = self.g.srcpos(self.g.fn_start(fun.sig)); }
-        self.unw = self.bdr && (g.unwind || g.unwinds && g.in_core(fun.module));
+        self.unw = self.bdr && (g.unwind || g.unwinds && g.in_lib(fun.module));
         if g.unwinds && fun.cabi && !fun.derived() { self.b.stop = if f as u32 == g.lang[La::UNWDROP as usize] { crate::unwind::kind::DROP } else if !g.lets_out(fun.sig) && (!g.in_core(fun.module) || fun.module == g.fns[g.lang[La::UNWPERS as usize] as usize].module) { crate::unwind::kind::ABORT } else { 0 }; }
         let pls = self.params(ptys, fret, fun.cabi);
         if self.thunk { return self.pass_on(f, ptys, pls); }

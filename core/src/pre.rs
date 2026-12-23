@@ -39,6 +39,8 @@ pub struct Old {
     pub parts: Vec<Part>,
     /// The symbols of the image with the code.
     pub nsym: u32,
+    /// See `G::declared`; what is found of this for an image being made.
+    pub decls: Vec<(u32, u32)>, pub found: Mutex<Vec<(u32, u32)>>,
     /// The modules up to here are library: those of the images with code and of what is below them. All of them while an image is made.
     pub modules: u32,
     packed: Mutex<([Vec<u32>; 3], Vec<u64>, Vec<(u32, u32, u32)>)>,
