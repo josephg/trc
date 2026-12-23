@@ -633,8 +633,9 @@ fn prefix(src: &[u8], begin: usize, q: usize, lit: bool) -> Option<usize> {
     let raw = |at: usize| at > begin + 1 && src[at - 2..].starts_with(b"r#") && (at < begin + 3 || CLASS[src[at - 3] as usize] & 1 == 0 && !(lit && matches!(src[at - 3], b'"' | b'\'')));
     // Of a name with others than ASCII letters this may be the end only.
     let all = q - src[begin..q].iter().rev().take_while(|c| **c > 127 || CLASS[**c as usize] & 1 != 0).count();
-    let raw = raw(q - n) || all < q - n && raw(all) && all + unicode::more(&src[all..]) == q;
-    (n != 0 && !raw && src[q - n] > b'9' && !(q - n > begin && src[q - n - 1] == b'\'')).then_some(q - n)
+    let life = |at: usize| at > begin && src[at - 1] == b'\'';
+    let no = |at: usize| raw(at) || life(at);
+    (n != 0 && src[q - n] > b'9' && !(no(q - n) || all < q - n && no(all) && all + unicode::more(&src[all..]) == q)).then_some(q - n)
 }
 const PREFIX: &str = "unknown literal prefix"; pub const SUFFIX: &str = "suffixes on string, byte and char literals are invalid"; const NOEND: &str = "unterminated string"; const CR: &str = "bare CR not allowed in this literal"; const NONASCII: &str = "non-ASCII character in byte literal";
 const ONE: &str = "character literal may only contain one codepoint";

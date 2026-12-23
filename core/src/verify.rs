@@ -60,7 +60,7 @@ pub fn verify(g: &G, b: &Ir, what: &str) {
                 else { idom.push(cur); deep.push(deep[cur as usize] + 1); cur = idom.len() as u32 - 1; }
             }
             op::RET | op::RETG | op::TRAP => dead = true,
-            op::CALL | op::CALLG => call = p as u32,
+            op::CALL | op::CALLG | op::DROP => call = p as u32,
             _ => {}
         }
     }

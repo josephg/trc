@@ -50,7 +50,7 @@ ops! {
   UN        // `un` b of a, of 32 or 64 bits
   ROR       // a rotated right by b, which is of the same type
   BITS      // the bits of a as a value of ty: from an integer to a float, or back
-  // Atomic, on arm64 and x86-64: load from a; store b (sequentially consistent on x86-64, at least release on arm64). Then those that give the old
+  // Atomic, on arm64 and x86-64: load from a, b = 1: an ordinary one will do; store b (sequentially consistent on x86-64, at least release on arm64). Then those that give the old
   // value, sequentially consistent: *a changed by b; `AMAX` and `AMIN` by the sign of ty; AAND to AMIN only on arm64.
   ALOAD ASTORE AXCHG AADD AAND AOR AXOR AMAX AMIN
   ACAS      // *a = extra[b + 1] if it is extra[b]; gives the old value
@@ -126,7 +126,7 @@ pub struct At { pub i: u32, pub tok: u32, pub kind: u32 }
 /// In a coroutine with these besides: `N_ENV`: the value is at `off` in field `x >> 16` of it (local 0 points to it), or that field says where, with `N_VIA`. `N_STATE`, always the last: that field, its state, becomes `PANICKED`.
 #[derive(Clone, Copy, PartialEq)]
 pub struct Node { pub ty: u32, pub p: Ref, pub off: u32, pub x: u32, pub b: u32, pub up: u32 }
-pub const N_REST: u32 = 32; pub const N_FROM: u32 = 64; pub const N_TO: u32 = 128; pub const N_ENV: u32 = 256; pub const N_VIA: u32 = 512; pub const N_STATE: u32 = 1024;
+pub const N_REST: u32 = 32; pub const N_FROM: u32 = 64; pub const N_TO: u32 = 128; pub const N_ENV: u32 = 256; pub const N_VIA: u32 = 512; pub const N_STATE: u32 = 1024; /** Made by `inline.rs`: local `p` holds the address, to which `off` is added. */ pub const N_AT: u32 = 2048;
 
 /// Everything codegen needs about one function body; buffers are reused between functions.
 #[derive(Default)]
