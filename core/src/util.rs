@@ -126,6 +126,16 @@ pub fn map_shared(f: &std::fs::File, at: u64, n: usize) -> std::io::Result<&'sta
     if p as isize == -1 { return Err(std::io::Error::last_os_error()); }
     Ok(unsafe { std::slice::from_raw_parts(p as *const u8, n) })
 }
+/// Gives back the place on the disk for these parts of a file (start, length), which were not written. Only macOS has to be told; and whether it does it does not matter.
+pub fn punch(_f: &std::fs::File, _l: &[(usize, usize)]) {
+    #[cfg(target_os = "macos")]
+    for &(at, n) in _l {
+        use std::os::fd::AsRawFd;
+        extern "C" { fn fcntl(f: i32, cmd: i32, ...) -> i32; }
+        // F_PUNCHHOLE: flags, nothing, start, length.
+        unsafe { fcntl(_f.as_raw_fd(), 99, &(0u64, at as i64, n as i64) as *const (u64, i64, i64)); }
+    }
+}
 /// Puts them at `p`, over a reservation. What is written there does not get into the file.
 pub fn map_over(p: *mut u8, f: &std::fs::File, at: u64, n: usize) -> std::io::Result<()> {
     use std::os::fd::AsRawFd;

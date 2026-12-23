@@ -692,14 +692,17 @@ impl Emit for Cg<X64> {
         let l = g.layout(res(g, b.ltres, ins.ty));
         let (dp, doff, val, cnt) = (b.extra[e], b.extra[e + 1] as i32, b.extra[e + 2], g.flen(b.ltres, b.extra[e + 3], l.size));
         if l.size == 0 || cnt == 0 { self.drop1(b, dp); self.drop1(b, val); return; }
-        if l.kind != 0 && ins.x == 0 {
+        // One of the size of a number that is in memory is loaded.
+        let mem = ins.x != 0 && matches!(l.size, 1 | 2 | 4 | 8);
+        let kind = if mem { 8 | l.size.trailing_zeros() as u8 } else { l.kind };
+        if mem || l.kind != 0 && ins.x == 0 {
             let bytes = (cnt as u64 * l.size as u64) as u32;
-            if b.cval(val) == Some(0) { self.rr(P16, 0xef0f, 0, 0); } else {
-                let v = self.ireg(b, val, A);
-                self.rr(P16 | wd(l.kind), 0x6e0f, 0, v); // movd, movq
-                if l.kind & 3 == 0 { self.rr(P16, 0x600f, 0, 0); } // punpcklbw
-                if l.kind & 3 < 2 { self.e(0x00c0_700f_f2, 5); } // pshuflw 0
-                self.rr(P16, 0x700f, 0, 0); self.e(if l.kind & 3 == 3 { 0x44 } else { 0 }, 1); // pshufd
+            if !mem && b.cval(val) == Some(0) { self.rr(P16, 0xef0f, 0, 0); } else {
+                let v = if mem { let (s, so) = self.base(b, val, A); self.mem(false, kind, A, s, so); A } else { self.ireg(b, val, A) };
+                self.rr(P16 | wd(kind), 0x6e0f, 0, v); // movd, movq
+                if kind & 3 == 0 { self.rr(P16, 0x600f, 0, 0); } // punpcklbw
+                if kind & 3 < 2 { self.e(0x00c0_700f_f2, 5); } // pshuflw 0
+                self.rr(P16, 0x700f, 0, 0); self.e(if kind & 3 == 3 { 0x44 } else { 0 }, 1); // pshufd
             }
             let (n, off) = self.base(b, dp, B);
             let off = off + doff;
@@ -724,8 +727,8 @@ impl Emit for Cg<X64> {
             // A forward copy that overlaps itself repeats the first element.
             self.addi(A, n, off as i64);
             for r in [RDI, RSI, RCX] { self.push(r); }
-            self.mov(RSI, A); self.addi(RDI, A, l.size as i64); self.movi(RCX, (cnt as i64 - 1) * l.size as i64);
-            self.e(0xa4f3, 2); // rep movsb
+            self.mov(RSI, A); self.addi(RDI, A, l.size as i64); let n = (cnt as i64 - 1) * l.size as i64;
+            if l.size & 7 == 0 { self.movi(RCX, n / 8); self.e(0xa5_48f3, 3); } else { self.movi(RCX, n); self.e(0xa4f3, 2); } // rep movsq, movsb: one element after the other, as they overlap
             for r in [RCX, RSI, RDI] { self.pop(r); }
         }
     }

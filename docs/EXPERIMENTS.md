@@ -1351,6 +1351,14 @@ What it finds is what the old search found: with limits of 0 and of 4 billion th
 looked up by type and list of arguments, of which 22,000 would be hits. A third of the lists are the types of generic bodies, once per instance (`Ir::instance`): 18% hits in a cache of 256, not built. Built: `Fx::intern_app`,
 a cache for applied types as there was for tuples, 85% hits on `n100l`, 90% on `r100`; -0.2% instructions.
 
+**What had been inlined into the fns that everything goes through.** Each feature made `primary`, `match_` and `ty_unsized` larger, and the compiler inlined parts of them that were fns of their own before: `ty_unsized` grew from 303 bytes and
+a frame of 72 to 44,807 and 456, with the lookup through globs in it four times. `#[inline(never)]`, one after the other (simbox, PGO, 21 and 31 runs, median at `-j 1`): `match_` n100l 0, k100 -1.8%, r100 -1.5%, m1 -1.5%;
+then `lookup_globs`, `clash`, `outside`, `tpath1`, `if_`, `rv`, `path_expr` and `block_` together n100l -2.1%, n100 -1.7%, r100 -1.8%, k100 -2.0%, m1 -1.2%, r1m -1.0%; nothing sure at `-j 8`. No gain: `call_fin`; `coerce_refs` with
+`coerce_fn` and `reify`. `tools/creep.sh` prints the frames.
+
+**Constants per type** (`ceval::depends`). With the real library a program evaluates `SizedTypeProperties::LAYOUT` for each type that it puts in a `Box` or `Vec`: 690 times 18 us on `n100l`. Its value depends on the size and alignment alone.
+Constants whose parameters reach them only through such numbers are now looked up by these. 12,000 types with a `Layout` each: 204 -> 26 ms for bodies; `n100l` with `--image` 200 -> 188 ms in all (M1, plain build, `-j 1`).
+
 **Still more than linear.** Programs written for it, ms on an M1 (plain build, `-j 1`), before and after:
 
 | Program | size | before | after | |

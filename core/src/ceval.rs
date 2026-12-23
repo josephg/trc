@@ -620,13 +620,39 @@ fn inst1(g: &G, c: u32, args: Ty, h: u64, depth: usize) -> u32 {
         let mut own = Own::default();
         let l = g.tylist.slice(s as usize, n as usize);
         let b = unsafe { &*g.kbodies.raw_get(c) }.instance(g, args, &mut own);
-        (r.obj, r.over) = run1(g, &b, &[], k2.tok, true, NONE, promoted(g, c));
         let ty = g.subst(g.consts[c as usize].ty, l);
-        valid(g, ty, r.obj, k2.tok);
-        (r.scalar, r.val) = scalar(g, r.obj, ty);
-        r.holds = holds(g, ty, r.obj, 0);
+        let same = if ty == g.consts[c as usize].ty { depends(g, &b).map(|n| (c, n)) } else { None };
+        let known = same.as_ref().and_then(|n| g.cnums.lock().unwrap().get(n).copied());
+        if let Some(i) = known { r = KInst { c, args, ..g.kinsts[i as usize] }; } else {
+            (r.obj, r.over) = run1(g, &b, &[], k2.tok, true, NONE, promoted(g, c));
+            valid(g, ty, r.obj, k2.tok);
+            (r.scalar, r.val) = scalar(g, r.obj, ty);
+            r.holds = holds(g, ty, r.obj, 0);
+        }
+        let i = g.kmap.get(h, eq, || g.kinsts.push(r));
+        if let (Some(n), None) = (same, known) { g.cnums.lock().unwrap().insert(n, i); }
+        return i;
     }
     g.kmap.get(h, eq, || g.kinsts.push(r))
+}
+/// The numbers that this instance of a constant's body depends on, if its parameters reach it in no other way: sizes and the like of types, other constants.
+/// The library has a `Layout` for each type: it is evaluated once for each size and alignment.
+fn depends(g: &G, b: &Ir) -> Option<Vec<i64>> {
+    let on = |t: Ty| t != NONE && t & LOCAL != 0;
+    if on(b.ret) || b.locals.iter().any(|l| on(l.ty)) || b.gcalls.iter().any(|c| on(c.1)) || b.paths.iter().any(|p| on(p.ty)) || b.nodes.iter().any(|n| on(n.ty)) { return None; }
+    let (mut r, mut jumps) = (vec![], false);
+    for i in b.insts {
+        match i.op {
+            // What is perhaps never reached is not asked for.
+            op::SIZEOF if on(i.ty) && !jumps => r.push(g.about(i.a, res(g, b.ltres, i.ty))),
+            op::ACONST if on(i.b) && !on(i.ty) && !jumps => { let k = &g.kinsts[inst(g, i.a, res(g, b.ltres, i.b)) as usize]; if !k.scalar { return None; } r.push(k.val); }
+            op::CALLG => { let x = i.b as usize; let n = (b.extra[x] & NARGS) as usize; if on(i.ty) || b.extra[x + 2 + n..x + 2 + 2 * n].iter().any(|t| on(*t)) { return None; } }
+            op::FILL => return None,
+            op::BRF | op::BRT | op::JMP | op::RET => jumps = true,
+            _ => if on(i.ty) || matches!(i.op, op::CAST | op::ACONST | op::ACADDR | op::FNADDR) && on(i.b) { return None; }
+        }
+    }
+    Some(r)
 }
 /// Runs the body of const `c`, a block in a fn without type parameters.
 pub fn settle_value(g: &G, c: usize, b: &Body, cmut: bool) {
@@ -862,10 +888,12 @@ impl Vm<'_> {
             }
         }
         let mut second = Cv::default();
+        // The body of a constant always has the checks, a fn that it calls those of its crate. What does as the program does in the library checks here.
+        let nochk = b.lib & crate::pre::NOCHK != 0 || g.opt.has(crate::opt::WRAP) && if self.depth == 0 { self.prom } else { b.lib & crate::pre::DEPENDS == 0 };
         let mut pc = 0;
         let r = loop {
             if pc == b.insts.len() { break [Cv::default(); 2]; }
-            let (mut i, nochk) = (b.insts[pc], b.lib & crate::pre::NOCHK != 0 || self.prom && self.depth == 0 && g.opt.has(crate::opt::WRAP));
+            let mut i = b.insts[pc];
             if self.depth == 0 { self.at = pc as u32; }
             let ty = rt(i.ty);
             if nochk && kd(ty) & FL == 0 { i.op = crate::cg::wraps(i.op); }
