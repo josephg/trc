@@ -152,6 +152,7 @@ pub struct Ir<'a> {
     pub insts: &'a [Inst], pub extra: &'a [u32], pub locals: &'a [Local], pub labels: &'a [Lab], pub loops: &'a [LoopRange], pub bigs: &'a [i64], pub params: &'a [u32],
     pub ltres: &'a [u32], pub bigcross: &'a [(u32, u32)], pub gcalls: &'a [(u32, u32, u32)], pub gargs: &'a [u32], pub paths: &'a [Path], pub hops: &'a [(u32, u32)], pub at: &'a [At], pub due: &'a [(u32, u32)], pub nodes: &'a [Node],
     /// Associated types to which this body, a first one, has pointers, which it takes for thin: see `Fx::wide`.
+    /// In a second body: types of values that it passes on as having no size.
     pub open: &'a [u32],
     pub sret: u32, pub ret: crate::glob::Ty, pub ncalls: u32, pub max_args: u32, pub ndrops: u32, pub unsorted: bool, pub deadb: bool, pub cabi: bool, pub track: bool, pub stop: u8, pub def: u32, pub lib: u8,
 }

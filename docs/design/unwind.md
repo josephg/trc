@@ -212,7 +212,7 @@ program is 24% longer: `.eh_frame` has 28 bytes per fn where macOS has 4.
 Each can be merged by itself.
 
 1. **Frames and tables without drops.** arm64 prologue, leaf stubs, `__unwind_info`; `.eh_frame` and header; `rt_try`, personality, stubs for `_Unwind_*`; a catch at the start. *Done when* `catch_unwind` works across fns that own nothing, on arm64 and x86-64; k100 and r1m byte for byte as long as class 1 says so, apart from prologues.
-   Done on arm64 macOS and x86-64 Linux. FreeBSD: made in the same way; seven programs of tests/unwind give there what rustc's give here (`FLAGS="-C panic=unwind" REMOTE=HOST tools/freebsd.sh`), the others and `extern "C"` have not been run.
+   Done on arm64 macOS, x86-64 Linux and x86-64 FreeBSD, and the default there. On FreeBSD tests/unwind and tests/panic give on stdout, and as exit status, what rustc's programs give here (`REMOTE=HOST tools/freebsd.sh COMPILER tests/unwind/*.rs`); stderr is not compared there.
 2. **Nodes** from the body pass, `elab`, glue. *Done when* `order.rs` agrees and `dropfuzz --unwind` is quiet: each program counts its events and panics at event n, for all n, against rustc. The generator exists; that one switch tests everything here.
    Done on arm64 macOS and x86-64.
 3. **Aborts and std's side**: `extern "C"`, panic in cleanup, hook, payloads, count. Default on. *Done when* the 21 files with `needs-unwind` in tests/ui/panics and the 11 in tests/ui/drop pass or have another reason.
@@ -220,6 +220,12 @@ Each can be merged by itself.
    `drop/array-partial-move-drop-order` asks for the order of a rustc newer than 1.100.1, which fails it as we do.
 4. **Coroutines**: state 2, flags. `asyncfuzz --unwind`. Built.
 5. **Real std** over it: threads and `join`. 245 files of tests/ui use `catch_unwind`, `resume_unwind`, `spawn` or the like; 161 have `needs-unwind`.
+   Done on arm64 macOS: `tests/realstd/unwind.rs` and `poison.rs` print what rustc's programs print. As built:
+   - Panics of both cores take one way: `__unwind_said` gets text and place of a failed check (`rt_report` in its "gives" mode, which prints nothing), `__unwind_start` passes them to `panic_impl`, so hook, count and payload are std's.
+   - The reader of rows is `core/src/lib/pers.rs`, for our core and the real one; what it calls differs: `panic_nounwind` and `panic_nounwind_nobacktrace` of the real core for a frame that may not unwind and for a panic in a drop.
+   - std has both crates `panic_unwind` and `panic_abort` in its images, with the same symbols. `attr::connect` takes the one that `-C panic` asks for; while a library is compiled neither counts.
+   - `tools/realstd.sh` compiles the library with `-C panic=unwind`, as rustc ships it: `std::sync::poison` is under that cfg, and a Mutex would never be poisoned otherwise. Programs without the flag still get `panic_abort`.
+   - `eh_personality` is accepted and never called.
 6. **`-O`**: `reads` in the passes there are by then.
 
 Measure at 1 (should be 0), 2 (r100cd, drop, async) and 3, with `-j 1` instruction counts.

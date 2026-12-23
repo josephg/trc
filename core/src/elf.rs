@@ -65,7 +65,9 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
     live(g, cgs, &o, fnpos, &fnobjs, &mut ext);
     let (mut names, exit) = imports(g, &ext);
     let end = ending(g, &mut names, exit);
+    let strong = names.len();
     let cells = cells(g, cgs, &o, &mut names);
+    let mut weak = if cells.is_empty() { vec![] } else { weak(g, &cells, strong) };
     let (mut libs, archives) = natives(g, &soname);
     let (tries, full, unw) = (o.tries, o.full, o.unw);
     let mut c = Objects::load(g, &archives, &mut names, &|n| version(os.libs, n).is_some());
@@ -83,8 +85,10 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
     let mut vers: Vec<Option<(usize, usize)>> = vec![];
     // `#[link_name = "name@VERSION"]` asks for a certain one, as with any linker.
     // `name@` is one that need not be there: its address is 0 then.
-    let weak: Vec<bool> = names.iter().map(|n| n.ends_with('@')).collect();
-    let known: Vec<_> = names.iter_mut().map(|n| match n.split_once('@') { Some((a, "")) => { *n = a; None } None => version(os.libs, n), Some((a, v)) => { *n = a; Some((version(os.libs, a).map_or(os.libc, |x| x.0), v.trim_start_matches('@'))) } }).collect();
+    weak.extend((0..names.len()).filter(|i| names[*i].ends_with('@')));
+    let mut known: Vec<_> = names.iter_mut().map(|n| match n.split_once('@') { Some((a, "")) => { *n = a; None } None => version(os.libs, n), Some((a, v)) => { *n = a; Some((version(os.libs, a).map_or(os.libc, |x| x.0), v.trim_start_matches('@'))) } }).collect();
+    // If a version is not there the program does not start, so nothing is said of it.
+    for &i in &weak { known[i] = None; }
     for pass in [false, true] { for (f, _) in known.iter().flatten() { if (*f == os.libc) == pass && files.iter().all(|x| x.0 != *f) { files.push((f, vec![])); } } }
     for k in &known { vers.push(k.map(|(f, v)| { let i = files.iter().position(|x| x.0 == f).unwrap(); let l = &mut files[i].1; (i, l.iter().position(|x| *x == v).unwrap_or_else(|| { l.push(v); l.len() - 1 })) })); }
     let ndyn = 12 + files.len() + bsd as usize + libs.len();
@@ -114,7 +118,7 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
     for (i, s) in names.iter().enumerate() {
         let o = str(s.as_bytes(), &mut strs) as u32;
         sym.extend(o.to_le_bytes());
-        match own(i) { None => { sym.extend([if weak[i] { 0x22 } else { 0x12 }, 0, 0, 0]); sym.extend([0; 16]); } Some(v) => { sym.extend([0x11, 0, 1, 0]); sym.extend(v.to_le_bytes()); sym.extend(8u64.to_le_bytes()); } }
+        match own(i) { None => { sym.extend([if weak.contains(&i) { 0x22 } else { 0x12 }, 0, 0, 0]); sym.extend([0; 16]); } Some(v) => { sym.extend([0x11, 0, 1, 0]); sym.extend(v.to_le_bytes()); sym.extend(8u64.to_le_bytes()); } }
     }
     // A number per symbol (1: no version), and what the numbers mean.
     let first: Vec<usize> = files.iter().scan(2, |n, f| { let x = *n; *n += f.1.len(); Some(x) }).collect();
@@ -140,7 +144,7 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
     for i in 0..g.objs.len() { if p.oaddr[i] != 0 { for &(o, t, add) in &ob(i).relocs {
         if let Some(c) = cells.iter().find(|c| c.0 == t as usize) { rela.extend(bind(p.oaddr[i] + o as u64, c.1, add as u64)); continue; }
         slots.push((p.oaddr[i] as usize + o as usize, p.oaddr[t as usize] + add as u64)); } } }
-    slots.sort_unstable();
+    slots.sort_unstable(); slots.dedup();
     for s in &slots { rela.extend([s.0 as u64, 8, s.1]); }
     let (mfile, maddr) = (p.dend, p.vend); // file offset and address
     let (osym, ostr) = (32, 32 + sym.len());
@@ -177,7 +181,7 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
     let nph = 7 + bsd as usize + unw as usize;
     let mut phdrs: Vec<(u32, u32, usize, usize, usize, usize, usize)> = vec![ // type, flags, file offset, address, size in the file, in memory, alignment
         (6, 4, 64, 64, 56 * nph, 56 * nph, 8), (3, 4, mfile, maddr, os.interp.len(), os.interp.len(), 1),
-        (1, 5, 0, 0, p.at, p.at, PAGE), (1, 6, p.text, p.text, p.dat - p.text, p.vend - p.text, PAGE), (1, 4, mfile, maddr, msize, msize, PAGE),
+        (1, 5, 0, 0, p.at, p.at, PAGE), (1, 6, p.text, p.text, p.dat - p.text, p.vend - p.text, PAGE.max(p.most)), (1, 4, mfile, maddr, msize, msize, PAGE),
         (2, 6, got + n * 8, got + n * 8, ndyn * 16, ndyn * 16, 8), (0x6474_e551, 6, 0, 0, 0, 0, 16),
     ];
     if bsd { phdrs.push((4, 4, mfile + note, maddr + note, 24, 24, 4)); }
@@ -263,6 +267,10 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
             // `unwind_::begin` comes back if nobody wants to know: a `nop` of 5 bytes in place of the call.
             if r.target == RPANIC | 3 && !full { unsafe { for (i, b) in [0x0f, 0x1f, 0x44, 0, 0].into_iter().enumerate() { *o.add(w + i).sub(1) = b; } } continue; }
             let t = match r.target >> 30 { 0 if x & RINST == 0 && g.fns[x as usize].body == 0 && g.fns[x as usize].import & crate::attr::OWN == 0 => got + g.fns[x as usize].import as usize * 8, 1 => p.oaddr[x as usize] as usize, 2 => match x { 0 => panic, 1 => panic + TELL / 2, 2 => around + 32, 3 => part_of(3), _ => around + 80 }, _ => code(x) };
+            // Code of an image that was made when `x` was only declared goes through a slot, which there is none of now: `call [rip + n]` and `mov r, [rip + n]`.
+            if r.target >> 30 == 0 && x & RINST == 0 && g.fns[x as usize].body == 0 && x < g.base.fns && g.fns[x as usize].import & crate::attr::OWN != 0 {
+                unsafe { let p = o.add(w - 2); if *p == 0xff && *p.add(1) == 0x15 { *p = 0x67; *p.add(1) = 0xe8; } else if *p == 0x8b && *p.add(1) & 0xc7 == 5 { *p = 0x8d; } }
+            }
             unsafe { (o.add(w) as *mut i32).write_unaligned(t as i32 - (bases[i] + w + 4) as i32); }
         }
     });

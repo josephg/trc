@@ -186,6 +186,7 @@ impl Emit for Cg<Arm64> {
     }
     #[inline]
     fn mov(&mut self, d: u32, s: u32) { if d != s { if (d | s) > 31 { return self.vmov(d, s); } self.w(0xaa0003e0 | d | s << 16); } }
+    fn or(&mut self, d: u32, s: u32) { self.w(0xaa000000 | d | d << 5 | s << 16); }
     /// d = n + imm (n may be SP).
     fn addi(&mut self, d: u32, n: u32, v: i64) {
         let (op, a) = if v < 0 { (0xd1000000, v.unsigned_abs()) } else { (0x91000000u32, v as u64) };
@@ -512,6 +513,11 @@ impl Emit for Cg<Arm64> {
         while n >= 32 { self.w(0xad400400 | s << 5 | (soff as u32 / 16) << 15); self.w(0xad000400 | d << 5 | (doff as u32 / 16) << 15); n -= 32; soff += 32; doff += 32; }
         while n > 0 {
             let lg = if n >= 16 { 4 } else { 31 - n.leading_zeros() };
+            // A word goes through a general register: it was mostly just stored from one and is loaded into one next, and both ways over v0 cost some cycles more.
+            if lg == 3 && [soff, doff].iter().all(|o| (-256..256).contains(o) || o & 7 == 0 && (0..4096 * 8).contains(o)) { if let Some(t) = [B, A].into_iter().find(|t| *t != d && *t != s) {
+                for (st, r, o) in [(0u32, s, soff), (1, d, doff)] { self.w(if o >= 0 && o & 7 == 0 { 0xf9400000 | (o as u32 >> 3) << 10 } else { 0xf8400000 | (o as u32 & 511) << 12 } ^ st << 22 | r << 5 | t); }
+                n -= 8; soff += 8; doff += 8; continue;
+            } }
             for (st, r, o) in [(0u32, s, soff), (1, d, doff)] {
                 // SIMD register transfers: size:111101:opc
                 let (sz, opc) = if lg == 4 { (0, 2 | (st ^ 1)) } else { (lg, st ^ 1) };
