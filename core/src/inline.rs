@@ -1216,6 +1216,7 @@ impl Inl {
     }
     /// Makes code of `b` better, if there is anything to do: then `out` has the result.
     pub fn top(&mut self, b: &Ir) -> Option<Ir<'_>> {
+        self.path.clear(); self.ring.clear();
         if b.cabi || b.stop != 0 || !b.hops.is_empty() || busy(self.g, b) { return None; }
         if !self.worth(b) { return None; }
         self.run(b);
