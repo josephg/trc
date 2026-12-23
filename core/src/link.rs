@@ -247,8 +247,11 @@ impl Walk<'_> {
     /// Fn `t` of an image, which code there names as itself: when that was made it was only declared.
     #[cold]
     fn far(&mut self, t: u32) {
-        let i = self.g.plain_fn(t) & (RINST - 1);
+        let g = self.g;
+        let i = g.plain_fn(t) & (RINST - 1);
         if i as usize >= self.o.ipos.len() { self.miss.push(i); return; }
+        // `wasmlink` numbers fns in advance.
+        if g.target.arch == crate::target::Arch::Wasm32 && self.fnpos[t as usize].0 != LATE { g.lates.lock().unwrap().push(t); }
         self.fnpos.set(t as usize, (LATE, i));
         self.add(RINST | i);
     }
@@ -261,9 +264,15 @@ impl Walk<'_> {
             if o >= self.base { if !self.code.is_empty() { if let Some(x) = self.code.get(&(o as u32)) { self.add(*x); } } continue; }
             let x = g.old_code(o);
             if x != NONE { self.o.fnobjs.push((o as u32, x)); self.add(x); }
+            // The static of this program that object `i` of the image stands for.
+            let mine = |i: usize| { let c = g.ob(i).own; if c == NONE || g.consts[c as usize].import & OWN == 0 { return NONE; } let k = &g.consts[c as usize]; let to = g.consts[(k.import & !OWN) as usize].obj; if (to as usize) < self.base { fail(k.tok, "unsupported: a static that the library declares and has"); } to };
+            let with = |bytes, relocs| { let x = g.ob(o); g.objs.set(o, Box::into_raw(Box::new(Obj { bytes, relocs, unset: x.unset.clone(), align: x.align, cst: x.cst, var: x.var, own: x.own, val: x.val }))); };
+            if g.ob(o).relocs.iter().any(|r| mine(r.1 as usize) != NONE) { with(g.ob(o).bytes.clone(), g.ob(o).relocs.iter().map(|r| { let to = mine(r.1 as usize); (r.0, if to != NONE { to } else { r.1 }, r.2) }).collect()); }
+            // Code reads its address from here.
+            let to = mine(o);
+            if to != NONE { with(vec![0; g.pw as usize], vec![(0, to, 0)]); continue; }
             let c = g.ob(o).own;
             if c != NONE && g.consts[c as usize].import != 0 {
-                if g.consts[c as usize].import & OWN != 0 { fail(g.consts[c as usize].tok, "unsupported: a static that the library declares"); }
                 g.cells.lock().unwrap().push((o as u32, c));
             }
         }

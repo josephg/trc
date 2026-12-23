@@ -101,7 +101,8 @@ mod __derust_m {
     fn __is_free(b: usize) -> bool { unsafe { let n = b + ((*__at(b)).size & !15); b != TOP && n != TOP && (*__at(n)).size & 1 == 0 } }
     /// Moves `TOP` to `s` bytes after `b`.
     fn __extend(b: usize, s: usize) -> bool { unsafe {
-        let (need, have) = (((b >> 4) + (s >> 4) + 4095) >> 12, __memory_size());
+        // `b` is 8 more than a multiple of 16, and the last block has 4 bytes behind its end.
+        let (need, have) = (((b >> 4) + (s >> 4) + 4096) >> 12, __memory_size());
         if need > 65535 { return false; }
         if need > have { let more = if have < 256 { have } else { 256 }; if __memory_grow(need - have + more) == 4294967295 && __memory_grow(need - have) == 4294967295 { return false; } }
         TOP = b + s;
