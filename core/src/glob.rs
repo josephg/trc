@@ -1407,6 +1407,7 @@ impl G {
             // Of something packed, copies of the fields are cloned.
             Tk::App(d, a, n) => { let l = list(a, n); let x = &self.adts[d as usize]; x.derive & if x.repr & attr::PACKED != 0 { (l & 1) * 3 } else { l } }
             Tk::Tuple(a, n) => list(a, n),
+            Tk::Closure(..) if self.coro(t).is_some() => 0,
             Tk::Closure(c, a) => { let c = &self.clos[c as usize]; let a = self.tuple_of(a); let l: Vec<Ty> = self.tylist.slice(c.caps as usize, c.ncaps as usize).iter().map(|t| self.subst(*t, a)).collect(); if l.iter().any(|t| self.hasp(*t)) { return false; } self.builtin(COPY, self.intern_tuple(&l)) as u8 | (self.builtin(CLONE, self.intern_tuple(&l)) as u8) << 1 }
             Tk::FnDef(..) | Tk::FnPtr(_) | Tk::Val(..) => 3,
             Tk::Proj(..) => (COPY..=CLONE).map(|i| (self.by_opaque(i, t) as u8) << i).sum(),

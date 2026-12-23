@@ -657,6 +657,15 @@ impl Fx<'_> {
         self.lent_end(t, p);
         self.jmp(end);
         self.bind(begun);
+        // The way of a panic drops what the body holds, but not the closure that called it.
+        if g.unwinds && g.room(t).is_some() {
+            let other = self.label();
+            let x = self.imm(PANICKED as i64); let c = self.e2(op::EQ, t::U8, mk(LOC, r), x);
+            self.br(false, c, other);
+            self.lent_end(t, p);
+            self.jmp(end);
+            self.bind(other);
+        }
         let last = self.imm(PANICKED as i64); let c = self.e2(op::LE, t::U8, mk(LOC, r), last);
         self.br(true, c, end);
         let pin = g.adts[self.lang(La::PIN) as usize];
@@ -705,6 +714,8 @@ impl Fx<'_> {
         let (b, z) = (self.load(t::USIZE, r, 0), self.imm(0));
         let x = self.e2(op::NE, t::USIZE, b, z);
         self.br(false, x, no);
+        // First, as this may panic, and then the future is dropped.
+        let z = self.imm(0); self.store(t::USIZE, r, 0, z);
         self.drop_now(c, q);
         self.bind(no);
     }
