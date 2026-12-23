@@ -244,7 +244,7 @@ with `tools/leaf.sh OLD,NEW ..`. Plain builds are only for quick iteration; neve
 - Diagnostics are minimal and there is no borrow checking.
 
 ## In flight
-- Programs that use much of the new language (EXPERIMENTS 43): method lookup by name and the impls of one trait are done (`crowd.rs`). Still more than linear, by programs written for it: impls of one generic type with items of the same names (`typestate`, x3.9 per doubling, 118 ms at 1,000), glob imports into one module (x6 to 7, 54 ms at 1,000), early returns past many live drops, `.await`s in one fn (both x3.6), supertraits 200 deep, `derive` on a struct of 4,000 fields (x2.5).
+- Programs that use much of the new language (EXPERIMENTS 44): method lookup by name and the impls of one trait are done (`crowd.rs`). Still more than linear, by programs written for it: impls of one generic type with items of the same names (`typestate`, x3.9 per doubling, 118 ms at 1,000), glob imports into one module (x6 to 7, 54 ms at 1,000), early returns past many live drops, `.await`s in one fn (both x3.6), supertraits 200 deep, `derive` on a struct of 4,000 fields (x2.5).
   `Drop::drop` is in the list of its name twice, so an explicit `x.drop()` is refused with the wrong message.
 - No sub-agents are running. minigen and difftest are finished (sub-agent's own report, not re-verified here):
   - `minigen --lines N --seed S [--profile normal|real|traits|closures|huge_fn|tiny_fns|types|wide_match|imports|one_module] -o F`,
