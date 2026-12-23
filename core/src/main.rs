@@ -481,7 +481,7 @@ fn compile<C: Gen>(Job { o, base, externs, given, assets }: Job) -> i32 {
         *g.nsym.get_mut() = g.syms.count();
         *g.files.known.get_mut() = assets; g.assets();
         *g.nsym.get_mut() = g.syms.count();
-        if *g.main == u32::MAX && !o.lib { fail(0, "`main` function not found in crate"); }
+        if *g.main == u32::MAX && !o.lib && !o.cdylib { fail(0, "`main` function not found in crate"); }
         *g.dfn0.get_mut() = g.fns.len() as u32;
         *g.direct.get_mut() = if g.connect() { u32::MAX } else { g.base.fns };
         subt("imports");
@@ -1291,7 +1291,7 @@ fn signatures(g: &'static G, threads: usize, lib: bool) {
     copy_fields(g, &mut fx);
     if g.unions.load(Relaxed) { unions(g, &mut fx); }
     if *g.hc || g.packed.load(Relaxed) { copies(g, &mut fx); }
-    if !lib { let mf = g.fns[*g.main as usize]; 
+    if !lib && *g.main != u32::MAX { let mf = g.fns[*g.main as usize]; 
         if mf.gt != 0 || matches!(g.tok(mf.sig - 1), lex::k::GT | lex::k::SHR) { fail(mf.sig - 1, "`main` function is not allowed to have generic parameters"); }
         if g.find_where(mf.sig) != 0 { fail(mf.sig, "`main` function is not allowed to have a `where` clause"); }
         if mf.nparams != 0 || mf.ret != t::UNIT && mf.ret != t::NEVER { fail(mf.sig, "`main` must take no arguments and return `()`"); } }

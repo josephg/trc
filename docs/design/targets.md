@@ -136,7 +136,8 @@ Memory: stack 1 MiB first, so that an overflow traps instead of writing over dat
 1.1 M instructions per program [M]. The heap: boundary tags (4 bytes per block), lists by size, neighbours joined at once, the end given back to the unused rest; `realloc` grows in place where it can. As fast as macOS's on `run_c/02_heap` [M].
 What is not C's begins with `__`, so an extern fn of the program called `flush` or `panic` is not taken for the runtime's. A declaration whose wasm signature differs from another one or from the runtime's (`labs` with `i64`) is an error if it is used. Names we do not have become imports from `env`, and the module does not start under wasmtime. With the real std (which calls WASI itself) only the allocator is needed.
 
-wasm32-unknown-unknown: exports `main` and `memory`; every `extern` is an import from `env`; a panic is `unreachable`.
+wasm32-unknown-unknown: exports `main` and `memory`; a panic is `unreachable`. On both wasm targets fns with `#[no_mangle]` or `#[export_name]` are exports too, an `extern` is
+an import from the module that `#[link(wasm_import_module = "..")]` names, or from `env`, and `--crate-type cdylib` makes a program without `main` (for WASI with `_initialize`).
 
 rustc differs: a panic in its wasm ends in a trap, exit code 134, and what stdout still held is lost. We flush and exit with 101.
 
