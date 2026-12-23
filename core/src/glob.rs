@@ -537,6 +537,7 @@ impl<const P: usize> Ids<P> {
         for e in l { let mut i = (e >> 32) as usize; while v[1 + (i & m)] != 0 { i += 1; } v[1 + (i & m)] = e; }
         v
     }
+    pub fn below(&self, i: usize) -> impl Iterator<Item = *const u64> + '_ { self.old.iter().map(move |t| t[i] as *const u64) }
     pub fn stand_on(&self, l: impl Iterator<Item = [*const u64; P]>) { *self.old.get_mut() = l.map(|t| t.map(|t| t as *const AtomicU64)).collect(); }
     #[inline(never)]
     fn add(&self, h: u64, eq: impl Fn(u32) -> bool, new: impl FnOnce() -> u32) -> u32 {
@@ -2230,6 +2231,9 @@ impl G {
     /// Is module `m` one of our core?
     #[inline]
     pub fn in_core(&self, m: u32) -> bool { m.wrapping_sub(self.core.0) < self.core.1 }
+    /// Or of the real alloc or std, or of a crate that they use? Then its code is that of the library, however the program is made.
+    #[inline]
+    pub fn in_lib(&self, m: u32) -> bool { m < self.old.modules || self.in_core(m) }
     /// May a program not name `sym` of module `m`, or that module itself (`NONE`)? Without its feature `core::intrinsics` has only what was stable before it.
     #[cold]
     pub fn gated(&self, m: u32, sym: u32) -> bool { m == *self.intrm && (sym == NONE || !matches!(self.name(sym), "transmute" | "copy" | "copy_nonoverlapping" | "write_bytes")) && self.syms.find("core_intrinsics").is_none() }
