@@ -336,6 +336,8 @@ impl Fx<'_> {
                 let end = q + (g.tok(q) >> 6);
                 self.prom_expr(q + 3).filter(|e| *e + (g.tok(*e) == k::COMMA) as u32 == end).map(|_| end + 1)
             }
+            // An item in a block.
+            k::MACID if t >> 6 == s::MACRO_RULES => None,
             k::MACID => self.prom_mac(q),
             k::STR | k::BSTR => { self.pt = t::NEVER; Some(q + 1) }
             k::LP | k::NTO => {

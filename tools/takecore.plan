@@ -1,0 +1,179 @@
+# The plan of tools/takecore.py: Python, for `PLAN`, a list of modules. What needs `fmt::Formatter` (Display, Error, escapes) waits for `dyn`.
+FMT = '\nimpl fmt::Display for?\nimpl Error for?\nuse crate::error::Error?\nuse crate::fmt::{F?\n'
+# Iterators of ours have no `advance_by` and nothing for `TrustedLen`; what is left out has a default or cannot be named by a stable program.
+ITER = '\nadvance_by? advance_back_by? __iterator_get_unchecked?\nimpl TrustedLen for?\nimpl TrustedRandomAccess for?\nimpl TrustedRandomAccessNoCoerce for?\n'
+CASE = '''        #[$stab:meta]
+        #[$dendstab:meta]
+        #[$fusedstab:meta]
+        #[$exactstab:meta]
+        #[$displaystab:meta]
+'''
+def between(path, a, b):
+    """The text of a tidy file from `a` up to and without `b`, for changes that take it out."""
+    t = tidy(open(src + path, encoding='utf8').read()); i = t.index(a); return t[i:t.index(b, i)]
+char_mod = between('char/mod.rs', '            fn advance_by(&mut self, n: usize)', '        }\n        #[$dendstab]')
+char_back = between('char/mod.rs', '            fn advance_back_by(&mut self, n: usize)', '        }\n        #[$fusedstab]')
+char_len = between('char/mod.rs', '            fn is_empty(&self) -> bool {\n                self.0', '        }\n        unsafe impl TrustedLen')
+char_tail = between('char/mod.rs', '        unsafe impl TrustedLen for $ITER_NAME {}', '    }\n}\ncasemappingiter_impls!')
+# Macros of the real core for its own use, as far as we need them: a message is the one for constants, checks for undefined behaviour are left out, and what constants do is done always.
+MACROS = '''macro_rules! const_panic { ($a:literal, $($t:tt)*) => { panic!($a) }; }
+macro_rules! assert_unsafe_precondition { ($($t:tt)*) => {}; }
+macro_rules! const_eval_select { (@capture $c:tt -> $r:ty: if const $(#[$a:meta])* $x:block else $($t:tt)*) => { $x }; }
+'''
+INTERNAL = '\nuse crate::panic::const_panic?\nuse crate::ub_checks?\nuse crate::intrinsics::const_eval_select?\n'
+# Of the real core these are types with impls of `Fn`, whose methods ours has not.
+STRFNS = '''type LinesMap = for<'a> fn(&'a str) -> &'a str;
+const LinesMap: LinesMap = |line| { let Some(line) = line.strip_suffix('\\n') else { return line }; let Some(line) = line.strip_suffix('\\r') else { return line }; line };
+type IsWhitespace = fn(char) -> bool;
+const IsWhitespace: IsWhitespace = |c| c.is_whitespace();
+pub(crate) type IsAsciiWhitespace = for<'a> fn(&'a u8) -> bool;
+pub(crate) const IsAsciiWhitespace: IsAsciiWhitespace = |b| b.is_ascii_whitespace();
+type IsNotEmpty = for<'a, 'b> fn(&'a &'b str) -> bool;
+const IsNotEmpty: IsNotEmpty = |s| !s.is_empty();
+pub(crate) type BytesIsNotEmpty = for<'a, 'b> fn(&'a &'b [u8]) -> bool;
+pub(crate) const BytesIsNotEmpty: BytesIsNotEmpty = |s| !s.is_empty();
+type UnsafeBytesToStr = for<'a> fn(&'a [u8]) -> &'a str;
+const UnsafeBytesToStr: UnsafeBytesToStr = |s| unsafe { from_utf8_unchecked(s) };
+'''
+# `NonZero<u128>` does not exist, so not by that.
+old = lambda n: f'            match NonZero::new(self) {{\n                Some(v) => Some(v.{n}_one()),\n                None => None,\n            }}\n'
+new = lambda x: f'            if self == 0 {{ None }} else {{ Some({x}) }}\n'
+def ints(kind, names):
+    """Of the methods in `int_impl!` or `uint_impl!` those with these names, as a macro over type, that of the same width with a fixed size, and that with the other sign."""
+    t = tidy(open(src + f'num/{kind}_macros.rs', encoding='utf8').read()); names = set(names.split())
+    b = t[t.index('    ) => {\n') + 11:t.rindex('    }\n}')]
+    have = {title(b[h:x]) for _, _, h, x in items(b)}; assert names <= have, (kind, names - have)
+    return f'macro_rules! more_{kind} {{ ($SelfT:ident $ActualT:ident ${"Signed" if kind == "uint" else "Unsigned"}T:ident) => {{ impl $SelfT {{\n' + pick(b, lambda n, inner: n in names).replace(old('highest'), new('Self::BITS - 1 - self.leading_zeros()')).replace(old('lowest'), new('self.trailing_zeros()')) + '} }; }\n'
+def no128(t): return re.sub(r', [ui]128\b', '', re.sub(r'\n\w+!\([ui]128\b.*\);|\n\w+!\(.*=> [ui]128\);', '', t))
+PLAN = [
+    ('', MACROS),
+    ('unicode', '#![allow(non_snake_case)]\n' + file('unicode/mod.rs', 'unicode_data') + write('unicode_data', file('unicode/unicode_data.rs'))),
+    ('char',
+        file('char/mod.rs', FMT + ITER + '''
+            EscapeUnicode* EscapeDefault* EscapeDebug*
+            use crate::escape
+            use crate::ascii
+            use self::methods::EscapeDebugExtArgs
+            use crate::num::NonZero
+            convert decode methods is_empty''', change=[(CASE, '', 1), ('        #[$stab]\n', '', 2), ('        #[$dendstab]\n', '', 1), ('        #[$fusedstab]\n', '', 1), ('        #[$exactstab]\n', '', 1), (char_mod, '', 1), (char_len, '', 1), (char_back, '', 1), (char_tail, '', 1)])
+        + write('convert', ('', file('char/convert.rs', FMT + INTERNAL)))
+        + write('decode', ('', file('char/decode.rs', FMT)))
+        + write('methods', ('', file('char/methods.rs', '''escape_unicode escape_debug_ext escape_debug escape_default EscapeDebugExtArgs as_ascii as_ascii_unchecked
+            impl EscapeDebugExtArgs
+            ''' + INTERNAL)))),
+    ('str', STRFNS +
+        file('str/mod.rs', INTERNAL + '''
+            use iter::{EscapeDebug
+            use lossy::
+            use crate::char::
+            slice_error_fail_ct lossy as_ascii as_ascii_unchecked escape_debug escape_default escape_unicode len as_bytes substr_range as_str copy_from_str eq_ignore_case_unnormalized
+            impl_fn_for_zst!
+            impl !crate::error::Error for''', change=[('; it is inside {ch:?} (bytes {range:?} of string)', '', 2), ('use crate::{ascii, mem};', 'use crate::mem;', 1), ('crate::intrinsics::const_eval_select((s, begin, end), slice_error_fail_ct, slice_error_fail_rt)', 'slice_error_fail_rt(s, begin, end)', 1)])
+        + write('count', ('', file('str/count.rs')))
+        + write('converts', ('', file('str/converts.rs', change=[('&*ptr::from_raw_parts(ptr, len)', 'from_utf8_unchecked(crate::slice::from_raw_parts(ptr, len))', 1), ('&mut *ptr::from_raw_parts_mut(ptr, len)', 'from_utf8_unchecked_mut(crate::slice::from_raw_parts_mut(ptr, len))', 1)])))
+        + write('error', ('', file('str/error.rs', FMT)))
+        + write('iter', ('', 'use crate::iter::{Copied, Filter, FusedIterator, Map};\nuse super::{BytesIsNotEmpty, IsAsciiWhitespace, IsNotEmpty, IsWhitespace, LinesMap, UnsafeBytesToStr, from_utf8_unchecked};\n' + file('str/iter.rs', FMT + INTERNAL + ITER + '''
+            use crate::iter::
+            use crate::num::
+            use crate::ops::Try
+            use super::{ BytesIsNotEmpty
+            is_empty? try_fold?
+            EscapeDebug* EscapeDefault* EscapeUnicode* escape_types_impls! escape_types_impls
+            ''')))
+        + write('pattern', file('str/pattern.rs', FMT + INTERNAL + 'simd_contains small_slice_eq', change=[('target_feature = "sse2"', 'target_feature = "taken"', None), ('target_feature = "neon"', 'target_feature = "taken"', None)]))
+        + write('traits', ('', file('str/traits.rs', INTERNAL + '''
+            use crate::cmp
+            impl Ord for str
+            impl PartialEq for str
+            impl Eq for str
+            impl PartialOrd for str
+            impl SliceIndex<str> for ops::Range<
+            impl SliceIndex<str> for range::RangeFrom
+            impl SliceIndex<str> for range::RangeInclusive
+            impl SliceIndex<str> for range::RangeToInclusive''', change=[('use crate::{ops, range};', 'use crate::{ops, ops as range};', 1)])))
+        + write('validations', ('', file('str/validations.rs', INTERNAL + 'use crate::num::niche_types', change=[('NonAsciiCodePoint::new_unchecked(ch) }.as_inner()', 'ch }', 2)])))),
+    ('num_', ('', file('num/error.rs', FMT + 'impl From<!> for TryFromIntError') + 'use crate::str::FromStr;\n' + file('num/mod.rs', only='''can_not_overflow ASCII_CASE_MASK from_ascii_bytes_radix_panic from_str_int_impl
+        from_str_int_impl!
+        is_ascii to_ascii_uppercase to_ascii_lowercase ascii_change_case_unchecked eq_ignore_ascii_case make_ascii_uppercase make_ascii_lowercase
+        is_ascii_alphabetic is_ascii_uppercase is_ascii_lowercase is_ascii_alphanumeric is_ascii_digit is_ascii_octdigit is_ascii_hexdigit is_ascii_punctuation is_ascii_graphic is_ascii_whitespace is_ascii_control
+        is_utf8_char_boundary repeat_u8 repeat_u16 is_utf16_surrogate''', change=[(between('num/mod.rs', '            pub fn from_ascii_bytes<T>', '            pub(super) const fn from_ascii_bytes_radix_impl'), '', 1)]))),
+    ('mem_', ('', 'use crate::intrinsics;\n' + file('mem/mod.rs', only='SizedTypeProperties\nimpl<T> SizedTypeProperties for T', change=[(between('mem/mod.rs', '    const ALIGNMENT: Alignment', '    const IS_ZST'), '', 1), (between('mem/mod.rs', '    const LAYOUT: Layout', '    const MAX_SLICE_LEN'), '', 1)]) + 'impl<T> SizedTypeProperties for T {}\n')),
+    ('range_', ('', 'use crate::ops::{Range, RangeFrom, RangeFull, RangeInclusive, RangeTo, RangeToInclusive};\nuse self::Bound::*;\n' + file('ops/range.rs', FMT + '''
+        RangeFull Range RangeFrom RangeTo RangeInclusive RangeToInclusive
+        impl fmt::Debug for
+        impl<Idx
+        use crate::hash
+        use crate::marker::Destruct?'''))),
+    # Integer methods that ours lacks; most of the others are ours, small and quick to compile.
+    ('num_more', ('', 'use crate::intrinsics;\nmod imp { ' + write('overflow_panic', file('num/imp/overflow_panic.rs', change=[('pub(in crate::num)', 'pub(crate)', None)])) + '}\n'
+        + ints('uint', '''BITS checked_sub_signed overflowing_sub_signed saturating_sub_signed wrapping_sub_signed strict_add strict_add_signed strict_sub strict_sub_signed strict_mul strict_div strict_div_euclid strict_rem
+            strict_rem_euclid strict_neg strict_shl strict_shr strict_pow unbounded_shl unbounded_shr unchecked_shl unchecked_shr wrapping_div_euclid wrapping_rem_euclid overflowing_div_euclid overflowing_rem_euclid
+            carrying_mul carrying_mul_add funnel_shl funnel_shr unchecked_funnel_shl unchecked_funnel_shr isolate_highest_one isolate_lowest_one highest_one lowest_one bit_width''')
+        + ints('int', '''BITS strict_add strict_add_unsigned strict_sub strict_sub_unsigned strict_mul strict_div strict_div_euclid strict_rem strict_rem_euclid strict_neg strict_abs strict_shl strict_shr strict_pow
+            unbounded_shl unbounded_shr unchecked_shl unchecked_shr unchecked_neg wrapping_div_euclid wrapping_rem_euclid overflowing_div_euclid overflowing_rem_euclid isolate_highest_one isolate_lowest_one highest_one lowest_one clamp_magnitude carrying_mul carrying_mul_add''')
+        + '''more_uint! { u8 u8 i8 } more_uint! { u16 u16 i16 } more_uint! { u32 u32 i32 } more_uint! { u64 u64 i64 } more_uint! { u128 u128 i128 }
+#[cfg(target_pointer_width = "32")] more_uint! { usize u32 isize } #[cfg(target_pointer_width = "64")] more_uint! { usize u64 isize }
+more_int! { i8 i8 u8 } more_int! { i16 i16 u16 } more_int! { i32 i32 u32 } more_int! { i64 i64 u64 } more_int! { i128 i128 u128 }
+#[cfg(target_pointer_width = "32")] more_int! { isize i32 usize } #[cfg(target_pointer_width = "64")] more_int! { isize i64 usize }
+''')),
+    ('intrinsics_', ('pub(crate) ', 'use crate::intrinsics as super_;\n' + file('intrinsics/fallback.rs', change=[('super::', 'super_::', None)]))),
+    # `T::NonZeroInner` is one struct whose niche the compiler knows. Without 128 bits, for which there are no niches.
+    ('nonzero', ('pub(crate) ', '#[lang = "non_zero"] #[derive(Clone, Copy)] #[repr(transparent)] pub struct NonZeroInner<T>(T);\nimpl<T: ZeroablePrimitive + crate::fmt::Debug> crate::fmt::Debug for NonZero<T> {}\nimpl<T> StructuralPartialEq for NonZeroInner<T> {}\nuse crate::{intrinsics, marker::StructuralPartialEq, ptr, slice};\n' + no128(file('convert/num.rs', only='impl_nonzero_int_from_nonzero_int\nimpl_nonzero_int_try_from_int\nimpl_nonzero_int_try_from_nonzero_int')) + file('num/nonzero.rs', FMT + INTERNAL + '''
+        use crate::clone::
+        use crate::marker::
+        use crate::num::imp
+        use crate::panic::{RefUnwindSafe
+        use crate::{fmt
+        impl_nonzero_fmt!
+        impl_nonzero_fmt
+        impl_nonzero_auto_trait!
+        impl<T> UseCloned for
+        impl<T> TrivialClone for''', change=[('super::niche_types::$NonZeroInner', 'NonZeroInner<$primitive>', 1), ('        #[$stability:meta]\n', '', None), ('        #[$stability]\n', '', None),
+            ('    NonZeroU128Inner(u128),\n', '', 1), ('    NonZeroI128Inner(i128),\n', '', 1), ('    u128,\n', '', 1), ('    i128,\n', '', 1),
+            (between('num/nonzero.rs', 'nonzero_integer! {\n    Self = NonZeroU128', '#[cfg('), '', 1), (between('num/nonzero.rs', 'nonzero_integer! {\n    Self = NonZeroI128', '#[cfg('), '', 1),
+            ('ub_checks::assert_unsafe', 'assert_unsafe', None), ('n.try_map(NonZero::new)', '{ let mut i = 0; while i < N { NonZero::new(n[i])?; i += 1; } Some(n.map(|x| unsafe { NonZero::new_unchecked(x) })) }', 1),
+            ('use super::{IntErrorKind', 'use crate::num_::{IntErrorKind', 1), ('imp::int_log10::$Int(self)', 'self.get().ilog10()', 1), ('forward_ref_unop! { impl Neg, neg for NonZero<$Int>,\n         }', "impl<'a> Neg for &'a NonZero<$Int> { type Output = NonZero<$Int>; #[inline] fn neg(self) -> NonZero<$Int> { -*self } }", 1)]))),
+    # Ours stay: iterators over all of a slice, and small methods whose bodies are compiled again for each type.
+    ('slice',
+        'pub use crate::slice_::{Iter, IterMut, from_mut, from_raw_parts, from_raw_parts_mut, from_ref};\n' + file('slice/mod.rs', FMT + INTERNAL + '''
+            use crate::clone::TrivialClone
+            use crate::marker::Destruct
+            use crate::simd
+            use crate::{fmt, hint, ptr, range, slice}
+            use ascii::
+            use iter::{Iter, IterMut}
+            use raw::
+            memchr sort ascii cmp index iter raw rotate specialize
+            len is_empty as_ptr as_mut_ptr first last iter iter_mut swap reverse contains fill
+            sort_unstable sort_unstable_by sort_unstable_by_key partial_sort_unstable partial_sort_unstable_by partial_sort_unstable_by_key select_nth_unstable select_nth_unstable_by select_nth_unstable_by_key
+            as_simd as_simd_mut align_to_uninit_mut CloneFromSpec
+            split_off split_off_mut split_off_first split_off_first_mut split_off_last split_off_last_mut split_point_of Direction subslice_range
+            impl<T> CloneFromSpec
+            impl [f32]
+            impl [f64]
+            impl GetDisjointMutIndex for range::''', change=[('self.spec_clone_from(src);', 'let mut i = 0; while i < src.len() { self[i].clone_from(&src[i]); i += 1; }', 1), ('crate::ptr::align_offset(ptr, align_of::<U>())', 'ptr.align_offset(align_of::<U>())', None),
+            # Unstable: the method of another trait goes first.
+('    #[inline]\n    pub const fn as_slice(&self) -> &[T] {\n        self\n    }\n', '', 1), ('    #[inline]\n    pub const fn as_mut_slice(&mut self) -> &mut [T] {\n        self\n    }\n', '', 1)])
+        + 'use crate::{hint, ops as range, ptr, slice};\n'
+        + write('index', ('pub(crate) ', 'use crate::slice_::slice_get_unchecked;\n' + file('slice/index.rs', INTERNAL + 'use crate::intrinsics::slice_get_unchecked\nuse crate::marker::Destruct\nimpl<T> SliceIndex<[T]> for range::\nimpl<T> SliceIndex<[T]> for ops::IndexRange', change=[('use crate::{ops, range};', 'use crate::ops;', 1), ('crate::intrinsics::offset(ptr, offset)', 'ptr.add(offset)', 2), ('crate::intrinsics::aggregate_raw_ptr(ptr, len)', 'ptr.cast_slice(len)', 2)])))
+        + write('rotate', ('', file('slice/rotate.rs')))
+        + write('ascii', ('', 'use crate::{iter::{self, Filter, FusedIterator}, ops, slice::Split, str::{BytesIsNotEmpty, IsAsciiWhitespace}};\n' + file('slice/ascii.rs', FMT + INTERNAL + '''EscapeAscii* as_ascii as_ascii_unchecked escape_ascii
+            use core::ascii::EscapeDefault
+            use crate::{
+            impl_fn_for_zst!''', change=[('target_feature = "sse2"', 'target_feature = "taken"', None), ('target_feature = "neon"', 'target_feature = "taken"', None)])))
+        + write('memchr', file('slice/memchr.rs', INTERNAL))
+        + write('iter', ('', 'use super::{Iter, IterMut};\n' + file('slice/iter/macros.rs', only='forward_iterator') + file('slice/iter.rs', FMT + INTERNAL + ITER + '''
+            Iter IterMut macros is_empty
+            impl<T> !Iterator for [T]
+            impl<'a, T> IntoIterator for &'a
+            impl<'a, T> Iter<
+            impl<'a, T> IterMut<
+            impl<T: Sync> Sync for Iter
+            impl<T: Sync> Send for Iter
+            impl<T: Send> Send for Iter<?
+            impl<T: Send> Send for IterMut
+            impl<T: Sync> Sync for IterMut?
+            impl<T> Clone for Iter<
+            impl<T> AsRef<[T]> for Iter
+            iterator!''')))),
+]

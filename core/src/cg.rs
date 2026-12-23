@@ -607,7 +607,8 @@ impl<I> Cg<I> where Cg<I>: Emit {
             self.addi(h, h, l.off as i64); self.mem(true, KPTR, h, Self::SP, s); self.addi(h, h, -(l.off as i64));
             self.loc[t] = Loc { k: Lk::Slot, own: false, r: 0, off: s };
         } }
-        self.live_lazy.clear();
+        // Those that refer to other registers still wait.
+        let mut v = std::mem::take(&mut self.live_lazy); v.retain(|&t| self.loc[t as usize].k == Lk::Addr); self.live_lazy = v;
         self.lazy &= !(1 << h);
     }
 
