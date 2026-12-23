@@ -1169,7 +1169,8 @@ impl Inl {
             op::CAST => {
                 let a = self.now(i.a);
                 if let Some(v) = self.cval(a).filter(|_| g.pw != 4 || i.ty != i.b) { let t = kind(g, i.ty); let v = crate::ir::fcast(v, kind(g, i.b), t); if !(t & FL != 0 && nan(v, t)) { self.s.vals[k] = self.imm(v); return; } }
-                self.s.vals[k] = self.one(op::CAST, i.ty, a, i.b);
+                let v = self.one(op::CAST, i.ty, a, i.b); self.s.vals[k] = v;
+                if is_ref(i.b) && !is_ref(i.ty) { self.full(v, i.b); }
             }
             o if o <= op::GE => {
                 let (x, y) = (self.now(i.a), self.now(i.b));
