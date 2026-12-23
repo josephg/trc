@@ -56,6 +56,7 @@ impl<'g> Fx<'g> {
         let w = self.pair(w).1;
         let w = self.sh(w);
         if mods(w) == 0 || self.der(w).0 != REF || self.same(w, t) != 0 { return r; }
+        if self.same(self.der(w).1, self.der(t).1) != 0 { return self.coerce(r, w); }
         self.coerce_ref(r, w).unwrap_or(r)
     }
     /// Numbers of which one is behind a `&`: the operator is builtin (`enforce_builtin_binop_types`), which matters while the type of a literal is open.

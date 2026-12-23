@@ -623,12 +623,13 @@ fn outputs(g: &G, o: &opts::Opts, lib: &mut [u8], bin: &[u8]) -> i32 {
     if !o.rmeta.is_empty() && !one(&o.rmeta, "metadata", if o.lib { image::write(&o.rmeta, lib, o.repro) } else { std::fs::write(&o.rmeta, "") }) { return 1; }
     if !o.rlib.is_empty() {
         // Both files are the same.
-        let _ = std::fs::remove_file(&o.rlib);
-        if !one(&o.rlib, "link", if o.rmeta.is_empty() || std::fs::hard_link(&o.rmeta, &o.rlib).is_err() { image::write(&o.rlib, lib, o.repro) } else { Ok(()) }) { return 1; }
+        if !image::special(&o.rlib) { let _ = std::fs::remove_file(&o.rlib); }
+        if !one(&o.rlib, "link", if o.rmeta.is_empty() || image::special(&o.rlib) || std::fs::hard_link(&o.rmeta, &o.rlib).is_err() { image::write(&o.rlib, lib, o.repro) } else { Ok(()) }) { return 1; }
     }
     if !o.bin.is_empty() {
-        let _ = std::fs::remove_file(&o.bin);
-        if !one(&o.bin, "link", std::fs::OpenOptions::new().write(true).create_new(true).mode(0o755).open(&o.bin).and_then(|mut f| f.write_all(bin))) { return 1; }
+        let dev = image::special(&o.bin);
+        if !dev { let _ = std::fs::remove_file(&o.bin); }
+        if !one(&o.bin, "link", if dev { std::fs::write(&o.bin, bin) } else { std::fs::OpenOptions::new().write(true).create_new(true).mode(0o755).open(&o.bin).and_then(|mut f| f.write_all(bin)) }) { return 1; }
     }
     0
 }

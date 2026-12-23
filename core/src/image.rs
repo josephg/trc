@@ -300,10 +300,12 @@ fn names(n: &Names, over: &[&Image]) -> Vec<NameSlot> {
     }
     v
 }
-
+/// Is there something at `path` that is written into, not replaced: a device or a pipe?
+pub fn special(path: &str) -> bool { std::fs::metadata(path).is_ok_and(|m| !m.is_file() && !m.is_dir()) }
 /// Writes an image so that nobody sees half of one, and notes the time of the file in it: as long as that and the size are right, `open` trusts it.
 /// With `plain` it does not, so that the bytes are always the same, and `open` has to read all.
 pub fn write(path: &str, b: &mut [u8], plain: bool) -> std::io::Result<()> {
+    if special(path) { return std::fs::write(path, b); }
     static N: AtomicU64 = AtomicU64::new(0);
     let t = std::time::SystemTime::now();
     let ns = t.duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.as_nanos() as u64);
