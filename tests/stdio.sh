@@ -29,4 +29,8 @@ for c in a b c d e f g; do
       r=$?; [ $r = 134 ] && [ $c$how != c${how#full} ] && r=101; [ $how = pipe ] && [ $c != d ] && r=0; echo "exit $r" >> $d/$x.o; grep -av "^thread 'main' \|^called \|^note: \|^failed printing\|^$" $d/$x.o | sed "s/thread 'main'.*//" > $d/$x.g; done
     [ $how = full ] && for x in r m; do tr -d '\n' < $d/$x.g > $d/$x.o; mv $d/$x.o $d/$x.g; done # rustc's message begins with a line feed
     n=$((n + 1)); cmp -s $d/r.g $d/m.g || { echo "stdio $c $how: differs"; diff -a $d/r.g $d/m.g | head -6 | cut -c1-200; bad=1; }; done; done
+# An option that rustc does not know is an error, not nothing.
+echo 'fn main() {}' > $d/o.rs
+for a in -Crubbish=1 "-C rubbish=1" --codegen=foo; do $cc "$a" $d/o.rs -o $d/m 2> $d/o.e && { echo "option $a: taken"; bad=1; }; grep -q 'unknown codegen option' $d/o.e || { echo "option $a: no message"; bad=1; }; done
+for a in -Cdebug_assertions=on -Ccodegen-units=1 -Cstrip=symbols --codegen=debug_assertions; do $cc $a $d/o.rs -o $d/m || { echo "option $a: refused"; bad=1; }; done
 echo "stdio: $n runs compared"; exit $bad

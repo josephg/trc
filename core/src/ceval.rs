@@ -448,6 +448,38 @@ fn read_fields(g: &G, adt: u32) {
     x.state = 2;
     done(fx);
 }
+/// Which fields, in the order of `G::fields`, have a type that `derive(PartialEq)` takes for a number: it goes by the name that is written, behind references.
+#[cold]
+pub fn scalars(g: &G, a: &Adt) -> Vec<bool> {
+    let mut l = vec![];
+    let mut list = |mut p: u32, kind: u8| {
+        if kind == 2 { return; }
+        let end = p + (g.tok(p) >> 6);
+        p += 1;
+        while p < end {
+            p = g.present(p, end, |q| g.skip_field(q, end));
+            if p >= end { break; }
+            let next = g.skip_field(p, end);
+            if a.kind != 3 { crate::collect::vis_at(g, a.module, &mut p); }
+            if kind == 0 { p += 2; }
+            loop { p += match g.tok(p) & 63 { k::AND | k::ANDAND | k::LIFE | k::NTO => 1, k::STAR => 2, _ if g.tok(p) == kw(s::MUT) => 1, _ => break }; }
+            let t = g.tok(p);
+            l.push(t == tok(k::LP, 1) || t & 63 == k::IDENT && !matches!(g.tok(p + 1) & 63, k::PATH | k::LT | k::SHL) && (matches!(t >> 6, s::BOOL | s::TCHAR | s::I8 | s::I16 | s::I32 | s::I64 | s::I128 | s::U8 | s::U16 | s::U32 | s::U64 | s::U128 | s::F32 | s::F64) || matches!(g.name(t >> 6), "f16" | "f128")));
+            p = next;
+        }
+    };
+    if a.kind != 3 { list(a.tok, a.kind); return l; }
+    let mut p = a.tok + 1;
+    for v in a.variants..a.variants + a.nvariants {
+        p = g.present(p, NONE, |q| g.skip_variant(q)) + 1;
+        let v = g.variants[v as usize];
+        list(p, v.kind);
+        if v.kind != 2 { p += (g.tok(p) >> 6) + 1; }
+        if v.tok != 0 { p = g.skip_expr(p + 1); }
+        p += 1;
+    }
+    l
+}
 /// What a struct ends in whose last field has type `t`: see `Adt::tail`.
 fn tail(g: &G, a: &Adt, adt: u32, mut t: Ty, fx: &Fx) -> Ty {
     loop {
@@ -923,7 +955,7 @@ impl Vm<'_> {
                     let who = if b.track { self.who } else { b.at.binary_search_by_key(&(pc as u32), |a| a.i).map_or_else(|_| self.tok(), |a| b.at[a].tok) };
                     if f & CLOF == 0 && g.fns[f as usize].intr == intr::CALLER { tmp[pc] = Cv { v: 0, obj: GLOB + crate::places::caller(g, who), un: 0 }; pc += 1; continue; }
                     let who = std::mem::replace(&mut self.who, who);
-                    if self.depth >= g.mac.limit.load(Relaxed).min(1000) { self.bad("reached the configured maximum number of stack frames"); }
+                    if self.depth >= g.limits().min(1000) { self.bad("reached the configured maximum number of stack frames"); }
                     let code = self.code(f, targs);
                     self.depth += 1;
                     let r = self.exec(&code.0, &l, to);

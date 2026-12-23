@@ -8,7 +8,7 @@ unset REMOTE; cd "$(dirname "$0")/.."; T=$(mktemp -d); D=$PWD/core/target/releas
 for x; do case $x in --pgo) pgo=1;; --leaf) leaf=1;; *) sed -n 2,6p "$0"; exit 2;; esac; done
 if [ "$leaf" ]; then dir=${LEAF_DIR:-target/check/$( (git symbolic-ref -q --short HEAD || git rev-parse --short HEAD) | tr / _)} # not "HEAD", which all detached worktrees would share
   { ( . tools/host.sh; put_locks; ssh $host "mkdir -p ~/src/derust/$dir" && rsync -a --delete --exclude target core tools tests $host:src/derust/$dir/ && ssh $host "touch ~/src/derust/$dir/core/src/main.rs; bash -s $dir ${pgo:+--pgo}" <<'R'
-cd ~/src/derust; r=$PWD; cd $1; shift; mkdir -p target "$r/target/tmp"; [ -e target/bench ] || ln -s "$r/target/bench" target/bench
+cd ~/src/derust || exit 1; r=$PWD; cd "$1" || exit 1; shift; mkdir -p target "$r/target/tmp"; [ -e target/bench ] || ln -s "$r/target/bench" target/bench
 export CARGO_HOME=$r/target/cargo-home TMPDIR=$r/target/tmp JOBS=12; "$r/busy" timeout 1500 tools/check.sh "$@"
 R
   ) > $T/leaf 2>&1; echo "exit $?" >> $T/leaf; } & fi # with the braces: without them only the echo was in the background
@@ -29,7 +29,7 @@ for f in "${all[@]}" "${big[@]}" "${bad[@]}" "${cuts[@]}"; do [ -s $f ] || { ech
 # Every directory of tests must be in a list above or be named here, as what has a line of its own below (tests/upstream: tools/upstream.py).
 own=" $(echo spec_{files,privacy,cfg}{,_err} spec_{closures,drop,macros,traits}_err) crates crates_err procmac cargo harness unwind upstream "
 for d in tests/*/; do d=${d%/}; [[ $own = *" ${d#tests/} "* ]] || printf '%s\n' "${all[@]}" "${bad[@]}" | grep -q "^$d/" || { echo "$d is run by nobody"; touch $T/bad; }; done
-need rejects 2559 "${bad[@]}"; need tests 1002 "${here[@]}"; need wasm 986 "${wasm[@]}"; need cuts 666 "${cuts[@]}"
+need rejects 2572 "${bad[@]}"; need tests 1013 "${here[@]}"; need wasm 997 "${wasm[@]}"; need cuts 668 "${cuts[@]}"
 # One after the other, each on several cores: at most $JOBS programs at once, none with more than 20 s of CPU time (HANDOVER, "Keeping the machine alive").
 export JOBS=${JOBS:-4}; ulimit -t 20
 tests/target.sh $D $host "${here[@]}" || touch $T/bad
@@ -55,7 +55,7 @@ for t in $host wasm32-wasip1; do
 for t in aarch64-apple-darwin x86_64-unknown-linux-gnu wasm32-wasip1 x86_64-unknown-freebsd; do python3 tests/crates.py tests/crates -j $JOBS --target $t --hash $D | grep '^hash' | tee -a $T/h || touch $T/bad; done
 grep '"<core>"' core/src/main.rs | grep -o 'lib/[a-z]*\.rs' | sed 's,^,core/src/,' | xargs cat > $T/core.rs; for t in $($D --print target-list); do $D --target $t --edition 2024 --crate-type lib --crate-name core $T/core.rs -o $T/core.img || touch $T/bad; done # all of it, not only what a program uses
 python3 tests/procmac.py $D || touch $T/bad; python3 tools/pmfuzz.py $D -n 150 -j $JOBS > $T/s || { head -12 $T/s; touch $T/bad; }; tail -1 $T/s # macros that are programs of their own
-[ $host != aarch64-apple-darwin ] || tests/unwind.sh $D || touch $T/bad
+tests/unwind.sh $D || touch $T/bad
 tests/reproducible.sh $D tests/core/*.rs tests/run_surface/*.rs || touch $T/bad; tests/volatile.sh $D || touch $T/bad; tests/wasm_exports.sh $D || touch $T/bad; tests/link.sh $D || touch $T/bad; python3 tests/damage.py $D 200 || touch $T/bad; bash tests/cargo.sh $D || touch $T/bad; tests/harness/run.sh $D || touch $T/bad; tests/harness/run.sh $D wasm32-wasip1 wasmtime || touch $T/bad
 tools/cutfile.py target/bench/r100.rs $T/tree > /dev/null
 # Without messages, which name the files.
