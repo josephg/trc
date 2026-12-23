@@ -628,6 +628,24 @@ impl Fx<'_> {
     pub(super) fn note_ref(&mut self, v: V, m: u32, ty: Ty) { if let S(r) | F(r, _) = v { self.note(r, 0, if m == MUTREF { WRITE } else { READ }, ty, r); } }
     /// The place at `r + off` is used, by means of the reference `by`.
     fn note(&mut self, r: Ref, off: u32, mode: u8, ty: Ty, by: Ref) { if self.incl { self.notes.uses.push((r, off, mode, ty)); if rk(by) == TMP { self.notes.taken.push(ri(by) as u32); } } }
+    /// The value `e` is used, even if nothing comes of it.
+    #[cold]
+    pub(super) fn note_value(&mut self, e: E) {
+        // A value with a `drop` always goes somewhere.
+        if self.dr && self.nd(e.ty()) { return; }
+        match e.v() {
+            L(p, o) => self.note(p, o, MOVE_, e.ty(), NOREF),
+            S(q) | F(q, _) => {
+                let t = self.sh(e.ty());
+                if mods(t) == 0 { return; }
+                // A reference that was read here, maybe into a local; one that was made here has its note.
+                let q = if rk(q) == LOC { self.b.insts.iter().rev().find(|x| x.op == op::SET && x.a == ri(q) as u32).map_or(q, |x| x.b) } else { q };
+                let m = self.der(t).0;
+                if m <= MUTREF && rk(q) == TMP && matches!(self.b.insts[ri(q)], Inst { op: op::LOAD, ty, .. } if mods(ty) != 0) { self.note(q, 0, if m == MUTREF { WRITE } else { READ }, NONE, NOREF); }
+            }
+            _ => {}
+        }
+    }
     /// All of the place at `r + off` counts as read although only a part is: an array that is indexed, an enum whose variant is tested.
     #[cold]
     pub(super) fn note_all(&mut self, r: Ref, off: u32, ty: Ty) { self.notes.uses.push((r, off, READ, ty)); }

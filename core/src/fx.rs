@@ -2510,6 +2510,7 @@ impl<'g> Fx<'g> {
         if t != k::EQ && (self.hinted != hints || self.is_var(r.ty())) { self.guess = true; }
         // What stands in a variable may change while the place on the left is evaluated: by a call, a block or an assignment in there.
         let var = agg && !clean && self.is_place(r) && (p0..at - 1).any(|q| match self.g.tok(q) & 63 { k::LC | k::NTO | k::EQ..=k::OREQ => true, k::LP => q > p0 && matches!(self.g.tok(q - 1) & 63, k::IDENT | k::KW | k::GT | k::SHR | k::RP | k::RB), _ => false });
+        if self.incl { self.note_value(r); }
         r = self.rv(r);
         if t == k::EQ { r = self.coerce(r, lty); }
         if agg { if let M(p, o) = r.v() { if !clean && (rk(p) != ADDR || var) { let d = self.memlocal(lty); self.copy(lty, d.p, 0, p, o); r.set_v(M(d.p, 0)); } } }
@@ -4960,6 +4961,7 @@ impl<'g> Fx<'g> {
     /// Force side effects of a pending bool.
     fn discard<const DR: bool>(&mut self, e: E) {
         if let L(p, o) = e.v() { if !self.dead && mods(e.ty()) == 0 { self.unowned(p, o, e.ty()); } }
+        if self.incl { self.note_value(e); }
         if DR { return self.drop_unused(e); }
         if let J(..) = e.v() { self.rv(e); }
     }
@@ -5043,6 +5045,7 @@ impl<'g> Fx<'g> {
             self.push_var(n, ty, L(p, 0));
             if DR { self.end_let(m, old); }
         } else if simple {
+            if self.incl { self.note_value(e); }
             let (ty, v) = self.settle(e, l);
             let n = self.bsym(q, nt >> 6);
             self.push_var(n, ty, v);
