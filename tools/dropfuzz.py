@@ -55,6 +55,15 @@ READS = {'D': [('0', 'i32')], 'P': [('a', 'D'), ('b', 'D')], 'O': [('d', 'D'), (
 PARTS = {'P': [('a', 'D'), ('b', 'D')], '(D, P)': [('0', 'D'), ('1', 'P')], 'G<D>': [('x', 'D'), ('y', 'D')], 'G<P>': [('x', 'P'), ('y', 'D')], 'G<(D, P)>': [('x', '(D, P)'), ('y', 'D')]}
 TYPES = ['D', 'D', 'D', 'P', 'P', '(D, P)', 'G<D>', 'G<P>', 'G<(D, P)>', 'O', 'H<P>', 'E', 'E', 'Opt<D>', 'Opt<P>', '[D; 2]']
 
+# An allocator that counts. `live` prints how many blocks there are more than at `at`, and if none, whether each was freed as what and where it was made.
+ALLOC = '''struct Al; static mut LIVE: [u64; 2] = [0; 2]; #[global_allocator] static AL: Al = Al;
+fn mix(p: *mut u8, l: std::alloc::Layout) -> u64 { (p as usize as u64).wrapping_mul(l.size() as u64 * 64 + l.align() as u64 + 1) }
+unsafe impl std::alloc::GlobalAlloc for Al {
+    unsafe fn alloc(&self, l: std::alloc::Layout) -> *mut u8 { unsafe { let p = std::alloc::GlobalAlloc::alloc(&std::alloc::System, l); LIVE[0] = LIVE[0].wrapping_add(1); LIVE[1] = LIVE[1].wrapping_add(mix(p, l)); p } }
+    unsafe fn dealloc(&self, p: *mut u8, l: std::alloc::Layout) { unsafe { LIVE[0] = LIVE[0].wrapping_sub(1); LIVE[1] = LIVE[1].wrapping_sub(mix(p, l)); std::alloc::GlobalAlloc::dealloc(&std::alloc::System, p, l) } }
+}
+fn live(at: [u64; 2]) { unsafe { let mut n = LIVE[0].wrapping_sub(at[0]); putchar(if n != 0 { 35 } else if LIVE[1] == at[1] { 61 } else { 33 }); while n != 0 { putchar(48 + (n % 10) as i32); n /= 10; } } }
+'''
 # With --box, and `Vec`: out of a box its content can be moved, whole or in parts.
 BOX_HEAD = '''impl<T: Val> Val for Box<T> { fn v(&self) -> i32 { (**self).v() } fn me(self) -> Box<T> { if self.v() > 60 { return Box::new((*self).me()); } self } }
 trait Any_ { fn w(&self) -> i32; fn eaten(self: Box<Self>) -> i32; }
@@ -526,10 +535,10 @@ class Gen:
         return f'fn {name}({", ".join(ps)}) -> {s.ret} {{\n    ' + '\n    '.join(body + [t]) + '\n}\n', ', '.join(calls)
 
 def program(seed):
-    g = Gen(seed); out = HEAD + CORE_HEAD * CORE + BOX_HEAD * BOX + HALF_HEAD * HALF; main = ''
+    g = Gen(seed); out = HEAD + CORE_HEAD * CORE + (ALLOC + BOX_HEAD) * BOX + HALF_HEAD * HALF; main = ''
     for i in range(4):
         f, a = g.fn(f'f{i}'); out += f
-        main += f'    let mut i = 0; while i < 12 {{ unsafe {{ SEED = i * 77 + {i}; }} ch(10); sink(f{i}({a})); i += 1; }}\n'
+        main += f'    let mut i = 0; while i < 12 {{ unsafe {{ SEED = i * 77 + {i}; }} ch(10); {"let at = unsafe { LIVE }; " * BOX}sink(f{i}({a})); {"live(at); " * BOX}i += 1; }}\n'
     return out + 'fn main() {\n' + main + '    ch(10);\n}\n'
 
 # What is freed is overwritten at once, by glibc and on macOS.

@@ -39,11 +39,12 @@ async fn sum(a: &[i32], n: u8) -> i32 { let mut s = 0i32; for x in a.iter() { s 
 async fn once<A, R>(a: A, f: impl AsyncFnOnce(A) -> R) -> R { ch(b'('); let r = f(a).await; ch(b')'); r }
 async fn twice<A: Clone, R>(a: A, mut f: impl AsyncFnMut(A) -> R) -> R { f(a.clone()).await; ch(b'2'); f(a).await }
 fn plain<A, F: Future>(a: A, f: impl FnOnce(A) -> F) -> F { let r = f(a); ch(b'f'); r }
+async fn dy<'a, T>(f: impl Future<Output = T> + 'a) -> T { let f: Pin<Box<dyn Future<Output = T> + 'a>> = Box::pin(f); f.await }
 fn main() { let mut k = 0; loop {
-    let mut done = false;
+    let mut done = false; let at = unsafe { LIVE };
     { let f = test(k as i32); let mut f = std::pin::pin!(f); let mut cx = Context::from_waker(Waker::noop()); num(k); ch(b':');
       for _ in 0..k { if let Poll::Ready(x) = f.as_mut().poll(&mut cx) { x.say(); done = true; break; } ch(b'|'); } }
-    ch(b'\\n'); if done || k > 60 { break; } k += 1;
+    live(at); ch(b'\\n'); if done || k > 60 { break; } k += 1;
 } }
 '''
 PRIM = ['i32', 'i32', 'i32', 'u8', 'u64', 'bool', 'u128', 'f64', 'f32']
@@ -96,7 +97,7 @@ class Gen:
         if c == 8 and t == 'i32':
             p = s.place('[i32; 4]')
             if p: return f'sum(&{p}, {n}).await'
-        if c == 9: return f'pass(gener({s.expr(t, d - 1)}, {n})).await'
+        if c == 9: return s.r.choice(['pass(%s)', 'dy(%s)', 'Box::pin(%s)', 'pass(Box::pin(%s))']) % f'gener({s.expr(t, d - 1)}, {n})' + '.await'
         l = [f for f in s.fns if f[1] == t]
         if l: f = s.r.choice(l); return f'{f[0]}(' + ', '.join(s.expr(a, d - 1) for a in f[2]) + ').await'
         if CLOS and s.p(.6):
@@ -108,7 +109,7 @@ class Gen:
             return f'{how}({x}, {f}).await' if how in ('once', 'plain', 'twice') else f'({f})({x}).await' if how == 'call' else f'{{ let mut f{v} = {f}; f{v}({x}).await }}'
         # a block: by reference, or with `move`
         keep = (s.loops, s.ret); s.loops, s.ret = [], t; b = s.block(t, d - 1, fresh=True); s.loops, s.ret = keep
-        return f'async {b}.await' if s.p(.7) else f'pass(async {b}).await'
+        return s.r.choice(['async %s', 'async %s', 'async %s', 'pass(async %s)', 'dy(async %s)', 'Box::pin(async %s)']) % b + '.await'
     def expr(s, t, d):
         r = s.r
         if d <= 0 or s.p(.12):
@@ -222,7 +223,7 @@ class Gen:
         l = [x for x in l]; s.frozen = 0; b = s.block(ret, d)
         return f'async fn {name}({", ".join(["k: i32"] + l)}) -> {ret} {b}\n'
 def program(seed):
-    g = Gen(random.Random(seed)); out = HEAD
+    g = Gen(random.Random(seed)); out = HEAD + dropfuzz.ALLOC
     fns = []
     for i in range(g.r.randrange(0, 4)):
         t = g.r.choice(g.types()); a = [g.r.choice(g.types()) for _ in range(g.r.randrange(0, 4))]
