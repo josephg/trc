@@ -491,6 +491,7 @@ impl Emit for Cg<Arm64> {
         }
     }
     fn simd(&mut self, g: &G, b: &Ir, i: usize) -> bool { self.simd1(g, b, i) }
+    fn blob(&mut self, g: &G, b: &Ir, x: usize) { self.blob1(g, b, x) }
     fn result(&mut self, b: &Ir, i: usize) {
         let ins = b.insts[i];
         if ins.x & CROSS != 0 { let h = self.home[cross(b, i)]; if h < 0 { self.mem(true, KPTR, 0, SP, !h); } else if h != i32::MAX { self.mov(h as u32, 0); } }

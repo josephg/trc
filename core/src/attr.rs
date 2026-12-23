@@ -41,7 +41,7 @@ const RUSTC_IGNORED: &[&str] = &["allow_const_fn_unstable", "allow_incoherent_im
     "scalable_vector", "simd_monomorphize_lane_limit", "splat", "trivial_field_reads"];
 /// Others that rustc has, but for most of its own (`rustc_..`).
 const KNOWN: &[&str] = &["alloc_error_handler", "cfg_accessible", "cfg_eval", "cfi_encoding", "coroutine", "custom_mir", "define_opaque", "derive_const", "ffi_const", "ffi_pure", "instruction_set", "patchable_function_entry", "lang", "link_ordinal", "link_section",
-    "linkage", "loop_match", "const_continue", "naked", "needs_allocator", "needs_panic_runtime", "no_core", "no_main", "panic_handler", "panic_runtime", "pin_v2", "prelude_import", "proc_macro",
+    "linkage", "loop_match", "const_continue", "needs_allocator", "needs_panic_runtime", "no_core", "no_main", "panic_handler", "panic_runtime", "pin_v2", "prelude_import", "proc_macro",
     "proc_macro_attribute", "proc_macro_derive", "profiler_runtime", "reexport_test_harness_main", "register_tool", "register_attribute_tool", "register_lint_tool", "test_runner", "thread_local", "compiler_builtins"];
 /// Features that change what a program means without another syntax. All others are accepted: where they matter, what they allow is an error.
 const FEATURES: &[&str] = &["never_type_fallback", "no_core", "ref_pat_eat_one_layer_2024", "ref_pat_eat_one_layer_2024_structural"];
@@ -133,6 +133,10 @@ pub fn other(g: &G, p: u32, end: u32, r: &mut u32) {
         _ if n.strip_prefix("rustc_").is_some_and(|n| RUSTC_IGNORED.contains(&n)) => g.needs(p, crate::mac::RUSTC),
         // Of std: the fns that core and alloc call without knowing them, and what says nothing here or, for `linkage`, only to the linker.
         "panic_handler" | "rustc_std_internal_symbol" if lib => *r |= SYMBOL,
+        "naked" => {
+            if g.tok(p - 1) & 63 != k::LP || g.tok(p - 2) != kw(s::UNSAFE) { fail(p, "unsafe attribute used without unsafe"); }
+            naked(g, end, p);
+        }
         "define_opaque" if lib => g.definers.lock().unwrap().push(p + 2),
         "linkage" if lib && &str_bytes(g.lit(value(g, p, end)), 0)[..] == b"extern_weak" => g.weaks.lock().unwrap().push(p),
         "alloc_error_handler" | "ffi_const" | "ffi_pure" | "linkage" | "panic_runtime" | "needs_allocator" | "needs_panic_runtime" | "default_lib_allocator" | "unstable_removed" if lib => {}
@@ -142,6 +146,29 @@ pub fn other(g: &G, p: u32, end: u32, r: &mut u32) {
         _ if *g.mac.procs => if !g.mac.helpers.iter().any(|h| h == n) || g.mac.attrs.iter().any(|a| a == n) { *r |= PROC; },
         _ => refuse(g, end, p, format!("cannot find attribute `{n}` in this scope")),
     }
+}
+/// `#[unsafe(naked)]`: is there only a `naked_asm!` in the fn behind it?
+#[cold]
+fn naked(g: &G, end: u32, p: u32) {
+    let mut q = end + 2;
+    // Other attributes, and what is in front of the body.
+    while !matches!(g.tok(q), t if t == kw(s::FN)) {
+        if g.tok(q) & 63 == k::LB && g.tok(q + 1) & 63 == k::IDENT && matches!(g.name(g.tok(q + 1) >> 6), "inline" | "track_caller" | "target_feature" | "test") { fail(q + 1, "attribute incompatible with `#[unsafe(naked)]`"); }
+        if matches!(g.tok(q) & 63, k::LB | k::LP) { q += g.tok(q) >> 6; } else if matches!(g.tok(q) & 63, k::LC | k::EOF) { fail(p, "`#[naked]` can only be applied to functions with a body"); } q += 1; }
+    while g.tok(q) & 63 != k::LC { if matches!(g.tok(q) & 63, k::LB | k::LP) { q += g.tok(q) >> 6; } else if matches!(g.tok(q), k::SEMI | k::EOF) { fail(p, "`#[naked]` can only be applied to functions with a body"); } q += 1; }
+    g.nakeds.lock().unwrap().push(q);
+    let mut e = q + (g.tok(q) >> 6);
+    // Blocks around it, then the path of the macro.
+    loop {
+        q += 1;
+        if g.tok(q) & 63 != k::LC { break; }
+        let i = q + (g.tok(q) >> 6);
+        if i + 1 != e && !(g.tok(i + 1) == k::SEMI && i + 2 == e) { break; }
+        e = i;
+    }
+    while g.tok(q) == k::PATH || g.tok(q) & 63 == k::IDENT && g.tok(q + 1) == k::PATH || matches!(g.tok(q), t if t == kw(s::CRATE)) { q += 1; }
+    let i = q + 2 + (g.tok(q + 2) >> 6);
+    if g.tok(q) & 63 != k::MACID || g.name(g.tok(q) >> 6) != "naked_asm" || g.tok(q + 1) & 63 != k::BANG || !matches!(g.tok(q + 2) & 63, k::LP | k::LB | k::LC) || i + 1 != e && !(g.tok(i + 1) == k::SEMI && i + 2 == e) { fail(p, "naked functions must contain a single `naked_asm!` invocation"); }
 }
 /// Fails at `p`, unless a later `cfg` cuts out what the attribute that ends before `end` is of.
 #[cold]
@@ -289,7 +316,7 @@ fn joined(g: &G, q: u32) -> Option<u32> {
 fn value(g: &G, p: u32, end: u32) -> u32 {
     let mut q = p + 2;
     while g.tok(q) & 63 == k::NTO { q += 1; }
-    if g.tok(p + 1) == k::EQ && q + 1 < end && g.tok(q) & 63 == k::MACID && g.name(g.tok(q) >> 6) == "concat" { if let Some(v) = joined(g, q + 1) { return v; } }
+    if g.tok(p + 1) == k::EQ && q + 1 < end && g.tok(q) & 63 == k::MACID && g.name(g.tok(q) >> 6) == "concat" && !matches!(g.name(g.tok(p) >> 6), "crate_name" | "crate_type") { if let Some(v) = joined(g, q + 1) { return v; } }
     if g.tok(p + 1) != k::EQ || g.tok(q) & 63 != k::STR || q >= end { fail(p, format!("malformed `{}` attribute input", g.name(g.tok(p) >> 6))); }
     g.tok(q) >> 6
 }

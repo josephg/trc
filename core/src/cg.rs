@@ -132,6 +132,8 @@ pub trait Emit: Sized {
     fn call_to(&mut self, g: &G, target: u32);
     fn call_reg(&mut self, r: u32);
     fn result(&mut self, b: &Ir, i: usize);
+    /// Emits only the code in the call of `asm_` whose operands are at `x` of `b.extra`.
+    fn blob(&mut self, _: &G, _: &Ir, _: usize) {}
     /// Emits the call at `i`, one with `SIMDC`, as instructions, if there are some for it.
     fn simd(&mut self, _: &G, _: &Ir, _: usize) -> bool { false }
     fn tail(&mut self, target: u32);
@@ -220,6 +222,12 @@ impl<I: Send + Sync> Gen for Cg<I> where Cg<I>: Emit {
     fn func(&mut self, g: &G, b: &Ir, is_main: bool) -> (u32, u32) {
         let (n0, r0) = (self.code.n, self.relocs.len());
         if n0 + b.insts.len() * 96 + 16384 >= self.code.cap { fail(0, "program too large"); }
+        if b.lib & crate::pre::NAKED != 0 {
+            self.start = n0 as u32;
+            for i in b.insts { if matches!(i.op, op::CALL | op::CALLG) && b.extra[i.b as usize] & SIMDC != 0 { self.blob(g, b, i.b as usize); } }
+            self.sites.none(self.start); self.unw.note(n0 as u32, NONE);
+            return (n0 as u32, self.code.n as u32);
+        }
         let mut cap = 0; self.out = 0;
         loop {
             self.overflow = false;

@@ -287,26 +287,30 @@ impl Cg<X64> {
         true
     }
     /// `asm_(block, code)`: see asmx.rs.
+    pub fn blob1(&mut self, g: &G, b: &Ir, x: usize) {
+        let l = unsafe { &(*g.objs[ri(b.extra[x + 3])]).bytes };
+        let w = |i: usize| u32::from_le_bytes(l[4 * i..][..4].try_into().unwrap());
+        let (text, tk) = (&l[4 * (4 + w(0) + w(1) + w(2)) as usize..], w(3));
+        let (late, rel) = if tk != 0 { crate::asm::operands(g, b, x, tk, text, &|r| self.constant(g, b, r), self.depth + 1) } else { Default::default() };
+        let n0 = self.code.n as u32;
+        for c in if tk != 0 { &late } else { text } { self.e(*c as u64, 1); }
+        self.relocs.extend(rel.iter().map(|r| Reloc { at: n0 + r.at, target: r.target }));
+    }
     fn asm(&mut self, g: &G, b: &Ir, i: usize) -> bool {
         let x = b.insts[i].b as usize;
         let (block, code) = (b.extra[x + 2], b.extra[x + 3]);
         if rk(block) != ADDR || rk(code) != OBJ { fail(g.fns[b.insts[i].a as usize].sig, "unsupported: `asm!` in a coroutine"); }
         let l = unsafe { &(*g.objs[ri(code)]).bytes };
         let w = |i: usize| u32::from_le_bytes(l[4 * i..][..4].try_into().unwrap());
-        let (n, tk): ([usize; 3], u32) = ([w(0) as usize, w(1) as usize, w(2) as usize], w(3));
+        let n = [w(0) as usize, w(1) as usize, w(2) as usize];
         let o = self.base(b, block, Self::A).1;
         // Register, class, place.
         let go = |s: &mut Self, store: bool, w: u32| { let (r, at) = (w & 255, o + (w >> 16) as i32); match w >> 8 & 255 { 0 => s.mem(store, 3, r, Self::SP, at), 1 => s.rm(0, if store { 0x110f } else { 0x100f }, r, Self::SP, at), _ => s.vmem(store, 32, r, SP, at) } };
         let (ins, outs, saves) = (4..4 + n[0], 4 + n[0]..4 + n[0] + n[1], 4 + n[0] + n[1]..4 + n[0] + n[1] + n[2]);
-        let code = &l[4 * saves.end..];
-        let (late, rel) = if tk != 0 { crate::asm::operands(g, b, x, tk, code, &|r| self.constant(g, b, r), self.depth + 1) } else { Default::default() };
-        let code = if tk != 0 { &late } else { code };
         for r in &b.extra[x + 4..x + 2 + (b.extra[x] & NARGS) as usize] { self.drop1(b, *r); }
         for j in saves.clone() { go(self, true, w(j)); }
         for j in ins { go(self, false, w(j)); }
-        let n0 = self.code.n as u32;
-        for c in code { self.e(*c as u64, 1); }
-        self.relocs.extend(rel.iter().map(|r| Reloc { at: n0 + r.at, target: r.target }));
+        self.blob1(g, b, x);
         for j in outs { go(self, true, w(j)); }
         for j in saves { go(self, false, w(j)); }
         self.free |= Self::ARGS;

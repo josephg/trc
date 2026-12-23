@@ -421,7 +421,7 @@ pub struct G {
     /// Fns with a name for the linker, see `attr::symbol`.
     pub exports: Mutex<Vec<(u32, u32)>>,
     /// The static that is the `#[global_allocator]`, or 0, known when code is generated; and the fns that call it, in the order of `La::RALLOC` and those behind it, made when needed.
-    pub galloc: std::sync::atomic::AtomicU32, /** `#[define_opaque(..)]` of std: where what is in the brackets begins. */ pub definers: Mutex<Vec<u32>>, /** `#[linkage = "extern_weak"]` of std: where it is. The value of such a static is the address of what has its name, or null. */ pub weaks: Mutex<Vec<u32>>, /** Types with a value of an opaque type in them that a fn defines: laid out after the bodies. */ pub later: Mutex<Vec<Ty>>, pub gallocs: [std::sync::OnceLock<u32>; 4],
+    pub galloc: std::sync::atomic::AtomicU32, /** `#[define_opaque(..)]` of std: where what is in the brackets begins. */ pub definers: Mutex<Vec<u32>>, /** Where the bodies of naked fns begin. */ pub nakeds: Mutex<Vec<u32>>, /** `#[linkage = "extern_weak"]` of std: where it is. The value of such a static is the address of what has its name, or null. */ pub weaks: Mutex<Vec<u32>>, /** Types with a value of an opaque type in them that a fn defines: laid out after the bodies. */ pub later: Mutex<Vec<Ty>>, pub gallocs: [std::sync::OnceLock<u32>; 4],
     /// Libraries that `#[link]` names, see `link::LIB`, and where.
     pub libs: Mutex<Vec<(u32, String, u64)>>,
     /// Are there static libraries, which may call fns of ours?
@@ -2008,7 +2008,9 @@ impl G {
         if ad.nfields == 0 { fail(ad.tok, "SIMD vector cannot be empty"); }
         let Some((e, n)) = self.vector(ty) else { fail(ad.tok, format!("SIMD vector's only field must be an array: `{}`", name())) };
         if n == 0 { fail(ad.tok, "SIMD vector cannot be empty"); }
-        if n > 1 << 15 { fail(ad.tok, format!("the SIMD type `{}` has more elements than the limit 32768", name())); }
+        // `#[rustc_simd_monomorphize_lane_limit = "8"]` in front of it.
+        let most = self.syms.find("rustc_simd_monomorphize_lane_limit").and_then(|s| (1..64u32.min(ad.tok)).map(|i| ad.tok - i).take_while(|q| self.tok(*q) != k::SEMI).find(|q| self.tok(*q) == tok(k::IDENT, s)).and_then(|q| str_bytes(self.lit(self.tok(q + 2) >> 6), 0).iter().try_fold(0, |v, c| c.is_ascii_digit().then(|| v * 10 + (c - b'0') as u32)))).unwrap_or(1 << 15);
+        if n > most { fail(ad.tok, format!("the SIMD type `{}` has more elements than the limit {most}", name())); }
         if self.layout(e).kind == 0 || e == t::BOOL || e == t::CHAR || self.adt(e).is_some() || is_wide(e) { fail(ad.tok, "SIMD vector element type should be a primitive scalar (integer/float/pointer) type"); }
         if size > 128 && !crate::inside() && self.own(ad.tok) { fail(ad.tok, format!("unsupported: `{}`, a vector of more than 128 bytes", name())); }
     }

@@ -16,12 +16,13 @@ fn bank(c: Class) -> u32 { if c.general() { 0 } else if c == Class::Ymm { 2 } el
 impl Fx<'_> {
     #[cold]
     #[inline(never)]
-    pub(super) fn asm(&mut self) -> E {
+    pub(super) fn asm(&mut self, naked: bool) -> E {
         let g = self.g;
         let tk = self.p;
         let t = g.target;
         let slot = crate::asm::slot(t);
-        self.risky("use of inline assembly", tk);
+        if !naked { self.risky("use of inline assembly", tk); }
+        else if self.cur == u32::MAX || !g.nakeds.lock().unwrap().contains(&g.fns[self.cur as usize].body) { fail(tk, "the `naked_asm!` macro can only be used in functions marked with `#[unsafe(naked)]`"); }
         if self.cmode || self.kctx { self.err("inline assembly is not allowed in constant functions"); }
         if !matches!(t.arch, Arch::Arm64 | Arch::X64) { self.err("unsupported: `asm!` for this target"); }
         self.p += 1;
@@ -51,7 +52,7 @@ impl Fx<'_> {
             let w = if matches!(self.t() & 63, k::IDENT | k::KW) { g.name(self.t() >> 6) } else { "" };
             self.p += 1;
             match w {
-                "options" | "clobber_abi" if self.t() & 63 == k::LP && name.is_none() => {
+                "options" | "clobber_abi" if self.t() & 63 == k::LP && name.is_none() && !(naked && w != "options") => {
                     let e = self.p + (self.t() >> 6);
                     self.p += 1;
                     if self.p == e && w != "options" { self.err("at least one abi must be provided as an argument to `clobber_abi`"); }
@@ -61,6 +62,7 @@ impl Fx<'_> {
                             let Some(i) = OPTIONS.iter().position(|x| *x == n) else { self.err("expected one of `att_syntax`, `may_unwind`, `nomem`, `noreturn`, `nostack`, `preserves_flags`, `pure`, `raw`, or `readonly`") };
                             if opts >> i & 1 != 0 { self.err(format!("the `{n}` option was already provided")); }
                             opts |= 1 << i;
+                            if naked && opts & !(ATT | RAW) != 0 { self.err(format!("the `{n}` option cannot be used with `naked_asm!`")); }
                             self.p += 1;
                         } else {
                             let mut s = vec![];
@@ -73,6 +75,7 @@ impl Fx<'_> {
                     }
                     self.p = e + 1;
                 }
+                "in" | "out" | "lateout" | "inout" | "inlateout" | "label" | "clobber_abi" if naked => fail(at, format!("the `{w}` operand cannot be used with `naked_asm!`")),
                 "in" | "out" | "lateout" | "inout" | "inlateout" => {
                     let mut o = Op { tk: at, name, class: Class::Reg, reg: None, ins: w.starts_with("in"), out: w.ends_with("out"), late: w.ends_with("lateout"), ty: NONE, val: None, to: None, used: false, at: ops.len() as u32 * slot, named: false, later: None };
                     if self.t() & 63 != k::LP { self.err("expected `(`"); }
@@ -153,6 +156,7 @@ impl Fx<'_> {
         }
         self.p = end + 1;
         self.nostruct = ns;
+        if naked { opts |= NORETURN; self.b.lib |= crate::pre::NAKED; }
         let has = |x: u32| opts & x != 0;
         if has(NOMEM) && has(READONLY) { fail(tk, "the `nomem` and `readonly` options are mutually exclusive"); }
         if has(PURE) && has(NORETURN) { fail(tk, "the `pure` and `noreturn` options are mutually exclusive"); }
