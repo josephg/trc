@@ -386,7 +386,7 @@ impl G {
         let l = b.map_or(vec![], |b| self.slots(b));
         let mut bytes = vec![0; (3 + l.len()) * pw];
         bytes[pw..2 * pw].copy_from_slice(&(y.size as u64).to_le_bytes()[..pw]);
-        bytes[2 * pw..3 * pw].copy_from_slice(&(y.align as u64).to_le_bytes()[..pw]);
+        bytes[2 * pw..3 * pw].copy_from_slice(&(y.align() as u64).to_le_bytes()[..pw]);
         let mut relocs = vec![];
         if self.needs_drop(t) { relocs.push((0, self.fn_obj(if self.is_box(t) { self.box_drop(t, depth + 1) } else { RINST | if self.coro(t).is_some() { self.instance(FCORO, self.intern_tuple(&[t]), depth + 1) } else { self.instance(FDROP, t, depth + 1) } }), 0)); }
         for (i, s) in l.iter().enumerate() {
@@ -968,9 +968,9 @@ impl Fx<'_> {
         self.by_kind(ty, |s| if s.dynamic(ty) { s.load(t::USIZE, m, 2 * pw) } else { let e = s.meta_call(FALIGN, ty, &[m], t::USIZE); s.s(e) }, |s| s.raw(op::SIZEOF, 0, ty, intr::ALIGN as u32, 0))
     }
     /// Where a last field of type `ty` with metadata `m` is that would be at `p` if it were aligned to no more than is known of it.
-    /// `pack`: what the struct is packed to.
-    pub(super) fn end_at(&mut self, ty: Ty, pack: u8, p: Ref, m: Ref) -> Ref { if pack == 1 || self.ends_dyn(ty) == Some(false) { return p; } let al = self.align_with(ty, m); let al = self.at_most(al, pack); self.round(p, al) }
-    fn at_most(&mut self, al: Ref, pack: u8) -> Ref { if pack == u8::MAX { al } else { self.choose(al, pack as i64, op::LE) } }
+    /// `pack`: log2 of what the struct is packed to.
+    pub(super) fn end_at(&mut self, ty: Ty, pack: u8, p: Ref, m: Ref) -> Ref { if pack == 0 || self.ends_dyn(ty) == Some(false) { return p; } let al = self.align_with(ty, m); let al = self.at_most(al, pack); self.round(p, al) }
+    fn at_most(&mut self, al: Ref, pack: u8) -> Ref { if pack == u8::MAX { al } else { self.choose(al, 1 << pack, op::LE) } }
     /// `a`, if it is so to `b`, or `b`.
     fn choose(&mut self, a: Ref, b: i64, how: u8) -> Ref {
         let b = self.imm(b);
@@ -1017,7 +1017,7 @@ impl Fx<'_> {
         let (i, n) = self.g.last_field(t);
         let (al, sz) = self.dyn_layout(n, va, m, size);
         let end = self.at_most(al, g.packed_to(t));
-        let al = self.choose(end, g.layout(t).align as i64, op::GE);
+        let al = self.choose(end, g.layout(t).align() as i64, op::GE);
         if !size { return (al, NOREF); }
         let o = self.imm(g.field_off(t, i) as i64);
         let x = self.round(o, end);

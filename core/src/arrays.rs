@@ -98,7 +98,7 @@ pub fn arrays(g: &G, b: &mut Body) {
         if t & LOCAL != 0 || g.hasp(t) || !sure(g, t) { continue; }
         let lay = g.layout(t);
         let Some(m) = data(g, b, x, lay.size as usize) else { continue };
-        let o = g.obj(Obj { unset: vec![], bytes: m.bytes, relocs: m.relocs, align: lay.align as u32, cst: true, own: NONE, var: false, val: true });
+        let o = g.obj(Obj { unset: vec![], bytes: m.bytes, relocs: m.relocs, align: lay.align(), cst: true, own: NONE, var: false, val: true });
         let e = b.extra.len() as u32;
         b.extra.extend([x.to, x.off, mk(OBJ, o), 0]);
         for i in &mut b.insts[x.a as usize..x.b as usize] { *i = Inst { op: op::NOP, uses: 0, x: 0, ty: 0, a: 0, b: 0 }; }

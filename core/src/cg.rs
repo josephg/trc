@@ -286,7 +286,7 @@ impl<I: Send + Sync> Gen for Cg<I> where Cg<I>: Emit {
     fn routine(&mut self, g: &G, n: u32) { self.unw.note(self.code.n as u32, crate::routines::FRAME[g.target.arch as usize][n as usize]); self.sites.routine(n, self.code.n as u32, crate::routines::UP[g.target.arch as usize][n as usize]); append(g, n, &mut self.code, &mut self.relocs, self.depth); }
     fn moved(&mut self, g: &G, t: Ty) {
         let l = g.layout(t);
-        let z = up(l.size as u64, 16) as i64;
+        let z = up(l.size as u64, 4) as i64;
         self.unw.note(self.code.n as u32, Self::glue_word(2, z as u32)); self.glue_enter(2);
         self.addi(Self::SP, Self::SP, -z);
         self.copy(Self::SP, 0, Self::arg(0), 0, l.size);
@@ -311,7 +311,7 @@ impl<I: Send + Sync> Gen for Cg<I> where Cg<I>: Emit {
         let start = self.code.n as u32;
         let al = g.packed_to(t);
         // A field that is not aligned enough is copied. The room for that is there from the beginning: the frame has one size.
-        let copy = |t: Ty| if g.layout(t).align > al { up(g.layout(t).size as u64, 16) as i64 } else { 0 };
+        let copy = |t: Ty| if g.layout(t).lg > al { up(g.layout(t).size as u64, 4) as i64 } else { 0 };
         let room = if al == u8::MAX { 0 } else if let Tk::Array(e, _) = g.tys[t as usize] { copy(e) } else { g.clone_fields(t).iter().map(|f| copy(f.2)).max().unwrap_or(0) };
         // What travels in registers is made in the frame.
         let regs = a != t && !g.by_addr(a);
@@ -471,10 +471,10 @@ impl<I> Cg<I> where Cg<I>: Emit {
         for i in 0..n {
             let l = b.locals[i];
             if l.end == 0 && l.weight == 0 && !pair { continue; }
-            let lay = if l.ty == NONE { Layout { size: 8, align: 8, kind: KPTR } } else { g.layout(res(g, b.ltres, l.ty)) };
+            let lay = if l.ty == NONE { Layout { size: 8, lg: 3, kind: KPTR } } else { g.layout(res(g, b.ltres, l.ty)) };
             if lay.kind != 0 { self.kinds[i] = lay.kind; }
             if l.flags & MEM != 0 || pair {
-                let (mut sz, mut al) = if lay.kind == 0 { (lay.size, lay.align as u32) } else { (8, 8) };
+                let (mut sz, mut al) = if lay.kind == 0 { (lay.size, lay.align()) } else { (8, 8) };
                 if l.flags & DFLAG != 0 && l.ty != NONE { if !g.needs_drop(res(g, b.ltres, l.ty)) { continue; } (sz, al) = (1, 1); }
                 mem = (mem + al - 1) & !(al - 1); self.aligns |= al;
                 self.home[i] = !(mem as i32); mem += sz;
@@ -940,7 +940,7 @@ impl<I> Cg<I> where Cg<I>: Emit {
         let ins = b.insts[i];
         let t = res(g, b.ltres, ins.ty);
         if !g.needs_drop(t) || ins.x & DF_ONCE != 0 && g.consumed(t) { return self.drop1(b, ins.a); }
-        let al = if ins.x & DF_PACK != 0 { 1 } else { u8::MAX };
+        let al = if ins.x & DF_PACK != 0 { 0 } else { u8::MAX };
         if ins.x & DF_OPEN != 0 {
             let x = ins.b as usize;
             let st: Vec<(u32, u32)> = b.extra[x + 1..x + 1 + 2 * b.extra[x] as usize].chunks(2).map(|c| (c[0], c[1])).collect();
