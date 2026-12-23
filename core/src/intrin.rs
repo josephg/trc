@@ -35,6 +35,7 @@ impl Fx<'_> {
             intr::TWIN => { let v = self.ltl[gv as usize]; let gv = self.ltl.len() as u32; self.ltl.extend([ret, v]); return Some(self.call_end((fun.import & !crate::attr::OWN) as usize, base, ND, gv, NONE)); }
             intr::CONSTS => { let r = self.raw(op::SIZEOF, 0, t::U8, intr::CONSTS as u32, 0); return Some(E::new(ret, S(r))); }
             intr::NUMBER => { let ty = self.sh(self.ltl[gv as usize]); let (p, t0) = self.args[base]; self.hz(p, t0); self.args.truncate(base); let r = self.e1(op::DISC, ty, p, 0); return Some(E::new(ret, S(r))); }
+            intr::WORD..=intr::WORDEQ => return self.word(fun, ret, base, gv),
             _ => {}
         }
         if fun.intr >= intr::OLOAD && fun.intr != intr::OTHER { self.ord_lint(fun.intr); return None; }
@@ -139,7 +140,7 @@ impl Fx<'_> {
     }
     /// `transmute` by way of memory: the argument is read as the other type. The real core does nothing more often, and mostly in fns that others call for one access.
     fn transmute(&mut self, ty: Ty, to: Ty, base: usize) -> Option<E> {
-        if (ty | to) & LOCAL != 0 || self.args.len() == base || self.args.len() > base + 2 || matches!(self.cls(to), Cls::Unit) { return None; }
+        if self.dead || (ty | to) & LOCAL != 0 || self.args.len() == base || self.args.len() > base + 2 || matches!(self.cls(to), Cls::Unit) { return None; }
         if self.due() != 0 { self.take_args(base); }
         let (a, b) = (self.args[base], self.args.get(base + 1).copied());
         self.args.truncate(base);
@@ -152,6 +153,43 @@ impl Fx<'_> {
         };
         let e = self.pre0::<false>(E::new(to, L(p, 0)));
         Some(if let M(..) = e.v() { let d = self.memlocal(to); self.put(d, e); E::new(to, M(d.p, 0)) } else { e })
+    }
+    /// The pointer in a `NonNull<T>`, if that is one word.
+    pub(super) fn word_of(&self, t: Ty) -> Option<Ty> {
+        let t = self.sh(t);
+        if mods(t) != 0 { return None; }
+        let Lt::App(a, l, _) = self.lk(t) else { return None };
+        if a != self.g.lang[La::NON_NULL as usize] { return None; }
+        let x = self.sh(self.telem(t, l, 0));
+        let ptr = self.ptr_to(x, CPTR);
+        (!self.is_var(x) && self.cls(ptr) == Cls::Scalar).then_some(ptr)
+    }
+    /// Fns of `NonNull<T>` and `Unique<T>` for a `T` with a size: they would be calls that put a word into memory and take it out again, and a step of a slice's iterator has ten.
+    /// Where the type is not known yet, or has no size, they are called.
+    fn word(&mut self, fun: &Func, ret: Ty, base: usize, gv: u32) -> Option<E> {
+        let what = fun.intr;
+        if fun.np == 0 || fun.self_ty == NONE || self.args.len() != base + if what >= intr::WORDADD { 2 } else { 1 } { return None; }
+        let t = self.sh(self.ltl[gv as usize]);
+        if self.is_var(t) { return None; }
+        let ptr = self.ptr_to(t, CPTR);
+        let ret = self.sh(ret);
+        if self.cls(ptr) != Cls::Scalar || what <= intr::WORDAT && !matches!(self.cls(ret), Cls::Scalar | Cls::Agg) { return None; }
+        if self.dead { return None; }
+        if self.due() != 0 { self.take_args(base); }
+        let (a, b) = (self.args[base], self.args[self.args.len() - 1]);
+        for (r, t0) in [a, b] { if t0 < ARGT { self.hz(r, t0); } }
+        self.args.truncate(base);
+        // The struct itself lies in memory; a pointer or a reference is a value.
+        let v = if a.1 >= ARGT || what == intr::WORDAT || what == intr::WORDEQ { self.load(ptr, a.0, 0) } else { a.0 };
+        let v = match what {
+            intr::WORDEQ => { let w = self.load(ptr, b.0, 0); return Some(E::new(ret, S(self.bin(op::EQ, ptr, v, w)))); }
+            intr::WORDADD => self.e2(op::ELEM, t, v, b.0),
+            _ => v,
+        };
+        if self.cls(ret) == Cls::Scalar { return Some(E::new(ret, S(v))); }
+        let d = self.memlocal(ret);
+        self.store(ptr, d.p, 0, v);
+        Some(E::new(ret, M(d.p, 0)))
     }
     /// Arithmetic that wraps, also where rustc says it may not, that of pointers, and reading a value.
     fn simple(&mut self, fun: &Func, ret: Ty, base: usize, gv: u32) -> Option<E> {

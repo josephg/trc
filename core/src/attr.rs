@@ -114,8 +114,7 @@ pub fn other(g: &G, p: u32, end: u32, r: &mut u32) {
                 if (q - p) % 2 != 0 { if t != k::COMMA { fail(q, "malformed `feature` attribute input"); } continue; }
                 if t & 63 != k::IDENT { fail(q, "malformed `feature` attribute input"); }
                 if !on { continue; }
-                let n = g.name(t >> 6);
-                g.mac.named.lock().unwrap().push(t >> 6);
+                let n = g.name(t >> 6); g.mac.named.lock().unwrap().push(t >> 6);
                 if let Some(f) = crate::mac::FEATS.iter().find(|x| x.0 == n) { g.mac.feats.fetch_or(f.1, Relaxed); }
                 if FEATURES.contains(&n) && !lib { fail(q, format!("unsupported feature `{n}`")); }
             }
