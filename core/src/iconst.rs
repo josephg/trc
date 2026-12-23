@@ -93,7 +93,8 @@ impl Fx<'_> {
         let L(p, o) = e.v() else { return e };
         let mut q = p;
         while rk(q) == TMP && matches!(self.b.insts[ri(q)].op, op::ELEM | op::FIELD | op::PADD) { q = self.b.insts[ri(q)].a; }
-        if rk(q) != TMP || self.b.insts[ri(q)].op != op::LOAD { return e; }
+        // `&b"ab"[0]`: in the text.
+        if rk(q) != OBJ && (rk(q) != TMP || self.b.insts[ri(q)].op != op::LOAD) { return e; }
         self.bhd = 2;
         E::new(self.ptr_to(self.sh(e.ty()), REF), S(self.addr(p, o)))
     }

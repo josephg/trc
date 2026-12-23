@@ -742,7 +742,7 @@ impl Wasm {
         let (ty, small, sg) = (wt(k), k & 3 < 2, k & 4 != 0);
         let u = !sg as u8;
         let bits = 8i64 << (k & 3);
-        let nochk = b.lib & crate::pre::NOCHK != 0 || g.opt.has(crate::opt::WRAP);
+        let nochk = b.nochk(g);
         if nochk { ins.op = wraps(ins.op); }
         match ins.op {
             op::LOAD => { let o = self.take(b, &[od(x, I32)]); self.mem(false, k, o + y as i32); }
@@ -1035,8 +1035,8 @@ impl Wasm {
     /// The discriminant, as an i64.
     fn disc(&mut self, g: &G, b: &Ir, ins: Inst) {
         let t = res(g, b.ltres, ins.ty);
-        let e = g.enc(t);
         if g.no_enum(t) { self.drop1(b, ins.a); return self.cons(I64, 0); }
+        let e = g.enc(t);
         if e.one != NONE { self.drop1(b, ins.a); return self.cons(I64, g.disc((g.adt(t).unwrap().variants + e.one) as usize)); }
         let at = self.take(b, &[od(ins.a, I32)]);
         self.tag(e.kind, at + e.off as i32);

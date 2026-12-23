@@ -42,7 +42,14 @@ impl<'g> Fx<'g> {
         let r = self.operand(tr, self.sh(l.ty()), r);
         self.push_val(l); self.push_val(r);
         let (a, b) = (self.sh(l.ty()), self.sh(r.ty()));
-        self.call_tr(tr, 0, &[a, b], base, ND, NONE)
+        let e = self.call_tr(tr, 0, &[a, b], base, ND, NONE);
+        // `x << 1` with impls for several integers: the literal will be an `i32`. What is done with the result needs its type now.
+        if self.is_var(e.ty()) && !self.is_var(a) && self.g.tok(self.p - 1) & 63 == k::INT && matches!(r.v(), S(_)) && b & LOCAL != 0 && matches!(self.lk_any(b), Lt::IntVar) {
+            let l = self.tuple(&[a, t::I32]);
+            self.fuel = FUEL;
+            if self.may(tr, l, 0) { self.unify(b, t::I32); self.poll(true); }
+        }
+        e
     }
     /// The right operand (or index) `r` of an operator with trait `tr` on `l`: if only one impl or bound is for `l`, it is coerced to what that takes.
     fn operand(&mut self, tr: u32, l: Ty, r: E) -> E {
@@ -122,7 +129,18 @@ impl<'g> Fx<'g> {
     fn other(&mut self, tr: u32, lt: Ty) -> Ty {
         let (mut t, mut refs) = (lt, 0);
         while mods(t) != 0 && self.der(t).0 <= MUTREF { refs += 1; t = self.deref_ty(t).1; t = self.sh(t); }
-        if t < t::NPRIM || mods(t) != 0 || self.adt_of(t).is_none() && !self.is_param(t) { return lt; }
+        if t < t::NPRIM || mods(t) != 0 { return lt; }
+        // Arrays compare their elements: `[String::new()] == [""]`.
+        if let Lt::Array(e, n) = self.lk_any(t) {
+            let e = self.sh(e);
+            let r = self.other(tr, e);
+            if r == NONE || r == e { return if r == e { lt } else { NONE }; }
+            let mut r = self.newlt(Lt::Array(r, n));
+            for _ in 0..refs { r = self.ptr_to(r, REF); }
+            return r;
+        }
+        if let Lt::Slice(e) = self.lk_any(t) { let e = self.sh(e); return if self.other(tr, e) == e { lt } else { NONE }; }
+        if self.adt_of(t).is_none() && !self.is_param(t) { return lt; }
         self.fuel = FUEL;
         let v = self.newvar(false);
         let a = self.tuple(&[t, v]);
@@ -196,7 +214,7 @@ impl<'g> Fx<'g> {
         }
         let (a, b) = (self.sh(l.ty()), self.sh(r.ty()));
         if mods(a) != 0 && self.der(a).0 > MUTREF && self.cls(a) != Cls::Scalar { self.must(a, b); return self.fat_cmp(o, l, r); }
-        if self.prim(a) && self.prim(b) || a == b && self.cmp_tag(o, a) { self.must(a, b); if a >= t::NPRIM && a & LOCAL == 0 { (l, r) = (self.glance(l), self.glance(r)); } if self.wide(a) { return E::new(t::BOOL, S(self.wcmp(o, l, r))); } let (x, y) = (self.s(l), self.s(r)); return E::new(t::BOOL, S(self.bin(o, self.sh(a), x, y))); }
+        if self.prim(a) && self.prim(b) || a == b && self.cmp_tag(o, a) { self.must(a, b); if a >= t::NPRIM && a & LOCAL == 0 { (l, r) = (self.glance(l), self.glance(r)); } if self.wide(a) { return E::new(t::BOOL, S(self.wcmp(o, l, r))); } if self.sh(a) == t::F16 { let (x, y) = (self.s(l), self.s(r)); return E::new(t::BOOL, S(self.half_op(o, x, y))); } let (x, y) = (self.s(l), self.s(r)); return E::new(t::BOOL, S(self.bin(o, self.sh(a), x, y))); }
         if matches!(o, op::EQ | op::NE) && !self.kctx { if let (Some(p), Some(_)) = (self.word_of(a), self.word_of(b)) { self.must(a, b); let (S(x), S(y)) = (self.addr_of(l), self.addr_of(r)) else { unreachable!() }; let (x, y) = (self.load(p, x, 0), self.load(p, y, 0)); return E::new(t::BOOL, S(self.bin(o, p, x, y))); } }
         // `[T; N]`, until core has impls for it.
         if mods(a) == 0 && mods(b) == 0 { if let (Lt::Array(x, n), Lt::Array(y, m)) = (self.lk(a), self.lk(b)) { if self.same_len(n, m) { let (S(p), S(q)) = (self.addr_of(l), self.addr_of(r)) else { unreachable!() }; if self.incl { self.note_all(p, 0, a); self.note_all(q, 0, b); } let n = self.len_val(n); let (x, y) = (self.mkslice(x), self.mkslice(y)); return self.cmp_places(o, E::new(x, F(p, n)), E::new(y, F(q, n))); } } }

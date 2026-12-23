@@ -401,7 +401,7 @@ impl Fx<'_> {
         if self.kctx && !self.past() && !self.g.in_core(self.module) && !matches!(self.lk_any(ty), Lt::FnDef(..)) && !(self.is_param(ty) && self.ctraits() && self.marked_const(ty)) { fail(tk, "cannot call closures and fn pointers in constants and `const fn`s"); }
         let base = self.args.len();
         let mut vari = false;
-        if let Lt::FnPtr(l) = self.lk_any(ty) { let m = marks(&self.elems(l)).1; vari = m & 4 != 0; if m & 2 != 0 { self.risky("call to unsafe function", tk); } }
+        if let Lt::FnPtr(l) = self.lk_any(ty) { let m = marks(&self.elems(l)).1; vari = m & 4 != 0; if m > 7 && self.g.win_abi(m as usize) { fail(tk, format!("unsupported: a call of an {}fn", abi_text(m))); } if m & 2 != 0 { self.risky("call to unsafe function", tk); } }
         if let Lt::FnDef(f, a) = self.lk_any(ty) { let gv = self.ltl.len() as u32; let l = self.elems(a); self.ltl.extend(l); return self.call(f as usize, base, 0, ND, gv, NONE); }
         let Some((kind, ps, ret)) = self.callable(ty) else { fail(tk, format!("expected function, found `{}`", self.tn(ty))) };
         if over && kind == 2 { e = self.own(e); }
@@ -749,7 +749,8 @@ impl Fx<'_> {
         let asy = coro && self.coro.asy;
         let (nodes, items, kind) = self.captures(mv && !asy, self.g.edition_of(tk) < "2021", ty);
         // It may also have a `&mut` of the closure's to itself: that is all the same to a call by value.
-        let lends = if asy && mv && items.iter().any(|i| !i.val) { 1 } else if asy && items.iter().any(|i| i.mode == WRITE && (!i.val || i.reborrow)) { NONE } else { 0 };
+        // The copy of a pointer in a box refers to what is the closure's, too.
+        let lends = if asy && mv && items.iter().any(|i| !i.val || i.bx != NONE) { 1 } else if asy && items.iter().any(|i| i.mode == WRITE && (!i.val || i.reborrow)) { NONE } else { 0 };
         if self.dr { self.elab(); }
         if !items.is_empty() && !coro { self.b.params.insert(0, env); }
         // `pre` marked the loads of fat pointers for `captures`.
@@ -824,9 +825,12 @@ impl Fx<'_> {
     #[inline(never)]
     pub(super) fn raw_value(&mut self, e: E) -> E {
         let S(p) = e.v() else { return e };
-        if rk(p) != TMP { return e; }
-        let i = &self.b.insts[ri(p)];
-        if matches!(i.op, op::CALL | op::CALLG) || i.op == op::LOAD && self.is_raw(i.ty) { return e; }
+        let own = match rk(p) {
+            TMP => { let i = &self.b.insts[ri(p)]; matches!(i.op, op::CALL | op::CALLG) || i.op == op::LOAD && self.is_raw(i.ty) }
+            LOC => self.is_raw(self.b.locals[ri(p)].ty),
+            _ => true,
+        };
+        if own { return e; }
         let z = self.imm(0);
         E::new(e.ty(), S(self.e2(op::OR, t::USIZE, p, z)))
     }
@@ -1017,9 +1021,9 @@ impl Fx<'_> {
             // A reference to all that one points to is a copy of that one. So is one to what a box holds, if that has a length or a vtable: these are only in the box.
             if !it.val && it.at.size == INF && (bx == NONE || self.is_fat(t)) { *it = Item { at: Place { node: par, off, size: self.g.pw as u64 * if self.is_fat(t) { 2 } else { 1 }, ty: t }, val: true, reborrow: true, bx, ..*it }; }
         }
-        let mut own: Vec<u32> = if self.dr { items.iter().map(|it| self.path_for(&im, &lm, it.at)).collect() } else { vec![] };
+        let mut own: Vec<u32> = if self.dr { items.iter().map(|it| self.path_near(&im, &lm, &nodes, it)).collect() } else { vec![] };
         let mut ways: Vec<Vec<(u32, Ty)>> = own.iter().map(|q| { let mut l = self.chain(*q); if let Some(i) = l.iter().position(|x| x.0 == drops::CONTENT) { l.truncate(i); } l }).collect();
-        for (q, it) in own.iter_mut().zip(&items) { if !it.val || it.bx != NONE { *q = NONE; } }
+        for (q, it) in own.iter_mut().zip(&items) { if !it.val || it.bx != NONE || *q != self.path_for(&im, &lm, it.at) { *q = NONE; } }
         if own.iter().filter(|q| **q != NONE).count() > 1 {
             // The parts of one variable are dropped in the order of their fields.
             for v in &vars {
@@ -1062,6 +1066,16 @@ impl Fx<'_> {
         if self.wide { let nth = self.pclos.len() as u32; if let Some(x) = (0..self.g.clos.len()).map(|i| &self.g.clos[i]).find(|x| x.own == self.cur && x.nth == nth) { kind = x.kind; } }
         if self.dr { self.end_env(&own, ways, clo, kind); }
         (nodes, items, kind)
+    }
+    /// The path of a captured place. A place in a box that only a closure in this body gets to has none, but the box has one.
+    fn path_near(&self, im: &[Addr], lm: &[Addr], nodes: &[Node], it: &Item) -> u32 {
+        let mut at = if it.bx != NONE { Place { ty: it.bx, ..it.at } } else { it.at };
+        loop {
+            let q = self.path_for(im, lm, at);
+            let Node { par, off, step: Step::Deref(_, bx) } = nodes[at.node as usize] else { return q };
+            if q != NONE || bx == NONE { return q; }
+            at = Place { node: par, off, size: self.g.pw as u64, ty: bx };
+        }
     }
     /// The path whose value is at a captured place.
     fn path_for(&self, im: &[Addr], lm: &[Addr], at: Place) -> u32 {

@@ -65,6 +65,7 @@ impl Tr for T { #[rename(yes)] fn no(&self) -> u32 { 7 } }
 extern "C" { #[rename(getpid)] fn other() -> i32; }
 #[rename(Good)] #[derive(One, Clone)] #[gone(helper)] struct Bad { #[gone] x: u32 }
 #[derive(One)] #[rename(Second)] #[derive(Clone, Copy)] struct Second(u32);
+mod via { pub use m::rename as ren; pub mod q { #[crate::via::ren(c)] pub fn wrong() -> u32 { 20 } #[super::ren(d)] pub fn wrong() -> u32 { 1 } } }
 macro_rules! m { ($a:ident $v:vis $n:ident) => { #[$a($n)] $v fn other_name() -> u32 { 3 } } }
 m!(rename pub from_macro);
 fn main() {
@@ -75,6 +76,7 @@ fn main() {
     p(unsafe { getpid() > 0 } as u32);
     let g = Good { x: 8 }; p(g.clone().x); p(g.one());
     let s = Second(4); let u = s; p(s.one() + u.0); p(from_macro());
+    p(via::q::c() + via::q::d());
     #[twice] fn inner(x: &mut u32) { *x += 100; }
     inner(&mut x); p(x);
     unsafe { putchar(10); }

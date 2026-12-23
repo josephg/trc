@@ -106,11 +106,12 @@ pub fn other(g: &G, p: u32, end: u32, r: &mut u32) {
     if t == kw(s::UNSAFE) {
         if g.tok(p + 1) & 63 != k::LP { fail(p + 1, "expected `(`"); }
         let n = g.tok(p + 2);
+        if n == kw(s::UNSAFE) { fail(p + 2, "expected identifier, found keyword `unsafe`"); }
         if n & 63 == k::IDENT && matches!(g.name(n >> 6), "inline" | "cold" | "derive" | "repr" | "allow" | "warn" | "deny" | "expect" | "test" | "must_use" | "macro_use" | "macro_export" | "doc" | "path") || n & 63 == k::IDENT && IGNORED.contains(&g.name(n >> 6)) { refuse(g, end, p + 2, format!("`{}` is not an unsafe attribute", g.name(n >> 6))); }
         return attr(g, p + 2, p + 1 + (g.tok(p + 1) >> 6), r);
     }
     let first = p + (t == k::PATH) as u32;
-    if g.tok(first) & 63 != k::IDENT { fail(first, "expected identifier"); }
+    if g.tok(first) & 63 != k::IDENT && !(g.tok(first) & 63 == k::KW && g.tok(p + 1) == k::PATH && matches!(g.tok(first) >> 6, s::CRATE | s::SELF | s::SUPER)) { fail(first, "expected identifier"); }
     let n = g.name(g.tok(first) >> 6);
     if first != p || g.tok(p + 1) == k::PATH {
         if matches!(n, "rustfmt" | "clippy" | "diagnostic" | "miri" | "rust_analyzer") { return; }

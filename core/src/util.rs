@@ -262,6 +262,12 @@ impl<T: Copy> VArr<T> {
         let p = unsafe { self.ptr.add(i as usize) };
         unsafe { match std::mem::size_of::<T>() { 4 => std::mem::transmute_copy(&(*(p as *const AtomicU32)).load(Acquire)), 8 => std::mem::transmute_copy(&(*(p as *const AtomicU64)).load(Acquire)), _ => unreachable!() } }
     }
+    /// Where entry `i` is, for what is read and written in some other way.
+    #[inline]
+    pub fn spot(&self, i: usize) -> *mut T {
+        debug_assert!(i < self.cap, "{i} is behind a table for {}", self.cap);
+        unsafe { self.ptr.add(i) }
+    }
     pub fn raw(&self) -> *mut T {
         self.ptr
     }

@@ -1,6 +1,6 @@
 //! Per-function linear IR. 16-byte instructions; operands are tagged refs so locals, constants and
 //! addresses never need instructions of their own.
-use crate::glob::{FL, KF32};
+use crate::glob::{FL, KF16, KF32};
 pub type Ref = u32;
 pub const NOREF: Ref = u32::MAX;
 pub const TMP: u32 = 0; pub const LOC: u32 = 1; pub const IMM: u32 = 2; pub const BIG: u32 = 3; pub const ADDR: u32 = 4; pub const OBJ: u32 = 5;
@@ -94,6 +94,8 @@ pub const GRET: u32 = 1 << 31;
 pub const CCALL: u32 = 1 << 30; /** A constant calls the next one of `gcalls` instead, see `Fx::choice`. */ pub const CHOICE: u32 = 1 << 24; pub const NARGS: u32 = CHOICE - 1;
 /// There too: an intrinsic for which `Emit::simd` may have code.
 pub const SIMDC: u32 = 1 << 29;
+/// `x` of a `COPY` of 16 bytes: in one piece, either a vector or `memmove`.
+pub const WHOLE: u16 = 1;
 /// Four bits from here on, on x86-64: which vector instructions the fn may use that calls an intrinsic. See `Fx::level`.
 pub const LEVEL: u32 = 25;
 pub const TUPLE: u32 = u32::MAX;
@@ -177,6 +179,9 @@ fn words<T>(v: &[T]) -> usize { std::mem::size_of_val(v).div_ceil(8) }
 #[derive(Default)]
 pub struct Own { ltres: Vec<u32>, params: Vec<u32> }
 impl Body {
+    /// Without checks for overflow?
+    #[inline]
+    pub fn nochk(&self, g: &crate::glob::G) -> bool { use crate::pre::*; self.lib & NOCHK != 0 || g.opt.has(crate::opt::WRAP) && self.lib & CHECKED == 0 }
     /// Drops what comes from `n` on. Locals made there stay in the list, and start behind those that are made from now on;
     /// loops stay as empty ones, for the locals that name them.
     pub fn cut(&mut self, n: u32) { self.insts.truncate(n as usize); while self.at.last().is_some_and(|a| a.i >= n) { self.at.pop(); } while self.due.last().is_some_and(|d| d.0 >= n) { self.due.pop(); } while self.arrs.last().is_some_and(|x| x.b > n) { self.arrs.pop(); } if self.locals.last().is_some_and(|l| l.start > n) { self.unsorted = true; } for l in self.loops.iter_mut().rev() { if l.start >= n && l.start != 0 { *l = LoopRange { start: 0, end: 0, calls: 0 }; } else if l.start != 0 { break; } } }
@@ -264,6 +269,9 @@ impl Body {
 #[derive(Clone, Copy, Default)]
 struct Packed { n: [u32; 16], sret: u32, ret: u32, ncalls: u32, max_args: u32, ndrops: u32, def: u32, /* one bit each, `lib` from bit 8 on, `stop` from bit 16 on */ flags: u32, /* how far before it the one with small callees in it is (`flat.rs`), or 0 */ flat: u32 }
 impl Ir<'_> {
+    /// Without checks for overflow?
+    #[inline]
+    pub fn nochk(&self, g: &crate::glob::G) -> bool { use crate::pre::*; self.lib & NOCHK != 0 || g.opt.has(crate::opt::WRAP) && self.lib & CHECKED == 0 }
     /// Appends it to `out`, for an image. The place where it is.
     pub fn pack(&self, out: &mut Vec<u64>, flat: u32) -> u32 {
         fn put<T: Copy>(out: &mut Vec<u64>, l: &[T]) -> u32 {
@@ -378,8 +386,8 @@ impl<'a> Ir<'a> {
 #[inline]
 pub fn wrap(v: i64, k: u8) -> i64 { let sh = 64 - (8 << (k & 3)); if k & 4 != 0 { v << sh >> sh } else { ((v as u64) << sh >> sh) as i64 } }
 /// The bits of a float. Arithmetic makes one NaN only: which one is up to the machine, and the output must not depend on the host.
-pub fn bits(v: f64, k: u8) -> i64 { (if k == KF32 { (if v.is_nan() { f32::NAN } else { v as f32 }).to_bits() as u64 } else { if v.is_nan() { f64::NAN } else { v }.to_bits() }) as i64 }
-fn value(v: i64, k: u8) -> f64 { if k == KF32 { f32::from_bits(v as u32) as f64 } else { f64::from_bits(v as u64) } }
+pub fn bits(v: f64, k: u8) -> i64 { if k == KF16 { return crate::fx::soft::half_of(v); } (if k == KF32 { (if v.is_nan() { f32::NAN } else { v as f32 }).to_bits() as u64 } else { if v.is_nan() { f64::NAN } else { v }.to_bits() }) as i64 }
+fn value(v: i64, k: u8) -> f64 { if k == KF16 { crate::fx::soft::half(v) } else if k == KF32 { f32::from_bits(v as u32) as f64 } else { f64::from_bits(v as u64) } }
 /// Folds an operation on floats. That of `f32` may be done in `f64` and rounded once more: for these five that is exact.
 #[cold]
 fn ffold(o: u8, a: i64, b: i64, k: u8) -> Option<i64> {
