@@ -1,7 +1,7 @@
 // Our own small core: a stand-in for Rust's until that can be compiled (docs/design/core.md). Names, signatures and `lang` names are those of the
 // real one, so that the compiler knows nothing that is true of this one only. Compiled on demand: what a program does not use costs reading only.
 pub mod ops {
-    pub use crate::range_::*;
+    pub use crate::{range_::*, try_::*};
     macro_rules! binary { ($($l:literal $L:literal $T:ident $f:ident $A:ident $g:ident $o:tt $p:tt [$($t:ty)*])*) => { $(
         #[lang = $l] pub const trait $T<Rhs = Self> { type Output; fn $f(self, rhs: Rhs) -> Self::Output; }
         #[lang = $L] pub const trait $A<Rhs = Self> { fn $g(&mut self, rhs: Rhs); }
@@ -457,6 +457,8 @@ pub mod marker {
     macro_rules! by_fields { ($($t:ty)*) => { $(impl StructuralPartialEq for $t {})* } }
     by_fields! { u8 u16 u32 u64 usize i8 i16 i32 i64 isize }
     #[lang = "sized"] pub trait Sized {}
+    /// What can be dropped, in a constant if `const`: that is not checked, so everything.
+    pub trait Destruct {} impl<T: ?Sized> Destruct for T {}
     #[lang = "copy"] pub trait Copy: Clone {}
     #[lang = "unsize"] pub trait Unsize<T: ?Sized> {}
     #[lang = "send"] pub unsafe auto trait Send {}
@@ -535,7 +537,6 @@ pub mod mem {
     }
 }
 #[macro_export] macro_rules! __offset_of { ($Container:ty, $($fields:tt)+) => { builtin # offset_of($Container, $($fields)+) } }
-#[macro_export] macro_rules! __pin { ($value:expr $(,)?) => { $crate::pin::Pin::<&mut _>::__of(&mut { $value }) } }
 #[macro_export] macro_rules! __addr_of { ($place:expr) => { &raw const $place } }
 #[macro_export] macro_rules! __addr_of_mut { ($place:expr) => { &raw mut $place } }
 pub mod ptr {
@@ -650,6 +651,7 @@ pub mod ptr {
     impl<T: ?Sized> Ord for NonNull<T> { #[inline] fn cmp(&self, o: &Self) -> Ordering { self.pointer.cmp(&o.pointer) } }
     impl<T: ?Sized> super::hash::Hash for NonNull<T> { #[inline] fn hash<H: super::hash::Hasher>(&self, state: &mut H) { self.pointer.hash(state) } }
     impl<T: ?Sized> super::fmt::Debug for NonNull<T> {}
+    impl<T> NonNull<[T]> { #[inline] pub const fn len(self) -> usize { self.as_ptr().len() } #[inline] pub const fn as_non_null_ptr(self) -> NonNull<T> { self.cast() } #[inline] pub const fn as_mut_ptr(self) -> *mut T { self.as_ptr() as *mut T } }
     impl<T: ?Sized> NonNull<T> {
         #[inline] pub const unsafe fn new_unchecked(ptr: *mut T) -> NonNull<T> { NonNull { pointer: ptr as *const T } }
         #[inline] pub const fn new(ptr: *mut T) -> Option<NonNull<T>> { if ptr.is_null() { None } else { Some(NonNull { pointer: ptr as *const T }) } }
@@ -661,6 +663,7 @@ pub mod ptr {
         #[inline] pub const fn cast<U>(self) -> NonNull<U> { NonNull { pointer: self.pointer as *const U } }
         #[inline] pub unsafe fn drop_in_place(self) { drop_in_place(self.as_ptr()) }
     }
+    impl<T> NonNull<[T]> { #[inline] pub const fn is_empty(self) -> bool { self.len() == 0 } #[inline] pub const fn slice_from_raw_parts(data: NonNull<T>, len: usize) -> Self { NonNull { pointer: slice_from_raw_parts(data.pointer, len) } } }
     impl<T> NonNull<T> {
         #[inline] pub const fn dangling() -> NonNull<T> { NonNull { pointer: dangling() } }
         #[inline] pub const unsafe fn add(self, count: usize) -> NonNull<T> { NonNull { pointer: self.pointer.add(count) } }
@@ -727,44 +730,74 @@ pub mod cell {
     impl<T: Copy + super::fmt::Debug> super::fmt::Debug for Cell<T> {}
     impl<T> From<T> for Cell<T> { fn from(t: T) -> Self { Cell::new(t) } }
 }
-pub mod pin {
-    use super::{cmp::Ordering, hash::{Hash, Hasher}, marker::Unpin, ops::{CoerceUnsized, Deref, DerefMut, DispatchFromDyn}};
-    #[lang = "pin"] #[repr(transparent)] #[derive(Copy, Clone)] pub struct Pin<Ptr> { pointer: Ptr }
-    impl<Ptr: Deref, Q: Deref> PartialEq<Pin<Q>> for Pin<Ptr> where Ptr::Target: PartialEq<Q::Target> { fn eq(&self, o: &Pin<Q>) -> bool { Ptr::Target::eq(self, o) } }
-    impl<Ptr: Deref> Eq for Pin<Ptr> where Ptr::Target: Eq {}
-    impl<Ptr: Deref, Q: Deref> PartialOrd<Pin<Q>> for Pin<Ptr> where Ptr::Target: PartialOrd<Q::Target> { fn partial_cmp(&self, o: &Pin<Q>) -> Option<Ordering> { Ptr::Target::partial_cmp(self, o) } }
-    impl<Ptr: Deref> Ord for Pin<Ptr> where Ptr::Target: Ord { fn cmp(&self, o: &Self) -> Ordering { Ptr::Target::cmp(self, o) } }
-    impl<Ptr: Deref> Hash for Pin<Ptr> where Ptr::Target: Hash { fn hash<H: Hasher>(&self, state: &mut H) { Ptr::Target::hash(self, state) } }
-    impl<Ptr: Deref> Pin<Ptr> where Ptr::Target: Unpin {
-        #[inline(always)] pub const fn new(pointer: Ptr) -> Pin<Ptr> { Pin { pointer } }
-        #[inline(always)] pub const fn into_inner(pin: Pin<Ptr>) -> Ptr { pin.pointer }
+pub mod pin { pub use crate::pin_::*; pub use crate::__pin as pin; }
+pub mod task { pub use crate::task_::*; pub use crate::__ready as ready; }
+pub use crate::future_ as future;
+/// From alloc. A box is dropped by the compiler: what is in it, by `BoxDrop`, or after a move out of `*b` the memory alone, by `Drop`.
+pub mod boxed {
+    use super::{cmp::Ordering, hash::{Hash, Hasher}, marker::{PhantomData, Unpin, Unsize}, mem::{self, ManuallyDrop}, ops::{CoerceUnsized, Deref, DerefMut, DispatchFromDyn, LegacyReceiver}, pin::Pin, ptr::{self, NonNull}};
+    extern "C" { fn malloc(n: usize) -> *mut u8; fn free(p: *mut u8); }
+    // What `malloc` gives everywhere: 16, and 8 where pointers have 32 bits.
+    const PLAIN: usize = 2 * mem::size_of::<usize>();
+    /// Memory for a value of that size and alignment, freed by `release`.
+    unsafe fn obtain(size: usize, align: usize) -> *mut u8 {
+        if size == 0 { return align as *mut u8; }
+        // One that is aligned to more has before it where the memory begins.
+        let p = malloc(if align <= PLAIN { size } else { size + align });
+        if p as usize == 0 { panic!("out of memory"); }
+        if align <= PLAIN { return p; }
+        let q = (p as usize + align & !(align - 1)) as *mut u8;
+        *(q as *mut *mut u8).sub(1) = p;
+        q
     }
-    impl<Ptr: Deref> Pin<Ptr> {
-        #[inline(always)] pub const unsafe fn new_unchecked(pointer: Ptr) -> Pin<Ptr> { Pin { pointer } }
-        #[inline(always)] pub fn as_ref(&self) -> Pin<&Ptr::Target> { Pin { pointer: &*self.pointer } }
-        #[inline(always)] pub const unsafe fn into_inner_unchecked(pin: Pin<Ptr>) -> Ptr { pin.pointer }
+    unsafe fn release(p: *mut u8, size: usize, align: usize) { if size != 0 { free(if align <= PLAIN { p } else { *(p as *mut *mut u8).sub(1) }); } }
+    #[lang = "owned_box"] pub struct Box<T: ?Sized>(NonNull<T>, PhantomData<T>);
+    unsafe impl<T: ?Sized + Send> Send for Box<T> {} unsafe impl<T: ?Sized + Sync> Sync for Box<T> {}
+    impl<T: ?Sized> Unpin for Box<T> {}
+    #[rustc_drops_only_contents] impl<T: ?Sized> Drop for Box<T> { fn drop(&mut self) { unsafe { let p = self.0.as_ptr(); release(p as *mut u8, mem::size_of_val(&*p), mem::align_of_val(&*p)); } } }
+    #[lang = "box_drop"] pub trait BoxDrop { fn whole(&mut self); }
+    impl<T: ?Sized> BoxDrop for Box<T> { fn whole(&mut self) { unsafe { let p = self.0.as_ptr(); let (size, align) = (mem::size_of_val(&*p), mem::align_of_val(&*p)); ptr::drop_in_place(p); release(p as *mut u8, size, align); } } }
+    impl<T> Box<T> {
+        #[inline] pub fn new(x: T) -> Self { unsafe { let p = obtain(mem::size_of::<T>(), mem::align_of::<T>()) as *mut T; p.write(x); Box::from_raw(p) } }
+        #[inline] pub fn pin(x: T) -> Pin<Box<T>> { Box::into_pin(Box::new(x)) }
+        #[inline] pub fn into_inner(boxed: Self) -> T { *boxed }
+        pub fn into_boxed_slice(boxed: Self) -> Box<[T]> { let p = Box::into_raw(boxed); unsafe { Box::from_raw(ptr::slice_from_raw_parts_mut(p, 1)) } }
     }
-    impl<Ptr: DerefMut> Pin<Ptr> {
-        #[inline(always)] pub fn as_mut(&mut self) -> Pin<&mut Ptr::Target> { Pin { pointer: &mut *self.pointer } }
-        #[inline(always)] pub fn set(&mut self, value: Ptr::Target) where Ptr::Target: Sized { *(self.pointer) = value; }
+    impl<T: ?Sized> Box<T> {
+        #[inline] pub unsafe fn from_raw(raw: *mut T) -> Self { Box(NonNull::new_unchecked(raw), PhantomData) }
+        #[inline] pub fn into_raw(b: Self) -> *mut T { let b = ManuallyDrop::new(b); b.0.as_ptr() }
+        #[inline] pub fn as_ptr(b: &Self) -> *const T { b.0.as_ptr() as *const T }
+        #[inline] pub fn as_mut_ptr(b: &mut Self) -> *mut T { b.0.as_ptr() }
+        #[inline] pub fn leak<'a>(b: Self) -> &'a mut T where T: 'a { unsafe { &mut *Box::into_raw(b) } }
+        #[inline] pub fn into_pin(boxed: Self) -> Pin<Self> where { unsafe { Pin::new_unchecked(boxed) } }
     }
-    impl<'a, T: ?Sized> Pin<&'a T> {
-        pub unsafe fn map_unchecked<U: ?Sized, F: FnOnce(&T) -> &U>(self, func: F) -> Pin<&'a U> { let p = &*self.pointer; let q = func(p); Pin { pointer: q } }
-        #[inline(always)] pub const fn get_ref(self) -> &'a T { self.pointer }
-    }
-    impl<'a, T: ?Sized> Pin<&'a mut T> {
-        #[doc(hidden)] #[inline(always)] pub const fn __of(pointer: &'a mut T) -> Self { Pin { pointer } }
-        #[inline(always)] pub const fn into_ref(self) -> Pin<&'a T> { Pin { pointer: self.pointer } }
-        #[inline(always)] pub const fn get_mut(self) -> &'a mut T where T: Unpin { self.pointer }
-        #[inline(always)] pub const unsafe fn get_unchecked_mut(self) -> &'a mut T { self.pointer }
-        pub unsafe fn map_unchecked_mut<U: ?Sized, F: FnOnce(&mut T) -> &mut U>(self, func: F) -> Pin<&'a mut U> { let p = Pin::get_unchecked_mut(self); let q = func(p); Pin { pointer: q } }
-    }
-    impl<Ptr: Deref> Deref for Pin<Ptr> { type Target = Ptr::Target; fn deref(&self) -> &Ptr::Target { &*self.pointer } }
-    impl<Ptr: DerefMut> DerefMut for Pin<Ptr> where Ptr::Target: Unpin { fn deref_mut(&mut self) -> &mut Ptr::Target { &mut *self.pointer } }
-    impl<Ptr: super::ops::LegacyReceiver> super::ops::LegacyReceiver for Pin<Ptr> {}
-    impl<Ptr: CoerceUnsized<U>, U> CoerceUnsized<Pin<U>> for Pin<Ptr> {}
-    impl<Ptr: DispatchFromDyn<U>, U> DispatchFromDyn<Pin<U>> for Pin<Ptr> {}
-    pub use crate::__pin as pin;
+    impl<T: ?Sized> Deref for Box<T> { type Target = T; #[inline] fn deref(&self) -> &T { unsafe { &*(self.0.as_ptr() as *const T) } } }
+    impl<T: ?Sized> DerefMut for Box<T> { #[inline] fn deref_mut(&mut self) -> &mut T { unsafe { &mut *self.0.as_ptr() } } }
+    impl<T: ?Sized> LegacyReceiver for Box<T> {}
+    unsafe impl<T: ?Sized> super::pin::PinSafePointer for Box<T> {}
+    impl<F: ?Sized + super::future::Future + Unpin> super::future::Future for Box<F> { type Output = F::Output; fn poll(mut self: Pin<&mut Self>, cx: &mut super::task::Context<'_>) -> super::task::Poll<Self::Output> { F::poll(Pin::new(&mut *self), cx) } }
+    impl<T: ?Sized + Unsize<U>, U: ?Sized> CoerceUnsized<Box<U>> for Box<T> {}
+    impl<T: ?Sized + Unsize<U>, U: ?Sized> DispatchFromDyn<Box<U>> for Box<T> {}
+    impl<T: Default> Default for Box<T> { fn default() -> Self { Box::new(T::default()) } }
+    impl<T: Clone> Clone for Box<T> { fn clone(&self) -> Self { Box::new((**self).clone()) } fn clone_from(&mut self, source: &Self) { (**self).clone_from(&**source); } }
+    impl<T: ?Sized + PartialEq> PartialEq for Box<T> { #[inline] fn eq(&self, other: &Self) -> bool { PartialEq::eq(&**self, &**other) } #[inline] fn ne(&self, other: &Self) -> bool { PartialEq::ne(&**self, &**other) } }
+    impl<T: ?Sized + PartialOrd> PartialOrd for Box<T> { #[inline] fn partial_cmp(&self, other: &Self) -> Option<Ordering> { PartialOrd::partial_cmp(&**self, &**other) } }
+    impl<T: ?Sized + Ord> Ord for Box<T> { #[inline] fn cmp(&self, other: &Self) -> Ordering { Ord::cmp(&**self, &**other) } }
+    impl<T: ?Sized + Eq> Eq for Box<T> {}
+    impl<T: ?Sized + Hash> Hash for Box<T> { fn hash<H: Hasher>(&self, state: &mut H) { (**self).hash(state); } }
+    impl<T: ?Sized + Hasher> Hasher for Box<T> { fn finish(&self) -> u64 { (**self).finish() } fn write(&mut self, bytes: &[u8]) { (**self).write(bytes) } }
+    impl<T: ?Sized> super::fmt::Debug for Box<T> {}
+    impl<T> From<T> for Box<T> { fn from(t: T) -> Self { Box::new(t) } }
+    impl<T: ?Sized> From<Box<T>> for Pin<Box<T>> { fn from(boxed: Box<T>) -> Self { Box::into_pin(boxed) } }
+    impl<T: Clone> From<&[T]> for Box<[T]> { fn from(s: &[T]) -> Self { unsafe { let p = obtain(mem::size_of_val(s), mem::align_of::<T>()) as *mut T; for i in 0..s.len() { p.add(i).write(s[i].clone()); } Box::from_raw(ptr::slice_from_raw_parts_mut(p, s.len())) } } }
+    impl From<&str> for Box<str> { fn from(s: &str) -> Self { let b: Box<[u8]> = Box::from(s.as_bytes()); unsafe { Box::from_raw(Box::into_raw(b) as *mut str) } } }
+    impl<T, const N: usize> From<[T; N]> for Box<[T]> { fn from(a: [T; N]) -> Self { Box::new(a) } }
+    impl<T: Clone> Clone for Box<[T]> { fn clone(&self) -> Self { Box::from(&**self) } }
+    impl Clone for Box<str> { fn clone(&self) -> Self { Box::from(&**self) } }
+    impl<T> Default for Box<[T]> { fn default() -> Self { Box::new([]) } }
+    impl<T: ?Sized> AsRef<T> for Box<T> { fn as_ref(&self) -> &T { &**self } }
+    impl<T: ?Sized> AsMut<T> for Box<T> { fn as_mut(&mut self) -> &mut T { &mut **self } }
+    impl<I: Iterator + ?Sized> Iterator for Box<I> { type Item = I::Item; fn next(&mut self) -> Option<I::Item> { (**self).next() } fn size_hint(&self) -> (usize, Option<usize>) { (**self).size_hint() } }
 }
 pub mod option {
     use self::Option::*;
@@ -1413,6 +1446,7 @@ mod tuple {
 // The one of a crate is that of its edition.
 pub mod prelude {
     pub mod v1 {
+        pub use crate::boxed::Box;
         pub use crate::cmp::{Eq, Ord, PartialEq, PartialOrd};
         pub use crate::convert::{AsMut, AsRef, From, Into};
         pub use crate::default::Default;
@@ -1436,4 +1470,5 @@ pub mod ffi {
     #[cfg(target_pointer_width = "64")] pub type c_long = i64; #[cfg(target_pointer_width = "64")] pub type c_ulong = u64;
     #[cfg(target_pointer_width = "32")] pub type c_long = i32; #[cfg(target_pointer_width = "32")] pub type c_ulong = u32;
     pub type c_longlong = i64; pub type c_ulonglong = u64; pub type c_float = f32; pub type c_double = f64;
+    pub use crate::c_str_ as c_str; pub use self::c_str::CStr;
 }
