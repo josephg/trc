@@ -959,6 +959,7 @@ Repeating a compilation inside one process hides start-up costs such as threads,
 |---|---|---|---|
 | Split the front end from codegen: `fx` for N functions, then `cg` for N | No gain for N from 1 to 4096 | M1 Pro, `9679101` | fusing is as good and simpler |
 | Same on x86-64, to spare the 32 KB instruction cache | Best case -0.7% time, although L1 instruction misses fell 35% | Ryzen, against `729d017` | **instruction-cache misses are cheap here**; do not optimise for them |
+| The same again on e567eb82, whose hot code is twice as large | Misses -9 to -25%, cycles at `-j 1` 0 to -1.4%, time the same; r100 at `-j 8` +11% and more | Ryzen 7950X, EXPERIMENTS 42 | still so |
 | Branch-free lexer: all tokens through one table probe | 110 ms against 76; 139 instructions per token against 67 | M1 Pro, `9679101` | fewer branches do not repay twice the instructions |
 | Two more lexer redesigns with identical tokens | slower | M1 Pro and Ryzen round | the lexer is finished |
 | Smaller machine code: `opt-level=s`, inline limits, cold paths moved out | -0.7% to +5% total | experiment 16 | size is not the limit |

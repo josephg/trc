@@ -122,6 +122,10 @@ fn tables(g: &G, nsym: usize) -> Vec<(*mut u8, usize)> {
 const NAMES: [&str; 34] = ["modules", "globs", "adts", "variants", "fields", "fns", "consts", "aliases", "traits", "atys", "titems", "timpls", "iitems", "bounds", "cands", "tys", "tylist", "gp", "lay", "appoff", "offs", "lxi", "lxs", "shapes", "clos", "macros", "scopes", "tsym", "patsym", "syms", "paths", "text", "tokens", "side"];
 /// Behind the tables: text, tokens, their side words.
 const TEXT: usize = 31;
+/// `Syms::names`, which the lexer adds to, and `G::patsym`, whose marks it reads.
+const SYMS: usize = 29; const MARKS: usize = 28;
+/// The regions that the lexer needs, which may run while the others are put in place. It reads the text of names too, and makes some behind it.
+fn for_lexer(r: usize) -> bool { matches!(r, SYMS | MARKS | TEXT) }
 /// The parts of a region that are used, in whole pages.
 fn pages(l: impl Iterator<Item = (usize, usize)>) -> Vec<(usize, usize)> {
     let mut l: Vec<(usize, usize)> = l.filter(|x| x.0 < x.1).map(|(s, e)| (s & !(ALIGN - 1), e.next_multiple_of(ALIGN))).collect();
@@ -401,14 +405,21 @@ impl Image {
     }
     /// Does the method name `drop` belong to `Drop` in it?
     pub fn drops(&self) -> bool { self.head.flags >> 9 & 1 != 0 }
-    /// Puts all of it in place, and what is below. The tables of `g` are still empty.
-    pub fn load(&self, g: &G) -> std::io::Result<()> {
-        let h = &self.head;
+    /// What the lexer needs of it: afterwards it may run while another thread does `load`.
+    pub fn load_syms(&self, g: &G) -> std::io::Result<()> {
+        self.regions(g, for_lexer)?;
+        g.mac.text.0.store(self.head.mactext as usize, Relaxed);
+        g.syms.get_mut().stand_on(self.head.nsym as usize, self.tables().iter().map(|m| m.syms()).collect(), g.patsym.raw());
+        g.syms.raws.store(self.head.flags & 1024 != 0, Relaxed);
+        Ok(())
+    }
+    /// Puts the regions that `which` names in place, also of what is below; returns where all are.
+    fn regions(&self, g: &G, which: impl Fn(usize) -> bool) -> std::io::Result<Vec<*mut u8>> {
         let row = self.row();
         let mut to: Vec<*mut u8> = tables(g, 0).into_iter().map(|t| t.0).collect();
         to.extend([g.src.as_ptr() as *mut u8, g.toks as *mut u8, unsafe { g.toks.add(crate::lex::XMAX) } as *mut u8]);
         for m in &row {
-            for s in m.secs() {
+            for s in m.secs().iter().filter(|s| which(s.region as usize)) {
                 let (p, n) = (unsafe { to[s.region as usize].add(s.at as usize) }, s.len as usize);
                 // The first page may be in part that of the image below.
                 let own = if n <= SMALL { n } else { (ALIGN - s.at as usize % ALIGN) % ALIGN };
@@ -416,17 +427,22 @@ impl Image {
                 if own < n { map_over(unsafe { p.add(own) }, &m.file, m.at + s.off + own as u64, n - own)?; }
             }
         }
-        let mut l = In(cut(self.map, h.patches));
-        while let Some(r) = l.n() { let (at, n) = (l.n().unwrap() as usize, l.n().unwrap() as usize); let (a, b) = l.0.split_at(n); l.0 = b; unsafe { std::ptr::copy_nonoverlapping(a.as_ptr(), to[r as usize].add(at), n); } }
+        let mut l = In(cut(self.map, self.head.patches));
+        while let Some(r) = l.n() { let (at, n) = (l.n().unwrap() as usize, l.n().unwrap() as usize); let (a, b) = l.0.split_at(n); l.0 = b; if which(r as usize) { unsafe { std::ptr::copy_nonoverlapping(a.as_ptr(), to[r as usize].add(at), n); } } }
+        Ok(to)
+    }
+    /// Puts the rest of it in place, and of what is below. The tables of `g` are still empty.
+    pub fn load(&self, g: &G) -> std::io::Result<()> {
+        let h = &self.head;
+        let row = self.row();
+        self.regions(g, |r| !for_lexer(r))?;
         let tables = self.tables();
-        g.syms.get_mut().stand_on(h.nsym as usize, tables.iter().map(|m| m.syms()).collect(), g.patsym.raw());
-        g.syms.macs.store(h.flags & 8 != 0, Relaxed); g.syms.raws.store(h.flags & 1024 != 0, Relaxed);
+        if h.flags & 8 != 0 { g.syms.macs.store(true, Relaxed); }
         g.names.get_mut().stand_on(tables.iter().map(|m| { let t: &[NameSlot] = list(cut(m.map, m.head.names)); (t.as_ptr(), t.len() - 1, m.head.bound.map(|b| b as u32)) }).collect());
         g.tymap.stand_on(tables.iter().map(|m| m.types()));
         (*g.dr.get_mut(), *g.hc.get_mut(), *g.adtb.get_mut(), *g.mac.core.get_mut(), *g.has_externs.get_mut()) = (h.flags & 1 != 0, h.flags & 2 != 0, h.flags & 4 != 0, h.flags & 16 != 0, h.flags & 32 != 0);
         *g.mayd.get_mut() |= h.flags & 512 != 0;
         g.mac.list.set_len(g.mac.defs.len());
-        g.mac.text.0.store(h.mactext as usize, Relaxed);
         g.mac.xnext.0.store(h.xnext as usize, Relaxed);
         g.packed.store(h.flags & 64 != 0, Relaxed);
         g.owned.store(h.flags & 128 != 0, Relaxed);
