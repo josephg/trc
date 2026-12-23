@@ -6,7 +6,8 @@ tools/upstream_log.py brings these together with the baselines in the history of
   --remote HOST   also take HOST:src/derust/upstream-runs.tsv (default: simbox; '' for none)
 
 Columns: time (of the run, of a baseline that of its commit), commit (that was tested; `+`: with changes that are in no commit), commit_time, branch, source (`run` or
-`baseline`), system, suite, options, files, tests, relevant, pass, percent (of the relevant), wrong_accept (invalid programs that are accepted), wrong_run (wrong results),
+`baseline`), system, suite, options (`shim`: --shim; `helpers`: with the C fns of rust_test_helpers, which made 37 more tests pass with the same compiler;
+`rulesN`: how the runner judges, see RULES in tools/upstream.py; without it: the first rules), files, tests, relevant, pass, percent (of the relevant), wrong_accept (invalid programs that are accepted), wrong_run (wrong results),
 wrong_crash, gap (needs a feature that is missing), weak (rejected with another message than wanted), filter (`-`: the whole suite). `-`: not known.
 For a chart: the rows with suite `ui`, filter `-`, source `baseline` (the main line of development) or all."""
 import argparse, ast, os, re, subprocess, sys
@@ -22,7 +23,9 @@ def take(text, where):
     if lines[0] != LOG: sys.exit(f'{where}: unknown columns')
     for l in lines[1:]:
         if len(l) != len(LOG): print(f'{where}: skipped: {l}', file=sys.stderr); continue
-        rows[(re.sub(r'(\d\d)(\d\d)$', r'\1:\2', l[0]), *l[1:])] = 1
+        r = (re.sub(r'(\d\d)(\d\d)$', r'\1:\2', l[0]), *l[1:])
+        if r[7] != 'shim' and (old := (*r[:7], 'shim', *r[8:])) in rows: del rows[old] # corrected in the log
+        rows[r] = 1
 
 if os.path.exists(out): take(open(out).read(), out) # keeps runs whose log is gone
 for c in git('log', 'HEAD', '--format=%h %cI', '--abbrev=12', '--', 'tests/upstream').splitlines():
@@ -31,7 +34,7 @@ for c in git('log', 'HEAD', '--format=%h %cI', '--abbrev=12', '--', 'tests/upstr
         if f.endswith('bugs.txt'): continue
         head = git('show', f'{sha}:{f}').split('\n', 2); n = ast.literal_eval(re.search(r'\{.*\}', head[1]).group())
         g = lambda k: n.get(k, 0); tests = sum(n.values()); rel = tests - g('skip'); ok = g('pass') + g('shim')
-        r = [when, sha, when, 'main', 'baseline', '-', os.path.basename(f)[:-4], 'shim' if '--shim' in head[0] else '-', '-', tests, rel, ok, f'{100 * ok / max(1, rel):.2f}', g('wrong-accept'), g('wrong-run'), g('wrong-crash'), g('gap'), g('weak'), '-']
+        r = [when, sha, when, 'main', 'baseline', '-', os.path.basename(f)[:-4], ','.join([x for x, y in (('shim', '--shim'), ('helpers', ' with helpers')) if y in head[0]] + re.findall(r'\brules\d+', head[0])) or '-', '-', tests, rel, ok, f'{100 * ok / max(1, rel):.2f}', g('wrong-accept'), g('wrong-run'), g('wrong-crash'), g('gap'), g('weak'), '-']
         rows[tuple(map(str, r))] = 1
 near = os.path.join(os.path.dirname(git('rev-parse', '--path-format=absolute', '--git-common-dir').strip()), 'upstream-runs.tsv')
 if os.path.exists(near): take(open(near).read(), near)

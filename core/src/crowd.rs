@@ -3,15 +3,17 @@
 use crate::glob::*;
 use std::sync::OnceLock;
 
-/// Lists up to this length are read as they are.
+/// Lists up to this length are read as they are. `-Z crowd-items=N` and `-Z crowd-impls=N` set another limit, for tests and timings: what comes out is the same.
 pub const CROWD: u32 = 16;
-#[derive(Default)]
 pub struct Crowds {
+    /// The limits for `items` and `impls`.
+    pub limits: (u32, u32),
     /// For a name and a kind of `Self` the items of that name (in `titems`) in traits with an impl for that kind.
     items: OnceLock<Vec<((u32, u32), u32)>>,
     /// For a trait, the kind of `Self` and that of `G::second` the impls (+ 1).
     impls: OnceLock<Vec<((u32, u32, u32), u32)>>,
 }
+impl Crowds { pub fn new(limits: (u32, u32)) -> Crowds { Crowds { limits, items: OnceLock::new(), impls: OnceLock::new() } } }
 /// What a sorted list has for the keys from `a` up to `b`, without that.
 fn between<K: Ord + Copy>(l: &[(K, u32)], a: K, b: K) -> &[(K, u32)] { let l = &l[l.partition_point(|x| x.0 < a)..]; &l[..l.partition_point(|x| x.0 < b)] }
 
@@ -52,7 +54,7 @@ impl G {
     }
     /// Do many traits have an item `name`?
     #[inline]
-    pub fn crowded(&self, name: u32) -> bool { let i = self.tsym.raw_get(name); i != 0 && self.titems[i as usize - 1].n > CROWD }
+    pub fn crowded(&self, name: u32) -> bool { let i = self.tsym.raw_get(name); i != 0 && self.titems[i as usize - 1].n > self.crowds.limits.0 }
     /// All items of traits that are called `name`.
     #[inline]
     pub fn named(&self, name: u32) -> Named { Named { next: self.tsym.raw_get(name), some: None } }
@@ -101,7 +103,7 @@ impl G {
     #[inline]
     pub fn impls_for(&self, tr: u32, h: u32, second: impl FnOnce() -> Option<u32>) -> Impls {
         let e = self.names.get(TROWN | tr, HEAD | h);
-        if e.ty > CROWD && *self.ready >= 3 { if let Some(k) = second() { return self.some_impls(tr, h, k); } }
+        if e.ty > self.crowds.limits.1 && *self.ready >= 3 { if let Some(k) = second() { return self.some_impls(tr, h, k); } }
         Impls { next: e.val, some: None }
     }
     #[cold]
@@ -134,7 +136,7 @@ impl G {
         let mut l: Vec<u32> = if h == ANY {
             let of = |j: &u32| { let b = &self.timpls[*j as usize - 1]; b.tr == a.tr && *j != i && (*j < i || self.head(self.trargs(b.tr, &b.args)[0]) != ANY) };
             if many { between(self.sorted_impls(), (a.tr, 0, 0), (a.tr + 1, 0, 0)).iter().map(|x| x.1).filter(of).collect() } else { (1..=self.timpls.len() as u32).filter(of).collect() }
-        } else if self.names.get(TROWN | a.tr, HEAD | h).ty <= CROWD { return Impls { next: a.next, some: None }; } else {
+        } else if self.names.get(TROWN | a.tr, HEAD | h).ty <= self.crowds.limits.1 { return Impls { next: a.next, some: None }; } else {
             let (l, k) = (self.sorted_impls(), self.second(a.tr, a.args));
             let l = if k == ANY { [between(l, (a.tr, h, 0), (a.tr, h + 1, 0)), &[]] } else { [between(l, (a.tr, h, k), (a.tr, h, k + 1)), between(l, (a.tr, h, ANY), (a.tr, h, ANY + 1))] };
             l.iter().flat_map(|l| l.iter()).map(|x| x.1).filter(|j| *j < i).collect()

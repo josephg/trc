@@ -1,0 +1,13 @@
+// Rc, Arc, Weak, Any.
+use std::rc::{Rc, Weak}; use std::sync::Arc; use std::cell::{Cell, RefCell}; use std::any::Any;
+struct D(&'static str, i32); impl Drop for D { fn drop(&mut self) { println!("drop {}{}", self.0, self.1); } }
+#[derive(Debug)] struct Node { v: i32, up: RefCell<Weak<Node>>, down: RefCell<Vec<Rc<Node>>> }
+trait Shape { fn area(&self) -> f64; fn name(&self) -> String { "shape".to_string() } } struct Sq(f64); struct Ci(f64); impl Shape for Sq { fn area(&self) -> f64 { self.0 * self.0 } fn name(&self) -> String { format!("sq{}", self.0) } } impl Shape for Ci { fn area(&self) -> f64 { 3.0 * self.0 * self.0 } }
+fn main() {
+    let leaf = Rc::new(Node { v: 3, up: RefCell::new(Weak::new()), down: RefCell::new(vec![]) }); println!("{:?}", leaf.up.borrow().upgrade().map(|n| n.v)); { let b = Rc::new(Node { v: 5, up: RefCell::default(), down: RefCell::new(vec![Rc::clone(&leaf)]) }); *leaf.up.borrow_mut() = Rc::downgrade(&b); println!("{:?} {} {} {}", leaf.up.borrow().upgrade().map(|n| n.v), Rc::strong_count(&leaf), Rc::weak_count(&b), b.down.borrow().len()); } println!("{:?} {}", leaf.up.borrow().upgrade().is_none(), Rc::strong_count(&leaf));
+    let r = Rc::new(D("rc", 1)); let r2 = r.clone(); drop(r); println!("still {}", r2.1); println!("{:?}", Rc::try_unwrap(r2).map(|d| d.1).ok()); let mut r = Rc::new(5); *Rc::make_mut(&mut r) += 1; let k = r.clone(); *Rc::make_mut(&mut r) += 1; println!("{r} {k} {}", Rc::ptr_eq(&r, &k)); println!("{:?}", Rc::get_mut(&mut r));
+    let s: Rc<str> = "héy".into(); let v: Rc<[String]> = vec!["a".to_string(), "b".into()].into(); println!("{s} {v:?} {}", s.len()); let x: Vec<Rc<dyn Shape>> = vec![Rc::new(Sq(2.0)), Rc::new(Ci(1.0))]; for x in &x { println!("{} {}", x.name(), x.area()); } println!("{}", x.iter().map(|x| x.area()).sum::<f64>());
+    let a = Arc::new(vec![1, 2, 3]); let b = Arc::clone(&a); println!("{} {:?} {}", Arc::strong_count(&a), b, a == b); let a: Arc<str> = Arc::from("arc"); println!("{a}"); let w = Arc::downgrade(&a); drop(a); println!("{}", w.upgrade().is_none());
+    let c = Rc::new(Cell::new(1)); let f = { let c = c.clone(); move |n| { c.set(c.get() + n); c.get() } }; f(2); println!("{} {}", f(3), c.get()); let sh = Rc::new(RefCell::new(vec![1])); sh.borrow_mut().push(2); println!("{:?} {}", sh, sh.try_borrow_mut().is_ok());
+    let v: Vec<Box<dyn Any>> = vec![Box::new(1i32), Box::new("s"), Box::new(String::from("own"))]; for x in v { if let Some(i) = x.downcast_ref::<i32>() { println!("i32 {i}"); } else if x.is::<&str>() { println!("str"); } else { println!("{}", *x.downcast::<String>().unwrap()); } } println!("{}", std::any::TypeId::of::<u8>() == std::any::TypeId::of::<i8>());
+}

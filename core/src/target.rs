@@ -19,12 +19,15 @@ pub const TARGETS: [Target; 5] = [
     Target { name: "x86_64-unknown-freebsd", arch: Arch::X64, id: 5, lg: 3, arch_name: "x86_64", os: "freebsd", family: "unix", vendor: "unknown", env: "", features: "fxsr sse sse2" },
 ];
 impl Target {
+    /// Can a panic be caught there?
+    pub fn unwinds(&self) -> bool { self.arch == Arch::Arm64 }
     /// What is set for `cfg`, as rustc prints it.
-    pub fn cfgs(&self) -> Vec<String> {
-        let mut l = vec!["debug_assertions".to_string(), "panic=\"abort\"".into(), "target_endian=\"little\"".into(), "target_abi=\"\"".into()];
+    pub fn cfgs(&self, asserts: bool, unwind: bool) -> Vec<String> {
+        let mut l = vec!["debug_assertions".to_string(), format!("panic=\"{}\"", if unwind { "unwind" } else { "abort" }), "target_endian=\"little\"".into(), "target_abi=\"\"".into()];
         if self.family == "unix" { l.push("unix".into()); }
         for (n, v) in [("arch", self.arch_name), ("os", self.os), ("family", self.family), ("vendor", self.vendor), ("env", self.env), ("pointer_width", if self.lg == 3 { "64" } else { "32" })] { l.push(format!("target_{n}=\"{v}\"")); }
         for n in ["8", "16", "32", "64", "128", "ptr"] { if n != "128" || self.arch == Arch::Arm64 { l.push(format!("target_has_atomic=\"{n}\"")); l.push(format!("target_has_atomic_primitive_alignment=\"{n}\"")); l.push(format!("target_has_atomic_load_store=\"{n}\"")); } }
+        if !asserts { l.remove(0); }
         for n in self.features.split(' ') { l.push(format!("target_feature=\"{n}\"")); }
         l
     }

@@ -8,7 +8,7 @@ impl G {
     pub fn name_obj(&self, t: Ty) -> (u32, usize) {
         let b = self.long(t, false).into_bytes();
         let n = b.len();
-        (*self.paths.lock().unwrap().entry(1 << 40 | t as usize).or_insert_with(|| self.obj(Obj { unset: vec![], bytes: b, relocs: vec![], align: 1, cst: false, own: NONE, var: false })), n)
+        (*self.paths.lock().unwrap().entry(1 << 40 | t as u64).or_insert_with(|| if let Some(o) = self.made([crate::pre::PATH, 1 << 8, t, 0]) { o } else { self.new_obj(Obj { unset: vec![], bytes: b, relocs: vec![], align: 1, cst: false, own: NONE, var: false }) }), n)
     }
     /// `bound`: in the signature of a fn pointer, where lifetimes left out show.
     fn long(&self, t: Ty, bound: bool) -> String {
@@ -21,9 +21,16 @@ impl G {
             Tk::Array(e, n) => format!("[{}; {}]", self.long(e, bound), if n < LEN { n.to_string() } else { self.long(n & !LEN, bound) }),
             Tk::Slice(e) => format!("[{}]", self.long(e, bound)),
             Tk::Ptr(i) => self.long(i, bound),
-            Tk::FnPtr(l) => { let (p, r, m) = self.ptr_sig(l); let p: Vec<String> = p.iter().map(|x| self.long(*x, true)).chain((m & 4 != 0).then(|| "...".into())).collect(); format!("{}{}fn({}){}", if m & 2 != 0 { "unsafe " } else { "" }, if m & 1 != 0 { "extern \"C\" " } else { "" }, p.join(", "), if r == t::UNIT { String::new() } else { format!(" -> {}", self.long(r, true)) }) }
+            Tk::FnPtr(l) => { let (p, r, m) = self.ptr_sig(l); let p: Vec<String> = p.iter().map(|x| self.long(*x, true)).chain((m & 4 != 0).then(|| "...".into())).collect(); format!("{}{}fn({}){}", if m & 2 != 0 { "unsafe " } else { "" }, abi_text(m), p.join(", "), if r == t::UNIT { String::new() } else { format!(" -> {}", self.long(r, true)) }) }
             Tk::FnDef(f, l) => self.fn_path(f, &self.tuple_of(l)),
-            Tk::Closure(c, _) => { let o = self.clos[c as usize].own; format!("{}::{{{{closure}}}}", if o == NOWN { String::new() } else { self.fn_path(o & !CLOF, &[]) }) }
+            Tk::Closure(c, l) => {
+                let x = &self.clos[c as usize];
+                // It has another name if the closure was used up by the call.
+                if x.asy { fail(x.tok, "unsupported: the name of the future of an `async` closure"); }
+                let (mut p, mut u) = (if x.own == NOWN { String::new() } else { self.fn_path(x.own & !CLOF, &self.tuple_of(l)) }, c);
+                while u != NONE { p.push_str("::{{closure}}"); u = self.clos[u as usize].up; }
+                p
+            }
             Tk::Dyn(d, l) => {
                 let (tr, items, autos) = self.shape(d);
                 let l = self.tuple_of(l);

@@ -75,10 +75,13 @@ def flags(t):
         elif x.startswith('--extern') and (t.d['aux-build'] or t.d['aux-crate']): pass # `auxiliary` names them all
         elif x.startswith('--crate-name'): out.append(x)
         elif x.startswith(('-Cmetadata', '--remap-path')): out.append(x)
-        elif x == '--test': t.need.add('--test (test harness)')
+        elif x == '--test': out.append(x)
         elif x.startswith('--target'): t.skip = 'other targets'
-        elif re.match(r'-C(overflow-checks|debug-assertions|panic)', x) or x in ('-Zub-checks', '-Zpanic-abort-tests'): t.need.add('flag ' + x.split('=')[0])
+        elif re.match(r'-C(overflow-checks|debug-assertions|panic=abort)', x): out.append(x)
+        elif x.startswith('-Cpanic') or x in ('-Zub-checks', '-Zpanic-abort-tests'): t.need.add('flag ' + x.split('=')[0])
         elif not FLAG_OK.fullmatch(x): t.skip = 'flag ' + re.split('[=: ]', x)[0]
+    # Unlike ours, rustc has assertions and checks off when it optimises.
+    if any(re.fullmatch('-O|-Copt-level=[123sz]', x) for x in ' '.join(l).replace('-C ', '-C').split()): out.insert(0, '-Cdebug-assertions=off')
     if t.rev: out += ['--cfg', t.rev.replace('-', '_')]
     return out
 
@@ -161,7 +164,7 @@ def compile_(t, src, args, sec=10, out=None):
     out = out or os.path.join(A.dir, 'prog')
     try: os.remove(out)
     except FileNotFoundError: pass
-    r, o, e = run([A.cc, src, '-o', out, '-j', '1'] + (['--target', A.target] if A.cross else []) + ['--edition', '2021' if not t else t.edition if t.edition in ('2015', '2018', '2021') else '2024'] + A.cc_args + args, os.path.dirname(src), sec)
+    r, o, e = run([A.cc, src, '-o', out, '-j', '1'] + (['--target', A.target] if A.cross else []) + ['--edition', '2021' if not t else t.edition if t.edition in ('2015', '2018', '2021') else '2024'] + A.cc_args + A.lib + args, os.path.dirname(src), sec)
     e = e.decode('utf-8', 'replace'); first = e.strip().split('\n')[0]
     if r is None: return 'hang', 'overflowed its stack, then ' * ('overflowed its stack' in e) + 'no end', None, 0, ''
     if r == 0: return 'ok', '', None, 0, ''
@@ -173,6 +176,9 @@ def compile_(t, src, args, sec=10, out=None):
 
 DANGER = re.compile(r'\bstd\s*::\s*net\b|\bTcp(Listener|Stream)\b|\bUdpSocket\b|\bCommand\s*::\s*new\b|\bfork\s*\(|\bexecv|\bkill\s*\(|std::fs|\bsetrlimit\b|\bremove_dir')
 SYNTAX = re.compile(r'^(expected|unexpected|unclosed|mismatched closing|unterminated|unknown (literal|escape)|bad |invalid (integer|left)|pattern without|break or continue)')
+# Not about syntax, though they begin like that: our message, rustc's codes for the same.
+SAME = [(re.compile(a), set(b.split())) for a, b in (('break or continue', 'E0267 E0268 E0767'), ('invalid left', 'E0067 E0070 E0368'), ('expected pattern', 'E0532'), ('expected fields in pattern', 'E0533 E0769'),
+    ('expected struct', 'E0532 E0533 E0574 E0164'), ('expected function', 'E0618'), ('expected an array or slice', 'E0529'), ('expected constant in pattern', 'E0532 E0533'), ('expected tuple', 'E0532'))]
 MISSING = re.compile(r'^unsupported|^calls are not allowed in const|^expected ABI string|^expected scalar value|cannot be compared$|^unsupported operation in constant')
 def auxiliary(t, shim):
     """Builds the crates that a test needs. (their options, None) or (None, (status, message))"""
@@ -210,6 +216,18 @@ def auxiliary(t, shim):
 # They assert sizes of futures with the drop flags that rustc saves for unwinding; ours are smaller (SPEC 11.7). Relevant and not passed, under a name of their own.
 KNOWN_SIZE = ('async-await/async-fn-size-moved-locals', 'async-await/async-fn-size-uninit-locals')
 
+def other_stdout(t, o):
+    """Did it print something else than the file next to the test says?"""
+    if 'check-run-results' not in t.d: return False
+    p = next((p for p in ([f'{t.path[:-3]}.{t.rev}.run.stdout'] if t.rev else []) + [t.path[:-3] + '.run.stdout'] if os.path.exists(p)), None)
+    if not p: return False
+    o = o.replace(os.path.dirname(t.path).encode(), b'$DIR')
+    for x in t.d['normalize-stdout']:
+        x = re.fullmatch(r'"(.*)"\s*->\s*"(.*)"', x)
+        if x: o = re.sub(x[1].encode(), lambda _, s=x[2].replace('$$', '$').encode(): s, o)
+    # Not of the program: the number of the thread.
+    thread = lambda s: re.sub(rb"(?m)^(thread '[^\n]*') \((?:\d+|\$TID)\) panicked", rb'\1 panicked', s)
+    return thread(open(p, 'rb').read()) != thread(o)
 def judge(t, src, args, shim=False):
     """(status, message)"""
     if t.d['aux-build'] or t.d['aux-crate']:
@@ -239,8 +257,13 @@ def judge(t, src, args, shim=False):
             code = re.compile('|'.join(re.escape(c) for c in {c for _, c, _ in ex or [] if c}) or '$^')
             said = ' '.join(lines[line])
             # rustc's syntax errors have no code: a syntax error of ours where rustc complains about something with a code is a feature we lack
+            if any(a.match(msg) and any(c in b for _, c, _ in ex or []) for a, b in SAME): return 'pass', msg
             if SYNTAX.search(msg) and ex and all(c for _, c, _ in ex) and not re.search('E0782|E0178|E0586|E0765|E0762|E0763|E0766|E0758|E0748|E0768|E0585|E0584', ' '.join(c for _, c, _ in ex)): return 'weak', msg
             return 'pass', msg
+        # Found where an instance is compiled, far from the line that rustc names: the same error.
+        if 'the recursion limit while instantiating' in msg and any(c in ('E0275', 'E0320') or 'the recursion limit while' in m for _, c, m in ex or []): return 'pass', msg
+        # The only thing wrong is a type that nothing tells; which of the places without it is named differs.
+        if msg.startswith('type annotations needed') and ex and all(c in ('E0282', 'E0283', 'E0284') for k, c, _ in ex if k == 'error' and not _.startswith('aborting')) and any(k == 'error' for k, _, _ in ex): return 'pass', msg
         if free or not lines: return 'weak', msg
         return 'gap', msg
     if kind == 'error': return 'gap', msg
@@ -256,15 +279,12 @@ def judge(t, src, args, shim=False):
     how = f'signal {-r}' if r < 0 else f'exit {r}'
     if t.mode == 'run-pass':
         if r: return 'wrong-run', how + ' ' + e.decode('utf-8', 'replace')[:100].replace('\n', ' ')
-        if 'check-run-results' in t.d:
-            for p in ([f'{t.path[:-3]}.{t.rev}.run.stdout'] if t.rev else []) + [t.path[:-3] + '.run.stdout']:
-                if os.path.exists(p):
-                    if open(p, 'rb').read() != o.replace(os.path.dirname(t.path).encode(), b'$DIR'): return 'wrong-run', 'stdout differs'
-                    break
+        if other_stdout(t, o): return 'wrong-run', 'stdout differs'
         if getattr(t, 'output', '') and not re.match(t.output.replace('\\r', '\r').replace('\\n', '\n'), o.decode('utf-8', 'replace')): return 'wrong-run', 'stdout differs: ' + repr(o[:60])
         return 'pass', ''
     want = int((t.d['failure-status'] or ['101'])[0])
     ok = r < 0 if t.mode == 'run-crash' else r == want if t.mode == 'run-fail' else r != 0
+    if ok and other_stdout(t, o): return 'wrong-run', 'stdout differs'
     return ('pass', '') if ok else ('wrong-run', how)
 
 def one(a):
@@ -324,9 +344,9 @@ def case(path, name, rev):
     try: t.need |= uf.needs(t.src)
     except Exception as e: t.need.add(f'cannot be read: {e!r}')
     if not t.path.endswith('mod.rs') and re.search(r'^\s*(pub(\([^)]*\))? )?mod \w+;', t.src, re.M): t.need.add('modules in files')
-    if any(x.startswith(('flag ', '--test')) for x in t.need): # not what the test is about without the flag
+    if any(x.startswith('flag ') for x in t.need): # not what the test is about without the flag
         kind, msg, line, *_ = compile_(t, path, args); t.where = (line, 0)
-        st, msg = ('wrong-' + kind, msg) if kind in ('crash', 'hang') else ('gap', 'no such flag: ' + ' '.join(x for x in t.need if x.startswith(('flag ', '--test'))))
+        st, msg = ('wrong-' + kind, msg) if kind in ('crash', 'hang') else ('gap', 'no such flag: ' + ' '.join(x for x in t.need if x.startswith('flag ')))
     else: st, msg = judge(t, path, args)
     if A.shim and st == 'gap' and t.mode not in ('check-fail', 'build-fail') and not msg.startswith('no such flag') and 'check-run-results' not in t.d: # the shim prints nothing
         p = os.path.join(A.dir, 'shim.rs')
@@ -431,6 +451,7 @@ def main():
     a.cross = bool(a.target); a.target = a.target or ('aarch64-apple-darwin' if sys.platform == 'darwin' else 'x86_64-unknown-linux-gnu')
     a.tmp = os.path.join(a.tmp, f'run{os.getpid()}')
     try:
+        a.lib = helpers(a)
         if a.bugs: return bugs(a)
         for s in a.suite.split(','): suite(a, s)
     finally: shutil.rmtree(a.tmp, ignore_errors=True)
@@ -458,17 +479,32 @@ def log(a, label, files, tests, count, rel, ok):
     if a.mutate: return
     sha, when, branch = (os.environ.get('UPSTREAM_COMMIT') or '').split(' ') if os.environ.get('UPSTREAM_COMMIT') else (git('rev-parse', 'HEAD')[:12] + ('+' if git('status', '--porcelain', '--untracked-files=no', 'core') else ''), git('log', '-1', '--format=%cI'), git('rev-parse', '--abbrev-ref', 'HEAD'))
     p = os.environ.get('UPSTREAM_LOG') or os.path.join(os.path.dirname(git('rev-parse', '--path-format=absolute', '--git-common-dir')), 'upstream-runs.tsv')
-    row = [re.sub(r'(\d\d)$', r':\1', time.strftime('%Y-%m-%dT%H:%M:%S%z')), sha, when, branch, 'run', sys.platform, label, 'shim' if a.shim else '-', files, tests, rel, ok, f'{100 * ok / max(1, rel):.2f}', count['wrong-accept'], count['wrong-run'], count['wrong-crash'], count['gap'], count['weak'], ','.join(a.filter) or '-']
+    row = [re.sub(r'(\d\d)$', r':\1', time.strftime('%Y-%m-%dT%H:%M:%S%z')), sha, when, branch, 'run', sys.platform, label, options(a), files, tests, rel, ok, f'{100 * ok / max(1, rel):.2f}', count['wrong-accept'], count['wrong-run'], count['wrong-crash'], count['gap'], count['weak'], ','.join(a.filter) or '-']
     new = not os.path.exists(p)
     # One write: runs at the same time do not mix their lines.
     with open(p, 'a') as f: f.write(('\t'.join(LOG) + '\n' if new else '') + '\t'.join(map(str, row)) + '\n')
 
+# How `judge` decides, for the chart: with the same compiler, other rules give other numbers. 2: places of errors without one place (E0282.., recursion limit), codes for some
+# syntax errors, no files of `compiletest-ignore-dir`; 3: tests with `--test` run, and what a test prints is compared after its `normalize-stdout`.
+RULES = 'rules3'
+def options(a): return ','.join(['shim'] * bool(a.shim) + ['helpers'] * bool(a.lib) + [RULES])
+
+def helpers(a):
+    """Options for `librust_test_helpers.a`, the C fns that tests of extern fns call, made with the C compiler that is there."""
+    c, d = os.path.join(a.rust, 'tests/auxiliary/rust_test_helpers.c'), os.path.join(a.tmp, 'lib')
+    if a.cross or not os.path.exists(c) or not shutil.which('cc'): return []
+    os.makedirs(d); o = os.path.join(d, 'helpers.o')
+    ok = subprocess.run(['cc', '-O1', '-w', '-c', c, '-o', o], capture_output=True).returncode == 0 and subprocess.run(['ar', 'rcs', os.path.join(d, 'librust_test_helpers.a'), o], capture_output=True).returncode == 0
+    return ['-L', 'native=' + d] if ok else []
 def suite(a, s):
     places = dict(ui='tests/ui', crashes='tests/crashes', miri='src/tools/miri/tests/pass', cranelift='compiler/rustc_codegen_cranelift/example', gcc='compiler/rustc_codegen_gcc/tests/run')
     top = os.path.join(a.rust, places[s]) if s in places else os.path.abspath(s); a.kind = s if s in ('ui', 'crashes', 'miri') else 'run' if s in places else 'dg'
     label = s if s in places else 'gccrs' if 'gcc/testsuite' in top else 'reference' if glob.glob(top + '/**/*.md', recursive=True) else os.path.basename(top)
     if label == 'reference': top, a.kind = examples(a, top), 'run'
     fs = sorted((p, os.path.relpath(p, top)[:-3]) for p in glob.glob(glob.escape(top) + '/**/*.rs', recursive=True) if '/auxiliary/' not in p)
+    # As compiletest does: files of modules that other tests load.
+    off = tuple(os.path.dirname(p) + '/' for p in glob.glob(glob.escape(top) + '/**/compiletest-ignore-dir', recursive=True))
+    fs = [f for f in fs if not f[0].startswith(off)]
     fs = [f for f in fs if not a.filter or any(x in f[1] for x in a.filter)]
     t0 = time.time()
     with multiprocessing.get_context('fork').Pool(a.j, start, (a,)) as pool:
@@ -509,7 +545,7 @@ def suite(a, s):
     if a.mutate: return
     p = os.path.join(a.baseline, label + '.txt')
     if a.update:
-        baseline_write(p, res, f'# {label}: status of each test for tools/upstream.py, written by --update{" --shim" if a.shim else ""}, target {a.target}. Tests that are not here are missing features (gap) or not relevant (skip).\n# {dict(sorted(count.items()))}\n'); print('written', p)
+        baseline_write(p, res, f'# {label}: status of each test for tools/upstream.py, written by --update{" --shim" if a.shim else ""}{" with helpers" if a.lib else ""} {RULES}, target {a.target}. Tests that are not here are missing features (gap) or not relevant (skip).\n# {dict(sorted(count.items()))}\n'); print('written', p)
     elif os.path.exists(p):
         old, rank = baseline_read(p), {'pass': 3, 'shim': 2, 'weak': 1}
         for title, f in (('worse', lambda x, y: rank.get(y, 0) < rank.get(x, 0) or y.startswith('wrong') and not x.startswith('wrong')), ('better', lambda x, y: rank.get(y, 0) > rank.get(x, 0) or x.startswith('wrong') and not y.startswith('wrong'))):

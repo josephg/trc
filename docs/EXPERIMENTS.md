@@ -1039,6 +1039,30 @@ has where more is accepted). It costs programs without use for it 0.2 to 1.1% at
 finished has a list of ranges, empty for most. Values are looked at once, when a constant is done, not at every move. Two old bugs came to light since accesses outside of an object are no longer let pass: a block with `let` in the
 type of a constant (`[u8; { let n = 3; n }]`) left its variables behind, so that the value went to the wrong one, and variables of fat type had room for one half only.
 
+**The real core compiles** (`tools/realcore.py`): 198 items are blanked, 153 of them for `f16` and `f128`, which have no code here, against 2,555 runs that ended in the middle before. What it took were some thirty small things rather than one large: what bounds
+and expected types say, in which order, was most of it. Of 14 first programs on it (arm64 macOS) those with `for` over a range, `Cell`, `try_from`,
+`"12".parse()` and a failing `assert!` do what they should. The others do not yet: all that can panic with a message lack `panic_impl` (a `#[panic_handler]`), `write!` with arguments never ends, `Option<NonZeroU32>` has no niche, and `split` stops because a derived `Debug` has no real `fmt` here yet.
+
+**`?` on any type.** `Option` and `Result` keep their own code. For all others `branch` and `from_residual` are called, as rustc does for every type; that would be two calls and a value in memory at each `?`, as nothing is inlined here.
+
+**The `Fn` traits by impls.** A callable type had been one of four things that the compiler knows. Now what calls a value of a parameter type asks for the instance (`FSHIM`): the shim of a type with impls puts the arguments into a tuple and calls the method. The other way round,
+`f.call((1, 2))` on a closure takes the tuple apart (`FSPREAD`). Closures are called with their arguments one by one as before, so programs without such impls pay for none of this. A vtable of `dyn Fn` has a slot for each of the three traits, one more than before.
+
+**Closures in constants.** The evaluator runs the body kept for the closure, with the address of what it captured as first argument; a call through a parameter looks through references for the closure or fn item, as code generation does.
+
+**Trait aliases** are traits with one impl for all types, made when their bounds are read: `impl<T: B + C, ..> A for T`. Selection, implied bounds and errors then need no new rule. Three places had to know them: `use` (methods come from the traits behind the alias), `dyn` (replaced by what is behind it) and the check of lifetimes, whose head ends at `;`.
+
+**Found on the way**: a comparison borrows what is on its right also when the left side is a number (`22 == *x` with `i32: PartialEq<T>` was a move out of `*x`); `&(impl Tr + ?Sized)` in an argument did not take types without a size, as only the written list of parameters was searched for `?`; and a body of a library that is read again keeps to the features of its own crate, for which the image now holds them.
+
+**A fn that knows what its `impl Trait` is**: `let x: u32 = f(n - 1)` inside `f` had been an honest error, as values of an opaque type are kept as those of a type parameter are, `u32` in a register. Now such a body is read twice: first with the opaque type, of which only the bounds are known, and if it is taken for another type there, again with one type variable for both. So most bodies cost nothing, and no value has to change its form.
+
+**Items in types.** The blocks of array lengths, const arguments and discriminants may hold items, like bodies. The heads of items are searched for a `{` after `;`, `=`, `<` or `,`, a pass over tokens that have just been skipped.
+**`no_implicit_prelude`** is a bit of the module and one like a feature of the crate: the prelude is only asked about modules if some module has it. **The real core** compiles in 198 runs of tools/realcore.py, nearly all that is taken out being f16 and f128.
+
+**Constants in signatures.** `fn f() -> [u8; S.n()]` needs the signature of `n` while signatures are read. So they are read in two rounds: what fails for want of another comes last, one by one, and the evaluator asks for a signature it lacks (`ceval::early_sig`, `G::sigs`). With one thread, that is for small programs, there was no second round before.
+
+**`&raw` of a temporary** (E0745) is decided by the tokens of the operand: a variable, a static, `*x`, or a part of something that is reached through a reference. The type of a part is only looked at if what it is taken from has no name: then that is read once more on its own (`Fx::raw_place`).
+
 ## 38. What unused features cost at `-j 1` (branch `crates-2`)
 User cycles and instructions, leaf, PGO, `-j 1`, minimum of 7, against 4e0b906 (before attributes). d6b253d is what this was put on.
 

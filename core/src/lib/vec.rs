@@ -186,18 +186,9 @@ pub mod collections {
         }
     }
 }
-pub mod borrow {
-    use crate::{cmp::Ordering, fmt, hash::{Hash, Hasher}, ops::Deref};
+pub(crate) mod borrow_alloc {
+    use crate::{borrow::{Borrow, BorrowMut}, cmp::Ordering, fmt, hash::{Hash, Hasher}, ops::{Add, AddAssign, Deref}, string::String};
     use Cow::*;
-    pub trait Borrow<Borrowed: ?Sized> { fn borrow(&self) -> &Borrowed; }
-    pub trait BorrowMut<Borrowed: ?Sized>: Borrow<Borrowed> { fn borrow_mut(&mut self) -> &mut Borrowed; }
-    impl<T: ?Sized> Borrow<T> for T { fn borrow(&self) -> &T { self } }
-    impl<T: ?Sized> BorrowMut<T> for T { fn borrow_mut(&mut self) -> &mut T { self } }
-    impl<T: ?Sized> Borrow<T> for &T { fn borrow(&self) -> &T { &**self } }
-    impl<T: ?Sized> Borrow<T> for &mut T { fn borrow(&self) -> &T { &**self } }
-    impl<T: ?Sized> BorrowMut<T> for &mut T { fn borrow_mut(&mut self) -> &mut T { &mut **self } }
-    impl<T, const N: usize> Borrow<[T]> for [T; N] { fn borrow(&self) -> &[T] { self } }
-    impl<T, const N: usize> BorrowMut<[T]> for [T; N] { fn borrow_mut(&mut self) -> &mut [T] { self } }
 
     pub trait ToOwned {
         type Owned: Borrow<Self>;
@@ -360,6 +351,50 @@ pub mod borrow {
     {
         fn as_ref(&self) -> &T {
             self
+        }
+    }
+    impl<'a> Add<&'a str> for Cow<'a, str> {
+        type Output = Cow<'a, str>;
+        #[inline]
+        fn add(mut self, rhs: &'a str) -> Self::Output {
+            self += rhs;
+            self
+        }
+    }
+    impl<'a> Add<Cow<'a, str>> for Cow<'a, str> {
+        type Output = Cow<'a, str>;
+        #[inline]
+        fn add(mut self, rhs: Cow<'a, str>) -> Self::Output {
+            self += rhs;
+            self
+        }
+    }
+    impl<'a> AddAssign<&'a str> for Cow<'a, str> {
+        fn add_assign(&mut self, rhs: &'a str) {
+            if self.is_empty() {
+                *self = Cow::Borrowed(rhs)
+            } else if !rhs.is_empty() {
+                if let Cow::Borrowed(lhs) = *self {
+                    let mut s = String::with_capacity(lhs.len() + rhs.len());
+                    s.push_str(lhs);
+                    *self = Cow::Owned(s);
+                }
+                self.to_mut().push_str(rhs);
+            }
+        }
+    }
+    impl<'a> AddAssign<Cow<'a, str>> for Cow<'a, str> {
+        fn add_assign(&mut self, rhs: Cow<'a, str>) {
+            if self.is_empty() {
+                *self = rhs
+            } else if !rhs.is_empty() {
+                if let Cow::Borrowed(lhs) = *self {
+                    let mut s = String::with_capacity(lhs.len() + rhs.len());
+                    s.push_str(lhs);
+                    *self = Cow::Owned(s);
+                }
+                self.to_mut().push_str(&rhs);
+            }
         }
     }
 }
@@ -2835,5 +2870,1872 @@ pub(crate) mod slice_alloc {
         fn as_uninit_slice_mut(&mut self) -> &mut [MaybeUninit<T>] {
             self.spare_capacity_mut()
         }
+    }
+}
+mod box_convert {
+    use crate::{alloc::{Allocator, StaticAllocator}, borrow::Cow, boxed::Box, pin::Pin, vec::Vec};
+    impl<T> From<T> for Box<T> {
+        fn from(t: T) -> Self {
+            Box::new(t)
+        }
+    }
+    impl<T: ?Sized, A: Allocator> From<Box<T, A>> for Pin<Box<T, A>>
+    where
+        A: StaticAllocator,
+    {
+        fn from(boxed: Box<T, A>) -> Self {
+            Box::into_pin(boxed)
+        }
+    }
+    impl<T: Clone> From<&[T]> for Box<[T]> {
+        #[inline]
+        fn from(slice: &[T]) -> Box<[T]> {
+            Box::clone_from_ref(slice)
+        }
+    }
+    impl<T: Clone> From<&mut [T]> for Box<[T]> {
+        #[inline]
+        fn from(slice: &mut [T]) -> Box<[T]> {
+            Self::from(&*slice)
+        }
+    }
+    impl<T: Clone> From<Cow<'_, [T]>> for Box<[T]> {
+        #[inline]
+        fn from(cow: Cow<'_, [T]>) -> Box<[T]> {
+            match cow {
+                Cow::Borrowed(slice) => Box::from(slice),
+                Cow::Owned(slice) => Box::from(slice),
+            }
+        }
+    }
+    impl From<&str> for Box<str> {
+        #[inline]
+        fn from(s: &str) -> Box<str> {
+            Box::clone_from_ref(s)
+        }
+    }
+    impl From<&mut str> for Box<str> {
+        #[inline]
+        fn from(s: &mut str) -> Box<str> {
+            Self::from(&*s)
+        }
+    }
+    impl From<Cow<'_, str>> for Box<str> {
+        #[inline]
+        fn from(cow: Cow<'_, str>) -> Box<str> {
+            match cow {
+                Cow::Borrowed(s) => Box::from(s),
+                Cow::Owned(s) => Box::from(s),
+            }
+        }
+    }
+    impl<A: Allocator> From<Box<str, A>> for Box<[u8], A> {
+        #[inline]
+        fn from(s: Box<str, A>) -> Self {
+            let (raw, alloc) = Box::into_raw_with_allocator(s);
+            unsafe { Box::from_raw_in(raw as *mut [u8], alloc) }
+        }
+    }
+    impl<T, const N: usize> From<[T; N]> for Box<[T]> {
+        fn from(array: [T; N]) -> Box<[T]> {
+            Box::new(array)
+        }
+    }
+    unsafe fn boxed_slice_as_array_unchecked<T, A: Allocator, const N: usize>(
+        boxed_slice: Box<[T], A>,
+    ) -> Box<[T; N], A> {
+        debug_assert_eq!(boxed_slice.len(), N);
+        unsafe { Box::cast_unchecked(boxed_slice) }
+    }
+    impl<T, const N: usize, A: Allocator> TryFrom<Box<[T], A>> for Box<[T; N], A> {
+        type Error = Box<[T], A>;
+        fn try_from(boxed_slice: Box<[T], A>) -> Result<Self, Self::Error> {
+            if boxed_slice.len() == N {
+                Ok(unsafe { boxed_slice_as_array_unchecked(boxed_slice) })
+            } else {
+                Err(boxed_slice)
+            }
+        }
+    }
+    impl<T, const N: usize, A: Allocator> TryFrom<Vec<T, A>> for Box<[T; N], A> {
+        type Error = Vec<T, A>;
+        fn try_from(vec: Vec<T, A>) -> Result<Self, Self::Error> {
+            if vec.len() == N {
+                let boxed_slice = vec.into_boxed_slice();
+                Ok(unsafe { boxed_slice_as_array_unchecked(boxed_slice) })
+            } else {
+                Err(vec)
+            }
+        }
+    }
+}
+pub(crate) mod box_iter {
+    use crate::{alloc::{Allocator, Global}, borrow::Cow, boxed::Box, fmt, iter::FusedIterator, slice, string::String, vec::{self, Vec}};
+    impl<I: Iterator + ?Sized, A: Allocator> Iterator for Box<I, A> {
+        type Item = I::Item;
+        fn next(&mut self) -> Option<I::Item> {
+            (**self).next()
+        }
+        fn size_hint(&self) -> (usize, Option<usize>) {
+            (**self).size_hint()
+        }
+        fn nth(&mut self, n: usize) -> Option<I::Item> {
+            (**self).nth(n)
+        }
+        fn last(self) -> Option<I::Item> {
+            BoxIter::last(self)
+        }
+    }
+    trait BoxIter {
+        type Item;
+        fn last(self) -> Option<Self::Item>;
+    }
+    impl<I: Iterator + ?Sized, A: Allocator> BoxIter for Box<I, A> {
+        type Item = I::Item;
+        default fn last(self) -> Option<I::Item> {
+            #[inline]
+            fn some<T>(_: Option<T>, x: T) -> Option<T> {
+                Some(x)
+            }
+            self.fold(None, some)
+        }
+    }
+    impl<I: Iterator, A: Allocator> BoxIter for Box<I, A> {
+        fn last(self) -> Option<I::Item> {
+            (*self).last()
+        }
+    }
+    impl<I: DoubleEndedIterator + ?Sized, A: Allocator> DoubleEndedIterator for Box<I, A> {
+        fn next_back(&mut self) -> Option<I::Item> {
+            (**self).next_back()
+        }
+        fn nth_back(&mut self, n: usize) -> Option<I::Item> {
+            (**self).nth_back(n)
+        }
+    }
+    impl<I: ExactSizeIterator + ?Sized, A: Allocator> ExactSizeIterator for Box<I, A> {
+        fn len(&self) -> usize {
+            (**self).len()
+        }
+    }
+    impl<I: FusedIterator + ?Sized, A: Allocator> FusedIterator for Box<I, A> {}
+    impl<T, A: Allocator> IntoIterator for Box<[T], A> {
+        type IntoIter = vec::IntoIter<T, A>;
+        type Item = T;
+        fn into_iter(self) -> vec::IntoIter<T, A> {
+            self.into_vec().into_iter()
+        }
+    }
+    impl<'a, T, A: Allocator> IntoIterator for &'a Box<[T], A> {
+        type IntoIter = slice::Iter<'a, T>;
+        type Item = &'a T;
+        fn into_iter(self) -> slice::Iter<'a, T> {
+            self.iter()
+        }
+    }
+    impl<'a, T, A: Allocator> IntoIterator for &'a mut Box<[T], A> {
+        type IntoIter = slice::IterMut<'a, T>;
+        type Item = &'a mut T;
+        fn into_iter(self) -> slice::IterMut<'a, T> {
+            self.iter_mut()
+        }
+    }
+    impl<T> FromIterator<T> for Box<[T]> {
+        fn from_iter<I: IntoIterator<Item = T>>(iter: I) -> Self {
+            iter.into_iter().collect::<Vec<_>>().into_boxed_slice()
+        }
+    }
+    impl FromIterator<char> for Box<str> {
+        fn from_iter<I: IntoIterator<Item = char>>(iter: I) -> Self {
+            String::from_iter(iter).into_boxed_str()
+        }
+    }
+    impl<'a> FromIterator<&'a char> for Box<str> {
+        fn from_iter<I: IntoIterator<Item = &'a char>>(iter: I) -> Self {
+            String::from_iter(iter).into_boxed_str()
+        }
+    }
+    impl<'a> FromIterator<&'a str> for Box<str> {
+        fn from_iter<I: IntoIterator<Item = &'a str>>(iter: I) -> Self {
+            String::from_iter(iter).into_boxed_str()
+        }
+    }
+    impl FromIterator<String> for Box<str> {
+        fn from_iter<I: IntoIterator<Item = String>>(iter: I) -> Self {
+            String::from_iter(iter).into_boxed_str()
+        }
+    }
+    impl<A: Allocator> FromIterator<Box<str, A>> for Box<str> {
+        fn from_iter<I: IntoIterator<Item = Box<str, A>>>(iter: I) -> Self {
+            String::from_iter(iter).into_boxed_str()
+        }
+    }
+    impl<'a> FromIterator<Cow<'a, str>> for Box<str> {
+        fn from_iter<I: IntoIterator<Item = Cow<'a, str>>>(iter: I) -> Self {
+            String::from_iter(iter).into_boxed_str()
+        }
+    }
+    impl<'a, T, const N: usize, A: Allocator> IntoIterator for &'a Box<[T; N], A> {
+        type IntoIter = slice::Iter<'a, T>;
+        type Item = &'a T;
+        fn into_iter(self) -> slice::Iter<'a, T> {
+            self.iter()
+        }
+    }
+    impl<'a, T, const N: usize, A: Allocator> IntoIterator for &'a mut Box<[T; N], A> {
+        type IntoIter = slice::IterMut<'a, T>;
+        type Item = &'a mut T;
+        fn into_iter(self) -> slice::IterMut<'a, T> {
+            self.iter_mut()
+        }
+    }
+    pub struct BoxedArrayIntoIter<T, const N: usize, A: Allocator = Global> {
+        inner: vec::IntoIter<T, A>,
+    }
+    impl<T, const N: usize, A: Allocator> BoxedArrayIntoIter<T, N, A> {
+        pub fn as_slice(&self) -> &[T] {
+            self.inner.as_slice()
+        }
+        pub fn as_mut_slice(&mut self) -> &mut [T] {
+            self.inner.as_mut_slice()
+        }
+    }
+    impl<T, const N: usize, A: Allocator> Iterator for BoxedArrayIntoIter<T, N, A> {
+        type Item = T;
+        fn next(&mut self) -> Option<Self::Item> {
+            self.inner.next()
+        }
+        fn size_hint(&self) -> (usize, Option<usize>) {
+            let len = self.len();
+            (len, Some(len))
+        }
+        #[inline]
+        fn fold<Acc, Fold>(self, init: Acc, fold: Fold) -> Acc
+        where
+            Fold: FnMut(Acc, Self::Item) -> Acc,
+        {
+            self.inner.fold(init, fold)
+        }
+        fn count(self) -> usize {
+            self.len()
+        }
+        fn last(mut self) -> Option<Self::Item> {
+            self.next_back()
+        }
+    }
+    impl<T, const N: usize, A: Allocator> DoubleEndedIterator for BoxedArrayIntoIter<T, N, A> {
+        fn next_back(&mut self) -> Option<Self::Item> {
+            self.inner.next_back()
+        }
+        #[inline]
+        fn rfold<Acc, Fold>(self, init: Acc, rfold: Fold) -> Acc
+        where
+            Fold: FnMut(Acc, Self::Item) -> Acc,
+        {
+            self.inner.rfold(init, rfold)
+        }
+    }
+    impl<T, const N: usize, A: Allocator> ExactSizeIterator for BoxedArrayIntoIter<T, N, A> {
+        fn len(&self) -> usize {
+            self.inner.len()
+        }
+    }
+    impl<T, const N: usize, A: Allocator> FusedIterator for BoxedArrayIntoIter<T, N, A> {}
+    impl<T: Clone, const N: usize, A: Clone + Allocator> Clone for BoxedArrayIntoIter<T, N, A> {
+        fn clone(&self) -> Self {
+            Self { inner: self.inner.clone() }
+        }
+    }
+    impl<T: fmt::Debug, const N: usize, A: Allocator> fmt::Debug for BoxedArrayIntoIter<T, N, A> {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.debug_tuple("BoxedArrayIntoIter").field(&self.as_slice()).finish()
+        }
+    }
+    impl<T, const N: usize, A: Allocator> IntoIterator for Box<[T; N], A> {
+        type IntoIter = BoxedArrayIntoIter<T, N, A>;
+        type Item = T;
+        fn into_iter(self) -> BoxedArrayIntoIter<T, N, A> {
+            BoxedArrayIntoIter { inner: (self as Box<[T], A>).into_vec().into_iter() }
+        }
+    }
+}
+pub mod string {
+    use crate::{alloc::Allocator, ascii, borrow::{Cow, ToOwned}, boxed::Box, collections::TryReserveError, fmt, hash, iter::{from_fn, FusedIterator}, mem::MaybeUninit, ops::{self, Add, AddAssign, Range, RangeBounds}, ptr, slice, str::{self, from_utf8_unchecked_mut, pattern::{Pattern, Utf8Pattern}, CharIndices, Chars, FromStr, Utf8Error}, str_alloc::from_boxed_utf8_unchecked, vec::{self, Vec}};
+
+    #[derive(PartialEq, PartialOrd, Eq, Ord)]
+    #[lang = "String"]
+    pub struct String {
+        vec: Vec<u8>,
+    }
+    #[derive(Debug, PartialEq, Eq)]
+    pub struct FromUtf8Error {
+        bytes: Vec<u8>,
+        error: Utf8Error,
+    }
+    #[derive(Clone, PartialEq, Eq, Debug)]
+    pub struct FromUtf16Error {
+        kind: FromUtf16ErrorKind,
+    }
+    #[derive(Clone, PartialEq, Eq, Debug)]
+    enum FromUtf16ErrorKind {
+        LoneSurrogate,
+        OddBytes,
+    }
+    impl String {
+        #[inline]
+        pub const fn new() -> String {
+            String { vec: Vec::new() }
+        }
+        #[inline]
+        pub fn with_capacity(capacity: usize) -> String {
+            String { vec: Vec::with_capacity(capacity) }
+        }
+        #[inline]
+        pub fn try_with_capacity(capacity: usize) -> Result<String, TryReserveError> {
+            Ok(String { vec: Vec::try_with_capacity(capacity)? })
+        }
+        #[inline]
+        pub fn from_utf8(vec: Vec<u8>) -> Result<String, FromUtf8Error> {
+            match str::from_utf8(&vec) {
+                Ok(..) => Ok(String { vec }),
+                Err(e) => Err(FromUtf8Error { bytes: vec, error: e }),
+            }
+        }
+        pub fn from_utf8_lossy(v: &[u8]) -> Cow<'_, str> {
+            let mut iter = v.utf8_chunks();
+            let Some(chunk) = iter.next() else {
+                return Cow::Borrowed("");
+            };
+            let first_valid = chunk.valid();
+            if chunk.invalid().is_empty() {
+                debug_assert_eq!(first_valid.len(), v.len());
+                return Cow::Borrowed(first_valid);
+            }
+            const REPLACEMENT: &str = "\u{FFFD}";
+            let mut res = String::with_capacity(v.len());
+            res.push_str(first_valid);
+            res.push_str(REPLACEMENT);
+            for chunk in iter {
+                res.push_str(chunk.valid());
+                if !chunk.invalid().is_empty() {
+                    res.push_str(REPLACEMENT);
+                }
+            }
+            Cow::Owned(res)
+        }
+        pub fn from_utf8_lossy_owned(v: Vec<u8>) -> String {
+            if let Cow::Owned(string) = String::from_utf8_lossy(&v) {
+                string
+            } else {
+                unsafe { String::from_utf8_unchecked(v) }
+            }
+        }
+        pub fn from_utf16(v: &[u16]) -> Result<String, FromUtf16Error> {
+            Self::from_utf16_units(v.iter().cloned(), v.len())
+        }
+        #[inline]
+        fn from_utf16_units(
+            units: impl Iterator<Item = u16>,
+            capacity: usize,
+        ) -> Result<String, FromUtf16Error> {
+            let mut ret = String::with_capacity(capacity);
+            for c in char::decode_utf16(units) {
+                let Ok(c) = c else {
+                    return Err(FromUtf16Error { kind: FromUtf16ErrorKind::LoneSurrogate });
+                };
+                ret.push(c);
+            }
+            Ok(ret)
+        }
+        #[inline]
+        pub fn from_utf16_lossy(v: &[u16]) -> String {
+            Self::from_utf16_lossy_units(v.iter().copied(), v.len())
+        }
+        #[inline]
+        fn from_utf16_lossy_units(units: impl Iterator<Item = u16>, capacity: usize) -> String {
+            let mut ret = String::with_capacity(capacity);
+            for c in char::decode_utf16(units) {
+                ret.push(c.unwrap_or(char::REPLACEMENT_CHARACTER));
+            }
+            ret
+        }
+        pub fn from_utf16le(v: &[u8]) -> Result<String, FromUtf16Error> {
+            let (chunks, []) = v.as_chunks::<2>() else {
+                return Err(FromUtf16Error { kind: FromUtf16ErrorKind::OddBytes });
+            };
+            match (cfg!(target_endian = "little"), unsafe { v.align_to::<u16>() }) {
+                (true, ([], v, [])) => Self::from_utf16(v),
+                _ => {
+                    Self::from_utf16_units(chunks.iter().copied().map(u16::from_le_bytes), chunks.len())
+                }
+            }
+        }
+        pub fn from_utf16le_lossy(v: &[u8]) -> String {
+            match (cfg!(target_endian = "little"), unsafe { v.align_to::<u16>() }) {
+                (true, ([], v, [])) => Self::from_utf16_lossy(v),
+                (true, ([], v, [_remainder])) => Self::from_utf16_lossy(v) + "\u{FFFD}",
+                _ => {
+                    let (chunks, remainder) = v.as_chunks::<2>();
+                    let string = Self::from_utf16_lossy_units(
+                        chunks.iter().copied().map(u16::from_le_bytes),
+                        chunks.len(),
+                    );
+                    if remainder.is_empty() { string } else { string + "\u{FFFD}" }
+                }
+            }
+        }
+        pub fn from_utf16be(v: &[u8]) -> Result<String, FromUtf16Error> {
+            let (chunks, []) = v.as_chunks::<2>() else {
+                return Err(FromUtf16Error { kind: FromUtf16ErrorKind::OddBytes });
+            };
+            match (cfg!(target_endian = "big"), unsafe { v.align_to::<u16>() }) {
+                (true, ([], v, [])) => Self::from_utf16(v),
+                _ => {
+                    Self::from_utf16_units(chunks.iter().copied().map(u16::from_be_bytes), chunks.len())
+                }
+            }
+        }
+        pub fn from_utf16be_lossy(v: &[u8]) -> String {
+            match (cfg!(target_endian = "big"), unsafe { v.align_to::<u16>() }) {
+                (true, ([], v, [])) => Self::from_utf16_lossy(v),
+                (true, ([], v, [_remainder])) => Self::from_utf16_lossy(v) + "\u{FFFD}",
+                _ => {
+                    let (chunks, remainder) = v.as_chunks::<2>();
+                    let string = Self::from_utf16_lossy_units(
+                        chunks.iter().copied().map(u16::from_be_bytes),
+                        chunks.len(),
+                    );
+                    if remainder.is_empty() { string } else { string + "\u{FFFD}" }
+                }
+            }
+        }
+        #[inline]
+        pub fn into_raw_parts(self) -> (*mut u8, usize, usize) {
+            self.vec.into_raw_parts()
+        }
+        #[inline]
+        pub unsafe fn from_raw_parts(buf: *mut u8, length: usize, capacity: usize) -> String {
+            unsafe { String { vec: Vec::from_raw_parts(buf, length, capacity) } }
+        }
+        #[inline]
+        pub unsafe fn from_utf8_unchecked(bytes: Vec<u8>) -> String {
+            String { vec: bytes }
+        }
+        #[inline]
+        pub const fn into_bytes(self) -> Vec<u8> {
+            self.vec
+        }
+        #[inline]
+        pub const fn as_str(&self) -> &str {
+            unsafe { str::from_utf8_unchecked(self.vec.as_slice()) }
+        }
+        #[inline]
+        pub const fn as_mut_str(&mut self) -> &mut str {
+            unsafe { str::from_utf8_unchecked_mut(self.vec.as_mut_slice()) }
+        }
+        #[inline]
+        pub fn push_str(&mut self, string: &str) {
+            self.vec.extend_from_slice(string.as_bytes())
+        }
+        pub(crate) fn try_push_str(&mut self, string: &str) -> Result<(), TryReserveError> {
+            self.vec.try_extend_from_slice_of_bytes(string.as_bytes())
+        }
+        #[inline]
+        fn push_str_slice(&mut self, slice: &[&str]) {
+            let additional = slice.iter().fold(0usize, |n, x| n.saturating_add(x.len()));
+            self.reserve(additional);
+            let (ptr, len, cap) = crate::mem::take(self).into_raw_parts();
+            unsafe {
+                let mut dst = ptr.add(len);
+                for new in slice {
+                    crate::ptr::copy_nonoverlapping(new.as_ptr(), dst, new.len());
+                    dst = dst.add(new.len());
+                }
+                *self = String::from_raw_parts(ptr, len + additional, cap);
+            }
+        }
+        pub fn extend_from_within<R>(&mut self, src: R)
+        where
+            R: RangeBounds<usize>,
+        {
+            let src @ Range { start, end } = slice::range(src, ..self.len());
+            assert!(self.is_char_boundary(start));
+            assert!(self.is_char_boundary(end));
+            self.vec.extend_from_within(src);
+        }
+        #[inline]
+        pub const fn capacity(&self) -> usize {
+            self.vec.capacity()
+        }
+        #[inline]
+        pub fn reserve(&mut self, additional: usize) {
+            self.vec.reserve(additional)
+        }
+        #[inline]
+        pub fn reserve_exact(&mut self, additional: usize) {
+            self.vec.reserve_exact(additional)
+        }
+        pub fn try_reserve(&mut self, additional: usize) -> Result<(), TryReserveError> {
+            self.vec.try_reserve(additional)
+        }
+        pub fn try_reserve_exact(&mut self, additional: usize) -> Result<(), TryReserveError> {
+            self.vec.try_reserve_exact(additional)
+        }
+        #[inline]
+        pub fn shrink_to_fit(&mut self) {
+            self.vec.shrink_to_fit()
+        }
+        #[inline]
+        pub fn shrink_to(&mut self, min_capacity: usize) {
+            self.vec.shrink_to(min_capacity)
+        }
+        #[inline]
+        pub fn push(&mut self, ch: char) {
+            let len = self.len();
+            let ch_len = ch.len_utf8();
+            self.reserve(ch_len);
+            unsafe {
+                crate::char::encode_utf8_raw_unchecked(ch as u32, self.vec.as_mut_ptr().add(len));
+                self.vec.set_len(len + ch_len);
+            }
+        }
+        #[inline]
+        pub const fn as_bytes(&self) -> &[u8] {
+            self.vec.as_slice()
+        }
+        #[inline]
+        pub fn truncate(&mut self, new_len: usize) {
+            if new_len >= self.len() {
+                return;
+            }
+            assert!(self.is_char_boundary(new_len));
+            self.vec.truncate(new_len)
+        }
+        #[inline]
+        pub fn pop(&mut self) -> Option<char> {
+            let ch = self.chars().rev().next()?;
+            let newlen = self.len() - ch.len_utf8();
+            unsafe {
+                self.vec.set_len(newlen);
+            }
+            Some(ch)
+        }
+        #[inline]
+        pub fn remove(&mut self, idx: usize) -> char {
+            let ch = match self[idx..].chars().next() {
+                Some(ch) => ch,
+                None => panic!("cannot remove a char from the end of a string"),
+            };
+            let next = idx + ch.len_utf8();
+            let len = self.len();
+            unsafe {
+                ptr::copy(self.vec.as_ptr().add(next), self.vec.as_mut_ptr().add(idx), len - next);
+                self.vec.set_len(len - (next - idx));
+            }
+            ch
+        }
+        pub fn remove_matches<P: Pattern>(&mut self, pat: P) {
+            use crate::str::pattern::Searcher;
+            let rejections = {
+                let mut searcher = pat.into_searcher(self);
+                let mut front = 0;
+                let rejections: Vec<_> = from_fn(|| {
+                    let (start, end) = searcher.next_match()?;
+                    let prev_front = front;
+                    front = end;
+                    Some((prev_front, start))
+                })
+                .collect();
+                rejections.into_iter().chain(Some((front, self.len())))
+            };
+            let mut len = 0;
+            let ptr = self.vec.as_mut_ptr();
+            for (start, end) in rejections {
+                let count = end - start;
+                if start != len {
+                    unsafe {
+                        ptr::copy(ptr.add(start), ptr.add(len), count);
+                    }
+                }
+                len += count;
+            }
+            unsafe {
+                self.vec.set_len(len);
+            }
+        }
+        #[inline]
+        pub fn retain<F>(&mut self, mut f: F)
+        where
+            F: FnMut(char) -> bool,
+        {
+            struct SetLenOnDrop<'a> {
+                s: &'a mut String,
+                idx: usize,
+                del_bytes: usize,
+            }
+            impl<'a> Drop for SetLenOnDrop<'a> {
+                fn drop(&mut self) {
+                    let new_len = self.idx - self.del_bytes;
+                    debug_assert!(new_len <= self.s.len());
+                    unsafe { self.s.vec.set_len(new_len) };
+                }
+            }
+            let len = self.len();
+            let mut guard = SetLenOnDrop { s: self, idx: 0, del_bytes: 0 };
+            while guard.idx < len {
+                let ch =
+                    unsafe { guard.s.get_unchecked(guard.idx..len).chars().next().unwrap_unchecked() };
+                let ch_len = ch.len_utf8();
+                if !f(ch) {
+                    guard.del_bytes += ch_len;
+                } else if guard.del_bytes > 0 {
+                    ch.encode_utf8(unsafe {
+                        crate::slice::from_raw_parts_mut(
+                            guard.s.as_mut_ptr().add(guard.idx - guard.del_bytes),
+                            ch.len_utf8(),
+                        )
+                    });
+                }
+                guard.idx += ch_len;
+            }
+            drop(guard);
+        }
+        #[inline]
+        pub fn insert(&mut self, idx: usize, ch: char) {
+            assert!(self.is_char_boundary(idx));
+            let len = self.len();
+            let ch_len = ch.len_utf8();
+            self.reserve(ch_len);
+            unsafe {
+                ptr::copy(
+                    self.vec.as_ptr().add(idx),
+                    self.vec.as_mut_ptr().add(idx + ch_len),
+                    len - idx,
+                );
+            }
+            unsafe {
+                crate::char::encode_utf8_raw_unchecked(ch as u32, self.vec.as_mut_ptr().add(idx));
+            }
+            unsafe {
+                self.vec.set_len(len + ch_len);
+            }
+        }
+        #[inline]
+        pub fn insert_str(&mut self, idx: usize, string: &str) {
+            assert!(self.is_char_boundary(idx));
+            let len = self.len();
+            let amt = string.len();
+            self.reserve(amt);
+            unsafe {
+                ptr::copy(self.vec.as_ptr().add(idx), self.vec.as_mut_ptr().add(idx + amt), len - idx);
+            }
+            unsafe {
+                ptr::copy_nonoverlapping(string.as_ptr(), self.vec.as_mut_ptr().add(idx), amt);
+            }
+            unsafe {
+                self.vec.set_len(len + amt);
+            }
+        }
+        #[inline]
+        pub const unsafe fn as_mut_vec(&mut self) -> &mut Vec<u8> {
+            &mut self.vec
+        }
+        #[inline]
+        #[lint::no_implicit_autorefs]
+        pub const fn len(&self) -> usize {
+            self.vec.len()
+        }
+        #[inline]
+        #[lint::no_implicit_autorefs]
+        pub const fn is_empty(&self) -> bool {
+            self.len() == 0
+        }
+        #[inline]
+        pub fn split_off(&mut self, at: usize) -> String {
+            assert!(self.is_char_boundary(at));
+            let other = self.vec.split_off(at);
+            unsafe { String::from_utf8_unchecked(other) }
+        }
+        #[inline]
+        pub fn clear(&mut self) {
+            self.vec.clear()
+        }
+        pub fn drain<R>(&mut self, range: R) -> Drain<'_>
+        where
+            R: RangeBounds<usize>,
+        {
+            let Range { start, end } = slice::range(range, ..self.len());
+            assert!(self.is_char_boundary(start));
+            assert!(self.is_char_boundary(end));
+            let self_ptr = self as *mut _;
+            let chars_iter = unsafe { self.get_unchecked(start..end) }.chars();
+            Drain { start, end, iter: chars_iter, string: self_ptr }
+        }
+        #[inline]
+        pub fn into_chars(self) -> IntoChars {
+            IntoChars { bytes: self.into_bytes().into_iter() }
+        }
+        pub fn replace_range<R>(&mut self, range: R, replace_with: &str)
+        where
+            R: RangeBounds<usize>,
+        {
+            let checked_range = slice::range(range, ..self.len());
+            assert!(
+                self.is_char_boundary(checked_range.start),
+                "start of range should be a character boundary"
+            );
+            assert!(
+                self.is_char_boundary(checked_range.end),
+                "end of range should be a character boundary"
+            );
+            if replace_with.len() > checked_range.len() {
+                self.reserve(replace_with.len() - checked_range.len());
+            }
+            unsafe { self.as_mut_vec() }.splice(checked_range, replace_with.bytes());
+        }
+        pub fn replace_first<P: Pattern>(&mut self, from: P, to: &str) {
+            let range = match self.match_indices(from).next() {
+                Some((start, match_str)) => start..start + match_str.len(),
+                None => return,
+            };
+            self.replace_range(range, to);
+        }
+        pub fn replace_last<P: Pattern>(&mut self, from: P, to: &str)
+        where
+            for<'a> P::Searcher<'a>: crate::str::pattern::ReverseSearcher<'a>,
+        {
+            let range = match self.rmatch_indices(from).next() {
+                Some((start, match_str)) => start..start + match_str.len(),
+                None => return,
+            };
+            self.replace_range(range, to);
+        }
+        #[inline]
+        pub fn into_boxed_str(self) -> Box<str> {
+            let slice = self.vec.into_boxed_slice();
+            unsafe { from_boxed_utf8_unchecked(slice) }
+        }
+        #[inline]
+        pub fn leak<'a>(self) -> &'a mut str {
+            let slice = self.vec.leak();
+            unsafe { from_utf8_unchecked_mut(slice) }
+        }
+    }
+    impl FromUtf8Error {
+        pub fn as_bytes(&self) -> &[u8] {
+            &self.bytes[..]
+        }
+        pub fn into_utf8_lossy(self) -> String {
+            const REPLACEMENT: &str = "\u{FFFD}";
+            let mut res = {
+                let mut v = Vec::with_capacity(self.bytes.len());
+                v.extend_from_slice(&self.bytes[..self.error.valid_up_to()]);
+                unsafe { String::from_utf8_unchecked(v) }
+            };
+            let iter = self.bytes[self.error.valid_up_to()..].utf8_chunks();
+            for chunk in iter {
+                res.push_str(chunk.valid());
+                if !chunk.invalid().is_empty() {
+                    res.push_str(REPLACEMENT);
+                }
+            }
+            res
+        }
+        pub fn into_bytes(self) -> Vec<u8> {
+            self.bytes
+        }
+        pub fn utf8_error(&self) -> Utf8Error {
+            self.error
+        }
+    }
+    impl fmt::Display for FromUtf8Error {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            fmt::Display::fmt(&self.error, f)
+        }
+    }
+    impl fmt::Display for FromUtf16Error {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            match self.kind {
+                FromUtf16ErrorKind::LoneSurrogate => "invalid utf-16: lone surrogate found",
+                FromUtf16ErrorKind::OddBytes => "invalid utf-16: odd number of bytes",
+            }
+            .fmt(f)
+        }
+    }
+    impl Clone for String {
+        fn clone(&self) -> Self {
+            String { vec: self.vec.clone() }
+        }
+        fn clone_from(&mut self, source: &Self) {
+            self.vec.clone_from(&source.vec);
+        }
+    }
+    impl FromIterator<char> for String {
+        fn from_iter<I: IntoIterator<Item = char>>(iter: I) -> String {
+            FromCharIterSpec::to_string_spec(iter.into_iter())
+        }
+    }
+    trait FromCharIterSpec: Iterator<Item = char> {
+        fn to_string_spec(self) -> String;
+    }
+    impl<T> FromCharIterSpec for T
+    where
+        T: Iterator<Item = char>,
+    {
+        default fn to_string_spec(self) -> String {
+            let mut buf = String::new();
+            buf.extend(self);
+            buf
+        }
+    }
+    impl<'a> FromIterator<&'a char> for String {
+        fn from_iter<I: IntoIterator<Item = &'a char>>(iter: I) -> String {
+            let mut buf = String::new();
+            buf.extend(iter);
+            buf
+        }
+    }
+    impl<'a> FromIterator<&'a str> for String {
+        fn from_iter<I: IntoIterator<Item = &'a str>>(iter: I) -> String {
+            let mut buf = String::new();
+            buf.extend(iter);
+            buf
+        }
+    }
+    impl FromIterator<String> for String {
+        fn from_iter<I: IntoIterator<Item = String>>(iter: I) -> String {
+            let mut iterator = iter.into_iter();
+            match iterator.next() {
+                None => String::new(),
+                Some(mut buf) => {
+                    buf.extend(iterator);
+                    buf
+                }
+            }
+        }
+    }
+    impl<A: Allocator> FromIterator<Box<str, A>> for String {
+        fn from_iter<I: IntoIterator<Item = Box<str, A>>>(iter: I) -> String {
+            let mut buf = String::new();
+            buf.extend(iter);
+            buf
+        }
+    }
+    impl<'a> FromIterator<Cow<'a, str>> for String {
+        fn from_iter<I: IntoIterator<Item = Cow<'a, str>>>(iter: I) -> String {
+            let mut iterator = iter.into_iter();
+            match iterator.next() {
+                None => String::new(),
+                Some(cow) => {
+                    let mut buf = cow.into_owned();
+                    buf.extend(iterator);
+                    buf
+                }
+            }
+        }
+    }
+    impl FromIterator<crate::ascii::Char> for String {
+        fn from_iter<I: IntoIterator<Item = crate::ascii::Char>>(iter: I) -> Self {
+            let buf = iter.into_iter().map(crate::ascii::Char::to_u8).collect();
+            unsafe { String::from_utf8_unchecked(buf) }
+        }
+    }
+    impl<'a> FromIterator<&'a crate::ascii::Char> for String {
+        fn from_iter<I: IntoIterator<Item = &'a crate::ascii::Char>>(iter: I) -> Self {
+            let buf = iter.into_iter().copied().map(crate::ascii::Char::to_u8).collect();
+            unsafe { String::from_utf8_unchecked(buf) }
+        }
+    }
+    impl Extend<char> for String {
+        fn extend<I: IntoIterator<Item = char>>(&mut self, iter: I) {
+            SpecExtendChars::spec_extend_into(iter, self);
+        }
+        #[inline]
+        fn extend_one(&mut self, c: char) {
+            self.push(c);
+        }
+        #[inline]
+        fn extend_reserve(&mut self, additional: usize) {
+            self.reserve(additional);
+        }
+    }
+    trait SpecExtendChars {
+        fn spec_extend_into(self, s: &mut String);
+    }
+    impl<T: IntoIterator<Item = char>> SpecExtendChars for T {
+        default fn spec_extend_into(self, target: &mut String) {
+            let iterator = self.into_iter();
+            let (lower_bound, _) = iterator.size_hint();
+            target.reserve(lower_bound);
+            iterator.for_each(move |c| target.push(c));
+        }
+    }
+    impl<'a> Extend<&'a char> for String {
+        fn extend<I: IntoIterator<Item = &'a char>>(&mut self, iter: I) {
+            self.extend(iter.into_iter().cloned());
+        }
+        #[inline]
+        fn extend_one(&mut self, &c: &'a char) {
+            self.push(c);
+        }
+        #[inline]
+        fn extend_reserve(&mut self, additional: usize) {
+            self.reserve(additional);
+        }
+    }
+    impl<'a> Extend<&'a str> for String {
+        fn extend<I: IntoIterator<Item = &'a str>>(&mut self, iter: I) {
+            <I as SpecExtendStr>::spec_extend_into(iter, self)
+        }
+        #[inline]
+        fn extend_one(&mut self, s: &'a str) {
+            self.push_str(s);
+        }
+    }
+    trait SpecExtendStr {
+        fn spec_extend_into(self, s: &mut String);
+    }
+    impl<'a, T: IntoIterator<Item = &'a str>> SpecExtendStr for T {
+        default fn spec_extend_into(self, target: &mut String) {
+            self.into_iter().for_each(move |s| target.push_str(s));
+        }
+    }
+    impl<const N: usize> SpecExtendStr for [&str; N] {
+        fn spec_extend_into(self, target: &mut String) {
+            target.push_str_slice(&self[..]);
+        }
+    }
+    impl<A: Allocator> Extend<Box<str, A>> for String {
+        fn extend<I: IntoIterator<Item = Box<str, A>>>(&mut self, iter: I) {
+            iter.into_iter().for_each(move |s| self.push_str(&s));
+        }
+    }
+    impl Extend<String> for String {
+        fn extend<I: IntoIterator<Item = String>>(&mut self, iter: I) {
+            iter.into_iter().for_each(move |s| self.push_str(&s));
+        }
+        #[inline]
+        fn extend_one(&mut self, s: String) {
+            self.push_str(&s);
+        }
+    }
+    impl<'a> Extend<Cow<'a, str>> for String {
+        fn extend<I: IntoIterator<Item = Cow<'a, str>>>(&mut self, iter: I) {
+            iter.into_iter().for_each(move |s| self.push_str(&s));
+        }
+        #[inline]
+        fn extend_one(&mut self, s: Cow<'a, str>) {
+            self.push_str(&s);
+        }
+    }
+    impl Extend<crate::ascii::Char> for String {
+        #[inline]
+        fn extend<I: IntoIterator<Item = crate::ascii::Char>>(&mut self, iter: I) {
+            self.vec.extend(iter.into_iter().map(|c| c.to_u8()));
+        }
+        #[inline]
+        fn extend_one(&mut self, c: crate::ascii::Char) {
+            self.vec.push(c.to_u8());
+        }
+    }
+    impl<'a> Extend<&'a crate::ascii::Char> for String {
+        #[inline]
+        fn extend<I: IntoIterator<Item = &'a crate::ascii::Char>>(&mut self, iter: I) {
+            self.extend(iter.into_iter().cloned());
+        }
+        #[inline]
+        fn extend_one(&mut self, c: &'a crate::ascii::Char) {
+            self.vec.push(c.to_u8());
+        }
+    }
+    unsafe impl<'b> Pattern for &'b String {
+        type Searcher<'a> = <&'b str as Pattern>::Searcher<'a>;
+        fn into_searcher(self, haystack: &str) -> <&'b str as Pattern>::Searcher<'_> {
+            self[..].into_searcher(haystack)
+        }
+        #[inline]
+        fn is_contained_in(self, haystack: &str) -> bool {
+            self[..].is_contained_in(haystack)
+        }
+        #[inline]
+        fn is_prefix_of(self, haystack: &str) -> bool {
+            self[..].is_prefix_of(haystack)
+        }
+        #[inline]
+        fn strip_prefix_of(self, haystack: &str) -> Option<&str> {
+            self[..].strip_prefix_of(haystack)
+        }
+        #[inline]
+        fn is_suffix_of<'a>(self, haystack: &'a str) -> bool
+        where
+            Self::Searcher<'a>: crate::str::pattern::ReverseSearcher<'a>,
+        {
+            self[..].is_suffix_of(haystack)
+        }
+        #[inline]
+        fn strip_suffix_of<'a>(self, haystack: &'a str) -> Option<&'a str>
+        where
+            Self::Searcher<'a>: crate::str::pattern::ReverseSearcher<'a>,
+        {
+            self[..].strip_suffix_of(haystack)
+        }
+        #[inline]
+        fn as_utf8_pattern(&self) -> Option<Utf8Pattern<'_>> {
+            Some(Utf8Pattern::StringPattern(self.as_str()))
+        }
+    }
+    macro_rules! impl_eq {
+        ($lhs:ty, $rhs: ty) => {
+            impl PartialEq<$rhs> for $lhs {
+                #[inline]
+                fn eq(&self, other: &$rhs) -> bool {
+                    PartialEq::eq(&self[..], &other[..])
+                }
+                #[inline]
+                fn ne(&self, other: &$rhs) -> bool {
+                    PartialEq::ne(&self[..], &other[..])
+                }
+            }
+            impl PartialEq<$lhs> for $rhs {
+                #[inline]
+                fn eq(&self, other: &$lhs) -> bool {
+                    PartialEq::eq(&self[..], &other[..])
+                }
+                #[inline]
+                fn ne(&self, other: &$lhs) -> bool {
+                    PartialEq::ne(&self[..], &other[..])
+                }
+            }
+        };
+    }
+    impl_eq! { String, str }
+    impl_eq! { String, &str }
+    impl_eq! { Cow<'_, str>, str }
+    impl_eq! { Cow<'_, str>, &'_ str }
+    impl_eq! { Cow<'_, str>, String }
+    impl Default for String {
+        #[inline]
+        fn default() -> String {
+            String::new()
+        }
+    }
+    impl fmt::Display for String {
+        #[inline]
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            fmt::Display::fmt(&**self, f)
+        }
+    }
+    impl fmt::Debug for String {
+        #[inline]
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            fmt::Debug::fmt(&**self, f)
+        }
+    }
+    impl hash::Hash for String {
+        #[inline]
+        fn hash<H: hash::Hasher>(&self, hasher: &mut H) {
+            (**self).hash(hasher)
+        }
+    }
+    impl Add<&str> for String {
+        type Output = String;
+        #[inline]
+        fn add(mut self, other: &str) -> String {
+            self.push_str(other);
+            self
+        }
+    }
+    impl AddAssign<&str> for String {
+        #[inline]
+        fn add_assign(&mut self, other: &str) {
+            self.push_str(other);
+        }
+    }
+    impl<I> ops::Index<I> for String
+    where
+        I: slice::SliceIndex<str>,
+    {
+        type Output = I::Output;
+        #[inline]
+        fn index(&self, index: I) -> &I::Output {
+            index.index(self.as_str())
+        }
+    }
+    impl<I> ops::IndexMut<I> for String
+    where
+        I: slice::SliceIndex<str>,
+    {
+        #[inline]
+        fn index_mut(&mut self, index: I) -> &mut I::Output {
+            index.index_mut(self.as_mut_str())
+        }
+    }
+    impl ops::Deref for String {
+        type Target = str;
+        #[inline]
+        fn deref(&self) -> &str {
+            self.as_str()
+        }
+    }
+    impl ops::DerefMut for String {
+        #[inline]
+        fn deref_mut(&mut self) -> &mut str {
+            self.as_mut_str()
+        }
+    }
+    pub type ParseError = !;
+    impl FromStr for String {
+        type Err = !;
+        #[inline]
+        fn from_str(s: &str) -> Result<String, !> {
+            Ok(String::from(s))
+        }
+    }
+    pub trait ToString {
+        fn to_string(&self) -> String;
+    }
+    impl<T: fmt::Display + ?Sized> ToString for T {
+        #[inline]
+        fn to_string(&self) -> String {
+            <Self as SpecToString>::spec_to_string(self)
+        }
+    }
+    trait SpecToString {
+        fn spec_to_string(&self) -> String;
+    }
+    impl<T: fmt::Display + ?Sized> SpecToString for T {
+        #[inline]
+        default fn spec_to_string(&self) -> String {
+            let mut buf = String::new();
+            let mut formatter =
+                crate::fmt::Formatter::new(&mut buf, crate::fmt::FormattingOptions::new());
+            fmt::Display::fmt(self, &mut formatter)
+                .expect("a Display implementation returned an error unexpectedly");
+            buf
+        }
+    }
+    impl SpecToString for crate::ascii::Char {
+        #[inline]
+        fn spec_to_string(&self) -> String {
+            self.as_str().to_owned()
+        }
+    }
+    impl SpecToString for char {
+        #[inline]
+        fn spec_to_string(&self) -> String {
+            String::from(self.encode_utf8(&mut [0; char::MAX_LEN_UTF8]))
+        }
+    }
+    impl SpecToString for bool {
+        #[inline]
+        fn spec_to_string(&self) -> String {
+            String::from(if *self { "true" } else { "false" })
+        }
+    }
+    macro_rules! impl_to_string {
+        ($($signed:ident, $unsigned:ident,)*) => {
+            $(
+            #[cfg(not(feature = "optimize_for_size"))]
+            impl SpecToString for $signed {
+                #[inline]
+                fn spec_to_string(&self) -> String {
+                    const SIZE: usize = $signed::MAX.ilog10() as usize + 1;
+                    let mut buf = [crate::mem::MaybeUninit::<u8>::uninit(); SIZE];
+                    let mut out;
+                    if *self < 0 {
+                        out = String::with_capacity(SIZE + 1);
+                        out.push('-');
+                    } else {
+                        out = String::with_capacity(SIZE);
+                    }
+                    unsafe { out.push_str(self.unsigned_abs()._fmt(&mut buf)); }
+                    out
+                }
+            }
+            #[cfg(not(feature = "optimize_for_size"))]
+            impl SpecToString for $unsigned {
+                #[inline]
+                fn spec_to_string(&self) -> String {
+                    const SIZE: usize = $unsigned::MAX.ilog10() as usize + 1;
+                    let mut buf = [crate::mem::MaybeUninit::<u8>::uninit(); SIZE];
+                    unsafe { self._fmt(&mut buf).to_string() }
+                }
+            }
+            )*
+        }
+    }
+    impl_to_string! {
+        i8, u8,
+        i16, u16,
+        i32, u32,
+        i64, u64,
+        isize, usize,
+        i128, u128,
+    }
+    #[cfg(feature = "optimize_for_size")]
+    impl SpecToString for u8 {
+        #[inline]
+        fn spec_to_string(&self) -> String {
+            let mut buf = String::with_capacity(3);
+            let mut n = *self;
+            if n >= 10 {
+                if n >= 100 {
+                    buf.push((b'0' + n / 100) as char);
+                    n %= 100;
+                }
+                buf.push((b'0' + n / 10) as char);
+                n %= 10;
+            }
+            buf.push((b'0' + n) as char);
+            buf
+        }
+    }
+    #[cfg(feature = "optimize_for_size")]
+    impl SpecToString for i8 {
+        #[inline]
+        fn spec_to_string(&self) -> String {
+            let mut buf = String::with_capacity(4);
+            if self.is_negative() {
+                buf.push('-');
+            }
+            let mut n = self.unsigned_abs();
+            if n >= 10 {
+                if n >= 100 {
+                    buf.push('1');
+                    n -= 100;
+                }
+                buf.push((b'0' + n / 10) as char);
+                n %= 10;
+            }
+            buf.push((b'0' + n) as char);
+            buf
+        }
+    }
+    macro_rules! to_string_str {
+        {$($type:ty,)*} => {
+            $(
+                impl SpecToString for $type {
+                    #[inline]
+                    fn spec_to_string(&self) -> String {
+                        let s: &str = self;
+                        String::from(s)
+                    }
+                }
+            )*
+        };
+    }
+    to_string_str! {
+        Cow<'_, str>,
+        String,
+        &&&&&&&&&&&&str,
+        &&&&&&&&&&&str,
+        &&&&&&&&&&str,
+        &&&&&&&&&str,
+        &&&&&&&&str,
+        &&&&&&&str,
+        &&&&&&str,
+        &&&&&str,
+        &&&&str,
+        &&&str,
+        &&str,
+        &str,
+        str,
+    }
+    impl SpecToString for fmt::Arguments<'_> {
+        #[inline]
+        fn spec_to_string(&self) -> String {
+            crate::fmt::format(*self)
+        }
+    }
+    impl AsRef<str> for String {
+        #[inline]
+        fn as_ref(&self) -> &str {
+            self
+        }
+    }
+    impl AsMut<str> for String {
+        #[inline]
+        fn as_mut(&mut self) -> &mut str {
+            self
+        }
+    }
+    impl AsRef<[u8]> for String {
+        #[inline]
+        fn as_ref(&self) -> &[u8] {
+            self.as_bytes()
+        }
+    }
+    impl From<&str> for String {
+        #[inline]
+        fn from(s: &str) -> String {
+            s.to_owned()
+        }
+    }
+    impl From<&mut str> for String {
+        #[inline]
+        fn from(s: &mut str) -> String {
+            s.to_owned()
+        }
+    }
+    impl From<&String> for String {
+        #[inline]
+        fn from(s: &String) -> String {
+            s.clone()
+        }
+    }
+    impl From<Box<str>> for String {
+        fn from(s: Box<str>) -> String {
+            s.into_string()
+        }
+    }
+    impl From<String> for Box<str> {
+        fn from(s: String) -> Box<str> {
+            s.into_boxed_str()
+        }
+    }
+    impl<'a> From<Cow<'a, str>> for String {
+        fn from(s: Cow<'a, str>) -> String {
+            s.into_owned()
+        }
+    }
+    impl<'a> From<&'a str> for Cow<'a, str> {
+        #[inline]
+        fn from(s: &'a str) -> Cow<'a, str> {
+            Cow::Borrowed(s)
+        }
+    }
+    impl<'a> From<String> for Cow<'a, str> {
+        #[inline]
+        fn from(s: String) -> Cow<'a, str> {
+            Cow::Owned(s)
+        }
+    }
+    impl<'a> From<&'a String> for Cow<'a, str> {
+        #[inline]
+        fn from(s: &'a String) -> Cow<'a, str> {
+            Cow::Borrowed(s.as_str())
+        }
+    }
+    impl<'a> FromIterator<char> for Cow<'a, str> {
+        fn from_iter<I: IntoIterator<Item = char>>(it: I) -> Cow<'a, str> {
+            Cow::Owned(FromIterator::from_iter(it))
+        }
+    }
+    impl<'a, 'b> FromIterator<&'b str> for Cow<'a, str> {
+        fn from_iter<I: IntoIterator<Item = &'b str>>(it: I) -> Cow<'a, str> {
+            Cow::Owned(FromIterator::from_iter(it))
+        }
+    }
+    impl<'a> FromIterator<String> for Cow<'a, str> {
+        fn from_iter<I: IntoIterator<Item = String>>(it: I) -> Cow<'a, str> {
+            Cow::Owned(FromIterator::from_iter(it))
+        }
+    }
+    impl<'a> FromIterator<crate::ascii::Char> for Cow<'a, str> {
+        fn from_iter<I: IntoIterator<Item = crate::ascii::Char>>(it: I) -> Self {
+            Cow::Owned(FromIterator::from_iter(it))
+        }
+    }
+    impl From<String> for Vec<u8> {
+        fn from(string: String) -> Vec<u8> {
+            string.into_bytes()
+        }
+    }
+    impl TryFrom<Vec<u8>> for String {
+        type Error = FromUtf8Error;
+        fn try_from(bytes: Vec<u8>) -> Result<Self, Self::Error> {
+            Self::from_utf8(bytes)
+        }
+    }
+    impl fmt::Write for String {
+        #[inline]
+        fn write_str(&mut self, s: &str) -> fmt::Result {
+            self.push_str(s);
+            Ok(())
+        }
+        #[inline]
+        fn write_char(&mut self, c: char) -> fmt::Result {
+            self.push(c);
+            Ok(())
+        }
+    }
+    pub struct IntoChars {
+        bytes: vec::IntoIter<u8>,
+    }
+    impl fmt::Debug for IntoChars {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.debug_tuple("IntoChars").field(&self.as_str()).finish()
+        }
+    }
+    impl IntoChars {
+        #[inline]
+        pub fn as_str(&self) -> &str {
+            unsafe { str::from_utf8_unchecked(self.bytes.as_slice()) }
+        }
+        #[inline]
+        pub fn into_string(self) -> String {
+            unsafe { String::from_utf8_unchecked(self.bytes.collect()) }
+        }
+        #[inline]
+        fn iter(&self) -> CharIndices<'_> {
+            self.as_str().char_indices()
+        }
+    }
+    impl Iterator for IntoChars {
+        type Item = char;
+        #[inline]
+        fn next(&mut self) -> Option<char> {
+            let mut iter = self.iter();
+            match iter.next() {
+                None => None,
+                Some((_, ch)) => {
+                    let offset = iter.offset();
+                    self.bytes.nth(offset - 1);
+                    Some(ch)
+                }
+            }
+        }
+        #[inline]
+        fn count(self) -> usize {
+            self.iter().count()
+        }
+        #[inline]
+        fn size_hint(&self) -> (usize, Option<usize>) {
+            self.iter().size_hint()
+        }
+        #[inline]
+        fn last(mut self) -> Option<char> {
+            self.next_back()
+        }
+    }
+    impl DoubleEndedIterator for IntoChars {
+        #[inline]
+        fn next_back(&mut self) -> Option<char> {
+            let len = self.as_str().len();
+            let mut iter = self.iter();
+            match iter.next_back() {
+                None => None,
+                Some((idx, ch)) => {
+                    self.bytes.nth_back(len - idx - 1);
+                    Some(ch)
+                }
+            }
+        }
+    }
+    impl FusedIterator for IntoChars {}
+    pub struct Drain<'a> {
+        string: *mut String,
+        start: usize,
+        end: usize,
+        iter: Chars<'a>,
+    }
+    impl fmt::Debug for Drain<'_> {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.debug_tuple("Drain").field(&self.as_str()).finish()
+        }
+    }
+    unsafe impl Sync for Drain<'_> {}
+    unsafe impl Send for Drain<'_> {}
+    impl Drop for Drain<'_> {
+        fn drop(&mut self) {
+            let self_vec = unsafe { &mut *(*self.string).as_mut_vec() };
+            if self.start <= self.end && self.end <= self_vec.len() {
+                self_vec.drain(self.start..self.end);
+            }
+        }
+    }
+    impl<'a> Drain<'a> {
+        pub fn as_str(&self) -> &str {
+            self.iter.as_str()
+        }
+    }
+    impl<'a> AsRef<str> for Drain<'a> {
+        fn as_ref(&self) -> &str {
+            self.as_str()
+        }
+    }
+    impl<'a> AsRef<[u8]> for Drain<'a> {
+        fn as_ref(&self) -> &[u8] {
+            self.as_str().as_bytes()
+        }
+    }
+    impl Iterator for Drain<'_> {
+        type Item = char;
+        #[inline]
+        fn next(&mut self) -> Option<char> {
+            self.iter.next()
+        }
+        fn size_hint(&self) -> (usize, Option<usize>) {
+            self.iter.size_hint()
+        }
+        #[inline]
+        fn last(mut self) -> Option<char> {
+            self.next_back()
+        }
+    }
+    impl DoubleEndedIterator for Drain<'_> {
+        #[inline]
+        fn next_back(&mut self) -> Option<char> {
+            self.iter.next_back()
+        }
+    }
+    impl FusedIterator for Drain<'_> {}
+    impl From<char> for String {
+        #[inline]
+        fn from(c: char) -> Self {
+            c.to_string()
+        }
+    }
+    pub fn format(args: fmt::Arguments<'_>) -> String {
+        #[cold]
+        fn format_inner(args: fmt::Arguments<'_>) -> String {
+            let capacity = args.estimated_capacity();
+            let mut output = String::with_capacity(capacity);
+            fmt::Write::write_fmt(&mut output, args).expect("a formatting trait implementation returned an error when the underlying stream did not");
+            output
+        }
+        args.as_str().map_or_else(|| format_inner(args), ToOwned::to_owned)
+    }
+}
+pub(crate) mod str_alloc {
+    use crate::{borrow::{Borrow, BorrowMut, ToOwned}, boxed::Box, iter::FusedIterator, mem::{self, MaybeUninit}, ptr, slice::SliceIndex, slice_alloc::{Concat, Join}, str::{self, *, pattern::{DoubleEndedSearcher, Pattern, ReverseSearcher, Searcher, Utf8Pattern}}, string::String, unicode::conversions, vec::Vec};
+
+    impl<S: Borrow<str>> Concat<str> for [S] {
+        type Output = String;
+        fn concat(slice: &Self) -> String {
+            Join::join(slice, "")
+        }
+    }
+    impl<S: Borrow<str>> Join<&str> for [S] {
+        type Output = String;
+        fn join(slice: &Self, sep: &str) -> String {
+            unsafe { String::from_utf8_unchecked(join_generic_copy(slice, sep.as_bytes())) }
+        }
+    }
+    macro_rules! specialize_for_lengths {
+        ($separator:expr, $target:expr, $iter:expr; $($num:expr),*) => {{
+            let mut target = $target;
+            let iter = $iter;
+            let sep_bytes = $separator;
+            match $separator.len() {
+                $(
+                    $num => {
+                        for s in iter {
+                            copy_slice_and_advance!(target, sep_bytes);
+                            let content_bytes = s.borrow().as_ref();
+                            copy_slice_and_advance!(target, content_bytes);
+                        }
+                    },
+                )*
+                _ => {
+                    for s in iter {
+                        copy_slice_and_advance!(target, sep_bytes);
+                        let content_bytes = s.borrow().as_ref();
+                        copy_slice_and_advance!(target, content_bytes);
+                    }
+                }
+            }
+            target
+        }}
+    }
+    macro_rules! copy_slice_and_advance {
+        ($target:expr, $bytes:expr) => {
+            let len = $bytes.len();
+            let (head, tail) = { $target }.split_at_mut(len);
+            head.copy_from_slice($bytes);
+            $target = tail;
+        };
+    }
+    fn join_generic_copy<B, T, S>(slice: &[S], sep: &[T]) -> Vec<T>
+    where
+        T: Copy,
+        B: AsRef<[T]> + ?Sized,
+        S: Borrow<B>,
+    {
+        let sep_len = sep.len();
+        let mut iter = slice.iter();
+        let first = match iter.next() {
+            Some(first) => first.borrow().as_ref(),
+            None => return vec![],
+        };
+        let reserved_len = sep_len
+            .checked_mul(iter.len())
+            .and_then(|n| n.checked_add(first.len()))
+            .and_then(|n| {
+                iter.clone().map(|s| s.borrow().as_ref().len()).fold(Some(n), |n, x| n?.checked_add(x))
+            })
+            .expect("attempt to join into collection with len > usize::MAX");
+        let mut result = Vec::with_capacity(reserved_len);
+        debug_assert!(result.capacity() >= reserved_len);
+        result.extend_from_slice(first);
+        let pos = result.len();
+        debug_assert!(reserved_len >= pos);
+        let target = unsafe { result.spare_capacity_mut().get_unchecked_mut(..reserved_len - pos) };
+        let sep_uninit = unsafe { crate::slice::from_raw_parts(sep.as_ptr().cast(), sep.len()) };
+        let iter_uninit = iter.map(|it| {
+            let it = it.borrow().as_ref();
+            unsafe { crate::slice::from_raw_parts(it.as_ptr().cast(), it.len()) }
+        });
+        let remain = specialize_for_lengths!(sep_uninit, target, iter_uninit; 0, 1, 2, 3, 4);
+        let result_len = reserved_len - remain.len();
+        unsafe {
+            result.set_len(result_len);
+        }
+        result
+    }
+    fn map_uppercase_sigma(from: &str, i: usize) -> char {
+        fn case_ignorable_then_cased<I: Iterator<Item = char>>(iter: I) -> bool {
+            let mut iter = iter;
+            match iter.find(|c| !c.is_case_ignorable()) {
+                Some(c) => c.is_cased(),
+                None => false,
+            }
+        }
+        let is_word_final = case_ignorable_then_cased(from[..i].chars().rev())
+            && !case_ignorable_then_cased(from[i + const { 'Σ'.len_utf8() }..].chars());
+        if is_word_final { 'ς' } else { 'σ' }
+    }
+    impl Borrow<str> for String {
+        #[inline]
+        fn borrow(&self) -> &str {
+            &self[..]
+        }
+    }
+    impl BorrowMut<str> for String {
+        #[inline]
+        fn borrow_mut(&mut self) -> &mut str {
+            &mut self[..]
+        }
+    }
+    impl ToOwned for str {
+        type Owned = String;
+        #[inline]
+        fn to_owned(&self) -> String {
+            unsafe { String::from_utf8_unchecked(self.as_bytes().to_owned()) }
+        }
+        #[inline]
+        fn clone_into(&self, target: &mut String) {
+            target.clear();
+            target.push_str(self);
+        }
+    }
+    impl str {
+        #[inline]
+        pub fn into_boxed_bytes(self: Box<Self>) -> Box<[u8]> {
+            self.into()
+        }
+        #[inline]
+        pub fn replace<P: Pattern>(&self, from: P, to: &str) -> String {
+            if let Some(from_byte) = match from.as_utf8_pattern() {
+                Some(Utf8Pattern::StringPattern(s)) => match s.as_bytes() {
+                    [from_byte] => Some(*from_byte),
+                    _ => None,
+                },
+                Some(Utf8Pattern::CharPattern(c)) => c.as_ascii().map(|ascii_char| ascii_char.to_u8()),
+                _ => None,
+            } {
+                if let [to_byte] = to.as_bytes() {
+                    return unsafe { replace_ascii(self.as_bytes(), from_byte, *to_byte) };
+                }
+            }
+            let default_capacity = match from.as_utf8_pattern() {
+                Some(Utf8Pattern::StringPattern(s)) if s.len() <= to.len() => self.len(),
+                Some(Utf8Pattern::CharPattern(c)) if c.len_utf8() <= to.len() => self.len(),
+                _ => 0,
+            };
+            let mut result = String::with_capacity(default_capacity);
+            let mut last_end = 0;
+            for (start, part) in self.match_indices(from) {
+                result.push_str(unsafe { self.get_unchecked(last_end..start) });
+                result.push_str(to);
+                last_end = start + part.len();
+            }
+            result.push_str(unsafe { self.get_unchecked(last_end..self.len()) });
+            result
+        }
+        pub fn replacen<P: Pattern>(&self, pat: P, to: &str, count: usize) -> String {
+            let mut result = String::with_capacity(32);
+            let mut last_end = 0;
+            for (start, part) in self.match_indices(pat).take(count) {
+                result.push_str(unsafe { self.get_unchecked(last_end..start) });
+                result.push_str(to);
+                last_end = start + part.len();
+            }
+            result.push_str(unsafe { self.get_unchecked(last_end..self.len()) });
+            result
+        }
+        pub fn to_lowercase(&self) -> String {
+            let (mut s, rest) = unsafe { convert_while_ascii(self, u8::to_ascii_lowercase) };
+            let prefix_len = s.len();
+            for (i, c) in rest.char_indices() {
+                if c == 'Σ' {
+                    let sigma_lowercase = map_uppercase_sigma(self, prefix_len + i);
+                    s.push(sigma_lowercase);
+                } else {
+                    match conversions::to_lower(c) {
+                        [a, '\0', _] => s.push(a),
+                        [a, b, '\0'] => {
+                            s.push(a);
+                            s.push(b);
+                        }
+                        [a, b, c] => {
+                            s.push(a);
+                            s.push(b);
+                            s.push(c);
+                        }
+                    }
+                }
+            }
+            s
+        }
+        pub fn word_to_titlecase(&self) -> String {
+            let mut s = String::with_capacity(self.len());
+            let mut chars = self.char_indices();
+            'until_first_cased_char: for (_, c) in chars.by_ref() {
+                if c.is_cased() {
+                    s.extend(c.to_titlecase());
+                    break 'until_first_cased_char;
+                } else {
+                    s.push(c);
+                }
+            }
+            let remainder = chars.as_str();
+            let rest_start = self.len() - remainder.len();
+            let (ascii, rest) = unsafe { convert_while_ascii(remainder, u8::to_ascii_lowercase) };
+            s.push_str(&ascii);
+            let prefix_len = rest_start + ascii.len();
+            for (i, c) in rest.char_indices() {
+                if c == 'Σ' {
+                    let sigma_lowercase = map_uppercase_sigma(self, prefix_len + i);
+                    s.push(sigma_lowercase);
+                } else {
+                    match conversions::to_lower(c) {
+                        [a, '\0', _] => s.push(a),
+                        [a, b, '\0'] => {
+                            s.push(a);
+                            s.push(b);
+                        }
+                        [a, b, c] => {
+                            s.push(a);
+                            s.push(b);
+                            s.push(c);
+                        }
+                    }
+                }
+            }
+            s
+        }
+        pub fn to_uppercase(&self) -> String {
+            let (mut s, rest) = unsafe { convert_while_ascii(self, u8::to_ascii_uppercase) };
+            for c in rest.chars() {
+                match conversions::to_upper(c) {
+                    [a, '\0', _] => s.push(a),
+                    [a, b, '\0'] => {
+                        s.push(a);
+                        s.push(b);
+                    }
+                    [a, b, c] => {
+                        s.push(a);
+                        s.push(b);
+                        s.push(c);
+                    }
+                }
+            }
+            s
+        }
+        pub fn to_casefold_unnormalized(&self) -> String {
+            let (mut s, rest) = unsafe { convert_while_ascii(self, u8::to_ascii_lowercase) };
+            for c in rest.chars() {
+                match conversions::to_casefold(c) {
+                    [a, '\0', _] => s.push(a),
+                    [a, b, '\0'] => {
+                        s.push(a);
+                        s.push(b);
+                    }
+                    [a, b, c] => {
+                        s.push(a);
+                        s.push(b);
+                        s.push(c);
+                    }
+                }
+            }
+            s
+        }
+        #[inline]
+        pub fn into_string(self: Box<Self>) -> String {
+            let slice = Box::<[u8]>::from(self);
+            unsafe { String::from_utf8_unchecked(slice.into_vec()) }
+        }
+        #[inline]
+        pub fn repeat(&self, n: usize) -> String {
+            unsafe { String::from_utf8_unchecked(self.as_bytes().repeat(n)) }
+        }
+        #[inline]
+        pub fn to_ascii_uppercase(&self) -> String {
+            let bytes = self.as_bytes().to_ascii_uppercase();
+            unsafe { String::from_utf8_unchecked(bytes) }
+        }
+        #[inline]
+        pub fn to_ascii_lowercase(&self) -> String {
+            let bytes = self.as_bytes().to_ascii_lowercase();
+            unsafe { String::from_utf8_unchecked(bytes) }
+        }
+    }
+    #[inline]
+    pub unsafe fn from_boxed_utf8_unchecked(v: Box<[u8]>) -> Box<str> {
+        unsafe { Box::from_raw(Box::into_raw(v) as *mut str) }
+    }
+    #[inline]
+    pub(crate) unsafe fn from_boxed_utf8_unchecked_in<A: crate::alloc::Allocator>(
+        v: Box<[u8], A>,
+    ) -> Box<str, A> {
+        let (ptr, alloc) = Box::into_raw_with_allocator(v);
+        unsafe { Box::from_raw_in(ptr as *mut str, alloc) }
+    }
+    #[inline]
+    pub unsafe fn convert_while_ascii(s: &str, convert: fn(&u8) -> u8) -> (String, &str) {
+        const N: usize = 16;
+        let mut slice = s.as_bytes();
+        let mut out = Vec::with_capacity(slice.len());
+        let mut out_slice = out.spare_capacity_mut();
+        let mut ascii_prefix_len = 0_usize;
+        let mut is_ascii = [false; N];
+        while slice.len() >= N {
+            let chunk = unsafe { slice.get_unchecked(..N) };
+            let out_chunk = unsafe { out_slice.get_unchecked_mut(..N) };
+            for j in 0..N {
+                is_ascii[j] = chunk[j] <= 127;
+            }
+            if is_ascii.iter().map(|x| *x as u8).sum::<u8>() as usize != N {
+                break;
+            }
+            for j in 0..N {
+                out_chunk[j] = MaybeUninit::new(convert(&chunk[j]));
+            }
+            ascii_prefix_len += N;
+            slice = unsafe { slice.get_unchecked(N..) };
+            out_slice = unsafe { out_slice.get_unchecked_mut(N..) };
+        }
+        while !slice.is_empty() {
+            let byte = slice[0];
+            if byte > 127 {
+                break;
+            }
+            unsafe {
+                *out_slice.get_unchecked_mut(0) = MaybeUninit::new(convert(&byte));
+            }
+            ascii_prefix_len += 1;
+            slice = unsafe { slice.get_unchecked(1..) };
+            out_slice = unsafe { out_slice.get_unchecked_mut(1..) };
+        }
+        unsafe { out.set_len(ascii_prefix_len) };
+        let ascii_string = unsafe { String::from_utf8_unchecked(out) };
+        let rest = unsafe { crate::str::from_utf8_unchecked(slice) };
+        (ascii_string, rest)
+    }
+    #[inline]
+    unsafe fn replace_ascii(utf8_bytes: &[u8], from: u8, to: u8) -> String {
+        let result: Vec<u8> = utf8_bytes.iter().map(|b| if *b == from { to } else { *b }).collect();
+        unsafe { String::from_utf8_unchecked(result) }
     }
 }

@@ -1,6 +1,6 @@
 // `Box`, after library/alloc/src/boxed.rs of Rust (Copyright (c) The Rust Project Contributors, MIT or Apache-2.0). What the language knows of it: docs/design/dyn.md, step 5.
 pub mod boxed {
-    use crate::{alloc::{exchange_malloc, handle_alloc_error, AllocError, Allocator, AllocatorClone, Global, Layout, StaticAllocator}, cmp::Ordering, hash::{Hash, Hasher}, iter::{DoubleEndedIterator, ExactSizeIterator}, marker::{PhantomData, Unpin, Unsize}, mem::{self, ManuallyDrop, MaybeUninit, SizedTypeProperties}, ops::{CoerceUnsized, Deref, DerefMut, DispatchFromDyn, LegacyReceiver}, pin::Pin, ptr::{self, NonNull}};
+    use crate::{clone::CloneToUninit, alloc::{exchange_malloc, handle_alloc_error, AllocError, Allocator, AllocatorClone, Global, Layout, StaticAllocator}, cmp::Ordering, hash::{Hash, Hasher}, iter::{DoubleEndedIterator, ExactSizeIterator}, marker::{PhantomData, Unpin, Unsize}, mem::{self, ManuallyDrop, MaybeUninit, SizedTypeProperties}, ops::{CoerceUnsized, Deref, DerefMut, DispatchFromDyn, LegacyReceiver}, pin::Pin, ptr::{self, NonNull}};
     #[lang = "owned_box"] pub struct Box<T: ?Sized, A: Allocator = Global>(NonNull<T>, A, PhantomData<T>);
     unsafe impl<T: ?Sized + Send, A: Allocator + Send> Send for Box<T, A> {} unsafe impl<T: ?Sized + Sync, A: Allocator + Sync> Sync for Box<T, A> {}
     impl<T: ?Sized, A: Allocator> Unpin for Box<T, A> {}
@@ -64,6 +64,30 @@ pub mod boxed {
         #[inline] pub fn leak<'a>(b: Self) -> &'a mut T where A: 'a { let b = ManuallyDrop::new(b); unsafe { &mut *b.0.as_ptr() } }
         #[inline] pub fn into_pin(boxed: Self) -> Pin<Self> where A: StaticAllocator { unsafe { Pin::new_unchecked(boxed) } }
     }
+    impl<T: ?Sized, A: Allocator> Box<T, A> { pub(crate) unsafe fn cast_unchecked<U>(b: Self) -> Box<U, A> { let (p, a) = Box::into_non_null_with_allocator(b); Box(p.cast(), a, PhantomData) } }
+    impl<T: ?Sized + CloneToUninit> Box<T> {
+        #[inline] pub fn clone_from_ref(src: &T) -> Box<T> { Box::clone_from_ref_in(src, Global) }
+        #[inline] pub fn try_clone_from_ref(src: &T) -> Result<Box<T>, AllocError> { Box::try_clone_from_ref_in(src, Global) }
+    }
+    impl<T: ?Sized + CloneToUninit, A: Allocator> Box<T, A> {
+        pub fn clone_from_ref_in(src: &T, alloc: A) -> Box<T, A> { let l = Layout::for_value(src); match Box::try_clone_from_ref_in(src, alloc) { Ok(b) => b, Err(_) => handle_alloc_error(l) } }
+        pub fn try_clone_from_ref_in(src: &T, alloc: A) -> Result<Box<T, A>, AllocError> {
+            /// Frees the memory if a `clone` panics.
+            struct Mem<'a, A: Allocator>(Layout, &'a A, NonNull<u8>);
+            impl<A: Allocator> Drop for Mem<'_, A> { fn drop(&mut self) { unsafe { self.1.deallocate(self.2, self.0); } } }
+            let l = Layout::for_value(src);
+            let (p, m) = if l.size() == 0 { (l.dangling_ptr(), None) } else { let p = alloc.allocate(l)?.cast(); (p, Some(Mem(l, &alloc, p))) };
+            let p: *mut u8 = p.as_ptr();
+            unsafe { src.clone_to_uninit(p); }
+            mem::forget(m);
+            Ok(unsafe { Box::from_raw_in(p.with_metadata_of(src), alloc) })
+        }
+    }
+    macro_rules! downcast { ($($t:ty),*) => { $( impl<A: Allocator> Box<$t, A> {
+        pub fn downcast<T: crate::any::Any>(self) -> Result<Box<T, A>, Self> { if self.is::<T>() { unsafe { Ok(Box::cast_unchecked(self)) } } else { Err(self) } }
+        pub unsafe fn downcast_unchecked<T: crate::any::Any>(self) -> Box<T, A> { unsafe { Box::cast_unchecked(self) } }
+    } )* } }
+    downcast! { dyn crate::any::Any, dyn crate::any::Any + Send, dyn crate::any::Any + Send + Sync }
     impl<T: ?Sized, A: Allocator> Deref for Box<T, A> { type Target = T; #[inline] fn deref(&self) -> &T { unsafe { &*(self.0.as_ptr() as *const T) } } }
     impl<T: ?Sized, A: Allocator> DerefMut for Box<T, A> { #[inline] fn deref_mut(&mut self) -> &mut T { unsafe { &mut *self.0.as_ptr() } } }
     impl<T: ?Sized, A: Allocator> LegacyReceiver for Box<T, A> {}
@@ -96,24 +120,15 @@ pub mod boxed {
     impl<T: ?Sized + Eq, A: Allocator> Eq for Box<T, A> {}
     impl<T: ?Sized + Hash, A: Allocator> Hash for Box<T, A> { fn hash<H: Hasher>(&self, state: &mut H) { (**self).hash(state); } }
     impl<T: ?Sized + Hasher, A: Allocator> Hasher for Box<T, A> { fn finish(&self) -> u64 { (**self).finish() } fn write(&mut self, bytes: &[u8]) { (**self).write(bytes) } }
-    impl<T> From<T> for Box<T> { fn from(t: T) -> Self { Box::new(t) } }
-    impl<T: ?Sized, A: StaticAllocator> From<Box<T, A>> for Pin<Box<T, A>> { fn from(boxed: Box<T, A>) -> Self { Box::into_pin(boxed) } }
-    impl<T: Clone> From<&[T]> for Box<[T]> { fn from(s: &[T]) -> Self { copy_in(s, Global) } }
-    impl<T: Clone> From<&mut [T]> for Box<[T]> { fn from(s: &mut [T]) -> Self { copy_in(s, Global) } }
-    impl From<&str> for Box<str> { fn from(s: &str) -> Self { let b: Box<[u8]> = Box::from(s.as_bytes()); unsafe { from_boxed_utf8_unchecked(b) } } }
-    impl From<&mut str> for Box<str> { fn from(s: &mut str) -> Self { Self::from(&*s) } }
-    impl<A: Allocator> From<Box<str, A>> for Box<[u8], A> { fn from(s: Box<str, A>) -> Self { let (p, a) = Box::into_raw_with_allocator(s); unsafe { Box::from_raw_in(p as *mut [u8], a) } } }
-    impl<T, const N: usize> From<[T; N]> for Box<[T]> { fn from(a: [T; N]) -> Self { Box::new(a) } }
-    impl<T, const N: usize> TryFrom<Box<[T]>> for Box<[T; N]> { type Error = Box<[T]>; fn try_from(b: Box<[T]>) -> Result<Self, Box<[T]>> { if b.len() == N { unsafe { Ok(Box::from_raw(Box::into_raw(b) as *mut [T; N])) } } else { Err(b) } } }
-    impl<I: Iterator + ?Sized, A: Allocator> Iterator for Box<I, A> { type Item = I::Item; fn next(&mut self) -> Option<I::Item> { (**self).next() } fn size_hint(&self) -> (usize, Option<usize>) { (**self).size_hint() } fn nth(&mut self, n: usize) -> Option<I::Item> { (**self).nth(n) } }
-    impl<I: DoubleEndedIterator + ?Sized, A: Allocator> DoubleEndedIterator for Box<I, A> { fn next_back(&mut self) -> Option<I::Item> { (**self).next_back() } }
-    impl<I: ExactSizeIterator + ?Sized, A: Allocator> ExactSizeIterator for Box<I, A> { fn len(&self) -> usize { (**self).len() } }
     use crate::fmt;
     impl<T: fmt::Debug + ?Sized, A: Allocator> fmt::Debug for Box<T, A> { fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { fmt::Debug::fmt(&**self, f) } }
     impl<T: fmt::Display + ?Sized, A: Allocator> fmt::Display for Box<T, A> { fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { fmt::Display::fmt(&**self, f) } }
     impl<T: ?Sized, A: Allocator> fmt::Pointer for Box<T, A> { fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { let ptr: *const T = &**self; fmt::Pointer::fmt(&ptr, f) } }
     /// Of `str`.
     pub unsafe fn from_boxed_utf8_unchecked(v: Box<[u8]>) -> Box<str> { Box::from_raw(Box::into_raw(v) as *mut str) }
+    impl<T: ?Sized, A: Allocator> crate::borrow::Borrow<T> for Box<T, A> { fn borrow(&self) -> &T { &**self } }
+    impl<T: ?Sized, A: Allocator> crate::borrow::BorrowMut<T> for Box<T, A> { fn borrow_mut(&mut self) -> &mut T { &mut **self } }
+    impl<T: ?Sized> Default for crate::pin::Pin<Box<T>> where Box<T>: Default { fn default() -> Self { Box::into_pin(Box::<T>::default()) } }
     impl<T: ?Sized, A: Allocator> AsRef<T> for Box<T, A> { fn as_ref(&self) -> &T { &**self } }
     impl<T: ?Sized, A: Allocator> AsMut<T> for Box<T, A> { fn as_mut(&mut self) -> &mut T { &mut **self } }
 }
