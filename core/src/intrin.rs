@@ -304,7 +304,7 @@ impl Fx<'_> {
         Some(E::new(ty, S(v)))
     }
     /// The same bits as a value of another type.
-    fn retype(&mut self, a: Ref, from: Ty, to: Ty) -> Ref {
+    pub(super) fn retype(&mut self, a: Ref, from: Ty, to: Ty) -> Ref {
         let (f, t) = (self.kind(from), self.kind(to));
         if (f ^ t) & FL != 0 { return match self.b.cval(a) { Some(v) => self.imm(if t == KF32 { v as u32 as i64 } else { wrap(v, t) }), _ => self.e1(op::BITS, to, a, 0) }; }
         if f == t { return a; }
@@ -363,7 +363,7 @@ impl Fx<'_> {
         let b = self.k1(op::SHR, u, a, 4); let a = self.bin(op::WADD, u, a, b); let a = self.k1(op::AND, u, a, m(0x0f0f_0f0f_0f0f_0f0f));
         let a = self.k1(op::WMUL, u, a, m(0x0101_0101_0101_0101)); self.k1(op::SHR, u, a, if u == t::U64 { 56 } else { 24 })
     }
-    fn ror(&mut self, u: Ty, a: Ref, n: Ref) -> Ref {
+    pub(super) fn ror(&mut self, u: Ty, a: Ref, n: Ref) -> Ref {
         if let Some(c) = self.b.cval(n) { let k = self.kind(u); if let Some(v) = self.b.cval(a) { return self.imm(fold_ror(v, c, k)); } let c = c & if k & 3 == 3 { 63 } else { 31 }; if c == 0 { return a; } let n = self.imm(c); return self.e2(op::ROR, u, a, n); }
         self.e2(op::ROR, u, a, n)
     }
@@ -380,8 +380,9 @@ impl Fx<'_> {
         let r = self.ror(u, a, n);
         let r = self.recast(r, u, own); self.recast(r, own, ty)
     }
-    fn funary(&mut self, w: u8, ty: Ty, a: Ref) -> Ref {
+    pub(super) fn funary(&mut self, w: u8, ty: Ty, a: Ref) -> Ref {
         let w = w as u32;
+        if ty == t::F16 { return self.half_un(w, a); }
         // `sqrt` and `abs` everywhere; SSE2 does not round, wasm not away from zero.
         let rt = match (self.g.target.arch, w) { (_, un::SQRT | un::ABS) | (Arch::Arm64, _) => NONE, (Arch::Wasm32, w) if w != un::ROUND => NONE, (_, un::FLOOR) => crate::routines::FLOOR, (_, un::CEIL) => crate::routines::CEIL, (_, un::TRUNC) => crate::routines::TRUNC, (_, un::RINT) => crate::routines::RINT, _ => crate::routines::ROUND };
         if rt == NONE { return self.un(w, ty, a); }

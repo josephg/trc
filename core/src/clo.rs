@@ -401,7 +401,7 @@ impl Fx<'_> {
         if self.kctx && !self.past() && !self.g.in_core(self.module) && !matches!(self.lk_any(ty), Lt::FnDef(..)) && !(self.is_param(ty) && self.ctraits() && self.marked_const(ty)) { fail(tk, "cannot call closures and fn pointers in constants and `const fn`s"); }
         let base = self.args.len();
         let mut vari = false;
-        if let Lt::FnPtr(l) = self.lk_any(ty) { let m = marks(&self.elems(l)).1; vari = m & 4 != 0; if m & 2 != 0 { self.risky("call to unsafe function", tk); } }
+        if let Lt::FnPtr(l) = self.lk_any(ty) { let m = marks(&self.elems(l)).1; vari = m & 4 != 0; if m > 7 && self.g.win_abi(m as usize) { fail(tk, format!("unsupported: a call of an {}fn", abi_text(m))); } if m & 2 != 0 { self.risky("call to unsafe function", tk); } }
         if let Lt::FnDef(f, a) = self.lk_any(ty) { let gv = self.ltl.len() as u32; let l = self.elems(a); self.ltl.extend(l); return self.call(f as usize, base, 0, ND, gv, NONE); }
         let Some((kind, ps, ret)) = self.callable(ty) else { fail(tk, format!("expected function, found `{}`", self.tn(ty))) };
         if over && kind == 2 { e = self.own(e); }
@@ -825,9 +825,12 @@ impl Fx<'_> {
     #[inline(never)]
     pub(super) fn raw_value(&mut self, e: E) -> E {
         let S(p) = e.v() else { return e };
-        if rk(p) != TMP { return e; }
-        let i = &self.b.insts[ri(p)];
-        if matches!(i.op, op::CALL | op::CALLG) || i.op == op::LOAD && self.is_raw(i.ty) { return e; }
+        let own = match rk(p) {
+            TMP => { let i = &self.b.insts[ri(p)]; matches!(i.op, op::CALL | op::CALLG) || i.op == op::LOAD && self.is_raw(i.ty) }
+            LOC => self.is_raw(self.b.locals[ri(p)].ty),
+            _ => true,
+        };
+        if own { return e; }
         let z = self.imm(0);
         E::new(e.ty(), S(self.e2(op::OR, t::USIZE, p, z)))
     }
@@ -1268,8 +1271,9 @@ impl Fx<'_> {
         let known = |s: &Self, t: Ty, tk: u32| { let t = s.norm(t, true); if t & LOCAL != 0 { fail(tk, "type annotations needed"); } t };
         for (n, c) in l.iter().enumerate() {
             // One of an image is as it was: others may be looking at it.
-            if c.id < g.base.clos { if self.wide { g.wclos.lock().unwrap().insert((self.cur, n as u32), c.id); } continue; }
-            if self.wide { g.wclos.lock().unwrap().insert((self.cur, n as u32), c.id); } else { let x = g.clos.at(c.id as usize); (x.own, x.nth) = (self.cur, if self.cur == NOWN { crate::pre::Reading::of() } else { n as u32 }); }
+            if self.wide { g.wclos.lock().unwrap().insert((self.cur, n as u32), c.id); if !self.thunk { g.note_wide(self.cur, n as u32, c.id); } }
+            if c.id < g.base.clos { continue; }
+            if !self.wide { let x = g.clos.at(c.id as usize); (x.own, x.nth) = (self.cur, if self.cur == NOWN { crate::pre::Reading::of() } else { n as u32 }); }
             let (params, ret) = (known(self, c.params, c.tok), known(self, c.ret, c.tok));
             let caps: Vec<Ty> = c.caps.iter().map(|t| known(self, *t, c.tok)).collect();
             let caps0 = g.tylist.extend(&caps);

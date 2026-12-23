@@ -208,6 +208,23 @@ pub fn one(n: &str, l: &[String], short: bool, to: &dyn Fn(&str) -> Result<i64, 
             return vexed(pre, op, false, r, s, m, y, 0, to);
         }
     }
+    // `vfmadd213sd` and the like.
+    if let Some((k, x, t)) = ["vfmadd", "vfmsub", "vfnmadd", "vfnmsub"].iter().zip(0..).find_map(|(p, k)| { let r = n.strip_prefix(p)?; let (x, t) = r.split_at_checked(r.len().checked_sub(2)?)?; Some((k, x, t)) }) {
+        // AMD's with a register of its own for the result.
+        if let ([X(r, y), X(v, z), a, b], "", Some(t)) = (&o[..], x, ["ps", "pd", "ss", "sd"].iter().position(|y| *y == t)) {
+            let op = 0x3a68 + [0, 4, 16, 20][k as usize] + t as u32;
+            let fits = |m: &O| matches!(m, X(_, w) if w == y) || matches!(m, A(m) if m.z.is_none_or(|k| k == if t > 1 { t as u32 } else { *y }));
+            let (w, m, i) = match (a, b) { (X(i, _), m) => (true, m, i), (m, X(i, _)) => (false, m, i), _ => return Err(bad()) };
+            if y != z || t > 1 && *y != 4 || !fits(a) || !fits(b) { return Err(bad()); }
+            return vexed(0x66, op, w, *r, *v, m, *y, 1, to).map(|mut l| { l.push((i << 4) as u8); l });
+        }
+        let (Some(x), Some(t)) = (["132", "213", "231"].iter().position(|y| *y == x), ["ps", "ss", "pd", "sd"].iter().position(|y| *y == t)) else { return Err(bad()) };
+        let one = t & 1 != 0;
+        return match &o[..] {
+            [X(r, y), X(v, z), m] if y == z && (!one || *y == 4) && (matches!(m, X(_, w) if w == y) || matches!(m, A(m) if m.z.is_none_or(|k| k == if one { 2 + t as u32 / 2 } else { *y }))) => vexed(0x66, 0x3898 + 16 * x as u32 + 2 * k + one as u32, t > 1, *r, *v, m, *y, 0, to),
+            _ => Err(bad()),
+        };
+    }
     let vec = |pre: u32, w: bool, op: u32, r: u32, m: &O, tail: u32| put(E { pre, w, op }, r, m, false, tail, to);
     if let [A(a), b] | [b, A(a)] = &o[..] { if matches!(b, X(..)) && a.z.is_some_and(|z| z != match n { "movd" | "movss" => 2, "movq" | "movsd" => 3, _ => z }) { return Err(bad()); } }
     match (n, &o[..]) {

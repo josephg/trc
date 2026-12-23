@@ -384,6 +384,7 @@ impl Emit for Cg<X64> {
             if t == RCX { self.pop(t); }
         }
     }
+    fn copy16(&mut self, d: u32, doff: i32, s: u32, soff: i32) { self.rm(0, MOVUPS, 0, s, soff); self.rm(0, MOVUPS + 0x100, 0, d, doff); }
     fn objaddr(&mut self, r: u32, o: u32) { self.codeaddr(r, ROBJ | o); }
     fn codeaddr(&mut self, r: u32, target: u32) { self.head(W, LEA, 5, r, 0, 0); self.relocs.push(Reloc { at: self.code.n as u32, target }); self.e(0, 4); }
     fn jump(&mut self, b: &Ir, l: u32) { self.to_label(b, l, 16); }
@@ -466,7 +467,7 @@ impl Emit for Cg<X64> {
         }
         let small = k & 3 < 2;
         let sg = k & 4 != 0;
-        let nochk = b.lib & crate::pre::NOCHK != 0 || g.opt.has(crate::opt::WRAP);
+        let nochk = b.nochk(g);
         if nochk { ins.op = wraps(ins.op); }
         match ins.op {
             op::LOAD => { let ix = self.ix.take(); let (n, off) = self.base(b, x, A); let d = self.dst(b, i); self.memx(false, k, d, n, ix, off + y as i32); self.fin(b, i, d); }
@@ -652,6 +653,8 @@ impl Emit for Cg<X64> {
     fn blob(&mut self, g: &G, b: &Ir, x: usize) { self.blob1(g, b, x) }
     fn call_to(&mut self, g: &G, target: u32) {
         let f = if target & (3 << 30 | RINST) == 0 { Some(&g.fns[target as usize]).filter(|f| f.body == 0) } else { None };
+        // The routines for `f16` and `f128`: core only declares them, but every program gets those of compiler_builtins, and calls them as fns of its own.
+        let f = f.filter(|f| !(f.cabi && crate::inside() && g.in_core(f.module) && matches!(g.name(g.modules[f.module as usize].name), "soft_" | "cmp_")));
         if f.is_some_and(|f| f.import & crate::attr::OWN == 0 && (f.cabi || !crate::inside())) { self.e(0x15ff, 2); } else { self.e(0xe8, 1); } // an imported fn: through its slot; what the crates of the library declare for each other is none
         self.relocs.push(Reloc { at: self.code.n as u32, target }); self.e(0, 4);
         // C leaves the upper bits of small results open.

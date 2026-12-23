@@ -30,7 +30,7 @@ syms! { NPRE:
   // What items begin with; see `itemlike`. The last one is no keyword.
   CONST "const" ENUM "enum" EXTERN "extern" FN "fn" IMPL "impl" MOD "mod" STATIC "static" STRUCT "struct" TRAIT "trait" TYPE "type" USE "use" MACRO "macro"
   UNION "union"
-  BOOL "bool" TCHAR "char" I128 "i128" I8 "i8" I16 "i16" I32 "i32" I64 "i64" ISIZE "isize" U8 "u8" U16 "u16" U32 "u32" U64 "u64" USIZE "usize" U128 "u128" TSTR "str" F32 "f32" F64 "f64"
+  BOOL "bool" TCHAR "char" I128 "i128" I8 "i8" I16 "i16" I32 "i32" I64 "i64" ISIZE "isize" U8 "u8" U16 "u16" U32 "u32" U64 "u64" USIZE "usize" U128 "u128" TSTR "str" F32 "f32" F64 "f64" F16 "f16" F128 "f128"
   MAIN "main" LEN "len" AS_BYTES "as_bytes" WADD "wrapping_add" WSUB "wrapping_sub" WMUL "wrapping_mul" WNEG "wrapping_neg"
   IS_NULL "is_null" PADD "add" CORE "core" MEM "mem" SIZE_OF "size_of" MIN "MIN" MAX "MAX"
   SIZED "Sized" FCLONE "clone" DERIVE "derive" DERIVE_CONST "derive_const" CLONE "Clone" COPY "Copy" ALLOW "allow" WARN "warn" DENY "deny" EXPECT "expect" INLINE "inline"
@@ -489,10 +489,11 @@ fn lex1<const POS: bool>(src: &[u8], begin: usize, end: usize, out: *mut u32, sy
                 let id = syms.intern(key, st as u32);
                 push!(id << 6 | (k::IDENT + (id < NKW) as u32), st);
             } else {
+                // In a macro, `$x.0.$f()` is of the fields `0` and `$f`: the `0.` is no number.
                 let mut v = 0u64;
                 let mut p = st;
                 while at!(p).is_ascii_digit() { v = v.wrapping_mul(10).wrapping_add((at!(p) - b'0') as u64); p += 1; }
-                if p == e && len < 8 && (c != b'0' || len == 1) && !(at!(e) == b'.' && fraction(at!(e + 1))) { push!(tok(k::INT, v as u32), st); continue; }
+                if p == e && len < 8 && (c != b'0' || len == 1) && !(at!(e) == b'.' && fraction(at!(e + 1)) && !(at!(e + 1) == b'$' && st > 1 && at!(st - 1) == b'.' && at!(st - 2) != b'.')) { push!(tok(k::INT, v as u32), st); continue; }
                 let (f, kind) = number(src, st)?;
                 push!(tok(kind, syms.intern(key_of(src, st, f - st), st as u32)), st);
                 // `e` can be within the number.
@@ -924,7 +925,7 @@ pub fn float_lit(src: &[u8], off: usize) -> Option<(String, u32)> {
     let e = number(src, off).ok()?.0;
     let t: String = src[off..e].iter().filter(|c| **c != b'_').map(|c| *c as char).collect();
     let n = t.bytes().position(|c| !(c.is_ascii_digit() || matches!(c, b'.' | b'e' | b'E' | b'+' | b'-'))).unwrap_or(t.len());
-    let suf = match &t[n..] { "" => 0, "f32" => s::F32, "f64" => s::F64, _ => return None };
+    let suf = match &t[n..] { "" => 0, "f32" => s::F32, "f64" => s::F64, "f16" => s::F16, "f128" => s::F128, _ => return None };
     Some((t[..n].into(), suf))
 }
 /// Value and suffix symbol of an INTBIG literal at `off`.

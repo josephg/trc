@@ -101,13 +101,20 @@ pub fn sig_of(g: &G, f: u32, args: &[Ty]) -> (Vec<Ty>, Ty) { let f = &g.fns[f as
 /// The same for the fn `c` of a call in `b`.
 #[inline(never)]
 pub fn callee(g: &G, b: &Ir, c: u32) -> CFn {
-    if c & GENF == 0 { let (p, r) = sig_of(g, c, &[]); return (p, r, NONE); }
+    if c & GENF == 0 { let (p, r) = sig_of(g, c, &[]); let x = &g.fns[c as usize]; if x.body == 0 && (!g.in_core(x.module) || g.name(g.modules[x.module as usize].name) == "libm_") { no_soft(g, 0, &p, r); } return (p, r, NONE); }
     let (f, s, n) = b.gcalls[(c & !GENF) as usize];
     let l = if n == TUPLE { g.tuple_of(res(g, b.ltres, s)) } else { &b.gargs[s as usize..(s + n) as usize] };
     // For a variadic fn they are the types of what is behind its parameters.
     if g.fns[f as usize].vari { let (mut p, r) = sig_of(g, f, &[]); let n = p.len() as u32; p.extend(l); return (p, r, n); }
     let (p, r) = sig_of(g, f, l);
     (p, r, NONE)
+}
+/// `f16` and `f128` travel as an integer and in memory, which is not what C does. Between the library's own declarations and compiler_builtins it does not matter.
+fn no_soft(g: &G, at: u32, l: &[Ty], ret: Ty) {
+    fn soft(g: &G, t: Ty, n: u32) -> bool {
+        crate::fx::soft::is_soft(t) || mods(t) == 0 && t >= t::NPRIM && n < 60 && !g.hasp(t) && match g.tys[t as usize] { Tk::Array(e, _) => soft(g, e, n + 1), Tk::Struct(_) | Tk::App(..) => g.all_fields(t).iter().any(|x| soft(g, x.2, n + 1)), _ => false }
+    }
+    if let Some(t) = l.iter().chain([&ret]).find(|t| **t != NONE && soft(g, **t, 0)) { fail(at, format!("unsupported: `{}` in the signature of an extern fn", g.tyname(*t))); }
 }
 /// Rejects C fns with parameters that C does not have.
 pub fn check(g: &G) {
@@ -120,6 +127,7 @@ pub fn check(g: &G) {
             if l.iter().chain([&f.ret]).any(|t| g.vector(*t).is_some()) && g.syms.find("simd_ffi").is_none() { fail(f.sig, "use of a SIMD type in FFI is highly experimental and may result in invalid code"); }
             continue;
         }
+        if !crate::inside() { no_soft(g, f.sig, l, f.ret); }
         for t in l.iter().chain([&f.ret]) { if !g.hasp(*t) && g.is_fat(g.c_inner(*t)) { fail(f.sig, format!("unsupported: `{}` in the signature of an extern fn", g.tyname(*t))); } }
     }
 }

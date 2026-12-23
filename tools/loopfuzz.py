@@ -5,7 +5,7 @@ Random loops in which checks fail: what an optimiser moves out of a loop, or pas
 output between, so that the order counts. Half of the programs also get `&T` of random types, with and without a cell somewhere in them (in arrays, enums, unions, closures, ..), that are written in
 the loop through another reference, a raw pointer out of the cell or a call, and read next to their parts that never change. What is expected is what rustc's program prints, with and without optimisations, and if it panics.
 20 programs go into one file, with 8 sets of arguments each; which one is run comes through stdin, as a panic ends the process. (`regfuzz.py` has all in one process, so nothing panics there.)"""
-import argparse, os, random, shutil, subprocess, sys, tempfile
+import argparse, os, random, re, shutil, subprocess, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor
 PER = 20; SETS = 8
 class Gen:
@@ -109,7 +109,14 @@ fn run(f: F, k: i32) {
     let r = f(n, m, i, j, a, b, c, d, e, o, &g[..len], &g[5], &cell, w, w, &p); put(r); put(r / 676); put(unsafe { *w }); put(cell.get());
 }
 '''
-def text(seeds): return PRE + ''.join(f'mod p{k} {{ use super::*;\npub {Gen(x).text().replace("#[inline(never)] ", "", 1)}}}\n' for k, x in enumerate(seeds)) + \
+PLAIN = []
+# `-O` alone has no checks, and then rustc must not have them either.
+def plain(f): return ['-C', 'overflow-checks=off', '-C', 'debug-assertions=off'] if '-O' in f.split() and not re.search(r'(debug-assertions|overflow-checks)=(on|yes|y)', f) else []
+# Without checks for overflow nothing keeps the program from reading what is there only if nothing overflows: then it is always there.
+OVER = ('z(a >= b, 3)', 'z(a.checked_mul(c).is_some(), 4)', 'z(b.checked_add(d).is_some(), 5)')
+assert all(PRE.count(x) == 1 for x in OVER)
+def pre(): r = PRE; return [r := r.replace(x, f'z(true, {x[-2]})') for x in OVER][-1] if PLAIN else r
+def text(seeds): return pre() + ''.join(f'mod p{k} {{ use super::*;\npub {Gen(x).text().replace("#[inline(never)] ", "", 1)}}}\n' for k, x in enumerate(seeds)) + \
     'fn main() { let (k, i) = unsafe { (getchar() - 65, getchar() - 48) }; let l: [F; %d] = [%s]; run(l[k as usize], i); }\n' % (len(seeds), ', '.join(f'p{k}::f' for k in range(len(seeds))))
 def go(cmd, inp):
     try: p = subprocess.run(['bash', '-c', 'ulimit -t 5 -c 0; exec "$@"', 'sh', *cmd], input=inp, capture_output=True, timeout=60)
@@ -119,7 +126,7 @@ def go(cmd, inp):
 def one(first):
     seeds = list(range(first, min(first + PER, a.s + a.n))); d = tempfile.mkdtemp(prefix='lf'); f = f'{d}/x.rs'; open(f, 'w').write(text(seeds)); bad = []
     try:
-        for m, o in (('debug', []), ('release', ['-O', '-C', 'overflow-checks=on'])):
+        for m, o in (('debug', PLAIN), ('release', ['-O', *(PLAIN or ['-C', 'overflow-checks=on'])])):
             p = subprocess.run(['rustc', '--edition', '2021', *o, f, '-o', f'{d}/{m}'], capture_output=True, text=True)
             if p.returncode: return [f'{first}: rustc: ' + p.stderr[:600]], 0, 0
         ours = []
@@ -141,7 +148,7 @@ def one(first):
 if __name__ == '__main__':
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('--cc'); p.add_argument('--flags', default=''); p.add_argument('-n', type=int, default=200); p.add_argument('-s', type=int, default=0); p.add_argument('-j', type=int, default=4); p.add_argument('-t', default=''); p.add_argument('--show', type=int)
-    a = p.parse_args()
+    a = p.parse_args(); PLAIN = plain(a.flags)
     if a.show is not None: print(text([a.show])); sys.exit()
     with ThreadPoolExecutor(a.j) as ex: L = list(ex.map(one, range(a.s, a.s + a.n, PER)))
     bad = [x for l in L for x in l[0]]
