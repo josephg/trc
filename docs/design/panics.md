@@ -51,4 +51,4 @@ The runtime of a wasm program is always all there, so an empty program is larger
 
 - Panics inside of core that are not `track_caller` name `<core>:LINE:COL`; rustc names a file of its library. `i32::pow` says "attempt to multiply with overflow" there, rustc "exponentiate".
 - `RUST_BACKTRACE` has no effect.
-- Panic hooks and `PanicHookInfo` exist only on arm64 macOS so far (unwind.md); `#[panic_handler]` does not.
+- Panic hooks and `PanicHookInfo` exist where a panic can be caught (unwind.md), not on wasm; `#[panic_handler]` does not.

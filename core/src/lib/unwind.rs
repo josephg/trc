@@ -20,8 +20,7 @@ pub mod unwind_ {
     #[track_caller] pub fn panic_any<M: 'static + Any + Send>(msg: M) -> ! { imp::any(msg, Location::caller()) }
     pub fn panicking() -> bool { imp::panicking() }
     #[cfg(panic = "unwind")] pub use imp::{set_hook, take_hook, PanicHookInfo};
-    // Elsewhere `_Unwind_*` are not in libc: they will come by `dlopen`.
-    #[cfg(target_os = "macos")] pub(crate) mod imp {
+    #[cfg(panic = "unwind")] pub(crate) mod imp {
         use super::*;
         use crate::{fmt, mem, process, ptr, slice, str, stdio::_eprint, vec::Vec};
         /// Will what `raise` sends be caught by anything, at least by the start of the program? Made by the linker. A program that asks has all that is here.
@@ -106,11 +105,43 @@ pub mod unwind_ {
         #[repr(C, align(16))] pub struct Exception { class: u64, cleanup: Option<unsafe extern "C" fn(i32, *mut Exception)>, private: [u64; 2], own: *const u8, payload: Box<dyn Any + Send> }
         const CLASS: u64 = u64::from_ne_bytes(*b"MOZ\0RUST");
         static OWN: u8 = 0;
-        unsafe extern "C" {
+        #[cfg(not(target_os = "macos"))] use loaded::*;
+        #[cfg(target_os = "macos")] unsafe extern "C" {
             fn _Unwind_RaiseException(e: *mut Exception) -> i32; fn _Unwind_DeleteException(e: *mut Exception);
             fn _Unwind_GetLanguageSpecificData(c: *mut u8) -> *const u8; fn _Unwind_GetRegionStart(c: *mut u8) -> usize;
             fn _Unwind_GetIP(c: *mut u8) -> usize; fn _Unwind_GetCFA(c: *mut u8) -> usize; fn _Unwind_GetGR(c: *mut u8, r: i32) -> usize;
             fn _Unwind_SetGR(c: *mut u8, r: i32, v: usize); fn _Unwind_SetIP(c: *mut u8, v: usize);
+        }
+        /// Elsewhere these are not in libc: the first panic opens the library that has them, so that no other program needs it.
+        #[cfg(not(target_os = "macos"))] mod loaded {
+            use super::{fatal, mem, Exception};
+            const NAMES: [&str; 9] = ["_Unwind_RaiseException\0", "_Unwind_DeleteException\0", "_Unwind_GetLanguageSpecificData\0", "_Unwind_GetRegionStart\0", "_Unwind_GetIP\0", "_Unwind_GetCFA\0", "_Unwind_GetGR\0", "_Unwind_SetGR\0", "_Unwind_SetIP\0"];
+            static mut AT: [usize; 9] = [0; 9];
+            // In glibc since 2.34, before that in libdl, where a panic would need one more library; until then there were the others. What is missing is 0: that is what `@` says.
+            #[cfg(target_os = "linux")] unsafe extern "C" { #[link_name = "dlopen@"] static OPEN: u8; #[link_name = "dlsym@"] static SYM: u8; #[link_name = "__libc_dlopen_mode@"] static OPEN1: u8; #[link_name = "__libc_dlsym@"] static SYM1: u8; }
+            #[cfg(not(target_os = "linux"))] unsafe extern "C" { #[link_name = "dlopen"] static OPEN: u8; #[link_name = "dlsym"] static SYM: u8; }
+            fn load() {
+                unsafe {
+                    #[cfg(target_os = "linux")] let (open, sym, mode) = if &raw const OPEN as usize != 0 { (&raw const OPEN as usize, &raw const SYM as usize, 2) } else { (&raw const OPEN1 as usize, &raw const SYM1 as usize, 2 | i32::MIN) };
+                    #[cfg(not(target_os = "linux"))] let (open, sym, mode) = (&raw const OPEN as usize, &raw const SYM as usize, 2);
+                    if open == 0 { fatal("no `dlopen` to unwind with"); }
+                    let l = mem::transmute::<usize, unsafe extern "C" fn(*const u8, i32) -> *mut u8>(open)("libgcc_s.so.1\0".as_ptr(), mode);
+                    if l.is_null() { fatal("cannot open libgcc_s.so.1 to unwind"); }
+                    for i in 0..9 { AT[i] = mem::transmute::<usize, unsafe extern "C" fn(*mut u8, *const u8) -> usize>(sym)(l, NAMES[i].as_ptr()); if AT[i] == 0 { fatal("libgcc_s.so.1 lacks something to unwind with"); } }
+                }
+            }
+            fn at(i: usize) -> usize { unsafe { if AT[8] == 0 { load(); } AT[i] } }
+            pub unsafe fn _Unwind_RaiseException(e: *mut Exception) -> i32 { unsafe { mem::transmute::<usize, unsafe extern "C-unwind" fn(*mut Exception) -> i32>(at(0))(e) } }
+            pub unsafe fn _Unwind_DeleteException(e: *mut Exception) { unsafe { mem::transmute::<usize, unsafe extern "C" fn(*mut Exception)>(at(1))(e) } }
+            pub unsafe fn _Unwind_GetLanguageSpecificData(c: *mut u8) -> *const u8 { unsafe { mem::transmute::<usize, unsafe extern "C" fn(*mut u8) -> *const u8>(at(2))(c) } }
+            unsafe fn get(i: usize, c: *mut u8) -> usize { unsafe { mem::transmute::<usize, unsafe extern "C" fn(*mut u8) -> usize>(at(i))(c) } }
+            pub unsafe fn _Unwind_GetRegionStart(c: *mut u8) -> usize { unsafe { get(3, c) } }
+            pub unsafe fn _Unwind_GetIP(c: *mut u8) -> usize { unsafe { get(4, c) } }
+            pub unsafe fn _Unwind_GetCFA(c: *mut u8) -> usize { unsafe { get(5, c) } }
+            /// The tables number rbp 6; in the instructions, and in our rows, it is 5.
+            pub unsafe fn _Unwind_GetGR(c: *mut u8, r: i32) -> usize { unsafe { mem::transmute::<usize, unsafe extern "C" fn(*mut u8, i32) -> usize>(at(6))(c, if r == 5 { 6 } else { r }) } }
+            pub unsafe fn _Unwind_SetGR(c: *mut u8, r: i32, v: usize) { unsafe { mem::transmute::<usize, unsafe extern "C" fn(*mut u8, i32, usize)>(at(7))(c, r, v) } }
+            pub unsafe fn _Unwind_SetIP(c: *mut u8, v: usize) { unsafe { mem::transmute::<usize, unsafe extern "C" fn(*mut u8, usize)>(at(8))(c, v) } }
         }
         pub(crate) fn fatal(m: &str) -> ! { crate::stdio::_eprint(format_args!("fatal runtime error: {m}, aborting\n")); crate::process::abort() }
         fn raise(payload: Box<dyn Any + Send>) -> ! {
@@ -216,7 +247,7 @@ pub mod unwind_ {
             }
         }
     }
-    #[cfg(not(target_os = "macos"))] mod imp {
+    #[cfg(not(panic = "unwind"))] mod imp {
         use super::*;
         pub fn resume(_: Box<dyn Any + Send>) -> ! { panic!() }
         #[track_caller] pub fn any<M: Any + Send>(m: M, _: &'static Location<'static>) -> ! { panic!("{}", as_str(&m).unwrap_or("Box<dyn Any>")) }
