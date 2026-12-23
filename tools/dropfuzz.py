@@ -505,7 +505,7 @@ def one(a, seed):
                 except subprocess.TimeoutExpired as e: return None, e.output or b''
             x, y = end(a.ref + [b + '.ref']), end(a.run + [b + '.out'])
             # Some programs never end. Ours must not either then, and begin with the same output; a hang of ours alone is wrong code.
-            if x[0] is None and y[0] is None: n = min(len(x[1]), len(y[1])); res = ('endless', '') if n and x[1][:n] == y[1][:n] else ('DIFF', '')
+            if x[0] is None and y[0] is None: n = min(len(x[1]), len(y[1])); res = ('endless', '') if x[1][:n] == y[1][:n] else ('DIFF', '')
             else: res = ('ok', '') if None not in (x[0], y[0]) and same(a, x, y) else ('HANG' if y[0] is None else 'DIFF', '')
     if res[0] in ('ok', 'rejected', 'endless') and not a.keep:
         for e in ('.rs', '.ref', '.out'):

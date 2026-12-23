@@ -375,6 +375,12 @@ impl Fx<'_> {
                 self.pt = t::NEVER;
                 let adt = match dk(vd) {
                     // Those that rustc marks as `rustc_promotable`.
+                    d::FN if u & 63 == k::LP && g.tok(q + 1) != k::RP && g.in_core(g.fns[di(vd)].module) => {
+                        self.targs.clear(); self.tq.clear();
+                        let f = &g.fns[di(vd)];
+                        if g.name(f.name) != "new" || !matches!(self.adt_of(f.ret), Some(a) if matches!(g.name(g.adts[a as usize].name), "RawWakerVTable" | "RangeInclusive")) { return None; }
+                        return self.prom_list(q + 1, q + (u >> 6), &mut vec![]);
+                    }
                     d::FN if u & 63 == k::LP && g.tok(q + 1) == k::RP && g.in_core(g.fns[di(vd)].module) => {
                         self.targs.clear(); self.tq.clear();
                         self.pt = match g.name(g.fns[di(vd)].name) { "size_of" | "align_of" => t::USIZE, "min_value" | "max_value" => g.fns[di(vd)].ret, "null" | "null_mut" => t::NEVER, _ => return None };
