@@ -48,10 +48,15 @@ pub mod ops {
         u128 [i8 i16 i32 i64 i128 isize u8 u16 u32 u64 usize]
         usize [i8 i16 i32 i64 i128 isize u8 u16 u32 u64 u128]
     }
-    // Their methods are not there yet: calls are made by the compiler.
-    #[lang = "fn_once"] pub const trait FnOnce<Args> { type Output; }
-    #[lang = "fn_mut"] pub const trait FnMut<Args>: FnOnce<Args> {}
-    #[lang = "fn"] pub const trait Fn<Args>: FnMut<Args> {}
+    // Of closures and the like the compiler knows how to call them, as of references to them. The impls below are for what a program implements them for.
+    #[lang = "fn_once"] pub const trait FnOnce<Args> { type Output; extern "rust-call" fn call_once(self, args: Args) -> Self::Output; }
+    #[lang = "fn_mut"] pub const trait FnMut<Args>: FnOnce<Args> { extern "rust-call" fn call_mut(&mut self, args: Args) -> Self::Output; }
+    #[lang = "fn"] pub const trait Fn<Args>: FnMut<Args> { extern "rust-call" fn call(&self, args: Args) -> Self::Output; }
+    impl<A, F: ?Sized + Fn<A>> Fn<A> for &F { extern "rust-call" fn call(&self, args: A) -> F::Output { (**self).call(args) } }
+    impl<A, F: ?Sized + Fn<A>> FnMut<A> for &F { extern "rust-call" fn call_mut(&mut self, args: A) -> F::Output { (**self).call(args) } }
+    impl<A, F: ?Sized + Fn<A>> FnOnce<A> for &F { type Output = F::Output; extern "rust-call" fn call_once(self, args: A) -> F::Output { (*self).call(args) } }
+    impl<A, F: ?Sized + FnMut<A>> FnMut<A> for &mut F { extern "rust-call" fn call_mut(&mut self, args: A) -> F::Output { (*self).call_mut(args) } }
+    impl<A, F: ?Sized + FnMut<A>> FnOnce<A> for &mut F { type Output = F::Output; extern "rust-call" fn call_once(self, args: A) -> F::Output { (*self).call_mut(args) } }
     #[lang = "fn_ptr_trait"] pub trait FnPtr: Copy { fn addr(self) -> usize; }
     #[lang = "drop"] pub const trait Drop { fn drop(&mut self); }
     #[lang = "neg"] pub const trait Neg { type Output; fn neg(self) -> Self::Output; }
@@ -78,6 +83,7 @@ pub mod ops {
     impl<T: ?Sized> Deref for &T { type Target = T; #[inline] fn deref(&self) -> &T { *self } }
     impl<T: ?Sized> Deref for &mut T { type Target = T; #[inline] fn deref(&self) -> &T { *self } }
     impl<T: ?Sized> DerefMut for &mut T { #[inline] fn deref_mut(&mut self) -> &mut T { *self } }
+
 
     #[lang = "RangeFull"] #[derive(Copy, Clone, PartialEq, Eq, Hash)] pub struct RangeFull;
     #[lang = "Range"] #[derive(Clone, PartialEq, Eq, Hash)] pub struct Range<Idx> { pub start: Idx, pub end: Idx }
@@ -211,12 +217,7 @@ pub mod convert {
     pub const trait TryInto<T>: Sized { type Error; fn try_into(self) -> Result<T, Self::Error>; }
     impl<T, U: TryFrom<T>> TryInto<U> for T { type Error = U::Error; #[inline] fn try_into(self) -> Result<U, U::Error> { U::try_from(self) } }
     impl<T, U: Into<T>> TryFrom<U> for T { type Error = Infallible; #[inline] fn try_from(value: U) -> Result<T, Infallible> { Ok(U::into(value)) } }
-    #[derive(Copy, Debug)] pub enum Infallible {}
-    impl Clone for Infallible { fn clone(&self) -> Infallible { match *self {} } }
-    impl PartialEq for Infallible { fn eq(&self, _: &Infallible) -> bool { match *self {} } } impl Eq for Infallible {}
-    impl PartialOrd for Infallible { fn partial_cmp(&self, _: &Self) -> Option<super::cmp::Ordering> { match *self {} } }
-    impl Ord for Infallible { fn cmp(&self, _: &Self) -> super::cmp::Ordering { match *self {} } }
-    impl super::hash::Hash for Infallible { fn hash<H: super::hash::Hasher>(&self, _: &mut H) { match *self {} } }
+    pub type Infallible = !;
     #[inline] pub const fn identity<T>(x: T) -> T { x }
     macro_rules! widen { ($($a:ty => $($b:ty)*;)*) => { $($( impl From<$a> for $b { #[inline] fn from(x: $a) -> $b { x as $b } } )*)* } }
     widen! { bool => u8 u16 u32 u64 u128 usize i8 i16 i32 i64 i128 isize; u8 => u16 u32 u64 u128 usize i16 i32 i64 i128 isize f32 f64; u16 => u32 u64 u128 usize i32 i64 i128 f32 f64; u32 => u64 u128 i64 i128 f64; u64 => u128 i128; i8 => i16 i32 i64 i128 isize f32 f64; i16 => i32 i64 i128 isize f32 f64; i32 => i64 i128 f64; i64 => i128; f32 => f64; }
@@ -489,10 +490,10 @@ pub mod marker {
     macro_rules! by_fields { ($($t:ty)*) => { $(impl StructuralPartialEq for $t {})* } }
     by_fields! { u8 u16 u32 u64 usize i8 i16 i32 i64 isize }
     #[lang = "sized"] pub trait Sized {}
-    /// What can be dropped, in a constant if `const`: that is not checked, so everything.
-    pub trait Destruct {} impl<T: ?Sized> Destruct for T {}
     #[lang = "copy"] pub trait Copy: Clone {}
     #[lang = "unsize"] pub trait Unsize<T: ?Sized> {}
+    #[lang = "tuple_trait"] pub trait Tuple {}
+    #[lang = "destruct"] pub const trait Destruct {}
     #[lang = "send"] pub unsafe auto trait Send {}
     impl<T: ?Sized> !Send for *const T {} impl<T: ?Sized> !Send for *mut T {}
     unsafe impl<T: Sync + ?Sized> Send for &T {}
