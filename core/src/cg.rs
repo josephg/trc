@@ -708,7 +708,7 @@ impl<I> Cg<I> where Cg<I>: Emit {
         match g.tys[t as usize] {
             Tk::FnPtr(l) => { self.csig = g.ptr_csig(l, rest); self.fl.remove(0); (NONE, (a, d + (f != FPTR) as u32), 0) }
             Tk::Dyn(..) if d == 0 => (RVIRT | g.call_slot(t), (NOREF, 0), 0),
-            Tk::Dyn(..) => (self.callee(g, FSHIM, g.intern_tuple(&[me])), (NOREF, 0), 0),
+            _ if g.is_dyn(t) || g.is_box(t) => (self.callee(g, FSHIM, g.intern_tuple(&[me])), (NOREF, 0), 0),
             Tk::Closure(c, args) if g.clos[c as usize].ncaps != 0 => {
                 if d != 0 { self.fl[0].2 = KPTR; }
                 (self.callee(g, CLOF | c, args), (NOREF, 0), if d > 1 { d - 1 } else { 0 })
@@ -746,7 +746,7 @@ impl<I> Cg<I> where Cg<I>: Emit {
     pub fn drop_value(&mut self, g: &G, b: &Ir, i: usize) {
         let ins = b.insts[i];
         let t = res(g, b.ltres, ins.ty);
-        if !g.needs_drop(t) || ins.x & DF_ONCE != 0 && matches!(g.tys[t as usize], Tk::Closure(c, _) if g.clos[c as usize].kind == 1) { return self.drop1(b, ins.a); }
+        if !g.needs_drop(t) || ins.x & DF_ONCE != 0 && g.consumed(t) { return self.drop1(b, ins.a); }
         let al = if ins.x & DF_PACK != 0 { 1 } else { u8::MAX };
         if ins.x & DF_OPEN != 0 {
             let x = ins.b as usize;
@@ -783,6 +783,23 @@ impl<I> Cg<I> where Cg<I>: Emit {
             let (target, o) = g.drop_at(t, al, self.depth + 1);
             let n = self.at(at, Self::arg(0));
             self.addi(Self::arg(0), n, at.1 as i64 + o as i64);
+            self.bl(g, target);
+            if let Some(at) = skip { let n = self.code.n as u32; self.patch(at, n); }
+            return;
+        }
+        if g.is_box(t) {
+            // What is left in it, then the memory.
+            if own == ST_DEAD { return; }
+            let n = self.at(at, Self::A);
+            self.mem(false, KPTR, Self::A, n, at.1);
+            let s = self.slot();
+            self.mem(true, KPTR, Self::A, Self::SP, s);
+            self.open(g, b, st, q + 1, g.boxed(t), (Some(s), 0), u8::MAX);
+            self.slots_free.push((s as u32 - self.spill_base) / 8);
+            let skip = if own != ST_LIVE { self.if_flag(own) } else { None };
+            let target = g.own_drop(g.adt(t).unwrap(), t, self.depth + 1);
+            let n = self.at(at, Self::arg(0));
+            self.addi(Self::arg(0), n, at.1 as i64);
             self.bl(g, target);
             if let Some(at) = skip { let n = self.code.n as u32; self.patch(at, n); }
             return;

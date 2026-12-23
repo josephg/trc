@@ -56,6 +56,8 @@ pub struct Drops {
 pub const LABT: u32 = 1 << 30;
 const LIVE_IN: u32 = 1; // `Path::fld` of a root: there from the start
 const COND: u32 = 2; // may never come to be
+/// `Path::fld` of what is in a box, whose path is the parent.
+pub const CONTENT: u32 = NONE - 1;
 
 impl Fx<'_> {
     #[inline]
@@ -63,7 +65,9 @@ impl Fx<'_> {
     #[inline(never)]
     pub(super) fn reset_drops(&mut self) { let y24 = self.dr && self.g.since2024(); let d = &mut self.d; d.y24 = y24; d.sch.clear(); d.recs.clear(); d.kids.clear(); d.at.clear(); d.pend.clear(); d.roots.clear(); d.chains.clear(); d.moves = 0; (d.ext, d.under, d.extm, d.top) = (false, false, false, false); d.tail = u32::MAX; d.test = (0, 0, 0); }
     /// May a value of this type need drop?
-    pub(super) fn nd(&self, t: Ty) -> bool {
+    #[inline]
+    pub(super) fn nd(&self, t: Ty) -> bool { mods(t) == 0 && t >= t::NPRIM && self.nd1(t) }
+    fn nd1(&self, t: Ty) -> bool {
         let t = self.sh(t);
         if mods(t) != 0 || t < t::NPRIM { return false; }
         if t & LOCAL == 0 && !self.g.hasc(t) { return match self.g.nd(t) { 0 => false, 1 => !self.is_param(t) || self.builtin(COPY, t) != 2, _ => true }; }
@@ -106,10 +110,14 @@ impl Fx<'_> {
         if off == 0 && matches!(rk(p), ADDR | LOC) { if let Some(&q) = self.b.lroot.get(ri(p)) { if q != 0 && self.same(self.b.paths[q as usize - 1].ty, ty) != 0 { return q - 1; } } }
         NONE
     }
-    pub(super) fn path_at(&self, e: E) -> u32 { match e.v() { L(p, o) => self.path_of(p, o, e.ty()), Var(l) => self.path_of(mk(ADDR, l), 0, e.ty()), _ => NONE } }
+    #[inline]
+    pub(super) fn path_at(&self, e: E) -> u32 { if self.b.paths.is_empty() { NONE } else { self.path_at1(e) } }
+    fn path_at1(&self, e: E) -> u32 { match e.v() { L(p, o) => self.path_of(p, o, e.ty()), Var(l) => self.path_of(mk(ADDR, l), 0, e.ty()), _ => NONE } }
     /// `n` is the place of field `fld`, of type `fty`, of the value of type `ty` at `o`.
+    #[inline]
+    pub(super) fn note_field(&mut self, o: (Ref, u32), ty: Ty, fld: u32, fty: Ty, n: (Ref, u32)) { if !self.b.paths.is_empty() { self.note_field1(o, ty, fld, fty, n); } }
     #[inline(never)]
-    pub(super) fn note_field(&mut self, o: (Ref, u32), ty: Ty, fld: u32, fty: Ty, n: (Ref, u32)) {
+    fn note_field1(&mut self, o: (Ref, u32), ty: Ty, fld: u32, fty: Ty, n: (Ref, u32)) {
         let q = self.path_of(o.0, o.1, ty);
         if q == NONE || !self.incl && !self.nd(fty) { return; }
         let q = self.child(q, fld, fty, n);
@@ -125,8 +133,10 @@ impl Fx<'_> {
     pub(super) fn trim_paths(&mut self, n: u32) { for a in &mut self.d.at { if rk(a.0) == TMP && ri(a.0) as u32 >= n { a.0 = NOREF; } } }
     fn ev(&mut self, o: u8, a: u32, b: u32) { if !self.dead { self.raw(o, 0, 0, a, b); if o == op::MOVEP { self.d.moves += 1; } } }
     /// The value at this place is used up by whoever reads it now.
+    #[inline]
+    pub(super) fn moved(&mut self, p: Ref, off: u32, ty: Ty) { if !self.b.paths.is_empty() { self.moved1(p, off, ty); } }
     #[inline(never)]
-    pub(super) fn moved(&mut self, p: Ref, off: u32, ty: Ty) {
+    fn moved1(&mut self, p: Ref, off: u32, ty: Ty) {
         if self.dead || !self.nd(ty) { return; }
         let q = self.path_of(p, off, ty);
         if q == NONE { return self.unowned(p, ty); }
@@ -139,13 +149,17 @@ impl Fx<'_> {
         let o = ri(p) as u32;
         if let Some(c) = (0..self.g.consts.len()).map(|i| &self.g.consts[i]).find(|c| c.kind != 0 && c.obj == o) { self.err(format!("cannot move out of static item `{}`", self.g.name(c.name))); }
     }
+    /// Has it a `drop` of its own that needs all of it? That of a box does not touch what is in it.
+    fn solid(&self, t: Ty) -> bool { self.adt_of(t).is_some_and(|d| self.g.adts[d as usize].drop != 0 && d != self.g.lang[La::BOX as usize]) }
     fn movable(&self, q: u32) {
         let mut a = self.b.paths[q as usize].par;
-        while a != NONE { let x = self.b.paths[a as usize]; if self.adt_of(self.sh(x.ty)).is_some_and(|d| self.g.adts[d as usize].drop != 0) { self.err(format!("cannot move out of type `{}`, which implements the `Drop` trait", self.tn(x.ty))); } a = x.par; }
+        while a != NONE { let x = self.b.paths[a as usize]; if self.solid(self.sh(x.ty)) { self.err(format!("cannot move out of type `{}`, which implements the `Drop` trait", self.tn(x.ty))); } a = x.par; }
     }
     /// The pattern has tested the place for a variant; label `fl` is where to go if it is another one.
+    #[inline]
+    pub(super) fn is_variant(&mut self, p: Ref, off: u32, ty: Ty, v: u32, fl: u32) { if !self.b.paths.is_empty() { self.is_variant1(p, off, ty, v, fl); } }
     #[inline(never)]
-    pub(super) fn is_variant(&mut self, p: Ref, off: u32, ty: Ty, v: u32, fl: u32) {
+    fn is_variant1(&mut self, p: Ref, off: u32, ty: Ty, v: u32, fl: u32) {
         let q = self.path_of(p, off, ty);
         if q == NONE { return; }
         self.ev(op::VARP, q, v);
@@ -202,8 +216,10 @@ impl Fx<'_> {
     #[inline]
     pub(super) fn forget(&mut self, m: usize) { if self.due() > m { let mut i = 0; self.d.sch.retain(|s| { i += 1; i <= m || s.lim <= m as u32 }); } }
     /// A variable or parameter at `v`; without a value yet unless `init`.
+    #[inline]
+    pub(super) fn declare(&mut self, ty: Ty, v: V, init: bool) { if ty >= t::NPRIM && mods(ty) == 0 { self.declare1(ty, v, init); } }
     #[inline(never)]
-    pub(super) fn declare(&mut self, ty: Ty, v: V, init: bool) {
+    fn declare1(&mut self, ty: Ty, v: V, init: bool) {
         let p = match v { L(p, 0) => p, Var(l) => mk(ADDR, l), _ => return };
         if !self.nd(ty) { return; }
         let path = self.root(p, ty, 0);
@@ -211,8 +227,10 @@ impl Fx<'_> {
         self.d.sch.push(Sch { ty, p, off: 0, path, lim: u32::MAX, tail: u32::MAX, own: Own::Value, cond: false, out: 0 });
     }
     /// A value in flight at `p + off`, until `land` or `take_arg`.
+    #[inline]
+    pub(super) fn part(&mut self, ty: Ty, p: Ref, off: u32) { if ty >= t::NPRIM && mods(ty) == 0 { self.part1(ty, p, off); } }
     #[inline(never)]
-    pub(super) fn part(&mut self, ty: Ty, p: Ref, off: u32) { if self.nd(ty) { self.d.sch.push(Sch { ty, p, off, path: NONE, lim: u32::MAX, tail: u32::MAX, own: Own::Part, cond: false, out: 0 }); } }
+    fn part1(&mut self, ty: Ty, p: Ref, off: u32) { if self.nd(ty) { self.d.sch.push(Sch { ty, p, off, path: NONE, lim: u32::MAX, tail: u32::MAX, own: Own::Part, cond: false, out: 0 }); } }
     #[inline]
     pub(super) fn land(&mut self, m: usize) { if self.due() > m { let mut i = 0; self.d.sch.retain(|s| { i += 1; i <= m || s.own != Own::Part }); } }
     #[inline(never)]
@@ -250,23 +268,25 @@ impl Fx<'_> {
         E::new(e.ty(), L(p, 0))
     }
     /// A value nobody uses.
+    #[inline]
+    pub(super) fn drop_unused(&mut self, e: E) { if self.nd(e.ty()) { self.drop_unused1(e); } else if let J(..) = e.v() { self.rv(e); } }
     #[inline(never)]
-    pub(super) fn drop_unused(&mut self, e: E) {
-        if !self.nd(e.ty()) { if let J(..) = e.v() { self.rv(e); } return; }
+    fn drop_unused1(&mut self, e: E) {
         let e = self.rv(e);
         if let M(..) = e.v() { self.own_temp(e, false); }
     }
     /// `pl = v` is about to store: drops what is there. `path` is that of the place.
+    #[inline]
+    pub(super) fn drop_old(&mut self, pl: E, path: u32) { if self.nd(pl.ty()) { self.drop_old1(pl, path); } }
     #[inline(never)]
-    pub(super) fn drop_old(&mut self, pl: E, path: u32) {
-        if !self.nd(pl.ty()) { return; }
+    fn drop_old1(&mut self, pl: E, path: u32) {
         let (p, off) = match pl.v() { L(p, o) => (p, o), Var(l) => (mk(ADDR, l), 0), _ => return };
         let x = if self.pk && self.unaligned(pl.ty(), p, off) != NONE { DF_PACK } else { 0 };
         self.drop_at(pl.ty(), p, off, path, x);
     }
     pub(super) fn filled(&mut self, path: u32) { if path != NONE { self.ev(op::INITP, path, 0); } }
 
-    #[inline(never)]
+    #[inline]
     pub(super) fn end_stmt(&mut self, m: usize) { self.leave(m); (self.d.ext, self.d.under, self.d.extm) = (false, false, false); }
     /// An operator follows, so what its left operand borrows does not live on after all. Never true.
     #[inline(never)]
@@ -419,7 +439,7 @@ impl Fx<'_> {
         let np = self.b.paths.len();
         // A value with a `drop` of its own is there as a whole or not at all: its fields may have paths too, but they are no parts.
         // Whoever assigns to one finds it there.
-        let solid: Vec<bool> = self.b.paths.iter().map(|x| x.ty != NONE && self.adt_of(self.sh(x.ty)).is_some_and(|d| self.g.adts[d as usize].drop != 0)).collect();
+        let solid: Vec<bool> = self.b.paths.iter().map(|x| x.ty != NONE && self.solid(self.sh(x.ty))).collect();
         let elem: Vec<bool> = self.b.paths.iter().map(|x| x.par != NONE && { let t = self.sh(self.b.paths[x.par as usize].ty); t != NONE && mods(t) == 0 && matches!(self.lk(t), Lt::Array(..)) }).collect();
         let b = &mut self.b;
         let mut inner = vec![false; np];

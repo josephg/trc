@@ -155,6 +155,7 @@ impl<'g> Fx<'g> {
     pub(super) fn over_deref(&mut self, e: E) -> Option<E> {
         if !self.on() { return None; }
         let t = self.sh(e.ty());
+        if self.adt_of(t).is_some_and(|a| a == self.g.lang[La::BOX as usize]) { return Some(self.unbox(e, t)); }
         if !self.has_lang(La::DEREF, t) { return None; }
         // `deref` may lead to ever new types.
         self.derefs = if self.derefs.0 == self.p { (self.p, self.derefs.1 + 1) } else { (self.p, 0) };
@@ -163,6 +164,20 @@ impl<'g> Fx<'g> {
         self.push_ref(e);
         let r = self.call_tr(self.lang(La::DEREF), 0, &[t], base, ND, NONE);
         Some(self.deref(r))
+    }
+    /// The place in the box `e`, of type `t`. It can be moved out of.
+    #[cold]
+    pub(super) fn unbox(&mut self, e: E, t: Ty) -> E {
+        let (p, off) = self.place(e);
+        // It begins with the pointer. As a reference, for the sake of closures.
+        let Lt::App(_, a, _) = self.lk(t) else { unreachable!() };
+        let i = self.telem(t, a, 0);
+        let x = self.ptr_to(i, MUTREF);
+        let e = self.rv(E::new(x, L(p, off)));
+        if self.incl { if let S(q) | F(q, _) = e.v() { self.note_box(q, t); } }
+        let r = self.deref(e);
+        if let (true, L(q, o)) = (self.dr, r.v()) { self.note_field((p, off), t, drops::CONTENT, r.ty(), (q, o)); }
+        r
     }
     /// Coerces the reference `e` to `w`, another reference: to what `e` leads to by `*`, any number of times, builtin or not.
     #[cold]
