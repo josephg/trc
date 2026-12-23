@@ -105,7 +105,7 @@ impl G {
     /// Object `i`.
     #[inline]
     pub fn ob(&self, i: usize) -> &Obj {
-        let p = unsafe { AtomicPtr::from_ptr(self.objs.raw().add(i) as *mut *mut Obj) }.load(Acquire);
+        let p = unsafe { AtomicPtr::from_ptr(self.objs.spot(i) as *mut *mut Obj) }.load(Acquire);
         if p.is_null() { self.old_ob(i) } else { unsafe { &*p } }
     }
     #[cold]
@@ -114,7 +114,7 @@ impl G {
         let (o, h) = self.old_head(i);
         fn part<T>(l: &'static [T], x: (u32, u32)) -> Vec<T> { lent(&l[x.0 as usize..(x.0 + x.1) as usize]) }
         let n = Box::into_raw(Box::new(Obj { bytes: part(o.bytes, h.bytes), relocs: part(o.relocs, h.relocs), unset: part(o.unset, h.unset), align: h.align, cst: h.flags & 1 != 0, var: h.flags & 2 != 0, own: h.own, val: h.flags & 4 != 0 }));
-        match unsafe { AtomicPtr::from_ptr(self.objs.raw().add(i) as *mut *mut Obj) }.compare_exchange(std::ptr::null_mut(), n, AcqRel, Acquire) { Ok(_) => unsafe { &*n }, Err(p) => unsafe { &*p } }
+        match unsafe { AtomicPtr::from_ptr(self.objs.spot(i) as *mut *mut Obj) }.compare_exchange(std::ptr::null_mut(), n, AcqRel, Acquire) { Ok(_) => unsafe { &*n }, Err(p) => unsafe { &*p } }
     }
     fn old_head(&self, i: usize) -> (&Part, &Head) { let p = self.old.parts.iter().rfind(|p| p.from[0] as usize <= i).unwrap(); (p, &p.heads[i - p.from[0] as usize]) }
     /// The code that object `o` of the image stands for, or `NONE`.

@@ -392,7 +392,7 @@ pub fn wide_ir<'g>(g: &'g G, f: u32, thunk: bool, fx: &mut fx::Fx<'g>) -> *const
 }
 /// The IR of generic fn `f` of another crate, which is made by whoever asks first. The others wait: that depends on no other body.
 pub fn dep_body<'g>(g: &'g G, f: u32, fx: &mut fx::Fx<'g>) -> *const ir::Kept {
-    let slot = unsafe { AtomicUsize::from_ptr(g.gbodies.raw().add(f as usize) as *mut usize) };
+    let slot = unsafe { AtomicUsize::from_ptr(g.gbodies.spot(f as usize) as *mut usize) };
     loop {
         match slot.load(Acquire) {
             0 => if let Some(k) = g.old_ir(pre::FNIR, f) { slot.store(k as usize, Release); return k; } else if slot.compare_exchange(0, 1, Acquire, Relaxed).is_ok() {

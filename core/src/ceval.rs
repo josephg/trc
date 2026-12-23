@@ -29,7 +29,7 @@ struct Held<'g>(#[allow(dead_code)] std::sync::MutexGuard<'g, ()>);
 impl Drop for Held<'_> { fn drop(&mut self) { HELD.set(false); } }
 /// One thread at a time evaluates constants; what it evaluates may need others.
 fn hold(g: &G) -> Option<Held<'_>> { if HELD.get() { return None; } let l = g.klock.lock().unwrap_or_else(|e| e.into_inner()); HELD.set(true); Some(Held(l)) }
-fn state(g: &G, c: usize) -> &std::sync::atomic::AtomicU8 { unsafe { std::sync::atomic::AtomicU8::from_ptr(&raw mut (*g.consts.raw().add(c)).state) } }
+fn state(g: &G, c: usize) -> &std::sync::atomic::AtomicU8 { unsafe { std::sync::atomic::AtomicU8::from_ptr(&raw mut (*g.consts.spot(c)).state) } }
 /// Makes sure that const `c` has its value or, with parameters, its IR. Any thread may ask, at any time: those of other crates wait until then.
 #[inline]
 pub fn need(g: &G, c: usize) { if state(g, c).load(Acquire) != 2 { make(g, c); } }
@@ -289,7 +289,7 @@ fn seek(g: &G, t: Ty, ob: &Obj, off: u32, r: &mut u8) {
 /// The object of a static, for its address: it need not have a value yet.
 fn reserve(g: &G, c: usize) { let x = g.consts.at(c); if x.obj == 0 { x.obj = g.new_obj(Obj { unset: vec![], bytes: vec![], relocs: vec![], align: 0, cst: false, own: c as u32, var: true, val: false }); } }
 /// The place of the object is a new one: another thread may be looking at the old.
-fn fill(g: &G, o: u32, x: Obj) { unsafe { std::sync::atomic::AtomicPtr::from_ptr(g.objs.raw().add(o as usize) as *mut *mut Obj) }.store(Box::into_raw(Box::new(x)), Release); }
+fn fill(g: &G, o: u32, x: Obj) { unsafe { std::sync::atomic::AtomicPtr::from_ptr(g.objs.spot(o as usize) as *mut *mut Obj) }.store(Box::into_raw(Box::new(x)), Release); }
 /// Reads the type of static `c`, whose address another constant takes, and makes it an object. It gets a value when that is read, or later, see `outer`.
 pub fn declare(g: &G, c: usize) {
     if state(g, c).load(Acquire) == 2 { return; }
@@ -685,7 +685,7 @@ fn scalar(g: &G, obj: u32, ty: Ty) -> (bool, i64) {
 /// The object with the value of `kinsts[i]`.
 pub fn obj(g: &G, i: u32) -> u32 {
     // Made later than the rest of the entry, so other threads may be looking.
-    let o = unsafe { std::sync::atomic::AtomicU32::from_ptr(&raw mut (*g.kinsts.raw().add(i as usize)).obj) };
+    let o = unsafe { std::sync::atomic::AtomicU32::from_ptr(&raw mut (*g.kinsts.spot(i as usize)).obj) };
     if o.load(Acquire) == 0 {
         let _held = hold(g);
         // Only a scalar has none.
