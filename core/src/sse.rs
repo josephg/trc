@@ -114,9 +114,13 @@ impl Cg<X64> {
             return true;
         }
         let mut v = 0;
+        // What the last one made is in v0 still.
+        let mut had = [false; 2];
+        if kinds.starts_with('v') { for j in (0..2.min(n)).rev() { if (j == 0 || kinds.starts_with("vv")) && args[j].1 | number(ps[j]) == 0 && self.just(g, b, i, args[j].0, ps[j]) { had[j] = true; if j == 1 { self.vv0(0, 0x28, 1, 0); } } } }
         for (j, c) in kinds.bytes().enumerate().filter(|c| matches!(c.1, b'v' | b'u')) {
             let (a, k) = args[j];
             if c == b'u' { let (n, o) = self.base(b, a, Self::A); self.vmem(false, g.layout(g.vector(ps[j]).unwrap().0).size, v, n, o); v += 1; continue; }
+            if v < 2 && j < 2 && had[j] { v += 1; continue; }
             if k != 0 { let (n, o) = self.base(b, a, Self::A); self.vmem(false, 1 << (k & 3), v, n, o); }
             else if number(ps[j]) != 0 { let r = self.reg(b, a, Self::A); self.mov(32 + v, r); }
             else { let (n, o) = self.base(b, a, Self::A); self.vmem(false, g.layout(ps[j]).size, v, n, o); }
@@ -135,7 +139,7 @@ impl Cg<X64> {
         match to {
             "-" | "x" => {}
             "t" => { let (r, o) = self.base(b, sret, CX); for (i, s) in [Self::A, Self::B].into_iter().enumerate() { let t = g.tuple_of(ret)[i]; self.mem(true, g.layout(t).kind, s, r, o + g.field_off(ret, i as u32) as i32); } }
-            _ => { let k = number(ret); if k != 0 { self.mov(Self::A, 32); } else { let (r, o) = self.base(b, sret, Self::A); self.vmem(true, g.layout(ret).size, 0, r, o); } }
+            _ => { let k = number(ret); if k != 0 { self.mov(Self::A, 32); } else { let (r, o) = self.base(b, sret, Self::A); self.vmem(true, g.layout(ret).size, 0, r, o); self.vlast = (i, self.code.n, sret); } }
         }
         if y { self.e(0x77f8c5, 3); }
         self.simd_end(g, b, i, ret, sret);

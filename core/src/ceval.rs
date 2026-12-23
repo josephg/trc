@@ -672,6 +672,8 @@ fn depends(g: &G, b: &Ir) -> Option<Vec<i64>> {
     }
     Some(r)
 }
+/// Is this in compiler_builtins? Its routines are not `const`, but operators on `f128` are.
+fn routine(g: &G, tok: u32) -> bool { g.crate_at(tok).name == "compiler_builtins" }
 /// Runs the body of const `c`, a block in a fn without type parameters. No other thread knows it, so this one takes the lock only for what it refers to.
 pub fn settle_value(g: &G, c: usize, b: &Body, cmut: bool) {
     let k = g.consts.at(c);
@@ -829,7 +831,7 @@ impl Vm<'_> {
         let g: &'static G = unsafe { &*(self.g as *const G) };
         if f & CLOF != 0 {
             let x = &g.clos[(f & !CLOF) as usize];
-            if g.tok(x.tok) != kw(s::CONST) { self.bad("cannot call non-const closure in constants"); }
+            if g.tok(x.tok) != kw(s::CONST) && !routine(g, x.tok) { self.bad("cannot call non-const closure in constants"); }
             let mut own = Box::new(Own::default());
             let ir = unsafe { &*g.clo_ir(f & !CLOF, &mut None) }.instance(g, args, unsafe { &mut *(&mut *own as *mut Own) });
             let c = std::rc::Rc::new((Code::new(g, ir), own));
@@ -846,7 +848,9 @@ impl Vm<'_> {
             return c;
         }
         let fun = &g.fns[f as usize];
-        if fun.body == 0 || !fun.konst && !g.in_core(fun.module) { self.bad(format!("cannot call non-const function `{}` in constants", g.name(fun.name))); }
+        // The routines for `f16` and `f128`, which core only declares.
+        if fun.body == 0 && fun.cabi && g.in_core(fun.module) { if let Some(k) = g.symbol_fn(g.link_name(fun)) { return self.code(k, args); } }
+        if fun.body == 0 || !fun.konst && !g.in_core(fun.module) && !routine(g, fun.sig) { self.bad(format!("cannot call non-const function `{}` in constants", g.name(fun.name))); }
         let known = |wide: bool| g.cbodies.lock().unwrap().get(&(f, wide)).copied();
         let body = |wide: bool| known(wide).unwrap_or_else(|| {
             let _held = hold(g);
@@ -911,7 +915,7 @@ impl Vm<'_> {
         }
         let mut second = Cv::default();
         // The body of a constant always has the checks, a fn that it calls those of its crate. What does as the program does in the library checks here.
-        let nochk = b.lib & crate::pre::NOCHK != 0 || g.opt.has(crate::opt::WRAP) && if self.depth == 0 { self.prom } else { b.lib & crate::pre::DEPENDS == 0 };
+        let nochk = b.lib & crate::pre::NOCHK != 0 || g.opt.has(crate::opt::WRAP) && b.lib & crate::pre::CHECKED == 0 && if self.depth == 0 { self.prom } else { b.lib & crate::pre::DEPENDS == 0 };
         let mut pc = 0;
         let r = loop {
             if pc == b.insts.len() { break [Cv::default(); 2]; }
@@ -946,6 +950,8 @@ impl Vm<'_> {
                 op::NEG if kd(ty) & FL != 0 => tmp[pc] = Cv { v: num!(i.a).v ^ 1 << ((8 << (kd(ty) & 3)) - 1), obj: 0, un: 0 },
                 op::FCONST => tmp[pc] = val!(if kd(ty) == KF32 { i.b } else { i.a }),
                 op::UN => tmp[pc] = Cv { v: fold_un(i.b, num!(i.a).v, kd(ty)), obj: 0, un: 0 },
+                // Is an address aligned? The access itself will tell.
+                op::ROR if val!(i.a).obj != 0 => tmp[pc] = Cv { v: 1, obj: 0, un: 0 },
                 op::ROR => tmp[pc] = Cv { v: fold_ror(num!(i.a).v, num!(i.b).v, kd(ty)), obj: 0, un: 0 },
                 op::BITS => { let k = kd(ty); let Cv { v, un, .. } = val!(i.a); if un != 0 { tmp[pc] = Cv { v, obj: 0, un: un & (u8::MAX >> (8 - (1 << (k & 3)))) }; pc += 1; continue; } tmp[pc] = Cv { v: if k & FL != 0 { v & (u64::MAX >> (64 - (8 << (k & 3)))) as i64 } else { wrap(v, k) }, obj: 0, un: 0 } }
                 op::UMULH => tmp[pc] = Cv { v: native(UMULH, &[num!(i.a).v as u64 as u128, num!(i.b).v as u64 as u128]).unwrap() as i64, obj: 0, un: 0 },
@@ -980,6 +986,7 @@ impl Vm<'_> {
                 }
                 op::CHKIDX => if num!(i.a).v as u64 >= num!(i.b).v as u64 { self.bad("index out of bounds in constant"); },
                 op::CHKLE => if num!(i.a).v as u64 > num!(i.b).v as u64 { if self.prom && self.depth == 0 { self.over = true; } else { self.bad("slice out of bounds, or overflow, in constant"); } },
+                op::CHKNE if b.cval(i.b) == Some(0) && val!(i.a).obj != 0 => {}
                 op::CHKEQ | op::CHKNE => if (num!(i.a).v == num!(i.b).v) != (i.op == op::CHKEQ) { self.bad("evaluation panicked"); },
                 op::LABEL | op::NOP | op::INITP | op::MOVEP | op::VARP => {}
                 op::DSET => { let l = if i.b == 0 { std::slice::from_ref(&i.a) } else { &b.extra[i.a as usize..(i.a + i.b) as usize] }; for &l in l { loc[l as usize].v = i.x as i64; } }
@@ -1075,6 +1082,7 @@ impl Vm<'_> {
                     let who = if b.track { self.who } else { b.at.binary_search_by_key(&(pc as u32), |a| a.i).map_or_else(|_| self.tok(), |a| b.at[a].tok) };
                     if f & CLOF == 0 && g.fns[f as usize].intr == intr::CALLER { tmp[pc] = Cv { v: 0, obj: GLOB + crate::places::caller(g, who), un: 0 }; pc += 1; continue; }
                     if f & CLOF == 0 && g.fns[f as usize].intr == intr::OTHER { if let Some(v) = self.heap(f, &l) { tmp[pc] = v; pc += 1; continue; } }
+                    if f & CLOF == 0 && g.fns[f as usize].cabi && g.fns[f as usize].body == 0 { if let Some(v) = self.soft(f, &l) { if to.obj != 0 { for (o, v) in [(0, v), (8, v >> 64)] { self.put(to, o, 8, Cv { v: v as i64, obj: 0, un: 0 }); } } else { tmp[pc] = Cv { v: v as i64, obj: 0, un: 0 }; } pc += 1; continue; } }
                     let who = std::mem::replace(&mut self.who, who);
                     if self.depth >= g.limits().min(1000) { self.bad("reached the configured maximum number of stack frames"); }
                     let code = self.code(f, targs);
@@ -1094,6 +1102,14 @@ impl Vm<'_> {
         };
         if base != 0 { if self.heaps != 0 && self.mem[base..].iter().any(|m| m.heap.wrapping_sub(1) < 2) { for m in &mut self.mem[base..] { if m.heap == 0 { *m = Mem { heap: 3, ..Mem::default() }; } } } else { self.mem.truncate(base); } }
         r
+    }
+    /// A routine for `f16` and `f128` that core only declares, see soft.rs.
+    #[cold]
+    fn soft(&mut self, f: u32, l: &[Cv]) -> Option<u128> {
+        let g = self.g; let x = &g.fns[f as usize];
+        if !g.in_core(x.module) { return None; }
+        let l: Vec<u128> = l.iter().zip(g.tylist.slice(x.params as usize, x.nparams as usize)).map(|(v, t)| if wide::is_wide(*t) { let word = |o| self.get(*v, o, 8, false).v as u64 as u128; word(0) | word(8) << 64 } else { v.v as u64 as u128 & (u128::MAX >> (128 - 8 * g.layout(*t).size)) }).collect();
+        crate::fx::soft::native(g.link_name(x), &l)
     }
     /// Allocations of constants, by the name of the intrinsic; `None` if it is another one.
     #[cold]

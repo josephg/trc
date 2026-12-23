@@ -41,11 +41,25 @@ A panic while the message of another is being made (`panics/panic-in-message-fmt
 
 No program sees its return address there. A check that fails passes a record to the runtime (`places::record`: an object with the place and the text), and a call of a `track_caller` fn sets a global to the place first, which that fn reads when it begins. That is cheap, but not nothing. A call through a pointer sets it to 0, and then the fn takes its own place. Only `wasm32-wasip1` prints; on `wasm32-unknown-unknown` a panic is a trap, and `Location::caller` works.
 
+`__trap` in the runtime reports where it was called, `__stop` only stops: what ends a report must be the second.
+
 The runtime of a wasm program is always all there, so an empty program is larger by the part that prints.
 
 ## Messages with arguments
 
 `panic!("{x}")` and the like call `Location::panic_fmt`, which is `track_caller`: `panic::locate` prints the first line, the arguments are printed as by `eprint!`, `panic::stop` ends the program. A message without arguments is a text in the table. `assert_eq!` of plain integers and `bool` is one instruction (`CHKEQ`, `CHKNE`) with a record; of other types it formats.
+
+## Raw pointers and `transmute`
+
+Debug builds check, as rustc's do (core/src/ubchk.rs): `*p` that is read, written or borrowed with `p` null or not a multiple of the alignment, and an enum out of `transmute` that has no such variant. A failure aborts: it cannot be caught. A place that is only named (`let _ = *p`, `&raw const (*p).x`) is not checked, nor is null for a type without a size, unless it is borrowed.
+
+- One comparison finds both: the address is rotated right by the low bits that have to be 0, so that these make it too large, and 1 is taken away, which makes null the largest number. The report turns it back.
+- The same pointer again, in the same block and not set since, is not checked again (`Fx::good`).
+- **Who decides.** The crate of the fn, not the one that uses it: its `cfg(ub_checks)`, which is kept with the crate. The library has none. For overflow the same holds, but in generic and `#[inline]` fns the crate being compiled must have the checks too (`Fx::checks`, `Body::nochk`). `tests/crates/46_*` and `47_*`.
+- rustc does **not** check `ptr::read`, `ptr::write` and `write_bytes`.
+- What fns of the library ask of `unsafe` code (`slice::get_unchecked requires ..`): with `--std real` all of it, with upstream's messages. Our own core has only some of these checks.
+- The column differs in `let ref x = *p` and for a `Box` behind a raw pointer. A fn that is not generic in a crate with other checks than ours, and calls a generic one of the library that follows the user (`sum`), gets what our crate has; with rustc what its own has.
+- Costs [M]: nothing for code without raw pointers and `transmute`; 80,000 lines full of `*p` take 12% more instructions to compile, and the file is 40% larger.
 
 ## Differences
 

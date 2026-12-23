@@ -54,6 +54,7 @@ impl G {
         }
         let mut v = 0;
         if self.tok(*q) == k::EQ { v = self.tok(*q + 1); if v & 63 != k::STR { fail(*q + 1, "expected a string literal"); } v >>= 6; *q += 2; }
+        else if self.name(t >> 6).starts_with("target_has_reliable_f") { self.needs(*q - 1, crate::mac::RELY); }
         let set = self.cfgs();
         if set.l.contains(&(t >> 6, v)) { return true; }
         // The same value written in another way.
