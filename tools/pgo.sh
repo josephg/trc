@@ -49,7 +49,7 @@ real_cd   --profile real --closures --drop --lines 6000 --seed 9202
 ma_k1     --profile macros --lines 2000 --uses 1 --seed 9300
 ma_k8     --profile macros --lines 3000 --uses 8 --seed 9301
 real_m    --profile real --closures --drop --macros --lines 6000 --seed 9302
-modern    --profile modern --lines 6000 --seed 9400
+modern    --profile modern --with lib,async --lines 6000 --seed 9400
 P
 }                                        # one minigen program per line: name, options. Seeds are consecutive from --seed, unless given (closures with seed 9017 do not compile).
 RUNS="1-O 1 4"                           # thread counts, one training run each; -O: with optimisations

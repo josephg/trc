@@ -10,7 +10,7 @@ const COUNT: u8 = KINDS.len() as u8;
 const PLAIN: u32 = 0x6000_0020;
 #[derive(Clone, Copy, PartialEq)]
 enum Count { No, Is(u16), Arg(usize) }
-/// A parsed format string; type and address of each argument, and the text of those that are a string.
+/// A parsed format string; type and address of each argument, and the token of those that are a string or a number.
 type Pieces = (Vec<Piece>, Vec<(Ty, Ref)>, Vec<Option<u32>>);
 /// What `panic!`, `unreachable!`, `todo!` and `unimplemented!` say before the message.
 const WHAT: [&str; 4] = ["", "internal error: entered unreachable code", "not yet implemented", "not implemented"];
@@ -123,6 +123,8 @@ impl Fx<'_> {
             let old = if self.p < end && what < 2 && self.g.edition_of(tk) < "2021" { self.any_message(tk, end, what, make) } else { None };
             let given = self.p < end || old.is_some();
             let (mut out, mut args, mut lits) = old.unwrap_or_else(|| if self.p < end { self.format(end, false, make) } else { Default::default() });
+            // `panic!("{}", x)` alone does not look at what `x` is: its payload is a `String`.
+            if what == 0 && matches!(&out[..], [Piece::Arg { .. }]) { lits.fill(None); }
             if make && !self.dead {
                 let eq = ["", "assertion `left == right` failed", "assertion `left != right` failed"];
                 let s = if what < 4 { WHAT[what as usize] } else { eq[what as usize - 4] };
@@ -219,7 +221,7 @@ impl Fx<'_> {
             } else if !names.is_empty() { self.err("positional arguments cannot follow named arguments"); }
             let mut q = self.p;
             while g.tok(q) & 63 == k::NTO { q += 1; }
-            lits.push((g.tok(q) & 63 == k::STR && matches!(g.tok(q + 1) & 63, k::COMMA | k::NTC | k::RB) && names.is_empty()).then(|| g.tok(q) >> 6));
+            lits.push((matches!(g.tok(q) & 63, k::STR | k::INT) && matches!(g.tok(q + 1) & 63, k::COMMA | k::NTC | k::RB | k::RP) && names.is_empty()).then(|| g.tok(q)));
             let a = self.fmt_arg(ext, make);
             args.push(a);
         }
@@ -260,7 +262,7 @@ impl Fx<'_> {
         for x in out {
             match x {
                 Piece::Text(s) => text.extend(s),
-                Piece::Arg { arg, kind: 0, flags: PLAIN, .. } if lits[*arg].is_some() => text.extend(str_bytes(g.lit(lits[*arg].unwrap()), 0)),
+                Piece::Arg { arg, kind: 0, flags: PLAIN, .. } if lits[*arg].is_some() => { let t = lits[*arg].unwrap(); if t & 63 == k::INT { text.extend((t >> 6).to_string().as_bytes()) } else { text.extend(str_bytes(g.lit(t >> 6), 0)) } }
                 &Piece::Arg { arg, kind, flags, width, prec } => {
                     flush(&mut code, &mut text);
                     let at = code.len();

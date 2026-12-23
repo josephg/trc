@@ -369,7 +369,9 @@ impl Fx<'_> {
         let (p, off) = match pl.v() { L(p, o) => (p, o), Var(l) => (mk(ADDR, l), 0), _ => return v };
         if self.unw && !self.dead && !self.cmode {
             if !matches!(v.v(), M(..) | L(..)) { let d = self.memlocal(pl.ty()); self.put(d, v); v = E::new(v.ty(), M(d.p, 0)); }
-            if let M(q, o) | L(q, o) = v.v() { self.d.more = vec![Node { ty: pl.ty(), p, off, x: N_TO, b: path, up: 0 }, Node { ty: pl.ty(), p: q, off: o, x: N_FROM, b: NONE, up: 0 }]; }
+            // A panic finds a static only by its address in a register or the frame.
+            let at = |s: &mut Self, p: Ref, o: u32| if rk(p) == OBJ { (s.e1(op::PADD, 0, p, o), 0) } else { (p, o) };
+            if let M(q, o) | L(q, o) = v.v() { let ((p, off), (q, o)) = (at(self, p, off), at(self, q, o)); self.d.more = vec![Node { ty: pl.ty(), p, off, x: N_TO, b: path, up: 0 }, Node { ty: pl.ty(), p: q, off: o, x: N_FROM, b: NONE, up: 0 }]; }
         }
         let x = if self.pk && self.unaligned(pl.ty(), p, off) != NONE { DF_PACK } else { 0 };
         self.drop_at(pl.ty(), p, off, path, x);

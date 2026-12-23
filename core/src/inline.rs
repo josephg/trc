@@ -121,7 +121,7 @@ impl Inl {
             // With a global allocator others stand for these, also in the code of the image, which knows nothing of it.
             if (0..4).any(|i| g.lang[La::RALLOC as usize + i] == f) { return None; }
             // These look at who calls them, or are something else than what is written there.
-            if matches!(x.intr, intr::CALLER | intr::LOCATE | intr::TRY) { return None; }
+            if x.intr == intr::CALLER || g.of_linker(x.intr) { return None; }
             if f < NBF || x.body == 0 || x.cabi || x.vari || x.opaques != 0 || x.inl & NEVER != 0 || self.volatile.contains(&x.name) { return None; }
             if !x.derived() && g.tok(x.body) >> 6 > 8 * self.limit.max(HINTED) as u32 { return None; }
             let p = g.gbodies.raw_get(f);
