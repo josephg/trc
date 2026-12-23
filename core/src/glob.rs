@@ -1686,6 +1686,9 @@ impl G {
     pub fn inner(&self, t: Ty) -> Ty { if t < t::NPRIM || mods(t) != 0 || !matches!(self.tys[t as usize], Tk::Struct(a) | Tk::Enum(a) | Tk::App(a, ..) if self.adts[a as usize].thin != 0) { t } else { self.inner_of(t) } }
     #[inline]
     fn inner_of(&self, t: Ty) -> Ty { match unsafe { AtomicU32::from_ptr(self.inners.raw().add(t as usize)).load(Relaxed) } { 0 => self.find_inner(t), x => x - 1 } }
+    /// Is it known that `inner` gives type `t` itself?
+    #[inline]
+    pub fn own_inner(&self, t: Ty) -> bool { unsafe { AtomicU32::from_ptr(self.inners.raw().add(t as usize)).load(Relaxed) == t + 1 } }
     #[inline(never)]
     fn find_inner(&self, t: Ty) -> Ty {
         let mut r = t;
