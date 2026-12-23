@@ -430,7 +430,7 @@ impl Fx<'_> {
     /// The block, or if `one` the operand, at the cursor, read as a constant.
     #[cold]
     #[inline(never)]
-    fn apart(&mut self, want: Ty, one: bool) -> E {
+    pub(super) fn apart(&mut self, want: Ty, one: bool) -> E {
         use std::mem::{replace, take};
         let g = self.g;
         let tk = self.p;

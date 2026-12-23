@@ -293,14 +293,20 @@ impl Cg<X64> {
         if rk(block) != ADDR || rk(code) != OBJ { fail(g.fns[b.insts[i].a as usize].sig, "unsupported: `asm!` in a coroutine"); }
         let l = unsafe { &(*g.objs[ri(code)]).bytes };
         let w = |i: usize| u32::from_le_bytes(l[4 * i..][..4].try_into().unwrap());
-        let n: [usize; 3] = [w(0) as usize, w(1) as usize, w(2) as usize];
+        let (n, tk): ([usize; 3], u32) = ([w(0) as usize, w(1) as usize, w(2) as usize], w(3));
         let o = self.base(b, block, Self::A).1;
         // Register, class, place.
         let go = |s: &mut Self, store: bool, w: u32| { let (r, at) = (w & 255, o + (w >> 16) as i32); match w >> 8 & 255 { 0 => s.mem(store, 3, r, Self::SP, at), 1 => s.rm(0, if store { 0x110f } else { 0x100f }, r, Self::SP, at), _ => s.vmem(store, 32, r, SP, at) } };
-        let (ins, outs, saves) = (3..3 + n[0], 3 + n[0]..3 + n[0] + n[1], 3 + n[0] + n[1]..3 + n[0] + n[1] + n[2]);
+        let (ins, outs, saves) = (4..4 + n[0], 4 + n[0]..4 + n[0] + n[1], 4 + n[0] + n[1]..4 + n[0] + n[1] + n[2]);
+        let code = &l[4 * saves.end..];
+        let (late, rel) = if tk != 0 { crate::asm::operands(g, b, x, tk, code, &|r| self.constant(g, b, r), self.depth + 1) } else { Default::default() };
+        let code = if tk != 0 { &late } else { code };
+        for r in &b.extra[x + 4..x + 2 + (b.extra[x] & NARGS) as usize] { self.drop1(b, *r); }
         for j in saves.clone() { go(self, true, w(j)); }
         for j in ins { go(self, false, w(j)); }
-        for c in l[4 * saves.end..].iter() { self.e(*c as u64, 1); }
+        let n0 = self.code.n as u32;
+        for c in code { self.e(*c as u64, 1); }
+        self.relocs.extend(rel.iter().map(|r| Reloc { at: n0 + r.at, target: r.target }));
         for j in outs { go(self, true, w(j)); }
         for j in saves { go(self, false, w(j)); }
         self.free |= Self::ARGS;

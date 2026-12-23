@@ -5,7 +5,7 @@ use super::*;
 use crate::{asm::{assemble, Class}, target::Arch};
 
 /// An operand: its name, class, register if one was named, type (`NONE`: nothing), value of the constant, where it goes.
-struct Op { tk: u32, name: Option<u32>, class: Class, reg: Option<u32>, ins: bool, out: bool, late: bool, ty: Ty, val: Option<i128>, to: Option<E>, used: bool, at: u32, named: bool }
+struct Op { tk: u32, name: Option<u32>, class: Class, reg: Option<u32>, ins: bool, out: bool, late: bool, ty: Ty, val: Option<i128>, to: Option<E>, used: bool, at: u32, named: bool, /** What is known only when the code is made: a constant of a generic fn or the address of a `sym`, and its number. */ later: Option<(Ref, usize)> }
 /// What `options` may say.
 const OPTIONS: [&str; 9] = ["pure", "nomem", "readonly", "preserves_flags", "noreturn", "nostack", "att_syntax", "raw", "may_unwind"];
 const PURE: u32 = 1; const NOMEM: u32 = 2; const READONLY: u32 = 4; const NORETURN: u32 = 16; const ATT: u32 = 64; const RAW: u32 = 128; const UNWIND: u32 = 256;
@@ -74,7 +74,7 @@ impl Fx<'_> {
                     self.p = e + 1;
                 }
                 "in" | "out" | "lateout" | "inout" | "inlateout" => {
-                    let mut o = Op { tk: at, name, class: Class::Reg, reg: None, ins: w.starts_with("in"), out: w.ends_with("out"), late: w.ends_with("lateout"), ty: NONE, val: None, to: None, used: false, at: ops.len() as u32 * slot, named: false };
+                    let mut o = Op { tk: at, name, class: Class::Reg, reg: None, ins: w.starts_with("in"), out: w.ends_with("out"), late: w.ends_with("lateout"), ty: NONE, val: None, to: None, used: false, at: ops.len() as u32 * slot, named: false, later: None };
                     if self.t() & 63 != k::LP { self.err("expected `(`"); }
                     let e = self.p + (self.t() >> 6);
                     self.p += 1;
@@ -126,11 +126,27 @@ impl Fx<'_> {
                 }
                 "const" => {
                     let q = self.p;
-                    let (ty, v) = self.const_num(NONE, false);
-                    if ty != t::NEVER && !is_int(ty) { fail(q, "invalid type for `const` operand"); }
-                    ops.push(Op { tk: at, name, class: Class::Const, reg: None, ins: false, out: false, late: false, ty, val: Some(v), to: None, used: false, at: 0, named: false });
+                    let mut o = Op { tk: at, name, class: Class::Const, reg: None, ins: false, out: false, late: false, ty: NONE, val: None, to: None, used: false, at: 0, named: false, later: None };
+                    let (mut p, mut d) = (q, 0);
+                    // Does it name a parameter of the fn? Then there is no value yet.
+                    if self.gener { while p < end && (d < p || g.tok(p) != k::COMMA) { let t = g.tok(p); if matches!(t & 63, k::LP | k::LB | k::LC) { d = d.max(p + (t >> 6)); } o.used |= t & 63 == k::IDENT && self.psc.iter().any(|x| x.0 == t >> 6) || t == kw(s::SELFTY); p += 1; } }
+                    if std::mem::take(&mut o.used) {
+                        self.whole = true;
+                        let v = self.apart(NONE, true);
+                        o.ty = self.norm(v.ty(), false);
+                        let r = self.s(v);
+                        o.later = Some((r, 0));
+                    } else { let (ty, v) = self.const_num(NONE, false); (o.ty, o.val) = (ty, Some(v)); }
+                    if o.ty != t::NEVER && !is_int(o.ty) && !matches!(self.lk_any(o.ty), Lt::IntVar) { fail(q, "invalid type for `const` operand"); }
+                    ops.push(o);
                 }
-                "sym" | "label" | "block" => fail(at, format!("unsupported: `{w}` in `asm!`")),
+                "sym" => {
+                    let q = self.p;
+                    let v = self.expr(NONE, ND);
+                    let r = if matches!(self.lk_any(v.ty()), Lt::FnDef(..)) { let v = self.reify(v); self.s(v) } else { match v.v() { L(r, 0) if rk(r) == OBJ => r, L(..) => fail(q, "unsupported: this static as `sym` operand"), _ => fail(q, "invalid `sym` operand") } };
+                    ops.push(Op { tk: at, name, class: Class::Const, reg: None, ins: false, out: false, late: false, ty: NONE, val: None, to: None, used: false, at: 0, named: false, later: Some((r, 0)) });
+                }
+                "label" | "block" => fail(at, format!("unsupported: `{w}` in `asm!`")),
                 _ => { self.p = at; self.err("expected one of `clobber_abi`, `const`, `in`, `inlateout`, `inout`, `label`, `lateout`, `options`, `out`, or `sym`") }
             }
             if self.p != end { self.want(k::COMMA, "`,`"); }
@@ -149,7 +165,10 @@ impl Fx<'_> {
         let text = if has(RAW) { text } else { self.asm_text(tk, &text, &mut ops) };
         if let Some(o) = ops.iter().find(|o| !o.used && !o.named && !has(RAW)) { fail(o.tk, if o.name.is_some() { "named argument never used" } else { "argument never used" }); }
         if self.dead { return if has(NORETURN) { Self::never() } else { Self::unit() }; }
-        let code = assemble(t, &text).unwrap_or_else(|m| fail(tk, if m.starts_with("unsupported") { m } else { format!("in `asm!`: {m}") }));
+        let later: Vec<Ref> = { let mut l: Vec<_> = ops.iter().filter_map(|o| o.later.filter(|_| o.used)).collect(); l.sort_by_key(|l| l.1); l.iter().map(|l| l.0).collect() };
+        // With those that come later the text is kept, but what else is wrong in it is said now.
+        let code = if later.is_empty() { assemble(t, &text) } else { let known = |i: usize| (self.b.insts.get(ri(later[i])).is_none_or(|x| rk(later[i]) != TMP || x.op != op::FNADDR) && rk(later[i]) != OBJ).then_some(1); crate::asm::late(t, &text, &known).map(|_| text.into_bytes()) };
+        let code = code.unwrap_or_else(|m| fail(tk, if m.starts_with("unsupported") { m } else { format!("in `asm!`: {m}") }));
         // The registers to load, to store, and to keep: each with its place.
         let one = |o: &Op| o.reg.unwrap() | bank(o.class) << 8 | o.at << 16; // Register, class, place.
         let mut lists: [Vec<u32>; 3] = Default::default();
@@ -159,7 +178,7 @@ impl Fx<'_> {
             if o.to.is_some() { lists[1].push(one(o)); }
             if o.out && crate::asm::kept(t, o.class, r) && !has(NORETURN) { lists[2].push(r | bank(o.class) << 8 | (ops.len() + i) as u32 * slot << 16); }
         }
-        let mut bytes: Vec<u8> = lists.iter().flat_map(|l| (l.len() as u32).to_le_bytes()).collect();
+        let mut bytes: Vec<u8> = lists.iter().map(|l| l.len() as u32).chain([if later.is_empty() { 0 } else { tk }]).flat_map(|n| n.to_le_bytes()).collect();
         for w in lists.iter().flatten() { bytes.extend(w.to_le_bytes()); }
         bytes.extend(code);
         let obj = g.obj(Obj { unset: vec![], bytes, relocs: vec![], align: 4, cst: false, own: NONE, var: false, val: false });
@@ -167,6 +186,7 @@ impl Fx<'_> {
         let base = self.args.len();
         let t0 = self.pos();
         self.args.extend([(block.p, t0), (mk(OBJ, obj), t0)]);
+        self.args.extend(later.iter().map(|r| (*r, t0)));
         self.emit_call(f, t::UNIT, base, ND, SIMDC);
         if has(NORETURN) { self.raw(op::TRAP, 0, 0, 0, 0); (self.dead, self.div) = (true, true); return Self::never(); }
         for o in &ops { if let Some(pl) = o.to { let v = if self.is_var(pl.ty()) { E::new(pl.ty(), M(block.p, o.at)) } else { self.rv(E::new(pl.ty(), L(block.p, o.at))) }; let path = if self.dr { self.path_at(pl) } else { NONE }; self.assign(pl, v); if self.dr { self.filled(path); } } }
@@ -243,6 +263,7 @@ impl Fx<'_> {
         let mut l = text.chars().peekable();
         // Those with a register of their own do not count.
         let free: Vec<usize> = (0..ops.len()).filter(|i| !ops[*i].named).collect();
+        let mut later = 0;
         while let Some(c) = l.next() {
             if c == '}' { if l.next() != Some('}') { bad("unmatched `}` found"); } out.push('}'); continue; }
             if c != '{' { out.push(c); continue; }
@@ -253,7 +274,9 @@ impl Fx<'_> {
             let i = if n.is_empty() { next += 1; free.get(next - 1).copied().unwrap_or_else(|| bad(&format!("invalid reference to argument at index {}", next - 1))) }
                 else if let Ok(i) = n.parse::<usize>() { if i >= ops.len() { bad(&format!("invalid reference to argument at index {i}")); } if !free.contains(&i) { bad("explicit register arguments cannot be used in the asm template"); } i }
                 else { ops.iter().position(|o| o.name.is_some_and(|x| self.g.name(x) == n)).unwrap_or_else(|| bad(&format!("there is no argument named `{n}`"))) };
+            if let Some((_, n)) = &mut ops[i].later { if !ops[i].used { *n = later; later += 1; } }
             ops[i].used = true;
+            if let Some((_, n)) = ops[i].later { if m.is_some() { bad("asm template modifiers are not allowed for `const` and `sym` arguments"); } out += &crate::asm::mark(n); continue; }
             if let Some(v) = ops[i].val { if m.is_some() { bad("asm template modifiers are not allowed for `const` arguments"); } out += &v.to_string(); continue; }
             if m.is_some_and(|m| m.chars().count() != 1) { bad("asm template modifier must be a single character"); }
             match crate::asm::regname(self.g.target, ops[i].class, ops[i].reg.unwrap(), m.and_then(|m| m.chars().next())) { Ok(s) => out += &s, Err(m) => bad(&m) }

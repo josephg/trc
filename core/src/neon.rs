@@ -90,10 +90,10 @@ impl Cg<Arm64> {
         let n = (b.extra[x] & NARGS) as usize;
         let f = if ins.a & GENF == 0 { ins.a } else { b.gcalls[(ins.a & !GENF) as usize].0 };
         let (ps, ret, _) = crate::cabi::callee(g, b, ins.a);
-        if ps.len() != n { return false; }
         let fun = &g.fns[f as usize];
         let name = g.name(fun.name);
         if name == "asm_" { return self.asm(g, b, i); }
+        if ps.len() != n { return false; }
         if fun.body != 0 && !name.starts_with("simd_") { return false; }
         // Reference, offset, and the kind of a number that is in memory there.
         let mut args = vec![];
@@ -184,17 +184,24 @@ impl Cg<Arm64> {
         let (block, code) = (b.extra[x + 2], b.extra[x + 3]);
         if rk(block) != ADDR || rk(code) != OBJ { fail(g.fns[b.insts[i].a as usize].sig, "unsupported: `asm!` in a coroutine"); }
         let o = unsafe { &*g.objs[ri(code)] };
+        let l = &o.bytes;
         let w: Vec<u32> = o.bytes.as_chunks::<4>().0.iter().map(|b| u32::from_le_bytes(*b)).collect();
         let (n, o) = self.base(b, block, Self::A);
-        let (ins, r) = w[3..].split_at(w[0] as usize);
+        let (ins, r) = w[4..].split_at(w[0] as usize);
         let (outs, r) = r.split_at(w[1] as usize);
-        let (saves, code) = r.split_at(w[2] as usize);
-        if o + (w[3..].len() as i32) * 16 > 32000 { fail(g.fns[b.insts[i].a as usize].sig, "unsupported: `asm!` in a fn with that many variables"); }
+        let (saves, _) = r.split_at(w[2] as usize);
+        let code = &l[(4 + ins.len() + outs.len() + saves.len()) * 4..];
+        let (late, rel) = if w[3] != 0 { crate::asm::operands(g, b, x, w[3], code, &|r| self.constant(g, b, r), self.depth + 1) } else { Default::default() };
+        let code = if w[3] != 0 { &late } else { code };
+        for r in &b.extra[x + 4..x + 2 + (b.extra[x] & NARGS) as usize] { self.drop1(b, *r); }
+        if o + (w[4..].len() as i32) * 16 > 32000 { fail(g.fns[b.insts[i].a as usize].sig, "unsupported: `asm!` in a fn with that many variables"); }
         // Register, class, place.
         let go = |s: &mut Self, store: bool, w: u32| { let (r, at) = (w & 255, o + (w >> 16) as i32); if w >> 8 & 15 == 0 { s.mem(store, 3, r, n, at); } else { s.vmem(store, 16, r, n, at); } };
         for w in saves { go(self, true, *w); }
         for w in ins { go(self, false, *w); }
-        for w in code { self.code.w(*w); }
+        let n0 = self.code.n as u32;
+        for w in code.as_chunks::<4>().0 { self.code.w(u32::from_le_bytes(*w)); }
+        self.relocs.extend(rel.iter().map(|r| Reloc { at: n0 + r.at, target: r.target }));
         for w in outs { go(self, true, *w); }
         for w in saves { go(self, false, *w); }
         self.free |= Self::ARGS;

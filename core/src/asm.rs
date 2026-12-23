@@ -1,5 +1,5 @@
 //! `asm!`: the text becomes machine code here, by an assembler of our own, see docs/design/simd.md.
-use crate::target::{Arch, Target};
+use crate::{cg::{Reloc, RADDR, RFN, ROBJ}, glob::{fail, G}, ir::{op, ri, rk, Ir, Ref, OBJ, TMP}, target::{Arch, Target}, glob::res};
 
 /// Of a register. `Low`: one of the first 16 vectors, or of the first four registers of x86; `Clobber`: only its name may be given.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -147,12 +147,35 @@ fn lines(t: &Target, text: &str) -> Result<Vec<Line>, String> {
     }
     Ok(l)
 }
-/// The code of `text`.
-pub fn assemble(t: &Target, text: &str) -> Result<Vec<u8>, String> {
+/// What stands for the operand `i` in a text of which some operands are known only later, see `late`.
+pub fn mark(i: usize) -> String { format!("\u{1}{i}\u{1}") }
+/// The code of `text`, with `value` of the marked operands that are constants, and where it needs the address of which other one: `true` for a jump.
+#[cold]
+pub fn late(t: &Target, text: &str, value: &dyn Fn(usize) -> Option<i64>) -> Result<(Vec<u8>, Vec<(u32, u32, bool)>), String> {
+    let mut s = String::new();
+    for (i, x) in text.split('\u{1}').enumerate() { if i % 2 == 0 { s += x; } else if let Some(v) = value(x.parse().unwrap()) { s += &v.to_string(); } else { s += &format!("\u{1}{x}\u{1}"); } }
+    whole(t, &s)
+}
+/// `late` for the call of `asm_` at `x` of `b.extra`, whose operands from the third on are those of the marks.
+#[cold]
+pub fn operands(g: &G, b: &Ir, x: usize, tk: u32, text: &[u8], constant: &dyn Fn(Ref) -> Option<i64>, depth: u32) -> (Vec<u8>, Vec<Reloc>) {
+    let arg = |i: usize| b.extra[x + 4 + i];
+    let addr = |i: usize| -> Option<(u32, bool)> { let r = arg(i); if rk(r) == OBJ { return Some((ri(r) as u32, false)); } let k = b.insts.get(ri(r)).filter(|k| rk(r) == TMP && k.op == op::FNADDR)?; Some((g.code_of(res(g, b.ltres, k.b), depth), true)) };
+    let value = |i: usize| if addr(i).is_some() { None } else { Some(constant(arg(i)).unwrap_or_else(|| fail(tk, "unsupported: this constant in `asm!`"))) };
+    let (code, rel) = late(g.target, std::str::from_utf8(text).unwrap(), &value).unwrap_or_else(|m| fail(tk, if m.starts_with("unsupported") { m } else { format!("in `asm!`: {m}") }));
+    let rel = rel.iter().map(|&(at, i, jump)| { let (t, f) = addr(i as usize).unwrap(); if jump && !f { fail(tk, "unsupported: a jump to a static in `asm!`"); } Reloc { at, target: t | if jump { RFN } else if f { RADDR } else { ROBJ } } }).collect();
+    (code, rel)
+}
+/// The code of `text`, which needs no address.
+pub fn assemble(t: &Target, text: &str) -> Result<Vec<u8>, String> { whole(t, text).map(|x| x.0) }
+fn whole(t: &Target, text: &str) -> Result<(Vec<u8>, Vec<(u32, u32, bool)>), String> {
     let l = lines(t, text)?;
     let mut long = vec![t.arch != Arch::X64; l.len()];
     let mut at = vec![0usize; l.len() + 1];
     let mut out = vec![];
+    let mut rel = vec![];
+    // The operand that a name stands for.
+    let sym = |s: &str| -> Option<u32> { s.strip_prefix('\u{1}')?.strip_suffix('\u{1}')?.parse().ok() };
     // Where a label is that a line names, from its own start on.
     let find = |i: usize, s: &str, at: &[usize]| -> Result<i64, String> {
         let digits = s.trim_end_matches(['b', 'f']);
@@ -164,26 +187,50 @@ pub fn assemble(t: &Target, text: &str) -> Result<Vec<u8>, String> {
     // The first time around the distances are not known; on x86-64 jumps are as short as they can be, so again until nothing moves.
     for round in 0.. {
         let (old, mut moved) = (at.clone(), false);
-        out.clear();
+        out.clear(); rel.clear();
+        let mut pair = false;
         for (i, x) in l.iter().enumerate() {
             at[i] = out.len();
-            if x.op.is_empty() { continue; }
+            if x.op.is_empty() || std::mem::take(&mut pair) { continue; }
             if x.op.starts_with('.') { directive(t, x, &mut out)?; continue; }
-            let to = |s: &str| if round == 0 { find(i, s, &at).map(|_| 0) } else { find(i, s, &old) };
+            let named = std::cell::Cell::new(None);
+            let to = |s: &str| if let Some(i) = sym(s.strip_suffix("@PLT").unwrap_or(s)) { named.set(Some(i)); Ok(if t.arch == Arch::X64 { FAR } else { 0 }) } else if round == 0 { find(i, s, &at).map(|_| 0) } else { find(i, s, &old) };
             if t.arch == Arch::X64 {
                 match crate::asm_x86::one(&x.op, &x.args, !long[i], &to) { Err(e) if e == "far" => { long[i] = true; moved = true; out.extend(crate::asm_x86::one(&x.op, &x.args, false, &to)?); } r => out.extend(r?) }
+                // The distance has to be the last of the instruction.
+                if let Some(n) = named.get() {
+                    let k = out.len();
+                    if k - at[i] < 5 || out[k - 4..] != (FAR as i32 - (k - at[i]) as i32).to_le_bytes() { return Err("unsupported: `sym` in this instruction".into()); }
+                    rel.push((k as u32 - 4, n, false));
+                }
+                continue;
+            }
+            // The page of an address, and in the next line where in it: they are one for the linker.
+            if x.op == "adrp" {
+                let no = || String::from("unsupported: `adrp` without an `add` of the same `sym` in the next line");
+                let ([r, s], Some(y)) = (&x.args[..], l.get(i + 1)) else { return Err(no()) };
+                let ([d, a, o], Some(n)) = (&y.args[..], sym(s.strip_suffix("@PAGE").unwrap_or(s))) else { return Err(no()) };
+                let o = o.trim_start_matches('#');
+                if y.op != "add" || !y.labels.is_empty() || !a.eq_ignore_ascii_case(r) || sym(o.strip_prefix(":lo12:").or_else(|| o.strip_suffix("@PAGEOFF")).unwrap_or("")) != Some(n) { return Err(no()); }
+                let add = crate::asm_arm::one("add", &[d.to_ascii_lowercase(), a.to_ascii_lowercase(), "#0".into()], &to)?;
+                out.extend((0x9000_0000 | add >> 5 & 31).to_le_bytes()); out.extend(add.to_le_bytes());
+                rel.push((at[i] as u32, n, false));
+                pair = true;
                 continue;
             }
             let jump = matches!(x.op.as_str(), "b" | "bl" | "cbz" | "cbnz" | "tbz" | "tbnz" | "adr") || x.op.starts_with("b.");
             let args: Vec<String> = x.args.iter().map(|a| if jump { a.clone() } else { a.to_ascii_lowercase() }).collect();
             out.extend(crate::asm_arm::one(&x.op, &args, &to)?.to_le_bytes());
+            if let Some(n) = named.get() { if !matches!(x.op.as_str(), "b" | "bl") { return Err(format!("unsupported: `sym` in `{}`", x.op)); } rel.push((at[i] as u32, n, true)); }
         }
         at[l.len()] = out.len();
         if round > 0 && at == old && !moved { break; }
         if round > 50 { return Err("labels do not come to rest".into()); }
     }
-    Ok(out)
+    Ok((out, rel))
 }
+/// For now the distance to a name of which only the linker knows where it is: too far for a short jump.
+const FAR: i64 = 1 << 20;
 fn directive(t: &Target, x: &Line, out: &mut Vec<u8>) -> Result<(), String> {
     let n = |s: &String| num(s).ok_or_else(|| format!("expected a number: `{s}`"));
     let size = match x.op.as_str() {
