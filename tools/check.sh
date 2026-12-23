@@ -51,6 +51,7 @@ tests/volatile.sh $D || touch $T/bad; tests/wasm_exports.sh $D || touch $T/bad; 
 tools/cutfile.py target/bench/r100.rs $T/tree > /dev/null
 n=$( (perl -e 'alarm 10; exec @ARGV' $D target/bench/r100.rs -o $T/whole -j 1; shasum < $T/whole; for j in 1 2 8; do for k in 999999999 5000; do rm -f $T/cut; CHUNK=$k perl -e 'alarm 10; exec @ARGV' $D $T/tree/main.rs -o $T/cut -j $j; shasum < $T/cut; done; done) | sort -u | wc -l)
 echo "r100 as a tree of files: $((n)) distinct outputs (want 1)"; [ $((n)) = 1 ] || touch $T/bad
+[ -z "$SLOT_PID" ] || kill -USR1 $SLOT_PID # this machine is done: its place is free for others while we wait for the other one
 wait
 if [ "$leaf" ]; then sed 's/^/leaf: /' $T/leaf; grep -q '^exit 0' $T/leaf || touch $T/bad; [ $(grep -c '^hash' $T/h) = 9 ] && cmp <(grep '^hash' $T/h) <(grep '^hash' $T/leaf) && echo "same hashes on both hosts" || { echo "HASHES DIFFER between the hosts"; touch $T/bad; }; fi
 [ -e $T/bad ]; r=$?; rm -rf $T; [ $r = 1 ] && echo "all checks passed" || { echo "CHECK FAILED"; exit 1; }
