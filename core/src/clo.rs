@@ -748,7 +748,7 @@ impl Fx<'_> {
         for k in 0..if coro { self.coro.own.len() } else { 0 } { self.b.gargs[self.coro.own[k] as usize] = ty; }
         let lent = if coro { self.lent() } else { vec![] };
         let asy = coro && self.coro.asy;
-        let (nodes, items, kind) = self.captures(mv && !asy, ty);
+        let (nodes, items, kind) = self.captures(mv && !asy, self.g.edition_of(tk) < "2021", ty);
         // It may also have a `&mut` of the closure's to itself: that is all the same to a call by value.
         let lends = if asy && mv && items.iter().any(|i| !i.val) { 1 } else if asy && items.iter().any(|i| i.mode == WRITE && (!i.val || i.reborrow)) { NONE } else { 0 };
         if self.dr { self.elab(); }
@@ -891,8 +891,8 @@ impl Fx<'_> {
     // ------------------------------------------------------------ captures
     pub(super) fn size_of(&self, ty: Ty) -> u64 { if ty == NONE { return INF; } let t = self.norm(ty, true); if mods(t) != 0 { return self.g.pw as u64 * if self.is_fat(t) { 2 } else { 1 }; } if self.conc(t) && !self.unsized_(t) { self.g.layout(t).size as u64 } else { INF } }
     /// Works out from the finished body what it captures, makes its accesses use the captured values, and tells which `Fn` traits it has.
-    /// The rules are those of edition 2021.
-    fn captures(&mut self, mv: bool, clo: Ty) -> (Vec<Node>, Vec<Item>, u8) {
+    /// `old`: the rules before edition 2021, all of each variable that is in it, if only in `let _ = x`.
+    fn captures(&mut self, mv: bool, old: bool, clo: Ty) -> (Vec<Node>, Vec<Item>, u8) {
         if self.notes.roots.is_empty() { self.notes.clear(); if self.dr { self.end_env(&[], vec![], clo, 3); } return (vec![], vec![], 3); }
         let mut notes = std::mem::take(&mut self.notes);
         let mut b = std::mem::take(&mut self.b);
@@ -969,7 +969,7 @@ impl Fx<'_> {
         if !mv && !self.coro.own.is_empty() && uses.iter().any(|u| u.it.mode == MOVE_ && u.it.var < self.coro.base) {
             b.paths = std::mem::take(&mut self.b.paths);
             (self.b, self.notes, self.scratch) = (b, notes, Scratch { im, lm, nset, peek, taken, uses, of });
-            return self.captures(true, clo);
+            return self.captures(true, old, clo);
         }
         // One variable at a time, in the order in which they are first used: `let _ = x` is no use.
         let mut items: Vec<Item> = vec![];
@@ -989,7 +989,7 @@ impl Fx<'_> {
             let k0 = items.len();
             for u in us { self.merge_use(&mut items, k0, u.it, &nodes); }
             for u in us { let k = items[k0..].iter().position(|i| self.covers(&nodes, i.at, u.it.at) == 2).map_or(NONE, |x| (k0 + x) as u32); let o = &mut of[u.acc as usize]; if k == NONE || *o != NONE && *o != k { *o = NONE - 1; } else { *o = k; } }
-            if us.iter().any(|u| of[u.acc as usize] == NONE - 1) || items[k0..].iter().any(|i| i.val && i.at.ty == NONE) || twins.contains(&v) {
+            if us.iter().any(|u| of[u.acc as usize] == NONE - 1) || items[k0..].iter().any(|i| i.val && i.at.ty == NONE) || twins.contains(&v) || old {
                 // An access that no single part serves: all of the variable.
                 items.truncate(k0);
                 let node = nodes.iter().position(|n| n.step == Step::Var(v)).unwrap() as u32;
@@ -997,6 +997,10 @@ impl Fx<'_> {
                 for u in us { of[u.acc as usize] = k0 as u32; }
             }
         }
+        if old { for &v in &vars { if !items.iter().any(|i| i.var == v) {
+            let node = nodes.iter().position(|n| n.step == Step::Var(v)).unwrap() as u32;
+            items.push(Item { var: v, at: Place { node, off: 0, size: INF, ty: self.vars[v as usize].ty() }, val: mv, mode: READ, reborrow: false, bx: NONE });
+        } } }
         for it in &mut items {
             let Node { par, off, step: Step::Deref(t, bx) } = nodes[it.at.node as usize] else { continue };
             // A reference to all that one points to is a copy of that one. So is one to what a box holds, if that has a length or a vtable: these are only in the box.
