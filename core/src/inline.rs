@@ -60,6 +60,9 @@ pub fn each_ref(ins: &mut Inst, extra: &mut [u32], mut f: impl FnMut(&mut Ref)) 
 #[inline(always)]
 fn push<T>(v: &mut Vec<T>, x: T) { let n = v.len(); assert!(n < v.capacity()); unsafe { v.as_mut_ptr().add(n).write(x); v.set_len(n + 1); } }
 
+/// `z` bytes at `a` + `o` are the value `v` of type `ty`; versions of `a` and `v`.
+#[derive(Clone, Copy)]
+struct Cell { a: Ref, o: u32, z: u32, ty: Ty, v: Ref, va: u32, vv: u32 }
 #[derive(Clone, Copy)]
 struct Loc { ty: Ty, flags: u8, /** In how many loops it is made. */ depth: u8, /** Its address is a value somewhere. */ esc: bool, reads: u32 }
 /// What stands for a local of the body that is copied: a value; or with `mem` the place `r` + `off` that holds one of type `ty`.
@@ -73,7 +76,7 @@ enum Arg { Val(Ref, u32), Mem((Ref, u32), u32, Ty) }
 struct Ret { sret: (Ref, u32), gret: bool, l: (u32, u32), end: u32, single: bool }
 
 #[derive(Default)]
-struct State { /** It has calls with `SIMDC`, see `merge`. */ vecs: bool, ins: Vec<Inst>, /** `at` has places of what went before a loop, out of order. */ moved: bool, extra: Vec<u32>, locals: Vec<Loc>, bigs: Vec<i64>, gcalls: Vec<(u32, u32, u32)>, refs: Vec<u32>, map: Vec<(Ref, u32)>, subs: Vec<Sub>, stack: Vec<(u32, Ty)>, /** Per loop around here with a test that comes at its end: where that is in `old`, and the label of the body. `ends`: where loops end. */ tops: Vec<(u32, u32, u32)>, ends: Vec<u32>, args: Vec<Arg>, dead: bool, took: u32, calls: u32, /** What callees brought to it. */ frame: u32, rank: (u32, u32), out: Body, to: Vec<u32>, /// Of an instruction of the result: calls before it << 8 | loops around it.
+struct State { /** What is in memory since `cell0`: see `cell`. */ cells: Vec<Cell>, /** The block that they are of. */ cell0: u32, /** It has calls with `SIMDC`, see `merge`. */ vecs: bool, ins: Vec<Inst>, /** `at` has places of what went before a loop, out of order. */ moved: bool, extra: Vec<u32>, locals: Vec<Loc>, bigs: Vec<i64>, gcalls: Vec<(u32, u32, u32)>, refs: Vec<u32>, map: Vec<(Ref, u32)>, subs: Vec<Sub>, stack: Vec<(u32, Ty)>, /** Per loop around here with a test that comes at its end: where that is in `old`, and the label of the body. `ends`: where loops end. */ tops: Vec<(u32, u32, u32)>, ends: Vec<u32>, args: Vec<Arg>, dead: bool, took: u32, calls: u32, /** What callees brought to it. */ frame: u32, rank: (u32, u32), out: Body, to: Vec<u32>, /// Of an instruction of the result: calls before it << 8 | loops around it.
     deep: Vec<u32>, open: Vec<u32>, /** See `home`: a local of the body that is copied, and what it is here. */ homes: Vec<(u32, u32)>,
     // See `split` and `values`.
     acc: Vec<Acc>, cops: Vec<Cop>, sets: Vec<u32>, lsets: Vec<(u32, u32)>, pos: Vec<u32>, parts: Vec<Part>, first: Vec<u32>, /** When a local got a part last, or stayed whole. */ when: Vec<u32>, split: bool,
@@ -955,8 +958,37 @@ impl Inl {
         self.had(o, t, a, b, ri(v) as u32, v);
         v
     }
+    /// What was stored at `a` + `o`, or loaded from there, in this block, and since then only what is elsewhere for certain was written.
+    fn cell(&self, a: Ref, o: u32, t: Ty) -> Option<Ref> {
+        if self.s.cell0 != self.s.block { return None; }
+        self.s.cells.iter().rev().find(|c| c.a == a && c.o == o && c.ty == t && c.va == self.ver(a) && c.vv == self.ver(c.v)).map(|c| c.v)
+    }
+    /// The last instruction stores `v` there.
+    fn stored(&mut self, a: Ref, o: u32, t: Ty, v: Ref) {
+        let mut cells = std::mem::take(&mut self.s.cells); self.wrote();
+        if !self.s.cse || a == NOREF || t == NONE { return; }
+        let (z, va) = (self.g.layout(t).size, self.ver(a));
+        cells.retain(|c| if c.a == a && c.va == va { c.o + c.z <= o || o + z <= c.o } else { rk(c.a) == ADDR && rk(a) == ADDR });
+        self.s.cells = cells; self.keep(a, o, t, v);
+    }
+    /// The last instruction copies `z` bytes from `s` to `d`.
+    fn copied(&mut self, d: (Ref, u32), s: (Ref, u32), z: u32) {
+        let mut cells = std::mem::take(&mut self.s.cells); self.wrote();
+        if rk(d.0) != ADDR || self.s.cell0 != self.s.block { return; }
+        // Of `s` they stay only if nobody else can have changed it.
+        cells.retain(|c| rk(c.a) == ADDR && c.a != d.0 || c.a == s.0);
+        if s.0 != d.0 { for k in 0..cells.len() { let c = cells[k]; if c.a == s.0 && c.o >= s.1 && c.o + c.z <= s.1 + z { cells.push(Cell { a: d.0, o: c.o - s.1 + d.1, ..c }); } } cells.retain(|c| rk(c.a) == ADDR); } else { cells.retain(|c| c.a != d.0); }
+        let n = cells.len(); if n > 12 { cells.drain(..n - 12); }
+        self.s.cells = cells;
+    }
+    fn keep(&mut self, a: Ref, o: u32, t: Ty, v: Ref) {
+        if !self.s.cse || a == NOREF || v == NOREF || t == NONE { return; }
+        if self.s.cell0 != self.s.block { self.s.cell0 = self.s.block; self.s.cells.clear(); }
+        if self.s.cells.len() == 12 { self.s.cells.remove(0); }
+        let c = Cell { a, o, z: self.g.layout(t).size, ty: t, v, va: self.ver(a), vv: self.ver(v) }; self.s.cells.push(c);
+    }
     /// The last instruction writes to memory, or may do so.
-    fn wrote(&mut self) { debug_assert!(self.s.stack.iter().all(|x| x.0 != 0 || x.1 != 0), "a write that the loop does not know"); let n = self.s.ins.len() as u32; (self.s.mem, self.s.memory) = (n, n); }
+    fn wrote(&mut self) { self.s.cells.clear(); debug_assert!(self.s.stack.iter().all(|x| x.0 != 0 || x.1 != 0), "a write that the loop does not know"); let n = self.s.ins.len() as u32; (self.s.mem, self.s.memory) = (n, n); }
     /// An address: one that is only computed goes into what uses it.
     fn place(&mut self, r: Ref, o: u32) -> (Ref, u32) {
         let a = self.now(r);
@@ -1094,12 +1126,15 @@ impl Inl {
             op::SET => { let v = self.now(i.b); self.assign(i.a, v, false); }
             op::LOAD => {
                 if let Some(q) = self.hit((i.a, i.b)) { let v = self.read(q.loc, k); let w = self.conv(v, q.ty, i.ty); self.s.vals[k] = w; return; }
-                let (a, o) = self.place(i.a, i.b); if rk(a) == ADDR { if let Some(v) = self.same(op::LOAD, i.ty, a, o) { self.s.vals[k] = v; return; } let v = self.put(op::LOAD, 0, i.ty, a, o); self.had(op::LOAD, i.ty, a, o, ri(v) as u32, v); self.s.vals[k] = v; } else { self.s.vals[k] = self.one(op::LOAD, i.ty, a, o); }
+                let (a, o) = self.place(i.a, i.b);
+                if !self.s.cells.is_empty() { if let Some(v) = self.cell(a, o, i.ty) { self.s.vals[k] = v; return; } }
+                if rk(a) == ADDR { if let Some(v) = self.same(op::LOAD, i.ty, a, o) { self.s.vals[k] = v; return; } let v = self.put(op::LOAD, 0, i.ty, a, o); self.had(op::LOAD, i.ty, a, o, ri(v) as u32, v); self.s.vals[k] = v; } else { self.s.vals[k] = self.one(op::LOAD, i.ty, a, o); }
+                self.keep(a, o, i.ty, self.s.vals[k]);
             }
             op::STORE => {
                 let v = self.now(i.b);
                 if let Some(q) = self.hit((i.a, i.x as u32)) { self.full(v, i.ty); let v = self.conv(v, i.ty, q.ty); self.full(v, i.ty); self.assign(q.loc, v, q.sets == 1); return; }
-                let (a, o) = self.place(i.a, i.x as u32); self.uv(a); self.u(v); let at = self.put(op::STORE, o as u16, i.ty, a, v); self.wrote();
+                let (a, o) = self.place(i.a, i.x as u32); self.uv(a); self.u(v); let at = self.put(op::STORE, o as u16, i.ty, a, v); self.stored(a, o, i.ty, v);
                 if v != NOREF && i.ty != NONE { self.had(op::LOAD, i.ty, a, o, ri(at) as u32, v); }
             }
             op::COPY => self.move_(&i),
@@ -1185,7 +1220,7 @@ impl Inl {
         s.log.clear(); s.grave.clear(); s.cps.clear(); s.als.clear(); s.after.clear(); s.aft = NONE; s.facts.clear(); s.jumps.clear(); s.jumps.resize(s.refs.len(), Jump::default());
         s.pos.clear(); s.pos.resize(s.refs.len(), 0);
         for (k, i) in s.old.iter().enumerate() { if i.op == op::LABEL { s.pos[i.a as usize] = k as u32; } }
-        (s.dead, s.block, s.tick) = (false, 0, 0);
+        (s.dead, s.block, s.tick) = (false, 0, 0); s.cells.clear(); s.cell0 = 0;
         s.runs.clear(); s.runs.push(Run::default()); (s.mem, s.memory) = (0, 0); s.gen += 1; s.had.resize(256, Had::default()); s.ver.clear(); s.ver.resize(nl, 0); s.inl.clear(); s.inl.resize(nl, 0); s.loops = 0; s.free = 0..0;
         s.stack.clear(); s.tops.clear(); s.ends.clear();
         if s.lift {
@@ -1258,7 +1293,7 @@ impl Inl {
         let (dl, sl) = (self.is_split(x[0]), self.is_split(x[2]));
         if !dl && !sl {
             let (d, s) = (self.place(x[0], x[1]), self.place(x[2], x[3])); self.uv(d.0); self.uv(s.0);
-            self.s.extra[e..e + 4].copy_from_slice(&[d.0, d.1, s.0, s.1]); self.put(op::COPY, i.x, i.ty, i.a, 0); self.wrote(); return;
+            self.s.extra[e..e + 4].copy_from_slice(&[d.0, d.1, s.0, s.1]); self.put(op::COPY, i.x, i.ty, i.a, 0); self.copied(d, s, g.layout(i.ty).size); return;
         }
         let size = g.layout(i.ty).size;
         let d = if dl { (x[0], x[1]) } else { self.place(x[0], x[1]) }; let s = if sl { (x[2], x[3]) } else { self.place(x[2], x[3]) };
@@ -1269,9 +1304,9 @@ impl Inl {
             let q = self.s.parts[p as usize - 1]; p = q.next;
             if q.off < o || q.off + q.size > o + size { continue; }
             let at = q.off - o;
-            let (v, ty) = if sl { let f = self.hit((s.0, s.1 + at)).unwrap(); let v = self.s.kn[f.loc as usize]; (if v != NOREF { v } else { mk(LOC, f.loc) }, f.ty) } else { self.uv(s.0); { let ty = plain(q.ty); (self.put(op::LOAD, 0, ty, s.0, s.1 + at), ty) } };
+            let (v, ty) = if sl { let f = self.hit((s.0, s.1 + at)).unwrap(); let v = self.s.kn[f.loc as usize]; (if v != NOREF { v } else { mk(LOC, f.loc) }, f.ty) } else { { let ty = plain(q.ty); let had = self.cell(s.0, s.1 + at, ty); (if let Some(v) = had { v } else { self.uv(s.0); self.put(op::LOAD, 0, ty, s.0, s.1 + at) }, ty) } };
             if dl { let v = self.conv(v, ty, q.ty); self.assign(q.loc, v, q.sets == 1); }
-            else { let d = if d.1 + at > 65535 { (self.solid(d), at) } else { (d.0, d.1 + at) }; self.uv(d.0); self.u(v); self.put(op::STORE, d.1 as u16, plain(ty), d.0, v); self.wrote(); }
+            else { let d = if d.1 + at > 65535 { (self.solid(d), at) } else { (d.0, d.1 + at) }; self.uv(d.0); self.u(v); self.put(op::STORE, d.1 as u16, plain(ty), d.0, v); self.stored(d.0, d.1, plain(ty), v); }
         }
     }
 
