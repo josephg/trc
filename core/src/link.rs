@@ -126,13 +126,13 @@ const LIBC: [&str; 75] = ["__cxa_atexit", "__errno_location", "__error", "_exit"
 #[allow(clippy::too_many_arguments)]
 pub fn live<C: Gen>(g: &G, cgs: &[C], o: &Order, fnpos: &VArr<(u32, u32)>, fnobjs: &[(u32, u32)], ext: &mut Vec<u32>) {
     use std::collections::{HashMap, HashSet};
-    let cells: HashMap<u32, u32> = g.cells.lock().unwrap().iter().copied().collect();
-    let mut left: HashSet<u32> = ext.iter().copied().chain(cells.keys().map(|c| 1 << 30 | c)).collect();
     // Nor for what need not be there (`name@`), nor for the unwinder's on a Mac, which are in the library that has all of `LIBC`.
     let sure = |n: &str| LIBC.contains(&n) || n.ends_with('@') || g.target.os == "macos" && n.starts_with("_Unwind_");
-    // What the real std declares is there wherever it runs.
-    let std = |m: u32| g.real_core() && g.in_lib(m);
-    if cells.values().map(|&c| &g.consts[c as usize]).all(|c| std(c.module) || sure(g.link_name_of(c))) && ext.iter().map(|&f| &g.fns[f as usize]).all(|f| std(f.module) || sure(g.link_name(f))) { return; }
+    // What std declares is there wherever it runs, the real one's and ours.
+    let std = |m: u32| g.in_lib(m);
+    if g.cells.lock().unwrap().iter().map(|x| &g.consts[x.1 as usize]).all(|c| std(c.module) || sure(g.link_name_of(c))) && ext.iter().map(|&f| &g.fns[f as usize]).all(|f| std(f.module) || sure(g.link_name(f))) { return; }
+    let cells: HashMap<u32, u32> = g.cells.lock().unwrap().iter().copied().collect();
+    let mut left: HashSet<u32> = ext.iter().copied().chain(cells.keys().map(|c| 1 << 30 | c)).collect();
     let code: crate::HashMap<u32, u32, Bh> = fnobjs.iter().copied().collect();
     let (mut fns, mut insts, mut objs) = (vec![false; g.fns.len()], vec![false; o.ipos.len()], vec![false; g.objs.len()]);
     let mut todo = g.roots();
@@ -332,7 +332,7 @@ pub struct Shape { pub hdr: usize, pub stub: usize, pub extra: usize, pub dhead:
 /// constants from `cstart` to `at`; a new page at `text`: data from there to `dat`, zeros from `dend` to `vend`. `oaddr`: per object, 0 if left out.
 pub struct Place { pub batches: Vec<Batch>, pub bases: Vec<usize>, pub ipos: Vec<u32>, pub extra: usize, pub cstart: usize, pub at: usize, pub text: usize, pub dat: usize, pub dend: usize, pub vend: usize, pub most: usize /* that a static is aligned to, or 0 */, pub oaddr: Vec<u64> }
 /// Large and all zeros: takes no room in the file.
-pub fn zero(o: &Obj) -> bool { o.bytes.len() > 4096 && o.relocs.is_empty() && o.bytes.iter().all(|b| *b == 0) }
+pub fn zero(o: &Obj) -> bool { o.bytes.len() > 4096 && o.relocs.is_empty() && o.bytes.chunks(64).all(|c| c.iter().fold(0, |a, b| a | b) == 0) }
 /// The address of the code `t` (`Reloc::target`); of an imported fn, that of its stub.
 #[inline]
 #[allow(clippy::too_many_arguments)]

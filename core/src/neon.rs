@@ -37,31 +37,58 @@ pub fn types(g: &G, t: Ty) -> Option<String> {
 }
 const LQ: u32 = 0x3cc0_0000; const SQ: u32 = 0x3c80_0000;
 
-impl<I> Cg<I> where Cg<I>: Emit {
-    /// The number that is operand `r`, if it is constant in this instance.
-    pub fn constant(&self, g: &G, b: &Ir, r: Ref) -> Option<i64> {
-        if let Some(v) = b.cval(r) { return Some(v); }
-        if rk(r) != TMP { return None; }
-        let k = b.insts[ri(r)];
-        if k.op == op::CAST { return self.constant(g, b, k.a); }
-        // `const { N as i8 }`
-        if k.op == op::LOAD { if rk(k.a) != TMP { return None; } let s = g.layout(res(g, b.ltres, k.ty)).kind; let (z, o) = (1 << (s & 3), k.b as usize); let v = self.bytes(g, b, k.a, ri(r)).filter(|_| s & FL == 0)?.get(o..o + z)?; let v = v.iter().rev().fold(0i64, |r, b| r << 8 | *b as i64); let n = 64 - 8 * z; return Some(if s & 4 != 0 { v << n >> n } else { v }); }
-        if k.op != op::ACONST { return None; }
-        Some(g.kinsts[crate::ceval::inst(g, k.a, res(g, b.ltres, k.b)) as usize].val)
+/// The number that is operand `r`, if it is constant in this instance.
+pub fn constant(g: &G, b: &Ir, r: Ref) -> Option<i64> {
+    if let Some(v) = b.cval(r) { return Some(v); }
+    if rk(r) != TMP { return None; }
+    let k = b.insts[ri(r)];
+    if k.op == op::CAST { return constant(g, b, k.a); }
+    // `const { N as i8 }`
+    if k.op == op::LOAD { if rk(k.a) != TMP { return None; } let s = g.layout(res(g, b.ltres, k.ty)).kind; let (z, o) = (1 << (s & 3), k.b as usize); let v = bytes(g, b, k.a, ri(r)).filter(|_| s & FL == 0)?.get(o..o + z)?; let v = v.iter().rev().fold(0i64, |r, b| r << 8 | *b as i64); let n = 64 - 8 * z; return Some(if s & 4 != 0 { v << n >> n } else { v }); }
+    if k.op != op::ACONST { return None; }
+    Some(g.kinsts[crate::ceval::inst(g, k.a, res(g, b.ltres, k.b)) as usize].val)
+}
+/// The bytes of the constant at address `r`.
+pub fn bytes<'a>(g: &'a G, b: &Ir, r: Ref, i: usize) -> Option<&'a [u8]> {
+    let o = match rk(r) {
+        // An argument is a copy.
+        ADDR => { let j = (0..i).rev().find(|j| { let x = b.insts[*j]; matches!(x.op, op::COPY | op::FILL) && b.extra[x.a as usize] == r })?; let x = b.insts[j]; let e = &b.extra[x.a as usize..]; return if x.op == op::COPY && (e[1], e[3]) == (0, 0) && rk(e[2]) != ADDR { bytes(g, b, e[2], j) } else { None }; }
+        OBJ => ri(r) as u32,
+        TMP if b.insts[ri(r)].op == op::PICK => return bytes(g, b, b.insts[ri(r)].a, i),
+        TMP if b.insts[ri(r)].op == op::ACADDR => { let k = b.insts[ri(r)]; crate::ceval::obj(g, crate::ceval::inst(g, k.a, res(g, b.ltres, k.b))) }
+        _ => return None,
+    };
+    let o = g.ob(o as usize);
+    (o.unset.is_empty() && !o.var).then_some(&o.bytes[..])
+}
+/// The number that all lanes of `z` bytes of the vector at `r` are.
+pub fn lanes(g: &G, b: &Ir, r: Ref, i: usize, z: usize) -> Option<i64> {
+    if let Some(l) = bytes(g, b, r, i) { let n = |c: &[u8]| c.iter().rev().fold(0i64, |r, b| r << 8 | *b as i64); let v = n(&l[..z]); return l.chunks(z).all(|c| n(c) == v).then_some(v); }
+    let v = splat(b, g, r, i)?;
+    constant(g, b, v)
+}
+/// The number that a vector at `r` is made of, if all lanes are the same: a value from before.
+pub fn splat(b: &Ir, g: &G, r: Ref, i: usize) -> Option<Ref> {
+    // Back to where it was made, if there is no way around.
+    let mut r = r;
+    for j in (0..i).rev() {
+        let x = b.insts[j];
+        match x.op {
+            op::LABEL | op::JMP | op::BRT | op::BRF | op::TRAP | op::RET | op::RETG => return None,
+            op::COPY => { let e = &b.extra[x.a as usize..]; if e[0] == r { if (e[1], e[3]) != (0, 0) || rk(e[2]) != ADDR { return None; } r = e[2]; } else if rk(e[0]) != ADDR { return None; } }
+            op::FILL => { let e = &b.extra[x.a as usize..]; if e[0] == r || rk(e[0]) != ADDR { return None; } }
+            op::STORE | op::PADD => if x.a == r || x.op == op::STORE && rk(x.a) != ADDR { return None; },
+            op::CALL | op::CALLG => {
+                let e = &b.extra[x.b as usize..];
+                if e[1] != r { if e[0] & SIMDC == 0 { return None; } continue; }
+                let f = &g.fns[if x.a & GENF == 0 { x.a } else { b.gcalls[(x.a & !GENF) as usize].0 } as usize];
+                // `Simd::splat` in core is just that.
+                return if e[0] & NARGS == 1 && (g.name(f.name) == "simd_splat" && e[0] & SIMDC != 0 || g.name(f.name) == "splat" && g.in_core(f.module)) { Some(e[2]) } else { None };
+            }
+            _ => {}
+        }
     }
-    /// The bytes of the constant at address `r`.
-    pub fn bytes<'a>(&self, g: &'a G, b: &Ir, r: Ref, i: usize) -> Option<&'a [u8]> {
-        let o = match rk(r) {
-            // An argument is a copy.
-            ADDR => { let j = (0..i).rev().find(|j| { let x = b.insts[*j]; matches!(x.op, op::COPY | op::FILL) && b.extra[x.a as usize] == r })?; let x = b.insts[j]; let e = &b.extra[x.a as usize..]; return if x.op == op::COPY && (e[1], e[3]) == (0, 0) && rk(e[2]) != ADDR { self.bytes(g, b, e[2], j) } else { None }; }
-            OBJ => ri(r) as u32,
-            TMP if b.insts[ri(r)].op == op::PICK => return self.bytes(g, b, b.insts[ri(r)].a, i),
-            TMP if b.insts[ri(r)].op == op::ACADDR => { let k = b.insts[ri(r)]; crate::ceval::obj(g, crate::ceval::inst(g, k.a, res(g, b.ltres, k.b))) }
-            _ => return None,
-        };
-        let o = g.ob(o as usize);
-        (o.unset.is_empty() && !o.var).then_some(&o.bytes[..])
-    }
+    None
 }
 impl Cg<Arm64> {
     /// Moves `size` bytes, a power of two up to 16, between `v` and memory.
@@ -125,7 +152,7 @@ impl Cg<Arm64> {
         let e = words[0] >> 16 & 0x7f;
         for (j, &(c, at)) in ks.iter().enumerate() {
             if matches!(c, 'v' | 'x' | 'p' | '_') { continue; }
-            let v = if c == 'L' { let Some(l) = self.bytes(g, b, args[j].0, i) else { return false }; let k = g.vector(ps[j]).map_or(0, |(e, _)| g.layout(e).kind & 3); l[..1 << k].iter().rev().fold(0i64, |r, b| r << 8 | *b as i64) } else { let Some(v) = self.constant(g, b, args[j].0) else { return false }; v };
+            let v = if c == 'L' { let Some(l) = bytes(g, b, args[j].0, i) else { return false }; let k = g.vector(ps[j]).map_or(0, |(e, _)| g.layout(e).kind & 3); l[..1 << k].iter().rev().fold(0i64, |r, b| r << 8 | *b as i64) } else { let Some(v) = constant(g, b, args[j].0) else { return false }; v };
             let v = v as u32;
             match c {
                 'n' if v != 0 => return false,
@@ -182,7 +209,7 @@ impl Cg<Arm64> {
         let l = &g.ob(ri(b.extra[x + 3])).bytes;
         let w = |i: usize| u32::from_le_bytes(l[4 * i..][..4].try_into().unwrap());
         let (text, tk) = (&l[4 * (4 + w(0) + w(1) + w(2)) as usize..], w(3));
-        let (late, rel) = if tk != 0 { crate::asm::operands(g, b, x, tk, text, &|r| self.constant(g, b, r), self.depth + 1) } else { Default::default() };
+        let (late, rel) = if tk != 0 { crate::asm::operands(g, b, x, tk, text, &|r| constant(g, b, r), self.depth + 1) } else { Default::default() };
         let n0 = self.code.n as u32;
         for w in (if tk != 0 { &late } else { text }).as_chunks::<4>().0 { self.code.w(u32::from_le_bytes(*w)); }
         self.relocs.extend(rel.iter().map(|r| Reloc { at: n0 + r.at, target: r.target }));
@@ -215,7 +242,7 @@ impl Cg<Arm64> {
         if k == 0 || g.layout(g.inner(ps[0])).kind != 0 { return false; }
         // As bits, if it has a point.
         let (z, k) = ((k & 3) as i32, if k & FL != 0 { k & 3 } else { k & 7 });
-        let idx = self.constant(g, b, args[1].0);
+        let idx = constant(g, b, args[1].0);
         let (n, o) = self.base(b, args[0].0, Self::A);
         if let Some(c) = idx { self.drop1(b, args[1].0); self.mem(false, k, 0, n, o + ((c as i32) << z)); return true; }
         self.addi(Self::A, n, o as i64);
@@ -232,7 +259,7 @@ impl Cg<Arm64> {
         let (z, k) = (g.layout(ps[0]).size, g.layout(g.inner(ps[2])).kind);
         if k == 0 || !matches!(z, 8 | 16) || g.layout(g.inner(ps[0])).kind != 0 || sret == NOREF { return false; }
         let lg = (k & 3) as u32;
-        let idx = self.constant(g, b, args[1].0);
+        let idx = constant(g, b, args[1].0);
         let (n, o) = self.base(b, args[0].0, Self::A);
         self.vmem(false, z, 0, n, o);
         if let Some(c) = idx {
@@ -256,7 +283,7 @@ impl Cg<Arm64> {
     }
     /// The lanes are a constant.
     fn shuffle(&mut self, g: &G, b: &Ir, i: usize, ps: &[Ty], ret: Ty, args: &[(Ref, i32, u8)], sret: Ref) -> bool {
-        let (Some((e, n)), Some((_, m)), Some(idx)) = (g.vector(ps[0]), g.vector(ret), self.bytes(g, b, args[2].0, i)) else { return false };
+        let (Some((e, n)), Some((_, m)), Some(idx)) = (g.vector(ps[0]), g.vector(ret), bytes(g, b, args[2].0, i)) else { return false };
         let (z, sx, sr) = (g.layout(e).size, g.layout(ps[0]).size, g.layout(ret).size);
         if sx < 4 || g.layout(g.inner(ps[0])).kind != 0 || g.layout(g.inner(ret)).kind != 0 || sret == NOREF { return false; }
         // Where each byte is: in the first or in the second.

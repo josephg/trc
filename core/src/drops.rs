@@ -47,6 +47,9 @@ impl Stack {
 /// value given, innermost first.
 #[derive(Clone)]
 struct Pend { src: u32, p: Ref, ty: Ty, sel: Vec<(u32, u32)>, done: bool }
+/// `cur`: how far the brackets with its operands have been read; 0: not looked for yet; `NONE`: there are none.
+#[derive(Clone, Copy, Default)]
+pub struct Term { pub st: u32, pub end: u32, cur: u32, close: u32, /** Before a method: what is before it is an operand. */ dot: u32 }
 #[derive(Default)]
 pub struct Drops {
     /// Edition 2024: what the condition of an `if let` leaves is dropped before `else`, what the tail of a block leaves before its variables.
@@ -78,6 +81,8 @@ pub struct Drops {
     /// `sch` when `chain` was made; how many of `chain` and `keep` there are up to each of its entries, if they are in that order; was nothing else due then?
     /// The last instruction that `note_due` saw; has a path changed since?
     seen: Vec<Sch>, tops: Vec<(u32, u32)>, /** The locals that say where what is in `chain` is: a panic reads them. */ keep: Vec<u32>, plain: bool, noted: u32, moved: bool,
+    /// The expression being read whose temporaries go when it ends (rustc: a terminating scope): where it begins and what ends it, or 0; see `sibling`.
+    pub term: Term,
     /// `Sch::out` and `Sch::tail` for `LABT`.
     pub out: (u32, u32),
     labs: u32,
@@ -383,8 +388,61 @@ impl Fx<'_> {
     /// A value in flight at `p + off`, until `land` or `take_arg`.
     #[inline]
     pub(super) fn part(&mut self, ty: Ty, p: Ref, off: u32) { if ty >= t::NPRIM && mods(ty) == 0 { self.part1(ty, p, off); } }
+    /// An expression begins here whose temporaries go when it ends. Gives what is to be put back then.
+    #[inline]
+    pub(super) fn term(&mut self, end: u32) -> Term { std::mem::replace(&mut self.d.term, Term { st: self.p, end, cur: 0, close: 0, dot: 0 }) }
+    /// An operand is there. Those of `Drops::term` itself, not of what is in it, live in the same scope as its temporaries: what comes last is dropped first.
+    /// That is a call, or what is made of fields or elements; for operators see `left`.
+    #[cold]
     #[inline(never)]
-    fn part1(&mut self, ty: Ty, p: Ref, off: u32) { if self.nd(ty) || self.coro.out != NONE { self.d.sch.push(Sch { ty, p, off, path: NONE, lim: u32::MAX, tail: u32::MAX, own: Own::Part, cond: false, out: 0 }); } }
+    fn sibling(&mut self) {
+        let (g, p) = (self.g, self.p);
+        let mut x = self.d.term;
+        if x.cur == 0 {
+            // `(e)` is `e`. Then a path or a value with fields and calls behind it; the last brackets count.
+            (x.cur, x.close) = (NONE, NONE);
+            let mut q = x.st;
+            let ends = |q: u32| q >= x.end || matches!(g.tok(q) & 63, k::SEMI | k::RC | k::LC | k::RP | k::RB | k::COMMA | k::FATARROW | k::ANDAND | k::OROR);
+            let single = |q: u32| { let e = q + (g.tok(q) >> 6); let mut i = q + 1; while i <= e && g.tok(i) & 63 != k::COMMA { i += if opens(g.tok(i)) { g.tok(i) >> 6 } else { 0 } + 1; } i > e && e > q + 1 };
+            while g.tok(q) & 63 == k::LP && single(q) && ends(q + (g.tok(q) >> 6) + 1) { q += 1; }
+            let mut angles = false;
+            while !ends(q) || g.tok(q) & 63 == k::LC && !self.nostruct && q > x.st && matches!(g.tok(q - 1) & 63, k::IDENT | k::GT | k::SHR) {
+                let t = g.tok(q);
+                if opens(t) { let e = q + (t >> 6); if ends(e + 1) { (x.cur, x.close) = (q + 1, e); if q > x.st + 1 { x.dot = match g.tok(q - 1) & 63 { k::IDENT if g.tok(q - 2) == k::DOT => q - 2, k::GT | k::SHR => (x.st..q).rev().take(64).find(|i| g.tok(*i) == k::DOT).unwrap_or(0), _ => 0 }; } break; } angles = false; q = e + 1; continue; }
+                match t & 63 { k::LT if q > x.st && g.tok(q - 1) == k::PATH => angles = true, k::IDENT | k::PATH | k::DOT | k::INT => {} k::KW if t == kw(s::SELF) || t == kw(s::SELFTY) || t == kw(s::CRATE) || t == kw(s::SUPER) => {} _ if angles || t == odd::QUEST => {} _ => break }
+                q += 1;
+            }
+        }
+        if x.cur != NONE && (x.cur..=x.close).contains(&p) {
+            while x.cur < p { let t = g.tok(x.cur); let n = x.cur + if opens(t) { t >> 6 } else { 0 } + 1; if n > p { break; } x.cur = n; }
+            // It is whole, or is what the method is called on; not the left side of an operator.
+            if x.cur == p && (p == x.close || g.tok(p) & 63 == k::COMMA || matches!(g.tok(p - 1) & 63, k::LP | k::LB | k::LC)) { self.d.tail = self.d.sch.len() as u32; }
+        }
+        else if x.dot != 0 && (x.dot..x.cur).contains(&p) { self.d.tail = self.d.sch.len() as u32; }
+        self.d.term = x;
+    }
+    /// The left operand of the operator before the cursor is there, which binds as `pr` says; it began at `st`.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn left(&mut self, st: u32, pr: u8) {
+        let (g, x) = (self.g, self.d.term);
+        // Only brackets may be before it, and nothing behind that binds less.
+        if st < x.st || st > x.st + 32 || (x.st..st).any(|q| g.tok(q) & 63 != k::LP) { return; }
+        let (mut q, mut operand) = (self.p, false);
+        let ends = |t: u32| matches!(t & 63, k::SEMI | k::RC | k::RB | k::COMMA | k::FATARROW | k::ANDAND | k::OROR);
+        loop {
+            let t = g.tok(q);
+            if q >= x.end || ends(t) || operand && t & 63 == k::LC && self.nostruct { break; }
+            // Behind such a bracket nothing may follow that takes it as an operand.
+            if t & 63 == k::RP { q += 1; if q >= x.end || ends(g.tok(q)) || matches!(g.tok(q) & 63, k::RP | k::LC) { continue; } return; }
+            if operand && t < 64 && t != k::LT && matches!(crate::fx::prec(t), 1..) && crate::fx::prec(t) <= pr { return; }
+            operand = opens(t) || matches!(t & 63, k::IDENT | k::INT | k::FLOAT | k::STR | k::GT | k::KW) || t == odd::QUEST;
+            q += if opens(t) { t >> 6 } else { 0 } + 1;
+        }
+        self.d.tail = self.d.sch.len() as u32;
+    }
+    #[inline(never)]
+    fn part1(&mut self, ty: Ty, p: Ref, off: u32) { if self.nd(ty) || self.coro.out != NONE { self.d.sch.push(Sch { ty, p, off, path: NONE, lim: u32::MAX, tail: u32::MAX, own: Own::Part, cond: false, out: 0 }); if self.d.term.st != 0 { self.sibling(); } } }
     #[inline]
     pub(super) fn land(&mut self, m: usize) { if self.due() > m { self.d.sch.retain(m, |_, s| s.own != Own::Part); } }
     #[inline(never)]
@@ -394,7 +452,7 @@ impl Fx<'_> {
     /// A place for an argument that is compiled later than those after it, though evaluated before them.
     pub(super) fn reserve(&mut self, ty: Ty) -> (Ref, u32) { let p = self.memlocal(ty).p; let q = self.root(p, ty, 0); self.ev(op::MOVEP, q, NONE); (p, q) }
     /// From here on the argument may be there.
-    pub(super) fn await_(&mut self, ty: Ty, (p, path): (Ref, u32)) { self.d.sch.push(Sch { ty, p, off: 0, path, lim: u32::MAX, tail: u32::MAX, own: Own::Part, cond: false, out: 0 }); }
+    pub(super) fn await_(&mut self, ty: Ty, (p, path): (Ref, u32)) { self.d.sch.push(Sch { ty, p, off: 0, path, lim: u32::MAX, tail: u32::MAX, own: Own::Part, cond: false, out: 0 }); if self.d.term.st != 0 { self.sibling(); } }
     /// The last argument queued is the one.
     pub(super) fn arrive(&mut self, (p, path): (Ref, u32)) {
         let (a, _) = *self.args.last().unwrap();
@@ -655,10 +713,12 @@ impl Fx<'_> {
         let b = &mut self.b;
         let mut inner = vec![false; np];
         for q in 0..np { let p = b.paths[q].par; inner[q] = p != NONE && (solid[p as usize] || inner[p as usize]); }
-        // Elements of arrays that are never moved are part of the runs between those that are.
-        let mut used = vec![false; np];
-        for x in &b.insts { if x.op == op::MOVEP { let mut q = x.a; while q != NONE && !used[q as usize] { used[q as usize] = true; q = b.paths[q as usize].par; } } }
-        let idle: Vec<bool> = (0..np).map(|q| !used[q] && elem[q]).collect();
+        // Elements of arrays that are never moved are part of the runs between those that are, and what is only looked at is no part of its own either.
+        let (mut used, mut own) = (vec![false; np], vec![false; np]);
+        let up = |l: &mut Vec<bool>, mut q: u32| while q != NONE && !l[q as usize] { l[q as usize] = true; q = b.paths[q as usize].par; };
+        for x in &b.insts { match x.op { op::MOVEP => { up(&mut used, x.a); up(&mut own, x.a); } op::INITP | op::VARP => up(&mut own, x.a), op::DROP => up(&mut own, x.b), _ => {} } }
+        for n in &b.nodes { up(&mut own, n.b); }
+        let idle: Vec<bool> = (0..np).map(|q| if elem[q] { !used[q] } else { !own[q] }).collect();
         let w = np.div_ceil(64);
         // Parts of each path, in the order made: parents come first.
         let (mut first, mut next) = (vec![NONE; np], vec![NONE; np]);
