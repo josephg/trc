@@ -171,6 +171,31 @@ def test_damaged_below(place):
         check_all_images(place, cache, f'below, without {gone}')
 
 
+def test_library_stands_on_gone(place):
+    """A library of the user's stands on an image that the program does not ask for, and that is gone, damaged or in another cache."""
+    cache, other = place.path / 'given', place.path / 'other'
+    (place.path / 'a.rs').write_text('extern crate proc_macro; pub fn text() -> &\'static str { let _ = proc_macro::is_available(); "hello" }')
+    (place.path / 'hello.rs').write_text('fn main() { println!("{}", a::text()); }')
+    subprocess.run([place.compiler, '--crate-type', 'lib', 'a.rs', '-o', 'liba.rlib'], cwd=place.path, env=dict(os.environ, DERUST_CACHE=str(cache)), capture_output=True)
+    image = next(cache.glob('*/libproc_macro'))
+    good = image.read_bytes()
+
+    def works(what, cache=cache):
+        process = place.start(options=['--edition', '2021', '--extern', f'a={place.path}/liba.rlib'], DERUST_CACHE=cache)
+        said = process.communicate(timeout=120)[1]
+        check(process.returncode == 0 and place.run() == 'hello\n', f'a library on an image that is {what}: {said}')
+
+    works('there')
+    image.unlink()
+    works('gone')
+    image.write_bytes(good[:50000])
+    works('damaged')
+    shutil.rmtree(cache)
+    works('gone with all others')
+    shutil.rmtree(cache)
+    works('in another cache', other)
+
+
 def test_no_room(place):
     """Files may not be long enough: that is said, nothing is left, and with room it works."""
     cache = place.path / 'given'
@@ -239,7 +264,7 @@ def test_old(place):
     check(time.time() - lock.stat().st_mtime < 60, 'it is not noted that images are used')
 
 
-TESTS = [test_places, test_together, test_killed, test_killed_alone, test_damaged, test_damaged_below, test_no_room, test_old]
+TESTS = [test_places, test_together, test_killed, test_killed_alone, test_damaged, test_damaged_below, test_library_stands_on_gone, test_no_room, test_old]
 
 
 def main():

@@ -440,13 +440,17 @@ pub static DIRS: Mutex<Vec<String>> = Mutex::new(vec![]);
 static OPEN: Mutex<Vec<(u64, Arc<Image>)>> = Mutex::new(vec![]);
 /// Files are read again, as others may be there now.
 pub fn forget() { OPEN.lock().unwrap().clear(); }
+/// Those that others stand on and that `below` did not find.
+pub static LOST: Mutex<Vec<String>> = Mutex::new(vec![]);
 /// The image that the one at `path` stands on: where it was, next to that one, or in one of `DIRS`. Another with the same path is not it, even if made from the same text.
 fn below(path: &str, (at, sum): &(String, u64), target: &'static Target) -> Option<Arc<Image>> {
     if let Some(m) = OPEN.lock().unwrap().iter().find(|m| m.0 == *sum) { return Some(m.1.clone()); }
     if at.is_empty() { return crate::core_image(target).ok().filter(|m| m.head.sum == *sum); }
     let name = std::path::Path::new(at).file_name()?;
     let dirs: Vec<std::path::PathBuf> = std::iter::once(std::path::Path::new(path).parent()?.to_path_buf()).chain(DIRS.lock().unwrap().iter().map(|d| d.into())).collect();
-    std::iter::once(at.into()).chain(dirs.into_iter().map(|d| d.join(name))).find_map(|p| open(p.to_str()?, target).ok().filter(|m| m.head.sum == *sum))
+    let m = std::iter::once(at.into()).chain(dirs.into_iter().map(|d| d.join(name))).find_map(|p| open(p.to_str()?, target).ok().filter(|m| m.head.sum == *sum));
+    if m.is_none() { LOST.lock().unwrap().push(at.clone()); }
+    m
 }
 /// `FILE@OFFSET`: an image within a file.
 fn place(p: &str) -> (&str, u64) { p.rsplit_once('@').and_then(|(a, b)| Some((a, b.parse().ok()?))).unwrap_or((p, 0)) }

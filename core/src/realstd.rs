@@ -270,11 +270,15 @@ fn weeded(d: &Path, target: &'static Target) -> bool {
 pub fn mended<'a>(on: impl Iterator<Item = &'a str>) -> bool {
     static TRIES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     let Some(from) = FROM.get() else { return false };
-    let ours: Vec<&str> = on.filter(|p| Path::new(p).parent().and_then(|d| d.file_name()?.to_str()).is_some_and(|d| d.starts_with(NAME)) && Path::new(p).file_name().and_then(|n| n.to_str()).is_some_and(is_image)).collect();
-    let Some(first) = ours.first() else { return false };
+    let mut ours: Vec<String> = on.filter(|p| Path::new(p).parent().and_then(|d| d.file_name()?.to_str()).is_some_and(|d| d.starts_with(NAME)) && Path::new(p).file_name().and_then(|n| n.to_str()).is_some_and(is_image)).map(|p| p.into()).collect();
+    let Some(first) = ours.first().cloned() else { return false };
     let tried = TRIES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     if tried == 3 { return false; }
-    let d = Path::new(first).parent().unwrap();
+    let d = Path::new(&first).parent().unwrap();
+    // A library of the user's may stand on one that this program does not ask for, such as `proc_macro`. Where the library was made the images may have been in another place.
+    let lost = std::mem::take(&mut *crate::image::LOST.lock().unwrap());
+    ours.extend(MORE.iter().map(|c| format!("lib{}", c.0)).filter(|n| lost.iter().any(|p| Path::new(p).ends_with(n))).map(|n| d.join(n).to_string_lossy().into_owned()));
+    crate::image::DIRS.lock().unwrap().push(d.to_string_lossy().into_owned());
     crate::image::forget();
     // Mostly it is a crate of the user's that is damaged: then nobody has to wait for the lock, and one more try is enough.
     if ours.iter().all(|p| crate::image::open(p, from.0).is_ok()) { return tried == 0; }
