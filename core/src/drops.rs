@@ -70,6 +70,7 @@ pub struct Drops {
     /// The place that the last index has made: a move out of it comes right behind.
     pub el: (Ref, u32, Ty),
     kids: Vec<(u32, u32)>, // per path: its first part and the next part of its parent
+    wide: std::collections::HashMap<u32, std::collections::HashMap<u32, u32>>, // of paths with many parts: these by their fields
     at: Vec<(Ref, u32)>, // per path: a place it was seen at
     pend: Vec<Pend>,
     moves: u32,
@@ -117,7 +118,7 @@ impl Fx<'_> {
     #[inline]
     pub(super) fn y24(&self, q: u32) -> bool { if q < crate::load::X0 { self.d.y24 } else { self.g.edition_of(q) >= "2024" } }
     #[inline(never)]
-    pub(super) fn reset_drops(&mut self) { let y24 = self.dr && self.g.since2024(); let d = &mut self.d; d.y24 = y24; d.sch.truncate(0); d.seen.clear(); d.tops.clear(); d.el.0 = NOREF; d.recs.clear(); d.boxes.clear(); d.held.2 = NOREF; d.kids.clear(); d.at.clear(); d.pend.clear(); d.roots.clear(); d.chains.clear(); d.chain.clear(); d.more.clear(); (d.plain, d.noted, d.moved) = (false, 0, true); d.low = usize::MAX; d.newest = None; d.moves = 0; (d.ext, d.under, d.extm, d.top) = (false, false, false, false); d.tail = u32::MAX; d.test = (0, 0, 0); }
+    pub(super) fn reset_drops(&mut self) { let y24 = self.dr && self.g.since2024(); let d = &mut self.d; d.y24 = y24; d.sch.truncate(0); d.seen.clear(); d.tops.clear(); d.el.0 = NOREF; d.recs.clear(); d.boxes.clear(); d.held.2 = NOREF; d.kids.clear(); d.wide.clear(); d.at.clear(); d.pend.clear(); d.roots.clear(); d.chains.clear(); d.chain.clear(); d.more.clear(); (d.plain, d.noted, d.moved) = (false, 0, true); d.low = usize::MAX; d.newest = None; d.moves = 0; (d.ext, d.under, d.extm, d.top) = (false, false, false, false); d.tail = u32::MAX; d.test = (0, 0, 0); }
     /// This body may have values that need drop, though others of this crate have none, see `G::mayd`.
     pub fn drops_on(&mut self) { if !self.bdr { (self.dr, self.bdr, self.unw) = (true, true, self.g.unwinds); self.reset_drops(); } }
     /// May a value of this type need drop?
@@ -156,8 +157,20 @@ impl Fx<'_> {
         q
     }
     fn child(&mut self, par: u32, fld: u32, ty: Ty, at: (Ref, u32)) -> u32 {
-        let mut q = self.d.kids[par as usize].0;
-        while q != NONE { if self.b.paths[q as usize].fld == fld { let a = &mut self.d.at[q as usize]; if a.0 == NOREF { *a = at; } return q; } q = self.d.kids[q as usize].1; }
+        let (mut q, mut n) = (self.d.kids[par as usize].0, 0);
+        while q != NONE { if n == 16 { return self.child_wide(par, fld, ty, at); } n += 1; if self.b.paths[q as usize].fld == fld { let a = &mut self.d.at[q as usize]; if a.0 == NOREF { *a = at; } return q; } q = self.d.kids[q as usize].1; }
+        self.new_path(par, fld, ty, at)
+    }
+    #[cold]
+    fn child_wide(&mut self, par: u32, fld: u32, ty: Ty, at: (Ref, u32)) -> u32 {
+        let (kids, paths) = (&self.d.kids, &self.b.paths);
+        let l = self.d.wide.entry(par).or_insert_with(|| std::iter::successors(Some(kids[par as usize].0), |q| Some(kids[*q as usize].1).filter(|q| *q != NONE)).map(|q| (paths[q as usize].fld, q)).collect());
+        if let Some(&q) = l.get(&fld) {
+            let a = &mut self.d.at[q as usize];
+            if a.0 == NOREF { *a = at; }
+            return q;
+        }
+        l.insert(fld, paths.len() as u32);
         self.new_path(par, fld, ty, at)
     }
     /// Makes the value in local `p` (its address, or a pointer to it) one whose moves are tracked.
@@ -785,7 +798,7 @@ impl Fx<'_> {
         for q in 0..np as u32 { let x = b.paths[q as usize]; let on = if x.par == NONE { x.fld == LIVE_IN } else { has(&entry, x.par) }; set(&mut entry[..w], q, on); set(&mut entry[w..], q, !on); }
         let mut nd = 0;
         let evs: Vec<u32> = (0..b.insts.len() as u32).filter(|&i| { while b.due.get(nd).is_some_and(|d| d.0 < i) { nd += 1; } b.due.get(nd).is_some_and(|d| d.0 == i) || matches!(b.insts[i as usize].op, op::LABEL | op::JMP | op::BRT | op::BRF | op::YIELD | op::RET | op::RETG | op::TRAP | op::INITP | op::MOVEP | op::VARP | op::DROP) || strict && b.insts[i as usize].op == op::NOP }).collect();
-        let (mut nodes, mut due, mut chain, mut sets): (Vec<Node>, Vec<(u32, u32)>, _, Vec<(Vec<(u32, u32)>, u32)>) = (vec![], vec![], vec![], vec![]);
+        let (mut nodes, mut due, mut chain, mut sets): (Vec<Node>, Vec<(u32, u32)>, _, std::collections::HashMap<Vec<(u32, u32)>, u32>) = (vec![], vec![], vec![], Default::default());
         let label = |b: &Body, mut l: u32| { while b.labels[l as usize].alias != 0 { l = b.labels[l as usize].alias; } l as usize };
         let mut at = vec![0u64; 2 * w * b.labels.len()];
         let mut reached = vec![false; b.labels.len()];
@@ -877,7 +890,7 @@ impl Fx<'_> {
                             let l = left!(path, cur);
                             if asy { let (a, u) = cur.split_at_mut(w); below(path, &mut |q| { set(a, q, false); set(u, q, true); }); }
                             if l.len() == 1 && l[0].1 != ST_LIVE { (x.x, x.b) = (DF_FLAG as u32, l[0].1); }
-                            else if l.len() > 1 { let at = match sets.iter().find(|s| s.0 == l) { Some(s) => s.1, None => { let at = b.extra.len() as u32; b.extra.push(l.len() as u32); for x in &l { b.extra.extend([x.0, x.1]); } sets.push((l.clone(), at)); at } }; (x.x, x.b) = (DF_OPEN as u32, at); }
+                            else if l.len() > 1 { let at = match sets.get(&l) { Some(s) => *s, None => { let at = b.extra.len() as u32; b.extra.push(l.len() as u32); for x in &l { b.extra.extend([x.0, x.1]); } sets.insert(l, at); at } }; (x.x, x.b) = (DF_OPEN as u32, at); }
                             there = !l.is_empty();
                         }
                         if there { ns.push(x); }
