@@ -207,7 +207,7 @@ fn visit<C: Gen>(g: &G, cgs: &[C], o: &Order, fnpos: &VArr<(u32, u32)>, fnobjs: 
 const PARTS: [(bool, &[usize]); 2] = [(false, &[0, 3]), (true, &[1, 2])];
 /// `all`: the batches and after them the instances that are reachable; `ipos`: the place of each instance there; `lits`: the objects
 /// made for bodies that are reachable.
-pub struct Order { /** Objects that stand for code, and it: those of the program, and those of the image that something refers to. */ pub fnobjs: Vec<(u32, u32)>, pub all: Vec<Batch>, pub lits: Vec<usize>, pub ipos: Vec<u32>, ext: Ext, /** On wasm: fns of an image that code names as themselves, see `Walk::far`. */ pub fars: Vec<u32>, /** There too: what the linker calls, or what code calls by its number. */ pub helps: Vec<u32>, /** `routines::REPORT`, if anything panics. */ pub report: u32, /** Has the program tables for the unwinder? Only if there is anything to do when something panics. */ pub unw: bool, /** Does it call `intrinsics_::attempt`? */ pub tries: bool, /** Do panics go to the core, for the hook and what is caught? Else the program ends without a word. */ pub full: bool }
+pub struct Order { /** Objects that stand for code, and it: those of the program, and those of the image that something refers to. */ pub fnobjs: Vec<(u32, u32)>, pub all: Vec<Batch>, pub lits: Vec<usize>, pub ipos: Vec<u32>, ext: Ext, /** On wasm: fns of an image that code names as themselves, see `Walk::far`. */ pub fars: Vec<u32>, /** There too: what the linker calls, or what code calls by its number. */ pub helps: Vec<u32>, /** `routines::REPORT`, if anything panics. */ pub report: u32, /** Has the program tables for the unwinder? Only if there is anything to do when something panics. */ /** Only the tables with which the stack can be walked. */ pub walk: bool, pub unw: bool, /** Does it call `intrinsics_::attempt`? */ pub tries: bool, /** Do panics go to the core, for the hook and what is caught? Else the program ends without a word. */ pub full: bool }
 /// Which fns from `lo` on are referred to; the imported ones are among them. `far`: the imported ones of other crates, in the order of the references: core has some, for `println!`.
 struct Ext { lo: usize, used: Vec<bool>, far: Vec<u32> }
 impl Ext {
@@ -226,7 +226,7 @@ pub fn order<C: Gen>(g: &G, cgs: &[C], batches: &[Batch], fnpos: &VArr<(u32, u32
     let (lit, base) = (*g.nstr1 as usize, g.base.objs as usize);
     let fnobjs = g.fnobjs.lock().unwrap().0.clone();
     let own = fnobjs.len();
-    let mut w = Walk { g, fnpos, insts, miss, base, n: 0, code: fnobjs.iter().copied().collect(), seen: vec![false; g.objs.len()], o: Order { fnobjs, all: batches.to_vec(), lits: vec![], ipos: vec![u32::MAX; g.insts.len()], ext: Ext::new(g), fars: vec![], helps: vec![], report: NONE, unw: false, tries: false, full: false } };
+    let mut w = Walk { g, fnpos, insts, miss, base, n: 0, code: fnobjs.iter().copied().collect(), seen: vec![false; g.objs.len()], o: Order { fnobjs, all: batches.to_vec(), lits: vec![], ipos: vec![u32::MAX; g.insts.len()], ext: Ext::new(g), fars: vec![], helps: vec![], report: NONE, unw: false, walk: false, tries: false, full: false } };
     let mut lates = g.lates.lock().unwrap().clone();
     lates.sort_unstable();
     for f in lates { w.add(RINST | fnpos[f as usize].1); }
@@ -254,6 +254,8 @@ pub fn order<C: Gen>(g: &G, cgs: &[C], batches: &[Batch], fnpos: &VArr<(u32, u32
         w.o.full |= w.o.unw;
         for (on, l) in PARTS { if if on { w.o.unw } else { w.o.full } { for &i in l { let x = g.uws[i].load(Relaxed); if uws >> i & 1 == 0 && x != NONE { uws |= 1 << i; w.add(RINST | x); } } } }
     }
+    // Panics that end the program say how they came about too.
+    w.o.walk = w.o.full && g.unwinds && !g.unwind && g.loud;
     w.o
 }
 /// For `--map` and tools/sizes.py: what is in the program, how large and what refers to what. A line is `c` for code or `o` for data, its number, size, name, and behind a tab numbers of the same kind.

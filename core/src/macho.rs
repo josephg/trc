@@ -45,7 +45,8 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
     let (natives, archives) = natives(g, &id);
     // What the unwinder reads comes behind the code around, and has a frame more for each part of that and one for the end.
     let (tries, full) = (o.tries, o.full);
-    let uw = o.unw.then(|| Tables::new(cgs, &o.all));
+    let unw = o.unw;
+    let uw = (unw || o.walk).then(|| Tables::new(cgs, &o.all, !unw));
     let mut c = Objects::load(g, &archives, &mut imp_names, &|_| true);
     let ob = |i: usize| g.ob(i);
     let mut libs = W(vec![]);
@@ -55,7 +56,7 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
     let ni = imp_names.len();
     // The stubs, then the panic routine; the pointers, then its state.
     let around = ni * 12 + pan.as_ref().map_or(8, |p| p.size(TELL)).next_multiple_of(16);
-    let (code_n, ptrs) = (around + uw.as_ref().map_or(if tries || full { AROUND } else { 0 }, |t| (AROUND + t.room(5)).next_multiple_of(16)), ni * 8 + pan.is_some() as usize * 8 + uw.is_some() as usize * 8);
+    let (code_n, ptrs) = (around + uw.as_ref().map_or(if tries || full { AROUND } else { 0 }, |t| (AROUND + t.room(5)).next_multiple_of(16)), ni * 8 + pan.is_some() as usize * 8 + unw as usize * 8);
     let Place { objs, batches, bases, ipos, extra: stubs, cstart, at, text, dat, dend, vend, most, mut oaddr } = place(g, o, &fnobjs, fnpos, Shape { hdr, stub: 12, extra: if c.text == 0 { code_n } else { code_n + c.align + c.text }, dhead: a(ptrs, c.align) + c.data, page: PAGE });
     // The loader moves a program by any number of pages.
     if most > PAGE { fail(0, "unsupported: a static with an alignment of more than a page"); }
@@ -93,7 +94,7 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
         let (at, to) = (oaddr[i] as usize + o as usize, |a: u64| a.wrapping_add_signed(add as i32 as i64));
         match number(oaddr[t as usize]) { None => slots.push((at, to(oaddr[t as usize]))), Some(n) => numbers.push((at, to(n))) } } }
     let (around, pers, starts_at) = (stubs + around, got + ni * 8 + pan.is_some() as usize * 8, |i: usize| code(RINST | g.uws[i].load(Relaxed)));
-    if uw.is_some() { slots.push((pers, starts_at(2) as u64)); }
+    if unw { slots.push((pers, starts_at(2) as u64)); }
     slots.sort_unstable(); slots.dedup();
     let mut starts = vec![0xffffu16; npages];
     for i in 0..slots.len() { let p = (slots[i].0 - text) / PAGE; if starts[p] == 0xffff { starts[p] = (slots[i].0 % PAGE) as u16; } if i + 1 < slots.len() && (slots[i + 1].0 - text) / PAGE == p { slots[i].1 |= ((slots[i + 1].0 - slots[i].0) as u64 / 4) << 51; } }
@@ -109,7 +110,7 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
         crate::symbols::symbols(g, batches, bases, &ipos, fnpos, &more, threads)
     });
     // With `-g` the lines are in a segment of their own. The library looks for one in the program, debuggers too, and so it needs no `.dSYM` beside it.
-    let lines = symbols.as_ref().filter(|_| g.lines).map(|s| crate::lines::tables(g, cgs, batches, bases, s, BASE, threads));
+    let lines = symbols.as_ref().filter(|_| g.lines).map(|s| crate::lines::tables(g, cgs, batches, bases, s, BASE, false, threads));
     let nlines = lines.as_ref().map_or(0, |l| l.size());
     let le = a(dend + nlines, PAGE);
     // The symbol table and its names, behind that.
@@ -127,7 +128,7 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
     let mut h = W(vec![]);
     let nlibs = natives.len() as u32;
     for v in [0xFEEDFACF, 0x0100000C, 0, 2, 11 + nlibs + symbols.is_some() as u32 + lines.is_some() as u32, 0, 0x00200085, 0] { h.u32(v); }
-    let main = if uw.is_some() { around } else { code(*g.main) };
+    let main = if unw { around } else { code(*g.main) };
     h.seg("__PAGEZERO", 0, BASE, 0, 0, 0, 0);
     h.seg("__TEXT", BASE, text as u64, 0, text as u64, 5, 2 + uw.is_some() as u32);
     // Sections may not overlap: with tables this one ends in front of them, though code of C libraries comes behind.
@@ -197,10 +198,13 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
         let room = uw.room(5);
         let bl = |at: usize, to: usize| 0x94000000 | ((to as i64 - at as i64) / 4) as u32 & 0x3ffffff;
         // stp x29,x30,[sp,#-16]!; mov x29,sp; bl main; 1: ldp x29,x30,[sp],#16; ret. Pad: bl __unwind_main; mov w0,#101; b 1b
-        let start = [0xa9bf7bfd, 0x910003fd, bl(around + 8, code(*g.main)), 0xa8c17bfd, 0xd65f03c0, bl(around + 20, starts_at(1)), 0x52800ca0, 0x17fffffc];
-        for (i, w) in start.iter().enumerate() { put(around + i * 4, &w.to_le_bytes()); }
+        if unw {
+            let start = [0xa9bf7bfd, 0x910003fd, bl(around + 8, code(*g.main)), 0xa8c17bfd, 0xd65f03c0, bl(around + 20, starts_at(1)), 0x52800ca0, 0x17fffffc];
+            for (i, w) in start.iter().enumerate() { put(around + i * 4, &w.to_le_bytes()); }
+        }
         let at = around as u32;
-        let c = uw.place(bases, &[(stubs as u32, 0, vec![]), (at, 0x0400_0000, vec![kind::TRY, 20]), (at + 32, 0x0400_0001, vec![kind::TRY, 48]), (at + AROUND as u32, 0, vec![])], text as u32);
+        let catch = |pad| if unw { vec![kind::TRY, pad] } else { vec![] };
+        let c = uw.place(bases, &[(stubs as u32, 0, vec![]), (at, 0x0400_0000, catch(20)), (at + 32, 0x0400_0001, catch(48)), (at + AROUND as u32, 0, vec![])], text as u32);
         let b = c.compact(around + AROUND, pers as u32, &code);
         if b.len() > room { fail(0, "internal: tables for the unwinder"); }
         put(around + AROUND, &b);

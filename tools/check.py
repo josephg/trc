@@ -277,7 +277,7 @@ class Steps:
         self.add("damage", f"python3 tests/damage.py {self.compiler} 200")
 
     def single_scripts(self):
-        for name in ("races", "broken_pipe", "before_main", "volatile", "wasm_exports", "link"):
+        for name in ("races", "broken_pipe", "before_main", "volatile", "wasm_exports", "link", "strip"):
             self.add(name.replace("_", "-"), f"tests/{name}.sh {self.compiler}")
         self.add("routines", f"tools/routines.sh {self.compiler} --check")
         self.add("names", f"python3 tests/names.py {self.compiler}")
