@@ -15,7 +15,7 @@ pub const LAX: u32 = 8; pub const STRICT: u32 = 16;
 pub const BIG: u32 = 32;
 /// A plain fn that calls others and has no `#[inline]`: as in rustc it is not taken in outside of the library.
 pub const OWN: u32 = 64;
-/// It looks for the names in a backtrace: a program without a table of them (`G::symbols`) calls what the key `MUTE` leads to, which does nothing. So all that reads such tables stays out of it.
+/// It looks for the names in a backtrace, or prints one: a program without a table of them (`G::symbols`) calls what the key `MUTE` leads to, which does nothing. So all that reads such tables and all that makes names readable stays out of it.
 pub const NAMES: u32 = 0x100;
 /// Bits of `Body::lib`: made with the optimisations for the library | without checks for overflow | the program's flags decide something | see there | with checks for overflow, also if the
 /// program has none.
@@ -324,8 +324,11 @@ pub fn make<C: crate::cg::Gen + 'static>(g: &'static G, threads: usize, c: C, ru
     for f in first as usize..g.fns.len() { let x = &g.fns[f]; if Some(x.name) == start && x.np == 1 && x.body != 0 && g.module_path(x.module) == "std::rt" { g.instance(f as u32, g.intern_tuple(&[t::UNIT]), 0); } }
     // See `NAMES`.
     let resolve = g.syms.find("resolve").and_then(|n| (first..g.fns.len() as u32).find(|f| { let x = &g.fns[*f as usize]; x.name == n && x.np == 0 && x.body != 0 && g.module_path(x.module) == "std::backtrace_rs::symbolize::gimli" }));
-    // It is not to be taken in, or the way around it is gone.
-    if let Some(f) = resolve { let x = g.fns.at(f as usize); x.inl = x.inl & !crate::inline::HINT_ | crate::inline::NEVER; }
+    // What prints a name that was found, a third of a small program: nobody calls it then.
+    let shown = resolve.and_then(|_| (first..g.fns.len() as u32).find(|f| { let x = &g.fns[*f as usize]; g.name(x.name) == "fmt" && x.np == 0 && x.body != 0 && x.tr & IMPLF != 0 && g.module_path(x.module) == "std::backtrace_rs::symbolize" && g.name(g.traits[g.timpls[(x.tr & !IMPLF) as usize].tr as usize].name) == "Display" }));
+    let names: Vec<u32> = resolve.into_iter().chain(shown).collect();
+    // They are not to be taken in, or the way around them is gone.
+    for f in &names { let x = g.fns.at(*f as usize); x.inl = x.inl & !crate::inline::HINT_ | crate::inline::NEVER; }
     let mute = resolve.map(|_| g.instance(FDROP, t::UNIT, 0));
     crate::subt("-");
     let (c, mut errs) = run(c, i0);
@@ -334,7 +337,7 @@ pub fn make<C: crate::cg::Gen + 'static>(g: &'static G, threads: usize, c: C, ru
     // Now that the last one is here: what alloc declares.
     for f in NBF..first { let x = &g.fns[f as usize]; if x.body == x.sig && x.body != 0 && matches!(x.import, crate::attr::NOALLOC..=crate::attr::TOALLOC3) { g.instance(f, t::UNIT, 0); } }
     for f in first as usize..g.fns.len() { let x = &g.fns[f]; if x.np == 0 && x.body != 0 && x.of_trait().is_none() { g.instance(f as u32, t::UNIT, 0); } }
-    if let (Some(f), Some(j)) = (resolve, mute) { let i = g.instance(f, t::UNIT, 0); g.note_inst(i, NAMES); g.old.made.lock().unwrap().insert([MUTE, i, 0, 0], j); }
+    if let Some(j) = mute { for f in names { let i = g.instance(f, t::UNIT, 0); g.note_inst(i, NAMES); g.old.made.lock().unwrap().insert([MUTE, i, 0, 0], j); } }
     crate::subt("list");
     // Generic bodies, for programs to make instances of.
     let l: Vec<u32> = (first..g.fns.len() as u32).filter(|f| { let x = &g.fns[*f as usize]; x.body != 0 && (x.np != 0 || x.opaques != 0) }).collect();
