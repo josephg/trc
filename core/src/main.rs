@@ -1054,7 +1054,11 @@ fn times(marks: &[(&str, f64)]) -> String { marks.iter().map(|m| format!("{} {:.
 fn outputs(g: &G, o: &opts::Opts, lib: &mut [u8], bin: &[u8]) -> i32 {
     use std::os::unix::fs::OpenOptionsExt;
     let one = |f: &str, what: &str, r: std::io::Result<()>| match r { Ok(()) => { opts::wrote(f, what); true } Err(e) => { opts::error(&format!("cannot write `{f}`: {e}"), ""); false } };
-    if !o.dep.is_empty() && !one(&o.dep, "dep-info", std::fs::write(&o.dep, load::dep_info(g, &o.about))) { return 1; }
+    if !o.dep.is_empty() {
+        if let Err(e) = std::fs::write(&o.dep, load::dep_info(g, &o.about)) { opts::error(&format!("error writing dependencies to `{}`: {e}", o.dep), ""); return 1; }
+        opts::wrote(&o.dep, "dep-info");
+    }
+    if !o.dir.is_empty() && std::fs::create_dir_all(&o.dir).is_err() { opts::error("failed to find or create the directory specified by `--out-dir`", ""); return 1; }
     // `autocfg`, with which build scripts try what the compiler can, asks for this, only to see whether it fails.
     if !o.ll.is_empty() && !one(&o.ll, "llvm-ir", std::fs::write(&o.ll, "; derust does not use LLVM and has no such code.\n")) { return 1; }
     if !o.rmeta.is_empty() && !one(&o.rmeta, "metadata", if o.lib { image::write(&o.rmeta, lib, o.repro) } else { std::fs::write(&o.rmeta, "") }) { return 1; }

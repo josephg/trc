@@ -21,6 +21,8 @@ struct Fun { name: u32, module: u32, sig: u32, body: u32, gt: u32, tr: u32, inl:
 const NOCONST: &str = "functions in traits and their impls cannot be declared const";
 /// In `Fun::tr`: an `extern "C" fn`, not in an `extern` block; there are items in the body; a `const fn`; an intrinsic; an `unsafe fn`.
 const CDEF: u32 = 1 << 31; const INNER: u32 = 1 << 30; const KONST: u32 = 1 << 29; const INTRF: u32 = 1 << 28; const UNSAFE: u32 = 1 << 27; const ASYNC: u32 = 1 << 25; /** In a block that is `extern "Rust"`. */ const RUST: u32 = 1 << 26; const TRACKED: u32 = 1 << 24; /** `#[target_feature]`. */ const FEATF: u32 = 1 << 23;
+/// In `Func::inl`, next to those of inline.rs: a fn of a library that may need a feature, see `mark`.
+pub const NEWFN: u8 = 16;
 const _: () = assert!(attr::apart(&[CDEF, INNER, KONST, INTRF, UNSAFE, RUST, ASYNC, TRACKED, FEATF]));
 #[derive(Clone, Copy)]
 struct Con { name: u32, module: u32, tok: u32, tr: u32, kind: u8 }
@@ -1469,6 +1471,95 @@ pub fn unstable_const(g: &G, c: u32, p: u32) -> bool {
     while g.tok(q) != kw(s::CONST) { q -= 1; }
     lacks(g, p, item_attr(g, q, "unstable"))
 }
+/// Is `x` an item of another crate?
+#[inline]
+pub fn older(g: &G, x: Def) -> bool {
+    let (i, b) = (di(x) as u32, &g.base);
+    match dk(x) {
+        d::FN => i < b.fns, d::MOD => i < g.old.modules, d::TYPE => i >= t::NPRIM && i < b.tys, d::CONST => i < b.consts, d::TRAIT => i < b.traits, d::ALIAS => i < b.aliases, d::CTOR => i < b.adts,
+        d::VARIANT => g.variants[i as usize].adt < b.adts, _ => false,
+    }
+}
+/// Where item `x` of another crate is: at its keyword, or at the name of a variant.
+#[cold]
+fn def_at(g: &G, x: Def) -> Option<u32> {
+    let i = di(x);
+    let back = |mut q: u32, w: u32| { while q != 0 && g.tok(q) != kw(w) { q -= 1; } q };
+    let q = match dk(x) {
+        d::FN => back(g.fns[i].sig, s::FN),
+        d::TYPE => { let a = g.adt(i as Ty)?; if a.tok == 0 { return None; } attr::name_at(g, a) - 1 }
+        d::VARIANT => { let v = &g.variants[i]; let a = &g.adts[v.adt as usize]; if a.tok == 0 { return None; } variant_at(g, attr::name_at(g, a), v.name)? }
+        d::ALIAS => back(g.aliases[i].tok, s::TYPE),
+        d::TRAIT => back(g.traits[i].tok, s::TRAIT),
+        d::CONST => back(g.consts[i].tok, if g.consts[i].kind == 0 { s::CONST } else { s::STATIC }),
+        d::MOD => back(g.modules[i].tok, s::MOD),
+        _ => return None,
+    };
+    (q != 0).then_some(q)
+}
+/// The attribute `unstable` of item `x` of another crate, or else that of the trait or the file it is in.
+#[cold]
+fn mark(g: &G, x: Def) -> Option<(u32, u32)> {
+    let q = def_at(g, x)?;
+    let r = item_attr(g, q, "unstable");
+    if r.is_some() || dk(x) == d::MOD || item_attr(g, q, "stable").is_some() { return r; }
+    if dk(x) == d::FN { if let Some(t) = g.fns[di(x)].of_trait() { return mark(g, mkdef(d::TRAIT, t)); } }
+    let mut c = g.cut(q)?;
+    while c.s > c.file.s { c = g.cut(c.base - 1).filter(|b| b.base < c.base && std::ptr::eq(b.file, c.file))?; }
+    let mut q = c.base;
+    while g.tok(q) == k::HASH && g.tok(q + 1) == k::BANG && g.tok(q + 2) & 63 == k::LB {
+        let end = q + 2 + (g.tok(q + 2) >> 6);
+        if g.tok(q + 3) & 63 == k::IDENT && g.name(g.tok(q + 3) >> 6) == "unstable" { return Some((q + 3, end)); }
+        q = end + 1;
+    }
+    None
+}
+/// Where the variant `name` of the enum whose name is at `q` is.
+fn variant_at(g: &G, mut q: u32, name: u32) -> Option<u32> {
+    while g.tok(q) & 63 != k::LC { q += 1; }
+    let end = q + (g.tok(q) >> 6);
+    q += 1;
+    while q < end {
+        let t = g.tok(q);
+        if t == tok(k::IDENT, name) && matches!(g.tok(q - 1) & 63, k::LC | k::COMMA | k::RB) { return Some(q); }
+        q += if opens(t) { t >> 6 } else { 0 } + 1;
+    }
+    None
+}
+/// Does item `x` of a library need a feature that the crate of token `p` does not have?
+#[cold]
+#[inline(never)]
+pub fn unstable_item(g: &G, x: Def, p: u32) -> bool { lacks(g, p, mark(g, x)) }
+/// Did the text of this crate write the token at `q`, not a macro of a library? Those may use what they like.
+#[cold]
+pub fn by_hand(g: &G, q: u32) -> bool {
+    if crate::inside() || g.core.1 == u32::MAX || !g.own(q) { return false; }
+    let mut w = q;
+    while w >= crate::load::X0 {
+        // `proc_macro::quote!` is a program, but one of the library.
+        let c = g.ctx(w);
+        if c != 0 && g.tok(g.tok(c & !crate::mac::CTX)) & 63 == k::MACID && matches!(g.name(g.tok(g.tok(c & !crate::mac::CTX)) >> 6), "quote" | "quote_spanned") && g.sidew((c & !crate::mac::CTX) + 1) & !crate::mac::INNER == 0 { return false; }
+        w = g.writer(w);
+    }
+    g.mine(w) && !crate::mac::in_prelude(w)
+}
+/// The feature that the attribute at `at` names.
+fn feature_at(g: &G, at: (u32, u32)) -> String { (at.0..at.1).find(|q| g.tok(*q) & 63 == k::STR).map_or(String::new(), |q| String::from_utf8_lossy(&crate::lex::str_bytes(g.lit(g.tok(q) >> 6), 0)).into_owned()) }
+/// Rejects the use at `q` of `x`, an item of a library, if it needs a feature that this crate does not have.
+#[cold]
+#[inline(never)]
+pub fn stable(g: &G, x: Def, q: u32) {
+    // `core::intrinsics` has rules of its own, see `G::gated`.
+    if x == mkdef(d::MOD, *g.intrm) || !by_hand(g, q) { return; }
+    refuse_at(g, mark(g, x), q);
+}
+/// The same for the attribute `unstable` at `at`.
+#[cold]
+pub fn refuse_at(g: &G, at: Option<(u32, u32)>, q: u32) { if let Some(a) = at { if lacks(g, q, at) { fail(q, format!("use of unstable library feature `{}`", feature_at(g, a))); } } }
+/// Is fn `f` of a library `const` only with a feature that the crate of token `p` does not have?
+#[cold]
+#[inline(never)]
+pub fn const_unstable(g: &G, f: u32, p: u32) -> bool { lacks(g, p, fn_attr(g, f, "rustc_const_unstable")) }
 /// Does the crate of token `p` lack the feature that the attribute `unstable` at `at` names?
 fn lacks(g: &G, p: u32, at: Option<(u32, u32)>) -> bool {
     let (own, a) = (g.own(p), crate::image::away());
@@ -1476,8 +1567,9 @@ fn lacks(g: &G, p: u32, at: Option<(u32, u32)>) -> bool {
     let c = if a != 0 { g.crates.iter().find(|c| c.root == a).unwrap_or_else(|| g.crate_at(p)) } else { g.crate_at(p) };
     if !own && c.feats & crate::mac::STAGED != 0 { return false; }
     let Some((q, end)) = at else { return false };
-    let n = (q + 2..end).find(|x| g.tok(*x) & 63 == k::IDENT && g.name(g.tok(*x) >> 6) == "feature" && g.tok(*x + 2) & 63 == k::STR);
-    n.is_some_and(|x| { let n = crate::lex::str_bytes(g.lit(g.tok(x + 2) >> 6), 0); if own { !g.mac.named.lock().unwrap().iter().any(|f| g.name(*f).as_bytes() == n) } else { !c.named.lines().any(|f| f.as_bytes() == n) } })
+    let on = |x: u32| { let n = crate::lex::str_bytes(g.lit(g.tok(x + 2) >> 6), 0); if own { g.mac.named.lock().unwrap().iter().any(|f| g.name(*f).as_bytes() == n) } else { c.named.lines().any(|f| f.as_bytes() == n) } };
+    let mut l = (q + 2..end).filter(|x| g.tok(*x) & 63 == k::IDENT && matches!(g.name(g.tok(*x) >> 6), "feature" | "implied_by") && g.tok(*x + 2) & 63 == k::STR).peekable();
+    l.peek().is_some() && !l.any(on)
 }
 /// Where attribute `name` of fn `f` is, and its end.
 #[cold]
@@ -1998,6 +2090,7 @@ fn adopt(g: &G, i0: u32, t0: u32) {
 /// Copies a piece into the tables. Returns names (owner, symbol) that were taken.
 fn put(g: &G, p: &Piece, b: &Base, mods: &Mods) -> Vec<(u32, u32)> {
     let mut bad = vec![];
+    let staged = g.feat(crate::mac::STAGED);
     let md = |m: u32| mods.get(g, m, 0);
     // Items of a trait have its parameters, `Self` first.
     let of = |tr: u32| if tr == 0 { (0, NONE, 0, 0) } else { let t = &p.traits[tr as usize - 1]; (tr + b.traits, t::PARAM0, t.gt, t.np) };
@@ -2005,8 +2098,10 @@ fn put(g: &G, p: &Piece, b: &Base, mods: &Mods) -> Vec<(u32, u32)> {
         let c = x.tr & CDEF != 0;
         let (tr, self_ty, igt, _) = of(x.tr & !(CDEF | INNER | KONST | INTRF | UNSAFE | RUST | ASYNC | TRACKED | FEATF));
         let feat = x.tr & (FEATF | UNSAFE) == FEATF && x.body != 0;
+        let has = |n| { let mut q = x.sig; while g.tok(q) != kw(s::FN) { q -= 1; } item_attr(g, q, n).is_some() };
+        let new = staged && x.sig != 0 && (!has("stable") || has("rustc_const_unstable"));
         if feat && tr != 0 { fail(x.sig, "cannot be applied to safe trait method: `#[target_feature(..)]`"); }
-        g.fns.set(b.fns as usize + i, Func { name: x.name, module: md(x.module), self_ty, sig: x.sig, body: x.body, params: 0, nparams: 0, ret: 0, has_self: false, sized: false, cabi: c || tr == 0 && x.body == 0 && x.tr & RUST == 0, vari: false, unsaf: x.tr & UNSAFE != 0 || feat, feat, asyn: x.tr & ASYNC != 0, inner: x.tr & INNER != 0, konst: x.tr & KONST != 0, track: x.tr & TRACKED != 0, anon: false, opaques: 0, gives: false, inl: x.inl, intr: if x.tr & INTRF != 0 { INTRINSICS.iter().position(|n| *n == g.name(x.name)).map_or(0, |i| i as u8 + 1) } else { 0 }, import: 0, igt, gt: x.gt, tr, b0: 0, nb: 0, nig: 0, nib: 0, np: 0, vis: 0 });
+        g.fns.set(b.fns as usize + i, Func { name: x.name, module: md(x.module), self_ty, sig: x.sig, body: x.body, params: 0, nparams: 0, ret: 0, has_self: false, sized: false, cabi: c || tr == 0 && x.body == 0 && x.tr & RUST == 0, vari: false, unsaf: x.tr & UNSAFE != 0 || feat, feat, asyn: x.tr & ASYNC != 0, inner: x.tr & INNER != 0, konst: x.tr & KONST != 0, track: x.tr & TRACKED != 0, anon: false, opaques: 0, gives: false, inl: x.inl | if new { NEWFN } else { 0 }, intr: if x.tr & INTRF != 0 { INTRINSICS.iter().position(|n| *n == g.name(x.name)).map_or(0, |i| i as u8 + 1) } else { 0 }, import: 0, igt, gt: x.gt, tr, b0: 0, nb: 0, nig: 0, nib: 0, np: 0, vis: 0 });
     }
     let bare = |x: &Fun| x.tr & (INTRF | CDEF) == INTRF;
     if p.fns.iter().any(bare) { g.bare.lock().unwrap().extend((0..p.fns.len()).filter(|&i| bare(&p.fns[i])).map(|i| b.fns + i as u32)); }
