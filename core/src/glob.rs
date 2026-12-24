@@ -159,7 +159,7 @@ pub fn di(x: Def) -> usize { (x & 0xfff_ffff) as usize }
 pub struct Cand { pub def: Def, pub next: u32 /* + 1 */ }
 #[derive(Clone, Copy, Default)]
 /// Module 0 stands above all crates: what is visible in it is visible everywhere, and `::x` looks there, see `G::outside`. The roots of all crates are below it.
-pub struct Module { /* a block with items in it, see `Collect::inside`; `parent` is what it is in, which may be another one */ pub block: bool, /* `#![no_implicit_prelude]` */ pub bare: bool, pub name: u32, /* of its name, in the crate that is compiled */ pub tok: u32, pub parent: u32, pub globs: u32 /* head of glob list + 1 */, pub open: u32 /* glob imports not resolved yet */ }
+pub struct Module { /* a block with items in it, see `Collect::inside`; `parent` is what it is in, which may be another one */ pub block: bool, /* `#![no_implicit_prelude]` */ pub bare: bool, pub name: u32, /* of its name or `{`, in the crate that is compiled */ pub tok: u32, pub parent: u32, pub globs: u32 /* head of glob list + 1 */, pub open: u32 /* glob imports not resolved yet */ }
 /// In `vis` of a fn, const or field: its type names one that is visible in fewer modules, see `G::hidden`.
 pub const LEAK: u32 = 1 << 31;
 pub fn edition_ix(e: &str) -> usize { match e { "2015" => 0, "2018" => 1, "2021" => 2, _ => 3 } }
@@ -400,7 +400,7 @@ pub struct G {
     /// The first fn without text of this crate, see `Func::derived`.
     pub dfn0: Phase<u32>,
     /// See `mention::strict` and `mention::note`.
-    pub strict: Phase<bool>, pub said: Mutex<Vec<crate::mention::Item>>,
+    pub strict: Phase<bool>, pub said: Mutex<Vec<crate::mention::Item>>, /** Instances that need a constant without a value, and the error: it is one if the program needs them. */ pub unsure: Mutex<Vec<(u32, CompileError)>>,
 
     /// Is there any impl of `Drop`? If not, no table or list about drops is ever touched.
     pub dr: Phase<bool>,

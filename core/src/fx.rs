@@ -34,7 +34,7 @@ mod ubchk;
 mod pat;
 #[path = "cgen.rs"]
 mod cgen;
-#[path = "opaque.rs"] pub mod opaque; #[path = "gat.rs"] mod gat;
+#[path = "opaque.rs"] pub mod opaque; #[path = "gat.rs"] mod gat; #[path = "skel.rs"] mod skel;
 #[path = "iconst.rs"]
 mod iconst;
 #[path = "exh.rs"]
@@ -152,6 +152,8 @@ pub struct Fx<'g> {
     /// Headers whose `[const]` bounds are taken for granted, if not those around `cur`, see cond.rs.
     cheads: Vec<(u32, u32)>,
     pub self_ty: Ty,
+    /// The struct, enum or union whose `where` is read, or `NONE`.
+    pub own_adt: u32,
     pub b: Body,
     ret: Ty,
     lt: Lts,
@@ -424,7 +426,7 @@ const PREC: [u8; 64] = { let mut p = [0u8; 64];
 type About = (Vec<(Ref, Ty, u32)>, Vec<(Ref, u32, u32)>, Vec<(Ref, u32, Ty, u32)>, Vec<(u32, Ref)>, Vec<(Ref, Ty)>);
 impl<'g> Fx<'g> {
     pub fn new(g: &'g G) -> Self {
-        Fx { g, bk: Default::default(), lents: vec![], cheads: vec![], cut: (0, NOREF), low: crate::par::low(0), tail: 0, p: 0, st: 0, last_text: (NOREF, 0), macs: !g.side.is_null(), sited: if *g.mac.decls { crate::load::X0 } else { NONE }, home: NONE, up: Default::default(), x: Box::new(X::new(g)), hy: Default::default(), module: 0, self_ty: NONE, b: Body::default(), ret: 0, lt: Default::default(), ltps: Default::default(), kept: vec![], ltl: vec![], vars: vec![], scope: vec![0; *g.nsym + 1], undo: vec![], pls: vec![], loopstack: vec![], cx: vec![], args: vec![],
+        Fx { g, own_adt: NONE, bk: Default::default(), lents: vec![], cheads: vec![], cut: (0, NOREF), low: crate::par::low(0), tail: 0, p: 0, st: 0, last_text: (NOREF, 0), macs: !g.side.is_null(), sited: if *g.mac.decls { crate::load::X0 } else { NONE }, home: NONE, up: Default::default(), x: Box::new(X::new(g)), hy: Default::default(), module: 0, self_ty: NONE, b: Body::default(), ret: 0, lt: Default::default(), ltps: Default::default(), kept: vec![], ltl: vec![], vars: vec![], scope: vec![0; *g.nsym + 1], undo: vec![], pls: vec![], loopstack: vec![], cx: vec![], args: vec![],
             cur: u32::MAX, asked: Default::default(), fatv: vec![], rems: (vec![], false), wide: false, cread: false, unsz: false, thunk: false, relaxes: false, openp: 0, reached: [(0, 0, 0); 16], mrlx: None, pk: false, jl: vec![(0, 0)], astuple: false, gone: 0, elem1: 0, none: false, unal: vec![], argof: 0, argat: 0, argin: (0, 0), kpath: (0, 0), reps: vec![], anys: vec![], cargs: false,
             impls: 0, hid: vec![], hidt: vec![], hiding: false, bare: false, hides: false, defs: vec![], known: vec![], al: 0, alw: 0, opqs: false, chain: (0, 0), held: vec![], unheld: Default::default(), apb: vec![],
             iconsts: vec![], early: vec![], roots: vec![], cpin: vec![], cmut: false, marks: vec![], cold: NONE, pn: vec![], pfi: 0,
@@ -974,6 +976,7 @@ impl<'g> Fx<'g> {
                     let Some((it, a)) = self.sup_type(b, sym) else { fail(tk, format!("associated type `{}` not found for `{}`", self.g.name(sym), self.g.name(self.g.traits[b.tr as usize].name))) };
                     let a = self.bind_own(it, a, own, tk);
                     if at != 0 { let n = out.len(); self.item_bounds(it, a, at, out); if me == t::PARAM0 { self.implied.extend_from_slice(&out[n..]); } continue; }
+                    if ty & LOCAL == 0 && self.g.hasj(ty) { self.g.own_answer(it, a, ty, tk); }
                     let args = self.tuple(&[a, ty]); out.push(Bound { tr: BIND | it, args });
                 }
             } _ => return }
@@ -1017,7 +1020,7 @@ impl<'g> Fx<'g> {
         if !self.eat(kw(s::WHERE)) { return; }
         if self.t() == k::LT && (self.peek(1) == k::GT || matches!(self.peek(1) & 63, k::LIFE | k::IDENT) && matches!(self.peek(2), k::GT | k::COMMA | k::COLON | k::EQ)) { self.err("generic parameters on `where` clauses are reserved for future use"); }
         while !matches!(self.t() & 63, k::LC | k::SEMI | k::EQ) {
-            if self.t() & 63 == k::LIFE { if self.peek(1) != k::COLON { fail(self.p + 1, "expected `:`"); } while matches!(self.t() & 63, k::LIFE | k::COLON | k::PLUS) { self.lf |= 1; self.p += 1; } } else { let (q, hr, n) = (self.p, self.for_lifetimes(), out.len()); let me = self.ty_unsized(); self.want(k::COLON, "`:`"); self.bound_list(me, out); if me & LOCAL == 0 && !self.g.hasp(me) { self.closed_bounds(q, &out[n..]); } if hr { self.g.binders.lock().unwrap().extend(&out[n..]); } }
+            if self.t() & 63 == k::LIFE { if self.peek(1) != k::COLON { fail(self.p + 1, "expected `:`"); } while matches!(self.t() & 63, k::LIFE | k::COLON | k::PLUS) { self.lf |= 1; self.p += 1; } } else { let (q, hr, n) = (self.p, self.for_lifetimes(), out.len()); let me = self.ty_unsized(); self.want(k::COLON, "`:`"); if self.own_adt != NONE && matches!(self.t() & 63, k::COMMA | k::LC | k::SEMI) && self.g.names_adt(me, self.own_adt) { fail(q, format!("overflow evaluating whether `{}` is well-formed", self.tn(me))); } self.bound_list(me, out); if me & LOCAL == 0 && !self.g.hasp(me) { self.closed_bounds(q, &out[n..]); } if hr { self.g.binders.lock().unwrap().extend(&out[n..]); } }
             if !self.eat(k::COMMA) { if !matches!(self.t() & 63, k::LC | k::SEMI | k::EQ) { self.err("expected `,` or `{`"); } break; }
         }
     }

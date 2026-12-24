@@ -1317,10 +1317,7 @@ impl Fx<'_> {
             let (a, b) = (self.norm(a, true), self.norm(b, true));
             if a == b || (a | b) & LOCAL != 0 { continue; }
             self.made_mutable(a, b, tk);
-            let param = |t: Ty| t.wrapping_sub(t::PARAM0) < t::NPARAM;
-            // Of a pointer it is enough whether what it points to has a length.
-            let mut size = |t: Ty| if self.conc(t) && !g.hasj(t) && !g.no_size(t) { Some(g.layout(t).size as u64) } else if mods(t) == 0 { None } else { let p = g.deref(t).1; if self.unsized_(p) { Some(2 * g.pw as u64) } else if self.sizeless(p) { None } else { Some(g.pw as u64) } };
-            if param(a) || param(b) || matches!((size(a), size(b)), (Some(x), Some(y)) if x != y) { fail(tk, g.unlike(a, b)); }
+            if !self.same_skel(a, b) { fail(tk, g.unlike(a, b)); }
         }
     }
     /// Notes a call of `simd_*` for `check_simds`. The cursor is behind it.
