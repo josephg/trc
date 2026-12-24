@@ -2454,7 +2454,8 @@ impl G {
         };
         let col = match near { Some(x) if x.2 == l => x.3 + self.chars(x.1, p), _ => 1 + self.chars(l.1, p) };
         let new = (q, p, l, col);
-        LAST.set((self.id, if same && p < last[0].1 { [last[0], new] } else { [new, last[0]] }));
+        // Those of another one must not stay: from now on they would count as ours.
+        LAST.set((self.id, if !same { [new; 2] } else if p < last[0].1 { [last[0], new] } else { [new, last[0]] }));
         (l.0 as usize, col)
     }
     /// Where the lexer has put the token at `q`, if it was told to keep that, or 0.
