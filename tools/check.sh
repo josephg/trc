@@ -21,9 +21,9 @@ cp $D $T/derust && OWN=$T/derust # a build meanwhile does no harm
 # Our own library, which goes away, is only looked after in the lines with $OWN. Tests that name the library themselves take $OWN too.
 src=${RUST_SRC:-$(cd -P target/bench/.. && pwd)/rust-src}; real_args=; [ ! -d "$src/library" ] || real_args="--rust-src $src"
 R="--std real $real_args"; D=$T/real/derust; mkdir $T/real; printf '#!/bin/sh\nexec %s %s "$@"\n' "$OWN" "$R" > $D; chmod +x $D
-echo 'fn main() {}' > $T/e.rs; $D $T/e.rs -o $T/e || { echo "NO REAL LIBRARY"; exit 1; }
+python3 tools/images.py $OWN $real_args || exit 1 # before there is any limit
 (cd core && cargo test 2>&1) > $T/unit || { grep -E '^error|panicked|FAILED' -A5 $T/unit | head -20; touch $T/bad; }; echo "unit tests: $(sed -n 's/^test result: //p' $T/unit)"
-tests/asserts.sh --build || exit 1 # before the limit on CPU time
+REAL_ARGS=$real_args tests/asserts.sh --build || exit 1 # before the limit on CPU time
 # need WHAT AT-LEAST LIST.. : is the list complete?
 need() { [ $(($# - 2)) -ge $2 ] || { echo "$1: only $(($# - 2)) tests, there were $2"; touch $T/bad; }; }
 all=(tests/run*/*.rs tests/spec_{closures,drop,macros,traits}/*.rs tests/run_files/* tests/panic/*.rs tests/core/*.rs target/bench/{k10,k100}.rs); wasm=(); for f in "${all[@]}"; do case $f in tests/run_libc/*|tests/run_linux/*|tests/run_freebsd/*|tests/panic/08_mul_usize.rs) ;; # libc; rejected with 32-bit usize

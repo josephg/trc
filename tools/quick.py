@@ -24,6 +24,8 @@ import subprocess
 import sys
 import time
 
+import images
+
 HOST = os.environ.get("DERUST_HOST", "leaf")
 DIRECTORY = "src/derust/target/check/quick"
 LINUX = "x86_64-unknown-linux-gnu"
@@ -53,7 +55,8 @@ def send_and_run(commit, only):
     place = f"{DIRECTORY}/{commit}-{os.getpid()}"  # the same commit may be tested twice at once
     archive = subprocess.Popen(["git", "archive", commit, "core", "tools", "tests"], stdout=subprocess.PIPE)
     subprocess.run(["ssh", HOST, f"mkdir -p {place} && tar x -m -C {place}"], stdin=archive.stdout, check=True)
-    subprocess.run(["scp", "-q", __file__, f"{HOST}:{place}/tools/quick.py"], check=True)  # COMMIT may be older than it
+    # COMMIT may be older than these.
+    subprocess.run(["scp", "-q", "tools/quick.py", "tools/images.py", f"{HOST}:{place}/tools/"], check=True)
     call = ["../../../../busy", "timeout", "900", "python3", "tools/quick.py", "--there", commit, "--only", only]
     call += ["--changed", *changed]
     print(f"{commit} on {HOST}, {len(changed)} changed tests", flush=True)
@@ -100,15 +103,9 @@ class Setup:
 
     def make_images(self):
         """The first program with the real library makes its images; do that before many steps want them."""
-        empty = "target/empty"
-        with open(f"{empty}.rs", "w") as f:
-            f.write("fn main() {}\n")
-        targets = self.shell(f"{self.compiler} --print target-list").stdout.split()
-        options_of = {LINUX: ["", *OPTIONS.values()], WASM: ["", *OPTIONS.values()]}
-        for options in [f"--target {t} {o}" for t in targets for o in options_of.get(t, ["-O"])]:
-            done = self.shell(f"{self.with_real} {options} {empty}.rs -o {empty}")
-            if done.returncode != 0:
-                sys.exit(f"{done.stdout[-3000:]}\nTHE IMAGES OF THE REAL LIBRARY FAIL, options: {options}")
+        wrong = images.make(self.compiler, ["--rust-src", f"{self.root}/target/rust-src"])
+        if wrong:
+            sys.exit(f"THE IMAGES OF THE REAL LIBRARY FAIL, {wrong}")
 
 
 def files(*patterns):
