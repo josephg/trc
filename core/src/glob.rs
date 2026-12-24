@@ -1387,6 +1387,8 @@ impl G {
         DEPTH.set(DEPTH.get() - 1);
         let s = s?;
         let (v, iargs) = self.slot(&s, self.iitem(mkdef(d::ATYPE, it), tr));
+        // An impl whose types are yet to be read: it stays as it is until then.
+        if v == 0 && *self.ready == 1 { return Some(p); }
         if v == 0 { fail(self.timpls[s.im as usize - 1].tok, "unsupported: a constant used in an associated type depends on that type"); }
         DEPTH.set(DEPTH.get() + 1);
         let Tk::Tuple(a, n) = self.tys[iargs as usize] else { unreachable!() };

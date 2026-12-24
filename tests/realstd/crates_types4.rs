@@ -198,6 +198,21 @@ mod q16_i1 {
     #[derive(Clone)] enum PM<'t, T: TV> { A(Trie<'t, T>) }
     pub fn main() { let PM::A(t) = PM::A(Trie(&[1u8], 2)).clone(); println!("{:?}", t.0); }
 }
+mod q17_w5 {
+    trait Arb: Sized { type P: Default; } impl Arb for u8 { type P = u16; }
+    type SF<A> = <A as Arb>::P; type M<A, B> = Option<(SF<A>, fn(A) -> B)>;
+    impl Arb for String { type P = M<Vec<u8>, Self>; }
+    impl<A: Arb> Arb for Vec<A> { type P = (A::P, u8); }
+    pub fn main() { println!("{:?} {}", <String as Arb>::P::default().is_none(), size_of::<<String as Arb>::P>()); }
+}
+mod q17_w6 {
+    trait Arb: Sized { type P: Default; } impl Arb for u8 { type P = u16; }
+    type SF<A> = <A as Arb>::P;
+    impl<A> Arb for (A,) { type P = SF<Vec<u8>>; }
+    impl<A: Arb> Arb for Vec<A> { type P = SF<A>; }
+    impl Arb for u32 { type P = SF<String>; } impl Arb for String { type P = SF<(u8,)>; }
+    pub fn main() { println!("{:?}", <u32 as Arb>::P::default()); }
+}
 fn main() {
     q6_ring::main();
     q6_ring3::main();
@@ -221,4 +236,6 @@ fn main() {
     q16_m3::main();
     q16_m4::main();
     q16_i1::main();
+    q17_w5::main();
+    q17_w6::main();
 }
