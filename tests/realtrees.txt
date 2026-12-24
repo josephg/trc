@@ -182,8 +182,8 @@ rayon 1.12.0 ok
 rayon-core 1.13.0 ok
 recursive-proc-macro-impl 0.1.1 ok
 redox_syscall 0.5.18 ok
-ref-cast 1.0.27 no
-ref-cast-impl 1.0.27 no
+ref-cast 1.0.27 ok
+ref-cast-impl 1.0.27 ok
 regex 1.13.2 ok
 region 3.0.2 ok
 ropey 1.6.1 ok
