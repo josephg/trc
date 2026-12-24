@@ -312,8 +312,7 @@ fn instances<C: Gen>(g: &'static G, cgs: &Mutex<Vec<(usize, C)>>, out: &VArr<lin
                             // Bodies of the library in the image always have all optimisations.
                             let all = g.opt.has(opt::INLINE) || g.of_image(i as u32);
                             let better = all || lib && { let f = whose(ins.f); f != NOWN && g.in_lib(g.fns[f as usize].module) };
-                            let better = better && (all || inl.get_or_insert_with(|| inline::Inl::new(g)).gains(ins.f));
-                            if better { inl.get_or_insert_with(|| inline::Inl::new(g)); }
+                            let better = better && { let x = inl.get_or_insert_with(|| inline::Inl::new(g)); x.few = !all; all || x.gains(ins.f) };
                             let mut inl = inl.as_mut().filter(|_| better); if let Some(x) = &mut inl { x.inst = i as u32; }
                             let depends = |lib: u8| if g.old.making { if lib & pre::DEPENDS != 0 { g.note_inst(i as u32, pre::CHECKS); } if lib & pre::ASKS != 0 { g.note_inst(i as u32, pre::LAX); } };
                             if let Some(k) = inl.as_mut().and_then(|x| x.alone(ins.f, ins.args)) { c.depth(ins.depth); depends(k.lib); if g.old.making { let n = if inline::Inl::is_big(k) && k.lib & pre::DEPENDS == 0 { pre::BIG } else { 0 } | if inl.as_ref().is_some_and(|x| x.is_own(ins.f, k)) { pre::OWN } else { 0 }; if n != 0 { g.note_inst(i as u32, n); } } if *DUMP { k.dump(g, &format!("finished {}", if ins.f & CLOF != 0 { "closure" } else { g.name(g.fns[ins.f as usize].name) })); } c.func(g, k, false); return; }
