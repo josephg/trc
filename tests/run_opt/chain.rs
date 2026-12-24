@@ -83,6 +83,8 @@ fn main() {
     println!("{:?}", fields(n));
     println!("{}", dropped(n));
     println!("{}", mapped(n));
+    // There a panic ends the program.
+    if cfg!(target_family = "wasm") { return; }
     let caught = std::panic::catch_unwind(|| {
         let x = same(Loud(make(black_box(9))));
         let y = same(x);

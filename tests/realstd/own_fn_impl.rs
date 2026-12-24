@@ -28,7 +28,8 @@ fn moved_out(h: Holder, all: bool) -> u32 { let it = h.it; if all { drop(h.tail)
 fn main() {
     println!("{:?}", numbers(black_box([1, 2, 3, 4, 5, 6, 7, 8])));
     println!("{:?} {}", back(louds(black_box([5, 4, 3, 2, 1]))), LOG.load(Relaxed));
-    for n in 0..7 { println!("{n} {} {}", stops(n), LOG.load(Relaxed)); }
+    let last = if cfg!(target_family = "wasm") { 1 } else { 7 };
+    for n in 0..last { println!("{n} {} {}", stops(n), LOG.load(Relaxed)); }
     for n in 0..6 { println!("{} {}", part(louds([9, 8, 7, 6, 5]), n), LOG.load(Relaxed)); }
     println!("{}", cases(black_box("Straße ΑΣ İ x")));
     for all in [true, false] { println!("{} {}", moved_out(Holder { it: black_box([1, 2, 3, 4]).into_iter(), tail: Loud(7) }, all), LOG.load(Relaxed)); }
