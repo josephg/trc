@@ -1188,6 +1188,7 @@ impl<'g> X<'g> {
             if found.is_null() && !self.uses.is_empty() { found = global(self.by_use(sym)); }
             if found.is_null() { found = global(g.lexical(self.module, MACSYM | sym, 0)); let near = !found.is_null(); if near && self.module >= *g.root { self.sure(sym, q); } if found.is_null() && (*macs.uses || self.module < *g.root) { found = global(g.names.get(g.crate_of(self.module), EXT | MACSYM | sym).ty); } if found.is_null() { let p = g.prel_in(self.module); if p != 0 && p != NONE { found = global(g.lookup(p, MACSYM | sym, 0)); } } if found.is_null() && (q >= X0 || !g.name(sym).starts_with("__") || crate::inside()) { found = core(); } if !found.is_null() && !near && g.feat(BARE) && !self.in_bare(q) { found = std::ptr::null(); } }
             // While items are collected, more may become known; and whether one made by a macro may be meant depends on where.
+            if !found.is_null() { self.steady(unsafe { &*found }, q); }
             if self.scope.is_none() && !found.is_null() && unsafe { &*found }.depth == 0 { c.set((key, found)); }
             if passed && self.scope.is_some() && !found.is_null() { macs.passed.lock().unwrap().push((q, sym, h0, unsafe { &*found }.open)); }
             found
@@ -1199,12 +1200,26 @@ impl<'g> X<'g> {
             let mut x = if a == q { g.root15(from).map_or(0, |r| mkdef(d::MOD, r)) } else if a != p { g.colons(from, g.tok(a) >> 6, 0) } else { g.first(from, g.tok(a) >> 6, 0) };
             a += 2;
             while a < q { let t = g.tok(a); x = if x == 0 { 0 } else if t == kw(s::SUPER) { g.up(x) } else { g.member(x, t >> 6, 0, from) }; a += 2; }
-            if dk(x) == d::MOD { let y = g.mac_at(di(x) as u32, sym, from, q).0; if di(x) as u32 == *g.root { self.made_export(y, sym, q); } global(y) } else { std::ptr::null() }
+            if dk(x) == d::MOD { let y = g.mac_at(di(x) as u32, sym, from, q).0; if di(x) as u32 == *g.root { self.made_export(y, sym, q); } let m = global(y); if !m.is_null() { self.steady(unsafe { &*m }, q); } m } else { std::ptr::null() }
         };
         self.real(m, q)
     }
     /// The start of a path must not come from a glob import if a crate or another module has the name too.
     fn apart_first(&self, m: u32, a: u32) { if crate::imports::doubtful_in(self.g, None, m, self.g.tok(a) >> 6, 0, a, false) { fail(a, format!("`{}` is ambiguous", self.g.name(self.g.tok(a) >> 6))); } }
+    /// Rejects the use at `q` of macro `m` if it is one of a library that needs a feature.
+    #[inline]
+    fn steady(&self, m: &Macro, q: u32) { if self.module >= *self.g.root && (m.native == Native::Item || m.open != 0 && !m.native.foreign() && !self.g.mine(m.open)) { self.steady1(m, q); } }
+    #[cold]
+    #[inline(never)]
+    fn steady1(&self, m: &Macro, q: u32) {
+        let g = self.g;
+        let n = g.name(m.name);
+        if m.open == 0 { if matches!(n, "const_format_args" | "format_args_nl") && !g.feature(n) && crate::collect::by_hand(g, q) { fail(q, format!("use of unstable library feature `{n}`")); } return; }
+        if in_prelude(m.open) || !crate::collect::by_hand(g, q) { return; }
+        // `macro_rules! name {` or `macro name(..) {`
+        let Some(at) = (m.open - 4..m.open).rev().find(|q| g.tok(*q) == kw(s::MACRO) || matches!(g.tok(*q) & 63, k::IDENT | k::MACID) && g.name(g.tok(*q) >> 6) == "macro_rules") else { return };
+        crate::collect::refuse_at(g, crate::collect::item_attr(g, at, "unstable"), q);
+    }
     /// Macro `x` is named `sym` by a path from the root: rustc denies that for a `#[macro_export]` that a macro has made.
     #[cold]
     fn made_export(&self, x: Def, sym: u32, q: u32) {
