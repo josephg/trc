@@ -20,12 +20,14 @@ import resource
 import subprocess
 import sys
 import tempfile
+import time
 
 import stats
 
 ORDERS = 8
 RUNS = 2
 RUNS_OF_PHASES = 12
+PAUSE = 0.03  # s before each run: see "The clock" in docs/EXPERIMENTS.md
 ALARM = 5  # % between the best and the worst order
 MODES = [["--std", "real", "-j", "1"], ["--std", "real", "-j", "1", "-O"]]
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -144,6 +146,7 @@ def phases(out, source):
             for _ in range(RUNS_OF_PHASES):
                 for number in range(1, ORDERS + 1):
                     command = [order(out, number), "--edition", "2021", "-C", "debug-assertions=on", "-j", threads, source, "-o", os.path.join(directory, "program")]
+                    time.sleep(PAUSE)
                     for name, value in phase_times(command).items():
                         orders = least.setdefault(name, {})
                         orders[number] = min(value, orders.get(number, value))
