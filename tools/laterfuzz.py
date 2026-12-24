@@ -22,6 +22,8 @@ import tempfile
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LET = re.compile(r"(?<!if )(?<!while )(?<!&& )\blet (mut )?([a-z_][a-z0-9_]*) = ")
 OTHER_SYSTEMS = re.compile(r"/run_(freebsd|linux|libc|chunks|lex)/")
+# Prints whether two equal fns have one address, which rustc answers in another way with -O.
+LEFT_OUT = {"tests/core/40_fn_ptr.rs"}
 EDITION = re.compile(r"^// edition: (\d+)", re.M)
 
 
@@ -29,7 +31,7 @@ def sources():
     """Test programs with something to change."""
     found = []
     for path in sorted(glob.glob(f"{ROOT}/tests/run*/*.rs") + glob.glob(f"{ROOT}/tests/core/*.rs")):
-        if OTHER_SYSTEMS.search(path):
+        if OTHER_SYSTEMS.search(path) or os.path.relpath(path, ROOT) in LEFT_OUT:
             continue
         with open(path) as f:
             text = f.read()
