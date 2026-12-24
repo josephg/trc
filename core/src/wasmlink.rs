@@ -6,13 +6,36 @@ use std::collections::HashMap;
 
 const STACK: usize = 1 << 20;
 const RT: &str = include_str!("wasmrt.rs");
-/// Text that every program for `t` gets as one more file, see `load`. `real`: it stands on the real std.
-pub fn runtime(t: &crate::target::Target, real: bool) -> &'static str {
+/// Text that every program for `t` gets as one more file, see `load`, with our own library. The real one has it as a crate, see `library`.
+pub fn runtime(t: &crate::target::Target) -> &'static str {
     if t.arch != crate::target::Arch::Wasm32 { return ""; }
-    let wasi = t.name == "wasm32-wasip1";
-    if !real { return if wasi { RT.rsplit_once("//---").unwrap().0 } else { RT.split_once("//---").unwrap().0 }; }
-    static REAL: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    REAL.get_or_init(|| { let l: Vec<_> = RT.split("//---").collect(); if wasi { format!("{}//---{}//---{}{}", l[0], l[2], l[3], include_str!("wasi/libc.rs")) } else { format!("{}//---{}", l[0], l[3]) } })
+    let (wasi, bare) = (RT.rsplit_once("//---").unwrap().0, RT.split_once("//---").unwrap().0);
+    if t.name == "wasm32-wasip1" { wasi } else { bare }
+}
+/// The crate of the real library with the same: `CRATE`. Its fns are C's, but for those that only it calls.
+pub fn library(t: &crate::target::Target) -> String {
+    let l: Vec<&str> = RT.split("//---").collect();
+    let parts = if t.name == "wasm32-wasip1" { vec![l[0], l[2], l[3], include_str!("wasi/libc.rs")] } else { vec![l[0], l[3]] };
+    let mut o = String::from("#![no_std]\n#![allow(warnings)]\n");
+    for line in parts.join("//---").lines() {
+        let name = line.strip_prefix("    fn ").and_then(|r| r.split('(').next());
+        let out = name.is_some_and(|n| !n.starts_with("__") || n.starts_with("__wasilibc_") || HELP.contains(&n) || ["__place", "__end", "__errno_location"].contains(&n));
+        if out { o.push_str("    #[no_mangle] pub extern \"C\" "); o.push_str(line.trim_start()); } else { o.push_str(line); }
+        o.push('\n');
+    }
+    o
+}
+pub const CRATE: &str = "derust_wasm";
+/// The fns of `CRATE`, or nothing.
+fn of_library(g: &G) -> std::ops::Range<usize> {
+    let Some(i) = g.crates.iter().position(|c| c.name == CRATE && c.metadata == "std") else { return 0..0 };
+    let first = |m: u32| { let (mut a, mut b) = (NBF as usize, g.base.fns as usize); while a < b { let c = (a + b) / 2; if g.fns[c].module < m { a = c + 1; } else { b = c; } } a };
+    first(g.crates[i].root)..g.crates.get(i + 1).map_or(g.base.fns as usize, |c| first(c.root))
+}
+/// What `link` calls of that crate, whether or not code names it.
+pub fn roots(g: &G) -> Vec<u32> {
+    if g.target.arch != crate::target::Arch::Wasm32 { return vec![]; }
+    of_library(g).filter(|&f| g.fns[f].body != 0 && { let n = g.link_name(&g.fns[f]); HELP.contains(&n) || n == "__end" || n == "exit" }).map(|f| f as u32).collect()
 }
 const OWN: [&str; 9] = ["__trap", "_start", "__memory_grow", "__memory_size", "__heap_base", "__memory_copy", "__memory_fill", "__over", "__stop"];
 
@@ -38,7 +61,7 @@ pub fn link(g: &G, cgs: &[Wasm], batches: &[Batch], fnpos: &VArr<(u32, u32)>, mu
     let Order { all, lits, ipos, .. } = o;
     let wasi = g.target.name == "wasm32-wasip1";
     // Imported fns: those of the runtime, our own, or from outside.
-    let rt: Vec<usize> = (g.base.fns as usize..g.fns.len()).filter(|&f| g.modules[g.fns[f].module as usize].parent == *g.files.rt).collect();
+    let rt: Vec<usize> = (g.base.fns as usize..g.fns.len()).filter(|&f| g.modules[g.fns[f].module as usize].parent == *g.files.rt).chain(of_library(g)).collect();
     let find = |n: &str| rt.iter().copied().find(|&f| g.fns[f].body != 0 && g.link_name(&g.fns[f]) == n);
     let mut fidx = vec![0u32; g.fns.len()];
     let outside: Vec<usize> = ext.iter().copied().filter(|&f| { let n = g.link_name(&g.fns[f]); find(n).is_none() && !OWN.contains(&n) }).collect();

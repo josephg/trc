@@ -809,15 +809,17 @@ impl G {
         // While the library is made, that is the one that most programs get. The later one of them is made on the other.
         let first = crate::inside() && (self.target.arch != crate::target::Arch::Wasm32 || !self.crates.iter().any(|c| c.name == "panic_unwind" && c.tok < self.base.tok));
         let others: Vec<u32> = self.crates.iter().filter(|c| match c.name.as_str() { "panic_abort" => self.unwind || first, "panic_unwind" => !self.unwind, _ => false }).map(|c| c.root).collect();
-        // Its symbols are weak: any other of the same name counts.
-        let weak = self.crates.iter().find(|c| c.name == "compiler_builtins").map(|c| c.root);
-        for pass in [false, true] { if pass && weak.is_none() { break; } for &(f, lit) in l.iter() {
-            if weak.is_some() && pass != (f & OWN == 0 && f < self.base.fns && weak == Some(self.crate_of(self.fns[f as usize].module))) { continue; }
+        // Their symbols are weak: any other of the same name counts, and those of the first before those of the second.
+        let weak = [crate::wasmlink::CRATE, "compiler_builtins"].map(|n| self.crates.iter().find(|c| c.name == n).map(|c| c.root));
+        let rank = |f: u32| { let (m, old) = if f & OWN != 0 { (self.consts[(f & !OWN) as usize].module, f & !OWN < self.base.consts) } else { (self.fns[f as usize].module, f < self.base.fns) }; if old { let r = Some(self.crate_of(m)); weak.iter().position(|w| *w == r).map_or(0, |i| i + 1) } else { 0 } };
+        for pass in 0..3 { if pass != 0 && weak[pass - 1].is_none() { continue; } for &(f, lit) in l.iter() {
+            if pass != rank(f) { continue; }
             if lit == ALLOCATOR { if self.galloc.swap(f & !OWN, Relaxed) != 0 { fail(self.consts[(f & !OWN) as usize].tok - 1, "cannot define multiple global allocators"); } self.old.mask.fetch_or(crate::pre::GALLOC, Relaxed); continue; }
             if f & OWN != 0 {
                 let x = self.consts.at((f & !OWN) as usize);
                 if x.import != 0 { if !known { x.import = lit | LINK; } continue; }
                 let n = self.linked(x.name, lit);
+                if pass != 0 { names.entry(n).or_insert(f); continue; }
                 if n == "main" && !self.feat(crate::mac::NOMAIN) || names.insert(n, f).is_some() { fail(x.tok - 1, format!("symbol `{n}` is already defined")); }
                 continue;
             }
@@ -828,12 +830,13 @@ impl G {
             // The std that a `#![no_std]` crate does not have has one too.
             if lit == HANDLER && self.unseen.std != NONE && f < self.base.fns && self.crate_of(x.module) == self.unseen.std && l.iter().any(|y| y.1 == HANDLER && y.0 != f) { continue; }
             let n = self.linked(x.name, lit);
-            if pass { names.entry(n).or_insert(f); continue; }
+            if pass != 0 { names.entry(n).or_insert(f); continue; }
             if n == "main" && !self.feat(crate::mac::NOMAIN) || names.insert(n, f).is_some() { fail(x.sig, if lit == HANDLER { format!("found duplicate lang item `{n}`") } else { format!("symbol `{n}` is already defined") }); }
         } }
         // The crates of the library find each other's symbols only in a program.
         // But its last one has the code of those below, whose signatures are known by now.
-        let (nf, nc) = if !crate::inside() { (self.fns.len(), self.consts.len()) } else if self.old.making { (self.base.fns as usize, self.base.consts as usize) } else { return true };
+        // On wasm those of std itself, too: it is not to be compiled again for a libc that is always the same.
+        let (nf, nc) = if !crate::inside() || self.all_of_std() && self.target.arch == crate::target::Arch::Wasm32 { (self.fns.len(), self.consts.len()) } else if self.old.making { (self.base.fns as usize, self.base.consts as usize) } else { return true };
         if making { *self.old.found.lock().unwrap() = self.declared(l, &names, &lits); }
         for i in if known { &ds[1..] } else { &[] }.iter().map(|x| x.0 as usize).chain(if known { lib.0 as usize } else { 0 }..nf) {
             let x = &self.fns[i];

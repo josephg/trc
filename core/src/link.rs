@@ -135,6 +135,7 @@ pub fn live<C: Gen>(g: &G, cgs: &[C], o: &Order, fnpos: &VArr<(u32, u32)>, fnobj
     let cells: HashMap<u32, u32, Bh> = g.cells.lock().unwrap().iter().copied().collect();
     let mut left: HashSet<u32, Bh> = ext.iter().copied().chain(cells.keys().map(|c| 1 << 30 | c)).collect();
     let mut todo = g.roots();
+    todo.extend(crate::wasmlink::roots(g));
     for (on, l) in PARTS { if if on { o.unw } else { o.full } { todo.extend(l.iter().map(|&i| g.uws[i].load(Relaxed)).filter(|&x| x != NONE).map(|x| RINST | x)); } }
     visit(g, cgs, o, fnpos, fnobjs, todo, &mut |t| {
         if t & RINST != 0 && t >> 30 == 0 { return (false, true); }
@@ -225,6 +226,7 @@ pub fn order<C: Gen>(g: &G, cgs: &[C], batches: &[Batch], fnpos: &VArr<(u32, u32
     for i in 0..own { let x = w.o.fnobjs[i]; if (x.0 as usize) < lit { w.add(x.1); } }
     if *g.has_static { for f in g.far_exports() { if f & OWN != 0 { reach(g, g.consts[(f & !OWN) as usize].obj as usize, lit, &mut w.seen, &mut w.o.lits); } } w.found(); }
     if base > 1 { for o in base..lit { for r in &g.ob(o).relocs { if (r.1 as usize) < base { reach(g, r.1 as usize, lit, &mut w.seen, &mut w.o.lits); } } } w.found(); }
+    for f in crate::wasmlink::roots(g) { w.add(f); }
     let mut uws = 0;
     let mut i = 0;
     while i < w.o.all.len() {

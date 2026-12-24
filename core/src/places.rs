@@ -143,7 +143,7 @@ fn text(g: &G, bytes: Vec<u8>) -> u32 { g.new_obj(Obj { unset: vec![], bytes, re
 pub fn record(g: &G, b: &Ir, i: usize, zero: bool) -> Option<u32> {
     let a = &b.at[b.at.binary_search_by_key(&(i as u32), |a| a.i).ok()?];
     let (ins, q) = (b.insts[i], g.srcpos(a.tok));
-    if g.cut(q).is_some_and(|c| c.file.rank.load(std::sync::atomic::Ordering::Relaxed) == crate::load::RUNTIME) { return None; }
+    if g.cut(q).is_some_and(|c| c.file.rank.load(std::sync::atomic::Ordering::Relaxed) == crate::load::RUNTIME) || g.crate_at(q).name == crate::wasmlink::CRATE { return None; }
     let call = a.kind >= pn::CALL;
     let kind = match a.kind { pn::OP => op_kind(ins.op) + if zero { pn::ZERO } else { 0 }, k => k };
     let ty = if kind >= pn::EQ && kind <= pn::NE { res(g, b.ltres, ins.ty) } else if (pn::INDEX..=pn::ORDER).contains(&kind) { t::USIZE } else if kind == pn::ALIGN { pn::ROT } else if (pn::NULL..=pn::ENUM).contains(&kind) { pn::HEX } else { 0 };

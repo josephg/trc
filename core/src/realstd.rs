@@ -8,7 +8,7 @@ use std::{collections::HashMap, path::{Component, Path, PathBuf}, sync::OnceLock
 const PATCH: &str = include_str!("lib/std.patch");
 fn head() -> (&'static str, &'static str, &'static str) { let mut l = PATCH.lines().next().unwrap().split(' ').skip(1); (l.next().unwrap(), l.next().unwrap(), l.next().unwrap()) }
 
-/// The crates that std is made of: (name, edition, where, options, the target if only one has it). All before one are known to it, but core and alloc only by `--image`.
+/// The crates that std is made of: (name, edition, where, options, how the targets begin that have it). All before one are known to it, but core and alloc only by `--image`.
 const CRATES: &[(&str, &str, &str, &str, &str)] = &[
     ("core", "2024", "core", "--no-core", ""),
     ("alloc", "2024", "alloc", "", ""),
@@ -23,6 +23,8 @@ const CRATES: &[(&str, &str, &str, &str, &str)] = &[
     ("std_detect", "2024", "std_detect", "", ""),
     ("wasip1", "2021", "vendor/wasip1-", "feature=\"rustc-dep-of-std\"", "wasm32-wasip1"),
     ("dlmalloc", "2021", "vendor/dlmalloc-", "feature=\"rustc-dep-of-std\"", "wasm32-unknown-unknown"),
+    // Ours, `wasmlink::library`.
+    (crate::wasmlink::CRATE, "2021", "", "", "wasm32"),
     ("panic_abort", "2024", "panic_abort", "", ""),
     // Which of the two a program gets is told by its `-C panic`.
     ("panic_unwind", "2024", "panic_unwind", "", ""),
@@ -148,7 +150,7 @@ fn root(lib: &Path, at: &str, name: &str) -> Option<PathBuf> {
 pub fn sum(src: &Path) -> Option<u64> {
     let lib = src.join("library");
     let mut l = vec![];
-    let mut dirs: Vec<PathBuf> = CRATES.iter().map(|c| c.2).chain(MORE.iter().map(|c| c.2).filter(|c| !c.is_empty())).map(|c| Some(root(&lib, c, "")?.parent()?.to_path_buf())).collect::<Option<_>>()?;
+    let mut dirs: Vec<PathBuf> = CRATES.iter().map(|c| c.2).chain(MORE.iter().map(|c| c.2)).filter(|c| !c.is_empty()).map(|c| Some(root(&lib, c, "")?.parent()?.to_path_buf())).collect::<Option<_>>()?;
     dirs.extend(["backtrace/src", "stdarch/crates/core_arch/src", "portable-simd/crates/core_simd/src", "portable-simd/crates/std_float/src", "compiler-builtins/libm/src"].map(|d| lib.join(d)));
     while let Some(d) = dirs.pop() { for e in std::fs::read_dir(d).ok()?.flatten() { let p = e.path(); if p.is_dir() { dirs.push(p); } else if p.extension().is_some_and(|x| x == "rs") { l.push(p); } } }
     l.sort();
@@ -224,7 +226,7 @@ fn is_image(n: &str) -> bool {
 fn make(exe: &Path, target: &'static Target, src: &Path, d: &Path, bare: bool) -> Result<(), String> {
     eprintln!("derust: compiling the library of Rust {} for {}{} into `{}`: once for this compiler, about a second", head().0, target.name, if bare { " and `-O`" } else { "" }, d.display());
     let file = |n: &str| d.join(format!("lib{n}"));
-    let l: Vec<_> = CRATES.iter().filter(|c| c.4.is_empty() || c.4 == target.name).collect();
+    let l: Vec<_> = CRATES.iter().filter(|c| target.name.starts_with(c.4)).collect();
     for (i, &&(name, edition, at, cfgs, _)) in l.iter().enumerate() {
         let mut c = vec![];
         for x in if i == 0 { CORE_CFGS } else { cfgs }.split_whitespace() { c.extend(["--cfg", x]); }
@@ -251,7 +253,7 @@ fn one(exe: &Path, target: &'static Target, src: &Path, bare: bool, (name, editi
     if src != own() { c.arg("--remap-path-prefix").arg(format!("{}={}/library", lib.display(), own().display())); }
     if let Some(p) = on { c.args(["--image", p]); }
     let own = at.is_empty().then(|| to.with_extension(format!("{}-1", std::process::id())));
-    let r = match &own { Some(p) => { std::fs::write(p, MACROS).map_err(|e| format!("cannot write to `{}`: {e}", p.display()))?; p.clone() } None => root(&lib, at, name).ok_or_else(|| format!("no `{at}` in `{}`", lib.display()))? };
+    let r = match &own { Some(p) => { std::fs::write(p, if name == crate::wasmlink::CRATE { crate::wasmlink::library(target).into() } else { std::borrow::Cow::from(MACROS) }.as_bytes()).map_err(|e| format!("cannot write to `{}`: {e}", p.display()))?; p.clone() } None => root(&lib, at, name).ok_or_else(|| format!("no `{at}` in `{}`", lib.display()))? };
     c.args(args).arg(r).arg("-o").arg(to).env("STD_ENV_ARCH", target.name.split('-').next().unwrap());
     if std::env::var_os("PRE").is_some() { c.arg("--time"); }
     let o = c.output();
