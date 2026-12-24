@@ -45,9 +45,11 @@ fn json(s: &str) -> String {
     for c in s.chars() { match c { '"' => o += "\\\"", '\\' => o += "\\\\", '\n' => o += "\\n", c if c < ' ' => o += &format!("\\u{:04x}", c as u32), c => o.push(c) } }
     o + "\""
 }
-pub fn error(msg: &str, at: &str) {
-    if JSON.get().is_none() { eprintln!("error: {msg}{at}"); return; }
-    eprintln!("{{\"$message_type\":\"diagnostic\",\"message\":{},\"code\":null,\"level\":\"error\",\"spans\":[],\"children\":[],\"rendered\":{}}}", json(msg), json(&format!("error: {msg}{at}\n\n")));
+pub fn error(msg: &str, at: &str) { tell("error", msg, at); }
+/// `level`: error or warning.
+pub fn tell(level: &str, msg: &str, at: &str) {
+    if JSON.get().is_none() { eprintln!("{level}: {msg}{at}"); return; }
+    eprintln!("{{\"$message_type\":\"diagnostic\",\"message\":{},\"code\":null,\"level\":\"{level}\",\"spans\":[],\"children\":[],\"rendered\":{}}}", json(msg), json(&format!("{level}: {msg}{at}\n\n")));
 }
 /// Tells that `file` is written.
 pub fn wrote(file: &str, what: &str) { if JSON.get() == Some(&true) { eprintln!("{{\"$message_type\":\"artifact\",\"artifact\":{},\"emit\":\"{what}\"}}", json(file)); } }
@@ -140,7 +142,7 @@ pub fn parse(args: &[String]) -> Opts {
         if a.starts_with("--") {
             let (n, v) = a.split_once('=').map_or((a, None), |(n, v)| (n, Some(v)));
             match n {
-                "--time" | "--map" | "--library" | "--routines" | "--reproducible" | "--no-panic-messages" | "--no-precompiled" | "--no-checks" | "--core" | "--no-core" | "--verbose" | "--version" | "--help" | "--test" => l.push((n, "")),
+                "--time" | "--map" | "--library" | "--routines" | "--reproducible" | "--no-panic-messages" | "--no-precompiled" | "--no-checks" | "--core" | "--no-core" | "--verbose" | "--version" | "--help" | "--test" | "--warnings" => l.push((n, "")),
                 "--target" | "--cfg" | "--check-cfg" | "--dep-info" | "--reps" | "--crate-type" | "--crate-name" | "--extern" | "--edition" | "--emit" | "--out-dir" | "--codegen" | "--print" | "--error-format" | "--json" | "--cap-lints" | "--color" | "--diagnostic-width" | "--remap-path-prefix" | "--remap-path-scope" | "--image" | "--std" | "--rust-src"
                     | "--warn" | "--allow" | "--deny" | "--forbid" | "--force-warn" => l.push((if n == "--codegen" { "-C" } else { n }, v.unwrap_or_else(value))),
                 _ => bad(format!("unknown option `{a}`\n{USAGE}")),
@@ -168,6 +170,8 @@ pub fn parse(args: &[String]) -> Opts {
     let target = last("--target").map_or(target::host(), |t| target::find(t).unwrap_or_else(|| bad(format!("unknown target `{t}`; known: {}", target::TARGETS.map(|t| t.name).join(", ")))));
     if let Some(f) = last("--error-format") { if f.starts_with("json") { let _ = JSON.set(all("--json").iter().any(|x| x.split(',').any(|x| x == "artifacts"))); } }
     let _ = crate::attrform::FORBID.set(l.iter().filter(|x| matches!(x.0, "-F" | "--forbid")).flat_map(|x| x.1.split(',')).map(|x| x.replace('-', "_")).collect());
+    let _ = crate::lint::SAID.set(crate::lint::Said::new(&l));
+    if !has("--library") { for c in all("--cfg") { if let Some(m) = crate::lint::own_cfg(c) { bad(m); } } }
     let codegen = |n: &str| all("-C").iter().rev().find_map(|x| x.split_once('=').filter(|x| x.0 == n).map(|x| x.1.to_string())).unwrap_or_default();
     let wish: Vec<&str> = all("-C").iter().filter_map(|x| x.strip_prefix("target-feature=")).collect();
     let features = crate::features::chosen(target.arch, target.base, &codegen("target-cpu"), &wish).unwrap_or_else(|e| bad(e));

@@ -62,6 +62,7 @@ def load(path, name, rev=None):
     if path.endswith('compiletest-self-test/rustc-env.rs'): t.skip = 'test of compiletest'
     return t
 
+LINTS = re.compile(r'-[AWDF]|--(allow|warn|deny|forbid|force-warn|cap-lints)=')
 def unwinds(): return 'wasm' not in (A.target or '')
 def flags(t):
     """Arguments for derust; sets skip or need."""
@@ -77,10 +78,9 @@ def flags(t):
             elif x[13:] == 'proc-macro' and real_std(): out += ['--crate-type', 'proc-macro']
             elif x[13:] != 'bin': t.need.add('crate type ' + x[13:])
         elif x.startswith('--extern') and (t.d['aux-build'] or t.d['aux-crate'] or t.d['proc-macro']): pass # `auxiliary` names them all
-        elif x.startswith('--crate-name'): out.append(x)
+        elif x.startswith('--crate-name') or LINTS.match(x): out.append(x)
         elif x.startswith(('-Cmetadata', '--remap-path')): out.append(x)
         elif x == '--test': out.append(x)
-        elif re.match(r'(--(force-warn|warn|allow|cap-lints)|-[AW])', x): out.append(x)
         elif x.startswith('--target'): t.skip = 'other targets'
         elif re.match(r'-C(overflow-checks|debug-assertions|panic=abort)', x) or x == '-Cpanic=unwind' and unwinds(): out.append(x)
         elif x.startswith('-Cpanic') or x in ('-Zub-checks', '-Zpanic-abort-tests'): t.need.add('flag ' + x.split('=')[0])
@@ -276,7 +276,7 @@ def judge(t, src, args, shim=False):
         if 'the recursion limit while instantiating' in msg and any(c in ('E0275', 'E0320') or 'the recursion limit while' in m for _, c, m in ex or []): return 'pass', msg
         # The only thing wrong is a type that nothing tells; which of the places without it is named differs.
         if msg.startswith('type annotations needed') and ex and all(c in ('E0282', 'E0283', 'E0284') for k, c, _ in ex if k == 'error' and not _.startswith('aborting')) and any(k == 'error' for k, _, _ in ex): return 'pass', msg
-        if free or not lines: return 'weak', msg
+        if free or not lines: return 'pass' if any(m == msg for _, _, m in ex or []) else 'weak', msg
         return 'gap', msg
     if kind == 'error': return 'gap', msg
     if t.mode in ('check-pass', 'build-pass'): return 'pass', ''

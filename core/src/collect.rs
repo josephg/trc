@@ -1350,8 +1350,21 @@ pub fn fn_attr(g: &G, f: u32, name: &str) -> Option<(u32, u32)> {
     let mut q = g.fns[f as usize].sig;
     if q == 0 { return None; }
     while g.tok(q) != kw(s::FN) { q -= 1; }
+    item_attr(g, q, name)
+}
+/// The same for the item whose keyword is at `q`.
+#[cold]
+pub fn item_attr(g: &G, mut q: u32, name: &str) -> Option<(u32, u32)> {
     let head = |t: u32| t & 63 == k::STR || t & 63 == k::KW && matches!(t >> 6, s::EXTERN | s::UNSAFE | s::CONST | s::ASYNC | s::PUB);
-    while head(g.tok(q - 1)) { q -= 1; }
+    loop {
+        if head(g.tok(q - 1)) { q -= 1; continue; }
+        // `pub(crate)`
+        if g.tok(q - 1) & 63 != k::RP { break; }
+        let mut a = q - 2;
+        while a > 1 && !matches!(g.tok(a) & 63, k::LP | k::SEMI | k::RC) { a -= 1; }
+        if g.tok(a) & 63 != k::LP || g.tok(a - 1) != kw(s::PUB) { break; }
+        q = a - 1;
+    }
     while g.tok(q - 1) & 63 == k::RB {
         let (end, mut d) = (q - 1, 0);
         loop { q -= 1; match g.tok(q) & 63 { k::RB => d += 1, k::LB => d -= 1, _ => {} } if d == 0 { break; } }
