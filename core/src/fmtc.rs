@@ -25,9 +25,8 @@ impl Parse<'_> {
     /// An error at the character that was read last, if the string is one literal of the source.
     #[cold]
     fn wrong(&self, msg: String) -> ! {
-        let tok = self.g.srcpos(self.tk);
-        let at = self.g.within_string(tok, self.i.saturating_sub(1));
-        std::panic::resume_unwind(Box::new(CompileError { tok, msg, at }))
+        let at = self.g.within_string(self.g.srcpos(self.tk), self.i.saturating_sub(1));
+        std::panic::resume_unwind(Box::new(CompileError { tok: self.tk, msg, at }))
     }
     fn at(&self, n: usize) -> char { self.c.get(self.i + n).copied().unwrap_or('\0') }
     fn eat(&mut self, c: char) -> bool { let r = self.at(0) == c && self.i < self.c.len(); self.i += r as usize; r }

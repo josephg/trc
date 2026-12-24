@@ -315,8 +315,8 @@ def judge(t, src, args, shim=False):
         if 'the recursion limit while instantiating' in msg and any(c in ('E0275', 'E0320') or 'the recursion limit while' in m for _, c, m in ex or []): return 'pass', msg
         # The only thing wrong is a type that nothing tells; which of the places without it is named differs.
         if msg.startswith('type annotations needed') and ex and all(c in ('E0282', 'E0283', 'E0284') for k, c, _ in ex if k == 'error' and not _.startswith('aborting')) and any(k == 'error' for k, _, _ in ex): return 'pass', msg
-        # Tests of the formats of messages have no marked lines.
-        if not lines and not free and line in lines_in_stderr(t): return ('weak' if MISSING.search(msg) else 'pass'), msg
+        # Tests of the formats of messages have no marked lines. That a macro of the test panicked is no error that rustc tells.
+        if not lines and not free and 'it panicked: ' not in msg and line in lines_in_stderr(t): return ('weak' if MISSING.search(msg) else 'pass'), msg
         if free or not lines: return 'pass' if told_somewhere(msg, free, ex or []) else 'weak', msg
         return 'gap', msg
     if kind == 'error': return 'gap', msg

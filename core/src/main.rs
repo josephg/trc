@@ -658,14 +658,16 @@ fn report(g: &G, e: &CompileError) {
     let syntax = *FIRST.get_or_init(|| match mac::syntax::first(g).filter(|s| goes_first(g, e, s)) { Some(s) => { tell(g, "error", &s); true } None => false });
     if !syntax { tell(g, "error", e); }
 }
-/// Is `s`, an error of syntax, told instead of `e`? Not if that is on the same line: it knows more then.
+/// Is `s`, an error of syntax, told instead of `e`? Not if that is on the same line: it knows more then. Nor if the text cannot be
+/// cut into tokens, as with a comment that has no end: rustc does that first.
 fn goes_first(g: &G, e: &CompileError, s: &CompileError) -> bool {
     let line = |e: &CompileError| {
         let mut e = CompileError { tok: e.tok, msg: e.msg.clone(), at: e.at };
         g.blame(&mut e);
         match e.at { Some((f, o)) => (f.rank.load(Relaxed), g.line(f, o).0), None => (g.order(e.tok).0, g.place(e.tok).0) }
     };
-    e.tok == 0 && e.at.is_none() || line(e) != line(s)
+    if e.tok == 0 { return e.at.is_none(); }
+    line(e) != line(s)
 }
 fn tell(g: &G, level: &str, e: &CompileError) {
     let mut e = CompileError { tok: e.tok, msg: e.msg.clone(), at: e.at };

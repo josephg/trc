@@ -1739,6 +1739,11 @@ fn intrinsics(g: &G) {
         if x.body != 0 { if g.in_core(x.module) && g.name(x.name) == "const_eval_select" { x.intr = intr::CHOOSE; } if g.in_core(x.module) && own != NONE && x.module != own { let t = g.names.get(own, x.name).val; if dk(t) == d::FN && g.fns[di(t)].body != 0 { g.names.at(x.module, x.name).mean(1, t); } } continue; }
         if !g.in_core(x.module) && !crate::inside() {
             g.owned.store(true, Relaxed);
+            // The other gates are looked at later.
+            if !g.feature("intrinsics") {
+                let at = (1..x.sig).rev().find(|q| g.tok(*q) & 63 == k::IDENT && g.name(g.tok(*q) >> 6) == "rustc_intrinsic").unwrap_or(x.sig);
+                fail(at, "the `rustc_intrinsic` attribute is used to declare intrinsics as function items: it needs `#![feature(intrinsics)]`");
+            }
             let n = g.name(x.name);
             let Some(l) = include_str!("intrinsics.txt").lines().find(|l| l.split(' ').any(|w| w == n)) else { fail(x.sig, format!("unrecognized intrinsic function: `{n}`")) };
             let (a, b) = (&l[..5], look(x));
