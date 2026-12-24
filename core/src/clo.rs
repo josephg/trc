@@ -197,6 +197,7 @@ impl Fx<'_> {
                 if !self.eat(k::COMMA) && self.t() != k::RP { self.err("expected `,` or `)`"); }
             }
             self.hzv(l[0].v(), t0);
+            if self.t() == k::HASH { self.elem(); }
             if !self.eat(k::RP) { self.call_err(format!("this function takes {} arguments", ps.len())); }
             self.nostruct = ns;
             return self.calc(name, ty, ret, l[0], l[1]);
@@ -404,6 +405,9 @@ impl Fx<'_> {
             false
         })
     }
+    /// Is it a closure that says `const`?
+    #[cold]
+    fn const_closure(&self, t: Ty) -> bool { t & LOCAL == 0 && mods(t) == 0 && matches!(self.g.tys[t as usize], Tk::Closure(c, _) if self.g.tok(self.g.clos[c as usize].tok) == kw(s::CONST)) }
     /// Calls the value `e`; the cursor is at `(`.
     #[inline(never)]
     pub(super) fn call_val(&mut self, e: E) -> E {
@@ -420,12 +424,12 @@ impl Fx<'_> {
         }
         if self.is_var(ty) { fail(tk, "type annotations needed"); }
         if self.may_impl_fn(ty) && self.callable(ty).is_none() { if let Some(r) = self.call_own(e0) { return r; } }
-        if self.kctx && !self.past() && !self.g.in_core(self.module) && !matches!(self.lk_any(ty), Lt::FnDef(..)) && !(self.is_param(ty) && self.ctraits() && self.marked_const(ty)) { fail(tk, "cannot call closures and fn pointers in constants and `const fn`s"); }
+        if self.kctx && !self.past() && !self.g.in_core(self.module) && !matches!(self.lk_any(ty), Lt::FnDef(..)) && !self.const_closure(ty) && !(self.is_param(ty) && self.ctraits() && self.marked_const(ty)) { fail(tk, "cannot call closures and fn pointers in constants and `const fn`s"); }
         let base = self.args.len();
         let (mut vari, mut c) = (false, false);
         if let Lt::FnPtr(l) = self.lk_any(ty) { let m = marks(&self.elems(l)).1; (vari, c) = (m & 4 != 0, m & 1 != 0); if m > 7 && self.g.win_abi(m as usize) { fail(tk, format!("unsupported: a call of an {}fn", abi_text(m))); } if m & 2 != 0 { self.risky("call to unsafe function", tk); } }
         if let Lt::FnDef(f, a) = self.lk_any(ty) { let gv = self.ltl.len() as u32; let l = self.elems(a); self.ltl.extend(l); return self.call(f as usize, base, 0, ND, gv, NONE); }
-        let Some((kind, ps, ret)) = self.callable(ty) else { fail(tk, format!("expected function, found `{}`", self.tn(ty))) };
+        let Some((kind, ps, ret)) = self.callable(ty) else { fail(self.past_marks(crate::attr::expr_start(self.g, tk, false)), format!("expected function, found `{}`", self.tn(ty))) };
         if over && kind == 2 { e = self.own(e); }
         if self.bk.on { let ptr = matches!(self.lk_any(ty), Lt::FnPtr(_)); self.jot(jot::CALLEE, tk, if ptr { 0 } else { kind as u32 }, ty); }
         let (mut once, mut me) = (false, NOREF);
@@ -445,6 +449,7 @@ impl Fx<'_> {
         let ps = self.elems(ps);
         self.args_from(&ps, self.hints.len());
         let rest = if vari { self.c_rest() } else { vec![] };
+        if self.t() == k::HASH { self.elem(); }
         if self.p != end { self.call_err(format!("this function takes {} arguments", ps.len())); }
         self.p += 1;
         self.nostruct = ns;
@@ -966,7 +971,12 @@ impl Fx<'_> {
                     let t = if x.op == op::LOAD { self.box_at(i) } else { NONE };
                     l.push((x, t, self.dr && self.d.boxes.contains(&r))); r = x.a;
                 }
-                LOC => match self.b.insts.iter().rev().find(|x| x.op == op::SET && x.a == ri(r) as u32) { Some(x) => r = x.b, None => return e },
+                LOC => {
+                    // A variable of the closure may get another value, maybe by an assignment further down in a loop. Only what a match keeps has one for good.
+                    if self.vars[self.vbase as usize..].iter().any(|v| matches!(v.v(), Var(l) if l == ri(r) as u32)) { return e; }
+                    let mut sets = self.b.insts.iter().filter(|x| x.op == op::SET && x.a == ri(r) as u32);
+                    match (sets.next(), sets.next()) { (Some(x), None) => r = x.b, _ => return e }
+                }
                 _ => return e,
             }
         };
@@ -1012,7 +1022,7 @@ impl Fx<'_> {
         let mut kind = 3;
         let add = |nodes: &mut Vec<Node>, x: Node| nodes.iter().position(|y| *y == x).unwrap_or_else(|| { nodes.push(x); nodes.len() - 1 }) as u32 + 1;
         for (a, &(i, v)) in notes.roots.iter().enumerate() { im[i as usize] = (add(&mut nodes, Node { par: NONE, off: 0, step: Step::Var(v) }), 0, a as u32 + 1); }
-        macro_rules! used { ($m:expr, $ty:expr, $mode:expr) => { { let m = $m; let (k, mut it) = self.use_of(mv, &nodes, m.0 - 1, m.1, $ty, $mode); if self.dr && it.val && it.at.ty != NONE && self.builtin(COPY, it.at.ty) != 2 { it.at = self.whole_at(&im, &lm, it.at); } if k < kind { for i in k..kind { notes.why[3 - 1 - i as usize] = (notes.at[m.2 as usize - 1], it.mode); } kind = k; } uses.push(Use { acc: m.2 - 1, it }); } }; }
+        macro_rules! used { ($m:expr, $ty:expr, $mode:expr) => { { let m = $m; let (k, mut it) = self.use_of(mv, &nodes, m.0 - 1, m.1, self.norm($ty, false), $mode); if self.dr && it.val && it.at.ty != NONE && self.builtin(COPY, it.at.ty) != 2 { it.at = self.whole_at(&im, &lm, it.at); } if k < kind { for i in k..kind { notes.why[3 - 1 - i as usize] = (notes.at[m.2 as usize - 1], it.mode); } kind = k; } uses.push(Use { acc: m.2 - 1, it }); } }; }
         macro_rules! at { ($r:expr) => { { let r = $r; match rk(r) { TMP => im[ri(r)], LOC => lm[ri(r)], _ => (0, 0, 0) } } }; }
         blank(&mut peek, n, false);
         for i in &notes.peeks { if (*i as usize) < n { peek[*i as usize] = true; } }
@@ -1035,7 +1045,7 @@ impl Fx<'_> {
                     if ty == t::USIZE && i != 0 { let q = b.insts[i - 1]; if q.op == op::LOAD && q.a == ins.a && q.b + self.g.pw == ins.b && mods(q.ty) != 0 && self.is_fat(q.ty) { im[i].2 = m.2; if ins.uses != 0 && im[i - 1].0 != 0 { used!(im[i - 1], NONE, READ); } continue; } }
                     // The second reading of the body copies such a pointer, and must capture the same.
                     if ins.uses != 0 && mods(ty) != 0 && mods(ty) >> 3 == 0 && ty & BASE >= t::PARAM0 && self.may_open(ty & BASE) { used!(m, ty, READ); }
-                    if mods(ty) != 0 && self.der(ty).0 <= MUTREF { im[i] = (add(&mut nodes, Node { par: m.0 - 1, off: m.1, step: Step::Deref(ty, notes.boxes.iter().find(|x| x.0 == i as u32).map_or(NONE, |x| self.sh(x.1))) }), 0, m.2); }
+                    if mods(ty) != 0 && self.der(ty).0 <= MUTREF { im[i] = (add(&mut nodes, Node { par: m.0 - 1, off: m.1, step: Step::Deref(self.norm(ty, false), notes.boxes.iter().find(|x| x.0 == i as u32).map_or(NONE, |x| self.sh(x.1))) }), 0, m.2); }
                     else { im[i].2 = m.2; used!(m, ty, if peek[i] { READ } else { MOVE_ }); }
                 }
                 op::PADD => { let m = at!(ins.a); if m.0 != 0 { im[i] = (m.0, m.1.wrapping_add(ins.b), m.2); } }
@@ -1046,7 +1056,7 @@ impl Fx<'_> {
                     let m = at!(ins.a);
                     if m.0 == 0 { continue; }
                     let ty = self.norm(ins.ty, false);
-                    im[i] = if self.conc(ty) { (m.0, m.1 + self.g.field_off(ty, ins.b) as u32, m.2) } else { (add(&mut nodes, Node { par: m.0 - 1, off: m.1, step: Step::Field(ins.b, ins.ty) }), 0, m.2) };
+                    im[i] = if self.conc(ty) { (m.0, m.1 + self.g.field_off(ty, ins.b) as u32, m.2) } else { (add(&mut nodes, Node { par: m.0 - 1, off: m.1, step: Step::Field(ins.b, ty) }), 0, m.2) };
                 }
                 op::ELEM => { let m = at!(ins.a); if m.0 != 0 { im[i] = (add(&mut nodes, Node { par: m.0 - 1, off: m.1, step: Step::Elem }), 0, m.2); } val!(ins.b); }
                 op::DROP => { let m = at!(ins.a); if m.0 != 0 { used!(m, ins.ty, WRITE); } }

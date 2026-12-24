@@ -23,6 +23,15 @@ impl<'g> Fx<'g> {
         if tys.len() == 1 && self.g.traits[tr as usize].np == 1 && tr != self.lang(La::DEREF) { if let Some(f) = self.direct(f, tys[0]) { return self.call_end(f, base, dst, 0, want); } }
         self.call_end(f, base, dst, gv, want)
     }
+    /// The same for the operator at `at`, which rustc names if there is no impl.
+    fn call_op(&mut self, at: u32, tr: u32, tys: &[Ty], base: usize) -> E { self.for_op(at, |f| f.call_tr(tr, 0, tys, base, ND, NONE)) }
+    /// `f(self)`, where what is missing for a trait is told at `at`.
+    pub(super) fn for_op(&mut self, at: u32, f: impl FnOnce(&mut Self) -> E) -> E {
+        self.opat = at;
+        let e = crate::glob::moved(self.p, || at, || f(self));
+        self.opat = 0;
+        e
+    }
     /// Queues a value.
     pub(super) fn push_val(&mut self, e: E) { let e = self.rv(e); if self.cls(e.ty()) == Cls::Agg { match e.v() { M(..) | L(..) => { let e = self.temp(e); if let L(p, _) = e.v() { self.push_mem(p, e.ty()); } } _ => { let d = self.memlocal(e.ty()); self.put(d, e); self.push_mem(d.p, e.ty()); } } } else { self.push_arg(e); } }
     fn push_ref(&mut self, e: E) { let v = self.addr_of(e); if self.incl { self.note_ref(v, REF, e.ty()); } let ty = self.ptr_to(self.sh(e.ty()), REF); self.push_arg(E::new(ty, v)); }
@@ -32,7 +41,7 @@ impl<'g> Fx<'g> {
     pub(super) fn over_left(&mut self, l: E) -> E { if self.cls(l.ty()) == Cls::Agg && !self.is_var(l.ty()) { self.temp(l) } else { l } }
     #[cold]
     #[inline(never)]
-    pub(super) fn over_bin(&mut self, tk: u32, l: E, r: E, t0: u32) -> E {
+    pub(super) fn over_bin(&mut self, (tk, at): (u32, u32), l: E, r: E, t0: u32) -> E {
         self.gated("this operator");
         let o = [La::MUL, La::DIV, La::REM, La::ADD, La::SUB, La::SHL, La::SHR, La::BITAND, La::BITXOR, La::BITOR];
         if let Some((l, r)) = self.lit_refs(tk, l, r) { return self.arith(tk, l, r, t0); }
@@ -42,7 +51,7 @@ impl<'g> Fx<'g> {
         let r = self.operand(tr, self.sh(l.ty()), r);
         self.push_val(l); self.push_val(r);
         let (a, b) = (self.sh(l.ty()), self.sh(r.ty()));
-        let e = self.call_tr(tr, 0, &[a, b], base, ND, NONE);
+        let e = self.call_op(at, tr, &[a, b], base);
         // `x << 1` with impls for several integers: the literal will be an `i32`. What is done with the result needs its type now.
         if self.is_var(e.ty()) && !self.is_var(a) && self.g.tok(self.p - 1) & 63 == k::INT && matches!(r.v(), S(_)) && b & LOCAL != 0 && matches!(self.lk_any(b), Lt::IntVar) {
             let l = self.tuple(&[a, t::I32]);
@@ -84,6 +93,7 @@ impl<'g> Fx<'g> {
     pub(super) fn over_assign(&mut self, tk: u32, pl: E) -> E {
         self.gated("this operator");
         if self.bk.on { self.jot(jot::OP, self.p - 1, 0, 0); }
+        let at = self.p - 1;
         let o = [La::MUL_A, La::DIV_A, La::REM_A, La::ADD_A, La::SUB_A, La::SHL_A, La::SHR_A, La::BITAND_A, La::BITXOR_A, La::BITOR_A];
         let pl = self.own(pl);
         let v = self.addr_of(pl);
@@ -102,7 +112,7 @@ impl<'g> Fx<'g> {
         let b = self.sh(r.ty());
         let ty = self.ptr_to(a, REF);
         self.push_arg(E::new(ty, v)); self.push_val(r);
-        self.call_tr(tr, 0, &[a, b], base, ND, NONE);
+        self.call_op(at, tr, &[a, b], base);
         Self::unit()
     }
     #[cold]
@@ -163,7 +173,7 @@ impl<'g> Fx<'g> {
     #[inline(never)]
     pub(super) fn over_cmp(&mut self, tk: u32, l: E, how: u32) -> E {
         self.gated("this comparison");
-        let (late, st) = (how != 0, self.st);
+        let (late, st, at) = (how != 0, self.st, self.p - 1);
         let o = (tk - k::EQEQ) as u8 + op::EQ;
         let lt = self.sh(l.ty());
         let tag = self.cmp_tag(o, lt);
@@ -184,7 +194,7 @@ impl<'g> Fx<'g> {
         // The operands are borrowed as they stand, however far the comparison looks through them.
         if self.incl { for e in [place, r] { if let L(p, q) = e.v() { let t = self.sh(e.ty()); if mods(t) != 0 { self.note_all(p, q, t); } } } }
         self.hzv(l.v(), t0);
-        self.cmp_places(o, l, r)
+        if late { self.cmp_places(o, l, r) } else { self.for_op(at, |f| f.cmp_places(o, l, r)) }
     }
     /// `l` and `r`, about to be compared, are what `assert_eq!` or the like prints if it comes to that. `how`: see `mac::PRELUDE`. Plain integers with no message
     /// are compared by the check itself, whose result is then known (`Err`).
@@ -375,7 +385,7 @@ impl<'g> Fx<'g> {
         let i = self.operand(self.lang(La::INDEX), t, i);
         self.push_ref(e); self.push_val(i);
         let it = self.sh(i.ty());
-        let r = self.call_tr(self.lang(La::INDEX), 0, &[t, it], base, ND, NONE);
+        let r = self.call_op(self.st, self.lang(La::INDEX), &[t, it], base);
         let e = self.deref(r);
         if self.bk.on { self.jot(jot::INDEX, self.p - 1, e.ty(), 0); }
         e
@@ -391,14 +401,12 @@ impl<'g> Fx<'g> {
         let c = &mut self.b.gcalls[(x.a & !GENF) as usize];
         for (a, b) in [(La::INDEX, La::INDEX_MUT), (La::DEREF, La::DEREF_MUT)] {
             let (a, b) = (self.g.lang[a as usize], self.g.lang[b as usize]);
-            if a != 0 && c.0 == self.g.traits[a as usize].f0 {
-                c.0 = self.g.traits[b as usize].f0;
-                let (from, n) = (c.1 as usize, c.2 as usize);
-                let args = self.b.gargs[from..from + n].to_vec();
-                let args = if n == 1 { args[0] } else { self.tuple(&args) };
-                self.oblige(b, args, self.p - 1);
-                return self.b.extra[x.b as usize + 2];
-            }
+            if a == 0 || c.0 != self.g.traits[a as usize].f0 { continue; }
+            c.0 = self.g.traits[b as usize].f0;
+            let at = c.1 as usize;
+            let args = if self.g.traits[b as usize].np == 1 { self.b.gargs[at] } else { let (t, i) = (self.b.gargs[at], self.b.gargs[at + 1]); self.tuple(&[t, i]) };
+            self.oblige(b, args, if self.st != 0 { self.st } else { self.p - 1 });
+            return self.b.extra[x.b as usize + 2];
         }
         NOREF
     }
@@ -446,7 +454,7 @@ impl<'g> Fx<'g> {
         let base = self.args.len();
         self.push_val(a);
         let t = self.sh(a.ty());
-        let it = self.call_tr(self.lang(La::INTO_ITER), 0, &[t], base, ND, NONE);
+        let it = self.call_op(tk, self.lang(La::INTO_ITER), &[t], base);
         let ty = self.sh(it.ty());
         if !self.learn(ty) && self.is_var(ty) { fail(tk, "type annotations needed"); }
         let ty = self.sh(ty);

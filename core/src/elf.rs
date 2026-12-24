@@ -121,6 +121,7 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
     let main = if unw { around } else { code(*g.main) };
     if p.vend > 2 << 30 { fail(0, "program too large"); }
     let ob = |i: usize| g.ob(i);
+    crate::subt("place");
     // Tables for the loader, in the file after the data and mapped on their own.
     let mut strs = vec![0u8];
     let str = |s: &[u8], strs: &mut Vec<u8>| { let o = strs.len(); strs.extend(s); strs.push(0); o };
@@ -151,7 +152,7 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
     for i in 0..n { let at = (got + i * 8) as u64; rela.extend(match parts.iter().position(|p| p.0 == i) { Some(k) => [at, 8, (part + k * 24) as u64], None if c.local.contains_key(&i) => bind(at, i, 0), None => [at, (i as u64 + 1) << 32 | 6, 0] }); }
     for r in c.rels.iter().filter(|r| r.kind == K::Abs) { let at = c.at(r.sec, r.at as i64) as u64; rela.extend(match &r.to { To::Import(i) => bind(at, *i, r.add as u64), To::At(Spot::Zero) => [at, 0, 0], To::At(l) => [at, 8, (place(l) as i64 + r.add) as u64] }); }
     let mut slots: Vec<(usize, u64)> = vec![];
-    for i in 0..g.objs.len() { if p.oaddr[i] != 0 { for &(o, t, add) in &ob(i).relocs {
+    for &i in &p.objs { if p.oaddr[i] != 0 { for &(o, t, add) in &ob(i).relocs {
         if let Some(c) = cells.iter().find(|c| c.0 == t as usize) { rela.extend(bind(p.oaddr[i] + o as u64, c.1, add as u64)); continue; }
         if !ob(t as usize).nowhere() { slots.push((p.oaddr[i] as usize + o as usize, p.oaddr[t as usize].wrapping_add_signed(add as i32 as i64))); } } } }
     slots.sort_unstable(); slots.dedup();
@@ -179,6 +180,7 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
         let t = Eh::new(cgs, batches, bases, &l, own_end as u32, threads);
         ehf = at..at + t.sizes().0; eh = Some((t, at));
     }
+    crate::subt("tables");
     let msize = eh.as_ref().map_or(over + versym.len(), |(t, at)| at + t.sizes().1);
     // Behind what is loaded: the names of the fns, the table of them, and the sections that say where both are.
     let symbols = g.symbols.then(|| {
@@ -263,7 +265,7 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
     rel(entry + 23, main); put(entry + 27, &[0xff, 0x15]); rel(entry + 29, got + start * 8); put(entry + 33, &[0xf4]);
     }
     c.put(img.0, &ours, &|i| (stubs + i * 6) as i64, &|i| (got + i * 8) as i64);
-    for i in 0..g.objs.len() { if p.oaddr[i] != 0 && p.oaddr[i] < p.dend as u64 { put(p.oaddr[i] as usize, &ob(i).bytes); numbers(g, ob(i), |o, v| put(p.oaddr[i] as usize + o, &v.to_le_bytes())); } }
+    for &i in &p.objs { if p.oaddr[i] != 0 && p.oaddr[i] < p.dend as u64 { put(p.oaddr[i] as usize, &ob(i).bytes); numbers(g, ob(i), |o, v| put(p.oaddr[i] as usize + o, &v.to_le_bytes())); } }
     let m = maddr as u64;
     // After the files: STRTAB, SYMTAB, STRSZ, SYMENT, RELA, RELASZ, RELAENT, FLAGS_1 (PIE), VERSYM, VERNEED, VERNEEDNUM, NULL
     dynamic.extend([5, m + ostr as u64, 6, m + osym as u64, 10, strs.len() as u64, 11, 24, 7, m + orela as u64, 8, rela.len() as u64 * 8, 9, 24, 0x6fff_fffb, 0x0800_0000, 0x6fff_fff0, m + over as u64, 0x6fff_fffe, m + oneed as u64, 0x6fff_ffff, files.len() as u64, 0, 0]);
@@ -294,6 +296,7 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
         heads.extend([own(b".shstrtab", 3), 0, 0, (names + s.text) as u64, SECTIONS.len() as u64, 0, 1, 0]);
         put64(total - 5 * 64, &heads);
     }
+    crate::subt("data");
     // Code: copy and relocate per batch.
     each(threads, bases, |i| {
         let b = &batches[i];

@@ -47,10 +47,12 @@ impl<T, U> std::ops::Shl<U> for Op<T> { type Output = U; fn shl(self, u: U) -> U
 impl<T, U> std::ops::AddAssign<U> for Op<T> { fn add_assign(&mut self, _: U) { ch(b'='); } }
 impl<T, U> std::ops::Index<U> for Op<T> { type Output = T; fn index(&self, _: U) -> &T { ch(b'#'); &self.0 } }
 async fn dy<'a, T>(f: impl Future<Output = T> + 'a) -> T { let f: Pin<Box<dyn Future<Output = T> + 'a>> = Box::pin(f); f.await }
+// Overwrites the stack below, where nothing of a future may lie.
+#[inline(never)] fn fill(n: u32) { let mut a = [0x7171717171717171u64; 16]; std::hint::black_box(&mut a); if n > 0 { fill(n - 1); } std::hint::black_box(&a); }
 fn main() { let mut k = 0; loop {
     let mut done = false; let at = unsafe { LIVE };
     { let f = test(k as i32); let mut f = std::pin::pin!(f); let mut cx = Context::from_waker(Waker::noop()); num(k); ch(b':');
-      for _ in 0..k { if let Poll::Ready(x) = f.as_mut().poll(&mut cx) { x.say(); done = true; break; } ch(b'|'); } }
+      for _ in 0..k { if let Poll::Ready(x) = f.as_mut().poll(&mut cx) { x.say(); done = true; break; } ch(b'|'); fill(400); } }
     live(at); ch(b'\\n'); if done || k > 60 { break; } k += 1;
 } }
 '''
@@ -256,7 +258,7 @@ class Gen:
         del s.vars[n:]; s.frozen = k
         return '{ ' + ' '.join(l + [x]) + ' }'
     def stmt(s, d):
-        r = s.r; c = r.randrange(19); e = lambda u: s.expr(u, d - 1)
+        r = s.r; c = r.randrange(20); e = lambda u: s.expr(u, d - 1)
         if c < 4:
             t = r.choice(s.types()); x = e(t); n = s.new(); m = s.p(.6); s.vars.append(Var(n, t, m)); return f'let {"mut " if m else ""}{n}: {t} = {x};'
         if c == 4:
@@ -287,7 +289,24 @@ class Gen:
             t, n = r.choice(s.types()), s.new(); x = e(t); return r.choice([f'match &{x} {{ {n} => {{ {e("i32")}.say(); {n}.say(); }} }}', f'if let {n} @ 0..=50 = refs(&{x}, {e("u8")}) {{ {n}.say(); }}'])
         if c == 16: t, n = r.choice(s.types()), s.new(); x = e(t); return f'{{ let {n} = &{x}; {e(r.choice(s.types()))}.say(); {n}.say(); }}'
         if c == 17: t, n = r.choice(s.types()), s.new(); return f'{{ let ({n}, _) = &({e(t)}, {e(r.choice(s.types()))}); y(1, ()).await; {n}.say(); }}'
+        if c == 18: return s.longer(e)
         t = r.choice(s.types()); return f'{e(t)}.say();' if s.p(.6) else f'let _ = {e(t)};'
+    def longer(s, e):
+        """Temporaries that live longer than the block, the arm or the macro they are in, over whatever comes before their use."""
+        t, n = s.r.choice(s.types()), s.new()
+        x = e(t)
+        then = f'{e(s.r.choice(s.types()))}.say(); y(1, ()).await; {n}.say();'
+        form = s.r.randrange(6)
+        if form == 0: return f'refs(&*std::pin::pin!({x}), {e(s.r.choice(COPY))}).say();'
+        if form == 1: return f'match std::pin::pin!({x}) {{ {n} => {{ {then} }} }}'
+        if form == 2: let = f'let {n} = std::pin::pin!({x});'
+        elif form == 3: let = f'let ({n}, _) = (std::pin::pin!({x}), &1);'
+        elif form == 4: let = f"let {n} = {{ ch(b'l'); &{x} }};"
+        else:
+            t = s.r.choice(COPY)
+            let = f'let {n} = if k & 1 == 0 {{ std::pin::pin!({s.lit(t)}) }} else {{ std::pin::pin!({s.lit(t)}) }};'
+        # In a block of its own, or up to the end of the one that it is in.
+        return f'{{ {let} {then} }}' if s.p(.3) else f'{let} {then}'
     def fn(s, name, ret, args, d):
         s.vars = [Var('k', 'i32', False)]; l = []
         for t in args: n = s.new(); m = s.p(.5); s.vars.append(Var(n, t, m)); l.append(f'{"mut " if m else ""}{n}: {t}')

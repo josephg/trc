@@ -9,15 +9,17 @@ Every program for macOS, Linux and FreeBSD has a symbol table: `core/src/symbols
 - Form: Mach-O `LC_SYMTAB` with its table in `__LINKEDIT` before the signature; ELF `.symtab` and `.strtab` behind all that is loaded, and section headers for them.
   Nothing of it is loaded when the program runs.
 - Names are plain, not mangled: `<bt::S>::method::<u8>`. std prints a name that it cannot demangle as it is. They end after about 200 bytes. A `Trait::Item` of a parameter keeps the parameter's name.
-- Made at link time, in shares of 256 fns by all threads. wasm has none: std cannot walk the stack there.
+- Made at link time and written straight into the file, in shares of 128 pieces of code by all threads. wasm has none: std cannot walk the stack there.
 
-Cost at `-j1` (simbox, x86-64), without and with the table:
+Cost (`tools/creep.sh`, x86-64, own core), against the same compiler without any of this:
 
-| program | M instructions | bytes |
-|---|---|---|
-| hello, real std | 6.8, 10.0 | 910 K, 1043 K |
-| r100, own core | 638, 654 | 1.83 M, 2.77 M |
-| n100, own core | 1243, 1297 | 5.7 M, 8.8 M |
+| program | M instructions, `-j1` | ms, `-j1` | ms, `-j8` |
+|---|---|---|---|
+| r100 | 394, 408 | 55.2, 57.7 | 13.4, 14.6 |
+| r1m | 4007, 4162 | 591, 623 | 123, 133 |
+| n100 | 863, 908 | 162, 167 | 39.6, 41.4 |
+
+The files grow by half: r100 1.83 to 2.77 MB, n100 5.7 to 8.8 MB, hello with the real std 910 to 1043 KB.
 
 gimli itself costs each program with the real std 2.1 M instructions and about 600 KB, with and without the table: the panic hook refers to it.
 If that is too much for small programs: keep the names of the fns of the image in the image, and copy them.

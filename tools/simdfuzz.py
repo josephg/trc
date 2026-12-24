@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """simdfuzz.py --cc COMPILER [-n N] [-s SEED] [-t wasm32-wasip1] [--tmp DIR]
 N stable fns of core::arch for this machine (or wasm), chosen by SEED, called with operands that depend on it too: what they give in a program of rustc and in one of derust with
-`--std real` (from $RUST_SRC, if that is there). tools/neontest.py writes the program; without a seed it takes all of the fns."""
+`--std real`. tools/neontest.py writes the program; without a seed it takes all of the fns."""
 import argparse, os, platform, subprocess, sys, tempfile
 a = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
 a.add_argument('--cc', required=True); a.add_argument('-n', type=int, default=100); a.add_argument('-s', type=int, default=0); a.add_argument('-j', type=int, default=1); a.add_argument('-t'); a.add_argument('--tmp')
 a = a.parse_args(); T = os.path.dirname(os.path.abspath(__file__)); tmp = a.tmp or tempfile.mkdtemp(); d = f'{tmp}/s{a.s}'; f = d + '/n00'
 wasm = bool(a.t and 'wasm' in a.t); which = ['-w'] if wasm else ['-x'] if platform.machine() in ('x86_64', 'AMD64') else []
-src = os.environ.get('RUST_SRC', ''); real = ['--std', 'real'] + (['--rust-src', src] if os.path.isdir(src + '/library') else [])
+real = ['--std', 'real']
 subprocess.run([sys.executable, T + '/neontest.py', *which, '--seed', str(a.s), d, str(a.n)], check=True, stdout=subprocess.DEVNULL)
 def run(cmd): return subprocess.run(['bash', '-c', 'ulimit -t 60 -c 0; exec "$@"', 'x'] + cmd, capture_output=True, text=True, errors='replace', env=dict(os.environ, RUSTC_BOOTSTRAP='1'))
 tg = ['--target', a.t] if a.t else []

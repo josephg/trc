@@ -4,6 +4,7 @@
 # r100, k100, r1m, m1; and n100, n100l, which use them, against BASE alone. PGO builds of tools/leaf.sh, on the machine of tools/host.sh, alone. For each file: milliseconds at -j 1 and -j 8 (minimum), instructions
 # at -j 1, and the phases that grew against BASE. Use it at each landing, before the merge.
 #   --note adds a line to docs/CREEP.md, the account of what each landing cost against $REF, so that the sum is seen and not only the last tenth.
+# COMMIT and BASE compile with the real library, $REF with its own, which is smaller: about 1.5 ms and 2 to 3 % of what they differ is that.
 # Then the stack that one call of each fn takes that expressions, statements, blocks and types go through: it grows when the compiler puts a large, rare part into such a fn, and every nested
 # expression pays for that. For information; `#[inline(never)]` on the part takes it out again.
 # Each commit is built once, so this compares one layout of the code with one other: a difference in time below 5% is not resolved, however many runs agree (tools/stats.py), and is
@@ -11,7 +12,7 @@
 set -e; cd "$(dirname "$0")/.."
 REF=fdc9bf8; n=15; note=
 while :; do case $1 in -n) n=$2; shift 2;; --note) note=$2; shift 2;; *) break;; esac; done
-case $1 in -*) sed -n '2,9s/^# \{0,1\}//p' "$0"; exit 2;; esac
+case $1 in -*) sed -n '2,10s/^# \{0,1\}//p' "$0"; exit 2;; esac
 . tools/host.sh
 new=$(git rev-parse --verify "${1:-HEAD}^{commit}") base=$(git rev-parse --verify "${2:-main}^{commit}")
 [ $new != $base ] || base=$(git rev-parse --verify "$new^1^{commit}") # main itself: against what it was before
@@ -25,7 +26,11 @@ open(tmp + '/empty.rs', 'w').write('fn main() {}\n')
 def without_borrowck(b): # the borrow checker has an account of its own; older compilers do not know the switch
     known = subprocess.run([b, '-C', 'borrowck=no', tmp + '/empty.rs', '-o', out], capture_output=True).returncode == 0
     return ['-C', 'borrowck=no'] if known else []
-off = {b: without_borrowck(b) for b in exe}
+def with_real_library(b): # compilers from before it have only their own. The images are made here, before any timing
+    args = ['--std', 'real']
+    known = subprocess.run([b, *args, tmp + '/empty.rs', '-o', out], capture_output=True).returncode == 0
+    return args if known else []
+off = {b: without_borrowck(b) + with_real_library(b) for b in exe}
 def run(b, f, j):
     r = subprocess.run((['taskset', '-c', '2' if j == 1 else '0-7'] + (['perf', 'stat', '-x,', '-e', 'instructions:u'] if j == 1 else [])) + [b, *off[b], f, '-o', out, '-j', str(j), '--time'], capture_output=True, text=True, timeout=60)
     if r.returncode: sys.exit(f'{b} {f}: {r.stderr[:300]}')

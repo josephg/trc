@@ -26,7 +26,7 @@ const LONG: usize = 1 << 24;
 pub struct Base { pub fns: u32, pub consts: u32, pub adts: u32, pub aliases: u32, pub traits: u32, pub timpls: u32, pub tys: u32, pub atys: u32, pub bounds: u32, pub macs: u32, pub objs: u32, pub insts: u32, pub clos: u32, pub kinsts: u32, pub cuts: u32, /* its first token, and that of its expansions */ pub tok: u32, pub xtok: u32, pub dr: bool }
 /// A crate, as a compilation knows it.
 #[derive(Clone, Debug, PartialEq)]
-pub struct Crate { pub id: u64, pub name: String, pub metadata: String, pub edition: String, pub cfgs: Vec<String>, /* `Opts::remap` */ pub remap: Vec<(String, String)>, /* (name, id) */ pub externs: Vec<(String, u64)>, pub root: u32, /* symbol of `$crate`, or 0 */ pub dollar: u32, pub tok: u32, pub xtok: u32, /* other libraries it links, see `link::own_libs` */ pub libs: Vec<(String, u64)>, /* crates of macros: name, file */ pub procs: Vec<(String, String)>, /* see `mac::FEATS`; known when its image is made */ pub feats: u64, /* the names of all its features */ pub named: Vec<String>, /* `#![recursion_limit]`, also then */ pub limit: u32 }
+pub struct Crate { pub id: u64, pub name: String, pub metadata: String, pub edition: String, pub cfgs: Vec<String>, /* `Opts::remap` */ pub remap: Vec<(String, String)>, /* (name, id) */ pub externs: Vec<(String, u64)>, pub root: u32, /* symbol of `$crate`, or 0 */ pub dollar: u32, pub tok: u32, pub xtok: u32, /* other libraries it links, see `link::own_libs` */ pub libs: Vec<(String, u64)>, /* crates of macros: name, file */ pub procs: Vec<(String, String)>, /* see `mac::FEATS`; known when its image is made */ pub feats: u64, /* the names of all its features */ pub named: &'static str, /* `#![recursion_limit]`, also then */ pub limit: u32 }
 #[derive(Clone, Copy)]
 #[repr(C)]
 struct Sec { region: u32, _pad: u32, at: u64, off: u64, len: u64 }
@@ -35,7 +35,7 @@ struct Sec { region: u32, _pad: u32, at: u64, off: u64, len: u64 }
 struct Head { magic: u64, compiler: u64, target: u64, size: u64, /* of the images behind it in the file, see `bundle` */ tail: u64, /* of all behind the head */ sum: u64, /* where `Info` and the list of sections are */ info: (u64, u64), secs: (u64, u64), symtab: (u64, u64), keys: (u64, u64), names: (u64, u64), types: (u64, u64), parts: [u64; 16], /* see pre.rs: its parts, then the tables of instances and of values of constants with parameters */ pre: [(u64, u64); 23], iparts: [u64; 16], /* `G::report` */ report: u64, /* `G::uws` */ uws: [u64; 5], patches: (u64, u64), /* number in the row */ nth: u64, /* that of the last one, up to this, which is whole: its sections, names and types are also those of all below it */ whole: u64, /* numbers of modules, traits and types */ bound: [u64; 3], /* the first symbol of `keys` */ key0: u64, nsym: u64, text: u64, toks: u64, mactext: u64, xnext: u64, /* `Syms::raws` */ raws: u64, flags: u64, /* of the head up to here */ hsum: u64, mtime: u64 }
 const HEAD_LEN: usize = std::mem::size_of::<Head>();
 /// Of the crate alone, but for `lang`.
-struct Info { /* path, or nothing for our core, and `Head::sum` */ below: Option<(String, u64)>, krate: Crate, /* path, text from .. to, rank */ files: Vec<(String, u64, u64, u32)>, /* text from .. to, first token, number, file */ cuts: Vec<[u64; 5]>, log: Vec<(u32, u32)>, /* see `Shared::made`, two for each */ made: Vec<(u32, u32)>, exports: Vec<(u32, u32)>, /* our core and how many modules it has, its prelude, `G::lang` */ lang: Vec<u32>, ctors: Vec<(u32, u32)>, /* `G::kdefs` */ kdefs: Vec<(u32, u32)>, /* `G::oimpls` of this crate, with 0 */ oimpls: Vec<(u32, u32)>, /* `Old::leads` */ leads: Vec<(u32, u32)>, /* `Old::decls` and `named` */ decls: Vec<(u32, u32)>, named: Vec<(u32, u32)> }
+struct Info { /* path, or nothing for our core, and `Head::sum` */ below: Option<(String, u64)>, krate: Crate, /* path, text from .. to, rank */ files: Vec<(&'static str, u64, u64, u32)>, /* text from .. to, first token, number, file */ cuts: &'static [[u64; 5]], log: &'static [(u32, u32)], /* see `Shared::made`, two for each */ made: &'static [(u32, u32)], exports: &'static [(u32, u32)], /* our core and how many modules it has, its prelude, `G::lang` */ lang: Vec<u32>, ctors: &'static [(u32, u32)], /* `G::kdefs` */ kdefs: &'static [(u32, u32)], /* `G::oimpls` of this crate, with 0 */ oimpls: &'static [(u32, u32)], /* `Old::leads` */ leads: &'static [(u32, u32)], /* `Old::decls` and `named` */ decls: &'static [(u32, u32)], named: &'static [(u32, u32)] }
 
 /// Eight bytes at a time, four sums side by side.
 pub fn hash(t: &[u8]) -> u64 {
@@ -65,12 +65,16 @@ struct Out(Vec<u8>);
 impl Out {
     fn n(&mut self, x: u64) { self.0.extend(x.to_le_bytes()); }
     fn s(&mut self, x: &str) { self.n(x.len() as u64); self.0.extend(x.as_bytes()); }
+    /// To be used where it lies.
+    fn raw<T>(&mut self, l: &[T]) { self.0.resize(self.0.len().next_multiple_of(8), 0); self.n(l.len() as u64); self.0.extend(bytes(l)); }
     fn l<T>(&mut self, l: &[T], f: impl Fn(&mut Out, &T)) { self.n(l.len() as u64); for x in l { f(self, x); } }
 }
-struct In<'a>(&'a [u8]);
-impl In<'_> {
+struct In(&'static [u8]);
+impl In {
     fn n(&mut self) -> Option<u64> { let (a, b) = self.0.split_at_checked(8)?; self.0 = b; Some(u64::from_le_bytes(a.try_into().unwrap())) }
-    fn s(&mut self) -> Option<String> { let n = self.n()? as usize; if n > LONG { return None; } let (a, b) = self.0.split_at_checked(n)?; self.0 = b; String::from_utf8(a.to_vec()).ok() }
+    fn str(&mut self) -> Option<&'static str> { let n = self.n()? as usize; if n > LONG { return None; } let (a, b) = self.0.split_at_checked(n)?; self.0 = b; std::str::from_utf8(a).ok() }
+    fn s(&mut self) -> Option<String> { self.str().map(String::from) }
+    fn raw<T>(&mut self) -> Option<&'static [T]> { self.0 = self.0.get(self.0.as_ptr().align_offset(8)..)?; let n = (self.n()? as usize).checked_mul(std::mem::size_of::<T>())?; let (a, b) = self.0.split_at_checked(n)?; self.0 = b; Some(list(a)) }
     fn l<T>(&mut self, f: impl Fn(&mut Self) -> Option<T>) -> Option<Vec<T>> { let n = self.n()? as usize; if n > self.0.len() { return None; } (0..n).map(|_| f(self)).collect() }
 }
 impl Info {
@@ -82,22 +86,26 @@ impl Info {
             for x in [c.root, c.dollar, c.tok, c.xtok] { o.n(x as u64); }
             o.l(&c.libs, |o, x| { o.s(&x.0); o.n(x.1); });
             o.l(&c.procs, |o, x| { o.s(&x.0); o.s(&x.1); });
-            o.n(c.feats); o.n(c.limit as u64); o.l(&c.named, |o, x| o.s(x));
+            o.n(c.feats); o.n(c.limit as u64); o.s(c.named);
         });
-        o.l(&self.files, |o, f| { o.s(&f.0); o.n(f.1); o.n(f.2); o.n(f.3 as u64); });
-        o.l(&self.cuts, |o, c| for x in c { o.n(*x); });
+        // The paths together: there may be a thousand of them.
+        o.s(&self.files.iter().map(|f| f.0).collect::<String>());
+        o.raw(&self.files.iter().map(|f| [f.0.len() as u64, f.1, f.2, f.3 as u64]).collect::<Vec<_>>());
+        o.raw(self.cuts);
         o.l(&self.lang, |o, x| o.n(*x as u64));
-        for l in [&self.log, &self.made, &self.exports, &self.ctors, &self.decls, &self.named, &self.leads, &self.kdefs, &self.oimpls] { o.l(l, |o, x| o.n((x.0 as u64) << 32 | x.1 as u64)); }
+        for l in [self.log, self.made, self.exports, self.ctors, self.decls, self.named, self.leads, self.kdefs, self.oimpls] { o.raw(l); }
         o.0
     }
-    fn unpack(b: &[u8]) -> Option<Info> {
+    fn unpack(b: &'static [u8]) -> Option<Info> {
         let mut i = In(b);
         let below = i.l(|i| Some((i.s()?, i.n()?)))?.pop();
-        let krate = i.l(|i| Some(Crate { id: i.n()?, name: i.s()?, metadata: i.s()?, edition: i.s()?, cfgs: i.l(|i| i.s())?, remap: i.l(|i| Some((i.s()?, i.s()?)))?, externs: i.l(|i| Some((i.s()?, i.n()?)))?, root: i.n()? as u32, dollar: i.n()? as u32, tok: i.n()? as u32, xtok: i.n()? as u32, libs: i.l(|i| Some((i.s()?, i.n()?)))?, procs: i.l(|i| Some((i.s()?, i.s()?)))?, feats: i.n()?, limit: i.n()? as u32, named: i.l(|i| i.s())? }))?.pop()?;
-        let files = i.l(|i| Some((i.s()?, i.n()?, i.n()?, i.n()? as u32)))?;
-        let cuts = i.l(|i| Some([i.n()?, i.n()?, i.n()?, i.n()?, i.n()?]))?;
+        let krate = i.l(|i| Some(Crate { id: i.n()?, name: i.s()?, metadata: i.s()?, edition: i.s()?, cfgs: i.l(|i| i.s())?, remap: i.l(|i| Some((i.s()?, i.s()?)))?, externs: i.l(|i| Some((i.s()?, i.n()?)))?, root: i.n()? as u32, dollar: i.n()? as u32, tok: i.n()? as u32, xtok: i.n()? as u32, libs: i.l(|i| Some((i.s()?, i.n()?)))?, procs: i.l(|i| Some((i.s()?, i.s()?)))?, feats: i.n()?, limit: i.n()? as u32, named: i.str()? }))?.pop()?;
+        let mut paths = i.str()?;
+        let mut files = vec![];
+        for f in i.raw::<[u64; 4]>()? { let (a, b) = paths.split_at_checked(f[0] as usize)?; paths = b; files.push((a, f[1], f[2], f[3] as u32)); }
+        let cuts = i.raw()?;
         let lang = i.l(|i| i.n().map(|x| x as u32)).filter(|l| l.len() == 3 + LANGS.len())?;
-        let mut pairs = || i.l(|i| i.n().map(|x| ((x >> 32) as u32, x as u32)));
+        let mut pairs = || i.raw();
         Some(Info { below, krate, files, cuts, log: pairs()?, made: pairs()?, exports: pairs()?, ctors: pairs()?, decls: pairs()?, named: pairs()?, leads: pairs()?, kdefs: pairs()?, oimpls: pairs()?, lang })
     }
 }
@@ -279,14 +287,14 @@ pub fn save(g: &G, base: Option<&Arc<Image>>, threads: usize, exact: bool) -> &'
     let below = if whole { vec![] } else { base.map_or(vec![], |b| b.top()) };
     let taken = |r: usize| if whole { base.unwrap().top() } else { vec![] }.into_iter().flat_map(move |m| m.secs().iter().filter(move |s| s.region as usize == r).map(|s| (s.at as usize, (s.at + s.len) as usize)));
     let info = {
-        let (mut files, mut cuts): (Vec<(&'static File, (String, u64, u64, u32))>, Vec<[u64; 5]>) = (vec![], vec![]);
+        let (mut files, mut cuts): (Vec<(&'static File, (&'static str, u64, u64, u32))>, Vec<[u64; 5]>) = (vec![], vec![]);
         for c in g.files.all().into_iter().filter(|c| c.base >= g.base.tok) {
-            let i = files.iter().rposition(|f| std::ptr::eq(f.0, c.file)).unwrap_or_else(|| { files.push((c.file, (c.file.path.clone(), c.file.s as u64, c.file.e as u64, c.file.rank.load(Relaxed)))); files.len() - 1 });
+            let i = files.iter().rposition(|f| std::ptr::eq(f.0, c.file)).unwrap_or_else(|| { files.push((c.file, (c.file.path, c.file.s as u64, c.file.e as u64, c.file.rank.load(Relaxed)))); files.len() - 1 });
             cuts.push([c.s as u64, c.e as u64, c.base as u64, c.n as u64, i as u64]);
         }
         let mut ctors: Vec<_> = g.ctors.lock().unwrap().iter().map(|x| (*x.0, *x.1)).filter(|x| x.1 >= g.base.fns).collect();
         ctors.sort_unstable();
-        Info { below: base.map(|b| (if b.is_core() && !crate::inside() { String::new() } else { b.path.clone() }, b.head.sum)), krate: Crate { libs: crate::link::own_libs(g), feats: g.mac.feats.load(std::sync::atomic::Ordering::Relaxed), limit: g.mac.limit.load(std::sync::atomic::Ordering::Relaxed), named: g.mac.named.lock().unwrap().iter().map(|n| g.name(*n).to_string()).collect(), ..g.crates.last().unwrap().clone() }, files: files.into_iter().map(|f| f.1).collect(), cuts, made: g.mac.made.iter().filter(|x| x.0 >= if x.0 < X0 { g.base.tok } else { g.base.xtok }).flat_map(|x| [(x.0, x.1), (x.2, 0)]).collect(), log: g.mac.log.iter().filter(|x| x.0 >= if x.0 < X0 { g.base.tok } else { g.base.xtok }).copied().collect(), exports: g.exports.lock().unwrap()[base.map_or(vec![], |b| b.row()).iter().map(|m| m.info.exports.len()).sum()..].to_vec(), ctors, leads: g.old.leads.clone(), kdefs: g.kdefs.lock().unwrap().iter().filter(|x| x.0 >= g.base.consts).copied().collect(), oimpls: opaque_impls(g), decls: if whole { g.old.found.lock().unwrap()[0].clone() } else { vec![] }, named: if whole { g.old.found.lock().unwrap()[1].clone() } else { vec![] }, lang: [g.core.0, if g.core.0 == *g.root { g.modules.len() as u32 - g.core.0 } else { g.core.1 }, *g.prel].into_iter().chain(*g.lang).collect() }
+        Info { below: base.map(|b| (if b.is_core() && !crate::inside() { String::new() } else { b.path.clone() }, b.head.sum)), krate: Crate { libs: crate::link::own_libs(g), feats: g.mac.feats.load(std::sync::atomic::Ordering::Relaxed), limit: g.mac.limit.load(std::sync::atomic::Ordering::Relaxed), named: g.mac.named.lock().unwrap().iter().map(|n| g.name(*n)).collect::<Vec<_>>().join("\n").leak(), ..g.crates.last().unwrap().clone() }, files: files.into_iter().map(|f| f.1).collect(), cuts: cuts.leak(), made: g.mac.made.iter().filter(|x| x.0 >= if x.0 < X0 { g.base.tok } else { g.base.xtok }).flat_map(|x| [(x.0, x.1), (x.2, 0)]).collect::<Vec<_>>().leak(), log: g.mac.log.iter().filter(|x| x.0 >= if x.0 < X0 { g.base.tok } else { g.base.xtok }).copied().collect::<Vec<_>>().leak(), exports: g.exports.lock().unwrap()[base.map_or(vec![], |b| b.row()).iter().map(|m| m.info.exports.len()).sum()..].to_vec().leak(), ctors: ctors.leak(), leads: g.old.leads.clone().leak(), kdefs: g.kdefs.lock().unwrap().iter().filter(|x| x.0 >= g.base.consts).copied().collect::<Vec<_>>().leak(), oimpls: opaque_impls(g).leak(), decls: if whole { g.old.found.lock().unwrap()[0].clone().leak() } else { &[] }, named: if whole { g.old.found.lock().unwrap()[1].clone().leak() } else { &[] }, lang: [g.core.0, if g.core.0 == *g.root { g.modules.len() as u32 - g.core.0 } else { g.core.1 }, *g.prel].into_iter().chain(*g.lang).collect() }
     };
     // Regions: what, where in it, content.
     let mut l: Vec<(u32, usize, &[u8])> = tables(g, nsym).into_iter().enumerate().map(|(i, t)| (i as u32, 0, unsafe { std::slice::from_raw_parts(t.0 as *const u8, t.1) })).collect();
@@ -404,12 +412,16 @@ pub fn write(path: &str, b: &mut [u8], plain: bool) -> std::io::Result<()> {
         let f = std::fs::File::create(&tmp)?;
         // Whole pages of zeros, of which the tokens of a large crate have many, become holes.
         let zero = |c: &[u8]| c.len() == ALIGN && c.iter().all(|x| *x == 0);
-        let (mut at, mut holes) = (0, vec![]);
-        for l in b.chunks(ALIGN).collect::<Vec<_>>().chunk_by(|x, y| zero(x) == zero(y)) {
-            let n = l.iter().map(|c| c.len()).sum::<usize>();
-            if !zero(l[0]) { std::os::unix::fs::FileExt::write_all_at(&f, &b[at..at + n], at as u64)?; } else { holes.push((at, n)); }
-            at += n;
-        }
+        let part = |i: usize| -> std::io::Result<Vec<(usize, usize)>> {
+            let (mut at, mut holes) = (i * CHUNK, vec![]);
+            for l in b[at..b.len().min(at + CHUNK)].chunks(ALIGN).collect::<Vec<_>>().chunk_by(|x, y| zero(x) == zero(y)) {
+                let n = l.iter().map(|c| c.len()).sum::<usize>();
+                if !zero(l[0]) { std::os::unix::fs::FileExt::write_all_at(&f, &b[at..at + n], at as u64)?; } else { holes.push((at, n)); }
+                at += n;
+            }
+            Ok(holes)
+        };
+        let holes = par::map(if b.len() > 16 << 20 { par::size() } else { 1 }, b.len().div_ceil(CHUNK), |_| (), |_, i| part(i)).into_iter().collect::<std::io::Result<Vec<_>>>()?.concat();
         f.set_len(b.len() as u64)?;
         crate::util::punch(&f, &holes);
         // The time that the file has already: that of files is some milliseconds behind the clock, and with a later one cargo takes what is made next from this library for older than it.
@@ -483,31 +495,45 @@ fn bundled(path: &str, map: &'static [u8], h: &Head) -> Option<()> {
     }
     Some(())
 }
-/// Makes one file of the images `l`, each of which stands on the one before it and the last of which is whole: that has all their tables, so of the others only their
-/// code and `Info` are put behind it.
-pub fn bundle(l: &[String], target: &'static Target, to: &str) -> Result<(), String> {
-    let l: Vec<Arc<Image>> = l.iter().map(|p| open(p, target)).collect::<Result<_, _>>()?;
-    let (top, rest) = l.split_last().unwrap();
-    let (mut h, mut f) = (top.head, top.map.to_vec());
-    for m in rest {
-        let (mut x, s) = (m.head, f.len());
+/// Makes one file of the image `top`, which is whole, and those that it stands on: it has all their tables, so only their code and `Info` are put behind it.
+pub fn bundle(top: &[u8], base: &Image, threads: usize) -> &'static mut [u8] {
+    let mut h = unsafe { std::ptr::read(top.as_ptr() as *const Head) };
+    // What goes where: the heads, then where a piece begins, and it.
+    let (mut heads, mut l, mut end) = (vec![], vec![(0, top)], top.len());
+    for m in base.row() {
+        let (mut x, s) = (m.head, end);
         (x.secs, x.symtab, x.keys, x.names, x.types, x.patches) = Default::default();
-        f.resize(s + HEAD_LEN, 0);
+        end += HEAD_LEN;
         for r in x.pre.iter_mut().chain([&mut x.info]) {
             let b = cut(m.map, *r);
-            f.resize(s + (f.len() - s).next_multiple_of(if b.len() > SMALL { ALIGN } else { 64 }), 0);
-            r.0 = (f.len() - s) as u64;
-            f.extend(b);
+            end = s + (end - s).next_multiple_of(if b.len() > SMALL { ALIGN } else { 64 });
+            r.0 = (end - s) as u64;
+            l.push((end, b));
+            end += b.len();
         }
-        f.resize(f.len().next_multiple_of(ALIGN), 0);
-        x.size = (f.len() - s) as u64;
-        f[s..s + HEAD_LEN].copy_from_slice(bytes(std::slice::from_ref(&x)));
+        end = end.next_multiple_of(ALIGN);
+        x.size = (end - s) as u64;
+        heads.push((s, x));
     }
-    h.tail = f.len() as u64 - h.size;
-    h.sum = whole_sum(&f);
+    h.tail = end as u64 - h.size;
+    for (s, x) in &heads { l.push((*s, bytes(std::slice::from_ref(x)))); }
+    l.sort_unstable_by_key(|x| x.0);
+    let f = reserve(end) as usize;
+    let sums = par::map(threads, end.div_ceil(CHUNK), |_| (), |_, i| {
+        let (s, e) = (i * CHUNK, ((i + 1) * CHUNK).min(end));
+        for &(at, b) in &l[l.partition_point(|x| x.0 + x.1.len() <= s)..] {
+            if at >= e { break; }
+            let (x, y) = (at.max(s), (at + b.len()).min(e));
+            if x < y { unsafe { std::ptr::copy_nonoverlapping(b[x - at..].as_ptr(), (f + x) as *mut u8, y - x); } }
+        }
+        if i == 0 { unsafe { std::ptr::write_bytes(f as *mut u8, 0, HEAD_LEN); } }
+        hash(unsafe { std::slice::from_raw_parts((f + s) as *const u8, e - s) })
+    });
+    let f = unsafe { std::slice::from_raw_parts_mut(f as *mut u8, end) };
+    h.sum = hash(bytes(&sums));
     h.hsum = hash(&bytes(std::slice::from_ref(&h))[..HEAD_LEN - 16]);
     f[..HEAD_LEN].copy_from_slice(bytes(std::slice::from_ref(&h)));
-    write(to, &mut f, false).map_err(|e| format!("cannot write to `{to}`: {e}"))
+    f
 }
 fn cut(map: &'static [u8], x: (u64, u64)) -> &'static [u8] { &map[x.0 as usize..(x.0 + x.1) as usize] }
 fn list<T>(b: &'static [u8]) -> &'static [T] { unsafe { std::slice::from_raw_parts(b.as_ptr() as *const T, b.len() / std::mem::size_of::<T>()) } }
@@ -540,7 +566,7 @@ impl Image {
         let l = &self.info.files;
         let (map, secs) = (self.texts.0, list::<Sec>(cut(self.texts.0, self.texts.1)));
         let text = |s: u64, e: u64| { let x = secs.iter().find(|x| x.region as usize == TEXT && x.at <= s && e <= x.at + x.len).unwrap(); &map[(x.off + s - x.at) as usize..(x.off + e - x.at) as usize] };
-        (l[0].0.clone(), l.iter().map(|f| (f.0.clone(), text(f.1, f.2))).collect())
+        (l[0].0.to_string(), l.iter().map(|f| (f.0.to_string(), text(f.1, f.2))).collect())
     }
     /// Does the method name `drop` belong to `Drop` in it?
     pub fn drops(&self) -> bool { self.head.flags >> 9 & 1 != 0 }
@@ -608,15 +634,15 @@ impl Image {
         for m in row {
             let i = &m.info;
             g.mac.made.get_mut().extend(i.made.chunks(2).map(|x| (x[0].0, x[0].1, x[1].0)));
-            exports.extend(&i.exports);
-            if !i.decls.is_empty() { let o = g.old.get_mut(); (o.decls, o.named) = (i.decls.clone(), i.named.clone()); }
-            if !i.leads.is_empty() { g.old.get_mut().leads.clone_from(&i.leads); }
+            exports.extend(i.exports);
+            if !i.decls.is_empty() { let o = g.old.get_mut(); (o.decls, o.named) = (i.decls.to_vec(), i.named.to_vec()); }
+            if !i.leads.is_empty() { g.old.get_mut().leads = i.leads.to_vec(); }
             ctors.extend(i.ctors.iter().copied());
             if !i.oimpls.is_empty() { g.oimpls.lock().unwrap().extend(i.oimpls.iter().map(|x| x.0)); g.aliased.store(true, Relaxed); }
-            if !i.kdefs.is_empty() { g.kdefs.lock().unwrap().extend(&i.kdefs); g.aliased.store(true, Relaxed); }
+            if !i.kdefs.is_empty() { g.kdefs.lock().unwrap().extend(i.kdefs); g.aliased.store(true, Relaxed); }
             g.crates.get_mut().push(i.krate.clone());
-            let files: Vec<&'static File> = i.files.iter().map(|f| &*Box::leak(Box::new(File::old(f.0.clone(), f.1 as usize, f.2 as usize, f.3)))).collect();
-            g.files.cuts.get_mut().extend(i.cuts.iter().map(|c| &*Box::leak(Box::new(Cut::new(c[0] as usize, c[1] as usize, c[2] as u32, c[3] as u32, files[c[4] as usize])))));
+            let files: &'static [File] = i.files.iter().map(|f| File::old(f.0, f.1 as usize, f.2 as usize, f.3)).collect::<Vec<_>>().leak();
+            g.files.cuts.get_mut().extend(i.cuts.iter().map(|c| Cut::new(c[0] as usize, c[1] as usize, c[2] as u32, c[3] as u32, &files[c[4] as usize])).collect::<Vec<_>>().leak().iter());
         }
         Ok(())
     }

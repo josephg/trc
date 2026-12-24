@@ -61,6 +61,7 @@ impl Fx<'_> {
             intr::CONSTS => { let r = self.raw(op::SIZEOF, 0, t::U8, intr::CONSTS as u32, 0); return Some(E::new(ret, S(r))); }
             intr::LANES | intr::VARIANTS => { let ty = self.sh(self.ltl[gv as usize]); let r = self.raw(op::SIZEOF, 0, ty, fun.intr as u32, 0); return Some(E::new(ret, S(r))); }
             intr::NUMBER => { let ty = self.sh(self.ltl[gv as usize]); let (p, t0) = self.args[base]; self.hz(p, t0); self.args.truncate(base); let r = self.e1(op::DISC, ty, p, 0); return Some(E::new(ret, S(r))); }
+            intr::HIDE => { let (p, t0) = self.args[base]; self.hz(p, t0); self.args.truncate(base); self.raw(op::HIDE, 0, 0, p, 0); self.last_side = self.pos(); return Some(Self::unit()); }
             intr::CHOOSE => return self.choice(ret, base, gv),
             // Two scalars that are one fat pointer.
             intr::PAIR | intr::META => {
@@ -81,6 +82,8 @@ impl Fx<'_> {
         // What the program is made with, also in the library. Assertions for debugging are always on.
         // The own code of a real crate is without these checks, as that of rustc's std is, but what a program calls of its generic fns has them if it wants to: see `pre::LAX`.
         if fun.intr == intr::UB && (crate::inside() || self.g.in_lib(self.module) && self.g.asking()) { self.b.lib |= crate::pre::ASKS; let r = self.raw(op::SIZEOF, 0, t::U8, intr::UB as u32, 0); return Some(E::new(ret, S(r))); }
+        // In a constant they are there also without the option.
+        if fun.intr == intr::OFLOW && !self.cmode && self.g.opt.has(crate::opt::WRAP) { self.b.lib |= crate::pre::DEPENDS; let r = self.raw(op::SIZEOF, 0, t::U8, intr::OFLOW as u32, 0); return Some(E::new(ret, S(r))); }
         if matches!(fun.intr, intr::OFLOW | intr::UB) { self.b.lib |= crate::pre::DEPENDS; let v = self.imm(if fun.intr == intr::UB { self.g.ub } else { self.cmode || !self.g.opt.has(crate::opt::WRAP) } as i64); return Some(E::new(ret, S(v))); }
         if (intr::WADD..=intr::READ).contains(&fun.intr) { return self.simple(fun, ret, base, gv); }
         // A program can declare one wrongly.

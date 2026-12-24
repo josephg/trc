@@ -56,13 +56,13 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
     // The stubs, then the panic routine; the pointers, then its state.
     let around = ni * 12 + pan.as_ref().map_or(8, |p| p.size(TELL)).next_multiple_of(16);
     let (code_n, ptrs) = (around + uw.as_ref().map_or(if tries || full { AROUND } else { 0 }, |t| (AROUND + t.room(5)).next_multiple_of(16)), ni * 8 + pan.is_some() as usize * 8 + uw.is_some() as usize * 8);
-    let Place { batches, bases, ipos, extra: stubs, cstart, at, text, dat, dend, vend, most, mut oaddr } = place(g, o, &fnobjs, fnpos, Shape { hdr, stub: 12, extra: if c.text == 0 { code_n } else { code_n + c.align + c.text }, dhead: a(ptrs, c.align) + c.data, page: PAGE });
+    let Place { objs, batches, bases, ipos, extra: stubs, cstart, at, text, dat, dend, vend, most, mut oaddr } = place(g, o, &fnobjs, fnpos, Shape { hdr, stub: 12, extra: if c.text == 0 { code_n } else { code_n + c.align + c.text }, dhead: a(ptrs, c.align) + c.data, page: PAGE });
     // The loader moves a program by any number of pages.
     if most > PAGE { fail(0, "unsupported: a static with an alignment of more than a page"); }
     if c.align > PAGE { fail(0, "unsupported: section of a C library with an alignment of more than a page"); }
     (c.tb, c.db) = (a(stubs + code_n, c.align), text + a(ptrs, c.align));
     for &(o, i) in &cells { oaddr[o] = (text + i * 8) as u64; }
-    let (batches, bases, panic, got, nobj) = (&batches[..], &bases[..], stubs + ni * 12, text, g.objs.len());
+    let (batches, bases, panic, got) = (&batches[..], &bases[..], stubs + ni * 12, text);
     if text > 120 << 20 { fail(0, "program too large for direct branches"); }
     let code = |t: u32| code_at(g, batches, bases, &ipos, fnpos, stubs, 12, t);
     // Linkedit: chained fixups.
@@ -85,7 +85,7 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
     let mut slots: Vec<(usize, u64)> = (0..imp_names.len()).map(|i| (got + i * 8, bind(i, 0))).collect();
     for r in c.rels.iter().filter(|r| r.kind == K::Abs) { let at = c.at(r.sec, r.at as i64) as usize; if at % 4 != 0 { fail(0, "unsupported: pointer in a C library that is not aligned"); }
         slots.push((at, match r.to { To::Import(i) => bind(i, r.add), To::At(Spot::Sec(s, o)) => (c.at(s, o) + r.add) as u64, To::At(Spot::Own(f)) => (own(f) + r.add) as u64, To::At(Spot::Zero) => fail(0, "unsupported: symbol with a fixed address in a C library") })); }
-    for i in 0..nobj { if oaddr[i] == 0 { continue; } for &(o, t, add) in &ob(i).relocs {
+    for &i in &objs { if oaddr[i] == 0 { continue; } for &(o, t, add) in &ob(i).relocs {
         if let Some(c) = cells.iter().find(|c| c.0 == t as usize) {
             slots.push((oaddr[i] as usize + o as usize, bind(c.1, add as i64))); continue;
         }
@@ -197,7 +197,7 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
         if b.len() > room { fail(0, "internal: tables for the unwinder"); }
         put(around + AROUND, &b);
     }
-    for i in 0..nobj { if oaddr[i] != 0 && oaddr[i] < dend as u64 { put(oaddr[i] as usize, &ob(i).bytes); numbers(g, ob(i), |o, v| put(oaddr[i] as usize + o, &v.to_le_bytes())); } }
+    for &i in &objs { if oaddr[i] != 0 && oaddr[i] < dend as u64 { put(oaddr[i] as usize, &ob(i).bytes); numbers(g, ob(i), |o, v| put(oaddr[i] as usize + o, &v.to_le_bytes())); } }
     c.put(img.0, &own, &|i| (stubs + i * 12) as i64, &|i| (got + i * 8) as i64);
     for (p, v) in &slots { put(*p, &v.to_le_bytes()); }
     put(le, &fx.0);

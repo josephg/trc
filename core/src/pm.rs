@@ -482,7 +482,7 @@ fn ask(g: &G, k: &mut Kid, m: &Macro, call: u32, kind: u32, a: &[u32], b: &[u32]
                         let (at, t) = (g.offset(p), g.tok(last));
                         let e = if whole && crate::mac::opens(t) { g.offset(last + (t >> 6)) + 1 } else { g.offset(last) + g.raw_len(last) };
                         let e = e.min(c.file.e).max(at);
-                        k.add(c.file.path.clone(), 0); k.add(String::from_utf8_lossy(&g.src[at..e]).into(), 0);
+                        k.add(c.file.path.to_string(), 0); k.add(String::from_utf8_lossy(&g.src[at..e]).into(), 0);
                         let ((l0, c0), (l1, c1)) = (g.line(c.file, at), g.line(c.file, e));
                         let w = [l0, c0, l1, c1, at - c.file.s, e - c.file.s].map(|x| x as u32).to_vec();
                         k.send(F_PLACE, [&Coded { s: w.clone(), t: w }, &Coded::default()], [1, 0, 0])?

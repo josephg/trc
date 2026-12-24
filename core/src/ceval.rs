@@ -1006,7 +1006,7 @@ impl Vm<'_> {
                             op::LT..=op::GE if x.obj as u64 * y.obj as u64 != 0 => fold(i.op, (x.obj as i64) << 32 | x.v as u32 as i64, (y.obj as i64) << 32 | y.v as u32 as i64, 11),
                             op::SUB | op::WSUB if x.obj == y.obj => Some(x.v - y.v),
                             // To a multiple of an alignment that the object has, or an offset in it.
-                            op::AND if y.obj == 0 && x.un == 0 && y.v < 0 && y.v & (y.v - 1) == y.v << 1 && self.aligned(x.obj) as i64 >= -y.v => { tmp[pc] = Cv { v: x.v & y.v, ..x }; pc += 1; continue; }
+                            op::AND if y.obj == 0 && x.un == 0 && { let m = if kd(ty) & 3 == 2 { y.v as i32 as i64 } else { y.v }; m < 0 && m & (m - 1) == m << 1 && self.aligned(x.obj) as i64 >= -m } => { tmp[pc] = Cv { v: x.v & y.v, ..x }; pc += 1; continue; }
                             op::WADD if (x.obj == 0) != (y.obj == 0) && x.un | y.un == 0 => { tmp[pc] = Cv { v: x.v.wrapping_add(y.v), obj: x.obj | y.obj, un: 0 }; pc += 1; continue; }
                             _ => None,
                         };
@@ -1033,7 +1033,7 @@ impl Vm<'_> {
                 op::ISVAR => { let v = self.variant(val!(i.a), ty); tmp[pc] = Cv { v: (v == i.b) as i64, obj: 0, un: 0 }; }
                 op::DISC => { let v = if g.no_enum(ty) { 0 } else { let v = self.variant(val!(i.a), ty); g.disc(v as usize) }; tmp[pc] = Cv { v, obj: 0, un: 0 }; }
                 op::SETVAR => if let Some((o, k, v, wide)) = g.says(ty, i.b) { let (p, o) = (val!(i.a), i.x as usize + o as usize); self.put(p, o, 1 << (k & 3), Cv { v, obj: 0, un: 0 }); if wide { self.put(p, o + 8, 8, Cv { v: v >> 63, obj: 0, un: 0 }); } },
-                op::SIZEOF => tmp[pc] = Cv { v: if i.a == intr::CONSTS as u32 { 1 } else if i.a == intr::UB as u32 { g.ub as i64 } else { g.about(i.a, ty) }, obj: 0, un: 0 },
+                op::SIZEOF => tmp[pc] = Cv { v: if i.a == intr::CONSTS as u32 || i.a == intr::OFLOW as u32 { 1 } else if i.a == intr::UB as u32 { g.ub as i64 } else { g.about(i.a, ty) }, obj: 0, un: 0 },
                 op::ACONST => { let v = inst(g, i.a, rt(i.b)); tmp[pc] = Cv { v: g.kinsts[v as usize].val, obj: 0, un: 0 }; }
                 op::PICK => { let k = b.insts[ri(i.a)]; tmp[pc] = if g.kinsts[inst(g, k.a, rt(k.b)) as usize].holds == 0 { val!(i.a) } else { val!(i.b) }; }
                 op::ACADDR => { let k = inst(g, i.a, rt(i.b)); if g.kinsts[k as usize].over { self.bad(OVER); } tmp[pc] = Cv { v: 0, obj: GLOB + obj(g, k), un: 0 }; }
@@ -1054,7 +1054,7 @@ impl Vm<'_> {
                 op::CHKLE => if num!(i.a).v as u64 > num!(i.b).v as u64 { if self.prom && self.depth == 0 { self.over = true; } else { self.bad("slice out of bounds, or overflow, in constant"); } },
                 op::CHKNE if b.cval(i.b) == Some(0) && val!(i.a).obj != 0 => {}
                 op::CHKEQ | op::CHKNE => if (num!(i.a).v == num!(i.b).v) != (i.op == op::CHKEQ) { self.bad("evaluation panicked"); },
-                op::LABEL | op::NOP | op::INITP | op::MOVEP | op::VARP => {}
+                op::LABEL | op::NOP | op::HIDE | op::INITP | op::MOVEP | op::VARP => {}
                 op::DSET => { let l = if i.b == 0 { std::slice::from_ref(&i.a) } else { &b.extra[i.a as usize..(i.a + i.b) as usize] }; for &l in l { loc[l as usize].v = i.x as i64; } }
                 op::DROP => {
                     // Only values that need no drop may go: `None`, or what is left after a move.
@@ -1094,8 +1094,8 @@ impl Vm<'_> {
                         for (v, f, ft) in g.drop_fields(t).into_iter().rev() { if v != NONE && is != Some(v) { continue; } let mut p = p; p.v += g.field_off(t, f) as i64; todo.push((ft, p)); }
                     }
                 }
-                op::JMP => { let to = c.labels[i.a as usize] as usize; if to <= pc { self.step(); } pc = to; continue; }
-                op::BRT | op::BRF => if (cond!(i.a) != 0) == (i.op == op::BRT) { let to = c.labels[i.b as usize] as usize; if to <= pc { self.step(); } pc = to; continue; },
+                op::JMP => { let to = c.labels[i.a as usize] as usize; if to <= pc { if self.depth == 0 { self.at = to as u32; } self.step(); } pc = to; continue; }
+                op::BRT | op::BRF => if (cond!(i.a) != 0) == (i.op == op::BRT) { let to = c.labels[i.b as usize] as usize; if to <= pc { if self.depth == 0 { self.at = to as u32; } self.step(); } pc = to; continue; },
                 op::RET => break [if i.a != NOREF { val!(i.a) } else { Cv::default() }, if i.b != NOREF { val!(i.b) } else { Cv::default() }],
                 op::RETG => {
                     let p = val!(i.a);
@@ -1234,7 +1234,7 @@ impl Vm<'_> {
         let heap = self.mem.get(i).map_or(0, |m| m.heap);
         if heap == 1 { self.bad("encountered `const_allocate` pointer in the final value that was not made global"); }
         let cst = cst || heap == 2;
-        if i >= self.mem.len() || heap == 3 || heap == 0 && i != 0 && self.gone[i] { self.bad("encountered a dangling reference in a constant"); }
+        if i >= self.mem.len() || heap == 3 || heap == 0 && i != 0 && self.gone[i] { let raw = heap == 3 || (self.tk..self.tk + 2).any(|q| self.g.tok(q) == k::COLON && (self.g.tok(q + 1) == k::STAR || self.g.tok(q + 1) & 63 == k::IDENT)); fail(if raw { self.tk } else { self.tok() }, "encountered a dangling reference in a constant"); }
         if self.mem[i].id != 0 { return self.mem[i].id; }
         let rel = std::mem::take(&mut self.mem[i].relocs);
         let mut relocs: Vec<_> = rel.iter().map(|&(o, c)| (o, if c.obj >= GLOB { c.obj - GLOB } else { self.publish(c.obj as usize - 1, false, NONE) }, c.v as u32)).collect();

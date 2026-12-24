@@ -73,11 +73,11 @@ const IGNORED: &[&str] = &["allow_internal_unsafe", "allow_internal_unstable", "
 const GATED: &[(&str, u64)] = &[("allow_internal_unsafe", AIUNSAFE), ("allow_internal_unstable", AIUNSTABLE), ("coverage", COVERAGE), ("move_size_limit", MOVELIMIT), ("must_not_suspend", SUSPEND),
     ("pattern_complexity_limit", RUSTC), ("sanitize", SANITIZE), ("stable", STAGED), ("unstable", STAGED), ("unstable_feature_bound", STAGED), ("rustc_const_stable", STAGED), ("rustc_const_unstable", STAGED)];
 /// The same with `rustc_` before it: for messages, lints, stability, constants, and what may be implemented where. `scalable_vector`: such a type is a struct like others, and its instructions are not known.
-const RUSTC_IGNORED: &[&str] = &["allow_const_fn_unstable", "allow_incoherent_impl", "allowed_through_unstable_modules", "as_ptr", "assert_variance", "clean", "coherence_is_core",
-    "comptime", "confusables", "const_stable_indirect", "conversion_suggestion", "default_body_unstable", "deny_explicit_impl", "deprecated_safe_2024", "diagnostic_item", "diagnostic_opaque", "do_not_const_check", "doc_primitive", "dummy",
+const RUSTC_IGNORED: &[&str] = &["allow_const_fn_unstable", "allow_incoherent_impl", "allowed_through_unstable_modules", "as_ptr", "clean", "coherence_is_core",
+    "comptime", "confusables", "const_stable_indirect", "conversion_suggestion", "default_body_unstable", "deny_explicit_impl", "paren_sugar", "deprecated_safe_2024", "diagnostic_item", "diagnostic_opaque", "do_not_const_check", "doc_primitive", "dummy",
     "dyn_incompatible_trait", "has_incoherent_inherent_impls", "inherit_overflow_checks", "insignificant_dtor", "intrinsic_const_stable_indirect", "lint_opt_deny_field_access", "lint_opt_ty", "legacy_const_generics", "lint_query_instability", "never_returns_null_ptr",
     "no_implicit_autorefs", "no_implicit_bounds", "no_mir_inline", "no_writable", "non_const_trait_method", "nonnull_optimization_guaranteed", "nounwind", "on_unimplemented", "preserve_ub_checks", "promotable", "pub_transparent", "should_not_be_called_on_const_items",
-    "scalable_vector", "show_spans", "simd_monomorphize_lane_limit", "trivial_field_reads"];
+    "scalable_vector", "simd_monomorphize_lane_limit", "trivial_field_reads"];
 /// Others that rustc has, but for most of its own (`rustc_..`).
 const KNOWN: &[&str] = &["alloc_error_handler", "cfg_accessible", "cfi_encoding", "custom_mir", "derive_const", "ffi_const", "ffi_pure", "instruction_set", "patchable_function_entry", "lang", "link_ordinal", 
     "loop_match", "const_continue", "needs_allocator", "needs_panic_runtime", "panic_runtime", "pin_v2", "prelude_import", "proc_macro",
@@ -120,9 +120,7 @@ pub fn other(g: &G, p: u32, end: u32, r: &mut u32) {
     let n = g.name(g.tok(first) >> 6);
     if first != p || g.tok(p + 1) == k::PATH {
         if matches!(n, "rustfmt" | "clippy" | "diagnostic" | "miri" | "rust_analyzer") { if n == "diagnostic" && g.tok(p + 2) & 63 == k::IDENT { crate::attrform::literal(g, p + 2, end); } return; }
-        if n == "lint" {
-            return g.needs(p, crate::mac::TOOL);
-        }
+        if n == "lint" || registered(g, g.tok(first)) { return g.needs(p, crate::mac::TOOL); }
         // `core::prelude::v1::derive`: as if it were there without the path.
         if let Some((q, m)) = lib_path(g, p, end) { if (m.is_empty() && g.writes("derive_macro_global_path") || m.starts_with("prelude")) && matches!(g.name(g.tok(q) >> 6), "derive" | "test" | "bench" | "global_allocator" | "cfg_eval") { return attr(g, q, end, r); } }
         if matches!(n, "core" | "std") { refuse(g, end, p, "unsupported: this path to an attribute of the library"); return; }
@@ -195,7 +193,7 @@ pub fn other(g: &G, p: u32, end: u32, r: &mut u32) {
         }
         // The one named `prelude`, see `prelude_of`.
         "prelude_import" if lib || g.core.1 == u32::MAX => {}
-        "register_tool" => g.needs(p, crate::mac::TOOL),
+        "register_tool" | "register_attribute_tool" | "register_lint_tool" => g.needs(p, crate::mac::TOOL),
         // Of a macro: `semiopaque` is what a `macro_rules!` is, `opaque` a `macro`.
         "rustc_macro_transparency" => { g.needs(p, crate::mac::RUSTC); match &str_bytes(g.lit(value(g, p, end)), 0)[..] { b"semiopaque" | b"semitransparent" | b"transparent" => *r |= SEMI, b"opaque" => {} _ => fail(p, "unsupported attribute `rustc_macro_transparency` with this value") } }
         // The real core has no other name for these.
@@ -272,7 +270,7 @@ pub fn other(g: &G, p: u32, end: u32, r: &mut u32) {
         "thread_local" if lib && g.target.arch == crate::target::Arch::Wasm32 => {}
         "thread_local" => { g.needs(p, crate::mac::TLS); placed(g, p, end, STATIC); mark(g, p, end); }
         _ if lib && n.starts_with("rustc_") => {}
-        _ if KNOWN.contains(&n) || n.starts_with("rustc_") => refuse(g, end, p, format!("unsupported attribute `{n}`")),
+        _ if KNOWN.contains(&n) || n.starts_with("rustc_") => refuse(g, end, p, missing(g, n)),
         // Of a derive, or a macro.
         _ if *g.mac.procs => if !g.mac.helpers.iter().any(|h| h == n) || g.mac.attrs.iter().any(|a| a == n) { *r |= PROC; },
         _ => refuse(g, end, p, format!("cannot find attribute `{n}` in this scope")),
@@ -500,6 +498,34 @@ pub fn lints(g: &G, p: u32, end: u32) {
         q += 1;
     }
 }
+/// What to say of the attribute `n`, which we do not have: without its feature nobody has it.
+#[cold]
+fn missing(g: &G, n: &str) -> String {
+    let (feature, lib) = match n {
+        "alloc_error_handler" | "cfg_accessible" => (n, true),
+        "cfi_encoding" | "compiler_builtins" | "ffi_const" | "ffi_pure" | "needs_allocator" | "needs_panic_runtime" | "panic_runtime" | "patchable_function_entry" | "prelude_import" | "profiler_runtime" => (n, false),
+        "custom_mir" => ("rustc_attrs", false),
+        "pin_v2" => ("pin_ergonomics", false),
+        "rustc_align" => ("fn_align", false),
+        "rustc_align_static" => ("static_align", false),
+        "rustc_unroll" => ("loop_hints", false),
+        "rustc_always_gca" => ("gca_min_const_items", false),
+        "test_runner" => ("custom_test_frameworks", false),
+        _ if n.starts_with("rustc_") => ("rustc_attrs", false),
+        _ => return format!("unsupported attribute `{n}`"),
+    };
+    if g.feature(feature) { return format!("unsupported attribute `{n}`"); }
+    if lib { format!("use of unstable library feature `{n}`") } else { format!("the `{n}` attribute is an experimental feature: it needs `#![feature({feature})]`") }
+}
+/// Does the crate name `tool` in a `register_tool` whose attributes it may have?
+#[cold]
+pub(crate) fn registered(g: &G, tool: u32) -> bool {
+    let mut found = false;
+    if g.writes("register_tool") || g.writes("register_attribute_tool") {
+        crate::attrform::each_top(g, g.mac.top.load(Relaxed), u32::MAX, &mut |q, e| if matches!(g.name(g.tok(q) >> 6), "register_tool" | "register_attribute_tool") { found |= (q + 2..e).any(|i| g.tok(i) == tool); });
+    }
+    found
+}
 /// `#[macro_use..]` with arguments.
 #[cold]
 pub fn macro_use(g: &G, p: u32, end: u32) {
@@ -531,7 +557,7 @@ fn link(g: &G, p: u32, end: u32) {
     while q < end - 1 {
         let n = g.name(g.tok(q) >> 6);
         if n == "cfg" && g.tok(q + 1) & 63 == k::LP {
-            if !crate::inside() { fail(q, "link cfg is unstable"); }
+            if !g.feature("link_cfg") { fail(q, "link cfg is unstable"); }
             q += 2; on = g.cfg(&mut q); q += 1;
             if q < end - 1 { q += 1; }
             continue;
@@ -749,7 +775,7 @@ impl G {
     pub fn exported_name(&self, f: u32) -> &str { let l = self.exports.lock().unwrap(); let n = l.iter().find(|x| x.0 == f).unwrap().1; self.linked(if f & OWN != 0 { self.consts[(f & !OWN) as usize].name } else { self.fns[f as usize].name }, n) }
     /// For the image of the real std: how many fns and constants there are, then the fns that are only declared but among `names`, each with its `import`. Nothing if one is a static.
     /// And of `exports` all with one of these names.
-    fn declared(&self, exports: &[(u32, u32)], names: &std::collections::HashMap<&str, u32>, lits: &std::collections::HashMap<u32, u32>) -> [Vec<(u32, u32)>; 2] {
+    fn declared(&self, exports: &[(u32, u32)], names: &std::collections::HashMap<&str, u32, Bh>, lits: &std::collections::HashMap<u32, u32, Bh>) -> [Vec<(u32, u32)>; 2] {
         // What std has for alloc, see `connect`.
         let mut asked = std::collections::HashSet::from(["__rdl_alloc", "__rdl_alloc_error_handler", "__rg_oom"]);
         let mut l = vec![(self.fns.len() as u32, self.consts.len() as u32)];
@@ -773,13 +799,13 @@ impl G {
         let lib = if making || crate::inside() { (0, 0) } else { ds.first().copied().unwrap_or((0, 0)) };
         let known = lib.0 != 0 && l.iter().all(|x| x.0 & !OWN < if x.0 & OWN != 0 { lib.1 } else { lib.0 });
         // Of what is connected in an image: as which it was declared.
-        let mut lits: std::collections::HashMap<u32, u32> = if known { ds[1..].iter().copied().collect() } else { Default::default() };
+        let mut lits: std::collections::HashMap<u32, u32, Bh> = if known { ds[1..].iter().copied().collect() } else { Default::default() };
         if self.short != 0 { for x in l.iter() { if x.0 & OWN == 0 { let f = &self.fns[x.0 as usize]; if f.inl & crate::inline::OUT == 0 { self.fns.at(x.0 as usize).inl |= crate::inline::OUT; } } } }
         let is_open = |x: &Func| x.body == 0 && x.tr == 0 && x.intr != intr::OTHER && x.gt & !GC == 0;
         // A program that declares nothing either: only the names that the library declares are looked up.
         let plain = known && !(lib.0 as usize..self.fns.len()).any(|i| i as u32 != *self.start && is_open(&self.fns[i])) && !(lib.1 as usize..self.consts.len()).any(|i| self.consts[i].import != 0);
         let l = if plain { &self.old.named } else { &*l };
-        let mut names = std::collections::HashMap::new();
+        let mut names = std::collections::HashMap::<&str, u32, Bh>::default();
         // While the library is made, that is the one that most programs get. The later one of them is made on the other.
         let first = crate::inside() && (self.target.arch != crate::target::Arch::Wasm32 || !self.crates.iter().any(|c| c.name == "panic_unwind" && c.tok < self.base.tok));
         let others: Vec<u32> = self.crates.iter().filter(|c| match c.name.as_str() { "panic_abort" => self.unwind || first, "panic_unwind" => !self.unwind, _ => false }).map(|c| c.root).collect();
@@ -915,13 +941,16 @@ impl G {
         let mut at = g.tests.lock().unwrap().clone();
         at.sort_unstable(); at.dedup();
         let of: std::collections::HashMap<u32, u32> = (g.base.fns as usize..g.fns.len()).filter(|f| g.fns[*f].import == 0).map(|f| (g.fns[f].sig, f as u32)).collect();
-        at.iter().filter(|x| x.1 >= 16).filter_map(|&(p, what)| {
+        let mut l: Vec<MacFn> = at.iter().filter(|x| x.1 >= 16).filter_map(|&(p, what)| {
             let what = what >> 4;
             let Some(q) = fn_behind(g, p) else { fail(p, format!("the `#[{}]` attribute may only be used on bare functions", g.name(g.tok(p) >> 6))) };
             let f = *of.get(&q)?;
             let (name, helpers) = if what == 3 { mac_name(g, p) } else { (g.name(g.fns[f as usize].name).to_string(), vec![]) };
             Some(MacFn { f, at: p, kind: what, name, helpers })
-        }).collect()
+        }).collect();
+        // Where a macro put its tokens is another place in each run.
+        l.sort_by_cached_key(|m| (g.srcpos(m.at), m.name.clone()));
+        l
     }
     /// The tests, sorted by name.
     pub fn test_fns(&self) -> Vec<TestFn> {
@@ -1006,7 +1035,8 @@ fn start_of(g: &G, end: u32) -> u32 {
         if block && t == k::ARROW { return q; }
         let heads = [s::IF, s::WHILE, s::MATCH, s::FOR, s::FN].iter().any(|w| t == kw(*w));
         if heads && block { if g.tok(q - 2) == kw(s::ELSE) { q -= 2; continue; } return q - 1; }
-        let ends = crate::mac::opens(t) || matches!(t & 63, k::EOF | k::GAP | k::SEMI | k::COMMA | k::COLON | k::FATARROW | k::EQ..=k::OREQ);
+        // 63: before the first token of an expansion.
+        let ends = crate::mac::opens(t) || matches!(t & 63, 63 | k::EOF | k::GAP | k::SEMI | k::COMMA | k::COLON | k::FATARROW | k::EQ..=k::OREQ);
         if ends || heads || [s::RETURN, s::BREAK, s::IN, s::ELSE].iter().any(|w| t == kw(*w)) { return q; }
         q -= 1;
     }
@@ -1064,7 +1094,7 @@ pub fn each_field(g: &G, a: &crate::glob::Adt, ty: bool, mut f: impl FnMut(&crat
     let mut at = 0;
     let l = g.fields.slice(a.f0 as usize, a.nf as usize);
     let Err(mut e) = crate::glob::guard(|| for x in l { f(x); at += 1; }) else { return };
-    if e.tok == a.tok - 1 { let x = field_at(g, a, at); e.tok = if ty { x.1 } else { x.0 }; }
+    if e.tok == a.tok - 1 || e.tok == a.tok { let x = field_at(g, a, at); e.tok = if ty { x.1 } else { x.0 }; }
     std::panic::resume_unwind(Box::new(e))
 }
 

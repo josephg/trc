@@ -269,7 +269,7 @@ impl Cx<'_> {
         let hollow = self.empty(el, 0) && c.valid;
         let mut kinds = vec![]; // (from the start, from the end, more between them)
         match len {
-            Some(n) => { if !looked { if hollow && n != 0 { return None; } kinds.push((0, 0, n != 0)); } else if fixed != 0 || p + s >= n { kinds.push((n, 0, false)); } else { kinds.push((p, s, true)); } }
+            Some(n) => { if hollow && n != 0 { return None; } if !looked { kinds.push((0, 0, n != 0)); } else if fixed != 0 || p + s >= n { kinds.push((n, 0, false)); } else { kinds.push((p, s, true)); } }
             None => { if fixed > p + s { p = fixed - s; } for n in 0..p + s { kinds.push((n, 0, false)); } kinds.push((p, s, true)); }
         }
         for miss in [true, false] { for &(a, b, open) in &kinds {

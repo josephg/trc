@@ -48,9 +48,9 @@ fn g_vec(g: &G, t: Ty) -> bool { let l = g.layout(t); l.size == 16 && l.align() 
 /// Is there something to drop in `b`, or on the way of a panic through it?
 pub fn busy(g: &G, b: &Ir) -> bool { b.ndrops != 0 && b.drops(g) || b.nodes.iter().any(|n| n.x & N_STATE != 0 || n.x & N_TO == 0 && g.needs_drop(res(g, b.ltres, n.ty))) }
 /// May a panic come out of it?
-fn throws(o: u8) -> bool { READS[o as usize] & 8 == 0 && !matches!(o, op::STORE | op::SET | op::COPY | op::FILL | op::LABEL | op::JMP | op::BRT | op::BRF | op::RET | op::RETG | op::RET2 | op::NOP | op::DSET | op::SETVAR | op::FENCE | op::ALOAD..=op::ACAS) }
+fn throws(o: u8) -> bool { READS[o as usize] & 8 == 0 && !matches!(o, op::STORE | op::SET | op::COPY | op::FILL | op::LABEL | op::JMP | op::BRT | op::BRF | op::RET | op::RETG | op::RET2 | op::NOP | op::DSET | op::SETVAR | op::FENCE | op::HIDE | op::ALOAD..=op::ACAS) }
 /// Not of `STORE` and `COPY`: may it write to memory?
-fn writes(o: u8) -> bool { matches!(o, op::FILL | op::CALL | op::CALLG | op::DSET | op::SETVAR | op::PICK | op::DROP | op::FENCE | op::ALOAD..=op::ACAS) }
+fn writes(o: u8) -> bool { matches!(o, op::FILL | op::CALL | op::CALLG | op::DSET | op::SETVAR | op::PICK | op::DROP | op::FENCE | op::HIDE | op::ALOAD..=op::ACAS) }
 #[inline(always)]
 pub fn each_ref(ins: &mut Inst, extra: &mut [u32], mut f: impl FnMut(&mut Ref)) {
     let m = READS[ins.op as usize];
@@ -382,7 +382,12 @@ impl Inl {
     /// The parts of a `DF_OPEN`.
     fn left(&mut self, b: &Ir, w: &Walk, x: u32) -> u32 {
         let x = x as usize; let n = b.extra[x] as usize;
-        let l: Vec<u32> = b.extra[x + 1..x + 1 + 2 * n].chunks(2).flat_map(|c| [c[0] + w.p0, if c[1] == ST_DEAD || c[1] == ST_LIVE { c[1] } else { self.dflag(b, w, c[1]) }]).collect();
+        let g = self.g;
+        let l: Vec<u32> = b.extra[x + 1..x + 1 + 2 * n].chunks(2).flat_map(|c| [c[0] + w.p0, if c[1] == ST_DEAD || c[1] == ST_LIVE { c[1] } else {
+            // Without drop glue for these parameters there is no flag.
+            let y = b.locals[c[1] as usize];
+            if y.ty != NONE && !g.needs_drop(res(g, b.ltres, y.ty)) { ST_DEAD } else { self.dflag(b, w, c[1]) }
+        }]).collect();
         let e = self.s.extra.len() as u32; self.s.extra.push(n as u32); self.s.extra.extend(l); e
     }
     /// Before a body with something to drop is copied: its paths, its flags, and room for the addresses that its nodes need.
@@ -2135,7 +2140,7 @@ impl Inl {
             match i.op {
                 op::STORE | op::SETVAR => { does |= goes(i.a); if rk(i.a) == ADDR { o.locals[ri(i.a)].flags &= !READ; } }
                 op::COPY | op::FILL => { let d = extra[i.a as usize]; does |= goes(d); if rk(d) == ADDR { o.locals[ri(d)].flags &= !READ; } }
-                op::ALOAD..=op::AMIN | op::ACAS | op::FENCE => does |= WRITES,
+                op::ALOAD..=op::AMIN | op::ACAS | op::FENCE | op::HIDE => does |= WRITES,
                 op::SET => { mention(o, stack, i.a as usize, p); o.locals[i.a as usize].last_mod = p + 1; }
                 op::LABEL => block = p + 1,
                 op::JMP => o.labels[i.a as usize].refs += 1,
