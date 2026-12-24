@@ -196,7 +196,7 @@ fn no_holes(g: &G) {
         Konst { name module self_ty tok ty state kind unsaf val obj scalar holds igt tr np b0 nb vis import }
         Alias { module tok ty state gt lt np }
         Trait { lang name module gt lt tok np f0 nf c0 nc t0 nt b0 ns na nb state sized auto uns konst spec }
-        AType { name tr tok b0 nb hid gt np w0 nw rlx sized }
+        AType { name tr tok b0 nb hid gt np w0 nw rlx sized al }
         TImpl { tr args np b0 nb items next tok neg konst rlx dfl par }
         KInst { c args scalar over holds val obj }
         MDef { name open at depth exported inner items native }

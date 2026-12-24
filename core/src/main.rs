@@ -469,6 +469,43 @@ pub fn ask_body(g: &G, f: u32) {
     dep_body(g, f, &mut fx::Fx::new(g));
 }
 
+/// Reads the body of `f` of this crate, which defines opaque types, unless that was done; what waits for these types waits for it. Compiled is it last.
+fn own_body(g: &'static G, f: u32, fx: &mut fx::Fx) -> Result<(), CompileError> {
+    let me = std::thread::current().id();
+    loop {
+        let mut l = g.reading.lock().unwrap();
+        let mut at = match l.0.get(&f) { None => { l.0.insert(f, Some(me)); l.1.remove(&me); break; } Some(None) => { l.1.remove(&me); return Ok(()); } Some(Some(t)) => *t };
+        // Who reads it may wait for somebody, too: for this one in the end?
+        for _ in 0..1000 {
+            if at == me { l.1.remove(&me); drop(l); return guard(|| fail(g.fns[f as usize].sig, fx::opaque::LATER)); }
+            let Some(Some(Some(t))) = l.1.get(&at).map(|f| l.0.get(f)) else { break };
+            at = *t;
+        }
+        l.1.insert(me, f);
+        drop(l);
+        std::thread::yield_now();
+    }
+    let r = guard(|| { fx.func(f as usize); fx.publish(); g.gbodies.set(f as usize, fx.b.keep(g)); if g.fns[f as usize].np == 0 { g.lates.lock().unwrap().push(f); } });
+    { let mut l = g.reading.lock().unwrap(); if r.is_ok() { l.0.insert(f, None); } else { l.0.remove(&f); } }
+    r.map_err(|mut e| { if e.tok == 0 { e.tok = g.fns[f as usize].sig; } e })
+}
+/// Sees to it that `AType::hid` is there for opaque type `it` of this crate, for a constant or the size of a type.
+#[cold]
+pub fn ask_own(g: &G, it: u32) {
+    let g: &'static G = unsafe { &*(g as *const G) };
+    let x = g.atys[it as usize];
+    if x.hid != 0 || it < g.base.atys || !*g.sigs { return; }
+    let _none = pre::Reading::none();
+    let gen = glob::GENERIC.replace(false);
+    let f = x.tr & !OPAQUE;
+    let r = if f != fx::opaque::NOFN { image::within(g, *g.root, || own_body(g, f, &mut fx::Fx::new(g))) } else {
+        let c = g.kdefs.lock().unwrap().iter().find(|x| x.1 == it).map(|x| x.0);
+        guard(|| if let Some(c) = c { if g.consts[c as usize].np == 0 { ceval::eval(g, c as usize); } else { ceval::build(g, c as usize); } })
+    };
+    glob::GENERIC.set(gen);
+    if let Err(e) = r { std::panic::resume_unwind(Box::new(e)); }
+}
+
 fn report(g: &G, e: &CompileError) {
     // Without a place: that of the crate.
     let tok = g.srcpos(if e.tok == 0 { g.crates.last().map_or(0, |c| c.tok) } else { e.tok });
@@ -493,7 +530,7 @@ fn builtin(g: &G) {
     for (name, up) in [(lex::s::FNMUT, FNONCE), (lex::s::TFN, FNMUT)] { g.traits.push(Trait { name, np: 2, b0: g.bounds.push(Bound { tr: up, args: fa }), ..own }); }
     // `trait Drop { fn drop(&mut self); }`
     g.traits.push(Trait { name: lex::s::TDROP, f0: FDROP, nf: 1, ns: 0, nb: 0, ..own });
-    let x = mkdef(d::ATYPE, g.atys.push(AType { name: lex::s::OUTPUT, tr: FNONCE, tok: 0, b0: 0, nb: 0, hid: 0, gt: 0, np: 0, w0: 0, nw: 0, rlx: false, sized: false }));
+    let x = mkdef(d::ATYPE, g.atys.push(AType { name: lex::s::OUTPUT, tr: FNONCE, tok: 0, b0: 0, nb: 0, hid: 0, gt: 0, np: 0, w0: 0, nw: 0, rlx: false, sized: false, al: 0 }));
     g.names.set(TROWN | FNONCE, lex::s::OUTPUT, 0, x);
     let x = mkdef(d::FN, g.fns.push(Func { name: lex::s::FCLONE, module: 0, self_ty: t::PARAM0, sig: 0, body: 0, params: g.tylist.push(t::PARAM0 | REF << 24), nparams: 1, ret: t::PARAM0, import: 0, igt: 0, gt: 0, tr: CLONE + 1, b0: 0, nb: 0, nig: 1, nib: 0, np: 1, has_self: true, sized: true, cabi: false, vari: false, asyn: false, unsaf: false, feat: false, inner: false, konst: false, track: false, anon: false, opaques: 0, gives: false, intr: 0, inl: 0, vis: 0 }));
     g.names.set(TROWN | CLONE, lex::s::FCLONE, 1, x);
@@ -550,7 +587,7 @@ fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops
     let cap = at.text + len + nsym + (1 << 24); // a token has at least a byte; macros make more than there is in the source
     let (pw, pk) = (1u32 << target.lg, 8 | target.lg);
     let g = G {
-        pbatch: VArr::new(1 << 26), old: Phase::new(pre::Old::default()), libopt: o.libopt, ub: if making { !o.bare } else { o.asserts && !o.routines }, opt: if making { opt::Opt { on: o.opt.on & !opt::WRAP | if o.bare { opt::WRAP } else { 0 }, ..o.opt } } else { o.opt }, short: if o.opt.has(opt::INLINE) && !o.bin.is_empty() { 8 * o.opt.limit } else { 0 }, done: Default::default(), nakeds: Default::default(), target, features: o.features.clone(), pw, pk, src, toks, syms: Phase::new(lex::Syms::new(len, nsym)), path: input.to_string(), files: load::Files::new(at, len), vispaths: Default::default(), lifes: Default::default(), lifeq: Default::default(), exports: Default::default(), libs: Default::default(), others: Phase::new(true), has_static: Phase::new(false), galloc: Default::default(), std: Default::default(), unseen: Phase::new(Unseen { name: false, alloc: NONE, std: NONE }), definers: Default::default(), weaks: Default::default(), later: Default::default(), gallocs: Default::default(), bare: Default::default(), owned: Default::default(), ctors: Default::default(),
+        pbatch: VArr::new(1 << 26), old: Phase::new(pre::Old::default()), libopt: o.libopt, ub: if making { !o.bare } else { o.asserts && !o.routines }, opt: if making { opt::Opt { on: o.opt.on & !opt::WRAP | if o.bare { opt::WRAP } else { 0 }, ..o.opt } } else { o.opt }, short: if o.opt.has(opt::INLINE) && !o.bin.is_empty() { 8 * o.opt.limit } else { 0 }, done: Default::default(), nakeds: Default::default(), target, features: o.features.clone(), pw, pk, src, toks, syms: Phase::new(lex::Syms::new(len, nsym)), path: input.to_string(), files: load::Files::new(at, len), vispaths: Default::default(), lifes: Default::default(), lifeq: Default::default(), exports: Default::default(), libs: Default::default(), others: Phase::new(true), has_static: Phase::new(false), galloc: Default::default(), std: Default::default(), unseen: Phase::new(Unseen { name: false, alloc: NONE, std: NONE }), definers: Default::default(), aliased: Default::default(), kdefs: Default::default(), reading: Default::default(), weaks: Default::default(), later: Default::default(), gallocs: Default::default(), bare: Default::default(), owned: Default::default(), ctors: Default::default(),
         tys: VArr::new(LOCAL as usize), lay: VArr::new(LOCAL as usize), tylist: VArr::new(cap * 2), tymap: Default::default(), gp: VArr::new(LOCAL as usize), appoff: VArr::new(LOCAL as usize), offs: VArr::new(1 << 26), shapes: VArr::new(1 << 24), dynuse: Default::default(), dynb: VArr::new(LOCAL as usize), shapemap: Default::default(), vtabs: Default::default(), lxi: VArr::new(LOCAL as usize), lxs: VArr::new(LOCAL as usize), insts: VArr::new(1 << 26), instmap: Default::default(), gbodies: VArr::new(cap), wclos: Default::default(), wbodies: Default::default(), arena: if threads > 1 { VArr::new(1 << 31) } else { VArr::large(1 << 31) }, clos: VArr::new(cap), leaks: Default::default(), wheres: Default::default(), binders: Default::default(), flats: Default::default(), testing: Phase::new(o.test), tests: Default::default(), lates: Mutex::new(vec![]), seen: Default::default(), fnobjs: Default::default(),
         modules: VArr::new(cap), globs: VArr::new(cap), fields: VArr::new(cap), adts: VArr::new(cap), variants: VArr::new(cap), fns: VArr::new(cap), consts: VArr::new(cap), aliases: VArr::new(cap),
         imports: VArr::new(cap), steps: VArr::new(cap), impls: VArr::new(cap), assoc: VArr::new(cap), names: Phase::new(Names::new()), patsym: VArr::new(cap), odds: Default::default(), cands: VArr::new(cap), inners: VArr::new(cap), traits: VArr::new(cap), bounds: VArr::new(cap * 4), timpls: VArr::new(cap), iitems: VArr::new(cap * 4), tsym: VArr::new(cap), titems: VArr::new(cap), crowds: crowd::Crowds::new(o.crowds), atys: VArr::new(cap), ready: Phase::new(0), sigs: Phase::new(false), core: Default::default(), prel: Phase::new(0), prelc: Phase::new([0; 4]), prels: Phase::new([0; 4]), intrm: Phase::new(NONE), lang: Phase::new([0; LANGS.len()]), dfn0: Phase::new(u32::MAX), adtb: Phase::new(false), wfs: false.into(), kinsts: VArr::new(1 << 24), kmap: Default::default(), declared: Default::default(), cells: Default::default(), klock: Default::default(), halt: false.into(), cbodies: Default::default(), cnums: Default::default(), kbodies: VArr::new(cap), sels: VArr::new(1 << 26), selmap: Default::default(), dr: Phase::new(false), alloc: Default::default(), mayd: Phase::new(drops), noisy: Default::default(), packed: Default::default(), unions: Default::default(), dflts: Default::default(), hc: Phase::new(false), stands: Phase::new(vec![]), nds: VArr::new(LOCAL as usize), dtarget: [VArr::new(LOCAL as usize), VArr::new(LOCAL as usize)], objs: VArr::new(1 << 24), objlock: Default::default(), strs: Default::default(), main: Phase::new(u32::MAX), start: Phase::new(NONE), nstr0: Phase::new(0), nstr1: Phase::new(0), tails: VArr::new(LOCAL as usize),
@@ -667,6 +704,8 @@ fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops
                 if std::env::var_os("PRE").is_some() { eprintln!("{} instances, {} not made:", g.insts.len(), errs.len()); for e in &errs { report(g, e); } }
             }
             lib = image::save(g, base.as_ref(), threads, trusted || o.repro);
+            // What opaque types are is forgotten: these bodies are read again.
+            *g.reading.lock().unwrap() = Default::default(); g.lates.lock().unwrap().clear();
         }) { report(g, &e); return 1; }
         mark!("image");
         if trusted { return match image::write(&o.rlib, lib, false) { Ok(()) => 0, Err(_) => 1 }; }
@@ -692,11 +731,12 @@ fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops
     let next = AtomicUsize::new(0);
     let errs: Mutex<Vec<CompileError>> = Mutex::new(vec![]);
     // What `type A = impl Tr` is must be known before a type with it in a field is used.
-    let defs = attr::definers(g);
-    if !defs.is_empty() {
+    let defs: Vec<u32> = if g.aliased.load(Relaxed) { (g.base.fns..g.fns.len() as u32).filter(|f| fx::opaque::defines(g, *f)).collect() } else { vec![] };
+    if g.aliased.load(Relaxed) {
         let mut fx = fx::Fx::new(g);
-        for f in &defs { if let Err(mut e) = guard(|| { fx.func(*f as usize); fx.publish(); if !check { g.gbodies.set(*f as usize, fx.b.keep(g)); if g.fns[*f as usize].np == 0 { g.lates.lock().unwrap().push(*f); fnpos.set(*f as usize, (link::LATE, g.instance(*f, g.intern_tuple(&[]), 0))); } } }) { e.tok = g.srcpos(e.tok); errs.lock().unwrap().push(e); fx = fx.anew(); } }
-        for t in g.later.lock().unwrap().iter() { if let Err(mut e) = guard(|| g.layout(*t)) { e.tok = g.srcpos(e.tok); errs.lock().unwrap().push(e); } }
+        for &f in &defs { if let Err(mut e) = own_body(g, f, &mut fx) { e.tok = g.srcpos(e.tok); errs.lock().unwrap().push(e); fx = fx.anew(); } else if g.fns[f as usize].np == 0 { fnpos.set(f as usize, (link::LATE, g.instance(f, g.intern_tuple(&[]), 0))); } }
+        if errs.lock().unwrap().is_empty() { if let Err(mut e) = guard(|| { g.undefined(); fx::opaque::check(g, &mut fx); reveal_impls(g); }) { e.tok = g.srcpos(e.tok); errs.lock().unwrap().push(e); } }
+        for t in g.later.lock().unwrap().iter().filter(|t| g.adt(**t).is_some_and(|a| a.np == 0)) { if let Err(mut e) = guard(|| g.layout(*t)) { e.tok = g.srcpos(e.tok); errs.lock().unwrap().push(e); } }
     }
     let cgs: Mutex<Vec<(usize, C)>> = Mutex::new(vec![]);
     let (next1, ready) = (AtomicUsize::new(0), AtomicUsize::new(0));
@@ -712,7 +752,7 @@ fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops
                 if i >= batches.len() { break; }
                 for f in batches[i].f0..batches[i].f1 {
                     let x = &g.fns[f as usize];
-                    if x.body == 0 || x.np == 0 && !g.is_short(f) { continue; }
+                    if x.body == 0 || x.np == 0 && !g.is_short(f) || x.opaques != 0 { continue; }
                     match guard(|| { fx.func(f as usize); fx.publish(); }) { Ok(()) => g.gbodies.set(f as usize, fx.b.keep(g)), Err(mut e) => { if e.tok == 0 { e.tok = g.fns[f as usize].sig; } e.tok = g.srcpos(e.tok); errs.lock().unwrap().push(e); fx = fx.anew(); } }
                     fnpos.set(f as usize, (link::LATE, 0));
                 }
@@ -729,7 +769,11 @@ fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops
             for f in b.f0..b.f1 {
                 if g.fns[f as usize].body == 0 || defs.contains(&f) { continue; }
                 if check { if let Err(mut e) = guard(|| { fx.func(f as usize); fx.publish(); }) { if e.tok == 0 { e.tok = g.fns[f as usize].sig; } e.tok = g.srcpos(e.tok); errs.lock().unwrap().push(e); fx = fx.anew(); } continue; }
-                if g.short != 0 && g.fns[f as usize].np != 0 || g.is_short(f) { continue; }
+                if g.short != 0 && g.fns[f as usize].np != 0 && g.fns[f as usize].opaques == 0 || g.is_short(f) { continue; }
+                if g.fns[f as usize].opaques != 0 {
+                    match own_body(g, f, &mut fx) { Ok(()) => if g.fns[f as usize].np == 0 { fnpos.set(f as usize, (link::LATE, g.instance(f, g.intern_tuple(&[]), 0))); }, Err(mut e) => { e.tok = g.srcpos(e.tok); errs.lock().unwrap().push(e); fx = fx.anew(); } }
+                    continue;
+                }
                 if g.fns[f as usize].np != 0 {
                     // Generic: check once, keep the IR; instances are generated later.
                     match guard(|| { fx.func(f as usize); fx.publish(); }) { Ok(()) => g.gbodies.set(f as usize, fx.b.keep(g)), Err(mut e) => { if e.tok == 0 { e.tok = g.fns[f as usize].sig; } e.tok = g.srcpos(e.tok); errs.lock().unwrap().push(e); fx = fx.anew(); } }
@@ -1105,6 +1149,22 @@ fn plain_head(g: &'static G, fx: &mut fx::Fx, im: &Impl) {
     if new { x.next = HEAD | g.head(ty); link_impl(g, im); }
 }
 /// Enters trait impl `im` in the list of the trait and the outermost constructor of its `Self`, which `trait_impl` has left in `next`.
+/// An impl for the opaque type of an alias is one for the type behind it, too: instances know only that.
+fn reveal_impls(g: &'static G) {
+    for i in g.base.timpls as usize..g.timpls.len() {
+        let x = g.timpls[i];
+        if !g.hasj(x.args) || x.neg { continue; }
+        let old = glob::show(true);
+        let a = guard(|| g.subst(x.args, &(0..t::NPARAM).map(|i| t::PARAM0 + i).collect::<Vec<Ty>>()));
+        glob::show(old);
+        let a = a.unwrap_or_else(|e| std::panic::resume_unwind(Box::new(e)));
+        // Others are found as they are.
+        let head = |a: &Ty| g.head(g.trargs(x.tr, a)[0]);
+        if head(&a) == head(&x.args) { continue; }
+        let id = g.timpls.push(TImpl { args: a, ..x });
+        g.list_impl(x.tr, HEAD | g.head(g.trargs(x.tr, &a)[0]), id);
+    }
+}
 fn link_impl(g: &'static G, im: &Impl) {
     let x = g.timpls.at(im.id as usize);
     // Nothing implements a trait unless something says so, but for auto traits.
@@ -1494,7 +1554,9 @@ fn impl_types(g: &'static G, fx: &mut fx::Fx, im: &Impl, id: usize) {
         let it = di(g.names.get(TROWN | ti.tr, n).ty) as u32;
         let plain = g.tok(fx.p) == lex::k::EQ && g.atys[it as usize].np == 0;
         if plain { fx.p += 1; } else { fx.gat_value(im, id as u32, it); }
+        (fx.impls, fx.al) = (if fx.has_feat(mac::ITIAT) || inside() { fx::opaque::RET | fx::opaque::ALI } else { 0 }, fx::opaque::ALIAS + 1 + id as u32);
         let ty = fx.ty_unsized();
+        fx.impls = 0;
         g.check_area(ti.tr, ti.args, ty, fx.p - 1);
         if ty & LOCAL == 0 && g.no_size(ty) && !g.atys[it as usize].rlx { fail(fx.p - 1, format!("the size of `{}` is not known, as an associated type must be", g.tyname(ty))); }
         if plain && g.tok(fx.p) == lex::kw(lex::s::WHERE) { fx.p = di(x) as u32; fx.gat_value(im, id as u32, it); fx.ty_unsized(); }
@@ -1559,6 +1621,7 @@ fn overlaps(g: &'static G, fx: &mut fx::Fx) {
             let l = i.max(j); fail(g.timpls[l].tok, format!("conflicting implementations of trait `{}` for type `{}`", g.name(g.traits[a.tr as usize].name), g.tyname(g.trargs(a.tr, &g.timpls[l].args)[0]))); } };
         let mut l = g.rivals(i, many);
         while let Some((c, _)) = l.next(g) { test(c as usize - 1); }
+        if g.aliased.load(Relaxed) && matches!(g.tys[(head(&a) & BASE) as usize % g.tys.len()], Tk::Proj(..)) && !a.neg { for j in 0..g.timpls.len() { let b = g.timpls[j]; if j != i && b.tr == a.tr && !b.neg { test(j); } } }
         // Those for all types in this crate test this one; those of other crates do not.
         if g.base.timpls != 0 && head(&a) != ANY {
             let mut c = g.names.get(TROWN | a.tr, HEAD | ANY).val;
@@ -1862,9 +1925,10 @@ fn signatures(g: &'static G, threads: usize, lib: bool) {
     subt("discs");
     // Those of a library go to its file, so their order matters.
     let (b, n) = (g.base.adts as usize, g.adts.len() - g.base.adts as usize);
-    let waits = |a: &Adt| { let r = a.np == 0 && !g.definers.lock().unwrap().is_empty() && g.has_opaque(a.ty, 0); if r { g.later.lock().unwrap().push(a.ty); } r };
+    let waits = |a: &Adt| { let r = g.aliased.load(Relaxed) && g.has_opaque(if a.np == 0 { a.ty } else { g.intern_app(match g.tys[a.ty as usize] { Tk::Struct(d) | Tk::Enum(d) => d, _ => return false }, &(0..a.np).map(|i| t::PARAM0 + i as u32).collect::<Vec<_>>()) }, 0); if r { g.later.lock().unwrap().push(a.ty); } r };
     let l = par::map(if lib { 1 } else { threads.min(n / 64 + 1) }, n.div_ceil(32), |_| (), |_, k| guard(|| for i in b + k * 32..b + n.min((k + 1) * 32) { let a = &g.adts[i]; placed(a.tok, || if waits(a) {} else if a.np == 0 { g.layout(a.ty); } else if a.kind == 3 { g.discs(i as u32); }) }));
     for r in l { if let Err(e) = r { std::panic::resume_unwind(Box::new(e)); } }
+    if g.aliased.load(Relaxed) { g.unlaid(&g.later.lock().unwrap()); }
     subt("layouts");
     *g.ready.get_mut() = 3;
     for i in b..g.adts.len() { let a = &g.adts[i]; if a.repr & attr::TRANSPARENT != 0 || a.repr & attr::SIMD != 0 && a.kind != 3 { attr::thin(g, &g.adts[i]); } }
@@ -1873,6 +1937,7 @@ fn signatures(g: &'static G, threads: usize, lib: bool) {
     fn_signatures(g, &mut fx, threads);
     *g.sigs.get_mut() = true;
     if tr { for i in g.base.timpls as usize..der0 { fx.opaque_rets(&g.timpls[i]); } }
+    if g.aliased.load(Relaxed) || !g.definers.lock().unwrap().is_empty() { fx::opaque::link(g, &mut fx); }
     g.check_dyns();
     g.check_odds();
     subt("fnsigs");

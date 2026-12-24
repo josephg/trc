@@ -701,7 +701,7 @@ impl<'g> Collect<'g> {
             if self.g.const_fn(self.p) { fail(self.p, NOCONST); }
             if self.t() == kw(s::ASYNC) && self.g.item_at(self.p) { self.p += 1; }
             if self.eat(kw(s::TYPE)) {
-                nm = self.ident(); let (gt, np) = self.skip_generics(); x = mkdef(d::ATYPE, self.o.atys.len() as u32); self.o.atys.push(AType { name: nm, tr: id, tok: self.p, b0: 0, nb: 0, hid: 0, gt, np, w0: 0, nw: 0, rlx: false, sized: false });
+                nm = self.ident(); let (gt, np) = self.skip_generics(); x = mkdef(d::ATYPE, self.o.atys.len() as u32); self.o.atys.push(AType { name: nm, tr: id, tok: self.p, b0: 0, nb: 0, hid: 0, gt, np, w0: 0, nw: 0, rlx: false, sized: false, al: 0 });
                 if !matches!(self.t(), k::COLON | k::SEMI) && self.t() != kw(s::WHERE) { fail(self.p, "expected `:` or `;`"); }
                 self.skip_to_semi();
             }
@@ -712,7 +712,7 @@ impl<'g> Collect<'g> {
         }
         true
     }
-    fn ret_type(&mut self, tok: u32, tr: u32) { self.o.atys.push(AType { name: s::IMPL, tr, tok, b0: 0, nb: 0, hid: 0, gt: 0, np: 0, w0: 0, nw: 0, rlx: false, sized: false }); }
+    fn ret_type(&mut self, tok: u32, tr: u32) { self.o.atys.push(AType { name: s::IMPL, tr, tok, b0: 0, nb: 0, hid: 0, gt: 0, np: 0, w0: 0, nw: 0, rlx: false, sized: false, al: 0 }); }
     /// Each `impl` in the result at `q` of a fn of trait `id` stands for an associated type without a name (`Fx::opaque_ret`), and so does the future of an `async fn`, by the place of its parameters.
     fn rets(&mut self, mut q: u32, id: u32) {
         loop {

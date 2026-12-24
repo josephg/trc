@@ -574,6 +574,7 @@ impl Fx<'_> {
         let (ty, v) = self.const_val(c, own, tk, e.ty());
         self.must(e.ty(), ty);
         let ty = self.norm(ty, true);
+        if self.g.hasj(ty) && ty & LOCAL == 0 && matches!(self.g.tys[(ty & BASE) as usize], Tk::Proj(it, _) if self.g.opaque(it)) { fail(tk, format!("opaque type `{}` cannot be used in patterns", self.g.tyname(ty))); }
         if !self.matchable(ty) { fail(tk, format!("constant of non-structural type `{}` in a pattern: it must be annotated with `#[derive(PartialEq)]`", self.g.tyname(ty))); }
         self.cpat(e.typed(self.sh(e.ty())), ty, v, fl, tk);
     }
