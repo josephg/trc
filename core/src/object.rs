@@ -453,6 +453,13 @@ impl Fx<'_> {
         let near = start > 0 && matches!(g.tok(start - 1), x if x == k::AND || x == k::ANDAND || x & 63 == k::LIFE || x == kw(s::MUT) || x == kw(s::CONST));
         self.dyn_ty(near)
     }
+    /// `Any::downcast_ref` before 2021, where the trait `tr` at `start` has no item `t`: that is one of `dyn Any`.
+    #[cold]
+    pub(super) fn bare_owner(&self, tr: u32, t: u32, start: u32) -> Option<Ty> {
+        let g = self.g;
+        if t & 63 != k::IDENT || g.traits[tr as usize].np != 1 || g.names.get(TROWN | tr, t >> 6).val != 0 || g.edition_of(start) >= "2021" { return None; }
+        Some(g.intern(Tk::Dyn(g.mkshape(tr, &[], &[]), g.intern_tuple(&[]))))
+    }
     /// `dyn A + B`. `near`: right behind `&` or `*`, where rustc does not take a `+`.
     #[cold]
     #[inline(never)]
@@ -708,6 +715,7 @@ impl Fx<'_> {
         while let Some(t) = self.within_ptr(*l.last().unwrap()) { l.push(t); }
         for &x in &l {
             if self.is_var(x) { continue; }
+            if self.dynamic(x) { self.know_dyn(x); }
             let mut hit = None;
             if own {
                 let o = if mods(x) != 0 { NONE } else if let Some(a) = self.adt_of(x) { g.adts[a as usize].ty } else if self.on() { self.own_prim(x, name) } else { NONE };

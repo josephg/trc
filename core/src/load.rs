@@ -67,7 +67,7 @@ pub struct Files {
     /// Those of images, in order.
     pub old: Phase<Vec<Libs>>,
     /// Those of this crate, sorted by `base`. `late`: of files that macros name.
-    pub cuts: Phase<Vec<&'static Cut>>, late: Mutex<Vec<&'static Cut>>,
+    pub cuts: Phase<Vec<&'static Cut>>, pub late: Mutex<Vec<&'static Cut>>,
     /// Where the files go that macros name, one after the other.
     room: Mutex<Room>,
     dirs: Mutex<HashMap<u32, Dir>>,

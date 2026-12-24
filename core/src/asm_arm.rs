@@ -89,6 +89,8 @@ fn width(s: &str, x: bool) -> Option<u32> { match s { "" => Some(2 + x as u32), 
 /// Acquire and release at the end of the name of an atomic operation, and its size.
 fn order(s: &str, x: bool) -> Option<(u32, u32, u32)> { let (o, s) = if let Some(s) = s.strip_prefix("al") { ((1, 1), s) } else if let Some(s) = s.strip_prefix('a') { ((1, 0), s) } else if let Some(s) = s.strip_prefix('l') { ((0, 1), s) } else { ((0, 0), s) }; Some((o.0, o.1, width(s, x)?)) }
 
+/// The bits that say of which size the floats are: `h`, `s` or `d`.
+fn kind(lg: &u32) -> u32 { [3, 0, 1][*lg as usize - 1] }
 /// The word of instruction `n` with the operands `l`. `to(label)`: how far it is, in bytes.
 pub fn one(n: &str, l: &[String], to: &dyn Fn(&str) -> Result<i64, String>) -> R {
     let bad = || format!("invalid operands for instruction `{n}`, or it is not known here");
@@ -141,17 +143,23 @@ pub fn one(n: &str, l: &[String], to: &dyn Fn(&str) -> Result<i64, String>) -> R
         ("dup", [V(d, z, q), R(s, x, false)]) if (*z == 3) == *x => 0x0e00_0c00 | (*q as u32) << 30 | 1 << z << 16 | s << 5 | d,
         ("dup", [V(d, z, q), L(s, y, i)]) if z == y => 0x0e00_0400 | (*q as u32) << 30 | (i << 1 | 1) << z << 16 | s << 5 | d,
         ("movi", [V(d, 0, q), I(i @ 0..256)]) => 0x0f00_e400 | (*q as u32) << 30 | (*i as u32 >> 5) << 16 | (*i as u32 & 31) << 5 | d,
-        ("fmov", [F(d, a @ (2 | 3)), F(s, b)]) if a == b => 0x1e20_4000 | (a - 2) << 22 | s << 5 | d,
-        ("fmov", [F(d, a @ (2 | 3)), R(s, x, false)]) if *a == 2 + *x as u32 => 0x1e27_0000 | sf(*x) | (a - 2) << 22 | s << 5 | d,
-        ("fmov", [R(d, x, false), F(s, a @ (2 | 3))]) if *a == 2 + *x as u32 => 0x1e26_0000 | sf(*x) | (a - 2) << 22 | s << 5 | d,
-        ("fcvtzs" | "fcvtzu" | "fcvtns" | "fcvtnu" | "fcvtms" | "fcvtmu" | "fcvtps" | "fcvtpu", [R(d, x, false), F(s, a @ (2 | 3))]) => 0x1e20_0000 | sf(*x) | (a - 2) << 22 | match &n[4..5] { "n" => 0, "p" => 1, "m" => 2, _ => 3 } << 19 | (n.ends_with('u') as u32) << 16 | s << 5 | d,
+        ("fmov", [F(d, a @ 1..=3), F(s, b)]) if a == b => 0x1e20_4000 | kind(a) << 22 | s << 5 | d,
+        ("fmov", [F(d, a @ (2 | 3)), R(s, x, false)]) if *a == 2 + *x as u32 => 0x1e27_0000 | sf(*x) | kind(a) << 22 | s << 5 | d,
+        ("fmov", [R(d, x, false), F(s, a @ (2 | 3))]) if *a == 2 + *x as u32 => 0x1e26_0000 | sf(*x) | kind(a) << 22 | s << 5 | d,
+        ("fcvtzs" | "fcvtzu" | "fcvtns" | "fcvtnu" | "fcvtms" | "fcvtmu" | "fcvtps" | "fcvtpu", [R(d, x, false), F(s, a @ 1..=3)]) => 0x1e20_0000 | sf(*x) | kind(a) << 22 | match &n[4..5] { "n" => 0, "p" => 1, "m" => 2, _ => 3 } << 19 | (n.ends_with('u') as u32) << 16 | s << 5 | d,
         ("fjcvtzs", [R(d, false, false), F(s, 3)]) => 0x1e7e_0000 | s << 5 | d,
-        ("scvtf" | "ucvtf", [F(d, a @ (2 | 3)), R(s, x, false)]) => 0x1e22_0000 | sf(*x) | (a - 2) << 22 | ((n == "ucvtf") as u32) << 16 | s << 5 | d,
-        ("fcvt", [F(d, a @ (2 | 3)), F(s, b @ (2 | 3))]) if a != b => 0x1e22_4000 | (b - 2) << 22 | (a - 2) << 15 | s << 5 | d,
-        ("fsqrt" | "fabs" | "fneg" | "frintn" | "frintp" | "frintm" | "frintz" | "frinta" | "frintx" | "frinti", [F(d, a @ (2 | 3)), F(s, b)]) if a == b => 0x1e20_4000 | (a - 2) << 22 | match n { "fabs" => 1, "fneg" => 2, "fsqrt" => 3, "frintn" => 8, "frintp" => 9, "frintm" => 10, "frintz" => 11, "frinta" => 12, "frintx" => 14, _ => 15 } << 15 | s << 5 | d,
-        ("fadd" | "fsub" | "fmul" | "fdiv" | "fmax" | "fmin" | "fmaxnm" | "fminnm" | "fnmul", [F(d, a @ (2 | 3)), F(s, b), F(m, c)]) if a == b && b == c => 0x1e20_0800 | (a - 2) << 22 | m << 16 | match n { "fmul" => 0, "fdiv" => 1, "fadd" => 2, "fsub" => 3, "fmax" => 4, "fmin" => 5, "fmaxnm" => 6, "fminnm" => 7, _ => 8 } << 12 | s << 5 | d,
-        ("fmadd" | "fmsub" | "fnmadd" | "fnmsub", [F(d, a @ (2 | 3)), F(s, b), F(m, c), F(r, e)]) if a == b && b == c && c == e => 0x1f00_0000 | (a - 2) << 22 | (n.starts_with("fn") as u32) << 21 | m << 16 | (n.ends_with("sub") as u32) << 15 | r << 10 | s << 5 | d,
-        ("fcmp" | "fcmpe", [F(s, a @ (2 | 3)), F(m, b)]) if a == b => 0x1e20_2000 | (a - 2) << 22 | m << 16 | s << 5 | ((n == "fcmpe") as u32) << 4,
+        ("scvtf" | "ucvtf", [F(d, a @ 1..=3), R(s, x, false)]) => 0x1e22_0000 | sf(*x) | kind(a) << 22 | ((n == "ucvtf") as u32) << 16 | s << 5 | d,
+        ("fcvt", [F(d, a @ 1..=3), F(s, b @ 1..=3)]) if a != b => 0x1e22_4000 | kind(b) << 22 | kind(a) << 15 | s << 5 | d,
+        ("fsqrt" | "fabs" | "fneg" | "frintn" | "frintp" | "frintm" | "frintz" | "frinta" | "frintx" | "frinti", [F(d, a @ 1..=3), F(s, b)]) if a == b => 0x1e20_4000 | kind(a) << 22 | match n { "fabs" => 1, "fneg" => 2, "fsqrt" => 3, "frintn" => 8, "frintp" => 9, "frintm" => 10, "frintz" => 11, "frinta" => 12, "frintx" => 14, _ => 15 } << 15 | s << 5 | d,
+        ("fadd" | "fsub" | "fmul" | "fdiv" | "fmax" | "fmin" | "fmaxnm" | "fminnm" | "fnmul", [F(d, a @ 1..=3), F(s, b), F(m, c)]) if a == b && b == c => 0x1e20_0800 | kind(a) << 22 | m << 16 | match n { "fmul" => 0, "fdiv" => 1, "fadd" => 2, "fsub" => 3, "fmax" => 4, "fmin" => 5, "fmaxnm" => 6, "fminnm" => 7, _ => 8 } << 12 | s << 5 | d,
+        ("fmadd" | "fmsub" | "fnmadd" | "fnmsub", [F(d, a @ 1..=3), F(s, b), F(m, c), F(r, e)]) if a == b && b == c && c == e => 0x1f00_0000 | kind(a) << 22 | (n.starts_with("fn") as u32) << 21 | m << 16 | (n.ends_with("sub") as u32) << 15 | r << 10 | s << 5 | d,
+        ("fcmp" | "fcmpe", [F(s, a @ 1..=3), F(m, b)]) if a == b => 0x1e20_2000 | kind(a) << 22 | m << 16 | s << 5 | ((n == "fcmpe") as u32) << 4,
+        ("fadd" | "fsub" | "fmul" | "fdiv", [V(d, a @ 1..=3, q), V(s, b, p), V(m, c, r)]) if a == b && b == c && p == q && q == r && (*q || *a < 3) => {
+            let (half, others) = match n { "fadd" => (0x0e40_1400, 0x0e20_d400), "fsub" => (0x0ec0_1400, 0x0ea0_d400), "fmul" => (0x2e40_1c00, 0x2e20_dc00), _ => (0x2e40_3c00, 0x2e20_fc00) };
+            (if *a == 1 { half } else { others | (a - 2) << 22 }) | (*q as u32) << 30 | m << 16 | s << 5 | d
+        }
+        ("fcvtl" | "fcvtl2", [V(d, a @ (2 | 3), true), V(s, b, q)]) if b + 1 == *a && *q == (n == "fcvtl2") => 0x0e21_7800 | (*q as u32) << 30 | (a - 2) << 22 | s << 5 | d,
+        ("fcvtn" | "fcvtn2", [V(d, b, q), V(s, a @ (2 | 3), true)]) if b + 1 == *a && *q == (n == "fcvtn2") => 0x0e21_6800 | (*q as u32) << 30 | (a - 2) << 22 | s << 5 | d,
         ("cnt", [V(d, 0, q), V(s, 0, p)]) if p == q => 0x0e20_5800 | (*q as u32) << 30 | s << 5 | d,
         ("mvn" | "not", [V(d, 0, q), V(s, 0, p)]) if p == q => 0x2e20_5800 | (*q as u32) << 30 | s << 5 | d,
         ("neg" | "abs", [V(d, z, q), V(s, y, p)]) if p == q && y == z && (*q || *z < 3) => 0x0e20_b800 | ((n == "neg") as u32) << 29 | (*q as u32) << 30 | z << 22 | s << 5 | d,
@@ -190,7 +198,7 @@ pub fn one(n: &str, l: &[String], to: &dyn Fn(&str) -> Result<i64, String>) -> R
         ("csel" | "csinc" | "csinv" | "csneg", [R(d, x, false), R(a, y, false), R(b, z, false), W(c)]) if x == y && y == z => pick(n, *x, *d, *a, *b, cond(c).ok_or_else(bad)?),
         ("cset" | "csetm", [R(d, x, false), W(c)]) => pick(if n == "cset" { "csinc" } else { "csinv" }, *x, *d, 31, 31, cond(c).filter(|c| *c < 14).ok_or_else(bad)? ^ 1),
         ("cinc" | "cinv" | "cneg", [R(d, x, false), R(a, y, false), W(c)]) if x == y => pick(match n { "cinc" => "csinc", "cinv" => "csinv", _ => "csneg" }, *x, *d, *a, *a, cond(c).filter(|c| *c < 14).ok_or_else(bad)? ^ 1),
-        ("fcsel", [F(d, a @ (2 | 3)), F(s, b), F(m, e), W(c)]) if a == b && b == e => 0x1e20_0c00 | (a - 2) << 22 | m << 16 | cond(c).ok_or_else(bad)? << 12 | s << 5 | d,
+        ("fcsel", [F(d, a @ 1..=3), F(s, b), F(m, e), W(c)]) if a == b && b == e => 0x1e20_0c00 | kind(a) << 22 | m << 16 | cond(c).ok_or_else(bad)? << 12 | s << 5 | d,
         ("ccmp" | "ccmn", [R(a, x, false), b, I(f @ 0..16), W(c)]) => { let (b, i) = match b { R(b, y, false) if x == y => (*b, 0), I(b @ 0..32) => (*b as u32, 1), _ => return Err(bad()) }; 0x3a40_0000 | sf(*x) | ((n == "ccmp") as u32) << 30 | b << 16 | cond(c).ok_or_else(bad)? << 12 | i << 11 | a << 5 | *f as u32 }
         // Pairs.
         ("ldp" | "stp" | "ldnp" | "stnp" | "ldpsw", [a, b, M(m, i, w), r @ ..]) => {
