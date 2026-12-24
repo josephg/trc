@@ -190,7 +190,7 @@ fn text(g: &G, s: usize, e: usize) -> Result<(), LexErr> {
         let (a, b) = t[i..j].iter().fold((0, 0), |(a, b), c| (a | c, b | (*c == b'\r') as u8));
         cr |= b;
         // Few places have any other character.
-        if a >= 128 && std::str::from_utf8(&t[i..j]).is_err() { bad = true; break; }
+        if a >= 128 { if std::str::from_utf8(&t[i..j]).is_err() { bad = true; break; } if t[i..j].windows(3).any(turns) { TURNED.store(true, Relaxed); } }
         i = j;
     }
     if (cr != 0 || bad) && t.windows(2).any(|w| w[0] == b'\r' && w[1] != b'\n') {
@@ -199,6 +199,30 @@ fn text(g: &G, s: usize, e: usize) -> Result<(), LexErr> {
     }
     if !bad { return Ok(()); }
     std::str::from_utf8(t).map(|_| ()).map_err(|x| LexErr(s + x.valid_up_to(), "the file is not valid UTF-8"))
+}
+/// Is there a character in some file that changes the direction of the text around it, so that it does not look like what it is?
+pub static TURNED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// U+202A to U+202E, U+2066 to U+2069.
+fn turns(w: &[u8]) -> bool { w[0] == 0xe2 && matches!((w[1], w[2]), (0x80, 0xaa..=0xae) | (0x81, 0xa6..=0xa9)) }
+/// Finds these: rustc denies them in literals and comments, and elsewhere they are errors. One for each line: the token before it, the lint, and the place.
+#[cold]
+pub fn turned(g: &G) -> Vec<(u32, u8, (&'static File, usize))> {
+    let mut l: Vec<(u32, u8, (&'static File, usize))> = vec![];
+    for c in g.files.cuts[g.base.cuts as usize..].iter().filter(|c| c.file.items()) {
+        let toks: Vec<u32> = (0..c.n).collect();
+        for i in g.src[c.s..c.e].windows(3).enumerate().filter(|x| turns(x.1)).map(|x| c.s + x.0) {
+            let q = c.base + toks.partition_point(|q| g.offset(c.base + q) <= i).max(1) as u32 - 1;
+            let text = &g.src[c.s..i];
+            let line = text.iter().rposition(|b| *b == b'\n').map_or(0, |i| i + 1);
+            if l.last().is_some_and(|x| std::ptr::eq(x.2.0, c.file) && x.2.1 >= c.s + line) { continue; }
+            // Documentation counts as a literal.
+            let doc = |t: &[u8], by: [&[u8]; 2]| by.iter().any(|b| t.starts_with(b));
+            let doc = doc(text[line..].trim_ascii_start(), [b"///", b"//!"]) || text.windows(2).rposition(|w| w == b"/*").is_some_and(|i| doc(&text[i..], [b"/**", b"/*!"]));
+            let literal = doc || matches!(g.tok(q) & 63, k::STR | k::CHAR);
+            l.push((q, if literal { crate::lint::l::text_direction_codepoint_in_literal } else { crate::lint::l::text_direction_codepoint_in_comment }, (c.file, i)));
+        }
+    }
+    l
 }
 /// The error with its place, which for some takes another go.
 fn lex_err(g: &G, file: &'static File, p: usize, e: LexErr) -> CompileError {

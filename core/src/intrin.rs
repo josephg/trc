@@ -271,8 +271,8 @@ impl Fx<'_> {
         while q + 2 < end && g.tok(q + 1) == k::PATH { q += 2; }
         if q >= end || g.tok(q) & 63 != k::IDENT || q + 1 != end && g.tok(q + 1) != k::COMMA { return; }
         let bad: &[&str] = match what { intr::OSTORE => &["Acquire", "AcqRel"], intr::OFENCE => &["Relaxed"], _ => &["Release", "AcqRel"] };
-        if !bad.contains(&g.name(g.tok(q) >> 6)) || g.writes("invalid_atomic_ordering") { return; }
-        fail(q, match what {
+        if !bad.contains(&g.name(g.tok(q) >> 6)) { return; }
+        denied::found(g, q, crate::lint::l::invalid_atomic_ordering, match what {
             intr::OLOAD => "atomic loads cannot have `Release` or `AcqRel` ordering",
             intr::OSTORE => "atomic stores cannot have `Acquire` or `AcqRel` ordering",
             intr::OFENCE => "memory fences cannot have `Relaxed` ordering",
