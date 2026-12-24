@@ -1343,6 +1343,7 @@ impl<'g> X<'g> {
     /// The macro `name` of the library, called or named at `call`, is one that we do not have.
     #[cold]
     fn no_macro(&self, call: u32, name: &str) -> ! {
+        if matches!(name, "bench" | "cfg_accessible" | "cfg_eval" | "derive" | "derive_const" | "global_allocator" | "test" | "test_case") { fail(call, format!("cannot find macro `{name}` in this scope")); }
         let feature = match name { "log_syntax" | "trace_macros" | "test_binder_constraints" => name, "gca" => "gca_min_const_items", "view_type" => "view_type_macro", _ => "" };
         if feature.is_empty() || self.g.feature(feature) { fail(call, format!("unsupported: macro `{name}`")); }
         fail(call, format!("use of unstable library feature `{feature}`: `{name}!` is not stable"))
@@ -1517,9 +1518,11 @@ impl<'g> X<'g> {
                     let (l, n) = self.at[v as usize];
                     if l != x.depth { fail(self.spot(m, arm, i), format!("variable `{}` is still repeating at this depth", self.g.name(x.sym))); }
                     let (a, b) = self.lv[(x.base + l) as usize][n as usize];
-                    if mode & UNFIT != 0 && mode & INARG == 0 { fail(a, format!("cannot use a `{}` macro fragment here", self.g.frag_name(x.kind))); }
+                    if mode & UNFIT != 0 && mode & INARG == 0 { fail(self.spot(m, arm, i), format!("cannot use a `{}` macro fragment here", self.g.frag_name(x.kind))); }
                     if mode & CMP != 0 && mode & INARG == 0 && matches!(x.kind, fr::EXPR | fr::EXPR21) { let mut sk = Skim { g: self.g, half: false, eq: false, halfo: false, cmp: false }; sk.expr(a, false); if sk.cmp { fail(a, "comparison operators cannot be chained"); } }
                     self.fragment(a, b, x.kind, mode);
+                    // A `let` that is a statement ends with it, also without a `;`.
+                    if x.kind == fr::STMT && mode & INARG == 0 && self.is_let(a) && !matches!(arm.out.get(i + 1), Some(Out::Run(q, _)) if self.g.tok(*q) == k::SEMI) { self.own1(k::SEMI); }
                 }
                 Out::Rep { end, sep, vars } => {
                     let l = &arm.rvars[vars.0 as usize..(vars.0 + vars.1) as usize];
@@ -1649,6 +1652,12 @@ impl<'g> X<'g> {
             let at = self.pos - self.start; self.own1(k::NTO); self.flat(s, e, None); return self.close(at, tok(k::NTC, kind));
         }
         if raw || !self.needs(s, e, kind, mode) { self.copy(s, e) } else { self.wrapped(s, e, kind) }
+    }
+    /// Is the statement at `q` a `let`?
+    fn is_let(&self, mut q: u32) -> bool {
+        while self.g.tok(q) & 63 == k::NTO { q += 1; }
+        if self.g.tok(q) == k::HASH { q = crate::collect::attrs(self.g, q).0; }
+        self.g.tok(q) == kw(s::LET)
     }
     /// Is `q..e` a macro call and nothing else?
     fn is_call(&self, mut q: u32, e: u32) -> bool {

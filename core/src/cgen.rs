@@ -176,7 +176,7 @@ impl Fx<'_> {
         let p = self.p;
         let (ty, v) = self.const_num(want, one);
         if ty == t::NEVER { return self.g.val(ty, v as i64); }
-        if !(t::BOOL..t::STR).contains(&ty) && (!self.as_tree(ty) || ty == t::UNIT && want != ty) { fail(p, if matches!(self.lk_any(ty), Lt::FnDef(..)) { "a function where a type or a constant was expected as generic argument".into() } else { format!("unsupported: a constant of type `{}` as generic argument", self.tn(ty)) }); }
+        if !(t::BOOL..t::STR).contains(&ty) && (!self.as_tree(ty) || ty == t::UNIT && want != ty) { fail(p, if ty == t::UNIT && want == NONE { "constant provided when a type was expected".into() } else if matches!(self.lk_any(ty), Lt::FnDef(..)) { "a function where a type or a constant was expected as generic argument".into() } else { format!("unsupported: a constant of type `{}` as generic argument", self.tn(ty)) }); }
         if !self.plain(ty) { return v as Ty; }
         if is_wide(ty) { self.g.val128(ty, v as u128) } else { self.g.val(ty, v as i64) }
     }
