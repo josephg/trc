@@ -1063,13 +1063,17 @@ impl<'g> Fx<'g> {
             let t = self.t();
             self.p += 1;
             // The type that stands for a constant is in the way of no `derive`.
-            if t == kw(s::CONST) { let n = self.t() >> 6; let me = self.psc.iter().rev().find(|x| x.0 == n).unwrap().1; out.extend([Bound { tr: COPY, args: me }, Bound { tr: CLONE, args: me }]); self.p += 2; let of = self.ty(); if self.eat(k::EQ) { if matches!(self.t() & 63, k::LC | k::NTO) { let q = self.p; self.p += self.t() >> 6; if self.g.tok(q) & 63 == k::LC && self.p > q + 1 { self.const_default(q, of); } } else { self.literal_default(of); } self.p += 1; } if self.eat(k::COMMA) { continue; } break; }
+            if t == kw(s::CONST) { let n = self.t() >> 6; let me = self.psc.iter().rev().find(|x| x.0 == n).unwrap().1; out.extend([Bound { tr: COPY, args: me }, Bound { tr: CLONE, args: me }]); self.p += 2; let of = self.ty(); if self.eat(k::EQ) { if matches!(self.t() & 63, k::LC | k::NTO) { let q = self.p; self.p += self.t() >> 6; if self.g.tok(q) & 63 == k::LC && self.p > q + 1 { self.const_default(q, of); } } else { self.literal_default(of); } self.p += 1; self.list_goes_on(); } if self.eat(k::COMMA) { continue; } break; }
             if t & 63 != k::LIFE && t & 63 != k::IDENT { break; }
             if self.eat(k::COLON) { if t & 63 == k::LIFE { while self.t() & 63 == k::LIFE || self.t() == k::PLUS { self.lf |= 1; self.p += 1; } } else { let me = self.psc.iter().rev().find(|x| x.0 == t >> 6).unwrap().1; self.bound_list(me, out); } }
             if self.at_eq() { if !dflt { self.err("defaults for generic parameters are not allowed here"); } if t & 63 == k::IDENT { self.default_(t >> 6); } self.p = self.g.skip_default(self.p + 1); }
             if !self.eat(k::COMMA) { if !matches!(self.t(), k::GT | k::SHR | k::GE | k::SHREQ) { self.err(if matches!(self.t() & 63, k::LT | k::LP) { "this trait takes no generic arguments, or not in this form" } else { "expected `,` or `>`" }); } break; }
         }
         self.half = false;
+    }
+    /// Behind a default.
+    fn list_goes_on(&self) {
+        if !matches!(self.t() & 63, k::GT | k::SHR | k::GE | k::SHREQ) && self.t() != k::COMMA { self.err("expected `,` or `>`"); }
     }
     /// The default at `=` of type parameter `n` names only those before it.
     #[cold]
@@ -1078,6 +1082,7 @@ impl<'g> Fx<'g> {
         let l = self.psc.split_off(i);
         if self.half { return self.psc.extend(l); }
         self.p += 1; self.ty_unsized();
+        if !self.half { self.list_goes_on(); }
         self.psc.extend(l); (self.p, self.half, self.halfo) = (q, false, false);
     }
     /// Supertraits and `where` of a trait, from the token after its parameters.
@@ -7060,7 +7065,7 @@ impl<'g> Fx<'g> {
             if g.tok(q) == k::SEMI || g.tok(q) & 63 == k::NTO && g.tok(q + 1) == k::SEMI { self.p = q; return end; }
         }
         let (q, r) = crate::collect::stmt_attrs(g, self.p);
-        if q >= end { fail(q - 1, "expected a statement after this attribute"); }
+        if q >= end || g.tok(q) == k::SEMI { fail(q - 1, "expected statement after outer attribute"); }
         if off(r) { self.p = g.skip_stmt(q, end); return end; }
         self.p = q;
         let e = g.skip_stmt(q, end);
@@ -7570,7 +7575,7 @@ impl<'g> Fx<'g> {
             if n == 0 && fun.self_ty != NONE {
                 let q = self.p;
                 let mut m = 0;
-                if self.eat(k::AND) { m = REF; if self.t() & 63 == k::LIFE { self.life(); } if self.eat(kw(s::MUT)) { m = MUTREF; } } else { self.eat(kw(s::MUT)); }
+                if self.eat(k::AND) { m = REF; if self.t() & 63 == k::LIFE { self.life(); } if self.eat(kw(s::MUT)) { m = MUTREF; } } else if self.eat(kw(s::MUT)) && fun.body == 0 && self.t() == kw(s::SELF) { fail(self.p - 1, "patterns aren't allowed in functions without bodies"); }
                 if self.eat(kw(s::SELF)) { if m == 0 && fun.body != 0 && self.t() != k::COLON && self.unsized_(fun.self_ty) && !self.has_feat(crate::mac::UNSZ) && !self.granted(self.lang(La::TSIZED), fun.self_ty) { self.no_size(fun.self_ty, q); } fun.has_self = true; let t = if m == 0 && self.eat(k::COLON) { self.self_type(fun) } else if m == 0 { fun.self_ty } else { g.ptr_to(fun.self_ty, m) }; out.push(t); n = 1; if !self.eat(k::COMMA) && self.p != end && self.t() != k::PATH { self.err("expected `,` or `)`"); } continue; }
                 self.p = q;
             }

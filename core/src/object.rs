@@ -95,7 +95,7 @@ impl G {
             while x != me {
                 x = if mods(x) != 0 { let (k, i) = self.deref(x); if k > MUTREF && !self.feat(crate::mac::SELFPTR) { self.no_recv(tk, t); } i } else {
                     match self.tys[x as usize] {
-                        Tk::App(d, s, n) if n != 0 => { if self.adts[d as usize].repr & crate::attr::RECV == 0 { self.no_recv(tk, t); } self.tylist[s as usize] }
+                        Tk::App(d, s, n) if n != 0 => { if self.adts[d as usize].repr & crate::attr::RECV == 0 { self.no_recv(tk, t); } let i = self.tylist[s as usize]; /* It is what the pointer in it goes to. */ if i == me && d == self.lang[La::PIN as usize] { fail(tk, format!("invalid `self` parameter type: `{}`", self.tyname(t))); } i }
                         Tk::Param(_) => self.no_recv(tk, t),
                         _ => fail(tk, format!("invalid `self` parameter type: `{}`", self.tyname(t))),
                     }
