@@ -1134,6 +1134,8 @@ impl Inl {
         let mut ms: Vec<M> = (0..self.s.locals.len()).map(|l| { let x = self.s.locals[l]; let ok = x.ty != NONE && x.flags & (PAIR | DFLAG) == 0 && !g.no_size(x.ty) && g.layout(x.ty).kind == 0 && (8..=64).contains(&g.layout(x.ty).size) && self.leaves(x.ty).is_none(); M { size: if ok { g.layout(x.ty).size } else { 0 }, leak: !ok, is: l as u32, ..M::default() } }).collect();
         // What comes in was written before the first instruction, and is left alone.
         for &p in params { ms[(p & 0x3fff_ffff) as usize].leak = true; }
+        // Neither is what a panic drops.
+        for x in &self.s.nodes { if rk(x.p) == ADDR { ms[ri(x.p)].leak = true; } }
         let (mut block, mut gone, mut same, mut cons) = (1, vec![], vec![], vec![]);
         let s = &mut *self.s;
         for (n, i) in s.ins.iter().enumerate() {
@@ -1243,7 +1245,7 @@ impl Inl {
                     // What it writes may be an argument too.
                     if rk(e[1]) == ADDR && e[1] != NOREF && e[2..2 + (e[0] & NARGS) as usize].contains(&e[1]) { ms[ri(e[1])].leak = true; }
                 }
-                o => far = writes(o) || matches!(o, op::ISVAR | op::DISC),
+                o => far = writes(o) || /* a `drop` looks at what is there by then */ throws(o) || matches!(o, op::ISVAR | op::DISC),
             }
             if far { wild = p; }
             let drop = matches!(i.op, op::DROP | op::DSET | op::SETVAR);
@@ -1388,6 +1390,8 @@ impl Inl {
         let out = sret != NOREF && puts.iter().all(|p| { let i = self.s.ins[*p as usize]; i.op == op::NOP || i.op == op::COPY && copies.iter().any(|c| c.0 == *p) && ends(&self.s, *p) });
         let root = |ms: &[M], mut l: u32| { while l != SRET && ms[l as usize].is != l { l = ms[l as usize].is; } l };
         let mut any = false;
+        // The copies to the result that are gone; does the address of one of those locals go anywhere?
+        let (mut done, mut leak): (Vec<u32>, bool) = (vec![], false);
         for &(p, depth) in copies.iter().rev() {
             let i = self.s.ins[p as usize]; if i.op != op::COPY { continue; }
             let e = i.a as usize; let (d, f) = (self.s.extra[e], self.s.extra[e + 2]);
@@ -1397,7 +1401,11 @@ impl Inl {
             if to == SRET {
                 // What is behind it has become the result, too, so nothing else is there up to the end.
                 if !out || m.comes || depth != 0 || !ends(&self.s, p) { continue; }
-                ms[a as usize].is = SRET;
+                if !done.is_empty() {
+                    let who: Vec<u8> = (0..ms.len() as u32).map(|l| match root(&ms, l) { SRET => 2, x if x == a => 1, _ => 0 }).collect();
+                    if self.clash(&who, (m.leak, leak), &done, p, sret) { continue; }
+                }
+                ms[a as usize].is = SRET; done.push(p); leak |= m.leak;
             } else {
                 let o = ms[to as usize];
                 if to == a || o.size != m.size || o.first != p || m.leak || o.comes { continue; }
@@ -1424,6 +1432,43 @@ impl Inl {
             s.ins[k] = i;
         }
         if more != 0 { s.locals[ri(sret)].reads += more; }
+    }
+
+    /// May locals `who` = 1 not be where those with 2 already are, the place of the result? Not if on some way one is named, then the other, then the first again; or, if its address
+    /// went somewhere (`leak`), anything that may get at it by that, also a panic. `done`: where copies were that ended the use of a 2; `at`: the copy from 1 that is to go.
+    #[cold]
+    fn clash(&mut self, who: &[u8], leak: (bool, bool), done: &[u32], at: u32, sret: Ref) -> bool {
+        // Bits of a state: 1, 2: that one was named, 4: 1 and then 2, 8: 2 and then 1; 16: something gets here.
+        let mut labels: Vec<u8> = vec![];
+        let mut again = true;
+        while std::mem::take(&mut again) {
+            let mut st = 16u8;
+            for k in 0..self.s.ins.len() {
+                let mut i = self.s.ins[k];
+                if i.op == op::LABEL { let l = i.a as usize; if l >= labels.len() { labels.resize(l + 1, 0); } st |= labels[l]; labels[l] = st; continue; }
+                if st == 0 || i.op != op::NOP && READS[i.op as usize] & 8 != 0 && self.s.to[k] == 0 { continue; }
+                let mut named = if done.contains(&(k as u32)) { 2 } else { 0 };
+                if i.op != op::NOP { each_ref(&mut i, &mut self.s.extra, |r| if rk(*r) == ADDR { named |= who[ri(*r)]; }); }
+                if named == 3 && k as u32 != at { return true; }
+                if named & 1 != 0 { if st & 4 != 0 { return true; } st |= 1 | (st & 2) << 2; }
+                if named & 2 != 0 { if st & 8 != 0 { return true; } st |= 2 | (st & 1) << 2; }
+                let own = |r: Ref| rk(r) == ADDR || r == sret;
+                let quiet = match i.op {
+                    op::SET | op::JMP | op::BRT | op::BRF | op::NOP | op::WHEN | op::RET | op::RETG => true,
+                    op::LOAD | op::STORE | op::ISVAR | op::DISC | op::SETVAR => own(i.a),
+                    op::COPY => { let e = i.a as usize; own(self.s.extra[e]) && own(self.s.extra[e + 2]) }
+                    o => o != op::PICK && READS[o as usize] & 8 != 0,
+                };
+                if !quiet && (st & 4 != 0 && leak.0 || st & 8 != 0 && leak.1) { return true; }
+                let to = match i.op { op::JMP => i.a, op::BRT | op::BRF => i.b, _ => NONE };
+                if to != NONE {
+                    let l = to as usize; if l >= labels.len() { labels.resize(l + 1, 0); }
+                    if labels[l] | st != labels[l] { labels[l] |= st; again = true; }
+                }
+                if matches!(i.op, op::JMP | op::RET | op::RETG) { st = 0; }
+            }
+        }
+        false
     }
 
     // ------------------------------------------------------------ the walk between
@@ -1660,8 +1705,8 @@ impl Inl {
         if self.s.cells.len() == 12 { self.s.cells.remove(0); }
         let c = Cell { a, o, z: self.g.layout(t).size, ty: t, v, va: self.ver(a), vv: self.ver(v) }; self.s.cells.push(c);
     }
-    /// The last instruction writes to memory, or may do so.
-    fn wrote(&mut self) { self.s.cells.clear(); debug_assert!(self.s.stack.iter().all(|x| x.0 != 0 || x.1 != 0), "a write that the loop does not know"); let n = self.s.ins.len() as u32; (self.s.mem, self.s.memory) = (n, n); }
+    /// The last instruction writes to memory, or may do so. What panics after it may not come before it.
+    fn wrote(&mut self) { self.s.sure = false; self.s.cells.clear(); debug_assert!(self.s.stack.iter().all(|x| x.0 != 0 || x.1 != 0), "a write that the loop does not know"); let n = self.s.ins.len() as u32; (self.s.mem, self.s.memory) = (n, n); }
     /// An address: one that is only computed goes into what uses it.
     fn place(&mut self, r: Ref, o: u32) -> (Ref, u32) {
         let a = self.now(r);
@@ -2054,8 +2099,9 @@ impl Inl {
                     }
                     self.put(MARK, 0, 0, 1, 0); self.begin();
                     // From here on memory may be as the loop leaves it.
-                    self.s.stack.last_mut().unwrap().1 = wrote as u32; (self.s.quiet, self.s.sure) = (!wrote, true);
+                    self.s.stack.last_mut().unwrap().1 = wrote as u32; self.s.quiet = !wrote;
                     if wrote { self.wrote(); }
+                    self.s.sure = true;
                     if let Some(t) = test {
                         let l = self.label(); self.s.pos.push(k as u32 + 1); self.s.jumps.push(Jump::default());
                         self.join(l); self.put(op::LABEL, 0, 0, l, 0);

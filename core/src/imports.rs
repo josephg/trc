@@ -123,7 +123,7 @@ fn find(g: &G, im: &Import, strict: bool, last: &mut ((u32, u32), Def)) -> [Seen
         return [(if dk(r) == d::ALIAS { alias_target(g, r) } else { r }, 0), (0, 0)];
     }
     // `extern crate` means no name in the root.
-    if im.flags & XCRATE != 0 && g.e15.1 { let x = g.outside(m, im.sym); if x != 0 { return [(x, 0), (0, 0)]; } }
+    if im.flags & XCRATE != 0 && (g.e15.1 || im.sym == s::ALLOC) { let x = g.krate(m, im.sym); if x != 0 { return [(x, 0), (0, 0)]; } }
     if last.0 != (im.module, im.up) { *last = ((im.module, im.up), path(g, im.module, im.up, strict)); }
     let x = last.1;
     if x == 0 || x == WAIT { return [(x, 0); 2]; }
@@ -236,7 +236,7 @@ impl Imports {
             if dk(y) == d::MOD && g.gated(di(y) as u32, NONE) || dk(x) == d::MOD && g.gated(di(x) as u32, im.sym) { if g.own(im.tok) { fail(im.tok, format!("use of unstable library feature `core_intrinsics`: `{}`", g.name(im.sym))); } }
         } }
         let left = self.more.iter().filter(|o| o.nothing()).map(|o| o.i);
-        if let Some(i) = left.chain(self.none.iter().copied()).filter(|i| { let im = &g.imports[*i as usize]; (im.name == s::UNDERSCORE || g.names.get(im.module, MACSYM | im.name).ty == 0) && !attribute(g, im) }).chain(self.globs.iter().copied()).min() {
+        if let Some(i) = left.chain(self.none.iter().copied()).filter(|i| { let im = &g.imports[*i as usize]; (if im.name == s::UNDERSCORE { !unnamed_macro(g, im) } else { g.names.get(im.module, MACSYM | im.name).ty == 0 }) && !attribute(g, im) }).chain(self.globs.iter().copied()).min() {
             let im = &g.imports[i as usize];
             let x = if im.up == 0 { 0 } else { path(g, im.module, im.up, false) };
             if dk(x) == d::MOD && (0..2).any(|ns| g.lookup_vis(di(x) as u32, im.sym, ns, im.module).0 != 0) { fail(im.tok, format!("`{}` is private", g.name(im.sym))); }
@@ -270,7 +270,7 @@ impl Imports {
         }
         // A macro of the name may be as public as that.
         let left = self.more.iter().filter(|o| !o.ok).map(|o| o.i);
-        if let Some(i) = left.chain(self.wide.iter().chain(&self.none).copied()).filter(|i| { let im = &g.imports[*i as usize]; let e = g.names.get(im.module, MACSYM | im.name); (im.name == s::UNDERSCORE || e.ty == 0 || !g.is_visible(e.tvis, im.vis)) && !attribute(g, im) }).min() {
+        if let Some(i) = left.chain(self.wide.iter().chain(&self.none).copied()).filter(|i| { let im = &g.imports[*i as usize]; let e = g.names.get(im.module, MACSYM | im.name); (if im.name == s::UNDERSCORE { !unnamed_macro(g, im) } else { e.ty == 0 || !g.is_visible(e.tvis, im.vis) }) && !attribute(g, im) }).min() {
             let im = &g.imports[i as usize];
             fail(im.tok, format!("`{}` is not visible in all places where this import is, and cannot be re-exported", g.name(im.sym)));
         }
@@ -382,6 +382,12 @@ pub fn doubtful_in(g: &G, r15: Option<u32>, m: u32, sym: u32, ns: usize, tok: u3
     }
     let other = match if ns == 0 && r15.is_none() { g.global(m, sym) } else { 0 } { 0 => g.in_prel(m, sym, ns), r => r };
     found != 0 && other != 0 && other != found
+}
+/// Is there a macro for the import `im`, which gives it no name: `use a::m as _;`?
+#[cold]
+fn unnamed_macro(g: &G, im: &Import) -> bool {
+    let x = if im.up == 0 { mkdef(d::MOD, im.module) } else { path(g, im.module, im.up, false) };
+    dk(x) == d::MOD && { let e = g.names.get(di(x) as u32, MACSYM | im.sym); e.ty != 0 && g.is_visible(e.tvis, im.module) }
 }
 /// `use core::prelude::v1::derive;`: an attribute, or a macro of `derive`, that the compiler knows by its name, wherever that is.
 #[cold]

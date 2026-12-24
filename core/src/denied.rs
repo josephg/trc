@@ -8,7 +8,7 @@ const UNDROPPED: u8 = 254; const NO_ENUM: u8 = 253; const COUNTED: u8 = 252; con
 /// A comparison with a number, for those who ask, see `limits`.
 const USELESS: u8 = 247;
 /// Whether `o` is one of these.
-pub fn special(o: u8) -> bool { (USELESS..=UNDROPPED).contains(&o) }
+pub fn special(o: u8) -> bool { (advice::POINTED..=UNDROPPED).contains(&o) }
 
 /// Notes a finding.
 #[cold]
@@ -40,7 +40,7 @@ fn first_cast(g: &G, mut a: u32, mut e: u32) -> Option<u32> {
 fn before_operand(t: u32) -> bool { matches!(t & 63, k::LP | k::LB | k::LC | k::COMMA | k::EQ | k::SEMI | k::FATARROW | k::COLON) || t == kw(s::RETURN) }
 
 impl Fx<'_> {
-    fn listens(&self, q: u32) -> bool { !self.dead && !self.cmode && !self.g.old.making && self.g.mine(q) }
+    pub(super) fn listens(&self, q: u32) -> bool { !self.dead && !self.cmode && !self.g.old.making && self.g.mine(q) }
     /// Fn `fun` of the library is called, one that a lint is about; its arguments are queued from `base` on.
     #[cold]
     #[inline(never)]
@@ -153,6 +153,7 @@ impl Fx<'_> {
     /// The types are known now: what `sures` has of the above.
     #[cold]
     pub(crate) fn settle_denied(&mut self, q: u32, o: u8, ty: Ty, x: i64, y: i64) {
+        if o < USELESS { return self.settle_advice(q, o, ty, x); }
         let g = self.g;
         let ty = self.norm(ty, true);
         let says = |lint, m: &str| found(g, q, lint, m);

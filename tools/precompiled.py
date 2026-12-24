@@ -5,6 +5,7 @@ A compiler that ends by a signal, with another code than 0 and 1 or not at all i
 A test may be a directory with a main.rs, and may say `// flags: ..`. Design: docs/design/precompiled.md."""
 import os, re, subprocess, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor
+os.environ['RUSTC_BOOTSTRAP'] = '1'  # for features and `-Z`
 a = sys.argv[1:]; extra = []
 if '--' in a: i = a.index('--'); a, extra = a[:i], a[i + 1:]
 def opt(n, d):

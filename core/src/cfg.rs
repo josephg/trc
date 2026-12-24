@@ -114,7 +114,7 @@ impl G {
     #[cold]
     pub fn generic_attrs(&self, q: u32) -> u32 {
         let (mut q, r) = crate::collect::attrs(self, q);
-        if matches!(self.tok(q), k::GT | k::COMMA) { fail(q - 1, "expected something after this attribute"); }
+        if matches!(self.tok(q) & 63, k::GT | k::SHR | k::GE | k::SHREQ) || self.tok(q) == k::COMMA { fail(q - 1, "attribute without generic parameters"); }
         if r & OFF == 0 { return q; }
         let mut d = 0;
         loop {

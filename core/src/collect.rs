@@ -576,10 +576,10 @@ impl<'g> Collect<'g> {
         let sym = if own { self.p += 1; s::CRATE } else { self.ident() };
         let name = if self.eat(kw(s::AS)) { if self.eat(kw(s::UNDERSCORE)) { s::UNDERSCORE } else { self.ident() } } else if own { fail(tk, "`extern crate self;` requires renaming") } else { sym };
         self.want(k::SEMI, "`;`");
-        if sym == s::ALLOC { g.alloc.store(true, std::sync::atomic::Ordering::Relaxed); }
+        if sym == s::ALLOC { g.allocs.store(true, std::sync::atomic::Ordering::Relaxed); if name == s::ALLOC { g.alloc.store(true, std::sync::atomic::Ordering::Relaxed); } }
         if sym == s::STD { g.std.store(true, std::sync::atomic::Ordering::Relaxed); g.mac.feats.fetch_or(crate::mac::WITHSTD, std::sync::atomic::Ordering::Relaxed); }
         // What there is of the library needs no crate yet.
-        if !own && matches!(g.name(sym), "core" | "std" | "alloc") && g.outside(*g.root, sym) == 0 {
+        if !own && matches!(g.name(sym), "core" | "std" | "alloc") && g.krate(*g.root, sym) == 0 {
             if name != sym && name != s::UNDERSCORE { fail(tk, "unsupported: another name for a crate of the library"); }
             return;
         }
@@ -918,7 +918,7 @@ impl<'g> Collect<'g> {
             let sym = g.tok(q) >> 6;
             let open = call_group(g, q);
             if sym == s::MACRO_RULES { local.push(g.tok(q + 2) >> 6); }
-            else if opens(g.tok(open)) && hot(g, q) && !(g.tok(q - 1) != k::PATH && (local.contains(&sym) || libs.iter().any(|m| g.lookup_vis(*m, MACSYM | sym, 0, self.m).0 != 0))) {
+            else if matches!(g.tok(open) & 63, k::LP | k::LB | k::LC) && hot(g, q) && !(g.tok(q - 1) != k::PATH && (local.contains(&sym) || libs.iter().any(|m| g.lookup_vis(*m, MACSYM | sym, 0, self.m).0 != 0))) {
                 let x = self.x.as_mut().unwrap();
                 (x.module, x.scope, x.until) = (self.m, Some(self.sc.head), self.order);
                 let m = x.find(call_start(g, q));
@@ -949,11 +949,11 @@ impl<'g> Collect<'g> {
     fn made(&mut self, p: u32) {
         let x = self.x.as_mut().unwrap();
         (x.module, x.scope, x.until) = (self.m, Some(self.sc.head), self.order);
-        // What reads the body says that there is none.
+        // What reads the body says that there is none. In the first round no import is there yet, so that nobody knows.
         let f = x.find(p);
-        if f.0.is_null() { self.unsure |= p >= crate::load::X0; return; }
+        if f.0.is_null() { self.unsure |= p >= crate::load::X0 || !self.g.mac.entered.load(Relaxed); return; }
         // The walk in order.rs has not come there yet.
-        if x.held(f) { self.unsure = true; return; }
+        if x.held(f) || !self.g.mac.last.load(Relaxed) && x.hides(f, p) { self.unsure = true; return; }
         let (s, e, after) = x.call(p);
         x.depth += 1;
         let n = self.made.len();
@@ -977,7 +977,7 @@ impl<'g> Collect<'g> {
             if if q == b { exp } else { matches!(g.tok(q - 1) & 63, k::LC | k::RC | k::SEMI) || q == inner } && (exp || block != NONE) {
                 let mut a = q;
                 while g.tok(a) == k::HASH && g.tok(a + 1) & 63 == k::LB { a += (g.tok(a + 1) >> 6) + 2; }
-                if g.item_at(a) { l.push((block, q, 0)); q = g.skip_item(a); continue; }
+                if g.item_at(a) && !(q == b && fn_type(g, a)) { l.push((block, q, 0)); q = g.skip_item(a); continue; }
                 if g.tok(a) == tok(k::MACID, s::MACRO_RULES) { l.push((block, q, 1)); }
             }
             if t == k::HASH { if let Some(e) = cut_out(g, q, end) { q = e; continue; } }
@@ -1479,7 +1479,7 @@ fn no_std(g: &G) {
     let n = g.crates.len() - 1;
     let k = g.crates.iter().position(|c| c.root == std).unwrap();
     let used = g.crates[k + 1..n].iter().any(|c| c.feats & (crate::mac::NOSTD | crate::mac::WITHSTD) != crate::mac::NOSTD);
-    *g.unseen.get_mut() = Unseen { name: true, alloc: if g.alloc.load(std::sync::atomic::Ordering::Relaxed) || k + 1 < n { NONE } else { alloc }, std: if used { NONE } else { std } };
+    *g.unseen.get_mut() = Unseen { name: true, alloc: if g.allocs.load(std::sync::atomic::Ordering::Relaxed) || k + 1 < n { NONE } else { alloc }, std: if used { NONE } else { std } };
 }
 /// Is fn `f` of the library one that the crate of token `p` needs a feature for which it does not have? In the library itself, all may be called.
 #[cold]
@@ -1683,6 +1683,7 @@ pub fn collect(g: &G, mut chunks: Vec<Chunk>, threads: usize) {
     let mut list = vec![];
     for (i, c) in chunks.into_iter().enumerate() { for p in c.pieces { let h = p.hole.is_some(); list.push((i, p)); if h { list.extend(filled.next().unwrap().into_iter().map(|p| (own, p))); } } }
     let mut late = enter(g, &list, &mods, threads);
+    g.mac.entered.store(true, Relaxed);
     if !crate::inside() && g.crates.last().unwrap().edition == "2015" && !crate::attrform::coreless(g) { old_root(g, root); }
     if crate::inside() || g.feat(crate::mac::NOSTD) { crate::prelude_of(g, &g.crates.last().unwrap().edition); if !crate::inside() { no_std(g); } }
     crate::subt(" enter");
@@ -1810,6 +1811,8 @@ fn hot(g: &G, q: u32) -> bool { let o = call_group(g, q); called(g, q) && (named
 fn named(g: &G, q: u32) -> bool { let t = g.tok(q); t & 63 == k::MACID && g.mac.makes(t >> 6) }
 /// The bracket after the name of a macro at `q`, and that of a new one for `macro_rules`.
 pub fn call_group(g: &G, q: u32) -> u32 { q + 2 + (g.tok(q + 2) & 63 == k::IDENT) as u32 }
+/// Is `unsafe extern "C" fn(..)` at `q`, a type?
+fn fn_type(g: &G, mut q: u32) -> bool { while matches!(g.tok(q), x if x == kw(s::UNSAFE) || x == kw(s::EXTERN) || x & 63 == k::STR) { q += 1; } g.tok(q) == kw(s::FN) && g.tok(q + 1) & 63 == k::LP }
 /// Which macros of the file at `p..end`, that another one has asked for, make items?
 #[cold]
 fn late_macros(g: &G, p: u32, end: u32) {
@@ -1899,6 +1902,7 @@ fn in_bodies(g: &G, chunks: &mut [Chunk]) {
         any = true;
     }
     if !renamed.is_empty() { g.mac.renamed.get_mut().append(&mut renamed); }
+    if any { *g.mac.covers.get_mut() = chunks.iter().flat_map(|c| &c.pieces).flat_map(|p| &p.imports).map(|i| i.name).filter(|n| names.get(*n as usize) == Some(&true)).collect(); }
     // `macro_rules! $name` in the rules of one: what its calls name may be a macro that makes items.
     let namer = |o: u32| tokens(g, o, o + (g.tok(o) >> 6)).any(|q| g.tok(q) == tok(k::MACID, s::MACRO_RULES) && g.tok(q + 2) == crate::lex::odd::DOLLAR);
     let made: Vec<u32> = if !any { vec![] } else { local.iter().filter(|l| namer(l.1)).map(|l| l.0).chain(chunks.iter().flat_map(|c| &c.marks).filter_map(|m| if let Mark::Macro(m, _) = m { Some(m) } else { None }).filter(|m| m.rules() && namer(m.open)).map(|m| m.name)).collect() };
@@ -1923,7 +1927,7 @@ fn in_bodies(g: &G, chunks: &mut [Chunk]) {
                 q = e;
             }
         }
-        l.retain(|q| { let i = holes.partition_point(|h| h.0 <= *q); i == 0 || holes[i - 1].1 < *q });
+        l.retain(|q| { let i = holes.partition_point(|h| h.0 <= *q); i == 0 || holes[i - 1].1 <= *q });
         if l.is_empty() { continue; }
         l.sort_unstable();
         let a = chunks[i].args.take().unwrap();
@@ -2182,7 +2186,7 @@ fn put(g: &G, p: &Piece, b: &Base, mods: &Mods) -> Vec<(u32, u32)> {
         let m = md(x.module);
         g.imports.set(b.imports as usize + i, Import { module: m, up: if x.up != 0 { x.up + b.steps } else { 0 }, vis: mods.get(g, x.vis, m), ..*x });
         // In the root, it is a name for all of the crate.
-        if x.flags & XCRATE != 0 && m == *g.root && x.name != s::UNDERSCORE { if x.tok >= crate::load::X0 { shadows(g, x); } let t = if x.up == 0 { mkdef(d::MOD, m) } else { g.outside(m, x.sym) }; if t != 0 { g.names.set(m, EXT | x.name, 0, t); } }
+        if x.flags & XCRATE != 0 && m == *g.root && x.name != s::UNDERSCORE { if x.tok >= crate::load::X0 { shadows(g, x); } let t = if x.up == 0 { mkdef(d::MOD, m) } else { g.krate(m, x.sym) }; if t != 0 { g.names.set(m, EXT | x.name, 0, t); } }
         if x.flags & GLOB == 0 && x.name != s::UNDERSCORE { let e = g.names.at(m, x.name); e.hold(0); if x.flags & TYPE_ONLY == 0 { e.hold(1); } }
     }
     bad

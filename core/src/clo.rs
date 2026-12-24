@@ -333,13 +333,30 @@ impl Fx<'_> {
         self.narrow_(l.ty());
         let shift = o == op::SHL || o == op::SHR;
         if self.wide(r.ty()) && !shift { self.unify(l.ty(), r.ty()); }
-        let ty = if cmp { t::BOOL } else { self.newvar(false) };
+        let ty = if cmp { t::BOOL } else { let v = self.newvar(false); if self.wide(v) { self.unify(l.ty(), v); } self.narrow_(v); v };
         let args = self.tuple(&[l.ty(), r.ty(), ty]);
         let (a, b) = (self.s(l), if shift && self.wide(r.ty()) { self.wamount(r, if o == op::SHL { crate::places::pn::SHL } else { crate::places::pn::SHR }) } else { self.s(r) });
+        if !cmp && self.on() { self.binops.push((self.p - 1, self.binat)); }
         self.oblige(OPQ + o as u32, args, self.p - 1);
         if o == op::REM { if let Some(x) = self.rems.0.iter().find(|x| x.0 == self.p - 1) { return E::new(ty, S(self.frem(x.1, a, b))); } }
         E::new(ty, S(self.e2(o, l.ty(), a, b)))
     }
+    /// The left operand of an operator turns out to be of a type that has it by an impl, `&i32` say: then the body is read once more, as for `late_cast`.
+    #[cold]
+    fn late_op(&mut self, o: u8, x: Ty, y: Ty, out: Ty, tk: u32) -> bool {
+        let traits = [La::MUL, La::DIV, La::REM, La::ADD, La::SUB, La::SHL, La::SHR, La::BITAND, La::BITXOR, La::BITOR];
+        let (Some(t), Some(&(_, at))) = (traits.get(o as usize), self.binops.iter().rev().find(|b| b.0 == tk)) else { return false };
+        if matches!(self.lk_any(x), Lt::IntVar | Lt::FloatVar) || self.prim(x) { return false; }
+        let tr = self.lang(*t);
+        if tr == 0 { return false; }
+        let args = self.tuple(&[x, y]);
+        let r = self.item_ty(Bound { tr, args }, s::OUTPUT, tk);
+        self.casts.push((x, at));
+        self.unify(r, out)
+    }
+    /// The left operand of the operator at `at`, if an earlier reading of the body has found its type.
+    #[cold]
+    pub(super) fn told_op(&mut self, at: u32, t: Ty) { if self.is_var(t) { if let Some(x) = self.castv.iter().find(|x| x.0 == at) { let to = x.1; self.unify(t, to); } } }
     /// Decides an operator once its left operand is known.
     #[cold]
     pub(super) fn prove_op(&mut self, o: u8, a: Ty, tk: u32) -> bool {
@@ -349,6 +366,7 @@ impl Fx<'_> {
         if self.is_var(x) { return false; }
 
         if x & LOCAL != 0 && (matches!(self.lk_any(x), Lt::IntVar) && (shift || !is_int(y)) || matches!(self.lk_any(x), Lt::FloatVar) && !is_float(y)) { return false; }
+        if x >= t::NPRIM && self.on() && self.late_op(o, x, y, l[2], tk) { return true; }
         if shift && self.is_var(y) { return false; }
         let fits = if shift { is_int(y) || matches!(self.lk_any(y), Lt::IntVar) } else { self.unify(x, y) };
         if !fits { fail(tk, format!("mismatched types: expected `{}`, found `{}`", self.tn(x), self.tn(y))); }
@@ -371,6 +389,7 @@ impl Fx<'_> {
             let x = self.g.adts[a as usize];
             if x.kind == 3 && x.drop == 0 && self.g.variants.slice(x.variants as usize, x.nvariants as usize).iter().all(|v| v.nfields == 0) { let (p, o) = self.place(e); let (v, ty) = self.disc_at(from, p, o); return self.cast(E::new(ty, S(v)), to); }
         }
+        if self.lnt.is_some() && is_int(to) && matches!(self.lk_any(from), Lt::FnDef(..)) { self.advise_cast(); }
         let e = self.decay(e);
         if let (Lt::FnPtr(_, _), S(r)) = (self.lk_any(e.ty()), e.v()) { if is_int(to) { if self.kctx { self.err("pointers cannot be cast to integers in constants"); } return E::new(to, S(self.e1(op::CAST, to, r, t::USIZE))); } if mods(to) != 0 && self.der(to).0 >= CPTR && self.cls(to) == Cls::Scalar { return E::new(to, S(r)); } }
         // All that would also happen without the cast.
@@ -406,7 +425,7 @@ impl Fx<'_> {
         r
     }
     fn call_val0(&mut self, e: E) -> E {
-        let (tk, e0) = (self.p, e);
+        let (tk, e0, want) = (self.p, e, std::mem::replace(&mut self.mwant, NONE));
         let mut e = self.autoderef(e);
         if self.learn(e.ty()) { e = self.autoderef(e); }
         let mut ty = self.sh(e.ty());
@@ -423,7 +442,7 @@ impl Fx<'_> {
         let base = self.args.len();
         let (mut vari, mut c) = (false, false);
         if let Lt::FnPtr(l, _) = self.lk_any(ty) { let m = marks(&self.elems(l)).1; (vari, c) = (m & 4 != 0, m & 1 != 0); if m > 7 && self.g.win_abi(m as usize) { fail(tk, format!("unsupported: a call of an {}fn", abi_text(m))); } if m & 2 != 0 { self.risky("call to unsafe function", tk); } }
-        if let Lt::FnDef(f, a) = self.lk_any(ty) { let gv = self.ltl.len() as u32; let l = self.elems(a); self.ltl.extend(l); return self.call(f as usize, base, 0, ND, gv, NONE); }
+        if let Lt::FnDef(f, a) = self.lk_any(ty) { let gv = self.ltl.len() as u32; let l = self.elems(a); self.ltl.extend(l); return self.call(f as usize, base, 0, ND, gv, want); }
         let Some((kind, ps, ret)) = self.callable(ty) else { fail(self.past_marks(crate::attr::expr_start(self.g, tk, false)), format!("expected function, found `{}`", self.tn(ty))) };
         if over && kind == 2 { e = self.own(e); }
         if self.tl_on { if matches!(self.lk_any(ty), Lt::FnPtr(_, _)) || kind == 1 { self.tl.flush(); } else { self.tl_recv(if kind == 2 { MUTREF } else { REF }, e0, e.typed(ty)); } }
@@ -442,7 +461,10 @@ impl Fx<'_> {
         let end = self.p + (self.t() >> 6);
         self.p += 1;
         let ps = self.elems(ps);
-        self.args_from(&ps, self.hints.len());
+        let h = self.hints.len();
+        if want != NONE { self.expect_val(&ps, ret, want); }
+        self.args_from(&ps, h);
+        self.hints.truncate(h);
         let rest = if vari { self.c_rest() } else { vec![] };
         if self.t() == k::HASH { self.elem(); }
         if self.p != end { self.call_err(format!("this function takes {} arguments", ps.len())); }

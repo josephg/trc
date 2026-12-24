@@ -1,6 +1,7 @@
 #!/bin/bash
 # tests/reproducible.sh COMPILER FILE.. : every program as a library with --reproducible, twice with one thread and once with eight. All three must be the same: a byte without a value
 # (padding, the payload of a `None`) shows as another address of the process.
+export RUSTC_BOOTSTRAP=1 # some of the tests need a feature
 export D=$1 T=$(mktemp -d); shift; ulimit -t 20
 one() { local t; t=$(mktemp -d "$T/XXXXXX"); for j in 1 1 8; do rm -f "$t/lib"; "$D" -j$j --crate-type lib --crate-name x --reproducible "$1" -o "$t/lib" 2>/dev/null || { echo none; break; }; shasum < "$t/lib"; done > "$t/sums"
   grep -q none "$t/sums" && echo "none $1" && return; [ $(sort -u "$t/sums" | wc -l) = 1 ] && echo "ok $1" || echo "DIFFERS $1"; rm -rf "$t"; }

@@ -335,6 +335,7 @@ impl Fx<'_> {
                         if self.t() == kw(s::UNDERSCORE) && self.peek(1) & 63 != k::OR { self.p += 1; } else { let (fty, p, o) = self.fplace(ty, pl.0, pl.1, fields + cnt); self.part_of(cnt); let v = self.part_v(ty, fty, p, o, pm); let pp = self.tl.pp; if self.tl_on { self.tl.part(trail::El::Field(fields + cnt)); } self.pattern(E::new(fty, v), mode, fl); self.tl.pp = pp; }
                     } else {
                         let short = self.peek(1) != k::COLON;
+                        if !short && self.lnt.is_some() { self.advise_field(); }
                         let q = self.p;
                         if short { while matches!(self.t(), x if x == kw(s::REF) || x == kw(s::MUT)) { self.p += 1; } }
                         let nt = self.t();

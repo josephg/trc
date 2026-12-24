@@ -13,6 +13,7 @@ import re
 import subprocess
 import sys
 import tempfile
+os.environ['RUSTC_BOOTSTRAP'] = '1'  # for features and `-Z`
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PROGRAMS = ["unwind/*.rs", "realstd/*.rs", "run_opt/*.rs"]

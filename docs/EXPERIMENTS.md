@@ -1450,3 +1450,42 @@ of five for `n100`, more often than chance alone would have it. Work of 1 to 2% 
 **What it means for older numbers.** Those at `-j 1` and `-j 4` stand: the clock stays the same there. At `-j 8` on simbox, a difference below about 8% that rests on the minimum of 9 to 15 runs proves nothing, in either direction. One row of docs/CREEP.md was measured again: 9d36fec2 against fdc9bf8 `r100` -9.7% instead of -4.5%, `k100` -3.9 instead of -2.1, `m1` +1.5 instead of +1.9, `r1m` +3.9 instead of +4.1. So
 the account as a whole holds, what does not are the steps between its rows. Claims in this file that rest on such small differences are marked: section 42 (imports at `-j 8`, several fns at a time, the cost of `mmap`) and merge-next12 in section 43.
 Numbers from leaf (16 cores) were not checked again: whether its clock does the same is not known.
+
+## 46. Eight threads: twenty percent more cycles, and huge pages that were zeroed three times (branch `pages`)
+
+At `-j 8` `n100` took 20% more cycles in user mode than at `-j 1` and three times as many in the kernel, for the same instructions. Where they went (98645b55, simbox, M cycles per compilation; "eight at once": eight separate
+compilers at `-j 1`, one per core, so what they cost more is the machine's price for eight busy cores, which share the L3 cache and the memory):
+
+| | `-j 1` | eight at once | `-j 8` |
+|---|---|---|---|
+| `r100`, user | 252 | 286 | 283 |
+| `r100`, kernel | 40 | 73 | 80 |
+| `n100`, user | 1224 | 1342 | 1400 |
+| `n100`, kernel | 110 | 149 | 311 |
+
+So for `r100` nearly all of it is the machine. For `n100` two thirds of the user's part are; more branches are guessed wrong (16.7 to 18.1 M), and the L3 cache is asked more (7.6 to 9.3 M). The kernel's part was ours: 111 M of the 201 M more were spent in
+`clear_page_erms`, which zeroes new memory.
+
+**Three times the same page.** simbox gives huge pages to everybody (`/sys/kernel/mm/transparent_hugepage/enabled` is `always`; many distributions have `madvise`, leaf too). When eight threads write to the same new 2 MB, each of them zeroes a page of its own, one
+is put in place, and the others are thrown away. `util.rs` knew that and marks the common reservation `MADV_NOHUGEPAGE`. But the arena, 16 GB, is larger than what that reservation serves and got a mapping of its own without the mark.
+A list of page faults by address did not settle it, as regions of small pages that are hardly used look the same. `/proc/vmstat` did: it counts pages that are allocated, and huge pages that are mapped. What is in the first and not in the second was thrown away:
+
+| `n100` | huge pages mapped | pages allocated besides them |
+|---|---|---|
+| `-j 1` | 18 | 9,312 |
+| `-j 8` | 34 | 52,459 |
+| `-j 8`, arena marked | 11 | 26,582 |
+
+So the 23 huge pages of the arena cost about 50 more that nobody used. Medians of 9 to 11, simbox:
+
+| | time | kernel, M cycles |
+|---|---|---|
+| `n100` `-j 8` | -3.2% | 365 to 305 |
+| `n1m` `-j 8` | -4.7% | 2254 to 1603 |
+| `m1` `-j 8` | -2.7% | 362 to 358 |
+| `r1m` `-j 8` | +0.3% | 492 to 519 |
+| `n100` `-j 4`, `-j 2` | -0.4%, +0.3% | 198 to 204, 138 to 139 |
+| `r100` `-j 8`, `-j 4`, `-j 2` | -0.7%, +0.2%, +0.7% | 79 to 83, 61 to 66, 51 to 52 |
+
+Two threads keep huge pages: marked, `n100` lost 2.2% there. The peak of memory is 1 MB lower. On leaf the kernel's cycles stay the same. No huge pages at all would cost `n100` 2.8% at `-j 1`.
+Dropped: the heap's parts of 1 MB from the marked reservation too, which also saves an `mmap` each: nothing (305 against 304 M).
