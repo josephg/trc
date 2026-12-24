@@ -1,7 +1,7 @@
 //! The lint `unused_imports`, from the tokens of the program: only read if something asks for it, see lint.rs.
 //! An import is used if its name occurs where it can be seen, or a name that a trait gives. So one may be missed whose name also means
 //! something else, but none is reported that is used. Nothing is said of `*` and of what others can see.
-use crate::{collect, glob::*, lex::{k, kw, s}, lint::{close, regions}};
+use crate::{glob::*, lex::{k, kw, s}, lint::{close, regions}};
 use std::collections::{HashMap, HashSet};
 
 /// One name that a `use` brings.
@@ -49,18 +49,26 @@ impl Scan<'_> {
         // The braces around, with their ends.
         let mut around = vec![(a, b)];
         let mut q = a;
+        // The end of what a macro is given or made of: a `use` in there may be for others.
+        let mut inside = a;
         while q < b {
             while around.len() > 1 && around.last().unwrap().1 <= q { around.pop(); }
             let t = g.tok(q);
             match t & 63 {
                 k::GAP => { q += t >> 6; continue; }
                 k::HASH if g.tok(q + 1) & 63 == k::LB => {
-                    if let Ok(Some(e)) = guard(|| collect::cut_out(g, q, around.last().unwrap().1)) { q = e.max(q + 1); continue; }
+                    if let Some(e) = crate::lint::cut_out(g, q, around.last().unwrap().1) { q = e.max(q + 1); continue; }
                 }
                 k::LC => around.push((q, close(g, q))),
-                k::IDENT | k::MACID => self.name(t >> 6, q),
+                k::IDENT | k::MACID => {
+                    self.name(t >> 6, q);
+                    if t & 63 == k::MACID && g.tok(q + 1) == k::BANG {
+                        let p = crate::collect::call_group(g, q);
+                        if matches!(g.tok(p) & 63, k::LP | k::LB | k::LC) { inside = inside.max(close(g, p)); }
+                    }
+                }
                 k::STR => self.text(t, q),
-                k::KW if t >> 6 == s::USE && g.item_at(q) => { q = self.import(q, *around.last().unwrap()); continue; }
+                k::KW if t >> 6 == s::USE && q >= inside && g.item_at(q) => { q = self.import(q, *around.last().unwrap()); continue; }
                 _ => {}
             }
             q += 1;
@@ -98,7 +106,9 @@ impl Scan<'_> {
         let public = g.tok(a) == kw(s::PUB);
         let mut leaves = vec![];
         // The first name of the path may itself be an import.
-        if g.tok(q + 1) & 63 == k::IDENT { self.first.entry(g.tok(q + 1) >> 6).or_default().push(q + 1); }
+        let mut p = q + 1;
+        while matches!(g.tok(p), x if x == kw(s::SELF) || x == kw(s::SUPER) || x == kw(s::CRATE)) && g.tok(p + 1) == k::PATH { p += 2; }
+        if g.tok(p) & 63 == k::IDENT && (p == q + 1 || g.tok(p + 1) == k::PATH) { self.first.entry(g.tok(p) >> 6).or_default().push(p); }
         let end = self.tree(q + 1, 0, &mut leaves);
         self.imports.push(Import { leaves, public, from, to });
         end

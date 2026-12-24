@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """upstream.py --cc COMPILER [options] [FILTER..] : runs tests of other Rust compilers with COMPILER and reports. docs/research/upstream-tests.md.
 
-  --rust DIR     checkout of rustc, only read (default: $RUST_SRC or ~/3rdparty/rust)      --suite NAME[,NAME]  ui (default), crashes, miri, cranelift, gcc, or
+  --rust DIR     checkout of rustc, only read (default: from tools/rusttests.py)          --suite NAME[,NAME]  ui (default), crashes, miri, cranelift, gcc, or
   -j N           processes (default: 4 on macOS, else 16)                                  a directory: gccrs' tests, or the examples in .md files
   --cc-args STR  further arguments for COMPILER                                            --target T   as COMPILER's --target; programs are not started then
   --shim         once more with tools/upstream_shim.rs what a missing part of Rust stopped; `shim` = passes with it
@@ -466,11 +466,11 @@ def greedy(tests, miss, n, title, free=()):
 def main():
     global A
     p = argparse.ArgumentParser(formatter_class=argparse.RawDescriptionHelpFormatter, description=__doc__, usage=argparse.SUPPRESS)
-    p.add_argument('--cc', required=True); p.add_argument('--cc-args', default=''); p.add_argument('--rust', default=os.environ.get('RUST_SRC', os.path.expanduser('~/3rdparty/rust')))
+    p.add_argument('--cc', required=True); p.add_argument('--cc-args', default=''); p.add_argument('--rust', default=None)
     p.add_argument('-j', type=int, default=4 if sys.platform == 'darwin' else 16); p.add_argument('--suite', default='ui'); p.add_argument('--target'); p.add_argument('--tmp', default=os.path.join(ROOT, 'target/upstream/tmp'))
     for x in ('shim', 'update', 'next', 'rustc', 'bugs'): p.add_argument('--' + x, action='store_true')
     p.add_argument('--show', action='append', default=[]); p.add_argument('--json'); p.add_argument('--mutate'); p.add_argument('--keep'); p.add_argument('--baseline', default=os.path.join(ROOT, 'tests/upstream')); p.add_argument('--steps', type=int, default=40); p.add_argument('filter', nargs='*')
-    a = p.parse_args(); a.cc, a.tmp, a.rust, a.cc_args = os.path.abspath(a.cc), os.path.abspath(a.tmp), os.path.abspath(a.rust), a.cc_args.split()
+    a = p.parse_args(); a.rust = a.rust or tests_of_rustc(); a.cc, a.tmp, a.rust, a.cc_args = os.path.abspath(a.cc), os.path.abspath(a.tmp), os.path.abspath(a.rust), a.cc_args.split()
     if a.keep: a.keep = os.path.abspath(a.keep); os.makedirs(a.keep, exist_ok=True)
     a.cross = bool(a.target); a.target = a.target or ('aarch64-apple-darwin' if sys.platform == 'darwin' else 'x86_64-unknown-linux-gnu')
     a.tmp = os.path.join(a.tmp, f'run{os.getpid()}')
@@ -547,7 +547,20 @@ def log(a, label, files, tests, count, rel, ok):
 # 5, with either library: an error without a place, or in a test without marked lines, counts if its message is one of rustc's (39 tests more), and options with levels of lints are passed on;
 # 6: a crate that a test needs gets those built before it only if it names them, and one of the same name as an earlier one replaces that.
 RULES = 'rules6'
-def options(a): return ','.join(['std-real'] * ('--std real' in ' '.join(a.cc_args)) + ['shim'] * bool(a.shim) + ['helpers'] * bool(a.lib) + [RULES])
+
+
+def tests_of_rustc():
+    """The folder with the tests of the version of rustc that we compare with."""
+    command = [sys.executable, os.path.join(ROOT, 'tools/rusttests.py')]
+    return subprocess.run(command, capture_output=True, text=True, check=True).stdout.strip()
+
+
+def tests_version(a):
+    """For the log: `tests-1.100.1` from a folder `1.100.1` or `rust-1.100.1`."""
+    return 'tests-' + os.path.basename(a.rust).removeprefix('rust-')
+
+
+def options(a): return ','.join(['std-real'] * ('--std real' in ' '.join(a.cc_args)) + ['shim'] * bool(a.shim) + ['helpers'] * bool(a.lib) + [RULES, tests_version(a)])
 
 def helpers(a):
     """Options for `librust_test_helpers.a`, the C fns that tests of extern fns call, made with the C compiler that is there."""
