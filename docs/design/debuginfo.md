@@ -57,15 +57,15 @@ With `RUST_BACKTRACE=1` a program tells the same fns, files, lines and columns a
 
 wasm has no lines: std cannot walk the stack there.
 
-Cost, in instructions at `-j 1` without PGO, against the commit before:
+Cost, in instructions at `-j 1`, PGO builds, against merge-next76 (k100, m1, r100, r1m; n100 only for the first number):
 
 | | without `-g` | with `-g` |
 |---|---|---|
-| debug builds | +0.25 to 0.27 % (more than the 0.1 % we wanted) | k100 +64 %, r1m +31 % |
-| `-O` | 0 to +0.13 % | |
-| program | no bytes | k100 1.8 to 5.2 MB, r1m 21 to 52 MB, with the names |
+| debug builds | -0.25 to +0.14 % | +38 to +84 % |
+| `-O` | -0.8 to -0.65 % | +24 to +52 % |
+| program | same size | 2.1 to 4 times as large, with the names |
 | image of std | about 15 MB more | |
 
-A part of the first is not for lines: an expression in parentheses is told at its `(`, as in rustc, for which each place that may panic looks at one more token.
+Plain builds show +0.25 % for debug builds without `-g`. A part of that is not for lines: an expression in parentheses is told at its `(`, as in rustc, for which each place that may panic looks at one more token.
 
 Not planned here: `split-debuginfo` (accepted, and nothing to do for it). Later: variables and types.
