@@ -2328,7 +2328,9 @@ impl<'g> Fx<'g> {
         if !self.anys.is_empty() { self.settle_anys(); }
         // The body is read again, and then more is known.
         if !self.casts.is_empty() { self.pending.clear(); self.opens.clear(); return; }
-        while !self.pending.is_empty() && self.settle_impls() { self.poll(true); }
+        // An impl may ask for the like of what it is for, with ever new types.
+        let mut left = self.pending.len() + self.g.limit() as usize;
+        while !self.pending.is_empty() && left > 0 && self.settle_impls() { left -= 1; self.poll(true); }
         if let Some(o) = self.pending.first() { fail(o.tk, "type annotations needed"); }
         if let Some(o) = self.opens.first() { fail(o.2, "type annotations needed"); }
     }

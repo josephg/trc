@@ -1940,8 +1940,14 @@ fn overlaps(g: &'static G, fx: &mut fx::Fx) {
         // `&dyn Fn(A)` is for no `&dyn Fn(&u8)`, in which the lifetime is any. As types have none, that is one of the first here; so the other goes before it.
         let (x, y) = (g.takes_any_life(a.tok), g.takes_any_life(b.tok));
         let fits = |p: &TImpl, t: &TImpl| g.matr(p.args, t.args, &mut vec![NONE; p.np as usize], p.rlx);
-        if x != y && !a.neg && !b.neg && if x { fits(&b, &a) } else { fits(&a, &b) } { let (c, p) = if x { (i, j) } else { (j, i) }; if g.timpls[c].par == 0 { g.timpls.at(c).par = p as u32 + 1; } return; }
-        let l = i.max(j); fail(g.timpls[l].tok, format!("conflicting implementations of trait `{}` for type `{}`", g.name(g.traits[a.tr as usize].name), g.tyname(g.trargs(a.tr, &g.timpls[l].args)[0]))); } };
+        let (at, told) = { let l = &g.timpls[i.max(j)]; (l.tok, || format!("conflicting implementations of trait `{}` for type `{}`", g.name(g.traits[a.tr as usize].name), g.tyname(g.trargs(a.tr, &l.args)[0]))) };
+        if x != y && !a.neg && !b.neg && if x { fits(&b, &a) } else { fits(&a, &b) } {
+            let (c, p) = if x { (i, j) } else { (j, i) };
+            if g.timpls[c].par == 0 { g.timpls.at(c).par = p as u32 + 1; }
+            if g.lint.wants(lint::l::coherence_leak_check) { g.lint.note(at, lint::l::coherence_leak_check, told()); }
+            return;
+        }
+        fail(at, told()); } };
     let many = (g.base.timpls as usize..g.timpls.len()).filter(|i| head(&g.timpls[*i]) == ANY).nth(g.crowds.limits.1 as usize).is_some();
     for i in g.base.timpls as usize..g.timpls.len() {
         let a = g.timpls[i];
