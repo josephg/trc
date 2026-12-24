@@ -70,6 +70,7 @@ impl Lines {
     pub fn far(&mut self, b: &Ir, i: u32, at: u32) { let k = b.notes.lines.partition_point(|l| l.i <= i); if k != 0 { self.row(&b.notes.lines[k - 1], at); } }
     /// Appends those of another, whose code begins at `at` now.
     pub fn absorb(&mut self, o: &Lines, at: u32) {
+        self.end(at);
         let n = self.into.len() as u32;
         let to = |x: u32| if x == 0 { 0 } else { x + n };
         self.rows.extend(o.rows.iter().map(|l| Line { i: l.i + at, into: to(l.into), ..*l }));
@@ -383,7 +384,7 @@ impl G {
         if q >= X0 - PTOKS as u32 { return None; }
         // Mostly in the piece that the last one was in.
         thread_local! { static LAST: std::cell::Cell<(usize, Option<&'static crate::load::Cut>)> = const { std::cell::Cell::new((0, None)) }; }
-        let c = match LAST.get() { (of, Some(c)) if of == self.toks as usize && q.wrapping_sub(c.base) < c.n => c, _ => { let c = self.cut(q)?; LAST.set((self.toks as usize, Some(c))); c } };
+        let c = match LAST.get() { (of, Some(c)) if of == self.nth && q.wrapping_sub(c.base) < c.n => c, _ => { let c = self.cut(q)?; LAST.set((self.nth, Some(c))); c } };
         if c.file.rank.load(std::sync::atomic::Ordering::Relaxed) == crate::load::RUNTIME { return None; }
         // A macro is called at the start of its path.
         let mut q = q;

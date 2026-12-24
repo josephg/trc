@@ -154,7 +154,7 @@ impl G {
     /// Is the token at `q` a keyword that an item may start with, not that of `*const T` or `fn(T)`?
     pub fn item_kw(&self, q: u32) -> bool {
         let t = self.tok(q);
-        t == UNI && self.tok(q + 1) & 63 == k::IDENT || t & 63 == k::KW && ITEMS >> (t >> 6) & 1 != 0 && if t == kw(s::CONST) { self.tok(q - 1) != k::STAR && self.tok(q + 1) & 63 != k::LC } else { t != kw(s::FN) || self.tok(q + 1) & 63 != k::LP }
+        t == UNI && self.tok(q + 1) & 63 == k::IDENT || t & 63 == k::KW && t >> 6 < 64 && ITEMS >> (t >> 6) & 1 != 0 && if t == kw(s::CONST) { self.tok(q - 1) != k::STAR && self.tok(q + 1) & 63 != k::LC } else { t != kw(s::FN) || self.tok(q + 1) & 63 != k::LP }
     }
     /// Is the fn with its name at `q` one with `async`?
     #[inline]

@@ -357,6 +357,8 @@ pub struct G {
     pub pk: u8,
     pub src: &'static [u8],
     pub toks: *const u32,
+    /// Which compilation of this process it is: the next one may have its tokens at the same address.
+    pub nth: usize,
     pub syms: Phase<Syms>,
     pub path: String,
     /// Names in `pub(in ..)` that are imports: token, module it is looked up in, module that it should be.
