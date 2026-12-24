@@ -244,6 +244,41 @@ pub fn order<C: Gen>(g: &G, cgs: &[C], batches: &[Batch], fnpos: &VArr<(u32, u32
     }
     w.o
 }
+/// For `--map` and tools/sizes.py: what is in the program, how large and what refers to what. A line is `c` for code or `o` for data, its number, size, name, and behind a tab numbers of the same kind.
+/// The first `own` pieces of code are those of the program.
+#[cold]
+pub fn show_all<C: Gen>(g: &G, cgs: &[C], o: &Order, fnpos: &VArr<(u32, u32)>, own: usize) {
+    let mut names = vec![String::from("the program"); o.all.len()];
+    for (i, k) in o.ipos.iter().enumerate().filter(|x| *x.1 != u32::MAX) {
+        let x = &g.insts[i];
+        names[*k as usize] = if x.f & CLOF != 0 { let t = g.clos[(x.f & !CLOF) as usize].tok; format!("{{closure}} {}:{}", g.cut(t).map_or("", |c| c.file.path), g.place(t).0) } else if x.f < NBF { format!("made here {}<{}>", x.f, g.tyname(x.args)) } else { g.fn_path(x.f, &g.tuple_of(x.args)) };
+    }
+    let code: crate::HashMap<u32, u32> = o.fnobjs.iter().copied().collect();
+    // Batches of the program are one behind the other, so that is where its fns are.
+    let to = |t: u32| match t >> 30 {
+        1 => format!(" o{}", t & 0x3fff_ffff),
+        2 => String::new(),
+        _ => {
+            let (t, mut x) = (t, t & (RINST - 1));
+            if t & RINST == 0 {
+                if g.fns[x as usize].body == 0 { if g.fns[x as usize].import & OWN == 0 { return String::new(); } x = g.fns[x as usize].import & !OWN; }
+                match fnpos[x as usize] { (LATE, i) => x = i, (b, _) => return format!(" c{b}") }
+            }
+            format!(" c{}", o.ipos[x as usize])
+        }
+    };
+    for (i, b) in o.all.iter().enumerate() {
+        let c = &cgs[b.worker as usize];
+        let refs: String = c.relocs()[b.r0 as usize..b.r1 as usize].iter().map(|r| to(r.target)).chain(c.unw().refs(b).filter(|_| o.unw).map(&to)).collect();
+        println!("c{i} {} {}\t{}{refs}", b.end - b.start, names[i].replace(['\n', '\t'], " "), if i == 0 { (1..own).map(|i| format!(" c{i}")).collect() } else { String::new() });
+    }
+    for &i in (g.base.objs as usize..*g.nstr1 as usize).collect::<Vec<_>>().iter().chain(&o.lits) {
+        let x = g.ob(i);
+        let refs: String = x.relocs.iter().map(|r| format!(" o{}", r.1)).chain(code.get(&(i as u32)).map(|t| to(*t))).collect();
+        let name = if x.own != NONE { g.name(g.consts[x.own as usize].name).to_string() } else { x.bytes.iter().take(40).map(|b| if (32..127).contains(b) { *b as char } else { '.' }).collect() };
+        println!("o{i} {} {name}\t{refs}", x.bytes.len());
+    }
+}
 struct Walk<'g> { g: &'g G, fnpos: &'g VArr<(u32, u32)>, insts: *const Batch, miss: &'g mut Vec<u32>, /** Objects below it are of an image. */ base: usize, /** So many of `lits` are done. */ n: usize, code: crate::HashMap<u32, u32, Bh>, seen: Vec<bool>, o: Order }
 impl Walk<'_> {
     /// Most are known by now, or are ordinary fns of the program.
