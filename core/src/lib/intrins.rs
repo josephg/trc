@@ -2,7 +2,7 @@
 // Where a call becomes instructions, in intrin.rs, its body is for types that are not known there, and says the same for each type.
 mod intrinsics_ {
 #![allow(warnings)]
-use crate::{cmp::Ordering as Order, intrinsics::{AtomicOrdering::{self, SeqCst}, read_via_copy, type_name}, marker::{Tuple, DiscriminantKind}, mem::{ManuallyDrop as MD, MaybeUninit as MU}, panic::Location, ptr::{self, Pointee}, sync::atomic::{AtomicU32, Ordering::{Acquire, Relaxed, Release}}};
+use crate::{any::TypeId, mem::type_info::{DynTrait, DynTraitPredicate, Trait, Type, TypeKind}, cmp::Ordering as Order, intrinsics::{AtomicOrdering::{self, SeqCst}, read_via_copy, type_name}, marker::{Tuple, DiscriminantKind}, mem::{ManuallyDrop as MD, MaybeUninit as MU}, panic::Location, ptr::{self, Pointee}, sync::atomic::{AtomicU32, Ordering::{Acquire, Relaxed, Release}}};
 
 /// `pattern_type!(T is LO..=HI)`, both as numbers without a sign; if `HI` is less, all but what is between. The layout knows it.
 #[lang = "pattern_type"] #[derive(Clone, Copy)] #[repr(transparent)] pub struct Is<T, const LO: u128, const HI: u128>(T);
@@ -118,6 +118,30 @@ impl<T: ?Sized> Points for &T { type To = T; } impl<T: ?Sized> Points for &mut T
 #[rustc_intrinsic] pub const fn assert_mem_uninitialized_valid<T>() {}
 #[rustc_intrinsic] pub const fn type_id_eq(a: crate::any::TypeId, b: crate::any::TypeId) -> bool { a.data[0] == b.data[0] }
 #[rustc_intrinsic] pub const fn type_id<T: ?Sized>() -> crate::any::TypeId { crate::any::TypeId { data: [type_name::<T>() as *const str as *const (); 16 / size_of::<*const ()>()] } }
+
+// What constants ask about the type that an id names, see reflect.rs. 0: the size, or -1. 1: which `TypeKind`. 2: how many traits a `dyn` type names; of the `i`-th the id, and whether it is an auto trait. `ceval` answers instead of these bodies.
+const fn type_about(id: *const (), what: isize) -> isize { -1 }
+const fn type_part(id: *const (), i: usize) -> *const () { ptr::null() }
+const fn type_auto(id: *const (), i: usize) -> bool { false }
+/// Null if the type does not implement the trait whatever its lifetimes are.
+const fn type_vtable(id: *const (), of: *const ()) -> *const () { ptr::null() }
+#[rustc_intrinsic] pub const fn size_of_type_id(id: TypeId) -> Option<usize> { let n = type_about(id.data[0], 0); if n < 0 { None } else { Some(n as usize) } }
+#[rustc_intrinsic] pub const fn type_id_vtable(id: TypeId, of: TypeId) -> Option<ptr::DynMetadata<*const ()>> { let v = type_vtable(id.data[0], of.data[0]); if v.is_null() { None } else { Some(unsafe { cut(&v) }) } }
+#[rustc_intrinsic] pub const fn type_of(id: TypeId) -> Type {
+    let id = id.data[0];
+    Type { kind: match type_about(id, 1) {
+        0 => TypeKind::Tuple, 1 => TypeKind::Array, 2 => TypeKind::Slice, 4 => TypeKind::Struct, 5 => TypeKind::Enum, 6 => TypeKind::Union, 7 => TypeKind::Bool, 8 => TypeKind::Char,
+        9 => TypeKind::Int, 10 => TypeKind::Float, 11 => TypeKind::Str(crate::mem::type_info::Str {}), 12 => TypeKind::Reference, 13 => TypeKind::Pointer, 14 => TypeKind::FnPtr,
+        3 => {
+            let n = type_about(id, 2) as usize;
+            let p = unsafe { crate::intrinsics::const_allocate(n * size_of::<DynTraitPredicate>(), align_of::<DynTraitPredicate>()) } as *mut DynTraitPredicate;
+            let mut i = 0;
+            while i < n { unsafe { p.add(i).write(DynTraitPredicate { trait_ty: Trait { ty: TypeId { data: [type_part(id, i); 16 / size_of::<*const ()>()] }, is_auto: type_auto(id, i) } }); } i += 1; }
+            TypeKind::DynTrait(DynTrait { predicates: unsafe { crate::slice::from_raw_parts(crate::intrinsics::const_make_global(p as *mut u8) as *const DynTraitPredicate, n) } })
+        }
+        _ => TypeKind::Other,
+    } }
+}
 #[rustc_intrinsic] pub const fn discriminant_value<T>(v: &T) -> <T as DiscriminantKind>::Discriminant {
     let n = number_of(v);
     unsafe { match size_of::<<T as DiscriminantKind>::Discriminant>() { 1 => cut(&(n as u8)), 2 => cut(&(n as u16)), 4 => cut(&(n as u32)), 8 => cut(&n), _ => cut(&(n as i64 as i128)) } }
