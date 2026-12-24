@@ -182,7 +182,7 @@ impl Imports {
             if im.up == 0 || im.sym != n && g.steps[im.up as usize - 1].sym != n || g.in_core(im.module) { continue; }
             let x = path(g, im.module, im.up, false);
             let y = if dk(x) == d::MOD && im.sym == n { member(g, x, n, 0, false, im.module).0 } else { 0 };
-            if dk(y) == d::MOD && g.gated(di(y) as u32, NONE) || dk(x) == d::MOD && g.gated(di(x) as u32, im.sym) { fail(im.tok, format!("use of unstable library feature `core_intrinsics`: `{}`", g.name(im.sym))); }
+            if dk(y) == d::MOD && g.gated(di(y) as u32, NONE) || dk(x) == d::MOD && g.gated(di(x) as u32, im.sym) { if g.own(im.tok) { fail(im.tok, format!("use of unstable library feature `core_intrinsics`: `{}`", g.name(im.sym))); } }
         } }
         let left = self.more.iter().filter(|o| o.nothing()).map(|o| o.i);
         if let Some(i) = left.chain(self.none.iter().copied()).filter(|i| { let im = &g.imports[*i as usize]; (im.name == s::UNDERSCORE || g.names.get(im.module, MACSYM | im.name).ty == 0) && !attribute(g, im) }).chain(self.globs.iter().copied()).min() {

@@ -1,0 +1,244 @@
+//! More about the form and the place of attributes, for those that programs rarely have, as in rustc's `compiler/rustc_attr_parsing`: only in the crate that is compiled,
+//! and only when there is one of them. `attr::form` has the common ones.
+use crate::{attr::*, glob::*, lex::{k, kw, s, str_bytes, tok}};
+
+/// `name Kind` of each `#[lang]` item, from tools/features.py.
+const LANGITEMS: &str = include_str!("langitems.txt");
+
+fn text(g: &G, q: u32) -> Vec<u8> { str_bytes(g.lit(g.tok(q) >> 6), 0) }
+fn is_str(g: &G, q: u32) -> bool { g.tok(q) & 63 == k::STR }
+/// The name of the attribute or argument at `q`, or "".
+fn word(g: &G, q: u32) -> &str { if g.tok(q) & 63 == k::IDENT { g.name(g.tok(q) >> 6) } else { "" } }
+/// The next argument after `q`: at the comma or `e`.
+fn next(g: &G, mut q: u32, e: u32) -> u32 { while q < e && g.tok(q) != k::COMMA { q += if matches!(g.tok(q) & 63, k::LP | k::LB | k::LC | k::NTO) { g.tok(q) >> 6 } else { 0 } + 1; } q }
+
+/// `name = value`: a literal without a suffix, or a macro.
+pub fn literal(g: &G, p: u32, end: u32) {
+    if g.tok(p + 1) != k::EQ { return; }
+    let (mut q, mut e) = (p + 2, end);
+    while g.tok(q) & 63 == k::NTO { (q, e) = (q + 1, q + (g.tok(q) >> 6)); }
+    let t = g.tok(q);
+    if t & 63 == k::MACID || t & 63 == k::IDENT && g.tok(q + 1) == k::PATH || t == k::PATH || matches!(t >> 6, s::CRATE | s::SELF | s::SUPER) && t & 63 == k::KW { return; }
+    if !matches!(t & 63, k::INT..=k::BSTR) && t != kw(s::TRUE) && t != kw(s::FALSE) || q + 1 < e && g.tok(q + 1) & 63 != k::ODD { return refuse(g, end, q, "attribute value must be a literal"); }
+    if matches!(t & 63, k::INTBIG | k::FLOAT) {
+        let l = g.lit(t >> 6);
+        let l = &l[..l.iter().position(|c| !c.is_ascii_alphanumeric() && !matches!(c, b'_' | b'.')).unwrap_or(l.len())];
+        if !l.starts_with(b"0x") && l.iter().any(|c| matches!(c, b'u' | b'i' | b'f')) { refuse(g, end, q, "suffixed literals are not allowed in attributes"); }
+    }
+}
+/// Is there another attribute `n` before the one at `p`?
+fn twice(g: &G, p: u32, end: u32, n: &str) {
+    let mut b = p;
+    while g.tok(b) & 63 != k::LB { b -= 1; }
+    let mut a = b - 1;
+    if g.tok(a) == k::BANG { return; }
+    while a > 1 && g.tok(a - 1) & 63 == k::RB { let mut d = 1; a -= 1; while d > 0 { a -= 1; match g.tok(a) & 63 { k::RB => d += 1, k::LB => d -= 1, _ => {} } } if g.tok(a - 1) != k::HASH { a += (g.tok(a) >> 6) + 1; break; } a -= 1; }
+    each(g, a, p, &mut |q, _| if q < p && word(g, q) == n { refuse(g, end, p, format!("duplicate `{n}` attributes")); });
+}
+/// The attribute `n` at `p`. `variant`: it is before one of an enum.
+#[cold]
+#[inline(never)]
+pub fn check(g: &G, p: u32, end: u32, n: &str, variant: bool) {
+    if g.core.1 == u32::MAX { return; } // our own core
+    let t = g.tok(p + 1);
+    let list = t & 63 == k::LP;
+    if (p + 1..end).any(|q| matches!(g.tok(q) & 63, k::NTO | k::MACID)) { return literal(g, p, end); }
+    literal(g, p, end);
+    if list && (p + 2..end - 1).any(|q| g.tok(q) & 63 == k::STR && g.tok(q + 1) & 63 == k::IDENT) { return refuse(g, end, p, "attribute items not separated with `,`"); }
+    let bad = || malformed(g, p, end);
+    let at = |l: u32| placed(g, p, end, l);
+    let place = place(g, p, end);
+    match n {
+        "deprecated" => { twice(g, p, end, n); if list { for q in p + 2..end { if word(g, q) == "suggestion" && !g.writes("deprecated_suggestion") { refuse(g, end, q, "suggestions on deprecated items are unstable"); } } } }
+        "coverage" => {
+            if !list || !matches!(word(g, p + 2), "on" | "off") || !(p + 4 == end || p + 5 == end && g.tok(p + 3) == k::COMMA) { return bad(); }
+            twice(g, p, end, n); at(FNS | MODULE | IMPL);
+        }
+        "forbid" => lints(g, p, end),
+        "optimize" => at(FNS),
+        "must_not_suspend" => at(ADTS | TRAIT),
+        "rustc_lint_query_instability" | "rustc_inherit_overflow_checks" | "rustc_nounwind" | "rustc_deprecated_safe_2024" | "rustc_conversion_suggestion" => at(FNS),
+        "rustc_comptime" => { at(FNS); if required(g, p, end) { refuse(g, end, p, format!("the `{n}` attribute cannot be used on required trait methods")); } if is_const(g, end) { refuse(g, end, p, "a function cannot be both `comptime` and `const`"); } }
+        "unstable_feature_bound" => if required(g, p, end) { refuse(g, end, p, format!("the `{n}` attribute cannot be used on required trait methods")); },
+        "rustc_const_stable" | "rustc_const_unstable" => {
+            stability(g, p, end, n);
+            if place == 10 { refuse(g, end, p, format!("the `{n}` attribute cannot be used on macro defs")); }
+            if place == 4 && !is_const(g, end) && !of_const(g, p) { refuse(g, end, p, "attributes `#[rustc_const_unstable]`, `#[rustc_const_stable]` and `#[rustc_const_stable_indirect]` require the function or method to be `const`"); }
+        }
+        "stable" | "unstable" => stability(g, p, end, n),
+        "rustc_pub_transparent" => { at(ADTS); if !beside(g, p, end, |q| word(g, q) == "repr" && word(g, q + 2) == "transparent") { refuse(g, end, p, "attribute should be applied to `#[repr(transparent)]` types"); } }
+        "rustc_allowed_through_unstable_modules" => if !beside(g, p, end, |q| word(g, q) == "stable") { refuse(g, end, p, format!("`{n}` attribute must be paired with a `stable` attribute")); },
+        "rustc_assert_variance" => if !list || p + 4 != end || !matches!(word(g, p + 2), "covariant" | "invariant" | "contravariant" | "bivariant") { bad(); },
+        "allow_internal_unstable" | "allow_internal_unsafe" => if place == 4 && !beside(g, p, end, |q| word(g, q).starts_with("proc_macro")) { refuse(g, end, p, "attribute should be applied to a macro"); },
+        "no_mangle" | "export_name" => if matches!(g.tok(end + 1), t if t == k::OR || t == k::OROR || t == kw(s::MOVE)) { refuse(g, end, p, format!("the `{n}` attribute cannot be used on closures")); },
+        "lang" => if let (k::EQ, true) = (t, is_str(g, p + 2)) {
+            let v = text(g, p + 2);
+            match LANGITEMS.lines().find(|l| l.split(' ').next().unwrap().as_bytes() == &v[..]) {
+                None => refuse(g, end, p, format!("definition of an unknown lang item: `{}`", String::from_utf8_lossy(&v))),
+                Some(_) if matches!(place, 3 | 5..=8 | 10..=13) => refuse(g, end, p, format!("the `lang` attribute cannot be used on {}", PLACES[place as usize])),
+                _ => {}
+            }
+        },
+        "crate_name" => if is_str(g, p + 2) && g.tok(p + 1) == k::EQ { if text(g, p + 2).is_empty() && on_top(g, p) { fail(p, "crate name must not be empty"); } in_cfg(g, p, n); },
+        "crate_type" => in_cfg(g, p, n),
+        "register_tool" => {
+            if place != 32 { return refuse(g, end, p, "crate-level attribute should be an inner attribute: add an exclamation mark: `#![register_tool]`"); }
+            if !list || (p + 2..end - 1).any(|q| g.tok(q) & 63 != if (q - p) % 2 == 0 { k::IDENT } else { k::COMMA }) { bad(); }
+        }
+        "feature" => if on_top(g, p) { let mut l = vec![]; let e = end - 1; let top = g.mac.top.load(std::sync::atomic::Ordering::Relaxed);
+            each_top(g, top, p, &mut |q, e| if word(g, q) == "feature" { for q in q + 2..e - 1 { if g.tok(q) & 63 == k::IDENT { l.push(g.tok(q)); } } });
+            for q in p + 2..e { if g.tok(q) & 63 == k::IDENT { if l.contains(&g.tok(q)) { fail(q, format!("the feature `{}` has already been enabled", word(g, q))); } l.push(g.tok(q)); } } },
+        _ => {}
+    }
+    if variant && matches!(n, "inline" | "repr" | "cold" | "track_caller") { refuse(g, end, p, format!("the `{n}` attribute cannot be used on enum variants")); }
+}
+/// The attributes `#![..]` of the crate from `q` to `p`.
+fn each_top(g: &G, mut q: u32, p: u32, f: &mut dyn FnMut(u32, u32)) { while q < p && g.tok(q) == k::HASH && g.tok(q + 1) == k::BANG { let e = q + 2 + (g.tok(q + 2) >> 6); if e > p { return; } each(g, q + 1, e, &mut |a, b| f(a, b)); if g.tok(q + 3) & 63 == k::IDENT { f(q + 3, e); } q = e + 1; } }
+/// Crate attributes that `cfg_attr` may not make.
+fn in_cfg(g: &G, p: u32, n: &str) { let mut q = g.mac.top.load(std::sync::atomic::Ordering::Relaxed); if !on_top(g, p) { return; } while q < p && g.tok(q) == k::HASH && g.tok(q + 1) == k::BANG { let e = q + 2 + (g.tok(q + 2) >> 6); if p < e { if g.tok(q + 3) == tok(k::IDENT, s::CFG_ATTR) { fail(p, format!("the `{n}` attribute is forbidden within a `cfg_attr` attribute")); } return; } q = e + 1; } }
+/// Has the item of the attribute at `p`, before or after it, another one for which `f`?
+fn beside(g: &G, p: u32, end: u32, f: impl Fn(u32) -> bool) -> bool {
+    let hit = std::cell::Cell::new(false);
+    before(g, p, |q| if f(q) { hit.set(true); });
+    let mut q = end;
+    while matches!(g.tok(q) & 63, k::RP | k::RB) { q += 1; }
+    while g.tok(q) == k::HASH && g.tok(q + 1) & 63 == k::LB { if f(q + 2) { hit.set(true); } q += 2 + (g.tok(q + 1) >> 6); }
+    hit.get()
+}
+/// Where the item after the attributes is, behind `pub`.
+pub fn item(g: &G, end: u32) -> u32 {
+    let mut q = end;
+    while matches!(g.tok(q) & 63, k::RP | k::RB) { q += 1; }
+    while g.tok(q) == k::HASH && g.tok(q + 1) & 63 == k::LB { q += 2 + (g.tok(q + 1) >> 6); if g.tok(q) & 63 == k::RB { q += 1; } }
+    if g.tok(q) == kw(s::PUB) { q += 1; if g.tok(q) & 63 == k::LP { q += (g.tok(q) >> 6) + 1; } }
+    q
+}
+fn is_const(g: &G, end: u32) -> bool { let mut q = item(g, end); while g.tok(q) & 63 == k::KW && g.tok(q) != kw(s::FN) { if g.tok(q) == kw(s::CONST) { return true; } q += 1; } g.tok(q) & 63 == k::IDENT }
+/// The `{` around the attribute at `p`, or 0.
+pub fn around(g: &G, p: u32) -> u32 { let (mut q, mut d) = (p, 0); while q > 1 { q -= 1; match g.tok(q) & 63 { k::RC => d += 1, k::LC => { if d == 0 { return q; } d -= 1; } k::EOF => return 0, _ => {} } } 0 }
+/// Is it in a trait or an impl that is `const`?
+fn of_const(g: &G, p: u32) -> bool { let mut q = around(g, p); if q == 0 { return false; } while !matches!(g.tok(q - 1) & 63, k::LC | k::RC | k::SEMI | k::EOF) { q -= 1; if g.tok(q) == kw(s::CONST) && (g.tok(q + 1) == kw(s::IMPL) || g.tok(q + 1) == kw(s::TRAIT) || g.tok(q + 1) & 63 == k::KW) { return true; } } false }
+/// Is it before a fn of a trait that has no body?
+pub fn required(g: &G, p: u32, end: u32) -> bool {
+    let mut q = item(g, end);
+    while g.tok(q) & 63 == k::KW && g.tok(q) != kw(s::FN) { q += 1; }
+    if g.tok(q) != kw(s::FN) { return false; }
+    loop { match g.tok(q) & 63 { k::LC | k::EOF => return false, k::SEMI => break, k::LP | k::LB => q += g.tok(q) >> 6, _ => {} } q += 1; }
+    let mut q = around(g, p);
+    if q == 0 { return false; }
+    while !matches!(g.tok(q - 1) & 63, k::LC | k::RC | k::SEMI | k::RB | k::EOF) { q -= 1; if g.tok(q) == kw(s::TRAIT) { return true; } }
+    false
+}
+/// `#[stable(feature = "..", since = "..")]` and the others.
+fn stability(g: &G, p: u32, end: u32, n: &str) {
+    if g.tok(p + 1) & 63 != k::LP { return malformed(g, p, end); }
+    let un = n.ends_with("unstable");
+    let names: &[&str] = if un { &["feature", "issue", "reason", "implied_by", "soft", "internal", "old_name"] } else { &["feature", "since"] };
+    let (mut q, e, mut l) = (p + 2, end - 1, [0; 7]);
+    while q < e {
+        let Some(i) = names.iter().position(|x| *x == word(g, q)) else { return malformed(g, p, end) };
+        let flag = matches!(names[i], "soft" | "internal");
+        let to = next(g, q, e);
+        if l[i] != 0 || if flag { q + 1 != to } else { q + 3 != to || g.tok(q + 1) != k::EQ || !is_str(g, q + 2) } { return malformed(g, p, end); }
+        l[i] = q + 2 * !flag as u32; q = to + 1;
+    }
+    if l[0] == 0 { return refuse(g, end, p, "missing 'feature'"); }
+    if l[1] == 0 { return refuse(g, end, p, if un { "missing 'issue'" } else { "missing 'since'" }); }
+    let (f, v) = (text(g, l[0]), text(g, l[1]));
+    if un && v != b"none" && !String::from_utf8_lossy(&v).parse::<u32>().is_ok_and(|x| x != 0) { return refuse(g, end, p, "`issue` must be a non-zero numeric string or \"none\""); }
+    let name = String::from_utf8_lossy(&f).into_owned();
+    let mut m = g.stabs.lock().unwrap();
+    if let Some(x) = m.iter().find(|x| x.0 == name && x.1 != 2 && (x.1 != un as u8 || !un && x.2 != v)) {
+        let _ = x; drop(m); return refuse(g, end, p, format!("feature `{name}` is declared {}, but was previously declared otherwise", if un { "unstable" } else { "stable" }));
+    }
+    m.push((name, un as u8, if un { vec![] } else { v }, p));
+    if l[3] != 0 && un { let i = String::from_utf8_lossy(&text(g, l[3])).into_owned(); m.push((i, 2, f, p)); }
+}
+/// Of a crate with `staged_api`, once all is read: has the crate itself a stability, and is there each feature that another one is implied by?
+#[cold]
+pub fn staged(g: &G) {
+    if g.core.1 == u32::MAX { return; }
+    let m = g.stabs.lock().unwrap();
+    for x in m.iter().filter(|x| x.1 == 2) { if !m.iter().any(|y| y.1 != 2 && y.0 == x.0) { fail(x.3, format!("feature `{}` implying `{}` does not exist", x.0, String::from_utf8_lossy(&x.2))); } }
+    let top = g.mac.top.load(std::sync::atomic::Ordering::Relaxed);
+    let (mut any, mut q) = (false, top);
+    each_top(g, top, u32::MAX, &mut |q, _| any |= matches!(word(g, q), "stable" | "unstable"));
+    while g.tok(q) == k::HASH && g.tok(q + 1) == k::BANG { q += 3 + (g.tok(q + 2) >> 6); }
+    if !any { fail(q.saturating_sub(1), "module has missing stability attribute"); }
+}
+/// The arguments of `#[doc(..)]`.
+#[cold]
+#[inline(never)]
+pub fn doc(g: &G, p: u32, end: u32) {
+    if g.core.1 == u32::MAX { return; }
+    if g.tok(p + 1) == k::EQ { return literal(g, p, end); }
+    if g.tok(p + 1) & 63 != k::LP { return; }
+    let (mut q, e) = (p + 2, end - 1);
+    let top = g.tok(p - 1) & 63 == k::LB && g.tok(p - 2) == k::BANG;
+    let place = place(g, p, end);
+    while q < e {
+        let (n, to) = (word(g, q), next(g, q, e));
+        match n {
+            "alias" => {
+                if top { return refuse(g, end, q, "`#![doc(alias = \"...\")]` isn't allowed as a crate-level attribute"); }
+                let one = |v: u32| {
+                    if !is_str(g, v) { return refuse(g, end, v, if matches!(g.tok(v) & 63, k::IDENT | k::NTO) { "expected a literal (`1u8`, `1.0f32`, `\"string\"`, etc.) here" } else { "malformed `doc` attribute input" }); }
+                    let l = text(g, v);
+                    if l.is_empty() { return refuse(g, end, v, "`#[doc(alias = \"...\")]` attribute cannot have empty value"); }
+                    if let Some(c) = l.iter().find(|c| matches!(c, b'"' | b'\'') || c.is_ascii_whitespace() && **c != b' ') { return refuse(g, end, v, format!("{:?} character isn't allowed in `#[doc(alias = \"...\")]`", *c as char)); }
+                    if l[0] == b' ' || l[l.len() - 1] == b' ' { return refuse(g, end, v, "`#[doc(alias = \"...\")]` cannot start or end with ' '"); }
+                    if matches!(place, 11 | 13) { return refuse(g, end, q, format!("`#[doc(alias = \"...\")]` isn't allowed on {}", PLACES[place as usize])); }
+                    if place < 13 && place != 8 && place != 12 { let mut i = item(g, end); while g.tok(i) & 63 == k::KW { i += 1; } if g.tok(i) & 63 == k::IDENT && g.name(g.tok(i) >> 6).as_bytes() == l { refuse(g, end, v, "`#[doc(alias = \"...\")]` is the same as the item's name"); } }
+                };
+                if g.tok(q + 1) == k::EQ && q + 3 == to { one(q + 2); }
+                else if g.tok(q + 1) & 63 == k::LP { let (mut v, z) = (q + 2, q + 1 + (g.tok(q + 1) >> 6)); while v < z { one(v); v = next(g, v, z) + 1; } }
+                else if !(q + 1..to).any(|q| g.tok(q) & 63 == k::NTO) { return refuse(g, end, q, "doc alias attribute expects a string `#[doc(alias = \"a\")]` or a list of strings `#[doc(alias(\"a\", \"b\"))]`"); }
+            }
+            "keyword" | "attribute" | "fake_variadic" | "search_unbox" | "rust_logo" => {
+                if !g.writes("rustdoc_internals") { return refuse(g, end, q, "this subset of the `doc` attribute is meant for internal use only"); }
+                if matches!(n, "keyword" | "attribute") {
+                    if top { return refuse(g, end, q, format!("`#![doc({n} = \"...\")]` isn't allowed as a crate-level attribute")); }
+                    if place != 32 && place != 6 { return refuse(g, end, q, format!("`#[doc({n} = \"...\")]` should be used on anonymous constants")); }
+                }
+            }
+            "inline" => if (p + 2..e).any(|q| word(g, q) == "no_inline") || beside(g, p, end, |q| word(g, q) == "doc" && word(g, q + 2) == "no_inline") { return refuse(g, end, q, "conflicting doc inlining attributes"); },
+            _ => {}
+        }
+        q = to + 1;
+    }
+}
+/// What `-F` says.
+pub static FORBID: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+/// Lint groups that are named in `allow` after a `forbid` of one of theirs.
+const GROUPS: [(&str, &[&str]); 3] = [
+    ("unused", &["dead_code", "deprecated_in_future", "map_unit_fn", "path_statements", "redundant_semicolons", "unreachable_code", "unreachable_patterns", "unused_allocation", "unused_assignments", "unused_attributes", "unused_braces", "unused_doc_comments", "unused_extern_crates", "unused_features", "unused_imports", "unused_labels", "unused_macros", "unused_must_use", "unused_mut", "unused_parens", "unused_unsafe", "unused_variables"]),
+    ("nonstandard_style", &["non_camel_case_types", "non_snake_case", "non_upper_case_globals"]), ("bad_style", &["non_camel_case_types", "non_snake_case", "non_upper_case_globals"])];
+/// Rejects `allow`, `warn` and `expect` of a lint that a `forbid` around it is about. One of a group only warns.
+#[cold]
+pub fn forbids(g: &G) {
+    if g.core.1 == u32::MAX { return; }
+    let mut l = std::mem::take(&mut *g.lintat.lock().unwrap());
+    let given = FORBID.get().map_or(&[][..], |x| &x[..]);
+    if l.is_empty() { return; }
+    l.sort_unstable_by_key(|x| g.order(x.0)); l.dedup();
+    let names = |p: u32, end: u32| { let mut v = vec![]; let mut q = p + 2; while q + 1 < end { if g.tok(q) & 63 == k::IDENT && g.tok(q + 1) != k::EQ { let mut n = g.name(g.tok(q) >> 6).to_string(); while g.tok(q + 1) == k::PATH && g.tok(q + 2) & 63 == k::IDENT { q += 2; n = n + "::" + g.name(g.tok(q) >> 6); } v.push((q, n)); } q = next(g, q, end) + 1; } v };
+    let has = |n: &str, a: u32, e: u32| if g.own(a) && matches!(word(g, a), "allow" | "warn" | "expect") { if let Some((q, m)) = names(a, e).into_iter().find(|(_, m)| *m == n || GROUPS.iter().any(|x| x.0 == *m && x.1.contains(&n))) { fail(q, format!("{}({m}) incompatible with previous forbid", word(g, a))); } };
+    let group = |n: &str| n == "warnings" || GROUPS.iter().any(|x| x.0 == n);
+    for n in given.iter().filter(|n| !group(n)) { for &(a, e) in &l { has(n, a, e); } }
+    for (i, &(p, end)) in l.iter().enumerate() {
+        if word(g, p) != "forbid" || !g.own(p) { continue; }
+        let inner = g.tok(p - 1) & 63 == k::LB && g.tok(p - 2) == k::BANG;
+        // Where it holds: all, up to the end of the braces around it, or of what follows it.
+        let to = if inner && on_top(g, p) { u32::MAX } else if inner { let a = around(g, p); if a == 0 { u32::MAX } else { a + (g.tok(a) >> 6) } } else {
+            let mut q = item(g, end);
+            loop { let t = g.tok(q); match t & 63 { k::LC => break q + (t >> 6), k::SEMI | k::COMMA | k::EOF | k::RC => break q, k::LP | k::LB => q += t >> 6, _ => {} } q += 1; }
+        };
+        for (_, n) in names(p, end) {
+            // rustc alone does not know the lints of tools.
+            if group(&n) || n.contains("::") { continue; }
+            for &(a, e) in &l[i + 1..] {
+                if to == u32::MAX || (p..to).contains(&a) || p < crate::load::X0 && (p..to).contains(&g.srcpos(a)) { has(&n, a, e); }
+            }
+        }
+    }
+}

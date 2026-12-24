@@ -200,6 +200,7 @@ impl Fx<'_> {
         (self.cmode, self.dr, self.holes, self.kctx) = old;
         (self.uns, self.inner, self.prom) = (uns, inner, prom);
         let ty = self.norm(e.ty(), false);
+        if (p..self.p).any(|q| self.g.tok(q) & 63 == k::LIFE || self.g.tok(q) == kw(s::SELFTY)) { self.no_generics(p); }
         let int = ty & LOCAL != 0 && mods(ty) == 0 && matches!(self.lk(ty), Lt::IntVar);
         if ty & LOCAL != 0 && !int { fail(p, "type annotations needed"); }
         if is_wide(ty) { self.chk.truncate(checks); return (ty, crate::ceval::anon128(self.g, p, self.module, (self.self_ty, self.own, self.owna), ty, one).0); }
@@ -210,6 +211,36 @@ impl Fx<'_> {
         self.chk.truncate(checks);
         let v = known.unwrap_or_else(|| crate::ceval::anon(self.g, p, self.module, (self.self_ty, self.own, self.owna), if int { t::I8 + 3 } else { ty }, one).0);
         (if int { t::NEVER } else { ty }, v as i128)
+    }
+    /// The default `{ .. }` of a constant parameter from `q` on: it may be another parameter, but not depend on one.
+    #[cold]
+    pub(super) fn const_default(&self, q: u32) {
+        self.no_generics(q);
+        if self.of_lib() || !self.g.own(q) || self.g.feature("generic_const_exprs") || self.g.feature("min_generic_const_args") { return; }
+        for i in q + 1..self.p { let t = self.g.tok(i); if t & 63 == k::IDENT && self.psc.iter().any(|x| x.0 == t >> 6) && self.g.tok(i + 1) != k::COLON && !(i == q + 1 && i + 1 == self.p) { fail(i, "generic parameters may not be used in const operations"); } }
+    }
+    /// The constant from `p` on names a lifetime from outside, or a `Self` with one?
+    #[cold]
+    fn no_generics(&self, p: u32) {
+        let g = self.g;
+        if self.of_lib() || !g.own(p) || ["generic_const_exprs", "min_generic_const_args", "generic_const_args"].iter().any(|n| g.feature(n)) { return; }
+        if (p..self.p).any(|q| matches!(g.tok(q), t if [s::FOR, s::FN, s::IMPL, s::STRUCT, s::ENUM, s::TRAIT, s::TYPE].iter().any(|x| t == kw(*x)))) { return; }
+        for q in p..self.p {
+            let t = g.tok(q);
+            if t & 63 == k::LIFE && t >> 6 != s::STATIC && t >> 6 != s::UNDERSCORE && g.tok(q + 1) != k::COLON && !matches!(g.tok(q - 1), t if t == kw(s::BREAK) || t == kw(s::CONTINUE)) { fail(q, "generic parameters may not be used in const operations"); }
+            if t == kw(s::SELFTY) {
+                let e = crate::attrform::around(g, p);
+                let mut a = e;
+                while a > 1 && !matches!(g.tok(a - 1) & 63, k::LC | k::RC | k::SEMI | k::EOF | k::RB) { a -= 1; }
+                // The type alone: a trait before it may have lifetimes that it does not.
+                while a < e && g.tok(a) != kw(s::IMPL) { a += 1; }
+                if a >= e { continue; }
+                a = if g.tok(a + 1) == k::LT { g.skip_angles(a + 1) } else { a + 1 };
+                let to = (a..e).find(|i| g.tok(*i) == kw(s::WHERE)).unwrap_or(e);
+                if let Some(i) = (a..to).find(|i| g.tok(*i) == kw(s::FOR) && g.tok(*i + 1) != k::LT) { a = i + 1; }
+                if (a..to).any(|i| g.tok(i) & 63 == k::LIFE && g.tok(i) >> 6 != s::STATIC) { fail(q, "generic `Self` types are currently not permitted in anonymous constants"); }
+            }
+        }
     }
     pub fn const_usize(&mut self) -> u32 {
         let t = self.t();
