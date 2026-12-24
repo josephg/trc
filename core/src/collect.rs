@@ -1516,7 +1516,10 @@ fn intrinsics(g: &G) {
         // A program may give a body, for a compiler that does not know the intrinsic. Ours does.
         if x.body != 0 && !g.in_core(x.module) && !crate::inside() && *g.intrm != NONE {
             let n = g.name(x.name);
-            let known = include_str!("intrinsics.txt").lines().any(|l| l.split(' ').skip(1).any(|w| w == n) && l[..5] == look(x));
+            // `#[rustc_intrinsic(llvm = "..")]` is one of LLVM, whatever its name: its body it is.
+            let mut q = x.sig;
+            while g.tok(q) & 63 != k::IDENT || g.name(g.tok(q) >> 6) != "rustc_intrinsic" { q -= 1; }
+            let known = g.tok(q + 1) & 63 != k::LP && include_str!("intrinsics.txt").lines().any(|l| l.split(' ').skip(1).any(|w| w == n) && l[..5] == look(x));
             let t = g.names.get(*g.intrm, x.name).val;
             if known && dk(t) == d::FN && g.fns[di(t)].body != 0 { g.names.at(x.module, x.name).mean(1, t); }
             continue;
