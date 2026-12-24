@@ -32,10 +32,21 @@ fn of_library(g: &G) -> std::ops::Range<usize> {
     let first = |m: u32| { let (mut a, mut b) = (NBF as usize, g.base.fns as usize); while a < b { let c = (a + b) / 2; if g.fns[c].module < m { a = c + 1; } else { b = c; } } a };
     first(g.crates[i].root)..g.crates.get(i + 1).map_or(g.base.fns as usize, |c| first(c.root))
 }
-/// What `link` calls of that crate, whether or not code names it.
-pub fn roots(g: &G) -> Vec<u32> {
+/// A panic is nothing but a trap.
+fn quiet(g: &G) -> bool { !g.loud && g.aborts }
+/// What `link` calls of that crate: always, if `help` is `None`, or because code refers to that one of `HELP`.
+pub fn roots(g: &G, help: Option<usize>) -> Vec<u32> {
     if g.target.arch != crate::target::Arch::Wasm32 { return vec![]; }
-    of_library(g).filter(|&f| g.fns[f].body != 0 && { let n = g.link_name(&g.fns[f]); HELP.contains(&n) || n == "__end" || n == "exit" }).map(|f| f as u32).collect()
+    let l: &[&str] = match help {
+        None if g.target.name == "wasm32-wasip1" => &["__end", "exit"],
+        None => &[],
+        Some(0 | 5 | 7) if quiet(g) => &[],
+        // See the bodies of `OWN`.
+        Some(0 | 7) => if g.loud { &["__report"] } else { &["__panic"] },
+        Some(i) => &HELP[i..=i],
+    };
+    if l.is_empty() { return vec![]; }
+    of_library(g).filter(|&f| g.fns[f].body != 0 && l.contains(&g.link_name(&g.fns[f]))).map(|f| f as u32).collect()
 }
 const OWN: [&str; 9] = ["__trap", "_start", "__memory_grow", "__memory_size", "__heap_base", "__memory_copy", "__memory_fill", "__over", "__stop"];
 
@@ -94,7 +105,7 @@ pub fn link(g: &G, cgs: &[Wasm], batches: &[Batch], fnpos: &VArr<(u32, u32)>, mu
         let y = x.import & !crate::attr::OWN;
         fidx[f] = fidx[y as usize];
     } } }
-    let help = HELP.map(|h| OWN.iter().position(|o| *o == h).map_or_else(|| find(h).map_or(0, |f| fidx[f]), |i| base + i as u32));
+    let help = HELP.map(|h| OWN.iter().position(|o| *o == if h == "__panic" && quiet(g) { "__trap" } else { h }).map_or_else(|| find(h).map_or(0, |f| fidx[f]), |i| base + i as u32));
     let func = |t: u32| if t & RINST != 0 { first[ipos[(t & (RINST - 1)) as usize] as usize] } else { fidx[t as usize] };
     // Fns whose address is taken, in the order of the code; 0 is not a fn.
     let mut table: Vec<u32> = vec![];
@@ -157,7 +168,8 @@ pub fn link(g: &G, cgs: &[Wasm], batches: &[Batch], fnpos: &VArr<(u32, u32)>, mu
     section(&mut o, 7, 1 + (main || wasi) as usize + out.len(), &s);
     if !table.is_empty() { s.clear(); s.push(0); cons(&mut s, 1); s.push(0xb); leb(&mut s, table.len()); for f in &table { leb(&mut s, *f as usize); } section(&mut o, 9, 1, &s); }
     // Code: our own fns first.
-    let call = |s: &mut Vec<u8>, f: Option<usize>| if let Some(f) = f { s.push(0x10); leb(s, fidx[f] as usize); };
+    // What nothing leads to is not there: see `roots`.
+    let call = |s: &mut Vec<u8>, f: Option<usize>| if let Some(f) = f.filter(|f| fidx[*f] != 0) { s.push(0x10); leb(s, fidx[f] as usize); };
     let mut c = vec![];
     leb(&mut c, OWN.len() + sigs.len());
     for i in 0..OWN.len() {
@@ -165,7 +177,7 @@ pub fn link(g: &G, cgs: &[Wasm], batches: &[Batch], fnpos: &VArr<(u32, u32)>, mu
         match i { 8 => f.push(0), 1 if real && !wasi => {} 1 if real => {
             // What `lang_start` returns is how the program ends.
             f = vec![1, 1, 0x7f]; call(&mut f, Some(*g.main as usize)); f.extend([0x21, 0]); call(&mut f, find("__end")); f.extend([0x20, 0, 0x04, 0x40, 0x20, 0]); call(&mut f, find("exit")); f.extend([0, 0xb]);
-        } 0 | 7 => { if let (true, Some(r)) = (g.loud, find("__report")) { f.extend([0x23, WHAT, 0x23, CALLER, 0x42, (i == 7) as u8, 0x42, 0]); call(&mut f, Some(r)); } else { call(&mut f, find("__panic")); } f.push(0); } 1 => { call(&mut f, Some(*g.main as usize).filter(|f| *f != u32::MAX as usize)); call(&mut f, find("__end")); } 2 => f.extend([0x20, 0, 0x40, 0]), 3 => f.extend([0x3f, 0]), 5 => f.extend([0x20, 0, 0x20, 1, 0x20, 2, 0xfc, 10, 0, 0]), 6 => f.extend([0x20, 0, 0x20, 1, 0x20, 2, 0xfc, 11, 0]), _ => cons(&mut f, heap) }
+        } 0 | 7 if quiet(g) => f.push(0), 0 | 7 => { if let (true, Some(r)) = (g.loud, find("__report")) { f.extend([0x23, WHAT, 0x23, CALLER, 0x42, (i == 7) as u8, 0x42, 0]); call(&mut f, Some(r)); } else { call(&mut f, find("__panic")); } f.push(0); } 1 => { call(&mut f, Some(*g.main as usize).filter(|f| *f != u32::MAX as usize)); call(&mut f, find("__end")); } 2 => f.extend([0x20, 0, 0x40, 0]), 3 => f.extend([0x3f, 0]), 5 => f.extend([0x20, 0, 0x20, 1, 0x20, 2, 0xfc, 10, 0, 0]), 6 => f.extend([0x20, 0, 0x20, 1, 0x20, 2, 0xfc, 11, 0]), _ => cons(&mut f, heap) }
         f.push(0xb); leb(&mut c, f.len()); c.extend(f);
     }
     let code: usize = all.iter().map(|b| (b.end - b.start) as usize).sum();
