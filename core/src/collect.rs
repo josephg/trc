@@ -389,7 +389,7 @@ impl<'g> Collect<'g> {
                 self.p = p;
                 let flags = flags | r;
                 let path = if first == start { NONE } else { path_attr(g, first, start) };
-                let new = Module { name, parent: self.m, bare: flags & BARE != 0, ..Default::default() };
+                let new = Module { name, parent: self.m, bare: flags & BARE != 0, tok: at, ..Default::default() };
                 let id = if self.x.is_none() { self.mods.push(new); self.mods.len() as u32 - 1 } else { g.modules.extend(&[new]) };
                 self.define(name, mkdef(d::MOD, id), 0, vis, at);
                 self.m = id;
@@ -564,7 +564,7 @@ impl<'g> Collect<'g> {
         self.want(k::SEMI, "`;` or `{`");
         let g = self.g;
         let kid = Kid { tok: at, name, path: if first == start { NONE } else { path_attr(g, first, start) } };
-        let new = Module { name, parent: self.m, bare: flags & BARE != 0, ..Default::default() };
+        let new = Module { name, parent: self.m, bare: flags & BARE != 0, tok: at, ..Default::default() };
         let used = flags & USED != 0;
         if self.x.is_none() {
             self.mods.push(new);

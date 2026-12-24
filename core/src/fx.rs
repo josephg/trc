@@ -9,7 +9,7 @@ mod names;
 #[path = "coro.rs"]
 mod coro;
 #[path = "object.rs"]
-mod object;
+pub mod object;
 #[path = "drops.rs"]
 mod drops;
 #[path = "assign.rs"]
@@ -353,6 +353,7 @@ pub struct Fx<'g> {
     pub szd: u64, // and with `Sized`
     /// What the types read since it was reset have: 1 lifetimes that are named, or types that have some; 2 references without. See life.rs.
     pub lf: u8,
+    ghost: bool, // in a branch that is not taken, whose drops are asked for all the same: see `mention`
     gener: bool, // in a fn with type parameters
     used: bool, // the fields for traits and bounds need a reset
     /// Postfix operators from here on are not of the operand that is read.
@@ -419,7 +420,7 @@ impl<'g> Fx<'g> {
             chk: vec![], eqp: NONE, uns: false, lnt: None, raws: vec![], ub: g.ub, theirs: (NONE, false, false), fmt: 0, fmtm: 0, good: vec![], rawp: NONE, uasg: 0, ltat: 0, lits: vec![], neg: NONE, own: NONE, owna: 0,
             inbody: false, holes: false, trown: NONE, kb: (0, 0), pl: 0, wh: 0, granting: false, supq: 0, scand: 0, cparq: vec![], spec: false,
             coh: false, missed: 0, projd: 0, projs: Default::default(), projt: 0, projp: false, derefs: (0, 0), goals: vec![], proofs: vec![], waits: 0,
-            bhd: 0, within: None, seenp: vec![], said: false, saids: vec![], binds: vec![], implied: vec![], sized: false, rlx: 0, szd: 0, lf: 0, gener: false, used: false, halfo: false, half_or: 0, stop: 0, ufld: (0, vec![]), whole: false, unsure: false, prom: false, over: false, coro: NO_CORO, aout: NONE, is_coro: false, lend_ok: false, pt: 0, mutp: 0,
+            bhd: 0, within: None, seenp: vec![], said: false, saids: vec![], binds: vec![], implied: vec![], sized: false, rlx: 0, szd: 0, lf: 0, gener: false, ghost: false, used: false, halfo: false, half_or: 0, stop: 0, ufld: (0, vec![]), whole: false, unsure: false, prom: false, over: false, coro: NO_CORO, aout: NONE, is_coro: false, lend_ok: false, pt: 0, mutp: 0,
             block_start: 0, last_call: 0, last_side: 0, dead: false, div: false, nostruct: false, safe: false,
             need_safe: false, hints: vec![], mwant: NONE, hinted: 0, guess: false, strict: false, opens: vec![], asms: vec![], alt_lo: usize::MAX,
             again: vec![], choosing: false, choice: vec![], chosen: 0, cmode: false, kclo: false, inner: false, kctx: false,
@@ -2783,9 +2784,9 @@ impl<'g> Fx<'g> {
     fn addr(&mut self, p: Ref, off: u32) -> Ref { if off == 0 && (rk(p) != LOC || !self.safe) { p } else { self.e1(op::PADD, 0, p, off) } }
     fn label(&mut self) -> u32 { self.b.labels.push(Lab { refs: 0, alias: 0 }); self.b.labels.len() as u32 - 1 }
     fn lref(&mut self, l: u32) { if !self.dead { self.b.labels[l as usize].refs += 1; } }
-    fn bind(&mut self, l: u32) { if self.b.labels[l as usize].refs > 0 { self.dead = false; self.raw(op::LABEL, 0, 0, l, 0); self.block_start = self.pos(); } }
+    fn bind(&mut self, l: u32) { if self.b.labels[l as usize].refs > 0 { (self.dead, self.ghost) = (false, false); self.raw(op::LABEL, 0, 0, l, 0); self.block_start = self.pos(); } }
     /// What follows is not reached because a condition is known.
-    fn dead_branch(&mut self) { self.cold = self.pos(); if self.gener { self.raw(op::NOP, DEADB, 0, 0, 0); self.b.deadb = true; } }
+    fn dead_branch(&mut self) { self.cold = self.pos(); if self.gener || *self.g.strict { self.raw(op::NOP, DEADB, 0, 0, 0); self.b.deadb = true; self.ghost = *self.g.strict; } }
     fn jmp(&mut self, l: u32) { self.lref(l); self.raw(op::JMP, 0, 0, l, 0); self.dead = true; }
     fn br(&mut self, sense: bool, c: Ref, l: u32) {
         if let Some(v) = self.b.cval(c) { if (v != 0) == sense { let live = !self.dead; self.jmp(l); if live { self.dead_branch(); } } return; }
@@ -3362,7 +3363,7 @@ impl<'g> Fx<'g> {
                     if DR && self.due() > m { r = self.rv(r); self.leave(m); }
                     let J(c, l1) = self.boolv(r) else { unreachable!() };
                     let (t, f) = self.jl[l1 as usize];
-                    if self.sh(r.ty()) == t::NEVER { self.dead = true; }
+                    if self.sh(r.ty()) == t::NEVER { (self.dead, self.ghost) = (true, false); }
                     self.div = div;
                     let mine = if pr == 2 { f } else { t };
                     if mine != 0 { self.alias(mine, lab); }
@@ -4994,7 +4995,7 @@ impl<'g> Fx<'g> {
             if a != NOREF { self.u(a); } if b != NOREF { self.u(b); }
             self.raw(op::RET, 0, 0, a, b);
         }
-        self.dead = true;
+        (self.dead, self.ghost) = (true, false);
     }
     #[inline(never)]
     fn path_expr(&mut self, want: Ty, dst: Dst) -> E {
@@ -5636,7 +5637,7 @@ impl<'g> Fx<'g> {
             self.drop_run(l.last().map_or(m, |x| x.1), h);
         }
         if !self.dead { self.jmp(end); }
-        self.dead = true;
+        (self.dead, self.ghost) = (true, false);
         self.bind(ok);
         end
     }
@@ -5947,7 +5948,7 @@ impl<'g> Fx<'g> {
         self.cx.push(LoopCx { cond: false, due, broken: false, label, brk, cont: NONE, res: E::new(t::NEVER, Unit), dst: m.dst, slot: m.slot, want: m.want, hint: m.hint, is_loop: true, mem: false, never: false });
         self.break_(self.cx.len() - 1, true);
         let c = self.cx.pop().unwrap();
-        self.dead = true;
+        (self.dead, self.ghost) = (true, false);
         self.div = div | !c.broken;
         self.bind(c.brk);
         let e = self.merged(Merge { out: c.brk, back: false, code: false, ty: c.res.ty(), want: c.want, hint: c.hint, dst: c.dst, slot: c.slot, any: c.res.v() != Unit, mem: c.mem, never: c.never }, dst);
@@ -5987,7 +5988,7 @@ impl<'g> Fx<'g> {
             self.leave(m);
             if !self.dead { self.jmp(head); }
             let c = self.exit_loop();
-            self.dead = true;
+            (self.dead, self.ghost) = (true, false);
             self.div = div | !c.broken;
             self.bind(c.brk);
             return self.merged(Merge { out: c.brk, back: false, code: false, ty: c.res.ty(), want: c.want, hint: c.hint, dst: c.dst, slot: c.slot, any: c.res.v() != Unit, mem: c.mem, never: c.never }, dst);
@@ -6010,7 +6011,7 @@ impl<'g> Fx<'g> {
             self.pop_scope(mark);
             if !self.dead { self.jmp(head); }
             self.exit_loop();
-            self.dead = true;
+            (self.dead, self.ghost) = (true, false);
             if scr != m { self.bind(f); self.not_variant(f); self.leave(m); if !self.dead { self.jmp(brk); } }
             self.bind(brk);
             self.div = div;
@@ -6412,7 +6413,7 @@ impl<'g> Fx<'g> {
         }
         let on = self.label();
         if !self.dead { self.jmp(on); }
-        self.dead = true;
+        (self.dead, self.ghost) = (true, false);
         self.bind(other);
         self.not_variant(other);
         let sch = if self.dr { self.due_was(m, sch) } else { sch };
@@ -6426,7 +6427,7 @@ impl<'g> Fx<'g> {
         self.div = div;
         for (n, v) in names { self.scope[n as usize] = v; }
         if self.dr { self.due_again(sch); }
-        self.dead = true;
+        (self.dead, self.ghost) = (true, false);
         self.bind(on);
         self.want(k::SEMI, "`;`");
     }
@@ -6823,7 +6824,7 @@ impl<'g> Fx<'g> {
         let fun = &g.fns[f];
         let mut fret = fun.ret;
         (self.inbody, self.holes, self.uns) = (true, true, fun.unsaf && !fun.feat);
-        self.gener = fun.np != 0;
+        (self.gener, self.ghost) = (fun.np != 0, false);
         self.cur = f as u32;
         if f < g.base.fns as usize || fun.konst && fun.np != 0 { self.drops_on(); }
         self.openp = if self.wide { self.relaxed_of(f) } else { 0 };

@@ -69,7 +69,7 @@ pub const DF_PACK: u16 = 8;
 pub const ST_DEAD: u32 = u32::MAX; pub const ST_LIVE: u32 = u32::MAX - 1;
 /// Bits of `Inst::x` for value-producing instructions; the low 14 bits are a placement hint.
 pub const CROSS: u16 = 1 << 15; // value outlives its register scope: lives in local `hint`
-pub const DEADB: u16 = 1; // of a NOP: here begins a branch that is not taken, in a generic body. Constants named in it must have a value all the same
+pub const DEADD: u16 = 2; /** Likewise: in such a branch a value of the type of the `NOP` is dropped. */ pub const DEADB: u16 = 1; // of a NOP: here begins a branch that is not taken, in a generic body. Constants named in it must have a value all the same
 pub const FUSED: u16 = 1 << 14; // compare (or `ISVAR`) consumed by the branch right after it
 pub const HINT: u16 = FUSED - 1;
 pub const HARG: u16 = 1; // hints 1..=8: argument register; HLOC + n: local n
@@ -346,6 +346,7 @@ impl<'a> Ir<'a> {
     #[cold]
     #[inline(never)]
     pub fn required(&self, g: &crate::glob::G) {
+        if *g.strict { crate::mention::note(g, self); }
         let mut on = false;
         for i in self.insts {
             match i.op {
