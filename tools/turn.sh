@@ -11,4 +11,8 @@ turn_kind=-x; case $0 in *busy) turn_kind=-s; while :; do
   if ((turn_n <= 3 || $(awk '/^MemAvailable/ { print int($2 / 1048576) }' /proc/meminfo) >= 12)); then for ((turn_i = 1; turn_i <= turn_n; turn_i++)); do exec 7>> "$turn_d/busy.$turn_i"; flock -n 7 && break 2; done; fi; sleep 0.5; done;; esac
 exec 8>> "$turn_d/gate.lock"; flock 8; exec 9>> "$turn_d/machine.lock"; flock $turn_kind 9; exec 8>&-; rm -f "$turn_d/queue/$turn_t"
 export DERUST_CACHE=${DERUST_CACHE:-$HOME/src/derust/target/std}
+# No dumps of programs that crash. Where the system gives dumps to a program (systemd-coredump), a limit of 0 does not prevent them, one of a single byte does;
+# the filter makes them nearly empty where a script below sets 0 again.
+prlimit --pid $$ --core=1:1
+echo 0 > /proc/self/coredump_filter
 "$@" 7>&- 9>&-

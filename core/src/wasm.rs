@@ -195,6 +195,7 @@ impl Gen for Wasm {
                 op::COPY => { let e = ins.a as usize; let x = [b.extra[e], b.extra[e + 1], b.extra[e + 2], b.extra[e + 3]]; let n = g.layout(res(g, b.ltres, ins.ty)).size; let s = self.at(b, x[2]); let d = self.at(b, x[0]); self.copy((d.0, d.1 + x[1] as i32), (s.0, s.1 + x[3] as i32), n); }
                 op::FILL => self.fill(g, b, i),
                 op::DROP => self.drop_value(g, b, i),
+                op::HIDE => self.drop1(b, ins.a),
                 op::DSET => { let l = if ins.b == 0 { std::slice::from_ref(&ins.a) } else { &b.extra[ins.a as usize..(ins.a + ins.b) as usize] }; for &l in l { let h = self.home[l as usize]; if h != i32::MAX { self.i32(ins.x as i32); self.set(h as u32); } } }
                 op::CHKEQ | op::CHKNE => { let k = g.layout(res(g, b.ltres, ins.ty)).kind; self.check(g, b, k, if ins.op == op::CHKEQ { op::NE } else { op::EQ }, ins); }
                 op::CHKIDX | op::CHKLE => { self.check(g, b, 10, if ins.op == op::CHKIDX { op::GE } else { op::GT }, ins); }

@@ -14,7 +14,7 @@ ssh "$host" "cd ~/$F || exit 1; cat > loop.new && mv loop.new loop.sh; echo $sha
 # Made by tools/fuzzloop.sh, runs in target/fuzzall. A new text of it counts from the next start on.
 D=~/src/derust; cd $D/target/fuzzall || exit 1; exec 9> loop.lock; flock -n 9 || exit 0; mkdir -p use
 export CARGO_HOME=$D/target/cargo-home TMPDIR=$D/target/tmp PATH=$HOME/.cargo/bin:$PATH PYTHONDONTWRITEBYTECODE=1 DERUST_CACHE=$D/target/std
-renice -n 19 $$ > /dev/null; ulimit -c 0; have=
+renice -n 19 $$ > /dev/null; prlimit --pid $$ --core=1:1; echo 0 > /proc/self/coredump_filter; have=
 idle() { local a b; read -r _ a1 a2 a3 a4 a5 a6 a7 a8 _ < /proc/stat; sleep 10; read -r _ b1 b2 b3 b4 b5 b6 b7 b8 _ < /proc/stat
   a=$((b4 + b5 - a4 - a5)); b=$((b1 + b2 + b3 + b4 + b5 + b6 + b7 + b8 - a1 - a2 - a3 - a4 - a5 - a6 - a7 - a8)); echo $((a * $(nproc) / (b ? b : 1))); }
 f() { python3 bin/$have/tools/fuzzall.py --cc bin/$have/core/target/release/derust --dir . --run loop-$have --commit $have "$@"; }
