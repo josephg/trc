@@ -1414,6 +1414,15 @@ fn same_bounds(g: &'static G, fx: &mut fx::Fx, a: &Adt, im: &TImpl) {
     fx.enter_wf(a.b0, a.nb, None, a.tok - 1);
     for b in g.bounds.slice(im.b0 as usize, im.nb as usize) { let t = g.subst(b.args, &to); let t = fx.nz(t); fx.demand(b.tr, t, im.tok); }
 }
+/// A parameter that needs no size in type `a` needs none in the impl of `Drop` either.
+fn same_sizes(g: &G, a: u32, im: &TImpl) {
+    let Tk::App(_, s, n) = g.tys[(im.args & BASE) as usize] else { return };
+    if im.rlx == !0 || g.in_core(g.adts[a as usize].module) { return; }
+    for (i, t) in g.tylist.slice(s as usize, n as usize).iter().enumerate() {
+        let j = t.wrapping_sub(t::PARAM0);
+        if j < 64 && im.rlx >> j & 1 == 0 && fx::relaxed(g, a, i as u32) { fail(im.tok, "`Drop` impl requires a size of a type parameter, but the type it is implemented for does not"); }
+    }
+}
 /// Marks the names of core through which one gets at types that need drop: of these, and of fns and constants that have such a type somewhere in their
 /// own. Methods of these types and of traits for them are not among them, as one must have a value or the name first. Others that give one, as `to_vec`
 /// and the `to_owned` of `str`, which is called without a look at that of the trait, are often names of other methods too: these get `gives`, and count when one is called, see `Fx::leads`.
@@ -1740,7 +1749,7 @@ fn drop_bounds(g: &'static G, fx: &mut fx::Fx) {
     for i in g.base.adts as usize..g.adts.len() {
         let a = &g.adts[i];
         if a.derive >> COPY & 1 != 0 && g.nd(if a.np == 0 { a.ty } else { g.intern_app(i as u32, &(0..a.np).map(|i| t::PARAM0 + i).collect::<Vec<Ty>>()) }) == 2 { fail(a.tok, "the trait `Copy` cannot be implemented for this type: a field needs drop"); }
-        if a.drop != 0 { same_bounds(g, fx, a, &g.timpls[a.drop as usize - 1]); }
+        if a.drop != 0 { let im = &g.timpls[a.drop as usize - 1]; same_bounds(g, fx, a, im); same_sizes(g, i as u32, im); }
     }
 }
 /// Impls of `CoerceUnsized` and `DispatchFromDyn` say that a struct can become another of its kind: one of its fields does, which must be able to.
@@ -2213,7 +2222,7 @@ fn signatures(g: &'static G, threads: usize, lib: bool) {
     if g.aliased.load(Relaxed) { g.unlaid(&g.later.lock().unwrap()); }
     subt("layouts");
     *g.ready.get_mut() = 3;
-    for i in b..g.adts.len() { let a = &g.adts[i]; if a.repr & attr::TRANSPARENT != 0 || a.repr & attr::SIMD != 0 && a.kind != 3 { attr::thin(g, &g.adts[i]); } }
+    for i in b..g.adts.len() { let a = &g.adts[i]; if a.repr & attr::TRANSPARENT != 0 || a.repr & attr::SIMD != 0 && a.kind != 3 { attr::thin(g, &g.adts[i]); } if a.repr & (attr::C | attr::PACKED) == attr::C | attr::PACKED { attr::aligned_within(g, a); } }
     let mut fx = fx::Fx::new(g);
     collect::within_check(g);
     fn_signatures(g, &mut fx, threads);

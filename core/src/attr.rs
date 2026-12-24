@@ -60,6 +60,8 @@ pub const OVERLAP: u32 = HELPER;
 pub const COIND: u32 = INTR;
 /// Before a type: `#[fundamental]`.
 pub const FUNDA: u32 = INTR;
+/// Before a fn of core: see `inline::LOOK`. In place of a lang item, which these are not.
+pub const LOOK: u32 = 255 << 16;
 const _: () = assert!(LANGS.len() < 255);
 /// In `Adt::der`.
 pub const OPEN: u8 = 1 << 7;
@@ -69,6 +71,9 @@ const IGNORED: &[&str] = &["allow_internal_unsafe", "allow_internal_unstable", "
     "ignore", "must_not_suspend", "no_builtins", "no_core", "no_link", "no_std", "non_exhaustive", "optimize", "pattern_complexity_limit", "move_size_limit", "must_use", "rustc_const_stable",
     "rustc_const_unstable", "sanitize",
     "should_panic", "stable", "target_feature", "type_length_limit", "unstable", "unstable_feature_bound", "used", "windows_subsystem"];
+/// Fns of core that lints are about, by `rustc_diagnostic_item`.
+const LOOKED: &[&str] = &["mem_drop", "ptr_drop_in_place", "ptr_drop_in_place_self", "mem_discriminant", "mem_variant_count", "ptr_null", "ptr_null_mut", "ptr_read", "ptr_read_unaligned", "ptr_replace",
+    "ptr_write", "ptr_write_bytes", "ptr_write_unaligned", "slice_from_raw_parts", "slice_from_raw_parts_mut", "ptr_copy", "ptr_copy_nonoverlapping", "ptr_swap", "ptr_swap_nonoverlapping"];
 /// Those of them that need a feature, by its bit in `mac::FEATS`.
 const GATED: &[(&str, u64)] = &[("allow_internal_unsafe", AIUNSAFE), ("allow_internal_unstable", AIUNSTABLE), ("coverage", COVERAGE), ("move_size_limit", MOVELIMIT), ("must_not_suspend", SUSPEND),
     ("pattern_complexity_limit", RUSTC), ("sanitize", SANITIZE), ("stable", STAGED), ("unstable", STAGED), ("unstable_feature_bound", STAGED), ("rustc_const_stable", STAGED), ("rustc_const_unstable", STAGED)];
@@ -203,9 +208,10 @@ pub fn other(g: &G, p: u32, end: u32, r: &mut u32) {
         // The real core has no other name for these.
         "rustc_diagnostic_item" if crate::inside() => if g.tok(p + 2) & 63 == k::STR {
             let l = &str_bytes(g.lit(value(g, p, end)), 0)[..];
-            let l: &[u8] = match l { b"PartialEq" => b"partial_eq", b"Eq" => b"eq", b"IntoIterator" => b"into_iterator", b"Debug" | b"Default" | b"Hash" | b"Ord" | b"Result" => l, _ => return };
+            let l: &[u8] = match l { b"PartialEq" => b"partial_eq", b"Eq" => b"eq", b"IntoIterator" => b"into_iterator", b"Debug" | b"Default" | b"Hash" | b"Ord" | b"Result" => l, _ => { if LOOKED.contains(&std::str::from_utf8(l).unwrap_or("")) { *r |= LOOK; } return } };
             if let Some(i) = crate::glob::LANGS.iter().position(|x| x.as_bytes() == l) { *r |= (i as u32 + 1) << 16; }
         }
+        "rustc_no_implicit_autorefs" if crate::inside() => *r |= LOOK,
         _ if IGNORED.contains(&n) => if let Some(x) = GATED.iter().find(|x| x.0 == n) { g.needs(p, x.1); }
         // More pairs of impls conflict with it, but no program has another meaning.
         // An old name of `macro_use`.
@@ -742,6 +748,23 @@ pub fn thin(g: &G, a: &Adt) {
         return;
     }
     if g.fields.slice(a.f0 as usize, a.nf as usize).iter().filter(|f| !g.empty(f.ty)).count() > 1 { fail(a.tok, "transparent type needs at most one field of a size or alignment that is not trivial"); }
+}
+/// The `const` at `at` with the attributes at `p..end`, of which one gives it a name for the linker: rustc denies `no_mangle` there.
+#[cold]
+pub fn no_symbol(g: &G, p: u32, end: u32, at: u32) {
+    each(g, p, end, &mut |p, _| if g.name(g.tok(p) >> 6) == "no_mangle" { crate::fx::denied::found(g, at, crate::lint::l::no_mangle_const_items, "const items should never be `#[no_mangle]`"); });
+}
+/// Does a type that is `repr(C, packed)` have one in it that is `repr(C, align)`, within others that are `repr(C)`?
+#[cold]
+pub fn aligned_within(g: &G, a: &Adt) {
+    fn has(g: &G, a: &Adt, on: &mut Vec<u32>) -> bool {
+        g.fields.slice(a.f0 as usize, a.nf as usize).iter().any(|f| g.adt(f.ty).filter(|_| mods(f.ty) == 0).is_some_and(|x| {
+            if x.kind == 3 || x.repr & C == 0 || on.contains(&x.tok) { return false; }
+            on.push(x.tok);
+            x.repr & ALIGNED != 0 || has(g, x, on)
+        }))
+    }
+    if has(g, a, &mut vec![a.tok]) { crate::fx::denied::found(g, a.tok, crate::lint::l::aligned_fields_in_packed, "packed type cannot transitively contain a `#[repr(align)]` type"); }
 }
 impl G {
     /// Is it promised that `a` is like its private field? Those of core that are `transparent` say so, by `rustc_pub_transparent`.

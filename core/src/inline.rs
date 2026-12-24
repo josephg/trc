@@ -16,7 +16,7 @@ const MARK: u8 = op::NOP;
 /// that a callee brings to the frame, and four times that for all of them.
 pub const HINTED: usize = 100; /** The same where the program has no `-O`: programs are as fast, and it is less work. */ const FEW: usize = 40; /** No limit is above it. */ const MOST: usize = 128; const LARGE: usize = 4000; const DEEP: u32 = 12; /** The `drop` of a type that is longer is called, except in loops. */ const GLUE: u32 = 12; /** In `seen` and `done`: it calls itself. */ const RING: usize = 3; const FRAME: u32 = 256;
 /// `Func::inl`.
-pub const HINT_: u8 = 1; pub const NEVER: u8 = 2; /** The linker knows its name. */ pub const OUT: u8 = 4;
+pub const HINT_: u8 = 1; pub const NEVER: u8 = 2; /** The linker knows its name. */ pub const OUT: u8 = 4; /** Of core: a lint is about its calls, see denied.rs. */ pub const LOOK: u8 = 8;
 /// `Ir::info`: its only `RET` is at its end.
 pub const SINGLE: u32 = 1; /** It may write to memory that is not its own, or what it calls. */ const WRITES: u32 = 2; /** It writes its result through `sret`. */ const PUTS: u32 = 4;
 /// `Local::flags`: in memory, and nothing writes to it or has its address.
@@ -1898,7 +1898,7 @@ impl Inl {
         }
         let found = self.split();
         if found || self.s.known { self.values(); }
-        if self.opt.has(crate::opt::SELECT) && g.pw == 8 { self.selects(b.nochk(g)); }
+        if self.opt.has(crate::opt::SELECT) && g.pw == 8 { let wraps = self.opt.has(crate::opt::WRAP) && self.s.lib & crate::pre::CHECKED == 0; /* what came from a fn without checks wraps already */ self.selects(wraps); }
         self.finish(b);
         if *crate::verify::ON { crate::verify::verify(g, &self.s.out.ir(), "after inlining"); }
     }

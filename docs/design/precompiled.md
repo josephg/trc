@@ -206,6 +206,44 @@ It was a factor and a constant. The factor: alloc and std have types that need d
 The constant, some 1.4 ms at first and 1 ms since hello world takes 2.8 M instructions in place of 4.4 (0.9 M with our library; Linux, `-j1`) [M], is left: about twice the page faults (1,250 for 610), over the tables of twelve crates, and the 1,800 instances that `println!` links. `hot.txt` puts what every program reaches side by side, which took a fifth of the link.
 What finds a value that needs drop while `mayd` is off: a build that fails at each place of such a type, on all of tests/ui with `--std real`. It found that `"abc".to_owned()` leaked.
 
+## The real std, for programs that use much of it
+
+x86-64 (simbox), `-j1`, PGO build 097ae250, without the borrow checker, 24 Dec 2026 [M]:
+
+| | ours | real, `-C opt=-lib` | real |
+|---|---|---|---|
+| n100, ms | 162 | 201 | 269 |
+| n100, M instructions | 849 | 1012 | 1397 |
+| n100l, ms | 168 | 215 | 304 |
+| n100l, M instructions | 900 | 1103 | 1591 |
+| fns in the program, n100 / n100l | 30,000 / 35,000 | 44,000 / 51,000 | 26,000 / 23,000 |
+
+- **Over two thirds is the optimiser on bodies of the library** that a program makes the code of: about 405 M instructions on n100, less some 25 M that code generation saves. With our own library that is off by default (`-C opt=+lib` costs
+  it 249 M). It is worth it: without it bench/runtime takes 1.45 times as long as with our library, with it 0.86 (geometric means, no `-O`, one layout).
+- **Fewer bodies do not do.** Only those with a loop: n100 -22 % instructions, but programs take 1.59 times as long, `grid` 3.2 times: `index`, `deref` and `len` of a `Vec` have no loop and are called in one.
+- **No line stands out**; it is their number: 20,667 bodies on n100, 13 instructions in and 12 out on average, about 20,000 machine instructions each. Half of them are 61 fns with over 100 types each.
+- **They are the same again and again.** 73 % (of the number and of the time) come out with the length of an earlier one of the same fn. Compared as machine code, with calls by what they reach, 8,000 of the 25,500 fns of n100 are copies
+  of another one, 20,400 of 43,800 without the optimiser; n100l 7,400 of 22,500 and 27,800 of 50,100. These are upper bounds for what follows.
+- **Ready in the image** could be at most 2,080 of 17,000 (n100): the others name a type or a closure of the program.
+- The rest, 163 M on n100, is 1.47 times the instances: `subst`, code generation, constants with a `Layout`, places of panics.
+
+### Tried, not kept: one instance for all types that a body sees only by their layout
+Branch `shared` (8e323a4e), only for `-j1`. The key of an instance is its generic body and all that this body asks of its types: layouts and scalars in them, places of fields, tests of variants, values of constants, whether something is dropped, what is known behind a
+reference, and for each call the shared instance that it reaches. So closures and calls through traits are covered, and a key is known before the optimiser runs. The programs did the same, six of bench/runtime took as long as before.
+M1 Pro, `-j1`, not PGO, M instructions [M]; "free": the same, less what finding the keys costs (measured by finding them and not sharing):
+
+| | without | with | free |
+|---|---|---|---|
+| n100 | 1844 | 1985, +7.6 % | -4.0 % |
+| n100l | 2069 | 2243, +8.4 % | -3.5 % |
+| r100 | 704 | 658, first run disturbed | -0.4 % |
+| code, n100 / n100l / r100 | | | -6.1 % / -3.0 % / -2.6 % |
+
+- Of 30,900 instances of n100 that are asked for, 7,700 were like another one (n100l 10,700 of 35,600). They are the shortest: a third of the fns are copies, but only 6 % of the bytes.
+- Finding a key costs some 6,900 machine instructions here. Even at no cost at all it would not be worth a rule that every change of the optimiser has to keep.
+- No single criterion keeps the others apart: without telling apart what is dropped, 1,500 fewer remain on n100, without constants 1,800 fewer on n100l; without all but the layouts (wrong code) n100 gains 3.8 % and n100l 7.8 %.
+- That 73 % of the bodies come out as long as an earlier one of the same fn, as said above, does not mean that they are the same.
+
 ## Left open
 - With several threads, may a program's thread need an instance of the image that was left out and be waiting for it? No new case, as it is compiled like all others [I].
 - Whether checked variants of the 60 marked fns are worth a place in the image, or are compiled on demand.
