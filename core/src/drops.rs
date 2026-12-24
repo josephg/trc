@@ -52,6 +52,8 @@ struct Pend { src: u32, p: Ref, ty: Ty, sel: Vec<(u32, u32)>, done: bool }
 pub struct Term { pub st: u32, pub end: u32, cur: u32, close: u32, /** Before a method: what is before it is an operand. */ dot: u32 }
 #[derive(Default)]
 pub struct Drops {
+    /// Is a pattern binding what it finds?
+    pub binds: bool,
     /// Edition 2024: what the condition of an `if let` leaves is dropped before `else`, what the tail of a block leaves before its variables.
     pub y24: bool,
     sch: Stack,
@@ -220,8 +222,8 @@ impl Fx<'_> {
         let fixed = rk(p) == OBJ && !self.g.ob(ri(p)).cst;
         if !(ptr | elem | fixed) || self.builtin(COPY, ty) != 0 || self.sh(ty) == t::NEVER { return; }
         let t = self.tn(ty);
-        if elem { self.err(format!("cannot move out of type `[{t}]`, a non-copy array or slice")); }
-        if ptr { fail(self.p.saturating_sub(1), format!("cannot move out of a value of type `{t}` which is behind a pointer")); }
+        if elem { fail(self.moves_at(), format!("cannot move out of type `[{t}]`, a non-copy array or slice")); }
+        if ptr { fail(self.moves_at(), format!("cannot move out of a value of type `{t}` which is behind a pointer")); }
         let o = ri(p) as u32;
         if let Some(c) = (0..self.g.consts.len()).map(|i| &self.g.consts[i]).find(|c| c.kind != 0 && c.obj == o) { self.err(format!("cannot move out of static item `{}`", self.g.name(c.name))); }
     }
@@ -229,7 +231,7 @@ impl Fx<'_> {
     fn solid(&self, t: Ty) -> bool { self.adt_of(t).is_some_and(|d| self.g.adts[d as usize].drop != 0 && d != self.g.lang[La::BOX as usize]) }
     fn movable(&self, q: u32) {
         let mut a = self.b.paths[q as usize].par;
-        while a != NONE { let x = self.b.paths[a as usize]; if self.solid(self.sh(x.ty)) { self.err(format!("cannot move out of type `{}`, which implements the `Drop` trait", self.tn(x.ty))); } a = x.par; }
+        while a != NONE { let x = self.b.paths[a as usize]; if self.solid(self.sh(x.ty)) { fail(self.moves_at(), format!("cannot move out of type `{}`, which implements the `Drop` trait", self.tn(x.ty))); } a = x.par; }
     }
     /// The pattern has tested the place for a variant; label `fl` is where to go if it is another one.
     #[inline]
@@ -587,7 +589,7 @@ impl Fx<'_> {
     #[inline(never)]
     pub(super) fn bind_value(&mut self, name: u32, e: E) -> V {
         let src = self.path_at(e);
-        if !self.dead { if src != NONE { self.movable(src); } else if let L(p, o) = e.v() { if mods(e.ty()) == 0 { self.unowned(p, o, e.ty()); } } }
+        if !self.dead { self.d.binds = true; if src != NONE { self.movable(src); } else if let L(p, o) = e.v() { if mods(e.ty()) == 0 { self.unowned(p, o, e.ty()); } } self.d.binds = false; }
         let v = self.pre0::<false>(e).v();
         let e = E::new(e.ty(), v);
         let old = self.bound(name);

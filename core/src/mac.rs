@@ -642,7 +642,7 @@ impl G {
         if self.tok(q) == kw(s::PUB) || self.tok(q) & 63 == k::IDENT && (self.tok(q + 1) & 63 == k::IDENT || self.tok(q + 1) & 63 == k::KW && self.tok(q + 1) != kw(s::AS)) { return self.skip_item(q); }
         let e = self.stmt_end(q);
         if e < end && self.tok(e) == k::SEMI && self.tok(e - 1) != k::SEMI { return e + 1; }
-        if e < end && !matches!(self.tok((q..e).rev().find(|x| self.tok(*x) & 63 != k::NTC).unwrap_or(q)) & 63, k::RC | k::SEMI) { fail(e, "expected `;` or `}`"); }
+        if e < end && !matches!(self.tok((q..e).rev().find(|x| self.tok(*x) & 63 != k::NTC).unwrap_or(q)) & 63, k::RC | k::SEMI) { fail(e - 1, "expected `;` or `}`"); }
         e
     }
     /// The end of the variant at `q`, which is cut out, with its comma.
@@ -989,7 +989,7 @@ pub struct X<'g> {
     /// Per variable: where the transcriber is, (level, index).
     at: Vec<(u32, u32)>,
     /// Expansions being read, one within the other.
-    pub depth: u32, marks: bool,
+    pub depth: u32, marks: bool, /** Where the rule that got furthest did not match. */ far: u32,
     pub locals: Vec<LocalMac>,
     /// Contexts of expansions of these that say `GLOBAL`: position, index in `locals`.
     home_of: Vec<(u32, u32)>,
@@ -1007,7 +1007,7 @@ pub struct X<'g> {
     known: Box<[Cell<((u32, u32, u32), *const Macro)>]>,
 }
 impl<'g> X<'g> {
-    pub fn new(g: &'g G) -> Self { X { g, base: 0, end: 0, pos: 0, start: 0, call: 0, notes: vec![], cur: vec![], nxt: vec![], bb: vec![], ev: vec![], order: vec![], lv: vec![], reps: vec![], at: vec![], depth: 0, marks: false, locals: vec![], home_of: vec![], module: 0, live: 0, scope: None, until: NONE, first: false, expr: false, home: Cell::new((NONE, false)), uses: vec![], known: vec![Cell::new(((NONE, 0, 0), std::ptr::null())); KNOWN].into() } }
+    pub fn new(g: &'g G) -> Self { X { g, base: 0, end: 0, pos: 0, start: 0, call: 0, notes: vec![], cur: vec![], nxt: vec![], bb: vec![], ev: vec![], order: vec![], lv: vec![], reps: vec![], at: vec![], depth: 0, marks: false, far: 0, locals: vec![], home_of: vec![], module: 0, live: 0, scope: None, until: NONE, first: false, expr: false, home: Cell::new((NONE, false)), uses: vec![], known: vec![Cell::new(((NONE, 0, 0), std::ptr::null())); KNOWN].into() } }
     /// Forgets all expansions.
     #[inline]
     pub fn reset(&mut self) { self.pos = self.base; self.depth = 0; self.home.set((NONE, false)); self.notes.clear(); if !self.locals.is_empty() { self.locals.clear(); self.home_of.clear(); } }
@@ -1283,6 +1283,7 @@ impl<'g> X<'g> {
         if m.native == Native::Item { fail(call, format!("unsupported: macro `{}`", self.g.name(m.name))); }
         if m.native != Native::No { return if m.native.foreign() { self.bang(m, call, open) } else { self.native(m.native, call, open) }; }
         let (s, e) = (open + 1, open + (self.g.tok(open) >> 6));
+        self.far = call;
         for arm in &m.arms {
             if !self.run(arm, s, e, call) { continue; }
             self.begin(call, m.at.load(Relaxed), m.open | if m.inner { INNER } else { 0 }, &m.ctxs);
@@ -1290,7 +1291,7 @@ impl<'g> X<'g> {
             self.write(m, arm, 0, arm.out.len());
             return self.done(m.ctxs.len());
         }
-        fail(call, format!("no rules of `{}` expected these arguments", self.g.name(m.name)))
+        fail(if self.far < s || self.far >= e { call } else { self.far }, format!("no rules of `{}` expected these arguments", self.g.name(m.name)))
     }
     /// Expands the call of `m`, which has no `ctxs`: then with `marks` all that it writes has the place it is from as `side` word.
     #[cold]
@@ -1326,9 +1327,9 @@ impl<'g> X<'g> {
                             if sk.half { th.ip += 1; break; }
                         }
                         Op::Name(x, p) if g.rawed(x, p) == t => q += 1,
-                        Op::Tok(_) | Op::Name(..) | Op::Open(_) | Op::Frag(..) => return false,
+                        Op::Tok(_) | Op::Name(..) | Op::Open(_) | Op::Frag(..) => { self.far = self.far.max(q); return false; }
                         Op::Sep(x) if x != t => th.ip += 1,
-                        Op::End => { if q == e { self.matched(arm, th.ev); } return q == e; }
+                        Op::End => { if q == e { self.matched(arm, th.ev); } else { self.far = self.far.max(q); } return q == e; }
                         _ => break,
                     }
                     th.ip += 1;
@@ -1364,7 +1365,7 @@ impl<'g> X<'g> {
             }
             if q == e { if ends > 1 { fail(call, "ambiguity: multiple successful parses"); } if ends == 1 { self.matched(arm, end); } return ends == 1; }
             match (self.nxt.len(), self.bb.len()) {
-                (0, 0) => return false,
+                (0, 0) => { self.far = self.far.max(q); return false; }
                 (_, 0) => { std::mem::swap(&mut self.cur, &mut self.nxt); if sk.half { (sk.half, sk.eq) = (false, false); } q += 1; }
                 (0, 1) => {
                     let th = self.bb[0];
@@ -1443,7 +1444,7 @@ impl<'g> X<'g> {
                 Out::Var(v, mode) => {
                     let x = &arm.vars[v as usize];
                     let (l, n) = self.at[v as usize];
-                    if l != x.depth { fail(self.g.tok(self.start), format!("variable `{}` is still repeating at this depth", self.g.name(x.sym))); }
+                    if l != x.depth { fail(self.near_out(arm, i), format!("variable `{}` is still repeating at this depth", self.g.name(x.sym))); }
                     let (a, b) = self.lv[(x.base + l) as usize][n as usize];
                     if mode & UNFIT != 0 && mode & INARG == 0 { fail(a, format!("cannot use a `{}` macro fragment here", self.g.frag_name(x.kind))); }
                     if mode & CMP != 0 && mode & INARG == 0 && matches!(x.kind, fr::EXPR | fr::EXPR21) { let mut sk = Skim { g: self.g, half: false, eq: false, halfo: false, cmp: false }; sk.expr(a, false); if sk.cmp { fail(a, "comparison operators cannot be chained"); } }
@@ -1458,11 +1459,11 @@ impl<'g> X<'g> {
                         let x = &arm.vars[v as usize];
                         if lv == x.depth { continue; }
                         let (s, c) = self.lv[(x.base + lv) as usize][j as usize];
-                        if n != NONE && n != c { fail(self.g.tok(self.start), format!("meta-variable `{}` repeats {c} times, but another repeats {n} times", self.g.name(x.sym))); }
+                        if n != NONE && n != c { fail(self.near_out(arm, i), format!("meta-variable `{}` repeats {c} times, but another repeats {n} times", self.g.name(x.sym))); }
                         n = c;
                         old.push((v, (lv, j), s));
                     }
-                    if n == NONE { fail(self.g.tok(self.start), "attempted to repeat an expression containing no syntax variables matched as repeating at this depth"); }
+                    if n == NONE { fail(self.near_out(arm, i), "attempted to repeat an expression containing no syntax variables matched as repeating at this depth"); }
                     for j in 0..n {
                         if j != 0 && sep != 0 { self.need(1); let c = self.own(m, sep); self.meet(self.g.tok(sep)); self.push(norm(self.g.tok(sep)), c); }
                         for &(v, (lv, _), s) in &old { self.at[v as usize] = (lv + 1, s + j); }
@@ -1476,6 +1477,13 @@ impl<'g> X<'g> {
             }
             i += 1;
         }
+    }
+    /// The place of `arm.out[i]`, or of a token next to it. Of a macro of a library: the call.
+    #[cold]
+    fn near_out(&self, arm: &Arm, i: usize) -> u32 {
+        let before = arm.out[..i].iter().rev().find_map(|o| match *o { Out::Run(s, n) => Some(s + n), Out::Crate(q) => Some(q), _ => None });
+        let behind = || arm.out[i..].iter().find_map(|o| match *o { Out::Run(s, _) | Out::Crate(s) => Some(s), _ => None });
+        before.or_else(behind).filter(|q| self.g.own(*q)).unwrap_or(self.g.tok(self.start))
     }
     fn number(&mut self, m: &Macro, q: u32, n: u32) { self.need(1); let c = self.own(m, q); self.push(tok(k::INT, n), c); }
     /// `${concat(..)}` and `${concat_str(..)}`, whose name is at `p`.
@@ -2020,8 +2028,12 @@ impl G {
     /// Notes where `e` is in the source: in the text of a macro of this crate, and the call.
     #[cold]
     pub fn locate(&self, e: &mut crate::glob::CompileError) {
-        if e.by == 0 { e.by = self.text_of(e.tok); }
-        e.tok = self.srcpos(e.tok);
+        if e.by == 0 { e.by = self.last_of(self.text_of(e.tok)); }
+        e.tok = self.last_of(self.srcpos(e.tok));
+    }
+    /// `q`, but the last token of a file instead of its end.
+    fn last_of(&self, q: u32) -> u32 {
+        if q != 0 && q < X0 && self.tok(q) == k::EOF && self.cut(q).is_some_and(|c| c.base < q) { q - 1 } else { q }
     }
     /// Where this crate has the token at `q`: in the innermost macro of its own that wrote it, else in the call.
     fn text_of(&self, q: u32) -> u32 {
@@ -2045,6 +2057,14 @@ impl G {
     }
     /// The last of the contexts in front of the expansion that the token at `q` is in.
     fn head_of(&self, q: u32) -> Option<u32> { (X0..q).rev().find(|h| self.tok(*h) & 63 == 63).map(|h| h - 1) }
+    /// The next `=` behind `q` that is not in brackets.
+    #[cold]
+    pub fn skip_eq(&self, mut q: u32) -> Option<u32> {
+        loop {
+            match self.tok(q) & 63 { k::EQ => return Some(q), k::SEMI | k::EOF | k::RP | k::RB | k::RC => return None, _ => {} }
+            q += if opens(self.tok(q)) { self.tok(q) >> 6 } else { 0 } + 1;
+        }
+    }
     /// The brackets with the arguments of the call at `q`.
     fn args_of(&self, mut q: u32) -> (u32, u32) { while !opens(self.tok(q)) { q += 1; } (q, q + (self.tok(q) >> 6)) }
     /// The token at `q` among the arguments of a macro that the compiler has itself: the first that looks like it.

@@ -592,7 +592,7 @@ impl<'g> Fx<'g> {
     #[inline]
     fn eat(&mut self, t: u32) -> bool { let r = self.t() == t; self.p += r as u32; r }
     #[inline]
-    fn want(&mut self, t: u32, what: &str) { if !self.eat(t) { self.err(format!("expected {what}")); } }
+    fn want(&mut self, t: u32, what: &str) { if !self.eat(t) { if t == k::SEMI { fail(self.p - 1, format!("expected {what}")); } self.err(format!("expected {what}")); } }
     #[cold]
     fn err(&self, m: impl Into<String>) -> ! { fail(self.p, m) }
     /// Where body `f` was being read, else its name.
@@ -3551,7 +3551,7 @@ impl<'g> Fx<'g> {
                 if self.bk.on { self.jot_type(e); }
                 let mut ty = self.sh(e.ty());
                 if mods(ty) == 0 && self.learn(ty) { ty = self.sh(ty); }
-                if mods(ty) == 0 { self.ufld.0 = 0; if DR { self.d.extm = under; } let e = self.over_deref(e); if DR { self.d.extm = false; } if let Some(e) = e { return e; } let m = format!("type `{}` cannot be dereferenced", self.tn(ty)); self.err(m); }
+                if mods(ty) == 0 { self.ufld.0 = 0; if DR { self.d.extm = under; } let e = self.over_deref(e); if DR { self.d.extm = false; } if let Some(e) = e { return e; } if self.is_var(ty) && !matches!(self.lk(ty), Lt::IntVar | Lt::FloatVar) { self.untold_of(tk0 + 1, self.p); } let m = format!("type `{}` cannot be dereferenced", self.tn(ty)); self.err(m); }
                 if self.der(ty).0 > MUTREF && !raw {
                     if !self.uns { self.risky("dereference of raw pointer", tk0); }
                     if let S(r) = e.v() { if self.b.cval(r) == Some(0) { let t = self.der(ty).1; self.deref_null(tk0, t); } }
@@ -3891,7 +3891,7 @@ impl<'g> Fx<'g> {
         let end = self.p + (self.t() >> 6);
         self.p += 1;
         let ns = std::mem::replace(&mut self.nostruct, false);
-        let (el, len) = match if mods(ty) == 0 { self.lk(ty) } else { Lt::Var } { Lt::Array(el, n) => (el, Some(n)), Lt::Slice(el) => (el, None), _ if self.on() => { self.p -= 1; self.nostruct = ns; let e = self.over_index(e, lb); self.begin(e); return e; } _ => { let m = format!("cannot index into a value of type `{}`", self.tn(ty)); self.err(m) } };
+        let (el, len) = match if mods(ty) == 0 { self.lk(ty) } else { Lt::Var } { Lt::Array(el, n) => (el, Some(n)), Lt::Slice(el) => (el, None), _ if self.on() => { self.p -= 1; self.nostruct = ns; let e = self.over_index(e, lb); self.begin(e); return e; } Lt::Var => self.untold_of(lb - 1, self.p), _ => { let m = format!("cannot index into a value of type `{}`", self.tn(ty)); self.err(m) } };
         if len.is_some() { let (p, o) = self.place(e); e.set_v(L(p, o)); if self.incl { self.note_all(p, o, ty); let a = self.addr(p, o); e.set_v(L(a, 0)); } }
         let (t0, cut) = (self.pos(), self.cut);
         self.d.extm = false;
@@ -5822,6 +5822,7 @@ impl<'g> Fx<'g> {
         // Whether it diverges, once that is settled: if a condition does before any branch does not, or else all branches.
         let mut div = None;
         loop {
+            let start = self.p;
             self.p += 1;
             let mark = self.undo.len();
             let live = !self.dead;
@@ -5840,7 +5841,7 @@ impl<'g> Fx<'g> {
             if !std::mem::take(&mut self.div) || !has_else { div = div.or(Some(false)); }
             if !has_else {
                 if m.any && self.is_var(m.ty) { self.unify(m.ty, t::UNIT); }
-                if m.any && self.sh(m.ty) != t::UNIT || !m.any && want != NONE && { let w = self.sh(want); w != t::UNIT && w & LOCAL == 0 } { self.err("`if` without `else` has type `()`"); }
+                if m.any && self.sh(m.ty) != t::UNIT || !m.any && want != NONE && { let w = self.sh(want); w != t::UNIT && w & LOCAL == 0 } { fail(start, "`if` without `else` has type `()`"); }
                 m.any = true; m.ty = t::UNIT;
                 if self.due() > base {
                     if !self.dead { self.jmp(m.out); }
@@ -6582,7 +6583,7 @@ impl<'g> Fx<'g> {
     /// then, since `m`. The names bound since `mark` are not known in it.
     #[cold]
     fn let_else(&mut self, pat: u32, other: u32, mark: usize, m: usize, sch: Vec<drops::Sch>) {
-        if self.t() != kw(s::ELSE) { self.err("expected `;`"); }
+        if self.t() != kw(s::ELSE) { fail(self.p - 1, "expected `;`"); }
         let (mut q, end) = (pat, self.p);
         while self.g.tok(q) != k::EQ { let t = self.g.tok(q); if t == k::OR { self.err("`let` bindings require top-level or-patterns in parentheses"); } q += if matches!(t & 63, k::LP | k::LB | k::LC | k::NTO) { t >> 6 } else { 0 } + 1; }
         if self.g.tok(end - 1) & 63 == k::RC { self.err("right curly brace `}` before `else` in a `let...else` statement not allowed"); }
@@ -6668,7 +6669,7 @@ impl<'g> Fx<'g> {
         self.used = true; self.pl = al.gt;
         self.generics(al.gt, 0, false);
         let ty = self.ty_unsized();
-        if self.t() != k::SEMI { self.err("expected `;`"); }
+        if self.t() != k::SEMI { fail(self.p - 1, "expected `;`"); }
         // Each parameter must occur.
         for i in 0..al.np {
             let l: Vec<Ty> = (0..al.np).map(|j| t::PARAM0 + if j == i { al.np } else { j }).collect();

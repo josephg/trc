@@ -61,8 +61,11 @@ impl Fx<'_> {
     #[cold]
     pub(super) fn untold(&self, ty: Ty, q: u32) {
         if !self.is_var(ty) || matches!(self.lk(ty), Lt::IntVar | Lt::FloatVar) { return; }
-        fail(self.declared(q - 2).unwrap_or(q), "type annotations needed")
+        self.untold_of(q - 2, q)
     }
+    /// The same for the variable at `var`, else at `q`.
+    #[cold]
+    pub(super) fn untold_of(&self, var: u32, q: u32) -> ! { fail(self.declared(var).unwrap_or(q), "type annotations needed") }
     /// Where the variable that is at `q`, not behind another `.`, is declared by a `let` or as the parameter of a closure.
     fn declared(&self, q: u32) -> Option<u32> {
         let name = self.g.tok(q);
@@ -70,6 +73,34 @@ impl Fx<'_> {
         let first = self.g.fns[self.cur as usize].body;
         let binds = |p: &u32| self.g.tok(*p) == name && matches!(self.g.tok(p - 1), t if t == kw(s::LET) || t == kw(s::MUT) || t == k::OR);
         (first + 1..q).rev().find(binds)
+    }
+    /// Where a move is told: at the end of what is moved, or if a pattern does it, at the value that the pattern takes apart.
+    #[cold]
+    pub(super) fn moves_at(&self) -> u32 {
+        let end = self.p.saturating_sub(1);
+        if self.d.binds { self.scrutinee().unwrap_or(end) } else { end }
+    }
+    /// The first token of what the `let` or `match` around the cursor, which is in a pattern of it, takes apart. It goes back out of each bracket.
+    fn scrutinee(&self) -> Option<u32> {
+        let g = self.g;
+        // `inner`: how many brackets are to be skipped. `near`: has it met nothing yet that separates patterns, since the last bracket that it left?
+        let (mut inner, mut near, mut left) = (0u32, true, false);
+        let mut q = self.p;
+        loop {
+            q = q.checked_sub(1)?;
+            let t = g.tok(q);
+            match t & 63 {
+                63 | k::EOF => return None,
+                k::RP | k::RB | k::RC | k::NTC => inner += 1,
+                k::LP | k::LB | k::LC | k::NTO if inner != 0 => inner -= 1,
+                k::LP | k::LB | k::LC | k::NTO => (near, left) = (true, true),
+                _ if inner != 0 => {}
+                k::COMMA | k::SEMI | k::FATARROW | k::EQ | k::OR => near = false,
+                k::KW if near && t == kw(s::LET) => return g.skip_eq(q).map(|q| q + 1),
+                k::KW if near && left && t == kw(s::MATCH) => return Some(q + 1),
+                _ => {}
+            }
+        }
     }
     /// Neither a field nor a method is behind the `.` before the cursor.
     #[cold]

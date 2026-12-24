@@ -304,7 +304,7 @@ impl<'g> Collect<'g> {
     /// Is there an `async` behind the visibility at `q`?
     #[cold]
     fn asyn(&self, q: u32) -> bool { (q..q + 9).map(|q| self.g.tok(q)).take_while(|t| !matches!(t & 63, k::LC | k::SEMI | k::EOF) && *t != kw(s::FN)).any(|t| t == kw(s::ASYNC)) }
-    fn want(&mut self, t: u32, what: &str) { if !self.eat(t) { fail(self.p, if t == kw(s::FN) && self.asyn(self.p) { "expected `extern` or `fn`, found `async`".into() } else { format!("expected {what}") }); } }
+    fn want(&mut self, t: u32, what: &str) { if !self.eat(t) { fail(if t == k::SEMI { self.p - 1 } else { self.p }, if t == kw(s::FN) && self.asyn(self.p) { "expected `extern` or `fn`, found `async`".into() } else { format!("expected {what}") }); } }
     /// Over a `where` in front of the `=` of a type.
     fn to_eq(&mut self) { if self.t() == kw(s::WHERE) { while !matches!(self.t() & 63, k::EQ | k::SEMI | k::EOF | k::RC) { self.p += match self.t() & 63 { k::LP | k::LB | k::LC => (self.t() >> 6) + 1, _ => 1 }; } } }
     fn ident(&mut self) -> u32 { let t = self.t(); if t & 63 != k::IDENT { fail(self.p, "expected identifier"); } self.p += 1; t >> 6 }
@@ -346,7 +346,18 @@ impl<'g> Collect<'g> {
     /// At the `{` of a body, not of a generic argument?
     fn at_body(&self) -> bool { self.t() & 63 == k::LC && !matches!(self.g.tok(self.p + (self.t() >> 6) + 1) & 63, k::COMMA | k::GT | k::SHR | k::RB) }
     fn skip_where(&mut self) { if self.t() == kw(s::WHERE) { while !self.at_body() && self.t() & 63 != k::SEMI { if self.t() == k::EOF { fail(self.p, "expected `{`"); } if self.t() & 63 == k::LC { self.skip_group(); continue; } if matches!(self.t() & 63, k::LP | k::LB) { self.p += self.t() >> 6; } self.p += 1; } } }
-    fn skip_to_semi(&mut self) { loop { match self.t() & 63 { k::SEMI => break, k::LP | k::LB | k::LC => self.skip_group(), k::EOF => fail(self.p, "expected `;`"), _ => self.p += 1 } } self.p += 1; }
+    fn skip_to_semi(&mut self) { let q = self.p; loop { match self.t() & 63 { k::SEMI => break, k::LP | k::LB | k::LC => self.skip_group(), k::EOF => self.no_semi(q), _ => self.p += 1 } } self.p += 1; }
+    /// There is no `;` behind `q`: that is missed at the end of the first line behind which an item or nothing more comes.
+    #[cold]
+    fn no_semi(&self, mut q: u32) -> ! {
+        let g = self.g;
+        let ends = |q: u32| {
+            let t = g.tok(q);
+            matches!(t & 63, k::EOF | k::RC | k::HASH) || t & 63 == k::KW && matches!(t >> 6, s::CONST | s::FN | s::STATIC | s::STRUCT | s::ENUM | s::TYPE | s::TRAIT | s::IMPL | s::USE | s::MOD | s::PUB | s::EXTERN)
+        };
+        while !(ends(q) && (g.tok(q) == k::EOF || g.place(g.srcpos(q)).0 != g.place(g.srcpos(q - 1)).0)) { q += if opens(g.tok(q)) { g.tok(q) >> 6 } else { 0 } + 1; }
+        fail(q - 1, "expected `;`")
+    }
     /// Reads items up to `end`. A module is an item that starts at its `{` and one that ends at its `}`: chunks may begin and end within.
     fn items(&mut self, end: u32) { while self.p < end { if self.t() == k::RC { self.leave(); } else { self.item(); } } }
     fn leave(&mut self) {
@@ -680,7 +691,7 @@ impl<'g> Collect<'g> {
                 self.define(n, 0, c, vis, at); continue;
             }
             if self.t() == kw(s::TYPE) { self.extern_type(vis); continue; }
-            self.want(kw(s::FN), "`fn`"); let at = self.p; let (n, f) = self.func(1); self.plain_name(at, n); self.o.fns[di(f)].tr |= if safe { 0 } else { UNSAFE } | if c { 0 } else { RUST } | if flags & attr::TRACK != 0 { TRACKED } else { 0 }; if flags & attr::SYMBOL != 0 { self.symbol(first, start, f, true); } if let Some(m) = self.from { self.import_from(m, f, n); } self.define(n, 0, f, vis, at);
+            self.no_item(); self.want(kw(s::FN), "`fn`"); let at = self.p; let (n, f) = self.func(1); self.plain_name(at, n); self.o.fns[di(f)].tr |= if safe { 0 } else { UNSAFE } | if c { 0 } else { RUST } | if flags & attr::TRACK != 0 { TRACKED } else { 0 }; if flags & attr::SYMBOL != 0 { self.symbol(first, start, f, true); } if let Some(m) = self.from { self.import_from(m, f, n); } self.define(n, 0, f, vis, at);
         }
         true
     }
@@ -773,9 +784,12 @@ impl<'g> Collect<'g> {
             q += 1;
         }
     }
+    /// Rejects attributes at the end of a block of items.
+    fn no_item(&self) { if self.t() & 63 == k::RC && self.g.tok(self.p - 1) == k::RB { fail(self.p - 1, "expected item after attributes"); } }
     /// `unsafe extern "C" fn ..`, see `func`.
     fn qualified(&mut self, kind: u32) -> (u32, Def) {
         if kind == 2 && self.t() == kw(s::PUB) { fail(self.p, NOVIS); }
+        self.no_item();
         let u = self.eat(kw(s::UNSAFE));
         let mut c = self.eat(kw(s::EXTERN)); if c { (self.p, c) = self.g.abi(self.p); }
         self.want(kw(s::FN), "`fn`");
@@ -1019,7 +1033,7 @@ impl<'g> Collect<'g> {
         if kind == 1 && np != 0 { fail(at, "foreign items may not have type parameters"); }
         if self.t() & 63 != k::LP { fail(self.p, "expected `(`"); }
         let sig = self.p; self.skip_group(); self.heads(at);
-        let body = if kind == 1 { while self.t() != k::SEMI { if self.t() == k::EOF { fail(self.p, "expected `;`"); } self.p += 1; } self.p += 1; 0 } else {
+        let body = if kind == 1 { loop { match self.t() & 63 { k::SEMI => break, k::LC if self.at_body() => fail(at, "incorrect function inside `extern` block: it cannot have a body"), k::LP | k::LB | k::LC => self.skip_group(), k::EOF => fail(self.p - 1, "expected `;`"), _ => self.p += 1 } } self.p += 1; 0 } else {
             loop { match self.t() & 63 { k::LC if self.at_body() => break, k::LC | k::LB | k::LP => self.skip_group(), k::BANG => self.skip_call(), k::SEMI if kind >= 2 => break, k::SEMI | k::EOF => fail(self.p, "expected fn body"), _ => self.p += 1 } }
             if self.t() == k::SEMI { self.p += 1; 0 } else { let b = self.p; self.skip_group(); self.body(b, self.o.fns.len() as u32 + 1); b } };
         self.o.fns.push(Fun { name, module: self.m, sig, body, gt, tr: if self.g.is_async(at) { ASYNC } else { 0 }, inl });

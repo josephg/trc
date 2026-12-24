@@ -149,7 +149,7 @@ pub fn eval(g: &G, c: usize) {
         kc.obj = g.new_obj(Obj { unset: vec![], bytes: vec![], relocs: vec![], align: g.pw, cst: false, own: c as u32, var: true, val: false });
         g.cells.lock().unwrap().push((kc.obj, c as u32));
     }
-    if g.tok(fx.p) != k::SEMI { fail(fx.p, "expected `;`"); }
+    if g.tok(fx.p) != k::SEMI { fail(fx.p - 1, "expected `;`"); }
     fx.finish();
     if fx.bk.on { fx.check_value(c); }
     fx.publish();
@@ -600,7 +600,7 @@ pub fn build(g: &G, c: usize) {
         if has { fx.p += 1; (fx.cmode, fx.kctx) = (true, true); if g.bck != 0 { fx.note_const(c); } fx.const_init(kc.ty); }
     });
     if has {
-        if g.tok(fx.p) != k::SEMI { fail(fx.p, "expected `;`"); }
+        if g.tok(fx.p) != k::SEMI { fail(fx.p - 1, "expected `;`"); }
         fx.finish();
         if fx.bk.on { fx.check_value(c); }
         fx.store_init(kc.ty);
