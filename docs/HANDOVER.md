@@ -10,7 +10,8 @@
 ## Our own library is dropped (decided by the user 2026-12-24)
 
 Of core/src/lib, our own core, alloc and collections are frozen: no features, no new tests that need them, no runs of rustc's tests with them.
-1. The real library works on every target (FreeBSD is missing) and comes with the one binary (docs/design/shipping-std.md, to be shown first).
+1. The real library works on every target (FreeBSD is missing) and comes with the one binary (docs/design/shipping-std.md, way A, agreed by the user on 2026-12-24: packed text in the binary without comments, images made at the first use
+   into the user's cache).
 2. It becomes the default, once programs without `-O` run about as fast with it; `--std own` stays for a while.
 3. Tests and benchmarks (r100, k100 ..) move over, then our own library is deleted. CREEP.md starts again from there.
 
