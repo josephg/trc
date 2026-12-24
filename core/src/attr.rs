@@ -339,6 +339,7 @@ fn other_abi(g: &G, mut q: u32) -> bool {
 /// Are the arguments of attribute `n` at `p` in one of its forms, and is it before something that may have it?
 fn form(g: &G, p: u32, end: u32, n: &str) {
     let (t, word) = (g.tok(p + 1), p + 1 == end);
+    if g.tok(p - 1) & 63 == k::LB && g.tok(p - 2) == k::BANG && g.tok(p - 3) == k::HASH && matches!(n, "derive" | "test" | "bench" | "test_case" | "global_allocator" | "cfg_eval" | "cfg_accessible") { fail(p, format!("`{n}` attribute cannot be used at crate level")); }
     // `$x:literal`, `concat!(..)`
     if (p + 1..end).any(|q| matches!(g.tok(q) & 63, k::NTO | k::MACID)) { return; }
     let text = || t == k::EQ && g.tok(p + 2) & 63 == k::STR && p + 3 == end;

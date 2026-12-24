@@ -58,6 +58,13 @@ fn run(mut j: Job) -> i32 {
 }
 /// Did a body turn out to need `Job::drops`?
 pub static DROPS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// `extern crate test` needs the feature.
+#[cold]
+fn test_named(g: &G) {
+    let Some(t) = g.syms.find("test") else { return };
+    if g.mac.named.lock().unwrap().contains(&t) { return; }
+    for i in 0..g.imports.len() { let im = &g.imports[i]; if im.flags & glob::XCRATE != 0 && im.sym == t && g.crates.iter().any(|c| c.metadata == "std" && c.name == "test") { fail(im.tok, "use of unstable library feature `test`"); } }
+}
 /// Is there an `extern crate` for a crate of the library that is not there yet? Then another go has it, and any error may be for want of it.
 #[cold]
 fn named(g: &G) -> bool {
@@ -664,6 +671,7 @@ fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops
         *g.nsym.get_mut() = g.syms.count();
         *g.dfn0.get_mut() = g.fns.len() as u32;
         *g.direct.get_mut() = if g.connect() { u32::MAX } else { g.base.fns };
+        if !inside() && g.crates.iter().any(|c| c.name == "test" && c.metadata == "std") { test_named(g); }
         subt("imports");
     }));
     if r.is_err() && named(g) { return MORE; }
