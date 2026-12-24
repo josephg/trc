@@ -1438,7 +1438,7 @@ impl Inl {
     }
     /// What was stored at `a` + `o`, or loaded from there, in this block, and since then only what is elsewhere for certain was written.
     fn cell(&self, a: Ref, o: u32, t: Ty) -> Option<Ref> {
-        self.s.cells.iter().rev().find(|c| c.a == a && c.o == o && c.ty == t && c.va == self.ver(a) && c.vv == self.ver(c.v)).map(|c| c.v)
+        self.s.cells.iter().rev().find(|c| c.a == a && c.o == o && (c.ty == t || is_int(t) && is_int(c.ty) && kind(self.g, t) == kind(self.g, c.ty)) && c.va == self.ver(a) && c.vv == self.ver(c.v)).map(|c| c.v)
     }
     /// The last instruction stores `v` there.
     fn stored(&mut self, a: Ref, o: u32, t: Ty, v: Ref) {
@@ -1679,6 +1679,7 @@ impl Inl {
                 if v != NOREF && i.ty != NONE { self.had(op::LOAD, i.ty, a, o, ri(at) as u32, v); }
             }
             op::COPY => self.move_(&i),
+            op::FILL if self.fill_word(&i) => {}
             op::RET | op::RETG => { let (x, y) = (self.now(i.a), self.now(i.b)); self.u(x); self.u(y); self.put(i.op, i.x, i.ty, x, y); self.s.dead = true; }
             op::TRAP => { if i.x == 1 && self.nowhere() { return; } self.put(op::TRAP, i.x, 0, i.a, i.b); self.say_old(); self.s.dead = true; }
             op::CHKIDX..=op::CHKNE => {
@@ -1872,6 +1873,28 @@ impl Inl {
     /// Counts the use of an address in a load or store.
     #[inline(always)]
     fn uv(&mut self, a: Ref) { if rk(a) != ADDR { self.u(a); } }
+    /// An array of a few numbers that are all the same is stored as one, as in `usize::from_ne_bytes([x; 8])`: what reads it as one then has it.
+    #[inline(never)]
+    fn fill_word(&mut self, i: &Inst) -> bool {
+        let g = self.g;
+        let [d, off, v, n] = [0, 1, 2, 3].map(|j| self.s.extra[i.a as usize + j]);
+        if i.x != 0 || g.pw != 8 || i.ty == NONE || !is_int(i.ty) || matches!(i.ty, t::I128 | t::U128) || self.is_split(d) { return false; }
+        let k = kind(g, i.ty) & 3;
+        let (word, all) = match n << k { 2 => (t::U16, 0x0101), 4 => (t::U32, 0x0101_0101), 8 => (t::U64, 0x0101_0101_0101_0101u64), _ => return false };
+        if n < 2 { return false; }
+        let small = [t::U8, t::U16, t::U32, t::U64][k as usize];
+        // One bit for each of them.
+        let ones = match k { 0 => all, 1 => all & 0x0001_0001_0001_0001, _ => 0x0000_0001_0000_0001 };
+        let v = self.now(v);
+        let w = if let Some(c) = self.cval(v) { let c = c as u64 & (u64::MAX >> (64 - (8 << k))); self.imm(wrap(c.wrapping_mul(ones) as i64, kind(g, word))) } else {
+            let mut v = v;
+            if i.ty != small && is_signed(i.ty) { self.u(v); v = self.put(op::CAST, 0, small, v, i.ty); }
+            self.u(v); let v = self.put(op::CAST, 0, word, v, small);
+            let m = self.imm(ones as i64); self.u(v); self.put(op::WMUL, 0, word, v, m)
+        };
+        let (a, o) = self.place(d, off); self.uv(a); self.u(w); self.put(op::STORE, o as u16, word, a, w); self.stored(a, o, word, w);
+        true
+    }
     fn move_(&mut self, i: &Inst) {
         let g = self.g;
         let e = i.a as usize;
@@ -1995,8 +2018,22 @@ impl Inl {
     }
 
     // ------------------------------------------------------------ the second walk
+    /// The `memset` that `write_bytes` calls; not in a fn that is one.
+    #[cold]
+    #[inline(never)]
+    fn memset(&self) -> Option<u32> {
+        let g = self.g;
+        let name = g.syms.find("memset")?;
+        let is = |f: u32| f != NONE && f >= NBF && f & (CLOF | GENF) == 0 && g.fns[f as usize].name == name;
+        if is(self.root) || self.path.iter().any(|x| is(x.0)) { return None; }
+        // `mod bytes` of `lib/intrins.rs`.
+        let within = |m: u32, n: &str| { let x = g.names.get(m, g.syms.find(n)?).ty; (crate::glob::dk(x) == crate::glob::d::MOD).then_some(crate::glob::di(x) as u32) };
+        let x = g.names.get(within(within(g.core.0, "intrinsics_")?, "bytes")?, name).val;
+        (crate::glob::dk(x) == crate::glob::d::FN).then_some(crate::glob::di(x) as u32)
+    }
     fn finish(&mut self, b: &Ir) {
         let g = self.g;
+        let memset = if !self.s.lsets.is_empty() && g.pw == 8 && self.opt.has(crate::opt::FILLS) { self.memset() } else { None };
         // A body that others take in: they turn its loops.
         let small = self.path.last().map_or(0, |p| self.limit(p.0));
         let s = &mut self.s;
@@ -2008,7 +2045,7 @@ impl Inl {
         if s.lift { s.pos.clear(); s.pos.resize(s.refs.len(), 0); }
         for k in (0..n).rev() {
             let mut i = s.ins[k];
-            if i.op == MARK { if i.a != 0 { if s.lift { s.around(k, i.a); } (n1, n2) = (k, n1); } continue; }
+            if i.op == MARK { if i.a != 0 { if i.a == 1 && s.lift && memset.is_some_and(|f| s.fill_loop(g, f, k)) { n1 = s.next(k); n2 = s.next(n1); continue; } if s.lift { s.around(k, i.a); } (n1, n2) = (k, n1); } continue; }
             // Most only compute.
             let gone = if READS[i.op as usize] & 8 != 0 { s.to[k] == 0 } else { match i.op {
                 op::SET => s.locals[i.a as usize].reads == 0 && s.locals[i.a as usize].flags & MEM == 0,
@@ -2207,6 +2244,51 @@ impl Inl {
     }
 }
 impl State {
+    /// For `finish`, at the start of a loop, in which all is tidy already: one that only writes the same byte everywhere, as `fill` and `iter_mut` make them, calls `memset`, which is `f`.
+    /// `p` is a pointer that counts on in `l: if p == end { goto out } q = p + size; p = q; *p_before = v; goto l`, and `out` is right behind it.
+    #[inline(never)]
+    fn fill_loop(&mut self, g: &G, f: u32, from: usize) -> bool {
+        let to = self.tops.last().map_or(0, |t| t.0 as usize);
+        // Label, comparison, branch, addition, assignment, store, jump.
+        let (mut at, mut n) = ([0; 7], 0);
+        for k in from + 1..to {
+            let i = self.ins[k];
+            if i.op == op::NOP || i.op == op::CAST && kind(g, i.ty) & (FL | 3) == 3 && kind(g, i.b) & (FL | 3) == 3 { continue; }
+            if n == 7 { return false; }
+            at[n] = k; n += 1;
+        }
+        if n != 7 { return false; }
+        let [label, test, exit, add, set, store, jump] = at.map(|k| self.ins[k]);
+        if [label.op, test.op, exit.op, add.op, set.op, store.op, jump.op] != [op::LABEL, op::EQ, op::BRT, op::PADD, op::SET, op::STORE, op::JMP] { return false; }
+        let (p, end) = (mk(LOC, set.a), test.b);
+        let tmp = |k: usize| mk(TMP, k as u32);
+        let outside = |r: Ref| r != NOREF && match rk(r) { TMP => ri(r) < from, LOC => r != p, IMM => true, _ => false };
+        // Where it writes is what `p` was before.
+        let old = |r: Ref| r != NOREF && rk(r) == TMP && ri(r) > from && ri(r) < at[4] && { let i = self.ins[ri(r)]; i.op == op::CAST && i.a == p };
+        if test.a != p || !outside(end) || rk(end) == IMM || exit.a != tmp(at[1]) || add.a != p || set.b != tmp(at[3]) || !old(store.a) || store.x != 0 || jump.a != label.a || self.refs[label.a as usize] != 1 { return false; }
+        if self.to[at[1]] != 1 || self.to[at[3]] != 1 || store.ty == NONE { return false; }
+        let k = kind(g, store.ty); let size = 1 << (k & 3);
+        if k == 0 || k & FL != 0 || g.layout(store.ty).size != size || add.b != size { return false; }
+        let byte = match match rk(store.b) { IMM => Some(((store.b << 3) as i32 >> 3) as i64), BIG => Some(self.bigs[ri(store.b)]), _ => None } {
+            Some(v) => { let b = v as u8; if (0..size).any(|j| (v >> (8 * j)) as u8 != b) { return false; } mk(IMM, b as u32) }
+            None if size == 1 && outside(store.b) => store.b,
+            None => return false,
+        };
+        let mut behind = to + 1; while self.ins.get(behind).is_some_and(|i| i.op == op::NOP && i.a == 0) { behind += 1; }
+        if self.ins.get(behind).is_none_or(|i| i.op != op::LABEL || i.a != exit.b) { return false; }
+        let none = Inst { op: op::NOP, uses: 0, x: 0, ty: 0, a: 0, b: 0 };
+        let e = self.extra.len() as u32; self.extra.extend([3 | CCALL, NOREF, p, byte, tmp(at[1])]);
+        let s = self;
+        // `add` read `p`, as the call does; `test` was read by the branch, as the length is by the call; `end` is read once more.
+        s.ins[at[1]] = Inst { op: op::WSUB, ty: t::USIZE, a: end, b: p, ..none };
+        s.ins[at[2]] = Inst { op: op::CALL, ty: g.fns[f as usize].ret, a: f, b: e, ..none };
+        s.ins[at[4]] = Inst { b: end, ..set };
+        for k in [from, at[0], at[3], at[5], at[6], to] { s.ins[k] = none; }
+        s.to[at[1]] = 1; s.to[at[2]] = 0; s.to[at[3]] = 0; s.to[ri(store.a)] -= 1;
+        match rk(end) { TMP => s.to[ri(end)] += 1, _ => s.locals[ri(end)].reads += 1 }
+        s.refs[label.a as usize] = 0; s.refs[exit.b as usize] -= 1; if s.refs[exit.b as usize] == 0 { s.ins[behind] = none; }
+        s.tops.pop(); true
+    }
     /// For `finish`, backwards at a `MARK`: the loop that starts here is noted in `turns` if it starts with a test that leads out of it, whose values nobody else needs, and ends with a jump back.
     fn around(&mut self, k: usize, a: u32) {
         if a == 2 {
