@@ -1033,7 +1033,7 @@ impl Vm<'_> {
                 op::ISVAR => { let v = self.variant(val!(i.a), ty); tmp[pc] = Cv { v: (v == i.b) as i64, obj: 0, un: 0 }; }
                 op::DISC => { let v = if g.no_enum(ty) { 0 } else { let v = self.variant(val!(i.a), ty); g.disc(v as usize) }; tmp[pc] = Cv { v, obj: 0, un: 0 }; }
                 op::SETVAR => if let Some((o, k, v, wide)) = g.says(ty, i.b) { let (p, o) = (val!(i.a), i.x as usize + o as usize); self.put(p, o, 1 << (k & 3), Cv { v, obj: 0, un: 0 }); if wide { self.put(p, o + 8, 8, Cv { v: v >> 63, obj: 0, un: 0 }); } },
-                op::SIZEOF => tmp[pc] = Cv { v: if i.a == intr::CONSTS as u32 { 1 } else if i.a == intr::UB as u32 { g.ub as i64 } else { g.about(i.a, ty) }, obj: 0, un: 0 },
+                op::SIZEOF => tmp[pc] = Cv { v: if i.a == intr::CONSTS as u32 || i.a == intr::OFLOW as u32 { 1 } else if i.a == intr::UB as u32 { g.ub as i64 } else { g.about(i.a, ty) }, obj: 0, un: 0 },
                 op::ACONST => { let v = inst(g, i.a, rt(i.b)); tmp[pc] = Cv { v: g.kinsts[v as usize].val, obj: 0, un: 0 }; }
                 op::PICK => { let k = b.insts[ri(i.a)]; tmp[pc] = if g.kinsts[inst(g, k.a, rt(k.b)) as usize].holds == 0 { val!(i.a) } else { val!(i.b) }; }
                 op::ACADDR => { let k = inst(g, i.a, rt(i.b)); if g.kinsts[k as usize].over { self.bad(OVER); } tmp[pc] = Cv { v: 0, obj: GLOB + obj(g, k), un: 0 }; }
