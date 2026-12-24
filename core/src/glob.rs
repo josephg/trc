@@ -434,6 +434,8 @@ pub struct G {
     pub libs: Mutex<Vec<(u32, String, u64)>>,
     /// Are there static libraries, which may call fns of ours?
     pub has_static: Phase<bool>,
+    /// May names of crates be in the root besides those of the library: was this one given others, or stands on some?
+    pub others: Phase<bool>,
     /// See `ctor_fn`.
     pub ctors: Mutex<HashMap<Def, u32>>,
     pub modules: VArr<Module>,
@@ -1057,6 +1059,13 @@ impl G {
         if r != 1 || self.hasp(t) { unsafe { AtomicU8::from_ptr(self.nds.spot(t as usize)).fetch_or(r + 1, Relaxed); } }
         r
     }
+    /// Does it depend on an associated type if dropping a value of the generic type `t` does anything, as that of `Peekable<I>` with an `I::Item`? What the arguments need does not tell then.
+    #[cold]
+    pub fn nd_items(&self, t: Ty, seen: &mut Vec<Ty>) -> bool {
+        if self.nd(t) != 1 || seen.contains(&t) { return false; }
+        seen.push(t);
+        match self.tys[t as usize] { Tk::Proj(..) => true, Tk::Param(_) => false, Tk::Array(e, _) | Tk::Slice(e) => self.nd_items(e, seen), _ => self.drop_fields(t).iter().any(|x| self.nd_items(x.2, seen)) }
+    }
     /// `f()`, which says something about type `t`, kept in the two bits of `nds` from `at` on; not while impls are read, nor what a closure or a parameter may change.
     fn once(&self, t: Ty, at: u8, f: impl FnOnce() -> bool) -> bool {
         let x = unsafe { AtomicU8::from_ptr(self.nds.spot(t as usize)) };
@@ -1174,6 +1183,22 @@ impl G {
     }
     /// The fields whose `clone` does more, as in `drop_fields`.
     pub fn clone_fields(&self, t: Ty) -> Vec<(u32, u32, Ty)> { if self.is_union(t) { return vec![]; } self.parts(t, |t| !self.flat(t)) }
+    /// Is this the crate `std` of the real library, whose image is made and has all that is below it?
+    pub fn all_of_std(&self) -> bool { self.old.making && self.real_core() && self.crates.last().is_some_and(|c| c.name == "std") }
+    /// Is all that this crate stands on library?
+    pub fn only_std(&self) -> bool { self.crates[..self.crates.len() - 1].iter().all(|c| self.in_lib(c.root)) }
+    /// Does name `s` of the library, which occurs here, lead to what needs drop? Not without that of a module which has it, and of a root, see `names_that_drop`; another crate may have done that part.
+    pub fn leads(&self, s: u32) -> bool {
+        let l = &self.old.leads;
+        let l = &l[l.partition_point(|x| x.0 < s)..l.partition_point(|x| x.0 <= s)];
+        l.is_empty() || !self.only_std() || (self.syms.occurs("std") || self.syms.occurs("core") || self.alloc.load(Relaxed)) && l.iter().any(|x| self.syms.occurs(self.name(x.1)))
+    }
+    /// Is there a type with bounds in the (global) type `t`?
+    pub fn asks(&self, t: Ty) -> bool {
+        let t = if t == NONE { return false } else { t & BASE };
+        let any = |s: u32, n: u32| self.tylist.slice(s as usize, n as usize).iter().any(|t| self.asks(*t));
+        match self.tys[t as usize] { Tk::App(d, s, n) => self.adts[d as usize].nb != 0 || any(s, n), Tk::Tuple(s, n) => any(s, n), Tk::Array(e, _) | Tk::Slice(e) | Tk::FnPtr(e) | Tk::Dyn(_, e) => self.asks(e), Tk::Proj(..) => true, _ => false }
+    }
     /// The nominal type definition behind `t`, if any.
     pub fn adt(&self, t: Ty) -> Option<&Adt> { if mods(t) != 0 { return None; } match self.tys[t as usize] { Tk::Struct(a) | Tk::Enum(a) | Tk::App(a, ..) => Some(&self.adts[a as usize]), _ => None } }
     /// The code of the `drop` that type `t` itself implements: `Reloc::target`.
@@ -2315,7 +2340,7 @@ impl G {
     pub fn real(&self, mut m: u32) -> u32 { while self.modules[m as usize].block { m = self.modules[m as usize].parent; } m }
     /// `lookup` of a name that is not qualified: the prelude comes last.
     #[inline]
-    pub fn scoped(&self, m: u32, sym: u32, ns: usize) -> Def { let mut r = self.lexical(m, sym, ns); if r == 0 && ns == 0 && self.crates.len() > 2 { r = self.other_crate(m, sym); } if r == 0 { self.in_prel(m, sym, ns) } else { r } }
+    pub fn scoped(&self, m: u32, sym: u32, ns: usize) -> Def { let mut r = self.lexical(m, sym, ns); if r == 0 && ns == 0 && *self.others { r = self.other_crate(m, sym); } if r == 0 { self.in_prel(m, sym, ns) } else { r } }
     /// The crate `sym` among those that the crate of `m` was given: such a name hides one of the prelude.
     #[cold]
     pub fn other_crate(&self, m: u32, sym: u32) -> Def { self.names.get(self.crate_of(m), EXT | sym).ty }

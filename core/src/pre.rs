@@ -48,6 +48,8 @@ pub struct Old {
     pub nsym: u32,
     /// See `G::declared`, and what of `G::exports` these declarations name; what is found of both for an image being made.
     pub decls: Vec<(u32, u32)>, pub named: Vec<(u32, u32)>, pub found: Mutex<[Vec<(u32, u32)>; 2]>,
+    /// Of the real std, in order: a name that leads to what needs drop, and one of a module that has it.
+    pub leads: Vec<(u32, u32)>,
     /// The modules up to here are library: those of the images with code and of what is below them. All of them while an image is made.
     pub modules: u32,
     packed: Mutex<([Vec<u32>; 4], Vec<u64>, Vec<(u32, u32, u32)>)>,
@@ -305,16 +307,24 @@ pub fn make<C: crate::cg::Gen + 'static>(g: &'static G, threads: usize, c: C, ru
     let (from, i0) = (g.old.parts.last().map_or([0; 4], |p| p.end()), g.base.insts as usize);
     let first = from[1].max(NBF);
     g.pbatch.set_len(i0);
+    // What every program reaches, first and with all that it uses: so the pages with it are few.
+    let hot: HashMap<&str, Vec<&str>> = include_str!("lib/hot.txt").lines().map(|l| { let mut l = l.split(' '); (l.next().unwrap(), l.collect()) }).collect();
+    let mut paths: HashMap<u32, String> = HashMap::default();
+    for f in first as usize..g.fns.len() {
+        let x = &g.fns[f];
+        if x.np == 0 && x.body != 0 && x.of_trait().is_none() && hot.get(&**paths.entry(x.module).or_insert_with(|| g.module_path(x.module))).is_some_and(|l| l.contains(&g.name(x.name))) { g.instance(f as u32, t::UNIT, 0); }
+    }
+    let (c, mut errs) = run(c, i0);
+    let i1 = g.insts.len();
     // Now that the last one is here: what alloc declares.
     for f in NBF..first { let x = &g.fns[f as usize]; if x.body == x.sig && x.body != 0 && matches!(x.import, crate::attr::NOALLOC..=crate::attr::TOALLOC3) { g.instance(f, t::UNIT, 0); } }
     for f in first as usize..g.fns.len() { let x = &g.fns[f]; if x.np == 0 && x.body != 0 && x.of_trait().is_none() { g.instance(f as u32, t::UNIT, 0); } }
     // Generic bodies, for programs to make instances of.
-    let mut errs = vec![];
     let mut fx = crate::fx::Fx::new(g);
     for f in first..g.fns.len() as u32 { let x = &g.fns[f as usize]; if x.body != 0 && (x.np != 0 || x.opaques != 0) { if let Err(mut e) = guard(|| crate::dep_body(g, f, &mut fx)) { fx = fx.anew(); if e.tok == 0 { e.tok = x.sig; } e.tok = g.srcpos(e.tok); errs.push(e); } } }
     // And for arguments without a size. What cannot be made is left to the program, if it asks.
     for f in first..g.fns.len() as u32 { let x = &g.fns[f as usize]; if x.body != 0 && x.np != 0 && fx.relaxed_of(f as usize) != 0 && guard(|| crate::wide_ir(g, f, false, &mut fx)).is_err() { fx = fx.anew(); } }
-    let (mut c, more) = run(c, i0);
+    let (mut c, more) = run(c, i1);
     errs.extend(more);
     if crate::inside() && g.ub {
         let mut asks: Vec<bool> = (0..i0).map(|i| g.insts[i].depth & LAX != 0).collect();
