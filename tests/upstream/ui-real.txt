@@ -1,5 +1,5 @@
 # ui: status of each test for tools/upstream.py, written by --update with helpers rules7, target x86_64-unknown-linux-gnu. Tests that are not here are missing features (gap) or not relevant (skip).
-# {'gap': 587, 'known-size': 3, 'late-borrowck': 948, 'late-check': 27, 'late-gate': 39, 'late-lint': 256, 'pass': 15720, 'reject': 136, 'skip': 4060, 'weak': 202, 'wrong-accept': 411, 'wrong-run': 15}
+# {'gap': 587, 'known-size': 3, 'late-borrowck': 948, 'late-check': 27, 'late-gate': 39, 'late-lint': 256, 'pass': 15720, 'reject': 136, 'skip': 4060, 'weak': 203, 'wrong-accept': 410, 'wrong-run': 15}
 = known-size
 async-await: async-fn-size async-fn-size-moved-locals async-fn-size-uninit-locals
 = late-borrowck
@@ -932,7 +932,7 @@ attributes: args-checked dump_def_parents dump_generics invalid-instruction-set-
 attributes/doc_examples: rustc_dump_clauses rustc_dump_clauses_super_trait rustc_dump_def_parents rustc_dump_def_path rustc_dump_generics rustc_dump_inferred_outlives rustc_dump_item_bounds rustc_dump_layout_backend_repr rustc_dump_layout_homogeneous_aggregate rustc_dump_layout_largest_niche rustc_dump_object_lifetime_defaults rustc_dump_symbol_name rustc_dump_variances rustc_dump_variances_of_opaques rustc_dump_vtable
 attributes/unsafe: proc-unsafe-attributes
 borrowck: borrowck-in-static move-error-suggest-clone-panic-issue-127915
-cfg: cfg-path-error
+cfg: cfg-path-error cfg_false_no_std-2
 codemap_tests: huge_multispan_highlight#ascii huge_multispan_highlight#unicode
 compiletest-self-test: compile-flags-last
 conditional-compilation: cfg-arg-invalid-7 cfg_accessible-bugs cfg_accessible-input-validation cfg_accessible-not_sure#edition2015 cfg_accessible-not_sure#edition2021
@@ -1011,7 +1011,7 @@ bootstrap: rustc_bootstrap#force_stable
 borrowck: closure-upvar-named-lifetime regions-bound-missing-bound-in-impl
 borrowck/alias-liveness: rpit-hidden-erased-unsoundness#edition2015 rpit-hide-lifetime-for-swap#edition2015 tait-hidden-erased-unsoundness tait-hidden-erased-unsoundness-2
 cast: casts-differing-anon ptr-to-trait-obj-different-regions-misc
-cfg: cfg-eval-derive-invalid-reparse-no-ice cfg_false_no_std-2
+cfg: cfg-eval-derive-invalid-reparse-no-ice
 checked-type-alias: extern-crate-has-lazy-type-aliases#locally_eager
 closure-expected-type: expect-fn-supply-fn
 closures: closure-referencing-itself-issue-25954 closure-to-fn-pointer-lifetime-error
