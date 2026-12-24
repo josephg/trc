@@ -64,7 +64,7 @@ pub struct Old {
 }
 /// What a code generator had made. `sigs`, `isigs`: for wasm; `unw`: the lists of `Unw`.
 #[derive(Clone, Copy)]
-pub struct Raw { pub code: &'static [u8], pub relocs: &'static [u8], pub parts: &'static [u8], pub rec: &'static [u8], pub files: &'static [u32], pub sigs: &'static [u8], pub isigs: &'static [u8], pub unw: [&'static [u8]; 3] }
+pub struct Raw { pub code: &'static [u8], pub relocs: &'static [u8], pub parts: &'static [u8], pub rec: &'static [u8], pub files: &'static [u32], pub sigs: &'static [u8], pub isigs: &'static [u8], pub unw: [&'static [u8]; 3], /** `Ir::lines` and `Ir::into` of the bodies, then what `Lines` has. */ pub lines: [&'static [u8]; 3] }
 /// A list that lies in an image. Never to be dropped or changed.
 pub fn lent<T>(b: &'static [T]) -> Vec<T> { if b.is_empty() { vec![] } else { unsafe { Vec::from_raw_parts(b.as_ptr() as *mut T, b.len(), b.len()) } } }
 pub fn bytes<T>(v: &[T]) -> &[u8] { unsafe { std::slice::from_raw_parts(v.as_ptr() as *const u8, std::mem::size_of_val(v)) } }
@@ -210,14 +210,12 @@ impl G {
     pub fn again(&self, i: u32, depth: u32) -> u32 {
         if let Some(j) = self.again_of(i) { return if j < self.base.insts && self.unfit(j) { self.again(j, depth) } else { j }; }
         let x = self.insts[i as usize];
-        let f = if x.depth & GALLOC != 0 && self.galloc.load(Relaxed) != 0 { self.to_galloc(x.f) } else { x.f };
-        // What the real alloc declares stays itself, but has another body now.
-        let own = if f != x.f { Some(self.instance(f, t::UNIT, depth)) } else { None };
+        // What alloc declares stays itself, but may have another body now.
         let mut l = self.old.again.lock().unwrap();
         if let Some(j) = l.0.get(&i) { return *j; }
         // Another worker may take the new one at once and ask whose it is: then it has to wait for the lock.
         self.old.some.store(true, Release);
-        let j = own.unwrap_or_else(|| self.push_inst(x.f, x.args, depth));
+        let j = self.push_inst(x.f, x.args, depth);
         l.0.insert(i, j); l.1.insert(j, i);
         j
     }
@@ -242,7 +240,7 @@ impl G {
         let at = *p.irs[kind].get((i - p.from[of]) as usize)?;
         let mask = o.mask.load(Relaxed);
         if at == 0 || mask & ALL != 0 { return None; }
-        let k = crate::ir::Ir::unpack(&p.ir[at as usize..]);
+        let k = crate::ir::Ir::unpack(&p.ir[at as usize..], self.lines.then(|| list(p.raw.lines[0])));
         // The value of a constant is always checked.
         if kind != CONSTIR && k.lib & DEPENDS != 0 && mask & CHECKS != 0 { return None; }
         // Two threads may do the same: either will do.
@@ -259,7 +257,7 @@ impl G {
         let mask = o.mask.load(Relaxed);
         if at == 0 || mask & ALL != 0 { return None; }
         let n = crate::ir::Ir::flat_of(&p.ir[at..]);
-        let k = crate::ir::Ir::unpack(&p.ir[at - n..]);
+        let k = crate::ir::Ir::unpack(&p.ir[at - n..], self.lines.then(|| list(p.raw.lines[0])));
         if k.lib & DEPENDS != 0 && mask & CHECKS != 0 { return None; }
         Some(if n == 0 { None } else { Some(unsafe { let p = self.arena.alloc(std::mem::size_of_val(&k).div_ceil(8)) as *mut crate::ir::Kept; p.write(k); &*p }) })
     }
@@ -396,6 +394,8 @@ pub fn make<C: crate::cg::Gen + 'static>(g: &'static G, threads: usize, c: C, ru
     } else { g.old.notes.lock().unwrap().retain(|x| x.1 != LAX); }
     if crate::inside() { g.old.made.lock().unwrap().insert([TWIN, u32::MAX, 0, 0], 0); }
     crate::subt("second ones");
+    // Its first word stands for nothing.
+    let mut notes: Vec<u64> = vec![0];
     {
         let mut l = g.old.packed.lock().unwrap();
         let ([fns, clos, consts, wide], ir, spots) = &mut *l;
@@ -415,7 +415,7 @@ pub fn make<C: crate::cg::Gen + 'static>(g: &'static G, threads: usize, c: C, ru
         }
         let mut one = |k: *const crate::ir::Kept, i: usize| if k as usize > 2 {
             let flat = flats.get(i).map_or(0, |p| *p & !1) as *const crate::ir::Kept;
-            let mut put = |k: *const crate::ir::Kept, flat| { let k = unsafe { &*k }; toks.extend(k.at.iter().map(|a| a.tok)); toks.push(k.def); k.pack(ir, flat) };
+            let mut put = |k: *const crate::ir::Kept, flat| { let k = unsafe { &*k }; toks.extend(k.at.iter().map(|a| a.tok)); toks.push(k.def); k.pack(ir, &mut notes, flat) };
             let flat = if flat.is_null() { 0 } else { put(flat, 0) }; put(k, flat)
         } else { 0 };
         fns.extend((0..nf).map(|i| one(kept(i), i)));
@@ -429,12 +429,13 @@ pub fn make<C: crate::cg::Gen + 'static>(g: &'static G, threads: usize, c: C, ru
     crate::subt("packing");
     let c: &'static C = Box::leak(Box::new(c));
     let n = g.insts.len(); g.pbatch.set_len(n);
-    let galloc = |f: u32| f != 0 && (0..4).any(|k| g.lang[La::RALLOC as usize + k] == f) || f >= NBF && f & CLOF == 0 && g.fns[f as usize].body == g.fns[f as usize].sig && matches!(g.fns[f as usize].import, crate::attr::TOALLOC..=crate::attr::TOALLOC3);
+    let galloc = |f: u32| f >= NBF && f & CLOF == 0 && g.fns[f as usize].body == g.fns[f as usize].sig && matches!(g.fns[f as usize].import, crate::attr::TOALLOC..=crate::attr::TOALLOC3);
     for i in i0..n { let x = g.insts.at(i); x.depth = ALL | (g.pbatch[i].f1 != 0) as u32 * FAILED | galloc(x.f) as u32 * GALLOC; let b = g.pbatch.at(i); (b.f0, b.f1) = (0, 0); }
     for (i, f) in g.old.notes.lock().unwrap().iter() { g.insts.at(*i as usize).depth |= f; }
     let (parts, rec, files) = c.sites().raw();
     let (sigs, isigs) = c.raw_sigs();
-    g.old.get_mut().new = Some(Raw { code: unsafe { std::slice::from_raw_parts(c.code().p, c.code().n) }, relocs: bytes::<Reloc>(c.relocs()), parts, rec, files: Box::leak(files.into_boxed_slice()), sigs, isigs, unw: { let u = c.unw(); [bytes(&u.frs), &u.rows, bytes(&u.rel)] } });
+    let [rows, into] = c.lines().raw();
+    g.old.get_mut().new = Some(Raw { code: unsafe { std::slice::from_raw_parts(c.code().p, c.code().n) }, relocs: bytes::<Reloc>(c.relocs()), parts, rec, files: Box::leak(files.into_boxed_slice()), sigs, isigs, unw: { let u = c.unw(); [bytes(&u.frs), &u.rows, bytes(&u.rel)] }, lines: [bytes(notes.leak()), rows, into] });
     *g.base.get_mut() = base; *g.direct.get_mut() = direct;
     errs
 }

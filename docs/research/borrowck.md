@@ -1,15 +1,29 @@
 # The borrow checker
 
-## Where it reads from
+`-C borrowck=yes` (default), `no`, `show` (says what was read, and what was not understood), `trail` (prints the trail of each body).
+Bodies of the library are never checked in a user's compilation; generic bodies are read once, before instances.
+
+## From the main pass to a graph (step 1)
 
 The IR has lost what a borrow checker asks for: `let b = a` gives one register two names, pointers fold into addresses, closures that are
-arguments are compiled out of order. Keeping it would cost every compilation. So the main pass stays as it is and, for a body that is to be
-checked, only *notes* what it decided, by token (`core/src/jot.rs`): the variable a name means, the type of operands, what a method takes, which
-steps through `Deref` it made, how a pattern binds, where the expansion of a macro is. When the body is done, a second reading of the same
-tokens (`core/src/reread.rs`) makes a graph as rustc's MIR has it: blocks, places, and per statement one use, move, borrow or assignment
-of a place. It decides nothing again; a note that is missing makes it accept, and is counted (`-C borrowck=show`). The checks
-(`core/src/borrowck.rs`) run on that graph with the rules of `rustc_borrowck` 1.100. Generic bodies are read once, before instances. With
-`-C borrowck=no` the cost is one branch per note that is not taken; bodies of the library are never checked in a user's compilation.
+arguments are compiled out of order. So the main pass says itself what happens, while it reads.
+
+1. `core/src/trail.rs`: the **trail**, a list of events of 20 bytes. Each is about a *place*: a variable, and steps from it (`*`, a field, an
+   element, what a `Deref` that is a call leads to). Places are nodes of a tree, so a way can have any length and the same place is the same
+   number. An operand that has a place is *pending* (`Trail::pend`) until somebody says what is done with it: borrowed, looked at, assigned to.
+   If nobody does, it is used, which moves it or copies it. Hooks are behind `if self.tl_on`; that is all that `=no` costs.
+2. `core/src/graph.rs`: at the end of the body, when all types are known, the trail becomes blocks and statements as rustc's MIR has them.
+   `&&`, `||` and `!` keep the ways apart on which they hold and fail. What a pattern moves, it moves after the guard. A closure gets a graph of its
+   own, and its captures (the rules of 2021, or whole variables before that) are statements where it stands.
+3. `core/src/borrowck.rs`: the checks, with the rules of `rustc_borrowck` 1.100: values that were moved or never set, changes of what is not
+   `mut` or behind a `&`, moves out of what cannot be moved out of. The first error in the order of the text is reported.
+
+What is not known is no error (`Maker::gap`, a type of `NONE`).
+
+Ways that end because of types: a call whose type has no values, and a `!` that becomes another type. Not the value of a `?`, nor code after a condition
+that is constant: rustc goes on there.
+
+`tools/borrowfuzz.py` changes one thing in a real crate and compares with rustc; it is a mode of `tools/fuzzall.py`.
 
 ## Lifetimes in types (step 2, to be designed)
 

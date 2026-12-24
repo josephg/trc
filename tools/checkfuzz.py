@@ -51,12 +51,11 @@ def one(s):
     m = go([a.cc, *a.cc_args.split(), *how, b + '.d'])
     if m.returncode: return f'seed {s} [{o}]: {m.stderr[:300]}'
     x, y = go([b + '.r'], 20), go([b + '.d'], 20)
-    # `pow` of our own core says what fails in it.
-    same = lambda t: t.replace('to exponentiate with', 'to multiply with').split('\n')
-    if (x.returncode, same(x.stdout)) == (y.returncode, same(y.stdout)):
+    lines = lambda t: t.split('\n')
+    if (x.returncode, lines(x.stdout)) == (y.returncode, lines(y.stdout)):
         for e in ('.rs', '.r', '.d'): os.unlink(b + e)
         return
-    l = [(p, q) for p, q in zip(same(x.stdout), same(y.stdout)) if p != q]; src = {l.split(',')[0].strip()[2:]: l.strip() for l in text.split('\n') if l.startswith('    t(')}
+    l = [(p, q) for p, q in zip(lines(x.stdout), lines(y.stdout)) if p != q]; src = {l.split(',')[0].strip()[2:]: l.strip() for l in text.split('\n') if l.startswith('    t(')}
     return f'seed {s} [{o}]: {len(l)} lines differ, exit {x.returncode} and {y.returncode}' + ''.join(f'\n  {src.get(p.split(" ")[0], "?")}: rustc `{p[:70]}`, derust `{q[:70]}`' for p, q in l[:3])
 with ThreadPoolExecutor(a.j) as ex: bad = [x for x in ex.map(one, range(a.s, a.s + a.n)) if x]
 for x in bad[:10]: print(x)

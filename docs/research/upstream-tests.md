@@ -3,8 +3,8 @@
 What the tests of other Rust compilers say about derust, and what to do next. Runner: `tools/upstream.py` (`--help` explains the statuses), on leaf `tools/upstream_leaf.sh`.
 Everything here was measured on 2026-12-23 with derust 056d5a0 on leaf, target x86_64-unknown-linux-gnu, and tests of rustc 1.103 (df51ae0817a). 23,469 tests of `tests/ui` take 14 s with 16 processes.
 
-    tools/upstream_leaf.sh HEAD --shim              # all of tests/ui, compared with tests/upstream/ui.txt
-    tools/upstream_leaf.sh HEAD --shim --update     # new baseline
+    tools/upstream_leaf.sh HEAD              # all of tests/ui, compared with tests/upstream/ui-real.txt
+    tools/upstream_leaf.sh HEAD --update     # new baseline
     tools/upstream_leaf.sh HEAD --next --show none  # which features unlock most
     tools/upstream.py --cc core/target/release/derust --show wrong macros/    # on the Mac, 4 processes; run tools/memguard.py beside it
     tools/upstream.py --cc .. --bugs                # the 118 small programs of tests/upstream/bugs.txt
@@ -82,12 +82,10 @@ What follows for the order of work:
 5. The prototype on `core-design` (552325e, `--inline --core`) passes 1,712 tests that must compile, against 1,326 of main d3f84ad.
 
 ## The shim
-`--shim` tries tests that failed once more with `tools/upstream_shim.rs` in front: `println!` that evaluates its arguments and prints nothing, `Option`, `Result`, parts of `std::mem`, `marker`, `default`, `convert`. It also blanks harmless attributes and derives but `Clone` and `Copy`.
-It makes 500 tests pass and found 3 crashes and one wrong result behind the first error (`size_of::<Option<E>>() == size_of::<E>()`: derust has no niches in enums; SPEC 5 leaves layout open). So it pays today. With the prototype of `core` it still adds 380. **Delete it when the real core is in.**
-Tests that check their output are not tried with it.
+Until derust had the real library, tests that failed were tried once more with a stand-in for `Option`, `println!` and the like in front. It is gone with our own library (2026-12-25).
 
 ## Other suites
-| Suite | Tests | Relevant | Pass (with shim) | Licence | Worth it |
+| Suite | Tests | Relevant | Pass (then, with the shim) | Licence | Worth it |
 |---|---|---|---|---|---|
 | `tests/ui` | 23,469 | 18,610 | 4,640 | MIT/Apache-2.0 | yes, the main one |
 | `tests/crashes` | 134 | 134 | 134 do not crash derust | same | yes, 0 s |
@@ -107,7 +105,7 @@ Run: `--suite crashes,miri,cranelift,gcc`; gccrs and the Reference from a checko
 **Never copy a test of gccrs into this repository.** The baselines hold only names. rustc's tests also stay where they are; `bugs.txt` has programs of our own and a few that were cut down from tests of rustc.
 
 ## Fuzzing from upstream
-`--mutate SEED [--shim] [--keep DIR]` removes, doubles, swaps or replaces a few tokens of each test, and only asks for "a program or an error". Nine seeds, about 189,000 programs, 6 to 20 s each: the crashes in `bugs.txt` and no hang. With `--shim` it gets past the first attribute and finds
+`--mutate SEED [--keep DIR]` removes, doubles, swaps or replaces a few tokens of each test, and only asks for "a program or an error". Nine seeds, about 189,000 programs, 6 to 20 s each: the crashes in `bugs.txt` and no hang. With the shim it got past the first attribute and finds
 most of them. Repeat after every feature. Not done: `-j` above 1, other targets, running the mutants that compile and comparing with rustc.
 
 ## What the runner cannot judge

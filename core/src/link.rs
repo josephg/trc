@@ -33,7 +33,8 @@ pub fn natives(g: &G, soname: &dyn Fn(&[u8]) -> Option<String>) -> (Vec<String>,
     let dirs = crate::image::DIRS.lock().unwrap().clone();
     // Where the system has its own: known on a Mac, where they are no files; else only to be found if this is such a system.
     let system: &[&str] = if mac || g.target.name != crate::target::host().name { &[] } else { &["/lib/x86_64-linux-gnu", "/usr/lib/x86_64-linux-gnu", "/lib64", "/usr/lib64", "/lib", "/usr/lib", "/usr/local/lib"] };
-    let find = |file: &str| dirs.iter().map(|d| &d[..]).chain(system.iter().copied()).map(|d| format!("{d}/{file}")).find(|p| std::path::Path::new(p).is_file());
+    let own = |file: &str| dirs.iter().map(|d| &d[..]).chain(system.iter().copied()).map(|d| format!("{d}/{file}")).find(|p| std::path::Path::new(p).is_file());
+    let find = |file: &str| own(file).or_else(|| if system.is_empty() { None } else { of_gcc(file) });
     for (n, k) in l {
         if g.target.os == "freebsd" && k == LIB { if let Some(x) = crate::elf::BSD.iter().find(|x| x.0 == n) { out.push(x.1.into()); continue; } }
         if k != FRAMEWORK && matches!(&n[..], "c" | "m" | "pthread" | "dl" | "rt" | "util" | "System") { continue; }
@@ -58,6 +59,13 @@ pub fn natives(g: &G, soname: &dyn Fn(&[u8]) -> Option<String>) -> (Vec<String>,
         if !out.contains(&s) { out.push(s); }
     }
     (out, stat)
+}
+/// The file `file` in the directory of the newest gcc: what C++ needs is there.
+#[cold]
+fn of_gcc(file: &str) -> Option<String> {
+    let l = std::fs::read_dir("/usr/lib/gcc/x86_64-linux-gnu").ok()?;
+    let version = |p: &std::path::Path| p.file_name().and_then(|n| n.to_str()).and_then(|n| n.split('.').next()?.parse().ok()).unwrap_or(0u32);
+    l.flatten().map(|e| e.path()).filter(|p| p.join(file).is_file()).max_by_key(|p| version(p)).map(|p| p.join(file).to_string_lossy().into_owned())
 }
 fn no_static(n: &str) -> ! { fail(0, format!("could not find native static library `{n}`, perhaps an -L flag is missing? There is no `lib{n}.a` in the directories that it gives")) }
 /// The static libraries of a library must be there when it is made, though only a program needs them.
@@ -196,10 +204,10 @@ fn visit<C: Gen>(g: &G, cgs: &[C], o: &Order, fnpos: &VArr<(u32, u32)>, fnobjs: 
     }
 }
 /// Which of `G::uws` a program has if `Order::unw` (true) or `full`.
-const PARTS: [(bool, &[usize]); 2] = [(false, &[0, 3, 4]), (true, &[1, 2])];
+const PARTS: [(bool, &[usize]); 2] = [(false, &[0, 3]), (true, &[1, 2])];
 /// `all`: the batches and after them the instances that are reachable; `ipos`: the place of each instance there; `lits`: the objects
 /// made for bodies that are reachable.
-pub struct Order { /** Objects that stand for code, and it: those of the program, and those of the image that something refers to. */ pub fnobjs: Vec<(u32, u32)>, pub all: Vec<Batch>, pub lits: Vec<usize>, pub ipos: Vec<u32>, ext: Ext, /** On wasm: fns of an image that code names as themselves, see `Walk::far`. */ pub fars: Vec<u32>, /** There too: what the linker calls, or what code calls by its number. */ pub helps: Vec<u32>, /** `routines::REPORT`, if anything panics. */ pub report: u32, /** Has the program tables for the unwinder? Only if there is anything to do when something panics. */ pub unw: bool, /** Does it call `unwind_::attempt`? */ pub tries: bool, /** Do panics go through `lib/unwind.rs`, for the hook and what is caught, or the real core? Else the runtime prints them and the program ends. */ pub full: bool }
+pub struct Order { /** Objects that stand for code, and it: those of the program, and those of the image that something refers to. */ pub fnobjs: Vec<(u32, u32)>, pub all: Vec<Batch>, pub lits: Vec<usize>, pub ipos: Vec<u32>, ext: Ext, /** On wasm: fns of an image that code names as themselves, see `Walk::far`. */ pub fars: Vec<u32>, /** There too: what the linker calls, or what code calls by its number. */ pub helps: Vec<u32>, /** `routines::REPORT`, if anything panics. */ pub report: u32, /** Has the program tables for the unwinder? Only if there is anything to do when something panics. */ pub unw: bool, /** Does it call `intrinsics_::attempt`? */ pub tries: bool, /** Do panics go to the core, for the hook and what is caught? Else the program ends without a word. */ pub full: bool }
 /// Which fns from `lo` on are referred to; the imported ones are among them. `far`: the imported ones of other crates, in the order of the references: core has some, for `println!`.
 struct Ext { lo: usize, used: Vec<bool>, far: Vec<u32> }
 impl Ext {
@@ -240,8 +248,8 @@ pub fn order<C: Gen>(g: &G, cgs: &[C], batches: &[Batch], fnpos: &VArr<(u32, u32
             if r.target >> 30 == 1 { let o = (r.target & 0x3fff_ffff) as usize; if (o >= lit || o < base) && !w.seen[o] { reach(g, o, lit, &mut w.seen, &mut w.o.lits); w.found(); } }
             else if r.target >> 30 != 2 { w.add(r.target); }
             else if wasm { let k = r.target & !RPANIC; if k < 32 && helped >> k & 1 == 0 { helped |= 1 << k; let l = crate::wasmlink::roots(g, Some(k as usize)); w.helped(l); } }
-            else if g.unwinds && r.target >= RPANIC | 2 && r.target <= RPANIC | 4 { match r.target - RPANIC { 2 => { w.o.tries = true; w.o.unw |= g.unwind; } 4 => w.o.full = true, _ => {} } }
-            else if w.o.report == NONE { let r = g.report.load(Relaxed); if r != NONE { w.o.report = RINST | r; w.add(RINST | r); w.o.full |= g.real_core(); } }
+            else if g.unwinds && r.target == RPANIC | 2 { w.o.tries = true; w.o.unw |= g.unwind; }
+            else if w.o.report == NONE { let r = g.report.load(Relaxed); if r != NONE { w.o.report = RINST | r; w.add(RINST | r); w.o.full = true; } }
         }
         w.o.full |= w.o.unw;
         for (on, l) in PARTS { if if on { w.o.unw } else { w.o.full } { for &i in l { let x = g.uws[i].load(Relaxed); if uws >> i & 1 == 0 && x != NONE { uws |= 1 << i; w.add(RINST | x); } } } }

@@ -1,4 +1,4 @@
-//! `--std real`: programs on the real core, alloc and std. Their images are made the first time, in a cache, from the text in the compiler (stdpack.rs) or a directory;
+//! The core, alloc and std of Rust, on which programs stand. Their images are made the first time, in a cache, from the text in the compiler (stdpack.rs) or a directory;
 //! where the compiler does not take a text yet, `lib/std.patch` says what stands there instead. See tools/realstd.sh, which writes that, and docs/design/shipping-std.md.
 use crate::{stdpack, target::Target};
 use std::{collections::HashMap, path::{Component, Path, PathBuf}, sync::OnceLock};
@@ -322,6 +322,7 @@ fn make(exe: &Path, target: &'static Target, src: &Path, d: &Path, bare: bool, l
     for c in l.iter().filter(|c| c.0 != "std") { let _ = std::fs::remove_file(file(c.0)); }
     // A mistake in the making is not to last.
     crate::image::open(&new.to_string_lossy(), target).map_err(|e| format!("the image of std is not as it should be: {e}"))?;
+    crate::image::renamed(&new.to_string_lossy());
     std::fs::rename(&new, d.join("libstd")).map_err(|e| format!("cannot write to `{}`: {e}", d.display()))
 }
 /// Compiles a crate of the library on the image `on`.

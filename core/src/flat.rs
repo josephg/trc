@@ -4,7 +4,7 @@
 //!
 //! A callee is taken in if all of these are known without the types: which fn it is, that its code runs straight from start to end, that it drops nothing, and
 //! how its arguments travel. That is a matter of the bodies alone, so the outcome is the same whoever makes it, and when.
-use crate::{glob::*, inline::*, ir::*, places::HERE};
+use crate::{glob::*, inline::*, ir::*, lines::{note, Into}, places::HERE};
 use std::sync::atomic::Ordering::*;
 
 /// How long a callee may be, and how deep in others.
@@ -30,7 +30,7 @@ fn class(g: &G, rlx: Option<u64>, t: Ty) -> Class {
 #[derive(Clone, Copy)]
 enum Arg { Val(Ref), At(Ref, u32, Ty), Open(Ref) }
 /// The body that is copied: its types, what its locals from `l0` on are here if something else, and the first of its instructions in `map`.
-struct From<'a> { k: &'a Kept, lt: &'a [Ty], subs: &'a [Ref], l0: u32, b0: u32, m0: usize, /** Loops around it. */ depth: u8, /** The token that its panics tell, or 0. */ place: u32, /** That, or else where they are, is not told in place of the caller, see `HERE`. */ here: bool, sret: Ref, gret: bool }
+struct From<'a> { k: &'a Kept, lt: &'a [Ty], subs: &'a [Ref], l0: u32, b0: u32, m0: usize, /** Loops around it. */ depth: u8, /** As in `Line::into`. */ into: u32, /** The token that its panics tell, or 0. */ place: u32, /** That, or else where they are, is not told in place of the caller, see `HERE`. */ here: bool, sret: Ref, gret: bool }
 #[derive(Default)]
 pub struct Flat { b: Body, map: Vec<Ref>, stack: Vec<u32>, took: u32, track: bool, lib: u8, /** That of the body which all of it goes into. */ own: u8, /** See `class`. */ rlx: Option<u64> }
 
@@ -67,6 +67,7 @@ impl Flat {
         let mut pos = Vec::with_capacity(k.insts.len() + 1);
         let (mut li, mut open, mut ac, mut skip, mut unread) = (1, vec![], 0, usize::MAX, false);
         let mut result = (NOREF, NOREF);
+        let mut nl = 0;
         for (n, i) in k.insts.iter().enumerate() {
             pos.push(self.b.insts.len() as u32);
             if top {
@@ -74,6 +75,7 @@ impl Flat {
                 while li < k.loops.len() && k.loops[li].start as usize <= n { if k.loops[li].end as usize > n { open.push(k.loops[li].end); } li += 1; }
             }
             if n == skip { continue; }
+            while nl < k.notes.lines.len() && k.notes.lines[nl].i as usize <= n { note(&mut self.b.notes.lines, self.b.insts.len(), k.notes.lines[nl].spot, f.into); nl += 1; }
             while ac < k.at.len() && (k.at[ac].i as usize) < n { ac += 1; }
             let told = k.at.get(ac).filter(|a| a.i as usize == n).map(|a| { let own = f.place == 0 || a.here(); At { tok: if own { a.tok } else { f.place }, kind: a.what() | if self.track && (a.here() || f.here) { HERE } else { 0 }, ..*a } });
             let depth = f.depth + open.len() as u8;
@@ -110,7 +112,10 @@ impl Flat {
                     if k.extra[x] & (CCALL | SIMDC) == 0 && !unread && self.b.insts.len() < FULL {
                         let (c, t) = gc.unwrap_or((i.a, t::UNIT));
                         let two = n + 1 < k.insts.len() && k.insts[n + 1].op == op::RET2;
-                        if let Some(r) = self.call(inl, f, i, c, t, told, depth) { self.map[f.m0 + n] = r.0; if two { self.map[f.m0 + n + 1] = r.1; skip = n + 1; } continue; }
+                        let was = self.b.notes.lines.last().map(|l| (l.spot, l.into));
+                        let r = self.call(inl, f, i, c, t, told, depth);
+                        if let Some((spot, into)) = was { note(&mut self.b.notes.lines, self.b.insts.len(), spot, into); }
+                        if let Some(r) = r { self.map[f.m0 + n] = r.0; if two { self.map[f.m0 + n + 1] = r.1; skip = n + 1; } continue; }
                     }
                     let e = self.b.extra.len(); let len = 2 + if i.op == op::CALLG { 2 * na } else { na };
                     self.b.extra.extend(&k.extra[x..x + len]);
@@ -159,12 +164,14 @@ impl Flat {
         if (k.lib ^ self.own) & crate::pre::NOCHK != 0 && k.insts.iter().any(|i| crate::cg::wraps(i.op) != i.op || matches!(i.op, op::SHL | op::SHR)) { return None; }
         if !k.at.is_empty() && k.track && told.is_none() { return None; }
         let b = &self.b;
-        let was = (b.insts.len(), b.extra.len(), b.locals.len(), b.bigs.len(), b.gcalls.len(), b.gargs.len(), b.at.len(), self.map.len());
+        let was = (b.insts.len(), b.extra.len(), b.locals.len(), b.bigs.len(), b.gcalls.len(), b.gargs.len(), b.at.len(), self.map.len(), b.notes.lines.len(), b.notes.into.len());
+        // It ends in the line where it began.
+        let into = if g.lines && !g.unseen_fn(c, t) { let x = self.b.notes.lines.last().copied().unwrap_or_default(); self.b.notes.into.push(Into { up: x.into, spot: x.spot, f: c, ty: t }); let n = self.b.notes.into.len() as u32; note(&mut self.b.notes.lines, self.b.insts.len(), x.spot, n); n } else { self.b.notes.lines.last().map_or(0, |x| x.into) };
         self.stack.push(c);
-        let r = self.enter(inl, f, i, k, l, told, depth);
+        let r = self.enter(inl, f, i, k, l, told, (depth, into));
         self.stack.pop();
         self.map.truncate(was.7);
-        if r.is_none() { let b = &mut self.b; b.insts.truncate(was.0); b.extra.truncate(was.1); b.locals.truncate(was.2); b.bigs.truncate(was.3); b.gcalls.truncate(was.4); b.gargs.truncate(was.5); b.at.truncate(was.6); return None; }
+        if r.is_none() { let b = &mut self.b; b.insts.truncate(was.0); b.extra.truncate(was.1); b.locals.truncate(was.2); b.bigs.truncate(was.3); b.gcalls.truncate(was.4); b.gargs.truncate(was.5); b.at.truncate(was.6); b.notes.lines.truncate(was.8); b.notes.into.truncate(was.9); return None; }
         self.took += 1; self.lib |= k.lib & crate::pre::OPT;
         // It takes pointers to these for thin.
         let mut thin = |t: Ty| if mods(t) == 0 && t >= t::NPRIM && !matches!(g.tys[t as usize], Tk::Param(_)) && (g.tail(t) == OPEN_TAIL || g.open_proj(t)) { let o = self.b.open.get_mut(); if !o.contains(&t) { o.push(t); } };
@@ -172,7 +179,7 @@ impl Flat {
         r
     }
     #[allow(clippy::too_many_arguments)]
-    fn enter(&mut self, inl: &mut Inl, f: &From, i: &Inst, k: &'static Kept, l: &[Ty], told: Option<At>, depth: u8) -> Option<(Ref, Ref)> {
+    fn enter(&mut self, inl: &mut Inl, f: &From, i: &Inst, k: &'static Kept, l: &[Ty], told: Option<At>, (depth, into): (u8, u32)) -> Option<(Ref, Ref)> {
         let g = inl.g;
         let x = i.b as usize; let e = &f.k.extra[x..]; let na = (e[0] & NARGS) as usize;
         let lt: Vec<Ty> = k.ltres.iter().map(|t| if t & LOCAL != 0 { *t } else { g.subst(*t, l) }).collect();
@@ -218,7 +225,7 @@ impl Flat {
         // `told` has it already from who calls `f`.
         let (place, here) = if k.track { told.map_or((0, true), |a| (a.tok, a.here())) } else { (0, true) };
         let m0 = self.map.len();
-        let r = self.body(inl, &From { k, lt: &lt, subs: &subs, l0, b0, m0, depth, place, here, sret, gret: e[0] & GRET != 0 })?;
+        let r = self.body(inl, &From { k, lt: &lt, subs: &subs, l0, b0, m0, depth, into, place, here, sret, gret: e[0] & GRET != 0 })?;
         // One that is given back: a variable of the caller may change before the result is used, and a constant has no type.
         let ty = if k.ret == NONE { NONE } else { res(g, &lt, k.ret) };
         let mut keep = |v: Ref| if v == NOREF { v } else if rk(v) == LOC && (ri(v) as u32) < l0 { let t = self.b.locals[ri(v)].ty; self.fresh(t, v, depth) }
@@ -247,7 +254,7 @@ impl Inl {
         s.rlx = wide.then(|| self.relaxed(f));
         s.b.locals.extend(k.locals.iter().map(|y| Local { ty: if y.ty == NONE { NONE } else { res(g, k.ltres, y.ty) }, ..*y }));
         s.b.bigs.extend(k.bigs); s.b.open.get_mut().extend(k.open);
-        s.body(self, &From { k, lt: k.ltres, subs: &[], l0: 0, b0: 0, m0: 0, depth: 0, place: 0, here: false, sret: NOREF, gret: false });
+        s.body(self, &From { k, lt: k.ltres, subs: &[], l0: 0, b0: 0, m0: 0, depth: 0, into: 0, place: 0, here: false, sret: NOREF, gret: false });
         let mut r = 2;
         if s.took != 0 || s.lib != k.lib {
             let b = &mut s.b;

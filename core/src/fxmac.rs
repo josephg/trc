@@ -68,19 +68,16 @@ impl<'g> Fx<'g> {
     // ------------------------------------------------------------ calls
     /// Expands the call at the cursor: start and end of the expansion, position after the call.
     pub(super) fn expand(&mut self) -> (u32, u32, u32) {
-        if !self.early.is_empty() { if let Some(i) = self.early.iter().rposition(|x| x.0 == self.p) { let r = self.early.swap_remove(i).1; if self.bk.on { self.jot(jot::MACRO, self.p, r.0, r.1); } return r; } }
+        if !self.early.is_empty() { if let Some(i) = self.early.iter().rposition(|x| x.0 == self.p) { return self.early.swap_remove(i).1; } }
         self.x.module = self.module;
         self.x.live = self.scope[*self.g.nsym];
         let r = self.x.call(self.p);
-        if self.bk.on { self.jot(jot::MACRO, self.p, r.0, r.1); }
         r
     }
-    /// The same, to look ahead: when the call is read it is expanded again, and only that is noted for the borrow checker.
+    /// The same, to look ahead: when the call is read it is expanded again.
     #[cold]
     fn preview(&mut self) -> (u32, u32) {
-        let on = std::mem::replace(&mut self.bk.on, false);
         let (a, b, _) = self.expand();
-        self.bk.on = on;
         (a, b)
     }
     /// The expansion of the call at `q`, and the position after it. When the call is read it is not expanded again.
@@ -142,7 +139,7 @@ impl<'g> Fx<'g> {
     #[cold]
     fn far_semi(&self, end: u32) -> bool { self.t() == k::SEMI && self.p + 1 == end && (!self.g.own(self.g.written(self.p)) || crate::opts::lint_named(self.g, "semicolon_in_expressions_from_macros")) }
     /// Reads the expansion of the call at the cursor with `f`.
-    fn within<R>(&mut self, what: &str, f: impl FnOnce(&mut Self) -> R) -> R {
+    pub(super) fn within<R>(&mut self, what: &str, f: impl FnOnce(&mut Self) -> R) -> R {
         let q = self.p;
         let (s, e, after) = self.expand();
         if s == e { fail(q, format!("expected {what}, found the end of a macro expansion")); }
@@ -270,9 +267,12 @@ impl<'g> Fx<'g> {
     }
     /// `include!` only makes items and expressions.
     fn no_include(&self, what: &str) { if self.t() == tok(k::MACID, s::INCLUDE) && unsafe { (*self.x.find(self.p).0).native } == crate::mac::Native::Include { self.err(&format!("non-{what} macro in {what} position: include")); } }
+    /// Is the call at the cursor the start of a range? That can only be if it was matched as an expression, whose brackets are gone.
+    fn bounds(&self) -> bool { let q = self.mac_at() + 2; matches!(self.g.tok(q + (self.g.tok(q) >> 6) + 1), k::DOT2 | k::DOT2EQ) }
     #[inline(never)]
     pub(super) fn mac_pat(&mut self, e: E, mode: u32, fl: u32) {
         if self.t() & 63 == k::NTO { if matches!(self.nt_kind(), fr::PAT | fr::PATP) { return self.inside(|s| s.pattern(e, mode, fl)); } return self.inside(|s| s.pat1(e, mode, fl)); }
+        if self.p >= crate::X0 && self.bounds() { let (e, _) = self.strip(e, mode); return self.range_or_lit(e, fl); }
         self.no_include("pattern");
         self.within("pattern", |s| s.pattern(e, mode, fl))
     }

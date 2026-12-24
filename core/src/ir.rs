@@ -1,6 +1,6 @@
 //! Per-function linear IR. 16-byte instructions; operands are tagged refs so locals, constants and
 //! addresses never need instructions of their own.
-use crate::glob::{FL, KF16, KF32};
+use crate::{glob::{FL, KF16, KF32}, lines::{Notes, NO_NOTES}};
 pub type Ref = u32;
 pub const NOREF: Ref = u32::MAX;
 pub const TMP: u32 = 0; pub const LOC: u32 = 1; pub const IMM: u32 = 2; pub const BIG: u32 = 3; pub const ADDR: u32 = 4; pub const OBJ: u32 = 5;
@@ -29,7 +29,7 @@ ops! {
   COPY FILL // extra[a..]: dst, doff, src, soff | dst, doff, val, count (FILL with x = 1: val is an address)
   CHKIDX    // trap unless a < b (unsigned)
   CHKLE     // trap unless a <= b
-  CHKEQ CHKNE // trap unless a == b | a != b; ty = operand type
+  CHKNE // trap unless a != b; ty = operand type
   CALL      // ty = ret, a = fn or GENF | gcalls index, b = extra[nargs, sret, args..]
   CALLG     // call in a generic body with operands whose register class depends on the instance:
             // extra[nargs, sret, args.., types..]; an argument with a type (!= NONE) is the address of the value
@@ -148,7 +148,8 @@ pub struct Body {
     pub gcalls: Vec<(u32, u32, u32)>, pub gargs: Vec<u32>,
     /// Where execution continues instead of (.0): from the end of one deferred argument to the next in the order written.
     pub hops: Vec<(u32, u32)>, /// In the order of the instructions; those that may panic and are not in it say nothing.
-    pub at: Vec<At>,
+    pub at: Vec<At>, /// With `G::lines`: see `lines.rs`.
+    pub notes: Notes,
     /// With unwinding: which of `nodes` is due from an instruction on that may panic, or `NONE`.
     pub due: Vec<(u32, u32)>, pub nodes: Vec<Node>,
     /// See `Ir::open`.
@@ -166,7 +167,7 @@ pub struct Body {
 #[derive(Clone, Copy)]
 pub struct Ir<'a> {
     pub insts: &'a [Inst], pub extra: &'a [u32], pub locals: &'a [Local], pub labels: &'a [Lab], pub loops: &'a [LoopRange], pub bigs: &'a [i64], pub params: &'a [u32],
-    pub ltres: &'a [u32], pub bigcross: &'a [(u32, u32)], pub gcalls: &'a [(u32, u32, u32)], pub gargs: &'a [u32], pub paths: &'a [Path], pub hops: &'a [(u32, u32)], pub at: &'a [At], pub due: &'a [(u32, u32)], pub nodes: &'a [Node],
+    pub ltres: &'a [u32], pub bigcross: &'a [(u32, u32)], pub gcalls: &'a [(u32, u32, u32)], pub gargs: &'a [u32], pub paths: &'a [Path], pub hops: &'a [(u32, u32)], pub at: &'a [At], pub notes: &'a Notes, pub due: &'a [(u32, u32)], pub nodes: &'a [Node],
     /// Associated types to which this body, a first one, has pointers, which it takes for thin: see `Fx::wide`.
     /// In a second body: types of values that it passes on as having no size.
     pub open: &'a [u32],
@@ -190,7 +191,7 @@ impl Body {
     pub fn nochk(&self, g: &crate::glob::G) -> bool { use crate::pre::*; self.lib & NOCHK != 0 || g.opt.has(crate::opt::WRAP) && self.lib & CHECKED == 0 }
     /// Drops what comes from `n` on. Locals made there stay in the list, and start behind those that are made from now on;
     /// loops stay as empty ones, for the locals that name them.
-    pub fn cut(&mut self, n: u32) { self.insts.truncate(n as usize); while self.at.last().is_some_and(|a| a.i >= n) { self.at.pop(); } while self.due.last().is_some_and(|d| d.0 >= n) { self.due.pop(); } while self.arrs.last().is_some_and(|x| x.b > n) { self.arrs.pop(); } if self.locals.last().is_some_and(|l| l.start > n) { self.unsorted = true; } for l in self.loops.iter_mut().rev() { if l.start >= n && l.start != 0 { *l = LoopRange { start: 0, end: 0, calls: 0 }; } else if l.start != 0 { break; } } }
+    pub fn cut(&mut self, n: u32) { self.insts.truncate(n as usize); while self.at.last().is_some_and(|a| a.i >= n) { self.at.pop(); } while self.due.last().is_some_and(|d| d.0 >= n) { self.due.pop(); } while self.notes.lines.last().is_some_and(|l| l.i >= n) { self.notes.lines.pop(); } while self.arrs.last().is_some_and(|x| x.b > n) { self.arrs.pop(); } if self.locals.last().is_some_and(|l| l.start > n) { self.unsorted = true; } for l in self.loops.iter_mut().rev() { if l.start >= n && l.start != 0 { *l = LoopRange { start: 0, end: 0, calls: 0 }; } else if l.start != 0 { break; } } }
     /// Replaces inferred types by what they are, and moves every type that depends on generic parameters to a new `ltres`,
     /// one entry per distinct type without its outer pointers. So an instance substitutes only what it needs.
     fn slot_types(&mut self, g: &crate::glob::G) {
@@ -219,6 +220,7 @@ impl Body {
         for l in &mut self.locals { slot(&mut l.ty); }
         for p in &mut self.paths { slot(&mut p.ty); }
         for n in &mut self.nodes { slot(&mut n.ty); }
+        for x in &mut self.notes.into { slot(&mut x.ty); }
         for c in &mut self.gcalls { let mut t = g.intern_tuple(&self.gargs[c.1 as usize..(c.1 + c.2) as usize]); slot(&mut t); *c = (c.0, t, TUPLE); }
         (self.ltres, self.slots) = (new, old);
     }
@@ -250,12 +252,12 @@ impl Body {
         let mut q = unsafe { k.add(head) };
         let p = &mut q;
         let r = Kept { insts: keep(p, &self.insts), extra: keep(p, &self.extra), locals: keep(p, &self.locals), labels: keep(p, &self.labels), loops: keep(p, &self.loops), bigs: keep(p, &self.bigs), params: keep(p, &self.params),
-            ltres: keep(p, &self.ltres), bigcross: keep(p, &self.bigcross), gcalls: keep(p, &self.gcalls), gargs: &[], paths: keep(p, &self.paths), hops: keep(p, &self.hops), at: keep(p, &self.at), due: keep(p, &self.due), nodes: keep(p, &self.nodes), open: keep(p, &self.open.borrow()), ndrops: self.ndrops, sret: self.sret, ret: self.ret, ncalls: self.ncalls, max_args: self.max_args, unsorted: self.unsorted, deadb: self.deadb, cabi: self.cabi, track: self.track, stop: self.stop, def: self.def, lib: self.lib, late: self.late, stops: self.stops, info: self.info, frame: self.frame, cost: self.cost };
+            ltres: keep(p, &self.ltres), bigcross: keep(p, &self.bigcross), gcalls: keep(p, &self.gcalls), gargs: &[], paths: keep(p, &self.paths), hops: keep(p, &self.hops), at: keep(p, &self.at), notes: if self.notes.lines.is_empty() { &NO_NOTES } else { self.notes.kept() }, due: keep(p, &self.due), nodes: keep(p, &self.nodes), open: keep(p, &self.open.borrow()), ndrops: self.ndrops, sret: self.sret, ret: self.ret, ncalls: self.ncalls, max_args: self.max_args, unsorted: self.unsorted, deadb: self.deadb, cabi: self.cabi, track: self.track, stop: self.stop, def: self.def, lib: self.lib, late: self.late, stops: self.stops, info: self.info, frame: self.frame, cost: self.cost };
         unsafe { (k as *mut Kept).write(r); }
         k as *const Kept
     }
     pub fn clear(&mut self) {
-        self.stops = false; self.insts.clear(); self.extra.clear(); self.locals.clear(); self.labels.clear(); self.loops.clear(); self.bigs.clear(); self.params.clear(); self.bigcross.clear(); self.gcalls.clear(); self.gargs.clear(); self.hops.clear(); self.at.clear(); self.due.clear(); self.nodes.clear(); self.open.get_mut().clear();
+        self.stops = false; self.insts.clear(); self.extra.clear(); self.locals.clear(); self.labels.clear(); self.loops.clear(); self.bigs.clear(); self.params.clear(); self.bigcross.clear(); self.gcalls.clear(); self.gargs.clear(); self.hops.clear(); self.at.clear(); self.notes.lines.clear(); self.notes.into.clear(); self.due.clear(); self.nodes.clear(); self.open.get_mut().clear();
         if self.ndrops != 0 || !self.paths.is_empty() { self.paths.clear(); self.lroot.clear(); self.ndrops = 0; }
         self.shared.clear(); self.arrs.clear();
         self.sret = NOREF; self.ret = 0; self.ncalls = 0; self.unsorted = false; self.deadb = false; self.cabi = false; self.track = false; self.stop = 0; self.def = 0; self.lib = 0; self.max_args = 0;
@@ -264,7 +266,7 @@ impl Body {
     /// Forgets the instructions from `n` on.
     #[inline]
     pub fn ir(&self) -> Ir<'_> {
-        Ir { insts: &self.insts, extra: &self.extra, locals: &self.locals, labels: &self.labels, loops: &self.loops, bigs: &self.bigs, params: &self.params, ltres: &self.ltres, bigcross: &self.bigcross, gcalls: &self.gcalls, gargs: &self.gargs, paths: &self.paths, hops: &self.hops, at: &self.at, due: &self.due, nodes: &self.nodes, open: &[], ndrops: self.ndrops,
+        Ir { insts: &self.insts, extra: &self.extra, locals: &self.locals, labels: &self.labels, loops: &self.loops, bigs: &self.bigs, params: &self.params, ltres: &self.ltres, bigcross: &self.bigcross, gcalls: &self.gcalls, gargs: &self.gargs, paths: &self.paths, hops: &self.hops, at: &self.at, notes: &self.notes, due: &self.due, nodes: &self.nodes, open: &[], ndrops: self.ndrops,
             sret: self.sret, ret: self.ret, ncalls: self.ncalls, max_args: self.max_args, unsorted: self.unsorted, deadb: self.deadb, cabi: self.cabi, track: self.track, stop: self.stop, def: self.def, lib: self.lib, late: self.late, stops: self.stops, info: self.info, frame: self.frame, cost: self.cost }
     }
     #[inline]
@@ -273,13 +275,13 @@ impl Body {
 /// How a `Kept` lies in an image: how long its lists are, and the rest of it. The lists follow, in this order, each from a new word on.
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
-struct Packed { n: [u32; 16], sret: u32, ret: u32, ncalls: u32, max_args: u32, ndrops: u32, def: u32, /* one bit each, `lib` from bit 8 on, `stop` from bit 16 on */ flags: u32, /* how far before it the one with small callees in it is (`flat.rs`), or 0 */ flat: u32 }
+struct Packed { n: [u32; 16], sret: u32, ret: u32, ncalls: u32, max_args: u32, ndrops: u32, def: u32, /* one bit each, `lib` from bit 8 on, `stop` from bit 16 on */ flags: u32, /* how far before it the one with small callees in it is (`flat.rs`), or 0 */ flat: u32, /* where `lines` and `into` are in a list of their own, which only `-g` reads, or 0 */ lines: u32, pad: u32 }
 impl Ir<'_> {
     /// Without checks for overflow?
     #[inline]
     pub fn nochk(&self, g: &crate::glob::G) -> bool { use crate::pre::*; self.lib & NOCHK != 0 || g.opt.has(crate::opt::WRAP) && self.lib & CHECKED == 0 }
     /// Appends it to `out`, for an image. The place where it is.
-    pub fn pack(&self, out: &mut Vec<u64>, flat: u32) -> u32 {
+    pub fn pack(&self, out: &mut Vec<u64>, told: &mut Vec<u64>, flat: u32) -> u32 {
         fn put<T: Copy>(out: &mut Vec<u64>, l: &[T]) -> u32 {
             const { assert!(std::mem::align_of::<T>() <= 8) };
             let n = out.len(); out.resize(n + words(l), 0);
@@ -288,11 +290,12 @@ impl Ir<'_> {
         }
         const HEAD: usize = std::mem::size_of::<Packed>() / 8;
         // Every field is named, so that a new one is not forgotten.
-        let Ir { insts, extra, locals, labels, loops, bigs, params, ltres, bigcross, gcalls, gargs: _, paths, hops, at, due, nodes, open, sret, ret, ncalls, max_args, ndrops, unsorted, deadb, cabi, track, stop, def, lib, late, stops, /* only of finished bodies, which are not kept */ info: _, frame: _, cost: _ } = *self;
+        let Ir { insts, extra, locals, labels, loops, bigs, params, ltres, bigcross, gcalls, gargs: _, paths, hops, at, notes, due, nodes, open, sret, ret, ncalls, max_args, ndrops, unsorted, deadb, cabi, track, stop, def, lib, late, stops, /* only of finished bodies, which are not kept */ info: _, frame: _, cost: _ } = *self;
         let start = out.len();
         out.resize(start + HEAD, 0);
         let flags = unsorted as u32 | (deadb as u32) << 1 | (cabi as u32) << 2 | (track as u32) << 3 | (late as u32) << 4 | (stops as u32) << 5 | (stop as u32) << 16 | (lib as u32) << 8;
-        let mut h = Packed { sret, ret, ncalls, max_args, ndrops, def, flags, flat: if flat != 0 { start as u32 - flat } else { 0 }, n: [0; 16] };
+        let mut h = Packed { sret, ret, ncalls, max_args, ndrops, def, flags, flat: if flat != 0 { start as u32 - flat } else { 0 }, lines: 0, pad: 0, n: [0; 16] };
+        if !notes.lines.is_empty() { h.lines = told.len() as u32; told.push((notes.lines.len() as u64) << 32 | notes.into.len() as u64); put(told, &notes.lines); put(told, &notes.into); }
         h.n[0] = put(out, insts); h.n[1] = put(out, extra);
         let l = out.len();
         h.n[2] = put(out, locals);
@@ -308,13 +311,14 @@ impl Ir<'_> {
     /// See `Packed::flat`.
     pub fn flat_of(b: &[u64]) -> usize { unsafe { (*(b.as_ptr() as *const Packed)).flat as usize } }
     /// The one that `pack` has put at the beginning of `b`.
-    pub fn unpack(b: &'static [u64]) -> Kept {
+    pub fn unpack(b: &'static [u64], told: Option<&'static [u64]>) -> Kept {
         fn get<T>(b: &mut &'static [u64], n: u32) -> &'static [T] { let l = unsafe { std::slice::from_raw_parts(b.as_ptr() as *const T, n as usize) }; *b = &b[words(l)..]; l }
         let h = unsafe { *(b.as_ptr() as *const Packed) };
         let (mut b, n) = (&b[std::mem::size_of::<Packed>() / 8..], h.n);
+        let notes: &'static Notes = match told { Some(l) if h.lines != 0 => { let mut l = &l[h.lines as usize..]; let n = l[0]; l = &l[1..]; let lines = get(&mut l, (n >> 32) as u32); Box::leak(Box::new(Notes { lines: crate::pre::lent(lines), into: crate::pre::lent(get(&mut l, n as u32)) })) } _ => &NO_NOTES };
         let b = &mut b;
         Kept { insts: get(b, n[0]), extra: get(b, n[1]), locals: get(b, n[2]), labels: get(b, n[3]), loops: get(b, n[4]), bigs: get(b, n[5]), params: get(b, n[6]), ltres: get(b, n[7]), bigcross: get(b, n[8]), gcalls: get(b, n[9]), gargs: &[],
-            paths: get(b, n[10]), hops: get(b, n[11]), at: get(b, n[12]), open: get(b, n[13]), due: get(b, n[14]), nodes: get(b, n[15]), sret: h.sret, ret: h.ret, ncalls: h.ncalls, max_args: h.max_args, ndrops: h.ndrops, def: h.def,
+            paths: get(b, n[10]), hops: get(b, n[11]), at: get(b, n[12]), notes, open: get(b, n[13]), due: get(b, n[14]), nodes: get(b, n[15]), sret: h.sret, ret: h.ret, ncalls: h.ncalls, max_args: h.max_args, ndrops: h.ndrops, def: h.def,
             unsorted: h.flags & 1 != 0, deadb: h.flags & 2 != 0, cabi: h.flags & 4 != 0, track: h.flags & 8 != 0, late: h.flags & 16 != 0, stops: h.flags & 32 != 0, info: 0, frame: 0, cost: 0, stop: (h.flags >> 16) as u8, lib: (h.flags >> 8) as u8 }
     }
 }

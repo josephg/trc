@@ -107,7 +107,7 @@ impl Fx<'_> {
                         let v = self.expr(NONE, ND);
                         let v = if matches!(self.lk_any(v.ty()), Lt::FnDef(..)) { self.reify(v) } else { v };
                         // `inout(reg) x` is both.
-                        if o.out && self.t() != k::FATARROW { let v = self.own(v); self.asm_place(v, q); o.to = Some(v); }
+                        if o.out && self.t() != k::FATARROW { if self.tl_on { self.tl.take_as(trail::K::Change); } let v = self.own(v); self.asm_place(v, q); o.to = Some(v); }
                         o.ty = self.asm_type(v.ty(), o.class, q, true);
                         self.put(Dst { p: block.p, off: o.at }, v);
                         if o.out && self.t() == k::FATARROW {
@@ -115,6 +115,7 @@ impl Fx<'_> {
                             if self.t() == kw(s::UNDERSCORE) { self.p += 1; } else {
                                 let q = self.p;
                                 let v = self.expr(NONE, ND);
+                                if self.tl_on { self.tl.take_as(trail::K::Set); }
                                 let v = self.own(v);
                                 self.asm_place(v, q);
                                 let ty = self.asm_type(v.ty(), o.class, q, false);
@@ -126,6 +127,7 @@ impl Fx<'_> {
                     else {
                         let q = self.p;
                         let v = self.expr(NONE, ND);
+                        if self.tl_on { self.tl.take_as(trail::K::Set); }
                         let v = self.own(v);
                         self.asm_place(v, q);
                         o.ty = self.asm_type(v.ty(), o.class, q, false);

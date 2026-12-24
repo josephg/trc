@@ -65,11 +65,14 @@ impl Fx<'_> {
         E::new(ty, M(d.p, 0))
     }
     pub(super) fn wlit(&mut self, ty: Ty, v: u128) -> E { let (a, b) = (self.imm(v as i64), self.imm((v >> 64) as i64)); self.wjoin(ty, a, b) }
+    fn wconst(&self, ob: usize, o: u32) -> Option<(i64, i64)> { let ob = self.g.ob(ob); if !ob.cst { return None; } Some((ob.number(o, 8)? as i64, ob.number(o + 8, 8)? as i64)) }
     pub(super) fn halves(&mut self, e: E) -> (Ref, Ref) {
         match e.v() {
             F(a, b) => (a, b),
             _ if self.sh(e.ty()) == t::NEVER => { let z = self.imm(0); (z, z) }
             M(p, 0) if { let w = self.whalf; w.0 == p && w.3 == self.last_side && self.block_start <= w.3 && w.3 <= self.pos() } => (self.whalf.1, self.whalf.2),
+            // Of a const the value is known, such as a base in which numbers are written.
+            M(p, o) if rk(p) == OBJ && let Some(v) = self.wconst(ri(p), o) => (self.imm(v.0), self.imm(v.1)),
             M(..) | L(..) => {
                 // What a closure reads of a variable is a whole value.
                 let e = if self.incl { let d = self.memlocal(e.ty()); self.put(d, e); E::new(e.ty(), M(d.p, 0)) } else { e };
