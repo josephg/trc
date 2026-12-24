@@ -219,7 +219,7 @@ fn no_holes(g: &G) {
         Variant { name adt disc fields nfields tok kind state dflt }
         Func { name module self_ty sig body params nparams ret import igt gt tr b0 nb nig nib np has_self sized cabi vari unsaf asyn inner konst track anon opaques intr inl gives vis feat }
         Clo { tok st caps inner at real ncaps kind params ret kept up asy own nth lends }
-        Konst { name module self_ty tok ty state kind unsaf val obj scalar holds igt tr np b0 nb vis import }
+        Konst { name module self_ty tok ty state kind unsaf val obj scalar holds igt tr np b0 nb vis import tls }
         Alias { module tok ty state gt lt np }
         Trait { lang name module gt lt tok np f0 nf c0 nc t0 nt b0 ns na nb state sized auto uns konst spec }
         AType { name tr tok b0 nb hid gt np w0 nw rlx sized al }
