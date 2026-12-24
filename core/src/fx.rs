@@ -918,7 +918,7 @@ impl<'g> Fx<'g> {
         while self.p < end {
             if self.t() == k::HASH { self.elem(); continue; }
             // Names of parameters mean nothing.
-            if self.peek(1) == k::COLON && (self.t() & 63 == k::IDENT || self.t() == kw(s::UNDERSCORE)) { self.p += 2; }
+            if self.peek(1) == k::COLON && (self.t() & 63 == k::IDENT || self.t() == kw(s::UNDERSCORE)) { if !vari { self.g.gate(self.p, "named_fn_trait_parameters"); } self.p += 2; }
             if vari && self.t() == k::DOT2 && self.peek(1) == k::DOT { let q = self.p; self.p += 2; self.eat(k::COMMA); if self.p != end { fail(q, "`...` must be the last argument of a C-variadic function"); } break; }
             l.push(self.ty_unsized());
             if !self.eat(k::COMMA) && self.p != end { self.err("expected `,` or `)`"); }
@@ -5234,7 +5234,7 @@ impl<'g> Fx<'g> {
                 _ => self.err("expected expression"),
             },
             k::DOT2 | k::DOT2EQ if self.on() => self.range_val(None, want),
-            k::HASH => { let (q, r) = crate::collect::attrs(self.g, self.p); if self.g.tok(q) & 63 != k::LC && self.gone != self.p { self.g.needs(self.p, crate::mac::EXPRA); } if r & crate::collect::OFF != 0 { if self.elem1 == self.p { self.none = true; self.p = self.g.stmt_end(q); return Self::never(); } if self.gone != self.p { self.err("removing an expression is not supported in this position"); } self.p = self.g.stmt_end(q); return Self::unit(); } self.p = q; if self.dr { self.unary::<true>(want, dst) } else { self.unary::<false>(want, dst) } }
+            k::HASH => { let (q, r) = crate::collect::attrs(self.g, self.p); if self.g.tok(q) & 63 != k::LC && self.gone != self.p { self.g.needs(self.p, crate::mac::EXPRA); } if r & crate::attr::TRACK != 0 { self.tracked(q); } if r & crate::collect::OFF != 0 { if self.elem1 == self.p { self.none = true; self.p = self.g.stmt_end(q); return Self::never(); } if self.gone != self.p { self.err("removing an expression is not supported in this position"); } self.p = self.g.stmt_end(q); return Self::unit(); } self.p = q; if self.dr { self.unary::<true>(want, dst) } else { self.unary::<false>(want, dst) } }
             _ => self.mac_expr(want, dst),
         }
     }
@@ -5465,10 +5465,14 @@ impl<'g> Fx<'g> {
         self.must(ty, e.ty());
         e.typed(ty)
     }
+    /// Is there a `#[track_caller]` before the closure at `q`?
+    #[cold]
+    fn tracked(&self, q: u32) { if let Some(x) = (self.p..q).find(|x| self.g.tok(*x) & 63 == k::IDENT && self.g.name(self.g.tok(*x) >> 6) == "track_caller") { self.g.gate(x, "closure_track_caller"); } }
     /// `builtin # offset_of(T, a.b)`, what `offset_of!` stands for. The cursor is at the `#`.
     #[cold]
     #[inline(never)]
     fn offset_of(&mut self) -> E {
+        self.g.gate(self.p - 1, "builtin_syntax");
         self.p += 1;
         if self.t() & 63 == k::IDENT && self.peek(1) & 63 == k::LP { match self.g.name(self.t() >> 6) { "asm" => return self.asm(false), "naked_asm" | "global_asm" => return self.asm(true), "type_ascribe" => return self.ascribe(), _ => {} } }
         if self.t() & 63 != k::IDENT || self.g.name(self.t() >> 6) != "offset_of" || self.peek(1) & 63 != k::LP { self.err("unknown `builtin #` construct"); }

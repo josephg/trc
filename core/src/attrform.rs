@@ -299,6 +299,9 @@ pub fn doc(g: &G, p: u32, end: u32) {
                 else if g.tok(q + 1) & 63 == k::LP { let (mut v, z) = (q + 2, q + 1 + (g.tok(q + 1) >> 6)); while v < z { one(v); v = next(g, v, z) + 1; } }
                 else if !(q + 1..to).any(|q| g.tok(q) & 63 == k::NTO) { return refuse(g, end, q, "doc alias attribute expects a string `#[doc(alias = \"a\")]` or a list of strings `#[doc(alias(\"a\", \"b\"))]`"); }
             }
+            "cfg" | "auto_cfg" => g.gate(q, "doc_cfg"),
+            "masked" => g.gate(q, "doc_masked"),
+            "notable_trait" => g.gate(q, "doc_notable_trait"),
             "keyword" | "attribute" | "fake_variadic" | "search_unbox" | "rust_logo" => {
                 if !g.writes("rustdoc_internals") { return refuse(g, end, q, "this subset of the `doc` attribute is meant for internal use only"); }
                 if matches!(n, "keyword" | "attribute") {

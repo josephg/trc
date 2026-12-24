@@ -470,6 +470,7 @@ fn form(g: &G, p: u32, end: u32, n: &str) {
         _ => true
     };
     if !ok { return malformed(g, p, end); }
+    if n == "used" && !word { g.gate(p, "used_with_arg"); }
     if n == "track_caller" && other_abi(g, end + 1) { fail(p, "`#[track_caller]` can only be used with the Rust ABI"); }
     placed(g, p, end, match n { "non_exhaustive" => STRUCT | ENUM | MACRO, "export_name" => FNS | STATIC | MACRO, "track_caller" | "target_feature" => FNS | MACRO, "used" => STATIC, "test" => FNS, "no_link" => CRATE | MACRO,
         "collapse_debuginfo" => MACRO, "debugger_visualizer" => MODULE | CRATE, _ => return });
