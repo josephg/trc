@@ -104,7 +104,17 @@ bound here and by which name, bound further out, `'static`, or free. After rustc
 The mark comes from the text alone, so it is the same for every `-j` and in every crate.
 
 *Types that differ only in marks* are often still compatible: a `for<'a> fn(&'a u8)` may be used as a `fn(&'x u8)`. So where the main pass finds two types unequal, and only then, it compares once more without marks, and accepts. Whether it is right, the
-checker decides. This second look is behind a flag that is set when the first type with a mark is made. Impls and `TypeId` compare with marks.
+checker decides. This second look is behind a flag that is set when the first type with a mark is made.
+
+*Where types are looked up, marks always count*: there rustc asks for the same type, not for a subtype. A type of inference that took one form keeps it, and the other form is then only a coercion from or to it. One test for each, to be written with the marks:
+
+| place | test |
+|---|---|
+| choice of an impl | two impls of one trait, for `for<'a> fn(&'a u8)` and for `fn(&'static u8)`: each value calls its own |
+| `TypeId`, `type_name` | the four tests that run wrongly now |
+| instance of a generic fn | `id::<T>()` that returns `TypeId::of::<T>()`, for both types in one program |
+| the table of equal types | both types in one tuple, one as `Vec<_>`, one as `Option<_>` |
+| inference | `let mut v = vec![]; v.push(a); v.push(b);` with `TypeId` of the element asked afterwards, in both orders |
 
 *What it costs.* The code of both is shared: instances are chosen without marks, except for fns that ask for `TypeId` or the name of a type, and those are rare. Programs without such types pay a test when a fn pointer type is read, and one where two types do not
 fit, which is an error or a coercion anyway. Not measured; I expect nothing that can be seen in instructions. In 1.2 million lines of crates a rough search finds 118 `for<'..>` and 32 fn pointer types with references.
@@ -115,6 +125,23 @@ fit, which is an error or a coercion anyway. Not measured; I expect nothing that
 
 Two aims pull against each other: a valid program must not be rejected, and under Polonius a relation that is missing can lose a use after free. The rule: what is not known is added as a relation or a use, and counted by name in `show`.
 If one of the 256 crates, 278 trees or the valid programs of `borrowfuzz.py` is rejected by that, the case is worked out until it is known. Only if that is not possible is it let through, with a note here.
+
+## What the solver demands
+
+Polonius accepts more than NLL, so a gap in what it is told is a use after free that nobody reports. Each demand has a test that must fail if the rule is broken. The tests are programs that rustc rejects,
+to be written before the code. The front end is also broken on purpose, one rule at a time, to see that one of them notices.
+
+| demand | rule | tests (`tests/reject_borrowck/`) |
+|---|---|---|
+| (a) all lifetimes in the type of a live variable are in use | a use of a variable is a use of every slot of its type; `impl Trait` has the slots of all it captures; an associated type that is not known further has those of its arguments; an open type is looked at when the body is done | `use_hidden_impl`, `use_hidden_assoc`, `use_dyn_bound`, `use_open_type` |
+| (b) a drop uses all lifetimes its destructor can reach | a drop is a use of every slot, except those that `#[may_dangle]` or a type without drop glue excludes | `drop_reaches_field`, `drop_reaches_param`, `drop_dyn`, `drop_temp_at_end` |
+| (c) no relation or conflict missing, no new value or kill unless certain | relations by slot and variance, unknown variance counts as both ways; a new value only for a whole variable, a kill only for a place without index or deref of a shared pointer | `invariant_cell`, `invariant_mut`, `kill_index`, `kill_field_only`, `relation_through_call` |
+| (d) a temporary that carries a loan is a variable | every value whose type has slots gets a number, its uses are told by whoever takes it | `temp_in_call`, `temp_in_match`, `temp_in_tail`, `temp_two_phase` |
+
+**Added in doubt.** Each relation or use that is only there because something was not known has a name. `-C borrowck=show` counts them, and `tools/realcrates.py` sums them per crate; the sums belong here when step 2 is built, as each one may reject a valid program.
+
+**Before the code of associated types**, tests of both kinds, valid and invalid, checked with rustc: an associated type through two impls, one that stays unknown in a generic fn, one with a lifetime of its own (`type Item<'a>`), one whose impl
+names a lifetime twice, `impl Trait` that captures by default in edition 2024, only what is named before that, with `use<..>`, and one that hides an associated type.
 
 ## Order of work
 
