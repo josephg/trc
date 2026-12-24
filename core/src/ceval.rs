@@ -55,7 +55,7 @@ pub fn ran() -> bool { RAN.replace(false) }
 /// Evaluates const `c` of an impl. If that fails, only what uses it fails too.
 fn quiet(g: &G, c: usize) {
     RAN.set(false);
-    if let Err(e) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| eval(g, c))) { if !RAN.get() || !e.is::<CompileError>() { std::panic::resume_unwind(e); } }
+    if let Err(e) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| eval(g, c))) { if !RAN.get() || !e.is::<CompileError>() { std::panic::resume_unwind(e); } RAN.set(false); }
 }
 /// While const `.1` is being evaluated: after an error it is as if nobody had asked.
 struct Asked<'g>(&'g G, usize);
