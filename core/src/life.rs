@@ -1,5 +1,5 @@
 //! Names of lifetimes, and where they may be left out. They mean nothing to the rest of the compiler, so this reads the text of each header once more.
-use crate::{glob::*, lex::{k, kw, s}};
+use crate::{glob::*, lex::{k, kw, s, tok}};
 
 /// What a lifetime that is left out stands for: it is fine; it is, except of a path; it is an error; it counts, in a parameter; or nothing says which one, in a result.
 #[derive(Clone, Copy, PartialEq)]
@@ -7,7 +7,8 @@ enum M { Any, Head, Bound, Count, Fail }
 const MISSING: &str = "missing lifetime specifier";
 /// Marks types in `W::names`.
 const TYPE: u32 = 1 << 31;
-struct W<'a> { g: &'a G, module: u32, me: u32 /* name of the self type */, names: Vec<u32>, cand: Vec<u32>, fresh: u32, lax: bool /* names are checked elsewhere */, long: &'a [u64] /* symbols that name something with lifetimes */ }
+struct W<'a> { g: &'a G, module: u32, me: u32 /* name of the self type */, names: Vec<u32>, cand: Vec<u32>, fresh: u32, lax: bool /* names are checked elsewhere */, long: &'a [u64] /* symbols that name something with lifetimes */,
+    ranks: Vec<u32> /* of each `for<..>` around the cursor, and `UNDERSCORE` for those left out in the parameters of a `Fn(..)` in whose result it is */, all: bool /* in an alias: an `impl` there has all lifetimes in scope */ }
 
 fn closes(t: u32) -> i32 { match t & 63 { k::GT | k::GE => 1, k::SHR | k::SHREQ => 2, _ => 0 } }
 impl W<'_> {
@@ -153,15 +154,29 @@ impl W<'_> {
     fn nested(&mut self, q: u32, b: u32, m: M) -> u32 {
         let c = std::mem::take(&mut self.cand);
         let ok = self.params(q, false);
+        let unnamed = self.cand.iter().any(|c| *c > u32::MAX / 2);
         self.cand = c;
         let q = q + (self.t(q) >> 6) + 1;
         if self.t(q) != k::ARROW { return q; }
         let e = self.ext(q + 1, b, false);
         let n = self.cand.len();
+        if unnamed { self.ranks.push(s::UNDERSCORE); }
         self.scan(q + 1, e, if !ok { M::Fail } else if m == M::Count { m } else { M::Any });
+        if unnamed { self.ranks.pop(); }
         // Those left out in the result are of the parameters there.
         for i in (n..self.cand.len()).rev() { if self.cand[i] > u32::MAX / 2 { self.cand.remove(i); } }
         e
+    }
+    /// Fails if the `impl` at `q` has one of the lifetimes in `ranks`: it says so, or it has all that there are.
+    #[cold]
+    fn captures(&self, q: u32, b: u32) {
+        let e = self.ext(q + 1, b, true);
+        let has = |x: u32| (q..e).any(|p| self.t(p) == x);
+        let lists = (q..e).any(|p| self.t(p) == kw(s::USE) && self.t(p + 1) == k::LT);
+        let implied = !lists && (self.all || self.g.edition_of(q) >= "2024");
+        // Within it `'_` may belong to another `Fn(..) -> ..`.
+        let named = self.ranks.iter().any(|r| has(tok(k::LIFE, *r)) && !(*r == s::UNDERSCORE && has(k::ARROW)));
+        if implied || named { fail(q, "`impl Trait` cannot capture higher-ranked lifetime from the type around it"); }
     }
     /// Checks the types and bounds in `a..b`.
     fn scan(&mut self, a: u32, b: u32, m: M) {
@@ -197,11 +212,15 @@ impl W<'_> {
                         let mut i = c;
                         while i < e { match self.t(i) & 63 { k::LT => { i = g.skip_angles(i); continue; } k::LP | k::LB | k::LC => i += self.t(i) >> 6, k::KW if self.t(i) == kw(s::FOR) && n != self.names.len() && self.t(i + 1) == k::LT && self.t(i + 2) != k::GT => fail(i, "nested quantification of lifetimes"), _ => {} } i += 1; }
                     }
+                    let r = self.ranks.len();
+                    self.ranks.extend_from_slice(&self.names[n..]);
                     self.scan(p, e, m);
+                    self.ranks.truncate(r);
                     self.names.truncate(n);
                     q = e; continue;
                 }
                 k::KW if t == kw(s::IMPL) && m == M::Count => { let e = self.ext(q + 1, b, true); let c = std::mem::take(&mut self.cand); self.scan(q + 1, e, M::Bound); self.cand = c; q = e; continue; }
+                k::KW if t == kw(s::IMPL) && !self.ranks.is_empty() => self.captures(q, b),
                 k::KW if t == kw(s::FN) && self.t(q + 1) & 63 == k::LP => { q = self.nested(q + 1, b, m); continue; }
                 k::KW if t == kw(s::USE) && self.t(q + 1) == k::LT => { q = g.skip_angles(q + 1); continue; }
                 k::IDENT => {
@@ -354,7 +373,7 @@ fn long(g: &G) -> Vec<u64> {
 #[cold]
 pub fn of_type(g: &G, x: Def, i: u32) {
     let (lt, name) = match dk(x) { d::TYPE => match g.adt(di(x) as u32) { Some(a) => (a.lt, a.name), _ => return }, d::ALIAS => (g.aliases[di(x)].lt, 0), _ => return };
-    let w = W { g, module: 0, me: 0, names: vec![], cand: vec![], fresh: 0, lax: true, long: &[] };
+    let w = W { g, module: 0, me: 0, names: vec![], cand: vec![], fresh: 0, lax: true, long: &[], ranks: vec![], all: false };
     let count = |q: u32| { let mut n = 0; if q != 0 { w.heads(q, |p, _| n += (w.t(p) & 63 == k::LIFE) as u32); } n };
     let (c, n) = (count(lt), count(i));
     if c != n { fail(i, format!("`{}` takes {c} lifetime arguments but {n} were supplied", if name == 0 { "this type alias" } else { g.name(name) })); }
@@ -362,7 +381,7 @@ pub fn of_type(g: &G, x: Def, i: u32) {
 /// Does fn `f` take the lifetimes in the list at `i`, of which there are some? In a path none can be given if some are known only from the arguments.
 pub fn given(g: &G, f: &Func, i: u32, method: bool) {
     if f.import != 0 || g.tok(f.sig) & 63 != k::LP { return; }
-    let w = W { g, module: 0, me: 0, names: vec![], cand: vec![], fresh: 0, lax: true, long: &[] };
+    let w = W { g, module: 0, me: 0, names: vec![], cand: vec![], fresh: 0, lax: true, long: &[], ranks: vec![], all: false };
     let life = |q: u32| w.t(q) & 63 == k::LIFE;
     let (a, pe) = (w.back(f.sig), f.sig + (w.t(f.sig) >> 6));
     let end = if f.body != 0 { f.body } else { w.semi(pe) };
@@ -399,9 +418,9 @@ pub fn check(g: &G) {
     let nt = g.base.traits.max(NBT) as usize;
     if l.iter().all(|l| l.is_empty()) && g.traits.len() == nt && g.aliases.len() == g.base.aliases as usize { return; }
     let long = long(g);
-    let mut w = W { g, module: 0, me: 0, names: vec![], cand: vec![], fresh: 0, lax: false, long: &long };
+    let mut w = W { g, module: 0, me: 0, names: vec![], cand: vec![], fresh: 0, lax: false, long: &long, ranks: vec![], all: false };
     for x in g.traits.slice(nt, g.traits.len() - nt) { w.names.clear(); (w.me, w.module) = (0, x.module); w.tr(x); }
-    for x in g.aliases.slice(g.base.aliases as usize, g.aliases.len() - g.base.aliases as usize) { w.names.clear(); w.module = x.module; w.generics(x.lt.max(x.gt & !GC)); let e = w.semi(x.tok); w.scan(x.tok, e, M::Bound); }
+    for x in g.aliases.slice(g.base.aliases as usize, g.aliases.len() - g.base.aliases as usize) { w.names.clear(); w.module = x.module; w.generics(x.lt.max(x.gt & !GC)); let e = w.semi(x.tok); w.all = true; w.scan(x.tok, e, M::Bound); w.all = false; }
     let [im, adts, fns, consts] = &l;
     for i in adts { let x = &g.adts[*i as usize]; w.names.clear(); w.module = x.module; w.adt(x); }
     // Those of impls need the names there.
@@ -434,7 +453,7 @@ pub fn bodies(g: &G) {
     for im in g.impls.slice(0, g.impls.len()) { for (_, x, _) in g.items(im) { if dk(*x) == d::FN { of.insert(di(*x), im.lt); } } }
     for (i, t) in g.traits.slice(0, g.traits.len()).iter().enumerate() { if i >= g.base.traits as usize { for f in t.f0..t.f0 + t.nf { of.insert(f as usize, t.lt); } } }
     let long = long(g);
-    let mut w = W { g, module: 0, me: 0, names: vec![], cand: vec![], fresh: 0, lax: true, long: &long };
+    let mut w = W { g, module: 0, me: 0, names: vec![], cand: vec![], fresh: 0, lax: true, long: &long, ranks: vec![], all: false };
     let mut fns: Vec<(u32, usize)> = (g.base.fns as usize..g.fns.len()).filter(|i| g.fns[*i].body != 0 && !g.fns[*i].derived()).map(|i| (g.fns[i].body, i)).collect();
     fns.sort_unstable();
     for q in l {

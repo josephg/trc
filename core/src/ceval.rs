@@ -494,7 +494,7 @@ fn read_fields(g: &G, adt: u32) {
             // What a struct of another type ends in is known with its fields.
             let last = a.kind != 3 && a.repr & crate::attr::UNION == 0 && (fx.p >= end || fx.p + 1 >= end);
             if let (true, 0, Tk::App(d, ..) | Tk::Struct(d)) = (ty >= t::NPRIM && ty & LOCAL == 0, mods(ty), if mods(ty) == 0 && ty & LOCAL == 0 { g.tys[ty as usize] } else { Tk::Prim }) { if g.adts[d as usize].state == 0 && g.adts[d as usize].kind != 3 { self::fields(g, d); } }
-            if !last && fx.unsized_(ty) { fx.no_size(ty, p); }
+            if !last && fx.lacking(ty) { fx.no_size(ty, p); }
             let e = if !last && ty >= t::NPRIM && mods(ty) == 0 && ty & LOCAL == 0 && g.tail(ty) == OPEN_TAIL { g.tail_type(ty) } else { ty };
             if e.wrapping_sub(t::PARAM0) < t::NPARAM && !last && fx.relaxed(adt, e - t::PARAM0) && !g.asks_size(e, g.bounds.slice(a.b0 as usize, a.nb as usize)) { fx.no_size(ty, p); }
             if kind == 0 && l[first..].iter().any(|f| f.name == name) { fail(p - 2, "field is already declared"); }
@@ -564,6 +564,7 @@ fn tail(g: &G, a: &Adt, adt: u32, mut t: Ty, fx: &Fx) -> Ty {
         match g.tys[t as usize] {
             _ if t == t::STR => return t,
             Tk::Slice(_) | Tk::Dyn(..) => return t,
+            Tk::Struct(d) if g.adts[d as usize].repr & crate::attr::FOREIGN != 0 => return t,
             Tk::Param(i) => return if fx.relaxed(adt, i) && !g.asks_size(t, g.bounds.slice(a.b0 as usize, a.nb as usize)) { t } else { t::UNIT },
             Tk::Proj(..) => return if g.open_proj(t) && !g.asks_size(t, g.bounds.slice(a.b0 as usize, a.nb as usize)) { t } else { t::UNIT },
             _ => t = g.tail_type(t),
@@ -575,7 +576,7 @@ fn head(g: &G, fx: &mut Fx, kc: &Konst) -> Ty {
     fx.enter_const(kc);
     if g.tok(fx.p) != k::COLON { fail(fx.p, "expected `:`"); }
     fx.p += 1;
-    let ty = fx.ty();
+    let ty = if kc.import != 0 { fx.ty_unsized() } else { fx.ty() };
     fx.no_code();
     ty
 }
@@ -1068,6 +1069,7 @@ impl Vm<'_> {
                 op::RETG => {
                     let p = val!(i.a);
                     let y = g.layout(ty);
+                    if b.cabi && g.is_fat(ty) { let d = val!(i.b); self.copy(d, p, ty, 1); }
                     if mods(ty) != 0 && g.is_fat(ty) { break [self.get(p, 0, g.pw as usize, false), self.get(p, g.pw as usize, g.pw as usize, false)]; }
                     if y.kind != 0 { break [self.get(p, 0, 1 << (y.kind & 3), y.kind & 4 != 0), Cv::default()]; }
                     if y.size != 0 { let d = val!(i.b); self.copy(d, p, ty, 1); }

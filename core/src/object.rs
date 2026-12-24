@@ -827,7 +827,7 @@ impl Fx<'_> {
         let g = self.g;
         self.reset();
         if *g.dr { self.drops_on(); }
-        self.late.clear(); self.fast = crate::load::X0;
+        self.fast = crate::load::X0;
         (self.inbody, self.uns, self.gener, self.openp, self.p) = (true, true, false, 0, 0);
         // By an impl of the program: `FKIND` says which of the traits is meant. What is in a box has it.
         let own = if let [_, a, k] = *x { Some((FNONCE + FKIND.iter().position(|x| *x == k).unwrap() as u32, a)) } else { None };
@@ -854,6 +854,27 @@ impl Fx<'_> {
             self.push_val(v);
             let d = self.rdst;
             let e = self.call_tr(tr, 0, &[u, a], base, d, NONE);
+            if eaten { self.drop_eaten(t, u, me); }
+            if !self.dead { self.ret_(e); }
+            self.pls = pls;
+            return self.finish();
+        }
+        if g.is_c(u) {
+            // Its arguments and result are as C has them.
+            let (ptr, m) = match g.tys[u as usize] { Tk::FnPtr(l) => (true, g.ptr_sig(l).2 as usize), Tk::FnDef(f, _) => (false, g.fn_marks(&g.fns[f as usize])), _ => unreachable!() };
+            if g.win_abi(m) { fail(0, format!("unsupported: a call of an {}fn", abi_text(m as u8))); }
+            if ptr { let e = self.rv(at); self.push_arg(e); }
+            self.pass_args(&l[1..], &pls[1..]);
+            self.fat_args(&l[1..], base + ptr as usize, false);
+            let a = self.b.gargs.len() as u32;
+            let target = match g.tys[u as usize] {
+                Tk::FnDef(f, _) if g.fns[f as usize].np == 0 => f,
+                Tk::FnDef(f, l) => { let l = g.tuple_of(l); self.b.gargs.extend(l); self.b.gcalls.push((f, a, l.len() as u32)); GENF | (self.b.gcalls.len() as u32 - 1) }
+                _ => { self.b.gargs.push(u); self.b.gcalls.push((FPTR, a, 1)); GENF | (self.b.gcalls.len() as u32 - 1) }
+            };
+            let fat = (mods(ret) != 0 && self.is_fat(ret)) as u32 * 2;
+            let d = self.rdst;
+            let e = self.emit_call(target, ret, base, d, if ptr { 1 } else { CCALL | 1 } | fat);
             if eaten { self.drop_eaten(t, u, me); }
             if !self.dead { self.ret_(e); }
             self.pls = pls;
@@ -888,7 +909,7 @@ impl Fx<'_> {
         let g = self.g;
         let (t, a, once) = (x[0], x[1], x[2] == FKIND[0]);
         self.reset();
-        self.late.clear(); self.fast = crate::load::X0;
+        self.fast = crate::load::X0;
         (self.inbody, self.uns, self.gener, self.openp, self.p) = (true, true, false, 0, 0);
         let Some((_, _, ret)) = g.callable(t) else { fail(0, format!("`{}` cannot be called", g.tyname(t))) };
         // What `const_eval_select` calls tells of the caller of that.
@@ -1002,7 +1023,7 @@ impl Fx<'_> {
         let g = self.g;
         self.reset();
         if *self.g.dr { self.drops_on(); }
-        self.late.clear(); self.fast = crate::load::X0;
+        self.fast = crate::load::X0;
         (self.inbody, self.uns, self.gener, self.openp, self.p) = (true, true, false, 0, 0);
         self.ret = if f == FDROPM { t::UNIT } else { t::USIZE };
         self.b.ret = self.ret; self.b.cabi = false;
