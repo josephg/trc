@@ -830,6 +830,8 @@ impl Fx<'_> {
         self.finish();
     }
 
+    /// Is this the body of a coroutine, and no closure in it?
+    pub fn in_coroutine(&self) -> bool { self.coro.out != NONE }
     // ------------------------------------------------------------ async closures
     // `async move |x| b` is `move |x| async { b }` with `x` moved into the block. If the block uses up what the closure holds, that is moved into it too, and the closure is `FnOnce`.
     // Else the future has references to the closure, which must stay where it is. But a call by value gives the closure away: `FONCE` moves it into the future, where there is room

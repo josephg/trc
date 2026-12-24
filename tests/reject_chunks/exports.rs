@@ -12,6 +12,3 @@ macro_rules! m {
 }
 fn main() {
 }
-fn e() {
-    let = 1;
-}

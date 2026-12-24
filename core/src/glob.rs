@@ -2457,11 +2457,12 @@ impl G {
         let mut d = 0;
         while q < end {
             let t = self.tok(q);
-            match t & 63 { k::HASH if head => { q = self.generic_attrs(q); continue; } k::LIFE if head => { if n != 0 { fail(q, "lifetime parameters must be declared prior to type and const parameters"); } self.lifetime(q0, q); } k::LT => d += 1, k::GT | k::GE => d -= 1, k::SHR | k::SHREQ => d -= 2, k::SHL => d += 2, k::LP | k::LB | k::LC => q += t >> 6, k::COMMA if d == 1 => { if head { fail(q, "expected a generic parameter, found `,`"); } head = true; q += 1; continue; } k::IDENT if head => { if miss != 0 { break; } if dflt { miss = q; } f(t >> 6, q); n += 1; } _ => {} }
+            match t & 63 { k::HASH if head => { q = self.generic_attrs(q); continue; } k::LIFE if head => { if n != 0 { fail(q, "lifetime parameters must be declared prior to type and const parameters"); } self.lifetime(q0, q); if matches!(self.tok(q + 1) & 63, k::IDENT | k::LIFE) { fail(q + 1, "expected one of `,`, `:`, or `>`"); } } k::LT => d += 1, k::GT | k::GE => d -= 1, k::SHR | k::SHREQ => d -= 2, k::SHL => d += 2, k::LP | k::LB | k::LC => q += t >> 6, k::COMMA if d == 1 => { if head { fail(q, "expected a generic parameter, found `,`"); } head = true; q += 1; continue; } k::IDENT if head => { if miss != 0 { break; } if dflt { miss = q; } f(t >> 6, q); n += 1; if !matches!(self.tok(q + 1), k::COLON | k::COMMA | k::EQ | k::GT | k::GE | k::SHR | k::SHREQ) { fail(q + 1, "expected one of `,`, `:`, `=`, or `>`"); } } _ if head && t != kw(s::CONST) => fail(q, "expected one of `#`, `>`, `const`, identifier, or lifetime"), _ => {} }
             match t { k::EQ | k::ADDEQ | k::GE | k::SHREQ if d == 1 => { if n == 0 && self.tok(q - 1) & 63 == k::LIFE { fail(q, "unexpected default lifetime parameter"); } if self.tok(q0 - 1) == kw(s::IMPL) || self.tok(q0 - 2) == kw(s::FN) { fail(q, "defaults for generic parameters are not allowed here"); } (dflt, miss) = (true, 0); self.forward(q0, q + (t == k::EQ) as u32, end); } _ => {} }
             if q + 1 < end && t != k::LT && t != kw(s::CONST) { head = false; }
             q += 1;
         }
+        if d < 0 { fail(end - 1, "expected one of `:`, `=`, `where`, or `{`, found `>`"); }
         if miss != 0 { fail(miss, "generic parameters with a default must be trailing"); }
         (n, end)
     }

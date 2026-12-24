@@ -1202,7 +1202,7 @@ impl<'g> X<'g> {
             // Only one that a macro has made: that must not hide anything.
             if h == 0 && !found.is_null() && self.module >= *g.root { let mut m = self.module; loop { twice(found, or(global(g.names.get(m, MACSYM | sym).ty), found)); if !g.modules[m as usize].block { break; } m = g.modules[m as usize].parent; } twice(found, or(global(self.around(sym)), found)); }
             if found.is_null() && !self.uses.is_empty() { found = global(self.by_use(sym)); }
-            if found.is_null() { found = global(g.lexical(self.module, MACSYM | sym, 0)); let near = !found.is_null(); if near && self.module >= *g.root { self.sure(sym, q); } if found.is_null() && (*macs.uses || self.module < *g.root) { found = global(g.names.get(g.crate_of(self.module), EXT | MACSYM | sym).ty); } if found.is_null() { let p = g.prel_in(self.module); if p != 0 && p != NONE { found = global(g.lookup(p, MACSYM | sym, 0)); } } if found.is_null() && (q >= X0 || !g.name(sym).starts_with("__") || crate::inside()) { found = core(); } if !found.is_null() && !near && g.feat(BARE) && !self.in_bare(q) { found = std::ptr::null(); } }
+            if found.is_null() { found = global(g.lexical(self.module, MACSYM | sym, 0)); let near = !found.is_null(); if near && self.module >= *g.root { self.sure(sym, q); } if *g.procmac { self.own_proc(q); } if found.is_null() && (*macs.uses || self.module < *g.root) { found = global(g.names.get(g.crate_of(self.module), EXT | MACSYM | sym).ty); } if found.is_null() { let p = g.prel_in(self.module); if p != 0 && p != NONE { found = global(g.lookup(p, MACSYM | sym, 0)); } } if found.is_null() && (q >= X0 || !g.name(sym).starts_with("__") || crate::inside()) { found = core(); } if !found.is_null() && !near && g.feat(BARE) && !self.in_bare(q) { found = std::ptr::null(); } }
             // While items are collected, more may become known; and whether one made by a macro may be meant depends on where.
             if !found.is_null() { self.steady(unsafe { &*found }, q); }
             if self.scope.is_none() && !found.is_null() && unsafe { &*found }.depth == 0 { c.set((key, found)); }
@@ -1265,6 +1265,18 @@ impl<'g> X<'g> {
         if x == 0 { x = g.names.get(CORE, MACSYM | sym).ty; }
         x
     }
+    /// Is `m` what the library has under the name `sym`?
+    #[cold]
+    fn of_library(&self, sym: u32, m: &Macro) -> bool { m.name == sym && !m.native.foreign() && (m.open == 0 || self.g.in_lib(self.g.crate_at(m.open).root)) }
+    /// A crate of macros cannot use its own.
+    #[cold]
+    #[inline(never)]
+    fn own_proc(&self, q: u32) {
+        let g = self.g;
+        let from = if g.tok(q - 1) == k::PATH { *g.root } else { self.module };
+        let x = g.lexical(from, g.tok(q) >> 6, 1);
+        if dk(x) == d::FN && crate::collect::fn_attr(g, di(x) as u32, "proc_macro").is_some() { fail(q, "can't use a procedural macro from the same crate that defines it"); }
+    }
     /// A macro from a glob import must not hide another one.
     #[cold]
     fn sure(&self, sym: u32, q: u32) {
@@ -1281,7 +1293,7 @@ impl<'g> X<'g> {
             m = g.modules[m as usize].parent;
         }
         // The library has some of its macros more than once.
-        if found == 0 || di(found) < g.base.macs as usize { return; }
+        if found == 0 || di(found) < g.base.macs as usize && self.of_library(sym, g.mac_of(di(found))) { return; }
         let x = self.around(sym);
         if dk(x) == d::MACRO && x != found { fail(q, format!("`{}` is ambiguous", g.name(sym))); }
     }
@@ -1329,6 +1341,7 @@ impl<'g> X<'g> {
     pub fn missing(&self, q: u32) -> ! {
         let n = self.g.name(self.g.tok(q) >> 6);
         if matches!(n, "format" | "vec" | "thread_local" | "offset_of" | "addr_of" | "addr_of_mut" | "pin" | "ready") { fail(q, format!("unsupported: macro `{n}!`")); }
+        if *self.g.procmac { self.own_proc(q); }
         fail(q, format!("cannot find macro `{n}` in this scope"))
     }
     /// Expands the call at `p`: the first token of the expansion, its end, and the position after the call.
