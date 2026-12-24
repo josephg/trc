@@ -683,9 +683,9 @@ impl Def_<'_> {
                 if self.arm.vars.iter().any(|v| v.sym == n >> 6) { fail(q + 1, "duplicate matcher binding"); }
                 let mut kind = (f >> 6) - s::FR_BLOCK;
                 // Until 2021 a `pat` had no `|` outside of brackets.
-                if kind == fr::PAT && !(crate::load::X0 - PTOKS as u32..crate::load::X0).contains(&q) && g.edition(g.srcpos(q)) < "2021" { kind = fr::PATP; }
+                if kind == fr::PAT && !(crate::load::X0 - PTOKS as u32..crate::load::X0).contains(&q) && g.edition_of(q) < "2021" { kind = fr::PATP; }
                 // Until 2024 an `expr` did not begin with `const` or `_`.
-                if kind == fr::EXPR && !(crate::load::X0 - PTOKS as u32..crate::load::X0).contains(&q) && g.edition(g.srcpos(q)) < "2024" { kind = fr::EXPR21; }
+                if kind == fr::EXPR && !(crate::load::X0 - PTOKS as u32..crate::load::X0).contains(&q) && g.edition_of(q) < "2024" { kind = fr::EXPR21; }
                 let v = self.arm.vars.len() as u32;
                 self.arm.vars.push(MVar { sym: n >> 6, kind, depth: reps.len() as u32, base: self.arm.nlv as u32 });
                 self.arm.nlv += reps.len() + 1;
@@ -1583,6 +1583,7 @@ impl X<'_> {
         self.begin(call, GLOBAL, 0, &[0]);
         self.need(r.t.len() as u32);
         for (t, s) in r.t.iter().zip(&r.s) { self.set(self.pos, *t, crate::pm::side(self.g, call, self.start, a, b, *s)); self.pos += 1; }
+        crate::pm::note_edition(self.g, m, self.start, self.pos, call);
         self.done(1)
     }
     /// The comments that document something among the tokens at `first..end`: the token behind, and where the six tokens of an attribute that says the same are.
@@ -1837,15 +1838,18 @@ impl G {
     }
     /// The edition of the crate where the token at `q` was written.
     pub fn edition_of(&self, q: u32) -> &str {
+        if let Some(y) = crate::pm::edition(self, q) { return y; }
         let q = self.written(q);
         if q >= X0 - PTOKS as u32 { return self.edition(q); }
         &self.crate_at(q).edition
     }
     /// The token that a macro copied to `q`: in its own text or in its arguments.
     pub fn written(&self, mut q: u32) -> u32 {
-        while q >= X0 { let w = self.sidew(q); q = if w & CTX == 0 { w } else { match self.sidew((w & !CTX) + 1) & !INNER { 0 => self.tok(w & !CTX), o => o } }; }
+        while q >= X0 { q = self.writer(q); }
         q
     }
+    /// The same for one step: from where the last macro has the token at `q`.
+    pub fn writer(&self, q: u32) -> u32 { let w = self.sidew(q); if w & CTX == 0 { w } else { match self.sidew((w & !CTX) + 1) & !INNER { 0 => self.tok(w & !CTX), o => o } } }
     /// Byte offset of the token at `q` in the source.
     pub fn offset(&self, q: u32) -> usize {
         // The stretch of source that was looked at last: its word; whose, its first token, and where those in it are.
