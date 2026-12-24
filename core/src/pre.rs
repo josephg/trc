@@ -323,13 +323,21 @@ pub fn make<C: crate::cg::Gen + 'static>(g: &'static G, threads: usize, c: C, ru
     let start = g.syms.find("lang_start");
     for f in first as usize..g.fns.len() { let x = &g.fns[f]; if Some(x.name) == start && x.np == 1 && x.body != 0 && g.module_path(x.module) == "std::rt" { g.instance(f as u32, g.intern_tuple(&[t::UNIT]), 0); } }
     // See `NAMES`.
-    let resolve = g.syms.find("resolve").and_then(|n| (first..g.fns.len() as u32).find(|f| { let x = &g.fns[*f as usize]; x.name == n && x.np == 0 && x.body != 0 && g.module_path(x.module) == "std::backtrace_rs::symbolize::gimli" }));
-    // What prints a name that was found, a third of a small program: nobody calls it then.
-    let shown = resolve.and_then(|_| (first..g.fns.len() as u32).find(|f| { let x = &g.fns[*f as usize]; g.name(x.name) == "fmt" && x.np == 0 && x.body != 0 && x.tr & IMPLF != 0 && g.module_path(x.module) == "std::backtrace_rs::symbolize" && g.name(g.traits[g.timpls[(x.tr & !IMPLF) as usize].tr as usize].name) == "Display" }));
-    let names: Vec<u32> = resolve.into_iter().chain(shown).collect();
+    // `resolve` finds a name and `Symbol::name` makes it readable; `<SymbolName as Display>::fmt` prints it. Nobody calls the last two if the first finds nothing, but they lead to rustc-demangle, a third of a small program.
+    let names: Vec<u32> = (first..g.fns.len() as u32).filter(|f| {
+        let x = &g.fns[*f as usize];
+        if x.np != 0 || x.body == 0 || !matches!(g.name(x.name), "resolve" | "name" | "fmt") { return false; }
+        match &*g.module_path(x.module) {
+            "std::backtrace_rs::symbolize::gimli" => g.name(x.name) != "fmt",
+            "std::backtrace_rs::symbolize" => x.tr & IMPLF != 0 && g.name(g.traits[g.timpls[(x.tr & !IMPLF) as usize].tr as usize].name) == "Display",
+            _ => false,
+        }
+    }).collect();
+    // wasm has no `resolve`, and nothing that makes names either.
+    let names = if names.iter().any(|f| g.name(g.fns[*f as usize].name) == "resolve") { names } else { vec![] };
     // They are not to be taken in, or the way around them is gone.
     for f in &names { let x = g.fns.at(*f as usize); x.inl = x.inl & !crate::inline::HINT_ | crate::inline::NEVER; }
-    let mute = resolve.map(|_| g.instance(FDROP, t::UNIT, 0));
+    let mute = names.first().map(|_| g.instance(FDROP, t::UNIT, 0));
     crate::subt("-");
     let (c, mut errs) = run(c, i0);
     crate::subt("what all use");

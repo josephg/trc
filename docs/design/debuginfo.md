@@ -4,7 +4,7 @@
 
 `-g`, `-C debuginfo=1|2` or `-C strip=none` give a program for macOS, Linux or FreeBSD a symbol table: `core/src/symbols.rs`, written by `macho.rs` and `elf.rs`. `-C strip=symbols` wins over all.
 rustc's programs have one unless they are stripped; ours only if somebody asks, as cargo does for its dev profile. Who does not ask does not pay: such a program has nothing that reads symbols either.
-The image of std has `backtrace_rs::symbolize::gimli::resolve`, the one way to that, and the `fmt` of `SymbolName`, which leads to rustc-demangle (74 KB), marked with `pre::NAMES`, and the linker takes in their place a fn that does nothing. A backtrace then says `<unknown>`, as that of a stripped program of rustc.
+The image of std has `backtrace_rs::symbolize::gimli::resolve`, the one way to that, `gimli::Symbol::name` and the `fmt` of `SymbolName`, which lead to rustc-demangle (74 KB), marked with `pre::NAMES`, and the linker takes in their place a fn that does nothing. A backtrace then says `<unknown>`, as that of a stripped program of rustc.
 
 - Who reads it: std for `RUST_BACKTRACE=1` and `Backtrace`, gdb, lldb, perf, nm. std opens the program's own file with the crates gimli, object and addr2line,
   which are now in our image of std as in rustc's.
