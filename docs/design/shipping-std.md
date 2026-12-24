@@ -74,7 +74,7 @@ Unpacking the last row takes 7 ms with zlib's own code and 55 ms with that of xz
 ## How large programs are
 
 `tools/sizes.py COMPILER FILE..` lists what is in a program, by module and by fn, and what keeps each part. The linker goes by single fns, so nothing is in a program that nothing leads to,
-but much leads to std's printing of panics. Hello world for x86-64 Linux [M]: 294 KB, of it 232 KB code; rustc's own, stripped, 337 KB; with our own library 38 KB.
+but much leads to std's printing of panics. Hello world for x86-64 Linux [M]: 294 KB, of it 232 KB code; rustc's own, stripped, 337 KB; with the library that derust once had 38 KB.
 
 | what keeps it | KB of code |
 |---|---|

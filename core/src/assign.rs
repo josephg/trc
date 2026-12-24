@@ -39,6 +39,7 @@ impl Fx<'_> {
         let dr = self.dr;
         if self.g.tok(tk) == kw(s::UNDERSCORE) {
             let e = self.expr(NONE, ND);
+            if self.tl_on && matches!(e.v(), L(..) | Var(_)) { self.tl.pend = None; }
             // A place is not even read.
             if !matches!(e.v(), L(..) | Var(_)) { if dr { self.drop_unused(e); } else { self.rv(e); } }
             return Self::unit();
@@ -47,6 +48,7 @@ impl Fx<'_> {
         let old = if dr { self.begin_let() } else { (0, 0) };
         let e = self.expr(NONE, ND);
         let e = self.given(e);
+        if self.tl_on { self.tl_val(e); self.tl_scrut(e.ty(), eq + 1, false); }
         let mut out = Parts { l: vec![], place: matches!(e.v(), L(..)) };
         let e = if dr && self.nd(e.ty()) && matches!(e.v(), M(..)) { self.let_scrut(e, false) } else { self.scrut(e) };
         self.tagc = NOTAG;
@@ -58,6 +60,7 @@ impl Fx<'_> {
         for x in out.l {
             self.p = x.tk;
             let pl = self.binary(1, NONE, ND);
+            if self.tl_on { self.tl.take_as(trail::K::Set); }
             if !matches!(pl.v(), Var(_) | L(..) | F(..) | Unit) || self.p != x.end { self.err("invalid left-hand side of assignment"); }
             let pl = self.own(pl);
             let path = if dr { self.path_at(pl) } else { NONE };
@@ -86,7 +89,15 @@ impl Fx<'_> {
             }
         }
         self.p = tk;
+        self.tl.pend = None;
         false
+    }
+    /// The same for a part of what the pattern around is for.
+    fn take_part(&mut self, el: trail::El, e: E, end: u32, out: &mut Parts) {
+        let pp = self.tl.pp;
+        if self.tl_on { self.tl.part(el); }
+        self.take_apart(e, end, out);
+        self.tl.pp = pp;
     }
     /// Takes `e` apart as the pattern at the cursor says, which is all there is up to `end`.
     fn take_apart(&mut self, e: E, end: u32, out: &mut Parts) {
@@ -153,7 +164,7 @@ impl Fx<'_> {
                         _ => unreachable!(),
                     };
                     self.p = a;
-                    self.take_apart(x, b, out);
+                    self.take_part(if t & 63 == k::LP { trail::El::Field(trail::PART | i) } else { trail::El::At(2 * i) }, x, b, out);
                 }
                 self.p = end + 1;
             }
@@ -194,11 +205,12 @@ impl Fx<'_> {
                     self.see_field(&self.g.fields[(fields + i) as usize], if self.g.tok(a - 1) == k::COLON { a - 2 } else { a });
                     let (ft, fp, fo) = self.fplace(ty, p, o, fields + i);
                     self.p = a;
-                    self.take_apart(E::new(ft, L(fp, fo)), b, out);
+                    self.take_part(trail::El::Field(fields + i), E::new(ft, L(fp, fo)), b, out);
                 }
                 self.p = end + 1;
             }
             _ => {
+                if self.tl_on { self.tl_take(); }
                 let e = if self.incl { self.leaf(e) } else { e };
                 let v = if self.dr && self.nd(e.ty()) { self.bind_value(NONE, e) } else { let r = self.rv(e); let v = self.storage(e.ty()); self.assign(E::new(e.ty(), v), r); v };
                 out.l.push(Leaf { tk, end, ty: e.ty(), v });

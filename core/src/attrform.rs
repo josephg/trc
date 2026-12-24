@@ -39,7 +39,7 @@ fn twice(g: &G, p: u32, end: u32, n: &str) {
 #[cold]
 #[inline(never)]
 pub fn check(g: &G, p: u32, end: u32, n: &str, variant: bool) {
-    if g.core.1 == u32::MAX { return; } // our own core
+    if g.core.1 == u32::MAX { return; } // core itself
     let t = g.tok(p + 1);
     let list = t & 63 == k::LP;
     if list && n == "deprecated" { if let Some(q) = (p + 2..end).find(|q| g.tok(*q) & 63 == k::MACID && g.tok(*q - 1) == k::EQ) { return refuse(g, end, q, "expected a literal here, found a macro call"); } }
@@ -395,7 +395,7 @@ pub fn later(g: &G, lib: bool) {
     let l = g.marks.lock().unwrap().clone();
     for (p, end) in l {
         match word(g, p) {
-            "panic_handler" => { if let Some(f) = fn_behind(g, end).and_then(|q| fn_at(g, q)) { handler(g, p, end, f); if !lib && g.lang[crate::glob::La::VALIST as usize] == 0 { fail(p, "unsupported attribute `panic_handler` with `--std own`"); } } }
+            "panic_handler" => { if let Some(f) = fn_behind(g, end).and_then(|q| fn_at(g, q)) { handler(g, p, end, f); if !lib && g.lang[crate::glob::La::VALIST as usize] == 0 { fail(p, "unsupported attribute `panic_handler` without the core of Rust"); } } }
             "thread_local" => {
                 let Some(c) = (g.base.consts as usize..g.consts.len()).filter(|i| g.consts[*i].tok > end).min_by_key(|i| g.consts[*i].tok) else { continue };
                 if g.exports.lock().unwrap().iter().any(|x| x.0 == c as u32 | OWN && x.1 == ALLOCATOR) { fail(crate::attr::head_of(g, g.consts[c].tok - 1), "allocators cannot be `#[thread_local]`"); }

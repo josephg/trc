@@ -98,9 +98,10 @@ impl Fx<'_> {
     }
     /// Fails if `t` is a closure of this body that is not `tr` because of what it does with its captures: where rustc says so.
     #[cold]
-    pub(super) fn wrong_kind(&self, tr: u32, t: Ty, tk: u32) {
+    pub(super) fn wrong_kind(&self, mut tr: u32, t: Ty, tk: u32) {
         let mut t = self.sh(t);
-        while mods(t) != 0 { t = self.sh(self.der(t).1); }
+        // Behind a `&`, it has to be `Fn` for any of them.
+        while mods(t) != 0 { let (kind, inner) = self.der(t); if kind == REF { tr = FN; } t = self.sh(inner); }
         if t & LOCAL != 0 || self.pclos.is_empty() || !matches!(self.g.tys[t as usize], Tk::Closure(..)) { return; }
         let c = self.clo_of(t);
         if c.kind == CORO || c.kind as u32 > tr - FNONCE { return; }
@@ -177,13 +178,7 @@ impl Fx<'_> {
     #[cold]
     pub(super) fn method_value(&mut self, ty: Ty, name: u32, tk: u32) -> E {
         let ty = self.sh(ty);
-        let (ps, ret) = match name {
-            s::WNEG => (vec![ty], ty),
-            s::LEN => (vec![self.ptr_to(ty, REF)], t::USIZE),
-            s::AS_BYTES => (vec![t::STR | REF << 24], self.intern(Tk::Slice(t::U8)) | REF << 24),
-            s::IS_NULL => (vec![ty], t::BOOL),
-            _ => (vec![ty, ty], ty),
-        };
+        let (ps, ret) = (vec![ty; if name == s::WNEG { 1 } else { 2 }], ty);
         if self.t() & 63 == k::LP {
             // Called at once.
             let mut l = [E::new(ty, Unit); 2];
@@ -201,23 +196,22 @@ impl Fx<'_> {
             if self.t() == k::HASH { self.elem(); }
             if !self.eat(k::RP) { self.call_err(format!("this function takes {} arguments", ps.len())); }
             self.nostruct = ns;
-            return self.calc(name, ty, ret, l[0], l[1]);
+            return self.calc(name, ty, l[0], l[1]);
         }
-        self.closure_with(tk, false, &ps, ret, ND, |s, v| { let a = s.rv(E::new(ps[0], v[0])); let b = if ps.len() == 2 { s.rv(E::new(ty, v[1])) } else { a }; s.calc(name, ty, ret, a, b) })
+        self.closure_with(tk, false, &ps, ret, ND, |s, v| { let a = s.rv(E::new(ps[0], v[0])); let b = if ps.len() == 2 { s.rv(E::new(ty, v[1])) } else { a }; s.calc(name, ty, a, b) })
     }
     /// What the builtin method `name` of `ty` says of values.
     #[cold]
-    fn calc(&mut self, name: u32, ty: Ty, ret: Ty, a: E, b: E) -> E {
-        match (name, a.v()) {
-            (s::LEN | s::AS_BYTES, F(p, n)) => E::new(ret, if name == s::LEN { S(n) } else { F(p, n) }),
+    fn calc(&mut self, name: u32, ty: Ty, a: E, b: E) -> E {
+        match a.v() {
             _ if is_wide(ty) => {
                 let a = self.wread(a);
                 if name == s::WNEG { self.wneg(a, true) } else { self.warith(match name { s::WADD => op::WADD, s::WSUB => op::WSUB, _ => op::WMUL }, a, b) }
             }
-            (_, S(a)) => {
+            S(a) => {
                 let z = self.imm(0);
-                let b = if matches!(name, s::WADD | s::WSUB | s::WMUL) { self.s(b) } else { z };
-                E::new(ret, S(match name { s::WNEG => self.bin(op::WSUB, ty, z, a), s::IS_NULL => self.bin(op::EQ, t::USIZE, a, z), s::WADD => self.bin(op::WADD, ty, a, b), s::WSUB => self.bin(op::WSUB, ty, a, b), _ => self.bin(op::WMUL, ty, a, b) }))
+                let b = if name == s::WNEG { z } else { self.s(b) };
+                E::new(ty, S(match name { s::WNEG => self.bin(op::WSUB, ty, z, a), s::WADD => self.bin(op::WADD, ty, a, b), s::WSUB => self.bin(op::WSUB, ty, a, b), _ => self.bin(op::WMUL, ty, a, b) }))
             }
             _ => unreachable!(),
         }
@@ -237,20 +231,8 @@ impl Fx<'_> {
         for (i, &t) in ptys.iter().enumerate() { let (_, p, off) = self.fplace(ty, ds.p, ds.off, fields + i as u32); self.put(Dst { p, off }, E::new(t, pls[i])); }
         self.ret_(E::new(ty, r));
     }
-    /// The body of one of the fns that `Global` calls: `f` of the library with the allocator of the program before the parameters.
-    pub(super) fn galloc_body(&mut self, f: u32, ptys: &[Ty], pls: &[V]) {
-        let e = self.const_place(self.g.galloc.load(std::sync::atomic::Ordering::Relaxed) as usize);
-        let (base, gv) = (self.args.len(), self.ltl.len() as u32);
-        self.ltl.push(e.ty());
-        let (v, ty) = (self.addr_of(e), self.ptr_to(e.ty(), REF));
-        self.push_arg(E::new(ty, v));
-        for (t, v) in ptys.iter().zip(pls) { self.push_val(E::new(*t, *v)); }
-        self.uns = true;
-        let e = self.call_end(f as usize, base, ND, gv, NONE);
-        self.ret_(e);
-    }
-    /// The same with the real alloc: `__rust_alloc`, `.._dealloc`, `.._realloc` or `.._alloc_zeroed`, which take the alignment as an `Alignment` and the memory as a `NonNull<u8>`.
-    pub(super) fn galloc_real(&mut self, k: u32, ptys: &[Ty], pls: &[V]) {
+    /// The body of one of the fns that alloc declares: `__rust_alloc`, `.._dealloc`, `.._realloc` or `.._alloc_zeroed`, which take the alignment as an `Alignment` and the memory as a `NonNull<u8>`.
+    pub(super) fn galloc_body(&mut self, k: u32, ptys: &[Ty], pls: &[V]) {
         let g = self.g;
         let own = g.galloc.load(std::sync::atomic::Ordering::Relaxed);
         if own == 0 {
@@ -413,13 +395,19 @@ impl Fx<'_> {
     /// Calls the value `e`; the cursor is at `(`.
     #[inline(never)]
     pub(super) fn call_val(&mut self, e: E) -> E {
+        if !self.tl_on || matches!(self.lk_any(self.sh(e.ty())), Lt::FnDef(..)) { return self.call_val0(e); }
+        let r = self.call_val0(e);
+        self.tl_ends(r.ty());
+        r
+    }
+    fn call_val0(&mut self, e: E) -> E {
         let (tk, e0) = (self.p, e);
         let mut e = self.autoderef(e);
         if self.learn(e.ty()) { e = self.autoderef(e); }
         let mut ty = self.sh(e.ty());
         // What leads to something that can be called.
         let mut over = false;
-        while mods(ty) == 0 && self.adt_of(ty).is_some() {
+        while mods(ty) == 0 && (self.adt_of(ty).is_some() || self.is_param(ty)) {
             if self.callable(ty).is_some() { break; }
             let Some(x) = self.over_deref(e) else { break };
             e = self.autoderef(x); ty = self.sh(e.ty()); over = true;
@@ -433,7 +421,7 @@ impl Fx<'_> {
         if let Lt::FnDef(f, a) = self.lk_any(ty) { let gv = self.ltl.len() as u32; let l = self.elems(a); self.ltl.extend(l); return self.call(f as usize, base, 0, ND, gv, NONE); }
         let Some((kind, ps, ret)) = self.callable(ty) else { fail(self.past_marks(crate::attr::expr_start(self.g, tk, false)), format!("expected function, found `{}`", self.tn(ty))) };
         if over && kind == 2 { e = self.own(e); }
-        if self.bk.on { let ptr = matches!(self.lk_any(ty), Lt::FnPtr(_)); self.jot(jot::CALLEE, tk, if ptr { 0 } else { kind as u32 }, ty); }
+        if self.tl_on { if matches!(self.lk_any(ty), Lt::FnPtr(_)) || kind == 1 { self.tl.flush(); } else { self.tl_recv(if kind == 2 { MUTREF } else { REF }, e0, e.typed(ty)); } }
         let (mut once, mut me) = (false, NOREF);
         let f = if let Lt::FnPtr(_) = self.lk_any(ty) { let e = self.rv(e); self.push_arg(e); FPTR } else {
             once = self.dr && kind == 1 && self.nd(ty);
@@ -458,7 +446,6 @@ impl Fx<'_> {
         if c { self.fat_args(&ps, base + 1, false); }
         if !self.pending.is_empty() { self.poll(false); self.learn(ret); }
         let ret = self.sh(ret);
-        if self.bk.on { self.jot_result(ret); }
         let a = self.b.gargs.len() as u32;
         self.b.gargs.push(ty); self.b.gargs.extend(&rest);
         // Only an instance knows what is called: that may have the trait by an impl.
@@ -514,6 +501,7 @@ impl Fx<'_> {
                     self.oblige(tr, a, tk);
                     self.poll(false);
                     let base = self.args.len();
+                    if self.tl_on && tr != FNONCE { self.tl_recv(if tr == FN { REF } else { MUTREF }, e, e.typed(u)); }
                     let r = self.receiver(e, u, match tr { FN => REF, FNMUT => MUTREF, _ => 0 });
                     self.push_val(r);
                     self.astuple = true;
@@ -785,8 +773,8 @@ impl Fx<'_> {
                 if s.dr { s.declare(ptys[i], vals[i], true); }
                 let q = if g.tok(q) == kw(s::MUT) { q + 1 } else { q };
                 let nt = g.tok(q);
-                if nt & 63 == k::IDENT && matches!(g.tok(q + 1), k::COLON | k::COMMA | k::OR | k::OROR) && s.binds(nt >> 6) { let n = s.bsym(q, nt >> 6); s.bk.at = q; s.push_var(n, ptys[i], vals[i]); }
-                else { s.bind_base = s.undo.len(); s.p = pats[i]; let (b0, k0) = (s.pends(), s.pn.len()); s.pat1(E::new(ptys[i], vals[i]), 0, 0); s.irrefutable(ptys[i], k0, pats[i], exh::PARAM); s.matched(b0); if !matches!(s.t() & 63, k::COLON | k::COMMA | k::OR | k::OROR) { s.err("expected `|`"); } }
+                if nt & 63 == k::IDENT && matches!(g.tok(q + 1), k::COLON | k::COMMA | k::OR | k::OROR) && s.binds(nt >> 6) { let n = s.bsym(q, nt >> 6); s.bound_at = q; s.push_var(n, ptys[i], vals[i]); if s.tl_on { s.tl_let(q, ptys[i], trail::K::Param); } }
+                else { s.bind_base = s.undo.len(); if s.tl_on { s.tl_scrut(ptys[i], pats[i], true); } s.p = pats[i]; let (b0, k0) = (s.pends(), s.pn.len()); s.pat1(E::new(ptys[i], vals[i]), 0, 0); s.irrefutable(ptys[i], k0, pats[i], exh::PARAM); s.matched(b0); if !matches!(s.t() & 63, k::COLON | k::COMMA | k::OR | k::OROR) { s.err("expected `|`"); } }
             }
             for i in first + 1..s.undo.len() { if s.undo[first..i].iter().any(|x| x.0 == s.undo[i].0) { s.err("two parameters have the same name"); } }
             s.p = body;
@@ -801,6 +789,8 @@ impl Fx<'_> {
     pub(super) fn closure_with(&mut self, tk: u32, mv: bool, tys: &[Ty], ret: Ty, dst: Dst, f: impl FnOnce(&mut Self, &[V]) -> E) -> E {
         use std::mem::{replace, take};
         let g = self.g;
+        let was = (self.tl.sc, self.tl.pp, self.tl.fork, self.tl.from, self.tl.own);
+        if self.tl_on { self.tl.clos += 1; self.tl.own = self.tl.clos; self.tl.put(trail::K::Closure, (mv && !self.is_coro) as u8, tk, self.tl.own, 0); }
         let mut inner = self.pool.pop().unwrap_or_default();
         inner.clear();
         self.whalf.0 = NOREF;
@@ -835,6 +825,8 @@ impl Fx<'_> {
         if let J(..) = e.v() { e = self.rv(e); }
         if !self.dead { self.ret_(e); } else { let e = self.coerce(e, ret); let e = self.pre(e); self.note_moved(match e.v() { M(p, o) => E::new(e.ty(), L(p, o)), _ => e }); }
         self.pop_scope(mark);
+        if self.tl_on { self.tl.put(trail::K::ClosureEnd, 0, self.p.max(1) - 1, 0, 0); }
+        (self.tl.sc, self.tl.pp, self.tl.fork, self.tl.from, self.tl.own) = was;
         let id = g.new_clo(Clo { tok: tk, st: 0, inner: (0, 0), at: 0, caps: 0, real: 0, ncaps: 0, kind: if coro { self.coro.kind } else { 0 }, params: 0, ret: 0, kept: std::ptr::null(), own: NOWN, up: NONE, asy: coro && self.coro.asy, nth: 0, lends: 0 });
         for p in &self.pclos[n0..] { let c = g.clos.at(p.id as usize); if c.up == NONE { c.up = id; } }
         let l: Vec<Ty> = (0..self.psc.len() as u32).map(|i| t::PARAM0 + i).collect();
