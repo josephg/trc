@@ -4674,41 +4674,14 @@ impl<'g> Fx<'g> {
                 }
                 match self.lk(ty) {
                     Lt::Array(el, n) if self.on() && { let sl = self.mkslice(el); self.own_prim(sl, name) != NONE } => { let v = self.addr_of(e); let S(p) = v else { self.err("unsized value") }; if self.incl { self.note_all(p, 0, ty); } let ty = self.mkslice(el); e = E::new(ty, F(p, self.len_val(n))); continue; }
-                    Lt::Array(_, n) if name == s::LEN => { /* a temporary has its `drop` */ if let M(..) = e.v() { self.addr_of(e); } if self.incl { if let L(r, o) = e.v() { self.note_all(r, o, ty); } } self.p += 1; let v = S(self.len_val(n)); return self.close(end, E::new(t::USIZE, v)); }
-                    Lt::Link(t::STR) | Lt::Slice(_) => {
-                        let u = ty;
-                        self.p += 1;
-                        let F(a, b) = e.v() else { self.err("unsized value") };
-                        if name == s::LEN { return self.close(end, E::new(t::USIZE, S(b))); }
-                        if name == s::AS_BYTES && u == t::STR { let ty = self.intern(Tk::Slice(t::U8)) | REF << 24; return self.close(end, E::new(ty, F(a, b))); }
-                        break;
-                    }
                     _ => break,
                 }
             }
             let (kd, inner) = self.der(ty);
             if kd > MUTREF {
                 if !plain && self.in_traits(name) { return self.probe(e0, name, nt); }
-                let end = self.p + (self.t() >> 6);
-                let a = if name == s::IS_NULL && self.cls(ty) != Cls::Scalar { let e = self.rv(e); let F(a, _) = self.unpack(e).v() else { unreachable!() }; a } else { self.s(e) };
                 self.learn(inner);
                 if self.is_var(inner) { fail(nt, "type annotations needed"); }
-                if name == s::IS_NULL { self.p += 1; let z = self.imm(0); let v = S(self.bin(op::EQ, t::USIZE, a, z)); return self.close(end, E::new(t::BOOL, v)); }
-                if !self.uns && matches!(name, s::READ | s::WRITE | s::PADD) { self.risky("call to unsafe function", nt); }
-                if name == s::READ {
-                    self.p += 1;
-                    let e = self.pre0::<false>(E::new(inner, L(a, 0)));
-                    let e = if let M(..) = e.v() { let d = self.memlocal(inner); self.put(d, e); E::new(inner, M(d.p, 0)) } else { e };
-                    return self.close(end, e);
-                }
-                if name == s::WRITE {
-                    let t0 = self.pos();
-                    let e = self.arg1(inner);
-                    self.hz(a, t0);
-                    self.put(Dst { p: a, off: 0 }, e);
-                    return self.close(end, Self::unit());
-                }
-                if name == s::PADD { let t0 = self.pos(); let b = self.arg1(t::USIZE); let b = self.s(b); self.hz(a, t0); let v = S(self.e2(op::ELEM, inner, a, b)); return self.close(end, E::new(ty, v)); }
                 break;
             }
             e = self.deref(e);
@@ -4871,7 +4844,7 @@ impl<'g> Fx<'g> {
     fn own_prim1(&self, ty: Ty, name: u32) -> Ty { let o = if mods(ty) != 0 { match self.der(ty).0 { CPTR => t::PARAM0, MPTR => t::PARAM0 + 1, _ => return NONE } } else if ty < t::NPRIM { ty } else { match self.lk(ty) { Lt::Slice(_) => t::NEVER, Lt::Array(..) => t::UNIT, Lt::Dyn(d, _) => self.g.dyn_owner(d), _ => return NONE } }; if !(is_int(ty) && matches!(name, s::WADD | s::WSUB | s::WMUL | s::WNEG)) && self.assoc(o, name) != 0 { o } else { NONE } }
     /// Is `name` a safe builtin method of `x`?
     fn has_builtin(&mut self, x: Ty, name: u32) -> bool {
-        if !matches!(name, s::WADD | s::WSUB | s::WMUL | s::WNEG | s::LEN | s::AS_BYTES | s::IS_NULL) { return false; }
+        if !matches!(name, s::WADD | s::WSUB | s::WMUL | s::WNEG) { return false; }
         let x = self.sh(x);
         self.adt_of(x).is_none() && !self.is_var(x) && (self.has_inherent(x, name, 0) || self.has_inherent(x, name, REF))
     }
@@ -4908,9 +4881,7 @@ impl<'g> Fx<'g> {
             return f.has_self && self.g.by(f) == rm && !self.g.odd_self(f) && self.g.sees(f.vis & !LEAK, self.module) && !self.unstable(i) && self.reaches(f, x);
         }
         if self.on() { let o = self.own_prim(x, name); if o != NONE { let mut f = self.assoc(o, name); if dk(f) == d::CANDS { f = self.pick(f, x, self.p); } if dk(f) == d::FN { if !*self.g.sigs { crate::ceval::early_sig(self.g, di(f)); } let i = di(f); let f = &self.g.fns[i]; return f.has_self && self.g.by(f) == rm && !self.g.odd_self(f) && !self.unstable(i); } } }
-        if mods(x) != 0 { return rm == 0 && self.der(x).0 > MUTREF && matches!(name, s::IS_NULL | s::READ | s::WRITE | s::PADD); }
-        if is_int(x) { return rm == 0 && matches!(name, s::WADD | s::WSUB | s::WMUL | s::WNEG); }
-        rm == REF && match self.lk(x) { Lt::Slice(_) => name == s::LEN, Lt::Link(t::STR) => name == s::LEN || name == s::AS_BYTES, _ => false }
+        mods(x) == 0 && is_int(x) && rm == 0 && matches!(name, s::WADD | s::WSUB | s::WMUL | s::WNEG)
     }
     /// Both traits are here through `use m::*`, under the same name: is it `a` that has it?
     #[cold]

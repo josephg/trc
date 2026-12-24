@@ -177,13 +177,7 @@ impl Fx<'_> {
     #[cold]
     pub(super) fn method_value(&mut self, ty: Ty, name: u32, tk: u32) -> E {
         let ty = self.sh(ty);
-        let (ps, ret) = match name {
-            s::WNEG => (vec![ty], ty),
-            s::LEN => (vec![self.ptr_to(ty, REF)], t::USIZE),
-            s::AS_BYTES => (vec![t::STR | REF << 24], self.intern(Tk::Slice(t::U8)) | REF << 24),
-            s::IS_NULL => (vec![ty], t::BOOL),
-            _ => (vec![ty, ty], ty),
-        };
+        let (ps, ret) = (vec![ty; if name == s::WNEG { 1 } else { 2 }], ty);
         if self.t() & 63 == k::LP {
             // Called at once.
             let mut l = [E::new(ty, Unit); 2];
@@ -201,23 +195,22 @@ impl Fx<'_> {
             if self.t() == k::HASH { self.elem(); }
             if !self.eat(k::RP) { self.call_err(format!("this function takes {} arguments", ps.len())); }
             self.nostruct = ns;
-            return self.calc(name, ty, ret, l[0], l[1]);
+            return self.calc(name, ty, l[0], l[1]);
         }
-        self.closure_with(tk, false, &ps, ret, ND, |s, v| { let a = s.rv(E::new(ps[0], v[0])); let b = if ps.len() == 2 { s.rv(E::new(ty, v[1])) } else { a }; s.calc(name, ty, ret, a, b) })
+        self.closure_with(tk, false, &ps, ret, ND, |s, v| { let a = s.rv(E::new(ps[0], v[0])); let b = if ps.len() == 2 { s.rv(E::new(ty, v[1])) } else { a }; s.calc(name, ty, a, b) })
     }
     /// What the builtin method `name` of `ty` says of values.
     #[cold]
-    fn calc(&mut self, name: u32, ty: Ty, ret: Ty, a: E, b: E) -> E {
-        match (name, a.v()) {
-            (s::LEN | s::AS_BYTES, F(p, n)) => E::new(ret, if name == s::LEN { S(n) } else { F(p, n) }),
+    fn calc(&mut self, name: u32, ty: Ty, a: E, b: E) -> E {
+        match a.v() {
             _ if is_wide(ty) => {
                 let a = self.wread(a);
                 if name == s::WNEG { self.wneg(a, true) } else { self.warith(match name { s::WADD => op::WADD, s::WSUB => op::WSUB, _ => op::WMUL }, a, b) }
             }
-            (_, S(a)) => {
+            S(a) => {
                 let z = self.imm(0);
-                let b = if matches!(name, s::WADD | s::WSUB | s::WMUL) { self.s(b) } else { z };
-                E::new(ret, S(match name { s::WNEG => self.bin(op::WSUB, ty, z, a), s::IS_NULL => self.bin(op::EQ, t::USIZE, a, z), s::WADD => self.bin(op::WADD, ty, a, b), s::WSUB => self.bin(op::WSUB, ty, a, b), _ => self.bin(op::WMUL, ty, a, b) }))
+                let b = if name == s::WNEG { z } else { self.s(b) };
+                E::new(ty, S(match name { s::WNEG => self.bin(op::WSUB, ty, z, a), s::WADD => self.bin(op::WADD, ty, a, b), s::WSUB => self.bin(op::WSUB, ty, a, b), _ => self.bin(op::WMUL, ty, a, b) }))
             }
             _ => unreachable!(),
         }
