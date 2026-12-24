@@ -4,7 +4,6 @@
   --rust DIR     checkout of rustc, only read (default: from tools/rusttests.py)          --suite NAME[,NAME]  ui (default), crashes, miri, cranelift, gcc, or
   -j N           processes (default: 4 on macOS, else 16)                                  a directory: gccrs' tests, or the examples in .md files
   --cc-args STR  further arguments for COMPILER                                            --target T   as COMPILER's --target; programs are not started then
-  --shim         once more with tools/upstream_shim.rs what a missing part of Rust stopped; `shim` = passes with it
   --update       write the results to tests/upstream/SUITE.txt; without it they are compared with that file: what got worse or better
   --next         which missing features to do next, from all tests that must compile (greedy order)
   --show STATUS  names and messages of the tests with this status (or prefix: `wrong`)      --json FILE  everything
@@ -13,7 +12,7 @@
   --mutate SEED  changes every test at random and only checks that COMPILER neither crashes nor hangs; --keep DIR: copies of those that do
   FILTER         only tests whose name contains one of these
 
-Statuses. `pass`; `weak`: rejected in the right line, but because of something derust cannot do; `shim`;  `gap`: something is missing, and derust says so by rejecting;
+Statuses. `pass`; `weak`: rejected in the right line, but because of something derust cannot do; `gap`: something is missing, and derust says so by rejecting;
 `reject`: rejected although no missing feature is seen in the test: a wrong rejection, or a hole in upstream_features.py;
 wrong-crash, wrong-hang (compiler), wrong-run (output, exit code, signal, hang of the program), wrong-accept (must be rejected);
 known-size: the program is stopped by its assert of a size that Rust does not promise, SPEC 11.7 (counts as relevant and not passed);
@@ -75,7 +74,7 @@ def flags(t):
         if x.startswith('--cfg'): out += ['--cfg', x[6:].strip("'").replace("\\\"", '"')]
         elif x.startswith('--crate-type'):
             if x[13:] in ('lib', 'rlib'): out += ['--crate-type', 'lib']
-            elif x[13:] == 'proc-macro' and real_std(): out += ['--crate-type', 'proc-macro']
+            elif x[13:] == 'proc-macro': out += ['--crate-type', 'proc-macro']
             elif x[13:] != 'bin': t.need.add('crate type ' + x[13:])
         elif x.startswith('--extern') and (t.d['aux-build'] or t.d['aux-crate'] or t.d['proc-macro']): pass # `auxiliary` names them all
         elif x.startswith('--crate-name') or LINTS.match(x): out.append(x)
@@ -196,23 +195,17 @@ SYNTAX = re.compile(r'^(expected|unexpected|unclosed|mismatched closing|untermin
 SAME = [(re.compile(a), set(b.split())) for a, b in (('break or continue', 'E0267 E0268 E0767'), ('invalid left', 'E0067 E0070 E0368'), ('expected pattern', 'E0532'), ('expected fields in pattern', 'E0533 E0769'),
     ('expected outer doc comment', 'E0753'), ('expected struct', 'E0532 E0533 E0574 E0164 E0071'), ('expected trait, found', 'E0404'), ('expected function', 'E0618'), ('expected an array or slice', 'E0529'), ('expected constant in pattern', 'E0532 E0533'), ('expected tuple', 'E0532'), ('expected generic', 'E0792'))]
 MISSING = re.compile(r'^unsupported|^calls are not allowed in const|^expected ABI string|^expected scalar value|cannot be compared$|^unsupported operation in constant')
-def real_std(a=None):
-    """With the real library, which is the default, or with ours, `--std own`?"""
-    args = (a or A).cc_args
-    named = [args[i + 1] for i, x in enumerate(args[:-1]) if x == '--std']
-    return named[-1:] != ['own']
-def auxiliary(t, shim):
+def auxiliary(t):
     """Builds the crates that a test needs. (their options, None) or (None, (status, message))"""
     d = os.path.join(A.dir, 'aux'); shutil.rmtree(d, ignore_errors=True); os.mkdir(d)
     done, gone = {}, set()
     def build(t, top):
         out = []
-        for x in t.d['aux-build'] + t.d['aux-crate'] + (t.d['proc-macro'] if real_std() else []):
+        for x in t.d['aux-build'] + t.d['aux-crate'] + t.d['proc-macro']:
             alias, _, f = x.rpartition('='); alias = alias.split(':')[-1]; f = f.split(':')[-1] # `priv:`, `noprelude:` before it
             p = os.path.normpath(os.path.join(top, f.strip()))
             if p not in done:
                 done[p] = None; u = load(p, f, t.rev if t.rev and re.search(r'//@\s*revisions:.*\b' + re.escape(t.rev) + r'\b', open(p, errors='replace').read()) else None); u.need = set(); args = flags(u)
-                if not real_std() and (u.d['proc-macro'] or re.search(r'crate_type\s*=\s*"proc-macro"|^\s*extern crate proc_macro', u.src, re.M)): return ('gap', 'proc macros')
                 macro = x in t.d['proc-macro'] or re.search(r'crate_type\s*=\s*"proc-macro"', u.src)
                 types = ['proc-macro', '--extern', 'proc_macro'] if macro else ['lib']
                 if u.skip: return ('skip', u.skip)
@@ -223,10 +216,6 @@ def auxiliary(t, shim):
                 before = [x for x in done.values() if x and x[0] != name and re.search(rf'\b{x[0]}\b', u.src)]
                 deps = sum((['--extern', '='.join(x)] for x in before if x[1] not in gone), []) + deps
                 src = p
-                if shim:
-                    import upstream_shim
-                    new = upstream_shim.apply(u.src)
-                    if new is not None: src = os.path.join(d, f'shim{len(done)}.rs'); open(src, 'w', encoding='utf-8', errors='surrogateescape', newline='').write(new)
                 lib = os.path.join(d, f'{len(done)}-{name}')
                 kind, msg, line, *_ = compile_(u, src, args + ['--crate-type', *types, '--crate-name', name] + deps, out=lib)
                 if kind != 'ok': return ('gap' if kind == 'error' else 'wrong-' + kind, f'in {os.path.basename(p)}: {msg}')
@@ -259,10 +248,10 @@ def told_somewhere(msg, texts, errors):
     """Is `msg` an error that has no line? Either it has the text behind a `//~? ERROR` in it, as compiletest wants, or it begins with an error of the .stderr.
     An annotation without a text tells nothing here; for compiletest any error fits it, but that also compares the whole .stderr."""
     return any(x and x in msg for x in texts) or any(m and msg.startswith(m) for _, _, m in errors)
-def judge(t, src, args, shim=False):
+def judge(t, src, args):
     """(status, message)"""
-    if t.d['aux-build'] or t.d['aux-crate'] or t.d['proc-macro'] and real_std():
-        ext, bad = auxiliary(t, shim)
+    if t.d['aux-build'] or t.d['aux-crate'] or t.d['proc-macro']:
+        ext, bad = auxiliary(t)
         if bad: t.where = (None, 0); return bad
         args = args + ext
     kind, msg, line, col, file = compile_(t, src, args)
@@ -344,10 +333,6 @@ def mutant(path, name):
         else: w[min(i, j):min(i, j) + abs(i - j) % 9] = []
         if not w: return []
     text = ' '.join(w)
-    if A.shim: # gets further into the compiler
-        import upstream_shim
-        try: text = upstream_shim.apply(text) or text
-        except IndexError: pass
     p = os.path.join(A.dir, 'mutant.rs'); open(p, 'w', encoding='utf-8', errors='surrogateescape', newline='').write(text)
     kind, msg, line, *_ = compile_(None, p, [])
     if kind in ('crash', 'hang') and A.keep: shutil.copy(p, os.path.join(A.keep, name.replace('/', '_') + '.rs'))
@@ -364,7 +349,6 @@ def case(path, name, rev):
         if A.kind == 'miri': t.flags += ['--cfg', 'miri']
     t.need = set(); args = flags(t); gates(t, *UN)
     if t.d['aux-bin'] or t.d['aux-codegen-backend']: t.need.add('other crates (aux-build)')
-    if t.d['proc-macro'] and not real_std(): t.need.add('proc macros')
     if 'needs-unwind' in t.d and not unwinds(): t.need.add('unwinding (catch_unwind, drops after a panic)')
     if t.mode == 'any':
         kind, msg, line, *_ = compile_(t, path, args)
@@ -380,15 +364,6 @@ def case(path, name, rev):
         kind, msg, line, *_ = compile_(t, path, args); t.where = (line, 0)
         st, msg = ('wrong-' + kind, msg) if kind in ('crash', 'hang') else ('gap', 'no such flag: ' + ' '.join(x for x in t.need if x.startswith('flag ')))
     else: st, msg = judge(t, path, args)
-    if A.shim and st == 'gap' and t.mode not in ('check-fail', 'build-fail') and not msg.startswith('no such flag') and 'check-run-results' not in t.d: # the shim prints nothing
-        p = os.path.join(A.dir, 'shim.rs')
-        import upstream_shim
-        new = upstream_shim.apply(t.src)
-        if new is not None:
-            open(p, 'w', encoding='utf-8', errors='surrogateescape', newline='').write(new)
-            s2, m2 = judge(t, p, args, True)
-            if s2 != 'gap': st, msg = ('shim', '') if s2 == 'pass' else (s2, 'with shim: ' + m2)
-            else: msg += '  || ' + m2; t.shimmed = m2
     return t.name, st, msg, t.where[0], sorted(t.need), t.mode, t.edition
 
 def gcc(t):
@@ -476,7 +451,7 @@ def main():
     p = argparse.ArgumentParser(formatter_class=argparse.RawDescriptionHelpFormatter, description=__doc__, usage=argparse.SUPPRESS)
     p.add_argument('--cc', required=True); p.add_argument('--cc-args', default=''); p.add_argument('--rust', default=None)
     p.add_argument('-j', type=int, default=4 if sys.platform == 'darwin' else 16); p.add_argument('--suite', default='ui'); p.add_argument('--target'); p.add_argument('--tmp', default=os.path.join(ROOT, 'target/upstream/tmp'))
-    for x in ('shim', 'update', 'next', 'rustc', 'bugs'): p.add_argument('--' + x, action='store_true')
+    for x in ('update', 'next', 'rustc', 'bugs'): p.add_argument('--' + x, action='store_true')
     p.add_argument('--show', action='append', default=[]); p.add_argument('--json'); p.add_argument('--mutate'); p.add_argument('--keep'); p.add_argument('--baseline', default=os.path.join(ROOT, 'tests/upstream')); p.add_argument('--steps', type=int, default=40); p.add_argument('filter', nargs='*')
     a = p.parse_args(); a.rust = a.rust or tests_of_rustc(); a.cc, a.tmp, a.rust, a.cc_args = os.path.abspath(a.cc), os.path.abspath(a.tmp), os.path.abspath(a.rust), a.cc_args.split()
     if a.keep: a.keep = os.path.abspath(a.keep); os.makedirs(a.keep, exist_ok=True)
@@ -500,8 +475,6 @@ def images(a):
 
     They are larger than what a test may write, and take longer than one may run.
     """
-    if not real_std(a):
-        return
     folder = os.path.join(a.tmp, 'images')
     os.makedirs(folder, exist_ok=True)
     source = os.path.join(folder, 'a.rs')
@@ -570,7 +543,7 @@ def tests_version(a):
     return 'tests-' + os.path.basename(a.rust).removeprefix('rust-')
 
 
-def options(a): return ','.join(['std-real'] * real_std(a) + ['shim'] * bool(a.shim) + ['helpers'] * bool(a.lib) + [RULES, tests_version(a)])
+def options(a): return ','.join(['std-real'] + ['helpers'] * bool(a.lib) + [RULES, tests_version(a)])
 
 def helpers(a):
     """Options for `librust_test_helpers.a`, the C fns that tests of extern fns call, made with the C compiler that is there."""
@@ -581,7 +554,6 @@ def helpers(a):
     return ['-L', 'native=' + d] if ok else []
 def warm(a):
     """The images of the real std are made here, before the tests: one that has to make them runs into `LIMIT`, and each after it, and what they leave fills the disk."""
-    if not real_std(a): return
     os.makedirs(a.tmp, exist_ok=True); f = os.path.join(a.tmp, 'warm.rs'); open(f, 'w').write('fn main() {}\n')
     for o in [], ['-O']:
         r = subprocess.run([a.cc, *a.cc_args, *o, f, '-o', f[:-3]], capture_output=True, text=True, timeout=300)
@@ -622,7 +594,7 @@ def suite(a, s):
     cols = collections.Counter((r[1], 'must compile' if r[5] in good else 'must be rejected' if r[5] else '') for r in res)
     print(f'  {"":14} {"all":>6} {"must compile":>13} {"must be rejected":>17}')
     for st, n in sorted(count.items()): print(f'  {st:14} {n:6} {cols[st, "must compile"]:13} {cols[st, "must be rejected"]:17}')
-    rel = [r for r in res if r[1] != 'skip']; ok = sum(r[1] in ('pass', 'shim') for r in rel)
+    rel = [r for r in res if r[1] != 'skip']; ok = sum(r[1] == 'pass' for r in rel)
     print(f'  relevant {len(rel)}, pass {ok} = {100 * ok / max(1, len(rel)):.1f}%')
     try: log(a, label, len(fs), len(res), count, len(rel), ok)
     except Exception as e: print(f'not written to the log: {e}', file=sys.stderr) # the results matter more
@@ -646,11 +618,11 @@ def suite(a, s):
         greedy([t for t, _ in good_], miss, a.steps, 'The same, if the whole library were there', lib)
     if a.json: json.dump(dict(results=res, missing=why), open(a.json, 'w'))
     if a.mutate: return
-    p = os.path.join(a.baseline, label + ('-real' if real_std(a) else '') + '.txt') # with the real library: a baseline of its own
+    p = os.path.join(a.baseline, label + '-real.txt') # with the real library, unlike those before it
     if a.update:
-        baseline_write(p, res, f'# {label}: status of each test for tools/upstream.py, written by --update{" --shim" if a.shim else ""}{" with helpers" if a.lib else ""} {RULES}, target {a.target}. Tests that are not here are missing features (gap) or not relevant (skip).\n# {dict(sorted(count.items()))}\n'); print('written', p)
+        baseline_write(p, res, f'# {label}: status of each test for tools/upstream.py, written by --update{" with helpers" if a.lib else ""} {RULES}, target {a.target}. Tests that are not here are missing features (gap) or not relevant (skip).\n# {dict(sorted(count.items()))}\n'); print('written', p)
     elif os.path.exists(p):
-        old, rank = baseline_read(p), {'pass': 3, 'shim': 2, 'weak': 1}
+        old, rank = baseline_read(p), {'pass': 2, 'weak': 1}
         for title, f in (('worse', lambda x, y: rank.get(y, 0) < rank.get(x, 0) or y.startswith('wrong') and not x.startswith('wrong')), ('better', lambda x, y: rank.get(y, 0) > rank.get(x, 0) or x.startswith('wrong') and not y.startswith('wrong'))):
             l = [(r[0], old.get(r[0], 'gap'), r[1], r[2]) for r in res if f(old.get(r[0], 'gap'), r[1])]
             print(f'\n{title} than the baseline: {len(l)}'); [print(f'  {n}: {x} -> {y}  {m[:120]}') for n, x, y, m in l[:300 if title == 'worse' else 10]]
