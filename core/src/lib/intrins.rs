@@ -68,7 +68,7 @@ impl Varg for f64 { const FLOAT: bool = true; }
 #[rustc_intrinsic] pub const unsafe fn volatile_set_memory<T>(dst: *mut T, val: u8, count: usize) { write_bytes(dst, val, count) }
 #[repr(Rust, packed)] struct Loose<T>(T);
 /// Bytes in a running program: libc has the fns for it. What a constant copies are values, as there may be addresses in them.
-#[cfg(not(target_family = "wasm"))] mod bytes { extern "C" { pub fn memmove(d: *mut u8, s: *const u8, n: usize) -> *mut u8; pub fn memset(d: *mut u8, v: i32, n: usize) -> *mut u8; pub fn memcmp(a: *const u8, b: *const u8, n: usize) -> i32; } }
+#[cfg(not(target_family = "wasm"))] mod bytes { unsafe extern "C" { pub fn memmove(d: *mut u8, s: *const u8, n: usize) -> *mut u8; pub fn memset(d: *mut u8, v: i32, n: usize) -> *mut u8; pub fn memcmp(a: *const u8, b: *const u8, n: usize) -> i32; } }
 #[cfg(not(target_family = "wasm"))] #[inline] unsafe fn ahead(s: *const u8, d: *mut u8, n: usize) { bytes::memmove(d, s, n); }
 #[cfg(not(target_family = "wasm"))] #[inline] unsafe fn back(s: *const u8, d: *mut u8, n: usize) { bytes::memmove(d, s, n); }
 /// 16 at a time.

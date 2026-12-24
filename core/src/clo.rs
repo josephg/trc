@@ -667,7 +667,7 @@ impl Fx<'_> {
         let mut tys = vec![];
         let mut half = false;
         if self.half_or == self.p || !self.eat(k::OROR) {
-            if self.half_or == self.p { self.p += 1; } else { self.want(k::OR, "`|`"); }
+            if self.half_or == self.p { self.p += 1; } else { if self.t() & 63 == k::LP && self.g.tok(self.p - 1) == kw(s::MOVE) { self.err(if self.g.feature("move_expr") { "unsupported: `move(..)` as an expression" } else { "`move(expr)` syntax is experimental" }); } self.want(k::OR, "`|`"); }
             while !self.eat(k::OR) {
                 if self.t() == k::OROR && !pats.is_empty() { half = true; break; }
                 if self.t() == k::HASH { self.elem(); }
@@ -1420,6 +1420,7 @@ impl Fx<'_> {
             if !self.wide { let x = g.clos.at(c.id as usize); (x.own, x.nth) = (self.cur, if self.cur == NOWN { crate::pre::Reading::of() } else { n as u32 }); }
             let (params, ret) = (known(self, c.params, c.tok), known(self, c.ret, c.tok));
             let caps: Vec<Ty> = c.caps.iter().map(|t| known(self, *t, c.tok)).collect();
+            if (c.kind < CORO || c.kind >= COR) && [params, ret].iter().chain(&caps).any(|t| g.has_closure(*t, c.id)) { fail(c.tok, "closure/coroutine type that references itself"); }
             let caps0 = g.tylist.extend(&caps);
             let real: Vec<Ty> = c.real.iter().map(|t| known(self, *t, c.tok)).collect();
             let x = g.clos.at(c.id as usize);

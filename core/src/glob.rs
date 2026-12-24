@@ -23,7 +23,7 @@ pub const CPTR: u32 = 3;
 pub const MPTR: u32 = 4;
 pub mod t {
     pub const UNIT: u32 = 0; pub const NEVER: u32 = 1; pub const BOOL: u32 = 2; pub const CHAR: u32 = 3;
-    pub const I128: u32 = 4; pub const I8: u32 = 5; pub const I32: u32 = 7; pub const I64: u32 = 8; pub const ISIZE: u32 = 9;
+    pub const I128: u32 = 4; pub const I8: u32 = 5; pub const I16: u32 = 6; pub const I32: u32 = 7; pub const I64: u32 = 8; pub const ISIZE: u32 = 9;
     pub const U8: u32 = 10; pub const U16: u32 = 11; pub const U32: u32 = 12; pub const U64: u32 = 13; pub const USIZE: u32 = 14; pub const U128: u32 = 15; pub const STR: u32 = 16; pub const F32: u32 = 17; pub const F64: u32 = 18; pub const F16: u32 = 19; pub const F128: u32 = 20; pub const NPRIM: u32 = 21;
     /// After the result in the tuple of a `FnPtr`: the pointer is `extern "C"`. A result is never `str`.
     pub const CABI: u32 = STR;
@@ -1532,6 +1532,12 @@ impl G {
             if k == old { return !k.contains(&false); }
         }
     }
+    /// Does closure `c` occur in `t`?
+    pub fn has_closure(&self, t: Ty, c: u32) -> bool {
+        if t & LOCAL != 0 || !self.hasc(t) { return false; }
+        let list = |a: u32, n: u32| self.tylist.slice(a as usize, n as usize).iter().any(|t| self.has_closure(*t, c));
+        match self.tys[(t & BASE) as usize] { Tk::Closure(x, _) => x == c, Tk::App(_, a, n) | Tk::Tuple(a, n) => list(a, n), Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) => self.has_closure(e, c), _ => false }
+    }
     /// Does a closure occur in `t` whose fn is still being read?
     fn unread(&self, t: Ty) -> bool {
         if t & LOCAL != 0 || !self.hasc(t) { return false; }
@@ -2268,7 +2274,7 @@ impl G {
         // `#[rustc_simd_monomorphize_lane_limit = "8"]` in front of it.
         let most = self.syms.find("rustc_simd_monomorphize_lane_limit").and_then(|s| (1..64u32.min(ad.tok)).map(|i| ad.tok - i).take_while(|q| self.tok(*q) != k::SEMI).find(|q| self.tok(*q) == tok(k::IDENT, s)).and_then(|q| str_bytes(self.lit(self.tok(q + 2) >> 6), 0).iter().try_fold(0, |v, c| c.is_ascii_digit().then(|| v * 10 + (c - b'0') as u32)))).unwrap_or(1 << 15);
         if n > most { fail(ad.tok, format!("the SIMD type `{}` has more elements than the limit {most}", name())); }
-        if self.layout(e).kind == 0 || e == t::BOOL || e == t::CHAR || self.adt(e).is_some() || is_wide(e) { fail(ad.tok, "SIMD vector element type should be a primitive scalar (integer/float/pointer) type"); }
+        if self.layout(e).kind == 0 || e == t::BOOL || e == t::CHAR || self.adt(e).is_some() || is_wide(e) { fail(ad.tok, format!("monomorphising SIMD type `{}` with a non-primitive-scalar (integer/float/pointer) element type `{}`", name(), self.tyname(e))); }
         if size > 128 && !crate::inside() && self.own(ad.tok) { fail(ad.tok, format!("unsupported: `{}`, a vector of more than 128 bytes", name())); }
     }
     /// A struct or enum with these fields, those of all variants one after the other.
@@ -2365,7 +2371,7 @@ impl G {
     /// Notes that life.rs must look at something: 0 impl, 1 struct or enum, 2 fn, 3 const.
     #[cold]
     pub fn note_life(&self, kind: usize, i: usize) { self.lifeq.lock().unwrap()[kind].push(i as u32); }
-    pub fn life(&self, q: u32) { let n = self.tok(q) >> 6; if n < NKW && n != s::STATIC && n != s::UNDERSCORE { fail(q, "lifetimes cannot use keyword names"); } }
+    pub fn life(&self, q: u32) { let n = self.tok(q) >> 6; if n < NKW && n != s::STATIC && n != s::UNDERSCORE || n == crate::lex::GENI >> 6 && self.own(q) && self.edition_of(q) == "2024" && !self.src[self.offset(self.srcpos(q))..].starts_with(b"'r#") { fail(q, "lifetimes cannot use keyword names"); } }
     /// Walks a generic parameter list at `<`, reporting type parameter names: (count, token after `>`).
     /// The second argument of `f` is the token of the name; before that of a constant is `const`.
     pub fn generics(&self, q: u32, mut f: impl FnMut(u32, u32)) -> (u32, u32) {
@@ -2377,7 +2383,7 @@ impl G {
         while q < end {
             let t = self.tok(q);
             match t & 63 { k::HASH if head => { q = self.generic_attrs(q); continue; } k::LIFE if head => { if n != 0 { fail(q, "lifetime parameters must be declared prior to type and const parameters"); } self.lifetime(q0, q); } k::LT => d += 1, k::GT | k::GE => d -= 1, k::SHR | k::SHREQ => d -= 2, k::SHL => d += 2, k::LP | k::LB | k::LC => q += t >> 6, k::COMMA if d == 1 => { if head { fail(q, "expected a generic parameter, found `,`"); } head = true; q += 1; continue; } k::IDENT if head => { if miss != 0 { break; } if dflt { miss = q; } f(t >> 6, q); n += 1; } _ => {} }
-            match t { k::EQ | k::ADDEQ | k::GE | k::SHREQ if d == 1 => { if self.tok(q0 - 1) == kw(s::IMPL) || self.tok(q0 - 2) == kw(s::FN) { fail(q, "defaults for generic parameters are not allowed here"); } (dflt, miss) = (true, 0); self.forward(q0, q + (t == k::EQ) as u32, end); } _ => {} }
+            match t { k::EQ | k::ADDEQ | k::GE | k::SHREQ if d == 1 => { if n == 0 && self.tok(q - 1) & 63 == k::LIFE { fail(q, "unexpected default lifetime parameter"); } if self.tok(q0 - 1) == kw(s::IMPL) || self.tok(q0 - 2) == kw(s::FN) { fail(q, "defaults for generic parameters are not allowed here"); } (dflt, miss) = (true, 0); self.forward(q0, q + (t == k::EQ) as u32, end); } _ => {} }
             if q + 1 < end && t != k::LT && t != kw(s::CONST) { head = false; }
             q += 1;
         }
@@ -2411,10 +2417,24 @@ impl G {
     }
     /// `v`, or the smallest area of a struct or enum in `t`.
     fn area(&self, t: Ty, mut v: u32) -> u32 { while let Some(a) = self.hidden(t, v) { v = a.vis; } v }
+    /// A struct or enum of this crate in the (global) type `t` that is not `pub`.
+    fn not_pub(&self, t: Ty) -> Option<&Adt> {
+        if t == NONE || t & LOCAL != 0 || t & BASE < t::NPRIM { return None; }
+        let list = |a: u32, n: u32| self.tylist.slice(a as usize, n as usize).iter().find_map(|t| self.not_pub(*t));
+        let adt = |a: u32| Some(&self.adts[a as usize]).filter(|x| a >= self.base.adts && x.vis != 0);
+        match self.tys[(t & BASE) as usize] {
+            Tk::Struct(a) | Tk::Enum(a) => adt(a),
+            Tk::App(a, s, n) => adt(a).or_else(|| list(s, n)),
+            Tk::Tuple(s, n) => list(s, n),
+            Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) => self.not_pub(e),
+            _ => None,
+        }
+    }
     /// Rejects associated types of an impl that are visible in fewer places than the trait and the types it is for.
     pub fn check_area(&self, tr: u32, args: Ty, ty: Ty, tk: u32) {
-        if self.gp(ty & BASE) & 128 == 0 { return; }
         let t = &self.traits[tr as usize];
+        if let Some(a) = self.not_pub(ty) { if self.names.get(t.module, t.name).tvis == 0 && self.trargs(tr, &args).iter().all(|t| self.not_pub(*t).is_none()) { fail(tk, format!("private type `{}` in public interface", self.name(a.name))); } }
+        if self.gp(ty & BASE) & 128 == 0 { return; }
         let v = self.trargs(tr, &args).iter().fold(if tr < NBT { 0 } else { self.names.get(t.module, t.name).tvis }, |v, t| self.area(*t, v));
         if let Some(a) = self.hidden(ty, v) { fail(tk, format!("private type `{}` in public interface", self.name(a.name))); }
     }
@@ -2546,9 +2566,9 @@ impl G {
     /// Is the lint `n` named anywhere but in `deny` and `forbid`?
     #[cold]
     pub fn allows(&self, n: u32) -> bool {
-        self.files.cuts[self.base.cuts as usize..].iter().any(|c| { let l = self.toks_at(c.base, c.base + c.n); (0..l.len()).any(|i| l[i] == tok(k::IDENT, n) && match l[..i].iter().rposition(|t| t & 63 == k::LP) { Some(p) if p != 0 && l[p - 1] & 63 == k::IDENT => !matches!(self.name(l[p - 1] >> 6), "deny" | "forbid"), _ => true }) })
+        self.files.cuts.iter().any(|c| { let l = self.toks_at(c.base, c.base + c.n); (0..l.len()).any(|i| l[i] == tok(k::IDENT, n) && match l[..i].iter().rposition(|t| t & 63 == k::LP) { Some(p) if p != 0 && l[p - 1] & 63 == k::IDENT => !matches!(self.name(l[p - 1] >> 6), "deny" | "forbid"), _ => true }) })
     }
-    pub fn wrote(&self, n: u32) -> bool { self.files.cuts[self.base.cuts as usize..].iter().any(|c| self.toks_at(c.base, c.base + c.n).contains(&tok(k::IDENT, n))) }
+    pub fn wrote(&self, n: u32) -> bool { self.files.cuts.iter().any(|c| self.toks_at(c.base, c.base + c.n).contains(&tok(k::IDENT, n))) }
     pub fn in_core(&self, m: u32) -> bool { m.wrapping_sub(self.core.0) < self.core.1 }
     /// Or of the real alloc or std, or of a crate that they use? Then its code is that of the library, however the program is made.
     #[inline]
@@ -2620,7 +2640,7 @@ impl G {
         if x.intr == intr::TRY && self.unwinds { if self.unwind { self.ask_unwind(); } return crate::cg::RPANIC | 2; }
         if x.intr == intr::BEGIN && self.unwinds { return crate::cg::RPANIC | 3; }
         if x.intr == intr::ENDS && self.unwinds { self.ask_unwind(); return crate::cg::RPANIC | 4; }
-        let f = if x.body == 0 && x.import & attr::OWN != 0 { x.import & !attr::OWN } else { f };
+        let f = if x.body == 0 && x.import & attr::OWN != 0 { if x.cabi && f >= self.base.fns && self.target.arch == crate::target::Arch::Wasm32 { crate::wasm::same_types(self, f, x.import & !attr::OWN); } x.import & !attr::OWN } else { f };
         let f = if self.galloc.load(Relaxed) != 0 { self.to_galloc(f) } else { f };
         if f >= self.base.fns && f < *self.dfn0 && !self.is_short(f) || self.fns[f as usize].body == 0 { f } else { RINST | self.instance(f, t::UNIT, 0) }
     }

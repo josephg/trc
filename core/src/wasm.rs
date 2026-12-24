@@ -31,6 +31,11 @@ pub fn parts(s: Sig) -> (u64, Vec<u8>) {
     let (s, more) = if s >> 63 != 0 { MANY.lock().unwrap()[(s & !(1 << 63)) as usize].clone() } else { (s, vec![]) };
     (s & 7, (0..s >> 3 & 31).map(|i| (s >> (8 + 2 * i) & 3) as u8).chain(more).collect())
 }
+/// Fn `f` of the program only declares `to`: a call works only with the types that it has.
+#[cold]
+pub fn same_types(g: &G, f: u32, to: u32) {
+    if imported(g, f) != imported(g, to) { fail(g.fns[f as usize].sig, format!("`{}` has another signature elsewhere, or in the library: not possible on wasm", g.link_name(&g.fns[to as usize]))); }
+}
 /// The signature of an imported fn.
 pub fn imported(g: &G, f: u32) -> Sig {
     let (ps, rt) = sig_of(g, f, &[]);
@@ -90,7 +95,7 @@ impl Gen for Wasm {
         Wasm { says: false, cur: 0, place: NONE, code: Code::new(cap, sure), relocs: vec![], sites: Default::default(), stats: Stats::default(), depth: 0, icache: vec![(0, 0, 0); 1024], quiet: false, fns: vec![], isigs: vec![], tmp: vec![], st: vec![], uses: vec![], home: vec![], kinds: vec![], groups: vec![], nloc: 0, idle: [const { vec![] }; 4], dying: vec![], fp: 0, osp: 0, al: 0, frame: 0, leaf: false, cold: false,
             ctrl: vec![], start: vec![], first: vec![], last: vec![], pos: vec![], evs: vec![], top: vec![], ends: vec![], ops: vec![], fl: vec![], setat: 0, csig: None, cpar: None, seq: vec![] }
     }
-    fn old(g: &G, r: &crate::pre::Raw) -> Self { use crate::pre::{lent, list}; let mut x = Self::new(0, 0); (x.code, x.relocs, x.sites, x.fns, x.isigs) = (Code::old(r.code), lent(list(r.relocs)), crate::places::Sites::lent(g, r), lent(list(r.sigs)), lent(list(r.isigs))); x }
+    fn old(r: &crate::pre::Raw) -> Self { use crate::pre::{lent, list}; let mut x = Self::new(0, 0); (x.code, x.relocs, x.sites, x.fns, x.isigs) = (Code::old(r.code), lent(list(r.relocs)), crate::places::Sites::lent(r), lent(list(r.sigs)), lent(list(r.isigs))); x }
     fn raw_sigs(&self) -> (&[u8], &[u8]) { (crate::pre::bytes(&self.fns), crate::pre::bytes(&self.isigs)) }
     fn code(&self) -> &Code { &self.code }
     fn relocs(&self) -> &Vec<Reloc> { &self.relocs }

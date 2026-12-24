@@ -7,7 +7,7 @@ static OFF: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
 pub fn lint_off(name: &str) -> bool { OFF.get().is_some_and(|l| l.iter().any(|x| x == "*" || x == name)) }
 /// Is a lint that is an error if nothing is said switched off, or does the program say something of it?
 #[cold]
-pub fn lint_named(g: &crate::glob::G, name: &str) -> bool { lint_off(name) || g.syms.find(name).is_some_and(|n| g.files.cuts[g.base.cuts as usize..].iter().any(|c| g.toks_at(c.base, c.base + c.n).contains(&crate::lex::tok(crate::lex::k::IDENT, n)))) }
+pub fn lint_named(g: &crate::glob::G, name: &str) -> bool { lint_off(name) || g.syms.find(name).is_some_and(|n| g.files.cuts.iter().any(|c| g.toks_at(c.base, c.base + c.n).contains(&crate::lex::tok(crate::lex::k::IDENT, n)))) }
 #[derive(Clone)]
 pub struct Opts {
     pub input: String, pub target: &'static Target, pub threads: usize, pub time: bool, pub map: bool, pub reps: usize,
@@ -193,7 +193,9 @@ pub fn parse(args: &[String]) -> Opts {
     // cargo asks with `--print` about all types at once.
     if !has("--print") && (types.is_empty() && mixed || types.contains(&"proc-macro") && types.iter().any(|t| *t != "proc-macro")) { bad("cannot mix `proc-macro` crate type with others".into()); }
     if let (true, Some((t, at))) = (types.is_empty(), &ty) {
-        if !matches!(t.as_str(), "bin" | "lib" | "rlib") && !(t == "proc-macro" && last("--std") == Some("real")) && !(t == "cdylib" && target.arch == target::Arch::Wasm32) { error(&format!("unsupported: crate type `{t}`"), &format!("\n --> {}:{}:{}", free[0], at.0, at.1)); std::process::exit(1); }
+        if !matches!(t.as_str(), "bin" | "lib" | "rlib") && !(t == "proc-macro" && last("--std") == Some("real")) && !(t == "cdylib" && target.arch == target::Arch::Wasm32) {
+            let m = match t.as_str() { "sdylib" => "the crate type `sdylib` is unstable".into(), "dylib" | "staticlib" | "cdylib" | "proc-macro" | "executable" => format!("unsupported: crate type `{t}`"), _ => format!("invalid `crate_type` value `{t}`") };
+            error(&m, &format!("\n --> {}:{}:{}", free[0], at.0, at.1)); std::process::exit(1); }
         types.push(t);
     }
     if let (Some(a), Some(b)) = (last("--crate-name"), &own) { if a != b { bad(format!("`--crate-name` and `#[crate_name]` are required to match, but `{a}` != `{b}`")); } }

@@ -176,7 +176,7 @@ impl Fx<'_> {
         let p = self.p;
         let (ty, v) = self.const_num(want, one);
         if ty == t::NEVER { return self.g.val(ty, v as i64); }
-        if !(t::BOOL..t::STR).contains(&ty) && (!self.as_tree(ty) || ty == t::UNIT && want != ty) { fail(p, "unsupported: a constant of this type as generic argument"); }
+        if !(t::BOOL..t::STR).contains(&ty) && (!self.as_tree(ty) || ty == t::UNIT && want != ty) { fail(p, if matches!(self.lk_any(ty), Lt::FnDef(..)) { "a function where a type or a constant was expected as generic argument".into() } else { format!("unsupported: a constant of type `{}` as generic argument", self.tn(ty)) }); }
         if !self.plain(ty) { return v as Ty; }
         if is_wide(ty) { self.g.val128(ty, v as u128) } else { self.g.val(ty, v as i64) }
     }
@@ -216,7 +216,7 @@ impl Fx<'_> {
     }
     /// The default `{ .. }` of a constant parameter from `q` on: it may be another parameter, but not depend on one.
     #[cold]
-    pub(super) fn const_default(&self, q: u32) {
+    pub(super) fn const_default(&mut self, q: u32, of: Ty) {
         self.no_generics(q);
         if self.of_lib() || !self.g.own(q) || self.g.feature("generic_const_exprs") || self.g.feature("min_generic_const_args") { return; }
         // Items and variables of its own may have the same names.
@@ -229,6 +229,12 @@ impl Fx<'_> {
             // Not a field, a segment of a path or the name of an argument.
             if matches!(self.g.tok(i - 1), k::DOT | k::PATH) || matches!(self.g.tok(i + 1), k::COLON | k::EQ) { continue; }
             fail(i, "generic parameters may not be used in const operations");
+        }
+        // What is only computed has a value whoever uses it.
+        if (q + 1..self.p).all(|i| matches!(self.g.tok(i) & 63, k::INT | k::INTBIG | k::LP | k::RP | k::STAR..=k::OR)) && of & LOCAL == 0 {
+            let end = std::mem::replace(&mut self.p, q);
+            self.const_num(of, true);
+            self.p = end;
         }
     }
     /// The constant from `p` on names a lifetime from outside, or a `Self` with one?
@@ -246,7 +252,13 @@ impl Fx<'_> {
                 while a > 1 && !matches!(g.tok(a - 1) & 63, k::LC | k::RC | k::SEMI | k::EOF | k::RB) { a -= 1; }
                 // The type alone: a trait before it may have lifetimes that it does not.
                 while a < e && g.tok(a) != kw(s::IMPL) { a += 1; }
-                if a >= e { continue; }
+                if a >= e {
+                    // Of a type, whose own parameters count.
+                    let mut a = e;
+                    while a > 1 && !matches!(g.tok(a - 1) & 63, k::LC | k::RC | k::SEMI | k::EOF | k::RB) { a -= 1; }
+                    if let Some(i) = (a..e).find(|i| g.tok(*i) == k::LT) { if (a..i).any(|i| g.tok(i) == kw(s::STRUCT) || g.tok(i) == kw(s::ENUM)) { fail(q, "generic `Self` types are currently not permitted in anonymous constants"); } }
+                    continue;
+                }
                 a = if g.tok(a + 1) == k::LT { g.skip_angles(a + 1) } else { a + 1 };
                 let to = (a..e).find(|i| g.tok(*i) == kw(s::WHERE)).unwrap_or(e);
                 if let Some(i) = (a..to).find(|i| g.tok(*i) == kw(s::FOR) && g.tok(*i + 1) != k::LT) { a = i + 1; }

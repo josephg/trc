@@ -42,6 +42,7 @@ pub fn check(g: &G, p: u32, end: u32, n: &str, variant: bool) {
     if g.core.1 == u32::MAX { return; } // our own core
     let t = g.tok(p + 1);
     let list = t & 63 == k::LP;
+    if list && n == "deprecated" { if let Some(q) = (p + 2..end).find(|q| g.tok(*q) & 63 == k::MACID && g.tok(*q - 1) == k::EQ) { return refuse(g, end, q, "expected a literal here, found a macro call"); } }
     if (p + 1..end).any(|q| matches!(g.tok(q) & 63, k::NTO | k::MACID)) { return literal(g, p, end); }
     literal(g, p, end);
     if list && (p + 2..end - 1).any(|q| g.tok(q) & 63 == k::STR && g.tok(q + 1) & 63 == k::IDENT) { return refuse(g, end, p, "attribute items not separated with `,`"); }
@@ -55,7 +56,7 @@ pub fn check(g: &G, p: u32, end: u32, n: &str, variant: bool) {
             twice(g, p, end, n); at(FNS | MODULE | IMPL);
         }
         "forbid" => lints(g, p, end),
-        "optimize" => at(FNS),
+        "optimize" => { gate(g, end, p, "optimize_attribute"); at(FNS) }
         "must_not_suspend" => at(ADTS | TRAIT),
         "rustc_lint_query_instability" | "rustc_inherit_overflow_checks" | "rustc_nounwind" | "rustc_deprecated_safe_2024" | "rustc_conversion_suggestion" => at(FNS),
         "rustc_comptime" => { at(FNS); if required(g, p, end) { refuse(g, end, p, format!("the `{n}` attribute cannot be used on required trait methods")); } if is_const(g, end) { refuse(g, end, p, "a function cannot be both `comptime` and `const`"); } }

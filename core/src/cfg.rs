@@ -18,10 +18,10 @@ impl G {
     /// Any thread may be the first to ask, also while others are lexing: adding symbols is safe at any time.
     fn cfgs(&self) -> &Set {
         let m = crate::image::away();
-        if m == 0 { return self.cfg.set.get_or_init(|| self.cfg_set(&self.crates.last().unwrap().cfgs)); }
+        if m == 0 { return self.cfg.set.get_or_init(|| self.cfg_set(self.crates.last().unwrap())); }
         let mut l = self.cfg.old.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(x) = l.iter().find(|x| x.0 == m) { return x.1; }
-        let s: &'static Set = Box::leak(Box::new(self.cfg_set(&self.crates.iter().find(|c| c.root == m).unwrap().cfgs)));
+        let s: &'static Set = Box::leak(Box::new(self.cfg_set(self.crates.iter().find(|c| c.root == m).unwrap())));
         l.push((m, s));
         s
     }
@@ -32,9 +32,9 @@ impl G {
         unsafe { std::ptr::copy_nonoverlapping(t.as_ptr(), (self.src.as_ptr() as *mut u8).add(at), t.len()); }
         self.syms.intern(key_of(&self.src[..at + t.len() + 16], at, t.len()) | (lit as u64) << 63, at as u32)
     }
-    fn cfg_set(&self, list: &[String]) -> Set {
+    fn cfg_set(&self, c: &crate::image::Crate) -> Set {
         let add = |t: &str, lit: bool| self.sym_of(t, lit);
-        Set { l: list.iter().map(|x| x.strip_prefix("r#").unwrap_or(x)).map(|x| match x.split_once('=') { Some((n, v)) => (add(n, false), add(v, true)), None => (add(x, false), 0) }).collect(), esc: list.iter().any(|x| x.contains('\\')) }
+        Set { l: c.cfgs().map(|x| x.strip_prefix("r#").unwrap_or(x)).map(|x| match x.split_once('=') { Some((n, v)) => (add(n, false), add(v, true)), None => (add(x, false), 0) }).collect(), esc: c.cfgs.contains('\\') }
     }
     /// The value of the predicate at `*q`, which moves past it.
     pub fn cfg(&self, q: &mut u32) -> bool {
@@ -46,6 +46,7 @@ impl G {
         if t & 63 != k::IDENT { fail(*q - 1, "expected a `cfg` predicate"); }
         if self.tok(*q) & 63 == k::LP {
             let e = *q + (self.tok(*q) >> 6);
+            if !matches!(t >> 6, s::ALL | s::ANY | s::NOT) { self.no_predicate(t >> 6, *q - 1); }
             *q += 1;
             let (mut all, mut any, mut n) = (true, false, 0);
             while *q < e { let r = self.cfg(q); all &= r; any |= r; n += 1; if *q < e { if self.tok(*q) != k::COMMA { fail(*q, "expected `,`"); } *q += 1; } }
@@ -69,6 +70,13 @@ impl G {
         // The same value written in another way.
         let text = |v: u32| str_bytes(self.lit(v), 0);
         v != 0 && (set.esc || { let l = self.lit(v); l[1..].iter().find(|c| matches!(c, b'"' | b'\\')) == Some(&b'\\') }) && set.l.iter().any(|c| c.0 == t >> 6 && c.1 != 0 && text(c.1) == text(v))
+    }
+    /// `n(..)` at `q` in a `cfg` is none of `all`, `any` and `not`.
+    #[cold]
+    fn no_predicate(&self, n: u32, q: u32) -> ! {
+        let n = self.name(n);
+        let feature = match n { "version" => "cfg_version", "target" => "cfg_target_compact", _ => fail(q, "invalid `cfg` predicate") };
+        fail(q, if self.feature(feature) { format!("unsupported: `cfg({n}(..))`") } else { format!("`cfg({n}(..))` is experimental and subject to change: it needs `#![feature({feature})]`") })
     }
     /// The parameter of `f` that is `#[rustc_splat]`, or `NONE`.
     #[cold]
