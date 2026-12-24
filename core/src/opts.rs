@@ -100,7 +100,7 @@ const CODEGEN: &str = "borrowck opt ar code-model codegen-units collapse-macro-d
     target-cpu target-feature unsafe-allow-abi-mismatch";
 const USAGE: &str = "usage: derust INPUT.rs [-o OUTPUT] [--crate-type bin|lib] [--crate-name NAME] [--extern NAME=FILE] [--edition YEAR] [--target T] [--cfg X] [--emit link,metadata,dep-info] [--out-dir DIR] [-C metadata=X] [-C extra-filename=X] [-O | -C opt-level=N] [-C opt=+NAME,-NAME] [-C overflow-checks=on|off] [-C debug-assertions=on|off] [-C panic=abort|unwind|immediate-abort] [-g | -C debuginfo=N] [-C strip=none|debuginfo|symbols] [--test] [--print X] [--std real] [--rust-src DIR] [--make-std [TARGET..]] [--licenses] [--image FILE] [-j N] [--dep-info FILE] [--reproducible] [--no-panic-messages] [--no-precompiled] [--time]";
 /// Pretend to be this rustc.
-const VERSION: &str = "1.100.0";
+const VERSION: &str = "1.100.1";
 
 /// The crate type, with its line and column; the name; is it of several types, and one of them for macros?
 type Said = (Option<(String, (usize, usize))>, Option<(String, (usize, usize))>, bool);
@@ -211,6 +211,10 @@ pub fn parse(args: &[String]) -> Opts {
     let alone = ["--library", "--no-core", "--routines"].iter().any(|n| has(n));
     // `real` is what all programs have; scripts say it to older compilers.
     match last("--std") { None => {} Some("real") if !alone => {} Some("real") => bad("`--std real` is for programs and their libraries".into()), Some("own") => bad("`--std own`: derust has no library of its own any more, programs get that of Rust".into()), Some(v) => bad(format!("`--std {v}`: only `real`")) }
+    let unstable = alone || std::env::var("RUSTC_BOOTSTRAP").is_ok_and(|v| v == "1" || last("--crate-name").is_some_and(|n| v.split(',').any(|x| x == n)));
+    crate::UNSTABLE.store(unstable, std::sync::atomic::Ordering::Relaxed);
+    if has("-Z") && !unstable { bad("the option `Z` is only accepted on the nightly compiler".into()) }
+    if all("-C").contains(&"panic=immediate-abort") && !(unstable && all("-Z").contains(&"unstable-options")) { bad("`-Cpanic=immediate-abort` requires `-Zunstable-options` and a nightly compiler".into()) }
     // Names that rustc knows are taken, also those that change nothing here; `opt` is our own.
     if let Some(x) = all("-C").iter().map(|x| x.split('=').next().unwrap()).find(|x| !CODEGEN.split(' ').any(|n| n == x.replace('_', "-"))) { bad(format!("unknown codegen option: `{x}`")) }
     if has("-h") || has("--help") { println!("{USAGE}\n-g, -C debuginfo=1|2 or -C strip=none: names of fns for backtraces and debuggers. Without them there are none, unlike with rustc.\ntargets: {}; without --target: {}", target::TARGETS.map(|t| t.name).join(", "), target::host().name); std::process::exit(0); }

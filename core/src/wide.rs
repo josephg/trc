@@ -163,6 +163,34 @@ impl Fx<'_> {
         };
         self.wjoin(ty, r.0, r.1)
     }
+    /// `a + b` and the carry, both in 64 bits.
+    fn carried(&mut self, a: Ref, b: Ref) -> (Ref, Ref) { let l = self.wbin(op::WADD, a, b); let c = self.bin(op::LT, W, l, b); (l, self.flag(c)) }
+    /// `intrinsics::carrying_mul_add` for `u128`: all 256 bits of `x * y + c + d`, as `(low, high)`. By it numbers are written in base 10, and core's own body, in
+    /// terms of `u128`, takes twice as many instructions. The operands are in memory.
+    pub(super) fn wide_mul(&mut self, base: usize) -> Option<E> {
+        if self.dead || self.args.len() != base + 4 || self.args[base..].iter().any(|a| a.1 < ARGT) { return None; }
+        if self.due() != 0 { self.take_args(base); }
+        let at = [0, 1, 2, 3].map(|i| self.args[base + i].0);
+        self.args.truncate(base);
+        let [x, y, c, d] = at.map(|p| self.halves(E::new(t::U128, L(p, 0))));
+        // Row by row: `x * y + c + d` of 64 bits each is never more than 128 bits.
+        let row = |s: &mut Self, y: Ref, c: (Ref, Ref), d: Ref| {
+            let mut out = [d; 3];
+            for (i, (x, c)) in [(x.0, c.0), (x.1, c.1)].into_iter().enumerate() {
+                let (l, h) = (s.wbin(op::WMUL, x, y), s.umulh(x, y));
+                let (l, k) = s.carried(l, c); let h = s.wbin(op::WADD, h, k);
+                let (l, k) = s.carried(l, out[i]);
+                out[i] = l; out[i + 1] = s.wbin(op::WADD, h, k);
+            }
+            out
+        };
+        let [r0, m, h] = row(self, y.0, c, d.0);
+        let [r1, r2, r3] = row(self, y.1, (m, h), d.1);
+        let ret = self.intern_tuple(&[t::U128, t::U128]);
+        let to = self.memlocal(ret);
+        for (i, (a, b)) in [(r0, r1), (r2, r3)].into_iter().enumerate() { let o = self.g.field_off(ret, i as u32) as u32; self.store(W, to.p, o, a); self.store(W, to.p, o + 8, b); }
+        Some(E::new(ret, M(to.p, 0)))
+    }
     fn sign(&mut self, a: Ref) -> Ref { let z = self.imm(0); self.bin(op::LT, t::I64, a, z) }
     /// Is `a < b`?
     fn wless(&mut self, a: (Ref, Ref), b: (Ref, Ref), sg: bool) -> Ref {
@@ -282,13 +310,32 @@ impl Fx<'_> {
             // A type with operators of its own, or a parameter, was read like a number, too.
             if b & LOCAL != 0 || mods(b) != 0 || !matches!(self.cls(b), Cls::Agg) { return; }
         }
-        // The first of its class: up to there nothing changes.
-        let i = (0..=i).find(|j| self.sh(LOCAL | j) == a).unwrap();
+        let i = self.first_of(a);
+        self.again_with(i, b);
+    }
+    /// The first variable of the class of `a`: up to there nothing changes.
+    fn first_of(&self, a: Ty) -> u32 { (0..=a & (LOCAL - 1)).find(|j| self.sh(LOCAL | j) == a).unwrap() }
+    /// Starts again, and variable `i` is a `b` from the beginning.
+    fn again_with(&mut self, i: u32, b: Ty) {
         // A pass that expects nothing of operands (`strict`) has other variables.
         let s = self.strict;
         self.wides.retain(|w| w.0 != s || w.1 < i); self.wides.push((s, i, b)); self.wides.sort_unstable();
         self.rewide = true;
         self.err("type annotations needed: this is known only later on");
+    }
+    /// `t` is what a pointer leads to where one to an object is expected: if nothing is known of it, it is taken for the object.
+    #[cold]
+    pub(super) fn guess_dyn(&mut self, t: Ty) { let t = self.sh(t); if self.is_var(t) { let i = self.first_of(t); self.dyns.push((t & (LOCAL - 1), i)); } }
+    /// The second type in `args` should be `b`. Starts again if it was taken for an object: `Box::new(e)` where only later is known what `e` is.
+    #[cold]
+    pub(super) fn guessed(&mut self, args: Ty, b: Ty) {
+        let (mut t, b) = (self.pair(args).1, self.norm(b, false));
+        while b & LOCAL == 0 && t & LOCAL != 0 && mods(t) == 0 {
+            let i = t & (LOCAL - 1);
+            if let Some(&(_, first)) = self.dyns.iter().find(|x| x.0 == i) { self.again_with(first, b); }
+            let Lt::Link(next) = self.lt[i as usize] else { return };
+            t = next;
+        }
     }
     /// The variable that is made next is known to be wide.
     #[cold]

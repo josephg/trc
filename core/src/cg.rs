@@ -6,7 +6,7 @@
 //! is empty and there is nothing to merge.
 //!
 //! This file walks the IR and places values; `Emit` is what a machine adds to it: its registers and how each step is encoded.
-use crate::{glob::*, ir::*, lines::Lines, link::Batch, places::*, unwind::*, util::VArr};
+use crate::{glob::*, ir::*, lines::Lines, link::Batch, nudge::*, places::*, unwind::*, util::VArr};
 use std::sync::atomic::Ordering::Relaxed;
 
 /// Growable raw code buffer in reserved memory. Positions are in bytes.
@@ -49,10 +49,15 @@ pub trait Gen: Send + Sync + Sized {
     /// What `Raw` has for wasm.
     fn raw_sigs(&self) -> (&[u8], &[u8]) { (&[], &[]) }
     fn code(&self) -> &Code;
+    /// A batch begins here; what the code of it needs of its place: see `nudge.rs`.
+    fn begin(&mut self) {}
+    fn need(&self) -> [u32; 2] { [0; 2] }
     fn relocs(&self) -> &Vec<Reloc>;
     fn sites(&self) -> &Sites;
     fn unw(&self) -> &Unw;
     fn lines(&self) -> &Lines { &crate::lines::NO_LINES }
+    /// What comes is another instance: with `-g`, no line of the last one holds for it.
+    fn apart(&mut self) {}
     fn stats(&self) -> &Stats;
     /// Appends what `o` has made; how far its code, relocations, frames and `Sites` move with that.
     fn absorb(&mut self, o: Self) -> [u32; 4];
@@ -131,6 +136,8 @@ pub trait Emit: Sized {
     fn pick(&mut self, d: u32, s: u32, cc: u32);
     fn set_const(&mut self, d: u32, v: i64);
     fn jump_end(&mut self);
+    /// So many bytes that do nothing.
+    fn nops(&mut self, n: u32);
     fn jump_cold(&mut self);
     /// The end of the program, as `intrinsics::abort` wants it.
     fn halt(&mut self);
@@ -208,6 +215,7 @@ pub struct Cg<I> {
     pub free: u64,
     pub owner: [u32; 64],
     pub labpos: Vec<u32>,
+    pub nudge: Nudge,
     pub fix: Vec<(u32, u32)>, // (branch word, label)
     pub cold: Vec<Site>, /// The instruction whose code is being made; the operands of a check, where they are.
     pub cur: u32, pub opnds: (Opnd, Opnd),
@@ -244,14 +252,17 @@ pub struct Cg<I> {
 }
 impl<I: Send + Sync> Gen for Cg<I> where Cg<I>: Emit {
     fn new(cap: usize, sure: usize) -> Self {
-        Cg { vlast: (0, 0, NOREF), insts: Default::default(), modes: false, extra: 0, more: 0, ix: None, aligns: 0, code: Code::new(cap, sure), relocs: vec![], home: vec![], kinds: vec![], loc: vec![], free: 0, owner: [0; 64], labpos: vec![], fix: vec![], cold: vec![], cur: 0, opnds: (Opnd::No, Opnd::No), sites: Default::default(), lines: Default::default(), unw: Default::default(), rows: vec![], steps: vec![], fut: NONE, nodes: vec![], now: NONE, left: vec![], stubs: false, nat: 0, keys: vec![], rets: vec![], frame: 0, spill_base: 0, spill_cap: 0, nspill: 0, slots_free: vec![], lazy: 0, saved: 0, overflow: false, leaf: false, start: 0, tracks: false, uses: vec![], live_lazy: vec![], stats: Stats::default(), fl: vec![], icache: vec![(0, 0, 0); 1024], quiet: false, busy: 0, depth: 0, out: 0, csig: None, vregs: None, isa: std::marker::PhantomData }
+        Cg { vlast: (0, 0, NOREF), insts: Default::default(), modes: false, extra: 0, more: 0, ix: None, aligns: 0, code: Code::new(cap, sure), relocs: vec![], home: vec![], kinds: vec![], loc: vec![], free: 0, owner: [0; 64], labpos: vec![], nudge: Nudge::new(if Self::HAS_ZR { 4 } else { 1 }), fix: vec![], cold: vec![], cur: 0, opnds: (Opnd::No, Opnd::No), sites: Default::default(), lines: Default::default(), unw: Default::default(), rows: vec![], steps: vec![], fut: NONE, nodes: vec![], now: NONE, left: vec![], stubs: false, nat: 0, keys: vec![], rets: vec![], frame: 0, spill_base: 0, spill_cap: 0, nspill: 0, slots_free: vec![], lazy: 0, saved: 0, overflow: false, leaf: false, start: 0, tracks: false, uses: vec![], live_lazy: vec![], stats: Stats::default(), fl: vec![], icache: vec![(0, 0, 0); 1024], quiet: false, busy: 0, depth: 0, out: 0, csig: None, vregs: None, isa: std::marker::PhantomData }
     }
     fn link(g: &G, cgs: &[Self], batches: &[Batch], fnpos: &VArr<(u32, u32)>, o: crate::link::Order, threads: usize) -> (*mut u8, usize) { <Self as Emit>::link(g, cgs, batches, fnpos, o, threads) }
     fn old(r: &crate::pre::Raw) -> Self { let mut x = Self::new(0, 0); (x.code, x.relocs, x.sites, x.lines, x.unw) = (Code::old(r.code), crate::pre::lent(crate::pre::list(r.relocs)), Sites::lent(r), Lines::lent(r), Unw::lent(r)); x }
     fn code(&self) -> &Code { &self.code }
+    fn begin(&mut self) { self.nudge.begin(self.code.n as u32); }
+    fn need(&self) -> [u32; 2] { self.nudge.need() }
     fn relocs(&self) -> &Vec<Reloc> { &self.relocs }
     fn sites(&self) -> &Sites { &self.sites }
     fn lines(&self) -> &Lines { &self.lines }
+    fn apart(&mut self) { self.lines.end(self.code.n as u32); }
     fn unw(&self) -> &Unw { &self.unw }
     fn absorb(&mut self, o: Self) -> [u32; 4] { let mut l = absorb(&mut self.code, &mut self.relocs, &mut self.sites, (&o.code, o.relocs, &o.sites)); l[2] = self.unw.frs.len() as u32; self.unw.absorb(o.unw, l[0]); self.lines.absorb(&o.lines, l[0]); l }
     fn stats(&self) -> &Stats { &self.stats }
@@ -269,16 +280,17 @@ impl<I: Send + Sync> Gen for Cg<I> where Cg<I>: Emit {
             self.sites.none(self.start); self.unw.note(n0 as u32, NONE);
             return (n0 as u32, self.code.n as u32);
         }
-        let mut cap = 0; self.out = 0; self.more = 0;
+        let mut cap = 0; self.out = 0; self.more = 0; self.nudge.pads.clear();
         loop {
             self.overflow = false;
             self.spill_cap = cap;
             self.go(g, b, is_main);
-            if !self.overflow { break; }
+            if self.overflow {
+                cap = self.nspill + 8;
+                // This time in registers, if some are left.
+                self.more = if self.more == 0 && self.modes { self.nspill } else { 0 };
+            } else if !self.nudge.again(&self.relocs[r0..]) { break; }
             self.sites.raw.clear(); if g.lines { self.lines.undo(); }
-            cap = self.nspill + 8;
-            // This time in registers, if some are left.
-            self.more = if self.more == 0 && self.modes { self.nspill } else { 0 };
             self.code.hi = self.code.hi.max(self.code.n); self.code.n = n0; self.relocs.truncate(r0);
         }
         if !self.sites.raw.is_empty() || b.track { self.track(g, b); } else { self.sites.none(self.start); }
@@ -612,6 +624,7 @@ impl<I> Cg<I> where Cg<I>: Emit {
         self.spill_base = mem; self.nspill = 0; self.slots_free.clear();
         self.frame = (mem + self.spill_cap * 8 + 15) & !15;
         self.modes = b.lib & crate::pre::OPT != 0 || g.opt.has(crate::opt::MODES);
+        self.nudge.on = b.lib & crate::pre::OPT != 0 || g.opt.has(crate::opt::PLACE); self.nudge.backs.clear(); self.nudge.done = 0;
         self.extra = if !self.modes || b.cabi { 0 } else if self.leaf { Self::EXTRA & !self.busy } else { Self::EXTRA };
         for _ in 0..self.more { let m = Self::CALLEE & !self.saved & !self.busy; if m == 0 { break; } let r = 1 << m.trailing_zeros(); self.saved |= r; self.extra |= r; }
         self.free = self.temps() | Self::FTEMPS | self.extra | if b.ncalls != 0 { Self::ARGS } else { 0 };
@@ -645,7 +658,7 @@ impl<I> Cg<I> where Cg<I>: Emit {
             }
             self.cur = i as u32;
             match ins.op {
-                op::LABEL => { self.lazy = 0; let l = Self::label(b, ins.a); self.labpos[l as usize] = self.code.n as u32; }
+                op::LABEL => { self.lazy = 0; let l = Self::label(b, ins.a); if !self.nudge.pads.is_empty() { self.pad(l); } self.labpos[l as usize] = self.code.n as u32; }
                 op::JMP => { if !(i + 1 < n && b.insts[i + 1].op == op::LABEL && Self::label(b, b.insts[i + 1].a) == Self::label(b, ins.a)) { self.jump(b, ins.a); } i = self.skip(b, i); continue; }
                 op::TRAP => { if (ins.a, ins.b) == (0, 1) { self.halt(); } else if g.lines && !Self::HAS_ZR { let n = self.code.n as u32; let was = self.lines.fails(g, b, n, i as u32); self.jump_cold(); let n = self.code.n as u32; self.lines.back(n, was); } else { self.jump_cold(); } i = self.skip(b, i); continue; }
                 op::RETG => {
@@ -778,6 +791,15 @@ impl<I> Cg<I> where Cg<I>: Emit {
         }
         let (start, up) = (self.start, self.up()); self.sites.end(g, b, start, up);
     }
+    /// The `nop`s in front of a label.
+    #[cold]
+    fn pad(&mut self, l: u32) {
+        let Some(&(at, n)) = self.nudge.pads.get(self.nudge.done) else { return };
+        if at == l { self.nudge.done += 1; self.nops(n); }
+    }
+    /// A jump back to label `l` ends here.
+    #[inline(always)]
+    pub fn back(&mut self, l: u32) { if self.nudge.on { self.nudge.backs.push(Back { label: l, top: self.labpos[l as usize], end: self.code.n as u32 }); } }
     /// Skips unreachable instructions after a jump; returns the next index to process.
     pub fn skip(&mut self, b: &Ir, i: usize) -> usize { self.free |= self.temps() | Self::FTEMPS | self.extra; self.lazy = 0; let mut j = i + 1; while j < b.insts.len() && b.insts[j].op != op::LABEL { j += 1; } j }
     /// Incoming register `r` of a parameter whose class was unknown in the generic body: spill to its local.

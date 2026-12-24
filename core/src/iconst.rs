@@ -226,6 +226,7 @@ impl Fx<'_> {
         }
         Some(e)
     }
+    fn number_or_open(&self, t: Ty) -> bool { let t = self.sh(t); is_int(t) || t & LOCAL != 0 && matches!(self.lk_any(t), Lt::IntVar) }
     /// An operand and the casts behind it.
     fn prom_cast(&mut self, q: u32) -> Option<u32> {
         let mut e = self.prom_unary(q)?;
@@ -235,6 +236,8 @@ impl Fx<'_> {
             let to = self.ty();
             // The address of something is not known.
             if to < t::NPRIM && !self.number() && !(mods(from) == 0 && self.adt_of(from).is_some_and(|a| self.g.adts[a as usize].kind == 3)) { return None; }
+            // What `_` stands for is not known yet; for an integer it does not matter.
+            if to & LOCAL != 0 && !self.number_or_open(from) && self.is_var(self.sh(to)) { return None; }
             (self.pt, e) = (self.sh(to), self.p);
         }
         Some(e)
@@ -463,7 +466,9 @@ impl Fx<'_> {
         let mut hid: Vec<(u32, u32)> = vec![];
         for i in 0..mark { let n = self.undo[i].0; if n as usize != mac && !hid.iter().any(|h| h.0 == n) { hid.push((n, replace(&mut self.scope[n as usize], 0))); } }
         let prom = (replace(&mut self.prom, one), take(&mut self.over));
+        let odds = self.odds.len();
         let (ty, known) = self.const_expr(want, one, !one);
+        if self.odds.len() > odds { self.settle_odds(odds); }
         let over = replace(&mut self.over, prom.1); self.prom = prom.0;
         let ty = if one { ty } else { want };
         for (n, v) in hid { self.scope[n as usize] = v; }

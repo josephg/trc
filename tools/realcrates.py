@@ -17,6 +17,7 @@ No text of a crate is kept in the repository. Crates that the registry, $CARGO_H
 """
 import collections, glob, json, os, re, resource, shutil, subprocess, sys, tempfile, tomllib
 from concurrent.futures import ThreadPoolExecutor
+os.environ.pop('RUSTC_BOOTSTRAP', None) # build scripts look at it
 os.environ['RUSTUP_AUTO_INSTALL'] = '0' # some crates have a rust-toolchain.toml: rustup would download what it names
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LIST = os.path.join(ROOT, 'tests/realcrates.txt')

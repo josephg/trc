@@ -3,6 +3,7 @@
 the hash on every host. tests/run_libc, run_linux and run_freebsd are not for wasm. Fails if a file is missing or rejected, or if the compiler crashes or hangs."""
 import hashlib, os, resource, subprocess, sys, tempfile, shlex
 from concurrent.futures import ThreadPoolExecutor
+os.environ['RUSTC_BOOTSTRAP'] = '1'  # some of our tests need a feature
 resource.setrlimit(resource.RLIMIT_CPU, (20, resource.getrlimit(resource.RLIMIT_CPU)[1])) # for the children, which inherit it
 cc, *files = sys.argv[1:]; js = '1,2,5,8'
 if files and files[0] == '-j': js, files = files[1], files[2:]

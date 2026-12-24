@@ -1,5 +1,6 @@
 #!/bin/bash
 # Quick local differential run: tests/quick.sh <compiler> files...   (oracle output cached). A test may be a directory with a main.rs.
+export RUSTC_BOOTSTRAP=1 # some of the tests need a feature
 ulimit -t 20; cc=$1; shift
 S=${TMPDIR:-/tmp}/derust-quick2; mkdir -p $S; export cc S
 one() { f=$1; new=$f; [ -d $f ] && { f=${f%/}/main.rs; new=$(ls -t $(find $1 -type f) | head -1); }; k=$(echo "$f" | tr '/' '_')

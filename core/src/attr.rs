@@ -207,6 +207,8 @@ pub fn plain(g: &G, p: u32, end: u32, n: &str, r: &mut u32) {
                 if !lib { known(g, q, n); }
                 if FEATURES.contains(&n) && !lib { fail(q, format!("unsupported feature `{n}`")); }
             }
+            // Also if all of them are stable by now.
+            if on && !lib && end - 1 > p + 2 && !crate::UNSTABLE.load(Relaxed) { fail(if g.tok(p - 2) == k::BANG { p - 3 } else { p }, "`#![feature]` may not be used on the stable release channel"); }
         }
         "no_std" | "no_core" if n == "no_std" || lib => if on_top(g, p) { g.mac.feats.fetch_or(crate::mac::NOSTD, Relaxed); }
         // As if without a prelude: what the compiler itself needs of the library stays that of core.
@@ -1235,7 +1237,7 @@ pub fn name_at(g: &G, a: &crate::glob::Adt) -> u32 {
 /// Where variant `i` of `a` is, counted without those that are cut out.
 #[cold]
 pub fn variant_at(g: &G, a: &crate::glob::Adt, i: u32) -> u32 {
-    let (mut p, end, mut left) = (a.tok + 1, a.tok + 1 + (g.tok(a.tok) >> 6), i);
+    let (mut p, end, mut left) = (a.tok + 1, a.tok + (g.tok(a.tok) >> 6), i);
     while p < end {
         let (x, r) = crate::collect::variant_attrs(g, p);
         if r & OFF == 0 { if left == 0 { return x; } left -= 1; }
@@ -1248,7 +1250,7 @@ pub fn variant_at(g: &G, a: &crate::glob::Adt, i: u32) -> u32 {
 pub fn field_at(g: &G, a: &crate::glob::Adt, i: u32) -> (u32, u32) {
     /// Finds the field in the group at `q`, if it is there.
     fn within(g: &G, q: u32, left: &mut u32) -> Option<(u32, u32)> {
-        let (mut p, end) = (q + 1, q + 1 + (g.tok(q) >> 6));
+        let (mut p, end) = (q + 1, q + (g.tok(q) >> 6));
         while p < end {
             let (start, r) = crate::collect::attrs(g, p);
             if start >= end { break; }
@@ -1256,7 +1258,7 @@ pub fn field_at(g: &G, a: &crate::glob::Adt, i: u32) -> (u32, u32) {
             if g.tok(x) == kw(s::PUB) {
                 x += 1;
                 let area = [s::CRATE, s::SUPER, s::SELF, s::IN].iter().any(|w| g.tok(x + 1) == kw(*w));
-                if g.tok(x) & 63 == k::LP && (g.tok(q) & 63 == k::LC || area) { x += 2 + (g.tok(x) >> 6); }
+                if g.tok(x) & 63 == k::LP && (g.tok(q) & 63 == k::LC || area) { x += 1 + (g.tok(x) >> 6); }
             }
             if g.tok(q) & 63 == k::LC { x += 2; }
             if r & OFF == 0 { if *left == 0 { return Some((start, x)); } *left -= 1; }
@@ -1268,7 +1270,7 @@ pub fn field_at(g: &G, a: &crate::glob::Adt, i: u32) -> (u32, u32) {
     }
     let mut left = i;
     if a.kind != 3 { return within(g, a.tok, &mut left).unwrap_or((a.tok - 1, a.tok - 1)); }
-    let (mut p, end) = (a.tok + 1, a.tok + 1 + (g.tok(a.tok) >> 6));
+    let (mut p, end) = (a.tok + 1, a.tok + (g.tok(a.tok) >> 6));
     while p < end {
         let (x, r) = crate::collect::variant_attrs(g, p);
         if x >= end { break; }
@@ -1276,6 +1278,26 @@ pub fn field_at(g: &G, a: &crate::glob::Adt, i: u32) -> (u32, u32) {
         p = g.skip_variant(x);
     }
     (a.tok - 1, a.tok - 1)
+}
+/// Is there a `T::A` in the type of field `i` of `a` as it is written, for a parameter `T`? Only then a derived impl has bounds for such types:
+/// not for `<T as Tr>::A`, or what an alias stands for.
+#[cold]
+pub fn names_types_of(g: &G, a: &crate::glob::Adt, i: u32) -> bool {
+    let mut names = vec![];
+    g.generics(a.gt, |n, _| names.push(n));
+    let (mut p, mut angles) = (field_at(g, a, i).1, 0);
+    loop {
+        let t = g.tok(p);
+        match t & 63 {
+            k::EOF | k::SEMI | k::RC | k::RP => return false,
+            k::COMMA if angles == 0 => return false,
+            k::IDENT if g.tok(p + 1) == k::PATH && g.tok(p - 1) != k::PATH && names.contains(&(t >> 6)) => return true,
+            _ => {}
+        }
+        // Within brackets there are commas, too.
+        angles += match t & 63 { k::LT | k::LP | k::LB => 1, _ => 0 };
+        p += 1;
+    }
 }
 /// Calls `f` for the fields of `a`. An error that it puts right before the body of `a` is moved to the field, or to its type.
 pub fn each_field(g: &G, a: &crate::glob::Adt, ty: bool, mut f: impl FnMut(&crate::glob::Field)) {

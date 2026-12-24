@@ -3,6 +3,7 @@
 `fn main() { lib::main() }` on top. The result must do the same, and must be the same for -j 1 and -j 8. COMPILER only. Programs that need arguments: `// flags: ..`."""
 import os, re, resource, shlex, shutil, subprocess, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor
+os.environ['RUSTC_BOOTSTRAP'] = '1'  # some of our tests need a feature
 resource.setrlimit(resource.RLIMIT_CPU, (20, resource.getrlimit(resource.RLIMIT_CPU)[1])) # for the children
 a, target, jobs = sys.argv[1:], [], 4
 while '--target' in a: i = a.index('--target'); target = a[i:i + 2]; del a[i:i + 2]

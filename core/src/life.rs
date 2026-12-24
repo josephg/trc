@@ -8,7 +8,8 @@ const MISSING: &str = "missing lifetime specifier";
 /// Marks types in `W::names`.
 const TYPE: u32 = 1 << 31;
 struct W<'a> { g: &'a G, module: u32, me: u32 /* name of the self type */, names: Vec<u32>, cand: Vec<u32>, fresh: u32, lax: bool /* names are checked elsewhere */, long: &'a [u64] /* symbols that name something with lifetimes */,
-    ranks: Vec<u32> /* of each `for<..>` around the cursor, and `UNDERSCORE` for those left out in the parameters of a `Fn(..)` in whose result it is */, all: bool /* in an alias: an `impl` there has all lifetimes in scope */ }
+    ranks: Vec<u32> /* of each `for<..>` around the cursor, and `UNDERSCORE` for those left out in the parameters of a `Fn(..)` in whose result it is */, all: bool /* in an alias: an `impl` there has all lifetimes in scope */,
+    asyn: bool /* in the parameters of an `async fn`, where a path has to show that it has lifetimes */ }
 
 fn closes(t: u32) -> i32 { match t & 63 { k::GT | k::GE => 1, k::SHR | k::SHREQ => 2, _ => 0 } }
 impl W<'_> {
@@ -99,6 +100,7 @@ impl W<'_> {
             M::Any => {}
             M::Head => if path != 0 { fail(q, "implicit elided lifetime not allowed here"); },
             M::Bound | M::Fail => fail(q, MISSING),
+            M::Count if path != 0 && self.asyn => fail(q, "implicit elided lifetime not allowed here"),
             M::Count => for _ in 0..path.max(1) { self.fresh += 1; self.cand.push(u32::MAX - self.fresh); }
         }
     }
@@ -153,7 +155,9 @@ impl W<'_> {
     /// `(..) -> T` of a type, with the cursor at `(`. Returns its end.
     fn nested(&mut self, q: u32, b: u32, m: M) -> u32 {
         let c = std::mem::take(&mut self.cand);
+        let asyn = std::mem::replace(&mut self.asyn, false);
         let ok = self.params(q, false);
+        self.asyn = asyn;
         let unnamed = self.cand.iter().any(|c| *c > u32::MAX / 2);
         self.cand = c;
         let q = q + (self.t(q) >> 6) + 1;
@@ -189,6 +193,7 @@ impl W<'_> {
                 k::AND | k::ANDAND => { if t == k::ANDAND { self.left(q, m, 0); } if self.t(q + 1) & 63 != k::LIFE { self.left(q, m, 0); } }
                 k::LIFE => {
                     let n = t >> 6;
+                    if self.t(q + 1) & 63 == k::LIFE { fail(q + 1, format!("expected one of `+` or `,`, found `'{}`", g.name(self.t(q + 1) >> 6))); }
                     if n == s::UNDERSCORE { self.left(q, m, 0); }
                     else if self.lax || n == s::STATIC || self.names.contains(&n) { if m == M::Count { self.cand.push(n); } }
                     else { undeclared(g, q); }
@@ -215,6 +220,7 @@ impl W<'_> {
                     let (r, c) = (self.ranks.len(), self.cand.len());
                     self.ranks.extend_from_slice(&self.names[n..]);
                     self.scan(p, e, m);
+                    self.unnamed_inputs(n, p, e);
                     // Its own lifetimes are not those of the parameters.
                     for i in (c..self.cand.len()).rev() { if self.names[n..].contains(&self.cand[i]) { self.cand.remove(i); } }
                     self.ranks.truncate(r);
@@ -223,12 +229,14 @@ impl W<'_> {
                 }
                 k::KW if t == kw(s::IMPL) && m == M::Count => { let e = self.ext(q + 1, b, true); let c = std::mem::take(&mut self.cand); self.scan(q + 1, e, M::Bound); self.cand = c; q = e; continue; }
                 k::KW if t == kw(s::IMPL) && !self.ranks.is_empty() => self.captures(q, b),
+                k::KW if t == kw(s::DYN) => self.one_bound(q + 1, b),
                 k::KW if t == kw(s::FN) && self.t(q + 1) & 63 == k::LP => { q = self.nested(q + 1, b, m); continue; }
                 k::KW if t == kw(s::USE) && self.t(q + 1) == k::LT => { q = g.skip_angles(q + 1); continue; }
                 k::IDENT => {
                     let n = self.t(q + 1);
                     if n & 63 == k::LP { q = self.nested(q + 1, b, m); continue; }
-                    if !matches!(n, k::COLON | k::PATH | k::EQ) || n == k::PATH && self.t(q + 2) == k::LT {
+                    // What an `=` follows is a name in `Trait<Name = T>`, but at the end it is the type of a constant.
+                    if q + 1 >= b || !matches!(n, k::COLON | k::PATH | k::EQ) || n == k::PATH && self.t(q + 2) == k::LT {
                         let i = if n == k::PATH { q + 2 } else { q + 1 };
                         if self.t(i) == k::LT && self.t(i + 1) & 63 == k::LIFE { self.count(q, i); } else { let c = self.lifes(q); if c != 0 { self.left(q, m, c); } }
                     }
@@ -237,6 +245,76 @@ impl W<'_> {
             }
             q += 1;
         }
+    }
+    /// Of the bounds at `q` of a `dyn`, only one may be a lifetime.
+    fn one_bound(&self, mut q: u32, b: u32) {
+        let mut one = false;
+        while q < b {
+            if self.t(q) & 63 == k::LIFE { if one { fail(q, "only a single explicit lifetime bound is permitted"); } one = true; }
+            q = self.ext(q, b, false);
+            if self.t(q) != k::PLUS { return; }
+            q += 1;
+        }
+    }
+    /// Of `for<'a>` before `a..b`, whose lifetimes are `names[n..]`: does a result or an associated type name one that no input does?
+    #[cold]
+    fn unnamed_inputs(&self, n: usize, a: u32, b: u32) {
+        let mut bounds = vec![];
+        // `Type: Bound + Bound`, where the type is an input of each, or a single bound or type of fns.
+        let colon = self.colon(a, b);
+        let mut q = colon.map_or(a, |c| c + 1);
+        while q < b { let e = self.ext(q, b, false); bounds.push((q, e)); q = e + 1; }
+        for (q, e) in bounds {
+            let (mut inputs, mut outputs) = (vec![], vec![]);
+            if let Some(c) = colon { inputs.push((a, c)); }
+            let is_fn = self.ins_and_outs(q, e, &mut inputs, &mut outputs);
+            for life in self.names[n..].iter().filter(|l| **l & TYPE == 0).map(|l| tok(k::LIFE, *l)) {
+                if inputs.iter().any(|(a, b)| self.constrains(*a, *b, life)) { continue; }
+                let Some((at, _, name)) = outputs.iter().find(|(a, b, _)| (*a..*b).any(|q| self.t(q) == life)) else { continue };
+                let life = self.g.name(life >> 6);
+                if is_fn { fail(*at, format!("return type references lifetime `'{life}`, which is not constrained by the fn input types")); }
+                // It is told where the name is.
+                let at = if *name == 0 { *at } else { let mut p = *at - 2; while self.t(p) >> 6 != *name || self.t(p) & 63 != k::IDENT { p -= 1; } p };
+                fail(at, format!("binding for associated type `{}` references lifetime `'{life}`, which does not appear in the trait input types", if *name == 0 { "Output" } else { self.g.name(*name) }));
+            }
+        }
+    }
+    /// The inputs and outputs of the bound or type of fns at `q..e`, each output with its name, 0 for that behind `->`. Is it a type of fns?
+    fn ins_and_outs(&self, mut q: u32, e: u32, inputs: &mut Vec<(u32, u32)>, outputs: &mut Vec<(u32, u32, u32)>) -> bool {
+        let mut is_fn = false;
+        while q < e {
+            let t = self.t(q);
+            is_fn |= t == kw(s::FN);
+            match t & 63 {
+                k::LP => {
+                    let close = q + (t >> 6);
+                    inputs.push((q + 1, close));
+                    if self.t(close + 1) == k::ARROW { outputs.push((close + 2, e, 0)); }
+                    return is_fn;
+                }
+                k::LT => {
+                    self.heads(q, |a, b| {
+                        // `Name<..> = T`: what the name takes is an input.
+                        let mut p = a + 1;
+                        if self.t(p) == k::LT { p = self.g.skip_angles(p); }
+                        if self.t(a) & 63 == k::IDENT && self.t(p) == k::EQ { inputs.push((a, p)); outputs.push((p + 1, b, self.t(a) >> 6)); } else { inputs.push((a, b)); }
+                    });
+                    return is_fn;
+                }
+                _ => q += 1,
+            }
+        }
+        is_fn
+    }
+    /// Does an input at `a..b` tell what `life` is? The arguments of `<T as Trait<'a>>::X` do not.
+    fn constrains(&self, a: u32, b: u32, life: u32) -> bool {
+        let mut q = a;
+        while q < b {
+            if self.t(q) == life { return true; }
+            if self.t(q) == k::LT && !(self.t(q - 1) & 63 == k::IDENT || self.t(q - 1) == k::PATH) { q = self.g.skip_angles(q); continue; }
+            q += 1;
+        }
+        false
     }
     /// The list of parameters at `lt`, or 0.
     fn generics(&mut self, lt: u32) { if lt != 0 { let mut l = vec![]; self.list(lt); self.heads(lt, |p, e| l.push((p, e))); for (p, e) in l { self.scan(p, e, M::Bound); } } }
@@ -261,12 +339,14 @@ impl W<'_> {
             q += 1;
             if q >= end { break; }
         }
-        if !life && !some { return; }
+        if !life && !some && !f.asyn { return; }
         let by_ref = self.t(f.sig + 1) == k::AND && f.has_self && (self.t(f.sig + 2) == kw(s::SELF) || self.t(f.sig + 3) == kw(s::SELF));
         if !life && by_ref && a == f.sig && g.find_where(pe) == 0 { return; }
         let n = self.names.len();
         if a != f.sig { self.generics(a); }
+        self.asyn = f.asyn;
         let ok = self.params(f.sig, f.body != 0 || f.tr != 0 || f.cabi);
+        self.asyn = false;
         let w = match g.find_where(pe) { 0 => end, w => w };
         self.scan(pe + 1, w.min(end), if ok { M::Any } else { M::Fail });
         self.scan(w + 1, end, M::Bound);
@@ -356,6 +436,24 @@ impl W<'_> {
         for c in g.consts.slice(x.c0 as usize, x.nc as usize) { self.konst(c.tok, M::Head); }
         for a in g.atys.slice(x.t0 as usize, x.nt as usize) { if a.name != s::IMPL { let q = self.back(a.tok); self.assoc(q); } }
     }
+    /// How many of the lifetimes of `f` are known before its arguments are, and how many it has.
+    fn early(&self, f: &Func) -> (usize, usize) {
+        let g = self.g;
+        let life = |q: u32| self.t(q) & 63 == k::LIFE;
+        let (a, pe) = (self.back(f.sig), f.sig + (self.t(f.sig) >> 6));
+        let end = if f.body != 0 { f.body } else { self.semi(pe) };
+        let wh = match g.find_where(pe) { 0 => end, x => x.min(end) };
+        let mut own = vec![];
+        if a != f.sig { self.heads(a, |p, _| if life(p) { own.push(p); }); }
+        let has = |a: u32, b: u32, n: u32| (a..b).any(|q| self.t(q) == n);
+        // Known only from the arguments: those that bounds do not name and that are in parameters, or nowhere.
+        let mut bound = vec![];
+        let mut q = f.sig + 1;
+        // `impl Trait<'a>` is a parameter with a bound.
+        while q < pe { if self.t(q) == kw(s::IMPL) { let e = self.ext(q + 1, pe, true); bound.extend((q..e).map(|q| self.t(q)).filter(|t| t & 63 == k::LIFE)); q = e; } else { q += 1; } }
+        let late = |p: u32| { let n = self.t(p); self.t(p + 1) != k::COLON && !bound.contains(&n) && !(a..f.sig).any(|q| q != p && self.t(q) == n) && !has(wh, end, n) && (has(f.sig, pe, n) || !f.asyn && !has(pe, wh, n)) };
+        (own.iter().filter(|p| !late(**p)).count(), own.len())
+    }
 }
 #[cold]
 fn undeclared(g: &G, q: u32) -> ! { fail(q, format!("use of undeclared lifetime name `'{}`", g.name(g.tok(q) >> 6))) }
@@ -375,7 +473,7 @@ fn long(g: &G) -> Vec<u64> {
 #[cold]
 pub fn of_type(g: &G, x: Def, i: u32) {
     let (lt, name) = match dk(x) { d::TYPE => match g.adt(di(x) as u32) { Some(a) => (a.lt, a.name), _ => return }, d::ALIAS => (g.aliases[di(x)].lt, 0), _ => return };
-    let w = W { g, module: 0, me: 0, names: vec![], cand: vec![], fresh: 0, lax: true, long: &[], ranks: vec![], all: false };
+    let w = W { g, module: 0, me: 0, names: vec![], cand: vec![], fresh: 0, lax: true, long: &[], ranks: vec![], all: false, asyn: false };
     let count = |q: u32| { let mut n = 0; if q != 0 { w.heads(q, |p, _| n += (w.t(p) & 63 == k::LIFE) as u32); } n };
     let (c, n) = (count(lt), count(i));
     if c != n { fail(i, format!("`{}` takes {c} lifetime arguments but {n} were supplied", if name == 0 { "this type alias" } else { g.name(name) })); }
@@ -383,22 +481,11 @@ pub fn of_type(g: &G, x: Def, i: u32) {
 /// Does fn `f` take the lifetimes in the list at `i`, of which there are some? In a path none can be given if some are known only from the arguments.
 pub fn given(g: &G, f: &Func, i: u32, method: bool) {
     if f.import != 0 || g.tok(f.sig) & 63 != k::LP { return; }
-    let w = W { g, module: 0, me: 0, names: vec![], cand: vec![], fresh: 0, lax: true, long: &[], ranks: vec![], all: false };
+    let w = W { g, module: 0, me: 0, names: vec![], cand: vec![], fresh: 0, lax: true, long: &[], ranks: vec![], all: false, asyn: false };
     let life = |q: u32| w.t(q) & 63 == k::LIFE;
-    let (a, pe) = (w.back(f.sig), f.sig + (w.t(f.sig) >> 6));
-    let end = if f.body != 0 { f.body } else { w.semi(pe) };
-    let wh = match g.find_where(pe) { 0 => end, x => x.min(end) };
-    let mut own = vec![];
-    if a != f.sig { w.heads(a, |p, _| if life(p) { own.push(p); }); }
-    let has = |a: u32, b: u32, n: u32| (a..b).any(|q| w.t(q) == n);
-    // Known only from the arguments: those that bounds do not name and that are in parameters, or nowhere.
-    let mut bound = vec![];
-    let mut q = f.sig + 1;
-    // `impl Trait<'a>` is a parameter with a bound.
-    while q < pe { if w.t(q) == kw(s::IMPL) { let e = w.ext(q + 1, pe, true); bound.extend((q..e).map(|q| w.t(q)).filter(|t| t & 63 == k::LIFE)); q = e; } else { q += 1; } }
-    let late = |p: u32| { let n = w.t(p); w.t(p + 1) != k::COLON && !bound.contains(&n) && !(a..f.sig).any(|q| q != p && w.t(q) == n) && !has(wh, end, n) && (has(f.sig, pe, n) || !has(pe, wh, n)) };
-    let early = own.iter().filter(|p| !late(**p)).count();
-    let (mut some, mut plain, mut q) = (early != own.len(), true, f.sig + 1);
+    let pe = f.sig + (w.t(f.sig) >> 6);
+    let (early, all) = w.early(f);
+    let (mut some, mut plain, mut q) = (early != all, true, f.sig + 1);
     while q < pe {
         let t = w.t(q);
         if w.t(q + 1) & 63 == k::LP && (t & 63 == k::IDENT || t == kw(s::FN)) { q += 2 + (w.t(q + 1) >> 6); continue; }
@@ -413,6 +500,17 @@ pub fn given(g: &G, f: &Func, i: u32, method: bool) {
     if some { fail(i + 1, "cannot specify lifetime arguments explicitly if late bound lifetime parameters are present"); }
     fail(i, format!("this function takes {early} lifetime arguments but {n} were supplied"));
 }
+/// Has fn `f` of an impl as many lifetimes that are known early as `tf` of the trait? One is if a bound names it, or a result without a parameter.
+pub fn same_early(g: &G, tf: &Func, f: &Func) {
+    let lists = |f: &Func| { let q = f.gt & !GC; matches!(g.tok(f.sig - 1), k::GT | k::SHR) && (q == 0 || g.tok(q + 1) & 63 == k::LIFE) };
+    if !lists(tf) && !lists(f) || f.derived() || g.tok(tf.sig) & 63 != k::LP { return; }
+    different_early(g, tf, f)
+}
+#[cold]
+fn different_early(g: &G, tf: &Func, f: &Func) {
+    let w = W { g, module: 0, me: 0, names: vec![], cand: vec![], fresh: 0, lax: true, long: &[], ranks: vec![], all: false, asyn: false };
+    if w.early(tf).0 != w.early(f).0 { fail(f.sig - 1, format!("lifetime parameters or bounds on method `{}` do not match the trait declaration", g.name(f.name))); }
+}
 /// Checks the headers in which there is something to check, `G::lifeq`.
 pub fn check(g: &G) {
     let mut l = std::mem::take(&mut *g.lifeq.lock().unwrap());
@@ -420,7 +518,7 @@ pub fn check(g: &G) {
     let nt = g.base.traits.max(NBT) as usize;
     if l.iter().all(|l| l.is_empty()) && g.traits.len() == nt && g.aliases.len() == g.base.aliases as usize { return; }
     let long = long(g);
-    let mut w = W { g, module: 0, me: 0, names: vec![], cand: vec![], fresh: 0, lax: false, long: &long, ranks: vec![], all: false };
+    let mut w = W { g, module: 0, me: 0, names: vec![], cand: vec![], fresh: 0, lax: false, long: &long, ranks: vec![], all: false, asyn: false };
     for x in g.traits.slice(nt, g.traits.len() - nt) { w.names.clear(); (w.me, w.module) = (0, x.module); w.tr(x); }
     for x in g.aliases.slice(g.base.aliases as usize, g.aliases.len() - g.base.aliases as usize) { w.names.clear(); w.module = x.module; w.generics(x.lt.max(x.gt & !GC)); let e = w.semi(x.tok); w.all = true; w.scan(x.tok, e, M::Bound); w.all = false; }
     let [im, adts, fns, consts] = &l;
@@ -455,7 +553,7 @@ pub fn bodies(g: &G) {
     for im in g.impls.slice(0, g.impls.len()) { for (_, x, _) in g.items(im) { if dk(*x) == d::FN { of.insert(di(*x), im.lt); } } }
     for (i, t) in g.traits.slice(0, g.traits.len()).iter().enumerate() { if i >= g.base.traits as usize { for f in t.f0..t.f0 + t.nf { of.insert(f as usize, t.lt); } } }
     let long = long(g);
-    let mut w = W { g, module: 0, me: 0, names: vec![], cand: vec![], fresh: 0, lax: true, long: &long, ranks: vec![], all: false };
+    let mut w = W { g, module: 0, me: 0, names: vec![], cand: vec![], fresh: 0, lax: true, long: &long, ranks: vec![], all: false, asyn: false };
     let mut fns: Vec<(u32, usize)> = (g.base.fns as usize..g.fns.len()).filter(|i| g.fns[*i].body != 0 && !g.fns[*i].derived()).map(|i| (g.fns[i].body, i)).collect();
     fns.sort_unstable();
     for q in l {
@@ -472,4 +570,109 @@ pub fn bodies(g: &G) {
         let sig = g.fns[f].sig;
         if !(named(b, q) || named(w.back(sig), sig) || im != 0 && named(im, g.skip_angles(im))) { undeclared(g, q); }
     }
+}
+
+// ------------------------------------------------------------ the lint `mismatched_lifetime_syntaxes`
+
+/// How a lifetime in a signature is written: not at all, `Path` for `Path<'a>`; `&T` or `'_`; or by its name.
+#[derive(Clone, Copy, PartialEq)]
+enum Way { Hidden, Elided, Named }
+/// A lifetime in a signature: where, how, and its name, or 0 if it has none.
+#[derive(Clone, Copy)]
+struct Place { at: u32, way: Way, name: u32 }
+
+impl W<'_> {
+    /// The lifetimes in the type `a..b`, without those in the parameters and results of `Fn(..) -> ..`.
+    fn places(&self, a: u32, b: u32) -> Vec<Place> {
+        let mut l = vec![];
+        let mut q = a;
+        while q < b {
+            let t = self.t(q);
+            match t & 63 {
+                k::AND | k::ANDAND => {
+                    if t == k::ANDAND { l.push(Place { at: q, way: Way::Elided, name: 0 }); }
+                    if self.t(q + 1) & 63 != k::LIFE { l.push(Place { at: q, way: Way::Elided, name: 0 }); }
+                }
+                k::LIFE if t >> 6 == s::UNDERSCORE => l.push(Place { at: q, way: Way::Elided, name: 0 }),
+                k::LIFE => l.push(Place { at: q, way: Way::Named, name: t >> 6 }),
+                k::LP if matches!(self.t(q - 1) & 63, k::IDENT | k::KW) => {
+                    q += (t >> 6) + 1;
+                    if self.t(q) == k::ARROW { q = self.ext(q + 1, b, false); }
+                    continue;
+                }
+                k::IDENT if self.t(q + 1) != k::PATH && !matches!(self.t(q + 1), k::EQ | k::COLON | k::BANG) => {
+                    let given = self.t(q + 1) == k::LT && self.t(q + 2) & 63 == k::LIFE;
+                    if !given { for _ in 0..self.lifes(q) { l.push(Place { at: q, way: Way::Hidden, name: 0 }); } }
+                }
+                _ => {}
+            }
+            q += 1;
+        }
+        l
+    }
+    /// The lifetimes in the parameters of the fn whose `(` is at `q`, and which of them those left out in the result are: all with its name, or the one at a place.
+    fn inputs(&self, q: u32) -> (Vec<Place>, Option<Place>) {
+        let end = q + (self.t(q) >> 6);
+        let (mut all, mut of_self, mut p) = (vec![], None, q + 1);
+        while p < end {
+            let e = self.g.skip_field(p, end);
+            // Behind the pattern; `self` has none.
+            let me = (p..e.min(p + 4)).any(|i| self.t(i) == kw(s::SELF) && self.t(i + 1) != k::PATH);
+            let from = match self.colon(p, e) { Some(c) => c + 1, None => p };
+            let l = self.places(from, e.min(end));
+            if me { of_self = l.first().copied(); }
+            all.extend(l);
+            p = e;
+        }
+        let one = all.first().copied().filter(|x| all.len() == 1 || x.name != 0 && all.iter().all(|y| y.name == x.name));
+        (all, of_self.or(one))
+    }
+    /// What the signature of `f` writes in different ways: where, and the message.
+    fn mismatched(&mut self, f: &Func) -> Vec<(u32, String)> {
+        let pe = f.sig + (self.t(f.sig) >> 6);
+        if self.t(pe + 1) != k::ARROW { return vec![]; }
+        self.module = f.module;
+        self.names.clear();
+        let a = self.back(f.sig);
+        if a != f.sig { self.list(a); }
+        let (inputs, elided) = self.inputs(f.sig);
+        let mut outputs = self.places(pe + 2, self.ext(pe + 2, u32::MAX, true));
+        // What is left out in the result is one of the parameters.
+        let unnamed = elided.is_some_and(|x| x.name == 0);
+        if let Some(x) = elided { for o in &mut outputs { if o.name == 0 { o.name = x.name; } } }
+        let mut names: Vec<u32> = outputs.iter().map(|o| o.name).collect();
+        names.sort_unstable();
+        names.dedup();
+        names.into_iter().filter(|n| *n != 0 || unnamed).filter_map(|n| {
+            let ins = inputs.iter().filter(|x| x.name == n && (n != 0 || elided.is_some_and(|e| e.at == x.at)));
+            let l: Vec<Place> = ins.chain(outputs.iter().filter(|x| x.name == n)).copied().collect();
+            let first = |way: Way| l.iter().find(|x| x.way == way).map(|x| x.at);
+            let from_input = inputs.iter().any(|x| x.name == n);
+            if !from_input { return None; }
+            let (what, other) = match (first(Way::Hidden), first(Way::Elided), first(Way::Named)) {
+                (Some(_), Some(_), Some(_)) => ("hiding or eliding", "named"),
+                (Some(_), Some(_), None) => ("hiding", "elided"),
+                (Some(_), None, Some(_)) => ("hiding", "named"),
+                (None, Some(_), Some(_)) => ("eliding", "named"),
+                _ => return None,
+            };
+            let at = first(Way::Hidden).or(first(Way::Elided)).unwrap();
+            // Of a type that a macro makes nobody can say where.
+            if at >= crate::X0 && f.sig < crate::X0 { return None; }
+            Some((at, format!("{what} a lifetime that's {other} elsewhere is confusing")))
+        }).collect()
+    }
+}
+/// The signatures of this crate in which one lifetime is written in different ways.
+pub fn mismatched(g: &G) -> Vec<(u32, String)> {
+    let long = long(g);
+    let mut w = W { g, module: 0, me: 0, names: vec![], cand: vec![], fresh: 0, lax: true, long: &long, ranks: vec![], all: false, asyn: false };
+    let mut l = vec![];
+    for i in g.base.fns as usize..g.fns.len() {
+        let f = &g.fns[i];
+        if f.import != 0 || f.derived() || f.sig == 0 || g.tok(f.sig) & 63 != k::LP { continue; }
+        // Anything wrong in it is told elsewhere.
+        l.extend(crate::glob::guard(|| w.mismatched(f)).unwrap_or_default());
+    }
+    l
 }

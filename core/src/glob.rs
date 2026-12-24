@@ -357,6 +357,7 @@ pub struct G {
     pub pk: u8,
     pub src: &'static [u8],
     pub toks: *const u32,
+    /** Not that of any other `G` of this process, unlike the address of `toks`: for what a thread keeps from one call to the next. */ pub id: usize,
     pub syms: Phase<Syms>,
     pub path: String,
     /// Names in `pub(in ..)` that are imports: token, module it is looked up in, module that it should be.
@@ -427,6 +428,8 @@ pub struct G {
     pub packed: AtomicBool,
     /// Has this crate an `extern crate alloc`? Only then does it know the name.
     pub alloc: AtomicBool,
+    /// Or one under any name? Then the methods in it are there.
+    pub allocs: AtomicBool,
     /// And std?
     pub std: AtomicBool,
     pub unseen: Phase<Unseen>,
@@ -539,7 +542,7 @@ pub struct G {
     /// Number of symbols in the source.
     pub nsym: Phase<usize>,
     /// Macros: tokens from position `X0` on are expansions, each with a `side` word. See `mac`.
-    pub side: Phase<*mut u32>, /** With `lines`: for each token from `X0` on that a macro wrote, where that was written; else 0. */ pub sources: Phase<*mut u32>, /** See `G::of_core`. */ pub told: std::sync::OnceLock<Box<crate::lines::Known>>,
+    pub side: Phase<*mut u32>, /** With `lines`: for each token from `X0` on that a macro wrote, where that was written; else 0. */ pub sources: Phase<*mut u32>, /** See `G::of_core`. */ pub told: std::sync::OnceLock<Box<crate::lines::Known>>, /** With `lines`: where the bodies of fns begin that are in no image, in order, and whose they are. */ pub bodies: std::sync::OnceLock<Vec<(u32, u32)>>, /** With `lines`: of the images. */ pub ready_lines: std::sync::OnceLock<Vec<crate::lines::Ready>>,
     pub mac: Box<Shared>,
     pub cfg: crate::cfg::Cfg,
     /// The root module of the crate being compiled. Those with lower numbers belong to crates it depends on.
@@ -798,8 +801,9 @@ impl G {
         if sym < s::NPRE { return PRE[sym as usize]; }
         let l = self.lit(sym);
         let mut e = l.iter().position(|c| !c.is_ascii_alphanumeric() && *c != b'_').unwrap();
-        if l[e] > 127 { e = crate::unicode::more(l); }
-        std::str::from_utf8(&l[..e]).unwrap()
+        if l[e] > 127 { e = crate::unicode::more(l); return std::str::from_utf8(&l[..e]).unwrap(); }
+        // Letters, digits and `_`.
+        unsafe { std::str::from_utf8_unchecked(&l[..e]) }
     }
 
     // ---- types
@@ -1310,7 +1314,7 @@ impl G {
     pub fn leads(&self, s: u32) -> bool {
         let l = &self.old.leads;
         let l = &l[l.partition_point(|x| x.0 < s)..l.partition_point(|x| x.0 <= s)];
-        l.is_empty() || !self.only_std() || (self.syms.occurs("std") || self.syms.occurs("core") || self.alloc.load(Relaxed)) && l.iter().any(|x| self.syms.occurs(self.name(x.1)))
+        l.is_empty() || !self.only_std() || (self.syms.occurs("std") || self.syms.occurs("core") || self.allocs.load(Relaxed)) && l.iter().any(|x| self.syms.occurs(self.name(x.1)))
     }
     /// Is there a type with bounds in the (global) type `t`?
     pub fn asks(&self, t: Ty) -> bool {
@@ -1596,11 +1600,22 @@ impl G {
         }
         true
     }
+    /// How `f`, a type with parameters, can be called with the arguments `l`, and what it returns. What a closure is must be known by now.
+    #[cold]
+    fn called_with(&self, f: Ty, l: Ty) -> Option<(u8, Ty)> { if f & LOCAL != 0 || self.unread(f) { return None; } self.callable(f).filter(|x| x.1 == l).map(|x| (x.0, x.2)) }
+    /// The associated type `it` of `a` if that is a closure or a future, which have no impl.
+    #[cold]
+    fn body_gives(&self, it: u32, a: Ty) -> Option<Ty> {
+        if it == OUTPUT { let (f, l) = self.pair(a); return self.called_with(f, l).map(|x| x.1); }
+        if a & LOCAL != 0 || !self.hasc(a) || self.unread(a) || self.flows(self.atys[it as usize].tr, a).is_none() { return None; }
+        self.try_proj(it, a)
+    }
     /// The associated type `it` of `a`: what `env` tells or an impl. Of a type with parameters it may stay as it is.
     fn output_of(&self, it: u32, a: Ty, env: &[Bound]) -> Option<Ty> {
         let told = env.iter().filter(|e| e.tr == BIND | it).map(|e| self.pair(e.args)).find(|e| e.0 == a);
         if let Some((_, t)) = told { return Some(t); }
         if a & LOCAL != 0 { return None; }
+        if self.hasp(a) { if let Some(t) = self.body_gives(it, a) { return Some(t); } }
         if self.hasp(a) { return Some(self.told(self.intern(Tk::Proj(it, a)), env)); }
         self.try_proj(it, a)
     }
@@ -1609,6 +1624,7 @@ impl G {
     fn type_by_impl(&self, it: u32, a: Ty, env: &[Bound]) -> Option<Ty> {
         let tr = self.atys[it as usize].tr;
         if a & LOCAL != 0 || self.own_split(it, a).1 != t::UNIT { return None; }
+        if let Some(t) = self.body_gives(it, a) { return Some(t); }
         // `<M::Data as Yokeable>::Output`
         let within = if let (0, Tk::Proj(it, a)) = (mods(a), self.tys[(a & BASE) as usize]) { self.type_by_impl(it, a, env) } else { None };
         let a = within.unwrap_or(a);
@@ -1703,7 +1719,9 @@ impl G {
         let args = if self.hasj(args) { self.told(args, env) } else { args };
         if env.iter().any(|b| (b.tr, b.args) == (tr, args)) { return true; }
         if !self.hasp(args) { return self.holds(tr, args, depth); }
-        if tr & BIND != 0 { let (a, t) = self.pair(args); return t & LOCAL == 0 && self.output_of(tr & !BIND, a, env) == Some(t); }
+        if tr & BIND != 0 { let (a, t) = self.pair(args); return t & LOCAL == 0 && (self.output_of(tr & !BIND, a, env) == Some(t) || self.type_by_impl(tr & !BIND, a, env) == Some(t)); }
+        if (FNONCE..=FN).contains(&tr) { let (f, l) = self.pair(args); return self.called_with(f, l).is_some_and(|x| x.0 as u32 > tr - FNONCE); }
+        if self.hasc(args) && !self.unread(args) && self.flows(tr, args).is_some() { return true; }
         if depth > 32 || tr > CLONE && tr <= FN { return false; }
         if self.is_auto(tr) { let n = LEFT.with_borrow(|l| l.len()); return self.auto(tr, args, env, &|_| None, &mut vec![]) == 2 && n == LEFT.with_borrow(|l| l.len()); }
         if let (0, Tk::Proj(it, whole)) = (mods(args), self.tys[(args & BASE) as usize]) { if self.item_says(it, whole, tr, args) { return true; } if let Some(t) = self.type_by_impl(it, whole, env) { return self.follows(tr, t, env, depth + 1); } }
@@ -1799,7 +1817,11 @@ impl G {
             // What its trait says of it, or else what it is by an impl.
             Tk::Proj(it, whole) => {
                 if self.item_says(it, whole, tr, t) { return 2; }
-                self.type_by_impl(it, whole, env).map_or(0, |t| self.auto(tr, t, env, caps, seen))
+                if let Some(t) = self.type_by_impl(it, whole, env) { return self.auto(tr, t, env, caps, seen); }
+                // Of one that names an opaque type, once it is known what that is.
+                let own: Vec<Ty> = (0..t::NPARAM).map(|i| t::PARAM0 + i).collect();
+                let real = if shown() { self.subst(t, &own) } else { t };
+                if real != t { self.auto(tr, real, env, caps, seen) } else { 0 }
             }
             Tk::Ptr(_) | Tk::Param(_) => 0,
             Tk::Array(e, _) | Tk::Slice(e) => all(&[e]),
@@ -2418,7 +2440,7 @@ impl G {
         let mut d = 0;
         loop {
             let t = self.tok(q);
-            match t & 63 { k::COMMA | k::GT if d == 0 => return q, k::SHR if d < 2 => return q, k::EOF => return q, k::LT => d += 1, k::SHL => d += 2, k::GT => d -= 1, k::SHR => d -= 2, k::GE if d > 0 => d -= 1, k::SHREQ if d > 1 => d -= 2, k::LP | k::LB | k::LC => q += t >> 6, _ => {} }
+            match t & 63 { k::COMMA | k::GT if d == 0 => return q, k::SHR | k::SHREQ if d < 2 => return q, k::GE if d == 0 => return q, k::EOF => return q, k::LT => d += 1, k::SHL => d += 2, k::GT => d -= 1, k::SHR => d -= 2, k::GE => d -= 1, k::SHREQ => d -= 2, k::LP | k::LB | k::LC => q += t >> 6, _ => {} }
             q += 1;
         }
     }
@@ -2468,7 +2490,7 @@ impl G {
         while q < end {
             let t = self.tok(q);
             match t & 63 { k::HASH if head => { q = self.generic_attrs(q); continue; } k::LIFE if head => { if n != 0 { fail(q, "lifetime parameters must be declared prior to type and const parameters"); } self.lifetime(q0, q); if matches!(self.tok(q + 1) & 63, k::IDENT | k::LIFE) { fail(q + 1, "expected one of `,`, `:`, or `>`"); } } k::LT => d += 1, k::GT | k::GE => d -= 1, k::SHR | k::SHREQ => d -= 2, k::SHL => d += 2, k::LP | k::LB | k::LC => q += t >> 6, k::COMMA if d == 1 => { if head { fail(q, "expected a generic parameter, found `,`"); } head = true; q += 1; continue; } k::IDENT if head => { if miss != 0 { break; } if dflt { miss = q; } f(t >> 6, q); n += 1; if !matches!(self.tok(q + 1), k::COLON | k::COMMA | k::EQ | k::GT | k::GE | k::SHR | k::SHREQ) { fail(q + 1, "expected one of `,`, `:`, `=`, or `>`"); } } _ if head && t != kw(s::CONST) => fail(q, "expected one of `#`, `>`, `const`, identifier, or lifetime"), _ => {} }
-            match t { k::EQ | k::ADDEQ | k::GE | k::SHREQ if d == 1 => { if n == 0 && self.tok(q - 1) & 63 == k::LIFE { fail(q, "unexpected default lifetime parameter"); } if self.tok(q0 - 1) == kw(s::IMPL) || self.tok(q0 - 2) == kw(s::FN) { fail(q, "defaults for generic parameters are not allowed here"); } (dflt, miss) = (true, 0); self.forward(q0, q + (t == k::EQ) as u32, end); } _ => {} }
+            match t { k::EQ | k::ADDEQ | k::GE | k::SHREQ if d == 1 => { if n == 0 && self.tok(q - 1) & 63 == k::LIFE { fail(q, "unexpected default lifetime parameter"); } if self.tok(q0 - 1) == kw(s::IMPL) || self.tok(q0 - 2) == kw(s::FN) { fail(q, "defaults for generic parameters are not allowed here"); } (dflt, miss) = (true, 0); self.forward(q0, q + 1, end); } _ => {} }
             if q + 1 < end && t != k::LT && t != kw(s::CONST) { head = false; }
             q += 1;
         }
@@ -2687,6 +2709,8 @@ impl G {
         for (from, to) in self.crate_at(q).remap.iter().rev() { if let Ok(r) = std::path::Path::new(p).strip_prefix(from) { return if r.as_os_str().is_empty() { to.clone() } else { std::path::Path::new(to).join(r).to_string_lossy().into_owned() }; } }
         p.into()
     }
+    /// What `extern crate sym` finds in the crate of module `m`.
+    pub fn krate(&self, m: u32, sym: u32) -> Def { match self.names.get(self.crate_of(m), EXT | sym).ty { 0 => self.names.get(0, sym).ty, r => r } }
     /// The crate that has the name `sym` in the crate of module `m`: what `::sym` is there.
     #[inline(never)]
     pub fn outside(&self, m: u32, sym: u32) -> Def { match self.names.get(self.crate_of(m), EXT | sym).ty { 0 if sym == crate::lex::s::STD && self.unseen.name && !self.std.load(Relaxed) && self.crate_of(m) == *self.root => 0, 0 if sym == crate::lex::s::ALLOC && !self.alloc.load(Relaxed) && self.crate_of(m) == *self.root => 0, 0 => self.names.get(0, sym).ty, r => r } }

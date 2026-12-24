@@ -79,7 +79,7 @@ fn more_for(name: &str, from: &(&'static Target, Option<String>, bool)) -> Resul
         if to.exists() { return Ok(to.to_string_lossy().into_owned()); }
         let (new, text) = (d.join(format!("libquote.{}-0", std::process::id())), d.join(format!("libquote.{}-1", std::process::id())));
         std::fs::write(&text, "#![feature(proc_macro_quote)]\nextern crate proc_macro;\n#[proc_macro]\npub fn quote(t: proc_macro::TokenStream) -> proc_macro::TokenStream { proc_macro::quote(t) }\n").map_err(|e| format!("cannot write to `{}`: {e}", text.display()))?;
-        let o = std::process::Command::new(&exe).args(["--std", "real"]).args(src.iter().flat_map(|s| ["--rust-src", s])).args(["--crate-type", "proc-macro", "--crate-name", "quote", "--edition", "2021", "-o"]).arg(&new).arg(&text).output();
+        let o = std::process::Command::new(&exe).env("RUSTC_BOOTSTRAP", "1").args(["--std", "real"]).args(src.iter().flat_map(|s| ["--rust-src", s])).args(["--crate-type", "proc-macro", "--crate-name", "quote", "--edition", "2021", "-o"]).arg(&new).arg(&text).output();
         let _ = std::fs::remove_file(&text);
         let o = o.map_err(|e| format!("cannot run `{}`: {e}", exe.display()))?;
         if !o.status.success() { return Err(format!("`quote!` does not compile\n{}", String::from_utf8_lossy(&o.stderr))); }
@@ -341,6 +341,8 @@ fn one(exe: &Path, target: &'static Target, src: &Path, bare: bool, (name, editi
     let r = if at.is_empty() { lib.join(place_of_ours(name)) } else { root(&lib, at, name).ok_or_else(|| format!("no `{at}` in `{}`", lib.display()))? };
     c.args(args).arg(r).arg("-o").arg(to).env("STD_ENV_ARCH", target.name.split('-').next().unwrap());
     if std::env::var_os("PRE").is_some() { c.arg("--time"); }
+    // Programs must not differ with it: see tools/precompiled.py.
+    if let Some(n) = std::env::var_os("STD_THREADS") { c.arg("-j").arg(n); }
     // It holds the lock as well, as what it reads from.
     let o = lock.try_clone().and_then(|l| c.stdin(l).output());
     let o = o.map_err(|e| format!("cannot run `{}`: {e}", exe.display()))?;
