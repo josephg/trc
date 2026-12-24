@@ -104,12 +104,15 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
     // All are in libSystem; with others, whichever has the name.
     for (i, o) in noff.iter().enumerate() { fx.u32(if natives.is_empty() { 1 } else { 0xFE } | (weak.contains(&i) as u32) << 8 | o << 9); }
     fx.0.extend(&names);
-    let le = dend;
-    // The symbol table and its names, behind that.
     let symbols = g.symbols.then(|| {
         let more = [(0, "__mh_execute_header"), (stubs, "stubs"), (panic, "panicked"), (around, "start"), (around + 32, "__rust_try"), (around + AROUND, "")];
         crate::symbols::symbols(g, batches, bases, &ipos, fnpos, &more, threads)
     });
+    // With `-g` the lines are in a segment of their own. The library looks for one in the program, debuggers too, and so it needs no `.dSYM` beside it.
+    let lines = symbols.as_ref().filter(|_| g.lines).map(|s| crate::lines::tables(g, cgs, batches, bases, s, BASE, threads));
+    let nlines = lines.as_ref().map_or(0, |l| l.size());
+    let le = a(dend + nlines, PAGE);
+    // The symbol table and its names, behind that.
     let syms_at = a(le + fx.0.len(), 8);
     let (nsyms, names_n) = symbols.as_ref().map_or((0, 0), |s| (s.n, s.text));
     let sig = a(if nsyms != 0 { syms_at + nsyms * 16 + names_n } else { le + fx.0.len() }, 16);
@@ -117,13 +120,13 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
     const ID: &[u8] = b"mini\0";
     let hoff = 20 + 88 + ID.len();
     let total = sig + hoff + nslots * 32;
-    let site = Around::new(cgs, batches, total, hdr == HDR && g.layout.is_none(), threads);
+    let site = Around::new(cgs, batches, bases, total, threads);
     let img = Img(site.img.0);
     let put = |off: usize, b: &[u8]| unsafe { std::ptr::copy_nonoverlapping(b.as_ptr(), img.0.add(off), b.len()) };
     // Header.
     let mut h = W(vec![]);
     let nlibs = natives.len() as u32;
-    for v in [0xFEEDFACF, 0x0100000C, 0, 2, 11 + nlibs + symbols.is_some() as u32, 0, 0x00200085, 0] { h.u32(v); }
+    for v in [0xFEEDFACF, 0x0100000C, 0, 2, 11 + nlibs + symbols.is_some() as u32 + lines.is_some() as u32, 0, 0x00200085, 0] { h.u32(v); }
     let main = if uw.is_some() { around } else { code(*g.main) };
     h.seg("__PAGEZERO", 0, BASE, 0, 0, 0, 0);
     h.seg("__TEXT", BASE, text as u64, 0, text as u64, 5, 2 + uw.is_some() as u32);
@@ -133,7 +136,12 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
     if let Some(t) = &uw { h.sect("__unwind_info", "__TEXT", BASE + (around + AROUND) as u64, t.room(5) as u64, (around + AROUND) as u32, 2, 0); }
     h.seg("__DATA", BASE + text as u64, (vend - text) as u64, text as u64, (dend - text) as u64, 3, 1);
     h.sect("__data", "__DATA", BASE + text as u64, (dat - text) as u64, text as u32, 3, 0);
-    h.seg("__LINKEDIT", BASE + vend as u64, a(total - le, PAGE) as u64, le as u64, (total - le) as u64, 1, 0);
+    if let Some(l) = &lines {
+        let (va, mut from) = (BASE + vend as u64 - dend as u64, dend);
+        h.seg("__DWARF", va + dend as u64, (le - dend) as u64, dend as u64, (le - dend) as u64, 1, 3);
+        for (n, size) in crate::lines::SECTIONS.iter().zip(l.sizes()) { h.sect(&format!("__{n}"), "__DWARF", va + from as u64, size as u64, from as u32, 0, 0x0200_0000); from += size; }
+    }
+    h.seg("__LINKEDIT", BASE + (vend + le - dend) as u64, a(total - le, PAGE) as u64, le as u64, (total - le) as u64, 1, 0);
     for v in [0x80000034, 16, le as u32, fx.0.len() as u32] { h.u32(v); }
     h.u32(0xE); h.u32(32); h.u32(12); h.0.extend(b"/usr/lib/dyld\0\0\0\0\0\0\0");
     h.u32(0x80000028); h.u32(24); h.u64(main as u64); h.u64(0);
@@ -157,13 +165,13 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
         p.t.place(bases, table);
         put(table, &p.t.b);
         let (write, state) = ((got + p.write * 8) as u64, (got + ni * 8) as u64);
-        for (at, asks) in [(panic, if full { 2 } else { 0 }), (panic + TELL / 2, 1)] {
+        for (at, asks) in [(panic, 2), (panic + TELL / 2, 1)] {
             // Room for the registers and 31, which is 0; then `rt_report(registers, x30, sp, table, write, state)`.
             let mut w: Vec<u32> = vec![0xd10443ff];
             for i in (0..30).step_by(2) { w.push(0xa90003e0 | i << 15 | (i + 1) << 10 | i); }
             w.extend([0xa90f7ffe, 0x910003e0, 0xaa1e03e1, 0x910443e2]);
             let d = (table - at - w.len() * 4) as u32; w.push(0x10000003 | (d & 3) << 29 | (d >> 2) << 5);
-            let pc = at + w.len() * 4; let give = asks == 2; let to = if give { starts_at(4) as u64 } else { write };
+            let pc = at + w.len() * 4; let give = asks == 2; let to = if give { starts_at(3) as u64 } else { write };
             w.extend([adr(pc, to, 4), if give { 0x91000084 | (to as u32 & 4095) << 10 } else { 0xf9400084 | ((to as u32 & 4095) / 8) << 10 }, adr(pc + 8, state, 5), 0x910000a5 | ((state as u32 & 4095) + asks) << 10]);
             let bl = |w: &mut Vec<u32>, to: usize| { let d = to as i64 - (at + w.len() * 4) as i64; w.push(0x94000000 | (d / 4) as u32 & 0x3ffffff); };
             bl(&mut w, code(p.report));
@@ -171,7 +179,7 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
                 // As if the check had called it: the registers of the caller again.
                 w.extend([0xf9407bfe, 0x910443ff]);
                 let d = starts_at(0) as i64 - (at + w.len() * 4) as i64; w.push(0x14000000 | (d / 4) as u32 & 0x3ffffff);
-            } else if asks == 0 { w.extend([0x35000060, 0x52800ca0]); bl(&mut w, stubs + end * 12); } else { w.extend([0x35000080, 0xf9407bfe, 0x910443ff, 0xd65f03c0]); }
+            } else { w.extend([0x35000080, 0xf9407bfe, 0x910443ff, 0xd65f03c0]); }
             bl(&mut w, stubs + p.abort * 12);
             debug_assert!(w.len() * 4 <= TELL / 2);
             for (i, x) in w.iter().enumerate() { put(at + i * 4, &x.to_le_bytes()); }
@@ -185,8 +193,6 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
         let attempt = [0xa9be4ff4, 0xa9017bfd, 0x910043fd, 0xaa0103f3, 0xaa0203f4, 0xaa0003e8, 0xaa0103e0, 0xd63f0100u32, 0x52800000, 0xa9417bfd, 0xa8c24ff4, 0xd65f03c0, 0xaa0003e1, 0xaa1303e0, 0xd63f0280, 0x52800020, 0x17fffff9];
         for (i, w) in attempt.iter().enumerate() { put(around + 32 + i * 4, &w.to_le_bytes()); }
     }
-    // `unwind_::unwinds`: mov w0,#..; ret
-    if full { for (i, w) in [0x52800000 | (uw.is_some() as u32 | (g.aborts as u32) << 1) << 5, 0xd65f03c0].iter().enumerate() { put(around + 100 + i * 4, &w.to_le_bytes()); } }
     if let Some(uw) = uw {
         let room = uw.room(5);
         let bl = |at: usize, to: usize| 0x94000000 | ((to as i64 - at as i64) / 4) as u32 & 0x3ffffff;
@@ -220,13 +226,12 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
                     // `movz r, n` and a `nop`: it is a power of two.
                     1 if let Some(n) = number(oaddr[(r.target & 0x3fff_ffff) as usize]) => { let n = n as u32; let hi = (n >> 16 != 0) as u32; *p = 0xd2800000 | *p & 31 | hi << 21 | (n >> (16 * hi)) << 5; *p.add(1) = 0xd503201f; }
                     1 => { let t = oaddr[(r.target & 0x3fff_ffff) as usize]; *p |= adr(pc, t, 0); *p.add(1) |= (t as u32 & 4095) << 10; }
-                    // `unwind_::begin` comes back if nobody wants to know.
-                    _ if r.target == RPANIC | 3 && !full => *p = 0xd503201f,
-                    _ => *p |= (((match r.target - RPANIC { 0 => panic, 1 => panic + TELL / 2, 2 => around + 32, 3 => starts_at(3), _ => around + 100 }) as i64 - pc as i64) / 4) as u32 & 0x3ffffff,
+                    _ => *p |= (((match r.target - RPANIC { 0 => panic, 1 => panic + TELL / 2, _ => around + 32 }) as i64 - pc as i64) / 4) as u32 & 0x3ffffff,
                 }
             }
         }
     });
+    if let Some(l) = &lines { l.write(&img, dend, threads); }
     if let Some(s) = &symbols {
         // Of a local symbol in the first section.
         s.write(&img, syms_at, syms_at + nsyms * 16, threads, |x, name| {

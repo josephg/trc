@@ -457,10 +457,12 @@ impl Fx<'_> {
     }
     /// `Any::downcast_ref` before 2021, where the trait `tr` at `start` has no item `t`: that is one of `dyn Any`.
     #[cold]
-    pub(super) fn bare_owner(&self, tr: u32, t: u32, start: u32) -> Option<Ty> {
+    pub(super) fn bare_owner(&mut self, tr: u32, t: u32, start: u32) -> Option<Ty> {
         let g = self.g;
-        if t & 63 != k::IDENT || g.traits[tr as usize].np != 1 || g.names.get(TROWN | tr, t >> 6).val != 0 || g.edition_of(start) >= "2021" { return None; }
-        Some(g.intern(Tk::Dyn(g.mkshape(tr, &[], &[]), g.intern_tuple(&[]))))
+        if t & 63 != k::IDENT || g.traits[tr as usize].np as usize != self.tq.len() + 1 || g.names.get(TROWN | tr, t >> 6).val != 0 || g.edition_of(start) >= "2021" { return None; }
+        let l = std::mem::take(&mut self.tq);
+        let l = self.tuple(&l);
+        Some(self.mkdyn(g.mkshape(tr, &[], &[]), l))
     }
     /// `dyn A + B`. `near`: right behind `&` or `*`, where rustc does not take a `+`.
     #[cold]
@@ -861,6 +863,7 @@ impl Fx<'_> {
         let base = self.args.len();
         let Var(me) = pls[0] else { unreachable!() };
         let me = mk(LOC, me);
+        if g.lines && g.callable(t).is_some() { self.shim_line(t, own.map_or_else(|| if once { 0 } else { g.callable(t).map_or(0, |c| c.0 as usize - 1) }, |x| (x.0 - FNONCE) as usize)); }
         // Through references as far as they go; the last step finds the object, if it is one.
         let (mut at, mut u) = (E::new(t, L(me, 0)), t);
         // A box whose call drops what is in it is left with memory to free.
@@ -935,6 +938,7 @@ impl Fx<'_> {
         self.fast = crate::load::X0;
         (self.inbody, self.uns, self.gener, self.openp, self.p) = (true, true, false, 0, 0);
         let Some((_, _, ret)) = g.callable(t) else { fail(0, format!("`{}` cannot be called", g.tyname(t))) };
+        if g.lines { self.shim_line(t, FKIND.iter().position(|k| *k == x[2]).unwrap_or(0)); }
         // What `const_eval_select` calls tells of the caller of that.
         let f = &g.fns[g.tracked(t) as usize];
         self.b.track = g.loud && f.track;

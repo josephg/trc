@@ -32,7 +32,13 @@ one() {
     f=$(sed -n '1s,^// flags: ,,p' "$1") # for both compilers
     RUSTC_BOOTSTRAP=1 rustc --edition $e $f -A warnings $A ${p:--C panic=abort} "$1" -o "$n.r" 2>/dev/null || { echo "rustc rejects $1"; return; }
     "$D" $X --edition $e $f ${p:--C panic=abort} "$1" -o "$n.d" 2> "$n.err" || { echo "FAIL $1: $(head -1 "$n.err")"; return; }
-    "$D" $X --edition $e $f --no-precompiled ${p:--C panic=abort} "$1" -o "$n.p" 2>/dev/null; cmp -s "$n.d" "$n.p" || echo "FAIL $1: other bytes without the code of the images"
+    "$D" $X --edition $e $f --no-precompiled ${p:--C panic=abort} "$1" -o "$n.p" 2>/dev/null
+    # Lines within macros of the library only its image knows exactly.
+    if [[ " $f " == *" -g "* ]]; then
+        "$D" $X --edition $e $f -C strip=debuginfo ${p:--C panic=abort} "$1" -o "$n.d0" 2>/dev/null
+        "$D" $X --edition $e $f -C strip=debuginfo --no-precompiled ${p:--C panic=abort} "$1" -o "$n.p0" 2>/dev/null
+        cmp -s "$n.d0" "$n.p0"
+    else cmp -s "$n.d" "$n.p"; fi || echo "FAIL $1: other bytes without the code of the images"
     for k in r d; do "$n.$k" > "$n.$k.out" 2>/dev/null; echo "exit $?" >> "$n.$k.out"; done
     if cmp -s "$n.r.out" "$n.d.out"; then echo ok; else echo "FAIL $1: another output"; fi; rm -f "$n".*
 }

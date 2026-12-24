@@ -60,13 +60,81 @@ impl Fx<'_> {
     }
     /// If nothing says what type `ty` is: tells it at the variable in front of the `.` before `q`, where that is declared, or else at the end of the value there.
     #[cold]
-    pub(super) fn untold(&self, ty: Ty, q: u32) {
+    pub(super) fn untold(&self, mut ty: Ty, q: u32) {
+        ty = self.sh(ty);
+        while mods(ty) != 0 { ty = self.deref_ty(ty).1; }
         if !self.is_var(ty) || matches!(self.lk(ty), Lt::IntVar | Lt::FloatVar) { return; }
         self.untold_of(q - 2, q - 2)
     }
     /// The same for the variable at `var`, else at `q`.
     #[cold]
     pub(super) fn untold_of(&self, var: u32, q: u32) -> ! { fail(self.declared(var).unwrap_or(q), "type annotations needed") }
+    /// The type of an argument is wrong, at `q`. If the call has another number of arguments than the fn has parameters, that is told, as rustc does.
+    #[cold]
+    pub(super) fn miscounted(&self, q: u32) {
+        let (g, (open, wanted)) = (self.g, self.counted);
+        if g.tok(open) & 63 != k::LP { return; }
+        let end = open + (g.tok(open) >> 6);
+        if q <= open || q >= end { return; }
+        let (mut p, mut n) = (open + 1, 0);
+        while p < end {
+            let t = g.tok(p);
+            match t & 63 {
+                // The error is within a block or another call, or commas may stand between angles or the bars of a closure.
+                k::LP | k::LB | k::LC | k::NTO => { let close = p + (t >> 6); if p < q && q < close { return; } p = close; }
+                k::OR | k::OROR | k::PATH if t != k::PATH || matches!(g.tok(p + 1), k::LT | k::SHL) => return,
+                k::COMMA => n += 1,
+                _ => {}
+            }
+            p += 1;
+        }
+        if end > open + 1 && g.tok(end - 1) != k::COMMA { n += 1; }
+        if wanted >> 31 == 0 && n != wanted { fail(self.before(open), format!("this function takes {wanted} arguments")); }
+    }
+    /// `&x as *const u8`, where `x` is an integer or a float of which no more is known, or an array of such: the cast does not
+    /// tell what it is. When all else is known it must be right as it is.
+    #[cold]
+    pub(super) fn cast_later(&mut self, e: E, from: Ty, to: Ty) -> Option<E> {
+        let ((kf, a), (kt, b)) = (self.der(from), self.der(to));
+        if kf > MUTREF { return None; }
+        let open = |x: &Self, t: Ty| { let t = x.sh(t); (mods(t) == 0 && t & LOCAL != 0 && matches!(x.lk(t), Lt::IntVar | Lt::FloatVar)).then_some(t) };
+        let known = |x: &Self, t: Ty| { let t = x.sh(t); (mods(t) == 0 && t & LOCAL == 0 && (is_int(t) || is_float(t))).then_some(t) };
+        let list = if let Lt::Array(el, n) = self.lk_any(a) { Some((el, n)) } else { None };
+        let slice = if let Lt::Slice(el) = self.lk_any(b) { Some(el) } else { None };
+        let (is, wants) = match (list, slice) {
+            (Some((el, _)), Some(b)) => (open(self, el)?, known(self, b)?),
+            (Some((el, _)), None) if kt >= CPTR => (open(self, el)?, known(self, b)?),
+            (None, None) => (open(self, a)?, known(self, b)?),
+            _ => return None,
+        };
+        self.ptr_casts.push((is, wants, from, to, self.p - 1));
+        let (Some((_, n)), Some(_)) = (list, slice) else { return Some(e.typed(to)) };
+        let p = self.s(e);
+        Some(E::new(to, F(p, self.len_val(n))))
+    }
+    /// All types are known: were those casts right?
+    #[cold]
+    pub(super) fn settle_casts(&mut self) {
+        for (is, wants, from, to, tk) in std::mem::take(&mut self.ptr_casts) {
+            if self.norm(is, true) == wants { continue; }
+            let g = self.g;
+            let at = (0..tk).rev().find(|q| g.tok(*q) == kw(s::AS)).map_or(tk, |q| crate::attr::expr_start(g, q, false));
+            fail(at, format!("casting `{}` as `{}` is invalid", self.tn(from), self.tn(to)));
+        }
+    }
+    /// Does the operand at `q` of a unary operator begin with a name or a string, so that what is wanted of the result says nothing of it?
+    #[inline]
+    pub(super) fn untold_operand(&self, mut q: u32) -> bool {
+        while self.g.tok(q) & 63 == k::LP { q += 1; }
+        matches!(self.g.tok(q) & 63, k::IDENT | k::STR)
+    }
+    /// The operand of a unary operator begins at `tk` and is of type `ty`, a variable: is that at least a number?
+    #[cold]
+    pub(super) fn told_enough(&self, ty: Ty, tk: u32) {
+        if matches!(self.lk(ty), Lt::IntVar | Lt::FloatVar) { return; }
+        if self.p == tk + 1 { self.untold_of(tk, tk - 1); }
+        fail(tk - 1, "type annotations needed")
+    }
     /// Where the variable that is at `q`, not a field or a path, is declared by a `let` or as the parameter of a closure.
     fn declared(&self, q: u32) -> Option<u32> {
         let name = self.g.tok(q);

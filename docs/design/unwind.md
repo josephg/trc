@@ -77,7 +77,7 @@ a program in a prologue see a wrong frame there.) FDEs of neighbours that are al
 *Routines* (`rt_*`, compiled by tools/routines.sh) need entries too; `routines::UP` has half of what they need.
 
 ## Tables
-Per fn with something due, a record in `__TEXT,__const` or `.rodata`, which the unwinder hands to the personality (LSDA). Our own format, as nobody else reads it; all addresses relative, so that the loader has nothing to do.
+Per fn with something due, a record in `__TEXT,__const` or `.rodata`, which the unwinder hands to the personality (LSDA). Our own format, as nobody else reads it (on FreeBSD with a byte 0xFF before it, which its libunwind asks for); all addresses relative, so that the loader has nothing to do.
 ```
 fn:    kind (cleanup | try | abort | abort in cleanup), rows, nodes
 row:   distance from the last one (varint), node      what is due from this return address on, until the next row
@@ -222,7 +222,7 @@ Each can be merged by itself.
 5. **Real std** over it: threads and `join`. 245 files of tests/ui use `catch_unwind`, `resume_unwind`, `spawn` or the like; 161 have `needs-unwind`.
    Done on arm64 macOS: `tests/realstd/unwind.rs` and `poison.rs` print what rustc's programs print. As built:
    - Panics of both cores take one way: `__unwind_said` gets text and place of a failed check (`rt_report` in its "gives" mode, which prints nothing), `__unwind_start` passes them to `panic_impl`, so hook, count and payload are std's.
-   - The reader of rows is `core/src/lib/pers.rs`, for our core and the real one; what it calls differs: `panic_nounwind` and `panic_nounwind_nobacktrace` of the real core for a frame that may not unwind and for a panic in a drop.
+   - The reader of rows is `core/src/lib/pers.rs`; it calls `panic_nounwind` and `panic_nounwind_nobacktrace` of core for a frame that may not unwind and for a panic in a drop.
    - std has both crates `panic_unwind` and `panic_abort` in its images, with the same symbols. `attr::connect` takes the one that `-C panic` asks for; while a library is compiled neither counts.
    - `tools/realstd.sh` compiles the library with `-C panic=unwind`, as rustc ships it: `std::sync::poison` is under that cfg, and a Mutex would never be poisoned otherwise. Programs without the flag still get `panic_abort`.
    - `eh_personality` is accepted and never called.

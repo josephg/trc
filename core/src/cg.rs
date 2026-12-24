@@ -6,7 +6,7 @@
 //! is empty and there is nothing to merge.
 //!
 //! This file walks the IR and places values; `Emit` is what a machine adds to it: its registers and how each step is encoded.
-use crate::{glob::*, ir::*, link::Batch, places::*, unwind::*, util::VArr};
+use crate::{glob::*, ir::*, lines::Lines, link::Batch, nudge::*, places::*, unwind::*, util::VArr};
 use std::sync::atomic::Ordering::Relaxed;
 
 /// Growable raw code buffer in reserved memory. Positions are in bytes.
@@ -49,9 +49,15 @@ pub trait Gen: Send + Sync + Sized {
     /// What `Raw` has for wasm.
     fn raw_sigs(&self) -> (&[u8], &[u8]) { (&[], &[]) }
     fn code(&self) -> &Code;
+    /// A batch begins here; what the code of it needs of its place: see `nudge.rs`.
+    fn begin(&mut self) {}
+    fn need(&self) -> [u32; 2] { [0; 2] }
     fn relocs(&self) -> &Vec<Reloc>;
     fn sites(&self) -> &Sites;
     fn unw(&self) -> &Unw;
+    fn lines(&self) -> &Lines { &crate::lines::NO_LINES }
+    /// What comes is another instance: with `-g`, no line of the last one holds for it.
+    fn apart(&mut self) {}
     fn stats(&self) -> &Stats;
     /// Appends what `o` has made; how far its code, relocations, frames and `Sites` move with that.
     fn absorb(&mut self, o: Self) -> [u32; 4];
@@ -130,6 +136,8 @@ pub trait Emit: Sized {
     fn pick(&mut self, d: u32, s: u32, cc: u32);
     fn set_const(&mut self, d: u32, v: i64);
     fn jump_end(&mut self);
+    /// So many bytes that do nothing.
+    fn nops(&mut self, n: u32);
     fn jump_cold(&mut self);
     /// The end of the program, as `intrinsics::abort` wants it.
     fn halt(&mut self);
@@ -207,10 +215,11 @@ pub struct Cg<I> {
     pub free: u64,
     pub owner: [u32; 64],
     pub labpos: Vec<u32>,
+    pub nudge: Nudge,
     pub fix: Vec<(u32, u32)>, // (branch word, label)
     pub cold: Vec<Site>, /// The instruction whose code is being made; the operands of a check, where they are.
     pub cur: u32, pub opnds: (Opnd, Opnd),
-    pub sites: Sites, pub unw: Unw, /** What is due from where on, and the steps. */ pub rows: Vec<(u32, u32)>, pub steps: Vec<Act>, /** The coroutine whose body this is. */ pub fut: Ty, /** Per node its step, or `NONE - 1`; what is due now; what else is while a value is dropped in pieces, the last piece first. */ pub nodes: Vec<u32>, pub now: u32, pub left: Vec<u32>, /** In a leaf: a check has made a frame. */ pub stubs: bool, /** Which of `Ir::at` comes next. */ pub nat: usize,
+    pub sites: Sites, pub lines: Lines, pub unw: Unw, /** What is due from where on, and the steps. */ pub rows: Vec<(u32, u32)>, pub steps: Vec<Act>, /** The coroutine whose body this is. */ pub fut: Ty, /** Per node its step, or `NONE - 1`; what is due now; what else is while a value is dropped in pieces, the last piece first. */ pub nodes: Vec<u32>, pub now: u32, pub left: Vec<u32>, /** In a leaf: a check has made a frame. */ pub stubs: bool, /** Which of `Ir::at` comes next. */ pub nat: usize,
     pub keys: Vec<(u32, u32)>,
     pub rets: Vec<u32>,
     pub frame: u32,
@@ -243,15 +252,19 @@ pub struct Cg<I> {
 }
 impl<I: Send + Sync> Gen for Cg<I> where Cg<I>: Emit {
     fn new(cap: usize, sure: usize) -> Self {
-        Cg { vlast: (0, 0, NOREF), insts: Default::default(), modes: false, extra: 0, more: 0, ix: None, aligns: 0, code: Code::new(cap, sure), relocs: vec![], home: vec![], kinds: vec![], loc: vec![], free: 0, owner: [0; 64], labpos: vec![], fix: vec![], cold: vec![], cur: 0, opnds: (Opnd::No, Opnd::No), sites: Default::default(), unw: Default::default(), rows: vec![], steps: vec![], fut: NONE, nodes: vec![], now: NONE, left: vec![], stubs: false, nat: 0, keys: vec![], rets: vec![], frame: 0, spill_base: 0, spill_cap: 0, nspill: 0, slots_free: vec![], lazy: 0, saved: 0, overflow: false, leaf: false, start: 0, tracks: false, uses: vec![], live_lazy: vec![], stats: Stats::default(), fl: vec![], icache: vec![(0, 0, 0); 1024], quiet: false, busy: 0, depth: 0, out: 0, csig: None, vregs: None, isa: std::marker::PhantomData }
+        Cg { vlast: (0, 0, NOREF), insts: Default::default(), modes: false, extra: 0, more: 0, ix: None, aligns: 0, code: Code::new(cap, sure), relocs: vec![], home: vec![], kinds: vec![], loc: vec![], free: 0, owner: [0; 64], labpos: vec![], nudge: Nudge::new(if Self::HAS_ZR { 4 } else { 1 }), fix: vec![], cold: vec![], cur: 0, opnds: (Opnd::No, Opnd::No), sites: Default::default(), lines: Default::default(), unw: Default::default(), rows: vec![], steps: vec![], fut: NONE, nodes: vec![], now: NONE, left: vec![], stubs: false, nat: 0, keys: vec![], rets: vec![], frame: 0, spill_base: 0, spill_cap: 0, nspill: 0, slots_free: vec![], lazy: 0, saved: 0, overflow: false, leaf: false, start: 0, tracks: false, uses: vec![], live_lazy: vec![], stats: Stats::default(), fl: vec![], icache: vec![(0, 0, 0); 1024], quiet: false, busy: 0, depth: 0, out: 0, csig: None, vregs: None, isa: std::marker::PhantomData }
     }
     fn link(g: &G, cgs: &[Self], batches: &[Batch], fnpos: &VArr<(u32, u32)>, o: crate::link::Order, threads: usize) -> (*mut u8, usize) { <Self as Emit>::link(g, cgs, batches, fnpos, o, threads) }
-    fn old(r: &crate::pre::Raw) -> Self { let mut x = Self::new(0, 0); (x.code, x.relocs, x.sites, x.unw) = (Code::old(r.code), crate::pre::lent(crate::pre::list(r.relocs)), Sites::lent(r), Unw::lent(r)); x }
+    fn old(r: &crate::pre::Raw) -> Self { let mut x = Self::new(0, 0); (x.code, x.relocs, x.sites, x.lines, x.unw) = (Code::old(r.code), crate::pre::lent(crate::pre::list(r.relocs)), Sites::lent(r), Lines::lent(r), Unw::lent(r)); x }
     fn code(&self) -> &Code { &self.code }
+    fn begin(&mut self) { self.nudge.begin(self.code.n as u32); }
+    fn need(&self) -> [u32; 2] { self.nudge.need() }
     fn relocs(&self) -> &Vec<Reloc> { &self.relocs }
     fn sites(&self) -> &Sites { &self.sites }
+    fn lines(&self) -> &Lines { &self.lines }
+    fn apart(&mut self) { self.lines.end(self.code.n as u32); }
     fn unw(&self) -> &Unw { &self.unw }
-    fn absorb(&mut self, o: Self) -> [u32; 4] { let mut l = absorb(&mut self.code, &mut self.relocs, &mut self.sites, (&o.code, o.relocs, &o.sites)); l[2] = self.unw.frs.len() as u32; self.unw.absorb(o.unw, l[0]); l }
+    fn absorb(&mut self, o: Self) -> [u32; 4] { let mut l = absorb(&mut self.code, &mut self.relocs, &mut self.sites, (&o.code, o.relocs, &o.sites)); l[2] = self.unw.frs.len() as u32; self.unw.absorb(o.unw, l[0]); self.lines.absorb(&o.lines, l[0]); l }
     fn stats(&self) -> &Stats { &self.stats }
     fn depth(&mut self, d: u32) {
         self.depth = d;
@@ -267,16 +280,17 @@ impl<I: Send + Sync> Gen for Cg<I> where Cg<I>: Emit {
             self.sites.none(self.start); self.unw.note(n0 as u32, NONE);
             return (n0 as u32, self.code.n as u32);
         }
-        let mut cap = 0; self.out = 0; self.more = 0;
+        let mut cap = 0; self.out = 0; self.more = 0; self.nudge.pads.clear();
         loop {
             self.overflow = false;
             self.spill_cap = cap;
             self.go(g, b, is_main);
-            if !self.overflow { break; }
-            self.sites.raw.clear();
-            cap = self.nspill + 8;
-            // This time in registers, if some are left.
-            self.more = if self.more == 0 && self.modes { self.nspill } else { 0 };
+            if self.overflow {
+                cap = self.nspill + 8;
+                // This time in registers, if some are left.
+                self.more = if self.more == 0 && self.modes { self.nspill } else { 0 };
+            } else if !self.nudge.again(&self.relocs[r0..]) { break; }
+            self.sites.raw.clear(); if g.lines { self.lines.undo(); }
             self.code.hi = self.code.hi.max(self.code.n); self.code.n = n0; self.relocs.truncate(r0);
         }
         if !self.sites.raw.is_empty() || b.track { self.track(g, b); } else { self.sites.none(self.start); }
@@ -290,6 +304,7 @@ impl<I: Send + Sync> Gen for Cg<I> where Cg<I>: Emit {
     fn glue(&mut self, g: &G, t: Ty) {
         let [me, x, _] = Self::KEEP;
         let start = self.code.n as u32;
+        if g.lines { self.lines.glue(g, start); }
         self.unw.note(start, Self::glue_word(2, 0)); self.glue_enter(2);
         self.mov(me, Self::arg(0));
         self.rows.clear(); self.steps.clear();
@@ -300,7 +315,7 @@ impl<I: Send + Sync> Gen for Cg<I> where Cg<I>: Emit {
             if rows { let s = self.step(Do::Rest(Seat { r: x, off: vec![0] }, g.layout(e).size, target), own.at(o as i32), None, vec![], NONE); self.row(s); }
             let top = self.code.n as u32;
             self.addi(Self::arg(0), me, o as i64);
-            self.bl(g, target);
+            self.bl_drop(g, e, target);
             self.addi(me, me, g.layout(e).size as i64);
             self.count_down(x, top);
             self.glue_leave(2); self.ret();
@@ -315,11 +330,16 @@ impl<I: Send + Sync> Gen for Cg<I> where Cg<I>: Emit {
             let f = g.own_drop(a, t, self.depth + 1); self.bl(g, f);
             self.row(NONE);
         }
-        let fields = |s: &mut Self, f: &[(u32, u32, Ty)]| for (i, x) in f.iter().enumerate() {
-            if rows { let up = due(s, &f[i + 1..], &vec![], NONE); s.row(up); }
-            let (target, o) = g.drop_at(x.2, al, s.depth + 1);
-            s.addi(Self::arg(0), me, g.field_off(t, x.1) as i64 + o as i64);
-            if i + 1 < f.len() { s.bl(g, target); } else { s.glue_leave(2); s.tail(target); }
+        let fields = |s: &mut Self, f: &[(u32, u32, Ty)]| {
+            // While field `i` is dropped, those behind it are due: `after[i]`, one chain for all of them.
+            let mut after = vec![NONE; if rows { f.len() } else { 0 }];
+            for i in (1..after.len()).rev() { after[i - 1] = due(s, &f[i..i + 1], &vec![], after[i]); }
+            for (i, x) in f.iter().enumerate() {
+                if rows { s.row(after[i]); }
+                let (target, o) = g.drop_at(x.2, al, s.depth + 1);
+                s.addi(Self::arg(0), me, g.field_off(t, x.1) as i64 + o as i64);
+                if i + 1 < f.len() { s.bl_drop(g, x.2, target); } else { s.glue_leave(2); s.tail(target); }
+            }
         };
         if l.is_empty() || l[0].0 != NONE {
             if !l.is_empty() { let e = g.enc(t); if e.one == NONE { self.tag(e.kind, x, me, e.off as i32); } }
@@ -339,12 +359,13 @@ impl<I: Send + Sync> Gen for Cg<I> where Cg<I>: Emit {
     fn moved(&mut self, g: &G, t: Ty) {
         let l = g.layout(t);
         let z = up(l.size as u64, 4) as i64;
+        if g.lines { let n = self.code.n as u32; self.lines.glue(g, n); }
         self.unw.note(self.code.n as u32, Self::glue_word(2, z as u32)); self.glue_enter(2);
         self.addi(Self::SP, Self::SP, -z);
         self.copy(Self::SP, 0, Self::arg(0), 0, l.size);
         let (target, o) = g.drop_target(t, self.depth + 1);
         self.addi(Self::arg(0), Self::SP, o as i64);
-        self.bl(g, target);
+        self.bl_drop(g, t, target);
         self.addi(Self::SP, Self::SP, z);
         self.glue_leave(2); self.ret();
     }
@@ -603,6 +624,7 @@ impl<I> Cg<I> where Cg<I>: Emit {
         self.spill_base = mem; self.nspill = 0; self.slots_free.clear();
         self.frame = (mem + self.spill_cap * 8 + 15) & !15;
         self.modes = b.lib & crate::pre::OPT != 0 || g.opt.has(crate::opt::MODES);
+        self.nudge.on = b.lib & crate::pre::OPT != 0 || g.opt.has(crate::opt::PLACE); self.nudge.backs.clear(); self.nudge.done = 0;
         self.extra = if !self.modes || b.cabi { 0 } else if self.leaf { Self::EXTRA & !self.busy } else { Self::EXTRA };
         for _ in 0..self.more { let m = Self::CALLEE & !self.saved & !self.busy; if m == 0 { break; } let r = 1 << m.trailing_zeros(); self.saved |= r; self.extra |= r; }
         self.free = self.temps() | Self::FTEMPS | self.extra | if b.ncalls != 0 { Self::ARGS } else { 0 };
@@ -612,6 +634,7 @@ impl<I> Cg<I> where Cg<I>: Emit {
         (self.start, self.tracks) = (self.code.n as u32, b.track);
         self.labpos.clear(); self.labpos.resize(b.labels.len(), u32::MAX);
         if self.loc.len() < b.insts.len() { self.loc.resize(b.insts.len() * 2, DEADL); }
+        if g.lines { let at = self.start; self.lines.begin(g, b, at); }
         self.enter();
         if b.cabi { self.c_params(g, b); } else { self.params(g, b); }
         if b.ndrops != 0 { self.flags(b); }
@@ -622,15 +645,22 @@ impl<I> Cg<I> where Cg<I>: Emit {
         let mut returns = false;
         // Where something else is due next; the program may not want to know.
         let at = |k: usize| if g.unwind { b.due.get(k).map_or(usize::MAX, |d| d.0 as usize) } else { usize::MAX };
-        let (mut nd, mut next) = (0, at(0));
+        // And where the next line begins.
+        let new = |k: usize| b.notes.lines.get(k).map_or(usize::MAX, |l| l.i as usize);
+        let (mut nd, mut nl) = (0, 0);
+        let mut next = at(0).min(new(0));
         while i < n {
             let ins = &b.insts[i];
-            if next <= i { while next <= i { nd += 1; next = at(nd); } self.now = self.node(g, b, b.due[nd - 1].1); self.row(self.now); }
+            if next <= i {
+                if at(nd) <= i { while at(nd) <= i { nd += 1; } self.now = self.node(g, b, b.due[nd - 1].1); self.row(self.now); }
+                if new(nl) <= i { while new(nl) <= i { nl += 1; } let n = self.code.n as u32; self.lines.row(&b.notes.lines[nl - 1], n); }
+                next = at(nd).min(new(nl));
+            }
             self.cur = i as u32;
             match ins.op {
-                op::LABEL => { self.lazy = 0; let l = Self::label(b, ins.a); self.labpos[l as usize] = self.code.n as u32; }
+                op::LABEL => { self.lazy = 0; let l = Self::label(b, ins.a); if !self.nudge.pads.is_empty() { self.pad(l); } self.labpos[l as usize] = self.code.n as u32; }
                 op::JMP => { if !(i + 1 < n && b.insts[i + 1].op == op::LABEL && Self::label(b, b.insts[i + 1].a) == Self::label(b, ins.a)) { self.jump(b, ins.a); } i = self.skip(b, i); continue; }
-                op::TRAP => { if (ins.a, ins.b) == (0, 1) { self.halt(); } else { self.jump_cold(); } i = self.skip(b, i); continue; }
+                op::TRAP => { if (ins.a, ins.b) == (0, 1) { self.halt(); } else if g.lines && !Self::HAS_ZR { let n = self.code.n as u32; let was = self.lines.fails(g, b, n, i as u32); self.jump_cold(); let n = self.code.n as u32; self.lines.back(n, was); } else { self.jump_cold(); } i = self.skip(b, i); continue; }
                 op::RETG => {
                     let t = g.inner(res(g, b.ltres, ins.ty));
                     let l = g.layout(t);
@@ -644,7 +674,7 @@ impl<I> Cg<I> where Cg<I>: Emit {
                     if i < n_ { self.jump_end(); }
                     continue;
                 }
-                op::SIZEOF => if ins.uses != 0 || ins.a == intr::SAME as u32 { let v = g.about(ins.a, res(g, b.ltres, ins.ty)); if ins.uses != 0 { let d = self.dst(b, i); self.movi(d, v); self.fin(b, i, d); } },
+                op::SIZEOF => if ins.uses != 0 { let v = g.about(ins.a, res(g, b.ltres, ins.ty)); let d = self.dst(b, i); self.movi(d, v); self.fin(b, i, d); },
                 // Evaluated even if nobody uses it: that may fail.
                 op::ACONST | op::ACADDR => { let v = crate::ceval::inst(g, ins.a, res(g, b.ltres, ins.b)); if g.kinsts[v as usize].over { self.jump_cold(); } if ins.uses != 0 {
                     let d = self.dst(b, i);
@@ -703,7 +733,7 @@ impl<I> Cg<I> where Cg<I>: Emit {
                 op::NOP | op::INITP | op::MOVEP | op::VARP => {}
                 op::DROP => self.drop_value(g, b, i),
                 op::DSET => self.set_flags(b, *ins),
-                op::CHKIDX | op::CHKLE | op::CHKEQ | op::CHKNE => { let k = if ins.op >= op::CHKEQ { g.layout(res(g, b.ltres, ins.ty)).kind } else { KPTR }; self.check(b, *ins, k); self.opnds = (Opnd::No, Opnd::No); }
+                op::CHKIDX | op::CHKLE | op::CHKNE => { let k = if ins.op == op::CHKNE { g.layout(res(g, b.ltres, ins.ty)).kind } else { KPTR }; self.check(b, *ins, k); self.opnds = (Opnd::No, Opnd::No); }
                 op::FENCE => self.fence(ins.a != 0),
                 op::HIDE => self.drop1(b, ins.a),
                 _ => {
@@ -728,7 +758,9 @@ impl<I> Cg<I> where Cg<I>: Emit {
                 if k != 0 && b.due[k - 1].0 > i { k = b.due.partition_point(|d| d.0 <= i); } else { while k < b.due.len() && b.due[k].0 <= i { k += 1; } }
                 if k != was { was = k; let d = self.node(g, b, if k == 0 { NONE } else { b.due[k - 1].1 }); self.row(d); }
             }
+            let was = if g.lines { let n = self.code.n as u32; self.lines.far(b, s.i & !BY0, n); self.lines.fails(g, b, n, s.i) } else { None };
             let t = self.trap(); self.patch(s.at as usize, t); self.site(s);
+            if was.is_some() { let n = self.code.n as u32; self.lines.back(n, was); }
         }
         let mut miss = u32::MAX;
         for j in 0..self.fix.len() {
@@ -753,12 +785,21 @@ impl<I> Cg<I> where Cg<I>: Emit {
     #[inline]
     pub fn cold_at(&mut self, at: u32) { self.cold.push(Site { at, i: self.cur, x: self.opnds.0, y: self.opnds.1 }); }
     fn track(&mut self, g: &G, b: &Ir) {
-        if g.loud && g.report.load(Relaxed) == NONE {
-            if g.unwinds && g.real_core() { g.ask_unwind(); }
+        if g.loud && g.report.load(Relaxed) == NONE && g.has_core() {
+            if g.unwinds { g.ask_unwind(); }
             g.report.store(g.instance(FRT + crate::routines::REPORT, g.intern_tuple(&[t::UNIT]), 0), Relaxed);
         }
         let (start, up) = (self.start, self.up()); self.sites.end(g, b, start, up);
     }
+    /// The `nop`s in front of a label.
+    #[cold]
+    fn pad(&mut self, l: u32) {
+        let Some(&(at, n)) = self.nudge.pads.get(self.nudge.done) else { return };
+        if at == l { self.nudge.done += 1; self.nops(n); }
+    }
+    /// A jump back to label `l` ends here.
+    #[inline(always)]
+    pub fn back(&mut self, l: u32) { if self.nudge.on { self.nudge.backs.push(Back { label: l, top: self.labpos[l as usize], end: self.code.n as u32 }); } }
     /// Skips unreachable instructions after a jump; returns the next index to process.
     pub fn skip(&mut self, b: &Ir, i: usize) -> usize { self.free |= self.temps() | Self::FTEMPS | self.extra; self.lazy = 0; let mut j = i + 1; while j < b.insts.len() && b.insts[j].op != op::LABEL { j += 1; } j }
     /// Incoming register `r` of a parameter whose class was unknown in the generic body: spill to its local.
@@ -892,7 +933,9 @@ impl<I> Cg<I> where Cg<I>: Emit {
         if sret != NOREF { let (n, off) = self.base(b, sret, Self::SRET); self.addi(Self::SRET, n, off as i64); }
         // System V wants to know, in `al`.
         if let Some(n) = self.vregs.take() { if g.target.arch == crate::target::Arch::X64 { self.movi(Self::R0, n as i64); } }
+        let was = if g.lines && ins.a & GENF != 0 { let n = self.code.n as u32; self.lines.shim(g, b, n, ins.a) } else { None };
         if target == NONE { self.call_reg(Self::B); } else { self.call_to(g, target); }
+        if was.is_some() { let n = self.code.n as u32; self.lines.back(n, was); }
         if self.nat < b.at.len() { self.called(g, b, i as u32, target); }
         self.free |= Self::ARGS;
         if let Some(r) = cres { return self.c_result(r); }
@@ -955,7 +998,7 @@ impl<I> Cg<I> where Cg<I>: Emit {
     pub fn row(&mut self, d: u32) { if self.rows.last().map_or(NONE, |r| r.1) != d { self.rows.push((self.code.n as u32, d)); } }
     /// A new step on top of `up`; its number.
     fn step(&mut self, what: Do, at: Seat, flag: Option<i32>, only: Only, up: u32) -> u32 { self.steps.push(Act { what, at, flag, only, up }); self.steps.len() as u32 - 1 }
-    fn wrote(&mut self, g: &G, k: u8, at: u32) { if self.unw.due(k, at, &self.rows, &self.steps) { g.ask_unwind(); } }
+    fn wrote(&mut self, g: &G, k: u8, at: u32) { if self.unw.due(g.target.os == "freebsd", k, at, &self.rows, &self.steps) { g.ask_unwind(); } }
     /// The step for a node.
     fn node(&mut self, g: &G, b: &Ir, i: u32) -> u32 {
         // From the lowest one up that has no step yet.
@@ -1080,10 +1123,16 @@ impl<I> Cg<I> where Cg<I>: Emit {
         let (target, o) = g.drop_at(t, al, self.depth + 1);
         let (n, off) = self.base(b, ins.a, Self::arg(0));
         self.addi(Self::arg(0), n, off as i64 + o as i64);
-        self.bl(g, target);
+        self.bl_drop(g, t, target);
         if let Some(at) = skip { let n = self.code.n as u32; self.patch(at, n); }
     }
     pub fn bl(&mut self, g: &G, target: u32) { self.call_to(g, target); self.free |= Self::ARGS; }
+    /// Calls what drops a value of type `t`.
+    fn bl_drop(&mut self, g: &G, t: Ty, target: u32) {
+        let was = if g.lines { let n = self.code.n as u32; self.lines.drops(g, n, t) } else { None };
+        self.bl(g, target);
+        if g.lines { let n = self.code.n as u32; self.lines.back(n, was); }
+    }
     /// Skips what follows, up to where the result gets patched to, unless the flag is set.
     pub fn if_flag(&mut self, l: u32) -> Option<usize> { Some(self.unless_flag(!self.home[l as usize])) }
     /// Drops what is left of the value of type `t` whose path is `st[q].0`, at `at`: the address in a slot, or the frame, plus an offset, which

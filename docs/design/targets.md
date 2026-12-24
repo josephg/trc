@@ -138,7 +138,7 @@ messages for programs in error are the same. `tools/freebsd_host.sh` repeats thi
   (`limits -w`) does not stop it. With bit 0 of `vm.overcommit` set, reservations must fit into the swap there is, so the compiler should end with "mmap of .. bytes failed" (not tried; `MAP_GUARD` and `mprotect` would be the way out). `ulimit -v` does not work with it on any system. `MAP_NOCORE` keeps the reservations out of core files.
 - Huge pages: no calls to `madvise`; the kernel makes them by itself. Whether `MAP_ALIGNED_SUPER` helps has not been measured.
 - Threads: as many as `available_parallelism` says; stacks of 64 and 256 MB are only reserved. Temporary files, executable bit, `current_exe`, times of files: std's, no difference seen.
-- `image::ID` has the system in it: an image or library made by a compiler on another system is refused ("made by another version of derust"), though its bytes differ in nothing but that number and the checksums over it. `image::own` (images inside the compiler, `tools/embed.sh`) works.
+- `image::ID` has the system in it: an image or library made by a compiler on another system is refused ("made by another version of derust"), though its bytes differ in nothing but that number and the checksums over it.
 - Scripts: bash is in `/usr/local/bin`, so they are called as `bash tests/reject.sh`; there is no `flock`, so none of the locks of leaf.
 
 ### Wasm

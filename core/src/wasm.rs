@@ -202,13 +202,13 @@ impl Gen for Wasm {
                 op::DROP => self.drop_value(g, b, i),
                 op::HIDE => self.drop1(b, ins.a),
                 op::DSET => { let l = if ins.b == 0 { std::slice::from_ref(&ins.a) } else { &b.extra[ins.a as usize..(ins.a + ins.b) as usize] }; for &l in l { let h = self.home[l as usize]; if h != i32::MAX { self.i32(ins.x as i32); self.set(h as u32); } } }
-                op::CHKEQ | op::CHKNE => { let k = g.layout(res(g, b.ltres, ins.ty)).kind; self.check(g, b, k, if ins.op == op::CHKEQ { op::NE } else { op::EQ }, ins); }
+                op::CHKNE => { let k = g.layout(res(g, b.ltres, ins.ty)).kind; self.check(g, b, k, op::EQ, ins); }
                 op::CHKIDX | op::CHKLE => { self.check(g, b, 10, if ins.op == op::CHKIDX { op::GE } else { op::GT }, ins); }
                 op::NOP | op::INITP | op::MOVEP | op::VARP | op::RET2 => {}
                 // Evaluated even if nobody uses it: that may fail.
                 op::ACONST | op::ACADDR if ins.uses == 0 => { let v = crate::ceval::inst(g, ins.a, res(g, b.ltres, ins.b)); if g.kinsts[v as usize].over { self.i32(1); self.trap(g, b); } }
                 _ => {
-                    if ins.uses == 0 && matches!(ins.op, op::LOAD | op::PADD | op::FIELD | op::ELEM | op::CAST | op::FCONST | op::ISVAR | op::DISC | op::PICK | op::UN | op::ROR | op::BITS | op::WMUL..=op::GE | op::AND..=op::OR | op::NOT | op::SIZEOF | op::FNADDR) && !(ins.op == op::SIZEOF && ins.a == intr::SAME as u32) { if !matches!(ins.op, op::SIZEOF | op::FNADDR | op::FCONST) { self.drop1(b, ins.a); } if matches!(ins.op, op::ELEM | op::ROR | op::WMUL..=op::GE | op::AND..=op::OR) { self.drop1(b, ins.b); } }
+                    if ins.uses == 0 && matches!(ins.op, op::LOAD | op::PADD | op::FIELD | op::ELEM | op::CAST | op::FCONST | op::ISVAR | op::DISC | op::PICK | op::UN | op::ROR | op::BITS | op::WMUL..=op::GE | op::AND..=op::OR | op::NOT | op::SIZEOF | op::FNADDR) { if !matches!(ins.op, op::SIZEOF | op::FNADDR | op::FCONST) { self.drop1(b, ins.a); } if matches!(ins.op, op::ELEM | op::ROR | op::WMUL..=op::GE | op::AND..=op::OR) { self.drop1(b, ins.b); } }
                     else if ins.x != FUSED { self.value(g, b, i); }
                 }
             }
@@ -358,7 +358,7 @@ impl Wasm {
         if x.is_none() && place == NONE { self.bl(FAIL); return self.op(0); }
         if place != NONE { self.get(place); } else { self.op(0x41); self.rel(ROBJ | o, 5); }
         let ins = b.insts[self.cur as usize];
-        let k = if matches!(ins.op, op::CHKEQ | op::CHKNE) { self.k(g, b, ins.ty) } else { g.pk };
+        let k = if ins.op == op::CHKNE { self.k(g, b, ins.ty) } else { g.pk };
         for i in 0..2 { match x { None => self.cons(I64, 0), Some(x) if x[i].0 == NONE => self.cons(I64, x[i].1), Some(x) => { self.get(x[i].0); if wt(k) == I32 { self.op(if k & 4 != 0 { EXT_S } else { EXT_U }); } } } }
         self.bl(REPORT); self.op(0);
     }

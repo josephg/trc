@@ -9,8 +9,7 @@ pub mod pn {
     pub const ADD: u32 = 1; pub const SUB: u32 = 2; pub const MUL: u32 = 3; pub const NEG: u32 = 4; pub const SHL: u32 = 5; pub const SHR: u32 = 6;
     /// `ZERO` more: by zero.
     pub const DIV: u32 = 7; pub const REM: u32 = 8; pub const ZERO: u32 = 2; pub const EXPLICIT: u32 = 11;
-    pub const INDEX: u32 = 12; pub const END: u32 = 13; pub const START: u32 = 14; pub const ORDER: u32 = 15; /// Of integers; with their type, see `ints`.
-    pub const EQ: u32 = 16; pub const NE: u32 = 17;
+    pub const INDEX: u32 = 12; pub const END: u32 = 13; pub const START: u32 = 14; pub const ORDER: u32 = 15;
     /// The text stands there: all of it | what `assert!` was given.
     pub const TEXT: u32 = 18; pub const COND: u32 = 19;
     /// See `ubchk.rs`: these end the program, and nobody can catch them. The operands of `ALIGN` are the address, rotated right by the lowest bits, which have
@@ -28,7 +27,7 @@ pub const HERE: u32 = 1 << 8;
 const TEXTS: [&str; 31] = ["", "attempt to add with overflow", "attempt to subtract with overflow", "attempt to multiply with overflow", "attempt to negate with overflow", "attempt to shift left with overflow", "attempt to shift right with overflow",
     "attempt to divide with overflow", "attempt to calculate the remainder with overflow", "attempt to divide by zero", "attempt to calculate the remainder with a divisor of zero", "explicit panic",
     "index out of bounds: the len is \x02 but the index is \x01", "range end index \x01 out of range for slice of length \x02", "range start index \x01 out of range for slice of length \x02", "slice index starts at \x01 but ends at \x02",
-    "assertion `left == right` failed\n  left: \x01\n right: \x02", "assertion `left != right` failed\n  left: \x01\n right: \x02", "", "assertion failed: ",
+    "", "", "", "assertion failed: ",
     "null pointer dereference occurred", "null reference produced", "misaligned pointer dereference: address must be a multiple of 0x\x02 but is 0x\x01", "trying to construct an enum from an invalid value 0x\x01", "", "",
     "\nthread 'main' panicked at ", ":\n", "\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n", "\nthread panicked while processing panic. aborting.\n", "thread caused non-unwinding panic. aborting.\n"];
 
@@ -82,7 +81,7 @@ impl Sites {
             var(&mut self.rec, zig(l as i64 - line)); var(&mut self.rec, col as u64);
             (line, at) = (l as i64, s.at);
             match kind {
-                pn::INDEX..=pn::NE => { if kind >= pn::EQ { self.rec.push(res(g, b.ltres, ins.ty) as u8); } opnd(&mut self.rec, s.x); opnd(&mut self.rec, s.y); }
+                pn::INDEX..=pn::ORDER => { opnd(&mut self.rec, s.x); opnd(&mut self.rec, s.y); }
                 pn::ALIGN | pn::ENUM => { opnd(&mut self.rec, s.x); opnd(&mut self.rec, s.y); }
                 pn::TEXT => { let t = &g.ob(ins.a as usize).bytes; var(&mut self.rec, t.len() as u64); self.rec.extend(t); }
                 pn::COND => { let mut t = String::new(); g.write_text(ins.a, ins.b, &mut t); var(&mut self.rec, t.len() as u64); self.rec.extend(t.as_bytes()); }
@@ -156,7 +155,7 @@ pub fn record(g: &G, b: &Ir, i: usize, zero: bool) -> Option<u32> {
     if g.cut(q).is_some_and(|c| c.file.rank.load(std::sync::atomic::Ordering::Relaxed) == crate::load::RUNTIME) || g.crate_at(q).name == crate::wasmlink::CRATE { return None; }
     let call = a.what() >= pn::CALL;
     let kind = match a.what() { pn::OP => op_kind(ins.op) + if zero { pn::ZERO } else { 0 }, k => k };
-    let ty = if kind >= pn::EQ && kind <= pn::NE { res(g, b.ltres, ins.ty) } else if (pn::INDEX..=pn::ORDER).contains(&kind) { t::USIZE } else if kind == pn::ALIGN { pn::ROT } else if (pn::NULL..=pn::ENUM).contains(&kind) { pn::HEX } else { 0 };
+    let ty = if (pn::INDEX..=pn::ORDER).contains(&kind) { t::USIZE } else if kind == pn::ALIGN { pn::ROT } else if (pn::NULL..=pn::ENUM).contains(&kind) { pn::HEX } else { 0 };
     let own = if kind == pn::TEXT || kind == pn::COND { ins.a } else { 0 };
     // The same place may be compiled with the routine and, for a number that is known, without.
     let two = !call && matches!(ins.op, op::CALL | op::CALLG);
@@ -180,6 +179,12 @@ pub fn record(g: &G, b: &Ir, i: usize, zero: bool) -> Option<u32> {
     }
     let mut m = g.recs.lock().unwrap();
     Some(*m.entry(key).or_insert_with(|| g.new_obj(Obj { unset: vec![], bytes: l, relocs: rel, align: g.pw, cst: false, own: NONE, var: false, val: false })))
+}
+/// What message instruction `i`, with `BY0` or without, panics with, and that instruction.
+pub fn kind_at<'a>(b: &'a Ir, i: u32) -> Option<(u32, &'a Inst)> {
+    let a = &b.at[b.at.binary_search_by_key(&(i & !BY0), |a| a.i).ok()?];
+    let ins = &b.insts[a.i as usize];
+    Some((match a.what() { pn::OP => op_kind(ins.op) + if i & BY0 != 0 { pn::ZERO } else { 0 }, k => k }, ins))
 }
 /// What the operator does when it fails.
 fn op_kind(o: u8) -> u32 { match o { op::ADD => pn::ADD, op::SUB => pn::SUB, op::MUL => pn::MUL, op::NEG => pn::NEG, op::SHL => pn::SHL, op::SHR => pn::SHR, o => pn::DIV + (o == op::REM) as u32 } }

@@ -108,7 +108,7 @@ impl Cg<Arm64> {
     }
     /// The condition after `fcmp`; its opposite holds for NaN where it does not.
     fn fcc(o: u8) -> u32 { match o { op::EQ => EQ, op::NE => NE, op::LT => 4, op::GT => GT, op::LE => LS, _ => GE } }
-    fn to_label(&mut self, b: &Ir, l: u32, word: u32) { let l = Self::label(b, l); self.fix.push((self.code.n as u32, l)); self.w(word); }
+    fn to_label(&mut self, b: &Ir, l: u32, word: u32) { let l = Self::label(b, l); self.fix.push((self.code.n as u32, l)); self.w(word); if self.labpos[l as usize] != u32::MAX { self.back(l); } }
     /// The saved registers, in pairs as compact unwind info has them: bit 2 * i for x19 + 2 * i, from bit 10 on for those of d8 to d15.
     fn pairs(&self) -> u32 { let (r, f) = (self.saved as u32 >> 19, (self.saved >> 40) as u32 & 255); (r | r >> 1) & 0x155 | ((f | f >> 1) & 0x55) << 10 }
     /// `stp` (or `ldp`: bit 22) of the pair `i`, the first of which goes above the other. `at`: 0 at `off`, 1 << 23 the same and moves the stack pointer there, 3 << 22 the other way.
@@ -259,6 +259,7 @@ impl Emit for Cg<Arm64> {
     }
     fn pick(&mut self, d: u32, s: u32, cc: u32) { self.w(0x9a800000 | d | s << 5 | cc << 12 | d << 16); } // csel d, s, d, cc
     fn set_const(&mut self, d: u32, v: i64) { self.movi(d, v); }
+    fn nops(&mut self, n: u32) { for _ in 0..n / 4 { self.w(0xd503201f); } }
     fn jump_end(&mut self) { self.rets.push(self.code.n as u32); self.w(0x14000000); }
     fn halt(&mut self) { self.w(0xd4200020); } // brk #1
     fn jump_cold(&mut self) { self.cold_at(self.code.n as u32); self.w(0x14000000); }
@@ -270,7 +271,7 @@ impl Emit for Cg<Arm64> {
     fn check(&mut self, b: &Ir, ins: Inst, k: u8) {
         let n = self.reg(b, ins.a, A);
         let y = match b.cval(ins.b) { Some(v) if (0..4096).contains(&v) => { self.w(0x7100001f | sf(k) | n << 5 | (v as u32) << 10); Opnd::Imm(v) } _ => { let m = self.reg(b, ins.b, B); self.w(rrr(0x6b00001f | sf(k), 0, n, m)); Opnd::Reg(m) } };
-        self.opnds = (Opnd::Reg(n), y); self.trap_if(match ins.op { op::CHKIDX => HS, op::CHKLE => HI, op::CHKEQ => NE, _ => EQ }); }
+        self.opnds = (Opnd::Reg(n), y); self.trap_if(match ins.op { op::CHKIDX => HS, op::CHKLE => HI, _ => EQ }); }
     fn enter(&mut self) {
         let save = self.save() as i32;
         self.stubs = false;

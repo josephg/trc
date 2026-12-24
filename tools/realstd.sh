@@ -1,7 +1,7 @@
 #!/bin/bash
 # tools/realstd.sh COMPILER OUT [--src RUST] [OPTIONS OF THE COMPILER..] : the real core, alloc and std as images, for programs with `--image OUT/std/libstd`. Experimental.
 # From the component rust-src of the installed rustc, or RUST, a directory with library/ (and library/vendor). core, alloc and std go through tools/realcore.py: it rewrites a copy
-# and blanks what does not compile; OUT/{core,alloc,std}.log tell what. OUT/dep has the crates that std needs. OUT must be new. About half a minute.
+# and blanks what does not compile; OUT/{core,alloc,std}.log tell what. OUT/dep has the crates that std needs. OUT must be new. About two minutes.
 export RUSTUP_AUTO_INSTALL=0; cd "$(dirname "$0")/.." || exit 2; [ $# -ge 2 ] || { sed -n 2,4p tools/realstd.sh; exit 2; }
 D=$(cd "$(dirname "$1")" && pwd)/$(basename "$1"); mkdir -p "$(dirname "$2")"; O=$(cd "$(dirname "$2")" && pwd)/$(basename "$2"); shift 2
 rust=; [ "$1" != --src ] || { rust=$(cd "$2" && pwd); shift 2; }
@@ -10,6 +10,8 @@ rust=${rust:-$(rustc --print sysroot)/lib/rustlib/src/rust}; L=$rust/library V=$
 mkdir "$O" "$O/dep" || exit 2
 opts=(-C debug-assertions=off "$@"); case " $*" in *" wasm32"*) ;; *) opts=(-C panic=unwind "${opts[@]}");; esac; # as rustc has it, also for programs with -C panic=abort
 t=$(printf '%s\n' "$@" | grep -A1 '^--target$' | tail -1); export STD_ENV_ARCH=${t%%-*}; [ "$t" ] || case $(uname -m) in arm64|aarch64) STD_ENV_ARCH=aarch64;; *) STD_ENV_ARCH=x86_64;; esac
+# Images of the library note only the name of the one below them: here they lie in several folders.
+opts+=(-L "$O/core" -L "$O/alloc" -L "$O/dep")
 real() { local c=$1; shift; python3 tools/realcore.py "$D" "$rust" --crate $c --out "$O/$c" --time 600 "$@" > "$O/$c.log" 2>&1; [ -f "$O/$c/lib$c" ] || { tail -5 "$O/$c.log"; exit 1; }; sed -n '/^Blanked/,/^$/p' "$O/$c.log" | awk -v c=$c 'NR > 1 { n += $1 } END { print c ": " n + 0 " items blanked" }'; }
 real core --flags "${opts[*]}"
 real alloc --on "$O/core" --flags "${opts[*]}"

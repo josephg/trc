@@ -168,7 +168,7 @@ What does not grow: names are found by hash, of all crates of an image at once. 
 | At the first use of a target, in a file | compiler stays small; only what is used | once 0.23 s for core with code [M], about 0.5 s for all three (guess); a place that can be written to |
 | By a command | for packages, containers, CI | nobody types it |
 
-**Take the second, with the third as `--print core-image`, which exists**, and `tools/embed.sh` for those who want one file: then with the host's target only. The compiler holds the text of the library, 13.5 MB for the three with comments [M], a fraction of that compressed. A packager runs the command at installation, so users never wait.
+**Take the second, with the third as `--make-std`.** The compiler holds the text of the library, 13.5 MB for the three with comments [M], a fraction of that compressed. A packager runs the command at installation, so users never wait.
 - One thread must make code and tables, as now, so that the file is the same everywhere and libraries fit. 18,000 instances take 0.13 s of one thread on top of 0.1 s [M]. If this is ever too long, threads can compile in any order if the numbers are given out afterwards by the walk that `link::order` does.
 - The key of the file is the hash of the compiler, with the text of the library in it. A crate that builds with another library (`-Zbuild-std`) is an ordinary dependency.
 

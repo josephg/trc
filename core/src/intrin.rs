@@ -54,7 +54,7 @@ impl Fx<'_> {
             // In a fn that tells the place of its caller its body finds out.
             intr::CALLER if !self.g.loud || !self.b.track => { let q = self.g.callpos(self.st); let o = crate::places::caller(self.g, q); return Some(E::new(ret, S(mk(OBJ, o)))); }
             // 1: no panic, the end at once.
-            intr::STOP | intr::HALT | intr::NOWHERE => { self.raw(op::TRAP, (fun.intr == intr::NOWHERE) as u16, 0, 0, (fun.intr != intr::STOP) as u32); (self.dead, self.div) = (true, true); return Some(Self::never()); }
+            intr::HALT | intr::NOWHERE => { self.raw(op::TRAP, (fun.intr == intr::NOWHERE) as u16, 0, 0, 1); (self.dead, self.div) = (true, true); return Some(Self::never()); }
             intr::CALLER | intr::LOCATE | intr::PANICF => return None,
             // `fn<T>(b: Box<MaybeUninit<T>>, x: T)` as `fn<B, T>(b: B, x: T)`: core does not know a box.
             intr::TWIN => { let v = self.ltl[gv as usize]; let gv = self.ltl.len() as u32; self.ltl.extend([ret, v]); return Some(self.call_end((fun.import & !crate::attr::OWN) as usize, base, ND, gv, NONE)); }
@@ -78,6 +78,7 @@ impl Fx<'_> {
         if fun.intr > intr::TRANSMUTE && fun.module == *self.g.intrm && !self.g.in_lib(self.module) && self.module >= *self.g.root && !matches!(self.g.name(fun.name), "copy" | "copy_nonoverlapping" | "write_bytes") && !self.g.feature("core_intrinsics") && self.g.wrote(fun.name) && self.g.mine(self.g.written(self.p)) && !self.g.owned.load(std::sync::atomic::Ordering::Relaxed) {
             self.err(format!("use of unstable library feature `core_intrinsics`: `{}`", self.g.name(fun.name)));
         }
+        if fun.intr == intr::OTHER && fun.nparams == 4 && self.g.name(fun.name) == "carrying_mul_add" && self.sh(self.ltl[gv as usize]) == t::U128 { return self.wide_mul(base); }
         if fun.intr == intr::OTHER { if !crate::inside() && !self.g.in_lib(self.module) { self.note_simd(fun, gv); } return None; }
         // What the program is made with, also in the library. Assertions for debugging are always on.
         // The own code of a real crate is without these checks, as that of rustc's std is, but what a program calls of its generic fns has them if it wants to: see `pre::LAX`.
@@ -89,7 +90,7 @@ impl Fx<'_> {
         // A program can declare one wrongly.
         let (tys, args) = match fun.intr {
             intr::TYPE_NAME => (1, 0), intr::DISCR => (1, 1),
-            0..=intr::UNINIT => (1 + (fun.intr == intr::SAME) as u16, 0), intr::DROP | intr::SIZE_VAL | intr::ALIGN_VAL => (1, 1), intr::SLICE | intr::SLICE_MUT => (1, 2), intr::TRANSMUTE => (2, 1),
+            0..=intr::NEEDS_DROP => (1, 0), intr::DROP | intr::SIZE_VAL | intr::ALIGN_VAL => (1, 1), intr::TRANSMUTE => (2, 1),
             intr::ADD..=intr::ROR => (1, 2), intr::FENCE | intr::CFENCE => (1, 0), intr::ACAS | intr::ACASW => (3, 3), intr::ALOAD => (3, 1), intr::ASTORE => (3, 2), intr::AXCHG.. => (2, 2), _ => (1, 1),
         };
         if fun.np < tys || fun.nparams != args { return None; }
@@ -97,7 +98,6 @@ impl Fx<'_> {
         if matches!(fun.intr, intr::SIZE | intr::ALIGN) && (self.unsized_(ty) || !self.g.in_core(self.module) && self.may_open(ty) && !self.g.asks_size(ty, &self.env)) { self.no_size(ty, self.p - 1); }
         if fun.intr == intr::TRANSMUTE && !self.g.in_core(self.module) { self.trans.push((self.ltl[gv as usize], self.ltl[gv as usize + 1], self.p - 1)); }
         let v = match fun.intr {
-            intr::UNINIT => { let d = self.memlocal(ty); let e = self.pre(E::new(ty, L(d.p, 0))); return Some(e); }
             intr::DROP => {
                 let ((p, t0), m) = (self.args[base], self.args.get(base + 1).copied());
                 self.args.truncate(base);
@@ -106,13 +106,6 @@ impl Fx<'_> {
                 if let Some((m, t1)) = m { self.hz(m, t1); if self.dr { self.drop_with(ty, p, m); } return Some(Self::unit()); }
                 if self.dr && self.nd(ty) { self.b.ncalls += 1; self.b.ndrops += 1; self.u(p); let r = self.raw(op::DROP, 0, ty, p, NONE); self.last_call = r; self.last_side = self.pos(); }
                 return Some(Self::unit());
-            }
-            intr::SAME => { let ty = self.tuple(&[ty, self.ltl[gv as usize + 1]]); self.raw(op::SIZEOF, 0, ty, intr::SAME as u32, 0); return Some(Self::unit()); }
-            intr::SLICE | intr::SLICE_MUT => {
-                let ((p, t0), (n, t1)) = (self.args[base], self.args[base + 1]);
-                self.args.truncate(base);
-                self.hz(p, t0); self.hz(n, t1);
-                return Some(E::new(ret, F(p, n)));
             }
             intr::SIZE_VAL | intr::ALIGN_VAL => {
                 if self.lacking(ty) && !self.unsized_(ty) { self.no_size(ty, self.p.saturating_sub(1)); }
@@ -325,7 +318,7 @@ impl Fx<'_> {
         if f == t { return a; }
         match self.b.cval(a) { Some(v) => self.imm(wrap(v, t)), _ => self.e1(op::CAST, to, a, from) }
     }
-    fn k1(&mut self, o: u8, ty: Ty, a: Ref, v: i64) -> Ref { let v = self.imm(v); self.bin(o, ty, a, v) }
+    pub(super) fn k1(&mut self, o: u8, ty: Ty, a: Ref, v: i64) -> Ref { let v = self.imm(v); self.bin(o, ty, a, v) }
     fn recast(&mut self, a: Ref, from: Ty, to: Ty) -> Ref { if self.kind(from) == self.kind(to) { return a; } match self.b.cval(a) { Some(v) => { let k = self.kind(to); self.imm(wrap(v, k)) } _ => self.e1(op::CAST, to, a, from) } }
     fn un(&mut self, w: u32, ty: Ty, a: Ref) -> Ref { if let Some(v) = self.b.cval(a) { let k = self.kind(ty); return self.imm(fold_un(w, v, k)); } self.e1(op::UN, ty, a, w) }
     /// Counts and reversals of bits. Of 8 and 16 bits: made of those of 32.
