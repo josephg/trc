@@ -144,6 +144,8 @@ impl Fx<'_> {
         loop {
             q = match g.tok(q) & 63 {
                 k::DOT if matches!(g.tok(q + 1) & 63, k::INT | k::FLOAT) || g.tok(q + 1) & 63 == k::IDENT && !matches!(g.tok(q + 2) & 63, k::LP | k::PATH) => { self.pt = self.prom_field(self.pt, g.tok(q + 1)); q + 2 }
+                // `Index::index` is a call.
+                k::LB if mods(self.pt) == 0 && self.adt_of(self.pt).is_some() => return None,
                 k::LB => {
                     let (el, n) = if mods(self.pt) != 0 { (t::NEVER, None) } else { match self.lk_any(self.pt) { Lt::Array(e, n) => (e, (n < LEN).then_some(n)), _ => (t::NEVER, None) } };
                     let n = if first { self.prom_len(p, q).or(n) } else { n };
@@ -479,7 +481,7 @@ impl Fx<'_> {
         if let Some((p, o)) = self.within.take() { if body.insts.iter().all(|i| !matches!(i.op, op::CALL | op::TRAP)) && !over { self.pool.push(body); return E::new(ty, L(p, o)); } }
         if let Some(v) = plain { self.pool.push(body); return E::new(ty, S(self.imm(v))); }
         let np = self.psc.len() as u32;
-        let c = g.new_const(Konst { name: if one { s::REF } else { s::UNDERSCORE }, module: self.module, self_ty: NONE, tok: tk, ty: NONE, state: 1, kind: 0, unsaf: false, val: 0, obj: 0, scalar: false, holds: 0, import: 0, igt: 0, tr: 0, np, b0: 0, nb: 0, vis: 0 });
+        let c = g.new_const(Konst { name: if one { s::REF } else { s::UNDERSCORE }, module: self.module, self_ty: NONE, tok: tk, ty: NONE, state: 1, kind: 0, unsaf: false, val: 0, obj: 0, scalar: false, holds: 0, import: 0, igt: 0, tr: 0, np, b0: 0, nb: 0, vis: 0, tls: false });
         self.iconsts.push(IConst { c, ty, tok: tk, body, off, cmut });
         let l: Vec<Ty> = (0..np).map(|i| t::PARAM0 + i).collect();
         let a = self.intern_tuple(&l);

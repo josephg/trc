@@ -49,7 +49,20 @@ impl Cg<Arm64> {
     fn cc(op_: u8, k: u8) -> u32 { let s = k & 4 != 0; match op_ { op::EQ => EQ, op::NE => NE, op::LT => if s { LT } else { LO }, op::GT => if s { GT } else { HI }, op::LE => if s { LE } else { LS }, _ => if s { GE } else { HS } } }
     /// Re-normalises a w-register value to kind `k` (8/16 bit).
     fn ext(&mut self, d: u32, n: u32, k: u8) { let bits = (8 << (k & 3)) - 1; self.w(if k & 4 != 0 { 0x13000000 } else { 0x53000000 } | d | n << 5 | bits << 10); }
-    fn sp(&mut self, op: u32) { if self.frame < 4096 { self.w(op | SP | SP << 5 | self.frame << 10); } else { let f = (self.frame + 4095) >> 12; if f >= 4096 { fail(0, "stack frame too large"); } self.w(op | 1 << 22 | SP | SP << 5 | f << 10); } }
+    fn sp(&mut self, op: u32) { if self.frame < 4096 { self.w(op | SP | SP << 5 | self.frame << 10); } else { self.sp_by(op, self.frame.div_ceil(4096)); } }
+    /// Moves the stack pointer by pages of 4 KB: `op` is `sub` or `add`.
+    fn sp_by(&mut self, op: u32, mut pages: u32) { while pages != 0 { let n = pages.min(4095); self.w(op | 1 << 22 | SP | SP << 5 | n << 10); pages -= n; } }
+    /// Makes room for the locals. Every page of 16 KB is touched on the way down, so that a large frame does not jump over the page that guards the end of the stack.
+    fn sp_down(&mut self) {
+        // What `enter` takes for the alignment comes on top.
+        let more = if self.over() { let al = 1 << (31 - self.aligns.leading_zeros()); if al < 1 << 14 { 0 } else { al } } else { 0 };
+        if self.frame + more < 1 << 14 { return self.sp(0xd1000000); }
+        let f = self.room() + more;
+        self.movi(A, f as i64);
+        // sub x16, sp, x16. Then: sub sp, sp, #4, lsl #12; str xzr, [sp]; sub x17, sp, x16; cmp x17, #4, lsl #12; b.hs back. Last: mov sp, x16
+        for w in [0xcb3063f0, 0xd14013ff, 0xf90003ff, 0xcb3063f1, 0xf140123f, 0x54ffff82, 0x9100021f] { self.w(w); }
+        self.sp_by(0x91000000, more >> 12);
+    }
     /// Bytes for the saved registers.
     fn save(&self) -> u32 { let n = self.pairs().count_ones(); if self.leaf && n == 0 { 0 } else { 16 + n * 16 } }
     /// Between or into vector registers.
@@ -108,7 +121,7 @@ impl Cg<Arm64> {
         if f == 0 { self.w(0xa9bf7bfd); return self.w(0x910003fd); }
         if f <= 504 { self.w(0xa9007bfd | (f - 16) / 8 << 15); return self.w(0x910003fd | (f - 16) << 10); }
         if f < 4096 { self.w(0xf90003fd | (f - 16) / 8 << 10); self.w(0xf90003fe | (f - 8) / 8 << 10); return self.w(0x910003fd | (f - 16) << 10); }
-        for w in [0x914003ff | (f >> 12) << 10, 0xa9bf7bfd, 0x910003fd, 0xd14003ff | (f >> 12) << 10, 0x910043ff] { self.w(w); }
+        self.sp_by(0x91000000, f >> 12); self.w(0xa9bf7bfd); self.w(0x910003fd); self.sp_by(0xd1000000, f >> 12); self.w(0x910043ff);
     }
     /// Bytes for locals; a leaf has 16 more on top, where the stubs of its checks put x29 and x30.
     fn room(&self) -> u32 { if self.frame < 4096 { self.frame } else { (self.frame + 4095) & !4095 } }
@@ -258,7 +271,7 @@ impl Emit for Cg<Arm64> {
             while m != 0 { let i = 31 - m.leading_zeros(); m &= !(1 << i); self.pair(i, if off == 0 { 1 << 23 } else { 0 }, if off == 0 { -save } else { off }); off += 16; }
             self.w(0xa9007bfd | (off as u32 / 8) << 15); self.w(0x910003fd | (off as u32) << 10); // stp x29,x30,[sp,#off]; add x29,sp,#off
         }
-        if self.frame != 0 { self.sp(0xd1000000); }
+        if self.frame != 0 { self.sp_down(); }
         if self.over() { let lg = 31 - self.aligns.leading_zeros(); self.w(0x910003e0 | A); self.w(0x9240001f | (64 - lg) << 16 | (63 - lg) << 10 | A << 5); } // mov x16,sp; and sp,x16,#-align
     }
     fn leave(&mut self) {

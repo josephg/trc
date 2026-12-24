@@ -35,6 +35,7 @@ pub fn natives(g: &G, soname: &dyn Fn(&[u8]) -> Option<String>) -> (Vec<String>,
     let system: &[&str] = if mac || g.target.name != crate::target::host().name { &[] } else { &["/lib/x86_64-linux-gnu", "/usr/lib/x86_64-linux-gnu", "/lib64", "/usr/lib64", "/lib", "/usr/lib", "/usr/local/lib"] };
     let find = |file: &str| dirs.iter().map(|d| &d[..]).chain(system.iter().copied()).map(|d| format!("{d}/{file}")).find(|p| std::path::Path::new(p).is_file());
     for (n, k) in l {
+        if g.target.os == "freebsd" && k == LIB { if let Some(x) = crate::elf::BSD.iter().find(|x| x.0 == n) { out.push(x.1.into()); continue; } }
         if k != FRAMEWORK && matches!(&n[..], "c" | "m" | "pthread" | "dl" | "rt" | "util" | "System") { continue; }
         // What gets a panic up the stack. For linkers there is only a script somewhere, the loader knows it by this name.
         if !mac && k == LIB && n == "gcc_s" { out.push("libgcc_s.so.1".into()); continue; }
@@ -133,16 +134,39 @@ pub fn live<C: Gen>(g: &G, cgs: &[C], o: &Order, fnpos: &VArr<(u32, u32)>, fnobj
     if g.cells.lock().unwrap().iter().map(|x| &g.consts[x.1 as usize]).all(|c| std(c.module) || sure(g.link_name_of(c))) && ext.iter().map(|&f| &g.fns[f as usize]).all(|f| std(f.module) || sure(g.link_name(f))) { return; }
     let cells: HashMap<u32, u32> = g.cells.lock().unwrap().iter().copied().collect();
     let mut left: HashSet<u32> = ext.iter().copied().chain(cells.keys().map(|c| 1 << 30 | c)).collect();
-    let code: crate::HashMap<u32, u32, Bh> = fnobjs.iter().copied().collect();
-    let (mut fns, mut insts, mut objs) = (vec![false; g.fns.len()], vec![false; o.ipos.len()], vec![false; g.objs.len()]);
     let mut todo = g.roots();
     for (on, l) in PARTS { if if on { o.unw } else { o.full } { todo.extend(l.iter().map(|&i| g.uws[i].load(Relaxed)).filter(|&x| x != NONE).map(|x| RINST | x)); } }
+    visit(g, cgs, o, fnpos, fnobjs, todo, &mut |t| {
+        if t & RINST != 0 && t >> 30 == 0 { return (false, true); }
+        let cell = t >> 30 == 1 && cells.contains_key(&(t & 0x3fff_ffff));
+        if t >> 30 == 1 && !cell { return (false, true); }
+        left.remove(&t); (left.is_empty(), !cell)
+    });
+    // Code that never runs calls whatever comes first.
+    ext.retain(|&f| { let l = left.contains(&f); if l { g.fns.at(f as usize).import = 0; } !l });
+    g.cells.lock().unwrap().retain(|c| !left.contains(&(1 << 30 | c.0)));
+}
+/// The first of the instances in `want` that `main`, a static or an exported fn gets to.
+#[cold]
+pub fn needed<C: Gen>(g: &G, cgs: &[C], o: &Order, fnpos: &VArr<(u32, u32)>, want: &[u32]) -> Option<u32> {
+    let mut todo = g.roots();
+    todo.extend((g.base.consts as usize..g.consts.len()).map(|i| &g.consts[i]).filter(|k| k.kind != 0 && k.obj != 0).map(|k| 1 << 30 | k.obj));
+    let mut found = None;
+    visit(g, cgs, o, fnpos, &o.fnobjs, todo, &mut |t| { if t >> 30 == 0 && t & RINST != 0 && want.contains(&(t & !RINST)) { found = Some(t & !RINST); } (found.is_some(), true) });
+    found
+}
+/// Goes through all that is reached from `todo`, as relocations name it. `see` gets each object, instance and fn without a body; it says whether that is enough, and whether an object that stands for code counts as that.
+fn visit<C: Gen>(g: &G, cgs: &[C], o: &Order, fnpos: &VArr<(u32, u32)>, fnobjs: &[(u32, u32)], mut todo: Vec<u32>, see: &mut dyn FnMut(u32) -> (bool, bool)) {
+    let code: crate::HashMap<u32, u32, Bh> = fnobjs.iter().copied().collect();
+    let (mut fns, mut insts, mut objs) = (vec![false; g.fns.len()], vec![false; o.ipos.len()], vec![false; g.objs.len()]);
     while let Some(t) = todo.pop() {
         let x = t & 0x3fff_ffff;
         match t >> 30 {
             1 => {
                 if std::mem::replace(&mut objs[x as usize], true) { continue; }
-                if cells.contains_key(&x) { left.remove(&t); if left.is_empty() { return; } } else if let Some(c) = code.get(&x) { todo.push(*c); }
+                let (end, more) = see(t);
+                if end { return; }
+                if let Some(c) = code.get(&x).filter(|_| more) { todo.push(*c); }
                 todo.extend(g.ob(x as usize).relocs.iter().map(|r| 1 << 30 | r.1));
             }
             2 => {}
@@ -150,11 +174,12 @@ pub fn live<C: Gen>(g: &G, cgs: &[C], o: &Order, fnpos: &VArr<(u32, u32)>, fnobj
                 let (b, from, to) = if x & RINST != 0 {
                     let i = (x & (RINST - 1)) as usize;
                     if std::mem::replace(&mut insts[i], true) { continue; }
+                    if see(x).0 { return; }
                     let b = &o.all[o.ipos[i] as usize]; (b, 0, u32::MAX)
                 } else {
                     if std::mem::replace(&mut fns[x as usize], true) { continue; }
                     let f = &g.fns[x as usize];
-                    if f.body == 0 { if f.import & OWN != 0 { todo.push(f.import & !OWN); } else { left.remove(&x); if left.is_empty() { return; } } continue; }
+                    if f.body == 0 { if f.import & OWN != 0 { todo.push(f.import & !OWN); } else if see(x).0 { return; } continue; }
                     let (b, from) = fnpos[x as usize];
                     if b == LATE { todo.push(RINST | from); continue; }
                     let b = &o.all[b as usize];
@@ -168,9 +193,6 @@ pub fn live<C: Gen>(g: &G, cgs: &[C], o: &Order, fnpos: &VArr<(u32, u32)>, fnobj
             }
         }
     }
-    // Code that never runs calls whatever comes first.
-    ext.retain(|&f| { let l = left.contains(&f); if l { g.fns.at(f as usize).import = 0; } !l });
-    g.cells.lock().unwrap().retain(|c| !left.contains(&(1 << 30 | c.0)));
 }
 /// Which of `G::uws` a program has if `Order::unw` (true) or `full`.
 const PARTS: [(bool, &[usize]); 2] = [(false, &[0, 3, 4]), (true, &[1, 2])];

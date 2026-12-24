@@ -10,8 +10,8 @@ No text of a crate is kept in the repository. Crates that the registry, $CARGO_H
   --list     with rustc as COMPILER: makes the list anew from the newest version of each crate in the registry; what derust can do is kept
   --rust-src DIR  for derust: where the source of the real library is, if not with the rustc at hand
   --warnings  which places does only derust warn of, or only rustc, among the lints that derust has?
-  --trees [N]  crates that need others, up to N (6) in all, built by cargo with COMPILER for the target; rustc makes build scripts, proc macros and what those
-             need. tests/realtrees.txt lists them; with --list and rustc it is made anew. Takes minutes: cargo runs once per tree
+  --trees [N]  crates that need others, up to N (6) in all, built by cargo with COMPILER, also build scripts and proc macros; rustc only answers cargo's
+             questions. tests/realtrees.txt lists them; with --list and rustc it is made anew. Takes minutes: cargo runs once per tree
   --run      compiling is not enough: runs the examples in the documentation and the files in tests/ of the crates that compile, and compares with rustc.
              Counts only those that rustc compiles and that end well there
 """
@@ -132,8 +132,8 @@ def compare_warnings(cc, crates, tmp, jobs, verbose):
 
 TREES = os.path.join(ROOT, 'tests/realtrees.txt')
 WRAP = '''#!/bin/bash
-case " $* " in *" --print"*|*" -vV "*|*"--crate-name ___"*) ;; *" --target "*) exec "$DERUST" $REAL "$@";; esac
-exec rustc "$@"
+case " $* " in *" --print"*|*" -vV "*|*"--crate-name ___"*) exec rustc "$@";; esac
+exec "$DERUST" $REAL "$@"
 '''
 def trees(cc, tmp, jobs, verbose, new, update, names, most):
     host = re.search(r'host: (\S+)', subprocess.run(['rustc', '-vV'], capture_output=True, text=True).stdout)[1]
@@ -170,9 +170,9 @@ def trees(cc, tmp, jobs, verbose, new, update, names, most):
         good[x] = r[0] == 0
         seen |= set(re.findall(r'(?m)^\s*Compiling (\S+ v\S+)', r[2]))
         # The message of a crate comes before cargo's own about it, but those of several may mix; the path tells.
-        for m in re.finditer(r'(?m)^(error.*)\n\s*--> (\S+?/registry/src/[^/]+/([^/]+)/\S+)', r[2]): bad.setdefault(m[3], (m[1][:150], m[2].split(m[3] + '/')[-1]))
+        for m in re.finditer(r'(?m)^(error.*)\n\s*--> (\S+?/registry/src/[^/]+/([^/]+)/\S+)', r[2]): bad.setdefault(m[3], (m[1][:300], m[2].split(m[3] + '/')[-1]))
         for m in re.finditer(r'could not compile `(\S+)`', r[2]):
-            if not any(re.fullmatch(re.escape(m[1]) + r'-\d.*', b) for b in bad): bad[m[1]] = (next((l for l in r[2].splitlines() if l.startswith('error')), '')[:150], '')
+            if not any(re.fullmatch(re.escape(m[1]) + r'-\d.*', b) for b in bad): bad[m[1]] = (next((l for l in r[2].splitlines() if l.startswith('error')), '')[:300], '')
         if r[0] and not re.search('could not compile', r[2]): bad['-'.join(x)] = (r[2].strip().splitlines()[-1][:150], '')
     if verbose:
         for b, e in sorted(bad.items()): print(f'{b}: {e[0]}  {e[1]}')

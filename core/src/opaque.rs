@@ -72,9 +72,9 @@ impl Fx<'_> {
     }
     /// The result of an `async fn` that says it gives `out`: `impl Future<Output = out>`. In a trait an associated type, and if there is a body, whose result is `own`, that is what such a type stands for.
     #[cold]
-    pub(super) fn future_of(&mut self, out: Ty, tk: u32, tr: bool, own: Ty) -> Ty {
+    pub(super) fn future_of(&mut self, out: Ty, tk: u32, kind: u8, tr: bool, own: Ty) -> Ty {
         let g = self.g;
-        let ft = self.lang(La::FUTURE);
+        let ft = self.lang(G::flow_tr(kind));
         if ft == 0 { fail(tk, "unsupported: async without the traits of core"); }
         let fill = |it: u32, me: Ty, out: Ty| { let x = g.atys.at(it as usize); (x.b0, x.nb) = (g.bounds.extend(&[Bound { tr: ft, args: me }, Bound { tr: BIND | g.traits[ft as usize].t0, args: g.intern_tuple(&[me, out]) }]), 2); };
         let of = tr.then(|| self.ret_ty(tk));
@@ -307,6 +307,15 @@ impl Fx<'_> {
         self.hiding = old;
         for (tr, a) in l { self.oblige(tr, a, self.p.saturating_sub(1)); }
         v
+    }
+    /// `t`, the type of an impl, with variables for the opaque types that this body defines.
+    #[cold]
+    pub(super) fn with_vars(&mut self, t: Ty) -> Ty {
+        if t & LOCAL != 0 || self.defs.is_empty() || self.g.hasp(t) { return t; }
+        let old = std::mem::replace(&mut self.hiding, true);
+        let r = self.inst(t, self.ltl.len() as u32);
+        self.hiding = old;
+        r
     }
     /// Two impls overlap also if an opaque type of an alias may be what the other one is for.
     #[cold]

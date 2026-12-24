@@ -34,7 +34,7 @@ impl G {
     }
     fn cfg_set(&self, list: &[String]) -> Set {
         let add = |t: &str, lit: bool| self.sym_of(t, lit);
-        Set { l: list.iter().map(|x| match x.split_once('=') { Some((n, v)) => (add(n, false), add(v, true)), None => (add(x, false), 0) }).collect(), esc: list.iter().any(|x| x.contains('\\')) }
+        Set { l: list.iter().map(|x| x.strip_prefix("r#").unwrap_or(x)).map(|x| match x.split_once('=') { Some((n, v)) => (add(n, false), add(v, true)), None => (add(x, false), 0) }).collect(), esc: list.iter().any(|x| x.contains('\\')) }
     }
     /// The value of the predicate at `*q`, which moves past it.
     pub fn cfg(&self, q: &mut u32) -> bool {
@@ -53,7 +53,15 @@ impl G {
             return match t >> 6 { s::ALL => all, s::ANY => any, s::NOT if n == 1 => !any, _ => fail(e, "invalid `cfg` predicate") };
         }
         let mut v = 0;
-        if self.tok(*q) == k::EQ { v = self.tok(*q + 1); if v & 63 != k::STR { fail(*q + 1, "expected a string literal"); } v >>= 6; *q += 2; }
+        if self.tok(*q) == k::EQ {
+            // `$l:literal` or `$e:expr` of a macro, perhaps one in the other.
+            let (mut at, mut inner) = (*q + 1, 0);
+            while self.tok(at) & 63 == k::NTO { at += 1; inner += 1; }
+            v = self.tok(at);
+            if v & 63 != k::STR || (1..=inner).any(|i| self.tok(at + i) & 63 != k::NTC) { fail(at, "expected a string literal"); }
+            v >>= 6;
+            *q = at + 1 + inner;
+        }
         else if self.name(t >> 6).starts_with("target_has_reliable_f") { self.needs(*q - 1, crate::mac::RELY); }
         let set = self.cfgs();
         if set.l.contains(&(t >> 6, v)) { return true; }
@@ -117,9 +125,22 @@ impl G {
             s::CONST => !matches!(n & 63, k::LC | k::OR | k::OROR) && n != kw(s::MOVE),
             s::MACRO => n & 63 == k::IDENT,
             s::UNSAFE => n & 63 != k::LC,
-            s::ASYNC => n == kw(s::FN) || n == kw(s::UNSAFE) || n == kw(s::EXTERN),
+            s::ASYNC => n == kw(s::FN) || n == kw(s::UNSAFE) || n == kw(s::EXTERN) || n == GENI && self.gen_fn(q + 1),
             _ => false,
-        }
+        } || t == GENI && self.gen_fn(q)
+    }
+    /// Is the `gen` at `q` a keyword, before a block or a fn?
+    #[cold]
+    pub fn gen_at(&self, q: u32) -> bool { self.gen_fn(q) || { let n = self.tok(q + 1); (n & 63 == k::LC || n == kw(s::MOVE) && self.tok(q + 2) & 63 == k::LC) && self.edition_of(q) >= "2024" } }
+    #[cold]
+    pub fn gen_fn(&self, q: u32) -> bool { let n = self.tok(q + 1); self.tok(q) == GENI && (n == kw(s::FN) || n == kw(s::UNSAFE) || n == kw(s::EXTERN)) && self.edition_of(q) >= "2024" }
+    /// What an `async` or `gen` fn with its signature at `q` makes: `Clo::kind`.
+    #[cold]
+    pub fn flow_of(&self, q: u32) -> u8 {
+        let mut q = q;
+        while self.tok(q) != kw(s::FN) { q -= 1; }
+        while self.tok(q) != kw(s::ASYNC) && self.tok(q) != GENI { q -= 1; }
+        match self.tok(q) { GENI if self.tok(q - 1) == kw(s::ASYNC) => crate::glob::AGEN, GENI => crate::glob::GENR, _ => crate::glob::CORO }
     }
     /// Is the token at `q` a keyword that an item may start with, not that of `*const T` or `fn(T)`?
     pub fn item_kw(&self, q: u32) -> bool {
@@ -133,7 +154,7 @@ impl G {
         if self.tok(q) & 63 == k::STR { q -= 1; }
         if self.tok(q) == kw(s::EXTERN) { q -= 1; }
         if self.tok(q) == kw(s::UNSAFE) { q -= 1; }
-        self.tok(q) == kw(s::ASYNC)
+        self.tok(q) == kw(s::ASYNC) || self.tok(q) == GENI
     }
     /// Is the `const` at `q` that of a fn?
     #[inline]

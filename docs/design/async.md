@@ -64,8 +64,13 @@ never from register allocation. That is why liveness is over locals and not over
 Without async: 0 instructions in the pass over tokens. `async` is a keyword reached only where an expression or item begins with one, `.await` only after `.` and a keyword; scopes are noted
 only if the body is async; layouts and drop glue ask for the kind only within `Tk::Closure`. To be shown with r100, r1m, k100, m1.
 
-## Later: `gen`, coroutines
-`YIELD` gets a value and a result, the wrapping of results (`Poll`, `Option`, `CoroutineState`) hangs on the kind. Nothing else here is about futures.
+## `gen`, coroutines, `async gen`
+The same pass and the same drop glue; `Flow` (fx.rs) says which kind a body is and what it yields and returns. `coro::ready` makes what a poll gives: `Poll`, `Option`, `CoroutineState` or `Poll<Option>`.
+- `yield e` writes the result, a `YIELD`, and at its label takes the new argument (`arrived`): that of a coroutine is a parameter each time, so no field unless it lives on.
+- Dropped is a future by a poll with a null context. The others have no pointer to say it with: there the state gets its highest bit first.
+- `#[coroutine]` closures are read as closures (clo.rs) whose body is a flow; `static` ones and `async gen` are not `Unpin`, plain ones and `gen` are. `iter!` is an ordinary closure that returns a `gen` block.
+- A second call after the end: `gen` and `async gen` give `None` for ever, a coroutine panics.
+- Temporaries end with their statement (`temps_end`), so that those before and behind a `yield` can share a place and those that cross none take none.
 
 ## Order, one commit each
 1. Blocks and `async fn`, `.await`, no drops; executors by hand in tests; three targets. 2. Drops, with a generator that cancels at each point and compares with rustc (dropfuzz).

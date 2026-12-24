@@ -27,7 +27,7 @@ pub const TEXT: &str = "<text>"; pub const ENV: &str = "<env>"; pub const UNSET:
 /// Names of assets that were only found to be needed when it was too late.
 pub static WANTED: Mutex<Vec<String>> = Mutex::new(vec![]);
 /// A source file. Text `s..e`, without a BOM; `dir`, `rel`: where the files of its modules are, see `inner_dir`.
-pub struct File { pub path: String, pub s: usize, pub e: usize, dir: String, rel: u32, up: Option<&'static File>, deep: u32, /* where `mod x;` names it, or 0 */ pub at: u32, /* place in the order of the source */ pub rank: AtomicU32, lines: OnceLock<Vec<u32>>, /* `include!`d into this module, or `NONE` */ inc: u32, /** Where the `include!` is, or 0. */ pub by: u32 }
+pub struct File { pub path: String, pub s: usize, pub e: usize, dir: String, rel: u32, pub up: Option<&'static File>, deep: u32, /* where `mod x;` names it, or 0 */ pub at: u32, /* place in the order of the source */ pub rank: AtomicU32, lines: OnceLock<Vec<u32>>, /* `include!`d into this module, or `NONE` */ inc: u32, /** Where the `include!` is, or 0. */ pub by: u32 }
 impl File {
     /// Does it hold items? Not one that an `include!` in a body puts there.
     pub fn items(&self) -> bool { self.at != 0 || self.inc != NONE || self.by == 0 }

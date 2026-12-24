@@ -85,10 +85,10 @@ impl Chunk {
 /// What starts where a walk starts: nothing, the crate, a file of a module, what the target adds.
 pub const MIDDLE: u8 = 0; pub const CRATE: u8 = 1; pub const FILE: u8 = 2; pub const EXTRA: u8 = 3;
 /// What became of a hole. `leaks`: it changes what macros the code after it sees.
-struct Filled { pieces: Vec<Piece>, log: Vec<(u32, u32)>, /* the scope behind it */ head: u32, exports: Vec<(u32, u32, u32)>, /* see `Shared::made` */ made: Vec<(u32, u32, u32)>, leaks: bool }
+struct Filled { pieces: Vec<Piece>, log: Vec<(u32, u32)>, /* the scope behind it */ head: u32, exports: Vec<(u32, u32, u32)>, /* see `Mark::Uses` */ uses: Vec<(u32, u32, u32)>, /* see `Shared::made` */ made: Vec<(u32, u32, u32)>, leaks: bool }
 
 /// Walks item tokens, skipping bodies via bracket partners. Without `x` this is the walk of a chunk: macros stay holes, and nothing outside of it is written.
-pub struct Collect<'g> { g: &'g G, /* levels out of the start of the chunk up to which there are blocks */ blocks: u32, pub p: u32, m: u32, o: Piece, done: Vec<Piece>, mods: Vec<Module>, marks: Vec<Mark>, pub x: Option<Box<X<'g>>>, sc: Scope, /* see `fill` */ unsure: bool, /* the call that waited before, and its place in the scope */ again: (u32, u32), exports: Vec<(u32, u32, u32)>, order: u32, ended: Vec<Chunk>, paths: Vec<(u32, u32)>, /* bodies of the item being read: from .. to, fn + 1 or 0 */ bodies: Vec<(u32, u32, u32)>, /* see `Chunk::calls` */ calls: Vec<u32>, /* calls in bodies that make items: what has them becomes a hole */ force: Vec<u32>, made: Vec<(u32, u32, u32)>, start: u32, /* `#[link(wasm_import_module)]` of the `extern` block being read */ from: Option<u32>, /* `Func::inl` of the next fn, from its attributes */ inl: u8 }
+pub struct Collect<'g> { g: &'g G, /* levels out of the start of the chunk up to which there are blocks */ blocks: u32, pub p: u32, m: u32, o: Piece, done: Vec<Piece>, mods: Vec<Module>, marks: Vec<Mark>, pub x: Option<Box<X<'g>>>, sc: Scope, /* see `fill` */ unsure: bool, /* the call that waited before, and its place in the scope */ again: (u32, u32), exports: Vec<(u32, u32, u32)>, uses: Vec<(u32, u32, u32)>, order: u32, ended: Vec<Chunk>, paths: Vec<(u32, u32)>, /* bodies of the item being read: from .. to, fn + 1 or 0 */ bodies: Vec<(u32, u32, u32)>, /* see `Chunk::calls` */ calls: Vec<u32>, /* calls in bodies that make items: what has them becomes a hole */ force: Vec<u32>, made: Vec<(u32, u32, u32)>, start: u32, /* `#[link(wasm_import_module)]` of the `extern` block being read */ from: Option<u32>, /* `Func::inl` of the next fn, from its attributes */ inl: u8 }
 /// Lists the items in the chunk at `p..end`.
 pub fn walk(g: &G, p: u32, end: u32, start: u8) -> Vec<Chunk> { walk1(g, p, end, start, vec![]) }
 const WEAK: u8 = 16;
@@ -296,11 +296,14 @@ impl<'g> Collect<'g> {
     /// Goes to module `m` and the textual scope `h`, to ask only.
     pub fn at(&mut self, m: u32, h: u32) { (self.m, self.sc, self.order) = (m, Scope::at(h), NONE); }
     pub fn forget(&mut self) { self.sc = Scope::default(); }
-    pub fn new(g: &'g G, p: u32, m: u32, x: Option<Box<X<'g>>>) -> Self { Collect { g, blocks: 0, p, m, o: Default::default(), done: vec![], mods: vec![], marks: vec![], x, unsure: false, sc: Default::default(), again: (0, 0), exports: vec![], order: 0, ended: vec![], paths: vec![], bodies: vec![], calls: vec![], force: vec![], made: vec![], start: p, from: None, inl: 0 } }
+    pub fn new(g: &'g G, p: u32, m: u32, x: Option<Box<X<'g>>>) -> Self { Collect { g, blocks: 0, p, m, o: Default::default(), done: vec![], mods: vec![], marks: vec![], x, unsure: false, sc: Default::default(), again: (0, 0), exports: vec![], uses: vec![], order: 0, ended: vec![], paths: vec![], bodies: vec![], calls: vec![], force: vec![], made: vec![], start: p, from: None, inl: 0 } }
     #[inline]
     fn t(&self) -> u32 { self.g.tok(self.p) }
     #[inline]
     fn eat(&mut self, t: u32) -> bool { let r = self.t() == t; self.p += r as u32; r }
+    /// Moves over the `gen` of a fn.
+    #[inline]
+    fn gen_(&mut self) -> bool { let r = self.t() == GENI && self.g.gen_fn(self.p); if r { self.g.needs(self.p, GENB); self.p += 1; } r }
     /// Is there an `async` behind the visibility at `q`?
     #[cold]
     fn asyn(&self, q: u32) -> bool { (q..q + 9).map(|q| self.g.tok(q)).take_while(|t| !matches!(t & 63, k::LC | k::SEMI | k::EOF) && *t != kw(s::FN)).any(|t| t == kw(s::ASYNC)) }
@@ -390,13 +393,14 @@ impl<'g> Collect<'g> {
         let uni = t == UNI && g.tok(self.p + 1) & 63 == k::IDENT;
         if uni { t = kw(s::STRUCT); }
         if t & 63 == k::IDENT && crate::cfg::default_item(g, self.p) { fail(self.p, "an item cannot be `default`"); }
+        if t == GENI && g.gen_fn(self.p) { g.needs(self.p, GENB); self.p += 1; t = self.t(); }
         if t & 63 != k::KW { if self.p == start && at_mac(g, self.p) { return self.mac(flags, true, &mut |c, e| c.items(e)); } fail(self.p, "expected item"); }
         if g.tok(start) == kw(s::PUB) && t == kw(s::IMPL) { fail(start, NOVIS); }
         if flags & DERIVED != 0 && t != kw(s::STRUCT) && t != kw(s::ENUM) { fail(start, NODERIVE); }
         // `const fn` and the like: the same without the `const`.
         let konst = self.g.const_fn(self.p);
         if konst { self.p += 1; t = self.t(); }
-        if t == kw(s::ASYNC) { self.p += 1; t = self.t(); if !matches!(t >> 6, s::FN | s::UNSAFE | s::EXTERN) { fail(self.p, "expected `fn`"); } }
+        if t == kw(s::ASYNC) { self.p += 1; self.gen_(); t = self.t(); if !matches!(t >> 6, s::FN | s::UNSAFE | s::EXTERN) { fail(self.p, "expected `fn`"); } }
         self.p += 1;
         let at = self.p;
         if flags & attr::REPR != 0 && !matches!(t >> 6, s::STRUCT | s::ENUM) { fail(first, "attribute `repr` can only be used on structs, enums and unions"); }
@@ -427,7 +431,7 @@ impl<'g> Collect<'g> {
             }
             s::UNSAFE | s::FN => { if t == kw(s::UNSAFE) { self.want(kw(s::FN), "`fn`"); } let at = self.p; let (n, f) = self.func(if flags & attr::INTR != 0 { 3 } else { 0 }); if t == kw(s::UNSAFE) { self.o.fns[di(f)].tr |= UNSAFE; } if flags & attr::SYMBOL != 0 { self.symbol(first, start, f, false); } self.define(n, 0, f, vis, at); }
             s::STRUCT | s::ENUM => {
-                let name = self.ident(); let lt = self.lt(); let (gt, np) = self.skip_generics(); let wh = if gt != 0 || self.t() == kw(s::WHERE) { g.find_where(self.p) } else { 0 }; self.skip_where();
+                let name = self.ident(); let lt = self.lt(); let (gt, np) = self.skip_generics(); let wh = if gt != 0 || self.t() == kw(s::WHERE) || self.t() & 63 == k::LP && g.tok(self.p + (self.t() >> 6) + 1) == kw(s::WHERE) { g.find_where(self.p) } else { 0 }; self.skip_where();
                 let id = self.o.adts.len() as u32;
                 let mut a = Adt { tail: t::UNIT, name, module: self.m, tok: self.p, ty: 0, fields: 0, nfields: 0, kind: 3, thin: 0, state: 0, lang: (flags >> 16) as u8, der: (flags >> 8) as u8, derive: (flags & 3) as u8, repr: 0, variants: self.o.variants.len() as u32, nvariants: 0, gt, lt, np, f0: 0, nf: 0, wh, b0: 0, nb: 0, drop: 0, vis };
                 if t == kw(s::ENUM) {
@@ -554,8 +558,8 @@ impl<'g> Collect<'g> {
             return;
         }
         if flags & USED != 0 {
-            if self.x.is_some() || self.m & UP == 0 { fail(start, "an `extern crate` loading macros into the current crate must be at the crate root"); }
-            self.marks.push(Mark::Uses(sym, first, start));
+            if if self.x.is_some() { self.m != *g.root } else { self.m & UP == 0 } { fail(start, "an `extern crate` loading macros into the current crate must be at the crate root"); }
+            if self.x.is_some() { self.uses.push((sym, first, start)); } else { self.marks.push(Mark::Uses(sym, first, start)); }
         }
         if !own { self.o.steps.push(Step { up: 0, sym: s::UNDERSCORE, tok: tk }); }
         let up = if own { 0 } else { self.o.steps.len() as u32 };
@@ -720,6 +724,7 @@ impl<'g> Collect<'g> {
             let konst = self.g.const_fn(self.p);
             if konst { if tr { fail(self.p, NOCONST); } if ctr { fail(self.p, "redundant `const` fn marker in const impl"); } self.p += 1; }
             if self.t() == kw(s::ASYNC) && self.g.item_at(self.p) { if ctr { fail(self.p, "async functions are not allowed in `const` impls"); } self.p += 1; }
+            self.gen_();
             let x = if self.eat(kw(s::FN)) { self.func(0) }
                 else if self.eat(kw(s::TYPE)) { let n = self.ident(); let q = self.p; if self.t() == k::LT { self.p = self.g.skip_angles(q); } self.to_eq(); self.want(k::EQ, "`=`"); self.skip_to_semi(); self.heads(q); (n, mkdef(d::ATYPE, q)) }
                 else if self.eat(kw(s::CONST)) { self.konst(0) }
@@ -751,6 +756,7 @@ impl<'g> Collect<'g> {
             }
             if self.g.const_fn(self.p) { fail(self.p, NOCONST); }
             if self.t() == kw(s::ASYNC) && self.g.item_at(self.p) { self.p += 1; }
+            self.gen_();
             if self.eat(kw(s::TYPE)) {
                 nm = self.ident(); let (gt, np) = self.skip_generics(); x = mkdef(d::ATYPE, self.o.atys.len() as u32); self.o.atys.push(AType { name: nm, tr: id, tok: self.p, b0: 0, nb: 0, hid: 0, gt, np, w0: 0, nw: 0, rlx: false, sized: false, al: 0 });
                 if !matches!(self.t(), k::COLON | k::SEMI) && self.t() != kw(s::WHERE) { fail(self.p, "expected `:` or `;`"); }
@@ -959,7 +965,7 @@ impl<'g> Collect<'g> {
             if at == NONE { return items || self.made.len() > n; }
             if blocks.peek() == Some(&at) {
                 blocks.next();
-                let new = Module { block: true, parent: self.m, ..Default::default() };
+                let new = Module { block: true, parent: self.m, tok: at, ..Default::default() };
                 let id = if self.x.is_none() { self.mods.push(new); self.mods.len() as u32 - 1 } else { g.modules.extend(&[new]) };
                 self.o.names.push(Name { m: AT, sym: BLOCK | at, ty: mkdef(d::MOD, id), val: 0, vis: AT, tok: at });
                 open.push((at + (g.tok(at) >> 6), self.m));
@@ -1252,9 +1258,9 @@ impl<'g> Collect<'g> {
         self.item();
         self.done.push(std::mem::take(&mut self.o));
         // An expansion in a body has a call of a macro that is not known yet: once more, later.
-        if std::mem::take(&mut self.unsure) && !self.g.mac.last.load(Relaxed) { *self = Collect::new(self.g, 0, 0, self.x.take()); return Filled { pieces: vec![Piece { hole: Some(*h), ..Default::default() }], log: vec![], exports: vec![], made: vec![], head: before, leaks: false }; }
-        let leaks = !self.exports.is_empty() || if h.own { Scope::real(self.g, self.sc.head) != Scope::real(self.g, before) } else { self.sc.head != before };
-        Filled { pieces: std::mem::take(&mut self.done), log: std::mem::take(&mut self.sc.log), made: std::mem::take(&mut self.made), head: self.sc.head, leaks, exports: std::mem::take(&mut self.exports) }
+        if std::mem::take(&mut self.unsure) && !self.g.mac.last.load(Relaxed) { *self = Collect::new(self.g, 0, 0, self.x.take()); return Filled { pieces: vec![Piece { hole: Some(*h), ..Default::default() }], log: vec![], exports: vec![], uses: vec![], made: vec![], head: before, leaks: false }; }
+        let leaks = !self.exports.is_empty() || !self.uses.is_empty() || if h.own { Scope::real(self.g, self.sc.head) != Scope::real(self.g, before) } else { self.sc.head != before };
+        Filled { pieces: std::mem::take(&mut self.done), log: std::mem::take(&mut self.sc.log), made: std::mem::take(&mut self.made), head: self.sc.head, leaks, exports: std::mem::take(&mut self.exports), uses: std::mem::take(&mut self.uses) }
     }
 }
 /// What became of an item with foreign macros: it is read, or some are not known yet, or it is to be read as it is, and these traits of the library are derived.
@@ -1396,12 +1402,22 @@ fn no_std(g: &G) {
 /// Is fn `f` of the library one that the crate of token `p` needs a feature for which it does not have? In the library itself, all may be called.
 #[cold]
 #[inline(never)]
-pub fn is_unstable(g: &G, f: u32, p: u32) -> bool {
+pub fn is_unstable(g: &G, f: u32, p: u32) -> bool { lacks(g, p, fn_attr(g, f, "unstable")) }
+/// The same for constant `c` of a trait.
+#[cold]
+pub fn unstable_const(g: &G, c: u32, p: u32) -> bool {
+    let mut q = g.consts[c as usize].tok;
+    if c >= g.base.consts || q == 0 { return false; }
+    while g.tok(q) != kw(s::CONST) { q -= 1; }
+    lacks(g, p, item_attr(g, q, "unstable"))
+}
+/// Does the crate of token `p` lack the feature that the attribute `unstable` at `at` names?
+fn lacks(g: &G, p: u32, at: Option<(u32, u32)>) -> bool {
     let (own, a) = (g.own(p), crate::image::away());
     // What a macro makes has numbers of this run.
     let c = if a != 0 { g.crates.iter().find(|c| c.root == a).unwrap_or_else(|| g.crate_at(p)) } else { g.crate_at(p) };
     if !own && c.feats & crate::mac::STAGED != 0 { return false; }
-    let Some((q, end)) = fn_attr(g, f, "unstable") else { return false };
+    let Some((q, end)) = at else { return false };
     let n = (q + 2..end).find(|x| g.tok(*x) & 63 == k::IDENT && g.name(g.tok(*x) >> 6) == "feature" && g.tok(*x + 2) & 63 == k::STR);
     n.is_some_and(|x| { let n = crate::lex::str_bytes(g.lit(g.tok(x + 2) >> 6), 0); if own { !g.mac.named.lock().unwrap().iter().any(|f| g.name(*f).as_bytes() == n) } else { !c.named.iter().any(|f| f.as_bytes() == n) } })
 }
@@ -1481,7 +1497,7 @@ pub fn collect(g: &G, mut chunks: Vec<Chunk>, threads: usize) {
         if let Some(k) = &c.kid { assert!(g.modules[cur as usize].name == k.name, "file for another module"); }
     }
     if g.syms.macs.load(Relaxed) { *g.mac.decls.get_mut() = (0..g.base.macs as usize).any(|i| (HYGIENIC..GLOBAL).contains(&g.mac.defs[i].at)); }
-    macro_uses(g, &chunks);
+    for m in chunks.iter().flat_map(|c| &c.marks) { if let Mark::Uses(sym, first, start) = m { macro_uses(g, (*sym, *first, *start)); } }
     // The files of modules, for `order`.
     let mut files = vec![];
     if *g.mac.procs {
@@ -1516,6 +1532,7 @@ pub fn collect(g: &G, mut chunks: Vec<Chunk>, threads: usize) {
             g.mac.log.get_mut().extend(r.log.iter().filter(|x| !l || x.0 >= new));
             g.mac.made.get_mut().extend(r.made);
             for (name, id, at) in r.exports { export(g, name, id, at); }
+            for u in r.uses { macro_uses(g, u); }
             list.extend(r.pieces.into_iter().map(|p| (own, p)));
         }
         late = enter(g, &list, &mods, threads);
@@ -1628,6 +1645,13 @@ fn late_macros(g: &G, p: u32, end: u32) {
         if l.len() == n { break; }
     }
 }
+/// Is there a `$name` in the rules `a..b` that they do not declare?
+#[cold]
+fn lends(g: &G, a: u32, b: u32) -> bool {
+    let dollar = |q: u32| g.tok(q) == crate::lex::odd::DOLLAR && g.tok(q + 1) & 63 == k::IDENT;
+    let own: Vec<u32> = (a..b).filter(|q| dollar(*q) && g.tok(q + 2) == k::COLON).map(|q| g.tok(q + 1)).collect();
+    (a..b).any(|q| dollar(q) && g.tok(q + 2) != k::COLON && g.tok(q + 1) != tok(k::IDENT, s::CRATE) && !own.contains(&g.tok(q + 1)))
+}
 /// Calls in bodies of macros that make items: what is around them must wait until macros are known. That is rare, so the walk of a chunk does not
 /// look at calls; here the chunks with some are walked once more.
 fn in_bodies(g: &G, chunks: &mut [Chunk]) {
@@ -1663,7 +1687,7 @@ fn in_bodies(g: &G, chunks: &mut [Chunk]) {
     loop {
         let mut more = false;
         for m in chunks.iter().flat_map(|c| c.marks.iter().filter_map(|m| if let Mark::Macro(m, _) = m { Some(m) } else { None }).chain(c.pieces.iter().flat_map(|p| p.macros.iter().map(|m| &m.0)))) { if !names[m.name as usize] && m.makes_items(&names) { names[m.name as usize] = true; more = true; } }
-        for l in &local { if !names[l.0 as usize] && (l.1..l.2).any(|q| g.item_kw(q) || g.tok(q) & 63 == k::MACID && names[(g.tok(q) >> 6) as usize]) { names[l.0 as usize] = true; more = true; } }
+        for l in &local { if !names[l.0 as usize] && ((l.1..l.2).any(|q| g.item_kw(q) || g.tok(q) & 63 == k::MACID && names[(g.tok(q) >> 6) as usize]) || any && lends(g, l.1, l.2)) { names[l.0 as usize] = true; more = true; } }
         if any || more { for i in chunks.iter().flat_map(|c| &c.pieces).flat_map(|p| &p.imports) { if i.name != i.sym && names[i.sym as usize] && !std::mem::replace(&mut names[i.name as usize], true) { more = true; } } }
         if !more { break; }
         any = true;
@@ -1698,23 +1722,20 @@ fn in_bodies(g: &G, chunks: &mut [Chunk]) {
         }
     }
 }
-/// Enters the macros of `#[macro_use] extern crate`.
-fn macro_uses(g: &G, chunks: &[Chunk]) {
-    for m in chunks.iter().flat_map(|c| &c.marks) {
-        let Mark::Uses(sym, first, start) = m else { continue };
-        let x = g.outside(*g.root, *sym);
-        if x == 0 { continue; }
-        let mut l = vec![];
-        g.names.each(|e| { let sym = e.key as u32 - 1; if (e.key >> 32) as usize == di(x) && sym & (EXT | SCOPE | MACSYM) == MACSYM && e.tvis == 0 { l.push((sym, e.ty)); } });
-        // `#[macro_use(a, b)]` takes these only.
-        if let Some(only) = attr::uses(g, *first, *start) {
-            if let Some(q) = only.iter().find(|q| !l.iter().any(|x| x.0 == MACSYM | g.tok(**q) >> 6)) { fail(*q, "imported macro not found"); }
-            l.retain(|x| only.iter().any(|q| x.0 == MACSYM | g.tok(*q) >> 6));
-        }
-        g.names.get_mut().reserve(l.len());
-        for (s, x) in l { g.names.set(*g.root, EXT | s, 0, x); }
-        *g.mac.uses.get_mut() = true;
+/// Enters the macros of a `#[macro_use] extern crate`, see `Mark::Uses`.
+fn macro_uses(g: &G, (sym, first, start): (u32, u32, u32)) {
+    let x = g.outside(*g.root, sym);
+    if x == 0 { return; }
+    let mut l = vec![];
+    g.names.each(|e| { let sym = e.key as u32 - 1; if (e.key >> 32) as usize == di(x) && sym & (EXT | SCOPE | MACSYM) == MACSYM && e.tvis == 0 { l.push((sym, e.ty)); } });
+    // `#[macro_use(a, b)]` takes these only.
+    if let Some(only) = attr::uses(g, first, start) {
+        if let Some(q) = only.iter().find(|q| !l.iter().any(|x| x.0 == MACSYM | g.tok(**q) >> 6)) { fail(*q, "imported macro not found"); }
+        l.retain(|x| only.iter().any(|q| x.0 == MACSYM | g.tok(*q) >> 6));
     }
+    g.names.get_mut().reserve(l.len());
+    for (s, x) in l { g.names.set(*g.root, EXT | s, 0, x); }
+    *g.mac.uses.get_mut() = true;
 }
 fn export(g: &G, name: u32, id: u32, at: u32) { g.names.get_mut().reserve(1); g.mac.paths.set(name as usize, 1); if !g.names.at(*g.root, MACSYM | name).define(0, mkdef(d::MACRO, id), 0) { fail(at, format!("the name `{}` is defined multiple times", g.name(name))); } }
 
@@ -1757,6 +1778,7 @@ fn scopes(g: &G, chunks: &[Chunk], mods: &[Mods], threads: usize) -> Vec<Vec<Pie
                         if at && (serial || h.rules || makes[(g.tok(q) >> 6) as usize]) {
                             let r = c.fill(&h);
                             for &(name, id, at) in &r.exports { export(g, name, id, at); exports.push(name); }
+                            for u in &r.uses { macro_uses(g, *u); }
                             sc.log.extend(&r.log);
                             sc.head = c.sc.head;
                             found.push(Some(r));
@@ -1880,7 +1902,7 @@ fn put(g: &G, p: &Piece, b: &Base, mods: &Mods) -> Vec<(u32, u32)> {
     if !p.exports.is_empty() { g.exports.lock().unwrap().extend(p.exports.iter().filter(|x| !attr::llvm(g, **x, b.fns)).map(|x| (x.0 + if x.0 & attr::OWN != 0 { b.consts } else { b.fns }, x.1))); }
     for (i, x) in p.consts.iter().enumerate() {
         let (tr, self_ty, igt, np) = of(x.tr);
-        g.consts.set(b.consts as usize + i, Konst { name: x.name, module: md(x.module), self_ty, tok: x.tok, import: if x.kind & 4 != 0 { attr::EXT } else { 0 }, ty: NONE, state: 0, kind: x.kind & 3, unsaf: x.kind & 3 == 2 || x.kind & 12 == 4, val: (x.kind & WEAK != 0) as i64, obj: 0, scalar: false, holds: 0, igt, tr, np, b0: 0, nb: 0, vis: 0 });
+        g.consts.set(b.consts as usize + i, Konst { name: x.name, module: md(x.module), self_ty, tok: x.tok, import: if x.kind & 4 != 0 { attr::EXT } else { 0 }, ty: NONE, state: 0, kind: x.kind & 3, unsaf: x.kind & 3 == 2 || x.kind & 12 == 4, val: (x.kind & WEAK != 0) as i64, obj: 0, scalar: false, holds: 0, igt, tr, np, b0: 0, nb: 0, vis: 0, tls: false });
     }
     for (i, x) in p.adts.iter().enumerate() {
         let (id, ty) = (b.adts + i as u32, b.ty + i as u32);

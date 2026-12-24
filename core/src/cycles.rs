@@ -57,6 +57,29 @@ impl G {
         on.pop();
         r
     }
+    /// Is the struct, enum or union `adt` in `t`?
+    #[cold]
+    pub fn names_adt(&self, t: Ty, adt: u32) -> bool {
+        if mods(t) != 0 { return self.names_adt(self.deref(t).1, adt); }
+        if t & LOCAL != 0 { return false; }
+        let any = |a: u32, n: u32| self.tylist.slice(a as usize, n as usize).iter().any(|x| self.names_adt(*x, adt));
+        match self.tys[t as usize] {
+            Tk::Struct(a) | Tk::Enum(a) => a == adt,
+            Tk::App(a, s, n) => a == adt || any(s, n),
+            Tk::Tuple(a, n) => any(a, n),
+            Tk::Array(e, _) | Tk::Slice(e) | Tk::FnPtr(e) => self.names_adt(e, adt),
+            _ => false,
+        }
+    }
+    /// Rejects `T: Tr<A = <T as Tr>::A>`, unless lifetimes may tell the two apart.
+    #[cold]
+    pub fn own_answer(&self, it: u32, args: Ty, is: Ty, tk: u32) {
+        let a = &self.atys[it as usize];
+        if crate::inside() || self.traits[a.tr as usize].lt != 0 || self.tok(a.tok) == crate::lex::k::LT { return; }
+        let mut l = vec![];
+        self.projs_of(is, &mut l);
+        if l.contains(&(it, args)) { fail(tk, format!("overflow evaluating the requirement `{} == _`", self.tyname(self.intern(Tk::Proj(it, args))))); }
+    }
     /// Rejects an impl with a bound on an associated type that is known only if the bound holds.
     pub fn no_cycle(&self, im: &TImpl) {
         let env = self.bounds.slice(im.b0 as usize, im.nb as usize);
