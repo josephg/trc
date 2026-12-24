@@ -8,7 +8,8 @@ A = 'pub fn f() -> i32 { 1 } pub struct S<T>(pub T); impl<T> S<T> { pub fn g(sel
 def run(*x, **env):
     try: r = subprocess.run([cc, *x], cwd=T, capture_output=True, text=True, timeout=20, env={**os.environ, **env})
     except subprocess.TimeoutExpired: return 'hangs', ''
-    return r.returncode, r.stderr
+    # What it says at the first use of a target is no error.
+    return r.returncode, ''.join(l for l in r.stderr.splitlines(True) if not l.startswith('derust: compiling the library'))
 HEAD = 376 # but for the time of the file
 bad = []
 def rejected(what, *x, say=''):
