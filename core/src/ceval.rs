@@ -7,7 +7,7 @@ use std::{cell::RefCell, sync::atomic::Ordering::*};
 thread_local! { static POOL: RefCell<Vec<Box<Fx<'static>>>> = const { RefCell::new(Vec::new()) }; }
 
 /// Keeps one that is no longer needed: to make another takes as long as compiling a fn.
-pub fn done(fx: Box<Fx<'static>>) { POOL.with(|p| p.borrow_mut().push(fx)); }
+pub fn done(mut fx: Box<Fx<'static>>) { fx.bk.on = false; POOL.with(|p| p.borrow_mut().push(fx)); }
 /// An evaluator; not one that belongs to an earlier compilation.
 pub fn evaluator(g: &'static G) -> Box<Fx<'static>> { POOL.with(|p| p.borrow_mut().pop()).filter(|f| std::ptr::eq(f.g, g)).unwrap_or_else(|| Box::new(Fx::new(g))) }
 
@@ -91,6 +91,7 @@ fn initial(g: &'static G, c: usize, fx: &mut Fx<'static>) -> Option<i64> {
         fx.p += 1;
         (fx.cmode, fx.kctx) = (true, true);
         let ty = if g.aliased.load(std::sync::atomic::Ordering::Relaxed) { let l = g.const_defs(c as u32); if l.is_empty() { kc.ty } else { fx.hide_const(l, kc.ty) } } else { kc.ty };
+        if g.bck != 0 { fx.note_const(c); }
         fx.const_init(ty)
     });
     HEADS.with(|h| h.borrow_mut().retain(|x| *x != c));
@@ -150,6 +151,7 @@ pub fn eval(g: &G, c: usize) {
     }
     if g.tok(fx.p) != k::SEMI { fail(fx.p, "expected `;`"); }
     fx.finish();
+    if fx.bk.on { fx.check_value(c); }
     fx.publish();
     if kc.import != 0 { state(g, c).store(2, Release); done(fx); return; }
     let kd = g.layout(ty).kind;
@@ -175,6 +177,8 @@ pub fn eval(g: &G, c: usize) {
 #[cold]
 #[inline(never)]
 fn legit(g: &G, kind: u8, ty: Ty, o: u32, tk: u32) {
+    // `= &mut [];`, which is not promoted as it would be anywhere else.
+    let empty = { let mut q = tk; while !matches!(g.tok(q) & 63, k::EQ | k::SEMI | k::EOF) { q += 1; } g.tok(q + 1) == k::AND && g.tok(q + 2) == kw(s::MUT) && g.tok(q + 3) == tok(k::LB, 1) && g.tok(q + 5) == k::SEMI };
     let (mut todo, mut seen) = (vec![(ty, o, 0u32, false)], std::collections::HashSet::new());
     while let Some((t, o, off, lent)) = todo.pop() {
         let ob = g.ob(o as usize);
@@ -184,7 +188,9 @@ fn legit(g: &G, kind: u8, ty: Ty, o: u32, tk: u32) {
             let Some(r) = ob.reloc(off as usize) else { continue };
             let x = g.ob(r.1 as usize);
             if x.own != NONE { continue; }
-            if kind != 2 && (k == MUTREF || k == MPTR) { fail(tk, "mutable borrows of temporaries that have their lifetime extended until the end of the program are not allowed"); }
+            // `&mut []` is one to nothing.
+            let none = x.bytes.is_empty() && !empty && mods(to) == 0 && to != t::UNIT && !matches!(g.tys[to as usize], Tk::Struct(_) | Tk::Tuple(..));
+            if kind != 2 && (k == MUTREF || k == MPTR) && !none { fail(tk, "mutable borrows of temporaries that have their lifetime extended until the end of the program are not allowed"); }
             if seen.insert((r.1, r.2, to)) {
                 if let (Tk::Slice(el), z) = (g.tys[(to & BASE) as usize], g.pw as usize) { if mods(to) == 0 && g.layout(el).size != 0 {
                     let mut n = [0; 8]; n[..z].copy_from_slice(&ob.bytes[off as usize + z..off as usize + 2 * z]);
@@ -595,11 +601,12 @@ pub fn build(g: &G, c: usize) {
         // Before its IR is there: it may name itself, which shows when it gets a value.
         kc.state = 1;
         has = fx.at_eq();
-        if has { fx.p += 1; (fx.cmode, fx.kctx) = (true, true); fx.const_init(kc.ty); }
+        if has { fx.p += 1; (fx.cmode, fx.kctx) = (true, true); if g.bck != 0 { fx.note_const(c); } fx.const_init(kc.ty); }
     });
     if has {
         if g.tok(fx.p) != k::SEMI { fail(fx.p, "expected `;`"); }
         fx.finish();
+        if fx.bk.on { fx.check_value(c); }
         fx.store_init(kc.ty);
         g.kbodies.set(c, fx.b.keep(g));
     } else if kc.tr == 0 || kc.tr & IMPLF != 0 || g.tok(fx.p) != k::SEMI { fail(fx.p, "expected `=`"); }
@@ -678,6 +685,27 @@ fn inst1(g: &G, c: u32, args: Ty, h: u64, depth: usize) -> u32 {
         return match g.cnums.lock().unwrap().entry(n) { Entry::Occupied(e) => add(KInst { c, args, ..g.kinsts[*e.get() as usize] }), Entry::Vacant(e) => *e.insert(add(r)) };
     }
     add(r)
+}
+/// The instance of const `c` for `args`, which have type parameters in them, if its value has nothing to do with these.
+#[cold]
+pub fn for_all(g: &G, c: u32, args: Ty) -> Option<u32> {
+    let k = &g.consts[c as usize];
+    let c = if k.tr == 0 || k.tr & IMPLF != 0 { c } else {
+        // The only impl of the trait is for all types.
+        let mut l = (0..g.timpls.len()).filter(|i| g.timpls[*i].tr == k.tr - 1);
+        let (Some(i), None) = (l.next(), l.next()) else { return None };
+        let x = &g.timpls[i];
+        if x.args != t::PARAM0 || x.np != 1 || k.np != 1 { return None; }
+        match g.iitems[(x.items + g.iitem(mkdef(d::CONST, c), k.tr - 1)) as usize] { 0 => return None, m => di(m) as u32 }
+    };
+    need(g, c as usize);
+    let k = &g.consts[c as usize];
+    if k.np == 0 { return Some(inst(g, c, args)); }
+    if k.state != 2 || g.hasp(k.ty) { return None; }
+    let mut own = Own::default();
+    let b = unsafe { &*g.kbodies.raw_get(c) }.instance(g, args, &mut own);
+    let on = |t: Ty| t != NONE && t & LOCAL != 0;
+    (!b.insts.iter().any(|i| on(i.ty) || matches!(i.op, op::SIZEOF | op::ACONST) && on(i.b)) && depends(g, &b).is_some()).then(|| inst(g, c, args))
 }
 /// The numbers that this instance of a constant's body depends on, if its parameters reach it in no other way: sizes and the like of types, other constants.
 /// The library has a `Layout` for each type: it is evaluated once for each size and alignment.

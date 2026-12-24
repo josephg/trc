@@ -41,7 +41,7 @@ struct MVar { sym: u32, kind: u32, depth: u32, base: u32 /* of its levels in `X:
 struct Rep { depth: u32, vars: Vec<u32> }
 struct Arm { ops: Vec<Op>, out: Vec<Out>, rvars: Vec<u32>, vars: Vec<MVar>, reps: Vec<Rep>, nlv: usize }
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Native { No, Stringify, Concat, Line, Column, File, ModulePath, Cfg, CompileError, CfgSelect, Include, IncludeStr, IncludeBytes, Env, OptionEnv, /* `#[rustc_builtin_macro]`: what the compiler has under this name */ Item, /* programs of their own, see `pm` */ Derive, Attribute, Bang }
+pub enum Native { No, Stringify, Concat, Line, Column, File, ModulePath, Cfg, CompileError, CfgSelect, Include, IncludeStr, IncludeBytes, Env, OptionEnv, ConcatBytes, /* `#[rustc_builtin_macro]`: what the compiler has under this name */ Item, /* programs of their own, see `pm` */ Derive, Attribute, Bang }
 impl Native { pub fn foreign(self) -> bool { matches!(self, Native::Derive | Native::Attribute | Native::Bang) } }
 pub struct Macro {
     pub name: u32, arms: Vec<Arm>, pub native: Native,
@@ -232,6 +232,9 @@ impl Macro {
     pub fn def(&self) -> MDef { MDef { name: self.name, open: self.open, at: self.at.load(Relaxed), depth: self.depth, exported: self.exported, inner: self.inner, items: self.items, native: self.native } } }
 /// Where the path that ends with the name at `q` starts.
 pub fn call_start(g: &G, mut q: u32) -> u32 { while g.tok(q - 1) == k::PATH { q -= 1; if matches!(g.tok(q - 1) & 63, k::IDENT | k::KW) { q -= 1; } } q }
+/// Is one a keyword and the other a name with the same letters? It is a keyword of a later edition than that of the crate one is from.
+#[inline]
+fn same_word(x: u32, t: u32) -> bool { x ^ t == k::IDENT ^ k::KW && (x & 63 == k::KW || t & 63 == k::KW) }
 impl G {
     /// Macro `i` outside of fns.
     #[inline]
@@ -1246,7 +1249,7 @@ impl<'g> X<'g> {
     fn builtin(&self, q: u32, name: u32) -> *const Macro { match self.g.names.get(CORE, MACSYM | match self.g.name(name) { "const_format_args" => self.g.syms.find("format_args").unwrap(), "asm" => self.g.syms.find("__asm").unwrap(), "naked_asm" => self.g.syms.find("__naked_asm").unwrap(), "global_asm" => self.g.syms.find("__global_asm").unwrap(), _ => name }).ty { 0 => { if self.g.name(name) == "quote" { crate::realstd::want("<quote>"); } fail(q, format!("unsupported: macro `{}`", self.g.name(name))) } x => self.g.mac_of(di(x)) } }
     pub fn missing(&self, q: u32) -> ! {
         let n = self.g.name(self.g.tok(q) >> 6);
-        if matches!(n, "format" | "vec" | "thread_local" | "concat_bytes" | "offset_of" | "addr_of" | "addr_of_mut" | "pin" | "ready") { fail(q, format!("unsupported: macro `{n}!`")); }
+        if matches!(n, "format" | "vec" | "thread_local" | "offset_of" | "addr_of" | "addr_of_mut" | "pin" | "ready") { fail(q, format!("unsupported: macro `{n}!`")); }
         fail(q, format!("cannot find macro `{n}` in this scope"))
     }
     /// Expands the call at `p`: the first token of the expansion, its end, and the position after the call.
@@ -1303,7 +1306,7 @@ impl<'g> X<'g> {
                 loop {
                     let t = if q == e { k::EOF } else { g.rawed(norm(g.tok(q)), q) };
                     match arm.ops[th.ip as usize] {
-                        Op::Tok(x) if x == t || x & t & 63 == k::STR && g.same_doc(x, t) => q += 1,
+                        Op::Tok(x) if x == t || x & t & 63 == k::STR && g.same_doc(x, t) || same_word(x, t) => q += 1,
                         Op::Open(x) if x == t & 63 => q += 1,
                         Op::Frag(kind, v) if q != e && sk.starts(kind, q) => {
                             let a = q;
@@ -1312,7 +1315,7 @@ impl<'g> X<'g> {
                             th.ev = self.event(th.ev, v, a, q | if sk.half { HALF } else { 0 });
                             if sk.half { th.ip += 1; break; }
                         }
-                        Op::Name(x, p) if g.rawed(x, p) == t => q += 1,
+                        Op::Name(x, p) if g.rawed(x, p) == t || same_word(g.rawed(x, p), t) => q += 1,
                         Op::Tok(_) | Op::Name(..) | Op::Open(_) | Op::Frag(..) => return false,
                         Op::Sep(x) if x != t => th.ip += 1,
                         Op::End => { if q == e { self.matched(arm, th.ev); } return q == e; }
@@ -1329,8 +1332,8 @@ impl<'g> X<'g> {
             while let Some(mut th) = self.cur.pop() {
                 loop {
                     match arm.ops[th.ip as usize] {
-                        Op::Tok(x) => { if x == t || x & t & 63 == k::STR && g.same_doc(x, t) { self.nxt.push(Th { ip: th.ip + 1, ev: th.ev }); } break; }
-                        Op::Name(x, p) => { if g.rawed(x, p) == t { self.nxt.push(Th { ip: th.ip + 1, ev: th.ev }); } break; }
+                        Op::Tok(x) => { if x == t || x & t & 63 == k::STR && g.same_doc(x, t) || same_word(x, t) { self.nxt.push(Th { ip: th.ip + 1, ev: th.ev }); } break; }
+                        Op::Name(x, p) => { if g.rawed(x, p) == t || same_word(g.rawed(x, p), t) { self.nxt.push(Th { ip: th.ip + 1, ev: th.ev }); } break; }
                         Op::Open(x) => { if x == t & 63 { self.nxt.push(Th { ip: th.ip + 1, ev: th.ev }); } break; }
                         Op::Frag(kind, _) => { if q != e && sk.starts(kind, q) { self.bb.push(th); } break; }
                         Op::Seq { end, id, opt } => {
@@ -1608,6 +1611,12 @@ impl X<'_> {
         let t = match n {
             Native::Stringify => string(g.text(s, e).as_bytes()),
             Native::Concat => { let mut b = vec![]; let mut q = s; while q < e { q = self.piece(q, true, &mut b); if q < e { if g.tok(q) != k::COMMA { fail(q, "expected `,`"); } q += 1; } } string(&b) }
+            Native::ConcatBytes => {
+                if !g.feature("concat_bytes") { fail(call, "use of unstable library feature `concat_bytes`"); }
+                let (mut b, mut q) = (vec![], s);
+                while q < e { q = self.bytes(q, false, &mut b); if q < e && g.tok(q) != k::COMMA { fail(q, "expected `,`"); } q += 1; }
+                tok(k::BSTR, g.new_bytes(&b))
+            }
             Native::Line => { none(); number(g.place(g.callpos(call)).0) }
             Native::Column => { none(); number(g.place(g.callpos(call)).1) }
             Native::File => { none(); let q = g.srcpos(call); string(g.shown_path(g.cut(q).map_or(&g.path, |c| &c.file.path), q).as_bytes()) }
@@ -1729,6 +1738,62 @@ impl X<'_> {
             if dk(x) == d::MOD { r = g.mac_at(di(x) as u32, sym, m, q).0; }
         }
         if dk(r) == d::MACRO { Some(g.mac_of(di(r))) } else { None }
+    }
+    /// What an argument of `concat_bytes!` at `q` adds to `out`; `inner`: an element of an array in there. Returns the token behind.
+    #[cold]
+    fn bytes(&mut self, q: u32, inner: bool, out: &mut Vec<u8>) -> u32 {
+        let g = self.g;
+        let t = g.tok(q);
+        let close = q + (t >> 6);
+        let whole = |end: u32, e: u32| if end != e { fail(end, "expected a byte literal") };
+        match t & 63 {
+            k::NTO => { whole(self.bytes(q + 1, inner, out), close); return close + 1; }
+            k::MACID | k::IDENT | k::PATH if at_mac(g, q) => {
+                let (s, e, after) = self.call(q);
+                self.depth += 1;
+                whole(self.bytes(s, inner, out), e);
+                self.depth -= 1;
+                return after;
+            }
+            k::BYTE => out.push((t >> 6) as u8),
+            k::BSTR if !inner => out.extend(str_bytes(g.lit(t >> 6), 0)),
+            k::BSTR | k::LB if inner => fail(q, "cannot concatenate doubly nested array"),
+            k::LB => { self.byte_array(q + 1, close, out); return close + 1; }
+            k::INT | k::INTBIG if !inner => fail(q, "cannot concatenate numeric literals"),
+            k::INT | k::INTBIG => {
+                let (v, suffix) = if t & 63 == k::INT { ((t >> 6) as u128, 0) } else { int_lit(g.lit(t >> 6), 0).unwrap_or_else(|| fail(q, "invalid integer literal")) };
+                if suffix != 0 && suffix != s::U8 { fail(q, "numeric literal is not a `u8`"); }
+                if v > 255 { fail(q, "numeric literal is out of bounds"); }
+                out.push(v as u8);
+            }
+            k::STR => fail(q, "cannot concatenate string literals"),
+            k::FLOAT => fail(q, "cannot concatenate float literals"),
+            k::CHAR => fail(q, "cannot concatenate character literals"),
+            k::KW if t == kw(s::TRUE) || t == kw(s::FALSE) => fail(q, "cannot concatenate boolean literals"),
+            _ => fail(q, "expected a byte literal"),
+        }
+        q + 1
+    }
+    /// The same for what is between brackets, `q..end`: elements, or one and how often.
+    #[cold]
+    fn byte_array(&mut self, mut q: u32, end: u32, out: &mut Vec<u8>) {
+        let g = self.g;
+        let mut semi = q;
+        while semi < end && g.tok(semi) != k::SEMI { semi += if opens(g.tok(semi)) { g.tok(semi) >> 6 } else { 0 } + 1; }
+        if semi < end {
+            let mut n = semi + 1;
+            while g.tok(n) & 63 == k::NTO { n += 1; }
+            let times = match g.tok(n) & 63 { k::INT => (g.tok(n) >> 6) as usize, k::INTBIG => int_lit(g.lit(g.tok(n) >> 6), 0).map_or(0, |x| x.0 as usize), _ => fail(semi + 1, "repeat count is not a positive number") };
+            let mut b = vec![];
+            if self.bytes(q, true, &mut b) != semi { fail(q, "expected a byte literal"); }
+            out.extend(b.repeat(times));
+            return;
+        }
+        while q < end {
+            q = self.bytes(q, true, out);
+            if q < end && g.tok(q) != k::COMMA { fail(q, "expected `,`"); }
+            q += 1;
+        }
     }
     /// The only argument, a string.
     fn one_str(&mut self, call: u32, s: u32, e: u32) -> String {
@@ -1898,7 +1963,7 @@ impl G {
     #[inline]
     fn rawed(&self, t: u32, q: u32) -> u32 { if t & 63 == k::IDENT && self.syms.raws.load(Relaxed) & crate::lex::raw_bit(t >> 6) != 0 && self.is_raw(q) { t | 1 << 31 } else { t } }
     #[cold]
-    fn is_raw(&self, q: u32) -> bool { let r = if q < X0 { q } else { self.sidew(q) }; r & CTX == 0 && self.tok(r) & 63 == k::IDENT && self.src[self.offset(r)..].starts_with(b"r#") }
+    pub fn is_raw(&self, q: u32) -> bool { let r = if q < X0 { q } else { self.sidew(q) }; r & CTX == 0 && self.tok(r) & 63 == k::IDENT && self.src[self.offset(r)..].starts_with(b"r#") }
     /// The `side` word of a token in an expansion.
     #[inline]
     pub fn sidew(&self, q: u32) -> u32 { unsafe { *self.side.add(q as usize) } }
@@ -2178,7 +2243,7 @@ pub const PTEXT: [&str; 47] = ["(", "[", "{", ")", "]", "}", ",", ";", ":", "::"
 /// Enters the macros of `core`: `n` tokens at `p`.
 pub fn prelude(g: &G, p: u32, n: u32) {
     let add = |name: u32, m: Macro| { g.mac.paths.set(name as usize, 1); g.names.set(CORE, MACSYM | name, 0, mkdef(d::MACRO, g.mac.add(Box::leak(Box::new(m))))); };
-    for (i, native) in [Native::Stringify, Native::Concat, Native::Line, Native::Column, Native::File, Native::ModulePath, Native::Cfg, Native::CompileError, Native::CfgSelect, Native::Include, Native::IncludeStr, Native::IncludeBytes, Native::Env, Native::OptionEnv].into_iter().enumerate() { let name = s::STRINGIFY + i as u32; add(name, Macro { exported: true, ctxs: vec![0], ..Macro::new(name, native, 0, GLOBAL) }); }
+    for (i, native) in [Native::Stringify, Native::Concat, Native::Line, Native::Column, Native::File, Native::ModulePath, Native::Cfg, Native::CompileError, Native::CfgSelect, Native::Include, Native::IncludeStr, Native::IncludeBytes, Native::Env, Native::OptionEnv, Native::ConcatBytes].into_iter().enumerate() { let name = s::STRINGIFY + i as u32; add(name, Macro { exported: true, ctxs: vec![0], ..Macro::new(name, native, 0, GLOBAL) }); }
     *g.mac.core.get_mut() = true;
     let mut q = p;
     while q < p + n { let (name, open, after) = rules(g, q); add(name, define(g, name, open, GLOBAL, 0)); q = after; }

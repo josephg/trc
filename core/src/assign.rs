@@ -143,7 +143,7 @@ impl Fx<'_> {
                 if dk(x) == d::VARIANT && self.g.adts[self.g.variants[di(x)].adt as usize].nvariants > 1 { self.err("refutable pattern in an assignment"); }
                 let own = self.pty;
                 let (ty, fields, n, kind) = self.ctor(x, own);
-                if named == (kind == 1) && !(named && self.peek(1) & 63 == k::INT) || kind == 2 && !named { self.err("wrong kind of pattern for this constructor"); }
+                if named == (kind == 1) && !(named && matches!(self.peek(1) & 63, k::INT | k::RC)) || kind == 2 && !named { self.err("wrong kind of pattern for this constructor"); }
                 self.must(e.ty(), ty);
                 let ty = self.sh(e.ty());
                 self.p += 1;

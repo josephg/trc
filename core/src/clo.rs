@@ -20,6 +20,8 @@ pub struct Notes {
     taken: Vec<u32>,
     /// Reads that move nothing, whatever the type.
     peeks: Vec<u32>,
+    /// The last of the instructions that `Fx::round` has made for the address of a field that is an object.
+    ends: Vec<u32>,
     /// With drops, whose order this decides: all accesses to variables, as in `roots`, also those that were not kept.
     order: Vec<(u32, u32)>,
     /// Loads of the pointer of a box, whose type this is.
@@ -28,7 +30,7 @@ pub struct Notes {
     at: Vec<u32>,
     why: [(u32, u8); 2],
 }
-impl Notes { /** Addresses of what references are made to. */ pub(super) fn borrows(&self) -> impl Iterator<Item = Ref> + '_ { self.uses.iter().filter(|u| u.2 != MOVE_).map(|u| u.0) } fn clear(&mut self) { self.roots.clear(); self.uses.clear(); self.taken.clear(); self.peeks.clear(); self.order.clear(); self.boxes.clear(); self.at.clear(); } }
+impl Notes { /** Addresses of what references are made to. */ pub(super) fn borrows(&self) -> impl Iterator<Item = Ref> + '_ { self.uses.iter().filter(|u| u.2 != MOVE_).map(|u| u.0) } fn clear(&mut self) { self.roots.clear(); self.uses.clear(); self.taken.clear(); self.peeks.clear(); self.ends.clear(); self.order.clear(); self.boxes.clear(); self.at.clear(); } }
 /// Step from a captured variable to a place in it. `off`: constant offset in the parent before the step.
 #[derive(Clone, Copy, PartialEq)]
 enum Step { Var(u32), Field(u32, Ty), Deref(Ty, Ty) /* type of the pointer; of the box, or `NONE` */, Elem }
@@ -664,7 +666,7 @@ impl Fx<'_> {
                     let t = self.ty();
                     if let Some(e) = e { if (t | self.norm(e, true)) & LOCAL != 0 { self.unify(t, e); } }
                     t
-                } else { match e { Some(e) => self.sh(e), None => self.newvar(false) } };
+                } else { match e { Some(e) => { let e = self.sh(e); if self.inbody && *g.adtb { self.wf(e, tk); } e } None => self.newvar(false) } };
                 if self.unsized_(t) { self.err("the size of a parameter of a closure must be known"); }
                 tys.push(t);
                 if !self.eat(k::COMMA) && !matches!(self.t(), k::OR | k::OROR) { self.err("expected `,` or `|`"); }
@@ -933,9 +935,12 @@ impl Fx<'_> {
     /// Instruction `r`, or the last one, reads without moving.
     #[cold]
     pub(super) fn peek_at(&mut self, r: Option<Ref>) { let i = match r { Some(r) if rk(r) == TMP => ri(r) as u32, _ => self.pos().wrapping_sub(1) }; self.notes.peeks.push(i); }
+    /// Instruction `r` gives the address of a field whose place depends on the object that it is.
+    #[cold]
+    pub(super) fn note_end(&mut self, r: Ref) { if self.incl && rk(r) == TMP { self.notes.ends.push(ri(r) as u32); } }
     /// Forgets notes on instructions that were dropped.
     #[cold]
-    pub(super) fn trim(&mut self, n: u32) { let x = &mut self.notes; x.roots.retain(|r| r.0 < n); x.at.truncate(x.roots.len()); x.uses.retain(|r| rk(r.0) != TMP || (ri(r.0) as u32) < n); x.taken.retain(|r| *r < n); x.peeks.retain(|r| *r < n); x.boxes.retain(|r| r.0 < n); }
+    pub(super) fn trim(&mut self, n: u32) { let x = &mut self.notes; x.roots.retain(|r| r.0 < n); x.at.truncate(x.roots.len()); x.uses.retain(|r| rk(r.0) != TMP || (ri(r.0) as u32) < n); x.taken.retain(|r| *r < n); x.ends.retain(|r| *r < n); x.peeks.retain(|r| *r < n); x.boxes.retain(|r| r.0 < n); }
     /// The last instruction loads the pointer of a box of type `t`.
     #[cold]
     pub(super) fn note_box(&mut self, r: Ref, t: Ty) { if rk(r) == TMP { self.notes.boxes.push((ri(r) as u32, t)); } }
@@ -988,6 +993,9 @@ impl Fx<'_> {
                     else { im[i].2 = m.2; used!(m, ty, if peek[i] { READ } else { MOVE_ }); }
                 }
                 op::PADD => { let m = at!(ins.a); if m.0 != 0 { im[i] = (m.0, m.1.wrapping_add(ins.b), m.2); } }
+                // To a field that is an object: as to an element.
+                op::WADD if notes.ends.contains(&(i as u32 + 2)) => {}
+                op::AND if notes.ends.contains(&(i as u32)) => { let m = at!(b.insts[i - 2].a); if m.0 != 0 { im[i] = (add(&mut nodes, Node { par: m.0 - 1, off: m.1, step: Step::Elem }), 0, m.2); } }
                 op::FIELD => {
                     let m = at!(ins.a);
                     if m.0 == 0 { continue; }

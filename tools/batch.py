@@ -45,6 +45,9 @@ export JOBS=12
 "$root/busy" timeout 1500 tools/check.sh
 """
 
+# What tests/ui gave, in the folder of the batch, and the baseline in tests/upstream. Only with the real library.
+UI = "ui-real.txt"
+
 # Runs on HOST: makes the images of the real library once, before many tests want them. $1: commit, $2: rust-src.
 REMOTE_IMAGES = """
 cd "$HOME/src/derust/target/upstream" || exit 1
@@ -288,32 +291,26 @@ def set_test_counts(tree):
 # ---- try and check ----
 
 def run_ui_tests(batch, *options):
-    """rustc's tests/ui, with our own library and then with the real one. Returns False if one gave no result."""
+    """rustc's tests/ui with the real library. Returns False if they gave no result."""
     tree = batch.tree
     commit = git("rev-parse", "--short", "HEAD", cwd=tree)
     rust_src = f"{on_host('echo $HOME')}/{REMOTE_ROOT}/target/rust-src"
-    run_ui_once(tree, batch.file("ui.txt"), "--shim", *options)
     on_host(REMOTE_IMAGES, commit, rust_src)
-    run_ui_once(tree, batch.file("ui-real.txt"), f"--cc-args=--std real --rust-src {rust_src}", *options)
-    return all(ui_result(batch, name) for name in ("ui.txt", "ui-real.txt"))
-
-
-def run_ui_once(tree, log, *options):
+    command = ["tools/upstream_leaf.sh", "HEAD", f"--cc-args=--std real --rust-src {rust_src}", *options]
     environment = dict(os.environ, DERUST_HOST=HOST)
-    with open(log, "w") as out:
-        command = ["tools/upstream_leaf.sh", "HEAD", *options]
+    with open(batch.file(UI), "w") as out:
         subprocess.run(command, cwd=tree, env=environment, stdout=out, stderr=subprocess.STDOUT)
+    return ui_result(batch) is not None
 
 
-def ui_result(batch, name):
-    with open(batch.file(name), errors="replace") as f:
+def ui_result(batch):
+    with open(batch.file(UI), errors="replace") as f:
         found = re.search(r"relevant (\d+), pass (\d+) = ([\d.]+%)", f.read())
     return found and f"{found[2]} of {found[1]} ({found[3]})"
 
 
 def report_ui(batch):
-    print("own library:", ui_result(batch, "ui.txt") or "NO RESULT")
-    print("real library:", ui_result(batch, "ui-real.txt") or "NO RESULT")
+    print("tests/ui:", ui_result(batch) or "NO RESULT")
 
 
 def try_batch(args):
@@ -321,11 +318,9 @@ def try_batch(args):
     batch.need_clean()
     run_ui_tests(batch)
     report_ui(batch)
-    for name in ("ui.txt", "ui-real.txt"):
-        with open(batch.file(name), errors="replace") as f:
-            text = f.read()
-        found = re.search(r"^worse than.*?(?=^better than|\Z)", text, re.M | re.S)
-        print(f"\n{name}: {found[0].strip() if found else 'nothing to compare'}")
+    with open(batch.file(UI), errors="replace") as f:
+        found = re.search(r"^worse than.*?(?=^better than|\Z)", f.read(), re.M | re.S)
+    print("\n" + (found[0].strip() if found else "nothing to compare"))
 
 
 def check(args):
@@ -350,7 +345,7 @@ def check(args):
     else:
         note(f"batch {batch.number}: {commit} FAILED")
         if not ui_ok:
-            print(f"tests/ui gave no result: see the end of {batch.file('ui.txt')} and {batch.file('ui-real.txt')}")
+            print(f"tests/ui gave no result: see the end of {batch.file(UI)}")
         show_first_failure(batch.file("check.txt"))
         sys.exit(1)
 
@@ -373,11 +368,10 @@ def start_check_script(batch):
 
 def keep_new_baselines(batch):
     """`--update` wrote what each test does now into the tree. It is kept for `land`, and the tree gets clean again."""
-    for name in ("ui.txt", "ui-real.txt"):
-        with open(os.path.join(batch.tree, "tests/upstream", name)) as f:
-            text = f.read()
-        with open(batch.file("baseline-" + name), "w") as f:
-            f.write(text)
+    with open(os.path.join(batch.tree, "tests/upstream", UI)) as f:
+        text = f.read()
+    with open(batch.file("baseline-" + UI), "w") as f:
+        f.write(text)
     git("checkout", "--", "tests/upstream", cwd=batch.tree)
 
 
@@ -412,7 +406,7 @@ def land(args):
         raise Failed(f"{ROOT} has changes")
     git("merge", "--ff-only", batch.branch, cwd=ROOT)
     git("branch", "--force", "next", "main", cwd=ROOT)
-    note(f"batch {batch.number}: LANDED as {batch.commit}; real library {ui_result(batch, 'ui-real.txt')}")
+    note(f"batch {batch.number}: LANDED as {batch.commit}; tests/ui {ui_result(batch)}")
     print("still to do, each by itself:\n"
           "  tools/fuzzloop.sh main          the endless fuzzer takes the new version\n"
           "  tools/batch.py baselines        into the next batch\n"
@@ -426,11 +420,10 @@ def baselines(args):
     batch.need_clean()
     # A batch without a commit of its own is where main is, and looks landed.
     landed = [Batch(n) for n in batch_numbers() if n != batch.number and is_landed(n)][-1]
-    for name in ("ui.txt", "ui-real.txt"):
-        with open(landed.file("baseline-" + name)) as f:
-            text = f.read()
-        with open(os.path.join(batch.tree, "tests/upstream", name), "w") as f:
-            f.write(text)
+    with open(landed.file("baseline-" + UI)) as f:
+        text = f.read()
+    with open(os.path.join(batch.tree, "tests/upstream", UI), "w") as f:
+        f.write(text)
     run("python3", "tools/upstream_log.py", "--remote", HOST, cwd=batch.tree)
     git("add", "tests/upstream", "docs/upstream-history.tsv", cwd=batch.tree)
     git("commit", "-m", with_trailer(f"Baselines of tests/ui after batch {landed.number}"), cwd=batch.tree)

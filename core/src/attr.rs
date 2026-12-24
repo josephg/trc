@@ -165,6 +165,8 @@ pub fn other(g: &G, p: u32, end: u32, r: &mut u32) {
         "no_implicit_prelude" => { if p + 1 != end { malformed(g, p, end); } g.mac.feats.fetch_or(crate::mac::BARE, Relaxed); *r |= crate::collect::BARE; }
         "link" => link(g, p, end),
         // `opts` has read them.
+        // Before an item it means nothing.
+        "crate_type" if !on_top(g, p) && g.tok(p + 1) == k::EQ && g.tok(p + 2) & 63 == k::MACID && g.name(g.tok(p + 2) >> 6) == "concat" => {}
         "crate_type" | "crate_name" => { value(g, p, end); }
         // For the crate only where it starts. Anywhere else they do nothing, but must be right, as with rustc; that may also be in what a wrong cut takes for a module.
         "recursion_limit" => {
@@ -660,6 +662,8 @@ pub fn thin(g: &G, a: &Adt) {
     if g.fields.slice(a.f0 as usize, a.nf as usize).iter().filter(|f| !g.empty(f.ty)).count() > 1 { fail(a.tok, "transparent type needs at most one field of a size or alignment that is not trivial"); }
 }
 impl G {
+    /// Is it promised that `a` is like its private field? Those of core that are `transparent` say so, by `rustc_pub_transparent`.
+    fn as_inside(&self, a: &Adt) -> bool { a.repr & TRANSPARENT != 0 && self.in_core(a.module) }
     /// Has `t` neither size nor alignment, whatever its parameters are, and will it stay so? Not promised by `repr(C)` and types of other crates with private fields.
     #[cold]
     fn empty(&self, t: Ty) -> bool {
@@ -672,7 +676,7 @@ impl G {
                 if i == self.lang[La::PHANTOM as usize] { return true; }
                 let a = &self.adts[i as usize];
                 let l = if let Tk::App(_, s, n) = self.tys[t as usize] { self.tylist.slice(s as usize, n as usize) } else { &[] };
-                a.repr & C == 0 && (self.plain(t) || a.repr & ALIGNED == 0 && (a.kind != 3 || a.nvariants < 2)) && self.fields.slice(a.f0 as usize, a.nf as usize).iter().all(|f| !(i < self.base.adts && f.vis != 0) && self.empty(self.subst(f.ty, l)))
+                a.repr & C == 0 && (self.plain(t) || a.repr & ALIGNED == 0 && (a.kind != 3 || a.nvariants < 2)) && self.fields.slice(a.f0 as usize, a.nf as usize).iter().all(|f| !(i < self.base.adts && f.vis != 0 && !self.as_inside(a)) && self.empty(self.subst(f.ty, l)))
             }
             _ => self.plain(t),
         }
