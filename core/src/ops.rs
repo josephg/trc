@@ -476,7 +476,7 @@ impl<'g> Fx<'g> {
         let base = self.args.len();
         self.push_val(a);
         let t = self.sh(a.ty());
-        let sc = if self.tl_on { self.tl.flush(); self.tl_scrut(NONE, tk, false); self.tl.sc } else { trail::Sc::default() };
+        if self.tl_on { self.tl.flush(); }
         let it = self.call_op(tk, self.lang(La::INTO_ITER), &[t], base);
         let ty = self.sh(it.ty());
         if !self.learn(ty) && self.is_var(ty) { fail(tk, "type annotations needed"); }
@@ -501,9 +501,9 @@ impl<'g> Fx<'g> {
         let c = self.has(o.ty(), p, off, opt.variants + 1);
         self.br(false, c, brk);
         if self.dr { self.is_variant(p, off, o.ty(), opt.variants + 1, 0); }
-        self.tl_back(sc);
         let (ity, p, off) = self.fplace(o.ty(), p, off, self.g.variants[opt.variants as usize + 1].fields);
         self.learn(ity);
+        if self.tl_on { self.tl_scrut(ity, tk, false); }
         let end = std::mem::replace(&mut self.p, pat);
         self.bind_base = mark;
         let b0 = self.pends();

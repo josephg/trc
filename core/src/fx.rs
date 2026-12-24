@@ -4793,10 +4793,11 @@ impl<'g> Fx<'g> {
                 }
                 match self.lk(ty) {
                     Lt::Array(el, n) if self.on() && { let sl = self.mkslice(el); self.own_prim(sl, name) != NONE } => { let v = self.addr_of(e); let S(p) = v else { self.err("unsized value") }; if self.incl { self.note_all(p, 0, ty); } let ty = self.mkslice(el); e = E::new(ty, F(p, self.len_val(n))); continue; }
-                    Lt::Array(_, n) if name == s::LEN => { /* a temporary has its `drop` */ if let M(..) = e.v() { self.addr_of(e); } if self.incl { if let L(r, o) = e.v() { self.note_all(r, o, ty); } } self.p += 1; let v = S(self.len_val(n)); return self.close(end, E::new(t::USIZE, v)); }
+                    Lt::Array(_, n) if name == s::LEN => { if self.tl_on { self.tl.take_as(trail::K::Ref); } /* a temporary has its `drop` */ if let M(..) = e.v() { self.addr_of(e); } if self.incl { if let L(r, o) = e.v() { self.note_all(r, o, ty); } } self.p += 1; let v = S(self.len_val(n)); return self.close(end, E::new(t::USIZE, v)); }
                     Lt::Link(t::STR) | Lt::Slice(_) => {
                         let u = ty;
                         self.p += 1;
+                        if self.tl_on { self.tl.take_as(trail::K::Ref); }
                         let F(a, b) = e.v() else { self.err("unsized value") };
                         if name == s::LEN { return self.close(end, E::new(t::USIZE, S(b))); }
                         if name == s::AS_BYTES && u == t::STR { let ty = self.intern(Tk::Slice(t::U8)) | REF << 24; return self.close(end, E::new(ty, F(a, b))); }
@@ -5117,7 +5118,7 @@ impl<'g> Fx<'g> {
         self.call(f, base, k, dst, gv, want)
     }
     fn arg1(&mut self, ty: Ty) -> E { let ns = std::mem::replace(&mut self.nostruct, false); self.p += 1; let e = self.expr(ty, ND); self.eat(k::COMMA); self.nostruct = ns; let e = self.coerce(e, ty); self.rv(e) }
-    fn close(&mut self, end: u32, e: E) -> E { if self.p != end { self.err("expected `)`"); } self.p += 1; e }
+    fn close(&mut self, end: u32, e: E) -> E { if self.tl_on { self.tl.flush(); } if self.p != end { self.err("expected `)`"); } self.p += 1; e }
 
     // ---- paths
     fn path(&mut self) -> P { if self.p >= self.sited { return self.at_site(|s| s.path1()); } self.path1() }
@@ -6156,7 +6157,7 @@ impl<'g> Fx<'g> {
         Merge { out: 0, back: true, code: true, ty: t::NEVER, want, hint, dst: Dst { p: mk(ADDR, l), off: 0 }, slot: l, any: false, mem: false, never: false }
     }
     fn join(&mut self, m: &mut Merge, e: E) {
-        if self.sh(e.ty()) == t::NEVER { m.never = true; return; }
+        if self.sh(e.ty()) == t::NEVER { if self.tl_on { self.tl_ends(t::NEVER); } m.never = true; return; }
         if m.want == NONE && m.code { self.raise(m, &e); }
         let w = if m.want != NONE { m.want } else if m.any { m.ty } else { NONE };
         let e = if w == NONE { self.decay(e) } else if m.want == NONE && mods(self.sh(w)) != 0 && mods(self.sh(e.ty())) != 0 { self.lub(m, e) } else { self.coerce(e, w) };
@@ -6803,7 +6804,7 @@ impl<'g> Fx<'g> {
         self.bind_base = mark;
         // An immutable loop variable can be the counter itself.
         let pt = self.t();
-        if pt & 63 == k::IDENT && self.peek(1) == kw(s::IN) && self.binds(pt >> 6) { let n = self.bsym(self.p, pt >> 6); self.bound_at = self.p; self.push_var(n, a.ty(), Var(i)); if self.tl_on { let q = self.bound_at; self.tl_let(q, a.ty(), trail::K::Let); } } else { let k0 = self.pn.len(); self.pattern(E::new(a.ty(), if wide { L(mk(ADDR, i), 0) } else { S(iv) }), 0, 0); if self.t() != kw(s::IN) { self.err("missing `in` in `for` loop"); } self.irrefutable(a.ty(), k0, pat, exh::FOR); }
+        if pt & 63 == k::IDENT && self.peek(1) == kw(s::IN) && self.binds(pt >> 6) { let n = self.bsym(self.p, pt >> 6); self.bound_at = self.p; self.push_var(n, a.ty(), Var(i)); if self.tl_on { let q = self.bound_at; self.tl_let(q, a.ty(), trail::K::Let); } } else { if self.tl_on { self.tl_scrut(a.ty(), pat, false); } let k0 = self.pn.len(); self.pattern(E::new(a.ty(), if wide { L(mk(ADDR, i), 0) } else { S(iv) }), 0, 0); if self.t() != kw(s::IN) { self.err("missing `in` in `for` loop"); } self.irrefutable(a.ty(), k0, pat, exh::FOR); }
         self.p = end;
         let m = self.due();
         let e = self.body(t::UNIT, ND);

@@ -336,6 +336,8 @@ impl Fx<'_> {
     #[cold]
     #[inline(never)]
     pub(super) fn tl_index(&mut self, p: Option<Pend>, was: Ty, ty: Ty, n: usize, lb: u32) {
+        // Behind a `Deref` of the operand, which has no place, it was said already.
+        if p.is_none() && self.tl.pend.is_some_and(|x| self.tl.is_temp(x.node)) { return; }
         // What was read on the way to the brackets is said by the place itself.
         if p.is_some() && self.tl.pend.is_some_and(|x| self.tl.is_temp(x.node)) { self.tl.pend = None; }
         self.tl.flush();
@@ -433,7 +435,7 @@ impl Fx<'_> {
     #[cold]
     #[inline(never)]
     pub(super) fn tl_recv(&mut self, by: u32, was: E, e: E) {
-        if self.tl.pend.is_none_or(|p| !self.tl.nodes[p.node as usize].over) { self.tl_val(was); }
+        if self.tl.pend.is_some_and(|p| !self.tl.nodes[p.node as usize].over && !self.tl.is_temp(p.node)) { self.tl_val(was); }
         self.tl_step_back(was.ty(), e.ty());
         // The method was found behind a pointer that has no place.
         if self.tl.pend.is_none() && by != REF { self.tl_way(was.ty(), e.ty()); }
