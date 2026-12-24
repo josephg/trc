@@ -2361,8 +2361,8 @@ impl G {
         if let Some(v) = c.offs.get() { return v.get((q - c.base) as usize).map_or(c.e, |p| *p as usize); }
         let (n, s, m, e) = NEAR.with(|near| self.around(c, q - c.base, near));
         LAST.with_borrow_mut(|(of, first, l)| {
-            if *of != self.toks as usize || q < *first || q - *first >= l.len() as u32 {
-                (*of, *first) = (self.toks as usize, c.base + n); l.clear();
+            if *of != self.id || q < *first || q - *first >= l.len() as u32 {
+                (*of, *first) = (self.id, c.base + n); l.clear();
                 self.positions(c, s, e, l);
                 // A documentation comment in the arguments of a macro is an attribute there, which only shows from their start.
                 if l.len() as u32 != m - n { l.clear(); return c.offs.get_or_init(|| { let mut l = vec![]; self.positions(c, c.s, c.e, &mut l); l }).get((q - c.base) as usize).map_or(c.e, |p| *p as usize); }
@@ -2433,10 +2433,10 @@ impl G {
         type At = (u32, usize, (u32, usize), usize);
         thread_local! { static LAST: std::cell::Cell<(usize, [At; 2])> = const { std::cell::Cell::new((0, [(0, 0, (0, 0), 0); 2])) }; }
         let (of, last) = LAST.get();
-        let same = of == self.toks as usize;
+        let same = of == self.id;
         let (mut p, mut l) = (self.put(q), (0, 0));
         let near = if p != 0 {
-            let near = last.iter().find(|x| same && p.wrapping_sub(x.1) < 64);
+            let near = last.iter().find(|x| same && x.0 >= c.base && p.wrapping_sub(x.1) < 64);
             l = match near {
                 Some(x) => match crate::lex::newlines(self.src, x.1) & !(!0 << (p - x.1)) { 0 => x.2, m => (x.2.0 + m.count_ones(), x.1 + 64 - m.leading_zeros() as usize) },
                 None => self.line_in(c, p),
@@ -2454,7 +2454,8 @@ impl G {
         };
         let col = match near { Some(x) if x.2 == l => x.3 + self.chars(x.1, p), _ => 1 + self.chars(l.1, p) };
         let new = (q, p, l, col);
-        LAST.set((self.toks as usize, if same && p < last[0].1 { [last[0], new] } else { [new, last[0]] }));
+        // Those of another one must not stay: from now on they would count as ours.
+        LAST.set((self.id, if !same { [new; 2] } else if p < last[0].1 { [last[0], new] } else { [new, last[0]] }));
         (l.0 as usize, col)
     }
     /// Where the lexer has put the token at `q`, if it was told to keep that, or 0.
