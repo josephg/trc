@@ -327,9 +327,10 @@ fn twice15(g: &G) {
 }
 /// Is there anything else that `sym`, not qualified in module `m`, may mean there, if it comes from a glob import? `own`: the import that asks defines it.
 #[cold]
-pub fn doubtful(g: &G, m: u32, sym: u32, ns: usize, tok: u32, own: bool) -> bool {
+fn doubtful(g: &G, m: u32, sym: u32, ns: usize, tok: u32, own: bool) -> bool { doubtful_in(g, g.root15(m), m, sym, ns, tok, own) }
+/// `r15`: the module where a path of edition 2015 begins, if this is one.
+pub fn doubtful_in(g: &G, r15: Option<u32>, m: u32, sym: u32, ns: usize, tok: u32, own: bool) -> bool {
     if matches!(sym, s::CRATE | s::SELF | s::SUPER | s::UNDERSCORE) { return false; }
-    let r15 = g.root15(m);
     let (mut cur, mut found) = (r15.unwrap_or(m), 0);
     loop {
         let e = g.names.get(cur, sym);

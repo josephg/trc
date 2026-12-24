@@ -1199,7 +1199,7 @@ impl<'g> X<'g> {
         self.real(m, q)
     }
     /// The start of a path must not come from a glob import if a crate or another module has the name too.
-    fn apart_first(&self, m: u32, a: u32) { if crate::imports::doubtful(self.g, m, self.g.tok(a) >> 6, 0, a, false) { fail(a, format!("`{}` is ambiguous", self.g.name(self.g.tok(a) >> 6))); } }
+    fn apart_first(&self, m: u32, a: u32) { if crate::imports::doubtful_in(self.g, None, m, self.g.tok(a) >> 6, 0, a, false) { fail(a, format!("`{}` is ambiguous", self.g.name(self.g.tok(a) >> 6))); } }
     /// `m`, a `macro_rules` seen because of where it is in the text, must not hide one that a module has, unless it is within that module.
     fn apart(&self, sym: u32, q: u32, m: &Macro) {
         let (g, mut at) = (self.g, self.module);
