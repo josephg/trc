@@ -7,6 +7,13 @@
 - crates: performance round, macros 2.0, builtin macros as items, `${count()}` and "read over" list are done -> real files of core one by one in place of ours.
 - bugs: E0133 -> niches, field order, packed -> accepted but invalid.
 
+## Our own library is dropped (decided by the user 2026-12-24)
+
+Of core/src/lib, our own core, alloc and collections are frozen: no features, no new tests that need them, no runs of rustc's tests with them.
+1. The real library works on every target (FreeBSD is missing) and comes with the one binary (docs/design/shipping-std.md, to be shown first).
+2. It becomes the default, once programs without `-O` run about as fast with it; `--std own` stays for a while.
+3. Tests and benchmarks (r100, k100 ..) move over, then our own library is deleted. CREEP.md starts again from there.
+
 ## Landing work in batches
 
 Branches are gathered in `merge-nextN`, each batch in a worktree of its own under target/batch, checked once and landed as one.

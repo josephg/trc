@@ -148,7 +148,7 @@ pub fn other(g: &G, p: u32, end: u32, r: &mut u32) {
         "target_feature" => { *r |= FEAT; if g.tok(p + 1) & 63 == k::LP { crate::features::check(g, p, end); } if !lib { not_always(g, p, end); } }
         "global_allocator" => *r |= GALLOC,
         "rustc_builtin_macro" => { g.needs(p, crate::mac::RUSTC); *r |= BUILTIN; }
-        "default" if *r & HELPER != 0 => { if p + 1 != end { fail(p, "`#[default]` attribute does not accept a value"); } if *r & DEFAULT != 0 { fail(p, "multiple `#[default]` attributes"); } *r |= DEFAULT; }
+        "default" if *r & HELPER != 0 => { if p + 1 != end { fail(p, "`#[default]` attribute does not accept a value"); } if *r & DEFAULT != 0 { fail(default_at(g, p), "multiple declared defaults: multiple `#[default]` attributes"); } *r |= DEFAULT; }
         // Ours: a `Drop` that does nothing but drop what the value holds. Only in core.
         // What a `cfg` cuts out no derive sees anyway.
         "cfg_eval" if p + 1 == end && g.writes("cfg_eval") => {}
@@ -942,6 +942,63 @@ impl G {
         l.sort_by(|a, b| a.name.cmp(&b.name));
         l
     }
+}
+
+/// Where the last `derive(Default)` before `p` is.
+#[cold]
+pub fn default_at(g: &G, p: u32) -> u32 {
+    let mut q = p;
+    while g.tok(q) & 63 != k::EOF && q != 0 { if g.tok(q) & 63 == k::IDENT && g.name(g.tok(q) >> 6) == "Default" && matches!(g.tok(q + 1) & 63, k::COMMA | k::RP) { return q; } q -= 1; }
+    p
+}
+/// Where the name of type `a` is.
+#[cold]
+pub fn name_at(g: &G, a: &crate::glob::Adt) -> u32 {
+    let mut q = a.tok - 1;
+    while g.tok(q) != tok(k::IDENT, a.name) || !(g.tok(q - 1) == kw(s::STRUCT) || g.tok(q - 1) == kw(s::ENUM) || g.tok(q - 1) & 63 == k::IDENT && g.name(g.tok(q - 1) >> 6) == "union") { q -= 1; if q == 0 || g.tok(q) & 63 == k::EOF { return a.tok - 1; } }
+    q
+}
+/// Where field `i` of type `a` is, counted over all variants, and where its type is.
+#[cold]
+pub fn field_at(g: &G, a: &crate::glob::Adt, i: u32) -> (u32, u32) {
+    /// Finds the field in the group at `q`, if it is there.
+    fn within(g: &G, q: u32, left: &mut u32) -> Option<(u32, u32)> {
+        let (mut p, end) = (q + 1, q + 1 + (g.tok(q) >> 6));
+        while p < end {
+            let (start, r) = crate::collect::attrs(g, p);
+            if start >= end { break; }
+            let mut x = start;
+            if g.tok(x) == kw(s::PUB) {
+                x += 1;
+                let area = [s::CRATE, s::SUPER, s::SELF, s::IN].iter().any(|w| g.tok(x + 1) == kw(*w));
+                if g.tok(x) & 63 == k::LP && (g.tok(q) & 63 == k::LC || area) { x += 2 + (g.tok(x) >> 6); }
+            }
+            if g.tok(q) & 63 == k::LC { x += 2; }
+            if r & OFF == 0 { if *left == 0 { return Some((start, x)); } *left -= 1; }
+            p = g.skip_ty(x);
+            while p < end && g.tok(p) != k::COMMA { p += if crate::mac::opens(g.tok(p)) { g.tok(p) >> 6 } else { 0 } + 1; }
+            p += 1;
+        }
+        None
+    }
+    let mut left = i;
+    if a.kind != 3 { return within(g, a.tok, &mut left).unwrap_or((a.tok - 1, a.tok - 1)); }
+    let (mut p, end) = (a.tok + 1, a.tok + 1 + (g.tok(a.tok) >> 6));
+    while p < end {
+        let (x, r) = crate::collect::variant_attrs(g, p);
+        if x >= end { break; }
+        if r & OFF == 0 && matches!(g.tok(x + 1) & 63, k::LP | k::LC) { if let Some(x) = within(g, x + 1, &mut left) { return x; } }
+        p = g.skip_variant(x);
+    }
+    (a.tok - 1, a.tok - 1)
+}
+/// Calls `f` for the fields of `a`. An error that it puts right before the body of `a` is moved to the field, or to its type.
+pub fn each_field(g: &G, a: &crate::glob::Adt, ty: bool, mut f: impl FnMut(&crate::glob::Field)) {
+    let mut at = 0;
+    let l = g.fields.slice(a.f0 as usize, a.nf as usize);
+    let Err(mut e) = crate::glob::guard(|| for x in l { f(x); at += 1; }) else { return };
+    if e.tok == a.tok - 1 { let x = field_at(g, a, at); e.tok = if ty { x.1 } else { x.0 }; }
+    std::panic::resume_unwind(Box::new(e))
 }
 
 /// Where a `derive` of the type whose name is at `q` names trait `name`: rustc says that calls in what it wrote are there. `q` if that is not found.
