@@ -69,6 +69,24 @@ impl Varg for f64 { const FLOAT: bool = true; }
 #[repr(Rust, packed)] struct Loose<T>(T);
 /// Bytes in a running program: libc has the fns for it. What a constant copies are values, as there may be addresses in them.
 #[cfg(not(target_family = "wasm"))] mod bytes { unsafe extern "C" { pub fn memmove(d: *mut u8, s: *const u8, n: usize) -> *mut u8; pub fn memset(d: *mut u8, v: i32, n: usize) -> *mut u8; pub fn memcmp(a: *const u8, b: *const u8, n: usize) -> i32; } }
+/// The optimiser calls these before a loop `while i < n { d[i] = s[i]; i += 1 }` (or `= val` of equal bytes), whose elements have `z` bytes and whose checks of bounds hold below `lim` (and `lim2`): they
+/// do what they can of it at once and return where the loop goes on. Upwards, one after the other, is the same as `memmove` unless `d` starts within what is read: then the start repeats.
+#[cfg(not(target_family = "wasm"))] mod loops {
+    use super::bytes;
+    unsafe fn copy_up(d: *mut u8, s: *const u8, i: usize, n: usize, lim: usize, z: usize) -> usize {
+        let m = if lim < n { lim } else { n };
+        if m <= i { return i; }
+        let (to, from, k) = (d.wrapping_add(i * z), s.wrapping_add(i * z), (m - i) * z);
+        if (to as usize).wrapping_sub(from as usize) < k { return i; }
+        bytes::memmove(to, from, k); m
+    }
+    unsafe fn copy_up2(d: *mut u8, s: *const u8, i: usize, n: usize, lim: usize, z: usize, lim2: usize) -> usize { copy_up(d, s, i, n, if lim2 < lim { lim2 } else { lim }, z) }
+    unsafe fn fill_up(d: *mut u8, val: u8, i: usize, n: usize, lim: usize, z: usize) -> usize {
+        let m = if lim < n { lim } else { n };
+        if m <= i { return i; }
+        bytes::memset(d.wrapping_add(i * z), val as i32, (m - i) * z); m
+    }
+}
 #[cfg(not(target_family = "wasm"))] #[inline] unsafe fn ahead(s: *const u8, d: *mut u8, n: usize) { bytes::memmove(d, s, n); }
 #[cfg(not(target_family = "wasm"))] #[inline] unsafe fn back(s: *const u8, d: *mut u8, n: usize) { bytes::memmove(d, s, n); }
 /// 16 at a time.
