@@ -412,7 +412,7 @@ fn instances<C: Gen>(g: &'static G, cgs: &Mutex<Vec<(usize, C)>>, out: &VArr<lin
                             // The same body with its small callees in it. It is for the pass only.
                             let raw = unsafe { &*b }; let mut tried = false;
                             let b = raw.instance(g, args, &mut own);
-                            if b.deadb { b.required(g); }
+                            if b.deadb { b.required(g); if ins.f & CLOF == 0 && args != t::UNIT { mention::endless(g, raw, &b, ins.f); } }
                             depends(b.lib);
                             c.depth(ins.depth);
                             if *DUMP { b.dump(g, &format!("instance {}", if ins.f & CLOF != 0 { "closure" } else { g.name(g.fns[ins.f as usize].name) })); }
