@@ -1018,7 +1018,7 @@ impl<'g> X<'g> {
     /// Lints look at the expansions in bodies of the program once all are read.
     #[cold]
     #[inline(never)]
-    fn keep(&mut self) { if self.g.mine(self.g.written(self.call)) { self.base = self.pos; } }
+    fn keep(&mut self) { /* the last call may be in a macro of a library */ if self.g.mine(self.g.srcpos(self.call)) { self.base = self.pos; } }
     /// Forgets all expansions.
     #[inline]
     pub fn reset(&mut self) { if self.g.lint.on && self.pos != self.base { self.keep(); } self.pos = self.base; self.depth = 0; self.home.set((NONE, false)); self.notes.clear(); if !self.locals.is_empty() { self.locals.clear(); self.home_of.clear(); } }
@@ -2072,6 +2072,11 @@ impl G {
     pub fn written(&self, mut q: u32) -> u32 {
         while q >= X0 { q = self.writer(q); }
         q
+    }
+    /// Where the token at `q` is written if that is in the source or an argument of a macro, and not in a macro.
+    pub fn given(&self, mut q: u32) -> Option<u32> {
+        while q >= X0 { let w = self.sidew(q); if w & CTX != 0 { return None; } q = w; }
+        Some(q)
     }
     /// The same for one step: from where the last macro has the token at `q`.
     pub fn writer(&self, q: u32) -> u32 { let w = self.sidew(q); if w & CTX == 0 { w } else { match self.sidew((w & !CTX) + 1) & !INNER { 0 => self.tok(w & !CTX), o => o } } }

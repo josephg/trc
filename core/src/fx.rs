@@ -5190,7 +5190,7 @@ impl<'g> Fx<'g> {
                 s::TRY if self.peek(1) & 63 == k::LC || self.bikeshed(self.p + 1) => self.try_(want, dst),
                 s::RETURN => {
                     if self.cmode { self.err("return statement outside of function body"); }
-                    if let Some(l) = &mut self.lnt { l.leaves(tk); }
+                    if let Some(l) = &mut self.lnt { l.leaves(self.g, tk); }
                     self.p += 1;
                     let rt = self.ret;
                     let mut d = self.rdst;
