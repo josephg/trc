@@ -220,8 +220,8 @@ impl Fx<'_> {
         let fixed = rk(p) == OBJ && !self.g.ob(ri(p)).cst;
         if !(ptr | elem | fixed) || self.builtin(COPY, ty) != 0 || self.sh(ty) == t::NEVER { return; }
         let t = self.tn(ty);
-        if elem { self.err(format!("cannot move out of type `[{t}]`, a non-copy array or slice")); }
-        if ptr { self.err(format!("cannot move out of a value of type `{t}` which is behind a pointer")); }
+        if elem { fail(self.p - 1, format!("cannot move out of type `[{t}]`, a non-copy array or slice")); }
+        if ptr { fail(self.p - 1, format!("cannot move out of a value of type `{t}` which is behind a pointer")); }
         let o = ri(p) as u32;
         if let Some(c) = (0..self.g.consts.len()).map(|i| &self.g.consts[i]).find(|c| c.kind != 0 && c.obj == o) { self.err(format!("cannot move out of static item `{}`", self.g.name(c.name))); }
     }
@@ -551,9 +551,11 @@ impl Fx<'_> {
         self.g.needs(self.p, crate::mac::SUPERLET);
         self.p += 1;
         let (a, labs) = (self.due(), self.b.labels.len() as u32);
-        if !self.dr { return self.let_::<false>(); }
+        let first = self.b.locals.len() as u32;
+        if !self.dr { self.let_::<false>(); return self.outlives(first); }
         let (labs, lab) = (if ext { self.d.labs } else { labs }, under == LABT);
         self.let_::<true>();
+        self.outlives(first);
         for i in a..self.due() {
             let mut s = self.d.sch[i];
             if if ext { labs != self.b.labels.len() as u32 } else { lab } {
@@ -565,6 +567,8 @@ impl Fx<'_> {
             *self.d.sch.at(i) = s;
         }
     }
+    /// In a coroutine: the locals from `first` on are there until the statement around is over, and if that is a `let`, longer.
+    fn outlives(&mut self, first: u32) { if self.coro.out != NONE { self.coro.kept.extend(first..self.b.locals.len() as u32); } }
     /// The block is over.
     #[inline(never)]
     pub(super) fn end_super(&mut self, m: usize) { for s in self.d.sch.from(m) { if s.lim == m as u32 { s.lim = u32::MAX; } } }

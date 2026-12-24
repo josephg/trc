@@ -2,7 +2,7 @@
 //! Every item has the names that occur in it. From the roots (`main`, what others can see, tests, what `allow` is said of) one gets to
 //! all items with a name that occurs in one that is reached. Two items with one name are used together: so an unused one may be missed,
 //! but none is reported that is used.
-use crate::{collect, glob::*, lex::{k, kw, s, tok, UNI}, lint::{angles, close, extent, open, regions}, mac};
+use crate::{collect, glob::*, lex::{k, kw, s, tok, UNI}, lint::{angles, close, cut_out, extent, open, regions}, mac};
 use std::collections::{HashMap, HashSet};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -37,6 +37,8 @@ struct Scan<'a> {
     groups: Vec<Group>,
     /// Up to here the tokens are those of a pattern.
     pattern: u32,
+    /// Where the parameters of the last closure end.
+    bar: u32,
     /// Fields that are read, of any struct: by name, and by number.
     read: HashSet<u32>,
     /// Structs of which something is taken over with `..`, or that a pattern looks at.
@@ -59,7 +61,7 @@ pub fn dead(g: &G, library: bool, allowed: &dyn Fn(u32) -> bool) -> Vec<(u32, St
     // Nobody knows what these make.
     if *g.mac.procs { return vec![]; }
     let mut s = Scan {
-        g, items: vec![], groups: vec![], pattern: 0, read: HashSet::new(), places: HashSet::new(), numbers: HashSet::new(), made: HashSet::new(), whole: false, named: HashSet::new(), given: HashSet::new(), open: HashSet::new(), main: g.syms.find("main"),
+        g, items: vec![], groups: vec![], pattern: 0, bar: 0, read: HashSet::new(), places: HashSet::new(), numbers: HashSet::new(), made: HashSet::new(), whole: false, named: HashSet::new(), given: HashSet::new(), open: HashSet::new(), main: g.syms.find("main"),
     };
     // What lies in no item is always used.
     s.add(Kind::Mod, 0, 0, NONE, NONE);
@@ -84,18 +86,21 @@ pub fn dead(g: &G, library: bool, allowed: &dyn Fn(u32) -> bool) -> Vec<(u32, St
 impl Scan<'_> {
     fn add(&mut self, kind: Kind, name: u32, at: u32, up: u32, module: u32) -> u32 {
         self.items.push(Item { kind, name, tok: at, up, module, public: false, root: false, uses: vec![], parts: vec![], live: false });
-        self.items.len() as u32 - 1
+        let i = self.items.len() - 1;
+        // In the text or the arguments of a macro it may be anything.
+        self.items[i].root = self.groups.iter().any(|x| x.what == In::Macro);
+        i as u32
     }
     fn group(&self) -> &Group { self.groups.last().unwrap() }
     fn push(&mut self, end: u32, what: In, owner: u32, module: u32) { self.groups.push(Group { end, what, owner, module }); }
 
     fn file(&mut self, a: u32, b: u32) {
         // The module is known when all files are read; until then it is the place of its `mod x;`.
-        let at = self.g.cut(a).map_or(0, |c| c.file.at);
+        let at = self.g.cut(a).map_or(0, |c| self.g.srcpos(c.file.at));
         let module = if at == 0 { 0 } else { NONE - at };
         self.groups.clear();
         self.push(b + 1, In::Mod, 0, module);
-        self.pattern = 0;
+        (self.pattern, self.bar) = (0, 0);
         let mut q = a;
         while q < b {
             while self.groups.len() > 1 && self.group().end <= q { self.groups.pop(); }
@@ -110,7 +115,7 @@ impl Scan<'_> {
         match t & 63 {
             k::GAP => return q + (t >> 6),
             k::HASH if n & 63 == k::LB => {
-                if let Ok(Some(e)) = guard(|| collect::cut_out(g, q, self.group().end)) { return e.max(q + 1); }
+                if let Some(e) = cut_out(g, q, self.group().end) { return e.max(q + 1); }
                 return close(g, q + 1) + 1;
             }
             k::HASH if n == k::BANG && g.tok(q + 2) & 63 == k::LB => return close(g, q + 2) + 1,
@@ -131,7 +136,7 @@ impl Scan<'_> {
                 return q + 1;
             }
             k::STR if what == In::Macro => { self.text(t); return q + 1; }
-            k::OR if self.pattern <= q && what != In::Macro && !matches!(g.tok(q - 1) & 63, k::IDENT | k::INT | k::STR | k::RP | k::RB | k::RC) => { self.closure(q); return q + 1; }
+            k::OR if self.pattern <= q && self.bar != q && what != In::Macro && !matches!(g.tok(q - 1) & 63, k::IDENT | k::INT | k::STR | k::RP | k::RB | k::RC) => { self.closure(q); return q + 1; }
             _ => {}
         }
         match what {
@@ -203,7 +208,7 @@ impl Scan<'_> {
     }
     fn arm(&mut self, q: u32) { self.pattern = self.until(q, |t| t == k::FATARROW || t == kw(s::IF)); }
     /// The parameters of a closure are patterns.
-    fn closure(&mut self, q: u32) { self.pattern = self.until(q + 1, |t| t == k::OR || t == k::COLON); }
+    fn closure(&mut self, q: u32) { self.bar = self.until(q + 1, |t| t == k::OR); self.pattern = self.until(q + 1, |t| t == k::OR || t == k::COLON); }
 
     /// Is the occurrence at `q` in a pattern?
     fn in_pattern(&self, q: u32) -> bool { q < self.pattern }
@@ -212,6 +217,7 @@ impl Scan<'_> {
         let g = self.g;
         let owner = self.group().owner as usize;
         self.items[owner].uses.push(n);
+        if g.tok(q) & 63 == k::MACID && matches!(g.name(n), "write" | "writeln") { if let Some(f) = g.syms.find("write_fmt") { self.items[owner].uses.push(f); } }
         self.named.insert(n);
         let (prev, next) = (g.tok(q - 1), g.tok(q + 1));
         let (macro_, pattern) = (self.group().what == In::Macro, self.in_pattern(q));
@@ -322,7 +328,8 @@ impl Scan<'_> {
         let g = self.g;
         let i = self.item(q, q + 1, kind);
         let mut p = if g.tok(q + 2) == k::LT { angles(g, q + 2) } else { q + 2 };
-        while !matches!(g.tok(p) & 63, k::LC | k::LP | k::SEMI | k::EOF) { p += 1; }
+        let bounds = g.tok(p) == kw(s::WHERE);
+        while !matches!(g.tok(p) & 63, k::LC | k::SEMI | k::EOF) && (bounds || g.tok(p) & 63 != k::LP) { p = if matches!(g.tok(p) & 63, k::LP | k::LB) { close(g, p) } else { p } + 1; }
         let what = if kind == Kind::Enum { In::Variants(i) } else if g.tok(p) & 63 == k::LP && g.tok(q + 2) != kw(s::WHERE) { In::Places(i) } else { In::Fields(i) };
         self.enter(q + 2, i, what)
     }
@@ -338,7 +345,9 @@ impl Scan<'_> {
     fn impl_(&mut self, q: u32) -> u32 {
         let g = self.g;
         let start = if g.tok(q + 1) == k::LT { angles(g, q + 1) } else { q + 1 };
-        let brace = self.until(start, |t| t & 63 == k::LC);
+        let mut brace = self.until(start, |t| t & 63 == k::LC);
+        // `Tr<{ N }>`
+        while g.tok(brace) & 63 == k::LC && matches!(g.tok(brace - 1) & 63, k::LT | k::COMMA) && matches!(g.tok(close(g, brace) + 1) & 63, k::COMMA | k::GT | k::SHR) { brace = self.until(close(g, brace) + 1, |t| t & 63 == k::LC); }
         // `impl Tr for S`, but `for<'a>` is a part of a type.
         let mut of = 0;
         let mut p = start;
@@ -404,6 +413,8 @@ impl Scan<'_> {
                 self.items[0].uses.push(old);
             }
             if t == k::STAR && public { self.everything(p); }
+            // The variants of an enum.
+            if t == k::STAR { if let Some(n) = self.path_before(p) { let owner = self.group().owner as usize; self.items[owner].uses.push(n); } }
             if t & 63 != k::IDENT { continue; }
             if n == kw(s::AS) && g.tok(p + 2) & 63 == k::IDENT { renamed.push((g.tok(p + 2) >> 6, t >> 6)); }
             if public { self.items[0].uses.push(t >> 6); self.made.insert(t >> 6); self.given.insert(t >> 6); }
@@ -421,7 +432,10 @@ impl Scan<'_> {
     fn everything(&mut self, p: u32) { if let Some(n) = self.path_before(p) { self.items[0].uses.push(n); self.items[0].parts.push(n); } }
 
     fn field(&mut self, q: u32, of: u32) -> u32 {
-        self.part(q, of, Kind::Field, self.g.tok(q) >> 6);
+        let g = self.g;
+        self.part(q, of, Kind::Field, g.tok(q) >> 6);
+        // A `PhantomData` holds nothing to read.
+        if (q + 2..self.until(q + 2, |t| t == k::COMMA || t == k::LT)).any(|i| g.tok(i) & 63 == k::IDENT && g.name(g.tok(i) >> 6) == "PhantomData") { self.read.insert(g.tok(q) >> 6); }
         q + 2
     }
     fn part(&mut self, q: u32, of: u32, kind: Kind, name: u32) -> u32 {
@@ -510,7 +524,7 @@ impl Scan<'_> {
         while m != 0 && m != NONE {
             let y = &self.items[m as usize];
             // Everything in it is given on.
-            if self.items[0].parts.contains(&y.name) { return true; }
+            if self.items[0].parts.contains(&y.name) || self.given.contains(&y.name) { return true; }
             if !y.public { return false; }
             m = y.module;
         }
@@ -522,7 +536,9 @@ impl Scan<'_> {
             let x = &self.items[i];
             let n = if matches!(x.name, NONE) { "" } else if x.kind == Kind::Place { "" } else { g.name(x.name) };
             let main = x.kind == Kind::Fn && x.module == 0 && n == "main" && x.up == 0;
-            let quiet = n.starts_with('_') && !n.is_empty() || matches!(x.kind, Kind::Const) && x.name == s::UNDERSCORE;
+            // What is in a fn that is `_` is quiet with it.
+            let inside = x.up != 0 && self.items[x.up as usize].kind == Kind::Fn && g.name(self.items[x.up as usize].name).starts_with('_');
+            let quiet = inside || n.starts_with('_') && !n.is_empty() || matches!(x.kind, Kind::Const) && x.name == s::UNDERSCORE;
             let whole = matches!(x.kind, Kind::Struct | Kind::Union | Kind::Enum | Kind::Variant | Kind::Fn | Kind::Static | Kind::Const | Kind::Trait) && self.marked(i);
             let root = main || quiet || whole || !matches!(x.kind, Kind::Impl | Kind::Use | Kind::Mod) && allowed(x.tok);
             self.items[i].root |= root;

@@ -331,7 +331,7 @@ pub fn make<C: crate::cg::Gen + 'static>(g: &'static G, threads: usize, c: C, ru
     let each = |l: &[u32], f: &(dyn Fn(u32, &mut crate::fx::Fx<'static>) + Sync)| crate::par::map(threads, l.len(), |_| Some(crate::fx::Fx::new(g)), |fx, i| {
         let r = guard(|| f(l[i], fx.as_mut().unwrap()));
         if r.is_err() { *fx = Some(fx.take().unwrap().anew()); }
-        r.err().map(|mut e| { if e.tok == 0 { e.tok = g.fns[l[i] as usize].sig; } e.tok = g.srcpos(e.tok); e })
+        r.err().map(|mut e| { if e.tok == 0 { e.tok = g.fns[l[i] as usize].sig; } g.blame(&mut e); e })
     });
     errs.extend(each(&l, &|f, fx| { crate::dep_body(g, f, fx); }).into_iter().flatten());
     // And for arguments without a size. What cannot be made is left to the program, if it asks.

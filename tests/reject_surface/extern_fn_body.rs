@@ -1,0 +1,6 @@
+extern "C" {
+    fn f() -> i32 {
+        return 0;
+    }
+}
+fn main() {}
