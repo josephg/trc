@@ -641,7 +641,21 @@ fn end_of_root(g: &G) -> u32 {
     let last = g.files.cuts.iter().filter(|c| c.n != 0 && std::ptr::eq(c.file, first.file)).last();
     last.map_or(0, |c| c.base + c.n - 1)
 }
-fn report(g: &G, e: &CompileError) { tell(g, "error", e); }
+fn report(g: &G, e: &CompileError) {
+    // Of many errors the first decides, and only once.
+    static FIRST: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let syntax = *FIRST.get_or_init(|| match mac::syntax::first(g).filter(|s| goes_first(g, e, s)) { Some(s) => { tell(g, "error", &s); true } None => false });
+    if !syntax { tell(g, "error", e); }
+}
+/// Is `s`, an error of syntax, told instead of `e`? Not if that is on the same line: it knows more then.
+fn goes_first(g: &G, e: &CompileError, s: &CompileError) -> bool {
+    let line = |e: &CompileError| {
+        let mut e = CompileError { tok: e.tok, msg: e.msg.clone(), at: e.at };
+        g.blame(&mut e);
+        match e.at { Some((f, o)) => (f.rank.load(Relaxed), g.line(f, o).0), None => (g.order(e.tok).0, g.place(e.tok).0) }
+    };
+    e.tok == 0 && e.at.is_none() || line(e) != line(s)
+}
 fn tell(g: &G, level: &str, e: &CompileError) {
     let mut e = CompileError { tok: e.tok, msg: e.msg.clone(), at: e.at };
     g.blame(&mut e);

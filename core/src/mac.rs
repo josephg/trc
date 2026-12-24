@@ -7,7 +7,10 @@
 use crate::{glob::*, lex::*, util::{Alone, Phase, VArr}};
 use crate::load::{PAD, X0};
 use std::cell::Cell;
+use syntax::In;
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering::*};
+
+#[path = "syntax.rs"] pub mod syntax;
 
 pub const CTX: u32 = 1 << 31;
 /// Room for the text of literals made by macros, behind the source text.
@@ -315,18 +318,22 @@ fn blocklike(t: u32) -> bool { matches!(t & 63, k::LC | k::LIFE) || t & 63 == k:
 
 /// Finds where a fragment ends. It looks at each token outside brackets once and builds nothing: what is in brackets is
 /// checked when the expansion is parsed.
-struct Skim<'g> { g: &'g G, half: bool /* the first `>` of the `>>`, `>=` or `>>=` at the cursor is used up */, eq: bool /* both of the `>>=` are */, halfo: bool /* same for `<<` */, cmp: bool /* was the last expression a comparison? */ }
-impl Skim<'_> {
+struct Skim<'g, const DEEP: bool> { g: &'g G, half: bool /* the first `>` of the `>>`, `>=` or `>>=` at the cursor is used up */, eq: bool /* both of the `>>=` are */, halfo: bool /* same for `<<` */, cmp: bool /* was the last expression a comparison? */, groups: u32 /* that `inside` was called for */ }
+fn skim(g: &G) -> Skim<'_, false> { Skim { g, half: false, eq: false, halfo: false, cmp: false, groups: 0 } }
+impl<const DEEP: bool> Skim<'_, DEEP> {
     #[inline]
     fn t(&self, q: u32) -> u32 { let t = self.g.tok(q); if t == k::SHR && self.half { k::GT } else if t == k::SHL && self.halfo { k::LT } else if self.half && matches!(t, k::GE | k::SHREQ) { if t == k::GE || self.eq { k::EQ } else { k::GE } } else { t } }
     fn group(&self, q: u32) -> u32 { q + (self.g.tok(q) >> 6) + 1 }
+    /// The same; `DEEP`: looks into it.
+    #[inline]
+    fn within(&mut self, q: u32, what: In) -> u32 { if DEEP { self.inside(q, what); } self.group(q) }
     /// Behind the token `t` at `q`; a literal has its suffix with it.
     #[inline]
     fn behind(&self, q: u32, t: u32) -> u32 { q + 1 + (matches!(t & 63, k::CHAR | k::BYTE | k::STR | k::BSTR) && self.g.tok(q + 1) == odd::SUFFIX) as u32 }
     /// Kind of the fragment whose `NTO` is at `q`.
     fn nt(&self, q: u32) -> u32 { self.g.tok(q + (self.g.tok(q) >> 6)) >> 6 }
     fn want(&self, q: u32, t: u32, what: &str) -> u32 { if self.t(q) != t { fail(q, format!("expected {what}")); } q + 1 }
-    fn body(&self, q: u32) -> u32 { if self.t(q) & 63 != k::LC && !(self.t(q) & 63 == k::NTO && self.nt(q) == fr::BLOCK) { fail(q, "expected `{`"); } self.group(q) }
+    fn body(&mut self, q: u32) -> u32 { if self.t(q) & 63 != k::LC && !(self.t(q) & 63 == k::NTO && self.nt(q) == fr::BLOCK) { fail(q, "expected `{`"); } self.within(q, In::Block) }
     fn is(&self, q: u32, s: u32) -> bool { self.t(q) == kw(s) }
     /// The `! (..)` behind a path that names a macro.
     fn call(&self, q: u32) -> u32 { if self.g.tok(q - 1) & 63 == k::MACID && matches!(self.t(q + 1) & 63, k::LP | k::LB | k::LC) { self.group(q + 1) } else { q } }
@@ -340,7 +347,8 @@ impl Skim<'_> {
             loop {
                 match self.t(q) & 63 {
                     k::DOT => { q += 1; if !matches!(self.t(q) & 63, k::IDENT | k::INT | k::INTBIG | k::FLOAT) && !self.is(q, s::AWAIT) && !self.is(q, s::YIELD) { fail(q, "expected field or method name"); } q += 1; if self.t(q) == k::PATH { q = self.args(q + 1); } }
-                    k::LP | k::LB => q = self.group(q),
+                    k::LP => q = self.within(q, In::Exprs),
+                    k::LB => q = self.within(q, In::Index),
                     k::ODD if self.t(q) == odd::QUEST => q += 1,
                     k::KW if self.is(q, s::AS) => q = self.ty(q + 1, false),
                     _ => break,
@@ -361,15 +369,19 @@ impl Skim<'_> {
     fn block_like(&mut self, mut q: u32) -> u32 {
         let t = self.t(q);
         if t & 63 == k::LIFE { q = self.want(q + 1, k::COLON, "`:`"); if !blocklike(self.t(q)) { fail(q, "expected `while`, `for`, `loop` or `{` after a label"); } return self.block_like(q); }
-        if t & 63 == k::LC { return self.group(q); }
+        if t & 63 == k::LC { return self.within(q, In::Block); }
         match t >> 6 {
             s::IF => loop {
-                q = self.expr(q + 1, true); q = self.body(q);
+                let head = q;
+                q = self.expr(q + 1, true);
+                if DEEP && self.t(q) & 63 != k::LC && self.g.tok(q - 1) & 63 == k::RC { fail(head, "this `if` expression is missing a block after the condition"); }
+                q = self.body(q);
                 if !self.is(q, s::ELSE) { return q; }
                 q += 1;
                 if !self.is(q, s::IF) { return self.body(q); }
             },
-            s::WHILE | s::MATCH => { q = self.expr(q + 1, true); self.body(q) }
+            s::MATCH => { q = self.expr(q + 1, true); if self.t(q) & 63 == k::LC { self.within(q, In::Arms) } else { self.body(q) } }
+            s::WHILE => { q = self.expr(q + 1, true); self.body(q) }
             s::FOR => { q = self.pat(q + 1, true); q = self.want(q, kw(s::IN), "`in`"); q = self.expr(q, true); self.body(q) }
             _ => self.body(q + 1), // `loop`, `unsafe`, `const`
         }
@@ -378,7 +390,8 @@ impl Skim<'_> {
         let t = self.t(q);
         match t & 63 {
             k::INT..=k::BSTR => q + 1,
-            k::LP | k::LB => self.group(q),
+            k::LP => self.within(q, In::Exprs),
+            k::LB => self.within(q, In::Array),
             k::LC | k::LIFE => self.block_like(q),
             k::OR | k::OROR => self.closure(q, ns),
             k::NTO if matches!(self.nt(q), fr::EXPR | fr::EXPR21 | fr::LITERAL | fr::BLOCK | fr::PATH) => self.group(q),
@@ -403,15 +416,15 @@ impl Skim<'_> {
             _ => fail(q, "expected expression"),
         }
     }
-    fn path_expr(&mut self, q: u32, ns: bool) -> u32 { let q = self.path(q, false); let r = self.call(q); if r == q && !ns && self.t(q) & 63 == k::LC { self.group(q) } else { r } }
+    fn path_expr(&mut self, q: u32, ns: bool) -> u32 { let q = self.path(q, false); let r = self.call(q); if r == q && !ns && self.t(q) & 63 == k::LC { self.within(q, In::Fields) } else { r } }
     fn closure(&mut self, mut q: u32, ns: bool) -> u32 {
         if self.t(q) == k::OROR { q += 1; } else {
             q = self.want(q, k::OR, "`|`");
             let mut first = true;
-            while self.t(q) != k::OR { if first { first = false; } else if self.t(q) == k::OROR { q += 1; } q = self.pat(q, false); if self.t(q) == k::COLON { q = self.ty(q + 1, false); } if !matches!(self.t(q), k::OR | k::OROR) { q = self.want(q, k::COMMA, "`,` or `|`"); } }
+            while self.t(q) != k::OR { if first { first = false; } else if self.t(q) == k::OROR { q += 1; } if DEEP { q = self.attrs(q); } q = self.pat(q, false); if self.t(q) == k::COLON { q = self.ty(q + 1, false); } if !matches!(self.t(q), k::OR | k::OROR) { q = self.want(q, k::COMMA, "`,` or `|`"); } }
             q += 1;
         }
-        if self.t(q) == k::ARROW { q = self.ty(q + 1, false); return self.body(q); }
+        if self.t(q) == k::ARROW { q = self.ty(q + 1, true); return self.body(q); }
         self.expr(q, ns)
     }
     /// `ty`: generic arguments need no `::`.
@@ -427,8 +440,9 @@ impl Skim<'_> {
             if !matches!(t & 63, k::IDENT | k::MACID) && !path_kw(t) { fail(q, "expected identifier"); }
             q += 1;
             if ty && matches!(self.t(q), k::LT | k::SHL) { q = self.args(q); }
-            else if ty && self.t(q) & 63 == k::LP { q = self.group(q); if self.t(q) == k::ARROW { q = self.ty(q + 1, false); } }
+            else if ty && self.t(q) & 63 == k::LP { q = self.within(q, In::Types); if self.t(q) == k::ARROW { q = self.ty(q + 1, false); } }
             else if self.t(q) == k::PATH && matches!(self.t(q + 1), k::LT | k::SHL) { q = self.args(q + 1); }
+            else if DEEP && self.t(q) == k::PATH && self.t(q + 1) & 63 == k::LP { q = self.within(q + 1, In::Types); if self.t(q) == k::ARROW { q = self.ty(q + 1, false); } }
             if self.t(q) != k::PATH { return q; }
             q += 1;
         }
@@ -445,10 +459,10 @@ impl Skim<'_> {
                 k::LIFE => q + 1,
                 k::INT..=k::BSTR => q + 1,
                 k::MINUS => q + 2,
-                k::LC => self.group(q),
+                k::LC => self.within(q, In::Block),
                 k::KW if literal(t) => q + 1,
                 k::NTO if matches!(self.nt(q), fr::LITERAL | fr::EXPR | fr::EXPR21 | fr::BLOCK) => self.group(q),
-                k::IDENT if self.t(q + 1) == k::EQ => self.ty(q + 2, false),
+                k::IDENT if self.t(q + 1) == k::EQ => if DEEP { self.const_arg_or_type(q + 2) } else { self.ty(q + 2, false) },
                 k::IDENT if self.t(q + 1) == k::COLON => self.bounds(q + 2),
                 _ => self.ty(q, false),
             };
@@ -460,31 +474,40 @@ impl Skim<'_> {
     }
     fn bounds(&mut self, mut q: u32) -> u32 {
         loop {
+            if DEEP && self.t(q) & 63 != k::LIFE {
+                q = self.deep_bound(q);
+                if self.t(q) != k::PLUS { return q; }
+                q += 1;
+                if !self.bound(q) && !self.modifier(q) { return q; }
+                continue;
+            }
             if self.t(q) == odd::QUEST { q += 1; }
             q = match self.t(q) & 63 { k::LIFE => q + 1, k::LP => self.group(q), _ => { let p = self.binder(q); self.path(p, true) } };
             if self.t(q) != k::PLUS { return q; }
             q += 1;
-            if !self.bound(q) { return q; }
+            if !self.bound(q) && !(DEEP && self.modifier(q)) { return q; }
         }
     }
     /// May a bound start here?
     fn bound(&self, q: u32) -> bool { let t = self.t(q); matches!(t & 63, k::LIFE | k::LP | k::IDENT | k::MACID | k::PATH | k::LT | k::SHL) || t & 63 == k::NTO && !matches!(self.nt(q), fr::TY | fr::EXPR) || t == odd::QUEST || path_kw(t) || t == kw(s::FOR) }
     /// Skips `for<..>`.
-    fn binder(&mut self, q: u32) -> u32 { if self.is(q, s::FOR) { self.args(q + 1) } else { q } }
+    fn binder(&mut self, q: u32) -> u32 { if DEEP && self.is(q, s::FOR) { self.params(q + 1) } else if self.is(q, s::FOR) { self.args(q + 1) } else { q } }
     /// `plus`: `A + B` is allowed.
     fn ty(&mut self, mut q: u32, plus: bool) -> u32 {
         let t = self.t(q);
         match t & 63 {
             k::AND | k::ANDAND => { q += 1; if self.t(q) & 63 == k::LIFE { q += 1; } if self.is(q, s::MUT) { q += 1; } self.ty(q, false) }
             k::STAR => { if !self.is(q + 1, s::CONST) && !self.is(q + 1, s::MUT) { fail(q + 1, "expected `mut` or `const` keyword in raw pointer type"); } self.ty(q + 2, false) }
-            k::LP | k::LB => self.group(q),
+            k::LP => self.within(q, In::Types),
+            k::LB => self.within(q, In::ArrayType),
             k::BANG => q + 1,
             k::NTO if matches!(self.nt(q), fr::TY | fr::PATH) => self.group(q),
             k::KW if t == kw(s::UNDERSCORE) => q + 1,
             k::KW if t == kw(s::DYN) || t == kw(s::IMPL) => {
                 // Modifiers of bounds are a part of the type, though they are not stable.
                 let m = self.t(q + 1);
-                if (m == kw(s::ASYNC) || m == kw(s::CONST) || m & 63 == k::LB && self.t(q + 2) == kw(s::CONST)) && self.g.edition_of(q) != "2015" && !self.g.feature(if m == kw(s::ASYNC) { "async_trait_bounds" } else { "const_trait_impl" }) { fail(q + 1, format!("`{}` trait bounds are unstable", if m == kw(s::ASYNC) { "async" } else { "const" })); }
+                if !DEEP && (m == kw(s::ASYNC) || m == kw(s::CONST) || m & 63 == k::LB && self.t(q + 2) == kw(s::CONST)) && self.g.edition_of(q) != "2015" && !self.g.feature(if m == kw(s::ASYNC) { "async_trait_bounds" } else { "const_trait_impl" }) { fail(q + 1, format!("`{}` trait bounds are unstable", if m == kw(s::ASYNC) { "async" } else { "const" })); }
+                if DEEP { return self.bounds(q + 1); }
                 let at = q + 1 + if m & 63 == k::LB && self.t(q + 2) == kw(s::CONST) { (m >> 6) + 1 } else { matches!(m, x if x == kw(s::ASYNC) || x == kw(s::CONST)) as u32 };
                 if self.bound(at) { self.bounds(at) } else { q + 1 }
             },
@@ -495,7 +518,7 @@ impl Skim<'_> {
                 if self.is(q, s::EXTERN) { q += 1; if self.t(q) & 63 == k::STR { q += 1; } }
                 if !self.is(q, s::FN) { return self.bounds(q); }
                 if self.t(q + 1) & 63 != k::LP { fail(q + 1, "expected `(`"); }
-                q = self.group(q + 1);
+                q = self.within(q + 1, In::FnTypes);
                 if self.t(q) == k::ARROW { self.ty(q + 1, false) } else { q }
             }
             k::IDENT | k::MACID | k::PATH | k::LT | k::SHL | k::KW => { q = self.path(q, true); q = self.call(q); if !plus || self.t(q) != k::PLUS { q } else if self.bound(q + 1) { self.bounds(q + 1) } else { q + 1 } }
@@ -503,14 +526,14 @@ impl Skim<'_> {
         }
     }
     /// `alt`: with alternatives.
-    fn pat(&mut self, mut q: u32, alt: bool) -> u32 { if alt && self.t(q) == k::OR { q += 1; } loop { q = self.pat1(q); if !alt || self.t(q) != k::OR { return q; } q += 1; } }
+    fn pat(&mut self, mut q: u32, alt: bool) -> u32 { if alt && self.t(q) == k::OR { q += 1; } loop { q = self.pat1(q); if !alt || self.t(q) != k::OR { return q; } q += 1; if DEEP && (matches!(self.t(q) & 63, k::FATARROW | k::EQ | k::COLON | k::COMMA | k::SEMI) || closes(self.t(q)) || self.is(q, s::IF)) { fail(q - 1, "a trailing `|` is not allowed in an or-pattern"); } } }
     fn pat1(&mut self, mut q: u32) -> u32 {
         let from = q;
         let t = self.t(q);
         match t & 63 {
             k::KW if t == kw(s::UNDERSCORE) => return q + 1,
             k::AND | k::ANDAND => { q += 1; if self.is(q, s::MUT) { q += 1; } return self.pat1(q); }
-            k::LP | k::LB => return self.group(q),
+            k::LP | k::LB => return self.within(q, In::Pats),
             k::KW if t == kw(s::REF) || t == kw(s::MUT) => {
                 q += 1;
                 if t == kw(s::REF) && self.is(q, s::MUT) { q += 1; }
@@ -522,7 +545,7 @@ impl Skim<'_> {
             k::NTO if matches!(self.nt(q), fr::PAT | fr::PATP) => return self.group(q),
             _ => q = self.range_end(q),
         }
-        if matches!(self.t(q) & 63, k::LP | k::LC) && !literal(self.g.tok(q - 1)) && (self.g.tok(q - 1) & 63 != k::NTC && !closes(self.g.tok(q - 1)) || self.t(from) & 63 == k::NTO && self.nt(from) == fr::PATH) { return self.group(q); }
+        if matches!(self.t(q) & 63, k::LP | k::LC) && !literal(self.g.tok(q - 1)) && (self.g.tok(q - 1) & 63 != k::NTC && !closes(self.g.tok(q - 1)) || self.t(from) & 63 == k::NTO && self.nt(from) == fr::PATH) { return self.within(q, if self.t(q) & 63 == k::LP { In::Pats } else { In::FieldPats }); }
         if matches!(self.t(q), k::DOT2 | k::DOT2EQ) { q += 1 + (self.t(q) == k::DOT2 && self.t(q + 1) == k::DOT) as u32; if self.bound_starts(q) { return self.range_end(q); } }
         q
     }
@@ -660,7 +683,7 @@ impl G {
     /// An `expr` of a program before 2024 is what `expr_2021` is later.
     fn frag_name(&self, kind: u32) -> &'static str { let k = if kind == fr::EXPR21 && self.crates.last().is_some_and(|c| c.edition.as_str() < "2024") { fr::EXPR } else { kind }; PRE[(s::FR_BLOCK + k) as usize] }
     /// The end of the statement at `q`, without its `;`.
-    pub fn stmt_end(&self, q: u32) -> u32 { Skim { g: self, half: false, eq: false, halfo: false, cmp: false }.stmt(q) }
+    pub fn stmt_end(&self, q: u32) -> u32 { skim(self).stmt(q) }
     /// The end of the statement at `q`, which is cut out, with its `;`.
     pub fn skip_stmt(&self, q: u32, end: u32) -> u32 {
         // `union U {..}` and the like.
@@ -672,22 +695,22 @@ impl G {
     }
     /// The end of the variant at `q`, which is cut out, with its comma.
     pub fn skip_variant(&self, q: u32) -> u32 {
-        let mut x = Skim { g: self, half: false, eq: false, halfo: false, cmp: false };
+        let mut x = skim(self);
         let mut q = x.vis(q) + 1;
         if opens(x.t(q)) { q = x.group(q); }
         if x.t(q) == k::EQ { q = x.expr(q + 1, false); }
         q + (self.tok(q) == k::COMMA) as u32
     }
     /// Without `+`.
-    pub fn skip_ty(&self, q: u32) -> u32 { Skim { g: self, half: false, eq: false, halfo: false, cmp: false }.ty(q, false) }
+    pub fn skip_ty(&self, q: u32) -> u32 { skim(self).ty(q, false) }
     /// The end of the path of an expression at `q`.
-    pub fn skip_path(&self, q: u32) -> u32 { Skim { g: self, half: false, eq: false, halfo: false, cmp: false }.path(q, false) }
+    pub fn skip_path(&self, q: u32) -> u32 { skim(self).path(q, false) }
     /// The end of the pattern at `q`, without alternatives.
-    pub fn skip_pat(&self, q: u32) -> u32 { Skim { g: self, half: false, eq: false, halfo: false, cmp: false }.pat(q, false) }
-    pub fn skip_expr(&self, q: u32) -> u32 { Skim { g: self, half: false, eq: false, halfo: false, cmp: false }.expr(q, false) }
+    pub fn skip_pat(&self, q: u32) -> u32 { skim(self).pat(q, false) }
+    pub fn skip_expr(&self, q: u32) -> u32 { skim(self).expr(q, false) }
     /// The end of the match arm at `q`, which is cut out, with its comma.
     pub fn skip_arm(&self, q: u32, end: u32) -> u32 {
-        let mut x = Skim { g: self, half: false, eq: false, halfo: false, cmp: false };
+        let mut x = skim(self);
         let mut q = x.pat(q, true);
         if x.is(q, s::IF) { q = x.expr(q + 1, false); }
         q = x.attrs(x.want(q, k::FATARROW, "`=>`"));
@@ -1378,7 +1401,7 @@ impl<'g> X<'g> {
     /// Matches `s..e` against one rule, like rustc: all ways at once, but only one of them may meet a fragment.
     fn run(&mut self, arm: &Arm, s: u32, e: u32, call: u32) -> bool {
         let g = self.g;
-        let mut sk = Skim { g, half: false, eq: false, halfo: false, cmp: false };
+        let mut sk = skim(g);
         let mut q = s;
         self.ev.clear(); self.cur.clear();
         self.cur.push(Th { ip: 0, ev: NONE });
@@ -1519,7 +1542,7 @@ impl<'g> X<'g> {
                     if l != x.depth { fail(self.spot(m, arm, i), format!("variable `{}` is still repeating at this depth", self.g.name(x.sym))); }
                     let (a, b) = self.lv[(x.base + l) as usize][n as usize];
                     if mode & UNFIT != 0 && mode & INARG == 0 { fail(self.spot(m, arm, i), format!("cannot use a `{}` macro fragment here", self.g.frag_name(x.kind))); }
-                    if mode & CMP != 0 && mode & INARG == 0 && matches!(x.kind, fr::EXPR | fr::EXPR21) { let mut sk = Skim { g: self.g, half: false, eq: false, halfo: false, cmp: false }; sk.expr(a, false); if sk.cmp { fail(a, "comparison operators cannot be chained"); } }
+                    if mode & CMP != 0 && mode & INARG == 0 && matches!(x.kind, fr::EXPR | fr::EXPR21) { let mut sk = skim(self.g); sk.expr(a, false); if sk.cmp { fail(a, "comparison operators cannot be chained"); } }
                     self.fragment(a, b, x.kind, mode);
                     // A `let` that is a statement ends with it, also without a `;`.
                     if x.kind == fr::STMT && mode & INARG == 0 && self.is_let(a) && !matches!(arm.out.get(i + 1), Some(Out::Run(q, _)) if self.g.tok(*q) == k::SEMI) { self.own1(k::SEMI); }
@@ -1693,7 +1716,7 @@ impl<'g> X<'g> {
                     while q < e && matches!(g.tok(q) & 63, k::IDENT | k::KW | k::PATH) { q += 1; }
                     if q + 2 < e && g.tok(q) & 63 == k::MACID && g.tok(q + 2) & 63 == k::LC { return true; }
                 }
-                if blocklike(t) && mode & STMT != 0 { return Skim { g, half: false, eq: false, halfo: false, cmp: false }.block_like(s) != e; }
+                if blocklike(t) && mode & STMT != 0 { return skim(g).block_like(s) != e; }
                 mode & SAFE == 0
             }
             // Behind `&` and `*`, `dyn A + B` is no type by itself.
@@ -1940,7 +1963,7 @@ impl X<'_> {
         let (s, mut e) = (c.base, c.base + c.n);
         if !items {
             if s == e || !begins_expr(g.tok(s)) { fail(s, "expected expression"); }
-            let x = (Skim { g, half: false, halfo: false, eq: false, cmp: false }).frag(fr::EXPR, s);
+            let x = skim(g).frag(fr::EXPR, s);
             // A lint; what follows counts for nothing.
             if x != e && !g.writes("incomplete_include") { fail(call, "include macro expected single expression in source"); }
             e = x;
@@ -1960,7 +1983,7 @@ impl X<'_> {
             if q >= e { fail(q, "expected expression, found the end of the macro call"); }
             let (a, b);
             if g.tok(q) & 63 == k::LC { a = q + 1; b = q + (g.tok(q) >> 6); q = b + 1; if q < e && g.tok(q) == k::COMMA { q += 1; } }
-            else { a = q; b = Skim { g, half: false, halfo: false, eq: false, cmp: false }.frag(fr::EXPR, q); q = b; if q < e { if g.tok(q) == k::COMMA { q += 1; } else if !blocklike(g.tok(a)) { fail(q, "expected `,`"); } } }
+            else { a = q; b = skim(g).frag(fr::EXPR, q); q = b; if q < e { if g.tok(q) == k::COMMA { q += 1; } else if !blocklike(g.tok(a)) { fail(q, "expected `,`"); } } }
             if on && hit.is_none() { hit = Some((a, b)); }
         }
         let Some((a, b)) = hit else { fail(call, "none of the predicates in this `cfg_select` evaluated to true") };

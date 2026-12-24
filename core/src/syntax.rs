@@ -1,0 +1,519 @@
+//! The syntax of a whole program, looked at once more after an error that is not about syntax: `rustc` parses all files before it looks at
+//! names and types, so an error of syntax anywhere comes first. Programs without errors never come here.
+//! Built upon `Skim`, which then also looks into brackets.
+use super::*;
+use crate::load::RUNTIME;
+
+/// What is within a pair of brackets.
+#[derive(Clone, Copy, PartialEq)]
+pub enum In { Exprs, Array, Index, Block, Arms, Fields, Types, ArrayType, FnTypes, Pats, FieldPats }
+/// Where items are.
+#[derive(Clone, Copy, PartialEq)]
+enum Around { Module, Trait, Impl, Extern }
+
+/// Groups that are looked into at most: what is before a `.` may be read twice, and that within itself.
+const MOST: u32 = 1 << 21;
+/// Ends the search: here is something that this parser does not know.
+fn give_up() -> ! { fail(0, "") }
+
+/// The first error of syntax in the files of this crate.
+#[cold]
+pub fn first(g: &G) -> Option<CompileError> {
+    let cuts = &g.files.cuts;
+    let mut files: Vec<_> = cuts.iter().filter(|c| c.n != 0 && c.base >= g.base.tok && c.base < X0 && c.file.items()).collect();
+    files.retain(|c| c.file.rank.load(Relaxed) != RUNTIME && !c.file.path.starts_with('<') && cuts.iter().filter(|d| std::ptr::eq(d.file, c.file)).count() == 1);
+    files.sort_by_key(|c| c.file.rank.load(Relaxed));
+    files.iter().find_map(|c| {
+        let end = c.base + c.n;
+        // A long file is in pieces with room between them.
+        if (c.base..end).any(|q| matches!(g.tok(q) & 63, k::GAP | k::NTO | k::NTC)) { return None; }
+        let end = (c.base..end).find(|q| g.tok(*q) & 63 == k::EOF).unwrap_or(end);
+        let mut x = Skim::<true> { g, half: false, eq: false, halfo: false, cmp: false, groups: 0 };
+        guard(|| x.items(c.base, end, Around::Module)).err().filter(|e| e.tok != 0 && !e.msg.starts_with("internal"))
+    })
+}
+
+impl<const DEEP: bool> Skim<'_, DEEP> {
+    /// What stands at `q`, for a message.
+    fn found(&self, q: u32) -> String {
+        let t = self.g.tok(q);
+        if t & 63 == k::EOF { return "<eof>".into(); }
+        let (a, b) = (self.g.offset(q), self.g.offset(q + 1));
+        let text = self.g.src.get(a..b.max(a)).map(String::from_utf8_lossy).unwrap_or_default();
+        let text = text.split("//").next().unwrap_or("").split("/*").next().unwrap_or("").trim_end();
+        let text: String = text.chars().take(40).collect();
+        if t == kw(s::UNDERSCORE) { "reserved identifier `_`".into() } else if t & 63 == k::KW { format!("keyword `{text}`") } else { format!("`{text}`") }
+    }
+    fn wrong(&self, q: u32, what: &str) -> ! { fail(q, format!("expected {what}, found {}", self.found(q))) }
+    fn close(&self, q: u32) -> u32 { q + (self.g.tok(q) >> 6) }
+    /// Is `q` on another line than the token before it?
+    fn new_line(&self, q: u32) -> bool { self.g.place(q - 1).0 != self.g.place(q).0 }
+
+    /// Looks into the brackets that open at `q`.
+    pub fn inside(&mut self, q: u32, what: In) {
+        self.groups += 1;
+        if self.groups > MOST { give_up(); }
+        let old = (self.half, self.eq, self.halfo, self.cmp);
+        (self.half, self.eq, self.halfo) = (false, false, false);
+        let (a, end) = (q + 1, self.close(q));
+        match what {
+            In::Exprs => self.list(a, end, "`)`", |x, q| { let q = x.attrs(q); x.expr(q, false) }),
+            In::Array => self.array(a, end),
+            In::Index => { let e = self.expr(a, false); if e != end { self.wrong(e, "`]`"); } }
+            In::Block => self.block(a, end),
+            In::Arms => self.arms(a, end),
+            In::Fields => self.fields(a, end),
+            In::Types => self.list(a, end, "`)`", |x, q| x.ty(q, true)),
+            In::ArrayType => {
+                let e = self.ty(a, true);
+                if e == end { return self.back(old); }
+                let e = self.expr(self.want(e, k::SEMI, "`;` or `]`"), false);
+                if e != end { self.wrong(e, "`]`"); }
+            }
+            In::FnTypes => self.list(a, end, "`)`", |x, q| x.fn_type_param(q)),
+            In::Pats => self.list(a, end, "`)`", |x, q| x.pat(q, true)),
+            In::FieldPats => self.list(a, end, "`}`", |x, q| x.field_pat(q)),
+        }
+        self.back(old);
+    }
+    fn back(&mut self, old: (bool, bool, bool, bool)) { (self.half, self.eq, self.halfo, self.cmp) = old; }
+
+    /// Things with commas between them.
+    fn list(&mut self, mut q: u32, end: u32, close: &str, one: impl Fn(&mut Self, u32) -> u32) {
+        while q < end {
+            q = one(self, q);
+            if q == end { break; }
+            if self.t(q) != k::COMMA { self.wrong(q, &format!("one of `,` or {close}")); }
+            q += 1;
+        }
+    }
+    fn array(&mut self, a: u32, end: u32) {
+        if a == end { return; }
+        let q = self.attrs(a);
+        let e = self.expr(q, false);
+        if self.t(e) != k::SEMI { return self.list(a, end, "`]`", |x, q| { let q = x.attrs(q); x.expr(q, false) }); }
+        let e = self.expr(e + 1, false);
+        if e != end { self.wrong(e, "`]`"); }
+    }
+    fn fn_type_param(&mut self, q: u32) -> u32 {
+        let mut q = self.attrs(q);
+        if self.t(q) == k::DOT2 && self.t(q + 1) == k::DOT { return q + 2; }
+        if self.is(q, s::MUT) { q += 1; }
+        if (matches!(self.t(q) & 63, k::IDENT) || self.is(q, s::UNDERSCORE) || self.is(q, s::SELF)) && self.t(q + 1) == k::COLON { q += 2; }
+        self.ty(q, true)
+    }
+    fn field_pat(&mut self, q: u32) -> u32 {
+        let mut q = self.attrs(q);
+        if self.t(q) == k::DOT2 { return q + 1; }
+        if self.t(q + 1) == k::COLON && matches!(self.t(q) & 63, k::IDENT | k::INT) { return self.pat(q + 2, true); }
+        if self.is(q, s::BOX) { give_up(); }
+        if self.is(q, s::REF) { q += 1; }
+        if self.is(q, s::MUT) { q += 1; }
+        if self.t(q) & 63 != k::IDENT { self.wrong(q, "identifier"); }
+        q += 1;
+        if self.t(q) == k::AT { self.pat(q + 1, false) } else { q }
+    }
+    fn fields(&mut self, a: u32, end: u32) {
+        let mut q = a;
+        while q < end {
+            q = self.attrs(q);
+            if q == end { self.wrong(q, "identifier"); }
+            if self.t(q) == k::DOT2 {
+                if q + 1 == end { return; }
+                q = self.expr(q + 1, false);
+                if q != end { self.wrong(q, "`}`"); }
+                return;
+            }
+            if !matches!(self.t(q) & 63, k::IDENT | k::INT) { self.wrong(q, "identifier"); }
+            let named = self.t(q) & 63 == k::IDENT;
+            q += 1;
+            if self.t(q) == k::COLON { q = self.expr(q + 1, false); } else if self.t(q) == k::EQ { self.wrong(q, "`:`"); } else if !named { self.wrong(q, "`:`"); }
+            if q == end { return; }
+            if self.t(q) != k::COMMA { self.wrong(q, "one of `,`, `:`, or `}`"); }
+            q += 1;
+        }
+    }
+
+    fn arms(&mut self, a: u32, end: u32) {
+        let mut q = self.inner_attrs(a);
+        while q < end {
+            q = self.attrs(q);
+            let start = q;
+            if q == end { self.wrong(q, "pattern"); }
+            q = self.pat(q, true);
+            if self.is(q, s::IF) { q = self.expr(q + 1, false); }
+            if q == end || self.t(q) == k::COMMA { fail(start, "`match` arm with no body"); }
+            if self.t(q) != k::FATARROW { self.wrong(q, "one of `=>`, `if`, or `|`"); }
+            q = self.arm_body(q + 1, end);
+        }
+    }
+    fn arm_body(&mut self, q: u32, end: u32) -> u32 {
+        let q = self.attrs(q);
+        if self.at_block(q) {
+            let e = self.block_like(q);
+            if self.t(e) != k::DOT && self.t(e) != odd::QUEST { return e + (e < end && self.t(e) == k::COMMA) as u32; }
+        }
+        let e = self.expr(q, false);
+        if e == end { return e; }
+        if self.t(e) == k::COMMA { return e + 1; }
+        if self.new_line(e) { fail(e - 1, "expected `,` following `match` arm"); }
+        self.wrong(e, "one of `,`, `.`, `?`, `}`, or an operator")
+    }
+
+    fn inner_attrs(&self, mut q: u32) -> u32 { while self.t(q) == k::HASH && self.t(q + 1) == k::BANG && self.t(q + 2) & 63 == k::LB { q = self.group(q + 2); } q }
+    fn block(&mut self, a: u32, end: u32) {
+        let mut q = self.inner_attrs(a);
+        // `{ field: value }` and `{ 1, 2 }`
+        if self.t(q) & 63 == k::IDENT && self.t(q + 1) == k::COLON {
+            let e = self.expr(q + 2, false);
+            if e == end || self.t(e) == k::COMMA { fail(a - 1, "struct literal body without path"); }
+        }
+        let start = q;
+        while q < end {
+            if self.t(q) == k::SEMI { q += 1; continue; }
+            let from = q;
+            let whole;
+            (q, whole) = self.statement(q, end);
+            if whole || q == end { continue; }
+            if self.t(q) == k::SEMI { q += 1; continue; }
+            if from == start && self.t(q) == k::COMMA && !self.is(from, s::LET) { fail(a - 1, "this is a block expression, not an array"); }
+            self.no_semicolon(q);
+        }
+    }
+    /// The statement at `q` ends there without a `;`. If something new begins behind it, that is told at its end.
+    fn no_semicolon(&self, q: u32) -> ! {
+        let t = self.t(q);
+        let begins = begins_expr(t) && !matches!(t & 63, k::HASH) || t & 63 == k::HASH && self.t(q + 1) & 63 == k::LB || self.item_at(q);
+        if begins && self.new_line(q) { fail(q - 1, format!("expected `;`, found {}", self.found(q))); }
+        self.wrong(q, "one of `.`, `;`, `?`, `}`, or an operator")
+    }
+    /// The end of a statement, and whether it needs no `;`.
+    fn statement(&mut self, from: u32, end: u32) -> (u32, bool) {
+        let q = self.attrs(from);
+        if q == end { fail(from, "expected statement after outer attribute"); }
+        let q = q + (self.is(q, s::SUPER) && self.is(q + 1, s::LET)) as u32;
+        if self.is(q, s::LET) { return (self.let_statement(q + 1), false); }
+        if self.item_at(q) { return (self.one_item(q, Around::Module), true); }
+        if matches!(self.t(q) & 63, k::IDENT | k::MACID | k::PATH) || path_kw(self.t(q)) {
+            let p = self.path(q, false);
+            if self.g.tok(p - 1) & 63 == k::MACID && self.t(p) == k::BANG && self.t(p + 1) & 63 == k::LC {
+                let e = self.group(p + 1);
+                if self.t(e) != k::DOT && self.t(e) != odd::QUEST { return (e, true); }
+            }
+        }
+        if self.at_block(q) {
+            let e = self.block_like(q);
+            if self.t(e) != k::DOT && self.t(e) != odd::QUEST { return (e, true); }
+        }
+        (self.expr(q, false), false)
+    }
+    fn let_statement(&mut self, q: u32) -> u32 {
+        let mut q = self.pat(q, true);
+        if self.t(q) == k::COLON { q = self.ty(q + 1, true); }
+        if !self.eats_eq(q) { return q; }
+        q = self.expr(q + 1, false);
+        if self.is(q, s::ELSE) { self.body(q + 1) } else { q }
+    }
+
+    // ------------------------------------------------------------ items
+    /// Does an item begin at `q`, behind its attributes?
+    fn item_at(&self, q: u32) -> bool {
+        let (t, u) = (self.t(q), self.t(q + 1));
+        if t & 63 == k::MACID { return t >> 6 == s::MACRO_RULES && self.t(q + 2) & 63 == k::IDENT; }
+        let item = |t: u32| t & 63 == k::KW && matches!(t >> 6, s::FN | s::UNSAFE | s::EXTERN | s::STATIC | s::CONST | s::TRAIT | s::IMPL | s::TYPE | s::ASYNC | s::MOD);
+        if t & 63 == k::IDENT {
+            let name = self.g.name(t >> 6);
+            return t == UNI && u & 63 == k::IDENT || self.g.gen_fn(q) || matches!(name, "safe" | "default") && item(u) || name == "auto" && u == kw(s::TRAIT);
+        }
+        if t & 63 != k::KW { return false; }
+        match t >> 6 {
+            s::PUB | s::FN | s::STRUCT | s::ENUM | s::MOD | s::USE | s::TYPE | s::TRAIT | s::IMPL | s::EXTERN => true,
+            s::STATIC => !matches!(u, k::OR | k::OROR) && u != kw(s::MOVE),
+            s::MACRO => u & 63 == k::IDENT,
+            s::UNSAFE => u & 63 != k::LC,
+            s::ASYNC => u == kw(s::FN) || u == kw(s::UNSAFE) || u == GENI && self.g.gen_fn(q + 1),
+            s::CONST => u & 63 != k::LC && !matches!(u, k::OR | k::OROR) && u != kw(s::MOVE) && !(u == kw(s::ASYNC) && self.t(q + 2) != kw(s::FN) && self.t(q + 2) != kw(s::UNSAFE)),
+            _ => false,
+        }
+    }
+    fn items(&mut self, mut q: u32, end: u32, around: Around) {
+        q = self.inner_attrs(q);
+        while q < end {
+            if self.t(q) == k::SHL && self.t(q + 1) == k::SHL && self.t(q + 2) == k::SHL && self.t(q + 3) == k::LT { fail(q, "encountered diff marker"); }
+            // An error of its own, that is told later.
+            if self.t(q) == k::SEMI { q += 1; continue; }
+            let from = q;
+            q = self.attrs(q);
+            if q == end { fail(from, "expected item after attributes"); }
+            q = self.one_item(q, around);
+        }
+    }
+    fn one_item(&mut self, from: u32, around: Around) -> u32 {
+        let mut q = self.vis(from);
+        let t = self.t(q);
+        if matches!(t & 63, k::MACID | k::PATH) || t & 63 == k::IDENT && self.t(q + 1) == k::PATH || path_kw(t) { return self.item_call(q); }
+        if !self.item_at(q) { if q == from { self.wrong(q, "item"); } if t & 63 == k::IDENT { give_up(); } self.wrong(q, "item"); }
+        if self.is(q, s::EXTERN) && self.is(q + 1, s::CRATE) { return self.extern_crate(q + 2); }
+        // `const` names a constant, unless another word of a fn or trait follows.
+        let start = q;
+        loop {
+            let (t, u) = (self.t(q), self.t(q + 1));
+            let word = t & 63 == k::IDENT && matches!(self.g.name(t >> 6), "safe" | "default" | "auto") && u & 63 == k::KW;
+            if word || t == kw(s::UNSAFE) || t == kw(s::ASYNC) || t == GENI && self.g.gen_fn(q) { q += 1; continue; }
+            if t == kw(s::CONST) && (u == GENI && self.g.gen_fn(q + 1) || u & 63 == k::KW && matches!(u >> 6, s::FN | s::UNSAFE | s::ASYNC | s::EXTERN | s::TRAIT | s::IMPL)) { q += 1; continue; }
+            if t == kw(s::EXTERN) {
+                q += 1;
+                if self.t(q) & 63 == k::STR { q = self.behind(q, self.t(q)); }
+                if self.t(q) & 63 == k::LC { self.items(q + 1, self.close(q), Around::Extern); return self.group(q); }
+                continue;
+            }
+            break;
+        }
+        let t = self.t(q);
+        if t & 63 != k::KW && t != UNI { self.wrong(q, "item"); }
+        match t >> 6 {
+            s::FN => self.function(q + 1, around),
+            s::STRUCT | s::UNION => self.structure(q + 1),
+            s::ENUM => self.enumeration(q + 1),
+            s::USE => { let e = self.use_tree(q + 1); self.semicolon(e) }
+            s::MOD => self.module(q + 1),
+            s::TYPE => self.alias(q + 1),
+            s::CONST | s::STATIC => self.constant(q, start),
+            s::TRAIT => self.trait_(q + 1),
+            s::IMPL => self.implementation(q + 1),
+            s::MACRO => { let mut q = self.name(q + 1); if self.t(q) & 63 == k::LP { q = self.group(q); } if self.t(q) & 63 != k::LC { self.wrong(q, "one of `(` or `{`"); } self.group(q) }
+            _ => self.wrong(q, "item"),
+        }
+    }
+    fn item_call(&mut self, q: u32) -> u32 {
+        let mut q = self.path(q, false);
+        if self.g.tok(q - 1) & 63 != k::MACID { self.wrong(q, "one of `!` or `::`"); }
+        q += 1;
+        if self.t(q) & 63 == k::IDENT { q += 1; }
+        if !matches!(self.t(q) & 63, k::LP | k::LB | k::LC) { self.wrong(q, "one of `(`, `[`, or `{`"); }
+        let braces = self.t(q) & 63 == k::LC;
+        q = self.group(q);
+        if braces { q } else { self.semicolon(q) }
+    }
+    fn semicolon(&self, q: u32) -> u32 { if self.t(q) != k::SEMI { self.no_semicolon(q); } q + 1 }
+    fn name(&self, q: u32) -> u32 { if !matches!(self.t(q) & 63, k::IDENT | k::MACID) { self.wrong(q, "identifier"); } q + 1 }
+    fn extern_crate(&mut self, q: u32) -> u32 {
+        if !self.is(q, s::SELF) && self.t(q) & 63 != k::IDENT { self.wrong(q, "identifier"); }
+        let mut q = q + 1;
+        if self.is(q, s::AS) { q = if self.is(q + 1, s::UNDERSCORE) { q + 2 } else { self.name(q + 1) }; }
+        self.semicolon(q)
+    }
+    fn module(&mut self, q: u32) -> u32 {
+        let q = self.name(q);
+        if self.t(q) == k::SEMI { return q + 1; }
+        if self.t(q) & 63 != k::LC { self.wrong(q, "one of `;` or `{`"); }
+        self.items(q + 1, self.close(q), Around::Module);
+        self.group(q)
+    }
+    fn use_tree(&mut self, mut q: u32) -> u32 {
+        if self.t(q) == k::PATH { q += 1; }
+        loop {
+            let t = self.t(q);
+            if t == k::STAR { return q + 1; }
+            if t & 63 == k::LC { let end = self.close(q); self.list(q + 1, end, "`}`", |x, q| x.use_tree(q)); return end + 1; }
+            if t & 63 != k::IDENT && !path_kw(t) { self.wrong(q, "identifier"); }
+            q += 1;
+            if self.is(q, s::AS) { return if self.is(q + 1, s::UNDERSCORE) { q + 2 } else { self.name(q + 1) }; }
+            if self.t(q) != k::PATH { return q; }
+            q += 1;
+        }
+    }
+    /// `<T: A, const N: usize>`, if there are any.
+    fn generics(&mut self, q: u32) -> u32 { if self.t(q) == k::LT { self.params(q) } else { q } }
+    /// The same, also behind `for`. Each may have a default here.
+    pub fn params(&mut self, q: u32) -> u32 {
+        let mut q = self.lt(q);
+        while !matches!(self.t(q), k::GT | k::SHR | k::GE | k::SHREQ) {
+            q = self.attrs(q);
+            let t = self.t(q);
+            if t & 63 == k::LIFE {
+                q += 1;
+                if self.t(q) == k::COLON { q += 1; while self.t(q) & 63 == k::LIFE { q += 1; if self.t(q) != k::PLUS { break; } q += 1; } }
+            } else if t == kw(s::CONST) {
+                q = self.want(self.name(q + 1), k::COLON, "`:`");
+                q = self.ty(q, false);
+                if self.t(q) == k::EQ { q = self.const_arg(q + 1); }
+            } else if t & 63 == k::IDENT {
+                q += 1;
+                if self.t(q) == k::COLON { q = self.bounds_or_none(q + 1); }
+                if self.eats_eq(q) { q = self.ty(q + 1, false); }
+            } else { self.wrong(q, "one of `#`, `>`, `const`, identifier, or lifetime"); }
+            if self.t(q) == k::COMMA { q += 1; } else if !matches!(self.t(q), k::GT | k::SHR | k::GE | k::SHREQ) { self.wrong(q, "one of `,`, `:`, `=`, or `>`"); }
+        }
+        self.gt(q)
+    }
+    fn const_arg(&mut self, q: u32) -> u32 {
+        let t = self.t(q);
+        match t & 63 { k::LC => self.body(q), k::MINUS => q + 2, k::INT..=k::BSTR => self.behind(q, t), _ if literal(t) => q + 1, _ => self.path(q, true) }
+    }
+    /// The value of an associated type or constant.
+    pub fn const_arg_or_type(&mut self, q: u32) -> u32 { let t = self.t(q); if literal(t) || matches!(t & 63, k::LC | k::MINUS) { self.const_arg(q) } else { self.ty(q, true) } }
+    fn bounds_or_none(&mut self, q: u32) -> u32 { if self.bound(q) || self.modifier(q) { self.bounds(q) } else { q } }
+    pub fn modifier(&self, q: u32) -> bool { let t = self.t(q); t == odd::TILDE || t == kw(s::CONST) || t == kw(s::ASYNC) || t & 63 == k::LB || t == kw(s::USE) || t == k::BANG }
+    /// A bound, with what may stand before the trait.
+    pub fn deep_bound(&mut self, mut q: u32) -> u32 {
+        let from = q;
+        if self.t(q) & 63 == k::LP { let e = self.bounds(q + 1); if e != self.close(q) { self.wrong(e, "`)`"); } return e + 1; }
+        if self.is(q, s::USE) { return self.args(q + 1); }
+        let binder = self.is(q, s::FOR);
+        if binder { q = self.params(q + 1); }
+        let mut konst = false;
+        if self.t(q) & 63 == k::LB && self.is(q + 1, s::CONST) { konst = true; q = self.group(q); }
+        if self.t(q) == odd::TILDE { q += 1; }
+        if self.is(q, s::CONST) { konst = true; q += 1; }
+        if self.is(q, s::ASYNC) { q += 1; }
+        if matches!(self.t(q), odd::QUEST | k::BANG) {
+            if self.t(q + 1) & 63 == k::LIFE { fail(q, "`?` may only modify trait bounds, not lifetime bounds"); }
+            if binder { fail(from, "`for<...>` binder not allowed with `?` trait polarity modifier"); }
+            if konst { fail(from, "`[const]` trait not allowed with `?` trait polarity modifier"); }
+            q += 1;
+        }
+        if self.is(q, s::FOR) { q = self.params(q + 1); }
+        self.path(q, true)
+    }
+    /// The predicates behind `where`.
+    fn wheres(&mut self, q: u32, tuple: bool) -> u32 {
+        if !self.is(q, s::WHERE) { return q; }
+        let start = q;
+        let mut q = q + 1;
+        loop {
+            let t = self.t(q);
+            if t & 63 == k::LIFE {
+                q = self.want(q + 1, k::COLON, "`:`");
+                while self.t(q) & 63 == k::LIFE { q += 1; if self.t(q) != k::PLUS { break; } q += 1; }
+            } else if begins_type(t) {
+                if tuple && t & 63 == k::LP && self.t(self.group(q)) == k::SEMI { fail(start, "where clauses are not allowed before tuple struct bodies"); }
+                if self.is(q, s::FOR) { q = self.params(q + 1); }
+                q = self.ty(q, false);
+                if self.t(q) == k::EQEQ || self.t(q) == k::EQ { give_up(); }
+                q = self.bounds_or_none(self.want(q, k::COLON, "`:`"));
+            } else { return q; }
+            if self.t(q) != k::COMMA { return q; }
+            q += 1;
+        }
+    }
+    fn function(&mut self, q: u32, around: Around) -> u32 {
+        let q = self.generics(self.name(q));
+        if self.t(q) & 63 != k::LP { self.wrong(q, "one of `(` or `<`"); }
+        // Before 2018 the parameters of a trait's fn need no names.
+        let types = around == Around::Trait && self.g.edition_of(q) == "2015";
+        self.list(q + 1, self.close(q), "`)`", |x, q| x.parameter(q, types));
+        let mut q = self.group(q);
+        if self.t(q) == k::ARROW { q = self.ty(q + 1, true); }
+        q = self.wheres(q, false);
+        if self.t(q) == k::SEMI { return q + 1; }
+        if self.t(q) & 63 != k::LC { self.wrong(q, "one of `->`, `where`, or `{`"); }
+        self.body(q)
+    }
+    fn parameter(&mut self, q: u32, types: bool) -> u32 {
+        let q = self.attrs(q);
+        let mut p = q;
+        if self.t(p) == k::AND { p += 1; if self.t(p) & 63 == k::LIFE { p += 1; } if self.t(p) & 63 == k::IDENT && (self.is(p + 1, s::CONST) || self.is(p + 1, s::MUT)) { give_up(); } }
+        if self.is(p, s::MUT) { p += 1; }
+        if self.is(p, s::SELF) && self.t(p + 1) != k::PATH { return if self.t(p + 1) == k::COLON { self.ty(p + 2, true) } else { p + 1 }; }
+        if self.t(q) == k::DOT2 && self.t(q + 1) == k::DOT { return q + 2; }
+        if types {
+            let mut p = q;
+            while matches!(self.t(p), k::AND | k::ANDAND) || self.is(p, s::MUT) { p += 1; }
+            if !(matches!(self.t(p) & 63, k::IDENT) || self.is(p, s::UNDERSCORE)) || self.t(p + 1) != k::COLON { return self.ty(q, true); }
+        }
+        let e = self.pat(q, false);
+        if self.t(e) != k::COLON { self.wrong(e, "one of `:`, `@`, or `|`"); }
+        if self.t(e + 1) == k::DOT2 && self.t(e + 2) == k::DOT { return e + 3; }
+        self.ty(e + 1, true)
+    }
+    fn structure(&mut self, q: u32) -> u32 {
+        let q = self.generics(self.name(q));
+        let q = self.wheres(q, true);
+        match self.t(q) & 63 {
+            k::SEMI => q + 1,
+            k::LC => { self.field_types(q); self.group(q) }
+            k::LP => { self.tuple_types(q); let q = self.group(q); let q = self.wheres(q, false); self.semicolon(q) }
+            _ => self.wrong(q, "`where`, `{`, `(`, or `;` after struct name"),
+        }
+    }
+    fn tuple_types(&mut self, q: u32) { self.list(q + 1, self.close(q), "`)`", |x, q| { let q = x.attrs(q); let q = x.vis(q); if x.is(q, s::UNSAFE) || x.is(q, s::MUT) { give_up(); } x.ty(q, true) }); }
+    fn field_types(&mut self, q: u32) {
+        let end = self.close(q);
+        let mut q = q + 1;
+        while q < end {
+            q = self.attrs(q);
+            if q == end { fail(q - 1, "expected identifier, found `}`"); }
+            q = self.vis(q);
+            if self.is(q, s::UNSAFE) || self.is(q, s::MUT) { give_up(); }
+            q = self.want_colon(self.name(q));
+            q = self.ty(q, true);
+            if self.t(q) == k::EQ { q = self.expr(q + 1, false); }
+            if q == end { return; }
+            if self.t(q) != k::COMMA { fail(q - self.new_line(q) as u32, format!("expected `,`, or `}}`, found {}", self.found(q))); }
+            q += 1;
+        }
+    }
+    fn want_colon(&self, q: u32) -> u32 { if self.t(q) != k::COLON { self.wrong(q, "`:`"); } q + 1 }
+    fn enumeration(&mut self, q: u32) -> u32 {
+        let q = self.generics(self.name(q));
+        let q = self.wheres(q, false);
+        if self.t(q) & 63 != k::LC { self.wrong(q, "one of `<`, `where`, or `{`"); }
+        self.list(q + 1, self.close(q), "`}`", |x, q| x.variant(q));
+        self.group(q)
+    }
+    fn variant(&mut self, q: u32) -> u32 {
+        let q = self.attrs(q);
+        let q = self.vis(q);
+        if self.t(q) & 63 == k::MACID { give_up(); }
+        let mut q = self.name(q);
+        match self.t(q) & 63 { k::LC => { self.field_types(q); q = self.group(q); } k::LP => { self.tuple_types(q); q = self.group(q); } _ => {} }
+        if self.t(q) == k::EQ { self.expr(q + 1, false) } else { q }
+    }
+    fn alias(&mut self, q: u32) -> u32 {
+        let mut q = self.generics(self.name(q));
+        if self.t(q) == k::COLON { q = self.bounds_or_none(q + 1); }
+        q = self.wheres(q, false);
+        if self.eats_eq(q) { q = self.ty(q + 1, true); q = self.wheres(q, false); }
+        self.semicolon(q)
+    }
+    fn constant(&mut self, q: u32, start: u32) -> u32 {
+        let mut q = q + 1;
+        if self.is(q, s::MUT) { q += 1; }
+        if !self.is(q, s::UNDERSCORE) { self.name(q); }
+        q += 1;
+        if self.t(q) & 63 == k::LP { fail(start, "missing `fn` for function definition"); }
+        if self.t(q) == k::LT { give_up(); }
+        if self.t(q) == k::EQ { fail(q - 1, "missing type for `const` or `static` item"); }
+        q = self.ty(self.want_colon(q), true);
+        if self.eats_eq(q) { q = self.expr(q + 1, false); }
+        self.semicolon(q)
+    }
+    fn trait_(&mut self, q: u32) -> u32 {
+        let mut q = self.generics(self.name(q));
+        if self.t(q) == k::COLON { q = self.bounds_or_none(q + 1); }
+        if self.t(q) == k::EQ { give_up(); }
+        q = self.wheres(q, false);
+        if self.t(q) & 63 != k::LC { self.wrong(q, "one of `:`, `<`, `=`, `where`, or `{`"); }
+        self.items(q + 1, self.close(q), Around::Trait);
+        self.group(q)
+    }
+    fn implementation(&mut self, q: u32) -> u32 {
+        let (t, u) = (self.t(q + 1), self.t(q + 2));
+        let generic = self.t(q) == k::LT && (matches!(t, k::GT | k::HASH) || t == kw(s::CONST) || matches!(t & 63, k::LIFE | k::IDENT) && matches!(u, k::GT | k::COMMA | k::COLON | k::EQ));
+        let mut q = if generic { self.params(q) } else { q };
+        if self.is(q, s::CONST) { q += 1; }
+        // `!` is also a type.
+        if self.t(q) == k::BANG && begins_type(self.t(q + 1)) { q += 1; }
+        let first = q;
+        q = self.ty(q, false);
+        if self.is(q, s::FOR) {
+            if self.t(first) == odd::QUEST { fail(first, "expected a trait, found type"); }
+            q = self.ty(q + 1, false);
+        } else if begins_type(self.t(q)) { fail(q, "missing `for` in a trait impl"); }
+        q = self.wheres(q, false);
+        if self.t(q) & 63 != k::LC { self.wrong(q, "one of `for`, `where`, or `{`"); }
+        self.items(q + 1, self.close(q), Around::Impl);
+        self.group(q)
+    }
+}
