@@ -71,6 +71,9 @@ fn alias_target(g: &G, a: Def) -> Def {
     }
     if dk(cur) == d::ALIAS && di(cur) != di(a) { alias_target(g, cur) } else { cur }
 }
+/// Is `m` a crate, and may a `pub use` pass on the name that an `extern crate` gave it? That is a lint, `pub_use_of_private_extern_crate`.
+#[cold]
+fn lent_crate(g: &G, m: u32) -> bool { g.crates.iter().any(|c| c.root == m) && (crate::opts::lint_off("pub_use_of_private_extern_crate") || g.syms.find("pub_use_of_private_extern_crate").is_some_and(|n| g.files.cuts[g.base.cuts as usize..].iter().any(|c| g.toks_at(c.base, c.base + c.n).contains(&(n << 6 | k::IDENT))))) }
 /// What import `im` finds in both namespaces. `last`: the path before the last name, which imports of one `use` share, and what it is.
 fn find(g: &G, im: &Import, strict: bool, last: &mut ((u32, u32), Def)) -> [Seen; 2] {
     let whole = im.flags & GLOB != 0 || matches!(im.sym, s::CRATE | s::SELF | s::SUPER);
@@ -105,7 +108,7 @@ impl Open {
             if x == 0 { self.found[ns] = NO; if slot { e.release(ns); } continue; }
             self.found[ns] = x;
             // Not visible in more places than what it names.
-            let v = if im.vis == im.module || g.is_visible(v, im.vis) { self.ok = true; im.vis } else { v };
+            let v = if im.vis == im.module || g.is_visible(v, im.vis) || ns == 0 && dk(x) == d::MOD && lent_crate(g, di(x) as u32) { self.ok = true; im.vis } else { v };
             if ns == 0 && dk(x) == d::TRAIT && g.fn_ptr_trait(di(x) as u32) && !g.in_core(im.module) { g.needs(im.tok, crate::mac::FNSTATIC); }
             if ns == 0 && dk(x) == d::TRAIT { g.names.at(im.module, SCOPE | di(x) as u32).widen(g, 0, x, v); }
             if !slot { continue; }
@@ -182,7 +185,7 @@ impl Imports {
             if im.up == 0 || im.sym != n && g.steps[im.up as usize - 1].sym != n || g.in_core(im.module) { continue; }
             let x = path(g, im.module, im.up, false);
             let y = if dk(x) == d::MOD && im.sym == n { member(g, x, n, 0, false, im.module).0 } else { 0 };
-            if dk(y) == d::MOD && g.gated(di(y) as u32, NONE) || dk(x) == d::MOD && g.gated(di(x) as u32, im.sym) { fail(im.tok, format!("use of unstable library feature `core_intrinsics`: `{}`", g.name(im.sym))); }
+            if dk(y) == d::MOD && g.gated(di(y) as u32, NONE) || dk(x) == d::MOD && g.gated(di(x) as u32, im.sym) { if g.own(im.tok) { fail(im.tok, format!("use of unstable library feature `core_intrinsics`: `{}`", g.name(im.sym))); } }
         } }
         let left = self.more.iter().filter(|o| o.nothing()).map(|o| o.i);
         if let Some(i) = left.chain(self.none.iter().copied()).filter(|i| { let im = &g.imports[*i as usize]; (im.name == s::UNDERSCORE || g.names.get(im.module, MACSYM | im.name).ty == 0) && !attribute(g, im) }).chain(self.globs.iter().copied()).min() {

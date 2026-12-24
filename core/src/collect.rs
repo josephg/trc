@@ -199,19 +199,21 @@ fn attrs1(g: &G, mut p: u32, n: u32, mut r: u32) -> (u32, u32) {
 pub fn attr(g: &G, p: u32, end: u32, r: &mut u32) {
     if g.tok(p) & 63 != k::IDENT { if *r & OFF == 0 { attr::other(g, p, end, r); } return; }
     match g.tok(p) >> 6 {
-        s::REPR => { attr::placed(g, p, end, attr::NO_MACRO); *r |= attr::REPR; }
+        s::REPR | s::INLINE if *r & attr::HELPER != 0 && !crate::inside() => crate::attrform::check(g, p, end, g.name(g.tok(p) >> 6), true),
+        s::REPR => { if g.tok(end + 1) == kw(s::FN) && !crate::inside() && crate::attrform::required(g, p, end) { fail(p, "the `repr` attribute cannot be used on required trait methods"); } attr::placed(g, p, end, attr::NO_MACRO); *r |= attr::REPR; }
         s::INLINE if p + 1 != end => if g.tok(p + 1) & 63 != k::LP || p + 4 != end && (p + 5 != end || g.tok(p + 3) != k::COMMA) || !matches!(g.name(g.tok(p + 2) >> 6), "always" | "never") { attr::malformed(g, p, end); } else { attr::placed(g, p, end, attr::FNS); *r |= if g.name(g.tok(p + 2) >> 6) == "never" { NEVER } else { HINT }; },
         s::INLINE => { attr::placed(g, p, end, attr::FNS); *r |= HINT; }
         s::ALLOW | s::WARN | s::DENY | s::EXPECT => attr::lints(g, p, end),
-        s::DOC => {}
+        s::DOC => if !crate::inside() && !(g.tok(p + 1) == k::EQ && g.tok(p + 2) & 63 == k::STR && p + 3 == end) { crate::attrform::doc(g, p, end); },
         s::COLD if p + 1 == end => if *r & attr::HELPER == 0 { *r |= NEVER; },
         s::MUST_USE if p + 1 == end => {}
-        s::LANG if g.tok(p + 1) == k::EQ && g.tok(p + 2) & 63 == k::STR => { g.needs(p, LANGI); let l = str_bytes(g.lit(g.tok(p + 2) >> 6), 0); /* `eq` there is `PartialEq`, see `attr::other` */ if crate::inside() && l == b"eq" { return; } if let Some(i) = LANGS.iter().position(|x| x.as_bytes() == l) { *r |= (i as u32 + 1) << 16; } }
+        s::LANG if g.tok(p + 1) == k::EQ && g.tok(p + 2) & 63 == k::STR => { g.needs(p, LANGI); if !crate::inside() && g.own(p) { crate::attrform::check(g, p, end, "lang", false); } let l = str_bytes(g.lit(g.tok(p + 2) >> 6), 0); /* `eq` there is `PartialEq`, see `attr::other` */ if crate::inside() && l == b"eq" { return; } if let Some(i) = LANGS.iter().position(|x| x.as_bytes() == l) { *r |= (i as u32 + 1) << 16; } }
         s::FR_PATH => if *r & OFF == 0 { path_lit(g, p, end); },
         s::MACRO_USE => { if p + 1 != end { attr::macro_use(g, p, end); } *r |= USED; }
-        s::MACRO_EXPORT => { if p + 1 != end && (g.tok(p + 1) & 63 != k::LP || !(p + 4 == end && g.name(g.tok(p + 2) >> 6) == "local_inner_macros") && g.syms.find("invalid_macro_export_arguments").is_none()) { attr::malformed(g, p, end); } *r |= EXPORTED; if p + 1 != end && g.tok(p + 1) & 63 == k::LP && g.name(g.tok(p + 2) >> 6) == "local_inner_macros" { *r |= crate::mac::LOCAL_INNER; } }
+        s::MACRO_EXPORT => { if p + 1 != end && (g.tok(p + 1) & 63 != k::LP || !(p + 4 == end && g.name(g.tok(p + 2) >> 6) == "local_inner_macros") && !g.writes("invalid_macro_export_arguments")) { attr::malformed(g, p, end); } *r |= EXPORTED; if p + 1 != end && g.tok(p + 1) & 63 == k::LP && g.name(g.tok(p + 2) >> 6) == "local_inner_macros" { *r |= crate::mac::LOCAL_INNER; } }
         s::DERIVE_CONST if { g.needs(p + 1, DERIVEC); false } => {}
         s::DERIVE | s::DERIVE_CONST if g.tok(p + 1) & 63 != k::LP || p + 1 == end => attr::malformed(g, p, end),
+        s::DERIVE if g.tok(p - 2) == k::BANG => fail(p, "`derive` attribute cannot be used at crate level"),
         s::DERIVE | s::DERIVE_CONST => { attr::placed(g, p, end, attr::ADTS); let mut q = p + 1; while q + 2 < end {
             q += 1;
             if g.tok(q) == k::COMMA || *r & OFF != 0 { continue; }
@@ -443,6 +445,7 @@ impl<'g> Collect<'g> {
                     if a.kind != 0 { self.want(k::SEMI, "`;`"); }
                     self.heads(start);
                     if flags & attr::REPR != 0 { a.repr = attr::repr(g, first, start, &a); }
+                    if flags & attr::FUNDA != 0 { a.repr |= attr::LIKEREF; }
                     if uni { if a.repr & attr::TRANSPARENT != 0 { g.needs(start, TUNION); } a.repr |= attr::UNION; g.unions.store(true, Relaxed); }
                 }
                 a.thin = if a.repr & attr::TRANSPARENT != 0 { 1 } else if a.kind == 3 && a.nvariants == 2 && a.repr == 0 && self.o.variants[a.variants as usize..].iter().any(|v| v.kind != 2) { 2 } else if a.lang == La::BOX as u8 + 1 { 3 } else { 0 };
@@ -473,7 +476,7 @@ impl<'g> Collect<'g> {
             s::TRAIT => {
                 let name = self.ident(); let lt = self.lt(); let (gt, n) = self.skip_generics();
                 let id = self.o.traits.len() as u32;
-                let mut a = Trait { lang: (flags >> 16) as u8, name, module: self.m, gt, lt, tok: self.p, np: n + 1, f0: self.o.fns.len() as u32, nf: 0, c0: self.o.consts.len() as u32, nc: 0, t0: self.o.atys.len() as u32, nt: 0, b0: 0, ns: 0, na: 0, nb: 0, state: 0, sized: false, auto: auto || flags >> 16 == La::FNPTR as u32 + 1, uns, konst: ctr, spec: (flags / attr::MARK & 3 | ((flags & attr::OVERLAP != 0) as u32) << 2) as u8 };
+                let mut a = Trait { lang: (flags >> 16) as u8, name, module: self.m, gt, lt, tok: self.p, np: n + 1, f0: self.o.fns.len() as u32, nf: 0, c0: self.o.consts.len() as u32, nc: 0, t0: self.o.atys.len() as u32, nt: 0, b0: 0, ns: 0, na: 0, nb: 0, state: 0, sized: false, auto: auto || flags >> 16 == La::FNPTR as u32 + 1, uns, konst: ctr, spec: (flags / attr::MARK & 3 | ((flags & attr::OVERLAP != 0) as u32) << 2 | ((flags & attr::COIND != 0) as u32) << 3) as u8 };
                 if auto && ctr { fail(at, "auto traits cannot be const"); }
                 if auto && n != 0 { fail(gt, "auto traits cannot have generic parameters"); }
                 if auto && self.t() & 63 != k::LC { fail(self.p, "auto traits cannot have super traits or lifetime bounds"); }
@@ -1268,6 +1271,13 @@ fn within(g: &G, m: u32, mut q: u32) -> u32 {
 
 const NOTAROUND: &str = "visibilities can only be restricted to ancestor modules";
 /// Were the guesses of `within` right?
+/// `extern crate a as b;` from a macro must not take the name of a crate that is there without it.
+#[cold]
+fn shadows(g: &G, x: &Import) {
+    let n = g.name(x.name);
+    let named = (x.tok - 1..x.tok + 4).take_while(|q| *q < x.tok || g.tok(*q) != k::SEMI).any(|q| g.tok(q) == kw(s::AS));
+    if named && g.own(x.tok) && (matches!(n, "core" | "std") || g.crates.last().is_some_and(|c| c.externs.iter().any(|e| e.0 == n) && !matches!(n, "alloc" | "proc_macro" | "test"))) { fail(x.tok, "macro-expanded `extern crate` items cannot shadow names passed with `--extern`"); }
+}
 pub fn within_check(g: &G) {
     let mut l = std::mem::take(&mut *g.vispaths.lock().unwrap());
     l.sort_by_key(|x| g.order(x.0));
@@ -1436,7 +1446,7 @@ pub fn collect(g: &G, mut chunks: Vec<Chunk>, threads: usize) {
     im.check(g);
     let mut f = g.names.get(root, s::MAIN).val;
     if f == 0 && g.modules[root as usize].globs != 0 { f = g.lookup(root, s::MAIN, 1); if f != 0 && g.clash(root, s::MAIN, 1) { f = 0; } }
-    if *g.testing {
+    if *g.testing || *g.procmac {
         // It calls the tests, see `Fx::tests`; a `main` is one fn of many.
         let m = g.fns[FCLONE as usize]; let sig = g.crates.last().unwrap().tok;
         let f = g.fns.push(Func { name: s::MAIN, module: root, self_ty: NONE, sig, body: 0, params: 0, nparams: 0, ret: t::UNIT, import: 3, nig: 0, nib: 0, np: 0, tr: 0, has_self: false, sized: false, ..m });
@@ -1528,7 +1538,8 @@ fn late_macros(g: &G, p: u32, end: u32) {
 fn in_bodies(g: &G, chunks: &mut [Chunk]) {
     let mut names = vec![false; g.syms.count()];
     let mut any = false;
-    for m in (0..g.base.macs as usize).map(|i| &g.mac.defs[i]) { if m.items { names[m.name as usize] = true; any = true; } }
+    // A `macro_rules!` that its crate keeps to itself is not meant here; a `macro` may be, by its path.
+    for m in (0..g.base.macs as usize).map(|i| &g.mac.defs[i]) { if m.items && (m.exported || g.core.0 == 0 || g.tok(m.open - 2) == kw(s::MACRO)) { names[m.name as usize] = true; any = true; } }
     // Those in bodies are not known by more than their tokens.
     let mut local = vec![];
     let decl_macro = g.mac.feats.load(Relaxed) & DECL != 0;
@@ -1814,7 +1825,7 @@ fn put(g: &G, p: &Piece, b: &Base, mods: &Mods) -> Vec<(u32, u32)> {
         let m = md(x.module);
         g.imports.set(b.imports as usize + i, Import { module: m, up: if x.up != 0 { x.up + b.steps } else { 0 }, vis: mods.get(g, x.vis, m), ..*x });
         // In the root, it is a name for all of the crate.
-        if x.flags & XCRATE != 0 && m == *g.root && x.name != s::UNDERSCORE { let t = if x.up == 0 { mkdef(d::MOD, m) } else { g.outside(m, x.sym) }; if t != 0 { g.names.set(m, EXT | x.name, 0, t); } }
+        if x.flags & XCRATE != 0 && m == *g.root && x.name != s::UNDERSCORE { if x.tok >= crate::load::X0 { shadows(g, x); } let t = if x.up == 0 { mkdef(d::MOD, m) } else { g.outside(m, x.sym) }; if t != 0 { g.names.set(m, EXT | x.name, 0, t); } }
         if x.flags & GLOB == 0 && x.name != s::UNDERSCORE { let e = g.names.at(m, x.name); e.hold(0); if x.flags & TYPE_ONLY == 0 { e.hold(1); } }
     }
     bad

@@ -209,7 +209,7 @@ impl<'g> Fx<'g> {
         loop {
             let (a, b) = (self.sh(l.ty()), self.sh(r.ty()));
             if mods(a) == 0 || mods(b) == 0 || self.der(a).0 > MUTREF || self.der(b).0 > MUTREF { break; }
-            if self.kctx && !self.g.in_core(self.module) && self.g.own(self.p) && self.g.syms.find("const_cmp").is_none() { self.err("`PartialEq` is not yet stable as a const trait"); }
+            if self.kctx && !self.of_lib() && self.g.own(self.p) && !self.g.feature("const_cmp") { self.err("`PartialEq` is not yet stable as a const trait"); }
             l = self.deref(l); r = self.deref(r);
         }
         let (a, b) = (self.sh(l.ty()), self.sh(r.ty()));
@@ -590,6 +590,9 @@ impl<'g> Fx<'g> {
         if tr == 0 || self.is_var(t) || !self.may(tr, t, 0) { return None; }
         Some(self.proj(self.g.traits[tr as usize].t0, t, tk))
     }
+    /// The same where only what comes after the block says what `t` is.
+    #[cold]
+    pub(super) fn try_late(&mut self, t: Ty, e: E, tk: u32) -> E { let o = self.proj(self.g.traits[self.lang(La::TRY) as usize].t0, t, tk); let e = self.coerce(e, o); self.try_wrap(t, e) }
     #[cold]
     pub(super) fn try_wrap(&mut self, t: Ty, e: E) -> E { let base = self.args.len(); self.push_val(e); self.call_tr(self.lang(La::TRY), 0, &[t], base, ND, NONE) }
 

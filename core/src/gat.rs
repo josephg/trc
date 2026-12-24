@@ -8,7 +8,7 @@ impl Fx<'_> {
     pub(super) fn own_args(&mut self, it: u32, a: Ty, tk: u32) -> Ty {
         let turbo = self.t() == k::PATH && self.at_lt(1);
         let x = &self.g.atys[it as usize];
-        if x.np == 0 && !self.at_lt(0) && !turbo { if (x.sized || x.nw != 0) && self.inbody { self.own_where(it, a, tk); } return a; }
+        if x.np == 0 && !self.at_lt(0) && !turbo { if !self.inbody && matches!(self.g.tok(x.tok - 1), k::GT | k::SHR) { fail(tk, format!("missing generics for associated type `{}`", self.g.name(x.name))); } if (x.sized || x.nw != 0) && self.inbody { self.own_where(it, a, tk); } return a; }
         self.own_args1(it, a, tk, turbo)
     }
     #[cold]
@@ -195,7 +195,7 @@ impl Fx<'_> {
         let (e, s) = (self.env.len(), self.seenp.len());
         self.assume_all(&own);
         for b in &w { if g.subst(b.args, &but) == b.args { self.oblige(b.tr, b.args, im.tok); } }
-        self.env.truncate(e); self.seenp.truncate(s);
+        self.cut_env(e); self.seenp.truncate(s);
         // What `Self` ends in, if that may have no size.
         let tail = |mut t: Ty| { while mods(t) == 0 && g.tail_type(t) != t::UNIT { t = g.tail_type(t); } t };
         let me = tail(l[0]);
