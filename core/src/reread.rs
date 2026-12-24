@@ -486,7 +486,7 @@ impl<'a, 'g> Reader<'a, 'g> {
             return Ok(());
         }
         // A `..` that a macro was given.
-        if t & 63 == k::NTO { let n = self.fx.rest_at(self.p); if n != 0 { self.p += n; return Ok(()); } }
+        if t & 63 == k::NTO { let n = self.fx.rest_at(self.p, true); if n != 0 { self.p += n; return Ok(()); } }
         if let Some((a, b, after)) = self.expansion().filter(|x| matches!(self.g.tok(x.2) & 63, k::COMMA | k::RP | k::RB | k::RC | k::EQ | k::NTC | k::EOF)) {
             self.p = a;
             self.set_parts()?;
@@ -1554,7 +1554,7 @@ impl<'a, 'g> Reader<'a, 'g> {
     }
     /// A `..` at the cursor: its tokens, or 0.
     fn rest_at(&mut self) -> u32 {
-        if matches!(self.kind(), k::DOT2 | k::NTO) { return self.fx.rest_at(self.p); }
+        if matches!(self.kind(), k::DOT2 | k::NTO) { return self.fx.rest_at(self.p, false); }
         let Some((mut a, mut b, after)) = self.expansion() else { return 0 };
         loop {
             if self.g.tok(a) & 63 == k::NTO && self.close_of(a) + 1 == b { (a, b) = (a + 1, b - 1); continue; }

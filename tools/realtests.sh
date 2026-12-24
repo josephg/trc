@@ -1,8 +1,8 @@
 #!/bin/bash
-# tools/realtests.sh COMPILER [FILES..] : programs with the real std (`$FLAGS`, by default `--std real`), those of tests/realstd and tests/core if no others are given, print what those of rustc print, and have the same bytes with `--no-precompiled`. For the host.
+# tools/realtests.sh COMPILER [FILES..] : programs with the real std (`$FLAGS`, none by default), those of tests/realstd and tests/core if no others are given, print what those of rustc print, and have the same bytes with `--no-precompiled`. For the host.
 # Each line of tests/realstd/no_std.txt is a library with `#![no_std]`, which we take if rustc does.
 cd "$(dirname "$0")/.." || exit 2; [ $# -ge 1 ] || { sed -n 2p tools/realtests.sh; exit 2; }
-export D=$(cd "$(dirname "$1")" && pwd)/$(basename "$1") T=$(mktemp -d) X=${FLAGS:---std real}; . tests/oracle.sh; export A=$(checks $X); shift; trap 'rm -rf "$T"' EXIT; ulimit -t 20 -c 0
+export D=$(cd "$(dirname "$1")" && pwd)/$(basename "$1") T=$(mktemp -d) X=$FLAGS; . tests/oracle.sh; export A=$(checks $X); shift; trap 'rm -rf "$T"' EXIT; ulimit -t 20 -c 0
 [ $# != 0 ] || set -- tests/realstd/*.rs tests/core/*.rs
 [[ " $* " != *" tests/realstd/"* ]] || {
     n=0 bad=; while read -r l; do

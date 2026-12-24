@@ -10,10 +10,26 @@
 ## Our own library is dropped (decided by the user 2026-12-24)
 
 Of core/src/lib, our own core, alloc and collections are frozen: no features, no new tests that need them, no runs of rustc's tests with them.
-1. The real library works on every target (FreeBSD is missing) and comes with the one binary (docs/design/shipping-std.md, way A, agreed by the user on 2026-12-24: packed text in the binary without comments, images made at the first use
+1. (Done.) The real library works on every target and comes with the one binary (docs/design/shipping-std.md, way A, agreed by the user on 2026-12-24: packed text in the binary without comments, images made at the first use
    into the user's cache).
-2. It becomes the default, once programs without `-O` run about as fast with it; `--std own` stays for a while.
-3. Tests and benchmarks (r100, k100 ..) move over, then our own library is deleted. CREEP.md starts again from there.
+2. (Done.) Tests, fuzzers, PGO training and CREEP.md use it. Only the steps `own-..` of quick.py and of check.py look after ours.
+3. It is the default; `--std own` stays for a while. The list for that is below.
+4. Our own library is deleted: in core/src/lib core.rs, alloc.rs, boxed.rs, coll.rs, libm.rs, real.rs, test.rs, unwind.rs and vec.rs, and what stands on them (`core_image`, `__program_begin`); the steps with `--std own`; what is said of our own core in SPEC 4.3, 7.1, 7.2 and 7.3.
+
+What the switch of the default changes for a program, 24 Dec 2026, and what is open:
+- What `derust hello.rs` costs (PGO, simbox, `-j 1`; before: 38 to 50 KB and 2.5 ms, WASI 33 KB and 3.4 ms). The first program for a target waits for the images, 142 MB on the disk (`ls` says 235: there are holes).
+
+  | target | first | later | program |
+  |---|---|---|---|
+  | x86-64 Linux | 0.92 s | 3.9 ms | 290 KB |
+  | x86-64 FreeBSD | 0.89 s | 3.9 ms | 290 KB |
+  | arm64 macOS (on an M-series Mac: 0.77 s and 7.0 ms) | 0.90 s | 3.9 ms | 248 KB |
+  | wasm32-wasip1 | 0.70 s | 4.0 ms | 112 KB |
+  | wasm32-unknown-unknown | 0.66 s | 3.7 ms | 63 KB (rustc 27) |
+
+  With `-O` it is 1.5 ms more, for bodies of the library that are taken in. What the 290 KB are: docs/design/shipping-std.md.
+- Open: programs that use much of the library compile slower than with ours: n100 +55 % instructions, n100l +66 % (r100 +1, k100 +2), where +15 to 20 % was wanted. Why, and what would help: docs/design/precompiled.md.
+- Libraries that were compiled with the other library do not go together with a program: compile them again.
 
 ## Landing work in batches
 
@@ -110,7 +126,7 @@ Checks on that code: `tools/check.sh` passes, all 818 reject tests agree with ru
   run against rustc.
 - `tests/crates*`: programs of several crates in one file each (`//@ name.rs: dependencies`), `tests/crates.py DIR COMPILER`; `crates_err` must be rejected at the `//~`. `tests/damage.py` damages libraries, `tests/cargo.sh` builds a workspace with cargo, `tools/split.py` compiles every other test as
   library and program. `tools/cratebench.py COMPILER` times programs of several crates (EXPERIMENTS 36).
-- `tools/embed.sh OUT`: a compiler with the images of core for all targets inside. Others make them on first use as `derust-core-*.img` beside the binary; old ones can be deleted.
+- `tools/embed.sh OUT`: a compiler with the images of our own core (`--std own`) for all targets inside. Others make them on first use as `derust-core-*.img` beside the binary; old ones can be deleted.
 - `--reproducible`: a library whose bytes do not depend on `-j` (docs/design/crates.md). Programs never do.
 - About 2% of the time at `-j 1` that core as an image costs small programs is real work, still to be won: names that are new are looked for in the image, methods whose name a trait of core also has take the slow way (`Fx::probe`) if a trait might come first (`Fx::at_once` settles most), macro paths are always on (EXPERIMENTS 36, 42).
 - `Fx`: `E` is two words (`E::new(ty, v)`, `.ty()`, `.v()`, `.typed(ty)`, `.set_v()`). Do not write a struct in small parts and then copy it as a whole: the processor waits (EXPERIMENTS 38). Item keywords must stay among the first 16 (`lex::itemlike`).
@@ -137,7 +153,7 @@ Checks on that code: `tools/check.sh` passes, all 818 reject tests agree with ru
 - `tools/leaf.sh COMMIT,COMMIT files..` PGO builds of commits, timed on `leaf`; `--plain`, `--both`.
 - **At each landing**: `tools/creep.sh BRANCH`, about a minute of timing, says what programs that use nothing new pay for it, against main and against fdc9bf8, the last commit before the features, and in which phase. After the merge `tools/creep.sh --note "WHAT LANDED"` adds the line to docs/CREEP.md, the account. A feature may cost those who use it; for others it should be one test on something the lexer or `collect` already knows (EXPERIMENTS 42).
 - `target/bench/`: frozen inputs `r30.rs`, `r100.rs`, `r1m.rs` (traits at real rates), `r100c.rs`, `r100cd.rs`, `r100m.rs` (plus closures, `Drop`, macros), `n100.rs` (what came after: `dyn`, iterators, `?`, `fmt`), `n100l.rs` (the library too; EXPERIMENTS 43), `k10.rs`, `k100.rs`, `m1.rs` (no traits), unpacked from `bench/inputs/`; `traits/`, `closures/`, `drop/`, `macros/`, `generics/` stress tests; saved builds `d1`..`d7`; `src_before_generics/`.
-- Debug aids in `core`: `--time`, `--reps N`, `--map` (function addresses), env `SUBT=1` (sub-phase times), `CHUNK=n` (bytes per chunk; tests/chunks.sh).
+- Debug aids in `core`: `--time`, `--reps N`, `--map` (what is in a program and what keeps it: tools/sizes.py), env `SUBT=1` (sub-phase times), `CHUNK=n` (bytes per chunk; tests/chunks.sh).
 - Local git repository since 2026-12-22 (no remote; mirrored to `leaf:~/src/derust` for benchmarks, see EXPERIMENTS 15). `target/` and `reference/` are ignored; the frozen inputs are in git as `bench/inputs/*.xz`.
 
 ## Keeping the machine alive
@@ -242,7 +258,7 @@ with `tools/leaf.sh OLD,NEW ..`. Plain builds are only for quick iteration; neve
 - A pattern that a macro call expands to cannot be assigned to (`m!() = e`; `$e = e` works).
 - Patterns: `pat.rs` reads them, `exh.rs` checks that nothing is missing; `tools/patfuzz.py --cc COMPILER -n N -s SEED -j J` compares both with rustc on random matches (also run).
 - `tools/regfuzz.py --cc COMPILER -n N -s SEED -j J [-t TARGET,..]` presses the register allocator and addresses that wait, about 1,000 programs in 40 s on leaf for two targets; `--reduce SEED:FN` cuts one down; `--save` and `--expect` carry the answers of rustc to another machine.
-- `--std real` (experimental; arm64 macOS, x86-64 Linux and FreeBSD, wasm32-wasip1 and wasm32-unknown-unknown, from any host): programs on the real core, alloc and std. The text of the library is in the compiler (`core/src/lib/std.z`; `--rust-src DIR` takes another place). It makes their images the first time, in one or two seconds, one file of 140 MB (`image::bundle`), in `derust-std-HASH-TARGET/` in a cache: docs/design/shipping-std.md. Set `DERUST_CACHE` in whatever runs tests. Another one, in `..-TARGET-O/`, is for programs without checks for overflow and `ub_checks()`. See `core/src/realstd.rs`. The patch says what stands in the place of text that we do not compile yet. After a change of the compiler that takes more of it, or for another version: `tools/realstd.sh COMPILER OUT --target T` for each target finds what still stops us, and `tools/stdpatch.py COMPILER RUST T=OUT..` writes the patch. Then `tools/stdpack.py COMPILER RUST` writes the text anew, also after a change of the patch alone. `tools/realtests.sh COMPILER` runs tests/realstd and tests/core with it and compares with rustc; `tests/realstd/wasm.sh COMPILER` does the same for wasm, `FLAGS="--std real" REMOTE=HOST tools/freebsd.sh COMPILER` for FreeBSD. There std and the crate libc name libraries such as `kvm`, of which a program needs only those that it imports from (`elf::BSD`), and libthr as soon as it has a key for a thread's data. With WASI, std calls a small libc of ours, `core/src/wasi/libc.rs`, which is compiled with each program; without, `println!` prints nothing and a panic traps, as with rustc. Blanked there: what has `f16` or `f128`, on x86-64 what of `core::arch` needs registers of 512 bits in `asm!`, AT&T syntax or AMX, `VaArgSafe`, and the static in `.init_array` that gives a cdylib its arguments.
+- The library of programs (`--std real`, the default; arm64 macOS, x86-64 Linux and FreeBSD, wasm32-wasip1 and wasm32-unknown-unknown, from any host): the real core, alloc and std. The text of the library is in the compiler (`core/src/lib/std.z`; `--rust-src DIR` takes another place). It makes their images the first time, in one or two seconds, one file of 140 MB (`image::bundle`), in `derust-std-HASH-TARGET/` in a cache: docs/design/shipping-std.md. Set `DERUST_CACHE` in whatever runs tests. Another one, in `..-TARGET-O/`, is for programs without checks for overflow and `ub_checks()`. See `core/src/realstd.rs`. The patch says what stands in the place of text that we do not compile yet. After a change of the compiler that takes more of it, or for another version: `tools/realstd.sh COMPILER OUT --target T` for each target finds what still stops us, and `tools/stdpatch.py COMPILER RUST T=OUT..` writes the patch. Then `tools/stdpack.py COMPILER RUST` writes the text anew, also after a change of the patch alone. `tools/realtests.sh COMPILER` runs tests/realstd and tests/core with it and compares with rustc; `tests/realstd/wasm.sh COMPILER` does the same for wasm, `REMOTE=HOST tools/freebsd.sh COMPILER` for FreeBSD. There std and the crate libc name libraries such as `kvm`, of which a program needs only those that it imports from (`elf::BSD`), and libthr as soon as it has a key for a thread's data. With WASI, std calls a small libc of ours, `core/src/wasi/libc.rs`, which is compiled with each program; without, `println!` prints nothing and a panic traps, as with rustc. Blanked there: what has `f16` or `f128`, on x86-64 what of `core::arch` needs registers of 512 bits in `asm!`, AT&T syntax or AMX, `VaArgSafe`, and the static in `.init_array` that gives a cdylib its arguments.
 - `f16` and `f128`: `core/src/soft.rs`. An `f16` is an integer of 16 bits for the back ends, an `f128` a value in memory; tests/realstd/f16_f128.rs prints the bits of everything, the same as rustc's program.
 - `tools/ptrfuzz.py --cc COMPILER -n N -s SEED [-O]`: raw pointers, references, packed structs and enums from `transmute` of all alignments in small closures and fns: the checks of ubchk.rs stop no program that is right, and say what rustc says of a bad pointer. What `Fx` notes of an instruction or a local by its number belongs to one body: `Fx::other_body` has the list.
 - `tools/layfuzz.py --cc COMPILER -n N -s SEED -j J` compares sizes, offsets and the use of random structs, enums and tuples with rustc, also of structs with an unsized last field. Known: seeds 36 (an enum of 128 bytes where rustc finds a niche and needs 96) and 46 (the order of fields in structs of alignment 128); only layouts that Rust does not promise, no wrong value.

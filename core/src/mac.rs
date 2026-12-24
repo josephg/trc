@@ -1044,7 +1044,7 @@ impl<'g> X<'g> {
     fn keep(&mut self) { /* the last call may be in a macro of a library */ if self.g.mine(self.g.srcpos(self.call)) { self.base = self.pos; } }
     /// Forgets all expansions.
     #[inline]
-    pub fn reset(&mut self) { if self.g.lint.on && self.pos != self.base { self.keep(); } self.pos = self.base; self.depth = 0; self.home.set((NONE, false)); self.notes.clear(); if !self.locals.is_empty() { self.locals.clear(); self.home_of.clear(); } }
+    pub fn reset(&mut self) { if self.g.lint.keeps() && self.pos != self.base { self.keep(); } self.pos = self.base; self.depth = 0; self.home.set((NONE, false)); self.notes.clear(); if !self.locals.is_empty() { self.locals.clear(); self.home_of.clear(); } }
 
     /// The macro in `locals` that the context at `c` is of, or `GLOBAL`.
     #[inline]
@@ -1627,7 +1627,7 @@ impl<'g> X<'g> {
             if self.is_call(a, b) { return if a >= X0 { self.flat(a, b, None) } else { self.copy(a, b) }; }
         }
         if s >= X0 && (s..e).any(|q| g.tok(q) & 63 == k::NTO) {
-            if whole(k::NTO) && mode & WRAP != 0 { return self.copy(s, e); }
+            if whole(k::NTO) && (mode & WRAP != 0 || self.open_end(e, kind)) { return self.copy(s, e); }
             if raw || whole(k::NTO) { return self.flat(s, e, None); }
             let w = self.needs(s, e, kind, mode);
             if !w { return self.flat(s, e, None); }
@@ -1642,13 +1642,24 @@ impl<'g> X<'g> {
         q + 2 < e && g.tok(q) & 63 == k::MACID && g.tok(q + 1) == k::BANG && opens(g.tok(q + 2)) && q + 3 + (g.tok(q + 2) >> 6) == e
     }
     /// Must this fragment, no longer an argument of a macro, stay in invisible brackets?
+    /// Would the fragment that ends at `e` take in what is behind it: `0..`, `return`, `break 'a`, for instance the block in `for i in $e {}`? A lone `..` also says by its brackets whether it is a pattern.
+    #[inline]
+    fn open_end(&self, mut e: u32, kind: u32) -> bool {
+        if !matches!(kind, fr::EXPR | fr::EXPR21 | fr::PAT | fr::PATP) { return false; }
+        while self.g.tok(e - 1) & 63 == k::NTC { e -= 1; }
+        // `x @ $p` can only be a pattern.
+        if self.pos > self.start && self.g.tok(self.pos - 1) == k::AT { return false; }
+        let t = self.g.tok(e - 1);
+        t == k::DOT2 || t == kw(s::RETURN) || t == kw(s::BREAK) || t & 63 == k::LIFE
+    }
     fn needs(&self, s: u32, e: u32, kind: u32, mode: u32) -> bool {
         let g = self.g;
         let t = g.tok(s);
+        if self.open_end(e, kind) { return true; }
         match kind {
             fr::EXPR | fr::EXPR21 | fr::LITERAL => {
                 if t & 63 == k::LC && mode & (WRAP | STMT) == WRAP | STMT { return true; }
-                if e == s + 1 && t != k::DOT2 || matches!(t & 63, k::LP | k::LB | k::NTO) && s + (t >> 6) + 1 == e { return false; }
+                if e == s + 1 || matches!(t & 63, k::LP | k::LB | k::NTO) && s + (t >> 6) + 1 == e { return false; }
                 if e == s + 2 && t == k::MINUS { return mode & WRAP != 0; }
                 if mode & (SAFE | STMT) == SAFE { return false; }
                 if t & 63 == k::NTO { let mut q = s; while g.tok(q) & 63 == k::NTO { q += 1; } if blocklike(g.tok(q)) { return true; } }

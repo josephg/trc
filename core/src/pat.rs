@@ -241,7 +241,7 @@ impl Fx<'_> {
             k::LB => self.slice_pat(e, mode, fl),
             k::LP => {
                 let end = self.p + (t >> 6);
-                let q = self.p + 1; let mut tup = q == end || matches!(self.g.tok(q) & 63, k::DOT2 | k::NTO) && self.rest_at(q) != 0; // `(m!())` is no tuple
+                let q = self.p + 1; let mut tup = q == end || matches!(self.g.tok(q) & 63, k::DOT2 | k::NTO) && self.rest_at(q, false) != 0; // `(m!())` is no tuple
                 tup = tup || self.has_comma(q, end);
                 self.p += 1;
                 if !tup { self.pattern(e, mode, fl); } else {
@@ -253,7 +253,7 @@ impl Fx<'_> {
                     let (mut i, mut rest) = (0, false);
                     let nd = self.pnote(pn::REC, e.ty(), n as i128, 0);
                     while self.p < end {
-                        let r = self.rest_at(self.p);
+                        let r = self.rest_at(self.p, false);
                         if r != 0 { i = self.skip_rest(r, i, n, end, &mut rest); continue; }
                         if i >= n { self.err("too many elements in tuple pattern"); }
                         let et = self.telem(e.ty(), s0, i);
@@ -305,7 +305,7 @@ impl Fx<'_> {
                 let (mut cnt, mut seen, mut rest) = (0, 0u128, false);
                 while self.p < end {
                     if self.t() == k::HASH { let q = crate::collect::attrs(self.g, self.p).0; if self.g.tok(q) == k::DOT2 { fail(q, "expected identifier, found `..`"); } self.elem(); continue; }
-                    let r = if nx == k::LC && !matches!(self.t() & 63, k::DOT2 | k::NTO) { 0 } else { self.rest_at(self.p) };
+                    let r = if nx == k::LC && !matches!(self.t() & 63, k::DOT2 | k::NTO) { 0 } else { self.rest_at(self.p, false) };
                     if r != 0 { if nx == k::LP { cnt = self.skip_rest(r, cnt, n, end, &mut rest); continue; } if uni { self.err("`..` cannot be used in union patterns"); } self.p += r; cnt = n; break; }
                     if nx == k::LP {
                         if cnt >= n { self.err("too many fields in pattern"); }
@@ -429,14 +429,14 @@ impl Fx<'_> {
         if ty == t::BOOL { let S(v) = v.v() else { unreachable!() }; let c = if n == 1 { v } else { self.not(v) }; if fl != 0 { self.br(false, c, fl); } return; }
         self.num_test(op::EQ, v, ty, n, fl);
     }
-    /// Tokens of a `..` at `q` that is no range: 1, 3 if a macro put it there, or 0.
+    /// Tokens of a `..` at `q` that is no range: 1, 3 if a macro put it there, or 0. `set`: in what something is assigned to.
     #[inline]
-    pub(super) fn rest_at(&mut self, q: u32) -> u32 {
+    pub(super) fn rest_at(&mut self, q: u32, set: bool) -> u32 {
         match self.g.tok(q) & 63 {
-            k::MACID => self.mac_rest(q),
-            k::IDENT | k::KW | k::PATH if self.g.tok(q + 1) == k::PATH && self.g.tok(self.call_at(q)) & 63 == k::MACID => self.mac_rest(q),
+            k::MACID => self.mac_rest(q, set),
+            k::IDENT | k::KW | k::PATH if self.g.tok(q + 1) == k::PATH && self.g.tok(self.call_at(q)) & 63 == k::MACID => self.mac_rest(q, set),
             k::DOT2 if matches!(self.g.tok(q + 1) & 63, k::COMMA | k::RP | k::RB | k::RC) => 1,
-            k::NTO if self.g.tok(q + 1) == k::DOT2 && self.g.tok(q + 2) & 63 == k::NTC => 3,
+            k::NTO if self.g.tok(q + 1) == k::DOT2 && self.g.tok(q + 2) & 63 == k::NTC => { self.rest_kind(q, set); 3 }
             _ => 0,
         }
     }
@@ -463,6 +463,7 @@ impl Fx<'_> {
         // `..`, `x @ ..`, maybe out of a macro.
         let bare = |s: &mut Self, (mut a, mut b): (u32, u32)| loop {
             let t = s.g.tok(s.call_at(a)) & 63;
+            if t == k::NTO && a + 3 == b && s.g.tok(a + 1) == k::DOT2 { s.rest_kind(a, false); }
             if t == k::NTO && a + (s.g.tok(a) >> 6) + 1 == b { (a, b) = (a + 1, b - 1); } else if t == k::MACID { let x = s.mac_ahead(a); if x.2 != b || x.0 == x.1 { return (a, b); } (a, b) = (x.0, x.1); } else { return (a, b); }
         };
         let mut rest = None;

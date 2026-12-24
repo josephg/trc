@@ -93,13 +93,22 @@ impl<'g> Fx<'g> {
         self.early.push((q, r));
         r
     }
+    /// A `..` in the invisible brackets at `q` must be what is read: a pattern, or with `set` an expression that something is assigned to.
+    #[cold]
+    pub(super) fn rest_kind(&self, q: u32, set: bool) {
+        match self.g.tok(q + (self.g.tok(q) >> 6)) >> 6 {
+            fr::EXPR | fr::EXPR21 if !set => fail(q + 1, "arbitrary expressions aren't allowed in patterns"),
+            fr::PAT | fr::PATP if set => fail(q + 1, "expected expression, found `pat` metavariable"),
+            _ => {}
+        }
+    }
     /// The length of the call at `q` if it makes the `..` of a pattern, or 0.
     #[cold]
     #[inline(never)]
-    pub(super) fn mac_rest(&mut self, q: u32) -> u32 {
+    pub(super) fn mac_rest(&mut self, q: u32, set: bool) -> u32 {
         let (mut a, mut b, after) = self.mac_ahead(q);
-        while self.g.tok(a) & 63 == k::NTO && a + (self.g.tok(a) >> 6) + 1 == b { (a, b) = (a + 1, b - 1); }
-        let rest = self.g.tok(a) == k::DOT2 && a + 1 == b || self.g.tok(self.call_at(a)) & 63 == k::MACID && { let r = self.mac_rest(a); r != 0 && a + r == b };
+        while self.g.tok(a) & 63 == k::NTO && a + (self.g.tok(a) >> 6) + 1 == b { if self.g.tok(a + 1) == k::DOT2 && a + 3 == b { self.rest_kind(a, set); } (a, b) = (a + 1, b - 1); }
+        let rest = self.g.tok(a) == k::DOT2 && a + 1 == b || self.g.tok(self.call_at(a)) & 63 == k::MACID && { let r = self.mac_rest(a, set); r != 0 && a + r == b };
         if rest { after - q } else { 0 }
     }
     /// Does the call of a macro at the cursor, whose name is at `q`, make a pattern that something is assigned to? Then where the `=` is.

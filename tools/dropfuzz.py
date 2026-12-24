@@ -664,6 +664,8 @@ def same(a, x, y):
     return want == got and (y[1].startswith(x[1]) or y[0] == 134 and x[1].startswith(y[1]) and len(x[1]) - len(y[1]) < 1024 if a.wasm and want == 101 else x[1] == y[1])
 def setup(a):
     a.wasm = a.target.startswith('wasm'); a.run = ['wasmtime', 'run'] if a.wasm else []; a.ref = a.run or (['stdbuf', '-o0'] if sys.platform == 'linux' else []); a.t = ['--target', a.target] if a.target else []
+    # The images of the library, which are larger than what `run` lets a program write.
+    subprocess.run([a.cc, '--make-std', *a.t[1:]], capture_output=True)
 UNWIND = False; EVENT = None; OVER = False
 def unwinding(p, ends):
     """The program run again and again, each time with a panic after one more of the things it says, until none comes. With `ends` there is one at the end
