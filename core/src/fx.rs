@@ -1201,7 +1201,11 @@ impl<'g> Fx<'g> {
     #[cold]
     fn any_life(&mut self, hr: std::ops::Range<u32>, start: u32, sym: u32, tr: u32) {
         let g = self.g;
-        self.anylf |= g.names.get(TROWN | tr, sym).ty != 0 && hr.into_iter().any(|q| g.tok(q) & 63 == k::LIFE && (start..self.p).any(|p| g.tok(p) == g.tok(q)));
+        // Only the arguments of the trait count, not what is said of its types, which comes behind them: `Tr<F<'b> = T>`.
+        let said = |t: u32| t == k::EQ || t == k::COLON;
+        let binds = |p: u32| g.tok(p) & 63 == k::IDENT && matches!(g.tok(p - 1), k::LT | k::COMMA) && (said(g.tok(p + 1)) || g.tok(p + 1) == k::LT && said(g.tok(g.skip_angles(p + 1))));
+        let end = (start + 1..self.p).find(|p| binds(*p)).unwrap_or(self.p);
+        self.anylf |= g.names.get(TROWN | tr, sym).ty != 0 && hr.into_iter().any(|q| g.tok(q) & 63 == k::LIFE && (start..end).any(|p| g.tok(p) == g.tok(q)));
     }
     fn scan_bounds(&mut self, q: u32, me: Ty, sym: u32, l: &mut Vec<(u32, Ty)>) {
         (self.p, self.half, self.halfo) = (q, false, false);
