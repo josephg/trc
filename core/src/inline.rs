@@ -2058,6 +2058,8 @@ impl State {
         const NONE_: Inst = Inst { op: op::NOP, uses: 0, x: 0, ty: 0, a: 0, b: 0 };
         let l = self.ins[k].b; let at = self.pos[l as usize] as usize; if at == 0 { return false; }
         let jump = self.next(at); if jump >= self.ins.len() || self.ins[jump].op != op::JMP { return false; }
+        // That of a loop, at its end, stays: where it is has been noted, and turning the loop needs it.
+        let behind = self.next(jump); if behind < self.ins.len() && self.ins[behind].op == MARK { return false; }
         let to = self.ins[jump].a; if to == l { return false; }
         self.ins[k].b = to; self.refs[l as usize] -= 1; self.refs[to as usize] += 1;
         if self.refs[l as usize] != 0 { return true; }

@@ -13,7 +13,12 @@ static PAIR: [i32; 2] = [11, 7];
 #[inline(never)] fn fixed() -> i32 { let mut n = 0; for &x in &PAIR { let mut o = 9; ask(x, &mut o); if o != 0 { continue; } n += x; } n }
 // The start is needed in a loop that stays as it is, because the value of its test is used in the body too.
 #[inline(never)] fn started(a: usize, v: &[u8]) -> usize { let mut p = a.wrapping_mul(3); let mut n = 0; loop { let e = a.wrapping_mul(3).wrapping_add(4); if p >= e { break; } n += v[p] as usize * e; p += 1; } n }
+// Every way through the body goes to its end, where only the jump back is; and a loop whose way out is the start of the one around it.
+#[inline(never)] fn arms(a: u32, b: u32) -> u32 { let mut s = b; for i in 0..8u32 { if let Some(h) = b.checked_sub(i) { match (a, s) { (8, _) => s = i * 3, (17, 10) => s = 41, (18, _) => s = 42 + h, _ => {} } } } s }
+#[inline(never)] fn grid(v: &[Vec<i32>], w: &[i32]) -> i32 { let mut s = 0; for r in v { if r.len() == 1 { continue; } for (x, y) in r.iter().zip(w) { s += x * y; } } s }
 fn main() {
+    println!("{} {} {} {}", arms(8, 5), arms(17, 10), arms(18, 3), arms(1, 9));
+    println!("{}", grid(&[vec![1, 2, 3], vec![5], vec![], vec![4, 5, 6, 7]], &[3, 2, 1]));
     println!("{} {}", fixed(), started(1, &[1, 2, 3, 4, 5, 6, 7]));
     let v = [5, 3, 8, 12, 7, 95, 4]; let w = [1, 6, 9]; let b = [1u8, 2, 3, 200, 77]; let e: [i32; 0] = [];
     println!("{} {} {}", skip(&v), skip(&e), skip(&v[..5]));
