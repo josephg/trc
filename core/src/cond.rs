@@ -3,7 +3,7 @@
 use super::*;
 
 /// The end of the header that `q` is in.
-fn end(g: &G, mut q: u32) -> u32 { loop { let t = g.tok(q); match t & 63 { k::LC | k::SEMI | k::EOF => return q, k::LP | k::LB => q += t >> 6, _ => {} } q += 1; } }
+pub(super) fn end(g: &G, mut q: u32) -> u32 { loop { let t = g.tok(q); match t & 63 { k::LC | k::SEMI | k::EOF => return q, k::LP | k::LB => q += t >> 6, _ => {} } q += 1; } }
 fn trait_head(g: &G, tr: u32) -> (u32, u32) { let t = &g.traits[tr as usize]; if t.tok == 0 || tr < g.base.traits { (0, 0) } else { (if t.gt != 0 { t.gt & !GC } else { t.tok }, end(g, t.tok)) } }
 /// Of the impl that an alias is, the alias; one from a `derive` has none.
 fn impl_head(g: &G, im: u32) -> (u32, u32) {
@@ -62,6 +62,7 @@ impl Fx<'_> {
         let g = self.g;
         if tr & BIND != 0 || !g.traits[tr as usize].konst || depth > 16 { return true; }
         let args = self.nz(args);
+        if tr == self.lang(La::DESTRUCT) && !self.is_param(args) { return self.destructs(args); }
         let n = (self.ltl.len(), self.lt.len(), self.env.len(), self.seenp.len());
         let old = std::mem::replace(&mut self.spec, true); self.fuel = FUEL;
         let r = match self.select(tr, args, 0) {
@@ -110,7 +111,7 @@ impl Fx<'_> {
         if fun.derived() { return; }
         let mut l = self.cmarks(fn_head(g, fun));
         if fun.tr == 0 && fun.igt != 0 && fun.module >= *g.root { let q = fun.igt & !GC; l.extend(self.cmarks((q, end(g, q)))); }
-        for (a, b) in l { if b.tr & BIND != 0 { continue; } let t = self.inst(b.args, gv); if !self.cholds(a | always, b.tr, t, 0) { let t = self.nz(t); self.cunmet(a | always, b.tr, t, self.p - 1); } }
+        for (a, b) in l { if b.tr & BIND != 0 { continue; } let t = self.inst(b.args, gv); if !self.cholds(a | always, b.tr, t, 0) { let t = self.nz(t); self.cunmet(a | always, b.tr, t, self.blame(self.p - 1)); } }
     }
     /// A `const` impl needs `const` ones of the supertraits and for its associated types, where the trait says so.
     #[cold]

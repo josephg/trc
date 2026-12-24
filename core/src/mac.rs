@@ -1908,6 +1908,9 @@ impl X<'_> {
     }
 }
 
+/// What an item says that has no `;` behind the token that it tells, see `G::no_semi`.
+pub const NO_SEMI: &str = "no `;`";
+
 /// Name, opening bracket and position after the `macro_rules!` at `p`.
 pub fn rules(g: &G, p: u32) -> (u32, u32, u32) {
     let n = g.tok(p + 2);
@@ -2014,9 +2017,21 @@ impl G {
     pub fn root(&self, mut q: u32, lim: u32) -> u32 { while q >= lim.max(X0) { let w = self.sidew(q); q = if w & CTX == 0 { w } else { self.tok(w & !CTX) }; } q }
     /// The position in the source that the token at `q` comes from, or of the outermost call if it was written in a macro.
     pub fn srcpos(&self, q: u32) -> u32 { if q == NONE { q } else { self.root(q, 0) } }
+    /// There is no `;` behind `q`: that is missed at the end of the first line behind which an item or nothing more comes.
+    #[cold]
+    fn no_semi(&self, mut q: u32) -> u32 {
+        let ends = |q: u32| {
+            let t = self.tok(q);
+            matches!(t & 63, k::EOF | k::RC | k::HASH) || t & 63 == k::KW && matches!(t >> 6, s::CONST | s::FN | s::LET | s::STATIC | s::STRUCT | s::ENUM | s::TYPE | s::TRAIT | s::IMPL | s::USE | s::MOD | s::PUB | s::EXTERN)
+        };
+        let line = |q: u32| self.place(self.srcpos(q)).0;
+        while !(ends(q) && (self.tok(q) == k::EOF || line(q) != line(q - 1))) { q += if opens(self.tok(q)) { self.tok(q) >> 6 } else { 0 } + 1; }
+        q
+    }
     /// Moves the error to the source: `tok` to the outermost call, `at` to where a macro of this crate has the token, if one does.
     #[cold]
     pub fn blame(&self, e: &mut CompileError) {
+        if e.msg == NO_SEMI { *e = CompileError { tok: self.no_semi(e.tok), msg: "expected `;`".into(), at: None }; }
         let q = e.tok;
         e.tok = self.srcpos(q);
         if e.at.is_some() || q == NONE { return; }
