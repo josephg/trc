@@ -202,7 +202,7 @@ impl Fx<'_> {
         while mods(t) != 0 { t = self.der(t).1; t = self.sh(t); }
         let Some(a) = self.adt_of(t) else { return };
         let x = self.g.names.get(TYOWN | self.g.adts[a as usize].ty, n).val;
-        if dk(x) == d::VARIANT && self.g.variants[di(x)].kind == 2 && self.g.syms.find("bindings_with_variant_name").is_none() { let m = format!("pattern binding `{0}` is named the same as one of the variants of the type `{1}`: use `{1}::{0}`", self.g.name(n), self.tn(t)); self.err(m); }
+        if dk(x) == d::VARIANT && self.g.variants[di(x)].kind == 2 && !self.g.writes("bindings_with_variant_name") { let m = format!("pattern binding `{0}` is named the same as one of the variants of the type `{1}`: use `{1}::{0}`", self.g.name(n), self.tn(t)); self.err(m); }
     }
     /// `ref`, `mut` or `@` make the name at `q` a new variable, which must not hide a constant or constructor.
     /// Is there nothing to look at when the plain name `n` binds? Most are no constant anywhere. The code of the library is the same in every program: for it only this place counts.
@@ -574,6 +574,7 @@ impl Fx<'_> {
         let (ty, v) = self.const_val(c, own, tk, e.ty());
         self.must(e.ty(), ty);
         let ty = self.norm(ty, true);
+        if self.g.hasj(ty) && ty & LOCAL == 0 && matches!(self.g.tys[(ty & BASE) as usize], Tk::Proj(it, _) if self.g.opaque(it)) { fail(tk, format!("opaque type `{}` cannot be used in patterns", self.g.tyname(ty))); }
         if !self.matchable(ty) { fail(tk, format!("constant of non-structural type `{}` in a pattern: it must be annotated with `#[derive(PartialEq)]`", self.g.tyname(ty))); }
         self.cpat(e.typed(self.sh(e.ty())), ty, v, fl, tk);
     }

@@ -156,6 +156,7 @@ fn make(exe: &Path, target: &'static Target, src: &Path, d: &Path, bare: bool) -
         let r = root(&lib, at).ok_or_else(|| format!("no `{at}` in `{}`", lib.display()))?;
         c.arg(r).arg("-o").arg(if name == "std" { file(LONE) } else { file(name) }).env("STD_ENV_ARCH", target.name.split('-').next().unwrap());
         let o = c.output().map_err(|e| format!("cannot run `{}`: {e}", exe.display()))?;
+        if std::env::var_os("PRE").is_some() { eprint!("{name}: {}", String::from_utf8_lossy(&o.stderr)); }
         if !o.status.success() { return Err(format!("the real {name} does not compile\n{}", String::from_utf8_lossy(&o.stderr).lines().take(8).collect::<Vec<_>>().join("\n"))); }
     }
     // That of std has the tables of all; of the others the code goes into the same file.

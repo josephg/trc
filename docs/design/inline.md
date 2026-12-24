@@ -1,7 +1,7 @@
 # Taking in small fns, splitting locals, known values (`core/src/inline.rs`)
 
 Items 1, 2, 5, 7 and 11 of docs/research/runtime.md in one pass over the finished IR of a fn, just before code is made of it. Only with `-O`, or with the flags
-`inline`, `split`, `values`, `cse`, `jumps`, `loops` (SPEC 8.5). Without them nothing of it runs.
+`inline`, `split`, `values`, `cse`, `jumps`, `loops`, `drops` (SPEC 8.5). Without them nothing of it runs.
 
 ## The walks
 | walk | does | cost |
@@ -32,8 +32,10 @@ Items 1, 2, 5, 7 and 11 of docs/research/runtime.md in one pass over the finishe
   or through other small ones; those circles are found by Tarjan's algorithm on the way down. So the result does not depend on who asks or on the number of threads.
   A thread waits for another one only while it makes nothing itself, so no two wait for each other; otherwise both make the body, and the first one counts.
   (Before, a fn took in only those before it in an order by length. That left calls where a short fn calls a longer one that is short when finished, as `next` of adapters does.)
+- The limits do not count what is only done with `ub_checks()`: fns of the real library such as `ptr::copy_nonoverlapping` are long only by their checks.
+- What is taken in while an image is made also gets code there, or programs without `-O` would have to make it, without the pass.
 - Limit: 16 instructions after the pass (`-C opt=inline=N`), without labels, jumps, returns and stores into the result, which mostly go; 100 for closures, derived fns, fns of other crates and `#[inline]`. Not: `#[inline(never)]`,
-  recursion, variadic and `extern "C"` fns, `read_volatile`/`write_volatile`, bodies with drops, the runtime module on wasm (found by name).
+  recursion, variadic and `extern "C"` fns, `read_volatile`/`write_volatile`, bodies of coroutines, the runtime module on wasm (found by name).
 - A callee may bring 256 bytes of locals in memory to the frame, all of them together 1,024: an array in a callee does not stay in the frame of its caller.
 - A small fn that is taken in everywhere gets no code of its own, unless the linker knows its name. Its errors are reported all the same.
 
@@ -55,13 +57,19 @@ For a program with a `HashMap` on the real std 182 callees are finished in place
 - `core/src/verify.rs` checks the result in debug builds and with `VERIFY` in the environment (the fuzzers).
 - Places of panics (`Ir::at`) go with the instructions. Those of a `#[track_caller]` fn that is taken in tell the token of the call, through any number of levels. All records of a `track_caller` fn mean the place of its caller, so it takes in only fns that say nothing or are `track_caller` too. `Location::caller`, `locate` and `attempt` are never taken in: they look at return addresses.
 - Checks for overflow belong to the body (`Body::lib`): what comes from the library has its operators replaced by those that wrap, and amounts of shifts by `n & (bits - 1)`, whose check code generation then leaves out (`Ir::below`).
-- Unwinding: a body with something due on the way of a panic (`Ir::nodes` whose type needs drop) is neither changed nor taken in, like one with drops. So an optimised body has no rows, only a frame.
+- A callee with type arguments that have no size is taken in with its second body (`Fx::wide`).
 - Values travel as `G::inner` says: a parameter or result of a transparent type is that of its field.
 - Code of the library that is in the image is always made with the whole set, for programs without `-O` as well (`G::of_image`), also where `--no-precompiled` makes it again. If something with `DEPENDS` is taken in, the instance depends on the checks of the program too.
 
 - Bodies with opaque types stay calls: what they are is known only when all bodies are checked, and the result may not depend on the order.
 - `async`: the pass runs on the state machine. A temporary that is set again where the fn goes on becomes a variable.
 
+## Drops
+- `DROP` stays an instruction that counts as a call. Where its glue would be one call or less (`cheap`) it is written out: the fields, a test of the variant, the type's own `drop`, which may be taken in then. A drop with a flag becomes a test of the flag, but not on 32 bits.
+- Flags (`DFLAG`) are bytes in memory that nothing else knows of; a flag that starts as set gets a `DSET` at the beginning. What is dropped is in memory and its address is known (`esc`), so nothing is kept in registers across the drop.
+- What is due on the way of a panic: each call takes the nodes of its caller along. `node` copies those of a callee and hangs them below what is due at the call (`Walk::up`); `due` is written again in `finish`, only for what can throw. If the address of what is dropped is not fixed, a local in memory holds it from where it is made (`hold`, `N_AT`).
+- With `-C panic=abort` the same is done, as the code of the images is made for both.
+- With `-drops` such bodies are left alone, as are always those with `N_ENV` or `N_STATE`.
+
 ## Open
-- Drops (`Box` and what follows): a body with drops is neither changed nor taken in yet. Next step.
 - `read_volatile` and `write_volatile` stay calls that the pass does not look into.

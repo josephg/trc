@@ -79,7 +79,7 @@ const RUSTC_IGNORED: &[&str] = &["allow_const_fn_unstable", "allow_incoherent_im
     "no_implicit_autorefs", "no_implicit_bounds", "no_mir_inline", "no_writable", "non_const_trait_method", "nonnull_optimization_guaranteed", "nounwind", "on_unimplemented", "preserve_ub_checks", "promotable", "pub_transparent", "should_not_be_called_on_const_items",
     "scalable_vector", "show_spans", "simd_monomorphize_lane_limit", "trivial_field_reads"];
 /// Others that rustc has, but for most of its own (`rustc_..`).
-const KNOWN: &[&str] = &["alloc_error_handler", "cfg_accessible", "cfg_eval", "cfi_encoding", "coroutine", "custom_mir", "define_opaque", "derive_const", "ffi_const", "ffi_pure", "instruction_set", "patchable_function_entry", "lang", "link_ordinal", "link_section",
+const KNOWN: &[&str] = &["alloc_error_handler", "cfg_accessible", "cfg_eval", "cfi_encoding", "coroutine", "custom_mir", "derive_const", "ffi_const", "ffi_pure", "instruction_set", "patchable_function_entry", "lang", "link_ordinal", "link_section",
     "linkage", "loop_match", "const_continue", "needs_allocator", "needs_panic_runtime", "no_core", "no_main", "panic_handler", "panic_runtime", "pin_v2", "prelude_import", "proc_macro",
     "proc_macro_attribute", "proc_macro_derive", "profiler_runtime", "reexport_test_harness_main", "register_tool", "register_attribute_tool", "register_lint_tool", "test_runner", "thread_local", "compiler_builtins"];
 /// Features that change what a program means without another syntax. All others are accepted: where they matter, what they allow is an error.
@@ -90,12 +90,12 @@ fn known(g: &G, q: u32, n: &str) {
     // Sorted; from tools/features.py. `-NAME`: it was removed.
     const ALL: &str = include_str!("features.txt");
     let no = match ALL.lines().find(|x| x.strip_prefix('-').unwrap_or(x) == n) { Some(x) => if x.starts_with('-') { "feature has been removed" } else { return }, None => "unknown feature" };
-    if no == "unknown feature" && (g.syms.find("staged_api").is_some() || g.crates.last().is_some_and(|c| !c.externs.is_empty())) { return; }
+    if no == "unknown feature" && (g.feature("staged_api") || g.crates.last().is_some_and(|c| c.externs.iter().any(|e| !matches!(&e.0[..], "core" | "alloc" | "std" | "proc_macro" | "test")))) { return; }
     fail(q, format!("{no} `{n}`"));
 }
 /// Is the attribute at `p` one of those `#![..]` at the start of the crate?
 #[cold]
-fn on_top(g: &G, p: u32) -> bool {
+pub fn on_top(g: &G, p: u32) -> bool {
     let mut q = g.mac.top.load(Relaxed);
     while q < p && g.tok(q) == k::HASH && g.tok(q + 1) == k::BANG { q += 3 + (g.tok(q + 2) >> 6); if p < q { return true; } }
     false
@@ -111,17 +111,20 @@ pub fn other(g: &G, p: u32, end: u32, r: &mut u32) {
         if g.tok(p + 1) & 63 != k::LP { fail(p + 1, "expected `(`"); }
         let n = g.tok(p + 2);
         if n == kw(s::UNSAFE) { fail(p + 2, "expected identifier, found keyword `unsafe`"); }
-        if n & 63 == k::IDENT && matches!(g.name(n >> 6), "inline" | "cold" | "derive" | "repr" | "allow" | "warn" | "deny" | "expect" | "test" | "must_use" | "macro_use" | "macro_export" | "doc" | "path") || n & 63 == k::IDENT && IGNORED.contains(&g.name(n >> 6)) { refuse(g, end, p + 2, format!("`{}` is not an unsafe attribute", g.name(n >> 6))); }
+        if n & 63 == k::IDENT && matches!(g.name(n >> 6), "inline" | "cold" | "derive" | "repr" | "allow" | "warn" | "deny" | "expect" | "test" | "must_use" | "macro_use" | "macro_export" | "doc" | "path" | "link_name" | "track_caller" | "feature" | "recursion_limit" | "global_allocator") || n & 63 == k::IDENT && IGNORED.contains(&g.name(n >> 6)) { refuse(g, end, p + 2, format!("`{}` is not an unsafe attribute", g.name(n >> 6))); }
+        if n & 63 == k::IDENT && g.name(n >> 6) == "diagnostic" && g.tok(p + 3) == k::PATH && !crate::inside() { refuse(g, end, p + 2, "this is not an unsafe attribute"); }
         return attr(g, p + 2, p + 1 + (g.tok(p + 1) >> 6), r);
     }
     let first = p + (t == k::PATH) as u32;
     if g.tok(first) & 63 != k::IDENT && !(g.tok(first) & 63 == k::KW && g.tok(p + 1) == k::PATH && matches!(g.tok(first) >> 6, s::CRATE | s::SELF | s::SUPER)) { fail(first, "expected identifier"); }
     let n = g.name(g.tok(first) >> 6);
     if first != p || g.tok(p + 1) == k::PATH {
-        if matches!(n, "rustfmt" | "clippy" | "diagnostic" | "miri" | "rust_analyzer") { return; }
-        if n == "lint" { return g.needs(p, crate::mac::TOOL); }
+        if matches!(n, "rustfmt" | "clippy" | "diagnostic" | "miri" | "rust_analyzer") { if n == "diagnostic" && g.tok(p + 2) & 63 == k::IDENT { crate::attrform::literal(g, p + 2, end); } return; }
+        if n == "lint" {
+            return g.needs(p, crate::mac::TOOL);
+        }
         // `core::prelude::v1::derive`: as if it were there without the path.
-        if let Some((q, m)) = lib_path(g, p, end) { if (m.is_empty() && g.syms.find("derive_macro_global_path").is_some() || m.starts_with("prelude")) && matches!(g.name(g.tok(q) >> 6), "derive" | "test" | "bench" | "global_allocator" | "cfg_eval") { return attr(g, q, end, r); } }
+        if let Some((q, m)) = lib_path(g, p, end) { if (m.is_empty() && g.writes("derive_macro_global_path") || m.starts_with("prelude")) && matches!(g.name(g.tok(q) >> 6), "derive" | "test" | "bench" | "global_allocator" | "cfg_eval") { return attr(g, q, end, r); } }
         if matches!(n, "core" | "std") { refuse(g, end, p, "unsupported: this path to an attribute of the library"); return; }
         if *g.mac.procs { *r |= PROC; return; }
         refuse(g, end, p, format!("cannot find `{n}`, of which an attribute is used here")); return;
@@ -129,10 +132,12 @@ pub fn other(g: &G, p: u32, end: u32, r: &mut u32) {
     form(g, p, end, n);
     // Bodies of other crates were checked when they were compiled.
     let lib = crate::inside() || !g.own(p);
+    if !lib { crate::attrform::check(g, p, end, n, *r & HELPER != 0); }
     match n {
         "test" | "ignore" | "should_panic" if *g.testing => g.tests.lock().unwrap().push((p, match n { "test" => 0, "ignore" => 1, _ => 2 })),
         // Without `--test` these fns do not exist.
         "test" | "bench" | "test_case" => *r |= OFF,
+        "no_mangle" | "export_name" | "link_section" if !lib && g.edition_of(p) >= "2024" && !(g.tok(p - 1) & 63 == k::LP && g.tok(p - 2) == kw(s::UNSAFE)) => fail(p, "unsafe attribute used without unsafe"),
         "no_mangle" | "export_name" | "link_name" => { if n != "no_mangle" && str_bytes(g.lit(value(g, p, end)), 0).contains(&0) { fail(p, format!("`{n}` may not contain null characters")); } *r |= SYMBOL; }
         "rustc_intrinsic" => *r |= INTR,
         // The checks of `assert_unsafe_precondition!`: taken in they would leave no room for what they guard.
@@ -210,7 +215,12 @@ pub fn other(g: &G, p: u32, end: u32, r: &mut u32) {
             naked(g, end, p);
         }
         "compiler_builtins" if lib => {}
-        "define_opaque" if lib => g.definers.lock().unwrap().push(p + 2),
+        "define_opaque" => {
+            if g.tok(p + 1) & 63 != k::LP || p + 2 + (g.tok(p + 1) >> 6) != end { malformed(g, p, end); }
+            g.needs(p, crate::mac::TAIT);
+            if fn_behind(g, end).is_none() && const_behind(g, end).is_none() { refuse(g, end, p, "`#[define_opaque]` attribute cannot be used here"); }
+            g.definers.lock().unwrap().push(p + 2);
+        }
         "linkage" if lib && &str_bytes(g.lit(value(g, p, end)), 0)[..] == b"extern_weak" => g.weaks.lock().unwrap().push(p),
         "alloc_error_handler" | "ffi_const" | "ffi_pure" | "linkage" | "panic_runtime" | "needs_allocator" | "needs_panic_runtime" | "default_lib_allocator" | "unstable_removed" if lib => {}
         "lang" if lib => {}
@@ -225,7 +235,7 @@ pub fn other(g: &G, p: u32, end: u32, r: &mut u32) {
 }
 /// Calls `f` with where the name is of each attribute in front of the one that `p` is in.
 #[cold]
-fn before(g: &G, p: u32, f: impl Fn(u32)) {
+pub fn before(g: &G, p: u32, f: impl Fn(u32)) {
     let mut b = p;
     while g.tok(b) & 63 != k::LB { b -= 1; }
     while b > 1 && g.tok(b - 1) == k::HASH && g.tok(b - 2) & 63 == k::RB {
@@ -309,8 +319,8 @@ pub fn refuse(g: &G, end: u32, p: u32, e: impl Into<String>) {
 #[inline(never)]
 pub fn malformed(g: &G, p: u32, end: u32) { refuse(g, end, p, format!("malformed `{}` attribute input", g.name(g.tok(p) >> 6))); }
 /// What an attribute may be before.
-const PLACES: [&str; 14] = ["structs", "enums", "traits", "modules", "functions", "statics", "constants", "type aliases", "use statements", "unions", "macro defs", "impl blocks", "extern crates", "foreign modules"];
-const STRUCT: u32 = 1; const ENUM: u32 = 2; const MODULE: u32 = 8; const STATIC: u32 = 32; const UNIONS: u32 = 1 << 9; const MACRO: u32 = 1 << 10; const CRATE: u32 = 1 << 12;
+pub const PLACES: [&str; 14] = ["structs", "enums", "traits", "modules", "functions", "statics", "constants", "type aliases", "use statements", "unions", "macro defs", "impl blocks", "extern crates", "foreign modules"];
+const STRUCT: u32 = 1; const ENUM: u32 = 2; pub const TRAIT: u32 = 4; pub const MODULE: u32 = 8; pub const IMPL: u32 = 1 << 11; const STATIC: u32 = 32; const UNIONS: u32 = 1 << 9; const MACRO: u32 = 1 << 10; const CRATE: u32 = 1 << 12;
 pub const FNS: u32 = 16; pub const NO_MACRO: u32 = !(1 << 10); pub const ADTS: u32 = STRUCT | ENUM | UNIONS;
 /// Fails unless the attribute at `p`, which ends before `end`, is before one of `at`, or before something that is no item.
 #[inline]
@@ -321,7 +331,7 @@ pub fn placed(g: &G, p: u32, end: u32, at: u32) {
 }
 /// The item after the attribute: index in `PLACES`, or 32.
 #[inline(never)]
-fn place(g: &G, p: u32, end: u32) -> u32 {
+pub fn place(g: &G, p: u32, end: u32) -> u32 {
     let (p, end) = if g.tok(end) & 63 == k::RP && g.tok(p - 2) == kw(s::UNSAFE) { (p - 2, end + 1) } else { (p, end) };
     if g.tok(end) & 63 != k::RB || g.tok(p - 1) & 63 != k::LB || g.tok(p - 2) != k::HASH { return 32; }
     let mut q = end + 1;
@@ -387,6 +397,7 @@ fn form(g: &G, p: u32, end: u32, n: &str) {
 /// The names of lints in the attribute at `p`: `(a, b::c, reason = "..")`.
 #[inline(never)]
 pub fn lints(g: &G, p: u32, end: u32) {
+    if !crate::inside() { g.lintat.lock().unwrap().push((p, end)); }
     if p + 1 == end || g.tok(p + 1) & 63 != k::LP { if g.tok(p + 1) & 63 != k::NTO { malformed(g, p, end); } return; }
     let (mut q, e) = (p + 2, end - 1);
     while q < e {
@@ -398,7 +409,7 @@ pub fn lints(g: &G, p: u32, end: u32) {
             return malformed(g, p, end);
         }
         if t & 63 != k::IDENT { return malformed(g, p, end); }
-        if g.tok(q + 1) == k::PATH && !matches!(g.name(t >> 6), "clippy" | "rustc" | "rustdoc" | "miri" | "rustfmt" | "diagnostic" | "rust_analyzer") && g.syms.find("register_tool").is_none() && g.syms.find("register_lint_tool").is_none() {
+        if g.tok(q + 1) == k::PATH && !matches!(g.name(t >> 6), "clippy" | "rustc" | "rustdoc" | "miri" | "rustfmt" | "diagnostic" | "rust_analyzer") && !g.writes("register_tool") && !g.writes("register_lint_tool") {
             return refuse(g, end, q, format!("unknown tool name `{}` found in scoped lint", g.name(t >> 6)));
         }
         while g.tok(q + 1) == k::PATH && g.tok(q + 2) & 63 == k::IDENT { q += 2; }
@@ -738,18 +749,6 @@ impl G {
     }
 }
 
-/// The fn that says `#[define_opaque(..)]` of the alias called `name`.
-pub fn definer(g: &G, name: u32) -> Option<u32> {
-    // What waited for a macro was read twice, at two places.
-    let l: Vec<u32> = g.definers.lock().unwrap().iter().filter(|q| g.tok(**q) >> 6 == name).filter_map(|q| fn_behind(g, *q)).collect();
-    if l.is_empty() { return None; }
-    (g.base.fns as usize..g.fns.len()).find(|f| l.contains(&g.fns[*f].sig)).map(|f| f as u32)
-}
-/// The fns that define the opaque types of aliases.
-pub fn definers(g: &G) -> Vec<u32> {
-    let l: Vec<u32> = g.definers.lock().unwrap().iter().filter_map(|q| fn_behind(g, *q)).collect();
-    if l.is_empty() { vec![] } else { (g.base.fns..g.fns.len() as u32).filter(|f| l.contains(&g.fns[*f as usize].sig)).collect() }
-}
 /// Is what follows the attribute that ends at `p` a trait?
 #[cold]
 fn of_trait(g: &G, mut p: u32) -> bool {
@@ -778,12 +777,24 @@ fn behind(g: &G, mut p: u32) -> u32 {
     p
 }
 /// Where the parameters are of the fn behind the attribute at `p`.
-fn fn_behind(g: &G, mut p: u32) -> Option<u32> {
+pub fn fn_behind(g: &G, mut p: u32) -> Option<u32> {
     p = behind(g, p);
     loop { match g.tok(p) { t if t == kw(s::FN) => break, t if t & 63 == k::LP => p += t >> 6, t if t & 63 == k::NTO => {} t if !matches!(t & 63, k::KW | k::STR) => return None, _ => {} } p += 1; }
     p += 2;
     if g.tok(p) == k::LT { p = g.skip_angles(p); }
     (g.tok(p) & 63 == k::LP).then_some(p)
+}
+/// Where the `:` is of the const or static behind the attribute at `p`.
+pub fn const_behind(g: &G, mut p: u32) -> Option<u32> {
+    p = behind(g, p);
+    if g.tok(p) == kw(s::PUB) { p += 1; if g.tok(p) & 63 == k::LP { p += 1 + (g.tok(p) >> 6); } }
+    while g.tok(p) & 63 == k::IDENT || matches!(g.tok(p), t if t == kw(s::UNSAFE)) { p += 1; }
+    if g.tok(p) != kw(s::CONST) && g.tok(p) != kw(s::STATIC) { return None; }
+    p += 1;
+    if g.tok(p) == kw(s::MUT) { p += 1; }
+    p += 1;
+    if g.tok(p) == k::LT { p = g.skip_angles(p); }
+    (g.tok(p) == k::COLON).then_some(p)
 }
 impl G {
     /// The tests, sorted by name.

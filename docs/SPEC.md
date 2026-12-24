@@ -599,6 +599,7 @@ Each has a name and can be switched alone.
 | `jumps` | off | a jump that leads to another jump, or to a test whose outcome is known on that way, goes on at once |
 | `loops` | off | the test of a loop comes at its end; what is the same in every round of an innermost loop is loaded or computed before it; with `cse`, memory behind a parameter `&T` without cells is loaded once |
 | `modes` | on | an element of an array is read and written by base and index in one instruction, a constant is written without a register, temporaries use free registers of arguments and saved ones before the frame |
+| `drops` | off | the pass also changes and takes in bodies with something to drop; a drop that comes to one call or less is written out |
 
 ## 9. Conformance and differential testing
 
@@ -704,8 +705,10 @@ MethodCall  = "." IDENT ( "::" GenericArgs )? "(" Expr,* ")"
   In the result of a trait's fn each `impl` is an associated type without a name, whose parameters are those of the fn. An impl gives it by the result of its
   own fn: a type of the same shape, with any type that meets the bounds in the place of the `impl`, or again `impl A`. Who calls the fn of a known impl sees that
   type. A provided fn defines an opaque type for each impl that does not have the fn. `use<..>` must name `Self` there.
-  Unsupported, with an error: opaque values in constants, and in one expression both a value of the opaque
+  Unsupported, with an error: in one expression both a value of the opaque
   type and one of the type behind it (`if n == 0 { 5u8 } else { f(n - 1) }`; with `return` it works).
+- **`type A = impl Trait`** (feature `type_alias_impl_trait`), also with parameters, in a body, and `type Assoc = impl Trait` in an impl (`impl_trait_in_assoc_type`). The type is defined by the fns, constants and statics with `#[define_opaque(A)]`, for an associated type by those of the impl that have it in their signature, for an alias in a body by that body.
+  All must say the same type, with distinct parameters as arguments. Everybody else sees only its bounds and auto traits. A fn sees behind its own only where types are compared. Not checked: lifetimes as its arguments (E0792, E0700).
 - **Associated types with parameters** (`type Item<'a> where Self: 'a;`, `type Of<T: Copy, const N: usize>: Bound;`): the impl must give as many type and
   constant parameters of the same kinds, and its bounds must follow from those of the trait. Each use gives all arguments, and must meet the bounds;
   constraints may too (`X: Fam<Of<u8> = u16>`). For a type parameter `X`, `X::Of<A>` and `X::Of<B>` are the same type exactly if `A` and `B` are.

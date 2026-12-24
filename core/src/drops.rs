@@ -113,7 +113,7 @@ impl Fx<'_> {
     #[inline(never)]
     pub(super) fn reset_drops(&mut self) { let y24 = self.dr && self.g.since2024(); let d = &mut self.d; d.y24 = y24; d.sch.truncate(0); d.seen.clear(); d.tops.clear(); d.el.0 = NOREF; d.recs.clear(); d.boxes.clear(); d.held.2 = NOREF; d.kids.clear(); d.at.clear(); d.pend.clear(); d.roots.clear(); d.chains.clear(); d.chain.clear(); d.more.clear(); (d.plain, d.noted, d.moved) = (false, 0, true); d.low = usize::MAX; d.newest = None; d.moves = 0; (d.ext, d.under, d.extm, d.top) = (false, false, false, false); d.tail = u32::MAX; d.test = (0, 0, 0); }
     /// This body may have values that need drop, though others of this crate have none, see `G::mayd`.
-    pub fn drops_on(&mut self) { if !self.bdr { (self.dr, self.bdr) = (true, true); self.reset_drops(); } }
+    pub fn drops_on(&mut self) { if !self.bdr { (self.dr, self.bdr, self.unw) = (true, true, self.g.unwinds); self.reset_drops(); } }
     /// May a value of this type need drop?
     #[inline]
     pub(super) fn nd(&self, t: Ty) -> bool { mods(t) == 0 && t >= t::NPRIM && self.bdr && self.nd1(t) }
@@ -129,7 +129,7 @@ impl Fx<'_> {
             Lt::Var => true, Lt::Opq(..) => self.builtin(COPY, t) != 2,
             Lt::Array(e, n) => n != 0 && self.nd(e),
             Lt::Tuple(s, n) => any(s, n),
-            Lt::App(d, s, n) => match self.g.nd(self.intern_app(d, &Few::new(0, n, |i| t::PARAM0 + i))) { 0 => false, 1 => any(s, n), _ => true },
+            Lt::App(d, s, n) => { let t = self.intern_app(d, &Few::new(0, n, |i| t::PARAM0 + i)); match self.g.nd(t) { 0 => false, 1 => any(s, n) || self.g.nd_items(t, &mut vec![]), _ => true } }
             Lt::Link(_) if t & LOCAL == 0 && matches!(self.g.tys[t as usize], Tk::Closure(..)) => if self.pclos.is_empty() { self.g.needs_drop(t) } else { let c = self.clo_of(t); c.caps.iter().any(|c| self.nd(*c)) || c.kind == CORO && c.lends != 0 && self.nd(self.lender(t, c.lends)) },
             _ => false,
         }

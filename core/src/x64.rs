@@ -510,6 +510,7 @@ impl Emit for Cg<X64> {
                 if small && matches!(o, 0 | 5) { self.ext(d, d, k); }
                 self.fin(b, i, d);
             }
+            op::ALOAD => { let (n, off) = self.base(b, x, A); let d = self.dst(b, i); self.memx(false, k, d, n, None, off); self.fin(b, i, d); }
             op::ASTORE | op::AXCHG | op::AADD => {
                 let m = self.reg(b, y, A); self.mov(A, m);
                 let (n, off) = self.base(b, x, B);
@@ -653,6 +654,8 @@ impl Emit for Cg<X64> {
     fn blob(&mut self, g: &G, b: &Ir, x: usize) { self.blob1(g, b, x) }
     fn call_to(&mut self, g: &G, target: u32) {
         let f = if target & (3 << 30 | RINST) == 0 { Some(&g.fns[target as usize]).filter(|f| f.body == 0) } else { None };
+        // The routines for `f16` and `f128`: core only declares them, but every program gets those of compiler_builtins, and calls them as fns of its own.
+        let f = f.filter(|f| !(f.cabi && crate::inside() && g.in_core(f.module) && matches!(g.name(g.modules[f.module as usize].name), "soft_" | "cmp_")));
         if f.is_some_and(|f| f.import & crate::attr::OWN == 0 && (f.cabi || !crate::inside())) { self.e(0x15ff, 2); } else { self.e(0xe8, 1); } // an imported fn: through its slot; what the crates of the library declare for each other is none
         self.relocs.push(Reloc { at: self.code.n as u32, target }); self.e(0, 4);
         // C leaves the upper bits of small results open.

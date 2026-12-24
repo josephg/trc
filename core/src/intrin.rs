@@ -62,11 +62,19 @@ impl Fx<'_> {
             intr::LANES => { let ty = self.sh(self.ltl[gv as usize]); let r = self.raw(op::SIZEOF, 0, ty, intr::LANES as u32, 0); return Some(E::new(ret, S(r))); }
             intr::NUMBER => { let ty = self.sh(self.ltl[gv as usize]); let (p, t0) = self.args[base]; self.hz(p, t0); self.args.truncate(base); let r = self.e1(op::DISC, ty, p, 0); return Some(E::new(ret, S(r))); }
             intr::CHOOSE => return self.choice(ret, base, gv),
+            // Two scalars that are one fat pointer.
+            intr::PAIR | intr::META => {
+                let (meta, &[(p, t0), (n, t1)]) = (fun.intr == intr::META, &self.args[base..]) else { return None };
+                if self.dead || t0 >= ARGT || t1 >= ARGT || self.cls(ret) != (if meta { Cls::Scalar } else { Cls::Fat }) { return None; }
+                self.args.truncate(base);
+                self.hz(p, t0); self.hz(n, t1);
+                return Some(E::new(ret, if meta { S(n) } else { F(p, n) }));
+            }
             intr::WORD..=intr::WORDEQ => return self.word(fun, ret, base, gv),
             _ => {}
         }
         if fun.intr >= intr::OLOAD && fun.intr != intr::OTHER { self.ord_lint(fun.intr); return None; }
-        if fun.intr > intr::TRANSMUTE && self.g.in_core(fun.module) && !self.g.in_core(self.module) && !matches!(self.g.name(fun.name), "copy" | "copy_nonoverlapping" | "write_bytes") && self.g.syms.find("core_intrinsics").is_none() && !self.g.owned.load(std::sync::atomic::Ordering::Relaxed) {
+        if fun.intr > intr::TRANSMUTE && fun.module == *self.g.intrm && !self.g.in_lib(self.module) && self.module >= *self.g.root && !matches!(self.g.name(fun.name), "copy" | "copy_nonoverlapping" | "write_bytes") && !self.g.feature("core_intrinsics") && self.g.wrote(fun.name) && self.g.mine(self.g.written(self.p)) && !self.g.owned.load(std::sync::atomic::Ordering::Relaxed) {
             self.err(format!("use of unstable library feature `core_intrinsics`: `{}`", self.g.name(fun.name)));
         }
         if fun.intr == intr::OTHER { return None; }
@@ -259,7 +267,7 @@ impl Fx<'_> {
         while q + 2 < end && g.tok(q + 1) == k::PATH { q += 2; }
         if q >= end || g.tok(q) & 63 != k::IDENT || q + 1 != end && g.tok(q + 1) != k::COMMA { return; }
         let bad: &[&str] = match what { intr::OSTORE => &["Acquire", "AcqRel"], intr::OFENCE => &["Relaxed"], _ => &["Release", "AcqRel"] };
-        if !bad.contains(&g.name(g.tok(q) >> 6)) || g.syms.find("invalid_atomic_ordering").is_some() { return; }
+        if !bad.contains(&g.name(g.tok(q) >> 6)) || g.writes("invalid_atomic_ordering") { return; }
         fail(q, match what {
             intr::OLOAD => "atomic loads cannot have `Release` or `AcqRel` ordering",
             intr::OSTORE => "atomic stores cannot have `Acquire` or `AcqRel` ordering",
@@ -283,7 +291,8 @@ impl Fx<'_> {
         for i in base..self.args.len() { let (r, t0) = self.args[i]; if t0 < ARGT { self.hz(r, t0); } a[i - base] = r; }
         self.args.truncate(base);
         let v = match what {
-            intr::ALOAD => if arch == Arch::X64 || self.order(ord) == RELAXED { self.load(ty, a[0], 0) } else { self.e1(op::ALOAD, ty, a[0], 0) },
+            // Never a `LOAD`: a loop that waits for another thread has to look each time.
+            intr::ALOAD => self.e1(op::ALOAD, ty, a[0], (arch == Arch::X64 || self.order(ord) == RELAXED) as u32),
             intr::ASTORE => {
                 let o = self.order(ord);
                 if o == RELAXED || arch == Arch::X64 && o != SEQ_CST { self.store(ty, a[0], 0, a[1]); } else { self.e2(op::ASTORE, ty, a[0], a[1]); self.last_side = self.pos(); }

@@ -88,7 +88,8 @@ fn initial(g: &'static G, c: usize, fx: &mut Fx<'static>) -> Option<i64> {
         if !fx.at_eq() { fail(fx.p, "expected `=`"); }
         fx.p += 1;
         (fx.cmode, fx.kctx) = (true, true);
-        fx.const_init(kc.ty)
+        let ty = if g.aliased.load(std::sync::atomic::Ordering::Relaxed) { let l = g.const_defs(c as u32); if l.is_empty() { kc.ty } else { fx.hide_const(l, kc.ty) } } else { kc.ty };
+        fx.const_init(ty)
     });
     HEADS.with(|h| h.borrow_mut().retain(|x| *x != c));
     v
@@ -109,12 +110,31 @@ pub fn closure(g: &G, c: usize, x: usize) {
         });
     });
 }
+/// The IR just made; with opaque types an instance of it, where they are what is behind them.
+fn body(g: &G, fx: &mut Fx) -> Ir<'static> {
+    if !fx.opqs { return unsafe { std::mem::transmute::<Ir, Ir<'static>>(fx.b.ir()) }; }
+    shown(g, &mut fx.b)
+}
+fn shown(g: &G, b: &mut Body) -> Ir<'static> {
+    // The next to use this one, perhaps for a closure, does not set it.
+    b.late = true;
+    let k = unsafe { *b.keep(g) };
+    b.late = false;
+    let _shown = Shown(crate::glob::show(true));
+    k.instance(g, g.intern_tuple(&[]), Box::leak(Box::default()))
+}
+struct Shown(bool);
+impl Drop for Shown { fn drop(&mut self) { crate::glob::show(self.0); } }
+thread_local! { static BUSY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
+/// Does this thread run a constant?
+pub fn busy() -> bool { BUSY.get() }
 pub fn eval(g: &G, c: usize) {
     let _reading = crate::pre::Reading::constant(g, c);
     let kc = g.consts.at(c);
     if kc.state == 1 { cycle(g, c as u32); }
     if kc.state == 2 { return; }
     kc.state = 1;
+    let _shown = Shown(crate::glob::show(false));
     let _asked = Asked(g, c);
     let g: &'static G = unsafe { &*(g as *const G) };
     let mut fx = evaluator(g);
@@ -128,17 +148,18 @@ pub fn eval(g: &G, c: usize) {
     }
     if g.tok(fx.p) != k::SEMI { fail(fx.p, "expected `;`"); }
     fx.finish();
+    fx.publish();
     if kc.import != 0 { state(g, c).store(2, Release); done(fx); return; }
     let kd = g.layout(ty).kind;
     // The value may be known, but what was computed on the way can still fail.
-    if v.is_some() && fx.b.insts.iter().any(|i| i.op != op::NOP) { fx.store_init(ty); let o = run(g, &fx.b.ir(), &fx.marks, kc.tok, false, if kc.kind != 0 { kc.obj } else { NONE }); valid(g, ty, o, kc.tok); if fx.cmut { legit(g, kc.kind, ty, o, kc.tok); } }
+    if v.is_some() && fx.b.insts.iter().any(|i| i.op != op::NOP) { fx.store_init(ty); let o = run(g, &body(g, &mut fx), &fx.marks, kc.tok, false, if kc.kind != 0 { kc.obj } else { NONE }); valid(g, ty, o, kc.tok); if fx.cmut { legit(g, kc.kind, ty, o, kc.tok); } }
     if let (Some(v), true) = (v, kd != 0) {
         kc.scalar = true; kc.val = v;
         valid_num(g, ty, v, kc.tok);
         if kc.kind != 0 { let n = 1usize << (kd & 3); fill(g, kc.obj, Obj { unset: vec![], bytes: v.to_le_bytes()[..n].to_vec(), relocs: vec![], align: n as u32, cst: false, own: c as u32, var: true, val: false }); }
     } else {
         fx.store_init(ty);
-        kc.obj = run(g, &fx.b.ir(), &fx.marks, kc.tok, kc.kind == 0, if kc.kind != 0 { kc.obj } else { NONE });
+        kc.obj = run(g, &body(g, &mut fx), &fx.marks, kc.tok, kc.kind == 0, if kc.kind != 0 { kc.obj } else { NONE });
         valid(g, ty, kc.obj, kc.tok);
         if fx.cmut { legit(g, kc.kind, ty, kc.obj, kc.tok); }
         // A number is one, no matter how it came about: constants with parameters count on it.
@@ -353,6 +374,7 @@ pub fn anon128(g: &G, p: u32, module: u32, self_ty: (Ty, u32, Ty), ty: Ty, one: 
 /// The number if it is known without running anything, or with `num` false always the object; and the token behind.
 fn anon_obj(g: &G, p: u32, module: u32, self_ty: (Ty, u32, Ty), ty: Ty, one: bool, num: bool) -> (Option<i64>, u32, u32) {
     let _none = crate::pre::Reading::none();
+    let _shown = Shown(crate::glob::show(false));
     let g: &'static G = unsafe { &*(g as *const G) };
     let mut fx = evaluator(g);
     let mut p1 = p;
@@ -361,7 +383,7 @@ fn anon_obj(g: &G, p: u32, module: u32, self_ty: (Ty, u32, Ty), ty: Ty, one: boo
     let v = v.filter(|_| num && fx.b.insts.iter().all(|i| i.op == op::NOP));
     let o = if v.is_some() { 0 } else {
         fx.store_init(ty);
-        let o = outer(g, || run(g, &fx.b.ir(), &fx.marks, p, false, NONE));
+        let o = outer(g, || run(g, &body(g, &mut fx), &fx.marks, p, false, NONE));
         valid(g, ty, o, p);
         o
     };
@@ -557,6 +579,7 @@ fn head(g: &G, fx: &mut Fx, kc: &Konst) -> Ty {
 }
 /// Checks a const that has parameters, and keeps its IR for the instances. Serial.
 pub fn build(g: &G, c: usize) {
+    let _shown = Shown(crate::glob::show(false));
     let _reading = crate::pre::Reading::constant(g, c);
     let kc = g.consts.at(c);
     if kc.state != 0 { return; }
@@ -618,7 +641,7 @@ fn inst1(g: &G, c: u32, args: Ty, h: u64, depth: usize) -> u32 {
             let _none = crate::pre::Reading::none();
             fx.whole_tree(ty, args);
             fx.finish();
-            r.obj = run(g, &fx.b.ir(), &fx.marks, 0, false, NONE);
+            r.obj = run(g, &body(g, &mut fx), &fx.marks, 0, false, NONE);
             done(fx);
             add(r)
         });
@@ -675,9 +698,10 @@ fn depends(g: &G, b: &Ir) -> Option<Vec<i64>> {
 /// Is this in compiler_builtins? Its routines are not `const`, but operators on `f128` are.
 fn routine(g: &G, tok: u32) -> bool { g.crate_at(tok).name == "compiler_builtins" }
 /// Runs the body of const `c`, a block in a fn without type parameters. No other thread knows it, so this one takes the lock only for what it refers to.
-pub fn settle_value(g: &G, c: usize, b: &Body, cmut: bool) {
+pub fn settle_value(g: &G, c: usize, b: &mut Body, cmut: bool, late: bool) {
     let k = g.consts.at(c);
-    let (obj, over) = run1(g, &b.ir(), &[], k.tok, true, NONE, promoted(g, c as u32));
+    let ir = if late { shown(g, b) } else { b.ir() };
+    let (obj, over) = run1(g, &ir, &[], k.tok, true, NONE, promoted(g, c as u32));
     later(g);
     if over { k.vis = 1; }
     valid(g, k.ty, obj, k.tok);
@@ -723,6 +747,10 @@ const OVER: &str = "constant evaluation overflows or panics";
 fn promoted(g: &G, c: u32) -> bool { g.consts[c as usize].name == s::REF }
 /// Also: did an operator overflow? That is an error unless `prom`.
 fn run1(g: &G, b: &Ir, marks: &[(u32, u32)], tk: u32, cst: bool, into: u32, prom: bool) -> (u32, bool) {
+    struct Back(bool);
+    impl Drop for Back { fn drop(&mut self) { BUSY.set(self.0); } }
+    let _back = Back(BUSY.replace(true));
+    let _shown = Shown(crate::glob::show(b.late || crate::glob::shown()));
     let gone = b.locals.iter().map(|l| l.flags & NAMED != 0).collect();
     let mut m = Vm { g, gone, tk, marks, at: 0, stat: into != NONE, mem: vec![], steps: 0, who: 0, depth: 0, prom, over: false, heaps: 0, codes: Default::default() };
     let c = Code::new(g, *b);
@@ -860,7 +888,9 @@ impl Vm<'_> {
             (fx.wide, fx.cread) = (wide, true);
             crate::image::within(g, fun.module, || fx.func(f as usize));
             fx.wide = false;
-            if fx.opqs { self.bad("unsupported: `impl Trait` in the result of a fn that a constant calls"); }
+            // What it is comes from the body as others see it: its closures have other numbers there, but look the same.
+            let mut i = if fx.opqs { fun.opaques } else { 0 };
+            while i != 0 { crate::ask_own(g, i - 1); i = g.atys[i as usize - 1].name; }
             let k = fx.b.keep(g) as usize;
             (fx.wide, fx.cread) = (false, false);
             done(fx);
@@ -873,7 +903,8 @@ impl Vm<'_> {
         let k: Kept = unsafe { *(k as *const Kept) };
         // Boxed, so that it stays where it is; `Code` goes first.
         let mut own = Box::new(Own::default());
-        let ir = if fun.np == 0 { k } else { let own: &'static mut Own = unsafe { &mut *(&mut *own as *mut Own) }; k.instance(g, args, own) };
+        let _shown = Shown(crate::glob::show(true));
+        let ir = if fun.np == 0 && !k.late { k } else { let own: &'static mut Own = unsafe { &mut *(&mut *own as *mut Own) }; k.instance(g, if fun.np == 0 { g.intern_tuple(&[]) } else { args }, own) };
         let c = std::rc::Rc::new((Code::new(g, ir), own));
         self.codes.insert((f, args), c.clone());
         c
