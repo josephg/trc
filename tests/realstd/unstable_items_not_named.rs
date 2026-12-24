@@ -17,7 +17,7 @@ impl Own for Option<u32> { fn is_none_or_zero(&self) -> bool { self.map_or(true,
 
 fn parse(s: &str) -> Result<u32, Box<dyn std::error::Error>> { let n: u32 = s.parse()?; if n > 9 { return Err(Box::new(io::Error::new(ErrorKind::InvalidInput, "large"))); } Ok(n) }
 const LEN: usize = size_of::<u64>() + "abc".len() + u8::MAX.count_ones() as usize;
-const BIG: u32 = u32::from_str_radix("77", 8).unwrap_or(0).wrapping_add(1);
+const BIG: u32 = match u32::from_str_radix("77", 8) { Ok(n) => n.wrapping_add(1), Err(_) => 0 };
 
 async fn later() -> u32 { std::future::ready(4).await }
 
