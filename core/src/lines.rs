@@ -17,6 +17,14 @@ pub struct Line { pub i: u32, pub spot: Spot, pub into: u32 }
 /// Fn or closure `f` was taken in, with the tuple `ty` of its type arguments, for a call at `spot` in the callee `up`: number + 1, or 0.
 #[derive(Clone, Copy)]
 pub struct Into { pub up: u32, pub spot: Spot, pub f: u32, pub ty: Ty }
+/// What a body has of these. Most have none, and these share one.
+#[derive(Default, Clone)]
+pub struct Notes { pub lines: Vec<Line>, pub into: Vec<Into> }
+pub static NO_NOTES: Notes = Notes { lines: vec![], into: vec![] };
+impl Notes {
+    #[cold]
+    pub fn kept(&self) -> &'static Notes { Box::leak(Box::new(self.clone())) }
+}
 /// Appends a note, or changes the last one if no instruction has come since.
 #[inline]
 pub fn note(l: &mut Vec<Line>, i: usize, spot: Spot, into: u32) {
@@ -36,11 +44,14 @@ impl Lines {
     #[cold]
     #[inline(never)]
     pub fn begin(&mut self, g: &G, b: &Ir, at: u32) {
+        self.end(at);
         self.from = (self.rows.len(), self.into.len());
         let n = self.into.len() as u32;
-        self.into.extend(b.into.iter().map(|x| Into { up: if x.up == 0 { 0 } else { n + x.up }, ty: res(g, b.ltres, x.ty), ..*x }));
-        if let Some(l) = b.lines.first() { self.rows.push(Line { i: at, spot: l.spot, into: 0 }); }
+        self.into.extend(b.notes.into.iter().map(|x| Into { up: if x.up == 0 { 0 } else { n + x.up }, ty: res(g, b.ltres, x.ty), ..*x }));
+        if let Some(l) = b.notes.lines.first() { self.rows.push(Line { i: at, spot: l.spot, into: 0 }); }
     }
+    /// The code before `at` has ended: what would have held from there on belongs to nothing.
+    fn end(&mut self, at: u32) { while self.rows.last().is_some_and(|l| l.i >= at) { self.rows.pop(); } }
     /// It is compiled once more.
     #[cold]
     pub fn undo(&mut self) { self.rows.truncate(self.from.0); self.into.truncate(self.from.1); }
@@ -51,7 +62,7 @@ impl Lines {
     /// Instruction `i` goes on at `at`, away from those around it.
     #[cold]
     #[inline(never)]
-    pub fn far(&mut self, b: &Ir, i: u32, at: u32) { let k = b.lines.partition_point(|l| l.i <= i); if k != 0 { self.row(&b.lines[k - 1], at); } }
+    pub fn far(&mut self, b: &Ir, i: u32, at: u32) { let k = b.notes.lines.partition_point(|l| l.i <= i); if k != 0 { self.row(&b.notes.lines[k - 1], at); } }
     /// Appends those of another, whose code begins at `at` now.
     pub fn absorb(&mut self, o: &Lines, at: u32) {
         let n = self.into.len() as u32;
@@ -140,6 +151,7 @@ impl Lines {
     /// The code that drops a value starts at `at`.
     #[cold]
     pub fn glue(&mut self, g: &G, at: u32) {
+        self.end(at);
         self.from = (self.rows.len(), self.into.len());
         if let Some(spot) = g.of_core().glue { self.rows.push(Line { i: at, spot, into: 0 }); }
     }
@@ -249,7 +261,7 @@ impl Fx<'_> {
         let x = self.g.of_core();
         self.all_from(if self.g.is_box(t) { x.boxes[k].or(x.calls[k]) } else if mods(t) == 0 { x.calls[k] } else { x.refs[(self.g.deref(t).0 == MUTREF) as usize][k].or(x.calls[k]) });
     }
-    fn all_from(&mut self, s: Option<Spot>) { if let Some(s) = s { let i = self.pos(); note(&mut self.b.lines, i as usize, s, 0); } }
+    fn all_from(&mut self, s: Option<Spot>) { if let Some(s) = s { let i = self.pos(); note(&mut self.b.notes.lines, i as usize, s, 0); } }
     /// Entry `i` of the values that are due is dropped now: that belongs to the end of its scope, as with rustc.
     #[cold]
     #[inline(never)]

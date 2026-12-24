@@ -454,7 +454,7 @@ fn stub<C: Gen>(g: &'static G, ins: Instance, c: &mut C, r: &mut link::Batch) ->
         let mut own = ir::Own::default();
         let b = unsafe { &*b }.instance(g, if ins.args == t::UNIT { g.intern_tuple(&[]) } else { ins.args }, &mut own);
         let trap = [ir::Inst { op: ir::op::TRAP, uses: 0, x: 0, ty: 0, a: 0, b: 0 }];
-        c.func(g, &ir::Ir { insts: &trap, at: &[], lines: &[], into: &[], due: &[], nodes: &[], bigcross: &[], hops: &[], ncalls: 0, ndrops: 0, stop: 0, deadb: false, ..b }, false);
+        c.func(g, &ir::Ir { insts: &trap, at: &[], notes: &lines::NO_NOTES, due: &[], nodes: &[], bigcross: &[], hops: &[], ncalls: 0, ndrops: 0, stop: 0, deadb: false, ..b }, false);
     }).is_ok()
 }
 /// Is one of the associated types that this first body has thin pointers to, unsized with these arguments?

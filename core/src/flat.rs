@@ -67,7 +67,7 @@ impl Flat {
                 while li < k.loops.len() && k.loops[li].start as usize <= n { if k.loops[li].end as usize > n { open.push(k.loops[li].end); } li += 1; }
             }
             if n == skip { continue; }
-            while nl < k.lines.len() && k.lines[nl].i as usize <= n { note(&mut self.b.lines, self.b.insts.len(), k.lines[nl].spot, f.into); nl += 1; }
+            while nl < k.notes.lines.len() && k.notes.lines[nl].i as usize <= n { note(&mut self.b.notes.lines, self.b.insts.len(), k.notes.lines[nl].spot, f.into); nl += 1; }
             while ac < k.at.len() && (k.at[ac].i as usize) < n { ac += 1; }
             let told = k.at.get(ac).filter(|a| a.i as usize == n).map(|a| { let own = f.place == 0 || a.here(); At { tok: if own { a.tok } else { f.place }, kind: a.what() | if self.track && (a.here() || f.here) { HERE } else { 0 }, ..*a } });
             let depth = f.depth + open.len() as u8;
@@ -104,9 +104,9 @@ impl Flat {
                     if k.extra[x] & (CCALL | SIMDC) == 0 && !unread && self.b.insts.len() < FULL {
                         let (c, t) = gc.unwrap_or((i.a, t::UNIT));
                         let two = n + 1 < k.insts.len() && k.insts[n + 1].op == op::RET2;
-                        let was = self.b.lines.last().map(|l| (l.spot, l.into));
+                        let was = self.b.notes.lines.last().map(|l| (l.spot, l.into));
                         let r = self.call(inl, f, i, c, t, told, depth);
-                        if let Some((spot, into)) = was { note(&mut self.b.lines, self.b.insts.len(), spot, into); }
+                        if let Some((spot, into)) = was { note(&mut self.b.notes.lines, self.b.insts.len(), spot, into); }
                         if let Some(r) = r { self.map[f.m0 + n] = r.0; if two { self.map[f.m0 + n + 1] = r.1; skip = n + 1; } continue; }
                     }
                     let e = self.b.extra.len(); let len = 2 + if i.op == op::CALLG { 2 * na } else { na };
@@ -153,14 +153,14 @@ impl Flat {
         let l = g.tuple_of(t);
         if l.iter().any(|t| g.no_size(*t)) { return None; }
         let b = &self.b;
-        let was = (b.insts.len(), b.extra.len(), b.locals.len(), b.bigs.len(), b.gcalls.len(), b.gargs.len(), b.at.len(), self.map.len(), b.lines.len(), b.into.len());
+        let was = (b.insts.len(), b.extra.len(), b.locals.len(), b.bigs.len(), b.gcalls.len(), b.gargs.len(), b.at.len(), self.map.len(), b.notes.lines.len(), b.notes.into.len());
         // It ends in the line where it began.
-        let into = if let Some(x) = self.b.lines.last().copied().filter(|_| !g.unseen_fn(c, t)) { self.b.into.push(Into { up: x.into, spot: x.spot, f: c, ty: t }); let n = self.b.into.len() as u32; note(&mut self.b.lines, self.b.insts.len(), x.spot, n); n } else { self.b.lines.last().map_or(0, |x| x.into) };
+        let into = if let Some(x) = self.b.notes.lines.last().copied().filter(|_| !g.unseen_fn(c, t)) { self.b.notes.into.push(Into { up: x.into, spot: x.spot, f: c, ty: t }); let n = self.b.notes.into.len() as u32; note(&mut self.b.notes.lines, self.b.insts.len(), x.spot, n); n } else { self.b.notes.lines.last().map_or(0, |x| x.into) };
         self.stack.push(c);
         let r = self.enter(inl, f, i, k, l, told, (depth, into));
         self.stack.pop();
         self.map.truncate(was.7);
-        if r.is_none() { let b = &mut self.b; b.insts.truncate(was.0); b.extra.truncate(was.1); b.locals.truncate(was.2); b.bigs.truncate(was.3); b.gcalls.truncate(was.4); b.gargs.truncate(was.5); b.at.truncate(was.6); b.lines.truncate(was.8); b.into.truncate(was.9); return None; }
+        if r.is_none() { let b = &mut self.b; b.insts.truncate(was.0); b.extra.truncate(was.1); b.locals.truncate(was.2); b.bigs.truncate(was.3); b.gcalls.truncate(was.4); b.gargs.truncate(was.5); b.at.truncate(was.6); b.notes.lines.truncate(was.8); b.notes.into.truncate(was.9); return None; }
         self.took += 1; self.lib |= k.lib & crate::pre::OPT;
         // It takes pointers to these for thin.
         for t in l { if mods(*t) == 0 && *t >= t::NPRIM && !matches!(g.tys[*t as usize], Tk::Param(_)) && g.tail(*t) == OPEN_TAIL { let o = self.b.open.get_mut(); if !o.contains(t) { o.push(*t); } } }

@@ -529,8 +529,8 @@ impl Inl {
         let o0 = self.s.open.len(); let base = std::mem::replace(&mut self.s.base, o0);
         let never = |l: u32| b.labels[(l - w.l0) as usize].refs & NOWAY != 0;
         let mut li = 1; // loops are in the order of their starts
-        // The next one of `lines`, where that is, and the first of the callees in `b`.
-        let mut nl = 0; let mut lnext = b.lines.first().map_or(u32::MAX, |l| l.i); let i0 = if b.into.is_empty() { 0 } else { self.s.hold_into(b, rt) };
+        // The next one of `lines`, and the first of the callees in `b`.
+        let mut nl = 0; let i0 = if b.notes.into.is_empty() { 0 } else { self.s.hold_into(b, rt) };
         let mut lend = u32::MAX; // the end of the innermost open one
         let h0 = self.s.homes.len();
         let mut ac = 0; // the next one of `at`
@@ -539,6 +539,8 @@ impl Inl {
         let due: &[(u32, u32)] = if g.unwinds { b.due } else { &[] };
         if b.ndrops != 0 || !due.is_empty() { self.s.nmap.resize(w.n0 + b.nodes.len(), NONE - 1); self.owing(b, &w, own.is_some()); }
         let held = self.s.kept.len() > w.k0;
+        // Where something of `due`, `lines` or `at` is next.
+        let mut next = 0;
         let (mut when, mut omit) = ((NONE, NONE), 0);
         for (n, i) in b.insts.iter().enumerate() {
             if when.0 != NONE && !(i.op == op::SET && i.x == select::IF) { when = self.arms(when, i.op == op::SET && i.x != 0); }
@@ -551,12 +553,17 @@ impl Inl {
                 if i.op == op::LABEL && self.s.refs[lab(i.a) as usize] != 0 { self.s.dead = false; let l = lab(i.a); self.put(op::LABEL, 0, 0, l, 0); }
                 continue;
             }
-            while nd < due.len() && due[nd].0 as usize <= n { top = due[nd].1; nd += 1; }
-            if n as u32 >= lnext { while nl < b.lines.len() && b.lines[nl].i as usize <= n { nl += 1; } lnext = b.lines.get(nl).map_or(u32::MAX, |l| l.i); let l = b.lines[nl - 1]; self.s.line(l.spot, if l.into == 0 { self.s.within } else { i0 + l.into }); }
-            if top != said { said = top; let up = self.node(b, &w, top); self.owe(up); }
+            let mut told = None;
+            if n as u32 >= next {
+                while nd < due.len() && due[nd].0 as usize <= n { top = due[nd].1; nd += 1; }
+                let lines = &b.notes.lines[..];
+                if nl < lines.len() && lines[nl].i as usize <= n { while nl < lines.len() && lines[nl].i as usize <= n { nl += 1; } let l = lines[nl - 1]; self.s.line(l.spot, if l.into == 0 { self.s.within } else { i0 + l.into }); }
+                if top != said { said = top; let up = self.node(b, &w, top); self.owe(up); }
+                while ac < b.at.len() && (b.at[ac].i as usize) < n { ac += 1; }
+                told = b.at.get(ac).copied().filter(|a| a.i as usize == n);
+                next = if told.is_some() { n as u32 + 1 } else { b.at.get(ac).map_or(u32::MAX, |a| a.i).min(due.get(nd).map_or(u32::MAX, |d| d.0)).min(lines.get(nl).map_or(u32::MAX, |l| l.i)) };
+            }
             let ty = rt(i.ty);
-            while ac < b.at.len() && (b.at[ac].i as usize) < n { ac += 1; }
-            let told = b.at.get(ac).copied().filter(|a| a.i as usize == n);
             let r: (Ref, u32) = match i.op {
                 op::LABEL => { let l = lab(i.a); (self.put(op::LABEL, 0, 0, l, 0), 0) }
                 op::JMP => { let l = lab(i.a); if never(l) { self.s.dead = true; } else { self.jmp(l); } continue; }
@@ -1969,7 +1976,9 @@ impl Inl {
         let s = &mut *self.s;
         std::mem::swap(&mut s.ins, &mut s.old); std::mem::swap(&mut s.to, &mut s.left); std::mem::swap(&mut s.at, &mut s.at0); std::mem::swap(&mut s.due, &mut s.due0);
         s.at.clear(); (s.ac, s.moved) = (0, false); s.due.clear(); let mut nd = 0;
-        std::mem::swap(&mut s.lines, &mut s.lines0); s.lines.clear(); let mut ln = 0; let mut lnext = s.lines0.first().map_or(u32::MAX, |l| l.i);
+        std::mem::swap(&mut s.lines, &mut s.lines0); s.lines.clear(); let mut ln = 0;
+        // Where something of `due0` or `lines0` is next.
+        let mut next = 0;
         let n = s.old.len();
         s.ins.clear(); s.to.clear(); s.vals.clear(); s.vals.resize(n, NOREF);
         let nl = s.locals.len();
@@ -1991,8 +2000,12 @@ impl Inl {
         for k in 0..n {
             if k < skip { continue; }
             self.s.now = k as u32;
-            while nd < self.s.due0.len() && self.s.due0[nd].0 <= k as u32 { let up = self.s.due0[nd].1; nd += 1; self.owe(up); }
-            if k as u32 >= lnext { let s = &mut *self.s; while ln < s.lines0.len() && s.lines0[ln].i <= k as u32 { ln += 1; } lnext = s.lines0.get(ln).map_or(u32::MAX, |l| l.i); let l = s.lines0[ln - 1]; s.line(l.spot, l.into); }
+            if k as u32 >= next {
+                while nd < self.s.due0.len() && self.s.due0[nd].0 <= k as u32 { let up = self.s.due0[nd].1; nd += 1; self.owe(up); }
+                let s = &mut *self.s;
+                if ln < s.lines0.len() && s.lines0[ln].i <= k as u32 { while ln < s.lines0.len() && s.lines0[ln].i <= k as u32 { ln += 1; } let l = s.lines0[ln - 1]; s.line(l.spot, l.into); }
+                next = s.due0.get(nd).map_or(u32::MAX, |d| d.0).min(s.lines0.get(ln).map_or(u32::MAX, |l| l.i));
+            }
             if k as u32 == self.s.aft {
                 let l = self.s.after.iter().find(|x| x.0 + 1 == k as u32).unwrap().1;
                 self.s.aft = self.s.after.iter().map(|x| x.0 + 1).filter(|x| *x > k as u32).min().unwrap_or(NONE);
@@ -2292,7 +2305,7 @@ impl Inl {
             if depth > 0 && o.loops[stack[depth - 1] as usize].start >= x.start { let mut d = 0; while o.loops[stack[d] as usize].start < x.start { d += 1; } x.loopid = stack[d]; }
         }
         let mut extra = std::mem::take(&mut o.extra);
-        let (mut does, mut ac, mut cost, mut nd, mut up, mut nl) = (0, 0, 0, 0, NONE, 0);
+        let (mut does, mut ac, mut cost, mut nd, mut up, mut nl, mut next) = (0, 0, 0, 0, NONE, 0, 0);
         let goes = |r: Ref| if rk(r) == ADDR { 0 } else if r == sret { PUTS } else { WRITES };
         for k in 0..n {
             let mut i = ins[k];
@@ -2386,10 +2399,15 @@ impl Inl {
                 _ => {}
             }
             // What is due in a panic.
-            while nd < s.due.len() && s.due[nd].0 <= k as u32 { up = s.due[nd].1; nd += 1; }
-            if nl < s.lines.len() && s.lines[nl].i <= k as u32 { while nl < s.lines.len() && s.lines[nl].i <= k as u32 { nl += 1; } let l = s.lines[nl - 1]; crate::lines::note(&mut o.lines, p as usize, l.spot, l.into); }
+            if k as u32 >= next {
+                while nd < s.due.len() && s.due[nd].0 <= k as u32 { up = s.due[nd].1; nd += 1; }
+                if nl < s.lines.len() && s.lines[nl].i <= k as u32 { while nl < s.lines.len() && s.lines[nl].i <= k as u32 { nl += 1; } let l = s.lines[nl - 1]; crate::lines::note(&mut o.notes.lines, p as usize, l.spot, l.into); }
+                while ac < at.len() && (at[ac].i as usize) < k { ac += 1; }
+                let mut to = at.get(ac).map_or(u32::MAX, |a| a.i);
+                if to == k as u32 { o.at.push(At { i: p, ..at[ac] }); to += 1; }
+                next = to.min(s.due.get(nd).map_or(u32::MAX, |d| d.0)).min(s.lines.get(nl).map_or(u32::MAX, |l| l.i));
+            }
             if o.due.last().map_or(NONE, |d| d.1) != up && throws(i.op) { o.due.push((p, up)); }
-            { while ac < at.len() && (at[ac].i as usize) < k { ac += 1; } if let Some(a) = at.get(ac) { if a.i as usize == k { o.at.push(At { i: p, ..*a }); } } }
             // A test for what never happens goes there.
             if i.op == op::TRAP && i.x == 1 { cost = cost.saturating_sub(3); }
             // What it adds where it is taken in: the jumps to its end and what puts the result together mostly go there.
@@ -2408,7 +2426,7 @@ impl Inl {
         s.turned = turned;
         insts.truncate(p as usize); (o.insts, o.extra, o.cost) = (insts, extra, cost);
         if s.ndrops != 0 { o.ndrops = s.ndrops; }
-        o.into.extend(&s.into);
+        if !s.into.is_empty() { o.notes.into.extend(&s.into); }
         if !o.due.is_empty() {
             o.nodes.extend(&s.nodes);
             for n in &o.nodes { let x = &mut o.locals[ri(n.p)]; x.flags = x.flags & !READ | MEM; (x.start, x.end, x.weight) = (0, u32::MAX, 1); }
@@ -2467,7 +2485,7 @@ impl State {
     #[inline(never)]
     fn hold_into(&mut self, b: &Ir, rt: impl Fn(Ty) -> Ty) -> u32 {
         let (n, within) = (self.into.len() as u32, self.within);
-        self.into.extend(b.into.iter().map(|x| Into { up: if x.up == 0 { within } else { n + x.up }, ty: rt(x.ty), ..*x }));
+        self.into.extend(b.notes.into.iter().map(|x| Into { up: if x.up == 0 { within } else { n + x.up }, ty: rt(x.ty), ..*x }));
         n
     }
     /// For `finish`, at the start of a loop, in which all is tidy already: one that only writes the same byte everywhere, as `fill` and `iter_mut` make them, calls `memset`, which is `f`.

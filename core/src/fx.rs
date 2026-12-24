@@ -2939,7 +2939,7 @@ impl<'g> Fx<'g> {
     }
     /// `st` in the source. Tokens of macros are only there while the body is read, but instances are made later.
     #[inline]
-    pub(super) fn told(&self) -> u32 { let st = if matches!(self.t() & 63, k::RP | k::RB) { self.parens(self.st) } else { self.st }; if st < crate::load::X0 { st } else { self.g.callpos(st) } }
+    pub(super) fn told(&self) -> u32 { let st = if self.g.tok(self.st.max(1) - 1) & 63 == k::LP && matches!(self.t() & 63, k::RP | k::RB) { self.parens(self.st) } else { self.st }; if st < crate::load::X0 { st } else { self.g.callpos(st) } }
     /// An expression in parentheses begins with these. This one began at `q`, and its end is before the cursor.
     #[cold]
     #[inline(never)]
@@ -2965,10 +2965,13 @@ impl<'g> Fx<'g> {
     /// The code from instruction `i` on, the next one or that before it, comes from the token `q`.
     #[cold]
     #[inline(never)]
-    pub(super) fn line(&mut self, q: u32, i: u32) { if let Some(s) = self.g.spot(q) { crate::lines::note(&mut self.b.lines, i as usize, s, 0); } }
+    pub(super) fn line(&mut self, q: u32, i: u32) { if let Some(s) = self.g.spot(q) { crate::lines::note(&mut self.b.notes.lines, i as usize, s, 0); } }
     /// The last instruction may panic, with a message of this kind.
     #[inline]
-    pub(super) fn tell(&mut self, kind: u32) { if self.g.loud { if self.g.lines { let i = self.pos() - 1; let st = self.parens(self.st); self.line(st, i); } let i = self.pos() - 1; let tok = self.told(); self.b.at.push(At { i, tok, kind }); } }
+    pub(super) fn tell(&mut self, kind: u32) { if self.g.loud { if self.g.lines { self.tell_line(); } let i = self.pos() - 1; let tok = self.told(); self.b.at.push(At { i, tok, kind }); } }
+    #[cold]
+    #[inline(never)]
+    fn tell_line(&mut self) { let i = self.pos() - 1; let st = self.parens(self.st); self.line(st, i); }
     /// The same for instruction `i`, one of the last.
     pub(super) fn tell_at(&mut self, i: u32, kind: u32) { if self.g.loud { let at = At { i, tok: self.told(), kind }; let l = &mut self.b.at; let n = l.iter().rposition(|a| a.i < i).map_or(0, |n| n + 1); l.insert(n, at); } }
     #[inline]

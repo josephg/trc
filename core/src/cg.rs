@@ -628,14 +628,14 @@ impl<I> Cg<I> where Cg<I>: Emit {
         // Where something else is due next; the program may not want to know.
         let at = |k: usize| if g.unwind { b.due.get(k).map_or(usize::MAX, |d| d.0 as usize) } else { usize::MAX };
         // And where the next line begins.
-        let new = |k: usize| b.lines.get(k).map_or(usize::MAX, |l| l.i as usize);
+        let new = |k: usize| b.notes.lines.get(k).map_or(usize::MAX, |l| l.i as usize);
         let (mut nd, mut nl) = (0, 0);
         let mut next = at(0).min(new(0));
         while i < n {
             let ins = &b.insts[i];
             if next <= i {
                 if at(nd) <= i { while at(nd) <= i { nd += 1; } self.now = self.node(g, b, b.due[nd - 1].1); self.row(self.now); }
-                if new(nl) <= i { while new(nl) <= i { nl += 1; } let n = self.code.n as u32; self.lines.row(&b.lines[nl - 1], n); }
+                if new(nl) <= i { while new(nl) <= i { nl += 1; } let n = self.code.n as u32; self.lines.row(&b.notes.lines[nl - 1], n); }
                 next = at(nd).min(new(nl));
             }
             self.cur = i as u32;
@@ -740,10 +740,9 @@ impl<I> Cg<I> where Cg<I>: Emit {
                 if k != 0 && b.due[k - 1].0 > i { k = b.due.partition_point(|d| d.0 <= i); } else { while k < b.due.len() && b.due[k].0 <= i { k += 1; } }
                 if k != was { was = k; let d = self.node(g, b, if k == 0 { NONE } else { b.due[k - 1].1 }); self.row(d); }
             }
-            if g.lines { let n = self.code.n as u32; self.lines.far(b, s.i & !BY0, n); }
-            let was = if g.lines { let n = self.code.n as u32; self.lines.fails(g, b, n, s.i) } else { None };
+            let was = if g.lines { let n = self.code.n as u32; self.lines.far(b, s.i & !BY0, n); self.lines.fails(g, b, n, s.i) } else { None };
             let t = self.trap(); self.patch(s.at as usize, t); self.site(s);
-            if g.lines { let n = self.code.n as u32; self.lines.back(n, was); }
+            if was.is_some() { let n = self.code.n as u32; self.lines.back(n, was); }
         }
         let mut miss = u32::MAX;
         for j in 0..self.fix.len() {
@@ -909,7 +908,7 @@ impl<I> Cg<I> where Cg<I>: Emit {
         if let Some(n) = self.vregs.take() { if g.target.arch == crate::target::Arch::X64 { self.movi(Self::R0, n as i64); } }
         let was = if g.lines && ins.a & GENF != 0 { let n = self.code.n as u32; self.lines.shim(g, b, n, ins.a) } else { None };
         if target == NONE { self.call_reg(Self::B); } else { self.call_to(g, target); }
-        if g.lines { let n = self.code.n as u32; self.lines.back(n, was); }
+        if was.is_some() { let n = self.code.n as u32; self.lines.back(n, was); }
         if self.nat < b.at.len() { self.called(g, b, i as u32, target); }
         self.free |= Self::ARGS;
         if let Some(r) = cres { return self.c_result(r); }
