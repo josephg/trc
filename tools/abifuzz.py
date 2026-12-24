@@ -10,6 +10,7 @@ from concurrent.futures import ThreadPoolExecutor
 INTS = [('i8', 'int8_t', 1), ('u8', 'uint8_t', 1), ('i16', 'int16_t', 2), ('u16', 'uint16_t', 2), ('i32', 'int32_t', 4), ('u32', 'uint32_t', 4), ('i64', 'int64_t', 8), ('u64', 'uint64_t', 8), ('usize', 'size_t', 0), ('*const u8', 'const uint8_t *', 0), ("Option<&'static u8>", 'const uint8_t *', 0), ('Option<std::ptr::NonNull<u8>>', 'const uint8_t *', 0), ('Option<extern "C" fn()>', 'const uint8_t *', 0), ('i128', '__int128', 16), ('u128', 'unsigned __int128', 16), ('bool', '_Bool', 1)]
 FLOATS = [('f32', 'float', 4), ('f64', 'double', 8)]
 class T: pass
+C_REP = {'': '', 'packed': '__attribute__((packed))', 'align(16)': '__attribute__((aligned(16)))'}
 WRAPS = [('W', 'W(', ')', '.0'), ('V', 'V { z: (), w: W(', '), p: PhantomData }', '.w.0'), ('U', 'U(PhantomData, V { z: (), w: W(', '), p: PhantomData }, [])', '.1.w.0'),
   ('ManuallyDrop', 'ManuallyDrop::new(', ')', '.un()'), ('MaybeUninit', 'MaybeUninit::new(', ')', '.un()'), ('Reverse', 'Reverse(', ')', '.un()'), ('X', 'X::X(', ')', '.un()')]
 # Enums around what may be null: they do not travel like `Option<&str>`.
@@ -35,8 +36,16 @@ class Gen:
             t.k = 'un'; t.f = [(f'f{j}', s.field(want, small)) for j in range(s.r.randint(1, 4))]; s.fl = fl
             t.al = max(f.al for _, f in t.f); t.size = (max(f.size for _, f in t.f) + t.al - 1) // t.al * t.al; return t
         at = 0
-        while at < want: f = s.field(want, small); at = (at + f.al - 1) // f.al * f.al; t.f.append((f'f{len(t.f)}', f)); at += f.size
-        s.fl = fl; t.al = max(f.al for _, f in t.f); t.size = (at + t.al - 1) // t.al * t.al; return t
+        # Without padding, or aligned to more than its fields.
+        t.rep = s.r.choice([''] * 8 + ['packed', 'align(16)'])
+        while at < want:
+            f = s.field(want, small); al = 1 if t.rep == 'packed' else f.al
+            if al < f.al and s.strict(f): continue
+            at = (at + al - 1) // al * al; t.f.append((f'f{len(t.f)}', f)); at += f.size
+        s.fl = fl; t.al = 1 if t.rep == 'packed' else 16 if t.rep else max(f.al for _, f in t.f); t.size = (at + t.al - 1) // t.al * t.al; return t
+    def strict(s, t):
+        """Has it a struct in it that says how it is aligned? No packed one may have that in it."""
+        return getattr(t, 'rep', '') == 'align(16)' or t.k in ('st', 'un') and any(s.strict(f) for _, f in t.f)
     def ty(s): t = s.r.choice(s.structs) if s.r.random() < .5 else s.scalar(); return s.wrap(t) if s.r.random() < .15 else t
     def wrap(s, i): t = T(); (n, t.pre, t.post, t.at), t.k, t.i, t.c, t.size, t.al = s.r.choice(WRAPS), 'tr', i, i.c, i.size, i.al; t.rs = f'{n}<{i.rs}>'; return t
     def other(s, t):
@@ -96,13 +105,13 @@ class Gen:
         if t.k == 'un': n, f = t.f[v[0]]; l = s.checks(f, v[1], f'{at}.{n}', rs); return [c if c.startswith('unsafe') else f'unsafe {{ {c} }}' for c in l] if rs else l
         if t.k == 'st': return [c for (n, f), x in zip(t.f, v) for c in s.checks(f, x, f'{at}.{n}', rs)]
         if t.k == 'arr': return [c for i, x in enumerate(v) for c in s.checks(t.e, x, f'{at}[{i}]', rs)]
-        if rs and t.rs[0] == 'O': return [f'if usz({at}) != {v} {{ bad(@); }} if {at}.is_none() != {["false", "true"][v == 0]} {{ bad(@); }}']
+        if rs and t.rs[0] == 'O': return [f'if usz({at}) != {v} {{ bad(@); }} if ({{ {at} }}).is_none() != {["false", "true"][v == 0]} {{ bad(@); }}']
         return [f'if {at} != {"(" + s.lit(t, v, 1) + ")" if t.rs[0] == "*" else s.lit(t, v, 1)} {{ bad(@); }}' if rs else f'if ({at} != {s.lit(t, v, 0)}) bad(@);']
     def body(s, l, i): return ' '.join(x.replace('@', str(i)) for x in l)
     def cdecl(s, t, n): return f'{t.e.c} {n}[{t.n}]' if t.k == 'arr' else f'{t.c} {n}'
     def c(s):
         o = ['#include <stdint.h>\n#include <stddef.h>\n#include <stdarg.h>\nstatic int nbad; static void bad(int i) { if (!nbad) nbad = i; }\nint c_bad(void) { return nbad; }']
-        for t in s.structs: o.append(f'typedef {"union" if t.k == "un" else "struct"} {{ ' + ' '.join(s.cdecl(f, n) + ';' for n, f in t.f) + f' }} {t.c}; _Static_assert(sizeof({t.c}) == {t.size}, "");')
+        for t in s.structs: o.append(f'typedef {"union" if t.k == "un" else "struct"} {{ ' + ' '.join(s.cdecl(f, n) + ';' for n, f in t.f) + f' }} {C_REP[getattr(t, "rep", "")]} {t.c}; _Static_assert(sizeof({t.c}) == {t.size}, "");')
         for f in s.fns:
             r, ps = f.ret.c if f.ret else 'void', ', '.join(f'{t.c} a{j}' for j, t in enumerate(f.p)) or 'void'
             ck = s.body([c for j, (t, v) in enumerate(zip(f.p, f.pv)) for c in s.checks(t, v, f'a{j}', 0)], 1000 + f.i)
@@ -118,7 +127,7 @@ class Gen:
     def rs(s, dl):
         o = ['#![allow(warnings)]\nuse std::{cmp::Reverse, marker::PhantomData, mem::{transmute, ManuallyDrop, MaybeUninit}, num::NonZero, ptr::NonNull};\n#[repr(transparent)] #[derive(Clone, Copy)] enum X<T> { X(T) }\n#[derive(Clone, Copy)] union Uni { s: &\'static str }\ntrait Un<T> { fn un(&self) -> T; } impl<T: Copy> Un<T> for ManuallyDrop<T> { fn un(&self) -> T { **self } } impl<T: Copy> Un<T> for MaybeUninit<T> { fn un(&self) -> T { unsafe { self.assume_init() } } } impl<T: Copy> Un<T> for Reverse<T> { fn un(&self) -> T { self.0 } } impl<T: Copy> Un<T> for X<T> { fn un(&self) -> T { let X::X(x) = *self; x } }\nfn cv<A, B>(x: A) -> B { unsafe { std::mem::transmute_copy(&x) } }\n#[repr(transparent)] #[derive(Clone, Copy)] struct W<T>(T);\n#[repr(transparent)] #[derive(Clone, Copy)] struct V<T> { z: (), w: W<T>, p: PhantomData<u64> }\n#[repr(transparent)] #[derive(Clone, Copy)] struct U<T>(PhantomData<T>, V<T>, [u8; 0]);\nextern "C" { fn putchar(c: i32) -> i32; }\nstatic mut NBAD: i32 = 0;\nfn opt<T>(x: usize) -> T { unsafe { std::mem::transmute_copy(&x) } } fn usz<T>(x: T) -> usize { unsafe { std::mem::transmute_copy(&x) } }\nfn bad(i: i32) { unsafe { if NBAD == 0 { NBAD = i; } } }\nfn num(n: i32) { if n >= 10 { num(n / 10); } unsafe { putchar(48 + n % 10); } }']
         if dl: o.append('extern "C" { fn dlopen(p: *const u8, f: i32) -> *mut u8; fn dlsym(h: *mut u8, p: *const u8) -> *mut u8; }')
-        for t in s.structs: o.append(f'#[repr(C)] #[derive(Clone, Copy)] {"union" if t.k == "un" else "struct"} {t.rs} {{ ' + ', '.join(f'{n}: {f.rs}' for n, f in t.f) + ' }')
+        for t in s.structs: rep = getattr(t, 'rep', ''); o.append(f'#[repr(C{", " + rep if rep else ""})] #[derive(Clone, Copy)] {"union" if t.k == "un" else "struct"} {t.rs} {{ ' + ', '.join(f'{n}: {f.rs}' for n, f in t.f) + ' }')
         d, m = ['fn c_bad() -> i32;'], ['fn main() { unsafe {']
         def sym(n, ty): m.append(f'let {n}: {ty} = {{ let p = dlsym(h, b"{n}\\0" as *const u8); *(&p as *const *mut u8 as *const {ty}) }};')
         if dl: m.append('let h = dlopen(b"LIB\\0" as *const u8, 2);'); sym('c_bad', 'extern "C" fn() -> i32')

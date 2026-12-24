@@ -32,7 +32,7 @@ class Test: pass
 def facts(target):
     if 'darwin' in target: return {'macos', 'apple', 'unix', '64bit', 'aarch64', target}
     if 'wasm' in target: return {'wasm', 'wasm32', '32bit', 'wasi', target}
-    return {'linux', 'unix', 'gnu', '64bit', 'x86_64', 'x86', 'elf', target}
+    return {'linux', 'unix', 'gnu', '64bit', 'x86_64', 'elf', target}
 NEEDS_OK = {'needs-subprocess', 'needs-threads', 'needs-run-enabled', 'needs-target-std', 'needs-deterministic-layouts', 'needs-unwind', 'needs-dynamic-linking', 'needs-typical-atomics', 'needs-symlink', 'needs-backends'}
 IGNORE_OK = ('ignore-compare-mode', 'ignore-parallel-frontend', 'ignore-backends', 'ignore-stage', 'ignore-nightly', 'ignore-rustc', 'ignore-std', 'ignore-llvm', 'ignore-gdb', 'ignore-lldb', 'ignore-cdb', 'ignore-coverage', 'ignore-cross', 'ignore-remote', 'ignore-pass', 'ignore-tidy')
 FLAG_OK = re.compile(r'-O|-g|-[AWDF]\S*|--(allow|warn|deny|forbid|force-warn|cap-lints|check-cfg|error-format|diagnostic-width|color|json|remap-path\S*|edition|test-threads|verbose)\b.*|-v|-C(opt-level|debuginfo|codegen-units|strip|metadata|inline|incremental|prefer-dynamic|linker|link-arg|link-args|lto|embed-bitcode|save-temps|rpath|no-prepopulate|extra-filename|symbol-mangling|split-debuginfo|relocation-model|force-frame|default-linker|target-cpu)\S*|'

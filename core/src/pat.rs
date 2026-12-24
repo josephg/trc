@@ -245,7 +245,7 @@ impl Fx<'_> {
                     let (e, mode) = self.strip(e, mode);
                     if self.p == end { self.must(t::UNIT, e.ty()); self.p += 1; return; }
                     let e = if e.ty() & LOCAL != 0 && matches!(self.lk(e.ty()), Lt::Var) { self.tuple_shape(e.ty(), end); e.typed(self.sh(e.ty())) } else { e };
-                    let Lt::Tuple(s0, n) = self.lk(e.ty()) else { let m = format!("expected `{}`, found tuple pattern", self.tn(e.ty())); self.err(m) };
+                    let Lt::Tuple(s0, n) = self.lk(e.ty()) else { self.uncover_for(e.ty(), e.ty()); let m = format!("expected `{}`, found tuple pattern", self.tn(e.ty())); self.err(m) };
                     let (p, o) = self.place(e);
                     let (mut i, mut rest) = (0, false);
                     let nd = self.pnote(pn::REC, e.ty(), n as i128, 0);
@@ -297,7 +297,7 @@ impl Fx<'_> {
                 let end = self.p + (self.t() >> 6);
                 self.p += 1;
                 let uni = kind == 0 && dk(x) != d::VARIANT && self.g.adts[di(x)].repr & crate::attr::UNION != 0;
-                if nx == k::LP && kind != 1 || nx == k::LC && kind == 1 && self.t() & 63 != k::INT && self.t() != k::DOT2 { self.err("wrong kind of pattern for this constructor"); }
+                if nx == k::LP && kind != 1 || nx == k::LC && kind == 1 && !matches!(self.t() & 63, k::INT | k::RC) && self.t() != k::DOT2 { self.err("wrong kind of pattern for this constructor"); }
                 let (mut cnt, mut seen, mut rest) = (0, 0u128, false);
                 while self.p < end {
                     if self.t() == k::HASH { let q = crate::collect::attrs(self.g, self.p).0; if self.g.tok(q) == k::DOT2 { fail(q, "expected identifier, found `..`"); } self.elem(); continue; }
@@ -615,6 +615,7 @@ impl Fx<'_> {
             // From an impl for all types it may still be the same for each.
             let tr = g.consts[c].tr;
             let open = tr != 0 && tr & IMPLF == 0 && { let me = g.tuple_of(a)[0]; !self.env.iter().any(|b| b.tr == tr - 1 && self.trself(b.tr, b.args) == me) };
+            if let (true, Some(i)) = (open || tr == 0 || tr & IMPLF != 0, crate::ceval::for_all(g, c as u32, a)) { let x = &g.kinsts[i as usize]; return (ty, if x.scalar { Cv::Num(x.val as i128) } else { Cv::At(x.obj, 0) }); }
             fail(tk, if open { "unsupported: a constant from an impl for all types in a pattern" } else { "constant pattern cannot depend on generic parameters" });
         }
         let x = &g.kinsts[crate::ceval::inst(g, c as u32, a) as usize];
@@ -636,6 +637,8 @@ impl Fx<'_> {
                 let r = E::new(t::USIZE, S(self.held(e)));
                 return self.is_num(r, t::USIZE, v as i128, fl);
             }
+            // `transmute(1usize)`: any address will do for what has no size.
+            if kd <= MUTREF && !g.is_fat(ty) && g.layout(to).size == 0 && match c { Cv::At(o, off) => obj(o).relocs.iter().all(|r| r.0 != off), _ => true } { return self.cpat_ref(e, ty, c, (0, 0), fl, tk); }
             let Cv::At(o, off) = c else { fail(tk, "function pointers and raw pointers not derived from integers in patterns") };
             let Some(r) = obj(o).relocs.iter().find(|r| r.0 == off) else { fail(tk, "unsupported: this pointer in a pattern") };
             if kd > MUTREF { fail(tk, "function pointers and raw pointers not derived from integers in patterns"); }
@@ -701,9 +704,10 @@ impl Fx<'_> {
     /// The same behind a reference of type `ty`, which is `c` and points to `r`.
     fn cpat_ref(&mut self, e: E, ty: Ty, c: Cv, r: (u32, u32), fl: u32, tk: u32) {
         let g = self.g;
-        let (Cv::At(o, off), to) = (c, g.deref(ty).1) else { unreachable!() };
-        let obj = |o: u32| g.ob(o as usize);
+        let to = g.deref(ty).1;
         if !g.is_fat(ty) { let e = self.deref(e); return self.cpat(e.typed(to), to, Cv::At(r.0, r.1), fl, tk); }
+        let Cv::At(o, off) = c else { unreachable!() };
+        let obj = |o: u32| g.ob(o as usize);
         let n = { let mut x = [0; 8]; let k = g.pw as usize; x[..k].copy_from_slice(&obj(o).bytes[off as usize + k..off as usize + 2 * k]); u64::from_le_bytes(x) as u32 };
         if to == t::STR { return self.bytes_pat(e, &obj(r.0).bytes[r.1 as usize..(r.1 + n) as usize], true, fl); }
         let Tk::Slice(el) = g.tys[to as usize] else { fail(tk, format!("cannot use unsized non-slice type `{}` in constant patterns", g.tyname(to))) };

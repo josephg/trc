@@ -144,6 +144,14 @@ impl Fx<'_> {
                 self.never_if(c, sub); (x, y)
             }
             op::MUL if !sg && small => self.wwrap(op::WMUL, a, b),
+            // By a power of two, as numbers are printed in base 2, 8 and 16; and where both halves are small and it is not 0.
+            op::DIV | op::REM if !sg && self.wval(b).is_some_and(|v| v.is_power_of_two()) => {
+                let v = self.wval(b).unwrap();
+                if o == op::DIV { let n = self.imm(v.trailing_zeros() as i64); return self.wshift(op::SHR, ty, a, n); }
+                let (x, y) = (self.imm((v - 1) as i64), self.imm(((v - 1) >> 64) as i64));
+                (self.wbin(op::AND, a.0, x), self.wbin(op::AND, a.1, y))
+            }
+            op::DIV | op::REM if !sg && small && self.b.cval(b.0).is_some_and(|v| v != 0) => (self.wbin(o, a.0, b.0), self.imm(0)),
             op::MUL | op::DIV | op::REM => {
                 let (l, r) = (E::new(ty, F(a.0, a.1)), E::new(ty, F(b.0, b.1)));
                 let e = self.wrt(match o { op::MUL => MULU, op::DIV => DIVU, _ => REMU } + sg as u32, &[l, r], ty); let i = self.last_call; self.tell_at(i, match o { op::MUL => pn::MUL, op::DIV => pn::DIV + pn::ZERO, _ => pn::REM + pn::ZERO }); return e;

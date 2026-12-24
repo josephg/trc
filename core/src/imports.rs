@@ -73,7 +73,7 @@ fn alias_target(g: &G, a: Def) -> Def {
 }
 /// Is `m` a crate, and may a `pub use` pass on the name that an `extern crate` gave it? That is a lint, `pub_use_of_private_extern_crate`.
 #[cold]
-fn lent_crate(g: &G, m: u32) -> bool { g.crates.iter().any(|c| c.root == m) && (crate::opts::lint_off("pub_use_of_private_extern_crate") || g.syms.find("pub_use_of_private_extern_crate").is_some_and(|n| g.files.cuts[g.base.cuts as usize..].iter().any(|c| g.toks_at(c.base, c.base + c.n).contains(&(n << 6 | k::IDENT))))) }
+fn lent_crate(g: &G, m: u32) -> bool { g.crates.iter().any(|c| c.root == m) && crate::opts::lint_named(g, "pub_use_of_private_extern_crate") }
 /// What import `im` finds in both namespaces. `last`: the path before the last name, which imports of one `use` share, and what it is.
 fn find(g: &G, im: &Import, strict: bool, last: &mut ((u32, u32), Def)) -> [Seen; 2] {
     let whole = im.flags & GLOB != 0 || matches!(im.sym, s::CRATE | s::SELF | s::SUPER);
