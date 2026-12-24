@@ -493,7 +493,8 @@ fn own_body(g: &'static G, f: u32, fx: &mut fx::Fx) -> Result<(), CompileError> 
 pub fn ask_own(g: &G, it: u32) {
     let g: &'static G = unsafe { &*(g as *const G) };
     let x = g.atys[it as usize];
-    if x.hid != 0 || it < g.base.atys || !*g.sigs { return; }
+    // Of another crate: only what a constant defines, the fns are asked in `reveal`.
+    if x.hid != 0 || it < g.base.atys && x.tr & !OPAQUE != fx::opaque::NOFN || !*g.sigs { return; }
     let _none = pre::Reading::none();
     let gen = glob::GENERIC.replace(false);
     let f = x.tr & !OPAQUE;
