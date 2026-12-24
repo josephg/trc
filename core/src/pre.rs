@@ -324,6 +324,8 @@ pub fn make<C: crate::cg::Gen + 'static>(g: &'static G, threads: usize, c: C, ru
     for f in first as usize..g.fns.len() { let x = &g.fns[f]; if Some(x.name) == start && x.np == 1 && x.body != 0 && g.module_path(x.module) == "std::rt" { g.instance(f as u32, g.intern_tuple(&[t::UNIT]), 0); } }
     // See `NAMES`.
     let resolve = g.syms.find("resolve").and_then(|n| (first..g.fns.len() as u32).find(|f| { let x = &g.fns[*f as usize]; x.name == n && x.np == 0 && x.body != 0 && g.module_path(x.module) == "std::backtrace_rs::symbolize::gimli" }));
+    // It is not to be taken in, or the way around it is gone.
+    if let Some(f) = resolve { let x = g.fns.at(f as usize); x.inl = x.inl & !crate::inline::HINT_ | crate::inline::NEVER; }
     let mute = resolve.map(|_| g.instance(FDROP, t::UNIT, 0));
     crate::subt("-");
     let (c, mut errs) = run(c, i0);

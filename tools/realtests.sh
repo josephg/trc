@@ -13,6 +13,10 @@ export D=$(cd "$(dirname "$1")" && pwd)/$(basename "$1") T=$(mktemp -d) X=${FLAG
     # The methods of std are there for a program with `#![no_std]` if a library that it uses has std, also one that says `no_std` and `extern crate std`.
     { echo '#![no_std] extern crate std; pub fn f() {}'; } > "$T/l.rs"; echo '#![no_std] fn main() { l::f(); assert!(2.5f64.floor() == 2.0); }' > "$T/m.rs"
     "$D" $X --edition 2021 --crate-type lib --crate-name l "$T/l.rs" -o "$T/libl.rlib" && "$D" $X --edition 2021 "$T/m.rs" --extern l="$T/libl.rlib" -o "$T/m" && "$T/m" || { bad=1; echo "FAIL no_std: a library that uses std"; }
+    # What reads symbols is in a program only if it has some. (wasm has none: then there is nothing to see.)
+    echo 'fn main() {}' > "$T/s.rs"
+    reads_symbols() { "$D" $X $1 --map "$T/s.rs" -o "$T/s" 2> /dev/null | grep -q " mapping_for_lib<"; }
+    if reads_symbols "-C strip=symbols" || reads_symbols "" || ! reads_symbols "-g"; then bad=1; echo "FAIL symbols: in a program that has none, or not in one with -g"; fi
     # Without messages for panics bodies of the library are read again.
     echo 'fn main() { let r = std::panic::catch_unwind(|| [1, 2][std::hint::black_box(2)]); println!("{:?} {}", vec![1.5], r.is_err()); }' > "$T/q.rs"
     for o in "" -O; do "$D" $X $o --no-panic-messages "$T/q.rs" -o "$T/q" 2> /dev/null && [ "$("$T/q" 2> /dev/null)" = "[1.5] true" ] || { bad=1; echo "FAIL --no-panic-messages $o"; }; done
