@@ -203,6 +203,8 @@ impl crate::fx::Fx<'_> {
                 let x = g.atys[it as usize];
                 let mut l = g.bounds.slice(x.b0 as usize, x.nb as usize).to_vec();
                 g.supers(&mut l);
+                // Not what holds for the associated types of its trait.
+                l.retain(|b| b.tr & BIND == 0 && { let me = g.trargs(b.tr, &b.args)[0]; mods(me) == 0 && !matches!(g.tys[me as usize], Tk::Proj(other, _) if other != it) });
                 self.trait_to_use(&l).map(|n| format!("implementer{s} of `{n}`"))
             }
             Tk::Dyn(..) => { let b = g.dyn_ref(t, t)?; self.trait_to_use(&[b]).map(|n| format!("`{n}` trait object{s}")) }

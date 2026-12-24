@@ -656,6 +656,8 @@ impl W<'_> {
                 _ => return None,
             };
             let at = first(Way::Hidden).or(first(Way::Elided)).unwrap();
+            // Of a type that a macro makes nobody can say where.
+            if at >= crate::X0 && f.sig < crate::X0 { return None; }
             Some((at, format!("{what} a lifetime that's {other} elsewhere is confusing")))
         }).collect()
     }

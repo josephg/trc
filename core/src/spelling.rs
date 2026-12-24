@@ -45,10 +45,11 @@ impl Reader<'_> {
         let mut before = q - 1;
         while g.tok(before) == k::PATH { before -= if g.tok(before - 1) & 63 == k::IDENT { 2 } else { 1 }; }
         let t = g.tok(before);
+        // In a result `impl Drop` says what the caller gets, so only those within the parentheses count.
         let in_head = q < self.head && around.is_none_or(|e| e >= self.head);
         if t == kw(s::DYN) {
             self.say(q, l::dyn_drop, "types that do not implement `Drop` can still have drop glue, consider instead using `std::mem::needs_drop` to detect whether a type is trivially dropped".into());
-        } else if t == kw(s::IMPL) && g.tok(q + 1) != kw(s::FOR) || matches!(t, k::COLON | k::PLUS) && in_head {
+        } else if t == kw(s::IMPL) && around.is_some_and(|e| e < self.head) || matches!(t, k::COLON | k::PLUS) && in_head {
             self.say(q, l::drop_bounds, "bounds on `Drop` are most likely incorrect, consider instead using `std::mem::needs_drop` to detect whether a type can be trivially dropped".into());
         }
     }

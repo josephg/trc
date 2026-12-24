@@ -93,7 +93,7 @@ impl Fx<'_> {
         let (g, end) = (self.g, self.p - 1);
         if g.tok(end) & 63 != k::RP || !self.listens(end) { return; }
         let from = open(g, end);
-        if fun.has_self && fun.nparams != 0 { self.boxed_in_vain(fun, from); }
+        if fun.has_self && fun.nparams != 0 { self.boxed_in_vain(fun, from, gv); }
         if f >= g.base.fns as usize { return self.deprecated(f, fun, from); }
         let module = g.name(g.modules[fun.module as usize].name);
         match g.name(fun.name) {
@@ -110,10 +110,16 @@ impl Fx<'_> {
         self.deprecated(f, fun, from);
     }
     /// `Box::new(x).len()`: a reference to `x` does.
-    fn boxed_in_vain(&mut self, fun: &Func, from: u32) {
+    fn boxed_in_vain(&mut self, fun: &Func, from: u32, gv: u32) {
         let g = self.g;
-        let by_ref = matches!(self.der(g.tylist[fun.params as usize]).0, REF | MUTREF);
-        if !by_ref || g.tok(from - 2) != k::DOT || g.tok(from - 3) & 63 != k::RP { return; }
+        let me = g.tylist[fun.params as usize];
+        let me = if fun.np != 0 { self.inst(me, gv) } else { me };
+        let me = self.norm(me, true);
+        if mods(me) == 0 { return; }
+        let (outer, inner) = self.der(me);
+        // One that takes the `Box` itself needs it.
+        let inner = self.sh(inner);
+        if !matches!(outer, REF | MUTREF) || inner & LOCAL == 0 && g.is_box(inner) || g.tok(from - 2) != k::DOT || g.tok(from - 3) & 63 != k::RP { return; }
         let a = open(g, from - 3);
         if g.name_at(a - 1) == Some("new") && g.tok(a - 2) == k::PATH && g.name_at(a - 3) == Some("Box") {
             denied::found(g, a - 3, l::unused_allocation, "unnecessary allocation, use `&` instead");
@@ -151,9 +157,9 @@ impl Fx<'_> {
         let a = &g.adts[a as usize];
         !g.mine(a.tok) && matches!(g.name(a.name), "String" | "Vec" | "CString" | "MaybeUninit" | "Cell" | "UnsafeCell" | "SyncUnsafeCell")
     }
-    /// A `for` loop has something of type `ty` to iterate on, at `q`.
+    /// The `for` loop at `keyword` has something of type `ty` to iterate on, at `q`. What a macro of another crate loops over is its own affair.
     #[cold]
-    pub(super) fn advise_for(&mut self, q: u32, ty: Ty) { if self.listens(q) { self.sures.push((q, ITERATED, ty, 0, 0)); } }
+    pub(super) fn advise_for(&mut self, keyword: u32, q: u32, ty: Ty) { if self.listens(q) && self.g.mine(self.g.written(keyword)) { self.sures.push((q, ITERATED, ty, 0, 0)); } }
     /// A fn item was cast to an integer; the cursor is behind the type.
     #[cold]
     pub(super) fn advise_cast(&self) {
