@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """bench.py [-n RUNS] [-j THREADS,..] [-c CPUS] [-m 1] compiler[,compiler..] file...  : per-phase minimum over runs (ms).
--c pins to a taskset CPU list; on Linux the default is CPU 2 for -j 1 and 0-7 up to -j 8. -m 1 adds phase medians. Then: median, quartiles, max, ns per token."""
+-c pins to a taskset CPU list; on Linux the default is CPU 2 for -j 1 and 0-7 up to -j 8. -m 1 adds phase medians. Then: median, quartiles, max, ns per token.
+With several compilers: the difference of the medians of `total` to the first. Each compiler is one layout of its code, so below 5% that proves nothing (tools/stats.py)."""
 import subprocess,sys,re,os,tempfile,shutil
 a=sys.argv[1:]; n=15; js=['1','8']; cpus=None; meds=False
 while a and a[0].startswith('-'):
@@ -29,4 +30,6 @@ for f in a[1:]:
             lines=int(re.search(r'(\d+) lines',err)[1]); t=sorted(m['total'])
             code=re.search(r'code (\d+)',err)
             print(f"  -j{j:2} "+'  '.join(f"{k} {min(v):.2f}" for k,v in m.items())+f"  med {t[len(t)//2]:.2f} q {t[len(t)//4]:.2f}-{t[len(t)*3//4]:.2f} max {t[-1]:.2f} | {min(t)*1e6/int(re.search(r'(\d+) tokens',err)[1]):.2f} ns/tok {lines/min(t)/1e3:.1f} Ml/s code {int(code[1])//1024 if code else '?'}K  {label(c)}")
+            first=sorted(acc[a[0].split(',')[0]][0]['total']); change=100*t[len(t)//2]/first[len(first)//2]-100
+            if c!=a[0].split(',')[0]: print(f'      total to the first: {change:+.1f} %'+('' if abs(change)>=5 else ' (one layout each, unresolved)'))
             if meds: print('   median '+'  '.join(f"{k} {sorted(v)[len(v)//2]:.2f}" for k,v in m.items()))
