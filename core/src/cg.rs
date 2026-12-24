@@ -45,7 +45,7 @@ pub fn wraps(o: u8) -> u8 { match o { op::ADD => op::WADD, op::SUB => op::WSUB, 
 pub trait Gen: Send + Sync + Sized {
     fn new(cap: usize, sure: usize) -> Self;
     /// Stands for what is compiled in an image.
-    fn old(g: &G, r: &crate::pre::Raw) -> Self;
+    fn old(r: &crate::pre::Raw) -> Self;
     /// What `Raw` has for wasm.
     fn raw_sigs(&self) -> (&[u8], &[u8]) { (&[], &[]) }
     fn code(&self) -> &Code;
@@ -246,7 +246,7 @@ impl<I: Send + Sync> Gen for Cg<I> where Cg<I>: Emit {
         Cg { vlast: (0, 0, NOREF), insts: Default::default(), modes: false, extra: 0, more: 0, ix: None, aligns: 0, code: Code::new(cap, sure), relocs: vec![], home: vec![], kinds: vec![], loc: vec![], free: 0, owner: [0; 64], labpos: vec![], fix: vec![], cold: vec![], cur: 0, opnds: (Opnd::No, Opnd::No), sites: Default::default(), unw: Default::default(), rows: vec![], steps: vec![], fut: NONE, nodes: vec![], now: NONE, left: vec![], stubs: false, nat: 0, keys: vec![], rets: vec![], frame: 0, spill_base: 0, spill_cap: 0, nspill: 0, slots_free: vec![], lazy: 0, saved: 0, overflow: false, leaf: false, start: 0, tracks: false, uses: vec![], live_lazy: vec![], stats: Stats::default(), fl: vec![], icache: vec![(0, 0, 0); 1024], quiet: false, busy: 0, depth: 0, out: 0, csig: None, vregs: None, isa: std::marker::PhantomData }
     }
     fn link(g: &G, cgs: &[Self], batches: &[Batch], fnpos: &VArr<(u32, u32)>, o: crate::link::Order, threads: usize) -> (*mut u8, usize) { <Self as Emit>::link(g, cgs, batches, fnpos, o, threads) }
-    fn old(g: &G, r: &crate::pre::Raw) -> Self { let mut x = Self::new(0, 0); (x.code, x.relocs, x.sites, x.unw) = (Code::old(r.code), crate::pre::lent(crate::pre::list(r.relocs)), Sites::lent(g, r), Unw::lent(r)); x }
+    fn old(r: &crate::pre::Raw) -> Self { let mut x = Self::new(0, 0); (x.code, x.relocs, x.sites, x.unw) = (Code::old(r.code), crate::pre::lent(crate::pre::list(r.relocs)), Sites::lent(r), Unw::lent(r)); x }
     fn code(&self) -> &Code { &self.code }
     fn relocs(&self) -> &Vec<Reloc> { &self.relocs }
     fn sites(&self) -> &Sites { &self.sites }

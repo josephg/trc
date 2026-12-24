@@ -34,6 +34,29 @@ impl File {
 }
 /// Text `s..e` of `file` became the `n` tokens from `base` on. `offs`: their offsets, on demand.
 pub struct Cut { pub s: usize, pub e: usize, pub base: u32, pub n: u32, pub file: &'static File, /** Where its tokens are, if that had to be found out in one go. */ pub offs: OnceLock<Vec<u32>>, /** How many lines end before each `LINES` bytes of it, and in all of it. */ lines: OnceLock<Vec<u32>>, /** The number of its first line. */ line: OnceLock<u32> }
+/// The files and cuts of a crate as its image has them: few programs look at more than some of the thousand.
+/// `files`: place of the path in `paths` << 32 | its length, text from .. to, rank; `cuts`: text from .. to, first token, number, file.
+#[derive(Clone, Copy)]
+pub struct Lib { pub paths: &'static [u8], pub files: &'static [[u64; 4]], pub cuts: &'static [[u64; 5]] }
+impl Lib { pub fn path(&self, i: usize) -> &'static str { let p = self.files[i][0]; std::str::from_utf8(&self.paths[(p >> 32) as usize..][..p as u32 as usize]).unwrap() } }
+/// The same with those that somebody has asked for: addresses, or 0.
+pub struct Libs { l: Lib, files: Vec<AtomicUsize>, cuts: Vec<AtomicUsize> }
+impl Libs {
+    pub fn new(l: Lib) -> Libs {
+        // Memory that is 0 already is not written.
+        let none = |n: usize| { let mut v = std::mem::ManuallyDrop::new(vec![0usize; n]); unsafe { Vec::from_raw_parts(v.as_mut_ptr() as *mut AtomicUsize, n, v.capacity()) } };
+        Libs { l, files: none(l.files.len()), cuts: none(l.cuts.len()) }
+    }
+    /// The first thread to be done is right: then all have the same.
+    fn once<T>(at: &AtomicUsize, f: impl FnOnce() -> T) -> &'static T {
+        let mut p = at.load(Acquire);
+        if p == 0 { let new = Box::into_raw(Box::new(f())); p = match at.compare_exchange(0, new as usize, AcqRel, Acquire) { Ok(_) => new as usize, Err(p) => { drop(unsafe { Box::from_raw(new) }); p } }; }
+        unsafe { &*(p as *const T) }
+    }
+    fn file(&self, i: usize) -> &'static File { Self::once(&self.files[i], || { let f = self.l.files[i]; File::old(self.l.path(i), f[1] as usize, f[2] as usize, f[3] as u32) }) }
+    fn cut(&self, i: usize) -> &'static Cut { Self::once(&self.cuts[i], || { let c = self.l.cuts[i]; Cut::new(c[0] as usize, c[1] as usize, c[2] as u32, c[3] as u32, self.file(c[4] as usize)) }) }
+    fn all(&self) -> impl Iterator<Item = &'static Cut> + '_ { (0..self.cuts.len()).map(|i| self.cut(i)) }
+}
 const LINES: usize = 128; // Looking for a place should not read more of the source than it must: that is no longer in the cache.
 /// Where the files of a module are, if not simply in a directory below that of the module around it: that of a file, or `#[path]` on `mod x {..}`.
 #[derive(Clone, Copy)]
@@ -41,7 +64,9 @@ enum Dir { File(&'static File), Path(u32) }
 pub struct Files {
     /// End of the text and of the token space taken.
     text: AtomicUsize, toks: AtomicUsize,
-    /// Sorted by `base`. `late`: of files that macros name.
+    /// Those of images, in order.
+    pub old: Phase<Vec<Libs>>,
+    /// Those of this crate, sorted by `base`. `late`: of files that macros name.
     pub cuts: Phase<Vec<&'static Cut>>, late: Mutex<Vec<&'static Cut>>,
     /// Where the files go that macros name, one after the other.
     room: Mutex<Room>,
@@ -373,21 +398,29 @@ impl Files {
     /// The root file has `len` bytes, and its place starts at `at`.
     pub fn new(at: crate::image::Free, len: usize) -> Files {
         let end = |at: usize| (at + len + PAD + GAPS).next_multiple_of(crate::util::PAGE);
-        Files { text: end(at.text).into(), toks: end(at.toks).into(), cuts: Phase::new(vec![]), late: Default::default(), room: Default::default(), dirs: Default::default(), fixed: false.into(), known: Phase::new(vec![]), large: Phase::new(usize::MAX), rt: Phase::new(NONE) }
+        Files { text: end(at.text).into(), toks: end(at.toks).into(), old: Phase::new(vec![]), cuts: Phase::new(vec![]), late: Default::default(), room: Default::default(), dirs: Default::default(), fixed: false.into(), known: Phase::new(vec![]), large: Phase::new(usize::MAX), rt: Phase::new(NONE) }
     }
     /// Those of all crates, in the order of these and then of the source.
-    pub fn all(&self) -> Vec<&'static Cut> { let mut l: Vec<&Cut> = self.cuts.iter().chain(self.late.lock().unwrap().iter()).copied().collect(); l.sort_by_key(|c| c.base); l }
-    /// All files that were read, in the order of the source. `old`: the number of cuts of other crates.
-    pub fn list(&self, old: u32) -> Vec<&'static File> {
+    pub fn all(&self) -> Vec<&'static Cut> { let mut l: Vec<&Cut> = self.cuts.iter().chain(self.late.lock().unwrap().iter()).copied().chain(self.old.iter().flat_map(|o| o.all())).collect(); l.sort_by_key(|c| c.base); l }
+    /// The last of those that were there before bodies are compiled that begins at most at token `q`. `before`: before it.
+    fn last(&self, q: u32, before: bool) -> Option<&'static Cut> {
+        let is = |b: u32| if before { b < q } else { b <= q };
+        let i = self.cuts.partition_point(|c| is(c.base));
+        if i != 0 { return Some(self.cuts[i - 1]); }
+        let o = self.old.iter().rfind(|o| is(o.l.cuts[0][2] as u32))?;
+        Some(o.cut(o.l.cuts.partition_point(|c| is(c[2] as u32)) - 1))
+    }
+    /// All files of this crate that were read, in the order of the source.
+    pub fn list(&self) -> Vec<&'static File> {
         let late = self.late.lock().unwrap();
-        let mut l: Vec<&File> = self.cuts[old as usize..].iter().chain(late.iter()).map(|c| c.file).collect();
+        let mut l: Vec<&File> = self.cuts.iter().chain(late.iter()).map(|c| c.file).collect();
         l.sort_by_key(|f| (f.rank.load(Relaxed), &f.path)); l.dedup_by_key(|f| (f.rank.load(Relaxed), &f.path));
         l
     }
 }
 /// A rule for make: the program and all files it was made from.
 pub fn dep_info(g: &G, out: &str) -> String {
-    let all = g.files.list(g.base.cuts);
+    let all = g.files.list();
     let mut l: Vec<String> = all.iter().map(|f| f.path.strip_prefix(TEXT).unwrap_or(&f.path)).filter(|p| !p.starts_with('<')).map(|p| p.replace(' ', "\\ ")).collect();
     let mut seen = std::collections::HashSet::new(); l.retain(|p| seen.insert(p.clone()));
     let mut env: Vec<String> = all.iter().filter_map(|f| if let Some(n) = f.path.strip_prefix(ENV) { Some(format!("# env-dep:{n}={}\n", String::from_utf8_lossy(&g.src[f.s..f.e]).replace('\\', "\\\\").replace('\n', "\\n").replace('\r', "\\r"))) } else { f.path.strip_prefix(UNSET).map(|n| format!("# env-dep:{n}\n")) }).collect();
@@ -518,10 +551,10 @@ impl G {
     pub fn asset(&self, at: u32, name: &str, into: u32) -> Result<&'static Cut, String> {
         let q = self.srcpos(at);
         let not_set = name.strip_prefix(ENV).map(|n| format!("{UNSET}{n}"));
-        let is = |c: &&&'static Cut| (c.file.path == name || Some(c.file.path) == not_set.as_deref()) && c.file.inc == NONE;
-        if !self.mine(q) { let k = self.crate_at(q).root; return self.files.cuts.iter().filter(|c| self.crate_at(c.base).root == k).find(is).copied().ok_or_else(|| format!("couldn't find `{name}` in the library")); }
+        let is = |c: &&'static Cut| (c.file.path == name || Some(c.file.path) == not_set.as_deref()) && c.file.inc == NONE;
+        if !self.mine(q) { let k = self.crate_at(q).root; return self.files.old.iter().filter(|o| self.crate_at(o.l.cuts[0][2] as u32).root == k).flat_map(|o| o.all()).find(|c| is(&c)).ok_or_else(|| format!("couldn't find `{name}` in the library")); }
         let mut room = self.files.room.lock().unwrap_or_else(|e| e.into_inner());
-        if into == NONE { if let Some(c) = self.files.late.lock().unwrap().iter().find(is) { return Ok(c); } }
+        if into == NONE { if let Some(c) = self.files.late.lock().unwrap().iter().find(|c| is(c)) { return Ok(c); } }
         let toks = !name.starts_with('<');
         let mut path = name.to_string();
         let mut f = if let Some(v) = name.strip_prefix(ENV) { match &self.given {
@@ -563,7 +596,7 @@ impl G {
                 get(q, &if env { format!("{ENV}{v}") } else { format!("{}{}", if n == s::INCLUDE { "" } else { TEXT }, self.beside(q, &v)) });
             };
             if self.mac.xnext.0.load(Relaxed) as u32 > self.base.xtok { look(self.base.xtok, self.mac.xnext.0.load(Relaxed) as u32); }
-            for c in self.files.cuts[self.base.cuts as usize..].iter() { look(c.base, c.base + c.n); }
+            for c in self.files.cuts.iter() { look(c.base, c.base + c.n); }
             // Files that these name follow.
             let mut i = 0;
             loop { let Some(c) = self.files.late.lock().unwrap().get(i).copied() else { break }; look(c.base, c.base + c.n); i += 1; }
@@ -587,10 +620,9 @@ impl G {
     }
     /// The stretch of source with the token at `q`, if it has any.
     pub fn cut(&self, q: u32) -> Option<&'static Cut> {
-        let has = |c: &&&'static Cut| q - c.base <= c.n;
-        let i = self.files.cuts.partition_point(|c| c.base <= q);
-        if i != 0 { if let Some(c) = Some(&self.files.cuts[i - 1]).filter(has) { return Some(c); } }
-        self.files.late.lock().unwrap().iter().filter(|c| c.base <= q).find(has).copied()
+        let has = |c: &&'static Cut| q - c.base <= c.n;
+        if let Some(c) = self.files.last(q, false).filter(has) { return Some(c); }
+        self.files.late.lock().unwrap().iter().copied().filter(|c| c.base <= q).find(has)
     }
     /// For sorting by place in the source: the order in which files were read, and so of tokens in different ones, is not always the same.
     pub fn order(&self, q: u32) -> (u32, &'static str, u32) { match self.cut(q) { None => (if q == NONE { NONE } else { 0 }, "", q), Some(c) => { let r = c.file.rank.load(Relaxed); (r, if r == u32::MAX { &c.file.path } else { "" }, q - if r == u32::MAX { c.base } else { 0 }) } } }
@@ -598,9 +630,8 @@ impl G {
     pub fn line_in(&self, c: &'static Cut, o: usize) -> (u32, usize) {
         let lines = |c: &'static Cut| c.lines.get_or_init(|| crate::lex::ends(self.src, c.s, c.e));
         let first = *c.line.get_or_init(|| {
-            let i = self.files.cuts.partition_point(|x| x.base < c.base);
             // The cuts of a file are next to each other.
-            match self.files.cuts[..i].last() { Some(b) if std::ptr::eq(b.file, c.file) && b.e == c.s => self.line_in(b, b.s).0 + lines(b).last().unwrap(), _ => 1 + newlines(&self.src[c.file.s..c.s]) }
+            match self.files.last(c.base, true) { Some(b) if std::ptr::eq(b.file, c.file) && b.e == c.s => self.line_in(b, b.s).0 + lines(b).last().unwrap(), _ => 1 + newlines(&self.src[c.file.s..c.s]) }
         });
         let i = (o - c.s) / LINES;
         let (b, n) = crate::lex::line_at(self.src, c.file.s, c.s + i * LINES, o);

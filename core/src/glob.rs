@@ -2566,9 +2566,9 @@ impl G {
     /// Is the lint `n` named anywhere but in `deny` and `forbid`?
     #[cold]
     pub fn allows(&self, n: u32) -> bool {
-        self.files.cuts[self.base.cuts as usize..].iter().any(|c| { let l = self.toks_at(c.base, c.base + c.n); (0..l.len()).any(|i| l[i] == tok(k::IDENT, n) && match l[..i].iter().rposition(|t| t & 63 == k::LP) { Some(p) if p != 0 && l[p - 1] & 63 == k::IDENT => !matches!(self.name(l[p - 1] >> 6), "deny" | "forbid"), _ => true }) })
+        self.files.cuts.iter().any(|c| { let l = self.toks_at(c.base, c.base + c.n); (0..l.len()).any(|i| l[i] == tok(k::IDENT, n) && match l[..i].iter().rposition(|t| t & 63 == k::LP) { Some(p) if p != 0 && l[p - 1] & 63 == k::IDENT => !matches!(self.name(l[p - 1] >> 6), "deny" | "forbid"), _ => true }) })
     }
-    pub fn wrote(&self, n: u32) -> bool { self.files.cuts[self.base.cuts as usize..].iter().any(|c| self.toks_at(c.base, c.base + c.n).contains(&tok(k::IDENT, n))) }
+    pub fn wrote(&self, n: u32) -> bool { self.files.cuts.iter().any(|c| self.toks_at(c.base, c.base + c.n).contains(&tok(k::IDENT, n))) }
     pub fn in_core(&self, m: u32) -> bool { m.wrapping_sub(self.core.0) < self.core.1 }
     /// Or of the real alloc or std, or of a crate that they use? Then its code is that of the library, however the program is made.
     #[inline]
@@ -2640,7 +2640,7 @@ impl G {
         if x.intr == intr::TRY && self.unwinds { if self.unwind { self.ask_unwind(); } return crate::cg::RPANIC | 2; }
         if x.intr == intr::BEGIN && self.unwinds { return crate::cg::RPANIC | 3; }
         if x.intr == intr::ENDS && self.unwinds { self.ask_unwind(); return crate::cg::RPANIC | 4; }
-        let f = if x.body == 0 && x.import & attr::OWN != 0 { x.import & !attr::OWN } else { f };
+        let f = if x.body == 0 && x.import & attr::OWN != 0 { if x.cabi && f >= self.base.fns && self.target.arch == crate::target::Arch::Wasm32 { crate::wasm::same_types(self, f, x.import & !attr::OWN); } x.import & !attr::OWN } else { f };
         let f = if self.galloc.load(Relaxed) != 0 { self.to_galloc(f) } else { f };
         if f >= self.base.fns && f < *self.dfn0 && !self.is_short(f) || self.fns[f as usize].body == 0 { f } else { RINST | self.instance(f, t::UNIT, 0) }
     }
