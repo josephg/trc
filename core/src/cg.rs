@@ -661,7 +661,7 @@ impl<I> Cg<I> where Cg<I>: Emit {
                     if i < n_ { self.jump_end(); }
                     continue;
                 }
-                op::SIZEOF => if ins.uses != 0 || ins.a == intr::SAME as u32 { let v = g.about(ins.a, res(g, b.ltres, ins.ty)); if ins.uses != 0 { let d = self.dst(b, i); self.movi(d, v); self.fin(b, i, d); } },
+                op::SIZEOF => if ins.uses != 0 { let v = g.about(ins.a, res(g, b.ltres, ins.ty)); let d = self.dst(b, i); self.movi(d, v); self.fin(b, i, d); },
                 // Evaluated even if nobody uses it: that may fail.
                 op::ACONST | op::ACADDR => { let v = crate::ceval::inst(g, ins.a, res(g, b.ltres, ins.b)); if g.kinsts[v as usize].over { self.jump_cold(); } if ins.uses != 0 {
                     let d = self.dst(b, i);
@@ -720,7 +720,7 @@ impl<I> Cg<I> where Cg<I>: Emit {
                 op::NOP | op::INITP | op::MOVEP | op::VARP => {}
                 op::DROP => self.drop_value(g, b, i),
                 op::DSET => self.set_flags(b, *ins),
-                op::CHKIDX | op::CHKLE | op::CHKEQ | op::CHKNE => { let k = if ins.op >= op::CHKEQ { g.layout(res(g, b.ltres, ins.ty)).kind } else { KPTR }; self.check(b, *ins, k); self.opnds = (Opnd::No, Opnd::No); }
+                op::CHKIDX | op::CHKLE | op::CHKNE => { let k = if ins.op == op::CHKNE { g.layout(res(g, b.ltres, ins.ty)).kind } else { KPTR }; self.check(b, *ins, k); self.opnds = (Opnd::No, Opnd::No); }
                 op::FENCE => self.fence(ins.a != 0),
                 op::HIDE => self.drop1(b, ins.a),
                 _ => {
@@ -772,8 +772,8 @@ impl<I> Cg<I> where Cg<I>: Emit {
     #[inline]
     pub fn cold_at(&mut self, at: u32) { self.cold.push(Site { at, i: self.cur, x: self.opnds.0, y: self.opnds.1 }); }
     fn track(&mut self, g: &G, b: &Ir) {
-        if g.loud && g.report.load(Relaxed) == NONE {
-            if g.unwinds && g.real_core() { g.ask_unwind(); }
+        if g.loud && g.report.load(Relaxed) == NONE && g.has_core() {
+            if g.unwinds { g.ask_unwind(); }
             g.report.store(g.instance(FRT + crate::routines::REPORT, g.intern_tuple(&[t::UNIT]), 0), Relaxed);
         }
         let (start, up) = (self.start, self.up()); self.sites.end(g, b, start, up);

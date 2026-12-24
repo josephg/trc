@@ -1,7 +1,7 @@
 //! The lines of the program (docs/design/debuginfo.md): with `-g` a backtrace, a debugger or a profiler learns from them which line of which file an instruction comes from, and which fns
 //! were taken in there. A body has notes of that (`Ir::lines`), the code generators make rows of them (`Lines`), an image keeps those of its code, and the linkers write them as DWARF.
 use crate::{cg::Gen, fx::Fx, glob::*, ir::*, lex::{k, odd}, link::{Batch, Img}, load::X0, mac::PTOKS, par, places::pn, symbols::{Symbol, Symbols}, HashMap};
-use std::sync::{atomic::{AtomicU64, Ordering::Relaxed}, Mutex};
+use std::sync::Mutex;
 
 /// A place in the source: where the text of its file begins, which says which file it is, and line and column.
 #[derive(Clone, Copy, PartialEq, Default)]
@@ -115,25 +115,23 @@ impl Known {
             match (module, name) {
                 ("ptr", "drop_glue") => r.glue = g.spot(g.fn_start(f.sig)),
                 ("panicking", "panic_fmt") => r.start = calls(f, &["panic_impl"]),
-                ("panicking", "assert_failed") => { r.checks.insert(name.to_string(), (i, calls(f, &["assert_failed_inner"]))); }
-                ("panicking" | "panic_const", _) if name.starts_with("panic_") || name == "panic" || name == "assert_failed_inner" => { r.checks.insert(name.to_string(), (i, calls(f, &["panic_fmt", "panic", "panic_nounwind_fmt"]))); }
+                ("panicking" | "panic_const", _) if name.starts_with("panic_") || name == "panic" => { r.checks.insert(name.to_string(), (i, calls(f, &["panic_fmt", "panic", "panic_nounwind_fmt"]))); }
                 _ => {}
             }
         }
         r
     }
-    /// The fns that a check of this kind goes through before `panic_fmt`; the operands have the type `ty`, and `said` is what a macro says.
-    fn through(&self, g: &G, kind: u32, ty: Ty, said: &[u8]) -> Vec<(u32, Ty, Spot)> {
+    /// The fns that a check of this kind goes through before `panic_fmt`; `said` is what a macro says.
+    fn through(&self, kind: u32, said: &[u8]) -> Vec<(u32, Ty, Spot)> {
         let l: &[&str] = match kind {
             pn::ADD..=pn::INDEX => &CHECKS[kind as usize - 1..kind as usize],
-            pn::EQ | pn::NE => &["assert_failed", "assert_failed_inner"],
             pn::COND => &["panic"],
             pn::TEXT if PLAINLY.contains(&said) => &["panic"],
             pn::NULL => &["panic_null_pointer_dereference"], pn::NULLREF => &["panic_null_reference_constructed"],
             pn::ALIGN => &["panic_misaligned_pointer_dereference"], pn::ENUM => &["panic_invalid_enum_construction"],
             _ => &[],
         };
-        l.iter().filter_map(|n| { let (f, at) = self.checks.get(*n)?; Some((*f, if *n == "assert_failed" { g.intern_tuple(&[ty, ty]) } else { t::UNIT }, (*at)?)) }).collect()
+        l.iter().filter_map(|n| { let (f, at) = self.checks.get(*n)?; Some((*f, t::UNIT, (*at)?)) }).collect()
     }
 }
 /// What an image has of `.debug_info` and `.debug_line` for each piece of its code, as if that stood at 0: so that a program has only to copy it and to put in where things are.
@@ -193,7 +191,7 @@ impl Ready {
 fn named(g: &G, fns: &[(u32, Ty)], threads: usize) -> Vec<(Vec<u8>, Vec<u32>)> {
     const MANY: usize = 64;
     par::map(threads, fns.len().div_ceil(MANY), |_| crate::symbols::Writer::new(g), |w, i| {
-        let ends = fns[i * MANY..((i + 1) * MANY).min(fns.len())].iter().map(|c| { w.of(c.0, c.1); w.out.len() as u32 }).collect();
+        let ends = fns[i * MANY..((i + 1) * MANY).min(fns.len())].iter().map(|c| { match g.ready_name(c.0, c.1) { Some(n) => w.out.extend(n), None => w.of(c.0, c.1) } w.out.len() as u32 }).collect();
         w.clear();
         (std::mem::take(&mut w.out), ends)
     })
@@ -239,8 +237,7 @@ impl Lines {
     pub fn fails(&mut self, g: &G, b: &Ir, at: u32, i: u32) -> Option<Line> {
         let (kind, ins) = crate::places::kind_at(b, i)?;
         let said: &[u8] = if kind == pn::TEXT { &g.ob(ins.a as usize).bytes } else { &[] };
-        let ty = if kind == pn::EQ || kind == pn::NE { res(g, b.ltres, ins.ty) } else { t::UNIT };
-        self.through(at, g.of_core().through(g, kind, ty, said))
+        self.through(at, g.of_core().through(kind, said))
     }
 }
 impl G {
@@ -258,7 +255,7 @@ impl G {
         let is = |f: &Func| match modules[f.module as usize] {
             0 => false,
             1 => METHODS.contains(&self.name(f.name)),
-            _ => { let n = self.name(f.name); n.starts_with("panic") || n.starts_with("assert_failed") || n == "drop_glue" }
+            _ => { let n = self.name(f.name); n.starts_with("panic") || n == "drop_glue" }
         };
         (from..self.fns.len() as u32).filter(|f| is(&self.fns[*f as usize])).collect()
     }
@@ -550,8 +547,8 @@ impl Writer {
         close(info, open, 0, end);
         info.push(0);
     }
-    /// Copies piece `i` of image `r` for the code at `at`, and notes what it names.
-    fn ready(&mut self, r: &Ready, (nth, i): (usize, usize), at: u32, used: &Used) {
+    /// Copies piece `i` of image `r` for the code at `at`.
+    fn ready(&mut self, r: &Ready, (nth, i): (usize, usize), at: u32) {
         let (a, b, share) = (r.at[i], r.at[i + 1], &mut self.share);
         let to = self.base + at as u64;
         let part = |k: usize| a[k] as usize..b[k] as usize;
@@ -560,33 +557,20 @@ impl Writer {
         share.ready.push(((nth, i), line, info));
         // Behind DW_LNE_set_address.
         if a[0] != b[0] { share.line[line + 3..line + 11].copy_from_slice(&to.to_le_bytes()); }
-        for p in &r.steps[part(2)] { used.files.set(number(&r.line[*p as usize..])); }
         for p in &r.calls[part(3)] {
-            let b = &mut share.info[info + (p - a[1]) as usize..][..FILE + WIDE];
-            used.fns.set(u32::from_le_bytes(b[..4].try_into().unwrap()) as usize); used.files.set(number(&b[FILE..]));
-            let at = &mut b[4..12];
+            let at = &mut share.info[info + (p - a[1]) as usize + 4..][..8];
             let x = to + u64::from_le_bytes((&*at).try_into().unwrap());
             at.copy_from_slice(&x.to_le_bytes());
         }
     }
 }
 fn number(b: &[u8]) -> usize { (b[0] & 127) as usize | ((b[1] & 127) as usize) << 7 | (b[2] as usize) << 14 }
-/// Which of an image's files and callees the program needs.
-struct Used { files: Bits, fns: Bits }
-struct Bits(Vec<AtomicU64>);
-impl Bits {
-    fn new(n: usize) -> Bits { Bits((0..n.div_ceil(64)).map(|_| AtomicU64::new(0)).collect()) }
-    #[inline]
-    fn set(&self, i: usize) { let (w, b) = (&self.0[i / 64], 1 << (i % 64)); if w.load(Relaxed) & b == 0 { w.fetch_or(b, Relaxed); } }
-    /// In order.
-    fn all(&self) -> impl Iterator<Item = usize> + '_ { self.0.iter().enumerate().flat_map(|(i, w)| { let mut w = w.load(Relaxed); std::iter::from_fn(move || (w != 0).then(|| { let b = w.trailing_zeros() as usize; w &= w - 1; i * 64 + b })) }) }
-}
 
 /// The tables for all `symbols`. The program is loaded at `base`.
 #[cold]
 #[inline(never)]
 pub fn tables<C: Gen>(g: &G, cgs: &[C], batches: &[Batch], bases: &[usize], symbols: &Symbols, base: u64, threads: usize) -> Tables {
-    let images: Vec<(&Ready, Used)> = cgs.iter().map_while(|c| c.lines().ready.as_ref()).map(|r| (r, Used { files: Bits::new(r.files.len()), fns: Bits::new(r.fns.len()) })).collect();
+    let images: Vec<&Ready> = cgs.iter().map_while(|c| c.lines().ready.as_ref()).collect();
     let shares: Vec<Mutex<Share>> = par::map(threads, symbols.shares.len(), |_| (), |_, i| {
         let share = &symbols.shares[i];
         let mut w = Writer::new(base);
@@ -595,20 +579,34 @@ pub fn tables<C: Gen>(g: &G, cgs: &[C], batches: &[Batch], bases: &[usize], symb
         for (j, s) in share.all.iter().enumerate() {
             let (code, ready) = finder.code(s);
             let end = share.all.get(j + 1).map_or(share.text.len(), |x| x.name as usize) - 1;
-            let ready = ready.map(|x| (&images[x.0], x));
-            w.entry(s, &share.text[s.name as usize..end], ready.map_or(code.holds(), |((r, _), (_, i))| r.at[i][1] != r.at[i + 1][1]));
-            if let Some(((r, used), x)) = ready { w.ready(r, x, s.at, used); continue; }
+            let ready = ready.map(|x| (images[x.0], x));
+            w.entry(s, &share.text[s.name as usize..end], ready.map_or(code.holds(), |(r, (_, i))| r.at[i][1] != r.at[i + 1][1]));
+            if let Some((r, x)) = ready { w.ready(r, x, s.at); continue; }
             w.inside(s.end, &code);
             w.rows((s.at, s.end), &code);
         }
         Mutex::new(w.share)
     });
+    // The numbers in the program of the files and callees that each share names, and each image: in the order in which the program needs them, since an image does not have
+    // them in the same order each time.
     let (mut files, mut callees) = (Numbers::new(), Numbers::new());
-    // The numbers in the program of what each share names, and each image. Callees of the program that an image has a name for are taken as that's.
-    const IMAGE: u32 = 1 << 31;
-    let find = |c: &(u32, Ty)| images.iter().enumerate().find_map(|(k, (r, used))| r.find(c.0, c.1).map(|i| { used.fns.set(i); IMAGE | (k as u32) << 28 | i as u32 }));
-    let numbers: Vec<[Vec<u32>; 2]> = shares.iter().map(|s| { let s = s.lock().unwrap(); [s.files.all.iter().map(|f| files.of(*f)).collect(), s.fns.all.iter().map(|c| find(c).unwrap_or_else(|| callees.of(*c))).collect()] }).collect();
-    let old_files: Vec<Vec<u32>> = images.iter().map(|(r, used)| { let mut l = vec![0; r.files.len()]; for i in used.files.all() { l[i] = files.of(r.files[i]); } l }).collect();
+    let mut old: Vec<[Vec<u32>; 2]> = images.iter().map(|r| [vec![NONE; r.files.len()], vec![NONE; r.fns.len()]]).collect();
+    let numbers: Vec<[Vec<u32>; 2]> = shares.iter().map(|s| {
+        let s = s.lock().unwrap();
+        for ((k, i), ..) in &s.ready {
+            let (r, [of, oc]) = (images[*k], &mut old[*k]);
+            let (a, b) = (r.at[*i], r.at[i + 1]);
+            let mut file = |b: &[u8]| { let n = number(b); if of[n] == NONE { of[n] = files.of(r.files[n]); } };
+            for p in &r.steps[a[2] as usize..b[2] as usize] { file(&r.line[*p as usize..]); }
+            for p in &r.calls[a[3] as usize..b[3] as usize] {
+                let b = &r.info[*p as usize..][..FILE + WIDE];
+                file(&b[FILE..]);
+                let c = u32::from_le_bytes(b[..4].try_into().unwrap()) as usize;
+                if oc[c] == NONE { oc[c] = callees.of(r.fns[c]); }
+            }
+        }
+        [s.files.all.iter().map(|f| files.of(*f)).collect(), s.fns.all.iter().map(|c| callees.of(*c)).collect()]
+    }).collect();
     let callees = callees.all;
     if files.all.len() >= 1 << (7 * WIDE) { fail(0, "too many files for `-g`"); }
     // The unit begins with the names of the callees, at which the entries behind them point.
@@ -626,9 +624,10 @@ pub fn tables<C: Gen>(g: &G, cgs: &[C], batches: &[Batch], bases: &[usize], symb
     let texts = named(g, &callees, threads);
     // Where the name of each is.
     let (mut names, mut places) = (vec![], Vec::with_capacity(callees.len()));
-    let put = |names: &mut Vec<u8>, text: &[u8]| { let at = (unit.len() + names.len()) as u32; names.push(NAMED); names.extend(text); /* DW_INL_inlined */ names.extend([0, 1]); at };
-    for (text, ends) in &texts { let mut from = 0; for e in ends { places.push(put(&mut names, &text[from..*e as usize])); from = *e as usize; } }
-    let old_places: Vec<Vec<u32>> = images.iter().map(|(r, used)| { let mut l = vec![0; r.fns.len()]; for i in used.fns.all() { l[i] = put(&mut names, r.name(i)); } l }).collect();
+    for (text, ends) in &texts {
+        let mut from = 0;
+        for e in ends { places.push((unit.len() + names.len()) as u32); names.push(NAMED); names.extend(&text[from..*e as usize]); /* DW_INL_inlined */ names.extend([0, 1]); from = *e as usize; }
+    }
     // Of `.debug_line`: version, length of what follows up to the program, shortest instruction, operations in one, every row begins a statement, then what opcodes mean.
     let mut head = vec![0; 4];
     head.extend(VERSION.to_le_bytes()); head.extend([0; 4]);
@@ -641,20 +640,19 @@ pub fn tables<C: Gen>(g: &G, cgs: &[C], batches: &[Batch], bases: &[usize], symb
     let done = par::map(threads, shares.len(), |_| (), |_, i| {
         let s = &mut *shares[i].lock().unwrap();
         let [files, fns] = &numbers[i];
-        let call = |b: &mut [u8], files: &[u32], place: &dyn Fn(usize) -> u32| {
+        let call = |b: &mut [u8], files: &[u32], fns: &[u32]| {
             let c = u32::from_le_bytes(b[..4].try_into().unwrap());
-            b[..4].copy_from_slice(&place(c as usize).to_le_bytes());
+            b[..4].copy_from_slice(&places[fns[c as usize] as usize].to_le_bytes());
             let f = files[number(&b[FILE..])];
             put_file(&mut b[FILE..], f + 1);
         };
-        let place = |c: usize| match fns[c] { c if c & IMAGE == 0 => places[c as usize], c => old_places[(c >> 28 & 7) as usize][(c << 4 >> 4) as usize] };
-        for p in &s.calls { call(&mut s.info[*p as usize..], files, &place); }
+        for p in &s.calls { call(&mut s.info[*p as usize..], files, fns); }
         for p in &s.steps { let b = &mut s.line[*p as usize..]; let f = files[number(b)]; put_file(b, f + 1); }
         for ((k, i), line, info) in &s.ready {
-            let (r, files, places) = (images[*k].0, &old_files[*k], &old_places[*k]);
+            let (r, [files, fns]) = (images[*k], &old[*k]);
             let (a, b) = (r.at[*i], r.at[i + 1]);
             for p in &r.steps[a[2] as usize..b[2] as usize] { let b = &mut s.line[line + (p - a[0]) as usize..]; let f = files[number(b)]; put_file(b, f + 1); }
-            for p in &r.calls[a[3] as usize..b[3] as usize] { call(&mut s.info[info + (p - a[1]) as usize..], files, &|c| places[c]); }
+            for p in &r.calls[a[3] as usize..b[3] as usize] { call(&mut s.info[info + (p - a[1]) as usize..], files, fns); }
         }
         (std::mem::take(&mut s.info), std::mem::take(&mut s.line))
     });
