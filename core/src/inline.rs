@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicUsize, Ordering::*};
 const MARK: u8 = op::NOP;
 /// Limits: of the body of a callee of core, a closure or a derived one, or with `#[inline]`; of what a fn may grow by; of calls in calls; of the memory
 /// that a callee brings to the frame, and four times that for all of them.
-pub const HINTED: usize = 100; /** No limit is above it. */ const MOST: usize = 128; const LARGE: usize = 4000; const DEEP: u32 = 12; /** In `seen` and `done`: it calls itself. */ const RING: usize = 3; const FRAME: u32 = 256;
+pub const HINTED: usize = 100; /** The same where the program has no `-O`: programs are as fast, and it is less work. */ const FEW: usize = 40; /** No limit is above it. */ const MOST: usize = 128; const LARGE: usize = 4000; const DEEP: u32 = 12; /** The `drop` of a type that is longer is called, except in loops. */ const GLUE: u32 = 12; /** In `seen` and `done`: it calls itself. */ const RING: usize = 3; const FRAME: u32 = 256;
 /// `Func::inl`.
 pub const HINT_: u8 = 1; pub const NEVER: u8 = 2; /** The linker knows its name. */ pub const OUT: u8 = 4;
 /// `Ir::info`: its only `RET` is at its end.
@@ -75,7 +75,7 @@ enum Arg { Val(Ref, u32), Mem((Ref, u32), u32, Ty) }
 struct Ret { sret: (Ref, u32), gret: bool, l: (u32, u32), end: u32, single: bool }
 
 #[derive(Default)]
-struct State { snaps: Vec<(u32, Ref)>, /** What is in memory, of this block: see `cell`. */ cells: Vec<Cell>, /** It has calls with `SIMDC`, see `merge`. */ vecs: bool, ins: Vec<Inst>, /** `at` has places of what went before a loop, out of order. */ moved: bool, extra: Vec<u32>, locals: Vec<Loc>, bigs: Vec<i64>, gcalls: Vec<(u32, u32, u32)>, refs: Vec<u32>, map: Vec<(Ref, u32)>, subs: Vec<Sub>, stack: Vec<(u32, Ty)>, /** Per loop around here with a test that comes at its end: where that is in `old`, and the label of the body. `ends`: where loops end. */ tops: Vec<(u32, u32, u32)>, ends: Vec<u32>, args: Vec<Arg>, dead: bool, took: u32, calls: u32, /** What callees brought to it. */ frame: u32, out: Body, to: Vec<u32>, /// Of an instruction of the result: calls before it << 8 | loops around it.
+struct State { snaps: Vec<(u32, Ref)>, /** What is in memory, of this block: see `cell`. */ cells: Vec<Cell>, /** It has calls with `SIMDC`, see `merge`. */ vecs: bool, ins: Vec<Inst>, /** `at` has places of what went before a loop, out of order. */ moved: bool, extra: Vec<u32>, locals: Vec<Loc>, bigs: Vec<i64>, gcalls: Vec<(u32, u32, u32)>, refs: Vec<u32>, map: Vec<(Ref, u32)>, subs: Vec<Sub>, stack: Vec<(u32, Ty)>, /** Per loop around here with a test that comes at its end: where that is in `old`, and the label of the body. `ends`: where loops end. */ tops: Vec<(u32, u32, u32)>, ends: Vec<u32>, /** Loops that `finish` turns, and those of them around here. */ turns: Vec<Turn>, turned: Vec<Turn>, args: Vec<Arg>, dead: bool, took: u32, calls: u32, /** What callees brought to it. */ frame: u32, out: Body, to: Vec<u32>, /// Of an instruction of the result: calls before it << 8 | loops around it.
     deep: Vec<u32>, open: Vec<u32>, /** See `home`: a local of the body that is copied, and what it is here. */ homes: Vec<(u32, u32)>,
     // See `split` and `values`.
     acc: Vec<Acc>, cops: Vec<Cop>, /** What is written, in order: a local, and if that is in memory where in it and as what type, or `NONE`: anywhere. */ sets: Vec<(u32, u32, Ty)>, lsets: Vec<(u32, u32)>, pos: Vec<u32>, parts: Vec<Part>, first: Vec<u32>, /** When a local got a part last, or stayed whole. */ when: Vec<u32>, split: bool,
@@ -93,6 +93,11 @@ struct Cop { d: u32, doff: u32, s: u32, soff: u32, ty: Ty, /** When it was looke
 /// A part of a local that is split, in a list per local (`first`, `next`: + 1), and the local that it becomes.
 #[derive(Clone, Copy)]
 struct Part { off: u32, size: u32, ty: Ty, loc: u32, sets: u32, next: u32 }
+/// A loop whose test, from label `lab` to branch `br`, comes to its end, where `jmp` leads back; `at`: its `MARK`, `body`: the label behind the test.
+#[derive(Clone, Copy)]
+struct Turn { at: u32, lab: u32, br: u32, jmp: u32, body: u32 }
+/// How many instructions such a test may have.
+const HEAD: usize = 6;
 /// Where a jump leads: to `to`, or behind instruction `behind` of the old code; with a `test`: to the first if its outcome is `yes`, else to the other.
 struct Way { to: u32, behind: u32, test: Ref, yes: bool }
 /// A stretch of the new code in which each instruction is behind the one before, from `start` on. It comes behind instruction `end` of stretch `up`; the last
@@ -119,11 +124,11 @@ const NOT: [u8; 6] = { let mut t = [0; 6]; let l = [(op::EQ, op::NE), (op::LT, o
 impl Sub { fn at(self, l: &mut Loc, depth: u8) -> Sub { l.depth = depth; self } }
 pub struct Inl { pub g: &'static G, /** What `gains` found. */ gain: std::collections::HashMap<(u32, Ty), bool, std::hash::BuildHasherDefault<Mix>>, /** See `flat.rs`. */ pub flats: bool, pub flatter: Option<crate::flat::Flat>, /** Those of the program, or if it has the usual ones those of the library, which are the same with `-O`. */ opt: crate::opt::Opt, s: Box<State>, pool: Vec<Box<State>>, /// The parts of types that are copied: where they are in `leafs`, and how many; `NONE`: it has none.
     leaf: std::collections::HashMap<Ty, (u32, u32), std::hash::BuildHasherDefault<Mix>>, leafs: Vec<(u32, u32, Ty)>, own: Vec<Own>, /// What `callee` found last, by fn and arguments: 0: nothing, 1: a body that comes later than this one in the order, 2: none, else a body.
-    seen: [Vec<(u32, Ty, usize)>; 2], /** See `pre::quiet`. */ quiet: usize, /** What is made for itself: see `pre::BIG`. */ alone: (u32, Ty), /** The fn that is made. */ root: u32, path: Vec<(u32, Ty, u32, bool)>, ring: Vec<(u32, Ty, u32)>, volatile: [u32; 2], /** The real library's fns that ask `ub_checks()`, and whether there are any. */ ub: [u32; 2], asks: bool, /** The instance that is made, while the image is; nothing once it has `CHECKS`. */ pub inst: u32, limit: usize, empty: Ty, /// Makes the IR of a fn of another crate.
+    seen: [Vec<(u32, Ty, usize)>; 4], /** Which of these: 1 for `pre::quiet`, 2 with `few`. */ sort: usize, /** The limit is `FEW`. */ pub few: bool, /** What is made for itself: see `pre::BIG`. */ alone: (u32, Ty), /** The fn that is made. */ root: u32, path: Vec<(u32, Ty, u32, bool)>, ring: Vec<(u32, Ty, u32)>, volatile: [u32; 2], /** The real library's fns that ask `ub_checks()`, and whether there are any. */ ub: [u32; 2], asks: bool, /** The instance that is made, while the image is; nothing once it has `CHECKS`. */ pub inst: u32, limit: usize, empty: Ty, /// Makes the IR of a fn of another crate.
     first: Option<crate::fx::Fx<'static>> }
 
 impl Inl {
-    pub fn new(g: &'static G) -> Self { let opt = if g.libopt { crate::opt::Opt::level(true) } else { g.opt }; let ub = ["check_language_ub", "check_library_ub"].map(|n| g.syms.find(n).unwrap_or(NONE)); Inl { g, gain: Default::default(), flats: g.libopt, flatter: None, opt, root: NONE, s: Default::default(), pool: vec![], leaf: Default::default(), leafs: vec![], own: vec![], seen: [vec![(0, 0, 0); 4096], vec![]], alone: (NONE, 0), quiet: 0, ub, asks: ub[0] != NONE, path: vec![], ring: vec![], volatile: ["read_volatile", "write_volatile"].map(|n| g.syms.find(n).unwrap_or(NONE)), inst: NONE, limit: opt.limit as usize, empty: g.intern_tuple(&[]), first: None } }
+    pub fn new(g: &'static G) -> Self { let opt = if g.libopt { crate::opt::Opt::level(true) } else { g.opt }; let ub = ["check_language_ub", "check_library_ub"].map(|n| g.syms.find(n).unwrap_or(NONE)); Inl { g, gain: Default::default(), flats: g.libopt, flatter: None, opt, root: NONE, s: Default::default(), pool: vec![], leaf: Default::default(), leafs: vec![], own: vec![], seen: [const { vec![] }; 4], alone: (NONE, 0), sort: 0, few: false, ub, asks: ub[0] != NONE, path: vec![], ring: vec![], volatile: ["read_volatile", "write_volatile"].map(|n| g.syms.find(n).unwrap_or(NONE)), inst: NONE, limit: opt.limit as usize, empty: g.intern_tuple(&[]), first: None } }
 
     // ------------------------------------------------------------ the callee
     /// The first body of fn or closure `f`, if it has one and may be taken in at all.
@@ -163,7 +168,7 @@ impl Inl {
         let fx = self.first.get_or_insert_with(|| crate::fx::Fx::new(g));
         match crate::guard(|| f(g, fx)) { Ok(k) => Some(unsafe { &*k }), Err(_) => { self.first = None; None } }
     }
-    fn limit(&self, f: u32) -> usize { let g = self.g; if f & CLOF != 0 || f < g.base.fns || f >= *g.dfn0 || g.fns[f as usize].inl & HINT_ != 0 { HINTED.max(self.limit) } else { self.limit } }
+    fn limit(&self, f: u32) -> usize { let g = self.g; if f & CLOF != 0 || f < g.base.fns || f >= *g.dfn0 || g.fns[f as usize].inl & HINT_ != 0 { if self.few { FEW } else { HINTED }.max(self.limit) } else { self.limit } }
     /// The finished body of `f` for arguments `t` (a tuple type), if it is small enough to be made and calls itself nowhere, not through others either.
     pub fn callee(&mut self, f: u32, t: Ty) -> Option<&'static Kept> {
         let k = self.callee0(f, t);
@@ -178,7 +183,7 @@ impl Inl {
     fn callee0(&mut self, f: u32, t: Ty) -> Option<&'static Kept> {
         let t = if t == self.empty { t::UNIT } else { t };
         let c = (f.wrapping_mul(0x9E37_79B1) ^ t.wrapping_mul(0x85EB_CA77)) as usize >> 13 & 4095;
-        let e = self.seen[self.quiet][c];
+        let e = self.seen[self.sort][c];
         if e.2 == 0 || (e.0, e.1) != (f, t) {
             // One that is being made, or was found to be in a circle with one that is.
             if let Some(n) = self.path.iter().position(|x| (x.0, x.1) == (f, t)).map(|n| n as u32).or_else(|| self.ring.iter().find(|x| (x.0, x.1) == (f, t)).map(|x| x.2)) { let x = self.path.last_mut().unwrap(); x.2 = x.2.min(n); self.path[n as usize].3 = true; return None; }
@@ -186,7 +191,7 @@ impl Inl {
             let r = self.callee1(f, t);
             if r == 0 { return None; }
             // While a circle is not all seen, each call into it counts.
-            if r != RING || self.ring.is_empty() { self.seen[self.quiet][c] = (f, t, r); }
+            if r != RING || self.ring.is_empty() { self.seen[self.sort][c] = (f, t, r); }
             return if r <= RING { None } else { Some(unsafe { &*(r as *const Kept) }) };
         }
         if e.2 <= RING { return None; }
@@ -202,10 +207,10 @@ impl Inl {
     fn callee1(&mut self, f: u32, t: Ty) -> usize {
         let g = self.g;
         // Many are there already, made by who may.
-        let slot = g.done[self.quiet].slot(f, t);
+        let slot = g.done[self.sort].slot(f, t);
         let p = slot.load(Acquire); if p > RING { return p; }
         let Some(mut k) = (if f == FSPREAD { self.with(|_, fx| { fx.spread(g.tuple_of(t)); fx.b.keep(g) }) } else { self.first(f) }) else { return 2 };
-        if k.stop != 0 || k.cabi || !k.hops.is_empty() || self.len(k) > 4 * self.limit(f) { return 2; }
+        if k.stop != 0 || k.cabi || !k.hops.is_empty() || k.insts.len() > 4 * self.limit(f) && self.len(k) > 4 * self.limit(f) { return 2; }
         let done = self.known(f); if k.late && !done { return 2; }
         if self.path.len() > 300 { return 0; }
         loop { match slot.load(Acquire) {
@@ -271,7 +276,7 @@ impl Inl {
     }
     /// The body for code of its own, where a call of it is left.
     pub fn alone(&mut self, f: u32, t: Ty) -> Option<&'static Kept> { self.start(f); self.alone = (f, if t == self.empty { t::UNIT } else { t }); self.callee(f, t) }
-    fn start(&mut self, root: u32) { self.root = root; self.alone = (NONE, 0); self.path.clear(); self.ring.clear(); self.quiet = crate::pre::quiet() as usize; if self.seen[self.quiet].is_empty() { self.seen[self.quiet] = vec![(0, 0, 0); 4096]; } }
+    fn start(&mut self, root: u32) { self.root = root; self.alone = (NONE, 0); self.path.clear(); self.ring.clear(); self.sort = crate::pre::quiet() as usize | (self.few as usize) << 1; if self.seen[self.sort].is_empty() { self.seen[self.sort] = vec![(0, 0, 0); 4096]; } }
 
     // ------------------------------------------------------------ making instructions
     fn put(&mut self, op: u8, x: u16, ty: Ty, a: u32, b: u32) -> Ref { let s = &mut self.s; s.ins.push(Inst { op, uses: 0, x, ty, a, b }); s.to.push(0); mk(TMP, s.ins.len() as u32 - 1) }
@@ -782,7 +787,7 @@ impl Inl {
         if own {
             let (f, a) = self.own_drop(t)?;
             if self.s.stack.contains(&(f, a)) { return None; }
-            let k = self.callee(f, a)?; if !self.fits(f, k, false) { return None; }
+            let k = self.callee(f, a)?; if !self.fits(f, k, false) { return None; } if self.s.open.is_empty() && k.cost > GLUE { return None; }
         }
         if g.is_box(t) { return Some(0); }
         let l = g.drop_fields(t);
@@ -1157,6 +1162,12 @@ impl Inl {
     }
     /// `v` was stored as a value of type `ty`: a reference is never 0.
     fn full(&mut self, v: Ref, ty: Ty) { if self.s.jump && rk(v) == TMP && is_ref(ty) { let at = self.s.tick; self.s.facts.push(Fact { r: v, v: 0, not: true, at }); } }
+    /// The place where a reference goes may also hold 0, and then its type is another: `None`. In a body that others take in a `CAST` tells them that this is one.
+    fn known_ref(&mut self, v: Ref, from: Ty, to: Ty) -> Ref {
+        if self.path.is_empty() || !self.s.jump || !is_ref(from) || !matches!(rk(v), TMP | LOC) || kind(self.g, to) & 3 != 3 { return v; }
+        if rk(v) == TMP { let i = self.s.ins[ri(v)]; if i.op == op::CAST && is_ref(i.b) { return v; } }
+        self.u(v); self.put(op::CAST, 0, t::USIZE, v, from)
+    }
     /// As `now`, without a use.
     fn peek(&self, r: Ref) -> Ref { if r == NOREF { return r; } match rk(r) { TMP => self.s.vals[ri(r)], LOC => { let f = self.s.kn[ri(r)]; if f != NOREF { f } else { r } } _ => r } }
     /// The operand as it is now.
@@ -1396,7 +1407,7 @@ impl Inl {
             }
             op::STORE => {
                 let v = self.now(i.b);
-                if let Some(q) = self.hit((i.a, i.x as u32)) { self.full(v, i.ty); let v = self.conv(v, i.ty, q.ty); self.full(v, i.ty); self.assign(q.loc, v, q.sets == 1); return; }
+                if let Some(q) = self.hit((i.a, i.x as u32)) { self.full(v, i.ty); let v = self.conv(v, i.ty, q.ty); let v = self.known_ref(v, i.ty, q.ty); self.full(v, i.ty); self.assign(q.loc, v, q.sets == 1); return; }
                 let (a, o) = self.place(i.a, i.x as u32); self.uv(a); self.u(v); let at = self.put(op::STORE, o as u16, i.ty, a, v); self.stored(a, o, i.ty, v);
                 if v != NOREF && i.ty != NONE { self.had(op::LOAD, i.ty, a, o, ri(at) as u32, v); }
             }
@@ -1418,7 +1429,7 @@ impl Inl {
                 let a = self.now(i.a);
                 if let Some(v) = self.cval(a).filter(|_| g.pw != 4 || i.ty != i.b) { let t = kind(g, i.ty); let v = crate::ir::fcast(v, kind(g, i.b), t); if !(t & FL != 0 && nan(v, t)) { self.s.vals[k] = self.imm(v); return; } }
                 // The same 64 bits.
-                if rk(a) == TMP && a != NOREF && self.s.jump { let (x, y) = (kind(g, i.ty), kind(g, i.b)); if (x | y) & FL == 0 && x & 3 == 3 && y & 3 == 3 && x != 0 && y != 0 { self.s.vals[k] = a; if is_ref(i.b) && !is_ref(i.ty) { self.full(a, i.b); } return; } }
+                if rk(a) == TMP && a != NOREF && self.s.jump { let (x, y) = (kind(g, i.ty), kind(g, i.b)); if (x | y) & FL == 0 && x & 3 == 3 && y & 3 == 3 && x != 0 && y != 0 { self.full(a, i.b); let a = if is_ref(i.b) && !is_ref(i.ty) { self.known_ref(a, i.b, i.ty) } else { a }; self.s.vals[k] = a; if is_ref(i.b) && !is_ref(i.ty) { self.full(a, i.b); } return; } }
                 let v = self.one(op::CAST, i.ty, a, i.b); self.s.vals[k] = v;
                 if is_ref(i.b) && !is_ref(i.ty) { self.full(v, i.b); }
             }
@@ -1647,6 +1658,28 @@ impl Inl {
             _ => false,
         })
     }
+    /// What `b` will ask `callee` for, once each. For a body that is most of the program: several threads can make these before it is looked at.
+    pub fn wishes(&self, b: &Ir) -> Vec<(u32, Ty)> {
+        let g = self.g; let mut l = vec![];
+        if b.cabi || b.stop != 0 || !b.hops.is_empty() || self.skips(b) { return l; }
+        for i in b.insts {
+            let x = match i.op {
+                op::CALL | op::CALLG if b.extra[i.b as usize] & (CCALL | SIMDC) != 0 => None,
+                op::CALL | op::CALLG if i.a & GENF != 0 => {
+                    let (f, s, n) = b.gcalls[(i.a & !GENF) as usize];
+                    let t = if n == TUPLE { res(g, b.ltres, s) } else { let l: Vec<Ty> = b.gargs[s as usize..(s + n) as usize].iter().map(|t| res(g, b.ltres, *t)).collect(); g.intern_tuple(&l) };
+                    if f == FCALL { let mut t = g.tuple_of(t)[0]; while mods(t) != 0 { t = g.deref(t).1; } match g.tys[t as usize] { Tk::Closure(c, a) if !g.lends(t) => Some((CLOF | c, a)), Tk::FnDef(f, a) => self.target(f, a), _ => None } } else if f < NBF { None } else { self.target(f, t) }
+                }
+                op::CALL => Some((i.a, t::UNIT)),
+                op::DROP => { let t = res(g, b.ltres, i.ty); if mods(t) == 0 && g.needs_drop(t) && (g.is_box(t) || g.adt(t).is_some_and(|a| a.drop != 0)) { self.own_drop(t) } else { None } }
+                _ => None,
+            };
+            if let Some(x) = x { l.push(x); }
+        }
+        l.sort_unstable(); l.dedup(); l
+    }
+    /// The body of `f` for `t` is made, for others to find.
+    pub fn ahead_of(&mut self, f: u32, t: Ty) { self.start(NONE); self.callee(f, t); }
     /// Makes code of `b`, the body of `f`, better, if there is anything to do: then `out` has the result.
     pub fn top(&mut self, f: u32, b: &Ir) -> Option<Ir<'_>> {
         if b.cabi || b.stop != 0 || !b.hops.is_empty() || self.skips(b) { return None; }
@@ -1660,27 +1693,43 @@ impl Inl {
     // ------------------------------------------------------------ the second walk
     fn finish(&mut self, b: &Ir) {
         let g = self.g;
+        // A body that others take in: they turn its loops.
+        let small = self.path.last().map_or(0, |p| self.limit(p.0));
         let s = &mut self.s;
         if std::mem::take(&mut s.moved) { s.at.sort_by_key(|a| a.i); }
         let n = s.ins.len();
         // Backwards: what nobody needs goes, and with it what only that needed.
+        // The next two that stay; per loop around here its end and, if that jumps back, where; the loops whose test comes to their end.
+        let (mut n1, mut n2) = (n, n); s.tops.clear(); s.turns.clear();
+        if s.lift { s.pos.clear(); s.pos.resize(s.refs.len(), 0); }
         for k in (0..n).rev() {
             let mut i = s.ins[k];
+            if i.op == MARK { if i.a != 0 { if s.lift { s.around(k, i.a); } (n1, n2) = (k, n1); } continue; }
             // Most only compute.
             let gone = if READS[i.op as usize] & 8 != 0 { s.to[k] == 0 } else { match i.op {
                 op::SET => s.locals[i.a as usize].reads == 0 && s.locals[i.a as usize].flags & MEM == 0,
-                op::LABEL => s.refs[i.a as usize] == 0,
-                op::BRT | op::BRF => { if s.jump && rk(i.a) == TMP && (op::LT..=op::GE).contains(&s.ins[ri(i.a)].op) && rk(s.ins[ri(i.a)].b) == IMM { s.range(g, k); } continue; }
-                _ => continue,
+                op::LABEL => { if s.lift { s.pos[i.a as usize] = k as u32; } s.refs[i.a as usize] == 0 }
+                op::BRT | op::BRF => {
+                    // Over a jump: it is turned around, and the jump goes.
+                    if s.jump && n2 < n && s.ins[n1].op == op::JMP && s.ins[n2].op == op::LABEL && s.ins[n2].a == i.b && s.ins[n1].a != i.b {
+                        let none = Inst { op: op::NOP, uses: 0, x: 0, ty: 0, a: 0, b: 0 };
+                        s.ins[k] = Inst { op: if i.op == op::BRT { op::BRF } else { op::BRT }, b: s.ins[n1].a, ..i }; s.ins[n1] = none;
+                        s.refs[i.b as usize] -= 1; if s.refs[i.b as usize] == 0 { s.ins[n2] = none; }
+                        i = s.ins[k];
+                    }
+                    if s.jump && rk(i.a) == TMP && (op::LT..=op::GE).contains(&s.ins[ri(i.a)].op) && rk(s.ins[ri(i.a)].b) == IMM { s.range(g, k); } (n1, n2) = (k, n1); continue; }
+                _ => { (n1, n2) = (k, n1); continue; }
             } };
             if gone {
                 let (to, locals) = (&mut s.to, &mut s.locals);
                 each_ref(&mut i, &mut s.extra, |r| match rk(*r) { TMP => to[ri(*r)] -= 1, LOC => locals[ri(*r)].reads -= 1, _ => {} });
                 s.ins[k] = Inst { op: op::NOP, uses: 0, x: 0, ty: 0, a: 0, b: 0 };
-            }
+            } else { (n1, n2) = (k, n1); }
         }
+        if !s.turns.is_empty() && small != 0 && s.ins.iter().filter(|i| !matches!(i.op, op::NOP | op::LABEL | op::JMP | op::RET | op::RETG)).count() <= small { s.turns.clear(); }
+        let room = n + (HEAD + 4) * s.turns.len();
         let o = &mut s.out;
-        let mut insts = std::mem::take(&mut o.insts); if insts.len() < n { insts.resize(n, Inst { op: op::NOP, uses: 0, x: 0, ty: 0, a: 0, b: 0 }); }
+        let mut insts = std::mem::take(&mut o.insts); if insts.len() < room { insts.resize(room, Inst { op: op::NOP, uses: 0, x: 0, ty: 0, a: 0, b: 0 }); }
         o.clear();
         (o.track, o.def, o.lib) = (b.track, b.def, b.lib & crate::pre::OPT | s.lib & (crate::pre::DEPENDS | crate::pre::ASKS | crate::pre::CHECKED));
         o.ltres.clear(); o.unsorted = true; o.info = 0; o.frame = 0;
@@ -1698,8 +1747,9 @@ impl Inl {
             }
             (locals[l].reads & !NUM) as usize
         }
-        if s.deep.len() < n { s.deep.resize(n, 0); }
-        let (ins, to, locals, refs, at, deep, stack, out) = (&s.ins[..n], &mut s.to[..n], &mut s.locals[..], &mut s.refs[..], &s.at[..], &mut s.deep[..n], &mut s.open, &mut insts[..n]);
+        if s.deep.len() < room { s.deep.resize(room, 0); }
+        let (ins, to, locals, refs, at, deep, stack, out) = (&s.ins[..n], &mut s.to[..n], &mut s.locals[..], &mut s.refs[..], &s.at[..], &mut s.deep[..room], &mut s.open, &mut insts[..room]);
+        let (turns, mut held, mut turned) = (&mut s.turns, None::<Turn>, std::mem::take(&mut s.turned));
         macro_rules! loc { ($l:expr) => { { let l = $l as usize; let r = locals[l].reads; if r & NUM != 0 { (r & !NUM) as usize } else { number(o, locals, l) } } } }
         macro_rules! lab { ($l:expr) => { { let l = $l as usize; if refs[l] & NUM == 0 { refs[l] = NUM | o.labels.len() as u32; o.labels.push(Lab { refs: 0, alias: 0 }); } refs[l] & !NUM } } }
         let _ = lab!(0);
@@ -1729,15 +1779,24 @@ impl Inl {
             let mut i = ins[k];
             let uses = std::mem::replace(&mut to[k], p);
             if i.op == MARK {
+                if i.a == 1 && turns.last().is_some_and(|t| t.at == k as u32) {
+                    // Not if somebody jumps to its start from outside.
+                    held = turns.pop().filter(|t| refs[ins[t.lab as usize].a as usize] & NUM == 0); if held.is_some() { continue; }
+                }
                 if i.a == 1 { o.loops.push(LoopRange { start: p, end: 0, calls: o.ncalls }); stack.push(o.loops.len() as u32 - 1); }
                 else if i.a == 2 { let l = stack.pop().unwrap() as usize; (o.loops[l].end, o.loops[l].calls) = (p, o.ncalls); }
                 if i.a != 0 { out[p as usize] = Inst { a: 0, b: 0, ..i }; deep[p as usize] = 0; p += 1; }
                 continue;
             }
-            let last = p.wrapping_sub(1) as usize;
-            each_ref(&mut i, &mut extra, |r| match rk(*r) {
-                TMP => {
-                    let t = to[ri(*r)] as usize; *r = mk(TMP, t as u32);
+            // A value that is needed here.
+            macro_rules! value { ($r:expr) => { {
+                    let r: &mut Ref = $r; let t = to[ri(*r)] as usize; *r = mk(TMP, t as u32);
+                    // It went into a local that has not changed since, nor does further down in a loop around here: so it is read there, and does not need a register of its own.
+                    let y = if t + 1 < p as usize { out[t + 1] } else { out[t] };
+                    if s.jump && y.op == op::SET && y.b == *r && o.locals[y.a as usize].last_mod as usize == t + 2 && stack.last().is_none_or(|&l| o.loops[l as usize].start as usize <= t) && out[t].uses != 255 && out[t].x & CROSS == 0 {
+                        out[t].uses -= 1; if out[t].uses == 1 && y.a < (HINT - HLOC) as u32 && out[t].x == 0 && out[t].op != op::RET2 { out[t].x = HLOC + y.a as u16; }
+                        *r = mk(LOC, y.a); mention(o, stack, y.a as usize, p);
+                    } else {
                     if out[t].x & CROSS == 0 && ((t as u32) < block || (t as u32) < call) {
                         let l = o.locals.len() as u32;
                         let (d, y) = (deep[t] as u8, out[t]);
@@ -1748,14 +1807,42 @@ impl Inl {
                         out[t].x = CROSS | l.min(HINT as u32) as u16;
                     }
                     if out[t].x & CROSS != 0 { let h = out[t].x & HINT; let l = if h != HINT { h as usize } else { o.bigcross.iter().find(|c| c.0 == t as u32).unwrap().1 as usize }; mention(o, stack, l, p); }
+                    }
+            } } }
+            if let Some(t) = held { if i.op == op::LABEL && k < t.br as usize { continue; } }
+            // The end of such a loop: who jumped to its start comes here.
+            if i.op == op::JMP && turned.last().is_some_and(|t| t.jmp == k as u32) {
+                let t = turned.pop().unwrap();
+                if refs[i.a as usize] & NUM != 0 || refs[i.a as usize] > 1 { let l = lab!(i.a); out[p as usize] = Inst { op: op::LABEL, uses: 0, x: 0, ty: 0, a: l, b: 0 }; deep[p as usize] = o.ncalls << 8 | stack.len() as u32; p += 1; block = p; }
+                let mut new = [0u32; HEAD]; let mut nn = 0;
+                for j in t.lab as usize + 1..=t.br as usize {
+                    let mut c = ins[j]; if c.op == op::NOP { continue; }
+                    let was = out[to[j] as usize];
+                    each_ref(&mut c, &mut [], |r| match rk(*r) {
+                        TMP if ri(*r) > t.lab as usize => { let q = (t.lab as usize + 1..ri(*r)).filter(|&j| ins[j].op != op::NOP).count(); *r = mk(TMP, new[q]); }
+                        TMP => { let d = to[ri(*r)] as usize; out[d].uses = out[d].uses.saturating_add(1); value!(r) }
+                        LOC => { let l = loc!(ri(*r)); *r = mk(LOC, l as u32); mention(o, stack, l, p) }
+                        _ => {}
+                    });
+                    if j == t.br as usize { c.op = if c.op == op::BRT { op::BRF } else { op::BRT }; c.b = t.body; o.labels[t.body as usize].refs += 1; } else { new[nn] = p; nn += 1; c.uses = was.uses; if was.x == FUSED { c.x = FUSED; } }
+                    out[p as usize] = c; deep[p as usize] = o.ncalls << 8 | stack.len() as u32; p += 1;
                 }
+                let x = ins[t.br as usize].b;
+                if !ins[k + 1..].iter().take_while(|i| i.op == op::NOP || i.op == op::LABEL).any(|i| i.op == op::LABEL && i.a == x) {
+                    let l = lab!(x); o.labels[l as usize].refs += 1; out[p as usize] = Inst { op: op::JMP, uses: 0, x: 0, ty: 0, a: l, b: 0 }; deep[p as usize] = o.ncalls << 8 | stack.len() as u32; p += 1;
+                }
+                continue;
+            }
+            let last = p.wrapping_sub(1) as usize;
+            each_ref(&mut i, &mut extra, |r| match rk(*r) {
+                TMP => value!(r),
                 LOC => { let l = loc!(ri(*r)); *r = mk(LOC, l as u32); mention(o, stack, l, p) }
                 ADDR => { let l = loc!(ri(*r)); *r = mk(ADDR, l as u32); let x = &mut o.locals[l]; x.flags |= MEM; x.end = u32::MAX; x.weight = 1; x.start = x.start.min(p); }
                 _ => {}
             });
             i.uses = uses.min(255) as u8;
             // Most only compute.
-            if READS[i.op as usize] & 8 != 0 { out[p as usize] = i; deep[p as usize] = o.ncalls << 8 | stack.len() as u32; p += 1; cost += 1; continue; }
+            if READS[i.op as usize] & 8 != 0 { out[p as usize] = i; deep[p as usize] = o.ncalls << 8 | stack.len() as u32; p += 1; cost += !(i.op == op::CAST && i.ty == t::USIZE && is_ref(i.b)) as u32; continue; }
             match i.op { op::SET => i.a = loc!(i.a) as u32, op::LABEL | op::JMP => i.a = lab!(i.a), op::BRT | op::BRF => i.b = lab!(i.b), _ => {} }
             // Hints are for values with one use.
             if i.op == op::SET && rk(i.b) == TMP && ri(i.b) == last && out[last].uses == 1 && i.a < (HINT - HLOC) as u32 && out[last].x == 0 && out[last].op != op::RET2 { out[last].x = HLOC + i.a as u16; }
@@ -1786,7 +1873,17 @@ impl Inl {
             // What it adds where it is taken in: the jumps to its end and what puts the result together mostly go there.
             cost += match i.op { op::LABEL | op::RET | op::RETG | op::JMP | op::SETVAR => 0, op::STORE => (i.a != sret || sret == NOREF) as u32, _ => 1 };
             out[p as usize] = i; deep[p as usize] = ncall << 8 | stack.len() as u32; p += 1;
+            // Behind the first test the loop starts.
+            if let Some(mut t) = held { if t.br == k as u32 {
+                held = None;
+                o.loops.push(LoopRange { start: p, end: 0, calls: o.ncalls }); stack.push(o.loops.len() as u32 - 1);
+                out[p as usize] = Inst { op: op::NOP, uses: 0, x: 0, ty: 0, a: 0, b: 0 }; deep[p as usize] = 0; p += 1;
+                t.body = o.labels.len() as u32; o.labels.push(Lab { refs: 0, alias: 0 });
+                out[p as usize] = Inst { op: op::LABEL, uses: 0, x: 0, ty: 0, a: t.body, b: 0 }; deep[p as usize] = o.ncalls << 8 | stack.len() as u32; p += 1; block = p;
+                turned.push(t);
+            } }
         }
+        s.turned = turned;
         insts.truncate(p as usize); (o.insts, o.extra, o.cost) = (insts, extra, cost);
         if s.ndrops != 0 { o.ndrops = s.ndrops; }
         if !o.due.is_empty() {
@@ -1801,6 +1898,29 @@ impl Inl {
     }
 }
 impl State {
+    /// For `finish`, backwards at a `MARK`: the loop that starts here is noted in `turns` if it starts with a test that leads out of it, whose values nobody else needs, and ends with a jump back.
+    fn around(&mut self, k: usize, a: u32) {
+        if a == 2 {
+            let mut e = k; while e > 0 && self.ins[e - 1].op == op::NOP && self.ins[e - 1].a == 0 { e -= 1; }
+            self.tops.push((k as u32, e.wrapping_sub(1) as u32, if e > 0 && self.ins[e - 1].op == op::JMP { self.ins[e - 1].a } else { NONE })); return;
+        }
+        let Some((end, jmp, l)) = self.tops.pop() else { return };
+        let mut j = k + 1; while j < end as usize && self.ins[j].op == op::NOP && self.ins[j].a == 0 { j += 1; }
+        let lab = j; if l == NONE || jmp as usize <= lab || self.ins[lab].op != op::LABEL || self.ins[lab].a != l { return; }
+        let (mut own, mut all, mut many) = (0, 0, 0);
+        loop {
+            j += 1; if j >= jmp as usize { return; }
+            let i = self.ins[j];
+            if i.op == op::NOP { if i.a != 0 { return; } continue; }
+            many += 1; if many > HEAD { return; }
+            for (m, r) in [(1, i.a), (2, i.b)] { if READS[i.op as usize] & m != 0 { match rk(r) { TMP if ri(r) > lab => own += 1, ADDR => return, _ => {} } } }
+            match i.op {
+                op::BRT | op::BRF => { if own == all && many > 1 && self.pos[i.b as usize] > end { self.turns.push(Turn { at: k as u32, lab: lab as u32, br: j as u32, jmp, body: 0 }); } return; }
+                op::LOAD | op::CAST | op::NOT | op::PADD | op::ELEM | op::WADD | op::WSUB | op::AND | op::OR | op::XOR | op::EQ..=op::GE => all += self.to[j],
+                _ => return,
+            }
+        }
+    }
     /// `x >= lo && x <= hi` with constants, whose second branch is at `k`, is one test: `x - lo <= hi - lo` without a sign.
     fn range(&mut self, g: &G, k: usize) {
         let prev = |s: &Self, mut j: usize| loop { if j == 0 { return usize::MAX; } j -= 1; if s.ins[j].op != op::NOP || s.ins[j].a != 0 { return j; } };

@@ -104,6 +104,13 @@ Recommended: the second, with step 3; the first only if a real crate shows a nee
 - The functions are behind a symbol, their names and helper attributes only in rustc's metadata. The host reads just those records, and checks them against the number of functions and the list of distances behind them. If that does not fit, it says so and stops.
 - By hand: `DERUST_MACRO_HOST=macrohost tools/realcrates.py COMPILER --trees`. Without it derust takes no dylib, and cargo projects with macros from rustc do not build.
 
+## As built: step 3
+`--crate-type proc-macro` with `--std real`: a program on the real `proc_macro` crate, unchanged. The images of `getopts`, `test`, `rustc_literal_escaper`, `proc_macro` and `derust_macros` are made next to that of std when a program first needs them (`realstd::more`): `test` with `--test`, `derust_macros` for crates of macros, and what is named by `extern crate` or `--extern NAME` in another go.
+
+`derust_macros` is ours: `lib/proc_macro.rs` (frames, tokens, the loop) as a module, `lib/pm_server.rs` (rustc's side of `proc_macro::bridge`, shared with `tools/macrohost.rs`) and `lib/pm_main.rs`. The `main` that the compiler makes (`Fx::macros`) calls `derive(f, "Name")` and so on for each macro, then `serve`. The table that `pm.rs` looks for is a constant of the program. So calls go over the real bridge within the child; what that costs has not been measured yet.
+
+Compiling such a crate of four macros takes 17 ms on the Mac, 13 of them for instances of the library. `tests/procmac.py` runs all cases this way, too.
+
 ## What the library must have
 In order, by what is named in the code of the four crates (lines of 2.0.117 and its companions), without comments:
 

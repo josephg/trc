@@ -1,4 +1,4 @@
-rust 1.100.1 20ddd01716a87c0fcf06ae4752d85a4abc15bcdf 55a8e82ee489d910
+rust 1.100.1 20ddd01716a87c0fcf06ae4752d85a4abc15bcdf 55855a13386de816
 ? aarch64-apple-darwin wasm32-unknown-unknown wasm32-wasip1 x86_64-unknown-linux-gnu
 = alloc/src/boxed.rs
 2058 0 0 #[lang = "box_drop"] trait BoxDrop { fn whole(&mut self); } impl<T: ?Sized, A: Allocator> BoxDrop for Box<T, A> { fn whole(&mut self) { unsafe { ptr::drop_in_place(self.0.as_ptr()); Drop::drop(self); ptr::drop_in_place(&mut self.1); } } } 
@@ -85,6 +85,25 @@ rust 1.100.1 20ddd01716a87c0fcf06ae4752d85a4abc15bcdf 55a8e82ee489d910
 74-75
 = portable-simd/crates/std_float/src/lib.rs
 163-168
+= proc_macro/src/lib.rs
+1779 0 25 
+= proc_macro/src/quote.rs
+58 4 0 pub 
+= test/src/lib.rs
++/// What derust calls for each `#[test]` of a program, before `derust_run`. `flags`: 1 `#[ignore]`, 2 `#[should_panic]`.
++pub fn derust_test<T: Termination + 'static>(f: fn() -> T, name: &'static str, flags: u32, why: &'static str, expected: &'static str, file: &'static str, line: usize, col: usize, end: usize) {
++    derust_add(TestFn::DynTestFn(Arc::new(move || assert_test_result(f()))), name, flags, why, expected, file, line, col, end);
++}
++pub fn derust_bench<T: Termination + 'static>(f: fn(&mut Bencher) -> T, name: &'static str, flags: u32, why: &'static str, expected: &'static str, file: &'static str, line: usize, col: usize, end: usize) {
++    derust_add(TestFn::DynBenchFn(Arc::new(move |b| assert_test_result(f(b)))), name, flags, why, expected, file, line, col, end);
++}
++fn derust_add(testfn: TestFn, name: &'static str, flags: u32, why: &'static str, expected: &'static str, file: &'static str, line: usize, col: usize, end: usize) {
++    let should_panic = if flags & 2 == 0 { ShouldPanic::No } else if expected.is_empty() { ShouldPanic::Yes } else { ShouldPanic::YesWithMessage(expected) };
++    let desc = TestDesc { name: StaticTestName(name), ignore: flags & 1 != 0, ignore_message: if why.is_empty() { None } else { Some(why) }, source_file: file, start_line: line, start_col: col, end_line: line, end_col: end, should_panic, compile_fail: false, no_run: false, test_type: TestType::Unknown };
++    DERUST.lock().unwrap().push(TestDescAndFn { desc, testfn });
++}
++static DERUST: Mutex<Vec<TestDescAndFn>> = Mutex::new(Vec::new());
++pub fn derust_run() -> ExitCode { let l = std::mem::take(&mut *DERUST.lock().unwrap()); test_main_env_args(&l.iter().collect::<Vec<_>>()) }
 = std/src/lib.rs
 801-801
 806-806

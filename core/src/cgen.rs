@@ -219,7 +219,17 @@ impl Fx<'_> {
     pub(super) fn const_default(&self, q: u32) {
         self.no_generics(q);
         if self.of_lib() || !self.g.own(q) || self.g.feature("generic_const_exprs") || self.g.feature("min_generic_const_args") { return; }
-        for i in q + 1..self.p { let t = self.g.tok(i); if t & 63 == k::IDENT && self.psc.iter().any(|x| x.0 == t >> 6) && self.g.tok(i + 1) != k::COLON && !(i == q + 1 && i + 1 == self.p) { fail(i, "generic parameters may not be used in const operations"); } }
+        // Items and variables of its own may have the same names.
+        let own = [s::FN, s::STRUCT, s::ENUM, s::TRAIT, s::TYPE, s::IMPL, s::CONST, s::STATIC, s::USE, s::MOD, s::LET, s::MATCH];
+        let l = q + 1..self.p;
+        if l.clone().any(|i| { let t = self.g.tok(i); matches!(t & 63, k::MACID | k::NTO) || matches!(t, k::OR | k::OROR) || own.iter().any(|x| t == kw(*x)) }) { return; }
+        for i in l {
+            let t = self.g.tok(i);
+            if t & 63 != k::IDENT || !self.psc.iter().any(|x| x.0 == t >> 6) || i == q + 1 && i + 1 == self.p { continue; }
+            // Not a field, a segment of a path or the name of an argument.
+            if matches!(self.g.tok(i - 1), k::DOT | k::PATH) || matches!(self.g.tok(i + 1), k::COLON | k::EQ) { continue; }
+            fail(i, "generic parameters may not be used in const operations");
+        }
     }
     /// The constant from `p` on names a lifetime from outside, or a `Self` with one?
     #[cold]

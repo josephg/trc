@@ -2,6 +2,9 @@
 use crate::target::{self, Target};
 use std::sync::OnceLock;
 
+/// Lints that the options turn off or make a warning, `*` for all.
+static OFF: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+pub fn lint_off(name: &str) -> bool { OFF.get().is_some_and(|l| l.iter().any(|x| x == "*" || x == name)) }
 #[derive(Clone)]
 pub struct Opts {
     pub input: String, pub target: &'static Target, pub threads: usize, pub time: bool, pub map: bool, pub reps: usize,
@@ -9,7 +12,7 @@ pub struct Opts {
     pub routines: bool,
     /// See `features::chosen`.
     pub features: Vec<String>,
-    pub cfgs: Vec<String>, /* `cfg(debug_assertions)` */ pub asserts: bool, /* `--test` */ pub test: bool, /** See `Crowds::limits`. */ pub crowds: (u32, u32), pub name: String, pub lib: bool, pub cdylib: bool, pub edition: String, pub metadata: String,
+    pub cfgs: Vec<String>, /* `cfg(debug_assertions)` */ pub asserts: bool, /* `--test` */ pub test: bool, /** See `Crowds::limits`. */ pub crowds: (u32, u32), pub name: String, pub lib: bool, pub cdylib: bool, /** A crate of macros. */ pub procmac: bool, pub edition: String, pub metadata: String,
     /// Names of crates and where their images are; another image to stand on (`--image`): all crates in it can be named.
     pub externs: Vec<(String, String)>, pub base: Option<String>,
     /// Other libraries to link (`-l`), as in `link::natives`.
@@ -52,7 +55,7 @@ pub fn tell(level: &str, msg: &str, at: &str) {
 pub fn wrote(file: &str, what: &str) { if JSON.get() == Some(&true) { eprintln!("{{\"$message_type\":\"artifact\",\"artifact\":{},\"emit\":\"{what}\"}}", json(file)); } }
 impl Opts {
     /// For a library that the compiler needs itself.
-    pub fn none(target: &'static Target) -> Opts { Opts { input: String::new(), target, features: target.has(), opt: crate::opt::Opt::level(false), libopt: true, pre: true, bare: false, threads: 0, crowds: (crate::crowd::CROWD, crate::crowd::CROWD), time: false, cdylib: false, map: false, loud: false, unwind: false, aborts: false, remap: vec![], repro: false, reps: 1, routines: false, cfgs: vec![], asserts: true, test: false, name: String::new(), lib: true, edition: "2021".into(), metadata: String::new(), externs: vec![], libs: vec![], base: None, core: false, bin: String::new(), rlib: String::new(), rmeta: String::new(), dep: String::new(), about: String::new() } }
+    pub fn none(target: &'static Target) -> Opts { Opts { input: String::new(), target, features: target.has(), opt: crate::opt::Opt::level(false), libopt: true, pre: true, bare: false, threads: 0, crowds: (crate::crowd::CROWD, crate::crowd::CROWD), time: false, cdylib: false, procmac: false, map: false, loud: false, unwind: false, aborts: false, remap: vec![], repro: false, reps: 1, routines: false, cfgs: vec![], asserts: true, test: false, name: String::new(), lib: true, edition: "2021".into(), metadata: String::new(), externs: vec![], libs: vec![], base: None, core: false, bin: String::new(), rlib: String::new(), rmeta: String::new(), dep: String::new(), about: String::new() } }
 }
 fn bad(m: String) -> ! { eprintln!("error: {m}"); std::process::exit(1) }
 const CODEGEN: &str = "opt ar code-model codegen-units collapse-macro-debuginfo control-flow-guard debug-assertions debuginfo default-linker-libraries dlltool dwarf-version embed-bitcode \
@@ -178,7 +181,7 @@ pub fn parse(args: &[String]) -> Opts {
     // What the file itself says about these; the command line comes first.
     let (ty, own) = free.first().filter(|f| **f != "-").map_or((None, None), |f| inner(f));
     if let (true, Some((t, at))) = (types.is_empty(), &ty) {
-        if !matches!(t.as_str(), "bin" | "lib" | "rlib") && !(t == "cdylib" && target.arch == target::Arch::Wasm32) { error(&format!("unsupported: crate type `{t}`"), &format!("\n --> {}:{}:{}", free[0], at.0, at.1)); std::process::exit(1); }
+        if !matches!(t.as_str(), "bin" | "lib" | "rlib") && !(t == "proc-macro" && last("--std") == Some("real")) && !(t == "cdylib" && target.arch == target::Arch::Wasm32) { error(&format!("unsupported: crate type `{t}`"), &format!("\n --> {}:{}:{}", free[0], at.0, at.1)); std::process::exit(1); }
         types.push(t);
     }
     if let (Some(a), Some(b)) = (last("--crate-name"), &own) { if a != b { bad(format!("`--crate-name` and `#[crate_name]` are required to match, but `{a}` != `{b}`")); } }
@@ -200,8 +203,9 @@ pub fn parse(args: &[String]) -> Opts {
     let test = has("--test");
     // On wasm, a `cdylib` is a program without `main`.
     let cdylib = !test && target.arch == target::Arch::Wasm32 && types.contains(&"cdylib");
+    let procmac = types.contains(&"proc-macro") && last("--std") == Some("real");
     let mut lib = None;
-    for t in types { let l = match t { "bin" => false, "cdylib" if cdylib => false, "cdylib" | "dylib" | "staticlib" | "proc-macro" if test => false, "lib" | "rlib" => true, _ => bad(format!("crate type `{t}` is not supported")) }; if lib.is_some_and(|x| x != l) { bad("several crate types are not supported".into()); } lib = Some(l); }
+    for t in types { let l = match t { "bin" => false, "cdylib" if cdylib => false, "cdylib" | "dylib" | "staticlib" | "proc-macro" if test => false, "proc-macro" if procmac => false, "proc-macro" => bad("crate type `proc-macro` needs `--std real`".into()), "lib" | "rlib" => true, _ => bad(format!("crate type `{t}` is not supported")) }; if lib.is_some_and(|x| x != l) { bad("several crate types are not supported".into()); } lib = Some(l); }
     let lib = !test && lib.unwrap_or(false);
     let out = last("-o");
     let mut opt = crate::opt::Opt::level(level != "0");
@@ -213,14 +217,15 @@ pub fn parse(args: &[String]) -> Opts {
     match codegen("panic").as_str() { "" | "abort" | "immediate-abort" => {} "unwind" if target.unwinds() => {} "unwind" => bad("unsupported: `-C panic=unwind` for this target".into()), v => bad(format!("`-C panic={v}`: abort, unwind or immediate-abort")) }
     // How a compiler of ours finds things; any other `-Z` means nothing here.
     let limit = |n: &str| all("-Z").iter().rev().find_map(|x| x.strip_prefix(n)?.strip_prefix('=')).map_or(crate::crowd::CROWD, |v| v.parse().unwrap_or_else(|_| bad(format!("`-Z {n}={v}` needs a number"))));
-    let stem = format!("{dir}{}{name}{extra}", if lib { "lib" } else { "" });
+    let stem = format!("{dir}{}{name}{extra}", if lib || procmac && !test { "lib" } else { "" });
     crate::INSIDE.store(has("--library"), std::sync::atomic::Ordering::Relaxed);
+    let _ = OFF.set(if last("--cap-lints").is_some_and(|x| matches!(x, "allow" | "warn")) { vec!["*".into()] } else { l.iter().filter(|x| matches!(x.0, "-A" | "-W" | "--allow" | "--warn" | "--force-warn")).map(|x| x.1.replace('-', "_")).collect() });
     if let (true, Some(d)) = (has("--library"), last("--rust-src")) { crate::realstd::overlay(d, target); }
     let mut o = Opts {
         features,
         pre: !has("--no-precompiled") && (libopt || (opt.on | crate::opt::LIB) & !crate::opt::WRAP == crate::opt::Opt::level(true).on), bare: has("--no-checks"), libopt, opt, input: input.to_string(), target, time: has("--time"), map: has("--map"), routines: has("--routines"), repro: has("--reproducible"), unwind, aborts: !test && !unwind && codegen("panic") != "", loud: !has("--no-panic-messages") && codegen("panic") != "immediate-abort",
         remap: { let l: Vec<(String, String)> = all("--remap-path-prefix").iter().map(|x| x.rsplit_once('=').map(|(a, b)| (a.into(), b.into())).unwrap_or_else(|| bad("`--remap-path-prefix` must contain `=` between FROM and TO".into()))).collect(); if last("--remap-path-scope").is_some_and(|s| !s.split(',').any(|x| matches!(x, "macro" | "object" | "all"))) { vec![] } else { l } }, threads: last("-j").map_or(0, |n| n.parse().unwrap_or_else(|_| bad("-j needs a number".into()))), reps: last("--reps").map_or(1, |n| n.parse().unwrap_or_else(|_| bad("--reps needs a number".into()))),
-        asserts, test, crowds: (limit("crowd-items"), limit("crowd-impls")), cfgs: all("--cfg").iter().map(|x| x.to_string()).chain(test.then(|| "test".into())).collect(), edition: last("--edition").unwrap_or("2021").into(), metadata: codegen("metadata"), lib, cdylib, base: last("--image").filter(|x| *x != "none").map(|x| x.into()),
+        asserts, test, crowds: (limit("crowd-items"), limit("crowd-impls")), cfgs: all("--cfg").iter().map(|x| x.to_string()).chain(test.then(|| "test".into())).collect(), edition: last("--edition").unwrap_or("2021").into(), metadata: codegen("metadata"), lib, cdylib, procmac, base: last("--image").filter(|x| *x != "none").map(|x| x.into()),
         core: !(has("--no-core") || has("--routines") || last("--image") == Some("none") || lib && name == "core"),
         externs: vec![], libs: vec![], bin: String::new(), rlib: String::new(), rmeta: String::new(), dep: last("--dep-info").unwrap_or("").into(), about: String::new(), name,
     };
@@ -231,6 +236,8 @@ pub fn parse(args: &[String]) -> Opts {
         // `[priv,noprelude,..:]name[=file]`
         let (n, f) = e.split_once('=').unwrap_or((e, ""));
         let n = n.rsplit_once(':').map_or(n, |x| x.1);
+        // Of the library, for the loop in `drive`.
+        if f.is_empty() && last("--std") == Some("real") && crate::realstd::NAMED.contains(&n) { crate::realstd::WANTED.lock().unwrap().push(crate::realstd::NAMED.iter().find(|x| **x == n).unwrap()); continue; }
         let f = if !f.is_empty() { f.into() } else { all("-L").iter().map(|d| format!("{}/lib{n}.rlib", d.split_once('=').map_or(*d, |d| d.1))).find(|f| std::path::Path::new(f).exists()).unwrap_or_else(|| bad(format!("can't find crate for `{n}`"))) };
         o.externs.push((n.into(), f));
     }
@@ -248,7 +255,7 @@ pub fn parse(args: &[String]) -> Opts {
         let given = f.map(|f| f.to_string()).or(out.filter(|_| alone).map(|o| o.to_string()));
         match e {
             "link" if lib => o.rlib = given.or(out.map(|o| o.into())).unwrap_or(format!("{stem}.rlib")),
-            "link" => o.bin = given.or(out.map(|o| o.into())).unwrap_or(if dir.is_empty() && !has("--crate-name") && !cdylib { "a.out".into() } else { format!("{stem}{}", if target.arch == target::Arch::Wasm32 { ".wasm" } else { "" }) }),
+            "link" => o.bin = given.or(out.map(|o| o.into())).unwrap_or(if dir.is_empty() && !has("--crate-name") && !cdylib && !procmac { "a.out".into() } else { format!("{stem}{}", if target.arch == target::Arch::Wasm32 { ".wasm" } else if procmac && !test { if target.name.contains("apple") { ".dylib" } else { ".so" } } else { "" }) }),
             "metadata" => o.rmeta = given.unwrap_or(format!("{dir}lib{}{extra}.rmeta", o.name)),
             "dep-info" => o.dep = given.unwrap_or(format!("{dir}{}{extra}.d", o.name)),
             _ => bad(format!("`--emit {e}` is not supported")),
@@ -257,7 +264,13 @@ pub fn parse(args: &[String]) -> Opts {
     match last("--std").unwrap_or("own") {
         "own" => {}
         "real" if has("--library") || has("--no-core") || has("--routines") => bad("`--std real` is for programs and their libraries".into()),
-        "real" => if o.base.is_none() { match crate::realstd::image(target, last("--rust-src"), o.opt.has(crate::opt::WRAP) && !o.asserts) { Ok(p) => o.base = Some(p), Err(e) => { error(&e, ""); std::process::exit(1) } } },
+        "real" => if o.base.is_none() { match crate::realstd::image(target, last("--rust-src"), o.opt.has(crate::opt::WRAP) && !o.asserts) { Ok(p) => {
+            o.base = Some(p);
+            let named = std::mem::take(&mut *crate::realstd::WANTED.lock().unwrap());
+            for (n, c) in [("<test>", "test")].into_iter().filter(|_| test).chain([("<macros>", "derust_macros")].into_iter().filter(|_| procmac && !test)).chain(named.into_iter().map(|n| (n, n))) {
+                match crate::realstd::more(c) { Ok(p) => o.externs.push((n.into(), p)), Err(e) => { error(&e, ""); std::process::exit(1) } }
+            }
+        } Err(e) => { error(&e, ""); std::process::exit(1) } } },
         v => bad(format!("`--std {v}`: own or real")),
     }
     o.about = [&o.bin, &o.rlib, &o.rmeta].into_iter().find(|x| !x.is_empty()).cloned().unwrap_or_default();
