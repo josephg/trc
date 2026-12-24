@@ -160,7 +160,7 @@ impl G {
 
 impl Fx<'_> {
     /// `G::life_slots`, also of what is not known yet.
-    fn life_slots(&self, t: Ty) -> u32 { count(t, &|t| self.opened(t)) }
+    pub(super) fn life_slots(&self, t: Ty) -> u32 { count(t, &|t| self.opened(t)) }
     pub(super) fn opened(&self, t: Ty) -> Open {
         let t = self.sh(t);
         if t & LOCAL == 0 || t == NONE { return self.g.opened(t); }
@@ -218,7 +218,10 @@ impl Fx<'_> {
     pub(super) fn bind_names(&mut self, q: u32) {
         let end = self.g.skip_angles(q);
         let l: Vec<u32> = (q + 1..end).map(|i| self.g.tok(i)).filter(|t| t & 63 == k::LIFE).map(|t| t >> 6).collect();
-        self.slo.binders.last_mut().unwrap().names.extend(l.iter().map(|n| (*n, NONE)));
+        // Those in bounds were or will be declared.
+        let names = &mut self.slo.binders.last_mut().unwrap().names;
+        let from = names.len();
+        for n in l { if !names[from..].iter().any(|x| x.0 == n) { names.push((n, NONE)); } }
     }
     /// The next argument, or the result, of a fn pointer or `Fn(..)` begins.
     #[cold]

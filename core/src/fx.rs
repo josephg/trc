@@ -49,6 +49,8 @@ mod ops;
 pub mod slots;
 #[path = "lifetimes.rs"]
 pub mod lifetimes;
+#[path = "regions.rs"]
+pub mod regions;
 #[path = "trail.rs"]
 pub mod trail;
 #[path = "graph.rs"]
@@ -122,7 +124,7 @@ struct LoopCx { due: usize, broken: bool /* there is a `break`, not counting tho
 const TRY: u32 = u32::MAX;
 const TRYBIKE: u32 = u32::MAX - 1;
 impl LoopCx {
-    fn sofar(&self) -> Merge { Merge { out: self.brk, back: false, code: false, ty: self.res.ty(), want: self.want, hint: self.hint, dst: self.dst, slot: self.slot, any: self.res.v() != Unit, mem: self.mem, never: self.never } }
+    fn sofar(&self) -> Merge { Merge { out: self.brk, node: NONE, back: false, code: false, ty: self.res.ty(), want: self.want, hint: self.hint, dst: self.dst, slot: self.slot, any: self.res.v() != Unit, mem: self.mem, never: self.never } }
 }
 /// A place to go back to (`rewind`).
 struct Mark { p: u32, n: u32, x: usize, bs: u32, dead: bool, due: usize, recs: usize, drops: u32, trail: usize }
@@ -131,7 +133,7 @@ struct Mark { p: u32, n: u32, x: usize, bs: u32, dead: bool, due: usize, recs: u
 /// An arm of a `match` whose guard has a `let`, with alternatives of which a value may match several: `A | B if let P = x => y` is read as `A if let P = x => y, B if let P = x => y`.
 /// `at`: the next alternative; `choice`: the one within it, see `Fx::pick_alt`; `names`: what the first one binds.
 struct Again { guard: u32, nested: bool, at: u32, choice: Vec<(u32, u32)>, names: Option<Vec<(u32, Ty)>> }
-struct Merge { /* where the arms so far go */ out: u32, /* whether earlier arms may still be converted */ back: bool, /* all arms are fn items or closures */ code: bool, ty: Ty, want: Ty, hint: Ty, dst: Dst, slot: u32, any: bool, mem: bool, never: bool /* an arm of type `!` */ }
+struct Merge { /* where the arms so far go */ out: u32, /* what has their values, in the trail */ node: u32, /* whether earlier arms may still be converted */ back: bool, /* all arms are fn items or closures */ code: bool, ty: Ty, want: Ty, hint: Ty, dst: Dst, slot: u32, any: bool, mem: bool, never: bool /* an arm of type `!` */ }
 /// `Mac`: the path names a macro; the cursor is back at its start.
 enum P { Mac, Var(u32), Def(Def, Def), SizeOf(Ty), MinMax(Ty, bool), /** A const parameter and its type. */ Par(Ty, Ty), /** A method of a type that has no definition. */ Method(Ty, u32) }
 
@@ -3844,6 +3846,7 @@ impl<'g> Fx<'g> {
     fn deep(&self) -> ! { self.err("nested too deeply") }
     fn unary<const DR: bool>(&mut self, want: Ty, dst: Dst) -> E {
         if crate::par::here() < self.low { self.deep(); }
+        self.tl.val = NONE;
         let t = self.t();
         match t & 63 {
             k::MINUS => {
@@ -3935,8 +3938,10 @@ impl<'g> Fx<'g> {
                     let q = self.p;
                     let e = self.promoted(iw);
                     let e = if iw != NONE && self.g.tok(q) & 63 == k::LC { self.block_tail(iw, e) } else { e };
+                    let n = self.tl.here();
                     if self.tl_on { self.tl.lent(trail::K::Ref, amp); }
                     let r = E::new(self.ptr_to(self.sh(e.ty()), REF), self.addr_of(e));
+                    if self.tl_on { self.tl.point(n, amp, r.ty()); }
                     return if t == k::ANDAND { let v = self.addr_of(r); E::new(self.ptr_to(r.ty(), REF), v) } else { r };
                 }
                 let ext = DR && self.d.ext;
@@ -3945,6 +3950,7 @@ impl<'g> Fx<'g> {
                 let e = self.unary::<DR>(iw, ND);
                 let e = if iw != NONE && !raw && matches!(self.g.tok(q), t if t & 63 == k::LC || t == kw(s::MATCH) || t == kw(s::IF) || t == kw(s::UNSAFE)) { self.block_tail(iw, e) } else { e };
                 let e = if self.sh(e.ty()) == t::NEVER && self.yields(q) { let v = self.newvar(false); self.coerce(e, v) } else { e };
+                let n = self.tl.here();
                 if self.tl_on { self.tl_val(e); if self.sh(e.ty()) == t::NEVER { self.tl_ends(t::NEVER); } self.tl.lent(if m { trail::K::Mut } else if raw { trail::K::Look } else { trail::K::Ref }, amp); }
                 if DR { self.d.extm = ext; }
                 if raw && !self.raw_place(q) { fail(q, "cannot take address of a temporary"); }
@@ -3958,6 +3964,7 @@ impl<'g> Fx<'g> {
                 if self.incl { self.note_ref(v, kd, e.ty()); }
                 if m && self.kctx { if let S(a) = v { let t = self.sh(e.ty()); if t & LOCAL != 0 || self.g.needs_drop(t) { self.lents.push(a); } } }
                 let mut r = E::new(self.ptr_to(self.sh(e.ty()), if raw { if m { CPTR + 1 } else { CPTR } } else { kd }), v);
+                if self.tl_on { self.tl.point(if raw { NONE } else { n }, amp, r.ty()); }
                 if t == k::ANDAND { let v = self.addr_of(r); r = E::new(self.ptr_to(r.ty(), REF), v); }
                 r
             }
@@ -4136,7 +4143,7 @@ impl<'g> Fx<'g> {
                     if !self.is_place(e) { self.begin(e); }
                 }
                 k::LB => { if self.p == self.stop { return e; } if DR { self.d.extm = ext && self.only_fields(self.p); } e = self.index(e, st); }
-                k::LP => { e = self.call_val(e); self.begin(e); }
+                k::LP => { e = self.call_val(e); if self.tl_on { self.tl.flush(); self.tl.val = NONE; } self.begin(e); }
                 k::ODD if self.t() == odd::QUEST && self.on() => { self.p += 1; e = self.question(e); self.begin(e); }
                 _ => return e,
             }
@@ -4592,6 +4599,9 @@ impl<'g> Fx<'g> {
         let ns = std::mem::replace(&mut self.nostruct, false);
         self.counted = (self.p, fun.nparams - skip | (fun.vari as u32) << 31);
         self.p += 1;
+        // The receiver is an argument that was read already.
+        let mut given = if self.tl_on { let l: Vec<u32> = (0..skip).map(|_| self.tl.here()).collect(); self.tl.flush(); l } else { vec![] };
+        let at = if skip != 0 && self.tl_on { self.tl.val_tk } else { st };
         let h = self.hints.len();
         let want = if skip == 0 { want } else { std::mem::replace(&mut self.mwant, NONE) };
         if want != NONE && fun.np != 0 && skip < fun.nparams { self.expect(f, gv, ret, want, skip); }
@@ -4611,6 +4621,7 @@ impl<'g> Fx<'g> {
             // An argument that has an expected type is made that, whatever the bounds say.
             if early && self.hint(pt, h) == NONE { self.rewatch(); self.poll(false); }
             if fun.nb != 0 && !obliged && pt & LOCAL != 0 && mods(pt) != 0 && self.is_var(self.der(pt).1) { obliged = self.arg_ref(f, gv, pt); early |= obliged; } else { if self.tl_on && fun.nb != 0 { self.tl.callee = Some((f as u32, gv)); } self.arg(pt, h); }
+            if self.tl_on { given.push(self.tl.here()); self.tl.flush(); self.tl.val = NONE; }
             if !self.eat(k::COMMA) && self.t() != k::RP { self.err("expected `,` or `)`"); }
         }
         if self.t() == k::HASH { self.elem(); }
@@ -4633,6 +4644,7 @@ impl<'g> Fx<'g> {
             return self.emit_call(GENF | (self.b.gcalls.len() as u32 - 1), ret, base, dst, CCALL | 1 | fat);
         }
         self.st = st;
+        if self.tl_on { self.tl_called(f, gv, given, at, ret); }
         self.call_fin(f, fun, ret, obliged, base, dst, gv, want)
     }
     /// The arguments behind the parameters of a variadic fn; their types.
@@ -5645,7 +5657,7 @@ impl<'g> Fx<'g> {
         self.newvar(true)
     }
     fn ret_(&mut self, e: E) {
-        if self.tl_on { self.tl_coerce(self.ret); self.tl.put(trail::K::Stop, 0, self.p.max(1) - 1, 0, 0); }
+        if self.tl_on { self.tl_coerce(self.ret); self.tl.give(NONE); self.tl.put(trail::K::Stop, 0, self.p.max(1) - 1, 0, 0); }
         if self.coro.out != NONE { return self.ready(coro::DONE, Some(e)); }
         let rt = self.ret;
         let e = self.coerce(e, rt);
@@ -5723,17 +5735,20 @@ impl<'g> Fx<'g> {
                     self.counted = (self.p, n as u32);
                     self.p += 1;
                     let s0 = self.due();
+                    let whole = self.tl_whole(tk, ty);
                     for i in 0..n {
                         self.d.ext = ext;
                         if self.t() == k::HASH { self.elem(); }
                         if self.t() == k::RP { self.call_err(format!("this constructor takes {n} arguments")); }
                         self.finit(ty, ds, fields + i);
+                        self.tl_part(whole, trail::El::Field(fields + i));
                         if !self.eat(k::COMMA) && self.t() != k::RP { self.err("expected `,` or `)`"); }
                     }
                     if self.t() == k::HASH { self.elem(); }
                     if !self.eat(k::RP) { self.call_err(format!("this constructor takes {n} arguments")); }
                     self.nostruct = ns;
                     self.land(s0);
+                    self.tl_done(whole, tk, ty);
                     return E::new(ty, v);
                 }
                 if kind != 2 { if kind != 1 { fail(tk, "constructor used without arguments"); } return self.ctor_value(vd, ty, fields, n, tk); }
@@ -5959,6 +5974,7 @@ impl<'g> Fx<'g> {
             self.p = end + 1; self.nostruct = ns; return E::new(ty, S(self.imm(self.g.disc(di(x))))); }
         let (ds, v) = self.aggdst(ty, dst);
         self.tag(x, ds, ty);
+        let whole = self.tl_whole(tk, ty);
         let (s0, ext) = (self.due(), std::mem::take(&mut self.d.ext));
         let mut seen = 0u128;
         let mut cnt = 0;
@@ -5986,6 +6002,7 @@ impl<'g> Fx<'g> {
             cnt += 1;
             self.d.ext = ext;
             if self.peek(1) == k::COLON { self.p += 2; self.finit(ty, ds, fields + i); } else { self.see_named(&self.g.fields[(fields + i) as usize], self.p); let at = self.p; let P::Var(x) = self.path() else { self.p = at; self.finit(ty, ds, fields + i); if !self.eat(k::COMMA) && self.p != end { self.err("expected `,` or `}`"); } continue }; let x = if self.fast == 0 { self.slow_var(x) } else { let x = self.vars[x as usize]; x }; let gv = self.app_args(ty); let fty = self.g.fields[(fields + i) as usize].ty; let fty = self.inst(fty, gv); let e = self.coerce(x, fty); let (_, p, off) = self.fplace(ty, ds.p, ds.off, fields + i); self.put(Dst { p, off }, e); if self.dr { self.part(fty, p, off); } }
+            self.tl_part(whole, trail::El::Field(fields + i));
             if !self.eat(k::COMMA) && self.p != end { self.err("expected `,` or `}`"); }
         }
         if self.p != end { self.err("expected `}`"); }
@@ -5996,6 +6013,7 @@ impl<'g> Fx<'g> {
         if cnt < n && !uni { fail(crate::attr::start_of(self.g, end + 1), format!("missing fields in initializer of `{}`", self.g.tyname(ty))); }
         self.p += 1;
         self.nostruct = ns;
+        self.tl_done(whole, tk, ty);
         E::new(ty, v)
     }
     fn paren(&mut self, want: Ty, dst: Dst) -> E {
@@ -6026,6 +6044,8 @@ impl<'g> Fx<'g> {
             let (ds, v) = self.aggdst(w, dst);
             let mut tys = vec![];
             let mut fix = vec![];
+            let (whole, first_val, start) = if self.tl_on { (self.tl.root(trail::El::Temp, NONE), self.tl.here(), self.p) } else { (NONE, NONE, 0) };
+            if first.is_some() && self.tl_on { self.tl.flush(); self.tl.val = first_val; }
             while self.p < end || first.is_some() {
                 if self.t() == k::HASH { self.elem(); continue; }
                 let i = tys.len() as u32;
@@ -6048,12 +6068,14 @@ impl<'g> Fx<'g> {
                     if self.dr { self.part(n, f, 0); }
                     tys.push(n);
                 }
+                self.tl_part(whole, trail::El::Field(trail::PART | i));
                 if self.p != end && !self.eat(k::COMMA) { self.err("expected `,` or `)`"); }
             }
             let ty = if known { let Tk::Tuple(_, n) = self.g.tys[w as usize] else { unreachable!() }; if tys.len() as u32 != n { self.err("tuple has too few elements"); } w }
                 else if tys.iter().all(|x| x & LOCAL == 0) { self.intern_tuple(&tys) } else { let a = self.ltl.len() as u32; self.ltl.extend(&tys); self.lt.push(Lt::Tuple(a, tys.len() as u32)); LOCAL | (self.lt.len() as u32 - 1) };
             self.land(s0);
             for f in fix { self.b.insts[f as usize].ty = ty; }
+            self.tl_done(whole, start, ty);
             if rk(ds.p) == ADDR && dst.p == NOREF { self.b.locals[ri(ds.p)].ty = ty; }
             E::new(ty, v)
         };
@@ -6237,9 +6259,9 @@ impl<'g> Fx<'g> {
         // Two fresh locals: a scalar uses the first, a fat pointer both, an aggregate the first as memory.
         let hint = want;
         let want = if self.unsized_(want) || want & LOCAL != 0 && self.is_var(want) { NONE } else { want };
-        if dst.p != NOREF || want == t::UNIT { return Merge { out: 0, back: true, code: true, ty: t::NEVER, want, hint, dst, slot: NOREF, any: false, mem: false, never: false }; }
+        if dst.p != NOREF || want == t::UNIT { return Merge { out: 0, node: NONE, back: true, code: true, ty: t::NEVER, want, hint, dst, slot: NOREF, any: false, mem: false, never: false }; }
         let l = self.newlocal(NONE, 0); self.newlocal(NONE, 0);
-        Merge { out: 0, back: true, code: true, ty: t::NEVER, want, hint, dst: Dst { p: mk(ADDR, l), off: 0 }, slot: l, any: false, mem: false, never: false }
+        Merge { out: 0, node: NONE, back: true, code: true, ty: t::NEVER, want, hint, dst: Dst { p: mk(ADDR, l), off: 0 }, slot: l, any: false, mem: false, never: false }
     }
     fn join(&mut self, m: &mut Merge, e: E) {
         if self.sh(e.ty()) == t::NEVER { if self.tl_on { self.tl_ends(t::NEVER); } m.never = true; return; }
@@ -6248,6 +6270,7 @@ impl<'g> Fx<'g> {
         let e = if w == NONE { self.decay(e) } else if m.want == NONE && mods(self.sh(w)) != 0 && mods(self.sh(e.ty())) != 0 { self.lub(m, e) } else { self.coerce(e, w) };
         if !m.any { m.any = true; m.ty = if w != NONE { w } else { e.ty() }; }
         let e = E::new(m.ty, self.rv(e).v());
+        if self.tl_on { self.tl.flush(); if m.node == NONE { m.node = self.tl.root(trail::El::Temp, m.ty); } self.tl.give(m.node); }
         match self.cls(m.ty) {
             Cls::Unit => {}
             c if c == Cls::Agg || m.mem => { m.mem |= self.is_open(m.ty); let d = m.dst; if m.slot != NOREF { self.b.locals[m.slot as usize].ty = m.ty; self.b.locals[m.slot as usize].flags |= MEM; } self.put(d, e); }
@@ -6303,6 +6326,7 @@ impl<'g> Fx<'g> {
     }
     fn merged(&mut self, m: Merge, outer: Dst) -> E {
         if !m.any { return Self::never(); }
+        if self.tl_on { self.tl.flush(); let tk = self.tl.val_tk; self.tl.made(m.node, tk); }
         if m.never && self.is_var(m.ty) { self.divs.push(m.ty); }
         if m.mem { return if outer.p != NOREF { E::new(m.ty, Done) } else { self.pre(E::new(m.ty, L(m.dst.p, m.dst.off))) }; }
         E::new(m.ty, match self.cls(m.ty) { Cls::Unit => Unit, Cls::Scalar => S(mk(LOC, m.slot)), Cls::Fat => F(mk(LOC, m.slot), mk(LOC, m.slot + 1)), Cls::Agg => if outer.p != NOREF { Done } else { M(m.dst.p, m.dst.off) } })
@@ -6797,7 +6821,7 @@ impl<'g> Fx<'g> {
         (self.dead, self.ghost) = (true, false);
         self.div = div | !c.broken;
         self.bind(c.brk);
-        let e = self.merged(Merge { out: c.brk, back: false, code: false, ty: c.res.ty(), want: c.want, hint: c.hint, dst: c.dst, slot: c.slot, any: c.res.v() != Unit, mem: c.mem, never: c.never }, dst);
+        let e = self.merged(Merge { out: c.brk, node: NONE, back: false, code: false, ty: c.res.ty(), want: c.want, hint: c.hint, dst: c.dst, slot: c.slot, any: c.res.v() != Unit, mem: c.mem, never: c.never }, dst);
         if !lab { self.leave(due); } else if tail != drops::LABT { self.outlive(self.cx.len()); }
         (self.d.tail, self.d.out) = (tail, old);
         e
@@ -6811,7 +6835,7 @@ impl<'g> Fx<'g> {
         let head = self.label();
         if !self.dead { self.b.labels[head as usize].refs += 1; self.bind(head); }
         let (brk, cont) = (self.label(), if is_loop { head } else { self.label() });
-        let m = if is_loop { self.merge(want, dst) } else { Merge { out: 0, back: true, code: true, ty: t::NEVER, want: t::UNIT, hint: t::UNIT, dst: ND, slot: NOREF, any: false, mem: false, never: false } };
+        let m = if is_loop { self.merge(want, dst) } else { Merge { out: 0, node: NONE, back: true, code: true, ty: t::NEVER, want: t::UNIT, hint: t::UNIT, dst: ND, slot: NOREF, any: false, mem: false, never: false } };
         if self.tl_on { self.tl.put(trail::K::Loop, 0, self.p, 0, 0); }
         self.cx.push(LoopCx { cond: false, due: self.due(), broken: false, label, brk, cont, res: E::new(t::NEVER, Unit), dst: m.dst, slot: m.slot, want: m.want, hint: m.hint, is_loop, mem: false, never: false });
         head
@@ -6839,7 +6863,7 @@ impl<'g> Fx<'g> {
             (self.dead, self.ghost) = (true, false);
             self.div = div | !c.broken;
             self.bind(c.brk);
-            return self.merged(Merge { out: c.brk, back: false, code: false, ty: c.res.ty(), want: c.want, hint: c.hint, dst: c.dst, slot: c.slot, any: c.res.v() != Unit, mem: c.mem, never: c.never }, dst);
+            return self.merged(Merge { out: c.brk, node: NONE, back: false, code: false, ty: c.res.ty(), want: c.want, hint: c.hint, dst: c.dst, slot: c.slot, any: c.res.v() != Unit, mem: c.mem, never: c.never }, dst);
         }
         if t == kw(s::WHILE) {
             let head = self.enter_loop(label, t::UNIT, ND, false);
@@ -7796,12 +7820,12 @@ impl<'g> Fx<'g> {
             while self.t() == k::HASH { self.param_attrs(u32::MAX); }
             let ty = ptys[i as usize];
             let v = pls[i as usize];
-            if i == 0 && fun.has_self { while self.t() != kw(s::SELF) { self.p += 1; } let n = self.bsym(self.p, s::SELF); self.bound_at = self.p; while self.t() != k::COMMA && self.t() != k::RP { self.p = match self.t() & 63 { k::LT | k::SHL => g.skip_angles(self.p), k::LP | k::LB | k::NTO => self.p + (self.t() >> 6) + 1, _ => self.p + 1 }; } self.push_var(n, ty, v); if self.tl_on { let q = self.bound_at; self.tl_let(q, ty, trail::K::Param); } if self.dr { self.declare(ty, v, true); } self.eat(k::COMMA); continue; }
+            if i == 0 && fun.has_self { while self.t() != kw(s::SELF) { self.p += 1; } let n = self.bsym(self.p, s::SELF); self.bound_at = self.p; while self.t() != k::COMMA && self.t() != k::RP { self.p = match self.t() & 63 { k::LT | k::SHL => g.skip_angles(self.p), k::LP | k::LB | k::NTO => self.p + (self.t() >> 6) + 1, _ => self.p + 1 }; } self.push_var(n, ty, v); if self.tl_on { let q = self.bound_at; self.tl_let(q, ty, trail::K::Param); self.tl.params.push((0, self.tl.nodes.len() as u32 - 1)); } if self.dr { self.declare(ty, v, true); } self.eat(k::COMMA); continue; }
             let q = if self.t() == kw(s::MUT) { self.p + 1 } else { self.p };
             if self.dr { self.declare(ty, v, true); }
             let nt = g.tok(q);
             let anon = g.tok(q + 1) != k::COLON && fun.of_trait().is_some() && self.unnamed(fun.sig + (g.tok(fun.sig) >> 6));
-            if anon {} else if nt & 63 == k::IDENT && g.tok(q + 1) == k::COLON && self.binds(nt >> 6) { let n = self.bsym(q, nt >> 6); self.bound_at = q; self.push_var(n, ty, v); self.p = q; if self.tl_on { self.tl_let(q, ty, trail::K::Param); } } else { self.bind_base = self.undo.len(); let q = self.p; if self.tl_on { self.tl_scrut(ty, q, true); } let (b0, k0) = (self.pends(), self.pn.len()); self.pat1(E::new(ty, v), 0, 0); self.irrefutable(ty, k0, q, exh::PARAM); self.matched(b0); if self.t() != k::COLON { self.err("expected `:`"); } self.p = q; }
+            if anon {} else if nt & 63 == k::IDENT && g.tok(q + 1) == k::COLON && self.binds(nt >> 6) { let n = self.bsym(q, nt >> 6); self.bound_at = q; self.push_var(n, ty, v); self.p = q; if self.tl_on { self.tl_let(q, ty, trail::K::Param); self.tl.params.push((i, self.tl.nodes.len() as u32 - 1)); } } else { self.bind_base = self.undo.len(); let q = self.p; if self.tl_on { self.tl_scrut(ty, q, true); self.tl.params.push((i, self.tl.sc.node)); } let (b0, k0) = (self.pends(), self.pn.len()); self.pat1(E::new(ty, v), 0, 0); self.irrefutable(ty, k0, q, exh::PARAM); self.matched(b0); if self.t() != k::COLON { self.err("expected `:`"); } self.p = q; }
             if !anon { self.skip_to(k::COLON); }
             while self.p < fun.sig + (g.tok(fun.sig) >> 6) && self.t() != k::COMMA { if matches!(self.t() & 63, k::LP | k::LB) { self.p += self.t() >> 6; } if self.at_lt(0) { self.p = self.g.skip_angles(self.p); } else { self.p += 1; } }
             self.p += 1;

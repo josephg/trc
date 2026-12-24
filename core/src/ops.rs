@@ -16,7 +16,7 @@ impl<'g> Fx<'g> {
     pub(super) fn prim(&self, t: Ty) -> bool { t < t::NPRIM && t != t::STR && t != t::UNIT || { let t = self.sh(t); mods(t) == 0 && (t < t::NPRIM && t != t::STR && t != t::UNIT || t & LOCAL != 0 && matches!(self.lt[(t & (LOCAL - 1)) as usize], Lt::Var | Lt::IntVar | Lt::FloatVar)) || mods(t) == 0 && matches!(self.lk(t), Lt::FnPtr(_, _)) || mods(t) != 0 && self.der(t).0 > MUTREF } }
     /// Calls fn `k` of trait `tr` with the arguments queued from `base` on; `tys`: `Self` and the first parameters of the trait.
     pub(super) fn call_tr(&mut self, tr: u32, k: u32, tys: &[Ty], base: usize, dst: Dst, want: Ty) -> E {
-        if self.tl_on { self.tl.flush(); }
+        if self.tl_on { self.tl.flush(); self.tl.val = NONE; }
         let f = (self.g.traits[tr as usize].f0 + k) as usize;
         let gv = self.ltl.len() as u32;
         self.ltl.extend(tys);
@@ -507,10 +507,21 @@ impl<'g> Fx<'g> {
     pub(super) fn question(&mut self, e: E) -> E {
         if !self.tl_on { return self.question0(e); }
         self.tl.flush();
+        let (n, tk, ty) = (self.tl.val, self.tl.val_tk, self.sh(e.ty()));
         self.tl.quiet += 1;
         let r = self.question0(e);
         self.tl.pend = None;
         self.tl.quiet -= 1;
+        self.tl.val = NONE;
+        // What is in `Some` or `Ok`.
+        if let (Some(a), true) = (self.adt_of(ty), n != NONE) {
+            let opt = a == self.lang(La::OPTION);
+            if opt || a == self.lang(La::RESULT) {
+                let v = self.g.variants[(self.g.adts[a as usize].variants + opt as u32) as usize];
+                let n = self.tl.step(n, trail::El::Field(v.fields), r.ty());
+                self.tl.made(n, tk);
+            }
+        }
         if let Some(i) = self.cx.iter().rposition(|c| c.label >= TRYBIKE) { self.tl.put(trail::K::May, 0, self.p, i as u32, 0); }
         r
     }

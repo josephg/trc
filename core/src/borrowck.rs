@@ -62,9 +62,9 @@ impl Maker<'_, '_> {
         let g = self.g;
         eprintln!("trail of {}", g.name(name));
         let f = self.fx.cur;
-        if f != NONE { eprintln!("lifetimes: {:?}", self.fx.known_sig(f)); }
+        if f != NONE { let s = self.fx.known_sig(f); eprintln!("lifetimes: {s:?}"); }
         for (i, e) in self.fx.tl.l.iter().enumerate() {
-            let place = if e.node < self.nodes.len() as u32 && !matches!(e.k, K::Ends | K::Closure | K::Break | K::Continue | K::May) { format!("{} ({})", self.name_of(e.node), if self.ty(e.node) == NONE { "?".into() } else { g.tyname(self.ty(e.node)) }) } else { e.node.to_string() };
+            let place = if e.node < self.nodes.len() as u32 && !matches!(e.k, K::Call | K::Ends | K::Closure | K::Break | K::Continue | K::May) { format!("{} ({})", self.name_of(e.node), if self.ty(e.node) == NONE { "?".into() } else { g.tyname(self.ty(e.node)) }) } else { e.node.to_string() };
             eprintln!("{i:4} {:?} {} {place} {} at {} `{}`", e.k, e.x, e.ty, g.written(e.tk), self.word(e.tk));
         }
     }
@@ -77,6 +77,8 @@ impl Maker<'_, '_> {
             self.changed(&gr, &mut l);
             self.done[i] = gr;
         }
+        // rustc looks at all lifetimes first.
+        l.extend(self.outlives().into_iter().map(|(tk, msg)| Error { tk, msg, of: NONE }));
         l.into_iter().min_by_key(|e| self.g.written(e.tk))
     }
 

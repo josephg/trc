@@ -209,7 +209,7 @@ impl<'a, 'g> Maker<'a, 'g> {
         };
         (if owned { was } else { was & !MINE }) & if x.el == El::Deref { !UNION } else { !0 }
     }
-    fn full(&self, t: Ty) -> Ty {
+    pub fn full(&self, t: Ty) -> Ty {
         if t < LOCAL || t == NONE { return t; }
         let t = self.fx.norm(t, true);
         if t & LOCAL != 0 { NONE } else { t }
@@ -563,7 +563,7 @@ impl<'a, 'g> Maker<'a, 'g> {
                 self.capture(&mut gr, o.tk);
                 self.done.push(gr);
             }
-            K::Nothing => {}
+            K::Give | K::Lend | K::Call | K::Nothing => {}
         }
     }
     fn leave(&mut self, tk: u32) {

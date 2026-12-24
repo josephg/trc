@@ -1,0 +1,446 @@
+//! Which lifetimes of a body must outlive which. The trail says which value goes where (`K::Give`, `K::Call`); by the types of both, each lifetime in the one gets a
+//! relation to that in the other. A lifetime from outside of the fn that has to outlive another one, though nothing says that it does, is an error.
+//!
+//! What is not known of a lifetime is `UNKNOWN`: it has no relations, which can hide an error and never makes one. `Lives::lost` counts those places.
+use super::{graph::*, lifetimes::*, trail::*, *};
+use std::collections::HashMap;
+use std::rc::Rc;
+
+/// How a lifetime or a type may differ where a type is asked for: it may live longer, shorter, neither. 0: it does not matter.
+const CO: u8 = 1;
+const CONTRA: u8 = 2;
+const INV: u8 = 3;
+/// How `b` counts within something that counts as `a`.
+fn within(a: u8, b: u8) -> u8 { match a { CO => b, CONTRA => b >> 1 | (b & 1) << 1, 0 => 0, _ => if b == 0 { 0 } else { INV } } }
+
+/// Why one outlives the other: what rustc blames first comes first.
+#[derive(Clone, Copy, PartialEq, PartialOrd, Debug)]
+pub enum Why {
+    Return,
+    Cast,
+    Argument,
+    Assign,
+    Predicate,
+    Boring,
+}
+impl Why {
+    /// `constraint_interest` of rustc.
+    fn rank(self) -> u8 { match self { Why::Return => 0, Why::Cast | Why::Argument | Why::Assign => 2, Why::Predicate => 4, Why::Boring => 5 } }
+}
+/// `long` outlives `short`. `next`: another one with the same `long`.
+struct Edge { long: u32, short: u32, tk: u32, why: Why, next: u32 }
+
+/// A type with what stands in its slots.
+#[derive(Clone)]
+struct Full { ty: Ty, l: Rc<[u32]> }
+
+/// The variances of the lifetimes and of the types that an ADT has as parameters.
+type Vars = (Vec<u8>, Vec<u8>);
+
+#[derive(Default)]
+pub struct Lives {
+    /// How many there are; first those of the signature.
+    n: u32,
+    edges: Vec<Edge>,
+    first: Vec<u32>,
+    /// Per place, what is in it.
+    of: HashMap<u32, Option<Full>>,
+    /// Parameters of types that have to outlive a lifetime: which, that, where.
+    types: Vec<(u32, u32, u32)>,
+    pub lost: u32,
+}
+impl Lives {
+    fn fresh(&mut self) -> u32 { self.first.push(NONE); self.n += 1; self.n - 1 }
+    fn edge(&mut self, long: u32, short: u32, tk: u32, why: Why) {
+        if long >= BOUND || short >= BOUND || long == short || long == STATIC { return; }
+        let next = std::mem::replace(&mut self.first[long as usize], self.edges.len() as u32);
+        self.edges.push(Edge { long, short, tk, why, next });
+    }
+    /// The edges on the shortest way from `a` to each one that it has to outlive, as the last edge of the way.
+    fn reach(&self, a: u32) -> Vec<u32> {
+        let mut by = vec![NONE; self.n as usize];
+        let (mut todo, mut i) = (vec![a], 0);
+        while i < todo.len() {
+            // Those of an edge that was made first come first.
+            let mut l = vec![];
+            let mut e = self.first[todo[i] as usize];
+            while e != NONE { l.push(e); e = self.edges[e as usize].next; }
+            for e in l.into_iter().rev() {
+                let to = self.edges[e as usize].short;
+                if to != a && by[to as usize] == NONE { by[to as usize] = e; todo.push(to); }
+            }
+            i += 1;
+        }
+        by
+    }
+    /// Which edge on the way from `a` to `b` is to blame: the most telling one, and of these the last.
+    fn blame(&self, by: &[u32], a: u32, mut b: u32) -> &Edge {
+        let mut best = &self.edges[by[b as usize] as usize];
+        while b != a {
+            let e = &self.edges[by[b as usize] as usize];
+            if e.why.rank() < best.why.rank() { best = e; }
+            b = e.long;
+        }
+        best
+    }
+}
+
+impl Maker<'_, '_> {
+    /// The errors about lifetimes that come from outside.
+    pub fn outlives(&mut self) -> Vec<(u32, String)> {
+        let f = self.fx.cur;
+        if f == NONE { return vec![]; }
+        let Some(sig) = self.fx.known_sig(f) else { return vec![] };
+        // `'static` alone outlives all.
+        if sig.n < 2 { return vec![]; }
+        let mut s = Lives::default();
+        for _ in 0..sig.n { s.fresh(); }
+        self.params(&mut s, &sig);
+        self.values(&mut s, &sig);
+        if self.g.bck >= borrowck::SHOW { for e in &s.edges { eprintln!("  '{} : '{} {:?} at {}", e.long, e.short, e.why, self.g.written(e.tk)); } eprintln!("  lost {}", s.lost); }
+        self.unproven(&s, &sig)
+    }
+    fn params(&mut self, s: &mut Lives, sig: &Sig) {
+        for (i, n) in std::mem::take(&mut self.fx.tl.params) {
+            let (Some(p), ty) = (sig.params.get(i as usize), self.ty(n)) else { continue };
+            if ty == NONE { continue; }
+            let l = self.said(p, ty);
+            if l.is_none() { s.lost += 1; }
+            s.of.insert(n, l);
+        }
+    }
+    /// A type of the signature, in its own terms: what stands for a parameter has no slots.
+    fn said(&self, p: &Pat, ty: Ty) -> Option<Full> {
+        let l: Rc<[u32]> = p.l.iter().filter(|x| matches!(slot(**x), Slot::Region(_))).copied().collect();
+        (l.len() as u32 == self.g.life_slots(ty)).then_some(Full { ty, l })
+    }
+    fn values(&mut self, s: &mut Lives, sig: &Sig) {
+        let l = std::mem::take(&mut self.fx.tl.l);
+        let mut deep = 0;
+        for e in &l {
+            match e.k {
+                K::Closure => deep += 1,
+                K::ClosureEnd => deep -= 1,
+                _ if deep != 0 => {}
+                K::Give => self.give(s, sig, e.node, e.ty, e.tk),
+                K::Lend => self.lend(s, e.node, e.ty, e.tk),
+                K::Call => self.called(s, e.node as usize, e.tk),
+                K::Bind => self.bound(s, e),
+                _ => {}
+            }
+        }
+        self.fx.tl.l = l;
+    }
+    /// The value `from` goes to `to`, or is the result of the fn if that is `NONE`.
+    fn give(&mut self, s: &mut Lives, sig: &Sig, to: u32, from: u32, tk: u32) {
+        let Some(a) = self.held(s, from) else { return };
+        let (b, why) = if to == NONE {
+            let ret = self.g.fns[self.fx.cur as usize].ret;
+            (self.said(&sig.ret, ret), Why::Return)
+        } else {
+            let why = if matches!(self.nodes[self.nodes[to as usize].root as usize].el, El::Var(_)) { Why::Assign } else { Why::Boring };
+            (self.held(s, to), why)
+        };
+        let Some(b) = b else { s.lost += 1; return };
+        self.relate(s, &a, &b, CO, tk, why);
+    }
+    /// A pointer to the place `n` is made, which is the value `to`.
+    fn lend(&mut self, s: &mut Lives, to: u32, n: u32, tk: u32) {
+        let (Some(a), Some(p)) = (self.held(s, n), self.held(s, to)) else { return };
+        if mods(p.ty) == 0 || p.l.is_empty() { return; }
+        let ty = self.g.deref(p.ty);
+        if ty.0 > MUTREF { return; }
+        self.relate(s, &a, &Full { ty: ty.1, l: p.l[1..].into() }, if ty.0 == MUTREF { INV } else { CO }, tk, Why::Boring);
+        self.lent_on(s, n, p.l[0], tk);
+    }
+    /// What the place `n` is behind lives as long as the loan `r` of it.
+    fn lent_on(&mut self, s: &mut Lives, mut n: u32, r: u32, tk: u32) {
+        while self.nodes[n as usize].par != NONE {
+            let x = self.nodes[n as usize];
+            n = x.par;
+            if x.el == El::Over { return; }
+            if x.el != El::Deref || !self.pointer(self.ty(n)) { continue; }
+            let kind = self.g.deref(self.ty(n)).0;
+            if kind > MUTREF { return; }
+            if let Some(p) = self.held(s, n) { s.edge(p.l[0], r, tk, Why::Boring); }
+            if kind == REF { return; }
+        }
+    }
+    fn bound(&mut self, s: &mut Lives, e: &Ev) {
+        match (e.x & !OF_PARAM) as u32 {
+            0 => {
+                let (Some(a), Some(b)) = (self.held(s, e.ty), self.held(s, e.node)) else { return };
+                self.relate(s, &a, &b, CO, e.tk, Why::Boring);
+            }
+            _ => self.lend(s, e.node, e.ty, e.tk),
+        }
+    }
+
+    // ------------------------------------------------------------ what is in a place
+    /// The type of a place, with a lifetime in each of its slots.
+    fn held(&mut self, s: &mut Lives, n: u32) -> Option<Full> {
+        if n == NONE { return None; }
+        if let Some(x) = s.of.get(&n) { return x.clone(); }
+        let (x, ty) = (self.nodes[n as usize], self.ty(n));
+        let r = if ty == NONE { None } else if x.par == NONE || x.el == El::Over { Some(self.new_lives(s, ty)) } else {
+            let up = self.held(s, x.par);
+            up.and_then(|up| self.part(s, &up, x.el, ty))
+        };
+        if r.is_none() { s.lost += 1; }
+        s.of.insert(n, r.clone());
+        r
+    }
+    /// A type of which nothing is known yet: lifetimes of its own.
+    fn new_lives(&mut self, s: &mut Lives, ty: Ty) -> Full {
+        let mut l = vec![];
+        self.own_lives(s, ty, &mut l);
+        Full { ty, l: l.into() }
+    }
+    fn own_lives(&mut self, s: &mut Lives, ty: Ty, l: &mut Vec<u32>) { for _ in 0..self.g.life_slots(ty) { l.push(s.fresh()); } }
+    /// The slots of the parts of a type, after its own ones.
+    fn segments<'a>(&self, x: &'a Full) -> (&'a [u32], Vec<&'a [u32]>) {
+        let o = self.g.opened(x.ty);
+        let mut at = o.n as usize;
+        let l = o.parts.iter().map(|t| { let n = self.g.life_slots(*t) as usize; let r = x.l.get(at..at + n).unwrap_or(&[]); at += n; r }).collect();
+        (x.l.get(..o.n as usize).unwrap_or(&[]), l)
+    }
+    /// The part `el` of `up`, which is of type `ty`.
+    fn part(&mut self, s: &mut Lives, up: &Full, el: El, ty: Ty) -> Option<Full> {
+        let (own, parts) = self.segments(up);
+        let l: Rc<[u32]> = match el {
+            El::Deref | El::Index | El::At(_) | El::Rest(_) => (*parts.first()?).into(),
+            El::Field(f) if f & PART != 0 => (*parts.get((f & !PART) as usize)?).into(),
+            El::Field(f) => {
+                let a = self.g.adt(up.ty)?;
+                let i = f.checked_sub(a.f0)?;
+                let (Tk::App(id, ..) | Tk::Struct(id) | Tk::Enum(id)) = self.g.tys[up.ty as usize] else { return None };
+                let known = self.fx.known_fields(id)?;
+                let args = self.g.opened(up.ty).parts;
+                self.put_in(s, known.l.get(i as usize)?, own, &parts, &args)?.into()
+            }
+            _ => return None,
+        };
+        (l.len() as u32 == self.g.life_slots(ty)).then_some(Full { ty, l })
+    }
+    /// The slots of `p`, with these lifetimes and those of these types for the parameters.
+    fn put_in(&mut self, s: &mut Lives, p: &Pat, own: &[u32], parts: &[&[u32]], args: &[Ty]) -> Option<Vec<u32>> {
+        let mut l = vec![];
+        for x in &p.l {
+            match slot(*x) {
+                Slot::Region(STATIC) => l.push(STATIC),
+                Slot::Region(x) if x >= BOUND => l.push(x),
+                Slot::Region(x) => l.push(*own.get(x as usize - 1)?),
+                Slot::Param(i) => l.extend(*parts.get(i as usize)?),
+                Slot::Proj(i) => { let t = self.known_as(p.tys[i as usize], args)?; s.lost += 1; l.extend((0..self.g.life_slots(t)).map(|_| UNKNOWN)); }
+            }
+        }
+        Some(l)
+    }
+    /// The type `t` in terms of an item, for these arguments.
+    fn known_as(&mut self, t: Ty, args: &[Ty]) -> Option<Ty> {
+        let gv = self.fx.ltl.len() as u32;
+        self.fx.ltl.extend(args);
+        let t = self.fx.inst(t, gv);
+        let t = self.full(t);
+        self.fx.ltl.truncate(gv as usize);
+        (t != NONE).then_some(t)
+    }
+
+    // ------------------------------------------------------------ relations
+    /// `a` goes where `b` is asked for.
+    fn relate(&mut self, s: &mut Lives, a: &Full, b: &Full, var: u8, tk: u32, why: Why) {
+        if a.ty != b.ty && !self.g.but_marks(a.ty, b.ty) { return self.unsized_to(s, a, b, var, tk); }
+        let mut l = vec![];
+        self.variances(b.ty, var, &mut l);
+        if l.len() != a.l.len() || l.len() != b.l.len() { s.lost += 1; return; }
+        // An object behind a `&mut` is coerced to one that lives shorter.
+        if mods(b.ty) == MUTREF && matches!(self.g.tys[(self.g.deref(b.ty).1 & BASE) as usize], Tk::Dyn(..)) && mods(self.g.deref(b.ty).1) == 0 { if let Some(x) = l.get_mut(1) { *x = var; } }
+        for ((x, y), v) in a.l.iter().zip(b.l.iter()).zip(l) {
+            if v & CO != 0 { s.edge(*x, *y, tk, why); }
+            if v & CONTRA != 0 { s.edge(*y, *x, tk, why); }
+        }
+    }
+    /// A pointer to a value becomes one to an object or a slice, or a `&mut` a `&`.
+    fn unsized_to(&mut self, s: &mut Lives, a: &Full, b: &Full, var: u8, tk: u32) {
+        if self.g.life_slots(b.ty) == 0 { return; }
+        if a.ty == t::NEVER { return; }
+        let ((x, xs), (y, ys)) = (self.segments(a), self.segments(b));
+        let (at, bt) = (self.g.opened(a.ty).parts, self.g.opened(b.ty).parts);
+        let sub = |ty: Ty, l: &[u32]| Full { ty, l: l.into() };
+        if mods(a.ty) != 0 && mods(b.ty) != 0 {
+            if let (Some(x), Some(y)) = (x.first(), y.first()) { s.edge(*x, *y, tk, Why::Cast); }
+            let inner = if self.g.deref(b.ty).0 == MUTREF { INV } else { CO };
+            return self.pointee(s, &sub(at[0], xs[0]), &sub(bt[0], ys[0]), within(var, inner), tk);
+        }
+        let same = matches!((self.kind_of(a.ty), self.kind_of(b.ty)), (Some(x), Some(y)) if x == y);
+        if !same || at.is_empty() || at.len() != bt.len() { s.lost += 1; return; }
+        for i in 0..x.len().min(y.len()) { s.edge(x[i], y[i], tk, Why::Cast); }
+        for i in 0..at.len() {
+            let (x, y) = (sub(at[i], xs[i]), sub(bt[i], ys[i]));
+            if i == 0 { self.pointee(s, &x, &y, var, tk); } else { self.relate(s, &x, &y, var, tk, Why::Cast); }
+        }
+    }
+    /// Which struct or enum is it?
+    fn kind_of(&self, t: Ty) -> Option<u32> { if mods(t) != 0 { return None; } match self.g.tys[t as usize] { Tk::App(a, ..) | Tk::Struct(a) | Tk::Enum(a) => Some(a), _ => None } }
+    fn pointee(&mut self, s: &mut Lives, a: &Full, b: &Full, var: u8, tk: u32) {
+        if a.ty == b.ty || self.g.but_marks(a.ty, b.ty) { return self.relate(s, a, b, var, tk, Why::Cast); }
+        if mods(b.ty) != 0 || mods(a.ty) != 0 && !matches!(self.g.tys[b.ty as usize], Tk::Dyn(..)) { s.lost += 1; return; }
+        match (if mods(a.ty) != 0 { Tk::Prim } else { self.g.tys[a.ty as usize] }, self.g.tys[b.ty as usize]) {
+            (Tk::Array(x, _), Tk::Slice(y)) => self.relate(s, &Full { ty: x, l: a.l.clone() }, &Full { ty: y, l: b.l.clone() }, var, tk, Why::Cast),
+            // The object lives as long as each lifetime in it.
+            (Tk::Dyn(..), Tk::Dyn(..)) => if let (Some(x), Some(y)) = (a.l.first(), b.l.first()) { s.edge(*x, *y, tk, Why::Cast); },
+            (_, Tk::Dyn(..)) => {
+                let Some(y) = b.l.first() else { return };
+                for x in a.l.iter() { s.edge(*x, *y, tk, Why::Cast); }
+                self.all_params(a.ty, &mut |i| s.types.push((i, *y, tk)));
+            }
+            _ => s.lost += 1,
+        }
+    }
+    /// The parameters of types in `t`.
+    fn all_params(&self, t: Ty, f: &mut impl FnMut(u32)) {
+        if mods(t) == 0 { if let Tk::Param(i) = self.g.tys[t as usize] { return f(i); } }
+        for t in self.g.opened(t).parts { self.all_params(t, f); }
+    }
+    /// How each slot of `t` counts, where the whole counts as `var`.
+    fn variances(&mut self, t: Ty, var: u8, out: &mut Vec<u8>) { let g = self.g; variances(g, t, var, false, &mut |a| self.variance_of(a), out); }
+    /// The variances of the parameters of an ADT. Those that contain each other are worked out together.
+    fn variance_of(&mut self, a: u32) -> Rc<Vars> {
+        if let Some(x) = self.fx.tl.known.vars.get(&a) { return x.clone(); }
+        let g = self.g;
+        let (mut all, mut i) = (vec![a], 0);
+        let mut now: HashMap<u32, Rc<Vars>> = HashMap::new();
+        while i < all.len() {
+            let id = all[i];
+            i += 1;
+            crate::ceval::fields(g, id);
+            let x = &g.adts[id as usize];
+            let (n, np) = (if x.lt == 0 { 0 } else { g.lifes_of(x.lt).len() }, x.np as usize);
+            let fixed = if id == g.lang[La::PHANTOM as usize] { Some(CO) } else if id == g.lang[La::UNSAFE_CELL as usize] || self.fx.known_fields(id).is_none() { Some(INV) } else { None };
+            now.insert(id, Rc::new((vec![fixed.unwrap_or(0); n], vec![fixed.unwrap_or(0); np])));
+            if fixed.is_some() { continue; }
+            for f in g.fields.slice(x.f0 as usize, x.nf as usize) { adts_in(g, f.ty, &mut |b| if !all.contains(&b) && !self.fx.tl.known.vars.contains_key(&b) { all.push(b) }); }
+        }
+        loop {
+            let mut more = false;
+            for id in &all {
+                let x = &g.adts[*id as usize];
+                if *id == g.lang[La::PHANTOM as usize] || *id == g.lang[La::UNSAFE_CELL as usize] { continue; }
+                let Some(known) = self.fx.known_fields(*id) else { continue };
+                let mut r = (*now[id]).clone();
+                for (f, p) in g.fields.slice(x.f0 as usize, x.nf as usize).iter().zip(&known.l) {
+                    let mut l = vec![];
+                    let vars = &self.fx.tl.known.vars;
+                    variances(g, f.ty, CO, true, &mut |a| now.get(&a).or_else(|| vars.get(&a)).unwrap().clone(), &mut l);
+                    // What cannot be followed may do anything.
+                    if l.len() != p.l.len() { r.0.fill(INV); r.1.fill(INV); break; }
+                    for (x, v) in p.l.iter().zip(l) {
+                        match slot(*x) {
+                            Slot::Region(x) if x == STATIC || x >= BOUND => {}
+                            Slot::Region(x) => if let Some(y) = r.0.get_mut(x as usize - 1) { *y |= v; },
+                            Slot::Param(i) => if let Some(y) = r.1.get_mut(i as usize) { *y |= v; },
+                            Slot::Proj(i) => { self.all_params(p.tys[i as usize], &mut |i| if let Some(y) = r.1.get_mut(i as usize) { *y = INV; }); r.0.fill(INV); }
+                        }
+                    }
+                }
+                if r != *now[id] { now.insert(*id, Rc::new(r)); more = true; }
+            }
+            if !more { break; }
+        }
+        self.fx.tl.known.vars.extend(now);
+        self.fx.tl.known.vars[&a].clone()
+    }
+
+    // ------------------------------------------------------------ calls
+    fn called(&mut self, s: &mut Lives, i: usize, tk: u32) {
+        let c = std::mem::take(&mut self.fx.tl.calls[i]);
+        let Some(sig) = self.fx.known_sig(c.f) else { s.lost += 1; return };
+        let fun = &self.g.fns[c.f as usize];
+        let args: Vec<Ty> = (0..fun.np as u32).map(|i| self.full(self.fx.ltl.get((c.gv + i) as usize).copied().unwrap_or(NONE))).collect();
+        if args.contains(&NONE) { s.lost += 1; return; }
+        let own: Vec<u32> = (1..sig.n).map(|_| s.fresh()).collect();
+        let parts: Vec<Full> = args.iter().map(|t| self.new_lives(s, *t)).collect();
+        let parts: Vec<&[u32]> = parts.iter().map(|p| &*p.l).collect();
+        let at = |x: u32| if x == STATIC || x >= BOUND { x } else { own[x as usize - 1] };
+        for (a, b) in &sig.outlives { s.edge(at(*a), at(*b), tk, Why::Predicate); }
+        for (i, b) in &sig.types {
+            let Some(l) = parts.get(*i as usize) else { continue };
+            for x in *l { s.edge(*x, at(*b), tk, Why::Predicate); }
+            let mut l = vec![];
+            self.all_params(args[*i as usize], &mut |i| l.push(i));
+            for i in l { s.types.push((i, at(*b), tk)); }
+        }
+        let types = self.g.tylist.slice(fun.params as usize, fun.nparams as usize);
+        for (i, n) in c.args.iter().enumerate() {
+            let (Some(p), Some(t)) = (sig.params.get(i), types.get(i)) else { break };
+            let Some(a) = self.held(s, *n) else { continue };
+            if let Some(b) = self.asked(s, p, *t, &own, &parts, &args) { self.relate(s, &a, &b, CO, tk, Why::Argument); }
+        }
+        if let (Some(a), Some(b)) = (self.asked(s, &sig.ret, fun.ret, &own, &parts, &args), self.held(s, c.to)) { self.relate(s, &a, &b, CO, tk, Why::Boring); }
+    }
+    /// A type of the signature of a fn that is called.
+    fn asked(&mut self, s: &mut Lives, p: &Pat, t: Ty, own: &[u32], parts: &[&[u32]], args: &[Ty]) -> Option<Full> {
+        let ty = self.known_as(t, args)?;
+        let l = self.put_in(s, p, own, parts, args)?;
+        if l.len() as u32 != self.g.life_slots(ty) { s.lost += 1; return None; }
+        Some(Full { ty, l: l.into() })
+    }
+
+    // ------------------------------------------------------------ errors
+    fn unproven(&self, s: &Lives, sig: &Sig) -> Vec<(u32, String)> {
+        let known = outlived(sig);
+        let mut l = vec![];
+        for a in 1..sig.n {
+            let by = s.reach(a);
+            let bad = (0..sig.n).find(|b| *b != a && by[*b as usize] != NONE && !known[a as usize][*b as usize]);
+            let Some(b) = bad else { continue };
+            l.push((s.blame(&by, a, b).tk, "lifetime may not live long enough".to_string()));
+        }
+        l
+    }
+}
+
+/// Per lifetime of the signature, which it is known to outlive.
+fn outlived(sig: &Sig) -> Vec<Vec<bool>> {
+    let n = sig.n as usize;
+    let mut r = vec![vec![false; n]; n];
+    r[0].fill(true);
+    for i in 0..n { r[i][i] = true; }
+    for (a, b) in &sig.outlives { if (*a as usize) < n && (*b as usize) < n { r[*a as usize][*b as usize] = true; } }
+    for k in 0..n { for i in 0..n { if r[i][k] { for j in 0..n { if r[k][j] { r[i][j] = true; } } } } }
+    r
+}
+/// The structs and enums in a type.
+fn adts_in(g: &G, t: Ty, f: &mut impl FnMut(u32)) {
+    if mods(t) == 0 { if let Tk::App(a, ..) | Tk::Struct(a) | Tk::Enum(a) = g.tys[t as usize] { f(a); } }
+    for t in g.opened(t).parts { adts_in(g, t, f); }
+}
+/// `params`: what stands for a type counts too, as one slot; so it is in a `Pat`.
+fn variances(g: &G, t: Ty, var: u8, params: bool, of: &mut dyn FnMut(u32) -> Rc<Vars>, out: &mut Vec<u8>) {
+    let o = g.opened(t);
+    if o.open { if params { out.push(var); } return; }
+    if mods(t) != 0 {
+        let k = g.deref(t).0;
+        if o.n != 0 { out.push(var); }
+        return variances(g, o.parts[0], if k == MUTREF || k == MPTR { within(var, INV) } else { var }, params, of, out);
+    }
+    match g.tys[t as usize] {
+        Tk::App(a, ..) | Tk::Struct(a) | Tk::Enum(a) => {
+            if o.n == 0 && o.parts.is_empty() { return; }
+            let v = of(a);
+            for i in 0..o.n as usize { out.push(within(var, v.0.get(i).copied().unwrap_or(INV))); }
+            for (i, t) in o.parts.iter().enumerate() { variances(g, *t, within(var, v.1.get(i).copied().unwrap_or(INV)), params, of, out); }
+        }
+        Tk::FnPtr(..) => {
+            // A tuple: the types of the parameters, and that of the result.
+            let l = g.opened(o.parts[0]).parts;
+            for (i, t) in l.iter().enumerate() { variances(g, *t, within(var, if i + 1 == l.len() { CO } else { CONTRA }), params, of, out); }
+        }
+        Tk::Dyn(..) => {
+            out.push(var);
+            for _ in 1..o.n { out.push(within(var, INV)); }
+            variances(g, o.parts[0], within(var, INV), params, of, out);
+        }
+        _ => for t in o.parts { variances(g, t, var, params, of, out); }
+    }
+}
