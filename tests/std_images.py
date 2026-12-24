@@ -1,15 +1,18 @@
 #!/usr/bin/env python3
-"""tests/std_images.py COMPILER : where the images of the real library go, and which of them are removed. See `places`, `image` and `old` in core/src/realstd.rs."""
+"""tests/std_images.py COMPILER [TEST..] : where the images of the real library go, what happens if many compilers want them or one is killed, and which of them are removed.
+
+TEST: the end of the name of a fn here, such as killed_alone; all without. See `places`, `image`, `locked` and `old` in core/src/realstd.rs."""
 import os
 import pathlib
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
 import time
 
 MARK = 'images of the library of Rust, made by derust\n'
-PROGRAM = 'fn main() { println!("hello"); }'
+PROGRAM = 'fn main() { println!("hello"); } #[test] fn good() {}'
 DAY = 24 * 3600
 failures = []
 
@@ -29,10 +32,10 @@ class Place:
         shutil.copy(compiler, self.compiler)
         (self.path / 'hello.rs').write_text(PROGRAM)
 
-    def start(self, output='hello', **variables):
+    def start(self, output='hello', options=(), **variables):
         environment = {name: value for name, value in os.environ.items() if name not in ('DERUST_CACHE', 'XDG_CACHE_HOME')}
         environment.update({name: str(value) for name, value in variables.items()})
-        command = [self.compiler, '--std', 'real', 'hello.rs', '-o', output]
+        command = [self.compiler, *options, 'hello.rs', '-o', output]
         return subprocess.Popen(command, cwd=self.path, env=environment, stderr=subprocess.PIPE, text=True)
 
     def compile(self, **variables):
@@ -93,6 +96,92 @@ def test_killed(place):
         shutil.rmtree(cache)
 
 
+def stopped_at(place, cache, crate):
+    """A compiler and the process that it has called for `crate`, which is stopped, or nothing if that was over too soon."""
+    first = place.start(options=['--test'], DERUST_CACHE=cache)
+    called = ''
+    while first.poll() is None and not called:
+        called = subprocess.run(['pgrep', '-P', str(first.pid), '-f', f'crate-name {crate} '], capture_output=True, text=True).stdout
+    try:
+        time.sleep(0.01)  # it has opened what it stands on
+        os.kill(int(called), signal.SIGSTOP)
+        return first, int(called)
+    except (ValueError, ProcessLookupError):
+        first.communicate()
+        return None
+
+
+def test_killed_alone(place):
+    """The compiler is killed, but not the one that it has called for a crate: what that still writes must not get among the images of the next one."""
+    for crate in 'core', 'std':
+        caches = (place.path / f'without-{crate}-{number}' for number in range(20))
+        found = next(((cache, *pair) for cache in caches if (pair := stopped_at(place, cache, crate))), None)
+        if not found:
+            check(False, f'{crate} is made by no process of its own')
+            continue
+        cache, first, called = found
+        first.kill()
+        second = place.start(options=['--test'], DERUST_CACHE=cache)
+        try:
+            second.wait(timeout=2)  # it should wait as long as the other one is there
+        except subprocess.TimeoutExpired:
+            pass
+        os.kill(called, signal.SIGCONT)
+        wait_for(called)
+        said = second.communicate(timeout=120)[1]
+        first.communicate()
+        check(second.returncode == 0 and 'damaged' not in said, f'killed at {crate}: {said}')
+        check_all_images(place, cache, f'killed at {crate}')
+
+
+def wait_for(process):
+    """Until a process is gone that is not ours."""
+    for _ in range(3000):
+        try:
+            os.kill(process, 0)
+        except ProcessLookupError:
+            return
+        time.sleep(0.01)
+    check(False, f'process {process} does not end')
+
+
+def check_all_images(place, cache, what):
+    """With another time an image is read in full before it is used."""
+    files = [path for path in cache.glob('*/*') if path.name != 'lock']
+    check(sorted(path.name for path in files) == ['libgetopts', 'libstd', 'libtest'], f'{what}: files {files}')
+    for path in files:
+        os.utime(path, (1, 1))
+    process = place.start(options=['--test'], DERUST_CACHE=cache)
+    said = process.communicate(timeout=120)[1]
+    check(process.returncode == 0 and said == '', f'{what}: {said}')
+
+
+def test_damaged_below(place):
+    """The image that is damaged is not one that the program itself asks for, and what stands on it is there or not."""
+    cache = place.path / 'given'
+    for gone in [], ['libtest']:
+        place.start(options=['--test'], DERUST_CACHE=cache).communicate(timeout=120)
+        directory = cache / images(cache)[0]
+        (directory / 'libgetopts').write_bytes((directory / 'libgetopts').read_bytes()[:50000])
+        for name in gone:
+            (directory / name).unlink()
+        process = place.start(options=['--test'], DERUST_CACHE=cache)
+        said = process.communicate(timeout=120)[1]
+        check(process.returncode == 0 and 'is damaged' in said, f'below, without {gone}: {said}')
+        check_all_images(place, cache, f'below, without {gone}')
+
+
+def test_no_room(place):
+    """Files may not be long enough: that is said, nothing is left, and with room it works."""
+    cache = place.path / 'given'
+    limited = f'ulimit -f 40000; exec "{place.compiler}" hello.rs -o hello'
+    done = subprocess.run(['bash', '-c', limited], cwd=place.path, env=dict(os.environ, DERUST_CACHE=str(cache)), capture_output=True, text=True)
+    check(done.returncode == 1 and 'error: the real core does not compile' in done.stderr, f'no room: {done.stderr}')
+    left = [path.name for path in cache.glob('*/*')]
+    check(left == ['lock'], f'no room: {left} is left')
+    place.compile(DERUST_CACHE=cache)
+
+
 def test_damaged(place):
     """An image that cannot be used is made again, and with it what stands on it."""
     cache = place.path / 'given'
@@ -109,7 +198,7 @@ def test_damaged(place):
 
 def test_old(place):
     """Only images of other builds that nobody has used for a day go, and only if nothing else is with them."""
-    library = subprocess.run([place.compiler, '--crate-type', 'lib', 'hello.rs', '-o', 'libcfg_if'], cwd=place.path)
+    library = subprocess.run([place.compiler, '--crate-type', 'lib', 'hello.rs', '-o', 'libcfg_if'], cwd=place.path, env=dict(os.environ, DERUST_CACHE=str(place.path / 'other')), capture_output=True)
     check(library.returncode == 0, 'no image to try with')
     first, cache = place.path / 'first', place.path / 'given'
     place.compile(DERUST_CACHE=first)
@@ -126,6 +215,8 @@ def test_old(place):
 
     gone = [make('0000000000000001'), make('0000000000000002'), make('0000000000000003', suffix='-O')]
     shutil.copy(place.path / 'libcfg_if', gone[1] / 'libcore.123-4')  # of a compiler that was killed
+    (gone[1] / 'libgetopts.123-0.124-0').write_text('')
+    (gone[1] / 'libquote.123-1').write_text('')
     stay = [make('1000000000000001', age=DAY / 2), make('1000000000000002'), make('1000000000000003'), make('1000000000000004', mark='x\n')]
     (stay[1] / 'mine.txt').write_text('x')
     (stay[2] / 'libstd').write_text('no image')
@@ -148,11 +239,16 @@ def test_old(place):
     check(time.time() - lock.stat().st_mtime < 60, 'it is not noted that images are used')
 
 
+TESTS = [test_places, test_together, test_killed, test_killed_alone, test_damaged, test_damaged_below, test_no_room, test_old]
+
+
 def main():
-    if len(sys.argv) != 2:
-        sys.exit(__doc__)
+    names = [test.__name__.removeprefix('test_') for test in TESTS]
+    chosen = sys.argv[2:] or names
+    if len(sys.argv) < 2 or not set(chosen) <= set(names):
+        sys.exit(f"{__doc__}\nThere are: {' '.join(names)}")
     compiler = os.path.abspath(sys.argv[1])
-    for test in test_places, test_together, test_killed, test_damaged, test_old:
+    for test in [test for test, name in zip(TESTS, names) if name in chosen]:
         with tempfile.TemporaryDirectory() as directory:
             test(Place(directory, compiler))
     if failures:

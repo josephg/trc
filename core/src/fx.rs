@@ -1911,7 +1911,10 @@ impl<'g> Fx<'g> {
     }
     /// The items of traits called `name`: all, or if they are very many those that type `x` may have.
     #[inline]
-    fn named(&self, name: u32, x: Ty) -> Named { if self.g.crowded(name) { self.named_for(name, x) } else { self.g.named(name) } }
+    fn named(&self, name: u32, x: Ty) -> Named { if self.g.crowded(name) { self.named_for(name, x) } else { self.named_here(name) } }
+    /// Those that this code can name, and maybe others.
+    #[inline]
+    fn named_here(&self, name: u32) -> Named { if self.of_lib() { self.g.named(name) } else { self.g.named_outside(name) } }
     #[cold]
     #[inline(never)]
     fn named_for(&self, name: u32, x: Ty) -> Named {
@@ -2998,7 +3001,12 @@ impl<'g> Fx<'g> {
     fn lref(&mut self, l: u32) { if !self.dead { self.b.labels[l as usize].refs += 1; } }
     fn bind(&mut self, l: u32) { if self.b.labels[l as usize].refs > 0 { (self.dead, self.ghost) = (false, false); self.raw(op::LABEL, 0, 0, l, 0); self.block_start = self.pos(); } }
     /// What follows is not reached because a condition is known.
-    fn dead_branch(&mut self) { self.cold = self.pos(); if self.gener || *self.g.strict { self.raw(op::NOP, DEADB, 0, 0, 0); self.b.deadb = true; self.ghost = *self.g.strict; } }
+    fn dead_branch(&mut self) {
+        self.cold = self.pos();
+        // A body of the library is the same for all programs: its code may be there already.
+        let strict = *self.g.strict && !self.g.in_lib(self.module);
+        if self.gener || strict { self.raw(op::NOP, DEADB, 0, 0, 0); self.b.deadb = true; self.ghost = strict; }
+    }
     fn jmp(&mut self, l: u32) { self.lref(l); self.raw(op::JMP, 0, 0, l, 0); self.dead = true; }
     fn br(&mut self, sense: bool, c: Ref, l: u32) {
         if let Some(v) = self.b.cval(c) { if (v != 0) == sense { let live = !self.dead; self.jmp(l); if live { self.dead_branch(); } } return; }
@@ -3036,7 +3044,8 @@ impl<'g> Fx<'g> {
     /// Reads a place; pending bools stay pending.
     #[inline]
     fn pre(&mut self, e: E) -> E {
-        if self.dr { match e.v() { L(p, o) => self.moved(p, o, e.ty()), Var(l) if self.b.locals[l as usize].flags & MEM != 0 => self.moved(mk(ADDR, l), 0, e.ty()), _ => {} } }
+        // One jump where neither is needed: this is taken in everywhere.
+        if self.dr | self.bk.on { if self.bk.on { self.jot_taken(e); } if self.dr { match e.v() { L(p, o) => self.moved(p, o, e.ty()), Var(l) if self.b.locals[l as usize].flags & MEM != 0 => self.moved(mk(ADDR, l), 0, e.ty()), _ => {} } } }
         self.pre0::<true>(e)
     }
     /// The same, whoever uses the value: the place keeps it.
@@ -3143,7 +3152,7 @@ impl<'g> Fx<'g> {
                 S(mk(ADDR, l))
             }
             F(a, b) if mods(self.sh(e.ty())) == 0 => if self.wide { self.pack_ref(e) } else { F(a, b) },
-            Unit | Done => S(self.imm(8)),
+            Unit | Done => { let one = self.sh(e.ty()) == t::UNIT; S(self.imm(if one { 1 } else { 8 })) }
             _ => { let d = self.memlocal(e.ty()); self.put(d, e); S(d.p) }
         }
     }
@@ -4631,27 +4640,27 @@ impl<'g> Fx<'g> {
                 if own != NONE {
                     let mut x = self.assoc(own, name);
                     // One of another crate was alone when that was made, but a trait since then may have its name.
-                    if dk(x) == d::CANDS || dk(x) == d::FN && di(x) < self.g.base.fns as usize && !plain && self.g.tsym.raw_get(name) != 0 {
-                        if !plain && self.g.tsym.raw_get(name) != 0 { x = self.at_once(x, e0.ty(), ty, name, nt); if x == 0 { return self.probe(e0, name, nt); } } else { x = self.pick(x, ty, nt); }
+                    if dk(x) == d::CANDS || dk(x) == d::FN && di(x) < self.g.base.fns as usize && !plain && self.in_traits(name) {
+                        if !plain && self.in_traits(name) { x = self.at_once(x, e0.ty(), ty, name, nt); if x == 0 { return self.probe(e0, name, nt); } } else { x = self.pick(x, ty, nt); }
                     }
                     if dk(x) == d::FN {
                         if !*self.g.sigs { crate::ceval::early_sig(self.g, di(x)); }
-                        if !plain && self.g.tsym.raw_get(name) != 0 && self.unstable(di(x)) { return self.probe(e0, name, nt); }
+                        if !plain && self.in_traits(name) && self.unstable(di(x)) { return self.probe(e0, name, nt); }
                         let f = &self.g.fns[di(x)];
                         if !self.g.open(f.vis) && f.vis != self.module {
-                            if !self.usable(x) { if !plain && self.g.tsym.raw_get(name) != 0 { return self.probe(e0, name, nt); } if let Some(x) = self.over_deref(e) { return self.method(x, name); } self.private(name, nt); }
+                            if !self.usable(x) { if !plain && self.in_traits(name) { return self.probe(e0, name, nt); } if let Some(x) = self.over_deref(e) { return self.method(x, name); } self.private(name, nt); }
                             self.see_sig(di(x), nt);
                         }
                         if !f.has_self {
                             // rustc looks on, in what the type derefs to.
-                            if !plain && self.g.tsym.raw_get(name) != 0 { return self.probe(e0, name, nt); }
+                            if !plain && self.in_traits(name) { return self.probe(e0, name, nt); }
                             if let Some(x) = self.over_deref(e) { return self.method(x, name); }
                             fail(nt, "associated function called as a method");
                         }
                         if f.inl & crate::collect::NEWFN != 0 { self.using(x, nt); }
                         // One for other arguments of the type, as in `impl A<u8>`, hides nothing.
                         if f.self_ty != ty && (mods(f.self_ty) != 0 || !self.g.canon(f.self_ty)) && !self.may_be(f.self_ty, ty) {
-                            if !plain && self.g.tsym.raw_get(name) != 0 { return self.probe(e0, name, nt); }
+                            if !plain && self.in_traits(name) { return self.probe(e0, name, nt); }
                             if let Some(x) = self.over_deref(e) { return self.method(x, name); }
                         }
                         if f.np != 0 && self.g.hasj(f.ret) && self.asks(f.ret) && !self.returns(f, ty) { if let Some(x) = self.over_deref(e) { return self.method(x, name); } }
@@ -4676,7 +4685,7 @@ impl<'g> Fx<'g> {
                 }
             }
             if mods(ty) == 0 {
-                if !plain && self.g.tsym.raw_get(name) != 0 && !(name == s::LEN && self.array_len(ty)) { return self.probe(e0, name, nt); }
+                if !plain && self.in_traits(name) && !(name == s::LEN && self.array_len(ty)) { return self.probe(e0, name, nt); }
                 let end = self.p + (self.t() >> 6);
                 if is_int(ty) {
                     if is_wide(ty) && matches!(name, s::WADD | s::WSUB | s::WMUL | s::WNEG) { let e = self.wread(e); let v = self.wide_method(ty, name, e); return self.close(end, v); }
@@ -4702,7 +4711,7 @@ impl<'g> Fx<'g> {
             }
             let (kd, inner) = self.der(ty);
             if kd > MUTREF {
-                if !plain && self.g.tsym.raw_get(name) != 0 { return self.probe(e0, name, nt); }
+                if !plain && self.in_traits(name) { return self.probe(e0, name, nt); }
                 let end = self.p + (self.t() >> 6);
                 let a = if name == s::IS_NULL && self.cls(ty) != Cls::Scalar { let e = self.rv(e); let F(a, _) = self.unpack(e).v() else { unreachable!() }; a } else { self.s(e) };
                 self.learn(inner);
@@ -4728,8 +4737,8 @@ impl<'g> Fx<'g> {
             e = self.deref(e);
         }
         if self.learn(e.ty()) { return self.method(e0, name); }
-        if plain || self.g.tsym.raw_get(name) == 0 { if let Some(x) = self.over_deref(e) { return self.method(x, name); } }
-        if !plain && self.g.tsym.raw_get(name) != 0 { return self.probe(e0, name, nt); }
+        if plain || !self.in_traits(name) { if let Some(x) = self.over_deref(e) { return self.method(x, name); } }
+        if !plain && self.in_traits(name) { return self.probe(e0, name, nt); }
         self.untold(e.ty(), nt);
         fail(nt, format!("no method named `{}` found for type `{}`", self.g.name(name), self.tn(e.ty())))
     }
@@ -4749,7 +4758,7 @@ impl<'g> Fx<'g> {
         if kd != 0 { return 0; }
         // Methods that take less than this one come first.
         if g.crowded(name) { return 0; }
-        let mut l = g.named(name);
+        let mut l = self.named_here(name);
         while let Some((_, m)) = l.next(g) {
             if dk(m) != d::FN { continue; }
             let f = &g.fns[di(m)];
@@ -4761,10 +4770,13 @@ impl<'g> Fx<'g> {
     fn array_len(&self, ty: Ty) -> bool {
         let g = self.g;
         if !self.env.is_empty() || !matches!(self.lk(ty), Lt::Array(..)) { return false; }
-        let mut l = g.named(s::LEN);
+        let mut l = self.named_here(s::LEN);
         while let Some((tr, _)) = l.next(g) { if !g.in_core(g.traits[tr as usize].module) { return false; } }
         true
     }
+    /// Has a trait that this code could name an item `name`?
+    #[inline]
+    fn in_traits(&self, name: u32) -> bool { self.g.in_traits(name) || self.g.tsym.raw_get(name) != 0 && self.of_lib() }
     /// Method lookup when a trait has a method of this name: SPEC 6.6 with 11.3.
     #[inline(never)]
     fn probe(&mut self, e0: E, name: u32, nt: u32) -> E {
@@ -4901,9 +4913,9 @@ impl<'g> Fx<'g> {
     }
     /// An unstable fn or constant `x` of the library, where a trait may have an item of that name: that one goes first.
     #[inline]
-    fn yields_to(&self, x: Def, name: u32) -> bool { if dk(x) == d::CONST { return self.new_const(x, name); } dk(x) == d::FN && di(x) < self.g.base.fns as usize && self.g.tsym.raw_get(name) != 0 && self.unstable(di(x)) }
+    fn yields_to(&self, x: Def, name: u32) -> bool { if dk(x) == d::CONST { return self.new_const(x, name); } dk(x) == d::FN && di(x) < self.g.base.fns as usize && self.in_traits(name) && self.unstable(di(x)) }
     #[cold]
-    fn new_const(&self, x: Def, name: u32) -> bool { di(x) < self.g.base.consts as usize && self.g.tsym.raw_get(name) != 0 && !self.g.in_lib(self.module) && self.cached(x, NEWITEM, 0, || 1 + crate::collect::unstable_item(self.g, x, self.p) as Def) == 2 }
+    fn new_const(&self, x: Def, name: u32) -> bool { di(x) < self.g.base.consts as usize && self.in_traits(name) && !self.g.in_lib(self.module) && self.cached(x, NEWITEM, 0, || 1 + crate::collect::unstable_item(self.g, x, self.p) as Def) == 2 }
     /// Does type `x` itself have method `name`, taking `self` as `rm` says (0 by value, else kind of reference)?
     fn has_inherent(&mut self, x: Ty, name: u32, rm: u32) -> bool {
         if let (0, Some(a)) = (mods(x), self.adt_of(x)) {
@@ -5121,7 +5133,7 @@ impl<'g> Fx<'g> {
                     let hid = r != 0 && !self.usable(r);
                     let old = if r != 0 && !hid && self.yields_to(r, t >> 6) { r } else { 0 };
                     if hid || old != 0 { r = 0; }
-                    if r == 0 && self.g.tsym.raw_get(t >> 6) != 0 {
+                    if r == 0 && self.in_traits(t >> 6) {
                         if self.pty == NONE { self.pty = match self.adt_of(ty) { Some(a) if self.g.adts[a as usize].np != 0 => { let n = self.g.adts[a as usize].np; let s = self.fresh(n); self.newlt(Lt::App(a, s, n)) } _ => ty }; }
                         r = self.trait_item(self.pty, t >> 6, self.p - 1);
                     }

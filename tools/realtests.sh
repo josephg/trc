@@ -13,6 +13,13 @@ export D=$(cd "$(dirname "$1")" && pwd)/$(basename "$1") T=$(mktemp -d) X=$FLAGS
     # The methods of std are there for a program with `#![no_std]` if a library that it uses has std, also one that says `no_std` and `extern crate std`.
     { echo '#![no_std] extern crate std; pub fn f() {}'; } > "$T/l.rs"; echo '#![no_std] fn main() { l::f(); assert!(2.5f64.floor() == 2.0); }' > "$T/m.rs"
     "$D" $X --edition 2021 --crate-type lib --crate-name l "$T/l.rs" -o "$T/libl.rlib" && "$D" $X --edition 2021 "$T/m.rs" --extern l="$T/libl.rlib" -o "$T/m" && "$T/m" || { bad=1; echo "FAIL no_std: a library that uses std"; }
+    # What reads symbols is in a program only if it has some. (wasm has none: then there is nothing to see.)
+    echo 'fn main() {}' > "$T/s.rs"
+    has_fn() { "$D" $X $2 --map "$T/s.rs" -o "$T/s" 2> /dev/null | grep -q "$1"; }
+    # The first looks for names, the second makes them readable.
+    for f in mapping_for_lib print_dyn_trait; do
+        if has_fn $f "-C strip=symbols" || has_fn $f "" || ! has_fn $f "-g"; then bad=1; echo "FAIL symbols: $f in a program that has none, or not in one with -g"; fi
+    done
     # Without messages for panics bodies of the library are read again.
     echo 'fn main() { let r = std::panic::catch_unwind(|| [1, 2][std::hint::black_box(2)]); println!("{:?} {}", vec![1.5], r.is_err()); }' > "$T/q.rs"
     for o in "" -O; do "$D" $X $o --no-panic-messages "$T/q.rs" -o "$T/q" 2> /dev/null && [ "$("$T/q" 2> /dev/null)" = "[1.5] true" ] || { bad=1; echo "FAIL --no-panic-messages $o"; }; done
@@ -22,9 +29,10 @@ export D=$(cd "$(dirname "$1")" && pwd)/$(basename "$1") T=$(mktemp -d) X=$FLAGS
 one() {
     n=$T/$(echo "$1" | tr / _); p=; ! grep -q "catch_unwind\|spawn" "$1" || p="-C panic=unwind"
     e=$(sed -n "s|^// edition: ||p" "$1"); e=${e:-2021}
-    RUSTC_BOOTSTRAP=1 rustc --edition $e -A warnings $A ${p:--C panic=abort} "$1" -o "$n.r" 2>/dev/null || { echo "rustc rejects $1"; return; }
-    "$D" $X --edition $e ${p:--C panic=abort} "$1" -o "$n.d" 2> "$n.err" || { echo "FAIL $1: $(head -1 "$n.err")"; return; }
-    "$D" $X --edition $e --no-precompiled ${p:--C panic=abort} "$1" -o "$n.p" 2>/dev/null; cmp -s "$n.d" "$n.p" || echo "FAIL $1: other bytes without the code of the images"
+    f=$(sed -n '1s,^// flags: ,,p' "$1") # for both compilers
+    RUSTC_BOOTSTRAP=1 rustc --edition $e $f -A warnings $A ${p:--C panic=abort} "$1" -o "$n.r" 2>/dev/null || { echo "rustc rejects $1"; return; }
+    "$D" $X --edition $e $f ${p:--C panic=abort} "$1" -o "$n.d" 2> "$n.err" || { echo "FAIL $1: $(head -1 "$n.err")"; return; }
+    "$D" $X --edition $e $f --no-precompiled ${p:--C panic=abort} "$1" -o "$n.p" 2>/dev/null; cmp -s "$n.d" "$n.p" || echo "FAIL $1: other bytes without the code of the images"
     for k in r d; do "$n.$k" > "$n.$k.out" 2>/dev/null; echo "exit $?" >> "$n.$k.out"; done
     if cmp -s "$n.r.out" "$n.d.out"; then echo ok; else echo "FAIL $1: another output"; fi; rm -f "$n".*
 }

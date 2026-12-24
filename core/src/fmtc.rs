@@ -336,8 +336,8 @@ impl Fx<'_> {
         (self.d.ext, self.d.under, self.d.extm) = (false, false, ext);
         let ty = self.sh(e.ty());
         if ty == t::NEVER { return (ty, self.imm(0)); }
-        // Nobody reads it.
-        if !make && !self.incl && !self.pk && matches!(e.v(), Var(_)) { return (ty, NOREF); }
+        // Nobody reads it. A field of a packed struct has to be looked at, but not in the library, whose code would depend on whether any crate has such a struct.
+        if !make && !self.incl && matches!(e.v(), Var(_)) && (!self.pk || self.g.in_lib(self.module)) { return (ty, NOREF); }
         if self.pk { self.aligned(e); }
         self.fmt = self.fmtm;
         let v = self.addr_of(e);

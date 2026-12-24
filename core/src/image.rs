@@ -436,6 +436,8 @@ pub fn write(path: &str, b: &mut [u8], plain: bool) -> std::io::Result<()> {
 pub static DIRS: Mutex<Vec<String>> = Mutex::new(vec![]);
 /// Those that are open, by their sum.
 static OPEN: Mutex<Vec<(u64, Arc<Image>)>> = Mutex::new(vec![]);
+/// Files are read again, as others may be there now.
+pub fn forget() { OPEN.lock().unwrap().clear(); }
 /// The image that the one at `path` stands on: where it was, next to that one, or in one of `DIRS`. Another with the same path is not it, even if made from the same text.
 fn below(path: &str, (at, sum): &(String, u64), target: &'static Target) -> Option<Arc<Image>> {
     if let Some(m) = OPEN.lock().unwrap().iter().find(|m| m.0 == *sum) { return Some(m.1.clone()); }

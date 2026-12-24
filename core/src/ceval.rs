@@ -1252,7 +1252,9 @@ impl Vm<'_> {
         let (mut unset, m) = (vec![], &self.mem[i].unset);
         if m.contains(&true) { let mut a = 0; while a < m.len() { if !m[a] { a += 1; continue; } let s = a; while a < m.len() && m[a] { a += 1; } unset.push((s as u32, a as u32)); } }
         let own = if into != NONE { self.g.ob(into as usize).own } else { NONE };
-        let x = Obj { bytes, unset, relocs, align: self.mem[i].align.max(1), cst, own, var: self.stat, val: !self.stat };
+        // In a static, too, what has no size is nowhere: see `Obj::nowhere`.
+        let none = into == NONE && bytes.is_empty();
+        let x = Obj { bytes, unset, relocs, align: self.mem[i].align.max(1), cst, own, var: self.stat && !none, val: !self.stat || none };
         self.mem[i].id = if into != NONE { fill(self.g, into, x); into } else { self.g.obj(x) };
         self.mem[i].id
     }
