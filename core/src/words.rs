@@ -5,14 +5,18 @@ use std::collections::{HashMap, HashSet};
 /// Attributes that are only for a whole crate.
 const CRATE_ONLY: &[&str] = &["crate_name", "crate_type", "recursion_limit", "type_length_limit", "no_std", "no_core", "no_main", "feature", "reexport_test_harness_main", "windows_subsystem"];
 
-struct Reader<'a> { g: &'a G, found: Vec<(u32, u8, String)>, /** What `extern crate` names, and those that are always there. */ crates: HashSet<u32> }
+pub(crate) struct Reader<'a> { pub(crate) g: &'a G, found: Vec<(u32, u8, String)>, /** What `extern crate` names, and those that are always there. */ crates: HashSet<u32>,
+    /** See spelling.rs: names with other letters that were told, where the head of the last item ends, and whether the program has a trait `Drop` of its own. */ pub(crate) told: HashSet<u32>, pub(crate) head: u32, pub(crate) own_drop: bool }
 
 pub fn read(g: &G) -> Vec<(u32, u8, String)> {
-    let mut r = Reader { g, found: vec![], crates: HashSet::new() };
+    let mut r = Reader { g, found: vec![], crates: HashSet::new(), told: HashSet::new(), head: 0, own_drop: false };
     let files = regions(g, false);
     if g.lint.wants(l::absolute_paths_not_starting_with_crate) { r.crates = crates(g, &files); }
     for &(a, b) in &files { r.file(a, b); }
     if g.lint.wants(l::unused_macros) { r.macros(&files); }
+    if g.lint.wants(l::meta_variable_misuse) { r.found.extend(crate::metavars::read(g).into_iter().map(|(q, m)| (q, l::meta_variable_misuse, m))); }
+    if g.lint.wants(l::break_with_label_and_loop) { r.breaks(); }
+    if r.own_drop { r.found.retain(|x| x.1 != l::drop_bounds && x.1 != l::dyn_drop); }
     r.found
 }
 fn crates(g: &G, files: &[(u32, u32)]) -> HashSet<u32> {
@@ -30,7 +34,7 @@ fn crates(g: &G, files: &[(u32, u32)]) -> HashSet<u32> {
 }
 
 impl Reader<'_> {
-    fn say(&mut self, q: u32, lint: u8, m: String) { self.found.push((q, lint, m)); }
+    pub(crate) fn say(&mut self, q: u32, lint: u8, m: String) { self.found.push((q, lint, m)); }
     fn file(&mut self, a: u32, b: u32) {
         let g = self.g;
         // The first in the list is the root.
@@ -41,6 +45,7 @@ impl Reader<'_> {
         while q < b {
             while around.last().is_some_and(|e| *e <= q) { around.pop(); }
             let (t, n) = (g.tok(q), g.tok(q + 1));
+            self.spell(q, around.last().copied());
             match t & 63 {
                 k::GAP => { q += t >> 6; continue; }
                 k::HASH if n & 63 == k::LB || n == k::BANG && g.tok(q + 2) & 63 == k::LB => {
@@ -165,6 +170,7 @@ impl Reader<'_> {
         let e = close(g, at);
         if g.tok(at + 1) & 63 != k::IDENT { return; }
         let n = g.name(g.tok(at + 1) >> 6);
+        if n == "doc" { self.doc_attribute(at + 2, inner && root); }
         if CRATE_ONLY.contains(&n) {
             if !inner { self.say(q, l::unused_attributes, format!("crate-level attribute should be an inner attribute: add an exclamation mark: `#![{n}]`")); }
             if inner && !root { self.say(q, l::unused_attributes, format!("the `#![{n}]` attribute can only be used at the crate root")); }
