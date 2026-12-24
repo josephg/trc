@@ -201,6 +201,8 @@ pub struct Fx<'g> {
     /// expects nothing in rustc; `strict`: in a pass that only checks that it was not needed, with the operands it was needed for.
     /// Expected of arguments for parameters of a type not known yet: see `expect`; and of the method call that comes next.
     hints: Vec<(Ty, Ty)>, mwant: Ty,
+    /// The `(` of the last call that was begun, and how many arguments it needs; with bit 31, or more.
+    counted: (u32, u32),
     hinted: u32, guess: bool, strict: bool, opens: Vec<(Ty, Ty, u32)>,
     /// Operands of `asm!`: type, class, place, does it go in?
     asms: Vec<(Ty, crate::asm::Class, u32, bool)>,
@@ -459,7 +461,7 @@ impl<'g> Fx<'g> {
             coh: false, missed: 0, projd: 0, projs: Default::default(), projt: 0, projp: false, derefs: (0, 0), goals: vec![], proofs: vec![], waits: 0,
             bhd: 0, loose: (0, vec![]), behind: 0, within: None, seenp: vec![], said: false, saids: vec![], binds: vec![], implied: vec![], sized: false, rlx: 0, foreign: false, own_rlx: (NOWN, 0), szd: 0, lf: 0, gener: false, ghost: false, used: false, halfo: false, half_or: 0, stop: 0, ufld: (0, vec![]), whole: false, unsure: false, prom: false, over: false, coro: NO_CORO, aout: NONE, is_coro: false, lend_ok: false, pt: 0, mutp: 0,
             block_start: 0, last_call: 0, last_side: 0, dead: false, div: false, nostruct: false, safe: false,
-            need_safe: false, hints: vec![], mwant: NONE, hinted: 0, guess: false, strict: false, opens: vec![], asms: vec![], alt_lo: usize::MAX,
+            need_safe: false, hints: vec![], mwant: NONE, counted: (0, 0), hinted: 0, guess: false, strict: false, opens: vec![], asms: vec![], alt_lo: usize::MAX,
             again: vec![], choosing: false, choice: vec![], chosen: 0, cmode: false, kclo: false, inner: false, kctx: false,
             nolazy: false, deferred: false, tycache: vec![std::cell::Cell::new((Tk::Prim, 0)); 768],
             ncache: vec![std::cell::Cell::new((0, [0; 2])); 1 << NCB], tagc: NOTAG, bind_base: 0,
@@ -2900,7 +2902,7 @@ impl<'g> Fx<'g> {
         if a == b || b == t::NEVER || self.is_var(a) || self.is_var(b) || self.unsized_(a) || self.may_open(a) { return e; }
         self.coerce(e, a)
     }
-    fn must(&mut self, a: Ty, b: Ty) { if !self.unify(a, b) { self.uncover_for(a, b); let m = format!("mismatched types: expected `{}`, found `{}`", self.tn(a), self.tn(b)); let unit = self.sh(b) == t::UNIT; fail(self.place_of_branch(unit).unwrap_or_else(|| if self.p == self.tail && !unit { self.p } else { crate::attr::expr_start(self.g, self.p, unit) }), m); } }
+    fn must(&mut self, a: Ty, b: Ty) { if !self.unify(a, b) { self.uncover_for(a, b); let m = format!("mismatched types: expected `{}`, found `{}`", self.tn(a), self.tn(b)); self.miscounted(self.p - 1); let unit = self.sh(b) == t::UNIT; fail(self.place_of_branch(unit).unwrap_or_else(|| if self.p == self.tail && !unit { self.p } else { crate::attr::expr_start(self.g, self.p, unit) }), m); } }
     /// Where a branch at the cursor is told to have another type than those before it: an `else if` as a whole, a block without a value at its last statement.
     #[cold]
     fn place_of_branch(&self, unit: bool) -> Option<u32> {
@@ -4455,6 +4457,7 @@ impl<'g> Fx<'g> {
         let st = self.st;
         let ret = if fun.np != 0 || fun.opaques != 0 { self.inst(fun.ret, gv) } else { fun.ret };
         let ns = std::mem::replace(&mut self.nostruct, false);
+        self.counted = (self.p, fun.nparams - skip | (fun.vari as u32) << 31);
         self.p += 1;
         let h = self.hints.len();
         let want = if skip == 0 { want } else { std::mem::replace(&mut self.mwant, NONE) };
@@ -4465,7 +4468,7 @@ impl<'g> Fx<'g> {
         if obliged { self.oblige_call(f, gv); }
         // They may wait for another variable than the one that an argument gives.
         let mut early = obliged && self.pending.len() > own;
-        let from = if g.feat(crate::mac::SPLAT) { self.splat_args(fun, skip, gv, h) } else { skip };
+        let from = if g.feat(crate::mac::SPLAT) { self.counted.0 = 0; self.splat_args(fun, skip, gv, h) } else { skip };
         for i in from..fun.nparams {
             if self.t() == k::HASH { self.elem(); }
             if fun.nb != 0 && (self.has_clo() || self.holds_clo()) { self.clo_args(f, i, gv, h); obliged = true; break; }
@@ -4926,6 +4929,7 @@ impl<'g> Fx<'g> {
             e = E::new(self.mkslice(el), F(p, self.len_val(n)));
         }
         self.untold(e0.ty(), nt);
+        self.untold(e.ty(), nt);
         fail(nt, format!("no method named `{}` found for type `{}` in the current scope", self.g.name(name), self.tn(e0.ty())))
     }
     /// Does `.into_iter()` at `tk` not know that `x` is an iterator by value, as that came later: for arrays in 2021, for boxed slices in 2024?
@@ -5613,6 +5617,7 @@ impl<'g> Fx<'g> {
                     let ns = std::mem::replace(&mut self.nostruct, false);
                     let (ds, v) = self.aggdst(ty, dst);
                     self.tag(vd, ds, ty);
+                    self.counted = (self.p, n as u32);
                     self.p += 1;
                     let s0 = self.due();
                     for i in 0..n {

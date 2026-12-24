@@ -98,9 +98,10 @@ impl Fx<'_> {
     }
     /// Fails if `t` is a closure of this body that is not `tr` because of what it does with its captures: where rustc says so.
     #[cold]
-    pub(super) fn wrong_kind(&self, tr: u32, t: Ty, tk: u32) {
+    pub(super) fn wrong_kind(&self, mut tr: u32, t: Ty, tk: u32) {
         let mut t = self.sh(t);
-        while mods(t) != 0 { t = self.sh(self.der(t).1); }
+        // Behind a `&`, it has to be `Fn` for any of them.
+        while mods(t) != 0 { let (kind, inner) = self.der(t); if kind == REF { tr = FN; } t = self.sh(inner); }
         if t & LOCAL != 0 || self.pclos.is_empty() || !matches!(self.g.tys[t as usize], Tk::Closure(..)) { return; }
         let c = self.clo_of(t);
         if c.kind == CORO || c.kind as u32 > tr - FNONCE { return; }
