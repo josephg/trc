@@ -66,7 +66,10 @@ const TELL: usize = 384;
 /// Of the code around `main` and of `unwind_::attempt` and `unwinds`.
 const AROUND: usize = 96;
 /// Names of sections, each with a 0 behind it.
-const SECTIONS: &[u8] = b"\0.text\0.symtab\0.strtab\0.shstrtab\0"; const DEBUG: &[u8] = b".debug_abbrev\0.debug_info\0.debug_line\0.debug_str\0";
+/// The numbers of the sections `.dynsym` and `.dynstr`.
+const DYNSYM: u64 = 8; const DYNSTR: u64 = 9;
+/// Every part that is loaded has a section: `strip` leaves out what has none.
+const SECTIONS: &[u8] = b"\0.text\0.rodata\0.got\0.dynamic\0.data\0.bss\0.interp\0.dynsym\0.dynstr\0.rela.dyn\0.gnu.version_r\0.gnu.version\0.note.tag\0.hash\0.eh_frame_hdr\0.eh_frame\0.gcc_except_table\0.symtab\0.strtab\0.shstrtab\0"; const DEBUG: &[u8] = b".debug_abbrev\0.debug_info\0.debug_line\0.debug_str\0";
 pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, threads: usize) -> (*mut u8, usize) {
     // Position-independent, like what rustc makes. The code always is; only pointers in data need the loader.
     let fnobjs = std::mem::take(&mut o.fnobjs);
@@ -199,7 +202,8 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
     });
     // And with `-g` four more, with the lines.
     let lines = symbols.as_ref().filter(|_| g.lines).map(|s| crate::lines::tables(g, cgs, batches, bases, s, 0, true, threads));
-    let heads = 5 + if lines.is_some() { 4 } else { 0 };
+    let sections = 13 + bsd as usize * 2 + if tables { 3 } else { 0 };
+    let heads = sections + 3 + if lines.is_some() { 4 } else { 0 };
     let snames = [SECTIONS, if lines.is_some() { DEBUG } else { &[] }].concat();
     let loaded = mfile + msize;
     let syms_at = a(loaded, 8);
@@ -222,7 +226,7 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
     h.extend(3u16.to_le_bytes()); h.extend(62u16.to_le_bytes()); h.extend(1u32.to_le_bytes());
     for v in [entry as u64, 64, if symbols.is_some() { total - heads * 64 } else { 0 } as u64] { h.extend(v.to_le_bytes()); }
     h.extend(0u32.to_le_bytes());
-    for v in if symbols.is_some() { [64u16, 56, nph as u16, 64, heads as u16, 4] } else { [64, 56, nph as u16, 64, 0, 0] } { h.extend(v.to_le_bytes()); }
+    for v in if symbols.is_some() { [64u16, 56, nph as u16, 64, heads as u16, sections as u16 + 2] } else { [64, 56, nph as u16, 64, 0, 0] } { h.extend(v.to_le_bytes()); }
     for &(t, f, off, va, fs, ms, al) in &phdrs { h.extend(t.to_le_bytes()); h.extend(f.to_le_bytes()); for v in [off as u64, va as u64, va as u64, fs as u64, ms as u64, al as u64] { h.extend(v.to_le_bytes()); } }
     put(0, &h);
     // Stubs, panic routine (the stack may be misaligned: a leaf can trap), entry point.
@@ -298,13 +302,36 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
             e
         });
         put(names + s.text, &snames);
-        let at = |n: &[u8]| snames.windows(n.len()).position(|x| x == n).unwrap() as u64;
+        let at = |n: &[u8]| snames.windows(n.len() + 1).position(|x| x[..n.len()] == *n && x[n.len()] == 0).unwrap() as u64;
         // Name and type, flags, address, place in the file, size, the other section and how many are local, alignment, size of an entry.
         let own = |name: &[u8], kind: u64| at(name) | kind << 32;
         let code = (crate::macho::HDR, p.cstart - crate::macho::HDR);
         let mut heads: Vec<u64> = vec![0; 8];
         heads.extend([own(b".text", 1), 6, code.0 as u64, code.0 as u64, code.1 as u64, 0, 16, 0]);
-        heads.extend([own(b".symtab", 2), 0, 0, syms_at as u64, 24 + s.n as u64 * 24, 3 | (s.n as u64 + 1) << 32, 8, 24]);
+        // Loaded where it is in the file.
+        heads.extend([own(b".rodata", 1), 2, p.cstart as u64, p.cstart as u64, (p.at - p.cstart) as u64, 0, 1, 0]);
+        let (dyns, data) = (got + n * 8, got + n * 8 + ndyn * 16);
+        heads.extend([own(b".got", 1), 3, got as u64, got as u64, n as u64 * 8, 0, 8, 8]);
+        heads.extend([own(b".dynamic", 6), 3, dyns as u64, dyns as u64, ndyn as u64 * 16, DYNSTR, 8, 16]);
+        heads.extend([own(b".data", 1), 3, data as u64, data as u64, (p.dat - data) as u64, 0, 1, 0]);
+        heads.extend([own(b".bss", 8), 3, p.dat as u64, p.dat as u64, (p.vend - p.dat) as u64, 0, 1, 0]);
+        // What the loader and the unwinder read: begins and ends there, the other section and a number of its own, alignment, size of an entry.
+        let mut read = |name: &[u8], kind: u64, from: usize, to: usize, other: u64, align: u64, entry: u64| heads.extend([own(name, kind), 2, (maddr + from) as u64, (mfile + from) as u64, (to - from) as u64, other, align, entry]);
+        read(b".interp", 1, 0, os.interp.len(), 0, 1, 0);
+        read(b".dynsym", 11, osym, ostr, DYNSTR | 1 << 32, 8, 24);
+        read(b".dynstr", 3, ostr, ostr + strs.len(), 0, 1, 0);
+        read(b".rela.dyn", 4, orela, oneed, DYNSYM, 8, 24);
+        read(b".gnu.version_r", 0x6fff_fffe, oneed, over, DYNSTR | (files.len() as u64) << 32, 1, 0);
+        read(b".gnu.version", 0x6fff_ffff, over, over + sym.len() / 12, DYNSYM, 2, 2);
+        if bsd { read(b".note.tag", 7, note, note + 24, 0, 4, 0); read(b".hash", 5, note + 24, over + versym.len(), DYNSYM, 4, 4); }
+        if let Some((t, at)) = &eh {
+            let (head, size) = t.sizes();
+            read(b".eh_frame_hdr", 1, *at, at + head, 0, 4, 0);
+            read(b".eh_frame", 1, at + head, at + size - t.rows(), 0, 4, 0);
+            read(b".gcc_except_table", 1, at + size - t.rows(), at + size, 0, 1, 0);
+        }
+        debug_assert_eq!(heads.len(), sections * 8);
+        heads.extend([own(b".symtab", 2), 0, 0, syms_at as u64, 24 + s.n as u64 * 24, (sections as u64 + 1) | (s.n as u64 + 1) << 32, 8, 24]);
         heads.extend([own(b".strtab", 3), 0, 0, names as u64, s.text as u64, 0, 1, 0]);
         heads.extend([own(b".shstrtab", 3), 0, 0, (names + s.text) as u64, snames.len() as u64, 0, 1, 0]);
         if let Some(l) = &lines {

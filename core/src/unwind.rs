@@ -218,6 +218,8 @@ impl<'a, C: Gen> Eh<'a, C> {
         e
     }
     fn all(&self) -> Room { self.at[self.at.len() - 1] }
+    /// How long the rows are, which come last.
+    pub fn rows(&self) -> usize { self.all().rows }
     /// Of the header with its table, and of all.
     pub fn sizes(&self) -> (usize, usize) { let r = self.all(); let h = 12 + 8 * r.n; (h, h + CIES + r.recs + 4 + r.rows) }
     /// The frames of part `i`, without those that say the same as the one before: address, word, rows with what they refer to and where that counts from.
