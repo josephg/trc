@@ -10,13 +10,6 @@ pub const SHOW: u8 = 2;
 /// Also the trail of each body.
 pub const TRAIL: u8 = 3;
 
-/// Places with a bit each: those in variables that may be moved from or begin without a value.
-struct Bits {
-    /// Per node, its bit or `NONE`.
-    of: Vec<u32>,
-    /// Words of a set. A state is two sets: what may have no value, and of that what was moved out.
-    n: usize,
-}
 struct Error {
     tk: u32,
     msg: String,
@@ -75,43 +68,37 @@ impl Maker<'_, '_> {
     }
     /// The first error in the order of the text.
     fn check(&mut self) -> Option<Error> {
-        let graphs = std::mem::take(&mut self.done);
         let mut l: Vec<Error> = std::mem::take(&mut self.early).into_iter().map(|(tk, msg)| Error { tk, msg, of: NONE }).collect();
-        for gr in &graphs {
-            self.moved(gr, &mut l);
-            self.changed(gr, &mut l);
+        for i in 0..self.done.len() {
+            let gr = std::mem::take(&mut self.done[i]);
+            self.moved(&gr, &mut l);
+            self.changed(&gr, &mut l);
+            self.done[i] = gr;
         }
         l.into_iter().min_by_key(|e| self.g.written(e.tk))
     }
 
     // ------------------------------------------------------------ uses of what has no value
-    fn bits(&self, gr: &Graph) -> Option<Bits> {
-        let mut roots = vec![false; self.nodes.len()];
+    /// Gives each place in a variable that may be moved from or begin without a value a bit: how many words they need.
+    fn bits(&mut self, gr: &Graph, of: &mut Vec<u32>) -> usize {
+        let mut any = false;
         for x in &gr.sts {
+            if x.what != Do::Live && (x.what != Do::Move || self.nodes[x.node as usize].way & MINE == 0) { continue; }
             let r = self.nodes[x.node as usize].root as usize;
-            if matches!(self.nodes[r].el, El::Var(_) | El::Value) && (x.what == Do::Live || x.what == Do::Move && self.owned(x.node)) { roots[r] = true; }
+            if matches!(self.nodes[r].el, El::Var(_) | El::Value) { (self.nodes[r].way, any) = (self.nodes[r].way | LATE, true); }
         }
-        let mut of = vec![NONE; self.nodes.len()];
+        if !any { return 0; }
         let mut n = 0;
-        for (i, x) in self.nodes.iter().enumerate() { if roots[x.root as usize] { (of[i], n) = (n, n + 1); } }
-        (n != 0).then_some(Bits { of, n: (n as usize).div_ceil(64) })
+        of.clear();
+        of.extend(self.nodes.iter().map(|x| {
+            if self.nodes[x.root as usize].way & LATE == 0 { return NONE; }
+            n += 1;
+            n - 1
+        }));
+        for x in &mut self.nodes { x.way &= !LATE; }
+        (n as usize).div_ceil(64)
     }
-    /// Is this place in the variable itself, so that it can be moved out of it? Out of others it is another error.
-    fn owned(&self, mut n: u32) -> bool {
-        while self.nodes[n as usize].par != NONE {
-            let x = &self.nodes[n as usize];
-            let up = self.nodes[x.par as usize].ty;
-            let ok = match x.el {
-                El::Deref => up != NONE && mods(up) == 0,
-                El::Field(_) => up == NONE || mods(up) != 0 || self.g.adt(up).is_none_or(|a| a.drop == 0),
-                El::At(_) => up != NONE && mods(up) == 0 && matches!(self.g.tys[up as usize], Tk::Array(..)),
-                _ => false,
-            };
-            if !ok { return false; }
-            n = x.par;
-        }
-        true
-    }
+    fn owned(&self, n: u32) -> bool { self.nodes[n as usize].way & MINE != 0 }
     /// The node and all in it.
     fn within(&self, n: u32, f: &mut impl FnMut(u32)) {
         f(n);
@@ -121,29 +108,36 @@ impl Maker<'_, '_> {
             i = self.nodes[i as usize].next;
         }
     }
-    fn apply(&self, x: &St, b: &Bits, state: &mut [u64]) {
-        if b.of[x.node as usize] == NONE { return; }
+    /// What `x` does to a state: two sets of `w` words, the places that may have no value, and of those what was moved out.
+    fn apply(&self, x: &St, of: &[u32], w: usize, state: &mut [u64]) {
         let (unset, moved) = match x.what {
             Do::Move if self.owned(x.node) => (true, true),
             Do::Live => (true, false),
             Do::Let | Do::Set => (false, false),
             _ => return,
         };
+        if of[x.node as usize] == NONE { return; }
         self.within(x.node, &mut |i| {
-            let i = b.of[i as usize] as usize;
-            for (at, on) in [(i / 64, unset), (b.n + i / 64, moved)] { if on { state[at] |= 1 << (i % 64); } else { state[at] &= !(1 << (i % 64)); } }
+            let i = of[i as usize] as usize;
+            for (at, on) in [(i / 64, unset), (w + i / 64, moved)] { if on { state[at] |= 1 << (i % 64); } else { state[at] &= !(1 << (i % 64)); } }
         });
     }
-    fn moved(&self, gr: &Graph, out: &mut Vec<Error>) {
-        let Some(b) = self.bits(gr) else { return };
-        self.flow(gr, 2 * b.n, |x, now| self.apply(x, &b, now), |_, x, now| {
-            if b.of[x.node as usize] == NONE { return; }
-            if let Some(msg) = self.wrong(x, &b, now) { out.push(Error { tk: x.tk, msg, of: NONE }); }
-        });
+    fn moved(&mut self, gr: &Graph, out: &mut Vec<Error>) {
+        let mut f = std::mem::take(&mut self.flow);
+        let mut of = std::mem::take(&mut f.of);
+        let w = self.bits(gr, &mut of);
+        if w != 0 {
+            self.flow(&mut f, gr, 2 * w, |x, now| self.apply(x, &of, w, now), |_, x, now| {
+                if of[x.node as usize] == NONE { return; }
+                if let Some(msg) = self.wrong(x, &of, w, now) { out.push(Error { tk: x.tk, msg, of: NONE }); }
+            });
+        }
+        f.of = of;
+        self.flow = f;
     }
     // ------------------------------------------------------------ changes of what cannot be changed
     /// Assignments and borrows as `&mut` of what is not `mut`, or behind a `&` or `*const`.
-    fn changed(&self, gr: &Graph, out: &mut Vec<Error>) {
+    fn changed(&mut self, gr: &Graph, out: &mut Vec<Error>) {
         let mut bad = vec![];
         for (i, x) in gr.sts.iter().enumerate() {
             if x.clo || !matches!(x.what, Do::Set | Do::Mut) { continue; }
@@ -153,7 +147,9 @@ impl Maker<'_, '_> {
             bad.push((i, why));
         }
         if bad.is_empty() { return; }
-        let set = self.set_before(gr, &bad);
+        let mut f = std::mem::take(&mut self.flow);
+        let set = self.set_before(&mut f, gr, &bad);
+        self.flow = f;
         let from = out.len();
         for &(i, why) in &bad {
             let x = &gr.sts[i];
@@ -204,7 +200,7 @@ impl Maker<'_, '_> {
         a == kw(s::MUT) && b != kw(s::REF) && !matches!(b & 63, k::AND | k::ANDAND | k::LIFE)
     }
     /// For each of these statements that is in a block that is reached: may its variable have been given a value before?
-    fn set_before(&self, gr: &Graph, bad: &[(usize, u32)]) -> HashMap<u32, bool> {
+    fn set_before(&self, f: &mut Flows, gr: &Graph, bad: &[(usize, u32)]) -> HashMap<u32, bool> {
         // Variables without a value at first, a bit for each; the others have one.
         let mut late: Vec<u32> = vec![];
         for x in &gr.sts { if x.what == Do::Live && bad.iter().any(|b| self.nodes[gr.sts[b.0].node as usize].root == x.node) && !late.contains(&x.node) { late.push(x.node); } }
@@ -216,7 +212,7 @@ impl Maker<'_, '_> {
             if x.what == Do::Live { now[i / 64] &= !(1 << (i % 64)); } else { now[i / 64] |= 1 << (i % 64); }
         };
         let mut r = HashMap::new();
-        self.flow(gr, words, step, |i, x, now| {
+        self.flow(f, gr, words, step, |i, x, now| {
             if x.clo || !matches!(x.what, Do::Set | Do::Mut) { return; }
             r.insert(i, bit(self.nodes[x.node as usize].root).is_none_or(|i| now[i / 64] >> (i % 64) & 1 != 0));
         });
@@ -296,35 +292,38 @@ impl Maker<'_, '_> {
     }
     /// Goes through the blocks until nothing changes: `step` is what a statement does to the state, sets of `w` words that only grow where ways
     /// meet. Then `see` gets each statement that is reached, with its number and the state before it.
-    fn flow(&self, gr: &Graph, w: usize, step: impl Fn(&St, &mut [u64]), mut see: impl FnMut(u32, &St, &[u64])) {
+    fn flow(&self, f: &mut Flows, gr: &Graph, w: usize, step: impl Fn(&St, &mut [u64]), mut see: impl FnMut(u32, &St, &[u64])) {
         let n = gr.blocks.len();
-        let mut next: Vec<Vec<u32>> = vec![vec![]; n];
-        for e in &gr.edges { next[e.0 as usize].push(e.1); }
-        let mut states = vec![0u64; n * w];
-        let mut seen = vec![false; n];
-        let mut work = std::collections::BTreeSet::from([0u32]);
-        seen[0] = true;
-        let mut now = vec![0u64; w];
-        while let Some(i) = work.pop_first() {
-            let i = i as usize;
-            now.copy_from_slice(&states[i * w..(i + 1) * w]);
-            for x in self.of_block(gr, i) { step(x, &mut now); }
-            for &j in &next[i] {
-                let at = j as usize * w;
-                let mut more = !std::mem::replace(&mut seen[j as usize], true);
-                for (s, v) in states[at..at + w].iter_mut().zip(&now) {
-                    more |= *v & !*s != 0;
-                    *s |= v;
+        ways(f, gr);
+        let Flows { first, next, states, seen, todo, now, .. } = f;
+        for (l, x) in [(&mut *seen, false), (&mut *todo, false)] { l.clear(); l.resize(n, x); }
+        for (l, m) in [(&mut *states, n * w), (&mut *now, w)] { l.clear(); l.resize(m, 0); }
+        (seen[0], todo[0]) = (true, true);
+        // Blocks are numbered about as they come after another: only loops need another round.
+        let mut on = true;
+        while std::mem::take(&mut on) {
+            for i in 0..n {
+                if !std::mem::take(&mut todo[i]) { continue; }
+                now.copy_from_slice(&states[i * w..(i + 1) * w]);
+                for x in self.of_block(gr, i) { step(x, now); }
+                for &j in &next[first[i] as usize..first[i + 1] as usize] {
+                    let j = j as usize;
+                    let mut more = !std::mem::replace(&mut seen[j], true);
+                    for (s, v) in states[j * w..(j + 1) * w].iter_mut().zip(&*now) {
+                        more |= *v & !*s != 0;
+                        *s |= v;
+                    }
+                    todo[j] |= more;
+                    on |= more && j <= i;
                 }
-                if more { work.insert(j); }
             }
         }
         for i in 0..n {
             if !seen[i] { continue; }
             now.copy_from_slice(&states[i * w..(i + 1) * w]);
             for (j, x) in self.of_block(gr, i).iter().enumerate() {
-                see(gr.blocks[i].start + j as u32, x, &now);
-                step(x, &mut now);
+                see(gr.blocks[i].start + j as u32, x, now);
+                step(x, now);
             }
         }
     }
@@ -333,14 +332,14 @@ impl Maker<'_, '_> {
         &gr.sts[b.start as usize..(b.end.max(b.start) as usize).min(gr.sts.len())]
     }
     /// What is wrong with a statement before which the state is `now`.
-    fn wrong(&self, x: &St, b: &Bits, now: &[u64]) -> Option<String> {
-        let has = |i: u32, at: usize| { let i = b.of[i as usize] as usize; now[at + i / 64] >> (i % 64) & 1 != 0 };
+    fn wrong(&self, x: &St, of: &[u32], w: usize, now: &[u64]) -> Option<String> {
+        let has = |i: u32, at: usize| { let i = of[i as usize] as usize; now[at + i / 64] >> (i % 64) & 1 != 0 };
         if matches!(x.what, Do::Let | Do::Live) { return None; }
-        if x.what == Do::Set { return self.set_wrong(x, b, now); }
+        if x.what == Do::Set { return self.set_wrong(x, of, w, now); }
         let (mut part, mut moved) = (false, false);
         self.within(x.node, &mut |i| {
             part |= has(i, 0);
-            moved |= has(i, b.n);
+            moved |= has(i, w);
         });
         if !part { return None; }
         let name = self.name_of(x.node);
@@ -354,13 +353,13 @@ impl Maker<'_, '_> {
         Some(if whole { format!("used binding `{root}` isn't initialized") } else { format!("partially assigned binding `{root}` isn't fully initialized") })
     }
     /// An assignment needs what is around the place, not the place itself.
-    fn set_wrong(&self, x: &St, b: &Bits, now: &[u64]) -> Option<String> {
-        let has = |i: u32, at: usize| { let i = b.of[i as usize] as usize; now[at + i / 64] >> (i % 64) & 1 != 0 };
+    fn set_wrong(&self, x: &St, of: &[u32], w: usize, now: &[u64]) -> Option<String> {
+        let has = |i: u32, at: usize| { let i = of[i as usize] as usize; now[at + i / 64] >> (i % 64) & 1 != 0 };
         let mut n = x.node;
         while self.nodes[n as usize].par != NONE {
             let el = self.nodes[n as usize].el;
             n = self.nodes[n as usize].par;
-            let (unset, moved) = (has(n, 0), has(n, b.n));
+            let (unset, moved) = (has(n, 0), has(n, w));
             if unset && el != El::Over {
                 if moved { return Some(format!("{} moved value: `{}`", if matches!(el, El::Field(_)) { "assign to part of" } else { "use of" }, self.name_of(n))); }
                 let root = self.name_of(self.nodes[n as usize].root);
@@ -399,5 +398,25 @@ impl Maker<'_, '_> {
             }
             _ => "[..]".into(),
         }
+    }
+}
+/// Fills in where the blocks of `gr` go on.
+fn ways(f: &mut Flows, gr: &Graph) {
+    let n = gr.blocks.len();
+    f.first.clear();
+    f.first.resize(n + 1, 0);
+    for e in &gr.edges { f.first[e.0 as usize] += 1; }
+    let mut sum = 0;
+    for x in &mut f.first {
+        sum += *x;
+        *x = sum;
+    }
+    // From the ends of the parts to their beginnings.
+    f.next.clear();
+    f.next.resize(gr.edges.len(), 0);
+    for e in gr.edges.iter().rev() {
+        let at = &mut f.first[e.0 as usize];
+        *at -= 1;
+        f.next[*at as usize] = e.1;
     }
 }

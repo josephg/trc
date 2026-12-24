@@ -43,7 +43,44 @@ pub struct Graph {
     pub behind: Vec<u32>,
 }
 impl Graph {
-    fn new(id: u32, mv: bool) -> Self { Graph { id, mv, blocks: vec![Block { start: 0, end: NONE, seen: true }], ..Default::default() } }
+    fn new(id: u32, mv: bool) -> Self {
+        let mut g = Graph { id, mv, ..Default::default() };
+        g.blocks.push(Block { start: 0, end: NONE, seen: true });
+        g
+    }
+    /// The graph of a body, in the memory of the one before.
+    fn anew(mut self) -> Self {
+        self.sts.clear();
+        self.blocks.clear();
+        self.edges.clear();
+        self.behind.clear();
+        (self.id, self.mv) = (0, false);
+        self.blocks.push(Block { start: 0, end: NONE, seen: true });
+        self
+    }
+}
+/// Memory that the next body uses again.
+#[derive(Default)]
+pub struct Spare {
+    gr: Graph,
+    done: Vec<Graph>,
+    frames: Vec<Frame>,
+    bound: Vec<u32>,
+    pub flow: Flows,
+}
+/// What `Maker::flow` works with.
+#[derive(Default)]
+pub struct Flows {
+    /// Where the blocks go on from block `i`: `next[first[i]..first[i + 1]]`.
+    pub first: Vec<u32>,
+    pub next: Vec<u32>,
+    /// Per block the state it begins with, and whether it is reached and to be looked at again.
+    pub states: Vec<u64>,
+    pub seen: Vec<bool>,
+    pub todo: Vec<bool>,
+    pub now: Vec<u64>,
+    /// Per place its bit, or `NONE`.
+    pub of: Vec<u32>,
 }
 
 /// A branching, a loop or a block that can be left.
@@ -107,6 +144,7 @@ pub struct Maker<'a, 'g> {
     /// What the pattern of an arm has bound while its guard is read.
     pub guard: Vec<u32>,
     pub done: Vec<Graph>,
+    pub flow: Flows,
     /// Does a pattern name elements of an array?
     parts: bool,
     /// Errors that depend on nothing that comes before them: where and what.
@@ -118,7 +156,8 @@ pub struct Maker<'a, 'g> {
 impl<'a, 'g> Maker<'a, 'g> {
     pub fn new(fx: &'a mut Fx<'g>) -> Self {
         let (nodes, g) = (std::mem::take(&mut fx.tl.nodes), fx.g);
-        let mut m = Maker { fx, g, nodes, gr: Graph::new(0, false), cur: 0, dead: false, frames: vec![], exits: vec![], outs: vec![], cond: Cond::default(), logic: vec![], alts: vec![], fails: vec![], before: 0, arm: 0, first: 0, last: 0, kept: vec![], shape: vec![], bound: vec![], guard: vec![], done: vec![], parts: false, early: vec![], gaps: vec![] };
+        let s = std::mem::take(&mut fx.tl.spare);
+        let mut m = Maker { fx, g, nodes, gr: s.gr.anew(), cur: 0, dead: false, frames: s.frames, exits: vec![], outs: vec![], cond: Cond::default(), logic: vec![], alts: vec![], fails: vec![], before: 0, arm: 0, first: 0, last: 0, kept: vec![], shape: vec![], bound: s.bound, guard: vec![], done: s.done, flow: s.flow, parts: false, early: vec![], gaps: vec![] };
         m.types();
         m
     }
@@ -131,7 +170,11 @@ impl<'a, 'g> Maker<'a, 'g> {
         self.fx.tl.l = l;
     }
     /// Gives back the buffers.
-    pub fn end(self) {
+    pub fn end(mut self) {
+        self.frames.clear();
+        let gr = self.done.pop().unwrap_or_default();
+        self.done.clear();
+        self.fx.tl.spare = Spare { gr, done: self.done, frames: self.frames, bound: self.bound, flow: self.flow };
         self.fx.tl.nodes = self.nodes;
         self.fx.tl.clear();
     }
@@ -144,8 +187,25 @@ impl<'a, 'g> Maker<'a, 'g> {
             let x = self.nodes[i];
             let ty = if x.ty != NONE { self.full(x.ty) } else if x.par == NONE { NONE } else { self.type_in(x) };
             self.nodes[i].ty = ty;
+            self.nodes[i].way = if x.par == NONE { if matches!(x.el, El::Static | El::Frozen(_)) { 0 } else { MINE } } else { self.way(x) };
             self.parts |= matches!(x.el, El::At(_));
         }
+    }
+    /// `Place::way` of `x`. What it is in comes before it.
+    fn way(&self, x: Place) -> u8 {
+        let (up, was) = (self.ty(x.par), self.nodes[x.par as usize].way);
+        let inside = up == NONE || mods(up) != 0;
+        let owned = match x.el {
+            El::Deref => !inside,
+            El::Field(f) => {
+                if inside { return was; }
+                let Some(a) = (if f & PART == 0 { self.g.adt(up) } else { None }) else { return was };
+                return (was | if a.kind != 3 && a.repr & crate::attr::UNION != 0 { UNION } else { 0 }) & if a.drop != 0 { !MINE } else { !0 };
+            }
+            El::At(_) => !inside && matches!(self.g.tys[up as usize], Tk::Array(..)),
+            _ => false,
+        };
+        (if owned { was } else { was & !MINE }) & if x.el == El::Deref { !UNION } else { !0 }
     }
     fn full(&self, t: Ty) -> Ty {
         if t < LOCAL || t == NONE { return t; }
@@ -254,8 +314,8 @@ impl<'a, 'g> Maker<'a, 'g> {
     /// The place `n` is used.
     fn act(&mut self, tk: u32, what: Do, n: u32) {
         if self.dead { return; }
-        let n = self.union_of(n);
-        if what == Do::Move { if let Some(m) = self.cannot_move(n) { self.early.push((tk, m)); } }
+        let n = if self.nodes[n as usize].way & UNION != 0 { self.union_of(n) } else { n };
+        if what == Do::Move && self.nodes[n as usize].way & MINE == 0 { if let Some(m) = self.cannot_move(n) { self.early.push((tk, m)); } }
         if !self.guard.is_empty() { if let Some(m) = self.in_guard(what, n) { self.early.push((tk, m)); } }
         if self.parts { self.elements(tk, n); }
         if !self.nodes[n as usize].over { return self.push(tk, what, n); }

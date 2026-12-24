@@ -115,7 +115,15 @@ pub struct Place {
     pub own: u32,
     /// Is it behind an own `Deref` or `Index`?
     pub over: bool,
+    /// What is known of the way to it, see `Maker::types`.
+    pub way: u8,
 }
+/// It can be moved out of: what it is in are variables, fields, elements of arrays that patterns name, and boxes.
+pub const MINE: u8 = 1;
+/// It is in a union, not behind a pointer in that.
+pub const UNION: u8 = 2;
+/// Of a variable: it may be without a value somewhere in the graph that is checked.
+pub const LATE: u8 = 4;
 
 /// An operand of which nobody has said what is done with it.
 #[derive(Clone, Copy)]
@@ -158,8 +166,9 @@ pub struct Trail {
     /// Per type what `Fx::moves_out` found.
     pub moves: Vec<u8>,
     /// Types of which it is known whether they have values, as seen from the module `from`.
-    pub none: std::collections::HashMap<Ty, bool, Bh>,
+    pub none: Vec<u8>,
     pub seen_from: u32,
+    pub spare: graph::Spare,
 }
 impl Trail {
     pub fn clear(&mut self) {
@@ -205,7 +214,7 @@ impl Trail {
     // ------------------------------------------------------------ places
     pub fn root(&mut self, el: El, ty: Ty) -> u32 {
         let i = self.nodes.len() as u32;
-        self.nodes.push(Place { par: NONE, el, ty, root: i, child: NONE, next: NONE, own: self.own, over: false });
+        self.nodes.push(Place { par: NONE, el, ty, root: i, child: NONE, next: NONE, own: self.own, over: false, way: 0 });
         i
     }
     /// The place `el` of type `ty` in `par`.
@@ -220,7 +229,7 @@ impl Trail {
             i = x.next;
         }
         let i = self.nodes.len() as u32;
-        self.nodes.push(Place { par, el, ty, root, child: NONE, next: first, own: 0, over });
+        self.nodes.push(Place { par, el, ty, root, child: NONE, next: first, own: 0, over, way: 0 });
         self.nodes[par as usize].child = i;
         i
     }
@@ -356,7 +365,10 @@ impl Fx<'_> {
     #[inline]
     pub(super) fn tl_ends(&mut self, ty: Ty) {
         self.tl.flush();
-        if ty == t::NEVER || ty >= t::NPRIM && mods(ty) == 0 { self.tl.put(Ends, 0, self.p.max(1) - 1, 0, ty); }
+        if ty != t::NEVER && (ty < t::NPRIM || mods(ty) != 0) { return; }
+        // Most types have values, which mostly is known already. It cannot be asked here: a closure in the type may not be read yet.
+        if self.tl.none.get(ty as usize) == Some(&1) && self.tl.seen_from == self.module || ty >= LOCAL && matches!(self.lk_any(self.sh(ty)), Lt::IntVar | Lt::FloatVar | Lt::Ptr(_) | Lt::FnPtr(_) | Lt::FnDef(..)) { return; }
+        self.tl.put(Ends, 0, self.p.max(1) - 1, 0, ty);
     }
     /// The operand becomes a value of type `w`: a `&mut` is lent on.
     #[cold]
@@ -551,12 +563,16 @@ impl Fx<'_> {
     pub(super) fn valueless(&mut self, ty: Ty) -> bool {
         if ty == t::NEVER { return true; }
         if self.tl.seen_from != self.module {
-            self.tl.none.clear();
+            self.tl.none.fill(0);
             self.tl.seen_from = self.module;
         }
-        if let Some(x) = self.tl.none.get(&ty) { return *x; }
+        let i = ty as usize;
+        match self.tl.none.get(i) { Some(1) => return false, Some(2) => return true, _ => {} }
         let r = self.has_none(ty);
-        self.tl.none.insert(ty, r);
+        // Those with marks are few and have high numbers.
+        if mods(ty) != 0 { return r; }
+        if self.tl.none.len() <= i { self.tl.none.resize(i + 1024, 0); }
+        self.tl.none[i] = 1 + r as u8;
         r
     }
 }
