@@ -208,7 +208,7 @@ pub fn image(target: &'static Target, src: Option<&str>, bare: bool) -> Result<S
         // What a compiler left that was killed: we are alone, and without `libstd` there is no more than this.
         empty(&d);
         make(&exe, target, &source(src)?, &d, bare)?;
-        // Nobody else has seen it yet, or he waits: a mistake in the making is not to last.
+        // A mistake in the making is not to last.
         if let Err(e) = crate::image::open(&last.to_string_lossy(), target) { let _ = std::fs::remove_file(&last); return Err(format!("the image of std is not as it should be: {e}")); }
         old(&dir, target);
         return done().ok_or_else(|| format!("no image of std in `{}`", d.display()));
