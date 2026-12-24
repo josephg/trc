@@ -104,8 +104,9 @@ impl Flat {
                     if k.extra[x] & (CCALL | SIMDC) == 0 && !unread && self.b.insts.len() < FULL {
                         let (c, t) = gc.unwrap_or((i.a, t::UNIT));
                         let two = n + 1 < k.insts.len() && k.insts[n + 1].op == op::RET2;
+                        let was = self.b.lines.last().map(|l| (l.spot, l.into));
                         let r = self.call(inl, f, i, c, t, told, depth);
-                        if nl != 0 { note(&mut self.b.lines, self.b.insts.len(), k.lines[nl - 1].spot, f.into); }
+                        if let Some((spot, into)) = was { note(&mut self.b.lines, self.b.insts.len(), spot, into); }
                         if let Some(r) = r { self.map[f.m0 + n] = r.0; if two { self.map[f.m0 + n + 1] = r.1; skip = n + 1; } continue; }
                     }
                     let e = self.b.extra.len(); let len = 2 + if i.op == op::CALLG { 2 * na } else { na };
@@ -154,7 +155,7 @@ impl Flat {
         let b = &self.b;
         let was = (b.insts.len(), b.extra.len(), b.locals.len(), b.bigs.len(), b.gcalls.len(), b.gargs.len(), b.at.len(), self.map.len(), b.lines.len(), b.into.len());
         // It ends in the line where it began.
-        let into = if let Some(x) = self.b.lines.last().copied() { self.b.into.push(Into { up: x.into, spot: x.spot, f: c, ty: t }); let n = self.b.into.len() as u32; note(&mut self.b.lines, self.b.insts.len(), x.spot, n); n } else { 0 };
+        let into = if let Some(x) = self.b.lines.last().copied().filter(|_| !g.unseen_fn(c, t)) { self.b.into.push(Into { up: x.into, spot: x.spot, f: c, ty: t }); let n = self.b.into.len() as u32; note(&mut self.b.lines, self.b.insts.len(), x.spot, n); n } else { self.b.lines.last().map_or(0, |x| x.into) };
         self.stack.push(c);
         let r = self.enter(inl, f, i, k, l, told, (depth, into));
         self.stack.pop();

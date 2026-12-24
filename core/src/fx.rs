@@ -206,6 +206,7 @@ pub struct Fx<'g> {
     alt_lo: usize, again: Vec<u32>,
     /// While `choosing`: which alternative to read of each pattern with alternatives inside the one of an arm, and how many it has.
     choosing: bool, choice: Vec<(u32, u32)>, chosen: usize,
+    /** With `G::lines`: for each block around the cursor how many values were due when it began, when its statement did, and where it ends; and the token that the next call belongs to, if not to `st`. */ pub ends: Vec<(u32, u32, u32)>, pub ln: u32,
     pub cmode: bool, /** In a closure in a constant? */ pub kclo: bool,
     /// In a constant or a `const fn`.
     pub kctx: bool, /** What a `&mut` in a `const fn` is made to. */ lents: Vec<Ref>, /** The locals with names in constants and `const fn`s, and where those are. */ named: Vec<(u32, u32)>,
@@ -454,7 +455,7 @@ impl<'g> Fx<'g> {
             bhd: 0, within: None, seenp: vec![], said: false, saids: vec![], binds: vec![], implied: vec![], sized: false, rlx: 0, foreign: false, own_rlx: (NOWN, 0), szd: 0, lf: 0, gener: false, ghost: false, used: false, halfo: false, half_or: 0, stop: 0, ufld: (0, vec![]), whole: false, unsure: false, prom: false, over: false, coro: NO_CORO, aout: NONE, is_coro: false, lend_ok: false, pt: 0, mutp: 0,
             block_start: 0, last_call: 0, last_side: 0, dead: false, div: false, nostruct: false, safe: false,
             need_safe: false, hints: vec![], mwant: NONE, hinted: 0, guess: false, strict: false, opens: vec![], asms: vec![], alt_lo: usize::MAX,
-            again: vec![], choosing: false, choice: vec![], chosen: 0, cmode: false, kclo: false, inner: false, kctx: false,
+            again: vec![], choosing: false, choice: vec![], chosen: 0, ends: vec![], ln: 0, cmode: false, kclo: false, inner: false, kctx: false,
             nolazy: false, deferred: false, tycache: vec![std::cell::Cell::new((Tk::Prim, 0)); 768],
             ncache: vec![std::cell::Cell::new((0, [0; 2])); 1 << NCB], tagc: NOTAG, bind_base: 0,
             negs: vec![], wides: vec![], wat: 0, wnext: NONE, whalf: (NOREF, 0, 0, 0), narrow: vec![],
@@ -2869,7 +2870,7 @@ impl<'g> Fx<'g> {
 
     // ------------------------------------------------------------ IR building
     #[inline]
-    fn pos(&self) -> u32 { self.b.insts.len() as u32 }
+    pub fn pos(&self) -> u32 { self.b.insts.len() as u32 }
     pub fn imm(&mut self, v: i64) -> Ref { if (-(1 << 28)..1 << 28).contains(&v) { mk(IMM, v as u32 & 0x1fff_ffff) } else { self.b.bigs.push(v); mk(BIG, self.b.bigs.len() as u32 - 1) } }
     fn newlocal(&mut self, ty: Ty, flags: u8) -> u32 {
         let l = self.b.locals.len() as u32;
@@ -2938,14 +2939,36 @@ impl<'g> Fx<'g> {
     }
     /// `st` in the source. Tokens of macros are only there while the body is read, but instances are made later.
     #[inline]
-    fn told(&self) -> u32 { if self.st < crate::load::X0 { self.st } else { self.g.callpos(self.st) } }
+    pub(super) fn told(&self) -> u32 { let st = if matches!(self.t() & 63, k::RP | k::RB) { self.parens(self.st) } else { self.st }; if st < crate::load::X0 { st } else { self.g.callpos(st) } }
+    /// An expression in parentheses begins with these. This one began at `q`, and its end is before the cursor.
+    #[cold]
+    #[inline(never)]
+    fn parens(&self, mut q: u32) -> u32 {
+        let g = self.g;
+        let mut p = self.p + (self.t() & 63 == k::RB) as u32;
+        while q > 2 && g.tok(p) & 63 == k::RP && g.tok(q - 1) & 63 == k::LP && q - 1 + (g.tok(q - 1) >> 6) == p && self.groups(q - 2) { q -= 1; p += 1; }
+        q
+    }
+    /// Is a `(` behind the token at `q` one that only groups?
+    fn groups(&self, q: u32) -> bool {
+        let g = self.g;
+        let t = g.tok(q);
+        match t & 63 {
+            k::IDENT | k::RP | k::RB | k::MACID => false,
+            k::KW => !matches!(t >> 6, s::SELF | s::SELFTY | s::SUPER | s::CRATE),
+            k::BANG => !matches!(g.tok(q - 1) & 63, k::MACID | k::IDENT),
+            // `f::<T>(x)` or `a > (x)`.
+            k::GT | k::SHR => !(q.saturating_sub(64)..q).any(|i| g.tok(i) & 63 == k::LT && g.tok(i - 1) == k::PATH),
+            _ => t != odd::QUEST,
+        }
+    }
     /// The code from instruction `i` on, the next one or that before it, comes from the token `q`.
     #[cold]
     #[inline(never)]
     pub(super) fn line(&mut self, q: u32, i: u32) { if let Some(s) = self.g.spot(q) { crate::lines::note(&mut self.b.lines, i as usize, s, 0); } }
     /// The last instruction may panic, with a message of this kind.
     #[inline]
-    pub(super) fn tell(&mut self, kind: u32) { if self.g.loud { if self.g.lines { let (st, i) = (self.st, self.pos() - 1); self.line(st, i); } let i = self.pos() - 1; let tok = self.told(); self.b.at.push(At { i, tok, kind }); } }
+    pub(super) fn tell(&mut self, kind: u32) { if self.g.loud { if self.g.lines { let i = self.pos() - 1; let st = self.parens(self.st); self.line(st, i); } let i = self.pos() - 1; let tok = self.told(); self.b.at.push(At { i, tok, kind }); } }
     /// The same for instruction `i`, one of the last.
     pub(super) fn tell_at(&mut self, i: u32, kind: u32) { if self.g.loud { let at = At { i, tok: self.told(), kind }; let l = &mut self.b.at; let n = l.iter().rposition(|a| a.i < i).map_or(0, |n| n + 1); l.insert(n, at); } }
     #[inline]
@@ -4535,7 +4558,7 @@ impl<'g> Fx<'g> {
         if typed { for i in 0..n { let t = self.args[base + i].1; self.b.extra.push(if t < ARGT || t == NONE { NONE } else { t & !ARGT }); } }
         self.args.truncate(base);
         self.b.max_args = self.b.max_args.max((if typed { 2 * n } else { n }) as u32);
-        if self.g.lines { let i = self.pos(); self.line(self.st, i); }
+        if self.g.lines { let i = self.pos(); let q = match std::mem::take(&mut self.ln) { 0 => self.st, q => q }; let q = self.parens(q); self.line(q, i); }
         let r = self.raw(if typed { op::CALLG } else { op::CALL }, 0, ret, target, x);
         self.b.ncalls += 1;
         self.last_call = r; self.last_side = self.pos();
@@ -6712,6 +6735,7 @@ impl<'g> Fx<'g> {
         let (m, ext, under, term) = if DR { (self.due(), std::mem::take(&mut self.d.ext), self.d.tail, self.d.term) } else { (0, false, 0, Default::default()) };
         let mut s0 = m;
         let y24 = DR && self.y24(open);
+        if self.g.lines { self.ends.push((m as u32, m as u32, close)); }
         // In a coroutine: the first local of the statement, and where that begins.
         let mut own = (usize::MAX, 0);
         loop {
@@ -6725,7 +6749,7 @@ impl<'g> Fx<'g> {
             }
             if self.cmode { let m = (self.pos(), self.p); self.marks.push(m); }
             if DR { self.end_stmt(s0); s0 = self.due(); let last = self.is_last(end) && (up == 0 || self.up.last().unwrap().last); self.d.ext = ext && last; if last && y24 { self.term(end); } else { self.d.term.st = 0; } self.d.tail = if !last || y24 { s0 as u32 } else if under == drops::LABT { under } else { under.min(m as u32) }; }
-            if self.g.lines { let i = self.pos(); self.line(self.p, i); }
+            if self.g.lines { let i = self.pos(); self.line(self.p, i); if let Some(x) = self.ends.last_mut() { x.1 = s0 as u32; } }
             let (t, at) = (self.t(), self.p);
             if self.div { if let Some(l) = &mut self.lnt { if !matches!(t, k::SEMI | k::HASH) { l.unreached(at); } } }
             if matches!(t, k::SEMI | k::HASH) { if t == k::SEMI { self.p += 1; } else { end = self.attr_stmt(end); } continue; }
@@ -6772,6 +6796,7 @@ impl<'g> Fx<'g> {
             if let J(..) = r.v() { r = self.rv(r); } if want != NONE && mods(self.sh(r.ty())) != 0 { self.p = tk; r = self.coerce(r, want); }
         } else if self.div { r = Self::never(); }
         if DR { if y24 { self.leave(m); } else if s0 > m { self.leave_to(m, s0); } (self.d.tail, self.d.term) = (under, term); if !ext && self.due() > m { self.end_super(m); } }
+        if self.g.lines { self.ends.pop(); }
         self.pop_scope(mark);
         self.nostruct = ns;
         self.div |= div;
@@ -7489,6 +7514,7 @@ impl<'g> Fx<'g> {
     }
     fn func1(&mut self, f: usize) {
         self.reset();
+        if self.g.lines { self.first_line(f as u32); }
         if self.g.bck != 0 { self.bk.on = self.to_check(f); }
         self.fast = crate::load::X0;
         let g = self.g;

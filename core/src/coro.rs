@@ -224,7 +224,9 @@ impl Fx<'_> {
         self.push_val(E::new(pt, v));
         let (cx, ct) = (self.coro.cx, self.context(tk));
         self.push_arg(E::new(ct, S(cx)));
+        self.ln = self.p - 1;
         let r = self.call_tr(self.lang(La::FUTURE), 0, &[ty], base, ND, NONE);
+        self.ln = 0;
         self.learn(r.ty());
         let r = r.typed(self.norm(r.ty(), false));
         let (p, o) = self.place(r);

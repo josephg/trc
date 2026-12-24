@@ -292,6 +292,7 @@ impl<I: Send + Sync> Gen for Cg<I> where Cg<I>: Emit {
     fn glue(&mut self, g: &G, t: Ty) {
         let [me, x, _] = Self::KEEP;
         let start = self.code.n as u32;
+        if g.lines { self.lines.glue(g, start); }
         self.unw.note(start, Self::glue_word(2, 0)); self.glue_enter(2);
         self.mov(me, Self::arg(0));
         self.rows.clear(); self.steps.clear();
@@ -302,7 +303,7 @@ impl<I: Send + Sync> Gen for Cg<I> where Cg<I>: Emit {
             if rows { let s = self.step(Do::Rest(Seat { r: x, off: vec![0] }, g.layout(e).size, target), own.at(o as i32), None, vec![], NONE); self.row(s); }
             let top = self.code.n as u32;
             self.addi(Self::arg(0), me, o as i64);
-            self.bl(g, target);
+            self.bl_drop(g, e, target);
             self.addi(me, me, g.layout(e).size as i64);
             self.count_down(x, top);
             self.glue_leave(2); self.ret();
@@ -321,7 +322,7 @@ impl<I: Send + Sync> Gen for Cg<I> where Cg<I>: Emit {
             if rows { let up = due(s, &f[i + 1..], &vec![], NONE); s.row(up); }
             let (target, o) = g.drop_at(x.2, al, s.depth + 1);
             s.addi(Self::arg(0), me, g.field_off(t, x.1) as i64 + o as i64);
-            if i + 1 < f.len() { s.bl(g, target); } else { s.glue_leave(2); s.tail(target); }
+            if i + 1 < f.len() { s.bl_drop(g, x.2, target); } else { s.glue_leave(2); s.tail(target); }
         };
         if l.is_empty() || l[0].0 != NONE {
             if !l.is_empty() { let e = g.enc(t); if e.one == NONE { self.tag(e.kind, x, me, e.off as i32); } }
@@ -341,12 +342,13 @@ impl<I: Send + Sync> Gen for Cg<I> where Cg<I>: Emit {
     fn moved(&mut self, g: &G, t: Ty) {
         let l = g.layout(t);
         let z = up(l.size as u64, 4) as i64;
+        if g.lines { let n = self.code.n as u32; self.lines.glue(g, n); }
         self.unw.note(self.code.n as u32, Self::glue_word(2, z as u32)); self.glue_enter(2);
         self.addi(Self::SP, Self::SP, -z);
         self.copy(Self::SP, 0, Self::arg(0), 0, l.size);
         let (target, o) = g.drop_target(t, self.depth + 1);
         self.addi(Self::arg(0), Self::SP, o as i64);
-        self.bl(g, target);
+        self.bl_drop(g, t, target);
         self.addi(Self::SP, Self::SP, z);
         self.glue_leave(2); self.ret();
     }
@@ -640,7 +642,7 @@ impl<I> Cg<I> where Cg<I>: Emit {
             match ins.op {
                 op::LABEL => { self.lazy = 0; let l = Self::label(b, ins.a); self.labpos[l as usize] = self.code.n as u32; }
                 op::JMP => { if !(i + 1 < n && b.insts[i + 1].op == op::LABEL && Self::label(b, b.insts[i + 1].a) == Self::label(b, ins.a)) { self.jump(b, ins.a); } i = self.skip(b, i); continue; }
-                op::TRAP => { if (ins.a, ins.b) == (0, 1) { self.halt(); } else { self.jump_cold(); } i = self.skip(b, i); continue; }
+                op::TRAP => { if (ins.a, ins.b) == (0, 1) { self.halt(); } else if g.lines && !Self::HAS_ZR { let n = self.code.n as u32; let was = self.lines.fails(g, b, n, i as u32); self.jump_cold(); let n = self.code.n as u32; self.lines.back(n, was); } else { self.jump_cold(); } i = self.skip(b, i); continue; }
                 op::RETG => {
                     let t = g.inner(res(g, b.ltres, ins.ty));
                     let l = g.layout(t);
@@ -739,7 +741,9 @@ impl<I> Cg<I> where Cg<I>: Emit {
                 if k != was { was = k; let d = self.node(g, b, if k == 0 { NONE } else { b.due[k - 1].1 }); self.row(d); }
             }
             if g.lines { let n = self.code.n as u32; self.lines.far(b, s.i & !BY0, n); }
+            let was = if g.lines { let n = self.code.n as u32; self.lines.fails(g, b, n, s.i) } else { None };
             let t = self.trap(); self.patch(s.at as usize, t); self.site(s);
+            if g.lines { let n = self.code.n as u32; self.lines.back(n, was); }
         }
         let mut miss = u32::MAX;
         for j in 0..self.fix.len() {
@@ -903,7 +907,9 @@ impl<I> Cg<I> where Cg<I>: Emit {
         if sret != NOREF { let (n, off) = self.base(b, sret, Self::SRET); self.addi(Self::SRET, n, off as i64); }
         // System V wants to know, in `al`.
         if let Some(n) = self.vregs.take() { if g.target.arch == crate::target::Arch::X64 { self.movi(Self::R0, n as i64); } }
+        let was = if g.lines && ins.a & GENF != 0 { let n = self.code.n as u32; self.lines.shim(g, b, n, ins.a) } else { None };
         if target == NONE { self.call_reg(Self::B); } else { self.call_to(g, target); }
+        if g.lines { let n = self.code.n as u32; self.lines.back(n, was); }
         if self.nat < b.at.len() { self.called(g, b, i as u32, target); }
         self.free |= Self::ARGS;
         if let Some(r) = cres { return self.c_result(r); }
@@ -1091,10 +1097,16 @@ impl<I> Cg<I> where Cg<I>: Emit {
         let (target, o) = g.drop_at(t, al, self.depth + 1);
         let (n, off) = self.base(b, ins.a, Self::arg(0));
         self.addi(Self::arg(0), n, off as i64 + o as i64);
-        self.bl(g, target);
+        self.bl_drop(g, t, target);
         if let Some(at) = skip { let n = self.code.n as u32; self.patch(at, n); }
     }
     pub fn bl(&mut self, g: &G, target: u32) { self.call_to(g, target); self.free |= Self::ARGS; }
+    /// Calls what drops a value of type `t`.
+    fn bl_drop(&mut self, g: &G, t: Ty, target: u32) {
+        let was = if g.lines { let n = self.code.n as u32; self.lines.drops(g, n, t) } else { None };
+        self.bl(g, target);
+        if g.lines { let n = self.code.n as u32; self.lines.back(n, was); }
+    }
     /// Skips what follows, up to where the result gets patched to, unless the flag is set.
     pub fn if_flag(&mut self, l: u32) -> Option<usize> { Some(self.unless_flag(!self.home[l as usize])) }
     /// Drops what is left of the value of type `t` whose path is `st[q].0`, at `at`: the address in a slot, or the frame, plus an offset, which

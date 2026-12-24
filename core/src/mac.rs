@@ -1493,10 +1493,15 @@ impl<'g> X<'g> {
                     self.write(m, arm, i + 1, j);
                     let Out::Close(t) = arm.out[j] else { unreachable!() };
                     self.close(at, t);
+                    if self.lines {
+                        // Where the brackets are in the macro, what is in them tells.
+                        let q = match arm.out[i + 1] { Out::Run(s, _) | Out::Nt(s, _) => s - 1, Out::Crate(q) => q - 2, _ => 0 };
+                        if opens(self.g.tok(q)) { self.came(self.start + at, q, 1); self.came(self.pos - 1, q + (self.g.tok(q) >> 6), 1); }
+                    }
                     i = j;
                 }
                 Out::Close(_) => unreachable!(),
-                Out::Crate(q) => { self.need(1); let c = self.own(m, q); self.push(kw(m.dollar), c); }
+                Out::Crate(q) => { self.need(1); let c = self.own(m, q); self.push(kw(m.dollar), c); if self.lines { self.came(self.pos - 1, q - 1, 1); } }
                 Out::Nt(s, e) => { self.flat(s, e, Some(m)); }
                 Out::Count(v, d, q) => {
                     let x = &arm.vars[v as usize];
@@ -1718,7 +1723,7 @@ impl<'g> X<'g> {
             let t = g.tok(q);
             self.need(1);
             let w = match m { Some(m) => self.own(m, q), None => self.from(q) };
-            if !opens(t) { self.meet(t); let keep = t & 63 == k::MACID && g.tok(q + 1) == k::BANG && q + 1 < e; self.push(if keep { t } else { norm(t) }, w); q += 1; continue; }
+            if !opens(t) { self.meet(t); let keep = t & 63 == k::MACID && g.tok(q + 1) == k::BANG && q + 1 < e; self.push(if keep { t } else { norm(t) }, w); if self.lines { self.came(self.pos - 1, q, 1); } q += 1; continue; }
             let c = q + (t >> 6);
             if t & 63 == k::NTO {
                 let kind = g.tok(c) >> 6;
@@ -1727,9 +1732,9 @@ impl<'g> X<'g> {
                 if !self.needs(q + 1, c, kind, mode) { self.flat(q + 1, c, m); q = c + 1; continue; }
             } else if q >= s + 2 && g.tok(q - 1) == k::BANG && g.tok(q - 2) & 63 == k::MACID && m.is_none() { self.copy(q, c + 1); q = c + 1; continue; }
             let at = self.pos - self.start;
-            self.push(t & 63, w);
-            if t & 63 != k::NTO && q >= s + 2 && g.tok(q - 1) == k::BANG && g.tok(q - 2) & 63 == k::MACID { for j in q + 1..c { self.need(1); let w = self.own(m.unwrap(), j); self.push(g.tok(j), w); } } else { self.flat(q + 1, c, m); }
-            self.close(at, g.tok(c));
+            self.push(t & 63, w); if self.lines { self.came(self.pos - 1, q, 1); }
+            if t & 63 != k::NTO && q >= s + 2 && g.tok(q - 1) == k::BANG && g.tok(q - 2) & 63 == k::MACID { for j in q + 1..c { self.need(1); let w = self.own(m.unwrap(), j); self.push(g.tok(j), w); if self.lines { self.came(self.pos - 1, j, 1); } } } else { self.flat(q + 1, c, m); }
+            self.close(at, g.tok(c)); if self.lines { self.came(self.pos - 1, c, 1); }
             q = c + 1;
         }
     }
@@ -2200,7 +2205,7 @@ impl G {
         p
     }
     /// Where the token at `q` was written if a macro wrote it, or 0. Only with `lines`.
-    fn source_of(&self, q: u32) -> u32 { if q < X0 { return q; } match unsafe { *self.sources.add((q - X0) as usize) } { 0 => { let w = self.sidew(q); if w & CTX == 0 { self.source_of(w) } else { 0 } } s => s } }
+    pub fn source_of(&self, q: u32) -> u32 { if q < X0 { return q; } match unsafe { *self.sources.add((q - X0) as usize) } { 0 => { let w = self.sidew(q); if w & CTX == 0 { self.source_of(w) } else { 0 } } s => s } }
     /// Where the token at `q` is for debuggers, as rustc's `walk_chain_collapsed` has it: at the outermost call of a macro that is of another crate than the call, or that the compiler has itself;
     /// without such a one where it is written, be that in a macro.
     #[cold]
@@ -2411,7 +2416,8 @@ impl G {
         self.new_text(&v)
     }
     pub fn module_path(&self, m: u32) -> String {
-        let x = &self.modules[self.real(m) as usize];
+        let m = self.real(m);
+        let x = &self.modules[m as usize];
         if x.parent != 0 { return format!("{}::{}", self.module_path(x.parent), self.name(x.name)); }
         self.crates.iter().find(|c| c.root == m).map_or(String::new(), |c| c.name.clone())
     }

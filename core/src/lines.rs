@@ -1,6 +1,6 @@
 //! The lines of the program (docs/design/debuginfo.md): with `-g` a backtrace, a debugger or a profiler learns from them which line of which file an instruction comes from, and which fns
 //! were taken in there. A body has notes of that (`Ir::lines`), the code generators make rows of them (`Lines`), an image keeps those of its code, and the linkers write them as DWARF.
-use crate::{cg::Gen, glob::*, ir::Ir, link::{Batch, Img}, load::X0, mac::PTOKS, par, symbols::{Symbol, Symbols}, HashMap};
+use crate::{cg::Gen, fx::Fx, glob::*, ir::*, lex::{k, odd}, link::{Batch, Img}, load::X0, mac::PTOKS, par, places::pn, symbols::{Symbol, Symbols}, HashMap};
 
 /// A place in the source: where the text of its file begins, which says which file it is, and line and column.
 #[derive(Clone, Copy, PartialEq, Default)]
@@ -64,15 +64,223 @@ impl Lines {
     pub fn lent(r: &crate::pre::Raw) -> Lines { use crate::pre::{lent, list}; Lines { rows: lent(list(r.lines[1])), into: lent(list(r.lines[2])), from: (0, 0) } }
 }
 
+/// What the compiler does itself and rustc has fns of core for, which its backtraces show: where these are.
+pub struct Known {
+    /** `drop_glue`. */ pub glue: Option<Spot>,
+    /** The methods of `FnOnce`, `FnMut` and `Fn`, and where those of `&F` and of `&mut F` call them. */ calls: [Option<Spot>; 3], refs: [[Option<Spot>; 3]; 2], /** Of a box. */ boxes: [Option<Spot>; 3],
+    /** What the panic routine goes on with stands for `panic_fmt`: where that calls the handler. */ start: Option<Spot>,
+    /** By name: the fn, and where in it the panic goes on. */ checks: HashMap<String, (u32, Option<Spot>)>,
+}
+/// By kind of a panic from `ADD` on, up to `INDEX`.
+const CHECKS: [&str; 12] = ["panic_const_add_overflow", "panic_const_sub_overflow", "panic_const_mul_overflow", "panic_const_neg_overflow", "panic_const_shl_overflow", "panic_const_shr_overflow",
+    "panic_const_div_overflow", "panic_const_rem_overflow", "panic_const_div_by_zero", "panic_const_rem_by_zero", "panic", "panic_bounds_check"];
+/// Texts that a macro without arguments panics with, by `panic`.
+const PLAINLY: [&[u8]; 3] = [b"not implemented", b"not yet implemented", b"internal error: entered unreachable code"];
+impl Known {
+    fn new(g: &G) -> Known {
+        let mut r = Known { glue: None, calls: [None; 3], refs: [[None; 3]; 2], boxes: [None; 3], start: None, checks: HashMap::default() };
+        // The last token in the body of `f` that is one of these names and calls something, also a macro.
+        let calls = |f: &Func, names: &[&str]| {
+            if f.body == 0 { return None; }
+            let at = (f.body..f.body + (g.tok(f.body) >> 6)).rev().find(|q| { let t = g.tok(*q); matches!(t & 63, k::IDENT | k::MACID) && g.tok(*q + 1) != k::EQ && names.contains(&g.name(t >> 6)) });
+            // An image does not say from where a macro has a token: it is the next one like it in the text of that.
+            let at = at.map(|q| if q < X0 || g.source_of(q) != 0 { q } else { let p = g.written(q); (p..p + 200).find(|p| g.tok(*p) == g.tok(q)).unwrap_or(q) });
+            at.and_then(|q| g.spot(q))
+        };
+        for i in 0..g.fns.len() {
+            let f = &g.fns[i];
+            let (name, module) = (g.name(f.name), g.name(g.modules[f.module as usize].name));
+            if let Some(j) = METHODS.iter().position(|m| *m == name) {
+                let tr = FNONCE + j as u32;
+                if f.tr == tr + 1 { r.calls[j] = g.spot(g.fn_start(f.sig)); }
+                else if f.tr & IMPLF != 0 && module == "impls" && g.timpls[(f.tr & !IMPLF) as usize].tr == tr && mods(f.self_ty) != 0 { r.refs[(g.deref(f.self_ty).0 == MUTREF) as usize][j] = calls(f, &METHODS); }
+                else if f.tr & IMPLF != 0 && module == "boxed" && g.timpls[(f.tr & !IMPLF) as usize].tr == tr && f.body != 0 { r.boxes[j] = g.spot(f.body + 1); }
+                continue;
+            }
+            if !g.in_core(f.module) { continue; }
+            match (module, name) {
+                ("ptr", "drop_glue") => r.glue = g.spot(g.fn_start(f.sig)),
+                ("panicking", "panic_fmt") => r.start = calls(f, &["panic_impl"]),
+                ("panicking", "assert_failed") => { r.checks.insert(name.to_string(), (i as u32, calls(f, &["assert_failed_inner"]))); }
+                ("panicking" | "panic_const", _) if name.starts_with("panic_") || name == "panic" || name == "assert_failed_inner" => { r.checks.insert(name.to_string(), (i as u32, calls(f, &["panic_fmt", "panic", "panic_nounwind_fmt"]))); }
+                _ => {}
+            }
+        }
+        r
+    }
+    /// The fns that a check of this kind goes through before `panic_fmt`; the operands have the type `ty`, and `said` is what a macro says.
+    fn through(&self, g: &G, kind: u32, ty: Ty, said: &[u8]) -> Vec<(u32, Ty, Spot)> {
+        let l: &[&str] = match kind {
+            pn::ADD..=pn::INDEX => &CHECKS[kind as usize - 1..kind as usize],
+            pn::EQ | pn::NE => &["assert_failed", "assert_failed_inner"],
+            pn::COND => &["panic"],
+            pn::TEXT if PLAINLY.contains(&said) => &["panic"],
+            pn::NULL => &["panic_null_pointer_dereference"], pn::NULLREF => &["panic_null_reference_constructed"],
+            pn::ALIGN => &["panic_misaligned_pointer_dereference"], pn::ENUM => &["panic_invalid_enum_construction"],
+            _ => &[],
+        };
+        l.iter().filter_map(|n| { let (f, at) = self.checks.get(*n)?; Some((*f, if *n == "assert_failed" { g.intern_tuple(&[ty, ty]) } else { t::UNIT }, (*at)?)) }).collect()
+    }
+}
+/// Of `FnOnce`, `FnMut` and `Fn`.
+pub const METHODS: [&str; 3] = ["call_once", "call_mut", "call"];
+impl Lines {
+    /// The code from `at` on is as if these had been taken in there, one in the other. Gives what is to be put back behind it with `back`.
+    fn through(&mut self, at: u32, l: impl IntoIterator<Item = (u32, Ty, Spot)>) -> Option<Line> {
+        if self.rows.len() == self.from.0 { return None; }
+        let was = *self.rows.last()?;
+        let (mut spot, mut up) = (was.spot, was.into);
+        for (f, ty, to) in l { self.into.push(Into { up, spot, f, ty }); (spot, up) = (to, self.into.len() as u32); }
+        if up == was.into { return None; }
+        note(&mut self.rows, at as usize, spot, up);
+        Some(was)
+    }
+    /// The code goes on at `at` as before.
+    pub fn back(&mut self, at: u32, was: Option<Line>) { if let Some(l) = was { note(&mut self.rows, at as usize, l.spot, l.into); } }
+    /// The code that drops a value starts at `at`.
+    #[cold]
+    pub fn glue(&mut self, g: &G, at: u32) {
+        self.from = (self.rows.len(), self.into.len());
+        if let Some(spot) = g.of_core().glue { self.rows.push(Line { i: at, spot, into: 0 }); }
+    }
+    /// At `at` a value of type `t` is dropped: `G::drop_target` has skipped the glue of some types.
+    #[cold]
+    #[inline(never)]
+    pub fn drops(&mut self, g: &G, at: u32, t: Ty) -> Option<Line> { let spot = g.of_core().glue?; self.through(at, g.skipped(t).into_iter().map(|u| (FDROP, u, spot))) }
+    /// The value called at `at` is a fn that a generic one was given: see `G::shimmed`.
+    #[cold]
+    #[inline(never)]
+    pub fn shim(&mut self, g: &G, b: &Ir, at: u32, c: u32) -> Option<Line> {
+        let (f, s, n) = b.gcalls[(c & !GENF) as usize];
+        if f != FCALL { return None; }
+        let l: Vec<Ty> = if n == TUPLE { g.tuple_of(res(g, b.ltres, s)).to_vec() } else { b.gargs[s as usize..(s + n) as usize].iter().map(|t| res(g, b.ltres, *t)).collect() };
+        self.through(at, g.shimmed(&l))
+    }
+    /// At `at` instruction `i` jumps to the panic routine.
+    #[cold]
+    #[inline(never)]
+    pub fn fails(&mut self, g: &G, b: &Ir, at: u32, i: u32) -> Option<Line> {
+        let (kind, ins) = crate::places::kind_at(b, i)?;
+        let said: &[u8] = if kind == pn::TEXT { &g.ob(ins.a as usize).bytes } else { &[] };
+        let ty = if kind == pn::EQ || kind == pn::NE { res(g, b.ltres, ins.ty) } else { t::UNIT };
+        self.through(at, g.of_core().through(g, kind, ty, said))
+    }
+}
 impl G {
+    #[cold]
+    pub fn of_core(&self) -> &Known { self.told.get_or_init(|| Box::new(Known::new(self))) }
+    /// The types whose glue `drop_target` skips on its way.
+    fn skipped(&self, t: Ty) -> Vec<Ty> {
+        let (mut u, mut r) = (t, vec![]);
+        loop {
+            if self.is_box(u) { r.push(u); return r; }
+            if self.coro(u).is_some() { return r; }
+            if let Tk::Array(e, n) = self.tys[u as usize] { if n != 1 { return r; } r.push(u); u = e; continue; }
+            let l = self.drop_fields(u);
+            if self.adt(u).is_some_and(|a| a.drop != 0) { if l.is_empty() { r.push(u); } return r; }
+            if l.len() != 1 || l[0].0 != NONE || self.layout(l[0].2).lg > self.packed_to(u) { return r; }
+            r.push(u);
+            u = l[0].2;
+        }
+    }
+    /// `l`: the type arguments of `FCALL` in generic code. If that calls a fn or fn pointer, or through references, rustc has methods of `FnOnce`, `FnMut` or `Fn` in between:
+    /// `FSHIM` for each, its type arguments, and where it is.
+    pub fn shimmed(&self, l: &[Ty]) -> Vec<(u32, Ty, Spot)> {
+        let mut r = vec![];
+        let &[mut t, args, kind] = l else { return r };
+        let Some(mut k) = FKIND.iter().position(|x| *x == kind) else { return r };
+        let x = self.of_core();
+        loop {
+            let to = mods(t) != 0;
+            let is_mut = to && self.deref(t).0 == MUTREF;
+            if !to && !matches!(self.tys[t as usize], Tk::FnDef(..) | Tk::FnPtr(_)) { return r; }
+            if let Some(s) = if to { x.refs[is_mut as usize][k] } else { x.calls[k] } { r.push((FSHIM, self.intern_tuple(&[t, args, FKIND[k]]), s)); }
+            if !to { return r; }
+            t = self.deref(t).1;
+            k = if is_mut { 1 } else { 2 };
+        }
+    }
+    /// Where the expression begins that is called at `p`, where the arguments are.
+    #[cold]
+    pub fn callee_start(&self, p: u32) -> u32 {
+        let closes = |t: u32| matches!(t & 63, k::RP | k::RB | k::RC | k::NTC);
+        let mut q = p - 1;
+        loop {
+            if closes(self.tok(q)) {
+                let mut depth = 0;
+                loop {
+                    let t = self.tok(q);
+                    if closes(t) { depth += 1; } else if crate::mac::opens(t) { depth -= 1; }
+                    if depth == 0 { break; }
+                    if matches!(t & 63, k::EOF | k::GAP) { return p - 1; }
+                    q -= 1;
+                }
+                let t = self.tok(q - 1);
+                if t & 63 != k::IDENT && !closes(t) && t != odd::QUEST { return q; }
+                q -= 1;
+            } else if self.tok(q) == odd::QUEST { q -= 1; } else {
+                match self.tok(q - 1) { k::DOT => q -= 2, k::PATH => { q -= 1; if self.tok(q - 1) & 63 != k::IDENT && self.tok(q - 1) & 63 != k::KW { return q; } q -= 1; } _ => return q }
+            }
+        }
+    }
+    /// Has the compiler added the token `q` to core?
+    fn of_ours(&self, q: u32) -> bool { self.cut(self.srcpos(q)).is_some_and(|c| c.file.rank.load(std::sync::atomic::Ordering::Relaxed) == crate::load::RUNTIME) }
+    /// Is `f`, with or without `CLOF`, such a fn? Then a backtrace has its code in the one that it was taken into.
+    #[cold]
+    pub fn unseen_fn(&self, f: u32, ty: Ty) -> bool {
+        // What leads to an impl of `FnOnce`, `FnMut` or `Fn` is ours.
+        if f == FSHIM && self.callable(self.tuple_of(ty)[0]).is_none() { return true; }
+        if f & CLOF != 0 { self.of_ours(self.clos[(f & !CLOF) as usize].tok) } else { f >= NBF && self.of_ours(self.fns[f as usize].sig) }
+    }
+}
+impl Fx<'_> {
+    /// The body of fn `f` begins.
+    #[cold]
+    #[inline(never)]
+    pub fn first_line(&mut self, f: u32) {
+        self.ends.clear();
+        let x = &self.g.fns[f as usize];
+        if self.g.name(x.name) == "__unwind_start" && self.g.of_ours(x.sig) { self.all_from(self.g.of_core().start); }
+    }
+    /// The body calls something of type `t`, as method `k` of `METHODS`.
+    #[cold]
+    #[inline(never)]
+    pub fn shim_line(&mut self, t: Ty, k: usize) {
+        let x = self.g.of_core();
+        self.all_from(if self.g.is_box(t) { x.boxes[k].or(x.calls[k]) } else if mods(t) == 0 { x.calls[k] } else { x.refs[(self.g.deref(t).0 == MUTREF) as usize][k].or(x.calls[k]) });
+    }
+    fn all_from(&mut self, s: Option<Spot>) { if let Some(s) = s { let i = self.pos(); note(&mut self.b.lines, i as usize, s, 0); } }
+    /// Entry `i` of the values that are due is dropped now: that belongs to the end of its scope, as with rustc.
+    #[cold]
+    #[inline(never)]
+    pub fn drop_line(&mut self, i: usize) {
+        let q = match self.ends.iter().rev().find(|x| x.0 as usize <= i).or(self.ends.first()) { Some(&(m, s0, close)) if i < s0 as usize || i < m as usize => close, _ => self.p - 1 };
+        let at = self.pos();
+        self.line(q, at);
+    }
+}
+impl G {
+    /// An expression that a macro begins with something it was given, as in `$t::new()`, is where the macro has that, and not where it was given.
+    /// Then this is where what follows stands.
+    fn led_by(&self, q: u32) -> Option<u32> {
+        let (a, b) = (self.source_of(q), self.source_of(q + 1));
+        (b > 2 && a + 1 != b && b < X0 && self.tok(b - 2) == odd::DOLLAR && self.tok(b - 1) & 63 == k::IDENT).then_some(b)
+    }
     /// Where the code of the token `q` is said to come from. As with rustc that is not always the place that a panic tells: what a macro of this crate has written is there and not at its call.
     #[cold]
     #[inline(never)]
     pub fn spot(&self, q: u32) -> Option<Spot> {
         if q == NONE || q == 0 { return None; }
-        let q = if q < X0 { q } else { self.seen_at(q) };
+        let q = if q < X0 { q } else { match self.led_by(q) { Some(s) => { let p = self.seen_at(q + 1); if p == s { s - 2 } else { p } } None => self.seen_at(q) } };
         if q >= X0 - PTOKS as u32 { return None; }
         let c = self.cut(q)?;
+        if self.of_ours(q) { return None; }
+        // A macro is called at the start of its path.
+        let mut q = q;
+        if self.tok(q) & 63 == k::MACID {
+            while self.tok(q - 1) & 63 == k::PATH { q -= 1; if matches!(self.tok(q - 1) & 63, k::IDENT | k::KW) { q -= 1; } }
+            if self.tok(q - 1) == odd::DOLLAR { q -= 1; }
+        }
         let (l, col) = self.place(q);
         Some(Spot::new(c.file.s, l, col))
     }

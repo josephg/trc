@@ -790,7 +790,7 @@ impl Inl {
         } };
         if b.extra[x] & CCALL != 0 { if let Some(d) = self.few(b, w, n) { return (d, none); } }
         if let Some((f, t)) = to { if !self.s.stack.contains(&(f, t)) { if let Some(k) = self.callee(f, t) {
-            if self.fits(f, k, told.is_some() && !gc.is_some_and(|c| c.0 == FCALL || c.0 == FCALLM)) { self.s.frame += k.frame; if g.old.making && t != t::UNIT && f >= NBF && f & CLOF == 0 { self.keep_code(f, t); } return self.take(b, w, n, f, t, k, skip, meta, gret, depth, if k.track { told } else { None }); }
+            if self.fits(f, k, told.is_some() && !gc.is_some_and(|c| c.0 == FCALL || c.0 == FCALLM)) { self.s.frame += k.frame; if g.old.making && t != t::UNIT && f >= NBF && f & CLOF == 0 { self.keep_code(f, t); } let was = if g.lines { self.s.shim(g, gc) } else { None }; let r = self.take(b, w, n, f, t, k, skip, meta, gret, depth, if k.track { told } else { None }); if g.lines { self.s.exit(was); } return r; }
         } } }
         self.as_it_was(b, w, n, ty, gc, told)
     }
@@ -881,7 +881,7 @@ impl Inl {
         self.s.lib |= k.lib;
         let (place, here) = told.filter(|_| k.track).map_or((0, true), |a| { let a = self.told(a); (a.tok, a.here()) });
         let place = (std::mem::replace(&mut self.s.place, place), std::mem::replace(&mut self.s.here, here));
-        let line = if g.lines { self.s.enter(f, t) } else { None };
+        let line = if g.lines && !g.unseen_fn(f, t) { self.s.enter(f, t) } else { None };
         let r = self.expand(k, Some(Ret { sret, gret, l, end, single }), s0, depth + 1);
         (self.s.place, self.s.here) = place;
         if g.lines { self.s.exit(line); }
@@ -932,6 +932,11 @@ impl Inl {
     }
     /// Drops the value of type `t` at `a`, for which `cheap` has a number.
     fn dropping(&mut self, a: (Ref, u32), t: Ty, depth: u32) {
+        let was = if self.g.lines { self.s.glue(self.g, t) } else { None };
+        self.dropping1(a, t, depth);
+        if self.g.lines { self.s.exit(was); }
+    }
+    fn dropping1(&mut self, a: (Ref, u32), t: Ty, depth: u32) {
         let g = self.g;
         if let Tk::Array(e, _) = g.tys[t as usize] { return self.dropping(a, e, depth); }
         let l = if g.is_box(t) { vec![] } else { g.drop_fields(t) };
@@ -2432,6 +2437,27 @@ impl State {
         // What it does before its first line belongs to it all the same.
         self.line(spot, self.within);
         Some((spot, into, old))
+    }
+    /// The same for the code that drops a value of type `t`.
+    #[cold]
+    #[inline(never)]
+    fn glue(&mut self, g: &G, t: Ty) -> Option<(Spot, u32, u32)> {
+        let spot = g.of_core().glue?;
+        let r = self.enter(FDROP, t)?;
+        self.line(spot, self.within);
+        Some(r)
+    }
+    /// The same for the method that rustc has in between if this calls a fn that generic code was given.
+    #[cold]
+    #[inline(never)]
+    fn shim(&mut self, g: &G, c: Option<(u32, Ty)>) -> Option<(Spot, u32, u32)> {
+        let mut first = None;
+        for (_, ty, spot) in c.filter(|c| c.0 == FCALL).map_or(vec![], |c| g.shimmed(g.tuple_of(c.1))) {
+            let r = self.enter(FSHIM, ty)?;
+            self.line(spot, self.within);
+            first = first.or(Some(r));
+        }
+        first
     }
     #[cold]
     #[inline(never)]
