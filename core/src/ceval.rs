@@ -1006,7 +1006,7 @@ impl Vm<'_> {
                             op::LT..=op::GE if x.obj as u64 * y.obj as u64 != 0 => fold(i.op, (x.obj as i64) << 32 | x.v as u32 as i64, (y.obj as i64) << 32 | y.v as u32 as i64, 11),
                             op::SUB | op::WSUB if x.obj == y.obj => Some(x.v - y.v),
                             // To a multiple of an alignment that the object has, or an offset in it.
-                            op::AND if y.obj == 0 && x.un == 0 && y.v < 0 && y.v & (y.v - 1) == y.v << 1 && self.aligned(x.obj) as i64 >= -y.v => { tmp[pc] = Cv { v: x.v & y.v, ..x }; pc += 1; continue; }
+                            op::AND if y.obj == 0 && x.un == 0 && { let m = if kd(ty) & 3 == 2 { y.v as i32 as i64 } else { y.v }; m < 0 && m & (m - 1) == m << 1 && self.aligned(x.obj) as i64 >= -m } => { tmp[pc] = Cv { v: x.v & y.v, ..x }; pc += 1; continue; }
                             op::WADD if (x.obj == 0) != (y.obj == 0) && x.un | y.un == 0 => { tmp[pc] = Cv { v: x.v.wrapping_add(y.v), obj: x.obj | y.obj, un: 0 }; pc += 1; continue; }
                             _ => None,
                         };

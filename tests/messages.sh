@@ -14,6 +14,8 @@ one() { n=$1; mkdir $d/$n; { cat messages.rs; echo "const CASE: u32 = $n;"; } > 
   ( cd $d/$n; $cc $FLAGS --edition 2021 ${target:+--target $target} messages.rs -o m 2> e ) || { echo "$n: not compiled: $(head -3 $d/$n/e)"; return; }
   ( $d/r $n; echo "exit $?" ) 2>&1 | norm > $d/$n/r; ( $run $d/$n/m; echo "exit $?" ) 2>&1 | norm > $d/$n/g
   if grep -q '^exit 134' $d/$n/r && grep -q '^exit 13[4-9]' $d/$n/g; then sed -i.b '/^exit/d' $d/$n/[rg]; fi
+  # On wasm a program of the real library ends after a panic as after `abort`; what stdout still holds is lost.
+  if [ "$run" ] && grep -q '^exit 134' $d/$n/g; then sed -i.b 's/^.*exit 101$/exit 101/' $d/$n/r; sed -i.b 's/^exit 134/exit 101/' $d/$n/g; fi
   cmp -s $d/$n/r $d/$n/g && echo ok || { echo "$n: differs"; diff $d/$n/r $d/$n/g | head -12; }; }
 export -f one norm; export cc target run d FLAGS; all=$(for i in $all; do [[ "$none" == *" $i "* ]] || echo $i; done); printf '%s\n' $all | xargs -P ${JOBS:-4} -I{} bash -c 'one {}' > $d/o 2>/dev/null
 grep -v '^ok$' $d/o; n=$(grep -c '^ok$' $d/o); w=$(echo "$all" | wc -l); echo "messages ${target:-here}: $n of $((w)) as rustc${none:+, $(wc -w <<< "$none" | tr -d ' ') not comparable without checks}"; [ $n = $((w)) ]
