@@ -3,7 +3,7 @@
 //! seen in the text, and `Fx` notes facts about bodies, see `Facts`.
 use crate::ir::op;
 use crate::{glob::*, lex::{k, kw, s, tok}, load::X0, mac::CTX};
-use std::{collections::HashMap, sync::{atomic::{AtomicU8, Ordering::Relaxed}, Mutex}};
+use std::{collections::HashMap, sync::{atomic::{AtomicBool, AtomicU8, Ordering::Relaxed}, Mutex}};
 
 pub const ALLOW: u8 = 1; pub const WARN: u8 = 2; pub const DENY: u8 = 3; pub const FORBID: u8 = 4;
 /// `--force-warn`
@@ -49,7 +49,7 @@ struct Rule { a: u32, b: u32, lint: u8, lvl: u8 }
 #[derive(Clone, Default)]
 pub struct Said { pub levels: Vec<(u8, String)>, /** `--cap-lints` */ pub cap: u8, /** `--warnings`: tell also what rustc tells without being asked. */ pub all: bool }
 #[derive(Default)]
-pub struct Lints { lib: bool, /** Is anything looked for? */ pub on: bool, /** What: a bit per lint. */ want: u64, /** These only warn, whatever is said of them. */ forced: u64, said: Vec<(u8, u8)>, cap: u8, all: bool, rules: Mutex<Vec<Rule>>, pub(crate) found: Mutex<Vec<(u32, u8, String)>>, facts: Mutex<Facts> }
+pub struct Lints { lib: bool, /** Is anything looked for? */ pub on: bool, /** Was something found in an expansion? Then they are kept from there on, for its place and its level. */ hold: AtomicBool, /** What: a bit per lint. */ want: u64, /** These only warn, whatever is said of them. */ forced: u64, said: Vec<(u8, u8)>, cap: u8, all: bool, rules: Mutex<Vec<Rule>>, pub(crate) found: Mutex<Vec<(u32, u8, String)>>, facts: Mutex<Facts> }
 /// Those of words.rs.
 const WORDS: &[u8] = &[l::unused_lifetimes, l::single_use_lifetimes, l::keyword_idents_2018, l::keyword_idents_2024, l::absolute_paths_not_starting_with_crate, l::unused_attributes, l::unused_macros];
 /// Has an attribute with a level been read, 1, and has one been read in a body before anything was looked for, 2?
@@ -202,6 +202,11 @@ impl crate::fx::Fx<'_> {
     }
 }
 impl Lints {
+    /// Notes that lint `l` found something at `q`.
+    pub fn note(&self, q: u32, l: u8, m: String) { if q >= X0 { self.hold.store(true, Relaxed); } self.found.lock().unwrap().push((q, l, m)); }
+    /// Are the expansions in bodies looked at once all are read?
+    #[inline]
+    pub fn keeps(&self) -> bool { self.on || self.hold.load(Relaxed) }
     pub fn wants(&self, l: u8) -> bool { self.want >> l & 1 != 0 }
     fn wanted(&mut self, l: u8, lvl: u8) {
         if lvl < WARN { return; }
@@ -463,7 +468,7 @@ impl crate::fx::Fx<'_> {
             let kd = self.kind(self.norm(ty, true));
             if o != op::CHKIDX && (kd == 0 || crate::ir::fold(o, x, y, kd).is_some()) { continue; }
             let (l, m) = if matches!(o, op::CHKIDX | op::DIV | op::REM) { (l::unconditional_panic, "this operation will panic at runtime") } else { (l::arithmetic_overflow, "this arithmetic operation will overflow") };
-            self.g.lint.found.lock().unwrap().push((q, l, m.into()));
+            self.g.lint.note(q, l, m.into());
         }
     }
 }
@@ -476,13 +481,13 @@ impl crate::fx::Fx<'_> {
     fn null(&self, q: u32, ty: Ty) {
         let ty = self.norm(ty, true);
         if self.conc(ty) && !self.g.hasj(ty) && !self.g.no_size(ty) && self.g.layout(ty).size == 0 { return; }
-        self.g.lint.found.lock().unwrap().push((q, l::deref_nullptr, "dereferencing a null pointer".into()));
+        self.g.lint.note(q, l::deref_nullptr, "dereferencing a null pointer".into());
     }
     /// A `transmute` from `a` to `b` at `q`.
     pub fn made_mutable(&self, a: Ty, b: Ty, q: u32) {
         if mods(a) == 0 || mods(b) == 0 || self.g.deref(a).0 != REF || self.g.deref(b).0 != MUTREF || self.g.old.making || !self.g.mine(q) { return; }
         let m = "transmuting &T to &mut T is undefined behavior, even if the reference is unused, consider instead using an UnsafeCell";
-        self.g.lint.found.lock().unwrap().push((q, l::mutable_transmutes, m.into()));
+        self.g.lint.note(q, l::mutable_transmutes, m.into());
     }
 }
 /// From the facts about bodies.
