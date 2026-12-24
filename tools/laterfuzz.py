@@ -15,6 +15,7 @@ import os
 import random
 import re
 import resource
+import signal
 import subprocess
 import sys
 import tempfile
@@ -22,6 +23,10 @@ import tempfile
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LET = re.compile(r"(?<!if )(?<!while )(?<!&& )\blet (mut )?([a-z_][a-z0-9_]*) = ")
 OTHER_SYSTEMS = re.compile(r"/run_(freebsd|linux|libc|chunks|lex)/")
+# Prints whether two equal fns have one address, which rustc answers in another way with -O.
+LEFT_OUT = {"tests/core/40_fn_ptr.rs"}
+# How rustc's program ends when the test itself does what is undefined, which only shows with -O. A panic is SIGABRT.
+UNDEFINED = {-signal.SIGILL, -signal.SIGTRAP, -signal.SIGSEGV, -signal.SIGBUS}
 EDITION = re.compile(r"^// edition: (\d+)", re.M)
 
 
@@ -29,7 +34,7 @@ def sources():
     """Test programs with something to change."""
     found = []
     for path in sorted(glob.glob(f"{ROOT}/tests/run*/*.rs") + glob.glob(f"{ROOT}/tests/core/*.rs")):
-        if OTHER_SYSTEMS.search(path):
+        if OTHER_SYSTEMS.search(path) or os.path.relpath(path, ROOT) in LEFT_OUT:
             continue
         with open(path) as f:
             text = f.read()
@@ -84,9 +89,11 @@ def test(seed, programs, args):
     expected = run([f"{base}.r"])
     if expected is None or run([f"{base}.r"]) != expected:
         return "not the same twice", ""
+    if expected[0] in UNDEFINED:
+        return "undefined", ""
 
     name = f"seed {seed} ({os.path.relpath(path, ROOT)})"
-    built = run([args.cc, "-Cpanic=abort", *args.cc_args.split(), *options, *optimise, f"{base}.rs", "-o", f"{base}.d"])
+    built = run([args.cc, *args.cc_args.split(), *options, *optimise, "-C", "panic=abort", f"{base}.rs", "-o", f"{base}.d"])
     if built is None or built[0] != 0:
         errors = built[2].decode(errors="replace") if built else "does not end"
         return "COMPILE", f"{name}: COMPILE {errors.strip()[:200]}"
