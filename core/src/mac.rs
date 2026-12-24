@@ -2129,7 +2129,7 @@ pub fn at_mac(g: &G, p: u32) -> bool {
 }
 pub use crate::attr::{BUILTIN, EXPORTED, LOCAL_INNER, SEMI, USED};
 /// In the word next to `Macro::open`: `Macro::inner`.
-const INNER: u32 = 1 << 30;
+pub(crate) const INNER: u32 = 1 << 30;
 
 /// Resolves imports of macros; is there progress? Those of the prelude, as in `use format_args as f`, stand behind all others.
 pub fn macro_imports(g: &G) -> bool { imports_of(g, false) || imports_of(g, true) }
