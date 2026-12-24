@@ -682,9 +682,7 @@ fn crate_id(g: &G, c: &Crate, libs: &[(String, u64)], files: &[&load::File]) -> 
     s("");
     for (n, id) in &c.externs { s(n); s(&id.to_string()); }
     for (n, p) in &c.procs { s(n); s(&std::fs::read(p).map_or(0, |b| image::hash(&b)).to_string()); }
-    // The text of ours is in a file with another name each time.
-    let ours = c.metadata == "std" && realstd::ours(&c.name);
-    for f in files { s(if ours { "" } else { &f.path }); s(&image::hash(&g.src[f.s..f.e]).to_string()); }
+    for f in files { s(&f.path); s(&image::hash(&g.src[f.s..f.e]).to_string()); }
     image::hash(&b)
 }
 /// `--library`: this crate is a part of the real library (alloc, std, or what they stand on), which may do what others may not.
