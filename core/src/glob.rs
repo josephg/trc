@@ -2332,9 +2332,9 @@ impl G {
     pub fn bare(&self, mut m: u32) -> bool { loop { let x = &self.modules[m as usize]; if x.bare { return true; } if x.parent == 0 { return false; } m = x.parent; } }
     /// Is module `m` one of our core?
     #[inline]
-    /// Does this crate have the feature `n`? Once its attributes are read.
+    /// Does this crate have the feature `n`? Once its attributes are read. The library has all.
     #[cold]
-    pub fn feature(&self, n: &str) -> bool { self.mac.named.lock().unwrap().iter().any(|x| self.name(*x) == n) }
+    pub fn feature(&self, n: &str) -> bool { crate::inside() || self.mac.named.lock().unwrap().iter().any(|x| self.name(*x) == n) }
     /// Has this crate the name `n` in it, say of a feature or a lint? It is not looked at where.
     #[cold]
     pub fn writes(&self, n: &str) -> bool { self.syms.find(n).is_some_and(|n| self.old.nsym == 0 || self.old.making || n >= self.old.nsym || self.wrote(n)) }

@@ -1000,7 +1000,7 @@ impl<'g> Fx<'g> {
     fn closed_bounds(&self, q: u32, l: &[Bound]) {
         let g = self.g;
         // It is read again if something in it is not known yet.
-        if self.deferred || (q..self.p).any(|q| g.tok(q) & 63 == k::LIFE && g.tok(q) >> 6 != s::STATIC) || g.feature("trivial_bounds") { return; }
+        if self.deferred || (q..self.p).any(|q| g.tok(q) & 63 == k::LIFE && g.tok(q) >> 6 != s::STATIC) || self.of_lib() || g.feature("trivial_bounds") { return; }
         g.flats.lock().unwrap().extend(l.iter().filter(|b| b.args & LOCAL == 0 && !g.hasp(b.args)).map(|b| (q, *b)));
     }
     /// Adds a bound to those in scope, with the supertraits it implies.

@@ -209,7 +209,7 @@ impl<'g> Fx<'g> {
         loop {
             let (a, b) = (self.sh(l.ty()), self.sh(r.ty()));
             if mods(a) == 0 || mods(b) == 0 || self.der(a).0 > MUTREF || self.der(b).0 > MUTREF { break; }
-            if self.kctx && !self.g.in_core(self.module) && self.g.own(self.p) && !self.g.feature("const_cmp") { self.err("`PartialEq` is not yet stable as a const trait"); }
+            if self.kctx && !self.of_lib() && self.g.own(self.p) && !self.g.feature("const_cmp") { self.err("`PartialEq` is not yet stable as a const trait"); }
             l = self.deref(l); r = self.deref(r);
         }
         let (a, b) = (self.sh(l.ty()), self.sh(r.ty()));
