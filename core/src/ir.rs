@@ -277,6 +277,16 @@ impl Body {
 #[derive(Clone, Copy, Default)]
 struct Packed { n: [u32; 16], sret: u32, ret: u32, ncalls: u32, max_args: u32, ndrops: u32, def: u32, /* one bit each, `lib` from bit 8 on, `stop` from bit 16 on */ flags: u32, /* how far before it the one with small callees in it is (`flat.rs`), or 0 */ flat: u32, /* where `lines` and `into` are in a list of their own, which only `-g` reads, or 0 */ lines: u32, pad: u32 }
 impl Ir<'_> {
+    /// `st` is what is left of a value, see `DF_OPEN`: paths from the root down with their states. The parts of path `q` of it: field and place in `st`,
+    /// in the order of the fields.
+    pub fn parts_of(&self, st: &[(u32, u32)], q: usize) -> Vec<(u32, usize)> {
+        let par = |k: usize| self.paths[st[k].0 as usize].par;
+        // They come right behind it.
+        if q + 1 == st.len() || par(q + 1) != st[q].0 { return vec![]; }
+        let mut l: Vec<_> = (q + 1..st.len()).filter(|&k| par(k) == st[q].0).map(|k| (self.paths[st[k].0 as usize].fld, k)).collect();
+        l.sort();
+        l
+    }
     /// Without checks for overflow?
     #[inline]
     pub fn nochk(&self, g: &crate::glob::G) -> bool { use crate::pre::*; self.lib & NOCHK != 0 || g.opt.has(crate::opt::WRAP) && self.lib & CHECKED == 0 }

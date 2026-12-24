@@ -116,11 +116,12 @@ def check(args):
 
     quick = start_quick(branch, commit)
     batch.run_ui_tests(branch)
-    quick_passed = quick.wait() == 0
+    ended_well = quick.wait() == 0
     quick_text = read(branch.file("quick.txt"))
     ui = batch.ui_result(branch)
     worse = batch.worse_than_baseline(branch)
     steps = re.search(r"quick: (\d+ of \d+)", quick_text)
+    quick_passed = ended_well and steps is not None  # a script that does nothing ends well too
     facts = {"ui": ui, "quick": steps[1] if steps else "no result", "no_test": args.no_test,
              "worse": f"{worse}\n{args.accept_worse}" if worse else ""}
 
