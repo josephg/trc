@@ -2862,7 +2862,12 @@ impl<'g> Fx<'g> {
     fn lref(&mut self, l: u32) { if !self.dead { self.b.labels[l as usize].refs += 1; } }
     fn bind(&mut self, l: u32) { if self.b.labels[l as usize].refs > 0 { (self.dead, self.ghost) = (false, false); self.raw(op::LABEL, 0, 0, l, 0); self.block_start = self.pos(); } }
     /// What follows is not reached because a condition is known.
-    fn dead_branch(&mut self) { self.cold = self.pos(); if self.gener || *self.g.strict { self.raw(op::NOP, DEADB, 0, 0, 0); self.b.deadb = true; self.ghost = *self.g.strict; } }
+    fn dead_branch(&mut self) {
+        self.cold = self.pos();
+        // A body of the library is the same for all programs: its code may be there already.
+        let strict = *self.g.strict && !self.g.in_lib(self.module);
+        if self.gener || strict { self.raw(op::NOP, DEADB, 0, 0, 0); self.b.deadb = true; self.ghost = strict; }
+    }
     fn jmp(&mut self, l: u32) { self.lref(l); self.raw(op::JMP, 0, 0, l, 0); self.dead = true; }
     fn br(&mut self, sense: bool, c: Ref, l: u32) {
         if let Some(v) = self.b.cval(c) { if (v != 0) == sense { let live = !self.dead; self.jmp(l); if live { self.dead_branch(); } } return; }
