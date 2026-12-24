@@ -83,7 +83,7 @@ impl Fx<'_> {
             (None, None) => (open(self, a)?, known(self, b)?),
             _ => return None,
         };
-        self.casts.push((is, wants, from, to, self.p - 1));
+        self.ptr_casts.push((is, wants, from, to, self.p - 1));
         let (Some((_, n)), Some(_)) = (list, slice) else { return Some(e.typed(to)) };
         let p = self.s(e);
         Some(E::new(to, F(p, self.len_val(n))))
@@ -91,7 +91,7 @@ impl Fx<'_> {
     /// All types are known: were those casts right?
     #[cold]
     pub(super) fn settle_casts(&mut self) {
-        for (is, wants, from, to, tk) in std::mem::take(&mut self.casts) {
+        for (is, wants, from, to, tk) in std::mem::take(&mut self.ptr_casts) {
             if self.norm(is, true) == wants { continue; }
             let g = self.g;
             let at = (0..tk).rev().find(|q| g.tok(*q) == kw(s::AS)).map_or(tk, |q| crate::attr::expr_start(g, q, false));

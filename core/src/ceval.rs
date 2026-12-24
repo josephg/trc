@@ -148,7 +148,7 @@ pub fn eval(g: &G, c: usize) {
         if g.no_size(ty) { fail(kc.tok + 1, "the size for values of the type of this static cannot be known at compilation time"); }
         if let Err(e) = crate::glob::guard(|| g.layout(ty)) { if crate::glob::too_big(&e.msg) && !e.msg.starts_with("unsupported") { fail(kc.tok - 1, "extern static is too large for the target architecture"); } }
         kc.obj = g.new_obj(Obj { unset: vec![], bytes: vec![], relocs: vec![], align: g.pw, cst: false, own: c as u32, var: true, val: false });
-        g.cells.lock().unwrap().push((kc.obj, c as u32));
+        if crate::attr::bound(g, g.link_name_of(kc)).is_some() { kc.val = crate::attr::AT_BOUND; g.firsts.lock().unwrap().push((c as u32, crate::attr::BOUND)); } else { g.cells.lock().unwrap().push((kc.obj, c as u32)); }
     } else if kc.kind != 0 && !g.no_size(ty) && !(g.aliased.load(Relaxed) && g.has_opaque(ty, 0)) { crate::glob::moved(0, || kc.tok - 1, || g.layout(ty)); }
     if g.tok(fx.p) != k::SEMI { fail(fx.p, "expected `;`"); }
     fx.finish();
@@ -506,7 +506,7 @@ fn read_fields(g: &G, adt: u32) {
             if !last && fx.lacking(ty) { fx.no_size(ty, p); }
             let e = if !last && ty >= t::NPRIM && mods(ty) == 0 && ty & LOCAL == 0 && g.tail(ty) == OPEN_TAIL { g.tail_type(ty) } else { ty };
             if e.wrapping_sub(t::PARAM0) < t::NPARAM && !last && fx.relaxed(adt, e - t::PARAM0) && !g.asks_size(e, g.bounds.slice(a.b0 as usize, a.nb as usize)) { fx.no_size(ty, p); }
-            if kind == 0 && l[first..].iter().any(|f| f.name == name) { fail(p - 2, "field is already declared"); }
+            if kind == 0 && l[first..].iter().any(|f| f.name == name) { fail(p - 1, "field is already declared"); }
             let leak = g.hidden(ty, if a.kind == 3 { a.vis } else { vis }).is_some();
             l.push(Field { name, ty, off: 0, vis: vis | if leak { LEAK } else { 0 } });
             p = fx.p;
