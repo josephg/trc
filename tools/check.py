@@ -258,6 +258,7 @@ class Steps:
         self.add("same-image", f"python3 tools/sameimage.py {self.compiler} tests/realstd/{{backtrace_lines,panic_parens,thread_locals}}.rs")
         self.add("std-images", f"python3 tests/std_images.py {self.compiler}")
         self.add("large-frames", f"python3 tests/large_frames.py {self.compiler}")
+        self.add("one-go", f"python3 tests/one_go.py {self.compiler}")
 
     def libraries(self):
         """Programs of several crates, and every test once more as a library with a program on top."""
