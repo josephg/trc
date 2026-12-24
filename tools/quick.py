@@ -1,0 +1,242 @@
+#!/usr/bin/env python3
+"""What a branch must pass before it goes into a batch, in about three minutes.
+
+    tools/quick.py [COMMIT]                 default: HEAD
+    tools/quick.py COMMIT --only real-wasm  only the steps with this in their name
+
+Builds COMMIT on the test machine and runs a sample of the tests there for every kind of target, library
+and optimisation. The whole tools/check.sh has failed for branches that were tested in only one of these ways.
+The sample is every ninth test, all tests that COMMIT added or changed since main, and the tests of the real library.
+
+All steps run at the same time. For each one that fails, its first lines are shown and how to run it alone.
+
+The copy of the sources there, ~/src/derust/target/check/quick/COMMIT, is removed at the end.
+"""
+import argparse
+import concurrent.futures
+import glob
+import os
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import time
+
+HOST = os.environ.get("DERUST_HOST", "leaf")
+DIRECTORY = "src/derust/target/check/quick"
+LINUX = "x86_64-unknown-linux-gnu"
+WASM = "wasm32-wasip1"
+SAMPLE = 9
+STEP_SECONDS = 400
+CHANGED_TEST = re.compile(r"^tests/(run|core|panic|reject)[^/]*/[^/]*\.rs$")
+OTHER_SYSTEMS = re.compile(r"^tests/run_(freebsd|linux|libc)/")
+BORING_LINE = re.compile(r"^ok\b|: ok$|\b0 bad$")
+
+
+# ---- on the machine where this is called ----
+
+def git(*arguments):
+    return subprocess.run(["git", *arguments], capture_output=True, text=True, check=True).stdout.strip()
+
+
+def send_and_run(commit, only):
+    """Copies the commit to HOST and calls this script there."""
+    os.chdir(git("rev-parse", "--show-toplevel"))
+    commit = git("rev-parse", "--short=8", commit + "^{commit}")
+    base = git("merge-base", "main", commit)
+    changed = git("diff", "--name-only", "--diff-filter=AM", base, commit, "--", "tests").splitlines()
+    changed = [f for f in changed if CHANGED_TEST.match(f)]
+    place = f"{DIRECTORY}/{commit}"
+    archive = subprocess.Popen(["git", "archive", commit, "core", "tools", "tests"], stdout=subprocess.PIPE)
+    subprocess.run(["ssh", HOST, f"mkdir -p {place} && tar x -m -C {place}"], stdin=archive.stdout, check=True)
+    subprocess.run(["scp", "-q", __file__, f"{HOST}:{place}/tools/quick.py"], check=True)  # COMMIT may be older than it
+    call = ["../../../../busy", "timeout", "900", "python3", "tools/quick.py", "--there", commit, "--only", only]
+    call += ["--changed", *changed]
+    print(f"{commit} on {HOST}, {len(changed)} changed tests", flush=True)
+    return subprocess.run(["ssh", HOST, f"cd {place} && {shlex.join(call)}"]).returncode
+
+
+# ---- on HOST ----
+
+class Setup:
+    """The compiler that is tested, and what the test scripts want to have in their environment."""
+
+    def __init__(self, commit):
+        self.root = os.path.expanduser("~/src/derust")
+        self.compiler = os.path.abspath("core/target/release/derust")
+        self.real = f"--std real --rust-src {self.root}/target/rust-src"
+        self.environment = dict(
+            os.environ,
+            RUSTUP_AUTO_INSTALL="0",
+            CARGO_HOME=f"{self.root}/target/cargo-home",
+            TMPDIR=f"{self.root}/target/tmp",
+            ORACLE=f"{self.root}/target/oracle",
+            JOBS="4",
+        )
+
+    def shell(self, command, seconds=STEP_SECONDS, **more):
+        environment = dict(self.environment, **more)
+        return subprocess.run(["bash", "-c", command], env=environment, timeout=seconds,
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
+
+    def build(self):
+        if not os.path.exists("target/bench"):
+            os.makedirs("target", exist_ok=True)
+            os.symlink(f"{self.root}/target/bench", "target/bench")
+        done = self.shell("cd core && cargo build --release --offline")
+        if done.returncode != 0 or "warning: unused" in done.stdout:
+            sys.exit(f"{done.stdout[-3000:]}\nBUILD FAILED")
+
+    def make_images(self):
+        """The first program with the real library makes its images; do that before many steps want them."""
+        empty = "target/empty"
+        with open(f"{empty}.rs", "w") as f:
+            f.write("fn main() {}\n")
+        for options in ["", "-O", f"--target {WASM}", f"--target {WASM} -O"]:
+            done = self.shell(f"{self.compiler} {self.real} {options} {empty}.rs -o {empty}")
+            if done.returncode != 0:
+                sys.exit(f"{done.stdout[-3000:]}\nTHE IMAGES OF THE REAL LIBRARY FAIL, options: {options}")
+
+
+def files(*patterns):
+    return sorted(f for p in patterns for f in glob.glob(p))
+
+
+def sample(names, changed, prefix):
+    chosen = names[::SAMPLE] + [f for f in changed if f.startswith(prefix)]
+    return sorted(set(chosen))
+
+
+def all_steps(setup, changed):
+    """[(name, command, more environment)]"""
+    compiler = setup.compiler
+    directories = ["tests/run*/*.rs", "tests/core/*.rs", *(f"tests/spec_{x}/*.rs" for x in ("closures", "drop", "macros", "traits"))]
+    programs = sample(files(*directories), changed, ("tests/run", "tests/core"))
+    programs = shlex.join(f for f in programs if not OTHER_SYSTEMS.match(f))
+    rejected = shlex.join(sample(files("tests/reject*/*.rs"), changed, "tests/reject"))
+    cut = shlex.join(files("tests/*_chunks/*.rs", "tests/*_privacy/*.rs", "tests/*_lex/*.rs")[::SAMPLE])
+    # A program for wasm that panics loses its last output with the real library, so none that means to.
+    with open("tests/panics.txt") as f:
+        panics = set(f.read().split())
+    for_real = [f for f in files("tests/core/*.rs", "tests/run_drop/*.rs", "tests/run_closures/*.rs") if f not in panics]
+    for_real = shlex.join(for_real[::4])
+
+    steps = []
+    for name, options in [("", ""), ("-O", "-O"), ("-O-asserts", "-O -C debug-assertions=on")]:
+        for target, short in [(LINUX, "linux"), (WASM, "wasm")]:
+            steps.append((f"own-{short}{name}", f"tests/target.sh {compiler} {target} {programs}", {"FLAGS": options}))
+    for name, options in [("", ""), ("-O", "-O")]:
+        flags = {"FLAGS": f"{setup.real} {options}"}
+        for target, short in [(LINUX, "linux"), (WASM, "wasm")]:
+            steps.append((f"real-{short}{name}", f"tests/target.sh {compiler} {target} {for_real}", flags))
+        steps.append((f"realtests{name}", f"tools/realtests.sh {compiler}", flags))
+        steps.append((f"unwind{name}", f"tests/unwind.sh '{compiler} {options}'", {}))
+        steps.append((f"messages{name}", f"tests/messages.sh '{compiler} {options}'", {}))
+    for name, options in [("linux", f"--target {LINUX}"), ("linux-O", f"--target {LINUX} -O"),
+                          ("wasm-O", f"--target {WASM} -O"), ("mac", "--target aarch64-apple-darwin")]:
+        steps.append((f"precompiled-{name}", f"tools/precompiled.py -j 4 {compiler} {programs} -- {options}", {}))
+    for target in setup.shell(f"{compiler} --print target-list").stdout.split():
+        steps.append((f"threads-{target}", f"python3 tools/hashes.py {compiler} -j 1,8 -t {target} -O {programs}", {}))
+        steps.append((f"own-core-{target}", own_core_command(compiler, target), {}))
+    steps.append(("routines", f"tools/routines.sh {compiler} --check", {}))
+    steps.append(("crates", f"python3 tests/crates.py tests/crates -j 4 {compiler}", {}))
+    steps.append(("rejected", only_ok(f"tests/reject.sh {compiler} {rejected}"), {}))
+    steps.append(("cut", only_ok(f"tests/chunks.sh {compiler} {cut}"), {}))
+    return steps
+
+
+def only_ok(command):
+    """For scripts that print a line for each file: fails if one does not begin with `ok`."""
+    return f"! {command} | grep -v '^ok'"
+
+
+def own_core_command(compiler, target):
+    """The whole of our own core library as one crate, also what no program uses. Written once, by write_own_core."""
+    options = f"--target {target} --edition 2024 --crate-type lib --crate-name core"
+    return f"{compiler} {options} target/own_core.rs -o target/own_core.{target}"
+
+
+def write_own_core():
+    with open("core/src/main.rs") as f:
+        line = next(x for x in f if '"<core>"' in x)
+    parts = []
+    for name in re.findall(r"lib/[a-z]*\.rs", line):
+        with open(f"core/src/{name}") as f:
+            text = f.read()
+        if name == "lib/pers.rs":
+            text = '#[cfg(panic = "unwind")] mod pers_ { use crate::unwind_::imp::*;\n' + text + "}\n"
+        parts.append(text)
+    with open("target/own_core.rs", "w") as f:
+        f.write("".join(parts))
+
+
+def run_step(setup, step):
+    """(name, passed, seconds, output)"""
+    name, command, environment = step
+    started = time.time()
+    try:
+        done = setup.shell(command, **environment)
+        passed, output = done.returncode == 0, done.stdout
+    except subprocess.TimeoutExpired:
+        passed, output = False, f"no end after {STEP_SECONDS} s"
+    return name, passed, time.time() - started, output
+
+
+def report(commit, results):
+    print("passed:", ", ".join(f"{name} {seconds:.0f}s" for name, passed, seconds, _ in results if passed))
+    failures = [r for r in results if not r[1]]
+    for name, _, seconds, output in failures:
+        lines = [x for x in output.splitlines() if not BORING_LINE.search(x)]
+        print(f"\nFAILED: {name} ({seconds:.0f} s)")
+        print("\n".join("    " + x[:200] for x in lines[:12]))
+        print(f"    alone: tools/quick.py {commit} --only {name}")
+    return len(failures)
+
+
+def remove_copy(commit):
+    """Removes the directory this runs in, if it is the one that send_and_run made."""
+    here = os.getcwd()
+    if here.endswith(f"/target/check/quick/{commit}"):
+        os.chdir("..")
+        shutil.rmtree(here)
+
+
+def run_there(args):
+    try:
+        return run_all_steps(args)
+    finally:
+        remove_copy(args.commit)
+
+
+def run_all_steps(args):
+    started = time.time()
+    setup = Setup(args.commit)
+    setup.build()
+    print(f"built in {time.time() - started:.0f} s", flush=True)
+    setup.make_images()
+    write_own_core()
+    steps = [s for s in all_steps(setup, args.changed) if args.only in s[0]]
+    if not steps:
+        sys.exit(f"no step has {args.only!r} in its name")
+    with concurrent.futures.ThreadPoolExecutor(8) as pool:
+        results = list(pool.map(lambda s: run_step(setup, s), steps))
+    failed = report(args.commit, results)
+    print(f"\nquick: {len(steps) - failed} of {len(steps)} steps passed, {time.time() - started:.0f} s")
+    return failed != 0
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("commit", nargs="?", default="HEAD")
+    parser.add_argument("--only", default="", help="part of the name of a step")
+    parser.add_argument("--there", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--changed", nargs="*", default=[], help=argparse.SUPPRESS)
+    args = parser.parse_args()
+    if args.there:
+        return run_there(args)
+    return send_and_run(args.commit, args.only)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
