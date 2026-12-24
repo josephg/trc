@@ -676,7 +676,7 @@ impl Fx<'_> {
                 let e = eps.as_ref().and_then(|l| l.get(tys.len()).copied());
                 let t = if self.eat(k::COLON) {
                     let t = self.ty();
-                    if let Some(e) = e { if (t | self.norm(e, true)) & LOCAL != 0 { self.unify(t, e); } }
+                    if let Some(e) = e { if (t | self.norm(e, false)) & LOCAL != 0 { self.unify(t, e); } }
                     t
                 } else { match e { Some(e) => { let e = self.sh(e); if self.inbody && *g.adtb { self.wf(e, tk); } e } None => self.newvar(false) } };
                 if self.unsized_(t) { self.err("the size of a parameter of a closure must be known"); }
@@ -685,7 +685,7 @@ impl Fx<'_> {
             }
         }
         let block = self.t() == k::ARROW;
-        let ret = if self.eat(k::ARROW) { let t = self.ty(); if self.t() & 63 != k::LC { self.err("expected `{`"); } if let Some(e) = eret { if (t | self.norm(e, true)) & LOCAL != 0 { self.unify(t, e); } } t } else { eret.unwrap_or_else(|| self.newvar(false)) };
+        let ret = if self.eat(k::ARROW) { let t = self.ty(); if self.t() & 63 != k::LC { self.err("expected `{`"); } if let Some(e) = eret { if (t | self.norm(e, false)) & LOCAL != 0 { self.unify(t, e); } } t } else { eret.unwrap_or_else(|| self.newvar(false)) };
         let ptys = tys.clone();
         let out = ret;
         if flow {
@@ -1229,7 +1229,7 @@ impl Fx<'_> {
             var = x.par;
         }
         let Step::Var(var) = nodes[var as usize].step else { unreachable!() };
-        let mode = if mode == MOVE_ && self.builtin(COPY, ty) != 0 { READ } else { mode };
+        let mode = if mode == MOVE_ && match self.builtin(COPY, ty) { 0 => false, 1 => !self.late_move(ty), _ => true } { READ } else { mode };
         let kind = 3 - mode;
         // The arguments of an `async` closure go into its future.
         let val = mv || mode == MOVE_ || self.coro.asy && var >= self.coro.base;

@@ -141,6 +141,18 @@ pub fn map_shared(f: &std::fs::File, at: u64, n: usize) -> std::io::Result<&'sta
     if p as isize == -1 { return Err(std::io::Error::last_os_error()); }
     Ok(unsafe { std::slice::from_raw_parts(p as *const u8, n) })
 }
+/// Says why the program ends if a page of a mapped file cannot be had. On tmpfs that happens also for a hole that is only read, if no memory is left for it.
+#[cfg(target_os = "linux")]
+pub fn no_page() {
+    extern "C" { fn signal(s: i32, f: extern "C" fn(i32)) -> usize; fn write(f: i32, p: *const u8, n: usize) -> isize; fn _exit(c: i32) -> !; }
+    extern "C" fn tell(_: i32) {
+        let t = "error: cannot read a page of a file: it has become shorter, or its disk, or the memory for temporary files, is full\n";
+        static SAID: AtomicUsize = AtomicUsize::new(0);
+        while SAID.swap(1, Relaxed) != 0 { std::hint::spin_loop(); }
+        unsafe { write(2, t.as_ptr(), t.len()); _exit(1) }
+    }
+    unsafe { signal(7, tell); } // SIGBUS
+}
 /// Gives back the place on the disk for these parts of a file (start, length), which were not written. Only macOS has to be told; and whether it does it does not matter.
 pub fn punch(_f: &std::fs::File, _l: &[(usize, usize)]) {
     #[cfg(target_os = "macos")]

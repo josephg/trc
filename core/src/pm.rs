@@ -86,7 +86,7 @@ impl G {
             let d = self.mac.defs[i];
             if !d.native.foreign() { continue; }
             let m = self.mac_of(i);
-            if d.native == Native::Attribute { self.mac.attrs.get_mut().push(self.name(d.name).into()); }
+            if d.native == Native::Attribute { self.mac.attrs.get_mut().push(self.name(d.name).into()); *self.mac.shadow.get_mut() |= crate::attr::TESTS.iter().find(|x| x.0 == self.name(d.name)).map_or(0, |x| x.1); }
             if d.native == Native::Derive { *self.mac.shadow.get_mut() |= crate::collect::derive_bit(self, d.name).map_or(0, |b| 1 << b); }
             self.mac.helpers.get_mut().extend(parts(self, m)[1].split(' ').filter(|h| !h.is_empty()).map(|h| h.to_string()));
         }
@@ -316,7 +316,8 @@ fn glue(l: &[u8]) -> Option<(u32, usize)> {
     Some((match l[0] { b'$' => odd::DOLLAR, b'?' => odd::QUEST, b'~' => odd::TILDE, _ => return None }, 1))
 }
 /// Makes our tokens of what a macro sent for a call with `n` tokens. All of it is checked here.
-fn decode(g: &G, k: &mut Kid, f: &Frame, n: usize) -> Result<Made, String> {
+fn decode(g: &G, k: &mut Kid, f: &Frame, a: &[u32], b: &[u32]) -> Result<Made, String> {
+    let n = a.len() + b.len();
     let bad = |what: &str| Err(format!("the macro gave a wrong stream of tokens: {what}"));
     let mut o = Made { t: Vec::with_capacity(f.t.len() + 1), s: Vec::with_capacity(f.t.len() + 1) };
     // Where a bracket is, and what must close it: 3 for those that cannot be seen and count for nothing, as with rustc, because a macro made them.
@@ -334,7 +335,7 @@ fn decode(g: &G, k: &mut Kid, f: &Frame, n: usize) -> Result<Made, String> {
                 // `quote!` means its own crate.
                 put(if s == 2 && t == kw(s::CRATE) { g.crates.iter().find(|c| c.name == "proc_macro" && c.metadata == "std").map_or(t, |c| kw(c.dollar)) } else { t })
             }
-            W_LIT => { let Some(t) = k.texts.get_mut(x as usize) else { return bad("a literal without text") }; if t.lit.is_none() { t.lit = Some(literal(g, &t.t)?); } for t in t.lit.as_ref().unwrap() { put(*t); } }
+            W_LIT => { let Some(t) = k.texts.get_mut(x as usize) else { return bad("a literal without text") }; if t.lit.is_none() { t.lit = Some(literal(g, &t.t)?); } let l = t.lit.as_ref().unwrap(); for t in l { put(*t); } if l.last() == Some(&odd::SUFFIX) { if !suffixed(g, a, b, s, &t.t) { return bad("a literal with a suffix of its own"); } *o.s.last_mut().unwrap() += 1; } }
             W_OPEN => {
                 let d = if x & 3 != 3 { x & 3 } else { match f.t.get(i - 1 + (w >> 5) as usize) { Some(c) if c & 31 == W_CLOSE | 3 << 3 && c >> 5 <= crate::mac::fr::VIS + 1 => c >> 3, _ => return bad("brackets that do not match") } };
                 open.push((o.t.len(), d));
@@ -385,13 +386,22 @@ fn ident(g: &G, k: &mut Kid, x: u32, raw: bool) -> Result<u32, String> {
     }
     Ok(t.id)
 }
+/// Is `t` the literal that the call has at `s`, with its suffix behind it? That is read where it was written.
+#[cold]
+fn suffixed(g: &G, a: &[u32], b: &[u32], s: u32, t: &str) -> bool {
+    let at = |i: usize| a.get(i).or_else(|| b.get(i - a.len())).copied();
+    let Some(i) = s.checked_sub(SITES) else { return false };
+    let (Some(x), Some(y)) = (at(i as usize), at(i as usize + 1)) else { return false };
+    g.tok(y) == odd::SUFFIX && g.lit_str(x) + &g.lit_str(y) == t
+}
 /// The tokens of a literal, with a `-` in front of it.
 fn literal(g: &G, t: &str) -> Result<Vec<u32>, String> {
     let wrong = || format!("the macro made `{t}`, which is not a valid literal");
     let l = lexed(g, t, "").map_err(|_| wrong())?.0;
     let n = (l.first() == Some(&k::MINUS)) as usize;
     let lit = |t: u32| if n == 1 { matches!(t & 63, k::INT | k::INTBIG | k::FLOAT) } else { matches!(t & 63, k::INT..=k::BSTR) };
-    if l.len() != n + 1 || !lit(l[n]) || !t.is_ascii() && t.starts_with(char::is_whitespace) || t.trim() != t { return Err(wrong()); }
+    let end = n + 1 + (l.last() == Some(&odd::SUFFIX)) as usize;
+    if l.len() != end || !lit(l[n]) || !t.is_ascii() && t.starts_with(char::is_whitespace) || t.trim() != t { return Err(wrong()); }
     Ok(l)
 }
 /// Tokens of a text in a crate of this edition, and where each starts in the source; or why it has none.
@@ -417,7 +427,9 @@ pub static SPENT: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
 pub fn call(g: &G, m: &Macro, call: u32, a: &[u32], b: &[u32], place: u64, first: bool) -> Arc<Made> {
     let key = (place, m.name, m.open);
     if let Some(r) = ANSWERS.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|l| l.get(&key)) { return r.clone(); }
-    if !first { fail(call, format!("unsupported: a call of the foreign macro `{}` here", g.name(m.name))); }
+    // A body of a library that is read again here asks again: it may have been left out of what the library was compiled to.
+    let again = crate::image::away() != 0;
+    if !first && !again { fail(call, format!("unsupported: a call of the foreign macro `{}` here", g.name(m.name))); }
     let (kind, what) = match m.native { Native::Derive => (0, "proc-macro derive"), Native::Attribute => (1, "custom attribute"), _ => (2, "proc macro") };
     if SPENT[0].load(Relaxed) > 4 { g.offsets(g.srcpos(call)); }
     let path = parts(g, m)[0];
@@ -430,7 +442,7 @@ pub fn call(g: &G, m: &Macro, call: u32, a: &[u32], b: &[u32], place: u64, first
     k.name = name.into();
     let start = Instant::now();
     let r = if slow { Err(late()) } else { ask(g, k, m, call, kind, a, b) };
-    SPENT[0].fetch_add(1, Relaxed);
+    if !again { SPENT[0].fetch_add(1, Relaxed); }
     SPENT[1].fetch_add(start.elapsed().as_micros() as u64, Relaxed);
     match r {
         Ok(r) => { let r = Arc::new(r); ANSWERS.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_default().insert(key, r.clone()); r }
@@ -444,13 +456,13 @@ fn ask(g: &G, k: &mut Kid, m: &Macro, call: u32, kind: u32, a: &[u32], b: &[u32]
     k.call = k.call.wrapping_add(1);
     let name = k.name.clone();
     let i = k.text(m.name, 0, || name);
-    k.send(F_CALL, [&x, &y], [i, kind, l.saturating_add(5)])?;
+    k.send(F_CALL, [&x, &y], [i, kind | (if crate::image::away() != 0 { 0 } else { SPENT[0].load(Relaxed) as u32 }) << 2, l.saturating_add(5)])?;
     loop {
         let f = k.receive()?;
         let new = |k: &Kid| k.texts.get(f.new).map_or(String::new(), |t| t.t.clone());
         match f.kind {
             F_DONE => {
-                return decode(g, k, &f, a.len() + b.len());
+                return decode(g, k, &f, a, b);
             }
             F_PANIC => { let t = new(k); return Err(if t.is_empty() { "it panicked".into() } else { format!("it panicked: {t}") }); }
             F_LEX => {
