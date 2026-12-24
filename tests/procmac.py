@@ -8,7 +8,7 @@ from concurrent.futures import ThreadPoolExecutor
 resource.setrlimit(resource.RLIMIT_CPU, (20, resource.getrlimit(resource.RLIMIT_CPU)[1]))
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 D, cc = f'{ROOT}/tests/procmac', os.path.abspath(sys.argv[1])
-REAL = ['--std', 'real'] + os.environ.get('REAL_ARGS', '').split() # `REAL_ARGS=--rust-src DIR`
+REAL = ['--std', 'real']
 cases = sys.argv[2:] or sorted(f for f in os.listdir(D) if f.endswith('.rs'))
 SO = "dylib" if sys.platform == "darwin" else "so"
 RUSTC = ['rustc', '--edition', '2021', '-A', 'warnings', '-C', 'debug-assertions=on']
@@ -40,6 +40,8 @@ def build(name, t, d, macro):
         if r[0]: return r[2]
 def one(name):
     text = open(f'{D}/{name}').read()
+    # `real`: macros made by macros, which `program` does not see.
+    real = text.startswith('// only as a crate of macros')
     ours, parts = text.startswith('// ours only'), [(m[1].strip(), (m[2] or ':')[1:].split(), m[3]) for m in re.finditer(r'(?ms)^//@ ([^\n:]*)(:[^\n]*)?\n(.*?)(?=^//@ |\Z)', text)]
     d = f'{T}/{name}'; os.mkdir(d)
     env, macs = dict(os.environ), [p for p in parts if 'proc_macro' in p[2] and p[0] != 'main.rs' and not p[0].startswith('mod ')]
@@ -49,13 +51,15 @@ def one(name):
         if f.startswith('mod '): open(f'{d}/{f[4:]}', 'w').write(t)
     parts = [p for p in parts if not p[0].startswith('mod ')]
     for f, _, t in macs:
-        e = build(f[:-3], t, d, 'program' if ours else 'both')
+        e = build(f[:-3], t, d, 'program' if ours else 'rustc' if real else 'both')
         if e: return f'{name}: {f}: {e[:600]}'
         if not ours:
-            r = run([cc, *REAL, '--edition', '2021', '--crate-type', 'proc-macro', f'{f}', '-o', f'{f[:-3]}.real'], d)
-            if r[0]: return f'{name}: {f} with the real std: {r[2][:600]}'
+            for end, more in ('real', ['-j', '1']), ('real8', ['-j', '8']), ('opt', ['-O']):
+                r = run([cc, *REAL, *more, '--edition', '2021', '--crate-type', 'proc-macro', f'{f}', '-o', f'{f[:-3]}.{end}'], d)
+                if r[0]: return f'{name}: {f} with the real std {more}: {r[2][:600]}'
+            if open(f'{d}/{f[:-3]}.real', 'rb').read() != open(f'{d}/{f[:-3]}.real8', 'rb').read(): return f'{name}: {f}: -j 1 and -j 8 differ'
     outs = []
-    for mode in (['0'] if not ours else []) + ['1', '8'] + (['4h', '4r'] if not ours else []):
+    for mode in (['0'] if not ours else []) + (['1', '8'] if not real else []) + (['4h', '4r', '4o'] if not ours else []):
         rustc = mode == '0'
         for f, deps, t in parts:
             if f == 'env' or any(f == m[0] for m in macs): continue
@@ -63,8 +67,8 @@ def one(name):
             ex = []
             for x in deps:
                 u, _, c = x.partition('='); c = c or u; mac = any(c + '.rs' == m[0] for m in macs)
-                ex += ['--extern', f'{u}=' + (f'lib{c}.{SO}' if mac and mode in '04h' else f'{c}.real' if mac and mode == '4r' else f'{c}.mac' if mac else f'lib{c}{mode}.rlib')]
-            r, o, e = run((RUSTC if rustc else [cc, '-j', mode[0]] + REAL * (mode == '4r')) + [f] + ex + ['--crate-name', n] + (['-L', '.', '-o', 'main' + mode] if f == 'main.rs' else ['--crate-type', 'lib', '-o', f'lib{n}{mode}.rlib']), d, env)
+                ex += ['--extern', f'{u}=' + (f'lib{c}.{SO}' if mac and mode in '04h' else f'{c}.real' if mac and mode == '4r' else f'{c}.opt' if mac and mode == '4o' else f'{c}.mac' if mac else f'lib{c}{mode}.rlib')]
+            r, o, e = run((RUSTC if rustc else [cc, '-j', mode[0]] + REAL * (mode in ('4r', '4o'))) + [f] + ex + ['--crate-name', n] + (['-L', '.', '-o', 'main' + mode] if f == 'main.rs' else ['--crate-type', 'lib', '-o', f'lib{n}{mode}.rlib']), d, env)
             want = [(i + 1, l.split('//~', 1)[1].strip()) for i, l in enumerate(t.splitlines()) if '//~' in l]
             if want:
                 if r == 0: return f'{name}, -j {mode}: {f} accepted'
@@ -77,7 +81,7 @@ def one(name):
             if r: return f'{name}, -j {mode}: the program ends with {r} {e[:300]}'
             outs.append(o)
     if any(o != outs[0] for o in outs): return f'{name}: prints\n{outs[0][:800]}\n-- not --\n{next(o for o in outs if o != outs[0])[:800]}'
-    if outs and open(f'{d}/main1', 'rb').read() != open(f'{d}/main8', 'rb').read(): return f'{name}: -j 1 and -j 8 differ'
+    if outs and not real and open(f'{d}/main1', 'rb').read() != open(f'{d}/main8', 'rb').read(): return f'{name}: -j 1 and -j 8 differ'
 def orphan():
     """If the compiler is killed, a macro that hangs must be gone soon, long before its time is over."""
     d = f'{T}/orphan'; os.mkdir(d)

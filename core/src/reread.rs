@@ -1266,7 +1266,9 @@ impl<'a, 'g> Reader<'a, 'g> {
         Ok(NIL)
     }
     /// Statements up to `end`. The value at the end is taken like those before it.
-    fn stmts(&mut self, end: u32) -> R<()> {
+    fn stmts(&mut self, end: u32) -> R<()> { self.stmts_in(end, false) }
+    /// `inner`: those that a macro made. Else a call at the end without braces is an expression, as in `Fx::stmt_call`: `{ 5 } << 3` is one then.
+    fn stmts_in(&mut self, end: u32, inner: bool) -> R<()> {
         let sure = std::mem::replace(&mut self.sure, false);
         while self.p < end {
             let (t, at) = (self.t(), self.p);
@@ -1301,9 +1303,9 @@ impl<'a, 'g> Reader<'a, 'g> {
             if let Some((a, b, after)) = self.expansion() {
                 let u = self.g.tok(after);
                 let brace = self.g.tok(after - 1) == k::RC && u != k::DOT && u != odd::QUEST;
-                if after == end || u == k::SEMI || brace {
+                if inner && after == end || u == k::SEMI || brace {
                     self.p = a;
-                    self.stmts(b)?;
+                    self.stmts_in(b, true)?;
                     self.p = after;
                     continue;
                 }

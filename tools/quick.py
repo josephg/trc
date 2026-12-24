@@ -66,12 +66,13 @@ class Setup:
     def __init__(self, commit):
         self.root = os.path.expanduser("~/src/derust")
         self.compiler = os.path.abspath("core/target/release/derust")
-        self.real = f"--std real --rust-src {self.root}/target/rust-src"
+        self.real = "--std real"
         self.environment = dict(
             os.environ,
             RUSTUP_AUTO_INSTALL="0",
             CARGO_HOME=f"{self.root}/target/cargo-home",
             TMPDIR=f"{self.root}/target/tmp",
+            DERUST_CACHE=os.path.abspath("target/std"),
             ORACLE=f"{self.root}/target/oracle",
             JOBS="4",
         )
@@ -149,10 +150,12 @@ def all_steps(setup, changed):
     steps.append(("split", f"python3 tools/split.py {compiler} -j 4 {shlex.join(own)}", {}))
     steps.append(("routines", f"tools/routines.sh {compiler} --check", {}))
     steps.append(("crates", f"python3 tests/crates.py tests/crates -j 4 {compiler}", {}))
-    steps.append(("procmac", f"python3 tests/procmac.py {compiler}", {"REAL_ARGS": setup.real.removeprefix("--std real ")}))
+    steps.append(("procmac", f"python3 tests/procmac.py {compiler}", {}))
     # Those of the list whose sources are in target/cargo-home/registry/src.
-    steps.append(("realcrates", f"python3 tools/realcrates.py {compiler} -j 4 --rust-src {setup.root}/target/rust-src", {}))
+    steps.append(("realcrates", f"python3 tools/realcrates.py {compiler} -j 4", {}))
     steps.append(("cargo", f"tests/cargo.sh {compiler}", {}))
+    for directory in files("tests/spec_*_err"):
+        steps.append((os.path.basename(directory), f"bash {directory}/check.sh {compiler}", {}))
     steps.append(("rejected", only_ok(f"tests/reject.sh {compiler} {rejected}"), {}))
     steps.append(("cut", only_ok(f"tests/chunks.sh {compiler} {cut}"), {}))
     return steps

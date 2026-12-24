@@ -100,7 +100,7 @@ impl Panics {
 pub fn cells<'g, C: Gen>(g: &'g G, cgs: &[C], o: &Order, names: &mut Vec<&'g str>) -> Vec<(usize, usize)> {
     let l = g.cells.lock().unwrap();
     if l.is_empty() { return vec![]; }
-    let m: std::collections::HashMap<u32, u32> = l.iter().copied().collect();
+    let m: crate::HashMap<u32, u32, Bh> = l.iter().copied().collect();
     let mut out: Vec<(usize, usize)> = vec![];
     let mut add = |ob: u32| {
         let Some(&c) = m.get(&ob) else { return };
@@ -132,8 +132,8 @@ pub fn live<C: Gen>(g: &G, cgs: &[C], o: &Order, fnpos: &VArr<(u32, u32)>, fnobj
     // What std declares is there wherever it runs, the real one's and ours.
     let std = |m: u32| g.in_lib(m);
     if g.cells.lock().unwrap().iter().map(|x| &g.consts[x.1 as usize]).all(|c| std(c.module) || sure(g.link_name_of(c))) && ext.iter().map(|&f| &g.fns[f as usize]).all(|f| std(f.module) || sure(g.link_name(f))) { return; }
-    let cells: HashMap<u32, u32> = g.cells.lock().unwrap().iter().copied().collect();
-    let mut left: HashSet<u32> = ext.iter().copied().chain(cells.keys().map(|c| 1 << 30 | c)).collect();
+    let cells: HashMap<u32, u32, Bh> = g.cells.lock().unwrap().iter().copied().collect();
+    let mut left: HashSet<u32, Bh> = ext.iter().copied().chain(cells.keys().map(|c| 1 << 30 | c)).collect();
     let mut todo = g.roots();
     for (on, l) in PARTS { if if on { o.unw } else { o.full } { todo.extend(l.iter().map(|&i| g.uws[i].load(Relaxed)).filter(|&x| x != NONE).map(|x| RINST | x)); } }
     visit(g, cgs, o, fnpos, fnobjs, todo, &mut |t| {
@@ -366,7 +366,7 @@ impl Gaps {
 }
 /// Where everything goes, as offsets from the start of the image, which is also the file up to `dend`: code of each batch, `extra`,
 /// constants from `cstart` to `at`; a new page at `text`: data from there to `dat`, zeros from `dend` to `vend`. `oaddr`: per object, 0 if left out.
-pub struct Place { pub batches: Vec<Batch>, pub bases: Vec<usize>, pub ipos: Vec<u32>, pub extra: usize, pub cstart: usize, pub at: usize, pub text: usize, pub dat: usize, pub dend: usize, pub vend: usize, pub most: usize /* that a static is aligned to, or 0 */, pub oaddr: Vec<u64> }
+pub struct Place { /** The objects that may have an address, but for those that stand for code. */ pub objs: Vec<usize>, pub batches: Vec<Batch>, pub bases: Vec<usize>, pub ipos: Vec<u32>, pub extra: usize, pub cstart: usize, pub at: usize, pub text: usize, pub dat: usize, pub dend: usize, pub vend: usize, pub most: usize /* that a static is aligned to, or 0 */, pub oaddr: Vec<u64> }
 /// Large and all zeros: takes no room in the file.
 pub fn zero(o: &Obj) -> bool { o.bytes.len() > 4096 && o.relocs.is_empty() && o.bytes.chunks(64).all(|c| c.iter().fold(0, |a, b| a | b) == 0) }
 /// `MAP=1`: where each fn of the program is, for profiles, as there is no table of symbols. `tools/profile.py` reads it.
@@ -393,7 +393,7 @@ pub fn code_at(g: &G, batches: &[Batch], bases: &[usize], ipos: &[u32], fnpos: &
 /// Equal constants are one object, the first: programs compare addresses of some, such as those of `RawWakerVTable`s. Large ones are not looked at.
 pub fn twins(g: &G, of: impl Iterator<Item = usize>) -> Vec<(usize, usize)> {
     use std::{collections::hash_map::Entry, hash::BuildHasher};
-    let (mut l, mut seen) = (vec![], crate::HashMap::<u64, usize>::default());
+    let (mut l, mut seen) = (vec![], crate::HashMap::<u64, usize, Bh>::default());
     for i in of {
         let o = g.ob(i);
         if !o.val || o.var || o.own != NONE || o.bytes.is_empty() || o.bytes.len() > 256 { continue; }
@@ -435,5 +435,6 @@ pub fn place(g: &G, o: Order, fnobjs: &[(u32, u32)], fnpos: &VArr<(u32, u32)>, s
     let mut vend = dend;
     for &i in &zeros { let al = ob(i).align; most = most.max(al as usize); vend = a(vend, al.max(16) as usize); oaddr[i] = vend as u64; vend += ob(i).bytes.len(); }
     for &(i, j) in &same { oaddr[i] = oaddr[j]; }
-    Place { most, bases, ipos, extra, cstart, at, text, dat, dend, vend: a(vend, s.page), oaddr, batches }
+    let mut objs = lits; objs.extend(first..lit);
+    Place { objs, most, bases, ipos, extra, cstart, at, text, dat, dend, vend: a(vend, s.page), oaddr, batches }
 }

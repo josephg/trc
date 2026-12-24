@@ -71,6 +71,18 @@ fn alias_target(g: &G, a: Def) -> Def {
     }
     if dk(cur) == d::ALIAS && di(cur) != di(a) { alias_target(g, cur) } else { cur }
 }
+/// Where a module, enum or trait is visible by its own definition. Only that counts for `E::{self}`, not how the path leads there.
+#[cold]
+fn own_vis(g: &G, x: Def) -> Option<u32> {
+    let (m, name) = match dk(x) {
+        d::MOD => { let m = &g.modules[di(x)]; (m.parent, m.name) }
+        d::TRAIT => { let t = &g.traits[di(x)]; (t.module, t.name) }
+        d::TYPE => { let a = g.adt(di(x) as Ty).filter(|a| a.kind == 3)?; (a.module, a.name) }
+        _ => return None,
+    };
+    let e = g.names.get(m, name);
+    (e.ty == x).then_some(e.tvis)
+}
 /// Is `m` a crate, and may a `pub use` pass on the name that an `extern crate` gave it? That is a lint, `pub_use_of_private_extern_crate`.
 #[cold]
 fn lent_crate(g: &G, m: u32) -> bool { g.crates.iter().any(|c| c.root == m) && crate::opts::lint_named(g, "pub_use_of_private_extern_crate") }
@@ -107,6 +119,7 @@ impl Open {
             *any = true;
             if x == 0 { self.found[ns] = NO; if slot { e.release(ns); } continue; }
             self.found[ns] = x;
+            let v = if im.flags & TYPE_ONLY != 0 && im.name != s::UNDERSCORE && !g.is_visible(v, im.vis) { own_vis(g, x).unwrap_or(v) } else { v };
             // Not visible in more places than what it names.
             let v = if im.vis == im.module || g.is_visible(v, im.vis) || ns == 0 && dk(x) == d::MOD && lent_crate(g, di(x) as u32) { self.ok = true; im.vis } else { v };
             if ns == 0 && dk(x) == d::TRAIT && g.fn_ptr_trait(di(x) as u32) && !g.in_core(im.module) { g.needs(im.tok, crate::mac::FNSTATIC); }

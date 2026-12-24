@@ -21,6 +21,7 @@ fn hash(b: &[u8]) -> i64 { b.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, x| (h ^ *
 
 impl Fx<'_> {
     pub(super) fn bindname(&mut self, name: u32, e: E, mode: u32) {
+        self.bk.at = self.p - 1;
         if self.bk.on { self.jot_binding(self.p - 1, e.ty(), mode); }
         let e = if self.incl { let e = self.leaf(e); if mode == 0 { self.note_value(e); } e } else { e };
         if self.dr && mode == 0 && self.nd(e.ty()) { self.bind_value(name, e); return; }
@@ -331,7 +332,7 @@ impl Fx<'_> {
                 self.noted(nd);
                 self.p += 1;
             }
-            k::NTO if matches!(self.nt_kind(), fr::LITERAL | fr::EXPR | fr::EXPR21) => { let q = self.p + 1; if matches!(self.g.tok(q) & 63, k::STR | k::BSTR) { return self.str_pat(e, q, fl); } let (e, _) = self.strip(e, mode); self.range_or_lit(e, fl); }
+            k::NTO if matches!(self.nt_kind(), fr::LITERAL | fr::EXPR | fr::EXPR21) => { let q = self.p + 1; if matches!(self.g.tok(q) & 63, k::IDENT | k::LP | k::LB | k::MACID) && self.nt_kind() != fr::LITERAL { fail(q, "arbitrary expressions aren't allowed in patterns"); } if matches!(self.g.tok(q) & 63, k::STR | k::BSTR) { return self.str_pat(e, q, fl); } let (e, _) = self.strip(e, mode); self.range_or_lit(e, fl); }
             k::STR | k::BSTR => self.str_pat(e, self.p, fl),
             k::MACID | k::NTO | k::PATH => self.mac_pat(e, mode, fl),
             k::BANG => self.err("`!` patterns are experimental"),
@@ -621,6 +622,12 @@ impl Fx<'_> {
         let x = &g.kinsts[crate::ceval::inst(g, c as u32, a) as usize];
         (ty, if x.scalar { Cv::Num(x.val as i128) } else { Cv::At(x.obj, 0) })
     }
+    /// Is `==` for `ty` from an impl by hand, although its declaration at `tok` derives one for other arguments?
+    #[cold]
+    fn other_eq(&self, ty: Ty, tok: u32) -> bool {
+        let g = self.g;
+        g.select(self.lang(La::EQ), g.intern_tuple(&[ty, ty]), 0).is_some_and(|x| x.im as usize <= g.timpls.len() && g.timpls[x.im as usize - 1].tok != tok)
+    }
     /// Is `e`, of the concrete type `ty`, the value `c`?
     fn cpat(&mut self, e: E, ty: Ty, c: Cv, fl: u32, tk: u32) {
         if crate::par::here() < self.low { fail(tk, "constant cannot be used as pattern: it contains itself, or is nested too deeply"); }
@@ -681,7 +688,7 @@ impl Fx<'_> {
                 let ai = self.adt_of(ty).unwrap();
                 let a = g.adts[ai as usize];
                 // A `==` by hand may do anything.
-                if a.der & 1 == 0 && !g.holds(self.lang(La::STRUCTEQ), ty, 0) && (ai == 0 || ai != g.lang[La::PATTERN as usize]) { fail(tk, format!("constant of non-structural type `{}` in a pattern: `PartialEq` must be derived", g.tyname(ty))); }
+                if (a.der & 1 == 0 && !g.holds(self.lang(La::STRUCTEQ), ty, 0) || a.der & 1 != 0 && a.np != 0 && ty & LOCAL == 0 && self.other_eq(ty, a.tok)) && (ai == 0 || ai != g.lang[La::PATTERN as usize]) { fail(tk, format!("constant of non-structural type `{}` in a pattern: `PartialEq` must be derived", g.tyname(ty))); }
                 let (mut f0, mut n, mut pl, nd) = (a.fields, a.nfields, (NOREF, 0), self.pn.len());
                 if a.kind == 3 {
                     let x = if self.is_cenum(ty) { let v = num(c, l.kind); (a.variants..a.variants + a.nvariants).find(|x| g.disc(*x as usize) == v) } else { g.variant_of(ty, |o, k| { let Cv::At(q, off) = c else { return Some(0) }; if g.ob(q as usize).relocs.iter().any(|r| r.0 == off + o) { None } else { Some(num(Cv::At(q, off + o), k)) } }) }.unwrap();

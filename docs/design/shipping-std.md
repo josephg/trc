@@ -1,13 +1,13 @@
 # How the real library comes with the compiler
 
-A proposal; nothing of it is built. [M] measured, [I] inferred.
+Decided by the user on 2026-12-24: way A, with a pause at the first use, a cache for each user, and no comments in the packed text. [M] measured, [I] inferred.
 
 Wanted: one binary that makes programs for all platforms, works without rustc or rust-src, stays fast, and has the licences with it.
 
-## Today
+## Before
 
-`--std real` needs rust-src of Rust 1.100.1 on the machine (78 MB). At the first use for a target the compiler reads it, puts `std.patch` over it and
-writes one file of images, `derust-std-ID-TARGET[-O]/libstd`, beside itself or in the directory for temporary files. Later compiles map that file.
+`--std real` needed rust-src of Rust 1.100.1 on the machine (78 MB). At the first use for a target the compiler read it, put `std.patch` over it and
+wrote one file of images, `derust-std-ID-TARGET[-O]/libstd`, beside itself or in the directory for temporary files. Later compiles map that file.
 
 | [M], ce652ab4 or a day older | arm64 macOS | x86-64 Linux | x86-64 FreeBSD | wasm32-wasip1 | wasm32-unknown |
 |---|---|---|---|---|---|
@@ -18,7 +18,7 @@ writes one file of images, `derust-std-ID-TARGET[-O]/libstd`, beside itself or i
 A second set of about the same size is for `-O` (no checks for overflow). Making one takes 2.2 s for Linux and 1.6 s for WASI on simbox, and 1.4 to 2.9 s on the
 busy laptop; nearly all of it on one thread. A later hello world takes 7 ms there as a process.
 
-The text that the five targets need is 876 files, found from the images themselves:
+The text that the five targets need, by the first count (too few, see below):
 
 | [M] | MB | zlib | xz | zstd -19 | lz4 -9 |
 |---|---|---|---|---|---|
@@ -48,20 +48,28 @@ Unpacking the last row takes 7 ms with zlib's own code and 55 ms with that of xz
   into a cache (docs/research/zig-targets.md).
 - The checks that need no code (`--check`) use the same images.
 
-## Recommendation: A
+## What is built: A
 
-1. `tools/stdpack.py RUST_SRC` writes `core/src/lib/std.z` (1.4 MB, zlib): the files from a list, comments made empty, `std.patch` stays apart as it differs by
-   target. The file is committed, so a build needs neither rust-src nor a download. It grows the repository by 1.4 MB for each version of Rust.
-2. The compiler unpacks it in memory at the first use only (about 100 lines for inflate, no dependency). The binary's pages with it are not touched otherwise, so
-   that later compiles stay as fast [I].
-3. Images go to a cache for the user rather than beside the compiler: `$DERUST_CACHE`, else `~/Library/Caches/derust` on macOS and `$XDG_CACHE_HOME/derust` or
-   `~/.cache/derust` elsewhere, else the directory for temporary files as now. Images of other builds go after a day without use, as now.
-4. `derust --make-std [TARGET..]` makes them ahead, for containers, CI and installers. Without it a CI job with an empty cache pays 2 s once.
-5. `--rust-src DIR` stays, for trying another version.
-6. Then make the first use shorter. It runs on one thread; core must come first, but the code for its instances can be made on all. My guess is about 1 s on
-   eight cores [I]. This is worth more than any of B, as it also helps us after each build.
+1. `tools/stdpack.py COMPILER RUST_SRC` writes `core/src/lib/std.z`, and core/src/stdpack.rs reads it: one stream (deflate) for each crate, so that whoever compiles a crate
+   unpacks only that. The file is committed, so a build needs neither rust-src nor a download. `std.patch` stays apart, as it differs by target; lines that it changes are kept.
+   Lines that are only `#[doc = ".."]` go like comments.
+2. It has 1.89 MB [M], not 1.37 as first thought: 1,178 files in place of 876. The first count looked for paths in the finished images and missed those of core::arch that
+   stand behind each other without a gap, above all the tables for AVX-512, SVE and Neon (9 of the 18.6 MB), and it left out `test`, `proc_macro` and what they need.
+   Now the compiler itself says which files it read (`STD_FILES`). The binary went from 9.4 to 11.5 MB.
+3. The unpacked text is in memory only, under the name `/rustc/COMMIT/library`, which is also what panics show. Programs have the same bytes as with `--rust-src` [M: five targets, with and without `-O`].
+   As comments are gone, the images are smaller too: 100 to 140 MB each.
+4. Images go to `$DERUST_CACHE`; else, for a compiler in cargo's own `target/release`, beside it, as there are many such; else to the cache of the user: `~/Library/Caches/derust`
+   on macOS, `$XDG_CACHE_HOME/derust` or `~/.cache/derust` elsewhere; else, with a line that says so, to the directory for temporary files. Images of other builds go after a day without
+   use, if there is nothing in their directory that we have not made. Several compilers at once: one makes them, the others wait. tests/std_images.py tests all this.
+5. `derust --make-std [TARGET..]` makes them ahead, with and without `-O`, and those of `test` and `proc_macro`: for containers, CI and installers.
+6. `--rust-src DIR` stays, for work on the patch and other versions.
+7. The code in the images is made on all cores, up to 8 (`pre::make`, `Gen::absorb`): each worker has its own, and all goes behind that of the first. The image of std takes in the
+   others itself (`image::bundle`), and bodies are not checked a second time but with `PRE=1`. 0.9 s in place of 1.4 on an M-series Mac [M]. Reading core, signatures and
+   writing 140 MB are left, on one core: so the tables are small and in order.
+8. Images that were made twice differ in their numbers, not in what programs get from them [M: 285 programs, three sets of images and none]. Libraries know which images they stand on:
+   after the cache is emptied they must be compiled again, and the compiler says so.
 
-What a user sees with A: a download of a few MB, one pause of two seconds for each target, and one line that says why.
+Tests never use the cache of the user: tools/turn.sh (`quiet` and `busy` on the Linux machines), check.sh, quick.py, batch.py, the fuzzers and freebsd_host.sh set `DERUST_CACHE`.
 
 ## A newer library
 
@@ -75,13 +83,7 @@ All crates in it may be taken under MIT or Apache-2.0 by their manifests, but fo
 Apache-2.0 WITH LLVM-exception AND (MIT OR Apache-2.0)". [M: `license` in each Cargo.toml.] So:
 
 - Blanking comments takes the notices out of the files; the packed file therefore has to have, whole, the LICENSE files of the library and of each vendored crate, libm's
-  LICENSE.txt, and every notice at the head of a file that says something of its own. Packed this is some 10 KB [I].
+  LICENSE.txt, and every notice at the head of a file that says something of its own. Packed this is 11 KB [M].
 - `derust --licenses` prints them, and says that the text was changed: comments made empty, and what `std.patch` lists.
 - Programs contain compiled parts of the library, as with rustc. What its users have to pass on is the same.
 - This is my reading, not a lawyer's.
-
-## For the user to decide
-
-- Is a pause of about 2 s at the first use for each target all right, against a download 25 times as large?
-- Is the cache in the user's directory all right, 160 MB for each target and mode?
-- May comments be left out of the packed text? With them the binary is 1.6 MB larger. Panics name the same lines either way.

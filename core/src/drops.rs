@@ -331,7 +331,11 @@ impl Fx<'_> {
         let a = if off == 0 { p } else { self.addr(p, off) };
         self.b.ncalls += 1; self.b.ndrops += 1;
         self.u(a);
+        // What is wrong with it is told at the name.
+        let tk = if self.cmode { self.named_at(a, NONE) } else { NONE };
+        if tk != NONE { let m = (self.pos(), tk); self.marks.push(m); }
         let r = self.raw(op::DROP, x, ty, a, path);
+        if tk != NONE { let m = (self.pos(), self.p); self.marks.push(m); }
         self.last_call = r; self.last_side = self.pos();
     }
     /// The same at once, for all of it.
@@ -551,9 +555,11 @@ impl Fx<'_> {
         self.g.needs(self.p, crate::mac::SUPERLET);
         self.p += 1;
         let (a, labs) = (self.due(), self.b.labels.len() as u32);
-        if !self.dr { return self.let_::<false>(); }
+        let first = self.b.locals.len() as u32;
+        if !self.dr { self.let_::<false>(); return self.outlives(first); }
         let (labs, lab) = (if ext { self.d.labs } else { labs }, under == LABT);
         self.let_::<true>();
+        self.outlives(first);
         for i in a..self.due() {
             let mut s = self.d.sch[i];
             if if ext { labs != self.b.labels.len() as u32 } else { lab } {
@@ -565,6 +571,8 @@ impl Fx<'_> {
             *self.d.sch.at(i) = s;
         }
     }
+    /// In a coroutine: the locals from `first` on are there until the statement around is over, and if that is a `let`, longer.
+    fn outlives(&mut self, first: u32) { if self.coro.out != NONE { self.coro.kept.extend(first..self.b.locals.len() as u32); } }
     /// The block is over.
     #[inline(never)]
     pub(super) fn end_super(&mut self, m: usize) { for s in self.d.sch.from(m) { if s.lim == m as u32 { s.lim = u32::MAX; } } }

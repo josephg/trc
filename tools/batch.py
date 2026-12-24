@@ -48,12 +48,13 @@ export JOBS=12
 # What tests/ui gave, in the folder of the batch, and the baseline in tests/upstream. Only with the real library.
 UI = "ui-real.txt"
 
-# Runs on HOST: makes the images of the real library once, before many tests want them. $1: commit, $2: rust-src.
+# Runs on HOST: makes the images of the real library once, before many tests want them. $1: commit.
 REMOTE_IMAGES = """
 cd "$HOME/src/derust/target/upstream" || exit 1
+export DERUST_CACHE=$HOME/src/derust/target/std
 echo 'fn main() {}' > tmp/empty.rs
 for optimise in "" -O; do
-    bin/derust-$1 --std real --rust-src "$2" $optimise tmp/empty.rs -o tmp/empty
+    bin/derust-$1 --std real $optimise tmp/empty.rs -o tmp/empty
 done
 """
 
@@ -294,9 +295,8 @@ def run_ui_tests(batch, *options):
     """rustc's tests/ui with the real library. Returns False if they gave no result."""
     tree = batch.tree
     commit = git("rev-parse", "--short", "HEAD", cwd=tree)
-    rust_src = f"{on_host('echo $HOME')}/{REMOTE_ROOT}/target/rust-src"
-    on_host(REMOTE_IMAGES, commit, rust_src)
-    command = ["tools/upstream_leaf.sh", "HEAD", f"--cc-args=--std real --rust-src {rust_src}", *options]
+    on_host(REMOTE_IMAGES, commit)
+    command = ["tools/upstream_leaf.sh", "HEAD", "--cc-args=--std real", *options]
     environment = dict(os.environ, DERUST_HOST=HOST)
     with open(batch.file(UI), "w") as out:
         subprocess.run(command, cwd=tree, env=environment, stdout=out, stderr=subprocess.STDOUT)
