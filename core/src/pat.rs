@@ -39,6 +39,7 @@ impl Fx<'_> {
     #[inline(never)]
     fn rebound(&mut self, name: u32, i: usize) -> E {
         if i < self.alt_lo || self.again.contains(&name) { let m = format!("identifier `{}` is bound more than once in the same pattern", self.g.name(name)); self.err(m); }
+        self.same_mode(name);
         self.again.push(name);
         self.vars[self.scope[name as usize] as usize - 1]
     }
@@ -205,7 +206,7 @@ impl Fx<'_> {
         while mods(t) != 0 { t = self.der(t).1; t = self.sh(t); }
         let Some(a) = self.adt_of(t) else { return };
         let x = self.g.names.get(TYOWN | self.g.adts[a as usize].ty, n).val;
-        if dk(x) == d::VARIANT && self.g.variants[di(x)].kind == 2 && !self.g.writes("bindings_with_variant_name") { let m = format!("pattern binding `{0}` is named the same as one of the variants of the type `{1}`: use `{1}::{0}`", self.g.name(n), self.tn(t)); self.err(m); }
+        if dk(x) == d::VARIANT && self.g.variants[di(x)].kind == 2 && !self.g.old.making { let m = format!("pattern binding `{0}` is named the same as one of the variants of the type `{1}`: use `{1}::{0}`", self.g.name(n), self.tn(t)); denied::found(self.g, self.p, crate::lint::l::bindings_with_variant_name, m); }
     }
     /// `ref`, `mut` or `@` make the name at `q` a new variable, which must not hide a constant or constructor.
     /// Is there nothing to look at when the plain name `n` binds? Most are no constant anywhere. The code of the library is the same in every program: for it only this place counts.
@@ -295,6 +296,7 @@ impl Fx<'_> {
                     if scalar { let e = if self.incl { self.leaf(e) } else { e }; let e = self.pre0::<false>(e); let a = self.s(e); if self.incl { self.peek_at(Some(a)); } self.test(op::EQ, ty, a, c, fl); }
                     else { if self.incl { self.note_all(pl.0, pl.1, ty); } let c = self.has(ty, pl.0, pl.1, di(x) as u32); if fl != 0 { self.br(false, c, fl); } if self.dr { self.is_variant(pl.0, pl.1, ty, di(x) as u32, fl); } }
                 }
+                if nx == k::LC { self.open_rest(x, self.p + (self.t() >> 6)); } else { self.open_ctor(x); }
                 if nx != k::LP && nx != k::LC { if kind != 2 { fail(start, format!("`{}` has fields, which its pattern must have too", self.path_text(start, self.p))); } return; }
                 let end = self.p + (self.t() >> 6);
                 self.p += 1;

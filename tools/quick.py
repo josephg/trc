@@ -137,13 +137,15 @@ def all_steps(setup, changed):
         steps.append((f"messages{name}", f"tests/messages.sh '{real} {options}'", {}))
     for name, options in [("", ""), ("-O", "-O -C debug-assertions=off")]:
         steps.append((f"precompiled{name}", f"tools/precompiled.py -j 4 {real} {real_programs} -- {options}", {}))
-    for name, options in [("wasm-O", f"--target {WASM} -O"), ("mac", "--target aarch64-apple-darwin")]:
+    for name, options in [("wasm", f"--target {WASM}"), ("wasm-O", f"--target {WASM} -O"), ("mac", "--target aarch64-apple-darwin")]:
         steps.append((f"precompiled-{name}", f"tools/precompiled.py -j 4 {real} {programs} -- {options}", {}))
     for target in setup.shell(f"{own} --print target-list").stdout.split():
         steps.append((f"threads-{target}", f"python3 tools/hashes.py {real} -j 1,8 -t {target} -O {programs}", {}))
     steps.append(("split", f"python3 tools/split.py {real} -j 4 {shlex.join(all_programs)}", {}))
     steps.append(("routines", f"tools/routines.sh {own} --check", {}))
     steps.append(("crates", f"python3 tests/crates.py tests/crates -j 4 {real}", {}))
+    # The real library has another crate there, which has to be the same with and without checks.
+    steps.append(("crates-wasm", f"python3 tests/crates.py tests/crates -j 4 --target {WASM} {real}", {}))
     steps.append(("procmac", f"python3 tests/procmac.py {own}", {}))
     # Those of the list whose sources are in target/cargo-home/registry/src.
     steps.append(("realcrates", f"python3 tools/realcrates.py {own} -j 4", {}))

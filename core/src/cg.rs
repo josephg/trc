@@ -45,7 +45,7 @@ pub fn wraps(o: u8) -> u8 { match o { op::ADD => op::WADD, op::SUB => op::WSUB, 
 pub trait Gen: Send + Sync + Sized {
     fn new(cap: usize, sure: usize) -> Self;
     /// Stands for what is compiled in an image.
-    fn old(g: &G, r: &crate::pre::Raw) -> Self;
+    fn old(r: &crate::pre::Raw) -> Self;
     /// What `Raw` has for wasm.
     fn raw_sigs(&self) -> (&[u8], &[u8]) { (&[], &[]) }
     fn code(&self) -> &Code;
@@ -124,6 +124,11 @@ pub trait Emit: Sized {
     /// Jumps are patched later: those to labels are in `fix`, to the end in `rets`, to the panic routine in `cold`.
     fn jump(&mut self, b: &Ir, l: u32);
     fn branch(&mut self, g: &G, b: &Ir, ins: Inst);
+    /// Tests a condition that is not one of floats: the flags that say that it is true, or whether it always is.
+    fn test(&mut self, g: &G, b: &Ir, a: Ref) -> Result<bool, u32>;
+    /// d = s if the flags say `cc`; and a constant into `d` that leaves them alone.
+    fn pick(&mut self, d: u32, s: u32, cc: u32);
+    fn set_const(&mut self, d: u32, v: i64);
     fn jump_end(&mut self);
     fn jump_cold(&mut self);
     /// The end of the program, as `intrinsics::abort` wants it.
@@ -241,7 +246,7 @@ impl<I: Send + Sync> Gen for Cg<I> where Cg<I>: Emit {
         Cg { vlast: (0, 0, NOREF), insts: Default::default(), modes: false, extra: 0, more: 0, ix: None, aligns: 0, code: Code::new(cap, sure), relocs: vec![], home: vec![], kinds: vec![], loc: vec![], free: 0, owner: [0; 64], labpos: vec![], fix: vec![], cold: vec![], cur: 0, opnds: (Opnd::No, Opnd::No), sites: Default::default(), unw: Default::default(), rows: vec![], steps: vec![], fut: NONE, nodes: vec![], now: NONE, left: vec![], stubs: false, nat: 0, keys: vec![], rets: vec![], frame: 0, spill_base: 0, spill_cap: 0, nspill: 0, slots_free: vec![], lazy: 0, saved: 0, overflow: false, leaf: false, start: 0, tracks: false, uses: vec![], live_lazy: vec![], stats: Stats::default(), fl: vec![], icache: vec![(0, 0, 0); 1024], quiet: false, busy: 0, depth: 0, out: 0, csig: None, vregs: None, isa: std::marker::PhantomData }
     }
     fn link(g: &G, cgs: &[Self], batches: &[Batch], fnpos: &VArr<(u32, u32)>, o: crate::link::Order, threads: usize) -> (*mut u8, usize) { <Self as Emit>::link(g, cgs, batches, fnpos, o, threads) }
-    fn old(g: &G, r: &crate::pre::Raw) -> Self { let mut x = Self::new(0, 0); (x.code, x.relocs, x.sites, x.unw) = (Code::old(r.code), crate::pre::lent(crate::pre::list(r.relocs)), Sites::lent(g, r), Unw::lent(r)); x }
+    fn old(r: &crate::pre::Raw) -> Self { let mut x = Self::new(0, 0); (x.code, x.relocs, x.sites, x.unw) = (Code::old(r.code), crate::pre::lent(crate::pre::list(r.relocs)), Sites::lent(r), Unw::lent(r)); x }
     fn code(&self) -> &Code { &self.code }
     fn relocs(&self) -> &Vec<Reloc> { &self.relocs }
     fn sites(&self) -> &Sites { &self.sites }
@@ -670,6 +675,7 @@ impl<I> Cg<I> where Cg<I>: Emit {
                 op::CALL | op::CALLG => { self.call(g, b, i); }
                 op::RET2 => if ins.uses != 0 { let r = self.dst(b, i); self.mov(r, Self::R1); self.fin(b, i, r); },
                 op::BRT | op::BRF => self.branch(g, b, *ins),
+                op::WHEN => { i = self.when(g, b, i); continue; }
                 op::SET => {
                     let l = ins.a as usize;
                     let h = self.home[l];
@@ -859,7 +865,7 @@ impl<I> Cg<I> where Cg<I>: Emit {
             if self.csig.is_some() { let s = self.csig.take().unwrap(); cres = self.c_args(g, b, &s, &mut sret); c = true; }
             n = self.fl.len();
         }
-        let mut target = if ins.a & GENF == 0 { RFN | g.plain_fn(ins.a) } else if code != NONE { code } else if ptr.0 != NOREF { NONE } else { self.gcallee(g, b, ins.a) };
+        let mut target = if ins.a & GENF == 0 { RFN | g.called(ins.a) } else if code != NONE { code } else if ptr.0 != NOREF { NONE } else { self.gcallee(g, b, ins.a) };
         let held = target & !SLOT == RVIRT | AGGR && virt.0 == NOREF;
         if virt.0 != NOREF { ptr.0 = virt.0; }
         else if target & !(SLOT | AGGR) == RVIRT && !held {
@@ -928,7 +934,7 @@ impl<I> Cg<I> where Cg<I>: Emit {
                 (self.callee(g, CLOF | c, args), (NOREF, 0), if d > 1 { d - 1 } else { 0 })
             }
             Tk::Closure(c, args) => { self.fl.remove(0); self.drop1(b, a); (self.callee(g, CLOF | c, args), (NOREF, 0), 0) }
-            Tk::FnDef(f, args) => { self.fl.remove(0); self.drop1(b, a); (if g.fns[f as usize].np == 0 { g.plain_fn(f) } else { self.callee(g, f, args) }, (NOREF, 0), 0) }
+            Tk::FnDef(f, args) => { self.fl.remove(0); self.drop1(b, a); (if g.fns[f as usize].np == 0 { g.called(f) } else { self.callee(g, f, args) }, (NOREF, 0), 0) }
             _ if l.len() == 3 => (self.callee(g, FSHIM, g.intern_tuple(l)), (NOREF, 0), 0),
             _ => fail(0, format!("`{}` cannot be called", g.tyname(t))),
         }
@@ -940,7 +946,7 @@ impl<I> Cg<I> where Cg<I>: Emit {
         let c = (f.wrapping_mul(0x9E37_79B1) ^ t.wrapping_mul(0x85EB_CA77)) as usize >> 13 & 1023;
         let e = self.icache[c];
         if e.2 != 0 && (e.0, e.1) == (f, t) { return e.2 - 1; }
-        let r = if f & CLOF != 0 { RINST | g.instance(f, t, self.depth + 1) } else if g.fns[f as usize].np == 0 { g.plain_fn(f) } else if g.fns[f as usize].vari && g.own_args(f, t) != t { return self.callee(g, f, g.own_args(f, t)); } else if g.fns[f as usize].of_trait().is_some() { if g.fn_virt(f, t) { RVIRT | g.slot_of(f, t) } else { match g.resolve(f, t, self.depth + 1) { Ok(f) => g.plain_fn(f), Err(i) => RINST | i } } } else { RINST | g.instance(f, t, self.depth + 1) };
+        let r = if f & CLOF != 0 { RINST | g.instance(f, t, self.depth + 1) } else if g.fns[f as usize].np == 0 { g.called(f) } else if g.fns[f as usize].vari && g.own_args(f, t) != t { return self.callee(g, f, g.own_args(f, t)); } else if g.fns[f as usize].of_trait().is_some() { if g.fn_virt(f, t) { RVIRT | g.slot_of(f, t) } else { match g.resolve(f, t, self.depth + 1) { Ok(f) => g.plain_fn(f), Err(i) => RINST | i } } } else { RINST | g.instance(f, t, self.depth + 1) };
         self.icache[c] = (f, t, r + 1);
         r
     }
@@ -1150,6 +1156,29 @@ impl<I> Cg<I> where Cg<I>: Emit {
         self.tag(k, Self::A, r, off + o as i32);
         let c = self.among(k, Self::A, v, n);
         Err(if matches!(is, Is::In(..)) { c } else { c ^ 1 })
+    }
+    /// The `WHEN` at `i` and what depends on it. All that it does between the test and the last choice leaves the flags alone.
+    fn when(&mut self, g: &G, b: &Ir, i: usize) -> usize {
+        let is = self.test(g, b, b.insts[i].a);
+        let mut j = i + 1;
+        while let Some(x) = b.insts.get(j).filter(|x| x.op == op::SET && x.x != 0) {
+            let no = x.x == crate::inline::select::UNLESS;
+            let (l, v) = (x.a as usize, b.cval(x.b));
+            let h = self.home[l];
+            self.cur = j as u32;
+            let s = match v { Some(0) if Self::HAS_ZR => Self::ZR, Some(v) => { self.set_const(Self::B, v); Self::B } None => self.ireg(b, x.b, Self::B) };
+            if h != i32::MAX && is != Ok(no) {
+                if (0..32).contains(&h) { self.clob(j, h as u32); }
+                let d = if (0..32).contains(&h) { h as u32 } else { Self::A };
+                match is {
+                    Ok(_) => self.mov(d, s),
+                    Err(cc) => { if d == Self::A { if h < 0 { self.mem(false, self.kinds[l], d, Self::SP, !h); } else { self.mov(d, h as u32); } } self.pick(d, s, cc ^ no as u32); }
+                }
+                if d == Self::A { if h < 0 { self.mem(true, self.kinds[l], d, Self::SP, !h); } else { self.mov(h as u32, d); } }
+            }
+            j += 1;
+        }
+        j
     }
     /// `BRT` or `BRF` on an `ISVAR`.
     pub fn branch_variant(&mut self, g: &G, b: &Ir, c: Inst, ins: Inst) {

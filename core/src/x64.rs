@@ -225,6 +225,14 @@ impl Cg<X64> {
     fn pop(&mut self, r: u32) { if r > 7 { self.e((0x5841 | (r & 7) << 8) as u64, 2) } else { self.e((0x58 | r) as u64, 1) } }
     /// Shifts the whole register: 4 left, 5 right, 7 right with the sign.
     fn sh(&mut self, o: u32, r: u32, n: u32) { if n != 0 { self.rr(W, 0xc1, o, r); self.e(n as u64, 1); } }
+    /// `d` = `n` * `v` by `lea` and a shift, which take a cycle each and a multiplication three: for 1, 3, 5, 9 and those times a power of two.
+    fn times(&mut self, w: u32, d: u32, n: u32, v: i64) -> bool {
+        if v <= 0 || v > i32::MAX as i64 { return false; }
+        let (e, m) = (v.trailing_zeros(), v >> v.trailing_zeros());
+        match m { 1 => self.mov(d, n), 3 | 5 | 9 => self.rmx(w, LEA, d, n, n, (m - 1).trailing_zeros(), 0), _ => return false }
+        if e != 0 { self.rr(w, 0xc1, 4, d); self.e(e as u64, 1); }
+        true
+    }
     /// Divides by the constant `v`, without a division if it can: works on 64 bits, in rax and r11.
     fn div_by(&mut self, b: &Ir, i: usize, k: u8, v: i64) -> bool {
         let (ins, bits, sg) = (b.insts[i], 8u32 << (k & 3), k & 4 != 0);
@@ -404,6 +412,16 @@ impl Emit for Cg<X64> {
             self.to_label(b, ins.b, Self::cc(c.op, k) ^ f);
         } else { let r = self.reg(b, ins.a, A); self.rr(0, 0x85, r, r); self.to_label(b, ins.b, NE ^ f); }
     }
+    fn test(&mut self, g: &G, b: &Ir, a: Ref) -> Result<bool, u32> {
+        let c = b.insts[ri(a)];
+        if rk(a) != TMP || c.x != FUSED { let r = self.reg(b, a, A); self.rr(0, 0x85, r, r); return Err(NE); }
+        if c.op == op::ISVAR { return self.on_variant(g, b, c); }
+        let k = self.k(g, b, c.ty);
+        self.cmp(b, k, c.a, c.b);
+        Err(Self::cc(c.op, k))
+    }
+    fn pick(&mut self, d: u32, s: u32, cc: u32) { self.rr(W, 0x400f | cc << 8, d, s); }
+    fn set_const(&mut self, d: u32, v: i64) { if v != 0 { return self.movi(d, v); } self.rr(0, 0xc7, 0, d); self.e(0, 4); }
     fn jump_end(&mut self) { self.e(0xe9, 5); self.rets.push(self.code.n as u32 - 4); }
     fn halt(&mut self) { self.e(0x0b0f, 2); } // ud2
     fn jump_cold(&mut self) { self.trap(); self.site(Site { at: 0, i: self.cur, x: self.opnds.0, y: self.opnds.1 }); }
@@ -460,7 +478,11 @@ impl Emit for Cg<X64> {
                 let mut idx = self.reg(b, y, B);
                 let (n, off) = self.base(b, x, A);
                 let mut s = 0;
-                if matches!(sz, 1 | 2 | 4 | 8) { s = sz.trailing_zeros(); } else { self.rr(W, 0x69, B, idx); self.e(sz as u64, 4); idx = B; }
+                if matches!(sz, 1 | 2 | 4 | 8) { s = sz.trailing_zeros(); } else {
+                    s = sz.trailing_zeros().min(3);
+                    if !self.times(W, B, idx, sz as i64 >> s) { s = 0; self.rr(W, 0x69, B, idx); self.e(sz as u64, 4); }
+                    idx = B;
+                }
                 let d = self.dst(b, i);
                 let lazy = off != 0 && b.insts[i].x & CROSS == 0 && self.loc[i].own;
                 self.rmx(W, LEA, d, n, idx, s, if lazy { 0 } else { off });
@@ -589,6 +611,7 @@ impl Emit for Cg<X64> {
                 let s = self.src(b, y, if w != wd(k) { KPTR } else { k }, B);
                 let d = self.dst(b, i);
                 match s {
+                    Src::I(v) if !chk && self.times(w, d, n, v as i64) => {}
                     Src::I(v) => { self.rr(w, if fits8(v) { 0x6b } else { 0x69 }, d, n); self.e(v as u32 as u64, if fits8(v) { 1 } else { 4 }); }
                     Src::R(m) if m == d => self.rr(w, IMUL, d, n),
                     Src::R(m) => { self.mov(d, n); self.rr(w, IMUL, d, m); }
@@ -665,7 +688,7 @@ impl Emit for Cg<X64> {
         let f = if target & (3 << 30 | RINST) == 0 { Some(&g.fns[target as usize]).filter(|f| f.body == 0) } else { None };
         // The routines for `f16` and `f128`: core only declares them, but every program gets those of compiler_builtins, and calls them as fns of its own.
         let f = f.filter(|f| !(f.cabi && crate::inside() && g.in_core(f.module) && matches!(g.name(g.modules[f.module as usize].name), "soft_" | "cmp_")));
-        if f.is_some_and(|f| f.import & crate::attr::OWN == 0 && (f.cabi || !crate::inside())) { self.e(0x15ff, 2); } else { self.e(0xe8, 1); } // an imported fn: through its slot; what the crates of the library declare for each other is none
+        if f.is_some_and(|f| if f.import & crate::attr::OWN == 0 { f.cabi || !crate::inside() } else { target < g.base.fns && g.slotted(target) }) { self.e(0x15ff, 2); } else { self.e(0xe8, 1); } // an imported fn: through its slot; what the crates of the library declare for each other is none
         self.relocs.push(Reloc { at: self.code.n as u32, target }); self.e(0, 4);
         // C leaves the upper bits of small results open.
         if let Some(f) = f { let k = if f.ret == t::NEVER { 0 } else { g.layout(g.inner(f.ret)).kind }; if k != 0 && k & 3 < 2 { self.ext(A, A, k); } }

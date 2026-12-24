@@ -115,3 +115,6 @@ Yes, but it needs two things at once. Functions begin at multiples of 16 bytes, 
 one line and the rest do not, in every build. Normally one does not notice, as thousands of loops share the work and good and bad luck cancel out. It shows
 when a single tiny loop has a step to itself, and then the loop is what should be looked at.
 The other rule, the megabyte, touches one loop in 200.
+
+What about the code that our compiler makes? With `-O` we tried functions at multiples of 32 and loops at multiples of 16 and 32 (21 programs, 8 layouts each):
+no gain that could be told from chance (0.97 to 1.02) for 3 % more code, so they stay where they are.

@@ -119,7 +119,8 @@ impl Fx<'_> {
         let mut x = me;
         while mods(x) != 0 { x = self.deref_ty(x).1; }
         if self.is_var(x) { return Pick::Maybe; }
-        if match self.lk_any(x) { Lt::FnPtr(l) => marks(&self.elems(l)).1 & 6 != 0, Lt::FnDef(f, _) => { let f = &self.g.fns[f as usize]; f.unsaf || f.vari } _ => false } { return Pick::No; }
+        // Only safe ones with the ABI of Rust, as of 1.100.
+        if match self.lk_any(x) { Lt::FnPtr(l) => marks(&self.elems(l)).1 != 0, Lt::FnDef(f, _) => { let f = &self.g.fns[f as usize]; f.unsaf || f.vari || f.cabi } _ => false } { return Pick::No; }
         if tr != FNONCE && !self.lend_ok && self.lending(x) { return Pick::No; }
         let want = self.pair(args).1;
         match self.callable(me) { Some((k, p, _)) if k as u32 > tr - FNONCE && self.same(p, want) != 0 => Pick::Builtin, _ => Pick::No }
@@ -666,7 +667,7 @@ impl Fx<'_> {
         let mut tys = vec![];
         let mut half = false;
         if self.half_or == self.p || !self.eat(k::OROR) {
-            if self.half_or == self.p { self.p += 1; } else { self.want(k::OR, "`|`"); }
+            if self.half_or == self.p { self.p += 1; } else { if self.t() & 63 == k::LP && self.g.tok(self.p - 1) == kw(s::MOVE) { self.err(if self.g.feature("move_expr") { "unsupported: `move(..)` as an expression" } else { "`move(expr)` syntax is experimental" }); } self.want(k::OR, "`|`"); }
             while !self.eat(k::OR) {
                 if self.t() == k::OROR && !pats.is_empty() { half = true; break; }
                 if self.t() == k::HASH { self.elem(); }
@@ -1419,6 +1420,7 @@ impl Fx<'_> {
             if !self.wide { let x = g.clos.at(c.id as usize); (x.own, x.nth) = (self.cur, if self.cur == NOWN { crate::pre::Reading::of() } else { n as u32 }); }
             let (params, ret) = (known(self, c.params, c.tok), known(self, c.ret, c.tok));
             let caps: Vec<Ty> = c.caps.iter().map(|t| known(self, *t, c.tok)).collect();
+            if (c.kind < CORO || c.kind >= COR) && [params, ret].iter().chain(&caps).any(|t| g.has_closure(*t, c.id)) { fail(c.tok, "closure/coroutine type that references itself"); }
             let caps0 = g.tylist.extend(&caps);
             let real: Vec<Ty> = c.real.iter().map(|t| known(self, *t, c.tok)).collect();
             let x = g.clos.at(c.id as usize);

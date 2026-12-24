@@ -1,5 +1,5 @@
 //! Attributes other than those that `collect::attrs` knows by their number: found by text, as they are rare.
-use crate::{collect::*, glob::*, lex::*, mac::{AIUNSAFE, AIUNSTABLE, COVERAGE, MOVELIMIT, RUSTC, SANITIZE, STAGED, SUSPEND}};
+use crate::{collect::*, glob::*, lex::*, mac::{fr, AIUNSAFE, AIUNSTABLE, COVERAGE, MOVELIMIT, RUSTC, SANITIZE, STAGED, SUSPEND}};
 use std::sync::atomic::Ordering::*;
 
 /// Do any two of these have a bit in common?
@@ -62,6 +62,8 @@ pub const OVERLAP: u32 = HELPER;
 pub const COIND: u32 = INTR;
 /// Before a type: `#[fundamental]`.
 pub const FUNDA: u32 = INTR;
+/// Before a fn of core: see `inline::LOOK`. In place of a lang item, which these are not.
+pub const LOOK: u32 = 255 << 16;
 const _: () = assert!(LANGS.len() < 255);
 /// In `Adt::der`.
 pub const OPEN: u8 = 1 << 7;
@@ -71,6 +73,9 @@ const IGNORED: &[&str] = &["allow_internal_unsafe", "allow_internal_unstable", "
     "ignore", "must_not_suspend", "no_builtins", "no_core", "no_link", "no_std", "non_exhaustive", "optimize", "pattern_complexity_limit", "move_size_limit", "must_use", "rustc_const_stable",
     "rustc_const_unstable", "sanitize",
     "should_panic", "stable", "target_feature", "type_length_limit", "unstable", "unstable_feature_bound", "used", "windows_subsystem"];
+/// Fns of core that lints are about, by `rustc_diagnostic_item`.
+const LOOKED: &[&str] = &["mem_drop", "ptr_drop_in_place", "ptr_drop_in_place_self", "mem_discriminant", "mem_variant_count", "ptr_null", "ptr_null_mut", "ptr_read", "ptr_read_unaligned", "ptr_replace",
+    "ptr_write", "ptr_write_bytes", "ptr_write_unaligned", "slice_from_raw_parts", "slice_from_raw_parts_mut", "ptr_copy", "ptr_copy_nonoverlapping", "ptr_swap", "ptr_swap_nonoverlapping"];
 /// Those of them that need a feature, by its bit in `mac::FEATS`.
 const GATED: &[(&str, u64)] = &[("allow_internal_unsafe", AIUNSAFE), ("allow_internal_unstable", AIUNSTABLE), ("coverage", COVERAGE), ("move_size_limit", MOVELIMIT), ("must_not_suspend", SUSPEND),
     ("pattern_complexity_limit", RUSTC), ("sanitize", SANITIZE), ("stable", STAGED), ("unstable", STAGED), ("unstable_feature_bound", STAGED), ("rustc_const_stable", STAGED), ("rustc_const_unstable", STAGED)];
@@ -113,7 +118,10 @@ pub fn hidden(g: &G, p: u32) -> bool { g.tok(p) & 63 == k::IDENT && g.tok(p - 1)
 pub fn other(g: &G, p: u32, end: u32, r: &mut u32) {
     let t = g.tok(p);
     // A `$x:meta`, `unsafe(..)`.
-    if t & 63 == k::NTO { return attr(g, p + 1, p + (t >> 6), r); }
+    if t & 63 == k::NTO {
+        if !matches!(g.tok(p + (t >> 6)) >> 6, fr::META | fr::PATH) { fail(p, "expected identifier, found metavariable"); }
+        return attr(g, p + 1, p + (t >> 6), r);
+    }
     if t == kw(s::UNSAFE) {
         if g.tok(p + 1) & 63 != k::LP { fail(p + 1, "expected `(`"); }
         let n = g.tok(p + 2);
@@ -130,6 +138,7 @@ pub fn other(g: &G, p: u32, end: u32, r: &mut u32) {
         if n == "lint" || registered(g, g.tok(first)) { return g.needs(p, crate::mac::TOOL); }
         // `core::prelude::v1::derive`: as if it were there without the path.
         if let Some((q, m)) = lib_path(g, p, end) { if (m.is_empty() && g.writes("derive_macro_global_path") || m.starts_with("prelude")) && matches!(g.name(g.tok(q) >> 6), "derive" | "test" | "bench" | "global_allocator" | "cfg_eval") { return attr(g, q, end, r); } }
+        if matches!(n, "core" | "std") && g.tok(first + 1) == k::PATH && g.name(g.tok(first + 2) >> 6) == "contracts" && !g.feature("contracts") { return refuse(g, end, p, "use of unstable library feature `contracts`"); }
         if matches!(n, "core" | "std") { refuse(g, end, p, "unsupported: this path to an attribute of the library"); return; }
         if *g.mac.procs { *r |= PROC; return; }
         refuse(g, end, p, format!("cannot find `{n}`, of which an attribute is used here")); return;
@@ -211,9 +220,10 @@ pub fn plain(g: &G, p: u32, end: u32, n: &str, r: &mut u32) {
         // The real core has no other name for these.
         "rustc_diagnostic_item" if crate::inside() => if g.tok(p + 2) & 63 == k::STR {
             let l = &str_bytes(g.lit(value(g, p, end)), 0)[..];
-            let l: &[u8] = match l { b"PartialEq" => b"partial_eq", b"Eq" => b"eq", b"IntoIterator" => b"into_iterator", b"Debug" | b"Default" | b"Hash" | b"Ord" | b"Result" => l, _ => return };
+            let l: &[u8] = match l { b"PartialEq" => b"partial_eq", b"Eq" => b"eq", b"IntoIterator" => b"into_iterator", b"Debug" | b"Default" | b"Hash" | b"Ord" | b"Result" => l, _ => { if LOOKED.contains(&std::str::from_utf8(l).unwrap_or("")) { *r |= LOOK; } return } };
             if let Some(i) = crate::glob::LANGS.iter().position(|x| x.as_bytes() == l) { *r |= (i as u32 + 1) << 16; }
         }
+        "rustc_no_implicit_autorefs" if crate::inside() => *r |= LOOK,
         _ if IGNORED.contains(&n) => if let Some(x) = GATED.iter().find(|x| x.0 == n) { g.needs(p, x.1); }
         // More pairs of impls conflict with it, but no program has another meaning.
         // An old name of `macro_use`.
@@ -519,6 +529,7 @@ fn form(g: &G, p: u32, end: u32, n: &str) {
         _ => true
     };
     if !ok { return malformed(g, p, end); }
+    if n == "used" && !word && stays(g, end, p) { g.gate(p, "used_with_arg"); }
     if n == "track_caller" && other_abi(g, end + 1) { fail(p, "`#[track_caller]` can only be used with the Rust ABI"); }
     placed(g, p, end, match n { "non_exhaustive" => STRUCT | ENUM | MACRO, "export_name" => FNS | STATIC | MACRO, "track_caller" | "target_feature" => FNS | MACRO, "used" => STATIC, "test" => FNS, "no_link" => CRATE | MACRO,
         "collapse_debuginfo" => MACRO, "debugger_visualizer" => MODULE | CRATE, _ => return });
@@ -547,6 +558,32 @@ pub fn lints(g: &G, p: u32, end: u32) {
         q += 1;
     }
 }
+/// The `kind = ".."` of a `link` at `q` is none that we have.
+#[cold]
+fn no_link_kind(g: &G, q: u32, kind: &[u8]) -> ! {
+    let kind = String::from_utf8_lossy(kind);
+    let elf = g.target.is_unix() && g.target.os != "macos";
+    fail(q, match &kind[..] {
+        "link-arg" if !g.feature("link_arg_attribute") => "link kind `link-arg` is unstable".into(),
+        "raw-dylib" if elf && !g.feature("raw_dylib_elf") => "link kind `raw-dylib` is unstable on ELF platforms".into(),
+        "raw-dylib" if !elf => "link kind `raw-dylib` is only supported on Windows targets".into(),
+        "link-arg" | "raw-dylib" => format!("unsupported: link kind `{kind}`"),
+        _ => format!("malformed `link` attribute: there is no kind `{kind}`"),
+    })
+}
+impl G {
+    /// The constants `a`, which came first, and `b` are both `#[global_allocator]`.
+    #[cold]
+    fn two_allocators(&self, a: u32, b: u32) -> ! {
+        let name = |c: u32| { let root = self.crate_of(self.consts[c as usize].module); if root == *self.root { None } else { self.crates.iter().find(|x| x.root == root).map(|x| &x.name[..]) } };
+        let m = match (name(a), name(b)) {
+            (None, None) => "cannot define multiple global allocators".into(),
+            (Some(x), None) | (None, Some(x)) => format!("the `#[global_allocator]` in this crate conflicts with global allocator in: {x}"),
+            (Some(x), Some(y)) => format!("the `#[global_allocator]` in {x} conflicts with global allocator in: {y}"),
+        };
+        fail(self.consts[(if name(b).is_none() { b } else { a }) as usize].tok - 1, m)
+    }
+}
 /// What to say of the attribute `n`, which we do not have: without its feature nobody has it.
 #[cold]
 fn missing(g: &G, n: &str) -> String {
@@ -565,6 +602,21 @@ fn missing(g: &G, n: &str) -> String {
     };
     if g.feature(feature) { return format!("unsupported attribute `{n}`"); }
     if lib { format!("use of unstable library feature `{n}`") } else { format!("the `{n}` attribute is an experimental feature: it needs `#![feature({feature})]`") }
+}
+/// Rejects the attributes at `q` that a parameter of a fn cannot have. Unknown ones are errors before that.
+#[cold]
+pub fn of_param(g: &G, mut q: u32) {
+    while g.tok(q) == k::HASH && g.tok(q + 1) & 63 == k::LB {
+        let (a, end) = (q + 2, q + 1 + (g.tok(q + 1) >> 6));
+        let n = if matches!(g.tok(a) & 63, k::IDENT | k::KW) && g.tok(a + 1) != k::PATH { g.name(g.tok(a) >> 6) } else { "" };
+        match n {
+            "" | "allow" | "cfg" | "cfg_attr" | "deny" | "expect" | "forbid" | "warn" | "rustc_splat" => {}
+            "doc" => fail(a, "documentation comments cannot be applied to function parameters"),
+            _ if IGNORED.contains(&n) || KNOWN.contains(&n) || matches!(n, "inline" | "cold" | "repr" | "track_caller" | "no_mangle" | "export_name" | "link_section" | "path" | "macro_use" | "test" | "naked") => fail(a, "allow, cfg, cfg_attr, deny, expect, forbid, and warn are the only allowed built-in attributes in function parameters"),
+            _ => {}
+        }
+        q = end + 1;
+    }
 }
 /// Does the crate name `tool` in a `register_tool` whose attributes it may have?
 #[cold]
@@ -613,7 +665,7 @@ fn link(g: &G, p: u32, end: u32) {
         }
         if g.tok(q) & 63 != k::IDENT || !matches!(n, "name" | "kind" | "modifiers" | "wasm_import_module") { fail(q, "unsupported argument of `link`"); }
         let v = str_bytes(g.lit(value(g, q, end)), 0);
-        if n == "name" { name = Some(v); } else if n == "wasm_import_module" { wasm = true; } else if n == "kind" { kind = crate::link::kind(std::str::from_utf8(&v).unwrap_or("")).unwrap_or_else(|| fail(q, "unsupported: kind of library")); }
+        if n == "name" { name = Some(v); } else if n == "wasm_import_module" { wasm = true; } else if n == "kind" { kind = crate::link::kind(std::str::from_utf8(&v).unwrap_or("")).unwrap_or_else(|| no_link_kind(g, q, &v)); }
         q += 3;
         if q < end - 1 { if g.tok(q) != k::COMMA { fail(q, "expected `,`"); } q += 1; }
     }
@@ -746,6 +798,23 @@ pub fn thin(g: &G, a: &Adt) {
     }
     if g.fields.slice(a.f0 as usize, a.nf as usize).iter().filter(|f| !g.empty(f.ty)).count() > 1 { fail(a.tok, "transparent type needs at most one field of a size or alignment that is not trivial"); }
 }
+/// The `const` at `at` with the attributes at `p..end`, of which one gives it a name for the linker: rustc denies `no_mangle` there.
+#[cold]
+pub fn no_symbol(g: &G, p: u32, end: u32, at: u32) {
+    each(g, p, end, &mut |p, _| if g.name(g.tok(p) >> 6) == "no_mangle" { crate::fx::denied::found(g, at, crate::lint::l::no_mangle_const_items, "const items should never be `#[no_mangle]`"); });
+}
+/// Does a type that is `repr(C, packed)` have one in it that is `repr(C, align)`, within others that are `repr(C)`?
+#[cold]
+pub fn aligned_within(g: &G, a: &Adt) {
+    fn has(g: &G, a: &Adt, on: &mut Vec<u32>) -> bool {
+        g.fields.slice(a.f0 as usize, a.nf as usize).iter().any(|f| g.adt(f.ty).filter(|_| mods(f.ty) == 0).is_some_and(|x| {
+            if x.kind == 3 || x.repr & C == 0 || on.contains(&x.tok) { return false; }
+            on.push(x.tok);
+            x.repr & ALIGNED != 0 || has(g, x, on)
+        }))
+    }
+    if has(g, a, &mut vec![a.tok]) { crate::fx::denied::found(g, a.tok, crate::lint::l::aligned_fields_in_packed, "packed type cannot transitively contain a `#[repr(align)]` type"); }
+}
 impl G {
     /// Is it promised that `a` is like its private field? Those of core that are `transparent` say so, by `rustc_pub_transparent`.
     fn as_inside(&self, a: &Adt) -> bool { a.repr & TRANSPARENT != 0 && self.in_core(a.module) }
@@ -830,7 +899,7 @@ impl G {
     pub fn symbol_fn(&self, n: &str) -> Option<u32> { self.exports.lock().unwrap().iter().find(|x| x.0 & OWN == 0 && self.fns[x.0 as usize].body != 0 && self.linked(self.fns[x.0 as usize].name, x.1) == n).map(|x| x.0) }
     /// What the linker calls something in `G::exports`.
     pub fn exported_name(&self, f: u32) -> &str { let l = self.exports.lock().unwrap(); let n = l.iter().find(|x| x.0 == f).unwrap().1; self.linked(if f & OWN != 0 { self.consts[(f & !OWN) as usize].name } else { self.fns[f as usize].name }, n) }
-    /// For the image of the real std: how many fns and constants there are, then the fns that are only declared but among `names`, each with its `import`. Nothing if one is a static.
+    /// For the image of the real std: how many fns and constants there are, then the fns that are only declared but among `names`, each with its `import`. Nothing if one is a static that is not connected.
     /// And of `exports` all with one of these names.
     fn declared(&self, exports: &[(u32, u32)], names: &std::collections::HashMap<&str, u32, Bh>, lits: &std::collections::HashMap<u32, u32, Bh>) -> [Vec<(u32, u32)>; 2] {
         // What std has for alloc, see `connect`.
@@ -843,9 +912,11 @@ impl G {
             let n = self.link_name(&Func { import, ..*x });
             if names.contains_key(n) || matches!(n, "__rust_alloc_error_handler" | "__rust_no_alloc_shim_is_unstable_v2" | "__rust_alloc" | "__rust_dealloc" | "__rust_realloc" | "__rust_alloc_zeroed") { l.push((i as u32, import)); asked.insert(n); }
         }
-        if (0..self.consts.len()).any(|i| self.consts[i].import != 0 && names.contains_key(self.link_name_of(&self.consts[i]))) { return Default::default(); }
+        if !self.joined() && (0..self.consts.len()).any(|i| self.consts[i].import != 0 && names.contains_key(self.link_name_of(&self.consts[i]))) { return Default::default(); }
         [l, exports.iter().copied().filter(|&(f, lit)| lit == ALLOCATOR || asked.contains(self.linked(if f & OWN != 0 { self.consts[(f & !OWN) as usize].name } else { self.fns[f as usize].name }, lit))).collect()]
     }
+    /// Is this std for wasm, all of whose declarations are connected in the image: it has its libc, which is always the same?
+    fn joined(&self) -> bool { self.all_of_std() && self.target.arch == crate::target::Arch::Wasm32 }
     /// Connects declarations in `extern` blocks with fns of this program that have a name for the linker.
     /// Returns whether there may be some.
     pub fn connect(&self) -> bool {
@@ -856,7 +927,7 @@ impl G {
         let lib = if making || crate::inside() { (0, 0) } else { ds.first().copied().unwrap_or((0, 0)) };
         let known = lib.0 != 0 && l.iter().all(|x| x.0 & !OWN < if x.0 & OWN != 0 { lib.1 } else { lib.0 });
         // Of what is connected in an image: as which it was declared.
-        let mut lits: std::collections::HashMap<u32, u32, Bh> = if known { ds[1..].iter().copied().collect() } else { Default::default() };
+        let mut lits: std::collections::HashMap<u32, u32, Bh> = Default::default();
         if self.short != 0 { for x in l.iter() { if x.0 & OWN == 0 { let f = &self.fns[x.0 as usize]; if f.inl & crate::inline::OUT == 0 { self.fns.at(x.0 as usize).inl |= crate::inline::OUT; } } } }
         let is_open = |x: &Func| x.body == 0 && x.tr == 0 && x.intr != intr::OTHER && x.gt & !GC == 0;
         // A program that declares nothing either: only the names that the library declares are looked up.
@@ -866,15 +937,17 @@ impl G {
         // While the library is made, that is the one that most programs get. The later one of them is made on the other.
         let first = crate::inside() && (self.target.arch != crate::target::Arch::Wasm32 || !self.crates.iter().any(|c| c.name == "panic_unwind" && c.tok < self.base.tok));
         let others: Vec<u32> = self.crates.iter().filter(|c| match c.name.as_str() { "panic_abort" => self.unwind || first, "panic_unwind" => !self.unwind, _ => false }).map(|c| c.root).collect();
-        // Its symbols are weak: any other of the same name counts.
-        let weak = self.crates.iter().find(|c| c.name == "compiler_builtins").map(|c| c.root);
-        for pass in [false, true] { if pass && weak.is_none() { break; } for &(f, lit) in l.iter() {
-            if weak.is_some() && pass != (f & OWN == 0 && f < self.base.fns && weak == Some(self.crate_of(self.fns[f as usize].module))) { continue; }
-            if lit == ALLOCATOR { if self.galloc.swap(f & !OWN, Relaxed) != 0 { fail(self.consts[(f & !OWN) as usize].tok - 1, "cannot define multiple global allocators"); } self.old.mask.fetch_or(crate::pre::GALLOC, Relaxed); continue; }
+        // Their symbols are weak: any other of the same name counts, and those of the first before those of the second.
+        let weak = [crate::wasmlink::CRATE, "compiler_builtins"].map(|n| self.crates.iter().find(|c| c.name == n).map(|c| c.root));
+        let rank = |f: u32| { let (m, old) = if f & OWN != 0 { (self.consts[(f & !OWN) as usize].module, f & !OWN < self.base.consts) } else { (self.fns[f as usize].module, f < self.base.fns) }; if old { let r = Some(self.crate_of(m)); weak.iter().position(|w| *w == r).map_or(0, |i| i + 1) } else { 0 } };
+        for pass in 0..3 { if pass != 0 && weak[pass - 1].is_none() { continue; } for &(f, lit) in l.iter() {
+            if pass != rank(f) { continue; }
+            if lit == ALLOCATOR { let old = self.galloc.swap(f & !OWN, Relaxed); if old != 0 { self.two_allocators(old, f & !OWN); } self.old.mask.fetch_or(crate::pre::GALLOC, Relaxed); continue; }
             if f & OWN != 0 {
                 let x = self.consts.at((f & !OWN) as usize);
-                if x.import != 0 { if !known { x.import = lit | LINK; } continue; }
+                if x.import != 0 { if known { } else if x.import & OWN != 0 { lits.insert(f, lit | LINK); } else { x.import = lit | LINK; } continue; }
                 let n = self.linked(x.name, lit);
+                if pass != 0 { names.entry(n).or_insert(f); continue; }
                 if n == "main" && !self.feat(crate::mac::NOMAIN) || names.insert(n, f).is_some() { fail(x.tok - 1, format!("symbol `{n}` is already defined")); }
                 continue;
             }
@@ -885,17 +958,17 @@ impl G {
             // The std that a `#![no_std]` crate does not have has one too.
             if lit == HANDLER && self.unseen.std != NONE && f < self.base.fns && self.crate_of(x.module) == self.unseen.std && l.iter().any(|y| y.1 == HANDLER && y.0 != f) { continue; }
             let n = self.linked(x.name, lit);
-            if pass { names.entry(n).or_insert(f); continue; }
+            if pass != 0 { names.entry(n).or_insert(f); continue; }
             if n == "main" && !self.feat(crate::mac::NOMAIN) || names.insert(n, f).is_some() { fail(x.sig, if lit == HANDLER { format!("found duplicate lang item `{n}`") } else { format!("symbol `{n}` is already defined") }); }
         } }
         // The crates of the library find each other's symbols only in a program.
         // But its last one has the code of those below, whose signatures are known by now.
-        let (nf, nc) = if !crate::inside() { (self.fns.len(), self.consts.len()) } else if self.old.making { (self.base.fns as usize, self.base.consts as usize) } else { return true };
+        let (nf, nc) = if !crate::inside() || self.joined() { (self.fns.len(), self.consts.len()) } else if self.old.making { (self.base.fns as usize, self.base.consts as usize) } else { return true };
         if making { *self.old.found.lock().unwrap() = self.declared(l, &names, &lits); }
-        for i in if known { &ds[1..] } else { &[] }.iter().map(|x| x.0 as usize).chain(if known { lib.0 as usize } else { 0 }..nf) {
+        for (i, was) in if known { &ds[1..] } else { &[] }.iter().map(|x| (x.0 as usize, Some(&x.1))).chain((if known { lib.0 as usize } else { 0 }..nf).map(|i| (i, None))) {
             let x = &self.fns[i];
             if !is_open(x) { continue; }
-            let import = *lits.get(&(i as u32)).unwrap_or(&x.import);
+            let import = *was.or_else(|| lits.get(&(i as u32))).unwrap_or(&x.import);
             let n = self.link_name(&Func { import, ..*x });
             // The real alloc declares these. They are calls of the global allocator, or of std's fns with the C ABI.
             if self.galloc.load(Relaxed) != 0 || names.contains_key("__rdl_alloc") { if let Some(k) = ["__rust_alloc", "__rust_dealloc", "__rust_realloc", "__rust_alloc_zeroed"].iter().position(|x| *x == n) { let x = self.fns.at(i); (x.body, x.import) = (x.sig, TOALLOC + k as u32); continue; } }
@@ -907,12 +980,13 @@ impl G {
             if self.fns[f as usize].cabi != x.cabi { fail(x.sig, "unsupported: this names a fn of the program that has another ABI"); }
             let old = std::mem::replace(&mut self.fns.at(i).import, f | OWN);
             // Its code is not there yet: `Walk::far` sees to that, but on wasm; and x86-64 calls what is C's through a slot, which is another instruction, unless it was connected when the image was made.
-            if old != f | OWN && i < self.base.fns as usize && f < self.base.fns && match self.target.arch { crate::target::Arch::Wasm32 => true, crate::target::Arch::X64 => x.cabi && old & OWN == 0, _ => false } { self.old.mask.fetch_or(crate::pre::ALL, Relaxed); }
+            // And what the image has connected with something else names that.
+            if old != f | OWN && i < self.base.fns as usize && (old & OWN != 0 || f < self.base.fns && match self.target.arch { crate::target::Arch::Wasm32 => true, crate::target::Arch::X64 => x.cabi, _ => false }) { self.old.mask.fetch_or(crate::pre::ALL, Relaxed); }
         }
         for i in if known { lib.1 as usize } else { 0 }..nc {
             let x = self.consts.at(i);
             if x.import == 0 { continue; }
-            let Some(&f) = names.get(self.link_name_of(x)) else { continue };
+            let Some(&f) = names.get(lits.get(&(i as u32 | OWN)).map_or_else(|| self.link_name_of(x), |l| self.linked(x.name, l & !LINK))) else { continue };
             if f & OWN == 0 { fail(x.tok - 1, "unsupported: this names a fn of the program"); }
             if x.val == 1 { fail(x.tok - 1, "unsupported: `extern_weak` for a static of the program"); }
             if std::mem::replace(&mut x.import, f) != f && i < self.base.consts as usize { self.old.mask.fetch_or(crate::pre::ALL, Relaxed); }
