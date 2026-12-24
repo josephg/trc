@@ -156,10 +156,11 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
     let part = entry + 48; // `k`-th of `parts`: at `part + k * 24`
     for i in 0..n { let at = (got + i * 8) as u64; rela.extend(match parts.iter().position(|p| p.0 == i) { Some(k) => [at, 8, (part + k * 24) as u64], None if c.local.contains_key(&i) => bind(at, i, 0), None => [at, (i as u64 + 1) << 32 | 6, 0] }); }
     for r in c.rels.iter().filter(|r| r.kind == K::Abs) { let at = c.at(r.sec, r.at as i64) as u64; rela.extend(match &r.to { To::Import(i) => bind(at, *i, r.add as u64), To::At(Spot::Zero) => [at, 0, 0], To::At(l) => [at, 8, (place(l) as i64 + r.add) as u64] }); }
-    let mut slots: Vec<(usize, u64)> = vec![];
+    let (mut slots, mut plain): (Vec<(usize, u64)>, Vec<(usize, u64)>) = (vec![], vec![]); // `plain`: no addresses, see `NOWHERE`
     for &i in &p.objs { if p.oaddr[i] != 0 { for &(o, t, add) in &ob(i).relocs {
-        if let Some(c) = cells.iter().find(|c| c.0 == t as usize) { rela.extend(bind(p.oaddr[i] + o as u64, c.1, add as u64)); continue; }
-        slots.push((p.oaddr[i] as usize + o as usize, p.oaddr[t as usize] + add as u64)); } } }
+        if let Some(c) = cells.iter().find(|c| c.0 == t as usize) { rela.extend(bind(p.oaddr[i] + o as u64, c.1, add as i32 as i64 as u64)); continue; }
+        let to = if p.oaddr[t as usize] < NOWHERE { &mut plain } else { &mut slots };
+        to.push((p.oaddr[i] as usize + o as usize, p.oaddr[t as usize].wrapping_add_signed(add as i32 as i64))); } } }
     slots.sort_unstable(); slots.dedup();
     for s in &slots { rela.extend([s.0 as u64, 8, s.1]); }
     let (mfile, maddr) = (p.dend, p.vend); // file offset and address
@@ -264,6 +265,7 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
     }
     c.put(img.0, &ours, &|i| (stubs + i * 6) as i64, &|i| (got + i * 8) as i64);
     for &i in &p.objs { if p.oaddr[i] != 0 && p.oaddr[i] < p.dend as u64 { put(p.oaddr[i] as usize, &ob(i).bytes); } }
+    for (at, v) in &plain { put(*at, &v.to_le_bytes()); }
     let m = maddr as u64;
     // After the files: STRTAB, SYMTAB, STRSZ, SYMENT, RELA, RELASZ, RELAENT, FLAGS_1 (PIE), VERSYM, VERNEED, VERNEEDNUM, NULL
     dynamic.extend([5, m + ostr as u64, 6, m + osym as u64, 10, strs.len() as u64, 11, 24, 7, m + orela as u64, 8, rela.len() as u64 * 8, 9, 24, 0x6fff_fffb, 0x0800_0000, 0x6fff_fff0, m + over as u64, 0x6fff_fffe, m + oneed as u64, 0x6fff_ffff, files.len() as u64, 0, 0]);
@@ -282,6 +284,11 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
             // `unwind_::begin` comes back if nobody wants to know: a `nop` of 5 bytes in place of the call.
             if r.target == RPANIC | 3 && !full { unsafe { for (i, b) in [0x0f, 0x1f, 0x44, 0, 0].into_iter().enumerate() { *o.add(w + i).sub(1) = b; } } continue; }
             let t = match r.target >> 30 { 0 if x & RINST == 0 && g.fns[x as usize].body == 0 && g.fns[x as usize].import & crate::attr::OWN == 0 => got + g.fns[x as usize].import as usize * 8, 1 => p.oaddr[x as usize] as usize, 2 => match x { 0 => panic, 1 => panic + TELL / 2, 2 => around + 32, 3 => part_of(3), _ => around + 80 }, _ => code(x) };
+            // `lea r, [rip + n]` becomes `mov r, n`.
+            if r.target >> 30 == 1 && (t as u64) < NOWHERE { unsafe {
+                let p = o.add(w - 3); if *p.add(1) != 0x8d || *p.add(2) & 0xc7 != 5 { fail(0, "internal: a constant without size is read"); }
+                *p = 0x48 | (*p & 4) >> 2; *p.add(1) = 0xc7; *p.add(2) = 0xc0 | *p.add(2) >> 3 & 7; (o.add(w) as *mut i32).write_unaligned(t as i32);
+            } continue; }
             // Code of an image that was made when `x` was only declared goes through a slot, which there is none of now: `call [rip + n]` and `mov r, [rip + n]`.
             if r.target >> 30 == 0 && x & RINST == 0 && g.fns[x as usize].body == 0 && x < g.base.fns && g.fns[x as usize].import & crate::attr::OWN != 0 {
                 unsafe { let p = o.add(w - 2); if *p == 0xff && *p.add(1) == 0x15 { *p = 0x67; *p.add(1) = 0xe8; } else if *p == 0x8b && *p.add(1) & 0xc7 == 5 { *p = 0x8d; } }

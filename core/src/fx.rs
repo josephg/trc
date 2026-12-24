@@ -3097,7 +3097,7 @@ impl<'g> Fx<'g> {
                 S(mk(ADDR, l))
             }
             F(a, b) if mods(self.sh(e.ty())) == 0 => if self.wide { self.pack_ref(e) } else { F(a, b) },
-            Unit | Done => S(self.imm(8)),
+            Unit | Done => S(self.imm(1)),
             _ => { let d = self.memlocal(e.ty()); self.put(d, e); S(d.p) }
         }
     }

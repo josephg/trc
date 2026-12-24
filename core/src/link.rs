@@ -447,6 +447,9 @@ pub fn twins(g: &G, of: impl Iterator<Item = usize>) -> Vec<(usize, usize)> {
     }
     l
 }
+/// A constant without size has no place: its address is its alignment, as with rustc. No address of anything else is below `NOWHERE`.
+pub const NOWHERE: u64 = 1024;
+pub fn nowhere(o: &Obj) -> bool { o.bytes.is_empty() && o.cst && !o.var && o.own == NONE && (1..NOWHERE as u32).contains(&o.align) && o.relocs.is_empty() }
 pub fn place(g: &G, o: Order, fnobjs: &[(u32, u32)], fnpos: &VArr<(u32, u32)>, s: Shape) -> Place {
     let (first, lit) = (g.base.objs as usize, *g.nstr1 as usize);
     let Order { all: batches, lits, ipos, .. } = o;
@@ -464,6 +467,7 @@ pub fn place(g: &G, o: Order, fnobjs: &[(u32, u32)], fnpos: &VArr<(u32, u32)>, s
     for x in fnobjs.iter() { if x.1 & RINST == 0 || ipos[(x.1 & (RINST - 1)) as usize] != u32::MAX { oaddr[x.0 as usize] = code_at(g, &batches, &bases, &ipos, fnpos, extra, s.stub, x.1) as u64; } }
     let same = twins(g, (first..lit).chain(lits.iter().copied()));
     for x in &same { oaddr[x.0] = 1; }
+    for i in (first..lit).chain(lits.iter().copied()) { if oaddr[i] == 0 && nowhere(ob(i)) { oaddr[i] = ob(i).align as u64; } }
     for i in first..lit { let o = ob(i); if o.align == 1 && oaddr[i] == 0 && o.relocs.is_empty() && !g_static(g, i) { oaddr[i] = at as u64; at += o.bytes.len(); } }
     // String literals of function bodies were numbered in whatever order the workers met them. Laying
     // them out by first use makes the output reproducible and drops those used only by dead code.

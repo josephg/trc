@@ -305,7 +305,7 @@ impl Fx<'_> {
                 let (mut cnt, mut seen, mut rest) = (0, 0u128, false);
                 while self.p < end {
                     if self.t() == k::HASH { let q = crate::collect::attrs(self.g, self.p).0; if self.g.tok(q) == k::DOT2 { fail(q, "expected identifier, found `..`"); } self.elem(); continue; }
-                    let r = if nx == k::LC && !matches!(self.t() & 63, k::DOT2 | k::NTO) { 0 } else { self.rest_at(self.p, false) };
+                    let r = if nx == k::LC && self.t() != k::DOT2 { 0 } else { self.rest_at(self.p, false) };
                     if r != 0 { if nx == k::LP { cnt = self.skip_rest(r, cnt, n, end, &mut rest); continue; } if uni { self.err("`..` cannot be used in union patterns"); } self.p += r; cnt = n; break; }
                     if nx == k::LP {
                         if cnt >= n { self.err("too many fields in pattern"); }
@@ -461,11 +461,11 @@ impl Fx<'_> {
         self.p += 1;
         let l = self.parts(end);
         // `..`, `x @ ..`, maybe out of a macro.
-        let bare = |s: &mut Self, (mut a, mut b): (u32, u32)| loop {
+        let bare = |s: &mut Self, (mut a, mut b): (u32, u32)| { let mut within = vec![]; loop {
             let t = s.g.tok(s.call_at(a)) & 63;
-            if t == k::NTO && a + 3 == b && s.g.tok(a + 1) == k::DOT2 { s.rest_kind(a, false); }
-            if t == k::NTO && a + (s.g.tok(a) >> 6) + 1 == b { (a, b) = (a + 1, b - 1); } else if t == k::MACID { let x = s.mac_ahead(a); if x.2 != b || x.0 == x.1 { return (a, b); } (a, b) = (x.0, x.1); } else { return (a, b); }
-        };
+            if a + 1 == b && s.g.tok(a) == k::DOT2 { for &q in &within { s.rest_kind(q, false); } }
+            if t == k::NTO && a + (s.g.tok(a) >> 6) + 1 == b { within.push(a); (a, b) = (a + 1, b - 1); } else if t == k::MACID { let x = s.mac_ahead(a); if x.2 != b || x.0 == x.1 { return (a, b); } (a, b) = (x.0, x.1); } else { return (a, b); }
+        } };
         let mut rest = None;
         for (i, &x) in l.iter().enumerate() {
             let (a, b) = bare(self, x);

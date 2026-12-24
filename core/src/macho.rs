@@ -85,11 +85,13 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
     let mut slots: Vec<(usize, u64)> = (0..imp_names.len()).map(|i| (got + i * 8, bind(i, 0))).collect();
     for r in c.rels.iter().filter(|r| r.kind == K::Abs) { let at = c.at(r.sec, r.at as i64) as usize; if at % 4 != 0 { fail(0, "unsupported: pointer in a C library that is not aligned"); }
         slots.push((at, match r.to { To::Import(i) => bind(i, r.add), To::At(Spot::Sec(s, o)) => (c.at(s, o) + r.add) as u64, To::At(Spot::Own(f)) => (own(f) + r.add) as u64, To::At(Spot::Zero) => fail(0, "unsupported: symbol with a fixed address in a C library") })); }
+    let mut plain = vec![]; // no addresses, see `NOWHERE`
     for &i in &objs { if oaddr[i] == 0 { continue; } for &(o, t, add) in &ob(i).relocs {
         if let Some(c) = cells.iter().find(|c| c.0 == t as usize) {
-            slots.push((oaddr[i] as usize + o as usize, bind(c.1, add as i64))); continue;
+            slots.push((oaddr[i] as usize + o as usize, bind(c.1, add as i32 as i64))); continue;
         }
-        slots.push((oaddr[i] as usize + o as usize, oaddr[t as usize] + add as u64)); } }
+        let (at, v) = (oaddr[i] as usize + o as usize, oaddr[t as usize].wrapping_add_signed(add as i32 as i64));
+        if oaddr[t as usize] < NOWHERE { plain.push((at, v)); } else if v >> 36 != 0 { fail(0, "unsupported: address far outside of a static in a constant"); } else { slots.push((at, v)); } } }
     let (around, pers, starts_at) = (stubs + around, got + ni * 8 + pan.is_some() as usize * 8, |i: usize| code(RINST | g.uws[i].load(Relaxed)));
     if uw.is_some() { slots.push((pers, starts_at(2) as u64)); }
     slots.sort_unstable(); slots.dedup();
@@ -191,7 +193,7 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
     }
     for &i in &objs { if oaddr[i] != 0 && oaddr[i] < dend as u64 { put(oaddr[i] as usize, &ob(i).bytes); } }
     c.put(img.0, &own, &|i| (stubs + i * 12) as i64, &|i| (got + i * 8) as i64);
-    for (p, v) in &slots { put(*p, &v.to_le_bytes()); }
+    for (p, v) in slots.iter().chain(&plain) { put(*p, &v.to_le_bytes()); }
     put(le, &fx.0);
     // Code: copy and relocate per batch.
     each(threads, bases, |i| {
@@ -206,7 +208,7 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
                 match r.target >> 30 {
                     0 => { let t = code(r.target); *p |= ((t as i64 - pc as i64) / 4) as u32 & 0x3ffffff; }
                     3 => { let t = code(r.target & 0x3fff_ffff) as u64; *p |= adr(pc, t, 0); *p.add(1) |= (t as u32 & 4095) << 10; }
-                    1 => { let t = oaddr[(r.target & 0x3fff_ffff) as usize]; *p |= adr(pc, t, 0); *p.add(1) |= (t as u32 & 4095) << 10; }
+                    1 => { let t = oaddr[(r.target & 0x3fff_ffff) as usize]; if t < NOWHERE { *p = 0xd280_0000 | *p & 31; /* movz x, #0 */ } else { *p |= adr(pc, t, 0); } *p.add(1) |= (t as u32 & 4095) << 10; }
                     // `unwind_::begin` comes back if nobody wants to know.
                     _ if r.target == RPANIC | 3 && !full => *p = 0xd503201f,
                     _ => *p |= (((match r.target - RPANIC { 0 => panic, 1 => panic + TELL / 2, 2 => around + 32, 3 => starts_at(3), _ => around + 100 }) as i64 - pc as i64) / 4) as u32 & 0x3ffffff,

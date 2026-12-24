@@ -140,6 +140,7 @@ pub fn link(g: &G, cgs: &[Wasm], batches: &[Batch], fnpos: &VArr<(u32, u32)>, mu
     for i in (start..lit).chain(lits.iter().copied()) {
         if oaddr[i] != 0 { continue; }
         let o = ob(i);
+        if crate::link::nowhere(o) { oaddr[i] = o.align; continue; }
         if (i < lit || o.var) && zero(o) { zeros.push(i); continue; }
         at = a(at, o.align.max(1) as usize); oaddr[i] = at as u32; at += o.bytes.len();
     }
