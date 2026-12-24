@@ -26,7 +26,7 @@ pub const INDEX: u32 = 7;
 pub const METHOD: u32 = 8;
 /// The value called at this `(` has type `b` and is `FnOnce` (1), `FnMut` (2), `Fn` (3) or a pointer (0).
 pub const CALLEE: u32 = 9;
-/// What ends here never returns.
+/// The call that ends here gives a value of type `a`, which may be one without values.
 pub const ENDS: u32 = 10;
 /// The argument that ends here is for a parameter of a type not known yet: a `&mut` moves.
 pub const MOVED: u32 = 11;
@@ -67,6 +67,10 @@ impl Fx<'_> {
         let at = self.bk.vars.get(i as usize).copied().unwrap_or(NONE);
         self.jot(USE, tk, at, 0);
     }
+    /// A call was made that gives `ret`.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn jot_result(&mut self, ret: Ty) { if ret == t::NEVER || ret >= t::NPRIM && mods(ret) == 0 { self.jot(ENDS, self.p - 1, ret, 0); } }
     /// The last variable is new.
     #[cold]
     #[inline(never)]

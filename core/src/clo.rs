@@ -429,7 +429,7 @@ impl Fx<'_> {
         self.nostruct = ns;
         if !self.pending.is_empty() { self.poll(false); self.learn(ret); }
         let ret = self.sh(ret);
-        if self.bk.on && ret == t::NEVER { self.jot(jot::ENDS, self.p - 1, 0, 0); }
+        if self.bk.on { self.jot_result(ret); }
         let a = self.b.gargs.len() as u32;
         self.b.gargs.push(ty); self.b.gargs.extend(&rest);
         // Only an instance knows what is called: that may have the trait by an impl.

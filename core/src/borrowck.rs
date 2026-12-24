@@ -44,12 +44,16 @@ impl Fx<'_> {
 }
 
 impl Reader<'_, '_> {
+    fn word(&self, tk: u32) -> String {
+        let t = self.fx.g.tok(tk);
+        if matches!(t & 63, k::NTO | k::NTC | k::EOF) { "part of a macro".into() } else { self.fx.g.tok_text(t) }
+    }
     /// For `-C borrowck=show`: what is not checked, and why.
     fn report(&self, f: usize, ok: bool) {
         let g = self.fx.g;
         let name = g.name(g.fns[f].name);
-        if !ok { eprintln!("borrowck: skipped {name}: {} at token {} `{}`", self.why.1, g.written(self.why.0), g.tok_text(g.tok(self.why.0))); } else { eprintln!("borrowck: read {name}"); }
-        for (tk, why) in &self.gaps { eprintln!("borrowck: gap in {name}: {why} at token {} `{}`", g.written(*tk), g.tok_text(g.tok(*tk))); }
+        if !ok { eprintln!("borrowck: skipped {name}: {} at token {} `{}`", self.why.1, g.written(self.why.0), self.word(self.why.0)); } else { eprintln!("borrowck: read {name}"); }
+        for (tk, why) in &self.gaps { eprintln!("borrowck: gap in {name}: {why} at token {} `{}`", g.written(*tk), self.word(*tk)); }
     }
     /// The first error in the order of the text.
     fn check(&mut self) -> Option<Error> {

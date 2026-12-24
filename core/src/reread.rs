@@ -635,7 +635,10 @@ impl<'a, 'g> Reader<'a, 'g> {
         self.p += 1;
         self.free(|s| s.list(end, true))?;
         self.p = end + 1;
-        if self.note(end, ENDS).is_some() { self.dead = true; }
+        if let Some(x) = self.note(end, ENDS) {
+            let ty = self.full(x.a);
+            if ty != NONE && self.fx.no_value(ty) { self.dead = true; }
+        }
         Ok(())
     }
     /// Values up to `end`, with commas.
