@@ -156,6 +156,8 @@ impl Cx<'_> {
                     if c.valid && fs.iter().any(|f| f.ty != NONE && self.empty(f.ty, 0)) { continue; }
                     return missing(self, match g.variants[v as usize].kind { 0 if !fs.is_empty() => format!("{} {{ .. }}", show(v)), _ => hold(v, &vec!["_".into(); fs.len()]) });
                 }
+                // There may be more of them one day.
+                if self.led && lead.is_none() && self.open_enum(c.ty) { return missing(self, "_".into()); }
                 for i in 0..a.nvariants {
                     let v = a.variants + i;
                     if used[i as usize] != 1 { continue; }
@@ -204,6 +206,12 @@ impl Cx<'_> {
         let (f, n) = if v == NONE { let a = &g.adts[a as usize]; (a.fields, a.nfields) } else { let v = &g.variants[v as usize]; (v.fields, v.nfields) };
         // That a field is empty is not known where it cannot be seen. For a lint, nor in another crate, which may say `#[non_exhaustive]`.
         (f..f + n).map(|i| { let x = &g.fields[i as usize]; let ty = g.subst(x.ty, args); col(if (v == NONE && !g.sees(x.vis & !LEAK, self.module) || self.led && a < g.base.adts && !g.only_std()) && self.empty(ty, 0) { NONE } else { ty }) }).collect()
+    }
+    /// Is the enum `ty` one of another crate with `#[non_exhaustive]`?
+    fn open_enum(&self, ty: Ty) -> bool {
+        let g = self.g;
+        let i = match g.tys[ty as usize] { Tk::App(a, ..) | Tk::Enum(a) => a, _ => return false };
+        i < g.base.adts && guard(|| crate::collect::item_attr(g, keyword_of(g, g.adts[i as usize].tok), "non_exhaustive").is_some()).unwrap_or(true)
     }
     /// Is there no value of this type, as far as one can see here?
     fn empty(&self, ty: Ty, depth: u32) -> bool {
@@ -367,7 +375,8 @@ impl Fx<'_> {
                     let len = arm.nodes[i].len as usize;
                     let q = n.len();
                     n.extend(arm.nodes[i..i + len].iter().map(|x| { let mut x = *x; if x.ty != NONE { x.ty = self.norm(x.ty, true); } x }));
-                    if !useful(&n, &rows, q as u32) { lnt.dead_pattern(if i == 0 { arm.tk } else { arm.at[i] }); } else if n[q..].iter().any(|x| x.k == pn::OR) {
+                    // rustc says nothing of those that only have values of an empty type.
+                    if !useful(&n, &rows, q as u32) { if useful(&n, &[], q as u32) { lnt.dead_pattern(if i == 0 { arm.tk } else { arm.at[i] }); } } else if n[q..].iter().any(|x| x.k == pn::OR) {
                         // One of several may be so.
                         let mut each = Each { useful: &useful, n: std::mem::take(&mut n), guard: arm.guard, seen: HashMap::new(), left: 500 };
                         let one = each.n[q..].to_vec();
@@ -431,3 +440,5 @@ fn fields(g: &G, name: String, f: u32, l: &[String]) -> String {
     if l.is_empty() { return name; }
     format!("{name} {{ {} }}", l.iter().enumerate().map(|(i, x)| format!("{}: {x}", g.name(g.fields[f as usize + i].name))).collect::<Vec<_>>().join(", "))
 }
+/// Where the `enum` is before `q`, in the head of one.
+fn keyword_of(g: &G, mut q: u32) -> u32 { while q > 1 && g.tok(q) != kw(s::ENUM) { q -= 1; } q }

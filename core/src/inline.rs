@@ -46,9 +46,9 @@ fn g_vec(g: &G, t: Ty) -> bool { let l = g.layout(t); l.size == 16 && l.align() 
 /// Is there something to drop in `b`, or on the way of a panic through it?
 pub fn busy(g: &G, b: &Ir) -> bool { b.ndrops != 0 && b.drops(g) || b.nodes.iter().any(|n| n.x & N_STATE != 0 || n.x & N_TO == 0 && g.needs_drop(res(g, b.ltres, n.ty))) }
 /// May a panic come out of it?
-fn throws(o: u8) -> bool { READS[o as usize] & 8 == 0 && !matches!(o, op::STORE | op::SET | op::WHEN | op::COPY | op::FILL | op::LABEL | op::JMP | op::BRT | op::BRF | op::RET | op::RETG | op::RET2 | op::NOP | op::DSET | op::SETVAR | op::FENCE | op::ALOAD..=op::ACAS) }
+fn throws(o: u8) -> bool { READS[o as usize] & 8 == 0 && !matches!(o, op::STORE | op::SET | op::WHEN | op::COPY | op::FILL | op::LABEL | op::JMP | op::BRT | op::BRF | op::RET | op::RETG | op::RET2 | op::NOP | op::DSET | op::SETVAR | op::FENCE | op::HIDE | op::ALOAD..=op::ACAS) }
 /// Not of `STORE` and `COPY`: may it write to memory?
-fn writes(o: u8) -> bool { matches!(o, op::FILL | op::CALL | op::CALLG | op::DSET | op::SETVAR | op::PICK | op::DROP | op::FENCE | op::ALOAD..=op::ACAS) }
+fn writes(o: u8) -> bool { matches!(o, op::FILL | op::CALL | op::CALLG | op::DSET | op::SETVAR | op::PICK | op::DROP | op::FENCE | op::HIDE | op::ALOAD..=op::ACAS) }
 #[inline(always)]
 pub fn each_ref(ins: &mut Inst, extra: &mut [u32], mut f: impl FnMut(&mut Ref)) {
     let m = READS[ins.op as usize];
@@ -2026,7 +2026,7 @@ impl Inl {
             match i.op {
                 op::STORE | op::SETVAR => { does |= goes(i.a); if rk(i.a) == ADDR { o.locals[ri(i.a)].flags &= !READ; } }
                 op::COPY | op::FILL => { let d = extra[i.a as usize]; does |= goes(d); if rk(d) == ADDR { o.locals[ri(d)].flags &= !READ; } }
-                op::ALOAD..=op::AMIN | op::ACAS | op::FENCE => does |= WRITES,
+                op::ALOAD..=op::AMIN | op::ACAS | op::FENCE | op::HIDE => does |= WRITES,
                 op::SET => { mention(o, stack, i.a as usize, p); o.locals[i.a as usize].last_mod = p + 1; }
                 op::LABEL => block = p + 1,
                 op::JMP => o.labels[i.a as usize].refs += 1,

@@ -55,6 +55,7 @@ ops! {
   ALOAD ASTORE AXCHG AADD AAND AOR AXOR AMAX AMIN
   ACAS      // *a = extra[b + 1] if it is extra[b]; gives the old value
   FENCE     // a = 1: only loads before it
+  HIDE      // nobody knows what now happens to the memory at a; no instruction, see `black_box`
   // For `Fx::elab` only: the value at path a (see `Path`) is there | was moved away, or is not there yet (b = token) | is of
   // variant b, or not if b has the top bit
   INITP MOVEP VARP
