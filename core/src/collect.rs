@@ -243,7 +243,9 @@ pub fn attr(g: &G, p: u32, end: u32, r: &mut u32) {
         s::DERIVE if g.tok(p - 2) == k::BANG => fail(p, "`derive` attribute cannot be used at crate level"),
         s::DERIVE | s::DERIVE_CONST => { attr::placed(g, p, end, attr::ADTS); let mut q = p + 1; while q + 2 < end {
             q += 1;
-            if g.tok(q) == k::COMMA || *r & OFF != 0 { continue; }
+            if *r & OFF != 0 { continue; }
+            if g.tok(q) == k::COMMA { if q == p + 2 || g.tok(q - 1) == k::COMMA { fail(q, "expected identifier, found `,`"); } continue; }
+            if g.tok(q) & 63 == k::IDENT && g.tok(q - 1) & 63 == k::IDENT { fail(q, format!("expected one of `(`, `,`, `::`, or `=`, found `{}`", g.name(g.tok(q) >> 6))); }
             let mut lib = false;
             if g.tok(q) == k::PATH || g.tok(q + 1) == k::PATH {
                 const AT: [(&str, &str); 10] = [("marker", "ConstParamTy"), ("clone", "Clone"), ("marker", "Copy"), ("cmp", "PartialEq"), ("cmp", "Eq"), ("cmp", "PartialOrd"), ("cmp", "Ord"), ("hash", "Hash"), ("default", "Default"), ("fmt", "Debug")];
