@@ -55,6 +55,13 @@ struct Frame {
     /// Something in the loop leaves it.
     left: bool,
 }
+/// A condition was read up to the event `at`: the blocks from which it goes on if it holds, and if not.
+#[derive(Default)]
+struct Cond {
+    yes: Vec<u32>,
+    no: Vec<u32>,
+    at: u32,
+}
 /// What is outside of a closure while that is read.
 struct Out {
     gr: Graph,
@@ -77,19 +84,29 @@ pub struct Maker<'a, 'g> {
     /// Which of them can be left, by `Ev::node`.
     exits: Vec<usize>,
     outs: Vec<Out>,
+    cond: Cond,
+    /// Of each `&&` and `||` that is read: is it `&&`, and from where the left side decides.
+    logic: Vec<(bool, Vec<u32>)>,
     /// Per pattern with alternatives, the block before them and the one after.
     alts: Vec<(u32, u32)>,
-    /// Where conditions may have failed: the event and the block.
-    fails: Vec<(u32, u32)>,
+    /// Where conditions may have failed: the event and the blocks.
+    fails: Vec<(u32, Vec<u32>)>,
     /// The block before the pattern that is read.
     before: u32,
     /// What that takes, from this statement on; what of it is moved after the guard; what it binds.
     arm: usize,
-    kept: Vec<St>,
+    /// The block of that.
+    first: u32,
+    last: u32,
+    kept: Vec<(u32, St)>,
+    /// The ways between the blocks of the pattern, if it has alternatives.
+    shape: Vec<(u32, u32)>,
     bound: Vec<u32>,
     /// What the pattern of an arm has bound while its guard is read.
     pub guard: Vec<u32>,
     pub done: Vec<Graph>,
+    /// Does a pattern name elements of an array?
+    parts: bool,
     /// Errors that depend on nothing that comes before them: where and what.
     pub early: Vec<(u32, String)>,
     /// What is not understood: no error of this body counts.
@@ -99,7 +116,7 @@ pub struct Maker<'a, 'g> {
 impl<'a, 'g> Maker<'a, 'g> {
     pub fn new(fx: &'a mut Fx<'g>) -> Self {
         let (nodes, g) = (std::mem::take(&mut fx.tl.nodes), fx.g);
-        let mut m = Maker { fx, g, nodes, gr: Graph::new(0, false), cur: 0, dead: false, frames: vec![], exits: vec![], outs: vec![], alts: vec![], fails: vec![], before: 0, arm: 0, kept: vec![], bound: vec![], guard: vec![], done: vec![], early: vec![], gaps: vec![] };
+        let mut m = Maker { fx, g, nodes, gr: Graph::new(0, false), cur: 0, dead: false, frames: vec![], exits: vec![], outs: vec![], cond: Cond::default(), logic: vec![], alts: vec![], fails: vec![], before: 0, arm: 0, first: 0, last: 0, kept: vec![], shape: vec![], bound: vec![], guard: vec![], done: vec![], parts: false, early: vec![], gaps: vec![] };
         m.types();
         m
     }
@@ -125,6 +142,7 @@ impl<'a, 'g> Maker<'a, 'g> {
             let x = self.nodes[i];
             let ty = if x.ty != NONE { self.full(x.ty) } else if x.par == NONE { NONE } else { self.type_in(x) };
             self.nodes[i].ty = ty;
+            self.parts |= matches!(x.el, El::At(_));
         }
     }
     fn full(&self, t: Ty) -> Ty {
@@ -237,9 +255,19 @@ impl<'a, 'g> Maker<'a, 'g> {
         let n = self.union_of(n);
         if what == Do::Move { if let Some(m) = self.cannot_move(n) { self.early.push((tk, m)); } }
         if !self.guard.is_empty() { if let Some(m) = self.in_guard(what, n) { self.early.push((tk, m)); } }
+        if self.parts { self.elements(tk, n); }
         if !self.nodes[n as usize].over { return self.push(tk, what, n); }
         let (base, read) = self.lent(n);
         self.push(tk, if matches!(what, Do::Mut | Do::Set) && !read { Do::Mut } else { Do::Ref }, base);
+    }
+    /// One element by an index is all of the array to rustc, if a pattern may have moved some.
+    fn elements(&mut self, tk: u32, n: u32) {
+        let mut i = n;
+        while self.nodes[i as usize].par != NONE {
+            let x = &self.nodes[i as usize];
+            if x.el == El::Index { self.push(tk, Do::Look, x.par); }
+            i = self.nodes[i as usize].par;
+        }
     }
     fn take(&mut self, tk: u32, n: u32) {
         let what = if self.moves(n) { Do::Move } else { Do::Copy };
@@ -249,29 +277,60 @@ impl<'a, 'g> Maker<'a, 'g> {
     fn test(&mut self, tk: u32, n: u32) {
         let (l, from) = (self.gr.sts.len(), self.arm);
         self.act(tk, Do::Look, n);
-        if self.gr.sts.len() > l && from <= l {
-            self.gr.sts[from..].rotate_right(1);
-            self.arm += 1;
+        if self.gr.sts.len() == l || from > l { return; }
+        self.gr.sts[from..].rotate_right(1);
+        self.arm += 1;
+        // The blocks since then begin one later.
+        let (first, cur) = (self.first as usize, self.cur as usize);
+        if first == cur { return; }
+        for (i, b) in self.gr.blocks.iter_mut().enumerate().skip(first) {
+            if i != first { b.start += 1; }
+            if b.end != NONE { b.end += 1; }
         }
     }
 
     // ------------------------------------------------------------ ways
-    fn enter(&mut self, from: Vec<u32>) {
+    /// A branching: the first way goes on from the blocks `go`, the others from `from`.
+    fn enter(&mut self, go: Vec<u32>, from: Vec<u32>) {
         let end = self.label();
         self.frames.push(Frame { end, from, ..Default::default() });
-        self.next();
+        self.next_from(&go);
         self.pattern();
+    }
+    /// The condition that ends before event `i`.
+    fn ways(&mut self, i: u32) -> Cond {
+        if self.cond.at == i && i != 0 { return std::mem::take(&mut self.cond); }
+        let l = if self.dead { vec![] } else { vec![self.cur] };
+        Cond { yes: l.clone(), no: l, at: i }
+    }
+    fn logic(&mut self, i: u32, and: bool) {
+        let c = self.ways(i);
+        let (go, out) = if and { (c.yes, c.no) } else { (c.no, c.yes) };
+        self.logic.push((and, out));
+        self.next_from(&go);
+    }
+    fn logic_end(&mut self, i: u32) {
+        let mut c = self.ways(i);
+        let Some((and, out)) = self.logic.pop() else { return };
+        if and { c.no.extend(out); } else { c.yes.extend(out); }
+        let mut all: Vec<u32> = c.yes.iter().chain(&c.no).copied().collect();
+        all.sort();
+        all.dedup();
+        self.next_from(&all);
+        c.at = i + 1;
+        self.cond = c;
     }
     /// A pattern begins, or what it has bound is known.
     fn pattern(&mut self) {
-        self.arm = self.gr.sts.len();
+        (self.arm, self.first) = (self.gr.sts.len(), self.cur);
         self.bound.clear();
     }
-    /// The blocks from which the condition that ends with `e` fails.
-    fn failed(&mut self, e: Ev) -> Vec<u32> {
-        let mut l = if e.x != 0 || self.dead { vec![] } else { vec![self.cur] };
-        while self.fails.last().is_some_and(|x| x.0 >= e.ty) { l.push(self.fails.pop().unwrap().1); }
-        l
+    /// The blocks from which the condition that ends with event `i`, which is `e`, holds, and from which it fails.
+    fn ends(&mut self, i: u32, e: Ev) -> (Vec<u32>, Vec<u32>) {
+        let mut c = self.ways(i);
+        if e.x != 0 { c.no.clear(); }
+        while self.fails.last().is_some_and(|x| x.0 >= e.ty) { c.no.extend(self.fails.pop().unwrap().1); }
+        (c.yes, c.no)
     }
     fn event(&mut self, i: u32, e: Ev) {
         let (tk, n) = (e.tk, e.node);
@@ -302,25 +361,33 @@ impl<'a, 'g> Maker<'a, 'g> {
                 if t != NONE && self.fx.valueless(t) { self.dead = true; }
             }
             K::Stop => self.dead = true,
-            K::Fails => if !self.dead {
-                self.fails.push((i, self.cur));
-                self.next();
+            K::Fails => {
+                let c = self.ways(i);
+                self.fails.push((i, c.no));
+                self.next_from(&c.yes);
                 self.pattern();
+            }
+            K::Logic => self.logic(i, e.x == 2),
+            K::LogicEnd => self.logic_end(i),
+            K::Not => if self.cond.at == i {
+                std::mem::swap(&mut self.cond.yes, &mut self.cond.no);
+                self.cond.at += 1;
             },
             K::If => {
-                let l = self.failed(e);
-                self.enter(l);
+                let (yes, no) = self.ends(i, e);
+                self.enter(yes, no);
             }
             K::Match => {
                 let l = if self.dead { vec![] } else { vec![self.cur] };
-                self.enter(l);
+                self.enter(l.clone(), l);
             }
             K::While => {
                 let Some(&c) = self.exits.last() else { return self.gap(tk, "a condition of no loop") };
                 let end = self.frames[c].end;
                 self.frames[c].left = true;
-                for b in self.failed(e) { self.edge(b, end); }
-                self.next();
+                let (yes, no) = self.ends(i, e);
+                for b in no { self.edge(b, end); }
+                self.next_from(&yes);
             }
             K::Else => {
                 // The pattern matched: that goes on behind the `else`.
@@ -342,6 +409,18 @@ impl<'a, 'g> Maker<'a, 'g> {
                 self.exits.pop();
                 self.leave(tk);
             }
+            // With a guard: each alternative begins where the one before it, and all before that, have failed.
+            K::Alts if e.x != 0 => {
+                let end = self.label();
+                self.alts.push((NONE, end));
+            }
+            K::Alt if e.x != 0 => {
+                let (Some(&(_, end)), Some(f)) = (self.alts.last(), self.frames.last()) else { return self.gap(tk, "an alternative of nothing") };
+                let from = f.from.clone();
+                self.jump(end);
+                self.next_from(&from);
+                self.pattern();
+            }
             K::Alts => {
                 self.next();
                 let end = self.label();
@@ -357,10 +436,10 @@ impl<'a, 'g> Maker<'a, 'g> {
             K::Guard => self.guard(),
             K::GuardEnd => {
                 self.guard.clear();
-                let l = self.failed(e);
-                if let Some(f) = self.frames.last_mut() { f.from.extend(l); }
-                self.next();
-                for x in std::mem::take(&mut self.kept) { self.push(x.tk, x.what, x.node); }
+                let (yes, no) = self.ends(i, e);
+                if let Some(f) = self.frames.last_mut() { f.from.extend(no); }
+                self.next_from(&yes);
+                self.move_now();
             }
             K::Block => {
                 let end = self.label();
@@ -385,6 +464,12 @@ impl<'a, 'g> Maker<'a, 'g> {
                 let Some(f) = self.exits.get(n as usize).map(|c| &self.frames[*c]) else { return self.gap(tk, "leaves no loop that is known") };
                 self.jump(if e.k == K::Break { f.end } else { f.head });
             }
+            K::May => {
+                let Some(f) = self.exits.get(n as usize).map(|c| self.frames[*c].end) else { return self.gap(tk, "leaves no loop that is known") };
+                if self.dead { return; }
+                self.edge(self.cur, f);
+                self.next();
+            }
             K::Closure => {
                 let gr = std::mem::replace(&mut self.gr, Graph::new(n, e.x != 0));
                 self.outs.push(Out { gr, cur: std::mem::take(&mut self.cur), dead: std::mem::take(&mut self.dead), frames: std::mem::take(&mut self.frames), exits: std::mem::take(&mut self.exits), tk });
@@ -406,17 +491,56 @@ impl<'a, 'g> Maker<'a, 'g> {
     }
     /// What the pattern moves it moves after the guard.
     fn guard(&mut self) {
-        let l = &mut self.gr.sts;
-        let from = self.arm.min(l.len());
-        let kept = &mut self.kept;
-        kept.clear();
-        kept.extend(l[from..].iter().filter(|x| x.what == Do::Move));
-        if !kept.is_empty() {
-            let rest: Vec<St> = l[from..].iter().filter(|x| x.what != Do::Move).copied().collect();
-            l.truncate(from);
-            l.extend(rest);
-        }
         self.guard = self.bound.clone();
+        self.kept.clear();
+        let from = self.arm;
+        if !self.gr.sts[from..].iter().any(|x| x.what == Do::Move) { return; }
+        self.close();
+        // How many of the statements before each one go.
+        let (mut gone, mut n) = (vec![], 0);
+        for x in &self.gr.sts[from..] {
+            gone.push(n);
+            n += (x.what == Do::Move) as u32;
+        }
+        gone.push(n);
+        let first = self.first;
+        for i in first..self.gr.blocks.len() as u32 {
+            let b = &mut self.gr.blocks[i as usize];
+            if b.end == NONE || b.end <= from as u32 { continue; }
+            let (a, z) = (b.start.max(from as u32), b.end);
+            self.kept.extend(self.gr.sts[a as usize..z as usize].iter().filter(|x| x.what == Do::Move).map(|x| (i, *x)));
+            if b.start >= from as u32 { b.start -= gone[b.start as usize - from]; }
+            b.end -= gone[z as usize - from];
+        }
+        let mut i = 0;
+        self.gr.sts.retain(|x| { i += 1; i <= from || x.what != Do::Move });
+        self.gr.blocks[self.cur as usize].end = NONE;
+        self.shape.clear();
+        if self.cur != first { self.shape.extend(self.gr.edges.iter().filter(|e| e.0 >= first && e.1 > first)); }
+        self.last = self.cur;
+    }
+    /// After the guard: what the pattern moves, for each alternative in its own way.
+    fn move_now(&mut self) {
+        let kept = std::mem::take(&mut self.kept);
+        if kept.is_empty() || self.dead { return; }
+        if self.shape.is_empty() {
+            for (_, x) in kept { self.push(x.tk, x.what, x.node); }
+            return;
+        }
+        let mut l: Vec<u32> = self.shape.iter().map(|e| e.1).filter(|b| *b != self.last).collect();
+        l.sort();
+        l.dedup();
+        l.push(self.last);
+        let new: Vec<u32> = l.iter().map(|_| self.label()).collect();
+        let cur = self.cur;
+        let of = |b: u32| l.iter().position(|x| *x == b).map_or(cur, |i| new[i]);
+        for &(a, b) in &std::mem::take(&mut self.shape) { self.edge(of(a), of(b)); }
+        let first = self.first;
+        for (_, x) in kept.iter().filter(|x| x.0 == first) { self.push(x.tk, x.what, x.node); }
+        for (i, b) in l.iter().enumerate() {
+            self.start(new[i]);
+            for (_, x) in kept.iter().filter(|x| x.0 == *b) { self.push(x.tk, x.what, x.node); }
+        }
     }
     fn bind(&mut self, e: Ev) {
         let (n, from) = (e.node, e.ty);

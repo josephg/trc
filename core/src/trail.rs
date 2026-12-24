@@ -29,6 +29,10 @@ pub enum K {
     Stop,
     /// Here one of several conditions may fail: what comes after it has not happened then.
     Fails,
+    /// After the left side of `&&` (`x` is 2) or `||`, and after the right one; `!` of one of them.
+    Logic,
+    LogicEnd,
+    Not,
     /// Two ways, after a condition that began at the event `ty`; `x`: only its parts can fail, not its end. `While`: the second one leaves the loop.
     If,
     While,
@@ -54,6 +58,8 @@ pub enum K {
     /// To the end or the head of what is number `node` of those that can be left.
     Break,
     Continue,
+    /// Perhaps to the end of that: a `?` in a `try` block.
+    May,
     /// `x`: with `move`.
     Closure,
     ClosureEnd,
@@ -183,6 +189,11 @@ impl Trail {
         let Some(p) = self.pend.take() else { return };
         self.put(k, 0, p.tk, p.node, p.ty);
     }
+    /// The same for the operand of the `&` at `amp`.
+    pub fn lent(&mut self, k: K, amp: u32) {
+        if let Some(p) = &mut self.pend { p.tk = amp; }
+        self.take_as(k);
+    }
     /// The events from `n` on have not happened.
     pub fn cut(&mut self, n: u32) {
         self.l.truncate(n as usize);
@@ -238,6 +249,8 @@ impl Trail {
         let own = std::mem::replace(&mut self.fork, NONE) != NONE;
         self.put(k, own as u8, tk, 0, self.from);
     }
+    /// If what was read last is made of `&&` and `||`, it is negated.
+    pub fn not(&mut self, tk: u32) { if self.pend.is_none() && self.l.last().is_some_and(|e| matches!(e.k, LogicEnd | Not)) { self.put(Not, 0, tk, 0, 0); } }
     pub fn fails(&mut self, tk: u32) {
         self.fork = self.at();
         self.put(Fails, 0, tk, 0, 0);
@@ -276,6 +289,17 @@ impl Fx<'_> {
             if mods(t) == 0 || t != self.sh(ty) && t == self.sh(to) { return; }
         }
         self.tl.go(El::Deref, to);
+    }
+    /// The type of the field `f` of a value of type `ty`.
+    #[cold]
+    pub(super) fn tl_type(&mut self, ty: Ty, f: u32) -> Ty {
+        let (ty, t) = (self.sh(ty), self.g.fields[f as usize].ty);
+        if ty & LOCAL == 0 {
+            if !matches!(self.g.tys[ty as usize], Tk::App(..)) { return self.plain_ty(t); }
+            if self.g.canon(ty) && !self.g.plain(ty) { return self.nz(t); }
+        }
+        let gv = self.app_args(ty);
+        self.inst(t, gv)
     }
     /// The field `f` of a value of type `was`, `f` as in `El::Field`.
     #[cold]
@@ -490,8 +514,7 @@ impl Fx<'_> {
         if mods(ty) != 0 { return self.g.deref(ty).0 == MUTREF; }
         let i = ty as usize;
         match self.tl.moves.get(i) { Some(1) => return false, Some(2) => return true, _ => {} }
-        // Nobody can move what has no size.
-        let r = self.builtin(COPY, ty) == 0 && self.g.tail(ty) < LEN_TAIL;
+        let r = self.builtin(COPY, ty) == 0;
         // A parameter is `Copy` in one body and not in another.
         if !self.g.hasp(ty) {
             if self.tl.moves.len() <= i { self.tl.moves.resize(i + 1024, 0); }

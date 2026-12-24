@@ -38,6 +38,7 @@ MODES = [(f'dropfuzz {m}'.strip(), f'P/dropfuzz.py --cc CC -j 1 -n N -s S --tmp 
   + [(f'filefuzz {m}'.strip(), f'P/filefuzz.py --cc CC -j 1 -n N -s S -t 200 --tmp TMP {m}', 60, FILE) for m in ('', '--flat', '--vis', '--gen MINIGEN')] \
   + [(f'difftest --fuzz {m}'.strip(), f'DIFFTEST --cc CC -j 1 --fuzz N --seed S --tmp TMP --cache TMP/cache {m}', 24, DIFFT) for m in ('', '--panics', '--numbers', '--lines 900')] \
   + [('cratefuzz', 'P/cratefuzz.py --cc CC -j 1 -n N -s S --tmp TMP', 20, counts(['ok', 'ok changed'], ['FAIL']))] \
+  + [('borrowfuzz', 'P/borrowfuzz.py --cc CC -j 1 -n N -s S --tmp TMP', 12, counts(['valid', 'wrong'], ['FALSE', 'MISSED']))] \
   + [('simdfuzz', 'P/simdfuzz.py --cc CC -j 1 -n N -s S --tmp TMP', 100, OKBAD)] \
   + [('abifuzz', 'P/abifuzz.py --cc CC -j 1 -n N -s S --tmp TMP', 20, OKBAD), ('patfuzz', 'P/patfuzz.py --cc CC -j 1 -n N -s S', 2, pat), ('promfuzz', 'P/promfuzz.py CC -j 1 -n N -s S', 3000, PROM), ('litfuzz', 'P/litfuzz.py CC -j 1 -n N -s S', 5, lit),
      ('lexfuzz', 'P/lexfuzz.py CC -j 1 -n N -s S', 100, LEX), ('pmfuzz', 'P/pmfuzz.py CC -j 1 -n N --seed S', 60, BADOF), ('damage', 'P/../tests/damage.py CC N S', 100, BADOF)]
@@ -53,7 +54,7 @@ printf '#!/bin/sh\\nwasmtime run "$0.wasm"; r=$?; [ $r != 134 ] || r=101; exit $
 OFF = '-C debug-assertions=off -C overflow-checks=off'
 share = lambda m: .1 if m.endswith('(wasm)') else 1
 NEEDS = {'abifuzz (wasm)': ['clang', 'wasm-merge', 'wasm-tools', 'wasmtime']}
-NO_O = 'laterfuzz', 'lexfuzz', 'pmfuzz', 'damage', 'checkfuzz', 'lockfuzz', 'ptrfuzz', 'cratefuzz', 'cratefuzz (wasm)' # these four choose their options themselves
+NO_O = 'laterfuzz', 'lexfuzz', 'pmfuzz', 'damage', 'checkfuzz', 'lockfuzz', 'ptrfuzz', 'borrowfuzz', 'cratefuzz', 'cratefuzz (wasm)' # these four choose their options themselves
 def missing(m): return [x for x in NEEDS.get(m, ['wasmtime'] if '(wasm)' in m else []) if not shutil.which(x)]
 class Json:
     """A file that several processes change."""

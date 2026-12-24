@@ -351,10 +351,13 @@ impl<'g> Fx<'g> {
     pub(super) fn lub(&mut self, m: &mut Merge, e: E) -> E {
         let (w, f) = (self.sh(m.ty), self.sh(e.ty()));
         if w == f { return e; }
+        if self.tl_on { self.tl_coerce(w); self.tl.flush(); }
         let e = self.rv(e);
         // As rustc: once an arm has been converted, those before stay as they are. An `if` in an `else` is a merge of its own there.
         let back = std::mem::replace(&mut m.back, false);
-        if let Some(e) = self.coerce_refs(e, w, f) { return e; }
+        let r = self.coerce_refs(e, w, f);
+        if self.tl_on { self.tl.pend = None; }
+        if let Some(e) = r { return e; }
         if !back { self.must(w, f); }
         let ty = |s: &Self, t: Ty, v: V| if let F(..) = v { t::USIZE } else { s.sh(t) };
         let keep = |s: &mut Self, e: E| -> (u32, V) {
@@ -368,6 +371,7 @@ impl<'g> Fx<'g> {
         self.bind(m.out);
         let old = E::new(w, if self.cls(w) == Cls::Fat { F(mk(LOC, m.slot), mk(LOC, m.slot + 1)) } else { S(mk(LOC, m.slot)) });
         let Some(x) = self.coerce_refs(old, f, w) else { self.must(w, f); return e };
+        if self.tl_on { self.tl.pend = None; }
         let x = self.rv(x);
         m.slot = keep(self, x).0;
         if !self.dead { self.jmp(out); }
@@ -531,7 +535,7 @@ impl<'g> Fx<'g> {
         let r = self.question0(e);
         self.tl.pend = None;
         self.tl.quiet -= 1;
-        self.tl_ends(r.ty());
+        if let Some(i) = self.cx.iter().rposition(|c| c.label >= TRYBIKE) { self.tl.put(trail::K::May, 0, self.p, i as u32, 0); }
         r
     }
     fn question0(&mut self, e: E) -> E {
