@@ -198,17 +198,18 @@ impl Imports {
             fail(im.tok, format!("unresolved import `{}`", g.name(im.sym)));
         }
         if self.loose { self.again(g); }
+        if g.e15.0 && *g.root != 0 && !crate::inside() { twice15(g); }
         if g.e15.0 { for i in 0..g.imports.len() { bare15(g, &g.imports[i]); } }
-        if g.globs.len() != 0 {
-            let mut seen = NONE;
+        if g.globs.len() != 0 || g.mac.xnext.0.load(std::sync::atomic::Ordering::Relaxed) as u32 != g.base.xtok {
+            let mut seen = (NONE, NONE);
             for i in 0..g.imports.len() {
                 let im = &g.imports[i];
-                if im.module < *g.root || g.modules[im.module as usize].globs == 0 && !g.modules[im.module as usize].block || im.flags & XCRATE != 0 || im.up != 0 && im.up == seen { continue; }
-                seen = im.up;
+                if im.module < *g.root || g.modules[im.module as usize].globs == 0 && !g.modules[im.module as usize].block && !by_macro(g, im.module, first_name(g, im)) || im.flags & XCRATE != 0 || im.up != 0 && (im.up, im.name) == seen { continue; }
+                seen = (im.up, im.name);
                 let (mut up, mut sym, mut tok) = (im.up, im.sym, im.tok);
                 while up != 0 { let st = g.steps[up as usize - 1]; (up, sym, tok) = (st.up, st.sym, st.tok); }
                 let alone = im.up == 0 && im.flags & GLOB == 0;
-                if (0..if alone { 2 } else { 1 }).any(|ns| doubtful(g, g.near(tok, im.module, sym), sym, ns, alone && im.name == sym)) { fail(tok, format!("`{}` is ambiguous", g.name(sym))); }
+                if (0..if alone { 2 } else { 1 }).any(|ns| doubtful(g, g.near(tok, im.module, sym), sym, ns, tok, im.flags & GLOB == 0 && im.name == sym)) { fail(tok, format!("`{}` is ambiguous", g.name(sym))); }
             }
         }
         // Only in a module with several globs can they clash.
@@ -235,11 +236,11 @@ impl Imports {
         for i in 0..self.n {
             let im = &g.imports[i];
             if im.module < *g.root || im.flags & (GLOB | XCRATE) != 0 || none.contains(&(i as u32)) { continue; }
-            let new = find(g, im, false, &mut last);
+            let new = if im.up != 0 { without(g, im, &mut last) } else { find(g, im, false, &mut last) };
             if new[0].0 == 0 && new[1].0 == 0 { fail(im.tok, format!("unresolved import `{}`: cannot determine resolution for the import", g.name(im.sym))); }
             let e = g.names.get(im.module, im.name);
             for (ns, has) in [e.ty, e.val].into_iter().enumerate() {
-                if im.name != s::UNDERSCORE && new[ns].0 != 0 && has != 0 && has != new[ns].0 && !(ns == 1 && im.flags & TYPE_ONLY != 0) { fail(im.tok, format!("cannot determine resolution for the import `{}`", g.name(im.sym))); }
+                if im.name != s::UNDERSCORE && new[ns].0 != 0 && has != 0 && dk(has) != d::IMPORT && has != new[ns].0 && !(ns == 1 && im.flags & TYPE_ONLY != 0) { fail(im.tok, format!("cannot determine resolution for the import `{}`", g.name(im.sym))); }
             }
         }
     }
@@ -258,14 +259,43 @@ fn bare15(g: &G, im: &Import) {
     if im.module < *g.root || im.flags & XCRATE != 0 { return; }
     let (mut up, mut sym, mut tok) = (im.up, im.sym, im.tok);
     while up != 0 { let st = g.steps[up as usize - 1]; if st.up == 0 && st.sym == s::UNDERSCORE { break; } (up, sym, tok) = (st.up, st.sym, st.tok); }
-    if matches!(sym, s::CRATE | s::SELF | s::SUPER | s::UNDERSCORE | s::STD) || !g.own(tok) || g.edition(g.written(tok)) != "2015" { return; }
+    if matches!(sym, s::CRATE | s::SELF | s::SUPER | s::UNDERSCORE | s::STD) || !g.own(tok) || crate::mac::dollar(g.tok(tok)) || g.edition(g.written(tok)) != "2015" { return; }
     let r = *g.root;
     if sym == s::CORE && g.crates.iter().any(|c| c.root == r && c.feats & crate::mac::NOSTD != 0) || g.names.get(r, MACSYM | sym).ty != 0 { return; }
     if (0..2).all(|ns| look(g, r, sym, ns, false, im.module).0 == 0) && g.outside(im.module, sym) != 0 { fail(tok, format!("unresolved import `{}`", g.name(sym))); }
 }
+/// The name that the path of an import begins with.
+fn first_name(g: &G, im: &Import) -> u32 { let (mut up, mut sym) = (im.up, im.sym); while up != 0 { let st = g.steps[up as usize - 1]; (up, sym) = (st.up, st.sym); } sym }
+/// Is `sym` in `m` a module that a macro has made?
+fn by_macro(g: &G, m: u32, sym: u32) -> bool { let x = g.names.get(m, sym).ty; dk(x) == d::MOD && { let k = &g.modules[di(x)]; k.tok >= crate::load::X0 && k.parent == m && k.name == sym && di(x) as u32 > *g.root } }
+/// What an import finds if the name that it defines itself is not there for the first part of its path.
+#[cold]
+fn without(g: &G, im: &Import, last: &mut ((u32, u32), Def)) -> [Seen; 2] {
+    let mut l = vec![];
+    let mut up = im.up;
+    while up != 0 { l.push(up); up = g.steps[up as usize - 1].up; }
+    let st = g.steps[l[l.len() - 1] as usize - 1];
+    if st.sym != im.name || g.near(st.tok, im.module, st.sym) != im.module || g.root15(im.module).unwrap_or(im.module) != im.module { return find(g, im, false, last); }
+    let m = im.module;
+    let r = g.lookup_globs::<false, true>(m, st.sym, 0, m);
+    let mut x = if r.0 != 0 { r.0 } else if g.modules[m as usize].block { first(g, g.modules[m as usize].parent, st.sym, 0, false).0 } else { g.global(m, st.sym) };
+    for i in l[..l.len() - 1].iter().rev() { let st = g.steps[*i as usize - 1]; if x == 0 { break; } x = if st.sym == s::SUPER { g.up(x) } else { member(g, x, st.sym, 0, false, from(g, st.tok, m)).0 }; }
+    // An alias, or what only the import itself defines.
+    if x == 0 || dk(x) == d::ALIAS { return find(g, im, false, last); }
+    [member(g, x, im.sym, 0, false, m), member(g, x, im.sym, 1, false, m)]
+}
+/// In edition 2015 the root has the name `std`, or `core`, before anything is defined.
+#[cold]
+fn twice15(g: &G) {
+    let sym = if g.feat(crate::mac::NOSTD) { s::CORE } else { s::STD };
+    let x = g.names.get(*g.root, sym).ty;
+    if x == 0 || g.writes("no_core") { return; }
+    let tok = (0..g.imports.len()).map(|i| &g.imports[i]).find(|i| i.module == *g.root && i.name == sym).map(|i| i.tok).or_else(|| (dk(x) == d::MOD).then(|| g.modules[di(x)].tok));
+    if let Some(p) = tok.filter(|p| *p != 0) { fail(p, format!("the name `{}` is defined multiple times", g.name(sym))); }
+}
 /// Is there anything else that `sym`, not qualified in module `m`, may mean there, if it comes from a glob import? `own`: the import that asks defines it.
 #[cold]
-fn doubtful(g: &G, m: u32, sym: u32, ns: usize, own: bool) -> bool {
+fn doubtful(g: &G, m: u32, sym: u32, ns: usize, tok: u32, own: bool) -> bool {
     if matches!(sym, s::CRATE | s::SELF | s::SUPER | s::UNDERSCORE) { return false; }
     let r15 = g.root15(m);
     let (mut cur, mut found) = (r15.unwrap_or(m), 0);
@@ -273,7 +303,7 @@ fn doubtful(g: &G, m: u32, sym: u32, ns: usize, own: bool) -> bool {
         let e = g.names.get(cur, sym);
         let e = if ns == 0 { e.ty } else { e.val };
         let of = own && cur == m;
-        if e != 0 && !of { if found == 0 { return false; } if e != found { return true; } }
+        if e != 0 && !of { if found == 0 { if ns != 0 || tok >= crate::load::X0 || !by_macro(g, cur, sym) { return false; } found = e; } if e != found { return true; } }
         else if g.modules[cur as usize].globs != 0 {
             let r = g.lookup_globs::<false, true>(cur, sym, ns, m);
             if r.0 != 0 && g.sees(r.1, m) { if found == 0 { if g.clash_of(cur, sym, ns) { return true; } found = r.0; } else if r.0 != found { return true; } }
