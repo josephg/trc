@@ -7,4 +7,8 @@ fn last() -> i32 {
 fn gone() -> i32 { //~ ERROR
     #[cfg(any())] { 1 }
 }
+async fn later() -> i32 {
+    let _ = 1;
+    unit() //~ ERROR
+}
 fn main() {}

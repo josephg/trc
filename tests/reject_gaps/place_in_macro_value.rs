@@ -8,9 +8,4 @@ macro_rules! numbers {
     };
 }
 numbers!(F);
-fn unit() {}
-async fn tail() -> i32 {
-    let _ = 1;
-    unit() //~ ERROR
-}
 fn main() {}

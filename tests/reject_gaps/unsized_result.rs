@@ -18,8 +18,10 @@ fn give(f: fn() -> dyn ToString) {
 }
 struct Tail([i32]);
 struct Any<X: ?Sized>(X);
-fn makers() {
+fn tail() {
     let _: fn(_) -> Tail = Tail; //~ ERROR
+}
+fn any() {
     Any as fn(str) -> Any<str>; //~ ERROR
 }
 fn main() {}
