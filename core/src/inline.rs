@@ -17,7 +17,7 @@ const MARK: u8 = op::NOP;
 /// How many places `values` leaves before a loop without another in it, and how many of them it may use for what is computed there; `finish` takes all or none.
 const ROOM: usize = 8; const LIFTED: u32 = 6;
 /// So few elements are copied one after the other. (With `memset` that made the shortest fills 1 ns faster and those of seven 1.5 ns slower, for more code.)
-const SHORT_COPY: u32 = 8;
+const SHORT_COPY: u32 = 16;
 /// Limits: of the body of a callee of core, a closure or a derived one, or with `#[inline]`; of what a fn may grow by; of calls in calls; of the memory
 /// that a callee brings to the frame, and four times that for all of them.
 pub const HINTED: usize = 100; /** The same where the program has no `-O`: programs are as fast, and it is less work. */ const FEW: usize = 40; /** No limit is above it. */ const MOST: usize = 128; const LARGE: usize = 4000; const DEEP: u32 = 12; /** The `drop` of a type that is longer is called, except in loops. */ const GLUE: u32 = 12; /** In `seen` and `done`: it calls itself. */ const RING: usize = 3; const FRAME: u32 = 256;
@@ -332,20 +332,20 @@ impl Inl {
     fn load(&mut self, a: (Ref, u32), o: u32, t: Ty) -> Ref { if let Some(v) = self.of_const(a.0, a.1.wrapping_add(o), t) { return v; } if rk(a.0) == ADDR { self.s.acc.push(Acc { l: ri(a.0) as u32, off: a.1.wrapping_add(o), ty: t, w: false }); } else { self.u(a.0); } self.put(op::LOAD, 0, t, a.0, a.1.wrapping_add(o)) }
     /// What is at `a` + `o`, if that is within the value of a const: a `const { .. }` in a fn with parameters is such.
     #[inline(always)]
-    fn of_const(&mut self, a: Ref, o: u32, t: Ty) -> Option<Ref> { if a != NOREF && rk(a) == TMP && self.s.ins[ri(a)].op == op::ACADDR && t != NONE { self.of_const1(a, o, t) } else { None } }
+    fn of_const(&mut self, a: Ref, o: u32, t: Ty) -> Option<Ref> { if a != NOREF && (rk(a) == TMP && self.s.ins[ri(a)].op == op::ACADDR || rk(a) == OBJ) && t != NONE { self.of_const1(a, o, t) } else { None } }
     #[cold]
     #[inline(never)]
     fn of_const1(&mut self, a: Ref, o: u32, t: Ty) -> Option<Ref> {
-        let i = self.s.ins[ri(a)];
         let (g, k) = (self.g, kind(self.g, t));
         if mods(t) != 0 || k == 0 || k & FL != 0 || !(t::BOOL..t::STR).contains(&t) { return None; }
-        let v = crate::ceval::inst(g, i.a, i.b);
-        if g.kinsts[v as usize].holds != 0 { return None; }
-        let (ob, n) = (g.ob(crate::ceval::obj(g, v) as usize), 1 << (k & 3));
-        if ob.var || ob.unset.iter().any(|r| r.0 < o + n && o < r.1) || ob.relocs.iter().any(|r| r.0 < o + n && o < r.0 + 8) { return None; }
-        let mut b = [0; 8];
-        b[..n as usize].copy_from_slice(ob.bytes.get(o as usize..(o + n) as usize)?);
-        Some(self.imm(wrap(i64::from_le_bytes(b), k)))
+        let ob = if rk(a) == OBJ { let ob = g.ob(ri(a)); if !ob.cst { return None; } ob } else {
+            let i = self.s.ins[ri(a)];
+            let v = crate::ceval::inst(g, i.a, i.b);
+            if g.kinsts[v as usize].holds != 0 { return None; }
+            g.ob(crate::ceval::obj(g, v) as usize)
+        };
+        let v = ob.number(o, 1 << (k & 3))?;
+        Some(self.imm(wrap(v as i64, k)))
     }
     /// The outcome of `x o 1`, `EQ` or `NE`, if `x` is how many bits of a number are set, as in `is_power_of_two`: counting them takes long, and this is
     /// `n ^ n - 1 > n - 1`. What is counted has just been read, so a local is still the same.

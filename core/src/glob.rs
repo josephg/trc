@@ -329,6 +329,15 @@ impl Obj {
     /** Is one of the `n` bytes from `at` on not set? */ pub fn is_unset(&self, at: u32, n: u32) -> bool { !self.unset.is_empty() && self.unset.get(self.unset.partition_point(|r| r.1 <= at)).is_some_and(|r| r.0 < at + n) } }
 /// Static data object (string, static, promoted constant).
 pub struct Obj { pub bytes: Vec<u8>, pub unset: Vec<(u32, u32)> /* from, to: which of them are not set, in order */, pub relocs: Vec<(u32, u32, u32)> /* off, target obj, addend; in this order */, pub align: u32 /* 0: a static that is not evaluated yet, `own` */, pub cst: bool /* value of a `const` */, pub var: bool /* in a `static`: must be in memory that can be written to */, pub own: u32 /* the static whose value this is, or NONE */, pub val: bool /* the value of a constant, or what one points to: see `link::twins` */ }
+impl Obj {
+    /// The `n` (up to 8) bytes at `o` as a number, if they are one and stay the same.
+    pub fn number(&self, o: u32, n: u32) -> Option<u64> {
+        if self.var || self.unset.iter().any(|r| r.0 < o + n && o < r.1) || self.relocs.iter().any(|r| r.0 < o + n && o < r.0 + 8) { return None; }
+        let mut b = [0; 8];
+        b[..n as usize].copy_from_slice(self.bytes.get(o as usize..(o + n) as usize)?);
+        Some(u64::from_le_bytes(b))
+    }
+}
 
 /// What a name stands for, and the modules in which that is visible. Each namespace is one word (`Names::word`).
 #[derive(Clone, Copy)]
