@@ -368,16 +368,17 @@ impl Inl {
     fn moves(b: &Ir, r: Ref, n: usize) -> bool { r != NOREF && rk(r) == LOC && b.locals[ri(r)].last_mod as usize > n }
 
     /// The drop flag `l` of `b`.
+    #[cfg_attr(debug_assertions, track_caller)]
     fn dflag(&mut self, b: &Ir, w: &Walk, l: u32) -> u32 {
         let x = self.s.subs[w.s0 + l as usize]; if x.r != NOREF { return ri(x.r) as u32; }
         debug_assert!(b.locals[l as usize].flags & DFLAG != 0);
         let n = self.local(NONE, MEM | DFLAG); let y = &mut self.s.locals[n as usize]; (y.depth, y.esc) = (0, true);
         self.s.subs[w.s0 + l as usize] = Sub { r: mk(ADDR, n), off: 0, ty: NONE, mem: true }; n
     }
-    /// The parts of a `DF_OPEN`.
+    /// The parts of a `DF_OPEN`. One whose flag is none in this second body needs no drop.
     fn left(&mut self, b: &Ir, w: &Walk, x: u32) -> u32 {
         let x = x as usize; let n = b.extra[x] as usize;
-        let l: Vec<u32> = b.extra[x + 1..x + 1 + 2 * n].chunks(2).flat_map(|c| [c[0] + w.p0, if c[1] == ST_DEAD || c[1] == ST_LIVE { c[1] } else { self.dflag(b, w, c[1]) }]).collect();
+        let l: Vec<u32> = b.extra[x + 1..x + 1 + 2 * n].chunks(2).flat_map(|c| [c[0] + w.p0, if c[1] == ST_DEAD || c[1] == ST_LIVE { c[1] } else if b.locals[c[1] as usize].flags & DFLAG == 0 { ST_DEAD } else { self.dflag(b, w, c[1]) }]).collect();
         let e = self.s.extra.len() as u32; self.s.extra.push(n as u32); self.s.extra.extend(l); e
     }
     /// Before a body with something to drop is copied: its paths, its flags, and room for the addresses that its nodes need.

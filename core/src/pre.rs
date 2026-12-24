@@ -188,6 +188,7 @@ impl G {
     /// `asks`: which of those before do; `have`: these have a second one.
     fn doubles(&self, from: usize, have: std::ops::Range<usize>, asks: &mut Vec<bool>, relocs: &[Reloc]) {
         let n = self.insts.len();
+        self.pbatch.set_len(n);
         let on = |i: usize| { let x = &self.insts[i]; x.f >= NBF && if x.f & CLOF != 0 { x.args != t::UNIT && !self.tuple_of(x.args).is_empty() } else { let f = &self.fns[x.f as usize]; f.np != 0 || f.inl & crate::inline::HINT_ != 0 } };
         asks.resize(n, false);
         let mut todo = vec![];
