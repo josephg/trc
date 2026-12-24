@@ -157,7 +157,8 @@ impl Fx<'_> {
                     }
                     (Tk::Tuple(a, n), Tk::Tuple(b, m)) if n == m => todo.extend(list(a, n).iter().copied().zip(list(b, n).iter().copied())),
                     (Tk::App(d, a, n), Tk::App(e, b, _)) if d == e => todo.extend(list(a, n).iter().copied().zip(list(b, n).iter().copied())),
-                    (Tk::Array(a, _), Tk::Array(b, _)) | (Tk::Slice(a), Tk::Slice(b)) => todo.push((a, b)),
+                    (Tk::Array(a, _), Tk::Array(b, _)) | (Tk::Slice(a), Tk::Slice(b)) | (Tk::FnPtr(a), Tk::FnPtr(b)) => todo.push((a, b)),
+                    (Tk::Dyn(d, a), Tk::Dyn(e, b)) if d == e => todo.push((a, b)),
                     _ => {}
                 }
             }

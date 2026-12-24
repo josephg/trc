@@ -453,7 +453,7 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
             if ty && matches!(self.t(q), k::LT | k::SHL) { q = self.args(q); }
             else if ty && self.t(q) & 63 == k::LP { q = self.within(q, In::FnTypes); if self.t(q) == k::ARROW { q = self.ty(q + 1, false); } }
             else if self.t(q) == k::PATH && matches!(self.t(q + 1), k::LT | k::SHL) { q = self.args(q + 1); }
-            else if DEEP && self.t(q) == k::PATH && self.t(q + 1) & 63 == k::LP { q = self.within(q + 1, In::FnTypes); if self.t(q) == k::ARROW { q = self.ty(q + 1, false); } }
+            else if self.t(q) == k::PATH && self.t(q + 1) & 63 == k::LP { q = self.within(q + 1, In::FnTypes); if self.t(q) == k::ARROW { q = self.ty(q + 1, false); } }
             if self.t(q) != k::PATH { return q; }
             q += 1;
         }
@@ -1713,7 +1713,7 @@ impl<'g> X<'g> {
     fn is_call(&self, mut q: u32, e: u32) -> bool {
         let g = self.g;
         while q < e && matches!(g.tok(q) & 63, k::IDENT | k::KW | k::PATH) { q += 1; }
-        q + 2 < e && g.tok(q) & 63 == k::MACID && g.tok(q + 1) == k::BANG && opens(g.tok(q + 2)) && q + 3 + (g.tok(q + 2) >> 6) == e
+        q + 2 < e && g.tok(q) & 63 == k::MACID && g.tok(q + 1) == k::BANG && matches!(g.tok(q + 2) & 63, k::LP | k::LB | k::LC) && q + 3 + (g.tok(q + 2) >> 6) == e
     }
     /// Must this fragment, no longer an argument of a macro, stay in invisible brackets?
     /// Would the fragment that ends at `e` take in what is behind it: `0..`, `return`, `break 'a`, for instance the block in `for i in $e {}`? A lone `..` also says by its brackets whether it is a pattern.
@@ -2519,7 +2519,7 @@ impl G {
     /// The same for `t`, which is what `l` starts with.
     pub fn len_at(&self, t: u32, l: &[u8]) -> usize {
         let quoted = |c: u8, mut e: usize| { while l[e] != c { e += 1 + (l[e] == b'\\') as usize; } e + 1 };
-        match t & 63 { k::IDENT if l.starts_with(b"r#") => 2 + self.name(t >> 6).len(), k::INT => l.iter().position(|c| !c.is_ascii_digit()).unwrap(), k::ODD if t == odd::SUFFIX => crate::unicode::more(l), k::CHAR => quoted(b'\'', 1), k::BYTE => quoted(b'\'', 2), _ => self.tok_text(t).len() }
+        match t & 63 { k::IDENT if l.starts_with(b"r#") => 2 + self.name(t >> 6).len(), k::LIFE if l.starts_with(b"'r#") && !self.name(t >> 6).starts_with("r#") => 3 + self.name(t >> 6).len(), k::INT => l.iter().position(|c| !c.is_ascii_digit()).unwrap(), k::ODD if t == odd::SUFFIX => crate::unicode::more(l), k::CHAR => quoted(b'\'', 1), k::BYTE => quoted(b'\'', 2), _ => self.tok_text(t).len() }
     }
     /// The text of the literal `t`, or what follows it, for a macro. `src`: what starts with it, if that is known; the number that `INT` is may be written in several ways.
     pub fn lit_at(&self, t: u32, src: Option<&[u8]>) -> String {
@@ -2554,7 +2554,7 @@ impl G {
                 joint = !self.spaced(last);
             } else {
                 let r = if q < X0 { q } else { self.sidew(q) };
-                if r & CTX == 0 && (r >= X0 || self.tok(r) == t) && (matches!(t & 63, k::INT | k::CHAR | k::BYTE) || t == odd::SUFFIX || t & 63 == k::IDENT && self.src[self.offset(r)..].starts_with(b"r#")) { let a = self.offset(r); o.push_str(&String::from_utf8_lossy(&self.src[a..a + self.raw_len(r)])); } else { o.push_str(&self.tok_text(t)); }
+                if r & CTX == 0 && (r >= X0 || self.tok(r) == t) && (matches!(t & 63, k::INT | k::CHAR | k::BYTE) || t == odd::SUFFIX || t & 63 == k::IDENT && self.src[self.offset(r)..].starts_with(b"r#") || t & 63 == k::LIFE && self.src[self.offset(r)..].starts_with(b"'r#")) { let a = self.offset(r); o.push_str(&String::from_utf8_lossy(&self.src[a..a + self.raw_len(r)])); } else { o.push_str(&self.tok_text(t)); }
                 // What stands behind it may be from elsewhere: `$a == $b`.
                 joint = !self.spaced(q) && (q < X0 || q + 1 == e || self.sidew(q).wrapping_add(1) == self.sidew(q + 1));
                 // Two parts of one `>>=`.

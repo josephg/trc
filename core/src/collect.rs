@@ -573,10 +573,10 @@ impl<'g> Collect<'g> {
         let sym = if own { self.p += 1; s::CRATE } else { self.ident() };
         let name = if self.eat(kw(s::AS)) { if self.eat(kw(s::UNDERSCORE)) { s::UNDERSCORE } else { self.ident() } } else if own { fail(tk, "`extern crate self;` requires renaming") } else { sym };
         self.want(k::SEMI, "`;`");
-        if sym == s::ALLOC { g.alloc.store(true, std::sync::atomic::Ordering::Relaxed); }
+        if sym == s::ALLOC && name == s::ALLOC { g.alloc.store(true, std::sync::atomic::Ordering::Relaxed); }
         if sym == s::STD { g.std.store(true, std::sync::atomic::Ordering::Relaxed); g.mac.feats.fetch_or(crate::mac::WITHSTD, std::sync::atomic::Ordering::Relaxed); }
         // What there is of the library needs no crate yet.
-        if !own && matches!(g.name(sym), "core" | "std" | "alloc") && g.outside(*g.root, sym) == 0 {
+        if !own && matches!(g.name(sym), "core" | "std" | "alloc") && g.krate(*g.root, sym) == 0 {
             if name != sym && name != s::UNDERSCORE { fail(tk, "unsupported: another name for a crate of the library"); }
             return;
         }
@@ -915,7 +915,7 @@ impl<'g> Collect<'g> {
             let sym = g.tok(q) >> 6;
             let open = call_group(g, q);
             if sym == s::MACRO_RULES { local.push(g.tok(q + 2) >> 6); }
-            else if opens(g.tok(open)) && hot(g, q) && !(g.tok(q - 1) != k::PATH && (local.contains(&sym) || libs.iter().any(|m| g.lookup_vis(*m, MACSYM | sym, 0, self.m).0 != 0))) {
+            else if matches!(g.tok(open) & 63, k::LP | k::LB | k::LC) && hot(g, q) && !(g.tok(q - 1) != k::PATH && (local.contains(&sym) || libs.iter().any(|m| g.lookup_vis(*m, MACSYM | sym, 0, self.m).0 != 0))) {
                 let x = self.x.as_mut().unwrap();
                 (x.module, x.scope, x.until) = (self.m, Some(self.sc.head), self.order);
                 let m = x.find(call_start(g, q));
@@ -2176,7 +2176,7 @@ fn put(g: &G, p: &Piece, b: &Base, mods: &Mods) -> Vec<(u32, u32)> {
         let m = md(x.module);
         g.imports.set(b.imports as usize + i, Import { module: m, up: if x.up != 0 { x.up + b.steps } else { 0 }, vis: mods.get(g, x.vis, m), ..*x });
         // In the root, it is a name for all of the crate.
-        if x.flags & XCRATE != 0 && m == *g.root && x.name != s::UNDERSCORE { if x.tok >= crate::load::X0 { shadows(g, x); } let t = if x.up == 0 { mkdef(d::MOD, m) } else { g.outside(m, x.sym) }; if t != 0 { g.names.set(m, EXT | x.name, 0, t); } }
+        if x.flags & XCRATE != 0 && m == *g.root && x.name != s::UNDERSCORE { if x.tok >= crate::load::X0 { shadows(g, x); } let t = if x.up == 0 { mkdef(d::MOD, m) } else { g.krate(m, x.sym) }; if t != 0 { g.names.set(m, EXT | x.name, 0, t); } }
         if x.flags & GLOB == 0 && x.name != s::UNDERSCORE { let e = g.names.at(m, x.name); e.hold(0); if x.flags & TYPE_ONLY == 0 { e.hold(1); } }
     }
     bad

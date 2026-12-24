@@ -75,7 +75,7 @@ fn named(g: &G) -> bool {
     use lex::{k, kw, s};
     for c in g.files.cuts.iter() {
         let l = g.toks_at(c.base, c.base + c.n);
-        for w in l.windows(3) { if w[0] == kw(s::EXTERN) && w[1] == kw(s::CRATE) && w[2] & 63 == k::IDENT && g.outside(*g.root, w[2] >> 6) == 0 { realstd::want(g.name(w[2] >> 6)); } }
+        for w in l.windows(3) { if w[0] == kw(s::EXTERN) && w[1] == kw(s::CRATE) && w[2] & 63 == k::IDENT && g.krate(*g.root, w[2] >> 6) == 0 { realstd::want(g.name(w[2] >> 6)); } }
     }
     lacking()
 }
