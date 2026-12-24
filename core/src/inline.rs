@@ -377,7 +377,12 @@ impl Inl {
     /// The parts of a `DF_OPEN`.
     fn left(&mut self, b: &Ir, w: &Walk, x: u32) -> u32 {
         let x = x as usize; let n = b.extra[x] as usize;
-        let l: Vec<u32> = b.extra[x + 1..x + 1 + 2 * n].chunks(2).flat_map(|c| [c[0] + w.p0, if c[1] == ST_DEAD || c[1] == ST_LIVE { c[1] } else { self.dflag(b, w, c[1]) }]).collect();
+        let g = self.g;
+        let l: Vec<u32> = b.extra[x + 1..x + 1 + 2 * n].chunks(2).flat_map(|c| [c[0] + w.p0, if c[1] == ST_DEAD || c[1] == ST_LIVE { c[1] } else {
+            // Without drop glue for these parameters there is no flag.
+            let y = b.locals[c[1] as usize];
+            if y.ty != NONE && !g.needs_drop(res(g, b.ltres, y.ty)) { ST_DEAD } else { self.dflag(b, w, c[1]) }
+        }]).collect();
         let e = self.s.extra.len() as u32; self.s.extra.push(n as u32); self.s.extra.extend(l); e
     }
     /// Before a body with something to drop is copied: its paths, its flags, and room for the addresses that its nodes need.
