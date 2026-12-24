@@ -31,6 +31,7 @@ SAMPLE = 9
 STEP_SECONDS = 400
 CHANGED_TEST = re.compile(r"^tests/(run|core|panic|reject)[^/]*/[^/]*\.rs$")
 OTHER_SYSTEMS = re.compile(r"^tests/run_(freebsd|linux|libc)/")
+FAILURE_LINE = re.compile(r"FAIL|BAD|DIFFERENT|error")
 BORING_LINE = re.compile(r"^ok\b|: ok$|\b0 bad$")
 
 
@@ -190,8 +191,14 @@ def run_step(setup, step):
 def report(commit, results):
     print("passed:", ", ".join(f"{name} {seconds:.0f}s" for name, passed, seconds, _ in results if passed))
     failures = [r for r in results if not r[1]]
+    shown = {}  # what a step said first -> its name
     for name, _, seconds, output in failures:
         lines = [x for x in output.splitlines() if not BORING_LINE.search(x)]
+        sign = next((x for x in lines if FAILURE_LINE.search(x)), name)
+        if sign in shown:
+            print(f"\nFAILED: {name}, begins as {shown[sign]}")
+            continue
+        shown[sign] = name
         print(f"\nFAILED: {name} ({seconds:.0f} s)")
         print("\n".join("    " + x[:200] for x in lines[:12]))
         print(f"    alone: tools/quick.py {commit} --only {name}")

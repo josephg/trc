@@ -288,7 +288,7 @@ pub struct NameSlot { pub key: u64, pub ty: Def, pub tvis: u32, pub val: Def, pu
 pub struct G {
     pub opt: crate::opt::Opt,
     /// Bodies of up to so many tokens are read first and only get code if a call of them is left; 0: none.
-    pub short: u32, pub done: [crate::inline::Done; 2],
+    pub short: u32, pub done: [crate::inline::Done; 4],
     pub target: &'static crate::target::Target,
     /// What the target has, or the options say.
     pub features: Vec<String>,
