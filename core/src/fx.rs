@@ -2311,6 +2311,17 @@ impl<'g> Fx<'g> {
         self.ltl.truncate(gv); self.cut_lt(lv); self.cut_env(known.0); self.seenp.truncate(known.1);
         ok
     }
+    /// May `ty` be the type `st` of an impl?
+    fn may_be(&mut self, st: Ty, ty: Ty) -> bool {
+        let gv = self.ltl.len() as u32;
+        self.ltl.resize(self.ltl.len() + t::NPARAM as usize, NONE);
+        // Whether the impl says `?Sized` is asked where the call is settled.
+        let old = self.mrlx.replace(u64::MAX);
+        let ok = self.mat(st, ty, gv) != 0;
+        self.mrlx = old;
+        self.ltl.truncate(gv as usize);
+        ok
+    }
     /// The one candidate in list `x` that is defined for type `ty` (`NONE`: not known).
     #[cold]
     fn pick(&mut self, x: Def, ty: Ty, tk: u32) -> Def {
@@ -2320,14 +2331,7 @@ impl<'g> Fx<'g> {
         while c != 0 {
             let Cand { def, next } = self.g.cands[c as usize - 1];
             let st = if dk(def) == d::FN { self.g.fns[di(def)].self_ty } else { self.g.consts[di(def)].self_ty };
-            let gv = self.ltl.len() as u32;
-            self.ltl.resize(self.ltl.len() + t::NPARAM as usize, NONE);
-            // Whether the impl says `?Sized` is asked where the call is settled.
-            let old = self.mrlx.replace(u64::MAX);
-            let ok = ty == NONE || self.mat(st, ty, gv) != 0;
-            self.mrlx = old;
-            self.ltl.truncate(gv as usize);
-            if ok { if !self.usable(def) { hid = def; } else { if r != 0 && !self.rules(def, ty) { c = next; continue; } if r != 0 && self.rules(r, ty) { fail(tk, "multiple applicable items in scope"); } r = def; } }
+            if ty == NONE || self.may_be(st, ty) { if !self.usable(def) { hid = def; } else { if r != 0 && !self.rules(def, ty) { c = next; continue; } if r != 0 && self.rules(r, ty) { fail(tk, "multiple applicable items in scope"); } r = def; } }
             c = next;
         }
         // Nor does one that is not for this type hide it.
@@ -4390,6 +4394,11 @@ impl<'g> Fx<'g> {
                             if !plain && self.g.tsym.raw_get(name) != 0 { return self.probe(e0, name, nt); }
                             if let Some(x) = self.over_deref(e) { return self.method(x, name); }
                             fail(nt, "associated function called as a method");
+                        }
+                        // One for other arguments of the type, as in `impl A<u8>`, hides nothing.
+                        if f.self_ty != ty && !self.g.canon(f.self_ty) && !self.may_be(f.self_ty, ty) {
+                            if !plain && self.g.tsym.raw_get(name) != 0 { return self.probe(e0, name, nt); }
+                            if let Some(x) = self.over_deref(e) { return self.method(x, name); }
                         }
                         if f.np != 0 && self.g.hasj(f.ret) && self.asks(f.ret) && !self.returns(f, ty) { if let Some(x) = self.over_deref(e) { return self.method(x, name); } }
                         if self.ltat != 0 { self.lifes_given(f, true); }
