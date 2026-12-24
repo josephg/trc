@@ -7,7 +7,7 @@ pub enum Arch { Arm64, X64, Wasm32 }
 pub struct Target { pub name: &'static str, pub arch: Arch, /// For files made for one target: never changes, never used again
     pub id: u8, /// log2 of the size of a pointer in bytes
     pub lg: u8, /// What `cfg` says, as rustc does
-    arch_name: &'static str, pub os: &'static str, family: &'static str, vendor: &'static str, env: &'static str, pub base: &'static str }
+    arch_name: &'static str, pub os: &'static str, pub family: &'static str, vendor: &'static str, env: &'static str, pub base: &'static str }
 /// Of the rules in `G::layout`: goes up when they change. Goes into the head of files that hold layouts, with `id`.
 #[allow(dead_code)]
 pub const LAYOUT: u32 = 2;

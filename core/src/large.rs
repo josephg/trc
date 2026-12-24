@@ -1,5 +1,5 @@
 //! Large values, arrays mostly, and the frame: `Box::new([0; 1 << 20])` has its array in a local, passes it on from fn to fn, and copies it to the heap. Each such copy
-//! takes time, and room in the frame that a stack may not have. `Inl::chain` makes one local of those in a row; here is what is constant, and what is passed.
+//! takes time, and room in the frame that a stack may not have. `Inl::one_place` makes one local of those in a row; here is what is constant and needs none.
 use super::*;
 
 /// From this size on.
@@ -79,37 +79,6 @@ impl Inl {
         }
     }
 
-    /// A parameter whose value is here already, and that only goes into a local, once, and in no loop, is that local.
-    #[inline(never)]
-    pub(super) fn passed(&mut self, params: &[u32]) {
-        let g = self.g;
-        for &p in params {
-            let p = mk(ADDR, p & 0x3fff_ffff); if !self.large(p) { continue; }
-            let (mut at, mut n) = (None, 0);
-            let s = &mut *self.s;
-            if s.nodes.iter().any(|n| n.p == p) { continue; }
-            for (k, i) in s.ins.iter().enumerate() {
-                let mut i = *i; each_ref(&mut i, &mut s.extra, |r| if *r == p { n += 1; at = Some(k); });
-                if n > 1 { break; }
-            }
-            let Some(at) = at.filter(|_| n == 1) else { continue };
-            let i = s.ins[at]; if i.op != op::COPY { continue; }
-            let [d, off, f, foff] = s.extra[i.a as usize..][..4] else { unreachable!() };
-            if f != p || off | foff != 0 || !self.large(d) || params.iter().any(|q| q & 0x3fff_ffff == ri(d) as u32) { continue; }
-            let s = &mut *self.s;
-            let (x, y) = (s.locals[ri(d)], s.locals[ri(p)]);
-            if g.layout(x.ty).size != g.layout(y.ty).size || g.layout(i.ty).size != g.layout(y.ty).size || g.layout(x.ty).lg > g.layout(y.ty).lg || s.nodes.iter().any(|n| n.p == d) { continue; }
-            let to = |i: &Inst| match i.op { op::JMP => Some(i.a), op::BRT | op::BRF => Some(i.b), _ => None };
-            let mut ok = !s.ins[at..].iter().filter_map(to).any(|l| s.ins[..at].iter().any(|i| i.op == op::LABEL && i.a == l));
-            for (k, i) in s.ins.iter().enumerate() { let mut i = *i; let drop = matches!(i.op, op::DROP | op::DSET | op::SETVAR); each_ref(&mut i, &mut s.extra, |r| if *r == d && (k < at || drop) { ok = false; }); }
-            if !ok { continue; }
-            nop(s, at);
-            for n in 0..s.ins.len() { let mut i = s.ins[n]; each_ref(&mut i, &mut s.extra, |r| if *r == d { *r = p; }); s.ins[n] = i; }
-            let to = |l: u32| if l == ri(d) as u32 { ri(p) as u32 } else { l };
-            for a in &mut s.acc { a.l = to(a.l); } for c in &mut s.cops { (c.d, c.s) = (to(c.d), to(c.s)); } for l in &mut s.sets { l.0 = to(l.0); }
-            s.cops.retain(|c| c.d != c.s || c.d == NONE);
-        }
-    }
     /// `memset` of so much with one value is a `FILL`.
     #[cold]
     #[inline(never)]

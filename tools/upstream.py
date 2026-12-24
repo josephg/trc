@@ -194,7 +194,7 @@ DANGER = re.compile(r'\bstd\s*::\s*net\b|\bTcp(Listener|Stream)\b|\bUdpSocket\b|
 SYNTAX = re.compile(r'^(expected|unexpected|unclosed|mismatched closing|unterminated|unknown (literal|escape)|bad |invalid (integer|left)|pattern without|break or continue)')
 # Not about syntax, though they begin like that: our message, rustc's codes for the same.
 SAME = [(re.compile(a), set(b.split())) for a, b in (('break or continue', 'E0267 E0268 E0767'), ('invalid left', 'E0067 E0070 E0368'), ('expected pattern', 'E0532'), ('expected fields in pattern', 'E0533 E0769'),
-    ('expected struct', 'E0532 E0533 E0574 E0164 E0071'), ('expected trait, found', 'E0404'), ('expected function', 'E0618'), ('expected an array or slice', 'E0529'), ('expected constant in pattern', 'E0532 E0533'), ('expected tuple', 'E0532'), ('expected generic', 'E0792'))]
+    ('expected outer doc comment', 'E0753'), ('expected struct', 'E0532 E0533 E0574 E0164 E0071'), ('expected trait, found', 'E0404'), ('expected function', 'E0618'), ('expected an array or slice', 'E0529'), ('expected constant in pattern', 'E0532 E0533'), ('expected tuple', 'E0532'), ('expected generic', 'E0792'))]
 MISSING = re.compile(r'^unsupported|^calls are not allowed in const|^expected ABI string|^expected scalar value|cannot be compared$|^unsupported operation in constant')
 def real_std(a=None):
     """With the real library, which is the default, or with ours, `--std own`?"""
@@ -554,8 +554,9 @@ def log(a, label, files, tests, count, rel, ok):
 # syntax errors, no files of `compiletest-ignore-dir`; 3: tests with `--test` run, and what a test prints is compared after its `normalize-stdout`; 4, with the real library: tests with crates of macros are built;
 # 5, with either library: an error without a place, or in a test without marked lines, counts if its message is one of rustc's (39 tests more), and options with levels of lints are passed on;
 # 6: a crate that a test needs gets those built before it only if it names them, and one of the same name as an earlier one replaces that;
-# 7: an error without a place counts if it has the text of a `//~? ERROR` in it or begins with a message of rustc's, before it had to be equal; codes for two more of our messages about paths.
-RULES = 'rules7'
+# 7: an error without a place counts if it has the text of a `//~? ERROR` in it or begins with a message of rustc's, before it had to be equal; codes for two more of our messages about paths;
+# 8: the code E0753 for our message about inner doc comments.
+RULES = 'rules8'
 
 
 def tests_of_rustc():

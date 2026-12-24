@@ -118,6 +118,8 @@ def all_steps(setup, changed):
     rejected = shlex.join(sample(files("tests/reject*/*.rs"), changed, "tests/reject"))
     cut = shlex.join(files("tests/*_chunks/*.rs", "tests/*_privacy/*.rs", "tests/*_lex/*.rs")[::SAMPLE])
     real_programs = shlex.join(files("tests/realstd/*.rs"))
+    # A panic ends the program there.
+    for_wasm = shlex.join(f for f in files("tests/realstd/*.rs") if not re.search("unwind|poison|weak_math", f))
 
     steps = []
     for name, options in [("", ""), *OPTIONS.items()]:
@@ -125,6 +127,7 @@ def all_steps(setup, changed):
             steps.append((f"{short}{name}", f"tests/target.sh {compiler} {target} {programs}", {"FLAGS": options}))
     for name, options in [("", ""), ("-O", "-O")]:
         steps.append((f"realtests{name}", f"tools/realtests.sh {compiler}", {"FLAGS": options}))
+        steps.append((f"realstd-wasm{name}", f"tests/target.sh {compiler} {WASM} {for_wasm}", {"FLAGS": options}))
         steps.append((f"unwind{name}", f"tests/unwind.sh '{compiler} {options}'", {}))
         steps.append((f"messages{name}", f"tests/messages.sh '{compiler} {options}'", {}))
     for name, options in [("", ""), ("-O", "-O -C debug-assertions=off")]:
@@ -134,6 +137,7 @@ def all_steps(setup, changed):
     for target in setup.shell(f"{compiler} --print target-list").stdout.split():
         steps.append((f"threads-{target}", f"python3 tools/hashes.py {compiler} -j 1,8 -t {target} -O {programs}", {}))
     steps.append(("split", f"python3 tools/split.py {compiler} -j 4 {shlex.join(all_programs)}", {}))
+    steps.append(("names", f"python3 tests/names.py {compiler}", {}))
     steps.append(("wasm-exports", f"bash tests/wasm_exports.sh {compiler}", {}))
     steps.append(("routines", f"tools/routines.sh {compiler} --check", {}))
     steps.append(("crates", f"python3 tests/crates.py tests/crates -j 4 {compiler}", {}))

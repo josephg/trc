@@ -65,6 +65,8 @@ fn hash(s: &str) -> u32 { let mut h = 0u32; for c in s.bytes() { h = (h << 4).wr
 const TELL: usize = 384;
 /// Of the code around `main` and of `unwind_::attempt` and `unwinds`.
 const AROUND: usize = 96;
+/// Names of sections, each with a 0 behind it.
+const SECTIONS: &[u8] = b"\0.text\0.symtab\0.strtab\0.shstrtab\0";
 pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, threads: usize) -> (*mut u8, usize) {
     // Position-independent, like what rustc makes. The code always is; only pointers in data need the loader.
     let fnobjs = std::mem::take(&mut o.fnobjs);
@@ -156,11 +158,12 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
     let part = entry + 48; // `k`-th of `parts`: at `part + k * 24`
     for i in 0..n { let at = (got + i * 8) as u64; rela.extend(match parts.iter().position(|p| p.0 == i) { Some(k) => [at, 8, (part + k * 24) as u64], None if c.local.contains_key(&i) => bind(at, i, 0), None => [at, (i as u64 + 1) << 32 | 6, 0] }); }
     for r in c.rels.iter().filter(|r| r.kind == K::Abs) { let at = c.at(r.sec, r.at as i64) as u64; rela.extend(match &r.to { To::Import(i) => bind(at, *i, r.add as u64), To::At(Spot::Zero) => [at, 0, 0], To::At(l) => [at, 8, (place(l) as i64 + r.add) as u64] }); }
-    let (mut slots, mut plain): (Vec<(usize, u64)>, Vec<(usize, u64)>) = (vec![], vec![]); // `plain`: no addresses, see `NOWHERE`
+    let mut slots: Vec<(usize, u64)> = vec![];
+    let mut numbers: Vec<(usize, u64)> = vec![];
     for &i in &p.objs { if p.oaddr[i] != 0 { for &(o, t, add) in &ob(i).relocs {
         if let Some(c) = cells.iter().find(|c| c.0 == t as usize) { rela.extend(bind(p.oaddr[i] + o as u64, c.1, add as i32 as i64 as u64)); continue; }
-        let to = if p.oaddr[t as usize] < NOWHERE { &mut plain } else { &mut slots };
-        to.push((p.oaddr[i] as usize + o as usize, p.oaddr[t as usize].wrapping_add_signed(add as i32 as i64))); } } }
+        let (at, to) = (p.oaddr[i] as usize + o as usize, |a: u64| a.wrapping_add_signed(add as i32 as i64));
+        match number(p.oaddr[t as usize]) { None => slots.push((at, to(p.oaddr[t as usize]))), Some(n) => numbers.push((at, to(n))) } } } }
     slots.sort_unstable(); slots.dedup();
     for s in &slots { rela.extend([s.0 as u64, 8, s.1]); }
     let (mfile, maddr) = (p.dend, p.vend); // file offset and address
@@ -188,7 +191,14 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
     }
     crate::subt("tables");
     let msize = eh.as_ref().map_or(over + versym.len(), |(t, at)| at + t.sizes().1);
-    let total = mfile + msize;
+    // Behind what is loaded: the names of the fns, the table of them, and the sections that say where both are.
+    let symbols = g.symbols.then(|| {
+        let more = [(stubs, "stubs"), (panic, "panicked"), (entry, "_start"), (around, "start"), (around + 32, "__rust_try"), (own_end, "")];
+        crate::symbols::symbols(g, batches, bases, &p.ipos, fnpos, &more, threads)
+    });
+    let loaded = mfile + msize;
+    let syms_at = a(loaded, 8);
+    let total = symbols.as_ref().map_or(loaded, |s| a(syms_at + s.n * 24 + 24 + s.text + SECTIONS.len(), 8) + 5 * 64);
     let site = Around::new(cgs, batches, total, g.layout.is_none(), threads);
     let img = Img(site.img.0);
     let put = |off: usize, b: &[u8]| unsafe { std::ptr::copy_nonoverlapping(b.as_ptr(), img.0.add(off), b.len()) };
@@ -205,9 +215,9 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
     if bsd { phdrs.push((4, 4, mfile + note, maddr + note, 24, 24, 4)); }
     if unw { phdrs.push((0x6474_e550, 4, mfile + ehf.start, maddr + ehf.start, ehf.len(), ehf.len(), 4)); }
     h.extend(3u16.to_le_bytes()); h.extend(62u16.to_le_bytes()); h.extend(1u32.to_le_bytes());
-    for v in [entry as u64, 64, 0] { h.extend(v.to_le_bytes()); }
+    for v in [entry as u64, 64, if symbols.is_some() { total - 5 * 64 } else { 0 } as u64] { h.extend(v.to_le_bytes()); }
     h.extend(0u32.to_le_bytes());
-    for v in [64u16, 56, nph as u16, 64, 0, 0] { h.extend(v.to_le_bytes()); }
+    for v in if symbols.is_some() { [64u16, 56, nph as u16, 64, 5, 4] } else { [64, 56, nph as u16, 64, 0, 0] } { h.extend(v.to_le_bytes()); }
     for &(t, f, off, va, fs, ms, al) in &phdrs { h.extend(t.to_le_bytes()); h.extend(f.to_le_bytes()); for v in [off as u64, va as u64, va as u64, fs as u64, ms as u64, al as u64] { h.extend(v.to_le_bytes()); } }
     put(0, &h);
     // Stubs, panic routine (the stack may be misaligned: a leaf can trap), entry point.
@@ -265,13 +275,37 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
     }
     c.put(img.0, &ours, &|i| (stubs + i * 6) as i64, &|i| (got + i * 8) as i64);
     for &i in &p.objs { if p.oaddr[i] != 0 && p.oaddr[i] < p.dend as u64 { put(p.oaddr[i] as usize, &ob(i).bytes); } }
-    for (at, v) in &plain { put(*at, &v.to_le_bytes()); }
+    for (at, n) in &numbers { put(*at, &n.to_le_bytes()); }
     let m = maddr as u64;
     // After the files: STRTAB, SYMTAB, STRSZ, SYMENT, RELA, RELASZ, RELAENT, FLAGS_1 (PIE), VERSYM, VERNEED, VERNEEDNUM, NULL
     dynamic.extend([5, m + ostr as u64, 6, m + osym as u64, 10, strs.len() as u64, 11, 24, 7, m + orela as u64, 8, rela.len() as u64 * 8, 9, 24, 0x6fff_fffb, 0x0800_0000, 0x6fff_fff0, m + over as u64, 0x6fff_fffe, m + oneed as u64, 0x6fff_ffff, files.len() as u64, 0, 0]);
     put64(got + n * 8, &dynamic);
     put(mfile, os.interp); put(mfile + osym, &sym); put(mfile + ostr, &strs); put64(mfile + orela, &rela); put(mfile + oneed, &need); put(mfile + over, &versym);
     if let Some((t, at)) = &eh { t.write(unsafe { img.0.add(mfile + at) }, maddr + at, part_of(2), &code, threads); }
+    if let Some(s) = &symbols {
+        let names = syms_at + 24 + s.n * 24;
+        put(syms_at, &[0; 24]);
+        // Of a local fn in the first section.
+        s.write(&img, syms_at + 24, names, threads, |x, name| {
+            let mut e = [0u8; 24];
+            e[..4].copy_from_slice(&name.to_le_bytes());
+            (e[4], e[6]) = (2, 1);
+            e[8..16].copy_from_slice(&(x.at as u64).to_le_bytes());
+            e[16..].copy_from_slice(&((x.end - x.at) as u64).to_le_bytes());
+            e
+        });
+        put(names + s.text, SECTIONS);
+        let at = |n: &[u8]| SECTIONS.windows(n.len()).position(|x| x == n).unwrap() as u64;
+        // Name and type, flags, address, place in the file, size, the other section and how many are local, alignment, size of an entry.
+        let own = |name: &[u8], kind: u64| at(name) | kind << 32;
+        let code = (crate::macho::HDR, p.cstart - crate::macho::HDR);
+        let mut heads: Vec<u64> = vec![0; 8];
+        heads.extend([own(b".text", 1), 6, code.0 as u64, code.0 as u64, code.1 as u64, 0, 16, 0]);
+        heads.extend([own(b".symtab", 2), 0, 0, syms_at as u64, 24 + s.n as u64 * 24, 3 | (s.n as u64 + 1) << 32, 8, 24]);
+        heads.extend([own(b".strtab", 3), 0, 0, names as u64, s.text as u64, 0, 1, 0]);
+        heads.extend([own(b".shstrtab", 3), 0, 0, (names + s.text) as u64, SECTIONS.len() as u64, 0, 1, 0]);
+        put64(total - 5 * 64, &heads);
+    }
     crate::subt("data");
     // Code: copy and relocate per batch.
     each(threads, bases, |i| {
@@ -284,15 +318,12 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
             // `unwind_::begin` comes back if nobody wants to know: a `nop` of 5 bytes in place of the call.
             if r.target == RPANIC | 3 && !full { unsafe { for (i, b) in [0x0f, 0x1f, 0x44, 0, 0].into_iter().enumerate() { *o.add(w + i).sub(1) = b; } } continue; }
             let t = match r.target >> 30 { 0 if x & RINST == 0 && g.fns[x as usize].body == 0 && g.fns[x as usize].import & crate::attr::OWN == 0 => got + g.fns[x as usize].import as usize * 8, 1 => p.oaddr[x as usize] as usize, 2 => match x { 0 => panic, 1 => panic + TELL / 2, 2 => around + 32, 3 => part_of(3), _ => around + 80 }, _ => code(x) };
-            // `lea r, [rip + n]` becomes `mov r, n`.
-            if r.target >> 30 == 1 && (t as u64) < NOWHERE { unsafe {
-                let p = o.add(w - 3); if *p.add(1) != 0x8d || *p.add(2) & 0xc7 != 5 { fail(0, "internal: a constant without size is read"); }
-                *p = 0x48 | (*p & 4) >> 2; *p.add(1) = 0xc7; *p.add(2) = 0xc0 | *p.add(2) >> 3 & 7; (o.add(w) as *mut i32).write_unaligned(t as i32);
-            } continue; }
             // Code of an image that was made when `x` was only declared goes through a slot, which there is none of now: `call [rip + n]` and `mov r, [rip + n]`.
             if r.target >> 30 == 0 && x & RINST == 0 && g.fns[x as usize].body == 0 && x < g.base.fns && g.fns[x as usize].import & crate::attr::OWN != 0 {
                 unsafe { let p = o.add(w - 2); if *p == 0xff && *p.add(1) == 0x15 { *p = 0x67; *p.add(1) = 0xe8; } else if *p == 0x8b && *p.add(1) & 0xc7 == 5 { *p = 0x8d; } }
             }
+            // `lea r, [rip + n]` becomes `mov r, n`.
+            if let (1, Some(n)) = (r.target >> 30, number(t as u64)) { unsafe { let p = o.add(w - 3); let q = *p.add(2) >> 3 & 7; (*p, *p.add(1), *p.add(2)) = (0x48 | *p >> 2 & 1, 0xc7, 0xc0 | q); (o.add(w) as *mut i32).write_unaligned(n as i32); } continue; }
             unsafe { (o.add(w) as *mut i32).write_unaligned(t as i32 - (bases[i] + w + 4) as i32); }
         }
     });

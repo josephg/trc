@@ -64,7 +64,7 @@ fn no_static(n: &str) -> ! { fail(0, format!("could not find native static libra
 pub fn statics(g: &G) { for (n, k) in own_libs(g) { if k == STATIC && !crate::image::DIRS.lock().unwrap().iter().any(|d| std::path::Path::new(&format!("{d}/lib{n}.a")).is_file()) { no_static(&n); } } }
 /// Where fn or static `f` of ours is that a C library asks for.
 pub fn owned(g: &G, f: u32, fnpos: &VArr<(u32, u32)>, code: &dyn Fn(u32) -> usize, oaddr: &[u64]) -> i64 {
-    let at = if f & OWN != 0 { oaddr[g.consts[(f & !OWN) as usize].obj as usize] as usize } else if f < g.base.fns && fnpos[f as usize].0 != LATE { 0 } else { code(f) };
+    let at = if f & OWN != 0 { { let at = oaddr[g.consts[(f & !OWN) as usize].obj as usize]; number(at).unwrap_or(at) as usize } } else if f < g.base.fns && fnpos[f as usize].0 != LATE { 0 } else { code(f) };
     if at == 0 { fail(0, format!("unsupported: a C library uses `{}` of another crate, which nothing else does", g.exported_name(f))); }
     at as i64
 }
@@ -433,6 +433,11 @@ pub fn code_at(g: &G, batches: &[Batch], bases: &[usize], ipos: &[u32], fnpos: &
     if fi.import & OWN != 0 { return code_at(g, batches, bases, ipos, fnpos, stubs, stub, fi.import & !OWN); }
     if fi.body == 0 { stubs + fi.import as usize * stub } else { let q = fnpos[t as usize]; if q.0 == LATE { return bases[ipos[q.1 as usize] as usize]; } bases[q.0 as usize] + (q.1 - batches[q.0 as usize].start) as usize }
 }
+/// With this bit an address is a number, that of something that is nowhere, see `Obj::nowhere`.
+const NUMBER: u64 = 1 << 63;
+/// Is an address in `Place::oaddr` a number, which nobody moves? Whoever asks the object itself makes the image build it.
+#[inline(always)]
+pub fn number(at: u64) -> Option<u64> { if at & NUMBER != 0 { Some(at & !NUMBER) } else { None } }
 /// Equal constants are one object, the first: programs compare addresses of some, such as those of `RawWakerVTable`s. Large ones are not looked at.
 pub fn twins(g: &G, of: impl Iterator<Item = usize>) -> Vec<(usize, usize)> {
     use std::{collections::hash_map::Entry, hash::BuildHasher};
@@ -447,9 +452,6 @@ pub fn twins(g: &G, of: impl Iterator<Item = usize>) -> Vec<(usize, usize)> {
     }
     l
 }
-/// A constant without size has no place: its address is its alignment, as with rustc. No address of anything else is below `NOWHERE`.
-pub const NOWHERE: u64 = 1024;
-pub fn nowhere(o: &Obj) -> bool { o.bytes.is_empty() && o.cst && !o.var && o.own == NONE && (1..NOWHERE as u32).contains(&o.align) && o.relocs.is_empty() }
 pub fn place(g: &G, o: Order, fnobjs: &[(u32, u32)], fnpos: &VArr<(u32, u32)>, s: Shape) -> Place {
     let (first, lit) = (g.base.objs as usize, *g.nstr1 as usize);
     let Order { all: batches, lits, ipos, .. } = o;
@@ -467,11 +469,10 @@ pub fn place(g: &G, o: Order, fnobjs: &[(u32, u32)], fnpos: &VArr<(u32, u32)>, s
     for x in fnobjs.iter() { if x.1 & RINST == 0 || ipos[(x.1 & (RINST - 1)) as usize] != u32::MAX { oaddr[x.0 as usize] = code_at(g, &batches, &bases, &ipos, fnpos, extra, s.stub, x.1) as u64; } }
     let same = twins(g, (first..lit).chain(lits.iter().copied()));
     for x in &same { oaddr[x.0] = 1; }
-    for i in (first..lit).chain(lits.iter().copied()) { if oaddr[i] == 0 && nowhere(ob(i)) { oaddr[i] = ob(i).align as u64; } }
-    for i in first..lit { let o = ob(i); if o.align == 1 && oaddr[i] == 0 && o.relocs.is_empty() && !g_static(g, i) { oaddr[i] = at as u64; at += o.bytes.len(); } }
+    for i in first..lit { let o = ob(i); if oaddr[i] == 0 && o.nowhere() { oaddr[i] = NUMBER | o.align as u64; } if o.align == 1 && oaddr[i] == 0 && o.relocs.is_empty() && !g_static(g, i) { oaddr[i] = at as u64; at += o.bytes.len(); } }
     // String literals of function bodies were numbered in whatever order the workers met them. Laying
     // them out by first use makes the output reproducible and drops those used only by dead code.
-    for &i in &lits { let o = ob(i); if o.align == 1 && oaddr[i] == 0 && o.relocs.is_empty() && !o.var { oaddr[i] = at as u64; at += o.bytes.len(); } }
+    for &i in &lits { let o = ob(i); if oaddr[i] == 0 && o.nowhere() { oaddr[i] = NUMBER | o.align as u64; } if o.align == 1 && oaddr[i] == 0 && o.relocs.is_empty() && !o.var { oaddr[i] = at as u64; at += o.bytes.len(); } }
     let text = a(at, s.page);
     let mut dat = text + s.dhead;
     let (mut zeros, mut most) = (vec![], 0);

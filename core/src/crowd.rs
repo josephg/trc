@@ -18,13 +18,14 @@ impl Crowds { pub fn new(limits: (u32, u32)) -> Crowds { Crowds { limits, items:
 fn between<K: Ord + Copy>(l: &[(K, u32)], a: K, b: K) -> &[(K, u32)] { let l = &l[l.partition_point(|x| x.0 < a)..]; &l[..l.iter().take_while(|x| x.0 < b).count()] }
 
 /// Items of traits that have one name, each with its trait: those from `next` on in the list of `G::tsym`, or `some`.
-pub struct Named { next: u32, some: Option<Vec<(u32, Def)>> }
+pub struct Named { next: u32, some: Option<Vec<(u32, Def)>>, /** Without those that `inner_last` has put last. */ outer: bool }
 impl Named {
     #[inline]
     pub fn next(&mut self, g: &G) -> Option<(u32, Def)> {
         if let Some(l) = &mut self.some { return l.pop(); }
         if self.next == 0 { return None; }
         let it = g.titems[self.next as usize - 1];
+        if self.outer && it.n == 0 { return None; }
         self.next = it.next;
         Some((it.tr, it.def))
     }
@@ -52,19 +53,46 @@ impl G {
         (x.next, x.n) = (old, 1 + if old != 0 { self.titems[old as usize - 1].n } else { 0 });
         self.tsym.set(name as usize, i + 1);
     }
+    /// The items of traits of crates that std has for itself, as gimli, go to the end of these lists, with an `n` of 0: a program can name none of these traits, so its own code does not look at them.
+    pub fn inner_last(&self) {
+        let open: Vec<u32> = self.crates.iter().filter(|c| matches!(c.name.as_str(), "core" | "alloc" | "std")).map(|c| c.root).collect();
+        for name in 0..self.syms.count() as u32 {
+            let (mut outer, mut inner) = (vec![], vec![]);
+            let mut i = self.tsym.raw_get(name);
+            while i != 0 {
+                let it = self.titems[i as usize - 1];
+                if open.contains(&self.crate_of(self.traits[it.tr as usize].module)) { outer.push(i); } else { inner.push(i); }
+                i = it.next;
+            }
+            if inner.is_empty() { continue; }
+            let n = outer.len();
+            let l = [outer, inner].concat();
+            for (k, i) in l.iter().enumerate() {
+                let x = self.titems.at(*i as usize - 1);
+                (x.next, x.n) = (l.get(k + 1).copied().unwrap_or(0), n.saturating_sub(k) as u32);
+            }
+            self.tsym.set(name as usize, l[0]);
+        }
+    }
+    /// Has a trait that a program can name an item `name`?
+    #[inline]
+    pub fn in_traits(&self, name: u32) -> bool { let i = self.tsym.raw_get(name); i != 0 && self.titems[i as usize - 1].n != 0 }
     /// Do many traits have an item `name`?
     #[inline]
     pub fn crowded(&self, name: u32) -> bool { let i = self.tsym.raw_get(name); i != 0 && self.titems[i as usize - 1].n > self.crowds.limits.0 }
     /// All items of traits that are called `name`.
     #[inline]
-    pub fn named(&self, name: u32) -> Named { Named { next: self.tsym.raw_get(name), some: None } }
+    pub fn named(&self, name: u32) -> Named { Named { next: self.tsym.raw_get(name), some: None, outer: false } }
+    /// Those that a program can name.
+    #[inline]
+    pub fn named_outside(&self, name: u32) -> Named { Named { outer: true, ..self.named(name) } }
     /// Those of them that a type of kind `h` may have by an impl, or by one of the bounds `env`, each once. Of associated types some may be missing.
     pub fn named_for<'a>(&self, name: u32, h: u32, env: impl Iterator<Item = &'a Bound>) -> Named {
         let all = self.crowds.items.get_or_init(|| self.sort_items());
         let mut l: Vec<_> = [h, ANY].iter().flat_map(|h| between(all, (name, *h), (name, *h + 1))).map(|x| { let it = self.titems[x.1 as usize]; (it.tr, it.def) }).collect();
         l.extend(env.filter(|b| b.tr & BIND == 0).map(|b| (b.tr, self.names.get(TROWN | b.tr, name).val)).filter(|x| x.1 != 0));
         l.sort_unstable(); l.dedup();
-        Named { next: 0, some: Some(l) }
+        Named { next: 0, some: Some(l), outer: false }
     }
     fn sort_items(&self) -> Vec<((u32, u32), u32)> {
         // Per trait its items with such names.

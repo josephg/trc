@@ -11,7 +11,25 @@ const NO: Def = NONE - 1;
 
 /// What is left to do, globs apart from the others; imports that name nothing, and that say `pub` of something private; how many have been seen.
 #[derive(Default)]
-pub struct Imports { more: Vec<Open>, globs: Vec<u32>, none: Vec<u32>, wide: Vec<u32>, n: usize, /* with a glob of this crate in a module that has others */ several: bool, /* something was entered in a round that was not strict: more than that may have been meant */ loose: bool }
+pub struct Imports { more: Vec<Open>, globs: Vec<u32>, none: Vec<u32>, wide: Vec<u32>, n: usize, /* with a glob of this crate in a module that has others */ several: bool, /* something was entered in a round that was not strict: more than that may have been meant */ loose: bool, /* items of the library that need no feature */ fine: Fine }
+#[derive(Default)]
+struct Fine([std::sync::atomic::AtomicU32; 32]);
+impl Fine {
+    /// Rejects an import at `q` of `x`, or through it, if that is an item of a library that needs a feature.
+    fn look(&self, g: &G, x: Def, q: u32) {
+        let at = &self.0[x.wrapping_mul(0x9E37_79B9) as usize >> 27 & 31];
+        if at.load(std::sync::atomic::Ordering::Relaxed) == x || !crate::collect::older(g, x) { return; }
+        crate::collect::stable(g, x, q);
+        // What a macro of a library names says nothing about others.
+        if g.own(q) && crate::collect::by_hand(g, q) { at.store(x, std::sync::atomic::Ordering::Relaxed); }
+    }
+    /// The same for `x` that import `im` names, and all modules before it.
+    fn path(&self, g: &G, im: &Import, x: Def) {
+        self.look(g, x, im.tok);
+        let mut up = im.up;
+        while up != 0 { let st = g.steps[up as usize - 1]; let x = path(g, im.module, up, false); if x != 0 && x != WAIT { self.look(g, x, st.tok); } up = st.up; }
+    }
+}
 
 /// A definition, and where it is visible under the name that was looked up.
 type Seen = (Def, u32);
@@ -118,8 +136,11 @@ fn find(g: &G, im: &Import, strict: bool, last: &mut ((u32, u32), Def)) -> [Seen
 }
 impl Open {
     /// Enters what was found just now. `fin`: nothing else will ever be defined. Returns false if the name is taken.
-    fn settle(&mut self, g: &G, new: [Seen; 2], fin: bool, any: &mut bool) -> bool {
+    fn settle(&mut self, g: &G, new: [Seen; 2], fin: bool, any: &mut bool, fine: &Fine) -> bool {
         let im = &g.imports[self.i as usize];
+        // As rustc does it: the value counts if there is one.
+        let x = if new[1].0 != 0 { new[1].0 } else { new[0].0 };
+        if x != WAIT && im.module >= *g.root && im.flags & XCRATE == 0 && crate::collect::older(g, x) { fine.path(g, im, x); }
         let mut ok = true;
         let e = g.names.at(im.module, im.name);
         for ns in 0..2 {
@@ -158,6 +179,7 @@ impl Imports {
         while !self.more.is_empty() || !self.globs.is_empty() {
             let more = &self.more;
             let w = threads.min(more.len() / N + 1);
+            let fine = &self.fine;
             let part = |i: usize| &more[i * N..more.len().min((i + 1) * N)];
             let found = par::map(w, more.len().div_ceil(N), |_| ((NONE, 0), 0), |last, i| part(i).iter().map(|o| find(g, &g.imports[o.i as usize], strict, last)).collect::<Vec<_>>());
             // Globs go in one after the other, for the order of their lists.
@@ -169,7 +191,7 @@ impl Imports {
                 let (mut left, mut none, mut wide, mut bad, mut any) = (vec![], vec![], vec![], vec![], false);
                 for (o, new) in part(i).iter().zip(&found[i]) {
                     let mut o = *o;
-                    if !o.settle(g, *new, fin && strict, &mut any) { bad.push(o.i); }
+                    if !o.settle(g, *new, fin && strict, &mut any, fine) { bad.push(o.i); }
                     if !o.done(g) { left.push(o); } else if o.nothing() { none.push(o.i); } else if !o.ok { wide.push(o.i); }
                 }
                 (left, none, wide, bad, any)
@@ -186,6 +208,7 @@ impl Imports {
                 if x == 0 || x == WAIT { return true; }
                 let im = &g.imports[*i as usize];
                 if x == mkdef(d::MOD, im.module) { fail(im.tok, "unresolved import: cannot glob-import a module into itself"); }
+                if im.module >= *g.root && crate::collect::older(g, x) { self.fine.path(g, im, x); }
                 let m = g.modules.at(im.module as usize);
                 self.several |= m.globs != 0;
                 m.globs = g.globs.push(Glob { target: x, vis: im.vis, next: m.globs }) + 1;

@@ -22,6 +22,16 @@ one cfg_if 2018 "$V"/cfg-if-*/src/lib.rs
 one libc 2021 "$V"/libc-0.2*/src/lib.rs --cfg 'feature="extra_traits"'
 one hashbrown 2024 "$V"/hashbrown-*/src/lib.rs --cfg 'feature="nightly"' --cfg 'feature="rustc-internal-api"' --cfg 'feature="core"' --cfg 'feature="alloc"'
 one rustc_demangle 2018 "$V"/rustc-demangle-*/src/lib.rs
+[ "$STD_ENV_ARCH" = wasm32 ] || {
+    # What finds the names and lines of a backtrace in the program's file.
+    dep='feature="rustc-dep-of-std"'
+    one adler2 2021 "$V"/adler2-*/src/lib.rs --cfg "$dep"
+    one miniz_oxide 2021 "$V"/miniz_oxide-*/src/lib.rs --cfg "$dep"
+    one memchr 2021 "$V"/memchr-*/src/lib.rs --cfg "$dep"
+    one gimli 2024 "$V"/gimli-*/src/lib.rs --cfg "$dep" --cfg 'feature="read"' --cfg 'feature="read-core"'
+    one object 2018 "$V"/object-*/src/lib.rs --cfg "$dep" $(printf -- '--cfg feature="%s" ' read_core elf macho pe coff unaligned archive)
+    one addr2line 2018 "$V"/addr2line-*/src/lib.rs --cfg "$dep"
+}
 one unwind 2024 "$L"/unwind/src/lib.rs
 one std_detect 2024 "$L"/std_detect/src/lib.rs
 x+=(--extern "alloc=$O/alloc/liballoc")

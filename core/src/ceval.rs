@@ -146,9 +146,10 @@ pub fn eval(g: &G, c: usize) {
     if kc.import != 0 {
         if g.tok(fx.p) == k::EQ { fail(kc.tok - 1, "incorrect `static` inside `extern` block: it cannot have a body"); }
         if g.no_size(ty) { fail(kc.tok + 1, "the size for values of the type of this static cannot be known at compilation time"); }
+        if let Err(e) = crate::glob::guard(|| g.layout(ty)) { if crate::glob::too_big(&e.msg) && !e.msg.starts_with("unsupported") { fail(kc.tok - 1, "extern static is too large for the target architecture"); } }
         kc.obj = g.new_obj(Obj { unset: vec![], bytes: vec![], relocs: vec![], align: g.pw, cst: false, own: c as u32, var: true, val: false });
         g.cells.lock().unwrap().push((kc.obj, c as u32));
-    }
+    } else if kc.kind != 0 && !g.no_size(ty) && !(g.aliased.load(Relaxed) && g.has_opaque(ty, 0)) { crate::glob::moved(0, || kc.tok - 1, || g.layout(ty)); }
     if g.tok(fx.p) != k::SEMI { fail(fx.p, "expected `;`"); }
     fx.finish();
     if fx.bk.on { fx.check_value(c); }
@@ -450,7 +451,7 @@ pub fn disc(g: &G, v: usize) -> i64 {
     x.state = 2;
     let (mut d, top) = (x.disc, { let kd = g.layout(ty).kind; let n = 8 << (kd & 3); if kd & 4 != 0 { i64::MAX >> (64 - n) } else { (u64::MAX >> (64 - n)) as i64 } });
     for j in i + 1..=v {
-        if d == top { fail(a.tok, format!("enum discriminant overflowed: `{}::{}`", g.name(a.name), g.name(g.variants[j].name))); }
+        if d == top { fail(crate::attr::variant_at(g, &a, j as u32 - a.variants), format!("enum discriminant overflowed: `{}::{}`", g.name(a.name), g.name(g.variants[j].name))); }
         d += 1;
         let x = g.variants.at(j);
         (x.disc, x.state) = (d, 2);
@@ -509,7 +510,7 @@ fn read_fields(g: &G, adt: u32) {
             let leak = g.hidden(ty, if a.kind == 3 { a.vis } else { vis }).is_some();
             l.push(Field { name, ty, off: 0, vis: vis | if leak { LEAK } else { 0 } });
             p = fx.p;
-            if p < end { if g.tok(p) != k::COMMA { fail(p, "expected `,`"); } p += 1; }
+            if p < end { if g.tok(p) != k::COMMA { fail(p, if g.tok(p) == k::EQ { "default values on fields are experimental" } else { "expected `,`" }); } p += 1; }
         }
         (first as u32, (l.len() - first) as u32)
     };
@@ -1251,9 +1252,9 @@ impl Vm<'_> {
         let (mut unset, m) = (vec![], &self.mem[i].unset);
         if m.contains(&true) { let mut a = 0; while a < m.len() { if !m[a] { a += 1; continue; } let s = a; while a < m.len() && m[a] { a += 1; } unset.push((s as u32, a as u32)); } }
         let own = if into != NONE { self.g.ob(into as usize).own } else { NONE };
-        // What has no size cannot be changed either, see `link::NOWHERE`.
-        let none = bytes.is_empty() && into == NONE && heap == 0;
-        let x = Obj { bytes, unset, relocs, align: self.mem[i].align.max(1), cst: cst || none, own, var: self.stat && !none, val: !self.stat || none };
+        // In a static, too, what has no size is nowhere: see `Obj::nowhere`.
+        let none = into == NONE && bytes.is_empty();
+        let x = Obj { bytes, unset, relocs, align: self.mem[i].align.max(1), cst, own, var: self.stat && !none, val: !self.stat || none };
         self.mem[i].id = if into != NONE { fill(self.g, into, x); into } else { self.g.obj(x) };
         self.mem[i].id
     }
