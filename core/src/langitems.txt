@@ -5,14 +5,11 @@ Break Variant
 CStr Struct
 Context Struct
 Continue Variant
-Deref Trait 0
-DynTrait Struct
 Err Variant
 Fn Trait 1
 FnPtr Struct
 From Trait 1
 None Variant
-OffsetOf Fn 1
 Ok Variant
 Option Enum
 Ordering Enum 0
@@ -37,7 +34,6 @@ ResumeTy Struct
 Some Variant
 String Struct
 Try Trait
-VariantId Struct
 add Trait 1
 add_assign Trait 1
 alloc_layout Struct
@@ -65,12 +61,10 @@ call_once_future AssocTy 1
 call_ref_future AssocTy 2
 clone Trait
 clone_fn Method
-clone_from_fn Method
 code ForeignTy
 coerce_pointee_validated Trait 0
 coerce_shared Trait 1
 coerce_unsized Trait 1+
-compare_bytes Fn 0
 compiler_copy Fn 2
 compiler_move Fn 2
 complex Struct 1
@@ -86,16 +80,12 @@ coroutine_return AssocTy 1
 coroutine_state Enum
 coroutine_yield AssocTy 1
 covariant_unsafe_cell Struct 1
-debug Trait 0
 default_trait1 Trait
 default_trait2 Trait
 default_trait3 Trait
 default_trait4 Trait
-deref
+deref Trait 0
 deref_mut Trait 0
-deref_place Trait 0
-deref_place_deref_place Method
-deref_place_pointee_handle AssocTy
 deref_pure Trait 0
 deref_target AssocTy
 destruct Trait
@@ -108,7 +98,7 @@ drop Trait
 drop_glue Fn 1
 dyn_metadata Struct
 eh_personality Fn
-eq Trait 0
+eq Trait 1
 f16b Struct 0
 field Trait 0
 field_base AssocTy 0
@@ -116,20 +106,13 @@ field_offset AssocConst 0
 field_representing_type Struct 3
 field_type AssocTy 0
 fn
-fn_addr_addr_fn Method
-fn_addr_as_ptr Method
-fn_addr_trait Trait 0
 fn_mut Trait 1
 fn_once Trait 1
 fn_once_output AssocTy
-fn_ptr_as_ptr
+fn_ptr_as_ptr Method
 fn_ptr_from_ptr Method
 fn_ptr_trait Trait 0
-fn_static Trait 0
-fn_static_as_fn Method
-fn_static_fn_ptr AssocTy
-fn_static_instance AssocConst
-forget Trait
+fn_static Trait 1
 format_argument Struct
 format_arguments Struct
 freeze Trait 0
@@ -150,7 +133,6 @@ into_iter Method
 into_try_type Fn
 iterator Trait 0
 legacy_receiver Trait
-local_handle Struct 1
 manually_drop Struct 1
 maybe_dangling Struct 1
 maybe_uninit Union
@@ -158,7 +140,6 @@ mem_align_const AssocConst 0
 mem_size_const AssocConst 0
 meta_sized Trait 0
 metadata_type AssocTy
-move_trait Trait
 mul Trait 1
 mul_assign Trait 1
 neg Trait 0
@@ -166,7 +147,7 @@ new_unchecked Method
 next Method
 non_null Struct 1
 not Trait 0
-offset_of
+offset_of Fn 1
 owned_box Struct 1+
 panic Fn 0
 panic_bounds_check Fn 0
@@ -204,25 +185,18 @@ panic_misaligned_pointer_dereference Fn 0
 panic_nounwind Fn 0
 panic_null_pointer_dereference Fn
 panic_null_reference_constructed Fn
-partial_eq Trait 1
 partial_ord Trait 1
 phantom_data Struct 1
 pin
 pointee_sized Trait 0
 pointee_trait Trait
 poll Method
-ppcf128 Struct
-project_place Trait 1
-project_place_project_place Method
-project_place_projected AssocTy
 range_inclusive_new Method
-raw_eq Fn 1
 reborrow Trait 0
 receiver Trait
 receiver_target AssocTy
 rem Trait 1
 rem_assign Trait 1
-send Trait 0
 shl Trait 1
 shl_assign Trait 1
 shr Trait 1
@@ -241,9 +215,8 @@ trivial_clone Trait
 try_as_dyn Trait 1
 tuple_trait Trait 0
 type_id Struct
-type_info
+type_info Struct
 type_info_generic Enum
-type_kind Enum
 unpin Trait
 unsafe_cell Struct
 unsafe_pinned Struct
@@ -252,6 +225,3 @@ unsize Trait 1+
 use_cloned Trait
 va_arg_safe Trait
 va_list Struct
-variant_getter Fn 1
-x87_f80 Struct
-x87_f80_raw Struct

@@ -167,7 +167,8 @@ impl Fx<'_> {
                     return v;
                 }
                 P::MinMax(..) => self.p = q,
-                _ => self.err("expected constant in pattern"),
+                P::Var(_) => fail(q, format!("the variable `{}` is only known when the program runs, and cannot be used in a pattern", self.path_text(q, self.p))),
+                _ => self.unknown_pat(q),
             }
             let e = self.path_expr(NONE, ND);
             self.must(ty, e.ty());
@@ -181,7 +182,7 @@ impl Fx<'_> {
         if self.wide(e.ty()) { let h = self.halves(e); return self.wval(h).unwrap() as i128; }
         let v = self.s(e);
         if rk(v) == TMP { let i = self.b.insts[ri(v)]; if i.op == op::FCONST { return self.b.cval(if self.fkind(e.ty()) == KF32 { i.b } else { i.a }).unwrap() as i128; } }
-        self.b.cval(v).unwrap() as i128
+        self.lit(v).unwrap() as i128
     }
     fn unary_lit(&mut self, ty: Ty) -> E { let neg = self.eat(k::MINUS); if neg { self.neg = self.p; } if !matches!(self.t() & 63, k::INT | k::INTBIG | k::FLOAT | k::CHAR | k::BYTE) && self.t() != kw(s::TRUE) && self.t() != kw(s::FALSE) { self.err("expected pattern"); } let e = self.primary(ty, ND); if neg { self.negs.push((e.ty(), self.p - 1)); } if neg && self.wide(e.ty()) { return self.wneg(e, true); } if neg && self.is_flo(e.ty()) { let r = self.s(e); return E::new(e.ty(), S(match self.b.cval(r) { Some(v) => { let v = self.fneg(e.ty(), v); self.imm(v) } _ => self.e1(op::NEG, e.ty(), r, 0) })); } if neg { let S(r) = e.v() else { unreachable!() }; let v = self.b.cval(r).unwrap(); return E::new(e.ty(), S(self.imm(v.wrapping_neg()))); } e }
     pub(super) fn strip(&mut self, mut e: E, mut mode: u32) -> (E, u32) {
@@ -246,7 +247,7 @@ impl Fx<'_> {
                     let (e, mode) = self.strip(e, mode);
                     if self.p == end { self.must(t::UNIT, e.ty()); self.p += 1; return; }
                     let e = if e.ty() & LOCAL != 0 && matches!(self.lk(e.ty()), Lt::Var) { self.tuple_shape(e.ty(), end); e.typed(self.sh(e.ty())) } else { e };
-                    let Lt::Tuple(s0, n) = self.lk(e.ty()) else { self.uncover_for(e.ty(), e.ty()); let m = format!("expected `{}`, found tuple pattern", self.tn(e.ty())); self.err(m) };
+                    let Lt::Tuple(s0, n) = self.lk(e.ty()) else { self.uncover_for(e.ty(), e.ty()); let m = format!("mismatched types: expected `{}`, found a tuple", self.tn(e.ty())); self.err(m) };
                     let (p, o) = self.place(e);
                     let (mut i, mut rest) = (0, false);
                     let nd = self.pnote(pn::REC, e.ty(), n as i128, 0);
@@ -267,7 +268,7 @@ impl Fx<'_> {
             }
             k::IDENT | k::KW | k::LT | k::SHL | k::NTO | k::PATH if match t & 63 { k::PATH => !self.at_mac_path(), k::KW => matches!(t >> 6, s::SELFTY | s::SELF | s::CRATE | s::SUPER | s::NPRE..), k::NTO => self.nt_kind() == fr::PATH, _ => true } => {
                 let start = self.p;
-                let (td, mut vd) = match self.path() { P::Def(a, b) => (a, b), P::MinMax(..) => (0, 0), P::Mac => return self.mac_pat(e, mode, fl), P::Par(..) => fail(start, "const parameters cannot be referenced in patterns"), _ => { fail(start, "expected pattern") } };
+                let (td, mut vd) = match self.path() { P::Def(a, b) => (a, b), P::MinMax(..) => (0, 0), P::Mac => return self.mac_pat(e, mode, fl), P::Par(..) => fail(start, "const parameters cannot be referenced in patterns"), _ => self.not_pat(start) };
                 let nx = self.t() & 63;
                 if vd == 0 && td == 0 || matches!(nx, k::DOT2 | k::DOT2EQ) { let (e, _) = self.strip(e, mode); self.p = start; return self.range_or_lit(e, fl); }
                 if dk(vd) == d::CONST && nx == k::LC && td != 0 { vd = 0; }
@@ -278,7 +279,7 @@ impl Fx<'_> {
                 let vd = if nx == k::LC { braced(td, vd) } else { vd };
                 let td = self.unalias(td);
                 let x = if nx == k::LC && dk(vd) != d::VARIANT { match (dk(td) == d::TYPE && di(td) >= t::NPRIM as usize).then(|| self.g.tys[di(td)]) { Some(Tk::Struct(a)) => mkdef(d::CTOR, a), _ => fail(start, "expected struct pattern") } } else { vd };
-                if !matches!(dk(x), d::VARIANT | d::CTOR) { fail(start, "expected pattern"); }
+                if !matches!(dk(x), d::VARIANT | d::CTOR) { self.not_pat(start); }
                 if self.bk.on { self.jot(jot::PATH, start, x, self.p); }
                 let own = self.pty;
                 let (ty, fields, n, kind) = self.ctor(x, own);
@@ -294,7 +295,7 @@ impl Fx<'_> {
                     if scalar { let e = if self.incl { self.leaf(e) } else { e }; let e = self.pre0::<false>(e); let a = self.s(e); if self.incl { self.peek_at(Some(a)); } self.test(op::EQ, ty, a, c, fl); }
                     else { if self.incl { self.note_all(pl.0, pl.1, ty); } let c = self.has(ty, pl.0, pl.1, di(x) as u32); if fl != 0 { self.br(false, c, fl); } if self.dr { self.is_variant(pl.0, pl.1, ty, di(x) as u32, fl); } }
                 }
-                if nx != k::LP && nx != k::LC { if kind != 2 { self.err("expected fields in pattern"); } return; }
+                if nx != k::LP && nx != k::LC { if kind != 2 { fail(start, format!("`{}` has fields, which its pattern must have too", self.path_text(start, self.p))); } return; }
                 let end = self.p + (self.t() >> 6);
                 self.p += 1;
                 let uni = kind == 0 && dk(x) != d::VARIANT && self.g.adts[di(x)].repr & crate::attr::UNION != 0;
