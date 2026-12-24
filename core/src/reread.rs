@@ -1266,6 +1266,10 @@ impl<'a, 'g> Reader<'a, 'g> {
     fn bind(&mut self, l: &[Bound], take: bool, set: bool) {
         if take { for b in l {
             if b.from == NONE { continue; }
+            if self.ty(b.from) == t::NEVER {
+                self.take(V::Place(b.from, b.tk), false);
+                continue;
+            }
             let what = match b.mode {
                 REF => Do::Ref,
                 MUTREF => Do::Mut,
@@ -1622,11 +1626,13 @@ impl<'a, 'g> Reader<'a, 'g> {
         while self.nodes[*way.last().unwrap() as usize].par != NONE { way.push(self.nodes[*way.last().unwrap() as usize].par); }
         way.reverse();
         if whole { return way[0]; }
+        // Nothing moves out of what has a `Drop`; it can be copied from there.
+        let moves = value && self.moves(self.ty(n));
         for w in way.windows(2) {
             let (up, x) = (&self.nodes[w[0] as usize], &self.nodes[w[1] as usize]);
             let ends = match x.el {
                 El::Deref => value || self.pointer(up.ty) && self.g.deref(up.ty).0 > MUTREF,
-                El::Field(f) if f & PART == 0 && up.ty != NONE && mods(up.ty) == 0 => self.g.adt(up.ty).is_some_and(|a| a.kind == 3 || a.repr & crate::attr::UNION != 0 || a.drop != 0 && value || self.g.packed.load(std::sync::atomic::Ordering::Relaxed)),
+                El::Field(f) if f & PART == 0 && up.ty != NONE && mods(up.ty) == 0 => self.g.adt(up.ty).is_some_and(|a| a.kind == 3 || a.repr & crate::attr::UNION != 0 || a.drop != 0 && moves || self.g.packed.load(std::sync::atomic::Ordering::Relaxed)),
                 El::Field(_) => false,
                 _ => true,
             };
