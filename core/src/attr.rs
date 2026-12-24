@@ -52,6 +52,8 @@ pub const TRACK: u32 = ALWAYS;
 pub const FEAT: u32 = BUILTIN;
 /// Before a fn: `#[inline]`.
 pub const HINT: u32 = INERT;
+/// Before a static: its fns are called before `main`.
+pub const EARLY: u32 = INERT;
 /// Before a fn: `#[inline(never)]` or `#[cold]`.
 pub const NEVER: u32 = DEFAULT;
 /// Before a trait: `#[marker]`, its impls may overlap.
@@ -273,7 +275,7 @@ pub fn plain(g: &G, p: u32, end: u32, n: &str, r: &mut u32) {
                 _ => malformed(g, p, end),
             }
         }
-        "link_section" if !lib => section(g, p, end),
+        "link_section" if !lib => section(g, p, end, r),
         "alloc_error_handler" | "ffi_const" | "ffi_pure" | "linkage" | "panic_runtime" | "needs_allocator" | "needs_panic_runtime" | "default_lib_allocator" | "unstable_removed" if lib => {}
         "lang" if lib => {}
         // There is one thread.
@@ -308,17 +310,34 @@ pub fn shows_captures(g: &G, mut q: u32) -> bool {
     false
 }
 pub fn mark(g: &G, p: u32, end: u32) { g.marks.lock().unwrap().push((p, end)); }
-/// `link_section = "..."`: where something is does not matter, but for what is called before `main`. Who asks for the start of a section gets an error, as there is no such symbol.
+/// `link_section = "..."`: where something is does not matter, but for a static with fns that are called before `main`, see `Fx::before_main`. Who asks for the start of a section gets an error, as there is no such symbol.
 #[cold]
-fn section(g: &G, p: u32, end: u32) {
+fn section(g: &G, p: u32, end: u32, r: &mut u32) {
     let v = str_bytes(g.lit(value(g, p, end)), 0);
     if v.contains(&0) { fail(p, "`link_section` may not contain null characters"); }
     if g.target.os == "macos" {
         let l: Vec<_> = v.split(|c| *c == b',').map(|x| x.trim_ascii()).collect();
         if l.len() < 2 || l[0].len() > 16 || !(1..=16).contains(&l[1].len()) { fail(p, "invalid Mach-O section specifier"); }
     }
+    // In a library of Rust's this is for programs whose `main` is not of Rust.
+    if early(g, &v).is_some() { if !crate::inside() { *r |= EARLY; } return; }
     let has = |n: &[u8]| v.windows(n.len()).any(|w| w == n);
     if [&b"init_array"[..], b"fini_array", b".ctors", b".dtors", b"mod_init_func", b"mod_term_func", b".CRT$", b".init", b".fini"].iter().any(|n| has(n)) { refuse(g, end, p, "unsupported: code that runs before `main`"); }
+}
+/// Is a static in section `v` a list of fns that the loader calls before `main`? Which come first: `.init_array.100` is before `.init_array.200` and that before `.init_array`.
+fn early(g: &G, v: &[u8]) -> Option<u32> {
+    match g.target.os {
+        "macos" => { let mut l = v.split(|c| *c == b',').skip(1).map(|x| x.trim_ascii()); (l.next() == Some(b"__mod_init_func") && l.next().is_none_or(|x| x == b"mod_init_funcs")).then_some(1 << 16) }
+        "linux" | "freebsd" => { let n = v.strip_prefix(b".init_array")?; if n.is_empty() { return Some(1 << 16); } std::str::from_utf8(n.strip_prefix(b".")?).ok()?.parse::<u16>().ok().map(|n| n as u32) }
+        _ => None
+    }
+}
+/// The same of the static with the attributes at `p..end`, in place of a name in `G::exports`.
+#[cold]
+pub fn early_rank(g: &G, p: u32, end: u32) -> u32 {
+    let mut r = 0;
+    each(g, p, end, &mut |p, end| if g.name(g.tok(p) >> 6) == "link_section" { r = early(g, &str_bytes(g.lit(value(g, p, end)), 0)).unwrap_or(0); });
+    FIRST | r
 }
 /// Calls `f` with where the name is of each attribute in front of the one that `p` is in.
 #[cold]
@@ -743,6 +762,8 @@ impl G {
 /// `EXT`: none of these, for statics. `OWN` is also set in `G::exports` for statics.
 /// In `G::exports`, in place of a name: the static is the global allocator.
 pub const ALLOCATOR: u32 = u32::MAX - 1;
+/// From here on: the static is for `G::early`, with its rank.
+pub const FIRST: u32 = 255 << 24;
 /// The same of `#[panic_handler]`.
 pub const HANDLER: u32 = u32::MAX - 2;
 /// `Func::import` of what the real alloc declares, which has a body then: does nothing | the four fns of the global allocator, up to `TOALLOC3`.

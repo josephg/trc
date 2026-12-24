@@ -546,7 +546,7 @@ impl<'g> Collect<'g> {
                 self.define(name, mkdef(d::TRAIT, id), 0, vis, at);
             }
             s::CONST => { let (n, c) = self.konst(0); if n != s::UNDERSCORE { self.define(n, 0, c, vis, at); } }
-            s::STATIC => { let m = self.eat(kw(s::MUT)); let at = self.p; let (n, c) = self.konst(1 + m as u8); if flags & attr::SYMBOL != 0 { self.symbol(first, start, c, false); } if flags & attr::GALLOC != 0 { self.o.exports.push((di(c) as u32 | attr::OWN, attr::ALLOCATOR)); } self.define(n, 0, c, vis, at); }
+            s::STATIC => { let m = self.eat(kw(s::MUT)); let at = self.p; let (n, c) = self.konst(1 + m as u8); if flags & attr::SYMBOL != 0 { self.symbol(first, start, c, false); } if flags & (attr::GALLOC | attr::EARLY) != 0 { self.special(first, start, c, flags); } self.define(n, 0, c, vis, at); }
             s::TYPE => { let n = self.ident(); let lt = self.lt(); let (gt, np) = self.skip_generics(); self.to_eq(); if gt != 0 && matches!(self.t(), k::GE | k::SHREQ) { self.p += 1; } else { self.want(k::EQ, "`=`"); } self.o.aliases.push(Alias { module: self.m, tok: self.p, ty: 0, state: 0, gt, lt, np }); let a = self.o.aliases.len() as u32 - 1; self.define(n, mkdef(d::ALIAS, a), 0, vis, at);
                 let q = self.p; self.skip_to_semi(); self.heads(start); if let Some(q) = (q..self.p).find(|q| g.tok(*q) == kw(s::WHERE)) { fail(q, "where clauses are not allowed after the type for type aliases"); } }
             _ => { self.p = start; if at_mac(g, start) { return self.mac(flags, true, &mut |c, e| c.items(e)); } fail(start, if self.asyn(start) { "expected `extern` or `fn`, found `async`" } else { "expected item" }) }
@@ -587,6 +587,13 @@ impl<'g> Collect<'g> {
         let (f, st) = (di(f) as u32, dk(f) == d::CONST);
         let Some(n) = attr::symbol(self.g, p, end, ext) else { return };
         if st { self.o.exports.push((f | attr::OWN, n)); } else if self.o.fns[f as usize].gt == 0 { self.o.exports.push((f, n)); }
+    }
+    /// Static `c`, with the attributes at `p..end`, is the global allocator or a list of fns to call before `main`.
+    #[cold]
+    fn special(&mut self, p: u32, end: u32, c: Def, flags: u32) {
+        let c = di(c) as u32 | attr::OWN;
+        if flags & attr::GALLOC != 0 { self.o.exports.push((c, attr::ALLOCATOR)); }
+        if flags & attr::EARLY != 0 { self.o.exports.push((c, attr::early_rank(self.g, p, end))); }
     }
     /// Fn `f` is `name` of module `from` on wasm: both are its name for the linker, with a zero between them.
     #[cold]
@@ -1951,7 +1958,11 @@ fn put(g: &G, p: &Piece, b: &Base, mods: &Mods) -> Vec<(u32, u32)> {
     }
     let bare = |x: &Fun| x.tr & (INTRF | CDEF) == INTRF;
     if p.fns.iter().any(bare) { g.bare.lock().unwrap().extend((0..p.fns.len()).filter(|&i| bare(&p.fns[i])).map(|i| b.fns + i as u32)); }
-    if !p.exports.is_empty() { g.exports.lock().unwrap().extend(p.exports.iter().filter(|x| !attr::llvm(g, **x, b.fns)).map(|x| (x.0 + if x.0 & attr::OWN != 0 { b.consts } else { b.fns }, x.1))); }
+    if !p.exports.is_empty() {
+        let early = |x: &(u32, u32)| (attr::FIRST..attr::HANDLER).contains(&x.1);
+        g.early.lock().unwrap().extend(p.exports.iter().filter(|x| early(x)).map(|x| ((x.0 & !attr::OWN) + b.consts, x.1)));
+        g.exports.lock().unwrap().extend(p.exports.iter().filter(|x| !early(x) && !attr::llvm(g, **x, b.fns)).map(|x| (x.0 + if x.0 & attr::OWN != 0 { b.consts } else { b.fns }, x.1)));
+    }
     for (i, x) in p.consts.iter().enumerate() {
         let (tr, self_ty, igt, np) = of(x.tr);
         g.consts.set(b.consts as usize + i, Konst { name: x.name, module: md(x.module), self_ty, tok: x.tok, import: if x.kind & 4 != 0 { attr::EXT } else { 0 }, ty: NONE, state: 0, kind: x.kind & 3, unsaf: x.kind & 3 == 2 || x.kind & 12 == 4, val: (x.kind & WEAK != 0) as i64, obj: 0, scalar: false, holds: 0, igt, tr, np, b0: 0, nb: 0, vis: 0, tls: false });

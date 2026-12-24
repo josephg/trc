@@ -489,6 +489,8 @@ pub struct G {
     pub has_static: Phase<bool>, /** see lint.rs */ pub lint: Phase<crate::lint::Lints>,
     /// May names of crates be in the root besides those of the library: was this one given others, or stands on some?
     pub others: Phase<bool>,
+    /// Statics with fns that are called before `main`, and which come first, see `Fx::before_main`.
+    pub early: Mutex<Vec<(u32, u32)>>,
     /// See `ctor_fn`.
     pub ctors: Mutex<HashMap<Def, u32>>,
     pub modules: VArr<Module>,
