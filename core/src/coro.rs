@@ -106,7 +106,7 @@ impl Fx<'_> {
         let mut tys = vec![me];
         if kind != GENR { tys.push(if kind < COR { self.context(tk) } else { rt }); }
         let ret = self.flow_ret(kind, yt, out);
-        let old = std::mem::replace(&mut self.coro, Coro { tk, out, cx: NOREF, env: 0, end: 0, held: vec![], ends: vec![], own: vec![], asy: asy.is_some(), base: asy.unwrap_or(0), kind, yt, rt, arg: None, none: 0, wide: false });
+        let old = std::mem::replace(&mut self.coro, Coro { tk, out, cx: NOREF, env: 0, end: 0, held: vec![], ends: vec![], kept: vec![], own: vec![], asy: asy.is_some(), base: asy.unwrap_or(0), kind, yt, rt, arg: None, none: 0, wide: false });
         self.is_coro = true;
         let e = self.closure_with(tk, mv, &tys, ret, dst, |s, vals| {
             // The first parameter, `Pin<&mut Self>`, says where the captures are.
@@ -309,7 +309,7 @@ impl Fx<'_> {
     #[cold]
     pub(super) fn temps_end(&mut self, from: usize) { let p = self.pos(); for l in from..self.b.locals.len() { if self.b.locals[l].flags & MEM != 0 { self.coro.ends.push((l as u32, p)); } } }
     #[cold]
-    pub(super) fn scope_ends(&mut self, mark: usize) { for i in mark..self.undo.len() { if self.undo[i].0 as usize == *self.g.nsym { continue; } let v = self.scope[self.undo[i].0 as usize]; for v in [v, self.undo[i].1] { if v > self.vbase && (i == mark || v != self.undo[i].1) { let v = self.vars[v as usize - 1].v(); self.out_of_scope(v); } } } }
+    pub(super) fn scope_ends(&mut self, mark: usize) { for i in mark..self.undo.len() { if self.undo[i].0 as usize == *self.g.nsym { continue; } let v = self.scope[self.undo[i].0 as usize]; for v in [v, self.undo[i].1] { if v > self.vbase && (i == mark || v != self.undo[i].1) { let v = self.vars[v as usize - 1].v(); if !matches!(v, L(p, _) if self.coro.kept.contains(&(ri(p) as u32))) { self.out_of_scope(v); } } } } }
     /// The locals that a reference was made to.
     pub(super) fn lent(&self) -> Vec<u32> {
         let at = |mut r: Ref| { while rk(r) == TMP { let x = self.b.insts[ri(r)]; if !matches!(x.op, op::FIELD | op::PADD | op::ELEM) { break; } r = x.a; } (rk(r) == ADDR).then_some(ri(r) as u32) };
