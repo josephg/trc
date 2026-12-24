@@ -255,7 +255,7 @@ class Steps:
             self.add(f"precompiled-{name}", command)
         for name, options in [("", ""), ("-O", PLAIN)]:
             self.add(f"precompiled-realstd{name}", f"tools/precompiled.py -j {self.jobs} {self.compiler} tests/realstd/*.rs -- {options}")
-        self.add("same-image", f"python3 tools/sameimage.py {self.compiler} tests/realstd/{{backtrace_lines,panic_parens,threads}}.rs")
+        self.add("same-image", f"python3 tools/sameimage.py {self.compiler} tests/realstd/{{backtrace_lines,panic_parens,thread_locals}}.rs")
         self.add("std-images", f"python3 tests/std_images.py {self.compiler}")
         self.add("large-frames", f"python3 tests/large_frames.py {self.compiler}")
 

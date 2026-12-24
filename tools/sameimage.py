@@ -25,7 +25,8 @@ def make_images(compiler, directory, threads):
     first = os.path.join(directory, "first.rs")
     with open(first, "w") as f:
         f.write("fn main() {}\n")
-    subprocess.run([copy, first, "-o", os.path.join(directory, "first")], env=env, check=True, capture_output=True, timeout=300)
+    for flags in [], ["-O"]:
+        subprocess.run([copy, first, "-o", os.path.join(directory, "first"), *flags], env=env, check=True, capture_output=True, timeout=300)
     return copy, env
 
 
@@ -35,7 +36,7 @@ def digest(image, number, program, flags):
     out = os.path.join(env["DERUST_CACHE"], f"out{number}")
     done = subprocess.run([compiler, program, "-o", out, *flags], env=env, capture_output=True, timeout=100)
     if done.returncode:
-        return f"exit {done.returncode}: {done.stderr.decode(errors='replace')[:300]}"
+        return f"exit {done.returncode}: {done.stderr.decode(errors='replace')[:150]}"
     with open(out, "rb") as f:
         result = hashlib.sha256(f.read()).hexdigest()
     os.unlink(out)
@@ -59,7 +60,9 @@ def main():
             return program, flags, [digest(image, number, program, flags) for image in images]
 
         for program, flags, results in pool.map(compare, enumerate(cases)):
-            if len(set(results)) > 1:
+            if results[0].startswith("exit") and len(set(results)) == 1:
+                print(f"not compared: {program} {' '.join(flags)}: {results[0]}", flush=True)
+            elif len(set(results)) > 1:
                 bad += 1
                 print(f"DIFFERENT {program} {' '.join(flags)}: {results}", flush=True)
     print(f"{len(cases)} cases, {len(THREADS)} images, {bad} different")
