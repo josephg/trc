@@ -21,4 +21,5 @@ fn main() {
     let t: [(&str, fn(i32) -> i32); 2] = [("g", g), ("h", h)]; println!("{}", t[1].1(4));
     println!("{K:?} {Z:?}"); let _: [!; 0] = [const { panic!() }; 0];
     let p = &[g, h][..]; println!("{}", p[1](9));
+    let q = [g, |_| 2, |_| 3]; println!("{} {}", q[0](4), q[2](4));
 }

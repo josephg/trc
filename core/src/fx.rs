@@ -304,8 +304,9 @@ pub struct Fx<'g> {
     targs: Vec<Ty>, // set by `path` and `postfix`: turbofish arguments of the last segment
     rdst: Dst, // where an in-memory return value goes
     gret: Ref, // saved sret pointer if the return type is a bare parameter
-    asked: std::cell::RefCell<Vec<u32>>, // type variables whose pointers were taken as thin, or as fat if they are in `fatv`
+    asked: std::cell::RefCell<Vec<(u32, bool)>>, // type variables whose pointers were taken as thin, or as fat if they are in `fatv`; or (true) see `late_move`
     pub(super) rems: (Vec<(u32, Ty)>, bool), // the `%` of floats whose type an earlier reading only found out later; was one found in this?
+    movev: Vec<u32>, // types with variables, by number, that an earlier reading of this body found not to be `Copy`
     fatv: Vec<(u32, bool)>, // type variables that an earlier reading of this body found to stand for `str` or a slice, or (true) for a parameter in `openp`
     /// This is the second reading of a generic body, for instances with arguments that have no size. Pointers to the parameters in `openp` are
     /// then thin or fat by instance, as values of the type of a parameter are of a class that only the instance knows: such pointers are kept in memory too.
@@ -439,7 +440,7 @@ type About = (Vec<(Ref, Ty, u32)>, Vec<(Ref, u32, u32)>, Vec<(Ref, u32, Ty, u32)
 impl<'g> Fx<'g> {
     pub fn new(g: &'g G) -> Self {
         Fx { g, opat: 0, own_adt: NONE, bk: Default::default(), lents: vec![], named: vec![], cheads: vec![], cut: (0, NOREF), low: crate::par::low(0), tail: 0, p: 0, st: 0, last_text: (NOREF, 0), macs: !g.side.is_null(), sited: if *g.mac.decls { crate::load::X0 } else { NONE }, home: NONE, up: Default::default(), x: Box::new(X::new(g)), hy: Default::default(), module: 0, self_ty: NONE, b: Body::default(), ret: 0, lt: Default::default(), ltps: Default::default(), kept: vec![], ltl: vec![], vars: vec![], scope: vec![0; *g.nsym + 1], undo: vec![], pls: vec![], loopstack: vec![], cx: vec![], args: vec![],
-            cur: u32::MAX, asked: Default::default(), fatv: vec![], rems: (vec![], false), wide: false, cread: false, unsz: false, thunk: false, relaxes: false, openp: 0, reached: [(0, 0, 0); 16], mrlx: None, pk: false, jl: vec![(0, 0)], astuple: false, gone: 0, elem1: 0, none: false, unal: vec![], argof: 0, argat: 0, argin: (0, 0), kpath: (0, 0), reps: vec![], anys: vec![], cargs: false,
+            cur: u32::MAX, asked: Default::default(), fatv: vec![], movev: vec![], rems: (vec![], false), wide: false, cread: false, unsz: false, thunk: false, relaxes: false, openp: 0, reached: [(0, 0, 0); 16], mrlx: None, pk: false, jl: vec![(0, 0)], astuple: false, gone: 0, elem1: 0, none: false, unal: vec![], argof: 0, argat: 0, argin: (0, 0), kpath: (0, 0), reps: vec![], anys: vec![], cargs: false,
             impls: 0, hid: vec![], hidt: vec![], hiding: false, bare: false, hides: false, defs: vec![], known: vec![], al: 0, alw: 0, opqs: false, chain: (0, 0), held: vec![], unheld: Default::default(), apb: vec![],
             iconsts: vec![], early: vec![], roots: vec![], cpin: vec![], cmut: false, marks: vec![], cold: NONE, pn: vec![], pfi: 0,
             chk: vec![], eqp: NONE, uns: false, lnt: None, sures: vec![], raws: vec![], ub: g.ub, theirs: (NONE, false, false), fmt: 0, fmtm: 0, good: vec![], rawp: NONE, uasg: 0, ltat: 0, lits: vec![], neg: NONE, own: NONE, owna: 0,
@@ -734,7 +735,10 @@ impl<'g> Fx<'g> {
     fn no_len(&self, b: Ty) -> bool { if b & LOCAL == 0 { return self.g.no_size(b); } match self.lt[(b & (LOCAL - 1)) as usize] { Lt::Slice(_) | Lt::Dyn(..) => true, Lt::Var => self.late_var(b & (LOCAL - 1), false), Lt::App(d, ..) if self.g.adts[d as usize].tail != t::UNIT => { let e = self.end_var(b); mods(e) == 0 && e != t::UNIT && (e & LOCAL == 0 && self.g.no_size(e) || e & LOCAL != 0 && self.no_len(e)) } _ => false } }
     /// Are pointers to what variable `v` will stand for fat, or (`open`) of open class? The first reading of a body says no, see `late_fat`.
     #[cold]
-    fn late_var(&self, v: u32, open: bool) -> bool { let mut l = self.asked.borrow_mut(); if l.last() != Some(&v) { l.push(v); } self.fatv.contains(&(v, open)) }
+    fn late_var(&self, v: u32, open: bool) -> bool { let mut l = self.asked.borrow_mut(); if l.last() != Some(&(v, false)) { l.push((v, false)); } self.fatv.contains(&(v, open)) }
+    /// Does a closure that uses up a value of type `t`, not known enough yet to tell, move it? The first reading of a body says no, see `late_fat`.
+    #[cold]
+    pub(super) fn late_move(&self, t: Ty) -> bool { let t = self.sh(t) & (LOCAL - 1); self.asked.borrow_mut().push((t, true)); self.movev.contains(&t) }
     /// Is it a pointer that is thin or fat by instance?
     #[inline]
     pub(crate) fn is_open_ptr(&self, t: Ty) -> bool { self.wide && self.open_ptr(t) }
@@ -824,14 +828,19 @@ impl<'g> Fx<'g> {
         let (a, b) = (self.load(t::USIZE, d.p, 0), self.load(t::USIZE, d.p, self.g.pw));
         E::new(e.ty(), F(a, b))
     }
-    /// Was the answer of `fat_var` wrong for some variable? Then the body, whose variables get the same numbers again, has to be read once more.
+    /// Was the answer of `late_var` or `late_move` wrong for some variable? Then the body, whose variables get the same numbers again, has to be read once more.
     #[cold]
     #[inline(never)]
     fn late_fat(&mut self) -> bool {
         let mut again = false;
-        for v in std::mem::take(self.asked.get_mut()) {
+        for (v, moves) in std::mem::take(self.asked.get_mut()) {
             if v as usize >= self.lt.len() { continue; }
             let t = self.sh(LOCAL | v);
+            if moves {
+                let is = self.builtin(COPY, t) == 0;
+                if is != self.movev.contains(&v) { again = true; if is { self.movev.push(v); } else { self.movev.retain(|x| *x != v); } }
+                continue;
+            }
             let known = mods(t) == 0 && !self.is_var(t);
             if known && t & LOCAL == 0 && self.g.hasj(t) { self.note_open(t | REF << 24); }
             for (is, k) in [(known && self.is_fat(t | REF << 24), false), (known && self.is_open_ptr(t | REF << 24), true)] {
@@ -840,7 +849,7 @@ impl<'g> Fx<'g> {
         }
         again
     }
-    pub(crate) fn unfat(&mut self) { self.fatv.clear(); if !self.rems.0.is_empty() { self.rems.0.clear(); } self.rems.1 = false; }
+    pub(crate) fn unfat(&mut self) { self.fatv.clear(); self.movev.clear(); if !self.rems.0.is_empty() { self.rems.0.clear(); } self.rems.1 = false; }
     /// Reads a body again, by `f`, until all pointers in it were taken for what they are.
     #[inline]
     pub(crate) fn settle_fat<R>(&mut self, mut r: R, mut f: impl FnMut(&mut Self) -> R) -> R {
@@ -5694,9 +5703,17 @@ impl<'g> Fx<'g> {
         if open { code = el == NONE; el = self.newvar(false); }
         let l0 = self.b.locals.len() as u32;
         let (ds, v) = self.aggdst(NONE, dst);
+        let again = |s: &mut Self, ptr: Ty| {
+            s.rewind(&mark);
+            s.d.ext = ext; s.nostruct = ns;
+            s.lt.push(Lt::Array(ptr, 0));
+            s.array_(LOCAL | (s.lt.len() as u32 - 1), dst, 0)
+        };
         let mut n = 0u32;
         while self.p < end {
             if self.t() == k::HASH { self.elem(); continue; }
+            // A closure after a fn item: both are pointers, which says what the closure takes.
+            if n != 0 && open && self.at_clo() && self.is_code(el) { let ptr = self.reify(E::new(el, V::Unit)).ty(); return again(self, ptr); }
             let ne = self.norm(el, false);
             let d = if n == 0 { Dst { p: ds.p, off: ds.off } } else if self.conc(ne) { Dst { p: ds.p, off: ds.off + n * self.g.layout(ne).size } } else { let q = self.addr(ds.p, ds.off); let i = self.imm(n as i64); Dst { p: self.e2(op::ELEM, ne, q, i), off: 0 } };
             let fwd = rk(d.p) != TMP && !(self.dr && n == 0 && !self.is_tail(end));
@@ -5713,10 +5730,7 @@ impl<'g> Fx<'g> {
                 let ptr = self.reify(E::new(w, V::Unit)).ty();
                 // One that is safe becomes unsafe for the second.
                 let ptr = if n == 1 { self.raised(ptr, f).unwrap_or(ptr) } else { ptr };
-                self.rewind(&mark);
-                self.d.ext = ext; self.nostruct = ns;
-                self.lt.push(Lt::Array(ptr, 0));
-                return self.array_(LOCAL | (self.lt.len() as u32 - 1), dst, 0);
+                return again(self, ptr);
             }
             let e = if n != 0 && open && w != f && mods(w) != 0 && mods(f) != 0 {
                 let e = self.rv(e);

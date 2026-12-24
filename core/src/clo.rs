@@ -1226,7 +1226,7 @@ impl Fx<'_> {
             var = x.par;
         }
         let Step::Var(var) = nodes[var as usize].step else { unreachable!() };
-        let mode = if mode == MOVE_ && self.builtin(COPY, ty) != 0 { READ } else { mode };
+        let mode = if mode == MOVE_ && match self.builtin(COPY, ty) { 0 => false, 1 => !self.late_move(ty), _ => true } { READ } else { mode };
         let kind = 3 - mode;
         // The arguments of an `async` closure go into its future.
         let val = mv || mode == MOVE_ || self.coro.asy && var >= self.coro.base;
