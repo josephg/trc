@@ -150,11 +150,12 @@ impl G {
         for i in x.t0..x.t0 + x.nt {
             let a = &self.atys[i as usize];
             if a.name == s::IMPL || self.type_wants_sized(a.tok) { continue; }
-            if self.tok(a.tok) == k::LT { return Some(format!("the associated type `{}` has generic parameters", n(a.name))); }
+            // `a.tok` is behind them.
+            if a.tok != 0 && self.tok(a.tok - 1) == k::GT && self.tok(a.tok - 2) != k::LT { return Some(format!("the associated type `{}` has generic parameters", n(a.name))); }
         }
         for f in x.f0..x.f0 + x.nf {
             let y = &self.fns[f as usize];
-            if self.wants_sized(y) { continue; }
+            if self.wants_sized(y) || crate::collect::is_final(self, y.sig) { continue; }
             let name = n(y.name);
             if !y.has_self { return Some(format!("the associated function `{name}` has no `self` parameter")); }
             let ps = self.tylist.slice(y.params as usize, y.nparams as usize);
@@ -273,10 +274,10 @@ impl G {
         let tr = self.fns[f as usize].tr - 1;
         // Those have a slot of another kind: `FSPREAD`.
         if tr.wrapping_sub(FNONCE) <= FN - FNONCE { return false; }
-        self.virt(tr, self.on_self(l[0], &l[1..self.traits[tr as usize].np as usize]))
+        self.virt(tr, self.on_self(l[0], &l[1..self.traits[tr as usize].np as usize])) && !crate::collect::is_final(self, self.fns[f as usize].sig)
     }
     /// Has fn `f` of a trait a slot?
-    pub fn has_slot(&self, f: u32) -> bool { let x = &self.fns[f as usize]; x.has_self && x.np == x.nig && !self.wants_sized(x) }
+    pub fn has_slot(&self, f: u32) -> bool { let x = &self.fns[f as usize]; x.has_self && x.np == x.nig && !self.wants_sized(x) && !crate::collect::is_final(self, x.sig) }
     /// Has fn `f` of trait `tr` a bound that is wrong for these arguments, so that nobody can call it?
     fn no_slot(&self, f: u32, tr: u32, args: Ty) -> bool {
         let x = &self.fns[f as usize];

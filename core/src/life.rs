@@ -465,7 +465,7 @@ pub fn bodies(g: &G) {
         if g.tok(q) & 63 == k::LP { w.module = g.fns[f].module; w.nested(q, u32::MAX, M::Any); continue; }
         let n = g.tok(q);
         // Any list of parameters since then may be of a `for` or an item there.
-        let named = |a: u32, b: u32| (a..b).any(|p| g.tok(p) == n && matches!(g.tok(p - 1), k::LT | k::COMMA));
+        let named = |a: u32, b: u32| (a..b).any(|p| g.tok(p) == n && (matches!(g.tok(p - 1), k::LT | k::COMMA) || g.tok(p - 1) & 63 == k::RB));
         let im = of.get(&f).copied().unwrap_or(0);
         let sig = g.fns[f].sig;
         if !(named(b, q) || named(w.back(sig), sig) || im != 0 && named(im, g.skip_angles(im))) { undeclared(g, q); }

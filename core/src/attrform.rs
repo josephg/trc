@@ -81,8 +81,8 @@ pub fn check(g: &G, p: u32, end: u32, n: &str, variant: bool) {
         },
         "crate_name" => if is_str(g, p + 2) && g.tok(p + 1) == k::EQ { if text(g, p + 2).is_empty() && on_top(g, p) { fail(p, "crate name must not be empty"); } in_cfg(g, p, n); },
         "crate_type" => in_cfg(g, p, n),
-        "register_tool" => {
-            if place != 32 { return refuse(g, end, p, "crate-level attribute should be an inner attribute: add an exclamation mark: `#![register_tool]`"); }
+        "register_tool" | "register_attribute_tool" | "register_lint_tool" => {
+            if place != 32 { return refuse(g, end, p, "crate-level attribute should be an inner attribute: add an exclamation mark"); }
             if !list || (p + 2..end - 1).any(|q| g.tok(q) & 63 != if (q - p) % 2 == 0 { k::IDENT } else { k::COMMA }) { bad(); }
         }
         "feature" => if on_top(g, p) { let mut l = vec![]; let e = end - 1; let top = g.mac.top.load(std::sync::atomic::Ordering::Relaxed);
@@ -94,6 +94,13 @@ pub fn check(g: &G, p: u32, end: u32, n: &str, variant: bool) {
 }
 /// The attributes `#![..]` of the crate from `q` to `p`.
 fn each_top(g: &G, mut q: u32, p: u32, f: &mut dyn FnMut(u32, u32)) { while q < p && g.tok(q) == k::HASH && g.tok(q + 1) == k::BANG { let e = q + 2 + (g.tok(q + 2) >> 6); if e > p { return; } each(g, q + 1, e, &mut |a, b| f(a, b)); if g.tok(q + 3) & 63 == k::IDENT { f(q + 3, e); } q = e + 1; } }
+/// Has an attribute of the crate before `p` registered `n` as a tool with attributes?
+pub(crate) fn is_tool(g: &G, n: u32, p: u32) -> bool {
+    let mut found = false;
+    let top = g.mac.top.load(std::sync::atomic::Ordering::Relaxed);
+    each_top(g, top, p, &mut |q, e| found |= matches!(word(g, q), "register_tool" | "register_attribute_tool") && (q + 2..e).any(|q| g.tok(q) == n));
+    found
+}
 /// Crate attributes that `cfg_attr` may not make.
 fn in_cfg(g: &G, p: u32, n: &str) { let mut q = g.mac.top.load(std::sync::atomic::Ordering::Relaxed); if !on_top(g, p) { return; } while q < p && g.tok(q) == k::HASH && g.tok(q + 1) == k::BANG { let e = q + 2 + (g.tok(q + 2) >> 6); if p < e { if g.tok(q + 3) == tok(k::IDENT, s::CFG_ATTR) { fail(p, format!("the `{n}` attribute is forbidden within a `cfg_attr` attribute")); } return; } q = e + 1; } }
 /// Has the item of the attribute at `p`, before or after it, another one for which `f`?
