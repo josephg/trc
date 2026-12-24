@@ -651,9 +651,29 @@ impl<'g> Collect<'g> {
                 if flags & attr::SYMBOL != 0 { self.symbol(first, start, c, true); }
                 self.define(n, 0, c, vis, at); continue;
             }
+            if self.t() == kw(s::TYPE) { self.extern_type(vis); continue; }
             self.want(kw(s::FN), "`fn`"); let at = self.p; let (n, f) = self.func(1); self.o.fns[di(f)].tr |= if safe { 0 } else { UNSAFE } | if c { 0 } else { RUST } | if flags & attr::TRACK != 0 { TRACKED } else { 0 }; if flags & attr::SYMBOL != 0 { self.symbol(first, start, f, true); } if let Some(m) = self.from { self.import_from(m, f, n); } self.define(n, 0, f, vis, at);
         }
         true
+    }
+    /// `type T;`: a struct without fields, but nothing that needs its size may use it.
+    #[cold]
+    fn extern_type(&mut self, vis: u32) {
+        let g = self.g;
+        g.needs(self.p, EXTTY);
+        self.p += 1;
+        let at = self.p; let name = self.ident();
+        match self.t() & 63 {
+            k::LT => fail(self.p, "`type`s inside `extern` blocks cannot have generic parameters"),
+            k::COLON => fail(self.p, "bounds on `type`s in `extern` blocks have no effect"),
+            k::EQ => fail(self.p, "incorrect `type` inside `extern` block"),
+            _ if self.t() == kw(s::WHERE) => fail(self.p, "`type`s inside `extern` blocks cannot have `where` clauses"),
+            _ => {}
+        }
+        let id = self.o.adts.len() as u32;
+        self.define(name, mkdef(d::TYPE, id), 0, vis, at);
+        self.o.adts.push(Adt { tail: t::UNIT, name, module: self.m, tok: self.p, ty: 0, fields: 0, nfields: 0, kind: 2, thin: 0, state: 0, lang: 0, der: 0, derive: 0, repr: attr::FOREIGN, variants: self.o.variants.len() as u32, nvariants: 0, gt: 0, lt: 0, np: 0, f0: 0, nf: 0, wh: 0, b0: 0, nb: 0, drop: 0, vis });
+        self.want(k::SEMI, "`;`");
     }
     /// `tr`: of a trait; `ctr`: of a `const impl`.
     fn impl_items(&mut self, end: u32, tr: bool, ctr: bool) -> bool {

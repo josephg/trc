@@ -148,7 +148,8 @@ pub struct Glob { pub target: Def, pub vis: u32, pub next: u32 }
 pub struct Field { pub name: u32, pub ty: Ty, pub off: u32, pub vis: u32 /* module in which it is visible, `LEAK` */ }
 #[derive(Clone, Copy)]
 pub struct Adt { pub tail: Ty /* `G::tail_type`, in terms of its own parameters: known with the fields */, pub name: u32, pub module: u32, pub tok: u32, pub ty: Ty, pub fields: u32, pub nfields: u32, pub kind: u8 /* 0 named 1 tuple 2 unit 3 enum */, pub thin: u8 /* may travel as a field of it: 1 `repr(transparent)`, 2 like `Option`, 3 `Box`, see `G::inner` */, pub state: u8 /* of the list of fields: 0 not read, 1 being read, 2 there */, pub lang: u8 /* index in `LANGS` + 1 */, pub der: u8 /* per `DERIVES` */, pub derive: u8 /* bit per builtin trait: derived; from `HAND` on: implemented by hand */, pub repr: u32 /* see `attr::repr` */, pub variants: u32, pub nvariants: u32, pub gt: u32 /* token of `<`, or 0 */, pub lt: u32 /* the same, if there are lifetimes in the list */, pub np: u32, pub f0: u32, pub nf: u32 /* all fields of all variants */, pub wh: u32 /* token of `where`, or 0 */, pub b0: u32, pub nb: u32, pub drop: u32 /* its impl of `Drop` + 1, or 0 */, pub vis: u32 }
-pub const SIZED: u8 = 1; pub const OPEN_TAIL: u8 = 2; pub const LEN_TAIL: u8 = 3; pub const DYN_TAIL: u8 = 4;
+pub const SIZED: u8 = 1; pub const OPEN_TAIL: u8 = 2; pub const LEN_TAIL: u8 = 3; pub const DYN_TAIL: u8 = 4; /// A type of an `extern` block: it has no size, but pointers to it have nothing more.
+pub const THIN_TAIL: u8 = 5;
 #[derive(Clone, Copy)]
 pub struct Variant { pub name: u32, pub adt: u32, pub disc: i64 /* see `G::disc` */, pub fields: u32, pub nfields: u32, pub tok: u32 /* after the `=`, or 0 */, pub kind: u8, pub state: u8 /* of `disc`: 0 not known, 1 being evaluated, 2 known */, pub dflt: bool /* that of `derive(Default)` */ }
 #[derive(Clone, Copy)]
@@ -1477,7 +1478,7 @@ impl G {
     fn matr(&self, p: Ty, t: Ty, b: &mut [Ty], rlx: u64) -> bool {
         if !self.hasv(p) { return p == t; }
         if mods(p) != 0 { if mods(t) == 0 { return false; } let ((kp, ip), (kt, it)) = (self.deref(p), self.deref(t)); return kp == kt && self.matr(ip, it, b, rlx); }
-        if let Tk::Param(i) = self.tys[p as usize] { let x = &mut b[i as usize]; if *x == NONE { *x = t; } return *x == t && !(mods(t) == 0 && (i > 63 || rlx >> i & 1 == 0) && self.no_size(t)); }
+        if let Tk::Param(i) = self.tys[p as usize] { let x = &mut b[i as usize]; if *x == NONE { *x = t; } return *x == t && !(mods(t) == 0 && (i > 63 || rlx >> i & 1 == 0) && self.lacking(t)); }
         if let Tk::Proj(..) = self.tys[p as usize] { return true; } // compared when all parameters are bound
         if mods(t) != 0 { return false; }
         let mut list = |a: u32, c: u32, n: u32| (0..n).all(|i| self.matr(self.tylist[(a + i) as usize], self.tylist[(c + i) as usize], b, rlx));
@@ -1579,7 +1580,7 @@ impl G {
         if t & LOCAL != 0 { return 1; }
         if seen.contains(&(tr, t)) || env.iter().any(|b| (b.tr, b.args) == (tr, t)) { return 2; }
         // `Sized`, which only bounds on other types than parameters say.
-        if tr == self.lang[La::TSIZED as usize] { return !(self.no_size(t) || self.open_proj(t)) as u8 * 2; }
+        if tr == self.lang[La::TSIZED as usize] { return !(self.lacking(t) || self.open_proj(t)) as u8 * 2; }
         let n = seen.len();
         let up = Above::new(self, tr, t, n == 0);
         seen.push((tr, t));
@@ -1628,6 +1629,7 @@ impl G {
             Tk::Closure(c, _) if tr == self.lang[La::UNPIN as usize] && self.clos[c as usize].kind == CORO => 0,
             // The captures are a tuple in rustc: one step more.
             Tk::Closure(c, a) => { let _up = Above::new(self, tr, NONE, false); match caps(t) { Some(l) => all(&l), None => { let c = &self.clos[c as usize]; let a = self.tuple_of(a); let l = |a: u32, n: u32| self.tylist.slice(a as usize, n as usize); all(&l(c.real, if c.kind == CORO { c.st } else { c.ncaps }).iter().chain(l(c.inner.0, c.inner.1)).map(|t| self.subst(*t, a)).collect::<Vec<_>>()) } } },
+            Tk::Struct(a) if self.adts[a as usize].repr & crate::attr::FOREIGN != 0 => 0,
             Tk::Struct(_) | Tk::Enum(_) | Tk::App(..) => match caps(t) { Some(l) => all(&l), None => all(&self.all_fields(t).iter().map(|x| x.2).collect::<Vec<_>>()) },
         }
     }
@@ -1757,6 +1759,13 @@ impl G {
         while s != t { if s & LOCAL != 0 || s < t::NPRIM || mods(s) != 0 { return false; } s = self.tail_type(s); }
         true
     }
+    /// Does fn `f` say `PointeeSized` of a type parameter? `?Sized` asks for something whose size a pointer tells.
+    #[cold]
+    pub fn any_pointee(&self, f: &Func) -> bool {
+        let said = |mut q: u32, end: u32| { while q < end && !(end == u32::MAX && matches!(self.tok(q) & 63, k::LC | k::SEMI | k::EOF)) { if self.tok(q) == tok(k::IDENT, crate::lex::s::POINTEE_SIZED) { return true; } q += 1; } false };
+        let of = f.of_trait().map_or(0, |t| self.traits[t as usize].tok);
+        [f.igt, f.gt].iter().any(|q| *q != 0 && { let q = q & !GC; said(q, self.skip_angles(q)) }) || f.sig != 0 && said(f.sig + (self.tok(f.sig) >> 6) + 1, u32::MAX) || of != 0 && said(of, u32::MAX)
+    }
     /// Does one of these bounds say that `t` is `Sized`?
     #[cold]
     pub fn asks_size(&self, t: Ty, l: &[Bound]) -> bool { l.iter().any(|b| b.tr & BIND == 0 && self.ends_in(self.bself(b), t) && (b.tr == self.lang[La::TSIZED as usize] || self.self_sized(b.tr))) }
@@ -1821,7 +1830,9 @@ impl G {
     pub fn open_proj(&self, t: Ty) -> bool { mods(t) == 0 && t & LOCAL == 0 && self.hasj(t) && matches!(self.tys[t as usize], Tk::Proj(it, _) if self.atys[it as usize].rlx) }
     /// Has a value of this (global) type no size of its own?
     #[inline]
-    pub fn no_size(&self, t: Ty) -> bool { t >= t::STR && mods(t) == 0 && self.tail(t) >= LEN_TAIL }
+    pub fn no_size(&self, t: Ty) -> bool { t >= t::STR && mods(t) == 0 && self.tail(t).wrapping_sub(LEN_TAIL) < 2 }
+    /// The same, also of types of `extern` blocks, whose pointers are like those to others.
+    pub fn lacking(&self, t: Ty) -> bool { t >= t::STR && mods(t) == 0 && self.tail(t) >= LEN_TAIL }
     /// Does a bound begin at `q` that takes `Sized` away: `?Sized`, or one of the traits above it in the hierarchy, which only core and programs with a feature name?
     pub fn relaxing(&self, q: u32) -> bool {
         let t = self.tok(q);
@@ -1843,6 +1854,7 @@ impl G {
                 _ if u == t::STR => break LEN_TAIL,
                 Tk::Slice(_) => break LEN_TAIL,
                 Tk::Dyn(..) => break DYN_TAIL,
+                Tk::Struct(a) if self.adts[a as usize].repr & crate::attr::FOREIGN != 0 => break THIN_TAIL,
                 // Not kept while the fields are not known.
                 Tk::App(a, ..) | Tk::Struct(a) if self.adts[a as usize].state != 2 => return SIZED,
                 Tk::Tuple(a, n) if n != 0 && { let x = self.tylist[(a + n - 1) as usize]; mods(x) == 0 && x >= t::STR && self.tail(x) == SIZED && self.tail_unknown(x) } => return SIZED,
@@ -1884,7 +1896,7 @@ impl G {
     #[inline]
     pub fn is_fat(&self, t: Ty) -> bool {
         // Exactly one pointer level over something without a size.
-        mods(t) != 0 && mods(t) >> 3 == 0 && { let b = t & BASE; b >= t::STR && b & LOCAL == 0 && self.tail(b) >= LEN_TAIL }
+        mods(t) != 0 && mods(t) >> 3 == 0 && { let b = t & BASE; b >= t::STR && b & LOCAL == 0 && self.tail(b).wrapping_sub(LEN_TAIL) < 2 }
     }
     #[inline]
     pub fn layout(&self, t: Ty) -> Layout {

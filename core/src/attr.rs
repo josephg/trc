@@ -512,6 +512,8 @@ pub const RECV: u32 = 2 << INT;
 pub const SIMD: u32 = 4 << INT;
 /// `#[fundamental]`.
 pub const LIKEREF: u32 = 8 << INT;
+/// `type T;` of an `extern` block.
+pub const FOREIGN: u32 = 16 << INT;
 /// What `#[repr(..)]` among the attributes at `p..end` says about `a`.
 #[cold]
 pub fn repr(g: &G, p: u32, end: u32, a: &Adt) -> u32 {
