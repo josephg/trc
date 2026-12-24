@@ -1612,6 +1612,8 @@ impl G {
     /// The associated type `it` of `a`, which has parameters in it, if the only impl that fits gives it.
     #[cold]
     fn type_by_impl(&self, it: u32, a: Ty, env: &[Bound], depth: u32) -> Option<Ty> {
+        // An opaque type is no associated one.
+        if self.opaque(it) { return None; }
         let tr = self.atys[it as usize].tr;
         if a & LOCAL != 0 || self.own_split(it, a).1 != t::UNIT { return None; }
         // `<M::Data as Yokeable>::Output`
