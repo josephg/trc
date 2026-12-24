@@ -40,7 +40,7 @@ pub fn absorb(code: &mut Code, relocs: &mut Vec<Reloc>, sites: &mut Sites, (c, r
     l
 }
 /// The operator without a check for overflow.
-pub fn wraps(o: u8) -> u8 { match o { op::ADD => op::WADD, op::SUB => op::WSUB, op::MUL => op::WMUL, op::NEG => op::WNEG, o => o } }
+pub const fn wraps(o: u8) -> u8 { match o { op::ADD => op::WADD, op::SUB => op::WSUB, op::MUL => op::WMUL, op::NEG => op::WNEG, o => o } }
 /// What the driver and the linkers need of a code generator.
 pub trait Gen: Send + Sync + Sized {
     fn new(cap: usize, sure: usize) -> Self;

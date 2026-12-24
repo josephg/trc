@@ -77,7 +77,7 @@ enum Arg { Val(Ref, u32), Mem((Ref, u32), u32, Ty) }
 struct Ret { sret: (Ref, u32), gret: bool, l: (u32, u32), end: u32, single: bool }
 
 #[derive(Default)]
-struct State { /** See `select.rs`: arithmetic has no checks. */ wraps: bool, snaps: Vec<(u32, Ref)>, /** What is in memory, of this block: see `cell`. */ cells: Vec<Cell>, /** It has calls with `SIMDC`, see `merge`. */ vecs: bool, /** It copies something larger from a local to another, see `chain`. */ large: bool, ins: Vec<Inst>, /** `at` has places of what went before a loop, out of order. */ moved: bool, extra: Vec<u32>, locals: Vec<Loc>, bigs: Vec<i64>, gcalls: Vec<(u32, u32, u32)>, refs: Vec<u32>, map: Vec<(Ref, u32)>, subs: Vec<Sub>, stack: Vec<(u32, Ty)>, /** Per loop around here with a test that comes at its end: where that is in `old`, and the label of the body. `ends`: where loops end. */ tops: Vec<(u32, u32, u32)>, ends: Vec<u32>, /** Loops that `finish` turns, and those of them around here. */ turns: Vec<Turn>, turned: Vec<Turn>, args: Vec<Arg>, dead: bool, /** The last code was `nowhere`: what is known at its end is not so where it jumped to. */ lost: bool, took: u32, calls: u32, /** What callees brought to it. */ frame: u32, out: Body, to: Vec<u32>, /// Of an instruction of the result: calls before it << 8 | loops around it.
+struct State { /** Something in it says that nothing gets there. */ nots: bool, /** The branches that `values` made, in order. */ brs: Vec<u32>, /** See `select.rs`: arithmetic has no checks. */ wraps: bool, snaps: Vec<(u32, Ref)>, /** What is in memory, of this block: see `cell`. */ cells: Vec<Cell>, /** It has calls with `SIMDC`, see `merge`. */ vecs: bool, /** It copies something larger from a local to another, see `chain`. */ large: bool, ins: Vec<Inst>, /** `at` has places of what went before a loop, out of order. */ moved: bool, extra: Vec<u32>, locals: Vec<Loc>, bigs: Vec<i64>, gcalls: Vec<(u32, u32, u32)>, refs: Vec<u32>, map: Vec<(Ref, u32)>, subs: Vec<Sub>, stack: Vec<(u32, Ty)>, /** Per loop around here with a test that comes at its end: where that is in `old`, and the label of the body. `ends`: where loops end. */ tops: Vec<(u32, u32, u32)>, ends: Vec<u32>, /** Loops that `finish` turns, and those of them around here. */ turns: Vec<Turn>, turned: Vec<Turn>, args: Vec<Arg>, dead: bool, /** The last code was `nowhere`: what is known at its end is not so where it jumped to. */ lost: bool, took: u32, calls: u32, /** What callees brought to it. */ frame: u32, out: Body, to: Vec<u32>, /// Of an instruction of the result: calls before it << 8 | loops around it.
     deep: Vec<u32>, open: Vec<u32>, /** See `home`: a local of the body that is copied, and what it is here. */ homes: Vec<(u32, u32)>,
     // See `split` and `values`.
     acc: Vec<Acc>, cops: Vec<Cop>, /** What is written, in order: a local, and if that is in memory where in it and as what type, or `NONE`: anywhere. */ sets: Vec<(u32, u32, Ty)>, lsets: Vec<(u32, u32)>, pos: Vec<u32>, parts: Vec<Part>, first: Vec<u32>, /** When a local got a part last, or stayed whole. */ when: Vec<u32>, split: bool,
@@ -322,10 +322,12 @@ impl Inl {
     fn solid(&mut self, a: (Ref, u32)) -> Ref { if a.1 == 0 { a.0 } else { self.u(a.0); self.put(op::PADD, 0, 0, a.0, a.1) } }
     fn load(&mut self, a: (Ref, u32), o: u32, t: Ty) -> Ref { if let Some(v) = self.of_const(a.0, a.1.wrapping_add(o), t) { return v; } if rk(a.0) == ADDR { self.s.acc.push(Acc { l: ri(a.0) as u32, off: a.1.wrapping_add(o), ty: t, w: false }); } else { self.u(a.0); } self.put(op::LOAD, 0, t, a.0, a.1.wrapping_add(o)) }
     /// What is at `a` + `o`, if that is within the value of a const: a `const { .. }` in a fn with parameters is such.
-    fn of_const(&mut self, a: Ref, o: u32, t: Ty) -> Option<Ref> {
-        if rk(a) != TMP || a == NOREF || t == NONE { return None; }
+    #[inline(always)]
+    fn of_const(&mut self, a: Ref, o: u32, t: Ty) -> Option<Ref> { if a != NOREF && rk(a) == TMP && self.s.ins[ri(a)].op == op::ACADDR && t != NONE { self.of_const1(a, o, t) } else { None } }
+    #[cold]
+    #[inline(never)]
+    fn of_const1(&mut self, a: Ref, o: u32, t: Ty) -> Option<Ref> {
         let i = self.s.ins[ri(a)];
-        if i.op != op::ACADDR { return None; }
         let (g, k) = (self.g, kind(self.g, t));
         if mods(t) != 0 || k == 0 || k & FL != 0 || !(t::BOOL..t::STR).contains(&t) { return None; }
         let v = crate::ceval::inst(g, i.a, i.b);
@@ -338,13 +340,15 @@ impl Inl {
     }
     /// The outcome of `x o 1`, `EQ` or `NE`, if `x` is how many bits of a number are set, as in `is_power_of_two`: counting them takes long, and this is
     /// `n ^ n - 1 > n - 1`. What is counted has just been read, so a local is still the same.
+    #[cold]
+    #[inline(never)]
     fn one_bit(&mut self, x: Ref, o: u8) -> Option<Ref> {
         if x == NOREF || rk(x) != TMP || self.g.pw != 8 { return None; }
         let i = self.s.ins[ri(x)];
         let at = if i.op == op::CAST && i.a != NOREF && rk(i.a) == TMP { ri(i.a) } else { ri(x) };
         if at + 2 < self.s.ins.len() { return None; }
         let i = self.s.ins[at];
-        let k = kind(self.g, i.ty); if !matches!(k, 2 | 3) { return None; }
+        let k = kind(self.g, i.ty); if !matches!(k, 10 | 11) { return None; }
         // x86-64 adds the bits up: see `Fx::popcount`.
         let i = if i.op == op::UN && i.b == un::CTPOP { i } else {
             let sums = self.s.ins.get((at + 1).checked_sub(COUNT.len())?..=at)?;
@@ -356,9 +360,11 @@ impl Inl {
         self.u(bits); self.u(less); Some(self.put(if o == op::EQ { op::GT } else { op::LE }, 0, i.ty, bits, less))
     }
     /// The outcome of `x o y`, if `y` alone tells it: `x` itself or 0.
-    fn neutral(&self, o: u8, t: Ty, x: Ref, y: Ref) -> Option<Ref> {
-        let c = self.cval(y)?;
-        if !(0..=1).contains(&c) || x == NOREF || !matches!(rk(x), TMP | LOC) || kind(self.g, t) & FL != 0 { return None; }
+    #[inline(always)]
+    fn neutral(&self, o: u8, t: Ty, x: Ref, y: Ref) -> Option<Ref> { if y != NOREF && rk(y) == IMM && ri(y) <= 1 { self.neutral1(o, t, x, ri(y)) } else { None } }
+    #[inline(never)]
+    fn neutral1(&self, o: u8, t: Ty, x: Ref, c: usize) -> Option<Ref> {
+        if x == NOREF || !matches!(rk(x), TMP | LOC) || kind(self.g, t) & FL != 0 { return None; }
         match (o, c) {
             (op::REM, 1) | (op::WMUL | op::MUL | op::AND, 0) => Some(mk(IMM, 0)),
             (op::MUL | op::WMUL | op::DIV, 1) | (op::ADD | op::SUB | op::WADD | op::WSUB | op::OR | op::XOR | op::SHL | op::SHR, 0) => Some(x),
@@ -523,12 +529,7 @@ impl Inl {
         let held = self.s.kept.len() > w.k0;
         let (mut when, mut omit) = ((NONE, NONE), 0);
         for (n, i) in b.insts.iter().enumerate() {
-            let cond = if i.op == op::SET { i.x } else { 0 };
-            if when.0 != NONE && cond != select::IF {
-                // The arm for yes is over, or both.
-                if cond != 0 && when.1 == NONE { let l = self.label(); self.jmp(l); self.put(op::LABEL, 0, 0, when.0, 0); self.s.dead = false; when = (l, l); }
-                if cond == 0 { self.put(op::LABEL, 0, 0, when.0, 0); when = (NONE, NONE); }
-            }
+            if when.0 != NONE && !(i.op == op::SET && i.x == select::IF) { when = self.arms(when, i.op == op::SET && i.x != 0); }
             if self.s.homes.len() > h0 && !self.s.dead && i.op != op::RET2 && n != 0 { if n > 1 && b.insts[n - 1].op == op::RET2 { self.home(b, &w, n - 2, h0); } self.home(b, &w, n - 1, h0); }
             if held && !self.s.dead && i.op != op::RET2 && n != 0 { if n > 1 && b.insts[n - 1].op == op::RET2 { self.hold(b, &w, mk(TMP, n as u32 - 2)); } self.hold(b, &w, mk(TMP, n as u32 - 1)); }
             while n as u32 >= lend { self.s.open.pop(); self.mark(2); lend = if self.s.open.len() > o0 { *self.s.open.last().unwrap() } else { u32::MAX }; }
@@ -559,10 +560,9 @@ impl Inl {
                     if b.insts[n + 1].op != op::SET || first == 0 { continue; }
                     if let Some(v) = self.cval(c) { omit = if v != 0 { select::UNLESS } else { select::IF }; continue; }
                     // The second one of a pair is the end of both arms, once there is one.
-                    omit = 0; let l = self.label(); when = (l, if first == select::IF { NONE } else { l });
-                    self.s.refs[l as usize] += 1; self.u(c); self.put(if first == select::IF { op::BRF } else { op::BRT }, 0, 0, c, l); continue;
+                    omit = 0; when = self.when(c, first == select::IF); continue;
                 }
-                op::SET if cond != 0 && cond == omit => continue,
+                op::SET if omit != 0 && i.x == omit => continue,
                 op::SET => { let v = self.m(b, &w, i.b); let x = self.sub(b, s0, i.a as usize);
                     if b.stops && !x.mem && rk(i.b) == TMP && b.insts[ri(i.b)].op == op::LOAD { if b.locals[i.a as usize].ty == NONE { self.s.locals[ri(x.r)].ty = rt(b.insts[ri(i.b)].ty); } if !self.s.homes[h0..].iter().any(|h| h.0 == i.a) { self.s.homes.push((i.a, ri(x.r) as u32)); } }
                     if x.mem { self.store((x.r, x.off), x.ty, v); } else { self.set(ri(x.r) as u32, v); } if held { self.hold(b, &w, mk(LOC, i.a)); } continue; }
@@ -617,7 +617,7 @@ impl Inl {
                     if i.x == 1 && !(self.s.jump && self.s.known) && k != 0 && matches!(self.s.ins[k - 1].op, op::BRT | op::BRF) {
                         let j = self.s.ins[k - 1]; if j.a != NOREF && rk(j.a) == TMP { self.s.to[ri(j.a)] -= 1; }
                         self.s.ins[k - 1] = Inst { op: op::JMP, uses: 0, x: 0, ty: 0, a: j.b, b: 0 };
-                    } else { self.put(op::TRAP, i.x, 0, i.a, i.b); self.say(told); }
+                    } else { self.s.nots |= i.x == 1; self.put(op::TRAP, i.x, 0, i.a, i.b); self.say(told); }
                     self.s.dead = true; continue;
                 }
                 op::RET | op::RETG => {
@@ -675,6 +675,23 @@ impl Inl {
         result
     }
 
+    /// A choice by `c` as a branch again: the label behind the first arm, and the one behind both if there is only the second.
+    #[cold]
+    #[inline(never)]
+    fn when(&mut self, c: Ref, two: bool) -> (u32, u32) {
+        let l = self.label();
+        self.s.refs[l as usize] += 1; self.u(c); self.put(if two { op::BRF } else { op::BRT }, 0, 0, c, l);
+        (l, if two { NONE } else { l })
+    }
+    /// The first arm is over, or both unless there is `more`.
+    #[cold]
+    #[inline(never)]
+    fn arms(&mut self, when: (u32, u32), more: bool) -> (u32, u32) {
+        if !more { self.put(op::LABEL, 0, 0, when.0, 0); return (NONE, NONE); }
+        if when.1 != NONE { return when; }
+        let l = self.label(); self.jmp(l); self.put(op::LABEL, 0, 0, when.0, 0); self.s.dead = false;
+        (l, l)
+    }
     /// Is the value at `a` of the variant that `is` tells of?
     fn tested(&mut self, a: (Ref, u32), is: Is) -> Ref {
         let (Is::In(o, k, v, n) | Is::Out(o, k, v, n)) = is else { return mk(IMM, (is == Is::Always) as u32) };
@@ -1542,7 +1559,7 @@ impl Inl {
     fn label_after(&mut self, k: u32) -> u32 { match self.s.after.iter().find(|x| x.0 == k) { Some(x) => x.1, _ => { let l = self.label(); self.s.pos.push(k + 1); self.s.jumps.push(Jump::default()); self.s.after.push((k, l)); self.s.aft = self.s.aft.min(k + 1); l } } }
     /// A branch to `l`, if `c` is `yes`.
     fn branch(&mut self, c: Ref, yes: bool, l: u32) {
-        self.jump_to(l); self.u(c); self.put(if yes { op::BRT } else { op::BRF }, 0, 0, c, l); self.begin();
+        self.jump_to(l); self.u(c); self.s.brs.push(self.s.ins.len() as u32); self.put(if yes { op::BRT } else { op::BRF }, 0, 0, c, l); self.begin();
         let f = self.fact(c, yes); if f.r != NOREF { self.s.jumps[l as usize].fact = f; self.s.facts.push(self.fact(c, !yes)); }
     }
     /// At label `l`: a branch to it over a jump is turned around, and the jump goes. True if nothing else jumps to `l`.
@@ -1596,7 +1613,7 @@ impl Inl {
     }
     /// Is it said of what is at `k` of the old code that nothing gets there (`unreachable_unchecked`)?
     fn never(&self, k: u32) -> bool {
-        if !self.s.jump || k == 0 { return false; }
+        if !self.s.nots || !self.s.jump || k == 0 { return false; }
         self.s.old[k as usize..].iter().find(|i| i.op != op::LABEL && !(i.op == op::NOP && i.a == 0)).is_some_and(|i| i.op == op::TRAP && i.x == 1)
     }
     /// Nothing gets here. If there is only a little behind a branch, it always jumps, and that goes.
@@ -1885,6 +1902,7 @@ impl Inl {
         let s = &mut self.s;
         s.ins.clear(); s.to.clear(); s.extra.clear(); s.locals.clear(); s.bigs.clear(); s.gcalls.clear(); s.refs.clear(); s.refs.push(0); s.map.clear(); s.subs.clear(); s.stack.clear(); s.args.clear(); s.open.clear(); s.homes.clear(); s.acc.clear(); s.cops.clear(); s.sets.clear(); s.lsets.clear(); s.at.clear(); s.due.clear(); s.nodes.clear(); s.paths.clear(); s.nmap.clear(); s.kept.clear();
         (s.up, s.ndrops) = (NONE, 0);
+        s.nots = false; s.brs.clear();
         (s.place, s.here, s.track, s.lib) = (0, false, b.track, b.lib);
         s.base = 0; s.split = self.opt.has(crate::opt::SPLIT); s.known = self.opt.has(crate::opt::VALUES); s.cse = self.opt.has(crate::opt::CSE); s.jump = self.opt.has(crate::opt::JUMPS); s.lift = self.opt.has(crate::opt::LOOPS);
         (s.dead, s.took, s.calls, s.frame, s.vecs, s.large) = (false, 0, 0, 0, false, false);
@@ -1925,7 +1943,9 @@ impl Inl {
             if !self.s.still.is_empty() { let s = &mut *self.s; for &(l, ..) in &s.sets { if let Some(x) = s.still.get_mut(l as usize) { *x = 0; } } }
         }
         let found = self.split();
-        if found || self.s.known { self.values(); }
+        if found || self.s.known { self.values(); } else {
+            let s = &mut *self.s; s.brs.extend(s.ins.iter().enumerate().filter(|(_, i)| matches!(i.op, op::BRT | op::BRF)).map(|(k, _)| k as u32));
+        }
         if self.opt.has(crate::opt::SELECT) && g.pw == 8 { self.selects(b.nochk(g)); }
         self.finish(b);
         if *crate::verify::ON { crate::verify::verify(g, &self.s.out.ir(), "after inlining"); }
