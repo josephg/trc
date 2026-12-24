@@ -52,7 +52,7 @@ With `RUST_BACKTRACE=1` a program tells the same fns, files, lines and columns a
 - What rustc has fns for and we do not is told as if it was there (`lines::Known`): `drop_glue` of each type whose glue we skip; `FnOnce::call_once` and the like for a fn that a generic one was given; `panic_bounds_check`, `panic_const_add_overflow` and so on for checks; our code
   behind the panic routine is `panic_fmt`. What only we have, in our part of core, shows as its caller.
 - Differences that are left: the glue of a struct jumps to that of its last field, so its own frame is missing when that panics; a value that was moved in part has no glue; before edition 2021 `panic!("text")` goes through `panic_fmt` here and `begin_panic` there;
-  a closure called by a vtable does not always have the `{shim:vtable#0}`; frames of std that rustc's optimised std has lost are there.
+  a closure that a vtable has itself is without the frame `{shim:vtable#0}`; frames of std that rustc's optimised std has lost are there.
 - Open: with `-C panic=abort` a program has no tables to walk the stack by, so its backtraces are empty. rustc makes the tables all the same (`default_uwtable`, on Linux and macOS).
 
 wasm has no lines: std cannot walk the stack there.

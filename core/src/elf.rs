@@ -182,7 +182,8 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
         dynamic.extend([4, (maddr + note + 24) as u64]);
     }
     // The panic routine, where it goes on with `__unwind_start`, has the frame of `push rbp; mov rbp, rsp`.
-    let (mut ehf, l, mut eh) = (0..0, [(stubs, 0, vec![]), (panic, 0x42, vec![]), (entry, NONE, vec![]), (around, 1 << 7, vec![kind::TRY, 8]), (around + 32, 1 << 7 | 5, vec![kind::TRY, 28]), (around + 80, 0, vec![]), (own_end, NONE, vec![])].map(|x| (x.0 as u32, x.1, x.2)), None);
+    let catch = |pad| if bsd { vec![kind::BSD, kind::TRY, pad] } else { vec![kind::TRY, pad] };
+    let (mut ehf, l, mut eh) = (0..0, [(stubs, 0, vec![]), (panic, 0x42, vec![]), (entry, NONE, vec![]), (around, 1 << 7, catch(8)), (around + 32, 1 << 7 | 5, catch(28)), (around + 80, 0, vec![]), (own_end, NONE, vec![])].map(|x| (x.0 as u32, x.1, x.2)), None);
     if unw {
         versym.resize(a(over + versym.len(), 4) - over, 0);
         let at = over + versym.len();

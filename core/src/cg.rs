@@ -971,7 +971,7 @@ impl<I> Cg<I> where Cg<I>: Emit {
     pub fn row(&mut self, d: u32) { if self.rows.last().map_or(NONE, |r| r.1) != d { self.rows.push((self.code.n as u32, d)); } }
     /// A new step on top of `up`; its number.
     fn step(&mut self, what: Do, at: Seat, flag: Option<i32>, only: Only, up: u32) -> u32 { self.steps.push(Act { what, at, flag, only, up }); self.steps.len() as u32 - 1 }
-    fn wrote(&mut self, g: &G, k: u8, at: u32) { if self.unw.due(k, at, &self.rows, &self.steps) { g.ask_unwind(); } }
+    fn wrote(&mut self, g: &G, k: u8, at: u32) { if self.unw.due(g.target.os == "freebsd", k, at, &self.rows, &self.steps) { g.ask_unwind(); } }
     /// The step for a node.
     fn node(&mut self, g: &G, b: &Ir, i: u32) -> u32 {
         // From the lowest one up that has no step yet.
