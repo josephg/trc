@@ -6868,7 +6868,7 @@ impl<'g> Fx<'g> {
     }
     fn func1(&mut self, f: usize) {
         self.reset();
-        self.late.clear(); self.fast = crate::load::X0;
+        self.fast = crate::load::X0;
         let g = self.g;
         if g.lint.on { self.begin_facts(f); }
         let fun = &g.fns[f];
