@@ -157,7 +157,7 @@ impl Gen for Wasm {
                         let c = if b.cabi { classify(g, &[], rt).ret.by } else { By::Val };
                         if let By::One(k) = c { let s = self.at(b, ins.a); self.load(k, s); }
                         else if c == By::None {}
-                        else if agg(g, rt) { let s = self.at(b, ins.a); let d = self.at(b, ins.b); self.copy(d, s, g.layout(rt).size); }
+                        else if agg(g, rt) || c == By::Ref { let s = self.at(b, ins.a); let d = self.at(b, ins.b); self.copy(d, s, g.layout(rt).size); }
                         else if r != 0 { let s = self.at(b, ins.a); let k = if r == TWO { g.pk } else { self.kt(g, rt) }; self.load(k, s); if r == TWO { self.load(k, (s.0, s.1 + 4)); } }
                     } else if ins.a != NOREF { let y = result(g, rt).saturating_sub(1) as u8; if ins.b == NOREF { self.take1(b, ins.a, y); } else { self.take2(b, ins.a, ins.b, I32); } }
                     self.leave();
@@ -501,7 +501,7 @@ impl Wasm {
         const P: i32 = 1 << 30;
         let mut s = (result(g, rt), vec![]);
         let c = b.cabi.then(|| classify(g, &b.params.iter().map(|l| res(g, b.ltres, b.locals[*l as usize].ty)).collect::<Vec<_>>(), rt));
-        if let Some(By::One(k)) = c.as_ref().map(|c| c.ret.by) { s.0 = 1 + wt(k) as u64; }
+        match c.as_ref().map(|c| c.ret.by) { Some(By::One(k)) => s.0 = 1 + wt(k) as u64, Some(By::Ref) => s.0 = 0, _ => {} }
         let mut np = 0;
         let mut param = |ty: u8| { add(&mut s, np, ty); np += 1; np as i32 - 1 | P };
         if let Some(c) = &c {
@@ -922,11 +922,12 @@ impl Wasm {
             let cs = classify(g, ps, *r);
             // Aggregates are at addresses already, of copies that nobody else uses.
             let mut j = 0;
-            for (a, t) in cs.args.iter().zip(ps) { if g.is_unit(g.inner(*t)) { continue; } match a.by { By::None => { let o = ops.remove(j); self.drop1(b, o.r); continue; } By::One(k) => ops[j].load = k, By::Two => { ops[j].load = KPTR; let o = ops[j]; if Self::is_tmp(b, o.r) && self.uses[ri(o.r)] != 255 { self.uses[ri(o.r)] += 1; } j += 1; ops.insert(j, Opd { off: o.off + 8, ..o }); } _ => {} } j += 1; }
-            if agg(g, rt) { match cs.ret.by { By::Ref => ops.insert(0, od(sret, I32)), By::One(k) => { s.0 = 1 + wt(k) as u64; one = Some(k); } _ => self.drop1(b, sret) } }
+            for (a, t) in cs.args.iter().zip(ps) { if g.is_unit(g.inner(*t)) { continue; } /* as in `Cg::c_args` */ if ops[j].load != 0 && g.is_fat(g.inner(*t)) { ops.remove(j + 1); ops[j].load = 0; } match a.by { By::None => { let o = ops.remove(j); self.drop1(b, o.r); continue; } By::One(k) => ops[j].load = k, By::Two => { ops[j].load = KPTR; let o = ops[j]; if Self::is_tmp(b, o.r) && self.uses[ri(o.r)] != 255 { self.uses[ri(o.r)] += 1; } j += 1; ops.insert(j, Opd { off: o.off + 8, ..o }); } _ => {} } j += 1; }
+            if agg(g, rt) || cs.ret.by == By::Ref { match cs.ret.by { By::Ref => { s.0 = 0; ops.insert(0, od(sret, I32)); } By::One(k) => { s.0 = 1 + wt(k) as u64; one = Some(k); } _ => self.drop1(b, sret) } }
         }
         for (j, o) in ops.iter().enumerate() { let ty = if o.load != 0 { wt(o.load) } else { self.wty(b, o.r) }; add(&mut s, j, ty); }
         if agg(g, rt) && c.is_none() { add(&mut s, ops.len(), I32); ops.push(od(sret, I32)); }
+        let s0 = s.0 & 7;
         let sig = sig(s);
         if ptr.0 != NOREF { ops.push(Opd { r: ptr.0, ty: I32, load: if ptr.1 != 0 { g.pk } else { 0 }, more: (ptr.1 as u8).saturating_sub(1), off: 0 }); }
         ops.extend(virt);
@@ -939,7 +940,7 @@ impl Wasm {
         if target == RPANIC | 1 { if self.place != NONE { self.get(self.place); } else { self.i32(0); } target = LOCATE; }
         if target == NONE { let small = if c.is_some() && result(g, rt) == 1 { self.kt(g, rt) } else { 0 }; let s = self.isigs.iter().position(|x| *x == sig).unwrap_or_else(|| { self.isigs.push(sig); self.isigs.len() - 1 }); self.op(0x11); self.rel(RSIG | s as u32, 4); self.op(0); if small != 0 && small & 3 < 2 { self.ext(small); } } else { self.bl(target); if target < RINST && g.fns[target as usize].body == 0 { let k = if rt == t::NEVER { 0 } else { self.kt(g, rt) }; if k != 0 && k & 3 < 2 { self.ext(k); } } }
         if let Some(k) = one { let l = self.local(wt(k)); self.set(l); let d = self.at(b, sret); self.get(d.0); self.get(l); self.mem(true, k, d.1); self.free(l, wt(k)); return 0; }
-        let r = result(g, rt);
+        let r = if c.is_some() && s0 == 0 { 0 } else { result(g, rt) };
         if b.extra[x] & GRET != 0 {
             // The result's class was unknown to the body, which expects it in memory.
             let h = !self.home[ri(sret)];
@@ -986,10 +987,10 @@ impl Wasm {
         while mods(t) != 0 { t = g.deref(t).1; d += 1; }
         if f == FCALLM && !(d == 0 && g.is_dyn(t)) { let m = self.fl.remove(1).0; self.drop1(b, m); }
         match g.tys[t as usize] {
-            Tk::FnPtr(l) => { self.csig = g.ptr_csig(l, if f == FPTR { rest } else { &[] }); self.fl.remove(0); (NONE, (a, d + (f != FPTR) as u32), 0) }
+            Tk::FnPtr(l) if f == FPTR || !g.is_c(t) => { self.csig = g.ptr_csig(l, if f == FPTR { rest } else { &[] }); self.fl.remove(0); (NONE, (a, d + (f != FPTR) as u32), 0) }
             Tk::Dyn(..) if d == 0 => (RVIRT | g.call_slot(t), (NOREF, 0), 0),
             _ if d == 0 && matches!(rest.last(), Some(&(t::UNIT | t::U8))) && g.lends(t) => (self.callee(g, FONCE, g.intern_tuple(&[t])), (NOREF, 0), 0),
-            _ if (g.is_dyn(t) || g.is_box(t)) && g.callable(me).is_some() => (self.callee(g, FSHIM, g.intern_tuple(&[me])), (NOREF, 0), 0),
+            _ if (g.is_dyn(t) || g.is_box(t) || f != FPTR && g.is_c(t)) && g.callable(me).is_some() => (self.callee(g, FSHIM, g.intern_tuple(&[me])), (NOREF, 0), 0),
             Tk::Closure(c, args) if g.clos[c as usize].ncaps != 0 => { if d != 0 { self.fl[0].2 = g.pk; } (self.callee(g, CLOF | c, args), (NOREF, 0), if d > 1 { d - 1 } else { 0 }) }
             Tk::Closure(c, args) => { self.fl.remove(0); self.drop1(b, a); (self.callee(g, CLOF | c, args), (NOREF, 0), 0) }
             Tk::FnDef(f, args) => { self.fl.remove(0); self.drop1(b, a); (if g.fns[f as usize].np == 0 { g.plain_fn(f) } else { self.callee(g, f, args) }, (NOREF, 0), 0) }

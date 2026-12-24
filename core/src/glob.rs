@@ -1027,7 +1027,9 @@ impl G {
         }
         None
     }
-    /// How a value of concrete type `t` can be called through the `Fn` traits, which those of C do not have: (kind as in `Clo`, parameters, result).
+    /// Is `t`, or what it refers to, a fn or a pointer to one by the convention of C, which has the `Fn` traits all the same?
+    pub fn is_c(&self, t: Ty) -> bool { match self.tys[t as usize] { Tk::FnPtr(l) => self.ptr_sig(l).2 & 1 != 0, Tk::FnDef(f, _) => self.fns[f as usize].cabi, _ => false } }
+    /// How a value of concrete type `t` can be called through the `Fn` traits, which safe fns without `...` have: (kind as in `Clo`, parameters, result).
     pub fn callable(&self, t: Ty) -> Option<(u8, Ty, Ty)> {
         if mods(t) != 0 {
             let (k, i) = self.deref(t);
@@ -1035,8 +1037,8 @@ impl G {
             return match k { REF if c == 3 => Some((3, p, r)), MUTREF if c >= 2 => Some((2, p, r)), _ => None };
         }
         match self.tys[t as usize] {
-            Tk::FnPtr(l) => { let (p, r, m) = self.ptr_sig(l); if m != 0 { return None; } Some((3, self.plist(p), r)) }
-            Tk::FnDef(f, a) => { let f = &self.fns[f as usize]; if f.cabi || f.unsaf { return None; } let a = self.tuple_of(a); let l: Vec<Ty> = self.tylist.slice(f.params as usize, f.nparams as usize).iter().map(|t| self.subst(*t, a)).collect(); Some((3, self.plist(&l), self.subst(f.ret, a))) }
+            Tk::FnPtr(l) => { let (p, r, m) = self.ptr_sig(l); if m & 6 != 0 { return None; } Some((3, self.plist(p), r)) }
+            Tk::FnDef(f, a) => { let f = &self.fns[f as usize]; if f.unsaf || f.vari { return None; } let a = self.tuple_of(a); let l: Vec<Ty> = self.tylist.slice(f.params as usize, f.nparams as usize).iter().map(|t| self.subst(*t, a)).collect(); Some((3, self.plist(&l), self.subst(f.ret, a))) }
             Tk::Closure(c, _) if self.clos[c as usize].kind == CORO => None,
             Tk::Closure(c, a) => { let c = &self.clos[c as usize]; let a = self.tuple_of(a); Some((c.kind, self.subst(c.params, a), self.subst(c.ret, a))) }
             Tk::Dyn(..) => self.dyn_call(t),

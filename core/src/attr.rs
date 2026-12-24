@@ -784,6 +784,7 @@ impl G {
             if x.import == 0 { continue; }
             let Some(&f) = names.get(self.link_name_of(x)) else { continue };
             if f & OWN == 0 { fail(x.tok - 1, "unsupported: this names a fn of the program"); }
+            if x.val == 1 { fail(x.tok - 1, "unsupported: `extern_weak` for a static of the program"); }
             if std::mem::replace(&mut x.import, f) != f && i < self.base.consts as usize { self.old.mask.fetch_or(crate::pre::ALL, Relaxed); }
         }
         true

@@ -1978,7 +1978,6 @@ fn signatures(g: &'static G, threads: usize, lib: bool) {
     }
     // What a constant means may depend on it.
     let spec = tr && g.feat(mac::SPECIAL);
-    if tr { for i in g.base.timpls as usize..g.timpls.len() { let im = &g.timpls[i]; if im.nb != 0 && !inside() { g.no_cycle(im); } } }
     if spec { overlaps(g, &mut fx); }
     subt("impls");
     // A constant that one of these needs may need others.
@@ -2022,6 +2021,7 @@ fn signatures(g: &'static G, threads: usize, lib: bool) {
     // For core alone it is hardly ever needed; an alias of another crate may hide one.
     if tr { well_formed(g, &mut fx, *g.adtb && (g.wfs.load(Relaxed) || !g.only_std())); }
     if *g.mayd { drop_bounds(g, &mut fx); }
+    if tr && !inside() { for i in g.base.timpls as usize..g.timpls.len() { let im = &g.timpls[i]; if im.nb != 0 { g.no_cycle(im); } } }
     if g.lang[La::COERCE as usize] != 0 { coercions(g, &mut fx); }
     copy_fields(g, &mut fx);
     if g.unions.load(Relaxed) { unions(g, &mut fx); }

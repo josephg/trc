@@ -632,6 +632,8 @@ impl<'g> Collect<'g> {
     }
     /// At `safe fn` or `safe static`?
     fn safety(&self) -> bool { self.t() & 63 == k::IDENT && matches!(self.g.tok(self.p + 1), x if x == kw(s::FN) || x == kw(s::STATIC)) && self.g.name(self.t() >> 6) == "safe" }
+    /// The linker gets the name of an item in an `extern` block.
+    fn plain_name(&self, p: u32, n: u32) { if !self.g.name(n).is_ascii() { fail(p, "items in `extern` blocks cannot use non-ascii identifiers"); } }
     /// `un`: of an `unsafe extern` block, whose items may say `safe` or `unsafe`.
     fn extern_items(&mut self, end: u32, un: bool, c: bool) -> bool {
         while self.p < end {
@@ -647,12 +649,12 @@ impl<'g> Collect<'g> {
                 self.p += 1;
             }
             if self.eat(kw(s::STATIC)) {
-                let m = self.eat(kw(s::MUT)); let at = self.p; let (n, c) = self.konst(5 + m as u8 | (safe as u8) << 3 | (self.g.weaks.lock().unwrap().iter().any(|p| (first..start).contains(p))) as u8 * WEAK);
+                let m = self.eat(kw(s::MUT)); let at = self.p; let (n, c) = self.konst(5 + m as u8 | (safe as u8) << 3 | (self.g.weaks.lock().unwrap().iter().any(|p| (first..start).contains(p))) as u8 * WEAK); self.plain_name(at, n);
                 if flags & attr::SYMBOL != 0 { self.symbol(first, start, c, true); }
                 self.define(n, 0, c, vis, at); continue;
             }
             if self.t() == kw(s::TYPE) { self.extern_type(vis); continue; }
-            self.want(kw(s::FN), "`fn`"); let at = self.p; let (n, f) = self.func(1); self.o.fns[di(f)].tr |= if safe { 0 } else { UNSAFE } | if c { 0 } else { RUST } | if flags & attr::TRACK != 0 { TRACKED } else { 0 }; if flags & attr::SYMBOL != 0 { self.symbol(first, start, f, true); } if let Some(m) = self.from { self.import_from(m, f, n); } self.define(n, 0, f, vis, at);
+            self.want(kw(s::FN), "`fn`"); let at = self.p; let (n, f) = self.func(1); self.plain_name(at, n); self.o.fns[di(f)].tr |= if safe { 0 } else { UNSAFE } | if c { 0 } else { RUST } | if flags & attr::TRACK != 0 { TRACKED } else { 0 }; if flags & attr::SYMBOL != 0 { self.symbol(first, start, f, true); } if let Some(m) = self.from { self.import_from(m, f, n); } self.define(n, 0, f, vis, at);
         }
         true
     }
@@ -662,7 +664,7 @@ impl<'g> Collect<'g> {
         let g = self.g;
         g.needs(self.p, EXTTY);
         self.p += 1;
-        let at = self.p; let name = self.ident();
+        let at = self.p; let name = self.ident(); self.plain_name(at, name);
         match self.t() & 63 {
             k::LT => fail(self.p, "`type`s inside `extern` blocks cannot have generic parameters"),
             k::COLON => fail(self.p, "bounds on `type`s in `extern` blocks have no effect"),
