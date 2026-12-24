@@ -69,6 +69,8 @@ For a program with a `HashMap` on the real std 182 callees are finished in place
 - Code of the library that is in the image is always made with the whole set, for programs without `-O` as well (`G::of_image`), also where `--no-precompiled` makes it again. If something with `DEPENDS` is taken in, the instance depends on the checks of the program too.
 
 - Bodies with opaque types stay calls: what they are is known only when all bodies are checked, and the result may not depend on the order.
+- No drafts: a body that needs no work of its own once went to its callers raw, to save its own pass. What a body does not do, each of its callers has to do, and it is taken in several times: the cost follows the instructions that are copied. It made
+  `n100` slower, not faster, so each body is finished before anyone takes it in.
 - `async`: the pass runs on the state machine. A temporary that is set again where the fn goes on becomes a variable.
 
 ## Drops
