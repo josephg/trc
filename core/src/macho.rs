@@ -105,7 +105,7 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
     let le = dend;
     // The symbol table and its names, behind that.
     let symbols = g.symbols.then(|| {
-        let more = [(hdr, "__mh_execute_header"), (stubs, "stubs"), (panic, "panicked"), (around, "start"), (stubs + code_n, "")];
+        let more = [(hdr, "__mh_execute_header"), (stubs, "stubs"), (panic, "panicked"), (around, "start"), (around + 32, "__rust_try"), (around + AROUND, "")];
         crate::symbols::symbols(g, batches, bases, &ipos, fnpos, &more, threads)
     });
     let syms_at = a(le + fx.0.len(), 8);

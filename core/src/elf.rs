@@ -182,7 +182,7 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
     let msize = eh.as_ref().map_or(over + versym.len(), |(t, at)| at + t.sizes().1);
     // Behind what is loaded: the names of the fns, the table of them, and the sections that say where both are.
     let symbols = g.symbols.then(|| {
-        let more = [(stubs, "stubs"), (panic, "panicked"), (entry, "_start"), (around, "start"), (own_end, "")];
+        let more = [(stubs, "stubs"), (panic, "panicked"), (entry, "_start"), (around, "start"), (around + 32, "__rust_try"), (own_end, "")];
         crate::symbols::symbols(g, batches, bases, &p.ipos, fnpos, &more, threads)
     });
     let loaded = mfile + msize;

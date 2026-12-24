@@ -13,7 +13,7 @@ const LONG: usize = 400;
 /// So many fns are named at a time by one thread.
 const SHARE: usize = 256;
 
-/// `more`: names of what is no fn of the program, with their places, in order; the last ends what comes before it.
+/// `more`: names of what is no fn of the program, with their places, in order; the last has none, and ends what comes before it.
 #[cold]
 #[inline(never)]
 pub fn symbols(g: &G, batches: &[Batch], bases: &[usize], ipos: &[u32], fnpos: &VArr<(u32, u32)>, more: &[(usize, &str)], threads: usize) -> Symbols {
@@ -54,7 +54,7 @@ pub fn symbols(g: &G, batches: &[Batch], bases: &[usize], ipos: &[u32], fnpos: &
         for (j, s) in starts.iter().enumerate() {
             let k = i * SHARE + j;
             let at = l[k].0;
-            all.push(Symbol { at, end: l.get(k + 1).map_or(at, |x| x.0), name: s + text.len() as u32 });
+            if names[*s as usize] != 0 { all.push(Symbol { at, end: l.get(k + 1).map_or(at, |x| x.0), name: s + text.len() as u32 }); }
         }
         text.extend(names);
     }
@@ -84,6 +84,8 @@ impl Writer<'_> {
     /// The code `t`: a fn, or `RINST` and an instance.
     fn code(&mut self, t: u32) {
         self.end = self.out.len() + LONG;
+        // What the system calls, unless that is the program's own.
+        if t == *self.g.main && t != *self.g.start { return self.put("main"); }
         if t & RINST == 0 { return self.func(t, &[]); }
         let x = self.g.insts[(t & (RINST - 1)) as usize];
         if x.f & CLOF != 0 { return self.closure(x.f & !CLOF, &self.g.tuple_of(x.args)); }
