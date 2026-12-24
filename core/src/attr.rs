@@ -218,6 +218,12 @@ pub fn other(g: &G, p: u32, end: u32, r: &mut u32) {
             naked(g, end, p);
         }
         "compiler_builtins" if lib => {}
+        "rustc_capture_analysis" => {
+            if p + 1 != end { malformed(g, p, end); }
+            g.needs(p, crate::mac::RUSTC);
+            if !starts_closure(g, end + 1) { refuse(g, end, p, "the `rustc_capture_analysis` attribute can only be used on closures"); }
+        }
+        _ if !lib && n.starts_with("rustc_dump_") => crate::dump::attribute(g, p, end, &n[11..]),
         "define_opaque" => {
             if g.tok(p + 1) & 63 != k::LP || p + 2 + (g.tok(p + 1) >> 6) != end { malformed(g, p, end); }
             g.needs(p, crate::mac::TAIT);
@@ -235,6 +241,27 @@ pub fn other(g: &G, p: u32, end: u32, r: &mut u32) {
         _ if *g.mac.procs => if !g.mac.helpers.iter().any(|h| h == n) || g.mac.attrs.iter().any(|a| a == n) { *r |= PROC; },
         _ => refuse(g, end, p, format!("cannot find attribute `{n}` in this scope")),
     }
+}
+/// Is there a closure at `q`, behind other attributes?
+#[cold]
+fn starts_closure(g: &G, mut q: u32) -> bool {
+    while g.tok(q) == k::HASH && g.tok(q + 1) & 63 == k::LB { q += 2 + (g.tok(q + 1) >> 6); }
+    while [s::MOVE, s::STATIC, s::ASYNC, s::CONST].iter().any(|w| g.tok(q) == kw(*w)) { q += 1; }
+    matches!(g.tok(q), k::OR | k::OROR)
+}
+/// Has the closure at `q` a `#[rustc_capture_analysis]`?
+#[cold]
+pub fn shows_captures(g: &G, mut q: u32) -> bool {
+    while [s::MOVE, s::STATIC, s::ASYNC, s::CONST].iter().any(|w| g.tok(q - 1) == kw(*w)) { q -= 1; }
+    while g.tok(q - 1) & 63 == k::RB {
+        let end = q - 1;
+        q = end - 1;
+        while g.tok(q) & 63 != k::LB || q + (g.tok(q) >> 6) != end { q -= 1; if q == 0 { return false; } }
+        if g.tok(q - 1) != k::HASH { return false; }
+        if g.tok(q + 1) & 63 == k::IDENT && g.name(g.tok(q + 1) >> 6) == "rustc_capture_analysis" { return true; }
+        q -= 1;
+    }
+    false
 }
 /// Calls `f` with where the name is of each attribute in front of the one that `p` is in.
 #[cold]
@@ -309,21 +336,23 @@ pub fn lib_path(g: &G, p: u32, end: u32) -> Option<(u32, String)> {
         m += g.name(g.tok(q) >> 6);
     }
 }
-pub fn refuse(g: &G, end: u32, p: u32, e: impl Into<String>) {
+pub fn refuse(g: &G, end: u32, p: u32, e: impl Into<String>) { if stays(g, end, p) { fail(p, e); } }
+/// Does what the attribute at `p` is for, which ends before `end`, stay in spite of any `cfg` between them?
+pub fn stays(g: &G, end: u32, p: u32) -> bool {
     let end = end + (g.tok(end) & 63 == k::RP && g.tok(end + 1) & 63 == k::RB) as u32;
-    let (mut q, mut on) = (end + 1, g.tok(end) & 63 == k::RB && g.tok(p - 1) & 63 != k::BANG);
+    let (mut q, on) = (end + 1, g.tok(end) & 63 == k::RB && g.tok(p - 1) & 63 != k::BANG);
     while on && g.tok(q) == k::HASH && g.tok(q + 1) & 63 == k::LB {
-        if g.tok(q + 2) == tok(k::IDENT, s::CFG) && g.tok(q + 3) & 63 == k::LP { on = g.cfg(&mut (q + 4)); if !on { return; } }
+        if g.tok(q + 2) == tok(k::IDENT, s::CFG) && g.tok(q + 3) & 63 == k::LP && !g.cfg(&mut (q + 4)) { return false; }
         q += 2 + (g.tok(q + 1) >> 6);
     }
-    fail(p, e);
+    true
 }
 #[cold]
 #[inline(never)]
 pub fn malformed(g: &G, p: u32, end: u32) { refuse(g, end, p, format!("malformed `{}` attribute input", g.name(g.tok(p) >> 6))); }
 /// What an attribute may be before.
 pub const PLACES: [&str; 14] = ["structs", "enums", "traits", "modules", "functions", "statics", "constants", "type aliases", "use statements", "unions", "macro defs", "impl blocks", "extern crates", "foreign modules"];
-const STRUCT: u32 = 1; const ENUM: u32 = 2; pub const TRAIT: u32 = 4; pub const MODULE: u32 = 8; pub const IMPL: u32 = 1 << 11; const STATIC: u32 = 32; const UNIONS: u32 = 1 << 9; const MACRO: u32 = 1 << 10; const CRATE: u32 = 1 << 12;
+pub const STRUCT: u32 = 1; pub const ENUM: u32 = 2; pub const TRAIT: u32 = 4; pub const MODULE: u32 = 8; pub const IMPL: u32 = 1 << 11; pub const STATIC: u32 = 32; pub const CONST: u32 = 64; pub const TYPE: u32 = 128; pub const UNIONS: u32 = 1 << 9; pub const MACRO: u32 = 1 << 10; pub const CRATE: u32 = 1 << 12;
 pub const FNS: u32 = 16; pub const NO_MACRO: u32 = !(1 << 10); pub const ADTS: u32 = STRUCT | ENUM | UNIONS;
 /// Fails unless the attribute at `p`, which ends before `end`, is before one of `at`, or before something that is no item.
 #[inline]
