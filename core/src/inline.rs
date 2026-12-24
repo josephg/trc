@@ -1157,6 +1157,12 @@ impl Inl {
     }
     /// `v` was stored as a value of type `ty`: a reference is never 0.
     fn full(&mut self, v: Ref, ty: Ty) { if self.s.jump && rk(v) == TMP && is_ref(ty) { let at = self.s.tick; self.s.facts.push(Fact { r: v, v: 0, not: true, at }); } }
+    /// The place where a reference goes may also hold 0, and then its type is another: `None`. In a body that others take in a `CAST` tells them that this is one.
+    fn known_ref(&mut self, v: Ref, from: Ty, to: Ty) -> Ref {
+        if self.path.is_empty() || !self.s.jump || !is_ref(from) || !matches!(rk(v), TMP | LOC) || kind(self.g, to) & 3 != 3 { return v; }
+        if rk(v) == TMP { let i = self.s.ins[ri(v)]; if i.op == op::CAST && is_ref(i.b) { return v; } }
+        self.u(v); self.put(op::CAST, 0, t::USIZE, v, from)
+    }
     /// As `now`, without a use.
     fn peek(&self, r: Ref) -> Ref { if r == NOREF { return r; } match rk(r) { TMP => self.s.vals[ri(r)], LOC => { let f = self.s.kn[ri(r)]; if f != NOREF { f } else { r } } _ => r } }
     /// The operand as it is now.
@@ -1396,7 +1402,7 @@ impl Inl {
             }
             op::STORE => {
                 let v = self.now(i.b);
-                if let Some(q) = self.hit((i.a, i.x as u32)) { self.full(v, i.ty); let v = self.conv(v, i.ty, q.ty); self.full(v, i.ty); self.assign(q.loc, v, q.sets == 1); return; }
+                if let Some(q) = self.hit((i.a, i.x as u32)) { self.full(v, i.ty); let v = self.conv(v, i.ty, q.ty); let v = self.known_ref(v, i.ty, q.ty); self.full(v, i.ty); self.assign(q.loc, v, q.sets == 1); return; }
                 let (a, o) = self.place(i.a, i.x as u32); self.uv(a); self.u(v); let at = self.put(op::STORE, o as u16, i.ty, a, v); self.stored(a, o, i.ty, v);
                 if v != NOREF && i.ty != NONE { self.had(op::LOAD, i.ty, a, o, ri(at) as u32, v); }
             }
@@ -1418,7 +1424,7 @@ impl Inl {
                 let a = self.now(i.a);
                 if let Some(v) = self.cval(a).filter(|_| g.pw != 4 || i.ty != i.b) { let t = kind(g, i.ty); let v = crate::ir::fcast(v, kind(g, i.b), t); if !(t & FL != 0 && nan(v, t)) { self.s.vals[k] = self.imm(v); return; } }
                 // The same 64 bits.
-                if rk(a) == TMP && a != NOREF && self.s.jump { let (x, y) = (kind(g, i.ty), kind(g, i.b)); if (x | y) & FL == 0 && x & 3 == 3 && y & 3 == 3 && x != 0 && y != 0 { self.s.vals[k] = a; if is_ref(i.b) && !is_ref(i.ty) { self.full(a, i.b); } return; } }
+                if rk(a) == TMP && a != NOREF && self.s.jump { let (x, y) = (kind(g, i.ty), kind(g, i.b)); if (x | y) & FL == 0 && x & 3 == 3 && y & 3 == 3 && x != 0 && y != 0 { self.full(a, i.b); let a = if is_ref(i.b) && !is_ref(i.ty) { self.known_ref(a, i.b, i.ty) } else { a }; self.s.vals[k] = a; if is_ref(i.b) && !is_ref(i.ty) { self.full(a, i.b); } return; } }
                 let v = self.one(op::CAST, i.ty, a, i.b); self.s.vals[k] = v;
                 if is_ref(i.b) && !is_ref(i.ty) { self.full(v, i.b); }
             }
@@ -1755,7 +1761,7 @@ impl Inl {
             });
             i.uses = uses.min(255) as u8;
             // Most only compute.
-            if READS[i.op as usize] & 8 != 0 { out[p as usize] = i; deep[p as usize] = o.ncalls << 8 | stack.len() as u32; p += 1; cost += 1; continue; }
+            if READS[i.op as usize] & 8 != 0 { out[p as usize] = i; deep[p as usize] = o.ncalls << 8 | stack.len() as u32; p += 1; cost += !(i.op == op::CAST && i.ty == t::USIZE && is_ref(i.b)) as u32; continue; }
             match i.op { op::SET => i.a = loc!(i.a) as u32, op::LABEL | op::JMP => i.a = lab!(i.a), op::BRT | op::BRF => i.b = lab!(i.b), _ => {} }
             // Hints are for values with one use.
             if i.op == op::SET && rk(i.b) == TMP && ri(i.b) == last && out[last].uses == 1 && i.a < (HINT - HLOC) as u32 && out[last].x == 0 && out[last].op != op::RET2 { out[last].x = HLOC + i.a as u16; }
