@@ -1,0 +1,455 @@
+#!/usr/bin/env python3
+"""All tests. tools/check.sh calls this.
+
+    tools/check.py                       builds the compiler, then runs all steps
+    tools/check.py --leaf                also on the test machine (tools/host.sh), and the hashes of both must agree
+    tools/check.py --pgo                 with the profile-guided build of tools/pgo.sh
+    tools/check.py --only wasm           only the steps with this in their name
+    tools/check.py --hashes FILE         writes the hashes of all outputs there, to compare them with another machine's
+    tools/check.py --counts              prints how many tests there are, as COUNTS below has them
+    tools/check.py --list                prints the steps and their commands
+
+Several steps run at the same time, those that take longest first, each with a share of $JOBS programs at once
+(default 4, for a laptop). No program gets more than 20 s of CPU time (HANDOVER, "Keeping the machine alive").
+The output of a step comes as a whole when it is done, and at the end the seconds of each.
+Expected results are kept in target/oracle of the main checkout. Nothing runs for FreeBSD here, only its hashes are
+compared: `REMOTE=HOST tools/freebsd.sh COMPILER` runs the tests on a FreeBSD machine.
+
+All tests run with the real library. Our own, which goes away, is only looked after in the steps `own-..`.
+"""
+import argparse
+import concurrent.futures
+import glob
+import os
+import re
+import shlex
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+
+LINUX = "x86_64-unknown-linux-gnu"
+MAC = "aarch64-apple-darwin"
+WASM = "wasm32-wasip1"
+FREEBSD = "x86_64-unknown-freebsd"
+HOST = MAC if sys.platform == "darwin" else LINUX
+
+# A list of tests that is shorter than it was once is a failure. tools/batch.py writes this line anew.
+COUNTS = {"rejects": 2998, "tests": 1190, "wasm": 1173, "cuts": 704}
+
+ASSERTS = "-O -C debug-assertions=on"
+PLAIN = "-O -C debug-assertions=off"
+# For the comparison of programs with the library's code from its image and without.
+IMAGE_OPTIONS = [
+    f"--target {HOST}",
+    f"--target {HOST} -O",
+    f"--target {WASM} -O",
+    f"--target {MAC} -O",
+    f"--target {HOST} -O -C panic=abort",
+    f"--target {HOST} --test",
+    f"--target {HOST} --no-panic-messages",
+    f"--target {HOST} -C overflow-checks=off",
+    f"--target {WASM}",
+    f"--target {MAC} -C panic=abort",
+]
+# These take longest, so they begin first: at the end nobody waits for one of them.
+LONG = ["unwind-O", "unwind-asserts", "precompiled-panic-abort", "realtests", "asserts", "split", "std-images", "hashes"]
+CPU_SECONDS = 20
+
+
+# ---- the tests ----
+
+def files(*patterns):
+    found = []
+    for pattern in patterns:
+        found += sorted(glob.glob(pattern))
+    return found
+
+
+def is_there(path):
+    return os.path.isdir(path) or os.path.isfile(path) and os.path.getsize(path) > 0
+
+
+class Tests:
+    """The lists of tests, by what is done with them."""
+
+    def __init__(self):
+        chapters = [f"tests/spec_{x}/*.rs" for x in ("closures", "drop", "macros", "traits")]
+        bench = ["target/bench/k10.rs", "target/bench/k100.rs"]
+        self.all = files("tests/run*/*.rs", *chapters, "tests/run_files/*", "tests/panic/*.rs", "tests/core/*.rs") + bench
+        self.big = [f"target/bench/{x}.rs" for x in ("r100", "r100cd", "r100m", "m1")]
+        self.rejects = files("tests/reject*/*.rs", "tests/reject_files/*")
+        self.cuts = files("tests/*_chunks/*.rs", "tests/*_privacy/*.rs", "tests/*_lex/*.rs", "tests/run_files/*",
+                          "tests/reject_files/*", "tests/run_macros/*.rs", "tests/run_cfg/*.rs", "tests/run/*.rs", "tests/core/*.rs")
+        # 08_mul_usize is rejected where `usize` has 32 bits.
+        foreign = re.compile(r"tests/run_(libc|linux|freebsd)/|tests/panic/08_mul_usize\.rs")
+        self.wasm = [f for f in self.all if not foreign.match(f)]
+        elsewhere = re.compile(r"tests/run_(linux|freebsd)/" if HOST == MAC else r"tests/run_freebsd/")
+        self.here = [f for f in self.all if not elsewhere.match(f)]
+
+    def counts(self):
+        return {"rejects": len(self.rejects), "tests": len(self.here), "wasm": len(self.wasm), "cuts": len(self.cuts)}
+
+    def faults(self):
+        """What is wrong with the lists themselves."""
+        found = [f"MISSING {f} (for target/bench see bench/inputs/README.md)"
+                 for f in {*self.all, *self.big, *self.rejects, *self.cuts} if not is_there(f)]
+        for name, count in self.counts().items():
+            if count < COUNTS[name]:
+                found.append(f"{name}: only {count} tests, there were {COUNTS[name]}")
+        return found + [f"{d} is run by nobody" for d in self.directories_without_a_step()]
+
+    def directories_without_a_step(self):
+        """Every directory of tests must be in a list, or be named here because a step of its own has it."""
+        own = {"crates", "crates_err", "procmac", "cargo", "harness", "unwind", "realstd", "upstream"}
+        own |= {f"spec_{x}{e}" for x in ("files", "privacy", "cfg") for e in ("", "_err")}
+        own |= {f"spec_{x}_err" for x in ("closures", "drop", "macros", "traits")}
+        known = {f.split("/")[1] for f in self.all + self.rejects}
+        return [d for d in files("tests/*/") if d.split("/")[1] not in own | known and d != "tests/__pycache__/"]
+
+
+# ---- the compilers ----
+
+class Setup:
+    """The compilers that are tested, in a directory that goes away, and the environment of the test scripts."""
+
+    def __init__(self, pgo, folder):
+        self.folder = folder
+        self.pgo = pgo
+        self.own = f"{folder}/derust"  # tests that name the library themselves take this one
+        self.real = f"{folder}/real/derust"  # a script: the same with the real library
+        self.jobs = int(os.environ.get("JOBS", "4"))
+        self.at_once = max(2, self.jobs // 3)
+        self.environment = dict(os.environ, RUSTUP_AUTO_INSTALL="0", DERUST_CACHE=f"{folder}/std",
+                                ASSERTS_CACHE=f"{folder}/std-asserts", JOBS=str(max(2, self.jobs // 2)))
+        self.environment.pop("REMOTE", None)
+        self.environment.setdefault("ORACLE", f"{main_checkout()}/target/oracle")
+
+    def shell(self, command, limit=True, **more):
+        begin = f"ulimit -t {CPU_SECONDS}; " if limit else ""
+        return subprocess.run(["bash", "-c", begin + command], env=dict(self.environment, **more), text=True,
+                              errors="replace", stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+
+    def build(self):
+        """The compiler, the one with assertions and the unit tests, each in a directory of its own, so at the same time."""
+        compiler = "tools/pgo.sh" if self.pgo else "cd core && cargo build --release"
+        builds = [("compiler", compiler), ("unit tests", "cd core && CARGO_TARGET_DIR=target/unit cargo test"),
+                  ("compiler with assertions", "tests/asserts.sh --build")]
+        good = True
+        with concurrent.futures.ThreadPoolExecutor(len(builds)) as pool:
+            for (name, _), (done, seconds) in zip(builds, pool.map(lambda b: self.timed(b[1]), builds)):
+                failed = done.returncode != 0 or "warning: unused" in done.stdout
+                print(f"{'BUILD FAILED: ' if failed else 'built: '}{name}, {seconds:.0f} s", flush=True)
+                if failed:
+                    print(first_errors(done.stdout))
+                good = good and not failed
+        return good
+
+    def timed(self, command):
+        started = time.time()
+        return self.shell(command, limit=False), time.time() - started
+
+    def prepare(self):
+        """Copies the compiler, so that a build meanwhile does no harm, and has all images of the library made before there is any limit."""
+        shutil.copy("target/pgo/core/derust-pgo" if self.pgo else "core/target/release/derust", self.own)
+        os.mkdir(os.path.dirname(self.real))
+        with open(self.real, "w") as f:
+            f.write(f'#!/bin/sh\nexec {self.own} --std real "$@"\n')
+        os.chmod(self.real, 0o755)
+        write_own_core(f"{self.folder}/core.rs")
+        self.targets = self.shell(f"{self.own} --print target-list").stdout.split()
+        with_assertions = f"DERUST_CACHE={self.folder}/std-asserts core/target/asserts/debug/derust --make-std {HOST} {WASM}"
+        done, seconds = self.timed(f"{self.own} --make-std {' '.join(self.targets)} && {with_assertions}")
+        print(f"images of the library: {seconds:.0f} s", flush=True)
+        if done.returncode != 0:
+            print(done.stdout[-3000:])
+        return done.returncode == 0
+
+
+def main_checkout():
+    done = subprocess.run(["git", "rev-parse", "--git-common-dir"], capture_output=True, text=True)
+    return os.path.abspath(os.path.dirname(done.stdout.strip() or ".git") or ".")
+
+
+def first_errors(text):
+    lines = text.splitlines()
+    at = [i for i, line in enumerate(lines) if re.match(r"error|warning: unused|.*panicked|.*FAILED|BUILD", line)]
+    return "\n".join(line for i in at[:3] for line in lines[i:i + 9]) or text[-2000:]
+
+
+def write_own_core(path):
+    """The whole of our own core library as one crate, also what no program uses."""
+    with open("core/src/main.rs") as f:
+        line = next(x for x in f if '"<core>"' in x)
+    parts = []
+    for name in re.findall(r"lib/[a-z]*\.rs", line):
+        with open(f"core/src/{name}") as f:
+            text = f.read()
+        if name == "lib/pers.rs":
+            text = '#[cfg(panic = "unwind")] mod pers_ { use crate::unwind_::imp::*;\n' + text + "}\n"
+        parts.append(text)
+    with open(path, "w") as f:
+        f.write("".join(parts))
+
+
+# ---- the steps ----
+
+class Steps:
+    """[(name, command, more environment)]. Every command fails by itself if something is wrong."""
+
+    def __init__(self, setup, tests):
+        self.setup, self.tests = setup, tests
+        self.real, self.own = setup.real, setup.own
+        self.jobs = setup.environment["JOBS"]
+        self.list = []
+        self.programs()
+        self.outputs()
+        self.rejected()
+        self.assertions()
+        self.code_of_images()
+        self.libraries()
+        self.own_library()
+        self.single_scripts()
+
+    def add(self, name, command, **environment):
+        self.list.append((name, command, environment))
+
+    def programs(self):
+        """Programs that do the same as with rustc."""
+        here, wasm = shlex.join(self.tests.here), shlex.join(self.tests.wasm)
+        for name, options in [("", ""), ("-noopt", "-C opt=-all"), ("-O", "-O"), ("-asserts", ASSERTS)]:
+            self.add(f"run{name}", f"tests/target.sh {self.real} {HOST} {here}", FLAGS=options)
+            self.add(f"run-wasm{name}", f"tests/target.sh {self.real} {WASM} {wasm}", FLAGS=options)
+        for name, options in [("", ""), ("-O", " -O"), ("-asserts", " " + ASSERTS)]:
+            self.add(f"messages{name}", f"tests/messages.sh '{self.real}{options}'")
+            self.add(f"messages-wasm{name}", f"tests/messages.sh '{self.real}{options}' {WASM} wasmtime")
+            self.add(f"unwind{name}", f"tests/unwind.sh '{self.real}{options}'")
+        # Panics that end the program at once.
+        ending = files("tests/panic/*.rs", "tests/run_drop/*.rs", "tests/run_closures/*.rs", "tests/run_async/*.rs")
+        self.add("run-panic-abort", f"tests/target.sh {self.real} {HOST} {shlex.join(ending)}", FLAGS="-C panic=abort")
+        for name, options in [("", ""), ("-O", PLAIN)]:
+            self.add(f"realtests{name}", f"tools/realtests.sh {self.own}", FLAGS=f"--std real {options}")
+            for_wasm = [f for f in files("tests/realstd/*.rs") if not re.search("unwind|poison|weak_math", f)]
+            self.add(f"realstd-wasm{name}", f"tests/target.sh {self.real} {WASM} {shlex.join(for_wasm)}", FLAGS=options)
+        self.add("wasm-without-wasi", f"tests/realstd/wasm.sh {self.own}", FLAGS="--std real")
+
+    def outputs(self):
+        """The same output for every number of threads, every cut of the source and every order."""
+        everything = shlex.join(self.tests.all + self.tests.big)
+        for target in self.setup.targets:
+            self.add(f"hashes-{target}", f"python3 tools/hashes.py {self.real} -t {target} {everything}")
+            self.add(f"hashes-O-{target}", f"python3 tools/hashes.py {self.real} -j 1,2,8 -t {target} -O {everything}")
+        for target in (MAC, LINUX, WASM, FREEBSD):
+            command = f"python3 tests/crates.py tests/crates -j {self.jobs} --target {target} --hash {self.real}"
+            self.add(f"hashes-crates-{target}", command)
+        self.add("cuts", only_ok(f"tests/chunks.sh {self.real} {shlex.join(self.tests.cuts)}", len(self.tests.cuts)))
+        self.add("reproducible", f"tests/reproducible.sh {self.real} tests/core/*.rs tests/run_surface/*.rs")
+        self.add("tree-of-files", f"tests/tree_of_files.sh {self.real} target/bench/r100.rs")
+        lists = files("tests/run_traits/*.rs", "tests/run_surface/*.rs", "tests/run_closures/*.rs")
+        self.add("crowds", f"tests/crowds.sh {self.real} {shlex.join(lists)}")
+
+    def rejected(self):
+        """Programs with an error, and that it is told in the right way."""
+        self.add("rejects", only_ok(f"tests/reject.sh {self.real} {shlex.join(self.tests.rejects)}", len(self.tests.rejects)))
+        crowds = files("tests/reject/crowd_*.rs")
+        compiler = f"{self.real} -Z crowd-items=0 -Z crowd-impls=0"
+        self.add("rejects-crowds", only_ok(f"tests/reject.sh '{compiler}' {shlex.join(crowds)}", len(crowds)), NO_ORACLE="1")
+        for chapter in ("closures", "drop", "macros", "traits"):
+            self.add(f"spec-{chapter}-err", f"bash tests/spec_{chapter}_err/check.sh {self.real}")
+        for chapter in ("files", "privacy", "cfg", "files_err", "privacy_err", "cfg_err"):
+            self.add(f"spec-{chapter}", f"bash tests/spec_{chapter}/check.sh -j {self.jobs} {self.real}")
+
+    def assertions(self):
+        """The compiler with its assertions, built by Setup.build."""
+        some = shlex.join(self.tests.rejects + files("tests/spec_cfg/*.rs", "tests/spec_privacy/*.rs"))
+        self.add("asserts-rejects", f"tests/asserts.sh {some}", BUILT="1", FLAGS="--std real")
+        for name, options in [("", ""), ("-O", " -O"), ("-wasm", f" --target {WASM}")]:
+            self.add(f"asserts{name}", f"tests/asserts.sh {shlex.join(self.tests.here)}", BUILT="1", FLAGS=f"--std real{options}")
+
+    def code_of_images(self):
+        """The same bytes with the code of the library that is in its image and without."""
+        for options in IMAGE_OPTIONS:
+            name = re.sub(r"--target |-C |--", "", options).replace(" ", "-").replace("=", "-")
+            command = f"tools/precompiled.py -j {self.jobs} {self.real} {shlex.join(self.tests.all)} -- {options}"
+            self.add(f"precompiled-{name}", command)
+        for name, options in [("", ""), ("-O", PLAIN)]:
+            self.add(f"precompiled-realstd{name}", f"tools/precompiled.py -j {self.jobs} {self.real} tests/realstd/*.rs -- {options}")
+        self.add("std-images", f"python3 tests/std_images.py {self.own}")
+        self.add("large-frames", f"python3 tests/large_frames.py {self.own} --std real")
+
+    def libraries(self):
+        """Programs of several crates, and every test once more as a library with a program on top."""
+        chapters = files("tests/spec_cfg/*.rs", "tests/spec_privacy/*.rs", "tests/spec_files/*/")
+        for name, target, tests in [("", HOST, self.tests.here + chapters), ("-wasm", WASM, self.tests.wasm)]:
+            for folder in ("crates", "crates_err"):
+                command = f"python3 tests/crates.py tests/{folder} -j {self.jobs} --target {target} {self.real}"
+                self.add(f"{folder}{name}", command)
+            self.add(f"split{name}", f"python3 tools/split.py {self.real} --target {target} -j {self.jobs} {shlex.join(tests)}")
+        self.add("procmac", f"python3 tests/procmac.py {self.own}")
+        self.add("procmac-fuzz", f"python3 tools/pmfuzz.py {self.real} -n 150 -j {self.jobs}")
+        # Those whose sources are in the registry of cargo.
+        self.add("realcrates", f"python3 tools/realcrates.py {self.own} -j {self.jobs}")
+        self.add("cargo", f"bash tests/cargo.sh {self.real}")
+        self.add("damage", f"python3 tests/damage.py {self.real} 200")
+
+    def own_library(self):
+        """Until our own library goes away it must not break."""
+        for target in (HOST, WASM):
+            self.add(f"own-{target}", f"tests/target.sh {self.own} {target} tests/core/*.rs")
+        source = f"{self.setup.folder}/core.rs"
+        for target in self.setup.targets:
+            options = f"--target {target} --edition 2024 --crate-type lib --crate-name core"
+            self.add(f"own-core-{target}", f"{self.own} {options} {source} -o {source}.{target}")
+        self.add("routines", f"tools/routines.sh {self.own} --check")
+
+    def single_scripts(self):
+        for name in ("races", "broken_pipe", "before_main", "volatile", "wasm_exports", "link"):
+            self.add(name.replace("_", "-"), f"tests/{name}.sh {self.real}")
+        self.add("layout", f"python3 tests/layout.py {self.real}")
+        self.add("harness", f"tests/harness/run.sh {self.real}")
+        self.add("harness-wasm", f"tests/harness/run.sh {self.real} {WASM} wasmtime")
+
+
+def only_ok(command, count):
+    """For scripts that print a line for each file: all others are shown, and `count` must begin with `ok`."""
+    return (f"out=$({command}); grep -v '^ok' <<< \"$out\"; n=$(grep -c '^ok' <<< \"$out\"); "
+            f"echo \"$n of {count} ok\"; [ $n = {count} ]")
+
+
+# ---- running them ----
+
+def rank(name):
+    """Where a step stands: those of LONG first, in that order."""
+    return next((i for i, begin in enumerate(LONG) if name.startswith(begin)), len(LONG))
+
+
+def run_step(setup, step):
+    """(name, passed, seconds, output)"""
+    name, command, environment = step
+    started = time.time()
+    done = setup.shell(command, **environment)
+    seconds = time.time() - started
+    print(f"{name}: {'ok' if done.returncode == 0 else 'FAILED'}, {seconds:.0f} s\n{shorter(done)}", end="", flush=True)
+    return name, done.returncode == 0, seconds, done.stdout
+
+
+def shorter(done):
+    """What is shown of a step: of one that passed the last lines."""
+    lines = [x[:400] for x in done.stdout.splitlines()]
+    lines = lines[-3:] if done.returncode == 0 else lines[:40]
+    return "".join(f"    {x}\n" for x in lines)
+
+
+def run_steps(setup, steps):
+    with concurrent.futures.ThreadPoolExecutor(setup.at_once) as pool:
+        return list(pool.map(lambda s: run_step(setup, s), sorted(steps, key=lambda s: rank(s[0]))))
+
+
+def write_hashes(results, path):
+    """In an order that is the same on every machine."""
+    lines = [x for _, _, _, output in results for x in output.splitlines() if x.startswith("hash ")]
+    with open(path, "w") as f:
+        f.write("".join(x + "\n" for x in sorted(lines)))
+
+
+def report(results, started):
+    slowest = sorted(results, key=lambda r: -r[2])
+    print("seconds:", ", ".join(f"{name} {seconds:.0f}" for name, _, seconds, _ in slowest))
+    failed = [name for name, passed, _, _ in results if not passed]
+    print(f"{len(results) - len(failed)} of {len(results)} steps passed, {time.time() - started:.0f} s in all")
+    for name in failed:
+        print(f"FAILED: {name}; alone: tools/check.py --only {name}")
+    return not failed
+
+
+def check(args, folder):
+    started = time.time()
+    tests = Tests()
+    faults = tests.faults()
+    print("".join(x + "\n" for x in faults), end="")
+    setup = Setup(args.pgo, folder)
+    if not setup.build() or not setup.prepare():
+        return False
+    steps = [s for s in Steps(setup, tests).list if args.only in s[0]]
+    if args.list:
+        print("\n".join(f"{name}: {' '.join(command.split())[:200]}" for name, command, _ in steps))
+        sys.exit()
+    print(f"{len(steps)} steps, {setup.at_once} at once, begin after {time.time() - started:.0f} s", flush=True)
+    results = run_steps(setup, steps)
+    if args.hashes:
+        write_hashes(results, args.hashes)
+    return report(results, started) and not faults and bool(steps)
+
+
+# ---- the same on the test machine ----
+
+# $1: directory there, $2..: options. Prints the hashes last.
+REMOTE = """
+root=$HOME/src/derust; cd "$root/$1" || exit 1; shift
+mkdir -p target "$root/target/tmp"; [ -e target/bench ] || ln -s "$root/target/bench" target/bench
+touch core/src/main.rs
+export RUSTUP_AUTO_INSTALL=0 CARGO_HOME=$root/target/cargo-home TMPDIR=$root/target/tmp JOBS=12
+"$root/busy" timeout 1500 tools/check.sh --hashes target/hashes "$@"
+result=$?
+cat target/hashes
+exit $result
+"""
+
+
+def start_there(args):
+    """Sends the working tree as it is and starts the check there, without waiting for it."""
+    branch = subprocess.run("git symbolic-ref -q --short HEAD || git rev-parse --short HEAD", shell=True,
+                            capture_output=True, text=True).stdout.strip()
+    place = os.environ.get("LEAF_DIR", "target/check/" + branch.replace("/", "_"))
+    host = subprocess.run(["bash", "-c", ". tools/host.sh; put_locks; echo $host"],
+                          capture_output=True, text=True, check=True).stdout.split()[-1]
+    subprocess.run(["ssh", host, f"mkdir -p ~/src/derust/{place}"], check=True)
+    subprocess.run(["rsync", "-a", "--delete", "--exclude", "target", "core", "tools", "tests",
+                    f"{host}:src/derust/{place}/"], check=True)
+    options = ["--only", shlex.quote(args.only)] if args.only else []
+    there = subprocess.Popen(["ssh", host, "bash", "-s", "--", place, *options, *(["--pgo"] if args.pgo else [])],
+                             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    there.stdin.write(REMOTE)
+    there.stdin.close()
+    there.stdin = None  # so that communicate() does not use it
+    return there
+
+
+def check_both(args, folder):
+    there = start_there(args)
+    args.hashes = args.hashes or f"{folder}/hashes"
+    good = check(args, folder)
+    if "SLOT_PID" in os.environ:  # this machine is done: its place is free for others while we wait for the other one
+        os.kill(int(os.environ["SLOT_PID"]), signal.SIGUSR1)
+    output = there.communicate()[0]
+    print("".join(f"leaf: {x}\n" for x in output.splitlines()), end="")
+    with open(args.hashes) as f:
+        here = f.read().splitlines()
+    same = here == [x for x in output.splitlines() if x.startswith("hash ")]
+    print("same hashes on both hosts" if same else "HASHES DIFFER between the hosts")
+    return good and same and there.returncode == 0
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--only", default="")
+    parser.add_argument("--leaf", action="store_true")
+    parser.add_argument("--pgo", action="store_true")
+    parser.add_argument("--hashes")
+    parser.add_argument("--counts", action="store_true")
+    parser.add_argument("--list", action="store_true")
+    args = parser.parse_args()
+    os.chdir(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+    if args.counts:
+        print(Tests().counts())
+        return 0
+    with tempfile.TemporaryDirectory() as folder:
+        good = check_both(args, folder) if args.leaf else check(args, folder)
+    print("all checks passed" if good else "CHECK FAILED")
+    return 0 if good else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

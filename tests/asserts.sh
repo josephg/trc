@@ -10,7 +10,8 @@ else (cd core && CARGO_PROFILE_DEV_OVERFLOW_CHECKS=false CARGO_TARGET_DIR=target
 [ "$1" = --build ] && exit 0
 cp $A $T/derust; export T
 # Images of the library are made by this compiler, not taken from another one: making them is a test, too.
-export DERUST_CACHE=$T/std
+# $ASSERTS_CACHE: a directory for them that several calls share.
+export DERUST_CACHE=${ASSERTS_CACHE:-$T/std}
 one() {
   n=$T/$(tr / _ <<< "$1"); m=$1; [ -d "$1" ] && m=$1/main.rs
   perl -e 'alarm 60; exec @ARGV' $T/derust $FLAGS "$m" -j 2 -o $n.out > $n.log 2>&1; r=$?
