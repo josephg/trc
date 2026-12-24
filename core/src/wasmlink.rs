@@ -105,6 +105,7 @@ pub fn link(g: &G, cgs: &[Wasm], batches: &[Batch], fnpos: &VArr<(u32, u32)>, mu
     for x in &same { oaddr[x.0] = 1; }
     for i in (start..lit).chain(lits.iter().copied()) {
         if oaddr[i] != 0 { continue; }
+        if ob(i).nowhere() { oaddr[i] = ob(i).align; continue; }
         let o = ob(i);
         if (i < lit || o.var) && zero(o) { zeros.push(i); continue; }
         at = a(at, o.align.max(1) as usize); oaddr[i] = at as u32; at += o.bytes.len();
@@ -162,7 +163,7 @@ pub fn link(g: &G, cgs: &[Wasm], batches: &[Batch], fnpos: &VArr<(u32, u32)>, mu
         if (oaddr[i] as usize) < STACK || oaddr[i] as usize >= dend { continue; }
         let p = data + oaddr[i] as usize - STACK;
         put(p, &ob(i).bytes);
-        for &(q, t, add) in &ob(i).relocs { put(p + q as usize, &(oaddr[t as usize] + add as u32).to_le_bytes()); }
+        for &(q, t, add) in &ob(i).relocs { put(p + q as usize, &oaddr[t as usize].wrapping_add(add).to_le_bytes()); }
     }
     for x in &ends { let v = match names[x.1] { "__data_end" => dend, "__heap_base" => heap, _ => heap.next_multiple_of(65536) }; put(data + oaddr[x.0] as usize - STACK, &(v as u32).to_le_bytes()); }
     each(threads, &bases, |i| {
