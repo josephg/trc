@@ -423,7 +423,7 @@ pub struct Fx<'g> {
 
 const NCB: u32 = 11;
 /// In place of a name in `cached`, for a fn: 2 if it is unstable, else 1.
-const UNSTABLE: u32 = NONE - 1;
+const UNSTABLE: u32 = NONE - 1; /** Of any item. */ const NEWITEM: u32 = NONE - 2; /** Is it `const` only with a feature? */ const NEWCONST: u32 = NONE - 3;
 /// In a key of `ncache`: seen from outside the module.
 const FAR: u32 = 1 << 29;
 const UREAD: &str = "access to union field";
@@ -501,7 +501,12 @@ impl<'g> Fx<'g> {
     /// Associated item or variant `sym` of a nominal type.
     #[inline]
     fn assoc(&self, ty: Ty, sym: u32) -> Def { self.cached(TYOWN | ty, sym, 1, || self.g.names.get(TYOWN | ty, sym).val) }
-    fn member(&self, x: Def, sym: u32, ns: usize) -> Def { match dk(x) { d::MOD => match self.inside_of(di(x) as u32, sym, ns) { Ok(r) => r, Err(_) => self.private(sym, self.p - 1) }, d::TYPE => self.assoc(di(x) as u32, sym), _ => 0 } }
+    fn member(&self, x: Def, sym: u32, ns: usize) -> Def { let r = match dk(x) { d::MOD => match self.inside_of(di(x) as u32, sym, ns) { Ok(r) => r, Err(_) => self.private(sym, self.p - 1) }, d::TYPE => self.assoc(di(x) as u32, sym), _ => 0 }; self.using(r, self.p - 1); r }
+    /// Rejects the use at `tk` of `x` if that is an item of a library that needs a feature.
+    #[inline]
+    fn using(&self, x: Def, tk: u32) { if crate::collect::older(self.g, x) && !self.g.in_lib(self.module) { self.using1(x, tk); } }
+    #[inline(never)]
+    fn using1(&self, x: Def, tk: u32) { if self.cached(x, NEWITEM, 0, || 1 + crate::collect::unstable_item(self.g, x, self.p) as Def) == 2 { crate::collect::stable(self.g, x, tk); } }
     /// Name `sym` in module `m`; an error if it cannot be seen from here.
     #[inline]
     fn inside_of(&self, m: u32, sym: u32, ns: usize) -> Result<Def, ()> {
@@ -542,7 +547,7 @@ impl<'g> Fx<'g> {
     #[inline]
     fn both(&self, x: Def, sym: u32) -> P {
         // A private constructor does not matter before a `{`.
-        let v = if dk(x) == d::MOD { match self.inside_of(di(x) as u32, sym, 1) { Ok(r) => r, Err(_) => if self.t() & 63 == k::LC { 0 } else { self.private(sym, self.p - 1) } } } else { self.member(x, sym, 1) };
+        let v = if dk(x) == d::MOD { match self.inside_of(di(x) as u32, sym, 1) { Ok(r) => { self.using(r, self.p - 1); r } Err(_) => if self.t() & 63 == k::LC { 0 } else { self.private(sym, self.p - 1) } } } else { self.member(x, sym, 1) };
         P::Def(if v == 0 || self.t() & 63 == k::LC { self.member(x, sym, 0) } else { 0 }, v)
     }
     /// Like `G::first`. Primitive names get their own keys: they would otherwise miss everywhere, every time.
@@ -4387,6 +4392,7 @@ impl<'g> Fx<'g> {
     #[inline(always)]
     fn call_fin(&mut self, f: usize, fun: &Func, mut ret: Ty, obliged: bool, base: usize, dst: Dst, gv: u32, want: Ty) -> E {
         if self.kctx && (!fun.konst || fun.tr != 0 || self.g.feat(crate::mac::CONSTT)) && !self.of_lib() { self.const_call(fun, gv); }
+        if self.kctx && fun.konst && fun.tr == 0 && f < self.g.base.fns as usize && !self.of_lib() { self.const_stable(f); }
         // The expected type is only a hint, so it comes last, for results nothing else determines.
         if fun.np != 0 {
             let mut obliged = obliged;
@@ -4516,6 +4522,13 @@ impl<'g> Fx<'g> {
         let args = if np == 1 { l[0] } else { self.tuple(&l) };
         if self.plain_impl(tr, args) { self.non_const(fun); }
     }
+    /// Rejects a call in a constant of the library's fn `f` if that is `const` only with a feature.
+    #[cold]
+    #[inline(never)]
+    fn const_stable(&self, f: usize) {
+        if self.past() || self.cached(f as u32, NEWCONST, 0, || 1 + crate::collect::const_unstable(self.g, f as u32, self.p) as Def) != 2 || !crate::collect::by_hand(self.g, self.p - 1) { return; }
+        fail(self.p - 1, format!("`{}` is not yet stable as a const fn", self.g.name(self.g.fns[f].name)));
+    }
     /// Is the impl of `tr` for `args` not `const`?
     fn plain_impl(&mut self, tr: u32, args: Ty) -> bool {
         let (old, n) = (std::mem::replace(&mut self.spec, true), (self.ltl.len(), self.lt.len(), self.env.len(), self.seenp.len()));
@@ -4574,6 +4587,7 @@ impl<'g> Fx<'g> {
                             if let Some(x) = self.over_deref(e) { return self.method(x, name); }
                             fail(nt, "associated function called as a method");
                         }
+                        self.using(x, nt);
                         // One for other arguments of the type, as in `impl A<u8>`, hides nothing.
                         if f.self_ty != ty && (mods(f.self_ty) != 0 || !self.g.canon(f.self_ty)) && !self.may_be(f.self_ty, ty) {
                             if !plain && self.g.tsym.raw_get(name) != 0 { return self.probe(e0, name, nt); }
@@ -4738,6 +4752,7 @@ impl<'g> Fx<'g> {
                 }
                 let Some((f, x)) = hit else { continue };
                 let fun = &self.g.fns[f];
+                self.using(mkdef(d::FN, f as u32), nt);
                 if fun.vis != 0 { self.see_sig(f, nt); }
                 if self.ltat != 0 { self.lifes_given(fun, true); }
                 let (f0, (f, gv)) = (f, match self.direct(f, x) { Some(f) => (f, 0), None => { let gv = self.fresh_on(x, fun.np as u32); self.bind_targs(nt, fun, gv); (f, gv) } });
@@ -4952,7 +4967,7 @@ impl<'g> Fx<'g> {
         self.p += 1;
         self.pty = NONE; self.targs.clear();
         if self.t() != k::PATH || t == k::LT || t == k::SHL {
-            if t & 63 == k::IDENT { let v = self.var_at(start, sym); if v != 0 && !(self.t() & 63 == k::LC && !self.nostruct) { if self.bk.on { self.jot_use(start, v - 1); } return P::Var(v - 1); } if let Some((t, c)) = self.cpar(sym) { return P::Par(t, c); } let v = self.scoped(self.module, sym, 1);
+            if t & 63 == k::IDENT { let v = self.var_at(start, sym); if v != 0 && !(self.t() & 63 == k::LC && !self.nostruct) { if self.bk.on { self.jot_use(start, v - 1); } return P::Var(v - 1); } if let Some((t, c)) = self.cpar(sym) { return P::Par(t, c); } let v = self.scoped(self.module, sym, 1); if self.g.modules[self.module as usize].globs != 0 { self.using(v, start); }
                 if v == 0 && self.t() & 63 == k::LC && self.psc.iter().any(|x| x.0 == sym) { fail(start, format!("expected struct, variant or union type, found type parameter `{}`", self.g.name(sym))); }
                 return P::Def(if v == 0 || self.t() & 63 == k::LC { self.scoped(self.module, sym, 0) } else { 0 }, v); }
             if sym == s::SELF { let v = self.var_at(start, sym); if v != 0 { if self.bk.on { self.jot_use(start, v - 1); } return P::Var(v - 1); } fail(start, "`self` is not available here"); }
@@ -5046,10 +5061,11 @@ impl<'g> Fx<'g> {
                     }
                     if hid && r == 0 { self.private(t >> 6, self.p - 1); }
                     if r == 0 { r = old; }
+                    self.using(r, self.p - 1);
                     return P::Def(0, r); }
                 // `use std::f64;`: what the module does not have the type may have.
                 if dk(cur) == d::MOD && self.p == start + 3 && prim(sym) != 0 && (0..2).all(|ns| self.g.lookup(di(cur) as u32, t >> 6, ns) == 0) { self.p = start + 1; return self.segments(start, sym, prim(sym)); }
-                if dk(cur) == d::TRAIT { self.fn_member(di(cur) as u32); return P::Def(0, self.g.names.get(TROWN | di(cur) as u32, t >> 6).val); }
+                if dk(cur) == d::TRAIT { self.fn_member(di(cur) as u32); let r = self.g.names.get(TROWN | di(cur) as u32, t >> 6).val; self.using(r, self.p - 1); return P::Def(0, r); }
                 return self.both(cur, t >> 6);
             }
             cur = self.member(cur, t >> 6, 0);
@@ -5076,7 +5092,9 @@ impl<'g> Fx<'g> {
         self.pty = ty;
         if let Lt::Tuple(s, n) = self.lk_any(b.args) { if self.g.traits[b.tr as usize].np != 1 { self.used = true; self.tq = (1..n).map(|i| self.telem(self.sh(b.args), s, i)).collect(); } }
         self.fn_member(b.tr);
-        P::Def(0, self.g.names.get(TROWN | b.tr, sym).val)
+        let r = self.g.names.get(TROWN | b.tr, sym).val;
+        self.using(r, self.p - 1);
+        P::Def(0, r)
     }
     /// Rest of a path after a type that is not (just) a definition; the cursor is at `::`.
     #[inline(never)]
@@ -5102,6 +5120,7 @@ impl<'g> Fx<'g> {
         if r == 0 || hid || old != 0 { r = self.trait_item(ty, sym, tk); }
         if hid && r == 0 { self.private(sym, tk); }
         if r == 0 { r = old; }
+        self.using(r, tk);
         // The impl that has it says what the opaque type is.
         if kwself && ty & LOCAL != 0 && dk(r) == d::FN && self.g.fns[di(r)].self_ty != NONE && !self.g.hasp(self.g.fns[di(r)].self_ty) { self.unify(ty, self.g.fns[di(r)].self_ty); }
         // `T::A { x: 1 }`; `<T>::A {..}` is not stable.
