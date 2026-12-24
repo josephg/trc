@@ -1741,6 +1741,7 @@ fn in_bodies(g: &G, chunks: &mut [Chunk]) {
     let mut any = false;
     // A `macro_rules!` that its crate keeps to itself is not meant here; a `macro` may be, by its path.
     for m in (0..g.base.macs as usize).map(|i| &g.mac.defs[i]) { if m.items && (m.exported || g.core.0 == 0 || m.path) { names[m.name as usize] = true; any = true; } }
+    for x in g.mac.renamed.iter() { names[x.0 as usize] = true; any = true; }
     // Those in bodies are not known by more than their tokens.
     let mut local = vec![];
     let decl_macro = g.mac.feats.load(Relaxed) & DECL != 0;
@@ -1767,14 +1768,16 @@ fn in_bodies(g: &G, chunks: &mut [Chunk]) {
         for q in chunks.iter().filter_map(|c| Some(tokens(g, c.from.0, c.args?.0))).flatten() { let t = g.tok(q); if t & 63 == k::MACID && !known[(t >> 6) as usize] { let n = (t >> 6) as usize; guess[n] |= !names[n]; names[n] = true; any = true; } }
         *g.mac.guess.get_mut() = guess;
     }
+    let mut renamed = vec![];
     loop {
         let mut more = false;
         for m in chunks.iter().flat_map(|c| c.marks.iter().filter_map(|m| if let Mark::Macro(m, _) = m { Some(m) } else { None }).chain(c.pieces.iter().flat_map(|p| p.macros.iter().map(|m| &m.0)))) { if !names[m.name as usize] && m.makes_items(&names) { names[m.name as usize] = true; more = true; } }
         for l in &local { if !names[l.0 as usize] && (tokens(g, l.1, l.2).any(|q| g.item_kw(q) || g.tok(q) & 63 == k::MACID && names[(g.tok(q) >> 6) as usize]) || any && lends(g, l.1, l.2)) { names[l.0 as usize] = true; more = true; } }
-        if any || more { for i in chunks.iter().flat_map(|c| &c.pieces).flat_map(|p| &p.imports) { if i.name != i.sym && names[i.sym as usize] && !std::mem::replace(&mut names[i.name as usize], true) { more = true; } } }
+        if any || more { for i in chunks.iter().flat_map(|c| &c.pieces).flat_map(|p| &p.imports) { if i.name != i.sym && names[i.sym as usize] && !std::mem::replace(&mut names[i.name as usize], true) { more = true; if i.vis == AT { renamed.push((i.name, *g.root)); } } } }
         if !more { break; }
         any = true;
     }
+    if !renamed.is_empty() { g.mac.renamed.get_mut().append(&mut renamed); }
     // `macro_rules! $name` in the rules of one: what its calls name may be a macro that makes items.
     let namer = |o: u32| tokens(g, o, o + (g.tok(o) >> 6)).any(|q| g.tok(q) == tok(k::MACID, s::MACRO_RULES) && g.tok(q + 2) == crate::lex::odd::DOLLAR);
     let made: Vec<u32> = if !any { vec![] } else { local.iter().filter(|l| namer(l.1)).map(|l| l.0).chain(chunks.iter().flat_map(|c| &c.marks).filter_map(|m| if let Mark::Macro(m, _) = m { Some(m) } else { None }).filter(|m| m.rules() && namer(m.open)).map(|m| m.name)).collect() };
