@@ -33,7 +33,11 @@ struct Unit {}
 struct Pair();
 macro_rules! five { () => { 5; } }
 fn first(x: &dyn for<'a> Fn(&'a u8) -> u8) -> &dyn Fn(&u8) -> u8 { x }
+// A macro made in a body, whose rules have a call that they got from outside.
+macro_rules! made { ($e:expr, $t:ty) => {{ const C: $t = $e; const fn f() -> $t { $e } static D: $t = f(); print!("{} ", C == D); }} }
+macro_rules! repeat { (($($d:tt $x:ident)*); $($y:ident),*: $($t:tt)*) => { macro_rules! single { ($($d $x:ident),*) => { $($t)* } } $(single!($y);)* } }
 fn main() {
+    repeat! { ($T); u8, u16: made!({ 2 }, $T); } println!();
     late_lets();
     println!("{} {}", &S[1], Tup::twice(4).0);
     println!("{} {} {} {} {}", Gen::<u8, 3>::few(3), Gen::<String, 0>::few(4), Gen::<(), 1>::sort(b'b'), Gen::<u8, 1>::sort(b'c'), tagged::<String>(10));

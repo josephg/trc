@@ -88,9 +88,9 @@ pub fn classify_v(g: &G, params: &[Ty], ret: Ty, fixed: u32) -> CSig {
         let copy = arch == Arch::X64 && b == By::Ref;
         if arch == Arch::Wasm32 && lay.size == 16 && lay.lg == 4 && { let (mut n, mut w) = (0, true); leaves(g, *t, 0, &mut |_, k| { n += 1; w &= k == HALF; }); n == 2 && w } { reg += 2; return Pass { reg: reg - 2, vreg: 0, sse: 0, off: 0, by: By::Two, lay }; }
         if copy { b = By::Bytes; } else if n <= nreg - reg && v <= 8 - vreg { reg += n; vreg += v; return Pass { reg: reg - n, vreg: vreg - v, sse, off: 0, by: b, lay: Layout { size, ..lay } }; }
-        // arm64: nothing goes to a register of the same sort after the first that did not fit. Apple packs scalars and floats.
+        // arm64: nothing goes to a register of the same sort after the first that did not fit. Apple packs scalars and floats, these also in structs with another alignment.
         if arch == Arch::Arm64 { if v != 0 { vreg = 8; } else { reg = nreg; } }
-        let (al, size) = if arch == Arch::Arm64 && b == By::Val && !on { (lay.size, lay.size) } else if let By::Hfa(..) = b { (lay.align(), lay.size) } else if b == By::Bytes { ((lay.align()).max(8), (lay.size + 7) & !7) } else { (8, 8) };
+        let (al, size) = if arch == Arch::Arm64 && b == By::Val && !on { (lay.size, lay.size) } else if let (By::Hfa(k, _), false) = (b, on) { (1 << (k & 3), lay.size) } else if let By::Bytes | By::Hfa(..) = b { ((lay.align()).max(8), (lay.size + 7) & !7) } else { (8, 8) };
         let off = (sp + al - 1) & !(al - 1);
         sp = off + size;
         Pass { reg: NONE, vreg: 0, sse, off, by: b, lay }
