@@ -16,7 +16,7 @@ const F_CALL: u32 = 1; const F_LEXED: u32 = 2; const F_PLACE: u32 = 3; const F_D
 /// No more than this in a frame: bytes of text, tokens.
 const MOST: (u32, u32) = (1 << 26, 1 << 25);
 /// Spans below are the sites, those from here on the tokens of the call.
-const SITES: u32 = 3;
+pub const SITES: u32 = 3;
 /// In a span: nothing is between the token and the next.
 const CLOSE: u32 = 1 << 31;
 /// In the last token of a span that is asked for: that is a bracket, and its partner is meant.

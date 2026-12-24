@@ -150,6 +150,8 @@ pub fn other(g: &G, p: u32, end: u32, r: &mut u32) {
         "rustc_builtin_macro" => { g.needs(p, crate::mac::RUSTC); *r |= BUILTIN; }
         "default" if *r & HELPER != 0 => { if p + 1 != end { fail(p, "`#[default]` attribute does not accept a value"); } if *r & DEFAULT != 0 { fail(p, "multiple `#[default]` attributes"); } *r |= DEFAULT; }
         // Ours: a `Drop` that does nothing but drop what the value holds. Only in core.
+        // What a `cfg` cuts out no derive sees anyway.
+        "cfg_eval" if p + 1 == end && g.writes("cfg_eval") => {}
         "rustc_strict_coherence" => { g.needs(p, crate::mac::RUSTC); g.needs(end + 1, crate::mac::NEGCO); }
         "rustc_specialization_trait" => { g.needs(p, crate::mac::RUSTC); *r |= ALWAYS; }
         "rustc_allow_lifetime_dependent_specialization" | "rustc_unsafe_specialization_marker" => { g.needs(p, crate::mac::RUSTC); *r |= MARK; }
@@ -197,7 +199,6 @@ pub fn other(g: &G, p: u32, end: u32, r: &mut u32) {
         }
         _ if IGNORED.contains(&n) => if let Some(x) = GATED.iter().find(|x| x.0 == n) { g.needs(p, x.1); }
         // More pairs of impls conflict with it, but no program has another meaning.
-        "rustc_strict_coherence" => { g.needs(p, crate::mac::RUSTC); g.needs(p, crate::mac::NEGCO); }
         // An old name of `macro_use`.
         "macro_escape" if p + 1 == end => *r |= USED,
         "rustc_splat" => {
