@@ -222,8 +222,18 @@ def add(args):
     show_conflicts(tree)
     set_test_counts(tree)
     git("add", "core", "tests", "tools", "docs", cwd=tree)
+    warn_without_tests(tree)
     git("commit", "-m", with_trailer(text), cwd=tree)
     note(f"batch {batch.number}: + {commit} {text} = {batch.commit}")
+
+
+def warn_without_tests(tree):
+    """A bug that rustc's tests do not catch needs a test of our own. Only a warning: a faster compiler needs none."""
+    changed = git("diff", "--cached", "--name-only", "HEAD", cwd=tree).splitlines()
+    compiler = any(name.startswith("core/src/") for name in changed)
+    tested = any(name.startswith("tests/") and not name.startswith("tests/upstream/") for name in changed)
+    if compiler and not tested:
+        print("batch.py: NO TEST: this changes the compiler but nothing in tests/. Does it mend a bug?")
 
 
 def with_trailer(text):
