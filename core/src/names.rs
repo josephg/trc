@@ -83,7 +83,7 @@ impl G {
         let mut l: Vec<(u32, u32)> = (0..self.fns.len() as u32).filter(|f| { let f = &self.fns[*f as usize]; f.body != 0 && !f.derived() && f.body < tok && tok < f.body + (self.tok(f.body) >> 6) }).map(|f| (self.fns[f as usize].body, f)).collect();
         l.sort_unstable(); l.into_iter().map(|x| x.1).collect()
     }
-    fn fn_path(&self, f: u32, l: &[Ty]) -> String { self.fn_path_in(f, l, None) }
+    pub fn fn_path(&self, f: u32, l: &[Ty]) -> String { self.fn_path_in(f, l, None) }
     /// `l`: arguments of the impl or trait, then those of the fn.
     fn fn_path_in(&self, f: u32, l: &[Ty], at: Option<String>) -> String {
         let x = &self.fns[f as usize];
