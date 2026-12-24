@@ -550,8 +550,9 @@ def log(a, label, files, tests, count, rel, ok):
 # syntax errors, no files of `compiletest-ignore-dir`; 3: tests with `--test` run, and what a test prints is compared after its `normalize-stdout`; 4, with the real library: tests with crates of macros are built;
 # 5, with either library: an error without a place, or in a test without marked lines, counts if its message is one of rustc's (39 tests more), and options with levels of lints are passed on;
 # 6: a crate that a test needs gets those built before it only if it names them, and one of the same name as an earlier one replaces that;
-# 7: an error without a place counts if it has the text of a `//~? ERROR` in it or begins with a message of rustc's, before it had to be equal; codes for two more of our messages about paths.
-RULES = 'rules7'
+# 7: an error without a place counts if it has the text of a `//~? ERROR` in it or begins with a message of rustc's, before it had to be equal; codes for two more of our messages about paths;
+# 8: the code E0753 for our message about inner doc comments.
+RULES = 'rules8'
 
 
 def tests_of_rustc():
