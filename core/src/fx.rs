@@ -128,12 +128,12 @@ struct Merge { /* where the arms so far go */ out: u32, /* whether earlier arms 
 enum P { Mac, Var(u32), Def(Def, Def), SizeOf(Ty), MinMax(Ty, bool), /** A const parameter and its type. */ Par(Ty, Ty), /** A method of a type that has no definition. */ Method(Ty, u32) }
 
 /// See `Fx::coro`.
-struct Coro { /** Where it begins. */ tk: u32, out: Ty, cx: Ref, env: u32, end: u32, held: Vec<(u32, Ty, V)>, ends: Vec<(u32, u32)>, own: Vec<u32> /* in `gargs`: where its own type belongs, if it is that of an `async move` closure */, asy: bool /* of an `async` closure */, base: u32 /* the first variable of that */, kind: u8, yt: Ty, rt: Ty, /** What it was given when it went on. */ arg: Option<V>, /** Where it goes when it is asked again after the end. */ none: u32, /** The state needs two bytes. */ wide: bool }
+struct Coro { /** Where it begins. */ tk: u32, out: Ty, cx: Ref, env: u32, end: u32, held: Vec<(u32, Ty, V)>, ends: Vec<(u32, u32)>, /** Those of `super let`, which stay when their block is over. */ kept: Vec<u32>, own: Vec<u32> /* in `gargs`: where its own type belongs, if it is that of an `async move` closure */, asy: bool /* of an `async` closure */, base: u32 /* the first variable of that */, kind: u8, yt: Ty, rt: Ty, /** What it was given when it went on. */ arg: Option<V>, /** Where it goes when it is asked again after the end. */ none: u32, /** The state needs two bytes. */ wide: bool }
 /// `Clo::kind`, what it yields and what it is given.
 #[derive(Clone, Copy)]
 struct Flow { kind: u8, yt: Ty, rt: Ty }
 const WAITS: Flow = Flow { kind: CORO, yt: NONE, rt: NONE };
-const NO_CORO: Coro = Coro { tk: 0, out: NONE, cx: NOREF, env: 0, end: 0, held: vec![], ends: vec![], own: vec![], asy: false, base: 0, kind: CORO, yt: NONE, rt: NONE, arg: None, none: 0, wide: false };
+const NO_CORO: Coro = Coro { tk: 0, out: NONE, cx: NOREF, env: 0, end: 0, held: vec![], ends: vec![], kept: vec![], own: vec![], asy: false, base: 0, kind: CORO, yt: NONE, rt: NONE, arg: None, none: 0, wide: false };
 
 /// `Fx::tagc`: a place with an enum, a local with what tells its variant, whether that is the discriminant, and the type: another enum may begin there too.
 const NOTAG: (Ref, u32, Ref, bool, Ty) = (NOREF, 0, NOREF, false, NONE);
