@@ -48,7 +48,7 @@ impl Fx<'_> {
             if args.len() > 1 && !matches!(self.skel(args[1], deep + 1)?, Known { size: 0, align: 1 }) { return Err(No::Unsure); }
             return self.pointer_skel(args[0], true);
         }
-        self.fields_skel(t, args, deep)
+        self.fields_skel(t, deep)
     }
     /// A pointer to a `to`.
     fn pointer_skel(&mut self, to: Ty, never_null: bool) -> Result<Skel, No> {
@@ -73,7 +73,7 @@ impl Fx<'_> {
         }
     }
     /// A tuple, struct, enum or union that names parameters: with none by value it has a layout, and around one pointer it is like that.
-    fn fields_skel(&mut self, t: Ty, args: &[Ty], deep: u32) -> Result<Skel, No> {
+    fn fields_skel(&mut self, t: Ty, deep: u32) -> Result<Skel, No> {
         let g = self.g;
         let adt = g.adt(t).copied();
         let (mut all_known, mut unsure) = (true, false);
@@ -93,7 +93,7 @@ impl Fx<'_> {
         }
         if unsure { return Err(No::Unsure); }
         if all_known {
-            if g.hasj(t) || args.is_empty() { return Err(No::Unsure); }
+            if g.hasj(t) { return Err(No::Unsure); }
             let probe = g.subst(t, &vec![t::UNIT; t::NPARAM as usize]);
             return crate::glob::guard(|| of_layout(g, probe)).map_err(|_| No::Unsure);
         }
