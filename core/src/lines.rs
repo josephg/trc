@@ -383,7 +383,7 @@ impl G {
         if q >= X0 - PTOKS as u32 { return None; }
         // Mostly in the piece that the last one was in.
         thread_local! { static LAST: std::cell::Cell<(usize, Option<&'static crate::load::Cut>)> = const { std::cell::Cell::new((0, None)) }; }
-        let c = match LAST.get() { (of, Some(c)) if of == self.toks as usize && q.wrapping_sub(c.base) < c.n => c, _ => { let c = self.cut(q)?; LAST.set((self.toks as usize, Some(c))); c } };
+        let c = match LAST.get() { (of, Some(c)) if of == self.id && q.wrapping_sub(c.base) < c.n => c, _ => { let c = self.cut(q)?; LAST.set((self.id, Some(c))); c } };
         if c.file.rank.load(std::sync::atomic::Ordering::Relaxed) == crate::load::RUNTIME { return None; }
         // A macro is called at the start of its path.
         let mut q = q;

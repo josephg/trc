@@ -357,6 +357,7 @@ pub struct G {
     pub pk: u8,
     pub src: &'static [u8],
     pub toks: *const u32,
+    /** Not that of any other `G` of this process, unlike the address of `toks`: for what a thread keeps from one call to the next. */ pub id: usize,
     pub syms: Phase<Syms>,
     pub path: String,
     /// Names in `pub(in ..)` that are imports: token, module it is looked up in, module that it should be.
