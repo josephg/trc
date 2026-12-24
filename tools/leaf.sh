@@ -22,7 +22,7 @@ ssh $host "bash -s -- $(printf '%q ' "$root" "$skip" "$kinds" "$tool" "${#shas[@
 set -e; cd "$1"; skip=$2 kinds=$3 tool=$4; shift 4
 shas=("${@:2:$1}"); shift $(($1 + 1)); files=("${@:2:$1}"); shift $(($1 + 1))
 B=$PWD/target/builds; t_build=0 t_bench=0 w_build=0 w_bench=0
-export CARGO_HOME=$PWD/target/cargo-home TMPDIR=$PWD/target/tmp RUST_SRC=$PWD/target/rust-src; mkdir -p "$B" "$TMPDIR" "$CARGO_HOME"
+export CARGO_HOME=$PWD/target/cargo-home TMPDIR=$PWD/target/tmp; mkdir -p "$B" "$TMPDIR" "$CARGO_HOME"
 cc=
 # under build|bench CMD.. : runs CMD with others (one at a time of these builds) or alone, as `busy` and `quiet` do, and accounts for waiting and working separately
 under() { local n=$1 a b r=0; shift; a=${EPOCHREALTIME/./}; [ $n = bench ] || { exec 7>> target/build.lock; flock 7; }; exec 8>> target/gate.lock; flock 8; exec 9>> target/machine.lock

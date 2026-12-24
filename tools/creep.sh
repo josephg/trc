@@ -27,7 +27,7 @@ def without_borrowck(b): # the borrow checker has an account of its own; older c
     known = subprocess.run([b, '-C', 'borrowck=no', tmp + '/empty.rs', '-o', out], capture_output=True).returncode == 0
     return ['-C', 'borrowck=no'] if known else []
 def with_real_library(b): # compilers from before it have only their own. The images are made here, before any timing
-    args = ['--std', 'real', '--rust-src', os.path.abspath('target/rust-src')]
+    args = ['--std', 'real']
     known = subprocess.run([b, *args, tmp + '/empty.rs', '-o', out], capture_output=True).returncode == 0
     return args if known else []
 off = {b: without_borrowck(b) + with_real_library(b) for b in exe}

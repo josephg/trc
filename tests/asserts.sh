@@ -8,8 +8,8 @@ A=core/target/asserts/debug/derust
 if [ "$BUILT" ]; then [ -x $A ] && [ -z "$(find core/src core/build.rs core/Cargo.toml core/Cargo.lock -newer $A 2>&1)" ] || { echo "BUILD FAILED: $A is older than the source"; exit 1; }
 else (cd core && CARGO_PROFILE_DEV_OVERFLOW_CHECKS=false CARGO_TARGET_DIR=target/asserts cargo build 2>&1 | grep -E '^error' -A9 && exit 1; exit 0) || { echo "BUILD FAILED"; exit 1; }; fi
 A=$PWD/$A; export A T
-if [ "$1" = --build ]; then # with it the images of the real library, which take longer than a test may; $REAL_ARGS: options for that library
-  echo 'fn main() {}' > $T/e.rs; for o in "" -O; do $A --std real $REAL_ARGS $o $T/e.rs -o $T/e || { echo "BUILD FAILED: the images of the real library"; exit 1; }; done; exit 0; fi
+# With it the images of the real library, which take longer than a test may.
+if [ "$1" = --build ]; then $A --make-std $($A -vV | sed -n 's/^host: //p') || { echo "BUILD FAILED: the images of the real library"; exit 1; }; exit 0; fi
 one() {
   n=$T/$(tr / _ <<< "$1"); m=$1; [ -d "$1" ] && m=$1/main.rs
   perl -e 'alarm 60; exec @ARGV' $A $FLAGS "$m" -j 2 -o $n.out > $n.log 2>&1; r=$?

@@ -740,6 +740,8 @@ thread_local! {
 }
 thread_local! {
     /// `G::auto` took something for granted that `G::leaked` must look at.
+    /// What `auto` said yes to provided that this holds too: only `Fx` knows how the closures of the body it reads are called.
+    pub static LEFT: std::cell::RefCell<Vec<(u32, Ty)>> = const { std::cell::RefCell::new(vec![]) };
     pub static GRANTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 pub fn shown() -> bool { SHOWN.get() }
@@ -1505,13 +1507,18 @@ impl G {
             if k == old { return !k.contains(&false); }
         }
     }
-    /// Binds the parameters that only bounds settle, see `settled`; false if a bound does not hold. With `env`, which types with parameters need.
+    /// Does a closure occur in `t` whose fn is still being read?
+    fn unread(&self, t: Ty) -> bool {
+        if t & LOCAL != 0 || !self.hasc(t) { return false; }
+        let list = |a: u32, n: u32| self.tylist.slice(a as usize, n as usize).iter().any(|t| self.unread(*t));
+        match self.tys[(t & BASE) as usize] { Tk::Closure(c, a) => self.clos[c as usize].kind == 0 || self.unread(a), Tk::App(_, a, n) | Tk::Tuple(a, n) => list(a, n), Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) | Tk::FnPtr(e) | Tk::FnDef(_, e) | Tk::Proj(_, e) => self.unread(e), _ => false }
+    }
+    /// Binds the parameters that only bounds settle, see `settled`; false if a bound does not hold. `env`: bounds in scope.
     #[cold]
     fn bind_rest(&self, l: &[Bound], b: &mut [Ty], env: &[Bound]) -> bool {
-        let proj = |it: u32, a: Ty| if self.hasp(a) { Some(self.told(self.intern(Tk::Proj(it, a)), env)) } else { self.try_proj(it, a) };
         while b.contains(&NONE) {
             let n = b.iter().filter(|x| **x == NONE).count();
-            for x in l { if x.tr & BIND != 0 { let (a, t) = self.pair(x.args); if !self.mentions(a, &|i| b[i as usize] == NONE) { let Some(r) = proj(x.tr & !BIND, self.subst(a, b)) else { return false }; if !self.mat(t, r, b) { return false; } } } }
+            for x in l { if x.tr & BIND != 0 { let (a, t) = self.pair(x.args); if !self.mentions(a, &|i| b[i as usize] == NONE) { let a = self.subst(a, b); let told = env.iter().filter(|e| e.tr == x.tr).map(|e| self.pair(e.args)).find(|e| e.0 == a); let Some(r) = told.map(|e| e.1).or_else(|| if (a & LOCAL) != 0 || self.hasp(a) { None } else { self.try_proj(x.tr & !BIND, a) }) else { return false }; if !self.mat(t, r, b) { return false; } } } }
             if n == b.iter().filter(|x| **x == NONE).count() { return false; }
         }
         true
@@ -1576,9 +1583,8 @@ impl G {
         let args = if self.hasj(args) { self.told(args, env) } else { args };
         if env.iter().any(|b| (b.tr, b.args) == (tr, args)) { return true; }
         if !self.hasp(args) { return self.holds(tr, args, depth); }
-        if tr & BIND != 0 { let (a, t) = self.pair(args); return t == self.intern(Tk::Proj(tr & !BIND, a)); }
-        if depth > 32 || tr > CLONE && tr <= FN { return false; }
-        if self.is_auto(tr) { return self.auto(tr, args, env, &|_| None, &mut vec![]) == 2; }
+        if depth > 32 || tr & BIND != 0 || tr > CLONE && tr <= FN { return false; }
+        if self.is_auto(tr) { let n = LEFT.with_borrow(|l| l.len()); return self.auto(tr, args, env, &|_| None, &mut vec![]) == 2 && n == LEFT.with_borrow(|l| l.len()); }
         if tr <= CLONE && !self.by_hand(tr, args) {
             let all = |a: u32, n: u32| self.tylist.slice(a as usize, n as usize).iter().all(|x| self.follows(tr, *x, env, depth + 1));
             if mods(args) != 0 { return self.deref(args).0 != MUTREF; }
@@ -1594,7 +1600,8 @@ impl G {
             let mut l = self.impls_for(tr, h, || Some(self.second(tr, args)));
             while let Some((_, im)) = l.next(self) {
                 let mut b = vec![NONE; im.np as usize];
-                if self.matr(im.args, args, &mut b, im.rlx) && !b.contains(&NONE) && self.bounds.slice(im.b0 as usize, im.nb as usize).iter().all(|x| self.follows(x.tr, self.subst(x.args, &b), env, depth + 1)) { return true; }
+                let l = self.bounds.slice(im.b0 as usize, im.nb as usize);
+                if self.matr(im.args, args, &mut b, im.rlx) && (!b.contains(&NONE) || self.bind_rest(l, &mut b, env)) && l.iter().all(|x| self.follows(x.tr, self.subst(x.args, &b), env, depth + 1)) { return true; }
             }
             false
         })
@@ -1646,12 +1653,11 @@ impl G {
                 let im = self.timpls[c as usize - 1];
                 let mut b = vec![NONE; im.np as usize];
                 let l = self.bounds.slice(im.b0 as usize, im.nb as usize);
-                if self.matr(im.args, t, &mut b, im.rlx) {
-                    // What a closure returns whose body is being read is not known yet, and must not be asked for: the answer would stay.
-                    // What is said of that is taken to hold.
-                    if b.contains(&NONE) && !self.hasc(t) { self.bind_rest(l, &mut b, env); }
-                    let known = |x: &&Bound| !b.contains(&NONE) || !self.mentions(x.args, &|i| b[i as usize] == NONE);
-                    let x = if im.neg { 0 } else { l.iter().filter(known).map(|x| { let a = self.subst(x.args, &b); if self.is_auto(x.tr) { self.auto(x.tr, a, env, caps, seen) } else if a & LOCAL != 0 { 1 } else if x.tr > CLONE && x.tr <= FN && caps(self.trargs(x.tr, &a)[0]).is_some() { 2 } else { self.follows(x.tr, a, env, 0) as u8 * 2 } }).min().unwrap_or(2) };
+                if !self.matr(im.args, t, &mut b, im.rlx) { c = im.next; continue; }
+                // How a closure is called is not known here before its fn has been read: nobody may ask, as the answer would be kept. `Fx` does it, see `LEFT`.
+                if !im.neg && l.iter().any(|x| matches!(x.tr & !BIND, FNONCE..=FN) || x.tr == BIND | OUTPUT) && b.iter().any(|t| *t != NONE && self.unread(*t)) { LEFT.with_borrow_mut(|l| if !l.contains(&(tr, t)) { l.push((tr, t)); }); r = 2; }
+                else if !b.contains(&NONE) || self.bind_rest(l, &mut b, env) {
+                    let x = if im.neg { 0 } else { l.iter().map(|x| { let a = self.subst(x.args, &b); if self.is_auto(x.tr) { self.auto(x.tr, a, env, caps, seen) } else if a & LOCAL != 0 { 1 } else { self.follows(x.tr, a, env, 0) as u8 * 2 } }).min().unwrap_or(2) };
                     // One that says no is not outdone by another.
                     if im.neg { return 0; }
                     r = r.max(x);
@@ -1739,6 +1745,20 @@ impl G {
         let (s, last) = Goals::with(self, tr, args, || self.find_impl(tr, args, depth));
         if last { self.selmap.add(h, eq, || self.sels.push(s)); }
         s
+    }
+    /// Some impls have become known: asks again for which there was none, of what was asked from number `from` on. Only one thread runs.
+    #[cold]
+    pub fn select_again(&self, from: usize) {
+        loop {
+            let mut new = false;
+            for i in from..self.sels.len() {
+                let x = self.sels[i];
+                if x.im != 0 { continue; }
+                let (s, _) = Goals::with(self, x.tr, x.args, || self.find_impl(x.tr, x.args, 0));
+                if s.im != 0 { *self.sels.at(i) = s; new = true; }
+            }
+            if !new { return; }
+        }
     }
     /// The arguments with which impl `im` is one for `args`.
     #[inline]

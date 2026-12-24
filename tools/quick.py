@@ -24,8 +24,6 @@ import subprocess
 import sys
 import time
 
-import images
-
 HOST = os.environ.get("DERUST_HOST", "leaf")
 DIRECTORY = "src/derust/target/check/quick"
 LINUX = "x86_64-unknown-linux-gnu"
@@ -55,8 +53,7 @@ def send_and_run(commit, only):
     place = f"{DIRECTORY}/{commit}-{os.getpid()}"  # the same commit may be tested twice at once
     archive = subprocess.Popen(["git", "archive", commit, "core", "tools", "tests"], stdout=subprocess.PIPE)
     subprocess.run(["ssh", HOST, f"mkdir -p {place} && tar x -m -C {place}"], stdin=archive.stdout, check=True)
-    # COMMIT may be older than these.
-    subprocess.run(["scp", "-q", "tools/quick.py", "tools/images.py", f"{HOST}:{place}/tools/"], check=True)
+    subprocess.run(["scp", "-q", __file__, f"{HOST}:{place}/tools/quick.py"], check=True)  # COMMIT may be older than it
     call = ["../../../../busy", "timeout", "900", "python3", "tools/quick.py", "--there", commit, "--only", only]
     call += ["--changed", *changed]
     print(f"{commit} on {HOST}, {len(changed)} changed tests", flush=True)
@@ -71,7 +68,7 @@ class Setup:
     def __init__(self, commit):
         self.root = os.path.expanduser("~/src/derust")
         self.compiler = os.path.abspath("core/target/release/derust")
-        self.real = f"--std real --rust-src {self.root}/target/rust-src"
+        self.real = "--std real"
         self.with_real = os.path.abspath("target/derust-real")
         self.environment = dict(
             os.environ,
@@ -79,6 +76,7 @@ class Setup:
             CARGO_HOME=f"{self.root}/target/cargo-home",
             TMPDIR=f"{self.root}/target/tmp",
             ORACLE=f"{self.root}/target/oracle",
+            DERUST_CACHE=os.path.abspath("target/std"),
             JOBS="4",
         )
 
@@ -102,10 +100,11 @@ class Setup:
         os.chmod(self.with_real, 0o755)
 
     def make_images(self):
-        """The first program with the real library makes its images; do that before many steps want them."""
-        wrong = images.make(self.compiler, ["--rust-src", f"{self.root}/target/rust-src"])
-        if wrong:
-            sys.exit(f"THE IMAGES OF THE REAL LIBRARY FAIL, {wrong}")
+        """Has the images of the real library made before many steps want them: tests may neither write so much nor run so long."""
+        targets = self.shell(f"{self.compiler} --print target-list").stdout.split()
+        done = self.shell(f"{self.compiler} --make-std {' '.join(targets)}")
+        if done.returncode != 0:
+            sys.exit(f"{done.stdout[-3000:]}\nTHE IMAGES OF THE REAL LIBRARY FAIL")
 
 
 def files(*patterns):
@@ -145,9 +144,9 @@ def all_steps(setup, changed):
     steps.append(("split", f"python3 tools/split.py {real} -j 4 {shlex.join(all_programs)}", {}))
     steps.append(("routines", f"tools/routines.sh {own} --check", {}))
     steps.append(("crates", f"python3 tests/crates.py tests/crates -j 4 {real}", {}))
-    steps.append(("procmac", f"python3 tests/procmac.py {own}", {"REAL_ARGS": setup.real.removeprefix("--std real ")}))
+    steps.append(("procmac", f"python3 tests/procmac.py {own}", {}))
     # Those of the list whose sources are in target/cargo-home/registry/src.
-    steps.append(("realcrates", f"python3 tools/realcrates.py {own} -j 4 --rust-src {setup.root}/target/rust-src", {}))
+    steps.append(("realcrates", f"python3 tools/realcrates.py {own} -j 4", {}))
     steps.append(("cargo", f"tests/cargo.sh {real}", {}))
     for directory in files("tests/spec_*_err"):
         steps.append((os.path.basename(directory), f"bash {directory}/check.sh {real}", {}))

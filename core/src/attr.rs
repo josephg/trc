@@ -775,7 +775,7 @@ impl G {
     pub fn exported_name(&self, f: u32) -> &str { let l = self.exports.lock().unwrap(); let n = l.iter().find(|x| x.0 == f).unwrap().1; self.linked(if f & OWN != 0 { self.consts[(f & !OWN) as usize].name } else { self.fns[f as usize].name }, n) }
     /// For the image of the real std: how many fns and constants there are, then the fns that are only declared but among `names`, each with its `import`. Nothing if one is a static.
     /// And of `exports` all with one of these names.
-    fn declared(&self, exports: &[(u32, u32)], names: &std::collections::HashMap<&str, u32>, lits: &std::collections::HashMap<u32, u32>) -> [Vec<(u32, u32)>; 2] {
+    fn declared(&self, exports: &[(u32, u32)], names: &std::collections::HashMap<&str, u32, Bh>, lits: &std::collections::HashMap<u32, u32, Bh>) -> [Vec<(u32, u32)>; 2] {
         // What std has for alloc, see `connect`.
         let mut asked = std::collections::HashSet::from(["__rdl_alloc", "__rdl_alloc_error_handler", "__rg_oom"]);
         let mut l = vec![(self.fns.len() as u32, self.consts.len() as u32)];
@@ -799,13 +799,13 @@ impl G {
         let lib = if making || crate::inside() { (0, 0) } else { ds.first().copied().unwrap_or((0, 0)) };
         let known = lib.0 != 0 && l.iter().all(|x| x.0 & !OWN < if x.0 & OWN != 0 { lib.1 } else { lib.0 });
         // Of what is connected in an image: as which it was declared.
-        let mut lits: std::collections::HashMap<u32, u32> = if known { ds[1..].iter().copied().collect() } else { Default::default() };
+        let mut lits: std::collections::HashMap<u32, u32, Bh> = if known { ds[1..].iter().copied().collect() } else { Default::default() };
         if self.short != 0 { for x in l.iter() { if x.0 & OWN == 0 { let f = &self.fns[x.0 as usize]; if f.inl & crate::inline::OUT == 0 { self.fns.at(x.0 as usize).inl |= crate::inline::OUT; } } } }
         let is_open = |x: &Func| x.body == 0 && x.tr == 0 && x.intr != intr::OTHER && x.gt & !GC == 0;
         // A program that declares nothing either: only the names that the library declares are looked up.
         let plain = known && !(lib.0 as usize..self.fns.len()).any(|i| i as u32 != *self.start && is_open(&self.fns[i])) && !(lib.1 as usize..self.consts.len()).any(|i| self.consts[i].import != 0);
         let l = if plain { &self.old.named } else { &*l };
-        let mut names = std::collections::HashMap::new();
+        let mut names = std::collections::HashMap::<&str, u32, Bh>::default();
         // While the library is made, that is the one that most programs get. The later one of them is made on the other.
         let first = crate::inside() && (self.target.arch != crate::target::Arch::Wasm32 || !self.crates.iter().any(|c| c.name == "panic_unwind" && c.tok < self.base.tok));
         let others: Vec<u32> = self.crates.iter().filter(|c| match c.name.as_str() { "panic_abort" => self.unwind || first, "panic_unwind" => !self.unwind, _ => false }).map(|c| c.root).collect();
@@ -941,13 +941,16 @@ impl G {
         let mut at = g.tests.lock().unwrap().clone();
         at.sort_unstable(); at.dedup();
         let of: std::collections::HashMap<u32, u32> = (g.base.fns as usize..g.fns.len()).filter(|f| g.fns[*f].import == 0).map(|f| (g.fns[f].sig, f as u32)).collect();
-        at.iter().filter(|x| x.1 >= 16).filter_map(|&(p, what)| {
+        let mut l: Vec<MacFn> = at.iter().filter(|x| x.1 >= 16).filter_map(|&(p, what)| {
             let what = what >> 4;
             let Some(q) = fn_behind(g, p) else { fail(p, format!("the `#[{}]` attribute may only be used on bare functions", g.name(g.tok(p) >> 6))) };
             let f = *of.get(&q)?;
             let (name, helpers) = if what == 3 { mac_name(g, p) } else { (g.name(g.fns[f as usize].name).to_string(), vec![]) };
             Some(MacFn { f, at: p, kind: what, name, helpers })
-        }).collect()
+        }).collect();
+        // Where a macro put its tokens is another place in each run.
+        l.sort_by_cached_key(|m| (g.srcpos(m.at), m.name.clone()));
+        l
     }
     /// The tests, sorted by name.
     pub fn test_fns(&self) -> Vec<TestFn> {

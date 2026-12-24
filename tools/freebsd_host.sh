@@ -11,7 +11,7 @@ read -r -d '' common <<'R'
 set -u; cd ~/src/derust && [ -e .derust-mirror ] || { echo "no mirror of ours: push first"; exit 9; }
 avail() { echo $((($(sysctl -n vm.stats.vm.v_free_count vm.stats.vm.v_inactive_count vm.stats.vm.v_laundry_count | paste -sd+ -)) * 4 / 1024)); } 2>/dev/null
 room() { local d m u; d=$(df -kP . | awk 'NR == 2 { print int($4 / 1048576) }') m=$(avail) u=$(du -sm . | cut -f1); echo "$1: $d GB of disk free, $m MB of memory to be had, $u MB here, load $(sysctl -n vm.loadavg)"; [ $d -ge 20 ] && [ $m -ge 3000 ] && [ $u -lt 2000 ] || { echo "not enough: stopped"; exit 9; }; }
-mkdir -p target/tmp; export TMPDIR=$PWD/target/tmp CARGO_HOME=$PWD/target/cargo-home CARGO_NET_OFFLINE=true CARGO_INCREMENTAL=0 CARGO_BUILD_JOBS=2 JOBS=2 D=$PWD/core/target/release/derust; ulimit -c 0
+mkdir -p target/tmp; export TMPDIR=$PWD/target/tmp CARGO_HOME=$PWD/target/cargo-home CARGO_NET_OFFLINE=true CARGO_INCREMENTAL=0 CARGO_BUILD_JOBS=2 JOBS=2 DERUST_CACHE=$PWD/target/std D=$PWD/core/target/release/derust; ulimit -c 0
 current() { [ "$(cat .derust-mirror)" = "$HEAD" ] || { echo "the mirror is not HEAD: push and build first"; exit 9; }; } # tests of another commit may do what these rules do not allow
 R
 there() { ssh -o BatchMode=yes "$REMOTE" "HEAD=$(git rev-parse HEAD) nice -n 20 bash -c $(printf %q "$common"$'\n'"$1")"; }
@@ -36,6 +36,6 @@ hashes) c='ulimit -t 20; for t in $($D --print target-list); do python3 tools/ha
   there "current 1>&2; room hashes 1>&2; $c" > "$T/there"; (D=$PWD/core/target/release/derust JOBS=4 bash -c "$c") > "$T/here"; cat "$T/there"
   [ $(wc -l < "$T/there") = 10 ] && cmp "$T/here" "$T/there" && echo "the same bytes as from the compiler here" || { diff "$T/here" "$T/there"; r=1; };;
 time) there 'room time; for f in r100 k100; do for j in 1 4; do echo "$f -j $j"; python3 tools/bench.py -n 5 -j $j $D target/bench/$f.rs | tail -1; done; done';;
-clean) there 'mv core/target/release/derust target/derust && rm -rf core/target target/{tmp,cargo-home,embed,build.log} && mkdir -p core/target/release && mv target/derust core/target/release/; room left';;
+clean) there 'mv core/target/release/derust target/derust && rm -rf core/target target/{tmp,std,cargo-home,embed,build.log} && mkdir -p core/target/release && mv target/derust core/target/release/; room left';;
 *) sed -n 2,7p "$0"; exit 2;;
 esac; done; exit $r

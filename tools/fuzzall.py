@@ -4,10 +4,9 @@ Every fuzzer in every mode for SECONDS, each always with seeds that were not use
 DIR/found. --run NAME: several calls add up to one table, which --report prints. Usually called by tools/fuzzall.sh. A new fuzzer or a new option of one gets a line in MODES;
 --native leaves wasm out. A third of the portions, and the first of each mode with --unwind, is compiled with -O, if the compiler knows that: half of them as it is, against
 a rustc without debug assertions and checks for overflow too, half with them. --opt="FLAGS": all of them with these.
-The programs are compiled with the real library, from $RUST_SRC if that is there; --own: with our own.
+The programs are compiled with the real library; --own: with our own.
 --list compares that with the files that are there."""
 import argparse, ast, fcntl, glob, json, os, re, shlex, shutil, signal, subprocess, sys, tempfile, threading, time
-import images
 T = os.path.dirname(os.path.abspath(__file__)); W = 'wasm32-wasip1'
 # How to read what they print: each gives (programs, compared, differences, note).
 def counts(good, bad):
@@ -78,14 +77,12 @@ def report(a):
     print(f'{sum(x["good"] for x in d.values())} programs compared, {sum(x["bad"] for x in d.values())} differences, {sum(x["odd"] for x in d.values())} portions broken' + (f': see {a.dir}/found/*{a.run}*' if worse else ''))
     return bool(worse or any('(needs' not in m for m in idle))
 def with_real_library(compiler, tmp):
-    """A script that is the compiler with the options for the real library, whose images it makes first."""
-    source = os.environ.get('RUST_SRC', '')
-    options = ['--rust-src', source] if os.path.isdir(source + '/library') else []
-    wrong = images.make(compiler, options)
-    if wrong: sys.exit(f'THE IMAGES OF THE REAL LIBRARY FAIL, {wrong}')
+    """A script that is the compiler with `--std real`, whose images are made first: the fuzzers limit the size of files."""
+    host = 'x86_64-unknown-linux-gnu' if sys.platform == 'linux' else 'aarch64-apple-darwin'
+    if subprocess.run([compiler, '--make-std', host, W]).returncode: sys.exit('THE IMAGES OF THE REAL LIBRARY FAIL')
     os.makedirs(tmp, exist_ok=True)
     script = f'{tmp}/derust-real'
-    with open(script, 'w') as f: f.write(f'#!/bin/sh\nexec {shlex.join([compiler, "--std", "real", *options])} "$@"\n')
+    with open(script, 'w') as f: f.write(f'#!/bin/sh\nexec {shlex.quote(compiler)} --std real "$@"\n')
     os.chmod(script, 0o755)
     return script
 def main():

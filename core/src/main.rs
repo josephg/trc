@@ -1,4 +1,4 @@
-mod arm64; mod mention; mod arrays; mod attr; mod attrform; mod cabi; mod ceval; mod asm; mod asm_arm; mod asm_x86; mod cfg; mod cg; mod collect; mod crowd; mod cycles; mod dead; mod dump; mod elf; mod flat; mod fx; mod glob; mod heap; mod image; mod imports; mod inline; mod ir; mod layout; mod lex; mod life; mod lint; mod link; mod load; mod mac; mod macho; mod neon; mod features; mod sse; mod objs; mod opt; mod opts; mod order; mod par; mod places; mod pm; mod pre; mod realstd; mod reflect; mod routines; mod sha; mod simdcheck; mod target; mod transmute; mod unicode; mod unwind; mod used; mod util; mod v128; mod verify; mod wasm; mod wasmlink; mod words; mod ctypes; mod x64;
+mod arm64; mod mention; mod arrays; mod attr; mod attrform; mod cabi; mod ceval; mod asm; mod asm_arm; mod asm_x86; mod cfg; mod cg; mod collect; mod crowd; mod cycles; mod dead; mod dump; mod elf; mod flat; mod fx; mod glob; mod heap; mod image; mod imports; mod inline; mod ir; mod layout; mod lex; mod life; mod lint; mod link; mod load; mod mac; mod macho; mod neon; mod features; mod sse; mod objs; mod opt; mod opts; mod order; mod par; mod places; mod pm; mod pre; mod realstd; mod stdpack; mod reflect; mod routines; mod sha; mod simdcheck; mod target; mod transmute; mod unicode; mod unwind; mod used; mod util; mod v128; mod verify; mod wasm; mod wasmlink; mod words; mod ctypes; mod x64;
 use cg::Gen;
 use glob::*;
 use image::{Crate, Image};
@@ -628,9 +628,9 @@ fn tell(g: &G, level: &str, e: &CompileError) {
     g.blame(&mut e);
     // Without a place: that of the crate.
     let tok = g.srcpos(if e.tok == 0 { g.crates.last().map_or(0, |c| c.tok) } else { e.tok });
-    let (file, (line, col)) = match e.at { Some((f, o)) => (&f.path, g.line(f, o)), None => (g.cut(tok).map_or(&g.path, |c| &c.file.path), g.place(tok)) };
+    let (file, (line, col)) = match e.at { Some((f, o)) => (f.path, g.line(f, o)), None => (g.cut(tok).map_or(&g.path[..], |c| c.file.path), g.place(tok)) };
     let msg = if tok != 0 && e.at.is_none() && g.tok(tok) == lex::odd::SUFFIX { lex::SUFFIX } else { &e.msg };
-    let call = if e.at.is_some() && tok != 0 { let (l, c) = g.place(tok); format!("\n  = in the macro call at {}:{l}:{c}", g.cut(tok).map_or(&g.path, |c| &c.file.path)) } else { String::new() };
+    let call = if e.at.is_some() && tok != 0 { let (l, c) = g.place(tok); format!("\n  = in the macro call at {}:{l}:{c}", g.cut(tok).map_or(&g.path[..], |c| c.file.path)) } else { String::new() };
     opts::tell(level, msg, &format!("\n --> {file}:{line}:{col}{call}"));
 }
 /// The types, traits and fns that the compiler knows by number.
@@ -694,8 +694,9 @@ fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops
     // make again must fit what stands on them.
     // Our core, or another one: with its code, which is made for the usual options. Nobody has it with others.
     let making = o.lib && if base.is_none() { o.name == "core" && !o.core } else { inside() && matches!(&o.name[..], "alloc" | "std") } && (trusted || !o.rlib.is_empty() && o.loud && o.libopt);
-    let one = trusted || o.repro && o.lib;
-    let wanted = if more { if len < 32 << 10 { 1 } else { 8.min(1 + len / (32 << 10)) } } else { threads };
+    // For the images of the library the tables are to be small and in order, as every program reads them.
+    let one = trusted || making || o.repro && o.lib;
+    let wanted = if making && more && !trusted { std::thread::available_parallelism().map_or(1, |n| n.get().min(8)) } else if more { if len < 32 << 10 { 1 } else { 8.min(1 + len / (32 << 10)) } } else { threads };
     let mut threads = if one { 1 } else { wanted };
     par::start(wanted); // they can start while the tables are set up
     mark!("read");
@@ -753,7 +754,7 @@ fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops
         // `f16` and `f128` are there with the real library and in it.
         let real = inside() || g.crates.iter().any(|c| c.name == "compiler_builtins");
         if !trusted { cfgs.splice(0..0, target.cfgs(o.asserts && !making, !g.opt.has(opt::WRAP) && !making, g.ub && !making, g.unwind, &o.features).into_iter().filter(|c| real || !c.contains("_has_reliable_"))); }
-        g.crates.get_mut().push(Crate { id: 0, name: o.name.clone(), metadata: o.metadata.clone(), edition: o.edition.clone(), cfgs, remap: o.remap.clone(), externs, root, dollar, tok: g.base.tok, xtok: g.base.xtok, libs: o.libs.clone(), procs: procs.iter().map(|p| (p.name.clone(), p.path.clone())).collect(), feats: 0, named: vec![], limit: 0 });
+        g.crates.get_mut().push(Crate { id: 0, name: o.name.clone(), metadata: o.metadata.clone(), edition: o.edition.clone(), cfgs, remap: o.remap.clone(), externs, root, dollar, tok: g.base.tok, xtok: g.base.xtok, libs: o.libs.clone(), procs: procs.iter().map(|p| (p.name.clone(), p.path.clone())).collect(), feats: 0, named: "", limit: 0 });
         for (n, id) in &g.crates.last().unwrap().externs { let m = g.crates.iter().find(|c| c.id == *id).unwrap().root; g.names.set(root, EXT | g.sym_of(n, false), 0, mkdef(d::MOD, m)); }
         g.names.get_mut().reserve(foreign.len());
         for (p, m) in procs.iter().zip(foreign) { 
@@ -826,16 +827,31 @@ fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops
             if g.old.making {
                 let errs = pre::make(g, threads, C::new(1 << 28, 1 << 20), |c, from| {
                     let (l, errs) = (Mutex::new(vec![(0, c)]), Mutex::new(vec![]));
+                    l.lock().unwrap().extend((1..threads).map(|w| (w, C::new(1 << 28, 1 << 18))));
                     instances(g, &l, &g.pbatch, &AtomicUsize::new(from), false, &errs);
-                    (l.into_inner().unwrap().pop().unwrap().1, errs.into_inner().unwrap())
+                    let mut l = l.into_inner().unwrap();
+                    l.sort_unstable_by_key(|x| x.0);
+                    let mut l = l.into_iter().map(|x| x.1);
+                    let mut c = l.next().unwrap();
+                    // All into one: an image has the code of one worker.
+                    let by: Vec<[u32; 4]> = std::iter::once([0; 4]).chain(l.map(|x| c.absorb(x))).collect();
+                    for i in from..g.insts.len() {
+                        let b = g.pbatch.at(i);
+                        let [at, r, u, p] = by[b.worker as usize - g.old.parts.len()];
+                        *b = link::Batch { worker: g.old.parts.len() as u32, start: b.start + at, end: b.end + at, r0: b.r0 + r, r1: b.r1 + r, u0: b.u0 + u, u1: b.u1 + u, p0: b.p0 + p, p1: b.p1 + p, ..*b };
+                    }
+                    (c, errs.into_inner().unwrap())
                 });
                 if std::env::var_os("PRE").is_some() { eprintln!("{} instances, {} not made:", g.insts.len(), errs.len()); for e in &errs { report(g, e); } }
             }
             lib = image::save(g, base.as_ref(), threads, trusted || o.repro);
+            if let (true, Some(b)) = (g.all_of_std(), &base) { lib = image::bundle(lib, b, threads); }
             // What opaque types are is forgotten: these bodies are read again.
             *g.reading.lock().unwrap() = Default::default(); g.lates.lock().unwrap().clear();
         }) { report(g, &e); return 1; }
         mark!("image");
+        // Upstream has checked its bodies, and what cannot be compiled is told where it is used. `PRE=1` checks them.
+        if inside() && std::env::var_os("PRE").is_none() && !o.rlib.is_empty() { return match image::write(&o.rlib, lib, false) { Ok(()) => 0, Err(e) => { opts::error(&format!("cannot write `{}`: {e}", o.rlib), ""); 1 } }; }
         if trusted { return match image::write(&o.rlib, lib, false) { Ok(()) => 0, Err(_) => 1 }; }
     }
     // Without a program to write, bodies are only checked.
@@ -982,6 +998,7 @@ fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops
     let order = loop {
         let mut miss = vec![];
         let o = match guard(|| link::order(g, &cgs, done.slice(0, batches.len()), &fnpos, ibatch.raw(), &mut miss)) { Ok(x) => x, Err(e) => { report(g, &e); return 1; } };
+        subt("order");
         if miss.is_empty() { break o; }
         // Only code and objects of an image have named these instances, whose own code does not do.
         miss.sort_unstable();
@@ -1294,17 +1311,34 @@ fn trait_impl(g: &'static G, fx: &mut fx::Fx, im: &Impl) {
 }
 /// Is trait impl `im` for an associated type? What that is has to be known before anything can find the impl.
 fn for_proj(g: &G, im: &Impl) -> bool { let x = &g.timpls[im.id as usize]; let t = g.trargs(x.tr, &x.args)[0]; mods(t) == 0 && matches!(g.tys[t as usize], Tk::Proj(..)) }
-/// Puts in place of the associated types in the header of trait impl `im` what they are.
-fn plain_head(g: &'static G, fx: &mut fx::Fx, im: &Impl) {
+/// `plain_head` for all of them. What is in one may depend on others, as in `impl A<<X as B<Self>>::T> for S`, where `X` is `B<S>` if another impl makes `S` an `A<Y>`.
+fn plain_heads(g: &'static G, fx: &mut fx::Fx, impls: &[Impl]) {
+    let mut todo: Vec<(&Impl, Ty)> = impls.iter().filter(|im| im.for_tok != 0).map(|im| (im, g.timpls[im.id as usize].args)).filter(|x| g.hasj(x.1)).collect();
+    let asked = g.sels.len();
+    // Until that is known nobody finds such an impl.
+    for (im, args) in &todo {
+        let x = g.timpls.at(im.id as usize);
+        let mut l = g.trargs(x.tr, args).to_vec();
+        for t in l.iter_mut().skip(1) { if g.hasj(*t) && !g.hasp(*t) { *t = t::NEVER; } }
+        if l.len() > 1 { x.args = g.intern_tuple(&l); }
+    }
+    while !todo.is_empty() {
+        let (n, mut bad) = (todo.len(), None);
+        todo.retain(|(im, args)| match guard(|| plain_head(g, fx, im, *args)) { Ok(()) => false, Err(e) => { bad.get_or_insert(e); true } });
+        if todo.len() == n { std::panic::resume_unwind(Box::new(bad.unwrap())); }
+        g.select_again(asked);
+    }
+}
+/// Puts in place of the associated types in the header of trait impl `im`, whose types are `args`, what they are.
+fn plain_head(g: &'static G, fx: &mut fx::Fx, im: &Impl, args: Ty) {
     let x = g.timpls.at(im.id as usize);
-    if !g.hasj(x.args) { return; }
     fx.reset(); fx.module = im.module;
     if im.gt != 0 { fx.generics(im.gt, 0, false); }
     fx.enter_impl(im, NONE, 0);
     fx.p = im.for_tok + 1;
     let new = for_proj(g, im);
     if new && x.tr == DROP { fail(im.ty_tok, "the `Drop` trait may only be implemented for local structs and enums"); }
-    x.args = fx.nz(x.args);
+    x.args = fx.nz(args);
     if g.hasj(x.args) && g.hasp(x.args) {
         // One of a type with parameters, as far as the bounds of the impl tell.
         let t = fx.head_as_bound(x);
@@ -2115,7 +2149,7 @@ fn signatures(g: &'static G, threads: usize, lib: bool) {
         for (i, im) in impls.iter().enumerate() { if im.for_tok != 0 { fx.lf = 0; impl_types(g, &mut fx, im, im.id as usize); if fx.lf != 0 { g.note_life(0, i); } } }
     }
     *g.ready.get_mut() = 2;
-    if tr { for im in impls { if im.for_tok != 0 { plain_head(g, &mut fx, im); } } }
+    if tr { plain_heads(g, &mut fx, impls); }
     // `impl Bar<<Foo as T>::A>`.
     let l = std::mem::take(&mut *g.selfj.lock().unwrap());
     for x in l { fx.reset(); match dk(x) { d::FN => { let f = g.fns.at(di(x)); (fx.p, fx.module) = (f.sig, f.module); f.self_ty = fx.nz(f.self_ty); } _ => { let c = g.consts.at(di(x)); (fx.p, fx.module) = (c.tok, c.module); c.self_ty = fx.nz(c.self_ty); } } }

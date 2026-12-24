@@ -13,14 +13,13 @@
 #   --list            print the training set and exit
 #   --seed N          first minigen seed (default 9000); only for measuring how much the choice of programs matters
 #   --recipe-id       print a hash of the recipe, its programs and the toolchain, for use as a cache key, and exit
-# RUST_SRC: the source of the real library, which the training programs are compiled with (default: rust-src next to target/bench, or what the compiler finds).
 # LLVM_PROFDATA overrides the search for an llvm-profdata of rustc's LLVM version.
 set -euo pipefail
 die() { echo "pgo.sh: $*" >&2; exit 1; }
 trap 'echo "pgo.sh: failed at line $LINENO, no binary was produced" >&2' ERR
 R=$(cd "$(dirname "$0")/.." && pwd) src= out= crate=core skip= list= release= seed=9000 id= tlist=default
 while [ $# -gt 0 ]; do case $1 in --src) src=$2; shift;; --out) out=$2; shift;; --crate) crate=$2; shift;; --seed) seed=$2; shift;; --targets) tlist=$2; shift;;
-  --skip) skip=$2; shift;; --list) list=1;; --release) release=1;; --recipe-id) id=1;; *) sed -n 2,17p "$0"; exit 2;; esac; shift; done
+  --skip) skip=$2; shift;; --list) list=1;; --release) release=1;; --recipe-id) id=1;; *) sed -n 2,16p "$0"; exit 2;; esac; shift; done
 
 # --- The recipe. Never train on what the benchmarks measure: k10, k100, m1 and gen-s1..s3 (seeds 1-3) stay out. ---
 TESTS="run panic run_generics run_traits run_closures run_drop run_macros run_privacy run_files" # directories in tests/ whose programs all compile; one may be a directory with a main.rs
@@ -112,7 +111,7 @@ lap programs; raws=() par=() i=0; : > "$out/rejects.new"
 echo 'fn main() {}' > "$out/in/none.rs"; LLVM_PROFILE_FILE=$out/exe/none.profraw limited "$out/instr/release/$name" "$out/in/none.rs" -o "$out/exe/none" -O > /dev/null 2>&1 || { echo "pgo.sh: no -O here: not trained with it" >&2; RUNS=$(printf '%s\n' $RUNS | grep -v -- -O | tr '\n' ' '); }
 # With the real library, as programs are compiled today. Its images are made here, before there is a limit of time, and are no part of the profile.
 # Compilers from before it are trained with their own library.
-LIB=("--std" "real"); src_real=${RUST_SRC:-$(cd -P "$R/target/bench/.." 2>/dev/null && pwd)/rust-src}; [ ! -d "$src_real/library" ] || LIB+=("--rust-src" "$src_real")
+LIB=("--std" "real"); export DERUST_CACHE=$out/std
 for o in "" -O; do for T in ${tlist//,/ }; do t=; [ "$T" = default ] || t="--target $T"
   LLVM_PROFILE_FILE=$out/exe/none.profraw "$out/instr/release/$name" "$out/in/none.rs" -o "$out/exe/none" "${LIB[@]}" $o $t > "$out/run.log" 2>&1 || { echo "pgo.sh: not trained with the real library: $(head -1 "$out/run.log" | cut -c1-200)" >&2; LIB=(); break 2; }; done; done
 lap images

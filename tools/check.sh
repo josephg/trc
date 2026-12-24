@@ -16,14 +16,13 @@ M=$(cd "$(git rev-parse --git-common-dir 2>/dev/null || echo .git)/.." 2>/dev/nu
 [ "$(uname)" = Darwin ] && host=aarch64-apple-darwin || host=x86_64-unknown-linux-gnu
 if [ $pgo ]; then D=$PWD/target/pgo/core/derust-pgo; tools/pgo.sh || exit 1; else
 (cd core && cargo build --release 2>&1 | grep -E '^(error|warning: unused)' -A9) && { echo BUILD FAILED; exit 1; }; fi
-cp $D $T/derust && OWN=$T/derust # a build meanwhile does no harm
-# All tests run with the real library: from RUST_SRC, or rust-src next to target/bench, or the rustc at hand. $D is a script with the options for it.
+export DERUST_CACHE=$T/std; cp $D $T/derust && OWN=$T/derust # a build meanwhile does no harm
+# All tests run with the real library: $D is a script with the options for that. Its images are made before there is any limit.
 # Our own library, which goes away, is only looked after in the lines with $OWN. Tests that name the library themselves take $OWN too.
-src=${RUST_SRC:-$(cd -P target/bench/.. && pwd)/rust-src}; real_args=; [ ! -d "$src/library" ] || real_args="--rust-src $src"
-R="--std real $real_args"; D=$T/real/derust; mkdir $T/real; printf '#!/bin/sh\nexec %s %s "$@"\n' "$OWN" "$R" > $D; chmod +x $D
-python3 tools/images.py $OWN $real_args || exit 1 # before there is any limit
+R="--std real"; D=$T/real/derust; mkdir $T/real; printf '#!/bin/sh\nexec %s %s "$@"\n' "$OWN" "$R" > $D; chmod +x $D
+$OWN --make-std $($OWN --print target-list) || exit 1
 (cd core && cargo test 2>&1) > $T/unit || { grep -E '^error|panicked|FAILED' -A5 $T/unit | head -20; touch $T/bad; }; echo "unit tests: $(sed -n 's/^test result: //p' $T/unit)"
-REAL_ARGS=$real_args tests/asserts.sh --build || exit 1 # before the limit on CPU time
+tests/asserts.sh --build || exit 1 # before the limit on CPU time
 # need WHAT AT-LEAST LIST.. : is the list complete?
 need() { [ $(($# - 2)) -ge $2 ] || { echo "$1: only $(($# - 2)) tests, there were $2"; touch $T/bad; }; }
 all=(tests/run*/*.rs tests/spec_{closures,drop,macros,traits}/*.rs tests/run_files/* tests/panic/*.rs tests/core/*.rs target/bench/{k10,k100}.rs); wasm=(); for f in "${all[@]}"; do case $f in tests/run_libc/*|tests/run_linux/*|tests/run_freebsd/*|tests/panic/08_mul_usize.rs) ;; # libc; rejected with 32-bit usize
@@ -63,10 +62,10 @@ for t in $host wasm32-wasip1; do
   python3 tests/crates.py tests/crates -j $JOBS --target $t $D > $T/s && python3 tests/crates.py tests/crates_err -j $JOBS --target $t $D >> $T/s && if [ $t = $host ]; then python3 tools/split.py $D -j $JOBS "${here[@]}" tests/spec_{cfg,privacy}/*.rs tests/spec_files/*/; else python3 tools/split.py $D --target $t -j $JOBS "${wasm[@]}"; fi >> $T/s || touch $T/bad; tail -5 $T/s | cut -c1-400; done
 for t in aarch64-apple-darwin x86_64-unknown-linux-gnu wasm32-wasip1 x86_64-unknown-freebsd; do python3 tests/crates.py tests/crates -j $JOBS --target $t --hash $D | grep '^hash' | tee -a $T/h || touch $T/bad; done
 grep '"<core>"' core/src/main.rs | grep -o 'lib/[a-z]*\.rs' | while read f; do case $f in lib/pers.rs) echo '#[cfg(panic = "unwind")] mod pers_ { use crate::unwind_::imp::*;'; cat core/src/$f; echo '}';; *) cat core/src/$f;; esac; done > $T/core.rs; for t in $($D --print target-list); do $OWN --target $t --edition 2024 --crate-type lib --crate-name core $T/core.rs -o $T/core.img || touch $T/bad; done # all of it, not only what a program uses
-REAL_ARGS=$real_args python3 tests/procmac.py $OWN || touch $T/bad; python3 tools/pmfuzz.py $D -n 150 -j $JOBS > $T/s || { head -12 $T/s; touch $T/bad; }; tail -1 $T/s # macros that are programs of their own
+python3 tests/procmac.py $OWN || touch $T/bad; python3 tools/pmfuzz.py $D -n 150 -j $JOBS > $T/s || { head -12 $T/s; touch $T/bad; }; tail -1 $T/s # macros that are programs of their own
 { tests/unwind.sh $D && tests/unwind.sh "$D -O" && tests/unwind.sh "$D -O -C debug-assertions=on"; } || touch $T/bad
 # Real crates, if their sources are here: in the registry of cargo
-python3 tools/realcrates.py $OWN -j $JOBS $real_args || touch $T/bad
+python3 tools/realcrates.py $OWN -j $JOBS || touch $T/bad
 tests/races.sh $D || touch $T/bad
 tests/broken_pipe.sh $D || touch $T/bad
 tests/before_main.sh $D || touch $T/bad
@@ -74,7 +73,7 @@ tests/before_main.sh $D || touch $T/bad
 O="-O -C debug-assertions=off"
 FLAGS=$R tools/realtests.sh $OWN || touch $T/bad; FLAGS="$R $O" tools/realtests.sh $OWN || touch $T/bad
 for o in "" "$O"; do python3 tools/precompiled.py -j $JOBS $D tests/realstd/*.rs -- $o || touch $T/bad; done
-tests/std_images.sh $OWN $real_args || touch $T/bad
+python3 tests/std_images.py $OWN || touch $T/bad
 python3 tests/large_frames.py $OWN $R || touch $T/bad
 FLAGS=$R tests/realstd/wasm.sh $OWN || touch $T/bad
 for o in "" "$O"; do FLAGS=$o tests/target.sh $D wasm32-wasip1 $(ls tests/realstd/*.rs | grep -v 'unwind\|poison\|weak_math') || touch $T/bad; done

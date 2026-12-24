@@ -190,6 +190,10 @@ impl<T> Deref for Held<'_, T> { type Target = T; fn deref(&self) -> &T { unsafe 
 impl<T> std::ops::DerefMut for Held<'_, T> { fn deref_mut(&mut self) -> &mut T { unsafe { &mut *self.0.1.get() } } }
 unsafe impl<T> Sync for VArr<T> {}
 unsafe impl<T> Send for VArr<T> {}
+/// Macros can make any amount of code of a few lines.
+#[cold]
+#[inline(never)]
+fn full() -> ! { crate::glob::fail(0, "the program is too big: a table of the compiler is full") }
 impl<T: Copy> VArr<T> {
     /// For arrays that are filled front to back and may get large.
     pub fn large(cap: usize) -> Self { VArr { ptr: unsafe { reserve_sure(cap * std::mem::size_of::<T>() + FRONT, 0).add(FRONT) } as *mut T, cap } }
@@ -201,7 +205,7 @@ impl<T: Copy> VArr<T> {
     #[inline]
     pub fn push(&self, v: T) -> u32 {
         let n = self.count().load(Relaxed);
-        assert!(n < self.cap, "table full");
+        if n >= self.cap { full(); }
         unsafe { self.ptr.add(n).write(v) };
         if cfg!(debug_assertions) { assert_eq!(self.count().swap(n + 1, AcqRel), n, "two threads push to one table"); } else { self.count().store(n + 1, Release); }
         n as u32
@@ -209,14 +213,14 @@ impl<T: Copy> VArr<T> {
     /// Appends a run of elements. Safe to call from several threads as long as nobody uses `push`.
     pub fn extend(&self, v: &[T]) -> u32 {
         let n = self.count().fetch_add(v.len(), AcqRel);
-        assert!(n + v.len() <= self.cap, "table full");
+        if n + v.len() > self.cap { full(); }
         unsafe { std::ptr::copy_nonoverlapping(v.as_ptr(), self.ptr.add(n), v.len()) };
         n as u32
     }
     /// Claims `n` consecutive elements, to be written by the caller. Thread-safe like `extend`.
     pub fn alloc(&self, n: usize) -> *mut T {
         let i = self.count().fetch_add(n, AcqRel);
-        assert!(i + n <= self.cap, "table full");
+        if i + n > self.cap { full(); }
         unsafe { self.ptr.add(i) }
     }
     #[inline]
