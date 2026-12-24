@@ -2012,6 +2012,8 @@ impl Inl {
             // Most only compute.
             let gone = if READS[i.op as usize] & 8 != 0 { s.to[k] == 0 } else { match i.op {
                 op::SET => s.locals[i.a as usize].reads == 0 && s.locals[i.a as usize].flags & MEM == 0,
+                // By a number of bits that is fine.
+                op::SHL | op::SHR => s.to[k] == 0 && i.b != NOREF && rk(i.b) == IMM && ri(i.b) < 8 << (kind(g, i.ty) & 3),
                 op::LABEL => { if s.lift { s.pos[i.a as usize] = k as u32; } s.refs[i.a as usize] == 0 }
                 op::BRT | op::BRF => {
                     // Over a jump: it is turned around, and the jump goes.
