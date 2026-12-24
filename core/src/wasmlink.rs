@@ -266,16 +266,18 @@ fn merge(g: &G, cgs: &[Wasm], fnpos: &VArr<(u32, u32)>, n: usize, o: &mut crate:
     };
     let mut able = vec![false; o.all.len()];
     for (i, p) in o.ipos.iter().enumerate() { if *p != u32::MAX { let x = &g.insts[i]; able[*p as usize] = *p as usize >= n && (x.f & CLOF != 0 || x.f < NBF || g.fns[x.f as usize].np != 0); } }
-    // Only those whose bytes are there twice are looked at any further.
-    let mut texts: Vec<(u64, u32)> = (n..o.all.len()).filter(|k| able[*k]).map(|k| (code(&o.all[k]).chunks(8).fold(0, |h, c| { let mut w = [0; 8]; w[..c.len()].copy_from_slice(c); crate::util::mix(h ^ u64::from_le_bytes(w), 0x9E37_79B9_7F4A_7C15) }), k as u32)).collect();
-    texts.sort_unstable();
-    let mut twice: Vec<(u32, u64)> = texts.chunk_by(|a, b| a.0 == b.0).filter(|c| c.len() > 1).flatten().map(|t| (t.1, t.0)).collect();
-    twice.sort_unstable();
+    // Only those whose bytes are there twice are looked at any further, and all bytes only of those that end the same.
+    let again = |mut l: Vec<(u64, u32)>| -> Vec<(u64, u32)> { l.sort_unstable(); l.chunk_by(|a, b| a.0 == b.0).filter(|c| c.len() > 1).flatten().copied().collect() };
+    let ends = |b: &Batch| { let c = code(b); c.last_chunk::<8>().map_or(0, |c| u64::from_le_bytes(*c)) ^ (c.len() as u64) << 40 ^ ((b.r1 - b.r0) as u64) << 24 };
+    let bytes = |b: &Batch| code(b).chunks(8).fold(0, |h, c| { let mut w = [0; 8]; w[..c.len()].copy_from_slice(c); crate::util::mix(h ^ u64::from_le_bytes(w), 0x9E37_79B9_7F4A_7C15) });
+    let mut twice = again((n..o.all.len()).filter(|k| able[*k]).map(|k| (ends(&o.all[k]), k as u32)).collect());
+    twice = again(twice.iter().map(|t| (bytes(&o.all[t.1 as usize]), t.1)).collect());
+    twice.sort_unstable_by_key(|t| t.1);
     // Those that call the same may be the same once that is one.
     for _ in 0..4 {
         let mut seen: crate::HashMap<u64, u32, crate::glob::Bh> = Default::default();
         let mut found = false;
-        for &(k, text) in &twice {
+        for &(text, k) in &twice {
             if is[k as usize] != k { continue; }
             let b = &o.all[k as usize];
             let c = &cgs[b.worker as usize];
@@ -283,7 +285,7 @@ fn merge(g: &G, cgs: &[Wasm], fnpos: &VArr<(u32, u32)>, n: usize, o: &mut crate:
             let first = *seen.entry(h).or_insert(k);
             if first != k && alike(&is, &o.all[first as usize], b) { is[k as usize] = first; found = true; }
         }
-        for (k, _) in &twice { is[*k as usize] = is[is[*k as usize] as usize]; }
+        for (_, k) in &twice { is[*k as usize] = is[is[*k as usize] as usize]; }
         if !found { break; }
     }
     let mut at = vec![0; is.len()];
