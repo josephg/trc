@@ -258,17 +258,18 @@ pub fn show_all<C: Gen>(g: &G, cgs: &[C], o: &Order, fnpos: &VArr<(u32, u32)>, o
     }
     let code: crate::HashMap<u32, u32> = o.fnobjs.iter().copied().collect();
     // Batches of the program are one behind the other, so that is where its fns are.
+    let fun = |t: u32| {
+        let (t, mut x) = (t, t & (RINST - 1));
+        if t & RINST == 0 {
+            if g.fns[x as usize].body == 0 { if g.fns[x as usize].import & OWN == 0 { return String::new(); } x = g.fns[x as usize].import & !OWN; }
+            match fnpos[x as usize] { (LATE, i) => x = i, (b, _) => return format!(" c{b}") }
+        }
+        format!(" c{}", o.ipos[x as usize])
+    };
     let to = |t: u32| match t >> 30 {
         1 => format!(" o{}", t & 0x3fff_ffff),
-        2 => String::new(),
-        _ => {
-            let (t, mut x) = (t, t & (RINST - 1));
-            if t & RINST == 0 {
-                if g.fns[x as usize].body == 0 { if g.fns[x as usize].import & OWN == 0 { return String::new(); } x = g.fns[x as usize].import & !OWN; }
-                match fnpos[x as usize] { (LATE, i) => x = i, (b, _) => return format!(" c{b}") }
-            }
-            format!(" c{}", o.ipos[x as usize])
-        }
+        2 => crate::wasmlink::roots(g, Some((t & !RPANIC) as usize)).into_iter().map(fun).collect(),
+        _ => fun(t),
     };
     for (i, b) in o.all.iter().enumerate() {
         let c = &cgs[b.worker as usize];

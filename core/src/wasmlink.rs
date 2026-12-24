@@ -43,6 +43,7 @@ pub fn roots(g: &G, help: Option<usize>) -> Vec<u32> {
         Some(0 | 5 | 7) if quiet(g) => &[],
         // See the bodies of `OWN`.
         Some(0 | 7) => if g.loud { &["__report"] } else { &["__panic"] },
+        Some(i) if i >= HELP.len() => &[],
         Some(i) => &HELP[i..=i],
     };
     if l.is_empty() { return vec![]; }
