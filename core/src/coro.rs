@@ -655,7 +655,7 @@ impl Fx<'_> {
     fn drop_coro_(&mut self, t: Ty) {
         let g = self.g;
         self.reset();
-        self.late.clear(); self.fast = crate::load::X0;
+        self.fast = crate::load::X0;
         (self.inbody, self.uns, self.gener, self.openp, self.p) = (true, true, false, 0, 0);
         (self.ret, self.b.ret, self.b.cabi) = (t::UNIT, t::UNIT, false);
         let l = self.newlocal(t::USIZE, 0); self.b.params.push(l);
@@ -743,7 +743,7 @@ impl Fx<'_> {
     fn lent_body(&mut self, f: u32, t: Ty) {
         let g = self.g;
         self.reset();
-        self.late.clear(); self.fast = crate::load::X0;
+        self.fast = crate::load::X0;
         (self.inbody, self.uns, self.gener, self.openp, self.p) = (true, true, false, 0, 0);
         (self.ret, self.b.ret, self.b.cabi) = (t::UNIT, t::UNIT, false);
         let l = self.newlocal(t::USIZE, 0); self.b.params.push(l);

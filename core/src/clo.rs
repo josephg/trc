@@ -827,7 +827,7 @@ impl Fx<'_> {
             if self.dr { self.notes.order.push((ri(r) as u32, i)); self.note_captured(i, e); }
             return e;
         }
-        if let Var(l) = x.v() { let t = self.norm(x.ty(), false); if t & LOCAL == 0 && self.cls(t) == Cls::Agg { let y = &mut self.b.locals[l as usize]; y.ty = t; y.flags |= MEM; x.set_v(L(mk(ADDR, l), 0)); } }
+        if let Var(l) = x.v() { let t = self.norm(x.ty(), false); if t & LOCAL == 0 && self.cls(t) == Cls::Agg { let y = &mut self.b.locals[l as usize]; y.ty = t; y.flags |= MEM; x.set_v(L(mk(ADDR, l), 0)); } else if t & LOCAL != 0 && self.b.locals[l as usize].flags & (MEM | PAIR) == MEM { x.set_v(L(mk(ADDR, l), 0)); /* `[(D, {integer}); 2]` */ } }
         x
     }
     /// The address `r` of a place of type `ty` was taken, by a reference of kind `m`.
