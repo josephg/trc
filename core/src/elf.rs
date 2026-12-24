@@ -10,6 +10,8 @@ struct Os { interp: &'static [u8], libs: &'static str, libc: &'static str, parts
 static LINUX: Os = Os { interp: b"/lib64/ld-linux-x86-64.so.2\0", libs: GLIBC, libc: "libc.so.6", parts: &PARTS, start: "__libc_start_main", vars: &[] };
 /// `crt1.o` defines these two, not libc, which refers to them (libc does not even load without them); the loader fills them in.
 static FREEBSD: Os = Os { interp: b"/libexec/ld-elf.so.1\0", libs: include_str!("fbsd.txt"), libc: "libc.so.7", parts: &[], start: "atexit", vars: &["environ", "__progname"] };
+/// Libraries of FreeBSD that std and the crate libc name in any case: a program needs one only if it imports something that begins so, or from the last what no other has.
+pub const BSD: [(&str, &str, &str); 6] = [("execinfo", "libexecinfo.so.1", "backtrace"), ("kvm", "libkvm.so.7", "kvm_"), ("memstat", "libmemstat.so.3", "memstat_"), ("procstat", "libprocstat.so.1", "procstat_"), ("devstat", "libdevstat.so.7", "devstat_"), ("util", "libutil.so.9", "")];
 /// What makes a file one of FreeBSD's for the kernel and the loader, as in `crt1.o`: for which release it was made (`__FreeBSD_version`). It switches old
 /// behaviour on; 12.0 is the first without any that concerns a program. An administrator can forbid files for a later release than the running one.
 const NOTE: [u32; 6] = [8, 4, 1, u32::from_le_bytes(*b"Free"), u32::from_le_bytes(*b"BSD\0"), 1200086];
@@ -79,6 +81,10 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
     for i in 0..names.len() { if let Some(p) = os.parts.iter().find(|p| p.0 == names[i]) { let j = names.iter().position(|n| *n == p.1).unwrap_or_else(|| { names.push(p.1); names.len() - 1 }); parts.push((i, j, p.2)); } }
     // Where the unwinder is, for a program that names it itself. Else it is opened when something panics.
     if names.iter().any(|n| n.starts_with("_Unwind_")) && !libs.iter().any(|l| l == "libgcc_s.so.1") { libs.push("libgcc_s.so.1".into()); }
+    if bsd {
+        let lib = |n: &str| if n.contains('@') || n.starts_with("_Unwind_") || version(os.libs, n).is_some() { None } else { BSD.iter().find(|x| n.starts_with(x.2)) };
+        libs.retain(|l| BSD.iter().all(|x| x.1 != l) || names.iter().any(|n| lib(n).is_some_and(|x| x.1 == l)));
+    }
     let n = names.len();
     // Files and versions. As with a linker, libc comes last.
     let mut files: Vec<(&str, Vec<&str>)> = vec![];
