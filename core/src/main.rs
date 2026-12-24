@@ -13,6 +13,8 @@ use util::*;
 #[global_allocator]
 static HEAP: heap::Global = heap::Global;
 fn main() {
+    #[cfg(target_os = "linux")]
+    util::no_page();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let o = opts::parse(&args);
     // Never unwind, drop or free anything on the way out.
@@ -40,7 +42,8 @@ struct Job<'a> { o: &'a opts::Opts, base: Option<Arc<Image>>, externs: Vec<(Stri
 fn drive(o: &opts::Opts) -> i32 {
     let mut o = std::borrow::Cow::Borrowed(o);
     loop {
-        let on = stand(&o).or_else(|e| if realstd::mended(o.base.as_deref().into_iter().chain(o.externs.iter().map(|e| &*e.1))) { stand(&o) } else { Err(e) });
+        let mut on = stand(&o);
+        while on.is_err() && realstd::mended(o.base.as_deref().into_iter().chain(o.externs.iter().map(|e| &*e.1))) { on = stand(&o); }
         let r = on.map(|(base, externs, procs)| run(Job { o: &o, base, externs, procs, given: None, assets: vec![], drops: false }));
         let l = std::mem::take(&mut *realstd::WANTED.lock().unwrap());
         let r = r.and_then(|r| { for n in l.into_iter().filter(|_| r == MORE) { o.to_mut().externs.push((n.into(), realstd::more(n)?)); } Ok(r) });

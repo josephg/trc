@@ -81,13 +81,23 @@ fn more_for(name: &str, from: &(&'static Target, Option<String>, bool)) -> Resul
     }
     if !to.exists() {
         let &(_, edition, at, below) = MORE.iter().find(|c| c.0 == name).unwrap();
-        let below = if below.is_empty() { std.clone() } else { more_for(below, from)? };
-        // If several compilers do it at once, the first file stays: a library works only with the image that it was made with.
-        let new = d.join(format!("lib{name}.{}-0", std::process::id()));
-        one(&exe, target, &source(src.as_deref())?, *bare, (name, edition, at), Some(&below), &["-C", "metadata=std"], &new)?;
-        let r = std::fs::hard_link(&new, &to);
-        let _ = std::fs::remove_file(&new);
-        if let (Err(e), false) = (r, to.exists()) { return Err(format!("cannot write to `{}`: {e}", to.display())); }
+        let on = || if below.is_empty() { image(target, src.as_deref(), *bare) } else { more_for(below, from) };
+        let below = on()?;
+        let mut lock = locked(d).map_err(|e| format!("cannot write to `{}`: {e}", d.display()))?;
+        // Perhaps another compiler was here first.
+        if !to.exists() {
+            empty(d, true);
+            let src = source(src.as_deref())?;
+            let made = |lock: &std::fs::File| { let r = one(&exe, target, &src, *bare, (name, edition, at), Some(&below), &["-C", "metadata=std"], &to, lock); if r.is_err() { empty(d, true); } r };
+            if let Err(e) = made(&lock) {
+                // What it stands on may be to blame, or gone since.
+                if !weeded(d, target) && Path::new(&below).exists() { return Err(e); }
+                drop(lock);
+                on()?;
+                lock = locked(d).map_err(|e| format!("cannot write to `{}`: {e}", d.display()))?;
+                made(&lock)?;
+            }
+        }
     }
     Ok(to.to_string_lossy().into_owned())
 }
@@ -191,7 +201,7 @@ fn age(m: &std::fs::Metadata) -> u64 { m.modified().ok().and_then(|t| t.elapsed(
 /// Path of the image of std, on which programs stand; makes it and those below it if they are not there. `bare`: that for programs without checks for overflow and
 /// `ub_checks()`, which lies in a directory of its own: they would have to compile again whatever has such checks. Other compilers may ask for it at the same time.
 pub fn image(target: &'static Target, src: Option<&str>, bare: bool) -> Result<String, String> {
-    use std::{io::Write, os::{fd::AsRawFd, unix::fs::MetadataExt}};
+    use std::{io::Write, os::unix::fs::MetadataExt};
     if !PATCH.lines().any(|l| l.strip_prefix("? ").is_some_and(|l| l.split(' ').any(|t| t == target.name))) { return Err(format!("`--std real` is not supported for {}", target.name)); }
     let _ = FROM.set((target, src.map(|s| s.into()), bare));
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
@@ -205,39 +215,56 @@ pub fn image(target: &'static Target, src: Option<&str>, bare: bool) -> Result<S
         let last = d.join("libstd");
         let done = || last.exists().then(|| last.to_string_lossy().into_owned());
         if mine() { if let Some(p) = done() { used(&d); return Ok(p); } } else if let Err(e) = std::fs::create_dir_all(&dir).and_then(|_| std::fs::create_dir(&d)) { if !mine() { why = format!("cannot write to `{}`: {e}", dir.display()); continue; } }
-        let mut lock = match std::fs::File::options().create(true).append(true).open(d.join("lock")) { Ok(f) => f, Err(e) => { why = format!("cannot write to `{}`: {e}", d.display()); continue; } };
-        // 2: alone, 4: do not wait.
-        if unsafe { flock(lock.as_raw_fd(), 2 | 4) } != 0 { eprintln!("derust: waiting for another compiler that makes the images of std"); unsafe { flock(lock.as_raw_fd(), 2); } }
+        let mut lock = match locked(&d) { Ok(f) => f, Err(e) => { why = format!("cannot write to `{}`: {e}", d.display()); continue; } };
         if let Some(p) = done() { return Ok(p); }
         // Makes it new, too: `old` looks at its time.
         lock.set_len(0).and_then(|_| lock.write_all(MARK)).map_err(|e| format!("cannot write to `{}`: {e}", d.display()))?;
         // What a compiler left that was killed: we are alone, and without `libstd` there is no more than this.
-        empty(&d);
-        make(&exe, target, &source(src)?, &d, bare)?;
-        // A mistake in the making is not to last.
-        if let Err(e) = crate::image::open(&last.to_string_lossy(), target) { let _ = std::fs::remove_file(&last); return Err(format!("the image of std is not as it should be: {e}")); }
+        empty(&d, false);
+        if let Err(e) = source(src).and_then(|s| make(&exe, target, &s, &d, bare, &lock)) { empty(&d, false); return Err(e); }
         old(&dir, target);
         return done().ok_or_else(|| format!("no image of std in `{}`", d.display()));
     }
     Err(why)
 }
-/// Removes the images in `d`.
-fn empty(d: &Path) { for f in std::fs::read_dir(d).into_iter().flatten().flatten() { if f.file_name().to_str().is_some_and(is_image) { let _ = std::fs::remove_file(f.path()); } } }
-/// After an error: are some of these images ours, and damaged? Then they are made again.
+/// Waits until nobody else makes images in the directory `d`, which is made if it is not there. Until when: the file is closed, also in all processes that got it from `one`. So
+/// a compiler that is killed does not let others in before the one that it called is done: that would put its image among theirs.
+fn locked(d: &Path) -> std::io::Result<std::fs::File> {
+    use std::os::{fd::AsRawFd, unix::fs::MetadataExt};
+    loop {
+        if let Err(e) = std::fs::create_dir(d) { if !d.is_dir() { return Err(e); } }
+        let lock = std::fs::File::options().create(true).append(true).open(d.join("lock"))?;
+        // 2: alone, 4: do not wait.
+        if unsafe { flock(lock.as_raw_fd(), 2 | 4) } != 0 { eprintln!("derust: waiting for another compiler that makes the images of std"); while unsafe { flock(lock.as_raw_fd(), 2) } != 0 { let e = std::io::Error::last_os_error(); if e.kind() != std::io::ErrorKind::Interrupted { return Err(e); } } }
+        // Or `old` has just taken all of it away.
+        if lock.metadata()?.nlink() != 0 { return Ok(lock); }
+    }
+}
+/// Removes the images in `d`, or only what compilers left that were killed. For the one that has the lock.
+fn empty(d: &Path, rest: bool) { for f in std::fs::read_dir(d).into_iter().flatten().flatten() { if f.file_name().to_str().is_some_and(|n| is_image(n) && (!rest || n.contains('.'))) { let _ = std::fs::remove_file(f.path()); } } }
+/// Removes the images in `d` that are damaged, or were made with others than are there: is that any? For the one that has the lock.
+#[cold]
+fn weeded(d: &Path, target: &'static Target) -> bool {
+    let bad = |p: &Path| crate::image::open(&p.to_string_lossy(), target).is_err_and(|e| e.starts_with("cannot use"));
+    // All others stand on that of std.
+    if bad(&d.join("libstd")) { eprintln!("derust: the images in `{}` are damaged", d.display()); empty(d, false); return true; }
+    let l: Vec<_> = MORE.iter().map(|c| d.join(format!("lib{}", c.0))).filter(|p| bad(p)).collect();
+    for p in &l { eprintln!("derust: `{}` is damaged", p.display()); let _ = std::fs::remove_file(p); }
+    !l.is_empty()
+}
+/// After an error with the crates `on`: does `weeded`, and has those that are gone made again. Is another try worth it?
+/// Also if all is well here: another compiler may have done this since.
 #[cold]
 pub fn mended<'a>(on: impl Iterator<Item = &'a str>) -> bool {
-    use std::os::fd::AsRawFd;
+    static TRIES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     let Some(from) = FROM.get() else { return false };
-    let bad = |p: &str| crate::image::open(p, from.0).is_err_and(|e| e.starts_with("cannot use"));
     let ours: Vec<&str> = on.filter(|p| Path::new(p).parent().and_then(|d| d.file_name()?.to_str()).is_some_and(|d| d.starts_with(NAME)) && Path::new(p).file_name().and_then(|n| n.to_str()).is_some_and(is_image)).collect();
-    let Some(first) = ours.iter().find(|p| bad(p)) else { return false };
+    let Some(first) = ours.first() else { return false };
+    if TRIES.fetch_add(1, std::sync::atomic::Ordering::Relaxed) == 3 { return false; }
     let d = Path::new(first).parent().unwrap();
-    {
-        let Ok(lock) = std::fs::File::options().append(true).open(d.join("lock")) else { return false };
-        unsafe { flock(lock.as_raw_fd(), 2); }
-        // Perhaps another compiler was here first. All others stand on that of std.
-        if bad(&d.join("libstd").to_string_lossy()) { eprintln!("derust: the images in `{}` are damaged", d.display()); empty(d); } else { for p in &ours { if bad(p) { eprintln!("derust: `{p}` is damaged"); let _ = std::fs::remove_file(p); } } }
-    }
+    crate::image::forget();
+    { let Ok(_lock) = locked(d) else { return false }; weeded(d, from.0); }
+    crate::image::forget();
     ours.iter().all(|p| { let n = Path::new(p).file_name().unwrap().to_str().unwrap(); if n == "libstd" { image(from.0, from.1.as_deref(), from.2) } else { more(&n[3..]) }.is_ok() })
 }
 /// Notes now and then that the images in `d` are used.
@@ -246,13 +273,20 @@ fn used(d: &Path) {
     if std::fs::metadata(&lock).is_ok_and(|m| age(&m) > NOTED) { if let Ok(f) = std::fs::File::options().append(true).open(lock) { let _ = f.set_modified(std::time::SystemTime::now()); } }
 }
 /// `libcore`, or `libcore.PID-N`, which a compiler that was killed has left.
-fn is_image(n: &str) -> bool {
+fn is_image(n: &str) -> bool { left(n).is_some_and(|n| CRATES.iter().any(|c| c.0 == n) || MORE.iter().any(|c| c.0 == n)) }
+/// The name of the crate in such a name of a file.
+fn left(n: &str) -> Option<&str> {
     let digits = |s: &str| !s.is_empty() && s.bytes().all(|c| c.is_ascii_digit());
-    n.strip_prefix("lib").is_some_and(|n| { let (n, r) = n.split_once('.').unwrap_or((n, "0-0")); (CRATES.iter().any(|c| c.0 == n) || MORE.iter().any(|c| c.0 == n)) && r.split_once('-').is_some_and(|(a, b)| digits(a) && digits(b)) })
+    let mut l = n.strip_prefix("lib")?.split('.');
+    let n = l.next()?;
+    l.all(|r| r.split_once('-').is_some_and(|(a, b)| digits(a) && digits(b))).then_some(n)
 }
-fn make(exe: &Path, target: &'static Target, src: &Path, d: &Path, bare: bool) -> Result<(), String> {
+/// `lock`: see `locked`.
+fn make(exe: &Path, target: &'static Target, src: &Path, d: &Path, bare: bool, lock: &std::fs::File) -> Result<(), String> {
     eprintln!("derust: compiling the library of Rust {} for {}{} into `{}`: once for this compiler, about a second", head().0, target.name, if bare { " and `-O`" } else { "" }, d.display());
-    let file = |n: &str| d.join(format!("lib{n}"));
+    // With `libstd` all is done: others look for that.
+    let new = d.join(format!("libstd.{}-0", std::process::id()));
+    let file = |n: &str| if n == "std" { new.clone() } else { d.join(format!("lib{n}")) };
     let l: Vec<_> = CRATES.iter().filter(|c| target.name.starts_with(c.4)).collect();
     for (i, &&(name, edition, at, cfgs, _)) in l.iter().enumerate() {
         let mut c = vec![];
@@ -262,15 +296,17 @@ fn make(exe: &Path, target: &'static Target, src: &Path, d: &Path, bare: bool) -
         // With metadata of their own: a program may use another cfg_if or libc.
         if i == 0 { c.push("--no-core"); } else if i > 1 && name != "std" { c.extend(["-C", "metadata=std"]); }
         let on = (i != 0).then(|| file(l[i - 1].0).to_string_lossy().into_owned());
-        one(exe, target, src, bare, (name, edition, at), on.as_deref(), &c, &file(name))?;
+        one(exe, target, src, bare, (name, edition, at), on.as_deref(), &c, &file(name), lock)?;
     }
     // That of std has the tables of all, and the code of the others: `image::bundle`.
     for c in l.iter().filter(|c| c.0 != "std") { let _ = std::fs::remove_file(file(c.0)); }
-    Ok(())
+    // A mistake in the making is not to last.
+    crate::image::open(&new.to_string_lossy(), target).map_err(|e| format!("the image of std is not as it should be: {e}"))?;
+    std::fs::rename(&new, d.join("libstd")).map_err(|e| format!("cannot write to `{}`: {e}", d.display()))
 }
 /// Compiles a crate of the library on the image `on`.
 #[allow(clippy::too_many_arguments)]
-fn one(exe: &Path, target: &'static Target, src: &Path, bare: bool, (name, edition, at): (&str, &str, &str), on: Option<&str>, args: &[&str], to: &Path) -> Result<(), String> {
+fn one(exe: &Path, target: &'static Target, src: &Path, bare: bool, (name, edition, at): (&str, &str, &str), on: Option<&str>, args: &[&str], to: &Path, lock: &std::fs::File) -> Result<(), String> {
     let lib = src.join("library");
     let mut c = std::process::Command::new(exe);
     // As rustc has it; `panic=unwind` also for programs with `-C panic=abort`.
@@ -282,7 +318,8 @@ fn one(exe: &Path, target: &'static Target, src: &Path, bare: bool, (name, editi
     let r = if at.is_empty() { lib.join(place_of_ours(name)) } else { root(&lib, at, name).ok_or_else(|| format!("no `{at}` in `{}`", lib.display()))? };
     c.args(args).arg(r).arg("-o").arg(to).env("STD_ENV_ARCH", target.name.split('-').next().unwrap());
     if std::env::var_os("PRE").is_some() { c.arg("--time"); }
-    let o = c.output();
+    // It holds the lock as well, as what it reads from.
+    let o = lock.try_clone().and_then(|l| c.stdin(l).output());
     let o = o.map_err(|e| format!("cannot run `{}`: {e}", exe.display()))?;
     if std::env::var_os("PRE").is_some() { eprint!("{name}: {}", String::from_utf8_lossy(&o.stderr)); }
     if let (true, Some(p)) = (o.status.success() && !at.is_empty(), std::env::var_os("STD_FILES")) { note(p, name, to); }
@@ -305,7 +342,7 @@ fn note(list: std::ffi::OsString, name: &str, image: &Path) {
 /// Takes away the images that other builds of the compiler have made in `dir` and not used for a day: 160 MB each. Only a directory of ours with nothing in it but what we
 /// have made: its `lock` says so, and images begin as such. Links are not followed; if anything else is there, all stays.
 fn old(dir: &Path, target: &Target) {
-    use std::{io::Read, os::unix::fs::MetadataExt};
+    use std::{io::Read, os::{fd::AsRawFd, unix::fs::MetadataExt}};
     let begins = |p: &Path, with: &[u8]| { let mut b = vec![0; with.len()]; std::fs::File::open(p).and_then(|mut f| f.read_exact(&mut b)).is_ok() && b == with };
     for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
         let n = e.file_name(); let Some(n) = n.to_str() else { continue };
@@ -315,8 +352,11 @@ fn old(dir: &Path, target: &Target) {
         let Ok(m) = std::fs::symlink_metadata(&d) else { continue };
         let Ok(l) = std::fs::symlink_metadata(d.join("lock")) else { continue };
         if !hex || h == format!("{:016x}", crate::image::ID) || !m.is_dir() || m.uid() != unsafe { geteuid() } || !l.is_file() || age(&l) <= OLD || !begins(&d.join("lock"), MARK) { continue; }
+        // Somebody may just be here to use it after all.
+        let Ok(lock) = std::fs::File::open(d.join("lock")) else { continue };
+        if unsafe { flock(lock.as_raw_fd(), 2 | 4) } != 0 || lock.metadata().map_or(true, |m| age(&m) <= OLD) { continue; }
         let Ok(all) = std::fs::read_dir(&d).and_then(|l| l.collect::<Result<Vec<_>, _>>()) else { continue };
-        let ours = |f: &std::fs::DirEntry| f.file_type().is_ok_and(|t| t.is_file()) && f.file_name().to_str().is_some_and(|n| n == "lock" || n == "libquote" || is_image(n) && begins(&f.path(), &crate::image::MAGIC.to_le_bytes()));
+        let ours = |f: &std::fs::DirEntry| f.file_type().is_ok_and(|t| t.is_file()) && f.file_name().to_str().is_some_and(|n| n == "lock" || left(n) == Some("quote") || is_image(n) && (n.contains('.') || begins(&f.path(), &crate::image::MAGIC.to_le_bytes())));
         if !all.iter().all(ours) { continue; }
         // The mark goes last.
         for f in all.iter().filter(|f| f.file_name() != "lock") { let _ = std::fs::remove_file(f.path()); }
