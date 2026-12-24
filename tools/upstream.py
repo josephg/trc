@@ -132,8 +132,8 @@ CLI = re.compile(r'invalid `--|^incorrect value `|^unknown (crate type|unstable 
 UNCHECKED = set('E0106 E0261 E0262 E0263 E0496 E0581 E0582 E0637 E0726 E0195 E0133 E0603 E0616 E0624 E0451 E0364 E0365 E0204'.split())
 ANNOT = re.compile(r'//(?:\[([\w\-,]+)\])?~(\?|\||[v^]*)\s*([A-Za-z]*)(.*)')
 def annotations(src, rev):
-    """Lines with an ERROR, and whether there are errors without a line."""
-    lines, free, last = {}, False, None
+    """Lines with an ERROR, and the texts of the errors without a line."""
+    lines, free, last = {}, [], None
     if '~' not in src: return lines, free
     for n, l in enumerate(src.split('\n'), 1):
         m = ANNOT.search(l)
@@ -143,7 +143,7 @@ def annotations(src, rev):
         elif a == '?': at = None
         else: at = last = n + (len(a) if a.startswith('v') else -len(a))
         if m.group(3).upper() == 'ERROR':
-            if at is None: free = True
+            if at is None: free.append(re.sub(r'^\[?E\d{4}\]?:?\s*', '', m.group(4).strip(' :')))
             else: lines.setdefault(at, []).append(m.group(4).strip(' :'))
     return lines, free
 
@@ -251,6 +251,10 @@ def other_stdout(t, o):
     # Not of the program: the number of the thread.
     thread = lambda s: re.sub(rb"(?m)^(thread '[^\n]*') \((?:\d+|\$TID)\) panicked", rb'\1 panicked', s)
     return thread(open(p, 'rb').read()) != thread(o)
+def told_somewhere(msg, texts, errors):
+    """Is `msg` an error that has no line? Either it has the text behind a `//~? ERROR` in it, as compiletest wants, or it begins with an error of the .stderr.
+    An annotation without a text tells nothing here; for compiletest any error fits it, but that also compares the whole .stderr."""
+    return any(x and x in msg for x in texts) or any(m and msg.startswith(m) for _, _, m in errors)
 def judge(t, src, args, shim=False):
     """(status, message)"""
     if t.d['aux-build'] or t.d['aux-crate'] or t.d['proc-macro'] and real_std():
@@ -287,7 +291,7 @@ def judge(t, src, args, shim=False):
         if 'the recursion limit while instantiating' in msg and any(c in ('E0275', 'E0320') or 'the recursion limit while' in m for _, c, m in ex or []): return 'pass', msg
         # The only thing wrong is a type that nothing tells; which of the places without it is named differs.
         if msg.startswith('type annotations needed') and ex and all(c in ('E0282', 'E0283', 'E0284') for k, c, _ in ex if k == 'error' and not _.startswith('aborting')) and any(k == 'error' for k, _, _ in ex): return 'pass', msg
-        if free or not lines: return 'pass' if any(msg.startswith(m) for _, _, m in ex or []) else 'weak', msg
+        if free or not lines: return 'pass' if told_somewhere(msg, free, ex or []) else 'weak', msg
         return 'gap', msg
     if kind == 'error': return 'gap', msg
     if t.mode in ('check-pass', 'build-pass'): return 'pass', ''
@@ -545,8 +549,9 @@ def log(a, label, files, tests, count, rel, ok):
 # How `judge` decides, for the chart: with the same compiler, other rules give other numbers. 2: places of errors without one place (E0282.., recursion limit), codes for some
 # syntax errors, no files of `compiletest-ignore-dir`; 3: tests with `--test` run, and what a test prints is compared after its `normalize-stdout`; 4, with the real library: tests with crates of macros are built;
 # 5, with either library: an error without a place, or in a test without marked lines, counts if its message is one of rustc's (39 tests more), and options with levels of lints are passed on;
-# 6: a crate that a test needs gets those built before it only if it names them, and one of the same name as an earlier one replaces that.
-RULES = 'rules6'
+# 6: a crate that a test needs gets those built before it only if it names them, and one of the same name as an earlier one replaces that;
+# 7: an error without a place counts if it has the text of a `//~? ERROR` in it or begins with a message of rustc's, before it had to be equal; codes for two more of our messages about paths.
+RULES = 'rules7'
 
 
 def tests_of_rustc():

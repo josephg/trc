@@ -1420,6 +1420,7 @@ impl Fx<'_> {
             if !self.wide { let x = g.clos.at(c.id as usize); (x.own, x.nth) = (self.cur, if self.cur == NOWN { crate::pre::Reading::of() } else { n as u32 }); }
             let (params, ret) = (known(self, c.params, c.tok), known(self, c.ret, c.tok));
             let caps: Vec<Ty> = c.caps.iter().map(|t| known(self, *t, c.tok)).collect();
+            if (c.kind < CORO || c.kind >= COR) && [params, ret].iter().chain(&caps).any(|t| g.has_closure(*t, c.id)) { fail(c.tok, "closure/coroutine type that references itself"); }
             let caps0 = g.tylist.extend(&caps);
             let real: Vec<Ty> = c.real.iter().map(|t| known(self, *t, c.tok)).collect();
             let x = g.clos.at(c.id as usize);

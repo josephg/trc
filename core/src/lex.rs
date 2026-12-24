@@ -223,7 +223,12 @@ impl Syms {
     fn key(n: &str) -> u64 { let mut b = [0u8; 40]; b[..n.len()].copy_from_slice(n.as_bytes()); key_of(&b, 0, n.len()) }
     /// Another thread may be entering it: its number comes after the key.
     fn here(&self, key: u64) -> Option<u32> {
-        self.tabs.iter().find_map(|(t, mask)| { let h = home(key) & mask; (h..h + WIN).find_map(|i| { let s = unsafe { &*t.add(i as usize) }; (s.key.load(Acquire) == key).then(|| loop { let id = s.id.load(Acquire); if id != 0 { return id - 1; } std::hint::spin_loop(); }) }) })
+        // Where there is still room, there is none in the later levels.
+        for (t, mask) in &self.tabs { let h = home(key) & mask; for i in h..h + WIN {
+            let s = unsafe { &*t.add(i as usize) };
+            match s.key.load(Acquire) { 0 => return None, k if k == key => loop { let id = s.id.load(Acquire); if id != 0 { return Some(id - 1); } std::hint::spin_loop(); }, _ => {} }
+        } }
+        None
     }
     #[cold]
     #[inline(never)]
@@ -592,7 +597,7 @@ fn lex1<const POS: bool>(src: &[u8], begin: usize, end: usize, out: *mut u32, sy
                         tail = e; seek!(e);
                         continue;
                     } }
-                    if c == b'!' { if d == b'=' { two!(k::NE) } else { if n > 0 && unsafe { *out.add(n - 1) } & 63 == k::IDENT && !(open.len() > mac.0 as usize && open[mac.0 as usize] - mac.1 < 3) { mac = (open.len() as u32, n as u32); } bang(out, n, syms, loose.is_some() || !open.is_empty()); push!(k::BANG, st) } } else if c == b'#' { push!(k::HASH, st) } else { push!(odd_tok(c, st)?, st) }
+                    if c == b'!' { if d == b'=' { two!(k::NE) } else { if n > 0 && unsafe { *out.add(n - 1) } & 63 == k::IDENT && !(open.len() > mac.0 as usize && open[mac.0 as usize] - mac.1 < 3) { mac = (open.len() as u32, n as u32); } bang(out, n, syms, loose.is_some() || !open.is_empty()); push!(k::BANG, st) } } else if c == b'#' { if about.0 == n && d == b'!' { return Err(LexErr(st, "an inner attribute is not permitted following an outer doc comment")); } push!(k::HASH, st) } else { push!(odd_tok(c, st)?, st) }
                     continue;
                 }
                 if d == b'=' && t[1] != 0 { two!(t[1]) }

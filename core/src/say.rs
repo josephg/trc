@@ -107,12 +107,6 @@ impl Fx<'_> {
     pub(super) fn before(&self, q: u32) -> u32 { (1..q).rev().find(|q| self.g.tok(*q) & 63 != k::NTC).unwrap_or(q) }
     /// The first token from `q` on that is not the mark in front of what a macro was given.
     pub(super) fn past_marks(&self, mut q: u32) -> u32 { while self.g.tok(q) & 63 == k::NTO { q += 1; } q }
-    /// `x<-1`: the two characters are one token.
-    #[cold]
-    pub(super) fn no_arrow(&self) {
-        let (g, q) = (self.g, self.p - 1);
-        if q + 1 < crate::X0 && g.own(q) && g.offset(q) + 1 == g.offset(q + 1) { fail(q, "unexpected token: `<-`"); }
-    }
     /// `name` is bound at the cursor as it was in an alternative before: `ref`, `mut`, both or none in all of them?
     #[cold]
     pub(super) fn same_mode(&self, name: u32) {
