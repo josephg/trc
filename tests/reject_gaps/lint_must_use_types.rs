@@ -8,7 +8,7 @@ fn b() -> Box<dyn Look> { Box::new(1u8) }
 fn c() -> Box<dyn Other> { Box::new(1u8) }
 fn d() -> impl DoubleEndedIterator<Item = u8> { 0..3u8 }
 async fn e() {}
-fn f() -> std::pin::Pin<Box<dyn Future<Output = ()>>> { Box::pin(e()) }
+fn f() -> std::pin::Pin<Box<dyn std::future::Future<Output = ()>>> { Box::pin(e()) }
 fn main() {
     a(); //~ ERROR unused implementer of `Look` that must be used
     b(); //~ ERROR unused boxed `Look` trait object that must be used
