@@ -1394,9 +1394,12 @@ impl<'g> Fx<'g> {
             // Auto traits came last: they look into types that the other bounds may rule out.
             let l = [(a, x), (b, y)].iter().flat_map(|(m, gv)| self.g.bounds.slice(m.b0 as usize, m.nb as usize).iter().map(|b| (b.tr, b.args, *gv)).collect::<Vec<_>>()).collect::<Vec<_>>();
             let l = if self.hid.is_empty() { l } else { [l, self.alias_bounds().into_iter().map(|(tr, a)| (tr, a, NONE)).collect()].concat() };
-            self.together(l) && (!(self.g.hasj(a.args) || self.g.hasj(b.args)) || { let (s, t) = (self.inst(a.args, x), self.inst(b.args, y)); self.unify(s, t) })
+            self.together(l) && (!(self.g.hasj(a.args) || self.g.hasj(b.args)) || self.still_same(a.args, x, b.args, y))
         }
     }
+    /// Are `a` and `b` the same now that more is known? They may be if one has no end.
+    #[cold]
+    fn still_same(&mut self, a: Ty, x: u32, b: Ty, y: u32) -> bool { guard(|| { let (s, t) = (self.inst(a, x), self.inst(b, y)); self.unify(s, t) }).unwrap_or(true) }
     /// With `with_negative_coherence`: does a negative impl deny a bound of one of two impls, or what follows from it, for all types that both are for?
     #[cold]
     #[inline(never)]
@@ -1619,7 +1622,8 @@ impl<'g> Fx<'g> {
     /// Has fn `f` a bound that never holds, as `where &'a mut (): Clone`? Then nobody can call it, and its body is not read.
     fn vain(&mut self, f: &Func) -> bool {
         let g = self.g;
-        g.bounds.slice(f.b0 as usize, f.nb as usize).iter().any(|b| {
+        // What an opaque type is, its body says.
+        f.opaques == 0 && g.bounds.slice(f.b0 as usize, f.nb as usize).iter().any(|b| {
             if b.tr & BIND != 0 || b.args & LOCAL != 0 { return false; }
             if b.tr == self.lang(La::TSIZED) { return mods(b.args) == 0 && matches!(g.tys[b.args as usize], Tk::Dyn(..) | Tk::Slice(_)) || b.args == t::STR; }
             g.plain(b.args) && !g.hasj(b.args) && !g.holds(b.tr, b.args, 0)
@@ -3957,6 +3961,8 @@ impl<'g> Fx<'g> {
     fn splat(&mut self, fun: &Func, i: u32, gv: u32, h: usize, close: u32) {
         let pt = self.g.tylist[(fun.params + i) as usize];
         let pt = if fun.np != 0 { self.inst(pt, gv) } else { pt };
+        let is = self.sh(pt);
+        if mods(is) != 0 || is < t::NPRIM && is != t::UNIT || is & LOCAL == 0 && matches!(self.g.tys[is as usize], Tk::App(..) | Tk::Struct(_) | Tk::Enum(_) | Tk::Array(..)) { fail(fun.sig, format!("cannot use `rustc_splat` attribute; the splatted argument type must be a tuple or unit, not a {}", self.tn(is))); }
         let (mut at, mut q) = (vec![], self.p);
         while q < close { q = self.comma(q, close); at.push(q); if q < close { q += 1; } }
         let rest = (fun.nparams - 1 - i) as usize;

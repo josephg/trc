@@ -1498,7 +1498,7 @@ impl G {
     /// Is concrete type `t` an instance of `p`? Binds the parameters of `p` in `b`.
     fn mat(&self, p: Ty, t: Ty, b: &mut [Ty]) -> bool { self.matr(p, t, b, 0) }
     /// The same where the parameters in `rlx` may be a type without a size.
-    fn matr(&self, p: Ty, t: Ty, b: &mut [Ty], rlx: u64) -> bool {
+    pub fn matr(&self, p: Ty, t: Ty, b: &mut [Ty], rlx: u64) -> bool {
         if !self.hasv(p) { return p == t; }
         if mods(p) != 0 { if mods(t) == 0 { return false; } let ((kp, ip), (kt, it)) = (self.deref(p), self.deref(t)); return kp == kt && self.matr(ip, it, b, rlx); }
         if let Tk::Param(i) = self.tys[p as usize] { let x = &mut b[i as usize]; if *x == NONE { *x = t; } return *x == t && !(mods(t) == 0 && (i > 63 || rlx >> i & 1 == 0) && self.lacking(t)); }
