@@ -401,8 +401,8 @@ impl Fx<'_> {
         if self.may_impl_fn(ty) && self.callable(ty).is_none() { if let Some(r) = self.call_own(e0) { return r; } }
         if self.kctx && !self.past() && !self.g.in_core(self.module) && !matches!(self.lk_any(ty), Lt::FnDef(..)) && !(self.is_param(ty) && self.ctraits() && self.marked_const(ty)) { fail(tk, "cannot call closures and fn pointers in constants and `const fn`s"); }
         let base = self.args.len();
-        let mut vari = false;
-        if let Lt::FnPtr(l) = self.lk_any(ty) { let m = marks(&self.elems(l)).1; vari = m & 4 != 0; if m > 7 && self.g.win_abi(m as usize) { fail(tk, format!("unsupported: a call of an {}fn", abi_text(m))); } if m & 2 != 0 { self.risky("call to unsafe function", tk); } }
+        let (mut vari, mut c) = (false, false);
+        if let Lt::FnPtr(l) = self.lk_any(ty) { let m = marks(&self.elems(l)).1; (vari, c) = (m & 4 != 0, m & 1 != 0); if m > 7 && self.g.win_abi(m as usize) { fail(tk, format!("unsupported: a call of an {}fn", abi_text(m))); } if m & 2 != 0 { self.risky("call to unsafe function", tk); } }
         if let Lt::FnDef(f, a) = self.lk_any(ty) { let gv = self.ltl.len() as u32; let l = self.elems(a); self.ltl.extend(l); return self.call(f as usize, base, 0, ND, gv, NONE); }
         let Some((kind, ps, ret)) = self.callable(ty) else { fail(tk, format!("expected function, found `{}`", self.tn(ty))) };
         if over && kind == 2 { e = self.own(e); }
@@ -426,6 +426,7 @@ impl Fx<'_> {
         if self.p != end { self.err(format!("this function takes {} arguments", ps.len())); }
         self.p += 1;
         self.nostruct = ns;
+        if c { self.fat_args(&ps, base + 1, false); }
         if !self.pending.is_empty() { self.poll(false); self.learn(ret); }
         let ret = self.sh(ret);
         let a = self.b.gargs.len() as u32;
@@ -436,7 +437,7 @@ impl Fx<'_> {
         else if kind == 1 && f != FPTR { self.b.gargs.push(t::UNIT); }
         self.b.gcalls.push((f, a, self.b.gargs.len() as u32 - a));
         if once { self.owe_callee(ty, me); }
-        let r = self.emit_call(GENF | (self.b.gcalls.len() as u32 - 1), ret, base, ND, 1);
+        let r = self.emit_call(GENF | (self.b.gcalls.len() as u32 - 1), ret, base, ND, 1 | (c && mods(ret) != 0 && self.is_fat(ret)) as u32 * 2);
         if once { self.drop_callee(ty, me); }
         r
     }

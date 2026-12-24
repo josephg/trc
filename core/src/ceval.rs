@@ -1066,6 +1066,7 @@ impl Vm<'_> {
                 op::RETG => {
                     let p = val!(i.a);
                     let y = g.layout(ty);
+                    if b.cabi && g.is_fat(ty) { let d = val!(i.b); self.copy(d, p, ty, 1); }
                     if mods(ty) != 0 && g.is_fat(ty) { break [self.get(p, 0, g.pw as usize, false), self.get(p, g.pw as usize, g.pw as usize, false)]; }
                     if y.kind != 0 { break [self.get(p, 0, 1 << (y.kind & 3), y.kind & 4 != 0), Cv::default()]; }
                     if y.size != 0 { let d = val!(i.b); self.copy(d, p, ty, 1); }

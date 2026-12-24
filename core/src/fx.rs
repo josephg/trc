@@ -4086,7 +4086,8 @@ impl<'g> Fx<'g> {
             if fun.unsaf && !self.uns { self.unsafe_call(f, fun); }
             if self.kctx && !self.past() { self.non_const(fun); }
             self.c_open(fun);
-            return self.emit_call(GENF | (self.b.gcalls.len() as u32 - 1), ret, base, dst, CCALL | 1);
+            let fat = self.c_fats(fun, base, ret, gv);
+            return self.emit_call(GENF | (self.b.gcalls.len() as u32 - 1), ret, base, dst, CCALL | 1 | fat);
         }
         self.st = st;
         self.call_fin(f, fun, ret, obliged, base, dst, gv, want)
@@ -4138,7 +4139,7 @@ impl<'g> Fx<'g> {
         if (f as u32) < NBF || fun.tr == DROP + 1 && !(if self.g.in_core(self.module) { self.trown == DROP } else { self.of_lib() }) || fun.tr == CLONE + 1 && self.g.traits[CLONE as usize].f0 == f as u32 { if fun.tr == DROP + 1 { self.explicit_drop(); } return self.clone_(base, ret, dst); }
         if fun.intr != 0 { if let Some(e) = self.intrinsic(fun, ret, base, gv) { return if fun.intr == intr::TRANSMUTE && self.ub { self.enum_ok(e, ND, gv) } else { e }; } if fun.body == 0 && !self.has_simd(fun) { return self.no_body(fun, ret, base); } }
         let target = if fun.np == 0 { f as u32 } else { let a = self.b.gargs.len() as u32; for i in 0..fun.np as u32 { let v = self.ltl[(gv + i) as usize]; self.b.gargs.push(v); } self.b.gcalls.push((f as u32, a, fun.np as u32)); GENF | (self.b.gcalls.len() as u32 - 1) };
-        let how = if fun.cabi { CCALL | self.c_open(fun) as u32 } else if fun.intr == intr::OTHER && self.g.in_vectors(fun) { SIMDC | self.level() } else { 0 };
+        let how = if fun.cabi { CCALL | self.c_open(fun) as u32 | self.c_fats(fun, base, ret, gv) } else if fun.intr == intr::OTHER && self.g.in_vectors(fun) { SIMDC | self.level() } else { 0 };
         // Which fn of a trait it is may only be known later.
         let track = self.g.loud && (fun.track || fun.tr != 0 && fun.tr & IMPLF == 0);
         let e = self.emit_call(target, ret, base, dst, how);
@@ -4146,16 +4147,51 @@ impl<'g> Fx<'g> {
         if fun.intr == intr::TRANSMUTE && self.ub { return self.enum_ok(e, dst, gv); }
         e
     }
+    /// Gets a call of the C fn `fun` ready, for which a pointer of two words is a struct. Returns 2 if the result is one.
+    #[inline(never)]
+    fn c_fats(&mut self, fun: &Func, base: usize, ret: Ty, gv: u32) -> u32 {
+        let l = self.g.tylist.slice(fun.params as usize, fun.nparams as usize);
+        if l.iter().any(|t| *t >= t::STR) {
+            let l: Vec<Ty> = l.iter().map(|t| { let t = if fun.np != 0 { self.inst(*t, gv) } else { *t }; self.sh(t) }).collect();
+            // What a method of a trait object is called with is looked at where that is known.
+            let me = fun.has_self && fun.of_trait().is_some() && mods(l[0]) != 0 && { let i = self.der(l[0]).1; matches!(self.lk_any(i), Lt::Dyn(..)) };
+            self.fat_args(&l, base, me);
+        }
+        (mods(self.sh(ret)) != 0 && self.is_fat(ret)) as u32 * 2
+    }
+    /// The arguments queued from `base` on are for parameters of the types `l` of a C fn: pairs go to memory. `me`: but the first.
+    pub(super) fn fat_args(&mut self, l: &[Ty], base: usize, me: bool) {
+        if !l.iter().skip(me as usize).any(|t| self.cls(*t) == Cls::Fat) { return; }
+        if self.due() != 0 { self.take_args(base); }
+        let old = self.args.split_off(base);
+        let mut it = old.into_iter();
+        for (i, t) in l.iter().enumerate() {
+            match self.cls(*t) {
+                Cls::Unit => {}
+                Cls::Fat if i != 0 || !me => {
+                    let (a, b) = (it.next().unwrap(), it.next().unwrap());
+                    self.hz(a.0, a.1); self.hz(b.0, b.1);
+                    let d = self.memlocal(*t);
+                    self.store(t::USIZE, d.p, d.off, a.0); self.store(t::USIZE, d.p, d.off + self.g.pw, b.0);
+                    self.args.push((d.p, NONE));
+                }
+                Cls::Fat => self.args.extend(it.by_ref().take(2)),
+                _ => self.args.extend(it.next()),
+            }
+        }
+        self.args.extend(it);
+    }
     /// Emits a call with the arguments queued from `base` on. `any`: in the form that leaves register classes open.
     #[inline(always)]
-    /// `how`: 1 if the types have to go along, `CCALL`, `CHOICE`.
+    /// `how`: 1 if the types have to go along, 2 if a fat result is in memory, `CCALL`, `CHOICE`.
     fn emit_call(&mut self, target: u32, ret: Ty, base: usize, dst: Dst, how: u32) -> E {
         if self.due() != 0 { self.take_args(base); }
-        let c = self.cls(ret);
+        let c = if how & 2 != 0 { Cls::Agg } else { self.cls(ret) };
         let gret = c == Cls::Agg && self.regs(ret);
         let typed = how & 1 != 0 || gret || self.args[base..].iter().any(|a| a.1 >= ARGT && a.1 != NONE);
         let (mut sret, mut res) = (NOREF, Done);
         if gret { let d = self.memlocal(ret); sret = d.p; res = M(d.p, 0); self.u(sret); }
+        else if how & 2 != 0 { let d = self.memlocal(ret); sret = d.p; res = L(d.p, 0); self.u(sret); }
         else if c == Cls::Agg { if dst.p != NOREF { sret = self.addr(dst.p, dst.off); } else { let d = self.memlocal(ret); sret = d.p; res = M(d.p, 0); } self.u(sret); }
         let x = self.b.extra.len() as u32;
         let n = self.args.len() - base;
@@ -6760,7 +6796,7 @@ impl<'g> Fx<'g> {
     /// Where the result and the parameters of the body will be.
     #[inline(always)]
     pub(super) fn params(&mut self, ptys: &[Ty], fret: Ty, cabi: bool) -> Vec<V> {
-        if self.cls(fret) == Cls::Agg {
+        if self.cls(fret) == Cls::Agg || cabi && self.is_fat(fret) {
             let l = self.newlocal(t::USIZE, 0); self.b.sret = mk(LOC, l); self.rdst = Dst { p: self.b.sret, off: 0 };
             if cabi || self.regs(fret) { self.gret = self.b.sret; self.rdst = self.memlocal(fret); }
         }
@@ -6769,7 +6805,7 @@ impl<'g> Fx<'g> {
         pls.clear();
         for &ty in ptys {
             if self.unsz && self.unsized_(ty) { let v = self.unsized_param(ty); pls.push(v); continue; }
-            let v = match self.cls(ty) { Cls::Unit => Unit, Cls::Agg if cabi => { let d = self.memlocal(ty); self.b.params.push(ri(d.p) as u32); L(d.p, 0) } Cls::Scalar => { let l = self.newlocal(ty, 0); self.b.params.push(l); Var(l) } Cls::Fat => { let l = self.newlocal(t::USIZE, 0); self.newlocal(t::USIZE, 0); self.b.params.extend([l, l + 1]); Var(l) } Cls::Agg if self.regs(ty) => { let d = self.memlocal(ty); self.reg_param(ty, ri(d.p) as u32); L(d.p, 0) } Cls::Agg => { let l = self.newlocal(t::USIZE, OWNED); self.b.params.push(l); L(mk(LOC, l), 0) } };
+            let v = match self.cls(ty) { Cls::Unit => Unit, Cls::Agg | Cls::Fat if cabi => { let d = self.memlocal(ty); self.b.params.push(ri(d.p) as u32); L(d.p, 0) } Cls::Scalar => { let l = self.newlocal(ty, 0); self.b.params.push(l); Var(l) } Cls::Fat => { let l = self.newlocal(t::USIZE, 0); self.newlocal(t::USIZE, 0); self.b.params.extend([l, l + 1]); Var(l) } Cls::Agg if self.regs(ty) => { let d = self.memlocal(ty); self.reg_param(ty, ri(d.p) as u32); L(d.p, 0) } Cls::Agg => { let l = self.newlocal(t::USIZE, OWNED); self.b.params.push(l); L(mk(LOC, l), 0) } };
             pls.push(v);
         }
         pls

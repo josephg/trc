@@ -54,7 +54,6 @@ pub fn classify_v(g: &G, params: &[Ty], ret: Ty, fixed: u32) -> CSig {
         if g.is_unit(t) { return (By::None, Layout { size: 0, lg: 0, kind: 0 }, 0); }
         let l = g.layout(t);
         if l.kind == 0 { special(g, t); }
-        if mods(t) != 0 && l.kind == 0 { fail(0, format!("unsupported: `{}` in the signature of an extern fn", g.tyname(t))); }
         let mut sse = 0;
         (if l.size == 0 { By::None } else if l.kind != 0 { By::Val } else if arch == Arch::Arm64 {
             let (mut n, mut k) = (0, 0);
@@ -128,7 +127,6 @@ pub fn check(g: &G) {
             continue;
         }
         if !crate::inside() { no_soft(g, f.sig, l, f.ret); }
-        for t in l.iter().chain([&f.ret]) { if !g.hasp(*t) && g.is_fat(g.c_inner(*t)) { fail(f.sig, format!("unsupported: `{}` in the signature of an extern fn", g.tyname(*t))); } }
     }
 }
 
