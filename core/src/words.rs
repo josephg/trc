@@ -1,0 +1,213 @@
+//! Lints that are read from the tokens alone, as they stand in the files: only if something asks for one, see lint.rs.
+use crate::{collect, glob::*, lex::{k, kw, s, tok}, lint::{close, extent, l, open, regions}};
+use std::collections::{HashMap, HashSet};
+
+/// Attributes that are only for a whole crate.
+const CRATE_ONLY: &[&str] = &["crate_name", "crate_type", "recursion_limit", "type_length_limit", "no_std", "no_core", "no_main", "feature", "reexport_test_harness_main", "windows_subsystem"];
+
+struct Reader<'a> { g: &'a G, found: Vec<(u32, u8, String)>, /** What `extern crate` names, and those that are always there. */ crates: HashSet<u32> }
+
+pub fn read(g: &G) -> Vec<(u32, u8, String)> {
+    let mut r = Reader { g, found: vec![], crates: HashSet::new() };
+    let files = regions(g, false);
+    if g.lint.wants(l::absolute_paths_not_starting_with_crate) { r.crates = crates(g, &files); }
+    for &(a, b) in &files { r.file(a, b); }
+    if g.lint.wants(l::unused_macros) { r.macros(&files); }
+    r.found
+}
+fn crates(g: &G, files: &[(u32, u32)]) -> HashSet<u32> {
+    let mut l: HashSet<u32> = ["std", "core", "alloc"].iter().filter_map(|n| g.syms.find(n)).collect();
+    // Only what the root names, and by its own name.
+    let Some(&(a, b)) = files.first() else { return l };
+    let mut q = a;
+    while q < b {
+        let t = g.tok(q);
+        if t & 63 == k::GAP { q += t >> 6; continue; }
+        if t == kw(s::EXTERN) && g.tok(q + 1) == kw(s::CRATE) && g.tok(q + 3) & 63 == k::SEMI { l.insert(g.tok(q + 2) >> 6); }
+        q = if matches!(t & 63, k::LP | k::LB | k::LC) { close(g, q) } else { q } + 1;
+    }
+    l
+}
+
+impl Reader<'_> {
+    fn say(&mut self, q: u32, lint: u8, m: String) { self.found.push((q, lint, m)); }
+    fn file(&mut self, a: u32, b: u32) {
+        let g = self.g;
+        // The first in the list is the root.
+        let root = g.cut(a).is_some_and(|c| c.file.at == 0);
+        let old = g.edition_of(a);
+        let (mut around, mut q) = (vec![], a);
+        while q < b {
+            while around.last().is_some_and(|e| *e <= q) { around.pop(); }
+            let (t, n) = (g.tok(q), g.tok(q + 1));
+            match t & 63 {
+                k::GAP => { q += t >> 6; continue; }
+                k::HASH if n & 63 == k::LB || n == k::BANG && g.tok(q + 2) & 63 == k::LB => {
+                    if n & 63 == k::LB {
+                        if let Ok(Some(e)) = guard(|| collect::cut_out(g, q, around.last().copied().unwrap_or(b))) { q = e.max(q + 1); continue; }
+                    }
+                    self.attribute(q, root && around.is_empty());
+                }
+                k::LP | k::LB | k::LC => around.push(close(g, q)),
+                k::IDENT | k::MACID | k::LIFE => self.keyword(q, old),
+                k::PATH if old == "2015" && g.tok(q + 1) & 63 == k::IDENT => self.absolute(q, q + 1),
+                k::KW => self.word(q, old),
+                _ => {}
+            }
+            // The text of a macro is only looked at for keywords.
+            if t & 63 == k::MACID && t >> 6 == s::MACRO_RULES && n == k::BANG {
+                let body = collect::call_group(g, q);
+                let e = close(g, body);
+                for p in q + 2..e { if matches!(g.tok(p) & 63, k::IDENT | k::MACID | k::LIFE) { self.keyword(p, old); } }
+                q = e;
+            }
+            q += 1;
+        }
+    }
+    fn word(&mut self, q: u32, old: &str) {
+        let g = self.g;
+        let n = g.tok(q + 1);
+        match g.tok(q) >> 6 {
+            s::FN if n & 63 == k::IDENT && g.tok(q + 2) == k::LT => self.lifetimes(q + 2, q, true),
+            s::IMPL if n == k::LT && g.item_at(q) => self.lifetimes(q + 1, q, false),
+            s::FOR if n == k::LT => self.of_pointer(q + 1),
+            s::USE if old == "2015" && g.item_at(q) => {
+                if n & 63 == k::LC {
+                    let (mut p, e) = (q + 2, close(g, q + 1));
+                    while p < e { self.absolute(p, p); p = g.skip_field(p, e); }
+                } else if n != k::PATH { self.absolute(q + 1, q + 1); }
+            }
+            _ => {}
+        }
+    }
+
+    // ------------------------------------------------------------ lifetimes
+    /// The lifetimes in the list at `q` of the item at `item`.
+    fn lifetimes(&mut self, q: u32, item: u32, of_fn: bool) {
+        let g = self.g;
+        let (e, end) = (g.skip_angles(q), extent(g, item, u32::MAX));
+        // Where the head of an impl ends, or the parameters of a fn: only there an unnamed one would do.
+        let mut head = e;
+        while !matches!(g.tok(head) & 63, k::LC | k::SEMI | k::EOF | k::ARROW) && g.tok(head) != kw(s::WHERE) {
+            if of_fn && g.tok(head) & 63 == k::LP { head = close(g, head) + 1; break; }
+            head += 1;
+        }
+        self.count(q, e, head, end);
+    }
+    /// The same for `for<'a> fn(..) -> ..`.
+    fn of_pointer(&mut self, q: u32) {
+        let g = self.g;
+        let e = g.skip_angles(q);
+        let mut p = e;
+        while g.tok(p) == kw(s::UNSAFE) || g.tok(p) == kw(s::EXTERN) || g.tok(p) & 63 == k::STR { p += 1; }
+        if g.tok(p) != kw(s::FN) || g.tok(p + 1) & 63 != k::LP { return; }
+        let head = close(g, p + 1) + 1;
+        let mut end = head;
+        if g.tok(head) == k::ARROW { while !matches!(g.tok(end) & 63, k::COMMA | k::SEMI | k::RP | k::RB | k::RC | k::EQ | k::EOF) { end = if matches!(g.tok(end) & 63, k::LP | k::LB) { close(g, end) } else { end } + 1; } }
+        self.count(q, e, head, end);
+    }
+    /// How often is each lifetime of the list `q..e` named up to `end`, and is it before `head`?
+    fn count(&mut self, q: u32, e: u32, head: u32, end: u32) {
+        let g = self.g;
+        let mut p = q + 1;
+        while p < e - 1 {
+            while g.tok(p) == k::HASH { p = close(g, p + 1) + 1; }
+            let t = g.tok(p);
+            if t & 63 == k::LIFE && !g.name(t >> 6).trim_start_matches('\'').starts_with('_') {
+                let uses: Vec<u32> = (q + 1..end).filter(|i| *i != p && g.tok(*i) == t).collect();
+                let name = format!("'{}", g.name(t >> 6).trim_start_matches('\''));
+                let bound = g.tok(p + 1) == k::COLON;
+                if uses.is_empty() && !bound { self.say(p, l::unused_lifetimes, format!("lifetime parameter `{name}` never used")); }
+                if uses.len() == 1 && !bound && (e..head).contains(&uses[0]) { self.say(p, l::single_use_lifetimes, format!("lifetime parameter `{name}` only used once")); }
+            }
+            p = g.skip_field(p, e - 1);
+        }
+    }
+
+    // ------------------------------------------------------------ later editions
+    fn keyword(&mut self, q: u32, old: &str) {
+        let g = self.g;
+        let t = g.tok(q);
+        let n = g.name(t >> 6).trim_start_matches('\'');
+        let (lint, year) = match n {
+            "async" | "await" | "try" | "dyn" if old == "2015" => (l::keyword_idents_2018, "2018"),
+            "gen" if old != "2024" => (l::keyword_idents_2024, "2024"),
+            _ => return,
+        };
+        // In front of a trait it is one already.
+        let is_type = n == "dyn" && (matches!(g.tok(q + 1) & 63, k::IDENT | k::PATH | k::LIFE | k::LP) || g.tok(q + 1) == kw(s::FOR));
+        if is_type || t & 63 != k::LIFE && g.is_raw(q) { return; }
+        self.say(q, lint, format!("`{n}` is a keyword in the {year} edition"));
+    }
+    /// The path at `at`, whose first name is at `q`, begins at the root of the crate.
+    fn absolute(&mut self, at: u32, q: u32) {
+        let g = self.g;
+        let t = g.tok(q);
+        // What is before `::` belongs to the path.
+        if at < q && matches!(g.tok(at - 1) & 63, k::IDENT | k::GT | k::SHR) || at < q && matches!(g.tok(at - 1), x if x == kw(s::CRATE) || x == kw(s::SELF) || x == kw(s::SUPER) || x == kw(s::SELFTY)) { return; }
+        if t & 63 != k::IDENT && t != k::STAR || t & 63 == k::IDENT && self.crates.contains(&(t >> 6)) { return; }
+        self.say(at, l::absolute_paths_not_starting_with_crate, "absolute paths must start with `self`, `super`, `crate`, or an external crate name in the 2018 edition".into());
+    }
+
+    // ------------------------------------------------------------ attributes
+    fn attribute(&mut self, q: u32, root: bool) {
+        let g = self.g;
+        let inner = g.tok(q + 1) == k::BANG;
+        let at = q + 1 + inner as u32;
+        let e = close(g, at);
+        if g.tok(at + 1) & 63 != k::IDENT { return; }
+        let n = g.name(g.tok(at + 1) >> 6);
+        if CRATE_ONLY.contains(&n) {
+            if !inner { self.say(q, l::unused_attributes, format!("crate-level attribute should be an inner attribute: add an exclamation mark: `#![{n}]`")); }
+            if inner && !root { self.say(q, l::unused_attributes, format!("the `#![{n}]` attribute can only be used at the crate root")); }
+            return;
+        }
+        if n == "cfg_attr" && g.tok(e - 1) & 63 == k::RP && g.tok(e - 2) == k::COMMA {
+            let first = g.skip_field(at + 3, e - 1);
+            if first >= e - 1 { self.say(q, l::unused_attributes, "`#[cfg_attr]` does not expand to any attributes".into()); }
+        }
+        if inner || !matches!(n, "inline" | "cold" | "path" | "macro_use") { return; }
+        // What it is of.
+        let mut p = e + 1;
+        while g.tok(p) == k::HASH && g.tok(p + 1) & 63 == k::LB { p = close(g, p + 1) + 1; }
+        while g.tok(p) & 63 == k::KW && matches!(g.tok(p) >> 6, s::PUB | s::UNSAFE | s::ASYNC) { p += 1; }
+        let t = g.tok(p);
+        let on = if t & 63 == k::MACID && t >> 6 == s::MACRO_RULES && matches!(n, "path" | "macro_use") { "macro defs" }
+            else if n == "cold" && t == kw(s::STRUCT) { "structs" }
+            else if n == "inline" && t == kw(s::FN) && self.without_body(p) { if self.in_trait(q) { "required trait methods" } else { "foreign functions" } }
+            else { return };
+        self.say(at + 1, l::unused_attributes, format!("the `{n}` attribute cannot be used on {on}"));
+    }
+    fn without_body(&self, mut q: u32) -> bool {
+        while !matches!(self.g.tok(q) & 63, k::SEMI | k::LC | k::EOF) { q = if matches!(self.g.tok(q) & 63, k::LP | k::LB) { close(self.g, q) } else { q } + 1; }
+        self.g.tok(q) & 63 == k::SEMI
+    }
+    fn in_trait(&self, mut q: u32) -> bool {
+        // To the brace around, and what stands before it.
+        while self.g.tok(q) & 63 != k::LC && self.g.tok(q) & 63 != k::EOF { q -= 1; if matches!(self.g.tok(q) & 63, k::RC | k::RP | k::RB) { q = open(self.g, q) - 1; } }
+        while !matches!(self.g.tok(q - 1) & 63, k::SEMI | k::RC | k::RB | k::LC | k::EOF) { q -= 1; if self.g.tok(q) == kw(s::TRAIT) { return true; } }
+        false
+    }
+
+    // ------------------------------------------------------------ macros
+    fn macros(&mut self, files: &[(u32, u32)]) {
+        let g = self.g;
+        let mut defined = vec![];
+        // How often a name occurs, in the files and in what macros have made.
+        let mut names: HashMap<u32, u32> = HashMap::new();
+        for (a, b) in regions(g, true) {
+            for q in a..b {
+                let t = g.tok(q);
+                if !matches!(t & 63, k::IDENT | k::MACID) { continue; }
+                *names.entry(t >> 6).or_default() += 1;
+                let written = files.iter().any(|f| f.0 <= q && q < f.1);
+                if written && t == tok(k::MACID, s::MACRO_RULES) && g.tok(q + 1) == k::BANG { defined.push(q + 2); }
+            }
+        }
+        for q in defined {
+            let n = g.tok(q) >> 6;
+            if names.get(&n) != Some(&1) || g.name(n).starts_with('_') || collect::item_attr(g, q - 2, "macro_export").is_some() || collect::item_attr(g, q - 2, "macro_use").is_some() { continue; }
+            self.say(q, l::unused_macros, format!("unused macro definition: `{}`", g.name(n)));
+        }
+    }
+}
