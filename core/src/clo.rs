@@ -1300,7 +1300,8 @@ impl Fx<'_> {
     #[cold]
     pub(super) fn note_simd(&mut self, fun: &Func, gv: u32) {
         let g = self.g;
-        if !g.name(fun.name).starts_with("simd_") { return; }
+        // rustc looks at them when it makes code, and for a constant it makes none.
+        if self.cur == u32::MAX || !g.name(fun.name).starts_with("simd_") { return; }
         // Back to the parentheses, and in front of these to the name.
         let end = self.p - 1;
         let mut q = end - 1;
