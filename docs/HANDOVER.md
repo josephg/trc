@@ -121,7 +121,7 @@ Checks on that code: `tools/check.sh` passes, all 818 reject tests agree with ru
   run against rustc.
 - `tests/crates*`: programs of several crates in one file each (`//@ name.rs: dependencies`), `tests/crates.py DIR COMPILER`; `crates_err` must be rejected at the `//~`. `tests/damage.py` damages libraries, `tests/cargo.sh` builds a workspace with cargo, `tools/split.py` compiles every other test as
   library and program. `tools/cratebench.py COMPILER` times programs of several crates (EXPERIMENTS 36).
-- `tools/embed.sh OUT`: a compiler with the images of core for all targets inside. Others make them on first use as `derust-core-*.img` beside the binary; old ones can be deleted.
+- `tools/embed.sh OUT`: a compiler with the images of our own core (`--std own`) for all targets inside. Others make them on first use as `derust-core-*.img` beside the binary; old ones can be deleted.
 - `--reproducible`: a library whose bytes do not depend on `-j` (docs/design/crates.md). Programs never do.
 - About 2% of the time at `-j 1` that core as an image costs small programs is real work, still to be won: names that are new are looked for in the image, methods whose name a trait of core also has take the slow way (`Fx::probe`) if a trait might come first (`Fx::at_once` settles most), macro paths are always on (EXPERIMENTS 36, 42).
 - `Fx`: `E` is two words (`E::new(ty, v)`, `.ty()`, `.v()`, `.typed(ty)`, `.set_v()`). Do not write a struct in small parts and then copy it as a whole: the processor waits (EXPERIMENTS 38). Item keywords must stay among the first 16 (`lex::itemlike`).

@@ -243,7 +243,7 @@ constructors). A tuple or unit struct is in both. Enum variants live in their en
 of one name in one namespace of a module: error. Functions contain no items.
 
 ### 4.2 Path resolution
-`crate` is the root, `self` the current module, `super` the parent (repeatable; of the root: error). `::x` names a crate: one given with `--extern x=file`, named by `extern crate`, or `core`, `std`, `alloc`, which are all our own core. `Self` is the impl's type. Otherwise
+`crate` is the root, `self` the current module, `super` the parent (repeatable; of the root: error). `::x` names a crate: one given with `--extern x=file`, named by `extern crate`, or `core`, `std`, `alloc` (with `--std own` all our own core). `Self` is the impl's type. Otherwise
 the first segment is looked up as in §4.3; each later segment is looked up in the module, enum or type named so far.
 `Type::name` finds a variant first, then an associated fn or const from any inherent impl. For a multi-segment path the
 first segment uses the type namespace.
@@ -493,6 +493,8 @@ constant expression. `if`, blocks, `match`, calls, and struct update are exclude
   The final value, and what it refers to, must be one of its type: numbers are set, `bool`, `char` and the variant of an enum exist, a reference is not null, aligned, and to as many bytes as it says, a fn pointer is to a fn, and no pointer is to a
   variable of the initialiser. An object is checked by the type that its vtable is for. In unions and `MaybeUninit` anything goes, in `ManuallyDrop` references may dangle. Reading a part of an address is unsupported. Not checked: `add` and `offset` out of bounds, `match` on an enum without such a variant, writes through `&`, `NonZero` and `NonNull` of 0.
 - Not checked: `Sync` of statics.
+
+7.1 to 7.3 are about our own core, `--std own`. The real library, the default, does what its documentation says; what of it is missing is in `core/src/lib/std.patch`.
 
 ### 7.1 Numbers and atomics in core
 - `f32`, `f64`: constants (also in `core::f32`, `core::f64::consts`) and methods as in core, `sqrt floor ceil round trunc mul_add powi ..` too, which rustc has in std. `mul_add` is exact, but slow: no target uses its instruction. `sin exp ln powf cbrt ..` are those of the target's libm, as with rustc; `cbrt` on Linux and FreeBSD, and all of them on wasm, are those of rust-lang/libm (`core/src/lib/libm.rs`, written by `tools/libm.py`, with its license). On wasm the last digit can differ from rustc's, which takes wasi-libc's. Missing: `gamma`, `ln_gamma`, `erf`, `erfc` (unstable), `f16`, `f128`.
