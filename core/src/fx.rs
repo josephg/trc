@@ -5212,7 +5212,7 @@ impl<'g> Fx<'g> {
                 self.d.ext = ext && first.is_none();
                 if known { let off = ds.off + self.g.field_off(w, i) as u32; self.init(et, Dst { p: ds.p, off }); if self.dr { self.part(et, ds.p, off); } tys.push(et); }
                 else {
-                    if let Some((a, n)) = part { if i < n { et = self.telem(w, a, i); if self.is_var(et) { et = NONE; } } }
+                    if let Some((a, n)) = part { if i < n { et = self.telem(w, a, i); if self.is_var(et) && !self.has_clo() { et = NONE; } } }
                     let e = match first.take() { Some(e) => e, None => self.expr(et, ND) };
                     let e = self.coerce(e, et);
                     let e = self.given(e);
