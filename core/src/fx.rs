@@ -6524,7 +6524,7 @@ impl<'g> Fx<'g> {
         let a = self.given(a);
         let mut a = self.rv(a);
         // `1.. {`: no end.
-        if self.on() && self.t() == k::DOT2 && (self.peek(1) & 63 == k::LC || close > 0 && self.peek(1) == k::RP) { self.range_from(&mut a, NONE); }
+        if self.on() && self.t() == k::DOT2 && (matches!(self.peek(1) & 63, k::LC | k::NTC) || close > 0 && self.peek(1) == k::RP) { self.range_from(&mut a, NONE); }
         if self.on() && self.t() != k::DOT2 && self.t() != k::DOT2EQ { self.range_out(from); for _ in 0..close { self.want(k::RP, "`)`"); } self.nostruct = ns; return self.for_iter(label, pat, a, pat); }
         let i = self.newlocal(a.ty(), 0);
         if self.is_open(a.ty()) || self.wide(a.ty()) { self.b.locals[i as usize].flags |= MEM; self.put(Dst { p: mk(ADDR, i), off: 0 }, a); } else { let av = self.s(a); self.set(i, av); }
@@ -6918,7 +6918,7 @@ impl<'g> Fx<'g> {
         self.p += 1;
         let (mut cnt, mut seen) = (0, vec![]);
         while self.p < end {
-            let r = self.rest_at(self.p);
+            let r = self.rest_at(self.p, false);
             if r != 0 { self.p += r; if self.p != end { self.err("a pattern of this kind needs an initialiser"); } cnt = n; break; }
             let i = if nx == k::LP { cnt } else {
                 let q = self.p + (self.t() == kw(s::MUT)) as u32;
