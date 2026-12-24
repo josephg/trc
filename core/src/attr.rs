@@ -117,7 +117,6 @@ pub fn other(g: &G, p: u32, end: u32, r: &mut u32) {
     if first != p || g.tok(p + 1) == k::PATH {
         if matches!(n, "rustfmt" | "clippy" | "diagnostic" | "miri" | "rust_analyzer") { if n == "diagnostic" && g.tok(p + 2) & 63 == k::IDENT { crate::attrform::literal(g, p + 2, end); } return; }
         if n == "lint" {
-            if !crate::inside() && g.tok(p + 2) & 63 == k::IDENT && !matches!(g.name(g.tok(p + 2) >> 6), "as_ptr" | "c_buffer_length" | "never_returns_null_ptr" | "pass_by_value" | "should_not_be_called_on_const_items" | "panics_when_zero" | "no_implicit_autorefs" | "must_match_exhaustively") { refuse(g, end, p, format!("the `lint::{}` attribute is not recognized", g.name(g.tok(p + 2) >> 6))); }
             return g.needs(p, crate::mac::TOOL);
         }
         // `core::prelude::v1::derive`: as if it were there without the path.
