@@ -11,6 +11,8 @@ pub enum El {
     /// `static mut`, and one that is not, of that name.
     Static,
     Frozen(u32),
+    /// A value without a name that a pattern takes apart.
+    Value,
     Temp,
     Deref,
     /// What `Deref::deref` or `Index::index` lead to.
@@ -65,6 +67,8 @@ pub struct Graph {
     pub sts: Vec<St>,
     pub blocks: Vec<Block>,
     pub edges: Vec<(u32, u32)>,
+    /// A closure with `move`.
+    pub mv: bool,
 }
 
 /// Reading ends here, for a reason that is in `Reader::why`.
@@ -119,6 +123,10 @@ pub struct Reader<'a, 'g> {
     /// The first `|` of the `||` here was that at the end of the parameters around.
     half: u32,
     pub done: Vec<Graph>,
+    /// Errors that depend on nothing that comes before them.
+    pub early: Vec<(u32, String)>,
+    /// What the pattern of an arm has bound while its guard is read.
+    pub guard: Vec<u32>,
     pub why: (u32, &'static str),
     pub gaps: Vec<(u32, &'static str)>,
 }
@@ -128,7 +136,7 @@ impl<'a, 'g> Reader<'a, 'g> {
         let mut notes = std::mem::take(&mut fx.bk.l);
         notes.sort_by_key(Jot::key);
         let g = fx.g;
-        let mut r = Reader { fx, g, p: 0, ns: false, notes, near: Default::default(), nodes: vec![], vars: HashMap::with_hasher(Bh), gr: Graph::default(), cur: 0, dead: false, loops: vec![], graphs: 0, sure: false, on: 0, half: NONE, done: vec![], why: (0, ""), gaps: vec![] };
+        let mut r = Reader { fx, g, p: 0, ns: false, notes, near: Default::default(), nodes: vec![], vars: HashMap::with_hasher(Bh), gr: Graph::default(), cur: 0, dead: false, loops: vec![], graphs: 0, sure: false, on: 0, half: NONE, done: vec![], early: vec![], guard: vec![], why: (0, ""), gaps: vec![] };
         r.gr.blocks.push(Block { start: 0, end: NONE, seen: true });
         r
     }
@@ -336,6 +344,10 @@ impl<'a, 'g> Reader<'a, 'g> {
             if self.nodes[i as usize].el == El::Over { over = i; }
             i = self.nodes[i as usize].par;
         }
+        if !self.dead {
+            if what == Do::Move { if let Some(m) = self.cannot_move(n) { self.early.push((tk, m)); } }
+            if !self.guard.is_empty() { if let Some(m) = self.in_guard(what, n) { self.early.push((tk, m)); } }
+        }
         if over == NONE { return self.push(tk, what, n); }
         let what = if matches!(what, Do::Mut | Do::Set) { Do::Mut } else { Do::Ref };
         let base = self.nodes[over as usize].par;
@@ -353,7 +365,8 @@ impl<'a, 'g> Reader<'a, 'g> {
         if !sure && self.mutref(ty) {
             let t = self.g.deref(ty).1;
             let n = self.child(n, El::Deref, t);
-            return self.act(tk, Do::Mut, n);
+            let shared = self.note(self.p - 1, SHARED).is_some();
+            return self.act(tk, if shared { Do::Ref } else { Do::Mut }, n);
         }
         let what = if self.moves(ty) { Do::Move } else { Do::Copy };
         self.act(tk, what, n);
@@ -540,7 +553,7 @@ impl<'a, 'g> Reader<'a, 'g> {
                 if raw { self.eat(kw(s::CONST)); }
                 let m = self.eat(kw(s::MUT));
                 let v = self.unary()?;
-                self.borrow(v, if m { Do::Mut } else { Do::Ref });
+                if let V::Place(n, _) = v { self.act(at, if m { Do::Mut } else { Do::Ref }, n); }
                 let ty = match v { V::Place(n, _) => self.ty(n), V::Val(t) => t };
                 if raw || t == k::ANDAND || ty == NONE { return Ok(NIL); }
                 Ok(V::Val(self.g.ptr_to(ty, if m { MUTREF } else { REF })))
@@ -1105,7 +1118,10 @@ impl<'a, 'g> Reader<'a, 'g> {
             // A guard only looks at what is bound; it moves behind it.
             if self.eat(kw(s::IF)) {
                 self.bind(&l, false, true);
+                let outer = self.guard.len();
+                self.guard.extend(l.iter().map(|b| b.var));
                 self.cond(next)?;
+                self.guard.truncate(outer);
                 self.bind(&l, true, false);
             } else { self.bind(&l, true, true); }
             self.want(k::FATARROW)?;
@@ -1407,6 +1423,13 @@ impl<'a, 'g> Reader<'a, 'g> {
         let mode = notes.iter().map(|x| x.b).find(|b| *b != 0).unwrap_or(0);
         let id = self.gr.id;
         let var = self.var(tk, id);
+        let n = if n == NONE && mode == 0 && self.t() == k::AT {
+            // `a @ (b, c)` of a value without a name
+            let ty = self.full(first.a);
+            let n = self.node(NONE, El::Value, ty, id);
+            self.push(tk, Do::Let, n);
+            n
+        } else { n };
         // One that is bound through a reference stands behind it.
         let from = if mode == 0 || n == NONE { n } else { self.walk_to(n, self.full(first.a)) };
         // What is within is bound first.
@@ -1588,8 +1611,9 @@ impl<'a, 'g> Reader<'a, 'g> {
             self.take(v, false);
         }
         self.close();
-        let gr = std::mem::replace(&mut self.gr, old.0);
+        let mut gr = std::mem::replace(&mut self.gr, old.0);
         (self.cur, self.dead, self.loops) = (old.1, old.2, old.3);
+        gr.mv = mv;
         self.capture(&gr, tk, mv);
         self.done.push(gr);
         Ok(NIL)
@@ -1641,7 +1665,15 @@ impl<'a, 'g> Reader<'a, 'g> {
             while up != NONE && !all.iter().any(|y| y.0 == up) { up = self.nodes[up as usize].par; }
             if up != NONE { continue; }
             let what = match how { 0 => Do::Ref, 1 => Do::Mut, _ => if self.moves(self.ty(n)) { Do::Move } else { Do::Copy } };
-            if !self.dead { self.gr.sts.push(St { tk, what, node: n, clo: true }); }
+            if self.dead { continue; }
+            // A change behind a `&` is an error where the closure is, not in it.
+            if what == Do::Mut && self.nodes[self.nodes[n as usize].root as usize].own >= self.gr.id {
+                if let Some(why) = self.frozen(n).filter(|x| self.nodes[*x as usize].el == El::Deref) {
+                    let m = format!("cannot borrow `{}` as mutable, as it is behind {}", self.name_of(why), self.behind(why));
+                    self.early.push((tk, m));
+                }
+            }
+            self.gr.sts.push(St { tk, what, node: n, clo: true });
         }
     }
     /// As much of the way to `n` as a closure captures.

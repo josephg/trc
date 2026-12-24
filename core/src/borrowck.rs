@@ -61,7 +61,7 @@ impl Reader<'_, '_> {
     /// The first error in the order of the text.
     fn check(&mut self) -> Option<Error> {
         let graphs = std::mem::take(&mut self.done);
-        let mut l: Vec<Error> = vec![];
+        let mut l: Vec<Error> = std::mem::take(&mut self.early).into_iter().map(|(tk, msg)| Error { tk, msg, of: NONE }).collect();
         for gr in &graphs {
             self.moved(gr, &mut l);
             self.changed(gr, &mut l);
@@ -74,7 +74,7 @@ impl Reader<'_, '_> {
         let mut roots = vec![false; self.nodes.len()];
         for x in &gr.sts {
             let r = self.nodes[x.node as usize].root as usize;
-            if matches!(self.nodes[r].el, El::Var(_)) && (x.what == Do::Live || x.what == Do::Move && self.owned(x.node)) { roots[r] = true; }
+            if matches!(self.nodes[r].el, El::Var(_) | El::Value) && (x.what == Do::Live || x.what == Do::Move && self.owned(x.node)) { roots[r] = true; }
         }
         let mut of = vec![NONE; self.nodes.len()];
         let mut n = 0;
@@ -132,7 +132,10 @@ impl Reader<'_, '_> {
         let mut bad = vec![];
         for (i, x) in gr.sts.iter().enumerate() {
             if x.clo || !matches!(x.what, Do::Set | Do::Mut) { continue; }
-            if let Some(why) = self.frozen(x.node) { bad.push((i, why)); }
+            let Some(why) = self.frozen(x.node) else { continue };
+            // That is said where the closure is, see `capture`.
+            if !gr.mv && self.nodes[why as usize].el == El::Deref && self.nodes[self.nodes[why as usize].root as usize].own < gr.id { continue; }
+            bad.push((i, why));
         }
         if bad.is_empty() { return; }
         let set = self.set_before(gr, &bad);
@@ -143,6 +146,7 @@ impl Reader<'_, '_> {
             if !known { continue; }
             let root = self.nodes[x.node as usize].root;
             let first = out[from..].iter().any(|e: &Error| e.of == root);
+            if out[from..].iter().any(|e| e.of == root && e.tk == x.tk) { continue; }
             let msg = self.why_frozen(gr, x, why);
             // Two or more borrows of the same variable are one error, where that is bound.
             if x.what == Do::Mut && why == root && first {
@@ -153,7 +157,7 @@ impl Reader<'_, '_> {
         }
     }
     /// What forbids to change the place `n`: the place itself or one around it.
-    fn frozen(&self, mut n: u32) -> Option<u32> {
+    pub fn frozen(&self, mut n: u32) -> Option<u32> {
         // Behind a `&mut` it does not matter whether the variable that holds that is `mut`.
         let mut any = false;
         loop {
@@ -203,6 +207,57 @@ impl Reader<'_, '_> {
         });
         r
     }
+    /// What the place `n`, a `*`, follows.
+    pub fn behind(&self, n: u32) -> &'static str { if self.fx.g.deref(self.nodes[self.nodes[n as usize].par as usize].ty).0 == REF { "a `&` reference" } else { "a `*const` pointer" } }
+    /// Why nothing can move out of the place `n`, if that is so.
+    pub fn cannot_move(&self, n: u32) -> Option<String> {
+        let g = self.fx.g;
+        let (mut i, mut why) = (n, None);
+        loop {
+            let x = &self.nodes[i as usize];
+            if x.par == NONE {
+                return match x.el {
+                    El::Static => Some("cannot move out of a static item".into()),
+                    El::Frozen(s) => Some(format!("cannot move out of static item `{}`", g.name(s))),
+                    _ => why,
+                };
+            }
+            let up = self.nodes[x.par as usize].ty;
+            // What is not known is not an error.
+            if up == NONE { return None; }
+            match x.el {
+                El::Over => why = Some(if self.nodes[x.par as usize].el == El::Index { "cannot move out of an index".into() } else { format!("cannot move out of dereference of `{}`", g.tyname(up)) }),
+                El::Deref if mods(up) != 0 => {
+                    let kind = match g.deref(up).0 { REF => "a shared reference", MUTREF => "a mutable reference", _ => "a raw pointer" };
+                    let named = !matches!(self.nodes[x.root as usize].el, El::Temp | El::Value);
+                    why = Some(if named { format!("cannot move out of `{}` which is behind {kind}", self.name_of(n)) } else { format!("cannot move out of {kind}") });
+                }
+                El::Field(_) if mods(up) == 0 && g.adt(up).is_some_and(|a| a.drop != 0) && !g.is_box(up) => why = Some(format!("cannot move out of type `{}`, which implements the `Drop` trait", g.tyname(up))),
+                El::Index | El::At(_) if mods(up) == 0 => match g.tys[up as usize] {
+                    Tk::Slice(_) => why = Some(format!("cannot move out of type `{}`, a non-copy slice", g.tyname(up))),
+                    Tk::Array(..) if x.el == El::Index => why = Some(format!("cannot move out of type `{}`, a non-copy array", g.tyname(up))),
+                    _ => {}
+                },
+                _ => {}
+            }
+            i = x.par;
+        }
+    }
+    /// What a guard does with a variable of its arm that is only lent to it.
+    pub fn in_guard(&self, what: Do, n: u32) -> Option<String> {
+        if !matches!(what, Do::Move | Do::Mut | Do::Set) || !self.guard.contains(&self.nodes[n as usize].root) { return None; }
+        let name = self.name_of(n);
+        if what == Do::Move { return self.owned(n).then(|| format!("cannot move out of `{name}` in pattern guard")); }
+        let mut i = n;
+        while self.nodes[i as usize].par != NONE {
+            let x = &self.nodes[i as usize];
+            let up = self.nodes[x.par as usize].ty;
+            // Behind another reference it has nothing to do with the guard.
+            if x.el == El::Deref && (up == NONE || mods(up) != 0 && self.fx.g.deref(up).0 != MUTREF) { return None; }
+            i = x.par;
+        }
+        Some(if what == Do::Set { format!("cannot assign to `{name}`, as it is immutable for the pattern guard") } else { format!("cannot borrow `{name}` as mutable, as it is immutable for the pattern guard") })
+    }
     fn why_frozen(&self, gr: &Graph, x: &St, why: u32) -> String {
         let name = self.name_of(x.node);
         let root = &self.nodes[self.nodes[x.node as usize].root as usize];
@@ -219,8 +274,7 @@ impl Reader<'_, '_> {
             El::Var(_) if why == x.node => ", as it is not declared as mutable".into(),
             El::Var(_) => format!(", as `{}` is not declared as mutable", self.name_of(why)),
             _ => {
-                let kind = if self.fx.g.deref(self.nodes[by.par as usize].ty).0 == REF { "`&` reference" } else { "`*const` pointer" };
-                format!(", {} a {kind}", if x.what == Do::Set { "which is behind" } else { "as it is behind" })
+                format!(", {} {}", if x.what == Do::Set { "which is behind" } else { "as it is behind" }, self.behind(why))
             }
         };
         format!("cannot {start} `{name}`{end}{reason}")
@@ -277,7 +331,10 @@ impl Reader<'_, '_> {
         let name = self.name_of(x.node);
         let whole = has(x.node, 0);
         let how = match x.what { Do::Ref | Do::Mut => "borrow", _ => "use" };
-        if moved { return Some(format!("{how} of {}moved value: `{name}`", if whole { "" } else { "partially " })); }
+        if moved {
+            let text = format!("{how} of {}moved value", if whole { "" } else { "partially " });
+            return Some(if self.nodes[x.node as usize].el == El::Value { text } else { format!("{text}: `{name}`") });
+        }
         let root = self.name_of(self.nodes[x.node as usize].root);
         Some(if whole { format!("used binding `{root}` isn't initialized") } else { format!("partially assigned binding `{root}` isn't fully initialized") })
     }
@@ -298,13 +355,13 @@ impl Reader<'_, '_> {
         }
         None
     }
-    fn name_of(&self, n: u32) -> String {
+    pub fn name_of(&self, n: u32) -> String {
         let x = &self.nodes[n as usize];
         let g = self.fx.g;
         let up = || self.name_of(x.par);
         match x.el {
             El::Var(tk) => g.tok_text(g.tok(tk)),
-            El::Static | El::Temp => "value".into(),
+            El::Static | El::Temp | El::Value => "value".into(),
             El::Frozen(name) => g.name(name).into(),
             El::Deref => format!("*{}", up()),
             El::Over => up(),

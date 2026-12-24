@@ -2975,7 +2975,10 @@ impl<'g> Fx<'g> {
     #[inline]
     pub(super) fn coerce_refs(&mut self, e: E, w: Ty, f: Ty) -> Option<E> {
         let ((kw_, iw), (kf, i_f)) = (self.der(w), self.der(f));
-        if kw_ != kf && !matches!((kf, kw_), (MUTREF, REF) | (REF, CPTR) | (MUTREF, MPTR) | (MUTREF, CPTR) | (MPTR, CPTR)) { return None; }
+        if kw_ != kf {
+            if !matches!((kf, kw_), (MUTREF, REF) | (REF, CPTR) | (MUTREF, MPTR) | (MUTREF, CPTR) | (MPTR, CPTR)) { return None; }
+            if self.bk.on && kf == MUTREF && kw_ != MPTR { self.jot(jot::SHARED, self.p - 1, 0, 0); }
+        }
         let (iw, i_f) = (self.sh(iw), self.sh(i_f));
         let i_f = if self.dynamic(iw) && self.diverges(i_f) { t::NEVER } else { i_f };
         if self.dynamic(iw) && iw != i_f && !self.is_var(i_f) { return self.to_dyn(e, w, iw, i_f); }

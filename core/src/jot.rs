@@ -41,6 +41,8 @@ pub const MACRO: u32 = 12;
 pub const WORD: u32 = 13;
 /// The assignment operator is that of a trait.
 pub const OP: u32 = 14;
+/// The `&mut` that ends here becomes a `&` or a raw pointer.
+pub const SHARED: u32 = 15;
 
 #[derive(Default)]
 pub struct Jots {
