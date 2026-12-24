@@ -724,7 +724,7 @@ impl Fx<'_> {
     // ---- what the pattern is made of
     /// Notes the node of a pattern; its parts follow it, then `noted`. What matches everything has none.
     #[inline]
-    pub(super) fn pnote(&mut self, k: u8, ty: Ty, a: i128, b: i128) -> usize { self.pn.push(Pn { k, x: 0, len: 1, fi: self.pfi, ty, a, b }); self.pn.len() - 1 }
+    pub(super) fn pnote(&mut self, k: u8, ty: Ty, a: i128, b: i128) -> usize { if let Some(l) = &mut self.lnt { l.node(self.pn.len(), self.p); } self.pn.push(Pn { k, x: 0, len: 1, fi: self.pfi, ty, a, b }); self.pn.len() - 1 }
     #[inline]
     fn noted(&mut self, i: usize) { self.pn[i].len = (self.pn.len() - i) as u32; }
     /// The next pattern is for part `i`.

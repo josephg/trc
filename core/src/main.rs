@@ -1,4 +1,4 @@
-mod arm64; mod arrays; mod attr; mod attrform; mod cabi; mod ceval; mod asm; mod asm_arm; mod asm_x86; mod cfg; mod cg; mod collect; mod crowd; mod elf; mod flat; mod fx; mod glob; mod heap; mod image; mod imports; mod inline; mod ir; mod layout; mod lex; mod life; mod link; mod load; mod mac; mod macho; mod neon; mod features; mod sse; mod objs; mod opt; mod opts; mod order; mod par; mod places; mod pm; mod pre; mod realstd; mod routines; mod sha; mod target; mod transmute; mod unicode; mod unwind; mod util; mod v128; mod verify; mod wasm; mod wasmlink; mod x64;
+mod arm64; mod arrays; mod attr; mod attrform; mod cabi; mod ceval; mod asm; mod asm_arm; mod asm_x86; mod cfg; mod cg; mod collect; mod crowd; mod dead; mod elf; mod flat; mod fx; mod glob; mod heap; mod image; mod imports; mod inline; mod ir; mod layout; mod lex; mod life; mod lint; mod link; mod load; mod mac; mod macho; mod neon; mod features; mod sse; mod objs; mod opt; mod opts; mod order; mod par; mod places; mod pm; mod pre; mod realstd; mod routines; mod sha; mod target; mod transmute; mod unicode; mod unwind; mod util; mod v128; mod verify; mod wasm; mod wasmlink; mod x64;
 use cg::Gen;
 use glob::*;
 use image::{Crate, Image};
@@ -506,12 +506,13 @@ pub fn ask_own(g: &G, it: u32) {
     if let Err(e) = r { std::panic::resume_unwind(Box::new(e)); }
 }
 
-fn report(g: &G, e: &CompileError) {
+fn report(g: &G, e: &CompileError) { tell(g, "error", e); }
+fn tell(g: &G, level: &str, e: &CompileError) {
     // Without a place: that of the crate.
     let tok = g.srcpos(if e.tok == 0 { g.crates.last().map_or(0, |c| c.tok) } else { e.tok });
     let (file, (line, col)) = match e.at { Some((f, o)) => (&f.path, g.line(f, o)), None => (g.cut(tok).map_or(&g.path, |c| &c.file.path), g.place(tok)) };
     let msg = if tok != 0 && e.at.is_none() && g.tok(tok) == lex::odd::SUFFIX { lex::SUFFIX } else { &e.msg };
-    opts::error(msg, &format!("\n --> {file}:{line}:{col}"));
+    opts::tell(level, msg, &format!("\n --> {file}:{line}:{col}"));
 }
 /// The types, traits and fns that the compiler knows by number.
 fn builtin(g: &G) {
@@ -588,7 +589,7 @@ fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops
     let (pw, pk) = (1u32 << target.lg, 8 | target.lg);
     let g = G {
         pbatch: VArr::new(1 << 26), old: Phase::new(pre::Old::default()), libopt: o.libopt, ub: if making { !o.bare } else { o.asserts && !o.routines }, opt: if making { opt::Opt { on: o.opt.on & !opt::WRAP | if o.bare { opt::WRAP } else { 0 }, ..o.opt } } else { o.opt }, short: if o.opt.has(opt::INLINE) && !o.bin.is_empty() { 8 * o.opt.limit } else { 0 }, done: Default::default(), nakeds: Default::default(), target, features: o.features.clone(), pw, pk, src, toks, syms: Phase::new(lex::Syms::new(len, nsym)), path: input.to_string(), files: load::Files::new(at, len), vispaths: Default::default(), lifes: Default::default(), lifeq: Default::default(), exports: Default::default(), libs: Default::default(), others: Phase::new(true), has_static: Phase::new(false), galloc: Default::default(), std: Default::default(), unseen: Phase::new(Unseen { name: false, alloc: NONE, std: NONE }), definers: Default::default(), aliased: Default::default(), kdefs: Default::default(), reading: Default::default(), weaks: Default::default(), later: Default::default(), gallocs: Default::default(), bare: Default::default(), owned: Default::default(), ctors: Default::default(),
-        tys: VArr::new(LOCAL as usize), cmarks: Default::default(), stabs: Default::default(), lintat: Default::default(), lay: VArr::new(LOCAL as usize), tylist: VArr::new(cap * 2), tymap: Default::default(), gp: VArr::new(LOCAL as usize), appoff: VArr::new(LOCAL as usize), offs: VArr::new(1 << 26), shapes: VArr::new(1 << 24), dynuse: Default::default(), dynb: VArr::new(LOCAL as usize), shapemap: Default::default(), vtabs: Default::default(), lxi: VArr::new(LOCAL as usize), lxs: VArr::new(LOCAL as usize), insts: VArr::new(1 << 26), instmap: Default::default(), gbodies: VArr::new(cap), wclos: Default::default(), wbodies: Default::default(), arena: if threads > 1 { VArr::new(1 << 31) } else { VArr::large(1 << 31) }, clos: VArr::new(cap), leaks: Default::default(), wheres: Default::default(), binders: Default::default(), flats: Default::default(), testing: Phase::new(o.test), tests: Default::default(), lates: Mutex::new(vec![]), seen: Default::default(), fnobjs: Default::default(),
+        tys: VArr::new(LOCAL as usize), cmarks: Default::default(), stabs: Default::default(), lintat: Default::default(), lint: Default::default(), lay: VArr::new(LOCAL as usize), tylist: VArr::new(cap * 2), tymap: Default::default(), gp: VArr::new(LOCAL as usize), appoff: VArr::new(LOCAL as usize), offs: VArr::new(1 << 26), shapes: VArr::new(1 << 24), dynuse: Default::default(), dynb: VArr::new(LOCAL as usize), shapemap: Default::default(), vtabs: Default::default(), lxi: VArr::new(LOCAL as usize), lxs: VArr::new(LOCAL as usize), insts: VArr::new(1 << 26), instmap: Default::default(), gbodies: VArr::new(cap), wclos: Default::default(), wbodies: Default::default(), arena: if threads > 1 { VArr::new(1 << 31) } else { VArr::large(1 << 31) }, clos: VArr::new(cap), leaks: Default::default(), wheres: Default::default(), binders: Default::default(), flats: Default::default(), testing: Phase::new(o.test), tests: Default::default(), lates: Mutex::new(vec![]), seen: Default::default(), fnobjs: Default::default(),
         modules: VArr::new(cap), globs: VArr::new(cap), fields: VArr::new(cap), adts: VArr::new(cap), variants: VArr::new(cap), fns: VArr::new(cap), consts: VArr::new(cap), aliases: VArr::new(cap),
         imports: VArr::new(cap), steps: VArr::new(cap), impls: VArr::new(cap), assoc: VArr::new(cap), names: Phase::new(Names::new()), patsym: VArr::new(cap), odds: Default::default(), cands: VArr::new(cap), inners: VArr::new(cap), traits: VArr::new(cap), bounds: VArr::new(cap * 4), timpls: VArr::new(cap), iitems: VArr::new(cap * 4), tsym: VArr::new(cap), titems: VArr::new(cap), crowds: crowd::Crowds::new(o.crowds), atys: VArr::new(cap), ready: Phase::new(0), sigs: Phase::new(false), core: Default::default(), prel: Phase::new(0), prelc: Phase::new([0; 4]), prels: Phase::new([0; 4]), intrm: Phase::new(NONE), lang: Phase::new([0; LANGS.len()]), dfn0: Phase::new(u32::MAX), adtb: Phase::new(false), wfs: false.into(), kinsts: VArr::new(1 << 24), kmap: Default::default(), declared: Default::default(), cells: Default::default(), klock: Default::default(), halt: false.into(), cbodies: Default::default(), cnums: Default::default(), kbodies: VArr::new(cap), sels: VArr::new(1 << 26), selmap: Default::default(), dr: Phase::new(false), alloc: Default::default(), mayd: Phase::new(drops), noisy: Default::default(), packed: Default::default(), unions: Default::default(), dflts: Default::default(), hc: Phase::new(false), stands: Phase::new(vec![]), nds: VArr::new(LOCAL as usize), dtarget: [VArr::new(LOCAL as usize), VArr::new(LOCAL as usize)], objs: VArr::new(1 << 24), objlock: Default::default(), strs: Default::default(), main: Phase::new(u32::MAX), start: Phase::new(NONE), nstr0: Phase::new(0), nstr1: Phase::new(0), tails: VArr::new(LOCAL as usize),
         nsym: Phase::new(0), side: Phase::new(std::ptr::null_mut()), mac: Box::new(mac::Shared::new(X0 as usize + mac::PRELUDE.len() + 128, cap)),
@@ -683,6 +684,7 @@ fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops
     let r = guard(|| signatures(g, threads, o.lib));
     if again() { return AGAIN; }
     if let Err(e) = r { report(g, &e); return 1; }
+    lint::start(g, o.lib);
     mark!("sigs");
     if one { threads = wanted; }
     let mut lib: &mut [u8] = &mut [];
@@ -813,9 +815,13 @@ fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops
         }
     }
     subt("instances");
-    if again() { return AGAIN; }
+    if again() || lint::late(g) { return AGAIN; }
+    let mut warnings = vec![];
+    if g.lint.on && errs.lock().unwrap().is_empty() { for (e, hard) in lint::finish(g) { if hard { errs.lock().unwrap().push(e); } else { warnings.push(e); } } }
     let failed = |errs: &Mutex<Vec<CompileError>>| { let mut errs = std::mem::take(&mut *errs.lock().unwrap()); errs.sort_by_cached_key(|e| (g.order(e.tok), e.msg.clone())); for e in errs.iter().take(20) { report(g, e); } !errs.is_empty() };
-    if failed(&errs) { return 1; }
+    let bad = failed(&errs);
+    for e in &warnings { tell(g, "warning", e); }
+    if bad { return 1; }
     if check {
         mark!("bodies");
         let r = outputs(g, o, lib, &[]);
