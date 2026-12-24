@@ -2271,6 +2271,7 @@ fn signatures(g: &'static G, threads: usize, lib: bool) {
         if mf.nparams != 0 { fail(mf.sig, "`main` function must take no arguments"); }
         if mf.cabi || mf.unsaf { fail(mf.sig, "`main` function has wrong type"); }
         let real = g.real_std("rt", "lang_start", 1);
+        if (real.is_none() || !matches!(g.unseen.std, 0 | NONE)) && g.lang[La::VALIST as usize] != 0 { fail(0, "using `fn main` requires the standard library"); }
         if mf.ret != t::UNIT && mf.ret != t::NEVER || *g.main < g.base.fns || real.is_some() || g.has_begin() {
             let tr = if real.is_some() { g.real_std("process", "Termination", 0).map_or(NONE, |t| di(t) as u32) } else { g.lang[La::TERMINATION as usize] };
             // An opaque type is looked at in the call.

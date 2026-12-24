@@ -3972,7 +3972,7 @@ impl<'g> Fx<'g> {
         if open { for _ in 0..200 { if mods(end) != 0 || end & LOCAL != 0 || end < t::NPRIM { break; } let t = self.g.tail_type(end); if t == t::UNIT { break; } end = t; } }
         if crate::inside() || end == NONE || open && self.kctx { return; }
         if self.cmode || self.kctx { self.err(crate::ceval::NO_OFFSET); }
-        let Some(f) = self.g.core_fn_at("intrinsics_", "no_offset") else { self.err("unsupported: the place of an extern type in a struct needs the real library: `--std real`") };
+        let Some(f) = self.g.core_fn_at("intrinsics_", "no_offset") else { self.err("unsupported: the place of an extern type in a struct with `--std own`") };
         let ok = self.label();
         if open { let c = self.raw(op::SIZEOF, 0, of, intr::THIN as u32, 0); self.br(false, c, ok); }
         let (gv, base) = (self.ltl.len() as u32, self.args.len());
@@ -5233,7 +5233,7 @@ impl<'g> Fx<'g> {
         let y = self.g.layout(k.ty);
         // One without size may be where another static begins, and the copies are found by their addresses.
         if self.g.target.arch == crate::target::Arch::Wasm32 || y.size == 0 { return E::new(k.ty, L(p, 0)); }
-        let Some(f) = self.g.core_fn_at("intrinsics_", "thread_copy") else { self.err("unsupported attribute `thread_local` without `--std real`") };
+        let Some(f) = self.g.core_fn_at("intrinsics_", "thread_copy") else { self.err("unsupported attribute `thread_local` with `--std own`") };
         let base = self.args.len();
         for v in [p, self.imm(y.size as i64), self.imm(y.align() as i64)] { self.push_arg(E::new(t::USIZE, S(v))); }
         let e = self.call_end(f as usize, base, ND, 0, t::USIZE);
@@ -7263,7 +7263,7 @@ impl<'g> Fx<'g> {
         if !fun.unsaf { self.err("functions with a C variable argument list must be unsafe"); }
         if fun.konst && !self.g.writes("const_c_variadic") { self.err("c-variadic const function definitions are unstable"); }
         if self.g.fn_marks(fun) > 7 && !self.g.lets_out(fun.sig) { self.err("unsupported: a C-variadic function with this ABI"); }
-        if self.g.lang[La::VALIST as usize] == 0 { self.err("C-variadic functions need the real library: `--std real`"); }
+        if self.g.lang[La::VALIST as usize] == 0 { self.err("unsupported: C-variadic functions with `--std own`"); }
     }
     /// Gives what `...` stands for in a body its name: the parameter is at the cursor.
     #[cold]

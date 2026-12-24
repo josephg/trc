@@ -15,7 +15,7 @@ The output of a step comes as a whole when it is done, and at the end the second
 Expected results are kept in target/oracle of the main checkout. Nothing runs for FreeBSD here, only its hashes are
 compared: `REMOTE=HOST tools/freebsd.sh COMPILER` runs the tests on a FreeBSD machine.
 
-All tests run with the real library. Our own, which goes away, is only looked after in the steps `own-..`.
+Our own library, which goes away, is only looked after in the steps `own-..`; all others run with the real one.
 """
 import argparse
 import concurrent.futures
@@ -118,8 +118,7 @@ class Setup:
     def __init__(self, pgo, folder):
         self.folder = folder
         self.pgo = pgo
-        self.own = f"{folder}/derust"  # tests that name the library themselves take this one
-        self.real = f"{folder}/real/derust"  # a script: the same with the real library
+        self.compiler = f"{folder}/derust"
         self.jobs = int(os.environ.get("JOBS", "4"))
         self.at_once = max(2, self.jobs // 3)
         self.environment = dict(os.environ, RUSTUP_AUTO_INSTALL="0", DERUST_CACHE=f"{folder}/std",
@@ -153,15 +152,11 @@ class Setup:
 
     def prepare(self):
         """Copies the compiler, so that a build meanwhile does no harm, and has all images of the library made before there is any limit."""
-        shutil.copy("target/pgo/core/derust-pgo" if self.pgo else "core/target/release/derust", self.own)
-        os.mkdir(os.path.dirname(self.real))
-        with open(self.real, "w") as f:
-            f.write(f'#!/bin/sh\nexec {self.own} --std real "$@"\n')
-        os.chmod(self.real, 0o755)
+        shutil.copy("target/pgo/core/derust-pgo" if self.pgo else "core/target/release/derust", self.compiler)
         write_own_core(f"{self.folder}/core.rs")
-        self.targets = self.shell(f"{self.own} --print target-list").stdout.split()
+        self.targets = self.shell(f"{self.compiler} --print target-list").stdout.split()
         with_assertions = f"DERUST_CACHE={self.folder}/std-asserts core/target/asserts/debug/derust --make-std {HOST} {WASM}"
-        done, seconds = self.timed(f"{self.own} --make-std {' '.join(self.targets)} && {with_assertions}")
+        done, seconds = self.timed(f"{self.compiler} --make-std {' '.join(self.targets)} && {with_assertions}")
         print(f"images of the library: {seconds:.0f} s", flush=True)
         if done.returncode != 0:
             print(done.stdout[-3000:])
@@ -201,7 +196,7 @@ class Steps:
 
     def __init__(self, setup, tests):
         self.setup, self.tests = setup, tests
-        self.real, self.own = setup.real, setup.own
+        self.compiler = setup.compiler
         self.jobs = setup.environment["JOBS"]
         self.list = []
         self.programs()
@@ -220,96 +215,96 @@ class Steps:
         """Programs that do the same as with rustc."""
         here, wasm = shlex.join(self.tests.here), shlex.join(self.tests.wasm)
         for name, options in [("", ""), ("-noopt", "-C opt=-all"), ("-O", "-O"), ("-asserts", ASSERTS)]:
-            self.add(f"run{name}", f"tests/target.sh {self.real} {HOST} {here}", FLAGS=options)
-            self.add(f"run-wasm{name}", f"tests/target.sh {self.real} {WASM} {wasm}", FLAGS=options)
+            self.add(f"run{name}", f"tests/target.sh {self.compiler} {HOST} {here}", FLAGS=options)
+            self.add(f"run-wasm{name}", f"tests/target.sh {self.compiler} {WASM} {wasm}", FLAGS=options)
         for name, options in [("", ""), ("-O", " -O"), ("-asserts", " " + ASSERTS)]:
-            self.add(f"messages{name}", f"tests/messages.sh '{self.real}{options}'")
-            self.add(f"messages-wasm{name}", f"tests/messages.sh '{self.real}{options}' {WASM} wasmtime")
-            self.add(f"unwind{name}", f"tests/unwind.sh '{self.real}{options}'")
+            self.add(f"messages{name}", f"tests/messages.sh '{self.compiler}{options}'")
+            self.add(f"messages-wasm{name}", f"tests/messages.sh '{self.compiler}{options}' {WASM} wasmtime")
+            self.add(f"unwind{name}", f"tests/unwind.sh '{self.compiler}{options}'")
         # Panics that end the program at once.
         ending = files("tests/panic/*.rs", "tests/run_drop/*.rs", "tests/run_closures/*.rs", "tests/run_async/*.rs")
-        self.add("run-panic-abort", f"tests/target.sh {self.real} {HOST} {shlex.join(ending)}", FLAGS="-C panic=abort")
+        self.add("run-panic-abort", f"tests/target.sh {self.compiler} {HOST} {shlex.join(ending)}", FLAGS="-C panic=abort")
         for name, options in [("", ""), ("-O", PLAIN)]:
-            self.add(f"realtests{name}", f"tools/realtests.sh {self.own}", FLAGS=f"--std real {options}")
+            self.add(f"realtests{name}", f"tools/realtests.sh {self.compiler}", FLAGS=options)
             for_wasm = [f for f in files("tests/realstd/*.rs") if not re.search("unwind|poison|weak_math", f)]
-            self.add(f"realstd-wasm{name}", f"tests/target.sh {self.real} {WASM} {shlex.join(for_wasm)}", FLAGS=options)
-        self.add("wasm-without-wasi", f"tests/realstd/wasm.sh {self.own}", FLAGS="--std real")
+            self.add(f"realstd-wasm{name}", f"tests/target.sh {self.compiler} {WASM} {shlex.join(for_wasm)}", FLAGS=options)
+        self.add("wasm-without-wasi", f"tests/realstd/wasm.sh {self.compiler}")
 
     def outputs(self):
         """The same output for every number of threads, every cut of the source and every order."""
         everything = shlex.join(self.tests.all + self.tests.big)
         for target in self.setup.targets:
-            self.add(f"hashes-{target}", f"python3 tools/hashes.py {self.real} -t {target} {everything}")
-            self.add(f"hashes-O-{target}", f"python3 tools/hashes.py {self.real} -j 1,2,8 -t {target} -O {everything}")
+            self.add(f"hashes-{target}", f"python3 tools/hashes.py {self.compiler} -t {target} {everything}")
+            self.add(f"hashes-O-{target}", f"python3 tools/hashes.py {self.compiler} -j 1,2,8 -t {target} -O {everything}")
         for target in (MAC, LINUX, WASM, FREEBSD):
-            command = f"python3 tests/crates.py tests/crates -j {self.jobs} --target {target} --hash {self.real}"
+            command = f"python3 tests/crates.py tests/crates -j {self.jobs} --target {target} --hash {self.compiler}"
             self.add(f"hashes-crates-{target}", command)
-        self.add("cuts", only_ok(f"tests/chunks.sh {self.real} {shlex.join(self.tests.cuts)}", len(self.tests.cuts)))
-        self.add("reproducible", f"tests/reproducible.sh {self.real} tests/core/*.rs tests/run_surface/*.rs")
-        self.add("tree-of-files", f"tests/tree_of_files.sh {self.real} target/bench/r100.rs")
+        self.add("cuts", only_ok(f"tests/chunks.sh {self.compiler} {shlex.join(self.tests.cuts)}", len(self.tests.cuts)))
+        self.add("reproducible", f"tests/reproducible.sh {self.compiler} tests/core/*.rs tests/run_surface/*.rs")
+        self.add("tree-of-files", f"tests/tree_of_files.sh {self.compiler} target/bench/r100.rs")
         lists = files("tests/run_traits/*.rs", "tests/run_surface/*.rs", "tests/run_closures/*.rs")
-        self.add("crowds", f"tests/crowds.sh {self.real} {shlex.join(lists)}")
+        self.add("crowds", f"tests/crowds.sh {self.compiler} {shlex.join(lists)}")
 
     def rejected(self):
         """Programs with an error, and that it is told in the right way."""
-        self.add("rejects", only_ok(f"tests/reject.sh {self.real} {shlex.join(self.tests.rejects)}", len(self.tests.rejects)))
+        self.add("rejects", only_ok(f"tests/reject.sh {self.compiler} {shlex.join(self.tests.rejects)}", len(self.tests.rejects)))
         crowds = files("tests/reject/crowd_*.rs")
-        compiler = f"{self.real} -Z crowd-items=0 -Z crowd-impls=0"
+        compiler = f"{self.compiler} -Z crowd-items=0 -Z crowd-impls=0"
         self.add("rejects-crowds", only_ok(f"tests/reject.sh '{compiler}' {shlex.join(crowds)}", len(crowds)), NO_ORACLE="1")
         for chapter in ("closures", "drop", "macros", "traits"):
-            self.add(f"spec-{chapter}-err", f"bash tests/spec_{chapter}_err/check.sh {self.real}")
+            self.add(f"spec-{chapter}-err", f"bash tests/spec_{chapter}_err/check.sh {self.compiler}")
         for chapter in ("files", "privacy", "cfg", "files_err", "privacy_err", "cfg_err"):
-            self.add(f"spec-{chapter}", f"bash tests/spec_{chapter}/check.sh -j {self.jobs} {self.real}")
+            self.add(f"spec-{chapter}", f"bash tests/spec_{chapter}/check.sh -j {self.jobs} {self.compiler}")
 
     def assertions(self):
         """The compiler with its assertions, built by Setup.build."""
         some = shlex.join(self.tests.rejects + files("tests/spec_cfg/*.rs", "tests/spec_privacy/*.rs"))
-        self.add("asserts-rejects", f"tests/asserts.sh {some}", BUILT="1", FLAGS="--std real")
+        self.add("asserts-rejects", f"tests/asserts.sh {some}", BUILT="1")
         for name, options in [("", ""), ("-O", " -O"), ("-wasm", f" --target {WASM}")]:
-            self.add(f"asserts{name}", f"tests/asserts.sh {shlex.join(self.tests.here)}", BUILT="1", FLAGS=f"--std real{options}")
+            self.add(f"asserts{name}", f"tests/asserts.sh {shlex.join(self.tests.here)}", BUILT="1", FLAGS=options)
 
     def code_of_images(self):
         """The same bytes with the code of the library that is in its image and without."""
         for options in IMAGE_OPTIONS:
             name = re.sub(r"--target |-C |--", "", options).replace(" ", "-").replace("=", "-")
-            command = f"tools/precompiled.py -j {self.jobs} {self.real} {shlex.join(self.tests.all)} -- {options}"
+            command = f"tools/precompiled.py -j {self.jobs} {self.compiler} {shlex.join(self.tests.all)} -- {options}"
             self.add(f"precompiled-{name}", command)
         for name, options in [("", ""), ("-O", PLAIN)]:
-            self.add(f"precompiled-realstd{name}", f"tools/precompiled.py -j {self.jobs} {self.real} tests/realstd/*.rs -- {options}")
-        self.add("std-images", f"python3 tests/std_images.py {self.own}")
-        self.add("large-frames", f"python3 tests/large_frames.py {self.own} --std real")
+            self.add(f"precompiled-realstd{name}", f"tools/precompiled.py -j {self.jobs} {self.compiler} tests/realstd/*.rs -- {options}")
+        self.add("std-images", f"python3 tests/std_images.py {self.compiler}")
+        self.add("large-frames", f"python3 tests/large_frames.py {self.compiler}")
 
     def libraries(self):
         """Programs of several crates, and every test once more as a library with a program on top."""
         chapters = files("tests/spec_cfg/*.rs", "tests/spec_privacy/*.rs", "tests/spec_files/*/")
         for name, target, tests in [("", HOST, self.tests.here + chapters), ("-wasm", WASM, self.tests.wasm)]:
             for folder in ("crates", "crates_err"):
-                command = f"python3 tests/crates.py tests/{folder} -j {self.jobs} --target {target} {self.real}"
+                command = f"python3 tests/crates.py tests/{folder} -j {self.jobs} --target {target} {self.compiler}"
                 self.add(f"{folder}{name}", command)
-            self.add(f"split{name}", f"python3 tools/split.py {self.real} --target {target} -j {self.jobs} {shlex.join(tests)}")
-        self.add("procmac", f"python3 tests/procmac.py {self.own}")
-        self.add("procmac-fuzz", f"python3 tools/pmfuzz.py {self.real} -n 150 -j {self.jobs}")
+            self.add(f"split{name}", f"python3 tools/split.py {self.compiler} --target {target} -j {self.jobs} {shlex.join(tests)}")
+        self.add("procmac", f"python3 tests/procmac.py {self.compiler}")
+        self.add("procmac-fuzz", f"python3 tools/pmfuzz.py {self.compiler} -n 150 -j {self.jobs}")
         # Those whose sources are in the registry of cargo.
-        self.add("realcrates", f"python3 tools/realcrates.py {self.own} -j {self.jobs}")
-        self.add("cargo", f"bash tests/cargo.sh {self.real}")
-        self.add("damage", f"python3 tests/damage.py {self.real} 200")
+        self.add("realcrates", f"python3 tools/realcrates.py {self.compiler} -j {self.jobs}")
+        self.add("cargo", f"bash tests/cargo.sh {self.compiler}")
+        self.add("damage", f"python3 tests/damage.py {self.compiler} 200")
 
     def own_library(self):
         """Until our own library goes away it must not break."""
         for target in (HOST, WASM):
-            self.add(f"own-{target}", f"tests/target.sh {self.own} {target} tests/core/*.rs")
+            self.add(f"own-{target}", f"tests/target.sh {self.compiler} {target} tests/core/*.rs", FLAGS="--std own")
         source = f"{self.setup.folder}/core.rs"
         for target in self.setup.targets:
             options = f"--target {target} --edition 2024 --crate-type lib --crate-name core"
-            self.add(f"own-core-{target}", f"{self.own} {options} {source} -o {source}.{target}")
-        self.add("routines", f"tools/routines.sh {self.own} --check")
+            self.add(f"own-core-{target}", f"{self.compiler} --std own {options} {source} -o {source}.{target}")
+        self.add("routines", f"tools/routines.sh {self.compiler} --check")
 
     def single_scripts(self):
         for name in ("races", "broken_pipe", "before_main", "volatile", "wasm_exports", "link"):
-            self.add(name.replace("_", "-"), f"tests/{name}.sh {self.real}")
-        self.add("layout", f"python3 tests/layout.py {self.real}")
-        self.add("harness", f"tests/harness/run.sh {self.real}")
-        self.add("harness-wasm", f"tests/harness/run.sh {self.real} {WASM} wasmtime")
+            self.add(name.replace("_", "-"), f"tests/{name}.sh {self.compiler}")
+        self.add("layout", f"python3 tests/layout.py {self.compiler}")
+        self.add("harness", f"tests/harness/run.sh {self.compiler}")
+        self.add("harness-wasm", f"tests/harness/run.sh {self.compiler} {WASM} wasmtime")
 
 
 def only_ok(command, count):
