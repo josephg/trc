@@ -2978,7 +2978,10 @@ impl<'g> Fx<'g> {
     #[inline]
     pub(super) fn coerce_refs(&mut self, e: E, w: Ty, f: Ty) -> Option<E> {
         let ((kw_, iw), (kf, i_f)) = (self.der(w), self.der(f));
-        if kw_ != kf && !matches!((kf, kw_), (MUTREF, REF) | (REF, CPTR) | (MUTREF, MPTR) | (MUTREF, CPTR) | (MPTR, CPTR)) { return None; }
+        if kw_ != kf {
+            if !matches!((kf, kw_), (MUTREF, REF) | (REF, CPTR) | (MUTREF, MPTR) | (MUTREF, CPTR) | (MPTR, CPTR)) { return None; }
+            if self.bk.on && kf == MUTREF && kw_ != MPTR { self.jot(jot::SHARED, self.p - 1, 0, 0); }
+        }
         let (iw, i_f) = (self.sh(iw), self.sh(i_f));
         let i_f = if self.dynamic(iw) && self.diverges(i_f) { t::NEVER } else { i_f };
         if self.dynamic(iw) && iw != i_f && !self.is_var(i_f) { return self.to_dyn(e, w, iw, i_f); }
@@ -6463,6 +6466,7 @@ impl<'g> Fx<'g> {
         let (nx, td) = (self.t() & 63, self.unalias(td));
         let x = match (nx == k::LC && dk(td) == d::TYPE && di(td) >= t::NPRIM as usize).then(|| self.g.tys[di(td)]) { Some(Tk::Struct(a)) => mkdef(d::CTOR, a), _ => vd };
         if dk(x) != d::CTOR || !matches!(nx, k::LP | k::LC) { fail(start, "a pattern of this kind needs an initialiser"); }
+        if self.bk.on { self.jot_def(start, x); }
         let (ty, fields, n, kind) = self.ctor(x, NONE);
         let gv = self.app_args(ty);
         let end = self.p + (self.t() >> 6);
