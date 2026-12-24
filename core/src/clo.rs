@@ -759,6 +759,7 @@ impl Fx<'_> {
         let lent = if coro { self.lent() } else { vec![] };
         let asy = coro && self.coro.asy;
         let (nodes, items, kind) = self.captures(mv && !asy, self.g.edition_of(tk) < "2021", ty);
+        if g.feat(crate::mac::RUSTC) && crate::attr::shows_captures(g, tk) { self.show_captures(tk, &nodes, &items); }
         // It may also have a `&mut` of the closure's to itself: that is all the same to a call by value.
         // The copy of a pointer in a box refers to what is the closure's, too.
         let lends = if asy && mv && items.iter().any(|i| !i.val || i.bx != NONE) { 1 } else if asy && items.iter().any(|i| i.mode == WRITE && (!i.val || i.reborrow)) { NONE } else { 0 };
@@ -1077,6 +1078,27 @@ impl Fx<'_> {
         if self.wide { let nth = self.pclos.len() as u32; if let Some(x) = (0..self.g.clos.len()).map(|i| &self.g.clos[i]).find(|x| x.own == self.cur && x.nth == nth) { kind = x.kind; } }
         if self.dr { self.end_env(&own, ways, clo, kind); }
         (nodes, items, kind)
+    }
+    /// For `#[rustc_capture_analysis]`: an error with what the closure at `tk` captures. Fields are told by where they are, in bytes.
+    #[cold]
+    #[inline(never)]
+    fn show_captures(&self, tk: u32, nodes: &[Node], items: &[Item]) -> ! {
+        let mut l = vec![];
+        for it in items {
+            let mut place = String::new();
+            let (mut node, mut off) = (it.at.node, it.at.off);
+            loop {
+                if off != 0 { place = format!("+{off}{place}"); }
+                let x = nodes[node as usize];
+                if let Step::Deref(..) = x.step { place = format!(".*{place}"); }
+                if x.par == NONE { break; }
+                (node, off) = (x.par, x.off);
+            }
+            let name = self.scope.iter().position(|v| *v == it.var + 1).map_or("_", |sym| self.g.name(sym as u32));
+            let how = if it.val && !it.reborrow { "ByValue" } else if it.mode == READ { "Immutable" } else { "Mutable" };
+            l.push(format!("{name}{place} -> {how}"));
+        }
+        fail(tk, format!("Min Capture analysis includes: {}", if l.is_empty() { "nothing".into() } else { l.join(", ") }))
     }
     /// The path of a captured place. A place in a box that only a closure in this body gets to has none, but the box has one.
     fn path_near(&self, im: &[Addr], lm: &[Addr], nodes: &[Node], it: &Item) -> u32 {

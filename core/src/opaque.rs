@@ -451,6 +451,7 @@ impl Fx<'_> {
 /// Fails if what an opaque type of an alias is does not meet its bounds with nothing but what the alias, or the impl, says of its parameters.
 #[cold]
 pub fn check(g: &G, fx: &mut Fx) {
+    for &(f, name) in g.uses.lock().unwrap().iter() { lifetimes(g, &g.fns[f as usize], name); }
     for it in g.base.atys..g.atys.len() as u32 {
         let x = g.atys[it as usize];
         if x.tr & OPAQUE == 0 || x.al == 0 || x.al & DEF != 0 || x.hid == 0 || x.al == ALIAS && x.w0 == 0 && !g.hasp(x.hid - 1) { continue; }
@@ -466,7 +467,7 @@ pub fn check(g: &G, fx: &mut Fx) {
             let f = g.fns[f as usize];
             let mut asked: Vec<(u32, Ty)> = g.bounds.slice(f.b0 as usize, f.nb as usize).iter().map(|b| (b.tr, b.args)).collect();
             if let Some(tr) = f.of_trait() { asked.push((tr, fx.identity(tr))); }
-            for (tr, args) in asked { let args = fx.nz(g.subst(args, g.tuple_of(*a))); fx.demand(tr, args, x.tok); }
+            for (tr, args) in asked { let args = fx.nz(g.subst(args, g.tuple_of(*a))); fx.demand(tr, args, g.clos[*c as usize].tok); }
         }
         if !l.is_empty() { fx.finish(); continue; }
         for b in g.bounds.slice(x.b0 as usize, x.nb as usize) {
@@ -490,9 +491,17 @@ fn lifetimes(g: &G, f: &Func, name: u32) {
     let is_life = |q: u32| g.tok(q) & 63 == k::LIFE;
     let mut bound: Vec<u32> = vec![]; // by a `for<..>`
     let mut within = 0; // the end of the last `Fn(..) -> ..`, where `'_` is one of its own
+    // Where what the fn returns begins.
+    let mut q = f.sig;
+    if g.tok(q) == k::LT { q = g.skip_angles(q); }
+    let ret = after(q);
+    // What it returns is told at the end of the body, as there it is defined.
+    let place = |q: u32| if q > ret { last_value(g, f.body) } else { q };
     let mut q = f.sig;
     while q < f.body {
         let t = g.tok(q);
+        // `x: impl Fn(A<'_>)` has a parameter of its own there, and defines nothing.
+        if t == kw(s::IMPL) && q < ret { q = type_end(g, q + 1, f.body); continue; }
         if t == kw(s::FOR) && g.tok(q + 1) == k::LT {
             bound.extend((q + 2..g.skip_angles(q + 1)).filter(|q| is_life(*q)).map(|q| g.tok(q) >> 6));
         }
@@ -505,13 +514,25 @@ fn lifetimes(g: &G, f: &Func, name: u32) {
             let mut seen: Vec<u32> = vec![];
             for q in (q + 2..g.skip_angles(q + 1)).filter(|q| is_life(*q)) {
                 let l = g.tok(q) >> 6;
-                if l == s::STATIC || bound.contains(&l) || l == s::UNDERSCORE && q < within { fail(q, format!("expected generic lifetime parameter, found `'{}`", g.name(l))); }
-                if l != s::UNDERSCORE && seen.contains(&l) { fail(q, "non-defining opaque type use in defining scope"); }
+                if l == s::STATIC || bound.contains(&l) || l == s::UNDERSCORE && q < within { fail(place(q), format!("expected generic lifetime parameter, found `'{}`", g.name(l))); }
+                if l != s::UNDERSCORE && seen.contains(&l) { fail(place(q), "non-defining opaque type use in defining scope"); }
                 seen.push(l);
             }
         }
         q += 1;
     }
+}
+/// Where the last value of the block at `body` begins, or its last statement.
+fn last_value(g: &G, body: u32) -> u32 {
+    let end = body + (g.tok(body) >> 6);
+    let (mut q, mut last) = (body + 1, body + 1);
+    while q < end {
+        let t = g.tok(q);
+        if matches!(t & 63, k::LP | k::LB | k::LC) { q += t >> 6; }
+        if t == k::SEMI && q + 1 < end { last = q + 1; }
+        q += 1;
+    }
+    last
 }
 /// The end of the type at `q`: the first token before `end` that is in no group and cannot go on with it.
 fn type_end(g: &G, mut q: u32, end: u32) -> u32 {
@@ -564,7 +585,7 @@ pub fn link(g: &G, fx: &mut Fx) {
             let mut l = vec![];
             for ty in tys { g.opaques_in(ty, 0, &mut |it| own(it) == ALIAS, &mut l); }
             if l.is_empty() { fail(start, "item does not contain any opaque types"); }
-            if let (Some(f), d::ALIAS) = (f, dk(cur)) { lifetimes(g, &g.fns[f as usize], g.tok(p - 1)); }
+            if let (Some(f), d::ALIAS) = (f, dk(cur)) { g.uses.lock().unwrap().push((f, g.tok(p - 1))); }
             for it in l { if let Some(f) = f { add(f, it); } else if let Some(c) = c { addk(c, it); } }
             if p < end && g.tok(p) != k::COMMA { fail(p, "expected `,`"); }
             p += 1;
