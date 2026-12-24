@@ -1,0 +1,126 @@
+# Lifetimes of signatures and types (step 2 of the borrow checker)
+
+A design, written before it is built. 25 December 2026. What is a guess says so.
+
+## In short
+
+- The numbers of types stay without lifetimes. The checker gives a type a flat **list of lifetimes** beside its number, one for each place of the type where one can stand.
+- The lists come from the text of signatures, fields and impls, each read once and kept. The main pass is not asked for anything new there.
+- What the main pass must add is **which value goes where**: the trail knows today what happens to places, not where a value comes from.
+- `for<'a> fn(&'a T)` and `fn(&'x T)` **become different types in the main pass**, by a mark at the end of the list that a fn pointer or `dyn` type has already.
+  The usual form has no mark, so its number and its cost stay as they are.
+
+## A type and its lifetimes
+
+`slots(Ty)`: in how many places a lifetime can stand, in the order of a walk over the type. Kept per type.
+
+| type | slots |
+|---|---|
+| `&T`, `&mut T` | one, then those of `T` |
+| struct, enum | its own lifetime parameters, then those of its type arguments |
+| tuple, array, slice, `*T` | those of what is in it |
+| `T`, a parameter | none; bounds `T: 'a` are kept apart |
+| `<T as Tr<'a>>::Item`, not known further | those of its arguments |
+| `dyn Tr<'a, U> + 'b` | the bound `'b`, `'a`, those of `U` and of the associated types that are named |
+| `fn(A) -> B` | those of `A` and `B`; bound ones are written as such, `BOUND + i` |
+| closure | those of what it captures, then those of its signature |
+| `impl Trait` | those of the arguments that it captures |
+
+The value of an expression then is a type and a list of numbers of lifetimes, `&'1 Vec<&'2 u8>` = `(Ty, [1, 2])`. Two lists for the same type have the same length and the same meaning at
+each place, so nothing walks over types when values are compared:
+
+    sub(a, b, place): for each slot i, by the variance of slot i:  a[i] -> b[i],  or b[i] -> a[i],  or both
+
+The variance of the slots is kept per type as well. For parameters of structs and enums it is the usual fixed point over the fields, made when it is first needed.
+A type without slots, which is most of them, is skipped by one look at a flag. That is what keeps the log small.
+
+## Signatures as patterns
+
+A signature, field or impl header is read once into a list of these:
+
+    Region(k)      the lifetime parameter k; each one that was left out has a k of its own, by the rules of elision; `'static` is 0
+    Param(i)       all lifetimes of what stands for the type parameter i
+    Proj(item, ..) an associated type, with the patterns of its arguments
+
+For a call the main pass knows the type arguments. Their slots get new lifetimes, each `k` gets a new one, and writing out the pattern gives the lists of all parameters and of the result.
+No type is walked there either. `fn f<'a, T>(x: &'a Vec<T>) -> Option<&'a T>` is `[R1, P0] -> [R1, P0]`.
+
+**Reading the text.** The reader of types that the main pass has already (`Fx::ty`) resolves names, aliases, `Self` and defaults. It writes the list on the side while a flag is set, which only the checker does.
+A second reader of types would have to repeat the hardest part. Cost with the flag off: a test per type that is read, less than 0.05 % by my guess, to be measured.
+
+**Associated types.** The part without a prototype. With flat lists it becomes simple in the usual case. Selection says which impl it is and with which type arguments (`Sel`). The header of the impl
+is a pattern too. Laid beside the list of the concrete type, `Region(k)` takes one lifetime, and `Param(i)` takes as many as its type has slots. If something is met twice, both must be equal.
+Then the pattern of the associated type is written out with that: `impl<'a, T> Iterator for Iter<'a, T> { type Item = &'a T; }` with `Iter<'7, &'8 u8>` gives `&'7 &'8 u8`. Special cases:
+- `T: Iterator<Item = &'a u8>` and other bounds in scope: the same with the text of the bound.
+- `Fn(A) -> B` of closures, fns and pointers: from their signature.
+- what the compiler answers without an impl (coroutines, `Pointee`, ..): new lifetimes, tied both ways to all lifetimes of the arguments. That may reject too much. Such places are counted (`-C borrowck=show`).
+
+## Bounds
+
+For each fn: `'a: 'b`, `T: 'a`, and those that follow from the types in its signature (`&'a &'b T` gives `'b: 'a`, `&'a T` gives `T: 'a`, and the bounds of a struct that is named).
+In its own body these are known. At a call they are demanded: `'a: 'b` is a relation at the place of the call, `T: 'a` one for each lifetime in `T`.
+If `T` is a parameter itself, it is a question kept for the end: may `T` hold something shorter than what flows into `'a`? That is E0309 and E0310, mostly from `Box<dyn Tr>`.
+
+## Values: what the trail has to say more
+
+Today: `Use x`, `Let y`. Needed: "`y` gets the value of `x`". The operand that is pending may be a place, as now, or a **value**: a node of the kind `Temp` that a call, a `&`, a struct expression and so on has made.
+Whoever takes the operand says where it goes: into a variable, a field, an argument, the result.
+
+| event | what it adds |
+|---|---|
+| `Call f, types -> value`, `Arg i <- operand` | the callee with its type arguments; also for operators, `Deref`, `Index`, `?`, `for`, formatting |
+| `Make -> value`, `Part i <- operand` | struct, tuple, array and enum expressions, by field |
+| `Join <- operand` | arms, blocks and `break` that give a value |
+| `Ret <- operand` | also the end of a body |
+| `As -> value` | a cast or coercion that changes the type: a fn to a pointer, something to `dyn` |
+| `Told ty` | a type that the text gives, if it names a lifetime |
+
+Only values whose type can have slots are noted. A type that is still open counts as one that can; it is looked at again when the body is done.
+A temporary that carries a loan is a variable for the solver, with its uses, as the lab demands.
+
+## Checks of a body
+
+1. Lifetimes of the signature are *universal*. If one flows into another and no bound allows it: "lifetime may not live long enough" (or E0521, E0621). This needs no places and no solver: a search
+   from each universal lifetime along the relations, and only if something flows into a universal one at all. So a fn whose result has no lifetime and whose parameters have no `&mut` with one inside costs nothing here.
+2. Step 3 adds loans and the solver. The relations, with their place and direction, are the same.
+
+**Closures.** A closure is checked first, with the lifetimes outside it as universal ones. Relations that it needs between those become relations in the fn around it, at the place where the closure stands. rustc does the same
+(`ClosureRegionRequirements`).
+
+**Higher-ranked.** To call a value of type `for<'a> fn(..)`, each bound lifetime gets a new one. When it is made another such type, those bound on the wanted side become universal ones of which nothing is known, those on
+the other side new ones; then `sub` as always. A flow out of such an unknown lifetime is "implementation is not general enough" or a mismatch (E0308). `where for<'a> ..` is proved the same way: `where-clauses/where-for-self-2`.
+
+## Checks of items
+
+Without bodies, on patterns alone: a method of an impl against the one of the trait (E0195, and mismatches of lifetimes), types whose bounds do not hold (E0491, E0309, E0310, E0478), and hidden types of `impl Trait` that hold a lifetime
+which is not captured (E0700). They come last in this step, each a small fn on what is there by then.
+
+## Is `for<'a> fn(&'a T)` another type than `fn(&'x T)`?
+
+**Yes, in the main pass.** `TypeId` must tell them apart, or safe code gets a dangling reference (`lifetimes/any-lifetime-escape-higher-rank`), so the checker alone cannot be enough.
+
+*How.* The types in a fn pointer are a list, which can have marks at its end, as `extern "C"` has. One more kind of mark stands for the way in which lifetimes are bound. It is the number of a short sequence, one entry for each slot:
+bound here and by which name, bound further out, `'static`, or free. After rustc's erasure all free ones are alike. Names do not count. If each reference has its own lifetime bound by the pointer itself, as in `fn(&T)`, there is no mark. The same for `dyn for<'a> Tr<'a>`.
+The mark comes from the text alone, so it is the same for every `-j` and in every crate.
+
+*Types that differ only in marks* are often still compatible: a `for<'a> fn(&'a u8)` may be used as a `fn(&'x u8)`. So where the main pass finds two types unequal, and only then, it compares once more without marks, and accepts. Whether it is right, the
+checker decides. This second look is behind a flag that is set when the first type with a mark is made. Impls and `TypeId` compare with marks.
+
+*What it costs.* The code of both is shared: instances are chosen without marks, except for fns that ask for `TypeId` or the name of a type, and those are rare. Programs without such types pay a test when a fn pointer type is read, and one where two types do not
+fit, which is an error or a coercion anyway. Not measured; I expect nothing that can be seen in instructions. In 1.2 million lines of crates a rough search finds 118 `for<'..>` and 32 fn pointer types with references.
+
+*Tests.* That decides the four that run wrongly now. The about 25 about higher-ranked types need the checker as well.
+
+## In doubt
+
+Two aims pull against each other: a valid program must not be rejected, and under Polonius a relation that is missing can lose a use after free. The rule: what is not known is added as a relation or a use, and counted by name in `show`.
+If one of the 256 crates, 278 trees or the valid programs of `borrowfuzz.py` is rejected by that, the case is worked out until it is known. Only if that is not possible is it let through, with a note here.
+
+## Order of work
+
+1. Types with their lists: slots, variance, patterns out of the text. Test: print them for all fns of the library and of the crates, and compare with what rustc prints of signatures.
+2. Values in the trail; calls, fields, results; the first check. Tests in `lifetimes/`, `regions/`, `nll/`.
+3. Associated types, closures, higher-ranked types, the marks.
+4. Checks of items.
+
+Speed is measured after 1 and 2. My guess for step 2 alone is +3 to +6 % on r100, as most of its bodies have a reference in the signature, and most of those only `&self`.
