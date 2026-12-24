@@ -132,10 +132,11 @@ fn no_derive(g: &G, q: u32) -> ! {
     let ends = |i: &u32| *i == 0 || g.tok(*i) & 63 == k::EOF;
     let (from, to) = ((0..q).rev().find(ends).unwrap(), (q..).find(ends).unwrap());
     let written = |after: u32| (from + 1..to).any(|i| i != q && g.tok(i) == t && g.tok(i - 1) == after);
-    if let Some(f) = [("From", "derive_from"), ("CoercePointee", "derive_coerce_pointee")].iter().find(|x| x.0 == name) {
+    if let Some(f) = [("From", "derive_from"), ("CoercePointee", "derive_coerce_pointee"), ("Reborrow", "reborrow"), ("CoerceShared", "reborrow")].iter().find(|x| x.0 == name) {
         if !g.feature(f.1) && written(k::PATH) { fail(q, format!("use of unstable library feature `{}`", f.1)); }
         fail(q, "unsupported derive");
     }
+    if g.tok(q - 1) == k::PATH && matches!(g.name(g.tok(q - 2) >> 6), "core" | "std") && g.tok(q - 3) != k::PATH && !DERIVES.iter().any(|x| x.0 == name) && !matches!(name, "Clone" | "Copy") { fail(q, format!("cannot find derive macro `{name}` in `{}`", g.name(g.tok(q - 2) >> 6))); }
     // Another name for one that we have, perhaps, or one of another crate.
     if DERIVES.iter().any(|x| x.0 == name) || matches!(name, "Clone" | "Copy" | "ConstParamTy") || name == "UnsizedConstParamTy" || written(kw(s::AS)) || g.crates.iter().any(|c| !g.in_lib(c.root)) && (written(k::PATH) || written(k::LC) || written(k::COMMA)) { fail(q, "unsupported derive"); }
     fail(q, format!("cannot find derive macro `{name}` in this scope"))

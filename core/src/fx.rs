@@ -1015,7 +1015,7 @@ impl<'g> Fx<'g> {
             if t & 63 != k::LIFE && t & 63 != k::IDENT { break; }
             if self.eat(k::COLON) { if t & 63 == k::LIFE { while self.t() & 63 == k::LIFE || self.t() == k::PLUS { self.lf |= 1; self.p += 1; } } else { let me = self.psc.iter().rev().find(|x| x.0 == t >> 6).unwrap().1; self.bound_list(me, out); } }
             if self.at_eq() { if !dflt { self.err("defaults for generic parameters are not allowed here"); } if t & 63 == k::IDENT { self.default_(t >> 6); } self.p = self.g.skip_default(self.p + 1); }
-            if !self.eat(k::COMMA) { if !matches!(self.t(), k::GT | k::SHR | k::GE | k::SHREQ) { self.err("expected `,` or `>`"); } break; }
+            if !self.eat(k::COMMA) { if !matches!(self.t(), k::GT | k::SHR | k::GE | k::SHREQ) { self.err(if matches!(self.t() & 63, k::LT | k::LP) { "this trait takes no generic arguments, or not in this form" } else { "expected `,` or `>`" }); } break; }
         }
         self.half = false;
     }
@@ -6532,7 +6532,7 @@ impl<'g> Fx<'g> {
             if matches!(t, k::SEMI | k::HASH) { if t == k::SEMI { self.p += 1; } else { end = self.attr_stmt(end); } continue; }
             if t == kw(s::LET) { let at = self.p; self.let_::<DR>(); if self.huge { self.too_big(at); } if DR { s0 = self.due(); } continue; }
             if t == kw(s::SUPER) && self.peek(1) == kw(s::LET) { self.super_let(m, ext, under); if DR { s0 = self.due(); } continue; }
-            if ((t & 63 == k::KW || t == UNI) && (ITEMS | 1 << s::PUB | 1 << s::UNSAFE | 1 << s::ASYNC) >> (t >> 6) & 1 != 0 || t == tok(k::IDENT, s::AUTO) || t == GENI) && self.g.item_at(at) { if up != 0 && at >= self.g.mac.xitems.load(std::sync::atomic::Ordering::Relaxed) || !self.inner { self.err("unsupported: an item that a macro makes in a fn"); } self.p = self.g.skip_item(at); continue; }
+            if ((t & 63 == k::KW || t == UNI) && (ITEMS | 1 << s::PUB | 1 << s::UNSAFE | 1 << s::ASYNC) >> (t >> 6) & 1 != 0 || t == tok(k::IDENT, s::AUTO) || t == GENI) && self.g.item_at(at) { if up != 0 && at >= self.g.mac.xitems.load(std::sync::atomic::Ordering::Relaxed) || !self.inner { self.no_item_here(at); } self.p = self.g.skip_item(at); continue; }
             if self.is_blocklike(self.p) {
                 let last = (want != NONE || dst.p != NOREF) && { let q = self.stmt_end(self.p); if self.g.tok(q) == k::HASH && self.off_from(q, end) { end = q; } q == end };
                 let (w, d) = if !last { (NONE, ND) } else if want == t::UNIT { (want, ND) } else { (want, dst) };
@@ -6541,7 +6541,7 @@ impl<'g> Fx<'g> {
                 if self.t() == k::HASH && self.off_from(self.p, end) { end = self.p; }
                 if self.t() == k::DOT || self.t() == odd::QUEST { e = self.postfix::<DR>(e, NONE, at); e = self.binary_since::<DR>(e, 1, w, s0, at); if self.t().wrapping_sub(k::EQ) <= k::OREQ - k::EQ { self.rewind(&m0); e = self.expr1::<DR>(w, d); } } else {
                     if self.p == end { if up != 0 && self.stmt_value::<DR>(e, up) { continue; } r = e; tail = true; tk = at; break; }
-                    if self.t() != k::SEMI { let ty = self.sh(e.ty()); if ty != t::UNIT && ty != t::NEVER { let m = format!("expected `()`, found `{}`", self.tn(ty)); self.err(m); } continue; }
+                    if self.t() != k::SEMI { let ty = self.sh(e.ty()); if ty != t::UNIT && ty != t::NEVER { let m = format!("mismatched types: expected `()`, found `{}`", self.tn(ty)); self.err(m); } continue; }
                     self.p += 1; self.discard::<DR>(e); continue;
                 }
                 if self.p == end { if up != 0 && self.stmt_value::<DR>(e, up) { continue; } r = e; tail = true; tk = at; break; }

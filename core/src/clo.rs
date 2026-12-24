@@ -666,7 +666,7 @@ impl Fx<'_> {
         let mut tys = vec![];
         let mut half = false;
         if self.half_or == self.p || !self.eat(k::OROR) {
-            if self.half_or == self.p { self.p += 1; } else { self.want(k::OR, "`|`"); }
+            if self.half_or == self.p { self.p += 1; } else { if self.t() & 63 == k::LP && self.g.tok(self.p - 1) == kw(s::MOVE) { self.err(if self.g.feature("move_expr") { "unsupported: `move(..)` as an expression" } else { "`move(expr)` syntax is experimental" }); } self.want(k::OR, "`|`"); }
             while !self.eat(k::OR) {
                 if self.t() == k::OROR && !pats.is_empty() { half = true; break; }
                 if self.t() == k::HASH { self.elem(); }

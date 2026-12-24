@@ -2258,7 +2258,7 @@ impl G {
         // `#[rustc_simd_monomorphize_lane_limit = "8"]` in front of it.
         let most = self.syms.find("rustc_simd_monomorphize_lane_limit").and_then(|s| (1..64u32.min(ad.tok)).map(|i| ad.tok - i).take_while(|q| self.tok(*q) != k::SEMI).find(|q| self.tok(*q) == tok(k::IDENT, s)).and_then(|q| str_bytes(self.lit(self.tok(q + 2) >> 6), 0).iter().try_fold(0, |v, c| c.is_ascii_digit().then(|| v * 10 + (c - b'0') as u32)))).unwrap_or(1 << 15);
         if n > most { fail(ad.tok, format!("the SIMD type `{}` has more elements than the limit {most}", name())); }
-        if self.layout(e).kind == 0 || e == t::BOOL || e == t::CHAR || self.adt(e).is_some() || is_wide(e) { fail(ad.tok, "SIMD vector element type should be a primitive scalar (integer/float/pointer) type"); }
+        if self.layout(e).kind == 0 || e == t::BOOL || e == t::CHAR || self.adt(e).is_some() || is_wide(e) { fail(ad.tok, format!("monomorphising SIMD type `{}` with a non-primitive-scalar (integer/float/pointer) element type `{}`", name(), self.tyname(e))); }
         if size > 128 && !crate::inside() && self.own(ad.tok) { fail(ad.tok, format!("unsupported: `{}`, a vector of more than 128 bytes", name())); }
     }
     /// A struct or enum with these fields, those of all variants one after the other.

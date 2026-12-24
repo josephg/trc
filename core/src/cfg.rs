@@ -46,6 +46,7 @@ impl G {
         if t & 63 != k::IDENT { fail(*q - 1, "expected a `cfg` predicate"); }
         if self.tok(*q) & 63 == k::LP {
             let e = *q + (self.tok(*q) >> 6);
+            if !matches!(t >> 6, s::ALL | s::ANY | s::NOT) { self.no_predicate(t >> 6, *q - 1); }
             *q += 1;
             let (mut all, mut any, mut n) = (true, false, 0);
             while *q < e { let r = self.cfg(q); all &= r; any |= r; n += 1; if *q < e { if self.tok(*q) != k::COMMA { fail(*q, "expected `,`"); } *q += 1; } }
@@ -68,6 +69,13 @@ impl G {
         // The same value written in another way.
         let text = |v: u32| str_bytes(self.lit(v), 0);
         v != 0 && (set.esc || { let l = self.lit(v); l[1..].iter().find(|c| matches!(c, b'"' | b'\\')) == Some(&b'\\') }) && set.l.iter().any(|c| c.0 == t >> 6 && c.1 != 0 && text(c.1) == text(v))
+    }
+    /// `n(..)` at `q` in a `cfg` is none of `all`, `any` and `not`.
+    #[cold]
+    fn no_predicate(&self, n: u32, q: u32) -> ! {
+        let n = self.name(n);
+        let feature = match n { "version" => "cfg_version", "target" => "cfg_target_compact", _ => fail(q, "invalid `cfg` predicate") };
+        fail(q, if self.feature(feature) { format!("unsupported: `cfg({n}(..))`") } else { format!("`cfg({n}(..))` is experimental and subject to change: it needs `#![feature({feature})]`") })
     }
     /// The parameter of `f` that is `#[rustc_splat]`, or `NONE`.
     #[cold]
