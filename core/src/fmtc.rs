@@ -438,76 +438,30 @@ impl Fx<'_> {
         // An enum without variants.
         if !self.dead { self.raw(op::TRAP, 0, 0, 0, 0); self.dead = true; }
     }
-    /// The body of the fn that calls `main`: `__program_begin(); ExitCode::end(main())`, or without `end` if that has no result.
+    /// The body of the fn that calls `main`: `lang_start(main, argc, argv, 0)`.
     pub(super) fn start(&mut self, args: &[E]) {
         let g = self.g;
         // `main` may be one of another crate.
         let f = (0..*g.start as usize).rev().find(|f| g.fns[*f].sig == g.fns[*g.start as usize].sig).unwrap();
         let base = self.args.len();
-        // The real std does more around it: `lang_start(main, argc, argv, 0)`.
-        if let Some(l) = g.real_std("rt", "lang_start", 1) {
-            let ty = self.mkfndef(f as u32, g.intern_tuple(&[]));
-            let e = self.reify(E::new(ty, V::Unit));
-            self.push_arg(e);
-            for a in args { let a = self.pre(*a); self.push_arg(a); }
-            // With WASI the arguments do not come this way.
-            if args.is_empty() { let z = self.imm(0); self.push_arg(E::new(t::ISIZE, S(z))); let z = self.imm(0); self.push_arg(E::new(g.ptr_to(g.ptr_to(t::U8, CPTR), CPTR), S(z))); }
-            let z = self.imm(0); self.push_arg(E::new(t::U8, S(z)));
-            let gv = self.fresh_on(g.fns[f].ret, 1);
-            let e = self.call_end(di(l), base, ND, gv, NONE);
-            return self.ret_(e);
-        }
-        if g.has_begin() { self.call_end(self.lang(La::BEGIN) as usize, base, ND, 0, NONE); }
-        let e = self.call_end(f, base, ND, 0, NONE);
-        if g.fns[f].ret == t::UNIT { return self.ret_(e); }
-        let gv = self.fresh_on(e.ty(), 1);
-        if let L(p, o) | M(p, o) = e.v() { let p = self.addr(p, o); self.push_mem(p, e.ty()); } else { self.push_arg(e); }
-        let f = self.core_def(g.adts[self.lang(La::EXIT_CODE) as usize].ty, "end");
-        let e = self.call_end(f, base, ND, gv, NONE);
-        self.ret_(e);
+        let ty = self.mkfndef(f as u32, g.intern_tuple(&[]));
+        let e = self.reify(E::new(ty, V::Unit));
+        self.push_arg(e);
+        for a in args { let a = self.pre(*a); self.push_arg(a); }
+        // With WASI the arguments do not come this way.
+        if args.is_empty() { let z = self.imm(0); self.push_arg(E::new(t::ISIZE, S(z))); let z = self.imm(0); self.push_arg(E::new(g.ptr_to(g.ptr_to(t::U8, CPTR), CPTR), S(z))); }
+        let z = self.imm(0); self.push_arg(E::new(t::U8, S(z)));
+        let gv = self.fresh_on(g.fns[f].ret, 1);
+        let e = self.call_end(di(g.real_std("rt", "lang_start", 1).unwrap()), base, ND, gv, NONE);
+        self.ret_(e)
     }
-    /// The program of `--test`: see core's `testing`.
+    /// The program of `--test`, with the crate `test` of the library: what is called here is at its end, see `lib/std.patch`.
     pub(super) fn tests(&mut self, args: &[E]) {
-        let g = self.g;
-        let l = g.test_fns();
-        let base = self.args.len();
-        if let Some(r) = g.real_std("rt", "lang_start", 1) { return self.real_tests(&l, args, di(r)); }
-        let ty = g.adts[self.lang(La::TESTS) as usize].ty;
-        for t in &l {
-            self.text_arg(t.name.as_bytes());
-            let n = self.imm(t.flags as i64); self.push_arg(E::new(t::U32, S(n)));
-            self.text_arg(&t.why); self.text_arg(&t.expected); self.text_arg(format!("{}:{}:{}", t.file, t.line, t.col).as_bytes());
-            self.core_fn(ty, "add", base, ND);
-        }
-        if args.is_empty() { for t in [t::USIZE, g.ptr_to(g.ptr_to(t::U8, CPTR), CPTR)] { let z = self.imm(0); self.push_arg(E::new(t, S(z))); } } else { for a in args { let a = self.pre(*a); self.push_arg(a); } }
-        self.core_fn(ty, "start", base, ND);
-        for t in &l {
-            let c = self.core_fn(ty, "next", base, ND);
-            let no = self.unless(c);
-            let e = self.call_end(t.f as usize, base, ND, 0, NONE);
-            if !self.dead {
-                let gv = self.fresh_on(e.ty(), 1);
-                if let L(p, o) | M(p, o) = e.v() { let p = self.addr(p, o); self.push_mem(p, e.ty()); } else { self.push_arg(e); }
-                let f = self.core_def(ty, "result");
-                self.call_end(f, base, ND, gv, NONE);
-            }
-            if !self.dead { self.jmp(no); }
-            self.bind(no);
-        }
-        self.core_fn(ty, "finish", base, ND);
-        self.ret_(Self::unit());
-    }
-    fn text_arg(&mut self, b: &[u8]) {
-        let n = self.imm(b.len() as i64);
-        let o = self.g.obj(Obj { unset: vec![], bytes: b.to_vec(), relocs: vec![], align: 1, cst: false, own: NONE, var: false, val: false });
-        self.push_arg(E::new(t::STR | REF << 24, F(mk(OBJ, o), n)));
-    }
-    /// The same with the crate `test` of the library: what is called here is at its end, see `lib/std.patch`.
-    fn real_tests(&mut self, l: &[TestFn], args: &[E], start: usize) {
         let (g, base) = (self.g, self.args.len());
+        let (l, start) = (g.test_fns(), di(g.real_std("rt", "lang_start", 1).unwrap()));
         let m = g.crates.iter().find(|c| c.name == "test" && c.metadata == "std").map_or(0, |c| c.root);
         let of = |n: &str| di(g.syms.find(n).map_or(0, |n| g.lookup(m, n, 1)));
-        for t in l {
+        for t in &l {
             let f = &g.fns[t.f as usize];
             let ty = self.mkfndef(t.f, g.intern_tuple(&[]));
             let e = self.reify(E::new(ty, V::Unit));
@@ -520,6 +474,11 @@ impl Fx<'_> {
             self.call_end(of(if t.flags & 4 != 0 { "derust_bench" } else { "derust_test" }), base, ND, gv, NONE);
         }
         self.start_with(of("derust_run"), args, start);
+    }
+    fn text_arg(&mut self, b: &[u8]) {
+        let n = self.imm(b.len() as i64);
+        let o = self.g.obj(Obj { unset: vec![], bytes: b.to_vec(), relocs: vec![], align: 1, cst: false, own: NONE, var: false, val: false });
+        self.push_arg(E::new(t::STR | REF << 24, F(mk(OBJ, o), n)));
     }
     /// The program of a crate of macros: see `lib/pm_main.rs`.
     pub(super) fn macros(&mut self, args: &[E]) {

@@ -54,7 +54,7 @@ impl Fx<'_> {
             // In a fn that tells the place of its caller its body finds out.
             intr::CALLER if !self.g.loud || !self.b.track => { let q = self.g.callpos(self.st); let o = crate::places::caller(self.g, q); return Some(E::new(ret, S(mk(OBJ, o)))); }
             // 1: no panic, the end at once.
-            intr::STOP | intr::HALT | intr::NOWHERE => { self.raw(op::TRAP, (fun.intr == intr::NOWHERE) as u16, 0, 0, (fun.intr != intr::STOP) as u32); (self.dead, self.div) = (true, true); return Some(Self::never()); }
+            intr::HALT | intr::NOWHERE => { self.raw(op::TRAP, (fun.intr == intr::NOWHERE) as u16, 0, 0, 1); (self.dead, self.div) = (true, true); return Some(Self::never()); }
             intr::CALLER | intr::LOCATE | intr::PANICF => return None,
             // `fn<T>(b: Box<MaybeUninit<T>>, x: T)` as `fn<B, T>(b: B, x: T)`: core does not know a box.
             intr::TWIN => { let v = self.ltl[gv as usize]; let gv = self.ltl.len() as u32; self.ltl.extend([ret, v]); return Some(self.call_end((fun.import & !crate::attr::OWN) as usize, base, ND, gv, NONE)); }

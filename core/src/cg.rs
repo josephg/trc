@@ -753,8 +753,8 @@ impl<I> Cg<I> where Cg<I>: Emit {
     #[inline]
     pub fn cold_at(&mut self, at: u32) { self.cold.push(Site { at, i: self.cur, x: self.opnds.0, y: self.opnds.1 }); }
     fn track(&mut self, g: &G, b: &Ir) {
-        if g.loud && g.report.load(Relaxed) == NONE {
-            if g.unwinds && g.real_core() { g.ask_unwind(); }
+        if g.loud && g.report.load(Relaxed) == NONE && g.has_core() {
+            if g.unwinds { g.ask_unwind(); }
             g.report.store(g.instance(FRT + crate::routines::REPORT, g.intern_tuple(&[t::UNIT]), 0), Relaxed);
         }
         let (start, up) = (self.start, self.up()); self.sites.end(g, b, start, up);

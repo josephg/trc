@@ -157,13 +157,13 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
         p.t.place(bases, table);
         put(table, &p.t.b);
         let (write, state) = ((got + p.write * 8) as u64, (got + ni * 8) as u64);
-        for (at, asks) in [(panic, if full { 2 } else { 0 }), (panic + TELL / 2, 1)] {
+        for (at, asks) in [(panic, 2), (panic + TELL / 2, 1)] {
             // Room for the registers and 31, which is 0; then `rt_report(registers, x30, sp, table, write, state)`.
             let mut w: Vec<u32> = vec![0xd10443ff];
             for i in (0..30).step_by(2) { w.push(0xa90003e0 | i << 15 | (i + 1) << 10 | i); }
             w.extend([0xa90f7ffe, 0x910003e0, 0xaa1e03e1, 0x910443e2]);
             let d = (table - at - w.len() * 4) as u32; w.push(0x10000003 | (d & 3) << 29 | (d >> 2) << 5);
-            let pc = at + w.len() * 4; let give = asks == 2; let to = if give { starts_at(4) as u64 } else { write };
+            let pc = at + w.len() * 4; let give = asks == 2; let to = if give { starts_at(3) as u64 } else { write };
             w.extend([adr(pc, to, 4), if give { 0x91000084 | (to as u32 & 4095) << 10 } else { 0xf9400084 | ((to as u32 & 4095) / 8) << 10 }, adr(pc + 8, state, 5), 0x910000a5 | ((state as u32 & 4095) + asks) << 10]);
             let bl = |w: &mut Vec<u32>, to: usize| { let d = to as i64 - (at + w.len() * 4) as i64; w.push(0x94000000 | (d / 4) as u32 & 0x3ffffff); };
             bl(&mut w, code(p.report));
@@ -171,7 +171,7 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
                 // As if the check had called it: the registers of the caller again.
                 w.extend([0xf9407bfe, 0x910443ff]);
                 let d = starts_at(0) as i64 - (at + w.len() * 4) as i64; w.push(0x14000000 | (d / 4) as u32 & 0x3ffffff);
-            } else if asks == 0 { w.extend([0x35000060, 0x52800ca0]); bl(&mut w, stubs + end * 12); } else { w.extend([0x35000080, 0xf9407bfe, 0x910443ff, 0xd65f03c0]); }
+            } else { w.extend([0x35000080, 0xf9407bfe, 0x910443ff, 0xd65f03c0]); }
             bl(&mut w, stubs + p.abort * 12);
             debug_assert!(w.len() * 4 <= TELL / 2);
             for (i, x) in w.iter().enumerate() { put(at + i * 4, &x.to_le_bytes()); }
@@ -185,8 +185,6 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
         let attempt = [0xa9be4ff4, 0xa9017bfd, 0x910043fd, 0xaa0103f3, 0xaa0203f4, 0xaa0003e8, 0xaa0103e0, 0xd63f0100u32, 0x52800000, 0xa9417bfd, 0xa8c24ff4, 0xd65f03c0, 0xaa0003e1, 0xaa1303e0, 0xd63f0280, 0x52800020, 0x17fffff9];
         for (i, w) in attempt.iter().enumerate() { put(around + 32 + i * 4, &w.to_le_bytes()); }
     }
-    // `unwind_::unwinds`: mov w0,#..; ret
-    if full { for (i, w) in [0x52800000 | (uw.is_some() as u32 | (g.aborts as u32) << 1) << 5, 0xd65f03c0].iter().enumerate() { put(around + 100 + i * 4, &w.to_le_bytes()); } }
     if let Some(uw) = uw {
         let room = uw.room(5);
         let bl = |at: usize, to: usize| 0x94000000 | ((to as i64 - at as i64) / 4) as u32 & 0x3ffffff;
@@ -220,9 +218,7 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
                     // `movz r, n` and a `nop`: it is a power of two.
                     1 if let Some(n) = number(oaddr[(r.target & 0x3fff_ffff) as usize]) => { let n = n as u32; let hi = (n >> 16 != 0) as u32; *p = 0xd2800000 | *p & 31 | hi << 21 | (n >> (16 * hi)) << 5; *p.add(1) = 0xd503201f; }
                     1 => { let t = oaddr[(r.target & 0x3fff_ffff) as usize]; *p |= adr(pc, t, 0); *p.add(1) |= (t as u32 & 4095) << 10; }
-                    // `unwind_::begin` comes back if nobody wants to know.
-                    _ if r.target == RPANIC | 3 && !full => *p = 0xd503201f,
-                    _ => *p |= (((match r.target - RPANIC { 0 => panic, 1 => panic + TELL / 2, 2 => around + 32, 3 => starts_at(3), _ => around + 100 }) as i64 - pc as i64) / 4) as u32 & 0x3ffffff,
+                    _ => *p |= (((match r.target - RPANIC { 0 => panic, 1 => panic + TELL / 2, _ => around + 32 }) as i64 - pc as i64) / 4) as u32 & 0x3ffffff,
                 }
             }
         }

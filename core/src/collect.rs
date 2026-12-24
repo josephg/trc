@@ -1683,8 +1683,8 @@ pub fn collect(g: &G, mut chunks: Vec<Chunk>, threads: usize) {
     } else if dk(f) == d::FN && g.fns[di(f)].body != 0 {
         *g.main.get_mut() = di(f) as u32;
         // Room for the fn that calls it and does what comes before and after, see `Fx::start`.
-        let m = g.fns[di(f)]; let q = m.sig;
-        if !g.feat(NOMAIN) && (di(f) < g.base.fns as usize || g.real_std("rt", "lang_start", 1).is_some() || g.tok(q + (g.tok(q) >> 6) + 1) == k::ARROW || g.has_begin()) { *g.start.get_mut() = g.fns.push(Func { import: 3, body: 0, ..m }); }
+        let m = g.fns[di(f)];
+        if !g.feat(NOMAIN) && g.real_std("rt", "lang_start", 1).is_some() { *g.start.get_mut() = g.fns.push(Func { import: 3, body: 0, ..m }); }
     }
     passed(g);
     if *g.mac.procs { shorten(g); }

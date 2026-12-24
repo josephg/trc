@@ -232,21 +232,21 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
         let table = panic + TELL;
         q.t.place(bases, table);
         put(table, &q.t.b);
-        for (at, asks) in [(panic, if full { 2 } else { 0 }), (panic + TELL / 2, 1)] {
+        for (at, asks) in [(panic, 2), (panic + TELL / 2, 1)] {
             // sub rsp, 136; then all registers but rsp go there; `rt_report(registers, return address, rsp, table, write, state)`
             let mut w: Vec<u8> = vec![0x48, 0x81, 0xec, 136, 0, 0, 0];
             for r in (0..16u8).filter(|r| *r != 4) { w.extend([0x48 | r >> 3 << 2, 0x89, 0x44 | (r & 7) << 3, 0x24, r * 8]); }
             // mov rdi, rsp; mov rsi, [rsp+136]; lea rdx, [rsp+144]; mov rbx, rsp; and rsp, -16
             w.extend([0x48, 0x89, 0xe7, 0x48, 0x8b, 0xb4, 0x24, 136, 0, 0, 0, 0x48, 0x8d, 0x94, 0x24, 144, 0, 0, 0, 0x48, 0x89, 0xe3, 0x48, 0x83, 0xe4, 0xf0]);
             let far = |w: &mut Vec<u8>, op: &[u8], to: usize| { w.extend(op); let d = to as i32 - (at + w.len() + 4) as i32; w.extend(d.to_le_bytes()); };
-            far(&mut w, &[0x48, 0x8d, 0x0d], table); if asks == 2 { far(&mut w, &[0x4c, 0x8d, 0x05], part_of(4)); } else { far(&mut w, &[0x4c, 0x8b, 0x05], got + q.write * 8); } far(&mut w, &[0x4c, 0x8d, 0x0d], got + state + asks);
+            far(&mut w, &[0x48, 0x8d, 0x0d], table); if asks == 2 { far(&mut w, &[0x4c, 0x8d, 0x05], part_of(3)); } else { far(&mut w, &[0x4c, 0x8b, 0x05], got + q.write * 8); } far(&mut w, &[0x4c, 0x8d, 0x0d], got + state + asks);
             far(&mut w, &[0xe8], code(q.report));
             // As if the check had called it.
             if asks == 2 { w.extend([0x48, 0x89, 0xdc, 0x48, 0x8b, 0x5c, 0x24, 24, 0x48, 0x81, 0xc4, 136, 0, 0, 0]); begin(at, &mut w); debug_assert!(w.len() <= TELL / 2); put(at, &w); continue; }
             // test eax, eax; jne: abort
-            w.extend([0x85, 0xc0, 0x75, if asks == 0 { 11 } else { 16 }]);
-            // mov edi, 101; call [exit] | mov rsp, rbx; mov rbx, [rsp+24]; add rsp, 136; ret
-            if asks == 0 { w.extend([0xbf, 101, 0, 0, 0]); far(&mut w, &[0xff, 0x15], got + end * 8); } else { w.extend([0x48, 0x89, 0xdc, 0x48, 0x8b, 0x5c, 0x24, 24, 0x48, 0x81, 0xc4, 136, 0, 0, 0, 0xc3]); }
+            w.extend([0x85, 0xc0, 0x75, 16]);
+            // mov rsp, rbx; mov rbx, [rsp+24]; add rsp, 136; ret
+            w.extend([0x48, 0x89, 0xdc, 0x48, 0x8b, 0x5c, 0x24, 24, 0x48, 0x81, 0xc4, 136, 0, 0, 0, 0xc3]);
             far(&mut w, &[0xff, 0x15], got + q.abort * 8);
             debug_assert!(w.len() <= TELL / 2, "{}", w.len());
             put(at, &w);
@@ -260,8 +260,6 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
         // push rbx; push r12; push rax; mov rbx, rsi; mov r12, rdx; mov rax, rdi; mov rdi, rsi; call rax; xor eax, eax; 1: pop rcx; pop r12; pop rbx; ret. Pad: mov rsi, rax; mov rdi, rbx; call r12; mov eax, 1; jmp 1b
         put(around + 32, &[0x53, 0x41, 0x54, 0x50, 0x48, 0x89, 0xf3, 0x49, 0x89, 0xd4, 0x48, 0x89, 0xf8, 0x48, 0x89, 0xf7, 0xff, 0xd0, 0x31, 0xc0, 0x59, 0x41, 0x5c, 0x5b, 0xc3, 0x90, 0x90, 0x90, 0x48, 0x89, 0xc6, 0x48, 0x89, 0xdf, 0x41, 0xff, 0xd4, 0xb8, 1, 0, 0, 0, 0xeb, 0xe8]);
     }
-    // `unwind_::unwinds`: mov eax, ..; ret
-    if full { put(around + 80, &[0xb8, unw as u8 | (g.aborts as u8) << 1, 0, 0, 0, 0xc3]); }
     if bsd {
         // What `crt1.o` does, rdi: argc, argv, envp; rsi: what the loader wants to have called at the end. Libraries since 14.0 have `__libc_start1` for this.
         // xor ebp, ebp; mov rbx, rdi; and rsp, -16; mov rdi, rsi; call [atexit]; mov edi, [rbx]; lea rsi, [rbx+8]; lea rdx, [rsi+rdi*8+8]; call main; mov edi, eax; call [exit]; ud2
@@ -315,9 +313,7 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
         for r in &c.relocs()[b.r0 as usize..b.r1 as usize] {
             let w = (r.at - b.start) as usize;
             let x = r.target & 0x3fff_ffff;
-            // `unwind_::begin` comes back if nobody wants to know: a `nop` of 5 bytes in place of the call.
-            if r.target == RPANIC | 3 && !full { unsafe { for (i, b) in [0x0f, 0x1f, 0x44, 0, 0].into_iter().enumerate() { *o.add(w + i).sub(1) = b; } } continue; }
-            let t = match r.target >> 30 { 0 if x & RINST == 0 && g.fns[x as usize].body == 0 && g.fns[x as usize].import & crate::attr::OWN == 0 => got + g.fns[x as usize].import as usize * 8, 1 => p.oaddr[x as usize] as usize, 2 => match x { 0 => panic, 1 => panic + TELL / 2, 2 => around + 32, 3 => part_of(3), _ => around + 80 }, _ => code(x) };
+            let t = match r.target >> 30 { 0 if x & RINST == 0 && g.fns[x as usize].body == 0 && g.fns[x as usize].import & crate::attr::OWN == 0 => got + g.fns[x as usize].import as usize * 8, 1 => p.oaddr[x as usize] as usize, 2 => match x { 0 => panic, 1 => panic + TELL / 2, _ => around + 32 }, _ => code(x) };
             // Code of an image that was made when `x` was only declared goes through a slot, which there is none of now: `call [rip + n]` and `mov r, [rip + n]`.
             if r.target >> 30 == 0 && x & RINST == 0 && g.fns[x as usize].body == 0 && x < g.base.fns && g.fns[x as usize].import & crate::attr::OWN != 0 {
                 unsafe { let p = o.add(w - 2); if *p == 0xff && *p.add(1) == 0x15 { *p = 0x67; *p.add(1) = 0xe8; } else if *p == 0x8b && *p.add(1) & 0xc7 == 5 { *p = 0x8d; } }
