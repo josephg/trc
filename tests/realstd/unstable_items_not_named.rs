@@ -15,6 +15,10 @@ impl<I: Iterator> Intersperse for I where I::Item: Clone {
 trait Own { fn is_none_or_zero(&self) -> bool; }
 impl Own for Option<u32> { fn is_none_or_zero(&self) -> bool { self.map_or(true, |x| x == 0) } }
 
+// The library has constants of these names, which need a feature.
+trait Bits: Sized { const SIGN_MASK: u32; const HALF: Self; fn sign() -> u32 { Self::SIGN_MASK } }
+impl Bits for f32 { const SIGN_MASK: u32 = 7; const HALF: f32 = f32::from_bits(f32::SIGN_MASK) * 0.0 + 0.5; }
+
 fn parse(s: &str) -> Result<u32, Box<dyn std::error::Error>> { let n: u32 = s.parse()?; if n > 9 { return Err(Box::new(io::Error::new(ErrorKind::InvalidInput, "large"))); } Ok(n) }
 const LEN: usize = size_of::<u64>() + "abc".len() + u8::MAX.count_ones() as usize;
 const BIG: u32 = match u32::from_str_radix("77", 8) { Ok(n) => n.wrapping_add(1), Err(_) => 0 };
@@ -37,6 +41,7 @@ fn main() {
     let mut m: HashMap<&str, u32> = HashMap::new();
     *m.entry("a").or_default() += 1;
     println!("{:?} {}", m, replace(&mut 5, 6));
+    println!("{} {} {}", f32::SIGN_MASK, <f32 as Bits>::sign(), f32::HALF);
     let mut f = std::pin::pin!(later());
     let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
     println!("{:?}", f.as_mut().poll(&mut cx));
