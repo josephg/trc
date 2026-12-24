@@ -146,6 +146,7 @@ impl<'g> Fx<'g> {
         let q = self.p;
         let (s, e, after) = self.expand();
         if s == e { fail(q, format!("expected {what}, found the end of a macro expansion")); }
+        if s == self.x.unfit.0 && what == "expression" { fail(self.x.unfit.1, "cannot use a `path` macro fragment here"); }
         self.x.depth += 1;
         let ns = std::mem::replace(&mut self.nostruct, false);
         self.p = s;

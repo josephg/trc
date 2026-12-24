@@ -971,6 +971,8 @@ impl Def_<'_> {
     fn modes(&mut self) {
         const fn m(l: &[u32]) -> u64 { let mut r = 0; let mut i = 0; while i < l.len() { r |= 1 << l[i]; i += 1; } r }
         const START: u64 = m(&[k::EOF, k::LC, k::RC, k::SEMI, k::FATARROW]);
+        const START_ONLY: u64 = m(&[k::EOF]);
+        const ARROW_ONLY: u64 = m(&[k::FATARROW]);
         const BEFORE: u64 = START | m(&[k::LP, k::LB, k::COMMA, k::EQ, k::COLON]);
         const BEHIND: u64 = m(&[k::EOF, k::RP, k::RB, k::RC, k::COMMA, k::SEMI, k::FATARROW]);
         let n = self.arm.out.len();
@@ -985,7 +987,7 @@ impl Def_<'_> {
             if b != !0 && b & m(&[k::SEMI]) != 0 { m2 |= ENDED; }
             if match self.arm.vars[v as usize].kind { fr::TY | fr::PATH => b != !0 && (b & m(&[k::LT, k::SHL, k::PATH]) != 0 || b & m(&[k::LC]) != 0 && a & m(&[k::SEMI, k::LC, k::RC]) == 0 /* no struct literal, unless as a statement */), fr::EXPR | fr::EXPR21 | fr::LITERAL => b & m(&[k::DOT, k::LP, k::LB]) != 0, fr::BLOCK => b != !0 && b & m(&[k::DOT, k::LP, k::LB]) != 0, fr::PAT | fr::PATP => a & m(&[k::AND, k::ANDAND, k::AT, k::KW]) != 0, _ => false } { m2 |= WRAP; }
             if b != !0 && b & m(&[k::EQEQ, k::NE, k::LT, k::GT, k::LE, k::GE]) != 0 { m2 |= CMP; }
-            if self.arm.vars[v as usize].kind == fr::BLOCK && i > 0 && match self.arm.out[i - 1] { Out::Run(s, n) => { let t = self.g.tok(s + n - 1); t == kw(s::UNSAFE) || t == k::COLON && if n > 1 { self.g.tok(s + n - 2) & 63 == k::LIFE } else { i > 1 && matches!(self.arm.out[i - 2], Out::Var(l, _) if self.arm.vars[l as usize].kind == fr::LIFETIME) } } _ => false } || self.arm.vars[v as usize].kind == fr::PATH && a == 1 << k::FATARROW && b == 1 << k::BANG /* `$m!(..)` is a call, but not where there must be an expression */ { m2 |= UNFIT; }
+            if self.arm.vars[v as usize].kind == fr::BLOCK && i > 0 && match self.arm.out[i - 1] { Out::Run(s, n) => { let t = self.g.tok(s + n - 1); t == kw(s::UNSAFE) || t == k::COLON && if n > 1 { self.g.tok(s + n - 2) & 63 == k::LIFE } else { i > 1 && matches!(self.arm.out[i - 2], Out::Var(l, _) if self.arm.vars[l as usize].kind == fr::LIFETIME) } } _ => false } || self.arm.vars[v as usize].kind == fr::PATH && matches!(a, START_ONLY | ARROW_ONLY) && b == 1 << k::BANG /* `$m!(..)` is a call, but not where there must be an expression */ { m2 |= UNFIT; }
             self.arm.out[i] = Out::Var(v, m2);
         }
     }
@@ -1046,6 +1048,8 @@ pub struct X<'g> {
     /// The piece, and the next free position in it.
     base: u32, end: u32, pos: u32,
     start: u32,
+    /// The last expansion that starts with `$p!`, where `$p` is a path, and where that is written: no expression.
+    pub unfit: (u32, u32),
     /// What this expansion is of; those in bodies, if there are foreign macros: start, end, and what they are of.
     call: u32, notes: Vec<(u32, u32, u64)>,
     cur: Vec<Th>, nxt: Vec<Th>, bb: Vec<Th>, ev: Vec<Ev>, order: Vec<u32>,
@@ -1074,7 +1078,7 @@ pub struct X<'g> {
     known: Box<[Cell<((u32, u32, u32), *const Macro)>]>,
 }
 impl<'g> X<'g> {
-    pub fn new(g: &'g G) -> Self { X { g, base: 0, end: 0, pos: 0, start: 0, call: 0, notes: vec![], cur: vec![], nxt: vec![], bb: vec![], ev: vec![], order: vec![], lv: vec![], reps: vec![], at: vec![], depth: 0, marks: false, far: 0, locals: vec![], home_of: vec![], module: 0, live: 0, scope: None, until: NONE, first: false, expr: false, home: Cell::new((NONE, false)), uses: vec![], known: vec![Cell::new(((NONE, 0, 0), std::ptr::null())); KNOWN].into() } }
+    pub fn new(g: &'g G) -> Self { X { g, base: 0, end: 0, pos: 0, start: 0, unfit: (0, 0), call: 0, notes: vec![], cur: vec![], nxt: vec![], bb: vec![], ev: vec![], order: vec![], lv: vec![], reps: vec![], at: vec![], depth: 0, marks: false, far: 0, locals: vec![], home_of: vec![], module: 0, live: 0, scope: None, until: NONE, first: false, expr: false, home: Cell::new((NONE, false)), uses: vec![], known: vec![Cell::new(((NONE, 0, 0), std::ptr::null())); KNOWN].into() } }
     /// Lints look at the expansions in bodies of the program once all are read.
     #[cold]
     #[inline(never)]
@@ -1553,7 +1557,10 @@ impl<'g> X<'g> {
                     let (l, n) = self.at[v as usize];
                     if l != x.depth { fail(self.spot(m, arm, i), format!("variable `{}` is still repeating at this depth", self.g.name(x.sym))); }
                     let (a, b) = self.lv[(x.base + l) as usize][n as usize];
-                    if mode & UNFIT != 0 && mode & INARG == 0 { fail(self.spot(m, arm, i), format!("cannot use a `{}` macro fragment here", self.g.frag_name(x.kind))); }
+                    if mode & UNFIT != 0 && mode & INARG == 0 {
+                        // At the start it depends on what the call is.
+                        if i == 0 && x.kind == fr::PATH { self.unfit = (self.pos, self.spot(m, arm, i)); } else { fail(self.spot(m, arm, i), format!("cannot use a `{}` macro fragment here", self.g.frag_name(x.kind))); }
+                    }
                     if mode & CMP != 0 && mode & INARG == 0 && matches!(x.kind, fr::EXPR | fr::EXPR21) { let mut sk = skim(self.g); sk.expr(a, false); if sk.cmp { fail(a, "comparison operators cannot be chained"); } }
                     self.fragment(a, b, x.kind, mode);
                     // A `let` that is a statement ends with it, also without a `;`.

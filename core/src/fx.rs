@@ -1869,6 +1869,8 @@ impl<'g> Fx<'g> {
         let own = |t: Ty| { let t = peel(t); self.adt_of(t).is_some_and(|a| a >= self.g.base.adts) || matches!(self.lk(t), Lt::Dyn(d, _) if mods(t) == 0 && self.g.shape(d).0 != NONE && self.g.shape(d).0 >= self.g.base.traits) };
         if tr <= CLONE { return own(args); }
         if tr <= FN || self.g.fn_ptr_trait(tr) || self.g.innate(tr).is_some() { return true; } // no other impls can come up: they are `#[fundamental]`
+        // `dyn A: Unsize<dyn B>` holds without an impl.
+        if self.g.traits[tr as usize].lang == La::UNSIZE as u8 + 1 { return false; }
         // The crate of the trait may add one unless a type of this crate is there.
         let old = tr < self.g.base.traits;
         if self.g.traits[tr as usize].np == 1 { return if old { own(args) } else { !self.is_var(peel(args)) }; }
@@ -2478,8 +2480,10 @@ impl<'g> Fx<'g> {
         self.mrlx = old;
         let (lv, known) = (self.lt.len(), (self.env.len(), self.seenp.len()));
         for i in gv..self.ltl.len() { if self.ltl[i] == NONE { let v = self.newvar(false); self.ltl[i] = v; } }
+        let old = std::mem::replace(&mut self.spec, true);
         self.fuel = FUEL;
         let ok = g.bounds.slice(b0 as usize, nb as usize).iter().filter(|b| b.tr & BIND == 0).all(|b| { let a = self.inst(b.args, gv as u32); if a & LOCAL != 0 { self.may(b.tr, a, 0) } else { g.follows(b.tr, a, &self.env, 0) } });
+        self.spec = old;
         self.ltl.truncate(gv); self.cut_lt(lv); self.cut_env(known.0); self.seenp.truncate(known.1);
         ok
     }
@@ -2541,8 +2545,11 @@ impl<'g> Fx<'g> {
             if t == NONE { let v = self.newvar(false); self.ltl[i] = v; continue; }
             if self.unsized_(t) && *rlx.get_or_insert_with(|| { let (mut r, mut s, mut l) = (0, 0, vec![]); g.generics(f.igt, |n, _| l.push(n)); let q = f.igt & !GC; self.relaxed_in(&l, &[(q, 0), (g.find_where(g.skip_angles(q)), u32::MAX)], &mut r, &mut s); r & !s }) >> (i - gv) & 1 == 0 { ok = false; }
         }
+        // Only a trial: nothing waits for what is cut off below.
+        let old = std::mem::replace(&mut self.spec, true);
         self.fuel = FUEL;
         ok = ok && g.bounds.slice(f.b0 as usize, f.nib as usize).iter().all(|b| { let a = self.inst(b.args, gv as u32); self.may(b.tr, a, 0) });
+        self.spec = old;
         self.ltl.truncate(gv); self.cut_lt(lv); self.cut_env(known.0); self.seenp.truncate(known.1);
         ok
     }
@@ -2562,6 +2569,7 @@ impl<'g> Fx<'g> {
         self.mat(f.self_ty, x, gv as u32);
         self.mrlx = old;
         for i in gv..gv + f.np as usize { if self.ltl[i] == NONE { let v = self.newvar(false); self.ltl[i] = v; } }
+        let old = std::mem::replace(&mut self.spec, true);
         self.fuel = FUEL;
         let (mut l, mut ok) = (vec![f.ret], true);
         while let Some(t) = l.pop() {
@@ -2570,6 +2578,7 @@ impl<'g> Fx<'g> {
             if let Tk::Proj(it, a) = g.tys[(t & BASE) as usize] { if !self.asks(a) { let (own, tr) = (self.own_split(it, a).0, g.atys[it as usize].tr); let a = self.inst(own, gv as u32); ok = ok && self.may(tr, a, 0); continue; } }
             l.extend(g.parts_of(t & BASE));
         }
+        self.spec = old;
         self.ltl.truncate(gv); self.cut_lt(lv); self.cut_env(known.0); self.seenp.truncate(known.1);
         ok
     }
