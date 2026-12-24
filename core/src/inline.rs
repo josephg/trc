@@ -77,7 +77,7 @@ enum Arg { Val(Ref, u32), Mem((Ref, u32), u32, Ty) }
 struct Ret { sret: (Ref, u32), gret: bool, l: (u32, u32), end: u32, single: bool }
 
 #[derive(Default)]
-struct State { /** See `select.rs`: arithmetic has no checks. */ wraps: bool, snaps: Vec<(u32, Ref)>, /** What is in memory, of this block: see `cell`. */ cells: Vec<Cell>, /** It has calls with `SIMDC`, see `merge`. */ vecs: bool, /** It copies something larger from a local to another, see `chain`. */ large: bool, ins: Vec<Inst>, /** `at` has places of what went before a loop, out of order. */ moved: bool, extra: Vec<u32>, locals: Vec<Loc>, bigs: Vec<i64>, gcalls: Vec<(u32, u32, u32)>, refs: Vec<u32>, map: Vec<(Ref, u32)>, subs: Vec<Sub>, stack: Vec<(u32, Ty)>, /** Per loop around here with a test that comes at its end: where that is in `old`, and the label of the body. `ends`: where loops end. */ tops: Vec<(u32, u32, u32)>, ends: Vec<u32>, /** Loops that `finish` turns, and those of them around here. */ turns: Vec<Turn>, turned: Vec<Turn>, args: Vec<Arg>, dead: bool, took: u32, calls: u32, /** What callees brought to it. */ frame: u32, out: Body, to: Vec<u32>, /// Of an instruction of the result: calls before it << 8 | loops around it.
+struct State { /** See `select.rs`: arithmetic has no checks. */ wraps: bool, snaps: Vec<(u32, Ref)>, /** What is in memory, of this block: see `cell`. */ cells: Vec<Cell>, /** It has calls with `SIMDC`, see `merge`. */ vecs: bool, /** It copies something larger from a local to another, see `chain`. */ large: bool, ins: Vec<Inst>, /** `at` has places of what went before a loop, out of order. */ moved: bool, extra: Vec<u32>, locals: Vec<Loc>, bigs: Vec<i64>, gcalls: Vec<(u32, u32, u32)>, refs: Vec<u32>, map: Vec<(Ref, u32)>, subs: Vec<Sub>, stack: Vec<(u32, Ty)>, /** Per loop around here with a test that comes at its end: where that is in `old`, and the label of the body. `ends`: where loops end. */ tops: Vec<(u32, u32, u32)>, ends: Vec<u32>, /** Loops that `finish` turns, and those of them around here. */ turns: Vec<Turn>, turned: Vec<Turn>, args: Vec<Arg>, dead: bool, /** The last code was `nowhere`: what is known at its end is not so where it jumped to. */ lost: bool, took: u32, calls: u32, /** What callees brought to it. */ frame: u32, out: Body, to: Vec<u32>, /// Of an instruction of the result: calls before it << 8 | loops around it.
     deep: Vec<u32>, open: Vec<u32>, /** See `home`: a local of the body that is copied, and what it is here. */ homes: Vec<(u32, u32)>,
     // See `split` and `values`.
     acc: Vec<Acc>, cops: Vec<Cop>, /** What is written, in order: a local, and if that is in memory where in it and as what type, or `NONE`: anywhere. */ sets: Vec<(u32, u32, Ty)>, lsets: Vec<(u32, u32)>, pos: Vec<u32>, parts: Vec<Part>, first: Vec<u32>, /** When a local got a part last, or stayed whole. */ when: Vec<u32>, split: bool,
@@ -100,6 +100,8 @@ struct Part { off: u32, size: u32, ty: Ty, loc: u32, sets: u32, next: u32 }
 struct Turn { at: u32, lab: u32, br: u32, jmp: u32, body: u32 }
 /// How many instructions such a test may have.
 const HEAD: usize = 6;
+/// See `nowhere`: how many instructions such a fn has.
+const SHORT: usize = 12;
 /// Where a jump leads: to `to`, or behind instruction `behind` of the old code; with a `test`: to the first if its outcome is `yes`, else to the other.
 struct Way { to: u32, behind: u32, test: Ref, yes: bool }
 /// A stretch of the new code in which each instruction is behind the one before, from `start` on. It comes behind instruction `end` of stretch `up`; the last
@@ -579,8 +581,8 @@ impl Inl {
                 }
                 op::TRAP => {
                     let k = self.s.ins.len();
-                    // Nothing gets here: a branch around it is always taken.
-                    if i.x == 1 && k != 0 && matches!(self.s.ins[k - 1].op, op::BRT | op::BRF) {
+                    // Nothing gets here: a branch around it is always taken. `values` can say more of it: see `nowhere`.
+                    if i.x == 1 && !(self.s.jump && self.s.known) && k != 0 && matches!(self.s.ins[k - 1].op, op::BRT | op::BRF) {
                         let j = self.s.ins[k - 1]; if j.a != NOREF && rk(j.a) == TMP { self.s.to[ri(j.a)] -= 1; }
                         self.s.ins[k - 1] = Inst { op: op::JMP, uses: 0, x: 0, ty: 0, a: j.b, b: 0 };
                     } else { self.put(op::TRAP, i.x, 0, i.a, i.b); self.say(told); }
@@ -1241,7 +1243,7 @@ impl Inl {
         }
     }
     /// A block starts. The place alone does not tell it from the last one: jumps that were not needed are taken away, and then two start at the same.
-    fn begin(&mut self) { self.s.block = self.s.ins.len() as u32; self.s.cells.clear(); }
+    fn begin(&mut self) { self.s.lost = false; self.s.block = self.s.ins.len() as u32; self.s.cells.clear(); }
     fn jump_to(&mut self, l: u32) {
         self.s.refs[l as usize] += 1; self.s.sure = false;
         self.s.tick += 1;
@@ -1291,7 +1293,7 @@ impl Inl {
     }
     /// Takes a jump away that leads to label `l`, which comes next. True if nothing else jumps there: then nothing changes on the way.
     fn falls(&mut self, l: u32) -> bool {
-        if !self.s.dead { return false; }
+        if !self.s.dead || self.s.lost { return false; }
         let mut j = self.s.ins.len();
         while j > 0 && self.s.ins[j - 1].op == op::NOP { j -= 1; }
         if j == 0 || self.s.ins[j - 1].op != op::JMP || self.s.ins[j - 1].a != l { return false; }
@@ -1440,6 +1442,7 @@ impl Inl {
                 op::LOAD => { let q = self.hit((i.a, i.b))?; let v = self.held(q.loc, sets); if v != NOREF && kind(g, q.ty) != kind(g, i.ty) { match self.cval(v) { Some(c) if (kind(g, q.ty) | kind(g, i.ty)) & FL == 0 => { let c = wrap(c, kind(g, i.ty)); self.imm(c) } _ => NOREF } } else if v == NOREF && kind(g, q.ty) == kind(g, i.ty) { mk(LOC, q.loc) } else { v } }
                 op::STORE => { let v = any!(i.b); let q = self.hit((i.a, i.x as u32))?; if v == NOREF || kind(g, q.ty) != kind(g, i.ty) || sets.len() > 5 { return None; } sets.push((q.loc, v, q.sets == 1)); continue; }
                 op::SET => { let v = any!(i.b); if v == NOREF || sets.len() > 5 { return None; } sets.push((i.a, v, false)); continue; }
+                op::COPY => { if !self.parts_ahead(&i, sets) { return None; } continue; }
                 op::JMP => { let p = self.s.pos[i.a as usize] as usize; if p <= k || self.head(p) { return None; } k = p; continue; }
                 op::BRT | op::BRF => {
                     let c = val!(i.a); if c == NOREF { return None; }
@@ -1460,13 +1463,34 @@ impl Inl {
                 op::CAST => { let v = val!(i.a); if v == NOREF { v } else { match self.cval(v) { Some(c) if (kind(g, i.ty) | kind(g, i.b)) & FL == 0 => { let c = crate::ir::fcast(c, kind(g, i.b), kind(g, i.ty)); self.imm(c) } _ => NOREF } } }
                 op::NOT if i.ty == t::BOOL => { let v = val!(i.a); if v == NOREF { v } else { match self.cval(v) { Some(c) => mk(IMM, c as u32 ^ 1), _ if !(rk(i.a) == TMP && tv[..nt].iter().position(|x| x.0 == ri(i.a)).is_some_and(|x| not >> x & 1 != 0)) => { not |= 1 << nt; v } _ => NOREF } } }
                 op::WADD | op::WSUB | op::EQ..=op::GE | op::AND | op::OR | op::XOR => { let (x, y) = (val!(i.a), val!(i.b)); if x == NOREF || y == NOREF { NOREF } else { match (self.cval(x), self.cval(y)) { (Some(x), Some(y)) => match fold(i.op, x, y, kind(g, i.ty)) { Some(v) => self.imm(v), _ => NOREF },
-                    (_, Some(c)) if self.s.jump && rk(x) == TMP && matches!(i.op, op::EQ | op::NE) => match self.is(x, c) { Some(v) => mk(IMM, (v == (i.op == op::EQ)) as u32), _ => NOREF },
+                    (_, Some(c)) if self.s.jump && rk(x) == TMP && matches!(i.op, op::EQ | op::NE) => match self.is(x, c) {
+                        Some(v) => mk(IMM, (v == (i.op == op::EQ)) as u32),
+                        // Which of the two tests an `Ordering` is made of it is.
+                        _ => match self.ordering(x) { Some((gt, lt)) if i.op == op::EQ && (c == 1 || c == -1) => if c == 1 { gt } else { lt }, _ => NOREF },
+                    },
                     _ => NOREF } } }
                 _ => return None,
             };
             if nt == 8 { return None; }
             tv[nt] = (k, v, 0); nt += 1;
         }
+    }
+    /// A copy from one split local to another, on the way: what each part of the target is set to. Not if there are many, or if one is taken as another type.
+    fn parts_ahead(&mut self, i: &Inst, sets: &mut Vec<(u32, Ref, bool)>) -> bool {
+        let e = i.a as usize;
+        let [d, doff, s, soff] = [0, 1, 2, 3].map(|j| self.s.extra[e + j]);
+        if !self.is_split(d) || !self.is_split(s) || d == s { return false; }
+        let end = doff + self.g.layout(i.ty).size;
+        let mut p = self.s.first[ri(d)];
+        while p != 0 {
+            let q = self.s.parts[p as usize - 1]; p = q.next;
+            if q.off < doff || q.off + q.size > end { continue; }
+            let Some(f) = self.hit((s, q.off - doff + soff)) else { return false };
+            if kind(self.g, f.ty) != kind(self.g, q.ty) || sets.len() > 5 { return false; }
+            let v = self.held(f.loc, sets);
+            sets.push((q.loc, if v == NOREF { mk(LOC, f.loc) } else { v }, q.sets == 1));
+        }
+        true
     }
     /// Is the label there the start of a loop? Nobody jumps over it into the loop.
     fn head(&self, k: usize) -> bool { k > 0 && { let i = self.s.old[k - 1]; i.op == MARK && i.a == 1 } }
@@ -1490,7 +1514,7 @@ impl Inl {
     }
     /// At label `l`: a branch to it over a jump is turned around, and the jump goes. True if nothing else jumps to `l`.
     fn turn(&mut self, l: u32) -> bool {
-        if !self.s.dead || !self.s.jump { return false; }
+        if !self.s.dead || !self.s.jump || self.s.lost { return false; }
         let mut j = self.s.ins.len(); let mut at = [0; 2];
         for a in &mut at { loop { if j == 0 { return false; } j -= 1; if self.s.ins[j].op != op::NOP { break; } if self.s.ins[j].a != 0 { return false; } } *a = j; }
         let (y, x) = (self.s.ins[at[0]], self.s.ins[at[1]]);
@@ -1513,6 +1537,7 @@ impl Inl {
         if let Some(w) = if self.s.known { self.ahead(l, sets) } else { None } {
             // A value that is itself changed on the way would be read too late.
             if !sets.iter().enumerate().any(|(n, x)| rk(x.1) == LOC && sets[..n].iter().any(|y| mk(LOC, y.0) == x.1)) {
+                if w.test == NOREF && self.never(if w.behind == NONE { self.s.pos[w.to as usize] } else { w.behind + 1 }) && self.nowhere() { return; }
                 for n in 0..sets.len() { let x = sets[n]; self.assign(x.0, x.1, false); }
                 if w.test != NOREF { let l = self.end_of(w.to); self.branch(w.test, w.yes, l); }
                 let to = if w.behind == NONE { self.end_of(w.to) } else { self.label_after(w.behind) };
@@ -1521,6 +1546,41 @@ impl Inl {
         }
         let l = self.end_of(l);
         self.jump_to(l); self.put(op::JMP, 0, 0, l, 0); self.s.dead = true;
+    }
+    /// If `x` is `(a > b) - (a < b)`, which the library makes an `Ordering` of: the two tests.
+    fn ordering(&self, x: Ref) -> Option<(Ref, Ref)> {
+        let i = self.s.ins[ri(x)];
+        if i.op != op::WSUB { return None; }
+        let test = |r: Ref, o: u8| {
+            if rk(r) != TMP { return None; }
+            let i = self.s.ins[ri(r)];
+            let r = if i.op == op::CAST && rk(i.a) == TMP { i.a } else { r };
+            (self.s.ins[ri(r)].op == o).then_some(r)
+        };
+        let (gt, lt) = (test(i.a, op::GT)?, test(i.b, op::LT)?);
+        let (p, q) = (self.s.ins[ri(gt)], self.s.ins[ri(lt)]);
+        ((p.a, p.b, p.ty) == (q.a, q.b, q.ty) && kind(self.g, p.ty) & FL == 0).then_some((gt, lt))
+    }
+    /// Is it said of what is at `k` of the old code that nothing gets there (`unreachable_unchecked`)?
+    fn never(&self, k: u32) -> bool {
+        if !self.s.jump || k == 0 { return false; }
+        self.s.old[k as usize..].iter().find(|i| i.op != op::LABEL && !(i.op == op::NOP && i.a == 0)).is_some_and(|i| i.op == op::TRAP && i.x == 1)
+    }
+    /// Nothing gets here. If there is only a little behind a branch, it always jumps, and that goes.
+    fn nowhere(&mut self) -> bool {
+        if !self.s.jump || self.s.dead || self.s.block == 0 { return false; }
+        let k = self.s.block as usize - 1;
+        let b = self.s.ins[k];
+        if !matches!(b.op, op::BRT | op::BRF) { return false; }
+        // Who takes in something like `unwrap_unchecked` can learn from the test, so it stays there.
+        if !self.path.is_empty() && self.s.old.len() <= SHORT { return false; }
+        if !self.s.ins[k + 1..].iter().all(|i| select::empty(i) || i.op == op::LABEL && self.s.refs[i.a as usize] == 0 || i.op == op::SET || i.op == op::LOAD || select::cheap(i.op)) { return false; }
+        for j in k + 1..self.s.ins.len() { self.s.uncount(j); self.s.ins[j] = select::EMPTY; }
+        self.s.uncount(k);
+        self.s.ins[k] = Inst { op: op::JMP, uses: 0, x: 0, ty: 0, a: b.b, b: 0 };
+        // What is known now is not so at the label.
+        (self.s.dead, self.s.lost) = (true, true);
+        true
     }
     /// The end of a loop whose test is in `from..=t`, and whose body is behind label `l`.
     fn bottom(&mut self, from: usize, t: usize, l: u32, sets: &mut Vec<(u32, Ref, bool)>) {
@@ -1549,7 +1609,9 @@ impl Inl {
                 if let Some(v) = self.is(c, 1) { if v == (i.op == op::BRT) { self.go(i.b, sets); } return; }
                 let mut yes = i.op == op::BRT; let mut c = c;
                 if self.s.jump && rk(c) == TMP { let x = self.s.ins[ri(c)]; if x.op == op::NOT && x.ty == t::BOOL && rk(x.a) == TMP { (c, yes) = (x.a, !yes); if let Some(v) = self.is(c, 1) { if v == yes { self.go(i.b, sets); } return; } } }
-                let l = self.end_of(i.b); self.branch(c, yes, l);
+                let l = self.end_of(i.b);
+                if self.never(self.s.pos[l as usize]) { let f = self.fact(c, !yes); if f.r != NOREF { self.s.facts.push(f); } return; }
+                self.branch(c, yes, l);
             }
             op::SET => { let v = self.now(i.b); self.assign(i.a, v, false); }
             op::LOAD => {
@@ -1568,7 +1630,7 @@ impl Inl {
             }
             op::COPY => self.move_(&i),
             op::RET | op::RETG => { let (x, y) = (self.now(i.a), self.now(i.b)); self.u(x); self.u(y); self.put(i.op, i.x, i.ty, x, y); self.s.dead = true; }
-            op::TRAP => { self.put(op::TRAP, i.x, 0, i.a, i.b); self.say_old(); self.s.dead = true; }
+            op::TRAP => { if i.x == 1 && self.nowhere() { return; } self.put(op::TRAP, i.x, 0, i.a, i.b); self.say_old(); self.s.dead = true; }
             op::CHKIDX..=op::CHKNE => {
                 let (x, y) = (self.now(i.a), self.now(i.b));
                 if let (Some(p), Some(q)) = (self.cval(x), self.cval(y)) { if holds(i.op, p, q) { return; } }
@@ -1596,6 +1658,14 @@ impl Inl {
                 if matches!(o, op::EQ | op::NE) && rk(x) == TMP { if let Some(v) = self.cval(y).and_then(|c| self.is(x, c)) { self.s.vals[k] = mk(IMM, (v == (o == op::EQ)) as u32); return; } }
                 // A test of the outcome of a test.
                 if matches!(o, op::EQ | op::NE) && rk(x) == TMP { if let Some(c @ 0..=1) = self.cval(y) { let z = self.s.ins[ri(x)].op; if (op::EQ..=op::GE).contains(&z) || z == op::ISVAR { self.s.vals[k] = if (c == 1) == (o == op::EQ) { x } else { self.u(x); self.put(op::NOT, 0, t::BOOL, x, 0) }; return; } } }
+                // A test of an `Ordering` is one of what was compared.
+                if (op::EQ..=op::GE).contains(&o) && rk(x) == TMP { if let (Some(c), Some((gt, _))) = (self.cval(y), self.ordering(x)) {
+                    let to = match (o, c) { (_, 0) => o, (op::EQ, 1) => op::GT, (op::NE, 1) => op::LE, (op::EQ, -1) => op::LT, (op::NE, -1) => op::GE, _ => op::NOP };
+                    let c = self.s.ins[ri(gt)];
+                    // Neither side has changed since.
+                    let kept = self.same(op::GT, c.ty, c.a, c.b) == Some(gt) || rk(c.a) != LOC && rk(c.b) != LOC;
+                    if to != op::NOP && kept { self.s.vals[k] = self.one(to, c.ty, c.a, c.b); return; }
+                } }
                 // Not the outcome of a test.
                 if o == op::XOR && i.ty == t::BOOL && self.s.jump && rk(x) == TMP && self.cval(y) == Some(1) { self.s.vals[k] = match self.is(x, 1) { Some(v) => mk(IMM, !v as u32), _ => { self.u(x); self.put(op::NOT, 0, t::BOOL, x, 0) } }; return; }
                 // The opposite was asked before.
@@ -1685,7 +1755,7 @@ impl Inl {
         s.log.clear(); s.grave.clear(); s.cps.clear(); s.als.clear(); s.after.clear(); s.aft = NONE; s.facts.clear(); s.snaps.clear(); s.jumps.clear(); s.jumps.resize(s.refs.len(), Jump::default());
         s.pos.clear(); s.pos.resize(s.refs.len(), 0);
         for (k, i) in s.old.iter().enumerate() { if i.op == op::LABEL { s.pos[i.a as usize] = k as u32; } }
-        (s.dead, s.block, s.tick) = (false, 0, 0); s.cells.clear();
+        (s.dead, s.lost, s.block, s.tick) = (false, false, 0, 0); s.cells.clear();
         s.runs.clear(); s.runs.push(Run::default()); (s.mem, s.memory) = (0, 0); s.gen += 1; s.had.resize(256, Had::default()); s.ver.clear(); s.ver.resize(nl, 0); s.inl.clear(); s.inl.resize(nl, 0); s.loops = 0; s.free = 0..0;
         s.stack.clear(); s.tops.clear(); s.ends.clear();
         if s.lift {
@@ -2052,6 +2122,8 @@ impl Inl {
             while nd < s.due.len() && s.due[nd].0 <= k as u32 { up = s.due[nd].1; nd += 1; }
             if o.due.last().map_or(NONE, |d| d.1) != up && throws(i.op) { o.due.push((p, up)); }
             { while ac < at.len() && (at[ac].i as usize) < k { ac += 1; } if let Some(a) = at.get(ac) { if a.i as usize == k { o.at.push(At { i: p, ..*a }); } } }
+            // A test for what never happens goes there.
+            if i.op == op::TRAP && i.x == 1 { cost = cost.saturating_sub(3); }
             // What it adds where it is taken in: the jumps to its end and what puts the result together mostly go there.
             cost += match i.op { op::LABEL | op::RET | op::RETG | op::JMP | op::SETVAR => 0, op::STORE => (i.a != sret || sret == NOREF) as u32, _ => 1 };
             out[p as usize] = i; deep[p as usize] = ncall << 8 | stack.len() as u32; p += 1;

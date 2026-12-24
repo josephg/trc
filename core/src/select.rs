@@ -8,15 +8,15 @@ const EXTRA: usize = 3; const PICKS: usize = 2;
 /// Of a `SET`: it happens if the `WHEN` before it says yes, or no. Those for yes come first.
 pub const IF: u16 = 1; pub const UNLESS: u16 = 2;
 
-const EMPTY: Inst = Inst { op: op::NOP, uses: 0, x: 0, ty: 0, a: 0, b: 0 };
+pub const EMPTY: Inst = Inst { op: op::NOP, uses: 0, x: 0, ty: 0, a: 0, b: 0 };
 
 /// One side of a branch: what it computes, then the locals that it sets.
 #[derive(Default)]
 struct Arm { calc: Vec<u32>, sets: Vec<u32>, /** The first instruction behind it. */ end: usize }
 
-fn empty(i: &Inst) -> bool { i.op == op::NOP && i.a == 0 }
+pub fn empty(i: &Inst) -> bool { i.op == op::NOP && i.a == 0 }
 /// Costs little, and nothing happens if it is computed in vain.
-fn cheap(o: u8) -> bool { matches!(o, op::WMUL | op::WADD | op::WSUB | op::AND | op::OR | op::XOR | op::EQ..=op::GE | op::NOT | op::WNEG | op::CAST | op::PADD | op::ELEM) }
+pub fn cheap(o: u8) -> bool { matches!(o, op::WMUL | op::WADD | op::WSUB | op::AND | op::OR | op::XOR | op::EQ..=op::GE | op::NOT | op::WNEG | op::CAST | op::PADD | op::ELEM) }
 
 impl Inl {
     /// Changes the branches of the body in `ins` that only choose.
@@ -35,7 +35,7 @@ impl Inl {
             match i.op {
                 op::SET => found = true,
                 op::JMP => return true,
-                op::LABEL => return found,
+                op::LABEL => return found || i.a == self.s.ins[k].b,
                 op::DIV | op::REM | op::SHL | op::SHR => {}
                 o if o == op::NOP || cheap(crate::cg::wraps(o)) || READS[o as usize] & 8 != 0 && self.s.to[j] == 0 => {}
                 _ => return false,
@@ -47,16 +47,17 @@ impl Inl {
     fn unneeded(&mut self) {
         let s = &mut *self.s;
         for k in (0..s.ins.len()).rev() {
-            let mut i = s.ins[k];
+            let i = s.ins[k];
             let gone = if READS[i.op as usize] & 8 != 0 { s.to[k] == 0 } else { i.op == op::SET && s.locals[i.a as usize].reads == 0 && s.locals[i.a as usize].flags & MEM == 0 };
             if !gone { continue; }
-            let (to, locals) = (&mut s.to, &mut s.locals);
-            each_ref(&mut i, &mut s.extra, |r| match rk(*r) { TMP => to[ri(*r)] -= 1, LOC => locals[ri(*r)].reads -= 1, _ => {} });
+            s.uncount(k);
             s.ins[k] = EMPTY;
         }
     }
     fn choose(&mut self, k: usize) {
         let i = self.s.ins[k];
+        // A branch to where it goes on anyway.
+        if self.leads(k + 1, i.b) { self.s.uncount(k); self.s.ins[k] = EMPTY; self.s.refs[i.b as usize] -= 1; return; }
         if i.a == NOREF || rk(i.a) != TMP { return; }
         let Some(one) = self.arm(k + 1) else { return };
         let next = self.s.ins.get(one.end).copied().unwrap_or(EMPTY);
@@ -150,6 +151,11 @@ impl Inl {
     }
 }
 impl State {
+    /// Instruction `k` uses nothing any more.
+    pub fn uncount(&mut self, k: usize) {
+        let (to, locals) = (&mut self.to, &mut self.locals);
+        each_ref(&mut { self.ins[k] }, &mut self.extra, |r| match rk(*r) { TMP => to[ri(*r)] -= 1, LOC => locals[ri(*r)].reads -= 1, _ => {} });
+    }
     /// Is there a change of what is due in a panic close behind `k`? It is noted by the number of the instruction.
     fn due_near(&self, k: usize) -> bool { let i = self.due.partition_point(|d| (d.0 as usize) < k); self.due.get(i).is_some_and(|d| (d.0 as usize) < k + 16) }
 }

@@ -1,7 +1,7 @@
 # Taking in small fns, splitting locals, known values (`core/src/inline.rs`)
 
 Items 1, 2, 5, 7 and 11 of docs/research/runtime.md in one pass over the finished IR of a fn, just before code is made of it. Only with `-O`, or with the flags
-`inline`, `split`, `values`, `cse`, `jumps`, `loops`, `drops` (SPEC 8.5). Without them nothing of it runs.
+`inline`, `split`, `values`, `cse`, `jumps`, `loops`, `drops`, `select` (SPEC 8.5). Without them nothing of it runs.
 
 ## The walks
 | walk | does | cost |
@@ -9,6 +9,7 @@ Items 1, 2, 5, 7 and 11 of docs/research/runtime.md in one pass over the finishe
 | `expand` (A) | copies the body; in place of a call the finished body of the callee, with what is passed in place of its parameters. Folds constants. Addresses stay a base and an offset (`(Ref, u32)`) and become an instruction only where one is needed as a value. Tests and sets of enum tags become loads, tests and stores. Notes every access to a local in memory, and what each loop changes | one visit per instruction |
 | `split` | a local whose address is never a value and whose accesses fit in parts that do not overlap becomes one local per part; copies pass parts from one to the other until nothing changes | per access |
 | `values` (B) | forwards once: what each local holds, compares that were made before, joins, jumps to a test that is decided. The state goes back by a log, not by copies | one visit per instruction, one per jump |
+| `selects` (`select.rs`) | `if c { n = x }` and `if c { n = x } else { m = y }`, with at most 3 cheap instructions that cannot panic and 2 locals to set, become the instructions, the test, `WHEN` and `SET`s that depend on it (`cmov`, `csel`). In a body that is taken in elsewhere `expand` makes a branch of it again. What is computed in vain may be 0, so it must not have the type of a reference | a quick look at each branch, two walks if one of them may do |
 | `finish` (C) | backwards: what nobody needs goes. Forwards: writes the result by the rules of ir.rs (uses, ranges, what crosses labels and calls, hints), so the back ends need not know of the pass | two visits |
 
 ## Within `values`
@@ -72,4 +73,5 @@ For a program with a `HashMap` on the real std 182 callees are finished in place
 - With `-drops` such bodies are left alone, as are always those with `N_ENV` or `N_STATE`.
 
 ## Open
+- `select` cannot help where a filter skips a round of a loop, as that is a jump back and not a choice (`iter`), nor with floats.
 - `read_volatile` and `write_volatile` stay calls that the pass does not look into.

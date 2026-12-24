@@ -22,6 +22,12 @@ Compile time: the part of a `-O -j1` compile that is saved without the pass, cyc
 | floats | +1.3 % (0.6 to 1.9) | trace +18, vec_matrix +11 | -0.4 / +0.4 % |
 | arrays | +0.5 % (-0.1 to 1.1), unresolved | grid +14 | -0.3 / +0.4 % |
 
+`select` came later (branches that only choose become conditional moves), measured on 24 Dec 2026 on the ten programs of `bench/runtime` with the most to
+choose, `--std real`, 8 layouts, cycles with it against without: sieve 0.71 (0.68 to 0.75), sort 0.88 (0.88 to 0.89), vec_sort 0.91 (0.91 to 0.92), modular 0.96
+(0.96 to 0.97), grid 0.98 (0.97 to 0.99), hash 1.02 (1.00 to 1.03), particles 1.02 (1.01 to 1.03); recurse, format and parse unresolved. sieve's part
+needs the multiplication by 3 as an addition (`lea`), which both sides had: before, the choice cost as much time as the wrong guesses did.
+It is on with `-O`.
+
 All stay on: only `inline` has a large cost, and it brings the most.
 
 ## Against rustc -O2
