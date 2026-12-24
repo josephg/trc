@@ -29,17 +29,19 @@ pub fn symbols(g: &G, batches: &[Batch], bases: &[usize], ipos: &[u32], fnpos: &
     // Those that stand for a fn come behind it, and go.
     for (i, k) in ipos.iter().enumerate() { if *k != u32::MAX { l.push((bases[*k as usize] as u32, RINST | i as u32)); } }
     for (i, x) in more.iter().enumerate() { l.push((x.0 as u32, NONE - i as u32)); }
+    crate::subt(" symbols: found");
     l.sort_unstable();
     l.dedup_by_key(|x| x.0);
     let n = l.len().div_ceil(SHARE);
     let next = AtomicUsize::new(0);
     let parts: Vec<Mutex<(Vec<u32>, Vec<u8>)>> = (0..n).map(|_| Mutex::default()).collect();
     par(if n < 2 { 1 } else { threads.min(n) }, |_| {
-        let mut w = Writer { g, out: vec![], paths: HashMap::default(), end: 0 };
+        let mut w = Writer { g, out: vec![], paths: HashMap::default(), types: HashMap::default(), end: 0 };
         loop {
             let i = next.fetch_add(1, Relaxed);
             if i >= n { break; }
-            let mut starts = vec![];
+            let mut starts = Vec::with_capacity(SHARE);
+            w.types.clear();
             for x in &l[i * SHARE..((i + 1) * SHARE).min(l.len())] {
                 starts.push(w.out.len() as u32);
                 if NONE - x.1 < more.len() as u32 { w.put(more[(NONE - x.1) as usize].1); } else { w.code(x.1); }
@@ -48,6 +50,7 @@ pub fn symbols(g: &G, batches: &[Batch], bases: &[usize], ipos: &[u32], fnpos: &
             *parts[i].lock().unwrap() = (starts, std::mem::take(&mut w.out));
         }
     });
+    crate::subt(" symbols: names");
     let (mut all, mut text) = (Vec::with_capacity(l.len()), vec![0]);
     for (i, p) in parts.into_iter().enumerate() {
         let (starts, names) = p.into_inner().unwrap();
@@ -69,7 +72,9 @@ struct Writer<'a> {
     g: &'a G,
     out: Vec<u8>,
     /// The paths of modules that were asked for.
-    paths: HashMap<u32, String>,
+    paths: HashMap<u32, String, Bh>,
+    /// Where in `out` a type stands that has been written whole.
+    types: HashMap<Ty, (u32, u32), Bh>,
     /// Where the name that is written has to end.
     end: usize,
 }
@@ -152,6 +157,14 @@ impl Writer<'_> {
             self.put(["", "&", "&mut ", "*const ", "*mut "][k as usize]);
             return self.ty(i, env);
         }
+        if t < t::NPRIM || g.hasp(t) { return self.ty1(t, env); }
+        if let Some(&(a, b)) = self.types.get(&t) { return self.out.extend_from_within(a as usize..b as usize); }
+        let start = self.out.len();
+        self.ty1(t, env);
+        if self.out.len() <= self.end { self.types.insert(t, (start as u32, self.out.len() as u32)); }
+    }
+    fn ty1(&mut self, t: Ty, env: &Env) {
+        let g = self.g;
         match g.tys[t as usize] {
             Tk::Param(i) if (i as usize) < env.args.len() => self.ty(env.args[i as usize], env.up.unwrap_or(&NOTHING)),
             Tk::Struct(a) | Tk::Enum(a) => { let a = &g.adts[a as usize]; self.item(a.module, a.name); }
