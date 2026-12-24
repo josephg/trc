@@ -78,7 +78,6 @@ pub struct Drops {
     pub under: bool,
     pub extm: bool, // the next temporary is of that kind
     sup: bool, // the next `let` is a `super let`
-    pub shown: Option<(E, E)>, // see `Fx::asserted`
     pub lim: u32,
     /// `Sch::tail` of what becomes due now, or `LABT`.
     pub tail: u32,

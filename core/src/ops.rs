@@ -132,7 +132,7 @@ impl<'g> Fx<'g> {
     /// `l` was read from `place`: again, if calls or stores have come since `t0`.
     #[cold]
     #[inline(never)]
-    pub(super) fn reread(&mut self, place: E, l: E, t0: u32) -> E {
+    fn reread(&mut self, place: E, l: E, t0: u32) -> E {
         if !matches!(place.v(), Var(_) | L(..)) || self.last_side < t0 && self.last_call < t0 { return l; }
         let l = self.glance(place);
         if self.is_open_ptr(l.ty()) { self.unpack(l) } else { l }
@@ -172,10 +172,10 @@ impl<'g> Fx<'g> {
     /// A comparison with a left operand that is not builtin; the cursor is after the operator.
     #[cold]
     #[inline(never)]
-    pub(super) fn over_cmp(&mut self, tk: u32, l: E, how: u32) -> E {
+    pub(super) fn over_cmp(&mut self, tk: u32, l: E) -> E {
         if self.tl_on { self.tl.take_as(trail::K::Look); }
         self.gated("this comparison");
-        let (late, st, at) = (how != 0, self.st, self.p - 1);
+        let (st, at) = (self.st, self.p - 1);
         let o = (tk - k::EQEQ) as u8 + op::EQ;
         let lt = self.sh(l.ty());
         let tag = self.cmp_tag(o, lt);
@@ -188,37 +188,13 @@ impl<'g> Fx<'g> {
         if self.tl_on { self.tl.take_as(trail::K::Look); }
         self.st = st;
         let r = if w != NONE && self.sh(r.ty()) == t::NEVER { self.coerce(r, w) } else { r };
-        // `assert_eq!` would print them.
-        if late { let d = self.lang(La::DEBUG); self.oblige(d, lt, self.p - 1); self.oblige(d, r.ty(), self.p - 1); }
         // Only of raw pointers does `==` alone take the values; all others are borrowed.
-        if tag || mods(lt) != 0 && (late || self.der(lt).0 <= MUTREF) { l = self.reread(place, l, t0); }
-        let (l, r) = if late { match self.asserted(how, l, r, t0) { Ok(x) => x, Err(e) => return e } } else { (l, r) };
+        if tag || mods(lt) != 0 && self.der(lt).0 <= MUTREF { l = self.reread(place, l, t0); }
         if tag && self.unify(lt, r.ty()) { let r = self.glance(r); let b = self.s(r); let a = self.s(l); self.hz(a, t0); return E::new(t::BOOL, S(self.bin(o, lt, a, b))); }
         // The operands are borrowed as they stand, however far the comparison looks through them.
         if self.incl { for e in [place, r] { if let L(p, q) = e.v() { let t = self.sh(e.ty()); if mods(t) != 0 { self.note_all(p, q, t); } } } }
         self.hzv(l.v(), t0);
-        if late { self.cmp_places(o, l, r) } else { self.for_op(at, |f| f.cmp_places(o, l, r)) }
-    }
-    /// `l` and `r`, about to be compared, are what `assert_eq!` or the like prints if it comes to that. `how`: see `mac::PRELUDE`. Plain integers with no message
-    /// are compared by the check itself, whose result is then known (`Err`).
-    pub(super) fn asserted(&mut self, how: u32, l: E, r: E, t0: u32) -> Result<(E, E), E> {
-        if !self.g.loud || self.cmode || self.dead { return Ok((l, r)); }
-        self.hzv(l.v(), t0);
-        let ty = self.sh(l.ty());
-        if how < 7 && (ty == t::BOOL || (t::I8..=t::USIZE).contains(&ty) || ty & LOCAL != 0 && mods(ty) == 0 && matches!(self.lt[(ty & (LOCAL - 1)) as usize], Lt::IntVar)) && self.same(ty, r.ty()) == 2 {
-            let (a, b) = (self.s(l), self.s(r));
-            let eq = how == 5;
-            if self.b.cval(a).is_none() || self.b.cval(b).is_none() { self.e2(if eq { op::CHKEQ } else { op::CHKNE }, ty, a, b); self.tell(if eq { pn::EQ } else { pn::NE }); return Err(E::new(t::BOOL, S(self.imm(eq as i64)))); }
-        }
-        let x = (self.stay(l), self.stay(r));
-        self.d.shown = Some(x);
-        Ok(x)
-    }
-    /// `e` so that it can be used in another block.
-    fn stay(&mut self, e: E) -> E {
-        let e = if let Var(_) = e.v() { self.rv(e) } else { e };
-        let f = |s: &mut Self, r: Ref, ty: Ty| if rk(r) == TMP { let l = s.newlocal(ty, 0); s.set(l, r); mk(LOC, l) } else { r };
-        E::new(e.ty(), match e.v() { S(a) => S(f(self, a, e.ty())), F(a, n) => { let w = if self.wide(e.ty()) { t::U64 } else { t::USIZE }; let a = f(self, a, w); F(a, f(self, n, w)) } L(p, o) => L(f(self, p, t::USIZE), o), M(p, o) => M(f(self, p, t::USIZE), o), v => v })
+        self.for_op(at, |f| f.cmp_places(o, l, r))
     }
     /// Compares two places or values, whatever they are.
     pub(super) fn cmp_places(&mut self, o: u8, mut l: E, mut r: E) -> E {
@@ -596,7 +572,7 @@ impl<'g> Fx<'g> {
         let t = &self.g.traits[tr as usize];
         let on = |b0: u32, nb: u32| self.g.bounds.slice(b0 as usize, nb as usize).iter().map(|b| b.tr).find(|t| t & BIND == 0 && *t != self.lang(La::TSIZED));
         let r = self.g.atys[(t.t0 + 1) as usize];
-        let (Some(from), Some(res)) = (on(t.b0, t.ns), on(r.b0, r.nb)) else { fail(self.p, "the traits of `?` are not those of the real core") };
+        let (Some(from), Some(res)) = (on(t.b0, t.ns), on(r.b0, r.nb)) else { fail(self.p, "the traits of `?` are not those of the core of Rust") };
         (from, res)
     }
     /// `e?` by the methods of `Try` and `FromResidual`.

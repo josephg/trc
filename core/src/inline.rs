@@ -153,8 +153,8 @@ impl Inl {
         let g = self.g;
         let p = if f & CLOF != 0 { g.clo_ir(f & !CLOF, &mut self.first) } else {
             let x = &g.fns[f as usize];
-            // With a global allocator others stand for these, also in the code of the image, which knows nothing of it.
-            if (0..4).any(|i| g.lang[La::RALLOC as usize + i] == f) || matches!(x.import, 5..=9) { return None; }
+            // With a global allocator these have another body, also in the code of the image, which knows nothing of it.
+            if matches!(x.import, 5..=9) { return None; }
             // These look at who calls them, or are something else than what is written there.
             if x.intr == intr::CALLER || g.of_linker(x.intr) { return None; }
             if f < NBF || x.body == 0 || x.cabi || x.vari || x.opaques != 0 && !self.known(f) || x.inl & NEVER != 0 && g.tok(x.body) >> 6 > 1 /* `cold_path` has nothing in it */ || self.volatile.contains(&x.name) { return None; }
@@ -618,7 +618,7 @@ impl Inl {
                 op::ACONST => { let t = rt(i.b); let v = crate::ceval::inst(g, i.a, t); let v = &g.kinsts[v as usize]; if v.over { self.put(op::TRAP, 0, 0, 0, 0); self.s.dead = true; continue; } let v = self.imm(v.val); (v, 0) }
                 op::ACADDR | op::FNADDR => { let t = rt(i.b); if i.op == op::ACADDR && g.kinsts[crate::ceval::inst(g, i.a, t) as usize].over { self.put(op::TRAP, 0, 0, 0, 0); self.s.dead = true; continue; } (self.put(i.op, 0, ty, i.a, t), 0) }
                 op::FCONST => { let v = b.cval(if kind(g, ty) == KF32 { i.b } else { i.a }).unwrap(); (self.imm(v), 0) }
-                op::SIZEOF => { if i.uses != 0 || i.a == intr::SAME as u32 { let v = g.about(i.a, ty); (self.imm(v), 0) } else { continue } }
+                op::SIZEOF => { if i.uses != 0 { let v = g.about(i.a, ty); (self.imm(v), 0) } else { continue } }
                 op::NOP | op::INITP | op::MOVEP | op::VARP => continue,
                 op::DROP => {
                     if !g.needs_drop(ty) || i.x & DF_ONCE != 0 && g.consumed(ty) || self.idle(ty, 0) { continue; }
@@ -2759,7 +2759,7 @@ impl State {
 struct Walk { m0: usize, s0: usize, l0: u32, /** The same for nodes, `kept` and paths. */ n0: usize, k0: usize, p0: u32, /** What is due around it. */ up: u32 }
 fn kind(g: &G, t: Ty) -> u8 { if t == NONE || mods(t) != 0 { 15 } else { let k = g.layout(t).kind; if k == 0 { 15 } else { k } } }
 /// Does the check `o` hold for these?
-fn holds(o: u8, p: i64, q: i64) -> bool { match o { op::CHKIDX => (p as u64) < q as u64, op::CHKLE => p as u64 <= q as u64, op::CHKEQ => p == q, _ => p != q } }
+fn holds(o: u8, p: i64, q: i64) -> bool { match o { op::CHKIDX => (p as u64) < q as u64, op::CHKLE => p as u64 <= q as u64, _ => p != q } }
 /// Does nothing that comes after `o` follow it?
 fn ends(o: u8) -> bool { matches!(o, op::JMP | op::RET | op::RETG | op::TRAP) }
 /// The type of operand `r`, for wasm: `NONE` is an address.

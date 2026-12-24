@@ -6,7 +6,7 @@ tools/upstream_log.py brings these together with the baselines in the history of
   --remote HOST   also take HOST:src/derust/upstream-runs.tsv (default: simbox; '' for none)
 
 Columns: time (of the run, of a baseline that of its commit), commit (that was tested; `+`: with changes that are in no commit), commit_time, branch, source (`run` or
-`baseline`), system, suite, options (`shim`: --shim; `helpers`: with the C fns of rust_test_helpers, which made 37 more tests pass with the same compiler;
+`baseline`), system, suite, options (`shim`: once more with a stand-in for the library, until 2026-12-25; `helpers`: with the C fns of rust_test_helpers, which made 37 more tests pass with the same compiler;
 `tests-VERSION`: from which version of rustc the tests are; without it: the checkout of its 1.103 development version of 2026-12-22;
 `rulesN`: how the runner judges, see RULES in tools/upstream.py; without it: the first rules), files, tests, relevant, pass, percent (of the relevant), wrong_accept (invalid programs that are accepted), wrong_run (wrong results),
 wrong_crash, gap (needs a feature that is missing), weak (rejected with another message than wanted), filter (`-`: the whole suite). `-`: not known.
@@ -31,7 +31,7 @@ def take(text, where):
 if os.path.exists(out): take(open(out).read(), out) # keeps runs whose log is gone
 for c in git('log', 'HEAD', '--format=%h %cI', '--abbrev=12', '--', 'tests/upstream').splitlines():
     sha, when = c.split(' ')
-    for f in git('diff-tree', '--root', '-m', '--no-commit-id', '--name-only', '-r', sha, '--', 'tests/upstream').split():
+    for f in git('diff-tree', '--root', '-m', '--no-commit-id', '--name-only', '--diff-filter=d', '-r', sha, '--', 'tests/upstream').split():
         if f.endswith('bugs.txt'): continue
         head = git('show', f'{sha}:{f}').split('\n', 2); n = ast.literal_eval(re.search(r'\{.*\}', head[1]).group())
         g = lambda k: n.get(k, 0); tests = sum(n.values()); rel = tests - g('skip'); ok = g('pass') + g('shim')
