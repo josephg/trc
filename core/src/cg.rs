@@ -110,6 +110,11 @@ pub trait Emit: Sized {
     /// Jumps are patched later: those to labels are in `fix`, to the end in `rets`, to the panic routine in `cold`.
     fn jump(&mut self, b: &Ir, l: u32);
     fn branch(&mut self, g: &G, b: &Ir, ins: Inst);
+    /// Tests a condition that is not one of floats: the flags that say that it is true, or whether it always is.
+    fn test(&mut self, g: &G, b: &Ir, a: Ref) -> Result<bool, u32>;
+    /// d = s if the flags say `cc`; and a constant into `d` that leaves them alone.
+    fn pick(&mut self, d: u32, s: u32, cc: u32);
+    fn set_const(&mut self, d: u32, v: i64);
     fn jump_end(&mut self);
     fn jump_cold(&mut self);
     /// The end of the program, as `intrinsics::abort` wants it.
@@ -655,6 +660,7 @@ impl<I> Cg<I> where Cg<I>: Emit {
                 op::CALL | op::CALLG => { self.call(g, b, i); }
                 op::RET2 => if ins.uses != 0 { let r = self.dst(b, i); self.mov(r, Self::R1); self.fin(b, i, r); },
                 op::BRT | op::BRF => self.branch(g, b, *ins),
+                op::WHEN => { i = self.when(g, b, i); continue; }
                 op::SET => {
                     let l = ins.a as usize;
                     let h = self.home[l];
@@ -1134,6 +1140,29 @@ impl<I> Cg<I> where Cg<I>: Emit {
         self.tag(k, Self::A, r, off + o as i32);
         let c = self.among(k, Self::A, v, n);
         Err(if matches!(is, Is::In(..)) { c } else { c ^ 1 })
+    }
+    /// The `WHEN` at `i` and what depends on it. All that it does between the test and the last choice leaves the flags alone.
+    fn when(&mut self, g: &G, b: &Ir, i: usize) -> usize {
+        let is = self.test(g, b, b.insts[i].a);
+        let no = b.insts[i].x == 0;
+        let mut j = i + 1;
+        while let Some(x) = b.insts.get(j).filter(|x| x.op == op::SET && x.x == crate::inline::select::COND) {
+            let (l, v) = (x.a as usize, b.cval(x.b));
+            let h = self.home[l];
+            self.cur = j as u32;
+            let s = match v { Some(0) if Self::HAS_ZR => Self::ZR, Some(v) => { self.set_const(Self::B, v); Self::B } None => self.ireg(b, x.b, Self::B) };
+            if h != i32::MAX && is != Ok(no) {
+                if (0..32).contains(&h) { self.clob(j, h as u32); }
+                let d = if (0..32).contains(&h) { h as u32 } else { Self::A };
+                match is {
+                    Ok(_) => self.mov(d, s),
+                    Err(cc) => { if d == Self::A { if h < 0 { self.mem(false, self.kinds[l], d, Self::SP, !h); } else { self.mov(d, h as u32); } } self.pick(d, s, cc ^ no as u32); }
+                }
+                if d == Self::A { if h < 0 { self.mem(true, self.kinds[l], d, Self::SP, !h); } else { self.mov(h as u32, d); } }
+            }
+            j += 1;
+        }
+        j
     }
     /// `BRT` or `BRF` on an `ISVAR`.
     pub fn branch_variant(&mut self, g: &G, b: &Ir, c: Inst, ins: Inst) {

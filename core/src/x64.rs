@@ -404,6 +404,16 @@ impl Emit for Cg<X64> {
             self.to_label(b, ins.b, Self::cc(c.op, k) ^ f);
         } else { let r = self.reg(b, ins.a, A); self.rr(0, 0x85, r, r); self.to_label(b, ins.b, NE ^ f); }
     }
+    fn test(&mut self, g: &G, b: &Ir, a: Ref) -> Result<bool, u32> {
+        let c = b.insts[ri(a)];
+        if rk(a) != TMP || c.x != FUSED { let r = self.reg(b, a, A); self.rr(0, 0x85, r, r); return Err(NE); }
+        if c.op == op::ISVAR { return self.on_variant(g, b, c); }
+        let k = self.k(g, b, c.ty);
+        self.cmp(b, k, c.a, c.b);
+        Err(Self::cc(c.op, k))
+    }
+    fn pick(&mut self, d: u32, s: u32, cc: u32) { self.rr(W, 0x400f | cc << 8, d, s); }
+    fn set_const(&mut self, d: u32, v: i64) { if v != 0 { return self.movi(d, v); } self.rr(0, 0xc7, 0, d); self.e(0, 4); }
     fn jump_end(&mut self) { self.e(0xe9, 5); self.rets.push(self.code.n as u32 - 4); }
     fn halt(&mut self) { self.e(0x0b0f, 2); } // ud2
     fn jump_cold(&mut self) { self.trap(); self.site(Site { at: 0, i: self.cur, x: self.opnds.0, y: self.opnds.1 }); }

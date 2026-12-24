@@ -378,7 +378,7 @@ fn map(g: &G, batches: &[Batch], bases: &[usize], ipos: &[u32], fnpos: &VArr<(u3
     let none = g.intern_tuple(&[]);
     for f in 0..g.fns.len() as u32 {
         let (b, at) = fnpos[f as usize];
-        if g.fns[f as usize].body != 0 && b != LATE && (b as usize) < batches.len() && (batches[b as usize].start..batches[b as usize].end).contains(&at) { put(bases[b as usize] + (at - batches[b as usize].start) as usize, name(f, none)); }
+        if g.fns[f as usize].body != 0 && (b, at) != (0, 0) && b != LATE && (b as usize) < batches.len() && (batches[b as usize].start..batches[b as usize].end).contains(&at) { put(bases[b as usize] + (at - batches[b as usize].start) as usize, name(f, none)); }
     }
 }
 /// The address of the code `t` (`Reloc::target`); of an imported fn, that of its stub.

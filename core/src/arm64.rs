@@ -248,6 +248,16 @@ impl Emit for Cg<Arm64> {
             else { self.cmp(b, k, c.a, c.b); let cc = Self::cc(c.op, k) ^ !t as u32; self.to_label(b, ins.b, 0x54000000 | cc); }
         } else { let r = self.reg(b, ins.a, A); self.to_label(b, ins.b, 0x34000000 | (t as u32) << 24 | r); }
     }
+    fn test(&mut self, g: &G, b: &Ir, a: Ref) -> Result<bool, u32> {
+        let c = b.insts[ri(a)];
+        if rk(a) != TMP || c.x != FUSED { let r = self.reg(b, a, A); self.w(0x7100001f | r << 5); return Err(NE); } // cmp w, #0
+        if c.op == op::ISVAR { return self.on_variant(g, b, c); }
+        let k = self.k(g, b, c.ty);
+        self.cmp(b, k, c.a, c.b);
+        Err(Self::cc(c.op, k))
+    }
+    fn pick(&mut self, d: u32, s: u32, cc: u32) { self.w(0x9a800000 | d | s << 5 | cc << 12 | d << 16); } // csel d, s, d, cc
+    fn set_const(&mut self, d: u32, v: i64) { self.movi(d, v); }
     fn jump_end(&mut self) { self.rets.push(self.code.n as u32); self.w(0x14000000); }
     fn halt(&mut self) { self.w(0xd4200020); } // brk #1
     fn jump_cold(&mut self) { self.cold_at(self.code.n as u32); self.w(0x14000000); }

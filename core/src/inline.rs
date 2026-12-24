@@ -7,6 +7,8 @@
 //! others, so it is the same whoever makes it (`callee1`).
 use crate::{glob::*, ir::*};
 use std::sync::atomic::{AtomicUsize, Ordering::*};
+#[path = "select.rs"]
+pub mod select;
 
 /// Marks where a loop starts and ends: `a` = 1 or 2.
 const MARK: u8 = op::NOP;
@@ -44,7 +46,7 @@ fn g_vec(g: &G, t: Ty) -> bool { let l = g.layout(t); l.size == 16 && l.align() 
 /// Is there something to drop in `b`, or on the way of a panic through it?
 pub fn busy(g: &G, b: &Ir) -> bool { b.ndrops != 0 && b.drops(g) || b.nodes.iter().any(|n| n.x & N_STATE != 0 || n.x & N_TO == 0 && g.needs_drop(res(g, b.ltres, n.ty))) }
 /// May a panic come out of it?
-fn throws(o: u8) -> bool { READS[o as usize] & 8 == 0 && !matches!(o, op::STORE | op::SET | op::COPY | op::FILL | op::LABEL | op::JMP | op::BRT | op::BRF | op::RET | op::RETG | op::RET2 | op::NOP | op::DSET | op::SETVAR | op::FENCE | op::ALOAD..=op::ACAS) }
+fn throws(o: u8) -> bool { READS[o as usize] & 8 == 0 && !matches!(o, op::STORE | op::SET | op::WHEN | op::COPY | op::FILL | op::LABEL | op::JMP | op::BRT | op::BRF | op::RET | op::RETG | op::RET2 | op::NOP | op::DSET | op::SETVAR | op::FENCE | op::ALOAD..=op::ACAS) }
 /// Not of `STORE` and `COPY`: may it write to memory?
 fn writes(o: u8) -> bool { matches!(o, op::FILL | op::CALL | op::CALLG | op::DSET | op::SETVAR | op::PICK | op::DROP | op::FENCE | op::ALOAD..=op::ACAS) }
 #[inline(always)]
@@ -308,7 +310,32 @@ impl Inl {
     /// The address as a value.
     #[inline(always)]
     fn solid(&mut self, a: (Ref, u32)) -> Ref { if a.1 == 0 { a.0 } else { self.u(a.0); self.put(op::PADD, 0, 0, a.0, a.1) } }
-    fn load(&mut self, a: (Ref, u32), o: u32, t: Ty) -> Ref { if rk(a.0) == ADDR { self.s.acc.push(Acc { l: ri(a.0) as u32, off: a.1.wrapping_add(o), ty: t, w: false }); } else { self.u(a.0); } self.put(op::LOAD, 0, t, a.0, a.1.wrapping_add(o)) }
+    fn load(&mut self, a: (Ref, u32), o: u32, t: Ty) -> Ref { if let Some(v) = self.of_const(a.0, a.1.wrapping_add(o), t) { return v; } if rk(a.0) == ADDR { self.s.acc.push(Acc { l: ri(a.0) as u32, off: a.1.wrapping_add(o), ty: t, w: false }); } else { self.u(a.0); } self.put(op::LOAD, 0, t, a.0, a.1.wrapping_add(o)) }
+    /// What is at `a` + `o`, if that is within the value of a const: a `const { .. }` in a fn with parameters is such.
+    fn of_const(&mut self, a: Ref, o: u32, t: Ty) -> Option<Ref> {
+        if rk(a) != TMP || a == NOREF || t == NONE { return None; }
+        let i = self.s.ins[ri(a)];
+        if i.op != op::ACADDR { return None; }
+        let (g, k) = (self.g, kind(self.g, t));
+        if mods(t) != 0 || k == 0 || k & FL != 0 || !(t::BOOL..t::STR).contains(&t) { return None; }
+        let v = crate::ceval::inst(g, i.a, i.b);
+        if g.kinsts[v as usize].holds != 0 { return None; }
+        let (ob, n) = (g.ob(crate::ceval::obj(g, v) as usize), 1 << (k & 3));
+        if ob.var || ob.unset.iter().any(|r| r.0 < o + n && o < r.1) || ob.relocs.iter().any(|r| r.0 < o + n && o < r.0 + 8) { return None; }
+        let mut b = [0; 8];
+        b[..n as usize].copy_from_slice(ob.bytes.get(o as usize..(o + n) as usize)?);
+        Some(self.imm(wrap(i64::from_le_bytes(b), k)))
+    }
+    /// The outcome of `x o y`, if `y` alone tells it: `x` itself or 0.
+    fn neutral(&self, o: u8, t: Ty, x: Ref, y: Ref) -> Option<Ref> {
+        let c = self.cval(y)?;
+        if !(0..=1).contains(&c) || x == NOREF || !matches!(rk(x), TMP | LOC) || kind(self.g, t) & FL != 0 { return None; }
+        match (o, c) {
+            (op::REM, 1) | (op::WMUL | op::MUL | op::AND, 0) => Some(mk(IMM, 0)),
+            (op::MUL | op::WMUL | op::DIV, 1) | (op::ADD | op::SUB | op::WADD | op::WSUB | op::OR | op::XOR | op::SHL | op::SHR, 0) => Some(x),
+            _ => None,
+        }
+    }
     fn store(&mut self, a: (Ref, u32), t: Ty, v: Ref) { let a = if a.1 > 65535 { (self.solid(a), 0) } else { a }; if rk(a.0) == ADDR { self.s.acc.push(Acc { l: ri(a.0) as u32, off: a.1, ty: t, w: true }); self.s.sets.push((ri(a.0) as u32, a.1, t)); } else { self.u(a.0); self.wild(); } self.u(v); self.put(op::STORE, a.1 as u16, t, a.0, v); }
     /// Notes for the loops around it that something that is no local may be written.
     fn wild(&mut self) { if self.s.sets.last().is_none_or(|x| x.0 != NONE) { self.s.sets.push((NONE, 0, NONE)); } }
@@ -460,7 +487,10 @@ impl Inl {
         let due: &[(u32, u32)] = if g.unwinds { b.due } else { &[] };
         if b.ndrops != 0 || !due.is_empty() { self.s.nmap.resize(w.n0 + b.nodes.len(), NONE - 1); self.owing(b, &w, own.is_some()); }
         let held = self.s.kept.len() > w.k0;
+        let (mut when, mut omit) = (NONE, false);
         for (n, i) in b.insts.iter().enumerate() {
+            let cond = i.op == op::SET && i.x == select::COND;
+            if !cond { omit = false; if when != NONE { self.put(op::LABEL, 0, 0, when, 0); when = NONE; } }
             if self.s.homes.len() > h0 && !self.s.dead && i.op != op::RET2 && n != 0 { if n > 1 && b.insts[n - 1].op == op::RET2 { self.home(b, &w, n - 2, h0); } self.home(b, &w, n - 1, h0); }
             if held && !self.s.dead && i.op != op::RET2 && n != 0 { if n > 1 && b.insts[n - 1].op == op::RET2 { self.hold(b, &w, mk(TMP, n as u32 - 2)); } self.hold(b, &w, mk(TMP, n as u32 - 1)); }
             while n as u32 >= lend { self.s.open.pop(); self.mark(2); lend = if self.s.open.len() > o0 { *self.s.open.last().unwrap() } else { u32::MAX }; }
@@ -485,6 +515,13 @@ impl Inl {
                     if let Some(v) = self.cval(c) { if (v != 0) == (i.op == op::BRT) { self.jmp(l); } continue; }
                     self.s.refs[l as usize] += 1; self.u(c); self.put(i.op, 0, 0, c, l); continue;
                 }
+                // A branch again, until all is in place.
+                op::WHEN => {
+                    let c = self.m(b, &w, i.a);
+                    if let Some(v) = self.cval(c) { omit = (v != 0) != (i.x == 1); continue; }
+                    when = self.label(); self.s.refs[when as usize] += 1; self.u(c); self.put(if i.x == 1 { op::BRF } else { op::BRT }, 0, 0, c, when); continue;
+                }
+                op::SET if cond && omit => continue,
                 op::SET => { let v = self.m(b, &w, i.b); let x = self.sub(b, s0, i.a as usize);
                     if b.stops && !x.mem && rk(i.b) == TMP && b.insts[ri(i.b)].op == op::LOAD { if b.locals[i.a as usize].ty == NONE { self.s.locals[ri(x.r)].ty = rt(b.insts[ri(i.b)].ty); } if !self.s.homes[h0..].iter().any(|h| h.0 == i.a) { self.s.homes.push((i.a, ri(x.r) as u32)); } }
                     if x.mem { self.store((x.r, x.off), x.ty, v); } else { self.set(ri(x.r) as u32, v); } if held { self.hold(b, &w, mk(LOC, i.a)); } continue; }
@@ -580,6 +617,7 @@ impl Inl {
                     // The checks of a fn go with it.
                     if (b.lib & crate::pre::NOCHK != 0 || self.s.lib & !b.lib & crate::pre::CHECKED != 0) && kind(g, ty) & FL == 0 { o = crate::cg::wraps(o); if matches!(o, op::SHL | op::SHR) { y = self.within(y, 8 << (kind(g, ty) & 3)); } }
                     if o <= op::GE { if let (Some(p), Some(q)) = (self.cval(x), self.cval(y)) { let k = kind(g, ty); if let Some(v) = fold(o, p, q, k).filter(|v| k & FL == 0 || o >= op::EQ || !nan(*v, k)) { let v = self.imm(v); self.s.map[w.m0 + n] = (v, 0); continue; } } }
+                    if let Some(v) = self.neutral(o, ty, x, y).filter(|v| rk(*v) != LOC) { self.s.map[w.m0 + n] = (v, 0); continue; }
                     if (op::CHKIDX..=op::CHKNE).contains(&o) { if let (Some(p), Some(q)) = (self.cval(x), self.cval(y)) { if holds(o, p, q) { continue; } } }
                     if m & 1 != 0 { self.u(x); } if m & 2 != 0 { self.u(y); }
                     if writes(o) { self.wild(); }
@@ -1510,6 +1548,7 @@ impl Inl {
             op::LOAD => {
                 if let Some(q) = self.hit((i.a, i.b)) { let v = self.read(q.loc, k); let w = self.conv(v, q.ty, i.ty); self.s.vals[k] = w; return; }
                 let (a, o) = self.place(i.a, i.b);
+                if let Some(v) = self.of_const(a, o, i.ty) { self.s.vals[k] = v; return; }
                 if !self.s.cells.is_empty() { if let Some(v) = self.cell(a, o, i.ty) { self.s.vals[k] = v; return; } }
                 if rk(a) == ADDR { if let Some(v) = self.same(op::LOAD, i.ty, a, o) { self.s.vals[k] = v; return; } let v = self.put(op::LOAD, 0, i.ty, a, o); self.had(op::LOAD, i.ty, a, o, ri(v) as u32, v); self.s.vals[k] = v; } else { self.s.vals[k] = self.one(op::LOAD, i.ty, a, o); }
                 self.keep(a, o, i.ty, self.s.vals[k]);
@@ -1545,6 +1584,7 @@ impl Inl {
             o if o <= op::GE => {
                 let (x, y) = (self.now(i.a), self.now(i.b));
                 if let (Some(p), Some(q)) = (self.cval(x), self.cval(y)) { let t = kind(g, i.ty); if let Some(v) = fold(o, p, q, t).filter(|v| t & FL == 0 || o >= op::EQ || !nan(*v, t)) { self.s.vals[k] = self.imm(v); return; } }
+                if let Some(v) = self.neutral(o, i.ty, x, y) { self.s.vals[k] = if rk(v) == LOC { self.read(ri(v) as u32, k) } else { v }; return; }
                 if x == y && (op::EQ..=op::GE).contains(&o) && x != NOREF && kind(g, i.ty) & FL == 0 { self.s.vals[k] = mk(IMM, matches!(o, op::EQ | op::LE | op::GE) as u32); return; }
                 if matches!(o, op::EQ | op::NE) && rk(x) == TMP { if let Some(v) = self.cval(y).and_then(|c| self.is(x, c)) { self.s.vals[k] = mk(IMM, (v == (o == op::EQ)) as u32); return; } }
                 // A test of the outcome of a test.
@@ -1776,6 +1816,7 @@ impl Inl {
         }
         let found = self.split();
         if found || self.s.known { self.values(); }
+        if self.opt.has(crate::opt::SELECT) && g.pw == 8 { self.selects(); }
         self.finish(b);
         if *crate::verify::ON { crate::verify::verify(g, &self.s.out.ir(), "after inlining"); }
     }
@@ -1980,7 +2021,7 @@ impl Inl {
             match i.op { op::SET => i.a = loc!(i.a) as u32, op::LABEL | op::JMP => i.a = lab!(i.a), op::BRT | op::BRF => i.b = lab!(i.b), _ => {} }
             // Hints are for values with one use.
             if i.op == op::SET && rk(i.b) == TMP && ri(i.b) == last && out[last].uses == 1 && i.a < (HINT - HLOC) as u32 && out[last].x == 0 && out[last].op != op::RET2 { out[last].x = HLOC + i.a as u16; }
-            if matches!(i.op, op::BRT | op::BRF) && rk(i.a) == TMP && ri(i.a) == last && out[last].uses == 1 && out[last].x == 0 && ((op::EQ..=op::GE).contains(&out[last].op) || out[last].op == op::ISVAR) { out[last].x = FUSED; }
+            if matches!(i.op, op::BRT | op::BRF | op::WHEN) && rk(i.a) == TMP && ri(i.a) == last && out[last].uses == 1 && out[last].x == 0 && ((op::EQ..=op::GE).contains(&out[last].op) && (i.op != op::WHEN || kind(g, out[last].ty) & FL == 0) || out[last].op == op::ISVAR) { out[last].x = FUSED; }
             let mut ncall = o.ncalls;
             match i.op {
                 op::STORE | op::SETVAR => { does |= goes(i.a); if rk(i.a) == ADDR { o.locals[ri(i.a)].flags &= !READ; } }
