@@ -173,11 +173,13 @@ impl Inl {
     /// Is it known what is behind an `impl Trait` in `f`? For a library it is, and the code that is made for its image has to be that which a program would make.
     fn known(&self, f: u32) -> bool { let g = self.g; f & CLOF == 0 && (g.old.making || f < g.base.fns && g.seen.load(Relaxed)) }
     /// What `f` makes; nothing if it cannot, which who asks for code of it will tell.
-    fn with(&mut self, f: impl FnOnce(&'static G, &mut crate::fx::Fx<'static>) -> *const Kept) -> Option<&'static Kept> {
+    pub fn with(&mut self, f: impl FnOnce(&'static G, &mut crate::fx::Fx<'static>) -> *const Kept) -> Option<&'static Kept> {
         let g = self.g;
         let fx = self.first.get_or_insert_with(|| crate::fx::Fx::new(g));
         match crate::guard(|| f(g, fx)) { Ok(k) => Some(unsafe { &*k }), Err(_) => { self.first = None; None } }
     }
+    /// See `Fx::relaxed_of`.
+    pub fn relaxed(&mut self, f: u32) -> u64 { let g = self.g; self.first.get_or_insert_with(|| crate::fx::Fx::new(g)).relaxed_of(f as usize) }
     fn limit(&self, f: u32) -> usize { let g = self.g; if f & CLOF != 0 || f < g.base.fns || f >= *g.dfn0 || g.fns[f as usize].inl & HINT_ != 0 { if self.few { FEW } else { HINTED }.max(self.limit) } else { self.limit } }
     /// The finished body of `f` for arguments `t` (a tuple type), if it is small enough to be made and calls itself nowhere, not through others either.
     pub fn callee(&mut self, f: u32, t: Ty) -> Option<&'static Kept> {
@@ -250,9 +252,8 @@ impl Inl {
             let mut own = self.own.pop().unwrap_or_default();
             let new = self.pool.pop().unwrap_or_default();
             let old = std::mem::replace(&mut self.s, new);
-            // With its small callees in it, but not the second body for arguments without a size.
             let k0 = k;
-            let k = if raw.is_some_and(|r| std::ptr::eq(r, k)) { self.flat(f, k).filter(|k| !crate::is_open(g, k, t)).unwrap_or(k) } else { k };
+            let k = if made { k } else { let wide = raw.is_some_and(|r| !std::ptr::eq(r, k)); self.flat(f, k, wide).filter(|k| wide || !crate::is_open(g, k, t)).unwrap_or(k) };
             let args = if t == t::UNIT { self.empty } else { t };
             let mut b = k.instance(g, args, &mut own);
             // `flat` keeps nothing of what is dropped when.

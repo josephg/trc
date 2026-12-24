@@ -416,7 +416,7 @@ fn instances<C: Gen>(g: &'static G, cgs: &Mutex<Vec<(usize, C)>>, out: &VArr<lin
                             depends(b.lib);
                             c.depth(ins.depth);
                             if *DUMP { b.dump(g, &format!("instance {}", if ins.f & CLOF != 0 { "closure" } else { g.name(g.fns[ins.f as usize].name) })); }
-                            if let Some(x) = inl.as_mut().filter(|_| std::ptr::eq(raw, b0)) { if !inline::busy(g, &b) { if let Some(k) = x.flat(ins.f, raw).filter(|k| !is_open(g, k, args)) {
+                            if let Some(x) = inl.as_mut().filter(|_| std::ptr::eq(raw, b0)) { if !inline::busy(g, &b) { if let Some(k) = x.flat(ins.f, raw, false).filter(|k| !is_open(g, k, args)) {
                                 let mut own = ir::Own::default(); tried = true;
                                 if let Some(b) = x.top(ins.f, &k.instance(g, args, &mut own)) { depends(b.lib); if *DUMP { b.dump(g, "better"); } c.func(g, &b, false); return; }
                             } } }
