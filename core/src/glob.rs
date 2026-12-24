@@ -199,7 +199,7 @@ pub mod intr { pub const SIZE: u8 = 1; pub const ALIGN: u8 = 2; pub const NEEDS_
     pub const ALOAD: u8 = 29; pub const ASTORE: u8 = 30; pub const AXCHG: u8 = 31; pub const AADD: u8 = 32; pub const AAND: u8 = 33; pub const AMAX: u8 = 36; pub const AUMAX: u8 = 38; pub const AUMIN: u8 = 39; pub const ACAS: u8 = 40; pub const ACASW: u8 = 41; pub const FENCE: u8 = 42; pub const CFENCE: u8 = 43;
     pub const WADD: u8 = 44; pub const WMUL: u8 = 46; pub const UADD: u8 = 47; pub const UMUL: u8 = 49; pub const OFFSET: u8 = 50; pub const ELEM: u8 = 51; pub const READ: u8 = 52; pub const TYPE_NAME: u8 = 53; pub const DISCR: u8 = 54; pub const OFLOW: u8 = 55; pub const UB: u8 = 56; /* `Location::caller`; `panic::locate`, which the linker makes; `panic::stop`: the end */ pub const CALLER: u8 = 245; pub const LOCATE: u8 = 246; pub const STOP: u8 = 247; /* `intrinsics::abort` */ pub const HALT: u8 = 232; pub const PANICF: u8 = 253; /** `unwind_::attempt`, which the linker makes. The number of `NAME`, which no fn has. */ pub const TRY: u8 = 236; pub const BEGIN: u8 = 235; pub const ENDS: u8 = 234;
     /// Only for lib/intrins.rs: is a constant being computed (by `SIZEOF`); the number of a variant.
-    pub const CONSTS: u8 = 239; pub const NUMBER: u8 = 238; /* what the lanes of a vector are */ pub const LANES: u8 = 233; /* `write_box_via_move`: `import` is the fn with its body */ pub const TWIN: u8 = 237; /* `const_eval_select` */ pub const CHOOSE: u8 = 231; /* `intrinsics_::nowhere`: nothing gets there */ pub const NOWHERE: u8 = 230;
+    pub const CONSTS: u8 = 239; pub const NUMBER: u8 = 238; /* what the lanes of a vector are */ pub const LANES: u8 = 233; /* `write_box_via_move`: `import` is the fn with its body */ pub const TWIN: u8 = 237; /* `const_eval_select` */ pub const CHOOSE: u8 = 231; /* `aggregate_raw_ptr` and `ptr_metadata`: of what is known to be two words nothing has to go through memory */ pub const PAIR: u8 = 228; pub const META: u8 = 229; /* `intrinsics_::nowhere`: nothing gets there */ pub const NOWHERE: u8 = 230;
     // `NonNull` and `Unique` of the real core, structs of one word: the word passes on, is read behind a reference, moves by so many elements, is compared.
     pub const WORD: u8 = 60; pub const WORDAT: u8 = 61; pub const WORDADD: u8 = 62; pub const WORDEQ: u8 = 63;
     // Not known, but looked at: `ord_lint`, those of `core::intrinsics` that only programs with a feature may name.
@@ -434,6 +434,8 @@ pub struct G {
     pub libs: Mutex<Vec<(u32, String, u64)>>,
     /// Are there static libraries, which may call fns of ours?
     pub has_static: Phase<bool>,
+    /// May names of crates be in the root besides those of the library: was this one given others, or stands on some?
+    pub others: Phase<bool>,
     /// See `ctor_fn`.
     pub ctors: Mutex<HashMap<Def, u32>>,
     pub modules: VArr<Module>,
@@ -834,6 +836,8 @@ impl G {
         let i = if i < self.base.insts && self.insts[i as usize].depth & (crate::pre::LAX | crate::pre::STRICT) != 0 || self.twins() { self.twin(i) } else { i };
         if i < self.base.insts && self.unfit(i) { self.again(i, depth) } else { i }
     }
+    /// Its number, if there is one.
+    pub fn peek(&self, f: u32, args: Ty) -> Option<u32> { self.instmap.find(mix((f as u64) << 32 | args as u64, 0x9E37_79B9_7F4A_7C15), |i| { let x = &self.insts[i as usize]; (x.f, x.args) == (f, args) }) }
     pub fn push_inst(&self, f: u32, args: Ty, depth: u32) -> u32 {
             if depth > 128.max(self.mac.limit.load(Relaxed)) { self.halt.store(true, Relaxed); fail(self.ftok(f), "reached the recursion limit while instantiating a generic function"); }
             let x = self.insts.alloc(1);
@@ -1055,6 +1059,13 @@ impl G {
         if r != 1 || self.hasp(t) { unsafe { AtomicU8::from_ptr(self.nds.spot(t as usize)).fetch_or(r + 1, Relaxed); } }
         r
     }
+    /// Does it depend on an associated type if dropping a value of the generic type `t` does anything, as that of `Peekable<I>` with an `I::Item`? What the arguments need does not tell then.
+    #[cold]
+    pub fn nd_items(&self, t: Ty, seen: &mut Vec<Ty>) -> bool {
+        if self.nd(t) != 1 || seen.contains(&t) { return false; }
+        seen.push(t);
+        match self.tys[t as usize] { Tk::Proj(..) => true, Tk::Param(_) => false, Tk::Array(e, _) | Tk::Slice(e) => self.nd_items(e, seen), _ => self.drop_fields(t).iter().any(|x| self.nd_items(x.2, seen)) }
+    }
     /// `f()`, which says something about type `t`, kept in the two bits of `nds` from `at` on; not while impls are read, nor what a closure or a parameter may change.
     fn once(&self, t: Ty, at: u8, f: impl FnOnce() -> bool) -> bool {
         let x = unsafe { AtomicU8::from_ptr(self.nds.spot(t as usize)) };
@@ -1172,6 +1183,22 @@ impl G {
     }
     /// The fields whose `clone` does more, as in `drop_fields`.
     pub fn clone_fields(&self, t: Ty) -> Vec<(u32, u32, Ty)> { if self.is_union(t) { return vec![]; } self.parts(t, |t| !self.flat(t)) }
+    /// Is this the crate `std` of the real library, whose image is made and has all that is below it?
+    pub fn all_of_std(&self) -> bool { self.old.making && self.real_core() && self.crates.last().is_some_and(|c| c.name == "std") }
+    /// Is all that this crate stands on library?
+    pub fn only_std(&self) -> bool { self.crates[..self.crates.len() - 1].iter().all(|c| self.in_lib(c.root)) }
+    /// Does name `s` of the library, which occurs here, lead to what needs drop? Not without that of a module which has it, and of a root, see `names_that_drop`; another crate may have done that part.
+    pub fn leads(&self, s: u32) -> bool {
+        let l = &self.old.leads;
+        let l = &l[l.partition_point(|x| x.0 < s)..l.partition_point(|x| x.0 <= s)];
+        l.is_empty() || !self.only_std() || (self.syms.occurs("std") || self.syms.occurs("core") || self.alloc.load(Relaxed)) && l.iter().any(|x| self.syms.occurs(self.name(x.1)))
+    }
+    /// Is there a type with bounds in the (global) type `t`?
+    pub fn asks(&self, t: Ty) -> bool {
+        let t = if t == NONE { return false } else { t & BASE };
+        let any = |s: u32, n: u32| self.tylist.slice(s as usize, n as usize).iter().any(|t| self.asks(*t));
+        match self.tys[t as usize] { Tk::App(d, s, n) => self.adts[d as usize].nb != 0 || any(s, n), Tk::Tuple(s, n) => any(s, n), Tk::Array(e, _) | Tk::Slice(e) | Tk::FnPtr(e) | Tk::Dyn(_, e) => self.asks(e), Tk::Proj(..) => true, _ => false }
+    }
     /// The nominal type definition behind `t`, if any.
     pub fn adt(&self, t: Ty) -> Option<&Adt> { if mods(t) != 0 { return None; } match self.tys[t as usize] { Tk::Struct(a) | Tk::Enum(a) | Tk::App(a, ..) => Some(&self.adts[a as usize]), _ => None } }
     /// The code of the `drop` that type `t` itself implements: `Reloc::target`.
@@ -2313,7 +2340,7 @@ impl G {
     pub fn real(&self, mut m: u32) -> u32 { while self.modules[m as usize].block { m = self.modules[m as usize].parent; } m }
     /// `lookup` of a name that is not qualified: the prelude comes last.
     #[inline]
-    pub fn scoped(&self, m: u32, sym: u32, ns: usize) -> Def { let mut r = self.lexical(m, sym, ns); if r == 0 && ns == 0 && self.crates.len() > 2 { r = self.other_crate(m, sym); } if r == 0 { self.in_prel(m, sym, ns) } else { r } }
+    pub fn scoped(&self, m: u32, sym: u32, ns: usize) -> Def { let mut r = self.lexical(m, sym, ns); if r == 0 && ns == 0 && *self.others { r = self.other_crate(m, sym); } if r == 0 { self.in_prel(m, sym, ns) } else { r } }
     /// The crate `sym` among those that the crate of `m` was given: such a name hides one of the prelude.
     #[cold]
     pub fn other_crate(&self, m: u32, sym: u32) -> Def { self.names.get(self.crate_of(m), EXT | sym).ty }

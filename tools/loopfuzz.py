@@ -53,7 +53,9 @@ class Gen:
         if s.h and r.random() < (.05 if s.calm else .25):
             p = r.choice(s.ways + ['zz', 'zz'])
             if r.random() < .5: x, y = r.choice(s.reads), r.choice(s.reads); return f's = s.wrapping_mul(31) ^ {x}; ' + r.choice([f'unsafe {{ *{p} ^= 9; }} ', f'poke({p}); ', f's ^= cl(1); ', f'unsafe {{ *{p} = (s & 255) + 1; }} ']) + f's = s.wrapping_mul(31) ^ {x} ^ {y}; '
-            x = s.val(ok, ix); return r.choice([f'unsafe {{ *{p} = {x}; }} ', f'poke({p}); ', f'unsafe {{ *{p} ^= 9; }} ', f's ^= cl({r.randint(0, 3)}); ', f's ^= dy({r.randint(0, 3)}); ', f'{{ let x_ = {x}; unsafe {{ *zz = x_; }} }} '])
+            o = set(ok); x = s.val(o, ix); t = r.choice([f'unsafe {{ *{p} = {x}; }} ', f'poke({p}); ', f'unsafe {{ *{p} ^= 9; }} ', f's ^= cl({r.randint(0, 3)}); ', f's ^= dy({r.randint(0, 3)}); ', f'{{ let x_ = {x}; unsafe {{ *zz = x_; }} }} '])
+            if x in t: ok |= o # else the check in it is not in the program
+            return t
         if k < .22: g = r.choice(list(s.G)); ok.add(g); return f's ^= {s.G[g][0]}; '
         if k < .47: return f's = s.wrapping_mul(31) ^ {s.val(ok, ix)}; '
         if k < .52: return f's = s {r.choice("+-")} {s.val(ok, ix)}; ' if r.random() < .3 else f'if s > 1 << 30 {{ s = 1; }} s = s + ({s.val(ok, ix)} & 7); '

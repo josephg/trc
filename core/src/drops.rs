@@ -129,7 +129,7 @@ impl Fx<'_> {
             Lt::Var => true, Lt::Opq(..) => self.builtin(COPY, t) != 2,
             Lt::Array(e, n) => n != 0 && self.nd(e),
             Lt::Tuple(s, n) => any(s, n),
-            Lt::App(d, s, n) => match self.g.nd(self.intern_app(d, &Few::new(0, n, |i| t::PARAM0 + i))) { 0 => false, 1 => any(s, n), _ => true },
+            Lt::App(d, s, n) => { let t = self.intern_app(d, &Few::new(0, n, |i| t::PARAM0 + i)); match self.g.nd(t) { 0 => false, 1 => any(s, n) || self.g.nd_items(t, &mut vec![]), _ => true } }
             Lt::Link(_) if t & LOCAL == 0 && matches!(self.g.tys[t as usize], Tk::Closure(..)) => if self.pclos.is_empty() { self.g.needs_drop(t) } else { let c = self.clo_of(t); c.caps.iter().any(|c| self.nd(*c)) || c.kind == CORO && c.lends != 0 && self.nd(self.lender(t, c.lends)) },
             _ => false,
         }
