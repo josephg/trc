@@ -59,7 +59,15 @@ impl Fx<'_> {
         let known = |n: u32| Ok(Known { size: (n * g.pw) as u64, align: g.pw });
         if self.unsized_(to) { return known(2); }
         if !self.sizeless(to) { return known(1); }
-        Ok(Pointer { never_null, tail: self.end_ty(to) })
+        let tail = self.end_ty(to);
+        // A bound may say what the metadata are.
+        let pointee = g.lang[La::POINTEE as usize];
+        if pointee != 0 && tail & LOCAL == 0 {
+            let metadata = self.intern(Tk::Proj(g.traits[pointee as usize].t0, tail));
+            let metadata = self.nz(metadata);
+            match self.norm(metadata, true) { t::UNIT => return known(1), t::USIZE => return known(2), _ => {} }
+        }
+        Ok(Pointer { never_null, tail })
     }
     fn array_skel(&mut self, e: Ty, n: u32, deep: u32) -> Result<Skel, No> {
         let g = self.g;
