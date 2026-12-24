@@ -1619,7 +1619,7 @@ impl X<'_> {
             Native::Stringify => string(g.text(s, e).as_bytes()),
             Native::Concat => { let mut b = vec![]; let mut q = s; while q < e { q = self.piece(q, true, &mut b); if q < e { if g.tok(q) != k::COMMA { fail(q, "expected `,`"); } q += 1; } } string(&b) }
             Native::ConcatBytes => {
-                if !g.feature("concat_bytes") { fail(call, "use of unstable library feature `concat_bytes`"); }
+                if g.own(call) && !g.feature("concat_bytes") { fail(call, "use of unstable library feature `concat_bytes`"); }
                 let (mut b, mut q) = (vec![], s);
                 while q < e { q = self.bytes(q, false, &mut b); if q < e && g.tok(q) != k::COMMA { fail(q, "expected `,`"); } q += 1; }
                 tok(k::BSTR, g.new_bytes(&b))
