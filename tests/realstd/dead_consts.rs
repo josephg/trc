@@ -4,6 +4,7 @@ use std::fmt::{self, Debug, Display};
 use std::mem::{forget, size_of};
 
 thread_local! { static DROPS: Cell<u32> = const { Cell::new(0) }; }
+thread_local! { static NAMES: std::cell::RefCell<Vec<String>> = std::cell::RefCell::new(vec![]); }
 
 struct Fail<T>(T);
 impl<T> Fail<T> {
@@ -57,6 +58,7 @@ fn main() {
     println!("{}", named.iter().map(|n| n.two()).sum::<i32>());
     println!("{}", rec::<u8>(4));
     if false { let l = [Loud(1u8), Loud(2)]; println!("{}", l[0]); let _f = || println!("{}", Loud(1u16)); }
+    NAMES.with(|n| { n.borrow_mut().push("a name".into()); println!("{:?}", n.borrow()); });
     println!("{}", Loud(5u16));
     println!("drops {}", DROPS.get());
 }
