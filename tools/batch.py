@@ -420,7 +420,9 @@ def check(args):
     keep_new_baselines(batch)
     report_ui(batch)
     lost = lost_tests(batch)
-    print(f"tests that passed before and do not now: {len(lost)}", *lost[:20], sep="\n    ")
+    with open(batch.file("lost.txt"), "w") as f:
+        f.write("".join(x + "\n" for x in lost))
+    print(f"tests that passed before and do not now, all in {batch.file('lost.txt')}: {len(lost)}", *lost[:20], sep="\n    ")
     if batch.commit != commit:
         raise Failed("the batch got other commits during the check, so it counts for nothing")
     minutes = (time.time() - started) / 60
