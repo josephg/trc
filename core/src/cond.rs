@@ -119,7 +119,7 @@ impl Fx<'_> {
         let t = g.traits[im.tr as usize];
         self.cheads = vec![impl_head(g, id)];
         for (a, b) in self.cmarks(trait_head(g, im.tr)) { let x = self.nz(g.subst(b.args, g.trargs(im.tr, &im.args))); if !self.cholds(a, b.tr, x, 0) { self.cunmet(a, b.tr, x, im.tok); } }
-        for it in t.t0..t.t0 + t.nt { if g.atys[it as usize].np == 0 && g.atys[it as usize].name != s::IMPL { for (a, b) in self.cmarks(item_head(g, it)) { let x = self.nz(g.subst(b.args, g.trargs(im.tr, &im.args))); if !self.cholds(a, b.tr, x, 0) { self.cunmet(a, b.tr, x, im.tok); } } } }
+        for it in t.t0..t.t0 + t.nt { if g.atys[it as usize].np == 0 && g.atys[it as usize].name != s::IMPL { for (a, b) in self.cmarks(item_head(g, it)) { let x = self.nz(g.subst(b.args, g.trargs(im.tr, &im.args))); if !self.cholds(a, b.tr, x, 0) { self.cunmet(a, b.tr, x, g.given_at(im, it)); } } } }
         self.cheads.clear();
     }
 }
