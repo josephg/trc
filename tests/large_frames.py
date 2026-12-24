@@ -1,0 +1,95 @@
+#!/usr/bin/env python3
+"""tests/large_frames.py COMPILER [ARGS..]: a stack that is used up by large frames ends the program at the page that guards its end.
+
+Such a frame could jump over that page into other memory, so each fn that makes one touches every page on the way down.
+rustc's std says "has overflowed its stack" for an access to that page only; one that goes past it is another fault."""
+import os
+import subprocess
+import sys
+import tempfile
+
+PROGRAM = """
+use std::hint::black_box;
+#[inline(never)]
+fn deep<const N: usize>(n: u32) -> u8 {
+    let mut a = [0u8; N];
+    black_box(&mut a)[0] = n as u8;
+    // The other end is used first, to see that it is not what is touched by chance.
+    if n == 0 { a[N - 1] } else { deep::<N>(n - 1).wrapping_add(a[N / 2]) }
+}
+/// Nothing but the frame itself: no byte of it is written.
+#[inline(never)]
+fn once<const N: usize>() -> usize {
+    let a = std::mem::MaybeUninit::<[u8; N]>::uninit();
+    black_box(a.as_ptr()) as usize & 1
+}
+#[repr(align(65536))]
+struct Wide([u8; 65536]);
+#[inline(never)]
+fn wide(n: u32) -> u8 {
+    let mut a = Wide([0; 65536]);
+    black_box(&mut a).0[0] = n as u8;
+    assert_eq!(&raw const a as usize % 65536, 0);
+    if n == 0 { a.0[1] } else { wide(n - 1).wrapping_add(a.0[2]) }
+}
+type Many = [u64; 9000];
+/// By value, from one to the next.
+#[inline(never)]
+fn passed(a: Many, n: u64) -> u64 { let mut b = a; b[1] += n; if n == 0 { b[0] } else { passed(black_box(b), n - 1) + a[1] } }
+fn work(what: &str, n: u32) -> u64 {
+    match what {
+        "page" => deep::<4097>(n) as u64,
+        "pages" => deep::<20000>(n) as u64,
+        "large" => deep::<1000000>(n) as u64,
+        "once" => once::<30000000>() as u64,
+        "wide" => wide(n) as u64,
+        _ => passed([1; 9000], n as u64),
+    }
+}
+fn main() {
+    let a: Vec<String> = std::env::args().collect();
+    let (what, n) = (a[1].clone(), a[3].parse().unwrap());
+    if a[2] == "main" { println!("{}", work(&what, n)); return; }
+    let size = if a[2] == "small" { 256 << 10 } else { 4 << 20 };
+    std::thread::Builder::new().name("deep".into()).stack_size(size).spawn(move || println!("{}", work(&what, n))).unwrap().join().unwrap();
+}
+"""
+
+
+def run(path, *args):
+    done = subprocess.run([path, *args], capture_output=True, text=True, timeout=60)
+    return done.returncode, done.stderr
+
+
+def check(path, what, thread):
+    """What is wrong with `what` in that thread, or None."""
+    code, err = run(path, what, thread, "1000000")
+    name = "main" if thread == "main" else "deep"
+    said = any(line.startswith(f"thread '{name}'") and line.endswith("has overflowed its stack") for line in err.split("\n"))
+    if code != -6 or not said:
+        return f"{what} in {thread}: code {code}, {err.strip()[-200:]!r}"
+    return None
+
+
+def main():
+    compiler, args = sys.argv[1], sys.argv[2:]
+    bad = []
+    with tempfile.TemporaryDirectory() as d:
+        source, program = os.path.join(d, "p.rs"), os.path.join(d, "p")
+        with open(source, "w") as f:
+            f.write(PROGRAM)
+        for level in ["-Copt-level=0", "-Copt-level=3"]:
+            subprocess.run([compiler, source, "-o", program, *args, level], check=True)
+            for what in ["page", "pages", "large", "wide", "passed"]:
+                bad += [check(program, what, thread) for thread in ["main", "spawned", "small"]]
+                if what != "large" and run(program, what, "spawned", "3")[0] != 0:
+                    bad.append(f"{what}: does not run with enough stack")
+            bad += [check(program, "once", thread) for thread in ["main", "spawned", "small"]]
+    bad = [x for x in bad if x]
+    for x in bad:
+        print("FAIL", x)
+    print("large frames:", "ok" if not bad else f"{len(bad)} wrong")
+    sys.exit(bool(bad))
+
+
+main()
