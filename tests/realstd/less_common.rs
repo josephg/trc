@@ -36,7 +36,17 @@ fn first(x: &dyn for<'a> Fn(&'a u8) -> u8) -> &dyn Fn(&u8) -> u8 { x }
 // A macro made in a body, whose rules have a call that they got from outside.
 macro_rules! made { ($e:expr, $t:ty) => {{ const C: $t = $e; const fn f() -> $t { $e } static D: $t = f(); print!("{} ", C == D); }} }
 macro_rules! repeat { (($($d:tt $x:ident)*); $($y:ident),*: $($t:tt)*) => { macro_rules! single { ($($d $x:ident),*) => { $($t)* } } $(single!($y);)* } }
+// The branches of an `if` that is assigned to a variable of open type; `p as _` where only what comes later tells the type.
+fn branches(c: bool) {
+    let mut a = 5u8; let r = &mut a; let p: *const u8 = &2; let x; x = if c { r } else { p }; println!("{}", unsafe { *x });
+}
+fn casts() {
+    let l = [&5i8 as *const i8]; let mut v = l.iter().map(|a| *a as _).collect::<Vec<_>>(); v.push(std::ptr::null_mut());
+    let p: *const *mut i8 = v.as_ptr(); println!("{} {}", unsafe { (*p).is_null() }, v.len());
+    let n = l[0] as _; let k: usize = n; println!("{}", k == l[0] as usize);
+}
 fn main() {
+    branches(std::env::args().count() == 1); casts();
     repeat! { ($T); u8, u16: made!({ 2 }, $T); } println!();
     late_lets();
     println!("{} {}", &S[1], Tup::twice(4).0);
