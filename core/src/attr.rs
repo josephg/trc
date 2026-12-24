@@ -831,7 +831,7 @@ impl G {
         // Not what the crates of the library call each other by.
         let std = self.names.get(0, crate::lex::s::STD).ty;
         let std = if dk(std) == d::MOD { di(std) as u32 } else { 0 };
-        let rt = |f: u32| f < self.base.fns && (self.in_core(self.fns[f as usize].module) || self.crate_of(self.fns[f as usize].module) <= std) || self.modules[self.fns[f as usize].module as usize].parent == *self.files.rt;
+        let rt = |f: u32| f < self.base.fns && (self.in_core(self.fns[f as usize].module) || self.crate_of(self.fns[f as usize].module) <= std);
         self.exports.lock().unwrap().iter().filter(|x| x.0 & OWN == 0 && self.fns[x.0 as usize].body != 0 && !rt(x.0)).map(|x| x.0).collect()
     }
     /// Fns and statics of other crates with a name for the linker.

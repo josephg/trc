@@ -2644,7 +2644,7 @@ impl G {
     #[cold]
     pub fn slotted(&self, f: u32) -> bool { let x = &self.fns[f as usize]; !crate::inside() && self.target.arch == crate::target::Arch::X64 && x.cabi && x.import & attr::OWN != 0 && x.import & !attr::OWN >= self.base.fns }
     /// See `short`.
-    pub fn is_short(&self, f: u32) -> bool { let x = &self.fns[f as usize]; self.short != 0 && x.body != 0 && x.np == 0 && x.opaques == 0 && !x.cabi && f >= self.base.fns && f < *self.dfn0 && f != *self.main && x.inl & (crate::inline::NEVER | crate::inline::OUT) == 0 && self.tok(x.body) >> 6 <= if x.inl != 0 { 8 * crate::inline::HINTED as u32 } else { self.short } && !(self.pw == 4 && self.modules[x.module as usize].parent == *self.files.rt) }
+    pub fn is_short(&self, f: u32) -> bool { let x = &self.fns[f as usize]; self.short != 0 && x.body != 0 && x.np == 0 && x.opaques == 0 && !x.cabi && f >= self.base.fns && f < *self.dfn0 && f != *self.main && x.inl & (crate::inline::NEVER | crate::inline::OUT) == 0 && self.tok(x.body) >> 6 <= if x.inl != 0 { 8 * crate::inline::HINTED as u32 } else { self.short } }
     /// Is the body of such a fn only in place of what the linker puts there?
     pub fn of_linker(&self, intr: u8) -> bool { matches!(intr, intr::LOCATE | intr::TRY | intr::BEGIN | intr::ENDS) }
     #[cold]

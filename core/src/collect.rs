@@ -84,8 +84,8 @@ impl Chunk {
     /// Takes back the name of the module at its end.
     pub fn unname(&mut self) { self.unnamed = true; self.pieces.last_mut().unwrap().names.pop(); }
 }
-/// What starts where a walk starts: nothing, the crate, a file of a module, what the target adds.
-pub const MIDDLE: u8 = 0; pub const CRATE: u8 = 1; pub const FILE: u8 = 2; pub const EXTRA: u8 = 3;
+/// What starts where a walk starts: nothing, the crate, a file of a module.
+pub const MIDDLE: u8 = 0; pub const CRATE: u8 = 1; pub const FILE: u8 = 2;
 /// What became of a hole. `leaks`: it changes what macros the code after it sees.
 struct Filled { pieces: Vec<Piece>, log: Vec<(u32, u32)>, /* the scope behind it */ head: u32, exports: Vec<(u32, u32, u32)>, /* see `Mark::Uses` */ uses: Vec<(u32, u32, u32)>, /* see `Shared::made` */ made: Vec<(u32, u32, u32)>, leaks: bool }
 
@@ -106,11 +106,8 @@ fn walk1(g: &G, p: u32, end: u32, start: u8, force: Vec<u32>) -> Vec<Chunk> {
         if r & OFF != 0 { return vec![Chunk { end: UP, off: true, pieces: vec![Piece::default()], ..Default::default() }]; }
         bare = r & BARE != 0;
         if start == FILE { c.marks.push(Mark::Start(p, r & USED != 0)); }
-        // A module without a name.
-        if start == EXTRA { c.mods.push(Module { name: s::UNDERSCORE, parent: UP, ..Default::default() }); c.m = 0; }
     }
     c.items(end);
-    if start >= EXTRA { c.m = UP; }
     c.cut(None);
     (c.ended[0].args, c.ended[0].bare) = (Some((end, start)), bare);
     c.ended
@@ -1624,8 +1621,6 @@ pub fn collect(g: &G, mut chunks: Vec<Chunk>, threads: usize) {
         while cur != root { cur = g.modules[cur as usize].parent; m.up.push(cur); }
         for x in &c.mods { let parent = m.get(g, x.parent, 0); assert!(parent < g.modules.len() as u32, "module inside itself"); g.modules.push(Module { parent, ..*x }); }
         g.note_dirs(c, m.up[0], |x| m.get(g, x, 0));
-        // What the target adds.
-        if c.mods.first().is_some_and(|m| m.name == s::UNDERSCORE) { *g.files.rt.get_mut() = m.base; }
         cur = m.get(g, c.end, 0);
         mods.push(m);
         if let Some(k) = &c.kid { assert!(g.modules[cur as usize].name == k.name, "file for another module"); }

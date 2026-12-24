@@ -92,27 +92,6 @@ fn places(dir: &str, name: &str) -> impl Iterator<Item = std::path::PathBuf> {
     extern "C" { fn geteuid() -> u32; }
     [std::path::Path::new(dir).join(name), std::env::temp_dir().join(name)].into_iter().filter(|p| std::fs::symlink_metadata(p).map_or(true, |m| m.is_file() && m.uid() == unsafe { geteuid() }))
 }
-/// The image of our core: the one in the compiler, or a file next to it, which is made the first time.
-/// Core for `target`. Its bodies say what a panic drops, whether programs want that or not.
-pub fn core_image(target: &'static target::Target) -> Result<Arc<Image>, String> {
-    if let Some(p) = image::own(target) { return image::open(&p, target); }
-    let dir = std::env::current_exe().ok().and_then(|p| p.parent().map(|p| p.to_string_lossy().into_owned())).unwrap_or_default();
-    let name = format!("derust-core-{:016x}-{}.img", image::ID, target.name);
-    for p in places(&dir, &name) {
-        let p = p.to_string_lossy();
-        if let Ok(m) = image::open(&p, target) { return Ok(m); }
-        let given = HashMap::from([("<core>".to_string(), concat!(include_str!("lib/core.rs"), include_str!("lib/alloc.rs"), include_str!("lib/boxed.rs"), include_str!("lib/coll.rs"), include_str!("lib/libm.rs"), include_str!("lib/real.rs"), include_str!("lib/test.rs"), include_str!("lib/unwind.rs"), "#[cfg(panic = \"unwind\")] mod pers_ { use crate::unwind_::imp::*;\n", include_str!("lib/pers.rs"), "}\n", include_str!("lib/vec.rs")).as_bytes())]);
-        // A library works only with the image that it was made with. One thread always makes the same one; and if several compilers start at once, the first file stays.
-        let new = format!("{p}.{}", std::process::id());
-        let o = opts::Opts { input: "<core>".into(), name: "core".into(), edition: "2024".into(), /* `f16` and `f128` are for the real one */ cfgs: target.cfgs(false, false, false, target.unwinds(), &target.has()).into_iter().filter(|c| !c.contains("reliable")).collect(), unwind: target.unwinds(), rlib: new.clone(), threads: 1, loud: true, ..opts::Opts::none(target) };
-        if run(Job { o: &o, base: None, externs: vec![], procs: vec![], given: Some(given), assets: vec![], drops: false }) == 0 {
-            if std::fs::hard_link(&new, &*p).is_err() && image::open(&p, target).is_err() { let _ = std::fs::rename(&new, &*p); }
-            let _ = std::fs::remove_file(&new);
-            if let Ok(m) = image::open(&p, target) { return Ok(m); }
-        }
-    }
-    Err("cannot write the image of the library".into())
-}
 /// The message for two libraries that stand on different versions of `name`, at the `extern crate` of one of them if there is one.
 #[cold]
 fn versions(o: &opts::Opts, name: &str, a: &Image, b: &Image) -> String {
@@ -133,8 +112,6 @@ fn stand(o: &opts::Opts) -> Result<(Option<Arc<Image>>, Vec<(String, u64)>, Vec<
     let (mut externs, mut procs) = (vec![], vec![]);
     if let Some(p) = &o.base { open(p)?; }
     for (n, p) in &o.externs { match open(p) { Ok(i) => externs.push((n.clone(), i)), Err(e) => procs.push(pm::open(n, p).ok_or(e)?) } }
-    // Mostly the others have it.
-    if o.core && !l.iter().any(|m| m.row()[0].krate().name == "core") { l.push(core_image(o.target)?); }
     if l.is_empty() { return Ok((None, vec![], procs)); }
     let mut externs: Vec<(String, u64)> = externs.into_iter().map(|(n, i)| (n, l[i].krate().id)).collect();
     // Not what only std is made of.
@@ -714,11 +691,11 @@ fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops
     let more = threads == 0;
     // With several threads, symbols, types and tokens get their numbers and places by chance. Programs do not show it, but images do; and those that anybody may
     // make again must fit what stands on them.
-    // Our core, or another one: with its code, which is made for the usual options. Nobody has it with others.
-    let making = o.lib && if base.is_none() { o.name == "core" && !o.core } else { inside() && matches!(&o.name[..], "alloc" | "std") } && (trusted || !o.rlib.is_empty() && o.loud && o.libopt);
+    // A part of the library: with its code, which is made for the usual options. Nobody has it with others.
+    let making = o.lib && if base.is_none() { o.name == "core" } else { inside() && matches!(&o.name[..], "alloc" | "std") } && !o.rlib.is_empty() && o.loud && o.libopt;
     // For the images of the library the tables are to be small and in order, as every program reads them.
     let one = trusted || making || o.repro && o.lib;
-    let wanted = if making && more && !trusted { std::thread::available_parallelism().map_or(1, |n| n.get().min(8)) } else if more { if len < 32 << 10 { 1 } else { 8.min(1 + len / (32 << 10)) } } else { threads };
+    let wanted = if making && more { std::thread::available_parallelism().map_or(1, |n| n.get().min(8)) } else if more { if len < 32 << 10 { 1 } else { 8.min(1 + len / (32 << 10)) } } else { threads };
     let mut threads = if one { 1 } else { wanted };
     par::start(wanted); // they can start while the tables are set up
     mark!("read");
@@ -759,11 +736,11 @@ fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops
         if g.objs.len() == 0 { g.objs.push(Box::into_raw(Box::new(Obj { unset: vec![], bytes: vec![], relocs: vec![], align: 1, cst: false, own: NONE, var: false, val: false }))); }
         let root = g.modules.push(Module::default());
         *g.root.get_mut() = root;
-        // Our core is the first crate of all.
+        // Core is the first crate of all.
         if o.lib && o.name == "core" && base.is_none() {
             *g.core.get_mut() = (root, u32::MAX);
-            g.names.get_mut().reserve(3);
-            for n in &[lex::s::CORE, lex::s::STD, lex::s::ALLOC][..if inside() { 1 } else { 3 }] { let n = *n; g.names.set(0, n, 0, mkdef(d::MOD, root)); }
+            g.names.get_mut().reserve(1);
+            g.names.set(0, lex::s::CORE, 0, mkdef(d::MOD, root));
         }
         if inside() && base.is_some() && matches!(&o.name[..], "alloc" | "std") { g.names.get_mut().reserve(1); g.names.set(0, g.sym_of(&o.name, false), 0, mkdef(d::MOD, root)); }
         // Macros of the crate say `$crate`; that is a name above all crates.
@@ -773,9 +750,7 @@ fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops
         if o.lib && g.crates.iter().any(|c| (&c.name, &c.metadata) == (&o.name, &o.metadata)) { fail(0, format!("the current crate is indistinguishable from one of its dependencies: it has the same crate-name `{}` and was compiled with the same `-C metadata` arguments", o.name)); }
         let mut cfgs = o.cfgs.clone();
         if !o.lib && g.unwind { if let Some(c) = g.crates.iter().rev().take_while(|c| c.name != "std").find(|c| c.has("panic=\"abort\"")) { fail(0, format!("the crate `{}` requires panic strategy `abort` which is incompatible with this crate's strategy of `unwind`", c.name)); } }
-        // `f16` and `f128` are there with the real library and in it.
-        let real = inside() || g.crates.iter().any(|c| c.name == "compiler_builtins");
-        if !trusted { cfgs.splice(0..0, target.cfgs(o.asserts && !making, !g.opt.has(opt::WRAP) && !making, g.ub && !making, g.unwind, &o.features).into_iter().filter(|c| real || !c.contains("_has_reliable_"))); }
+        if !trusted { cfgs.splice(0..0, target.cfgs(o.asserts && !making, !g.opt.has(opt::WRAP) && !making, g.ub && !making, g.unwind, &o.features)); }
         g.crates.get_mut().push(Crate { id: 0, name: o.name.clone(), metadata: o.metadata.clone(), edition: o.edition.clone(), cfgs: cfgs.iter().flat_map(|c| [c, "\0"]).collect::<String>().leak(), remap: o.remap.clone(), externs, root, dollar, tok: g.base.tok, xtok: g.base.xtok, libs: o.libs.clone(), procs: procs.iter().map(|p| (p.name.clone(), p.path.clone())).collect(), feats: 0, named: "", limit: 0 });
         for (n, id) in &g.crates.last().unwrap().externs { let m = g.crates.iter().find(|c| c.id == *id).unwrap().root; g.names.set(root, EXT | g.sym_of(n, false), 0, mkdef(d::MOD, m)); }
         g.names.get_mut().reserve(foreign.len());
@@ -789,7 +764,7 @@ fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops
         if base.is_some() { *g.mac.log.get_mut() = vec![(g.base.tok, 0), (g.base.xtok, 0)]; }
     });
     mark!("setup");
-    let r = guard(|| load::load(g, rest, at, len, if base.is_none() && inside() && !trusted { (concat!(include_str!("lib/intrins.rs"), include_str!("lib/simd.rs"), "#[cfg(not(target_family = \"wasm\"))] mod pers_ { use crate::{intrinsics_::imp::*, prelude::v1::*};\n", include_str!("lib/pers.rs"), "}\n"), collect::MIDDLE) } else if o.lib { ("", collect::EXTRA) } else { (if base.as_ref().is_some_and(|b| b.row().iter().any(|m| m.krate().name == "std")) { "" } else { wasmlink::runtime(target) }, collect::EXTRA) }, &mut threads, more && !one));
+    let r = guard(|| load::load(g, rest, at, len, if base.is_none() && inside() { concat!(include_str!("lib/intrins.rs"), include_str!("lib/simd.rs"), "#[cfg(not(target_family = \"wasm\"))] mod pers_ { use crate::{intrinsics_::imp::*, prelude::v1::*};\n", include_str!("lib/pers.rs"), "}\n") } else { "" }, &mut threads, more && !one));
     mark!("lex");
     let r = r.and_then(|r| r).and_then(|chunks| guard(|| {
         subt("-");
