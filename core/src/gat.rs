@@ -44,7 +44,7 @@ impl Fx<'_> {
     #[cold]
     pub(super) fn gat_args(&mut self, it: u32, a: Ty) -> u32 {
         let (a, o) = self.own_split(it, a);
-        let mut l = if self.g.traits[self.g.atys[it as usize].tr as usize].np == 1 { vec![a] } else { self.elems(a) };
+        let mut l = if self.g.opaque(it) { if a == t::UNIT { vec![] } else { self.elems(a) } } else if self.g.traits[self.g.atys[it as usize].tr as usize].np == 1 { vec![a] } else { self.elems(a) };
         if let Some(o) = o { l.extend(self.elems(o)); }
         let gv = self.ltl.len() as u32;
         self.ltl.extend(l);

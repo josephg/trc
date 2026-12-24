@@ -464,14 +464,38 @@ def main():
         for s in a.suite.split(','): suite(a, s)
     finally: shutil.rmtree(a.tmp, ignore_errors=True)
 
+MACRO_CRATE = """#![feature(proc_macro_quote)]
+extern crate proc_macro;
+#[proc_macro]
+pub fn a(_: proc_macro::TokenStream) -> proc_macro::TokenStream { proc_macro::quote!(1) }
+"""
+
 def images(a):
-    """Has the compiler make its images of the real library now: they are larger than what a test may write, and take longer."""
-    if '--std real' not in ' '.join(a.cc_args): return
-    d = os.path.join(a.tmp, 'images'); os.makedirs(d, exist_ok=True); p = os.path.join(d, 'a.rs')
-    for args, text in ([], 'fn main() {}'), (['-O'], 'fn main() {}'), (['--test'], ''), (['--crate-type', 'proc-macro'], '#![feature(proc_macro_quote)] extern crate proc_macro; #[proc_macro] pub fn a(_: proc_macro::TokenStream) -> proc_macro::TokenStream { proc_macro::quote!(1) }'):
-        open(p, 'w').write(text)
-        r = subprocess.run([a.cc, p, '-o', os.path.join(d, 'a')] + (['--target', a.target] if a.cross else []) + a.cc_args + args, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=300)
-        if r.returncode: print('images of the real library:', args, r.stderr.decode('utf-8', 'replace')[:300], file=sys.stderr)
+    """Has the compiler make its images of the real library now.
+
+    They are larger than what a test may write, and take longer than one may run.
+    """
+    if '--std real' not in ' '.join(a.cc_args):
+        return
+    folder = os.path.join(a.tmp, 'images')
+    os.makedirs(folder, exist_ok=True)
+    source = os.path.join(folder, 'a.rs')
+    target = ['--target', a.target] if a.cross else []
+    # Each kind of program needs images that the others do not.
+    kinds = [
+        ([], 'fn main() {}'),
+        (['-O'], 'fn main() {}'),
+        (['--test'], ''),
+        (['--crate-type', 'proc-macro'], MACRO_CRATE),
+    ]
+    for args, text in kinds:
+        with open(source, 'w') as f:
+            f.write(text)
+        command = [a.cc, source, '-o', os.path.join(folder, 'a')] + target + a.cc_args + args
+        r = subprocess.run(command, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=300)
+        if r.returncode:
+            message = r.stderr.decode('utf-8', 'replace')[:300]
+            print('images of the real library:', args, message, file=sys.stderr)
 
 def examples(a, top):
     """The examples in Markdown files (the Reference), as rustdoc tests them, written to files of their own."""
@@ -513,6 +537,13 @@ def helpers(a):
     os.makedirs(d); o = os.path.join(d, 'helpers.o')
     ok = subprocess.run(['cc', '-O1', '-w', '-c', c, '-o', o], capture_output=True).returncode == 0 and subprocess.run(['ar', 'rcs', os.path.join(d, 'librust_test_helpers.a'), o], capture_output=True).returncode == 0
     return ['-L', 'native=' + d] if ok else []
+def warm(a):
+    """The images of the real std are made here, before the tests: one that has to make them runs into `LIMIT`, and each after it, and what they leave fills the disk."""
+    if '--std real' not in ' '.join(a.cc_args): return
+    os.makedirs(a.tmp, exist_ok=True); f = os.path.join(a.tmp, 'warm.rs'); open(f, 'w').write('fn main() {}\n')
+    for o in [], ['-O']:
+        r = subprocess.run([a.cc, *a.cc_args, *o, f, '-o', f[:-3]], capture_output=True, text=True, timeout=300)
+        if r.returncode: sys.exit('upstream.py: no images of the real std: ' + r.stderr[:600])
 def suite(a, s):
     places = dict(ui='tests/ui', crashes='tests/crashes', miri='src/tools/miri/tests/pass', cranelift='compiler/rustc_codegen_cranelift/example', gcc='compiler/rustc_codegen_gcc/tests/run')
     top = os.path.join(a.rust, places[s]) if s in places else os.path.abspath(s); a.kind = s if s in ('ui', 'crashes', 'miri') else 'run' if s in places else 'dg'
@@ -523,6 +554,7 @@ def suite(a, s):
     off = tuple(os.path.dirname(p) + '/' for p in glob.glob(glob.escape(top) + '/**/compiletest-ignore-dir', recursive=True))
     fs = [f for f in fs if not f[0].startswith(off)]
     fs = [f for f in fs if not a.filter or any(x in f[1] for x in a.filter)]
+    warm(a)
     t0 = time.time()
     with multiprocessing.get_context('fork').Pool(a.j, start, (a,)) as pool:
         res = sorted((x for l in pool.imap_unordered(one, fs, 16) for x in l), key=lambda x: x[0])

@@ -199,19 +199,21 @@ fn attrs1(g: &G, mut p: u32, n: u32, mut r: u32) -> (u32, u32) {
 pub fn attr(g: &G, p: u32, end: u32, r: &mut u32) {
     if g.tok(p) & 63 != k::IDENT { if *r & OFF == 0 { attr::other(g, p, end, r); } return; }
     match g.tok(p) >> 6 {
-        s::REPR => { attr::placed(g, p, end, attr::NO_MACRO); *r |= attr::REPR; }
+        s::REPR | s::INLINE if *r & attr::HELPER != 0 && !crate::inside() => crate::attrform::check(g, p, end, g.name(g.tok(p) >> 6), true),
+        s::REPR => { if g.tok(end + 1) == kw(s::FN) && !crate::inside() && crate::attrform::required(g, p, end) { fail(p, "the `repr` attribute cannot be used on required trait methods"); } attr::placed(g, p, end, attr::NO_MACRO); *r |= attr::REPR; }
         s::INLINE if p + 1 != end => if g.tok(p + 1) & 63 != k::LP || p + 4 != end && (p + 5 != end || g.tok(p + 3) != k::COMMA) || !matches!(g.name(g.tok(p + 2) >> 6), "always" | "never") { attr::malformed(g, p, end); } else { attr::placed(g, p, end, attr::FNS); *r |= if g.name(g.tok(p + 2) >> 6) == "never" { NEVER } else { HINT }; },
         s::INLINE => { attr::placed(g, p, end, attr::FNS); *r |= HINT; }
         s::ALLOW | s::WARN | s::DENY | s::EXPECT => attr::lints(g, p, end),
-        s::DOC => {}
+        s::DOC => if !crate::inside() && !(g.tok(p + 1) == k::EQ && g.tok(p + 2) & 63 == k::STR && p + 3 == end) { crate::attrform::doc(g, p, end); },
         s::COLD if p + 1 == end => if *r & attr::HELPER == 0 { *r |= NEVER; },
         s::MUST_USE if p + 1 == end => {}
-        s::LANG if g.tok(p + 1) == k::EQ && g.tok(p + 2) & 63 == k::STR => { g.needs(p, LANGI); let l = str_bytes(g.lit(g.tok(p + 2) >> 6), 0); /* `eq` there is `PartialEq`, see `attr::other` */ if crate::inside() && l == b"eq" { return; } if let Some(i) = LANGS.iter().position(|x| x.as_bytes() == l) { *r |= (i as u32 + 1) << 16; } }
+        s::LANG if g.tok(p + 1) == k::EQ && g.tok(p + 2) & 63 == k::STR => { g.needs(p, LANGI); if !crate::inside() && g.own(p) { crate::attrform::check(g, p, end, "lang", false); } let l = str_bytes(g.lit(g.tok(p + 2) >> 6), 0); /* `eq` there is `PartialEq`, see `attr::other` */ if crate::inside() && l == b"eq" { return; } if let Some(i) = LANGS.iter().position(|x| x.as_bytes() == l) { *r |= (i as u32 + 1) << 16; } }
         s::FR_PATH => if *r & OFF == 0 { path_lit(g, p, end); },
         s::MACRO_USE => { if p + 1 != end { attr::macro_use(g, p, end); } *r |= USED; }
-        s::MACRO_EXPORT => { if p + 1 != end && (g.tok(p + 1) & 63 != k::LP || !(p + 4 == end && g.name(g.tok(p + 2) >> 6) == "local_inner_macros") && g.syms.find("invalid_macro_export_arguments").is_none()) { attr::malformed(g, p, end); } *r |= EXPORTED; if p + 1 != end && g.tok(p + 1) & 63 == k::LP && g.name(g.tok(p + 2) >> 6) == "local_inner_macros" { *r |= crate::mac::LOCAL_INNER; } }
+        s::MACRO_EXPORT => { if p + 1 != end && (g.tok(p + 1) & 63 != k::LP || !(p + 4 == end && g.name(g.tok(p + 2) >> 6) == "local_inner_macros") && !g.writes("invalid_macro_export_arguments")) { attr::malformed(g, p, end); } *r |= EXPORTED; if p + 1 != end && g.tok(p + 1) & 63 == k::LP && g.name(g.tok(p + 2) >> 6) == "local_inner_macros" { *r |= crate::mac::LOCAL_INNER; } }
         s::DERIVE_CONST if { g.needs(p + 1, DERIVEC); false } => {}
         s::DERIVE | s::DERIVE_CONST if g.tok(p + 1) & 63 != k::LP || p + 1 == end => attr::malformed(g, p, end),
+        s::DERIVE if g.tok(p - 2) == k::BANG => fail(p, "`derive` attribute cannot be used at crate level"),
         s::DERIVE | s::DERIVE_CONST => { attr::placed(g, p, end, attr::ADTS); let mut q = p + 1; while q + 2 < end {
             q += 1;
             if g.tok(q) == k::COMMA || *r & OFF != 0 { continue; }
@@ -701,7 +703,7 @@ impl<'g> Collect<'g> {
             if self.g.const_fn(self.p) { fail(self.p, NOCONST); }
             if self.t() == kw(s::ASYNC) && self.g.item_at(self.p) { self.p += 1; }
             if self.eat(kw(s::TYPE)) {
-                nm = self.ident(); let (gt, np) = self.skip_generics(); x = mkdef(d::ATYPE, self.o.atys.len() as u32); self.o.atys.push(AType { name: nm, tr: id, tok: self.p, b0: 0, nb: 0, hid: 0, gt, np, w0: 0, nw: 0, rlx: false, sized: false });
+                nm = self.ident(); let (gt, np) = self.skip_generics(); x = mkdef(d::ATYPE, self.o.atys.len() as u32); self.o.atys.push(AType { name: nm, tr: id, tok: self.p, b0: 0, nb: 0, hid: 0, gt, np, w0: 0, nw: 0, rlx: false, sized: false, al: 0 });
                 if !matches!(self.t(), k::COLON | k::SEMI) && self.t() != kw(s::WHERE) { fail(self.p, "expected `:` or `;`"); }
                 self.skip_to_semi();
             }
@@ -712,7 +714,7 @@ impl<'g> Collect<'g> {
         }
         true
     }
-    fn ret_type(&mut self, tok: u32, tr: u32) { self.o.atys.push(AType { name: s::IMPL, tr, tok, b0: 0, nb: 0, hid: 0, gt: 0, np: 0, w0: 0, nw: 0, rlx: false, sized: false }); }
+    fn ret_type(&mut self, tok: u32, tr: u32) { self.o.atys.push(AType { name: s::IMPL, tr, tok, b0: 0, nb: 0, hid: 0, gt: 0, np: 0, w0: 0, nw: 0, rlx: false, sized: false, al: 0 }); }
     /// Each `impl` in the result at `q` of a fn of trait `id` stands for an associated type without a name (`Fx::opaque_ret`), and so does the future of an `async fn`, by the place of its parameters.
     fn rets(&mut self, mut q: u32, id: u32) {
         loop {
@@ -1268,6 +1270,13 @@ fn within(g: &G, m: u32, mut q: u32) -> u32 {
 
 const NOTAROUND: &str = "visibilities can only be restricted to ancestor modules";
 /// Were the guesses of `within` right?
+/// `extern crate a as b;` from a macro must not take the name of a crate that is there without it.
+#[cold]
+fn shadows(g: &G, x: &Import) {
+    let n = g.name(x.name);
+    let named = (x.tok - 1..x.tok + 4).take_while(|q| *q < x.tok || g.tok(*q) != k::SEMI).any(|q| g.tok(q) == kw(s::AS));
+    if named && g.own(x.tok) && (matches!(n, "core" | "std") || g.crates.last().is_some_and(|c| c.externs.iter().any(|e| e.0 == n) && !matches!(n, "alloc" | "proc_macro" | "test"))) { fail(x.tok, "macro-expanded `extern crate` items cannot shadow names passed with `--extern`"); }
+}
 pub fn within_check(g: &G) {
     let mut l = std::mem::take(&mut *g.vispaths.lock().unwrap());
     l.sort_by_key(|x| g.order(x.0));
@@ -1814,7 +1823,7 @@ fn put(g: &G, p: &Piece, b: &Base, mods: &Mods) -> Vec<(u32, u32)> {
         let m = md(x.module);
         g.imports.set(b.imports as usize + i, Import { module: m, up: if x.up != 0 { x.up + b.steps } else { 0 }, vis: mods.get(g, x.vis, m), ..*x });
         // In the root, it is a name for all of the crate.
-        if x.flags & XCRATE != 0 && m == *g.root && x.name != s::UNDERSCORE { let t = if x.up == 0 { mkdef(d::MOD, m) } else { g.outside(m, x.sym) }; if t != 0 { g.names.set(m, EXT | x.name, 0, t); } }
+        if x.flags & XCRATE != 0 && m == *g.root && x.name != s::UNDERSCORE { if x.tok >= crate::load::X0 { shadows(g, x); } let t = if x.up == 0 { mkdef(d::MOD, m) } else { g.outside(m, x.sym) }; if t != 0 { g.names.set(m, EXT | x.name, 0, t); } }
         if x.flags & GLOB == 0 && x.name != s::UNDERSCORE { let e = g.names.at(m, x.name); e.hold(0); if x.flags & TYPE_ONLY == 0 { e.hold(1); } }
     }
     bad

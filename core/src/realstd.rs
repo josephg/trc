@@ -228,6 +228,7 @@ fn one(exe: &Path, target: &'static Target, src: &Path, bare: bool, (name, editi
     let o = c.output();
     if let Some(p) = own { let _ = std::fs::remove_file(p); }
     let o = o.map_err(|e| format!("cannot run `{}`: {e}", exe.display()))?;
+    if std::env::var_os("PRE").is_some() { eprint!("{name}: {}", String::from_utf8_lossy(&o.stderr)); }
     if !o.status.success() { return Err(format!("the real {name} does not compile\n{}", String::from_utf8_lossy(&o.stderr).lines().take(8).collect::<Vec<_>>().join("\n"))); }
     Ok(())
 }

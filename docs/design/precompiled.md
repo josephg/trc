@@ -192,6 +192,20 @@ After the parallel phase, linking and writing read what other cores made. On an 
 ## Smaller tables: tried, not kept
 macOS makes and takes down each 32 MB of address space with a page in it for about 20 us, and some 45 tables have 64 MB and more each: about 0.4 ms of the 9 that hello takes. Linux needs 1 to 2 us for it. Tables with room for 2^19 entries win that time on the Mac. But where a table lies must be fixed before the images are put in place, which is while the source is read, and nothing that is known then limits how many types and instances there will be: four lines make 3.4 million types. So the compiler started itself anew (`exec`) with large tables when one got full. Dropped: programs with a restart must neither print nor write before it, while one thread is in `exec` others seem to get no new threads on Linux ("cannot start a thread" in 2 of 150 runs), and what reads behind a table crashes only then. The work is worth more than the time as a test: it found such reads, which a build with debug assertions now finds in all tables (`VArr::spot`).
 
+## The real std, for programs that use little of it
+
+x86-64 (simbox), `-j1`, not a PGO build, medians in ms; own library / real std:
+
+| | before | now | user instructions, before | now |
+|---|---|---|---|---|
+| k100 | 47.5 / 55.4 (+17 %) | 46.9 / 50.7 (+8 %) | +12.1 % | +3.6 % |
+| r100 | 64.1 / 73.2 (+14 %) | 63.7 / 67.3 (+6 %) | +10.6 % | +2.6 % |
+| `println!("hello")` | 1.26 / 2.93 | 1.26 / 2.66 | 5.7 M for 1.0 M | same |
+
+It was a factor and a constant. The factor: alloc and std have types that need drop and packed structs, so every program was compiled as if it had some. Now names tell, see `names_that_drop`; as std has many of them that are common words, one counts only together with a module that has it. A method that gives such a value begins the compile again.
+The constant, some 1.4 ms, is left: about twice the page faults (1,250 for 610), over the tables of twelve crates, and the 1,800 instances that `println!` links. `hot.txt` puts what every program reaches side by side, which took a fifth of the link.
+What finds a value that needs drop while `mayd` is off: a build that fails at each place of such a type, on all of tests/ui with `--std real`. It found that `"abc".to_owned()` leaked.
+
 ## Left open
 - With several threads, may a program's thread need an instance of the image that was left out and be waiting for it? No new case, as it is compiled like all others [I].
 - Whether checked variants of the 60 marked fns are worth a place in the image, or are compiled on demand.
