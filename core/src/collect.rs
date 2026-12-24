@@ -133,7 +133,7 @@ fn no_derive(g: &G, q: u32) -> ! {
     let (from, to) = ((0..q).rev().find(ends).unwrap(), (q..).find(ends).unwrap());
     let written = |after: u32| (from + 1..to).any(|i| i != q && g.tok(i) == t && g.tok(i - 1) == after);
     if let Some(f) = [("From", "derive_from"), ("CoercePointee", "derive_coerce_pointee"), ("Reborrow", "reborrow"), ("CoerceShared", "reborrow")].iter().find(|x| x.0 == name) {
-        if !g.feature(f.1) && written(k::PATH) { fail(q, format!("use of unstable library feature `{}`", f.1)); }
+        if !g.feature(f.1) && (g.tok(q - 1) == k::PATH || written(k::PATH)) { fail(q, format!("use of unstable library feature `{}`", f.1)); }
         fail(q, "unsupported derive");
     }
     if g.tok(q - 1) == k::PATH && matches!(g.name(g.tok(q - 2) >> 6), "core" | "std") && g.tok(q - 3) != k::PATH && !DERIVES.iter().any(|x| x.0 == name) && !matches!(name, "Clone" | "Copy") { fail(q, format!("cannot find derive macro `{name}` in `{}`", g.name(g.tok(q - 2) >> 6))); }
