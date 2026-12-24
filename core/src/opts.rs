@@ -100,7 +100,7 @@ const CODEGEN: &str = "borrowck opt ar code-model codegen-units collapse-macro-d
     target-cpu target-feature unsafe-allow-abi-mismatch";
 const USAGE: &str = "usage: derust INPUT.rs [-o OUTPUT] [--crate-type bin|lib] [--crate-name NAME] [--extern NAME=FILE] [--edition YEAR] [--target T] [--cfg X] [--emit link,metadata,dep-info] [--out-dir DIR] [-C metadata=X] [-C extra-filename=X] [-O | -C opt-level=N] [-C opt=+NAME,-NAME] [-C overflow-checks=on|off] [-C debug-assertions=on|off] [-C panic=abort|unwind|immediate-abort] [-g | -C debuginfo=N] [-C strip=none|debuginfo|symbols] [--test] [--print X] [--std real] [--rust-src DIR] [--make-std [TARGET..]] [--licenses] [--image FILE] [-j N] [--dep-info FILE] [--reproducible] [--no-panic-messages] [--no-precompiled] [--time]";
 /// Pretend to be this rustc.
-const VERSION: &str = "1.100.0";
+const VERSION: &str = "1.100.1";
 
 /// The crate type, with its line and column; the name; is it of several types, and one of them for macros?
 type Said = (Option<(String, (usize, usize))>, Option<(String, (usize, usize))>, bool);
