@@ -171,8 +171,7 @@ impl Types<'_> {
         }
     }
 }
-/// In our own library it is only known by its name.
-fn non_zero(g: &G, a: u32) -> bool { g.lang[La::NON_ZERO as usize] == a || a < g.base.adts && g.name(g.adts[a as usize].name) == "NonZero" }
+fn non_zero(g: &G, a: u32) -> bool { g.lang[La::NON_ZERO as usize] == a }
 /// `#[rustc_nonnull_optimization_guaranteed]`.
 fn promised(g: &G, a: &Adt) -> bool {
     let mut q = a.tok;

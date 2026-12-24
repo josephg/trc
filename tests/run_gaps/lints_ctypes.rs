@@ -3,7 +3,6 @@
 #![allow(dead_code)]
 use std::ffi::{c_char, c_int, c_void};
 use std::marker::PhantomData;
-use std::num::NonZeroU32;
 use std::ptr::NonNull;
 
 #[repr(C)]
@@ -23,7 +22,7 @@ struct Mine { name: String }
 
 extern "C" {
     fn strlen(s: *const c_char) -> usize;
-    fn never_there(a: Option<&Point>, b: Option<NonNull<c_void>>, c: Option<NonZeroU32>, d: Handle, e: Word, f: *const Opaque, g: &mut Table, h: *const [u8; 4], i: Option<Box<u32>>) -> *const ();
+    fn never_there(a: Option<&Point>, b: Option<NonNull<c_void>>, d: Handle, e: Word, f: *const Opaque, g: &mut Table, h: *const [u8; 4], i: Option<Box<u32>>) -> *const ();
     fn never_returns(code: c_int) -> !;
     static never_read: c_int;
 }

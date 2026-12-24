@@ -231,6 +231,8 @@ pub fn regions(g: &G, made: bool) -> Vec<(u32, u32)> {
     if made { l.push((g.base.xtok, g.mac.xnext.0.load(Relaxed) as u32)); }
     l
 }
+/// `skip_angles`, for tokens that macros have made: there may be a piece that was given up half way, and it is no error.
+pub fn angles(g: &G, q: u32) -> u32 { guard(|| g.skip_angles(q)).unwrap_or(q + 1) }
 /// Where what the attributes before `q` belong to ends.
 pub fn extent(g: &G, q: u32, end: u32) -> u32 {
     let (mut a, mut d, item) = (q, 0, g.item_at(q));
@@ -531,11 +533,11 @@ fn operation(g: &G, a: u32, z: u32) -> Option<&'static str> {
             k::EQ..=k::OREQ => return None,
             k::KW if matches!(t >> 6, s::RETURN | s::BREAK | s::MOVE) && r.is_none() => return None,
             k::OR | k::OROR if due => return None,
-            k::LT if due => { q = g.skip_angles(q); due = false; continue; }
+            k::LT if due => { q = angles(g, q); due = false; continue; }
             k::ANDAND | k::OROR if !due => r = Some("logical operation"),
             k::EQEQ | k::NE | k::LE | k::GE | k::LT | k::GT if !due && r.is_none() => r = Some("comparison"),
             k::PLUS | k::MINUS | k::STAR | k::SLASH | k::PCT if !due && r.is_none() => r = Some("arithmetic operation"),
-            k::PATH if g.tok(q + 1) == k::LT => { q = g.skip_angles(q + 1); due = false; continue; }
+            k::PATH if g.tok(q + 1) == k::LT => { q = angles(g, q + 1); due = false; continue; }
             k::LP | k::LB | k::LC | k::NTO if t >> 6 != 0 => { q += (t >> 6) + 1; due = false; continue; }
             _ => {}
         }
@@ -588,7 +590,7 @@ impl Text {
     fn generics(&mut self, q: u32) {
         let g = self.g;
         if g.tok(q) != k::LT { return; }
-        let e = g.skip_angles(q);
+        let e = angles(g, q);
         let mut p = q + 1;
         while p < e - 1 {
             while g.tok(p) == k::HASH { p = close(g, p + 1) + 1; }
@@ -660,7 +662,7 @@ impl Text {
                     s::IMPL if g.item_at(q) && matches!(g.tok(q - 1) & 63, k::RC | k::SEMI | k::LC | k::RB | k::EOF | k::GAP) || t >> 6 == s::IMPL && g.tok(q - 1) == kw(s::UNSAFE) || q == a => {
                         if g.tok(q - 1) == kw(s::UNSAFE) { self.say(q - 1, l::unsafe_code, "implementation of an `unsafe` trait".into()); }
                         self.generics(q + 1);
-                        let mut p = if n == k::LT { g.skip_angles(q + 1) } else { q + 1 };
+                        let mut p = if n == k::LT { angles(g, q + 1) } else { q + 1 };
                         next = In::Impl;
                         while g.tok(p) & 63 != k::LC && p < b { if g.tok(p) == kw(s::FOR) && g.tok(p + 1) != k::LT { next = In::ImplOf; } if g.tok(p) == kw(s::WHERE) { break; } p += 1; }
                     }
@@ -676,7 +678,7 @@ impl Text {
     /// The names of the parameters in the list at `q` of a fn of a trait without a body: no `Fx` sees them.
     fn names(&mut self, q: u32) {
         let g = self.g;
-        let q = if g.tok(q) == k::LT { g.skip_angles(q) } else { q };
+        let q = if g.tok(q) == k::LT { angles(g, q) } else { q };
         if g.tok(q) & 63 != k::LP { return; }
         let e = close(g, q);
         let mut z = e;

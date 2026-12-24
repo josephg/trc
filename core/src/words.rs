@@ -1,5 +1,5 @@
 //! Lints that are read from the tokens alone, as they stand in the files: only if something asks for one, see lint.rs.
-use crate::{collect, glob::*, lex::{k, kw, s, tok}, lint::{close, extent, l, open, regions}};
+use crate::{collect, glob::*, lex::{k, kw, odd, s, tok}, lint::{angles, close, extent, l, open, regions}};
 use std::collections::{HashMap, HashSet};
 
 /// Attributes that are only for a whole crate.
@@ -85,7 +85,7 @@ impl Reader<'_> {
     /// The lifetimes in the list at `q` of the item at `item`.
     fn lifetimes(&mut self, q: u32, item: u32, of_fn: bool) {
         let g = self.g;
-        let (e, end) = (g.skip_angles(q), extent(g, item, u32::MAX));
+        let (e, end) = (angles(g, q), extent(g, item, u32::MAX));
         // Where the head of an impl ends, or the parameters of a fn: only there an unnamed one would do.
         let mut head = e;
         while !matches!(g.tok(head) & 63, k::LC | k::SEMI | k::EOF | k::ARROW) && g.tok(head) != kw(s::WHERE) {
@@ -97,7 +97,7 @@ impl Reader<'_> {
     /// The same for `for<'a> fn(..) -> ..`.
     fn of_pointer(&mut self, q: u32) {
         let g = self.g;
-        let e = g.skip_angles(q);
+        let e = angles(g, q);
         let mut p = e;
         while g.tok(p) == kw(s::UNSAFE) || g.tok(p) == kw(s::EXTERN) || g.tok(p) & 63 == k::STR { p += 1; }
         if g.tok(p) != kw(s::FN) || g.tok(p + 1) & 63 != k::LP { return; }
@@ -115,10 +115,12 @@ impl Reader<'_> {
             let t = g.tok(p);
             if t & 63 == k::LIFE && !g.name(t >> 6).trim_start_matches('\'').starts_with('_') {
                 let uses: Vec<u32> = (q + 1..end).filter(|i| *i != p && g.tok(*i) == t).collect();
+                // One in `impl Trait` has to have a name.
+                let named = uses.len() == 1 && (e..uses[0]).any(|i| g.tok(i) == kw(s::IMPL));
                 let name = format!("'{}", g.name(t >> 6).trim_start_matches('\''));
                 let bound = g.tok(p + 1) == k::COLON;
                 if uses.is_empty() && !bound { self.say(p, l::unused_lifetimes, format!("lifetime parameter `{name}` never used")); }
-                if uses.len() == 1 && !bound && (e..head).contains(&uses[0]) { self.say(p, l::single_use_lifetimes, format!("lifetime parameter `{name}` only used once")); }
+                if uses.len() == 1 && !bound && !named && (e..head).contains(&uses[0]) { self.say(p, l::single_use_lifetimes, format!("lifetime parameter `{name}` only used once")); }
             }
             p = g.skip_field(p, e - 1);
         }
@@ -136,7 +138,9 @@ impl Reader<'_> {
         };
         // In front of a trait it is one already.
         let is_type = n == "dyn" && (matches!(g.tok(q + 1) & 63, k::IDENT | k::PATH | k::LIFE | k::LP) || g.tok(q + 1) == kw(s::FOR));
-        if is_type || t & 63 != k::LIFE && g.is_raw(q) { return; }
+        // `$gen` is no use of the word, and `'r#gen` one that stays.
+        let raw = if t & 63 == k::LIFE { g.src[g.offset(q)..].starts_with(b"'r#") } else { g.is_raw(q) };
+        if is_type || raw || g.tok(q - 1) == odd::DOLLAR { return; }
         self.say(q, lint, format!("`{n}` is a keyword in the {year} edition"));
     }
     /// The path at `at`, whose first name is at `q`, begins at the root of the crate.
