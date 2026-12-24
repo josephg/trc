@@ -1,7 +1,7 @@
 # Taking in small fns, splitting locals, known values (`core/src/inline.rs`)
 
 Items 1, 2, 5, 7 and 11 of docs/research/runtime.md in one pass over the finished IR of a fn, just before code is made of it. Only with `-O`, or with the flags
-`inline`, `split`, `values`, `cse`, `jumps`, `loops`, `drops`, `select` (SPEC 8.5). Without them nothing of it runs.
+`inline`, `split`, `values`, `cse`, `jumps`, `loops`, `drops`, `select`, `fills` (SPEC 8.5). Without them nothing of it runs.
 
 ## The walks
 | walk | does | cost |
