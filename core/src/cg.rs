@@ -865,7 +865,7 @@ impl<I> Cg<I> where Cg<I>: Emit {
             if self.csig.is_some() { let s = self.csig.take().unwrap(); cres = self.c_args(g, b, &s, &mut sret); c = true; }
             n = self.fl.len();
         }
-        let mut target = if ins.a & GENF == 0 { RFN | g.plain_fn(ins.a) } else if code != NONE { code } else if ptr.0 != NOREF { NONE } else { self.gcallee(g, b, ins.a) };
+        let mut target = if ins.a & GENF == 0 { RFN | g.called(ins.a) } else if code != NONE { code } else if ptr.0 != NOREF { NONE } else { self.gcallee(g, b, ins.a) };
         let held = target & !SLOT == RVIRT | AGGR && virt.0 == NOREF;
         if virt.0 != NOREF { ptr.0 = virt.0; }
         else if target & !(SLOT | AGGR) == RVIRT && !held {
@@ -934,7 +934,7 @@ impl<I> Cg<I> where Cg<I>: Emit {
                 (self.callee(g, CLOF | c, args), (NOREF, 0), if d > 1 { d - 1 } else { 0 })
             }
             Tk::Closure(c, args) => { self.fl.remove(0); self.drop1(b, a); (self.callee(g, CLOF | c, args), (NOREF, 0), 0) }
-            Tk::FnDef(f, args) => { self.fl.remove(0); self.drop1(b, a); (if g.fns[f as usize].np == 0 { g.plain_fn(f) } else { self.callee(g, f, args) }, (NOREF, 0), 0) }
+            Tk::FnDef(f, args) => { self.fl.remove(0); self.drop1(b, a); (if g.fns[f as usize].np == 0 { g.called(f) } else { self.callee(g, f, args) }, (NOREF, 0), 0) }
             _ if l.len() == 3 => (self.callee(g, FSHIM, g.intern_tuple(l)), (NOREF, 0), 0),
             _ => fail(0, format!("`{}` cannot be called", g.tyname(t))),
         }
@@ -946,7 +946,7 @@ impl<I> Cg<I> where Cg<I>: Emit {
         let c = (f.wrapping_mul(0x9E37_79B1) ^ t.wrapping_mul(0x85EB_CA77)) as usize >> 13 & 1023;
         let e = self.icache[c];
         if e.2 != 0 && (e.0, e.1) == (f, t) { return e.2 - 1; }
-        let r = if f & CLOF != 0 { RINST | g.instance(f, t, self.depth + 1) } else if g.fns[f as usize].np == 0 { g.plain_fn(f) } else if g.fns[f as usize].vari && g.own_args(f, t) != t { return self.callee(g, f, g.own_args(f, t)); } else if g.fns[f as usize].of_trait().is_some() { if g.fn_virt(f, t) { RVIRT | g.slot_of(f, t) } else { match g.resolve(f, t, self.depth + 1) { Ok(f) => g.plain_fn(f), Err(i) => RINST | i } } } else { RINST | g.instance(f, t, self.depth + 1) };
+        let r = if f & CLOF != 0 { RINST | g.instance(f, t, self.depth + 1) } else if g.fns[f as usize].np == 0 { g.called(f) } else if g.fns[f as usize].vari && g.own_args(f, t) != t { return self.callee(g, f, g.own_args(f, t)); } else if g.fns[f as usize].of_trait().is_some() { if g.fn_virt(f, t) { RVIRT | g.slot_of(f, t) } else { match g.resolve(f, t, self.depth + 1) { Ok(f) => g.plain_fn(f), Err(i) => RINST | i } } } else { RINST | g.instance(f, t, self.depth + 1) };
         self.icache[c] = (f, t, r + 1);
         r
     }
