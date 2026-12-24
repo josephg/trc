@@ -130,4 +130,4 @@ different places gets `nop`s in front of one. Ryzen 7 5800X, 4 layouts of each, 
 | all small benchmarks (233) | 0.98 | 1.041 -> 1.016 | 1.20 -> 1.14 | 21 -> 9 |
 | the programs of bench/runtime (21) | 0.99 | 1.043 -> 1.020 | 1.11 -> 1.08 | 0 -> 0 |
 
-On the Mac (arm64) it is less: 0.99, 0.99 and 1.00, and a tenth is over 1.05 instead of 1.11. Heads of longer loops bring nothing there, so they are left alone.
+On the Mac (arm64) it is less: 0.99, 0.99 and 1.00, and a tenth is over 1.05 instead of 1.11. Heads of longer loops bring nothing there, so they are left alone. The code of programs, library included, grows by 2.0 % (the 21 programs, x86-64); compiling with `-O` takes up to 0.4 % more instructions, without it 0.1 %.

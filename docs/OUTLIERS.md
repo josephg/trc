@@ -33,7 +33,7 @@ Of write_vec_macro_debug it is the time with rustc that changes (48 to 73 us), o
 - `core::slice`: fill_byte_sized 24, swap_with_slice_5x_usize_3000 6.3, swap_with_slice_4x_usize_30 6.3, swap_with_slice_5x_usize_30 6.3, swap_with_slice_4x_usize_3000 6.1, swap_with_slice_usize_3000 6.0, rotate_64_usize_4 5.8, swap_with_slice_usize_30 5.1, swap_with_slice_rgb_3000 4.9, swap_with_slice_u8_3000 4.4
 - `core::char::methods`: ascii_char_to_uppercase 4.3, ascii_mix_to_uppercase 4.2, non_ascii_char_to_uppercase 4.2, to_ascii_lowercase 4.0, to_ascii_uppercase 3.9, non_ascii_char_to_lowercase 3.8, ascii_mix_to_lowercase 3.8, ascii_char_to_lowercase 3.8
 - `core::pattern`: ends_with_str 5.0, ends_with_char 5.0, find_char_short_haystack 4.2, starts_with_char 3.5, find_char_early_return 3.3, starts_with_str 3.0
-- `core::fmt`: write_i128_bin 24, write_i128_oct 17, write_i128_hex 15 (since then `u128` by a const power of two is a shift: about 2 times the instructions of rustc, 27 to 36 before), write_i128_exp 3.6, write_u128_max 3.5
+- `core::fmt`: write_i128_bin 24, write_i128_oct 17, write_i128_hex 15 (since then `u128` by a const power of two is a shift: about 2 times the instructions of rustc, 27 to 36 before; base 10 2.7 times, 3.2 before, the rest of it are the bounds of slices that `assert_unchecked` tells LLVM), write_i128_exp 3.6, write_u128_max 3.5
 - `core::array`: map_256byte_8byte_256 16, map_8byte_256byte_256 14, map_8byte_8byte_256 10, map_8byte_8byte_8 10, map_8byte_8byte_64 9.8
 - `arc-rc/rc_decrement`: arc-rc/rc_decrement 4.0
 - `core::hash::sip`: u64 3.0
