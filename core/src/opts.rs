@@ -211,6 +211,10 @@ pub fn parse(args: &[String]) -> Opts {
     let all = |n: &str| -> Vec<&str> { l.iter().filter(|x| x.0 == n).map(|x| x.1).collect() };
     let last = |n: &str| all(n).last().copied();
     let has = |n: &str| last(n).is_some();
+    let unstable = has("--library") || std::env::var("RUSTC_BOOTSTRAP").is_ok_and(|v| v == "1" || last("--crate-name").is_some_and(|n| v.split(',').any(|x| x == n)));
+    crate::UNSTABLE.store(unstable, std::sync::atomic::Ordering::Relaxed);
+    if has("-Z") && !unstable { bad("the option `Z` is only accepted on the nightly compiler".into()) }
+    if all("-C").contains(&"panic=immediate-abort") && !(unstable && all("-Z").contains(&"unstable-options")) { bad("`-Cpanic=immediate-abort` requires `-Zunstable-options` and a nightly compiler".into()) }
     // The library of the program, if it is not one of the library itself.
     let std = last("--std").unwrap_or(if ["--library", "--no-core", "--routines", "--image"].iter().any(|n| has(n)) { "own" } else { "real" });
     let real = std == "real";

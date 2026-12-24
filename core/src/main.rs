@@ -726,6 +726,8 @@ fn crate_id(g: &G, c: &Crate, libs: &[(String, u64)], files: &[&load::File]) -> 
 pub static INSIDE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 #[inline]
 pub fn inside() -> bool { INSIDE.load(std::sync::atomic::Ordering::Relaxed) }
+/// May this crate have unstable features? Not with a stable rustc, which we are, unless `RUSTC_BOOTSTRAP` is 1 or names the crate as `--crate-name` does.
+pub static UNSTABLE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops }: Job) -> i32 {
     let (target, input, threads, time, trusted) = (o.target, o.input.as_str(), o.threads, o.time, given.is_some());
     let at = base.as_ref().map_or(image::Free::default(), |b| b.free());
@@ -1732,7 +1734,9 @@ fn occur_lifetimes(g: &G) {
             // `T: Tr<'a>` with a field of type `T::Item`, and `T: Tr<Item = &'a u8>` with one of type `T`.
             let told = || (open..end).any(|p| g.tok(p) == k::PATH) || (q + 1..open).any(|p| g.tok(p) == k::EQ);
             let bound = || (q + 1..open).any(|p| g.tok(p) == t && !matches!(g.tok(p - 1), k::COLON | k::PLUS) && g.tok(p + 1) != k::COLON) && told();
-            if t & 63 == k::LIFE && head && !(open..end).any(|p| g.tok(p) == t || g.tok(p) & 63 == k::MACID) && !bound() { fail(q, format!("lifetime parameter `'{}` is never used", g.name(t >> 6))); }
+            // One that is not declared is told instead, by life.rs.
+            let other = || (open..end).any(|p| g.tok(p) & 63 == k::LIFE && !matches!(g.tok(p) >> 6, lex::s::STATIC | lex::s::UNDERSCORE) && !(a.lt..open).any(|q| g.tok(q) == g.tok(p))) && !(open..end).any(|p| g.tok(p) == lex::kw(lex::s::FOR));
+            if t & 63 == k::LIFE && head && !(open..end).any(|p| g.tok(p) == t || g.tok(p) & 63 == k::MACID) && !bound() && !other() { fail(q, format!("lifetime parameter `'{}` is never used", g.name(t >> 6))); }
             head = t == k::COMMA || t & 63 == k::RB;
         }
     }

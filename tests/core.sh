@@ -1,5 +1,6 @@
 #!/bin/bash
 # tests/core.sh <compiler> files.. : programs that need what core has, against rustc.
+export RUSTC_BOOTSTRAP=1 # some of the tests need a feature
 D=$1; shift; S=${TMPDIR:-/tmp}/derust-core2; mkdir -p $S; export D S; ulimit -t 20
 one() { f=$1; b=$S/$(basename $f .rs)
   [ $b.want -nt $f ] || { RUSTC_BOOTSTRAP=1 rustc --edition 2021 -A warnings -C overflow-checks=on $f -o $b.rc 2>$b.rerr || { echo "ORACLE-REJECTS $f"; exit; }; $b.rc > $b.want 2>/dev/null; r=$?; [ $r = 134 ] && r=101; echo "exit $r" >> $b.want; }

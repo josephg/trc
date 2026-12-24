@@ -3,6 +3,7 @@
 # file with -j 2. Whether the file is accepted does not matter here, only that no assertion fails and the compiler does not crash. Arithmetic wraps
 # on purpose in many places, so overflow is not checked. At most $JOBS at once. With --build it only builds, which takes more than 20 s of CPU time;
 # with $BUILT it does not, and fails if the source has changed since: run checks in a worktree that nobody edits.
+export RUSTC_BOOTSTRAP=1 # some of the tests need a feature
 cd "$(dirname "$0")/.."; T=$(mktemp -d); trap 'rm -rf $T' EXIT
 A=core/target/asserts/debug/derust
 if [ "$BUILT" ]; then [ -x $A ] && [ -z "$(find core/src core/build.rs core/Cargo.toml core/Cargo.lock -newer $A 2>&1)" ] || { echo "BUILD FAILED: $A is older than the source"; exit 1; }

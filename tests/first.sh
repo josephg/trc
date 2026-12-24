@@ -1,6 +1,7 @@
 #!/bin/bash
 # tests/first.sh COMPILER: with our own library (for the real one: tests/std_images.py), the first compilations after an installation, when the image of core does not exist yet: several at once all work, and the image
 # is the same every time. The libraries that one of them made are used by the others.
+export RUSTC_BOOTSTRAP=1 # some of the tests need a feature
 ulimit -t 20; d=$(mktemp -d); trap 'rm -rf "$d"' EXIT; cp $1 $d/derust; cd $d; bad=0
 echo 'pub fn f() -> i32 { 1 }' > l.rs; echo 'fn main() { if l::f() != 1 { panic!() } }' > m.rs
 for i in 1 2 3 4 5; do rm -f *.img *.rlib

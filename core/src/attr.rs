@@ -208,6 +208,8 @@ pub fn plain(g: &G, p: u32, end: u32, n: &str, r: &mut u32) {
                 if !lib { known(g, q, n); }
                 if FEATURES.contains(&n) && !lib { fail(q, format!("unsupported feature `{n}`")); }
             }
+            // Also if all of them are stable by now.
+            if on && !lib && end - 1 > p + 2 && !crate::UNSTABLE.load(Relaxed) { fail(if g.tok(p - 2) == k::BANG { p - 3 } else { p }, "`#![feature]` may not be used on the stable release channel"); }
         }
         "no_std" | "no_core" if n == "no_std" || lib => if on_top(g, p) { g.mac.feats.fetch_or(crate::mac::NOSTD, Relaxed); }
         // As if without a prelude: what the compiler itself needs of the library stays that of core.

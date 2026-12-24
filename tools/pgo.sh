@@ -14,6 +14,7 @@
 #   --seed N          first minigen seed (default 9000); only for measuring how much the choice of programs matters
 #   --recipe-id       print a hash of the recipe, its programs and the toolchain, for use as a cache key, and exit
 # LLVM_PROFDATA overrides the search for an llvm-profdata of rustc's LLVM version.
+export RUSTC_BOOTSTRAP=1 # some of our tests need a feature
 set -euo pipefail
 die() { echo "pgo.sh: $*" >&2; exit 1; }
 trap 'echo "pgo.sh: failed at line $LINENO, no binary was produced" >&2' ERR

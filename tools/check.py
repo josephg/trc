@@ -121,7 +121,7 @@ class Setup:
         self.compiler = f"{folder}/derust"
         self.jobs = int(os.environ.get("JOBS", "4"))
         self.at_once = max(2, self.jobs // 3)
-        self.environment = dict(os.environ, RUSTUP_AUTO_INSTALL="0", DERUST_CACHE=f"{folder}/std",
+        self.environment = dict(os.environ, RUSTUP_AUTO_INSTALL="0", RUSTC_BOOTSTRAP="1", DERUST_CACHE=f"{folder}/std",
                                 ASSERTS_CACHE=f"{folder}/std-asserts", JOBS=str(max(2, self.jobs // 2)))
         self.environment.pop("REMOTE", None)
         self.environment.setdefault("ORACLE", f"{main_checkout()}/target/oracle")
@@ -303,6 +303,7 @@ class Steps:
         for name in ("races", "broken_pipe", "before_main", "volatile", "wasm_exports", "link"):
             self.add(name.replace("_", "-"), f"tests/{name}.sh {self.compiler}")
         self.add("names", f"python3 tests/names.py {self.compiler}")
+        self.add("stable", f"python3 tests/stable.py {self.compiler}")
         self.add("layout", f"python3 tests/layout.py {self.compiler}")
         self.add("harness", f"tests/harness/run.sh {self.compiler}")
         self.add("harness-wasm", f"tests/harness/run.sh {self.compiler} {WASM} wasmtime")
