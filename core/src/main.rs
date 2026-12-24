@@ -861,7 +861,7 @@ fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops
     subt("instances");
     if lacking() { return MORE; }
     if again() { return AGAIN; }
-    let failed = |errs: &Mutex<Vec<CompileError>>| { let mut errs = std::mem::take(&mut *errs.lock().unwrap()); errs.sort_by_cached_key(|e| (g.order(e.tok), e.msg.clone())); for e in errs.iter().take(20) { report(g, e); } !errs.is_empty() };
+    let failed = |errs: &Mutex<Vec<CompileError>>| { let mut errs = std::mem::take(&mut *errs.lock().unwrap()); errs.sort_by_cached_key(|e| (g.order(e.tok), e.msg.clone())); errs.dedup_by(|a, b| a.tok == b.tok && a.msg == b.msg && a.at.is_none() && b.at.is_none()); for e in errs.iter().take(20) { report(g, e); } !errs.is_empty() };
     if failed(&errs) { return 1; }
     if check {
         mark!("bodies");
