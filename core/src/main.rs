@@ -221,6 +221,7 @@ fn derives(g: &'static G) {
     for i in g.base.adts as usize..g.adts.len() {
         let a = *g.adts.at(i);
         if a.der & 127 == 0 { continue; }
+        if a.np != 0 { g.generics(a.gt, |sym, q| if sym == a.name { fail(q, format!("type arguments are not allowed on type parameter `{}`", g.name(sym))); }); }
         let l: Vec<Ty> = (0..a.np).map(|i| t::PARAM0 + i).collect();
         let ty = if a.np == 0 { a.ty } else { g.intern_app(i as u32, &l) };
         for (k, &(_, lang)) in DERIVES.iter().enumerate() {
@@ -297,7 +298,14 @@ fn derived_fields(g: &'static G, fx: &mut fx::Fx, from: usize) {
         if a.kind == 3 && im.tr == g.lang[La::DEFAULT as usize] { continue; }
         let l = if let Tk::App(_, s, n) = g.tys[ty as usize] { g.tylist.slice(s as usize, n as usize) } else { &[] };
         fx.enter_wf(im.b0, im.nb, None, im.tok);
-        for f in g.fields.slice(a.f0 as usize, a.nf as usize) { let t = fx.nz(g.subst(f.ty, l)); fx.demand(im.tr, if np == 1 { t } else { g.intern_tuple(&[t, t]) }, a.tok - 1); if a.repr & attr::PACKED != 0 && im.tr != g.lang[La::DEFAULT as usize] { fx.demand(COPY, t, a.tok - 1); } }
+        // Traits that it stands on may be written by hand, with other bounds.
+        let bit = DERIVES.iter().position(|d| g.lang[d.1 as usize] == im.tr).unwrap();
+        for k in [&[][..], &[0], &[0], &[1, 2], &[], &[], &[]][bit] {
+            if a.der >> k & 1 != 0 { continue; }
+            let up = g.lang[DERIVES[*k].1 as usize];
+            fx.demand(up, if g.traits[up as usize].np == 1 { ty } else { g.intern_tuple(&[ty, ty]) }, attr::name_at(g, a));
+        }
+        attr::each_field(g, a, false, |f| { let t = fx.nz(g.subst(f.ty, l)); fx.demand(im.tr, if np == 1 { t } else { g.intern_tuple(&[t, t]) }, a.tok - 1); if a.repr & attr::PACKED != 0 && im.tr != g.lang[La::DEFAULT as usize] { fx.demand(COPY, t, a.tok - 1); } });
     }
 }
 static DUMP: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var_os("DUMP").is_some());
@@ -1442,7 +1450,7 @@ fn drop_impl(g: &'static G, ty: Ty, id: u32, np: u32, im: &Impl) {
     let a = match if mods(ty) == 0 { g.tys[ty as usize] } else { Tk::Prim } { Tk::Struct(a) | Tk::Enum(a) | Tk::App(a, ..) => a, _ => fail(im.ty_tok, "the `Drop` trait may only be implemented for local structs and enums") };
     let x = g.adts.at(a as usize);
     whole(g, ty, np, im.ty_tok, "Drop");
-    if x.derive >> COPY & 1 != 0 { fail(im.ty_tok, "the trait `Copy` cannot be implemented for a type with a destructor"); }
+    if x.derive >> COPY & 1 != 0 { fail(attr::name_at(g, x), "the trait `Copy` cannot be implemented for a type with a destructor"); }
     x.drop = id + 1;
     // One that only drops what the value holds has nothing to do as long as no other type has a `Drop`, and is no reason to track moves. All others are.
     if !im.inert { *g.dr.get_mut() = true; *g.mayd.get_mut() = true; if g.core.0 == *g.root { g.noisy.lock().unwrap().push(a); } }
@@ -1465,7 +1473,7 @@ fn copies(g: &'static G, fx: &mut fx::Fx) {
         if a.derive & 3 == 1 << CLONE && a.repr & attr::PACKED != 0 {
             fx.enter_wf(a.b0, a.nb, None, a.tok - 1);
             fx.assume_all(&(0..a.np).map(|i| Bound { tr: COPY, args: t::PARAM0 + i }).collect::<Vec<_>>());
-            for f in g.fields.slice(a.f0 as usize, a.nf as usize) { let t = fx.nz(f.ty); fx.demand(COPY, t, a.tok - 1); }
+            attr::each_field(g, a, false, |f| { let t = fx.nz(f.ty); fx.demand(COPY, t, a.tok - 1); });
         }
         if a.derive & 3 != 1 << COPY { continue; }
         let l: Vec<Ty> = (0..a.np).map(|i| t::PARAM0 + i).collect();
@@ -1500,12 +1508,12 @@ fn unions(g: &'static G, fx: &mut fx::Fx) {
         if a.repr & attr::UNION == 0 { continue; }
         if a.nf == 0 { fail(a.tok - 1, "unions cannot have zero fields"); }
         fx.enter_wf(a.b0, a.nb, None, a.tok - 1);
-        for f in g.fields.slice(a.f0 as usize, a.nf as usize) { let t = fx.nz(f.ty); if !fits(g, fx, t) { let q = (a.tok..a.tok + (g.tok(a.tok) >> 6)).find(|q| g.tok(*q) >> 6 == f.name && g.tok(*q) & 63 == lex::k::IDENT && g.tok(q + 1) == lex::k::COLON).unwrap_or(a.tok); fail(q, format!("the field `{}` of a union must implement `Copy` or be wrapped in `ManuallyDrop<...>`", g.name(f.name))); } }
+        attr::each_field(g, a, false, |f| { let t = fx.nz(f.ty); if !fits(g, fx, t) { fail(a.tok - 1, format!("the field `{}` of a union must implement `Copy` or be wrapped in `ManuallyDrop<...>`", g.name(f.name))); } });
         // What `derive(Clone)` makes for a union is a copy.
         if a.derive & 3 == 1 << CLONE {
             let l: Vec<Ty> = (0..a.np).map(|i| t::PARAM0 + i).collect();
             fx.assume_all(&l.iter().map(|t| Bound { tr: CLONE, args: *t }).collect::<Vec<_>>());
-            fx.demand(COPY, if a.np == 0 { a.ty } else { g.intern_app(i as u32, &l) }, a.tok - 1);
+            fx.demand(COPY, if a.np == 0 { a.ty } else { g.intern_app(i as u32, &l) }, attr::derive_at(g, attr::name_at(g, a), lex::s::CLONE));
         }
     }
 }
@@ -1526,7 +1534,7 @@ fn copy_fields(g: &'static G, fx: &mut fx::Fx) {
             let mut l: Vec<_> = (0..a.np).map(|i| Bound { tr, args: t::PARAM0 + i }).collect();
             if a.np != 0 { for f in fs { projs(g, f.ty, &mut |t| l.push(Bound { tr, args: t })); } }
             fx.assume_all(&l);
-            for f in fs { if easy(f.ty, d) { continue; } let t = fx.nz(f.ty); if fx.builtin(tr, t) != 2 { fail(a.tok, if tr == CLONE { format!("the trait bound `{}: Clone` is not satisfied", g.tyname(t)) } else { format!("the trait `Copy` cannot be implemented for this type: a field is `{}`, which is not `Copy`", g.tyname(t)) }); } }
+            attr::each_field(g, a, false, |f| { if easy(f.ty, d) { return; } let t = fx.nz(f.ty); if fx.builtin(tr, t) != 2 { fail(a.tok - 1, if tr == CLONE { format!("the trait bound `{}: Clone` is not satisfied", g.tyname(t)) } else { format!("the trait `Copy` cannot be implemented for this type: a field is `{}`, which is not `Copy`", g.tyname(t)) }); } });
         }
     }
 }
@@ -1801,7 +1809,7 @@ fn well_formed(g: &'static G, fx: &mut fx::Fx, full: bool) {
         if a.np == 0 && a.wh != 0 && l.iter().any(|f| j(&f.ty)) { continue; } // its bounds never hold
         if !(full || more && a.nb != 0 || a.np != 0 && l.iter().any(|f| j(&f.ty))) { continue; }
         fx.enter_wf(a.b0, a.nb, None, a.tok - 1);
-        for f in l { let t = fx.nz(f.ty); fx.wf(t, a.tok - 1); }
+        attr::each_field(g, a, true, |f| { let t = fx.nz(f.ty); fx.wf(t, a.tok - 1); });
         if more { fx.wf_bounds(a.b0, a.nb, a.tok - 1); }
     }
     if full { for i in g.base.consts as usize..g.consts.len() { let c = &g.consts[i]; if c.kind == 1 && c.ty != NONE { fx.enter_wf(0, 0, None, c.tok + 1); fx.wf(c.ty, c.tok + 1); } } }
