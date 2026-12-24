@@ -113,8 +113,9 @@ def all_steps(setup, changed):
     """[(name, command, more environment)]"""
     compiler = setup.compiler
     directories = ["tests/run*/*.rs", "tests/core/*.rs", *(f"tests/spec_{x}/*.rs" for x in ("closures", "drop", "macros", "traits"))]
-    programs = sample(files(*directories), changed, ("tests/run", "tests/core"))
-    programs = shlex.join(f for f in programs if not OTHER_SYSTEMS.match(f))
+    own = [f for f in files(*directories) if not OTHER_SYSTEMS.match(f)]
+    own_changed = [f for f in changed if not OTHER_SYSTEMS.match(f)]
+    programs = shlex.join(sample(own, own_changed, ("tests/run", "tests/core")))
     rejected = shlex.join(sample(files("tests/reject*/*.rs"), changed, "tests/reject"))
     cut = shlex.join(files("tests/*_chunks/*.rs", "tests/*_privacy/*.rs", "tests/*_lex/*.rs")[::SAMPLE])
     # A program for wasm that panics loses its last output with the real library, so none that means to.
@@ -145,6 +146,7 @@ def all_steps(setup, changed):
     for target in setup.shell(f"{compiler} --print target-list").stdout.split():
         steps.append((f"threads-{target}", f"python3 tools/hashes.py {compiler} -j 1,8 -t {target} -O {programs}", {}))
         steps.append((f"own-core-{target}", own_core_command(compiler, target), {}))
+    steps.append(("split", f"python3 tools/split.py {compiler} -j 4 {shlex.join(own)}", {}))
     steps.append(("routines", f"tools/routines.sh {compiler} --check", {}))
     steps.append(("crates", f"python3 tests/crates.py tests/crates -j 4 {compiler}", {}))
     steps.append(("procmac", f"python3 tests/procmac.py {compiler}", {"REAL_ARGS": setup.real.removeprefix("--std real ")}))
