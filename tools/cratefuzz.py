@@ -39,6 +39,8 @@ UNFIT = re.compile(r"\b(line|column|file|module_path|include\w*)!|type_name|Type
 NAMED = ("struct", "enum", "trait", "type")
 SHARED_OPTIONS = ["--edition", "2021"]
 RUSTC = ["rustc", "-A", "warnings", "-A", "arithmetic_overflow", "-A", "unconditional_panic", "-C", "debug-assertions=on"]
+# Those that cargo gives to dependencies and to a program. What a program does must not depend on them.
+LEVELS = [[], [], ["-O", "-C", "debug-assertions=on"], ["-O"]]
 MACRO_CRATE_SUFFIX = {"darwin": ".dylib"}.get(sys.platform, ".so")
 
 HELPERS = """
@@ -408,7 +410,7 @@ class Fuzzer:
 
     def ours(self, rng):
         options = ["--std", "real", "-j", rng.choice(["1", "8"])]
-        return options + (["-O", "-C", "debug-assertions=on"] if rng.random() < 0.5 else [])
+        return options + rng.choice(LEVELS)
 
     def compile(self, compiler, crates, directory, out, options):
         os.makedirs(f"{directory}/{out}", exist_ok=True)
