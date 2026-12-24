@@ -22,7 +22,11 @@ lints! { warnings WARN false renamed_and_removed_lints WARN false unknown_lints 
     undropped_manually_drops DENY false enum_intrinsics_non_enums DENY false let_underscore_lock DENY false invalid_reference_casting DENY false invalid_null_arguments DENY false dangerous_implicit_autorefs DENY false static_mut_refs DENY false
     no_mangle_const_items DENY false aligned_fields_in_packed DENY false ambiguous_associated_items DENY false bindings_with_variant_name DENY false invalid_atomic_ordering DENY false macro_expanded_macro_exports_accessed_by_absolute_paths DENY false text_direction_codepoint_in_literal DENY false text_direction_codepoint_in_comment DENY false
     path_statements WARN true unused_comparisons WARN false unnameable_test_items WARN false
-    unused_lifetimes ALLOW false single_use_lifetimes ALLOW false keyword_idents_2018 ALLOW false keyword_idents_2024 ALLOW false absolute_paths_not_starting_with_crate ALLOW false unused_attributes WARN true unused_macros WARN true improper_ctypes WARN false improper_ctypes_definitions WARN false }
+    unused_lifetimes ALLOW false single_use_lifetimes ALLOW false keyword_idents_2018 ALLOW false keyword_idents_2024 ALLOW false absolute_paths_not_starting_with_crate ALLOW false unused_attributes WARN true unused_macros WARN true improper_ctypes WARN false improper_ctypes_definitions WARN false
+    dropping_references WARN false dropping_copy_types WARN false forgetting_references WARN false forgetting_copy_types WARN false for_loops_over_fallibles WARN false map_unit_fn WARN true unused_allocation WARN true
+    function_casts_as_integer WARN false deprecated WARN false non_shorthand_field_patterns WARN false unused_import_braces ALLOW false non_ascii_idents ALLOW false break_with_label_and_loop WARN false
+    ambiguous_negative_literals ALLOW false mismatched_lifetime_syntaxes WARN false
+    meta_variable_misuse ALLOW false invalid_doc_attributes WARN false dangling_pointers_from_temporaries WARN false drop_bounds WARN false dyn_drop WARN false }
 /// Other names that rustc knows.
 const OTHERS: &str = " aarch64_softfloat_neon ambiguous_glob_imports binary_asm_labels default_overrides_default_fields duplicate_features duplicate_tools explicit_builtin_cfgs_in_flags ill_formed_attribute_input incomplete_include ineffective_unstable_reexports ineffective_unstable_trait_impl invalid_from_utf8_unchecked invalid_macro_export_arguments invalid_runtime_symbol_definitions invalid_type_param_default legacy_derive_helpers long_running_const_eval  named_asm_labels never_type_fallback_flowing_into_unsafe no_link_attributes out_of_scope_macro_calls patterns_in_fns_without_body proc_macro_derive_resolution_fallback pub_use_of_private_extern_crate semicolon_in_expressions_from_macros uninhabited_static unknown_crate_types unstable_imports useless_deprecated varargs_without_pattern x86_softfloat_sse \
 ambiguous_glob_imported_traits ambiguous_glob_reexports ambiguous_import_visibilities ambiguous_panic_imports anonymous_parameters array_into_iter asm_sub_register async_fn_in_trait bad_asm_style bare_trait_objects boxed_slice_into_iter break_with_label_and_loop clashing_extern_declarations coherence_leak_check confusable_idents const_evaluatable_unchecked const_item_interior_mutations const_item_mutation dangling_pointers_from_locals dangling_pointers_from_temporaries deprecated deprecated_where_clause_location double_negations drop_bounds dropping_copy_types dropping_references duplicate_macro_attributes dyn_drop ellipsis_inclusive_range_patterns exported_private_dependencies float_literal_f32_fallback for_loops_over_fallibles forbidden_lint_groups forgetting_copy_types forgetting_references function_casts_as_integer function_item_references hidden_glob_reexports incomplete_features inline_no_sanitize integer_to_ptr_transmutes internal_eq_trait_method_impls internal_features invalid_doc_attributes invalid_from_utf8 invalid_value irrefutable_let_patterns large_assignments late_bound_lifetime_arguments linker_messages map_unit_fn mismatched_lifetime_syntaxes missing_abi mixed_script_confusables named_arguments_used_positionally non_contiguous_range_endpoints non_local_definitions noop_method_call opaque_hidden_inferred_bound overlapping_range_endpoints path_statements private_bounds private_interfaces ptr_to_integer_transmute_in_consts refining_impl_trait_internal refining_impl_trait_reachable repeated_reprs self_constructor_from_outer_item semicolon_in_expressions_from_non_local_macros special_module_name stable_features suspicious_double_ref_op tail_call_track_caller tyvar_behind_raw_pointer uncommon_codepoints unconditional_recursion uncovered_param_in_projection unexpected_cfgs unfulfilled_lint_expectations unknown_diagnostic_attributes malformed_diagnostic_attributes malformed_diagnostic_format_literals misplaced_diagnostic_attributes unnecessary_transmutes unreachable_patterns unstable_name_collisions unstable_syntax_pre_expansion unsupported_calling_conventions unused_assignments unused_associated_type_bounds unused_doc_comments unused_features unused_labels unused_must_use unused_visibilities \
@@ -33,11 +37,11 @@ const RENAMED: &str = " single_use_lifetime elided_lifetime_in_path bare_trait_o
 const REMOVED: &str = " intra_doc_link_resolution_failure rustdoc unknown_features unsigned_negation negate_unsigned raw_pointer_derive raw_pointer_deriving drop_with_repr_extern fat_ptr_transmutes deprecated_attr transmute_from_fn_item_types hr_lifetime_in_assoc_type inaccessible_extern_crate super_or_self_in_global_path overlapping_inherent_impls illegal_floating_point_constant_pattern illegal_struct_or_enum_constant_pattern lifetime_underscore extra_requirement_in_impl legacy_imports coerce_never resolve_trait_on_defaulted_unit private_no_mangle_fns private_no_mangle_statics bad_repr duplicate_matcher_binding_name incoherent_fundamental_impls legacy_constructor_visibility legacy_directory_ownership safe_extern_statics parenthesized_params_in_types_and_modules duplicate_macro_exports nested_impl_trait plugin_as_library unsupported_naked_functions mutable_borrow_reservation_conflict const_err safe_packed_borrows unaligned_references private_in_public invalid_alignment implied_bounds_entailment coinductive_overlap_in_coherence illegal_floating_point_literal_pattern nontrivial_structural_match suspicious_auto_trait_impls const_patterns_without_partial_eq indirect_structural_match deprecated_cfg_attr_crate_type_name pointer_structural_match box_pointers byte_slice_in_packed_struct_with_derive writes_through_immutable_pointer const_eval_mutable_ptr_in_final_value where_clauses_object_safety cenum_impl_drop_cast ptr_cast_add_auto_to_object unsupported_fn_ptr_calling_conventions undefined_naked_function_abi abi_unsupported_vector_types missing_fragment_specifier wasm_c_abi soft_unstable inline_always_mismatching_target_features repr_transparent_external_private_fields repr_transparent_non_zst_fields dependency_on_unit_never_type_fallback conflicting_repr_hints ";
 fn among(list: &str, n: &str) -> bool { list.contains(&format!(" {n} ")) }
 
-const _: () = assert!(NAMES.len() <= 64);
+const _: () = assert!(NAMES.len() <= 128);
 /// The lints of that name or group.
 fn members(n: &str) -> Vec<u8> {
     let of = |f: &dyn Fn(&(&str, u8, bool)) -> bool| NAMES.iter().enumerate().filter(|x| f(x.1)).map(|x| x.0 as u8).collect();
-    match n { "unused" => of(&|x| x.2), "nonstandard_style" | "bad_style" => of(&|x| x.0.starts_with("non_")),
+    match n { "unused" => of(&|x| x.2), "nonstandard_style" | "bad_style" => of(&|x| matches!(x.0, "non_snake_case" | "non_upper_case_globals" | "non_camel_case_types")),
         "keyword_idents" => of(&|x| x.0.starts_with(n)), "rust_2024_compatibility" => of(&|x| matches!(x.0, "keyword_idents_2024" | "static_mut_refs")),
         "future_incompatible" => of(&|x| matches!(x.0, "ambiguous_associated_items" | "aligned_fields_in_packed" | "macro_expanded_macro_exports_accessed_by_absolute_paths")), "let_underscore" => of(&|x| x.0 == "let_underscore_lock"),
         "rust_2018_compatibility" => of(&|x| matches!(x.0, "keyword_idents_2018" | "absolute_paths_not_starting_with_crate")), _ => of(&|x| x.0 == n) }
@@ -49,9 +53,9 @@ struct Rule { a: u32, b: u32, lint: u8, lvl: u8 }
 #[derive(Clone, Default)]
 pub struct Said { pub levels: Vec<(u8, String)>, /** `--cap-lints` */ pub cap: u8, /** `--warnings`: tell also what rustc tells without being asked. */ pub all: bool }
 #[derive(Default)]
-pub struct Lints { lib: bool, /** Is anything looked for? */ pub on: bool, /** Was something found in an expansion? Then they are kept from there on, for its place and its level. */ hold: AtomicBool, /** What: a bit per lint. */ want: u64, /** These only warn, whatever is said of them. */ forced: u64, said: Vec<(u8, u8)>, cap: u8, all: bool, rules: Mutex<Vec<Rule>>, pub(crate) found: Mutex<Vec<(u32, u8, String)>>, facts: Mutex<Facts> }
+pub struct Lints { lib: bool, /** See advice.rs. */ pub deprecated: std::sync::OnceLock<Vec<(u32, u32, u32)>>, /** Is anything looked for? */ pub on: bool, /** Was something found in an expansion? Then they are kept from there on, for its place and its level. */ hold: AtomicBool, /** What: a bit per lint. */ want: u128, /** These only warn, whatever is said of them. */ forced: u128, said: Vec<(u8, u8)>, cap: u8, all: bool, rules: Mutex<Vec<Rule>>, pub(crate) found: Mutex<Vec<(u32, u8, String)>>, facts: Mutex<Facts> }
 /// Those of words.rs.
-const WORDS: &[u8] = &[l::unused_lifetimes, l::single_use_lifetimes, l::keyword_idents_2018, l::keyword_idents_2024, l::absolute_paths_not_starting_with_crate, l::unused_attributes, l::unused_macros];
+const WORDS: &[u8] = &[l::unused_lifetimes, l::single_use_lifetimes, l::keyword_idents_2018, l::keyword_idents_2024, l::absolute_paths_not_starting_with_crate, l::unused_attributes, l::unused_macros, l::unused_import_braces, l::non_ascii_idents, l::break_with_label_and_loop, l::ambiguous_negative_literals, l::drop_bounds, l::dyn_drop, l::meta_variable_misuse, l::invalid_doc_attributes];
 /// Has an attribute with a level been read, 1, and has one been read in a body before anything was looked for, 2?
 static SEEN: AtomicU8 = AtomicU8::new(0);
 pub fn seen() { SEEN.fetch_or(1, Relaxed); }
@@ -155,7 +159,7 @@ impl crate::fx::Fx<'_> {
             let drops = self.nd(t);
             self.lnt.as_mut().unwrap().paths.push((a, drops));
         }
-        let what = self.needs_use(t).map(|n| format!("unused {n} that must be used"))
+        let what = self.needs_use(t, false).map(|n| format!("unused {n} that must be used"))
             .or_else(|| f.filter(|f| *f >= NBF && crate::collect::fn_attr(g, *f, "must_use").is_some()).map(|f| format!("unused return value of `{}` that must be used", g.name(g.fns[f as usize].name))));
         // An assignment: what is called last gives the value that is assigned.
         if assigns(g, a, z) { return; }
@@ -166,27 +170,56 @@ impl crate::fx::Fx<'_> {
             if g.mine(w) && !crate::mac::in_prelude(w) { self.lnt.as_mut().unwrap().unused.push((g.srcpos(a), m)); }
         }
     }
-    /// Is the type `t` one whose values must be used? Says what it is.
-    fn needs_use(&self, t: Ty) -> Option<String> {
+    /// Is the type `t` one whose values must be used? Says what it is, or what they are if there are several.
+    fn needs_use(&self, t: Ty, many: bool) -> Option<String> {
         let g = self.g;
+        let s = if many { "s" } else { "" };
         if let Some(a) = self.adt_of(t) {
             let known = t & LOCAL == 0;
-            if known && g.is_box(t) { return self.needs_use(g.boxed(t)).map(|n| format!("boxed {n}")); }
+            if known && g.is_box(t) { return self.needs_use(g.boxed(t), many).map(|n| format!("boxed {n}")); }
+            let args = if let (true, Tk::App(_, p, n)) = (known, g.tys[(t & BASE) as usize]) { g.tylist.slice(p as usize, n as usize) } else { &[] };
             let a = &g.adts[a as usize];
+            if g.name(a.name) == "Pin" && args.len() == 1 && !g.mine(a.tok) { return self.needs_use(args[0], many).map(|n| format!("pinned {n}")); }
             let mut q = a.tok;
             while q > 1 && !matches!(g.tok(q), x if x == kw(s::STRUCT) || x == kw(s::ENUM) || x == crate::lex::UNI) { q -= 1; }
             crate::collect::item_attr(g, q, "must_use")?;
             // Nothing can be wrong, and nothing is lost.
-            if known && matches!(g.name(a.name), "Result" | "ControlFlow") { if let Tk::App(_, p, 2) = g.tys[t as usize] { let mut l = [g.tylist[p as usize], g.tylist[p as usize + 1]]; if g.name(a.name) == "ControlFlow" { l.reverse(); }
-                if self.no_value(l[1]) { return self.needs_use(l[0]); } } }
+            if let [first, second] = *args {
+                let (value, other) = match g.name(a.name) { "Result" => (first, second), "ControlFlow" => (second, first), _ => (first, t::UNIT) };
+                if self.no_value(other) { return self.needs_use(value, many); }
+            }
             return Some(format!("`{}`", g.name(a.name)));
         }
         if t & LOCAL != 0 || mods(t) != 0 { return None; }
         match g.tys[t as usize] {
-            Tk::Tuple(a, n) => (0..n).find_map(|i| self.needs_use(g.tylist[(a + i) as usize]).map(|x| format!("{x} in tuple element {i}"))),
-            Tk::Array(e, n) if n != 0 => self.needs_use(e).map(|n| format!("array of {n}")),
+            Tk::Tuple(a, n) => (0..n).find_map(|i| self.needs_use(g.tylist[(a + i) as usize], many).map(|x| format!("{x} in tuple element {i}"))),
+            Tk::Array(e, n) if n != 0 => self.needs_use(e, true).map(|n| format!("array{s} of {n}")),
+            Tk::Closure(..) if g.coro(t).is_none() => Some(format!("closure{s}")),
+            Tk::Closure(c, _) => {
+                let tr = g.lang[crate::glob::G::flow_tr(g.clos[c as usize].kind) as usize];
+                self.trait_to_use(&[Bound { tr, args: t }]).map(|n| format!("implementer{s} of `{n}`"))
+            }
+            Tk::Proj(it, _) => {
+                let x = g.atys[it as usize];
+                let mut l = g.bounds.slice(x.b0 as usize, x.nb as usize).to_vec();
+                g.supers(&mut l);
+                // Not what holds for the associated types of its trait.
+                l.retain(|b| b.tr & BIND == 0 && { let me = g.trargs(b.tr, &b.args)[0]; mods(me) == 0 && !matches!(g.tys[me as usize], Tk::Proj(other, _) if other != it) });
+                self.trait_to_use(&l).map(|n| format!("implementer{s} of `{n}`"))
+            }
+            Tk::Dyn(..) => { let b = g.dyn_ref(t, t)?; self.trait_to_use(&[b]).map(|n| format!("`{n}` trait object{s}")) }
             _ => None,
         }
+    }
+    /// The first trait in `bounds` that is `#[must_use]`.
+    fn trait_to_use(&self, bounds: &[Bound]) -> Option<&str> {
+        let g = self.g;
+        bounds.iter().filter(|b| b.tr & BIND == 0).find_map(|b| {
+            let x = &g.traits[b.tr as usize];
+            let mut q = x.tok;
+            while q > 1 && g.tok(q) != kw(s::TRAIT) { q -= 1; }
+            crate::collect::item_attr(g, q, "must_use").map(|_| g.name(x.name))
+        })
     }
     fn no_value(&self, t: Ty) -> bool { t == t::NEVER || t & LOCAL == 0 && mods(t) == 0 && matches!(self.g.tys[t as usize], Tk::Enum(a) if self.g.adts[a as usize].nvariants == 0) }
     /// An `unsafe` block at the cursor.
@@ -210,8 +243,8 @@ impl Lints {
     pub fn wants(&self, l: u8) -> bool { self.want >> l & 1 != 0 }
     fn wanted(&mut self, l: u8, lvl: u8) {
         if lvl < WARN { return; }
-        self.want |= 1 << l;
-        if l == l::warnings && lvl > WARN { for (i, n) in NAMES.iter().enumerate() { if n.1 == WARN { self.want |= 1 << i; } } }
+        self.want |= 1u128 << l;
+        if l == l::warnings && lvl > WARN { for (i, n) in NAMES.iter().enumerate() { if n.1 == WARN { self.want |= 1u128 << i; } } }
     }
 }
 /// Looks for the levels that attributes give, before bodies are read.
@@ -224,14 +257,14 @@ pub fn start(g: &'static G, lib: bool) {
     for (lvl, n) in &said.levels {
         let n = n.replace('-', "_");
         for l in members(&n) {
-            if *lvl == FORCE { lint.forced |= 1 << l; } else { lint.said.push((l, *lvl)); }
+            if *lvl == FORCE { lint.forced |= 1u128 << l; } else { lint.said.push((l, *lvl)); }
             lint.wanted(l, *lvl);
         }
         if *lvl != ALLOW && among(REMOVED, &n) { lint.found.get_mut().unwrap().push((0, l::renamed_and_removed_lints, format!("lint `{n}` has been removed"))); }
         if *lvl != ALLOW && among(RENAMED, &n) { lint.found.get_mut().unwrap().push((0, l::renamed_and_removed_lints, format!("lint `{n}` has been renamed"))); }
     }
     if !said.levels.iter().any(|x| x.0 >= WARN) && SEEN.load(Relaxed) == 0 && !said.all { return; }
-    if said.all { for (i, n) in NAMES.iter().enumerate() { if n.1 == WARN { lint.want |= 1 << i; } } }
+    if said.all { for (i, n) in NAMES.iter().enumerate() { if n.1 == WARN { lint.want |= 1u128 << i; } } }
     let l = levels(g, false);
     for r in &l { lint.wanted(r.lint, r.lvl); }
     lint.rules = Mutex::new(l);
@@ -432,6 +465,7 @@ fn asked(g: &'static G, rules: &[Rule], found: &mut Vec<(u32, u8, String)>) {
     found.append(&mut t.found);
     bodies(g, found);
     if WORDS.iter().any(|x| lint.wants(*x)) { found.extend(crate::words::read(g)); }
+    if lint.wants(l::mismatched_lifetime_syntaxes) { found.extend(crate::life::mismatched(g).into_iter().map(|(q, m)| (q, l::mismatched_lifetime_syntaxes, m))); }
     if lint.wants(l::improper_ctypes) || lint.wants(l::improper_ctypes_definitions) { found.extend(crate::ctypes::read(g)); }
     if lint.wants(l::unused_imports) { found.extend(crate::used::unused(g).into_iter().map(|(q, m)| (q, l::unused_imports, m))); }
     let me = g.crates.last().unwrap();
@@ -601,7 +635,7 @@ fn written_to(g: &G, q: u32) -> bool {
     }
 }
 /// Is there a `=` or the like in the statement at `a..=z`, outside of all brackets?
-fn assigns(g: &G, a: u32, z: u32) -> bool {
+pub fn assigns(g: &G, a: u32, z: u32) -> bool {
     let mut q = a;
     while q <= z {
         match g.tok(q) & 63 { k::EQ..=k::OREQ => return true, k::LP | k::LB | k::LC => q = close(g, q), _ => {} }

@@ -51,6 +51,8 @@ pub mod trail;
 mod graph;
 #[path = "denied.rs"]
 pub mod denied;
+#[path = "advice.rs"]
+pub mod advice;
 #[path = "borrowck.rs"]
 pub mod borrowck;
 
@@ -620,7 +622,7 @@ impl<'g> Fx<'g> {
         self.cur = u32::MAX; self.asked.get_mut().clear(); self.casts.clear(); self.binops.clear(); self.pn.clear(); self.chk.clear(); self.iconsts.clear(); self.roots.clear(); self.early.clear(); self.cparq.clear(); self.cmut = false; self.marks.clear(); self.cold = NONE;
         self.foreign = self.g.feat(crate::mac::EXTTY); self.pk = self.g.packed.load(std::sync::atomic::Ordering::Relaxed); if self.pk { self.unal.clear(); }
         self.d.el.0 = NOREF; if self.dr || used { self.reset_drops(); }
-        self.b.clear(); self.jl.truncate(1); self.cut_lt(0); self.kept.clear(); self.cut = (0, NOREF); self.ltl.clear(); self.vars.clear(); self.late.clear(); self.loopstack.clear(); self.cx.clear(); self.args.clear(); self.negs.clear(); self.ptr_casts.clear(); self.lits.clear(); self.narrow.clear(); self.dyns.clear(); self.whalf.0 = NOREF; if !self.wides.is_empty() { self.first_wide(); } self.uns = false;
+        self.b.clear(); self.jl.truncate(1); self.cut_lt(0); self.kept.clear(); self.cut = (0, NOREF); self.ltl.clear(); self.vars.clear(); self.late.clear(); self.loopstack.clear(); self.cx.clear(); self.args.clear(); self.negs.clear(); self.ptr_casts.clear(); self.dyns.clear(); self.lits.clear(); self.narrow.clear(); self.whalf.0 = NOREF; if !self.wides.is_empty() { self.first_wide(); } self.uns = false;
         self.pop_scope(0); if self.macs { self.reset_mac(); } self.psc.clear(); self.half = false; self.ltat = 0; self.targs.clear(); self.pty = NONE; self.rdst = ND; self.gret = NOREF; self.opent.set(0); self.inbody = false; self.holes = false; self.gener = false; self.halfo = false; if self.used { self.untrait(); } self.plain = false;
         self.raws.clear(); self.good.clear(); self.reps.clear(); self.anys.clear(); self.block_start = 0; self.last_call = 0; self.last_side = 0; self.dead = false; self.div = false; self.nostruct = false; self.inner = false; self.need_safe = false; self.hints.clear(); self.mwant = NONE; self.hinted = 0; self.guess = false; self.asms.clear(); self.alt_lo = usize::MAX; self.choosing = false; self.cmode = false; self.kctx = false; self.tagc = NOTAG; self.bind_base = 0;
     }
@@ -1520,6 +1522,11 @@ impl<'g> Fx<'g> {
     /// Can `args: tr` be ruled out? Used on bounds of impls that are only considered.
     fn may(&mut self, tr: u32, args: Ty, depth: u32) -> bool {
         if tr & BIND == 0 {
+            // Deep down the same questions come again and again, as with the numbers of typenum: what is known is remembered.
+            if depth > 2 && !self.coh && *self.g.ready >= 2 {
+                let a = self.norm(args, false);
+                if self.conc(a) { return self.g.holds(tr, a, 0) || self.env.iter().any(|b| b.tr == tr && self.same(b.args, a) == 2); }
+            }
             if matches!(self.select(tr, args, depth), Pick::No) { return false; }
             let t = self.g.traits[tr as usize];
             if !self.coh || t.ns == 0 { return true; }
@@ -2289,6 +2296,7 @@ impl<'g> Fx<'g> {
         if g.feat(crate::mac::UNBOXED) && !f.derived() && g.rust_call(tf.sig) != g.rust_call(f.sig) { bad("has an incompatible type for trait: only one of them is `extern \"rust-call\"`"); }
         if tf.np - tf.nig != f.np - f.nig { bad("has the wrong number of type parameters for its trait"); }
         if tf.anon != f.anon { bad("has an incompatible signature for its trait: one of them has `impl Trait` where the other has a type parameter"); }
+        crate::life::same_early(g, tf, f);
         if (tf.gt | f.gt) & GC != 0 && self.cpars(tf.gt, tf.module) != self.cpars(f.gt, f.module) { bad("has an incompatible generic parameter for its trait"); }
         if f.feat && !tf.unsaf { fail(crate::attr::attr_of(g, f.sig - 1, "target_feature"), "cannot be applied to safe trait method: `#[target_feature(..)]`"); }
         if f.unsaf != tf.unsaf && !f.feat { bad("has an incompatible type for its trait: one of them is `unsafe`"); }
@@ -4182,7 +4190,7 @@ impl<'g> Fx<'g> {
                     let t = self.t();
                     self.p += 1;
                     if t & 63 == k::INT { if DR { self.d.extm = ext && self.only_fields(self.p); } e = self.field(e, t >> 6, true); if DR { self.d.extm = false; } }
-                    else if t & 63 == k::IDENT { let at = self.p - 1; self.targs.clear(); if self.t() == k::PATH && self.at_lt(1) { self.p += 1; let n = self.binds.len(); let was = self.tl.pend.take(); self.targs = self.targ_list(); self.tl.pend = was; if self.binds.len() != n { self.err("associated item constraints are not allowed here"); } } if self.t() & 63 == k::LP { self.st = at; if want != NONE { self.expect_call(want); } e = self.method(e, t >> 6); self.mwant = NONE; } else { if DR { self.d.extm = ext && self.only_fields(self.p); } e = self.field(e, t >> 6, false); if DR { self.d.extm = false; } } }
+                    else if t & 63 == k::IDENT { let at = self.p - 1; self.targs.clear(); if self.t() == k::PATH && self.at_lt(1) { self.p += 1; let n = self.binds.len(); let was = self.tl.pend.take(); self.targs = self.targ_list(); self.tl.pend = was; if self.binds.len() != n { self.err("associated item constraints are not allowed here"); } } if self.t() & 63 == k::LP { self.st = at; if want != NONE { self.expect_call(want); } let from = e.ty(); e = self.method(e, t >> 6); self.mwant = NONE; if self.lnt.is_some() { self.advise_pointer(at, from); } } else { if DR { self.d.extm = ext && self.only_fields(self.p); } e = self.field(e, t >> 6, false); if DR { self.d.extm = false; } } }
                     else if t & 63 == k::FLOAT { if DR { self.d.extm = ext && self.only_fields(self.p); } e = self.two_fields(e, t >> 6); if DR { self.d.extm = false; } }
                     else if t == kw(s::AWAIT) { e = self.suspend(e); }
                     else if t == kw(s::YIELD) { self.g.needs(self.p - 1, crate::mac::YIELDF); e = self.yield_(Some(e)); }
@@ -4759,7 +4767,7 @@ impl<'g> Fx<'g> {
             ret = self.sh(ret);
         } else if fun.nb != 0 { self.oblige_call(f, gv); }
         if fun.unsaf && !self.uns { self.unsafe_call(f, fun); }
-        if let Some(l) = &mut self.lnt { l.call(self.g, f, self.p - 1); }
+        if let Some(l) = &mut self.lnt { l.call(self.g, f, self.p - 1); self.advise_call(f, fun, gv); }
         if fun.inl & crate::inline::LOOK != 0 { self.looked(fun, base, gv); }
         if (f as u32) < NBF || fun.tr == DROP + 1 && !(if self.g.in_core(self.module) { self.trown == DROP } else { self.of_lib() }) || fun.tr == CLONE + 1 && self.g.traits[CLONE as usize].f0 == f as u32 { if fun.tr == DROP + 1 { self.explicit_drop(); } return self.clone_(base, ret, dst); }
         if fun.intr != 0 { if let Some(e) = self.intrinsic(fun, ret, base, gv) { return if fun.intr == intr::TRANSMUTE && self.ub { self.enum_ok(e, ND, gv) } else { e }; } if fun.body == 0 && !self.has_simd(fun) { return self.no_body(fun, ret, base); } }
@@ -4948,6 +4956,8 @@ impl<'g> Fx<'g> {
                             if !plain && self.in_traits(name) { return self.probe(e0, name, nt); }
                             if let Some(x) = self.over_deref(e) { return self.method(x, name); }
                         }
+                        // Nor is it there if the impl's bounds do not hold.
+                        if f.nib != 0 && !self.reaches(f, ty) { if let Some(x) = self.over_deref(e) { return self.method(x, name); } }
                         if f.np != 0 && self.g.hasj(f.ret) && self.asks(f.ret) && !self.returns(f, ty) { if let Some(x) = self.over_deref(e) { return self.method(x, name); } }
                         if self.ltat != 0 { self.lifes_given(f, true); }
                         let mut pt = self.g.tylist[f.params as usize];
@@ -5141,7 +5151,7 @@ impl<'g> Fx<'g> {
     #[cold]
     fn unseen(&self, o: Ty, name: u32) -> bool {
         let (g, u) = (self.g, *self.g.unseen);
-        let far = |x: Def| { let r = g.crate_of(match dk(x) { d::FN => g.fns[di(x)].module, d::CONST => g.consts[di(x)].module, _ => return false }); r == u.alloc && !g.alloc.load(std::sync::atomic::Ordering::Relaxed) || r == u.std && !g.std.load(std::sync::atomic::Ordering::Relaxed) };
+        let far = |x: Def| { let r = g.crate_of(match dk(x) { d::FN => g.fns[di(x)].module, d::CONST => g.consts[di(x)].module, _ => return false }); r == u.alloc && !g.allocs.load(std::sync::atomic::Ordering::Relaxed) || r == u.std && !g.std.load(std::sync::atomic::Ordering::Relaxed) };
         let x = self.assoc(o, name);
         if !g.own(self.p) { return false; }
         if dk(x) != d::CANDS { return far(x); }
@@ -6959,13 +6969,14 @@ impl<'g> Fx<'g> {
         while self.t() & 63 == k::LP && { let q = self.p + (self.t() >> 6) + 1; self.g.tok(q) & 63 == k::LC || close > 0 && self.g.tok(q) == k::RP } { self.p += 1; close += 1; }
         if close != 0 { self.nostruct = false; }
         let from = if self.macs { self.range_in() } else { vec![] };
+        let at = self.p;
         if self.tl_on { self.tl.flush(); }
         let a = self.binary(1, NONE, ND);
         let a = self.given(a);
         let mut a = self.rv(a);
         // `1.. {`: no end.
         if self.on() && self.t() == k::DOT2 && (matches!(self.peek(1) & 63, k::LC | k::NTC) || close > 0 && self.peek(1) == k::RP) { self.range_from(&mut a, NONE); }
-        if self.on() && self.t() != k::DOT2 && self.t() != k::DOT2EQ { self.range_out(from); for _ in 0..close { self.want(k::RP, "`)`"); } self.nostruct = ns; return self.for_iter(label, pat, a, pat); }
+        if self.on() && self.t() != k::DOT2 && self.t() != k::DOT2EQ { self.range_out(from); for _ in 0..close { self.want(k::RP, "`)`"); } self.nostruct = ns; if self.lnt.is_some() { self.advise_for(pat - 1, at, a.ty()); } return self.for_iter(label, pat, a, pat); }
         let i = self.newlocal(a.ty(), 0);
         if self.is_open(a.ty()) || self.wide(a.ty()) { self.b.locals[i as usize].flags |= MEM; self.put(Dst { p: mk(ADDR, i), off: 0 }, a); } else { let av = self.s(a); self.set(i, av); }
         let incl = self.t() == k::DOT2EQ;

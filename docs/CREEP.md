@@ -6,6 +6,8 @@ Kept by `tools/creep.sh --note "WHAT LANDED"`: milliseconds on simbox (minimum, 
 the row says -4.5, -2.1, +1.9 and +4.1. So what the column says on the whole holds: at `-j8` the features cost these programs little or nothing. Steps of a few per cent from row to row mean nothing. The rows with the real library: 98645b55 is at r100 +14.9 %, k100 +27.4 %, m1 +12.8 %, r1m +15.9 % (its row: +10.5, +18.8, +12.0, +17.9).
 From then on `creep.sh` waits before each run and prints the clock. The columns `-j1` and the instructions were never affected.
 
+From batch 79 on (25 December) the recipe of the PGO builds trains with `-g` too, since cargo passes that. Builds from before and after are not to be compared with each other; within a row both are of the same recipe, but fdc9bf8 does not know `-g` and is trained without.
+
 Two more things to know when reading this (found in a review on 24 December):
 - The row e6653438 was almost certainly timed on leaf, not on simbox: its reference comes out at 28.5 ms for r100 and 22.2 for k100, against 38.4 to 39.3 and 29.2 to 29.9 in all others. Compare only its percentages, and those with care. New rows name their machine.
 - Each row is one build, thus one layout of the compiler's code, and that alone moves the times by 1 to 2 %. The sum of about 40 % is real; steps of 1 to 2 % between rows are not proven. Go by the instructions.

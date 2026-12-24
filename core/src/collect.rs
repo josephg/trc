@@ -576,7 +576,7 @@ impl<'g> Collect<'g> {
         let sym = if own { self.p += 1; s::CRATE } else { self.ident() };
         let name = if self.eat(kw(s::AS)) { if self.eat(kw(s::UNDERSCORE)) { s::UNDERSCORE } else { self.ident() } } else if own { fail(tk, "`extern crate self;` requires renaming") } else { sym };
         self.want(k::SEMI, "`;`");
-        if sym == s::ALLOC && name == s::ALLOC { g.alloc.store(true, std::sync::atomic::Ordering::Relaxed); }
+        if sym == s::ALLOC { g.allocs.store(true, std::sync::atomic::Ordering::Relaxed); if name == s::ALLOC { g.alloc.store(true, std::sync::atomic::Ordering::Relaxed); } }
         if sym == s::STD { g.std.store(true, std::sync::atomic::Ordering::Relaxed); g.mac.feats.fetch_or(crate::mac::WITHSTD, std::sync::atomic::Ordering::Relaxed); }
         // What there is of the library needs no crate yet.
         if !own && matches!(g.name(sym), "core" | "std" | "alloc") && g.krate(*g.root, sym) == 0 {
@@ -949,9 +949,9 @@ impl<'g> Collect<'g> {
     fn made(&mut self, p: u32) {
         let x = self.x.as_mut().unwrap();
         (x.module, x.scope, x.until) = (self.m, Some(self.sc.head), self.order);
-        // What reads the body says that there is none.
+        // What reads the body says that there is none. In the first round no import is there yet, so that nobody knows.
         let f = x.find(p);
-        if f.0.is_null() { self.unsure |= p >= crate::load::X0; return; }
+        if f.0.is_null() { self.unsure |= p >= crate::load::X0 || !self.g.mac.entered.load(Relaxed); return; }
         // The walk in order.rs has not come there yet.
         if x.held(f) || !self.g.mac.last.load(Relaxed) && x.hides(f, p) { self.unsure = true; return; }
         let (s, e, after) = x.call(p);
@@ -1479,7 +1479,7 @@ fn no_std(g: &G) {
     let n = g.crates.len() - 1;
     let k = g.crates.iter().position(|c| c.root == std).unwrap();
     let used = g.crates[k + 1..n].iter().any(|c| c.feats & (crate::mac::NOSTD | crate::mac::WITHSTD) != crate::mac::NOSTD);
-    *g.unseen.get_mut() = Unseen { name: true, alloc: if g.alloc.load(std::sync::atomic::Ordering::Relaxed) || k + 1 < n { NONE } else { alloc }, std: if used { NONE } else { std } };
+    *g.unseen.get_mut() = Unseen { name: true, alloc: if g.allocs.load(std::sync::atomic::Ordering::Relaxed) || k + 1 < n { NONE } else { alloc }, std: if used { NONE } else { std } };
 }
 /// Is fn `f` of the library one that the crate of token `p` needs a feature for which it does not have? In the library itself, all may be called.
 #[cold]
@@ -1683,6 +1683,7 @@ pub fn collect(g: &G, mut chunks: Vec<Chunk>, threads: usize) {
     let mut list = vec![];
     for (i, c) in chunks.into_iter().enumerate() { for p in c.pieces { let h = p.hole.is_some(); list.push((i, p)); if h { list.extend(filled.next().unwrap().into_iter().map(|p| (own, p))); } } }
     let mut late = enter(g, &list, &mods, threads);
+    g.mac.entered.store(true, Relaxed);
     if !crate::inside() && g.crates.last().unwrap().edition == "2015" && !crate::attrform::coreless(g) { old_root(g, root); }
     if crate::inside() || g.feat(crate::mac::NOSTD) { crate::prelude_of(g, &g.crates.last().unwrap().edition); if !crate::inside() { no_std(g); } }
     crate::subt(" enter");
