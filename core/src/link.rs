@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
 /// A run of consecutive functions compiled by one worker. Offsets are in bytes of its code.
 #[derive(Clone, Copy, Default)]
-pub struct Batch { pub worker: u32, pub start: u32, pub end: u32, pub r0: u32, pub r1: u32, /** Its frames in `Unw::frs`. */ pub u0: u32, pub u1: u32, /** Of `Sites`. */ pub p0: u32, pub p1: u32, pub f0: u32, pub f1: u32 }
+pub struct Batch { pub worker: u32, pub start: u32, pub end: u32, pub r0: u32, pub r1: u32, /** Its frames in `Unw::frs`. */ pub u0: u32, pub u1: u32, /** Of `Sites`. */ pub p0: u32, pub p1: u32, pub f0: u32, pub f1: u32, /** See `Nudge::need`. */ pub fit: [u32; 2] }
 pub fn a(x: usize, n: usize) -> usize { (x + n - 1) & !(n - 1) }
 /// In place of the batch in `fnpos`: the code is that of an instance, whose number is in place of the offset.
 pub const LATE: u32 = u32::MAX;
@@ -381,14 +381,14 @@ fn reach(g: &G, o: usize, lit: usize, seen: &mut [bool], lits: &mut Vec<usize>) 
 }
 /// Objects backing `static`s must stay writable/addressable in data.
 pub fn g_static(g: &G, i: usize) -> bool { i >= *g.nstr0 as usize && i < *g.nstr1 as usize }
-/// Where the image is made: around the code of the first `kept` batches, which one worker made one behind the other (`room`: may that be, are there no gaps?), in the room that `Code` keeps in front of its buffer
+/// Where the image is made: around the code of the first `kept` batches, which one worker made one behind the other and which have no gaps between them, in the room that `Code` keeps in front of its buffer
 /// and after it. The rest of its code is put aside: between its instances there may be some of the library's image. Without such batches it is a new place.
 pub struct Around { pub img: Img, kept: usize, by: u32, from: usize, aside: Vec<u8> }
 impl Around {
-    pub fn new<C: Gen>(cgs: &[C], batches: &[Batch], total: usize, room: bool, threads: usize) -> Self {
+    pub fn new<C: Gen>(cgs: &[C], batches: &[Batch], bases: &[usize], total: usize, threads: usize) -> Self {
         let (by, c) = (batches[0].worker, cgs[batches[0].worker as usize].code());
-        if room && batches[0].start == 0 && total <= c.bytes() {
-            let kept = 1 + batches.windows(2).take_while(|w| w[1].worker == by && w[1].start == w[0].end).count();
+        if batches[0].start == 0 && bases[0] == crate::macho::HDR && total <= c.bytes() {
+            let kept = 1 + (1..batches.len()).take_while(|&i| batches[i].worker == by && batches[i].start == batches[i - 1].end && bases[i] == bases[0] + batches[i].start as usize).count();
             let from = batches[kept - 1].end as usize;
             // The code of an image comes behind that of a small program.
             if kept == batches.len() || c.n - from <= from { if total > from && total - from < crate::util::HUGE { crate::util::soon_used(unsafe { c.p.add(from) }, total - from); } return Around { img: Img(unsafe { c.p.sub(crate::macho::HDR) }), kept, by, from, aside: c.cut_tail(from) }; }
@@ -487,7 +487,7 @@ pub fn place(g: &G, o: Order, fnobjs: &[(u32, u32)], fnpos: &VArr<(u32, u32)>, s
     let mut bases = Vec::with_capacity(batches.len());
     let mut at = s.hdr;
     let mut gaps = Gaps::new(g);
-    for b in &batches { at += gaps.next(); bases.push(at); at += (b.end - b.start) as usize; }
+    for b in &batches { at = crate::nudge::next(at + gaps.next(), b.fit); bases.push(at); at += (b.end - b.start) as usize; }
     if std::env::var_os("MAP").is_some() { map(g, &batches, &bases, &ipos, fnpos); }
     let extra = at;
     at += s.extra;

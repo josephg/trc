@@ -2357,11 +2357,12 @@ impl G {
         // The stretch of source that was looked at last: its word; whose, its first token, and where those in it are.
         thread_local! { static LAST: std::cell::RefCell<(usize, u32, Vec<u32>)> = const { std::cell::RefCell::new((0, 0, vec![])) }; }
         let Some(c) = self.cut(q) else { return 0 };
+        match self.put(q) { 0 => {} p => return p }
         if let Some(v) = c.offs.get() { return v.get((q - c.base) as usize).map_or(c.e, |p| *p as usize); }
         let (n, s, m, e) = NEAR.with(|near| self.around(c, q - c.base, near));
         LAST.with_borrow_mut(|(of, first, l)| {
-            if *of != self.toks as usize || q < *first || q - *first >= l.len() as u32 {
-                (*of, *first) = (self.toks as usize, c.base + n); l.clear();
+            if *of != self.id || q < *first || q - *first >= l.len() as u32 {
+                (*of, *first) = (self.id, c.base + n); l.clear();
                 self.positions(c, s, e, l);
                 // A documentation comment in the arguments of a macro is an attribute there, which only shows from their start.
                 if l.len() as u32 != m - n { l.clear(); return c.offs.get_or_init(|| { let mut l = vec![]; self.positions(c, c.s, c.e, &mut l); l }).get((q - c.base) as usize).map_or(c.e, |p| *p as usize); }
@@ -2422,16 +2423,50 @@ impl G {
     }
     /// Line and column of the token at `q`.
     pub fn place(&self, q: u32) -> (usize, usize) {
-        // The last one asked for: whose, the token, where it is, its line and where that begins. The next is often not far behind it.
-        thread_local! { static LAST: std::cell::Cell<(usize, u32, usize, (u32, usize))> = const { std::cell::Cell::new((0, 0, 0, (0, 0))) }; }
         if let Some(x) = self.old_spot(q) { return x; }
         let Some(c) = self.cut(q) else { return (0, 1) };
-        let (of, t, p, l) = LAST.get();
-        let (n, s, mut l) = if of == self.toks as usize && q >= t && q - t < 16 && t >= c.base { (q - t, p, l) } else if c.n >> 26 != 0 { return self.line(c.file, self.offset(q)); }
-            else { let (n, s, ..) = NEAR.with(|near| self.around(c, q - c.base, near)); (q - c.base - n, s, self.line_in(c, s)) };
-        let p = crate::lex::nth(self.src, s, n, &mut l).unwrap_or_else(|| { let p = self.offset(q); l = self.line_in(c, p); p });
-        LAST.set((self.toks as usize, q, p, l));
-        (l.0 as usize, 1 + self.src[l.1..p].iter().filter(|c| **c as i8 >= -64).count())
+        self.place_in(c, q)
+    }
+    /// The same for one that is in `c`.
+    pub fn place_in(&self, c: &'static crate::load::Cut, q: u32) -> (usize, usize) {
+        // A token, where it is, its line, where that begins, and its column. Of whom, and the last two asked for: the next is mostly close behind one of them.
+        type At = (u32, usize, (u32, usize), usize);
+        thread_local! { static LAST: std::cell::Cell<(usize, [At; 2])> = const { std::cell::Cell::new((0, [(0, 0, (0, 0), 0); 2])) }; }
+        let (of, last) = LAST.get();
+        let same = of == self.id;
+        let (mut p, mut l) = (self.put(q), (0, 0));
+        let near = if p != 0 {
+            let near = last.iter().find(|x| same && x.0 >= c.base && p.wrapping_sub(x.1) < 64);
+            l = match near {
+                Some(x) => match crate::lex::newlines(self.src, x.1) & !(!0 << (p - x.1)) { 0 => x.2, m => (x.2.0 + m.count_ones(), x.1 + 64 - m.leading_zeros() as usize) },
+                None => self.line_in(c, p),
+            };
+            near
+        } else {
+            let near = last.iter().filter(|x| same && q >= x.0 && q - x.0 < 64 && x.0 >= c.base).max_by_key(|x| x.0);
+            let (n, s) = match near {
+                Some(x) => { l = x.2; (q - x.0, x.1) }
+                None if c.n >> 26 != 0 => return self.line(c.file, self.offset(q)),
+                None => { let (n, s, ..) = NEAR.with(|near| self.around(c, q - c.base, near)); l = self.line_in(c, s); (q - c.base - n, s) }
+            };
+            p = crate::lex::nth(self.src, s, n, &mut l).unwrap_or_else(|| { let p = self.offset(q); l = self.line_in(c, p); p });
+            near
+        };
+        let col = match near { Some(x) if x.2 == l => x.3 + self.chars(x.1, p), _ => 1 + self.chars(l.1, p) };
+        let new = (q, p, l, col);
+        // Those of another one must not stay: from now on they would count as ours.
+        LAST.set((self.id, if !same { [new; 2] } else if p < last[0].1 { [last[0], new] } else { [new, last[0]] }));
+        (l.0 as usize, col)
+    }
+    /// Where the lexer has put the token at `q`, if it was told to keep that, or 0.
+    #[inline]
+    fn put(&self, q: u32) -> usize { let l = self.syms.places.1; if l.is_null() || q >= X0 { 0 } else { unsafe { *l.add(q as usize) as usize } } }
+    /// How many characters are in this part of the text.
+    fn chars(&self, a: usize, b: usize) -> usize {
+        let t = &self.src[a..b];
+        let (words, rest) = t.as_chunks::<8>();
+        let high = words.iter().fold(0, |a, w| a | u64::from_ne_bytes(*w)) & 0x8080_8080_8080_8080 != 0 || rest.iter().any(|c| *c > 127);
+        if high { t.iter().filter(|c| **c as i8 >= -64).count() } else { t.len() }
     }
     /// The text of a literal, and what follows it.
     pub fn lit(&self, sym: u32) -> &[u8] { let o = self.syms.names.raw_get(sym) as usize; &self.src[o..] }

@@ -16,8 +16,8 @@ export RUSTUP_AUTO_INSTALL=0 PYTHONDONTWRITEBYTECODE=1 CARGO_HOME=$PWD/../cargo-
 src=bin/src-${tool#tool-} # of this run alone: two runs may build the same commit at once
 if [ -d "$src" ]; then
   (cd "$src/core"; $cores cargo build --release --offline 2>&1 | tail -1)
-  cp "$src/core/target/release/derust" "$src/finished"
-  mv "$src/finished" bin/derust-$sha
+  # Moved, not copied: on leaf's ZFS a copy made right after the build once had only zeros behind its first megabyte.
+  mv "$src/core/target/release/derust" bin/derust-$sha
   rm -r "${src:?}"
 fi
 $cores systemd-run --user --scope -q -p MemoryMax=20G -p MemorySwapMax=0 -p OOMPolicy=continue timeout 900 python3 $tool/tools/upstream.py --rust rust-$tests --tmp tmp/$tool --cc bin/derust-$sha "$@"
