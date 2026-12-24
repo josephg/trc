@@ -1433,7 +1433,7 @@ impl<'g> X<'g> {
                 Out::Var(v, mode) => {
                     let x = &arm.vars[v as usize];
                     let (l, n) = self.at[v as usize];
-                    if l != x.depth { fail(self.g.tok(self.start), format!("variable `{}` is still repeating at this depth", self.g.name(x.sym))); }
+                    if l != x.depth { fail(self.spot(m, arm, i), format!("variable `{}` is still repeating at this depth", self.g.name(x.sym))); }
                     let (a, b) = self.lv[(x.base + l) as usize][n as usize];
                     if mode & UNFIT != 0 && mode & INARG == 0 { fail(a, format!("cannot use a `{}` macro fragment here", self.g.frag_name(x.kind))); }
                     if mode & CMP != 0 && mode & INARG == 0 && matches!(x.kind, fr::EXPR | fr::EXPR21) { let mut sk = Skim { g: self.g, half: false, eq: false, halfo: false, cmp: false }; sk.expr(a, false); if sk.cmp { fail(a, "comparison operators cannot be chained"); } }
@@ -1448,11 +1448,11 @@ impl<'g> X<'g> {
                         let x = &arm.vars[v as usize];
                         if lv == x.depth { continue; }
                         let (s, c) = self.lv[(x.base + lv) as usize][j as usize];
-                        if n != NONE && n != c { fail(self.g.tok(self.start), format!("meta-variable `{}` repeats {c} times, but another repeats {n} times", self.g.name(x.sym))); }
+                        if n != NONE && n != c { fail(self.spot(m, arm, i), format!("meta-variable `{}` repeats {c} times, but another repeats {n} times", self.g.name(x.sym))); }
                         n = c;
                         old.push((v, (lv, j), s));
                     }
-                    if n == NONE { fail(self.g.tok(self.start), "attempted to repeat an expression containing no syntax variables matched as repeating at this depth"); }
+                    if n == NONE { fail(self.spot(m, arm, i), "attempted to repeat an expression containing no syntax variables matched as repeating at this depth"); }
                     for j in 0..n {
                         if j != 0 && sep != 0 { self.need(1); let c = self.own(m, sep); self.meet(self.g.tok(sep)); self.push(norm(self.g.tok(sep)), c); }
                         for &(v, (lv, _), s) in &old { self.at[v as usize] = (lv + 1, s + j); }
@@ -1466,6 +1466,21 @@ impl<'g> X<'g> {
             }
             i += 1;
         }
+    }
+    /// Where the variable or the repetition `i` of a rule of `m` is written.
+    #[cold]
+    fn spot(&self, m: &Macro, arm: &Arm, i: usize) -> u32 {
+        let (g, call) = (self.g, self.g.tok(self.start));
+        let Some(k) = m.arms.iter().position(|a| std::ptr::eq(a, arm)) else { return call };
+        let mut p = m.open + 1;
+        let end = |q: u32| q + (g.tok(q) >> 6) + 1;
+        for _ in 0..k { p = end(end(p) + 1) + 1; }
+        p = end(p) + 1;
+        if m.open == 0 || g.tok(p - 1) != k::FATARROW { return call; }
+        let reps = matches!(arm.out[i], Out::Rep { .. });
+        let nth = arm.out[..i].iter().filter(|o| matches!(o, Out::Rep { .. }) == reps && matches!(o, Out::Rep { .. } | Out::Var(..))).count();
+        let is = |q: &u32| g.tok(*q) == odd::DOLLAR && if reps { g.tok(q + 1) & 63 == k::LP } else { arm.vars.iter().any(|v| v.sym == norm(g.tok(q + 1)) >> 6) };
+        (p..end(p)).filter(is).nth(nth).unwrap_or(call)
     }
     fn number(&mut self, m: &Macro, q: u32, n: u32) { self.need(1); let c = self.own(m, q); self.push(tok(k::INT, n), c); }
     /// `${concat(..)}` and `${concat_str(..)}`, whose name is at `p`.
