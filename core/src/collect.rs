@@ -1032,7 +1032,7 @@ impl<'g> Collect<'g> {
     fn veiled(&mut self, w: u32) -> u32 {
         let key = BLOCK | w & !CTX;
         if let Some(n) = self.o.names.iter().rev().find(|n| n.m == AT && n.sym == key) { return di(n.ty) as u32; }
-        let id = self.g.modules.extend(&[Module { block: true, parent: self.m, ..Default::default() }]);
+        let id = self.g.modules.extend(&[Module { block: true, veiled: true, parent: self.m, tok: w & !CTX, ..Default::default() }]);
         self.o.names.push(Name { m: AT, sym: key, ty: mkdef(d::MOD, id), val: 0, vis: AT, tok: w & !CTX });
         id
     }

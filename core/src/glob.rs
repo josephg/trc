@@ -159,7 +159,7 @@ pub fn di(x: Def) -> usize { (x & 0xfff_ffff) as usize }
 pub struct Cand { pub def: Def, pub next: u32 /* + 1 */ }
 #[derive(Clone, Copy, Default)]
 /// Module 0 stands above all crates: what is visible in it is visible everywhere, and `::x` looks there, see `G::outside`. The roots of all crates are below it.
-pub struct Module { /* a block with items in it, see `Collect::inside`; `parent` is what it is in, which may be another one */ pub block: bool, /* `#![no_implicit_prelude]` */ pub bare: bool, pub name: u32, /* of its name or `{`, in the crate that is compiled */ pub tok: u32, pub parent: u32, pub globs: u32 /* head of glob list + 1 */, pub open: u32 /* glob imports not resolved yet */ }
+pub struct Module { /* a block with items in it, see `Collect::inside`; `parent` is what it is in, which may be another one */ pub block: bool, /* one of `Collect::veiled`: `tok` is where its expansion begins */ pub veiled: bool, /* `#![no_implicit_prelude]` */ pub bare: bool, pub name: u32, /* of its name or `{`, in the crate that is compiled */ pub tok: u32, pub parent: u32, pub globs: u32 /* head of glob list + 1 */, pub open: u32 /* glob imports not resolved yet */ }
 /// In `vis` of a fn, const or field: its type names one that is visible in fewer modules, see `G::hidden`.
 pub const LEAK: u32 = 1 << 31;
 pub fn edition_ix(e: &str) -> usize { match e { "2015" => 0, "2018" => 1, "2021" => 2, _ => 3 } }
@@ -538,7 +538,7 @@ pub struct G {
     /// Number of symbols in the source.
     pub nsym: Phase<usize>,
     /// Macros: tokens from position `X0` on are expansions, each with a `side` word. See `mac`.
-    pub side: Phase<*mut u32>,
+    pub side: Phase<*mut u32>, /** With `lines`: for each token from `X0` on that a macro wrote, where that was written; else 0. */ pub sources: Phase<*mut u32>, /** See `G::of_core`. */ pub told: std::sync::OnceLock<Box<crate::lines::Known>>,
     pub mac: Box<Shared>,
     pub cfg: crate::cfg::Cfg,
     /// The root module of the crate being compiled. Those with lower numbers belong to crates it depends on.
@@ -551,7 +551,7 @@ pub struct G {
     /// May a panic be caught? Then `ask_unwind` notes the instances of what the linker needs for that: `La::UNWSTART` and those behind it.
     pub unwind: bool, /** Could it be, on this target? */ pub unwinds: bool, /** `Opts::aborts`. */ pub aborts: bool, pub uws: [AtomicU32; 5],
     /// The program has a table with the names of its fns, see `symbols.rs`.
-    pub symbols: bool,
+    pub symbols: bool, /** And one with its lines, see `lines.rs`. */ pub lines: bool,
     pub loud: bool, /** Is the library made with the optimisations of `-O`? */ pub libopt: bool, /** `-C borrowck`, see `fx::borrowck` */ pub bck: u8, /** `-C debug-assertions`, for `ub_checks()` and `ubchk.rs`. */ pub ub: bool, /** The routines of the runtime are made, which may have no objects. */ pub rt: bool, /** The instance of `routines::REPORT`, if any code may need it. */ pub report: AtomicU32, pub paths: Mutex<HashMap<u64, u32>>, /** See `places::record`. */ pub recs: Mutex<HashMap<(u32, u32, u32), u32>>,
     /// All crates, the one being compiled last.
     pub crates: Phase<Vec<crate::image::Crate>>,
