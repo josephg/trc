@@ -16,4 +16,13 @@ for t in wasm32-unknown-unknown wasm32-wasip1; do
   for p in lib_a m; do ok "$(perl -e 'alarm 10; exec @ARGV' $W run --preload js=$T/js.wasm --invoke b $T/$p.wasm 3 2>/dev/null)" 10; ok "$(perl -e 'alarm 10; exec @ARGV' $W run --preload js=$T/js.wasm --invoke zz $T/$p.wasm 2>/dev/null)" 47; done
   ok "$($D --target $t --crate-name x --crate-type cdylib --print file-names -)" x.wasm
 done
+# What nobody calls is not in a module: the code for panics only if something can panic, and none if that is only a trap.
+t=wasm32-unknown-unknown
+echo '#[no_mangle] pub extern "C" fn add(a: i32, b: i32) -> i32 { a + b }' > $T/add.rs
+size() { $D --target $t --crate-type cdylib "$@" $T/add.rs -o $T/add.wasm && [ $(wc -c < $T/add.wasm) -lt 1000 ] && echo small; }
+add() { perl -e 'alarm 10; exec @ARGV' $W run --invoke add $T/add.wasm "$@" 2> /dev/null || echo trap; }
+ok "$(size -O)" small; ok "$(add 2 3)" 5
+ok "$(size -C panic=immediate-abort)" small; ok "$(add 2 3)" 5; ok "$(add 2147483647 1)" trap
+# WASI has code for the end of a program. (Our own library: 11 KB.)
+t=wasm32-wasip1; [[ $D != *real* ]] || ok "$($D --target $t --crate-type cdylib -O $T/add.rs -o $T/add.wasm && [ $(wc -c < $T/add.wasm) -lt 4000 ] && echo small)" small
 rm -rf "$T"; [ $bad = 0 ] && echo "wasm exports: $n ok"
