@@ -4468,7 +4468,8 @@ impl<'g> Fx<'g> {
         let r = self.raw(if typed { op::CALLG } else { op::CALL }, 0, ret, target, x);
         self.b.ncalls += 1;
         self.last_call = r; self.last_side = self.pos();
-        if ret == t::NEVER { self.raw(op::TRAP, 0, 0, 0, 0); (self.dead, self.div) = (true, true); return Self::never(); }
+        // Nothing comes back, so what follows is no panic, only a trap: else each such call would lead to all that panics need.
+        if ret == t::NEVER { self.raw(op::TRAP, 0, 0, 0, 1); (self.dead, self.div) = (true, true); return Self::never(); }
         let v = match c { Cls::Unit => Unit, Cls::Scalar => S(r), Cls::Fat => F(r, self.raw(op::RET2, 0, t::USIZE, r, 0)), Cls::Agg => res };
         E::new(ret, v)
     }
