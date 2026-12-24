@@ -845,7 +845,10 @@ impl<'g> Collect<'g> {
         let x = self.x.as_mut().unwrap();
         (x.module, x.scope, x.until) = (self.m, Some(self.sc.head), self.order);
         // What reads the body says that there is none.
-        if x.find(p).0.is_null() { self.unsure |= p >= crate::load::X0; return; }
+        let f = x.find(p);
+        if f.0.is_null() { self.unsure |= p >= crate::load::X0; return; }
+        // The walk in order.rs has not come there yet.
+        if x.held(f) { self.unsure = true; return; }
         let (s, e, after) = x.call(p);
         x.depth += 1;
         let n = self.made.len();
