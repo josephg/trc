@@ -32,7 +32,7 @@ MODES = [(f'dropfuzz {m}'.strip(), f'P/dropfuzz.py --cc CC -j 1 -n N -s S --tmp 
   + [('macrofuzz', 'P/macrofuzz.py --cc CC -j 1 -n N -s S --tmp TMP', 40, counts(['ok'], ['FAIL'])),
      ('laterfuzz', 'P/laterfuzz.py --cc CC -j 1 -n N -s S --tmp TMP', 20, counts(['ok'], ['DIFF', 'COMPILE'])),
      ('regfuzz', 'P/regfuzz.py --cc CC -j 1 -n N -s S', 40, REG), ('numfuzz', 'P/numfuzz.py CC -j 1 -n N -s S', 10, OKBAD), ('checkfuzz', 'P/checkfuzz.py CC -j 1 -n N -s S --tmp TMP', 8, OKBAD), ('lockfuzz', 'P/lockfuzz.py CC -j 1 -n N -s S --tmp TMP', 4, OKBAD), ('loopfuzz', 'P/loopfuzz.py --cc CC -j 1 -n N -s S', 20, LOOP),
-     ('ptrfuzz', 'P/ptrfuzz.py --cc CC -j 1 -n N -s S --tmp TMP', 60, counts(['ok', 'stopped'], ['DIFF', 'REJECTED']))] \
+     ('largefuzz', 'P/largefuzz.py --cc CC -j 1 -n N -s S', 30, counts(['ok'], ['FAIL'])), ('ptrfuzz', 'P/ptrfuzz.py --cc CC -j 1 -n N -s S --tmp TMP', 60, counts(['ok', 'stopped'], ['DIFF', 'REJECTED']))] \
   + [(f'layfuzz {m}'.strip(), f'P/layfuzz.py --cc CC -j 1 -n N -s S --tmp TMP {m}', 10, lay) for m in ('', '--sizes', '--words', '--simd')] \
   + [(f'latefuzz {m}'.strip(), f'P/latefuzz.py CC -j 1 -n N -s S {m}', 30, LATE) for m in ('', '-g', '-d')] \
   + [(f'filefuzz {m}'.strip(), f'P/filefuzz.py --cc CC -j 1 -n N -s S -t 200 --tmp TMP {m}', 60, FILE) for m in ('', '--flat', '--vis', '--gen MINIGEN')] \
@@ -43,7 +43,7 @@ MODES = [(f'dropfuzz {m}'.strip(), f'P/dropfuzz.py --cc CC -j 1 -n N -s S --tmp 
   + [('abifuzz', 'P/abifuzz.py --cc CC -j 1 -n N -s S --tmp TMP', 20, OKBAD), ('patfuzz', 'P/patfuzz.py --cc CC -j 1 -n N -s S', 2, pat), ('promfuzz', 'P/promfuzz.py CC -j 1 -n N -s S', 3000, PROM), ('litfuzz', 'P/litfuzz.py CC -j 1 -n N -s S', 5, lit),
      ('lexfuzz', 'P/lexfuzz.py CC -j 1 -n N -s S', 100, LEX), ('pmfuzz', 'P/pmfuzz.py CC -j 1 -n N --seed S', 60, BADOF), ('damage', 'P/../tests/damage.py CC N S', 100, BADOF)]
 # Each mode whose programs run is there for wasm too, with a tenth of the time: with the option that the fuzzer has for it, or with a compiler, and a rustc, whose programs are scripts that call wasmtime.
-OPT = {'dropfuzz': '--target', 'asyncfuzz': '--target', 'macrofuzz': '--target', 'cratefuzz': '--target', 'regfuzz': '-t', 'loopfuzz': '-t', 'numfuzz': '-t', 'layfuzz': '-t', 'simdfuzz': '-t', 'abifuzz': '-t', 'ptrfuzz': '-t'}; VIA = 'latefuzz', 'filefuzz', 'litfuzz' # not difftest: its programs have literals of 64 bits for `usize`
+OPT = {'dropfuzz': '--target', 'asyncfuzz': '--target', 'macrofuzz': '--target', 'cratefuzz': '--target', 'regfuzz': '-t', 'loopfuzz': '-t', 'largefuzz': '-t', 'numfuzz': '-t', 'layfuzz': '-t', 'simdfuzz': '-t', 'abifuzz': '-t', 'ptrfuzz': '-t'}; VIA = 'latefuzz', 'filefuzz', 'litfuzz' # not difftest: its programs have literals of 64 bits for `usize`
 MODES += [(f'{m} (wasm)', f'{c} {OPT[f]} {W}' if f in OPT else c.replace(' CC ', ' WASMCC '), (n + 3) // 4, r) for m, c, n, r in MODES for f in [m.split()[0]] if (f in OPT or f in VIA) and '--unwind' not in m]
 WASMCC = f"""#!/bin/bash
 # The compiler for {W}; what it writes to -o FILE is a script.

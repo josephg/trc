@@ -161,7 +161,7 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
     let mut slots: Vec<(usize, u64)> = vec![];
     let mut numbers: Vec<(usize, u64)> = vec![];
     for &i in &p.objs { if p.oaddr[i] != 0 { for &(o, t, add) in &ob(i).relocs {
-        if let Some(c) = cells.iter().find(|c| c.0 == t as usize) { rela.extend(bind(p.oaddr[i] + o as u64, c.1, add as u64)); continue; }
+        if let Some(c) = cells.iter().find(|c| c.0 == t as usize) { rela.extend(bind(p.oaddr[i] + o as u64, c.1, add as i32 as i64 as u64)); continue; }
         let (at, to) = (p.oaddr[i] as usize + o as usize, |a: u64| a.wrapping_add_signed(add as i32 as i64));
         match number(p.oaddr[t as usize]) { None => slots.push((at, to(p.oaddr[t as usize]))), Some(n) => numbers.push((at, to(n))) } } } }
     slots.sort_unstable(); slots.dedup();

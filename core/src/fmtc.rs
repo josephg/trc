@@ -19,9 +19,15 @@ const WHAT: [&str; 4] = ["", "internal error: entered unreachable code", "not ye
 enum Piece { Text(Vec<u8>), Arg { arg: usize, kind: u8, flags: u32, width: Count, prec: Count } }
 
 /// A format string and the names it may use: those of its arguments and then those it takes from around it.
-struct Parse<'a> { tk: u32, c: Vec<char>, i: usize, next: usize, given: usize, names: Vec<(String, usize)>, used: Vec<bool>, out: Vec<Piece>, all: &'a mut Vec<String> }
+struct Parse<'a> { g: &'a G, tk: u32, c: Vec<char>, i: usize, next: usize, given: usize, names: Vec<(String, usize)>, used: Vec<bool>, out: Vec<Piece>, all: &'a mut Vec<String> }
 impl Parse<'_> {
-    fn bad(&self, m: &str) -> ! { fail(self.tk, format!("invalid format string: {m}")) }
+    fn bad(&self, m: &str) -> ! { self.wrong(format!("invalid format string: {m}")) }
+    /// An error at the character that was read last, if the string is one literal of the source.
+    #[cold]
+    fn wrong(&self, msg: String) -> ! {
+        let at = self.g.within_string(self.g.srcpos(self.tk), self.i.saturating_sub(1));
+        std::panic::resume_unwind(Box::new(CompileError { tok: self.tk, msg, at }))
+    }
     fn at(&self, n: usize) -> char { self.c.get(self.i + n).copied().unwrap_or('\0') }
     fn eat(&mut self, c: char) -> bool { let r = self.at(0) == c && self.i < self.c.len(); self.i += r as usize; r }
     fn spaces(&mut self) { while self.at(0).is_whitespace() { self.i += 1; } }
@@ -41,7 +47,7 @@ impl Parse<'_> {
         if s == "r" && self.at(0) == '#' { self.bad("raw identifiers are not supported"); }
         Some(crate::unicode::nfc(s).unwrap_or(s.to_string()))
     }
-    fn position(&mut self, n: usize) -> usize { if n >= self.given { fail(self.tk, if self.given == 0 { format!("invalid reference to positional argument {n} (no arguments were given)") } else { format!("invalid reference to positional argument {n} (there {} {} argument{})", if self.given == 1 { "is" } else { "are" }, self.given, if self.given == 1 { "" } else { "s" }) }); } self.used[n] = true; n }
+    fn position(&mut self, n: usize) -> usize { if n >= self.given { self.wrong(if self.given == 0 { format!("invalid reference to positional argument {n} (no arguments were given)") } else { format!("invalid reference to positional argument {n} (there {} {} argument{})", if self.given == 1 { "is" } else { "are" }, self.given, if self.given == 1 { "" } else { "s" }) }); } self.used[n] = true; n }
     fn named(&mut self, s: String) -> usize {
         if let Some(x) = self.names.iter().find(|x| x.0 == s) { let n = x.1; if n < self.given { self.used[n] = true; } return n; }
         let n = self.given + self.all.len();
@@ -248,7 +254,7 @@ impl Fx<'_> {
         }
         if self.p != end { self.err("expected `,`"); }
         let mut all = vec![];
-        let mut p = Parse { tk, c: String::from_utf8_lossy(&text).chars().collect(), i: 0, next: 0, given: args.len(), names, used: vec![false; args.len()], out: vec![], all: &mut all };
+        let mut p = Parse { g, tk, c: String::from_utf8_lossy(&text).chars().collect(), i: 0, next: 0, given: args.len(), names, used: vec![false; args.len()], out: vec![], all: &mut all };
         p.run();
         if line { p.text('\n'); }
         if let Some(i) = p.used.iter().position(|x| !x) { fail(tk, if p.names.iter().any(|x| x.1 == i) { "named argument never used" } else { "argument never used" }); }

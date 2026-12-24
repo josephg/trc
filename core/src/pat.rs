@@ -321,7 +321,7 @@ impl Fx<'_> {
                 let (mut cnt, mut seen, mut rest) = (0, 0u128, false);
                 while self.p < end {
                     if self.t() == k::HASH { let q = crate::collect::attrs(self.g, self.p).0; if self.g.tok(q) == k::DOT2 { fail(q, "expected identifier, found `..`"); } self.elem(); continue; }
-                    let r = if nx == k::LC && !matches!(self.t() & 63, k::DOT2 | k::NTO) { 0 } else { self.rest_at(self.p, false) };
+                    let r = if nx == k::LC && self.t() != k::DOT2 { 0 } else { self.rest_at(self.p, false) };
                     if r != 0 { if nx == k::LP { cnt = self.skip_rest(r, cnt, n, end, &mut rest); continue; } if uni { self.err("`..` cannot be used in union patterns"); } self.p += r; cnt = n; break; }
                     if nx == k::LP {
                         if cnt >= n { self.err("too many fields in pattern"); }
@@ -336,7 +336,7 @@ impl Fx<'_> {
                         if i >= n { self.err("no such field in pattern"); }
                         if i < 128 && seen >> i & 1 != 0 { self.err("field bound multiple times in the pattern"); }
                         seen |= 1u128.checked_shl(i).unwrap_or(0);
-                        self.see_field(&self.g.fields[(fields + i) as usize], self.p);
+                        self.see_named(&self.g.fields[(fields + i) as usize], self.p);
                         if uni && !self.uns && (short || !(self.p + 2..end).all(|q| matches!(self.g.tok(q) & 63, k::OR | k::COMMA) || self.g.tok(q) == kw(s::UNDERSCORE))) { self.risky(UREAD, self.p); }
                         let (fty, p, o) = self.fplace(ty, pl.0, pl.1, fields + i);
                         let fe = E::new(fty, self.part_v(ty, fty, p, o, pm));
@@ -352,7 +352,7 @@ impl Fx<'_> {
                 self.noted(nd);
                 self.p += 1;
             }
-            k::NTO if matches!(self.nt_kind(), fr::LITERAL | fr::EXPR | fr::EXPR21) => { let q = self.p + 1; if matches!(self.g.tok(q) & 63, k::IDENT | k::LP | k::LB | k::MACID) && self.nt_kind() != fr::LITERAL { fail(q, "arbitrary expressions aren't allowed in patterns"); } if matches!(self.g.tok(q) & 63, k::STR | k::BSTR) { return self.str_pat(e, q, fl); } let (e, _) = self.strip(e, mode); self.range_or_lit(e, fl); }
+            k::NTO if matches!(self.nt_kind(), fr::LITERAL | fr::EXPR | fr::EXPR21) => { let q = self.p + 1; if self.nt_kind() != fr::LITERAL && self.g.tok(self.call_at(q)) & 63 == k::MACID { self.mac_literal(q); return self.inside(|s| s.mac_pat(e, mode, fl)); } if matches!(self.g.tok(q) & 63, k::IDENT | k::LP | k::LB) && self.nt_kind() != fr::LITERAL { fail(q, "arbitrary expressions aren't allowed in patterns"); } if matches!(self.g.tok(q) & 63, k::STR | k::BSTR) { return self.str_pat(e, q, fl); } let (e, _) = self.strip(e, mode); self.range_or_lit(e, fl); }
             k::STR | k::BSTR => self.str_pat(e, self.p, fl),
             k::MACID | k::NTO | k::PATH => self.mac_pat(e, mode, fl),
             k::BANG => self.err("`!` patterns are experimental"),
