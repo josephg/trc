@@ -43,6 +43,8 @@ pub const WORD: u32 = 13;
 pub const OP: u32 = 14;
 /// The `&mut` that ends here becomes a `&` or a raw pointer.
 pub const SHARED: u32 = 15;
+/// A value of type `a`, one that may move, was taken out of a place: so far `a` in the notes of the main pass is the only witness of a move.
+pub const TAKEN: u32 = 16;
 
 #[derive(Default)]
 pub struct Jots {
@@ -55,12 +57,15 @@ pub struct Jots {
     /// Types of which it is known whether they have values, as seen from the module `from`.
     pub none: std::collections::HashMap<Ty, bool, Bh>,
     pub from: u32,
+    /// The type of the last note `TAKEN`.
+    pub took: Ty,
     /// Where the value of a constant starts.
     pub start: u32,
 }
 impl Jots {
     pub fn clear(&mut self) {
         self.l.clear();
+        self.took = 0;
         self.vars.clear();
     }
 }
@@ -107,6 +112,14 @@ impl Fx<'_> {
         self.bk.vars.resize(i, NONE);
         self.bk.vars.push(self.bk.at);
         self.jot(BINDS, self.bk.at, ty, 0);
+    }
+    /// The place `e` is used by value.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn jot_taken(&mut self, e: E) {
+        let t = e.ty();
+        if t < t::NPRIM || !matches!(e.v(), V::Var(_) | V::L(..)) || mods(t) != 0 && self.der(t).0 != MUTREF { return; }
+        if self.bk.took != t { self.bk.took = t; self.jot(TAKEN, self.p, t, 0); }
     }
     /// A pattern binds the name at `tk`.
     #[cold]

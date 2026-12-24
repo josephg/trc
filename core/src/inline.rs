@@ -19,6 +19,10 @@ const SHORT_COPY: u32 = 8;
 /// Limits: of the body of a callee of core, a closure or a derived one, or with `#[inline]`; of what a fn may grow by; of calls in calls; of the memory
 /// that a callee brings to the frame, and four times that for all of them.
 pub const HINTED: usize = 100; /** The same where the program has no `-O`: programs are as fast, and it is less work. */ const FEW: usize = 40; /** No limit is above it. */ const MOST: usize = 128; const LARGE: usize = 4000; const DEEP: u32 = 12; /** The `drop` of a type that is longer is called, except in loops. */ const GLUE: u32 = 12; /** In `seen` and `done`: it calls itself. */ const RING: usize = 3; const FRAME: u32 = 256;
+/// Values of more bytes are not copied where one place will do, see `Inl::one_place`.
+const SMALL: u32 = 64;
+/// How many instructions a fn may have whose large parameters do not count for the frame.
+const PASSES: u32 = 8;
 /// `Func::inl`.
 pub const HINT_: u8 = 1; pub const NEVER: u8 = 2; /** The linker knows its name. */ pub const OUT: u8 = 4; /** Of core: a lint is about its calls, see denied.rs. */ pub const LOOK: u8 = 8;
 /// `Ir::info`: its only `RET` is at its end.
@@ -81,7 +85,7 @@ enum Arg { Val(Ref, u32), Mem((Ref, u32), u32, Ty) }
 struct Ret { sret: (Ref, u32), gret: bool, l: (u32, u32), end: u32, single: bool }
 
 #[derive(Default)]
-struct State { /** Something in it says that nothing gets there. */ nots: bool, /** The branches that `values` made, in order. */ brs: Vec<u32>, /** See `select.rs`: arithmetic has no checks. */ wraps: bool, snaps: Vec<(u32, Ref)>, /** What is in memory, of this block: see `cell`. */ cells: Vec<Cell>, /** It has calls with `SIMDC`, see `merge`. */ vecs: bool, /** It copies something larger from a local to another, see `chain`. */ large: bool, ins: Vec<Inst>, /** `at` has places of what went before a loop, out of order. */ moved: bool, extra: Vec<u32>, locals: Vec<Loc>, bigs: Vec<i64>, gcalls: Vec<(u32, u32, u32)>, refs: Vec<u32>, map: Vec<(Ref, u32)>, subs: Vec<Sub>, stack: Vec<(u32, Ty)>, /** Per loop around here with a test that comes at its end: where that is in `old`, and the label of the body. `ends`: where loops end. */ tops: Vec<(u32, u32, u32)>, ends: Vec<u32>, /** Loops that `finish` turns, and those of them around here. */ turns: Vec<Turn>, turned: Vec<Turn>, args: Vec<Arg>, dead: bool, /** The last code was `nowhere`: what is known at its end is not so where it jumped to. */ lost: bool, took: u32, calls: u32, /** What callees brought to it. */ frame: u32, out: Body, to: Vec<u32>, /// Of an instruction of the result: calls before it << 8 | loops around it.
+struct State { /** Something in it says that nothing gets there. */ nots: bool, /** The branches that `values` made, in order. */ brs: Vec<u32>, /** See `select.rs`: arithmetic has no checks. */ wraps: bool, snaps: Vec<(u32, Ref)>, /** What is in memory, of this block: see `cell`. */ cells: Vec<Cell>, /** It has calls with `SIMDC`, see `merge`. */ vecs: bool, /** It copies something larger from a local to another, see `chain`. */ large: bool, /** The same of more than `SMALL` bytes, see `one_place`. */ huge: bool, ins: Vec<Inst>, /** `at` has places of what went before a loop, out of order. */ moved: bool, extra: Vec<u32>, locals: Vec<Loc>, bigs: Vec<i64>, gcalls: Vec<(u32, u32, u32)>, refs: Vec<u32>, map: Vec<(Ref, u32)>, subs: Vec<Sub>, stack: Vec<(u32, Ty)>, /** Per loop around here with a test that comes at its end: where that is in `old`, and the label of the body. `ends`: where loops end. */ tops: Vec<(u32, u32, u32)>, ends: Vec<u32>, /** Loops that `finish` turns, and those of them around here. */ turns: Vec<Turn>, turned: Vec<Turn>, args: Vec<Arg>, dead: bool, /** The last code was `nowhere`: what is known at its end is not so where it jumped to. */ lost: bool, took: u32, calls: u32, /** What callees brought to it. */ frame: u32, out: Body, to: Vec<u32>, /// Of an instruction of the result: calls before it << 8 | loops around it.
     deep: Vec<u32>, open: Vec<u32>, /** See `home`: a local of the body that is copied, and what it is here. */ homes: Vec<(u32, u32)>,
     // See `split` and `values`.
     acc: Vec<Acc>, cops: Vec<Cop>, /** What is written, in order: a local, and if that is in memory where in it and as what type, or `NONE`: anywhere. */ sets: Vec<(u32, u32, Ty)>, lsets: Vec<(u32, u32)>, pos: Vec<u32>, parts: Vec<Part>, first: Vec<u32>, /** When a local got a part last, or stayed whole. */ when: Vec<u32>, split: bool,
@@ -384,7 +388,11 @@ impl Inl {
             let l = |r: Ref| if rk(r) == ADDR { ri(r) as u32 } else { NONE };
             self.s.cops.push(Cop { d: l(d.0), doff: d.1, s: l(s.0), soff: s.1, ty: t, at: 0 });
             if rk(d.0) == ADDR { self.s.sets.push((ri(d.0) as u32, d.1, t)); } else { self.u(d.0); self.wild(); }
-            if !self.s.large && rk(d.0) == ADDR && rk(s.0) == ADDR && d.1 | s.1 == 0 && self.g.layout(t).size > 8 { self.s.large = self.leaves(t).is_none(); }
+            if rk(d.0) == ADDR && rk(s.0) == ADDR && !(self.s.large && self.s.huge) {
+                let n = self.g.layout(t).size;
+                if !self.s.large && d.1 | s.1 == 0 && n > 8 { self.s.large = self.leaves(t).is_none(); }
+                if n > SMALL { self.s.huge = true; }
+            }
             if rk(s.0) != ADDR { self.u(s.0); } else if s.0 == d.0 { self.u(s.0); }
         } else { self.u(d.0); self.u(s.0); self.wild(); }
         let e = self.s.extra.len() as u32; self.s.extra.extend([d.0, d.1, s.0, s.1]); self.put(op, x, t, e, 0); }
@@ -1242,6 +1250,158 @@ impl Inl {
         s.cops.retain(|c| c.d != c.s || c.d == NONE);
     }
 
+    // ------------------------------------------------------------ copies of large values
+    /// Each fn that a large value goes through copies it, from local to local. What is copied for the last time, to one that begins there, is that one from the start:
+    /// both are never in use at once. So is what the fn returns the place where its result goes. The locals whose address goes nowhere and with few parts are split before.
+    #[cold]
+    #[inline(never)]
+    fn one_place(&mut self, b: &Ir) {
+        /// Of a local: where it is named first and last. `is`: what stands for it now, itself or another one or `SRET`.
+        #[derive(Clone, Copy)]
+        struct M { size: u32, first: u32, last: u32, named: u32, writes: u32, leak: bool, comes: bool, is: u32 }
+        const SRET: u32 = NONE;
+        let g = self.g;
+        let n = self.s.ins.len();
+        let mut ms: Vec<M> = (0..self.s.locals.len()).map(|l| {
+            let x = self.s.locals[l];
+            let ok = x.ty != NONE && x.flags & (PAIR | DFLAG) == 0 && (l == 0 || self.s.locals[l - 1].flags & PAIR == 0) && !g.no_size(x.ty);
+            M { size: if ok { g.layout(x.ty).size } else { 0 }, first: NONE, last: 0, named: 0, writes: 0, leak: !ok, comes: false, is: l as u32 }
+        }).collect();
+        for &p in b.params { let m = &mut ms[(p & 0x3fff_ffff) as usize]; (m.comes, m.first, m.writes) = (true, 0, 1); }
+        // Where something is due in a panic it has to stay what it is.
+        for x in &self.s.nodes { if rk(x.p) == ADDR { ms[ri(x.p)].size = 0; } }
+        for x in &self.s.kept { if rk(x.0) == ADDR { ms[ri(x.0)].size = 0; } }
+        let sret = b.sret;
+        let mut puts: Vec<u32> = vec![];
+        let (mut copies, mut fills): (Vec<(u32, u32)>, Vec<(u32, u32)>) = (vec![], vec![]);
+        let mut depth = 0;
+        for k in 0..n {
+            let mut i = self.s.ins[k];
+            let p = k as u32;
+            if i.op == MARK { depth = match i.a { 1 => depth + 1, 2 => depth - 1, _ => depth }; continue; }
+            // Nobody needs it, so it will go.
+            if READS[i.op as usize] & 8 != 0 && self.s.to[k] == 0 { continue; }
+            // As it is written by `write_bytes`.
+            if i.op == op::CALL && i.a & GENF == 0 && self.s.to[k] == 0 && g.fns[i.a as usize].cabi && g.name(g.fns[i.a as usize].name) == "memset" {
+                let e = &self.s.extra[i.b as usize..];
+                if e[0] & NARGS == 3 && rk(e[2]) == ADDR && ms[ri(e[2])].size != 0 && self.cval(e[4]) == Some(ms[ri(e[2])].size as i64) { if let Some(v) = self.cval(e[3]) {
+                    let (d, size) = (e[2], ms[ri(e[2])].size);
+                    let v = self.imm(v & 255);
+                    let e = self.s.extra.len() as u32; self.s.extra.extend([d, 0, v, size]);
+                    i = Inst { op: op::FILL, x: 0, ty: t::U8, a: e, b: 0, ..i };
+                    self.s.ins[k] = i;
+                } }
+            }
+            // How it is named: 0 read, 1 written, 2 it is a value.
+            let mut name = |r: Ref, how: u32| if r != NOREF && rk(r) == ADDR {
+                let m = &mut ms[ri(r)];
+                m.first = m.first.min(p); m.last = m.last.max(p); m.named += 1; m.writes += (how == 1) as u32; m.leak |= how == 2;
+            };
+            match i.op {
+                op::LOAD => name(i.a, 0),
+                op::STORE => { name(i.b, 2); name(i.a, 1); }
+                op::COPY | op::FILL => {
+                    let e = &self.s.extra[i.a as usize..]; let (d, f) = ([e[0], e[1]], [e[2], e[3]]);
+                    name(f[0], if i.op == op::COPY || i.x != 0 { 0 } else { 2 }); name(d[0], 1);
+                    if i.op == op::COPY && f[1] == 0 && d[1] == 0 && rk(f[0]) == ADDR && f[0] != d[0] && (rk(d[0]) == ADDR || d[0] == sret) && ms[ri(f[0])].size == g.layout(i.ty).size { copies.push((p, depth)); }
+                    if i.op == op::FILL && i.x == 0 && d[1] == 0 && rk(d[0]) == ADDR && self.cval(f[0]).is_some() && ms[ri(d[0])].size as u64 == g.layout(i.ty).size as u64 * f[1] as u64 { fills.push((d[0], p)); }
+                }
+                op::CALL | op::CALLG => {
+                    let e = &self.s.extra[i.b as usize..]; let c = (e[0] & NARGS) as usize;
+                    for r in &e[2..2 + c] { name(*r, 2); }
+                    name(e[1], 1);
+                }
+                _ => each_ref(&mut i, &mut self.s.extra, |r| name(*r, 2)),
+            }
+        }
+        if copies.is_empty() && fills.is_empty() { return; }
+        // Who names the place of the result?
+        if sret != NOREF && copies.iter().any(|c| self.s.extra[self.s.ins[c.0 as usize].a as usize] == sret) {
+            for k in 0..n {
+                let mut i = self.s.ins[k];
+                if i.op == MARK || READS[i.op as usize] & 8 != 0 && self.s.to[k] == 0 { continue; }
+                each_ref(&mut i, &mut self.s.extra, |r| if *r == sret { puts.push(k as u32); });
+            }
+        }
+        let gone = |s: &mut State, p: u32| { let e = s.ins[p as usize].a as usize; for r in [s.extra[e], s.extra[e + 2]] { if rk(r) == LOC { s.locals[ri(r)].reads -= 1; } } nop(s, p as usize); };
+        // Nobody has written what is copied: nothing to do.
+        copies.retain(|&(p, _)| {
+            let e = self.s.ins[p as usize].a as usize; let (d, f) = (self.s.extra[e], self.s.extra[e + 2]);
+            let m = ms[ri(f)]; if m.writes != 0 || m.leak || m.size == 0 { return true; }
+            if rk(d) == ADDR { ms[ri(d)].writes -= 1; ms[ri(d)].named -= 1; }
+            gone(&mut self.s, p); false
+        });
+        // Filled only to be copied once: the copy is filled.
+        while let Some((l, at)) = fills.pop() {
+            let m = ms[ri(l)]; if m.leak || m.comes || m.named != 2 || m.writes != 1 { continue; }
+            let i = self.s.ins[m.last as usize]; if i.op != op::COPY || i.x != 0 || m.last <= at { continue; }
+            let e = i.a as usize; if self.s.extra[e + 2] != l || self.s.extra[e + 3] != 0 || g.layout(i.ty).size != m.size { continue; }
+            let from = self.s.ins[at as usize]; let f = from.a as usize;
+            (self.s.extra[e + 2], self.s.extra[e + 3]) = (self.s.extra[f + 2], self.s.extra[f + 3]);
+            self.s.ins[m.last as usize] = Inst { a: i.a, ..from };
+            nop(&mut self.s, at as usize);
+            ms[ri(l)].size = 0;
+            // The next copy of a chain.
+            let d = self.s.extra[e]; if rk(d) == ADDR && self.s.extra[e + 1] == 0 && ms[ri(d)].size == m.size { fills.push((d, m.last)); }
+        }
+        // Does the fn end right behind `p`?
+        let ends = |s: &State, p: u32| {
+            let mut k = p as usize + 1; let mut left = 64;
+            loop {
+                let Some(i) = s.ins.get(k) else { return false };
+                left -= 1; if left == 0 { return false; }
+                match i.op {
+                    op::RET => return [i.a, i.b].iter().all(|r| *r == NOREF || rk(*r) != ADDR),
+                    op::JMP => { let Some(q) = s.ins.iter().position(|x| x.op == op::LABEL && x.a == i.a) else { return false }; k = q; }
+                    op::LABEL => {} op::NOP if i.a == 0 => {}
+                    o if READS[o as usize] & 8 != 0 && s.to[k] == 0 => {}
+                    _ => return false,
+                }
+                k += 1;
+            }
+        };
+        // Only by copies of all of it before the end is the result written: then nobody reads it in between.
+        let out = sret != NOREF && puts.iter().all(|p| { let i = self.s.ins[*p as usize]; i.op == op::NOP || i.op == op::COPY && copies.iter().any(|c| c.0 == *p) && ends(&self.s, *p) });
+        let root = |ms: &[M], mut l: u32| { while l != SRET && ms[l as usize].is != l { l = ms[l as usize].is; } l };
+        let mut any = false;
+        for &(p, depth) in copies.iter().rev() {
+            let i = self.s.ins[p as usize]; if i.op != op::COPY { continue; }
+            let e = i.a as usize; let (d, f) = (self.s.extra[e], self.s.extra[e + 2]);
+            let a = ri(f) as u32; let m = ms[a as usize];
+            if m.size == 0 || m.is != a || m.last != p { continue; }
+            let to = if rk(d) == ADDR { root(&ms, ri(d) as u32) } else { SRET };
+            if to == SRET {
+                // What is behind it has become the result, too, so nothing else is there up to the end.
+                if !out || m.comes || depth != 0 || !ends(&self.s, p) { continue; }
+                ms[a as usize].is = SRET;
+            } else {
+                let o = ms[to as usize];
+                if to == a || o.size != m.size || o.first != p || m.leak || o.comes { continue; }
+                // Both are made anew in each round of the loop that this is in.
+                if (self.s.locals[a as usize].depth as u32) < depth || (self.s.locals[to as usize].depth as u32) < depth { continue; }
+                // What came in keeps its place.
+                let (from, to) = if m.comes { (to, a) } else { (a, to) };
+                ms[from as usize].is = to;
+                let (x, y) = (self.s.locals[from as usize], self.s.locals[to as usize]);
+                let lower = g.layout(y.ty).align() < g.layout(x.ty).align();
+                if lower && m.comes { ms[from as usize].is = from; continue; }
+                let t = &mut self.s.locals[to as usize]; t.esc = true; t.depth = y.depth.min(x.depth); if lower { t.ty = x.ty; }
+                let r = &mut ms[to as usize]; (r.first, r.last, r.leak, r.writes) = (m.first, o.last, o.leak, o.writes + m.writes);
+            }
+            gone(&mut self.s, p);
+            any = true;
+        }
+        if !any { return; }
+        let s = &mut *self.s;
+        let mut more = 0;
+        for k in 0..n {
+            let mut i = s.ins[k];
+            each_ref(&mut i, &mut s.extra, |r| if rk(*r) == ADDR { let l = root(&ms, ri(*r) as u32); *r = if l == SRET { more += 1; sret } else { mk(ADDR, l) }; });
+            s.ins[k] = i;
+        }
+        if more != 0 { s.locals[ri(sret)].reads += more; }
+    }
+
     // ------------------------------------------------------------ the walk between
     #[inline]
     fn hit(&self, a: (Ref, u32)) -> Option<Part> {
@@ -1941,7 +2101,7 @@ impl Inl {
         s.nots = false; s.brs.clear();
         (s.place, s.here, s.track, s.lib) = (0, false, b.track, b.lib);
         s.base = 0; s.split = self.opt.has(crate::opt::SPLIT); s.known = self.opt.has(crate::opt::VALUES); s.cse = self.opt.has(crate::opt::CSE); s.jump = self.opt.has(crate::opt::JUMPS); s.lift = self.opt.has(crate::opt::LOOPS);
-        (s.dead, s.took, s.calls, s.frame, s.vecs, s.large) = (false, 0, 0, 0, false, false);
+        (s.dead, s.took, s.calls, s.frame, s.vecs, s.huge, s.large) = (false, 0, 0, 0, false, false, false);
         s.subs.resize(b.locals.len(), Sub { r: NOREF, off: 0, ty: NONE, mem: false });
         // Locals of the fn itself keep their numbers, which `params` has.
         let g = self.g;
@@ -1982,6 +2142,7 @@ impl Inl {
         if found || self.s.known { self.values(); } else {
             let s = &mut *self.s; s.brs.extend(s.ins.iter().enumerate().filter(|(_, i)| matches!(i.op, op::BRT | op::BRF)).map(|(k, _)| k as u32));
         }
+        if self.s.huge { self.one_place(b); }
         if self.opt.has(crate::opt::SELECT) && g.pw == 8 { let wraps = self.opt.has(crate::opt::WRAP) && self.s.lib & crate::pre::CHECKED == 0; /* what came from a fn without checks wraps already */ self.selects(wraps); }
         self.finish(b);
         if *crate::verify::ON { crate::verify::verify(g, &self.s.out.ir(), "after inlining"); }
@@ -2253,6 +2414,8 @@ impl Inl {
         o.info = (rets == 1 && o.insts[o.info as usize + 1..].iter().all(|i| i.op == op::NOP)) as u32 * SINGLE | does;
         let mut frame = 0;
         for l in &mut o.locals { if l.start == u32::MAX { l.start = 0; } if l.flags & MEM != 0 && l.end != 0 && l.ty != NONE { frame += g.layout(l.ty).size; } }
+        // One that only passes on what it gets, such as `ptr::write`: where it is taken in that mostly is in one place, see `one_place`.
+        if frame > FRAME && cost <= PASSES { for p in b.params { if p >> 30 == PM_PTR { let y = &b.locals[(p & 0x3fff_ffff) as usize]; if y.ty != NONE { frame = frame.saturating_sub(g.layout(res(g, b.ltres, y.ty)).size); } } } }
         o.frame = frame;
     }
 }
