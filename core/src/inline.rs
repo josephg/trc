@@ -1705,8 +1705,8 @@ impl Inl {
         if self.s.cells.len() == 12 { self.s.cells.remove(0); }
         let c = Cell { a, o, z: self.g.layout(t).size, ty: t, v, va: self.ver(a), vv: self.ver(v) }; self.s.cells.push(c);
     }
-    /// The last instruction writes to memory, or may do so.
-    fn wrote(&mut self) { self.s.cells.clear(); debug_assert!(self.s.stack.iter().all(|x| x.0 != 0 || x.1 != 0), "a write that the loop does not know"); let n = self.s.ins.len() as u32; (self.s.mem, self.s.memory) = (n, n); }
+    /// The last instruction writes to memory, or may do so. What panics after it may not come before it.
+    fn wrote(&mut self) { self.s.sure = false; self.s.cells.clear(); debug_assert!(self.s.stack.iter().all(|x| x.0 != 0 || x.1 != 0), "a write that the loop does not know"); let n = self.s.ins.len() as u32; (self.s.mem, self.s.memory) = (n, n); }
     /// An address: one that is only computed goes into what uses it.
     fn place(&mut self, r: Ref, o: u32) -> (Ref, u32) {
         let a = self.now(r);
@@ -2099,8 +2099,9 @@ impl Inl {
                     }
                     self.put(MARK, 0, 0, 1, 0); self.begin();
                     // From here on memory may be as the loop leaves it.
-                    self.s.stack.last_mut().unwrap().1 = wrote as u32; (self.s.quiet, self.s.sure) = (!wrote, true);
+                    self.s.stack.last_mut().unwrap().1 = wrote as u32; self.s.quiet = !wrote;
                     if wrote { self.wrote(); }
+                    self.s.sure = true;
                     if let Some(t) = test {
                         let l = self.label(); self.s.pos.push(k as u32 + 1); self.s.jumps.push(Jump::default());
                         self.join(l); self.put(op::LABEL, 0, 0, l, 0);

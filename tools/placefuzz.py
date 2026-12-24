@@ -104,6 +104,8 @@ class Function:
                   lambda: f'{a} = loop {{ {self.block(depth)} n = n.wrapping_mul(5) + 1; if n & 3 != 2 {{ break {self.value()}; }} }};',
                   lambda: f'{{ let t = Tell(&{a}); if n & {r.choice([1, 2])} == 0 {{ return {self.copy(b)}; }} {b} = {self.t}::make(t.0.sum()); }}',
                   lambda: f'{{ let h = Hold(&mut {a}); *h.0 = {self.held(b)}; if n & 4 == 0 {{ return {self.copy(b)}; }} }}',
+                  # The check is the same in each round, but what the first one wrote before it stays written.
+                  lambda: f'{{ let list = bb([n; 4]); let k = (n % if PANICS {{ 6 }} else {{ 4 }}) as usize; let h = Hold(&mut {a}); let mut i = 0; loop {{ {r.choice(["h.0.change(i);", "*h.0 = " + self.held(b) + ";"])} n ^= {r.choice(["list[k]", "list[k..].len() as u64"])}; i += 1; if i > {r.randrange(4)} {{ break; }} }} }}',
                   lambda: f'{{ let {a} = {self.value()}; {self.fixed(a, b)} }}']
         if self.t != 'Own':
             new = 'divided(n)' if self.t == 'Arr' else f'{self.t}::make(n)'
@@ -141,7 +143,8 @@ def one(a, seed):
         with open(src, 'w') as f:
             f.write(program(seed, not wasm))
         target, start = ['--target', a.t] if a.t else [], ['wasmtime'] if wasm else []
-        made = run(['rustc', '--edition', '2021', '-O', *target, src, '-o', f'{tmp}/r'])
+        # Not with -O: rustc 1.100.1 itself gets some of these wrong then (enums given back on several ways), and right with `-Z mir-opt-level=0`.
+        made = run(['rustc', '--edition', '2021', '-C', 'overflow-checks=off', *target, src, '-o', f'{tmp}/r'])
         if made[0]:
             return 'bad', made[2][:600]
         want = run([*start, f'{tmp}/r'], 20)
