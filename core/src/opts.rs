@@ -176,7 +176,7 @@ pub fn parse(args: &[String]) -> Opts {
     // What the file itself says about these; the command line comes first.
     let (ty, own) = free.first().filter(|f| **f != "-").map_or((None, None), |f| inner(f));
     if let (true, Some((t, at))) = (types.is_empty(), &ty) {
-        if !matches!(t.as_str(), "bin" | "lib" | "rlib") && !(t == "cdylib" && target.arch == target::Arch::Wasm32) { error(&format!("unsupported: crate type `{t}`"), &format!("\n --> {}:{}:{}", free[0], at.0, at.1)); std::process::exit(1); }
+        if !matches!(t.as_str(), "bin" | "lib" | "rlib") && !(t == "proc-macro" && last("--std") == Some("real")) && !(t == "cdylib" && target.arch == target::Arch::Wasm32) { error(&format!("unsupported: crate type `{t}`"), &format!("\n --> {}:{}:{}", free[0], at.0, at.1)); std::process::exit(1); }
         types.push(t);
     }
     if let (Some(a), Some(b)) = (last("--crate-name"), &own) { if a != b { bad(format!("`--crate-name` and `#[crate_name]` are required to match, but `{a}` != `{b}`")); } }

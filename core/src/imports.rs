@@ -189,7 +189,6 @@ impl Imports {
         } }
         let left = self.more.iter().filter(|o| o.nothing()).map(|o| o.i);
         if let Some(i) = left.chain(self.none.iter().copied()).filter(|i| { let im = &g.imports[*i as usize]; (im.name == s::UNDERSCORE || g.names.get(im.module, MACSYM | im.name).ty == 0) && !attribute(g, im) }).chain(self.globs.iter().copied()).min() {
-            for i in 0..g.imports.len() { let im = &g.imports[i]; if im.flags & XCRATE != 0 && g.outside(im.module, im.sym) == 0 && crate::realstd::want(g.name(im.sym)) { fail(im.tok, "in another go"); } }
             let im = &g.imports[i as usize];
             let x = if im.up == 0 { 0 } else { path(g, im.module, im.up, false) };
             if dk(x) == d::MOD && (0..2).any(|ns| g.lookup_vis(di(x) as u32, im.sym, ns, im.module).0 != 0) { fail(im.tok, format!("`{}` is private", g.name(im.sym))); }

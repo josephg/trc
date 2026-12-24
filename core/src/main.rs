@@ -58,6 +58,16 @@ fn run(mut j: Job) -> i32 {
 }
 /// Did a body turn out to need `Job::drops`?
 pub static DROPS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Is there an `extern crate` for a crate of the library that is not there yet? Then another go has it, and any error may be for want of it.
+#[cold]
+fn named(g: &G) -> bool {
+    use lex::{k, kw, s};
+    for c in &g.files.cuts[g.base.cuts as usize..] {
+        let l = g.toks_at(c.base, c.base + c.n);
+        for w in l.windows(3) { if w[0] == kw(s::EXTERN) && w[1] == kw(s::CRATE) && w[2] & 63 == k::IDENT && g.outside(*g.root, w[2] >> 6) == 0 { realstd::want(g.name(w[2] >> 6)); } }
+    }
+    lacking()
+}
 fn lacking() -> bool { !realstd::WANTED.lock().unwrap().is_empty() }
 /// What `compile` returns if bodies needed files that were not read before, or `DROPS`.
 const AGAIN: i32 = -1;
@@ -656,7 +666,7 @@ fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops
         *g.direct.get_mut() = if g.connect() { u32::MAX } else { g.base.fns };
         subt("imports");
     }));
-    if lacking() { return MORE; }
+    if r.is_err() && named(g) { return MORE; }
     if let Err(e) = r { report(g, &e); return 1; }
     let nt: usize = g.files.cuts[g.base.cuts as usize..].iter().map(|c| c.n as usize).sum();
     let len: usize = g.files.cuts[g.base.cuts as usize..].iter().map(|c| c.e - c.s).sum();
