@@ -151,6 +151,8 @@ impl Fx<'_> {
     pub(super) fn suspend(&mut self, e: E) -> E {
         let tk = self.p - 1;
         if self.coro.out == NONE { fail(tk, "`await` is only allowed inside `async` functions and blocks"); }
+        // The arguments of the calls here are no operands of the expression around.
+        let term = std::mem::take(&mut self.d.term);
         self.learn(e.ty());
         let base = self.args.len();
         self.push_val(e);
@@ -209,6 +211,7 @@ impl Fx<'_> {
         if let L(p, o) = e.v() { e.set_v(M(p, o)); }
         self.leave(m);
         self.out_of_scope(L(it, 0));
+        self.d.term = term;
         e
     }
     /// Notes what is in scope at an `.await`, of a future of type `ty`.
