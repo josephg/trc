@@ -271,6 +271,8 @@ class Steps:
         self.add("procmac-fuzz", f"python3 tools/pmfuzz.py {self.compiler} -n 150 -j {self.jobs}")
         # Those whose sources are in the registry of cargo.
         self.add("realcrates", f"python3 tools/realcrates.py {self.compiler} -j {self.jobs}")
+        # Their own tests, of a few crates.
+        self.add("cratetests", f"python3 tools/cratetests.py {self.compiler} --quick -j {self.jobs}")
         self.add("cargo", f"bash tests/cargo.sh {self.compiler}")
         self.add("damage", f"python3 tests/damage.py {self.compiler} 200")
 

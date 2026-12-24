@@ -318,7 +318,7 @@ impl Fx<'_> {
         if f == t { return a; }
         match self.b.cval(a) { Some(v) => self.imm(wrap(v, t)), _ => self.e1(op::CAST, to, a, from) }
     }
-    fn k1(&mut self, o: u8, ty: Ty, a: Ref, v: i64) -> Ref { let v = self.imm(v); self.bin(o, ty, a, v) }
+    pub(super) fn k1(&mut self, o: u8, ty: Ty, a: Ref, v: i64) -> Ref { let v = self.imm(v); self.bin(o, ty, a, v) }
     fn recast(&mut self, a: Ref, from: Ty, to: Ty) -> Ref { if self.kind(from) == self.kind(to) { return a; } match self.b.cval(a) { Some(v) => { let k = self.kind(to); self.imm(wrap(v, k)) } _ => self.e1(op::CAST, to, a, from) } }
     fn un(&mut self, w: u32, ty: Ty, a: Ref) -> Ref { if let Some(v) = self.b.cval(a) { let k = self.kind(ty); return self.imm(fold_un(w, v, k)); } self.e1(op::UN, ty, a, w) }
     /// Counts and reversals of bits. Of 8 and 16 bits: made of those of 32.

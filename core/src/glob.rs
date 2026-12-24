@@ -357,6 +357,7 @@ pub struct G {
     pub pk: u8,
     pub src: &'static [u8],
     pub toks: *const u32,
+    /** Not that of any other `G` of this process, unlike the address of `toks`: for what a thread keeps from one call to the next. */ pub id: usize,
     pub syms: Phase<Syms>,
     pub path: String,
     /// Names in `pub(in ..)` that are imports: token, module it is looked up in, module that it should be.
@@ -427,6 +428,8 @@ pub struct G {
     pub packed: AtomicBool,
     /// Has this crate an `extern crate alloc`? Only then does it know the name.
     pub alloc: AtomicBool,
+    /// Or one under any name? Then the methods in it are there.
+    pub allocs: AtomicBool,
     /// And std?
     pub std: AtomicBool,
     pub unseen: Phase<Unseen>,
@@ -1311,7 +1314,7 @@ impl G {
     pub fn leads(&self, s: u32) -> bool {
         let l = &self.old.leads;
         let l = &l[l.partition_point(|x| x.0 < s)..l.partition_point(|x| x.0 <= s)];
-        l.is_empty() || !self.only_std() || (self.syms.occurs("std") || self.syms.occurs("core") || self.alloc.load(Relaxed)) && l.iter().any(|x| self.syms.occurs(self.name(x.1)))
+        l.is_empty() || !self.only_std() || (self.syms.occurs("std") || self.syms.occurs("core") || self.allocs.load(Relaxed)) && l.iter().any(|x| self.syms.occurs(self.name(x.1)))
     }
     /// Is there a type with bounds in the (global) type `t`?
     pub fn asks(&self, t: Ty) -> bool {
@@ -2687,6 +2690,8 @@ impl G {
         for (from, to) in self.crate_at(q).remap.iter().rev() { if let Ok(r) = std::path::Path::new(p).strip_prefix(from) { return if r.as_os_str().is_empty() { to.clone() } else { std::path::Path::new(to).join(r).to_string_lossy().into_owned() }; } }
         p.into()
     }
+    /// What `extern crate sym` finds in the crate of module `m`.
+    pub fn krate(&self, m: u32, sym: u32) -> Def { match self.names.get(self.crate_of(m), EXT | sym).ty { 0 => self.names.get(0, sym).ty, r => r } }
     /// The crate that has the name `sym` in the crate of module `m`: what `::sym` is there.
     #[inline(never)]
     pub fn outside(&self, m: u32, sym: u32) -> Def { match self.names.get(self.crate_of(m), EXT | sym).ty { 0 if sym == crate::lex::s::STD && self.unseen.name && !self.std.load(Relaxed) && self.crate_of(m) == *self.root => 0, 0 if sym == crate::lex::s::ALLOC && !self.alloc.load(Relaxed) && self.crate_of(m) == *self.root => 0, 0 => self.names.get(0, sym).ty, r => r } }

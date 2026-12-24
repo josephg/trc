@@ -70,14 +70,47 @@ impl G {
     /// Path of an item of module `m` with a token at `tok`.
     fn item_path(&self, m: u32, tok: u32, name: u32) -> String {
         let (r, n) = (self.real(m), self.name(name));
-        let mut p = self.module_path(r);
-        if m != r { for f in self.around_item(tok) { p = self.fn_path_in(f, &[], Some(p)); } }
+        let mut p = self.path_of(r);
+        if m != r { for f in self.around_item(m, tok) { if f == NONE { p.push_str("::{{closure}}"); } else { p = self.fn_path_in(f, &[], Some(p)); } } }
         format!("{p}::{n}")
     }
-    /// The fns that have the token in their bodies, from the outside in.
-    fn around_item(&self, tok: u32) -> Vec<u32> {
-        let mut l: Vec<(u32, u32)> = (0..self.fns.len() as u32).filter(|f| { let f = &self.fns[*f as usize]; f.body != 0 && !f.derived() && f.body < tok && tok < f.body + (self.tok(f.body) >> 6) }).map(|f| (self.fns[f as usize].body, f)).collect();
-        l.sort_unstable(); l.into_iter().map(|x| x.1).collect()
+    /// Path of a module that is no block, with the fns that it is in, unlike `module_path`.
+    fn path_of(&self, m: u32) -> String {
+        let x = &self.modules[m as usize];
+        if x.parent == 0 { self.module_path(m) } else if self.modules[x.parent as usize].block { self.item_path(x.parent, x.tok, x.name) } else { format!("{}::{}", self.path_of(x.parent), self.name(x.name)) }
+    }
+    /// The fns that have the token, of an item in block `m`, in their bodies, from the outside in, and `NONE` for closures and async blocks.
+    fn around_item(&self, mut m: u32, tok: u32) -> Vec<u32> {
+        let r = self.real(m);
+        // Where the item is, or the blocks around it, and what made them: a macro writes its tokens elsewhere.
+        let mut at = vec![tok];
+        while m != r { at.push(self.modules[m as usize].tok); m = self.modules[m as usize].parent; }
+        at.push(self.srcpos(tok)); at.reverse();
+        let bodies: std::collections::HashMap<u32, u32> = (0..self.fns.len()).map(|i| (&self.fns[i], i as u32)).filter(|(f, _)| f.body != 0 && !f.derived() && self.real(f.module) == r).map(|(f, i)| (f.body, i)).collect();
+        let (mut l, mut seen): (Vec<u32>, Vec<u32>) = (vec![], vec![]);
+        for p in at {
+            let Some(b) = bodies.keys().copied().filter(|b| *b <= p && p < b + (self.tok(*b) >> 6)).min() else { continue };
+            let mut q = b;
+            while q <= p {
+                let t = self.tok(q);
+                if !crate::mac::opens(t) { q += 1; continue; }
+                if p > q + (t >> 6) { q += (t >> 6) + 1; continue; }
+                if t & 63 == k::LC && !seen.contains(&q) {
+                    if let Some(f) = bodies.get(&q) { seen.push(q); l.push(*f); if self.fns[*f as usize].asyn { l.push(NONE); } } else if self.of_closure(q, b) { seen.push(q); l.push(NONE); }
+                }
+                q += 1;
+            }
+        }
+        l
+    }
+    /// Is the block at `q` an async one or the body of a closure? It is somewhere behind `b`.
+    fn of_closure(&self, q: u32, b: u32) -> bool {
+        use crate::lex::{kw, s};
+        let t = self.tok(q - 1);
+        if matches!(t, k::OR | k::OROR) || t == kw(s::ASYNC) || t == kw(s::MOVE) { return true; }
+        let mut p = q - 1;
+        while p > b && !matches!(self.tok(p) & 63, k::ARROW | k::SEMI | k::LC | k::RC | k::EQ | k::OR) { p -= 1; }
+        self.tok(p) == k::ARROW && matches!(self.tok(p - 1), k::OR | k::OROR)
     }
     pub fn fn_path(&self, f: u32, l: &[Ty]) -> String { self.fn_path_in(f, l, None) }
     /// `l`: arguments of the impl or trait, then those of the fn.
