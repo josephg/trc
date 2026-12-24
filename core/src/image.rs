@@ -88,7 +88,9 @@ impl Info {
             o.l(&c.procs, |o, x| { o.s(&x.0); o.s(&x.1); });
             o.n(c.feats); o.n(c.limit as u64); o.l(&c.named, |o, x| o.s(x));
         });
-        o.l(&self.files, |o, f| { o.s(f.0); o.n(f.1); o.n(f.2); o.n(f.3 as u64); });
+        // The paths together: there may be a thousand of them.
+        o.s(&self.files.iter().map(|f| f.0).collect::<String>());
+        o.raw(&self.files.iter().map(|f| [f.0.len() as u64, f.1, f.2, f.3 as u64]).collect::<Vec<_>>());
         o.raw(self.cuts);
         o.l(&self.lang, |o, x| o.n(*x as u64));
         for l in [self.log, self.made, self.exports, self.ctors, self.decls, self.named, self.leads, self.kdefs, self.oimpls] { o.raw(l); }
@@ -98,7 +100,9 @@ impl Info {
         let mut i = In(b);
         let below = i.l(|i| Some((i.s()?, i.n()?)))?.pop();
         let krate = i.l(|i| Some(Crate { id: i.n()?, name: i.s()?, metadata: i.s()?, edition: i.s()?, cfgs: i.l(|i| i.s())?, remap: i.l(|i| Some((i.s()?, i.s()?)))?, externs: i.l(|i| Some((i.s()?, i.n()?)))?, root: i.n()? as u32, dollar: i.n()? as u32, tok: i.n()? as u32, xtok: i.n()? as u32, libs: i.l(|i| Some((i.s()?, i.n()?)))?, procs: i.l(|i| Some((i.s()?, i.s()?)))?, feats: i.n()?, limit: i.n()? as u32, named: i.l(|i| i.s())? }))?.pop()?;
-        let files = i.l(|i| Some((i.str()?, i.n()?, i.n()?, i.n()? as u32)))?;
+        let mut paths = i.str()?;
+        let mut files = vec![];
+        for f in i.raw::<[u64; 4]>()? { let (a, b) = paths.split_at_checked(f[0] as usize)?; paths = b; files.push((a, f[1], f[2], f[3] as u32)); }
         let cuts = i.raw()?;
         let lang = i.l(|i| i.n().map(|x| x as u32)).filter(|l| l.len() == 3 + LANGS.len())?;
         let mut pairs = || i.raw();
