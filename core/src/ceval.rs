@@ -874,6 +874,35 @@ impl Vm<'_> {
     fn unset(&self) -> ! { self.bad("using uninitialized data, but this operation requires initialized memory") }
     /// Is there an address at `off`? Of a type with less alignment than that.
     fn relocated(&self, p: Cv, off: usize) -> bool { let at = p.v as usize + off; if p.obj >= GLOB { object(self.g, p.obj - GLOB, || self.tok(), self.stat).reloc(at).is_some() } else { p.obj != 0 && self.mem.get(p.obj as usize - 1).is_some_and(|m| m.reloc(at).is_ok()) } }
+    /// How many bytes object `o` has; `None` if that is not known.
+    #[cold]
+    fn extent(&self, o: u32) -> Option<u64> {
+        if o < GLOB { return self.mem.get(o as usize - 1).filter(|m| m.heap != 3).map(|m| m.bytes.len() as u64); }
+        let ob = self.g.ob((o - GLOB) as usize);
+        // A static may not have its value yet.
+        if ob.own == NONE { return Some(ob.bytes.len() as u64); }
+        let c = &self.g.consts[ob.own as usize];
+        (c.import == 0).then(|| self.g.layout(c.ty).size as u64)
+    }
+    /// `p` is compared with the number `n`: fails unless it is certain that they differ, whatever the address of the object is.
+    #[cold]
+    fn not_at(&self, p: Cv, n: i64) {
+        let at = p.v.wrapping_sub(n);
+        let align = self.aligned(p.obj).max(1) as i64;
+        if at & (align - 1) != 0 || self.extent(p.obj).is_none_or(|z| at >= 0 && at as u64 <= z) { return; }
+        self.bad("null-ness of this pointer cannot be determined in const context");
+    }
+    /// `p.offset(n)`, for elements of this size, must stay within the object, or just behind it.
+    #[cold]
+    fn within(&self, p: Cv, n: i64, size: i64) {
+        let Some(by) = n.checked_mul(size).filter(|by| self.g.pw == 8 || *by as i32 as i64 == *by) else { self.bad("overflowing pointer arithmetic: the total offset in bytes does not fit in an `isize`") };
+        if by == 0 { return; }
+        let no = |why: String| -> ! { self.bad(format!("in-bounds pointer arithmetic failed: attempting to offset pointer by {by} bytes, but got {why}")) };
+        if p.obj == 0 { no(format!("{:#x}, which is a dangling pointer (it has no provenance)", p.v)); }
+        let Some(z) = self.extent(p.obj) else { return };
+        let to = p.v.checked_add(by);
+        if p.v < 0 || p.v as u64 > z || to.is_none_or(|to| to < 0 || to as u64 > z) { no(format!("a pointer to byte {} of an allocation of {z}", p.v)); }
+    }
     /// What object `o` is aligned to.
     fn aligned(&self, o: u32) -> u32 { if o >= GLOB { self.g.ob((o - GLOB) as usize).align } else { self.mem.get(o as usize - 1).map_or(0, |m| m.align) } }
     /// Copies a value of type `ty` to `n` places, one after the other.
@@ -997,6 +1026,7 @@ impl Vm<'_> {
                     if x.obj | y.obj != 0 {
                         // Only core compares or subtracts pointers here. Those into different objects have some order.
                         let r = match i.op {
+                            op::EQ | op::NE if (x.obj == 0) != (y.obj == 0) => { let (p, n) = if x.obj != 0 { (x, y.v) } else { (y, x.v) }; self.not_at(p, n); Some((i.op == op::NE) as i64) }
                             op::EQ | op::NE if x.obj == y.obj || x.obj as u64 * y.obj as u64 == 0 && (if x.obj == 0 { x.v } else { y.v }) == 0 => Some(((x.obj == y.obj && x.v == y.v) == (i.op == op::EQ)) as i64),
                             // Such as the names of two types in a `TypeId`.
                             op::EQ | op::NE if x.obj != y.obj && x.obj.min(y.obj) >= GLOB => Some((i.op == op::NE) as i64),
@@ -1024,6 +1054,7 @@ impl Vm<'_> {
                 op::NEG => tmp[pc] = Cv { v: fold(op::SUB, 0, num!(i.a).v, kd(ty)).unwrap_or_else(|| self.fails()), obj: 0, un: 0 },
                 op::WNEG => tmp[pc] = Cv { v: wrap(num!(i.a).v.wrapping_neg(), kd(ty)), obj: 0, un: 0 },
                 op::NOT => tmp[pc] = Cv { v: wrap(!num!(i.a).v, kd(ty)), obj: 0, un: 0 },
+                op::CAST if i.b == t::BOOL => tmp[pc] = Cv { v: cond!(i.a), obj: 0, un: 0 },
                 op::CAST => tmp[pc] = if num!(i.a).obj != 0 { self.bad("pointers cannot be cast to integers in constants") } else { Cv { v: fcast(num!(i.a).v, kd(rt(i.b)), kd(ty)), obj: 0, un: 0 } },
                 op::SET => { let v = val!(i.b); set!(i.a, v); }
                 op::LOAD => { let k = kd(ty); let p = val!(i.a); tmp[pc] = self.get(p, i.b as usize, 1 << (k & 3), k & 4 != 0); }
@@ -1054,6 +1085,7 @@ impl Vm<'_> {
                 op::CHKLE => if num!(i.a).v as u64 > num!(i.b).v as u64 { if self.prom && self.depth == 0 { self.over = true; } else { self.bad("slice out of bounds, or overflow, in constant"); } },
                 op::CHKNE if b.cval(i.b) == Some(0) && val!(i.a).obj != 0 => {}
                 op::CHKEQ | op::CHKNE => if (num!(i.a).v == num!(i.b).v) != (i.op == op::CHKEQ) { self.bad("evaluation panicked"); },
+                op::NOP if i.x == WITHIN => { let (p, n) = (num!(i.a), num!(i.b).v); self.within(p, if g.pw == 4 { n as i32 as i64 } else { n }, g.layout(ty).size as i64); }
                 op::LABEL | op::NOP | op::HIDE | op::INITP | op::MOVEP | op::VARP => {}
                 op::DSET => { let l = if i.b == 0 { std::slice::from_ref(&i.a) } else { &b.extra[i.a as usize..(i.a + i.b) as usize] }; for &l in l { loc[l as usize].v = i.x as i64; } }
                 op::DROP => {

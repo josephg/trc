@@ -3752,6 +3752,7 @@ impl<'g> Fx<'g> {
                 let e = if m && self.on() { self.own(e) } else { e };
                 if self.pk && !raw { self.aligned(e); }
                 if self.cmode && (m || { let t = self.sh(e.ty()); t & LOCAL != 0 || self.g.cells(t) }) { self.cmut = true; }
+                if self.cmode && !raw && !ext { self.brief(e, m); }
                 if raw && !self.is_place(e) && e.v() != Unit && self.sh(e.ty()) != t::NEVER { self.p = q; self.err("cannot take address of a temporary"); }
                 let v = if raw { self.addr_of0(e) } else { self.addr_of(e) };
                 if DR { self.d.extm = false; }
@@ -4810,7 +4811,7 @@ impl<'g> Fx<'g> {
     }
     /// The place `e` of type `c`, or if `adj` says so a reference to it.
     #[inline]
-    fn receiver(&mut self, e: E, c: Ty, adj: u32) -> E { if adj == 0 { return e; } let e = if adj == MUTREF { self.own(e) } else { self.fixed(e) }; if self.pk { self.aligned(e); } let v = self.addr_of(e); if self.incl { self.note_ref(v, adj, e.ty()); } E::new(self.ptr_to(c, adj), v) }
+    fn receiver(&mut self, e: E, c: Ty, adj: u32) -> E { if adj == 0 { return e; } if self.cmode { self.brief(e, adj == MUTREF); } let e = if adj == MUTREF { self.own(e) } else { self.fixed(e) }; if self.pk { self.aligned(e); } let v = self.addr_of(e); if self.incl { self.note_ref(v, adj, e.ty()); } E::new(self.ptr_to(c, adj), v) }
     /// The fn of an impl that a call of trait fn `f` on known type `x` means, if neither has other parameters: an ordinary call then.
     #[inline(never)]
     fn direct(&self, f: usize, x: Ty) -> Option<usize> {
@@ -6626,6 +6627,9 @@ impl<'g> Fx<'g> {
         self.named.push((l as u32, self.bk.at));
         if self.cmode { self.b.locals[l].flags |= NAMED; }
     }
+    /// A temporary that nothing extends is borrowed in a constant: it is gone in the end, unless it is promoted, as all are that can be.
+    #[cold]
+    fn brief(&mut self, e: E, m: bool) { if let M(..) = e.v() { if m || { let t = self.sh(e.ty()); t & LOCAL == 0 && self.g.cells(t) } { self.name_local(e.v()); } } }
     /// Where the local that is at `r` got its name, or else `or`.
     #[cold]
     fn named_at(&self, r: Ref, or: u32) -> u32 { if matches!(rk(r), LOC | ADDR) { self.named.iter().rev().find(|n| n.0 as usize == ri(r)).map_or(or, |n| n.1) } else { or } }

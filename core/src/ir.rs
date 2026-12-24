@@ -76,6 +76,7 @@ pub const FUSED: u16 = 1 << 14; // compare (or `ISVAR`) consumed by the branch r
 pub const HINT: u16 = FUSED - 1;
 pub const HARG: u16 = 1; // hints 1..=8: argument register; HLOC + n: local n
 pub const HLOC: u16 = 16;
+pub const WITHIN: u16 = 0x57a9; // of a NOP that only `ceval` looks at: `a` plus `b` elements of type `ty` must stay in the object
 
 #[derive(Clone, Copy)]
 #[repr(C)]
