@@ -297,4 +297,4 @@ def main():
     for crate, e in lints: print(f'WRONG LINT: {crate}  {e[0]}  {e[1]}')
     if update: open(LIST, 'w').write(HEAD + ''.join(f'{n} {v} {("ok" if res[n, v] is None else "no") if (n, v) in res else s}\n' for (n, v), s in sorted(old.items())))
     sys.exit(bool(lints) or any(e and old[x] == 'ok' for x, e in res.items()))
-main()
+if __name__ == '__main__': main()

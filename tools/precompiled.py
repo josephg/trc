@@ -20,14 +20,17 @@ def one(f):
     m = re.search(r'^// flags: (.*)', open(src, errors='replace').read(), re.M)
     flags = (m[1].split() if m else []) + extra
     out, res = os.path.join(tmp.name, re.sub(r'\W', '_', f)), []
-    for more in (['-j8'], ['--no-precompiled', '-j8'], ['-j1']):
+    ways = [['-j8'], ['--no-precompiled', '-j8'], ['-j1']]
+    # Lines within macros of the library only its image knows exactly: they are left out of the first comparison.
+    if '-g' in flags: ways = [w + ['-C', 'strip=debuginfo'] for w in ways[:2]] + [['-j8'], ['-j1']]
+    for more in ways:
         try: r = subprocess.run([cc, src, '-o', out] + flags + more, capture_output=True, timeout=60)
         except subprocess.TimeoutExpired: res.append(('endless', b'')); continue
         if r.returncode: res.append((r.returncode, re.sub(rb'\(\d+\) panicked', b'panicked', r.stderr)))
         else: res.append((0, open(out, 'rb').read())); os.unlink(out)
-    for r, how in zip(res, ('', '--no-precompiled ', '-j1 ')):
-        if r[0] not in (0, 1): return 'CRASH', f, f'{how}exit {r[0]}: ' + r[1].decode(errors='replace')[:300]
-    if res[0] == res[1] == res[2]: return 'same' if res[0][0] == 0 else 'same error', f, ''
+    for r, how in zip(res, map(' '.join, ways)):
+        if r[0] not in (0, 1): return 'CRASH', f, f'{how}: exit {r[0]}: ' + r[1].decode(errors='replace')[:300]
+    if res[0] == res[1] and res[-2 if len(res) == 4 else 0] == res[-1]: return 'same' if res[0][0] == 0 else 'same error', f, ''
     if res[1] != res[0]:
         what = [r[1].decode(errors='replace')[:300] if r[0] else f'{len(r[1])} bytes' for r in res[:2]]
         return 'DIFFERENT', f, f'with: {what[0]}; without: {what[1]}'

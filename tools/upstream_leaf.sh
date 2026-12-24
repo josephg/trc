@@ -1,6 +1,6 @@
 #!/bin/bash
 # tools/upstream_leaf.sh COMMIT [OPTIONS OF upstream.py] : builds COMMIT on the machine of tools/host.sh and runs tools/upstream.py there (of the working tree), 10 to 20 s for all of tests/ui.
-#   tools/upstream_leaf.sh HEAD --shim --next        a baseline written with --update is copied back
+#   tools/upstream_leaf.sh HEAD --next        a baseline written with --update is copied back
 # Everything is under ~/src/derust/target/upstream: rust-VERSION/ (from tools/rusttests.py), ext/ (gccrs, reference), bin/, tmp/.
 set -e; cd "$(dirname "$0")/.."; . tools/host.sh; put_locks; sha=$(git rev-parse --short "$1^{commit}"); shift
 U=src/derust/target/upstream; tool=tool-$sha-$$; ssh $host "mkdir -p ~/$U/bin ~/$U/tmp ~/$U/$tool" # a place for each run: branches have their own runner and baseline

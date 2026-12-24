@@ -66,7 +66,7 @@ const TELL: usize = 384;
 /// Of the code around `main` and of `unwind_::attempt` and `unwinds`.
 const AROUND: usize = 96;
 /// Names of sections, each with a 0 behind it.
-const SECTIONS: &[u8] = b"\0.text\0.symtab\0.strtab\0.shstrtab\0";
+const SECTIONS: &[u8] = b"\0.text\0.symtab\0.strtab\0.shstrtab\0"; const DEBUG: &[u8] = b".debug_abbrev\0.debug_info\0.debug_line\0";
 pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, threads: usize) -> (*mut u8, usize) {
     // Position-independent, like what rustc makes. The code always is; only pointers in data need the loader.
     let fnobjs = std::mem::take(&mut o.fnobjs);
@@ -182,7 +182,8 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
         dynamic.extend([4, (maddr + note + 24) as u64]);
     }
     // The panic routine, where it goes on with `__unwind_start`, has the frame of `push rbp; mov rbp, rsp`.
-    let (mut ehf, l, mut eh) = (0..0, [(stubs, 0, vec![]), (panic, 0x42, vec![]), (entry, NONE, vec![]), (around, 1 << 7, vec![kind::TRY, 8]), (around + 32, 1 << 7 | 5, vec![kind::TRY, 28]), (around + 80, 0, vec![]), (own_end, NONE, vec![])].map(|x| (x.0 as u32, x.1, x.2)), None);
+    let catch = |pad| if bsd { vec![kind::BSD, kind::TRY, pad] } else { vec![kind::TRY, pad] };
+    let (mut ehf, l, mut eh) = (0..0, [(stubs, 0, vec![]), (panic, 0x42, vec![]), (entry, NONE, vec![]), (around, 1 << 7, catch(8)), (around + 32, 1 << 7 | 5, catch(28)), (around + 80, 0, vec![]), (own_end, NONE, vec![])].map(|x| (x.0 as u32, x.1, x.2)), None);
     if unw {
         versym.resize(a(over + versym.len(), 4) - over, 0);
         let at = over + versym.len();
@@ -196,9 +197,13 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
         let more = [(stubs, "stubs"), (panic, "panicked"), (entry, "_start"), (around, "start"), (around + 32, "__rust_try"), (own_end, "")];
         crate::symbols::symbols(g, batches, bases, &p.ipos, fnpos, &more, threads)
     });
+    // And with `-g` three more, with the lines.
+    let lines = symbols.as_ref().filter(|_| g.lines).map(|s| crate::lines::tables(g, cgs, batches, bases, s, 0, threads));
+    let heads = 5 + if lines.is_some() { 3 } else { 0 };
+    let snames = [SECTIONS, if lines.is_some() { DEBUG } else { &[] }].concat();
     let loaded = mfile + msize;
     let syms_at = a(loaded, 8);
-    let total = symbols.as_ref().map_or(loaded, |s| a(syms_at + s.n * 24 + 24 + s.text + SECTIONS.len(), 8) + 5 * 64);
+    let total = symbols.as_ref().map_or(loaded, |s| a(syms_at + s.n * 24 + 24 + s.text + snames.len() + lines.as_ref().map_or(0, |l| l.size()), 8) + heads * 64);
     let site = Around::new(cgs, batches, total, g.layout.is_none(), threads);
     let img = Img(site.img.0);
     let put = |off: usize, b: &[u8]| unsafe { std::ptr::copy_nonoverlapping(b.as_ptr(), img.0.add(off), b.len()) };
@@ -215,9 +220,9 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
     if bsd { phdrs.push((4, 4, mfile + note, maddr + note, 24, 24, 4)); }
     if unw { phdrs.push((0x6474_e550, 4, mfile + ehf.start, maddr + ehf.start, ehf.len(), ehf.len(), 4)); }
     h.extend(3u16.to_le_bytes()); h.extend(62u16.to_le_bytes()); h.extend(1u32.to_le_bytes());
-    for v in [entry as u64, 64, if symbols.is_some() { total - 5 * 64 } else { 0 } as u64] { h.extend(v.to_le_bytes()); }
+    for v in [entry as u64, 64, if symbols.is_some() { total - heads * 64 } else { 0 } as u64] { h.extend(v.to_le_bytes()); }
     h.extend(0u32.to_le_bytes());
-    for v in if symbols.is_some() { [64u16, 56, nph as u16, 64, 5, 4] } else { [64, 56, nph as u16, 64, 0, 0] } { h.extend(v.to_le_bytes()); }
+    for v in if symbols.is_some() { [64u16, 56, nph as u16, 64, heads as u16, 4] } else { [64, 56, nph as u16, 64, 0, 0] } { h.extend(v.to_le_bytes()); }
     for &(t, f, off, va, fs, ms, al) in &phdrs { h.extend(t.to_le_bytes()); h.extend(f.to_le_bytes()); for v in [off as u64, va as u64, va as u64, fs as u64, ms as u64, al as u64] { h.extend(v.to_le_bytes()); } }
     put(0, &h);
     // Stubs, panic routine (the stack may be misaligned: a leaf can trap), entry point.
@@ -232,21 +237,21 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
         let table = panic + TELL;
         q.t.place(bases, table);
         put(table, &q.t.b);
-        for (at, asks) in [(panic, if full { 2 } else { 0 }), (panic + TELL / 2, 1)] {
+        for (at, asks) in [(panic, 2), (panic + TELL / 2, 1)] {
             // sub rsp, 136; then all registers but rsp go there; `rt_report(registers, return address, rsp, table, write, state)`
             let mut w: Vec<u8> = vec![0x48, 0x81, 0xec, 136, 0, 0, 0];
             for r in (0..16u8).filter(|r| *r != 4) { w.extend([0x48 | r >> 3 << 2, 0x89, 0x44 | (r & 7) << 3, 0x24, r * 8]); }
             // mov rdi, rsp; mov rsi, [rsp+136]; lea rdx, [rsp+144]; mov rbx, rsp; and rsp, -16
             w.extend([0x48, 0x89, 0xe7, 0x48, 0x8b, 0xb4, 0x24, 136, 0, 0, 0, 0x48, 0x8d, 0x94, 0x24, 144, 0, 0, 0, 0x48, 0x89, 0xe3, 0x48, 0x83, 0xe4, 0xf0]);
             let far = |w: &mut Vec<u8>, op: &[u8], to: usize| { w.extend(op); let d = to as i32 - (at + w.len() + 4) as i32; w.extend(d.to_le_bytes()); };
-            far(&mut w, &[0x48, 0x8d, 0x0d], table); if asks == 2 { far(&mut w, &[0x4c, 0x8d, 0x05], part_of(4)); } else { far(&mut w, &[0x4c, 0x8b, 0x05], got + q.write * 8); } far(&mut w, &[0x4c, 0x8d, 0x0d], got + state + asks);
+            far(&mut w, &[0x48, 0x8d, 0x0d], table); if asks == 2 { far(&mut w, &[0x4c, 0x8d, 0x05], part_of(3)); } else { far(&mut w, &[0x4c, 0x8b, 0x05], got + q.write * 8); } far(&mut w, &[0x4c, 0x8d, 0x0d], got + state + asks);
             far(&mut w, &[0xe8], code(q.report));
             // As if the check had called it.
             if asks == 2 { w.extend([0x48, 0x89, 0xdc, 0x48, 0x8b, 0x5c, 0x24, 24, 0x48, 0x81, 0xc4, 136, 0, 0, 0]); begin(at, &mut w); debug_assert!(w.len() <= TELL / 2); put(at, &w); continue; }
             // test eax, eax; jne: abort
-            w.extend([0x85, 0xc0, 0x75, if asks == 0 { 11 } else { 16 }]);
-            // mov edi, 101; call [exit] | mov rsp, rbx; mov rbx, [rsp+24]; add rsp, 136; ret
-            if asks == 0 { w.extend([0xbf, 101, 0, 0, 0]); far(&mut w, &[0xff, 0x15], got + end * 8); } else { w.extend([0x48, 0x89, 0xdc, 0x48, 0x8b, 0x5c, 0x24, 24, 0x48, 0x81, 0xc4, 136, 0, 0, 0, 0xc3]); }
+            w.extend([0x85, 0xc0, 0x75, 16]);
+            // mov rsp, rbx; mov rbx, [rsp+24]; add rsp, 136; ret
+            w.extend([0x48, 0x89, 0xdc, 0x48, 0x8b, 0x5c, 0x24, 24, 0x48, 0x81, 0xc4, 136, 0, 0, 0, 0xc3]);
             far(&mut w, &[0xff, 0x15], got + q.abort * 8);
             debug_assert!(w.len() <= TELL / 2, "{}", w.len());
             put(at, &w);
@@ -260,8 +265,6 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
         // push rbx; push r12; push rax; mov rbx, rsi; mov r12, rdx; mov rax, rdi; mov rdi, rsi; call rax; xor eax, eax; 1: pop rcx; pop r12; pop rbx; ret. Pad: mov rsi, rax; mov rdi, rbx; call r12; mov eax, 1; jmp 1b
         put(around + 32, &[0x53, 0x41, 0x54, 0x50, 0x48, 0x89, 0xf3, 0x49, 0x89, 0xd4, 0x48, 0x89, 0xf8, 0x48, 0x89, 0xf7, 0xff, 0xd0, 0x31, 0xc0, 0x59, 0x41, 0x5c, 0x5b, 0xc3, 0x90, 0x90, 0x90, 0x48, 0x89, 0xc6, 0x48, 0x89, 0xdf, 0x41, 0xff, 0xd4, 0xb8, 1, 0, 0, 0, 0xeb, 0xe8]);
     }
-    // `unwind_::unwinds`: mov eax, ..; ret
-    if full { put(around + 80, &[0xb8, unw as u8 | (g.aborts as u8) << 1, 0, 0, 0, 0xc3]); }
     if bsd {
         // What `crt1.o` does, rdi: argc, argv, envp; rsi: what the loader wants to have called at the end. Libraries since 14.0 have `__libc_start1` for this.
         // xor ebp, ebp; mov rbx, rdi; and rsp, -16; mov rdi, rsi; call [atexit]; mov edi, [rbx]; lea rsi, [rbx+8]; lea rdx, [rsi+rdi*8+8]; call main; mov edi, eax; call [exit]; ud2
@@ -294,8 +297,8 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
             e[16..].copy_from_slice(&((x.end - x.at) as u64).to_le_bytes());
             e
         });
-        put(names + s.text, SECTIONS);
-        let at = |n: &[u8]| SECTIONS.windows(n.len()).position(|x| x == n).unwrap() as u64;
+        put(names + s.text, &snames);
+        let at = |n: &[u8]| snames.windows(n.len()).position(|x| x == n).unwrap() as u64;
         // Name and type, flags, address, place in the file, size, the other section and how many are local, alignment, size of an entry.
         let own = |name: &[u8], kind: u64| at(name) | kind << 32;
         let code = (crate::macho::HDR, p.cstart - crate::macho::HDR);
@@ -303,8 +306,13 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
         heads.extend([own(b".text", 1), 6, code.0 as u64, code.0 as u64, code.1 as u64, 0, 16, 0]);
         heads.extend([own(b".symtab", 2), 0, 0, syms_at as u64, 24 + s.n as u64 * 24, 3 | (s.n as u64 + 1) << 32, 8, 24]);
         heads.extend([own(b".strtab", 3), 0, 0, names as u64, s.text as u64, 0, 1, 0]);
-        heads.extend([own(b".shstrtab", 3), 0, 0, (names + s.text) as u64, SECTIONS.len() as u64, 0, 1, 0]);
-        put64(total - 5 * 64, &heads);
+        heads.extend([own(b".shstrtab", 3), 0, 0, (names + s.text) as u64, snames.len() as u64, 0, 1, 0]);
+        if let Some(l) = &lines {
+            let mut from = names + s.text + snames.len();
+            l.write(&img, from, threads);
+            for (n, size) in crate::lines::SECTIONS.iter().zip(l.sizes()) { heads.extend([own(format!(".{n}").as_bytes(), 1), 0, 0, from as u64, size as u64, 0, 1, 0]); from += size; }
+        }
+        put64(total - heads.len() * 8, &heads);
     }
     crate::subt("data");
     // Code: copy and relocate per batch.
@@ -315,9 +323,7 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
         for r in &c.relocs()[b.r0 as usize..b.r1 as usize] {
             let w = (r.at - b.start) as usize;
             let x = r.target & 0x3fff_ffff;
-            // `unwind_::begin` comes back if nobody wants to know: a `nop` of 5 bytes in place of the call.
-            if r.target == RPANIC | 3 && !full { unsafe { for (i, b) in [0x0f, 0x1f, 0x44, 0, 0].into_iter().enumerate() { *o.add(w + i).sub(1) = b; } } continue; }
-            let t = match r.target >> 30 { 0 if x & RINST == 0 && g.fns[x as usize].body == 0 && g.fns[x as usize].import & crate::attr::OWN == 0 => got + g.fns[x as usize].import as usize * 8, 1 => p.oaddr[x as usize] as usize, 2 => match x { 0 => panic, 1 => panic + TELL / 2, 2 => around + 32, 3 => part_of(3), _ => around + 80 }, _ => code(x) };
+            let t = match r.target >> 30 { 0 if x & RINST == 0 && g.fns[x as usize].body == 0 && g.fns[x as usize].import & crate::attr::OWN == 0 => got + g.fns[x as usize].import as usize * 8, 1 => p.oaddr[x as usize] as usize, 2 => match x { 0 => panic, 1 => panic + TELL / 2, _ => around + 32 }, _ => code(x) };
             // Code of an image that was made when `x` was only declared goes through a slot, which there is none of now: `call [rip + n]` and `mov r, [rip + n]`.
             if r.target >> 30 == 0 && x & RINST == 0 && g.fns[x as usize].body == 0 && x < g.base.fns && g.fns[x as usize].import & crate::attr::OWN != 0 {
                 unsafe { let p = o.add(w - 2); if *p == 0xff && *p.add(1) == 0x15 { *p = 0x67; *p.add(1) = 0xe8; } else if *p == 0x8b && *p.add(1) & 0xc7 == 5 { *p = 0x8d; } }

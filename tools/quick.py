@@ -4,12 +4,10 @@
     tools/quick.py [COMMIT]                 default: HEAD
     tools/quick.py COMMIT --only real-wasm  only the steps with this in their name
 
-Builds COMMIT on the test machine and runs a sample of the tests there for every kind of target, library
-and optimisation. The whole tools/check.sh has failed for branches that were tested in only one of these ways.
+Builds COMMIT on the test machine and runs a sample of the tests there for every kind of target and
+optimisation. The whole tools/check.sh has failed for branches that were tested in only one of these ways.
 The sample is every ninth test, all tests that COMMIT added or changed since main, and the tests of the real library.
-All of it is compiled with the real library; our own, which goes away, is only looked after in the steps `own-..`.
-
-All steps run at the same time. For each one that fails, its first lines are shown and how to run it alone.
+Eight steps run at the same time, or as many as -j says. For each one that fails, its first lines are shown and how to run it alone.
 
 The copy of the sources there, ~/src/derust/target/check/quick/COMMIT-PROCESS, is removed at the end.
 """
@@ -43,7 +41,7 @@ def git(*arguments):
     return subprocess.run(["git", *arguments], capture_output=True, text=True, check=True).stdout.strip()
 
 
-def send_and_run(commit, only, at_once):
+def send_and_run(commit, only, jobs):
     """Copies the commit to HOST and calls this script there."""
     os.chdir(git("rev-parse", "--show-toplevel"))
     commit = git("rev-parse", "--short=8", commit + "^{commit}")
@@ -54,9 +52,7 @@ def send_and_run(commit, only, at_once):
     archive = subprocess.Popen(["git", "archive", commit, "core", "tools", "tests"], stdout=subprocess.PIPE)
     subprocess.run(["ssh", HOST, f"mkdir -p {place} && tar x -m -C {place}"], stdin=archive.stdout, check=True)
     subprocess.run(["scp", "-q", __file__, f"{HOST}:{place}/tools/quick.py"], check=True)  # COMMIT may be older than it
-    seconds = "900" if at_once > 1 else "2400"
-    call = ["../../../../busy", "timeout", seconds, "python3", "tools/quick.py", "--there", commit, "--only", only]
-    call += ["--at-once", str(at_once)]
+    call = ["../../../../busy", "timeout", str(max(900, 7200 // jobs)), "python3", "tools/quick.py", "--there", commit, "--only", only, "-j", str(jobs)]
     call += ["--changed", *changed]
     print(f"{commit} on {HOST}, {len(changed)} changed tests", flush=True)
     return subprocess.run(["ssh", HOST, f"cd {place} && {shlex.join(call)}"]).returncode
@@ -129,6 +125,9 @@ def all_steps(setup, changed):
     for name, options in [("", ""), *OPTIONS.items()]:
         for target, short in [(LINUX, "linux"), (WASM, "wasm")]:
             steps.append((f"{short}{name}", f"tests/target.sh {compiler} {target} {programs}", {"FLAGS": options}))
+    # Without the places of panics, which on wasm are in globals. One reads them.
+    quiet = shlex.join(f for f in shlex.split(programs) if f != "tests/run_bugs/derive_track.rs")
+    steps.append(("wasm-quiet", f"tests/target.sh {compiler} {WASM} {quiet}", {"FLAGS": "--no-panic-messages"}))
     for name, options in [("", ""), ("-O", "-O")]:
         steps.append((f"realtests{name}", f"tools/realtests.sh {compiler}", {"FLAGS": options}))
         steps.append((f"realstd-wasm{name}", f"tests/target.sh {compiler} {WASM} {for_wasm}", {"FLAGS": options}))
@@ -162,41 +161,12 @@ def all_steps(setup, changed):
     for mode in ("-g", "-d"):
         for name, options in [("", ""), ("-O", "-O")]:
             steps.append((f"latefuzz{mode}{name}", f"python3 tools/latefuzz.py {compiler} {mode} --flags={options} -j 4 -n 24 -s {seed}", {}))
-    return steps + own_steps(compiler, programs)
-
-
-def own_steps(compiler, programs):
-    """Until our own library goes away it must not break: the sample once for each kind of target, and all of the library itself."""
-    steps = []
-    for target, short in [(LINUX, "linux"), (WASM, "wasm")]:
-        steps.append((f"own-{short}", f"tests/target.sh {compiler} {target} {programs}", {"FLAGS": "--std own"}))
-        steps.append((f"own-core-{short}", own_core_command(compiler, target), {}))
     return steps
 
 
 def only_ok(command):
     """For scripts that print a line for each file: fails if one does not begin with `ok`."""
     return f"! {command} | grep -v '^ok'"
-
-
-def own_core_command(compiler, target):
-    """The whole of our own core library as one crate, also what no program uses. Written once, by write_own_core."""
-    options = f"--std own --target {target} --edition 2024 --crate-type lib --crate-name core"
-    return f"{compiler} {options} target/own_core.rs -o target/own_core.{target}"
-
-
-def write_own_core():
-    with open("core/src/main.rs") as f:
-        line = next(x for x in f if '"<core>"' in x)
-    parts = []
-    for name in re.findall(r"lib/[a-z]*\.rs", line):
-        with open(f"core/src/{name}") as f:
-            text = f.read()
-        if name == "lib/pers.rs":
-            text = '#[cfg(panic = "unwind")] mod pers_ { use crate::unwind_::imp::*;\n' + text + "}\n"
-        parts.append(text)
-    with open("target/own_core.rs", "w") as f:
-        f.write("".join(parts))
 
 
 def run_step(setup, step):
@@ -251,11 +221,10 @@ def run_all_steps(args):
     print(f"built in {time.time() - started:.0f} s", flush=True)
     setup.make_images()
     print(f"with the images of the real library {time.time() - started:.0f} s", flush=True)
-    write_own_core()
     steps = [s for s in all_steps(setup, args.changed) if args.only in s[0]]
     if not steps:
         sys.exit(f"no step has {args.only!r} in its name")
-    with concurrent.futures.ThreadPoolExecutor(args.at_once) as pool:
+    with concurrent.futures.ThreadPoolExecutor(args.j) as pool:
         results = list(pool.map(lambda s: run_step(setup, s), steps))
     failed = report(args.commit, results)
     print(f"\nquick: {len(steps) - failed} of {len(steps)} steps passed, {time.time() - started:.0f} s")
@@ -266,13 +235,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("commit", nargs="?", default="HEAD")
     parser.add_argument("--only", default="", help="part of the name of a step")
-    parser.add_argument("--at-once", type=int, default=8, help="how many steps at once (8), each of up to 4 jobs")
+    parser.add_argument("-j", "--at-once", dest="j", type=int, default=8, help="steps at the same time, each of which may have 4 jobs")
     parser.add_argument("--there", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--changed", nargs="*", default=[], help=argparse.SUPPRESS)
     args = parser.parse_args()
     if args.there:
         return run_there(args)
-    return send_and_run(args.commit, args.only, args.at_once)
+    return send_and_run(args.commit, args.only, args.j)
 
 
 if __name__ == "__main__":

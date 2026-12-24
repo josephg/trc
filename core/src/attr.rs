@@ -21,7 +21,7 @@ marks! {
     USED 1 << 6;
     /// `#[macro_export]`.
     EXPORTED 1 << 7;
-    /// `#[rustc_drops_only_contents]`, see `drop_impl`; before a type: `#[non_exhaustive]`, see `OPEN`.
+    /// `#[non_exhaustive]`, see `OPEN`.
     INERT 1 << 15;
     /// `#[lang]`: the number of the item + 1.
     LANG 255 << 16;
@@ -182,7 +182,6 @@ pub fn plain(g: &G, p: u32, end: u32, n: &str, r: &mut u32) {
         "marker" => { if p + 1 != end { malformed(g, p, end); } g.needs(p, crate::mac::MARKER); if !lib && !of_trait(g, end) { refuse(g, end, p, "the `marker` attribute can only be used on traits"); } *r |= OVERLAP; }
         // What a value drops may be gone already: the borrow checker asks.
         "may_dangle" => if !lib { g.needs(p, crate::mac::EYEPATCH); if !of_drop(g, end) { refuse(g, end, p, "`#[may_dangle]` must be applied to a lifetime or type generic parameter in `Drop` impl"); } }
-        "rustc_drops_only_contents" if g.core.1 == u32::MAX => *r |= INERT,
         "non_exhaustive" => *r |= INERT,
         "no_implicit_prelude" => { if p + 1 != end { malformed(g, p, end); } g.mac.feats.fetch_or(crate::mac::BARE, Relaxed); *r |= crate::collect::BARE; }
         "link" => link(g, p, end),
@@ -874,7 +873,7 @@ pub const BOUND: u32 = 1 << 29;
 pub const AT_BOUND: i64 = 2;
 /// The same of `#[panic_handler]`.
 pub const HANDLER: u32 = u32::MAX - 2;
-/// `Func::import` of what the real alloc declares, which has a body then: does nothing | the four fns of the global allocator, up to `TOALLOC3`.
+/// `Func::import` of what alloc declares, which has a body then: does nothing | the four fns of the global allocator, up to `TOALLOC3`.
 pub const NOALLOC: u32 = 5; pub const TOALLOC: u32 = 6; pub const TOALLOC3: u32 = 9;
 pub const OWN: u32 = 1 << 31; const LINK: u32 = 1 << 30; pub const EXT: u32 = 1 << 29;
 impl G {
@@ -901,7 +900,7 @@ impl G {
         // Not what the crates of the library call each other by.
         let std = self.names.get(0, crate::lex::s::STD).ty;
         let std = if dk(std) == d::MOD { di(std) as u32 } else { 0 };
-        let rt = |f: u32| f < self.base.fns && (self.in_core(self.fns[f as usize].module) || self.crate_of(self.fns[f as usize].module) <= std) || self.modules[self.fns[f as usize].module as usize].parent == *self.files.rt;
+        let rt = |f: u32| f < self.base.fns && (self.in_core(self.fns[f as usize].module) || self.crate_of(self.fns[f as usize].module) <= std);
         self.exports.lock().unwrap().iter().filter(|x| x.0 & OWN == 0 && self.fns[x.0 as usize].body != 0 && !rt(x.0)).map(|x| x.0).collect()
     }
     /// Fns and statics of other crates with a name for the linker.
@@ -983,7 +982,7 @@ impl G {
             if !is_open(x) { continue; }
             let import = *was.or_else(|| lits.get(&(i as u32))).unwrap_or(&x.import);
             let n = self.link_name(&Func { import, ..*x });
-            // The real alloc declares these. They are calls of the global allocator, or of std's fns with the C ABI.
+            // Alloc declares these. They are calls of the global allocator, or of std's fns with the C ABI.
             if self.galloc.load(Relaxed) != 0 || names.contains_key("__rdl_alloc") { if let Some(k) = ["__rust_alloc", "__rust_dealloc", "__rust_realloc", "__rust_alloc_zeroed"].iter().position(|x| *x == n) { let x = self.fns.at(i); (x.body, x.import) = (x.sig, TOALLOC + k as u32); continue; } }
             // What rustc puts between alloc and std.
             let f = names.get(n).or_else(|| if n == "__rust_alloc_error_handler" { names.get("__rg_oom").or_else(|| names.get("__rdl_alloc_error_handler")) } else { None });

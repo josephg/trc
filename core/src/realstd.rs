@@ -1,4 +1,4 @@
-//! `--std real`: programs on the real core, alloc and std. Their images are made the first time, in a cache, from the text in the compiler (stdpack.rs) or a directory;
+//! The core, alloc and std of Rust, on which programs stand. Their images are made the first time, in a cache, from the text in the compiler (stdpack.rs) or a directory;
 //! where the compiler does not take a text yet, `lib/std.patch` says what stands there instead. See tools/realstd.sh, which writes that, and docs/design/shipping-std.md.
 use crate::{stdpack, target::Target};
 use std::{collections::HashMap, path::{Component, Path, PathBuf}, sync::OnceLock};

@@ -78,7 +78,6 @@ pub struct Drops {
     pub under: bool,
     pub extm: bool, // the next temporary is of that kind
     sup: bool, // the next `let` is a `super let`
-    pub shown: Option<(E, E)>, // see `Fx::asserted`
     pub lim: u32,
     /// `Sch::tail` of what becomes due now, or `LABT`.
     pub tail: u32,
@@ -328,6 +327,7 @@ impl Fx<'_> {
     }
     /// Takes entry `i` out before its drop, if somebody asks for what is due then. Puts nothing back: see `restore`. In the middle something stays for it, so that the others keep their places.
     fn popped(&mut self, i: usize) {
+        if self.g.lines { self.drop_line(i); }
         if !self.unw { return; }
         if i + 1 == self.due() { self.d.sch.truncate(i); } else { let s = self.d.sch.at(i); (s.own, s.ty) = (Own::Value, t::UNIT); }
     }
@@ -673,7 +673,9 @@ impl Fx<'_> {
         }
     }
     #[inline]
-    pub(super) fn matched(&mut self, from: usize) { if self.pends() > from { self.commit(from); self.enter(from); } }
+    pub(super) fn matched(&mut self, from: usize) {
+        if self.tl_on { self.tl.pend = None; }
+        if self.pends() > from { self.commit(from); self.enter(from); } }
 
     // ------------------------------------------------------------ closures
     /// In a new closure: what it captures by value is path 0, until it is known if it owns that.

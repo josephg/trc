@@ -1,4 +1,6 @@
-# Our core, and the language around it
+# The core library, and the language around it
+
+**History: until 25 December 2026 derust had a core of its own, which this was written for (sections 4 and 4a say "ours"). It is gone; programs stand on that of Rust (shipping-std.md). How operators, loops, `?` and derives are lowered is still so.**
 
 Operators on library types, `for` over iterators, `?`, ranges as values, derives, methods on builtin types, prelude. Step 3 of the order of work, and what step 4 (inlining) must be.
 Numbers: EXPERIMENTS 34. [M] measured, [I] estimated. Steps 1 to 4 are on branch `core-1`; the inliner is a prototype on `core-design`. What there is, and its gaps: at the end.

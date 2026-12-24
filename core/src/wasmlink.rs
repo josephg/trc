@@ -6,16 +6,10 @@ use std::collections::HashMap;
 
 const STACK: usize = 1 << 20;
 const RT: &str = include_str!("wasmrt.rs");
-/// Text that every program for `t` gets as one more file, see `load`, with our own library. The real one has it as a crate, see `library`.
-pub fn runtime(t: &crate::target::Target) -> &'static str {
-    if t.arch != crate::target::Arch::Wasm32 { return ""; }
-    let (wasi, bare) = (RT.rsplit_once("//---").unwrap().0, RT.split_once("//---").unwrap().0);
-    if t.name == "wasm32-wasip1" { wasi } else { bare }
-}
-/// The crate of the real library with the same: `CRATE`. Its fns are C's, but for those that only it calls.
+/// The crate of the library with what wasm lacks: `CRATE`. Its fns are C's, but for those that only it calls.
 pub fn library(t: &crate::target::Target) -> String {
     let l: Vec<&str> = RT.split("//---").collect();
-    let parts = if t.name == "wasm32-wasip1" { vec![l[0], l[2], l[3], include_str!("wasi/libc.rs")] } else { vec![l[0], l[3]] };
+    let parts = if t.name == "wasm32-wasip1" { vec![l[0], l[1], l[2], include_str!("wasi/libc.rs")] } else { vec![l[0], l[2]] };
     let mut o = String::from("#![no_std]\n#![allow(warnings)]\n");
     for line in parts.join("//---").lines() {
         let name = line.strip_prefix("    fn ").and_then(|r| r.split('(').next());
@@ -73,7 +67,7 @@ pub fn link(g: &G, cgs: &[Wasm], batches: &[Batch], fnpos: &VArr<(u32, u32)>, mu
     let Order { all, lits, ipos, fars, .. } = o;
     let wasi = g.target.name == "wasm32-wasip1";
     // Imported fns: those of the runtime, our own, or from outside.
-    let rt: Vec<usize> = (g.base.fns as usize..g.fns.len()).filter(|&f| g.modules[g.fns[f].module as usize].parent == *g.files.rt).chain(of_library(g)).collect();
+    let rt: Vec<usize> = of_library(g).collect();
     let find = |n: &str| rt.iter().copied().find(|&f| g.fns[f].body != 0 && g.link_name(&g.fns[f]) == n);
     let mut fidx = vec![0u32; g.fns.len()];
     let outside: Vec<usize> = ext.iter().copied().filter(|&f| { let n = g.link_name(&g.fns[f]); find(n).is_none() && !OWN.contains(&n) }).collect();
@@ -162,7 +156,9 @@ pub fn link(g: &G, cgs: &[Wasm], batches: &[Batch], fnpos: &VArr<(u32, u32)>, mu
     section(&mut o, 3, OWN.len() + sigs.len(), &sec_fn);
     if !table.is_empty() { s.clear(); s.extend([0x70, 1]); for _ in 0..2 { leb(&mut s, table.len() + 1); } section(&mut o, 4, 1, &s); }
     s.clear(); s.push(0); leb(&mut s, heap.div_ceil(65536)); section(&mut o, 5, 1, &s);
-    s.clear(); s.extend([0x7f, 1]); cons(&mut s, STACK); s.push(0xb); if g.loud { s.extend([0x7f, 1, 0x41, 0, 0xb, 0x7f, 1, 0x41, 0, 0xb]); } section(&mut o, 6, if g.loud { 3 } else { 1 }, &s);
+    // The routines are made once, for programs that tell where a panic comes from; those without messages have them too.
+    let told = g.loud || (0..g.insts.len()).any(|i| ipos[i] != u32::MAX && (FRT..NBF).contains(&g.insts[i].f));
+    s.clear(); s.extend([0x7f, 1]); cons(&mut s, STACK); s.push(0xb); if told { s.extend([0x7f, 1, 0x41, 0, 0xb, 0x7f, 1, 0x41, 0, 0xb]); } section(&mut o, 6, if told { 3 } else { 1 }, &s);
     s.clear(); str(&mut s, "memory"); s.extend([2, 0]);
     let (main, out) = (*g.main != u32::MAX, g.exported());
     // Without WASI, whoever calls `main` gets the number.

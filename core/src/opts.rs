@@ -21,8 +21,6 @@ pub struct Opts {
     pub externs: Vec<(String, String)>, pub base: Option<String>,
     /// Other libraries to link (`-l`), as in `link::natives`.
     pub libs: Vec<(String, u64)>,
-    /// Does it stand on our core?
-    pub core: bool,
     /// Shall the bytes of a library depend only on what it is made from (`--reproducible`)? Those of a program always do.
     pub repro: bool,
     /// Do panics say what and where? Not with `--no-panic-messages` or `-C panic=immediate-abort`.
@@ -32,7 +30,7 @@ pub struct Opts {
     /// `-C panic=abort` was asked for: a panic ends the program with a signal, not with 101.
     pub aborts: bool,
     /// `--remap-path-prefix` where its scope covers what programs see: `file!()` and the places of panics.
-    pub remap: Vec<(String, String)>, /** See `named`. */ pub symbols: bool,
+    pub remap: Vec<(String, String)>, /** See `tables`. */ pub symbols: bool, pub lines: bool,
     /// Files to write; none if empty.
     pub bin: String, pub rlib: String, pub rmeta: String, pub dep: String, /** `--emit llvm-ir`: see `outputs`. */ pub ll: String,
     /// See `opt.rs`.
@@ -59,10 +57,6 @@ pub fn tell(level: &str, msg: &str, at: &str) {
 }
 /// Tells that `file` is written.
 pub fn wrote(file: &str, what: &str) { if JSON.get() == Some(&true) { eprintln!("{{\"$message_type\":\"artifact\",\"artifact\":{},\"emit\":\"{what}\"}}", json(file)); } }
-impl Opts {
-    /// For a library that the compiler needs itself.
-    pub fn none(target: &'static Target) -> Opts { Opts { input: String::new(), target, features: target.has(), opt: crate::opt::Opt::level(false), bck: 0, libopt: true, pre: true, bare: false, layout: None, threads: 0, crowds: (crate::crowd::CROWD, crate::crowd::CROWD), time: false, cdylib: false, procmac: false, map: false, loud: false, unwind: false, aborts: false, symbols: false, remap: vec![], repro: false, reps: 1, routines: false, cfgs: vec![], asserts: true, test: false, name: String::new(), lib: true, edition: "2021".into(), metadata: String::new(), externs: vec![], libs: vec![], base: None, core: false, bin: String::new(), rlib: String::new(), rmeta: String::new(), dep: String::new(), dir: String::new(), ll: String::new(), about: String::new() } }
-}
 /// Where files go that have no name of their own: the directory, the name of the crate for metadata, and what others are named after.
 struct Files { dir: PathBuf, krate: String, stem: String, extra: String }
 impl Files {
@@ -104,7 +98,7 @@ const CODEGEN: &str = "borrowck opt ar code-model codegen-units collapse-macro-d
     linker-features linker-flavor linker-plugin-lto llvm-args lto metadata no-prepopulate-passes no-redzone no-stack-check no-vectorize-loops no-vectorize-slp opt-level overflow-checks panic \
     passes prefer-dynamic profile-generate profile-sample-use profile-use relocation-model relro-level remark rpath save-temps soft-float split-debuginfo strip symbol-mangling-version \
     target-cpu target-feature unsafe-allow-abi-mismatch";
-const USAGE: &str = "usage: derust INPUT.rs [-o OUTPUT] [--crate-type bin|lib] [--crate-name NAME] [--extern NAME=FILE] [--edition YEAR] [--target T] [--cfg X] [--emit link,metadata,dep-info] [--out-dir DIR] [-C metadata=X] [-C extra-filename=X] [-O | -C opt-level=N] [-C opt=+NAME,-NAME] [-C overflow-checks=on|off] [-C debug-assertions=on|off] [-C panic=abort|unwind|immediate-abort] [-g | -C debuginfo=N] [-C strip=none|debuginfo|symbols] [--test] [--print X] [--std own|real] [--rust-src DIR] [--make-std [TARGET..]] [--licenses] [--image FILE] [-j N] [--dep-info FILE] [--reproducible] [--no-panic-messages] [--no-precompiled] [--time]";
+const USAGE: &str = "usage: derust INPUT.rs [-o OUTPUT] [--crate-type bin|lib] [--crate-name NAME] [--extern NAME=FILE] [--edition YEAR] [--target T] [--cfg X] [--emit link,metadata,dep-info] [--out-dir DIR] [-C metadata=X] [-C extra-filename=X] [-O | -C opt-level=N] [-C opt=+NAME,-NAME] [-C overflow-checks=on|off] [-C debug-assertions=on|off] [-C panic=abort|unwind|immediate-abort] [-g | -C debuginfo=N] [-C strip=none|debuginfo|symbols] [--test] [--print X] [--std real] [--rust-src DIR] [--make-std [TARGET..]] [--licenses] [--image FILE] [-j N] [--dep-info FILE] [--reproducible] [--no-panic-messages] [--no-precompiled] [--time]";
 /// Pretend to be this rustc.
 const VERSION: &str = "1.100.0";
 
@@ -172,15 +166,17 @@ fn heads(b: &[u8], r: &mut Said) -> bool {
     }
 }
 
-/// Does the program get a table with the names of its fns? Unlike with rustc, only if somebody asks: with `-g`, `-C debuginfo` or `-C strip=none`.
-fn has_symbols(l: &[(&str, &str)], strip: &str) -> bool {
+/// Does the program get a table with the names of its fns, and one with its lines (`lines.rs`)? Names, unlike with rustc, only if somebody asks: with `-g`, `-C debuginfo` or `-C strip=none`.
+fn tables(l: &[(&str, &str)], strip: &str) -> (bool, bool) {
     let info = l.iter().rev().find_map(|x| match *x { ("-g", _) => Some("2"), ("-C", v) => v.strip_prefix("debuginfo="), _ => None }).unwrap_or("0");
     let info = match info {
-        "0" | "none" => false,
-        "1" | "2" | "limited" | "full" | "line-tables-only" | "line-directives-only" => true,
+        "0" | "none" => (false, false),
+        // That is for profilers of code on graphics cards: a backtrace finds nothing of it.
+        "line-directives-only" => (true, false),
+        "1" | "2" | "limited" | "full" | "line-tables-only" => (true, true),
         v => bad(format!("`-C debuginfo={v}`: 0, none, line-directives-only, line-tables-only, 1, limited, 2 or full")),
     };
-    match strip { "" | "debuginfo" => info, "none" => true, "symbols" => false, v => bad(format!("`-C strip={v}`: none, debuginfo or symbols")) }
+    match strip { "" => info, "debuginfo" => (info.0, false), "none" => (true, info.1), "symbols" => (false, false), v => bad(format!("`-C strip={v}`: none, debuginfo or symbols")) }
 }
 pub fn parse(args: &[String]) -> Opts {
     // (option, its value) and what is not an option.
@@ -211,13 +207,14 @@ pub fn parse(args: &[String]) -> Opts {
     let all = |n: &str| -> Vec<&str> { l.iter().filter(|x| x.0 == n).map(|x| x.1).collect() };
     let last = |n: &str| all(n).last().copied();
     let has = |n: &str| last(n).is_some();
-    let unstable = has("--library") || std::env::var("RUSTC_BOOTSTRAP").is_ok_and(|v| v == "1" || last("--crate-name").is_some_and(|n| v.split(',').any(|x| x == n)));
+    // What is made here is a part of the library, or stands on nothing.
+    let alone = ["--library", "--no-core", "--routines"].iter().any(|n| has(n));
+    // `real` is what all programs have; scripts say it to older compilers.
+    match last("--std") { None => {} Some("real") if !alone => {} Some("real") => bad("`--std real` is for programs and their libraries".into()), Some("own") => bad("`--std own`: derust has no library of its own any more, programs get that of Rust".into()), Some(v) => bad(format!("`--std {v}`: only `real`")) }
+    let unstable = alone || std::env::var("RUSTC_BOOTSTRAP").is_ok_and(|v| v == "1" || last("--crate-name").is_some_and(|n| v.split(',').any(|x| x == n)));
     crate::UNSTABLE.store(unstable, std::sync::atomic::Ordering::Relaxed);
     if has("-Z") && !unstable { bad("the option `Z` is only accepted on the nightly compiler".into()) }
     if all("-C").contains(&"panic=immediate-abort") && !(unstable && all("-Z").contains(&"unstable-options")) { bad("`-Cpanic=immediate-abort` requires `-Zunstable-options` and a nightly compiler".into()) }
-    // The library of the program, if it is not one of the library itself.
-    let std = last("--std").unwrap_or(if ["--library", "--no-core", "--routines", "--image"].iter().any(|n| has(n)) { "own" } else { "real" });
-    let real = std == "real";
     // Names that rustc knows are taken, also those that change nothing here; `opt` is our own.
     if let Some(x) = all("-C").iter().map(|x| x.split('=').next().unwrap()).find(|x| !CODEGEN.split(' ').any(|n| n == x.replace('_', "-"))) { bad(format!("unknown codegen option: `{x}`")) }
     if has("-h") || has("--help") { println!("{USAGE}\n-g, -C debuginfo=1|2 or -C strip=none: names of fns for backtraces and debuggers. Without them there are none, unlike with rustc.\ntargets: {}; without --target: {}", target::TARGETS.map(|t| t.name).join(", "), target::host().name); std::process::exit(0); }
@@ -249,7 +246,7 @@ pub fn parse(args: &[String]) -> Opts {
     // cargo asks with `--print` about all types at once.
     if !has("--print") && (types.is_empty() && mixed || types.contains(&"proc-macro") && types.iter().any(|t| *t != "proc-macro")) { bad("cannot mix `proc-macro` crate type with others".into()); }
     if let (true, Some((t, at))) = (types.is_empty(), &ty) {
-        if !matches!(t.as_str(), "bin" | "lib" | "rlib") && !(t == "proc-macro" && real) && !(t == "cdylib" && target.arch == target::Arch::Wasm32) {
+        if !matches!(t.as_str(), "bin" | "lib" | "rlib") && !(t == "proc-macro" && !alone) && !(t == "cdylib" && target.arch == target::Arch::Wasm32) {
             let m = match t.as_str() { "sdylib" => "the crate type `sdylib` is unstable".into(), "dylib" | "staticlib" | "cdylib" | "proc-macro" | "executable" => format!("unsupported: crate type `{t}`"), _ => format!("invalid `crate_type` value `{t}`") };
             error(&m, &format!("\n --> {}:{}:{}", free[0], at.0, at.1)); std::process::exit(1); }
         types.push(t);
@@ -283,14 +280,12 @@ pub fn parse(args: &[String]) -> Opts {
     let test = has("--test");
     // On wasm, a `cdylib` is a program without `main`.
     let cdylib = !test && target.arch == target::Arch::Wasm32 && types.contains(&"cdylib");
-    let procmac = types.contains(&"proc-macro") && real;
+    let procmac = types.contains(&"proc-macro") && !alone;
     let mut lib = None;
-    for t in types { let l = match t { "bin" => false, "cdylib" if cdylib => false, "cdylib" | "dylib" | "staticlib" | "proc-macro" if test => false, "proc-macro" if procmac => false, "proc-macro" => bad("crate type `proc-macro` does not go with `--std own`".into()), "lib" | "rlib" => true, _ => bad(format!("crate type `{t}` is not supported")) }; if lib.is_some_and(|x| x != l) { bad("several crate types are not supported".into()); } lib = Some(l); }
+    for t in types { let l = match t { "bin" => false, "cdylib" if cdylib => false, "cdylib" | "dylib" | "staticlib" | "proc-macro" if test => false, "proc-macro" if procmac => false, "lib" | "rlib" => true, _ => bad(format!("crate type `{t}` is not supported")) }; if lib.is_some_and(|x| x != l) { bad("several crate types are not supported".into()); } lib = Some(l); }
     let lib = !test && lib.unwrap_or(false);
     let out = last("-o");
     let mut opt = crate::opt::Opt::level(level != "0");
-    // Our own core is there for the fastest compilation: with it only on demand.
-    if !real && !has("--image") { opt.on &= !crate::opt::LIB; }
     let libopt = !all("-C").iter().filter_map(|x| x.strip_prefix("opt=")).any(|x| x.split(',').any(|x| !matches!(x, "" | "lib" | "+lib" | "-lib")));
     for x in all("-C") { if let Some(x) = x.strip_prefix("opt=") { opt.change(x).unwrap_or_else(|e| bad(e)); } }
     if !on("overflow-checks").unwrap_or(asserts) { opt.on |= crate::opt::WRAP; }
@@ -304,12 +299,11 @@ pub fn parse(args: &[String]) -> Opts {
     if let (true, Some(d)) = (has("--library"), last("--rust-src")) { crate::realstd::overlay(d, target, &name); }
     let mut o = Opts {
         features,
-        bck: if has("--library") { 0 } else { match codegen("borrowck").as_str() { "" | "yes" | "on" => crate::fx::borrowck::CHECK, "no" | "off" => 0, "show" => crate::fx::borrowck::SHOW, v => bad(format!("`-C borrowck={v}`: yes, no or show")) } },
+        bck: if has("--library") { 0 } else { match codegen("borrowck").as_str() { "" | "yes" | "on" => crate::fx::borrowck::CHECK, "no" | "off" => 0, "show" => crate::fx::borrowck::SHOW, "trail" => crate::fx::borrowck::TRAIL, v => bad(format!("`-C borrowck={v}`: yes, no, show or trail")) } },
         pre: !has("--no-precompiled") && (libopt || (opt.on | crate::opt::LIB) & !crate::opt::WRAP == crate::opt::Opt::level(true).on), bare: has("--no-checks"), libopt, opt, input: input.to_string(), target, time: has("--time"), map: has("--map"), routines: has("--routines"), repro: has("--reproducible"), unwind, aborts: !test && !unwind && codegen("panic") != "", loud: !has("--no-panic-messages") && codegen("panic") != "immediate-abort",
-        symbols: has_symbols(&l, &codegen("strip")),
+        symbols: tables(&l, &codegen("strip")).0, lines: tables(&l, &codegen("strip")).1 && target.unwinds(),
         remap: { let l: Vec<(String, String)> = all("--remap-path-prefix").iter().map(|x| x.rsplit_once('=').map(|(a, b)| (a.into(), b.into())).unwrap_or_else(|| bad("`--remap-path-prefix` must contain `=` between FROM and TO".into()))).collect(); if last("--remap-path-scope").is_some_and(|s| !s.split(',').any(|x| matches!(x, "macro" | "object" | "all"))) { vec![] } else { l } }, threads: last("-j").map_or(0, |n| n.parse().unwrap_or_else(|_| bad("-j needs a number".into()))), reps: last("--reps").map_or(1, |n| n.parse().unwrap_or_else(|_| bad("--reps needs a number".into()))),
         asserts, test, crowds: (limit("crowd-items"), limit("crowd-impls")), layout, cfgs: all("--cfg").iter().map(|x| x.to_string()).chain(test.then(|| "test".into())).collect(), edition: last("--edition").unwrap_or("2021").into(), metadata: codegen("metadata"), lib, cdylib, procmac, base: last("--image").filter(|x| *x != "none").map(|x| x.into()),
-        core: !(has("--no-core") || has("--routines") || last("--image") == Some("none") || lib && name == "core"),
         externs: vec![], libs: vec![], bin: String::new(), rlib: String::new(), rmeta: String::new(), dep: last("--dep-info").unwrap_or("").into(), dir: String::new(), ll: String::new(), about: String::new(), name,
     };
     if !matches!(o.edition.as_str(), "2015" | "2018" | "2021" | "2024") { bad(format!("unknown edition `{}`", o.edition)); }
@@ -319,7 +313,7 @@ pub fn parse(args: &[String]) -> Opts {
         let (n, f) = e.split_once('=').unwrap_or((e, ""));
         let n = n.rsplit_once(':').map_or(n, |x| x.1);
         // Of the library, for the loop in `drive`.
-        if f.is_empty() && real && crate::realstd::NAMED.contains(&n) { crate::realstd::WANTED.lock().unwrap().push(crate::realstd::NAMED.iter().find(|x| **x == n).unwrap()); continue; }
+        if f.is_empty() && !alone && crate::realstd::NAMED.contains(&n) { crate::realstd::WANTED.lock().unwrap().push(crate::realstd::NAMED.iter().find(|x| **x == n).unwrap()); continue; }
         let f = if !f.is_empty() { f.into() } else { all("-L").iter().map(|d| format!("{}/lib{n}.rlib", d.split_once('=').map_or(*d, |d| d.1))).find(|f| std::path::Path::new(f).exists()).unwrap_or_else(|| bad(format!("can't find crate for `{n}`"))) };
         o.externs.push((n.into(), f));
     }
@@ -354,17 +348,14 @@ pub fn parse(args: &[String]) -> Opts {
     }
     o.dir = last("--out-dir").filter(|_| !(o.bin.is_empty() && o.rlib.is_empty() && o.rmeta.is_empty())).unwrap_or("").into();
     harmless(&o);
-    match std {
-        "own" => {}
-        "real" if has("--library") || has("--no-core") || has("--routines") => bad("`--std real` is for programs and their libraries".into()),
-        "real" => if o.base.is_none() { match crate::realstd::image(target, last("--rust-src"), o.opt.has(crate::opt::WRAP) && !o.asserts) { Ok(p) => {
-            o.base = Some(p);
-            let named = std::mem::take(&mut *crate::realstd::WANTED.lock().unwrap());
-            for (n, c) in [("<test>", "test")].into_iter().filter(|_| test).chain([("<macros>", "derust_macros")].into_iter().filter(|_| procmac && !test)).chain(named.into_iter().map(|n| (n, n))) {
-                match crate::realstd::more(c) { Ok(p) => o.externs.push((n.into(), p)), Err(e) => { error(&e, ""); std::process::exit(1) } }
-            }
-        } Err(e) => { error(&e, ""); std::process::exit(1) } } },
-        v => bad(format!("`--std {v}`: own or real")),
+    // `--image`: on that instead, or on `none`.
+    if !alone && last("--image").is_none() {
+        let failed = |e: String| -> ! { error(&e, ""); std::process::exit(1) };
+        o.base = Some(crate::realstd::image(target, last("--rust-src"), o.opt.has(crate::opt::WRAP) && !o.asserts).unwrap_or_else(|e| failed(e)));
+        let named = std::mem::take(&mut *crate::realstd::WANTED.lock().unwrap());
+        for (n, c) in [("<test>", "test")].into_iter().filter(|_| test).chain([("<macros>", "derust_macros")].into_iter().filter(|_| procmac && !test)).chain(named.into_iter().map(|n| (n, n))) {
+            o.externs.push((n.into(), crate::realstd::more(c).unwrap_or_else(|e| failed(e))));
+        }
     }
     o.about = [&o.bin, &o.rlib, &o.rmeta].into_iter().find(|x| !x.is_empty()).cloned().unwrap_or_default();
     o
@@ -380,7 +371,6 @@ fn print(what: &str, target: &'static Target, asserts: bool, unwind: bool, types
         "sysroot" => println!("{}", std::env::current_exe().ok().and_then(|p| p.parent().map(|p| p.to_string_lossy().into_owned())).unwrap_or_default()),
         "target-list" => for t in target::TARGETS { println!("{}", t.name); },
         // Makes it if it is not there.
-        "core-image" => match crate::core_image(target) { Ok(m) => println!("{}", m.path), Err(e) => bad(e) },
         "split-debuginfo" => println!("off"),
         "target-libdir" | "native-static-libs" => {}
         _ => bad(format!("`--print {what}` is not supported")),
