@@ -34,7 +34,7 @@ mod ubchk;
 mod pat;
 #[path = "cgen.rs"]
 mod cgen;
-#[path = "opaque.rs"] pub mod opaque; #[path = "gat.rs"] mod gat;
+#[path = "opaque.rs"] pub mod opaque; #[path = "gat.rs"] mod gat; #[path = "skel.rs"] mod skel;
 #[path = "iconst.rs"]
 mod iconst;
 #[path = "exh.rs"]

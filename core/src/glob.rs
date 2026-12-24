@@ -399,7 +399,7 @@ pub struct G {
     /// The first fn without text of this crate, see `Func::derived`.
     pub dfn0: Phase<u32>,
     /// See `mention::strict` and `mention::note`.
-    pub strict: Phase<bool>, pub said: Mutex<Vec<crate::mention::Item>>,
+    pub strict: Phase<bool>, pub said: Mutex<Vec<crate::mention::Item>>, /** Instances that need a constant without a value, and the error: it is one if the program needs them. */ pub unsure: Mutex<Vec<(u32, CompileError)>>,
 
     /// Is there any impl of `Drop`? If not, no table or list about drops is ever touched.
     pub dr: Phase<bool>,
