@@ -538,7 +538,7 @@ pub struct G {
     /// Number of symbols in the source.
     pub nsym: Phase<usize>,
     /// Macros: tokens from position `X0` on are expansions, each with a `side` word. See `mac`.
-    pub side: Phase<*mut u32>, /** With `lines`: for each token from `X0` on that a macro wrote, where that was written; else 0. */ pub sources: Phase<*mut u32>, /** See `G::of_core`. */ pub told: std::sync::OnceLock<Box<crate::lines::Known>>,
+    pub side: Phase<*mut u32>, /** With `lines`: for each token from `X0` on that a macro wrote, where that was written; else 0. */ pub sources: Phase<*mut u32>, /** See `G::of_core`. */ pub told: std::sync::OnceLock<Box<crate::lines::Known>>, /** With `lines`: where the bodies of fns begin that are in no image, in order, and whose they are. */ pub bodies: std::sync::OnceLock<Vec<(u32, u32)>>,
     pub mac: Box<Shared>,
     pub cfg: crate::cfg::Cfg,
     /// The root module of the crate being compiled. Those with lower numbers belong to crates it depends on.
@@ -797,8 +797,9 @@ impl G {
         if sym < s::NPRE { return PRE[sym as usize]; }
         let l = self.lit(sym);
         let mut e = l.iter().position(|c| !c.is_ascii_alphanumeric() && *c != b'_').unwrap();
-        if l[e] > 127 { e = crate::unicode::more(l); }
-        std::str::from_utf8(&l[..e]).unwrap()
+        if l[e] > 127 { e = crate::unicode::more(l); return std::str::from_utf8(&l[..e]).unwrap(); }
+        // Letters, digits and `_`.
+        unsafe { std::str::from_utf8_unchecked(&l[..e]) }
     }
 
     // ---- types

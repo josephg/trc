@@ -430,6 +430,16 @@ impl Files {
         let end = |at: usize| (at + len + PAD + GAPS).next_multiple_of(crate::util::PAGE);
         Files { text: end(at.text).into(), toks: end(at.toks).into(), old: Phase::new(vec![]), cuts: Phase::new(vec![]), late: Default::default(), room: Default::default(), dirs: Default::default(), fixed: false.into(), known: Phase::new(vec![]), large: Phase::new(usize::MAX), rt: Phase::new(NONE) }
     }
+    /// For files, each by where its text begins: its path and a token of it.
+    #[cold]
+    pub fn named(&self, files: &[u32]) -> Vec<(&'static str, u32)> {
+        let nth: HashMap<u32, usize> = files.iter().enumerate().map(|(i, f)| (*f, i)).collect();
+        let mut r = vec![("", 0); files.len()];
+        let mut set = |s: usize, path: &'static str, q: u32| if let Some(i) = nth.get(&(s as u32)) { r[*i] = (path, q); };
+        for o in self.old.iter() { for c in o.l.cuts { let f = c[4] as usize; set(o.l.files[f][1] as usize, o.l.path(f), c[2] as u32); } }
+        for c in self.cuts.iter().chain(self.late.lock().unwrap().iter()) { set(c.file.s, c.file.path, c.base); }
+        r
+    }
     /// Those of all crates, in the order of these and then of the source.
     pub fn all(&self) -> Vec<&'static Cut> { let mut l: Vec<&Cut> = self.cuts.iter().chain(self.late.lock().unwrap().iter()).copied().chain(self.old.iter().flat_map(|o| o.all())).collect(); l.sort_by_key(|c| c.base); l }
     /// The last of those that were there before bodies are compiled that begins at most at token `q`. `before`: before it.

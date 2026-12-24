@@ -39,6 +39,10 @@ pub struct Part {
     pub raw: Raw,
 }
 impl Part { fn end(&self) -> [u32; 4] { std::array::from_fn(|i| self.from[i] + if i == 0 { self.heads.len() } else { self.irs[i - 1].len() } as u32) } }
+impl Old {
+    /// How many fns the images have.
+    pub fn fns(&self) -> u32 { self.parts.last().map_or(0, |p| p.end()[1]) }
+}
 #[derive(Default)]
 pub struct Old {
     pub mask: AtomicU32,
@@ -64,7 +68,7 @@ pub struct Old {
 }
 /// What a code generator had made. `sigs`, `isigs`: for wasm; `unw`: the lists of `Unw`.
 #[derive(Clone, Copy)]
-pub struct Raw { pub code: &'static [u8], pub relocs: &'static [u8], pub parts: &'static [u8], pub rec: &'static [u8], pub files: &'static [u32], pub sigs: &'static [u8], pub isigs: &'static [u8], pub unw: [&'static [u8]; 3], /** `Ir::lines` and `Ir::into` of the bodies, then what `Lines` has. */ pub lines: [&'static [u8]; 3] }
+pub struct Raw { pub code: &'static [u8], pub relocs: &'static [u8], pub parts: &'static [u8], pub rec: &'static [u8], pub files: &'static [u32], pub sigs: &'static [u8], pub isigs: &'static [u8], pub unw: [&'static [u8]; 3], /** `Ir::lines` and `Ir::into` of the bodies, what `Lines` has, the fns that `Known` looks at, and `G::bodies`. */ pub lines: [&'static [u8]; 5] }
 /// A list that lies in an image. Never to be dropped or changed.
 pub fn lent<T>(b: &'static [T]) -> Vec<T> { if b.is_empty() { vec![] } else { unsafe { Vec::from_raw_parts(b.as_ptr() as *mut T, b.len(), b.len()) } } }
 pub fn bytes<T>(v: &[T]) -> &[u8] { unsafe { std::slice::from_raw_parts(v.as_ptr() as *const u8, std::mem::size_of_val(v)) } }
@@ -437,7 +441,7 @@ pub fn make<C: crate::cg::Gen + 'static>(g: &'static G, threads: usize, c: C, ru
     let (parts, rec, files) = c.sites().raw();
     let (sigs, isigs) = c.raw_sigs();
     let [rows, into] = c.lines().raw();
-    g.old.get_mut().new = Some(Raw { code: unsafe { std::slice::from_raw_parts(c.code().p, c.code().n) }, relocs: bytes::<Reloc>(c.relocs()), parts, rec, files: Box::leak(files.into_boxed_slice()), sigs, isigs, unw: { let u = c.unw(); [bytes(&u.frs), &u.rows, bytes(&u.rel)] }, lines: [bytes(notes.leak()), rows, into] });
+    g.old.get_mut().new = Some(Raw { code: unsafe { std::slice::from_raw_parts(c.code().p, c.code().n) }, relocs: bytes::<Reloc>(c.relocs()), parts, rec, files: Box::leak(files.into_boxed_slice()), sigs, isigs, unw: { let u = c.unw(); [bytes(&u.frs), &u.rows, bytes(&u.rel)] }, lines: [bytes(notes.leak()), rows, into, bytes(g.asked(from[1]).leak()), bytes(g.starts(from[1]).leak())] });
     *g.base.get_mut() = base; *g.direct.get_mut() = direct;
     errs
 }

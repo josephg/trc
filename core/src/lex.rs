@@ -378,7 +378,16 @@ pub fn nth(src: &[u8], p: usize, mut n: u32, line: &mut (u32, usize)) -> Option<
             let off = start.trailing_zeros() as usize;
             let p = base + off;
             let (c, d) = (at(p), at(p + 1));
-            if n == 0 { if c == b'/' && (c == d || d == b'*') || c > 127 || c == 0 { return None; } lines(off as u32); return Some(p); }
+            // A comment that is no documentation ends with the line.
+            if c == b'/' && c == d {
+                if matches!(at(p + 2), b'/' | b'!') { return None; }
+                let m = nl >> off;
+                if m != 0 { start &= !0 << (off as u32 + m.trailing_zeros()); continue; }
+                (next, prev) = (base + 64, 0);
+                while at(next) != b'\n' { if at(next) == 0 { return None; } next += 1; }
+                break;
+            }
+            if n == 0 { if c == b'/' && d == b'*' || c > 127 || c == 0 { return None; } lines(off as u32); return Some(p); }
             n -= 1;
             start &= start - 1;
             if id >> off & 1 != 0 {
@@ -392,7 +401,7 @@ pub fn nth(src: &[u8], p: usize, mut n: u32, line: &mut (u32, usize)) -> Option<
                 b'(' | b')' | b'[' | b']' | b'{' | b'}' | b'#' | b'$' | b'?' | b'~' => 1,
                 b'!' | b'/' if d != b'*' && (c, d) != (b'/', b'/') || c == b'!' => 1 + (d == b'=') as usize,
                 // Most strings are short and simple.
-                b'"' => { let mut e = p + 1; while at(e) != b'"' { if matches!(at(e), b'\\' | b'\n' | 0) { return None; } e += 1; } e += 1; if CLASS[at(e) as usize] & 1 != 0 || at(e) > 127 { return None; } e - p }
+                b'"' => { let mut e = p + 1; while at(e) != b'"' { e += (at(e) == b'\\') as usize; if matches!(at(e), b'\n' | 0) { return None; } e += 1; } e += 1; if CLASS[at(e) as usize] & 1 != 0 || at(e) > 127 { return None; } e - p }
                 _ => return None,
             } } else { { if d == b'=' && t[1] != 0 { 2 } else if d == c && t[2] != 0 { 2 + (at(p + 2) == b'=' && matches!(c, b'<' | b'>' | b'.')) as usize } else if d == b'>' && (c == b'-' || c == b'=') { 2 } else { 1 } } };
             if e == p + 1 { continue; }
