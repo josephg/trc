@@ -12,11 +12,12 @@ async fn plain() -> u8 { let mut w = pin!(Y(2)); Y(1).await; w.as_mut().await + 
 async fn within() -> u8 { let r = pin!(async { Y(1).await; D(2) }).await.0 as u8; Y(1).await; r }
 async fn two() -> u8 { let (mut a, mut b) = (pin!(Y(1)), pin!(async { D(3); Y(3).await })); let x = a.as_mut().await; Y(2).await; x + b.as_mut().await }
 /// Overwrites the stack below.
-#[inline(never)] fn waste(n: u64) { std::hint::black_box([n; 200]); }
+#[inline(never)] fn waste() { fill(100); }
+fn fill(n: u32) { let mut a = [0x7171717171717171u64; 16]; std::hint::black_box(&mut a); if n > 0 { fill(n - 1); } std::hint::black_box(&a); }
 fn run<F: Future<Output = u8>>(f: F) {
     let mut f = pin!(f);
     let mut cx = Context::from_waker(Waker::noop());
-    for i in 0..20 { if let Poll::Ready(x) = f.as_mut().poll(&mut cx) { println!("{i}: {x}"); return; } waste(0x0101010101010101); }
+    for i in 0..20 { if let Poll::Ready(x) = f.as_mut().poll(&mut cx) { println!("{i}: {x}"); return; } waste(); }
     println!("not ready");
 }
 fn main() { run(bound()); run(plain()); run(within()); run(two()); }
