@@ -225,6 +225,14 @@ impl Cg<X64> {
     fn pop(&mut self, r: u32) { if r > 7 { self.e((0x5841 | (r & 7) << 8) as u64, 2) } else { self.e((0x58 | r) as u64, 1) } }
     /// Shifts the whole register: 4 left, 5 right, 7 right with the sign.
     fn sh(&mut self, o: u32, r: u32, n: u32) { if n != 0 { self.rr(W, 0xc1, o, r); self.e(n as u64, 1); } }
+    /// `d` = `n` * `v` by `lea` and a shift, which take a cycle each and a multiplication three: for 1, 3, 5, 9 and those times a power of two.
+    fn times(&mut self, w: u32, d: u32, n: u32, v: i64) -> bool {
+        if v <= 0 || v > i32::MAX as i64 { return false; }
+        let (e, m) = (v.trailing_zeros(), v >> v.trailing_zeros());
+        match m { 1 => self.mov(d, n), 3 | 5 | 9 => self.rmx(w, LEA, d, n, n, (m - 1).trailing_zeros(), 0), _ => return false }
+        if e != 0 { self.rr(w, 0xc1, 4, d); self.e(e as u64, 1); }
+        true
+    }
     /// Divides by the constant `v`, without a division if it can: works on 64 bits, in rax and r11.
     fn div_by(&mut self, b: &Ir, i: usize, k: u8, v: i64) -> bool {
         let (ins, bits, sg) = (b.insts[i], 8u32 << (k & 3), k & 4 != 0);
@@ -470,7 +478,11 @@ impl Emit for Cg<X64> {
                 let mut idx = self.reg(b, y, B);
                 let (n, off) = self.base(b, x, A);
                 let mut s = 0;
-                if matches!(sz, 1 | 2 | 4 | 8) { s = sz.trailing_zeros(); } else { self.rr(W, 0x69, B, idx); self.e(sz as u64, 4); idx = B; }
+                if matches!(sz, 1 | 2 | 4 | 8) { s = sz.trailing_zeros(); } else {
+                    s = sz.trailing_zeros().min(3);
+                    if !self.times(W, B, idx, sz as i64 >> s) { s = 0; self.rr(W, 0x69, B, idx); self.e(sz as u64, 4); }
+                    idx = B;
+                }
                 let d = self.dst(b, i);
                 let lazy = off != 0 && b.insts[i].x & CROSS == 0 && self.loc[i].own;
                 self.rmx(W, LEA, d, n, idx, s, if lazy { 0 } else { off });
@@ -599,6 +611,7 @@ impl Emit for Cg<X64> {
                 let s = self.src(b, y, if w != wd(k) { KPTR } else { k }, B);
                 let d = self.dst(b, i);
                 match s {
+                    Src::I(v) if !chk && self.times(w, d, n, v as i64) => {}
                     Src::I(v) => { self.rr(w, if fits8(v) { 0x6b } else { 0x69 }, d, n); self.e(v as u32 as u64, if fits8(v) { 1 } else { 4 }); }
                     Src::R(m) if m == d => self.rr(w, IMUL, d, n),
                     Src::R(m) => { self.mov(d, n); self.rr(w, IMUL, d, m); }
