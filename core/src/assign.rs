@@ -208,7 +208,7 @@ impl Fx<'_> {
     }
     /// Is the part `a..b` a `..`, also of a macro?
     #[inline]
-    fn is_rest(&mut self, a: u32, b: u32) -> bool { self.g.tok(a) == k::DOT2 && a + 1 == b || a < b && self.rest_at(a) == b - a }
+    fn is_rest(&mut self, a: u32, b: u32) -> bool { self.g.tok(a) == k::DOT2 && a + 1 == b || a < b && self.rest_at(a, true) == b - a }
     /// The bracket after the path at `q`, or 0.
     fn ctor_group(&self, mut q: u32) -> u32 {
         loop {

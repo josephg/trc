@@ -1,4 +1,4 @@
-// flags: --edition 2024
+// edition: 2024
 // What looks like something that rustc denies and is not, or is allowed.
 use std::{cell::{Cell, UnsafeCell}, mem::{self, ManuallyDrop}, ptr, sync::{Mutex, MutexGuard, atomic::{AtomicU8, Ordering}}};
 
