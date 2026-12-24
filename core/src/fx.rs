@@ -6018,7 +6018,7 @@ impl<'g> Fx<'g> {
         }
     }
     /// Is the block at the cursor, where an expression should be, the body that belongs behind it?
-    fn bare_body(&self) -> bool { matches!(self.g.tok(self.p + (self.t() >> 6) + 1) & 63, k::RC | k::SEMI | k::KW | k::IDENT | k::MACID | k::EOF) }
+    fn bare_body(&self) -> bool { let t = self.g.tok(self.p + (self.t() >> 6) + 1); t != kw(s::AS) && matches!(t & 63, k::RC | k::SEMI | k::KW | k::IDENT | k::MACID | k::EOF) }
     fn cond(&mut self) -> u32 {
         let ns = std::mem::replace(&mut self.nostruct, true);
         let start = self.p;

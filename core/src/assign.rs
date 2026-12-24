@@ -107,9 +107,9 @@ impl Fx<'_> {
             k::LP | k::LB if close(self, tk) + 1 == end && self.takes_apart(tk) => {
                 let end = end - 1;
                 self.p += 1;
-                if t & 63 == k::LP && self.p != end && self.t() != k::DOT2 && !self.has_comma(self.p, end) { self.take_apart(e, end, out); self.p = end + 1; return; }
+                if t & 63 == k::LP && self.p != end && !self.is_rest(self.p, end) && !self.has_comma(self.p, end) { self.take_apart(e, end, out); self.p = end + 1; return; }
                 let l = self.parts(end);
-                let rest = l.iter().position(|q| self.g.tok(q.0) == k::DOT2 && q.0 + 1 == q.1);
+                let rest = l.iter().position(|q| self.is_rest(q.0, q.1));
                 if t & 63 == k::LP && rest.is_none() && self.is_var(e.ty()) { let s = self.fresh(l.len() as u32); let t = self.newlt(Lt::Tuple(s, l.len() as u32)); self.unify(e.ty(), t); }
                 self.learn(e.ty());
                 let e = e.typed(self.sh(e.ty()));
@@ -174,7 +174,7 @@ impl Fx<'_> {
                 self.p += 1;
                 let end = end - 1;
                 let l = self.parts(end);
-                let rest = l.iter().position(|q| self.g.tok(q.0) == k::DOT2 && q.0 + 1 == q.1);
+                let rest = l.iter().position(|q| if named { self.g.tok(q.0) == k::DOT2 && q.0 + 1 == q.1 } else { self.is_rest(q.0, q.1) });
                 let given = l.len() as u32 - rest.is_some() as u32;
                 if given > n || given != n && rest.is_none() || named && rest.is_some_and(|r| r + 1 != l.len()) { self.err("the pattern does not have the fields of the type"); }
                 if given == 0 { self.p = end + 1; return; }
@@ -206,6 +206,9 @@ impl Fx<'_> {
             }
         }
     }
+    /// Is the part `a..b` a `..`, also of a macro?
+    #[inline]
+    fn is_rest(&mut self, a: u32, b: u32) -> bool { self.g.tok(a) == k::DOT2 && a + 1 == b || a < b && self.rest_at(a) == b - a }
     /// The bracket after the path at `q`, or 0.
     fn ctor_group(&self, mut q: u32) -> u32 {
         loop {
