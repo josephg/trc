@@ -5489,7 +5489,7 @@ impl<'g> Fx<'g> {
                 if matches!(e.v(), M(..)) && !(self.dr && self.nd(e.ty())) && self.g.tok(q) == kw(s::MUT) && matches!(self.g.tok(q - 1), k::AND | k::ANDAND) { self.temp(e) } else { e }
             }
             _ if self.t() == k::HASH && self.p == tk + 1 && self.g.name(self.g.tok(tk) >> 6) == "builtin" => self.offset_of(),
-            _ if self.t() == k::COLON && self.g.tok(self.p - 1) & 63 == k::IDENT && self.g.tok(self.p - 2) & 63 == k::LC => fail(self.p - 2, "struct literal body without path"),
+            _ if self.t() == k::COLON && self.g.tok(self.p - 1) & 63 == k::IDENT && self.g.tok(self.p - 2) & 63 == k::LC && self.g.tok(self.pat_end(self.p, k::COMMA) - 1) == k::COMMA && self.pat_end(self.p, k::COMMA) <= self.pat_end(self.p, k::SEMI) => fail(self.p - 2, "struct literal body without path"),
             _ if self.t() & 63 == k::STR && self.g.tok(self.p - 1) & 63 == k::IDENT => self.err("expected one of `!`, `.`, `::`, `;` or an operator, found a string"),
             _ => fail(tk, format!("cannot find value `{}` in this scope", self.g.name({ let t = self.g.tok(self.p - 1); if matches!(t & 63, k::IDENT | k::KW) { t } else { self.g.tok(tk) } } >> 6))),
         }

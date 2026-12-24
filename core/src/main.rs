@@ -622,10 +622,12 @@ pub fn ask_own(g: &G, it: u32) {
     glob::GENERIC.set(gen);
     if let Err(e) = r { std::panic::resume_unwind(Box::new(e)); }
 }
-/// `e` is told at the last character of the first file.
+/// `e` is told at the last token of the first file, or its last character if it has none.
 #[cold]
 fn at_end_of_root(g: &G, e: &mut CompileError) {
     let Some(first) = g.cut(g.crates.last().map_or(0, |c| c.tok)) else { return };
+    let last = end_of_root(g);
+    if last > first.base && g.tok(last) & 63 != lex::k::EOF { return; }
     let file = first.file;
     if let Some(i) = g.src[file.s..file.e].iter().rposition(|c| !c.is_ascii_whitespace()) { (e.tok, e.at) = (0, Some((file, file.s + i))); }
 }
