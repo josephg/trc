@@ -114,7 +114,7 @@ impl<'a> Writer<'a> {
     fn module(&mut self, m: u32) {
         let g = self.g;
         let out = &mut self.out;
-        out.extend(self.paths.entry(m).or_insert_with(|| g.module_path(m)).as_bytes());
+        out.extend(self.paths.entry(m).or_insert_with(|| g.module_path(m).replace("r#", "")).as_bytes());
         out.extend(b"::");
     }
     fn item(&mut self, module: u32, name: u32) {
