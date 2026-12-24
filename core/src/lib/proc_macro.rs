@@ -21,9 +21,11 @@ pub const F_DONE: u32 = 4; pub const F_PANIC: u32 = 5; pub const F_LEX: u32 = 6;
 #[derive(Default)]
 struct Buf { t: Vec<u32>, s: Vec<u32> }
 #[derive(Default)]
-struct State { on: bool, input: i32, output: i32, call: u32, texts: Vec<Rc<str>>, ids: HashMap<Rc<str>, u32>, sent: usize }
+struct State { on: bool, input: i32, output: i32, call: u32, spans: Vec<(u32, u32, i8)>, texts: Vec<Rc<str>>, ids: HashMap<Rc<str>, u32>, sent: usize }
 thread_local! { static STATE: RefCell<State> = RefCell::new(State::default()); }
 impl State {
+    /// The first token of a span.
+    fn first(&self, s: u32) -> u32 { if s & MADE != 0 { self.spans[(s & !MADE) as usize].0 } else { s & !WHOLE } }
     fn add(&mut self, t: &str) -> u32 { let r: Rc<str> = t.into(); let i = self.texts.len() as u32; self.texts.push(r.clone()); self.ids.entry(r).or_insert(i); i }
 }
 pub(crate) fn number(t: &str) -> u32 { STATE.with_borrow_mut(|s| if let Some(i) = s.ids.get(t) { *i } else { s.add(t) }) }
@@ -60,19 +62,20 @@ fn receive() -> Frame {
         Frame { kind: h[1], new, n: h[5] as usize, args: [h[7], h[8], h[9]], buf: Buf { t: words(&b[at..at + n]), s: words(&b[at + n..]) } }
     })
 }
-fn send(kind: u32, b: &TokenStream, a: u32) { send_in(kind, b, a, 0) }
+fn send(kind: u32, b: &TokenStream, a: u32) { send_in(kind, b, [a, 0], 0) }
 /// `us`: microseconds in the macro.
-fn send_in(kind: u32, b: &TokenStream, a: u32, us: u32) {
+fn send_in(kind: u32, b: &TokenStream, a: [u32; 2], us: u32) {
     STATE.with_borrow_mut(|s| {
         let new = &s.texts[s.sent..];
         let (t, sp) = b.words();
         let bytes: usize = new.iter().map(|t| t.len()).sum();
         let mut o: Vec<u8> = Vec::with_capacity(HEAD * 4 + new.len() * 4 + bytes + 4 + t.len() * 8);
-        for w in [MAGIC, kind, s.call, new.len() as u32, bytes as u32, t.len() as u32, 0, a, 0, us] { o.extend(w.to_ne_bytes()); }
+        for w in [MAGIC, kind, s.call, new.len() as u32, bytes as u32, t.len() as u32, 0, a[0], a[1], us] { o.extend(w.to_ne_bytes()); }
         for t in new { o.extend((t.len() as u32).to_ne_bytes()); }
         for t in new { o.extend(t.as_bytes()); }
         o.resize(o.len().next_multiple_of(4), 0);
-        for w in t.iter().chain(sp) { o.extend(w.to_ne_bytes()); }
+        for w in t { o.extend(w.to_ne_bytes()); }
+        for w in sp { o.extend((s.first(*w & !CLOSE) | *w & CLOSE).to_ne_bytes()); }
         put(s.output, &o);
         s.sent = s.texts.len();
     })
@@ -100,12 +103,13 @@ pub fn run(l: &[(&str, Run)]) -> ! {
         let part = |s: usize, e: usize| TokenStream { b: Some(all.clone()), from: s, to: e };
         let (a, b) = (part(0, f.n), part(f.n, all.t.len()));
         let Some(m) = l.iter().find(|m| *m.0 == *name) else { panic!("there is no macro `{name}` in this program") };
+        STATE.with_borrow_mut(|s| s.spans.clear());
         LEFT.store(f.args[2], Relaxed);
         let start = std::time::Instant::now();
         unsafe { alarm(1); }
         let r = match &m.1 { Run::One(f) => f(b), Run::Two(f) => f(a, b), Run::Any(f) => f(a, b) };
         unsafe { alarm(0); }
-        send_in(F_DONE, &r, 0, start.elapsed().as_micros() as u32);
+        send_in(F_DONE, &r, [0; 2], start.elapsed().as_micros() as u32);
     }
 }
 /// How the compiler sees what macros there are without starting the program.
@@ -128,8 +132,10 @@ pub fn is_available() -> bool { STATE.with_borrow(|s| s.on) }
 // ---------------------------------------------------------------- spans
 #[derive(Clone, Copy)]
 pub struct Span(pub(crate) u32);
-/// File, text, line, column, last line, column after the end.
-type Place = (Rc<str>, Rc<str>, [u32; 4]);
+/// Not of one token: from a bracket to its partner; or one in `State::spans`: first and last token, and whether only the place before (-1) or behind (1) is meant.
+const WHOLE: u32 = 1 << 29; const MADE: u32 = 1 << 30;
+/// File, text, line, column, last line, column after the end, where it is in the file.
+type Place = (Rc<str>, Rc<str>, [u32; 6]);
 impl Span {
     pub fn call_site() -> Span { Span(0) }
     pub fn mixed_site() -> Span { Span(1) }
@@ -137,18 +143,29 @@ impl Span {
     // What names mean goes with these, a place alone is only for messages.
     pub fn resolved_at(&self, other: Span) -> Span { other }
     pub fn located_at(&self, _: Span) -> Span { *self }
-    pub fn join(&self, _: Span) -> Option<Span> { Some(*self) }
+    fn made(a: u32, b: u32, edge: i8) -> Span { STATE.with_borrow_mut(|s| { s.spans.push((a, b, edge)); Span(MADE | s.spans.len() as u32 - 1) }) }
+    /// The first token, the last one (or `WHOLE`: the partner of the first), and `Span::made`'s `edge`.
+    fn ends(self) -> (u32, u32, i8) { if self.0 & MADE != 0 { STATE.with_borrow(|s| s.spans[(self.0 & !MADE) as usize]) } else { (self.0 & !WHOLE, self.0, 0) } }
+    pub fn join(&self, b: Span) -> Option<Span> {
+        let ((a, x, i), (y, b, j)) = (self.ends(), b.ends());
+        if (a | y) < 3 && a != y { return None; }
+        Some(if (a, x, i) == (y, b, j) { *self } else { Self::made(a.min(y), if a <= y { b } else { x }, 0) })
+    }
     fn place(self) -> Option<Place> {
         if !is_available() { return None; }
-        send(F_ASK, &TokenStream::new(), self.0);
+        let (a, b, edge) = self.ends();
+        send_in(F_ASK, &TokenStream::new(), [a, b], 0);
         let f = receive();
-        (f.args[0] != 0).then(|| (text(f.new), text(f.new + 1), std::array::from_fn(|i| f.buf.t[i])))
+        if f.args[0] == 0 { return None; }
+        let [l, c, m, d, s, e] = std::array::from_fn(|i| f.buf.t[i]);
+        Some(match edge { 0 => (text(f.new), text(f.new + 1), [l, c, m, d, s, e]), -1 => (text(f.new), "".into(), [l, c, l, c, s, s]), _ => (text(f.new), "".into(), [m, d, m, d, e, e]) })
     }
     pub fn source_text(&self) -> Option<String> { self.place().map(|p| p.1.to_string()) }
     pub fn line(&self) -> usize { self.place().map_or(1, |p| p.2[0] as usize) }
     pub fn column(&self) -> usize { self.place().map_or(1, |p| p.2[1] as usize) }
-    pub fn start(&self) -> Span { *self }
-    pub fn end(&self) -> Span { *self }
+    pub fn start(&self) -> Span { let (a, b, edge) = self.ends(); Self::made(a, b, if edge != 0 { edge } else { -1 }) }
+    pub fn end(&self) -> Span { let (a, b, edge) = self.ends(); Self::made(a, b, if edge != 0 { edge } else { 1 }) }
+    pub fn byte_range(&self) -> std::ops::Range<usize> { self.place().map_or(0..0, |p| p.2[4] as usize..p.2[5] as usize) }
     pub fn file(&self) -> String { self.place().map_or(String::new(), |p| p.0.to_string()) }
     pub fn local_file(&self) -> Option<std::path::PathBuf> { self.place().map(|p| (*p.0).into()) }
 }
@@ -193,8 +210,8 @@ impl TokenStream {
     }
 }
 #[derive(Debug)]
-pub struct LexError(());
-impl fmt::Display for LexError { fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { f.write_str("cannot parse string into token stream") } }
+pub struct LexError(String);
+impl fmt::Display for LexError { fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { f.write_str(&self.0) } }
 impl std::error::Error for LexError {}
 impl FromStr for TokenStream {
     type Err = LexError;
@@ -204,7 +221,7 @@ impl FromStr for TokenStream {
         STATE.with_borrow_mut(|s| s.add(t));
         send(F_LEX, &TokenStream::new(), 0);
         let f = receive();
-        if f.args[0] == 0 { return Err(LexError(())); }
+        if f.args[0] == 0 { return Err(LexError(text(f.new).to_string())); }
         Ok(TokenStream { from: 0, to: f.buf.t.len(), b: Some(Rc::new(f.buf)) })
     }
 }
@@ -221,8 +238,49 @@ macro_rules! kinds { ($($t:ident)*) => { $(
 kinds! { Group Ident Punct Literal }
 impl fmt::Debug for TokenStream { fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { f.write_str("TokenStream ")?; f.debug_list().entries(self.clone()).finish() } }
 impl fmt::Display for TokenStream { fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { let (t, s) = self.words(); show(t, s, f) } }
-/// The text of tokens, with the spaces that rustc puts between them if it does not know those of the source.
+/// The text of tokens as rustc writes it, with its line breaks if it is long.
 fn show(t: &[u32], s: &[u32], f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    let mut l = vec![];
+    parts(t, s, &mut l);
+    f.write_str(&layout(&l))
+}
+/// What rustc's printer (`rustc_ast_pretty::pp`) lays out: a word; a space or, if what follows does not fit, a new line so much further to the right; a group with
+/// its indentation, in which all spaces become lines (`true`) or only those where it is needed.
+enum Part { Word(String), Space(isize), Open(isize, bool), Close }
+fn layout(l: &[Part]) -> String {
+    const WIDTH: isize = 78; const LEAST: isize = 60;
+    // How far it is from each space or group to the next space that is not in a group behind it. From the end: `next` has that space for each depth.
+    let mut size = vec![0; l.len()];
+    let mut at: isize = l.iter().map(|p| match p { Part::Word(w) => w.len() as isize, Part::Space(_) => 1, _ => 0 }).sum();
+    let mut next = vec![at];
+    let mut depth = 0;
+    for (i, p) in l.iter().enumerate().rev() {
+        match p {
+            Part::Word(w) => at -= w.len() as isize,
+            Part::Close => { depth += 1; let n = *next.last().unwrap(); next.resize(depth + 1, n); }
+            Part::Open(..) => { depth -= 1; next.truncate(depth + 1); size[i] = next[depth] - at; }
+            Part::Space(_) => { at -= 1; size[i] = next[depth] - at; next[depth] = at; }
+        }
+    }
+    let (mut o, mut left, mut indent, mut wait) = (String::new(), WIDTH, 0, 0);
+    // The groups around, if they do not fit: the indentation outside, and the kind.
+    let mut open: Vec<Option<(isize, bool)>> = vec![];
+    for (p, size) in l.iter().zip(size) {
+        match p {
+            Part::Word(w) => { o.extend(std::iter::repeat_n(' ', wait as usize)); wait = 0; o += w; left -= w.len() as isize; }
+            Part::Open(by, all) => if size > left { open.push(Some((indent, *all))); indent += by; } else { open.push(None); },
+            Part::Close => if let Some(Some(x)) = open.pop() { indent = x.0; },
+            Part::Space(by) => {
+                let fits = match open.last() { Some(None) => true, Some(Some((_, true))) => false, _ => size <= left };
+                if fits { wait += 1; left -= 1; } else { o.push('\n'); wait = indent + by; left = (WIDTH - wait).max(LEAST); }
+            }
+        }
+    }
+    o
+}
+/// The parts of the text of tokens, with the spaces that rustc puts between them if it does not know those of the source.
+fn parts(t: &[u32], s: &[u32], o: &mut Vec<Part>) {
+    let word = |o: &mut Vec<Part>, w: &str| o.push(Part::Word(w.into()));
     let mut i = 0;
     while i < t.len() {
         let (w, x) = (t[i], t[i] >> 3);
@@ -230,13 +288,21 @@ fn show(t: &[u32], s: &[u32], f: &mut fmt::Formatter<'_>) -> fmt::Result {
             W_OPEN => {
                 let d = (x & 3) as usize;
                 let e = i + (w >> 5) as usize;
-                let sp = if d == 1 && e > i + 1 && s[i] & CLOSE == 0 { " " } else { "" };
-                write!(f, "{}{sp}", ["(", "{", "[", ""][d])?; show(&t[i + 1..e], &s[i + 1..e], f)?; write!(f, "{sp}{}", [")", "}", "]", ""][d])?;
+                let space = d == 1 && e > i + 1 && s[i] & CLOSE == 0;
+                if d == 1 { o.push(Part::Open(4, true)); }
+                word(o, ["(", "{", "[", ""][d]);
+                if space { o.push(Part::Space(0)); }
+                o.push(Part::Open(0, false));
+                parts(&t[i + 1..e], &s[i + 1..e], o);
+                o.push(Part::Close);
+                if space { o.push(Part::Space(-4)); }
+                word(o, [")", "}", "]", ""][d]);
+                if d == 1 { o.push(Part::Close); }
                 i = e;
             }
-            W_RAW => write!(f, "r#{}", text(x))?,
-            W_IDENT | W_LIT => f.write_str(&text(x))?,
-            _ => write!(f, "{}", char::from_u32(x).unwrap_or('?'))?,
+            W_RAW => word(o, &format!("r#{}", text(x))),
+            W_IDENT | W_LIT => word(o, &text(x)),
+            _ => word(o, &char::from_u32(x).unwrap_or('?').to_string()),
         }
         i += 1;
         let Some(&n) = t.get(i) else { break };
@@ -246,12 +312,12 @@ fn show(t: &[u32], s: &[u32], f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let more = |i: usize| t.get(i) == Some(&(W_JOINT | ('.' as u32) << 3));
         let dot = |i: usize| is(t[i], '.') && !(i > 0 && more(i - 1)) && !(more(i) && t.get(i + 1).is_some_and(|w| is(*w, '.')));
         let paren = n & 31 == W_OPEN;
-        let word = |w: u32| w & 7 == W_RAW || w & 7 == W_IDENT && !reserved(&text(w >> 3));
-        let tight = s[i - 1] & CLOSE != 0 && !(word(w) && word(n)) || w & 7 == W_JOINT && punct(n) || is(w, '\'') || is(w, '$') && n & 7 <= W_RAW || is(w, '#') && n & 31 == (W_OPEN | 2 << 3)
-            || !punct(w) && (is(n, ',') || is(n, ';') || dot(i)) || dot(i - 1) && !punct(n) || word(w) && is(n, '!') || paren && (word(w) || w & 7 == W_IDENT && matches!(&*text(x), "fn" | "Self" | "pub"));
-        if !tight { f.write_str(" ")?; }
+        let name = |w: u32| matches!(w & 7, W_RAW | W_IDENT);
+        let free = |w: u32| w & 7 == W_RAW || w & 7 == W_IDENT && !reserved(&text(w >> 3));
+        let tight = s[i - 1] & CLOSE != 0 && !(name(w) && name(n)) || w & 7 == W_JOINT && punct(n) || is(w, '\'') || is(w, '$') && n & 7 <= W_RAW || is(w, '#') && n & 31 == (W_OPEN | 2 << 3)
+            || !punct(w) && (is(n, ',') || is(n, ';') || dot(i)) || dot(i - 1) && !punct(n) || free(w) && is(n, '!') || paren && (free(w) || w & 7 == W_IDENT && matches!(&*text(x), "fn" | "Self" | "pub"));
+        if !tight { o.push(Part::Space(0)); }
     }
-    Ok(())
 }
 fn reserved(t: &str) -> bool {
     matches!(t, "_" | "as" | "break" | "const" | "continue" | "crate" | "else" | "enum" | "extern" | "false" | "fn" | "for" | "if" | "impl" | "in" | "let" | "loop" | "match" | "mod" | "move" | "mut" | "pub" | "ref" | "return" | "self" | "Self" | "static" | "struct" | "super" | "trait" | "true" | "type" | "unsafe"
@@ -306,13 +372,13 @@ impl Group {
     pub fn new(d: Delimiter, s: TokenStream) -> Group { Group { d, s, open: Span(0), close: Span(0) } }
     pub fn delimiter(&self) -> Delimiter { self.d }
     pub fn stream(&self) -> TokenStream { self.s.clone() }
-    pub fn span(&self) -> Span { self.open }
+    pub fn span(&self) -> Span { if self.open.0 == self.close.0 { self.open } else { Span(self.open.0 | WHOLE) } }
     pub fn span_open(&self) -> Span { self.open }
     pub fn span_close(&self) -> Span { self.close }
     pub fn set_span(&mut self, s: Span) { (self.open, self.close) = (s, s); }
 }
 impl fmt::Display for Group { fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { TokenStream::from(TokenTree::from(self.clone())).fmt(f) } }
-impl fmt::Debug for Group { fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { f.debug_struct("Group").field("delimiter", &self.d).field("stream", &self.s).field("span", &self.open).finish() } }
+impl fmt::Debug for Group { fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { f.debug_struct("Group").field("delimiter", &self.d).field("stream", &self.s).field("span", &self.span()).finish() } }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Spacing { Joint, Alone }
@@ -381,7 +447,7 @@ impl FromStr for Literal {
         match &l[..] {
             [TokenTree::Literal(x)] if text(x.t).len() == t.len() => Ok(Literal { t: x.t, s: Span(0) }),
             [TokenTree::Punct(p), TokenTree::Literal(x)] if p.c == '-' && text(x.t).starts_with(|c: char| c.is_ascii_digit()) && text(x.t).len() + 1 == t.len() => Ok(Self::make(t)),
-            _ => Err(LexError(())),
+            _ => Err(LexError("not a literal".into())),
         }
     }
 }

@@ -192,7 +192,8 @@ impl Imports {
             let im = &g.imports[i as usize];
             let x = if im.up == 0 { 0 } else { path(g, im.module, im.up, false) };
             if dk(x) == d::MOD && (0..2).any(|ns| g.lookup_vis(di(x) as u32, im.sym, ns, im.module).0 != 0) { fail(im.tok, format!("`{}` is private", g.name(im.sym))); }
-            if im.flags & XCRATE != 0 { fail(im.tok, format!("can't find crate for `{}`", g.name(im.sym))); }
+            // One that a macro has written; those in the source were looked for before.
+            if im.flags & XCRATE != 0 { crate::realstd::want(g.name(im.sym)); fail(im.tok, format!("can't find crate for `{}`", g.name(im.sym))); }
             fail(im.tok, format!("unresolved import `{}`", g.name(im.sym)));
         }
         // Only in a module with several globs can they clash.
