@@ -8,21 +8,20 @@ Where a fn happens to lie changes compile time by 1 to 2 %, so one binary per si
 There is one training and one compilation per side; only the last step, linking, is done once per order, with the same objects.
 Linux only: it uses `--shuffle-sections` of the linker that rustc brings.
 
-`times` prints the difference of the means over the orders with its 95 % interval. An interval with 0 in it is "unresolved".
+`times` prints the difference with its 95 % interval (tools/stats.py).
 """
 import os
 import re
 import resource
-import statistics
 import subprocess
 import sys
 import tempfile
 
+import stats
+
 ORDERS = 8
 RUNS = 2
 MODES = [["-j", "1"], ["-j", "1", "-O"]]
-# Of Student's distribution, two-sided 95 %, by degrees of freedom.
-STUDENT = {7: 2.36, 8: 2.31, 9: 2.26, 10: 2.23, 11: 2.20, 12: 2.18, 13: 2.16, 14: 2.14}
 HERE = os.path.dirname(os.path.abspath(__file__))
 WRAPPER_OUTPUT = "DERUST_LAYOUTS_OUT"
 
@@ -51,7 +50,7 @@ def link(arguments, out):
     """Links as asked, and the compiler of the last stage once more in each order."""
     code = subprocess.run(["cc", *arguments]).returncode
     result = arguments[arguments.index("-o") + 1] if "-o" in arguments else ""
-    if code or not re.search(r"/use/release/deps/derust-[0-9a-f]+$", result):
+    if code or not re.search(r"/use/release/.*/derust(-[0-9a-f]+)?$", result):
         return code
     for number in range(1, ORDERS + 1):
         shuffled = list(arguments)
@@ -72,23 +71,14 @@ def user_time(command):
 
 
 def measure(sides, options, source, output):
-    """Per side and order the median of its runs. The sides take turns."""
-    times = {(side, n): [] for side in sides for n in range(1, ORDERS + 1)}
+    """Per side a list of orders, each a list of runs. The sides take turns."""
+    runs = {side: [[] for _ in range(ORDERS)] for side in sides}
     for _ in range(RUNS):
         for number in range(1, ORDERS + 1):
             for side in sides:
                 command = [order(side, number), *options, source, "-o", output]
-                times[side, number].append(user_time(command))
-    return [[statistics.median(times[side, n]) for n in range(1, ORDERS + 1)] for side in sides]
-
-
-def difference(old, new):
-    """The difference of the means and half of its 95 % interval, both in percent of the old mean (Welch)."""
-    a, b = statistics.variance(old) / len(old), statistics.variance(new) / len(new)
-    freedom = (a + b) ** 2 / (a ** 2 / (len(old) - 1) + b ** 2 / (len(new) - 1))
-    half = STUDENT[max(7, min(14, int(freedom)))] * (a + b) ** 0.5
-    mean = statistics.mean(old)
-    return 100 * (statistics.mean(new) - mean) / mean, 100 * half / mean
+                runs[side][number - 1].append(user_time(command))
+    return [runs[side] for side in sides]
 
 
 def times(old, new, sources):
@@ -99,10 +89,8 @@ def times(old, new, sources):
         for source in sources:
             for options in MODES:
                 a, b = measure([old, new], ["--edition", "2021", *options], source, output)
-                change, half = difference(a, b)
-                verdict = "unresolved" if abs(change) <= half else "slower" if change > 0 else "faster"
                 name = f"{os.path.basename(source)} {' '.join(options)}"
-                print(f"{name:24}{statistics.mean(a):9.2f} -> {statistics.mean(b):9.2f} ms  {change:+5.1f} % +- {half:.1f}  {verdict}", flush=True)
+                print(f"{name:24}{stats.value(a):9.2f} -> {stats.value(b):9.2f} ms  {stats.compare(b, a)}", flush=True)
 
 
 def main():
