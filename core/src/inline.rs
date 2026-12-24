@@ -9,6 +9,8 @@ use crate::{glob::*, ir::*, lines::{Into, Line, Spot}};
 use std::sync::atomic::{AtomicUsize, Ordering::*};
 #[path = "select.rs"]
 pub mod select;
+#[path = "large.rs"]
+mod large;
 
 /// Marks where a loop starts and ends: `a` = 1 or 2.
 const MARK: u8 = op::NOP;
@@ -17,8 +19,6 @@ const MARK: u8 = op::NOP;
 pub const HINTED: usize = 100; /** The same where the program has no `-O`: programs are as fast, and it is less work. */ const FEW: usize = 40; /** No limit is above it. */ const MOST: usize = 128; const LARGE: usize = 4000; const DEEP: u32 = 12; /** The `drop` of a type that is longer is called, except in loops. */ const GLUE: u32 = 12; /** In `seen` and `done`: it calls itself. */ const RING: usize = 3; const FRAME: u32 = 256;
 /// Values of more bytes are not copied where one place will do, see `Inl::one_place`.
 const SMALL: u32 = 64;
-/// How many instructions a fn may have whose large parameters do not count for the frame.
-const PASSES: u32 = 8;
 /// `Func::inl`.
 pub const HINT_: u8 = 1; pub const NEVER: u8 = 2; /** The linker knows its name. */ pub const OUT: u8 = 4; /** Of core: a lint is about its calls, see denied.rs. */ pub const LOOK: u8 = 8;
 /// `Ir::info`: its only `RET` is at its end.
@@ -175,11 +175,13 @@ impl Inl {
     /// Is it known what is behind an `impl Trait` in `f`? For a library it is, and the code that is made for its image has to be that which a program would make.
     fn known(&self, f: u32) -> bool { let g = self.g; f & CLOF == 0 && (g.old.making || f < g.base.fns && g.seen.load(Relaxed)) }
     /// What `f` makes; nothing if it cannot, which who asks for code of it will tell.
-    fn with(&mut self, f: impl FnOnce(&'static G, &mut crate::fx::Fx<'static>) -> *const Kept) -> Option<&'static Kept> {
+    pub fn with(&mut self, f: impl FnOnce(&'static G, &mut crate::fx::Fx<'static>) -> *const Kept) -> Option<&'static Kept> {
         let g = self.g;
         let fx = self.first.get_or_insert_with(|| crate::fx::Fx::new(g));
         match crate::guard(|| f(g, fx)) { Ok(k) => Some(unsafe { &*k }), Err(_) => { self.first = None; None } }
     }
+    /// See `Fx::relaxed_of`.
+    pub fn relaxed(&mut self, f: u32) -> u64 { let g = self.g; self.first.get_or_insert_with(|| crate::fx::Fx::new(g)).relaxed_of(f as usize) }
     fn limit(&self, f: u32) -> usize { let g = self.g; if f & CLOF != 0 || f < g.base.fns || f >= *g.dfn0 || g.fns[f as usize].inl & HINT_ != 0 { if self.few { FEW } else { HINTED }.max(self.limit) } else { self.limit } }
     /// The finished body of `f` for arguments `t` (a tuple type), if it is small enough to be made and calls itself nowhere, not through others either.
     pub fn callee(&mut self, f: u32, t: Ty) -> Option<&'static Kept> {
@@ -252,9 +254,8 @@ impl Inl {
             let mut own = self.own.pop().unwrap_or_default();
             let new = self.pool.pop().unwrap_or_default();
             let old = std::mem::replace(&mut self.s, new);
-            // With its small callees in it, but not the second body for arguments without a size.
             let k0 = k;
-            let k = if raw.is_some_and(|r| std::ptr::eq(r, k)) { self.flat(f, k).filter(|k| !crate::is_open(g, k, t)).unwrap_or(k) } else { k };
+            let k = if made { k } else { let wide = raw.is_some_and(|r| !std::ptr::eq(r, k)); self.flat(f, k, wide).filter(|k| wide || !crate::is_open(g, k, t)).unwrap_or(k) };
             let args = if t == t::UNIT { self.empty } else { t };
             let mut b = k.instance(g, args, &mut own);
             // `flat` keeps nothing of what is dropped when.
@@ -391,8 +392,9 @@ impl Inl {
                 if !self.s.large && d.1 | s.1 == 0 && n > 8 { self.s.large = self.leaves(t).is_none(); }
                 if n > SMALL { self.s.huge = true; }
             }
+            else if rk(s.0) == ADDR && !self.s.huge { self.s.huge = self.g.layout(t).size > SMALL; }
             if rk(s.0) != ADDR { self.u(s.0); } else if s.0 == d.0 { self.u(s.0); }
-        } else { self.u(d.0); self.u(s.0); self.wild(); }
+        } else { if op == op::FILL && rk(d.0) == ADDR && !self.s.huge { self.s.huge = self.g.layout(t).size as u64 * s.1 as u64 > SMALL as u64; } self.u(d.0); self.u(s.0); self.wild(); }
         let e = self.s.extra.len() as u32; self.s.extra.extend([d.0, d.1, s.0, s.1]); self.put(op, x, t, e, 0); }
     /// A loop starts (`a` = 1) or ends (2). `lsets`: the part of `sets` that is in it; its number goes with the start.
     fn mark(&mut self, a: u32) {
@@ -795,7 +797,7 @@ impl Inl {
             },
             None => Some((i.a, t::UNIT)),
         } };
-        if b.extra[x] & CCALL != 0 { if let Some(d) = self.few(b, w, n) { return (d, none); } }
+        if b.extra[x] & CCALL != 0 { if let Some(d) = self.few(b, w, n).or_else(|| self.set_all(b, w, n)) { return (d, none); } }
         if let Some((f, t)) = to { if !self.s.stack.contains(&(f, t)) { if let Some(k) = self.callee(f, t) {
             if self.fits(f, k, told.is_some() && !gc.is_some_and(|c| c.0 == FCALL || c.0 == FCALLM)) { self.s.frame += k.frame; if g.old.making && t != t::UNIT && f >= NBF && f & CLOF == 0 { self.keep_code(f, t); } let was = if g.lines { self.s.shim(g, gc) } else { None }; let r = self.take(b, w, n, f, t, k, skip, meta, gret, depth, if k.track { told } else { None }); if g.lines { self.s.exit(was); } return r; }
         } } }
@@ -2141,6 +2143,7 @@ impl Inl {
         }
         self.expand(b, None, 0, 0);
         if self.s.vecs && self.s.split { self.merge(b.params); }
+        if self.s.huge && self.s.split { self.constants(b.params); }
         if self.s.large && self.s.split { self.chain(b.params); }
         self.s.still.clear();
         if self.s.cse || self.s.lift {
@@ -2435,8 +2438,8 @@ impl Inl {
         o.info = (rets == 1 && o.insts[o.info as usize + 1..].iter().all(|i| i.op == op::NOP)) as u32 * SINGLE | does;
         let mut frame = 0;
         for l in &mut o.locals { if l.start == u32::MAX { l.start = 0; } if l.flags & MEM != 0 && l.end != 0 && l.ty != NONE { frame += g.layout(l.ty).size; } }
-        // One that only passes on what it gets, such as `ptr::write`: where it is taken in that mostly is in one place, see `one_place`.
-        if frame > FRAME && cost <= PASSES { for p in b.params { if p >> 30 == PM_PTR { let y = &b.locals[(p & 0x3fff_ffff) as usize]; if y.ty != NONE { frame = frame.saturating_sub(g.layout(res(g, b.ltres, y.ty)).size); } } } }
+        // Large parameters do not count: where it is taken in they are mostly in one place, see `one_place`, or need none.
+        if frame > FRAME { for p in b.params { if p >> 30 == PM_PTR { let y = &b.locals[(p & 0x3fff_ffff) as usize]; if y.ty != NONE { frame = frame.saturating_sub(g.layout(res(g, b.ltres, y.ty)).size); } } } }
         o.frame = frame;
     }
 }

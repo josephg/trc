@@ -88,7 +88,7 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
         slots.push((at, match r.to { To::Import(i) => bind(i, r.add), To::At(Spot::Sec(s, o)) => (c.at(s, o) + r.add) as u64, To::At(Spot::Own(f)) => (own(f) + r.add) as u64, To::At(Spot::Zero) => fail(0, "unsupported: symbol with a fixed address in a C library") })); }
     for &i in &objs { if oaddr[i] == 0 { continue; } for &(o, t, add) in &ob(i).relocs {
         if let Some(c) = cells.iter().find(|c| c.0 == t as usize) {
-            slots.push((oaddr[i] as usize + o as usize, bind(c.1, add as i64))); continue;
+            slots.push((oaddr[i] as usize + o as usize, bind(c.1, add as i32 as i64))); continue;
         }
         let (at, to) = (oaddr[i] as usize + o as usize, |a: u64| a.wrapping_add_signed(add as i32 as i64));
         match number(oaddr[t as usize]) { None => slots.push((at, to(oaddr[t as usize]))), Some(n) => numbers.push((at, to(n))) } } }

@@ -118,6 +118,8 @@ def all_steps(setup, changed):
     rejected = shlex.join(sample(files("tests/reject*/*.rs"), changed, "tests/reject"))
     cut = shlex.join(files("tests/*_chunks/*.rs", "tests/*_privacy/*.rs", "tests/*_lex/*.rs")[::SAMPLE])
     real_programs = shlex.join(files("tests/realstd/*.rs"))
+    # A panic ends the program there.
+    for_wasm = shlex.join(f for f in files("tests/realstd/*.rs") if not re.search("unwind|poison|weak_math", f))
 
     steps = []
     for name, options in [("", ""), *OPTIONS.items()]:
@@ -125,6 +127,7 @@ def all_steps(setup, changed):
             steps.append((f"{short}{name}", f"tests/target.sh {compiler} {target} {programs}", {"FLAGS": options}))
     for name, options in [("", ""), ("-O", "-O")]:
         steps.append((f"realtests{name}", f"tools/realtests.sh {compiler}", {"FLAGS": options}))
+        steps.append((f"realstd-wasm{name}", f"tests/target.sh {compiler} {WASM} {for_wasm}", {"FLAGS": options}))
         steps.append((f"unwind{name}", f"tests/unwind.sh '{compiler} {options}'", {}))
         steps.append((f"messages{name}", f"tests/messages.sh '{compiler} {options}'", {}))
     for name, options in [("", ""), ("-O", "-O -C debug-assertions=off")]:
@@ -134,6 +137,7 @@ def all_steps(setup, changed):
     for target in setup.shell(f"{compiler} --print target-list").stdout.split():
         steps.append((f"threads-{target}", f"python3 tools/hashes.py {compiler} -j 1,8 -t {target} -O {programs}", {}))
     steps.append(("split", f"python3 tools/split.py {compiler} -j 4 {shlex.join(all_programs)}", {}))
+    steps.append(("std-images", f"python3 tests/std_images.py {compiler} killed_alone damaged_below no_room", {}))
     steps.append(("names", f"python3 tests/names.py {compiler}", {}))
     steps.append(("wasm-exports", f"bash tests/wasm_exports.sh {compiler}", {}))
     steps.append(("routines", f"tools/routines.sh {compiler} --check", {}))
@@ -203,6 +207,7 @@ def report(commit, results):
     shown = {}  # what a step said first -> its name
     for name, _, seconds, output in failures:
         lines = [x for x in output.splitlines() if not BORING_LINE.search(x)]
+        lines = lines or ["it does not say why; its last lines:", *output.splitlines()[-3:]]
         sign = next((x for x in lines if FAILURE_LINE.search(x)), name)
         if sign in shown:
             print(f"\nFAILED: {name}, begins as {shown[sign]}")

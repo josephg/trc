@@ -10,9 +10,9 @@ impl G {
         let n = b.len();
         (*self.paths.lock().unwrap().entry(1 << 40 | t as u64).or_insert_with(|| if let Some(o) = self.made([crate::pre::PATH, 1 << 8, t, 0]) { o } else { self.new_obj(Obj { unset: vec![], bytes: b, relocs: vec![], align: 1, cst: false, own: NONE, var: false, val: false }) }), n)
     }
-    /// `bound`: in the signature of a fn pointer, where lifetimes left out show.
+    /// `bound`: in the signature of a fn pointer or `dyn Fn`, where lifetimes left out show. Our types do not tell `&'static T` there from `&T`.
     fn long(&self, t: Ty, bound: bool) -> String {
-        if is_ptr(t) { let (k, i) = self.deref(t); return format!("{}{}", [["", "&", "&mut ", "*const ", "*mut "], ["", "&'_ ", "&'_ mut ", "*const ", "*mut "]][bound as usize][k as usize], self.long(i, bound)); }
+        if is_ptr(t) { let (k, i) = self.deref(t); let s = self.long(i, bound); let s = if bound && matches!(k, REF | MUTREF) && self.is_dyn(i) { format!("({s} + '_)") } else { s }; return format!("{}{}", [["", "&", "&mut ", "*const ", "*mut "], ["", "&'_ ", "&'_ mut ", "*const ", "*mut "]][bound as usize][k as usize], s); }
         let list = |l: &[Ty]| l.iter().map(|x| self.long(*x, bound)).collect::<Vec<_>>().join(", ");
         match self.tys[t as usize] {
             Tk::Struct(a) | Tk::Enum(a) => self.adt_path(a, &[], bound),
@@ -21,7 +21,7 @@ impl G {
             Tk::Array(e, n) => format!("[{}; {}]", self.long(e, bound), if n < LEN { n.to_string() } else { self.long(n & !LEN, bound) }),
             Tk::Slice(e) => format!("[{}]", self.long(e, bound)),
             Tk::Ptr(i) => self.long(i, bound),
-            Tk::FnPtr(l) => { let (p, r, m) = self.ptr_sig(l); let p: Vec<String> = p.iter().map(|x| self.long(*x, true)).chain((m & 4 != 0).then(|| "...".into())).collect(); format!("{}{}fn({}){}", if m & 2 != 0 { "unsafe " } else { "" }, abi_text(m), p.join(", "), if r == t::UNIT { String::new() } else { format!(" -> {}", self.long(r, true)) }) }
+            Tk::FnPtr(l) => { let (p, r, m) = self.ptr_sig(l); let p: Vec<String> = p.iter().map(|x| self.long(*x, true)).chain((m & 4 != 0).then(|| "...".into())).collect(); format!("{}{}fn({}){}", if m & 2 != 0 { "unsafe " } else { "" }, abi_text(m), p.join(", "), if r == t::UNIT { String::new() } else { format!(" -> {}", self.long(r, p.iter().any(|p| p.contains("'_")))) }) }
             Tk::FnDef(f, l) => self.fn_path(f, &self.tuple_of(l)),
             Tk::Closure(c, l) => {
                 let x = &self.clos[c as usize];
@@ -40,9 +40,9 @@ impl G {
                     let (a, v) = l.split_at(l.len() - items.len());
                     let n = self.item_path(x.module, x.tok, x.name);
                     p.push(if matches!(tr, FN | FNMUT | FNONCE) && a.len() == 1 && mods(a[0]) == 0 && (a[0] == t::UNIT || matches!(self.tys[a[0] as usize], Tk::Tuple(..))) {
-                        format!("{n}({}){}", list(&self.tuple_of(a[0])), if v.first().is_none_or(|r| *r == t::UNIT) { String::new() } else { format!(" -> {}", self.long(v[0], bound)) })
+                        { let p: Vec<String> = self.tuple_of(a[0]).iter().map(|x| self.long(*x, true)).collect(); let bound = p.iter().any(|p| p.contains("'_")); format!("{n}({}){}", p.join(", "), if v.first().is_none_or(|r| *r == t::UNIT) { String::new() } else { format!(" -> {}", self.long(v[0], bound)) }) }
                     } else {
-                        let l: Vec<String> = a.iter().map(|t| self.long(*t, bound)).chain(items.iter().zip(v).map(|(i, t)| format!("{} = {}", self.name(self.atys[*i as usize].name), self.long(*t, bound)))).collect();
+                        let l: Vec<String> = self.lifes_of(x.lt).map(|_| "'_".into()).chain(a.iter().map(|t| self.long(*t, bound))).chain(items.iter().zip(v).map(|(i, t)| format!("{} = {}", self.name(self.atys[*i as usize].name), self.long(*t, bound)))).collect();
                         if l.is_empty() { n } else { format!("{n}<{}>", l.join(", ")) }
                     });
                 }
