@@ -2687,6 +2687,8 @@ impl G {
         for (from, to) in self.crate_at(q).remap.iter().rev() { if let Ok(r) = std::path::Path::new(p).strip_prefix(from) { return if r.as_os_str().is_empty() { to.clone() } else { std::path::Path::new(to).join(r).to_string_lossy().into_owned() }; } }
         p.into()
     }
+    /// What `extern crate sym` finds in the crate of module `m`.
+    pub fn krate(&self, m: u32, sym: u32) -> Def { match self.names.get(self.crate_of(m), EXT | sym).ty { 0 => self.names.get(0, sym).ty, r => r } }
     /// The crate that has the name `sym` in the crate of module `m`: what `::sym` is there.
     #[inline(never)]
     pub fn outside(&self, m: u32, sym: u32) -> Def { match self.names.get(self.crate_of(m), EXT | sym).ty { 0 if sym == crate::lex::s::STD && self.unseen.name && !self.std.load(Relaxed) && self.crate_of(m) == *self.root => 0, 0 if sym == crate::lex::s::ALLOC && !self.alloc.load(Relaxed) && self.crate_of(m) == *self.root => 0, 0 => self.names.get(0, sym).ty, r => r } }

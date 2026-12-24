@@ -1388,6 +1388,8 @@ impl Inl {
         let out = sret != NOREF && puts.iter().all(|p| { let i = self.s.ins[*p as usize]; i.op == op::NOP || i.op == op::COPY && copies.iter().any(|c| c.0 == *p) && ends(&self.s, *p) });
         let root = |ms: &[M], mut l: u32| { while l != SRET && ms[l as usize].is != l { l = ms[l as usize].is; } l };
         let mut any = false;
+        // The copies to the result that are gone; does the address of one of those locals go anywhere?
+        let (mut done, mut leak): (Vec<u32>, bool) = (vec![], false);
         for &(p, depth) in copies.iter().rev() {
             let i = self.s.ins[p as usize]; if i.op != op::COPY { continue; }
             let e = i.a as usize; let (d, f) = (self.s.extra[e], self.s.extra[e + 2]);
@@ -1397,7 +1399,11 @@ impl Inl {
             if to == SRET {
                 // What is behind it has become the result, too, so nothing else is there up to the end.
                 if !out || m.comes || depth != 0 || !ends(&self.s, p) { continue; }
-                ms[a as usize].is = SRET;
+                if !done.is_empty() {
+                    let who: Vec<u8> = (0..ms.len() as u32).map(|l| match root(&ms, l) { SRET => 2, x if x == a => 1, _ => 0 }).collect();
+                    if self.clash(&who, (m.leak, leak), &done, p, sret) { continue; }
+                }
+                ms[a as usize].is = SRET; done.push(p); leak |= m.leak;
             } else {
                 let o = ms[to as usize];
                 if to == a || o.size != m.size || o.first != p || m.leak || o.comes { continue; }
@@ -1424,6 +1430,43 @@ impl Inl {
             s.ins[k] = i;
         }
         if more != 0 { s.locals[ri(sret)].reads += more; }
+    }
+
+    /// May locals `who` = 1 not be where those with 2 already are, the place of the result? Not if on some way one is named, then the other, then the first again; or, if its address
+    /// went somewhere (`leak`), anything that may get at it by that, also a panic. `done`: where copies were that ended the use of a 2; `at`: the copy from 1 that is to go.
+    #[cold]
+    fn clash(&mut self, who: &[u8], leak: (bool, bool), done: &[u32], at: u32, sret: Ref) -> bool {
+        // Bits of a state: 1, 2: that one was named, 4: 1 and then 2, 8: 2 and then 1; 16: something gets here.
+        let mut labels: Vec<u8> = vec![];
+        let mut again = true;
+        while std::mem::take(&mut again) {
+            let mut st = 16u8;
+            for k in 0..self.s.ins.len() {
+                let mut i = self.s.ins[k];
+                if i.op == op::LABEL { let l = i.a as usize; if l >= labels.len() { labels.resize(l + 1, 0); } st |= labels[l]; labels[l] = st; continue; }
+                if st == 0 || i.op != op::NOP && READS[i.op as usize] & 8 != 0 && self.s.to[k] == 0 { continue; }
+                let mut named = if done.contains(&(k as u32)) { 2 } else { 0 };
+                if i.op != op::NOP { each_ref(&mut i, &mut self.s.extra, |r| if rk(*r) == ADDR { named |= who[ri(*r)]; }); }
+                if named == 3 && k as u32 != at { return true; }
+                if named & 1 != 0 { if st & 4 != 0 { return true; } st |= 1 | (st & 2) << 2; }
+                if named & 2 != 0 { if st & 8 != 0 { return true; } st |= 2 | (st & 1) << 2; }
+                let own = |r: Ref| rk(r) == ADDR || r == sret;
+                let quiet = match i.op {
+                    op::SET | op::JMP | op::BRT | op::BRF | op::NOP | op::WHEN | op::RET | op::RETG => true,
+                    op::LOAD | op::STORE | op::ISVAR | op::DISC | op::SETVAR => own(i.a),
+                    op::COPY => { let e = i.a as usize; own(self.s.extra[e]) && own(self.s.extra[e + 2]) }
+                    o => o != op::PICK && READS[o as usize] & 8 != 0,
+                };
+                if !quiet && (st & 4 != 0 && leak.0 || st & 8 != 0 && leak.1) { return true; }
+                let to = match i.op { op::JMP => i.a, op::BRT | op::BRF => i.b, _ => NONE };
+                if to != NONE {
+                    let l = to as usize; if l >= labels.len() { labels.resize(l + 1, 0); }
+                    if labels[l] | st != labels[l] { labels[l] |= st; again = true; }
+                }
+                if matches!(i.op, op::JMP | op::RET | op::RETG) { st = 0; }
+            }
+        }
+        false
     }
 
     // ------------------------------------------------------------ the walk between
