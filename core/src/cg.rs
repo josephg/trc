@@ -998,7 +998,8 @@ impl<I> Cg<I> where Cg<I>: Emit {
         if g.is_box(t) {
             if own == ST_DEAD { return; }
             self.pieces(g, b, st, q + 1, g.boxed(t), at.at(g.box_ptr(t)).to(0), u8::MAX, only, out);
-            out.push((Do::Drop(g.own_drop(g.adt(t).unwrap(), t, self.depth + 1)), at, flag, only.clone()));
+            out.push((Do::Drop(g.own_drop(g.adt(t).unwrap(), t, self.depth + 1)), at.clone(), flag, only.clone()));
+            if let Some((off, a)) = g.box_alloc(t) { let (f, o) = g.drop_at(a, u8::MAX, self.depth + 1); out.push((Do::Drop(f), at.at(off + o as i32), flag, only.clone())); }
             return;
         }
         let al = al.min(g.packed_to(t));
@@ -1091,10 +1092,13 @@ impl<I> Cg<I> where Cg<I>: Emit {
             self.slots_free.push((s as u32 - self.spill_base) / 8);
             let skip = if own != ST_LIVE { self.if_flag(own) } else { None };
             let target = g.own_drop(g.adt(t).unwrap(), t, self.depth + 1);
-            let n = self.at(at, Self::arg(0));
-            self.addi(Self::arg(0), n, at.1 as i64);
-            self.next_piece();
-            self.bl(g, target);
+            let more = g.box_alloc(t).map(|(off, a)| { let (f, o) = g.drop_at(a, u8::MAX, self.depth + 1); (f, off as i64 + o as i64) });
+            for (target, off) in [Some((target, 0)), more].into_iter().flatten() {
+                let n = self.at(at, Self::arg(0));
+                self.addi(Self::arg(0), n, at.1 as i64 + off);
+                self.next_piece();
+                self.bl(g, target);
+            }
             if let Some(at) = skip { let n = self.code.n as u32; self.patch(at, n); }
             return;
         }

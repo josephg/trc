@@ -136,7 +136,7 @@ pub fn other(g: &G, p: u32, end: u32, r: &mut u32) {
     match n {
         "test" | "ignore" | "should_panic" if *g.testing => g.tests.lock().unwrap().push((p, match n { "test" => 0, "ignore" => 1, _ => 2 })),
         "bench" if *g.testing && g.real_std("rt", "lang_start", 1).is_some() => g.tests.lock().unwrap().push((p, 4)),
-        "proc_macro" | "proc_macro_attribute" | "proc_macro_derive" if *g.procmac => { if n == "proc_macro_derive" { mac_name(g, p); } g.tests.lock().unwrap().push((p, match n { "proc_macro" => 16, "proc_macro_attribute" => 32, _ => 48 })); }
+        "proc_macro" | "proc_macro_attribute" | "proc_macro_derive" if *g.procmac => { if n == "proc_macro_derive" { mac_name(g, p); } else if p + 1 != end { malformed(g, p, end); } g.tests.lock().unwrap().push((p, match n { "proc_macro" => 16, "proc_macro_attribute" => 32, _ => 48 })); }
         // Without `--test` these fns do not exist.
         "test" | "bench" | "test_case" => *r |= OFF,
         "no_mangle" | "export_name" | "link_section" if !lib && g.edition_of(p) >= "2024" && !(g.tok(p - 1) & 63 == k::LP && g.tok(p - 2) == kw(s::UNSAFE)) => fail(p, "unsafe attribute used without unsafe"),
@@ -150,6 +150,7 @@ pub fn other(g: &G, p: u32, end: u32, r: &mut u32) {
         "rustc_builtin_macro" => { g.needs(p, crate::mac::RUSTC); *r |= BUILTIN; }
         "default" if *r & HELPER != 0 => { if p + 1 != end { fail(p, "`#[default]` attribute does not accept a value"); } if *r & DEFAULT != 0 { fail(p, "multiple `#[default]` attributes"); } *r |= DEFAULT; }
         // Ours: a `Drop` that does nothing but drop what the value holds. Only in core.
+        "rustc_strict_coherence" => { g.needs(p, crate::mac::RUSTC); g.needs(end + 1, crate::mac::NEGCO); }
         "rustc_specialization_trait" => { g.needs(p, crate::mac::RUSTC); *r |= ALWAYS; }
         "rustc_allow_lifetime_dependent_specialization" | "rustc_unsafe_specialization_marker" => { g.needs(p, crate::mac::RUSTC); *r |= MARK; }
         "rustc_coinductive" => { g.needs(p, crate::mac::RUSTC); *r |= COIND; }
@@ -429,7 +430,7 @@ fn form(g: &G, p: u32, end: u32, n: &str) {
 /// The names of lints in the attribute at `p`: `(a, b::c, reason = "..")`.
 #[inline(never)]
 pub fn lints(g: &G, p: u32, end: u32) {
-    if !crate::inside() { g.lintat.lock().unwrap().push((p, end)); }
+    if !crate::inside() { g.lintat.lock().unwrap().push((p, end)); if g.tok(p) & 63 == k::IDENT && matches!(g.name(g.tok(p) >> 6), "warn" | "deny" | "forbid") { crate::lint::seen(); } }
     if p + 1 == end || g.tok(p + 1) & 63 != k::LP { if g.tok(p + 1) & 63 != k::NTO { malformed(g, p, end); } return; }
     let (mut q, e) = (p + 2, end - 1);
     while q < e {
@@ -522,7 +523,7 @@ pub fn import_module(g: &G, p: u32, end: u32) -> Option<u32> {
 pub fn uses(g: &G, p: u32, end: u32) -> Option<Vec<u32>> {
     let (mut l, mut all) = (vec![], false);
     each(g, p, end, &mut |p, end| {
-        if g.tok(p) >> 6 != s::MACRO_USE { return; }
+        if g.tok(p) >> 6 != s::MACRO_USE || g.tok(p + 1) == k::PATH { return; }
         if p + 1 == end { all = true; return; }
         if g.tok(p + 1) & 63 != k::LP { fail(p, "malformed `macro_use` attribute input"); }
         for q in p + 2..end - 1 { if g.tok(q) & 63 == k::IDENT { l.push(q); } else if g.tok(q) != k::COMMA { fail(q, "malformed `macro_use` attribute input"); } }
@@ -697,7 +698,7 @@ impl G {
     /// And of `exports` all with one of these names.
     fn declared(&self, exports: &[(u32, u32)], names: &std::collections::HashMap<&str, u32>, lits: &std::collections::HashMap<u32, u32>) -> [Vec<(u32, u32)>; 2] {
         // What std has for alloc, see `connect`.
-        let mut asked = std::collections::HashSet::from(["__rdl_alloc", "__rdl_alloc_error_handler"]);
+        let mut asked = std::collections::HashSet::from(["__rdl_alloc", "__rdl_alloc_error_handler", "__rg_oom"]);
         let mut l = vec![(self.fns.len() as u32, self.consts.len() as u32)];
         for i in 0..self.fns.len() {
             let x = &self.fns[i];
@@ -761,7 +762,7 @@ impl G {
             // The real alloc declares these. They are calls of the global allocator, or of std's fns with the C ABI.
             if self.galloc.load(Relaxed) != 0 || names.contains_key("__rdl_alloc") { if let Some(k) = ["__rust_alloc", "__rust_dealloc", "__rust_realloc", "__rust_alloc_zeroed"].iter().position(|x| *x == n) { let x = self.fns.at(i); (x.body, x.import) = (x.sig, TOALLOC + k as u32); continue; } }
             // What rustc puts between alloc and std.
-            let f = names.get(n).or_else(|| names.get(match n { "__rust_alloc_error_handler" => "__rdl_alloc_error_handler", _ => return None }));
+            let f = names.get(n).or_else(|| if n == "__rust_alloc_error_handler" { names.get("__rg_oom").or_else(|| names.get("__rdl_alloc_error_handler")) } else { None });
             if f.is_none() && n == "__rust_no_alloc_shim_is_unstable_v2" { let x = self.fns.at(i); (x.body, x.import) = (x.sig, NOALLOC); continue; }
             let Some(&f) = f else { if x.import != import { self.fns.at(i).import = import; } continue };
             if f & OWN != 0 { fail(x.sig, "unsupported: this names a static of the program"); }
@@ -847,6 +848,11 @@ pub fn const_behind(g: &G, mut p: u32) -> Option<u32> {
     (g.tok(p) == k::COLON).then_some(p)
 }
 impl G {
+    /// The type `TokenStream` of the real `proc_macro`.
+    pub fn token_stream(&self) -> Ty {
+        let m = self.crates.iter().find(|c| c.name == "proc_macro" && c.metadata == "std").map(|c| c.root);
+        m.and_then(|m| self.syms.find("TokenStream").map(|n| self.lookup(m, n, 0))).filter(|x| dk(*x) == d::TYPE).map_or(NONE, |x| di(x) as Ty)
+    }
     /// The macros that this crate of macros has, in the order of the source.
     pub fn mac_fns(&self) -> Vec<MacFn> {
         let g = self;

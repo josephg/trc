@@ -28,7 +28,9 @@ DIFFT = rx(r'(\d+) passed, (\d+) failed, (\d+) invalid', lambda n, p, f, i: (p +
 MODES = [(f'dropfuzz {m}'.strip(), f'P/dropfuzz.py --cc CC -j 1 -n N -s S --tmp TMP {m}', 60, DROP) for m in ('', '--let-else', '--core', '--labels', '--box', '--half', '--half --edition 2024', '--macros', '--half --macros', '--unwind', '--unwind --box --rc', '--unwind --half')] \
   + [('operandfuzz', 'P/operandfuzz.py --cc CC -j 1 -n N -s S', 30, DROP)] \
   + [(f'asyncfuzz {m}'.strip(), f'P/asyncfuzz.py --cc CC -j 1 -n N -s S --tmp TMP {m}', 40, DROP) for m in ('', '--drops', '--drops --edition 2024', '--drops --closures', '--macros', '--drops --closures --macros', '--drops --unwind', '--drops --closures --unwind', '--parts --drops', '--parts --drops --unwind')] \
-  + [('macrofuzz', 'P/macrofuzz.py --cc CC -j 1 -n N -s S --tmp TMP', 40, counts(['ok'], ['FAIL'])), ('regfuzz', 'P/regfuzz.py --cc CC -j 1 -n N -s S', 40, REG), ('numfuzz', 'P/numfuzz.py CC -j 1 -n N -s S', 10, OKBAD), ('checkfuzz', 'P/checkfuzz.py CC -j 1 -n N -s S --tmp TMP', 8, OKBAD), ('lockfuzz', 'P/lockfuzz.py CC -j 1 -n N -s S --tmp TMP', 4, OKBAD), ('loopfuzz', 'P/loopfuzz.py --cc CC -j 1 -n N -s S', 20, LOOP),
+  + [('macrofuzz', 'P/macrofuzz.py --cc CC -j 1 -n N -s S --tmp TMP', 40, counts(['ok'], ['FAIL'])),
+     ('laterfuzz', 'P/laterfuzz.py --cc CC -j 1 -n N -s S --tmp TMP', 20, counts(['ok'], ['DIFF', 'COMPILE'])),
+     ('regfuzz', 'P/regfuzz.py --cc CC -j 1 -n N -s S', 40, REG), ('numfuzz', 'P/numfuzz.py CC -j 1 -n N -s S', 10, OKBAD), ('checkfuzz', 'P/checkfuzz.py CC -j 1 -n N -s S --tmp TMP', 8, OKBAD), ('lockfuzz', 'P/lockfuzz.py CC -j 1 -n N -s S --tmp TMP', 4, OKBAD), ('loopfuzz', 'P/loopfuzz.py --cc CC -j 1 -n N -s S', 20, LOOP),
      ('ptrfuzz', 'P/ptrfuzz.py --cc CC -j 1 -n N -s S --tmp TMP', 60, counts(['ok', 'stopped'], ['DIFF', 'REJECTED']))] \
   + [(f'layfuzz {m}'.strip(), f'P/layfuzz.py --cc CC -j 1 -n N -s S --tmp TMP {m}', 10, lay) for m in ('', '--sizes', '--words', '--simd')] \
   + [(f'latefuzz {m}'.strip(), f'P/latefuzz.py CC -j 1 -n N -s S {m}', 30, LATE) for m in ('', '-g', '-d')] \
@@ -49,7 +51,7 @@ printf '#!/bin/sh\\nwasmtime run "$0.wasm"; r=$?; [ $r != 134 ] || r=101; exit $
 OFF = '-C debug-assertions=off -C overflow-checks=off'
 share = lambda m: .1 if m.endswith('(wasm)') else 1
 NEEDS = {'abifuzz (wasm)': ['clang', 'wasm-merge', 'wasm-tools', 'wasmtime']}
-NO_O = 'lexfuzz', 'pmfuzz', 'damage', 'checkfuzz', 'lockfuzz', 'ptrfuzz' # the last three choose their options themselves
+NO_O = 'laterfuzz', 'lexfuzz', 'pmfuzz', 'damage', 'checkfuzz', 'lockfuzz', 'ptrfuzz' # the last three choose their options themselves
 def missing(m): return [x for x in NEEDS.get(m, ['wasmtime'] if '(wasm)' in m else []) if not shutil.which(x)]
 class Json:
     """A file that several processes change."""

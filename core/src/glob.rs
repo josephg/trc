@@ -277,7 +277,7 @@ pub struct AType { pub name: u32, pub tr: u32, pub tok: u32 /* after the name */
 pub struct Bound { pub tr: u32, pub args: Ty }
 /// Impl of a trait, over its own parameters. `items`: start in `G::iitems` of its definition of each fn, const and type (+ 1) of the trait, or 0.
 #[derive(Default, Clone, Copy)]
-pub struct TImpl { pub tr: u32, pub args: Ty, pub np: u32, pub b0: u32, pub nb: u32, pub items: u32, pub next: u32, pub tok: u32, pub neg: bool /* `impl !Trait`, of an auto trait: others are not listed */, pub konst: bool, pub rlx: u64 /* parameters with `?Sized` */, pub dfl: bool /* some items are `default`: behind `items` is one more word for each, 1 if it is */, pub par: u32 /* the impl it specializes most closely, + 1 */ }
+pub struct TImpl { pub tr: u32, pub args: Ty, pub np: u32, pub b0: u32, pub nb: u32, pub items: u32, pub next: u32, pub tok: u32, pub neg: bool /* `impl !Trait`, of an auto trait: others are not listed */, pub part: bool /* `default impl`: implements nothing and is not listed; those that specialize it have its items */, pub konst: bool, pub rlx: u64 /* parameters with `?Sized` */, pub dfl: bool /* some items are `default`: behind `items` is one more word for each, 1 if it is */, pub par: u32 /* the impl it specializes most closely, + 1 */ }
 /// A trait item, listed by name.
 #[derive(Clone, Copy)]
 pub struct TItem { pub def: Def, pub tr: u32, pub next: u32, pub n: u32 /* how many there are from here on */ }
@@ -317,7 +317,7 @@ pub const GLOB: u8 = 1; pub const TYPE_ONLY: u8 = 2;
 pub const XCRATE: u8 = 4;
 /// `items`: start of its `n` items in `G::assoc`; `id`: of a trait: its place in `G::timpls`.
 #[derive(Clone, Copy)]
-pub struct Impl { pub module: u32, pub gt: u32, pub lt: u32, pub ty_tok: u32, pub for_tok: u32 /* of a trait: token of `for`, else 0 */, pub items: u32, pub n: u32, pub id: u32, pub neg: bool, pub uns: bool, pub konst: bool, pub inert: bool /* `rustc_drops_only_contents` */ }
+pub struct Impl { pub module: u32, pub gt: u32, pub lt: u32, pub ty_tok: u32, pub for_tok: u32 /* of a trait: token of `for`, else 0 */, pub items: u32, pub n: u32, pub id: u32, pub neg: bool, /** `default impl` */ pub part: bool, pub uns: bool, pub konst: bool, pub inert: bool /* `rustc_drops_only_contents` */ }
 
 impl Obj { /** The address at `off`. */ pub fn reloc(&self, off: usize) -> Option<&(u32, u32, u32)> { self.relocs.binary_search_by_key(&off, |r| r.0 as usize).ok().map(|i| &self.relocs[i]) }
     /** Is one of the `n` bytes from `at` on not set? */ pub fn is_unset(&self, at: u32, n: u32) -> bool { !self.unset.is_empty() && self.unset.get(self.unset.partition_point(|r| r.1 <= at)).is_some_and(|r| r.0 < at + n) } }
@@ -481,7 +481,7 @@ pub struct G {
     /// Libraries that `#[link]` names, see `link::LIB`, and where.
     pub libs: Mutex<Vec<(u32, String, u64)>>,
     /// Are there static libraries, which may call fns of ours?
-    pub has_static: Phase<bool>,
+    pub has_static: Phase<bool>, /** see lint.rs */ pub lint: Phase<crate::lint::Lints>,
     /// May names of crates be in the root besides those of the library: was this one given others, or stands on some?
     pub others: Phase<bool>,
     /// See `ctor_fn`.
@@ -1268,6 +1268,8 @@ impl G {
     pub fn is_box(&self, t: Ty) -> bool { mods(t) == 0 && self.lang[La::BOX as usize] != 0 && matches!(self.tys[t as usize], Tk::App(a, ..) if a == self.lang[La::BOX as usize]) }
     /// What is in a box of type `t`.
     pub fn boxed(&self, t: Ty) -> Ty { let Tk::App(_, s, _) = self.tys[t as usize] else { unreachable!() }; self.tylist[s as usize] }
+    /// The allocator of a box of type `t`, if it must be dropped once the memory is freed: where it is and its type.
+    pub fn box_alloc(&self, t: Ty) -> Option<(i32, Ty)> { self.drop_fields(t).first().map(|&(_, i, a)| (self.field_off(t, i) as i32, a)) }
     /// What to call to drop a box with what is in it. Its `drop` only frees the memory.
     pub fn box_drop(&self, t: Ty, depth: u32) -> u32 {
         let s = self.select(self.lang[La::BOXDROP as usize], t, 0).unwrap();
@@ -1745,7 +1747,7 @@ impl G {
     /// The first impl with item `k` from impl `p` (its number + 1) upwards, and the item, or 0.
     pub fn climb(&self, mut p: u32, k: u32) -> (u32, Def) { loop { let im = &self.timpls[p as usize - 1]; let v = self.iitems[(im.items + k) as usize]; if v != 0 || im.par == 0 { return (p, v); } p = im.par; } }
     /// Is item `k` of an impl `default`?
-    pub fn is_default(&self, im: &TImpl, k: u32) -> bool { im.dfl && { let t = &self.traits[im.tr as usize]; self.iitems[(im.items + t.nf + t.nc + t.nt + k) as usize] != 0 } }
+    pub fn is_default(&self, im: &TImpl, k: u32) -> bool { im.part || im.dfl && { let t = &self.traits[im.tr as usize]; self.iitems[(im.items + t.nf + t.nc + t.nt + k) as usize] != 0 } }
     #[inline(never)]
     fn find_impl(&self, tr: u32, args: Ty, depth: u32) -> Sel {
         if tr == self.lang[La::FUTURE as usize] && self.coro(args).is_some() { return Sel { tr, args, im: VIRT, iargs: NONE }; }
