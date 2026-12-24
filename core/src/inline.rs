@@ -1438,7 +1438,7 @@ impl Inl {
     }
     /// What was stored at `a` + `o`, or loaded from there, in this block, and since then only what is elsewhere for certain was written.
     fn cell(&self, a: Ref, o: u32, t: Ty) -> Option<Ref> {
-        self.s.cells.iter().rev().find(|c| c.a == a && c.o == o && c.ty == t && c.va == self.ver(a) && c.vv == self.ver(c.v)).map(|c| c.v)
+        self.s.cells.iter().rev().find(|c| c.a == a && c.o == o && (c.ty == t || is_int(t) && is_int(c.ty) && kind(self.g, t) == kind(self.g, c.ty)) && c.va == self.ver(a) && c.vv == self.ver(c.v)).map(|c| c.v)
     }
     /// The last instruction stores `v` there.
     fn stored(&mut self, a: Ref, o: u32, t: Ty, v: Ref) {
@@ -1679,6 +1679,7 @@ impl Inl {
                 if v != NOREF && i.ty != NONE { self.had(op::LOAD, i.ty, a, o, ri(at) as u32, v); }
             }
             op::COPY => self.move_(&i),
+            op::FILL if self.fill_word(&i) => {}
             op::RET | op::RETG => { let (x, y) = (self.now(i.a), self.now(i.b)); self.u(x); self.u(y); self.put(i.op, i.x, i.ty, x, y); self.s.dead = true; }
             op::TRAP => { if i.x == 1 && self.nowhere() { return; } self.put(op::TRAP, i.x, 0, i.a, i.b); self.say_old(); self.s.dead = true; }
             op::CHKIDX..=op::CHKNE => {
@@ -1872,6 +1873,28 @@ impl Inl {
     /// Counts the use of an address in a load or store.
     #[inline(always)]
     fn uv(&mut self, a: Ref) { if rk(a) != ADDR { self.u(a); } }
+    /// An array of a few numbers that are all the same is stored as one, as in `usize::from_ne_bytes([x; 8])`: what reads it as one then has it.
+    #[inline(never)]
+    fn fill_word(&mut self, i: &Inst) -> bool {
+        let g = self.g;
+        let [d, off, v, n] = [0, 1, 2, 3].map(|j| self.s.extra[i.a as usize + j]);
+        if i.x != 0 || g.pw != 8 || i.ty == NONE || !is_int(i.ty) || matches!(i.ty, t::I128 | t::U128) || self.is_split(d) { return false; }
+        let k = kind(g, i.ty) & 3;
+        let (word, all) = match n << k { 2 => (t::U16, 0x0101), 4 => (t::U32, 0x0101_0101), 8 => (t::U64, 0x0101_0101_0101_0101u64), _ => return false };
+        if n < 2 { return false; }
+        let small = [t::U8, t::U16, t::U32, t::U64][k as usize];
+        // One bit for each of them.
+        let ones = match k { 0 => all, 1 => all & 0x0001_0001_0001_0001, _ => 0x0000_0001_0000_0001 };
+        let v = self.now(v);
+        let w = if let Some(c) = self.cval(v) { let c = c as u64 & (u64::MAX >> (64 - (8 << k))); self.imm(wrap(c.wrapping_mul(ones) as i64, kind(g, word))) } else {
+            let mut v = v;
+            if i.ty != small && is_signed(i.ty) { self.u(v); v = self.put(op::CAST, 0, small, v, i.ty); }
+            self.u(v); let v = self.put(op::CAST, 0, word, v, small);
+            let m = self.imm(ones as i64); self.u(v); self.put(op::WMUL, 0, word, v, m)
+        };
+        let (a, o) = self.place(d, off); self.uv(a); self.u(w); self.put(op::STORE, o as u16, word, a, w); self.stored(a, o, word, w);
+        true
+    }
     fn move_(&mut self, i: &Inst) {
         let g = self.g;
         let e = i.a as usize;
