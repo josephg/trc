@@ -395,6 +395,7 @@ impl<'g> Fx<'g> {
         let i = self.operand(self.lang(La::INDEX), t, i);
         self.push_ref(e); self.push_val(i);
         let it = self.sh(i.ty());
+        self.tl.by = it;
         let r = self.call_op(self.st, self.lang(La::INDEX), &[t, it], base);
         let e = self.deref(r);
         e
@@ -466,6 +467,7 @@ impl<'g> Fx<'g> {
         self.push_val(a);
         let t = self.sh(a.ty());
         if self.tl_on { self.tl.flush(); }
+        let (from, from_tk) = (self.tl.val, self.tl.val_tk);
         let it = self.call_op(tk, self.lang(La::INTO_ITER), &[t], base);
         let ty = self.sh(it.ty());
         if !self.learn(ty) && self.is_var(ty) { fail(tk, "type annotations needed"); }
@@ -492,7 +494,15 @@ impl<'g> Fx<'g> {
         if self.dr { self.is_variant(p, off, o.ty(), opt.variants + 1, 0); }
         let (ity, p, off) = self.fplace(o.ty(), p, off, self.g.variants[opt.variants as usize + 1].fields);
         self.learn(ity);
-        if self.tl_on { self.tl_scrut(ity, tk, false); }
+        if self.tl_on {
+            self.tl.val = NONE;
+            if from != NONE {
+                let n = self.tl.root(trail::El::Temp, ity);
+                self.tl.put(trail::K::Item, 0, from_tk, n, from);
+                self.tl.made(n, from_tk);
+            }
+            self.tl_scrut(ity, tk, false);
+        }
         let end = std::mem::replace(&mut self.p, pat);
         self.bind_base = mark;
         let b0 = self.pends();

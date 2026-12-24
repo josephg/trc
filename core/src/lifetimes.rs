@@ -39,13 +39,17 @@ pub struct Sig {
 #[derive(Default, Debug)]
 pub struct Fields { pub l: Vec<Pat>, /** As in `Sig`. */ pub outlives: Vec<(u32, u32)>, pub types: Vec<(u32, u32)> }
 
+/// The header of an impl of a trait, in terms of its own parameters: the type, the arguments of the trait, and the associated types by name. `n`: as in `Sig`.
+#[derive(Default, Debug)]
+pub struct Head { pub args: Vec<Pat>, pub items: Vec<(u32, Pat)>, pub n: u32 }
+
 /// What the reader has seen. `starts`: of the types around the cursor, where they began in `l` and in the text. `segs`: types that are done, how deep they were, and
 /// where they are in `l`.
 #[derive(Default)]
-pub struct Record { l: Vec<u32>, tys: Vec<Ty>, starts: Vec<(usize, u32)>, segs: Vec<(usize, usize, usize)>, me: Option<Pat>, item: Option<usize>, /** In a body, where more is left to be found out. */ body: bool }
+pub struct Record { l: Vec<u32>, tys: Vec<Ty>, starts: Vec<(usize, u32)>, segs: Vec<(usize, usize, usize)>, me: Option<Pat>, item: Option<usize>, /** In a body, where more is left to be found out. */ body: bool, /** Where the lifetime of the last object is that has one written. */ own: usize }
 
 #[derive(Default)]
-pub struct Known { sigs: std::collections::HashMap<u32, Option<Rc<Sig>>>, fields: std::collections::HashMap<u32, Option<Rc<Fields>>>, aliases: std::collections::HashMap<usize, Option<Rc<(Pat, Vec<(u32, u32)>)>>>, pub vars: std::collections::HashMap<u32, Rc<(Vec<u8>, Vec<u8>)>> }
+pub struct Known { sigs: std::collections::HashMap<u32, Option<Rc<Sig>>>, fields: std::collections::HashMap<u32, Option<Rc<Fields>>>, aliases: std::collections::HashMap<usize, Option<Rc<(Pat, Vec<(u32, u32)>)>>>, pub vars: std::collections::HashMap<u32, Rc<(Vec<u8>, Vec<u8>)>>, traits: std::collections::HashMap<u32, u8>, heads: std::collections::HashMap<u32, Option<Rc<Head>>> }
 
 impl Record {
     fn put(&mut self, x: u32) { self.l.push(x); }
@@ -69,6 +73,7 @@ impl Fx<'_> {
         let at = self.slo.binders.last().unwrap().own;
         let c = self.slo.rec.as_mut().unwrap();
         let x = c.region(r, name);
+        c.own = at;
         if let Some(y) = c.l.get_mut(at) { *y = x; }
     }
     pub(super) fn record_here(&mut self) { let p = self.p; let c = self.slo.rec.as_mut().unwrap(); c.starts.push((c.l.len(), p)); }
@@ -79,6 +84,12 @@ impl Fx<'_> {
         let c = self.slo.rec.as_mut().unwrap();
         let (at, start) = c.starts.pop().unwrap();
         let deep = c.starts.len();
+        // What the trait asks of all its types comes before what is around the object.
+        let written = std::mem::replace(&mut c.own, usize::MAX) == at;
+        if let (false, Some(tr)) = (written, self.object_of(t)) {
+            match self.trait_lives(tr, 0) { 0 => {} n => if let Some(y) = self.slo.rec.as_mut().unwrap().l.get_mut(at) { *y = if n == 1 { STATIC } else { UNKNOWN }; } }
+        }
+        let c = self.slo.rec.as_mut().unwrap();
         if !plain || regions(&c.l[at..]) != n {
             let said = c.l.split_off(at);
             let parts: Vec<Vec<u32>> = c.segs.iter().filter(|x| x.0 == deep + 1 && x.1 >= at).map(|x| said[(x.1 - at).min(said.len())..(x.2 - at).min(said.len())].to_vec()).collect();
@@ -93,8 +104,43 @@ impl Fx<'_> {
         c.segs.retain(|x| x.0 <= deep);
         c.segs.push((deep, at, c.l.len()));
     }
+    /// The trait of an object.
+    fn object_of(&self, t: Ty) -> Option<u32> {
+        if t == NONE || mods(t) != 0 { return None; }
+        let d = if t & LOCAL != 0 { let Lt::Dyn(d, ..) = self.lk(t) else { return None }; d } else { let Tk::Dyn(d, ..) = self.g.tys[t as usize] else { return None }; d };
+        Some(self.g.shape(d).0).filter(|t| *t != NONE)
+    }
+    /// Does the trait, or one that comes with it, say how long its types live? 0: no, 1: for ever, 2: as long as something else.
+    fn trait_lives(&mut self, tr: u32, depth: u32) -> u8 {
+        if let Some(r) = self.tl.known.traits.get(&tr) { return *r; }
+        let g = self.g;
+        let x = &g.traits[tr as usize];
+        let (mut q, mut deep, mut r) = (x.tok, 0, 0);
+        // `trait T: A + 'a where Self: 'b {`
+        let mut own = true;
+        while !matches!(g.tok(q) & 63, k::LC | k::SEMI | k::EOF) {
+            match g.tok(q) {
+                k::LT => deep += 1,
+                k::SHL => deep += 2,
+                k::GT => deep -= 1,
+                k::SHR => deep -= 2,
+                t if t == kw(s::WHERE) || t == k::COMMA && deep == 0 => own = g.tok(q + 1) == kw(s::SELFTY) && g.tok(q + 2) == k::COLON,
+                t if t & 63 == k::LP => q += t >> 6,
+                t if t & 63 == k::LIFE && deep == 0 && own => r = if t >> 6 == s::STATIC || r == 1 { 1 } else { 2 },
+                _ => {}
+            }
+            q += 1;
+        }
+        if x.state == 0 { crate::trait_bounds(g, tr as usize); }
+        let x = &g.traits[tr as usize];
+        if r != 1 && depth < 20 {
+            for b in g.bounds.slice(x.b0 as usize, x.ns as usize) { if b.tr & BIND == 0 && b.tr != tr { match self.trait_lives(b.tr, depth + 1) { 0 => {} n => r = if n == 1 || r == 1 { 1 } else { 2 } } } }
+        }
+        self.tl.known.traits.insert(tr, r);
+        r
+    }
     /// The slots of a type of which the text says nothing.
-    fn unknown(&self, t: Ty, l: &mut Vec<u32>, tys: &mut Vec<Ty>) {
+    pub(super) fn unknown(&self, t: Ty, l: &mut Vec<u32>, tys: &mut Vec<Ty>) {
         let t = self.sh(t);
         let o = self.opened(t);
         if o.open {
@@ -378,6 +424,56 @@ impl Fx<'_> {
     }
     /// How long the list of a `Pat` is for this type.
     fn entries(&self, t: Ty) -> usize { let o = self.opened(t); if o.open { 1 } else { o.n as usize + o.parts.iter().map(|t| self.entries(*t)).sum::<usize>() } }
+    /// The lifetimes in the impl number `im` of `G::timpls`.
+    pub(super) fn known_head(&mut self, im: u32) -> Option<Rc<Head>> {
+        if let Some(x) = self.tl.known.heads.get(&im) { return x.clone(); }
+        let g = self.g;
+        let r = g.impls.slice(0, g.impls.len()).iter().position(|x| x.for_tok != 0 && x.id == im).and_then(|i| {
+            let mut fx = Fx::new(g);
+            fx.tl.known = std::mem::take(&mut self.tl.known);
+            let r = guard(|| fx.read_head(i, g.timpls[im as usize].tr)).ok().flatten().map(Rc::new);
+            self.tl.known = std::mem::take(&mut fx.tl.known);
+            r
+        });
+        self.tl.known.heads.insert(im, r.clone());
+        r
+    }
+    fn read_head(&mut self, i: usize, tr: u32) -> Option<Head> {
+        let g = self.g;
+        let x = &g.impls[i];
+        self.reset();
+        self.module = x.module;
+        if x.gt != 0 { self.generics(x.gt, 0, false); }
+        self.start_record(&[x.lt], Some(i));
+        let mut r = Head::default();
+        self.p = x.for_tok + 1;
+        let me = self.ty_unsized();
+        self.self_ty = me;
+        r.args.push(self.recorded());
+        self.slo.rec.as_mut().unwrap().me = Some(r.args[0].clone());
+        if g.traits[tr as usize].np > 1 {
+            // Behind the last name of the path.
+            let mut q = x.ty_tok;
+            while g.tok(q) != k::LT { if q >= x.for_tok { return None; } q += 1; }
+            self.p = q + 1;
+            loop {
+                if self.t() & 63 == k::LIFE { self.p += 1; } else { self.ty_unsized(); r.args.push(self.recorded()); }
+                if !self.eat(k::COMMA) || self.p >= x.for_tok || self.t() == k::GT { break; }
+            }
+            // Those that are left out have defaults.
+            if r.args.len() != g.traits[tr as usize].np as usize { return None; }
+        }
+        for it in g.items(x) {
+            if dk(it.1) != d::ATYPE || g.tok(di(it.1) as u32) != k::EQ { continue; }
+            self.p = di(it.1) as u32 + 1;
+            self.ty_unsized();
+            let p = self.recorded();
+            r.items.push((it.0, p));
+        }
+        r.n = self.slo.binders[0].n + 1;
+        self.end_record();
+        Some(r)
+    }
     /// The lifetimes in the types of the fields of `a`, in the order of `G::fields` from `Adt::f0` on.
     pub(super) fn known_fields(&mut self, a: u32) -> Option<Rc<Fields>> {
         if let Some(x) = self.tl.known.fields.get(&a) { return x.clone(); }

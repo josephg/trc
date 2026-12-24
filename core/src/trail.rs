@@ -69,6 +69,8 @@ pub enum K {
     Call,
     /// The type at the token `ty` was written for the place `node`.
     Told,
+    /// The value `node` is one that the iterator `ty` gives.
+    Item,
     /// Taken back.
     Nothing,
 }
@@ -199,6 +201,10 @@ pub struct Trail {
     pub calls: Vec<Called>,
     /// Which parameter is in which place.
     pub params: Vec<(u32, u32)>,
+    /// That of the last index by an own `Index`.
+    pub by: Ty,
+    /// The type of the index that leads to a place.
+    pub indices: std::collections::HashMap<u32, Ty>,
     pub known: lifetimes::Known,
 }
 impl Trail {
@@ -211,6 +217,7 @@ impl Trail {
         self.vars.clear();
         self.calls.clear();
         self.params.clear();
+        self.indices.clear();
         self.pend = None;
         self.val = NONE;
         (self.quiet, self.clos, self.own) = (0, 0, 0);
@@ -443,6 +450,7 @@ impl Fx<'_> {
             _ => false,
         };
         self.tl.go(if one { El::Index } else { El::Over }, ty);
+        if let (false, Some(p)) = (one, self.tl.pend) { let by = self.tl.by; self.tl.indices.insert(p.node, by); }
     }
     /// Is the operand `e` a value? Then the place noted last was a part of it.
     #[cold]

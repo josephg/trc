@@ -217,7 +217,7 @@ impl Fx<'_> {
     #[cold]
     pub(super) fn bind_names(&mut self, q: u32) {
         let end = self.g.skip_angles(q);
-        let l: Vec<u32> = (q + 1..end).map(|i| self.g.tok(i)).filter(|t| t & 63 == k::LIFE).map(|t| t >> 6).collect();
+        let l: Vec<u32> = (q + 1..end).map(|i| self.g.tok(i)).filter(|t| t & 63 == k::LIFE && t >> 6 != s::STATIC).map(|t| t >> 6).collect();
         // Those in bounds were or will be declared.
         let names = &mut self.slo.binders.last_mut().unwrap().names;
         let from = names.len();

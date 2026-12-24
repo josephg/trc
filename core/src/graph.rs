@@ -153,13 +153,15 @@ pub struct Maker<'a, 'g> {
     pub early: Vec<(u32, String)>,
     /// What is not understood: no error of this body counts.
     pub gaps: Vec<(u32, &'static str)>,
+    /// How many associated types are being looked up, one in another.
+    pub deep: u32,
 }
 
 impl<'a, 'g> Maker<'a, 'g> {
     pub fn new(fx: &'a mut Fx<'g>) -> Self {
         let (nodes, g) = (std::mem::take(&mut fx.tl.nodes), fx.g);
         let s = std::mem::take(&mut fx.tl.spare);
-        let mut m = Maker { fx, g, nodes, gr: s.gr.anew(), cur: 0, dead: false, frames: s.frames, exits: vec![], outs: vec![], cond: Cond::default(), logic: vec![], alts: vec![], fails: vec![], before: 0, arm: 0, first: 0, last: 0, kept: vec![], shape: vec![], bound: s.bound, tested: vec![], guard: vec![], done: s.done, flow: s.flow, parts: false, early: vec![], gaps: vec![] };
+        let mut m = Maker { fx, g, nodes, gr: s.gr.anew(), cur: 0, dead: false, frames: s.frames, exits: vec![], outs: vec![], cond: Cond::default(), logic: vec![], alts: vec![], fails: vec![], before: 0, arm: 0, first: 0, last: 0, kept: vec![], shape: vec![], bound: s.bound, tested: vec![], guard: vec![], done: s.done, flow: s.flow, parts: false, early: vec![], gaps: vec![], deep: 0 };
         m.types();
         m
     }
@@ -563,7 +565,7 @@ impl<'a, 'g> Maker<'a, 'g> {
                 self.capture(&mut gr, o.tk);
                 self.done.push(gr);
             }
-            K::Give | K::Lend | K::Call | K::Told | K::Nothing => {}
+            K::Give | K::Lend | K::Call | K::Told | K::Item | K::Nothing => {}
         }
     }
     fn leave(&mut self, tk: u32) {

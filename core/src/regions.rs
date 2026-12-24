@@ -130,6 +130,7 @@ impl Maker<'_, '_> {
                 K::Call => self.called(s, e.node as usize, e.tk),
                 K::Bind => self.bound(s, e),
                 K::Told => self.told(s, sig, e),
+                K::Item => self.item(s, e),
                 _ => {}
             }
         }
@@ -192,7 +193,7 @@ impl Maker<'_, '_> {
         if n == NONE { return None; }
         if let Some(x) = s.of.get(&n) { return x.clone(); }
         let (x, ty) = (self.nodes[n as usize], self.ty(n));
-        let r = if ty == NONE { None } else if x.par == NONE || x.el == El::Over { Some(self.new_lives(s, ty)) } else {
+        let r = if ty == NONE { None } else if x.par == NONE { Some(self.new_lives(s, ty)) } else if x.el == El::Over { Some(self.over(s, n, ty)) } else {
             let up = self.held(s, x.par);
             up.and_then(|up| self.part(s, &up, x.el, ty))
         };
@@ -241,10 +242,89 @@ impl Maker<'_, '_> {
                 Slot::Region(x) if x >= BOUND => l.push(x),
                 Slot::Region(x) => l.push(*own.get(x as usize - 1)?),
                 Slot::Param(i) => l.extend(*parts.get(i as usize)?),
-                Slot::Proj(i) => { let t = self.known_as(p.tys[i as usize], args)?; s.lost += 1; l.extend((0..self.g.life_slots(t)).map(|_| UNKNOWN)); }
+                Slot::Proj(i) => l.extend(self.projected(s, p.tys[i as usize], own, parts, args)?),
             }
         }
         Some(l)
+    }
+    /// The slots of the associated type `t` of an item, for these arguments.
+    fn projected(&mut self, s: &mut Lives, t: Ty, own: &[u32], parts: &[&[u32]], args: &[Ty]) -> Option<Vec<u32>> {
+        let whole = self.known_as(t, args)?;
+        let n = self.g.life_slots(whole);
+        if n == 0 { return Some(vec![]); }
+        s.lost += 1;
+        let none = Some(vec![UNKNOWN; n as usize]);
+        let Tk::Proj(it, a) = (if mods(t) == 0 { self.g.tys[t as usize] } else { Tk::Prim }) else { return none };
+        if self.deep > 8 || self.g.atys[it as usize].np != 0 { return none; }
+        let mut l = vec![];
+        for t in self.g.trargs(self.g.atys[it as usize].tr, &a).to_vec() {
+            let mut p = Pat::default();
+            self.fx.unknown(t, &mut p.l, &mut p.tys);
+            let (Some(ty), Some(x)) = (self.known_as(t, args), self.put_in(s, &p, own, parts, args)) else { return none };
+            l.push(Full { ty, l: x.into() });
+        }
+        let r = self.project(s, it, &l);
+        match r { Some(r) if r.len() == n as usize => { s.lost -= 1; Some(r) } _ => none }
+    }
+    /// The slots of the associated type `it` that the impl for these types gives.
+    fn project(&mut self, s: &mut Lives, it: u32, of: &[Full]) -> Option<Vec<u32>> {
+        let g = self.g;
+        let tr = g.atys[it as usize].tr;
+        let types: Vec<Ty> = of.iter().map(|x| x.ty).collect();
+        let args = if types.len() == 1 { types[0] } else { g.intern_tuple(&types) };
+        let x = guard(|| g.select(tr, args, 0)).ok()??;
+        let im = x.im.checked_sub(1)?;
+        let head = self.fx.known_head(im)?;
+        let params = g.tuple_of(x.iargs).to_vec();
+        let mut own = vec![UNKNOWN; head.n as usize];
+        let mut parts: Vec<Vec<u32>> = params.iter().map(|t| vec![UNKNOWN; g.life_slots(*t) as usize]).collect();
+        for (p, f) in head.args.iter().zip(of) {
+            let mut at = 0;
+            for x in &p.l {
+                match slot(*x) {
+                    Slot::Region(i) => { if let Some(o) = own.get_mut((i as usize).wrapping_sub(1)) { *o = *f.l.get(at)?; } at += 1; }
+                    Slot::Param(i) => { let q = parts.get_mut(i as usize)?; let n = q.len(); *q = f.l.get(at..at + n)?.to_vec(); at += n; }
+                    Slot::Proj(i) => { let t = self.known_as(p.tys[i as usize], &params)?; at += g.life_slots(t) as usize; }
+                }
+            }
+            if at != f.l.len() { return None; }
+        }
+        let p = &head.items.iter().find(|x| x.0 == g.atys[it as usize].name)?.1;
+        let parts: Vec<&[u32]> = parts.iter().map(|x| &x[..]).collect();
+        self.deep += 1;
+        let r = self.put_in(s, p, &own, &parts, &params);
+        self.deep -= 1;
+        r
+    }
+    /// The type of an associated type of `tr`, its first one, for the types of `of`.
+    fn first_type(&mut self, s: &mut Lives, tr: La, of: &[Full], ty: Ty) -> Option<Full> {
+        let it = self.g.traits[self.fx.lang(tr) as usize].t0;
+        let l = self.project(s, it, of)?;
+        (l.len() as u32 == self.g.life_slots(ty)).then_some(Full { ty, l: l.into() })
+    }
+    /// The place `n`, of type `ty`, to which an own `Deref` or `Index` leads.
+    fn over(&mut self, s: &mut Lives, n: u32, ty: Ty) -> Full {
+        if self.g.life_slots(ty) == 0 { return Full { ty, l: [].into() }; }
+        let by = self.fx.tl.indices.get(&n).copied();
+        let known = self.held(s, self.nodes[n as usize].par).and_then(|up| {
+            let Some(by) = by else { return self.first_type(s, La::DEREF, &[up], ty) };
+            let by = self.full(by);
+            if by == NONE { return None; }
+            let by = self.new_lives(s, by);
+            self.first_type(s, La::INDEX, &[up, by], ty)
+        });
+        known.unwrap_or_else(|| { s.lost += 1; self.new_lives(s, ty) })
+    }
+    /// A value of an iterator.
+    fn item(&mut self, s: &mut Lives, e: &Ev) {
+        let (Some(a), Some(b)) = (self.held(s, e.ty), self.held(s, e.node)) else { return };
+        let name = self.g.atys[self.g.traits[self.fx.lang(La::ITERATOR) as usize].t0 as usize].name;
+        let tr = &self.g.traits[self.fx.lang(La::INTO_ITER) as usize];
+        let Some(it) = (tr.t0..tr.t0 + tr.nt).find(|i| self.g.atys[*i as usize].name == name) else { return };
+        match self.project(s, it, &[a]) {
+            Some(l) if l.len() == b.l.len() => { let a = Full { ty: b.ty, l: l.into() }; self.relate(s, &a, &b, CO, e.tk, Why::Boring); }
+            _ => s.lost += 1,
+        }
     }
     /// The type `t` in terms of an item, for these arguments.
     fn known_as(&mut self, t: Ty, args: &[Ty]) -> Option<Ty> {
@@ -329,7 +409,7 @@ impl Maker<'_, '_> {
             crate::ceval::fields(g, id);
             let x = &g.adts[id as usize];
             let (n, np) = (if x.lt == 0 { 0 } else { g.lifes_of(x.lt).len() }, x.np as usize);
-            let fixed = if id == g.lang[La::PHANTOM as usize] { Some(CO) } else if id == g.lang[La::UNSAFE_CELL as usize] || self.fx.known_fields(id).is_none() { Some(INV) } else { None };
+            let fixed = if id == g.lang[La::PHANTOM as usize] { Some(CO) } else if id == g.lang[La::UNSAFE_CELL as usize] { Some(INV) } else if self.fx.known_fields(id).is_none() { Some(CO) } else { None };
             now.insert(id, Rc::new((vec![fixed.unwrap_or(0); n], vec![fixed.unwrap_or(0); np])));
             if fixed.is_some() { continue; }
             for f in g.fields.slice(x.f0 as usize, x.nf as usize) { adts_in(g, f.ty, &mut |b| if !all.contains(&b) && !self.fx.tl.known.vars.contains_key(&b) { all.push(b) }); }
@@ -345,14 +425,14 @@ impl Maker<'_, '_> {
                     let mut l = vec![];
                     let vars = &self.fx.tl.known.vars;
                     variances(g, f.ty, CO, true, &mut |a| now.get(&a).or_else(|| vars.get(&a)).unwrap().clone(), &mut l);
-                    // What cannot be followed may do anything.
-                    if l.len() != p.l.len() { r.0.fill(INV); r.1.fill(INV); break; }
+                    // In doubt only the relation that nearly all have.
+                    if l.len() != p.l.len() { for x in r.0.iter_mut().chain(&mut r.1) { *x |= CO; } break; }
                     for (x, v) in p.l.iter().zip(l) {
                         match slot(*x) {
                             Slot::Region(x) if x == STATIC || x >= BOUND => {}
                             Slot::Region(x) => if let Some(y) = r.0.get_mut(x as usize - 1) { *y |= v; },
                             Slot::Param(i) => if let Some(y) = r.1.get_mut(i as usize) { *y |= v; },
-                            Slot::Proj(i) => { self.all_params(p.tys[i as usize], &mut |i| if let Some(y) = r.1.get_mut(i as usize) { *y = INV; }); r.0.fill(INV); }
+                            Slot::Proj(i) => self.all_params(p.tys[i as usize], &mut |i| if let Some(y) = r.1.get_mut(i as usize) { *y = INV; }),
                         }
                     }
                 }
