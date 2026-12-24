@@ -1087,6 +1087,7 @@ impl<'g> X<'g> {
             // What another macro made must not hide anything from code outside of it.
             // One that an expansion in this fn defines may be on both lists.
             let twice = |m: *const Macro, n: *const Macro| { if !m.is_null() && unsafe { (*m).open != (*n).open } { fail(q, format!("`{}` is ambiguous", g.name(sym))); } };
+            let or = |a: *const Macro, b| if a.is_null() { b } else { a };
             let mut found: *const Macro = std::ptr::null();
             while l != 0 { let x = &self.locals[l as usize - 1]; if x.m.name == sym { twice(found, &*x.m); found = &*x.m; if x.m.depth <= self.depth { return (found, q, q + 2); } } l = x.prev; }
             let (mut h, depth) = match self.scope {
@@ -1102,8 +1103,10 @@ impl<'g> X<'g> {
             let c = &self.known[(sym ^ h.wrapping_mul(37)) as usize % KNOWN];
             if found.is_null() && c.get().0 == key { return self.real(c.get().1, q); }
             while h != 0 { let x = macs.scopes[h as usize - 1]; if x.0 == sym { let m = g.mac_of(x.1 as usize); twice(found, m); found = m; if m.depth <= depth { break; } } h = x.2; }
+            // Only one that a macro has made: that must not hide anything.
+            if h == 0 && !found.is_null() && self.module >= *g.root { let mut m = self.module; loop { twice(found, or(global(g.names.get(m, MACSYM | sym).ty), found)); if !g.modules[m as usize].block { break; } m = g.modules[m as usize].parent; } twice(found, or(global(self.around(sym)), found)); }
             if found.is_null() && !self.uses.is_empty() { found = global(self.by_use(sym)); }
-            if found.is_null() { found = global(g.lexical(self.module, MACSYM | sym, 0)); if found.is_null() && (*macs.uses || self.module < *g.root) { found = global(g.names.get(g.crate_of(self.module), EXT | MACSYM | sym).ty); } if found.is_null() { let p = g.prel_in(self.module); if p != 0 && p != NONE { found = global(g.lookup(p, MACSYM | sym, 0)); } } if found.is_null() && (q >= X0 || !g.name(sym).starts_with("__") || crate::inside()) { found = core(); } if !found.is_null() && g.feat(BARE) && !self.in_bare(q) { found = std::ptr::null(); } }
+            if found.is_null() { found = global(g.lexical(self.module, MACSYM | sym, 0)); if !found.is_null() && self.module >= *g.root { self.sure(sym, q); } if found.is_null() && (*macs.uses || self.module < *g.root) { found = global(g.names.get(g.crate_of(self.module), EXT | MACSYM | sym).ty); } if found.is_null() { let p = g.prel_in(self.module); if p != 0 && p != NONE { found = global(g.lookup(p, MACSYM | sym, 0)); } } if found.is_null() && (q >= X0 || !g.name(sym).starts_with("__") || crate::inside()) { found = core(); } if !found.is_null() && g.feat(BARE) && !self.in_bare(q) { found = std::ptr::null(); } }
             // While items are collected, more may become known; and whether one made by a macro may be meant depends on where.
             if self.scope.is_none() && !found.is_null() && unsafe { &*found }.depth == 0 { c.set((key, found)); }
             found
@@ -1117,6 +1120,35 @@ impl<'g> X<'g> {
             if dk(x) == d::MOD { global(g.mac_at(di(x) as u32, sym, from, q).0) } else { std::ptr::null() }
         };
         self.real(m, q)
+    }
+    /// The macro that every module has: by `#[macro_use]`, of the prelude, or built in.
+    #[cold]
+    fn around(&self, sym: u32) -> Def {
+        let g = self.g;
+        let mut x = g.names.get(*g.root, EXT | MACSYM | sym).ty;
+        if x == 0 { let p = g.prel_in(self.module); if p != 0 && p != NONE { x = g.lookup(p, MACSYM | sym, 0); } }
+        if x == 0 { x = g.names.get(CORE, MACSYM | sym).ty; }
+        x
+    }
+    /// A macro from a glob import must not hide another one.
+    #[cold]
+    fn sure(&self, sym: u32, q: u32) {
+        let (g, mut m, mut found) = (self.g, self.module, 0);
+        loop {
+            let own = g.names.get(m, MACSYM | sym).ty;
+            // One that a macro has made, by an import or as it is, counts as little as one from a glob.
+            if own != 0 && found == 0 && (dk(own) != d::MACRO || q >= X0 || match (0..g.imports.len()).find(|i| g.imports[*i].module == m && g.imports[*i].name == sym) { Some(i) => g.imports[i].tok, None => g.mac_of(di(own)).open } < X0) { return; }
+            if own != 0 && found == 0 && g.modules[m as usize].globs != 0 { let y = g.lookup_globs::<false, false>(m, MACSYM | sym, 0, m).0; if y != 0 && y != own { fail(q, format!("`{}` is ambiguous: a macro has made one of this name", g.name(sym))); } }
+            let x = if own != 0 { own } else { g.lookup(m, MACSYM | sym, 0) };
+            if own == 0 && x != 0 && g.modules[m as usize].globs != 0 && g.clash_of(m, MACSYM | sym, 0) { fail(q, format!("`{}` is ambiguous: several glob imports have something of this name", g.name(sym))); }
+            if dk(x) == d::MACRO { if found == 0 { found = x; } else if x != found { fail(q, format!("`{}` is ambiguous", g.name(sym))); } }
+            if !g.modules[m as usize].block { break; }
+            m = g.modules[m as usize].parent;
+        }
+        // The library has some of its macros more than once.
+        if found == 0 || di(found) < g.base.macs as usize { return; }
+        let x = self.around(sym);
+        if dk(x) == d::MACRO && x != found { fail(q, format!("`{}` is ambiguous", g.name(sym))); }
     }
     /// May the name at `q`, which is not qualified, be a macro of the library, whatever `#![no_implicit_prelude]` says? Those that are built in are, and in edition 2015 all.
     #[cold]

@@ -712,6 +712,7 @@ impl Fx<'_> {
         inner.clear();
         self.whalf.0 = NOREF;
         let (outer, n0) = (replace(&mut self.b, inner), self.pclos.len());
+        let ghost = replace(&mut self.ghost, false);
         let saved = (replace(&mut self.ret, ret), self.rdst, self.gret, take(&mut self.loopstack), take(&mut self.cx), (self.block_start, self.last_call, self.last_side, self.dead, self.div, self.nostruct, self.cmode, self.kctx), self.tagc, self.bind_base);
         let up = (self.incl, self.fast, self.vbase, { let x = self.npool.pop().unwrap_or_default(); replace(&mut self.notes, x) });
         let about = self.other_body();
@@ -762,7 +763,7 @@ impl Fx<'_> {
         self.whalf.0 = NOREF; self.this_body(about);
         let body = replace(&mut self.b, outer);
         let chains = match outer_d { Some((d, dr)) => { let c = take(&mut self.d.chains); self.d = d; self.dr = dr; c } None => vec![] };
-        (self.ret, self.rdst, self.gret, self.loopstack, self.cx, (self.block_start, self.last_call, self.last_side, self.dead, self.div, self.nostruct, self.cmode, self.kctx), self.tagc, self.bind_base) = saved; self.kclo = kclo;
+        (self.ret, self.rdst, self.gret, self.loopstack, self.cx, (self.block_start, self.last_call, self.last_side, self.dead, self.div, self.nostruct, self.cmode, self.kctx), self.tagc, self.bind_base) = saved; self.ghost = ghost; self.kclo = kclo;
         let used = replace(&mut self.notes, up.3);
         self.npool.push(used);
         (self.incl, self.fast, self.vbase) = (up.0, up.1, up.2);
@@ -796,7 +797,7 @@ impl Fx<'_> {
                 self.raw(op::RET, 0, 0, a, b);
             }
         }
-        self.dead = true;
+        (self.dead, self.ghost) = (true, false);
     }
     /// The place of variable `i` of the enclosing body, a parameter of an `async fn`, which goes into the future even if it is not used.
     pub(super) fn argument(&mut self, i: u32) -> V { let e = self.slow_var(i); if let L(r, _) = e.v() { self.notes.uses.push((r, 0, MOVE_, e.ty())); } e.v() }
