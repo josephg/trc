@@ -879,7 +879,7 @@ impl G {
             let mut n = q - 1; while g.tok(n - 1) != kw(s::FN) { n -= 1; }
             let n = g.srcpos(n);
             let (line, col) = g.place(n);
-            l.push(TestFn { f, at: p, name, flags: what, why: vec![], expected: vec![], file: g.shown_path(g.cut(n).map_or(&g.path, |c| &c.file.path), n).to_string(), line, col });
+            l.push(TestFn { f, at: p, name, flags: what, why: vec![], expected: vec![], file: g.shown_path(g.cut(n).map_or(&g.path, |c| &c.file.path), n).to_string(), line, col, end: col + g.name(x.name).chars().count() });
         }
         for &(p, what) in at.iter().filter(|x| x.1 & 3 != 0) {
             let Some(q) = fn_behind(g, p) else { continue }; let Some(t) = l.iter_mut().find(|t| g.fns[t.f as usize].sig == q) else { continue };

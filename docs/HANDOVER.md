@@ -27,7 +27,7 @@ of the log and into the baselines (`rules3`): raise it with each change of the r
     borrow checking on. That is room for features, not a reason to stop measuring.
   - Where the spec is unclear, rustc's source decides: `~/3rdparty/rust` (read-only for us; 1.103 development version, our oracle is the installed rustc).
   - Goal: pass more or less all relevant upstream tests: `tests/ui` and the library tests of rustc, tests of gccrs and other ports.
-  - The borrow checker comes late: users have `cargo check`, and it changes nothing in what a program does. Porting, vendoring or using rustc's is fine. Leave it out of benchmarks for now.
+  - The borrow checker was to come late, as it changes nothing in what a program does. Since 24 Dec 2026 it is being built: moves, initialisation and mutability first, then lifetimes in types (design in docs/research/borrowck.md), then rustc's NLL. It can be turned off. Porting, vendoring or using rustc's is fine. Leave it out of benchmarks for now.
 
 ## Order of work (approved 2026-12-22)
 Goal: Rust's real standard library, preprocessed into a mapped blob with bodies compiled on demand (docs/research/next-features.md).
