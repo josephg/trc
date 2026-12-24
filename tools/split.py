@@ -19,6 +19,8 @@ def one(x):
     else: os.mkdir(d); s = d + '/main.rs'; shutil.copy(f, s)
     t = open(s, encoding='utf8', errors='surrogateescape', newline='').read()
     flags = next((shlex.split(l[9:]) for l in t.splitlines()[:4] if l.startswith('// flags:')), [])
+    # These begin elsewhere than in `main`: they cannot be a library.
+    if re.search(r'#\[rustc_main\]|\bno_main\b', t): shutil.rmtree(d); return None
     # What a `use` brings has to be seen by the program.
     if not re.search(r'(?m)^(?:pub )?fn main\s*\(', t): t, used = re.subn(r'(?m)^use (?=.*(?: as main|\*);)', 'pub use ', t)
     else: used = 0
