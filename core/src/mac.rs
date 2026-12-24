@@ -412,6 +412,8 @@ impl Skim<'_> {
                 k::IDENT if self.t(q + 1) == k::COLON => self.bounds(q + 2),
                 _ => self.ty(q, false),
             };
+            // `Box<Trait + Send>` without `dyn`
+            if self.t(q) == k::PLUS { q = self.bounds(q + 1); }
             if self.t(q) == k::COMMA { q += 1; } else if !matches!(self.t(q), k::GT | k::SHR | k::GE | k::SHREQ) { fail(q, "expected `,` or `>`"); }
         }
         self.gt(q)
@@ -635,6 +637,10 @@ impl G {
     }
     /// Without `+`.
     pub fn skip_ty(&self, q: u32) -> u32 { Skim { g: self, half: false, eq: false, halfo: false, cmp: false }.ty(q, false) }
+    /// The end of the path of an expression at `q`.
+    pub fn skip_path(&self, q: u32) -> u32 { Skim { g: self, half: false, eq: false, halfo: false, cmp: false }.path(q, false) }
+    /// The end of the pattern at `q`, without alternatives.
+    pub fn skip_pat(&self, q: u32) -> u32 { Skim { g: self, half: false, eq: false, halfo: false, cmp: false }.pat(q, false) }
     pub fn skip_expr(&self, q: u32) -> u32 { Skim { g: self, half: false, eq: false, halfo: false, cmp: false }.expr(q, false) }
     /// The end of the match arm at `q`, which is cut out, with its comma.
     pub fn skip_arm(&self, q: u32, end: u32) -> u32 {
