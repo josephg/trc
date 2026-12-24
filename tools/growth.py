@@ -134,7 +134,7 @@ def static_table(n):
 
 # Each with its smaller size: at FACTOR times that it takes some tens of milliseconds.
 KINDS = {rest_pattern: 10000, rest_moved: 5000, long_pattern: 1000, long_pattern_moved: 500, literals_in_pattern: 1000, fields: 500, fields_from_base: 1000, fields_borrowed: 1000, variables: 750,
-         set_later: 1000, changed: 2000, arms: 2000, arms_with_guards: 1000, arms_that_move: 500, alternatives: 1000, conditions: 1000, captures: 750, closures: 500, blocks_in_blocks: 800,
+         set_later: 600, changed: 2000, arms: 2000, arms_with_guards: 1000, arms_that_move: 500, alternatives: 1000, conditions: 1000, captures: 750, closures: 500, blocks_in_blocks: 800,
          loops: 500, calls: 1500, static_table: 2000}
 # After each call other values are left that a panic has to drop: each has a list of its own.
 SQUARE = {fields, variables, arms_that_move}

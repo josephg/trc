@@ -890,7 +890,7 @@ impl Fx<'_> {
                             let l = left!(path, cur);
                             if asy { let (a, u) = cur.split_at_mut(w); below(path, &mut |q| { set(a, q, false); set(u, q, true); }); }
                             if l.len() == 1 && l[0].1 != ST_LIVE { (x.x, x.b) = (DF_FLAG as u32, l[0].1); }
-                            else if l.len() > 1 { let at = match sets.get(&l) { Some(s) => *s, None => { let at = b.extra.len() as u32; b.extra.push(l.len() as u32); for x in &l { b.extra.extend([x.0, x.1]); } sets.insert(l, at); at } }; (x.x, x.b) = (DF_OPEN as u32, at); }
+                            else if l.len() > 1 { let at = match sets.get(&l) { Some(s) => *s, None => { let at = b.extra.len() as u32; b.extra.push(l.len() as u32); for x in &l { b.extra.extend([x.0, x.1]); } sets.insert(l.clone(), at); at } }; (x.x, x.b) = (DF_OPEN as u32, at); }
                             there = !l.is_empty();
                         }
                         if there { ns.push(x); }
