@@ -1422,7 +1422,8 @@ impl G {
         let l = self.tylist.slice(a as usize, n as usize);
         let r = if whole == args { self.subst(v - 1, l) } else { self.subst(v - 1, &[l, self.tuple_of(self.own_split(it, whole).1)].concat()) };
         DEPTH.set(DEPTH.get() - 1);
-        self.appoff.publish(p as usize, r + 1);
+        // Nor is it noted if a part of it stays as it is.
+        if *self.ready != 1 || !self.hasj(r) { self.appoff.publish(p as usize, r + 1); }
         Some(self.known(r))
     }
     // ---- opaque types
