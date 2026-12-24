@@ -5693,8 +5693,18 @@ impl<'g> Fx<'g> {
             let e = self.expr(if n < free { NONE } else { el }, if fwd { d } else { ND });
             if std::mem::take(&mut self.none) { if !self.eat(k::COMMA) && self.p != end { self.err("expected `,` or `]`"); } continue; }
             if code { if n == 0 { code = self.is_code(e.ty()); } else { if let Some(t) = self.raised(el, e.ty()) { el = t; } code = false; } }
-            let e = if n == 0 && self.is_var(el) && !matches!(self.t() & 63, k::SEMI) { self.decay(e) } else { e };
+            let e = if n == 0 && self.is_var(el) && self.p != end && !matches!(self.t() & 63, k::SEMI) && self.at_clo_in(e0) { self.decay(e) } else { e };
             let (w, f) = (self.sh(el), self.sh(e.ty()));
+            // Fn items that are not all the same one: pointers, from the first on.
+            if n != 0 && open && w != f && self.is_code(w) && (self.is_code(f) && self.same(w, f) == 0 || mods(f) == 0 && matches!(self.lk_any(f), Lt::FnPtr(_))) {
+                let ptr = self.reify(E::new(w, V::Unit)).ty();
+                // One that is safe becomes unsafe for the second.
+                let ptr = if n == 1 { self.raised(ptr, f).unwrap_or(ptr) } else { ptr };
+                self.rewind(&mark);
+                self.d.ext = ext; self.nostruct = ns;
+                self.lt.push(Lt::Array(ptr, 0));
+                return self.array_(LOCAL | (self.lt.len() as u32 - 1), dst, 0);
+            }
             let e = if n != 0 && open && w != f && mods(w) != 0 && mods(f) != 0 {
                 let e = self.rv(e);
                 match self.coerce_refs(e, w, f) {
@@ -5722,6 +5732,7 @@ impl<'g> Fx<'g> {
                 let val = match e.v() { S(r) => r, Done => self.addr(d.p, d.off), M(p, o) => self.addr(p, o), F(..) => { let t = self.memlocal(el); self.put(t, e); t.p } _ => self.imm(0) };
                 if e.v() != Unit && !self.uninit(t0) { self.u(d.p); self.u(val); let x = self.b.extra.len() as u32; self.b.extra.extend([d.p, d.off, val, cnt]); let byref = !matches!(e.v(), S(_)) as u16; self.raw(op::FILL, byref, el, x, 0); }
                 if self.dr && cnt == 0 && !anew && !self.cast_const(e0, shut) { self.drop_unused(e.typed(el)); }
+                if cnt == 0 && self.g.tok(e0) == kw(s::CONST) { self.unmade(t0, e0); }
                 n = cnt;
                 break;
             }
@@ -5739,6 +5750,13 @@ impl<'g> Fx<'g> {
         let now = self.pos();
         if now - mark.n >= crate::arrays::FEW && !self.cmode && !self.dead && { let i = &self.b.insts[now as usize - 1]; i.op == op::STORE && matches!(rk(i.b), IMM | BIG | OBJ | TMP) || i.op == op::COPY } && self.g.opt.has(crate::opt::ARRAYS) { self.b.arrs.push(crate::arrays::Arr { a: mark.n, b: now, l0, to: ds.p, off: ds.off, ty }); }
         E::new(ty, v)
+    }
+    /// `[const { .. }; 0]` does not ask for the value, which need not exist. The code is from `t0` on, the text from `e0` on.
+    #[cold]
+    fn unmade(&mut self, t0: u32, e0: u32) {
+        for i in &mut self.b.insts[t0 as usize..] { i.op = op::NOP; }
+        self.roots.retain(|r| ri(r.0) < t0 as usize);
+        for c in &mut self.iconsts { if c.tok >= e0 { c.off = true; } }
     }
     /// Has all code from `t0` on only called `MaybeUninit::uninit`? Then it goes: there is nothing to write in `[MaybeUninit::uninit(); N]`, of which formatting has many.
     fn uninit(&mut self, t0: u32) -> bool {

@@ -15,6 +15,8 @@ pub const TEXT: usize = 1 << 28;
 /// Expansions within expansions, as many as rustc allows.
 /// In a captured range: its first (last) token is the second (first) half of a `>>`.
 const HALF: u32 = 1 << 31;
+/// With `HALF`: the token is a `>>=`, split into `>`, `>` and `=`, and both of the first are used up here.
+const BOTH: u32 = 1 << 30;
 pub const GLOBAL: u32 = (1 << 26) - 1;
 /// In place of that for a `macro`, plus its module: names in its body mean what they do there.
 pub const HYGIENIC: u32 = 1 << 25;
@@ -301,6 +303,8 @@ fn blocklike(t: u32) -> bool { matches!(t & 63, k::LC | k::LIFE) || t & 63 == k:
 struct Skim<'g> { g: &'g G, half: bool /* the first `>` of the `>>`, `>=` or `>>=` at the cursor is used up */, eq: bool /* both of the `>>=` are */, halfo: bool /* same for `<<` */, cmp: bool /* was the last expression a comparison? */ }
 impl Skim<'_> {
     #[inline]
+    /// What of the token at the cursor is used up, for a captured range.
+    fn used(&self) -> u32 { if self.eq { HALF | BOTH } else if self.half { HALF } else { 0 } }
     fn t(&self, q: u32) -> u32 { let t = self.g.tok(q); if t == k::SHR && self.half { k::GT } else if t == k::SHL && self.halfo { k::LT } else if self.half && matches!(t, k::GE | k::SHREQ) { if t == k::GE || self.eq { k::EQ } else { k::GE } } else { t } }
     fn group(&self, q: u32) -> u32 { q + (self.g.tok(q) >> 6) + 1 }
     /// Behind the token `t` at `q`; a literal has its suffix with it.
@@ -1322,8 +1326,7 @@ impl<'g> X<'g> {
                         Op::Frag(kind, v) if q != e && sk.starts(kind, q) => {
                             let a = q;
                             q = sk.frag(kind, q);
-                            if sk.eq { fail(q, "unsupported: a fragment that ends within a `>>=`"); }
-                            th.ev = self.event(th.ev, v, a, q | if sk.half { HALF } else { 0 });
+                            th.ev = self.event(th.ev, v, a, q | sk.used());
                             if sk.half { th.ip += 1; break; }
                         }
                         Op::Name(x, p) if g.rawed(x, p) == t || same_word(g.rawed(x, p), t) => q += 1,
@@ -1370,10 +1373,9 @@ impl<'g> X<'g> {
                 (0, 1) => {
                     let th = self.bb[0];
                     let Op::Frag(kind, v) = arm.ops[th.ip as usize] else { unreachable!() };
-                    let a = q | if sk.half { HALF } else { 0 };
-                    if sk.half && matches!(kind, fr::TT) { q += 1; sk.half = false; } else { q = sk.frag(kind, q); }
-                            if sk.eq { fail(q, "unsupported: a fragment that ends within a `>>=`"); }
-                    let b = q | if sk.half { HALF } else { 0 };
+                    let a = q | sk.used();
+                    if sk.half && matches!(kind, fr::TT) { q += 1; (sk.half, sk.eq) = (false, false); } else { q = sk.frag(kind, q); }
+                    let b = q | sk.used();
                     let ev = self.event(th.ev, v, a, b);
                     self.cur.push(Th { ip: th.ip + 1, ev });
                 }
@@ -1534,14 +1536,16 @@ impl<'g> X<'g> {
         if s < X0 { self.set_all(s, n, |i| std::array::from_fn(|j| s + (i + j) as u32)); } else { self.set_all(s, n, |i| unsafe { (g.side.add(s as usize + i) as *const Block).read_unaligned() }); }
     }
     fn wrapped(&mut self, s: u32, e: u32, kind: u32) { let at = self.pos - self.start; self.own1(k::NTO); self.copy(s, e); self.close(at, tok(k::NTC, kind)); }
+    /// What a fragment that ends within a `>>` has of it.
+    fn ends(&mut self, b: u32) { let e = b & !(HALF | BOTH); let w = if e < X0 { e } else { self.g.sidew(e) }; for _ in 0..1 + (b & BOTH != 0) as u32 { self.push(k::GT, w); } }
     fn fragment(&mut self, a: u32, b: u32, kind: u32, mode: u32) {
         let g = self.g;
-        let (s, e) = (a & !HALF, b & !HALF);
-        if a & HALF != 0 { let w = if s < X0 { s } else { g.sidew(s) }; return self.push(match g.tok(s) { k::GE => k::EQ, k::SHREQ => k::GE, _ => k::GT }, w); }
+        let (s, e) = (a & !(HALF | BOTH), b & !(HALF | BOTH));
+        if a & HALF != 0 { let w = if s < X0 { s } else { g.sidew(s) }; return self.push(match g.tok(s) { k::GE => k::EQ, k::SHREQ if a & BOTH == 0 => k::GE, k::SHREQ => k::EQ, _ => k::GT }, w); }
         if b & HALF != 0 {
             // It ends in the middle of a `>>`.
-            if mode & INARG != 0 { let at = self.pos - self.start; self.own1(k::NTO); self.copy(s, e); self.own1(k::GT); self.close(at, tok(k::NTC, kind)); }
-            else { if s >= X0 { self.flat(s, e, None); } else { self.copy(s, e); } self.own1(k::GT); }
+            if mode & INARG != 0 { let at = self.pos - self.start; self.own1(k::NTO); self.copy(s, e); self.ends(b); self.close(at, tok(k::NTC, kind)); }
+            else { if s >= X0 { self.flat(s, e, None); } else { self.copy(s, e); } self.ends(b); }
             return;
         }
         let raw = matches!(kind, fr::TT | fr::IDENT | fr::LIFETIME);
@@ -2272,6 +2276,8 @@ impl G {
                 if r & CTX == 0 && (r >= X0 || self.tok(r) == t) && (matches!(t & 63, k::INT | k::CHAR | k::BYTE) || t == odd::SUFFIX || t & 63 == k::IDENT && self.src[self.offset(r)..].starts_with(b"r#")) { let a = self.offset(r); o.push_str(&String::from_utf8_lossy(&self.src[a..a + self.raw_len(r)])); } else { o.push_str(&self.tok_text(t)); }
                 // What stands behind it may be from elsewhere: `$a == $b`.
                 joint = !self.spaced(q) && (q < X0 || q + 1 == e || self.sidew(q).wrapping_add(1) == self.sidew(q + 1));
+                // Two parts of one `>>=`.
+                if t == k::GT && q >= X0 && q + 1 < e && r & CTX == 0 && self.sidew(q + 1) == r { joint = true; }
             }
             q = last + 1;
             if q >= e { break; }
