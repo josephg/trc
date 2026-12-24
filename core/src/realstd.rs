@@ -257,6 +257,7 @@ fn one(exe: &Path, target: &'static Target, src: &Path, bare: bool, (name, editi
     let own = at.is_empty().then(|| to.with_extension(format!("{}-1", std::process::id())));
     let r = match &own { Some(p) => { std::fs::write(p, MACROS).map_err(|e| format!("cannot write to `{}`: {e}", p.display()))?; p.clone() } None => root(&lib, at, name).ok_or_else(|| format!("no `{at}` in `{}`", lib.display()))? };
     c.args(args).arg(r).arg("-o").arg(to).env("STD_ENV_ARCH", target.name.split('-').next().unwrap());
+    if std::env::var_os("PRE").is_some() { c.arg("--time"); }
     let o = c.output();
     if let Some(p) = own { let _ = std::fs::remove_file(p); }
     let o = o.map_err(|e| format!("cannot run `{}`: {e}", exe.display()))?;
