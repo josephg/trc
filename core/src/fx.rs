@@ -204,6 +204,8 @@ pub struct Fx<'g> {
     /// expects nothing in rustc; `strict`: in a pass that only checks that it was not needed, with the operands it was needed for.
     /// Expected of arguments for parameters of a type not known yet: see `expect`; and of the method call that comes next.
     hints: Vec<(Ty, Ty)>, mwant: Ty,
+    /// The `(` of the last call that was begun, and how many arguments it needs; with bit 31, or more.
+    counted: (u32, u32),
     hinted: u32, guess: bool, strict: bool, opens: Vec<(Ty, Ty, u32)>,
     /// Operands of `asm!`: type, class, place, does it go in?
     asms: Vec<(Ty, crate::asm::Class, u32, bool)>,
@@ -463,7 +465,7 @@ impl<'g> Fx<'g> {
             coh: false, missed: 0, projd: 0, projs: Default::default(), projt: 0, projp: false, derefs: (0, 0), goals: vec![], proofs: vec![], waits: 0,
             bhd: 0, loose: (0, vec![]), behind: 0, within: None, seenp: vec![], said: false, saids: vec![], binds: vec![], implied: vec![], sized: false, rlx: 0, foreign: false, own_rlx: (NOWN, 0), szd: 0, lf: 0, gener: false, ghost: false, used: false, halfo: false, half_or: 0, stop: 0, ufld: (0, vec![]), whole: false, unsure: false, prom: false, over: false, coro: NO_CORO, aout: NONE, is_coro: false, lend_ok: false, pt: 0, mutp: 0,
             block_start: 0, last_call: 0, last_side: 0, dead: false, div: false, nostruct: false, safe: false,
-            need_safe: false, hints: vec![], mwant: NONE, hinted: 0, guess: false, strict: false, opens: vec![], asms: vec![], alt_lo: usize::MAX,
+            need_safe: false, hints: vec![], mwant: NONE, counted: (0, 0), hinted: 0, guess: false, strict: false, opens: vec![], asms: vec![], alt_lo: usize::MAX,
             again: vec![], choosing: false, choice: vec![], chosen: 0, ends: vec![], ln: 0, cmode: false, kclo: false, inner: false, kctx: false,
             nolazy: false, deferred: false, tycache: vec![std::cell::Cell::new((Tk::Prim, 0)); 768],
             ncache: vec![std::cell::Cell::new((0, [0; 2])); 1 << NCB], tagc: NOTAG, bind_base: 0,
@@ -1355,7 +1357,7 @@ impl<'g> Fx<'g> {
         (q + 1).min(tk)
     }
     #[cold]
-    fn unproved(&self, tr: u32, a: Ty, tk: u32) -> ! { let (g, tk) = (self.g, self.blame(self.sign_at(tr, tk))); if tr == FN || tr == FNMUT { self.wrong_kind(tr, self.trself(tr, a), tk); } fail(tk, if a & LOCAL == 0 { g.unmet(tr, a) } else { format!("the trait bound `{}: {}` is not satisfied", self.tn(self.trself(tr, a)), g.name(g.traits[tr as usize].name)) }) }
+    fn unproved(&self, tr: u32, a: Ty, tk: u32) -> ! { self.uncover_fn(a); let (g, tk) = (self.g, self.blame(self.sign_at(tr, tk))); if tr == FN || tr == FNMUT { self.wrong_kind(tr, self.trself(tr, a), tk); } fail(tk, if a & LOCAL == 0 { g.unmet(tr, a) } else { format!("the trait bound `{}: {}` is not satisfied", self.tn(self.trself(tr, a)), g.name(g.traits[tr as usize].name)) }) }
     /// What bounds of the impl say that its parameter `t` is, without settling it: `I: Iterator<Item = &T>`.
     #[cold]
     fn said_of(&mut self, im: &TImpl, gv: u32, t: Ty, tk: u32) -> Option<Ty> {
@@ -2379,7 +2381,7 @@ impl<'g> Fx<'g> {
             Tk::Dyn(d, e) => { let e = self.inst(e, gv); self.mkdyn(d, e) }
             Tk::Tuple(a, n) => { let (l, c) = list(self, a, n); if c { self.intern_tuple(&l) } else { let s = self.ltl.len() as u32; self.ltl.extend(l.iter()); self.newlt(Lt::Tuple(s, n)) } }
             Tk::App(d, a, n) => { let (l, c) = list(self, a, n); if c { self.intern_app(d, &l) } else { let s = self.ltl.len() as u32; self.ltl.extend(l.iter()); self.newlt(Lt::App(d, s, n)) } }
-            Tk::Proj(it, a) => { if self.hiding { let it = self.g.defined(it); if let Some(h) = self.hid.iter().find(|h| h.0 == it && h.2 == NONE) { return self.remod(h.1, mods(t)); } if self.defs.contains(&it) { let a = self.inst(a, gv); let v = self.alias_var(it, a); return self.remod(v, mods(t)); } } let a = self.inst(a, gv); self.proj(it, a, self.p.saturating_sub(1)) }
+            Tk::Proj(it, a) => { if self.hiding { let it = self.g.defined(it); if let Some(h) = self.hid.iter().find(|h| h.0 == it && h.2 == NONE) { return self.remod(h.1, mods(t)); } if self.defs.contains(&it) { let a = self.inst(a, gv); let v = self.alias_var(it, a); return self.remod(v, mods(t)); } } let a = self.inst(a, gv); if self.bare && !self.hiding { if let Some(v) = self.own_rpitit(it, a) { return self.remod(v, mods(t)); } } self.proj(it, a, self.p.saturating_sub(1)) }
             _ => t & BASE,
         };
         self.remod(r, mods(t))
@@ -2511,12 +2513,15 @@ impl<'g> Fx<'g> {
         while c != 0 {
             let Cand { def, next } = self.g.cands[c as usize - 1];
             let st = if dk(def) == d::FN { self.g.fns[di(def)].self_ty } else { self.g.consts[di(def)].self_ty };
-            if ty == NONE || self.may_be(st, ty) { if !self.usable(def) { hid = def; } else { if r != 0 && !self.rules(def, ty) { c = next; continue; } if r != 0 && self.rules(r, ty) { fail(tk, "multiple applicable items in scope"); } r = def; } }
+            if ty == NONE || self.may_be(st, ty) { if !self.usable(def) { hid = def; } else { if r != 0 && !self.rules(def, ty) { c = next; continue; } if r != 0 && self.rules(r, ty) { if !self.bounds_allow(def, ty) { c = next; continue; } if self.bounds_allow(r, ty) { fail(tk, "multiple applicable items in scope"); } } r = def; } }
             c = next;
         }
         // Nor does one that is not for this type hide it.
         if r == 0 || hid != 0 && !self.rules(r, ty) && self.rules(hid, ty) { hid } else { r }
     }
+    /// Two inherent items of the same name fit `ty`: does the impl of `def` allow that type?
+    #[cold]
+    fn bounds_allow(&mut self, def: Def, ty: Ty) -> bool { let g = self.g; dk(def) != d::FN || ty == NONE || self.reaches(&g.fns[di(def)], ty) }
     /// Does the impl of fn `f`, an inherent one that fits `x`, allow for its parameters what stands there? If not, a trait may have a method of that name.
     #[inline]
     fn reaches(&mut self, f: &Func, x: Ty) -> bool {
@@ -2552,10 +2557,19 @@ impl<'g> Fx<'g> {
         // Only a trial: nothing waits for what is cut off below.
         let old = std::mem::replace(&mut self.spec, true);
         self.fuel = FUEL;
-        ok = ok && g.bounds.slice(f.b0 as usize, f.nib as usize).iter().all(|b| { let a = self.inst(b.args, gv as u32); self.may(b.tr, a, 0) });
+        ok = ok && g.bounds.slice(f.b0 as usize, f.nib as usize).iter().all(|b| { let a = self.inst(b.args, gv as u32); if b.tr & BIND != 0 { self.learn_own(b.tr & !BIND, a, lv); } self.may(b.tr, a, 0) });
         self.spec = old;
         self.ltl.truncate(gv); self.cut_lt(lv); self.cut_env(known.0); self.seenp.truncate(known.1);
         ok
+    }
+    /// `args` of a bound `Trait<it = V>`: is `V` a variable from `lv` on, made only to ask whether an impl fits, then it becomes what `it` is.
+    #[cold]
+    fn learn_own(&mut self, it: u32, args: Ty, lv: usize) {
+        let (a, v) = self.pair(args);
+        let v = self.sh(v);
+        if !self.is_var(v) || ((v & (LOCAL - 1)) as usize) < lv { return; }
+        let a = self.norm(a, false);
+        if let Some(x) = self.try_proj(it, a, self.p) { self.unify(v, x); }
     }
     /// Does type `t` name an associated type of what a parameter stands for?
     fn asks(&self, t: Ty) -> bool {
@@ -2908,7 +2922,7 @@ impl<'g> Fx<'g> {
         if a == b || b == t::NEVER || self.is_var(a) || self.is_var(b) || self.unsized_(a) || self.may_open(a) { return e; }
         self.coerce(e, a)
     }
-    fn must(&mut self, a: Ty, b: Ty) { if !self.unify(a, b) { self.uncover_for(a, b); let m = format!("mismatched types: expected `{}`, found `{}`", self.tn(a), self.tn(b)); let unit = self.sh(b) == t::UNIT; fail(self.place_of_branch(unit).unwrap_or_else(|| if self.p == self.tail && !unit { self.p } else { crate::attr::expr_start(self.g, self.p, unit) }), m); } }
+    fn must(&mut self, a: Ty, b: Ty) { if !self.unify(a, b) { self.uncover_for(a, b); let m = format!("mismatched types: expected `{}`, found `{}`", self.tn(a), self.tn(b)); self.miscounted(self.p - 1); let unit = self.sh(b) == t::UNIT; fail(self.place_of_branch(unit).unwrap_or_else(|| if self.p == self.tail && !unit { self.p } else { crate::attr::expr_start(self.g, self.p, unit) }), m); } }
     /// Where a branch at the cursor is told to have another type than those before it: an `else if` as a whole, a block without a value at its last statement.
     #[cold]
     fn place_of_branch(&self, unit: bool) -> Option<u32> {
@@ -3538,7 +3552,7 @@ impl<'g> Fx<'g> {
     }
     /// No cast of an enum of which a variant with parentheses or braces has a discriminant.
     #[cold]
-    fn open_enum(&self, from: Ty) { if let Some(a) = self.adt_of(from) { let x = &self.g.adts[a as usize]; if (x.variants..x.variants + x.nvariants).any(|v| self.closed(mkdef(d::VARIANT, v))) { self.bad_cast(from, t::ISIZE); } if x.repr >> crate::attr::INT != 0 && self.g.variants.slice(x.variants as usize, x.nvariants as usize).iter().any(|v| v.kind != 2 && v.tok != 0) { self.bad_cast(from, t::ISIZE); } } }
+    fn open_enum(&mut self, from: Ty) { if let Some(a) = self.adt_of(from) { let x = &self.g.adts[a as usize]; if (x.variants..x.variants + x.nvariants).any(|v| self.closed(mkdef(d::VARIANT, v))) { self.bad_cast(from, t::ISIZE); } if x.repr >> crate::attr::INT != 0 && self.g.variants.slice(x.variants as usize, x.nvariants as usize).iter().any(|v| v.kind != 2 && v.tok != 0) { self.bad_cast(from, t::ISIZE); } } }
     /// `e as T` where `T` has a `_`: what is around it says more, if the cast is all there is, or else `e` does.
     #[cold]
     fn open_cast(&mut self, e: E, ty: Ty, want: Ty, min: u8) -> E {
@@ -3600,7 +3614,7 @@ impl<'g> Fx<'g> {
     /// Does a value of type `t` end in a parameter or associated type that may have no size here?
     fn lacks_size(&mut self, t: Ty) -> bool { let e = self.end_ty(t); !self.g.asks_size(e, &self.env) }
     #[cold]
-    pub(super) fn bad_cast(&self, f: Ty, t: Ty) -> E { let m = format!("invalid cast from `{}` to `{}`", self.tn(f), self.tn(t)); fail(self.p - 1, m) }
+    pub(super) fn bad_cast(&mut self, f: Ty, t: Ty) -> E { self.uncover_for(f, t); let m = format!("invalid cast from `{}` to `{}`", self.tn(f), self.tn(t)); fail(self.p - 1, m) }
 
     // ------------------------------------------------------------ expressions
     fn mark(&self) -> Mark { Mark { p: self.p, n: self.pos(), x: self.b.extra.len(), bs: self.block_start, dead: self.dead, due: self.due(), recs: if self.dr { self.recs() } else { 0 }, drops: self.b.ndrops, trail: self.tl.l.len() } }
@@ -4555,6 +4569,7 @@ impl<'g> Fx<'g> {
         let st = self.st;
         let ret = if fun.np != 0 || fun.opaques != 0 { self.inst(fun.ret, gv) } else { fun.ret };
         let ns = std::mem::replace(&mut self.nostruct, false);
+        self.counted = (self.p, fun.nparams - skip | (fun.vari as u32) << 31);
         self.p += 1;
         let h = self.hints.len();
         let want = if skip == 0 { want } else { std::mem::replace(&mut self.mwant, NONE) };
@@ -4565,7 +4580,7 @@ impl<'g> Fx<'g> {
         if obliged { self.oblige_call(f, gv); }
         // They may wait for another variable than the one that an argument gives.
         let mut early = obliged && self.pending.len() > own;
-        let from = if g.feat(crate::mac::SPLAT) { self.splat_args(fun, skip, gv, h) } else { skip };
+        let from = if g.feat(crate::mac::SPLAT) { self.counted.0 = 0; self.splat_args(fun, skip, gv, h) } else { skip };
         for i in from..fun.nparams {
             if self.t() == k::HASH { self.elem(); }
             if fun.nb != 0 && (self.has_clo() || self.holds_clo()) { self.clo_args(f, i, gv, h); obliged = true; break; }
@@ -4840,11 +4855,11 @@ impl<'g> Fx<'g> {
                         let mut pt = self.g.tylist[f.params as usize];
                         let gv = if f.np != 0 {
                             let (gv, ok) = self.callee_args(f, ty);
-                            if !ok { fail(nt, format!("method `{}` is not implemented for `{}`", self.g.name(name), self.tn(ty))); }
+                            if !ok { self.uncover_for(f.self_ty, ty); fail(nt, format!("method `{}` is not implemented for `{}`", self.g.name(name), self.tn(ty))); }
                             self.bind_targs(nt, f, gv);
                             pt = self.inst(pt, gv);
                             gv
-                        } else { self.no_targs(nt); if !self.unify(f.self_ty, ty) { fail(nt, format!("method `{}` is not implemented for `{}`", self.g.name(name), self.tn(ty))); } 0 };
+                        } else { self.no_targs(nt); if !self.unify(f.self_ty, ty) { self.uncover_for(f.self_ty, ty); fail(nt, format!("method `{}` is not implemented for `{}`", self.g.name(name), self.tn(ty))); } 0 };
                         let base = self.args.len();
                         let by = self.g.by(f);
                         if self.tl_on { self.tl_recv(by, e0, e); }
@@ -4998,6 +5013,7 @@ impl<'g> Fx<'g> {
             e = E::new(self.mkslice(el), F(p, self.len_val(n)));
         }
         self.untold(e0.ty(), nt);
+        self.untold(e.ty(), nt);
         fail(nt, format!("no method named `{}` found for type `{}` in the current scope", self.g.name(name), self.tn(e0.ty())))
     }
     /// Does `.into_iter()` at `tk` not know that `x` is an iterator by value, as that came later: for arrays in 2021, for boxed slices in 2024?
@@ -5683,6 +5699,7 @@ impl<'g> Fx<'g> {
                     let ns = std::mem::replace(&mut self.nostruct, false);
                     let (ds, v) = self.aggdst(ty, dst);
                     self.tag(vd, ds, ty);
+                    self.counted = (self.p, n as u32);
                     self.p += 1;
                     let s0 = self.due();
                     for i in 0..n {

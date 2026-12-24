@@ -359,7 +359,7 @@ impl<'g> Fx<'g> {
     #[cold]
     #[inline(never)]
     pub(super) fn over_index(&mut self, mut e: E, st: u32) -> E {
-        while !self.has_lang(La::INDEX, self.sh(e.ty())) { match self.over_deref(e) { Some(x) => { e = self.autoderef(x); if mods(e.ty()) == 0 && matches!(self.lk(e.ty()), Lt::Array(..) | Lt::Slice(_)) { return self.index(e, st); } } _ => { let m = format!("cannot index into a value of type `{}`", self.tn(e.ty())); self.err(m) } } }
+        while !self.has_lang(La::INDEX, self.sh(e.ty())) { match self.over_deref(e) { Some(x) => { e = self.autoderef(x); if mods(e.ty()) == 0 && matches!(self.lk(e.ty()), Lt::Array(..) | Lt::Slice(_)) { return self.index(e, st); } } _ => { if self.is_var(self.deref_ty(e.ty()).1) { self.untold_of(self.p - 1, self.p); } let m = format!("cannot index into a value of type `{}`", self.tn(e.ty())); self.err(m) } } }
         let end = self.p + (self.t() >> 6);
         self.p += 1;
         // Both words, also of what may or may not have a size: `S: Index<..> + ?Sized`.
