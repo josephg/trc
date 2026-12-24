@@ -121,7 +121,7 @@ use attr::{DERIVED, HINT, NEVER};
 /// Says what is wrong with the entry of a `derive` at `q`.
 #[cold]
 fn no_derive(g: &G, q: u32) -> ! {
-    let (t, n) = (g.tok(q), g.tok(q + 1));
+    let t = g.tok(q);
     if t & 63 == k::STR { fail(q, "expected path to a trait, found literal"); }
     if t & 63 == k::LP { fail(q, "traits in `#[derive(...)]` don't accept arguments"); }
     if t == k::EQ { fail(q, "traits in `#[derive(...)]` don't accept values"); }
