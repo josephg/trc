@@ -117,7 +117,7 @@ impl G {
     }
     fn sorted_impls(&self) -> &[((u32, u32, u32), u32)] {
         self.crowds.impls.get_or_init(|| {
-            let mut l: Vec<_> = self.timpls.slice(0, self.timpls.len()).iter().enumerate().filter(|x| !x.1.neg || self.is_auto(x.1.tr)).map(|(i, im)| ((im.tr, self.head(self.trargs(im.tr, &im.args)[0]), self.second(im.tr, im.args)), i as u32 + 1)).collect();
+            let mut l: Vec<_> = self.timpls.slice(0, self.timpls.len()).iter().enumerate().filter(|x| !x.1.part && (!x.1.neg || self.is_auto(x.1.tr))).map(|(i, im)| ((im.tr, self.head(self.trargs(im.tr, &im.args)[0]), self.second(im.tr, im.args)), i as u32 + 1)).collect();
             l.sort_unstable();
             l
         })

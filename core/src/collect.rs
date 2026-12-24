@@ -355,6 +355,9 @@ impl<'g> Collect<'g> {
             let n = g.tok(self.p + 1);
             if !g.const_trait(self.p) && t != kw(s::TRAIT) && n != kw(s::TRAIT) && !(t == kw(s::UNSAFE) && n == tok(k::IDENT, s::AUTO)) { fail(self.p, "expected `trait`"); }
         }
+        // `default impl`, `default unsafe impl`.
+        let part = t & 63 == k::IDENT && crate::cfg::default_item(g, self.p) && (g.tok(self.p + 1) == kw(s::IMPL) || g.tok(self.p + 1) == kw(s::UNSAFE) && g.tok(self.p + 2) == kw(s::IMPL));
+        if part { g.needs(self.p, SPECALL); self.p += 1; t = self.t(); }
         let ctr = t & 63 == k::KW && g.const_trait(self.p);
         if ctr { g.needs(self.p, CONSTT); self.p += 1; t = self.t(); }
         let uns = t == kw(s::UNSAFE) && (matches!(g.tok(self.p + 1), x if x == kw(s::TRAIT) || x == kw(s::IMPL)) || g.tok(self.p + 1) == tok(k::IDENT, s::AUTO) && g.tok(self.p + 2) == kw(s::TRAIT));
@@ -364,7 +367,7 @@ impl<'g> Collect<'g> {
         // A union is a struct, the fields of which are all in the same place.
         let uni = t == UNI && g.tok(self.p + 1) & 63 == k::IDENT;
         if uni { t = kw(s::STRUCT); }
-        if t & 63 == k::IDENT && crate::cfg::default_item(g, self.p) { fail(self.p, if g.tok(self.p + 1) == kw(s::IMPL) { "unsupported: `default impl`" } else { "an item cannot be `default`" }); }
+        if t & 63 == k::IDENT && crate::cfg::default_item(g, self.p) { fail(self.p, "an item cannot be `default`"); }
         if t & 63 != k::KW { if self.p == start && at_mac(g, self.p) { return self.mac(flags, true, &mut |c, e| c.items(e)); } fail(self.p, "expected item"); }
         if g.tok(start) == kw(s::PUB) && t == kw(s::IMPL) { fail(start, NOVIS); }
         if flags & DERIVED != 0 && t != kw(s::STRUCT) && t != kw(s::ENUM) { fail(start, NODERIVE); }
@@ -463,6 +466,7 @@ impl<'g> Collect<'g> {
                 let mut for_tok = 0;
                 while !self.at_body() { if self.t() == k::EOF { fail(self.p, "expected `{`"); } if self.t() & 63 == k::LC { self.skip_group(); continue; } if self.t() == kw(s::FOR) && for_tok == 0 && !(g.tok(self.p + 1) == k::LT && (g.tok(self.p + 2) & 63 == k::LIFE || g.tok(self.p + 2) == k::GT)) { for_tok = self.p; } if self.t() == k::BANG { self.skip_call(); } else { self.p += 1; } }
                 self.heads(start);
+                if part && (for_tok == 0 || neg) { fail(ty_tok, if neg { "negative impls cannot be default impls" } else { "inherent impls cannot be default" }); }
                 if for_tok == 0 && (neg || uns) { fail(ty_tok, if neg { "inherent impls cannot be negative" } else { "inherent impls cannot be unsafe" }); }
                 let items = self.o.assoc.len() as u32;
                 let f0 = self.o.fns.len();
@@ -471,7 +475,7 @@ impl<'g> Collect<'g> {
                 let n = self.o.assoc.len() as u32 - items;
                 let id = self.o.ntimpls;
                 if for_tok != 0 { self.o.ntimpls += 1; } else { self.o.inh += n; }
-                self.o.impls.push(Impl { module: self.m, gt, lt, ty_tok, for_tok, items, n, id, neg, uns, konst: ctr, inert: flags & attr::INERT != 0 });
+                self.o.impls.push(Impl { module: self.m, gt, lt, ty_tok, for_tok, items, n, id, neg, part, uns, konst: ctr, inert: flags & attr::INERT != 0 });
             }
             s::TRAIT => {
                 let name = self.ident(); let lt = self.lt(); let (gt, n) = self.skip_generics();
@@ -1509,6 +1513,14 @@ fn intrinsics(g: &G) {
     for f in l {
         let x = g.fns.at(f as usize);
         // One of the real core with a body has another here only where that is for run time alone, as `type_id_eq`.
+        // A program may give a body, for a compiler that does not know the intrinsic. Ours does.
+        if x.body != 0 && !g.in_core(x.module) && !crate::inside() && *g.intrm != NONE {
+            let n = g.name(x.name);
+            let known = include_str!("intrinsics.txt").lines().any(|l| l.split(' ').skip(1).any(|w| w == n) && l[..5] == look(x));
+            let t = g.names.get(*g.intrm, x.name).val;
+            if known && dk(t) == d::FN && g.fns[di(t)].body != 0 { g.names.at(x.module, x.name).mean(1, t); }
+            continue;
+        }
         if x.body != 0 { if g.in_core(x.module) && g.name(x.name) == "const_eval_select" { x.intr = intr::CHOOSE; } if g.in_core(x.module) && own != NONE && x.module != own { let t = g.names.get(own, x.name).val; if dk(t) == d::FN && g.fns[di(t)].body != 0 { g.names.at(x.module, x.name).mean(1, t); } } continue; }
         if !g.in_core(x.module) && !crate::inside() {
             g.owned.store(true, Relaxed);
@@ -1799,7 +1811,7 @@ fn put(g: &G, p: &Piece, b: &Base, mods: &Mods) -> Vec<(u32, u32)> {
         if feat && tr != 0 { fail(x.sig, "cannot be applied to safe trait method: `#[target_feature(..)]`"); }
         g.fns.set(b.fns as usize + i, Func { name: x.name, module: md(x.module), self_ty, sig: x.sig, body: x.body, params: 0, nparams: 0, ret: 0, has_self: false, sized: false, cabi: c || tr == 0 && x.body == 0 && x.tr & RUST == 0, vari: false, unsaf: x.tr & UNSAFE != 0 || feat, feat, asyn: x.tr & ASYNC != 0, inner: x.tr & INNER != 0, konst: x.tr & KONST != 0, track: x.tr & TRACKED != 0, anon: false, opaques: 0, gives: false, inl: x.inl, intr: if x.tr & INTRF != 0 { INTRINSICS.iter().position(|n| *n == g.name(x.name)).map_or(0, |i| i as u8 + 1) } else { 0 }, import: 0, igt, gt: x.gt, tr, b0: 0, nb: 0, nig: 0, nib: 0, np: 0, vis: 0 });
     }
-    let bare = |x: &Fun| x.tr & (INTRF | CDEF) == INTRF && (x.body == 0 || crate::inside());
+    let bare = |x: &Fun| x.tr & (INTRF | CDEF) == INTRF;
     if p.fns.iter().any(bare) { g.bare.lock().unwrap().extend((0..p.fns.len()).filter(|&i| bare(&p.fns[i])).map(|i| b.fns + i as u32)); }
     if !p.exports.is_empty() { g.exports.lock().unwrap().extend(p.exports.iter().filter(|x| !attr::llvm(g, **x, b.fns)).map(|x| (x.0 + if x.0 & attr::OWN != 0 { b.consts } else { b.fns }, x.1))); }
     for (i, x) in p.consts.iter().enumerate() {

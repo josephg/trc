@@ -2926,7 +2926,7 @@ impl<'g> Fx<'g> {
                 let p = self.pos();
                 let fat = self.cls(e.ty()) == Cls::Fat;
                 let x = &mut self.b.locals[l as usize];
-                if x.flags & MEM == 0 { if x.flags & HELD != 0 && !self.loopstack.is_empty() { self.need_safe = true; } x.last_mod = p + 1; x.flags |= MEM | (fat as u8) * PAIR; x.end = u32::MAX; if fat { let y = &mut self.b.locals[l as usize + 1]; y.last_mod = p + 1; y.flags |= MEM; y.end = u32::MAX; } }
+                if x.flags & MEM == 0 { if x.flags & HELD != 0 && !self.loopstack.is_empty() { self.need_safe = true; } x.last_mod = p + 1; x.flags |= MEM | (fat as u8) * PAIR; x.end = u32::MAX; if fat { x.ty = t::USIZE; /* else it has room for both, after `let s;` */ let y = &mut self.b.locals[l as usize + 1]; y.last_mod = p + 1; y.flags |= MEM; y.end = u32::MAX; } }
                 S(mk(ADDR, l))
             }
             F(a, b) if mods(self.sh(e.ty())) == 0 => if self.wide { self.pack_ref(e) } else { F(a, b) },
