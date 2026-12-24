@@ -1854,7 +1854,7 @@ impl Inl {
                 if v != NOREF && i.ty != NONE { self.had(op::LOAD, i.ty, a, o, ri(at) as u32, v); }
             }
             op::COPY => self.move_(&i),
-            op::FILL if self.fill_word(&i) || self.fill_unset(&i) => {}
+            op::FILL if self.fill_word(&i) => {}
             op::RET | op::RETG => { let (x, y) = (self.now(i.a), self.now(i.b)); self.u(x); self.u(y); self.put(i.op, i.x, i.ty, x, y); self.s.dead = true; }
             op::TRAP => { if i.x == 1 && self.nowhere() { return; } self.put(op::TRAP, i.x, 0, i.a, i.b); self.say_old(); self.s.dead = true; }
             op::CHKIDX..=op::CHKNE => {
@@ -2069,28 +2069,6 @@ impl Inl {
         };
         let (a, o) = self.place(d, off); self.uv(a); self.u(w); self.put(op::STORE, o as u16, word, a, w); self.stored(a, o, word, w);
         true
-    }
-    /// `[const { MaybeUninit::uninit() }; N]`, whose value may just have been copied to a local: nothing is written.
-    #[inline(never)]
-    fn fill_unset(&mut self, i: &Inst) -> bool {
-        let g = self.g;
-        let (d, v) = (self.s.extra[i.a as usize], self.s.extra[i.a as usize + 2]);
-        if i.x == 0 || rk(d) != ADDR || self.is_split(d) || self.is_split(v) { return false; }
-        let mut v = self.place(v, 0);
-        if rk(v.0) == ADDR && v.1 == 0 {
-            let Some(c) = self.s.ins.iter().rev().take(4).find(|c| c.op != op::NOP && !pure_(c.op)) else { return false };
-            if c.op != op::COPY || c.ty != i.ty { return false; }
-            let e = &self.s.extra[c.a as usize..];
-            if (e[0], e[1]) != v { return false; }
-            v = (e[2], e[3]);
-        }
-        if v.1 != 0 || v.0 == NOREF || rk(v.0) != TMP { return false; }
-        let c = self.s.ins[ri(v.0)];
-        if c.op != op::ACADDR { return false; }
-        let o = g.ob(crate::ceval::obj(g, crate::ceval::inst(g, c.a, c.b)) as usize);
-        if o.unset.first() != Some(&(0, o.bytes.len() as u32)) { return false; }
-        // The copy goes, too, unless something else reads it.
-        self.s.maybe = true; true
     }
     fn move_(&mut self, i: &Inst) {
         let g = self.g;
