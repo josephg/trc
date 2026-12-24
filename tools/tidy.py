@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Removes from a test machine what our tools built there some time ago and can build again: compilers and builds of old commits.
+"""Removes from a test machine what our tools built there some time ago and can build again: compilers and builds of old commits, and temporary files that nobody took away.
 
     tools/tidy.py          says what it would remove on leaf (DERUST_HOST: another machine)
     tools/tidy.py --go     removes it
 
 Only what has the name and the contents that our tools give goes, and nothing that a running program uses. Copies of the source stay.
+Of ~/src/derust/target/tmp, which lies in memory, all goes in which nothing is newer; the largest are named, with their sizes.
 """
 import argparse
 import os
@@ -16,6 +17,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 
 ROOT = os.path.expanduser("~/src/derust/target")
+SHOWN = 20  # so many temporary ones are named
 KEEP = ("fdc9bf8b83c8",)  # tools/creep.sh compares with it
 SOURCE = {"baseline", "bench", "core", "docs", "experiments", "tests", "tools", "target", ".cargo", ".gitignore", "README.md", "CLAUDE.md"}
 COMPILER = re.compile(r"derust-[0-9a-f]{7,12}")
@@ -23,16 +25,31 @@ BUILD = re.compile(r"[0-9a-f]{12}(-pgo[-0-9a-zA-Z.,+=]*)?")
 IMAGE = re.compile(r"derust-(core|std)-[0-9a-f]{16}-[-a-z0-9_]+(\.img)?")
 
 
+def links_of(process):
+    """The program of a process, the folder it runs in and its open files."""
+    folder = f"/proc/{process}"
+    try:
+        links = ["exe", "cwd", *(f"fd/{number}" for number in os.listdir(f"{folder}/fd"))]
+    except OSError:  # it ended, or belongs to somebody else
+        return
+    for link in links:
+        try:
+            yield os.readlink(f"{folder}/{link}")
+        except OSError:
+            pass
+
+
 def files_in_use():
-    """Programs that run, and the folders they run in."""
-    used = set()
-    for process in filter(str.isdigit, os.listdir("/proc")):
-        for link in ("exe", "cwd"):
-            try:
-                used.add(os.readlink(f"/proc/{process}/{link}"))
-            except OSError:  # it ended, or belongs to somebody else
-                pass
-    return used
+    return {path for process in filter(str.isdigit, os.listdir("/proc")) for path in links_of(process)}
+
+
+def measure(path):
+    """The size of a file or of all in a folder, and when the newest of it was changed. Links are not followed."""
+    paths = [path]
+    if os.path.isdir(path) and not os.path.islink(path):
+        paths += [os.path.join(folder, name) for folder, folders, files in os.walk(path) for name in folders + files]
+    found = [os.lstat(p) for p in paths]
+    return sum(s.st_blocks * 512 for s in found), max(s.st_mtime for s in found)
 
 
 class Tidy:
@@ -42,12 +59,24 @@ class Tidy:
 
     def old(self, folder):
         """What is in `folder` since before the limit and not in use."""
-        parent = os.path.join(ROOT, folder)
+        parent = os.path.realpath(os.path.join(ROOT, folder))
         for name in sorted(os.listdir(parent)) if os.path.isdir(parent) else []:
             path = os.path.join(parent, name)
             used = any(u == path or u.startswith(path + "/") for u in self.used)
             if not used and not os.path.islink(path) and os.path.getmtime(path) < self.limit:
                 yield name, path
+
+    def temporary(self):
+        """What lies in the folder for temporary files, as (size, path), the largest first."""
+        found = []
+        for _, path in self.old("tmp"):
+            try:
+                size, newest = measure(path)
+            except OSError:  # somebody is at work in it
+                continue
+            if newest < self.limit:
+                found.append((size, path))
+        return sorted(found, reverse=True)
 
     def compilers(self):
         """Those of tools/upstream.py."""
@@ -83,9 +112,14 @@ def remove(path):
 
 def tidy(args):
     work = Tidy(args.hours)
-    kinds = {"compilers": work.compilers(), "builds": work.builds(), "builds in copies": work.checks()}
+    temporary = work.temporary()
+    kinds = {"compilers": work.compilers(), "builds": work.builds(), "builds in copies": work.checks(), "temporary files and folders": [path for _, path in temporary]}
     for kind, paths in kinds.items():
         print(f"{len(paths):4} {kind}")
+    for size, path in temporary[:SHOWN]:
+        print(f"{size >> 20:9} MB {path}")
+    if temporary:
+        print(f"{sum(size for size, _ in temporary) >> 20:9} MB in all of the temporary ones")
     if args.go:
         with ThreadPoolExecutor(8) as pool:
             list(pool.map(remove, [path for paths in kinds.values() for path in paths]))
