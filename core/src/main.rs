@@ -46,6 +46,8 @@ fn drive(o: &opts::Opts) -> i32 {
         while on.is_err() && realstd::mended(o.base.as_deref().into_iter().chain(o.externs.iter().map(|e| &*e.1))) { on = stand(&o); }
         let r = on.map(|(base, externs, procs)| run(Job { o: &o, base, externs, procs, given: None, assets: vec![], drops: false }));
         let l = std::mem::take(&mut *realstd::WANTED.lock().unwrap());
+        let spare = std::mem::take(&mut *SPARE.lock().unwrap());
+        if !spare.is_empty() { o.to_mut().externs.retain(|e| !spare.contains(&e.0)); }
         let r = r.and_then(|r| { for n in l.into_iter().filter(|_| r == MORE) { o.to_mut().externs.push((n.into(), realstd::more(n)?)); } Ok(r) });
         match r { Ok(MORE) => {} Ok(r) => return r, Err(e) => { if !e.is_empty() { opts::error(&e, ""); } return 1; } }
     }
@@ -78,6 +80,23 @@ fn named(g: &G) -> bool {
         for w in l.windows(3) { if w[0] == kw(s::EXTERN) && w[1] == kw(s::CRATE) && w[2] & 63 == k::IDENT && g.krate(*g.root, w[2] >> 6) == 0 { realstd::want(g.name(w[2] >> 6)); } }
     }
     lacking()
+}
+/// The crates of `--extern` that a program does not need, see `superfluous`.
+static SPARE: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(vec![]);
+/// Is the type at `errs` perhaps only open because of an impl in a crate that the program never names, as those of cargo's `[dev-dependencies]`?
+/// rustc does not even load such a crate. Then another go is without these. `<test>` and the like are for what the compiler adds.
+#[cold]
+fn superfluous(g: &G, o: &opts::Opts, errs: &[CompileError]) -> bool {
+    if !errs.iter().any(|e| e.msg.contains("type annotations needed")) { return false; }
+    let krate = g.crates.last().unwrap();
+    let names: Vec<&String> = krate.externs.iter().map(|e| &e.0).filter(|n| !n.starts_with('<') && o.externs.iter().any(|e| e.0 == **n)).collect();
+    if names.is_empty() { return false; }
+    let mut open: Vec<(u32, &String)> = names.into_iter().map(|n| (g.sym_of(n, false) << 6 | lex::k::IDENT, n)).collect();
+    let mut look = |a: u32, b: u32| for t in g.toks_at(a, b) { if let Some(i) = open.iter().position(|x| x.0 == *t) { open.swap_remove(i); } };
+    for c in g.files.cuts.iter().filter(|c| c.base >= krate.tok) { look(c.base, c.base + c.n); }
+    look(krate.xtok, (g.mac.xnext.0.load(Relaxed) as u32).max(krate.xtok));
+    *SPARE.lock().unwrap() = open.into_iter().map(|x| x.1.clone()).collect();
+    !SPARE.lock().unwrap().is_empty()
 }
 fn lacking() -> bool { !realstd::WANTED.lock().unwrap().is_empty() }
 /// What `compile` returns if bodies needed files that were not read before, or `DROPS`.
@@ -843,7 +862,7 @@ fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops
     let r = guard(|| signatures(g, threads, o.lib));
     if lacking() { return MORE; }
     if again() { return AGAIN; }
-    if let Err(e) = r { report(g, &e); return 1; }
+    if let Err(e) = r { if superfluous(g, o, std::slice::from_ref(&e)) { return MORE; } report(g, &e); return 1; }
     lint::start(g, o.lib);
     *g.strict.get_mut() = mention::strict(g);
     mark!("sigs");
@@ -1015,6 +1034,7 @@ fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops
     let mut warnings = vec![];
     if errs.lock().unwrap().is_empty() { for (e, hard) in lint::finish(g) { if hard { errs.lock().unwrap().push(e); } else { warnings.push(e); } } }
     let failed = |errs: &Mutex<Vec<CompileError>>| { let mut errs = std::mem::take(&mut *errs.lock().unwrap()); errs.sort_by_cached_key(|e| (g.order(e.tok), e.msg.clone())); errs.dedup_by(|a, b| a.tok == b.tok && a.msg == b.msg && a.at.is_none() && b.at.is_none()); for e in errs.iter().take(20) { report(g, e); } !errs.is_empty() };
+    if !errs.lock().unwrap().is_empty() && superfluous(g, o, &errs.lock().unwrap()) { return MORE; }
     let bad = failed(&errs);
     for e in &warnings { tell(g, "warning", e); }
     if bad { return 1; }

@@ -1520,6 +1520,11 @@ impl<'g> Fx<'g> {
     /// Can `args: tr` be ruled out? Used on bounds of impls that are only considered.
     fn may(&mut self, tr: u32, args: Ty, depth: u32) -> bool {
         if tr & BIND == 0 {
+            // Deep down the same questions come again and again, as with the numbers of typenum: what is known is remembered.
+            if depth > 2 && !self.coh && *self.g.ready >= 2 {
+                let a = self.norm(args, false);
+                if self.conc(a) { return self.g.holds(tr, a, 0) || self.env.iter().any(|b| b.tr == tr && self.same(b.args, a) == 2); }
+            }
             if matches!(self.select(tr, args, depth), Pick::No) { return false; }
             let t = self.g.traits[tr as usize];
             if !self.coh || t.ns == 0 { return true; }
