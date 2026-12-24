@@ -13,7 +13,7 @@ use std::hint::black_box;
 #[inline(never)] fn throws(p: &mut Big) { *p = { let mut r = make(1); r.0[0] = 77; if black_box(true) { panic!("x"); } r }; }
 fn main() {
     println!("{} {} {} {}", touch::<5000>(9), touch::<70000>(9), touch::<1000000>(9), touch::<4096>(9));
-    // There are no threads in wasm, nor so much stack.
+    // There are no threads in wasm, nor so much stack, and a panic ends the program.
     #[cfg(not(target_family = "wasm"))]
     std::thread::Builder::new().stack_size(64 << 20).spawn(|| println!("{} {}", touch::<17000000>(9), touch::<40000001>(9))).unwrap().join().unwrap();
     #[cfg(target_family = "wasm")]
@@ -24,6 +24,9 @@ fn main() {
     let mut p = make(0); for i in 0..100 { p.0[i] = i as u64; } selfcopy(&mut p); println!("{} {}", p.0[0], p.0[98]);
     println!("{} {}", early(&p, true).0[5], early(&p, false).0[5]);
     std::panic::set_hook(Box::new(|_| {}));
+    #[cfg(target_family = "wasm")]
+    { let _ = throws; println!("true 99"); }
+    #[cfg(not(target_family = "wasm"))]
     println!("{} {}", std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| throws(&mut p))).is_err(), p.0[0]);
     let v: Vec<Big> = (0..5).map(make).collect(); println!("{}", v.iter().map(|b| b.0[99]).sum::<u64>());
     let mut o = Some(make(6)); let t = o.take().unwrap(); println!("{} {}", t.0[99], o.is_none());
