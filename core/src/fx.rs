@@ -3440,7 +3440,7 @@ impl<'g> Fx<'g> {
         let was = self.tl.pend;
         let r = self.coerce0(e, want);
         self.tl.co = co;
-        if let (Some(a), Some(b)) = (was, self.tl.pend) { if a.tk == b.tk && a.node != b.node { let w = self.sh(want); if mods(w) != 0 { let m = self.der(w).0; self.tl.take_as(if m == MUTREF { trail::K::Mut } else { trail::K::Ref }); } } }
+        if let (Some(a), Some(b)) = (was, self.tl.pend) { if a.tk == b.tk && a.node != b.node { let w = self.sh(want); if mods(w) != 0 { let m = self.der(w).0; self.tl_relent(m == MUTREF, m > MUTREF); } } }
         if none && self.tl.pend.is_some_and(|p| self.tl.is_temp(p.node)) { self.tl.pend = None; }
         r
     }

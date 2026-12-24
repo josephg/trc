@@ -162,7 +162,7 @@ impl Maker<'_, '_> {
         while self.nodes[n as usize].par != NONE {
             let x = self.nodes[n as usize];
             n = x.par;
-            if x.el == El::Over { return; }
+            // By an own `Deref` or `Index` the loan is one of what that is called for.
             if x.el != El::Deref || !self.pointer(self.ty(n)) { continue; }
             let kind = self.g.deref(self.ty(n)).0;
             if kind > MUTREF { return; }

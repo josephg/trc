@@ -470,7 +470,7 @@ impl Fx<'_> {
         self.tl_relent(m, k > MUTREF);
     }
     /// A pointer to the operand is made without a `&` that says so. `raw`: one without a lifetime.
-    fn tl_relent(&mut self, m: bool, raw: bool) {
+    pub(super) fn tl_relent(&mut self, m: bool, raw: bool) {
         let Some(p) = self.tl.pend else { return };
         self.tl.take_as(if m { Mut } else { Ref });
         let t = self.sh(p.ty);
