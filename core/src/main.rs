@@ -779,6 +779,8 @@ fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops
     let cgs: Mutex<Vec<(usize, C)>> = Mutex::new(vec![]);
     let (next1, ready) = (AtomicUsize::new(0), AtomicUsize::new(0));
     let seen = seen(g); g.seen.store(seen, Relaxed);
+    // Threads that have nothing to do while a single batch is compiled.
+    let spare = if batches.len() != 1 { 0 } else if more { 8 } else { threads };
     par(threads.min(batches.len()), |w| {
         let mut fx = fx::Fx::new(g);
         let mut inl = (g.opt.has(opt::INLINE) && !check).then(|| inline::Inl::new(g));
@@ -820,7 +822,12 @@ fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops
                 let r = guard(|| { fx.func(f as usize);
                     // With opaque types it is compiled after all bodies are checked, as an instance.
                     if fx.opqs { fx.publish(); g.gbodies.set(f as usize, fx.b.keep(g)); g.lates.lock().unwrap().push(f); return (link::LATE, g.instance(f, g.intern_tuple(&[]), 0)); }
-                    fx.p = 0; if *DUMP { fx.b.ir().dump(g, g.name(g.fns[f as usize].name)); } c.depth(0); let better = inl.as_mut().and_then(|x| glob::showing(seen, || x.top(f as u32, &fx.b.ir()))); if *DUMP { if let Some(k) = &better { k.dump(g, "better"); } } (i as u32, c.func(g, &better.unwrap_or(fx.b.ir()), f == *g.main).0) });
+                    fx.p = 0; if *DUMP { fx.b.ir().dump(g, g.name(g.fns[f as usize].name)); } c.depth(0);
+                    if let Some(x) = inl.as_ref().filter(|_| spare > 1 && fx.b.gcalls.len() >= 32) {
+                        let l = glob::showing(seen, || x.wishes(&fx.b.ir()));
+                        if l.len() >= 32 { let next = AtomicUsize::new(0); par(spare.min(l.len() / 8), |_| { let mut x = inline::Inl::new(g); loop { let i = next.fetch_add(1, Relaxed); if i >= l.len() { break; } let _ = guard(|| glob::showing(seen, || x.ahead_of(l[i].0, l[i].1))); } }); }
+                    }
+                    let better = inl.as_mut().and_then(|x| glob::showing(seen, || x.top(f as u32, &fx.b.ir()))); if *DUMP { if let Some(k) = &better { k.dump(g, "better"); } } (i as u32, c.func(g, &better.unwrap_or(fx.b.ir()), f == *g.main).0) });
                 match r { Ok(q) => fnpos.set(f as usize, q), Err(mut e) => { if e.tok == 0 { e.tok = g.fns[f as usize].sig; } e.tok = g.srcpos(e.tok); errs.lock().unwrap().push(e); fx = fx.anew(); } }
             }
             (b.end, b.r1, b.u1, b.p1) = (c.code().n as u32, c.relocs().len() as u32, c.unw().frs.len() as u32, c.sites().count());
