@@ -2524,7 +2524,10 @@ impl G {
     /// Do the globs of module `m` give different things for `sym`, which it does not define itself?
     // Not within `ty_unsized`, which each type goes through: few names come from globs.
     #[inline(never)]
-    pub fn clash(&self, m: u32, sym: u32, ns: usize) -> bool { let e = self.names.get(m, sym); (if ns == 0 { e.ty } else { e.val }) == 0 && self.clash_of(m, sym, ns) }
+    pub fn clash(&self, m: u32, sym: u32, ns: usize) -> bool { let e = self.names.get(m, sym); (if ns == 0 { e.ty } else { e.val }) == 0 && self.clash_of(m, sym, ns) && !self.lets_clash(m) }
+    /// In a module of another crate that is but a lint.
+    #[cold]
+    fn lets_clash(&self, m: u32) -> bool { m < *self.root && self.syms.find("ambiguous_glob_imports").is_some_and(|n| self.allows(n)) }
     /// The same, whatever the module itself has under the name.
     pub fn clash_of(&self, m: u32, sym: u32, ns: usize) -> bool {
         let own = |m: u32| { let e = self.names.get(m, sym); if ns == 0 && m & TYOWN == 0 { (e.ty, e.tvis) } else { (e.val, e.vvis) } };
@@ -2583,10 +2586,11 @@ impl G {
                 let e = self.names.get(own, sym);
                 // Variants are also types.
                 let (r, v) = if ns == 0 && tm != NONE { (e.ty, e.tvis) } else { (e.val, e.vvis) };
-                if r != 0 && dk(r) != d::IMPORT && (tm == NONE && dk(r) == d::VARIANT || tm != NONE && self.is_visible(v, m)) {
-                    if !VIS { if found == 0 { found = r; } continue; }
+                if r != 0 && dk(r) != d::IMPORT && (tm == NONE && dk(r) == d::VARIANT && !(ns == 1 && self.no_value(r, m)) || tm != NONE && self.is_visible(v, m)) {
+                    // The list is the wrong way round, and the first counts where a clash is but a lint.
+                    if !VIS { found = r; continue; }
                     let v = self.narrower(gv, if tm == NONE { self.adt(di(gb.target) as u32).unwrap().vis } else { v });
-                    if found == 0 { (found, fvis) = (r, v); } else if found == r && self.is_visible(v, fvis) { fvis = v; }
+                    if found == 0 { (found, fvis) = (r, v); } else if self.is_visible(v, fvis) { (found, fvis) = (r, v); }
                 }
                 // A name of its own hides what comes from globs there, seen or not.
                 else if tm != NONE && (r == 0 || dk(r) == d::IMPORT) {
@@ -2601,6 +2605,11 @@ impl G {
             if STRICT && open { return (NONE, 0); }
         }
         (found, fvis)
+    }
+    /// Is struct or variant `x` nothing in the namespace of values, seen from module `from`: with braces, or `#[non_exhaustive]` in another crate?
+    pub fn no_value(&self, x: Def, from: u32) -> bool {
+        let (a, kind, open) = if dk(x) == d::VARIANT { let v = &self.variants[di(x)]; (v.adt as usize, v.kind, v.open) } else { let a = &self.adts[di(x)]; (di(x), a.kind, a.der & crate::attr::OPEN != 0) };
+        kind == 0 || open && self.crate_of(self.adts[a].module) != self.crate_of(from)
     }
     /// Next path segment inside `d`, for module `from`: nothing if it is not visible there.
     pub fn member(&self, x: Def, sym: u32, ns: usize, from: u32) -> Def {
@@ -2674,8 +2683,14 @@ impl G {
     pub fn root15(&self, m: u32) -> Option<u32> { if self.e15.1 { self.root15_(m) } else { None } }
     #[cold]
     fn root15_(&self, m: u32) -> Option<u32> { let r = self.crate_of(m); self.crates.iter().any(|c| c.root == r && c.edition == "2015").then_some(r) }
+    /// The root of the crate of module `m` if the path that begins at `q` there is from a macro of edition 2015, and the crate is not: names are looked up in the root, and then among the crates.
+    #[inline]
+    pub fn virt15(&self, m: u32, q: u32) -> Option<u32> { if q >= crate::load::X0 && (self.e15.1 || crate::pm::any_edition()) { self.virt15_(m, q) } else { None } }
+    #[cold]
+    fn virt15_(&self, m: u32, q: u32) -> Option<u32> { let t = self.tok(q); (t & 63 == k::IDENT && !crate::mac::dollar(t) && self.root15(m).is_none() && self.edition_of(q) == "2015").then(|| self.crate_of(m)) }
     /// What `::sym` is in module `m`, in namespace `ns`.
-    pub fn colons(&self, m: u32, sym: u32, ns: usize) -> Def { match self.root15(m).map_or(0, |r| self.lookup(r, sym, ns)) { 0 if ns == 0 => self.outside(m, sym), x => x } }
+    /// The name is written at `q`.
+    pub fn colons(&self, m: u32, q: u32, sym: u32, ns: usize) -> Def { match self.root15(m).or_else(|| self.virt15(m, q)).map_or(0, |r| self.lookup(r, sym, ns)) { 0 if ns == 0 => self.outside(m, sym), x => x } }
     /// The edition of the crate with the token `q`; that of our core for the macros that are built in.
     #[cold]
     pub fn edition(&self, q: u32) -> &str { use crate::{load::X0, mac::PTOKS}; if q < X0 && q >= X0 - PTOKS as u32 { return "2024"; } self.crates.iter().rev().find(|c| q >= if q >= X0 { c.xtok } else { c.tok }).map_or("2021", |c| &c.edition) }

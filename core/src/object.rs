@@ -110,10 +110,12 @@ impl G {
         l.sort_by_key(|x| self.order(x.1));
         for &(d, tok) in &l { if self.dynuse.lock().unwrap().2.insert(d) { self.check_shape(d, tok); } }
         self.dynuse.lock().unwrap().0 = true;
+        let projected = |mut q: u32| { while self.tok(q) != kw(s::FOR) { q = if self.tok(q) == k::LT { self.skip_angles(q) } else { q + 1 }; } self.tok(q + 1) == k::LT };
         for x in self.timpls.slice(self.base.timpls as usize, self.timpls.len() - self.base.timpls as usize) {
             if x.tr == NONE { continue; }
             let me = self.trargs(x.tr, &x.args)[0];
-            if self.is_dyn(me) && !self.is_auto(x.tr) && self.dyn_bounds(me).iter().any(|b| b.tr == x.tr) { fail(x.tok, format!("the object type `{}` automatically implements the trait `{}`", self.tyname(me), self.name(self.traits[x.tr as usize].name))); }
+            // Not of `<T as Trait>::Name`, as rustc sees it.
+            if self.is_dyn(me) && !self.is_auto(x.tr) && self.dyn_bounds(me).iter().any(|b| b.tr == x.tr) && !projected(x.tok) { fail(x.tok, format!("the object type `{}` automatically implements the trait `{}`", self.tyname(me), self.name(self.traits[x.tr as usize].name))); }
         }
     }
     #[cold]
