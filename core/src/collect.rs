@@ -1445,7 +1445,7 @@ pub fn collect(g: &G, mut chunks: Vec<Chunk>, threads: usize) {
     im.check(g);
     let mut f = g.names.get(root, s::MAIN).val;
     if f == 0 && g.modules[root as usize].globs != 0 { f = g.lookup(root, s::MAIN, 1); if f != 0 && g.clash(root, s::MAIN, 1) { f = 0; } }
-    if *g.testing {
+    if *g.testing || *g.procmac {
         // It calls the tests, see `Fx::tests`; a `main` is one fn of many.
         let m = g.fns[FCLONE as usize]; let sig = g.crates.last().unwrap().tok;
         let f = g.fns.push(Func { name: s::MAIN, module: root, self_ty: NONE, sig, body: 0, params: 0, nparams: 0, ret: t::UNIT, import: 3, nig: 0, nib: 0, np: 0, tr: 0, has_self: false, sized: false, ..m });
