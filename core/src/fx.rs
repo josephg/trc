@@ -2876,6 +2876,7 @@ impl<'g> Fx<'g> {
     /// Reads a place; pending bools stay pending.
     #[inline]
     fn pre(&mut self, e: E) -> E {
+        if self.bk.on { self.jot_taken(e); }
         if self.dr { match e.v() { L(p, o) => self.moved(p, o, e.ty()), Var(l) if self.b.locals[l as usize].flags & MEM != 0 => self.moved(mk(ADDR, l), 0, e.ty()), _ => {} } }
         self.pre0::<true>(e)
     }
@@ -2983,7 +2984,7 @@ impl<'g> Fx<'g> {
                 S(mk(ADDR, l))
             }
             F(a, b) if mods(self.sh(e.ty())) == 0 => if self.wide { self.pack_ref(e) } else { F(a, b) },
-            Unit | Done => S(self.imm(8)),
+            Unit | Done => { let one = self.sh(e.ty()) == t::UNIT; S(self.imm(if one { 1 } else { 8 })) }
             _ => { let d = self.memlocal(e.ty()); self.put(d, e); S(d.p) }
         }
     }

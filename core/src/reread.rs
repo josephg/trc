@@ -126,7 +126,12 @@ pub struct Reader<'a, 'g> {
     half: u32,
     pub done: Vec<Graph>,
     /// Errors that depend on nothing that comes before them.
-    pub early: Vec<(u32, String)>,
+    /// Where, what, and the place that would be moved out of, or `NONE`.
+    pub early: Vec<(u32, String, u32)>,
+    /// Per closure that was read, where it starts, and the `Fn` trait that what it does leaves: 3 `Fn`, 2 `FnMut`, 1 `FnOnce`.
+    clos: Vec<(u32, u32)>,
+    /// The main pass saw something else than this one: no error of this body counts.
+    pub odd: bool,
     /// What the pattern of an arm has bound while its guard is read.
     pub guard: Vec<u32>,
     pub why: (u32, &'static str),
@@ -138,7 +143,7 @@ impl<'a, 'g> Reader<'a, 'g> {
         let mut notes = std::mem::take(&mut fx.bk.l);
         notes.sort_by_key(Jot::key);
         let g = fx.g;
-        let mut r = Reader { fx, g, p: 0, ns: false, notes, near: Default::default(), nodes: vec![], vars: HashMap::with_hasher(Bh), gr: Graph::default(), cur: 0, dead: false, loops: vec![], graphs: 0, sure: false, arg: false, on: 0, half: NONE, done: vec![], early: vec![], guard: vec![], why: (0, ""), gaps: vec![] };
+        let mut r = Reader { fx, g, p: 0, ns: false, notes, near: Default::default(), nodes: vec![], vars: HashMap::with_hasher(Bh), gr: Graph::default(), cur: 0, dead: false, loops: vec![], graphs: 0, sure: false, arg: false, on: 0, half: NONE, done: vec![], early: vec![], clos: vec![], odd: false, guard: vec![], why: (0, ""), gaps: vec![] };
         r.gr.blocks.push(Block { start: 0, end: NONE, seen: true });
         r
     }
@@ -218,10 +223,16 @@ impl<'a, 'g> Reader<'a, 'g> {
         let mut i = self.nodes[par as usize].child;
         while i != NONE {
             // `Deref` leads to different types when a method goes on by it more than once, and an index to an element or, with a range, to a slice.
-            if self.nodes[i as usize].el == el && (!matches!(el, El::Over | El::Index) || self.nodes[i as usize].ty == ty) { return i; }
+            if self.nodes[i as usize].el == el && (self.nodes[i as usize].ty == ty || !matches!(el, El::Over | El::Index) && (ty == NONE || self.nodes[i as usize].ty == NONE)) { return i; }
+            // A place has one type.
+            if self.nodes[i as usize].el == el && ty != NONE && !matches!(self.nodes[i as usize].ty, NONE) && !matches!(el, El::Over | El::Index) { self.differs("a place with two types"); }
             i = self.nodes[i as usize].next;
         }
         self.node(par, el, ty, 0)
+    }
+    pub fn differs(&mut self, why: &'static str) {
+        self.odd = true;
+        self.gap(self.p, why);
     }
     fn ty(&self, n: u32) -> Ty { self.nodes[n as usize].ty }
     /// The variable bound at `tk`. One that was not bound by what was read is a parameter.
@@ -358,8 +369,8 @@ impl<'a, 'g> Reader<'a, 'g> {
             i = self.nodes[i as usize].par;
         }
         if !self.dead {
-            if what == Do::Move { if let Some(m) = self.cannot_move(n) { self.early.push((tk, m)); } }
-            if !self.guard.is_empty() { if let Some(m) = self.in_guard(what, n) { self.early.push((tk, m)); } }
+            if what == Do::Move { if let Some(m) = self.cannot_move(n) { self.early.push((tk, m, n)); } }
+            if !self.guard.is_empty() { if let Some(m) = self.in_guard(what, n) { self.early.push((tk, m, NONE)); } }
         }
         if over == NONE { return self.push(tk, what, n); }
         let what = if matches!(what, Do::Mut | Do::Set) { Do::Mut } else { Do::Ref };
@@ -702,11 +713,24 @@ impl<'a, 'g> Reader<'a, 'g> {
         match c.a {
             1 => self.take(v, true),
             2 => {
+                if self.reads_only(to) { self.differs("a closure that is only `FnMut` for the main pass"); }
                 let n = self.walk(n, to);
                 self.act(at, Do::Mut, n);
             }
             _ => self.compared(v),
         }
+    }
+    /// Is that a closure that was read here and changes nothing?
+    fn reads_only(&self, ty: Ty) -> bool {
+        if ty == NONE || mods(ty) != 0 { return false; }
+        let Tk::Closure(c, _) = self.g.tys[ty as usize] else { return false };
+        let tk = self.g.clos[c as usize].tok;
+        self.clos.iter().any(|x| *x == (tk, 3))
+    }
+    /// The type of place `n` was that of a value that the main pass took out of a place.
+    pub fn taken(&self, n: u32) -> bool {
+        let ty = self.ty(n);
+        self.notes.iter().any(|x| x.k == TAKEN && self.full(x.a) == ty || x.k == CALLEE && x.a == 1 && self.full(x.b) == ty)
     }
     /// The arguments in the brackets at the cursor, and the call.
     fn args(&mut self) -> R<()> {
@@ -1698,6 +1722,8 @@ impl<'a, 'g> Reader<'a, 'g> {
         let mut gr = std::mem::replace(&mut self.gr, old.0);
         (self.cur, self.dead, self.loops) = (old.1, old.2, old.3);
         gr.mv = mv;
+        let kind = gr.sts.iter().filter(|x| self.nodes[self.nodes[x.node as usize].root as usize].own < gr.id).map(|x| match x.what { Do::Move => 1, Do::Mut | Do::Set => 2, _ => 3 }).min().unwrap_or(3);
+        self.clos.push((tk, kind));
         self.capture(&gr, tk, mv);
         self.done.push(gr);
         Ok(NIL)
@@ -1756,7 +1782,7 @@ impl<'a, 'g> Reader<'a, 'g> {
                     let mut top = n;
                     while self.nodes[top as usize].el != El::Deref { top = self.nodes[top as usize].par; }
                     let m = format!("cannot borrow `{}` as mutable, as it is behind {}", self.name_of(top), self.behind(why));
-                    self.early.push((tk, m));
+                    self.early.push((tk, m, NONE));
                 }
             }
             self.gr.sts.push(St { tk, what, node: n, clo: true });
