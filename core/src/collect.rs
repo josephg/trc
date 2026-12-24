@@ -209,7 +209,7 @@ pub fn attr(g: &G, p: u32, end: u32, r: &mut u32) {
         s::MUST_USE if p + 1 == end => {}
         s::LANG if g.tok(p + 1) == k::EQ && g.tok(p + 2) & 63 == k::STR => { g.needs(p, LANGI); if !crate::inside() && g.own(p) { crate::attrform::check(g, p, end, "lang", false); } let l = str_bytes(g.lit(g.tok(p + 2) >> 6), 0); /* `eq` there is `PartialEq`, see `attr::other` */ if crate::inside() && l == b"eq" { return; } if let Some(i) = LANGS.iter().position(|x| x.as_bytes() == l) { *r |= (i as u32 + 1) << 16; } }
         s::FR_PATH => if *r & OFF == 0 { path_lit(g, p, end); },
-        s::MACRO_USE => { if p + 1 != end { attr::macro_use(g, p, end); } *r |= USED; }
+        s::MACRO_USE if g.tok(p + 1) != k::PATH => { if p + 1 != end { attr::macro_use(g, p, end); } *r |= USED; }
         s::MACRO_EXPORT => { if p + 1 != end && (g.tok(p + 1) & 63 != k::LP || !(p + 4 == end && g.name(g.tok(p + 2) >> 6) == "local_inner_macros") && !g.writes("invalid_macro_export_arguments")) { attr::malformed(g, p, end); } *r |= EXPORTED; if p + 1 != end && g.tok(p + 1) & 63 == k::LP && g.name(g.tok(p + 2) >> 6) == "local_inner_macros" { *r |= crate::mac::LOCAL_INNER; } }
         s::DERIVE_CONST if { g.needs(p + 1, DERIVEC); false } => {}
         s::DERIVE | s::DERIVE_CONST if g.tok(p + 1) & 63 != k::LP || p + 1 == end => attr::malformed(g, p, end),
@@ -478,7 +478,7 @@ impl<'g> Collect<'g> {
                 let id = self.o.traits.len() as u32;
                 let mut a = Trait { lang: (flags >> 16) as u8, name, module: self.m, gt, lt, tok: self.p, np: n + 1, f0: self.o.fns.len() as u32, nf: 0, c0: self.o.consts.len() as u32, nc: 0, t0: self.o.atys.len() as u32, nt: 0, b0: 0, ns: 0, na: 0, nb: 0, state: 0, sized: false, auto: auto || flags >> 16 == La::FNPTR as u32 + 1, uns, konst: ctr, spec: (flags / attr::MARK & 3 | ((flags & attr::OVERLAP != 0) as u32) << 2 | ((flags & attr::COIND != 0) as u32) << 3) as u8 };
                 if auto && ctr { fail(at, "auto traits cannot be const"); }
-                if auto && n != 0 { fail(gt, "auto traits cannot have generic parameters"); }
+                if auto && (n != 0 || lt != 0) { fail(at, "auto traits cannot have generic parameters"); }
                 if auto && self.t() & 63 != k::LC { fail(self.p, "auto traits cannot have super traits or lifetime bounds"); }
                 if matches!(self.t(), k::EQ | k::GE | k::SHREQ) {
                     g.needs(at, crate::mac::ALIAS);
@@ -495,7 +495,7 @@ impl<'g> Collect<'g> {
                 if a.lang == 0 { a.lang = self.o.lang; } // on its fn
                 if ctr { for f in &mut self.o.fns[a.f0 as usize..] { f.tr |= KONST; } }
                 a.nf = self.o.fns.len() as u32 - a.f0; a.nc = self.o.consts.len() as u32 - a.c0; a.nt = self.o.atys.len() as u32 - a.t0;
-                if auto && a.nf + a.nc + a.nt != 0 { fail(at, "auto traits cannot have associated items"); }
+                if let (true, Some(p)) = (auto, self.o.fns.get(a.f0 as usize).map(|f| f.sig - 1).into_iter().chain(self.o.consts.get(a.c0 as usize).map(|c| c.tok)).chain(self.o.atys.get(a.t0 as usize).map(|t| t.tok)).min()) { fail(p, "auto traits cannot have associated items"); }
                 if (a.spec & 3 == 1 || a.spec & 4 != 0) && a.nf + a.nc + a.nt != 0 { fail(at, "marker traits cannot have associated items"); }
                 self.o.traits.push(a);
                 self.define(name, mkdef(d::TRAIT, id), 0, vis, at);

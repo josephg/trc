@@ -59,6 +59,7 @@ def load(path, name, rev=None):
         elif k.startswith('needs-') and k not in NEEDS_OK:
             if k != 'needs-crate-type' or set(v.replace(',', ' ').split()) - {'bin', 'lib', 'rlib'}: t.skip = 'needs LLVM, asm, sanitizers ..: ' + k
     if path.endswith('lto/thin-lto-inlines2.rs'): t.skip = 'tests the optimiser'
+    if path.endswith('compiletest-self-test/rustc-env.rs'): t.skip = 'test of compiletest'
     return t
 
 def unwinds(): return 'wasm' not in (A.target or '')
@@ -196,7 +197,7 @@ def auxiliary(t, shim):
     def build(t, top):
         out = []
         for x in t.d['aux-build'] + t.d['aux-crate'] + (t.d['proc-macro'] if real_std() else []):
-            alias, _, f = x.rpartition('='); alias = alias.split(':')[-1]
+            alias, _, f = x.rpartition('='); alias = alias.split(':')[-1]; f = f.split(':')[-1] # `priv:`, `noprelude:` before it
             p = os.path.normpath(os.path.join(top, f.strip()))
             if p not in done:
                 done[p] = None; u = load(p, f, t.rev if t.rev and re.search(r'//@\s*revisions:.*\b' + re.escape(t.rev) + r'\b', open(p, errors='replace').read()) else None); u.need = set(); args = flags(u)

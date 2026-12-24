@@ -296,7 +296,7 @@ fn coded(k: &mut Kid, n: usize, at: impl Fn(usize) -> (u32, u32), text: impl Fn(
             k::GAP | k::EOF => {}
             _ => {
                 let p: &str = if t & 63 == k::ODD { match t { odd::DOLLAR => "$", odd::QUEST => "?", _ => "~" } } else { PTEXT[(t & 63) as usize - k::LP as usize] };
-                let next = i + 1 < n && { let u = at(i + 1).0; (k::COMMA..=k::BANG).contains(&(u & 63)) || matches!(u & 63, k::LIFE | k::ODD) } && near;
+                let next = i + 1 < n && { let u = at(i + 1).0; (k::COMMA..=k::BANG).contains(&(u & 63)) || u & 63 == k::ODD } && near;
                 for (j, b) in p.bytes().enumerate() { put(if j + 1 < p.len() || next { W_JOINT } else { W_ALONE } | (b as u32) << 3); }
             }
         }
