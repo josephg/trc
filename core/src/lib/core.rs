@@ -982,8 +982,8 @@ mod slice_ {
         #[inline] pub const fn is_empty(&self) -> bool { self.len() == 0 }
         #[inline] pub const fn as_ptr(&self) -> *const T { self as *const [T] as *const T }
         #[inline] pub const fn as_mut_ptr(&mut self) -> *mut T { self as *mut [T] as *mut T }
-        #[inline] pub fn iter(&self) -> Iter<'_, T> { Iter { p: if self.len() == 0 { 0 as *const T } else { &self[0] as *const T }, n: self.len() } }
-        #[inline] pub fn iter_mut(&mut self) -> IterMut<'_, T> { let n = self.len(); IterMut { p: if n == 0 { 0 as *mut T } else { &mut self[0] as *mut T }, n } }
+        #[inline] pub fn iter(&self) -> Iter<'_, T> { Iter { p: if self.len() == 0 { 0 as *const T } else { &self[0] as *const T }, n: self.len(), of: crate::marker::PhantomData } }
+        #[inline] pub fn iter_mut(&mut self) -> IterMut<'_, T> { let n = self.len(); IterMut { p: if n == 0 { 0 as *mut T } else { &mut self[0] as *mut T }, n, of: crate::marker::PhantomData } }
         #[inline] pub const fn first(&self) -> Option<&T> { if self.len() == 0 { None } else { Some(&self[0]) } }
         #[inline] pub const fn last(&self) -> Option<&T> { let n = self.len(); if n == 0 { None } else { Some(&self[n - 1]) } }
         #[track_caller] pub const fn swap(&mut self, a: usize, b: usize) { unsafe { let p = &mut self[a] as *mut T; let q = &mut self[b] as *mut T; let x = p.read(); p.write(q.read()); q.write(x); } }
@@ -1002,12 +1002,12 @@ mod slice_ {
     impl<T> Pick for *const [T] { type Out = *const T; #[inline] unsafe fn pick(self, i: usize) -> *const T { (self as *const T).add(i) } }
     impl<T> Pick for *mut [T] { type Out = *mut T; #[inline] unsafe fn pick(self, i: usize) -> *mut T { (self as *mut T).add(i) } }
     #[inline] pub(crate) unsafe fn slice_get_unchecked<P: Pick>(p: P, i: usize) -> P::Out { p.pick(i) }
-    pub struct Iter<'a, T> { p: *const T, n: usize }
-    pub struct IterMut<'a, T> { p: *mut T, n: usize }
+    pub struct Iter<'a, T> { p: *const T, n: usize, of: crate::marker::PhantomData<&'a T> }
+    pub struct IterMut<'a, T> { p: *mut T, n: usize, of: crate::marker::PhantomData<&'a mut T> }
     unsafe impl<T: Sync> Send for Iter<'_, T> {} unsafe impl<T: Sync> Sync for Iter<'_, T> {} unsafe impl<T: Send> Send for IterMut<'_, T> {} unsafe impl<T: Sync> Sync for IterMut<'_, T> {}
     impl<'a, T> Iter<'a, T> { pub const fn as_slice(&self) -> &'a [T] { if self.n == 0 { &[] } else { unsafe { from_raw_parts(self.p, self.n) } } } }
     impl<'a, T> IterMut<'a, T> { pub fn as_slice(&self) -> &[T] { self.rest() } pub fn as_mut_slice(&mut self) -> &mut [T] { unsafe { from_raw_parts_mut(self.p, self.n) } } pub(crate) fn rest(&self) -> &[T] { unsafe { from_raw_parts(self.p, self.n) } } pub fn into_slice(self) -> &'a mut [T] { if self.n == 0 { &mut [] } else { unsafe { from_raw_parts_mut(self.p, self.n) } } } }
-    impl<'a, T> Clone for Iter<'a, T> { #[inline] fn clone(&self) -> Self { Iter { p: self.p, n: self.n } } }
+    impl<'a, T> Clone for Iter<'a, T> { #[inline] fn clone(&self) -> Self { Iter { p: self.p, n: self.n, of: crate::marker::PhantomData } } }
     impl<'a, T> Iterator for Iter<'a, T> { type Item = &'a T;
         #[inline] fn next(&mut self) -> Option<&'a T> { if self.n == 0 { None } else { unsafe { let p = self.p; self.p = p.add(1); self.n -= 1; Some(&*p) } } }
         #[inline] fn size_hint(&self) -> (usize, Option<usize>) { (self.n, Some(self.n)) } }
