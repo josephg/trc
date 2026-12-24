@@ -11,6 +11,7 @@ Variants of rustc: +O0 +O1 +O2 +O3 (as users get them), +O2c (with overflow chec
 -k LAYOUTS  builds each program so many times, with an unused fn of another size in front, and takes them in turn.
             Where a loop lies relative to the lines of the cache changes some programs by up to 30 % at the same
             instructions. Without -k nothing is resolved, whatever the number of rounds.
+-s SEED     takes the layouts of derust from `-Z layout-seed`, SEED and the next ones: they move every fn on its own
 -n ROUNDS   default 5, and at least as many as there are layouts
 -p A,B      only these programs     -c CPU     pins to it            -t TARGET
 -b LABEL    what the others are compared with; default: the last of +O2c or +O2, or else the first compiler
@@ -86,20 +87,22 @@ def padded(source, size):
     return "\n".join(lines[:first] + [pad] + lines[first:])
 
 
-def build(program, variant, layouts, directory):
+def build(program, variant, layouts, seed, directory):
     """The paths of the finished programs, one for each layout."""
     if variant.directory:
         return [os.path.join(variant.directory, program)]
     with open(f"{HERE}/{program}.rs") as f:
         source = f.read()
+    seeded = seed is not None and variant.command[0] != "rustc"
     paths = []
     for layout in range(layouts):
         # Each in a directory of its own under the same name, as the name of a source can be in the program.
         place = f"{directory}/{program}.{variant.label}.{layout}"
         os.mkdir(place)
         with open(f"{place}/main.rs", "w") as f:
-            f.write(padded(source, layout) if layouts > 1 else source)
-        done = subprocess.run([*variant.command, "main.rs", "-o", "program"], cwd=place, capture_output=True, text=True)
+            f.write(padded(source, layout) if layouts > 1 and not seeded else source)
+        place_of_fns = ["-Z", f"layout-seed={seed + layout}"] if seeded else []
+        done = subprocess.run([*variant.command, *place_of_fns, "main.rs", "-o", "program"], cwd=place, capture_output=True, text=True)
         if done.returncode != 0:
             sys.exit(f"{program} {variant.label}: {done.stderr[:600]}")
         paths.append(f"{place}/program")
@@ -145,7 +148,7 @@ class Runner:
 
 def measure_program(program, variants, args, runner, directory):
     """{label: {measure: [layouts, each a list of runs]}}"""
-    paths = {v.label: build(program, v, args.layouts, directory) for v in variants}
+    paths = {v.label: build(program, v, args.layouts, args.seed, directory) for v in variants}
     runs = {label: {m: [[] for _ in built] for m in MEASURES} for label, built in paths.items()}
     expected = None
     for round_ in range(max(args.rounds, args.layouts)):
@@ -203,6 +206,7 @@ def parse_arguments():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("-n", dest="rounds", type=int, default=5)
     parser.add_argument("-k", dest="layouts", type=int, default=1)
+    parser.add_argument("-s", dest="seed", type=int)
     parser.add_argument("-c", dest="cpu")
     parser.add_argument("-t", dest="target")
     parser.add_argument("-p", dest="programs")

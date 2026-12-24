@@ -1,134 +1,93 @@
 #!/usr/bin/env python3
-"""What does each pass of the optimiser bring? Each is switched off in turn.
+"""What does each pass of the optimiser bring? Each is switched off in turn, for the programs of this directory.
 
-    bench/runtime/passes.py run COMPILER OUT.json [-m MINUTES] [-s FIRST_SEED] [PASS..]
-    bench/runtime/passes.py table OUT.json
+    bench/runtime/passes.py run DERUST OUT.json PROGRAM,..    calls run.py; Linux: `./quiet bench/runtime/passes.py run ..`
+    bench/runtime/passes.py table FILE.json..                 one table of the results of several such portions
 
-`run` builds every program of this directory with -O, and with -O less one pass, each with SEEDS seeds of `-Z layout-seed`,
-and counts the cycles of one run of each. It ends after MINUTES (default 5) and goes on from OUT.json when it is called again,
-so that others get their turn on the machine. Call it as `quiet taskset -c 2 bench/runtime/passes.py run ..`; needs Linux's perf.
+    bench/runtime/passes.py cost DERUST FILE.rs..             what each pass costs the compiler, with -j 1
 
-`table` prints how many more cycles there are without each pass, with the 95 % interval over the seeds.
+A portion of 3 programs takes some 2 minutes. The layouts come from `-Z layout-seed` (SEED=N in the environment sets the first).
 """
-import argparse
-import glob
 import json
-import math
 import os
 import re
 import statistics
 import subprocess
 import sys
 import tempfile
-import time
 
-SEEDS = 8
-PASSES = ["floats", "div", "arrays", "inline", "split", "values", "cse", "jumps", "loops", "modes", "drops"]
 HERE = os.path.dirname(os.path.abspath(__file__))
-ALL_ON = "all on"
+sys.path.insert(0, os.path.join(HERE, "../../tools"))
+import stats  # noqa: E402
+
+PASSES = ["floats", "div", "arrays", "inline", "split", "values", "cse", "jumps", "loops", "modes", "drops"]
+LAYOUTS = "8"
+ALL = "all"
+NOTABLE = 0.02
+COST_RUNS = 5
 
 
-def programs():
-    return sorted(os.path.basename(f)[:-3] for f in glob.glob(os.path.join(HERE, "*.rs")))
+def run(compiler, out, programs):
+    variants = [f"{compiler},-O={ALL}"] + [f"{compiler},-O,-C,opt=-{p}={p}" for p in PASSES]
+    options = ["-c", "2", "-k", LAYOUTS, "-n", LAYOUTS, "-s", os.environ.get("SEED", "1"), "-b", ALL, "-o", out, "-p", programs]
+    return subprocess.run([sys.executable, f"{HERE}/run.py", *options, *variants]).returncode
 
 
-def build(compiler, program, off, seed, output):
-    command = [compiler, "--edition", "2021", "-O", "-Z", f"layout-seed={seed}", f"{HERE}/{program}.rs", "-o", output]
-    if off != ALL_ON:
-        command += ["-C", f"opt=-{off}"]
-    subprocess.run(command, check=True)
+def load(paths):
+    results = {}
+    for path in paths:
+        with open(path) as f:
+            results.update(json.load(f)["runs"])
+    return results
 
 
-def count(program):
-    """Cycles, instructions and output of one run, in user mode."""
+def table(paths):
+    results = load(paths)
+    print(f"{len(results)} programs. Without a pass, cycles and instructions change by (positive: the pass is worth having):")
+    for name in PASSES:
+        cycles = {p: stats.compare(runs[name]["cyc"], runs[ALL]["cyc"]) for p, runs in results.items()}
+        instructions = [stats.compare(runs[name]["ins"], runs[ALL]["ins"]) for runs in results.values()]
+        clear = {p: r for p, r in cycles.items() if r.resolved() and abs(r.log) > NOTABLE}
+        most = sorted(clear, key=lambda p: -abs(clear[p].log))[:8]
+        print(f"{name:8}{str(stats.mean_ratio(list(cycles.values()))):40}{100 * (stats.mean_ratio(instructions).ratio - 1):+6.1f} %   "
+              + ", ".join(f"{p} {100 * (clear[p].ratio - 1):+.0f}" for p in most))
+
+
+def count(command):
+    """Instructions and cycles of a command, in user mode."""
     with tempfile.NamedTemporaryFile("r") as counts:
-        command = ["perf", "stat", "-x,", "-e", "cycles:u,instructions:u", "-o", counts.name, program]
-        output = subprocess.run(command, check=True, stdout=subprocess.PIPE).stdout.decode()
+        subprocess.run(["perf", "stat", "-x,", "-e", "instructions:u,cycles:u", "-o", counts.name, *command], check=True)
         text = counts.read()
-    cycles, instructions = (int(re.search(rf"^(\d+),,{event}", text, re.M)[1]) for event in ("cycles", "instructions"))
-    return cycles, instructions, output
+    return [int(re.search(rf"^(\d+),,{event}", text, re.M)[1]) for event in ("instructions", "cycles")]
 
 
-def load(path):
-    if not os.path.exists(path):
-        return {}
-    with open(path) as f:
-        return json.load(f)
-
-
-def save(path, results):
-    with open(path + ".new", "w") as f:
-        json.dump(results, f)
-    os.replace(path + ".new", path)
-
-
-def run(options):
-    results, end = load(options.out), time.monotonic() + 60 * options.minutes
-    seeds = range(options.first_seed, options.first_seed + SEEDS)
-    # All variants of a program with one seed are next to each other in time.
-    cases = [(p, s, o) for s in seeds for p in programs() for o in [ALL_ON, *options.passes]]
-    cases = [c for c in cases if "/".join(map(str, c)) not in results]
+def cost(compiler, sources):
+    """One binary, thus one layout of the compiler: the instructions are exact, the cycles good to a percent or two."""
+    print(f"{'saved without':16}" + "".join(f"{os.path.basename(s):>24}" for s in sources) + "   (instructions, cycles)")
+    results = {}
     with tempfile.TemporaryDirectory() as directory:
-        output = os.path.join(directory, "program")
-        for done, (program, seed, off) in enumerate(cases):
-            if time.monotonic() > end:
-                break
-            build(options.compiler, program, off, seed, output)
-            results[f"{program}/{seed}/{off}"] = count(output)
-        else:
-            done = len(cases)
-    save(options.out, results)
-    print(f"{done} runs, {len(cases) - done} left")
-
-
-def relative(results, program, off):
-    """Cycles without a pass relative to all on, the variance of that, and the same ratio for instructions."""
-    sides = []
-    for variant in (ALL_ON, off):
-        runs = [v for k, v in results.items() if k.split("/")[0] == program and k.split("/")[2] == variant]
-        sides.append(runs)
-    if min(map(len, sides)) < 2:
-        return None
-    if len({r[2] for side in sides for r in side}) != 1:
-        sys.exit(f"{program} without {off}: the output is not the same")
-    means = [statistics.mean(r[0] for r in side) for side in sides]
-    variance = sum(statistics.variance([r[0] / m for r in side]) / len(side) for side, m in zip(sides, means))
-    instructions = [statistics.mean(r[1] for r in side) for side in sides]
-    return means[1] / means[0], variance, instructions[1] / instructions[0]
-
-
-def table(path):
-    results = load(path)
-    print(f"{'without':10}{'cycles':>8}{'+-':>6}{'instr.':>8}   programs that change by more than 3 %, if their own interval is clear of 0")
-    for off in [p for p in PASSES if any(k.endswith("/" + p) for k in results)]:
-        ratios = {p: relative(results, p, off) for p in programs()}
-        ratios = {p: r for p, r in ratios.items() if r}
-        if not ratios:
-            continue
-        mean = math.exp(statistics.mean(math.log(r[0]) for r in ratios.values()))
-        half = 1.96 * math.sqrt(sum(r[1] for r in ratios.values())) / len(ratios)
-        instructions = math.exp(statistics.mean(math.log(r[2]) for r in ratios.values()))
-        clear = {p: r for p, r in ratios.items() if abs(r[0] - 1) > max(0.03, 2.2 * math.sqrt(r[1]))}
-        most = sorted(clear, key=lambda p: -abs(math.log(clear[p][0])))[:8]
-        names = ", ".join(f"{p} {100 * (clear[p][0] - 1):+.0f}" for p in most)
-        print(f"{off:10}{100 * (mean - 1):+7.1f}%{100 * half:6.1f}{100 * (instructions - 1):+7.1f}%   {names}")
+        for source in sources:
+            for _ in range(COST_RUNS):
+                for name in [ALL, *PASSES]:
+                    off = [] if name == ALL else ["-C", f"opt=-{name}"]
+                    command = [compiler, "--edition", "2021", "-j", "1", "-O", *off, source, "-o", f"{directory}/program"]
+                    results.setdefault((source, name), []).append(count(command))
+    middle = {k: [statistics.median(column) for column in zip(*runs)] for k, runs in results.items()}
+    for name in PASSES:
+        cells = [[100 * (1 - x / y) for x, y in zip(middle[s, name], middle[s, ALL])] for s in sources]
+        print(f"{name:16}" + "".join(f"{i:+14.1f} %{c:+6.1f} %" for i, c in cells))
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    commands = parser.add_subparsers(dest="command", required=True)
-    runs = commands.add_parser("run")
-    runs.add_argument("compiler", type=os.path.abspath)
-    runs.add_argument("out")
-    runs.add_argument("-m", dest="minutes", type=float, default=5)
-    runs.add_argument("-s", dest="first_seed", type=int, default=1)
-    runs.add_argument("passes", nargs="*", default=PASSES)
-    commands.add_parser("table").add_argument("out")
-    options = parser.parse_args()
-    if options.command == "run":
-        run(options)
+    arguments = sys.argv[1:]
+    if len(arguments) == 4 and arguments[0] == "run":
+        sys.exit(run(*arguments[1:]))
+    if len(arguments) >= 2 and arguments[0] == "table":
+        table(arguments[1:])
+    elif len(arguments) >= 3 and arguments[0] == "cost":
+        cost(arguments[1], arguments[2:])
     else:
-        table(options.out)
+        sys.exit(__doc__)
 
 
 if __name__ == "__main__":
