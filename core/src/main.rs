@@ -2055,7 +2055,7 @@ fn signatures(g: &'static G, threads: usize, lib: bool) {
         let mut l = vec![];
         fx.lf = 0;
         fx.enter_adt(&a);
-        if a.wh != 0 { fx.p = a.wh; fx.where_bounds(&mut l); }
+        if a.wh != 0 { (fx.p, fx.own_adt) = (a.wh, i as u32); fx.where_bounds(&mut l); fx.own_adt = NONE; }
         fx.param_bounds(a.gt, &mut l, true);
         if fx.lf != 0 { g.note_life(1, i); }
         if a.np != 0 && !l.is_empty() { let x = g.adts.at(i); (x.b0, x.nb) = (g.bounds.extend(&l), l.len() as u32); *g.adtb.get_mut() = true; g.wfs.store(true, Relaxed); }
