@@ -5208,6 +5208,8 @@ impl<'g> Fx<'g> {
                 }
                 s::UNDERSCORE if self.peek(1) == k::EQ => self.destructure(tk, tk + 1),
                 s::UNDERSCORE => self.err("in expressions, `_` can only be used on the left-hand side of an assignment"),
+                s::DO if !self.g.feature("yeet_expr") => self.err("`do yeet` expression is experimental"),
+                _ if self.g.name(t >> 6) == "become" && !self.g.feature("explicit_tail_calls") => self.err("`become` expression is experimental"),
                 _ => self.err("expected expression"),
             },
             k::DOT2 | k::DOT2EQ if self.on() => self.range_val(None, want),

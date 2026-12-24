@@ -200,7 +200,7 @@ def real_std(): return '--std real' in ' '.join(A.cc_args)
 def auxiliary(t, shim):
     """Builds the crates that a test needs. (their options, None) or (None, (status, message))"""
     d = os.path.join(A.dir, 'aux'); shutil.rmtree(d, ignore_errors=True); os.mkdir(d)
-    done = {}
+    done, gone = {}, set()
     def build(t, top):
         out = []
         for x in t.d['aux-build'] + t.d['aux-crate'] + (t.d['proc-macro'] if real_std() else []):
@@ -215,8 +215,9 @@ def auxiliary(t, shim):
                 m = re.search(r'^\s*#!\[crate_name\s*=\s*"(\w+)"', u.src, re.M); name = m.group(1) if m else os.path.basename(p)[:-3].replace('-', '_')
                 deps = build(u, top)
                 if isinstance(deps, tuple): return deps
-                # rustc finds those built before in the same directory
-                deps = sum((['--extern', '='.join(x)] for x in done.values() if x and x[0] != name), []) + deps
+                # rustc finds those built before in the same directory, if they are named
+                before = [x for x in done.values() if x and x[0] != name and re.search(rf'\b{x[0]}\b', u.src)]
+                deps = sum((['--extern', '='.join(x)] for x in before if x[1] not in gone), []) + deps
                 src = p
                 if shim:
                     import upstream_shim
@@ -225,10 +226,13 @@ def auxiliary(t, shim):
                 lib = os.path.join(d, f'{len(done)}-{name}')
                 kind, msg, line, *_ = compile_(u, src, args + ['--crate-type', *types, '--crate-name', name] + deps, out=lib)
                 if kind != 'ok': return ('gap' if kind == 'error' else 'wrong-' + kind, f'in {os.path.basename(p)}: {msg}')
+                # rustc writes it over one of the same name, if no option makes the file's name another
+                if 'extra-filename' not in u.src:
+                    for old in [o for o, v in done.items() if v and v[0] == name]: gone.add(done[old][1])
                 done[p] = (name, lib)
             if done[p] is None: return ('gap', 'crates in a circle')
             out += ['--extern', f'{alias or done[p][0]}={done[p][1]}']
-        return out
+        return [y for i in range(0, len(out), 2) if out[i + 1].split('=')[1] not in gone for y in out[i:i + 2]]
     try: r = build(t, os.path.join(os.path.dirname(t.path), 'auxiliary'))
     except (OSError, IndexError) as e: return None, ('gap', f'other crates: {e}')
     return (None, r) if isinstance(r, tuple) else (r, None)
@@ -540,8 +544,9 @@ def log(a, label, files, tests, count, rel, ok):
 
 # How `judge` decides, for the chart: with the same compiler, other rules give other numbers. 2: places of errors without one place (E0282.., recursion limit), codes for some
 # syntax errors, no files of `compiletest-ignore-dir`; 3: tests with `--test` run, and what a test prints is compared after its `normalize-stdout`; 4, with the real library: tests with crates of macros are built;
-# 5, with either library: an error without a place, or in a test without marked lines, counts if its message is one of rustc's (39 tests more), and options with levels of lints are passed on.
-RULES = 'rules5'
+# 5, with either library: an error without a place, or in a test without marked lines, counts if its message is one of rustc's (39 tests more), and options with levels of lints are passed on;
+# 6: a crate that a test needs gets those built before it only if it names them, and one of the same name as an earlier one replaces that.
+RULES = 'rules6'
 def options(a): return ','.join(['std-real'] * ('--std real' in ' '.join(a.cc_args)) + ['shim'] * bool(a.shim) + ['helpers'] * bool(a.lib) + [RULES])
 
 def helpers(a):

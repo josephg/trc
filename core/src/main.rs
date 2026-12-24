@@ -109,6 +109,16 @@ pub fn core_image(target: &'static target::Target) -> Result<Arc<Image>, String>
     }
     Err("cannot write the image of the library".into())
 }
+/// The message for two libraries that stand on different versions of `name`, at the `extern crate` of one of them if there is one.
+#[cold]
+fn versions(o: &opts::Opts, name: &str, a: &Image, b: &Image) -> String {
+    let both = format!("`{}` and `{}`: compile what depends on it again", a.path, b.path);
+    let users: Vec<&str> = [a, b].iter().map(|m| &m.krate().name[..]).filter(|n| *n != name).collect();
+    let what = match users.first() { Some(n) => format!("found possibly newer version of crate `{name}` which `{n}` depends on, in {both}"), None => format!("multiple candidates for `rlib` dependency `{name}` found: {both}") };
+    let text = std::fs::read_to_string(&o.input).unwrap_or_default();
+    let named = |l: &str| l.trim_start().strip_prefix("extern crate ").is_some_and(|r| { let n = r.split(|c: char| !c.is_alphanumeric() && c != '_').next(); if users.is_empty() { n == Some(name) } else { n.is_some_and(|n| users.contains(&n)) } });
+    match text.lines().position(named) { Some(i) => format!("{what}\n --> {}:{}:1", o.input, i + 1), None => what }
+}
 /// The image that has all crates that this one may use, and their names and ids. If there is none yet, it is made: on that with the most crates, the others are
 /// compiled again, up to their signatures, from the text in the other images. It stays next to the libraries for the next time.
 /// Crates of macros are in none, they come as they are.
@@ -133,7 +143,7 @@ fn stand(o: &opts::Opts) -> Result<(Option<Arc<Image>>, Vec<(String, u64)>, Vec<
         let c = x.krate();
         match at.entry((&c.name, &c.metadata)) {
             Entry::Vacant(e) => { e.insert(all.len()); all.push((x, m)); }
-            Entry::Occupied(e) => { let y = all[*e.get()]; if y.0.krate().id != c.id { return Err(format!("found different versions of crate `{}` in `{}` and `{}`: compile what depends on it again", c.name, y.1.path, m.path)); } }
+            Entry::Occupied(e) => { let y = all[*e.get()]; if y.0.krate().id != c.id { return Err(versions(o, &c.name, y.1, m)); } }
         }
     } }
     let mut cur = l.iter().max_by_key(|m| m.count()).unwrap().clone();

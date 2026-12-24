@@ -1234,7 +1234,7 @@ impl Vm<'_> {
         let heap = self.mem.get(i).map_or(0, |m| m.heap);
         if heap == 1 { self.bad("encountered `const_allocate` pointer in the final value that was not made global"); }
         let cst = cst || heap == 2;
-        if i >= self.mem.len() || heap == 3 || heap == 0 && i != 0 && self.gone[i] { let raw = (self.tk..self.tk + 2).any(|q| self.g.tok(q) == k::COLON && (self.g.tok(q + 1) == k::STAR || self.g.tok(q + 1) & 63 == k::IDENT)); fail(if raw { self.tk } else { self.tok() }, "encountered a dangling reference in a constant"); }
+        if i >= self.mem.len() || heap == 3 || heap == 0 && i != 0 && self.gone[i] { let raw = heap == 3 || (self.tk..self.tk + 2).any(|q| self.g.tok(q) == k::COLON && (self.g.tok(q + 1) == k::STAR || self.g.tok(q + 1) & 63 == k::IDENT)); fail(if raw { self.tk } else { self.tok() }, "encountered a dangling reference in a constant"); }
         if self.mem[i].id != 0 { return self.mem[i].id; }
         let rel = std::mem::take(&mut self.mem[i].relocs);
         let mut relocs: Vec<_> = rel.iter().map(|&(o, c)| (o, if c.obj >= GLOB { c.obj - GLOB } else { self.publish(c.obj as usize - 1, false, NONE) }, c.v as u32)).collect();
