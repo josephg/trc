@@ -1,6 +1,7 @@
 #!/bin/bash
 # tests/crowds.sh COMPILER FILES.. : long lists of trait items and impls are looked up in another way (crowd.rs).
 # With all lists looked up so, and with none, each program must come out the same.
+export RUSTC_BOOTSTRAP=1 # some of the tests need a feature
 ulimit -t 20
 export cc=$1
 shift

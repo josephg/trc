@@ -6,6 +6,7 @@ matches by value and by `ref mut`, and prints what it finds. The output must be 
 read again through a union or `transmute` as integers and raw pointers, in between as what they are: what a type says of one value may not be believed of the word."""
 import argparse, os, random, subprocess, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor
+os.environ['RUSTC_BOOTSTRAP'] = '1'  # for features and `-Z`
 PRE = '''#![allow(warnings)]
 use std::cell::{Cell, UnsafeCell}; use std::num::NonZero; use std::mem::{size_of, align_of, ManuallyDrop, MaybeUninit};
 extern "C" { fn putchar(c: i32) -> i32; }

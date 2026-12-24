@@ -2,6 +2,7 @@
 # tests/races.sh DERUST [N]: compiles programs whose threads ask for the same things at the same moment N times (200) with -j 8. Every time the same bytes.
 # The third has an allocator and tuple structs as fns, each needed by many fns at once: `G::fns` got two entries at one place, and `alloc` was `dealloc`.
 # With `Konst.ty` taken back while it was read, 51 failed 67 times of 1,000 on 8 cores of leaf, 53 30 times; on the Mac never.
+export RUSTC_BOOTSTRAP=1 # some of the tests need a feature
 D=$1; N=${2:-200}; T=$(mktemp -d); trap 'rm -rf "$T"' EXIT; cd "$(dirname "$0")/.." || exit 1; ulimit -t 20
 {
     echo 'use std::alloc::{GlobalAlloc, Layout, System}; struct A; unsafe impl GlobalAlloc for A { unsafe fn alloc(&self, l: Layout) -> *mut u8 { System.alloc(l) } unsafe fn dealloc(&self, p: *mut u8, l: Layout) { System.dealloc(p, l) }'

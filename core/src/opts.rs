@@ -211,6 +211,10 @@ pub fn parse(args: &[String]) -> Opts {
     let alone = ["--library", "--no-core", "--routines"].iter().any(|n| has(n));
     // `real` is what all programs have; scripts say it to older compilers.
     match last("--std") { None => {} Some("real") if !alone => {} Some("real") => bad("`--std real` is for programs and their libraries".into()), Some("own") => bad("`--std own`: derust has no library of its own any more, programs get that of Rust".into()), Some(v) => bad(format!("`--std {v}`: only `real`")) }
+    let unstable = alone || std::env::var("RUSTC_BOOTSTRAP").is_ok_and(|v| v == "1" || last("--crate-name").is_some_and(|n| v.split(',').any(|x| x == n)));
+    crate::UNSTABLE.store(unstable, std::sync::atomic::Ordering::Relaxed);
+    if has("-Z") && !unstable { bad("the option `Z` is only accepted on the nightly compiler".into()) }
+    if all("-C").contains(&"panic=immediate-abort") && !(unstable && all("-Z").contains(&"unstable-options")) { bad("`-Cpanic=immediate-abort` requires `-Zunstable-options` and a nightly compiler".into()) }
     // Names that rustc knows are taken, also those that change nothing here; `opt` is our own.
     if let Some(x) = all("-C").iter().map(|x| x.split('=').next().unwrap()).find(|x| !CODEGEN.split(' ').any(|n| n == x.replace('_', "-"))) { bad(format!("unknown codegen option: `{x}`")) }
     if has("-h") || has("--help") { println!("{USAGE}\n-g, -C debuginfo=1|2 or -C strip=none: names of fns for backtraces and debuggers. Without them there are none, unlike with rustc.\ntargets: {}; without --target: {}", target::TARGETS.map(|t| t.name).join(", "), target::host().name); std::process::exit(0); }

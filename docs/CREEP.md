@@ -6,6 +6,8 @@ Kept by `tools/creep.sh --note "WHAT LANDED"`: milliseconds on simbox (minimum, 
 the row says -4.5, -2.1, +1.9 and +4.1. So what the column says on the whole holds: at `-j8` the features cost these programs little or nothing. Steps of a few per cent from row to row mean nothing. The rows with the real library: 98645b55 is at r100 +14.9 %, k100 +27.4 %, m1 +12.8 %, r1m +15.9 % (its row: +10.5, +18.8, +12.0, +17.9).
 From then on `creep.sh` waits before each run and prints the clock. The columns `-j1` and the instructions were never affected.
 
+From batch 79 on (25 December) the recipe of the PGO builds trains with `-g` too, since cargo passes that. Builds from before and after are not to be compared with each other; within a row both are of the same recipe, but fdc9bf8 does not know `-g` and is trained without.
+
 Two more things to know when reading this (found in a review on 24 December):
 - The row e6653438 was almost certainly timed on leaf, not on simbox: its reference comes out at 28.5 ms for r100 and 22.2 for k100, against 38.4 to 39.3 and 29.2 to 29.9 in all others. Compare only its percentages, and those with care. New rows name their machine.
 - Each row is one build, thus one layout of the compiler's code, and that alone moves the times by 1 to 2 %. The sum of about 40 % is real; steps of 1 to 2 % between rows are not proven. Go by the instructions.
@@ -60,3 +62,4 @@ c4f961ff took back about half of what the evening of 23 December cost in instruc
 | 2026-12-25 | 98645b55 (simbox) | batch 73, again | 1.67 (+183.1%) | 2.09 (+113.3%) | +366.0% | 79.06 (+103.9%) | 17.99 (+64.6%) | +94.5% | 64.86 (+120.6%) | 14.34 (+92.0%) | +109.8% | 822.31 (+98.8%) | 157.61 (+55.3%) | +94.7% | 631.49 (+113.0%) | 112.06 (+56.5%) | +108.2% |
 | 2026-12-25 | 8d421dd3 (simbox) | batch 76 against batch 73, again | 1.78 (+206.9%) | 2.29 (+133.7%) | +351.9% | 80.11 (+107.1%) | 18.40 (+37.6%) | +95.4% | 66.05 (+126.7%) | 14.37 (+54.0%) | +110.7% | 830.43 (+101.6%) | 158.07 (+42.0%) | +95.7% | 631.66 (+114.3%) | 112.24 (+48.2%) | +109.2% |
 | 2026-12-25 | ca40d2e9 (simbox) | batch 77 against batch 76, again | 1.69 (+160.0%) | 2.08 (+114.4%) | +350.5% | 67.17 (+72.8%) | 16.29 (+19.9%) | +56.5% | 51.80 (+74.3%) | 12.78 (+33.3%) | +58.1% | 706.21 (+70.1%) | 146.29 (+29.2%) | +58.2% | 498.77 (+67.6%) | 97.30 (+27.5%) | +57.4% |
+| 2026-12-25 | cfa1244e (simbox) | batch 78 against batch 77: loop placement, cheaper line tables, mends for -O | 1.74 (+194.9%) | 2.05 (+135.6%) | +361.9% | 66.90 (+74.0%) | 16.30 (+21.3%) | +57.3% | 51.34 (+75.4%) | 12.45 (+32.4%) | +58.4% | 712.87 (+72.9%) | 146.10 (+30.3%) | +58.9% | 500.35 (+69.7%) | 95.47 (+25.6%) | +57.7% |

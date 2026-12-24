@@ -601,6 +601,7 @@ pub fn build(g: &G, c: usize) {
     let mut has = false;
     twice(&mut fx, |fx| {
         kc.ty = head(g, fx, kc);
+        if kc.tr != 0 && kc.tr & IMPLF == 0 { fx.open_const(kc.tr - 1, kc.ty, kc.tok + 1); }
         // Before its IR is there: it may name itself, which shows when it gets a value.
         kc.state = 1;
         has = fx.at_eq();
