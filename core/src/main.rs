@@ -1264,6 +1264,7 @@ fn trait_impl(g: &'static G, fx: &mut fx::Fx, im: &Impl) {
     let t = g.traits[tr as usize];
     let name = || g.name(t.name);
     if im.uns && im.neg { fail(im.ty_tok, "negative impls cannot be unsafe"); }
+    if (im.uns || im.neg) && name() == "Freeze" && g.in_core(t.module) { g.gate(im.ty_tok, "freeze_impls"); }
     let dangles = (im.gt != 0 || im.uns) && (im.uns && !t.uns || tr == DROP && !im.uns) && dangle(g, im);
     if dangles && !im.uns { fail(im.ty_tok, "requires an `unsafe impl` declaration due to `#[may_dangle]` attribute"); }
     if im.uns && !t.uns && !dangles { fail(im.ty_tok, format!("implementing the trait `{}` is not unsafe", name())); }
@@ -1287,7 +1288,7 @@ fn trait_impl(g: &'static G, fx: &mut fx::Fx, im: &Impl) {
         let at = || match dk(x) { d::FN => g.fns[di(x)].sig - 1, d::CONST => g.consts[di(x)].tok - 1, d::ATYPE => di(x) as u32 - 1, _ => im.ty_tok };
         if tx == 0 || dk(tx) != dk(x) { fail(at(), format!("`{}` is not a member of trait `{}`", g.name(n), g.name(t.name))); }
         match dk(x) {
-            d::FN => { if own && g.feat(mac::FINALF) && collect::is_final(g, g.fns[di(tx)].sig) { fail(at(), format!("cannot override `{}` because it already has a `final` definition in the trait", g.name(n))); } let track = g.fns[di(tx)].track; let f = g.fns.at(di(x)); f.track |= track; (f.self_ty, f.igt, f.b0, f.nb, f.tr) = (ty, im.gt, b0, l.len() as u16, IMPLF | id); }
+            d::FN => { if g.feat(mac::FINALF) && collect::is_final(g, g.fns[di(tx)].sig) { fail(at(), format!("cannot override `{}` because it already has a `final` definition in the trait", g.name(n))); } let track = g.fns[di(tx)].track; let f = g.fns.at(di(x)); f.track |= track; (f.self_ty, f.igt, f.b0, f.nb, f.tr) = (ty, im.gt, b0, l.len() as u16, IMPLF | id); }
             d::CONST => { let c = g.consts.at(di(x)); (c.self_ty, c.igt, c.b0, c.nb, c.tr, c.np) = (ty, im.gt, b0, l.len() as u32, IMPLF | id, np); }
             _ => {}
         }
@@ -2260,6 +2261,7 @@ fn signatures(g: &'static G, threads: usize, lib: bool) {
         if mf.gt != 0 || matches!(g.tok(mf.sig - 1), lex::k::GT | lex::k::SHR) { fail(mf.sig - 1, "`main` function is not allowed to have generic parameters"); }
         if g.find_where(mf.sig) != 0 { fail(mf.sig, "`main` function is not allowed to have a `where` clause"); }
         if mf.nparams != 0 { fail(mf.sig, "`main` function must take no arguments"); }
+        if mf.cabi || mf.unsaf { fail(mf.sig, "`main` function has wrong type"); }
         let real = g.real_std("rt", "lang_start", 1);
         if real.is_none() && g.lang[La::VALIST as usize] != 0 { fail(0, "using `fn main` requires the standard library"); }
         if mf.ret != t::UNIT && mf.ret != t::NEVER || *g.main < g.base.fns || real.is_some() || g.has_begin() {

@@ -7,7 +7,7 @@ $cc --edition 2021 ${target:+--target $target} --test tests.rs -o $d/m || exit 1
 norm() { sed -E 's/finished in [0-9.]+s/finished in T/; s/^(thread .*) \([0-9]+\)/\1/'; }
 while read -r a; do
   [ "$run" ] && [[ $a != wasm* ]] && continue; a=${a#wasm }; n=$((n + 1))
-  # `quits` ends the whole program with rustc.
+  # `quits` ends the whole program: it has a check of its own below.
   { $d/r --skip quits $a 2> $d/re; echo "exit $?"; } | norm > $d/ro; { $run $d/m --skip quits $a 2> $d/ge; echo "exit $?"; } | norm > $d/go
   diff $d/ro $d/go > $d/x && diff <(norm < $d/re) <(norm < $d/ge) >> $d/x || { echo "harness, arguments \`$a\`:"; head -12 $d/x; bad=1; }
 done <<'L'
@@ -38,7 +38,12 @@ wasm --test-threads=2 --skip=zoo::inner zoo
 wasm -- zoo
 wasm --skip e --skip s --skip a --skip b
 L
-if [ ! "$run" ] && [[ $cc = *"--std own"* ]]; then $d/m quits | grep -q '^test quits ... FAILED' || { echo "harness: a test that ends the program"; bad=1; }; fi
+# With the real library a test that ends the program ends it as with rustc.
+if [ ! "$run" ]; then
+  n=$((n + 1))
+  for p in r m; do { $d/$p quits 2> /dev/null; echo "exit $?"; } | norm > $d/quits.$p; done
+  diff $d/quits.r $d/quits.m || { echo "harness: a test that ends the program"; bad=1; }
+fi
 if [ ! "$run" ]; then for t in '' dumb; do n=$((n + 1)); cmp -s <(TERM=$t $d/r --color always zoo | norm) <(TERM=$t $d/m --color always zoo | norm) || { echo "harness: colours with TERM=$t"; bad=1; }; done; fi
 # Rejected by both.
 while read -r a; do n=$((n + 1)); echo "$a" > $d/e.rs

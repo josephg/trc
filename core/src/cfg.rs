@@ -52,7 +52,7 @@ impl G {
             *q = e + 1;
             return match t >> 6 { s::ALL => all, s::ANY => any, s::NOT if n == 1 => !any, _ => fail(e, "invalid `cfg` predicate") };
         }
-        let mut v = 0;
+        let (mut v, at0) = (0, *q - 1);
         if self.tok(*q) == k::EQ {
             // `$l:literal` or `$e:expr` of a macro, perhaps one in the other.
             let (mut at, mut inner) = (*q + 1, 0);
@@ -62,7 +62,8 @@ impl G {
             v >>= 6;
             *q = at + 1 + inner;
         }
-        else if self.name(t >> 6).starts_with("target_has_reliable_f") { self.needs(*q - 1, crate::mac::RELY); }
+        else if self.name(t >> 6).starts_with("target_has_reliable_f") { self.needs(at0, crate::mac::RELY); }
+        if self.own(at0) { let n = self.name(t >> 6); if let Some(x) = crate::mac::CFGS.iter().find(|x| x.0 == n) { self.gate(at0, x.1); } }
         let set = self.cfgs();
         if set.l.contains(&(t >> 6, v)) { return true; }
         // The same value written in another way.

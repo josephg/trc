@@ -592,7 +592,7 @@ fn lex1<const POS: bool>(src: &[u8], begin: usize, end: usize, out: *mut u32, sy
                         tail = e; seek!(e);
                         continue;
                     } }
-                    if c == b'!' { if d == b'=' { two!(k::NE) } else { if n > 0 && unsafe { *out.add(n - 1) } & 63 == k::IDENT && !(open.len() > mac.0 as usize && open[mac.0 as usize] - mac.1 < 3) { mac = (open.len() as u32, n as u32); } bang(out, n, syms, loose.is_some() || !open.is_empty()); push!(k::BANG, st) } } else if c == b'#' { push!(k::HASH, st) } else { push!(odd_tok(c, st)?, st) }
+                    if c == b'!' { if d == b'=' { two!(k::NE) } else { if n > 0 && unsafe { *out.add(n - 1) } & 63 == k::IDENT && !(open.len() > mac.0 as usize && open[mac.0 as usize] - mac.1 < 3) { mac = (open.len() as u32, n as u32); } bang(out, n, syms, loose.is_some() || !open.is_empty()); push!(k::BANG, st) } } else if c == b'#' { if about.0 == n && d == b'!' { return Err(LexErr(st, "an inner attribute is not permitted following an outer doc comment")); } push!(k::HASH, st) } else { push!(odd_tok(c, st)?, st) }
                     continue;
                 }
                 if d == b'=' && t[1] != 0 { two!(t[1]) }

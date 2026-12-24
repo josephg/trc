@@ -248,6 +248,16 @@ impl Emit for Cg<Arm64> {
             else { self.cmp(b, k, c.a, c.b); let cc = Self::cc(c.op, k) ^ !t as u32; self.to_label(b, ins.b, 0x54000000 | cc); }
         } else { let r = self.reg(b, ins.a, A); self.to_label(b, ins.b, 0x34000000 | (t as u32) << 24 | r); }
     }
+    fn test(&mut self, g: &G, b: &Ir, a: Ref) -> Result<bool, u32> {
+        let c = b.insts[ri(a)];
+        if rk(a) != TMP || c.x != FUSED { let r = self.reg(b, a, A); self.w(0x7100001f | r << 5); return Err(NE); } // cmp w, #0
+        if c.op == op::ISVAR { return self.on_variant(g, b, c); }
+        let k = self.k(g, b, c.ty);
+        self.cmp(b, k, c.a, c.b);
+        Err(Self::cc(c.op, k))
+    }
+    fn pick(&mut self, d: u32, s: u32, cc: u32) { self.w(0x9a800000 | d | s << 5 | cc << 12 | d << 16); } // csel d, s, d, cc
+    fn set_const(&mut self, d: u32, v: i64) { self.movi(d, v); }
     fn jump_end(&mut self) { self.rets.push(self.code.n as u32); self.w(0x14000000); }
     fn halt(&mut self) { self.w(0xd4200020); } // brk #1
     fn jump_cold(&mut self) { self.cold_at(self.code.n as u32); self.w(0x14000000); }
@@ -342,6 +352,10 @@ impl Emit for Cg<Arm64> {
                 if sz == 0 { self.addi(d, n, 0); }
                 else if sz.is_power_of_two() && sz.trailing_zeros() <= 4 { self.w(0x8b206000 | d | n << 5 | idx << 16 | sz.trailing_zeros() << 10); }
                 else if sz.is_power_of_two() { self.w(0xd3400000 | X8 | idx << 5 | ((64 - sz.trailing_zeros()) & 63) << 16 | (63 - sz.trailing_zeros()) << 10); self.w(0x8b206000 | d | n << 5 | X8 << 16); }
+                else if sz.trailing_zeros() <= 4 && matches!(sz >> sz.trailing_zeros(), 3 | 5 | 9) {
+                    self.w(0x8b000000 | X8 | idx << 5 | idx << 16 | ((sz >> sz.trailing_zeros()) - 1).trailing_zeros() << 10);
+                    self.w(0x8b206000 | d | n << 5 | X8 << 16 | sz.trailing_zeros() << 10);
+                }
                 else { let t = if n == A || idx == A { X8 } else { A }; self.movi(t, sz as i64); if n == SP { self.w(0x9b007c00 | X8 | idx << 5 | t << 16); self.w(0x8b206000 | d | SP << 5 | X8 << 16); } else { self.w(0x9b000000 | d | idx << 5 | t << 16 | n << 10); } }
                 if off != 0 { if b.insts[i].x & CROSS != 0 || !self.loc[i].own { self.addi(d, d, off as i64); } else { self.loc[i] = Loc { k: Lk::Addr, own: true, r: d as u8, off }; } }
                 self.fin(b, i, d);
@@ -434,6 +448,16 @@ impl Emit for Cg<Arm64> {
             }
             op::BITS => { let n = self.freg(b, x, Self::FA) & 31; let d = self.dst(b, i); self.w(if s != 0 { 0x9e660000 } else { 0x1e260000 } | n << 5 | d); self.fin(b, i, d); }
             op::UMULH => { let n = self.reg(b, x, A); let m = self.reg(b, y, B); let d = self.dst(b, i); self.w(rrr(0x9bc07c00, d, n, m)); self.fin(b, i, d); }
+            op::WMUL if b.cval(y).is_some_and(|v| v > 1 && matches!(v >> v.trailing_zeros(), 1 | 3 | 5 | 9)) => {
+                // An addition of itself, shifted, and a shift: a cycle each, a multiplication takes three.
+                let v = b.cval(y).unwrap(); let (e, m) = (v.trailing_zeros(), v >> v.trailing_zeros());
+                let mut n = self.reg(b, x, A); let d = self.dst(b, i);
+                if m != 1 { self.w(0x0b000000 | s | d | n << 5 | n << 16 | (m - 1).trailing_zeros() << 10); n = d; }
+                let w = if s != 0 { 64 } else { 32 };
+                if e >= w { self.movi(d, 0); } else if e != 0 { self.w(0x53000000 | s | if s != 0 { 1 << 22 } else { 0 } | d | n << 5 | ((w - e) % w) << 16 | (w - 1 - e) << 10); }
+                if small { self.ext(d, d, k); }
+                self.fin(b, i, d);
+            }
             op::MUL | op::WMUL => {
                 let n = self.reg(b, x, A); let m = self.reg(b, y, B); let d = self.dst(b, i);
                 if ins.op == op::WMUL { self.w(rrr(0x1b007c00 | s, d, n, m)); if small { self.ext(d, d, k); } }

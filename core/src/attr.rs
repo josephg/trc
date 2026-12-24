@@ -1,5 +1,5 @@
 //! Attributes other than those that `collect::attrs` knows by their number: found by text, as they are rare.
-use crate::{collect::*, glob::*, lex::*, mac::{AIUNSAFE, AIUNSTABLE, COVERAGE, MOVELIMIT, RUSTC, SANITIZE, STAGED, SUSPEND}};
+use crate::{collect::*, glob::*, lex::*, mac::{fr, AIUNSAFE, AIUNSTABLE, COVERAGE, MOVELIMIT, RUSTC, SANITIZE, STAGED, SUSPEND}};
 use std::sync::atomic::Ordering::*;
 
 /// Do any two of these have a bit in common?
@@ -106,7 +106,10 @@ pub fn on_top(g: &G, p: u32) -> bool {
 pub fn other(g: &G, p: u32, end: u32, r: &mut u32) {
     let t = g.tok(p);
     // A `$x:meta`, `unsafe(..)`.
-    if t & 63 == k::NTO { return attr(g, p + 1, p + (t >> 6), r); }
+    if t & 63 == k::NTO {
+        if !matches!(g.tok(p + (t >> 6)) >> 6, fr::META | fr::PATH) { fail(p, "expected identifier, found metavariable"); }
+        return attr(g, p + 1, p + (t >> 6), r);
+    }
     if t == kw(s::UNSAFE) {
         if g.tok(p + 1) & 63 != k::LP { fail(p + 1, "expected `(`"); }
         let n = g.tok(p + 2);
@@ -470,6 +473,7 @@ fn form(g: &G, p: u32, end: u32, n: &str) {
         _ => true
     };
     if !ok { return malformed(g, p, end); }
+    if n == "used" && !word && stays(g, end, p) { g.gate(p, "used_with_arg"); }
     if n == "track_caller" && other_abi(g, end + 1) { fail(p, "`#[track_caller]` can only be used with the Rust ABI"); }
     placed(g, p, end, match n { "non_exhaustive" => STRUCT | ENUM | MACRO, "export_name" => FNS | STATIC | MACRO, "track_caller" | "target_feature" => FNS | MACRO, "used" => STATIC, "test" => FNS, "no_link" => CRATE | MACRO,
         "collapse_debuginfo" => MACRO, "debugger_visualizer" => MODULE | CRATE, _ => return });
@@ -516,6 +520,21 @@ fn missing(g: &G, n: &str) -> String {
     };
     if g.feature(feature) { return format!("unsupported attribute `{n}`"); }
     if lib { format!("use of unstable library feature `{n}`") } else { format!("the `{n}` attribute is an experimental feature: it needs `#![feature({feature})]`") }
+}
+/// Rejects the attributes at `q` that a parameter of a fn cannot have. Unknown ones are errors before that.
+#[cold]
+pub fn of_param(g: &G, mut q: u32) {
+    while g.tok(q) == k::HASH && g.tok(q + 1) & 63 == k::LB {
+        let (a, end) = (q + 2, q + 1 + (g.tok(q + 1) >> 6));
+        let n = if matches!(g.tok(a) & 63, k::IDENT | k::KW) && g.tok(a + 1) != k::PATH { g.name(g.tok(a) >> 6) } else { "" };
+        match n {
+            "" | "allow" | "cfg" | "cfg_attr" | "deny" | "expect" | "forbid" | "warn" | "rustc_splat" => {}
+            "doc" => fail(a, "documentation comments cannot be applied to function parameters"),
+            _ if IGNORED.contains(&n) || KNOWN.contains(&n) || matches!(n, "inline" | "cold" | "repr" | "track_caller" | "no_mangle" | "export_name" | "link_section" | "path" | "macro_use" | "test" | "naked") => fail(a, "allow, cfg, cfg_attr, deny, expect, forbid, and warn are the only allowed built-in attributes in function parameters"),
+            _ => {}
+        }
+        q = end + 1;
+    }
 }
 /// Does the crate name `tool` in a `register_tool` whose attributes it may have?
 #[cold]

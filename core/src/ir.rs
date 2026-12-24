@@ -62,6 +62,7 @@ ops! {
   DROP      // drops the value of type ty at address a. Before `elab`: b = path or NONE; after: see DF_*
   DSET      // drop flag (a local) a = x, or b flags at extra[a..]
   YIELD     // for `Fx::states` only: an async body stops here, and goes on at label a
+  WHEN      // the `SET`s behind it that have `select::IF` in x happen only if a is true, those with `UNLESS` if not
 }
 /// `DROP`: unless ty is a closure that is only `FnOnce`, whose call has done it | b is the flag that decides | extra[b..] says
 /// what is left: count, then per path, parents first, (path, `ST_*` or flag local).
@@ -331,7 +332,7 @@ impl<'a> Ir<'a> {
             s += &format!("  %{i} {n}.{} {}", x.uses, ty(x.ty));
             s += &match x.op {
                 op::CALL | op::CALLG => { let e = &self.extra[x.b as usize..]; let k = (e[0] & NARGS) as usize; let f = if x.a & GENF != 0 { let c = self.gcalls[(x.a & !GENF) as usize]; format!("{}<{}>", if c.0 >> 31 != 0 { "closure".into() } else { g.name(g.fns[c.0 as usize].name).to_string() }, if c.2 == TUPLE { ty(c.1) } else { self.gargs[c.1 as usize..(c.1 + c.2) as usize].iter().map(|t| ty(*t)).collect::<Vec<_>>().join(",") }) } else { g.name(g.fns[x.a as usize].name).to_string() }; format!(" {f}({}) sret {}{}", e[2..2 + k].iter().enumerate().map(|(j, a)| if x.op == op::CALLG && e[2 + k + j] != u32::MAX { format!("{}:{}", r(*a), ty(e[2 + k + j])) } else { r(*a) }).collect::<Vec<_>>().join(", "), r(e[1]), if e[0] & GRET != 0 { " gret" } else { "" }) }
-                op::LABEL | op::JMP => format!(" L{}", x.a), op::BRT | op::BRF => format!(" {} L{}", r(x.a), x.b),
+                op::LABEL | op::JMP => format!(" L{}", x.a), op::BRT | op::BRF => format!(" {} L{}", r(x.a), x.b), op::WHEN => format!(" {}", r(x.a)),
                 op::LOAD => format!(" [{} + {}]", r(x.a), x.b), op::STORE => format!(" [{} + {}] = {}", r(x.a), x.x, r(x.b)), op::PADD => format!(" {} + {}", r(x.a), x.b), op::ISVAR | op::DISC | op::SETVAR => format!(" {} v{}", r(x.a), x.b), op::FIELD => format!(" {} .{}", r(x.a), x.b), op::CAST => format!(" {} from {}", r(x.a), ty(x.b)), op::SET => format!(" l{} = {}", x.a, r(x.b)),
                 op::COPY => { let e = &self.extra[x.a as usize..]; format!(" [{} + {}] = [{} + {}]", r(e[0]), e[1], r(e[2]), e[3]) }
                 op::RET | op::RETG => format!(" {} {}", r(x.a), r(x.b)), _ if x.op <= op::GE || x.op == op::ELEM || (op::CHKIDX..=op::CHKNE).contains(&x.op) => format!(" {} {}", r(x.a), r(x.b)), _ => format!(" {:x} {:x}", x.a, x.b) };

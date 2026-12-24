@@ -42,6 +42,7 @@ pub fn check(g: &G, p: u32, end: u32, n: &str, variant: bool) {
     if g.core.1 == u32::MAX { return; } // our own core
     let t = g.tok(p + 1);
     let list = t & 63 == k::LP;
+    if list && n == "deprecated" { if let Some(q) = (p + 2..end).find(|q| g.tok(*q) & 63 == k::MACID && g.tok(*q - 1) == k::EQ) { return refuse(g, end, q, "expected a literal here, found a macro call"); } }
     if (p + 1..end).any(|q| matches!(g.tok(q) & 63, k::NTO | k::MACID)) { return literal(g, p, end); }
     literal(g, p, end);
     if list && (p + 2..end - 1).any(|q| g.tok(q) & 63 == k::STR && g.tok(q + 1) & 63 == k::IDENT) { return refuse(g, end, p, "attribute items not separated with `,`"); }
@@ -55,7 +56,7 @@ pub fn check(g: &G, p: u32, end: u32, n: &str, variant: bool) {
             twice(g, p, end, n); at(FNS | MODULE | IMPL);
         }
         "forbid" => lints(g, p, end),
-        "optimize" => at(FNS),
+        "optimize" => { gate(g, end, p, "optimize_attribute"); at(FNS) }
         "must_not_suspend" => at(ADTS | TRAIT),
         "rustc_lint_query_instability" | "rustc_inherit_overflow_checks" | "rustc_nounwind" | "rustc_deprecated_safe_2024" | "rustc_conversion_suggestion" => at(FNS),
         "rustc_comptime" => { at(FNS); if required(g, p, end) { refuse(g, end, p, format!("the `{n}` attribute cannot be used on required trait methods")); } if is_const(g, end) { refuse(g, end, p, "a function cannot be both `comptime` and `const`"); } }
@@ -292,6 +293,8 @@ pub fn staged(g: &G) {
     while g.tok(q) == k::HASH && g.tok(q + 1) == k::BANG { q += 3 + (g.tok(q + 2) >> 6); }
     if !any { fail(q.saturating_sub(1), "module has missing stability attribute"); }
 }
+/// `G::gate` for an attribute that ends before `end`, unless a `cfg` behind it takes both away.
+fn gate(g: &G, end: u32, q: u32, n: &str) { if stays(g, end, q) { g.gate(q, n); } }
 /// The arguments of `#[doc(..)]`.
 #[cold]
 #[inline(never)]
@@ -320,6 +323,9 @@ pub fn doc(g: &G, p: u32, end: u32) {
                 else if g.tok(q + 1) & 63 == k::LP { let (mut v, z) = (q + 2, q + 1 + (g.tok(q + 1) >> 6)); while v < z { one(v); v = next(g, v, z) + 1; } }
                 else if !(q + 1..to).any(|q| g.tok(q) & 63 == k::NTO) { return refuse(g, end, q, "doc alias attribute expects a string `#[doc(alias = \"a\")]` or a list of strings `#[doc(alias(\"a\", \"b\"))]`"); }
             }
+            "cfg" | "auto_cfg" => gate(g, end, q, "doc_cfg"),
+            "masked" => gate(g, end, q, "doc_masked"),
+            "notable_trait" => gate(g, end, q, "doc_notable_trait"),
             "keyword" | "attribute" | "fake_variadic" | "search_unbox" | "rust_logo" => {
                 if !g.writes("rustdoc_internals") { return refuse(g, end, q, "this subset of the `doc` attribute is meant for internal use only"); }
                 if matches!(n, "keyword" | "attribute") {

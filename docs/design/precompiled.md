@@ -206,6 +206,32 @@ It was a factor and a constant. The factor: alloc and std have types that need d
 The constant, some 1.4 ms at first and 1 ms since hello world takes 2.8 M instructions in place of 4.4 (0.9 M with our library; Linux, `-j1`) [M], is left: about twice the page faults (1,250 for 610), over the tables of twelve crates, and the 1,800 instances that `println!` links. `hot.txt` puts what every program reaches side by side, which took a fifth of the link.
 What finds a value that needs drop while `mayd` is off: a build that fails at each place of such a type, on all of tests/ui with `--std real`. It found that `"abc".to_owned()` leaked.
 
+## The real std, for programs that use much of it
+
+x86-64 (simbox), `-j1`, PGO build 097ae250, without the borrow checker, 24 Dec 2026 [M]:
+
+| | ours | real, `-C opt=-lib` | real |
+|---|---|---|---|
+| n100, ms | 162 | 201 | 269 |
+| n100, M instructions | 849 | 1012 | 1397 |
+| n100l, ms | 168 | 215 | 304 |
+| n100l, M instructions | 900 | 1103 | 1591 |
+| fns in the program, n100 / n100l | 30,000 / 35,000 | 44,000 / 51,000 | 26,000 / 23,000 |
+
+- **Over two thirds is the optimiser on bodies of the library** that a program makes the code of: about 405 M instructions on n100, less some 25 M that code generation saves. With our own library that is off by default (`-C opt=+lib` costs
+  it 249 M). It is worth it: without it bench/runtime takes 1.45 times as long as with our library, with it 0.86 (geometric means, no `-O`, one layout).
+- **Fewer bodies do not do.** Only those with a loop: n100 -22 % instructions, but programs take 1.59 times as long, `grid` 3.2 times: `index`, `deref` and `len` of a `Vec` have no loop and are called in one.
+- **No line stands out**; it is their number: 20,667 bodies on n100, 13 instructions in and 12 out on average, about 20,000 machine instructions each. Half of them are 61 fns with over 100 types each.
+- **They are the same again and again.** 73 % (of the number and of the time) come out with the length of an earlier one of the same fn. Compared as machine code, with calls by what they reach, 8,000 of the 25,500 fns of n100 are copies
+  of another one, 20,400 of 43,800 without the optimiser; n100l 7,400 of 22,500 and 27,800 of 50,100. These are upper bounds for what follows.
+- **Ready in the image** could be at most 2,080 of 17,000 (n100): the others name a type or a closure of the program.
+- The rest, 163 M on n100, is 1.47 times the instances: `subst`, code generation, constants with a `Layout`, places of panics.
+
+Proposed, not built: **one instance for all types that a fn sees only by their layout.** `Vec<T>::push`, `index`, `ptr::add` do the same for each `T` of one size and alignment without a drop. When the image is made, a bit per
+parameter of a fn says that its body uses it only so: behind pointers, in moves, in `SIZE` and `ALIGN`, and in calls of fns with that bit; no method of a trait, no drop, no `TypeId` or name, not within an enum
+(whose niche it would decide). A call then asks for the instance of a stand-in, such as `[u64; 3]`, before anything is made. Guess: 200 to 280 M of the 1,397 for n100, smaller programs, and it helps our own optimiser and
+code generation alike. What it needs: a rule for values in registers, and `tools/precompiled.py` and the fuzzers with it on and off.
+
 ## Left open
 - With several threads, may a program's thread need an instance of the image that was left out and be waiting for it? No new case, as it is compiled like all others [I].
 - Whether checked variants of the 60 marked fns are worth a place in the image, or are compiled on demand.
