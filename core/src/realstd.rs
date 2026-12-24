@@ -15,7 +15,8 @@ const CRATES: &[(&str, &str, &str, &str, &str)] = &[
     // What it would do in assembler it also has in Rust.
     ("compiler_builtins", "2024", "compiler-builtins/compiler-builtins", "feature=\"compiler-builtins\" feature=\"unmangled-names\" intrinsics_enabled optimizations_enabled mem_unaligned f16_enabled f128_enabled", ""),
     ("cfg_if", "2018", "vendor/cfg-if-", "", ""),
-    ("libc", "2021", "vendor/libc-0.2", "feature=\"extra_traits\"", ""),
+    // `freebsd12`: what its build script says if it does not run on FreeBSD, as for the std that rustc comes with.
+    ("libc", "2021", "vendor/libc-0.2", "feature=\"extra_traits\" freebsd12", ""),
     ("hashbrown", "2024", "vendor/hashbrown-", "feature=\"nightly\" feature=\"rustc-internal-api\" feature=\"core\" feature=\"alloc\"", ""),
     ("rustc_demangle", "2018", "vendor/rustc-demangle-", "", ""),
     ("unwind", "2024", "unwind", "", ""),

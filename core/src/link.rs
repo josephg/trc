@@ -35,6 +35,7 @@ pub fn natives(g: &G, soname: &dyn Fn(&[u8]) -> Option<String>) -> (Vec<String>,
     let system: &[&str] = if mac || g.target.name != crate::target::host().name { &[] } else { &["/lib/x86_64-linux-gnu", "/usr/lib/x86_64-linux-gnu", "/lib64", "/usr/lib64", "/lib", "/usr/lib", "/usr/local/lib"] };
     let find = |file: &str| dirs.iter().map(|d| &d[..]).chain(system.iter().copied()).map(|d| format!("{d}/{file}")).find(|p| std::path::Path::new(p).is_file());
     for (n, k) in l {
+        if g.target.os == "freebsd" && k == LIB { if let Some(x) = crate::elf::BSD.iter().find(|x| x.0 == n) { out.push(x.1.into()); continue; } }
         if k != FRAMEWORK && matches!(&n[..], "c" | "m" | "pthread" | "dl" | "rt" | "util" | "System") { continue; }
         // What gets a panic up the stack. For linkers there is only a script somewhere, the loader knows it by this name.
         if !mac && k == LIB && n == "gcc_s" { out.push("libgcc_s.so.1".into()); continue; }
