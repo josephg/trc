@@ -4313,7 +4313,8 @@ impl<'g> Fx<'g> {
         if asks { self.oblige_call(f, gv); self.rewatch(); self.poll(false); }
         let e = self.coerce(e, pt);
         let e = self.rv(e);
-        self.push_arg(e);
+        // Thin or fat by instance: such a pointer is in memory.
+        if self.cls(e.ty()) == Cls::Agg { let d = self.memlocal(e.ty()); self.put(d, e); self.push_mem(d.p, e.ty()); } else { self.push_arg(e); }
         asks
     }
     /// An error about the number of arguments is at what is called: before the `(` that is still open here.
