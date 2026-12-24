@@ -2,7 +2,9 @@
 
 ## Names (done)
 
-Every program for macOS, Linux and FreeBSD has a symbol table: `core/src/symbols.rs`, written by `macho.rs` and `elf.rs`. `-C strip=symbols` leaves it out.
+`-g`, `-C debuginfo=1|2` or `-C strip=none` give a program for macOS, Linux or FreeBSD a symbol table: `core/src/symbols.rs`, written by `macho.rs` and `elf.rs`. `-C strip=symbols` wins over all.
+rustc's programs have one unless they are stripped; ours only if somebody asks, as cargo does for its dev profile. Who does not ask does not pay: such a program has nothing that reads symbols either.
+The image of std has `backtrace_rs::symbolize::gimli::resolve`, the one way to that, marked with `pre::NAMES`, and the linker takes in its place a fn that does nothing. A backtrace then says `<unknown>`, as that of a stripped program of rustc.
 
 - Who reads it: std for `RUST_BACKTRACE=1` and `Backtrace`, gdb, lldb, perf, nm. std opens the program's own file with the crates gimli, object and addr2line,
   which are now in our image of std as in rustc's.
@@ -21,8 +23,7 @@ Cost (`tools/creep.sh`, x86-64, own core), against the same compiler without any
 
 The files grow by half: r100 1.83 to 2.77 MB, n100 5.7 to 8.8 MB, hello with the real std 910 to 1043 KB.
 
-gimli itself costs each program with the real std 2.1 M instructions and about 600 KB, with and without the table: the panic hook refers to it.
-If that is too much for small programs: keep the names of the fns of the image in the image, and copy them.
+@@COST@@
 
 ## Lines (next, only with `-g`)
 

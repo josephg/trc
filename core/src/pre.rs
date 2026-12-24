@@ -15,12 +15,14 @@ pub const LAX: u32 = 8; pub const STRICT: u32 = 16;
 pub const BIG: u32 = 32;
 /// A plain fn that calls others and has no `#[inline]`: as in rustc it is not taken in outside of the library.
 pub const OWN: u32 = 64;
+/// It looks for the names in a backtrace: a program without a table of them (`G::symbols`) calls what the key `MUTE` leads to, which does nothing. So all that reads such tables stays out of it.
+pub const NAMES: u32 = 0x100;
 /// Bits of `Body::lib`: made with the optimisations for the library | without checks for overflow | the program's flags decide something | see there | with checks for overflow, also if the
 /// program has none.
 pub const OPT: u8 = 1; pub const NOCHK: u8 = 2; pub const DEPENDS: u8 = 4; /** It asks `ub_checks()`, in the real library. */ pub const ASKS: u8 = 16; /** The code of a `naked_asm!` and nothing else. */ pub const NAKED: u8 = 8; /** The body of a coroutine: what it drops, and the flags for that, are in its state. */ pub const CORO: u8 = 64; pub const CHECKED: u8 = 32;
 
 /// Kinds of keys. `CODE`: `fn_obj`; `OBJ`, `CLO` and `CON`: the n-th object, closure or constant with parameters that reading a body made.
-pub const STR: u32 = 1; pub const CODE: u32 = 2; pub const VTABLE: u32 = 3; pub const PATH: u32 = 4; pub const REC: u32 = 5; pub const OBJ: u32 = 6; pub const CLO: u32 = 7; pub const CON: u32 = 8; /** Of an instance with `LAX`, the one with the checks. */ pub const TWIN: u32 = 9; /** Of one with `STRICT`, the one without, if that came later. */ pub const PLAIN: u32 = 10; /** The n-th closure of a fn as its body for arguments without a size has it, see `G::wclos`. */ pub const WCLO: u32 = 11;
+pub const STR: u32 = 1; pub const CODE: u32 = 2; pub const VTABLE: u32 = 3; pub const PATH: u32 = 4; pub const REC: u32 = 5; pub const OBJ: u32 = 6; pub const CLO: u32 = 7; pub const CON: u32 = 8; /** Of an instance with `LAX`, the one with the checks. */ pub const TWIN: u32 = 9; /** Of one with `STRICT`, the one without, if that came later. */ pub const PLAIN: u32 = 10; /** The n-th closure of a fn as its body for arguments without a size has it, see `G::wclos`. */ pub const WCLO: u32 = 11; /** Of an instance with `NAMES`, what does nothing. */ pub const MUTE: u32 = 12;
 type Key = [u32; 4];
 #[derive(Clone, Copy)]
 #[repr(C)]
@@ -206,7 +208,7 @@ impl G {
     #[cold]
     #[inline(never)]
     pub fn again(&self, i: u32, depth: u32) -> u32 {
-        if let Some(j) = self.again_of(i) { return j; }
+        if let Some(j) = self.again_of(i) { return if j < self.base.insts && self.unfit(j) { self.again(j, depth) } else { j }; }
         let x = self.insts[i as usize];
         let f = if x.depth & GALLOC != 0 && self.galloc.load(Relaxed) != 0 { self.to_galloc(x.f) } else { x.f };
         // What the real alloc declares stays itself, but has another body now.
@@ -219,7 +221,10 @@ impl G {
         l.0.insert(i, j); l.1.insert(j, i);
         j
     }
-    pub fn again_of(&self, i: u32) -> Option<u32> { if !self.old.some.load(Acquire) { return None; } self.old.again.lock().unwrap().0.get(&i).copied() }
+    pub fn again_of(&self, i: u32) -> Option<u32> {
+        if !self.symbols && self.insts[i as usize].depth & NAMES != 0 { return self.made([MUTE, i, 0, 0]); }
+        if !self.old.some.load(Acquire) { return None; } self.old.again.lock().unwrap().0.get(&i).copied()
+    }
     /// Is instance `i` one of the library, whose code is in the image or could be? What stands for its allocator is of the program.
     #[inline]
     pub fn of_image(&self, i: u32) -> bool { self.libopt && (self.old.making || self.old.some.load(Acquire) && self.old.again.lock().unwrap().1.get(&i).is_some_and(|o| self.galloc.load(Relaxed) == 0 || self.insts[*o as usize].depth & GALLOC == 0)) }
@@ -294,7 +299,7 @@ impl G {
         let x = Part { from: o.parts.last().map_or([0; 4], |p| p.end()), heads: list(p[1]), bytes: p[2], relocs: list(p[3]), unset: list(p[4]), irs: std::array::from_fn(|i| list(p[5 + i])), ir: list(p[9]), spots: list(p[10]), raw };
         self.objs.set_len(x.end()[0] as usize);
         o.parts.push(x);
-        *o.mask.get_mut() = FAILED;
+        *o.mask.get_mut() = FAILED | if self.symbols { 0 } else { NAMES };
     }
 }
 /// Compiles the fns of the crate just read that have no parameters, and what they use, for its image. `run` makes the code of all instances.
@@ -317,6 +322,9 @@ pub fn make<C: crate::cg::Gen + 'static>(g: &'static G, threads: usize, c: C, ru
     // Around nearly every `main`: `lang_start::<()>`.
     let start = g.syms.find("lang_start");
     for f in first as usize..g.fns.len() { let x = &g.fns[f]; if Some(x.name) == start && x.np == 1 && x.body != 0 && g.module_path(x.module) == "std::rt" { g.instance(f as u32, g.intern_tuple(&[t::UNIT]), 0); } }
+    // See `NAMES`.
+    let resolve = g.syms.find("resolve").and_then(|n| (first..g.fns.len() as u32).find(|f| { let x = &g.fns[*f as usize]; x.name == n && x.np == 0 && x.body != 0 && g.module_path(x.module) == "std::backtrace_rs::symbolize::gimli" }));
+    let mute = resolve.map(|_| g.instance(FDROP, t::UNIT, 0));
     crate::subt("-");
     let (c, mut errs) = run(c, i0);
     crate::subt("what all use");
@@ -324,6 +332,7 @@ pub fn make<C: crate::cg::Gen + 'static>(g: &'static G, threads: usize, c: C, ru
     // Now that the last one is here: what alloc declares.
     for f in NBF..first { let x = &g.fns[f as usize]; if x.body == x.sig && x.body != 0 && matches!(x.import, crate::attr::NOALLOC..=crate::attr::TOALLOC3) { g.instance(f, t::UNIT, 0); } }
     for f in first as usize..g.fns.len() { let x = &g.fns[f]; if x.np == 0 && x.body != 0 && x.of_trait().is_none() { g.instance(f as u32, t::UNIT, 0); } }
+    if let (Some(f), Some(j)) = (resolve, mute) { let i = g.instance(f, t::UNIT, 0); g.note_inst(i, NAMES); g.old.made.lock().unwrap().insert([MUTE, i, 0, 0], j); }
     crate::subt("list");
     // Generic bodies, for programs to make instances of.
     let l: Vec<u32> = (first..g.fns.len() as u32).filter(|f| { let x = &g.fns[*f as usize]; x.body != 0 && (x.np != 0 || x.opaques != 0) }).collect();

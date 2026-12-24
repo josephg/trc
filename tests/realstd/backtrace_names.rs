@@ -1,3 +1,4 @@
+// flags: -g
 // The names of fns in a backtrace, which std reads in the symbol table of the program's file.
 use std::{backtrace::Backtrace, hint::black_box};
 struct Tree<T>(T);
