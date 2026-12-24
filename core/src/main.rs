@@ -765,6 +765,7 @@ fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops
     let g: &'static G = Box::leak(Box::new(g));
     let r = guard(|| {
         g.syms.get_mut().text_at(&g.mac.text.0, g.src, o.edition.as_str() >= "2021"); g.syms.get_mut().e15 = o.edition == "2015"; g.syms.get_mut().blocks = unsafe { toks.add(2 * lex::XMAX) };
+        if g.lines { g.syms.get_mut().places = (toks, util::reserve(X0 as usize * 4) as *mut u32); }
         // Before any name is seen: these have fixed numbers.
         match &base { Some(b) => b.load_syms(g).unwrap_or_else(|e| fail(0, format!("cannot read `{}`: {e}", b.path))), None => g.syms.known() }
     });

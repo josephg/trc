@@ -95,6 +95,8 @@ pub struct Syms {
     pub e15: bool,
     /// For each 64 bytes of source what tells which token is where, see `lex1`.
     pub blocks: *mut u32,
+    /// With `-g`: the tokens of the program, and for each of those where it is in the source, or 0 if it is in that of an image. Else null.
+    pub places: (*const u32, *mut u32),
 }
 #[repr(C, align(16))]
 struct Slot {
@@ -140,7 +142,7 @@ impl Syms {
     pub fn new(src_len: usize, old: usize) -> Self {
         // Large files have a name per 500 bytes and more, those of 1 MB one per 400, small ones written by hand one per 130. Room
         // to spare costs a few page faults, too little a second probe for some names.
-        let t = Syms { tabs: Self::levels((src_len / 400).max(4096).next_power_of_two()), next: Alone(AtomicU32::new(0)), names: VArr::new(old + src_len + PRE.len() + 2 + FRESH), old: vec![], marks: std::ptr::null(), drops: Default::default(), macs: false.into(), raws: 0.into(), rules: false.into(), spots: Default::default(), room: std::ptr::null(), text: 0, end: 0, strict: true, e15: false, blocks: std::ptr::null_mut() };
+        let t = Syms { tabs: Self::levels((src_len / 400).max(4096).next_power_of_two()), next: Alone(AtomicU32::new(0)), names: VArr::new(old + src_len + PRE.len() + 2 + FRESH), old: vec![], marks: std::ptr::null(), drops: Default::default(), macs: false.into(), raws: 0.into(), rules: false.into(), spots: Default::default(), room: std::ptr::null(), text: 0, end: 0, strict: true, e15: false, blocks: std::ptr::null_mut(), places: (std::ptr::null(), std::ptr::null_mut()) };
         t
     }
     pub fn text_at(&mut self, room: *const std::sync::atomic::AtomicUsize, src: &[u8], strict: bool) { (self.room, self.text, self.end, self.strict) = (room, src.as_ptr() as usize, src.len(), strict); }
@@ -358,7 +360,10 @@ static PUNCT: [[u8; 4]; 128] = { // without `!` and `#`: [single, with '=', doub
 /// Works on bitmaps: one bit per token start (identifier runs, and every punctuation byte), so
 /// whitespace costs nothing and identifier lengths come from a count-trailing-zeros.
 pub fn lex(src: &[u8], begin: usize, end: usize, out: *mut u32, syms: &Syms, pos: Option<&mut Vec<u32>>, loose: Option<&mut Loose>) -> Result<usize, LexErr> {
-    let r = if pos.is_some() { lex1::<true>(src, begin, end, out, syms, pos, loose) } else { lex1::<false>(src, begin, end, out, syms, None, loose) };
+    let nth = (out as usize).wrapping_sub(syms.places.0 as usize) / 4;
+    let r = if pos.is_some() { lex1::<true, false>(src, begin, end, out, syms, pos, std::ptr::null_mut(), loose) }
+        else if !syms.places.1.is_null() && nth < crate::load::X0 as usize { lex1::<false, true>(src, begin, end, out, syms, None, unsafe { syms.places.1.add(nth) }, loose) }
+        else { lex1::<false, false>(src, begin, end, out, syms, None, std::ptr::null_mut(), loose) };
     if syms.e15 { if let Ok(n) = r { unkey(unsafe { std::slice::from_raw_parts_mut(out, n) }, syms); } }
     r
 }
@@ -420,6 +425,9 @@ pub fn line_at(src: &[u8], s: usize, from: usize, p: usize) -> (usize, u32) {
     while e >= s + 64 { let m = nl(e - 64); if m != 0 { return (e - m.leading_zeros() as usize, n); } e -= 64; }
     (src[s..e].iter().rposition(|c| *c == b'\n').map_or(s, |a| s + a + 1), n)
 }
+/// Which of the 64 bytes from `p` on end a line.
+#[inline]
+pub fn newlines(src: &[u8], p: usize) -> u64 { debug_assert!(p + 64 <= src.len()); classify(unsafe { src.as_ptr().add(p) }).2 }
 /// How many lines end before each 128 bytes of `src[s..e]`, and in all of it.
 pub fn ends(src: &[u8], s: usize, e: usize) -> Vec<u32> {
     let mut o = Vec::with_capacity((e - s) / 128 + 2);
@@ -443,13 +451,13 @@ fn unkey(l: &mut [u32], syms: &Syms) {
         l[i] = tok(if mac { k::MACID } else { k::IDENT }, l[i] >> 6);
     }
 }
-/// `POS`: `pos` is there.
-fn lex1<const POS: bool>(src: &[u8], begin: usize, end: usize, out: *mut u32, syms: &Syms, mut pos: Option<&mut Vec<u32>>, mut loose: Option<&mut Loose>) -> Result<usize, LexErr> {
+/// `POS`: `pos` is there; `AT`: `places` is, where the place of each token is to go.
+fn lex1<const POS: bool, const AT: bool>(src: &[u8], begin: usize, end: usize, out: *mut u32, syms: &Syms, mut pos: Option<&mut Vec<u32>>, places: *mut u32, mut loose: Option<&mut Loose>) -> Result<usize, LexErr> {
     let mut n = 0usize;
     let strict = loose.as_ref().and_then(|l| l.strict).unwrap_or(syms.strict);
     let mut open: Vec<u32> = Vec::with_capacity(64);
     macro_rules! at { ($i:expr) => { unsafe { *src.get_unchecked($i) } }; }
-    macro_rules! push { ($t:expr, $s:expr) => {{ let t = $t; unsafe { *out.add(n) = t }; if POS { if let Some(v) = &mut pos { v.push($s as u32) } } n += 1; }}; }
+    macro_rules! push { ($t:expr, $s:expr) => {{ let t = $t; unsafe { *out.add(n) = t }; if POS { if let Some(v) = &mut pos { v.push($s as u32) } } if AT { unsafe { *places.add(n) = $s as u32; } } n += 1; }}; }
     macro_rules! pop { () => {{ n -= 1; if POS { if let Some(v) = &mut pos { v.pop(); } } }}; }
     // Behind a literal that ended at `$e`: a suffix?
     macro_rules! suffix { ($e:expr) => {{ let p = $e; if CLASS[at!(p) as usize] & 2 != 0 || at!(p) > 127 { let e = suffix(src, p)?; if e > p { push!(odd::SUFFIX, p); } e } else { p } }}; }
@@ -462,7 +470,7 @@ fn lex1<const POS: bool>(src: &[u8], begin: usize, end: usize, out: *mut u32, sy
         let inside = l > mac.0 as usize && open[mac.0 as usize] - mac.1 < 3; // never if `about.0 == n`
         // Mostly: behind another one, or before an item, a field or a statement. A CR in it: see `load::text`.
         let usual = at!($s + 2) != b'!' && (about.0 == n || !inside && (l == 0 || unsafe { *out.add(open[l - 1] as usize) } == k::LC) && (n == 0 || DOC_AFTER >> (unsafe { *out.add(n - 1) } & 63) & 1 != 0)) && !(POS && src[$s..e].contains(&b'\r'));
-        let m = if usual { NONE } else { doc(src, begin, ($s, $s + 3, e), out, n, if !inside { None } else { Some(if POS { 128 } else { 0 }) }, &open, syms)? }; if m == NONE { about = (n, $s); } else { if POS { if let Some(v) = &mut pos { v.extend((0..m).map(|_| $s as u32)); } } n += m; } }}; }
+        let m = if usual { NONE } else { doc(src, begin, ($s, $s + 3, e), out, n, if !inside { None } else { Some(if POS { 128 } else { 0 }) }, &open, syms)? }; if m == NONE { about = (n, $s); } else { if POS { if let Some(v) = &mut pos { v.extend((0..m).map(|_| $s as u32)); } } if AT { for i in n..n + m { unsafe { *places.add(i) = $s as u32; } } } n += m; } }}; }
     let mut base = begin;
     let mut b;
     // Notes for `G::offset` how many tokens are before the block at `base`, but for the first one, and above that where in it the next can start. Blocks within
@@ -625,7 +633,7 @@ fn lex1<const POS: bool>(src: &[u8], begin: usize, end: usize, out: *mut u32, sy
         let at = pos.map_or(end, |v| v[o as usize] as usize);
         return Err(LexErr(at, "unclosed bracket"));
     }
-    unsafe { *out.add(n) = k::EOF };
+    unsafe { *out.add(n) = k::EOF; if AT { *places.add(n) = end as u32; } }
     Ok(n)
 }
 

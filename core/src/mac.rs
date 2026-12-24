@@ -2371,6 +2371,7 @@ impl G {
         // The stretch of source that was looked at last: its word; whose, its first token, and where those in it are.
         thread_local! { static LAST: std::cell::RefCell<(usize, u32, Vec<u32>)> = const { std::cell::RefCell::new((0, 0, vec![])) }; }
         let Some(c) = self.cut(q) else { return 0 };
+        match self.put(q) { 0 => {} p => return p }
         if let Some(v) = c.offs.get() { return v.get((q - c.base) as usize).map_or(c.e, |p| *p as usize); }
         let (n, s, m, e) = NEAR.with(|near| self.around(c, q - c.base, near));
         LAST.with_borrow_mut(|(of, first, l)| {
@@ -2446,20 +2447,33 @@ impl G {
         type At = (u32, usize, (u32, usize), usize);
         thread_local! { static LAST: std::cell::Cell<(usize, [At; 2])> = const { std::cell::Cell::new((0, [(0, 0, (0, 0), 0); 2])) }; }
         let (of, last) = LAST.get();
-        let near = |x: &&At| of == self.toks as usize && q >= x.0 && q - x.0 < 64 && x.0 >= c.base;
-        let near = last.iter().filter(near).max_by_key(|x| x.0);
-        if let Some(x) = near { if x.0 == q { return (x.2.0 as usize, x.3); } }
-        let (n, s, mut l) = match near {
-            Some(x) => (q - x.0, x.1, x.2),
-            None if c.n >> 26 != 0 => return self.line(c.file, self.offset(q)),
-            None => { let (n, s, ..) = NEAR.with(|near| self.around(c, q - c.base, near)); (q - c.base - n, s, self.line_in(c, s)) }
+        let same = of == self.toks as usize;
+        let (mut p, mut l) = (self.put(q), (0, 0));
+        let near = if p != 0 {
+            let near = last.iter().find(|x| same && p.wrapping_sub(x.1) < 64);
+            l = match near {
+                Some(x) => match crate::lex::newlines(self.src, x.1) & !(!0 << (p - x.1)) { 0 => x.2, m => (x.2.0 + m.count_ones(), x.1 + 64 - m.leading_zeros() as usize) },
+                None => self.line_in(c, p),
+            };
+            near
+        } else {
+            let near = last.iter().filter(|x| same && q >= x.0 && q - x.0 < 64 && x.0 >= c.base).max_by_key(|x| x.0);
+            let (n, s) = match near {
+                Some(x) => { l = x.2; (q - x.0, x.1) }
+                None if c.n >> 26 != 0 => return self.line(c.file, self.offset(q)),
+                None => { let (n, s, ..) = NEAR.with(|near| self.around(c, q - c.base, near)); l = self.line_in(c, s); (q - c.base - n, s) }
+            };
+            p = crate::lex::nth(self.src, s, n, &mut l).unwrap_or_else(|| { let p = self.offset(q); l = self.line_in(c, p); p });
+            near
         };
-        let p = crate::lex::nth(self.src, s, n, &mut l).unwrap_or_else(|| { let p = self.offset(q); l = self.line_in(c, p); p });
         let col = match near { Some(x) if x.2 == l => x.3 + self.chars(x.1, p), _ => 1 + self.chars(l.1, p) };
         let new = (q, p, l, col);
-        LAST.set((self.toks as usize, if of == self.toks as usize && q < last[0].0 { [last[0], new] } else { [new, last[0]] }));
+        LAST.set((self.toks as usize, if same && p < last[0].1 { [last[0], new] } else { [new, last[0]] }));
         (l.0 as usize, col)
     }
+    /// Where the lexer has put the token at `q`, if it was told to keep that, or 0.
+    #[inline]
+    fn put(&self, q: u32) -> usize { let l = self.syms.places.1; if l.is_null() || q >= X0 { 0 } else { unsafe { *l.add(q as usize) as usize } } }
     /// How many characters are in this part of the text.
     fn chars(&self, a: usize, b: usize) -> usize {
         let t = &self.src[a..b];
