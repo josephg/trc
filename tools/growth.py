@@ -132,12 +132,36 @@ def static_table(n):
     return main_of("T.len();", f"static A: u32 = 1; static T: [(&str, &u32, Option<&'static [u8]>); {n}] = [{commas(n, lambda i: f'({chr(34)}a{i}{chr(34)}, &A, Some(&[{i % 256}]))')}];")
 
 
+def tuple_pattern(n):
+    half = n // 40
+    row = "(" + commas(40, lambda i: "String::new()") + ")"
+    names = commas(half, lambda j: "(" + commas(40, lambda i: f"a{j}_{i}") + ")")
+    return main_of(f"let [{names}] = [{commas(half, lambda j: row)}]; drop(a0_0);")
+
+
+def questions(n):
+    body = lines(n, lambda i: f"let v{i} = g({i})?;")
+    return main_of("f();", f"fn g(x: u32) -> Option<String> {{ None }}\nfn f() -> Option<u32> {{ {body} None }}")
+
+
+def moves_in_ways(n):
+    return main_of("let c = std::env::args().count();\nlet mut s = String::new();\n" + lines(n, lambda i: f"if c == {i} {{ drop(s); s = String::new(); }}"))
+
+
+def refs_in_struct(n):
+    return main_of("let mut v = (0u32, 0u32);\n" + lines(n, lambda i: f"{{ let r = &mut v.0; *r += 1; let q = &v.1; v.0 += *q; }}"))
+
+
+def macro_made(n):
+    return main_of("m!(" + " ".join(f"x{i}" for i in range(n)) + ");", "macro_rules! m { ($($x:ident)*) => { $(let mut $x = String::new(); $x.push('a'); let $x = $x;)* } }")
+
+
 # Each with its smaller size: at FACTOR times that it takes some tens of milliseconds.
 KINDS = {rest_pattern: 10000, rest_moved: 5000, long_pattern: 1000, long_pattern_moved: 500, literals_in_pattern: 1000, fields: 500, fields_from_base: 1000, fields_borrowed: 1000, variables: 750,
          set_later: 600, changed: 2000, arms: 2000, arms_with_guards: 1000, arms_that_move: 500, alternatives: 1000, conditions: 1000, captures: 750, closures: 500, blocks_in_blocks: 800,
-         loops: 500, calls: 1500, static_table: 2000}
-# After each call other values are left that a panic has to drop: each has a list of its own.
-SQUARE = {fields, variables, arms_that_move}
+         loops: 500, calls: 1500, static_table: 2000, tuple_pattern: 400, questions: 200, moves_in_ways: 1000, refs_in_struct: 1500, macro_made: 750}
+# After each call, and at each `?`, other values are left to be dropped: each has a list of its own.
+SQUARE = {fields, variables, arms_that_move, questions}
 
 
 def seconds(command):
