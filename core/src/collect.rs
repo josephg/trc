@@ -229,7 +229,7 @@ pub fn attr(g: &G, p: u32, end: u32, r: &mut u32) {
         s::DOC => if !crate::inside() && !(g.tok(p + 1) == k::EQ && g.tok(p + 2) & 63 == k::STR && p + 3 == end) { crate::attrform::doc(g, p, end); },
         s::COLD if p + 1 == end => if *r & attr::HELPER == 0 { *r |= NEVER; },
         s::MUST_USE if p + 1 == end => {}
-        s::LANG if g.tok(p + 1) == k::EQ && g.tok(p + 2) & 63 == k::STR => { g.needs(p, LANGI); if !crate::inside() && g.own(p) { crate::attrform::check(g, p, end, "lang", false); } let l = str_bytes(g.lit(g.tok(p + 2) >> 6), 0); /* `eq` there is `PartialEq`, see `attr::other` */ if crate::inside() && l == b"eq" { return; } if let Some(i) = LANGS.iter().position(|x| x.as_bytes() == l) { *r |= (i as u32 + 1) << 16; } }
+        s::LANG if g.tok(p + 1) == k::EQ && g.tok(p + 2) & 63 == k::STR => { g.needs(p, LANGI); if !crate::inside() && g.own(p) { crate::attrform::check(g, p, end, "lang", false); if crate::attrform::coreless(g) { return; } } let l = str_bytes(g.lit(g.tok(p + 2) >> 6), 0); /* `eq` there is `PartialEq`, see `attr::other` */ if crate::inside() && l == b"eq" { return; } if let Some(i) = LANGS.iter().position(|x| x.as_bytes() == l) { *r |= (i as u32 + 1) << 16; } }
         s::FR_PATH => if *r & OFF == 0 { path_lit(g, p, end); },
         s::MACRO_USE if g.tok(p + 1) != k::PATH => { if p + 1 != end { attr::macro_use(g, p, end); } *r |= USED; }
         s::MACRO_EXPORT => { if p + 1 != end && (g.tok(p + 1) & 63 != k::LP || !(p + 4 == end && g.name(g.tok(p + 2) >> 6) == "local_inner_macros") && !g.writes("invalid_macro_export_arguments")) { attr::malformed(g, p, end); } *r |= EXPORTED; if p + 1 != end && g.tok(p + 1) & 63 == k::LP && g.name(g.tok(p + 2) >> 6) == "local_inner_macros" { *r |= crate::mac::LOCAL_INNER; } }
@@ -307,7 +307,7 @@ impl<'g> Collect<'g> {
     /// Is there an `async` behind the visibility at `q`?
     #[cold]
     fn asyn(&self, q: u32) -> bool { (q..q + 9).map(|q| self.g.tok(q)).take_while(|t| !matches!(t & 63, k::LC | k::SEMI | k::EOF) && *t != kw(s::FN)).any(|t| t == kw(s::ASYNC)) }
-    fn want(&mut self, t: u32, what: &str) { if !self.eat(t) { fail(self.p, if t == kw(s::FN) && self.asyn(self.p) { "expected `extern` or `fn`, found `async`".into() } else { format!("expected {what}") }); } }
+    fn want(&mut self, t: u32, what: &str) { if !self.eat(t) { if self.t() & 63 == k::RC && self.g.tok(self.p - 1) & 63 == k::RB { fail(self.p - 1, "expected item after attributes"); } fail(self.p, if t == kw(s::FN) && self.asyn(self.p) { "expected `extern` or `fn`, found `async`".into() } else { format!("expected {what}") }); } }
     /// Over a `where` in front of the `=` of a type.
     fn to_eq(&mut self) { if self.t() == kw(s::WHERE) { while !matches!(self.t() & 63, k::EQ | k::SEMI | k::EOF | k::RC) { self.p += match self.t() & 63 { k::LP | k::LB | k::LC => (self.t() >> 6) + 1, _ => 1 }; } } }
     fn ident(&mut self) -> u32 { let t = self.t(); if t & 63 != k::IDENT { fail(self.p, "expected identifier"); } self.p += 1; t >> 6 }
@@ -1023,7 +1023,7 @@ impl<'g> Collect<'g> {
         if kind == 1 && np != 0 { fail(at, "foreign items may not have type parameters"); }
         if self.t() & 63 != k::LP { fail(self.p, "expected `(`"); }
         let sig = self.p; self.skip_group(); self.heads(at);
-        let body = if kind == 1 { while self.t() != k::SEMI { if self.t() == k::EOF { fail(self.p, "expected `;`"); } self.p += 1; } self.p += 1; 0 } else {
+        let body = if kind == 1 { while self.t() != k::SEMI { if self.t() == k::EOF { fail(self.p, "expected `;`"); } if self.t() & 63 == k::LC && self.at_body() { fail(at, "incorrect function inside `extern` block"); } self.p += 1; } self.p += 1; 0 } else {
             loop { match self.t() & 63 { k::LC if self.at_body() => break, k::LC | k::LB | k::LP => self.skip_group(), k::BANG => self.skip_call(), k::SEMI if kind >= 2 => break, k::SEMI | k::EOF => fail(self.p, "expected fn body"), _ => self.p += 1 } }
             if self.t() == k::SEMI { self.p += 1; 0 } else { let b = self.p; self.skip_group(); self.body(b, self.o.fns.len() as u32 + 1); b } };
         self.o.fns.push(Fun { name, module: self.m, sig, body, gt, tr: if self.g.is_async(at) { ASYNC } else { 0 }, inl });
@@ -1511,7 +1511,7 @@ pub fn collect(g: &G, mut chunks: Vec<Chunk>, threads: usize) {
     let mut list = vec![];
     for (i, c) in chunks.into_iter().enumerate() { for p in c.pieces { let h = p.hole.is_some(); list.push((i, p)); if h { list.extend(filled.next().unwrap().into_iter().map(|p| (own, p))); } } }
     let mut late = enter(g, &list, &mods, threads);
-    if !crate::inside() && g.crates.last().unwrap().edition == "2015" { old_root(g, root); }
+    if !crate::inside() && g.crates.last().unwrap().edition == "2015" && !crate::attrform::coreless(g) { old_root(g, root); }
     if crate::inside() || g.feat(crate::mac::NOSTD) { crate::prelude_of(g, &g.crates.last().unwrap().edition); if !crate::inside() { no_std(g); } }
     crate::subt(" enter");
     // Imports, and what waits for macros by path, which in turn may make items and imports.
@@ -1649,8 +1649,30 @@ fn late_macros(g: &G, p: u32, end: u32) {
 #[cold]
 fn lends(g: &G, a: u32, b: u32) -> bool {
     let dollar = |q: u32| g.tok(q) == crate::lex::odd::DOLLAR && g.tok(q + 1) & 63 == k::IDENT;
-    let own: Vec<u32> = (a..b).filter(|q| dollar(*q) && g.tok(q + 2) == k::COLON).map(|q| g.tok(q + 1)).collect();
-    (a..b).any(|q| dollar(q) && g.tok(q + 2) != k::COLON && g.tok(q + 1) != tok(k::IDENT, s::CRATE) && !own.contains(&g.tok(q + 1)))
+    let own: Vec<u32> = tokens(g, a, b).filter(|q| dollar(*q) && g.tok(q + 2) == k::COLON).map(|q| g.tok(q + 1)).collect();
+    tokens(g, a, b).any(|q| dollar(q) && g.tok(q + 2) != k::COLON && g.tok(q + 1) != tok(k::IDENT, s::CRATE) && !own.contains(&g.tok(q + 1)))
+}
+/// The tokens from `p` to `end`, without the unused room between the chunks of the lexer. That is several times as much as there are tokens, and each page of it that is read has to be made.
+fn tokens(g: &G, mut p: u32, end: u32) -> impl Iterator<Item = u32> + '_ {
+    std::iter::from_fn(move || {
+        if p < end && g.tok(p) & 63 == k::GAP { p += g.tok(p) >> 6; }
+        (p < end).then(|| { p += 1; p - 1 })
+    })
+}
+/// Each `macro_rules` within brackets in what `chunks` are of. The lexer has noted them, as they are rare: to look for them is a loop over all tokens, on one thread.
+fn rules_at(g: &G, chunks: &[Chunk]) -> Vec<u32> {
+    let is = |q: u32| g.tok(q) == tok(k::MACID, s::MACRO_RULES);
+    let inside = |q: u32| chunks.iter().any(|c| c.args.is_some_and(|a| (c.from.0..a.0).contains(&q)));
+    let mut l: Vec<u32> = g.syms.spots.lock().unwrap().iter().filter_map(|p| u32::try_from(p.checked_sub(g.toks as usize)? / 4).ok()).filter(|q| inside(*q) && is(*q)).collect();
+    l.sort_unstable();
+    l.dedup();
+    if cfg!(debug_assertions) {
+        for (mut p, a) in chunks.iter().filter_map(|c| Some((c.from.0, c.args?))) { while p < a.0 {
+            if opens(g.tok(p)) { for q in tokens(g, p + 1, p + (g.tok(p) >> 6)) { assert!(!is(q) || !inside(q) || l.binary_search(&q).is_ok(), "a `macro_rules` that was not noted"); } p += g.tok(p) >> 6; }
+            p += if g.tok(p) & 63 == k::GAP { g.tok(p) >> 6 } else { 1 };
+        } }
+    }
+    l
 }
 /// Calls in bodies of macros that make items: what is around them must wait until macros are known. That is rare, so the walk of a chunk does not
 /// look at calls; here the chunks with some are walked once more.
@@ -1662,9 +1684,10 @@ fn in_bodies(g: &G, chunks: &mut [Chunk]) {
     // Those in bodies are not known by more than their tokens.
     let mut local = vec![];
     let decl_macro = g.mac.feats.load(Relaxed) & DECL != 0;
-    if decl_macro || g.syms.rules.load(Relaxed) { for (mut p, a) in chunks.iter().filter_map(|c| Some((c.from.0, c.args?))) { while p < a.0 {
-        if opens(g.tok(p)) { for q in p + 1..p + (g.tok(p) >> 6) { if g.tok(q) == tok(k::MACID, s::MACRO_RULES) { let o = call_group(g, q); if g.tok(q + 2) & 63 == k::IDENT && opens(g.tok(o)) { local.push((g.tok(q + 2) >> 6, o, o + (g.tok(o) >> 6))); } } else if decl_macro && g.tok(q) == kw(s::MACRO) && g.tok(q + 1) & 63 == k::IDENT { local.push((g.tok(q + 1) >> 6, q + 2, g.skip_item(q))); } } p += g.tok(p) >> 6; }
-        p += 1;
+    if g.syms.rules.load(Relaxed) { for q in rules_at(g, chunks) { let o = call_group(g, q); if g.tok(q + 2) & 63 == k::IDENT && opens(g.tok(o)) { local.push((g.tok(q + 2) >> 6, o, o + (g.tok(o) >> 6))); } } }
+    if decl_macro { for (mut p, a) in chunks.iter().filter_map(|c| Some((c.from.0, c.args?))) { while p < a.0 {
+        if opens(g.tok(p)) { for q in tokens(g, p + 1, p + (g.tok(p) >> 6)) { if g.tok(q) == kw(s::MACRO) && g.tok(q + 1) & 63 == k::IDENT { local.push((g.tok(q + 1) >> 6, q + 2, g.skip_item(q))); } } p += g.tok(p) >> 6; }
+        p += if g.tok(p) & 63 == k::GAP { g.tok(p) >> 6 } else { 1 };
     } } }
     // Calls between items, and impls that are holes, wait anyway.
     let mut holes: Vec<(u32, u32)> = vec![];
@@ -1676,26 +1699,26 @@ fn in_bodies(g: &G, chunks: &mut [Chunk]) {
     holes.sort_unstable();
     // The arguments of one have `mod a;`: the macros in that file are not known yet. Any that is called and not known may be one of them.
     // So may one that a macro of another kind makes.
-    if *g.mac.procs && !holes.is_empty() || holes.iter().any(|h| (h.0..h.1).any(|q| g.tok(q) == kw(s::MOD) && g.tok(q + 1) & 63 == k::IDENT && g.tok(q + 2) == k::SEMI)) {
+    if *g.mac.procs && !holes.is_empty() || holes.iter().any(|h| tokens(g, h.0, h.1).any(|q| g.tok(q) == kw(s::MOD) && g.tok(q + 1) & 63 == k::IDENT && g.tok(q + 2) == k::SEMI)) {
         let mut known = vec![false; names.len()];
         let mut guess = vec![false; names.len()];
         for n in (0..g.base.macs as usize).map(|i| g.mac.defs[i].name).chain(local.iter().map(|l| l.0)).chain(chunks.iter().flat_map(|c| c.marks.iter().filter_map(|m| if let Mark::Macro(m, _) = m { Some(m.name) } else { None }).chain(c.pieces.iter().flat_map(|p| p.macros.iter().map(|m| m.0.name))))) { known[n as usize] = true; }
         known[s::MACRO_RULES as usize] = true;
-        for q in chunks.iter().filter_map(|c| Some(c.from.0..c.args?.0)).flatten() { let t = g.tok(q); if t & 63 == k::MACID && !known[(t >> 6) as usize] { let n = (t >> 6) as usize; guess[n] |= !names[n]; names[n] = true; any = true; } }
+        for q in chunks.iter().filter_map(|c| Some(tokens(g, c.from.0, c.args?.0))).flatten() { let t = g.tok(q); if t & 63 == k::MACID && !known[(t >> 6) as usize] { let n = (t >> 6) as usize; guess[n] |= !names[n]; names[n] = true; any = true; } }
         *g.mac.guess.get_mut() = guess;
     }
     loop {
         let mut more = false;
         for m in chunks.iter().flat_map(|c| c.marks.iter().filter_map(|m| if let Mark::Macro(m, _) = m { Some(m) } else { None }).chain(c.pieces.iter().flat_map(|p| p.macros.iter().map(|m| &m.0)))) { if !names[m.name as usize] && m.makes_items(&names) { names[m.name as usize] = true; more = true; } }
-        for l in &local { if !names[l.0 as usize] && ((l.1..l.2).any(|q| g.item_kw(q) || g.tok(q) & 63 == k::MACID && names[(g.tok(q) >> 6) as usize]) || any && lends(g, l.1, l.2)) { names[l.0 as usize] = true; more = true; } }
+        for l in &local { if !names[l.0 as usize] && (tokens(g, l.1, l.2).any(|q| g.item_kw(q) || g.tok(q) & 63 == k::MACID && names[(g.tok(q) >> 6) as usize]) || any && lends(g, l.1, l.2)) { names[l.0 as usize] = true; more = true; } }
         if any || more { for i in chunks.iter().flat_map(|c| &c.pieces).flat_map(|p| &p.imports) { if i.name != i.sym && names[i.sym as usize] && !std::mem::replace(&mut names[i.name as usize], true) { more = true; } } }
         if !more { break; }
         any = true;
     }
     // `macro_rules! $name` in the rules of one: what its calls name may be a macro that makes items.
-    let namer = |o: u32| (o..o + (g.tok(o) >> 6)).any(|q| g.tok(q) == tok(k::MACID, s::MACRO_RULES) && g.tok(q + 2) == crate::lex::odd::DOLLAR);
+    let namer = |o: u32| tokens(g, o, o + (g.tok(o) >> 6)).any(|q| g.tok(q) == tok(k::MACID, s::MACRO_RULES) && g.tok(q + 2) == crate::lex::odd::DOLLAR);
     let made: Vec<u32> = if !any { vec![] } else { local.iter().filter(|l| namer(l.1)).map(|l| l.0).chain(chunks.iter().flat_map(|c| &c.marks).filter_map(|m| if let Mark::Macro(m, _) = m { Some(m) } else { None }).filter(|m| m.rules() && namer(m.open)).map(|m| m.name)).collect() };
-    if !made.is_empty() { for c in chunks.iter() { let Some(a) = c.args else { continue }; for q in c.from.0..a.0 { let t = g.tok(q); if t & 63 == k::MACID && made.contains(&(t >> 6)) && names[(t >> 6) as usize] { let o = call_group(g, q); if opens(g.tok(o)) { for q in o..o + (g.tok(o) >> 6) { if g.tok(q) & 63 == k::IDENT { names[(g.tok(q) >> 6) as usize] = true; } } } } } } }
+    if !made.is_empty() { for c in chunks.iter() { let Some(a) = c.args else { continue }; for q in tokens(g, c.from.0, a.0) { let t = g.tok(q); if t & 63 == k::MACID && made.contains(&(t >> 6)) && names[(t >> 6) as usize] { let o = call_group(g, q); if opens(g.tok(o)) { for q in o..o + (g.tok(o) >> 6) { if g.tok(q) & 63 == k::IDENT { names[(g.tok(q) >> 6) as usize] = true; } } } } } } }
     let calls = chunks.iter().any(|c| !c.calls.is_empty());
     if !any && !calls { return; }
     *g.mac.items.get_mut() = names;
@@ -1707,7 +1730,14 @@ fn in_bodies(g: &G, chunks: &mut [Chunk]) {
             // Few blocks have a call at all.
             const N: u32 = 32;
             let mut q = p;
-            while q < a.0 { let e = (q + N).min(a.0); if g.toks_at(q, e).iter().fold(false, |r, t| r | (t & 63 == k::MACID)) { l.extend((q..e).filter(|q| named(g, *q))); } q = e; }
+            while q < a.0 {
+                let e = (q + N).min(a.0);
+                if g.toks_at(q, e).iter().fold(false, |r, t| r | (t & 63 == k::MACID) | (t & 63 == k::GAP)) {
+                    l.extend(tokens(g, q, e).filter(|q| named(g, *q)));
+                    if let Some(p) = (q..e).find(|p| g.tok(*p) & 63 == k::GAP) { q = p + (g.tok(p) >> 6); continue; }
+                }
+                q = e;
+            }
         }
         l.retain(|q| { let i = holes.partition_point(|h| h.0 <= *q); i == 0 || holes[i - 1].1 < *q });
         if l.is_empty() { continue; }
@@ -1993,9 +2023,9 @@ fn twice(g: &G, list: &[(usize, Piece)], bases: &[Base], mods: &[Mods], bad: &[(
             let e = g.names.get(o, sym);
             // One from an earlier round stays.
             let old = !l.iter().any(|x| x.1 == if ns == 0 { e.ty } else { e.val });
-            if let Some(x) = l.get(1 - old as usize) { let q = g.srcpos(x.2); worst = worst.min((g.order(q), format!("`{}` is defined multiple times", g.name(sym)), q)); }
+            if let Some(x) = l.get(1 - old as usize) { let q = g.srcpos(x.2); worst = worst.min((g.order(q), format!("`{}` is defined multiple times", g.name(sym)), x.2)); }
         }
     }
-    if worst.1.is_empty() { let (o, sym) = bad[0]; let q = all.iter().find(|x| (x.0.0, x.0.1) == (o, sym)).map_or(0, |x| g.srcpos(x.2)); fail(q, format!("`{}` is defined multiple times", g.name(sym))) }
+    if worst.1.is_empty() { let (o, sym) = bad[0]; let q = all.iter().find(|x| (x.0.0, x.0.1) == (o, sym)).map_or(0, |x| x.2); fail(q, format!("`{}` is defined multiple times", g.name(sym))) }
     fail(worst.2, worst.1)
 }

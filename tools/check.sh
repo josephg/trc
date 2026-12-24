@@ -29,7 +29,7 @@ for f in "${all[@]}" "${big[@]}" "${bad[@]}" "${cuts[@]}"; do [ -s $f ] || { ech
 # Every directory of tests must be in a list above or be named here, as what has a line of its own below (tests/upstream: tools/upstream.py; tests/realstd: tools/realtests.sh).
 own=" $(echo spec_{files,privacy,cfg}{,_err} spec_{closures,drop,macros,traits}_err) crates crates_err procmac cargo harness unwind realstd upstream "
 for d in tests/*/; do d=${d%/}; [[ $own = *" ${d#tests/} "* ]] || printf '%s\n' "${all[@]}" "${bad[@]}" | grep -q "^$d/" || { echo "$d is run by nobody"; touch $T/bad; }; done
-need rejects 0 "${bad[@]}"; need tests 1181 "${here[@]}"; need wasm 1164 "${wasm[@]}"; need cuts 0 "${cuts[@]}"
+need rejects 0 "${bad[@]}"; need tests 1185 "${here[@]}"; need wasm 1168 "${wasm[@]}"; need cuts 0 "${cuts[@]}"
 # One after the other, each on several cores: at most $JOBS programs at once, none with more than 20 s of CPU time (HANDOVER, "Keeping the machine alive").
 export JOBS=${JOBS:-4}; ulimit -t 20
 tests/target.sh $D $host "${here[@]}" || touch $T/bad
@@ -61,6 +61,8 @@ src=${RUST_SRC:-$(cd -P target/bench/.. && pwd)/rust-src} # the source of the re
 real_args=; [ ! -d "$src/library" ] || real_args="--rust-src $src"
 REAL_ARGS=$real_args python3 tests/procmac.py $D || touch $T/bad; python3 tools/pmfuzz.py $D -n 150 -j $JOBS > $T/s || { head -12 $T/s; touch $T/bad; }; tail -1 $T/s # macros that are programs of their own
 { tests/unwind.sh $D && tests/unwind.sh "$D -O" && tests/unwind.sh "$D -O -C debug-assertions=on"; } || touch $T/bad
+# Real crates, if their sources are here: in the registry of cargo
+python3 tools/realcrates.py $D -j $JOBS $real_args || touch $T/bad
 tests/races.sh $D || touch $T/bad
 tests/broken_pipe.sh $D || touch $T/bad
 tests/before_main.sh $D || touch $T/bad
