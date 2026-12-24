@@ -13,5 +13,5 @@ fn main() {
         println!("{x} {x:x} {x:o} {x:b} {x:#X}");
     }
     println!("{C} {}", zero(9, 4));
-    println!("{}", zero(9, 0));
+    println!("{}", std::panic::catch_unwind(|| zero(9, 0)).is_err());
 }

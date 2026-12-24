@@ -75,7 +75,7 @@ enum Arg { Val(Ref, u32), Mem((Ref, u32), u32, Ty) }
 struct Ret { sret: (Ref, u32), gret: bool, l: (u32, u32), end: u32, single: bool }
 
 #[derive(Default)]
-struct State { snaps: Vec<(u32, Ref)>, /** What is in memory, of this block: see `cell`. */ cells: Vec<Cell>, /** It has calls with `SIMDC`, see `merge`. */ vecs: bool, ins: Vec<Inst>, /** `at` has places of what went before a loop, out of order. */ moved: bool, extra: Vec<u32>, locals: Vec<Loc>, bigs: Vec<i64>, gcalls: Vec<(u32, u32, u32)>, refs: Vec<u32>, map: Vec<(Ref, u32)>, subs: Vec<Sub>, stack: Vec<(u32, Ty)>, /** Per loop around here with a test that comes at its end: where that is in `old`, and the label of the body. `ends`: where loops end. */ tops: Vec<(u32, u32, u32)>, ends: Vec<u32>, /** Loops that `finish` turns, and those of them around here. */ turns: Vec<Turn>, turned: Vec<Turn>, args: Vec<Arg>, dead: bool, took: u32, calls: u32, /** What callees brought to it. */ frame: u32, out: Body, to: Vec<u32>, /// Of an instruction of the result: calls before it << 8 | loops around it.
+struct State { snaps: Vec<(u32, Ref)>, /** What is in memory, of this block: see `cell`. */ cells: Vec<Cell>, /** It has calls with `SIMDC`, see `merge`. */ vecs: bool, /** It copies something larger from a local to another, see `chain`. */ large: bool, ins: Vec<Inst>, /** `at` has places of what went before a loop, out of order. */ moved: bool, extra: Vec<u32>, locals: Vec<Loc>, bigs: Vec<i64>, gcalls: Vec<(u32, u32, u32)>, refs: Vec<u32>, map: Vec<(Ref, u32)>, subs: Vec<Sub>, stack: Vec<(u32, Ty)>, /** Per loop around here with a test that comes at its end: where that is in `old`, and the label of the body. `ends`: where loops end. */ tops: Vec<(u32, u32, u32)>, ends: Vec<u32>, /** Loops that `finish` turns, and those of them around here. */ turns: Vec<Turn>, turned: Vec<Turn>, args: Vec<Arg>, dead: bool, took: u32, calls: u32, /** What callees brought to it. */ frame: u32, out: Body, to: Vec<u32>, /// Of an instruction of the result: calls before it << 8 | loops around it.
     deep: Vec<u32>, open: Vec<u32>, /** See `home`: a local of the body that is copied, and what it is here. */ homes: Vec<(u32, u32)>,
     // See `split` and `values`.
     acc: Vec<Acc>, cops: Vec<Cop>, /** What is written, in order: a local, and if that is in memory where in it and as what type, or `NONE`: anywhere. */ sets: Vec<(u32, u32, Ty)>, lsets: Vec<(u32, u32)>, pos: Vec<u32>, parts: Vec<Part>, first: Vec<u32>, /** When a local got a part last, or stayed whole. */ when: Vec<u32>, split: bool,
@@ -313,6 +313,7 @@ impl Inl {
             let l = |r: Ref| if rk(r) == ADDR { ri(r) as u32 } else { NONE };
             self.s.cops.push(Cop { d: l(d.0), doff: d.1, s: l(s.0), soff: s.1, ty: t, at: 0 });
             if rk(d.0) == ADDR { self.s.sets.push((ri(d.0) as u32, d.1, t)); } else { self.u(d.0); self.wild(); }
+            if rk(d.0) == rk(s.0) && self.g.layout(t).size > 8 { self.s.large = true; }
             if rk(s.0) != ADDR { self.u(s.0); } else if s.0 == d.0 { self.u(s.0); }
         } else { self.u(d.0); self.u(s.0); self.wild(); }
         let e = self.s.extra.len() as u32; self.s.extra.extend([d.0, d.1, s.0, s.1]); self.put(op, x, t, e, 0); }
@@ -1032,6 +1033,84 @@ impl Inl {
         s.cops.retain(|c| c.d != c.s || c.d == NONE);
     }
 
+    /// A value in memory, an array say, goes through many fns of the library, and each copies it. A local that lives only from its first write until all of it is copied to another,
+    /// without a jump in between and while nobody looks at the other one, is that other one from the start. What `split` makes parts of is left to it.
+    #[inline(never)]
+    fn chain(&mut self, params: &[u32]) {
+        #[derive(Clone, Copy, Default)]
+        struct M { /** 0: it stays as it is. */ size: u32, /** Where it is first and last named, + 1, with those that became it. */ first: u32, last: u32, block: u32, leak: bool, is: u32 }
+        let g = self.g;
+        let mut ms: Vec<M> = vec![];
+        for l in 0..self.s.locals.len() {
+            let x = self.s.locals[l];
+            let ok = x.ty != NONE && x.flags & (PAIR | DFLAG) == 0 && mods(x.ty) == 0 && !g.no_size(x.ty) && g.layout(x.ty).kind == 0 && g.layout(x.ty).size > 8 && self.leaves(x.ty).is_none();
+            ms.push(M { size: if ok { g.layout(x.ty).size } else { 0 }, is: l as u32, ..M::default() });
+        }
+        for &p in params { ms[(p & 0x3fff_ffff) as usize].size = 0; }
+        for n in &self.s.nodes { if rk(n.p) == ADDR { ms[ri(n.p)].size = 0; } }
+        let s = &mut *self.s;
+        // `wild`: the last place that may use memory through an address; `from`: the last copy of a whole value through one, to this local.
+        let (mut block, mut wild, mut from, mut found) = (1, 0, (0, 0), vec![]);
+        for n in 0..s.ins.len() {
+            let (mut i, p) = (s.ins[n], n as u32 + 1);
+            let own = |r: Ref| r == NOREF || rk(r) == ADDR || rk(r) == OBJ;
+            // Which operands are places that this reads or writes; the address of any other one is a value.
+            let (mut places, mut far) = ([NOREF; 2], false);
+            match i.op {
+                op::NOP => continue,
+                op::LABEL | op::JMP => { block += 1; continue; }
+                op::BRT | op::BRF => block += 1,
+                op::LOAD => { places[0] = i.a; far = !own(i.a); }
+                op::STORE => { places[0] = i.a; far = !own(i.a); if rk(i.b) == ADDR { ms[ri(i.b)].leak = true; } }
+                op::COPY => {
+                    let e = &s.extra[i.a as usize..]; let (d, f, z) = (e[0], e[2], g.layout(i.ty).size);
+                    places = [d, f]; far = !own(d) || !own(f);
+                    let whole = |r: Ref, o: u32| rk(r) == ADDR && o == 0 && ms[ri(r)].size == z;
+                    if whole(d, e[1]) && whole(f, e[3]) && d != f {
+                        let (x, y) = (ms[ri(d)], ms[ri(f)]);
+                        if y.first != 0 && y.block == block && x.last < y.first && !y.leak {
+                            found.push((ri(d), ri(f), p, wild < y.first || (wild, ri(f)) == from && wild == y.first));
+                            if x.first == 0 { (ms[ri(d)].first, ms[ri(d)].block) = (y.first, block); if (y.first, ri(f)) == from { from.1 = ri(d); } }
+                        }
+                    } else if whole(d, e[1]) && !own(f) { from = (p, ri(d)); }
+                }
+                op::FILL => { places[0] = s.extra[i.a as usize]; far = !own(places[0]); }
+                op::CALL | op::CALLG => {
+                    let e = &s.extra[i.b as usize..]; places[0] = e[1]; far = true;
+                    // What it writes may be an argument too.
+                    if rk(e[1]) == ADDR && e[1] != NOREF && e[2..2 + (e[0] & NARGS) as usize].contains(&e[1]) { ms[ri(e[1])].leak = true; }
+                }
+                o => far = writes(o) || matches!(o, op::ISVAR | op::DISC),
+            }
+            if far { wild = p; }
+            let drop = matches!(i.op, op::DROP | op::DSET | op::SETVAR);
+            each_ref(&mut i, &mut s.extra, |r| if rk(*r) == ADDR {
+                let m = &mut ms[ri(*r)];
+                if m.first == 0 { (m.first, m.block) = (p, block); }
+                m.last = p;
+                if drop { m.size = 0; }
+                if !places.contains(r) { m.leak = true; }
+            });
+        }
+        found.retain(|&(d, f, p, quiet)| {
+            let (x, y) = (ms[d], ms[f]);
+            let ok = y.last == p && !y.leak && x.size != 0 && y.size != 0 && (quiet || !x.leak);
+            if ok { ms[f].is = d as u32; nop(s, p as usize - 1); }
+            ok
+        });
+        if found.is_empty() { return; }
+        // The last one of each chain; they are in order.
+        for &(d, f, ..) in found.iter().rev() {
+            let to = ms[d].is; ms[f].is = to;
+            let x = s.locals[f]; let y = &mut s.locals[to as usize]; y.esc |= x.esc; y.depth = y.depth.min(x.depth);
+            if g.layout(x.ty).align() > g.layout(y.ty).align() { y.ty = x.ty; }
+        }
+        for n in 0..s.ins.len() { let mut i = s.ins[n]; each_ref(&mut i, &mut s.extra, |r| if rk(*r) == ADDR { *r = mk(ADDR, ms[ri(*r)].is); }); s.ins[n] = i; }
+        let to = |l: u32| ms.get(l as usize).map_or(l, |m| m.is);
+        for a in &mut s.acc { a.l = to(a.l); } for c in &mut s.cops { (c.d, c.s) = (to(c.d), to(c.s)); } for l in &mut s.sets { l.0 = to(l.0); }
+        s.cops.retain(|c| c.d != c.s || c.d == NONE);
+    }
+
     // ------------------------------------------------------------ the walk between
     #[inline]
     fn hit(&self, a: (Ref, u32)) -> Option<Part> {
@@ -1605,7 +1684,7 @@ impl Inl {
         (s.up, s.ndrops) = (NONE, 0);
         (s.place, s.track, s.lib) = (0, b.track, b.lib);
         s.base = 0; s.split = self.opt.has(crate::opt::SPLIT); s.known = self.opt.has(crate::opt::VALUES); s.cse = self.opt.has(crate::opt::CSE); s.jump = self.opt.has(crate::opt::JUMPS); s.lift = self.opt.has(crate::opt::LOOPS);
-        (s.dead, s.took, s.calls, s.frame, s.vecs) = (false, 0, 0, 0, false);
+        (s.dead, s.took, s.calls, s.frame, s.vecs, s.large) = (false, 0, 0, 0, false, false);
         s.subs.resize(b.locals.len(), Sub { r: NOREF, off: 0, ty: NONE, mem: false });
         // Locals of the fn itself keep their numbers, which `params` has.
         let g = self.g;
@@ -1631,6 +1710,7 @@ impl Inl {
         }
         self.expand(b, None, 0, 0);
         if self.s.vecs && self.s.split { self.merge(b.params); }
+        if self.s.large && self.s.split { self.chain(b.params); }
         self.s.still.clear();
         if self.s.cse || self.s.lift {
             for &p in b.params {
