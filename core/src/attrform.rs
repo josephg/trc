@@ -426,7 +426,9 @@ fn handler(g: &G, p: u32, end: u32, f: u32) {
     if x.nparams == 0 && coreless(g) { fail(x.sig, "requires `panic_info` lang_item"); }
     let info = |t: Ty| mods(t) != 0 && matches!(g.deref(t), (REF, i) if g.adt(i).is_some_and(|a| g.name(a.name) == "PanicInfo" && a.ty < g.base.tys));
     if x.nparams != 1 || !info(g.tylist[x.params as usize]) || x.ret != t::NEVER || x.cabi || (x.sig..x.sig + (g.tok(x.sig) >> 6)).any(|q| g.tok(q) & 63 == k::LIFE && g.name(g.tok(q) >> 6).ends_with("static")) { fail(x.sig, "`#[panic_handler]` function has wrong type"); }
-    if beside(g, p, end, |q| { let q = if g.tok(q) == kw(s::UNSAFE) { q + 2 } else { q }; matches!(word(g, q), "no_mangle" | "export_name") }) { fail(x.sig, "`#[no_mangle]` and `#[export_name]` cannot be used on internal language items"); }
+    let mangled = std::cell::Cell::new(0);
+    beside(g, p, end, |q| { let q = if g.tok(q) == kw(s::UNSAFE) { q + 2 } else { q }; if matches!(word(g, q), "no_mangle" | "export_name") { mangled.set(q); } false });
+    if mangled.get() != 0 { fail(mangled.get(), "`#[no_mangle]` and `#[export_name]` cannot be used on internal language items"); }
     if !g.feat(crate::mac::NOSTD) || g.feat(crate::mac::WITHSTD) || g.exports.lock().unwrap().iter().any(|e| e.0 != f && e.0 & OWN == 0 && e.1 == HANDLER && (g.unseen.std == NONE || g.crate_of(g.fns[e.0 as usize].module) != g.unseen.std)) { fail(p, "found duplicate lang item `panic_impl`"); }
 }
 /// Has the fn behind the attribute that ends at `end` the form of a handler of failed allocations? What is no fn is told elsewhere.

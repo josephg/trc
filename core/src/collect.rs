@@ -540,7 +540,7 @@ impl<'g> Collect<'g> {
                 if ctr { for f in &mut self.o.fns[a.f0 as usize..] { f.tr |= KONST; } }
                 a.nf = self.o.fns.len() as u32 - a.f0; a.nc = self.o.consts.len() as u32 - a.c0; a.nt = self.o.atys.len() as u32 - a.t0;
                 if let (true, Some(p)) = (auto, self.o.fns.get(a.f0 as usize).map(|f| f.sig - 1).into_iter().chain(self.o.consts.get(a.c0 as usize).map(|c| c.tok)).chain(self.o.atys.get(a.t0 as usize).map(|t| t.tok)).min()) { fail(p, "auto traits cannot have associated items"); }
-                if (a.spec & 3 == 1 || a.spec & 4 != 0) && a.nf + a.nc + a.nt != 0 { fail(at, "marker traits cannot have associated items"); }
+                if (a.spec & 3 == 1 || a.spec & 4 != 0) && a.nf + a.nc + a.nt != 0 { let q = (at..).find(|q| g.tok(*q) & 63 == k::LC).unwrap() + 1; fail(attrs(g, q).0, "marker traits cannot have associated items"); }
                 self.o.traits.push(a);
                 self.define(name, mkdef(d::TRAIT, id), 0, vis, at);
             }

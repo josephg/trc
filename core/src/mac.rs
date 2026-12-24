@@ -1497,6 +1497,8 @@ impl<'g> X<'g> {
                     if mode & UNFIT != 0 && mode & INARG == 0 { fail(self.spot(m, arm, i), format!("cannot use a `{}` macro fragment here", self.g.frag_name(x.kind))); }
                     if mode & CMP != 0 && mode & INARG == 0 && matches!(x.kind, fr::EXPR | fr::EXPR21) { let mut sk = Skim { g: self.g, half: false, eq: false, halfo: false, cmp: false }; sk.expr(a, false); if sk.cmp { fail(a, "comparison operators cannot be chained"); } }
                     self.fragment(a, b, x.kind, mode);
+                    // A `let` that is a statement ends with it, also without a `;`.
+                    if x.kind == fr::STMT && mode & INARG == 0 && self.is_let(a) && !matches!(arm.out.get(i + 1), Some(Out::Run(q, _)) if self.g.tok(*q) == k::SEMI) { self.own1(k::SEMI); }
                 }
                 Out::Rep { end, sep, vars } => {
                     let l = &arm.rvars[vars.0 as usize..(vars.0 + vars.1) as usize];
@@ -1620,6 +1622,12 @@ impl<'g> X<'g> {
             let at = self.pos - self.start; self.own1(k::NTO); self.flat(s, e, None); return self.close(at, tok(k::NTC, kind));
         }
         if raw || !self.needs(s, e, kind, mode) { self.copy(s, e) } else { self.wrapped(s, e, kind) }
+    }
+    /// Is the statement at `q` a `let`?
+    fn is_let(&self, mut q: u32) -> bool {
+        while self.g.tok(q) & 63 == k::NTO { q += 1; }
+        if self.g.tok(q) == k::HASH { q = crate::collect::attrs(self.g, q).0; }
+        self.g.tok(q) == kw(s::LET)
     }
     /// Must this fragment, no longer an argument of a macro, stay in invisible brackets?
     fn needs(&self, s: u32, e: u32, kind: u32, mode: u32) -> bool {

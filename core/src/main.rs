@@ -622,6 +622,13 @@ pub fn ask_own(g: &G, it: u32) {
     glob::GENERIC.set(gen);
     if let Err(e) = r { std::panic::resume_unwind(Box::new(e)); }
 }
+/// `e` is told at the last character of the first file.
+#[cold]
+fn at_end_of_root(g: &G, e: &mut CompileError) {
+    let Some(first) = g.cut(g.crates.last().map_or(0, |c| c.tok)) else { return };
+    let file = first.file;
+    if let Some(i) = g.src[file.s..file.e].iter().rposition(|c| !c.is_ascii_whitespace()) { (e.tok, e.at) = (0, Some((file, file.s + i))); }
+}
 
 /// What is imported as `main`, else the last token of the root file.
 #[cold]
@@ -968,7 +975,7 @@ fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops
     if let Err(mut e) = guard(|| attrform::forbids(g)) { g.blame(&mut e); errs.lock().unwrap().push(e); }
     if let Err(mut e) = guard(|| life::bodies(g)) { g.blame(&mut e); errs.lock().unwrap().push(e); }
     // Last, so that a file that has other errors tells them.
-    if *g.main == u32::MAX && !o.lib && !o.cdylib && !(g.feat(mac::NOMAIN) && g.target.arch == target::Arch::Wasm32) && errs.lock().unwrap().is_empty() { let _ = guard(|| fail(end_of_root(g), if g.modules[*g.root as usize].globs != 0 && g.clash(*g.root, lex::s::MAIN, 1) { "`main` is ambiguous" } else if g.feat(mac::NOMAIN) { "undefined symbol: `main`" } else { "`main` function not found in crate" })).map_err(|e| errs.lock().unwrap().push(e)); }
+    if *g.main == u32::MAX && !o.lib && !o.cdylib && !(g.feat(mac::NOMAIN) && g.target.arch == target::Arch::Wasm32) && errs.lock().unwrap().is_empty() { let _ = guard(|| fail(end_of_root(g), if g.modules[*g.root as usize].globs != 0 && g.clash(*g.root, lex::s::MAIN, 1) { "`main` is ambiguous" } else if g.feat(mac::NOMAIN) { "undefined symbol: `main`" } else { "`main` function not found in crate" })).map_err(|mut e| { if e.msg.contains("not found") { at_end_of_root(g, &mut e); } errs.lock().unwrap().push(e); }); }
     if errs.lock().unwrap().is_empty() && g.atys.len() > g.base.atys as usize { if let Err(mut e) = guard(|| g.endless()) { g.blame(&mut e); errs.lock().unwrap().push(e); } }
     show(true);
     if errs.lock().unwrap().is_empty() { if let Err(mut e) = guard(|| g.leaked()) { g.blame(&mut e); errs.lock().unwrap().push(e); } }
