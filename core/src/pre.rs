@@ -210,14 +210,12 @@ impl G {
     pub fn again(&self, i: u32, depth: u32) -> u32 {
         if let Some(j) = self.again_of(i) { return if j < self.base.insts && self.unfit(j) { self.again(j, depth) } else { j }; }
         let x = self.insts[i as usize];
-        let f = if x.depth & GALLOC != 0 && self.galloc.load(Relaxed) != 0 { self.to_galloc(x.f) } else { x.f };
-        // What the real alloc declares stays itself, but has another body now.
-        let own = if f != x.f { Some(self.instance(f, t::UNIT, depth)) } else { None };
+        // What alloc declares stays itself, but may have another body now.
         let mut l = self.old.again.lock().unwrap();
         if let Some(j) = l.0.get(&i) { return *j; }
         // Another worker may take the new one at once and ask whose it is: then it has to wait for the lock.
         self.old.some.store(true, Release);
-        let j = own.unwrap_or_else(|| self.push_inst(x.f, x.args, depth));
+        let j = self.push_inst(x.f, x.args, depth);
         l.0.insert(i, j); l.1.insert(j, i);
         j
     }
@@ -429,7 +427,7 @@ pub fn make<C: crate::cg::Gen + 'static>(g: &'static G, threads: usize, c: C, ru
     crate::subt("packing");
     let c: &'static C = Box::leak(Box::new(c));
     let n = g.insts.len(); g.pbatch.set_len(n);
-    let galloc = |f: u32| f != 0 && (0..4).any(|k| g.lang[La::RALLOC as usize + k] == f) || f >= NBF && f & CLOF == 0 && g.fns[f as usize].body == g.fns[f as usize].sig && matches!(g.fns[f as usize].import, crate::attr::TOALLOC..=crate::attr::TOALLOC3);
+    let galloc = |f: u32| f >= NBF && f & CLOF == 0 && g.fns[f as usize].body == g.fns[f as usize].sig && matches!(g.fns[f as usize].import, crate::attr::TOALLOC..=crate::attr::TOALLOC3);
     for i in i0..n { let x = g.insts.at(i); x.depth = ALL | (g.pbatch[i].f1 != 0) as u32 * FAILED | galloc(x.f) as u32 * GALLOC; let b = g.pbatch.at(i); (b.f0, b.f1) = (0, 0); }
     for (i, f) in g.old.notes.lock().unwrap().iter() { g.insts.at(*i as usize).depth |= f; }
     let (parts, rec, files) = c.sites().raw();

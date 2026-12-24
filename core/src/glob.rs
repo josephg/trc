@@ -190,7 +190,7 @@ langs! { SYNC "sync" MAYBE_UNINIT "maybe_uninit" UNSAFE_CELL "unsafe_cell" NON_N
   ASYNC_ONCE "async_fn_once" TCOPY "copy" TCLONE "clone" TDROP "drop" TFNONCE "fn_once" TFNMUT "fn_mut" TFN "fn" TSIZED "sized" FNPTR "fn_ptr_trait" UNSIZE "unsize" COERCE "coerce_unsized" DISPATCH "dispatch_from_dyn" LEGACY "legacy_receiver" TRANSMUTE "transmute_trait" STRUCTEQ "structural_peq" BOX "owned_box" BOXDROP "box_drop" PIN "pin" CSTR "CStr"
   POINTEE "pointee_trait" DISCR "discriminant_kind" TUPLE "tuple_trait" DESTRUCT "destruct" DYNMETA "dyn_metadata" TRY "Try" PSIZED "pointee_sized" MSIZED "meta_sized" TRYDYN "try_as_dyn"
   DISPLAY "Display" LOWER_HEX "LowerHex" UPPER_HEX "UpperHex" OCTAL "Octal" BINARY "Binary" LOWER_EXP "LowerExp" UPPER_EXP "UpperExp" POINTER "Pointer" ARGUMENTS "format_arguments" ARGUMENT "format_argument" FORMATTER "Formatter" FMT_ERROR "format_error" LOCATION "Location"
-  UNPIN "unpin" FUTURE "future_trait" INTO_FUTURE "into_future" POLL "Poll" CONTEXT "Context" RALLOC "rust_alloc" RDEALLOC "rust_dealloc" RREALLOC "rust_realloc" RZEROED "rust_alloc_zeroed" UNWSTART "unwind_start" UNWMAIN "unwind_main" UNWPERS "unwind_personality" UNWSAID "unwind_said" UNWDROP "unwind_drop" GLOBAL "global_alloc_ty" GALLOC "global_alloc" GDEALLOC "global_dealloc" GREALLOC "global_realloc" GZEROED "global_alloc_zeroed" COROUTINE "coroutine" COSTATE "coroutine_state" FUSED "fused_iterator" AITER "async_iterator" VALIST "va_list" }
+  UNPIN "unpin" FUTURE "future_trait" INTO_FUTURE "into_future" POLL "Poll" CONTEXT "Context" UNWSTART "unwind_start" UNWMAIN "unwind_main" UNWPERS "unwind_personality" UNWSAID "unwind_said" UNWDROP "unwind_drop" GLOBAL "global_alloc_ty" COROUTINE "coroutine" COSTATE "coroutine_state" FUSED "fused_iterator" AITER "async_iterator" VALIST "va_list" }
 /// Traits that the text of core declares and the compiler knows by number, see `collect::adopt`.
 pub const ADOPTED: [(La, u32); 6] = [(La::TCOPY, COPY), (La::TCLONE, CLONE), (La::TDROP, DROP), (La::TFNONCE, FNONCE), (La::TFNMUT, FNMUT), (La::TFN, FN)];
 /// The place of `Default` in there.
@@ -484,9 +484,9 @@ pub struct G {
     pub bare: Mutex<Vec<u32>>, pub owned: AtomicBool,
     /// Fns with a name for the linker, see `attr::symbol`.
     pub exports: Mutex<Vec<(u32, u32)>>,
-    /// The static that is the `#[global_allocator]`, or 0, known when code is generated; and the fns that call it, in the order of `La::RALLOC` and those behind it, made when needed.
+    /// The static that is the `#[global_allocator]`, or 0, known when code is generated.
     /** Is a struct or enum of this crate too big to have values? */ pub bigs: AtomicBool,
-    pub galloc: std::sync::atomic::AtomicU32, /** The parameter lists of fns with `#[rustc_force_inline]`. */ pub forced: Mutex<Vec<u32>>, /** `#[define_opaque(..)]`: where what is in the brackets begins. */ pub definers: Mutex<Vec<u32>>, /** Is there an `impl Trait` in an alias or an associated type of an impl? */ pub aliased: std::sync::atomic::AtomicBool, /** The bodies that define opaque types, with the thread that reads each now, and which one a thread waits for. */ pub reading: Mutex<(std::collections::HashMap<u32, Option<std::thread::ThreadId>>, std::collections::HashMap<std::thread::ThreadId, u32>)>, /** Which consts and statics define which opaque types. */ pub kdefs: Mutex<Vec<(u32, u32)>>, /** Fns with an alias that they name in `#[define_opaque(..)]`, by its name. */ pub uses: Mutex<Vec<(u32, u32)>>, /** The impls of other crates for opaque types of aliases. */ pub oimpls: Mutex<Vec<u32>>, /** `#[rustc_dump_layout(..)]`: the attribute, the item. */ pub dumps: Mutex<Vec<(u32, u32)>>, /** Where the bodies of naked fns begin. */ pub nakeds: Mutex<Vec<u32>>, /** `#[linkage = "extern_weak"]` of std: where it is. The value of such a static is the address of what has its name, or null. */ pub weaks: Mutex<Vec<u32>>, /** Attributes that `attrform::later` looks at, from the name to the end. */ pub marks: Mutex<Vec<(u32, u32)>>, /** Types with a value of an opaque type in them that a fn defines: laid out after the bodies. */ pub later: Mutex<Vec<Ty>>, pub gallocs: [std::sync::OnceLock<u32>; 4],
+    pub galloc: std::sync::atomic::AtomicU32, /** The parameter lists of fns with `#[rustc_force_inline]`. */ pub forced: Mutex<Vec<u32>>, /** `#[define_opaque(..)]`: where what is in the brackets begins. */ pub definers: Mutex<Vec<u32>>, /** Is there an `impl Trait` in an alias or an associated type of an impl? */ pub aliased: std::sync::atomic::AtomicBool, /** The bodies that define opaque types, with the thread that reads each now, and which one a thread waits for. */ pub reading: Mutex<(std::collections::HashMap<u32, Option<std::thread::ThreadId>>, std::collections::HashMap<std::thread::ThreadId, u32>)>, /** Which consts and statics define which opaque types. */ pub kdefs: Mutex<Vec<(u32, u32)>>, /** Fns with an alias that they name in `#[define_opaque(..)]`, by its name. */ pub uses: Mutex<Vec<(u32, u32)>>, /** The impls of other crates for opaque types of aliases. */ pub oimpls: Mutex<Vec<u32>>, /** `#[rustc_dump_layout(..)]`: the attribute, the item. */ pub dumps: Mutex<Vec<(u32, u32)>>, /** Where the bodies of naked fns begin. */ pub nakeds: Mutex<Vec<u32>>, /** `#[linkage = "extern_weak"]` of std: where it is. The value of such a static is the address of what has its name, or null. */ pub weaks: Mutex<Vec<u32>>, /** Attributes that `attrform::later` looks at, from the name to the end. */ pub marks: Mutex<Vec<(u32, u32)>>, /** Types with a value of an opaque type in them that a fn defines: laid out after the bodies. */ pub later: Mutex<Vec<Ty>>,
     /// Libraries that `#[link]` names, see `link::LIB`, and where.
     pub libs: Mutex<Vec<(u32, String, u64)>>,
     /// Are there static libraries, which may call fns of ours?
@@ -2654,7 +2654,6 @@ impl G {
         if x.intr == intr::LOCATE { return crate::cg::RPANIC | 1; }
         if x.intr == intr::TRY && self.unwinds { if self.unwind { self.ask_unwind(); } return crate::cg::RPANIC | 2; }
         let f = if x.body == 0 && x.import & attr::OWN != 0 { if x.cabi && f >= self.base.fns && self.target.arch == crate::target::Arch::Wasm32 { crate::wasm::same_types(self, f, x.import & !attr::OWN); } x.import & !attr::OWN } else { f };
-        let f = if self.galloc.load(Relaxed) != 0 { self.to_galloc(f) } else { f };
         if f >= self.base.fns && f < *self.dfn0 && !self.is_short(f) || self.fns[f as usize].body == 0 { f } else { RINST | self.instance(f, t::UNIT, 0) }
     }
     /// There is something to do on the way of a panic.
@@ -2683,13 +2682,6 @@ impl G {
         if dk(t) != d::TRAIT { return None; }
         let (n, tr) = (self.syms.find(["alloc", "dealloc", "realloc", "alloc_zeroed"][k as usize])?, &self.traits[di(t)]);
         Some((di(t) as u32, (tr.f0..tr.f0 + tr.nf).find(|&f| self.fns[f as usize].name == n)?))
-    }
-    /// With a global allocator: what stands for `f` if that is one of the fns that `Global` calls.
-    #[cold]
-    pub fn to_galloc(&self, f: u32) -> u32 {
-        // The real core has none of them: see `attr::connect`.
-        let Some(i) = (0..4).find(|i| f != 0 && self.lang[La::RALLOC as usize + i] == f) else { return f };
-        *self.gallocs[i].get_or_init(|| self.fns.extend(&[Func { import: 4, igt: self.lang[La::GALLOC as usize + i], ..self.fns[f as usize] }]))
     }
     pub fn str_obj(&self, sym: u32) -> (u32, u32) {
         let mut m = self.strs.lock().unwrap();

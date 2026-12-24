@@ -7511,7 +7511,7 @@ impl<'g> Fx<'g> {
         if fun.nb != 0 && fun.opaques == 0 && !fun.derived() && self.vain(fun) { self.b.ret = t::UNIT; self.p = fun.body; self.raw(op::TRAP, 0, 0, 0, 0); self.dead = true; return self.finish(); }
         let pls = self.params(ptys, fret, fun.cabi);
         if self.thunk { return self.pass_on(f, ptys, pls); }
-        if fun.derived() { let l: Vec<Ty> = ptys.to_vec(); if fun.import == 2 { self.ctor_body(fun.igt, fret, &l, &pls); } else if fun.import == 3 { let l: Vec<E> = l.iter().zip(&pls).map(|(t, v)| E::new(*t, *v)).collect(); if *g.testing { self.tests(&l); } else if *g.procmac { self.macros(&l); } else { self.start(&l); } } else if fun.import == 4 { self.galloc_body(fun.igt, &l, &pls); } else if fun.import == 5 { self.ret_(Self::unit()); } else if fun.import >= 6 && fun.sig == fun.body { self.galloc_real(fun.import - 6, &l, &pls); } else { self.derived(f, &l, &pls); } self.pls = pls; return self.finish(); }
+        if fun.derived() { let l: Vec<Ty> = ptys.to_vec(); if fun.import == 2 { self.ctor_body(fun.igt, fret, &l, &pls); } else if fun.import == 3 { let l: Vec<E> = l.iter().zip(&pls).map(|(t, v)| E::new(*t, *v)).collect(); if *g.testing { self.tests(&l); } else if *g.procmac { self.macros(&l); } else { self.start(&l); } } else if fun.import == 5 { self.ret_(Self::unit()); } else if fun.import >= 6 && fun.sig == fun.body { self.galloc_body(fun.import - 6, &l, &pls); } else { self.derived(f, &l, &pls); } self.pls = pls; return self.finish(); }
         if fun.asyn {
             let v0 = self.vars.len();
             for (ty, v) in ptys.iter().zip(&pls) { if self.dr { self.declare(*ty, *v, true); } self.vars.push(E::new(*ty, *v)); }

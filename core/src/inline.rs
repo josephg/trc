@@ -146,8 +146,8 @@ impl Inl {
         let g = self.g;
         let p = if f & CLOF != 0 { g.clo_ir(f & !CLOF, &mut self.first) } else {
             let x = &g.fns[f as usize];
-            // With a global allocator others stand for these, also in the code of the image, which knows nothing of it.
-            if (0..4).any(|i| g.lang[La::RALLOC as usize + i] == f) || matches!(x.import, 5..=9) { return None; }
+            // With a global allocator these have another body, also in the code of the image, which knows nothing of it.
+            if matches!(x.import, 5..=9) { return None; }
             // These look at who calls them, or are something else than what is written there.
             if x.intr == intr::CALLER || g.of_linker(x.intr) { return None; }
             if f < NBF || x.body == 0 || x.cabi || x.vari || x.opaques != 0 && !self.known(f) || x.inl & NEVER != 0 && g.tok(x.body) >> 6 > 1 /* `cold_path` has nothing in it */ || self.volatile.contains(&x.name) { return None; }

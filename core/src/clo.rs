@@ -237,20 +237,8 @@ impl Fx<'_> {
         for (i, &t) in ptys.iter().enumerate() { let (_, p, off) = self.fplace(ty, ds.p, ds.off, fields + i as u32); self.put(Dst { p, off }, E::new(t, pls[i])); }
         self.ret_(E::new(ty, r));
     }
-    /// The body of one of the fns that `Global` calls: `f` of the library with the allocator of the program before the parameters.
-    pub(super) fn galloc_body(&mut self, f: u32, ptys: &[Ty], pls: &[V]) {
-        let e = self.const_place(self.g.galloc.load(std::sync::atomic::Ordering::Relaxed) as usize);
-        let (base, gv) = (self.args.len(), self.ltl.len() as u32);
-        self.ltl.push(e.ty());
-        let (v, ty) = (self.addr_of(e), self.ptr_to(e.ty(), REF));
-        self.push_arg(E::new(ty, v));
-        for (t, v) in ptys.iter().zip(pls) { self.push_val(E::new(*t, *v)); }
-        self.uns = true;
-        let e = self.call_end(f as usize, base, ND, gv, NONE);
-        self.ret_(e);
-    }
-    /// The same with the real alloc: `__rust_alloc`, `.._dealloc`, `.._realloc` or `.._alloc_zeroed`, which take the alignment as an `Alignment` and the memory as a `NonNull<u8>`.
-    pub(super) fn galloc_real(&mut self, k: u32, ptys: &[Ty], pls: &[V]) {
+    /// The body of one of the fns that alloc declares: `__rust_alloc`, `.._dealloc`, `.._realloc` or `.._alloc_zeroed`, which take the alignment as an `Alignment` and the memory as a `NonNull<u8>`.
+    pub(super) fn galloc_body(&mut self, k: u32, ptys: &[Ty], pls: &[V]) {
         let g = self.g;
         let own = g.galloc.load(std::sync::atomic::Ordering::Relaxed);
         if own == 0 {
