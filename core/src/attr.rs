@@ -854,7 +854,8 @@ impl G {
             if self.fns[f as usize].cabi != x.cabi { fail(x.sig, "unsupported: this names a fn of the program that has another ABI"); }
             let old = std::mem::replace(&mut self.fns.at(i).import, f | OWN);
             // Its code is not there yet: `Walk::far` sees to that, but on wasm; and x86-64 calls what is C's through a slot, which is another instruction, unless it was connected when the image was made.
-            if old != f | OWN && i < self.base.fns as usize && f < self.base.fns && match self.target.arch { crate::target::Arch::Wasm32 => true, crate::target::Arch::X64 => x.cabi && old & OWN == 0, _ => false } { self.old.mask.fetch_or(crate::pre::ALL, Relaxed); }
+            // And what the image has connected with something else names that.
+            if old != f | OWN && i < self.base.fns as usize && (old & OWN != 0 || f < self.base.fns && match self.target.arch { crate::target::Arch::Wasm32 => true, crate::target::Arch::X64 => x.cabi, _ => false }) { self.old.mask.fetch_or(crate::pre::ALL, Relaxed); }
         }
         for i in if known { lib.1 as usize } else { 0 }..nc {
             let x = self.consts.at(i);
