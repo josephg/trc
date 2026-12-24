@@ -176,8 +176,6 @@ fn places(exe: &Path) -> Vec<PathBuf> {
 }
 
 const NAME: &str = "derust-std-"; const BARE: &str = "-O";
-/// The image of std before the others are in its file. Whoever sees `libstd` takes it for finished.
-const LONE: &str = "std.0-0";
 /// Images that nobody has used for so long go, and so often is noted that one is used.
 const OLD: u64 = 24 * 3600; const NOTED: u64 = 6 * 3600;
 /// How long ago a file was written, in seconds.
@@ -224,7 +222,7 @@ fn is_image(n: &str) -> bool {
     n.strip_prefix("lib").is_some_and(|n| { let (n, r) = n.split_once('.').unwrap_or((n, "0-0")); (CRATES.iter().any(|c| c.0 == n) || MORE.iter().any(|c| c.0 == n)) && r.split_once('-').is_some_and(|(a, b)| digits(a) && digits(b)) })
 }
 fn make(exe: &Path, target: &'static Target, src: &Path, d: &Path, bare: bool) -> Result<(), String> {
-    eprintln!("derust: compiling the library of Rust {} for {}{} into `{}`: once for this compiler, about two seconds", head().0, target.name, if bare { " and `-O`" } else { "" }, d.display());
+    eprintln!("derust: compiling the library of Rust {} for {}{} into `{}`: once for this compiler, about a second", head().0, target.name, if bare { " and `-O`" } else { "" }, d.display());
     let file = |n: &str| d.join(format!("lib{n}"));
     let l: Vec<_> = CRATES.iter().filter(|c| c.4.is_empty() || c.4 == target.name).collect();
     for (i, &&(name, edition, at, cfgs, _)) in l.iter().enumerate() {
@@ -235,12 +233,10 @@ fn make(exe: &Path, target: &'static Target, src: &Path, d: &Path, bare: bool) -
         // With metadata of their own: a program may use another cfg_if or libc.
         if i == 0 { c.push("--no-core"); } else if i > 1 && name != "std" { c.extend(["-C", "metadata=std"]); }
         let on = (i != 0).then(|| file(l[i - 1].0).to_string_lossy().into_owned());
-        one(exe, target, src, bare, (name, edition, at), on.as_deref(), &c, &if name == "std" { file(LONE) } else { file(name) })?;
+        one(exe, target, src, bare, (name, edition, at), on.as_deref(), &c, &file(name))?;
     }
-    // That of std has the tables of all; of the others the code goes into the same file.
-    let l: Vec<String> = l.iter().map(|c| file(if c.0 == "std" { LONE } else { c.0 }).to_string_lossy().into_owned()).collect();
-    crate::image::bundle(&l, target, &file("std").to_string_lossy())?;
-    for p in l { let _ = std::fs::remove_file(p); }
+    // That of std has the tables of all, and the code of the others: `image::bundle`.
+    for c in l.iter().filter(|c| c.0 != "std") { let _ = std::fs::remove_file(file(c.0)); }
     Ok(())
 }
 /// Compiles a crate of the library on the image `on`.

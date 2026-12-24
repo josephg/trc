@@ -317,17 +317,28 @@ pub fn make<C: crate::cg::Gen + 'static>(g: &'static G, threads: usize, c: C, ru
     // Around nearly every `main`: `lang_start::<()>`.
     let start = g.syms.find("lang_start");
     for f in first as usize..g.fns.len() { let x = &g.fns[f]; if Some(x.name) == start && x.np == 1 && x.body != 0 && g.module_path(x.module) == "std::rt" { g.instance(f as u32, g.intern_tuple(&[t::UNIT]), 0); } }
+    crate::subt("-");
     let (c, mut errs) = run(c, i0);
+    crate::subt("what all use");
     let i1 = g.insts.len();
     // Now that the last one is here: what alloc declares.
     for f in NBF..first { let x = &g.fns[f as usize]; if x.body == x.sig && x.body != 0 && matches!(x.import, crate::attr::NOALLOC..=crate::attr::TOALLOC3) { g.instance(f, t::UNIT, 0); } }
     for f in first as usize..g.fns.len() { let x = &g.fns[f]; if x.np == 0 && x.body != 0 && x.of_trait().is_none() { g.instance(f as u32, t::UNIT, 0); } }
+    crate::subt("list");
     // Generic bodies, for programs to make instances of.
-    let mut fx = crate::fx::Fx::new(g);
-    for f in first..g.fns.len() as u32 { let x = &g.fns[f as usize]; if x.body != 0 && (x.np != 0 || x.opaques != 0) { if let Err(mut e) = guard(|| crate::dep_body(g, f, &mut fx)) { fx = fx.anew(); if e.tok == 0 { e.tok = x.sig; } e.tok = g.srcpos(e.tok); errs.push(e); } } }
+    let l: Vec<u32> = (first..g.fns.len() as u32).filter(|f| { let x = &g.fns[*f as usize]; x.body != 0 && (x.np != 0 || x.opaques != 0) }).collect();
+    // `fx` is there again after an error.
+    let each = |l: &[u32], f: &(dyn Fn(u32, &mut crate::fx::Fx<'static>) + Sync)| crate::par::map(threads, l.len(), |_| Some(crate::fx::Fx::new(g)), |fx, i| {
+        let r = guard(|| f(l[i], fx.as_mut().unwrap()));
+        if r.is_err() { *fx = Some(fx.take().unwrap().anew()); }
+        r.err().map(|mut e| { if e.tok == 0 { e.tok = g.fns[l[i] as usize].sig; } e.tok = g.srcpos(e.tok); e })
+    });
+    errs.extend(each(&l, &|f, fx| { crate::dep_body(g, f, fx); }).into_iter().flatten());
     // And for arguments without a size. What cannot be made is left to the program, if it asks.
-    for f in first..g.fns.len() as u32 { let x = &g.fns[f as usize]; if x.body != 0 && x.np != 0 && fx.relaxed_of(f as usize) != 0 && guard(|| crate::wide_ir(g, f, false, &mut fx)).is_err() { fx = fx.anew(); } }
+    each(&l, &|f, fx| if g.fns[f as usize].np != 0 && fx.relaxed_of(f as usize) != 0 { crate::wide_ir(g, f, false, fx); });
+    crate::subt("generic bodies");
     let (mut c, more) = run(c, i1);
+    crate::subt("instances");
     errs.extend(more);
     if crate::inside() && g.ub {
         let mut asks: Vec<bool> = (0..i0).map(|i| g.insts[i].depth & LAX != 0).collect();
@@ -362,6 +373,7 @@ pub fn make<C: crate::cg::Gen + 'static>(g: &'static G, threads: usize, c: C, ru
         l.extend(m.keys().filter(|k| k[0] == TWIN).map(|k| (k[1], LAX)));
     } else { g.old.notes.lock().unwrap().retain(|x| x.1 != LAX); }
     if crate::inside() { g.old.made.lock().unwrap().insert([TWIN, u32::MAX, 0, 0], 0); }
+    crate::subt("second ones");
     {
         let mut l = g.old.packed.lock().unwrap();
         let ([fns, clos, consts, wide], ir, spots) = &mut *l;
@@ -392,6 +404,7 @@ pub fn make<C: crate::cg::Gen + 'static>(g: &'static G, threads: usize, c: C, ru
         spots.sort_unstable(); spots.dedup();
         spots.retain_mut(|x| x.0 != 0 && g.cut(x.0).is_some() && { let (l, c) = g.place(x.0); *x = (x.0, l as u32, c as u32); true });
     }
+    crate::subt("packing");
     let c: &'static C = Box::leak(Box::new(c));
     let n = g.insts.len(); g.pbatch.set_len(n);
     let galloc = |f: u32| f != 0 && (0..4).any(|k| g.lang[La::RALLOC as usize + k] == f) || f >= NBF && f & CLOF == 0 && g.fns[f as usize].body == g.fns[f as usize].sig && matches!(g.fns[f as usize].import, crate::attr::TOALLOC..=crate::attr::TOALLOC3);

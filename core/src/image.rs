@@ -408,12 +408,16 @@ pub fn write(path: &str, b: &mut [u8], plain: bool) -> std::io::Result<()> {
         let f = std::fs::File::create(&tmp)?;
         // Whole pages of zeros, of which the tokens of a large crate have many, become holes.
         let zero = |c: &[u8]| c.len() == ALIGN && c.iter().all(|x| *x == 0);
-        let (mut at, mut holes) = (0, vec![]);
-        for l in b.chunks(ALIGN).collect::<Vec<_>>().chunk_by(|x, y| zero(x) == zero(y)) {
-            let n = l.iter().map(|c| c.len()).sum::<usize>();
-            if !zero(l[0]) { std::os::unix::fs::FileExt::write_all_at(&f, &b[at..at + n], at as u64)?; } else { holes.push((at, n)); }
-            at += n;
-        }
+        let part = |i: usize| -> std::io::Result<Vec<(usize, usize)>> {
+            let (mut at, mut holes) = (i * CHUNK, vec![]);
+            for l in b[at..b.len().min(at + CHUNK)].chunks(ALIGN).collect::<Vec<_>>().chunk_by(|x, y| zero(x) == zero(y)) {
+                let n = l.iter().map(|c| c.len()).sum::<usize>();
+                if !zero(l[0]) { std::os::unix::fs::FileExt::write_all_at(&f, &b[at..at + n], at as u64)?; } else { holes.push((at, n)); }
+                at += n;
+            }
+            Ok(holes)
+        };
+        let holes = par::map(if b.len() > 16 << 20 { par::size() } else { 1 }, b.len().div_ceil(CHUNK), |_| (), |_, i| part(i)).into_iter().collect::<std::io::Result<Vec<_>>>()?.concat();
         f.set_len(b.len() as u64)?;
         crate::util::punch(&f, &holes);
         // The time that the file has already: that of files is some milliseconds behind the clock, and with a later one cargo takes what is made next from this library for older than it.
@@ -487,31 +491,45 @@ fn bundled(path: &str, map: &'static [u8], h: &Head) -> Option<()> {
     }
     Some(())
 }
-/// Makes one file of the images `l`, each of which stands on the one before it and the last of which is whole: that has all their tables, so of the others only their
-/// code and `Info` are put behind it.
-pub fn bundle(l: &[String], target: &'static Target, to: &str) -> Result<(), String> {
-    let l: Vec<Arc<Image>> = l.iter().map(|p| open(p, target)).collect::<Result<_, _>>()?;
-    let (top, rest) = l.split_last().unwrap();
-    let (mut h, mut f) = (top.head, top.map.to_vec());
-    for m in rest {
-        let (mut x, s) = (m.head, f.len());
+/// Makes one file of the image `top`, which is whole, and those that it stands on: it has all their tables, so only their code and `Info` are put behind it.
+pub fn bundle(top: &[u8], base: &Image, threads: usize) -> &'static mut [u8] {
+    let mut h = unsafe { std::ptr::read(top.as_ptr() as *const Head) };
+    // What goes where: the heads, then where a piece begins, and it.
+    let (mut heads, mut l, mut end) = (vec![], vec![(0, top)], top.len());
+    for m in base.row() {
+        let (mut x, s) = (m.head, end);
         (x.secs, x.symtab, x.keys, x.names, x.types, x.patches) = Default::default();
-        f.resize(s + HEAD_LEN, 0);
+        end += HEAD_LEN;
         for r in x.pre.iter_mut().chain([&mut x.info]) {
             let b = cut(m.map, *r);
-            f.resize(s + (f.len() - s).next_multiple_of(if b.len() > SMALL { ALIGN } else { 64 }), 0);
-            r.0 = (f.len() - s) as u64;
-            f.extend(b);
+            end = s + (end - s).next_multiple_of(if b.len() > SMALL { ALIGN } else { 64 });
+            r.0 = (end - s) as u64;
+            l.push((end, b));
+            end += b.len();
         }
-        f.resize(f.len().next_multiple_of(ALIGN), 0);
-        x.size = (f.len() - s) as u64;
-        f[s..s + HEAD_LEN].copy_from_slice(bytes(std::slice::from_ref(&x)));
+        end = end.next_multiple_of(ALIGN);
+        x.size = (end - s) as u64;
+        heads.push((s, x));
     }
-    h.tail = f.len() as u64 - h.size;
-    h.sum = whole_sum(&f);
+    h.tail = end as u64 - h.size;
+    for (s, x) in &heads { l.push((*s, bytes(std::slice::from_ref(x)))); }
+    l.sort_unstable_by_key(|x| x.0);
+    let f = reserve(end) as usize;
+    let sums = par::map(threads, end.div_ceil(CHUNK), |_| (), |_, i| {
+        let (s, e) = (i * CHUNK, ((i + 1) * CHUNK).min(end));
+        for &(at, b) in &l[l.partition_point(|x| x.0 + x.1.len() <= s)..] {
+            if at >= e { break; }
+            let (x, y) = (at.max(s), (at + b.len()).min(e));
+            if x < y { unsafe { std::ptr::copy_nonoverlapping(b[x - at..].as_ptr(), (f + x) as *mut u8, y - x); } }
+        }
+        if i == 0 { unsafe { std::ptr::write_bytes(f as *mut u8, 0, HEAD_LEN); } }
+        hash(unsafe { std::slice::from_raw_parts((f + s) as *const u8, e - s) })
+    });
+    let f = unsafe { std::slice::from_raw_parts_mut(f as *mut u8, end) };
+    h.sum = hash(bytes(&sums));
     h.hsum = hash(&bytes(std::slice::from_ref(&h))[..HEAD_LEN - 16]);
     f[..HEAD_LEN].copy_from_slice(bytes(std::slice::from_ref(&h)));
-    write(to, &mut f, false).map_err(|e| format!("cannot write to `{to}`: {e}"))
+    f
 }
 fn cut(map: &'static [u8], x: (u64, u64)) -> &'static [u8] { &map[x.0 as usize..(x.0 + x.1) as usize] }
 fn list<T>(b: &'static [u8]) -> &'static [T] { unsafe { std::slice::from_raw_parts(b.as_ptr() as *const T, b.len() / std::mem::size_of::<T>()) } }

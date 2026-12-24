@@ -670,8 +670,9 @@ fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops
     // make again must fit what stands on them.
     // Our core, or another one: with its code, which is made for the usual options. Nobody has it with others.
     let making = o.lib && if base.is_none() { o.name == "core" && !o.core } else { inside() && matches!(&o.name[..], "alloc" | "std") } && (trusted || !o.rlib.is_empty() && o.loud && o.libopt);
-    let one = trusted || o.repro && o.lib;
-    let wanted = if more { if len < 32 << 10 { 1 } else { 8.min(1 + len / (32 << 10)) } } else { threads };
+    // For the images of the library the tables are to be small and in order, as every program reads them.
+    let one = trusted || making || o.repro && o.lib;
+    let wanted = if making && more && !trusted { std::thread::available_parallelism().map_or(1, |n| n.get().min(8)) } else if more { if len < 32 << 10 { 1 } else { 8.min(1 + len / (32 << 10)) } } else { threads };
     let mut threads = if one { 1 } else { wanted };
     par::start(wanted); // they can start while the tables are set up
     mark!("read");
@@ -802,16 +803,31 @@ fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops
             if g.old.making {
                 let errs = pre::make(g, threads, C::new(1 << 28, 1 << 20), |c, from| {
                     let (l, errs) = (Mutex::new(vec![(0, c)]), Mutex::new(vec![]));
+                    l.lock().unwrap().extend((1..threads).map(|w| (w, C::new(1 << 28, 1 << 18))));
                     instances(g, &l, &g.pbatch, &AtomicUsize::new(from), false, &errs);
-                    (l.into_inner().unwrap().pop().unwrap().1, errs.into_inner().unwrap())
+                    let mut l = l.into_inner().unwrap();
+                    l.sort_unstable_by_key(|x| x.0);
+                    let mut l = l.into_iter().map(|x| x.1);
+                    let mut c = l.next().unwrap();
+                    // All into one: an image has the code of one worker.
+                    let by: Vec<[u32; 4]> = std::iter::once([0; 4]).chain(l.map(|x| c.absorb(x))).collect();
+                    for i in from..g.insts.len() {
+                        let b = g.pbatch.at(i);
+                        let [at, r, u, p] = by[b.worker as usize - g.old.parts.len()];
+                        *b = link::Batch { worker: g.old.parts.len() as u32, start: b.start + at, end: b.end + at, r0: b.r0 + r, r1: b.r1 + r, u0: b.u0 + u, u1: b.u1 + u, p0: b.p0 + p, p1: b.p1 + p, ..*b };
+                    }
+                    (c, errs.into_inner().unwrap())
                 });
                 if std::env::var_os("PRE").is_some() { eprintln!("{} instances, {} not made:", g.insts.len(), errs.len()); for e in &errs { report(g, e); } }
             }
             lib = image::save(g, base.as_ref(), threads, trusted || o.repro);
+            if let (true, Some(b)) = (g.all_of_std(), &base) { lib = image::bundle(lib, b, threads); }
             // What opaque types are is forgotten: these bodies are read again.
             *g.reading.lock().unwrap() = Default::default(); g.lates.lock().unwrap().clear();
         }) { report(g, &e); return 1; }
         mark!("image");
+        // Upstream has checked its bodies, and what cannot be compiled is told where it is used. `PRE=1` checks them.
+        if inside() && std::env::var_os("PRE").is_none() && !o.rlib.is_empty() { return match image::write(&o.rlib, lib, false) { Ok(()) => 0, Err(e) => { opts::error(&format!("cannot write `{}`: {e}", o.rlib), ""); 1 } }; }
         if trusted { return match image::write(&o.rlib, lib, false) { Ok(()) => 0, Err(_) => 1 }; }
     }
     // Without a program to write, bodies are only checked.

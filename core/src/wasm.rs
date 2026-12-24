@@ -97,6 +97,13 @@ impl Gen for Wasm {
     fn sites(&self) -> &crate::places::Sites { &self.sites }
     fn unw(&self) -> &crate::unwind::Unw { const { &crate::unwind::Unw { frs: vec![], rows: vec![], rel: vec![] } } }
     fn stats(&self) -> &Stats { &self.stats }
+    fn absorb(&mut self, mut o: Self) -> [u32; 4] {
+        let by: Vec<u32> = o.isigs.iter().map(|s| self.isigs.iter().position(|x| x == s).unwrap_or_else(|| { self.isigs.push(*s); self.isigs.len() - 1 }) as u32).collect();
+        for r in &mut o.relocs { if r.target >> 29 == RSIG >> 29 { r.target = RSIG | by[(r.target & ((1 << 29) - 1)) as usize]; } }
+        let l = crate::cg::absorb(&mut self.code, &mut self.relocs, &mut self.sites, (&o.code, o.relocs, &o.sites));
+        self.fns.extend(o.fns.into_iter().map(|(at, s)| (at + l[0], s)));
+        l
+    }
     fn depth(&mut self, d: u32) {
         self.depth = d;
         // Then a fn may mean another instance: see `pre::LAX`.

@@ -63,6 +63,11 @@ Unpacking the last row takes 7 ms with zlib's own code and 55 ms with that of xz
    use, if there is nothing in their directory that we have not made. Several compilers at once: one makes them, the others wait. tests/std_images.py tests all this.
 5. `derust --make-std [TARGET..]` makes them ahead, with and without `-O`, and those of `test` and `proc_macro`: for containers, CI and installers.
 6. `--rust-src DIR` stays, for work on the patch and other versions.
+7. The code in the images is made on all cores, up to 8 (`pre::make`, `Gen::absorb`): each worker has its own, and all goes behind that of the first. The image of std takes in the
+   others itself (`image::bundle`), and bodies are not checked a second time but with `PRE=1`. 0.9 s in place of 1.4 on an M-series Mac [M]. Reading core, signatures and
+   writing 140 MB are left, on one core: so the tables are small and in order.
+8. Images that were made twice differ in their numbers, not in what programs get from them [M: 285 programs, three sets of images and none]. Libraries know which images they stand on:
+   after the cache is emptied they must be compiled again, and the compiler says so.
 
 Tests never use the cache of the user: tools/turn.sh (`quiet` and `busy` on the Linux machines), check.sh, quick.py, batch.py, the fuzzers and freebsd_host.sh set `DERUST_CACHE`.
 

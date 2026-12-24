@@ -102,6 +102,13 @@ impl Sites {
     pub fn none(&mut self, at: u32) { if self.parts.last().is_some_and(|p| p.flags & TRACK != 0) { self.parts.push(Part { at, rec: self.rec.len() as u32, file: 0, flags: BARE }); } }
     /// `up` of the fn that starts at `at`.
     pub fn up_of(&self, at: u32) -> u32 { let Some(p) = self.parts.iter().find(|p| p.at == at) else { return 0 }; if p.flags & TRACK == 0 { return 0; } if p.flags & LEAF != 0 { return NONE; } let (mut v, mut s) = (0, 0); for b in &self.rec[p.rec as usize..] { v |= (*b as u32 & 127) << s; s += 7; if *b < 128 { break; } } v }
+    /// Appends those of another, whose code begins at `at` now.
+    pub fn absorb(&mut self, o: &Sites, at: u32) {
+        let by: Vec<u32> = o.files.iter().map(|f| self.file(f.0, f.1) as u32).collect();
+        let rec = self.rec.len() as u32;
+        self.parts.extend(o.parts.iter().map(|p| Part { at: p.at + at, rec: p.rec + rec, file: if p.flags & BARE != 0 { p.file } else { by[p.file as usize] }, flags: p.flags }));
+        self.rec.extend(&o.rec);
+    }
     pub fn count(&self) -> u32 { self.parts.len() as u32 }
     /// For an image, and from one.
     pub fn raw(&self) -> (&[u8], &[u8], Vec<u32>) { (crate::pre::bytes(&self.parts), &self.rec, self.files.iter().map(|f| f.1).collect()) }
