@@ -130,6 +130,8 @@ pub fn link(g: &G, cgs: &[Wasm], batches: &[Batch], fnpos: &VArr<(u32, u32)>, mu
     let (main, out) = (*g.main != u32::MAX, g.exported());
     // Without WASI, whoever calls `main` gets the number.
     let real = main && g.real_std("rt", "lang_start", 1).is_some();
+    // Unless a fn of the program has that name, with `#![no_main]`.
+    let main = main && (wasi || !out.iter().any(|&f| g.export_name(f) == "main"));
     if main || wasi { str(&mut s, match (wasi, main) { (true, true) => "_start", (true, _) => "_initialize", _ => "main" }); s.push(0); leb(&mut s, if real && !wasi { fidx[*g.main as usize] } else { base + 1 } as usize); }
     for &f in &out { str(&mut s, g.export_name(f)); s.push(0); leb(&mut s, fidx[f as usize] as usize); }
     section(&mut o, 7, 1 + (main || wasi) as usize + out.len(), &s);
