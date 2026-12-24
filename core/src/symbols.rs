@@ -8,9 +8,9 @@ use std::sync::{atomic::{AtomicUsize, Ordering::*}, Mutex};
 pub struct Symbol { pub at: u32, pub end: u32, pub name: u32 }
 /// What one thread did at a time: fns, and their names, each with a 0 behind it.
 #[derive(Default)]
-struct Share { all: Vec<Symbol>, text: Vec<u8> }
+pub struct Share { pub all: Vec<Symbol>, pub text: Vec<u8> }
 /// `text`: bytes of all names, with the 0 that the table of them begins with.
-pub struct Symbols { shares: Vec<Share>, pub n: usize, pub text: usize }
+pub struct Symbols { pub shares: Vec<Share>, pub n: usize, pub text: usize }
 
 /// A longer name is cut: types of iterators in iterators grow without end.
 const LONG: usize = 200;
@@ -28,13 +28,13 @@ pub fn symbols(g: &G, batches: &[Batch], bases: &[usize], ipos: &[u32], fnpos: &
     let next = AtomicUsize::new(0);
     let shares: Vec<Mutex<Share>> = (0..n).map(|_| Mutex::default()).collect();
     par(if n < 2 { 1 } else { threads.min(n) }, |_| {
-        let mut w = Writer { g, out: vec![], paths: HashMap::default(), types: HashMap::default(), end: 0 };
+        let mut w = Writer::new(g);
         let mut fns = vec![];
         loop {
             let i = next.fetch_add(1, Relaxed);
             if i >= n { break; }
             let mut all = Vec::with_capacity(UNITS);
-            w.types.clear();
+            w.clear();
             for k in i * UNITS..((i + 1) * UNITS).min(batches.len()) {
                 let (b, base) = (&batches[k], bases[k] as u32);
                 let end = base + b.end - b.start;
@@ -90,9 +90,9 @@ impl Symbols {
 struct Env<'a> { args: &'a [Ty], up: Option<&'a Env<'a>> }
 const NOTHING: Env = Env { args: &[], up: None };
 
-struct Writer<'a> {
+pub struct Writer<'a> {
     g: &'a G,
-    out: Vec<u8>,
+    pub out: Vec<u8>,
     /// The paths of modules that were asked for.
     paths: HashMap<u32, String, Bh>,
     /// Where in `out` a type stands that has been written whole.
@@ -100,7 +100,10 @@ struct Writer<'a> {
     /// Where the name that is written has to end.
     end: usize,
 }
-impl Writer<'_> {
+impl<'a> Writer<'a> {
+    pub fn new(g: &'a G) -> Self { Writer { g, out: vec![], paths: HashMap::default(), types: HashMap::default(), end: 0 } }
+    /// Before `out` is another.
+    pub fn clear(&mut self) { self.types.clear(); }
     fn put(&mut self, s: &str) { self.out.extend(s.as_bytes()); }
     fn module(&mut self, m: u32) {
         let g = self.g;
@@ -119,6 +122,12 @@ impl Writer<'_> {
         if t == *self.g.start { return self.put("main"); }
         if t & RINST == 0 { return self.func(t, &[], &NOTHING); }
         let x = self.g.insts[(t & (RINST - 1)) as usize];
+        self.of(x.f, x.args);
+    }
+    /// Fn `f` with these arguments.
+    pub fn of(&mut self, f: u32, args: Ty) {
+        self.end = self.out.len() + LONG;
+        let x = Instance { f, args, depth: 0 };
         if x.f & CLOF != 0 { return self.closure(x.f & !CLOF, self.g.tuple_of(x.args), &NOTHING); }
         if x.f >= NBF { return self.func(x.f, self.g.tuple_of(x.args), &NOTHING); }
         // Some have a type in place of the arguments.

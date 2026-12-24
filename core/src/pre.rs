@@ -64,7 +64,7 @@ pub struct Old {
 }
 /// What a code generator had made. `sigs`, `isigs`: for wasm; `unw`: the lists of `Unw`.
 #[derive(Clone, Copy)]
-pub struct Raw { pub code: &'static [u8], pub relocs: &'static [u8], pub parts: &'static [u8], pub rec: &'static [u8], pub files: &'static [u32], pub sigs: &'static [u8], pub isigs: &'static [u8], pub unw: [&'static [u8]; 3] }
+pub struct Raw { pub code: &'static [u8], pub relocs: &'static [u8], pub parts: &'static [u8], pub rec: &'static [u8], pub files: &'static [u32], pub sigs: &'static [u8], pub isigs: &'static [u8], pub unw: [&'static [u8]; 3], /** `Ir::lines` and `Ir::into` of the bodies, then what `Lines` has. */ pub lines: [&'static [u8]; 3] }
 /// A list that lies in an image. Never to be dropped or changed.
 pub fn lent<T>(b: &'static [T]) -> Vec<T> { if b.is_empty() { vec![] } else { unsafe { Vec::from_raw_parts(b.as_ptr() as *mut T, b.len(), b.len()) } } }
 pub fn bytes<T>(v: &[T]) -> &[u8] { unsafe { std::slice::from_raw_parts(v.as_ptr() as *const u8, std::mem::size_of_val(v)) } }
@@ -242,7 +242,7 @@ impl G {
         let at = *p.irs[kind].get((i - p.from[of]) as usize)?;
         let mask = o.mask.load(Relaxed);
         if at == 0 || mask & ALL != 0 { return None; }
-        let k = crate::ir::Ir::unpack(&p.ir[at as usize..]);
+        let k = crate::ir::Ir::unpack(&p.ir[at as usize..], self.lines.then(|| list(p.raw.lines[0])));
         // The value of a constant is always checked.
         if kind != CONSTIR && k.lib & DEPENDS != 0 && mask & CHECKS != 0 { return None; }
         // Two threads may do the same: either will do.
@@ -259,7 +259,7 @@ impl G {
         let mask = o.mask.load(Relaxed);
         if at == 0 || mask & ALL != 0 { return None; }
         let n = crate::ir::Ir::flat_of(&p.ir[at..]);
-        let k = crate::ir::Ir::unpack(&p.ir[at - n..]);
+        let k = crate::ir::Ir::unpack(&p.ir[at - n..], self.lines.then(|| list(p.raw.lines[0])));
         if k.lib & DEPENDS != 0 && mask & CHECKS != 0 { return None; }
         Some(if n == 0 { None } else { Some(unsafe { let p = self.arena.alloc(std::mem::size_of_val(&k).div_ceil(8)) as *mut crate::ir::Kept; p.write(k); &*p }) })
     }
@@ -396,6 +396,8 @@ pub fn make<C: crate::cg::Gen + 'static>(g: &'static G, threads: usize, c: C, ru
     } else { g.old.notes.lock().unwrap().retain(|x| x.1 != LAX); }
     if crate::inside() { g.old.made.lock().unwrap().insert([TWIN, u32::MAX, 0, 0], 0); }
     crate::subt("second ones");
+    // Its first word stands for nothing.
+    let mut notes: Vec<u64> = vec![0];
     {
         let mut l = g.old.packed.lock().unwrap();
         let ([fns, clos, consts, wide], ir, spots) = &mut *l;
@@ -414,7 +416,7 @@ pub fn make<C: crate::cg::Gen + 'static>(g: &'static G, threads: usize, c: C, ru
         }
         let mut one = |k: *const crate::ir::Kept, i: usize| if k as usize > 2 {
             let flat = flats.get(i).map_or(0, |p| *p & !1) as *const crate::ir::Kept;
-            let mut put = |k: *const crate::ir::Kept, flat| { let k = unsafe { &*k }; toks.extend(k.at.iter().map(|a| a.tok)); toks.push(k.def); k.pack(ir, flat) };
+            let mut put = |k: *const crate::ir::Kept, flat| { let k = unsafe { &*k }; toks.extend(k.at.iter().map(|a| a.tok)); toks.push(k.def); k.pack(ir, &mut notes, flat) };
             let flat = if flat.is_null() { 0 } else { put(flat, 0) }; put(k, flat)
         } else { 0 };
         fns.extend((0..nf).map(|i| one(kept(i), i)));
@@ -434,7 +436,8 @@ pub fn make<C: crate::cg::Gen + 'static>(g: &'static G, threads: usize, c: C, ru
     for (i, f) in g.old.notes.lock().unwrap().iter() { g.insts.at(*i as usize).depth |= f; }
     let (parts, rec, files) = c.sites().raw();
     let (sigs, isigs) = c.raw_sigs();
-    g.old.get_mut().new = Some(Raw { code: unsafe { std::slice::from_raw_parts(c.code().p, c.code().n) }, relocs: bytes::<Reloc>(c.relocs()), parts, rec, files: Box::leak(files.into_boxed_slice()), sigs, isigs, unw: { let u = c.unw(); [bytes(&u.frs), &u.rows, bytes(&u.rel)] } });
+    let [rows, into] = c.lines().raw();
+    g.old.get_mut().new = Some(Raw { code: unsafe { std::slice::from_raw_parts(c.code().p, c.code().n) }, relocs: bytes::<Reloc>(c.relocs()), parts, rec, files: Box::leak(files.into_boxed_slice()), sigs, isigs, unw: { let u = c.unw(); [bytes(&u.frs), &u.rows, bytes(&u.rel)] }, lines: [bytes(notes.leak()), rows, into] });
     *g.base.get_mut() = base; *g.direct.get_mut() = direct;
     errs
 }

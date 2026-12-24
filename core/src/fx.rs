@@ -2939,9 +2939,13 @@ impl<'g> Fx<'g> {
     /// `st` in the source. Tokens of macros are only there while the body is read, but instances are made later.
     #[inline]
     fn told(&self) -> u32 { if self.st < crate::load::X0 { self.st } else { self.g.callpos(self.st) } }
+    /// The code from instruction `i` on, the next one or that before it, comes from the token `q`.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn line(&mut self, q: u32, i: u32) { if let Some(s) = self.g.spot(q) { crate::lines::note(&mut self.b.lines, i as usize, s, 0); } }
     /// The last instruction may panic, with a message of this kind.
     #[inline]
-    pub(super) fn tell(&mut self, kind: u32) { if self.g.loud { let i = self.pos() - 1; let tok = self.told(); self.b.at.push(At { i, tok, kind }); } }
+    pub(super) fn tell(&mut self, kind: u32) { if self.g.loud { if self.g.lines { let (st, i) = (self.st, self.pos() - 1); self.line(st, i); } let i = self.pos() - 1; let tok = self.told(); self.b.at.push(At { i, tok, kind }); } }
     /// The same for instruction `i`, one of the last.
     pub(super) fn tell_at(&mut self, i: u32, kind: u32) { if self.g.loud { let at = At { i, tok: self.told(), kind }; let l = &mut self.b.at; let n = l.iter().rposition(|a| a.i < i).map_or(0, |n| n + 1); l.insert(n, at); } }
     #[inline]
@@ -4531,6 +4535,7 @@ impl<'g> Fx<'g> {
         if typed { for i in 0..n { let t = self.args[base + i].1; self.b.extra.push(if t < ARGT || t == NONE { NONE } else { t & !ARGT }); } }
         self.args.truncate(base);
         self.b.max_args = self.b.max_args.max((if typed { 2 * n } else { n }) as u32);
+        if self.g.lines { let i = self.pos(); self.line(self.st, i); }
         let r = self.raw(if typed { op::CALLG } else { op::CALL }, 0, ret, target, x);
         self.b.ncalls += 1;
         self.last_call = r; self.last_side = self.pos();
@@ -6720,6 +6725,7 @@ impl<'g> Fx<'g> {
             }
             if self.cmode { let m = (self.pos(), self.p); self.marks.push(m); }
             if DR { self.end_stmt(s0); s0 = self.due(); let last = self.is_last(end) && (up == 0 || self.up.last().unwrap().last); self.d.ext = ext && last; if last && y24 { self.term(end); } else { self.d.term.st = 0; } self.d.tail = if !last || y24 { s0 as u32 } else if under == drops::LABT { under } else { under.min(m as u32) }; }
+            if self.g.lines { let i = self.pos(); self.line(self.p, i); }
             let (t, at) = (self.t(), self.p);
             if self.div { if let Some(l) = &mut self.lnt { if !matches!(t, k::SEMI | k::HASH) { l.unreached(at); } } }
             if matches!(t, k::SEMI | k::HASH) { if t == k::SEMI { self.p += 1; } else { end = self.attr_stmt(end); } continue; }

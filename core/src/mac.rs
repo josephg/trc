@@ -1019,7 +1019,7 @@ pub struct X<'g> {
     /// Per variable: where the transcriber is, (level, index).
     at: Vec<(u32, u32)>,
     /// Expansions being read, one within the other.
-    pub depth: u32, marks: bool, /** Where the rule that got furthest did not match. */ far: u32,
+    pub depth: u32, /** `G::lines` */ lines: bool, marks: bool, /** Where the rule that got furthest did not match. */ far: u32,
     pub locals: Vec<LocalMac>,
     /// Contexts of expansions of these that say `GLOBAL`: position, index in `locals`.
     home_of: Vec<(u32, u32)>,
@@ -1037,7 +1037,7 @@ pub struct X<'g> {
     known: Box<[Cell<((u32, u32, u32), *const Macro)>]>,
 }
 impl<'g> X<'g> {
-    pub fn new(g: &'g G) -> Self { X { g, base: 0, end: 0, pos: 0, start: 0, call: 0, notes: vec![], cur: vec![], nxt: vec![], bb: vec![], ev: vec![], order: vec![], lv: vec![], reps: vec![], at: vec![], depth: 0, marks: false, far: 0, locals: vec![], home_of: vec![], module: 0, live: 0, scope: None, until: NONE, first: false, expr: false, home: Cell::new((NONE, false)), uses: vec![], known: vec![Cell::new(((NONE, 0, 0), std::ptr::null())); KNOWN].into() } }
+    pub fn new(g: &'g G) -> Self { X { g, lines: g.lines, base: 0, end: 0, pos: 0, start: 0, call: 0, notes: vec![], cur: vec![], nxt: vec![], bb: vec![], ev: vec![], order: vec![], lv: vec![], reps: vec![], at: vec![], depth: 0, marks: false, far: 0, locals: vec![], home_of: vec![], module: 0, live: 0, scope: None, until: NONE, first: false, expr: false, home: Cell::new((NONE, false)), uses: vec![], known: vec![Cell::new(((NONE, 0, 0), std::ptr::null())); KNOWN].into() } }
     /// Lints look at the expansions in bodies of the program once all are read.
     #[cold]
     #[inline(never)]
@@ -1057,11 +1057,16 @@ impl<'g> X<'g> {
     pub fn used(&self) -> bool { self.end != 0 || !self.locals.is_empty() }
 
     #[inline]
-    fn set(&self, q: u32, t: u32, side: u32) { unsafe { *(self.g.toks as *mut u32).add(q as usize) = t; *self.g.side.add(q as usize) = side; } }
+    fn set(&self, q: u32, t: u32, side: u32) { if self.lines { self.came(q, 0, 1); } unsafe { *(self.g.toks as *mut u32).add(q as usize) = t; *self.g.side.add(q as usize) = side; } }
+    /// The `n` tokens from `q` on are those from `s` on, or if that is 0 come from nowhere.
+    #[cold]
+    #[inline(never)]
+    fn came(&self, q: u32, s: u32, n: u32) { for i in 0..n { unsafe { *self.g.sources.add((q - X0 + i) as usize) = if s == 0 { 0 } else { self.g.source_of(s + i) }; } } }
     /// Writes the `n` tokens from `s` on, which stay as they are; `side` gives the `side` words from the `i`th on.
     /// There must be room; writes up to `BLOCK` tokens too many, as most runs are short.
     #[inline(always)]
     fn set_all(&mut self, s: u32, n: u32, side: impl Fn(usize) -> Block) {
+        if self.lines { self.came(self.pos, s, n); }
         unsafe {
             let (from, to, w) = ((self.g.toks as *const u32).add(s as usize), (self.g.toks as *mut u32).add(self.pos as usize), self.g.side.add(self.pos as usize));
             let mut i = 0;
@@ -1085,7 +1090,7 @@ impl<'g> X<'g> {
         let new = self.g.mac.xnext.0.fetch_add(size, Relaxed);
         if new + size > XMAX || size > 1 << 27 { fail(if old > 0 { self.g.tok(self.start) } else { 0 }, "macro expansions take too much space"); }
         let new = new as u32;
-        for i in 0..old { let (q, mut w) = (self.start + i, self.g.sidew(self.start + i)); if w & CTX != 0 && w & !CTX >= self.start && w & !CTX < self.pos { w += new - self.start; } self.set(new + i, self.g.tok(q), w); }
+        for i in 0..old { let (q, mut w) = (self.start + i, self.g.sidew(self.start + i)); if w & CTX != 0 && w & !CTX >= self.start && w & !CTX < self.pos { w += new - self.start; } self.set(new + i, self.g.tok(q), w); if self.lines { self.came(new + i, q, 1); } }
         (self.base, self.start, self.pos, self.end) = (new, new, new + old, new + size as u32);
     }
     /// The `side` word for the token at `s` of the arguments.
@@ -1479,7 +1484,7 @@ impl<'g> X<'g> {
                     self.need(n);
                     self.meet(self.g.tok(s));
                     let c = CTX | self.start;
-                    if m.ctxs.len() == 1 { self.set_all(s, n, |_| [c; BLOCK]); } else { for j in 0..n { self.set(self.pos + j, self.g.tok(s + j), self.own(m, s + j)); } self.pos += n; }
+                    if m.ctxs.len() == 1 { self.set_all(s, n, |_| [c; BLOCK]); } else { for j in 0..n { self.set(self.pos + j, self.g.tok(s + j), self.own(m, s + j)); } if self.lines { self.came(self.pos, s, n); } self.pos += n; }
                 }
                 Out::Open(k, j) => {
                     let at = self.pos - self.start;
@@ -1619,7 +1624,7 @@ impl<'g> X<'g> {
         let n = e - s;
         self.need(n);
         let g = self.g;
-        if n == 1 { let t = g.tok(s); self.meet(t); self.set(self.pos, norm(t), self.from(s)); self.pos += 1; return; }
+        if n == 1 { let t = g.tok(s); self.meet(t); self.set(self.pos, norm(t), self.from(s)); if self.lines { self.came(self.pos, s, 1); } self.pos += 1; return; }
         self.meet(if n == 0 { 0 } else { g.tok(s) });
         if s < X0 || self.marks { self.set_all(s, n, |i| std::array::from_fn(|j| s + (i + j) as u32)); } else { self.set_all(s, n, |i| unsafe { (g.side.add(s as usize + i) as *const Block).read_unaligned() }); }
     }
@@ -2193,6 +2198,23 @@ impl G {
             }.unwrap_or(self.tok(head));
         }
         p
+    }
+    /// Where the token at `q` was written if a macro wrote it, or 0. Only with `lines`.
+    fn source_of(&self, q: u32) -> u32 { if q < X0 { return q; } match unsafe { *self.sources.add((q - X0) as usize) } { 0 => { let w = self.sidew(q); if w & CTX == 0 { self.source_of(w) } else { 0 } } s => s } }
+    /// Where the token at `q` is for debuggers, as rustc's `walk_chain_collapsed` has it: at the outermost call of a macro that is of another crate than the call, or that the compiler has itself;
+    /// without such a one where it is written, be that in a macro.
+    #[cold]
+    pub fn seen_at(&self, q: u32) -> u32 {
+        let (mut p, mut own) = (q, NONE);
+        while p >= X0 && p != NONE {
+            let w = self.sidew(p);
+            if w & CTX == 0 { p = w; continue; }
+            let (call, open) = (self.tok(w & !CTX), self.sidew((w & !CTX) + 1) & !INNER);
+            let local = open != 0 && !(X0 - PTOKS as u32..X0).contains(&open) && self.crate_at(open).root == self.crate_at(call).root;
+            if !local { own = NONE; } else if own == NONE { own = match self.source_of(p) { 0 => self.written(p), s => s }; }
+            p = call;
+        }
+        if own != NONE { own } else { p }
     }
     /// The last of the contexts in front of the expansion that the token at `q` is in.
     fn head_of(&self, q: u32) -> Option<u32> { (X0..q).rev().find(|h| self.tok(*h) & 63 == 63).map(|h| h - 1) }

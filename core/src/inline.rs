@@ -5,7 +5,7 @@
 //! 2. `finish` drops what nobody needs and writes the result by the rules of `ir.rs`: uses, ranges, what crosses calls and labels, hints.
 //! The finished body of a small fn is made once, by whoever asks first. Nobody takes in one that calls itself, also through
 //! others, so it is the same whoever makes it (`callee1`).
-use crate::{glob::*, ir::*};
+use crate::{glob::*, ir::*, lines::{Into, Line, Spot}};
 use std::sync::atomic::{AtomicUsize, Ordering::*};
 #[path = "select.rs"]
 pub mod select;
@@ -89,6 +89,8 @@ struct State { /** Something in it says that nothing gets there. */ nots: bool, 
     /// `Ir::at` of the code so far, by its instructions, and of `old`; the next one there. `place`: the token that panics of the callee being copied tell instead of their own, or 0.
     /// What is due in a panic, as in `Ir`: of the code so far, and of `old`; the nodes, with the paths of all bodies, and the node that is due now. `ndrops`: `DROP`s.
     due: Vec<(u32, u32)>, due0: Vec<(u32, u32)>, nodes: Vec<Node>, paths: Vec<Path>, up: u32, nmap: Vec<u32>, /** Addresses that nodes need, by operand of the body that is copied, and the local each is kept in. */ kept: Vec<(Ref, u32)>, ndrops: u32,
+    /// `Ir::lines` likewise, and `Ir::into`; the last note; the callee that is copied, as in `Line::into`.
+    lines: Vec<Line>, lines0: Vec<Line>, into: Vec<Into>, line: Option<(Spot, u32)>, within: u32,
     at: Vec<At>, at0: Vec<At>, ac: usize, place: u32, /** `place`, or else where a panic is, is not told in place of the caller of the fn that all goes into: see `places::HERE`. */ here: bool, /** The fn has `#[track_caller]`. */ track: bool, /** `Ir::lib` of all that is in it. */ lib: u8 }
 /// A read or write of what a local in memory holds; `w`: a write.
 #[derive(Clone, Copy)]
@@ -527,6 +529,8 @@ impl Inl {
         let o0 = self.s.open.len(); let base = std::mem::replace(&mut self.s.base, o0);
         let never = |l: u32| b.labels[(l - w.l0) as usize].refs & NOWAY != 0;
         let mut li = 1; // loops are in the order of their starts
+        // The next one of `lines`, where that is, and the first of the callees in `b`.
+        let mut nl = 0; let mut lnext = b.lines.first().map_or(u32::MAX, |l| l.i); let i0 = if b.into.is_empty() { 0 } else { self.s.hold_into(b, rt) };
         let mut lend = u32::MAX; // the end of the innermost open one
         let h0 = self.s.homes.len();
         let mut ac = 0; // the next one of `at`
@@ -548,6 +552,7 @@ impl Inl {
                 continue;
             }
             while nd < due.len() && due[nd].0 as usize <= n { top = due[nd].1; nd += 1; }
+            if n as u32 >= lnext { while nl < b.lines.len() && b.lines[nl].i as usize <= n { nl += 1; } lnext = b.lines.get(nl).map_or(u32::MAX, |l| l.i); let l = b.lines[nl - 1]; self.s.line(l.spot, if l.into == 0 { self.s.within } else { i0 + l.into }); }
             if top != said { said = top; let up = self.node(b, &w, top); self.owe(up); }
             let ty = rt(i.ty);
             while ac < b.at.len() && (b.at[ac].i as usize) < n { ac += 1; }
@@ -876,8 +881,10 @@ impl Inl {
         self.s.lib |= k.lib;
         let (place, here) = told.filter(|_| k.track).map_or((0, true), |a| { let a = self.told(a); (a.tok, a.here()) });
         let place = (std::mem::replace(&mut self.s.place, place), std::mem::replace(&mut self.s.here, here));
+        let line = if g.lines { self.s.enter(f, t) } else { None };
         let r = self.expand(k, Some(Ret { sret, gret, l, end, single }), s0, depth + 1);
         (self.s.place, self.s.here) = place;
+        if g.lines { self.s.exit(line); }
         self.s.stack.pop();
         self.s.subs.truncate(s0);
         if !single { if self.s.refs[end as usize] != 0 { self.s.dead = false; self.put(op::LABEL, 0, 0, end, 0); } let v = |l: u32| if l == NONE { none } else { (mk(LOC, l), 0) }; return ((v(l.0), v(l.1)), false); }
@@ -1957,6 +1964,7 @@ impl Inl {
         let s = &mut *self.s;
         std::mem::swap(&mut s.ins, &mut s.old); std::mem::swap(&mut s.to, &mut s.left); std::mem::swap(&mut s.at, &mut s.at0); std::mem::swap(&mut s.due, &mut s.due0);
         s.at.clear(); (s.ac, s.moved) = (0, false); s.due.clear(); let mut nd = 0;
+        std::mem::swap(&mut s.lines, &mut s.lines0); s.lines.clear(); let mut ln = 0; let mut lnext = s.lines0.first().map_or(u32::MAX, |l| l.i);
         let n = s.old.len();
         s.ins.clear(); s.to.clear(); s.vals.clear(); s.vals.resize(n, NOREF);
         let nl = s.locals.len();
@@ -1979,6 +1987,7 @@ impl Inl {
             if k < skip { continue; }
             self.s.now = k as u32;
             while nd < self.s.due0.len() && self.s.due0[nd].0 <= k as u32 { let up = self.s.due0[nd].1; nd += 1; self.owe(up); }
+            if k as u32 >= lnext { let s = &mut *self.s; while ln < s.lines0.len() && s.lines0[ln].i <= k as u32 { ln += 1; } lnext = s.lines0.get(ln).map_or(u32::MAX, |l| l.i); let l = s.lines0[ln - 1]; s.line(l.spot, l.into); }
             if k as u32 == self.s.aft {
                 let l = self.s.after.iter().find(|x| x.0 + 1 == k as u32).unwrap().1;
                 self.s.aft = self.s.after.iter().map(|x| x.0 + 1).filter(|x| *x > k as u32).min().unwrap_or(NONE);
@@ -2083,7 +2092,7 @@ impl Inl {
     /// Makes the finished form of `b` in `out`.
     fn run(&mut self, b: &Ir) {
         let s = &mut self.s;
-        s.ins.clear(); s.to.clear(); s.extra.clear(); s.locals.clear(); s.bigs.clear(); s.gcalls.clear(); s.refs.clear(); s.refs.push(0); s.map.clear(); s.subs.clear(); s.stack.clear(); s.args.clear(); s.open.clear(); s.homes.clear(); s.acc.clear(); s.cops.clear(); s.sets.clear(); s.lsets.clear(); s.at.clear(); s.due.clear(); s.nodes.clear(); s.paths.clear(); s.nmap.clear(); s.kept.clear();
+        s.ins.clear(); s.to.clear(); s.extra.clear(); s.locals.clear(); s.bigs.clear(); s.gcalls.clear(); s.refs.clear(); s.refs.push(0); s.map.clear(); s.subs.clear(); s.stack.clear(); s.args.clear(); s.open.clear(); s.homes.clear(); s.acc.clear(); s.cops.clear(); s.sets.clear(); s.lsets.clear(); s.at.clear(); s.lines.clear(); s.into.clear(); (s.line, s.within) = (None, 0); s.due.clear(); s.nodes.clear(); s.paths.clear(); s.nmap.clear(); s.kept.clear();
         (s.up, s.ndrops) = (NONE, 0);
         s.nots = false; s.brs.clear();
         (s.place, s.here, s.track, s.lib) = (0, false, b.track, b.lib);
@@ -2278,7 +2287,7 @@ impl Inl {
             if depth > 0 && o.loops[stack[depth - 1] as usize].start >= x.start { let mut d = 0; while o.loops[stack[d] as usize].start < x.start { d += 1; } x.loopid = stack[d]; }
         }
         let mut extra = std::mem::take(&mut o.extra);
-        let (mut does, mut ac, mut cost, mut nd, mut up) = (0, 0, 0, 0, NONE);
+        let (mut does, mut ac, mut cost, mut nd, mut up, mut nl) = (0, 0, 0, 0, NONE, 0);
         let goes = |r: Ref| if rk(r) == ADDR { 0 } else if r == sret { PUTS } else { WRITES };
         for k in 0..n {
             let mut i = ins[k];
@@ -2373,6 +2382,7 @@ impl Inl {
             }
             // What is due in a panic.
             while nd < s.due.len() && s.due[nd].0 <= k as u32 { up = s.due[nd].1; nd += 1; }
+            if nl < s.lines.len() && s.lines[nl].i <= k as u32 { while nl < s.lines.len() && s.lines[nl].i <= k as u32 { nl += 1; } let l = s.lines[nl - 1]; crate::lines::note(&mut o.lines, p as usize, l.spot, l.into); }
             if o.due.last().map_or(NONE, |d| d.1) != up && throws(i.op) { o.due.push((p, up)); }
             { while ac < at.len() && (at[ac].i as usize) < k { ac += 1; } if let Some(a) = at.get(ac) { if a.i as usize == k { o.at.push(At { i: p, ..*a }); } } }
             // A test for what never happens goes there.
@@ -2393,6 +2403,7 @@ impl Inl {
         s.turned = turned;
         insts.truncate(p as usize); (o.insts, o.extra, o.cost) = (insts, extra, cost);
         if s.ndrops != 0 { o.ndrops = s.ndrops; }
+        o.into.extend(&s.into);
         if !o.due.is_empty() {
             o.nodes.extend(&s.nodes);
             for n in &o.nodes { let x = &mut o.locals[ri(n.p)]; x.flags = x.flags & !READ | MEM; (x.start, x.end, x.weight) = (0, u32::MAX, 1); }
@@ -2407,6 +2418,32 @@ impl Inl {
     }
 }
 impl State {
+    /// The code from here on comes from `spot`, in the callee `into`.
+    #[cold]
+    #[inline(never)]
+    fn line(&mut self, spot: Spot, into: u32) { self.line = Some((spot, into)); crate::lines::note(&mut self.lines, self.ins.len(), spot, into); }
+    /// `f` is taken in here; `exit` gets what this gives.
+    #[cold]
+    #[inline(never)]
+    fn enter(&mut self, f: u32, ty: Ty) -> Option<(Spot, u32, u32)> {
+        let (spot, into) = self.line?;
+        self.into.push(Into { up: into, spot, f, ty });
+        let old = std::mem::replace(&mut self.within, self.into.len() as u32);
+        // What it does before its first line belongs to it all the same.
+        self.line(spot, self.within);
+        Some((spot, into, old))
+    }
+    #[cold]
+    #[inline(never)]
+    fn exit(&mut self, was: Option<(Spot, u32, u32)>) { if let Some((spot, into, old)) = was { self.within = old; self.line(spot, into); } }
+    /// The callees that `b`, which is copied now, has already in it. How many there were before.
+    #[cold]
+    #[inline(never)]
+    fn hold_into(&mut self, b: &Ir, rt: impl Fn(Ty) -> Ty) -> u32 {
+        let (n, within) = (self.into.len() as u32, self.within);
+        self.into.extend(b.into.iter().map(|x| Into { up: if x.up == 0 { within } else { n + x.up }, ty: rt(x.ty), ..*x }));
+        n
+    }
     /// For `finish`, at the start of a loop, in which all is tidy already: one that only writes the same byte everywhere, as `fill` and `iter_mut` make them, calls `memset`, which is `f`.
     /// `p` is a pointer that counts on in `l: if p == end { goto out } q = p + size; p = q; *p_before = v; goto l`, and `out` is right behind it.
     #[inline(never)]

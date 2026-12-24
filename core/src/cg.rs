@@ -6,7 +6,7 @@
 //! is empty and there is nothing to merge.
 //!
 //! This file walks the IR and places values; `Emit` is what a machine adds to it: its registers and how each step is encoded.
-use crate::{glob::*, ir::*, link::Batch, places::*, unwind::*, util::VArr};
+use crate::{glob::*, ir::*, lines::Lines, link::Batch, places::*, unwind::*, util::VArr};
 use std::sync::atomic::Ordering::Relaxed;
 
 /// Growable raw code buffer in reserved memory. Positions are in bytes.
@@ -52,6 +52,7 @@ pub trait Gen: Send + Sync + Sized {
     fn relocs(&self) -> &Vec<Reloc>;
     fn sites(&self) -> &Sites;
     fn unw(&self) -> &Unw;
+    fn lines(&self) -> &Lines { &crate::lines::NO_LINES }
     fn stats(&self) -> &Stats;
     /// Appends what `o` has made; how far its code, relocations, frames and `Sites` move with that.
     fn absorb(&mut self, o: Self) -> [u32; 4];
@@ -210,7 +211,7 @@ pub struct Cg<I> {
     pub fix: Vec<(u32, u32)>, // (branch word, label)
     pub cold: Vec<Site>, /// The instruction whose code is being made; the operands of a check, where they are.
     pub cur: u32, pub opnds: (Opnd, Opnd),
-    pub sites: Sites, pub unw: Unw, /** What is due from where on, and the steps. */ pub rows: Vec<(u32, u32)>, pub steps: Vec<Act>, /** The coroutine whose body this is. */ pub fut: Ty, /** Per node its step, or `NONE - 1`; what is due now; what else is while a value is dropped in pieces, the last piece first. */ pub nodes: Vec<u32>, pub now: u32, pub left: Vec<u32>, /** In a leaf: a check has made a frame. */ pub stubs: bool, /** Which of `Ir::at` comes next. */ pub nat: usize,
+    pub sites: Sites, pub lines: Lines, pub unw: Unw, /** What is due from where on, and the steps. */ pub rows: Vec<(u32, u32)>, pub steps: Vec<Act>, /** The coroutine whose body this is. */ pub fut: Ty, /** Per node its step, or `NONE - 1`; what is due now; what else is while a value is dropped in pieces, the last piece first. */ pub nodes: Vec<u32>, pub now: u32, pub left: Vec<u32>, /** In a leaf: a check has made a frame. */ pub stubs: bool, /** Which of `Ir::at` comes next. */ pub nat: usize,
     pub keys: Vec<(u32, u32)>,
     pub rets: Vec<u32>,
     pub frame: u32,
@@ -243,15 +244,16 @@ pub struct Cg<I> {
 }
 impl<I: Send + Sync> Gen for Cg<I> where Cg<I>: Emit {
     fn new(cap: usize, sure: usize) -> Self {
-        Cg { vlast: (0, 0, NOREF), insts: Default::default(), modes: false, extra: 0, more: 0, ix: None, aligns: 0, code: Code::new(cap, sure), relocs: vec![], home: vec![], kinds: vec![], loc: vec![], free: 0, owner: [0; 64], labpos: vec![], fix: vec![], cold: vec![], cur: 0, opnds: (Opnd::No, Opnd::No), sites: Default::default(), unw: Default::default(), rows: vec![], steps: vec![], fut: NONE, nodes: vec![], now: NONE, left: vec![], stubs: false, nat: 0, keys: vec![], rets: vec![], frame: 0, spill_base: 0, spill_cap: 0, nspill: 0, slots_free: vec![], lazy: 0, saved: 0, overflow: false, leaf: false, start: 0, tracks: false, uses: vec![], live_lazy: vec![], stats: Stats::default(), fl: vec![], icache: vec![(0, 0, 0); 1024], quiet: false, busy: 0, depth: 0, out: 0, csig: None, vregs: None, isa: std::marker::PhantomData }
+        Cg { vlast: (0, 0, NOREF), insts: Default::default(), modes: false, extra: 0, more: 0, ix: None, aligns: 0, code: Code::new(cap, sure), relocs: vec![], home: vec![], kinds: vec![], loc: vec![], free: 0, owner: [0; 64], labpos: vec![], fix: vec![], cold: vec![], cur: 0, opnds: (Opnd::No, Opnd::No), sites: Default::default(), lines: Default::default(), unw: Default::default(), rows: vec![], steps: vec![], fut: NONE, nodes: vec![], now: NONE, left: vec![], stubs: false, nat: 0, keys: vec![], rets: vec![], frame: 0, spill_base: 0, spill_cap: 0, nspill: 0, slots_free: vec![], lazy: 0, saved: 0, overflow: false, leaf: false, start: 0, tracks: false, uses: vec![], live_lazy: vec![], stats: Stats::default(), fl: vec![], icache: vec![(0, 0, 0); 1024], quiet: false, busy: 0, depth: 0, out: 0, csig: None, vregs: None, isa: std::marker::PhantomData }
     }
     fn link(g: &G, cgs: &[Self], batches: &[Batch], fnpos: &VArr<(u32, u32)>, o: crate::link::Order, threads: usize) -> (*mut u8, usize) { <Self as Emit>::link(g, cgs, batches, fnpos, o, threads) }
-    fn old(r: &crate::pre::Raw) -> Self { let mut x = Self::new(0, 0); (x.code, x.relocs, x.sites, x.unw) = (Code::old(r.code), crate::pre::lent(crate::pre::list(r.relocs)), Sites::lent(r), Unw::lent(r)); x }
+    fn old(r: &crate::pre::Raw) -> Self { let mut x = Self::new(0, 0); (x.code, x.relocs, x.sites, x.lines, x.unw) = (Code::old(r.code), crate::pre::lent(crate::pre::list(r.relocs)), Sites::lent(r), Lines::lent(r), Unw::lent(r)); x }
     fn code(&self) -> &Code { &self.code }
     fn relocs(&self) -> &Vec<Reloc> { &self.relocs }
     fn sites(&self) -> &Sites { &self.sites }
+    fn lines(&self) -> &Lines { &self.lines }
     fn unw(&self) -> &Unw { &self.unw }
-    fn absorb(&mut self, o: Self) -> [u32; 4] { let mut l = absorb(&mut self.code, &mut self.relocs, &mut self.sites, (&o.code, o.relocs, &o.sites)); l[2] = self.unw.frs.len() as u32; self.unw.absorb(o.unw, l[0]); l }
+    fn absorb(&mut self, o: Self) -> [u32; 4] { let mut l = absorb(&mut self.code, &mut self.relocs, &mut self.sites, (&o.code, o.relocs, &o.sites)); l[2] = self.unw.frs.len() as u32; self.unw.absorb(o.unw, l[0]); self.lines.absorb(&o.lines, l[0]); l }
     fn stats(&self) -> &Stats { &self.stats }
     fn depth(&mut self, d: u32) {
         self.depth = d;
@@ -273,7 +275,7 @@ impl<I: Send + Sync> Gen for Cg<I> where Cg<I>: Emit {
             self.spill_cap = cap;
             self.go(g, b, is_main);
             if !self.overflow { break; }
-            self.sites.raw.clear();
+            self.sites.raw.clear(); if g.lines { self.lines.undo(); }
             cap = self.nspill + 8;
             // This time in registers, if some are left.
             self.more = if self.more == 0 && self.modes { self.nspill } else { 0 };
@@ -612,6 +614,7 @@ impl<I> Cg<I> where Cg<I>: Emit {
         (self.start, self.tracks) = (self.code.n as u32, b.track);
         self.labpos.clear(); self.labpos.resize(b.labels.len(), u32::MAX);
         if self.loc.len() < b.insts.len() { self.loc.resize(b.insts.len() * 2, DEADL); }
+        if g.lines { let at = self.start; self.lines.begin(g, b, at); }
         self.enter();
         if b.cabi { self.c_params(g, b); } else { self.params(g, b); }
         if b.ndrops != 0 { self.flags(b); }
@@ -622,10 +625,17 @@ impl<I> Cg<I> where Cg<I>: Emit {
         let mut returns = false;
         // Where something else is due next; the program may not want to know.
         let at = |k: usize| if g.unwind { b.due.get(k).map_or(usize::MAX, |d| d.0 as usize) } else { usize::MAX };
-        let (mut nd, mut next) = (0, at(0));
+        // And where the next line begins.
+        let new = |k: usize| b.lines.get(k).map_or(usize::MAX, |l| l.i as usize);
+        let (mut nd, mut nl) = (0, 0);
+        let mut next = at(0).min(new(0));
         while i < n {
             let ins = &b.insts[i];
-            if next <= i { while next <= i { nd += 1; next = at(nd); } self.now = self.node(g, b, b.due[nd - 1].1); self.row(self.now); }
+            if next <= i {
+                if at(nd) <= i { while at(nd) <= i { nd += 1; } self.now = self.node(g, b, b.due[nd - 1].1); self.row(self.now); }
+                if new(nl) <= i { while new(nl) <= i { nl += 1; } let n = self.code.n as u32; self.lines.row(&b.lines[nl - 1], n); }
+                next = at(nd).min(new(nl));
+            }
             self.cur = i as u32;
             match ins.op {
                 op::LABEL => { self.lazy = 0; let l = Self::label(b, ins.a); self.labpos[l as usize] = self.code.n as u32; }
@@ -728,6 +738,7 @@ impl<I> Cg<I> where Cg<I>: Emit {
                 if k != 0 && b.due[k - 1].0 > i { k = b.due.partition_point(|d| d.0 <= i); } else { while k < b.due.len() && b.due[k].0 <= i { k += 1; } }
                 if k != was { was = k; let d = self.node(g, b, if k == 0 { NONE } else { b.due[k - 1].1 }); self.row(d); }
             }
+            if g.lines { let n = self.code.n as u32; self.lines.far(b, s.i & !BY0, n); }
             let t = self.trap(); self.patch(s.at as usize, t); self.site(s);
         }
         let mut miss = u32::MAX;
