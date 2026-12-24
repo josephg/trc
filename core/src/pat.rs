@@ -21,6 +21,7 @@ fn hash(b: &[u8]) -> i64 { b.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, x| (h ^ *
 
 impl Fx<'_> {
     pub(super) fn bindname(&mut self, name: u32, e: E, mode: u32) {
+        if self.bk.on { self.jot_binding(self.p - 1, e.ty(), mode); }
         let e = if self.incl { let e = self.leaf(e); if mode == 0 { self.note_value(e); } e } else { e };
         if self.dr && mode == 0 && self.nd(e.ty()) { self.bind_value(name, e); return; }
         let (ty, v) = if mode == 0 { (e.ty(), self.rv(e).v()) } else { let e = if mode == MUTREF { self.own(e) } else { e }; if self.pk { self.aligned(e); } let v = self.addr_of(e); if self.incl { self.note_ref(v, mode, e.ty()); } (self.ptr_to(self.sh(e.ty()), mode), v) };
@@ -270,12 +271,14 @@ impl Fx<'_> {
                 if vd == 0 && td == 0 || matches!(nx, k::DOT2 | k::DOT2EQ) { let (e, _) = self.strip(e, mode); self.p = start; return self.range_or_lit(e, fl); }
                 if dk(vd) == d::CONST && nx == k::LC && td != 0 { vd = 0; }
                 if dk(vd) == d::CONST && matches!(nx, k::LP | k::LC) { fail(start, "expected struct, or tuple struct or variant, found a constant"); }
+                if dk(vd) == d::CONST && self.bk.on { self.jot(jot::PATH, start, vd, self.p); }
                 if dk(vd) == d::CONST { return self.const_pat(e, di(vd), fl); }
                 let (e, mode) = self.strip(e, mode);
                 let vd = if nx == k::LC { braced(td, vd) } else { vd };
                 let td = self.unalias(td);
                 let x = if nx == k::LC && dk(vd) != d::VARIANT { match (dk(td) == d::TYPE && di(td) >= t::NPRIM as usize).then(|| self.g.tys[di(td)]) { Some(Tk::Struct(a)) => mkdef(d::CTOR, a), _ => fail(start, "expected struct pattern") } } else { vd };
                 if !matches!(dk(x), d::VARIANT | d::CTOR) { fail(start, "expected pattern"); }
+                if self.bk.on { self.jot(jot::PATH, start, x, self.p); }
                 let own = self.pty;
                 let (ty, fields, n, kind) = self.ctor(x, own);
                 self.must(e.ty(), ty);
@@ -487,7 +490,7 @@ impl Fx<'_> {
                         Some(n) => {
                             let t = self.array_of(el, n - k);
                             let x = E::new(t, L(q, off));
-                            if own && m == 0 && n != k { self.bind_run(name, x, (p, o), ty, i as u32..i as u32 + n - k); } else { self.bindname(name, x, m); }
+                            if own && m == 0 && n != k { if self.bk.on { self.jot_binding(self.p - 1, t, 0); } self.bind_run(name, x, (p, o), ty, i as u32..i as u32 + n - k); } else { self.bindname(name, x, m); }
                         }
                         None => {
                             if m == 0 { fail(a, format!("the size for values of type `[{}]` cannot be known at compilation time", self.tn(el))); }

@@ -1,0 +1,90 @@
+//! What the main pass notes for the borrow checker while it reads a body: which variable a name is, what a method takes, where the
+//! expansion of a macro is. `reread.rs` reads the tokens once more with these notes and decides none of that again.
+use super::*;
+
+/// `k` says something about the token `tk`.
+#[derive(Clone, Copy)]
+pub struct Jot { pub tk: u32, pub k: u32, pub a: u32, pub b: u32 }
+/// The name is that of the variable bound at token `a`.
+pub const USE: u32 = 0;
+/// The name is bound here, to a value of type `a` in the way `b`: 0, `REF` or `MUTREF`.
+pub const BINDS: u32 = 1;
+/// The path that starts here is `a`; in a pattern it ends before `b`.
+pub const PATH: u32 = 2;
+/// The braces that open here are those of a value of `a`.
+pub const LIT: u32 = 3;
+/// The operand that ends here has type `a`.
+pub const TYPE: u32 = 4;
+/// This name is that of field `a`, of type `b`; `PART | i` of a tuple.
+pub const FIELD: u32 = 5;
+pub const PART: u32 = 1 << 31;
+/// What was read up to here was followed by `Deref::deref`, to a place of type `a`.
+pub const OVER: u32 = 6;
+/// `Index::index` with the `]` here gave a place of type `a`.
+pub const INDEX: u32 = 7;
+/// The method takes its receiver, a place of type `b`, by value or in the way `a`.
+pub const METHOD: u32 = 8;
+/// The value called at this `(` has type `b` and is `FnOnce` (1), `FnMut` (2), `Fn` (3) or a pointer (0).
+pub const CALLEE: u32 = 9;
+/// What ends here never returns.
+pub const ENDS: u32 = 10;
+/// The argument that ends here is for a parameter of a type not known yet: a `&mut` moves.
+pub const MOVED: u32 = 11;
+/// The macro called here gave the tokens `a..b`.
+pub const MACRO: u32 = 12;
+/// The text in the list that ends here names an argument: the tokens `a..b`.
+pub const WORD: u32 = 13;
+/// The assignment operator is that of a trait.
+pub const OP: u32 = 14;
+
+#[derive(Default)]
+pub struct Jots {
+    pub on: bool,
+    pub l: Vec<Jot>,
+    /// Where the next variable is bound.
+    pub at: u32,
+    /// Where each of `Fx::vars` was.
+    pub vars: Vec<u32>,
+}
+impl Jots {
+    pub fn clear(&mut self) {
+        self.l.clear();
+        self.vars.clear();
+    }
+}
+
+impl Fx<'_> {
+    #[cold]
+    #[inline(never)]
+    pub(super) fn jot(&mut self, k: u32, tk: u32, a: u32, b: u32) { self.bk.l.push(Jot { tk, k, a, b }); }
+    /// The type of the operand before the cursor.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn jot_type(&mut self, e: E) { self.jot(TYPE, self.p - 1, e.ty(), 0); }
+    #[cold]
+    #[inline(never)]
+    pub(super) fn jot_use(&mut self, tk: u32, i: u32) {
+        let at = self.bk.vars.get(i as usize).copied().unwrap_or(NONE);
+        self.jot(USE, tk, at, 0);
+    }
+    /// The last variable is new.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn jot_var(&mut self, ty: Ty) {
+        let i = self.vars.len() - 1;
+        self.bk.vars.resize(i, NONE);
+        self.bk.vars.push(self.bk.at);
+        self.jot(BINDS, self.bk.at, ty, 0);
+    }
+    /// A pattern binds the name at `tk`.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn jot_binding(&mut self, tk: u32, ty: Ty, mode: u32) {
+        self.bk.at = tk;
+        let ty = if mode == 0 { ty } else { let t = self.sh(ty); self.ptr_to(t, mode) };
+        self.jot(BINDS, tk, ty, mode);
+    }
+    #[cold]
+    #[inline(never)]
+    pub(super) fn jot_def(&mut self, tk: u32, def: Def) { self.jot(PATH, tk, def, self.p); }
+}

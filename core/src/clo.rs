@@ -406,6 +406,7 @@ impl Fx<'_> {
         if let Lt::FnDef(f, a) = self.lk_any(ty) { let gv = self.ltl.len() as u32; let l = self.elems(a); self.ltl.extend(l); return self.call(f as usize, base, 0, ND, gv, NONE); }
         let Some((kind, ps, ret)) = self.callable(ty) else { fail(tk, format!("expected function, found `{}`", self.tn(ty))) };
         if over && kind == 2 { e = self.own(e); }
+        if self.bk.on { let ptr = matches!(self.lk_any(ty), Lt::FnPtr(_)); self.jot(jot::CALLEE, tk, if ptr { 0 } else { kind as u32 }, ty); }
         let (mut once, mut me) = (false, NOREF);
         let f = if let Lt::FnPtr(_) = self.lk_any(ty) { let e = self.rv(e); self.push_arg(e); FPTR } else {
             once = self.dr && kind == 1 && self.nd(ty);
@@ -428,6 +429,7 @@ impl Fx<'_> {
         self.nostruct = ns;
         if !self.pending.is_empty() { self.poll(false); self.learn(ret); }
         let ret = self.sh(ret);
+        if self.bk.on && ret == t::NEVER { self.jot(jot::ENDS, self.p - 1, 0, 0); }
         let a = self.b.gargs.len() as u32;
         self.b.gargs.push(ty); self.b.gargs.extend(&rest);
         // Only an instance knows what is called: that may have the trait by an impl.
@@ -692,7 +694,7 @@ impl Fx<'_> {
                 if s.dr { s.declare(ptys[i], vals[i], true); }
                 let q = if g.tok(q) == kw(s::MUT) { q + 1 } else { q };
                 let nt = g.tok(q);
-                if nt & 63 == k::IDENT && matches!(g.tok(q + 1), k::COLON | k::COMMA | k::OR | k::OROR) && s.binds(nt >> 6) { let n = s.bsym(q, nt >> 6); s.push_var(n, ptys[i], vals[i]); }
+                if nt & 63 == k::IDENT && matches!(g.tok(q + 1), k::COLON | k::COMMA | k::OR | k::OROR) && s.binds(nt >> 6) { let n = s.bsym(q, nt >> 6); s.bk.at = q; s.push_var(n, ptys[i], vals[i]); }
                 else { s.bind_base = s.undo.len(); s.p = pats[i]; let (b0, k0) = (s.pends(), s.pn.len()); s.pat1(E::new(ptys[i], vals[i]), 0, 0); s.irrefutable(ptys[i], k0, pats[i], exh::PARAM); s.matched(b0); if !matches!(s.t() & 63, k::COLON | k::COMMA | k::OR | k::OROR) { s.err("expected `|`"); } }
             }
             for i in first + 1..s.undo.len() { if s.undo[first..i].iter().any(|x| x.0 == s.undo[i].0) { s.err("two parameters have the same name"); } }

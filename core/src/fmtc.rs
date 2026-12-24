@@ -237,7 +237,7 @@ impl Fx<'_> {
         if line { p.text('\n'); }
         if let Some(i) = p.used.iter().position(|x| !x) { fail(tk, if p.names.iter().any(|x| x.1 == i) { "named argument never used" } else { "argument never used" }); }
         let out = p.out;
-        for s in all { let (a, z) = self.x.word(tk, &s); self.p = a; let e = self.fmt_arg(ext, make); if self.p != z { self.err("invalid format string"); } args.push(e); lits.push(Lit::No); }
+        for s in all { let (a, z) = self.x.word(tk, &s); if self.bk.on { self.jot(jot::WORD, end, a, z); } self.p = a; let e = self.fmt_arg(ext, make); if self.p != z { self.err("invalid format string"); } args.push(e); lits.push(Lit::No); }
         self.p = end;
         for x in &out { if let Piece::Arg { arg, kind, width, prec, .. } = x {
             self.oblige(self.lang(KINDS[*kind as usize]), args[*arg].0, tk);

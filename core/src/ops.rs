@@ -83,6 +83,7 @@ impl<'g> Fx<'g> {
     #[inline(never)]
     pub(super) fn over_assign(&mut self, tk: u32, pl: E) -> E {
         self.gated("this operator");
+        if self.bk.on { self.jot(jot::OP, self.p - 1, 0, 0); }
         let o = [La::MUL_A, La::DIV_A, La::REM_A, La::ADD_A, La::SUB_A, La::SHL_A, La::SHR_A, La::BITAND_A, La::BITXOR_A, La::BITOR_A];
         let pl = self.own(pl);
         let v = self.addr_of(pl);
@@ -267,7 +268,9 @@ impl<'g> Fx<'g> {
         let r = self.call_tr(self.lang(La::DEREF), 0, &[t], base, ND, NONE);
         let u = self.ufld.0;
         if u != 0 && (self.p > u || self.t() & 63 == k::LB) && (u..self.p).all(|q| matches!(self.g.tok(q) & 63, k::DOT | k::IDENT | k::INT | k::FLOAT | k::RP)) && self.adt_of(t) == Some(self.g.lang[La::MANUALLY as usize]) { let n = self.b.gcalls.len() as u32; self.ufld.1.push(n - 1); }
-        Some(self.deref(r))
+        let e = self.deref(r);
+        if self.bk.on { self.jot(jot::OVER, self.p - 1, e.ty(), 0); }
+        Some(e)
     }
     /// Has the box `t` the allocator that has no size?
     fn plain_box(&self, t: Ty) -> bool { let Lt::App(_, a, _) = self.lk(t) else { unreachable!() }; let a = self.telem(t, a, 1); let a = self.sh(a); self.adt_of(a) == Some(self.g.lang[La::GLOBAL as usize]) }
@@ -368,7 +371,9 @@ impl<'g> Fx<'g> {
         self.push_ref(e); self.push_val(i);
         let it = self.sh(i.ty());
         let r = self.call_tr(self.lang(La::INDEX), 0, &[t, it], base, ND, NONE);
-        self.deref(r)
+        let e = self.deref(r);
+        if self.bk.on { self.jot(jot::INDEX, self.p - 1, e.ty(), 0); }
+        e
     }
     /// A place found through `Index::index` or `Deref::deref`, the call of which is instruction `i`, is about to be changed: that takes the other fn.
     /// Returns what the place was found in.
