@@ -2128,7 +2128,7 @@ fn signatures(g: &'static G, threads: usize, lib: bool) {
             if t.flags & 4 != 0 { if mf.nparams != 1 { fail(t.at, "functions used as benches must have signature `fn(&mut Bencher) -> impl Termination`"); } }
             else if mf.nparams != 0 { fail(t.at, "functions used as tests can not have any arguments"); }
             if mf.np != 0 { fail(t.at, "functions used as tests can not have any non-lifetime generic parameters"); }
-            if t.flags & 2 != 0 && g.tok(mf.sig + (g.tok(mf.sig) >> 6) + 1) == lex::k::ARROW { fail(t.at, "functions using `#[should_panic]` must return `()`"); }
+            if t.flags & 6 == 2 && g.tok(mf.sig + (g.tok(mf.sig) >> 6) + 1) == lex::k::ARROW { fail(t.at, "functions using `#[should_panic]` must return `()`"); }
             if mf.opaques == 0 && mf.ret != t::UNIT && mf.ret != t::NEVER && !g.holds(g.real_std("process", "Termination", 0).map_or(g.lang[La::TERMINATION as usize], |t| di(t) as u32), mf.ret, 0) { fail(mf.sig, format!("the trait bound `{}: Termination` is not satisfied", g.tyname(mf.ret))); }
         }
         let real = g.real_std("rt", "lang_start", 1).is_some();

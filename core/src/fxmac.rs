@@ -75,9 +75,9 @@ impl<'g> Fx<'g> {
         if self.bk.on { self.jot(jot::MACRO, self.p, r.0, r.1); }
         r
     }
-    /// Is only a `;` left up to `end`, written in a macro of another crate?
+    /// Is only a `;` left up to `end`, written in a macro of another crate, or allowed?
     #[cold]
-    fn far_semi(&self, end: u32) -> bool { self.t() == k::SEMI && self.p + 1 == end && !self.g.own(self.g.written(self.p)) }
+    fn far_semi(&self, end: u32) -> bool { self.t() == k::SEMI && self.p + 1 == end && (!self.g.own(self.g.written(self.p)) || self.g.syms.find("semicolon_in_expressions_from_macros").is_some_and(|n| self.g.allows(n))) }
     /// Reads the expansion of the call at the cursor with `f`.
     fn within<R>(&mut self, what: &str, f: impl FnOnce(&mut Self) -> R) -> R {
         let q = self.p;

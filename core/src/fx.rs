@@ -5411,9 +5411,9 @@ impl<'g> Fx<'g> {
         self.paren_to(end, args, want, dst)
     }
     /// What stands from here to the `)` or `,` at `end`; `args`: always a tuple.
-    fn paren_to(&mut self, end: u32, args: bool, want: Ty, dst: Dst) -> E {
+    fn paren_to(&mut self, end: u32, mut args: bool, want: Ty, dst: Dst) -> E {
         if self.p == end { self.p += 1; return Self::unit(); }
-        if self.t() == k::HASH && self.has_comma(self.p, end) { let (q, r) = crate::collect::attrs(self.g, self.p); if r & crate::collect::OFF != 0 { self.err("unsupported: `cfg` that removes the first element of a tuple"); } self.p = q; }
+        if self.t() == k::HASH && self.has_comma(self.p, end) { args |= crate::collect::attrs(self.g, self.p).1 & crate::collect::OFF != 0; self.elem(); if self.p == end { self.p += 1; return Self::unit(); } }
         let ns = std::mem::replace(&mut self.nostruct, false);
         // Tuple or parenthesised? The comma after the first element tells. Only if a tuple is expected,
         // which either could be, must that be known before parsing it.
@@ -6984,7 +6984,7 @@ impl<'g> Fx<'g> {
         let mut nptys: Vec<Ty>;
         if fun.np != 0 { fret = self.nz(fret); if ptys.iter().any(|t| g.hasj(*t)) { nptys = ptys.iter().map(|t| self.nz(*t)).collect(); ptys = &nptys; } if !self.defs.is_empty() && fun.self_ty != NONE { self.self_ty = self.nz(fun.self_ty); } }
         else if fun.opaques != 0 { fret = self.nz(fret); }
-        (self.inner, self.kctx) = (fun.inner, fun.konst);
+        (self.inner, self.kctx) = (fun.inner, fun.konst && !(self.g.feat(crate::mac::RUSTC) && crate::collect::fn_attr(self.g, f as u32, "rustc_do_not_const_check").is_some()));
         (self.p, self.module, self.self_ty, self.ret) = (fun.sig + 1, fun.module, fun.self_ty, fret);
         if fun.opaques != 0 { self.ret = self.hide(f); if !self.defs.is_empty() && ptys.iter().any(|t| g.hasj(*t)) { nptys = ptys.iter().map(|t| self.nz(*t)).collect(); ptys = &nptys; } }
         self.b.ret = fret; self.b.cabi = fun.cabi; self.b.track = fun.track; let core = g.in_lib(fun.module); self.ub = g.ub && !core; if core { use crate::pre::*; self.b.lib = g.libopt as u8 * OPT | if self.unmarked(fun.sig) { NOCHK } else { DEPENDS }; } else if fun.module < *g.root { self.b.lib = self.checks(fun); } if fun.track && self.g.loud && !self.g.rt { self.b.def = self.g.srcpos(self.g.fn_start(fun.sig)); }
@@ -7016,7 +7016,7 @@ impl<'g> Fx<'g> {
         if !self.dead { if self.sh(e.ty()) == t::UNIT && rt != t::UNIT { self.must(rt, e.ty()); } self.ret_(e); } else if e.ty() != rt { self.coerce(e, rt); }
         self.finish();
         if byval { self.check_unsized(fun.body); } else if self.gener && !self.wide && fun.np != 0 && !g.in_core(self.module) { self.check_values(fun.body); }
-        if fun.konst && self.b.ndrops != 0 { self.const_drops(fun.body); }
+        if self.kctx && self.b.ndrops != 0 { self.const_drops(fun.body); }
     }
     /// Has `t` nothing to drop but what is bounded by `Destruct`? Whether that is `[const]` is not looked at.
     fn const_drop(&self, t: Ty) -> bool {

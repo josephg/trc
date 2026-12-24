@@ -195,6 +195,7 @@ impl Fx<'_> {
                 if !self.eat(k::COMMA) && self.t() != k::RP { self.err("expected `,` or `)`"); }
             }
             self.hzv(l[0].v(), t0);
+            if self.t() == k::HASH { self.elem(); }
             if !self.eat(k::RP) { self.err(format!("this function takes {} arguments", ps.len())); }
             self.nostruct = ns;
             return self.calc(name, ty, ret, l[0], l[1]);
@@ -402,6 +403,9 @@ impl Fx<'_> {
             false
         })
     }
+    /// Is it a closure that says `const`?
+    #[cold]
+    fn const_closure(&self, t: Ty) -> bool { t & LOCAL == 0 && mods(t) == 0 && matches!(self.g.tys[t as usize], Tk::Closure(c, _) if self.g.tok(self.g.clos[c as usize].tok) == kw(s::CONST)) }
     /// Calls the value `e`; the cursor is at `(`.
     #[inline(never)]
     pub(super) fn call_val(&mut self, e: E) -> E {
@@ -418,7 +422,7 @@ impl Fx<'_> {
         }
         if self.is_var(ty) { fail(tk, "type annotations needed"); }
         if self.may_impl_fn(ty) && self.callable(ty).is_none() { if let Some(r) = self.call_own(e0) { return r; } }
-        if self.kctx && !self.past() && !self.g.in_core(self.module) && !matches!(self.lk_any(ty), Lt::FnDef(..)) && !(self.is_param(ty) && self.ctraits() && self.marked_const(ty)) { fail(tk, "cannot call closures and fn pointers in constants and `const fn`s"); }
+        if self.kctx && !self.past() && !self.g.in_core(self.module) && !matches!(self.lk_any(ty), Lt::FnDef(..)) && !self.const_closure(ty) && !(self.is_param(ty) && self.ctraits() && self.marked_const(ty)) { fail(tk, "cannot call closures and fn pointers in constants and `const fn`s"); }
         let base = self.args.len();
         let (mut vari, mut c) = (false, false);
         if let Lt::FnPtr(l) = self.lk_any(ty) { let m = marks(&self.elems(l)).1; (vari, c) = (m & 4 != 0, m & 1 != 0); if m > 7 && self.g.win_abi(m as usize) { fail(tk, format!("unsupported: a call of an {}fn", abi_text(m))); } if m & 2 != 0 { self.risky("call to unsafe function", tk); } }
@@ -443,6 +447,7 @@ impl Fx<'_> {
         let ps = self.elems(ps);
         self.args_from(&ps, self.hints.len());
         let rest = if vari { self.c_rest() } else { vec![] };
+        if self.t() == k::HASH { self.elem(); }
         if self.p != end { self.err(format!("this function takes {} arguments", ps.len())); }
         self.p += 1;
         self.nostruct = ns;

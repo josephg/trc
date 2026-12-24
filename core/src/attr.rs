@@ -519,7 +519,7 @@ fn link(g: &G, p: u32, end: u32) {
     while q < end - 1 {
         let n = g.name(g.tok(q) >> 6);
         if n == "cfg" && g.tok(q + 1) & 63 == k::LP {
-            if !crate::inside() { fail(q, "link cfg is unstable"); }
+            if !g.feature("link_cfg") { fail(q, "link cfg is unstable"); }
             q += 2; on = g.cfg(&mut q); q += 1;
             if q < end - 1 { q += 1; }
             continue;
