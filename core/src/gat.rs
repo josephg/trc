@@ -195,7 +195,7 @@ impl Fx<'_> {
         let (e, s) = (self.env.len(), self.seenp.len());
         self.assume_all(&own);
         for b in &w { if g.subst(b.args, &but) == b.args { self.oblige(b.tr, b.args, im.tok); } }
-        self.env.truncate(e); self.seenp.truncate(s);
+        self.cut_env(e); self.seenp.truncate(s);
         // What `Self` ends in, if that may have no size.
         let tail = |mut t: Ty| { while mods(t) == 0 && g.tail_type(t) != t::UNIT { t = g.tail_type(t); } t };
         let me = tail(l[0]);

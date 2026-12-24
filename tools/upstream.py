@@ -164,20 +164,16 @@ def run(cmd, cwd, sec, env=None):
     rd = lambda f: open(f, 'rb').read(1 << 20)
     return r, rd(o), rd(e)
 
-def rustc_env(t):
-    """The environment of the compiler for a test."""
-    env = dict(os.environ)
-    for x in t.d['rustc-env'] if t else ():
-        k, _, v = x.partition('='); env[k] = v
-    for k in t.d['unset-rustc-env'] if t else (): env.pop(k, None)
-    return env
-
 def compile_(t, src, args, sec=10, out=None):
     """('ok' | 'error' | 'crash' | 'hang', message, line or None, column, file)"""
     out = out or os.path.join(A.dir, 'prog')
     try: os.remove(out)
     except FileNotFoundError: pass
-    r, o, e = run([A.cc, src, '-o', out, '-j', '1'] + (['--target', A.target] if A.cross else []) + ['--edition', '2021' if not t else t.edition if t.edition in ('2015', '2018', '2021') else '2024'] + A.cc_args + A.lib + args, os.path.dirname(src), sec, rustc_env(t))
+    env = None
+    if t and t.d['rustc-env']:
+        env = dict(os.environ)
+        env.update(x.split('=', 1) for x in t.d['rustc-env'] if '=' in x)
+    r, o, e = run([A.cc, src, '-o', out, '-j', '1'] + (['--target', A.target] if A.cross else []) + ['--edition', '2021' if not t else t.edition if t.edition in ('2015', '2018', '2021') else '2024'] + A.cc_args + A.lib + args, os.path.dirname(src), sec, env)
     e = e.decode('utf-8', 'replace'); l = e.strip().split('\n'); first = next((x for x in l if x.startswith('error: ')), l[0]) # macros may have printed something before
     if r is None: return 'hang', 'overflowed its stack, then ' * ('overflowed its stack' in e) + 'no end', None, 0, ''
     if r == 0: return 'ok', '', None, 0, ''
@@ -288,6 +284,7 @@ def judge(t, src, args, shim=False):
     if DANGER.search(t.src): return 'pass', 'only compiled'
     d = os.path.join(A.dir, 'run'); shutil.rmtree(d, ignore_errors=True); os.mkdir(d)
     env = dict(PATH='/usr/bin:/bin', HOME=d, TMPDIR=d, LANG='C.UTF-8')
+    if 'only-nightly' in t.d: env['RUSTC_BOOTSTRAP'] = '1' # the real `test` crate takes it for a nightly one then
     for x in t.d['exec-env']:
         k, _, v = x.partition('='); env[k] = v
     r, o, e = run([os.path.join(A.dir, 'prog')] + ' '.join(t.d['run-flags']).split(), d, 10, env)

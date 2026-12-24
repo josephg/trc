@@ -590,6 +590,9 @@ impl<'g> Fx<'g> {
         if tr == 0 || self.is_var(t) || !self.may(tr, t, 0) { return None; }
         Some(self.proj(self.g.traits[tr as usize].t0, t, tk))
     }
+    /// The same where only what comes after the block says what `t` is.
+    #[cold]
+    pub(super) fn try_late(&mut self, t: Ty, e: E, tk: u32) -> E { let o = self.proj(self.g.traits[self.lang(La::TRY) as usize].t0, t, tk); let e = self.coerce(e, o); self.try_wrap(t, e) }
     #[cold]
     pub(super) fn try_wrap(&mut self, t: Ty, e: E) -> E { let base = self.args.len(); self.push_val(e); self.call_tr(self.lang(La::TRY), 0, &[t], base, ND, NONE) }
 

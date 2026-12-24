@@ -121,6 +121,7 @@ impl Fx<'_> {
                 }
             }
         }
+        else if make && what == 0 && !self.kctx && self.p < end && self.g.edition_of(tk) < "2021" && !self.texts(tk) && self.any_panic(at, end) {}
         else if self.p < end || make && what != 0 {
             let old = if self.p < end && what < 2 && self.g.edition_of(tk) < "2021" { self.any_message(tk, end, what, make) } else { None };
             let given = self.p < end || old.is_some();
@@ -158,6 +159,21 @@ impl Fx<'_> {
         if !self.dead { let loud = self.g.loud; self.raw(op::TRAP, 0, 0, if loud { a } else { 0 }, if loud { b } else { 0 }); let st = std::mem::replace(&mut self.st, at); self.tell(kind); self.st = st; self.dead = true; }
         self.div = true;
         Self::never()
+    }
+    /// Until 2018, `panic!(value)` panics with the value itself, whatever it is.
+    #[cold]
+    fn any_panic(&mut self, at: u32, end: u32) -> bool {
+        let g = self.g;
+        let Some(f) = g.real_std("rt", "begin_panic", 1).filter(|_| !g.feat(crate::mac::NOSTD)).map(di).or_else(|| g.core_fn_at("unwind_", "panic_any").map(|f| f as usize)) else { return false };
+        let (fun, base, gv) = (&g.fns[f], self.args.len(), self.fresh(1));
+        let ty = self.inst(g.tylist[fun.params as usize], gv);
+        let tk = self.p;
+        self.arg(ty, self.hints.len());
+        if self.t() == k::COMMA { self.p += 1; }
+        if self.p != end { fail(tk, "format argument must be a string literal"); }
+        self.st = at;
+        if !self.dead { self.call_end(f, base, ND, gv, NONE); }
+        true
     }
     /// Until 2018, one argument alone is a value of any type, not a format string. For `unreachable!` it is printed.
     #[cold]
@@ -499,7 +515,7 @@ impl Fx<'_> {
             self.text_arg(t.name.as_bytes());
             let n = self.imm(t.flags as i64); self.push_arg(E::new(t::U32, S(n)));
             self.text_arg(&t.why); self.text_arg(&t.expected); self.text_arg(t.file.as_bytes());
-            for n in [t.line, t.col] { let n = self.imm(n as i64); self.push_arg(E::new(t::USIZE, S(n))); }
+            for n in [t.line, t.col, t.end] { let n = self.imm(n as i64); self.push_arg(E::new(t::USIZE, S(n))); }
             let gv = self.fresh_on(f.ret, 1);
             self.call_end(of(if t.flags & 4 != 0 { "derust_bench" } else { "derust_test" }), base, ND, gv, NONE);
         }
