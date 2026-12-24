@@ -71,7 +71,25 @@ Unpacking the last row takes 7 ms with zlib's own code and 55 ms with that of xz
    and even then two images differed: not done.
 9. An image that cannot be opened is made again (`realstd::mended`), and a new one is opened at once, to be sure. Damage in the content of a file whose time is still that in its head is not noticed.
 
-Tests never use the cache of the user: tools/turn.sh (`quiet` and `busy` on the Linux machines), check.sh, quick.py, batch.py, the fuzzers and freebsd_host.sh set `DERUST_CACHE`.
+## How large programs are
+
+`tools/sizes.py COMPILER FILE..` lists what is in a program, by module and by fn, and what keeps each part. The linker goes by single fns, so nothing is in a program that nothing leads to,
+but much leads to std's printing of panics. Hello world for x86-64 Linux [M]: 294 KB, of it 232 KB code; rustc's own, stripped, 337 KB; with our own library 38 KB.
+
+| what keeps it | KB of code |
+|---|---|
+| printing a backtrace (`RUST_BACKTRACE=1`), of it 74 for making names readable (rustc-demangle) | 90 |
+| `lang_start`: 20 of it for the message when the stack overflows, with a `BTreeMap` of threads | 28 |
+| the unwinder's start and what a panic prints | 34 |
+| `println!` | 9 |
+
+- `-O` changes nothing (4 KB), as the library is always optimised. `-C panic=abort` takes 25 KB away, `-C panic=immediate-abort` 49.
+- Time: the link phase of hello world is 0.70 of 2.5 ms (simbox, `-j1`). Without rustc-demangle, 88 KB, it is 0.64: most is the walk over 400 fns and the pages of the image, not copying.
+- wasm: what the linker calls for panics (`wasmlink::HELP`) is in a module only if code leads to it. A wasm32-unknown-unknown module with one `add` was 37 KB and is 180 bytes with `-O`, 62 with rustc.
+  With `-C panic=immediate-abort` a panic is a trap and nothing else. With a check for overflow it is 33 KB, as a panic then calls std's handler; rustc has 15.5.
+  For WASI it was 94 KB and is 1.8. Hello world: 63 KB, for WASI 112; rustc's, stripped, have 27 and 52. Not looked into: how our code for wasm compares fn by fn (dlmalloc alone is 13 KB).
+
+Tests never use the cache of the user: tools/turn.sh (`quiet` and `busy` on the Linux machines), check.sh, quick.py, batch.py, the fuzzers, those that time (bench.py, cratebench.py, layouts.py, bench/runtime/run.py) and freebsd_host.sh set `DERUST_CACHE`. A compiler in cargo's own directory needs none; one that is copied elsewhere and run by hand does.
 
 ## A newer library
 

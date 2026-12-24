@@ -42,7 +42,8 @@ mod __derust_c {
     // What C's own output holds back, for programs that call it.
     static mut OUT: [u8; 1024] = [0; 1024];
     static mut HELD: usize = 0;
-    fn __end() { unsafe { let n = HELD; HELD = 0; let mut at = 0; while at < n { let k = write(1, &OUT[at], n - at); if k <= 0 { return; } at += k as usize; } } }
+    // In every module: with a check for the index all that panics need would be in each, too.
+    fn __end() { unsafe { let n = HELD; HELD = 0; let mut at = 0; while at < n { let k = write(1, (&OUT as *const [u8; 1024] as *const u8).add(at), n - at); if k <= 0 { return; } at += k as usize; } } }
     fn putchar(c: i32) -> i32 { unsafe { if HELD == 1024 { __end(); } OUT[HELD] = c as u8; HELD += 1; c & 255 } }
     fn puts(p: *const u8) -> i32 { unsafe { let mut i = 0; while *p.add(i) != 0 { putchar(*p.add(i) as i32); i += 1; } putchar(10) } }
     fn exit(c: i32) -> ! { __end(); unsafe { proc_exit(c) } }
