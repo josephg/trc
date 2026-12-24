@@ -4725,7 +4725,7 @@ impl<'g> Fx<'g> {
             return self.path_in(start);
         }
         if !self.psc.is_empty() { if let Some(x) = self.psc.iter().rev().find(|x| x.0 == sym) { let ty = x.1; return self.tyrel(ty, sym == s::SELFTY); } }
-        if sym == s::SELFTY && self.self_ty != NONE && (self.own != NONE && self.peek(2) == k::PATH && !self.at_lt(3) || self.peek(2) & 63 == k::LC && self.lit_of_assoc() || mods(self.self_ty) != 0 || !matches!(self.g.tys[self.self_ty as usize], Tk::Struct(_) | Tk::Enum(_) | Tk::App(..))) { return self.tyrel(self.self_ty, true); }
+        if sym == s::SELFTY && self.self_ty != NONE && (self.own != NONE && self.peek(2) == k::PATH && !self.at_lt(3) || self.peek(2) & 63 == k::LC && self.lit_of_assoc() || self.hides && self.t() == k::PATH && self.peek(2) & 63 != k::LC || mods(self.self_ty) != 0 || !matches!(self.g.tys[self.self_ty as usize], Tk::Struct(_) | Tk::Enum(_) | Tk::App(..))) { return self.tyrel(self.self_ty, true); }
         let cur = if sym == s::SELFTY { let t = self.self_ty; self.tdef(t) } else { self.first(self.module, sym, 0) };
         self.segments(start, sym, cur)
     }
@@ -4844,6 +4844,8 @@ impl<'g> Fx<'g> {
         if r == 0 || hid || old != 0 { r = self.trait_item(ty, sym, tk); }
         if hid && r == 0 { self.private(sym, tk); }
         if r == 0 { r = old; }
+        // The impl that has it says what the opaque type is.
+        if kwself && ty & LOCAL != 0 && dk(r) == d::FN && self.g.fns[di(r)].self_ty != NONE && !self.g.hasp(self.g.fns[di(r)].self_ty) { self.unify(ty, self.g.fns[di(r)].self_ty); }
         // `T::A { x: 1 }`; `<T>::A {..}` is not stable.
         if r == 0 && self.t() & 63 == k::LC && self.targs.is_empty() && self.g.tok(tk - 2) != k::GT { let t = self.assoc_ty(ty, sym, kwself, tk); if let Some(d) = self.nominal(t) { return P::Def(d, 0); } }
         P::Def(0, r)

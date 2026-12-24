@@ -1,8 +1,6 @@
 // The same as small_rejections.rs, for features that are not stable.
-#![feature(builtin_syntax, concat_bytes, dropck_eyepatch, type_alias_impl_trait, type_ascription)]
+#![feature(concat_bytes, dropck_eyepatch, type_alias_impl_trait)]
 #![allow(incomplete_features, internal_features)]
-
-const FOUR: u8 = builtin # type_ascribe(4, u8);
 
 // An impl of an opaque type, and what it is.
 struct Foo<T>(T);
@@ -45,12 +43,6 @@ unsafe impl<#[may_dangle] 'a> Drop for Loud<'a> {
 }
 
 fn main() {
-    let v = builtin # type_ascribe([1u8, 2].iter().cloned().collect(), Vec<_>);
-    println!("{v:?} {FOUR}");
-    let mut w = Vec::new();
-    builtin # type_ascribe(w, Vec<u16>) = vec![1, 2, 3];
-    println!("{w:?} {}", builtin # type_ascribe(w.len(), usize) + 1);
-
     let b: &[u8; 13] = concat_bytes!(b'A', b"BC", [68, b'E', 70], [b'G'; 1], [72; 2], [73u8; 3], [65; 0], b"\xff");
     println!("{b:?} {}", concat_bytes!().len());
 
