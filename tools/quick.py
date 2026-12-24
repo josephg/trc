@@ -74,6 +74,7 @@ class Setup:
             ORACLE=f"{self.root}/target/oracle",
             DERUST_CACHE=os.path.abspath("target/std"),
             JOBS="4",
+            RUSTC_BOOTSTRAP="1",  # many of our tests need a feature
             CARGO_BUILD_JOBS="4",
         )
 
@@ -143,6 +144,7 @@ def all_steps(setup, changed):
     # One process makes the images of several libraries: what is kept of one must not be taken for the next.
     steps.append(("images-asserts", f"tests/asserts.sh --build && core/target/asserts/debug/derust --make-std {LINUX} {WASM}",
                   {"DERUST_CACHE": os.path.abspath("target/std-asserts")}))
+    steps.append(("stable", f"python3 tests/stable.py {compiler}", {}))
     steps.append(("names", f"python3 tests/names.py {compiler}", {}))
     steps.append(("strip", f"bash tests/strip.sh {compiler}", {}))
     steps.append(("wasm-exports", f"bash tests/wasm_exports.sh {compiler}", {}))

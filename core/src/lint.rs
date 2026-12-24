@@ -494,7 +494,7 @@ impl crate::fx::Fx<'_> {
         if self.doubts_here(z) && !(begins(g, z)..z).any(called) { self.sures.push((z, o, ty, x, y)); }
     }
     /// Are operations looked at that end at `z`? As in rustc not those of `async` blocks and other coroutines.
-    pub fn doubts_here(&self, z: u32) -> bool { !self.dead && !self.cmode && !self.g.old.making && self.g.mine(z) && !self.in_coroutine() }
+    pub fn doubts_here(&self, z: u32) -> bool { !self.dead && (!self.cmode || self.prom) && !self.g.old.making && self.g.mine(z) && !self.in_coroutine() }
     /// The types are known now.
     #[cold]
     #[inline(never)]

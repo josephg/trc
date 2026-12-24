@@ -1,5 +1,6 @@
 #!/bin/bash
 # wasm_exports.sh COMPILER : fns with a name for the linker are exports of a wasm program; `cdylib`, a program without `main`; `#[link(wasm_import_module)]`.
+export RUSTC_BOOTSTRAP=1 # for `-Z`
 D=$1; T=$(mktemp -d); W=${WASMTIME:-$(command -v wasmtime)}; n=0 bad=0
 cat > $T/js.rs <<'R'
 #[no_mangle] pub extern "C" fn host(x: i32) -> i64 { x as i64 + 41 } #[export_name = "other name"] pub extern "C" fn o() -> f64 { 2.5 }
@@ -22,7 +23,7 @@ echo '#[no_mangle] pub extern "C" fn add(a: i32, b: i32) -> i32 { a + b }' > $T/
 size() { $D --target $t --crate-type cdylib "$@" $T/add.rs -o $T/add.wasm && [ $(wc -c < $T/add.wasm) -lt 1000 ] && echo small; }
 add() { perl -e 'alarm 10; exec @ARGV' $W run --invoke add $T/add.wasm "$@" 2> /dev/null || echo trap; }
 ok "$(size -O)" small; ok "$(add 2 3)" 5
-ok "$(size -C panic=immediate-abort)" small; ok "$(add 2 3)" 5; ok "$(add 2147483647 1)" trap
+ok "$(size -Z unstable-options -C panic=immediate-abort)" small; ok "$(add 2 3)" 5; ok "$(add 2147483647 1)" trap
 # WASI has code for the end of a program.
 t=wasm32-wasip1; ok "$($D --target $t --crate-type cdylib -O $T/add.rs -o $T/add.wasm && [ $(wc -c < $T/add.wasm) -lt 4000 ] && echo small)" small
 # The names for the ends of the data and of the heap: each has its value, and none lies on data of the program.
