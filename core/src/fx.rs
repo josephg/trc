@@ -913,7 +913,7 @@ impl<'g> Fx<'g> {
     #[cold]
     fn lifetimes(&mut self, q: u32) {
         self.p = self.g.skip_angles(q - 1);
-        if let Some(q) = (q..self.p - 1).find(|i| if (i - q) & 1 == 0 { self.g.tok(*i) & 63 != k::LIFE } else { self.g.tok(*i) != k::COMMA }).filter(|q| self.g.tok(*q) & 63 == k::LIFE || matches!(self.g.tok(*q), k::PLUS)) { fail(q, "expected one of `,`, `:`, or `>`"); }
+        if let Some(q) = (q..self.p - 1).find(|i| if (i - q) & 1 == 0 { self.g.tok(*i) & 63 != k::LIFE } else { self.g.tok(*i) != k::COMMA }).filter(|q| self.g.tok(*q) & 63 == k::LIFE || matches!(self.g.tok(*q), k::PLUS | k::COLON)) { if self.g.tok(q) == k::COLON && self.g.tok(q + 1) & 63 == k::LIFE { fail(q + 1, "bounds cannot be used in this context"); } if self.g.tok(q) == k::COLON { return; } fail(q, "expected one of `,`, `:`, or `>`"); }
     }
     /// `(T, U)`, as a list.
     fn ty_list(&mut self, vari: bool) -> Vec<Ty> {
@@ -1009,7 +1009,7 @@ impl<'g> Fx<'g> {
             let t = self.t();
             self.p += 1;
             // The type that stands for a constant is in the way of no `derive`.
-            if t == kw(s::CONST) { let n = self.t() >> 6; let me = self.psc.iter().rev().find(|x| x.0 == n).unwrap().1; out.extend([Bound { tr: COPY, args: me }, Bound { tr: CLONE, args: me }]); self.p += 2; self.ty(); if self.eat(k::EQ) { if matches!(self.t() & 63, k::LC | k::NTO) { let q = self.p; self.p += self.t() >> 6; if self.g.tok(q) & 63 == k::LC && self.p > q + 2 { self.const_default(q); } } else { self.eat(k::MINUS); } self.p += 1; } if self.eat(k::COMMA) { continue; } break; }
+            if t == kw(s::CONST) { let n = self.t() >> 6; let me = self.psc.iter().rev().find(|x| x.0 == n).unwrap().1; out.extend([Bound { tr: COPY, args: me }, Bound { tr: CLONE, args: me }]); self.p += 2; let of = self.ty(); if self.eat(k::EQ) { if matches!(self.t() & 63, k::LC | k::NTO) { let q = self.p; self.p += self.t() >> 6; if self.g.tok(q) & 63 == k::LC && self.p > q + 2 { self.const_default(q, of); } } else { self.eat(k::MINUS); } self.p += 1; } if self.eat(k::COMMA) { continue; } break; }
             if t & 63 != k::LIFE && t & 63 != k::IDENT { break; }
             if self.eat(k::COLON) { if t & 63 == k::LIFE { while self.t() & 63 == k::LIFE || self.t() == k::PLUS { self.lf |= 1; self.p += 1; } } else { let me = self.psc.iter().rev().find(|x| x.0 == t >> 6).unwrap().1; self.bound_list(me, out); } }
             if self.at_eq() { if !dflt { self.err("defaults for generic parameters are not allowed here"); } if t & 63 == k::IDENT { self.default_(t >> 6); } self.p = self.g.skip_default(self.p + 1); }
@@ -2585,11 +2585,11 @@ impl<'g> Fx<'g> {
     /// `<` type arguments `>` with the cursor at `<`.
     fn targ_list(&mut self) -> Vec<Ty> {
         let of = std::mem::take(&mut self.argof);
-        let at = self.p;
+        let (at, nb) = (self.p, self.binds.len());
         self.open_lt();
         let mut l = vec![];
         while !matches!(self.t(), k::GT | k::SHR | k::GE | k::SHREQ) {
-            if self.t() & 63 == k::LIFE { if !l.is_empty() { self.err("type provided when a lifetime was expected"); } self.life(); } else if self.t() & 63 == k::IDENT && (matches!(self.peek(1), k::EQ | k::COLON) || self.gat_bind().is_some()) { let n = self.ident(); let own = if self.at_lt(0) { self.bind_args() } else { t::UNIT }; self.p += 1; self.used = true; if self.g.tok(self.p - 1) == k::COLON { self.binds.push((n, NONE, own, self.p)); self.skip_bounds(); if !self.eat(k::COMMA) { break; } continue; } let im = self.impls; self.impls &= 3 | opaque::ALI; let t = self.ty_unsized(); self.impls = im; self.binds.push((n, t, own, 0)); } else if self.at_carg() { let t = self.carg(of, l.len()); l.push(t); } else { (self.argat, self.argin) = (self.p, (of, l.len())); let t = self.ty_unsized(); l.push(t); }
+            if self.t() & 63 == k::LIFE { if !l.is_empty() { self.err("type provided when a lifetime was expected"); } self.life(); } else if self.t() & 63 == k::IDENT && (matches!(self.peek(1), k::EQ | k::COLON) || self.gat_bind().is_some()) { let n = self.ident(); let own = if self.at_lt(0) { self.bind_args() } else { t::UNIT }; self.p += 1; self.used = true; if self.g.tok(self.p - 1) == k::COLON { self.binds.push((n, NONE, own, self.p)); self.skip_bounds(); if !self.eat(k::COMMA) { break; } continue; } let im = self.impls; self.impls &= 3 | opaque::ALI; let t = self.ty_unsized(); self.impls = im; self.binds.push((n, t, own, 0)); } else if self.binds.len() != nb { self.err("generic arguments must come before the first constraint") } else if self.at_carg() { let t = self.carg(of, l.len()); l.push(t); } else { (self.argat, self.argin) = (self.p, (of, l.len())); let t = self.ty_unsized(); l.push(t); }
             if !self.eat(k::COMMA) { break; }
         }
         self.close_gt();
@@ -3477,6 +3477,10 @@ impl<'g> Fx<'g> {
             _ => {}
         }
     }
+    /// `<` at `q` is followed by `-`: together they are a token that nothing takes.
+    #[cold]
+    #[inline(never)]
+    fn no_arrow(&self, q: u32) { let at = |q| self.g.offset(self.g.srcpos(q)); if at(q) + 1 == at(q + 1) { fail(q, "unexpected token: `<-`"); } }
     #[inline]
     fn binary(&mut self, min: u8, want: Ty, dst: Dst) -> E { if self.dr { self.binary1::<true>(min, want, dst) } else { self.binary1::<false>(min, want, dst) } }
     fn binary1<const DR: bool>(&mut self, min: u8, want: Ty, dst: Dst) -> E { let m = if DR { self.due() } else { 0 }; let st = self.p; let mut l = self.unary::<DR>(want, dst); if let Done = l.v() { if self.wide(l.ty()) { l.set_v(M(dst.p, dst.off)); } } self.binary_since::<DR>(l, min, want, m, st) }
@@ -3513,6 +3517,7 @@ impl<'g> Fx<'g> {
                 }
                 3 => {
                     let at = self.p - 1;
+                    if t == k::LT && self.t() == k::MINUS { self.no_arrow(at); }
                     // See `mac::PRELUDE`.
                     let late = self.t() == odd::TRAP && self.peek(1) == odd::TRAP;
                     let how = if late { self.p += 3; self.g.tok(self.p - 1) >> 6 } else { 0 };
@@ -4792,7 +4797,7 @@ impl<'g> Fx<'g> {
     fn applies(&mut self, tr: u32, x: Ty, env: bool) -> bool {
         if env && !self.env.iter().any(|b| b.tr == tr && self.same(self.trself(tr, b.args), x) == 2) { return false; }
         // Bounds on a parameter bring its methods with them; those on other types do not.
-        if (!env || x.wrapping_sub(t::PARAM0) >= t::NPARAM && !self.dynamic(x)) && (tr > CLONE || *self.g.prel != 0 && self.g.prel_in(self.module) == NONE) && tr != self.own && self.scoped(self.module, SCOPE | tr, 0) == 0 && !self.by_alias(tr) { return false; }
+        if (!env || x.wrapping_sub(t::PARAM0) >= t::NPARAM && !self.dynamic(x)) && (tr > CLONE || *self.g.prel != 0 && self.g.prel_in(self.module) == NONE) && tr != self.own && (self.scoped(self.module, SCOPE | tr, 0) == 0 || self.g.modules[self.module as usize].globs != 0 && self.hidden(tr)) && !self.by_alias(tr) { return false; }
         if env { return true; }
         if self.g.traits[tr as usize].np == 1 && *self.g.ready >= 2 && !self.coh { let x = self.sh(x); if self.conc(x) { return self.g.holds(tr, x, 0); } }
         let (l, m, known) = (self.ltl.len(), self.lt.len(), (self.env.len(), self.seenp.len()));
@@ -4802,6 +4807,23 @@ impl<'g> Fx<'g> {
         let r = !matches!(self.select(tr, a, 0), Pick::No);
         self.ltl.truncate(l); self.cut_lt(m); self.cut_env(known.0); self.seenp.truncate(known.1); if !self.wides.is_empty() { self.first_wide(); }
         r
+    }
+    /// Trait `tr` is in scope. Does it only come from globs, to a module that has something else of this name?
+    #[inline(never)]
+    fn hidden(&self, tr: u32) -> bool {
+        let (g, n, mut m) = (self.g, self.g.traits[tr as usize].name, self.module);
+        let mut hid = false;
+        loop {
+            if g.names.get(m, SCOPE | tr).ty != 0 { return false; }
+            if g.modules[m as usize].globs != 0 && g.lookup_globs::<false, false>(m, SCOPE | tr, 0, m).0 != 0 {
+                let own = g.names.get(m, n).ty;
+                // It may come under another name, or as `_`.
+                if own == 0 || own == mkdef(d::TRAIT, tr) || dk(own) == d::IMPORT || g.lookup_globs::<false, false>(m, n, 0, m).0 != mkdef(d::TRAIT, tr) { return false; }
+                hid = true;
+            }
+            if !g.modules[m as usize].block { return hid; }
+            m = g.modules[m as usize].parent;
+        }
     }
     /// Is an alias in scope that stands for trait `tr`, among others?
     #[inline]
@@ -4871,6 +4893,7 @@ impl<'g> Fx<'g> {
         self.pty = NONE; self.targs.clear();
         if self.t() != k::PATH || t == k::LT || t == k::SHL {
             if t & 63 == k::IDENT { let v = self.var_at(start, sym); if v != 0 && !(self.t() & 63 == k::LC && !self.nostruct) { if self.bk.on { self.jot_use(start, v - 1); } return P::Var(v - 1); } if let Some((t, c)) = self.cpar(sym) { return P::Par(t, c); } let v = self.scoped(self.module, sym, 1);
+                if v == 0 && self.t() & 63 == k::LC && self.psc.iter().any(|x| x.0 == sym) { fail(start, format!("expected struct, variant or union type, found type parameter `{}`", self.g.name(sym))); }
                 return P::Def(if v == 0 || self.t() & 63 == k::LC { self.scoped(self.module, sym, 0) } else { 0 }, v); }
             if sym == s::SELF { let v = self.var_at(start, sym); if v != 0 { if self.bk.on { self.jot_use(start, v - 1); } return P::Var(v - 1); } fail(start, "`self` is not available here"); }
             if sym == s::SELFTY && self.self_ty != NONE { let ty = self.self_ty; if mods(ty) != 0 { fail(start, "expected value"); } let ty = di(self.tdef(ty)) as u32; let c = if let Tk::Struct(a) = self.g.tys[ty as usize] { if self.g.adts[a as usize].kind != 0 { if self.g.adts[a as usize].module != self.module { self.self_ctor(a, start); } mkdef(d::CTOR, a) } else { 0 } } else { 0 }; return P::Def(mkdef(d::TYPE, ty), c); }

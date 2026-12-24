@@ -68,7 +68,7 @@ impl Varg for f64 { const FLOAT: bool = true; }
 #[rustc_intrinsic] pub const unsafe fn volatile_set_memory<T>(dst: *mut T, val: u8, count: usize) { write_bytes(dst, val, count) }
 #[repr(Rust, packed)] struct Loose<T>(T);
 /// Bytes in a running program: libc has the fns for it. What a constant copies are values, as there may be addresses in them.
-#[cfg(not(target_family = "wasm"))] mod bytes { extern "C" { pub fn memmove(d: *mut u8, s: *const u8, n: usize) -> *mut u8; pub fn memset(d: *mut u8, v: i32, n: usize) -> *mut u8; pub fn memcmp(a: *const u8, b: *const u8, n: usize) -> i32; } }
+#[cfg(not(target_family = "wasm"))] mod bytes { unsafe extern "C" { pub fn memmove(d: *mut u8, s: *const u8, n: usize) -> *mut u8; pub fn memset(d: *mut u8, v: i32, n: usize) -> *mut u8; pub fn memcmp(a: *const u8, b: *const u8, n: usize) -> i32; } }
 #[cfg(not(target_family = "wasm"))] #[inline] unsafe fn ahead(s: *const u8, d: *mut u8, n: usize) { bytes::memmove(d, s, n); }
 #[cfg(not(target_family = "wasm"))] #[inline] unsafe fn back(s: *const u8, d: *mut u8, n: usize) { bytes::memmove(d, s, n); }
 /// 16 at a time.
@@ -328,18 +328,20 @@ ops! { ctpop(x) u32; ctlz(x) u32; cttz(x) u32; bswap(x) Self; bitreverse(x) Self
 macro_rules! plain { ($t:ident) => {
     #[inline] fn wadd(x: $t, y: $t) -> $t { wrapping_add(x, y) } #[inline] fn wsub(x: $t, y: $t) -> $t { wrapping_sub(x, y) } #[inline] fn wmul(x: $t, y: $t) -> $t { wrapping_mul(x, y) }
     #[inline] fn div(x: $t, y: $t) -> $t { x / y } #[inline] fn rem(x: $t, y: $t) -> $t { x % y } #[inline] fn shl(x: $t, n: u32) -> $t { x << n } #[inline] fn shr(x: $t, n: u32) -> $t { x >> n } #[inline] fn int(x: $t) -> u32 { x as u32 }
-    #[inline] fn cmp(x: $t, y: $t) -> Order { if x < y { Order::Less } else if x == y { Order::Equal } else { Order::Greater } }
     fn sadd(x: $t, y: $t) -> $t { let (r, o) = add_with_overflow(x, y); if !o { r } else if $t::MIN != 0 && y < (0 as $t) { $t::MIN } else { $t::MAX } }
     fn ssub(x: $t, y: $t) -> $t { let (r, o) = sub_with_overflow(x, y); if !o { r } else if $t::MIN != 0 && y < (0 as $t) { $t::MAX } else { $t::MIN } }
 } }
 macro_rules! small { ($($t:ident)*) => { $( impl Num for $t {
     plain! { $t }
+    // The optimiser knows this form: `Inl::ordering`.
+    #[inline] fn cmp(x: $t, y: $t) -> Order { unsafe { conv(wrapping_sub((x > y) as i8, (x < y) as i8)) } }
     #[inline] fn ctpop(x: $t) -> u32 { ctpop(x) } #[inline] fn ctlz(x: $t) -> u32 { ctlz(x) } #[inline] fn cttz(x: $t) -> u32 { cttz(x) } #[inline] fn bswap(x: $t) -> $t { bswap(x) } #[inline] fn bitreverse(x: $t) -> $t { bitreverse(x) }
     #[inline] fn oadd(x: $t, y: $t) -> ($t, bool) { add_with_overflow(x, y) } #[inline] fn osub(x: $t, y: $t) -> ($t, bool) { sub_with_overflow(x, y) } #[inline] fn omul(x: $t, y: $t) -> ($t, bool) { mul_with_overflow(x, y) }
 } )* } }
 small! { i8 i16 i32 i64 isize u8 u16 u32 u64 usize }
 macro_rules! wide { ($t:ident $x:ident $y:ident $r:ident $add:expr, $sub:expr, $mul:expr) => { impl Num for $t {
     plain! { $t }
+    #[inline] fn cmp(x: $t, y: $t) -> Order { if x < y { Order::Less } else if x == y { Order::Equal } else { Order::Greater } }
     fn ctpop(x: $t) -> u32 { ctpop(x as u64) + ctpop((x as u128 >> 64) as u64) }
     fn ctlz(x: $t) -> u32 { let h = (x as u128 >> 64) as u64; if h != 0 { ctlz(h) } else { 64 + ctlz(x as u64) } }
     fn cttz(x: $t) -> u32 { let l = x as u64; if l != 0 { cttz(l) } else { 64 + cttz((x as u128 >> 64) as u64) } }

@@ -137,7 +137,7 @@ def all_steps(setup, changed):
         steps.append((f"messages{name}", f"tests/messages.sh '{real} {options}'", {}))
     for name, options in [("", ""), ("-O", "-O -C debug-assertions=off")]:
         steps.append((f"precompiled{name}", f"tools/precompiled.py -j 4 {real} {real_programs} -- {options}", {}))
-    for name, options in [("wasm-O", f"--target {WASM} -O"), ("mac", "--target aarch64-apple-darwin")]:
+    for name, options in [("wasm", f"--target {WASM}"), ("wasm-O", f"--target {WASM} -O"), ("mac", "--target aarch64-apple-darwin")]:
         steps.append((f"precompiled-{name}", f"tools/precompiled.py -j 4 {real} {programs} -- {options}", {}))
     for target in setup.shell(f"{own} --print target-list").stdout.split():
         steps.append((f"threads-{target}", f"python3 tools/hashes.py {real} -j 1,8 -t {target} -O {programs}", {}))

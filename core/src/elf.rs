@@ -5,11 +5,11 @@ use std::sync::atomic::Ordering::*;
 
 const PAGE: usize = 0x1000;
 type Part = (&'static str, &'static str, &'static [u8]);
-struct Os { interp: &'static [u8], libs: &'static str, libc: &'static str, parts: &'static [Part], /// Imports of the entry point, besides `exit`: the one that it calls first, and what a program has to define itself
+struct Os { interp: &'static [u8], libs: &'static Names, libc: &'static str, parts: &'static [Part], /// Imports of the entry point, besides `exit`: the one that it calls first, and what a program has to define itself
     start: &'static str, vars: &'static [&'static str] }
-static LINUX: Os = Os { interp: b"/lib64/ld-linux-x86-64.so.2\0", libs: GLIBC, libc: "libc.so.6", parts: &PARTS, start: "__libc_start_main", vars: &[] };
+static LINUX: Os = Os { interp: b"/lib64/ld-linux-x86-64.so.2\0", libs: &GLIBC, libc: "libc.so.6", parts: &PARTS, start: "__libc_start_main", vars: &[] };
 /// `crt1.o` defines these two, not libc, which refers to them (libc does not even load without them); the loader fills them in.
-static FREEBSD: Os = Os { interp: b"/libexec/ld-elf.so.1\0", libs: include_str!("fbsd.txt"), libc: "libc.so.7", parts: &[], start: "atexit", vars: &["environ", "__progname"] };
+static FREEBSD: Os = Os { interp: b"/libexec/ld-elf.so.1\0", libs: &FBSD, libc: "libc.so.7", parts: &[], start: "atexit", vars: &["environ", "__progname"] };
 /// Libraries of FreeBSD that std and the crate libc name in any case: a program needs one only if it imports something that begins so, or from the last what no other has.
 pub const BSD: [(&str, &str, &str); 6] = [("execinfo", "libexecinfo.so.1", "backtrace"), ("kvm", "libkvm.so.7", "kvm_"), ("memstat", "libmemstat.so.3", "memstat_"), ("procstat", "libprocstat.so.1", "procstat_"), ("devstat", "libdevstat.so.7", "devstat_"), ("util", "libutil.so.9", "")];
 /// What makes a file one of FreeBSD's for the kernel and the loader, as in `crt1.o`: for which release it was made (`__FreeBSD_version`). It switches old
@@ -18,17 +18,24 @@ const NOTE: [u32; 6] = [8, 4, 1, u32::from_le_bytes(*b"Free"), u32::from_le_byte
 /// What glibc 2.17 has, made by tools/glibc.py: files with versions on the first line, then each name with the place of its own there, sorted.
 /// A reference has to say its version: without one it gets the oldest, which may be something else (the old `pthread_cond_t` is smaller, the
 /// old `realpath` wants a buffer), or with a later glibc one that has changed since.
-const GLIBC: &str = include_str!("glibc.txt");
+static GLIBC: Names = Names { text: GLIBC_TEXT, lines: &lines::<{ GLIBC_N }>(GLIBC_TEXT) };
+static FBSD: Names = Names { text: FBSD_TEXT, lines: &lines::<{ FBSD_N }>(FBSD_TEXT) };
+const GLIBC_TEXT: &str = include_str!("glibc.txt"); const GLIBC_N: usize = count(GLIBC_TEXT);
+const FBSD_TEXT: &str = include_str!("fbsd.txt"); const FBSD_N: usize = count(FBSD_TEXT);
+/// `lines`: where those behind the first begin, and the end.
+struct Names { text: &'static str, lines: &'static [u32] }
+const fn count(t: &str) -> usize { let (t, mut n, mut i) = (t.as_bytes(), 0, 0); while i < t.len() { if t[i] == b'\n' { n += 1; } i += 1; } n }
+const fn lines<const N: usize>(t: &str) -> [u32; N] { let (t, mut l, mut n, mut i) = (t.as_bytes(), [0; N], 0, 0); while i < t.len() { if t[i] == b'\n' { l[n] = i as u32 + 1; n += 1; } i += 1; } l }
 /// File and version of a name. `None` if it is newer than the table or not of the system's libraries: then any library that the program has at the start will do.
 /// `list`: that table, for FreeBSD 14.4 by tools/fbsd.py.
-fn version(list: &'static str, name: &str) -> Option<(&'static str, &'static str)> {
-    let s = list.as_bytes();
-    let (first, line) = (list.find('\n').unwrap() + 1, |at: usize| s[..at].iter().rposition(|c| *c == b'\n').unwrap() + 1);
-    let (mut lo, mut hi) = (first, s.len());
+fn version(list: &'static Names, name: &str) -> Option<(&'static str, &'static str)> {
+    let s = list.text.as_bytes();
+    let (mut lo, mut hi) = (0, list.lines.len() - 1);
     while lo < hi {
-        let m = line((lo + hi) / 2);
-        let end = m + s[m..].iter().position(|c| *c == b' ').unwrap();
-        match s[m..end].cmp(name.as_bytes()) { std::cmp::Ordering::Equal => return list[..first - 1].split(' ').nth(s[end + 1] as usize - 33).unwrap().split_once(':'), std::cmp::Ordering::Less => lo = end + 3, _ => hi = m }
+        let m = (lo + hi) / 2;
+        // Behind the name: a space, its place, the end of the line.
+        let (at, end) = (list.lines[m] as usize, list.lines[m + 1] as usize - 3);
+        match s[at..end].cmp(name.as_bytes()) { std::cmp::Ordering::Equal => return list.text[..list.lines[0] as usize - 1].split(' ').nth(s[end + 1] as usize - 33).unwrap().split_once(':'), std::cmp::Ordering::Less => lo = m + 1, _ => hi = m }
     }
     None
 }

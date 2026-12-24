@@ -135,6 +135,7 @@ pub fn live<C: Gen>(g: &G, cgs: &[C], o: &Order, fnpos: &VArr<(u32, u32)>, fnobj
     let cells: HashMap<u32, u32, Bh> = g.cells.lock().unwrap().iter().copied().collect();
     let mut left: HashSet<u32, Bh> = ext.iter().copied().chain(cells.keys().map(|c| 1 << 30 | c)).collect();
     let mut todo = g.roots();
+    todo.extend(crate::wasmlink::roots(g));
     for (on, l) in PARTS { if if on { o.unw } else { o.full } { todo.extend(l.iter().map(|&i| g.uws[i].load(Relaxed)).filter(|&x| x != NONE).map(|x| RINST | x)); } }
     visit(g, cgs, o, fnpos, fnobjs, todo, &mut |t| {
         if t & RINST != 0 && t >> 30 == 0 { return (false, true); }
@@ -198,7 +199,7 @@ fn visit<C: Gen>(g: &G, cgs: &[C], o: &Order, fnpos: &VArr<(u32, u32)>, fnobjs: 
 const PARTS: [(bool, &[usize]); 2] = [(false, &[0, 3, 4]), (true, &[1, 2])];
 /// `all`: the batches and after them the instances that are reachable; `ipos`: the place of each instance there; `lits`: the objects
 /// made for bodies that are reachable.
-pub struct Order { /** Objects that stand for code, and it: those of the program, and those of the image that something refers to. */ pub fnobjs: Vec<(u32, u32)>, pub all: Vec<Batch>, pub lits: Vec<usize>, pub ipos: Vec<u32>, ext: Ext, /** `routines::REPORT`, if anything panics. */ pub report: u32, /** Has the program tables for the unwinder? Only if there is anything to do when something panics. */ pub unw: bool, /** Does it call `unwind_::attempt`? */ pub tries: bool, /** Do panics go through `lib/unwind.rs`, for the hook and what is caught, or the real core? Else the runtime prints them and the program ends. */ pub full: bool }
+pub struct Order { /** Objects that stand for code, and it: those of the program, and those of the image that something refers to. */ pub fnobjs: Vec<(u32, u32)>, pub all: Vec<Batch>, pub lits: Vec<usize>, pub ipos: Vec<u32>, ext: Ext, /** On wasm: fns of an image that code names as themselves, see `Walk::far`. */ pub fars: Vec<u32>, /** `routines::REPORT`, if anything panics. */ pub report: u32, /** Has the program tables for the unwinder? Only if there is anything to do when something panics. */ pub unw: bool, /** Does it call `unwind_::attempt`? */ pub tries: bool, /** Do panics go through `lib/unwind.rs`, for the hook and what is caught, or the real core? Else the runtime prints them and the program ends. */ pub full: bool }
 /// Which fns from `lo` on are referred to; the imported ones are among them. `far`: the imported ones of other crates, in the order of the references: core has some, for `println!`.
 struct Ext { lo: usize, used: Vec<bool>, far: Vec<u32> }
 impl Ext {
@@ -217,7 +218,7 @@ pub fn order<C: Gen>(g: &G, cgs: &[C], batches: &[Batch], fnpos: &VArr<(u32, u32
     let (lit, base) = (*g.nstr1 as usize, g.base.objs as usize);
     let fnobjs = g.fnobjs.lock().unwrap().0.clone();
     let own = fnobjs.len();
-    let mut w = Walk { g, fnpos, insts, miss, base, n: 0, code: fnobjs.iter().copied().collect(), seen: vec![false; g.objs.len()], o: Order { fnobjs, all: batches.to_vec(), lits: vec![], ipos: vec![u32::MAX; g.insts.len()], ext: Ext::new(g), report: NONE, unw: false, tries: false, full: false } };
+    let mut w = Walk { g, fnpos, insts, miss, base, n: 0, code: fnobjs.iter().copied().collect(), seen: vec![false; g.objs.len()], o: Order { fnobjs, all: batches.to_vec(), lits: vec![], ipos: vec![u32::MAX; g.insts.len()], ext: Ext::new(g), fars: vec![], report: NONE, unw: false, tries: false, full: false } };
     let mut lates = g.lates.lock().unwrap().clone();
     lates.sort_unstable();
     for f in lates { w.add(RINST | fnpos[f as usize].1); }
@@ -225,6 +226,7 @@ pub fn order<C: Gen>(g: &G, cgs: &[C], batches: &[Batch], fnpos: &VArr<(u32, u32
     for i in 0..own { let x = w.o.fnobjs[i]; if (x.0 as usize) < lit { w.add(x.1); } }
     if *g.has_static { for f in g.far_exports() { if f & OWN != 0 { reach(g, g.consts[(f & !OWN) as usize].obj as usize, lit, &mut w.seen, &mut w.o.lits); } } w.found(); }
     if base > 1 { for o in base..lit { for r in &g.ob(o).relocs { if (r.1 as usize) < base { reach(g, r.1 as usize, lit, &mut w.seen, &mut w.o.lits); } } } w.found(); }
+    for f in crate::wasmlink::roots(g) { w.add(f); }
     let mut uws = 0;
     let mut i = 0;
     while i < w.o.all.len() {
@@ -275,7 +277,7 @@ impl Walk<'_> {
         let i = g.plain_fn(t) & (RINST - 1);
         if i as usize >= self.o.ipos.len() { self.miss.push(i); return; }
         // `wasmlink` numbers fns in advance.
-        if g.target.arch == crate::target::Arch::Wasm32 && self.fnpos[t as usize].0 != LATE { g.lates.lock().unwrap().push(t); }
+        if g.target.arch == crate::target::Arch::Wasm32 { self.o.fars.push(t); }
         self.fnpos.set(t as usize, (LATE, i));
         self.add(RINST | i);
     }
@@ -319,7 +321,8 @@ impl Around {
         if room && batches[0].start == 0 && total <= c.bytes() {
             let kept = 1 + batches.windows(2).take_while(|w| w[1].worker == by && w[1].start == w[0].end).count();
             let from = batches[kept - 1].end as usize;
-            if kept == batches.len() || c.n - from <= from { return Around { img: Img(unsafe { c.p.sub(crate::macho::HDR) }), kept, by, from, aside: c.cut_tail(from) }; }
+            // The code of an image comes behind that of a small program.
+            if kept == batches.len() || c.n - from <= from { if total > from && total - from < crate::util::HUGE { crate::util::soon_used(unsafe { c.p.add(from) }, total - from); } return Around { img: Img(unsafe { c.p.sub(crate::macho::HDR) }), kept, by, from, aside: c.cut_tail(from) }; }
         }
         let img = reserve(total);
         if threads == 1 { will_fill(img, total); } else { all_used(threads, &[(img, total)]); }
@@ -369,6 +372,18 @@ impl Gaps {
 pub struct Place { /** The objects that may have an address, but for those that stand for code. */ pub objs: Vec<usize>, pub batches: Vec<Batch>, pub bases: Vec<usize>, pub ipos: Vec<u32>, pub extra: usize, pub cstart: usize, pub at: usize, pub text: usize, pub dat: usize, pub dend: usize, pub vend: usize, pub most: usize /* that a static is aligned to, or 0 */, pub oaddr: Vec<u64> }
 /// Large and all zeros: takes no room in the file.
 pub fn zero(o: &Obj) -> bool { o.bytes.len() > 4096 && o.relocs.is_empty() && o.bytes.chunks(64).all(|c| c.iter().fold(0, |a, b| a | b) == 0) }
+/// `MAP=1`: where each fn of the program is, for profiles, as there is no table of symbols. `tools/profile.py` reads it.
+#[cold]
+fn map(g: &G, batches: &[Batch], bases: &[usize], ipos: &[u32], fnpos: &VArr<(u32, u32)>) {
+    let name = |f: u32, args: u32| if f & CLOF != 0 { "closure".to_string() } else if f < NBF { format!("made here {f}") } else { g.fn_path(f, &g.tuple_of(args)) };
+    let put = |at: usize, n: String| eprintln!("MAP {at:x} {n}");
+    for (i, b) in ipos.iter().enumerate() { if *b != u32::MAX { let x = g.insts[i]; put(bases[*b as usize], name(x.f, x.args)); } }
+    let none = g.intern_tuple(&[]);
+    for f in 0..g.fns.len() as u32 {
+        let (b, at) = fnpos[f as usize];
+        if g.fns[f as usize].body != 0 && (b, at) != (0, 0) && b != LATE && (b as usize) < batches.len() && (batches[b as usize].start..batches[b as usize].end).contains(&at) { put(bases[b as usize] + (at - batches[b as usize].start) as usize, name(f, none)); }
+    }
+}
 /// The address of the code `t` (`Reloc::target`); of an imported fn, that of its stub.
 #[inline]
 #[allow(clippy::too_many_arguments)]
@@ -404,6 +419,7 @@ pub fn place(g: &G, o: Order, fnobjs: &[(u32, u32)], fnpos: &VArr<(u32, u32)>, s
     let mut at = s.hdr;
     let mut gaps = Gaps::new(g);
     for b in &batches { at += gaps.next(); bases.push(at); at += (b.end - b.start) as usize; }
+    if std::env::var_os("MAP").is_some() { map(g, &batches, &bases, &ipos, fnpos); }
     let extra = at;
     at += s.extra;
     // Objects: pointer-free, immutable byte strings go to text, the rest to data.

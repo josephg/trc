@@ -1,5 +1,5 @@
 //! Attributes other than those that `collect::attrs` knows by their number: found by text, as they are rare.
-use crate::{collect::*, glob::*, lex::*, mac::{AIUNSAFE, AIUNSTABLE, COVERAGE, MOVELIMIT, RUSTC, SANITIZE, STAGED, SUSPEND}};
+use crate::{collect::*, glob::*, lex::*, mac::{fr, AIUNSAFE, AIUNSTABLE, COVERAGE, MOVELIMIT, RUSTC, SANITIZE, STAGED, SUSPEND}};
 use std::sync::atomic::Ordering::*;
 
 /// Do any two of these have a bit in common?
@@ -106,7 +106,10 @@ pub fn on_top(g: &G, p: u32) -> bool {
 pub fn other(g: &G, p: u32, end: u32, r: &mut u32) {
     let t = g.tok(p);
     // A `$x:meta`, `unsafe(..)`.
-    if t & 63 == k::NTO { return attr(g, p + 1, p + (t >> 6), r); }
+    if t & 63 == k::NTO {
+        if !matches!(g.tok(p + (t >> 6)) >> 6, fr::META | fr::PATH) { fail(p, "expected identifier, found metavariable"); }
+        return attr(g, p + 1, p + (t >> 6), r);
+    }
     if t == kw(s::UNSAFE) {
         if g.tok(p + 1) & 63 != k::LP { fail(p + 1, "expected `(`"); }
         let n = g.tok(p + 2);
@@ -789,7 +792,7 @@ impl G {
     pub fn symbol_fn(&self, n: &str) -> Option<u32> { self.exports.lock().unwrap().iter().find(|x| x.0 & OWN == 0 && self.fns[x.0 as usize].body != 0 && self.linked(self.fns[x.0 as usize].name, x.1) == n).map(|x| x.0) }
     /// What the linker calls something in `G::exports`.
     pub fn exported_name(&self, f: u32) -> &str { let l = self.exports.lock().unwrap(); let n = l.iter().find(|x| x.0 == f).unwrap().1; self.linked(if f & OWN != 0 { self.consts[(f & !OWN) as usize].name } else { self.fns[f as usize].name }, n) }
-    /// For the image of the real std: how many fns and constants there are, then the fns that are only declared but among `names`, each with its `import`. Nothing if one is a static.
+    /// For the image of the real std: how many fns and constants there are, then the fns that are only declared but among `names`, each with its `import`. Nothing if one is a static that is not connected.
     /// And of `exports` all with one of these names.
     fn declared(&self, exports: &[(u32, u32)], names: &std::collections::HashMap<&str, u32, Bh>, lits: &std::collections::HashMap<u32, u32, Bh>) -> [Vec<(u32, u32)>; 2] {
         // What std has for alloc, see `connect`.
@@ -802,9 +805,11 @@ impl G {
             let n = self.link_name(&Func { import, ..*x });
             if names.contains_key(n) || matches!(n, "__rust_alloc_error_handler" | "__rust_no_alloc_shim_is_unstable_v2" | "__rust_alloc" | "__rust_dealloc" | "__rust_realloc" | "__rust_alloc_zeroed") { l.push((i as u32, import)); asked.insert(n); }
         }
-        if (0..self.consts.len()).any(|i| self.consts[i].import != 0 && names.contains_key(self.link_name_of(&self.consts[i]))) { return Default::default(); }
+        if !self.joined() && (0..self.consts.len()).any(|i| self.consts[i].import != 0 && names.contains_key(self.link_name_of(&self.consts[i]))) { return Default::default(); }
         [l, exports.iter().copied().filter(|&(f, lit)| lit == ALLOCATOR || asked.contains(self.linked(if f & OWN != 0 { self.consts[(f & !OWN) as usize].name } else { self.fns[f as usize].name }, lit))).collect()]
     }
+    /// Is this std for wasm, all of whose declarations are connected in the image: it has its libc, which is always the same?
+    fn joined(&self) -> bool { self.all_of_std() && self.target.arch == crate::target::Arch::Wasm32 }
     /// Connects declarations in `extern` blocks with fns of this program that have a name for the linker.
     /// Returns whether there may be some.
     pub fn connect(&self) -> bool {
@@ -815,7 +820,7 @@ impl G {
         let lib = if making || crate::inside() { (0, 0) } else { ds.first().copied().unwrap_or((0, 0)) };
         let known = lib.0 != 0 && l.iter().all(|x| x.0 & !OWN < if x.0 & OWN != 0 { lib.1 } else { lib.0 });
         // Of what is connected in an image: as which it was declared.
-        let mut lits: std::collections::HashMap<u32, u32, Bh> = if known { ds[1..].iter().copied().collect() } else { Default::default() };
+        let mut lits: std::collections::HashMap<u32, u32, Bh> = Default::default();
         if self.short != 0 { for x in l.iter() { if x.0 & OWN == 0 { let f = &self.fns[x.0 as usize]; if f.inl & crate::inline::OUT == 0 { self.fns.at(x.0 as usize).inl |= crate::inline::OUT; } } } }
         let is_open = |x: &Func| x.body == 0 && x.tr == 0 && x.intr != intr::OTHER && x.gt & !GC == 0;
         // A program that declares nothing either: only the names that the library declares are looked up.
@@ -825,15 +830,17 @@ impl G {
         // While the library is made, that is the one that most programs get. The later one of them is made on the other.
         let first = crate::inside() && (self.target.arch != crate::target::Arch::Wasm32 || !self.crates.iter().any(|c| c.name == "panic_unwind" && c.tok < self.base.tok));
         let others: Vec<u32> = self.crates.iter().filter(|c| match c.name.as_str() { "panic_abort" => self.unwind || first, "panic_unwind" => !self.unwind, _ => false }).map(|c| c.root).collect();
-        // Its symbols are weak: any other of the same name counts.
-        let weak = self.crates.iter().find(|c| c.name == "compiler_builtins").map(|c| c.root);
-        for pass in [false, true] { if pass && weak.is_none() { break; } for &(f, lit) in l.iter() {
-            if weak.is_some() && pass != (f & OWN == 0 && f < self.base.fns && weak == Some(self.crate_of(self.fns[f as usize].module))) { continue; }
+        // Their symbols are weak: any other of the same name counts, and those of the first before those of the second.
+        let weak = [crate::wasmlink::CRATE, "compiler_builtins"].map(|n| self.crates.iter().find(|c| c.name == n).map(|c| c.root));
+        let rank = |f: u32| { let (m, old) = if f & OWN != 0 { (self.consts[(f & !OWN) as usize].module, f & !OWN < self.base.consts) } else { (self.fns[f as usize].module, f < self.base.fns) }; if old { let r = Some(self.crate_of(m)); weak.iter().position(|w| *w == r).map_or(0, |i| i + 1) } else { 0 } };
+        for pass in 0..3 { if pass != 0 && weak[pass - 1].is_none() { continue; } for &(f, lit) in l.iter() {
+            if pass != rank(f) { continue; }
             if lit == ALLOCATOR { if self.galloc.swap(f & !OWN, Relaxed) != 0 { fail(self.consts[(f & !OWN) as usize].tok - 1, "cannot define multiple global allocators"); } self.old.mask.fetch_or(crate::pre::GALLOC, Relaxed); continue; }
             if f & OWN != 0 {
                 let x = self.consts.at((f & !OWN) as usize);
-                if x.import != 0 { if !known { x.import = lit | LINK; } continue; }
+                if x.import != 0 { if known { } else if x.import & OWN != 0 { lits.insert(f, lit | LINK); } else { x.import = lit | LINK; } continue; }
                 let n = self.linked(x.name, lit);
+                if pass != 0 { names.entry(n).or_insert(f); continue; }
                 if n == "main" && !self.feat(crate::mac::NOMAIN) || names.insert(n, f).is_some() { fail(x.tok - 1, format!("symbol `{n}` is already defined")); }
                 continue;
             }
@@ -844,17 +851,17 @@ impl G {
             // The std that a `#![no_std]` crate does not have has one too.
             if lit == HANDLER && self.unseen.std != NONE && f < self.base.fns && self.crate_of(x.module) == self.unseen.std && l.iter().any(|y| y.1 == HANDLER && y.0 != f) { continue; }
             let n = self.linked(x.name, lit);
-            if pass { names.entry(n).or_insert(f); continue; }
+            if pass != 0 { names.entry(n).or_insert(f); continue; }
             if n == "main" && !self.feat(crate::mac::NOMAIN) || names.insert(n, f).is_some() { fail(x.sig, if lit == HANDLER { format!("found duplicate lang item `{n}`") } else { format!("symbol `{n}` is already defined") }); }
         } }
         // The crates of the library find each other's symbols only in a program.
         // But its last one has the code of those below, whose signatures are known by now.
-        let (nf, nc) = if !crate::inside() { (self.fns.len(), self.consts.len()) } else if self.old.making { (self.base.fns as usize, self.base.consts as usize) } else { return true };
+        let (nf, nc) = if !crate::inside() || self.joined() { (self.fns.len(), self.consts.len()) } else if self.old.making { (self.base.fns as usize, self.base.consts as usize) } else { return true };
         if making { *self.old.found.lock().unwrap() = self.declared(l, &names, &lits); }
-        for i in if known { &ds[1..] } else { &[] }.iter().map(|x| x.0 as usize).chain(if known { lib.0 as usize } else { 0 }..nf) {
+        for (i, was) in if known { &ds[1..] } else { &[] }.iter().map(|x| (x.0 as usize, Some(&x.1))).chain((if known { lib.0 as usize } else { 0 }..nf).map(|i| (i, None))) {
             let x = &self.fns[i];
             if !is_open(x) { continue; }
-            let import = *lits.get(&(i as u32)).unwrap_or(&x.import);
+            let import = *was.or_else(|| lits.get(&(i as u32))).unwrap_or(&x.import);
             let n = self.link_name(&Func { import, ..*x });
             // The real alloc declares these. They are calls of the global allocator, or of std's fns with the C ABI.
             if self.galloc.load(Relaxed) != 0 || names.contains_key("__rdl_alloc") { if let Some(k) = ["__rust_alloc", "__rust_dealloc", "__rust_realloc", "__rust_alloc_zeroed"].iter().position(|x| *x == n) { let x = self.fns.at(i); (x.body, x.import) = (x.sig, TOALLOC + k as u32); continue; } }
@@ -866,12 +873,13 @@ impl G {
             if self.fns[f as usize].cabi != x.cabi { fail(x.sig, "unsupported: this names a fn of the program that has another ABI"); }
             let old = std::mem::replace(&mut self.fns.at(i).import, f | OWN);
             // Its code is not there yet: `Walk::far` sees to that, but on wasm; and x86-64 calls what is C's through a slot, which is another instruction, unless it was connected when the image was made.
-            if old != f | OWN && i < self.base.fns as usize && f < self.base.fns && match self.target.arch { crate::target::Arch::Wasm32 => true, crate::target::Arch::X64 => x.cabi && old & OWN == 0, _ => false } { self.old.mask.fetch_or(crate::pre::ALL, Relaxed); }
+            // And what the image has connected with something else names that.
+            if old != f | OWN && i < self.base.fns as usize && (old & OWN != 0 || f < self.base.fns && match self.target.arch { crate::target::Arch::Wasm32 => true, crate::target::Arch::X64 => x.cabi, _ => false }) { self.old.mask.fetch_or(crate::pre::ALL, Relaxed); }
         }
         for i in if known { lib.1 as usize } else { 0 }..nc {
             let x = self.consts.at(i);
             if x.import == 0 { continue; }
-            let Some(&f) = names.get(self.link_name_of(x)) else { continue };
+            let Some(&f) = names.get(lits.get(&(i as u32 | OWN)).map_or_else(|| self.link_name_of(x), |l| self.linked(x.name, l & !LINK))) else { continue };
             if f & OWN == 0 { fail(x.tok - 1, "unsupported: this names a fn of the program"); }
             if x.val == 1 { fail(x.tok - 1, "unsupported: `extern_weak` for a static of the program"); }
             if std::mem::replace(&mut x.import, f) != f && i < self.base.consts as usize { self.old.mask.fetch_or(crate::pre::ALL, Relaxed); }

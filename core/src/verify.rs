@@ -42,7 +42,7 @@ pub fn verify(g: &G, b: &Ir, what: &str) {
                 if t >= p { wrong.push(format!("%{p}: uses %{t}, which comes later")); return; }
                 uses[t] += 1;
                 let y = b.insts[t];
-                if matches!(y.op, op::NOP | op::LABEL | op::JMP | op::BRT | op::BRF | op::STORE | op::SET | op::COPY | op::FILL) { wrong.push(format!("%{p}: uses %{t}, which has no value")); }
+                if matches!(y.op, op::NOP | op::WHEN | op::LABEL | op::JMP | op::BRT | op::BRF | op::STORE | op::SET | op::COPY | op::FILL) { wrong.push(format!("%{p}: uses %{t}, which has no value")); }
                 if meet(&idom, &deep, made[t], cur) != made[t] { wrong.push(format!("%{p}: uses %{t}, which is not made on every way")); }
                 if y.x & CROSS != 0 && y.op != op::STORE { let h = y.x & HINT; let l = if h != HINT { Some(h as usize) } else { b.bigcross.iter().find(|c| c.0 as usize == t).map(|c| c.1 as usize) }; if !l.is_some_and(|l| has(l, p) && has(l, t)) { wrong.push(format!("%{p}: uses %{t}, whose local does not reach here")); } else { reach(l.unwrap(), &mut wrong); } }
                 else if (t as u32) < block || (t as u32) < call { wrong.push(format!("%{p}: uses %{t} behind a label or call without a local")); }
