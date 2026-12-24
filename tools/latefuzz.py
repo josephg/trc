@@ -2,6 +2,7 @@
 # tools/latefuzz.py DERUST [-j JOBS] [-s FIRST_SEED] [-n PROGRAMS]: programs in which only a later statement shows what a
 # reference refers to (a `str`, a slice, something thin), compared with rustc. Programs that rustc rejects do not count.
 # With -g: generic fns with a parameter `T: ?Sized`, each called with several sized and unsized types.
+# --flags=-O: options for DERUST.
 # With -d: random traits, supertraits, associated types and impls, all used through `dyn`.
 import argparse, collections, concurrent.futures, os, random, resource, subprocess, sys, tempfile
 HEAD='''use std::mem::{size_of_val, align_of_val};
@@ -190,12 +191,12 @@ def run(cmd, t):
     except subprocess.TimeoutExpired: return 'timeout', b'', b''
     return p.returncode, p.stdout, p.stderr
 def make(seed, gen): r = random.Random(seed); return dynprog(r) if gen == 'd' else prog(r, gen)
-def one(derust, tmp, seed, gen):
+def one(derust, flags, tmp, seed, gen):
     b = os.path.join(tmp, str(seed))
     try:
         with open(b + '.rs', 'w') as f: f.write(make(seed, gen))
         if run(['rustc', '--edition', '2021', '-A', 'warnings', b + '.rs', '-o', b + '.r'], 60)[0] != 0: return seed, 'invalid', ''
-        c, _, e = run([derust, b + '.rs', '-o', b + '.d'], 10)
+        c, _, e = run([derust, *flags, b + '.rs', '-o', b + '.d'], 10)
         if c != 0: return seed, 'rejected', e.decode(errors='replace').split('\n')[0]
         x, y = run([b + '.r'], 10)[:2], run([b + '.d'], 10)[:2]
         return seed, 'same' if x == y else 'DIFFERENT', '' if x == y else f'{x} {y}'
@@ -203,12 +204,12 @@ def one(derust, tmp, seed, gen):
         for e in ('.rs', '.r', '.d'):
             if os.path.exists(b + e): os.remove(b + e)
 def main():
-    a = argparse.ArgumentParser(); a.add_argument('derust'); a.add_argument('-g', action='store_true'); a.add_argument('-d', dest='g', action='store_const', const='d'); a.add_argument('-j', type=int, default=4); a.add_argument('-s', type=int, default=0); a.add_argument('-n', type=int, default=200); a.add_argument('--show', type=int, help='print the program of a seed')
+    a = argparse.ArgumentParser(); a.add_argument('derust'); a.add_argument('--flags', default=''); a.add_argument('-g', action='store_true'); a.add_argument('-d', dest='g', action='store_const', const='d'); a.add_argument('-j', type=int, default=4); a.add_argument('-s', type=int, default=0); a.add_argument('-n', type=int, default=200); a.add_argument('--show', type=int, help='print the program of a seed')
     a = a.parse_args()
     if a.show is not None: print(make(a.show, a.g)); return
     n = collections.Counter(); bad = 0
     with tempfile.TemporaryDirectory() as tmp, concurrent.futures.ThreadPoolExecutor(a.j) as ex:
-        for seed, k, m in ex.map(lambda s: one(os.path.abspath(a.derust), tmp, s, a.g), range(a.s, a.s + a.n)):
+        for seed, k, m in ex.map(lambda s: one(os.path.abspath(a.derust), a.flags.split(), tmp, s, a.g), range(a.s, a.s + a.n)):
             n[k] += 1
             if k in ('rejected', 'DIFFERENT'):
                 bad += 1

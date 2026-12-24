@@ -152,6 +152,11 @@ def all_steps(setup, changed):
         steps.append((os.path.basename(directory), f"bash {directory}/check.sh {compiler}", {}))
     steps.append(("rejected", only_ok(f"tests/reject.sh {compiler} {rejected}"), {}))
     steps.append(("cut", only_ok(f"tests/chunks.sh {compiler} {cut}"), {}))
+    # Pointers that are thin or fat by instance: no test had what these saw within a few programs. Others for each day.
+    seed = int(time.time()) // 86400 * 1000
+    for mode in ("-g", "-d"):
+        for name, options in [("", ""), ("-O", "-O")]:
+            steps.append((f"latefuzz{mode}{name}", f"python3 tools/latefuzz.py {compiler} {mode} --flags={options} -j 4 -n 24 -s {seed}", {}))
     return steps + own_steps(compiler, programs)
 
 

@@ -1451,7 +1451,7 @@ impl<'g> Fx<'g> {
     }
     /// Forgets all local types from `n` on, and what is known by them.
     #[inline]
-    fn cut_lt(&mut self, n: usize) { self.lt.truncate(n); if self.projt as usize > n { self.cut_projs(n as u32); } }
+    fn cut_lt(&mut self, n: usize) { self.lt.truncate(n); if self.projt as usize > n { self.cut_projs(n as u32); } if !self.wides.is_empty() { self.first_wide(); } }
     #[cold]
     #[inline(never)]
     fn cut_projs(&mut self, n: u32) { self.projs.retain(|_, v| v.1 & !PARAMS <= n); self.projt = self.projs.values().map(|v| v.1 & !PARAMS).max().unwrap_or(0); }
@@ -4313,7 +4313,8 @@ impl<'g> Fx<'g> {
         if asks { self.oblige_call(f, gv); self.rewatch(); self.poll(false); }
         let e = self.coerce(e, pt);
         let e = self.rv(e);
-        self.push_arg(e);
+        // Thin or fat by instance: such a pointer is in memory.
+        if self.cls(e.ty()) == Cls::Agg { let d = self.memlocal(e.ty()); self.put(d, e); self.push_mem(d.p, e.ty()); } else { self.push_arg(e); }
         asks
     }
     /// An error about the number of arguments is at what is called: before the `(` that is still open here.
@@ -5020,7 +5021,7 @@ impl<'g> Fx<'g> {
         let a = self.trref(tr, a);
         self.fuel = FUEL;
         let r = !matches!(self.select(tr, a, 0), Pick::No);
-        self.ltl.truncate(l); self.cut_lt(m); self.cut_env(known.0); self.seenp.truncate(known.1); if !self.wides.is_empty() { self.first_wide(); }
+        self.ltl.truncate(l); self.cut_lt(m); self.cut_env(known.0); self.seenp.truncate(known.1);
         r
     }
     /// Trait `tr` is in scope. Does it only come from globs, to a module that has something else of this name?

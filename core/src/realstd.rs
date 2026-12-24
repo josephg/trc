@@ -322,6 +322,7 @@ fn make(exe: &Path, target: &'static Target, src: &Path, d: &Path, bare: bool, l
     for c in l.iter().filter(|c| c.0 != "std") { let _ = std::fs::remove_file(file(c.0)); }
     // A mistake in the making is not to last.
     crate::image::open(&new.to_string_lossy(), target).map_err(|e| format!("the image of std is not as it should be: {e}"))?;
+    crate::image::renamed(&new.to_string_lossy());
     std::fs::rename(&new, d.join("libstd")).map_err(|e| format!("cannot write to `{}`: {e}", d.display()))
 }
 /// Compiles a crate of the library on the image `on`.
