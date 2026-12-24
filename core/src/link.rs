@@ -369,6 +369,18 @@ impl Gaps {
 pub struct Place { pub batches: Vec<Batch>, pub bases: Vec<usize>, pub ipos: Vec<u32>, pub extra: usize, pub cstart: usize, pub at: usize, pub text: usize, pub dat: usize, pub dend: usize, pub vend: usize, pub most: usize /* that a static is aligned to, or 0 */, pub oaddr: Vec<u64> }
 /// Large and all zeros: takes no room in the file.
 pub fn zero(o: &Obj) -> bool { o.bytes.len() > 4096 && o.relocs.is_empty() && o.bytes.chunks(64).all(|c| c.iter().fold(0, |a, b| a | b) == 0) }
+/// `MAP=1`: where each fn of the program is, for profiles, as there is no table of symbols. `tools/profile.py` reads it.
+#[cold]
+fn map(g: &G, batches: &[Batch], bases: &[usize], ipos: &[u32], fnpos: &VArr<(u32, u32)>) {
+    let name = |f: u32, args: u32| if f & CLOF != 0 { "closure".to_string() } else if f < NBF { format!("made here {f}") } else { g.fn_path(f, &g.tuple_of(args)) };
+    let put = |at: usize, n: String| eprintln!("MAP {at:x} {n}");
+    for (i, b) in ipos.iter().enumerate() { if *b != u32::MAX { let x = g.insts[i]; put(bases[*b as usize], name(x.f, x.args)); } }
+    let none = g.intern_tuple(&[]);
+    for f in 0..g.fns.len() as u32 {
+        let (b, at) = fnpos[f as usize];
+        if g.fns[f as usize].body != 0 && b != LATE && (b as usize) < batches.len() && (batches[b as usize].start..batches[b as usize].end).contains(&at) { put(bases[b as usize] + (at - batches[b as usize].start) as usize, name(f, none)); }
+    }
+}
 /// The address of the code `t` (`Reloc::target`); of an imported fn, that of its stub.
 #[inline]
 #[allow(clippy::too_many_arguments)]
@@ -399,6 +411,7 @@ pub fn place(g: &G, o: Order, fnobjs: &[(u32, u32)], fnpos: &VArr<(u32, u32)>, s
     let mut at = s.hdr;
     let mut gaps = Gaps::new(g);
     for b in &batches { at += gaps.next(); bases.push(at); at += (b.end - b.start) as usize; }
+    if std::env::var_os("MAP").is_some() { map(g, &batches, &bases, &ipos, fnpos); }
     let extra = at;
     at += s.extra;
     // Objects: pointer-free, immutable byte strings go to text, the rest to data.
