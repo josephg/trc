@@ -50,7 +50,8 @@ fn is_ref(t: Ty) -> bool { let m = mods(t); t != NONE && matches!(if m >> 3 != 0
 fn alike(g: &G, s: Ty, t: Ty) -> bool {
     let k = |t: Ty| if t == NONE { 0 } else if mods(t) != 0 { if g.is_fat(t) { 0 } else { g.pk } } else { g.layout(t).kind };
     let (x, y) = (k(s), k(t));
-    (x | y) & FL == 0 && x & 3 == y & 3 && 1 << (x & 3) >= g.pw && x != 0 && y != 0
+    // A body may be taken in where the value is known, and a number of 32 bits is kept by its sign.
+    (x | y) & FL == 0 && x & 3 == y & 3 && 1 << (x & 3) >= g.pw && (x & 3 == 3 || (x ^ y) & 4 == 0) && x != 0 && y != 0
 }
 /// A part of a value may have the type of a reference though it is 0 (`None`): as an integer that is copied.
 fn plain(t: Ty) -> Ty { if is_ref(t) { t::USIZE } else { t } }
