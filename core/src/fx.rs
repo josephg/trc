@@ -593,6 +593,13 @@ impl<'g> Fx<'g> {
     fn want(&mut self, t: u32, what: &str) { if !self.eat(t) { self.err(format!("expected {what}")); } }
     #[cold]
     fn err(&self, m: impl Into<String>) -> ! { fail(self.p, m) }
+    /// Where body `f` was being read, else its name.
+    #[cold]
+    pub fn reached(&self, f: u32) -> u32 {
+        let x = &self.g.fns[f as usize];
+        let t = self.g.tok(x.body);
+        if t & 63 == k::LC && self.p > x.body + 1 && self.p < x.body + (t >> 6) { self.p - 1 } else { x.sig }
+    }
     #[cold]
     fn no_ident(&self) -> ! { if self.p > 0 && self.g.tok(self.p - 1) == k::PATH && self.t() == kw(s::CRATE) { self.err("global paths cannot start with `crate`"); } self.err("expected identifier") }
     fn ident(&mut self) -> u32 { let t = self.t(); if t & 63 != k::IDENT { self.no_ident(); } self.p += 1; t >> 6 }
@@ -3282,7 +3289,7 @@ impl<'g> Fx<'g> {
     /// Does a value of type `t` end in a parameter or associated type that may have no size here?
     fn lacks_size(&mut self, t: Ty) -> bool { let e = self.end_ty(t); !self.g.asks_size(e, &self.env) }
     #[cold]
-    pub(super) fn bad_cast(&self, f: Ty, t: Ty) -> E { let m = format!("invalid cast from `{}` to `{}`", self.tn(f), self.tn(t)); self.err(m) }
+    pub(super) fn bad_cast(&self, f: Ty, t: Ty) -> E { let m = format!("invalid cast from `{}` to `{}`", self.tn(f), self.tn(t)); fail(self.p - 1, m) }
 
     // ------------------------------------------------------------ expressions
     fn mark(&self) -> Mark { Mark { p: self.p, n: self.pos(), x: self.b.extra.len(), bs: self.block_start, dead: self.dead, due: self.due(), recs: if self.dr { self.recs() } else { 0 }, drops: self.b.ndrops, notes: self.bk.l.len() } }
@@ -3837,6 +3844,7 @@ impl<'g> Fx<'g> {
         if self.learn(ty) { return self.field(e, name, idx); }
         if let Some(x) = self.over_deref(e) { return self.field(x, name, idx); }
         self.p -= 1;
+        self.untold(ty, self.p);
         let m = format!("no field `{}` on type `{}`", if idx { name.to_string() } else { self.g.name(name).to_string() }, self.tn(ty)); self.err(m)
     }
     /// Field `fi` of the union of type `ty` at `p + off`. To read it is unsafe, not to assign to it or to a field of it, nor to take its raw address.
@@ -4457,6 +4465,7 @@ impl<'g> Fx<'g> {
         if self.learn(e.ty()) { return self.method(e0, name); }
         if plain || self.g.tsym.raw_get(name) == 0 { if let Some(x) = self.over_deref(e) { return self.method(x, name); } }
         if !plain && self.g.tsym.raw_get(name) != 0 { return self.probe(e0, name, nt); }
+        self.untold(e.ty(), nt);
         fail(nt, format!("no method named `{}` found for type `{}`", self.g.name(name), self.tn(e.ty())))
     }
     /// The one candidate `x` of type `ty`, if no method of a trait can come before it when it is called for a value of type `t`: then `probe` need not look. Else 0.
@@ -4564,6 +4573,7 @@ impl<'g> Fx<'g> {
             if self.incl { self.note_all(p, 0, c); }
             e = E::new(self.mkslice(el), F(p, self.len_val(n)));
         }
+        self.untold(e0.ty(), nt);
         fail(nt, format!("no method named `{}` found for type `{}` in the current scope", self.g.name(name), self.tn(e0.ty())))
     }
     /// Does `.into_iter()` at `tk` not know that `x` is an iterator by value, as that came later: for arrays in 2021, for boxed slices in 2024?
@@ -5356,7 +5366,7 @@ impl<'g> Fx<'g> {
                     ok
                 } else { false };
                 if found && self.unsized_(ty) { self.no_size(ty, self.p - 1); }
-                if !found { self.p -= 1; self.err(format!("no field `{}` on type `{}`", if idx { name.to_string() } else { self.g.name(name).to_string() }, self.tn(ty))); }
+                if !found { self.p -= 1; self.untold(ty, self.p); self.err(format!("no field `{}` on type `{}`", if idx { name.to_string() } else { self.g.name(name).to_string() }, self.tn(ty))); }
             }
             while self.t() & 63 == k::NTC { self.p += 1; }
             if !self.eat(k::DOT) { break; }

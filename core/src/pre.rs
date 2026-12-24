@@ -321,7 +321,7 @@ pub fn make<C: crate::cg::Gen + 'static>(g: &'static G, threads: usize, c: C, ru
     for f in first as usize..g.fns.len() { let x = &g.fns[f]; if x.np == 0 && x.body != 0 && x.of_trait().is_none() { g.instance(f as u32, t::UNIT, 0); } }
     // Generic bodies, for programs to make instances of.
     let mut fx = crate::fx::Fx::new(g);
-    for f in first..g.fns.len() as u32 { let x = &g.fns[f as usize]; if x.body != 0 && (x.np != 0 || x.opaques != 0) { if let Err(mut e) = guard(|| crate::dep_body(g, f, &mut fx)) { fx = fx.anew(); if e.tok == 0 { e.tok = x.sig; } e.tok = g.srcpos(e.tok); errs.push(e); } } }
+    for f in first..g.fns.len() as u32 { let x = &g.fns[f as usize]; if x.body != 0 && (x.np != 0 || x.opaques != 0) { if let Err(mut e) = guard(|| crate::dep_body(g, f, &mut fx)) { fx = fx.anew(); if e.tok == 0 { e.tok = x.sig; } g.locate(&mut e); errs.push(e); } } }
     // And for arguments without a size. What cannot be made is left to the program, if it asks.
     for f in first..g.fns.len() as u32 { let x = &g.fns[f as usize]; if x.body != 0 && x.np != 0 && fx.relaxed_of(f as usize) != 0 && guard(|| crate::wide_ir(g, f, false, &mut fx)).is_err() { fx = fx.anew(); } }
     let (mut c, more) = run(c, i1);

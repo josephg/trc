@@ -360,7 +360,7 @@ pub fn finish(g: &'static G) -> Vec<(CompileError, bool)> {
         if plain { lvl = NAMES[l as usize].1; }
         if lvl == WARN { let w = g.said(&rules, l::warnings, tk); if w != 0 { lvl = w; } else if plain && !lint.all { continue; } }
         let lvl = lvl.min(if lint.cap == 0 { FORBID } else { lint.cap });
-        if lvl >= WARN { r.push((CompileError { tok: tk, msg, at: None }, lvl > WARN)); }
+        if lvl >= WARN { r.push((CompileError { tok: tk, by: 0, msg, at: None }, lvl > WARN)); }
     }
     r
 }

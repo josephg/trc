@@ -400,7 +400,7 @@ fn instances<C: Gen>(g: &'static G, cgs: &Mutex<Vec<(usize, C)>>, out: &VArr<lin
                             if let Some(k) = &better { depends(k.lib); if *DUMP { k.dump(g, "better"); } }
                             c.func(g, better.as_ref().unwrap_or(&b), ins.f == *g.main);
                         });
-                        if let Err(mut e) = e { r.f1 = u32::MAX; fx = None; if e.tok == 0 { e.tok = g.ftok(ins.f); } e.tok = g.srcpos(e.tok); errs.lock().unwrap().push(e); }
+                        if let Err(mut e) = e { r.f1 = u32::MAX; fx = None; if e.tok == 0 { e.tok = g.ftok(ins.f); } g.locate(&mut e); errs.lock().unwrap().push(e); }
                         (r.end, r.r1, r.u1, r.p1) = (c.code().n as u32, c.relocs().len() as u32, c.unw().frs.len() as u32, c.sites().count());
                         out.set(i, r);
                     }
@@ -565,7 +565,7 @@ fn own_body(g: &'static G, f: u32, fx: &mut fx::Fx) -> Result<(), CompileError> 
     }
     let r = guard(|| { fx.func(f as usize); fx.publish(); g.gbodies.set(f as usize, fx.b.keep(g)); if g.fns[f as usize].np == 0 { g.lates.lock().unwrap().push(f); } });
     { let mut l = g.reading.lock().unwrap(); if r.is_ok() { l.0.insert(f, None); } else { l.0.remove(&f); } }
-    r.map_err(|mut e| { if e.tok == 0 { e.tok = g.fns[f as usize].sig; } e })
+    r.map_err(|mut e| { if e.tok == 0 { e.tok = fx.reached(f as u32); } e })
 }
 /// Sees to it that `AType::hid` is there for opaque type `it` of this crate, for a constant or the size of a type.
 #[cold]
@@ -585,13 +585,25 @@ pub fn ask_own(g: &G, it: u32) {
     if let Err(e) = r { std::panic::resume_unwind(Box::new(e)); }
 }
 
+/// What is imported as `main`, else the last token of the root file.
+#[cold]
+fn end_of_root(g: &G) -> u32 {
+    let named = (0..g.imports.len()).map(|i| &g.imports[i]).find(|i| i.module == *g.root && i.name == lex::s::MAIN);
+    if let Some(i) = named { return i.tok; }
+    let Some(first) = g.cut(g.crates.last().map_or(0, |c| c.tok)) else { return 0 };
+    let last = g.files.cuts.iter().filter(|c| c.n != 0 && std::ptr::eq(c.file, first.file)).last();
+    last.map_or(0, |c| c.base + c.n - 1)
+}
 fn report(g: &G, e: &CompileError) { tell(g, "error", e); }
 fn tell(g: &G, level: &str, e: &CompileError) {
     // Without a place: that of the crate.
     let tok = g.srcpos(if e.tok == 0 { g.crates.last().map_or(0, |c| c.tok) } else { e.tok });
     let (file, (line, col)) = match e.at { Some((f, o)) => (&f.path, g.line(f, o)), None => (g.cut(tok).map_or(&g.path, |c| &c.file.path), g.place(tok)) };
     let msg = if tok != 0 && e.at.is_none() && g.tok(tok) == lex::odd::SUFFIX { lex::SUFFIX } else { &e.msg };
-    opts::tell(level, msg, &format!("\n --> {file}:{line}:{col}"));
+    let by = if e.by != 0 { e.by } else { let mut x = CompileError { tok: e.tok, by: 0, msg: String::new(), at: None }; g.locate(&mut x); x.by };
+    if e.at.is_some() || by == tok || by == 0 { return opts::tell(level, msg, &format!("\n --> {file}:{line}:{col}")); }
+    let (own, (l, c)) = (g.cut(by).map_or(&g.path, |c| &c.file.path), g.place(by));
+    opts::tell(level, msg, &format!("\n --> {own}:{l}:{c}\n  in the macro called at {file}:{line}:{col}"));
 }
 /// The types, traits and fns that the compiler knows by number.
 fn builtin(g: &G) {
@@ -822,12 +834,12 @@ fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops
     let defs: Vec<u32> = if g.aliased.load(Relaxed) { (g.base.fns..g.fns.len() as u32).filter(|f| fx::opaque::defines(g, *f)).collect() } else { vec![] };
     if g.aliased.load(Relaxed) {
         let mut fx = fx::Fx::new(g);
-        for &f in &defs { if let Err(mut e) = own_body(g, f, &mut fx) { e.tok = g.srcpos(e.tok); errs.lock().unwrap().push(e); fx = fx.anew(); } else if g.fns[f as usize].np == 0 { fnpos.set(f as usize, (link::LATE, g.instance(f, g.intern_tuple(&[]), 0))); } }
-        if errs.lock().unwrap().is_empty() { if let Err(mut e) = guard(|| { g.undefined(); fx::opaque::check(g, &mut fx); reveal_impls(g); }) { e.tok = g.srcpos(e.tok); errs.lock().unwrap().push(e); } }
-        for t in g.later.lock().unwrap().iter().filter(|t| g.adt(**t).is_some_and(|a| a.np == 0)) { if let Err(mut e) = guard(|| g.layout(*t)) { e.tok = g.srcpos(e.tok); errs.lock().unwrap().push(e); } }
+        for &f in &defs { if let Err(mut e) = own_body(g, f, &mut fx) { g.locate(&mut e); errs.lock().unwrap().push(e); fx = fx.anew(); } else if g.fns[f as usize].np == 0 { fnpos.set(f as usize, (link::LATE, g.instance(f, g.intern_tuple(&[]), 0))); } }
+        if errs.lock().unwrap().is_empty() { if let Err(mut e) = guard(|| { g.undefined(); fx::opaque::check(g, &mut fx); reveal_impls(g); }) { g.locate(&mut e); errs.lock().unwrap().push(e); } }
+        for t in g.later.lock().unwrap().iter().filter(|t| g.adt(**t).is_some_and(|a| a.np == 0)) { if let Err(mut e) = guard(|| g.layout(*t)) { g.locate(&mut e); errs.lock().unwrap().push(e); } }
     }
     if !g.dumps.lock().unwrap().is_empty() && errs.lock().unwrap().is_empty() {
-        errs.lock().unwrap().extend(dump::layouts(g).into_iter().map(|mut e| { e.tok = g.srcpos(e.tok); e }));
+        errs.lock().unwrap().extend(dump::layouts(g).into_iter().map(|mut e| { g.locate(&mut e); e }));
     }
     let cgs: Mutex<Vec<(usize, C)>> = Mutex::new(vec![]);
     let (next1, ready) = (AtomicUsize::new(0), AtomicUsize::new(0));
@@ -846,7 +858,7 @@ fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops
                 for f in batches[i].f0..batches[i].f1 {
                     let x = &g.fns[f as usize];
                     if x.body == 0 || x.np == 0 && !g.is_short(f) || x.opaques != 0 { continue; }
-                    match guard(|| { fx.func(f as usize); fx.publish(); }) { Ok(()) => g.gbodies.set(f as usize, fx.b.keep(g)), Err(mut e) => { if e.tok == 0 { e.tok = g.fns[f as usize].sig; } e.tok = g.srcpos(e.tok); errs.lock().unwrap().push(e); fx = fx.anew(); } }
+                    match guard(|| { fx.func(f as usize); fx.publish(); }) { Ok(()) => g.gbodies.set(f as usize, fx.b.keep(g)), Err(mut e) => { if e.tok == 0 { e.tok = fx.reached(f as u32); } g.locate(&mut e); errs.lock().unwrap().push(e); fx = fx.anew(); } }
                     fnpos.set(f as usize, (link::LATE, 0));
                 }
                 ready.fetch_add(1, Release);
@@ -861,15 +873,15 @@ fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops
             (b.worker, b.start, b.r0, b.u0, b.p0) = ((w + g.old.parts.len()) as u32, c.code().n as u32, c.relocs().len() as u32, c.unw().frs.len() as u32, c.sites().count());
             for f in b.f0..b.f1 {
                 if g.fns[f as usize].body == 0 || defs.contains(&f) { continue; }
-                if check { if let Err(mut e) = guard(|| { fx.func(f as usize); fx.publish(); }) { if e.tok == 0 { e.tok = g.fns[f as usize].sig; } e.tok = g.srcpos(e.tok); errs.lock().unwrap().push(e); fx = fx.anew(); } continue; }
+                if check { if let Err(mut e) = guard(|| { fx.func(f as usize); fx.publish(); }) { if e.tok == 0 { e.tok = fx.reached(f as u32); } g.locate(&mut e); errs.lock().unwrap().push(e); fx = fx.anew(); } continue; }
                 if g.short != 0 && g.fns[f as usize].np != 0 && g.fns[f as usize].opaques == 0 || g.is_short(f) { continue; }
                 if g.fns[f as usize].opaques != 0 {
-                    match own_body(g, f, &mut fx) { Ok(()) => if g.fns[f as usize].np == 0 { fnpos.set(f as usize, (link::LATE, g.instance(f, g.intern_tuple(&[]), 0))); }, Err(mut e) => { e.tok = g.srcpos(e.tok); errs.lock().unwrap().push(e); fx = fx.anew(); } }
+                    match own_body(g, f, &mut fx) { Ok(()) => if g.fns[f as usize].np == 0 { fnpos.set(f as usize, (link::LATE, g.instance(f, g.intern_tuple(&[]), 0))); }, Err(mut e) => { g.locate(&mut e); errs.lock().unwrap().push(e); fx = fx.anew(); } }
                     continue;
                 }
                 if g.fns[f as usize].np != 0 {
                     // Generic: check once, keep the IR; instances are generated later.
-                    match guard(|| { fx.func(f as usize); fx.publish(); }) { Ok(()) => g.gbodies.set(f as usize, fx.b.keep(g)), Err(mut e) => { if e.tok == 0 { e.tok = g.fns[f as usize].sig; } e.tok = g.srcpos(e.tok); errs.lock().unwrap().push(e); fx = fx.anew(); } }
+                    match guard(|| { fx.func(f as usize); fx.publish(); }) { Ok(()) => g.gbodies.set(f as usize, fx.b.keep(g)), Err(mut e) => { if e.tok == 0 { e.tok = fx.reached(f as u32); } g.locate(&mut e); errs.lock().unwrap().push(e); fx = fx.anew(); } }
                     continue;
                 }
                 let r = guard(|| { fx.func(f as usize);
@@ -882,7 +894,7 @@ fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops
                         if l.len() >= 32 { let next = AtomicUsize::new(0); par(spare.min(l.len() / 8), |_| { let mut x = inline::Inl::new(g); loop { let i = next.fetch_add(1, Relaxed); if i >= l.len() { break; } let _ = guard(|| glob::showing(seen, || x.ahead_of(l[i].0, l[i].1))); } }); }
                     }
                     let better = inl.as_mut().and_then(|x| glob::showing(seen, || x.top(f as u32, &fx.b.ir()))); if *DUMP { if let Some(k) = &better { k.dump(g, "better"); } } (i as u32, c.func(g, &better.unwrap_or(fx.b.ir()), f == *g.main).0) });
-                match r { Ok(q) => fnpos.set(f as usize, q), Err(mut e) => { if e.tok == 0 { e.tok = g.fns[f as usize].sig; } e.tok = g.srcpos(e.tok); errs.lock().unwrap().push(e); fx = fx.anew(); } }
+                match r { Ok(q) => fnpos.set(f as usize, q), Err(mut e) => { if e.tok == 0 { e.tok = fx.reached(f as u32); } g.locate(&mut e); errs.lock().unwrap().push(e); fx = fx.anew(); } }
             }
             (b.end, b.r1, b.u1, b.p1) = (c.code().n as u32, c.relocs().len() as u32, c.unw().frs.len() as u32, c.sites().count());
             done.set(i, b);
@@ -894,13 +906,13 @@ fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops
     if *g.has_static && !check && errs.lock().unwrap().is_empty() { if let Err(e) = guard(|| for f in g.far_exports() {
         if f & attr::OWN != 0 { ceval::need(g, (f & !attr::OWN) as usize); } else { fnpos.set(f as usize, (link::LATE, g.instance(f, t::UNIT, 0))); g.lates.lock().unwrap().push(f); }
     }) { errs.lock().unwrap().push(e); } }
-    if let Err(mut e) = guard(|| attrform::forbids(g)) { e.tok = g.srcpos(e.tok); errs.lock().unwrap().push(e); }
-    if let Err(mut e) = guard(|| life::bodies(g)) { e.tok = g.srcpos(e.tok); errs.lock().unwrap().push(e); }
+    if let Err(mut e) = guard(|| attrform::forbids(g)) { g.locate(&mut e); errs.lock().unwrap().push(e); }
+    if let Err(mut e) = guard(|| life::bodies(g)) { g.locate(&mut e); errs.lock().unwrap().push(e); }
     // Last, so that a file that has other errors tells them.
-    if *g.main == u32::MAX && !o.lib && !o.cdylib && !(g.feat(mac::NOMAIN) && g.target.arch == target::Arch::Wasm32) && errs.lock().unwrap().is_empty() { let _ = guard(|| fail(0, if g.modules[*g.root as usize].globs != 0 && g.clash(*g.root, lex::s::MAIN, 1) { "`main` is ambiguous" } else if g.feat(mac::NOMAIN) { "undefined symbol: `main`" } else { "`main` function not found in crate" })).map_err(|e| errs.lock().unwrap().push(e)); }
-    if errs.lock().unwrap().is_empty() && g.atys.len() > g.base.atys as usize { if let Err(mut e) = guard(|| g.endless()) { e.tok = g.srcpos(e.tok); errs.lock().unwrap().push(e); } }
+    if *g.main == u32::MAX && !o.lib && !o.cdylib && !(g.feat(mac::NOMAIN) && g.target.arch == target::Arch::Wasm32) && errs.lock().unwrap().is_empty() { let _ = guard(|| fail(end_of_root(g), if g.modules[*g.root as usize].globs != 0 && g.clash(*g.root, lex::s::MAIN, 1) { "`main` is ambiguous" } else if g.feat(mac::NOMAIN) { "undefined symbol: `main`" } else { "`main` function not found in crate" })).map_err(|e| errs.lock().unwrap().push(e)); }
+    if errs.lock().unwrap().is_empty() && g.atys.len() > g.base.atys as usize { if let Err(mut e) = guard(|| g.endless()) { g.locate(&mut e); errs.lock().unwrap().push(e); } }
     show(true);
-    if errs.lock().unwrap().is_empty() { if let Err(mut e) = guard(|| g.leaked()) { e.tok = g.srcpos(e.tok); errs.lock().unwrap().push(e); } }
+    if errs.lock().unwrap().is_empty() { if let Err(mut e) = guard(|| g.leaked()) { g.locate(&mut e); errs.lock().unwrap().push(e); } }
     let ibatch = &g.pbatch;
     let first = AtomicUsize::new(g.base.insts as usize);
     if errs.lock().unwrap().is_empty() && g.insts.len() > g.base.insts as usize && !check {
@@ -1029,7 +1041,7 @@ fn fn_signatures(g: &'static G, fx: &mut fx::Fx, threads: usize) {
         loop {
             let s = next.fetch_add(256, Relaxed);
             if s >= n { break; }
-            match guard(|| sig_batch(g, &mut fx, s..(s + 256).min(n), true)) { Ok(l) => mine.extend(l), Err(mut e) => { e.tok = g.srcpos(e.tok); errs.lock().unwrap().push(e); } }
+            match guard(|| sig_batch(g, &mut fx, s..(s + 256).min(n), true)) { Ok(l) => mine.extend(l), Err(mut e) => { g.locate(&mut e); errs.lock().unwrap().push(e); } }
         }
         late.lock().unwrap().extend(mine);
     });
@@ -1204,9 +1216,10 @@ fn trait_impl(g: &'static G, fx: &mut fx::Fx, im: &Impl) {
     let b0 = g.bounds.extend(&l);
     for &(n, x, _) in g.items(im) {
         let tx = { let e = g.names.get(TROWN | tr, n); if dk(x) == d::ATYPE { e.ty } else { e.val } };
-        if tx == 0 || dk(tx) != dk(x) { fail(im.ty_tok, format!("`{}` is not a member of trait `{}`", g.name(n), g.name(t.name))); }
+        let at = || match dk(x) { d::FN => g.fns[di(x)].sig - 1, d::CONST => g.consts[di(x)].tok - 1, _ => di(x) as u32 - 1 };
+        if tx == 0 || dk(tx) != dk(x) { fail(at(), format!("`{}` is not a member of trait `{}`", g.name(n), g.name(t.name))); }
         match dk(x) {
-            d::FN => { if own && g.feat(mac::FINALF) && collect::is_final(g, g.fns[di(tx)].sig) { fail(im.ty_tok, format!("cannot override `{}` because it already has a `final` definition in the trait", g.name(n))); } let track = g.fns[di(tx)].track; let f = g.fns.at(di(x)); f.track |= track; (f.self_ty, f.igt, f.b0, f.nb, f.tr) = (ty, im.gt, b0, l.len() as u16, IMPLF | id); }
+            d::FN => { if own && g.feat(mac::FINALF) && collect::is_final(g, g.fns[di(tx)].sig) { fail(at(), format!("cannot override `{}` because it already has a `final` definition in the trait", g.name(n))); } let track = g.fns[di(tx)].track; let f = g.fns.at(di(x)); f.track |= track; (f.self_ty, f.igt, f.b0, f.nb, f.tr) = (ty, im.gt, b0, l.len() as u16, IMPLF | id); }
             d::CONST => { let c = g.consts.at(di(x)); (c.self_ty, c.igt, c.b0, c.nb, c.tr, c.np) = (ty, im.gt, b0, l.len() as u32, IMPLF | id, np); }
             _ => {}
         }

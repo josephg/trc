@@ -1,6 +1,6 @@
 //! Resolves `use` declarations, in rounds: first what each import finds, given what is known so far, then the results are entered, both in
 //! parallel. What an import finds in a round does not depend on the others in it, so the order of work does not matter.
-use crate::{glob::*, lex::*, mac::MACSYM, par};
+use crate::{glob::*, lex::*, mac::{opens, MACSYM}, par};
 
 /// Not known yet: something that is not resolved could still turn up under the name, or hide what is there.
 const WAIT: Def = NONE;
@@ -121,6 +121,18 @@ impl Open {
     }
     fn nothing(&self) -> bool { self.found.iter().all(|x| matches!(*x, 0 | NO)) }
     fn done(&self, g: &G) -> bool { self.found[0] != 0 && (self.found[1] != 0 || g.imports[self.i as usize].flags & TYPE_ONLY != 0) }
+}
+/// The item behind `im` in the same block that has its name, else the import.
+#[cold]
+fn later(g: &G, im: &Import) -> u32 {
+    let mut q = im.tok;
+    while !matches!(g.tok(q) & 63, k::SEMI | k::EOF) { q += 1; }
+    while !matches!(g.tok(q) & 63, k::RC | k::EOF) {
+        let t = g.tok(q);
+        if t == tok(k::IDENT, im.name) && (g.tok(q - 1) & 63 == k::KW || g.tok(q - 1) & 63 == k::IDENT && g.name(g.tok(q - 1) >> 6) == "union") { return q; }
+        q += if opens(t) { (t >> 6) + 1 } else { 1 };
+    }
+    im.tok
 }
 impl Imports {
     /// Resolves as many as possible. `fin`: all other names are known.
@@ -251,7 +263,7 @@ impl Imports {
         let key = |i: u32| { let im = &g.imports[i as usize]; (im.module, im.name) };
         let last = |i: u32| (0..self.n as u32).rev().find(|j| key(*j) == key(i) && g.imports[*j as usize].flags & GLOB == 0).unwrap();
         let i = bad.iter().map(|i| last(*i)).min().unwrap();
-        fail(g.imports[i as usize].tok, format!("`{}` is defined multiple times", g.name(g.imports[i as usize].name)))
+        fail(later(g, &g.imports[i as usize]), format!("`{}` is defined multiple times", g.name(g.imports[i as usize].name)))
     }
 }
 /// In edition 2015 a path begins in the root of the crate, which has other crates only by `extern crate`.

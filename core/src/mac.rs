@@ -972,7 +972,7 @@ pub struct X<'g> {
     /// Per variable: where the transcriber is, (level, index).
     at: Vec<(u32, u32)>,
     /// Expansions being read, one within the other.
-    pub depth: u32,
+    pub depth: u32, marks: bool,
     pub locals: Vec<LocalMac>,
     /// Contexts of expansions of these that say `GLOBAL`: position, index in `locals`.
     home_of: Vec<(u32, u32)>,
@@ -990,7 +990,7 @@ pub struct X<'g> {
     known: Box<[Cell<((u32, u32, u32), *const Macro)>]>,
 }
 impl<'g> X<'g> {
-    pub fn new(g: &'g G) -> Self { X { g, base: 0, end: 0, pos: 0, start: 0, call: 0, notes: vec![], cur: vec![], nxt: vec![], bb: vec![], ev: vec![], order: vec![], lv: vec![], reps: vec![], at: vec![], depth: 0, locals: vec![], home_of: vec![], module: 0, live: 0, scope: None, until: NONE, first: false, expr: false, home: Cell::new((NONE, false)), uses: vec![], known: vec![Cell::new(((NONE, 0, 0), std::ptr::null())); KNOWN].into() } }
+    pub fn new(g: &'g G) -> Self { X { g, base: 0, end: 0, pos: 0, start: 0, call: 0, notes: vec![], cur: vec![], nxt: vec![], bb: vec![], ev: vec![], order: vec![], lv: vec![], reps: vec![], at: vec![], depth: 0, marks: false, locals: vec![], home_of: vec![], module: 0, live: 0, scope: None, until: NONE, first: false, expr: false, home: Cell::new((NONE, false)), uses: vec![], known: vec![Cell::new(((NONE, 0, 0), std::ptr::null())); KNOWN].into() } }
     /// Forgets all expansions.
     #[inline]
     pub fn reset(&mut self) { self.pos = self.base; self.depth = 0; self.home.set((NONE, false)); self.notes.clear(); if !self.locals.is_empty() { self.locals.clear(); self.home_of.clear(); } }
@@ -1037,6 +1037,9 @@ impl<'g> X<'g> {
         for i in 0..old { let (q, mut w) = (self.start + i, self.g.sidew(self.start + i)); if w & CTX != 0 && w & !CTX >= self.start && w & !CTX < self.pos { w += new - self.start; } self.set(new + i, self.g.tok(q), w); }
         (self.base, self.start, self.pos, self.end) = (new, new, new + old, new + size as u32);
     }
+    /// The `side` word for the token at `s` of the arguments.
+    #[inline]
+    fn from(&self, s: u32) -> u32 { if s < X0 || self.marks { s } else { self.g.sidew(s) } }
     /// Writes a token that belongs to the first context of this expansion.
     #[inline]
     fn own1(&mut self, t: u32) { self.need(1); self.set(self.pos, t, CTX | self.start); self.pos += 1; }
@@ -1260,6 +1263,15 @@ impl<'g> X<'g> {
         }
         fail(call, format!("no rules of `{}` expected these arguments", self.g.name(m.name)))
     }
+    /// Expands the call of `m`, which has no `ctxs`: then with `marks` all that it writes has the place it is from as `side` word.
+    #[cold]
+    fn expand_marked(&mut self, m: &Macro, call: u32, (open, end): (u32, u32), ctxs: &[u32]) -> Option<(u32, u32)> {
+        let arm = m.arms.iter().find(|arm| self.run(arm, open + 1, end, call))?;
+        self.begin(call, GLOBAL, m.open, ctxs);
+        self.at.resize(arm.vars.len(), (0, 0));
+        self.write(m, arm, 0, arm.out.len());
+        Some(self.done(ctxs.len()))
+    }
     fn event(&mut self, prev: u32, what: u32, a: u32, b: u32) -> u32 { self.ev.push(Ev { prev, what, a, b }); self.ev.len() as u32 - 1 }
     /// Matches `s..e` against one rule, like rustc: all ways at once, but only one of them may meet a fragment.
     fn run(&mut self, arm: &Arm, s: u32, e: u32, call: u32) -> bool {
@@ -1356,8 +1368,8 @@ impl<'g> X<'g> {
     }
 
     // ------------------------------------------------------------ transcription
-    /// The `side` word for the token at `q` of the macro's body.
-    fn own(&self, m: &Macro, q: u32) -> u32 { if m.ctxs.len() == 1 { return CTX | self.start; } let w = self.g.ctx(q); CTX | self.start + 2 * m.ctxs.iter().position(|c| *c == w).unwrap() as u32 }
+    /// The `side` word for the token at `q` of the macro's body; see also `expand_marked`.
+    fn own(&self, m: &Macro, q: u32) -> u32 { if m.ctxs.len() == 1 { return CTX | self.start; } if m.ctxs.is_empty() { return q; } let w = self.g.ctx(q); CTX | self.start + 2 * m.ctxs.iter().position(|c| *c == w).unwrap() as u32 }
     fn write(&mut self, m: &Macro, arm: &Arm, mut i: usize, end: usize) {
         while i < end {
             match arm.out[i] {
@@ -1487,15 +1499,15 @@ impl<'g> X<'g> {
         let n = e - s;
         self.need(n);
         let g = self.g;
-        if n == 1 { let t = g.tok(s); self.meet(t); self.set(self.pos, norm(t), if s < X0 { s } else { g.sidew(s) }); self.pos += 1; return; }
+        if n == 1 { let t = g.tok(s); self.meet(t); self.set(self.pos, norm(t), self.from(s)); self.pos += 1; return; }
         self.meet(if n == 0 { 0 } else { g.tok(s) });
-        if s < X0 { self.set_all(s, n, |i| std::array::from_fn(|j| s + (i + j) as u32)); } else { self.set_all(s, n, |i| unsafe { (g.side.add(s as usize + i) as *const Block).read_unaligned() }); }
+        if s < X0 || self.marks { self.set_all(s, n, |i| std::array::from_fn(|j| s + (i + j) as u32)); } else { self.set_all(s, n, |i| unsafe { (g.side.add(s as usize + i) as *const Block).read_unaligned() }); }
     }
     fn wrapped(&mut self, s: u32, e: u32, kind: u32) { let at = self.pos - self.start; self.own1(k::NTO); self.copy(s, e); self.close(at, tok(k::NTC, kind)); }
     fn fragment(&mut self, a: u32, b: u32, kind: u32, mode: u32) {
         let g = self.g;
         let (s, e) = (a & !HALF, b & !HALF);
-        if a & HALF != 0 { let w = if s < X0 { s } else { g.sidew(s) }; return self.push(match g.tok(s) { k::GE => k::EQ, k::SHREQ => k::GE, _ => k::GT }, w); }
+        if a & HALF != 0 { let w = self.from(s); return self.push(match g.tok(s) { k::GE => k::EQ, k::SHREQ => k::GE, _ => k::GT }, w); }
         if b & HALF != 0 {
             // It ends in the middle of a `>>`.
             if mode & INARG != 0 { let at = self.pos - self.start; self.own1(k::NTO); self.copy(s, e); self.own1(k::GT); self.close(at, tok(k::NTC, kind)); }
@@ -1551,7 +1563,7 @@ impl<'g> X<'g> {
         while q < e {
             let t = g.tok(q);
             self.need(1);
-            let w = match m { Some(m) => self.own(m, q), None => if q < X0 { q } else { g.sidew(q) } };
+            let w = match m { Some(m) => self.own(m, q), None => self.from(q) };
             if !opens(t) { self.meet(t); let keep = t & 63 == k::MACID && g.tok(q + 1) == k::BANG && q + 1 < e; self.push(if keep { t } else { norm(t) }, w); q += 1; continue; }
             let c = q + (t >> 6);
             if t & 63 == k::NTO {
@@ -1975,6 +1987,59 @@ impl G {
     pub fn written(&self, mut q: u32) -> u32 {
         while q >= X0 { q = self.writer(q); }
         q
+    }
+    /// Notes where `e` is in the source: in the text of a macro of this crate, and the call.
+    #[cold]
+    pub fn locate(&self, e: &mut crate::glob::CompileError) {
+        if e.by == 0 { e.by = self.text_of(e.tok); }
+        e.tok = self.srcpos(e.tok);
+    }
+    /// Where this crate has the token at `q`: in the innermost macro of its own that wrote it, else in the call.
+    fn text_of(&self, q: u32) -> u32 {
+        let mut p = q;
+        while p >= X0 && p != NONE {
+            let w = self.sidew(p);
+            if w & CTX == 0 { p = w; continue; }
+            let c = w & !CTX;
+            let Some(head) = self.head_of(p) else { return self.srcpos(q) };
+            // Whoever passes on an argument leaves the word that it has.
+            let passed = c > head || self.tok(c) != self.tok(head) || self.sidew(c + 1) != self.sidew(head + 1);
+            let open = self.sidew(head + 1) & !INNER;
+            let of_source = (open >= X0 || open < X0 - PTOKS as u32) && self.own(open);
+            p = match () {
+                _ if open == 0 && passed => self.in_args(p, head),
+                _ if open != 0 && (passed || of_source) => self.in_body(p, head),
+                _ => None,
+            }.unwrap_or(self.tok(head));
+        }
+        p
+    }
+    /// The last of the contexts in front of the expansion that the token at `q` is in.
+    fn head_of(&self, q: u32) -> Option<u32> { (X0..q).rev().find(|h| self.tok(*h) & 63 == 63).map(|h| h - 1) }
+    /// The brackets with the arguments of the call at `q`.
+    fn args_of(&self, mut q: u32) -> (u32, u32) { while !opens(self.tok(q)) { q += 1; } (q, q + (self.tok(q) >> 6)) }
+    /// The token at `q` among the arguments of a macro that the compiler has itself: the first that looks like it.
+    fn in_args(&self, q: u32, head: u32) -> Option<u32> {
+        let (open, end) = self.args_of(self.tok(head));
+        (open + 1..end).find(|p| self.tok(*p) == self.tok(q) && *p >= X0 && self.sidew(*p) == self.sidew(q))
+    }
+    /// From where the macro whose expansion has the token at `q` took it: from its rules or its arguments. An expansion does not note that, so it is
+    /// made once more. `head`: the last of its contexts.
+    fn in_body(&self, q: u32, head: u32) -> Option<u32> {
+        let (call, open) = (self.tok(head), self.sidew(head + 1) & !INNER);
+        let again = || {
+            let mut m = define(self, self.tok(call) >> 6, open, GLOBAL, 0);
+            let ctxs = std::mem::take(&mut m.ctxs);
+            let mut x = X::new(self);
+            x.marks = true;
+            let (first, end) = x.expand_marked(&m, call, self.args_of(call), &ctxs)?;
+            let mut p = first + (q - head - 2);
+            if p >= end || self.tok(p) != self.tok(q) { return None; }
+            // Brackets have no mark.
+            while p >= first && self.sidew(p) & CTX != 0 { p -= 1; }
+            (p >= first).then(|| self.sidew(p))
+        };
+        crate::glob::guard(again).ok().flatten()
     }
     /// The same for one step: from where the last macro has the token at `q`.
     pub fn writer(&self, q: u32) -> u32 { let w = self.sidew(q); if w & CTX == 0 { w } else { match self.sidew((w & !CTX) + 1) & !INNER { 0 => self.tok(w & !CTX), o => o } } }

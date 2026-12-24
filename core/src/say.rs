@@ -57,6 +57,20 @@ impl Fx<'_> {
         let name = match t & 63 { k::IDENT => self.g.name(t >> 6).to_string(), k::INT => (t >> 6).to_string(), k::INTBIG | k::FLOAT => "..".into(), _ => self.err("expected field name") };
         self.err(format!("`{}` has no field named `{name}`", self.tn(ty)))
     }
+    /// If nothing says what type `ty` is: tells it at the variable in front of the `.` before `q`, where that is declared, or else at `q`.
+    #[cold]
+    pub(super) fn untold(&self, ty: Ty, q: u32) {
+        if !self.is_var(ty) || matches!(self.lk(ty), Lt::IntVar | Lt::FloatVar) { return; }
+        fail(self.declared(q - 2).unwrap_or(q), "type annotations needed")
+    }
+    /// Where the variable that is at `q`, not behind another `.`, is declared by a `let` or as the parameter of a closure.
+    fn declared(&self, q: u32) -> Option<u32> {
+        let name = self.g.tok(q);
+        if name & 63 != k::IDENT || self.g.tok(q - 1) == k::DOT { return None; }
+        let first = self.g.fns[self.cur as usize].body;
+        let binds = |p: &u32| self.g.tok(*p) == name && matches!(self.g.tok(p - 1), t if t == kw(s::LET) || t == kw(s::MUT) || t == k::OR);
+        (first + 1..q).rev().find(binds)
+    }
     /// Neither a field nor a method is behind the `.` before the cursor.
     #[cold]
     pub(super) fn no_member(&self, ty: Ty) -> ! {

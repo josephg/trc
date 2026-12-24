@@ -200,11 +200,11 @@ fn text(g: &G, s: usize, e: usize) -> Result<(), LexErr> {
 fn lex_err(g: &G, file: &'static File, p: usize, e: LexErr) -> CompileError {
     let mut buf: Vec<u32> = Vec::with_capacity(file.e - p + 2);
     let e = lex::lex(&g.src[..file.e + PAD], p, file.e, buf.as_mut_ptr(), &g.syms, Some(&mut vec![]), None).err().unwrap_or(e);
-    if e.1 != "unclosed bracket" { return CompileError { tok: 0, msg: e.1.into(), at: Some((file, e.0)) }; }
+    if e.1 != "unclosed bracket" { return CompileError { tok: 0, by: 0, msg: e.1.into(), at: Some((file, e.0)) }; }
     // It shows at the end of the file, but where it opens says more.
     let line = g.src[file.s..e.0].iter().filter(|c| **c == b'\n').count() + 1;
     let last = g.src[p..file.e].iter().rposition(|c| !c.is_ascii_whitespace()).map_or(e.0, |i| p + i);
-    CompileError { tok: 0, msg: format!("this file contains an unclosed delimiter: the `{}` in line {line}", g.src[e.0] as char), at: Some((file, last)) }
+    CompileError { tok: 0, by: 0, msg: format!("this file contains an unclosed delimiter: the `{}` in line {line}", g.src[e.0] as char), at: Some((file, last)) }
 }
 
 /// What came of a file: its chunks, and the number of the first of the files it names.
@@ -342,7 +342,7 @@ fn lex_all(g: &G, first: impl FnOnce() -> Result<(), CompileError> + Send, file:
             match r {
                 Ok((n, x, Ok(w))) => { add(n); loose.push(x); walks.push(w); }
                 Ok((n, _, Err(e))) => { add(n); bad = Some(e); break; }
-                Err(e) => { bad = Some(if one { lex_err(g, file, p, e) } else { CompileError { tok: 0, msg: String::new(), at: None } }); break; }
+                Err(e) => { bad = Some(if one { lex_err(g, file, p, e) } else { CompileError { tok: 0, by: 0, msg: String::new(), at: None } }); break; }
             }
         }
         if one || bad.is_none() && stitch(g.toks as *mut u32, &done, loose) {

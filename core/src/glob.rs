@@ -720,11 +720,11 @@ impl Entry<'_> {
     pub fn release(self, ns: usize) { self.update(ns, |w| if dk(w as u32) != d::IMPORT { None } else if w >> 32 == 1 { Some(0) } else { Some(w - (1 << 32)) }); }
 }
 
-/// `at`: file and offset, if there is no token at the place.
-pub struct CompileError { pub tok: u32, pub msg: String, pub at: Option<(&'static crate::load::File, usize)> }
+/// `at`: file and offset, if there is no token at the place. `by`: where a macro of the crate has the token, else 0 or `tok`.
+pub struct CompileError { pub tok: u32, pub by: u32, pub msg: String, pub at: Option<(&'static crate::load::File, usize)> }
 #[cold]
 pub fn fail(tok: u32, msg: impl Into<String>) -> ! {
-    std::panic::resume_unwind(Box::new(CompileError { tok, msg: msg.into(), at: None }))
+    std::panic::resume_unwind(Box::new(CompileError { tok, by: 0, msg: msg.into(), at: None }))
 }
 
 /// `f()`; what it says of token `from`, or the one before it, is said of `to()`.
@@ -736,7 +736,7 @@ pub fn moved<R>(from: u32, to: impl FnOnce() -> u32, f: impl FnOnce() -> R) -> R
 }
 /// Runs `f`; an error comes back as one.
 pub fn guard<R>(f: impl FnOnce() -> R) -> Result<R, CompileError> {
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).map_err(|e| match e.downcast::<CompileError>() { Ok(c) => *c, Err(e) => { let m = e.downcast_ref::<String>().cloned().or(e.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_default(); CompileError { tok: 0, msg: format!("internal compiler error: {m}"), at: None } } })
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).map_err(|e| match e.downcast::<CompileError>() { Ok(c) => *c, Err(e) => { let m = e.downcast_ref::<String>().cloned().or(e.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_default(); CompileError { tok: 0, by: 0, msg: format!("internal compiler error: {m}"), at: None } } })
 }
 
 thread_local! {

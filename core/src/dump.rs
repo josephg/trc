@@ -73,7 +73,7 @@ pub fn layouts(g: &G) -> Vec<CompileError> {
             let answer = guard(|| layout(g, *item, g.name(g.tok(q) >> 6)));
             show(old);
             errors.push(match answer {
-                Ok(msg) => CompileError { tok: *item, msg, at: None },
+                Ok(msg) => CompileError { tok: *item, by: 0, msg, at: None },
                 Err(e) if e.tok == 0 => CompileError { tok: *item, ..e },
                 Err(e) => e,
             });

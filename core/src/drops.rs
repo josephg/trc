@@ -221,7 +221,7 @@ impl Fx<'_> {
         if !(ptr | elem | fixed) || self.builtin(COPY, ty) != 0 || self.sh(ty) == t::NEVER { return; }
         let t = self.tn(ty);
         if elem { self.err(format!("cannot move out of type `[{t}]`, a non-copy array or slice")); }
-        if ptr { self.err(format!("cannot move out of a value of type `{t}` which is behind a pointer")); }
+        if ptr { fail(self.p.saturating_sub(1), format!("cannot move out of a value of type `{t}` which is behind a pointer")); }
         let o = ri(p) as u32;
         if let Some(c) = (0..self.g.consts.len()).map(|i| &self.g.consts[i]).find(|c| c.kind != 0 && c.obj == o) { self.err(format!("cannot move out of static item `{}`", self.g.name(c.name))); }
     }

@@ -72,7 +72,7 @@ fn from(g: &'static G, todo: Vec<Item>) -> Vec<CompileError> {
         if !w.seen.insert(i) { continue; }
         crate::ceval::ran();
         // Only what a constant says is an error here: all else is found where code is made.
-        if let Err(mut e) = guard(|| w.visit(i)) { w.fx = None; if matches!(i, Item::Const(..)) && crate::ceval::ran() { e.tok = g.srcpos(e.tok); w.errs.push(e); } }
+        if let Err(mut e) = guard(|| w.visit(i)) { w.fx = None; if matches!(i, Item::Const(..)) && crate::ceval::ran() { g.locate(&mut e); w.errs.push(e); } }
     }
     w.errs
 }
