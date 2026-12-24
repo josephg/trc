@@ -91,7 +91,7 @@ pub struct Wasm {
     csig: Option<crate::cabi::CFn>, // of the C fn being called
     cpar: Option<CSig>, // of the C fn being compiled
     seq: Vec<u32>, // the instructions in the order they execute, if that is not theirs
-    trees: tree::Trees, /** Operands that are on the stack early, `EARLY_` in `st`; may what is to be added to them wait? */ early: Vec<(Ref, bool)>,
+    trees: tree::Trees, /** Operands that are on the stack early, `EARLY_` in `st`; may what is to be added to them wait? */ early: Vec<(Ref, bool, u8)>,
 }
 #[inline]
 pub fn wt(k: u8) -> u8 { (k & 3 == 3) as u8 | (k & FL) >> 3 }
@@ -687,17 +687,17 @@ impl Wasm {
         let ins = b.insts[i];
         let r = match ins.op { op::SET => mk(ADDR, ins.a), op::CALL => { let n = (b.extra[ins.b as usize] & NARGS) as usize; b.extra[ins.b as usize + if k == n { 1 } else { 2 + k }] } _ => ins.a };
         let wait = matches!(ins.op, op::SET | op::STORE);
-        let mut off = 0;
+        let (mut off, mut ty) = (0, 255); // only a constant has a type here
         if Self::is_tmp(b, r) {
             let x = self.tmp[ri(r)];
             match x.k { Tk_::Local => self.get(x.n), Tk_::Frame => self.get(self.fp), _ => return }
             off = x.off;
             if off < 0 { self.addi(off); off = 0; }
         } else if rk(r) == ADDR { if self.home[ri(r)] == i32::MAX { return; } self.get(self.fp); off = !self.home[ri(r)]; }
-        else { let ty = if ins.op == op::SUB || ins.op == op::WSUB { wt(self.k(g, b, ins.ty)) } else { I32 }; self.push(b, od(r, ty), false); }
+        else { ty = if ins.op == op::SUB || ins.op == op::WSUB { wt(self.k(g, b, ins.ty)) } else { I32 }; self.push(b, od(r, ty), false); }
         if !wait { self.addi(off); }
         self.st.push(mk(EARLY_, self.early.len() as u32));
-        self.early.push((r, wait && off != 0));
+        self.early.push((r, wait && off != 0, ty));
     }
     /// Gets all operands on the stack in order; those that are pending there already in this order stay. Returns what must still be added to the first.
     fn take(&mut self, b: &Ir, ops: &[Opd]) -> i32 {
@@ -705,13 +705,13 @@ impl Wasm {
         let j = if self.st.is_empty() { 0 } else { loop {
             let mut j = n.min(self.st.len());
             // Only the first can wait for its offset, and the last of those on the stack gets it now.
-            while j > 0 && !(0..j).all(|i| { let t = self.st[self.st.len() - j + i]; ops[i].load == 0 && if rk(t) != EARLY_ { ops[i].r == t && (i == 0 || i + 1 == j || self.tmp[ri(t)].off + ops[i].off == 0) } else { let e = self.early[ri(t)]; e.0 == ops[i].r && ops[i].off == 0 && (!e.1 || i == 0) } }) { j -= 1; }
+            while j > 0 && !(0..j).all(|i| { let t = self.st[self.st.len() - j + i]; ops[i].load == 0 && if rk(t) != EARLY_ { ops[i].r == t && (i == 0 || i + 1 == j || self.tmp[ri(t)].off + ops[i].off == 0) } else { let e = self.early[ri(t)]; e.0 == ops[i].r && (e.2 == 255 || e.2 == ops[i].ty) && ops[i].off == 0 && (!e.1 || i == 0) } }) { j -= 1; }
             match ops[j..].iter().filter(|o| self.pending(b, o.r)).map(|o| self.st.iter().position(|t| *t == o.r).unwrap()).min() { Some(p) => self.spill(p), None => break j }
         } };
         let mut off = 0;
         for i in 0..j {
             let t = self.st[self.st.len() - j + i];
-            if rk(t) == EARLY_ { let (r, wait) = self.early[ri(t)]; if wait { off = if rk(r) == ADDR { !self.home[ri(r)] } else { self.tmp[ri(r)].off }; } if Self::is_tmp(b, r) { self.done(ri(r)); } continue; }
+            if rk(t) == EARLY_ { let (r, wait, _) = self.early[ri(t)]; if wait { off = if rk(r) == ADDR { !self.home[ri(r)] } else { self.tmp[ri(r)].off }; } if Self::is_tmp(b, r) { self.done(ri(r)); } continue; }
             let t = ri(ops[i].r); let o = self.tmp[t].off + ops[i].off; if i == 0 && o >= 0 { off = o; } else if i + 1 == j { self.addi(o); } else if o != 0 { fail(0, "negative offset"); } self.tmp[t].k = Tk_::Dead; self.uses[t] = 0; }
         self.st.truncate(self.st.len() - j);
         for (i, o) in ops.iter().enumerate().skip(j) { let r = self.push(b, *o, i == 0); if i == 0 { off = r; } }
