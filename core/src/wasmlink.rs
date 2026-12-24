@@ -58,7 +58,7 @@ pub fn link(g: &G, cgs: &[Wasm], batches: &[Batch], fnpos: &VArr<(u32, u32)>, mu
     let ends = cells(g, cgs, &o, &mut names);
     if let Some(x) = ends.iter().find(|x| !ENDS.contains(&names[x.1])) { let c = g.cells.lock().unwrap().iter().find(|c| c.0 as usize == x.0).unwrap().1; fail(g.consts[c as usize].tok - 1, format!("undefined symbol `{}`: a wasm module cannot import a static", names[x.1])); }
     let ext: Vec<usize> = externs(g, &o, true).into_iter().map(|f| f as usize).collect();
-    let Order { all, lits, ipos, .. } = o;
+    let Order { all, lits, ipos, fars, .. } = o;
     let wasi = g.target.name == "wasm32-wasip1";
     // Imported fns: those of the runtime, our own, or from outside.
     let rt: Vec<usize> = (g.base.fns as usize..g.fns.len()).filter(|&f| g.modules[g.fns[f].module as usize].parent == *g.files.rt).chain(of_library(g)).collect();
@@ -88,11 +88,10 @@ pub fn link(g: &G, cgs: &[Wasm], batches: &[Batch], fnpos: &VArr<(u32, u32)>, mu
         if i < batches.len() { let mut n = first[i]; for f in b.f0..b.f1 { let q = &g.fns[f as usize]; if q.body != 0 && q.np == 0 && fnpos[f as usize].0 != LATE { fidx[f as usize] = n; n += 1; } } }
         sigs.extend(c.fns[x..y].iter().map(|f| f.1));
     }
-    for &f in g.lates.lock().unwrap().iter() { fidx[f as usize] = first[ipos[fnpos[f as usize].1 as usize] as usize]; }
+    for &f in g.lates.lock().unwrap().iter().chain(&fars) { fidx[f as usize] = first[ipos[fnpos[f as usize].1 as usize] as usize]; }
     for &f in &ext { let n = g.link_name(&g.fns[f]); if let Some(x) = find(n) { fidx[f] = fidx[x]; } else if let Some(i) = OWN.iter().position(|x| *x == n) { fidx[f] = base + i as u32; } }
     if *g.direct == u32::MAX { for f in NBF as usize..g.fns.len() { let x = &g.fns[f]; if x.body == 0 && x.intr == 0 && x.import & crate::attr::OWN != 0 {
         let y = x.import & !crate::attr::OWN;
-        if x.cabi && imported(g, f as u32) != imported(g, y) { fail(x.sig, format!("`{}` has another signature elsewhere: not possible on wasm", g.link_name(x))); }
         fidx[f] = fidx[y as usize];
     } } }
     let help = HELP.map(|h| OWN.iter().position(|o| *o == h).map_or_else(|| find(h).map_or(0, |f| fidx[f]), |i| base + i as u32));

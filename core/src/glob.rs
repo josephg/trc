@@ -2560,7 +2560,7 @@ impl G {
         if x.intr == intr::TRY && self.unwinds { if self.unwind { self.ask_unwind(); } return crate::cg::RPANIC | 2; }
         if x.intr == intr::BEGIN && self.unwinds { return crate::cg::RPANIC | 3; }
         if x.intr == intr::ENDS && self.unwinds { self.ask_unwind(); return crate::cg::RPANIC | 4; }
-        let f = if x.body == 0 && x.import & attr::OWN != 0 { x.import & !attr::OWN } else { f };
+        let f = if x.body == 0 && x.import & attr::OWN != 0 { if x.cabi && f >= self.base.fns && self.target.arch == crate::target::Arch::Wasm32 { crate::wasm::same_types(self, f, x.import & !attr::OWN); } x.import & !attr::OWN } else { f };
         let f = if self.galloc.load(Relaxed) != 0 { self.to_galloc(f) } else { f };
         if f >= self.base.fns && f < *self.dfn0 && !self.is_short(f) || self.fns[f as usize].body == 0 { f } else { RINST | self.instance(f, t::UNIT, 0) }
     }
