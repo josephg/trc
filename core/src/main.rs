@@ -1269,17 +1269,32 @@ fn trait_impl(g: &'static G, fx: &mut fx::Fx, im: &Impl) {
 }
 /// Is trait impl `im` for an associated type? What that is has to be known before anything can find the impl.
 fn for_proj(g: &G, im: &Impl) -> bool { let x = &g.timpls[im.id as usize]; let t = g.trargs(x.tr, &x.args)[0]; mods(t) == 0 && matches!(g.tys[t as usize], Tk::Proj(..)) }
-/// Puts in place of the associated types in the header of trait impl `im` what they are.
-fn plain_head(g: &'static G, fx: &mut fx::Fx, im: &Impl) {
+/// `plain_head` for all of them. What is in one may depend on others, as in `impl A<<X as B<Self>>::T> for S`, where `X` is `B<S>` if another impl makes `S` an `A<Y>`.
+fn plain_heads(g: &'static G, fx: &mut fx::Fx, impls: &[Impl]) {
+    let mut todo: Vec<(&Impl, Ty)> = impls.iter().filter(|im| im.for_tok != 0).map(|im| (im, g.timpls[im.id as usize].args)).filter(|x| g.hasj(x.1)).collect();
+    // Until that is known nobody finds such an impl.
+    for (im, args) in &todo {
+        let x = g.timpls.at(im.id as usize);
+        let mut l = g.trargs(x.tr, args).to_vec();
+        for t in l.iter_mut().skip(1) { if g.hasj(*t) && !g.hasp(*t) { *t = t::NEVER; } }
+        if l.len() > 1 { x.args = g.intern_tuple(&l); }
+    }
+    while !todo.is_empty() {
+        let (n, mut bad) = (todo.len(), None);
+        todo.retain(|(im, args)| match guard(|| plain_head(g, fx, im, *args)) { Ok(()) => false, Err(e) => { bad.get_or_insert(e); true } });
+        if todo.len() == n { std::panic::resume_unwind(Box::new(bad.unwrap())); }
+    }
+}
+/// Puts in place of the associated types in the header of trait impl `im`, whose types are `args`, what they are.
+fn plain_head(g: &'static G, fx: &mut fx::Fx, im: &Impl, args: Ty) {
     let x = g.timpls.at(im.id as usize);
-    if !g.hasj(x.args) { return; }
     fx.reset(); fx.module = im.module;
     if im.gt != 0 { fx.generics(im.gt, 0, false); }
     fx.enter_impl(im, NONE, 0);
     fx.p = im.for_tok + 1;
     let new = for_proj(g, im);
     if new && x.tr == DROP { fail(im.ty_tok, "the `Drop` trait may only be implemented for local structs and enums"); }
-    x.args = fx.nz(x.args);
+    x.args = fx.nz(args);
     if g.hasj(x.args) && g.hasp(x.args) {
         // One of a type with parameters, as far as the bounds of the impl tell.
         let t = fx.head_as_bound(x);
@@ -2090,7 +2105,7 @@ fn signatures(g: &'static G, threads: usize, lib: bool) {
         for (i, im) in impls.iter().enumerate() { if im.for_tok != 0 { fx.lf = 0; impl_types(g, &mut fx, im, im.id as usize); if fx.lf != 0 { g.note_life(0, i); } } }
     }
     *g.ready.get_mut() = 2;
-    if tr { for im in impls { if im.for_tok != 0 { plain_head(g, &mut fx, im); } } }
+    if tr { plain_heads(g, &mut fx, impls); }
     // `impl Bar<<Foo as T>::A>`.
     let l = std::mem::take(&mut *g.selfj.lock().unwrap());
     for x in l { fx.reset(); match dk(x) { d::FN => { let f = g.fns.at(di(x)); (fx.p, fx.module) = (f.sig, f.module); f.self_ty = fx.nz(f.self_ty); } _ => { let c = g.consts.at(di(x)); (fx.p, fx.module) = (c.tok, c.module); c.self_ty = fx.nz(c.self_ty); } } }
