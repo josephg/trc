@@ -349,6 +349,8 @@ def check(args):
         note(f"batch {batch.number}: {commit} has passed everything, {minutes:.0f} minutes")
     else:
         note(f"batch {batch.number}: {commit} FAILED")
+        if not ui_ok:
+            print(f"tests/ui gave no result: see the end of {batch.file('ui.txt')} and {batch.file('ui-real.txt')}")
         show_first_failure(batch.file("check.txt"))
         sys.exit(1)
 

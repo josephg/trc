@@ -803,6 +803,7 @@ impl Fx<'_> {
     /// Variable `i`, if it is one of an enclosing body or its type was not known when it was declared.
     #[cold]
     pub(super) fn slow_var(&mut self, i: u32) -> E {
+        if let Some(l) = &mut self.lnt { l.used(self.g, i as usize, self.p - 1); }
         let mut x = self.vars[i as usize];
         if i < self.vbase {
             if x.v() == Unit { return E::new(x.ty(), Unit); }

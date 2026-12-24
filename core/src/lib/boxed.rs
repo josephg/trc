@@ -5,7 +5,7 @@ pub mod boxed {
     unsafe impl<T: ?Sized + Send, A: Allocator + Send> Send for Box<T, A> {} unsafe impl<T: ?Sized + Sync, A: Allocator + Sync> Sync for Box<T, A> {}
     impl<T: ?Sized, A: Allocator> Unpin for Box<T, A> {}
     // Only frees: what is in the box is dropped by the compiler, which knows whether it is still there. It drops no fields after these fns.
-    #[rustc_drops_only_contents] impl<T: ?Sized, A: Allocator> Drop for Box<T, A> { fn drop(&mut self) { unsafe { let l = Layout::for_value(self.0.as_ref()); if l.size() != 0 { self.1.deallocate(self.0.cast(), l); } ptr::drop_in_place(&mut self.1); } } }
+    #[rustc_drops_only_contents] impl<T: ?Sized, A: Allocator> Drop for Box<T, A> { fn drop(&mut self) { unsafe { let l = Layout::for_value(self.0.as_ref()); if l.size() != 0 { self.1.deallocate(self.0.cast(), l); } } } }
     /// Called instead if all of it is there.
     #[lang = "box_drop"] pub trait BoxDrop { fn whole(&mut self); }
     impl<T: ?Sized, A: Allocator> BoxDrop for Box<T, A> { fn whole(&mut self) { unsafe { let l = Layout::for_value(self.0.as_ref()); ptr::drop_in_place(self.0.as_ptr()); if l.size() != 0 { self.1.deallocate(self.0.cast(), l); } ptr::drop_in_place(&mut self.1); } } }
