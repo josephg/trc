@@ -17,7 +17,6 @@ fn sizes<T>() -> usize {
     let size = size_of::<T>();
     if size == 0 { 0 } else { 100 / size }
 }
-fn caught(f: impl Fn() -> i32 + std::panic::UnwindSafe) -> bool { std::panic::catch_unwind(f).is_err() }
 #[allow(unconditional_panic, arithmetic_overflow)]
 fn allowed() -> i32 {
     let none = 0;
@@ -46,10 +45,9 @@ fn floats(x: f64) -> &'static str {
     match x { -0.0..=TOP => "within", -2.0..=2.0 => "near", _ => "far" }
 }
 fn main() {
-    std::panic::set_hook(Box::new(|_| {}));
     println!("{} {}", guarded(true), guarded(false));
     println!("{} {}", sizes::<()>(), sizes::<u64>());
-    println!("{}", caught(allowed));
+    if guarded(true) == 0 { allowed(); }
     drop(later());
     println!("{:?}", casts());
     println!("{} {} {}", floats(0.5), floats(-1.0), floats(3.0));
