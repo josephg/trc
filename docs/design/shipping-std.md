@@ -67,7 +67,9 @@ Unpacking the last row takes 7 ms with zlib's own code and 55 ms with that of xz
    others itself (`image::bundle`), and bodies are not checked a second time but with `PRE=1`. 0.9 s in place of 1.4 on an M-series Mac [M]. Reading core, signatures and
    writing 140 MB are left, on one core: so the tables are small and in order.
 8. Images that were made twice differ in their numbers, not in what programs get from them [M: 285 programs, three sets of images and none]. Libraries know which images they stand on:
-   after the cache is emptied they must be compiled again, and the compiler says so.
+   after the cache is emptied they must be compiled again, and the compiler says so. With one thread for all crates it takes 2.4 s in place of 1.2 to 1.6 (x86-64, under load) [M],
+   and even then two images differed: not done.
+9. An image that cannot be opened is made again (`realstd::mended`), and a new one is opened before anybody else sees it. Damage in the content of a file whose time is still that in its head is not noticed.
 
 Tests never use the cache of the user: tools/turn.sh (`quiet` and `busy` on the Linux machines), check.sh, quick.py, batch.py, the fuzzers and freebsd_host.sh set `DERUST_CACHE`.
 

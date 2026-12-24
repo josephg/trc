@@ -1318,6 +1318,14 @@ fn link(g: &G, h: &Hole, r: &Filled) -> bool {
     if h.own && h.before(g) != r.head { g.mac.scopes.at(h.scope as usize - 1).2 = r.head; }
     h.own
 }
+/// What was still to be expanded before a call must not have made another macro of its name.
+fn passed(g: &G) {
+    let mut l = std::mem::take(&mut *g.mac.passed.lock().unwrap());
+    l.sort_unstable();
+    for (q, sym, mut h, open) in l {
+        while h != 0 { let x = g.mac.scopes[h as usize - 1]; if x.0 == sym { if g.mac_of(x.1 as usize).open != open { fail(q, format!("`{}` is ambiguous", g.name(sym))); } break; } h = x.2; }
+    }
+}
 /// Takes the entries without a name out of the way: each derive of a foreign macro has one, and most define no macro.
 #[cold]
 fn shorten(g: &G) {
@@ -1576,6 +1584,7 @@ pub fn collect(g: &G, mut chunks: Vec<Chunk>, threads: usize) {
         let m = g.fns[di(f)]; let q = m.sig;
         if !g.feat(NOMAIN) && (di(f) < g.base.fns as usize || g.real_std("rt", "lang_start", 1).is_some() || g.tok(q + (g.tok(q) >> 6) + 1) == k::ARROW || g.has_begin()) { *g.start.get_mut() = g.fns.push(Func { import: 3, body: 0, ..m }); }
     }
+    passed(g);
     if *g.mac.procs { shorten(g); }
     let log = g.mac.log.get_mut();
     if !log.is_sorted_by_key(|x| x.0) { log.sort_by_key(|x| x.0); }

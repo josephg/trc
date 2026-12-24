@@ -327,7 +327,7 @@ fn twice15(g: &G) {
 }
 /// Is there anything else that `sym`, not qualified in module `m`, may mean there, if it comes from a glob import? `own`: the import that asks defines it.
 #[cold]
-fn doubtful(g: &G, m: u32, sym: u32, ns: usize, tok: u32, own: bool) -> bool {
+pub fn doubtful(g: &G, m: u32, sym: u32, ns: usize, tok: u32, own: bool) -> bool {
     if matches!(sym, s::CRATE | s::SELF | s::SUPER | s::UNDERSCORE) { return false; }
     let r15 = g.root15(m);
     let (mut cur, mut found) = (r15.unwrap_or(m), 0);

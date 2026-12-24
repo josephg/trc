@@ -93,6 +93,20 @@ def test_killed(place):
         shutil.rmtree(cache)
 
 
+def test_damaged(place):
+    """An image that cannot be used is made again, and with it what stands on it."""
+    cache = place.path / 'given'
+    place.compile(DERUST_CACHE=cache)
+    image = cache / images(cache)[0] / 'libstd'
+    good = image.stat().st_size
+    for what, content in [('cut', image.read_bytes()[:100000]), ('empty', b''), ('text', b'x' * 100000)]:
+        image.write_bytes(content)
+        said = place.compile(DERUST_CACHE=cache)
+        check('are damaged' in said and 'compiling the library' in said, f'{what}: {said}')
+        check(image.stat().st_size > good * 0.9, f'{what}: still damaged')
+        check(place.compile(DERUST_CACHE=cache) == '', f'{what}: made more than once')
+
+
 def test_old(place):
     """Only images of other builds that nobody has used for a day go, and only if nothing else is with them."""
     library = subprocess.run([place.compiler, '--crate-type', 'lib', 'hello.rs', '-o', 'libcfg_if'], cwd=place.path)
@@ -138,7 +152,7 @@ def main():
     if len(sys.argv) != 2:
         sys.exit(__doc__)
     compiler = os.path.abspath(sys.argv[1])
-    for test in test_places, test_together, test_killed, test_old:
+    for test in test_places, test_together, test_killed, test_damaged, test_old:
         with tempfile.TemporaryDirectory() as directory:
             test(Place(directory, compiler))
     if failures:
