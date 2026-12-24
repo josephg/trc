@@ -112,6 +112,7 @@ impl Fx<'_> {
                 return Some(E::new(ret, F(p, n)));
             }
             intr::SIZE_VAL | intr::ALIGN_VAL => {
+                if self.lacking(ty) && !self.unsized_(ty) { self.no_size(ty, self.p.saturating_sub(1)); }
                 let (a, n) = (self.args[base], self.args.get(base + 1).copied());
                 self.args.truncate(base);
                 if self.dead { return Some(E::new(ret, self.poison(ret))); }

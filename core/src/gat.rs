@@ -36,7 +36,7 @@ impl Fx<'_> {
         let x = g.atys[it as usize];
         let gv = self.gat_args(it, a);
         for b in g.bounds.slice(x.w0 as usize, x.nw as usize) { let args = self.inst(b.args, gv); self.oblige(b.tr, args, tk); }
-        if x.sized { let t = self.inst(t::PARAM0, gv); let t = self.sh(t); if self.unsized_(t) || self.may_open(t) && !g.asks_size(t, &self.env) { self.no_size(t, tk); } }
+        if x.sized { let t = self.inst(t::PARAM0, gv); let t = self.sh(t); if self.lacking(t) || self.may_open(t) && !g.asks_size(t, &self.env) { self.no_size(t, tk); } }
     }
     /// The arguments of the trait and the type's own.
     pub(super) fn own_split(&self, it: u32, a: Ty) -> (Ty, Option<Ty>) { if self.g.atys[it as usize].np == 0 { (a, None) } else { let (a, o) = self.pair(a); (a, Some(o)) } }

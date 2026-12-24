@@ -98,8 +98,7 @@ impl Fx<'_> {
         let mut x = me;
         while mods(x) != 0 { x = self.deref_ty(x).1; }
         if self.is_var(x) { return Pick::Maybe; }
-        // Only safe fns with Rust's own ABI have the `Fn` traits.
-        if match self.lk_any(x) { Lt::FnPtr(l) => marks(&self.elems(l)).1 != 0, Lt::FnDef(f, _) => { let f = &self.g.fns[f as usize]; f.cabi || f.unsaf } _ => false } { return Pick::No; }
+        if match self.lk_any(x) { Lt::FnPtr(l) => marks(&self.elems(l)).1 & 6 != 0, Lt::FnDef(f, _) => { let f = &self.g.fns[f as usize]; f.unsaf || f.vari } _ => false } { return Pick::No; }
         if tr != FNONCE && !self.lend_ok && self.lending(x) { return Pick::No; }
         let want = self.pair(args).1;
         match self.callable(me) { Some((k, p, _)) if k as u32 > tr - FNONCE && self.same(p, want) != 0 => Pick::Builtin, _ => Pick::No }
@@ -402,8 +401,8 @@ impl Fx<'_> {
         if self.may_impl_fn(ty) && self.callable(ty).is_none() { if let Some(r) = self.call_own(e0) { return r; } }
         if self.kctx && !self.past() && !self.g.in_core(self.module) && !matches!(self.lk_any(ty), Lt::FnDef(..)) && !(self.is_param(ty) && self.ctraits() && self.marked_const(ty)) { fail(tk, "cannot call closures and fn pointers in constants and `const fn`s"); }
         let base = self.args.len();
-        let mut vari = false;
-        if let Lt::FnPtr(l) = self.lk_any(ty) { let m = marks(&self.elems(l)).1; vari = m & 4 != 0; if m > 7 && self.g.win_abi(m as usize) { fail(tk, format!("unsupported: a call of an {}fn", abi_text(m))); } if m & 2 != 0 { self.risky("call to unsafe function", tk); } }
+        let (mut vari, mut c) = (false, false);
+        if let Lt::FnPtr(l) = self.lk_any(ty) { let m = marks(&self.elems(l)).1; (vari, c) = (m & 4 != 0, m & 1 != 0); if m > 7 && self.g.win_abi(m as usize) { fail(tk, format!("unsupported: a call of an {}fn", abi_text(m))); } if m & 2 != 0 { self.risky("call to unsafe function", tk); } }
         if let Lt::FnDef(f, a) = self.lk_any(ty) { let gv = self.ltl.len() as u32; let l = self.elems(a); self.ltl.extend(l); return self.call(f as usize, base, 0, ND, gv, NONE); }
         let Some((kind, ps, ret)) = self.callable(ty) else { fail(tk, format!("expected function, found `{}`", self.tn(ty))) };
         if over && kind == 2 { e = self.own(e); }
@@ -427,6 +426,7 @@ impl Fx<'_> {
         if self.p != end { self.err(format!("this function takes {} arguments", ps.len())); }
         self.p += 1;
         self.nostruct = ns;
+        if c { self.fat_args(&ps, base + 1, false); }
         if !self.pending.is_empty() { self.poll(false); self.learn(ret); }
         let ret = self.sh(ret);
         let a = self.b.gargs.len() as u32;
@@ -437,7 +437,7 @@ impl Fx<'_> {
         else if kind == 1 && f != FPTR { self.b.gargs.push(t::UNIT); }
         self.b.gcalls.push((f, a, self.b.gargs.len() as u32 - a));
         if once { self.owe_callee(ty, me); }
-        let r = self.emit_call(GENF | (self.b.gcalls.len() as u32 - 1), ret, base, ND, 1);
+        let r = self.emit_call(GENF | (self.b.gcalls.len() as u32 - 1), ret, base, ND, 1 | (c && mods(ret) != 0 && self.is_fat(ret)) as u32 * 2);
         if once { self.drop_callee(ty, me); }
         r
     }
@@ -723,6 +723,7 @@ impl Fx<'_> {
         inner.clear();
         self.whalf.0 = NOREF;
         let (outer, n0) = (replace(&mut self.b, inner), self.pclos.len());
+        let ghost = replace(&mut self.ghost, false);
         let saved = (replace(&mut self.ret, ret), self.rdst, self.gret, take(&mut self.loopstack), take(&mut self.cx), (self.block_start, self.last_call, self.last_side, self.dead, self.div, self.nostruct, self.cmode, self.kctx), self.tagc, self.bind_base);
         let up = (self.incl, self.fast, self.vbase, { let x = self.npool.pop().unwrap_or_default(); replace(&mut self.notes, x) });
         let about = self.other_body();
@@ -774,7 +775,7 @@ impl Fx<'_> {
         self.whalf.0 = NOREF; self.this_body(about);
         let body = replace(&mut self.b, outer);
         let chains = match outer_d { Some((d, dr)) => { let c = take(&mut self.d.chains); self.d = d; self.dr = dr; c } None => vec![] };
-        (self.ret, self.rdst, self.gret, self.loopstack, self.cx, (self.block_start, self.last_call, self.last_side, self.dead, self.div, self.nostruct, self.cmode, self.kctx), self.tagc, self.bind_base) = saved; self.kclo = kclo;
+        (self.ret, self.rdst, self.gret, self.loopstack, self.cx, (self.block_start, self.last_call, self.last_side, self.dead, self.div, self.nostruct, self.cmode, self.kctx), self.tagc, self.bind_base) = saved; self.ghost = ghost; self.kclo = kclo;
         let used = replace(&mut self.notes, up.3);
         self.npool.push(used);
         (self.incl, self.fast, self.vbase) = (up.0, up.1, up.2);
@@ -808,7 +809,7 @@ impl Fx<'_> {
                 self.raw(op::RET, 0, 0, a, b);
             }
         }
-        self.dead = true;
+        (self.dead, self.ghost) = (true, false);
     }
     /// The place of variable `i` of the enclosing body, a parameter of an `async fn`, which goes into the future even if it is not used.
     pub(super) fn argument(&mut self, i: u32) -> V { let e = self.slow_var(i); if let L(r, _) = e.v() { self.notes.uses.push((r, 0, MOVE_, e.ty())); } e.v() }
@@ -1292,6 +1293,7 @@ impl Fx<'_> {
         for (a, b, tk) in std::mem::take(&mut self.trans) {
             let (a, b) = (self.norm(a, true), self.norm(b, true));
             if a == b || (a | b) & LOCAL != 0 { continue; }
+            self.made_mutable(a, b, tk);
             let param = |t: Ty| t.wrapping_sub(t::PARAM0) < t::NPARAM;
             // Of a pointer it is enough whether what it points to has a length.
             let mut size = |t: Ty| if self.conc(t) && !g.hasj(t) && !g.no_size(t) { Some(g.layout(t).size as u64) } else if mods(t) == 0 { None } else { let p = g.deref(t).1; if self.unsized_(p) { Some(2 * g.pw as u64) } else if self.sizeless(p) { None } else { Some(g.pw as u64) } };

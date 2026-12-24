@@ -79,8 +79,8 @@ const RUSTC_IGNORED: &[&str] = &["allow_const_fn_unstable", "allow_incoherent_im
     "no_implicit_autorefs", "no_implicit_bounds", "no_mir_inline", "no_writable", "non_const_trait_method", "nonnull_optimization_guaranteed", "nounwind", "on_unimplemented", "preserve_ub_checks", "promotable", "pub_transparent", "should_not_be_called_on_const_items",
     "scalable_vector", "show_spans", "simd_monomorphize_lane_limit", "trivial_field_reads"];
 /// Others that rustc has, but for most of its own (`rustc_..`).
-const KNOWN: &[&str] = &["alloc_error_handler", "cfg_accessible", "cfg_eval", "cfi_encoding", "coroutine", "custom_mir", "derive_const", "ffi_const", "ffi_pure", "instruction_set", "patchable_function_entry", "lang", "link_ordinal", "link_section",
-    "linkage", "loop_match", "const_continue", "needs_allocator", "needs_panic_runtime", "no_core", "no_main", "panic_handler", "panic_runtime", "pin_v2", "prelude_import", "proc_macro",
+const KNOWN: &[&str] = &["alloc_error_handler", "cfg_accessible", "cfi_encoding", "coroutine", "custom_mir", "derive_const", "ffi_const", "ffi_pure", "instruction_set", "patchable_function_entry", "lang", "link_ordinal", 
+    "loop_match", "const_continue", "needs_allocator", "needs_panic_runtime", "no_core", "panic_runtime", "pin_v2", "prelude_import", "proc_macro",
     "proc_macro_attribute", "proc_macro_derive", "profiler_runtime", "reexport_test_harness_main", "register_tool", "register_attribute_tool", "register_lint_tool", "test_runner", "thread_local", "compiler_builtins"];
 /// Features that change what a program means without another syntax. All others are accepted: where they matter, what they allow is an error.
 const FEATURES: &[&str] = &["never_type_fallback", "no_core", "ref_pat_eat_one_layer_2024", "ref_pat_eat_one_layer_2024_structural"];
@@ -211,6 +211,15 @@ pub fn other(g: &G, p: u32, end: u32, r: &mut u32) {
         _ if n.strip_prefix("rustc_").is_some_and(|n| RUSTC_IGNORED.contains(&n)) => g.needs(p, crate::mac::RUSTC),
         // Of std: the fns that core and alloc call without knowing them, and what says nothing here or, for `linkage`, only to the linker.
         "panic_handler" | "rustc_std_internal_symbol" if lib => *r |= SYMBOL,
+        "panic_handler" => {
+            placed(g, p, end, FNS);
+            *r |= SYMBOL; mark(g, p, end);
+        }
+        "rustc_main" if !lib => { g.needs(p, crate::mac::RUSTC); mark(g, p, end); }
+        "rustc_must_implement_one_of" if !lib => { g.needs(p, crate::mac::RUSTC); mark(g, p, end); }
+        // Whatever needs to see what a `cfg` leaves sees it anyway.
+        "cfg_eval" => g.needs(p, crate::mac::CFGEVAL),
+        "no_main" => if on_top(g, p) && !lib { g.mac.feats.fetch_or(crate::mac::NOMAIN, Relaxed); }
         // Of assembler, for stack probes. Nothing in Rust names these fns.
         "naked" if lib => *r |= crate::collect::OFF,
         "naked" => {
@@ -233,6 +242,18 @@ pub fn other(g: &G, p: u32, end: u32, r: &mut u32) {
             g.definers.lock().unwrap().push(p + 2);
         }
         "linkage" if lib && &str_bytes(g.lit(value(g, p, end)), 0)[..] == b"extern_weak" => g.weaks.lock().unwrap().push(p),
+        // Of other libraries and programs. What says how names clash is nothing to us, as there is one of each.
+        "linkage" if !lib => {
+            g.needs(p, crate::mac::LINKAGE);
+            placed(g, p, end, FNS | STATIC);
+            if fn_behind(g, end).is_some() && crate::attrform::is_const(g, end) { refuse(g, end, p, "`const fn` are incompatible with the `linkage` attribute"); }
+            match &str_bytes(g.lit(value(g, p, end)), 0)[..] {
+                b"extern_weak" => { g.weaks.lock().unwrap().push(p); mark(g, p, end); }
+                b"available_externally" | b"common" | b"external" | b"internal" | b"linkonce" | b"linkonce_odr" | b"weak" | b"weak_odr" => {}
+                _ => malformed(g, p, end),
+            }
+        }
+        "link_section" if !lib => section(g, p, end),
         "alloc_error_handler" | "ffi_const" | "ffi_pure" | "linkage" | "panic_runtime" | "needs_allocator" | "needs_panic_runtime" | "default_lib_allocator" | "unstable_removed" if lib => {}
         "lang" if lib => {}
         // There is one thread.
@@ -264,6 +285,19 @@ pub fn shows_captures(g: &G, mut q: u32) -> bool {
         q -= 1;
     }
     false
+}
+fn mark(g: &G, p: u32, end: u32) { g.marks.lock().unwrap().push((p, end)); }
+/// `link_section = "..."`: where something is does not matter, but for what is called before `main`. Who asks for the start of a section gets an error, as there is no such symbol.
+#[cold]
+fn section(g: &G, p: u32, end: u32) {
+    let v = str_bytes(g.lit(value(g, p, end)), 0);
+    if v.contains(&0) { fail(p, "`link_section` may not contain null characters"); }
+    if g.target.os == "macos" {
+        let l: Vec<_> = v.split(|c| *c == b',').map(|x| x.trim_ascii()).collect();
+        if l.len() < 2 || l[0].len() > 16 || !(1..=16).contains(&l[1].len()) { fail(p, "invalid Mach-O section specifier"); }
+    }
+    let has = |n: &[u8]| v.windows(n.len()).any(|w| w == n);
+    if [&b"init_array"[..], b"fini_array", b".ctors", b".dtors", b"mod_init_func", b"mod_term_func", b".CRT$", b".init", b".fini"].iter().any(|n| has(n)) { refuse(g, end, p, "unsupported: code that runs before `main`"); }
 }
 /// Calls `f` with where the name is of each attribute in front of the one that `p` is in.
 #[cold]
@@ -544,6 +578,8 @@ pub const RECV: u32 = 2 << INT;
 pub const SIMD: u32 = 4 << INT;
 /// `#[fundamental]`.
 pub const LIKEREF: u32 = 8 << INT;
+/// `type T;` of an `extern` block.
+pub const FOREIGN: u32 = 16 << INT;
 /// What `#[repr(..)]` among the attributes at `p..end` says about `a`.
 #[cold]
 pub fn repr(g: &G, p: u32, end: u32, a: &Adt) -> u32 {
@@ -657,7 +693,7 @@ impl G {
 /// In `G::exports`, in place of a name: the static is the global allocator.
 pub const ALLOCATOR: u32 = u32::MAX - 1;
 /// The same of `#[panic_handler]`.
-const HANDLER: u32 = u32::MAX - 2;
+pub const HANDLER: u32 = u32::MAX - 2;
 /// `Func::import` of what the real alloc declares, which has a body then: does nothing | the four fns of the global allocator, up to `TOALLOC3`.
 pub const NOALLOC: u32 = 5; pub const TOALLOC: u32 = 6; pub const TOALLOC3: u32 = 9;
 pub const OWN: u32 = 1 << 31; const LINK: u32 = 1 << 30; pub const EXT: u32 = 1 << 29;
@@ -741,16 +777,18 @@ impl G {
                 let x = self.consts.at((f & !OWN) as usize);
                 if x.import != 0 { if !known { x.import = lit | LINK; } continue; }
                 let n = self.linked(x.name, lit);
-                if n == "main" || names.insert(n, f).is_some() { fail(x.tok - 1, format!("symbol `{n}` is already defined")); }
+                if n == "main" && !self.feat(crate::mac::NOMAIN) || names.insert(n, f).is_some() { fail(x.tok - 1, format!("symbol `{n}` is already defined")); }
                 continue;
             }
             let x = self.fns.at(f as usize);
             if x.body == 0 { if known { } else if x.import & OWN != 0 { lits.insert(f, lit | LINK); } else { x.import = lit | LINK; } continue; }
             // The real std has two crates for that, with the same names.
             if f < self.base.fns && others.contains(&self.crate_of(x.module)) { continue; }
+            // The std that a `#![no_std]` crate does not have has one too.
+            if lit == HANDLER && self.unseen.std != NONE && f < self.base.fns && self.crate_of(x.module) == self.unseen.std && l.iter().any(|y| y.1 == HANDLER && y.0 != f) { continue; }
             let n = self.linked(x.name, lit);
             if pass { names.entry(n).or_insert(f); continue; }
-            if n == "main" || names.insert(n, f).is_some() { fail(x.sig, format!("symbol `{n}` is already defined")); }
+            if n == "main" && !self.feat(crate::mac::NOMAIN) || names.insert(n, f).is_some() { fail(x.sig, if lit == HANDLER { format!("found duplicate lang item `{n}`") } else { format!("symbol `{n}` is already defined") }); }
         } }
         // The crates of the library find each other's symbols only in a program.
         // But its last one has the code of those below, whose signatures are known by now.
@@ -778,6 +816,7 @@ impl G {
             if x.import == 0 { continue; }
             let Some(&f) = names.get(self.link_name_of(x)) else { continue };
             if f & OWN == 0 { fail(x.tok - 1, "unsupported: this names a fn of the program"); }
+            if x.val == 1 { fail(x.tok - 1, "unsupported: `extern_weak` for a static of the program"); }
             if std::mem::replace(&mut x.import, f) != f && i < self.base.consts as usize { self.old.mask.fetch_or(crate::pre::ALL, Relaxed); }
         }
         true

@@ -189,13 +189,13 @@ impl Fx<'_> {
     pub(super) fn trim_recs(&mut self, n: usize) { self.d.recs.truncate(n); }
     /// Instructions from `n` on are gone.
     pub(super) fn trim_paths(&mut self, n: u32) { self.d.boxes.retain(|q| rk(*q) != TMP || (ri(*q) as u32) < n); for a in &mut self.d.at { if rk(a.0) == TMP && ri(a.0) as u32 >= n { a.0 = NOREF; } } }
-    fn ev(&mut self, o: u8, a: u32, b: u32) { if !self.dead { self.raw(o, 0, 0, a, b); self.d.moved = true; if o == op::MOVEP { self.d.moves += 1; } } }
+    fn ev(&mut self, o: u8, a: u32, b: u32) { if !self.dead || self.ghost { self.raw(o, 0, 0, a, b); self.d.moved = true; if o == op::MOVEP { self.d.moves += 1; } } }
     /// The value at this place is used up by whoever reads it now.
     #[inline]
     pub(super) fn moved(&mut self, p: Ref, off: u32, ty: Ty) { if !self.b.paths.is_empty() || matches!(rk(p), OBJ | TMP) && ty & BASE >= t::NPRIM { self.moved1(p, off, ty); } }
     #[inline(never)]
     fn moved1(&mut self, p: Ref, off: u32, ty: Ty) {
-        if self.dead || !self.nd(ty) { return; }
+        if self.dead && !self.ghost || !self.nd(ty) { return; }
         let q = self.path_of(p, off, ty);
         if q == NONE { return self.unowned(p, off, ty); }
         if self.builtin(COPY, ty) != 2 { self.movable(q); let tk = self.p.saturating_sub(1); self.ev(op::MOVEP, q, tk); }
@@ -326,7 +326,7 @@ impl Fx<'_> {
     }
     /// Emits the drop of the value at `p + off`. It counts as a call.
     pub(super) fn drop_at(&mut self, ty: Ty, p: Ref, off: u32, path: u32, x: u16) {
-        if self.dead { return; }
+        if self.dead && !self.ghost { return; }
         // `states` and `const_drops` want to see a place as it is, also if `safe`: it is read at once.
         let a = if off == 0 { p } else { self.addr(p, off) };
         self.b.ncalls += 1; self.b.ndrops += 1;
@@ -337,7 +337,7 @@ impl Fx<'_> {
     /// The same at once, for all of it.
     pub(super) fn drop_now(&mut self, ty: Ty, p: Ref) { self.drop_at(ty, p, 0, NONE, 0); }
     fn drop_due(&mut self, s: Sch) {
-        if self.dead || s.own != Own::Env && !self.nd(s.ty) { return; }
+        if self.dead && !self.ghost || s.own != Own::Env && !self.nd(s.ty) { return; }
         self.drop_at(s.ty, s.p, s.off, s.path, 0);
         if s.own == Own::Env && !self.coro.own.is_empty() { self.lent_call(FEND); }
         if s.cond { self.ev(op::MOVEP, s.path, NONE); }
@@ -365,7 +365,7 @@ impl Fx<'_> {
     pub(super) fn outlive(&mut self, i: usize) { for k in 0..self.due() { if self.d.sch[k].out == i as u32 + 1 { self.d.sch.at(k).out = 0; } } }
     #[inline(never)]
     fn exit_far(&mut self, m: usize, to: u32) {
-        if self.dead { return; }
+        if self.dead && !self.ghost { return; }
         let mut l: Vec<(u32, usize)> = (m..self.due()).filter(|&i| { let s = &self.d.sch[i]; s.lim > m as u32 && s.out.wrapping_sub(1) >= to }).map(|i| { let x = self.d.sch[i]; (if x.lim != u32::MAX { 2 * x.lim } else if x.tail != u32::MAX { 2 * x.tail + 1 } else { 2 * i as u32 + 2 }, i) }).collect();
         l.sort_unstable();
         let old = self.unw.then(|| self.d.sch.to_vec());
@@ -738,6 +738,7 @@ impl Fx<'_> {
         // Whoever assigns to one finds it there.
         let solid: Vec<bool> = self.b.paths.iter().map(|x| x.ty != NONE && self.solid(self.sh(x.ty))).collect();
         let elem: Vec<bool> = self.b.paths.iter().map(|x| x.par != NONE && { let t = self.sh(self.b.paths[x.par as usize].ty); t != NONE && mods(t) == 0 && matches!(self.lk(t), Lt::Array(..)) }).collect();
+        let (strict, mut ghost, mut ghosts) = (*self.g.strict, false, Vec::<u32>::new());
         let b = &mut self.b;
         let mut inner = vec![false; np];
         for q in 0..np { let p = b.paths[q].par; inner[q] = p != NONE && (solid[p as usize] || inner[p as usize]); }
@@ -759,7 +760,7 @@ impl Fx<'_> {
         let mut entry = vec![0u64; 2 * w];
         for q in 0..np as u32 { let x = b.paths[q as usize]; let on = if x.par == NONE { x.fld == LIVE_IN } else { has(&entry, x.par) }; set(&mut entry[..w], q, on); set(&mut entry[w..], q, !on); }
         let mut nd = 0;
-        let evs: Vec<u32> = (0..b.insts.len() as u32).filter(|&i| { while b.due.get(nd).is_some_and(|d| d.0 < i) { nd += 1; } b.due.get(nd).is_some_and(|d| d.0 == i) || matches!(b.insts[i as usize].op, op::LABEL | op::JMP | op::BRT | op::BRF | op::YIELD | op::RET | op::RETG | op::TRAP | op::INITP | op::MOVEP | op::VARP | op::DROP) }).collect();
+        let evs: Vec<u32> = (0..b.insts.len() as u32).filter(|&i| { while b.due.get(nd).is_some_and(|d| d.0 < i) { nd += 1; } b.due.get(nd).is_some_and(|d| d.0 == i) || matches!(b.insts[i as usize].op, op::LABEL | op::JMP | op::BRT | op::BRF | op::YIELD | op::RET | op::RETG | op::TRAP | op::INITP | op::MOVEP | op::VARP | op::DROP) || strict && b.insts[i as usize].op == op::NOP }).collect();
         let (mut nodes, mut due, mut chain, mut sets): (Vec<Node>, Vec<(u32, u32)>, _, Vec<(Vec<(u32, u32)>, u32)>) = (vec![], vec![], vec![], vec![]);
         let label = |b: &Body, mut l: u32| { while b.labels[l as usize].alias != 0 { l = b.labels[l as usize].alias; } l as usize };
         let mut at = vec![0u64; 2 * w * b.labels.len()];
@@ -874,7 +875,15 @@ impl Fx<'_> {
                 }
                 match x.op {
                     _ if live && !matches!(x.op, op::LABEL | op::JMP | op::BRT | op::BRF | op::YIELD | op::RET | op::RETG | op::TRAP | op::INITP | op::MOVEP | op::VARP | op::DROP) => {}
-                    op::LABEL => { let l = label(b, x.a); if live { join(&mut at, &mut reached, l, &cur); } seen[l] = true; live = reached[l]; cur.copy_from_slice(&at[2 * w * l..2 * w * (l + 1)]); }
+                    op::LABEL => { let l = label(b, x.a); if live { join(&mut at, &mut reached, l, &cur); } seen[l] = true; live = reached[l]; cur.copy_from_slice(&at[2 * w * l..2 * w * (l + 1)]); ghost = false; }
+                    // A branch that is not taken: what would be dropped there, see `mention`.
+                    op::NOP if !live => ghost = x.x == DEADB,
+                    _ if !live && ghost => match x.op {
+                        op::INITP | op::MOVEP => { let on = x.op == op::INITP; let (a, u) = cur.split_at_mut(w); below(x.a, &mut |q| { set(a, q, on); set(u, q, !on); }); }
+                        op::DROP => { if last { let mut there = x.b == NONE; if x.b != NONE { below(x.b, &mut |q| there |= has(&cur, q)); } if there { ghosts.push(i); } late.push((i, NONE)); } if x.b != NONE { let (a, u) = cur.split_at_mut(w); below(x.b, &mut |q| { set(a, q, false); set(u, q, true); }); } }
+                        op::JMP | op::RET | op::RETG | op::TRAP => ghost = false,
+                        _ => {}
+                    }
                     _ if !live => { if last && x.op == op::DROP { late.push((i, NONE)); } }
                     op::JMP | op::BRT | op::BRF | op::YIELD => { let l = label(b, if matches!(x.op, op::JMP | op::YIELD) { x.a } else { x.b }); if join(&mut at, &mut reached, l, &cur) && seen[l] { again = true; } live = x.op != op::JMP; }
                     op::RET | op::RETG | op::TRAP => live = false,
@@ -933,7 +942,7 @@ impl Fx<'_> {
             if q != NONE { let ty = self.b.paths[q as usize].ty; if self.builtin(COPY, ty) == 0 { fail(i & !(1 << 31), format!("use of moved value: a `{}` has been moved out of here", self.tn(ty))); } continue; }
             let x = &mut self.b.insts[i as usize];
             let a = x.a;
-            *x = Inst { op: op::NOP, uses: 0, x: 0, ty: 0, a: 0, b: 0 };
+            *x = if ghosts.contains(&i) { Inst { op: op::NOP, uses: 0, x: DEADD, ty: x.ty, a: 0, b: 0 } } else { Inst { op: op::NOP, uses: 0, x: 0, ty: 0, a: 0, b: 0 } };
             if rk(a) == TMP { let y = &mut self.b.insts[ri(a)]; if y.uses != 255 { y.uses -= 1; } }
             self.b.ncalls -= 1; self.b.ndrops -= 1;
         }
