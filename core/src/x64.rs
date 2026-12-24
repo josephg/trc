@@ -688,7 +688,7 @@ impl Emit for Cg<X64> {
         let f = if target & (3 << 30 | RINST) == 0 { Some(&g.fns[target as usize]).filter(|f| f.body == 0) } else { None };
         // The routines for `f16` and `f128`: core only declares them, but every program gets those of compiler_builtins, and calls them as fns of its own.
         let f = f.filter(|f| !(f.cabi && crate::inside() && g.in_core(f.module) && matches!(g.name(g.modules[f.module as usize].name), "soft_" | "cmp_")));
-        if f.is_some_and(|f| f.import & crate::attr::OWN == 0 && (f.cabi || !crate::inside())) { self.e(0x15ff, 2); } else { self.e(0xe8, 1); } // an imported fn: through its slot; what the crates of the library declare for each other is none
+        if f.is_some_and(|f| if f.import & crate::attr::OWN == 0 { f.cabi || !crate::inside() } else { target < g.base.fns && g.slotted(target) }) { self.e(0x15ff, 2); } else { self.e(0xe8, 1); } // an imported fn: through its slot; what the crates of the library declare for each other is none
         self.relocs.push(Reloc { at: self.code.n as u32, target }); self.e(0, 4);
         // C leaves the upper bits of small results open.
         if let Some(f) = f { let k = if f.ret == t::NEVER { 0 } else { g.layout(g.inner(f.ret)).kind }; if k != 0 && k & 3 < 2 { self.ext(A, A, k); } }

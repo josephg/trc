@@ -144,6 +144,8 @@ def all_steps(setup, changed):
     steps.append(("split", f"python3 tools/split.py {real} -j 4 {shlex.join(all_programs)}", {}))
     steps.append(("routines", f"tools/routines.sh {own} --check", {}))
     steps.append(("crates", f"python3 tests/crates.py tests/crates -j 4 {real}", {}))
+    # The real library has another crate there, which has to be the same with and without checks.
+    steps.append(("crates-wasm", f"python3 tests/crates.py tests/crates -j 4 --target {WASM} {real}", {}))
     steps.append(("procmac", f"python3 tests/procmac.py {own}", {}))
     # Those of the list whose sources are in target/cargo-home/registry/src.
     steps.append(("realcrates", f"python3 tools/realcrates.py {own} -j 4", {}))
