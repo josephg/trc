@@ -107,12 +107,9 @@ impl<'g> Fx<'g> {
     #[inline(never)]
     pub(super) fn mac_rest(&mut self, q: u32, set: bool) -> u32 {
         let (mut a, mut b, after) = self.mac_ahead(q);
-        let a0 = a;
-        while self.g.tok(a) & 63 == k::NTO && a + (self.g.tok(a) >> 6) + 1 == b { (a, b) = (a + 1, b - 1); }
+        while self.g.tok(a) & 63 == k::NTO && a + (self.g.tok(a) >> 6) + 1 == b { if self.g.tok(a + 1) == k::DOT2 && a + 3 == b { self.rest_kind(a, set); } (a, b) = (a + 1, b - 1); }
         let rest = self.g.tok(a) == k::DOT2 && a + 1 == b || self.g.tok(self.call_at(a)) & 63 == k::MACID && { let r = self.mac_rest(a, set); r != 0 && a + r == b };
-        if !rest { return 0; }
-        for q in a0..a { self.rest_kind(q, set); }
-        after - q
+        if rest { after - q } else { 0 }
     }
     /// Does the call of a macro at the cursor, whose name is at `q`, make a pattern that something is assigned to? Then where the `=` is.
     #[cold]

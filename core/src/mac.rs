@@ -1701,6 +1701,8 @@ impl<'g> X<'g> {
             self.push(t & 63, w);
             if t & 63 != k::NTO && q >= s + 2 && g.tok(q - 1) == k::BANG && g.tok(q - 2) & 63 == k::MACID { for j in q + 1..c { self.need(1); let w = self.own(m.unwrap(), j); self.push(g.tok(j), w); } } else { self.flat(q + 1, c, m); }
             self.close(at, g.tok(c));
+            // It is from there too: `stringify!` asks for the space behind it.
+            if m.is_none() { self.set(self.pos - 1, g.tok(c), self.from(c)); }
             q = c + 1;
         }
     }
