@@ -1854,7 +1854,7 @@ impl<'g> Fx<'g> {
         self.enter_const(&k);
         let tk = &g.consts[di(g.names.get(TROWN | im.tr, k.name).val)];
         let want = self.nz(g.subst(tk.ty, g.trargs(im.tr, &im.args)));
-        if want != k.ty { fail(k.tok, format!("const `{}` has an incompatible type for its trait: expected `{}`, found `{}`", g.name(k.name), g.tyname(want), g.tyname(k.ty))); }
+        if want != k.ty && !g.but_marks(want, k.ty) { fail(k.tok, format!("const `{}` has an incompatible type for its trait: expected `{}`, found `{}`", g.name(k.name), g.tyname(want), g.tyname(k.ty))); }
     }
     /// What proves `args: tr`? Binds no inference variable; an impl's arguments are left in `ltl`.
     fn select(&mut self, tr: u32, args: Ty, depth: u32) -> Pick {
@@ -2272,7 +2272,7 @@ impl<'g> Fx<'g> {
         for b in &g.bounds.slice(f.b0 as usize, f.nb as usize)[im.nb as usize..] { /* `[T]: Sized` holds here if the trait says it, though it never does */ if !(self.env.contains(b) || g.hasj(b.args) && { let args = self.nz(b.args); self.env.contains(&Bound { tr: b.tr, args }) } || tf.sized && b.tr == g.lang[La::TSIZED as usize] && b.args == l[0]) { self.prove(b.tr, b.args, f.sig); } }
         for (a, b) in sig {
             let (a, b) = (self.nz(a), self.nz(b));
-            if a != b { bad(&format!("has an incompatible type for its trait: expected `{}`, found `{}`", g.tyname(a), g.tyname(b))); }
+            if a != b && !g.but_marks(a, b) { bad(&format!("has an incompatible type for its trait: expected `{}`, found `{}`", g.tyname(a), g.tyname(b))); }
         }
         self.cut_env(0); self.seenp.clear();
     }
