@@ -332,13 +332,31 @@ impl Fx<'_> {
             k::STR | k::BSTR => self.str_pat(e, self.p, fl),
             k::MACID | k::NTO | k::PATH => self.mac_pat(e, mode, fl),
             k::BANG => self.err("`!` patterns are experimental"),
-            _ => { let (e, _) = self.strip(e, mode); self.range_or_lit(e, fl); }
+            _ => { if t & 63 == k::KW { self.keyword(t); } let (e, _) = self.strip(e, mode); self.range_or_lit(e, fl); }
         }
+    }
+    /// Fails if `t` is a keyword that no pattern begins with.
+    fn keyword(&self, t: u32) {
+        if matches!(t >> 6, s::TRUE | s::FALSE) || t == kw(s::CONST) && self.peek(1) & 63 == k::LC { return; }
+        let name = self.g.name(t >> 6);
+        let reserved = matches!(name, "abstract" | "become" | "do" | "final" | "macro" | "override" | "priv" | "try" | "typeof" | "unsized" | "virtual" | "yield");
+        self.err(format!("expected identifier, found {}keyword `{name}`", if reserved { "reserved " } else { "" }));
+    }
+    /// Fails: a literal, range or path at the cursor for a value of type `ty`, which is no number.
+    #[cold]
+    fn no_number(&self, ty: Ty) -> ! {
+        let name = matches!(self.t() & 63, k::IDENT | k::PATH | k::LT) || self.t() & 63 == k::KW && !matches!(self.t() >> 6, s::TRUE | s::FALSE);
+        if name { self.err("cannot find the constant or variant that this pattern names"); }
+        let ty = self.tn(ty);
+        self.err(format!("mismatched types: expected `{ty}`, found a literal or a range"))
     }
     /// The value of a scrutinee, in a register that all tests can use.
     fn held(&mut self, e: E) -> Ref {
         let e = if self.incl { self.leaf(e) } else { e };
-        let e = self.pre0::<false>(e); let v = self.s(e);
+        let e = self.pre0::<false>(e);
+        let e = self.rv(e);
+        if !matches!(e.v(), S(_)) && !self.dead && !self.is_var(e.ty()) && e.ty() != t::NEVER { self.no_number(e.ty()); }
+        let v = self.s(e);
         if rk(v) == TMP { let l = self.newlocal(e.ty(), 0); self.set(l, v); mk(LOC, l) } else { v }
     }
     /// A literal or path to a constant: its value. The end of a range, or a pattern of its own.

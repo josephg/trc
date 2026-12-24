@@ -314,7 +314,7 @@ fn parts(t: &[u32], s: &[u32], o: &mut Vec<Part>) {
         let paren = n & 31 == W_OPEN;
         let name = |w: u32| matches!(w & 7, W_RAW | W_IDENT);
         let free = |w: u32| w & 7 == W_RAW || w & 7 == W_IDENT && !reserved(&text(w >> 3));
-        let tight = s[i - 1] & CLOSE != 0 && !(name(w) && name(n)) || w & 7 == W_JOINT && punct(n) || is(w, '\'') || is(w, '$') && n & 7 <= W_RAW || is(w, '#') && n & 31 == (W_OPEN | 2 << 3)
+        let tight = s[i - 1] & CLOSE != 0 && !(name(w) && name(n)) || w & 7 == W_JOINT || is(w, '\'') || is(w, '$') && n & 7 <= W_RAW || is(w, '#') && n & 31 == (W_OPEN | 2 << 3)
             || !punct(w) && (is(n, ',') || is(n, ';') || dot(i)) || dot(i - 1) && !punct(n) || free(w) && is(n, '!') || paren && (free(w) || w & 7 == W_IDENT && matches!(&*text(x), "fn" | "Self" | "pub"));
         if !tight { o.push(Part::Space(0)); }
     }
