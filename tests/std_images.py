@@ -1,0 +1,150 @@
+#!/usr/bin/env python3
+"""tests/std_images.py COMPILER : where the images of the real library go, and which of them are removed. See `places`, `image` and `old` in core/src/realstd.rs."""
+import os
+import pathlib
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+
+MARK = 'images of the library of Rust, made by derust\n'
+PROGRAM = 'fn main() { println!("hello"); }'
+DAY = 24 * 3600
+failures = []
+
+
+def check(good, what):
+    if not good:
+        failures.append(what)
+        print(f'std images: {what}')
+
+
+class Place:
+    """A directory for one case, with the program and a compiler that is not beside its build."""
+
+    def __init__(self, directory, compiler):
+        self.path = pathlib.Path(directory)
+        self.compiler = self.path / 'derust'
+        shutil.copy(compiler, self.compiler)
+        (self.path / 'hello.rs').write_text(PROGRAM)
+
+    def start(self, output='hello', **variables):
+        environment = {name: value for name, value in os.environ.items() if name not in ('DERUST_CACHE', 'XDG_CACHE_HOME')}
+        environment.update({name: str(value) for name, value in variables.items()})
+        command = [self.compiler, '--std', 'real', 'hello.rs', '-o', output]
+        return subprocess.Popen(command, cwd=self.path, env=environment, stderr=subprocess.PIPE, text=True)
+
+    def compile(self, **variables):
+        """What it says; the program must be right."""
+        process = self.start(**variables)
+        said = process.communicate(timeout=120)[1]
+        check(process.returncode == 0 and self.run() == 'hello\n', f'no program: {said[:300]}')
+        return said
+
+    def run(self, program='hello'):
+        return subprocess.run([self.path / program], capture_output=True, text=True).stdout
+
+
+def images(directory):
+    return sorted(path.name for path in directory.glob('derust-std-*')) if directory.exists() else []
+
+
+def test_places(place):
+    """DERUST_CACHE comes first, then the cache of the user, then the directory for temporary files."""
+    home, cache, temporary = (place.path / name for name in ('home', 'given', 'temporary'))
+    home.mkdir()
+    temporary.mkdir()
+    said = place.compile(HOME=home, TMPDIR=temporary, DERUST_CACHE=cache)
+    check(len(images(cache)) == 1, 'not in DERUST_CACHE')
+    check('compiling the library' in said and len(said.splitlines()) == 1, f'this should be one line: {said}')
+    check(place.compile(HOME=home, TMPDIR=temporary, DERUST_CACHE=cache) == '', 'it says something the second time')
+    user = home / ('Library/Caches' if sys.platform == 'darwin' else '.cache') / 'derust'
+    check(not user.exists(), "in the user's cache in spite of DERUST_CACHE")
+    place.compile(HOME=home, TMPDIR=temporary)
+    check(len(images(user)) == 1, "not in the user's cache")
+    if sys.platform != 'darwin':
+        place.compile(HOME=home, TMPDIR=temporary, XDG_CACHE_HOME=place.path / 'xdg')
+        check(len(images(place.path / 'xdg/derust')) == 1, 'not in XDG_CACHE_HOME')
+    check(not images(temporary), 'in the directory for temporary files without need')
+    said = place.compile(HOME=home, TMPDIR=temporary, DERUST_CACHE=place.path / 'hello.rs')
+    check('cannot write to' in said and len(images(temporary)) == 1, f'a cache that cannot be written: {said}')
+
+
+def test_together(place):
+    """Several compilers with an empty cache: one makes the images, all programs are right."""
+    cache = place.path / 'given'
+    processes = [place.start(f'hello{i}', DERUST_CACHE=cache) for i in range(4)]
+    said = [process.communicate(timeout=120)[1] for process in processes]
+    check(all(process.returncode == 0 for process in processes), f'together: {said}')
+    check(all(place.run(f'hello{i}') == 'hello\n' for i in range(4)), 'together: a wrong program')
+    check(sum('compiling the library' in text for text in said) == 1, f'together: made more than once: {said}')
+
+
+def test_killed(place):
+    """A compiler that is killed while it makes the images leaves nothing that another one takes for finished."""
+    cache = place.path / 'given'
+    for seconds in 0.1, 0.4, 0.8:
+        process = place.start(DERUST_CACHE=cache)
+        time.sleep(seconds)
+        process.kill()
+        process.communicate()
+        place.compile(DERUST_CACHE=cache)
+        shutil.rmtree(cache)
+
+
+def test_old(place):
+    """Only images of other builds that nobody has used for a day go, and only if nothing else is with them."""
+    library = subprocess.run([place.compiler, '--crate-type', 'lib', 'hello.rs', '-o', 'libcfg_if'], cwd=place.path)
+    check(library.returncode == 0, 'no image to try with')
+    first, cache = place.path / 'first', place.path / 'given'
+    place.compile(DERUST_CACHE=first)
+    target = images(first)[0].removeprefix('derust-std-')[17:]
+    cache.mkdir()
+
+    def make(build, age=2 * DAY, mark=MARK, suffix=''):
+        directory = cache / f'derust-std-{build}-{target}{suffix}'
+        directory.mkdir()
+        shutil.copy(place.path / 'libcfg_if', directory)
+        (directory / 'lock').write_text(mark)
+        os.utime(directory / 'lock', (time.time() - age,) * 2)
+        return directory
+
+    gone = [make('0000000000000001'), make('0000000000000002'), make('0000000000000003', suffix='-O')]
+    shutil.copy(place.path / 'libcfg_if', gone[1] / 'libcore.123-4')  # of a compiler that was killed
+    stay = [make('1000000000000001', age=DAY / 2), make('1000000000000002'), make('1000000000000003'), make('1000000000000004', mark='x\n')]
+    (stay[1] / 'mine.txt').write_text('x')
+    (stay[2] / 'libstd').write_text('no image')
+    stay += [make('10000000000000zz'), make('1000000000000005', suffix='-other')]
+    linked = make('1000000000000006')
+    (linked / 'libcfg_if').rename(place.path / 'away')
+    (linked / 'libcfg_if').symlink_to(place.path / 'away')
+    shutil.copytree(gone[0], place.path / 'real', copy_function=shutil.copy2)
+    link = cache / f'derust-std-1000000000000007-{target}'
+    link.symlink_to(place.path / 'real')
+    before = {path: sorted(entry.name for entry in path.iterdir()) for path in stay + [linked, link]}
+    place.compile(DERUST_CACHE=cache)
+    check(not any(path.exists() for path in gone), 'old images are still there')
+    check(all(path.exists() and sorted(entry.name for entry in path.iterdir()) == names for path, names in before.items()), 'something went that should stay')
+
+    # Use counts, not when they were made.
+    lock = cache / images(first)[0] / 'lock'
+    os.utime(lock, (time.time() - 2 * DAY,) * 2)
+    place.compile(DERUST_CACHE=cache)
+    check(time.time() - lock.stat().st_mtime < 60, 'it is not noted that images are used')
+
+
+def main():
+    if len(sys.argv) != 2:
+        sys.exit(__doc__)
+    compiler = os.path.abspath(sys.argv[1])
+    for test in test_places, test_together, test_killed, test_old:
+        with tempfile.TemporaryDirectory() as directory:
+            test(Place(directory, compiler))
+    if failures:
+        sys.exit(1)
+    print('std images: ok')
+
+
+if __name__ == '__main__':
+    main()
