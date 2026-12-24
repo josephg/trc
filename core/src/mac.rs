@@ -2169,6 +2169,33 @@ impl G {
         if q < X0 { return; }
         if let Ok(p) = guard(|| self.text_of(q)) { if p != e.tok { e.at = self.cut(p).map(|c| (c.file, self.offset(p))); } }
     }
+    /// Where character `n` of the value of the string literal `q` is in the source.
+    #[cold]
+    pub fn within_string(&self, q: u32, n: usize) -> Option<(&'static crate::load::File, usize)> {
+        let cut = self.cut(q)?;
+        let start = self.offset(q);
+        let text = std::str::from_utf8(&self.src[start..cut.e]).ok()?;
+        let quote = text.find('"')?;
+        let raw = text.starts_with('r');
+        if !raw && quote != 0 || raw && text[1..quote].contains(|c| c != '#') { return None; }
+        let mut chars = text[quote + 1..].char_indices().peekable();
+        let mut left = n;
+        while let Some((at, c)) = chars.next() {
+            if !raw && c == '\\' && chars.peek().is_some_and(|x| x.1 == '\n' || x.1 == '\r') {
+                while chars.next_if(|x| x.1.is_ascii_whitespace()).is_some() {}
+                continue;
+            }
+            if left == 0 { return Some((cut.file, start + quote + 1 + at)); }
+            left -= 1;
+            if raw || c != '\\' { continue; }
+            match chars.next()?.1 {
+                'x' => { chars.nth(1)?; }
+                'u' => while chars.next()?.1 != '}' {},
+                _ => {}
+            }
+        }
+        None
+    }
     /// The same as `srcpos`; the name of a macro stands for its whole path.
     #[inline(never)]
     pub fn callpos(&self, q: u32) -> u32 {

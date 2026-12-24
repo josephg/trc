@@ -148,7 +148,10 @@ pub fn other(g: &G, p: u32, end: u32, r: &mut u32) {
         "test" | "bench" | "test_case" => *r |= OFF,
         "no_mangle" | "export_name" | "link_section" if !lib && g.edition_of(p) >= "2024" && !(g.tok(p - 1) & 63 == k::LP && g.tok(p - 2) == kw(s::UNSAFE)) => fail(p, "unsafe attribute used without unsafe"),
         "no_mangle" | "export_name" | "link_name" => { if n != "no_mangle" && str_bytes(g.lit(value(g, p, end)), 0).contains(&0) { fail(p, format!("`{n}` may not contain null characters")); } *r |= SYMBOL; }
-        "rustc_intrinsic" => *r |= INTR,
+        "rustc_intrinsic" => {
+            if !lib && !g.feature("intrinsics") { fail(p, "the `rustc_intrinsic` attribute is used to declare intrinsics as function items: it needs `#![feature(intrinsics)]`"); }
+            *r |= INTR;
+        }
         // The checks of `assert_unsafe_precondition!`: taken in they would leave no room for what they guard.
         "rustc_no_mir_inline" => { g.needs(p, crate::mac::RUSTC); if *r & HELPER == 0 { *r |= NEVER; } }
         "track_caller" => *r |= TRACK,

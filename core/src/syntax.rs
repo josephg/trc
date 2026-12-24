@@ -176,11 +176,11 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
         if t == kw(s::BECOME) || t == kw(s::FOR) && u == k::LT || t == kw(s::MOVE) && u & 63 == k::LP || t == kw(s::TRY) && u & 63 != k::LC { give_up(); }
         if t & 63 == k::IDENT && u == k::HASH && self.g.name(t >> 6) == "builtin" { give_up(); }
     }
-    pub fn strange_for(&self, q: u32) { if self.is(q + 1, s::AWAIT) { give_up(); } }
+    pub fn strange_for(&self, q: u32) { if self.is(q + 1, s::AWAIT) || self.t(q + 1) == k::LT { give_up(); } }
     pub fn strange_pattern(&self, q: u32) { if self.is(q, s::MUT) && self.is(q + 1, s::REF) || self.is(q, s::BOX) { give_up(); } }
     pub fn strange_type(&self, q: u32) {
         let (t, u) = (self.t(q), self.t(q + 1));
-        if t == kw(s::TYPEOF) || t == kw(s::UNSAFE) && u == k::LT || t & 63 == k::LP && u == k::DOT2 { give_up(); }
+        if t == k::DOT2 || t == kw(s::TYPEOF) || t == kw(s::UNSAFE) && u == k::LT || t & 63 == k::LP && u == k::DOT2 { give_up(); }
     }
     /// An argument in `<..>`, or `Name<..> = Type`.
     pub fn deep_arg(&mut self, q: u32) -> u32 {
@@ -445,7 +445,7 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
         if self.t(q) == k::ARROW { q = self.ty(q + 1, true); }
         q = self.wheres(q, false);
         if self.t(q) == k::SEMI { return q + 1; }
-        if self.t(q) & 63 != k::LC { fail(q - self.new_line(q) as u32, format!("expected one of `->`, `where`, or `{{`, found {}", self.found(q))); }
+        if self.t(q) & 63 != k::LC { fail(q - (self.t(q) == k::RC && self.new_line(q)) as u32, format!("expected one of `->`, `where`, or `{{`, found {}", self.found(q))); }
         self.body(q)
     }
     fn parameter(&mut self, q: u32, types: bool) -> u32 {

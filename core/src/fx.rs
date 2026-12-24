@@ -6348,7 +6348,7 @@ impl<'g> Fx<'g> {
         m.out = self.label();
         let ns = std::mem::replace(&mut self.nostruct, false);
         let mut last = 0;
-        let mut odd = NONE;
+        let (mut odd, mut lone) = (NONE, NONE);
         // The alternatives behind each of which guard and body are read once more: see `Again`.
         let mut again: Option<Box<Again>> = None;
         while self.p < end || again.is_some() {
@@ -6433,7 +6433,7 @@ impl<'g> Fx<'g> {
             let v = if !blk { self.expr(w, d) } else if self.t() & 63 == k::LC { self.block(w, d) } else { self.primary(w, d) };
             all &= self.div;
             // Where `()` is wanted, `rustc` lets the arms have any type, if it is only one, and tells of the whole match then.
-            if want == t::UNIT && (odd != NONE || !m.any && self.valued(v.ty())) { self.odd_arm(&mut odd, v); self.dead = true; } else { self.join(&mut m, v); }
+            if want == t::UNIT && (odd != NONE || !m.any && self.valued(v.ty())) { self.odd_arm(&mut odd, &mut lone, start, v); self.dead = true; } else { self.join(&mut m, v); }
             self.leave(base);
             self.pop_scope(mark);
             if !self.eat(k::COMMA) && !blk && self.p != end && !(self.is_blocklike(start) && self.g.tok(self.p - 1) == k::RC) { self.err("expected `,` or `}`"); }
@@ -6444,7 +6444,7 @@ impl<'g> Fx<'g> {
         }
         self.nostruct = ns;
         self.p = end + 1;
-        if odd != NONE { fail(on - 1, format!("mismatched types: expected `()`, found `{}`", self.tn(odd))); }
+        if odd != NONE { fail(if lone == NONE { on - 1 } else { lone }, format!("mismatched types: expected `()`, found `{}`", self.tn(odd))); }
         self.covered(e, k0, on, valid);
         if !self.dead { if valid { self.b.labels[last as usize].refs |= NOWAY; } self.raw(op::TRAP, 0, 0, 0, 0); self.dead = true; }
         self.d.tail = tail;
@@ -6457,9 +6457,16 @@ impl<'g> Fx<'g> {
     fn valued(&self, t: Ty) -> bool { t != t::UNIT && { let t = self.sh(t); t != t::UNIT && t != t::NEVER && !self.is_var(t) } }
     /// The first arm of a match has a value, of type `odd`, where `()` is wanted; the next ones must have the same type.
     #[cold]
-    fn odd_arm(&mut self, odd: &mut Ty, v: E) {
+    fn odd_arm(&mut self, odd: &mut Ty, lone: &mut u32, start: u32, v: E) {
         let v = self.decay(v);
-        if *odd == NONE { *odd = v.ty(); } else if self.sh(v.ty()) != t::NEVER { self.must(*odd, v.ty()); }
+        if *odd == NONE {
+            *odd = v.ty();
+            let t = self.g.tok(start);
+            *lone = if t & 63 == k::LC && t >> 6 > 1 { crate::attr::start_of(self.g, start + (t >> 6)) } else { start };
+        } else if self.sh(v.ty()) != t::NEVER {
+            self.must(*odd, v.ty());
+            *lone = NONE;
+        }
     }
     /// Compiles the condition of a guard; returns the label to go to if it fails.
     #[inline]
