@@ -152,9 +152,11 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
     for i in 0..n { let at = (got + i * 8) as u64; rela.extend(match parts.iter().position(|p| p.0 == i) { Some(k) => [at, 8, (part + k * 24) as u64], None if c.local.contains_key(&i) => bind(at, i, 0), None => [at, (i as u64 + 1) << 32 | 6, 0] }); }
     for r in c.rels.iter().filter(|r| r.kind == K::Abs) { let at = c.at(r.sec, r.at as i64) as u64; rela.extend(match &r.to { To::Import(i) => bind(at, *i, r.add as u64), To::At(Spot::Zero) => [at, 0, 0], To::At(l) => [at, 8, (place(l) as i64 + r.add) as u64] }); }
     let mut slots: Vec<(usize, u64)> = vec![];
+    let mut numbers: Vec<(usize, u64)> = vec![];
     for &i in &p.objs { if p.oaddr[i] != 0 { for &(o, t, add) in &ob(i).relocs {
         if let Some(c) = cells.iter().find(|c| c.0 == t as usize) { rela.extend(bind(p.oaddr[i] + o as u64, c.1, add as u64)); continue; }
-        if !ob(t as usize).nowhere() { slots.push((p.oaddr[i] as usize + o as usize, p.oaddr[t as usize].wrapping_add_signed(add as i32 as i64))); } } } }
+        let (at, to) = (p.oaddr[i] as usize + o as usize, |a: u64| a.wrapping_add_signed(add as i32 as i64));
+        match number(p.oaddr[t as usize]) { None => slots.push((at, to(p.oaddr[t as usize]))), Some(n) => numbers.push((at, to(n))) } } } }
     slots.sort_unstable(); slots.dedup();
     for s in &slots { rela.extend([s.0 as u64, 8, s.1]); }
     let (mfile, maddr) = (p.dend, p.vend); // file offset and address
@@ -265,7 +267,8 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
     rel(entry + 23, main); put(entry + 27, &[0xff, 0x15]); rel(entry + 29, got + start * 8); put(entry + 33, &[0xf4]);
     }
     c.put(img.0, &ours, &|i| (stubs + i * 6) as i64, &|i| (got + i * 8) as i64);
-    for &i in &p.objs { if p.oaddr[i] != 0 && p.oaddr[i] < p.dend as u64 { put(p.oaddr[i] as usize, &ob(i).bytes); numbers(g, ob(i), |o, v| put(p.oaddr[i] as usize + o, &v.to_le_bytes())); } }
+    for &i in &p.objs { if p.oaddr[i] != 0 && p.oaddr[i] < p.dend as u64 { put(p.oaddr[i] as usize, &ob(i).bytes); } }
+    for (at, n) in &numbers { put(*at, &n.to_le_bytes()); }
     let m = maddr as u64;
     // After the files: STRTAB, SYMTAB, STRSZ, SYMENT, RELA, RELASZ, RELAENT, FLAGS_1 (PIE), VERSYM, VERNEED, VERNEEDNUM, NULL
     dynamic.extend([5, m + ostr as u64, 6, m + osym as u64, 10, strs.len() as u64, 11, 24, 7, m + orela as u64, 8, rela.len() as u64 * 8, 9, 24, 0x6fff_fffb, 0x0800_0000, 0x6fff_fff0, m + over as u64, 0x6fff_fffe, m + oneed as u64, 0x6fff_ffff, files.len() as u64, 0, 0]);
@@ -313,7 +316,7 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
                 unsafe { let p = o.add(w - 2); if *p == 0xff && *p.add(1) == 0x15 { *p = 0x67; *p.add(1) = 0xe8; } else if *p == 0x8b && *p.add(1) & 0xc7 == 5 { *p = 0x8d; } }
             }
             // `lea r, [rip + n]` becomes `mov r, n`.
-            if r.target >> 30 == 1 && ob(x as usize).nowhere() { unsafe { let p = o.add(w - 3); let q = *p.add(2) >> 3 & 7; (*p, *p.add(1), *p.add(2)) = (0x48 | *p >> 2 & 1, 0xc7, 0xc0 | q); (o.add(w) as *mut i32).write_unaligned(t as i32); } continue; }
+            if let (1, Some(n)) = (r.target >> 30, number(t as u64)) { unsafe { let p = o.add(w - 3); let q = *p.add(2) >> 3 & 7; (*p, *p.add(1), *p.add(2)) = (0x48 | *p >> 2 & 1, 0xc7, 0xc0 | q); (o.add(w) as *mut i32).write_unaligned(n as i32); } continue; }
             unsafe { (o.add(w) as *mut i32).write_unaligned(t as i32 - (bases[i] + w + 4) as i32); }
         }
     });

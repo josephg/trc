@@ -82,6 +82,7 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
         Some(l) => match l { Spot::Sec(s, o) => (c.at(*s, *o) + add) as u64, Spot::Own(f) => (own(*f) + add) as u64, Spot::Zero => fail(0, "unsupported: symbol with a fixed address in a C library") },
         None => { if !(0..256).contains(&add) { fail(0, "unsupported: address far inside a static from an `extern` block in a constant"); } 1 << 63 | (add as u64) << 24 | i as u64 }
     } };
+    let mut numbers: Vec<(usize, u64)> = vec![];
     let mut slots: Vec<(usize, u64)> = (0..imp_names.len()).map(|i| (got + i * 8, bind(i, 0))).collect();
     for r in c.rels.iter().filter(|r| r.kind == K::Abs) { let at = c.at(r.sec, r.at as i64) as usize; if at % 4 != 0 { fail(0, "unsupported: pointer in a C library that is not aligned"); }
         slots.push((at, match r.to { To::Import(i) => bind(i, r.add), To::At(Spot::Sec(s, o)) => (c.at(s, o) + r.add) as u64, To::At(Spot::Own(f)) => (own(f) + r.add) as u64, To::At(Spot::Zero) => fail(0, "unsupported: symbol with a fixed address in a C library") })); }
@@ -89,7 +90,8 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
         if let Some(c) = cells.iter().find(|c| c.0 == t as usize) {
             slots.push((oaddr[i] as usize + o as usize, bind(c.1, add as i64))); continue;
         }
-        if !ob(t as usize).nowhere() { slots.push((oaddr[i] as usize + o as usize, oaddr[t as usize].wrapping_add_signed(add as i32 as i64))); } } }
+        let (at, to) = (oaddr[i] as usize + o as usize, |a: u64| a.wrapping_add_signed(add as i32 as i64));
+        match number(oaddr[t as usize]) { None => slots.push((at, to(oaddr[t as usize]))), Some(n) => numbers.push((at, to(n))) } } }
     let (around, pers, starts_at) = (stubs + around, got + ni * 8 + pan.is_some() as usize * 8, |i: usize| code(RINST | g.uws[i].load(Relaxed)));
     if uw.is_some() { slots.push((pers, starts_at(2) as u64)); }
     slots.sort_unstable(); slots.dedup();
@@ -197,7 +199,8 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
         if b.len() > room { fail(0, "internal: tables for the unwinder"); }
         put(around + AROUND, &b);
     }
-    for &i in &objs { if oaddr[i] != 0 && oaddr[i] < dend as u64 { put(oaddr[i] as usize, &ob(i).bytes); numbers(g, ob(i), |o, v| put(oaddr[i] as usize + o, &v.to_le_bytes())); } }
+    for &i in &objs { if oaddr[i] != 0 && oaddr[i] < dend as u64 { put(oaddr[i] as usize, &ob(i).bytes); } }
+    for (at, n) in &numbers { put(*at, &n.to_le_bytes()); }
     c.put(img.0, &own, &|i| (stubs + i * 12) as i64, &|i| (got + i * 8) as i64);
     for (p, v) in &slots { put(*p, &v.to_le_bytes()); }
     put(le, &fx.0);
@@ -215,7 +218,7 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
                     0 => { let t = code(r.target); *p |= ((t as i64 - pc as i64) / 4) as u32 & 0x3ffffff; }
                     3 => { let t = code(r.target & 0x3fff_ffff) as u64; *p |= adr(pc, t, 0); *p.add(1) |= (t as u32 & 4095) << 10; }
                     // `movz r, n` and a `nop`: it is a power of two.
-                    1 if ob((r.target & 0x3fff_ffff) as usize).nowhere() => { let n = ob((r.target & 0x3fff_ffff) as usize).align; let hi = (n >> 16 != 0) as u32; *p = 0xd2800000 | *p & 31 | hi << 21 | (n >> (16 * hi)) << 5; *p.add(1) = 0xd503201f; }
+                    1 if let Some(n) = number(oaddr[(r.target & 0x3fff_ffff) as usize]) => { let n = n as u32; let hi = (n >> 16 != 0) as u32; *p = 0xd2800000 | *p & 31 | hi << 21 | (n >> (16 * hi)) << 5; *p.add(1) = 0xd503201f; }
                     1 => { let t = oaddr[(r.target & 0x3fff_ffff) as usize]; *p |= adr(pc, t, 0); *p.add(1) |= (t as u32 & 4095) << 10; }
                     // `unwind_::begin` comes back if nobody wants to know.
                     _ if r.target == RPANIC | 3 && !full => *p = 0xd503201f,
