@@ -288,7 +288,7 @@ fn path_attr(g: &G, mut p: u32, end: u32) -> u32 {
             _ => NONE,
         }
     }
-    while p < end && g.tok(p) == k::HASH { let e = p + 1 + (g.tok(p + 1) >> 6); let r = one(g, p + 2, e); if r != NONE { return r; } p = e + 1; }
+    while p < end && g.tok(p) == k::HASH { p += (g.tok(p + 1) == k::BANG) as u32; let e = p + 1 + (g.tok(p + 1) >> 6); let r = one(g, p + 2, e); if r != NONE { return r; } p = e + 1; }
     NONE
 }
 
@@ -417,6 +417,7 @@ impl<'g> Collect<'g> {
                 self.p = p;
                 let flags = flags | r;
                 let path = if first == start { NONE } else { path_attr(g, first, start) };
+                let path = if path == NONE && p != open + 1 { path_attr(g, open + 1, p) } else { path };
                 let new = Module { name, parent: self.m, bare: flags & BARE != 0, tok: at, ..Default::default() };
                 let id = if self.x.is_none() { self.mods.push(new); self.mods.len() as u32 - 1 } else { g.modules.extend(&[new]) };
                 self.define(name, mkdef(d::MOD, id), 0, vis, at);
@@ -1494,7 +1495,7 @@ pub fn vis_at(g: &G, m: u32, q: &mut u32) -> u32 {
 }
 /// Where the constructor of a tuple or unit struct is visible: where the struct and all of its fields are.
 fn ctor_vis(g: &G, a: &Adt) -> u32 {
-    let mut v = a.vis;
+    let mut v = if a.der & attr::OPEN != 0 { g.narrower(a.vis, *g.root) } else { a.vis };
     if a.kind != 1 { return v; }
     let (mut p, end) = (a.tok + 1, a.tok + (g.tok(a.tok) >> 6));
     loop {

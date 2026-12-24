@@ -1196,7 +1196,7 @@ impl<'g> X<'g> {
             if matches!(g.tok(a), x if x == tok(k::IDENT, s::CORE) || x == tok(k::IDENT, s::STD) || x == tok(k::IDENT, s::ALLOC)) { let own = || { let x = g.names.get(0, g.tok(a) >> 6).ty; x == 0 || x == mkdef(d::MOD, g.core.0) }; if a + 2 == q && (a != p && own() || { let x = g.first(self.module, g.tok(a) >> 6, 0); x == 0 && g.tok(a) != tok(k::IDENT, s::ALLOC) || x == mkdef(d::MOD, g.core.0) }) { let m = core(); if !m.is_null() { return (m, q, q + 2); } } }
             let from = g.near(a, self.module, g.tok(a) >> 6);
             if a < q && a == p && self.module >= *g.root { self.apart_first(from, a); }
-            let mut x = if a == q { g.root15(from).map_or(0, |r| mkdef(d::MOD, r)) } else if a != p { g.colons(from, g.tok(a) >> 6, 0) } else { g.first(from, g.tok(a) >> 6, 0) };
+            let mut x = if a == q { g.root15(from).map_or(0, |r| mkdef(d::MOD, r)) } else if a != p { g.colons(from, a, g.tok(a) >> 6, 0) } else { g.first(from, g.tok(a) >> 6, 0) };
             a += 2;
             while a < q { let t = g.tok(a); x = if x == 0 { 0 } else if t == kw(s::SUPER) { g.up(x) } else { g.member(x, t >> 6, 0, from) }; a += 2; }
             if dk(x) == d::MOD { let y = g.mac_at(di(x) as u32, sym, from, q).0; if di(x) as u32 == *g.root { self.made_export(y, sym, q); } global(y) } else { std::ptr::null() }
@@ -1275,7 +1275,7 @@ impl<'g> X<'g> {
     pub fn note_use(&mut self, m: u32, mut q: u32, mut x: Def) -> u32 {
         let g = self.g;
         let mut any = x != 0;
-        if g.tok(q) == k::PATH && !any { q += 1; if g.tok(q) & 63 == k::IDENT { x = g.colons(m, g.tok(q) >> 6, 0); q += 1; } any = true; if g.tok(q) == k::PATH { q += 1; } }
+        if g.tok(q) == k::PATH && !any { q += 1; if g.tok(q) & 63 == k::IDENT { x = g.colons(m, q, g.tok(q) >> 6, 0); q += 1; } any = true; if g.tok(q) == k::PATH { q += 1; } }
         loop {
             let t = g.tok(q);
             match t & 63 {
@@ -1840,7 +1840,7 @@ impl X<'_> {
             if r == 0 && *g.mac.uses { r = g.names.get(g.crate_of(m), EXT | MACSYM | sym).ty; }
         } else {
             let mut a = p + (g.tok(p) == k::PATH) as u32;
-            let mut x = if a != p { g.colons(m, g.tok(a) >> 6, 0) } else { g.first(m, g.tok(a) >> 6, 0) };
+            let mut x = if a != p { g.colons(m, a, g.tok(a) >> 6, 0) } else { g.first(m, g.tok(a) >> 6, 0) };
             a += 2;
             while a < q { let t = g.tok(a); x = if x == 0 { 0 } else if t == kw(s::SUPER) { g.up(x) } else { g.member(x, t >> 6, 0, m) }; a += 2; }
             if dk(x) == d::MOD { r = g.mac_at(di(x) as u32, sym, m, q).0; }

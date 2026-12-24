@@ -280,7 +280,7 @@ impl Work<'_> {
             let Some(Kid { tok, name, path }) = c.kid else { continue };
             // The last one is the module itself.
             let l0 = &around[..around.len() - 1];
-            if path == NONE && l0.iter().any(|x| x.0 == NONE) { fail(tok, IN_BLOCK); }
+            if path == NONE && l0.iter().rev().take_while(|x| x.1 == NONE).any(|x| x.0 == NONE) { fail(tok, IN_BLOCK); }
             let at = l0.iter().filter(|x| x.0 != NONE).fold((file.dir.clone(), file.rel), |d, x| inner_dir(self.g, d, x.0, x.1));
             l.push(Task { id: first + id, tok, name, path, at, up: file });
             id += 1;
@@ -561,7 +561,7 @@ impl G {
         let mut at = loop {
             if let Some(f) = inc.filter(|f| f.inc == x) { file.get_or_insert(f); break (f.dir.clone(), 0); }
             let d = self.files.dirs.lock().unwrap().get(&x).copied();
-            match d { Some(Dir::File(f)) => { file.get_or_insert(f); break (f.dir.clone(), f.rel); } Some(Dir::Path(p)) => around.push((0, p)), None if self.modules[x as usize].block => if path == NONE { fail(tok, IN_BLOCK) }, None => around.push((self.modules[x as usize].name, NONE)) }
+            match d { Some(Dir::File(f)) => { file.get_or_insert(f); break (f.dir.clone(), f.rel); } Some(Dir::Path(p)) => around.push((0, p)), None if self.modules[x as usize].block => if path == NONE && around.iter().all(|a| a.1 == NONE) { fail(tok, IN_BLOCK) }, None => around.push((self.modules[x as usize].name, NONE)) }
             x = self.modules[x as usize].parent;
         };
         for (n, p) in around.into_iter().rev() { at = inner_dir(self, at, n, p); }

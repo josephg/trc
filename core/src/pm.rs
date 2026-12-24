@@ -134,6 +134,8 @@ pub fn note_edition(g: &G, m: &Macro, s: u32, e: u32, call: u32) {
     l.insert(s, (e, y, side(g, call, 0, &[], &[], 0)));
     ANY_EDITION.store(true, Relaxed);
 }
+#[inline]
+pub fn any_edition() -> bool { ANY_EDITION.load(Relaxed) }
 /// The edition of the token at `q` if such a macro has written it.
 pub fn edition(g: &G, mut q: u32) -> Option<&'static str> {
     if q < X0 || !ANY_EDITION.load(Relaxed) { return None; }

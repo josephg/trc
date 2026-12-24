@@ -4979,8 +4979,9 @@ impl<'g> Fx<'g> {
     #[cold]
     fn crate_path(&mut self, start: u32) -> P {
         let sym = self.ident();
-        let cur = self.g.colons(self.module, sym, 0);
-        if self.t() != k::PATH { return P::Def(cur, self.g.colons(self.module, sym, 1)); }
+        let q = self.p - 1;
+        let cur = self.g.colons(self.module, q, sym, 0);
+        if self.t() != k::PATH { return P::Def(cur, self.g.colons(self.module, q, sym, 1)); }
         self.segments(start, sym, cur)
     }
     /// `Self(..)` at `p` in an item in a body: rustc still takes the type of the impl around it, if that has no parameters.
@@ -7171,7 +7172,7 @@ impl<'g> Fx<'g> {
     #[inline(never)]
     fn tpath1(&mut self, t: u32) -> Def {
         let sym = t >> 6;
-        let mut cur = if t == k::PATH { let n = self.ident(); self.g.colons(self.module, n, 0) } else if sym == s::SELFTY { if self.self_ty == NONE || mods(self.self_ty) != 0 { fail(self.p - 1, "`Self` outside an impl"); } mkdef(d::TYPE, self.self_ty) } else { self.first(self.module, sym, 0) };
+        let mut cur = if t == k::PATH { let n = self.ident(); self.g.colons(self.module, self.p - 1, n, 0) } else if sym == s::SELFTY { if self.self_ty == NONE || mods(self.self_ty) != 0 { fail(self.p - 1, "`Self` outside an impl"); } mkdef(d::TYPE, self.self_ty) } else { self.first(self.module, sym, 0) };
         let mut sup = t == kw(s::SUPER) || t == kw(s::SELF);
         while self.t() == k::PATH { if self.at_lt(1) { self.p += 1; break; } let t = self.peek(1); self.p += 2; if sup && t == kw(s::SUPER) { cur = self.up(cur); continue; } sup = false; if cur == 0 { break; } cur = self.member(cur, t >> 6, 0); }
         cur
@@ -7183,7 +7184,7 @@ impl<'g> Fx<'g> {
     /// Is the parameter at the cursor but a type?
     #[cold]
     #[inline(never)]
-    fn unnamed(&self, end: u32) -> bool { self.g.crate_at(self.p).edition == "2015" && !self.g.colon(self.p, end) }
+    fn unnamed(&self, end: u32) -> bool { (self.g.crate_at(self.p).edition == "2015" || self.p > crate::X0 && self.g.edition_of(self.p - 1) == "2015") && !self.g.colon(self.p, end) }
     pub fn signature(&mut self, f: usize, out: &mut Vec<Ty>) {
         let g = self.g;
         let fun = g.fns.at(f);
