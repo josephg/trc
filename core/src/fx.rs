@@ -2686,7 +2686,7 @@ impl<'g> Fx<'g> {
         let (a, b) = (self.norm(want, false), self.norm(e.ty(), false));
         if (a | b) & LOCAL == 0 && a != b && b != t::NEVER && self.conc(a) && self.conc(b) && !self.unsized_(a) { self.must(a, b); }
     }
-    fn must(&mut self, a: Ty, b: Ty) { if !self.unify(a, b) { self.uncover_for(a, b); let m = format!("mismatched types: expected `{}`, found `{}`", self.tn(a), self.tn(b)); fail(crate::attr::expr_start(self.g, self.p, self.sh(b) == t::UNIT), m); } }
+    fn must(&mut self, a: Ty, b: Ty) { if !self.unify(a, b) { self.uncover_for(a, b); let m = format!("mismatched types: expected `{}`, found `{}`", self.tn(a), self.tn(b)); let unit = self.sh(b) == t::UNIT; fail(if self.p == self.tail && !unit { self.p } else { crate::attr::expr_start(self.g, self.p, unit) }, m); } }
     #[inline(never)]
     fn cls_ptr(&self, t: Ty) -> Cls { if self.is_open_ptr(t) { return Cls::Agg; } if t & LOCAL == 0 && self.g.hasj(t) { self.note_open(t); } Cls::Scalar }
     fn cls(&self, t: Ty) -> Cls {
@@ -5740,6 +5740,7 @@ impl<'g> Fx<'g> {
         // Whether it diverges, once that is settled: if a condition does before any branch does not, or else all branches.
         let mut div = None;
         loop {
+            let at = self.p;
             self.p += 1;
             let mark = self.undo.len();
             let live = !self.dead;
@@ -5758,7 +5759,7 @@ impl<'g> Fx<'g> {
             if !std::mem::take(&mut self.div) || !has_else { div = div.or(Some(false)); }
             if !has_else {
                 if m.any && self.is_var(m.ty) { self.unify(m.ty, t::UNIT); }
-                if m.any && self.sh(m.ty) != t::UNIT || !m.any && want != NONE && { let w = self.sh(want); w != t::UNIT && w & LOCAL == 0 } { self.err("`if` without `else` has type `()`"); }
+                if m.any && self.sh(m.ty) != t::UNIT || !m.any && want != NONE && { let w = self.sh(want); w != t::UNIT && w & LOCAL == 0 } { fail(at, "`if` without `else` has type `()`"); }
                 m.any = true; m.ty = t::UNIT;
                 if self.due() > base {
                     if !self.dead { self.jmp(m.out); }
