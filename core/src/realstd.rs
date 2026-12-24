@@ -272,8 +272,12 @@ pub fn mended<'a>(on: impl Iterator<Item = &'a str>) -> bool {
     let Some(from) = FROM.get() else { return false };
     let ours: Vec<&str> = on.filter(|p| Path::new(p).parent().and_then(|d| d.file_name()?.to_str()).is_some_and(|d| d.starts_with(NAME)) && Path::new(p).file_name().and_then(|n| n.to_str()).is_some_and(is_image)).collect();
     let Some(first) = ours.first() else { return false };
-    if TRIES.fetch_add(1, std::sync::atomic::Ordering::Relaxed) == 3 { return false; }
+    let tried = TRIES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    if tried == 3 { return false; }
     let d = Path::new(first).parent().unwrap();
+    crate::image::forget();
+    // Mostly it is a crate of the user's that is damaged: then nobody has to wait for the lock, and one more try is enough.
+    if ours.iter().all(|p| crate::image::open(p, from.0).is_ok()) { return tried == 0; }
     crate::image::forget();
     { let Ok(_lock) = locked(d) else { return false }; weeded(d, from.0); }
     crate::image::forget();
