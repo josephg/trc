@@ -674,7 +674,8 @@ impl Text {
             if context(g, q) { q += 2; continue; }
             let t = g.tok(q);
             while up.last().is_some_and(|x| x.0 <= q) { up.pop(); }
-            let me = up.last().map_or(In::Else, |x| x.1);
+            // What a macro makes may be for the impl of a trait.
+            let me = up.last().map_or(if q < X0 { In::Else } else { In::ImplOf }, |x| x.1);
             let n = g.tok(q + 1);
             match t & 63 {
                 k::GAP => { q += t >> 6; continue; }
@@ -695,7 +696,7 @@ impl Text {
                     if t & 63 == k::LC && (body || !matches!(what, In::Else | In::Extern) && me != In::Enum) { (body, item) = (false, close(g, q)); }
                     if what != In::Else { (mangle, reprc) = (false, false); }
                 }
-                k::SEMI => { body = false; if n == k::SEMI || g.tok(q - 1) & 63 == k::LC || q == item + 1 { self.say(if n == k::SEMI { q + 1 } else { q }, l::redundant_semicolons, "unnecessary trailing semicolon".into()); while g.tok(q + 1) == k::SEMI { q += 1; } } (mangle, reprc, next) = (false, false, In::Else); }
+                k::SEMI => { body = false; if q < X0 && (n == k::SEMI || g.tok(q - 1) & 63 == k::LC || q == item + 1) { self.say(if n == k::SEMI { q + 1 } else { q }, l::redundant_semicolons, "unnecessary trailing semicolon".into()); while g.tok(q + 1) == k::SEMI { q += 1; } } (mangle, reprc, next) = (false, false, In::Else); }
                 k::IDENT if me == In::Enum => {
                     let mut p = q - 1;
                     while g.tok(p) & 63 == k::RB { let mut d = 0; loop { match g.tok(p) & 63 { k::RB => d += 1, k::LB => { d -= 1; if d == 0 { break; } } _ => {} } p -= 1; } p -= 2; }
