@@ -79,9 +79,9 @@ const RUSTC_IGNORED: &[&str] = &["allow_const_fn_unstable", "allow_incoherent_im
     "no_implicit_autorefs", "no_implicit_bounds", "no_mir_inline", "no_writable", "non_const_trait_method", "nonnull_optimization_guaranteed", "nounwind", "on_unimplemented", "preserve_ub_checks", "promotable", "pub_transparent", "should_not_be_called_on_const_items",
     "scalable_vector", "show_spans", "simd_monomorphize_lane_limit", "trivial_field_reads"];
 /// Others that rustc has, but for most of its own (`rustc_..`).
-const KNOWN: &[&str] = &["alloc_error_handler", "cfg_accessible", "cfi_encoding", "coroutine", "custom_mir", "derive_const", "ffi_const", "ffi_pure", "instruction_set", "patchable_function_entry", "lang", "link_ordinal", 
+const KNOWN: &[&str] = &["alloc_error_handler", "cfg_accessible", "cfi_encoding", "custom_mir", "derive_const", "ffi_const", "ffi_pure", "instruction_set", "patchable_function_entry", "lang", "link_ordinal", 
     "loop_match", "const_continue", "needs_allocator", "needs_panic_runtime", "panic_runtime", "pin_v2", "prelude_import", "proc_macro",
-    "proc_macro_attribute", "proc_macro_derive", "profiler_runtime", "reexport_test_harness_main", "register_tool", "register_attribute_tool", "register_lint_tool", "test_runner", "thread_local", "compiler_builtins"];
+    "proc_macro_attribute", "proc_macro_derive", "profiler_runtime", "reexport_test_harness_main", "register_tool", "register_attribute_tool", "register_lint_tool", "test_runner", "compiler_builtins"];
 /// Features that change what a program means without another syntax. All others are accepted: where they matter, what they allow is an error.
 const FEATURES: &[&str] = &["never_type_fallback", "ref_pat_eat_one_layer_2024", "ref_pat_eat_one_layer_2024_structural"];
 
@@ -235,6 +235,10 @@ pub fn other(g: &G, p: u32, end: u32, r: &mut u32) {
             naked(g, end, p);
         }
         "compiler_builtins" if lib => {}
+        "coroutine" => {
+            g.needs(p, crate::mac::COROF);
+            if !starts_closure(g, end + 1) { placed(g, p, end, 0); refuse(g, end, p, "the `coroutine` attribute can only be used on closures"); }
+        }
         "rustc_capture_analysis" => {
             if p + 1 != end { malformed(g, p, end); }
             g.needs(p, crate::mac::RUSTC);
@@ -266,6 +270,7 @@ pub fn other(g: &G, p: u32, end: u32, r: &mut u32) {
         "lang" if lib => {}
         // There is one thread.
         "thread_local" if lib && g.target.arch == crate::target::Arch::Wasm32 => {}
+        "thread_local" => { g.needs(p, crate::mac::TLS); placed(g, p, end, STATIC); mark(g, p, end); }
         _ if lib && n.starts_with("rustc_") => {}
         _ if KNOWN.contains(&n) || n.starts_with("rustc_") => refuse(g, end, p, format!("unsupported attribute `{n}`")),
         // Of a derive, or a macro.
@@ -426,7 +431,7 @@ pub fn place(g: &G, p: u32, end: u32) -> u32 {
             s::EXTERN if n == kw(s::CRATE) => 12,
             s::EXTERN if n & 63 == k::LC || n & 63 == k::STR && g.tok(q + 2) & 63 == k::LC => 13,
             s::EXTERN => { q += 1 + (n & 63 == k::STR) as u32; continue; }
-            s::CONST | s::UNSAFE | s::ASYNC if n & 63 == k::KW => { q += 1; continue; }
+            s::CONST | s::UNSAFE | s::ASYNC if n & 63 == k::KW || n == crate::lex::GENI => { q += 1; continue; }
             _ => 32
         };
     }

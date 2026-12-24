@@ -250,8 +250,12 @@ impl Inl {
             let ok = !self.skips(&b);
             if ok { if b.deadb { b.required(g); } self.run(&b); }
             let (_, _, low, hit) = self.path.pop().unwrap();
-            if low < me { r = RING; self.ring.push((f, t, low)); let x = self.path.last_mut().unwrap(); x.2 = x.2.min(low); }
-            else { if hit { r = RING; } self.ring.retain(|x| x.2 < me); if ok && r != RING { r = self.s.out.store(g) as usize; } }
+            if low < me {
+                r = RING;
+                // Those that reached no further than this one, which leaves `path`, reach as far as it does.
+                for x in &mut self.ring { if x.2 >= me { x.2 = low; } }
+                self.ring.push((f, t, low)); let x = self.path.last_mut().unwrap(); x.2 = x.2.min(low);
+            } else { if hit { r = RING; } self.ring.retain(|x| x.2 < me); if ok && r != RING { r = self.s.out.store(g) as usize; } }
             let used = std::mem::replace(&mut self.s, old);
             self.pool.push(used); self.own.push(own);
         }

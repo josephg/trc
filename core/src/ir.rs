@@ -104,7 +104,8 @@ pub const GENF: u32 = 1 << 29;
 /// `Body::params`: a value that travels as the instance says, kept in memory local `p & !PARAMT`.
 pub const PARAMT: u32 = 3 << 30;
 /// `Body::params` after instantiation, or where it is known before: how incoming register `i` reaches the local (top 2 bits). The body before says `PARAMT` instead of `PM_PTR`.
-pub const PM_REG: u32 = 0; pub const PM_LO: u32 = 1; pub const PM_HI: u32 = 2; pub const PM_PTR: u32 = 3;
+/// `REST`: the last one of a variadic C fn, for what comes behind its parameters.
+pub const REST: u32 = 2 << 30; pub const PM_REG: u32 = 0; pub const PM_LO: u32 = 1; pub const PM_HI: u32 = 2; pub const PM_PTR: u32 = 3;
 #[derive(Clone, Copy)]
 pub struct LoopRange { pub start: u32, pub end: u32, pub calls: u32 }
 pub const NOWAY: u32 = 1 << 31;

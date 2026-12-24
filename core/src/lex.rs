@@ -43,9 +43,11 @@ syms! { NPRE:
   // Macros that are not `macro_rules!` underneath, in the order of `mac::Native`
   STRINGIFY "stringify" CONCAT "concat" LINE "line" COLUMN "column" FILE "file" MODULE_PATH "module_path" CFG "cfg" COMPILE_ERROR "compile_error" CFG_SELECT "cfg_select"
   INCLUDE "include" INCLUDE_STR "include_str" INCLUDE_BYTES "include_bytes" ENV "env" OPTION_ENV "option_env" CONCAT_BYTES "concat_bytes"
-  CFG_ATTR "cfg_attr" ALL "all" ANY "any" NOT "not" LANG "lang" AUTO "auto" STD "std" ALLOC "alloc" POINTEE_SIZED "PointeeSized" META_SIZED "MetaSized" }
+  CFG_ATTR "cfg_attr" ALL "all" ANY "any" NOT "not" LANG "lang" AUTO "auto" STD "std" ALLOC "alloc" POINTEE_SIZED "PointeeSized" META_SIZED "MetaSized" GEN "gen" COROUTINE "coroutine" }
 /// `union`, which only the name after it makes the begin of an item.
 pub const UNI: u32 = tok(k::IDENT, s::UNION);
+/// `gen`, a keyword of 2024 that nothing else needs: see `G::gen_at`.
+pub const GENI: u32 = tok(k::IDENT, s::GEN);
 /// What items begin with, as bits.
 pub const ITEMS: u64 = 1 << s::UNION | 1 << s::CONST | 1 << s::ENUM | 1 << s::EXTERN | 1 << s::FN | 1 << s::IMPL | 1 << s::MACRO | 1 << s::MOD | 1 << s::STATIC | 1 << s::STRUCT | 1 << s::TRAIT | 1 << s::TYPE | 1 << s::USE;
 /// Is `t` among the last 15 keywords, as all in `ITEMS` are, or `union`? For many tokens at once, so in one step: identifiers and keywords differ in
@@ -83,6 +85,8 @@ pub struct Syms {
     marks: *const u8, pub drops: std::sync::Mutex<Vec<u32>>,
     /// Was there a `MACID`?
     pub macs: std::sync::atomic::AtomicBool, /* the names that are written `r#name` somewhere, here or below: a bit for each, `raw_bit`, which others may share */ pub raws: std::sync::atomic::AtomicU64, /* a `macro_rules` within brackets */ pub rules: std::sync::atomic::AtomicBool,
+    /// Where those are: addresses of the tokens. Some may be there twice, or not be there any more, as a chunk may be lexed again.
+    pub spots: std::sync::Mutex<Vec<usize>>,
     /// Room for names that are not in the source as they should be, where macros put their text: how much of it is used, and all text up to its end.
     room: *const std::sync::atomic::AtomicUsize, text: usize, end: usize,
     /// Edition 2021 or later: names directly before a literal or `#` are reserved.
@@ -136,7 +140,7 @@ impl Syms {
     pub fn new(src_len: usize, old: usize) -> Self {
         // Large files have a name per 500 bytes and more, those of 1 MB one per 400, small ones written by hand one per 130. Room
         // to spare costs a few page faults, too little a second probe for some names.
-        let t = Syms { tabs: Self::levels((src_len / 400).max(4096).next_power_of_two()), next: Alone(AtomicU32::new(0)), names: VArr::new(old + src_len + PRE.len() + 2 + FRESH), old: vec![], marks: std::ptr::null(), drops: Default::default(), macs: false.into(), raws: 0.into(), rules: false.into(), room: std::ptr::null(), text: 0, end: 0, strict: true, e15: false, blocks: std::ptr::null_mut() };
+        let t = Syms { tabs: Self::levels((src_len / 400).max(4096).next_power_of_two()), next: Alone(AtomicU32::new(0)), names: VArr::new(old + src_len + PRE.len() + 2 + FRESH), old: vec![], marks: std::ptr::null(), drops: Default::default(), macs: false.into(), raws: 0.into(), rules: false.into(), spots: Default::default(), room: std::ptr::null(), text: 0, end: 0, strict: true, e15: false, blocks: std::ptr::null_mut() };
         t
     }
     pub fn text_at(&mut self, room: *const std::sync::atomic::AtomicUsize, src: &[u8], strict: bool) { (self.room, self.text, self.end, self.strict) = (room, src.as_ptr() as usize, src.len(), strict); }
@@ -619,7 +623,7 @@ fn bang(out: *mut u32, n: usize, syms: &Syms, inside: bool) {
     let t = unsafe { &mut *out.add(n - 1) };
     if *t & 63 != k::IDENT { return; }
     *t += k::MACID - k::IDENT;
-    if inside && *t >> 6 == s::MACRO_RULES { syms.rules.store(true, Relaxed); }
+    if inside && *t >> 6 == s::MACRO_RULES { syms.rules.store(true, Relaxed); syms.spots.lock().unwrap().push(t as *mut u32 as usize); }
     if !syms.macs.load(Relaxed) { syms.macs.store(true, Relaxed); }
 }
 /// The token for a character that only macros use.
