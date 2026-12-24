@@ -13,7 +13,7 @@ impl Fx<'_> {
         let g = self.g;
         if self.theirs.0 != fun.module {
             let r = g.crate_of(fun.module);
-            let has = |n: &str| g.crates.iter().any(|c| c.root == r && c.cfgs.iter().any(|x| x == n));
+            let has = |n: &str| g.crates.iter().any(|c| c.root == r && c.has(n));
             self.theirs = (fun.module, has("overflow_checks"), has("ub_checks"));
         }
         self.ub = self.theirs.2;

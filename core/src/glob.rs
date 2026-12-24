@@ -1532,6 +1532,12 @@ impl G {
             if k == old { return !k.contains(&false); }
         }
     }
+    /// Does closure `c` occur in `t`?
+    pub fn has_closure(&self, t: Ty, c: u32) -> bool {
+        if t & LOCAL != 0 || !self.hasc(t) { return false; }
+        let list = |a: u32, n: u32| self.tylist.slice(a as usize, n as usize).iter().any(|t| self.has_closure(*t, c));
+        match self.tys[(t & BASE) as usize] { Tk::Closure(x, _) => x == c, Tk::App(_, a, n) | Tk::Tuple(a, n) => list(a, n), Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) => self.has_closure(e, c), _ => false }
+    }
     /// Does a closure occur in `t` whose fn is still being read?
     fn unread(&self, t: Ty) -> bool {
         if t & LOCAL != 0 || !self.hasc(t) { return false; }
@@ -2411,10 +2417,24 @@ impl G {
     }
     /// `v`, or the smallest area of a struct or enum in `t`.
     fn area(&self, t: Ty, mut v: u32) -> u32 { while let Some(a) = self.hidden(t, v) { v = a.vis; } v }
+    /// A struct or enum of this crate in the (global) type `t` that is not `pub`.
+    fn not_pub(&self, t: Ty) -> Option<&Adt> {
+        if t == NONE || t & LOCAL != 0 || t & BASE < t::NPRIM { return None; }
+        let list = |a: u32, n: u32| self.tylist.slice(a as usize, n as usize).iter().find_map(|t| self.not_pub(*t));
+        let adt = |a: u32| Some(&self.adts[a as usize]).filter(|x| a >= self.base.adts && x.vis != 0);
+        match self.tys[(t & BASE) as usize] {
+            Tk::Struct(a) | Tk::Enum(a) => adt(a),
+            Tk::App(a, s, n) => adt(a).or_else(|| list(s, n)),
+            Tk::Tuple(s, n) => list(s, n),
+            Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) => self.not_pub(e),
+            _ => None,
+        }
+    }
     /// Rejects associated types of an impl that are visible in fewer places than the trait and the types it is for.
     pub fn check_area(&self, tr: u32, args: Ty, ty: Ty, tk: u32) {
-        if self.gp(ty & BASE) & 128 == 0 { return; }
         let t = &self.traits[tr as usize];
+        if let Some(a) = self.not_pub(ty) { if self.names.get(t.module, t.name).tvis == 0 && self.trargs(tr, &args).iter().all(|t| self.not_pub(*t).is_none()) { fail(tk, format!("private type `{}` in public interface", self.name(a.name))); } }
+        if self.gp(ty & BASE) & 128 == 0 { return; }
         let v = self.trargs(tr, &args).iter().fold(if tr < NBT { 0 } else { self.names.get(t.module, t.name).tvis }, |v, t| self.area(*t, v));
         if let Some(a) = self.hidden(ty, v) { fail(tk, format!("private type `{}` in public interface", self.name(a.name))); }
     }
@@ -2546,9 +2566,9 @@ impl G {
     /// Is the lint `n` named anywhere but in `deny` and `forbid`?
     #[cold]
     pub fn allows(&self, n: u32) -> bool {
-        self.files.cuts[self.base.cuts as usize..].iter().any(|c| { let l = self.toks_at(c.base, c.base + c.n); (0..l.len()).any(|i| l[i] == tok(k::IDENT, n) && match l[..i].iter().rposition(|t| t & 63 == k::LP) { Some(p) if p != 0 && l[p - 1] & 63 == k::IDENT => !matches!(self.name(l[p - 1] >> 6), "deny" | "forbid"), _ => true }) })
+        self.files.cuts.iter().any(|c| { let l = self.toks_at(c.base, c.base + c.n); (0..l.len()).any(|i| l[i] == tok(k::IDENT, n) && match l[..i].iter().rposition(|t| t & 63 == k::LP) { Some(p) if p != 0 && l[p - 1] & 63 == k::IDENT => !matches!(self.name(l[p - 1] >> 6), "deny" | "forbid"), _ => true }) })
     }
-    pub fn wrote(&self, n: u32) -> bool { self.files.cuts[self.base.cuts as usize..].iter().any(|c| self.toks_at(c.base, c.base + c.n).contains(&tok(k::IDENT, n))) }
+    pub fn wrote(&self, n: u32) -> bool { self.files.cuts.iter().any(|c| self.toks_at(c.base, c.base + c.n).contains(&tok(k::IDENT, n))) }
     pub fn in_core(&self, m: u32) -> bool { m.wrapping_sub(self.core.0) < self.core.1 }
     /// Or of the real alloc or std, or of a crate that they use? Then its code is that of the library, however the program is made.
     #[inline]
@@ -2620,7 +2640,7 @@ impl G {
         if x.intr == intr::TRY && self.unwinds { if self.unwind { self.ask_unwind(); } return crate::cg::RPANIC | 2; }
         if x.intr == intr::BEGIN && self.unwinds { return crate::cg::RPANIC | 3; }
         if x.intr == intr::ENDS && self.unwinds { self.ask_unwind(); return crate::cg::RPANIC | 4; }
-        let f = if x.body == 0 && x.import & attr::OWN != 0 { x.import & !attr::OWN } else { f };
+        let f = if x.body == 0 && x.import & attr::OWN != 0 { if x.cabi && f >= self.base.fns && self.target.arch == crate::target::Arch::Wasm32 { crate::wasm::same_types(self, f, x.import & !attr::OWN); } x.import & !attr::OWN } else { f };
         let f = if self.galloc.load(Relaxed) != 0 { self.to_galloc(f) } else { f };
         if f >= self.base.fns && f < *self.dfn0 && !self.is_short(f) || self.fns[f as usize].body == 0 { f } else { RINST | self.instance(f, t::UNIT, 0) }
     }

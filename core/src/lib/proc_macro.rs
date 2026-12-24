@@ -32,7 +32,7 @@ pub(crate) fn number(t: &str) -> u32 { STATE.with_borrow_mut(|s| if let Some(i) 
 pub(crate) fn text(i: u32) -> Rc<str> { STATE.with_borrow(|s| s.texts[i as usize].clone()) }
 
 // ---------------------------------------------------------------- the pipe
-extern "C" { fn read(f: i32, p: *mut std::ffi::c_void, n: usize) -> isize; fn write(f: i32, p: *const std::ffi::c_void, n: usize) -> isize; fn fcntl(f: i32, c: i32, ...) -> i32; fn dup2(a: i32, b: i32) -> i32; fn open(p: *const std::ffi::c_char, f: i32, ...) -> i32; fn alarm(s: u32) -> u32; fn _exit(c: i32) -> !; fn getppid() -> i32; fn signal(s: i32, f: extern "C" fn(i32)) -> usize; }
+unsafe extern "C" { fn read(f: i32, p: *mut std::ffi::c_void, n: usize) -> isize; fn write(f: i32, p: *const std::ffi::c_void, n: usize) -> isize; fn fcntl(f: i32, c: i32, ...) -> i32; fn dup2(a: i32, b: i32) -> i32; fn open(p: *const std::ffi::c_char, f: i32, ...) -> i32; fn alarm(s: u32) -> u32; fn _exit(c: i32) -> !; fn getppid() -> i32; fn signal(s: i32, f: extern "C" fn(i32)) -> usize; }
 /// The compiler, and how many more seconds the present call may take.
 static CALLER: AtomicI32 = AtomicI32::new(0);
 static LEFT: AtomicU32 = AtomicU32::new(0);

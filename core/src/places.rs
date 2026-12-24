@@ -46,7 +46,7 @@ const TRACK: u32 = 1; const LEAF: u32 = 2; const ROUTINE: u32 = 4; const OVER: u
 const BARE: u32 = 16;
 /// The part of the table for what one thread compiles.
 #[derive(Default)]
-pub struct Sites { /** Of the fn being compiled. */ pub raw: Vec<Site>, rec: Vec<u8>, parts: Vec<Part>, files: Vec<(&'static File, u32)> }
+pub struct Sites { /** Of the fn being compiled. */ pub raw: Vec<Site>, rec: Vec<u8>, parts: Vec<Part>, /** Not looked for yet in those of an image. */ files: Vec<(Option<&'static File>, u32)> }
 
 fn var(o: &mut Vec<u8>, mut v: u64) { while v > 127 { o.push(v as u8 | 128); v >>= 7; } o.push(v as u8); }
 fn zig(v: i64) -> u64 { (v << 1 ^ v >> 63) as u64 }
@@ -89,7 +89,7 @@ impl Sites {
         }
         raw.clear(); self.raw = raw;
     }
-    fn file(&mut self, f: &'static File, q: u32) -> usize { self.files.iter().position(|x| std::ptr::eq(x.0, f)).unwrap_or_else(|| { self.files.push((f, q)); self.files.len() - 1 }) }
+    fn file(&mut self, f: &'static File, q: u32) -> usize { self.files.iter().position(|x| x.0.is_some_and(|x| std::ptr::eq(x, f))).unwrap_or_else(|| { self.files.push((Some(f), q)); self.files.len() - 1 }) }
     /// What stands before the records of a fn that tells the place of its caller: `up`, and the place of the fn itself, which counts if it was called through a pointer:
     /// such calls have no record. It is taken to be in the file of the records. Gives its line.
     fn tracked(&mut self, g: &G, b: &Ir, up: Option<u32>) -> i64 {
@@ -104,7 +104,7 @@ impl Sites {
     pub fn up_of(&self, at: u32) -> u32 { let Some(p) = self.parts.iter().find(|p| p.at == at) else { return 0 }; if p.flags & TRACK == 0 { return 0; } if p.flags & LEAF != 0 { return NONE; } let (mut v, mut s) = (0, 0); for b in &self.rec[p.rec as usize..] { v |= (*b as u32 & 127) << s; s += 7; if *b < 128 { break; } } v }
     /// Appends those of another, whose code begins at `at` now.
     pub fn absorb(&mut self, o: &Sites, at: u32) {
-        let by: Vec<u32> = o.files.iter().map(|f| self.file(f.0, f.1) as u32).collect();
+        let by: Vec<u32> = o.files.iter().map(|f| self.file(f.0.unwrap(), f.1) as u32).collect();
         let rec = self.rec.len() as u32;
         self.parts.extend(o.parts.iter().map(|p| Part { at: p.at + at, rec: p.rec + rec, file: if p.flags & BARE != 0 { p.file } else { by[p.file as usize] }, flags: p.flags }));
         self.rec.extend(&o.rec);
@@ -112,7 +112,7 @@ impl Sites {
     pub fn count(&self) -> u32 { self.parts.len() as u32 }
     /// For an image, and from one.
     pub fn raw(&self) -> (&[u8], &[u8], Vec<u32>) { (crate::pre::bytes(&self.parts), &self.rec, self.files.iter().map(|f| f.1).collect()) }
-    pub fn lent(g: &G, r: &crate::pre::Raw) -> Sites { use crate::pre::{lent, list}; Sites { raw: vec![], rec: lent(r.rec), parts: lent(list(r.parts)), files: r.files.iter().map(|q| (g.cut(*q).unwrap().file, *q)).collect() } }
+    pub fn lent(r: &crate::pre::Raw) -> Sites { use crate::pre::{lent, list}; Sites { raw: vec![], rec: lent(r.rec), parts: lent(list(r.parts)), files: r.files.iter().map(|q| (None, *q)).collect() } }
     /// The code of routine `n` starts at `at`.
     pub fn routine(&mut self, n: u32, at: u32, up: u32) {
         self.parts.push(Part { at, rec: self.rec.len() as u32, file: 0, flags: BARE | TRACK | ROUTINE | if up == NONE { LEAF } else { 0 } | if matches!(n, crate::routines::PANIC | crate::routines::REMI) { OVER } else { 0 } });
@@ -143,7 +143,7 @@ fn text(g: &G, bytes: Vec<u8>) -> u32 { g.new_obj(Obj { unset: vec![], bytes, re
 pub fn record(g: &G, b: &Ir, i: usize, zero: bool) -> Option<u32> {
     let a = &b.at[b.at.binary_search_by_key(&(i as u32), |a| a.i).ok()?];
     let (ins, q) = (b.insts[i], g.srcpos(a.tok));
-    if g.cut(q).is_some_and(|c| c.file.rank.load(std::sync::atomic::Ordering::Relaxed) == crate::load::RUNTIME) { return None; }
+    if g.cut(q).is_some_and(|c| c.file.rank.load(std::sync::atomic::Ordering::Relaxed) == crate::load::RUNTIME) || g.crate_at(q).name == crate::wasmlink::CRATE { return None; }
     let call = a.kind >= pn::CALL;
     let kind = match a.kind { pn::OP => op_kind(ins.op) + if zero { pn::ZERO } else { 0 }, k => k };
     let ty = if kind >= pn::EQ && kind <= pn::NE { res(g, b.ltres, ins.ty) } else if (pn::INDEX..=pn::ORDER).contains(&kind) { t::USIZE } else if kind == pn::ALIGN { pn::ROT } else if (pn::NULL..=pn::ENUM).contains(&kind) { pn::HEX } else { 0 };
@@ -194,7 +194,7 @@ impl Table {
             // The other fns of the batch are not in the table. That one that tells the place of its caller has ended has to be there.
             if s.parts[from].at == b.start && i != 0 && parts.last().is_some_and(|p| *p == (i as u32 - 1, batches[i - 1].end - batches[i - 1].start)) { parts.pop(); idx.pop(); }
             for p in &s.parts[from..to] {
-                let file = if p.flags & BARE != 0 { 0 } else { let f = s.files[p.file as usize]; files.iter().position(|x| std::ptr::eq(x.0, f.0)).unwrap_or_else(|| { files.push(f); files.len() - 1 }) };
+                let file = if p.flags & BARE != 0 { 0 } else { let (f, q) = s.files[p.file as usize]; let f = (f.unwrap_or_else(|| g.cut(q).unwrap().file), q); files.iter().position(|x| std::ptr::eq(x.0, f.0)).unwrap_or_else(|| { files.push(f); files.len() - 1 }) };
                 parts.push((i as u32, p.at - b.start));
                 idx.push([0, p.rec - r0 + rec.len() as u32, (file as u32) << 5 | p.flags & 15]);
             }

@@ -1,7 +1,7 @@
 //! What makes programs faster and can be switched on and off, and the numbers for divisions by a constant.
 
 /// Name; is it on without `-O`?
-const TABLE: &[(&str, bool)] = &[("floats", true), ("div", false), ("arrays", true), ("inline", false), ("split", false), ("values", false), ("cse", false), ("jumps", false), ("loops", false), ("modes", true), ("drops", false)];
+const TABLE: &[(&str, bool)] = &[("floats", true), ("div", false), ("arrays", true), ("inline", false), ("split", false), ("values", false), ("cse", false), ("jumps", false), ("loops", false), ("modes", true), ("drops", false), ("select", false)];
 /// Temporaries that wait across jumps and calls stay in float registers if they are floats.
 pub const FLOATS: u32 = 1;
 /// Division by a constant without a division.
@@ -22,11 +22,13 @@ pub const LOOPS: u32 = 256;
 pub const MODES: u32 = 512;
 /// The pass also changes and takes in bodies with something to drop.
 pub const DROPS: u32 = 1024;
+/// Two values are computed and one is picked, in place of a jump around one of them, see `select.rs`.
+pub const SELECT: u32 = 2048;
 /// All of that for bodies of the library that the program makes the code of, also without `-O`. Not in the table: `all` does not mean it.
 pub const LIB: u32 = 1 << 30;
 /// Without the checks for overflow; not in the table, since it changes what a program does.
 pub const WRAP: u32 = 1 << 31;
-const _: () = assert!(crate::attr::apart(&[FLOATS, DIV, ARRAYS, INLINE, SPLIT, VALUES, CSE, JUMPS, LOOPS, MODES, DROPS, LIB, WRAP]));
+const _: () = assert!(crate::attr::apart(&[FLOATS, DIV, ARRAYS, INLINE, SPLIT, VALUES, CSE, JUMPS, LOOPS, MODES, DROPS, SELECT, LIB, WRAP]));
 
 #[derive(Clone, Copy)]
 pub struct Opt { pub on: u32, /// How many instructions a fn may have to be taken in.
