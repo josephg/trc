@@ -1,0 +1,1 @@
+#![feature(type_alias_impl_trait, impl_trait_in_assoc_type)] trait Tr { fn m(&self) {} #[define_opaque(A)] fn g(self) -> A<Self> where Self: Sized { move || self.m() } } type A<T> = impl Fn(); fn main() {}

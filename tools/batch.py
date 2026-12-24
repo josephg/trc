@@ -349,6 +349,8 @@ def check(args):
         note(f"batch {batch.number}: {commit} has passed everything, {minutes:.0f} minutes")
     else:
         note(f"batch {batch.number}: {commit} FAILED")
+        if not ui_ok:
+            print(f"tests/ui gave no result: see the end of {batch.file('ui.txt')} and {batch.file('ui-real.txt')}")
         show_first_failure(batch.file("check.txt"))
         sys.exit(1)
 
@@ -422,7 +424,8 @@ def baselines(args):
     """Commits what the tests of the last landed batch gave, and the history of all runs, to the newest open batch."""
     batch = chosen_batch(args)
     batch.need_clean()
-    landed = [Batch(n) for n in batch_numbers() if is_landed(n)][-1]
+    # A batch without a commit of its own is where main is, and looks landed.
+    landed = [Batch(n) for n in batch_numbers() if n != batch.number and is_landed(n)][-1]
     for name in ("ui.txt", "ui-real.txt"):
         with open(landed.file("baseline-" + name)) as f:
             text = f.read()

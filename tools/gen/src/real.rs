@@ -234,7 +234,7 @@ impl Sink {
     }
 
     pub fn write_u64(&mut self, value: u64) -> Res<(), SinkError> {
-        if self.len >= 1 << 40 {
+        if self.len >= 1 << 30 {
             return Res::Err(SinkError::Full);
         }
         self.sum = mix(self.sum, value);

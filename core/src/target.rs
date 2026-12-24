@@ -31,6 +31,7 @@ impl Target {
         for (n, v) in [("arch", self.arch_name), ("os", self.os), ("family", self.family), ("vendor", self.vendor), ("env", self.env), ("pointer_width", if self.lg == 3 { "64" } else { "32" })] { l.push(format!("target_{n}=\"{v}\"")); }
         for n in ["8", "16", "32", "64", "128", "ptr"] { if n != "128" || self.arch == Arch::Arm64 { l.push(format!("target_has_atomic=\"{n}\"")); l.push(format!("target_has_atomic_primitive_alignment=\"{n}\"")); l.push(format!("target_has_atomic_load_store=\"{n}\"")); } }
         l.extend(["f16", "f16_math", "f128"].map(|n| format!("target_has_reliable_{n}")));
+        l.push(format!("target_object_format=\"{}\"", if self.arch == Arch::Wasm32 { "wasm" } else if self.os == "macos" { "mach-o" } else { "elf" }));
         if !asserts { l.remove(0); }
         for n in features { l.push(format!("target_feature=\"{n}\"")); }
         l

@@ -105,6 +105,44 @@ fn beside(g: &G, p: u32, end: u32, f: impl Fn(u32) -> bool) -> bool {
     while g.tok(q) == k::HASH && g.tok(q + 1) & 63 == k::LB { if f(q + 2) { hit.set(true); } q += 2 + (g.tok(q + 1) >> 6); }
     hit.get()
 }
+/// `#[link_ordinal(N)]` is always an error: it needs a library of kind `raw-dylib`, which no target of ours has.
+#[cold]
+pub fn link_ordinal(g: &G, p: u32, end: u32) {
+    let number = p + 2;
+    if g.tok(p + 1) & 63 != k::LP || p + 4 != end || g.tok(number) & 63 != k::INT { crate::attr::malformed(g, p, end); }
+    // Items that are only declared, in an `extern` block, end with a `;` and have no value.
+    let mut q = end + 1;
+    while !matches!(g.tok(q) & 63, k::LC | k::SEMI | k::EQ | k::EOF) { q += if matches!(g.tok(q) & 63, k::LP | k::LB) { g.tok(q) >> 6 } else { 0 } + 1; }
+    let place = crate::attr::place(g, p, end);
+    if place < 32 && !matches!(place, 4 | 5) || g.tok(q) != k::SEMI {
+        let what = crate::attr::PLACES.get(place as usize).unwrap_or(&"this");
+        return refuse(g, end, p, format!("the `link_ordinal` attribute cannot be used on {what}"));
+    }
+    if beside(g, p, end, |q| word(g, q) == "link_name") { return refuse(g, end, p, "cannot use `#[link_name]` with `#[link_ordinal]`"); }
+    let ordinal = g.tok(number) >> 6;
+    if ordinal > u16::MAX as u32 { return refuse(g, end, p, format!("ordinal value in `link_ordinal` is too large: `{ordinal}`")); }
+    refuse(g, end, p, "`#[link_ordinal]` is only supported if link kind is `raw-dylib`");
+}
+/// `#[rustc_force_inline]`: only for fns that rustc could take in anywhere. Whether we do changes nothing that a program sees.
+#[cold]
+pub fn force_inline(g: &G, p: u32, end: u32) {
+    let text = |q: u32| g.tok(q) & 63 == k::STR;
+    let right = p + 1 == end
+        || g.tok(p + 1) == k::EQ && text(p + 2) && p + 3 == end
+        || g.tok(p + 1) & 63 == k::LP && text(p + 2) && p + 4 == end;
+    if !right { crate::attr::malformed(g, p, end); }
+    g.needs(p, crate::mac::RUSTC);
+    crate::attr::placed(g, p, end, crate::attr::FNS);
+    let has = |name: &str| beside(g, p, end, |q| word(g, q) == name);
+    if has("inline") { return refuse(g, end, p, "`#[rustc_force_inline]` and `#[inline]` cannot be used together"); }
+    let Some(list) = crate::attr::fn_behind(g, end) else { return };
+    let close = list + (g.tok(list) >> 6);
+    let variadic = g.tok(close - 1) == k::DOT && g.tok(close - 2) == k::DOT2;
+    for (no, why) in [(has("rustc_no_mir_inline"), "#[rustc_no_mir_inline]"), (variadic, "C variadic"), (has("cold"), "cold")] {
+        if no { return refuse(g, end, p, format!("this fn is incompatible with `#[rustc_force_inline]`: {why}")); }
+    }
+    g.forced.lock().unwrap().push(list);
+}
 /// Where the item after the attributes is, behind `pub`.
 pub fn item(g: &G, end: u32) -> u32 {
     let mut q = end;
@@ -113,7 +151,7 @@ pub fn item(g: &G, end: u32) -> u32 {
     if g.tok(q) == kw(s::PUB) { q += 1; if g.tok(q) & 63 == k::LP { q += (g.tok(q) >> 6) + 1; } }
     q
 }
-fn is_const(g: &G, end: u32) -> bool { let mut q = item(g, end); while g.tok(q) & 63 == k::KW && g.tok(q) != kw(s::FN) { if g.tok(q) == kw(s::CONST) { return true; } q += 1; } g.tok(q) & 63 == k::IDENT }
+pub fn is_const(g: &G, end: u32) -> bool { let mut q = item(g, end); while g.tok(q) & 63 == k::KW && g.tok(q) != kw(s::FN) { if g.tok(q) == kw(s::CONST) { return true; } q += 1; } g.tok(q) & 63 == k::IDENT }
 /// The `{` around the attribute at `p`, or 0.
 pub fn around(g: &G, p: u32) -> u32 { let (mut q, mut d) = (p, 0); while q > 1 { q -= 1; match g.tok(q) & 63 { k::RC => d += 1, k::LC => { if d == 0 { return q; } d -= 1; } k::EOF => return 0, _ => {} } } 0 }
 /// Is it in a trait or an impl that is `const`?
@@ -240,5 +278,66 @@ pub fn forbids(g: &G) {
                 if to == u32::MAX || (p..to).contains(&a) || p < crate::load::X0 && (p..to).contains(&g.srcpos(a)) { has(&n, a, e); }
             }
         }
+    }
+}
+
+/// The fn whose signature is at `sig`.
+fn fn_at(g: &G, sig: u32) -> Option<u32> { (g.base.fns..g.fns.len() as u32).find(|f| g.fns[*f as usize].sig == sig) }
+/// The fn with `#[rustc_main]`.
+#[cold]
+pub fn marked_main(g: &G) -> Option<Def> {
+    let l = g.marks.lock().unwrap();
+    let mut l = l.iter().filter(|x| word(g, x.0) == "rustc_main").filter_map(|x| fn_at(g, fn_behind(g, x.1)?).map(|f| (x.0, f)));
+    let f = l.next()?;
+    if let Some(x) = l.next() { fail(x.0, "multiple functions with a `#[rustc_main]` attribute"); }
+    Some(mkdef(d::FN, f.1))
+}
+/// What `attr::other` has marked, now that all signatures are known.
+#[cold]
+#[inline(never)]
+pub fn later(g: &G, lib: bool) {
+    let l = g.marks.lock().unwrap().clone();
+    for (p, end) in l {
+        match word(g, p) {
+            "panic_handler" => { if let Some(f) = fn_behind(g, end).and_then(|q| fn_at(g, q)) { handler(g, p, end, f); if !lib && !g.real_core() { fail(p, "unsupported attribute `panic_handler` without `--std real`"); } if !lib && !g.feat(crate::mac::NOMAIN) { fail(0, "using `fn main` requires the standard library"); } } }
+            "rustc_must_implement_one_of" => one_of(g, p, end),
+            "linkage" => {
+                let Some(c) = (g.base.consts as usize..g.consts.len()).map(|i| &g.consts[i]).filter(|c| c.tok > end).min_by_key(|c| c.tok) else { continue };
+                if place(g, p, end) != 5 || c.import == 0 { continue; }
+                if g.tok(c.tok - 2) == kw(s::MUT) { fail(p, "extern mutable statics are incompatible with the `linkage` attribute"); }
+                let fit = match g.deref(c.ty) { (CPTR | MPTR, _) if mods(c.ty) != 0 => true, _ => mods(c.ty) == 0 && matches!(g.tys[c.ty as usize], Tk::App(a, s, 1) if a == g.lang[La::OPTION as usize] && { let t = g.tylist[s as usize]; mods(t) == 0 && matches!(g.tys[t as usize], Tk::FnPtr(_)) }) };
+                if !fit { fail(c.tok + 1, "invalid type for variable with `#[linkage]` attribute"); }
+            }
+            _ => {}
+        }
+    }
+}
+fn handler(g: &G, p: u32, end: u32, f: u32) {
+    let x = &g.fns[f as usize];
+    if x.np != 0 { fail(p, "`#[panic_handler]` function should have no type parameters"); }
+    if x.track { fail(p, "`#[panic_handler]` function is not allowed to have `#[track_caller]`"); }
+    if x.feat { fail(p, "`#[target_feature]` cannot be applied to a `#[panic_handler]` function"); }
+    let info = |t: Ty| mods(t) != 0 && matches!(g.deref(t), (REF, i) if g.adt(i).is_some_and(|a| g.name(a.name) == "PanicInfo" && a.ty < g.base.tys));
+    if x.nparams != 1 || !info(g.tylist[x.params as usize]) || x.ret != t::NEVER || x.cabi || (x.sig..x.sig + (g.tok(x.sig) >> 6)).any(|q| g.tok(q) & 63 == k::LIFE && g.name(g.tok(q) >> 6).ends_with("static")) { fail(x.sig, "`#[panic_handler]` function has wrong type"); }
+    if beside(g, p, end, |q| { let q = if g.tok(q) == kw(s::UNSAFE) { q + 2 } else { q }; matches!(word(g, q), "no_mangle" | "export_name") }) { fail(x.sig, "`#[no_mangle]` and `#[export_name]` cannot be used on internal language items"); }
+    if !g.feat(crate::mac::NOSTD) || g.feat(crate::mac::WITHSTD) || g.exports.lock().unwrap().iter().any(|e| e.0 != f && e.0 & OWN == 0 && e.1 == HANDLER && (g.unseen.std == NONE || g.crate_of(g.fns[e.0 as usize].module) != g.unseen.std)) { fail(p, "found duplicate lang item `panic_impl`"); }
+}
+/// `rustc_must_implement_one_of(a, b)` of a trait: an impl must have one of these fns.
+fn one_of(g: &G, p: u32, end: u32) {
+    let l: Vec<u32> = if g.tok(p + 1) & 63 == k::LP { (p + 2..end - 1).filter(|q| g.tok(*q) != k::COMMA).collect() } else { vec![] };
+    if l.len() < 2 || l.iter().any(|q| g.tok(*q) & 63 != k::IDENT) { malformed(g, p, end); }
+    placed(g, p, end, TRAIT);
+    for (i, a) in l.iter().enumerate() { if l[..i].iter().any(|b| g.tok(*b) == g.tok(*a)) { fail(*a, "functions names are duplicated"); } }
+    let Some(tr) = (g.base.traits as usize..g.traits.len()).filter(|i| g.traits[*i].tok > end).min_by_key(|i| g.traits[*i].tok) else { return };
+    let t = &g.traits[tr];
+    let own: Vec<u32> = l.iter().map(|q| {
+        let Some(k) = (0..t.nf).find(|k| g.fns[(t.f0 + k) as usize].name == g.tok(*q) >> 6) else { fail(*q, "function not found in this trait") };
+        if g.fns[(t.f0 + k) as usize].body == 0 { fail(g.fns[(t.f0 + k) as usize].sig, "function doesn't have a default implementation"); }
+        k
+    }).collect();
+    for i in g.base.timpls as usize..g.timpls.len() {
+        let im = &g.timpls[i];
+        if im.tr as usize != tr || im.neg || own.iter().any(|k| g.iitems[(im.items + k) as usize] != 0) { continue; }
+        fail(im.tok, format!("not all trait items implemented, missing one of: {}", l.iter().map(|q| format!("`{}`", g.name(g.tok(*q) >> 6))).collect::<Vec<_>>().join(", ")));
     }
 }
