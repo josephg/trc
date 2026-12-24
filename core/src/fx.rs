@@ -2942,8 +2942,8 @@ impl<'g> Fx<'g> {
     /// Reads a place; pending bools stay pending.
     #[inline]
     fn pre(&mut self, e: E) -> E {
-        if self.bk.on { self.jot_taken(e); }
-        if self.dr { match e.v() { L(p, o) => self.moved(p, o, e.ty()), Var(l) if self.b.locals[l as usize].flags & MEM != 0 => self.moved(mk(ADDR, l), 0, e.ty()), _ => {} } }
+        // One jump where neither is needed: this is taken in everywhere.
+        if self.dr | self.bk.on { if self.bk.on { self.jot_taken(e); } if self.dr { match e.v() { L(p, o) => self.moved(p, o, e.ty()), Var(l) if self.b.locals[l as usize].flags & MEM != 0 => self.moved(mk(ADDR, l), 0, e.ty()), _ => {} } } }
         self.pre0::<true>(e)
     }
     /// The same, whoever uses the value: the place keeps it.
