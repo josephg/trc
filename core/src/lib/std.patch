@@ -85,8 +85,6 @@ rust 1.100.1 20ddd01716a87c0fcf06ae4752d85a4abc15bcdf 55855a13386de816
 74-75
 = portable-simd/crates/std_float/src/lib.rs
 163-168
-= proc_macro/src/lib.rs
-1779 0 25 
 = proc_macro/src/quote.rs
 58 4 0 pub 
 = test/src/lib.rs

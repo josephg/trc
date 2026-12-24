@@ -390,7 +390,7 @@ fn form(g: &G, p: u32, end: u32, n: &str) {
         "target_feature" => t & 63 == k::LP && p + 3 != end && (g.tok(p + 3) == k::EQ && g.tok(p + 4) & 63 == k::STR),
         "windows_subsystem" => text() && matches!(&str_bytes(g.lit(g.tok(p + 2) >> 6), 0)[..], b"console" | b"windows"),
         "test" => word,
-        "global_allocator" => { if !word { fail(p, "malformed `global_allocator` attribute input"); } if matches!(place(g, p, end), 0..=4 | 6..=31) { refuse(g, end, p, "allocators must be statics"); } true }
+        "global_allocator" => { if !word { fail(p, "malformed `global_allocator` attribute input"); } if matches!(place(g, p, end), 0..=4 | 6..=31) { refuse(g, end, crate::attrform::item(g, end), "allocators must be statics"); } true }
         _ => true
     };
     if !ok { return malformed(g, p, end); }
