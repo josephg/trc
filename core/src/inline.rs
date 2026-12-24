@@ -351,8 +351,11 @@ impl Inl {
             let l = |r: Ref| if rk(r) == ADDR { ri(r) as u32 } else { NONE };
             self.s.cops.push(Cop { d: l(d.0), doff: d.1, s: l(s.0), soff: s.1, ty: t, at: 0 });
             if rk(d.0) == ADDR { self.s.sets.push((ri(d.0) as u32, d.1, t)); } else { self.u(d.0); self.wild(); }
-            if !self.s.large && rk(d.0) == ADDR && rk(s.0) == ADDR && d.1 | s.1 == 0 && self.g.layout(t).size > 8 { self.s.large = self.leaves(t).is_none(); }
-            if rk(d.0) == ADDR && rk(s.0) == ADDR && self.g.layout(t).size > SMALL { self.s.huge = true; }
+            if rk(d.0) == ADDR && rk(s.0) == ADDR && !(self.s.large && self.s.huge) {
+                let n = self.g.layout(t).size;
+                if !self.s.large && d.1 | s.1 == 0 && n > 8 { self.s.large = self.leaves(t).is_none(); }
+                if n > SMALL { self.s.huge = true; }
+            }
             if rk(s.0) != ADDR { self.u(s.0); } else if s.0 == d.0 { self.u(s.0); }
         } else { self.u(d.0); self.u(s.0); self.wild(); }
         let e = self.s.extra.len() as u32; self.s.extra.extend([d.0, d.1, s.0, s.1]); self.put(op, x, t, e, 0); }
@@ -1261,7 +1264,15 @@ impl Inl {
                 }
                 _ => each_ref(&mut i, &mut self.s.extra, |r| name(*r, 2)),
             }
-            if sret != NOREF { let mut i = self.s.ins[k]; each_ref(&mut i, &mut self.s.extra, |r| if *r == sret { puts.push(p); }); }
+        }
+        if copies.is_empty() && fills.is_empty() { return; }
+        // Who names the place of the result?
+        if sret != NOREF && copies.iter().any(|c| self.s.extra[self.s.ins[c.0 as usize].a as usize] == sret) {
+            for k in 0..n {
+                let mut i = self.s.ins[k];
+                if i.op == MARK || READS[i.op as usize] & 8 != 0 && self.s.to[k] == 0 { continue; }
+                each_ref(&mut i, &mut self.s.extra, |r| if *r == sret { puts.push(k as u32); });
+            }
         }
         let gone = |s: &mut State, p: u32| { let e = s.ins[p as usize].a as usize; for r in [s.extra[e], s.extra[e + 2]] { if rk(r) == LOC { s.locals[ri(r)].reads -= 1; } } nop(s, p as usize); };
         // Nobody has written what is copied: nothing to do.
