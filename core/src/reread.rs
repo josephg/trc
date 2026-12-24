@@ -849,6 +849,11 @@ impl<'a, 'g> Reader<'a, 'g> {
                 self.p += 1;
                 Ok(NIL)
             }
+            // In a pattern that is assigned to, which is read once more as one.
+            s::UNDERSCORE => {
+                self.p += 1;
+                Ok(NIL)
+            }
             s::IF => self.if_(),
             s::MATCH => self.match_(),
             s::LOOP | s::WHILE => self.looped(NONE),
@@ -1330,6 +1335,13 @@ impl<'a, 'g> Reader<'a, 'g> {
         let g = self.g;
         if g.tok(self.p + 1) == k::BANG {
             self.p = crate::collect::inner(g, self.p).0;
+            return;
+        }
+        // Before an empty statement nobody looks at them.
+        let mut q = self.p;
+        while g.tok(q) == k::HASH { q = self.close_of(q + 1) + 1; }
+        if g.tok(q) == k::SEMI || g.tok(q) & 63 == k::NTO && matches!(g.tok(q + 1) & 63, k::SEMI | k::NTC) {
+            self.p = q;
             return;
         }
         let (q, r) = crate::collect::stmt_attrs(g, self.p);
