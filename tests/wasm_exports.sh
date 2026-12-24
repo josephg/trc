@@ -23,4 +23,6 @@ size() { $D --target $t --crate-type cdylib "$@" $T/add.rs -o $T/add.wasm && [ $
 add() { perl -e 'alarm 10; exec @ARGV' $W run --invoke add $T/add.wasm "$@" 2> /dev/null || echo trap; }
 ok "$(size -O)" small; ok "$(add 2 3)" 5
 ok "$(size -C panic=immediate-abort)" small; ok "$(add 2 3)" 5; ok "$(add 2147483647 1)" trap
+# WASI has code for the end of a program. (Our own library: 11 KB.)
+t=wasm32-wasip1; [[ $D != *real* ]] || ok "$($D --target $t --crate-type cdylib -O $T/add.rs -o $T/add.wasm && [ $(wc -c < $T/add.wasm) -lt 4000 ] && echo small)" small
 rm -rf "$T"; [ $bad = 0 ] && echo "wasm exports: $n ok"
