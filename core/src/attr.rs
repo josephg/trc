@@ -905,13 +905,16 @@ impl G {
         let mut at = g.tests.lock().unwrap().clone();
         at.sort_unstable(); at.dedup();
         let of: std::collections::HashMap<u32, u32> = (g.base.fns as usize..g.fns.len()).filter(|f| g.fns[*f].import == 0).map(|f| (g.fns[f].sig, f as u32)).collect();
-        at.iter().filter(|x| x.1 >= 16).filter_map(|&(p, what)| {
+        let mut l: Vec<MacFn> = at.iter().filter(|x| x.1 >= 16).filter_map(|&(p, what)| {
             let what = what >> 4;
             let Some(q) = fn_behind(g, p) else { fail(p, format!("the `#[{}]` attribute may only be used on bare functions", g.name(g.tok(p) >> 6))) };
             let f = *of.get(&q)?;
             let (name, helpers) = if what == 3 { mac_name(g, p) } else { (g.name(g.fns[f as usize].name).to_string(), vec![]) };
             Some(MacFn { f, at: p, kind: what, name, helpers })
-        }).collect()
+        }).collect();
+        // Where a macro put its tokens is another place in each run.
+        l.sort_by_cached_key(|m| (g.srcpos(m.at), m.name.clone()));
+        l
     }
     /// The tests, sorted by name.
     pub fn test_fns(&self) -> Vec<TestFn> {

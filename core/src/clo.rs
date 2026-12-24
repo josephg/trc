@@ -920,7 +920,12 @@ impl Fx<'_> {
                     let t = if x.op == op::LOAD { self.box_at(i) } else { NONE };
                     l.push((x, t, self.dr && self.d.boxes.contains(&r))); r = x.a;
                 }
-                LOC => match self.b.insts.iter().rev().find(|x| x.op == op::SET && x.a == ri(r) as u32) { Some(x) => r = x.b, None => return e },
+                LOC => {
+                    // A variable of the closure may get another value, maybe by an assignment further down in a loop. Only what a match keeps has one for good.
+                    if self.vars[self.vbase as usize..].iter().any(|v| matches!(v.v(), Var(l) if l == ri(r) as u32)) { return e; }
+                    let mut sets = self.b.insts.iter().filter(|x| x.op == op::SET && x.a == ri(r) as u32);
+                    match (sets.next(), sets.next()) { (Some(x), None) => r = x.b, _ => return e }
+                }
                 _ => return e,
             }
         };

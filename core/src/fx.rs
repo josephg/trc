@@ -2570,7 +2570,7 @@ impl<'g> Fx<'g> {
         };
         let own = fun.of_trait().map_or(0, |t| g.traits[t as usize].tok);
         self.relaxed_in(&l, &[(head, 0), (iw, u32::MAX), (own, u32::MAX), (fun.gt & !GC, 0), (wh, u32::MAX)], &mut r, &mut szd);
-        if fun.anon { self.relaxed_impls(fun.sig, l.len() as u32, &mut r, &mut szd); }
+        if fun.anon { self.relaxed_impls(fun, l.len() as u32, &mut r, &mut szd); }
         r & !szd
     }
     /// What the bounds in `at` (from, to: 0 for the end of the list in `<>`, `u32::MAX` for a body) say of the parameters `l`: which are `?Sized`, which `Sized`.
@@ -2600,9 +2600,11 @@ impl<'g> Fx<'g> {
         for i in i..args.len() { if g.lacking(args[i]) && if i == 0 { g.self_sized(im.tr) } else { r & !szd & 1 << i == 0 } { self.no_size(args[i], im.tok); } }
     }
     /// Those that `impl A + ?Sized` in the parameters at `sig` stands for, which are numbered from `i` on.
-    fn relaxed_impls(&self, sig: u32, mut i: u32, r: &mut u64, szd: &mut u64) {
-        let g = self.g;
-        for q in sig + 1..sig + (g.tok(sig) >> 6) {
+    fn relaxed_impls(&self, fun: &Func, mut i: u32, r: &mut u64, szd: &mut u64) {
+        let (g, sig) = (self.g, fun.sig);
+        // In the order in which they became parameters.
+        let gt = if fun.gt == 0 { sig } else { fun.gt & !GC };
+        for q in (sig + 1..sig + (g.tok(sig) >> 6)).chain(gt..sig) {
             if g.tok(q) != kw(s::IMPL) { continue; }
             if i > 63 { return; }
             let mut p = q + 1;
@@ -4396,7 +4398,7 @@ impl<'g> Fx<'g> {
                             fail(nt, "associated function called as a method");
                         }
                         // One for other arguments of the type, as in `impl A<u8>`, hides nothing.
-                        if f.self_ty != ty && !self.g.canon(f.self_ty) && !self.may_be(f.self_ty, ty) {
+                        if f.self_ty != ty && (mods(f.self_ty) != 0 || !self.g.canon(f.self_ty)) && !self.may_be(f.self_ty, ty) {
                             if !plain && self.g.tsym.raw_get(name) != 0 { return self.probe(e0, name, nt); }
                             if let Some(x) = self.over_deref(e) { return self.method(x, name); }
                         }
@@ -6975,7 +6977,11 @@ impl<'g> Fx<'g> {
         self.where_bounds(&mut l);
         // `where Self: Copy` asks for a size too.
         fun.sized = self.sized || fun.of_trait().is_some() && g.asks_size(t::PARAM0, &l[fun.nb as usize..]);
+        // `<I: Iterator<Item = impl A>>`: one more parameter, as for an argument.
+        if fun.gt != 0 && (fun.body | fun.tr) != 0 { self.impls = opaque::ARG; }
         self.param_bounds(fun.gt, &mut l, false);
+        self.impls = 0;
+        if self.psc.len() > fun.np as usize { (fun.np, fun.anon) = (self.psc.len() as u16, true); }
         l.append(&mut self.apb);
         self.rlx &= !self.szd;
         if self.rlx != 0 && fun.body != 0 { let sig = if self.has_feat(crate::mac::UNSZ) { &[] } else { sig }; if let Some(t) = sig.iter().chain([&fun.ret]).find(|t| t.wrapping_sub(t::PARAM0) < t::NPARAM && self.rlx >> (*t - t::PARAM0) & 1 != 0 && !g.asks_size(**t, &l)) { self.no_size(*t, fun.sig); } for t in sig.iter().chain([&fun.ret]) { self.sized_args(*t, &l, fun.sig, false); } }
