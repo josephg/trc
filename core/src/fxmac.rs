@@ -75,6 +75,49 @@ impl<'g> Fx<'g> {
         if self.bk.on { self.jot(jot::MACRO, self.p, r.0, r.1); }
         r
     }
+    /// The same, to look ahead: when the call is read it is expanded again, and only that is noted for the borrow checker.
+    #[cold]
+    fn preview(&mut self) -> (u32, u32) {
+        let on = std::mem::replace(&mut self.bk.on, false);
+        let (a, b, _) = self.expand();
+        self.bk.on = on;
+        (a, b)
+    }
+    /// The expansion of the call at `q`, and the position after it. When the call is read it is not expanded again.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn mac_ahead(&mut self, q: u32) -> (u32, u32, u32) {
+        let p = std::mem::replace(&mut self.p, q);
+        let r = self.expand();
+        self.p = p;
+        self.early.push((q, r));
+        r
+    }
+    /// The length of the call at `q` if it makes the `..` of a pattern, or 0.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn mac_rest(&mut self, q: u32) -> u32 {
+        let (mut a, mut b, after) = self.mac_ahead(q);
+        while self.g.tok(a) & 63 == k::NTO && a + (self.g.tok(a) >> 6) + 1 == b { (a, b) = (a + 1, b - 1); }
+        let rest = self.g.tok(a) == k::DOT2 && a + 1 == b || self.g.tok(self.call_at(a)) & 63 == k::MACID && { let r = self.mac_rest(a); r != 0 && a + r == b };
+        if rest { after - q } else { 0 }
+    }
+    /// Does the call of a macro at the cursor, whose name is at `q`, make a pattern that something is assigned to? Then where the `=` is.
+    #[cold]
+    #[inline(never)]
+    fn mac_apart(&mut self, q: u32) -> Option<u32> {
+        let eq = q + 3 + (self.g.tok(q + 2) >> 6);
+        // `*m!(..) = x` writes to where that points.
+        if self.g.tok(eq) != k::EQ || self.g.tok(self.p - 1) == k::STAR { return None; }
+        let (mut a, mut b, _) = self.mac_ahead(self.p);
+        loop {
+            if self.apart_in(a, b) || self.unit_at(a, b) { return Some(eq); }
+            if self.g.tok(self.call_at(a)) & 63 != k::MACID { return None; }
+            let x = self.mac_ahead(a);
+            if x.2 != b { return None; }
+            (a, b) = (x.0, x.1);
+        }
+    }
     /// Is only a `;` left up to `end`, written in a macro of another crate, or where the lint for that is spoken of?
     #[cold]
     fn far_semi(&self, end: u32) -> bool { self.t() == k::SEMI && self.p + 1 == end && (!self.g.own(self.g.written(self.p)) || crate::opts::lint_named(self.g, "semicolon_in_expressions_from_macros")) }
@@ -86,6 +129,8 @@ impl<'g> Fx<'g> {
         self.x.depth += 1;
         let ns = std::mem::replace(&mut self.nostruct, false);
         self.p = s;
+        // `&raw const m!(*p)`: what the macro makes is the operand.
+        if self.rawp == q && !matches!(self.g.tok(after) & 63, k::DOT | k::LB | k::LP) && self.g.tok(after) != odd::QUEST { self.rawp = self.raw_from(s); }
         if self.gone == q { self.gone = s; }
         if self.elem1 == q { self.elem1 = s; }
         let r = f(self);
@@ -136,7 +181,7 @@ impl<'g> Fx<'g> {
     }
     /// The same for a path to a macro at the cursor.
     #[inline]
-    pub(super) fn mac_path(&mut self, want: Ty, dst: Dst) -> E { let q = self.mac_at(); if let Some(e) = self.borrowed(q + 2) { return e; } self.within("expression", |s| s.expr(want, dst)) }
+    pub(super) fn mac_path(&mut self, want: Ty, dst: Dst) -> E { let q = self.mac_at(); if let Some(eq) = self.mac_apart(q) { return self.destructure(self.p, eq); } if let Some(e) = self.borrowed(q + 2) { return e; } self.within("expression", |s| s.expr(want, dst)) }
     #[inline(never)]
     pub(super) fn mac_ty(&mut self) -> Ty {
         let t = self.t();
@@ -223,7 +268,9 @@ impl<'g> Fx<'g> {
     /// Is the path at the cursor one to a macro?
     pub(super) fn at_mac_path(&self) -> bool { self.g.tok(self.mac_at()) & 63 == k::MACID }
     /// Where the last name of a path of names at the cursor is.
-    fn mac_at(&self) -> u32 { let mut q = self.p + (self.t() == k::PATH) as u32; while matches!(self.g.tok(q) & 63, k::IDENT | k::KW) && self.g.tok(q + 1) == k::PATH { q += 2; } q }
+    pub(super) fn mac_at(&self) -> u32 { self.call_at(self.p) }
+    /// The same for `p`.
+    pub(super) fn call_at(&self, p: u32) -> u32 { let mut q = p + (self.g.tok(p) == k::PATH) as u32; while matches!(self.g.tok(q) & 63, k::IDENT | k::KW) && self.g.tok(q + 1) == k::PATH { q += 2; } q }
     /// What to do about macros at a statement: nothing (0), it was a definition and is done (1), or it is a call that is a statement of its
     /// own. Then the cursor goes to the expansion, whose end is returned, and there is one more `Frame`. `end`, `up`, `want`, `dst`: as in `block1`.
     #[inline(never)]
@@ -233,12 +280,23 @@ impl<'g> Fx<'g> {
         if t == tok(k::MACID, s::MACRO_RULES) { self.local_mac(); return 1; }
         let outer = if up == 0 { None } else { self.up.last().copied() };
         let Some((after, semi)) = self.stmt_call(end, outer) else { self.gone = self.p; return 0 };
-        let last = !semi && outer.is_none_or(|f| f.last) && (after == end || matches!(self.g.tok(after) & 63, k::MACID | k::HASH) && self.vanishes(after, end, 0));
         let (a, b, _) = self.expand();
+        // What follows may be macros that this call defines: they are not known before it is read.
+        let last = !semi && outer.is_none_or(|f| f.last) && (after == end || matches!(self.g.tok(after) & 63, k::MACID | k::HASH) && !self.defines(a, b) && self.vanishes(after, end, 0));
         self.x.depth += 1;
         self.up.push(Frame { after, end, want, dst, last, semi });
         self.p = a;
         b
+    }
+    /// May `a..b` define a macro: by itself, or by a call outside brackets?
+    #[cold]
+    fn defines(&self, mut a: u32, b: u32) -> bool {
+        while a < b {
+            let t = self.g.tok(a);
+            if t & 63 == k::MACID { return true; }
+            a += if crate::mac::opens(t) { t >> 6 } else { 0 } + 1;
+        }
+        false
     }
     /// Are there only macro calls from `q` to `end` that make nothing? The statement before them is the last one then.
     #[cold]
@@ -250,7 +308,7 @@ impl<'g> Fx<'g> {
             let after = q + (g.tok(q + 2) >> 6) + 3;
             let p = std::mem::replace(&mut self.p, q);
             self.x.depth += 1;
-            let (a, b, _) = self.expand();
+            let (a, b) = self.preview();
             self.p = p;
             let r = self.vanishes(a, b, depth + 1);
             self.x.depth -= 1;
@@ -302,7 +360,7 @@ impl<'g> Fx<'g> {
             self.p = p;
             if self.t() & 63 != k::MACID && !self.at_mac_path() || self.t() == tok(k::MACID, s::MACRO_RULES) { return false; }
             let Some((after, false)) = self.stmt_call(end, None) else { return false };
-            let (a, b, _) = self.expand();
+            let (a, b) = self.preview();
             self.x.depth += 1;
             let r = self.empty(a, b);
             self.x.depth -= 1;
@@ -317,7 +375,7 @@ impl<'g> Fx<'g> {
     #[inline(never)]
     pub(super) fn range_in(&mut self) -> Vec<(u32, u32, bool)> {
         let g = self.g;
-        let (p, mut l) = (self.p, vec![]);
+        let (p, mut l, mut seen) = (self.p, vec![], vec![]);
         loop {
             let t = self.t();
             let q = self.p + (t >> 6) + 1;
@@ -328,6 +386,7 @@ impl<'g> Fx<'g> {
             while matches!(g.tok(q) & 63, k::IDENT | k::KW) && g.tok(q + 1) == k::PATH { q += 2; }
             if g.tok(q) & 63 == k::MACID && matches!(g.tok(q + 2) & 63, k::LP | k::LB | k::LC) && whole(q + (g.tok(q + 2) >> 6) + 3) {
                 let (a, b, after) = self.expand();
+                seen.push((self.p, (a, b, after)));
                 self.x.depth += 1;
                 self.p = a; l.push((after, b, true)); continue;
             }
@@ -335,6 +394,8 @@ impl<'g> Fx<'g> {
             while q < end { let t = g.tok(q); match t & 63 { k::LP | k::LB | k::LC | k::NTO => q += t >> 6, k::DOT2 | k::DOT2EQ => return l, _ => {} } q += 1; }
             break;
         }
+        // It is read from the start again: with the same expansions.
+        self.early.extend(seen);
         self.x.depth -= l.iter().filter(|x| x.2).count() as u32;
         self.p = p;
         vec![]
