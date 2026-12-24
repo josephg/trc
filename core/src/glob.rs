@@ -736,6 +736,9 @@ pub fn moved<R>(from: u32, to: impl FnOnce() -> u32, f: impl FnOnce() -> R) -> R
         std::panic::resume_unwind(Box::new(e))
     })
 }
+/// Is this the error of a type without a layout, because of its size?
+#[cold]
+pub fn too_big(msg: &str) -> bool { msg.starts_with("values of t") && msg.contains("too big for the target") || msg == "unsupported: a type of 2 GiB or more" }
 /// Runs `f`; an error comes back as one.
 pub fn guard<R>(f: impl FnOnce() -> R) -> Result<R, CompileError> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).map_err(|e| match e.downcast::<CompileError>() { Ok(c) => *c, Err(e) => { let m = e.downcast_ref::<String>().cloned().or(e.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_default(); CompileError { tok: 0, msg: format!("internal compiler error: {m}"), at: None } } })

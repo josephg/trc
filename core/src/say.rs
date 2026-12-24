@@ -5,7 +5,7 @@ use super::*;
 fn not_path(t: u32) -> bool { t != k::PATH && !matches!(t & 63, k::IDENT | k::KW) }
 impl Fx<'_> {
     /// `yes` if the program may use the feature, which we do not have, else that it is experimental.
-    fn gate(&self, feature: &str, what: &str) -> ! {
+    pub(super) fn gate(&self, feature: &str, what: &str) -> ! {
         if self.g.feature(feature) { self.err(format!("unsupported: {what}")) }
         self.err(format!("{what} is experimental, see the feature `{feature}`"))
     }
@@ -35,6 +35,7 @@ impl Fx<'_> {
         let t = self.t() & 63;
         if self.p > 0 && self.g.tok(self.p - 1) == k::EQ && matches!(t, k::INT | k::INTBIG | k::CHAR | k::BYTE | k::STR | k::MINUS | k::LC) { self.err("a value for an associated constant in a bound is experimental, and the design is incomplete"); }
         if t == k::HASH { self.gate("where_clause_attrs", "an attribute in a `where` clause"); }
+        if self.t() == k::DOT2 && self.peek(1) == k::DOT { self.err("C-variadic type `...` may not be nested inside another type"); }
         self.err("expected type")
     }
     /// What the path from `q` to the cursor names is no value of a pattern.

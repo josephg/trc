@@ -519,7 +519,7 @@ fn lex1<const POS: bool>(src: &[u8], begin: usize, end: usize, out: *mut u32, sy
         macro_rules! close { ($k:ident, $o:ident) => {{
             let Some(o) = open.pop() else { return Err(LexErr(st, UNMATCHED)) };
             let ot = unsafe { &mut *out.add(o as usize) };
-            if *ot != k::$o { return Err(LexErr(st, "mismatched closing bracket")); }
+            if *ot != k::$o { open.push(o); let kinds = open.iter().map(|o| unsafe { *out.add(*o as usize) } & 63).collect(); return Err(wrong_bracket(src, st, end, kinds)); }
             if about.0 == n { return Err(LexErr(about.1, NOTHING)); }
             *ot = tok(k::$o, n as u32 - o); push!(tok(k::$k, 0), st); }}; }
         match c {
@@ -961,4 +961,33 @@ fn classify_matches_the_class_table() {
         let bits = |f: fn(u8) -> bool| (0..64).fold(0u64, |m, i| m | (f(b[i]) as u64) << i);
         assert_eq!(classify(b.as_ptr()), (bits(|x| CLASS[x as usize] & 1 != 0), bits(|x| CLASS[x as usize] & 8 != 0), bits(|x| x == b'\n')), "byte {c} at {at}");
     } } }
+}
+
+/// The bracket at `st` does not close the last one of `open`. Which one is named is decided as rustc does: one that closes another bracket further out is left for that,
+/// any other is passed over; if one is left over at the end, the mistake is told there.
+#[cold]
+fn wrong_bracket(src: &[u8], st: usize, end: usize, mut open: Vec<u32>) -> LexErr {
+    let mut p = st;
+    while p < end {
+        let closes = match src[p] { b')' => k::LP, b'}' => k::LC, b']' => k::LB, _ => 0 };
+        match src[p] {
+            b'(' => open.push(k::LP),
+            b'{' => open.push(k::LC),
+            b'[' => open.push(k::LB),
+            b'/' if src[p + 1] == b'/' => while p + 1 < end && src[p + 1] != b'\n' { p += 1; },
+            b'"' => match skip_str(src, p, p, end) { Ok(q) => p = q - 1, Err(_) => break },
+            b'\'' if src[p + 1] == b'\\' => p += 3,
+            b'\'' if src[p + 2] == b'\'' => p += 2,
+            _ if closes != 0 => loop {
+                match open.pop() {
+                    None => return LexErr(p, "unexpected closing delimiter"),
+                    Some(o) if o != closes && open.contains(&closes) => {}
+                    _ => break,
+                }
+            },
+            _ => {}
+        }
+        p += 1;
+    }
+    LexErr(st, "mismatched closing bracket")
 }

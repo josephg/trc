@@ -1693,7 +1693,7 @@ impl<'a, 'g> Reader<'a, 'g> {
         let old = (std::mem::replace(&mut self.gr, gr), std::mem::take(&mut self.cur), std::mem::take(&mut self.dead), std::mem::take(&mut self.loops));
         if self.kind() == k::LC { self.block()?; } else {
             self.params()?;
-            let v = self.expr()?;
+            let v = if self.eat(k::ARROW) { self.p = self.g.skip_ty(self.p); self.block()? } else { self.expr()? };
             self.take(v, false);
         }
         self.close();
@@ -1724,7 +1724,6 @@ impl<'a, 'g> Reader<'a, 'g> {
             }
             self.bind(&l, true, true);
         }
-        if self.eat(k::ARROW) { self.p = self.g.skip_ty(self.p); }
         Ok(())
     }
     /// What the closure with graph `gr` captures is used where it stands, at `tk`: rustc's rules since 2021.

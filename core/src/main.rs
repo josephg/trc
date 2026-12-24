@@ -640,7 +640,7 @@ fn tell(g: &G, level: &str, e: &CompileError) {
     let tok = g.srcpos(if e.tok == 0 { g.crates.last().map_or(0, |c| c.tok) } else { e.tok });
     let (file, (line, col)) = match e.at { Some((f, o)) => (f.path, g.line(f, o)), None => (g.cut(tok).map_or(&g.path[..], |c| c.file.path), g.place(tok)) };
     let msg = if tok != 0 && e.at.is_none() && g.tok(tok) == lex::odd::SUFFIX { lex::SUFFIX } else { &e.msg };
-    let call = if tok != 0 && e.at.is_some_and(|(f, o)| !std::ptr::eq(f, g.cut(tok).map_or(f, |c| c.file)) || o != g.offset(tok)) { let (l, c) = g.place(tok); format!("\n  = in the macro call at {}:{l}:{c}", g.cut(tok).map_or(&g.path[..], |c| c.file.path)) } else { String::new() };
+    let call = if tok != 0 && g.place(tok).0 != 0 && e.at.is_some_and(|(f, o)| !std::ptr::eq(f, g.cut(tok).map_or(f, |c| c.file)) || o != g.offset(tok)) { let (l, c) = g.place(tok); format!("\n  = in the macro call at {}:{l}:{c}", g.cut(tok).map_or(&g.path[..], |c| c.file.path)) } else { String::new() };
     opts::tell(level, msg, &format!("\n --> {file}:{line}:{col}{call}"));
 }
 /// The types, traits and fns that the compiler knows by number.
@@ -1895,7 +1895,7 @@ fn packed_tail(g: &G, a: &Adt) {
         t = g.subst(g.fields[(d.f0 + d.nf) as usize - 1].ty, g.tylist.slice(s as usize, n as usize));
     }
     drops |= matches!(g.tys[t as usize], Tk::Param(_) | Tk::Proj(..));
-    if drops { fail(a.tok - 1, format!("the size for values of type `{}` cannot be known: the last field of a packed struct may only be unsized if it does not need drop", g.tyname(t))); }
+    if drops { fail(attr::field_at(g, a, a.nf - 1).0, format!("the size for values of type `{}` cannot be known: the last field of a packed struct may only be unsized if it does not need drop", g.tyname(t))); }
 }
 /// Checks that types outside of bodies meet the bounds of the structs and enums they apply (if `full`), that the traits of which they name
 /// associated types are implemented, and that the bounds of items meet those of the traits in them.
@@ -2123,6 +2123,10 @@ fn each<R: Send>(g: &'static G, fx: &mut fx::Fx, threads: usize, n: usize, f: im
     out
 }
 
+/// Lays type `t` out. If it is too big, that is an error only where a value of it is needed.
+fn laid(g: &G, t: Ty) {
+    if let Err(e) = guard(|| g.layout(t)) { if !glob::too_big(&e.msg) { std::panic::resume_unwind(Box::new(e)); } }
+}
 /// Evaluates the discriminants of enum `a`; no two may be the same.
 fn discs(g: &G, a: &Adt) {
     for v in a.variants..a.variants + a.nvariants { g.disc(v as usize); }
@@ -2131,7 +2135,7 @@ fn discs(g: &G, a: &Adt) {
     if vs.iter().all(|v| v.tok == 0) { return; }
     let mut l: Vec<(i64, u32)> = vs.iter().map(|v| (v.disc, v.tok)).collect();
     l.sort_unstable();
-    for w in l.windows(2) { if w[0].0 == w[1].0 { fail(w[1].1.max(a.tok), format!("discriminant value `{}` assigned more than once", w[0].0)); } }
+    for w in l.windows(2) { if w[0].0 == w[1].0 { fail(a.tok - 1, format!("discriminant value `{}` assigned more than once", w[0].0)); } }
 }
 
 /// Resolves impl headers, field types, discriminants, signatures and constants.
@@ -2197,7 +2201,7 @@ fn signatures(g: &'static G, threads: usize, lib: bool) {
     let waits = |a: &Adt| { let r = g.aliased.load(Relaxed) && g.has_opaque(if a.np == 0 { a.ty } else { g.intern_app(match g.tys[a.ty as usize] { Tk::Struct(d) | Tk::Enum(d) => d, _ => return false }, &(0..a.np).map(|i| t::PARAM0 + i as u32).collect::<Vec<_>>()) }, 0); if r { g.later.lock().unwrap().push(a.ty); } r };
     // Its bounds never hold.
     let vain = |a: &Adt| g.fields.slice(a.f0 as usize, a.nf as usize).iter().any(|f| g.hasj(f.ty));
-    let l = par::map(if lib { 1 } else { threads.min(n / 64 + 1) }, n.div_ceil(32), |_| (), |_, k| guard(|| for i in b + k * 32..b + n.min((k + 1) * 32) { let a = &g.adts[i]; placed(a.tok, || if waits(a) || a.wh != 0 && a.np == 0 && vain(a) {} else if a.np == 0 { g.layout(a.ty); } else if a.kind == 3 { g.discs(i as u32); }) }));
+    let l = par::map(if lib { 1 } else { threads.min(n / 64 + 1) }, n.div_ceil(32), |_| (), |_, k| guard(|| for i in b + k * 32..b + n.min((k + 1) * 32) { let a = &g.adts[i]; placed(a.tok, || if waits(a) || a.wh != 0 && a.np == 0 && vain(a) {} else if a.np == 0 { laid(g, a.ty); } else if a.kind == 3 { g.discs(i as u32); }) }));
     for r in l { if let Err(e) = r { std::panic::resume_unwind(Box::new(e)); } }
     if g.aliased.load(Relaxed) { g.unlaid(&g.later.lock().unwrap()); }
     subt("layouts");

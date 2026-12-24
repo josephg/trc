@@ -126,7 +126,13 @@ impl Fx<'_> {
             s.coro.end = s.p + (s.t() >> 6);
             let ends = kind == GENR || kind == AGEN;
             if ends { s.coro.none = s.label(); s.b.labels[s.coro.none as usize].refs = 1; }
-            let e = if asy.is_none() && kind < COR { s.block(out, ND) } else { s.coro.end = s.expr_end(); s.d.tail = s.due() as u32; s.term(NONE); s.expr(out, ND) };
+            let e = if asy.is_none() && kind < COR { s.block(out, ND) } else {
+                // With a return type its body is a block, and what follows that belongs to the closure.
+                let past = s.past_closure((tk..).find(|q| matches!(s.g.tok(*q), k::OR | k::OROR)).unwrap());
+                s.coro.end = if past != 0 { past } else { s.expr_end() };
+                s.d.tail = s.due() as u32; s.term(NONE);
+                if past != 0 { s.block(out, ND) } else { s.expr(out, ND) }
+            };
             // As in `closure_with`: the target of the jump is not dead.
             let e = if let J(..) = e.v() { s.rv(e) } else { e };
             if !s.dead { s.ret_(e); } else { s.coerce(e, out); }
