@@ -1848,7 +1848,15 @@ impl G {
     pub fn blame(&self, e: &mut CompileError) {
         let q = e.tok;
         e.tok = self.srcpos(q);
-        if q == NONE || q < X0 || e.at.is_some() { return; }
+        if e.at.is_some() || q == NONE { return; }
+        // What is missing at the end of a line, or of the file, is behind what is there.
+        if q < X0 && q > 1 && q >= self.base.tok + 2 {
+            let more = matches!(self.tok(q) & 63, k::COMMA | k::COLON | k::EQ | k::FATARROW | k::DOT | k::RP | k::RB);
+            let ends = self.tok(q) & 63 == k::EOF || !more && e.msg.starts_with("expected `;`") && self.place(q - 1).0 != self.place(q).0;
+            if ends { e.tok = q - 1; }
+            return;
+        }
+        if q < X0 { return; }
         if let Ok(p) = guard(|| self.defpos(q)) { if p != e.tok { e.at = self.cut(p).map(|c| (c.file, self.offset(p))); } }
     }
     /// Where the token at `q` is written, be it in a macro of this crate: that expands its call once more, and notes where each token is from.
@@ -2182,8 +2190,8 @@ fn imports_of(g: &G, prel: bool) -> bool {
         if x == 0 { continue; }
         let old = g.names.get(im.module, MACSYM | im.name).ty;
         // At the root an exported macro has its name already.
-        if old == x { if im.name == sym && im.module == *g.root && im.up != 0 { let m = g.mac_of(di(x)); if m.exported && m.name == sym && m.at.load(Relaxed) == GLOBAL && g.own(m.open) { fail(tk, format!("the name `{}` is defined multiple times", g.name(im.name))); } } continue; }
-        if old != 0 { fail(tk, format!("the name `{}` is defined multiple times", g.name(im.name))); }
+        if old == x { if im.name == sym && im.module == *g.root && im.up != 0 { let m = g.mac_of(di(x)); if m.exported && m.name == sym && m.at.load(Relaxed) == GLOBAL && g.own(m.open) { fail(tk.max(m.open), format!("the name `{}` is defined multiple times", g.name(im.name))); } } continue; }
+        if old != 0 { let q = g.mac_of(di(old)).open; fail(if g.own(q) { tk.max(q) } else { tk }, format!("the name `{}` is defined multiple times", g.name(im.name))); }
         // `macro_rules!` without `#[macro_export]` is `pub(crate)`.
         let own = if im.up != 0 || new { v } else if g.mac_of(di(x)).exported { 0 } else { *g.root };
         let vis = if g.is_visible(own, im.vis) { im.vis } else { own };

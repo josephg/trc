@@ -332,7 +332,7 @@ impl Fx<'_> {
             k::STR | k::BSTR => self.str_pat(e, self.p, fl),
             k::MACID | k::NTO | k::PATH => self.mac_pat(e, mode, fl),
             k::BANG => self.err("`!` patterns are experimental"),
-            _ => { let (e, _) = self.strip(e, mode); self.range_or_lit(e, fl); }
+            _ => { if t & 63 == k::KW && !matches!(t >> 6, s::TRUE | s::FALSE | s::CONST) { self.err(format!("expected identifier, found keyword `{}`", self.g.name(t >> 6))); } let (e, _) = self.strip(e, mode); self.range_or_lit(e, fl); }
         }
     }
     /// The value of a scrutinee, in a register that all tests can use.
@@ -346,12 +346,22 @@ impl Fx<'_> {
         if self.t() & 63 == k::NTO { return self.inside(|s| s.patval(ty)); }
         self.patlit(ty)
     }
+    /// The pattern at the cursor is a number or the like, which no value of `ty` is.
+    #[cold]
+    fn no_number(&mut self, ty: Ty) -> ! {
+        let lit = matches!(self.t() & 63, k::INT | k::INTBIG | k::FLOAT | k::CHAR | k::BYTE | k::MINUS) || self.t() == kw(s::TRUE) || self.t() == kw(s::FALSE);
+        if lit { let m = format!("mismatched types: expected `{}`, found a literal", self.tn(ty)); self.err(m); }
+        self.err("only `char` and numeric types are allowed in range patterns")
+    }
     /// A literal but a string, or a range.
     fn range_or_lit(&mut self, e: E, fl: u32) {
         let start = self.p;
         let from = !matches!(self.t(), k::DOT2 | k::DOT2EQ);
         if self.is_var(e.ty()) { let q = self.p; if !from { self.p += 1; } self.patval(e.ty()); self.p = q; }
-        let v = if self.wide(e.ty()) { self.pre0::<false>(e) } else { E::new(e.ty(), S(self.held(e))) };
+        let v = if self.wide(e.ty()) { self.pre0::<false>(e) } else {
+            if !self.dead && self.cls(e.ty()) == Cls::Agg && !self.is_var(e.ty()) { self.no_number(e.ty()); }
+            E::new(e.ty(), S(self.held(e)))
+        };
         let lo = from.then(|| self.patval(e.ty()));
         let mut t = self.t();
         let ty = self.sh(e.ty());

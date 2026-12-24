@@ -381,7 +381,14 @@ impl<'g> Fx<'g> {
         let c = &mut self.b.gcalls[(x.a & !GENF) as usize];
         for (a, b) in [(La::INDEX, La::INDEX_MUT), (La::DEREF, La::DEREF_MUT)] {
             let (a, b) = (self.g.lang[a as usize], self.g.lang[b as usize]);
-            if a != 0 && c.0 == self.g.traits[a as usize].f0 { c.0 = self.g.traits[b as usize].f0; return self.b.extra[x.b as usize + 2]; }
+            if a != 0 && c.0 == self.g.traits[a as usize].f0 {
+                c.0 = self.g.traits[b as usize].f0;
+                let (from, n) = (c.1 as usize, c.2 as usize);
+                let args = self.b.gargs[from..from + n].to_vec();
+                let args = if n == 1 { args[0] } else { self.tuple(&args) };
+                self.oblige(b, args, self.p - 1);
+                return self.b.extra[x.b as usize + 2];
+            }
         }
         NOREF
     }

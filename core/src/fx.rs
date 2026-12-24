@@ -382,6 +382,8 @@ pub struct Fx<'g> {
     half_or: u32, // a `||` whose first `|` ended the parameters of a closure
     halfo: bool, // the first `<` of a `<<` token has been consumed
     pending: Vec<Ob>,
+    /// The associated type that `check_impl` is at.
+    given_item: u32,
     fuel: u32,
     plain: bool, // the next method lookup ignores traits
     tq: Vec<Ty>, // set by `path`: arguments given to a trait whose item it names
@@ -433,7 +435,7 @@ impl<'g> Fx<'g> {
             rewide: false, late: vec![], incl: false, vbase: 0, fast: 0, notes: Default::default(),
             scratch: Default::default(), npool: vec![], dr: false, bdr: false, unw: false, d: Default::default(), pclos: vec![],
             pool: vec![], later: vec![], trans: vec![], simds: vec![], divs: vec![], cinit: Unit, psc: vec![], half: false, pty: NONE,
-            targs: vec![], rdst: ND, gret: NOREF, opent: Default::default(), env: vec![], pending: vec![],
+            targs: vec![], rdst: ND, given_item: NONE, gret: NOREF, opent: Default::default(), env: vec![], pending: vec![],
             fuel: 0, plain: false, tq: vec![], sigb: vec![], sigf: vec![] }
     }
     #[inline]
@@ -2070,15 +2072,29 @@ impl<'g> Fx<'g> {
         }
         self.cut_env(0); self.seenp.clear();
     }
+    /// Where the impl gives associated type `it`: at the type, or for what a fn returns as `impl Trait` at the fn.
+    #[cold]
+    fn item_at(&self, im: &TImpl, it: u32) -> u32 {
+        let g = self.g;
+        let (t, x) = (&g.traits[im.tr as usize], &g.atys[it as usize]);
+        if x.name == s::IMPL {
+            let f = g.fn_around(t, x).map_or(0, |f| g.iitems[(im.items + f - t.f0) as usize]);
+            return if f == 0 { im.tok } else { g.fns[di(f)].sig };
+        }
+        let (mut q, name) = (im.tok, tok(k::IDENT, x.name));
+        while g.tok(q) & 63 != k::LC { q += 1; }
+        let end = q + (g.tok(q) >> 6);
+        while q < end && (g.tok(q) != kw(s::TYPE) || g.tok(q + 1) != name) { q += 1; }
+        if q == end { return im.tok; }
+        let mut e = q + 2;
+        while e < end && g.tok(e) != k::EQ && g.tok(e) != k::SEMI { e += 1; }
+        e + 1
+    }
     /// Proves a bound on associated type `it` for impl `im`. An error is where the impl gives the type.
     fn prove_item(&mut self, tr: u32, args: Ty, im: &TImpl, it: u32) {
         let g = self.g;
         if tr & BIND == 0 && args & LOCAL == 0 && !g.hasp(args) && !g.hasj(args) && g.holds(tr, args, 0) { return; }
-        let (mut q, name) = (im.tok, tok(k::IDENT, g.atys[it as usize].name));
-        while g.tok(q) & 63 != k::LC { q += 1; }
-        let end = q + (g.tok(q) >> 6);
-        while q < end && (g.tok(q) != kw(s::TYPE) || g.tok(q + 1) != name) { q += 1; }
-        let at = if q < end { let mut e = q + 2; while e < end && g.tok(e) != k::EQ && g.tok(e) != k::SEMI { e += 1; } e + 1 } else { im.tok };
+        let at = self.item_at(im, it);
         // Behind a `default` it could be any type; the one that is given counts too.
         if im.dfl && g.atys[it as usize].np == 0 {
             let t = &g.traits[im.tr as usize];
@@ -2097,6 +2113,12 @@ impl<'g> Fx<'g> {
     }
     /// An impl must also satisfy its trait's supertraits and other bounds.
     pub fn check_impl(&mut self, id: u32, im: &TImpl) {
+        self.given_item = NONE;
+        let Err(mut e) = crate::guard(|| self.check_impl0(id, im)) else { return };
+        if self.given_item != NONE && matches!(e.tok, x if x == im.tok || x == 0) { e.tok = self.item_at(im, self.given_item); }
+        std::panic::resume_unwind(Box::new(e));
+    }
+    fn check_impl0(&mut self, id: u32, im: &TImpl) {
         let g = self.g;
         let t = g.traits[im.tr as usize];
         if im.neg { return; }
@@ -2107,7 +2129,8 @@ impl<'g> Fx<'g> {
         if t.nb | t.nt == 0 { return; }
         self.reset(); self.p = im.tok; self.inbody = true;
         self.assume_all(g.bounds.slice(im.b0 as usize, im.nb as usize));
-        for (i, v) in g.iitems.slice((im.items + t.nf + t.nc) as usize, t.nt as usize).iter().enumerate() { if *v != 0 && g.atys[t.t0 as usize + i].np == 0 { self.nz(*v - 1); } }
+        for (i, v) in g.iitems.slice((im.items + t.nf + t.nc) as usize, t.nt as usize).iter().enumerate() { if *v != 0 && g.atys[t.t0 as usize + i].np == 0 { self.given_item = t.t0 + i as u32; self.nz(*v - 1); } }
+        self.given_item = NONE;
         for b in g.bounds.slice(t.b0 as usize, t.nb as usize) {
             let a = g.subst(b.args, g.trargs(im.tr, &im.args));
             match if b.tr & BIND == 0 && mods(g.bself(b)) == 0 { g.tys[g.bself(b) as usize] } else { Tk::Prim } { Tk::Proj(it, _) if g.atys[it as usize].tr == im.tr => { self.prove_item(b.tr, a, im, it); } _ => { self.prove(b.tr, a, im.tok); } }
@@ -2119,6 +2142,7 @@ impl<'g> Fx<'g> {
         let says = t.nt != 0 && g.wheres.lock().unwrap().iter().any(|w| w.0 == id);
         for it in t.t0..t.t0 + t.nt {
             let x = g.atys[it as usize];
+            self.given_item = it;
             let (e, s) = (self.env.len(), self.seenp.len());
             if g.iitems[(im.items + t.nf + t.nc + it - t.t0) as usize] == 0 && g.skips(im, t.nf + t.nc + it - t.t0) { continue; }
             if x.name == s::IMPL { let f = g.fn_around(&t, &x).map_or(0, |f| g.iitems[(im.items + f - t.f0) as usize]); if f != 0 { let f = &g.fns[di(f)]; self.assume_all(g.bounds.slice(f.b0 as usize, f.nb as usize)); } }
