@@ -6171,7 +6171,7 @@ impl<'g> Fx<'g> {
     pub fn pop_scope(&mut self, mark: usize) { if self.coro.out != NONE { self.scope_ends(mark); } while self.undo.len() > mark { let (s, o) = self.undo.pop().unwrap(); self.scope[s as usize] = o; } }
     #[cold]
     fn name_local(&mut self, v: V) { if let Var(l) = v { self.b.locals[l as usize].flags |= NAMED; } else if let L(r, _) | M(r, _) = v { if rk(r) == ADDR { self.b.locals[ri(r)].flags |= NAMED; } } }
-    fn push_var(&mut self, sym: u32, ty: Ty, v: V) { if self.cmode { self.name_local(v); } if let Some(l) = &mut self.lnt { l.var(self.vars.len()); } self.vars.push(E::new(ty, v)); if self.bk.on { self.jot_var(ty); } self.undo.push((sym, self.scope[sym as usize])); self.scope[sym as usize] = self.vars.len() as u32; }
+    fn push_var(&mut self, sym: u32, ty: Ty, v: V) { if self.cmode { self.name_local(v); } if let Some(l) = &mut self.lnt { l.var(self.vars.len(), sym); } self.vars.push(E::new(ty, v)); if self.bk.on { self.jot_var(ty); } self.undo.push((sym, self.scope[sym as usize])); self.scope[sym as usize] = self.vars.len() as u32; }
 
     // ---- blocks and statements
     #[inline]

@@ -61,6 +61,8 @@ src=${RUST_SRC:-$(cd -P target/bench/.. && pwd)/rust-src} # the source of the re
 real_args=; [ ! -d "$src/library" ] || real_args="--rust-src $src"
 REAL_ARGS=$real_args python3 tests/procmac.py $D || touch $T/bad; python3 tools/pmfuzz.py $D -n 150 -j $JOBS > $T/s || { head -12 $T/s; touch $T/bad; }; tail -1 $T/s # macros that are programs of their own
 { tests/unwind.sh $D && tests/unwind.sh "$D -O" && tests/unwind.sh "$D -O -C debug-assertions=on"; } || touch $T/bad
+# Real crates, if their sources are here: in the registry of cargo
+python3 tools/realcrates.py $D -j $JOBS $real_args || touch $T/bad
 tests/races.sh $D || touch $T/bad
 tests/broken_pipe.sh $D || touch $T/bad
 tests/before_main.sh $D || touch $T/bad

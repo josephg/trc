@@ -990,9 +990,13 @@ pub struct X<'g> {
 }
 impl<'g> X<'g> {
     pub fn new(g: &'g G) -> Self { X { g, base: 0, end: 0, pos: 0, start: 0, call: 0, notes: vec![], cur: vec![], nxt: vec![], bb: vec![], ev: vec![], order: vec![], lv: vec![], reps: vec![], at: vec![], depth: 0, locals: vec![], home_of: vec![], module: 0, live: 0, scope: None, until: NONE, first: false, expr: false, home: Cell::new((NONE, false)), uses: vec![], known: vec![Cell::new(((NONE, 0, 0), std::ptr::null())); KNOWN].into() } }
+    /// Lints look at the expansions in bodies of the program once all are read.
+    #[cold]
+    #[inline(never)]
+    fn keep(&mut self) { if self.g.mine(self.g.written(self.call)) { self.base = self.pos; } }
     /// Forgets all expansions.
     #[inline]
-    pub fn reset(&mut self) { self.pos = self.base; self.depth = 0; self.home.set((NONE, false)); self.notes.clear(); if !self.locals.is_empty() { self.locals.clear(); self.home_of.clear(); } }
+    pub fn reset(&mut self) { if self.g.lint.on && self.pos != self.base { self.keep(); } self.pos = self.base; self.depth = 0; self.home.set((NONE, false)); self.notes.clear(); if !self.locals.is_empty() { self.locals.clear(); self.home_of.clear(); } }
 
     /// The macro in `locals` that the context at `c` is of, or `GLOBAL`.
     #[inline]

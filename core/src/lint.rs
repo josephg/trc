@@ -70,7 +70,7 @@ impl Said {
 #[derive(Default)]
 pub struct Facts {
     /// Where the name last asked for by `bsym` is, and by the number of a variable where its name is.
-    last: u32, names: Vec<u32>,
+    last: (u32, u32), names: Vec<u32>,
     /// By the place of the name of a variable: is it read, may it be changed?
     vars: HashMap<u32, u8>,
     /// The outermost `unsafe` block around, or 0. By place: whether it is needed.
@@ -86,19 +86,20 @@ pub struct Facts {
 }
 const READ: u8 = 1; const CHANGED: u8 = 2;
 impl Facts {
-    pub fn name(&mut self, q: u32) { self.last = q; }
-    /// The variable with number `i` begins, whose name was the last.
-    pub fn var(&mut self, i: usize) { if self.names.len() <= i { self.names.resize(i + 1, 0); } self.names[i] = self.last; self.vars.entry(self.last).or_insert(0); }
+    pub fn name(&mut self, q: u32, sym: u32) { self.last = (q, sym); }
+    /// The variable with number `i` begins. If its name `sym` is not the last, the program does not name it.
+    pub fn var(&mut self, i: usize, sym: u32) { if self.names.len() <= i { self.names.resize(i + 1, 0); } let (q, n) = std::mem::take(&mut self.last); self.names[i] = if n == sym { q } else { 0 }; if self.names[i] != 0 { self.vars.entry(q).or_insert(0); } }
     /// Variable `i` is named at `q`.
     pub fn used(&mut self, g: &G, i: usize, q: u32) {
-        let Some(n) = self.names.get(i) else { return };
+        let Some(n) = self.names.get(i).filter(|n| **n != 0) else { return };
         let prev = |mut p: u32| { p -= 1; while g.tok(p) & 63 == k::NTO { p -= 1; } g.tok(p) };
         let mut z = q + 1;
         while g.tok(z) & 63 == k::NTC { z += 1; }
         let next = g.tok(z);
         let to = next & 63 == k::EQ && matches!(prev(q) & 63, k::SEMI | k::LC | k::RC | k::FATARROW);
         // Which method takes `&mut self` is not looked at.
-        let changed = matches!(next & 63, k::EQ..=k::OREQ | k::DOT | k::LB) || prev(q) == kw(s::MUT) || matches!(prev(q) & 63, k::LP) || g.tok(q) == kw(s::SELF);
+        // Nor whether what is called is `FnMut`.
+        let changed = matches!(next & 63, k::EQ..=k::OREQ | k::DOT | k::LB | k::LP) || prev(q) == kw(s::MUT) || matches!(prev(q) & 63, k::LP) || written_to(g, q) || lent(g, q) || g.tok(q) == kw(s::SELF);
         *self.vars.entry(*n).or_insert(0) |= if to { 0 } else { READ } | if changed { CHANGED } else { 0 };
     }
     /// An `unsafe` block at `q` begins. Returns what is around it.
@@ -146,6 +147,8 @@ impl crate::fx::Fx<'_> {
         let what = self.needs_use(t).map(|n| format!("unused {n} that must be used"))
             .or_else(|| f.filter(|f| *f >= NBF && crate::collect::fn_attr(g, *f, "must_use").is_some()).map(|f| format!("unused return value of `{}` that must be used", g.name(g.fns[f as usize].name))));
         let a = begins(g, z);
+        // An assignment: what is called last gives the value that is assigned.
+        if assigns(g, a, z) { return; }
         let what = what.or_else(|| if matches!(g.tok(z) & 63, k::RC) { None } else { operation(g, a, z) }.map(|o| format!("unused {o} that must be used")));
         if let Some(m) = what { self.lnt.as_mut().unwrap().unused.push((a, m)); }
     }
@@ -227,12 +230,30 @@ pub fn close(g: &G, q: u32) -> u32 {
 /// The tokens of the program: of each file, and with `made` what macros have made.
 pub fn regions(g: &G, made: bool) -> Vec<(u32, u32)> {
     let mut l: Vec<(u32, u32)> = vec![];
-    for c in &g.files.cuts[g.base.cuts as usize..] { if g.crate_at(c.base).root == *g.root { match l.last_mut() { Some(x) if g.cut(x.0).is_some_and(|b| std::ptr::eq(b.file, c.file)) => x.1 = c.base + c.n, _ => l.push((c.base, c.base + c.n)) } } }
+    // `all`: also those that macros name.
+    for c in g.files.all().into_iter().filter(|c| c.file.items()) { if g.crate_at(c.base).root == *g.root { match l.last_mut() { Some(x) if g.cut(x.0).is_some_and(|b| std::ptr::eq(b.file, c.file)) => x.1 = c.base + c.n, _ => l.push((c.base, c.base + c.n)) } } }
+    // `#![cfg(..)]` at the start may cut out the whole file.
+    l.retain(|x| guard(|| crate::collect::inner(g, x.0).1 & crate::attr::OFF == 0).unwrap_or(true));
     if made { l.push((g.base.xtok, g.mac.xnext.0.load(Relaxed) as u32)); }
     l
 }
 /// `skip_angles`, for tokens that macros have made: there may be a piece that was given up half way, and it is no error.
 pub fn angles(g: &G, q: u32) -> u32 { guard(|| g.skip_angles(q)).unwrap_or(q + 1) }
+/// If the attributes at `q` cut out what is behind them: where that ends. Not only in bodies.
+pub fn cut_out(g: &G, q: u32, end: u32) -> Option<u32> {
+    let e = guard(|| crate::collect::cut_out(g, q, end)).ok()??;
+    let mut z = q;
+    while g.tok(z) == k::HASH && g.tok(z + 1) & 63 == k::LB { z = close(g, z + 1) + 1; }
+    if g.tok(z) & 63 == k::MACID && g.tok(z + 1) == k::BANG {
+        let p = crate::collect::call_group(g, z);
+        if g.tok(p) & 63 == k::LC { return Some(close(g, p) + 1); }
+    }
+    // `pub` may also begin a field.
+    let mut p = z;
+    if g.tok(p) == kw(s::PUB) { p += 1; if g.tok(p) & 63 == k::LP { p = close(g, p) + 1; } }
+    if g.tok(p) == kw(s::PUB) || !g.item_at(p) && !matches!(g.tok(p), t if t == kw(s::UNSAFE) || t == kw(s::ASYNC)) || g.tok(p) == kw(s::UNSAFE) && g.tok(p + 1) & 63 == k::LC { return Some(e); }
+    Some(guard(|| g.skip_item(z)).unwrap_or(e))
+}
 /// Where what the attributes before `q` belong to ends.
 pub fn extent(g: &G, q: u32, end: u32) -> u32 {
     let (mut a, mut d, item) = (q, 0, g.item_at(q));
@@ -271,7 +292,7 @@ fn levels(g: &'static G, made: bool) -> Vec<Rule> {
                 k::MACID if t >> 6 == s::MACRO_RULES && g.tok(q + 1) == k::BANG => { q = close(g, crate::collect::call_group(g, q)) + 1; continue; }
                 k::HASH if g.tok(q + 1) & 63 == k::LB => {
                     // An expression with attributes in the arguments of a macro may be anything.
-                    if let Ok(Some(e)) = guard(|| crate::collect::cut_out(g, q, up.last().unwrap().1)) { q = e.max(q + 1); continue; }
+                    if let Some(e) = cut_out(g, q, up.last().unwrap().1) { q = e.max(q + 1); continue; }
                     let mut z = q;
                     while g.tok(z) == k::HASH && g.tok(z + 1) & 63 == k::LB { z = close(g, z + 1) + 1; }
                     let mut e = 0;
@@ -342,7 +363,8 @@ impl G {
             // To the call that made it, or the `mod` that names the file.
             if q >= X0 { let w = self.sidew(q); q = if w & CTX == 0 { w } else { self.tok(w & !CTX) }; continue; }
             let Some(c) = self.cut(q) else { break };
-            if c.file.at == 0 { break; } q = c.file.at;
+            q = if c.file.at != 0 { c.file.at } else { c.file.by };
+            if q == 0 { break; }
         }
         for x in &self.lint.said { if x.0 == l { if x.1 == FORBID { hard = FORBID; } } }
         if hard != 0 { return hard; }
@@ -362,7 +384,8 @@ pub fn finish(g: &'static G) -> Vec<(CompileError, bool)> {
     if lint.on { asked(g, &rules, &mut found); }
     found.retain(|x| (lint.wants(x.1) || NAMES[x.1 as usize].1 == DENY) && (x.0 == 0 || g.mine(x.0) && !g.by_program(x.0) && g.mine(g.written(x.0)) && !crate::mac::in_prelude(g.written(x.0))));
     found.sort_by_key(|x| (g.order(g.srcpos(x.0)), x.0, x.1));
-    found.dedup_by_key(|x| (x.0, x.1));
+    // What a macro made several times is said once.
+    found.dedup_by(|x, y| x.1 == y.1 && g.srcpos(x.0) == g.srcpos(y.0) && x.2 == y.2);
     let mut r = vec![];
     for (tk, l, msg) in found {
         let mut lvl = g.said(&rules, l, tk);
@@ -448,18 +471,21 @@ fn bodies(g: &G, found: &mut Vec<(u32, u8, String)>) {
         if t == kw(s::SELF) && x & CHANGED == 0 && g.tok(q - 1) == kw(s::MUT) && g.tok(q - 2) & 63 != k::AND && g.tok(q - 2) & 63 != k::LIFE { found.push((q - 1, l::unused_mut, "variable does not need to be mutable".into())); }
         if t & 63 != k::IDENT { continue; }
         let n = g.name(t >> 6);
-        if x & READ == 0 && !n.starts_with('_') { found.push((q, l::unused_variables, format!("unused variable: `{n}`"))); }
+        // Where attributes in macros reach is not sure enough.
+        if q < X0 && x & READ == 0 && !n.starts_with('_') { found.push((q, l::unused_variables, format!("unused variable: `{n}`"))); }
         // The name of a field is not that of a variable.
         let field = matches!(g.tok(q - 1) & 63, k::LC | k::COMMA) || matches!(g.tok(q - 1), x if x == kw(s::MUT) || x == kw(s::REF));
         let short = field && matches!(g.tok(q + 1) & 63, k::COMMA | k::RC) && short(g, q);
-        if !short && !snake(n) { found.push((q, l::non_snake_case, format!("variable `{n}` should have a snake case name"))); }
-        if x & CHANGED == 0 && g.tok(q - 1) == kw(s::MUT) && g.tok(q - 2) != kw(s::REF) && !n.starts_with('_') { found.push((q - 1, l::unused_mut, "variable does not need to be mutable".into())); }
+        // A name that a macro is given may be that of a type or a constant too.
+        if q < X0 && !short && !snake(n) { found.push((q, l::non_snake_case, format!("variable `{n}` should have a snake case name"))); }
+        if x & CHANGED == 0 && g.tok(q - 1) == kw(s::MUT) && g.tok(q - 2) != kw(s::REF) && !matches!(g.tok(q - 2) & 63, k::AND | k::ANDAND) && !n.starts_with('_') { found.push((q - 1, l::unused_mut, "variable does not need to be mutable".into())); }
     }
     for (q, used) in f.blocks.into_inner() { if !used { found.push((q, l::unused_unsafe, "unnecessary `unsafe` block".into())); } }
     for q in f.idle { found.push((q, l::unreachable_patterns, "unreachable pattern".into())); }
     for (q, m) in f.unused { found.push((q, l::unused_must_use, m)); }
-    for q in f.dead { found.push((q, l::unreachable_code, "unreachable statement".into())); }
-    for q in f.gone { if let Some((q, m)) = after(g, q) { found.push((q, l::unreachable_code, m.into())); } }
+    // What macros make is often so, and an item is always there.
+    for q in f.dead.into_iter().filter(|q| *q < X0 && !g.item_at(*q)) { found.push((q, l::unreachable_code, "unreachable statement".into())); }
+    for q in f.gone.into_iter().filter(|q| *q < X0) { if let Some((q, m)) = after(g, q) { found.push((q, l::unreachable_code, m.into())); } }
 }
 /// What is never reached because the operand at `q` leaves: the next one, or what they are operands of. `q` is where a `return` begins or a call ends;
 /// only operands in a list are looked at, and only if nothing else is around them.
@@ -515,6 +541,43 @@ fn begins(g: &G, z: u32) -> u32 {
         }
         q -= 1;
     }
+}
+/// Is a part of the variable at `q` borrowed by a `ref mut`: `match x { A(ref mut y) => ..`, `let A(ref mut y) = x`?
+fn lent(g: &G, q: u32) -> bool {
+    let borrows = |a: u32, b: u32| (a..b).any(|i| g.tok(i) == kw(s::REF) && g.tok(i + 1) == kw(s::MUT));
+    if g.tok(q - 1) == kw(s::MATCH) {
+        let mut a = q + 1;
+        while !matches!(g.tok(a) & 63, k::LC | k::SEMI | k::EOF | k::RC) { a = if matches!(g.tok(a) & 63, k::LP | k::LB) { close(g, a) } else { a } + 1; }
+        return g.tok(a) & 63 == k::LC && borrows(a, close(g, a));
+    }
+    if g.tok(q - 1) != k::EQ { return false; }
+    let mut a = q - 1;
+    while a > 0 && g.tok(a) != kw(s::LET) && !matches!(g.tok(a) & 63, k::SEMI | k::EOF) { a -= 1; }
+    borrows(a, q)
+}
+/// Is the variable at `q` an operand of `asm!` that is written, or one of several that are assigned: `(a, b) = ..`?
+fn written_to(g: &G, q: u32) -> bool {
+    if g.tok(q - 1) & 63 == k::RP { let w = g.tok(open(g, q - 1) - 1); if w & 63 == k::IDENT && matches!(g.name(w >> 6), "out" | "lateout" | "inout" | "inlateout") { return true; } }
+    if g.tok(q - 1) == k::FATARROW && g.tok(q - 3) & 63 == k::RP { return true; }
+    let mut e = q + 1;
+    loop {
+        match g.tok(e) & 63 {
+            k::RP | k::RB | k::RC => { if g.tok(e + 1) == k::EQ { return true; } if !matches!(g.tok(e + 1) & 63, k::COMMA | k::RP | k::RB | k::RC) { return false; } }
+            k::COMMA | k::IDENT | k::COLON | k::DOT | k::DOT2 => {}
+            k::LP | k::LB | k::LC => e = close(g, e),
+            _ => return false,
+        }
+        e += 1;
+    }
+}
+/// Is there a `=` or the like in the statement at `a..=z`, outside of all brackets?
+fn assigns(g: &G, a: u32, z: u32) -> bool {
+    let mut q = a;
+    while q <= z {
+        match g.tok(q) & 63 { k::EQ..=k::OREQ => return true, k::LP | k::LB | k::LC => q = close(g, q), _ => {} }
+        q += 1;
+    }
+    false
 }
 /// The bracket that the one at `q` closes.
 pub fn open(g: &G, mut q: u32) -> u32 {
@@ -614,7 +677,7 @@ impl Text {
                 k::GAP => { q += t >> 6; continue; }
                 k::MACID if n == k::BANG => { q = crate::collect::call_group(g, q); if matches!(g.tok(q) & 63, k::LP | k::LB | k::LC) { q = close(g, q); } q += 1; continue; }
                 k::HASH if n & 63 == k::LB || n == k::BANG => {
-                    if n != k::BANG { if let Ok(Some(e)) = guard(|| crate::collect::cut_out(g, q, up.last().map_or(b, |x| x.0))) { q = e.max(q + 1); continue; } }
+                    if n != k::BANG { if let Some(e) = cut_out(g, q, up.last().map_or(b, |x| x.0)) { q = e.max(q + 1); continue; } }
                     let o = q + 1 + (n == k::BANG) as u32;
                     if g.tok(o) & 63 != k::LB { q += 1; continue; }
                     let c = close(g, o);
@@ -705,7 +768,8 @@ impl Text {
             k::EQ if block && !has(&|t, _| matches!(t & 63, k::ANDAND | k::OROR | k::DOT2 | k::DOT2EQ)) => "`let` scrutinee expression",
             k::MULEQ..=k::OREQ if n & 63 == k::SEMI => "assigned value",
             k::FATARROW if end || n == k::COMMA => "match arm expression",
-            k::LC | k::SEMI | k::RC if n & 63 == k::RC && !(p & 63 == k::LC && g.tok(q - 2) == kw(s::USE)) => "block return value",
+            // Behind a `}` it may be a call.
+            k::LC | k::SEMI if n & 63 == k::RC && !(p & 63 == k::LC && g.tok(q - 2) == kw(s::USE)) => "block return value",
             k::LC | k::COMMA | k::RC if n == k::FATARROW && !has(&|t, _| matches!(t & 63, k::DOT2 | k::DOT2EQ)) => "pattern",
             k::LB if n & 63 == k::RB && matches!(g.tok(q - 2) & 63, k::IDENT | k::RP | k::RB) => "index expression",
             k::LP | k::COMMA if n == k::COMMA || n & 63 == k::RP => {

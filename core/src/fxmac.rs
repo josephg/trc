@@ -10,7 +10,7 @@ impl<'g> Fx<'g> {
 
     /// The symbol to bind for the identifier `sym` at `q`.
     #[inline(always)]
-    pub(super) fn bsym(&mut self, q: u32, sym: u32) -> u32 { if let Some(l) = &mut self.lnt { l.name(q); } if q < crate::load::X0 { sym } else { self.own_sym(q) } }
+    pub(super) fn bsym(&mut self, q: u32, sym: u32) -> u32 { let sym = if q < crate::load::X0 { sym } else { self.own_sym(q) }; if let Some(l) = &mut self.lnt { l.name(q, sym); } sym }
     #[inline(never)]
     fn own_sym(&mut self, q: u32) -> u32 {
         let (sym, w) = (self.g.tok(q) >> 6, self.g.ctx(q));
