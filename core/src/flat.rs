@@ -4,7 +4,7 @@
 //!
 //! A callee is taken in if all of these are known without the types: which fn it is, that its code runs straight from start to end, that it drops nothing, and
 //! how its arguments travel. That is a matter of the bodies alone, so the outcome is the same whoever makes it, and when.
-use crate::{glob::*, inline::*, ir::*};
+use crate::{glob::*, inline::*, ir::*, places::HERE};
 use std::sync::atomic::Ordering::*;
 
 /// How long a callee may be, and how deep in others.
@@ -22,7 +22,7 @@ fn class(g: &G, t: Ty) -> Class {
 #[derive(Clone, Copy)]
 enum Arg { Val(Ref), At(Ref, u32, Ty), Open(Ref) }
 /// The body that is copied: its types, what its locals from `l0` on are here if something else, and the first of its instructions in `map`.
-struct From<'a> { k: &'a Kept, lt: &'a [Ty], subs: &'a [Ref], l0: u32, b0: u32, m0: usize, /** Loops around it. */ depth: u8, /** The token that its panics tell, or 0. */ place: u32, sret: Ref, gret: bool }
+struct From<'a> { k: &'a Kept, lt: &'a [Ty], subs: &'a [Ref], l0: u32, b0: u32, m0: usize, /** Loops around it. */ depth: u8, /** The token that its panics tell, or 0. */ place: u32, /** That, or else where they are, is not told in place of the caller, see `HERE`. */ here: bool, sret: Ref, gret: bool }
 #[derive(Default)]
 pub struct Flat { b: Body, map: Vec<Ref>, stack: Vec<u32>, took: u32, track: bool, lib: u8, /** That of the body which all of it goes into. */ own: u8 }
 
@@ -67,7 +67,7 @@ impl Flat {
             }
             if n == skip { continue; }
             while ac < k.at.len() && (k.at[ac].i as usize) < n { ac += 1; }
-            let told = k.at.get(ac).filter(|a| a.i as usize == n).map(|a| At { tok: if f.place != 0 { f.place } else { a.tok }, ..*a });
+            let told = k.at.get(ac).filter(|a| a.i as usize == n).map(|a| { let own = f.place == 0 || a.here(); At { tok: if own { a.tok } else { f.place }, kind: a.what() | if self.track && (a.here() || f.here) { HERE } else { 0 }, ..*a } });
             let depth = f.depth + open.len() as u8;
             let mut j = *i;
             j.ty = f.ty(g, i.ty);
@@ -144,7 +144,7 @@ impl Flat {
         if !k.insts.last().is_some_and(|i| matches!(i.op, op::RET | op::RETG)) || k.insts.iter().filter(|i| matches!(i.op, op::RET | op::RETG | op::TRAP)).count() != 1 { return None; }
         // Whether a fn checks for overflow goes with it, and `expand` goes by the body that all of this ends up in, not by the caller here.
         if (k.lib ^ self.own) & crate::pre::NOCHK != 0 && k.insts.iter().any(|i| crate::cg::wraps(i.op) != i.op || matches!(i.op, op::SHL | op::SHR)) { return None; }
-        if !k.at.is_empty() && if k.track { told.is_none() } else { self.track } { return None; }
+        if !k.at.is_empty() && k.track && told.is_none() { return None; }
         let l = g.tuple_of(t);
         if l.iter().any(|t| g.no_size(*t)) { return None; }
         let b = &self.b;
@@ -201,9 +201,10 @@ impl Flat {
             }
         }
         if args.next().is_some() { return None; }
-        let place = if k.track { let a = told.map_or(0, |a| a.tok); if f.place != 0 { f.place } else { a } } else { 0 };
+        // `told` has it already from who calls `f`.
+        let (place, here) = if k.track { told.map_or((0, true), |a| (a.tok, a.here())) } else { (0, true) };
         let m0 = self.map.len();
-        let r = self.body(inl, &From { k, lt: &lt, subs: &subs, l0, b0, m0, depth, place, sret, gret: e[0] & GRET != 0 })?;
+        let r = self.body(inl, &From { k, lt: &lt, subs: &subs, l0, b0, m0, depth, place, here, sret, gret: e[0] & GRET != 0 })?;
         // One that is given back: a variable of the caller may change before the result is used, and a constant has no type.
         let ty = if k.ret == NONE { NONE } else { res(g, &lt, k.ret) };
         let mut keep = |v: Ref| if v == NOREF { v } else if rk(v) == LOC && (ri(v) as u32) < l0 { let t = self.b.locals[ri(v)].ty; self.fresh(t, v, depth) }
@@ -231,7 +232,7 @@ impl Inl {
         (s.took, s.track, s.lib, s.own) = (0, k.track, k.lib, k.lib);
         s.b.locals.extend(k.locals.iter().map(|y| Local { ty: if y.ty == NONE { NONE } else { res(g, k.ltres, y.ty) }, ..*y }));
         s.b.bigs.extend(k.bigs); s.b.open.get_mut().extend(k.open);
-        s.body(self, &From { k, lt: k.ltres, subs: &[], l0: 0, b0: 0, m0: 0, depth: 0, place: 0, sret: NOREF, gret: false });
+        s.body(self, &From { k, lt: k.ltres, subs: &[], l0: 0, b0: 0, m0: 0, depth: 0, place: 0, here: false, sret: NOREF, gret: false });
         let mut r = 2;
         if s.took != 0 || s.lib != k.lib {
             let b = &mut s.b;

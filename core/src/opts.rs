@@ -162,6 +162,9 @@ pub fn parse(args: &[String]) -> Opts {
     let all = |n: &str| -> Vec<&str> { l.iter().filter(|x| x.0 == n).map(|x| x.1).collect() };
     let last = |n: &str| all(n).last().copied();
     let has = |n: &str| last(n).is_some();
+    // The library of the program, if it is not one of the library itself.
+    let std = last("--std").unwrap_or(if ["--library", "--no-core", "--routines", "--image"].iter().any(|n| has(n)) { "own" } else { "real" });
+    let real = std == "real";
     // Names that rustc knows are taken, also those that change nothing here; `opt` is our own.
     if let Some(x) = all("-C").iter().map(|x| x.split('=').next().unwrap()).find(|x| !CODEGEN.split(' ').any(|n| n == x.replace('_', "-"))) { bad(format!("unknown codegen option: `{x}`")) }
     if has("-h") || has("--help") { println!("{USAGE}\ntargets: {}; without --target: {}", target::TARGETS.map(|t| t.name).join(", "), target::host().name); std::process::exit(0); }
@@ -193,7 +196,7 @@ pub fn parse(args: &[String]) -> Opts {
     // cargo asks with `--print` about all types at once.
     if !has("--print") && (types.is_empty() && mixed || types.contains(&"proc-macro") && types.iter().any(|t| *t != "proc-macro")) { bad("cannot mix `proc-macro` crate type with others".into()); }
     if let (true, Some((t, at))) = (types.is_empty(), &ty) {
-        if !matches!(t.as_str(), "bin" | "lib" | "rlib") && !(t == "proc-macro" && last("--std") == Some("real")) && !(t == "cdylib" && target.arch == target::Arch::Wasm32) {
+        if !matches!(t.as_str(), "bin" | "lib" | "rlib") && !(t == "proc-macro" && real) && !(t == "cdylib" && target.arch == target::Arch::Wasm32) {
             let m = match t.as_str() { "sdylib" => "the crate type `sdylib` is unstable".into(), "dylib" | "staticlib" | "cdylib" | "proc-macro" | "executable" => format!("unsupported: crate type `{t}`"), _ => format!("invalid `crate_type` value `{t}`") };
             error(&m, &format!("\n --> {}:{}:{}", free[0], at.0, at.1)); std::process::exit(1); }
         types.push(t);
@@ -217,14 +220,14 @@ pub fn parse(args: &[String]) -> Opts {
     let test = has("--test");
     // On wasm, a `cdylib` is a program without `main`.
     let cdylib = !test && target.arch == target::Arch::Wasm32 && types.contains(&"cdylib");
-    let procmac = types.contains(&"proc-macro") && last("--std") == Some("real");
+    let procmac = types.contains(&"proc-macro") && real;
     let mut lib = None;
-    for t in types { let l = match t { "bin" => false, "cdylib" if cdylib => false, "cdylib" | "dylib" | "staticlib" | "proc-macro" if test => false, "proc-macro" if procmac => false, "proc-macro" => bad("crate type `proc-macro` needs `--std real`".into()), "lib" | "rlib" => true, _ => bad(format!("crate type `{t}` is not supported")) }; if lib.is_some_and(|x| x != l) { bad("several crate types are not supported".into()); } lib = Some(l); }
+    for t in types { let l = match t { "bin" => false, "cdylib" if cdylib => false, "cdylib" | "dylib" | "staticlib" | "proc-macro" if test => false, "proc-macro" if procmac => false, "proc-macro" => bad("crate type `proc-macro` does not go with `--std own`".into()), "lib" | "rlib" => true, _ => bad(format!("crate type `{t}` is not supported")) }; if lib.is_some_and(|x| x != l) { bad("several crate types are not supported".into()); } lib = Some(l); }
     let lib = !test && lib.unwrap_or(false);
     let out = last("-o");
     let mut opt = crate::opt::Opt::level(level != "0");
     // Our own core is there for the fastest compilation: with it only on demand.
-    if last("--std") != Some("real") && !has("--image") { opt.on &= !crate::opt::LIB; }
+    if !real && !has("--image") { opt.on &= !crate::opt::LIB; }
     let libopt = !all("-C").iter().filter_map(|x| x.strip_prefix("opt=")).any(|x| x.split(',').any(|x| !matches!(x, "" | "lib" | "+lib" | "-lib")));
     for x in all("-C") { if let Some(x) = x.strip_prefix("opt=") { opt.change(x).unwrap_or_else(|e| bad(e)); } }
     if !on("overflow-checks").unwrap_or(asserts) { opt.on |= crate::opt::WRAP; }
@@ -254,7 +257,7 @@ pub fn parse(args: &[String]) -> Opts {
         let (n, f) = e.split_once('=').unwrap_or((e, ""));
         let n = n.rsplit_once(':').map_or(n, |x| x.1);
         // Of the library, for the loop in `drive`.
-        if f.is_empty() && last("--std") == Some("real") && crate::realstd::NAMED.contains(&n) { crate::realstd::WANTED.lock().unwrap().push(crate::realstd::NAMED.iter().find(|x| **x == n).unwrap()); continue; }
+        if f.is_empty() && real && crate::realstd::NAMED.contains(&n) { crate::realstd::WANTED.lock().unwrap().push(crate::realstd::NAMED.iter().find(|x| **x == n).unwrap()); continue; }
         let f = if !f.is_empty() { f.into() } else { all("-L").iter().map(|d| format!("{}/lib{n}.rlib", d.split_once('=').map_or(*d, |d| d.1))).find(|f| std::path::Path::new(f).exists()).unwrap_or_else(|| bad(format!("can't find crate for `{n}`"))) };
         o.externs.push((n.into(), f));
     }
@@ -279,7 +282,7 @@ pub fn parse(args: &[String]) -> Opts {
             _ => bad(format!("`--emit {e}` is not supported")),
         }
     }
-    match last("--std").unwrap_or("own") {
+    match std {
         "own" => {}
         "real" if has("--library") || has("--no-core") || has("--routines") => bad("`--std real` is for programs and their libraries".into()),
         "real" => if o.base.is_none() { match crate::realstd::image(target, last("--rust-src"), o.opt.has(crate::opt::WRAP) && !o.asserts) { Ok(p) => {

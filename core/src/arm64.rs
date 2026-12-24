@@ -249,8 +249,9 @@ impl Emit for Cg<Arm64> {
         } else { let r = self.reg(b, ins.a, A); self.to_label(b, ins.b, 0x34000000 | (t as u32) << 24 | r); }
     }
     fn test(&mut self, g: &G, b: &Ir, a: Ref) -> Result<bool, u32> {
+        // `a` may be a local, whose number says nothing about instructions.
+        if rk(a) != TMP || b.insts[ri(a)].x != FUSED { let r = self.reg(b, a, A); self.w(0x7100001f | r << 5); return Err(NE); } // cmp w, #0
         let c = b.insts[ri(a)];
-        if rk(a) != TMP || c.x != FUSED { let r = self.reg(b, a, A); self.w(0x7100001f | r << 5); return Err(NE); } // cmp w, #0
         if c.op == op::ISVAR { return self.on_variant(g, b, c); }
         let k = self.k(g, b, c.ty);
         self.cmp(b, k, c.a, c.b);
