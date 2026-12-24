@@ -155,9 +155,13 @@ def batch_numbers():
     return sorted(int(n.removeprefix("merge-next")) for n in names if re.fullmatch(r"merge-next\d+", n))
 
 
-def is_landed(number):
-    command = ["git", "merge-base", "--is-ancestor", f"merge-next{number}", "main"]
+def is_ancestor(older, newer):
+    command = ["git", "merge-base", "--is-ancestor", older, newer]
     return subprocess.run(command, cwd=ROOT).returncode == 0
+
+
+def is_landed(number):
+    return is_ancestor(f"merge-next{number}", "main")
 
 
 def open_batches():
@@ -232,8 +236,7 @@ def refuse_unwanted_history(commit):
     with open(path) as f:
         unwanted = f.read().split()
     for bad in unwanted:
-        command = ["git", "merge-base", "--is-ancestor", bad, commit]
-        if subprocess.run(command, cwd=ROOT).returncode == 0:
+        if is_ancestor(bad, commit):
             raise Failed(f"{commit} has {bad} in its history, which must not get into main")
 
 
@@ -328,6 +331,8 @@ def try_batch(args):
 def check(args):
     batch = chosen_batch(args)
     batch.need_clean()
+    if not is_ancestor("main", batch.branch):
+        raise Failed("main has commits that are not in the batch, so it could not land: tools/batch.py add main TEXT")
     commit = batch.commit
     note(f"batch {batch.number}: check of {commit} begins")
     started = time.time()
