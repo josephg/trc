@@ -165,6 +165,8 @@ pub fn other(g: &G, p: u32, end: u32, r: &mut u32) {
         "no_implicit_prelude" => { if p + 1 != end { malformed(g, p, end); } g.mac.feats.fetch_or(crate::mac::BARE, Relaxed); *r |= crate::collect::BARE; }
         "link" => link(g, p, end),
         // `opts` has read them.
+        // Before an item it means nothing.
+        "crate_type" if !on_top(g, p) && g.tok(p + 1) == k::EQ && g.tok(p + 2) & 63 == k::MACID && g.name(g.tok(p + 2) >> 6) == "concat" => {}
         "crate_type" | "crate_name" => { value(g, p, end); }
         // For the crate only where it starts. Anywhere else they do nothing, but must be right, as with rustc; that may also be in what a wrong cut takes for a module.
         "recursion_limit" => {

@@ -144,6 +144,8 @@ impl Fx<'_> {
         loop {
             q = match g.tok(q) & 63 {
                 k::DOT if matches!(g.tok(q + 1) & 63, k::INT | k::FLOAT) || g.tok(q + 1) & 63 == k::IDENT && !matches!(g.tok(q + 2) & 63, k::LP | k::PATH) => { self.pt = self.prom_field(self.pt, g.tok(q + 1)); q + 2 }
+                // `Index::index` is a call.
+                k::LB if mods(self.pt) == 0 && self.adt_of(self.pt).is_some() => return None,
                 k::LB => {
                     let (el, n) = if mods(self.pt) != 0 { (t::NEVER, None) } else { match self.lk_any(self.pt) { Lt::Array(e, n) => (e, (n < LEN).then_some(n)), _ => (t::NEVER, None) } };
                     let n = if first { self.prom_len(p, q).or(n) } else { n };

@@ -314,6 +314,9 @@ pub fn make<C: crate::cg::Gen + 'static>(g: &'static G, threads: usize, c: C, ru
         let x = &g.fns[f];
         if x.np == 0 && x.body != 0 && x.of_trait().is_none() && hot.get(&**paths.entry(x.module).or_insert_with(|| g.module_path(x.module))).is_some_and(|l| l.contains(&g.name(x.name))) { g.instance(f as u32, t::UNIT, 0); }
     }
+    // Around nearly every `main`: `lang_start::<()>`.
+    let start = g.syms.find("lang_start");
+    for f in first as usize..g.fns.len() { let x = &g.fns[f]; if Some(x.name) == start && x.np == 1 && x.body != 0 && g.module_path(x.module) == "std::rt" { g.instance(f as u32, g.intern_tuple(&[t::UNIT]), 0); } }
     let (c, mut errs) = run(c, i0);
     let i1 = g.insts.len();
     // Now that the last one is here: what alloc declares.
