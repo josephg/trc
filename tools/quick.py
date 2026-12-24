@@ -134,6 +134,7 @@ def all_steps(setup, changed):
     for target in setup.shell(f"{compiler} --print target-list").stdout.split():
         steps.append((f"threads-{target}", f"python3 tools/hashes.py {compiler} -j 1,8 -t {target} -O {programs}", {}))
     steps.append(("split", f"python3 tools/split.py {compiler} -j 4 {shlex.join(all_programs)}", {}))
+    steps.append(("names", f"python3 tests/names.py {compiler}", {}))
     steps.append(("wasm-exports", f"bash tests/wasm_exports.sh {compiler}", {}))
     steps.append(("routines", f"tools/routines.sh {compiler} --check", {}))
     steps.append(("crates", f"python3 tests/crates.py tests/crates -j 4 {compiler}", {}))
