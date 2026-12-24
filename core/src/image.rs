@@ -92,7 +92,7 @@ impl Info {
             o.l(&c.procs, |o, x| { o.s(&x.0); o.s(&x.1); });
             o.n(c.feats); o.n(c.limit as u64); o.s(c.named);
         });
-        o.s(self.files.paths); o.raw(self.files.files); o.raw(self.files.cuts);
+        o.raw(self.files.paths); o.raw(self.files.files); o.raw(self.files.cuts);
         o.l(&self.lang, |o, x| o.n(*x as u64));
         for l in [self.log, self.made, self.exports, self.ctors, self.decls, self.named, self.leads, self.kdefs, self.oimpls] { o.raw(l); }
         o.0
@@ -101,7 +101,7 @@ impl Info {
         let mut i = In(b);
         let below = i.l(|i| Some((i.s()?, i.n()?)))?.pop();
         let krate = i.l(|i| Some(Crate { id: i.n()?, name: i.s()?, metadata: i.s()?, edition: i.s()?, cfgs: i.str()?, remap: i.l(|i| Some((i.s()?, i.s()?)))?, externs: i.l(|i| Some((i.s()?, i.n()?)))?, root: i.n()? as u32, dollar: i.n()? as u32, tok: i.n()? as u32, xtok: i.n()? as u32, libs: i.l(|i| Some((i.s()?, i.n()?)))?, procs: i.l(|i| Some((i.s()?, i.s()?)))?, feats: i.n()?, limit: i.n()? as u32, named: i.str()? }))?.pop()?;
-        let files = crate::load::Lib { paths: i.str()?, files: i.raw()?, cuts: i.raw()? };
+        let files = crate::load::Lib { paths: i.raw()?, files: i.raw()?, cuts: i.raw()? };
         let lang = i.l(|i| i.n().map(|x| x as u32)).filter(|l| l.len() == 3 + LANGS.len())?;
         let mut pairs = || i.raw();
         Some(Info { below, krate, files, log: pairs()?, made: pairs()?, exports: pairs()?, ctors: pairs()?, decls: pairs()?, named: pairs()?, leads: pairs()?, kdefs: pairs()?, oimpls: pairs()?, lang })
@@ -292,7 +292,7 @@ pub fn save(g: &G, base: Option<&Arc<Image>>, threads: usize, exact: bool) -> &'
         }
         let mut ctors: Vec<_> = g.ctors.lock().unwrap().iter().map(|x| (*x.0, *x.1)).filter(|x| x.1 >= g.base.fns).collect();
         ctors.sort_unstable();
-        Info { below: base.map(|b| (if b.is_core() && !crate::inside() { String::new() } else { b.path.clone() }, b.head.sum)), krate: Crate { libs: crate::link::own_libs(g), feats: g.mac.feats.load(std::sync::atomic::Ordering::Relaxed), limit: g.mac.limit.load(std::sync::atomic::Ordering::Relaxed), named: g.mac.named.lock().unwrap().iter().map(|n| g.name(*n)).collect::<Vec<_>>().join("\n").leak(), ..g.crates.last().unwrap().clone() }, files: crate::load::Lib { paths: paths.leak(), files: files.into_iter().map(|f| f.1).collect::<Vec<_>>().leak(), cuts: cuts.leak() }, made: g.mac.made.iter().filter(|x| x.0 >= if x.0 < X0 { g.base.tok } else { g.base.xtok }).flat_map(|x| [(x.0, x.1), (x.2, 0)]).collect::<Vec<_>>().leak(), log: g.mac.log.iter().filter(|x| x.0 >= if x.0 < X0 { g.base.tok } else { g.base.xtok }).copied().collect::<Vec<_>>().leak(), exports: g.exports.lock().unwrap()[base.map_or(vec![], |b| b.row()).iter().map(|m| m.info.exports.len()).sum()..].to_vec().leak(), ctors: ctors.leak(), leads: g.old.leads.clone().leak(), kdefs: g.kdefs.lock().unwrap().iter().filter(|x| x.0 >= g.base.consts).copied().collect::<Vec<_>>().leak(), oimpls: opaque_impls(g).leak(), decls: if whole { g.old.found.lock().unwrap()[0].clone().leak() } else { &[] }, named: if whole { g.old.found.lock().unwrap()[1].clone().leak() } else { &[] }, lang: [g.core.0, if g.core.0 == *g.root { g.modules.len() as u32 - g.core.0 } else { g.core.1 }, *g.prel].into_iter().chain(*g.lang).collect() }
+        Info { below: base.map(|b| (if b.is_core() && !crate::inside() { String::new() } else { b.path.clone() }, b.head.sum)), krate: Crate { libs: crate::link::own_libs(g), feats: g.mac.feats.load(std::sync::atomic::Ordering::Relaxed), limit: g.mac.limit.load(std::sync::atomic::Ordering::Relaxed), named: g.mac.named.lock().unwrap().iter().map(|n| g.name(*n)).collect::<Vec<_>>().join("\n").leak(), ..g.crates.last().unwrap().clone() }, files: crate::load::Lib { paths: paths.leak().as_bytes(), files: files.into_iter().map(|f| f.1).collect::<Vec<_>>().leak(), cuts: cuts.leak() }, made: g.mac.made.iter().filter(|x| x.0 >= if x.0 < X0 { g.base.tok } else { g.base.xtok }).flat_map(|x| [(x.0, x.1), (x.2, 0)]).collect::<Vec<_>>().leak(), log: g.mac.log.iter().filter(|x| x.0 >= if x.0 < X0 { g.base.tok } else { g.base.xtok }).copied().collect::<Vec<_>>().leak(), exports: g.exports.lock().unwrap()[base.map_or(vec![], |b| b.row()).iter().map(|m| m.info.exports.len()).sum()..].to_vec().leak(), ctors: ctors.leak(), leads: g.old.leads.clone().leak(), kdefs: g.kdefs.lock().unwrap().iter().filter(|x| x.0 >= g.base.consts).copied().collect::<Vec<_>>().leak(), oimpls: opaque_impls(g).leak(), decls: if whole { g.old.found.lock().unwrap()[0].clone().leak() } else { &[] }, named: if whole { g.old.found.lock().unwrap()[1].clone().leak() } else { &[] }, lang: [g.core.0, if g.core.0 == *g.root { g.modules.len() as u32 - g.core.0 } else { g.core.1 }, *g.prel].into_iter().chain(*g.lang).collect() }
     };
     // Regions: what, where in it, content.
     let mut l: Vec<(u32, usize, &[u8])> = tables(g, nsym).into_iter().enumerate().map(|(i, t)| (i as u32, 0, unsafe { std::slice::from_raw_parts(t.0 as *const u8, t.1) })).collect();

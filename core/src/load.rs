@@ -37,8 +37,8 @@ pub struct Cut { pub s: usize, pub e: usize, pub base: u32, pub n: u32, pub file
 /// The files and cuts of a crate as its image has them: few programs look at more than some of the thousand.
 /// `files`: place of the path in `paths` << 32 | its length, text from .. to, rank; `cuts`: text from .. to, first token, number, file.
 #[derive(Clone, Copy)]
-pub struct Lib { pub paths: &'static str, pub files: &'static [[u64; 4]], pub cuts: &'static [[u64; 5]] }
-impl Lib { pub fn path(&self, i: usize) -> &'static str { let p = self.files[i][0]; &self.paths[(p >> 32) as usize..][..p as u32 as usize] } }
+pub struct Lib { pub paths: &'static [u8], pub files: &'static [[u64; 4]], pub cuts: &'static [[u64; 5]] }
+impl Lib { pub fn path(&self, i: usize) -> &'static str { let p = self.files[i][0]; std::str::from_utf8(&self.paths[(p >> 32) as usize..][..p as u32 as usize]).unwrap() } }
 /// The same with those that somebody has asked for: addresses, or 0.
 pub struct Libs { l: Lib, files: Vec<AtomicUsize>, cuts: Vec<AtomicUsize> }
 impl Libs {

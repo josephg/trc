@@ -801,7 +801,7 @@ impl G {
         let lib = if making || crate::inside() { (0, 0) } else { ds.first().copied().unwrap_or((0, 0)) };
         let known = lib.0 != 0 && l.iter().all(|x| x.0 & !OWN < if x.0 & OWN != 0 { lib.1 } else { lib.0 });
         // Of what is connected in an image: as which it was declared.
-        let mut lits: std::collections::HashMap<u32, u32, Bh> = if known { ds[1..].iter().copied().collect() } else { Default::default() };
+        let mut lits: std::collections::HashMap<u32, u32, Bh> = Default::default();
         if self.short != 0 { for x in l.iter() { if x.0 & OWN == 0 { let f = &self.fns[x.0 as usize]; if f.inl & crate::inline::OUT == 0 { self.fns.at(x.0 as usize).inl |= crate::inline::OUT; } } } }
         let is_open = |x: &Func| x.body == 0 && x.tr == 0 && x.intr != intr::OTHER && x.gt & !GC == 0;
         // A program that declares nothing either: only the names that the library declares are looked up.
@@ -839,10 +839,10 @@ impl G {
         // But its last one has the code of those below, whose signatures are known by now.
         let (nf, nc) = if !crate::inside() || self.joined() { (self.fns.len(), self.consts.len()) } else if self.old.making { (self.base.fns as usize, self.base.consts as usize) } else { return true };
         if making { *self.old.found.lock().unwrap() = self.declared(l, &names, &lits); }
-        for i in if known { &ds[1..] } else { &[] }.iter().map(|x| x.0 as usize).chain(if known { lib.0 as usize } else { 0 }..nf) {
+        for (i, was) in if known { &ds[1..] } else { &[] }.iter().map(|x| (x.0 as usize, Some(&x.1))).chain((if known { lib.0 as usize } else { 0 }..nf).map(|i| (i, None))) {
             let x = &self.fns[i];
             if !is_open(x) { continue; }
-            let import = *lits.get(&(i as u32)).unwrap_or(&x.import);
+            let import = *was.or_else(|| lits.get(&(i as u32))).unwrap_or(&x.import);
             let n = self.link_name(&Func { import, ..*x });
             // The real alloc declares these. They are calls of the global allocator, or of std's fns with the C ABI.
             if self.galloc.load(Relaxed) != 0 || names.contains_key("__rdl_alloc") { if let Some(k) = ["__rust_alloc", "__rust_dealloc", "__rust_realloc", "__rust_alloc_zeroed"].iter().position(|x| *x == n) { let x = self.fns.at(i); (x.body, x.import) = (x.sig, TOALLOC + k as u32); continue; } }
