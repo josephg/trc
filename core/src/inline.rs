@@ -15,7 +15,7 @@ const MARK: u8 = op::NOP;
 /// How many places `values` leaves before a loop without another in it, and how many of them it may use for what is computed there; `finish` takes all or none.
 const ROOM: usize = 8; const LIFTED: u32 = 6;
 /// So few elements are copied one after the other. (With `memset` that made the shortest fills 1 ns faster and those of seven 1.5 ns slower, for more code.)
-const SHORT_COPY: u32 = 8;
+const SHORT_COPY: u32 = 16;
 /// Limits: of the body of a callee of core, a closure or a derived one, or with `#[inline]`; of what a fn may grow by; of calls in calls; of the memory
 /// that a callee brings to the frame, and four times that for all of them.
 pub const HINTED: usize = 100; /** The same where the program has no `-O`: programs are as fast, and it is less work. */ const FEW: usize = 40; /** No limit is above it. */ const MOST: usize = 128; const LARGE: usize = 4000; const DEEP: u32 = 12; /** The `drop` of a type that is longer is called, except in loops. */ const GLUE: u32 = 12; /** In `seen` and `done`: it calls itself. */ const RING: usize = 3; const FRAME: u32 = 256;
@@ -1852,7 +1852,7 @@ impl Inl {
                 if v != NOREF && i.ty != NONE { self.had(op::LOAD, i.ty, a, o, ri(at) as u32, v); }
             }
             op::COPY => self.move_(&i),
-            op::FILL if self.fill_word(&i) => {}
+            op::FILL if self.fill_word(&i) || self.fill_unset(&i) => {}
             op::RET | op::RETG => { let (x, y) = (self.now(i.a), self.now(i.b)); self.u(x); self.u(y); self.put(i.op, i.x, i.ty, x, y); self.s.dead = true; }
             op::TRAP => { if i.x == 1 && self.nowhere() { return; } self.put(op::TRAP, i.x, 0, i.a, i.b); self.say_old(); self.s.dead = true; }
             op::CHKIDX..=op::CHKNE => {
@@ -2067,6 +2067,28 @@ impl Inl {
         };
         let (a, o) = self.place(d, off); self.uv(a); self.u(w); self.put(op::STORE, o as u16, word, a, w); self.stored(a, o, word, w);
         true
+    }
+    /// `[const { MaybeUninit::uninit() }; N]`, whose value may just have been copied to a local: nothing is written.
+    #[inline(never)]
+    fn fill_unset(&mut self, i: &Inst) -> bool {
+        let g = self.g;
+        let (d, v) = (self.s.extra[i.a as usize], self.s.extra[i.a as usize + 2]);
+        if i.x == 0 || rk(d) != ADDR || self.is_split(d) || self.is_split(v) { return false; }
+        let mut v = self.place(v, 0);
+        if rk(v.0) == ADDR && v.1 == 0 {
+            let Some(c) = self.s.ins.iter().rev().take(4).find(|c| c.op != op::NOP && !pure_(c.op)) else { return false };
+            if c.op != op::COPY || c.ty != i.ty { return false; }
+            let e = &self.s.extra[c.a as usize..];
+            if (e[0], e[1]) != v { return false; }
+            v = (e[2], e[3]);
+        }
+        if v.1 != 0 || v.0 == NOREF || rk(v.0) != TMP { return false; }
+        let c = self.s.ins[ri(v.0)];
+        if c.op != op::ACADDR { return false; }
+        let o = g.ob(crate::ceval::obj(g, crate::ceval::inst(g, c.a, c.b)) as usize);
+        if o.unset.first() != Some(&(0, o.bytes.len() as u32)) { return false; }
+        // The copy goes, too, unless something else reads it.
+        self.s.maybe = true; true
     }
     fn move_(&mut self, i: &Inst) {
         let g = self.g;
