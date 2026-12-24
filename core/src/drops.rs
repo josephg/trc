@@ -123,7 +123,7 @@ impl Fx<'_> {
     pub fn drops_on(&mut self) { if !self.bdr { (self.dr, self.bdr, self.unw) = (true, true, self.g.unwinds); self.reset_drops(); } }
     /// May a value of this type need drop?
     #[inline]
-    pub(super) fn nd(&self, t: Ty) -> bool { mods(t) == 0 && t >= t::NPRIM && self.bdr && self.nd1(t) }
+    pub(crate) fn nd(&self, t: Ty) -> bool { mods(t) == 0 && t >= t::NPRIM && self.bdr && self.nd1(t) }
     /// The closure that future `t` may have to keep, see `G::room`.
     #[cold]
     fn lender(&self, t: Ty, lends: u32) -> Ty { let Tk::Closure(_, a) = self.g.tys[t as usize] else { unreachable!() }; self.g.intern(Tk::Closure(lends - 1, a)) }

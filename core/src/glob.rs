@@ -23,7 +23,7 @@ pub const CPTR: u32 = 3;
 pub const MPTR: u32 = 4;
 pub mod t {
     pub const UNIT: u32 = 0; pub const NEVER: u32 = 1; pub const BOOL: u32 = 2; pub const CHAR: u32 = 3;
-    pub const I128: u32 = 4; pub const I8: u32 = 5; pub const I32: u32 = 7; pub const I64: u32 = 8; pub const ISIZE: u32 = 9;
+    pub const I128: u32 = 4; pub const I8: u32 = 5; pub const I16: u32 = 6; pub const I32: u32 = 7; pub const I64: u32 = 8; pub const ISIZE: u32 = 9;
     pub const U8: u32 = 10; pub const U16: u32 = 11; pub const U32: u32 = 12; pub const U64: u32 = 13; pub const USIZE: u32 = 14; pub const U128: u32 = 15; pub const STR: u32 = 16; pub const F32: u32 = 17; pub const F64: u32 = 18; pub const F16: u32 = 19; pub const F128: u32 = 20; pub const NPRIM: u32 = 21;
     /// After the result in the tuple of a `FnPtr`: the pointer is `extern "C"`. A result is never `str`.
     pub const CABI: u32 = STR;
