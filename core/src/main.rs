@@ -155,7 +155,11 @@ fn stand(o: &opts::Opts) -> Result<(Option<Arc<Image>>, Vec<(String, u64)>, Vec<
             let (input, given) = m.sources();
             let o = opts::Opts { input, name: c.name.clone(), metadata: c.metadata.clone(), edition: c.edition.clone(), cfgs: c.cfgs.clone(), remap: c.remap.clone(), libs: c.libs.clone(), lib: true, procmac: false, test: false, base: None, externs: vec![], bin: String::new(), rmeta: String::new(), dep: String::new(), time: false, map: false, rlib: p.to_string_lossy().into(), ..o.clone() };
             let procs = c.procs.iter().map(|(n, p)| pm::locate(p).and_then(|p| pm::open(n, &p)).ok_or_else(|| format!("the crate of macros `{p}` is missing"))).collect::<Result<Vec<_>, _>>()?;
-            if run(Job { o: &o, base: Some(cur.clone()), externs: c.externs.clone(), procs, given: Some(given), assets: vec![], drops: false }) == 0 { found = good(&p); }
+            // One of the library may do what others may not, also here.
+            let old = INSIDE.swap(c.metadata == "std", std::sync::atomic::Ordering::Relaxed);
+            let r = run(Job { o: &o, base: Some(cur.clone()), externs: c.externs.clone(), procs, given: Some(given), assets: vec![], drops: false });
+            INSIDE.store(old, std::sync::atomic::Ordering::Relaxed);
+            if r == 0 { found = good(&p); }
             if found.is_some() { break; }
         }
         cur = found.ok_or_else(|| format!("cannot put crate `{}` and `{}` together", c.name, cur.path))?;

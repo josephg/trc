@@ -6251,6 +6251,12 @@ impl<'g> Fx<'g> {
             if off(r) { fail(self.p, "unsupported: `#![cfg]` here"); }
             self.p = q; return end;
         }
+        // Before an empty statement they mean nothing. Only a macro can put them there.
+        if self.p >= crate::load::X0 {
+            let mut q = self.p;
+            while g.tok(q) == k::HASH && g.tok(q + 1) & 63 == k::LB { q += 2 + (g.tok(q + 1) >> 6); }
+            if g.tok(q) == k::SEMI || g.tok(q) & 63 == k::NTO && g.tok(q + 1) == k::SEMI { self.p = q; return end; }
+        }
         let (q, r) = crate::collect::stmt_attrs(g, self.p);
         if q >= end { fail(q - 1, "expected a statement after this attribute"); }
         if off(r) { self.p = g.skip_stmt(q, end); return end; }

@@ -16,7 +16,7 @@ const F_CALL: u32 = 1; const F_LEXED: u32 = 2; const F_PLACE: u32 = 3; const F_D
 /// No more than this in a frame: bytes of text, tokens.
 const MOST: (u32, u32) = (1 << 26, 1 << 25);
 /// Spans below are the sites, those from here on the tokens of the call.
-const SITES: u32 = 3;
+pub const SITES: u32 = 3;
 /// In a span: nothing is between the token and the next.
 const CLOSE: u32 = 1 << 31;
 /// In the last token of a span that is asked for: that is a bracket, and its partner is meant.
@@ -400,6 +400,8 @@ fn lexed(g: &G, t: &str, edition: &str) -> Result<(Vec<u32>, Vec<u32>), String> 
     let mut loose = Loose { strict: (!edition.is_empty()).then_some(edition >= "2021"), ..Default::default() };
     let n = lex(&g.src[..(at + t.len() + 128).min(g.src.len())], at, at + t.len(), b.as_mut_ptr(), &g.syms, Some(&mut pos), Some(&mut loose)).map_err(|e| if e.1 == UNMATCHED { format!("unexpected closing delimiter: `{}`", g.src[e.0] as char) } else { e.1.into() })?;
     unsafe { b.set_len(n); }
+    let guarded = |i: usize| b[i] == k::HASH && matches!(g.src[pos[i] as usize + 1], b'"' | b'#');
+    if edition >= "2024" && (0..n).any(guarded) { return Err("invalid string literal: reserved since edition 2024".into()); }
     if !loose.close.is_empty() { return Err("unexpected closing delimiter: `}`".into()); }
     if !loose.open.is_empty() { return Err("this file contains an unclosed delimiter".into()); }
     Ok((b, pos))
@@ -465,12 +467,20 @@ fn ask(g: &G, k: &mut Kid, m: &Macro, call: u32, kind: u32, a: &[u32], b: &[u32]
             }
             _ => {
                 let of = |s: u32| match s & !WHOLE { x if x < SITES || x >= SITES + (a.len() + b.len()) as u32 => call, x => { let i = (x - SITES) as usize; if i < a.len() { a[i] } else { b[i - a.len()] } } };
-                let (p, last) = (g.srcpos(of(f.a)), g.srcpos(of(f.b)));
+                // What a macro has made is where the whole call of that macro is.
+                let ends = |s: u32| {
+                    let (q, whole) = (of(s), s & !WHOLE < SITES);
+                    let p = g.srcpos(q);
+                    let mut n = p;
+                    while g.tok(n) & 63 != k::MACID && g.tok(n + 1) == k::PATH || g.tok(n) == k::PATH { n += 1; }
+                    if (whole || g.tok(q) != g.tok(p)) && g.tok(n) & 63 == k::MACID && g.tok(n + 1) == k::BANG && crate::mac::opens(g.tok(n + 2)) { (crate::mac::call_start(g, n), n + 2, true) } else { (p, p, s & WHOLE != 0) }
+                };
+                let ((p, ..), (_, last, whole)) = (ends(f.a), ends(f.b));
                 match g.cut(p) {
                     None => k.send(F_PLACE, [&Coded::default(), &Coded::default()], [0; 3])?,
                     Some(c) => {
                         let (at, t) = (g.offset(p), g.tok(last));
-                        let e = if f.b & WHOLE != 0 && crate::mac::opens(t) { g.offset(last + (t >> 6)) + 1 } else { g.offset(last) + g.raw_len(last) };
+                        let e = if whole && crate::mac::opens(t) { g.offset(last + (t >> 6)) + 1 } else { g.offset(last) + g.raw_len(last) };
                         let e = e.min(c.file.e).max(at);
                         k.add(c.file.path.clone(), 0); k.add(String::from_utf8_lossy(&g.src[at..e]).into(), 0);
                         let ((l0, c0), (l1, c1)) = (g.line(c.file, at), g.line(c.file, e));
