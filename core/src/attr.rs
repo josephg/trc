@@ -60,6 +60,8 @@ pub const OVERLAP: u32 = HELPER;
 pub const COIND: u32 = INTR;
 /// Before a type: `#[fundamental]`.
 pub const FUNDA: u32 = INTR;
+/// Before a fn of core: see `inline::LOOK`. In place of a lang item, which these are not.
+pub const LOOK: u32 = 255 << 16;
 const _: () = assert!(LANGS.len() < 255);
 /// In `Adt::der`.
 pub const OPEN: u8 = 1 << 7;
@@ -69,6 +71,9 @@ const IGNORED: &[&str] = &["allow_internal_unsafe", "allow_internal_unstable", "
     "ignore", "must_not_suspend", "no_builtins", "no_core", "no_link", "no_std", "non_exhaustive", "optimize", "pattern_complexity_limit", "move_size_limit", "must_use", "rustc_const_stable",
     "rustc_const_unstable", "sanitize",
     "should_panic", "stable", "target_feature", "type_length_limit", "unstable", "unstable_feature_bound", "used", "windows_subsystem"];
+/// Fns of core that lints are about, by `rustc_diagnostic_item`.
+const LOOKED: &[&str] = &["mem_drop", "ptr_drop_in_place", "ptr_drop_in_place_self", "mem_discriminant", "mem_variant_count", "ptr_null", "ptr_null_mut", "ptr_read", "ptr_read_unaligned", "ptr_replace",
+    "ptr_write", "ptr_write_bytes", "ptr_write_unaligned", "slice_from_raw_parts", "slice_from_raw_parts_mut", "ptr_copy", "ptr_copy_nonoverlapping", "ptr_swap", "ptr_swap_nonoverlapping"];
 /// Those of them that need a feature, by its bit in `mac::FEATS`.
 const GATED: &[(&str, u64)] = &[("allow_internal_unsafe", AIUNSAFE), ("allow_internal_unstable", AIUNSTABLE), ("coverage", COVERAGE), ("move_size_limit", MOVELIMIT), ("must_not_suspend", SUSPEND),
     ("pattern_complexity_limit", RUSTC), ("sanitize", SANITIZE), ("stable", STAGED), ("unstable", STAGED), ("unstable_feature_bound", STAGED), ("rustc_const_stable", STAGED), ("rustc_const_unstable", STAGED)];
@@ -126,6 +131,7 @@ pub fn other(g: &G, p: u32, end: u32, r: &mut u32) {
         if n == "lint" || registered(g, g.tok(first)) { return g.needs(p, crate::mac::TOOL); }
         // `core::prelude::v1::derive`: as if it were there without the path.
         if let Some((q, m)) = lib_path(g, p, end) { if (m.is_empty() && g.writes("derive_macro_global_path") || m.starts_with("prelude")) && matches!(g.name(g.tok(q) >> 6), "derive" | "test" | "bench" | "global_allocator" | "cfg_eval") { return attr(g, q, end, r); } }
+        if matches!(n, "core" | "std") && g.tok(first + 1) == k::PATH && g.name(g.tok(first + 2) >> 6) == "contracts" && !g.feature("contracts") { return refuse(g, end, p, "use of unstable library feature `contracts`"); }
         if matches!(n, "core" | "std") { refuse(g, end, p, "unsupported: this path to an attribute of the library"); return; }
         if *g.mac.procs { *r |= PROC; return; }
         refuse(g, end, p, format!("cannot find `{n}`, of which an attribute is used here")); return;
@@ -202,9 +208,10 @@ pub fn other(g: &G, p: u32, end: u32, r: &mut u32) {
         // The real core has no other name for these.
         "rustc_diagnostic_item" if crate::inside() => if g.tok(p + 2) & 63 == k::STR {
             let l = &str_bytes(g.lit(value(g, p, end)), 0)[..];
-            let l: &[u8] = match l { b"PartialEq" => b"partial_eq", b"Eq" => b"eq", b"IntoIterator" => b"into_iterator", b"Debug" | b"Default" | b"Hash" | b"Ord" | b"Result" => l, _ => return };
+            let l: &[u8] = match l { b"PartialEq" => b"partial_eq", b"Eq" => b"eq", b"IntoIterator" => b"into_iterator", b"Debug" | b"Default" | b"Hash" | b"Ord" | b"Result" => l, _ => { if LOOKED.contains(&std::str::from_utf8(l).unwrap_or("")) { *r |= LOOK; } return } };
             if let Some(i) = crate::glob::LANGS.iter().position(|x| x.as_bytes() == l) { *r |= (i as u32 + 1) << 16; }
         }
+        "rustc_no_implicit_autorefs" if crate::inside() => *r |= LOOK,
         _ if IGNORED.contains(&n) => if let Some(x) = GATED.iter().find(|x| x.0 == n) { g.needs(p, x.1); }
         // More pairs of impls conflict with it, but no program has another meaning.
         // An old name of `macro_use`.
@@ -502,6 +509,32 @@ pub fn lints(g: &G, p: u32, end: u32) {
         q += 1;
     }
 }
+/// The `kind = ".."` of a `link` at `q` is none that we have.
+#[cold]
+fn no_link_kind(g: &G, q: u32, kind: &[u8]) -> ! {
+    let kind = String::from_utf8_lossy(kind);
+    let elf = g.target.is_unix() && g.target.os != "macos";
+    fail(q, match &kind[..] {
+        "link-arg" if !g.feature("link_arg_attribute") => "link kind `link-arg` is unstable".into(),
+        "raw-dylib" if elf && !g.feature("raw_dylib_elf") => "link kind `raw-dylib` is unstable on ELF platforms".into(),
+        "raw-dylib" if !elf => "link kind `raw-dylib` is only supported on Windows targets".into(),
+        "link-arg" | "raw-dylib" => format!("unsupported: link kind `{kind}`"),
+        _ => format!("malformed `link` attribute: there is no kind `{kind}`"),
+    })
+}
+impl G {
+    /// The constants `a`, which came first, and `b` are both `#[global_allocator]`.
+    #[cold]
+    fn two_allocators(&self, a: u32, b: u32) -> ! {
+        let name = |c: u32| { let root = self.crate_of(self.consts[c as usize].module); if root == *self.root { None } else { self.crates.iter().find(|x| x.root == root).map(|x| &x.name[..]) } };
+        let m = match (name(a), name(b)) {
+            (None, None) => "cannot define multiple global allocators".into(),
+            (Some(x), None) | (None, Some(x)) => format!("the `#[global_allocator]` in this crate conflicts with global allocator in: {x}"),
+            (Some(x), Some(y)) => format!("the `#[global_allocator]` in {x} conflicts with global allocator in: {y}"),
+        };
+        fail(self.consts[(if name(b).is_none() { b } else { a }) as usize].tok - 1, m)
+    }
+}
 /// What to say of the attribute `n`, which we do not have: without its feature nobody has it.
 #[cold]
 fn missing(g: &G, n: &str) -> String {
@@ -583,7 +616,7 @@ fn link(g: &G, p: u32, end: u32) {
         }
         if g.tok(q) & 63 != k::IDENT || !matches!(n, "name" | "kind" | "modifiers" | "wasm_import_module") { fail(q, "unsupported argument of `link`"); }
         let v = str_bytes(g.lit(value(g, q, end)), 0);
-        if n == "name" { name = Some(v); } else if n == "wasm_import_module" { wasm = true; } else if n == "kind" { kind = crate::link::kind(std::str::from_utf8(&v).unwrap_or("")).unwrap_or_else(|| fail(q, "unsupported: kind of library")); }
+        if n == "name" { name = Some(v); } else if n == "wasm_import_module" { wasm = true; } else if n == "kind" { kind = crate::link::kind(std::str::from_utf8(&v).unwrap_or("")).unwrap_or_else(|| no_link_kind(g, q, &v)); }
         q += 3;
         if q < end - 1 { if g.tok(q) != k::COMMA { fail(q, "expected `,`"); } q += 1; }
     }
@@ -716,6 +749,23 @@ pub fn thin(g: &G, a: &Adt) {
     }
     if g.fields.slice(a.f0 as usize, a.nf as usize).iter().filter(|f| !g.empty(f.ty)).count() > 1 { fail(a.tok, "transparent type needs at most one field of a size or alignment that is not trivial"); }
 }
+/// The `const` at `at` with the attributes at `p..end`, of which one gives it a name for the linker: rustc denies `no_mangle` there.
+#[cold]
+pub fn no_symbol(g: &G, p: u32, end: u32, at: u32) {
+    each(g, p, end, &mut |p, _| if g.name(g.tok(p) >> 6) == "no_mangle" { crate::fx::denied::found(g, at, crate::lint::l::no_mangle_const_items, "const items should never be `#[no_mangle]`"); });
+}
+/// Does a type that is `repr(C, packed)` have one in it that is `repr(C, align)`, within others that are `repr(C)`?
+#[cold]
+pub fn aligned_within(g: &G, a: &Adt) {
+    fn has(g: &G, a: &Adt, on: &mut Vec<u32>) -> bool {
+        g.fields.slice(a.f0 as usize, a.nf as usize).iter().any(|f| g.adt(f.ty).filter(|_| mods(f.ty) == 0).is_some_and(|x| {
+            if x.kind == 3 || x.repr & C == 0 || on.contains(&x.tok) { return false; }
+            on.push(x.tok);
+            x.repr & ALIGNED != 0 || has(g, x, on)
+        }))
+    }
+    if has(g, a, &mut vec![a.tok]) { crate::fx::denied::found(g, a.tok, crate::lint::l::aligned_fields_in_packed, "packed type cannot transitively contain a `#[repr(align)]` type"); }
+}
 impl G {
     /// Is it promised that `a` is like its private field? Those of core that are `transparent` say so, by `rustc_pub_transparent`.
     fn as_inside(&self, a: &Adt) -> bool { a.repr & TRANSPARENT != 0 && self.in_core(a.module) }
@@ -835,7 +885,7 @@ impl G {
         let rank = |f: u32| { let (m, old) = if f & OWN != 0 { (self.consts[(f & !OWN) as usize].module, f & !OWN < self.base.consts) } else { (self.fns[f as usize].module, f < self.base.fns) }; if old { let r = Some(self.crate_of(m)); weak.iter().position(|w| *w == r).map_or(0, |i| i + 1) } else { 0 } };
         for pass in 0..3 { if pass != 0 && weak[pass - 1].is_none() { continue; } for &(f, lit) in l.iter() {
             if pass != rank(f) { continue; }
-            if lit == ALLOCATOR { if self.galloc.swap(f & !OWN, Relaxed) != 0 { fail(self.consts[(f & !OWN) as usize].tok - 1, "cannot define multiple global allocators"); } self.old.mask.fetch_or(crate::pre::GALLOC, Relaxed); continue; }
+            if lit == ALLOCATOR { let old = self.galloc.swap(f & !OWN, Relaxed); if old != 0 { self.two_allocators(old, f & !OWN); } self.old.mask.fetch_or(crate::pre::GALLOC, Relaxed); continue; }
             if f & OWN != 0 {
                 let x = self.consts.at((f & !OWN) as usize);
                 if x.import != 0 { if known { } else if x.import & OWN != 0 { lits.insert(f, lit | LINK); } else { x.import = lit | LINK; } continue; }

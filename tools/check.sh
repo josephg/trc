@@ -33,7 +33,7 @@ for f in "${all[@]}" "${big[@]}" "${bad[@]}" "${cuts[@]}"; do [ -s $f ] || { ech
 # Every directory of tests must be in a list above or be named here, as what has a line of its own below (tests/upstream: tools/upstream.py; tests/realstd: tools/realtests.sh).
 own=" $(echo spec_{files,privacy,cfg}{,_err} spec_{closures,drop,macros,traits}_err) crates crates_err procmac cargo harness unwind realstd upstream "
 for d in tests/*/; do d=${d%/}; [[ $own = *" ${d#tests/} "* ]] || printf '%s\n' "${all[@]}" "${bad[@]}" | grep -q "^$d/" || { echo "$d is run by nobody"; touch $T/bad; }; done
-need rejects 0 "${bad[@]}"; need tests 1198 "${here[@]}"; need wasm 1180 "${wasm[@]}"; need cuts 0 "${cuts[@]}"
+need rejects 0 "${bad[@]}"; need tests 1201 "${here[@]}"; need wasm 1183 "${wasm[@]}"; need cuts 0 "${cuts[@]}"
 # One after the other, each on several cores: at most $JOBS programs at once, none with more than 20 s of CPU time (HANDOVER, "Keeping the machine alive").
 export JOBS=${JOBS:-4}; ulimit -t 20
 for t in $host wasm32-wasip1; do tests/target.sh $OWN $t tests/core/*.rs || touch $T/bad; done

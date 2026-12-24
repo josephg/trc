@@ -20,7 +20,7 @@ const SMALL: u32 = 64;
 /// How many instructions a fn may have whose large parameters do not count for the frame.
 const PASSES: u32 = 8;
 /// `Func::inl`.
-pub const HINT_: u8 = 1; pub const NEVER: u8 = 2; /** The linker knows its name. */ pub const OUT: u8 = 4;
+pub const HINT_: u8 = 1; pub const NEVER: u8 = 2; /** The linker knows its name. */ pub const OUT: u8 = 4; /** Of core: a lint is about its calls, see denied.rs. */ pub const LOOK: u8 = 8;
 /// `Ir::info`: its only `RET` is at its end.
 pub const SINGLE: u32 = 1; /** It may write to memory that is not its own, or what it calls. */ const WRITES: u32 = 2; /** It writes its result through `sret`. */ const PUTS: u32 = 4;
 /// `Local::flags`: in memory, and nothing writes to it or has its address.
