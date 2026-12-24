@@ -381,7 +381,7 @@ def last_line(path):
 
 
 def show_first_failure(path):
-    signs = re.compile(r"FAIL|BAD|MISSING|ORACLE-|^error|panicked| [1-9]\d* bad|run by nobody|there were")
+    signs = re.compile(r"FAIL|BAD|DIFFERENT|MISSING|ORACLE-|^error|panicked| [1-9]\d* bad|run by nobody|there were")
     with open(path, errors="replace") as f:
         lines = f.read().splitlines()
     for i, line in enumerate(lines):

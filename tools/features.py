@@ -16,3 +16,17 @@ for r in rust:
 gone -= ok
 open(f'{root}/core/src/features.txt', 'w').write('\n'.join(sorted(ok) + ['-' + x for x in sorted(gone)]) + '\n')
 print(len(ok), 'and removed', len(gone))
+# core/src/langitems.txt: what `#[lang = ".."]` may name, with what it is; of the library alone without that.
+names = {}
+for r in rust:
+    f = f'{r}/compiler/rustc_attr_ir/src/lang_items.rs'
+    if os.path.exists(f):
+        s = open(f).read(); s = s[s.index('language_item_table! {'):]
+        text = dict(re.findall(r'^\s+(\w+): "([^"]*)",', open(f'{r}/compiler/rustc_span/src/symbol.rs').read(), re.M))
+        for n, t in re.findall(r'^\s+\w+,\s+(?:sym|kw)::(?:r#)?(\w+),\s+\w+,\s+Target::(\w+)', s, re.M): names.setdefault(text.get(n, n), t)
+    for d, _, l in os.walk(f'{r}/library'):
+        for f in l:
+            if f.endswith('.rs'):
+                for n in re.findall(r'\blang\s*=\s*"(\w+)"\s*[],)]', open(f'{d}/{f}', encoding='utf-8').read()): names.setdefault(n, '')
+open(f'{root}/core/src/langitems.txt', 'w').write('\n'.join(f'{n} {t}'.strip() for n, t in sorted(names.items())) + '\n')
+print(len(names), 'lang items')
