@@ -85,7 +85,7 @@ impl G {
     #[cold]
     pub fn renames(&self, name: u32) {
         let bit = crate::collect::derive_bit(self, name).map(|b| 1 << b).or_else(|| crate::attr::TESTS.iter().find(|x| x.0 == self.name(name)).map(|x| x.1));
-        if let Some(b) = bit { if *self.mac.shadow & b == 0 { HIDDEN.fetch_or(b, Relaxed); crate::util::fail(0, "a renamed macro"); } }
+        if let Some(b) = bit { if *self.mac.shadow & b == 0 { HIDDEN.fetch_or(b, Relaxed); crate::fail(0, "a renamed macro"); } }
     }
     /// Did `renames` find one? Then all is done once more, and `note_foreign` knows.
     #[cold]

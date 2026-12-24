@@ -336,7 +336,7 @@ impl Fx<'_> {
                 self.noted(nd);
                 self.p += 1;
             }
-            k::NTO if matches!(self.nt_kind(), fr::LITERAL | fr::EXPR | fr::EXPR21) => { let q = self.p + 1; if self.nt_kind() != fr::LITERAL && self.g.tok(self.call_at(q)) & 63 == k::MACID { if matches!(self.g.tok(q + (t >> 6)), k::DOT2 | k::DOT2EQ) { let (e, _) = self.strip(e, mode); return self.range_or_lit(e, fl); } self.mac_literal(q); return self.inside(|s| s.mac_pat(e, mode, fl)); } if matches!(self.g.tok(q) & 63, k::IDENT | k::LP | k::LB) && self.nt_kind() != fr::LITERAL { fail(q, "arbitrary expressions aren't allowed in patterns"); } if matches!(self.g.tok(q) & 63, k::STR | k::BSTR) { return self.str_pat(e, q, fl); } let (e, _) = self.strip(e, mode); self.range_or_lit(e, fl); }
+            k::NTO if matches!(self.nt_kind(), fr::LITERAL | fr::EXPR | fr::EXPR21) => { let q = self.p + 1; if matches!(self.g.tok(q + (t >> 6)), k::DOT2 | k::DOT2EQ) && !matches!(self.g.tok(q) & 63, k::LP | k::LB) { let (e, _) = self.strip(e, mode); return self.range_or_lit(e, fl); } if self.nt_kind() != fr::LITERAL && self.g.tok(self.call_at(q)) & 63 == k::MACID { self.mac_literal(q); return self.inside(|s| s.mac_pat(e, mode, fl)); } if matches!(self.g.tok(q) & 63, k::IDENT | k::LP | k::LB) && self.nt_kind() != fr::LITERAL { fail(q, "arbitrary expressions aren't allowed in patterns"); } if matches!(self.g.tok(q) & 63, k::STR | k::BSTR) { return self.str_pat(e, q, fl); } let (e, _) = self.strip(e, mode); self.range_or_lit(e, fl); }
             k::STR | k::BSTR => self.str_pat(e, self.p, fl),
             k::MACID | k::NTO | k::PATH => self.mac_pat(e, mode, fl),
             k::BANG => self.err("`!` patterns are experimental"),
