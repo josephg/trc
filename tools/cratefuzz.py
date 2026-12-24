@@ -39,8 +39,9 @@ UNFIT = re.compile(r"\b(line|column|file|module_path|include\w*)!|type_name|Type
 NAMED = ("struct", "enum", "trait", "type")
 SHARED_OPTIONS = ["--edition", "2021"]
 RUSTC = ["rustc", "-A", "warnings", "-A", "arithmetic_overflow", "-A", "unconditional_panic", "-C", "debug-assertions=on"]
-# Those that cargo gives to dependencies and to a program. What a program does must not depend on them.
-LEVELS = [[], [], ["-O", "-C", "debug-assertions=on"], ["-O"]]
+# Those that cargo gives to dependencies and to a program. The checks for overflow are always on: a crate without them
+# wraps, with rustc too, so that a program would do something else than in one piece.
+LEVELS = [[], [], ["-O", "-C", "debug-assertions=on"], ["-O", "-C", "overflow-checks=on"]]
 MACRO_CRATE_SUFFIX = {"darwin": ".dylib"}.get(sys.platform, ".so")
 
 HELPERS = """
