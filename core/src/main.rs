@@ -1178,7 +1178,7 @@ fn trait_impl(g: &'static G, fx: &mut fx::Fx, im: &Impl) {
     let t = g.traits[tr as usize];
     let name = || g.name(t.name);
     if im.uns && im.neg { fail(im.ty_tok, "negative impls cannot be unsafe"); }
-    let dangles = im.gt != 0 && (im.uns && !t.uns || tr == DROP && !im.uns) && dangle(g, im);
+    let dangles = (im.gt != 0 || im.uns) && (im.uns && !t.uns || tr == DROP && !im.uns) && dangle(g, im);
     if dangles && !im.uns { fail(im.ty_tok, "requires an `unsafe impl` declaration due to `#[may_dangle]` attribute"); }
     if im.uns && !t.uns && !dangles { fail(im.ty_tok, format!("implementing the trait `{}` is not unsafe", name())); }
     if !im.uns && t.uns && !im.neg { fail(im.ty_tok, format!("the trait `{}` requires an `unsafe impl` declaration", name())); }
@@ -1860,8 +1860,10 @@ fn well_formed(g: &'static G, fx: &mut fx::Fx, full: bool) {
 /// Does the impl have a parameter with `#[may_dangle]`?
 #[cold]
 fn dangle(g: &G, im: &Impl) -> bool {
-    let (mut p, mut n) = (im.gt & !GC, 0);
     let Some(s) = g.syms.find("may_dangle") else { return false };
+    let (mut p, mut n) = (im.gt & !GC, 0);
+    // Only lifetimes.
+    if p == 0 { p = im.ty_tok; while p > 0 && g.tok(p) != lex::kw(lex::s::IMPL) { p -= 1; } p += 1; }
     loop { let t = g.tok(p); if t == lex::k::LT { n += 1; } else if t == lex::k::GT { n -= 1; } else if t == lex::tok(lex::k::IDENT, s) { return true; } if n <= 0 || t == lex::k::EOF { return false; } p += 1; }
 }
 /// Has the type or trait `n`, declared around `at` in a library, `#[rustc_has_incoherent_inherent_impls]`?
