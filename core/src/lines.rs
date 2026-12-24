@@ -1,7 +1,7 @@
 //! The lines of the program (docs/design/debuginfo.md): with `-g` a backtrace, a debugger or a profiler learns from them which line of which file an instruction comes from, and which fns
 //! were taken in there. A body has notes of that (`Ir::lines`), the code generators make rows of them (`Lines`), an image keeps those of its code, and the linkers write them as DWARF.
 use crate::{cg::Gen, fx::Fx, glob::*, ir::*, lex::{k, odd}, link::{Batch, Img}, load::X0, mac::PTOKS, par, places::pn, symbols::{Symbol, Symbols}, HashMap};
-use std::sync::Mutex;
+use std::sync::{atomic::{AtomicU64, Ordering::Relaxed}, Mutex};
 
 /// A place in the source: where the text of its file begins, which says which file it is, and line and column.
 #[derive(Clone, Copy, PartialEq, Default)]
@@ -40,8 +40,8 @@ pub fn note(l: &mut Vec<Line>, i: usize, spot: Spot, into: u32) {
 
 /// What one thread compiled: the notes by place in the code instead of instruction, and what they name.
 #[derive(Default)]
-pub struct Lines { pub rows: Vec<Line>, pub into: Vec<Into>, /** Of the fn that is compiled now: its first of each. */ from: (usize, usize) }
-pub static NO_LINES: Lines = Lines { rows: vec![], into: vec![], from: (0, 0) };
+pub struct Lines { pub rows: Vec<Line>, pub into: Vec<Into>, /** Of the fn that is compiled now: its first of each. */ from: (usize, usize), /** In place of all that: of code from an image. */ ready: Option<Ready> }
+pub static NO_LINES: Lines = Lines { rows: vec![], into: vec![], from: (0, 0), ready: None };
 impl Lines {
     /// Fn `b` starts at `at`.
     #[cold]
@@ -75,9 +75,8 @@ impl Lines {
         self.rows.extend(o.rows.iter().map(|l| Line { i: l.i + at, into: to(l.into), ..*l }));
         self.into.extend(o.into.iter().map(|x| Into { up: to(x.up), ..*x }));
     }
-    /// For an image, and from one.
-    pub fn raw(&self) -> [&[u8]; 2] { [crate::pre::bytes(&self.rows), crate::pre::bytes(&self.into)] }
-    pub fn lent(r: &crate::pre::Raw) -> Lines { use crate::pre::{lent, list}; Lines { rows: lent(list(r.lines[1])), into: lent(list(r.lines[2])), from: (0, 0) } }
+    /// Of an image.
+    pub fn lent(r: &crate::pre::Raw) -> Lines { Lines { ready: Some(Ready::of(r.lines[1])), ..Default::default() } }
 }
 
 /// What the compiler does itself and rustc has fns of core for, which its backtraces show: where these are.
@@ -103,7 +102,7 @@ impl Known {
             let at = at.map(|q| if q < X0 || g.source_of(q) != 0 { q } else { let p = g.written(q); (p..p + 200).find(|p| g.tok(*p) == g.tok(q)).unwrap_or(q) });
             at.and_then(|q| g.spot(q))
         };
-        for i in g.old.parts.iter().flat_map(|p| crate::pre::list::<u32>(p.raw.lines[3]).iter().copied()).chain(if g.old.parts.is_empty() || g.old.making { g.asked(g.old.fns()) } else { vec![] }) {
+        for i in g.old.parts.iter().flat_map(|p| crate::pre::list::<u32>(p.raw.lines[2]).iter().copied()).chain(if g.old.parts.is_empty() || g.old.making { g.asked(g.old.fns()) } else { vec![] }) {
             let f = &g.fns[i as usize];
             let (name, module) = (g.name(f.name), g.name(g.modules[f.module as usize].name));
             if let Some(j) = METHODS.iter().position(|m| *m == name) {
@@ -136,6 +135,68 @@ impl Known {
         };
         l.iter().filter_map(|n| { let (f, at) = self.checks.get(*n)?; Some((*f, if *n == "assert_failed" { g.intern_tuple(&[ty, ty]) } else { t::UNIT }, (*at)?)) }).collect()
     }
+}
+/// What an image has of `.debug_info` and `.debug_line` for each piece of its code, as if that stood at 0: so that a program has only to copy it and to put in where things are.
+/// `starts`: where the pieces begin in the code, in order; `at`: for each, and behind the last, where it begins in `line`, `info`, `steps` and `calls`, see `Share`; `files` and `fns`:
+/// what the numbers there stand for, `fns` in order; `ends`: where the name of each of these ends in `names`.
+#[derive(Clone, Copy)]
+pub struct Ready { starts: &'static [u32], at: &'static [[u32; 4]], line: &'static [u8], info: &'static [u8], steps: &'static [u32], calls: &'static [u32], files: &'static [u32], fns: &'static [(u32, Ty)], ends: &'static [u32], names: &'static [u8] }
+impl Ready {
+    fn of(b: &'static [u8]) -> Ready {
+        use crate::pre::list;
+        // First how long each list is.
+        let (lens, mut b) = b.split_at(if b.is_empty() { 0 } else { 40 });
+        let lens = list::<u32>(lens);
+        let l: [&'static [u8]; 10] = std::array::from_fn(|i| { let n = lens.get(i).map_or(0, |n| *n as usize); let (x, y) = b.split_at(n.next_multiple_of(4)); b = y; &x[..n] });
+        Ready { starts: list(l[0]), at: list(l[1]), line: l[2], info: l[3], steps: list(l[4]), calls: list(l[5]), files: list(l[6]), fns: list(l[7]), ends: list(l[8]), names: l[9] }
+    }
+    fn name(&self, i: usize) -> &'static [u8] { &self.names[if i == 0 { 0 } else { self.ends[i - 1] as usize }..self.ends[i] as usize] }
+    fn find(&self, f: u32, ty: Ty) -> Option<usize> { self.fns.binary_search(&(f, ty)).ok() }
+    /// Of the code `cg`, which has the instances from `from` on.
+    #[cold]
+    pub fn make<C: Gen>(g: &G, cg: &C, from: usize, threads: usize) -> Vec<u8> {
+        let all = &cg.lines();
+        let mut pieces: Vec<(u32, u32)> = (from..g.insts.len()).map(|i| (g.pbatch[i].start, g.pbatch[i].end)).filter(|x| x.0 < x.1).collect();
+        pieces.sort_unstable(); pieces.dedup_by_key(|x| x.0);
+        let mut w = Writer::new(0);
+        let (mut at, mut next) = (vec![], 0);
+        for (start, end) in &pieces {
+            at.push(w.ends());
+            while all.rows.get(next).is_some_and(|x| x.i < *start) { next += 1; }
+            let first = next;
+            while all.rows.get(next).is_some_and(|x| x.i < *end) { next += 1; }
+            let code = Code { rows: &all.rows[first..next], into: &all.into, by: start.wrapping_neg() };
+            w.inside(end - start, &code); w.rows((0, end - start), &code);
+        }
+        at.push(w.ends());
+        let mut share = w.share;
+        // All instances have a name too, and these are put in order.
+        for i in from..g.insts.len() { let x = &g.insts[i]; if g.pbatch[i].start < g.pbatch[i].end { share.fns.of((x.f, x.args)); } }
+        let mut order: Vec<u32> = (0..share.fns.all.len() as u32).collect();
+        order.sort_unstable_by_key(|i| share.fns.all[*i as usize]);
+        let mut place = vec![0u32; order.len()];
+        for (i, o) in order.iter().enumerate() { place[*o as usize] = i as u32; }
+        for p in &share.calls { let b = &mut share.info[*p as usize..][..4]; let c = u32::from_le_bytes((&*b).try_into().unwrap()); b.copy_from_slice(&place[c as usize].to_le_bytes()); }
+        let fns: Vec<(u32, Ty)> = order.iter().map(|i| share.fns.all[*i as usize]).collect();
+        let (mut names, mut ends) = (vec![], vec![]);
+        for (text, l) in named(g, &fns, threads) { let n = names.len() as u32; ends.extend(l.iter().map(|e| n + e)); names.extend(text); }
+        let starts: Vec<u32> = pieces.iter().map(|x| x.0).collect();
+        use crate::pre::bytes;
+        let l: [&[u8]; 10] = [bytes(&starts), bytes(&at), &share.line, &share.info, bytes(&share.steps), bytes(&share.calls), bytes(&share.files.all), bytes(&fns), bytes(&ends), &names];
+        let mut out = vec![];
+        for x in l { out.extend((x.len() as u32).to_le_bytes()); }
+        for x in l { out.extend(x); out.resize(out.len().next_multiple_of(4), 0); }
+        out
+    }
+}
+/// The names of these, a chunk at a time, and where each ends in its chunk.
+fn named(g: &G, fns: &[(u32, Ty)], threads: usize) -> Vec<(Vec<u8>, Vec<u32>)> {
+    const MANY: usize = 64;
+    par::map(threads, fns.len().div_ceil(MANY), |_| crate::symbols::Writer::new(g), |w, i| {
+        let ends = fns[i * MANY..((i + 1) * MANY).min(fns.len())].iter().map(|c| { w.of(c.0, c.1); w.out.len() as u32 }).collect();
+        w.clear();
+        (std::mem::take(&mut w.out), ends)
+    })
 }
 /// Of `FnOnce`, `FnMut` and `Fn`.
 pub const METHODS: [&str; 3] = ["call_once", "call_mut", "call"];
@@ -183,6 +244,9 @@ impl Lines {
     }
 }
 impl G {
+    /// The name of a fn with these arguments if an image has it.
+    #[cold]
+    pub fn ready_name(&self, f: u32, ty: Ty) -> Option<&'static [u8]> { self.ready_lines.get_or_init(|| self.old.parts.iter().map(|p| Ready::of(p.raw.lines[1])).collect()).iter().find_map(|r| r.find(f, ty).map(|i| r.name(i))) }
     /// The fns from number `from` on that `Known` looks at: few programs have more of them than an image names.
     #[cold]
     pub fn asked(&self, from: u32) -> Vec<u32> {
@@ -212,7 +276,7 @@ impl G {
         let own = self.bodies.get_or_init(|| self.starts(self.old.fns()));
         // Fns in fns begin later; what a macro wrote is where it was called.
         let find = |l: &[(u32, u32)]| l[..l.partition_point(|x| x.0 <= at)].iter().rev().take(32).find(|x| at <= x.0 + (self.tok(x.0) >> 6)).map(|x| x.1);
-        find(own).or_else(|| self.old.parts.iter().find_map(|p| find(crate::pre::list(p.raw.lines[4]))))
+        find(own).or_else(|| self.old.parts.iter().find_map(|p| find(crate::pre::list(p.raw.lines[3]))))
     }
     #[cold]
     pub fn of_core(&self) -> &Known { self.told.get_or_init(|| Box::new(Known::new(self))) }
@@ -365,8 +429,9 @@ struct Finder<'a, C> { cgs: &'a [C], batches: &'a [Batch], bases: &'a [usize], /
 /// `into`: of the thread; `by`: what makes a place in the program of one in the code of its thread.
 struct Code<'a> { rows: &'a [Line], into: &'a [Into], by: u32 }
 impl<'a, C: Gen> Finder<'a, C> {
-    fn code(&mut self, s: &Symbol) -> Code<'a> {
-        let none = Code { rows: &[], into: &[], by: 0 };
+    /// The other is the number of the image that has the code, and that of its piece there.
+    fn code(&mut self, s: &Symbol) -> (Code<'a>, Option<(usize, usize)>) {
+        let none = (Code { rows: &[], into: &[], by: 0 }, None);
         let old = self.k;
         if old == 0 { self.k = self.bases.partition_point(|b| *b <= s.at as usize); }
         while self.bases.get(self.k).is_some_and(|b| *b <= s.at as usize) { self.k += 1; }
@@ -376,14 +441,19 @@ impl<'a, C: Gen> Finder<'a, C> {
         if s.at >= base + (b.end - b.start) { return none; }
         let (l, by) = (self.cgs[b.worker as usize].lines(), base.wrapping_sub(b.start));
         let (from, to) = (s.at.wrapping_sub(by), s.end.wrapping_sub(by));
+        if let Some(r) = &l.ready { return (none.0, r.starts.binary_search(&from).ok().map(|i| (b.worker as usize, i))); }
         if self.k != old { self.next = l.rows.partition_point(|x| x.i < from); }
         while l.rows.get(self.next).is_some_and(|x| x.i < from) { self.next += 1; }
         let first = self.next;
         while l.rows.get(self.next).is_some_and(|x| x.i < to) { self.next += 1; }
-        Code { rows: &l.rows[first..self.next], into: &l.into, by }
+        (Code { rows: &l.rows[first..self.next], into: &l.into, by }, None)
     }
 }
-impl Code<'_> { fn at(&self, l: &Line) -> u32 { l.i.wrapping_add(self.by) } }
+impl Code<'_> {
+    /// Was anything taken in there?
+    fn holds(&self) -> bool { self.rows.iter().any(|r| r.into != 0) }
+    fn at(&self, l: &Line) -> u32 { l.i.wrapping_add(self.by) }
+}
 
 /// Numbers things as they occur.
 struct Numbers<T> { all: Vec<T>, by: HashMap<T, u32, Bh>, last: Option<(T, u32)> }
@@ -398,22 +468,25 @@ impl<T: Copy + Eq + std::hash::Hash> Numbers<T> {
 }
 /// What one share of the symbols has in `.debug_info` and `.debug_line`. The files and callees in it have numbers of its own until those of the program are known: `calls` are the places
 /// of callees in `info`, behind each of which is a file at `FILE`, and `steps` the places of files in `line`. All of them have a fixed width.
-struct Share { info: Vec<u8>, line: Vec<u8>, calls: Vec<u32>, steps: Vec<u32>, files: Numbers<u32>, fns: Numbers<(u32, Ty)> }
+/// `ready`: the pieces of images in it, and where they begin in `line` and `info`.
+struct Share { info: Vec<u8>, line: Vec<u8>, calls: Vec<u32>, steps: Vec<u32>, files: Numbers<u32>, fns: Numbers<(u32, Ty)>, ready: Vec<((usize, usize), usize, usize)> }
 const FILE: usize = 16;
 /// A file is an LEB128 of three bytes, though most would do with one.
 const WIDE: usize = 3;
 fn put_file(o: &mut [u8], n: u32) { o[..WIDE].copy_from_slice(&[n as u8 | 128, (n >> 7) as u8 | 128, (n >> 14) as u8 & 127]); }
 struct Writer { base: u64, share: Share, /** The callees that the code is in, and where in `info` the lengths of these are. */ open: Vec<(u32, usize)>, way: Vec<u32> }
 impl Writer {
+    fn new(base: u64) -> Writer { Writer { base, share: Share { info: vec![], line: vec![], calls: vec![], steps: vec![], files: Numbers::new(), fns: Numbers::new(), ready: vec![] }, open: vec![], way: vec![] } }
+    fn ends(&self) -> [u32; 4] { let s = &self.share; [s.line.len(), s.info.len(), s.steps.len(), s.calls.len()].map(|n| n as u32) }
     /// The rows of one fn, which are a sequence of their own.
-    fn rows(&mut self, s: &Symbol, code: &Code) {
+    fn rows(&mut self, (from, end): (u32, u32), code: &Code) {
         if code.rows.is_empty() { return; }
         let share = &mut self.share;
         let o = &mut share.line;
         o.reserve(32 + 24 * code.rows.len());
         // DW_LNE_set_address
-        o.extend([0, 9, 2]); o.extend((self.base + s.at as u64).to_le_bytes());
-        let (mut at, mut file, mut line, mut col) = (s.at, NONE, 1, 0);
+        o.extend([0, 9, 2]); o.extend((self.base + from as u64).to_le_bytes());
+        let (mut at, mut file, mut line, mut col) = (from, NONE, 1, 0);
         for r in code.rows {
             let to = code.at(r);
             // DW_LNS_set_file, DW_LNS_set_column
@@ -427,17 +500,20 @@ impl Writer {
             (at, line) = (to, r.spot.line() as i64);
         }
         // Then DW_LNE_end_sequence.
-        o.push(2); leb(o, s.end - at); o.extend([0, 1, 1]);
+        o.push(2); leb(o, end - at); o.extend([0, 1, 1]);
     }
-    /// The entry of one fn; in it, for each stretch of code of a callee that was taken in, one that says who called it from where.
-    fn entry(&mut self, s: &Symbol, name: &[u8], code: &Code) {
-        let (base, share, open, way) = (self.base, &mut self.share, &mut self.open, &mut self.way);
-        let info = &mut share.info;
-        let holds = code.rows.iter().any(|r| r.into != 0);
+    /// The entry of one fn, but for what is in it.
+    fn entry(&mut self, s: &Symbol, name: &[u8], holds: bool) {
+        let info = &mut self.share.info;
         info.push(if holds { HOLDS } else { PLAIN });
         info.extend(name); info.push(0);
-        info.extend((base + s.at as u64).to_le_bytes()); info.extend((s.end - s.at).to_le_bytes());
-        if !holds { return; }
+        info.extend((self.base + s.at as u64).to_le_bytes()); info.extend((s.end - s.at).to_le_bytes());
+    }
+    /// What is in the entry of a fn whose code goes up to `end`: for each stretch of code of a callee that was taken in, one that says who called it from where.
+    fn inside(&mut self, end: u32, code: &Code) {
+        if !code.holds() { return; }
+        let (base, share, open, way) = (self.base, &mut self.share, &mut self.open, &mut self.way);
+        let info = &mut share.info;
         // Closes all but the first `n`, whose code ends at `at`.
         let close = |info: &mut Vec<u8>, open: &mut Vec<(u32, usize)>, n: usize, at: u32| for (_, p) in open.drain(n..).rev() {
             let from = u32::from_le_bytes(info[p..p + 4].try_into().unwrap());
@@ -471,32 +547,68 @@ impl Writer {
                 leb(info, c.spot.line()); leb(info, c.spot.col());
             }
         }
-        close(info, open, 0, s.end);
+        close(info, open, 0, end);
         info.push(0);
     }
+    /// Copies piece `i` of image `r` for the code at `at`, and notes what it names.
+    fn ready(&mut self, r: &Ready, (nth, i): (usize, usize), at: u32, used: &Used) {
+        let (a, b, share) = (r.at[i], r.at[i + 1], &mut self.share);
+        let to = self.base + at as u64;
+        let part = |k: usize| a[k] as usize..b[k] as usize;
+        let (line, info) = (share.line.len(), share.info.len());
+        share.line.extend(&r.line[part(0)]); share.info.extend(&r.info[part(1)]);
+        share.ready.push(((nth, i), line, info));
+        // Behind DW_LNE_set_address.
+        if a[0] != b[0] { share.line[line + 3..line + 11].copy_from_slice(&to.to_le_bytes()); }
+        for p in &r.steps[part(2)] { used.files.set(number(&r.line[*p as usize..])); }
+        for p in &r.calls[part(3)] {
+            let b = &mut share.info[info + (p - a[1]) as usize..][..FILE + WIDE];
+            used.fns.set(u32::from_le_bytes(b[..4].try_into().unwrap()) as usize); used.files.set(number(&b[FILE..]));
+            let at = &mut b[4..12];
+            let x = to + u64::from_le_bytes((&*at).try_into().unwrap());
+            at.copy_from_slice(&x.to_le_bytes());
+        }
+    }
+}
+fn number(b: &[u8]) -> usize { (b[0] & 127) as usize | ((b[1] & 127) as usize) << 7 | (b[2] as usize) << 14 }
+/// Which of an image's files and callees the program needs.
+struct Used { files: Bits, fns: Bits }
+struct Bits(Vec<AtomicU64>);
+impl Bits {
+    fn new(n: usize) -> Bits { Bits((0..n.div_ceil(64)).map(|_| AtomicU64::new(0)).collect()) }
+    #[inline]
+    fn set(&self, i: usize) { let (w, b) = (&self.0[i / 64], 1 << (i % 64)); if w.load(Relaxed) & b == 0 { w.fetch_or(b, Relaxed); } }
+    /// In order.
+    fn all(&self) -> impl Iterator<Item = usize> + '_ { self.0.iter().enumerate().flat_map(|(i, w)| { let mut w = w.load(Relaxed); std::iter::from_fn(move || (w != 0).then(|| { let b = w.trailing_zeros() as usize; w &= w - 1; i * 64 + b })) }) }
 }
 
 /// The tables for all `symbols`. The program is loaded at `base`.
 #[cold]
 #[inline(never)]
 pub fn tables<C: Gen>(g: &G, cgs: &[C], batches: &[Batch], bases: &[usize], symbols: &Symbols, base: u64, threads: usize) -> Tables {
-    let shares: Vec<Mutex<Share>> = par::map(threads, symbols.shares.len(), |_| (vec![], vec![]), |(open, way), i| {
+    let images: Vec<(&Ready, Used)> = cgs.iter().map_while(|c| c.lines().ready.as_ref()).map(|r| (r, Used { files: Bits::new(r.files.len()), fns: Bits::new(r.fns.len()) })).collect();
+    let shares: Vec<Mutex<Share>> = par::map(threads, symbols.shares.len(), |_| (), |_, i| {
         let share = &symbols.shares[i];
-        let new = Share { info: Vec::with_capacity(share.text.len() * 4), line: vec![], calls: vec![], steps: vec![], files: Numbers::new(), fns: Numbers::new() };
-        let mut w = Writer { base, share: new, open: std::mem::take(open), way: std::mem::take(way) };
+        let mut w = Writer::new(base);
+        w.share.info.reserve(share.text.len() * 4);
         let mut finder = Finder { cgs, batches, bases, k: 0, next: 0 };
         for (j, s) in share.all.iter().enumerate() {
-            let code = finder.code(s);
+            let (code, ready) = finder.code(s);
             let end = share.all.get(j + 1).map_or(share.text.len(), |x| x.name as usize) - 1;
-            w.entry(s, &share.text[s.name as usize..end], &code);
-            w.rows(s, &code);
+            let ready = ready.map(|x| (&images[x.0], x));
+            w.entry(s, &share.text[s.name as usize..end], ready.map_or(code.holds(), |((r, _), (_, i))| r.at[i][1] != r.at[i + 1][1]));
+            if let Some(((r, used), x)) = ready { w.ready(r, x, s.at, used); continue; }
+            w.inside(s.end, &code);
+            w.rows((s.at, s.end), &code);
         }
-        (*open, *way) = (w.open, w.way);
         Mutex::new(w.share)
     });
     let (mut files, mut callees) = (Numbers::new(), Numbers::new());
-    // The numbers in the program of those of each share.
-    let numbers: Vec<[Vec<u32>; 2]> = shares.iter().map(|s| { let s = s.lock().unwrap(); [s.files.all.iter().map(|f| files.of(*f)).collect(), s.fns.all.iter().map(|c| callees.of(*c)).collect()] }).collect();
+    // The numbers in the program of what each share names, and each image. Callees of the program that an image has a name for are taken as that's.
+    const IMAGE: u32 = 1 << 31;
+    let find = |c: &(u32, Ty)| images.iter().enumerate().find_map(|(k, (r, used))| r.find(c.0, c.1).map(|i| { used.fns.set(i); IMAGE | (k as u32) << 28 | i as u32 }));
+    let numbers: Vec<[Vec<u32>; 2]> = shares.iter().map(|s| { let s = s.lock().unwrap(); [s.files.all.iter().map(|f| files.of(*f)).collect(), s.fns.all.iter().map(|c| find(c).unwrap_or_else(|| callees.of(*c))).collect()] }).collect();
+    let old_files: Vec<Vec<u32>> = images.iter().map(|(r, used)| { let mut l = vec![0; r.files.len()]; for i in used.files.all() { l[i] = files.of(r.files[i]); } l }).collect();
     let callees = callees.all;
     if files.all.len() >= 1 << (7 * WIDE) { fail(0, "too many files for `-g`"); }
     // The unit begins with the names of the callees, at which the entries behind them point.
@@ -511,21 +623,12 @@ pub fn tables<C: Gen>(g: &G, cgs: &[C], batches: &[Batch], bases: &[usize], symb
     unit.extend(0u32.to_le_bytes());
     let (from, to) = symbols.shares.iter().flat_map(|s| &s.all).fold((u32::MAX, 0), |a, s| (a.0.min(s.at), a.1.max(s.end)));
     unit.extend((base + from as u64).to_le_bytes()); unit.extend((to - from).to_le_bytes());
-    const MANY: usize = 64;
-    let named = par::map(threads, callees.len().div_ceil(MANY), |_| crate::symbols::Writer::new(g), |w, i| {
-        let mut starts = vec![];
-        for c in &callees[i * MANY..((i + 1) * MANY).min(callees.len())] {
-            starts.push(w.out.len() as u32);
-            w.out.push(NAMED); w.of(c.0, c.1);
-            // DW_INL_inlined
-            w.out.extend([0, 1]);
-        }
-        w.clear();
-        (std::mem::take(&mut w.out), starts)
-    });
+    let texts = named(g, &callees, threads);
     // Where the name of each is.
-    let (mut places, mut at) = (Vec::with_capacity(callees.len()), unit.len() as u32);
-    for (b, starts) in &named { places.extend(starts.iter().map(|s| at + s)); at += b.len() as u32; }
+    let (mut names, mut places) = (vec![], Vec::with_capacity(callees.len()));
+    let put = |names: &mut Vec<u8>, text: &[u8]| { let at = (unit.len() + names.len()) as u32; names.push(NAMED); names.extend(text); /* DW_INL_inlined */ names.extend([0, 1]); at };
+    for (text, ends) in &texts { let mut from = 0; for e in ends { places.push(put(&mut names, &text[from..*e as usize])); from = *e as usize; } }
+    let old_places: Vec<Vec<u32>> = images.iter().map(|(r, used)| { let mut l = vec![0; r.fns.len()]; for i in used.fns.all() { l[i] = put(&mut names, r.name(i)); } l }).collect();
     // Of `.debug_line`: version, length of what follows up to the program, shortest instruction, operations in one, every row begins a statement, then what opcodes mean.
     let mut head = vec![0; 4];
     head.extend(VERSION.to_le_bytes()); head.extend([0; 4]);
@@ -538,19 +641,25 @@ pub fn tables<C: Gen>(g: &G, cgs: &[C], batches: &[Batch], bases: &[usize], symb
     let done = par::map(threads, shares.len(), |_| (), |_, i| {
         let s = &mut *shares[i].lock().unwrap();
         let [files, fns] = &numbers[i];
-        let number = |b: &[u8]| (b[0] & 127) as usize | ((b[1] & 127) as usize) << 7 | (b[2] as usize) << 14;
-        for p in &s.calls {
-            let b = &mut s.info[*p as usize..][..FILE + WIDE];
+        let call = |b: &mut [u8], files: &[u32], place: &dyn Fn(usize) -> u32| {
             let c = u32::from_le_bytes(b[..4].try_into().unwrap());
-            b[..4].copy_from_slice(&places[fns[c as usize] as usize].to_le_bytes());
+            b[..4].copy_from_slice(&place(c as usize).to_le_bytes());
             let f = files[number(&b[FILE..])];
             put_file(&mut b[FILE..], f + 1);
+        };
+        let place = |c: usize| match fns[c] { c if c & IMAGE == 0 => places[c as usize], c => old_places[(c >> 28 & 7) as usize][(c << 4 >> 4) as usize] };
+        for p in &s.calls { call(&mut s.info[*p as usize..], files, &place); }
+        for p in &s.steps { let b = &mut s.line[*p as usize..]; let f = files[number(b)]; put_file(b, f + 1); }
+        for ((k, i), line, info) in &s.ready {
+            let (r, files, places) = (images[*k].0, &old_files[*k], &old_places[*k]);
+            let (a, b) = (r.at[*i], r.at[i + 1]);
+            for p in &r.steps[a[2] as usize..b[2] as usize] { let b = &mut s.line[line + (p - a[0]) as usize..]; let f = files[number(b)]; put_file(b, f + 1); }
+            for p in &r.calls[a[3] as usize..b[3] as usize] { call(&mut s.info[info + (p - a[1]) as usize..], files, &|c| places[c]); }
         }
-        for p in &s.steps { let b = &mut s.line[*p as usize..][..WIDE]; let f = files[number(b)]; put_file(b, f + 1); }
         (std::mem::take(&mut s.info), std::mem::take(&mut s.line))
     });
     let (mut info, mut line) = (vec![unit], vec![head]);
-    info.extend(named.into_iter().map(|x| x.0));
+    info.push(names);
     for (i, l) in done { info.push(i); line.push(l); }
     // The end of the unit.
     info.push(vec![0]);

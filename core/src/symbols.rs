@@ -158,7 +158,9 @@ impl<'a> Writer<'a> {
         // What the system calls, if the program's `main` is not that itself.
         if t == *self.g.start { return self.put("main"); }
         if t & RINST == 0 { return self.of(t, t::UNIT); }
-        let x = self.g.insts[(t & (RINST - 1)) as usize];
+        let i = (t & (RINST - 1)) as usize;
+        let x = self.g.insts[i];
+        if self.g.lines && i < self.g.pbatch.len() { if let Some(n) = self.g.ready_name(x.f, x.args) { return self.out.extend(n); } }
         self.of(x.f, x.args);
     }
     /// Fn `f` with these arguments.
