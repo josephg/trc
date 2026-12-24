@@ -166,7 +166,7 @@ pub struct Fx<'g> {
     block_start: u32,
     last_call: u32,
     last_side: u32, // position after the last store or call
-    dead: bool,
+    pub(crate) dead: bool,
     /// An expression of type `!` has been read since the start of the body, whatever else: a block without a value then has type `!`
     /// too. Not `dead`, which also knows that `while true` never ends, but not that a `break` there was said to.
     div: bool,
@@ -200,6 +200,8 @@ pub struct Fx<'g> {
     pub(crate) uns: bool, // in an unsafe block or fn; if lints are looked for, only in such a fn
     /// Only if lints are looked for.
     pub(super) lnt: Option<Box<crate::lint::Facts>>,
+    /// Operations of constants that may panic each time: see `doubt`.
+    pub(super) sures: Vec<(u32, u8, Ty, i64, i64)>,
     ltat: u32, // the `<` of the last list of arguments in a body, if it begins with a lifetime
     uasg: u32, // the `=` that makes a field of a union a place to write to
     /// See `ubchk.rs`.
@@ -416,7 +418,7 @@ impl<'g> Fx<'g> {
             cur: u32::MAX, asked: Default::default(), fatv: vec![], rems: (vec![], false), wide: false, cread: false, unsz: false, thunk: false, relaxes: false, openp: 0, reached: [(0, 0, 0); 16], mrlx: None, pk: false, jl: vec![(0, 0)], astuple: false, gone: 0, elem1: 0, none: false, unal: vec![], argof: 0, argat: 0, argin: (0, 0), kpath: (0, 0), reps: vec![], anys: vec![], cargs: false,
             impls: 0, hid: vec![], hidt: vec![], hiding: false, bare: false, hides: false, defs: vec![], known: vec![], al: 0, alw: 0, opqs: false, chain: (0, 0), held: vec![], unheld: Default::default(), apb: vec![],
             iconsts: vec![], early: vec![], roots: vec![], cpin: vec![], cmut: false, marks: vec![], cold: NONE, pn: vec![], pfi: 0,
-            chk: vec![], eqp: NONE, uns: false, lnt: None, raws: vec![], ub: g.ub, theirs: (NONE, false, false), fmt: 0, fmtm: 0, good: vec![], rawp: NONE, uasg: 0, ltat: 0, lits: vec![], neg: NONE, own: NONE, owna: 0,
+            chk: vec![], eqp: NONE, uns: false, lnt: None, sures: vec![], raws: vec![], ub: g.ub, theirs: (NONE, false, false), fmt: 0, fmtm: 0, good: vec![], rawp: NONE, uasg: 0, ltat: 0, lits: vec![], neg: NONE, own: NONE, owna: 0,
             inbody: false, holes: false, trown: NONE, kb: (0, 0), pl: 0, wh: 0, granting: false, supq: 0, scand: 0, cparq: vec![], spec: false,
             coh: false, missed: 0, projd: 0, projs: Default::default(), projt: 0, projp: false, derefs: (0, 0), goals: vec![], proofs: vec![], waits: 0,
             bhd: 0, within: None, seenp: vec![], said: false, saids: vec![], binds: vec![], implied: vec![], sized: false, rlx: 0, szd: 0, lf: 0, gener: false, used: false, halfo: false, half_or: 0, stop: 0, ufld: (0, vec![]), whole: false, unsure: false, prom: false, over: false, coro: NO_CORO, aout: NONE, is_coro: false, lend_ok: false, pt: 0, mutp: 0,
@@ -676,7 +678,7 @@ impl<'g> Fx<'g> {
     }
     /// Fully known and free of generic parameters, so its layout can be computed now.
     #[inline]
-    fn conc(&self, t: Ty) -> bool { t & LOCAL == 0 && self.g.plain(t) }
+    pub(crate) fn conc(&self, t: Ty) -> bool { t & LOCAL == 0 && self.g.plain(t) }
     fn is_var(&self, t: Ty) -> bool { let t = self.sh(t); t != NONE && t & LOCAL != 0 && mods(t) == 0 && matches!(self.lt[(t & (LOCAL - 1)) as usize], Lt::Var) }
     /// A bare generic parameter: a value whose register class only the instance knows. Kept in memory.
     /// So is an associated type of one.
@@ -2665,7 +2667,7 @@ impl<'g> Fx<'g> {
         if t < t::NPRIM { return if t <= t::NEVER { Cls::Unit } else if is_wide(t) { Cls::Agg } else { Cls::Scalar }; }
         match self.g.tys[t as usize] { Tk::Enum(_) if self.g.is_cenum(t) => Cls::Scalar, Tk::FnPtr(_) => Cls::Scalar, _ => Cls::Agg }
     }
-    fn kind(&self, t: Ty) -> u8 { let t = self.sh(t); if mods(t) != 0 { self.g.pk } else if t & LOCAL != 0 || !self.g.plain(t) { 0 } else { self.g.layout(t).kind } }
+    pub(crate) fn kind(&self, t: Ty) -> u8 { let t = self.sh(t); if mods(t) != 0 { self.g.pk } else if t & LOCAL != 0 || !self.g.plain(t) { 0 } else { self.g.layout(t).kind } }
 
     // ------------------------------------------------------------ IR building
     #[inline]
@@ -3040,6 +3042,7 @@ impl<'g> Fx<'g> {
                     self.fails(); return self.imm(0);
                 }
             }
+            self.doubt(o, ty, x, y);
         }
         if o == op::REM && !self.cmode && self.is_flo(ty) { return self.frem(ty, a, b); }
         let r = self.e2(o, ty, a, b);
@@ -3487,7 +3490,10 @@ impl<'g> Fx<'g> {
                 let mut ty = self.sh(e.ty());
                 if mods(ty) == 0 && self.learn(ty) { ty = self.sh(ty); }
                 if mods(ty) == 0 { self.ufld.0 = 0; if DR { self.d.extm = under; } let e = self.over_deref(e); if DR { self.d.extm = false; } if let Some(e) = e { return e; } let m = format!("type `{}` cannot be dereferenced", self.tn(ty)); self.err(m); }
-                if !self.uns && self.der(ty).0 > MUTREF && !raw { self.risky("dereference of raw pointer", tk0); }
+                if self.der(ty).0 > MUTREF && !raw {
+                    if !self.uns { self.risky("dereference of raw pointer", tk0); }
+                    if let S(r) = e.v() { if self.b.cval(r) == Some(0) { let t = self.der(ty).1; self.deref_null(tk0, t); } }
+                }
                 let raw = self.ub && self.der(ty).0 > MUTREF;
                 let e = if self.incl && self.der(ty).0 > MUTREF { self.raw_value(e) } else { e };
                 let e = self.deref(e);
@@ -3878,7 +3884,7 @@ impl<'g> Fx<'g> {
         r
     }
     fn chk(&mut self, o: u8, a: Ref, b: Ref, kind: u32) {
-        if let (Some(x), Some(y)) = (self.b.cval(a), self.b.cval(b)) { if (x as u64) < y as u64 || o == op::CHKLE && x == y { return; } if self.cmode { self.err("index out of bounds in constant"); } }
+        if let (Some(x), Some(y)) = (self.b.cval(a), self.b.cval(b)) { if (x as u64) < y as u64 || o == op::CHKLE && x == y { return; } if self.cmode { self.err("index out of bounds in constant"); } if kind == pn::INDEX { self.doubt(o, t::USIZE, x, y); } }
         self.e2(o, t::USIZE, a, b); self.tell(kind);
     }
     fn group_skip(&mut self) -> u32 { self.p += (self.t() >> 6) + 1; self.p }
@@ -6956,6 +6962,7 @@ impl<'g> Fx<'g> {
         if !self.iconsts.is_empty() { self.finish_consts(); }
         if self.hides { self.settled_hid(); }
         self.b.late = self.opqs;
+        if !self.sures.is_empty() { self.doubts(); }
         if self.lnt.is_some() { if self.g.lint.wants(crate::lint::l::unreachable_patterns) { self.unreached_patterns(); } self.end_facts(); }
         if !self.b.arrs.is_empty() { crate::arrays::arrays(self.g, &mut self.b); }
     }
