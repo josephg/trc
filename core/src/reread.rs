@@ -727,10 +727,11 @@ impl<'a, 'g> Reader<'a, 'g> {
         let tk = self.g.clos[c as usize].tok;
         self.clos.iter().any(|x| *x == (tk, 3))
     }
-    /// The type of place `n` was that of a value that the main pass took out of a place.
+    /// The type of place `n` was that of a value that the main pass took out of a place or bound to a name.
     pub fn taken(&self, n: u32) -> bool {
         let ty = self.ty(n);
-        self.notes.iter().any(|x| x.k == TAKEN && self.full(x.a) == ty || x.k == CALLEE && x.a == 1 && self.full(x.b) == ty)
+        // Nobody can move what has no size.
+        self.g.no_size(ty) || self.notes.iter().any(|x| (x.k == TAKEN || x.k == BINDS && x.b == 0) && self.full(x.a) == ty || x.k == CALLEE && x.a == 1 && self.full(x.b) == ty)
     }
     /// The arguments in the brackets at the cursor, and the call.
     fn args(&mut self) -> R<()> {
