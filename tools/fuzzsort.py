@@ -34,7 +34,7 @@ REMOTE_ROOT = "src/derust"
 SECONDS = 120
 MAX_SEEDS = 5
 JOBS = 8
-FAILED_SEED = re.compile(r"^(?:seed )?(\d{4,})(?:: |, run | \[| DIFF| HANG| COMPILE| FAIL)|-s (\d{4,}) \(from", re.M)
+FAILED_SEED = re.compile(r"^(?:seed )?(\d{4,})(?:: |, run | \[| \(\S+\): | DIFF| HANG| COMPILE| FAIL)|-s (\d{4,}) \(from|^\S*/m(\d{4,})\.rs: ", re.M)
 
 
 class Finding:
@@ -56,7 +56,7 @@ class Finding:
 
     def seeds(self):
         """The seeds of the programs that failed, at most a few of them."""
-        found = [a or b for a, b in FAILED_SEED.findall(self.output)]
+        found = ["".join(groups) for groups in FAILED_SEED.findall(self.output)]
         return list(dict.fromkeys(found))[:MAX_SEEDS]
 
     def sign(self):
@@ -158,6 +158,9 @@ def sort_there(args):
     bin_directory = f"{fuzzall}/bin"
     with open(f"{fuzzall}/loop.want") as f:
         newest = f.read().strip()
+    if not os.path.exists(f"{bin_directory}/{newest}/core/target/release/derust"):
+        return f"{newest} is not built yet: tools/fuzzloop.sh does that when its round ends"
+    os.environ["DERUST_CACHE"] = os.path.expanduser(f"~/{REMOTE_ROOT}/target/std")
     paths = sorted(glob.glob(f"{fuzzall}/found/*{args.only}*"))
     findings = [Finding(p) for p in paths if os.path.exists(f"{p}/log")]
     if not args.all:
