@@ -1,34 +1,85 @@
 #!/usr/bin/env python3
-"""tools/features.py [RUST..] : writes core/src/features.txt, the names that `#![feature(..)]` may have, from checkouts of rustc or rust-src (default: ~/3rdparty/rust and the installed rust-src).
-Several, since the compiler and the library may be of different versions. `-NAME`: was removed. Run it with a new version of rustc."""
-import os, re, subprocess, sys
-root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-rust = sys.argv[1:] or [os.path.expanduser('~/3rdparty/rust'), subprocess.run(['rustc', '--print', 'sysroot'], capture_output=True, text=True, check=True).stdout.strip() + '/lib/rustlib/src/rust']
-ok, gone = set(), set()
-for r in rust:
-    for n, to in ('unstable', ok), ('accepted', ok), ('removed', gone):
-        f = f'{r}/compiler/rustc_feature/src/{n}.rs'
-        if os.path.exists(f): to |= set(re.findall(r'^    \((?:accepted|active|unstable|incomplete|internal|removed|stable_removed)?,?\s*(\w+),', open(f).read(), re.M))
-    for d, _, l in os.walk(f'{r}/library'):
-        if re.search(r'/library/(vendor|backtrace|stdarch/(?!crates/core_arch/src)|compiler-builtins|alloctests|coretests)(/|$)', d + '/'): continue
-        for f in l:
-            if f.endswith('.rs'): ok |= set(re.findall(r'\bfeature\s*=\s*"(\w+)"\s*[,)]', open(f'{d}/{f}', encoding='utf-8').read()))
-gone -= ok
-open(f'{root}/core/src/features.txt', 'w').write('\n'.join(sorted(ok) + ['-' + x for x in sorted(gone)]) + '\n')
-print(len(ok), 'and removed', len(gone))
-# core/src/langitems.txt: what `#[lang = ".."]` may name, with what it is and how many generic parameters it must have (`1+`: at least one); of the library alone without that.
-names = {}
-for r in rust:
-    f = f'{r}/compiler/rustc_attr_ir/src/lang_items.rs'
-    if os.path.exists(f):
-        s = open(f).read(); s = s[s.index('language_item_table! {'):]
-        text = dict(re.findall(r'^\s+(\w+): "([^"]*)",', open(f'{r}/compiler/rustc_span/src/symbol.rs').read(), re.M))
-        row = r'^\s+\w+,\s+(?:sym|kw)::(?:r#)?(\w+),\s+\w+,\s+Target::(\w+).*?GenericRequirement::(\w+)(?:\((\d+)\))?;'
-        for n, t, how, count in re.findall(row, s, re.M):
-            names.setdefault(text.get(n, n), ' '.join([t, count + '+' * (how == 'Minimum')]).strip())
-    for d, _, l in os.walk(f'{r}/library'):
-        for f in l:
-            if f.endswith('.rs'):
-                for n in re.findall(r'\blang\s*=\s*"(\w+)"\s*[],)]', open(f'{d}/{f}', encoding='utf-8').read()): names.setdefault(n, '')
-open(f'{root}/core/src/langitems.txt', 'w').write('\n'.join(f'{n} {t}'.strip() for n, t in sorted(names.items())) + '\n')
-print(len(names), 'lang items')
+"""features.py [VERSION] : names that rustc knows, from its source, which is read from the history of the checkout.
+
+VERSION is a tag or commit (default: that of tools/rusttests.py). Writes two files; run it with a new version of rustc:
+
+    core/src/features.txt   what `#![feature(..)]` may name; `-NAME`: it was removed
+    core/src/langitems.txt  what `#[lang = ".."]` may name, with what it is and how many generic parameters
+                            it must have (`1+`: at least one); without that if only the library has it
+"""
+import pathlib
+import re
+import subprocess
+import sys
+import tarfile
+import tempfile
+
+import rusttests
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+GATES = "compiler/rustc_feature/src"
+LANG_ITEMS = "compiler/rustc_attr_ir/src/lang_items.rs"
+SYMBOLS = "compiler/rustc_span/src/symbol.rs"
+# These are not what a program sees of the library.
+NOT_LIBRARY = re.compile(r"/library/(vendor|backtrace|stdarch/(?!crates/core_arch/src)|compiler-builtins|alloctests|coretests)/")
+
+
+def extract(version, folder):
+    command = ["git", "-C", rusttests.CHECKOUT, "archive", version, GATES, LANG_ITEMS, SYMBOLS, "library"]
+    with subprocess.Popen(command, stdout=subprocess.PIPE) as archive:
+        with tarfile.open(fileobj=archive.stdout, mode="r|") as files:
+            files.extractall(folder, filter="tar")
+    if archive.returncode:
+        sys.exit(f"features.py: git archive of {version} failed")
+
+
+def library_texts(rust):
+    for path in sorted((rust / "library").rglob("*.rs")):
+        if path.is_file():
+            yield path, path.read_text(encoding="utf-8")
+
+
+def gates(rust, name):
+    kinds = "accepted|active|unstable|incomplete|internal|removed|stable_removed"
+    text = (rust / GATES / f"{name}.rs").read_text()
+    return set(re.findall(rf"^    \((?:{kinds})?,?\s*(\w+),", text, re.M))
+
+
+def features(rust):
+    known = gates(rust, "unstable") | gates(rust, "accepted")
+    for path, text in library_texts(rust):
+        if not NOT_LIBRARY.search(str(path)):
+            known |= set(re.findall(r'\bfeature\s*=\s*"(\w+)"\s*[,)]', text))
+    removed = gates(rust, "removed") - known
+    return sorted(known) + ["-" + name for name in sorted(removed)]
+
+
+def lang_items(rust):
+    text = (rust / LANG_ITEMS).read_text()
+    table = text[text.index("language_item_table! {"):]
+    symbols = dict(re.findall(r'^\s+(\w+): "([^"]*)",', (rust / SYMBOLS).read_text(), re.M))
+    row = r"^\s+\w+,\s+(?:sym|kw)::(?:r#)?(\w+),\s+\w+,\s+Target::(\w+).*?GenericRequirement::(\w+)(?:\((\d+)\))?;"
+    items = {}
+    for name, target, how, count in re.findall(row, table, re.M):
+        items[symbols.get(name, name)] = f"{target} {count}{'+' if how == 'Minimum' else ''}".strip()
+    for _, text in library_texts(rust):
+        for name in re.findall(r'\blang\s*=\s*"(\w+)"\s*[],)]', text):
+            items.setdefault(name, "")
+    return [f"{name} {what}".strip() for name, what in sorted(items.items())]
+
+
+def write(name, lines):
+    (ROOT / "core/src" / name).write_text("\n".join(lines) + "\n")
+    print(f"{name}: {len(lines)}")
+
+
+def main():
+    version = sys.argv[1] if len(sys.argv) > 1 else rusttests.VERSION
+    with tempfile.TemporaryDirectory() as folder:
+        extract(version, folder)
+        write("features.txt", features(pathlib.Path(folder)))
+        write("langitems.txt", lang_items(pathlib.Path(folder)))
+
+
+if __name__ == "__main__":
+    main()

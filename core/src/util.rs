@@ -230,10 +230,12 @@ impl<T: Copy> VArr<T> {
     }
     #[inline]
     #[allow(clippy::mut_from_ref)]
+    #[cfg_attr(debug_assertions, track_caller)]
     pub fn at(&self, i: usize) -> &mut T {
         debug_assert!(i < self.len());
         unsafe { &mut *self.ptr.add(i) }
     }
+    #[cfg_attr(debug_assertions, track_caller)]
     pub fn slice(&self, s: usize, n: usize) -> &[T] {
         debug_assert!(s + n <= self.len());
         unsafe { std::slice::from_raw_parts(self.ptr.add(s), n) }
@@ -283,6 +285,7 @@ impl<T> VArr<T> {
 impl<T> Index<usize> for VArr<T> {
     type Output = T;
     #[inline]
+    #[cfg_attr(debug_assertions, track_caller)]
     fn index(&self, i: usize) -> &T {
         debug_assert!(i < self.count().load(Relaxed));
         unsafe { &*self.ptr.add(i) }
