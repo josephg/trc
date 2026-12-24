@@ -345,6 +345,7 @@ fn instances<C: Gen>(g: &'static G, cgs: &Mutex<Vec<(usize, C)>>, out: &VArr<lin
                     for i in i..i + k {
                         let ins = g.inst_at(i);
                         g.whose(i as u32);
+                        if g.lines { c.apart(); }
                         let mut r = link::Batch { worker: (w + g.old.parts.len()) as u32, start: c.code().n as u32, r0: c.relocs().len() as u32, u0: c.unw().frs.len() as u32, p0: c.sites().count(), ..Default::default() };
                         let e = guard(|| {
                             if ins.f < NBF { c.depth(ins.depth); return if (FSIZE..FRT).contains(&ins.f) { let fx = fx.get_or_insert_with(|| fx::Fx::new(g)); let l = g.tuple_of(ins.args); let t = l[0]; if ins.f == FCORO { fx.drop_coro(t); } else if ins.f > FCORO { fx.lent_shim(ins.f, t); } else if ins.f == FSPREAD { fx.spread(l); } else if ins.f >= FSHIM { fx.shim(ins.f == FONCE, l); } else { fx.with_meta(ins.f, t); } if *DUMP { fx.b.ir().dump(g, &format!("builtin {}", ins.f)); } c.func(g, &fx.b.ir(), false); } else if ins.f >= FRT { c.routine(g, ins.f - FRT) } else if ins.f == FDROP { c.glue(g, ins.args) } else if ins.f == FADDR { c.same(g, ins.args) } else if ins.f == FMOVED { c.moved(g, ins.args) } else { c.clone_glue(g, ins.args) }; }

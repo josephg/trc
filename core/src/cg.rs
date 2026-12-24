@@ -53,6 +53,8 @@ pub trait Gen: Send + Sync + Sized {
     fn sites(&self) -> &Sites;
     fn unw(&self) -> &Unw;
     fn lines(&self) -> &Lines { &crate::lines::NO_LINES }
+    /// What comes is another instance: with `-g`, no line of the last one holds for it.
+    fn apart(&mut self) {}
     fn stats(&self) -> &Stats;
     /// Appends what `o` has made; how far its code, relocations, frames and `Sites` move with that.
     fn absorb(&mut self, o: Self) -> [u32; 4];
@@ -252,6 +254,7 @@ impl<I: Send + Sync> Gen for Cg<I> where Cg<I>: Emit {
     fn relocs(&self) -> &Vec<Reloc> { &self.relocs }
     fn sites(&self) -> &Sites { &self.sites }
     fn lines(&self) -> &Lines { &self.lines }
+    fn apart(&mut self) { self.lines.end(self.code.n as u32); }
     fn unw(&self) -> &Unw { &self.unw }
     fn absorb(&mut self, o: Self) -> [u32; 4] { let mut l = absorb(&mut self.code, &mut self.relocs, &mut self.sites, (&o.code, o.relocs, &o.sites)); l[2] = self.unw.frs.len() as u32; self.unw.absorb(o.unw, l[0]); self.lines.absorb(&o.lines, l[0]); l }
     fn stats(&self) -> &Stats { &self.stats }

@@ -56,7 +56,7 @@ impl Lines {
         if let Some(l) = b.notes.lines.first() { self.rows.push(Line { i: at, spot: l.spot.or(own), into: 0 }); }
     }
     /// The code before `at` has ended: what would have held from there on belongs to nothing.
-    fn end(&mut self, at: u32) { while self.rows.last().is_some_and(|l| l.i >= at) { self.rows.pop(); } }
+    pub fn end(&mut self, at: u32) { while self.rows.last().is_some_and(|l| l.i >= at) { self.rows.pop(); } }
     /// It is compiled once more.
     #[cold]
     pub fn undo(&mut self) { self.rows.truncate(self.from.0); self.into.truncate(self.from.1); }
