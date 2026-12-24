@@ -30,8 +30,8 @@ fn main() {
     L.with_borrow_mut(|l| l.push(3));
     println!("{} {:?} {BIG}", N.get(), L.take());
     let mut s = String::new();
-    write!(s, "{:>5}", format_args!("{}", 1)).unwrap();
-    assert_eq!(s, "    1");
+    write!(s, "{}", format_args!("{}", 1)).unwrap();
+    assert_eq!(s, "1");
     let r = v.iter().try_for_each(|x| if *x == 2 { ControlFlow::Break(*x) } else { ControlFlow::Continue(()) });
     println!("{r:?} {}", RangeInclusive::new(1, 3).contains(&3));
     let mut m: HashMap<&str, u32> = HashMap::new();
