@@ -249,7 +249,8 @@ pub fn parse(args: &[String]) -> Opts {
     let on = |n: &str| all("-C").iter().rev().find_map(|x| { let (a, b) = x.split_once('=').unwrap_or((x, "on")); (a == n).then(|| match b { "on" | "yes" | "y" | "true" => true, "off" | "no" | "n" | "false" => false, v => bad(format!("`-C {n}={v}`: on or off")) }) });
     // As in rustc: assertions go when it optimises, and the checks for overflow and of what `unsafe` code promises go where the assertions go.
     let asserts = on("debug-assertions").unwrap_or(level == "0");
-    if !free.is_empty() {
+    // What is wrong with `#![crate_name]` is said later, with its place.
+    if !free.is_empty() && (own.is_none() || has("--print")) {
         if name.is_empty() { bad("crate name must not be empty".into()); }
         if let Some(c) = name.chars().find(|c| !c.is_alphanumeric() && *c != '_') { bad(format!("invalid character '{c}' in crate name: `{name}`")); }
     }

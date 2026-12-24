@@ -80,7 +80,7 @@ pub fn check(g: &G, p: u32, end: u32, n: &str, variant: bool) {
                 Some(l) => lang(g, p, end, l),
             }
         },
-        "crate_name" => if is_str(g, p + 2) && g.tok(p + 1) == k::EQ { if text(g, p + 2).is_empty() && on_top(g, p) { fail(p, "crate name must not be empty"); } in_cfg(g, p, n); },
+        "crate_name" => if is_str(g, p + 2) && g.tok(p + 1) == k::EQ { if on_top(g, p) { let s = text(g, p + 2); let s = String::from_utf8_lossy(&s); if s.is_empty() { fail(p, "crate name must not be empty"); } if let Some(c) = s.chars().find(|c| !c.is_alphanumeric() && *c != '_') { fail(p + 2, format!("invalid character '{c}' in crate name: `{s}`")); } } in_cfg(g, p, n); },
         "crate_type" => in_cfg(g, p, n),
         "register_tool" | "register_attribute_tool" | "register_lint_tool" => {
             if place != 32 { return refuse(g, end, p, "crate-level attribute should be an inner attribute: add an exclamation mark: `#![register_tool]`"); }
