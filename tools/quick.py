@@ -142,6 +142,7 @@ def all_steps(setup, changed):
     for target in setup.shell(f"{own} --print target-list").stdout.split():
         steps.append((f"threads-{target}", f"python3 tools/hashes.py {real} -j 1,8 -t {target} -O {programs}", {}))
     steps.append(("split", f"python3 tools/split.py {real} -j 4 {shlex.join(all_programs)}", {}))
+    steps.append(("wasm-exports", f"bash tests/wasm_exports.sh {real}", {}))
     steps.append(("routines", f"tools/routines.sh {own} --check", {}))
     steps.append(("crates", f"python3 tests/crates.py tests/crates -j 4 {real}", {}))
     # The real library has another crate there, which has to be the same with and without checks.
