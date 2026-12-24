@@ -32,7 +32,7 @@ pub struct Opts {
     /// `-C panic=abort` was asked for: a panic ends the program with a signal, not with 101.
     pub aborts: bool,
     /// `--remap-path-prefix` where its scope covers what programs see: `file!()` and the places of panics.
-    pub remap: Vec<(String, String)>, /** See `named`. */ pub symbols: bool,
+    pub remap: Vec<(String, String)>, /** See `tables`. */ pub symbols: bool, pub lines: bool,
     /// Files to write; none if empty.
     pub bin: String, pub rlib: String, pub rmeta: String, pub dep: String, /** `--emit llvm-ir`: see `outputs`. */ pub ll: String,
     /// See `opt.rs`.
@@ -61,7 +61,7 @@ pub fn tell(level: &str, msg: &str, at: &str) {
 pub fn wrote(file: &str, what: &str) { if JSON.get() == Some(&true) { eprintln!("{{\"$message_type\":\"artifact\",\"artifact\":{},\"emit\":\"{what}\"}}", json(file)); } }
 impl Opts {
     /// For a library that the compiler needs itself.
-    pub fn none(target: &'static Target) -> Opts { Opts { input: String::new(), target, features: target.has(), opt: crate::opt::Opt::level(false), bck: 0, libopt: true, pre: true, bare: false, layout: None, threads: 0, crowds: (crate::crowd::CROWD, crate::crowd::CROWD), time: false, cdylib: false, procmac: false, map: false, loud: false, unwind: false, aborts: false, symbols: false, remap: vec![], repro: false, reps: 1, routines: false, cfgs: vec![], asserts: true, test: false, name: String::new(), lib: true, edition: "2021".into(), metadata: String::new(), externs: vec![], libs: vec![], base: None, core: false, bin: String::new(), rlib: String::new(), rmeta: String::new(), dep: String::new(), dir: String::new(), ll: String::new(), about: String::new() } }
+    pub fn none(target: &'static Target) -> Opts { Opts { input: String::new(), target, features: target.has(), opt: crate::opt::Opt::level(false), bck: 0, libopt: true, pre: true, bare: false, layout: None, threads: 0, crowds: (crate::crowd::CROWD, crate::crowd::CROWD), time: false, cdylib: false, procmac: false, map: false, loud: false, unwind: false, aborts: false, symbols: false, remap: vec![], lines: false, repro: false, reps: 1, routines: false, cfgs: vec![], asserts: true, test: false, name: String::new(), lib: true, edition: "2021".into(), metadata: String::new(), externs: vec![], libs: vec![], base: None, core: false, bin: String::new(), rlib: String::new(), rmeta: String::new(), dep: String::new(), dir: String::new(), ll: String::new(), about: String::new() } }
 }
 /// Where files go that have no name of their own: the directory, the name of the crate for metadata, and what others are named after.
 struct Files { dir: PathBuf, krate: String, stem: String, extra: String }
@@ -172,15 +172,17 @@ fn heads(b: &[u8], r: &mut Said) -> bool {
     }
 }
 
-/// Does the program get a table with the names of its fns? Unlike with rustc, only if somebody asks: with `-g`, `-C debuginfo` or `-C strip=none`.
-fn has_symbols(l: &[(&str, &str)], strip: &str) -> bool {
+/// Does the program get a table with the names of its fns, and one with its lines (`lines.rs`)? Names, unlike with rustc, only if somebody asks: with `-g`, `-C debuginfo` or `-C strip=none`.
+fn tables(l: &[(&str, &str)], strip: &str) -> (bool, bool) {
     let info = l.iter().rev().find_map(|x| match *x { ("-g", _) => Some("2"), ("-C", v) => v.strip_prefix("debuginfo="), _ => None }).unwrap_or("0");
     let info = match info {
-        "0" | "none" => false,
-        "1" | "2" | "limited" | "full" | "line-tables-only" | "line-directives-only" => true,
+        "0" | "none" => (false, false),
+        // That is for profilers of code on graphics cards: a backtrace finds nothing of it.
+        "line-directives-only" => (true, false),
+        "1" | "2" | "limited" | "full" | "line-tables-only" => (true, true),
         v => bad(format!("`-C debuginfo={v}`: 0, none, line-directives-only, line-tables-only, 1, limited, 2 or full")),
     };
-    match strip { "" | "debuginfo" => info, "none" => true, "symbols" => false, v => bad(format!("`-C strip={v}`: none, debuginfo or symbols")) }
+    match strip { "" => info, "debuginfo" => (info.0, false), "none" => (true, info.1), "symbols" => (false, false), v => bad(format!("`-C strip={v}`: none, debuginfo or symbols")) }
 }
 pub fn parse(args: &[String]) -> Opts {
     // (option, its value) and what is not an option.
@@ -302,7 +304,7 @@ pub fn parse(args: &[String]) -> Opts {
         features,
         bck: if has("--library") { 0 } else { match codegen("borrowck").as_str() { "" | "yes" | "on" => crate::fx::borrowck::CHECK, "no" | "off" => 0, "show" => crate::fx::borrowck::SHOW, v => bad(format!("`-C borrowck={v}`: yes, no or show")) } },
         pre: !has("--no-precompiled") && (libopt || (opt.on | crate::opt::LIB) & !crate::opt::WRAP == crate::opt::Opt::level(true).on), bare: has("--no-checks"), libopt, opt, input: input.to_string(), target, time: has("--time"), map: has("--map"), routines: has("--routines"), repro: has("--reproducible"), unwind, aborts: !test && !unwind && codegen("panic") != "", loud: !has("--no-panic-messages") && codegen("panic") != "immediate-abort",
-        symbols: has_symbols(&l, &codegen("strip")),
+        symbols: tables(&l, &codegen("strip")).0, lines: tables(&l, &codegen("strip")).1 && target.unwinds(),
         remap: { let l: Vec<(String, String)> = all("--remap-path-prefix").iter().map(|x| x.rsplit_once('=').map(|(a, b)| (a.into(), b.into())).unwrap_or_else(|| bad("`--remap-path-prefix` must contain `=` between FROM and TO".into()))).collect(); if last("--remap-path-scope").is_some_and(|s| !s.split(',').any(|x| matches!(x, "macro" | "object" | "all"))) { vec![] } else { l } }, threads: last("-j").map_or(0, |n| n.parse().unwrap_or_else(|_| bad("-j needs a number".into()))), reps: last("--reps").map_or(1, |n| n.parse().unwrap_or_else(|_| bad("--reps needs a number".into()))),
         asserts, test, crowds: (limit("crowd-items"), limit("crowd-impls")), layout, cfgs: all("--cfg").iter().map(|x| x.to_string()).chain(test.then(|| "test".into())).collect(), edition: last("--edition").unwrap_or("2021").into(), metadata: codegen("metadata"), lib, cdylib, procmac, base: last("--image").filter(|x| *x != "none").map(|x| x.into()),
         core: !(has("--no-core") || has("--routines") || last("--image") == Some("none") || lib && name == "core"),

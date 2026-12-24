@@ -380,6 +380,12 @@ impl<'g> Collect<'g> {
         self.item1();
         if !self.bodies.is_empty() { self.nested(); }
     }
+    /// The item at `at`, where the cursor is; if it is a module, also what is in it: `item` only begins that.
+    fn whole(&mut self, at: u32) {
+        let g = self.g;
+        self.item();
+        if g.tok(self.p) & 63 != k::EOF { let mut a = at; while g.tok(a) == k::HASH { a += (g.tok(a + 1) >> 6) + 2; } while self.p < g.skip_item(a) { let e = g.skip_item(a); self.items(e); } }
+    }
     fn item1(&mut self) {
         let first = self.p;
         let mut flags = self.attrs();
@@ -935,9 +941,9 @@ impl<'g> Collect<'g> {
     #[cold]
     #[inline(never)]
     fn nested(&mut self) {
-        let (m, after, n) = (self.m, self.p, self.ended.len());
+        let (m, after, n, k) = (self.m, self.p, self.ended.len(), self.done.len());
         for (b, end, f) in std::mem::take(&mut self.bodies) {
-            self.stretch(b, end, Some((f, n)), false);
+            self.stretch(b, end, Some((f, n, k)), false);
         }
         if self.ended.len() == n { self.m = m; }
         self.p = after;
@@ -960,8 +966,8 @@ impl<'g> Collect<'g> {
         self.x.as_mut().unwrap().depth -= 1;
         self.sc.log(after);
     }
-    /// The body, of fn `f` - 1 if not 0 (and how many chunks had ended before it), or the expansion in one, at `b..end`. Are there items in it?
-    fn stretch(&mut self, b: u32, end: u32, f: Option<(u32, usize)>, exp: bool) -> bool {
+    /// The body, of fn `f` - 1 if not 0 (and how many chunks, and pieces of the next one, had ended before it), or the expansion in one, at `b..end`. Are there items in it?
+    fn stretch(&mut self, b: u32, end: u32, f: Option<(u32, usize, usize)>, exp: bool) -> bool {
         let g = self.g;
         // Statements that are items (0), define macros (1), or calls that may make items (2), each with the `{` around it.
         let (mut l, mut open, mut q) = (vec![], vec![], b);
@@ -988,8 +994,8 @@ impl<'g> Collect<'g> {
         // Macros that an expansion defines are seen by the calls behind it, which may make items.
         if !l.iter().any(|x| x.2 != 1) { if exp { l.retain(|x| x.0 == NONE); } if !exp || l.is_empty() { return false; } }
         let (n, items) = (self.made.len(), l.iter().any(|x| x.2 == 0) || !l.iter().any(|x| x.2 != 1));
-        // A `mod x;` in a body before may have ended the chunk that the fn is in.
-        if let Some((f @ 1.., n)) = f { let o = if self.ended.len() == n { &mut self.o } else { self.ended[n].pieces.last_mut().unwrap() }; o.fns[f as usize - 1].tr |= INNER; }
+        // A `mod x;` in a body before may have ended the chunk that the fn is in, and an item that has to wait the piece.
+        if let Some((f @ 1.., n, k)) = f { let o = if let Some(c) = self.ended.get_mut(n) { &mut c.pieces[k] } else { self.done.get_mut(k).unwrap_or(&mut self.o) }; o.fns[f as usize - 1].tr |= INNER; }
         // The blocks that this opens: where it ends, the module around it.
         let mut open: Vec<(u32, u32)> = vec![];
         let mut blocks: Vec<u32> = l.iter().map(|x| x.0).filter(|x| *x != NONE).collect();
@@ -1021,9 +1027,7 @@ impl<'g> Collect<'g> {
             self.p = at;
             let mut m = NONE;
             if exp && *g.mac.decls && open.is_empty() { if let Some(w) = scribe_of(g, at) { m = self.m; self.m = self.veiled(w); } }
-            self.item();
-            // The items in a module that has begun.
-            if g.tok(self.p) & 63 != k::EOF { let mut a = at; while g.tok(a) == k::HASH { a += (g.tok(a + 1) >> 6) + 2; } while self.p < g.skip_item(a) { let e = g.skip_item(a); self.items(e); } }
+            self.whole(at);
             if m != NONE { self.m = m; }
         }
     }
@@ -1032,7 +1036,7 @@ impl<'g> Collect<'g> {
     fn veiled(&mut self, w: u32) -> u32 {
         let key = BLOCK | w & !CTX;
         if let Some(n) = self.o.names.iter().rev().find(|n| n.m == AT && n.sym == key) { return di(n.ty) as u32; }
-        let id = self.g.modules.extend(&[Module { block: true, parent: self.m, ..Default::default() }]);
+        let id = self.g.modules.extend(&[Module { block: true, veiled: true, parent: self.m, tok: w & !CTX, ..Default::default() }]);
         self.o.names.push(Name { m: AT, sym: key, ty: mkdef(d::MOD, id), val: 0, vis: AT, tok: w & !CTX });
         id
     }
@@ -1173,9 +1177,13 @@ impl<'g> Collect<'g> {
         self.p = end;
         self.sc.log(end);
     }
-    /// The attribute at the cursor in an expansion is of a macro that is not known.
+    /// The attribute at the cursor, in an expansion in an impl or a trait, may be a macro that is not known yet: all of it once more, later.
     #[cold]
-    fn nobody(&mut self) -> ! { unknown(self.g, self.p); fail(self.p, "expected item") }
+    fn nobody(&mut self) {
+        if !self.g.mac.last.load(Relaxed) { return self.unsure = true; }
+        unknown(self.g, self.p);
+        fail(self.p, "expected item")
+    }
     /// The item at `start` has foreign derives or attributes, from `first` on: calls the macros, up to the first attribute that is one, and reads what they make with `f`.
     #[cold]
     #[inline(never)]
@@ -1322,7 +1330,7 @@ impl<'g> Collect<'g> {
         self.again = if h.own { (h.p, h.scope) } else { (0, 0) };
         self.sc = Scope::at(before);
         self.x.as_mut().unwrap().depth = h.depth;
-        self.item();
+        self.whole(h.p);
         self.done.push(std::mem::take(&mut self.o));
         // An expansion in a body has a call of a macro that is not known yet: once more, later.
         if std::mem::take(&mut self.unsure) && !self.g.mac.last.load(Relaxed) { *self = Collect::new(self.g, 0, 0, self.x.take()); return Filled { pieces: vec![Piece { hole: Some(*h), ..Default::default() }], log: vec![], exports: vec![], uses: vec![], made: vec![], head: before, leaks: false }; }
@@ -1670,7 +1678,8 @@ pub fn collect(g: &G, mut chunks: Vec<Chunk>, threads: usize) {
     let mut files = vec![];
     if *g.mac.procs {
         for (c, m) in chunks.iter().zip(&mods) { for x in &c.marks { if let Mark::Start(p, _) = x { files.push((m.up[0], *p)); } } }
-        if let Some(i) = mods.iter().position(|m| m.up[..] == [root]) { files.push((root, chunks[i].from.0)); }
+        // A crate that a `#![cfg(..)]` cuts out has none.
+        if let Some(i) = mods.iter().position(|m| m.up[..] == [root]).filter(|i| g.own(chunks[*i].from.0)) { files.push((root, chunks[i].from.0)); }
     }
     let own = chunks.len();
     mods.push(Mods::default());
@@ -1799,8 +1808,10 @@ fn intrinsics(g: &G) {
         if dk(t) == d::FN && g.fns[di(t)].body != 0 { g.names.at(x.module, x.name).mean(1, t); }
     }
 }
+/// Is `name!` at `q` a call? Among the arguments of a macro it may be a mere word, before a fragment for instance: `fill!(slice! $t)`.
+pub fn called(g: &G, q: u32) -> bool { matches!(g.tok(call_group(g, q)) & 63, k::LP | k::LB | k::LC) }
 /// May the call of the macro named at `q` make items, going by its name or its arguments?
-fn hot(g: &G, q: u32) -> bool { let o = call_group(g, q); named(g, q) || opens(g.tok(o)) && (o..o + (g.tok(o) >> 6)).any(|q| g.item_kw(q) || named(g, q)) }
+fn hot(g: &G, q: u32) -> bool { let o = call_group(g, q); called(g, q) && (named(g, q) || (o..o + (g.tok(o) >> 6)).any(|q| g.item_kw(q) || named(g, q))) }
 fn named(g: &G, q: u32) -> bool { let t = g.tok(q); t & 63 == k::MACID && g.mac.makes(t >> 6) }
 /// The bracket after the name of a macro at `q`, and that of a new one for `macro_rules`.
 pub fn call_group(g: &G, q: u32) -> u32 { q + 2 + (g.tok(q + 2) & 63 == k::IDENT) as u32 }
@@ -1911,7 +1922,7 @@ fn in_bodies(g: &G, chunks: &mut [Chunk]) {
             while q < a.0 {
                 let e = (q + N).min(a.0);
                 if g.toks_at(q, e).iter().fold(false, |r, t| r | (t & 63 == k::MACID) | (t & 63 == k::GAP)) {
-                    l.extend(tokens(g, q, e).filter(|q| named(g, *q)));
+                    l.extend(tokens(g, q, e).filter(|q| named(g, *q) && called(g, *q)));
                     if let Some(p) = (q..e).find(|p| g.tok(*p) & 63 == k::GAP) { q = p + (g.tok(p) >> 6); continue; }
                 }
                 q = e;

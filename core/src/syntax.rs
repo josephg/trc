@@ -19,17 +19,16 @@ fn give_up() -> ! { fail(0, "") }
 /// The first error of syntax in the files of this crate.
 #[cold]
 pub fn first(g: &G) -> Option<CompileError> {
-    let cuts = &g.files.cuts;
-    let mut files: Vec<_> = cuts.iter().filter(|c| c.n != 0 && c.base >= g.base.tok && c.base < X0 && c.file.items()).collect();
-    files.retain(|c| c.file.rank.load(Relaxed) != RUNTIME && !c.file.path.starts_with('<') && cuts.iter().filter(|d| std::ptr::eq(d.file, c.file)).count() == 1);
-    files.sort_by_key(|c| c.file.rank.load(Relaxed));
-    files.iter().find_map(|c| {
-        let end = c.base + c.n;
-        // A long file is in pieces with room between them.
-        if (c.base..end).any(|q| matches!(g.tok(q) & 63, k::GAP | k::NTO | k::NTC)) { return None; }
-        let end = (c.base..end).find(|q| g.tok(*q) & 63 == k::EOF).unwrap_or(end);
+    let mut cuts: Vec<_> = g.files.cuts.iter().filter(|c| c.n != 0 && c.base >= g.base.tok && c.base < X0 && c.file.items()).collect();
+    cuts.retain(|c| c.file.rank.load(Relaxed) != RUNTIME && !c.file.path.starts_with('<'));
+    cuts.sort_by_key(|c| (c.file.rank.load(Relaxed), c.base));
+    // A long file is in pieces with room between them: a `GAP` at the end of each leads to the next.
+    let goes_on = |c: u32, next: u32| { let t = g.tok(c); t & 63 == k::GAP && c + (t >> 6) == next };
+    cuts.chunk_by(|a, b| std::ptr::eq(a.file, b.file) && goes_on(a.base + a.n, b.base)).find_map(|pieces| {
+        let (start, last) = (pieces[0].base, pieces[pieces.len() - 1]);
+        let end = (last.base..last.base + last.n).find(|q| g.tok(*q) & 63 == k::EOF).unwrap_or(last.base + last.n);
         let mut x = Skim::<true> { g, half: false, eq: false, halfo: false, cmp: false, groups: 0 };
-        guard(|| x.items(c.base, end, Around::Module)).err().filter(|e| e.tok != 0 && !e.msg.starts_with("internal"))
+        guard(|| x.items(start, end, Around::Module)).err().filter(|e| e.tok != 0 && !e.msg.starts_with("internal"))
     })
 }
 
@@ -269,6 +268,8 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
     fn items(&mut self, mut q: u32, end: u32, around: Around) {
         q = self.inner_attrs(q);
         while q < end {
+            // The file goes on in another piece. Only the items of modules may be in several.
+            if self.t(q) & 63 == k::GAP { q = self.group(q) - 1; continue; }
             self.diff_marker(q);
             // An error of its own, that is told later.
             if self.t(q) == k::SEMI { q += 1; continue; }
