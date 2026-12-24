@@ -1,5 +1,5 @@
 //! Lints that are read from the tokens alone, as they stand in the files: only if something asks for one, see lint.rs.
-use crate::{collect, glob::*, lex::{k, kw, odd, s, tok}, lint::{angles, close, extent, l, open, regions}};
+use crate::{collect, glob::*, lex::{k, kw, odd, s, tok}, lint::{angles, close, cut_out, extent, l, open, regions}};
 use std::collections::{HashMap, HashSet};
 
 /// Attributes that are only for a whole crate.
@@ -36,7 +36,8 @@ impl Reader<'_> {
         // The first in the list is the root.
         let root = g.cut(a).is_some_and(|c| c.file.at == 0);
         let old = g.edition_of(a);
-        let (mut around, mut q) = (vec![], a);
+        // `given`: the end of what the last macro is given, where attributes may belong to anything.
+        let (mut around, mut q, mut given) = (vec![], a, a);
         while q < b {
             while around.last().is_some_and(|e| *e <= q) { around.pop(); }
             let (t, n) = (g.tok(q), g.tok(q + 1));
@@ -44,9 +45,9 @@ impl Reader<'_> {
                 k::GAP => { q += t >> 6; continue; }
                 k::HASH if n & 63 == k::LB || n == k::BANG && g.tok(q + 2) & 63 == k::LB => {
                     if n & 63 == k::LB {
-                        if let Ok(Some(e)) = guard(|| collect::cut_out(g, q, around.last().copied().unwrap_or(b))) { q = e.max(q + 1); continue; }
+                        if let Some(e) = cut_out(g, q, around.last().copied().unwrap_or(b)) { q = e.max(q + 1); continue; }
                     }
-                    self.attribute(q, root && around.is_empty());
+                    if q >= given { self.attribute(q, root && around.is_empty()); }
                 }
                 k::LP | k::LB | k::LC => around.push(close(g, q)),
                 k::IDENT | k::MACID | k::LIFE => self.keyword(q, old),
@@ -60,6 +61,9 @@ impl Reader<'_> {
                 let e = close(g, body);
                 for p in q + 2..e { if matches!(g.tok(p) & 63, k::IDENT | k::MACID | k::LIFE) { self.keyword(p, old); } }
                 q = e;
+            } else if t & 63 == k::MACID && n == k::BANG {
+                let p = collect::call_group(g, q);
+                if matches!(g.tok(p) & 63, k::LP | k::LB | k::LC) { given = given.max(close(g, p)); }
             }
             q += 1;
         }
