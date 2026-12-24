@@ -26,6 +26,9 @@ Items 1, 2, 5, 7 and 11 of docs/research/runtime.md in one pass over the finishe
 - **Tests at the end** (`loops`): a loop that starts with a test leading out of it, which only computes, gets that test before it and at its end, where all
   `continue` go; what is true in both places is noted at the start of the body, for the bounds checks there. So the body is run whenever the loop is, and
   sums, differences, products and checks that are the same in each round go before it as well, as long as no other check or effect comes first.
+- **What never happens** (`nowhere`): where `unreachable_unchecked` stands, the branch before it always goes the other way, so it goes, and with it the
+  test. A jump that leads there because of what is known counts too, so `checked_add(1).unwrap_unchecked()` is an addition. A short fn that is taken in keeps the test for its caller, at no cost.
+- **`Ordering`**: the library makes that of two integers as `(a > b) - (a < b)`; a test of it for -1, 0 or 1 becomes one comparison of `a` and `b` (`ordering`).
 - References are never 0: a store of a value of type `&T` notes that. Copies of parts have the type `usize`, since a part of an `Option<&T>` may be 0.
 
 ## Who is taken in
