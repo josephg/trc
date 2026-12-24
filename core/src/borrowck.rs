@@ -149,7 +149,7 @@ impl Maker<'_, '_> {
             if x.clo || !matches!(x.what, Do::Set | Do::Mut) { continue; }
             let Some(why) = self.frozen(x.node) else { continue };
             // That is said where the closure is, see `capture`.
-            if !gr.mv && self.nodes[why as usize].el == El::Deref && self.nodes[self.nodes[why as usize].root as usize].own < gr.id { continue; }
+            if !gr.mv && !gr.behind.contains(&x.node) && self.nodes[why as usize].el == El::Deref && self.nodes[self.nodes[why as usize].root as usize].own < gr.id { continue; }
             bad.push((i, why));
         }
         if bad.is_empty() { return; }

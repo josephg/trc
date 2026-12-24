@@ -39,6 +39,8 @@ pub struct Graph {
     pub edges: Vec<(u32, u32)>,
     /// A closure with `move`.
     pub mv: bool,
+    /// What it changes behind a pointer that it captures: whether it may is told in it, not where it stands.
+    pub behind: Vec<u32>,
 }
 impl Graph {
     fn new(id: u32, mv: bool) -> Self { Graph { id, mv, blocks: vec![Block { start: 0, end: NONE, seen: true }], ..Default::default() } }
@@ -477,9 +479,9 @@ impl<'a, 'g> Maker<'a, 'g> {
             K::ClosureEnd => {
                 let Some(o) = self.outs.pop() else { return self.gap(tk, "the end of no closure") };
                 self.close();
-                let gr = std::mem::replace(&mut self.gr, o.gr);
+                let mut gr = std::mem::replace(&mut self.gr, o.gr);
                 (self.cur, self.dead, self.frames, self.exits) = (o.cur, o.dead, o.frames, o.exits);
-                self.capture(&gr, o.tk);
+                self.capture(&mut gr, o.tk);
                 self.done.push(gr);
             }
             K::Nothing => {}
@@ -557,7 +559,7 @@ impl<'a, 'g> Maker<'a, 'g> {
 
     // ------------------------------------------------------------ closures
     /// What the closure with graph `gr` captures is used where it stands, at `tk`: rustc's rules since 2021.
-    fn capture(&mut self, gr: &Graph, tk: u32) {
+    fn capture(&mut self, gr: &mut Graph, tk: u32) {
         let whole = self.g.edition_of(tk) < "2021";
         // Place, and how: 0 by reference, 1 by one to change it, 2 by value.
         let mut l: Vec<(u32, u8)> = vec![];
@@ -566,6 +568,7 @@ impl<'a, 'g> Maker<'a, 'g> {
             if !matches!(root.el, El::Var(_)) || root.own >= gr.id { continue; }
             let how = match x.what { Do::Let | Do::Live => continue, _ if gr.mv => 2, Do::Move => 2, Do::Mut | Do::Set => 1, _ => 0 };
             let n = self.captured(x.node, how == 2, whole);
+            if how == 1 && self.frozen(x.node).is_some_and(|w| w != n && self.is_in(w, n)) { gr.behind.push(x.node); }
             match l.iter_mut().find(|y| y.0 == n) { Some(y) => y.1 = y.1.max(how), None => l.push((n, how)) }
         }
         let all = l.clone();
@@ -593,6 +596,10 @@ impl<'a, 'g> Maker<'a, 'g> {
             }
             self.gr.sts.push(St { tk, what, node: n, clo: true });
         }
+    }
+    fn is_in(&self, mut n: u32, up: u32) -> bool {
+        while n != up && n != NONE { n = self.nodes[n as usize].par; }
+        n != NONE
     }
     /// As much of the way to `n` as a closure captures.
     fn captured(&mut self, n: u32, value: bool, whole: bool) -> u32 {

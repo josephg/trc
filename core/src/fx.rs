@@ -4309,11 +4309,13 @@ impl<'g> Fx<'g> {
     /// `h`: where in `hints` those for this call begin.
     fn arg(&mut self, pt: Ty, h: usize) {
         if self.is_var(pt) {
+            let callee = if self.tl_on { self.tl.callee.take() } else { None };
             let w = self.hint(pt, h);
             let w = if w == NONE && self.has_clo() { pt } else { w };
             let e = self.expr(w, ND);
             // A number whose type is open is of the expected one.
             if w < t::NPRIM && e.ty() & LOCAL != 0 { let t = self.sh(e.ty()); if t & LOCAL != 0 && mods(t) == 0 && matches!((self.lk_any(t), self.kind(w) != 0), (Lt::IntVar, true)) { self.hinted += 1; self.unify(t, w); } }
+            if callee.is_some() && self.tl.pend.is_some() { self.tl_known(callee, pt); }
             let e = self.coerce(e, pt);
             let e = self.rv(e);
             if self.sh(e.ty()) == t::NEVER { return; }
@@ -4497,7 +4499,7 @@ impl<'g> Fx<'g> {
             if fun.np != 0 { pt = self.inst(pt, gv); }
             // An argument that has an expected type is made that, whatever the bounds say.
             if early && self.hint(pt, h) == NONE { self.rewatch(); self.poll(false); }
-            if fun.nb != 0 && !obliged && pt & LOCAL != 0 && mods(pt) != 0 && self.is_var(self.der(pt).1) { obliged = self.arg_ref(f, gv, pt); early |= obliged; } else { self.arg(pt, h); }
+            if fun.nb != 0 && !obliged && pt & LOCAL != 0 && mods(pt) != 0 && self.is_var(self.der(pt).1) { obliged = self.arg_ref(f, gv, pt); early |= obliged; } else { if self.tl_on && fun.nb != 0 { self.tl.callee = Some((f as u32, gv)); } self.arg(pt, h); }
             if !self.eat(k::COMMA) && self.t() != k::RP { self.err("expected `,` or `)`"); }
         }
         if self.t() == k::HASH { self.elem(); }

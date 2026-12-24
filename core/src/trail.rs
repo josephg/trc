@@ -146,6 +146,8 @@ pub struct Trail {
     pub fork: u32,
     /// Where it begins.
     pub from: u32,
+    /// The fn that is called, if it has bounds, and where its types are: for the argument that is read next.
+    pub callee: Option<(u32, u32)>,
     /// Within a coercion.
     pub co: bool,
     /// Nothing is written: who set it says itself what happens.
@@ -368,6 +370,27 @@ impl Fx<'_> {
         self.tl_deref(t);
         self.tl.take_as(if m { Mut } else { Ref });
     }
+    /// The operand is the argument for a parameter of type `pt`, a variable. Would the bounds of the callee, `f` with its types at `gv`, say what that is? Then
+    /// a `&mut` is lent on, else it moves.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn tl_known(&mut self, callee: Option<(u32, u32)>, pt: Ty) {
+        let (Some(p), Some((f, gv))) = (self.tl.pend, callee) else { return };
+        let t = self.sh(p.ty);
+        if mods(t) == 0 || self.der(t).0 != MUTREF { return; }
+        let (g, v) = (self.g, self.sh(pt));
+        let f = &g.fns[f as usize];
+        for b in g.bounds.slice(f.b0 as usize, f.nb as usize) {
+            if b.tr & BIND != 0 || (FNONCE..=FN).contains(&b.tr) || g.traits[b.tr as usize].np < 2 { continue; }
+            let a = self.inst(b.args, gv);
+            if self.trself(b.tr, a) == v || !self.occurs(v, a) { continue; }
+            self.fuel = FUEL;
+            if matches!(self.select(b.tr, a, 0), Pick::Impl(..) | Pick::Env(_)) {
+                self.tl_deref(t);
+                return self.tl.take_as(Mut);
+            }
+        }
+    }
     /// The method may have been looked for behind what it was found for: the place is that of type `to`, on the way from one of type `from`.
     fn tl_step_back(&mut self, from: Ty, to: Ty) {
         let Some(p) = self.tl.pend else { return };
@@ -400,7 +423,9 @@ impl Fx<'_> {
     pub(super) fn tl_recv(&mut self, by: u32, was: E, e: E) {
         if self.tl.pend.is_none_or(|p| !self.tl.nodes[p.node as usize].over) { self.tl_val(was); }
         self.tl_step_back(was.ty(), e.ty());
-        let Some(p) = self.tl.pend else { return if by == MUTREF { self.tl_behind(was.ty(), e.ty()) } };
+        // The method was found behind a pointer that has no place.
+        if self.tl.pend.is_none() && by != REF { self.tl_way(was.ty(), e.ty()); }
+        let Some(p) = self.tl.pend else { return };
         if by != 0 { return self.tl.take_as(if by == MUTREF { Mut } else { Ref }); }
         // A pointer as it is: lent on, where it is a `&mut`. The method may have been looked for behind it.
         let w = self.sh(e.ty());
