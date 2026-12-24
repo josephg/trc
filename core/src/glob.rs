@@ -359,6 +359,8 @@ pub struct G {
     pub tsym: VArr<u32>,
     pub titems: VArr<TItem>,
     pub crowds: crate::crowd::Crowds,
+    /// `-Z layout-seed`: see `link::Gaps`.
+    pub layout: Option<u64>,
     pub atys: VArr<AType>,
     /// 0 impls are being read, 1 their headers and bounds are known, 2 associated types too, 3 fields, discriminants and layouts too.
     pub ready: Phase<u8>,
