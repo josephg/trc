@@ -6,7 +6,8 @@
 
 Builds COMMIT on the test machine and runs a sample of the tests there for every kind of target and
 optimisation. The whole tools/check.sh has failed for branches that were tested in only one of these ways.
-The sample is every ninth test, all tests that COMMIT added or changed since main, and the tests of the real library.
+The sample is every ninth program, all tests that COMMIT added or changed since main, all wrong programs, the tests of the real
+library, and the scripts of tests/scripts.txt.
 Eight steps run at the same time, or as many as -j says. For each one that fails, its first lines are shown and how to run it alone.
 
 The copy of the sources there, ~/src/derust/target/check/quick/COMMIT-PROCESS, is removed at the end.
@@ -21,6 +22,8 @@ import shutil
 import subprocess
 import sys
 import time
+
+import check
 
 HOST = os.environ.get("DERUST_HOST", "leaf")
 DIRECTORY = "src/derust/target/check/quick"
@@ -51,7 +54,8 @@ def send_and_run(commit, only, jobs):
     place = f"{DIRECTORY}/{commit}-{os.getpid()}"  # the same commit may be tested twice at once
     archive = subprocess.Popen(["git", "archive", commit, "core", "tools", "tests"], stdout=subprocess.PIPE)
     subprocess.run(["ssh", HOST, f"mkdir -p {place} && tar x -m -C {place}"], stdin=archive.stdout, check=True)
-    subprocess.run(["scp", "-q", __file__, f"{HOST}:{place}/tools/quick.py"], check=True)  # COMMIT may be older than it
+    # COMMIT may be older than these.
+    subprocess.run(["scp", "-q", __file__, check.__file__, f"{HOST}:{place}/tools/"], check=True)
     call = ["../../../../busy", "timeout", str(max(900, 7200 // jobs)), "python3", "tools/quick.py", "--there", commit, "--only", only, "-j", str(jobs)]
     call += ["--changed", *changed]
     print(f"{commit} on {HOST}, {len(changed)} changed tests", flush=True)
@@ -74,6 +78,7 @@ class Setup:
             ORACLE=f"{self.root}/target/oracle",
             DERUST_CACHE=os.path.abspath("target/std"),
             JOBS="4",
+            RUSTC_BOOTSTRAP="1",  # many of our tests need a feature
             CARGO_BUILD_JOBS="4",
         )
 
@@ -114,7 +119,8 @@ def all_steps(setup, changed):
     all_programs = [f for f in files(*directories) if not OTHER_SYSTEMS.match(f)]
     changed_programs = [f for f in changed if not OTHER_SYSTEMS.match(f)]
     programs = shlex.join(sample(all_programs, changed_programs, ("tests/run", "tests/core")))
-    rejected = shlex.join(sample(files("tests/reject*/*.rs"), changed, "tests/reject"))
+    # All of them: what makes one wrong program pass seldom shows in a sample.
+    rejected = shlex.join(files("tests/reject*/*.rs"))
     cut = shlex.join(files("tests/*_chunks/*.rs", "tests/*_privacy/*.rs", "tests/*_lex/*.rs")[::SAMPLE])
     real_programs = shlex.join(files("tests/realstd/*.rs"))
     # A panic ends the program there.
@@ -140,10 +146,10 @@ def all_steps(setup, changed):
         steps.append((f"threads-{target}", f"python3 tools/hashes.py {compiler} -j 1,8 -t {target} -O {programs}", {}))
     steps.append(("split", f"python3 tools/split.py {compiler} -j 4 {shlex.join(all_programs)}", {}))
     steps.append(("std-images", f"python3 tests/std_images.py {compiler} killed_alone damaged_below no_room", {}))
-    steps.append(("names", f"python3 tests/names.py {compiler}", {}))
-    steps.append(("strip", f"bash tests/strip.sh {compiler}", {}))
-    steps.append(("wasm-exports", f"bash tests/wasm_exports.sh {compiler}", {}))
-    steps.append(("routines", f"tools/routines.sh {compiler} --check", {}))
+    # One process makes the images of several libraries: what is kept of one must not be taken for the next.
+    steps.append(("images-asserts", f"tests/asserts.sh --build && core/target/asserts/debug/derust --make-std {LINUX} {WASM}",
+                  {"DERUST_CACHE": os.path.abspath("target/std-asserts")}))
+    steps += [(name, command, {}) for when, name, command in check.scripts(compiler) if when == "quick"]
     steps.append(("crates", f"python3 tests/crates.py tests/crates -j 4 {compiler}", {}))
     # The real library has another crate there, which has to be the same with and without checks.
     steps.append(("crates-wasm", f"python3 tests/crates.py tests/crates -j 4 --target {WASM} {compiler}", {}))

@@ -5,6 +5,7 @@ which derust runs. The program made with rustc and those of derust with -j 1 and
 A case with `//~ TEXT` in a line must be rejected there with that text in the message, by derust; the first line may say `// ours only` if rustc is not to be asked. Without cases, also: a child whose compiler is killed ends."""
 import os, re, resource, subprocess, sys, tempfile, time
 from concurrent.futures import ThreadPoolExecutor
+os.environ['RUSTC_BOOTSTRAP'] = '1'  # for features and `-Z`
 resource.setrlimit(resource.RLIMIT_CPU, (20, resource.getrlimit(resource.RLIMIT_CPU)[1]))
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 D, cc = f'{ROOT}/tests/procmac', os.path.abspath(sys.argv[1])
