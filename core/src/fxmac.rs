@@ -241,12 +241,23 @@ impl<'g> Fx<'g> {
         if t == tok(k::MACID, s::MACRO_RULES) { self.local_mac(); return 1; }
         let outer = if up == 0 { None } else { self.up.last().copied() };
         let Some((after, semi)) = self.stmt_call(end, outer) else { self.gone = self.p; return 0 };
-        let last = !semi && outer.is_none_or(|f| f.last) && (after == end || matches!(self.g.tok(after) & 63, k::MACID | k::HASH) && self.vanishes(after, end, 0));
         let (a, b, _) = self.expand();
+        // What follows may be macros that this call defines: they are not known before it is read.
+        let last = !semi && outer.is_none_or(|f| f.last) && (after == end || matches!(self.g.tok(after) & 63, k::MACID | k::HASH) && !self.defines(a, b) && self.vanishes(after, end, 0));
         self.x.depth += 1;
         self.up.push(Frame { after, end, want, dst, last, semi });
         self.p = a;
         b
+    }
+    /// May `a..b` define a macro: by itself, or by a call outside brackets?
+    #[cold]
+    fn defines(&self, mut a: u32, b: u32) -> bool {
+        while a < b {
+            let t = self.g.tok(a);
+            if t & 63 == k::MACID { return true; }
+            a += if crate::mac::opens(t) { t >> 6 } else { 0 } + 1;
+        }
+        false
     }
     /// Are there only macro calls from `q` to `end` that make nothing? The statement before them is the last one then.
     #[cold]
