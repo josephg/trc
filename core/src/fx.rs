@@ -504,7 +504,9 @@ impl<'g> Fx<'g> {
     fn member(&self, x: Def, sym: u32, ns: usize) -> Def { let r = match dk(x) { d::MOD => match self.inside_of(di(x) as u32, sym, ns) { Ok(r) => r, Err(_) => self.private(sym, self.p - 1) }, d::TYPE => self.assoc(di(x) as u32, sym), _ => 0 }; self.using(r, self.p - 1); r }
     /// Rejects the use at `tk` of `x` if that is an item of a library that needs a feature.
     #[inline]
-    fn using(&self, x: Def, tk: u32) { if crate::collect::older(self.g, x) && !self.g.in_lib(self.module) { self.using1(x, tk); } }
+    fn using(&self, x: Def, tk: u32) { if (dk(x) != d::FN || self.newfn(di(x))) && crate::collect::older(self.g, x) && !self.g.in_lib(self.module) { self.using1(x, tk); } }
+    #[inline]
+    fn newfn(&self, f: usize) -> bool { self.g.fns[f].inl & crate::collect::NEWFN != 0 }
     #[inline(never)]
     fn using1(&self, x: Def, tk: u32) { if self.cached(x, NEWITEM, 0, || 1 + crate::collect::unstable_item(self.g, x, self.p) as Def) == 2 { crate::collect::stable(self.g, x, tk); } }
     /// Name `sym` in module `m`; an error if it cannot be seen from here.
@@ -4392,7 +4394,7 @@ impl<'g> Fx<'g> {
     #[inline(always)]
     fn call_fin(&mut self, f: usize, fun: &Func, mut ret: Ty, obliged: bool, base: usize, dst: Dst, gv: u32, want: Ty) -> E {
         if self.kctx && (!fun.konst || fun.tr != 0 || self.g.feat(crate::mac::CONSTT)) && !self.of_lib() { self.const_call(fun, gv); }
-        if self.kctx && fun.konst && fun.tr == 0 && f < self.g.base.fns as usize && !self.of_lib() { self.const_stable(f); }
+        if self.kctx && fun.konst && fun.tr == 0 && fun.inl & crate::collect::NEWFN != 0 && f < self.g.base.fns as usize && !self.of_lib() { self.const_stable(f); }
         // The expected type is only a hint, so it comes last, for results nothing else determines.
         if fun.np != 0 {
             let mut obliged = obliged;
@@ -4832,7 +4834,7 @@ impl<'g> Fx<'g> {
     fn outdone(&self, name: u32, x: Ty) -> bool { let mut l = self.named(name, x); while let Some((_, m)) = l.next(self.g) { if dk(m) == d::FN && !self.unstable(di(m)) { return true; } } false }
     #[inline]
     fn unstable(&self, f: usize) -> bool {
-        if f >= self.g.base.fns as usize { return false; }
+        if f >= self.g.base.fns as usize || !self.newfn(f) { return false; }
         let ask = || crate::collect::is_unstable(self.g, f as u32, self.p);
         // For the program's own code only the fn matters.
         if !self.g.own(self.p) { return ask(); }
