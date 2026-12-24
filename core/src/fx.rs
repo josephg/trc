@@ -4628,7 +4628,7 @@ impl<'g> Fx<'g> {
                         let base = self.args.len();
                         let by = self.g.by(f);
                         if self.bk.on { self.jot(jot::METHOD, nt, by, e.ty()); }
-                        if by != 0 { if nt == self.smut { self.static_lent(nt - 2, by == MUTREF); } let e = if by == MUTREF { self.own(e) } else { self.fixed(e) }; if self.pk { self.aligned(e); } let v = self.addr_of(e); if self.incl { self.note_ref(v, by, e.ty()); } self.push_arg(E::new(pt, v)); }
+                        if by != 0 { if nt == self.smut { self.static_lent(nt - 2, by == MUTREF); } let e = if by == MUTREF { self.own(e) } else { self.fixed(e) }; if self.pk { self.aligned(e); } let v = self.addr_of(e); if self.cmode { self.brief(e, v, by == MUTREF); } if self.incl { self.note_ref(v, by, e.ty()); } self.push_arg(E::new(pt, v)); }
                         else if self.cls(pt) == Cls::Agg { let d = self.memlocal(pt); self.put(d, e); self.push_mem(d.p, pt); }
                         else { let e = self.rv(e); self.push_arg(e); }
                         return self.call(di(x), base, 1, ND, gv, NONE);
