@@ -682,8 +682,14 @@ impl Names {
         let mut i = Self::home(key, sym);
         loop { let e = self.key(i & self.mask).load(Relaxed); if e == key || e == 0 { return i & self.mask; } i += 1; }
     }
+    /// What is not there has an entry of its own, not the free slot where the search ended: another thread may just be entering another name there.
     #[inline]
-    pub fn get(&self, owner: u32, sym: u32) -> &NameSlot { let e = unsafe { &*self.slots.add(self.find(owner, sym)) }; if e.key == 0 && !self.old.is_empty() { if let Some(e) = self.older(owner, sym) { return e; } } e }
+    pub fn get(&self, owner: u32, sym: u32) -> &NameSlot {
+        static NONE: NameSlot = NameSlot { key: 0, ty: 0, tvis: 0, val: 0, vvis: 0 };
+        let i = self.find(owner, sym);
+        if self.key(i).load(Relaxed) == (owner as u64) << 32 | (sym as u64 + 1) { return unsafe { &*self.slots.add(i) }; }
+        if self.old.is_empty() { &NONE } else { self.older(owner, sym).unwrap_or(&NONE) }
+    }
     /// The entry of a name, to change it. Adds the name if it is new.
     #[inline]
     pub fn at(&self, owner: u32, sym: u32) -> Entry<'_> {
