@@ -1086,6 +1086,7 @@ impl Wasm {
             let target = g.own_drop(g.adt(t).unwrap(), t, self.depth + 1);
             self.get(at.0); self.addi(at.1); self.bl(target);
             if own != ST_LIVE { self.op(END); }
+            if let Some((off, a)) = g.box_alloc(t) { self.drop_at(g, a, own, (at.0, at.1 + off), u8::MAX); }
             return;
         }
         let al = al.min(g.packed_to(t));

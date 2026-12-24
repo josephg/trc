@@ -171,7 +171,7 @@ def compile_(t, src, args, sec=10, out=None):
     env = None
     if t and t.d['rustc-env']:
         env = dict(os.environ)
-        env.update(x.split('=', 1) for x in t.d['rustc-env'] if '=' in x)
+        env.update((k.strip(), v) for k, eq, v in (x.partition('=') for x in t.d['rustc-env']) if eq)
     r, o, e = run([A.cc, src, '-o', out, '-j', '1'] + (['--target', A.target] if A.cross else []) + ['--edition', '2021' if not t else t.edition if t.edition in ('2015', '2018', '2021') else '2024'] + A.cc_args + A.lib + args, os.path.dirname(src), sec, env)
     e = e.decode('utf-8', 'replace'); l = e.strip().split('\n'); first = next((x for x in l if x.startswith('error: ')), l[0]) # macros may have printed something before
     if r is None: return 'hang', 'overflowed its stack, then ' * ('overflowed its stack' in e) + 'no end', None, 0, ''
@@ -225,7 +225,7 @@ def auxiliary(t, shim):
     except (OSError, IndexError) as e: return None, ('gap', f'other crates: {e}')
     return (None, r) if isinstance(r, tuple) else (r, None)
 # They assert sizes of futures with the drop flags that rustc saves for unwinding; ours are smaller (SPEC 11.7). Relevant and not passed, under a name of their own.
-KNOWN_SIZE = ('async-await/async-fn-size-moved-locals', 'async-await/async-fn-size-uninit-locals')
+KNOWN_SIZE = ('async-await/async-fn-size', 'async-await/async-fn-size-moved-locals', 'async-await/async-fn-size-uninit-locals')
 
 def other_stdout(t, o):
     """Did it print something else than the file next to the test says?"""
@@ -285,7 +285,7 @@ def judge(t, src, args, shim=False):
     env = dict(PATH='/usr/bin:/bin', HOME=d, TMPDIR=d, LANG='C.UTF-8')
     if 'only-nightly' in t.d: env['RUSTC_BOOTSTRAP'] = '1' # the real `test` crate takes it for a nightly one then
     for x in t.d['exec-env']:
-        k, _, v = x.partition('='); env[k] = v
+        k, _, v = x.partition('='); env[k.strip()] = v
     r, o, e = run([os.path.join(A.dir, 'prog')] + ' '.join(t.d['run-flags']).split(), d, 10, env)
     if r is None: return 'wrong-run', 'hang'
     how = f'signal {-r}' if r < 0 else f'exit {r}'

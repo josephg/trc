@@ -668,7 +668,7 @@ impl G {
     /// And of `exports` all with one of these names.
     fn declared(&self, exports: &[(u32, u32)], names: &std::collections::HashMap<&str, u32>, lits: &std::collections::HashMap<u32, u32>) -> [Vec<(u32, u32)>; 2] {
         // What std has for alloc, see `connect`.
-        let mut asked = std::collections::HashSet::from(["__rdl_alloc", "__rdl_alloc_error_handler"]);
+        let mut asked = std::collections::HashSet::from(["__rdl_alloc", "__rdl_alloc_error_handler", "__rg_oom"]);
         let mut l = vec![(self.fns.len() as u32, self.consts.len() as u32)];
         for i in 0..self.fns.len() {
             let x = &self.fns[i];
@@ -732,7 +732,7 @@ impl G {
             // The real alloc declares these. They are calls of the global allocator, or of std's fns with the C ABI.
             if self.galloc.load(Relaxed) != 0 || names.contains_key("__rdl_alloc") { if let Some(k) = ["__rust_alloc", "__rust_dealloc", "__rust_realloc", "__rust_alloc_zeroed"].iter().position(|x| *x == n) { let x = self.fns.at(i); (x.body, x.import) = (x.sig, TOALLOC + k as u32); continue; } }
             // What rustc puts between alloc and std.
-            let f = names.get(n).or_else(|| names.get(match n { "__rust_alloc_error_handler" => "__rdl_alloc_error_handler", _ => return None }));
+            let f = names.get(n).or_else(|| if n == "__rust_alloc_error_handler" { names.get("__rg_oom").or_else(|| names.get("__rdl_alloc_error_handler")) } else { None });
             if f.is_none() && n == "__rust_no_alloc_shim_is_unstable_v2" { let x = self.fns.at(i); (x.body, x.import) = (x.sig, NOALLOC); continue; }
             let Some(&f) = f else { if x.import != import { self.fns.at(i).import = import; } continue };
             if f & OWN != 0 { fail(x.sig, "unsupported: this names a static of the program"); }

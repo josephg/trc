@@ -1266,6 +1266,8 @@ impl G {
     pub fn is_box(&self, t: Ty) -> bool { mods(t) == 0 && self.lang[La::BOX as usize] != 0 && matches!(self.tys[t as usize], Tk::App(a, ..) if a == self.lang[La::BOX as usize]) }
     /// What is in a box of type `t`.
     pub fn boxed(&self, t: Ty) -> Ty { let Tk::App(_, s, _) = self.tys[t as usize] else { unreachable!() }; self.tylist[s as usize] }
+    /// The allocator of a box of type `t`, if it must be dropped once the memory is freed: where it is and its type.
+    pub fn box_alloc(&self, t: Ty) -> Option<(i32, Ty)> { self.drop_fields(t).first().map(|&(_, i, a)| (self.field_off(t, i) as i32, a)) }
     /// What to call to drop a box with what is in it. Its `drop` only frees the memory.
     pub fn box_drop(&self, t: Ty, depth: u32) -> u32 {
         let s = self.select(self.lang[La::BOXDROP as usize], t, 0).unwrap();
