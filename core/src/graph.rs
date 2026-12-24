@@ -216,11 +216,20 @@ impl<'a, 'g> Maker<'a, 'g> {
             i = x.par;
         }
     }
-    /// What stands before the first own `Deref` or `Index` on the way to `n`: that is borrowed for it.
-    fn lent(&self, n: u32) -> u32 {
-        let mut i = n;
-        while self.nodes[i as usize].over { i = self.nodes[i as usize].par; }
-        i
+    /// What stands before the first own `Deref` or `Index` on the way to `n`: that is borrowed for it. And does what that leads to hold a raw
+    /// pointer that is followed? To find that nothing changes.
+    fn lent(&self, n: u32) -> (u32, bool) {
+        let (mut i, mut raw, mut read) = (n, false, false);
+        while self.nodes[i as usize].over {
+            let x = &self.nodes[i as usize];
+            match x.el {
+                El::Over => read = raw,
+                El::Deref => { let t = self.ty(x.par); raw |= self.pointer(t) && self.g.deref(t).0 > MUTREF; }
+                _ => {}
+            }
+            i = x.par;
+        }
+        (i, read)
     }
     /// The place `n` is used.
     fn act(&mut self, tk: u32, what: Do, n: u32) {
@@ -229,8 +238,8 @@ impl<'a, 'g> Maker<'a, 'g> {
         if what == Do::Move { if let Some(m) = self.cannot_move(n) { self.early.push((tk, m)); } }
         if !self.guard.is_empty() { if let Some(m) = self.in_guard(what, n) { self.early.push((tk, m)); } }
         if !self.nodes[n as usize].over { return self.push(tk, what, n); }
-        let what = if matches!(what, Do::Mut | Do::Set) { Do::Mut } else { Do::Ref };
-        self.push(tk, what, self.lent(n));
+        let (base, read) = self.lent(n);
+        self.push(tk, if matches!(what, Do::Mut | Do::Set) && !read { Do::Mut } else { Do::Ref }, base);
     }
     fn take(&mut self, tk: u32, n: u32) {
         let what = if self.moves(n) { Do::Move } else { Do::Copy };
@@ -473,7 +482,7 @@ impl<'a, 'g> Maker<'a, 'g> {
             let (up, x) = (&self.nodes[w[0] as usize], &self.nodes[w[1] as usize]);
             let ends = match x.el {
                 El::Deref => value || self.pointer(up.ty) && self.g.deref(up.ty).0 > MUTREF,
-                El::Field(f) if f & PART == 0 && up.ty != NONE && mods(up.ty) == 0 => self.g.adt(up.ty).is_some_and(|a| a.kind == 3 || a.repr & crate::attr::UNION != 0 || a.drop != 0 && moves || self.g.packed.load(std::sync::atomic::Ordering::Relaxed)),
+                El::Field(f) if f & PART == 0 && up.ty != NONE && mods(up.ty) == 0 => self.g.adt(up.ty).is_some_and(|a| a.kind == 3 || a.repr & crate::attr::UNION != 0 || a.drop != 0 && moves || a.repr & crate::attr::PACKED != 0),
                 El::Field(_) => false,
                 _ => true,
             };

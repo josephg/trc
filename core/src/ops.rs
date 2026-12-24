@@ -443,11 +443,13 @@ impl<'g> Fx<'g> {
     pub(super) fn range_val(&mut self, lo: Option<E>, want: Ty) -> E {
         let incl = self.t() == k::DOT2EQ;
         self.p += 1;
-        let ty = match lo { Some(l) => self.sh(l.ty()), _ => self.newvar(false) };
+        let mut ty = match lo { Some(l) => self.sh(l.ty()), _ => self.newvar(false) };
         let w = if want != NONE { let w = self.sh(want); if let Lt::App(_, s, _) = self.lk_any(w) { self.telem(w, s, 0) } else { NONE } } else { NONE };
-        if w != NONE && lo.is_some() { self.unify(ty, w); }
+        let differs = w != NONE && lo.is_some() && !self.unify(ty, w);
         let none = self.at_end();
         let kind = match (lo.is_some(), none, incl) { (false, true, false) => La::FULL, (true, true, false) => La::FROM, (false, false, false) => La::TO, (true, false, false) => La::RANGE, (true, false, true) => La::INCL, (false, false, true) => La::TO_INCL, _ => self.err("inclusive range with no end") };
+        // Bounds that are pointers are coerced, as the fields of any struct.
+        if differs && mods(ty) != 0 && mods(self.sh(w)) != 0 && self.adt_of(want) == Some(self.g.lang[kind as usize]) { ty = w; }
         let (rt, a) = self.lang_adt(kind, &[ty]);
         let d = self.memlocal(rt);
         let mut i = 0;

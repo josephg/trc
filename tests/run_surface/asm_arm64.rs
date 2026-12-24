@@ -51,6 +51,14 @@ mod a {
     }
     pub fn call(f: extern "C" fn(u64) -> u64, x: u64) -> u64 { let r; unsafe { asm!("blr {}", in(reg) f, inout("x0") x => r, out("x30") _, clobber_abi("C")); } r }
     pub fn generic<const N: usize, T: Copy>(x: *const T) -> *const T { let r: *const T; unsafe { asm!("add {}, {}, {}", out(reg) r, in(reg) x, in(reg) N * size_of::<T>()); } r }
+    pub fn half(x: f32, l: [f32; 4]) -> (u16, f32, [u16; 4], [f32; 4]) {
+        let (h, f, v, w): (u32, f32, core::arch::aarch64::uint16x4_t, core::arch::aarch64::float32x4_t);
+        unsafe {
+            asm!("fcvt {t:h}, {x:s}", "fcvt {f:s}, {t:h}", "umov {h:w}, {t:v}.h[0]", x = in(vreg) x, t = out(vreg) _, f = out(vreg) f, h = out(reg) h);
+            asm!("fcvtn {v:v}.4h, {l:v}.4s", "fcvtl {w:v}.4s, {v:v}.4h", l = in(vreg) core::mem::transmute::<_, core::arch::aarch64::float32x4_t>(l), v = out(vreg) v, w = out(vreg) w);
+            (h as u16, f, core::mem::transmute(v), core::mem::transmute(w))
+        }
+    }
     pub fn never(x: bool) -> u32 { if x { unsafe { asm!("brk #1", options(noreturn)) } } 3 }
     pub fn time() -> bool { let (a, b): (u64, u64); unsafe { asm!("isb", "mrs {}, cntvct_el0", out(reg) a); asm!("isb", "mrs {}, cntvct_el0", out(reg) b); asm!("dmb ish; nop"); asm!("", options(nomem, nostack, preserves_flags)); asm!("/*{0}*/", in(reg) &a); } b >= a }
 }
@@ -70,6 +78,7 @@ fn all() {
     let l = [1u16, 2, 3, 4];
     println!("{} {}", call(twice, 21), unsafe { *generic::<2, u16>(l.as_ptr()) });
     println!("{} {}", never(false), time());
+    println!("{:?}", half(1.1, [1.0, -2.5, 65504.0, 0.1]));
 }
 #[cfg(not(target_arch = "aarch64"))]
 fn all() { println!("7 252\n4294967298 0\n(18446744073709551606, 9) (1.4142135623730951, 2.5, 1075838976)\n7 9\n9 [101, 100, 21] 5"); }

@@ -400,6 +400,20 @@ impl Fx<'_> {
             t = self.sh(on);
         }
     }
+    /// The operand, a value of type `was`, was followed to one of type `to`, for which a method is looked for once more.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn tl_way(&mut self, was: Ty, to: Ty) {
+        let (from, to) = (self.sh(was), self.sh(to));
+        if self.tl.pend.is_some() || from == to || self.derefs_to(from, to).is_none() { return; }
+        self.tl.temp(self.p, from);
+        let mut t = from;
+        while t != to {
+            self.tl_deref(t);
+            t = self.deref_ty(t).1;
+            t = self.sh(t);
+        }
+    }
     /// The last variable is bound at `tk`.
     #[cold]
     #[inline(never)]

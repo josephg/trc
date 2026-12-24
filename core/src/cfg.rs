@@ -191,6 +191,8 @@ impl G {
                 // A module that ends in another chunk: only a walk in one piece can skip it.
                 k::LC if t >> 6 == 0 => fail(q, "unclosed bracket"),
                 k::LC if !semi && d <= 0 => return q + (t >> 6) + 1,
+                // A `block` that a macro was given.
+                k::NTO if !semi && d <= 0 && self.tok(q + 1) & 63 == k::LC => return q + (t >> 6) + 1,
                 k::LP | k::LB | k::LC => q += t >> 6,
                 k::IDENT if first && default_item(self, q) => { q += 1; continue; }
                 k::KW if first => match t >> 6 {
