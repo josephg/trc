@@ -255,6 +255,7 @@ with `tools/leaf.sh OLD,NEW ..`. Plain builds are only for quick iteration; neve
   It says which modes are weak or did not run and keeps what it finds. Its exit code is 1 if there were differences. A new fuzzer or mode gets a line in MODES of `tools/fuzzall.py`.
 - Order of drops, not as rustc: in a plain statement `f(a, g(&t)) && c`, if `g` panics or leaves, the operand `a` goes before the temporary `t` (`Drops::term` is set only where such an expression begins, and here only what follows makes it one).
 - `tools/dropfuzz.py --half`: values that are left half made, moved or matched by a jump out of an expression. `tools/dropfuzz.py --let-else` adds `let .. else` to its programs.
+- `tools/largefuzz.py --cc COMPILER -n N -s SEED`: arrays that are copied, filled and passed by value, which `-O` makes in fewer places (core/src/large.rs).
 - An arm with a guard whose pattern has alternatives inside of which several may match is compiled once per choice of alternatives, so its size is their product.
 - Spec errors reported by the baseline agent: match arm bodies (3.5), `a[i]` order through a reassigned reference (8.1), guards on
   or-patterns (8.3), `char` ranges (3.4). `core` now follows rustc on the second and top-level third; the spec text is unchanged.

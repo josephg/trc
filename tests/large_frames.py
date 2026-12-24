@@ -55,6 +55,23 @@ fn main() {
 }
 """
 
+# With `-O` none of these needs room on the stack, which is smaller than one of them.
+SAVED = """
+const LEN: usize = 1 << 20;
+const C: [u8; LEN] = { let mut a = [3; LEN]; a[LEN - 1] = 4; a };
+fn vec_of() -> usize { let v = vec![unsafe { std::mem::zeroed::<[u8; LEN]>() }]; v.len() }
+fn unused() -> usize { let _a: [u8; LEN] = unsafe { std::mem::zeroed() }; 1 }
+fn boxed() -> usize { let v = Box::new([1u8; LEN]); v.len() + v[LEN - 1] as usize }
+fn pushed() -> usize { let mut v = Vec::with_capacity(2); v.push([1u8; LEN]); v.push([2; LEN]); (v[0][5] + v[1][LEN - 1]) as usize }
+fn zeroed() -> usize { let v: Box<[u8; LEN]> = Box::new(unsafe { std::mem::zeroed() }); v[7] as usize }
+fn constant() -> usize { let v = Box::new(C); (v[0] + v[LEN - 1]) as usize }
+fn main() {
+    for (f, want) in [(vec_of as fn() -> usize, 1), (unused, 1), (boxed, LEN + 1), (pushed, 3), (zeroed, 0), (constant, 7)] {
+        assert_eq!(std::thread::Builder::new().stack_size(LEN / 2).spawn(f).unwrap().join().unwrap(), want);
+    }
+}
+"""
+
 
 def run(path, *args):
     done = subprocess.run([path, *args], capture_output=True, text=True, timeout=60)
@@ -85,6 +102,12 @@ def main():
                 if what != "large" and run(program, what, "spawned", "3")[0] != 0:
                     bad.append(f"{what}: does not run with enough stack")
             bad += [check(program, "once", thread) for thread in ["main", "spawned", "small"]]
+        with open(source, "w") as f:
+            f.write(SAVED)
+        subprocess.run([compiler, source, "-o", program, *args, "-O"], check=True)
+        code, err = run(program)
+        if code != 0:
+            bad.append(f"-O: large values that only go to the heap: code {code}, {err.strip()[-200:]!r}")
     bad = [x for x in bad if x]
     for x in bad:
         print("FAIL", x)

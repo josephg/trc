@@ -9,6 +9,8 @@ use crate::{glob::*, ir::*};
 use std::sync::atomic::{AtomicUsize, Ordering::*};
 #[path = "select.rs"]
 pub mod select;
+#[path = "large.rs"]
+mod large;
 
 /// Marks where a loop starts and ends: `a` = 1 or 2.
 const MARK: u8 = op::NOP;
@@ -77,7 +79,7 @@ enum Arg { Val(Ref, u32), Mem((Ref, u32), u32, Ty) }
 struct Ret { sret: (Ref, u32), gret: bool, l: (u32, u32), end: u32, single: bool }
 
 #[derive(Default)]
-struct State { /** Something in it says that nothing gets there. */ nots: bool, /** The branches that `values` made, in order. */ brs: Vec<u32>, /** See `select.rs`: arithmetic has no checks. */ wraps: bool, snaps: Vec<(u32, Ref)>, /** What is in memory, of this block: see `cell`. */ cells: Vec<Cell>, /** It has calls with `SIMDC`, see `merge`. */ vecs: bool, /** It copies something larger from a local to another, see `chain`. */ large: bool, ins: Vec<Inst>, /** `at` has places of what went before a loop, out of order. */ moved: bool, extra: Vec<u32>, locals: Vec<Loc>, bigs: Vec<i64>, gcalls: Vec<(u32, u32, u32)>, refs: Vec<u32>, map: Vec<(Ref, u32)>, subs: Vec<Sub>, stack: Vec<(u32, Ty)>, /** Per loop around here with a test that comes at its end: where that is in `old`, and the label of the body. `ends`: where loops end. */ tops: Vec<(u32, u32, u32)>, ends: Vec<u32>, /** Loops that `finish` turns, and those of them around here. */ turns: Vec<Turn>, turned: Vec<Turn>, args: Vec<Arg>, dead: bool, /** The last code was `nowhere`: what is known at its end is not so where it jumped to. */ lost: bool, took: u32, calls: u32, /** What callees brought to it. */ frame: u32, out: Body, to: Vec<u32>, /// Of an instruction of the result: calls before it << 8 | loops around it.
+struct State { /** Something in it says that nothing gets there. */ nots: bool, /** The branches that `values` made, in order. */ brs: Vec<u32>, /** See `select.rs`: arithmetic has no checks. */ wraps: bool, snaps: Vec<(u32, Ref)>, /** What is in memory, of this block: see `cell`. */ cells: Vec<Cell>, /** It has calls with `SIMDC`, see `merge`. */ vecs: bool, /** It copies something larger from a local to another, see `chain`. */ large: bool, /** Something as large as `large::BIG`. */ huge: bool, ins: Vec<Inst>, /** `at` has places of what went before a loop, out of order. */ moved: bool, extra: Vec<u32>, locals: Vec<Loc>, bigs: Vec<i64>, gcalls: Vec<(u32, u32, u32)>, refs: Vec<u32>, map: Vec<(Ref, u32)>, subs: Vec<Sub>, stack: Vec<(u32, Ty)>, /** Per loop around here with a test that comes at its end: where that is in `old`, and the label of the body. `ends`: where loops end. */ tops: Vec<(u32, u32, u32)>, ends: Vec<u32>, /** Loops that `finish` turns, and those of them around here. */ turns: Vec<Turn>, turned: Vec<Turn>, args: Vec<Arg>, dead: bool, /** The last code was `nowhere`: what is known at its end is not so where it jumped to. */ lost: bool, took: u32, calls: u32, /** What callees brought to it. */ frame: u32, out: Body, to: Vec<u32>, /// Of an instruction of the result: calls before it << 8 | loops around it.
     deep: Vec<u32>, open: Vec<u32>, /** See `home`: a local of the body that is copied, and what it is here. */ homes: Vec<(u32, u32)>,
     // See `split` and `values`.
     acc: Vec<Acc>, cops: Vec<Cop>, /** What is written, in order: a local, and if that is in memory where in it and as what type, or `NONE`: anywhere. */ sets: Vec<(u32, u32, Ty)>, lsets: Vec<(u32, u32)>, pos: Vec<u32>, parts: Vec<Part>, first: Vec<u32>, /** When a local got a part last, or stayed whole. */ when: Vec<u32>, split: bool,
@@ -376,6 +378,7 @@ impl Inl {
     fn wild(&mut self) { if self.s.sets.last().is_none_or(|x| x.0 != NONE) { self.s.sets.push((NONE, 0, NONE)); } }
     fn set(&mut self, l: u32, v: Ref) { self.u(v); self.s.sets.push((l, 0, NONE)); self.put(op::SET, 0, 0, l, v); }
     fn copy(&mut self, op: u8, x: u16, t: Ty, d: (Ref, u32), s: (Ref, u32)) {
+        if !self.s.huge && (rk(d.0) == ADDR || rk(s.0) == ADDR) { self.s.huge = self.g.layout(t).size as u64 * if op == op::FILL { s.1 as u64 } else { 1 } >= large::BIG as u64; }
         if op == op::COPY && (rk(d.0) == ADDR || rk(s.0) == ADDR) {
             let l = |r: Ref| if rk(r) == ADDR { ri(r) as u32 } else { NONE };
             self.s.cops.push(Cop { d: l(d.0), doff: d.1, s: l(s.0), soff: s.1, ty: t, at: 0 });
@@ -775,7 +778,7 @@ impl Inl {
             },
             None => Some((i.a, t::UNIT)),
         } };
-        if b.extra[x] & CCALL != 0 { if let Some(d) = self.few(b, w, n) { return (d, none); } }
+        if b.extra[x] & CCALL != 0 { if let Some(d) = self.few(b, w, n).or_else(|| self.set_all(b, w, n)) { return (d, none); } }
         if let Some((f, t)) = to { if !self.s.stack.contains(&(f, t)) { if let Some(k) = self.callee(f, t) {
             if self.fits(f, k, told.is_some() && !gc.is_some_and(|c| c.0 == FCALL || c.0 == FCALLM)) { self.s.frame += k.frame; if g.old.making && t != t::UNIT && f >= NBF && f & CLOF == 0 { self.keep_code(f, t); } return self.take(b, w, n, f, t, k, skip, meta, gret, depth, if k.track { told } else { None }); }
         } } }
@@ -1905,7 +1908,7 @@ impl Inl {
         s.nots = false; s.brs.clear();
         (s.place, s.here, s.track, s.lib) = (0, false, b.track, b.lib);
         s.base = 0; s.split = self.opt.has(crate::opt::SPLIT); s.known = self.opt.has(crate::opt::VALUES); s.cse = self.opt.has(crate::opt::CSE); s.jump = self.opt.has(crate::opt::JUMPS); s.lift = self.opt.has(crate::opt::LOOPS);
-        (s.dead, s.took, s.calls, s.frame, s.vecs, s.large) = (false, 0, 0, 0, false, false);
+        (s.dead, s.took, s.calls, s.frame, s.vecs, s.large, s.huge) = (false, 0, 0, 0, false, false, false);
         s.subs.resize(b.locals.len(), Sub { r: NOREF, off: 0, ty: NONE, mem: false });
         // Locals of the fn itself keep their numbers, which `params` has.
         let g = self.g;
@@ -1931,7 +1934,9 @@ impl Inl {
         }
         self.expand(b, None, 0, 0);
         if self.s.vecs && self.s.split { self.merge(b.params); }
+        if self.s.huge && self.s.split { self.constants(b.params); }
         if self.s.large && self.s.split { self.chain(b.params); }
+        if self.s.huge && self.s.split { self.passed(b.params); }
         self.s.still.clear();
         if self.s.cse || self.s.lift {
             for &p in b.params {
@@ -2203,6 +2208,8 @@ impl Inl {
         o.info = (rets == 1 && o.insts[o.info as usize + 1..].iter().all(|i| i.op == op::NOP)) as u32 * SINGLE | does;
         let mut frame = 0;
         for l in &mut o.locals { if l.start == u32::MAX { l.start = 0; } if l.flags & MEM != 0 && l.end != 0 && l.ty != NONE { frame += g.layout(l.ty).size; } }
+        // What is passed has room at the caller already.
+        for &p in &o.params { if p >> 30 == PM_PTR { let z = g.layout(o.locals[(p & 0x3fff_ffff) as usize].ty).size; if z > FRAME { frame -= z; } } }
         o.frame = frame;
     }
 }
