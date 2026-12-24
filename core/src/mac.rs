@@ -231,6 +231,24 @@ impl G {
     }
 }
 
+impl G {
+    /// Where among the tokens `l`, which a macro made of the item at `p`, the item of the same kind and name begins.
+    #[cold]
+    fn same_item(&self, mut p: u32, l: &[u32]) -> Option<usize> {
+        let kind = |t: u32| matches!(t & 63, k::KW | k::IDENT) && matches!(t >> 6, s::STRUCT | s::ENUM | s::UNION | s::FN);
+        while !kind(self.tok(p)) { if self.tok(p) & 63 == k::EOF { return None; } p += if opens(self.tok(p)) { self.tok(p) >> 6 } else { 0 } + 1; }
+        let what = [self.tok(p), self.tok(p + 1)];
+        let (mut i, mut begin) = (0, 0);
+        while i + 1 < l.len() {
+            if l[i..i + 2] == what { return Some(begin); }
+            let t = l[i];
+            i += if opens(t) { t >> 6 } else { 0 } as usize + 1;
+            if t & 63 == k::LC || t & 63 == k::SEMI { begin = i; }
+        }
+        None
+    }
+}
+
 /// What the lexer reports as an identifier before a `!` is one.
 #[inline]
 pub fn norm(t: u32) -> u32 { if t & 63 == k::MACID { t - k::MACID + k::IDENT } else { t } }
@@ -394,6 +412,8 @@ impl Skim<'_> {
                 k::IDENT if self.t(q + 1) == k::COLON => self.bounds(q + 2),
                 _ => self.ty(q, false),
             };
+            // `Box<Trait + Send>` without `dyn`
+            if self.t(q) == k::PLUS { q = self.bounds(q + 1); }
             if self.t(q) == k::COMMA { q += 1; } else if !matches!(self.t(q), k::GT | k::SHR | k::GE | k::SHREQ) { fail(q, "expected `,` or `>`"); }
         }
         self.gt(q)
@@ -617,6 +637,10 @@ impl G {
     }
     /// Without `+`.
     pub fn skip_ty(&self, q: u32) -> u32 { Skim { g: self, half: false, eq: false, halfo: false, cmp: false }.ty(q, false) }
+    /// The end of the path of an expression at `q`.
+    pub fn skip_path(&self, q: u32) -> u32 { Skim { g: self, half: false, eq: false, halfo: false, cmp: false }.path(q, false) }
+    /// The end of the pattern at `q`, without alternatives.
+    pub fn skip_pat(&self, q: u32) -> u32 { Skim { g: self, half: false, eq: false, halfo: false, cmp: false }.pat(q, false) }
     pub fn skip_expr(&self, q: u32) -> u32 { Skim { g: self, half: false, eq: false, halfo: false, cmp: false }.expr(q, false) }
     /// The end of the match arm at `q`, which is cut out, with its comma.
     pub fn skip_arm(&self, q: u32, end: u32) -> u32 {
@@ -1608,15 +1632,28 @@ impl X<'_> {
     fn bang(&mut self, m: &Macro, call: u32, open: u32) -> (u32, u32) {
         if m.native != Native::Bang { fail(call, format!("expected macro, found {} `{}`", if m.native == Native::Derive { "derive macro" } else { "attribute macro" }, self.g.name(m.name))); }
         let l: Vec<u32> = (open + 1..open + (self.g.tok(open) >> 6)).collect();
-        self.foreign(m, call, &[], &l)
+        self.foreign(m, call, &[], &l, None)
     }
     /// What the program of `m` makes of the tokens at `a` (arguments of an attribute) and `b`: the first token of the expansion and its end.
-    pub fn foreign(&mut self, m: &Macro, call: u32, a: &[u32], b: &[u32]) -> (u32, u32) {
+    /// `front`: an item, and attributes of it that are to be before what the macro makes of it.
+    pub fn foreign(&mut self, m: &Macro, call: u32, a: &[u32], b: &[u32], front: Option<(u32, &[u32])>) -> (u32, u32) {
         if self.depth >= self.g.limit() { fail(call, format!("recursion limit reached while expanding `{}`", self.g.name(m.name))); }
         let r = crate::pm::call(self.g, m, call, a, b, self.place(call), self.first);
         self.begin(call, GLOBAL, 0, &[0]);
-        self.need(r.t.len() as u32);
-        for (t, s) in r.t.iter().zip(&r.s) { self.set(self.pos, *t, crate::pm::side(self.g, call, self.start, a, b, *s)); self.pos += 1; }
+        let (front, before) = front.and_then(|(p, l)| Some((l, self.g.same_item(p, &r.t)?))).unwrap_or((&[], usize::MAX));
+        self.need((r.t.len() + front.len()) as u32);
+        for (i, (t, s)) in r.t.iter().zip(&r.s).enumerate() {
+            if i == before {
+                for (j, q) in front.iter().enumerate() {
+                    let mut t = self.g.tok(*q);
+                    // In a `cfg_attr` there is more between the brackets.
+                    if opens(t) { t = t & 63 | (front.iter().position(|x| *x == q + (t >> 6)).unwrap() - j << 6) as u32; }
+                    self.set(self.pos, t, crate::pm::side(self.g, call, self.start, front, &[], crate::pm::SITES + j as u32));
+                    self.pos += 1;
+                }
+            }
+            self.set(self.pos, *t, crate::pm::side(self.g, call, self.start, a, b, *s)); self.pos += 1;
+        }
         crate::pm::note_edition(self.g, m, self.start, self.pos, call);
         self.done(1)
     }

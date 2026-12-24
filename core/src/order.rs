@@ -59,6 +59,8 @@ impl<'g> Walk<'g> {
     fn leads(&mut self) {
         let g = self.g;
         self.names.resize(g.syms.count(), false);
+        // Another crate may give one a new name.
+        if !self.begun { g.names.each(|e| { let sym = e.key as u32 - 1; if sym & (EXT | SCOPE | MACSYM) == MACSYM && di(e.ty) < g.mac.defs.len() && g.mac.defs[di(e.ty)].native.foreign() { self.names[(sym & !MACSYM) as usize] = true; } }); }
         for d in (0..g.mac.defs.len()).map(|i| &g.mac.defs[i]) { if d.native.foreign() { self.names[d.name as usize] = true; } }
         loop {
             let mut more = false;
@@ -67,7 +69,11 @@ impl<'g> Walk<'g> {
                 let old; let new;
                 let (m, native) = if i < g.mac.defs.len() { old = g.mac.defs[i]; ((old.name, old.open), old.native) } else { new = g.mac_of(i); ((new.name, new.open), new.native) };
                 if native != Native::No || self.names[m.0 as usize] || m.1 == 0 || g.core.0 != 0 && g.crate_at(m.1).root == g.core.0 { continue; }
-                if self.any(m.1, m.1 + (g.tok(m.1) >> 6)) { self.names[m.0 as usize] = true; more = true; }
+                let mut end = m.1 + (g.tok(m.1) >> 6);
+                // `macro m(..) { .. }`
+                if g.tok(end + 1) & 63 == k::LC { end += 1 + (g.tok(end + 1) >> 6); }
+                // One that defines macros is to be called as well: they may be given names of foreign ones.
+                if self.any(m.1, end) || (m.1..end).any(|q| g.tok(q) == tok(k::MACID, s::MACRO_RULES)) { self.names[m.0 as usize] = true; more = true; }
             }
             if !more { return; }
         }
