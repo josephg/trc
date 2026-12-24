@@ -1263,6 +1263,9 @@ impl<'g> Collect<'g> {
         let mut q = self.p + 1;
         while q < end {
             let t = g.tok(q);
+            // What `cfg` leaves out is not called.
+            if t == k::HASH && g.tok(q + 1) & 63 == k::LB { let (start, r) = item_attrs(g, q); q = if r & OFF != 0 { g.skip_item(start) } else { start }; if r & OFF != 0 { continue; } }
+            let t = g.tok(q);
             if matches!(g.tok(q - 1) & 63, k::LC | k::RC | k::RB | k::SEMI) && at_mac(g, q) && t != tok(k::MACID, s::MACRO_RULES) { let f = x.find(q); if x.held(f) { return true; } q = f.2; continue; }
             q += if opens(t) { t >> 6 } else { 0 } + 1;
         }
