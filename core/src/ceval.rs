@@ -50,6 +50,8 @@ fn settle(g: &G) {
     loop { let l = std::mem::take(&mut *g.declared.lock().unwrap()); if l.is_empty() { return; } for c in l { need(g, c as usize); } }
 }
 thread_local! { /** The last error was one of an initialiser that ran. */ static RAN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
+/// Has one failed that ran, since this was asked?
+pub fn ran() -> bool { RAN.replace(false) }
 /// Evaluates const `c` of an impl. If that fails, only what uses it fails too.
 fn quiet(g: &G, c: usize) {
     RAN.set(false);
@@ -123,7 +125,7 @@ fn shown(g: &G, b: &mut Body) -> Ir<'static> {
     let _shown = Shown(crate::glob::show(true));
     k.instance(g, g.intern_tuple(&[]), Box::leak(Box::default()))
 }
-struct Shown(bool);
+pub struct Shown(pub bool);
 impl Drop for Shown { fn drop(&mut self) { crate::glob::show(self.0); } }
 thread_local! { static BUSY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
 /// Does this thread run a constant?
@@ -905,6 +907,7 @@ impl Vm<'_> {
         let mut own = Box::new(Own::default());
         let _shown = Shown(crate::glob::show(true));
         let ir = if fun.np == 0 && !k.late { k } else { let own: &'static mut Own = unsafe { &mut *(&mut *own as *mut Own) }; k.instance(g, if fun.np == 0 { g.intern_tuple(&[]) } else { args }, own) };
+        if ir.deadb && f >= g.base.fns { ir.required(g); }
         let c = std::rc::Rc::new((Code::new(g, ir), own));
         self.codes.insert((f, args), c.clone());
         c

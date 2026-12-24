@@ -352,6 +352,8 @@ pub struct G {
     pub lang: Phase<[u32; LANGS.len()]>,
     /// The first fn without text of this crate, see `Func::derived`.
     pub dfn0: Phase<u32>,
+    /// See `mention::strict`; what fns say that are not kept.
+    pub strict: Phase<bool>, pub said: Mutex<HashMap<u32, Vec<crate::mention::Item>>>,
 
     /// Is there any impl of `Drop`? If not, no table or list about drops is ever touched.
     pub dr: Phase<bool>,
