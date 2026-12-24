@@ -59,7 +59,7 @@ pub fn natives(g: &G, soname: &dyn Fn(&[u8]) -> Option<String>) -> (Vec<String>,
     }
     (out, stat)
 }
-fn no_static(n: &str) -> ! { fail(0, format!("could not find native static library `{n}`: `lib{n}.a` is not in a directory given by `-L`")) }
+fn no_static(n: &str) -> ! { fail(0, format!("could not find native static library `{n}`, perhaps an -L flag is missing? There is no `lib{n}.a` in the directories that it gives")) }
 /// The static libraries of a library must be there when it is made, though only a program needs them.
 pub fn statics(g: &G) { for (n, k) in own_libs(g) { if k == STATIC && !crate::image::DIRS.lock().unwrap().iter().any(|d| std::path::Path::new(&format!("{d}/lib{n}.a")).is_file()) { no_static(&n); } } }
 /// Where fn or static `f` of ours is that a C library asks for.

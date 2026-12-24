@@ -39,6 +39,7 @@ impl Fx<'_> {
     #[inline(never)]
     fn rebound(&mut self, name: u32, i: usize) -> E {
         if i < self.alt_lo || self.again.contains(&name) { let m = format!("identifier `{}` is bound more than once in the same pattern", self.g.name(name)); self.err(m); }
+        self.same_mode(name);
         self.again.push(name);
         self.vars[self.scope[name as usize] as usize - 1]
     }

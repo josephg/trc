@@ -963,7 +963,10 @@ pub fn define(g: &G, name: u32, q: u32, at: u32, depth: u32) -> Macro {
     if p == end { fail(q, "macros must contain at least one rule"); }
     while p < end {
         let mut d = Def_ { g, arm: Def_::new_arm(), uses: vec![] };
-        if !matches!(g.tok(p) & 63, k::LP | k::LB | k::LC) { fail(p, "expected macro matcher"); }
+        if !matches!(g.tok(p) & 63, k::LP | k::LB | k::LC) {
+            let kind = [("attr", "macro_attr", "attributes"), ("derive", "macro_derive", "derives")].into_iter().find(|x| g.tok(p) & 63 == k::IDENT && g.name(g.tok(p) >> 6) == x.0);
+            fail(p, match kind { None => "expected macro matcher".into(), Some(x) if g.feature(x.1) => format!("unsupported: `macro_rules!` {}", x.2), Some(x) => format!("`macro_rules!` {} are unstable", x.2) });
+        }
         let e = p + (g.tok(p) >> 6);
         d.matcher(p + 1, e, &mut vec![]);
         d.arm.ops.push(Op::End);
@@ -1282,7 +1285,7 @@ impl<'g> X<'g> {
     }
     fn real(&self, m: *const Macro, q: u32) -> (*const Macro, u32, u32) { (if !m.is_null() && unsafe { &*m }.native == Native::Item && self.g.name(unsafe { &*m }.name) != "iter" { self.builtin(q, unsafe { &*m }.name) } else { m }, q, q + 2) }
     #[cold]
-    fn builtin(&self, q: u32, name: u32) -> *const Macro { match self.g.names.get(CORE, MACSYM | match self.g.name(name) { "const_format_args" => self.g.syms.find("format_args").unwrap(), "asm" => self.g.syms.find("__asm").unwrap(), "naked_asm" => self.g.syms.find("__naked_asm").unwrap(), "global_asm" => self.g.syms.find("__global_asm").unwrap(), _ => name }).ty { 0 => { if self.g.name(name) == "quote" { crate::realstd::want("<quote>"); } fail(q, format!("unsupported: macro `{}`", self.g.name(name))) } x => self.g.mac_of(di(x)) } }
+    fn builtin(&self, q: u32, name: u32) -> *const Macro { match self.g.names.get(CORE, MACSYM | match self.g.name(name) { "const_format_args" => self.g.syms.find("format_args").unwrap(), "asm" => self.g.syms.find("__asm").unwrap(), "naked_asm" => self.g.syms.find("__naked_asm").unwrap(), "global_asm" => self.g.syms.find("__global_asm").unwrap(), _ => name }).ty { 0 => { if self.g.name(name) == "quote" { crate::realstd::want("<quote>"); } self.no_macro(q, self.g.name(name)) } x => self.g.mac_of(di(x)) } }
     pub fn missing(&self, q: u32) -> ! {
         let n = self.g.name(self.g.tok(q) >> 6);
         if matches!(n, "format" | "vec" | "thread_local" | "offset_of" | "addr_of" | "addr_of_mut" | "pin" | "ready") { fail(q, format!("unsupported: macro `{n}!`")); }
@@ -1313,11 +1316,18 @@ impl<'g> X<'g> {
     }
 
     // ------------------------------------------------------------ matching
+    /// The macro `name` of the library, called or named at `call`, is one that we do not have.
+    #[cold]
+    fn no_macro(&self, call: u32, name: &str) -> ! {
+        let feature = match name { "log_syntax" | "trace_macros" | "test_binder_constraints" => name, "gca" => "gca_min_const_items", "view_type" => "view_type_macro", _ => "" };
+        if feature.is_empty() || self.g.feature(feature) { fail(call, format!("unsupported: macro `{name}`")); }
+        fail(call, format!("use of unstable library feature `{feature}`: `{name}!` is not stable"))
+    }
     /// Expands the call of `m` at `call` with the arguments in the brackets at `open`: first token and end.
     fn expand(&mut self, m: &Macro, call: u32, open: u32) -> (u32, u32) {
         // The closure itself, which sees where it is.
         if m.native == Native::Item && self.g.name(m.name) == "iter" { return (open + 1, open + (self.g.tok(open) >> 6)); }
-        if m.native == Native::Item { fail(call, format!("unsupported: macro `{}`", self.g.name(m.name))); }
+        if m.native == Native::Item { self.no_macro(call, self.g.name(m.name)); }
         if m.native != Native::No { return if m.native.foreign() { self.bang(m, call, open) } else { self.native(m.native, call, open) }; }
         let (s, e) = (open + 1, open + (self.g.tok(open) >> 6));
         self.far = call;
@@ -1932,6 +1942,9 @@ impl X<'_> {
     }
 }
 
+/// What an item says that has no `;` behind the token that it tells, see `G::no_semi`.
+pub const NO_SEMI: &str = "no `;`";
+
 /// Name, opening bracket and position after the `macro_rules!` at `p`.
 pub fn rules(g: &G, p: u32) -> (u32, u32, u32) {
     let n = g.tok(p + 2);
@@ -2041,9 +2054,21 @@ impl G {
     fn raw_name(&self, q: u32) -> bool { let q = self.srcpos(q); q != NONE && self.src[self.offset(q)..].starts_with(b"r#") }
     /// The position in the source that the token at `q` comes from, or of the outermost call if it was written in a macro.
     pub fn srcpos(&self, q: u32) -> u32 { if q == NONE { q } else { self.root(q, 0) } }
+    /// There is no `;` behind `q`: that is missed at the end of the first line behind which an item or nothing more comes.
+    #[cold]
+    fn no_semi(&self, mut q: u32) -> u32 {
+        let ends = |q: u32| {
+            let t = self.tok(q);
+            matches!(t & 63, k::EOF | k::RC | k::HASH) || t & 63 == k::KW && matches!(t >> 6, s::CONST | s::FN | s::LET | s::STATIC | s::STRUCT | s::ENUM | s::TYPE | s::TRAIT | s::IMPL | s::USE | s::MOD | s::PUB | s::EXTERN)
+        };
+        let line = |q: u32| self.place(self.srcpos(q)).0;
+        while !(ends(q) && (self.tok(q) == k::EOF || line(q) != line(q - 1))) { q += if opens(self.tok(q)) { self.tok(q) >> 6 } else { 0 } + 1; }
+        q
+    }
     /// Moves the error to the source: `tok` to the outermost call, `at` to where a macro of this crate has the token, if one does.
     #[cold]
     pub fn blame(&self, e: &mut CompileError) {
+        if e.msg == NO_SEMI { *e = CompileError { tok: self.no_semi(e.tok), msg: "expected `;`".into(), at: None }; }
         let q = e.tok;
         e.tok = self.srcpos(q);
         if e.at.is_some() || q == NONE { return; }

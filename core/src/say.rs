@@ -107,6 +107,31 @@ impl Fx<'_> {
     pub(super) fn before(&self, q: u32) -> u32 { (1..q).rev().find(|q| self.g.tok(*q) & 63 != k::NTC).unwrap_or(q) }
     /// The first token from `q` on that is not the mark in front of what a macro was given.
     pub(super) fn past_marks(&self, mut q: u32) -> u32 { while self.g.tok(q) & 63 == k::NTO { q += 1; } q }
+    /// `name` is bound at the cursor as it was in an alternative before: `ref`, `mut`, both or none in all of them?
+    #[cold]
+    pub(super) fn same_mode(&self, name: u32) {
+        let g = self.g;
+        let at = self.p - 1;
+        if at >= crate::X0 || g.tok(at) != tok(k::IDENT, name) { return; }
+        let mode = |q: u32| { let m = g.tok(q - 1) == kw(s::MUT); (m, g.tok(q - 1 - m as u32) == kw(s::REF)) };
+        for q in (at.saturating_sub(200)..at).rev() {
+            if g.tok(q) & 63 == k::EOF || g.tok(q) == kw(s::MATCH) || g.tok(q) == kw(s::LET) { return; }
+            if g.tok(q) != g.tok(at) || matches!(g.tok(q + 1), k::COLON | k::PATH) || matches!(g.tok(q + 1) & 63, k::LP | k::LC) { continue; }
+            if mode(q) != mode(at) { fail(at, format!("variable `{}` is bound inconsistently across alternatives separated by `|`", g.name(name))); }
+            return;
+        }
+    }
+    /// What begins like an item at `q`, in a body, is none.
+    #[cold]
+    pub(super) fn no_item_here(&self, q: u32) -> ! {
+        let next = self.g.tok(q + 1);
+        self.err(match self.g.tok(q) {
+            t if t == kw(s::UNSAFE) && next & 63 == k::LIFE => "a block label is not supported behind `unsafe`: it belongs in front of it",
+            t if t == kw(s::PUB) && matches!(next & 63, k::RC | k::EOF) => "visibility `pub` is not followed by an item",
+            t if t == kw(s::PUB) && next & 63 == k::IDENT => "missing `struct`, `enum`, `fn` or the like behind `pub`",
+            _ => "unsupported: an item that a macro makes in a fn",
+        })
+    }
     /// Neither a field nor a method is behind the `.` before the cursor.
     #[cold]
     pub(super) fn no_member(&self, ty: Ty) -> ! {

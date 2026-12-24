@@ -126,6 +126,7 @@ pub fn other(g: &G, p: u32, end: u32, r: &mut u32) {
         if n == "lint" || registered(g, g.tok(first)) { return g.needs(p, crate::mac::TOOL); }
         // `core::prelude::v1::derive`: as if it were there without the path.
         if let Some((q, m)) = lib_path(g, p, end) { if (m.is_empty() && g.writes("derive_macro_global_path") || m.starts_with("prelude")) && matches!(g.name(g.tok(q) >> 6), "derive" | "test" | "bench" | "global_allocator" | "cfg_eval") { return attr(g, q, end, r); } }
+        if matches!(n, "core" | "std") && g.tok(first + 1) == k::PATH && g.name(g.tok(first + 2) >> 6) == "contracts" && !g.feature("contracts") { return refuse(g, end, p, "use of unstable library feature `contracts`"); }
         if matches!(n, "core" | "std") { refuse(g, end, p, "unsupported: this path to an attribute of the library"); return; }
         if *g.mac.procs { *r |= PROC; return; }
         refuse(g, end, p, format!("cannot find `{n}`, of which an attribute is used here")); return;
@@ -502,6 +503,32 @@ pub fn lints(g: &G, p: u32, end: u32) {
         q += 1;
     }
 }
+/// The `kind = ".."` of a `link` at `q` is none that we have.
+#[cold]
+fn no_link_kind(g: &G, q: u32, kind: &[u8]) -> ! {
+    let kind = String::from_utf8_lossy(kind);
+    let elf = g.target.is_unix() && g.target.os != "macos";
+    fail(q, match &kind[..] {
+        "link-arg" if !g.feature("link_arg_attribute") => "link kind `link-arg` is unstable".into(),
+        "raw-dylib" if elf && !g.feature("raw_dylib_elf") => "link kind `raw-dylib` is unstable on ELF platforms".into(),
+        "raw-dylib" if !elf => "link kind `raw-dylib` is only supported on Windows targets".into(),
+        "link-arg" | "raw-dylib" => format!("unsupported: link kind `{kind}`"),
+        _ => format!("malformed `link` attribute: there is no kind `{kind}`"),
+    })
+}
+impl G {
+    /// The constants `a`, which came first, and `b` are both `#[global_allocator]`.
+    #[cold]
+    fn two_allocators(&self, a: u32, b: u32) -> ! {
+        let name = |c: u32| { let root = self.crate_of(self.consts[c as usize].module); if root == *self.root { None } else { self.crates.iter().find(|x| x.root == root).map(|x| &x.name[..]) } };
+        let m = match (name(a), name(b)) {
+            (None, None) => "cannot define multiple global allocators".into(),
+            (Some(x), None) | (None, Some(x)) => format!("the `#[global_allocator]` in this crate conflicts with global allocator in: {x}"),
+            (Some(x), Some(y)) => format!("the `#[global_allocator]` in {x} conflicts with global allocator in: {y}"),
+        };
+        fail(self.consts[(if name(b).is_none() { b } else { a }) as usize].tok - 1, m)
+    }
+}
 /// What to say of the attribute `n`, which we do not have: without its feature nobody has it.
 #[cold]
 fn missing(g: &G, n: &str) -> String {
@@ -583,7 +610,7 @@ fn link(g: &G, p: u32, end: u32) {
         }
         if g.tok(q) & 63 != k::IDENT || !matches!(n, "name" | "kind" | "modifiers" | "wasm_import_module") { fail(q, "unsupported argument of `link`"); }
         let v = str_bytes(g.lit(value(g, q, end)), 0);
-        if n == "name" { name = Some(v); } else if n == "wasm_import_module" { wasm = true; } else if n == "kind" { kind = crate::link::kind(std::str::from_utf8(&v).unwrap_or("")).unwrap_or_else(|| fail(q, "unsupported: kind of library")); }
+        if n == "name" { name = Some(v); } else if n == "wasm_import_module" { wasm = true; } else if n == "kind" { kind = crate::link::kind(std::str::from_utf8(&v).unwrap_or("")).unwrap_or_else(|| no_link_kind(g, q, &v)); }
         q += 3;
         if q < end - 1 { if g.tok(q) != k::COMMA { fail(q, "expected `,`"); } q += 1; }
     }
@@ -835,7 +862,7 @@ impl G {
         let rank = |f: u32| { let (m, old) = if f & OWN != 0 { (self.consts[(f & !OWN) as usize].module, f & !OWN < self.base.consts) } else { (self.fns[f as usize].module, f < self.base.fns) }; if old { let r = Some(self.crate_of(m)); weak.iter().position(|w| *w == r).map_or(0, |i| i + 1) } else { 0 } };
         for pass in 0..3 { if pass != 0 && weak[pass - 1].is_none() { continue; } for &(f, lit) in l.iter() {
             if pass != rank(f) { continue; }
-            if lit == ALLOCATOR { if self.galloc.swap(f & !OWN, Relaxed) != 0 { fail(self.consts[(f & !OWN) as usize].tok - 1, "cannot define multiple global allocators"); } self.old.mask.fetch_or(crate::pre::GALLOC, Relaxed); continue; }
+            if lit == ALLOCATOR { let old = self.galloc.swap(f & !OWN, Relaxed); if old != 0 { self.two_allocators(old, f & !OWN); } self.old.mask.fetch_or(crate::pre::GALLOC, Relaxed); continue; }
             if f & OWN != 0 {
                 let x = self.consts.at((f & !OWN) as usize);
                 if x.import != 0 { if known { } else if x.import & OWN != 0 { lits.insert(f, lit | LINK); } else { x.import = lit | LINK; } continue; }
