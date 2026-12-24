@@ -12,8 +12,16 @@ const LONG: usize = 40; const DEEP: usize = 8; const FULL: usize = 2000;
 /// How a value travels: in two registers or one, not at all, by address, or that depends on the types.
 #[derive(Clone, Copy, PartialEq)]
 enum Class { Fat, One(Ty), Unit, Mem, Open }
-fn class(g: &G, t: Ty) -> Class {
-    if mods(t) == 0 && !g.plain(t) { return Class::Open; }
+/// May `t` have no size, where the parameters in `rlx` may have none?
+fn open_base(g: &G, rlx: Option<u64>, t: Ty) -> bool {
+    let Some(mask) = rlx.filter(|_| mods(t) == 0) else { return false };
+    if t.wrapping_sub(t::PARAM0) < t::NPARAM { return t - t::PARAM0 < 64 && mask >> (t - t::PARAM0) & 1 != 0; }
+    if t >= t::NPRIM && g.tail(t) == OPEN_TAIL { return open_base(g, rlx, g.tail_type(t)); }
+    g.open_proj(t)
+}
+/// `rlx`: only in a body for arguments without a size, where pointers to these parameters, and to associated types that may have none, are thin or fat.
+fn class(g: &G, rlx: Option<u64>, t: Ty) -> Class {
+    if mods(t) == 0 && !g.plain(t) || rlx.is_some() && mods(t) != 0 && open_base(g, rlx, g.deref(t).1) { return Class::Open; }
     let u = g.inner(t);
     if mods(u) != 0 { return if g.is_fat(u) { Class::Fat } else { Class::One(u) }; }
     if g.layout(u).kind != 0 { Class::One(u) } else if g.is_unit(u) { Class::Unit } else { Class::Mem }
@@ -24,7 +32,7 @@ enum Arg { Val(Ref), At(Ref, u32, Ty), Open(Ref) }
 /// The body that is copied: its types, what its locals from `l0` on are here if something else, and the first of its instructions in `map`.
 struct From<'a> { k: &'a Kept, lt: &'a [Ty], subs: &'a [Ref], l0: u32, b0: u32, m0: usize, /** Loops around it. */ depth: u8, /** The token that its panics tell, or 0. */ place: u32, /** That, or else where they are, is not told in place of the caller, see `HERE`. */ here: bool, sret: Ref, gret: bool }
 #[derive(Default)]
-pub struct Flat { b: Body, map: Vec<Ref>, stack: Vec<u32>, took: u32, track: bool, lib: u8, /** That of the body which all of it goes into. */ own: u8 }
+pub struct Flat { b: Body, map: Vec<Ref>, stack: Vec<u32>, took: u32, track: bool, lib: u8, /** That of the body which all of it goes into. */ own: u8, /** See `class`. */ rlx: Option<u64> }
 
 impl From<'_> {
     fn ty(&self, g: &G, t: Ty) -> Ty { if t == NONE { t } else { res(g, self.lt, t) } }
@@ -47,7 +55,7 @@ impl Flat {
         let l = ri(v);
         if self.b.locals[l].flags & (MEM | PAIR) == 0 && (l == 0 || self.b.locals[l - 1].flags & PAIR == 0) { return Some(v); }
         let t = self.b.locals[l].ty; let t = if t == NONE { t::USIZE } else { t };
-        if class(g, t) == Class::Open { return None; }
+        if class(g, self.rlx, t) == Class::Open { return None; }
         Some(self.fresh(if mods(t) == 0 && g.layout(t).kind == 0 { t::USIZE } else { t }, v, depth))
     }
 
@@ -80,19 +88,19 @@ impl Flat {
                 op::RET | op::RETG if !top => {
                     let (x, y) = (f.r(&self.map, i.a), f.r(&self.map, i.b));
                     if i.op == op::RETG {
-                        let c = class(g, j.ty);
+                        let c = class(g, self.rlx, j.ty);
                         if f.gret { if c != Class::Unit { if f.sret == NOREF { return None; } self.copy(j.ty, f.sret, x); } return Some(result); }
                         result = match c {
-                            Class::Open => return None,
                             Class::Unit => result,
-                            Class::Mem => { if f.sret == NOREF { return None; } self.copy(j.ty, f.sret, x); result }
+                            // Without `GRET` one of unknown class is in memory whatever the types are.
+                            Class::Mem | Class::Open => { if f.sret == NOREF { return None; } self.copy(j.ty, f.sret, x); result }
                             Class::One(t) => (self.put(op::LOAD, 0, t, x, 0), NOREF),
                             Class::Fat => (self.put(op::LOAD, 0, t::USIZE, x, 0), self.put(op::LOAD, 0, t::USIZE, x, g.pw)),
                         };
                     } else if f.gret {
                         if x == NOREF { return Some(result); }
                         if k.ret == NONE || f.sret == NOREF { return None; }
-                        match class(g, f.ty(g, k.ret)) { Class::One(t) => { self.put(op::STORE, 0, t, f.sret, x); } Class::Fat => { self.put(op::STORE, 0, t::USIZE, f.sret, x); self.put(op::STORE, g.pw as u16, t::USIZE, f.sret, y); } _ => return None }
+                        match class(g, self.rlx, f.ty(g, k.ret)) { Class::One(t) => { self.put(op::STORE, 0, t, f.sret, x); } Class::Fat => { self.put(op::STORE, 0, t::USIZE, f.sret, x); self.put(op::STORE, g.pw as u16, t::USIZE, f.sret, y); } _ => return None }
                     } else { result = (x, y); }
                     return Some(result);
                 }
@@ -137,16 +145,19 @@ impl Flat {
     fn call(&mut self, inl: &mut Inl, f: &From, i: &Inst, c: u32, t: Ty, told: Option<At>, depth: u8) -> Option<(Ref, Ref)> {
         let g = inl.g;
         if c < NBF || c & CLOF != 0 || self.stack.len() > DEEP || self.stack.contains(&c) || g.fns[c as usize].of_trait().is_some() || !g.in_lib(g.fns[c as usize].module) { return None; }
-        let k = inl.first(c)?;
+        let (l, rlx) = (g.tuple_of(t), self.rlx);
+        let may = |t: Ty| g.no_size(t) || open_base(g, rlx, t);
+        let mut k = inl.first(c)?;
+        // As `Inl::callee1` does it. The body for arguments without a size is right for others, too.
+        let wide = l.iter().any(|t| may(*t)) || k.open.iter().any(|t| may(g.subst(*t, l)));
+        if wide { k = inl.with(|g, fx| crate::wide_ir(g, c, false, fx))?; if !k.open.is_empty() { return None; } }
         // Who looks at it depends on what it depends on.
         self.lib |= k.lib & (crate::pre::DEPENDS | crate::pre::ASKS);
-        if k.insts.len() > LONG || k.labels.len() > 1 || k.loops.len() > 1 || k.ndrops != 0 || k.deadb || k.late || k.stops || k.cabi || k.stop != 0 || !(k.nodes.is_empty() && k.hops.is_empty() && k.open.is_empty()) { return None; }
+        if k.insts.len() > LONG || k.labels.len() > 1 || k.loops.len() > 1 || k.ndrops != 0 || k.deadb || k.late || k.stops || k.cabi || k.stop != 0 || !(k.nodes.is_empty() && k.hops.is_empty() ) { return None; }
         if !k.insts.last().is_some_and(|i| matches!(i.op, op::RET | op::RETG)) || k.insts.iter().filter(|i| matches!(i.op, op::RET | op::RETG | op::TRAP)).count() != 1 { return None; }
         // Whether a fn checks for overflow goes with it, and `expand` goes by the body that all of this ends up in, not by the caller here.
         if (k.lib ^ self.own) & crate::pre::NOCHK != 0 && k.insts.iter().any(|i| crate::cg::wraps(i.op) != i.op || matches!(i.op, op::SHL | op::SHR)) { return None; }
         if !k.at.is_empty() && k.track && told.is_none() { return None; }
-        let l = g.tuple_of(t);
-        if l.iter().any(|t| g.no_size(*t)) { return None; }
         let b = &self.b;
         let was = (b.insts.len(), b.extra.len(), b.locals.len(), b.bigs.len(), b.gcalls.len(), b.gargs.len(), b.at.len(), self.map.len());
         self.stack.push(c);
@@ -156,7 +167,8 @@ impl Flat {
         if r.is_none() { let b = &mut self.b; b.insts.truncate(was.0); b.extra.truncate(was.1); b.locals.truncate(was.2); b.bigs.truncate(was.3); b.gcalls.truncate(was.4); b.gargs.truncate(was.5); b.at.truncate(was.6); return None; }
         self.took += 1; self.lib |= k.lib & crate::pre::OPT;
         // It takes pointers to these for thin.
-        for t in l { if mods(*t) == 0 && *t >= t::NPRIM && !matches!(g.tys[*t as usize], Tk::Param(_)) && g.tail(*t) == OPEN_TAIL { let o = self.b.open.get_mut(); if !o.contains(t) { o.push(*t); } } }
+        let mut thin = |t: Ty| if mods(t) == 0 && t >= t::NPRIM && !matches!(g.tys[t as usize], Tk::Param(_)) && (g.tail(t) == OPEN_TAIL || g.open_proj(t)) { let o = self.b.open.get_mut(); if !o.contains(&t) { o.push(t); } };
+        if !wide { l.iter().for_each(|t| thin(*t)); k.open.iter().for_each(|t| thin(g.subst(*t, l))); }
         r
     }
     #[allow(clippy::too_many_arguments)]
@@ -170,7 +182,7 @@ impl Flat {
             let r = f.r(&self.map, e[2 + j]); let r = self.now(g, r, depth)?;
             let t = if i.op == op::CALLG { e[2 + na + j] } else { NONE };
             if t == NONE { args.push(Arg::Val(r)); continue; }
-            match class(g, f.ty(g, t)) { Class::Fat => args.extend([Arg::At(r, 0, t::USIZE), Arg::At(r, g.pw, t::USIZE)]), Class::One(t) => args.push(Arg::At(r, 0, t)), Class::Unit => {} Class::Mem => args.push(Arg::Val(r)), Class::Open => args.push(Arg::Open(r)) }
+            match class(g, self.rlx, f.ty(g, t)) { Class::Fat => args.extend([Arg::At(r, 0, t::USIZE), Arg::At(r, g.pw, t::USIZE)]), Class::One(t) => args.push(Arg::At(r, 0, t)), Class::Unit => {} Class::Mem => args.push(Arg::Val(r)), Class::Open => args.push(Arg::Open(r)) }
         }
         let sret = { let r = f.r(&self.map, e[1]); self.now(g, r, depth)? };
         let l0 = self.b.locals.len() as u32; let b0 = self.b.bigs.len() as u32;
@@ -184,13 +196,15 @@ impl Flat {
             // On wasm what is passed on as a constant would be taken for one of 32 bits.
             if y.flags & MEM == 0 && y.last_mod == 0 && !(g.pw == 4 && matches!(rk(v), IMM | BIG)) { subs[l] = v; } else { s.put(op::SET, 0, 0, l0 + l as u32, v); if y.last_mod == 0 { s.b.locals[l0 as usize + l].last_mod = s.b.insts.len() as u32; } }
         };
-        if k.sret != NOREF { if sret == NOREF { return None; } give(self, &mut subs, ri(k.sret), sret); }
+        // One whose result may be in registers has it for nothing if it is.
+        if sret != NOREF { if k.sret != NOREF { give(self, &mut subs, ri(k.sret), sret); } }
+        else if k.sret != NOREF && (k.ret == NONE || !matches!(class(g, self.rlx, res(g, &lt, k.ret)), Class::One(_) | Class::Fat | Class::Unit)) { return None; }
         for &p in k.params {
             let l = (p & !PARAMT) as usize; let d = mk(ADDR, l0 + l as u32); let ty = self.b.locals[l0 as usize + l].ty;
             let mut one = |s: &mut Self| match args.next()? { Arg::Val(r) => Some(r), Arg::At(r, o, t) => Some(s.put(op::LOAD, 0, t, r, o)), Arg::Open(_) => None };
             match p >> 30 {
                 PM_REG => { let v = one(self)?; give(self, &mut subs, l, v); }
-                PM_PTR => match class(g, ty) {
+                PM_PTR => match class(g, self.rlx, ty) {
                     Class::Fat => { let v = one(self)?; self.put(op::STORE, 0, t::USIZE, d, v); let v = one(self)?; self.put(op::STORE, g.pw as u16, t::USIZE, d, v); }
                     Class::One(t) => { let v = one(self)?; self.put(op::STORE, 0, t, d, v); }
                     Class::Unit => {}
@@ -208,28 +222,29 @@ impl Flat {
         // One that is given back: a variable of the caller may change before the result is used, and a constant has no type.
         let ty = if k.ret == NONE { NONE } else { res(g, &lt, k.ret) };
         let mut keep = |v: Ref| if v == NOREF { v } else if rk(v) == LOC && (ri(v) as u32) < l0 { let t = self.b.locals[ri(v)].ty; self.fresh(t, v, depth) }
-            else if g.pw == 4 && matches!(rk(v), IMM | BIG) { let t = if ty == NONE { t::USIZE } else { match class(g, ty) { Class::One(t) => t, _ => t::USIZE } }; self.fresh(t, v, depth) } else { v };
+            else if g.pw == 4 && matches!(rk(v), IMM | BIG) { let t = if ty == NONE { t::USIZE } else { match class(g, self.rlx, ty) { Class::One(t) => t, _ => t::USIZE } }; self.fresh(t, v, depth) } else { v };
         Some((keep(r.0), keep(r.1)))
     }
 }
 impl Inl {
-    /// Body `k` of fn or closure `f` with its small callees in it, if there are any. For instances whose arguments all have a size.
-    pub fn flat(&mut self, f: u32, k: &'static Kept) -> Option<&'static Kept> {
+    /// Body `k` of fn or closure `f` with its small callees in it, if there are any. `wide`: it is the one for arguments without a size.
+    pub fn flat(&mut self, f: u32, k: &'static Kept, wide: bool) -> Option<&'static Kept> {
         let g = self.g;
         if !self.flats { return None; }
         let own = if f & CLOF != 0 { g.clos[(f & !CLOF) as usize].own } else { f };
         if own == NOWN || !g.in_lib(g.fns[own as usize].module) { return None; }
-        let slot = g.done[0].slot(f, NONE);
-        let p = match slot.load(Acquire) { 0 => { let p = match g.old_flat(f) { Some(p) => p.map_or(2, |p| p as *const Kept as usize), None => self.flatten(f, k) }; slot.store(p, Release); p } p => p };
+        let slot = g.done[0].slot(f, if wide { NONE - 1 } else { NONE });
+        let p = match slot.load(Acquire) { 0 => { let p = match g.old_flat(f, wide) { Some(p) => p.map_or(2, |p| p as *const Kept as usize), None => self.flatten(f, k, wide) }; slot.store(p, Release); p } p => p };
         if p == 2 { None } else { Some(unsafe { &*(p as *const Kept) }) }
     }
     #[inline(never)]
-    fn flatten(&mut self, f: u32, k: &'static Kept) -> usize {
+    fn flatten(&mut self, f: u32, k: &'static Kept, wide: bool) -> usize {
         let g = self.g;
         if k.stops || k.stop != 0 || k.cabi || k.late || !k.hops.is_empty() || !k.insts.iter().any(|i| matches!(i.op, op::CALL | op::CALLG)) { return 2; }
         let mut s = self.flatter.take().unwrap_or_default();
         s.b.clear(); s.map.clear(); s.stack.clear(); s.stack.push(f);
         (s.took, s.track, s.lib, s.own) = (0, k.track, k.lib, k.lib);
+        s.rlx = wide.then(|| self.relaxed(f));
         s.b.locals.extend(k.locals.iter().map(|y| Local { ty: if y.ty == NONE { NONE } else { res(g, k.ltres, y.ty) }, ..*y }));
         s.b.bigs.extend(k.bigs); s.b.open.get_mut().extend(k.open);
         s.body(self, &From { k, lt: k.ltres, subs: &[], l0: 0, b0: 0, m0: 0, depth: 0, place: 0, here: false, sret: NOREF, gret: false });

@@ -43,6 +43,9 @@ fn look(g: &G, m: u32, sym: u32, ns: usize, strict: bool, from: u32) -> Seen {
         else if x.globs != 0 { if strict { g.lookup_globs::<true, true>(m, sym, ns, from) } else { g.lookup_globs::<false, true>(m, sym, ns, from) } } else if strict && x.open != 0 { (WAIT, 0) } else { (0, 0) };
     if g.sees(r.1, from) { r } else { (0, 0) }
 }
+/// `sym` at the start of a path that a macro of edition 2015 has written into a crate of another, whose root is `r`.
+#[cold]
+fn first15(g: &G, r: u32, m: u32, sym: u32, ns: usize, strict: bool) -> Seen { match look(g, r, sym, ns, strict, m) { (0, _) if ns == 0 => (match g.outside(m, sym) { 0 => g.global(m, sym), x => x }, 0), x => x } }
 /// `sym`, not qualified, in namespace `ns`.
 fn first(g: &G, m: u32, sym: u32, ns: usize, strict: bool) -> Seen {
     if !matches!(sym, s::CRATE | s::SELF | s::SUPER | s::UNDERSCORE) { if let Some(r) = g.root15(m) { return match look(g, r, sym, ns, strict, m) { (0, _) if ns == 0 => (g.global(m, sym), 0), x => x }; } }
@@ -59,16 +62,17 @@ fn first(g: &G, m: u32, sym: u32, ns: usize, strict: bool) -> Seen {
     }
 }
 fn member(g: &G, x: Def, sym: u32, ns: usize, strict: bool, from: u32) -> Seen {
-    if dk(x) == d::MOD { return look(g, di(x) as u32, sym, ns, strict, from); }
+    if dk(x) == d::MOD { let r = look(g, di(x) as u32, sym, ns, strict, from); return if ns == 1 && matches!(dk(r.0), d::CTOR | d::VARIANT) && g.no_value(r.0, from) { (0, 0) } else { r }; }
     // Variants are as visible as their enum.
-    match g.member(x, sym, ns, from) { r if dk(r) == d::VARIANT => (r, g.adts[g.variants[di(r)].adt as usize].vis), r => (r, 0) }
+    match g.member(x, sym, ns, from) { r if dk(r) == d::VARIANT && ns == 1 && g.no_value(r, from) => (0, 0), r if dk(r) == d::VARIANT => (r, g.adts[g.variants[di(r)].adt as usize].vis), r => (r, 0) }
 }
 /// The module from which the name at `q` in module `m` is seen.
 fn from(g: &G, q: u32, m: u32) -> u32 { if q < crate::load::X0 || !*g.mac.decls { m } else { g.site(q, m) } }
 /// What the path in module `m` that ends with step `i` (+ 1) names: 0 if nothing.
 pub fn path(g: &G, m: u32, i: u32, strict: bool) -> Def {
     let st = g.steps[i as usize - 1];
-    let r = if st.up == 0 { first(g, g.near(st.tok, m, st.sym), st.sym, 0, strict).0 } else {
+    let old = if st.up == 0 || g.steps[st.up as usize - 1].sym == s::UNDERSCORE { g.virt15(m, st.tok) } else { None };
+    let r = if let Some(r) = old { first15(g, r, m, st.sym, 0, strict).0 } else if st.up == 0 { first(g, g.near(st.tok, m, st.sym), st.sym, 0, strict).0 } else {
         let x = path(g, m, st.up, strict);
         if x == 0 || x == WAIT { return x; }
         if st.sym == s::SUPER { if !matches!(g.steps[st.up as usize - 1].sym, s::SUPER | s::SELF) { return 0; } g.up(x) } else { member(g, x, st.sym, 0, strict, from(g, st.tok, m)).0 }
@@ -108,6 +112,10 @@ fn lent_crate(g: &G, m: u32) -> bool { g.crates.iter().any(|c| c.root == m) && c
 fn find(g: &G, im: &Import, strict: bool, last: &mut ((u32, u32), Def)) -> [Seen; 2] {
     let whole = im.flags & GLOB != 0 || matches!(im.sym, s::CRATE | s::SELF | s::SUPER);
     let m = im.module;
+    if im.up == 0 || g.steps[im.up as usize - 1].sym == s::UNDERSCORE { if let Some(r) = g.virt15(m, im.tok) {
+        let r = [0, 1].map(|ns| first15(g, r, m, im.sym, ns, strict));
+        return if whole { [(if dk(r[0].0) == d::ALIAS { alias_target(g, r[0].0) } else { r[0].0 }, 0), (0, 0)] } else { r };
+    } }
     if im.up == 0 {
         let m = g.near(im.tok, m, im.sym);
         if !whole { return [first(g, m, im.sym, 0, strict), first(g, m, im.sym, 1, strict)]; }
@@ -120,6 +128,8 @@ fn find(g: &G, im: &Import, strict: bool, last: &mut ((u32, u32), Def)) -> [Seen
     let x = last.1;
     if x == 0 || x == WAIT { return [(x, 0); 2]; }
     if im.sym == s::SUPER { return [(if matches!(g.steps[im.up as usize - 1].sym, s::SUPER | s::SELF) { g.up(x) } else { 0 }, 0), (0, 0)]; }
+    // Variants are types too.
+    if dk(x) == d::TYPE && !whole { return [0, 1].map(|ns| match member(g, x, im.sym, ns, strict, from(g, im.tok, m)) { r if ns == 1 || dk(r.0) == d::VARIANT => r, _ => (0, 0) }); }
     let a = if dk(x) == d::TYPE { (0, 0) } else { member(g, x, im.sym, 0, strict, from(g, im.tok, m)) };
     if whole { return [(if dk(a.0) == d::ALIAS { alias_target(g, a.0) } else { a.0 }, a.1), (0, 0)]; }
     [a, member(g, x, im.sym, 1, strict, from(g, im.tok, m))]
@@ -289,6 +299,9 @@ impl Imports {
         let i = bad.iter().map(|i| last(*i)).min().unwrap();
         let e = g.names.get(g.imports[i as usize].module, g.imports[i as usize].name);
         let at = [e.ty, e.val].map(|x| item_tok(g, x, g.imports[i as usize].module)).into_iter().fold(g.imports[i as usize].tok, u32::max);
+        // Of a path that a macro made, the last name may be from its arguments.
+        let mut at = at;
+        while at > crate::X0 && g.tok(at - 1) == crate::lex::k::PATH { at -= 2; }
         fail(at, format!("`{}` is defined multiple times", g.name(g.imports[i as usize].name)))
     }
 }
@@ -350,7 +363,7 @@ fn twice15(g: &G) {
 }
 /// Is there anything else that `sym`, not qualified in module `m`, may mean there, if it comes from a glob import? `own`: the import that asks defines it.
 #[cold]
-fn doubtful(g: &G, m: u32, sym: u32, ns: usize, tok: u32, own: bool) -> bool { doubtful_in(g, g.root15(m), m, sym, ns, tok, own) }
+fn doubtful(g: &G, m: u32, sym: u32, ns: usize, tok: u32, own: bool) -> bool { doubtful_in(g, g.root15(m).or_else(|| g.virt15(m, tok)), m, sym, ns, tok, own) }
 /// `r15`: the module where a path of edition 2015 begins, if this is one.
 pub fn doubtful_in(g: &G, r15: Option<u32>, m: u32, sym: u32, ns: usize, tok: u32, own: bool) -> bool {
     if matches!(sym, s::CRATE | s::SELF | s::SUPER | s::UNDERSCORE) { return false; }

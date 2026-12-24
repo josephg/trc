@@ -52,6 +52,8 @@ pub const TRACK: u32 = ALWAYS;
 pub const FEAT: u32 = BUILTIN;
 /// Before a fn: `#[inline]`.
 pub const HINT: u32 = INERT;
+/// Before a static: its fns are called before `main`.
+pub const EARLY: u32 = INERT;
 /// Before a fn: `#[inline(never)]` or `#[cold]`.
 pub const NEVER: u32 = DEFAULT;
 /// Before a trait: `#[marker]`, its impls may overlap.
@@ -105,6 +107,11 @@ pub fn on_top(g: &G, p: u32) -> bool {
     while q < p && g.tok(q) == k::HASH && g.tok(q + 1) == k::BANG { q += 3 + (g.tok(q + 2) >> 6); if p < q { return true; } }
     false
 }
+/// Attributes that are macros of the library, so an import may hide them, `use tokio::test;`: their bits in `Shared::shadow`, behind those of derives.
+pub const TESTS: [(&str, u32); 2] = [("test", 1 << 30), ("bench", 1 << 31)];
+/// Is the attribute at `p` one of those, and a foreign macro has its name?
+#[cold]
+pub fn hidden(g: &G, p: u32) -> bool { g.tok(p) & 63 == k::IDENT && g.tok(p - 1) != k::PATH && g.tok(p + 1) != k::PATH && TESTS.iter().any(|x| *g.mac.shadow & x.1 != 0 && x.0 == g.name(g.tok(p) >> 6)) }
 /// The attribute at `p`, which ends before `end`, and to which something stays that no `cfg` cut out.
 #[cold]
 #[inline(never)]
@@ -136,6 +143,11 @@ pub fn other(g: &G, p: u32, end: u32, r: &mut u32) {
         if *g.mac.procs { *r |= PROC; return; }
         refuse(g, end, p, format!("cannot find `{n}`, of which an attribute is used here")); return;
     }
+    if *g.mac.shadow != 0 && hidden(g, p) { *r |= PROC; return; }
+    plain(g, p, end, n, r)
+}
+/// The same for one of the language, `n`, or of a macro.
+pub fn plain(g: &G, p: u32, end: u32, n: &str, r: &mut u32) {
     form(g, p, end, n);
     // Bodies of other crates were checked when they were compiled.
     let lib = crate::inside() || !g.own(p);
@@ -147,8 +159,11 @@ pub fn other(g: &G, p: u32, end: u32, r: &mut u32) {
         // Without `--test` these fns do not exist.
         "test" | "bench" | "test_case" => *r |= OFF,
         "no_mangle" | "export_name" | "link_section" if !lib && g.edition_of(p) >= "2024" && !(g.tok(p - 1) & 63 == k::LP && g.tok(p - 2) == kw(s::UNSAFE)) => fail(p, "unsafe attribute used without unsafe"),
-        "no_mangle" | "export_name" | "link_name" => { if n != "no_mangle" && str_bytes(g.lit(value(g, p, end)), 0).contains(&0) { fail(p, format!("`{n}` may not contain null characters")); } *r |= SYMBOL; }
-        "rustc_intrinsic" => *r |= INTR,
+        "no_mangle" | "export_name" | "link_name" => { if n != "no_mangle" && called(g, p, end).is_none() && str_bytes(g.lit(value(g, p, end)), 0).contains(&0) { fail(p, format!("`{n}` may not contain null characters")); } *r |= SYMBOL; }
+        "rustc_intrinsic" => {
+            g.gate(p, "intrinsics");
+            *r |= INTR;
+        }
         // The checks of `assert_unsafe_precondition!`: taken in they would leave no room for what they guard.
         "rustc_no_mir_inline" => { g.needs(p, crate::mac::RUSTC); if *r & HELPER == 0 { *r |= NEVER; } }
         "track_caller" => *r |= TRACK,
@@ -273,7 +288,7 @@ pub fn other(g: &G, p: u32, end: u32, r: &mut u32) {
                 _ => malformed(g, p, end),
             }
         }
-        "link_section" if !lib => section(g, p, end),
+        "link_section" if !lib => section(g, p, end, r),
         "alloc_error_handler" | "ffi_const" | "ffi_pure" | "linkage" | "panic_runtime" | "needs_allocator" | "needs_panic_runtime" | "default_lib_allocator" | "unstable_removed" if lib => {}
         "lang" if lib => {}
         // There is one thread.
@@ -308,17 +323,54 @@ pub fn shows_captures(g: &G, mut q: u32) -> bool {
     false
 }
 pub fn mark(g: &G, p: u32, end: u32) { g.marks.lock().unwrap().push((p, end)); }
-/// `link_section = "..."`: where something is does not matter, but for what is called before `main`. Who asks for the start of a section gets an error, as there is no such symbol.
+/// `link_section = "..."`: where something is does not matter, but for a static with fns that are called before `main`, see `Fx::before_main`, and for those between the bounds of a section that somebody asks for, see `link::sections`.
 #[cold]
-fn section(g: &G, p: u32, end: u32) {
+fn section(g: &G, p: u32, end: u32, r: &mut u32) {
     let v = str_bytes(g.lit(value(g, p, end)), 0);
     if v.contains(&0) { fail(p, "`link_section` may not contain null characters"); }
     if g.target.os == "macos" {
         let l: Vec<_> = v.split(|c| *c == b',').map(|x| x.trim_ascii()).collect();
         if l.len() < 2 || l[0].len() > 16 || !(1..=16).contains(&l[1].len()) { fail(p, "invalid Mach-O section specifier"); }
     }
+    // In a library of Rust's this is for programs whose `main` is not of Rust.
+    if !crate::inside() && matches!(g.target.os, "macos" | "linux" | "freebsd") && of_static(g, end) { *r |= EARLY; }
+    if early(g, &v).is_some() { return; }
     let has = |n: &[u8]| v.windows(n.len()).any(|w| w == n);
     if [&b"init_array"[..], b"fini_array", b".ctors", b".dtors", b"mod_init_func", b"mod_term_func", b".CRT$", b".init", b".fini"].iter().any(|n| has(n)) { refuse(g, end, p, "unsupported: code that runs before `main`"); }
+}
+/// Is the item with the attribute that ends at `q` a static?
+fn of_static(g: &G, mut q: u32) -> bool {
+    while !matches!(g.tok(q) & 63, k::SEMI | k::EQ | k::LC | k::EOF) && g.tok(q) != kw(s::FN) { if g.tok(q) == kw(s::STATIC) { return true; } q += if g.tok(q) == k::HASH { 1 + (g.tok(q + 1) >> 6) } else { 0 } + 1; }
+    false
+}
+/// Is a static in section `v` a list of fns that the loader calls before `main`? Which come first: `.init_array.100` is before `.init_array.200` and that before `.init_array`.
+fn early(g: &G, v: &[u8]) -> Option<u32> {
+    match g.target.os {
+        "macos" => { let mut l = v.split(|c| *c == b',').skip(1).map(|x| x.trim_ascii()); (l.next() == Some(b"__mod_init_func") && l.next().is_none_or(|x| x == b"mod_init_funcs")).then_some(1 << 16) }
+        "linux" | "freebsd" => { let n = v.strip_prefix(b".init_array")?; if n.is_empty() { return Some(1 << 16); } std::str::from_utf8(n.strip_prefix(b".")?).ok()?.parse::<u16>().ok().map(|n| n as u32) }
+        _ => None
+    }
+}
+/// `__start_NAME` and `__stop_NAME`, on macOS `section$start$SEGMENT$NAME` and `section$end$..`: the name of the section, as `section_name` has it, and is it the end?
+pub fn bound(g: &G, n: &str) -> Option<(String, bool)> {
+    match g.target.os {
+        "macos" => { let (end, n) = n.trim_start_matches('\x01').strip_prefix("section$")?.split_once('$')?; Some((n.replacen('$', ",", 1), match end { "start" => false, "end" => true, _ => return None })) }
+        "linux" | "freebsd" => if let Some(n) = n.strip_prefix("__start_") { Some((n.into(), false)) } else { Some((n.strip_prefix("__stop_")?.into(), true)) },
+        _ => None
+    }
+}
+/// The name in the `link_section` whose literal is `v`, without what else is said of it there.
+pub fn section_name(g: &G, v: u32) -> String {
+    let b = str_bytes(g.lit(v), 0);
+    let n = String::from_utf8_lossy(&b);
+    if g.target.os == "macos" { n.split(',').take(2).map(|x| x.trim()).collect::<Vec<_>>().join(",") } else { n.into_owned() }
+}
+/// What `G::firsts` has of the static with the attributes at `p..end`, in place of a name in `G::exports`.
+#[cold]
+pub fn early_rank(g: &G, p: u32, end: u32) -> u32 {
+    let mut r = 0;
+    each(g, p, end, &mut |p, end| if g.name(g.tok(p) >> 6) == "link_section" { let v = value(g, p, end); r = early(g, &str_bytes(g.lit(v), 0)).map_or(SECTION | v, |r| FIRST | r); });
+    r
 }
 /// Calls `f` with where the name is of each attribute in front of the one that `p` is in.
 #[cold]
@@ -595,6 +647,13 @@ fn joined(g: &G, q: u32) -> Option<u32> {
     }
     Some(g.new_text(format!("{:?}", String::from_utf8_lossy(&b)).as_bytes()))
 }
+/// The macro called in `export_name = prefix!()` at `p`, if that takes more than `value`.
+#[cold]
+fn called(g: &G, p: u32, end: u32) -> Option<u32> {
+    let mut q = p + 2;
+    while g.tok(q) & 63 == k::NTO { q += 1; }
+    (g.tok(p + 1) == k::EQ && q + 1 < end && g.tok(q) & 63 == k::MACID && (g.name(g.tok(q) >> 6) != "concat" || joined(g, q + 1).is_none())).then_some(q)
+}
 fn value(g: &G, p: u32, end: u32) -> u32 {
     let mut q = p + 2;
     while g.tok(q) & 63 == k::NTO { q += 1; }
@@ -632,10 +691,11 @@ pub fn each(g: &G, mut p: u32, end: u32, f: &mut dyn FnMut(u32, u32)) {
     while p < end && g.tok(p) == k::HASH { let e = p + 1 + (g.tok(p + 1) >> 6); one(g, p + 2, e, f); p = e + 1; }
 }
 /// The name for the linker that the attributes at `p..end` of an item give, if they do: `NONE` for its own name, or the symbol of a literal.
-/// `ext`: does the item stand for one from outside?
+/// `ext`: does the item stand for one from outside? `of`: what the macro called at a position gives.
 #[cold]
-pub fn symbol(g: &G, p: u32, end: u32, ext: bool) -> Option<u32> {
+pub fn symbol(g: &G, p: u32, end: u32, ext: bool, of: &mut dyn FnMut(u32) -> Option<u32>) -> Option<u32> {
     let mut r = None;
+    let mut value = |g: &G, p, end| called(g, p, end).and_then(&mut *of).unwrap_or_else(|| value(g, p, end));
     each(g, p, end, &mut |p, end| match g.name(g.tok(p) >> 6) { "no_mangle" | "rustc_std_internal_symbol" if !ext && r.is_none() => r = Some(NONE), "panic_handler" if !ext => r = Some(HANDLER), "export_name" if !ext => r = Some(value(g, p, end)), "link_name" if ext => r = Some(value(g, p, end)), _ => {} });
     r
 }
@@ -802,6 +862,14 @@ impl G {
 /// `EXT`: none of these, for statics. `OWN` is also set in `G::exports` for statics.
 /// In `G::exports`, in place of a name: the static is the global allocator.
 pub const ALLOCATOR: u32 = u32::MAX - 1;
+/// For `G::firsts`. From here on: the fns in the static are called before `main`, with its rank.
+pub const FIRST: u32 = 255 << 24;
+/// The static is in a section, with the literal of its name.
+pub const SECTION: u32 = 1 << 30;
+/// It is one from outside, whose address is a bound of a section.
+pub const BOUND: u32 = 1 << 29;
+/// In `Konst::val` of such a static.
+pub const AT_BOUND: i64 = 2;
 /// The same of `#[panic_handler]`.
 pub const HANDLER: u32 = u32::MAX - 2;
 /// `Func::import` of what the real alloc declares, which has a body then: does nothing | the four fns of the global allocator, up to `TOALLOC3`.
@@ -1091,8 +1159,43 @@ fn cut_off(g: &G, mut q: u32) -> bool {
     }
     false
 }
+/// Where the item, field or variant with a word of its head at `q` begins, behind its attributes.
+#[cold]
+pub fn head_of(g: &G, mut q: u32) -> u32 {
+    loop {
+        match g.tok(q - 1) & 63 {
+            k::IDENT | k::KW | k::STR => q -= 1,
+            k::RP => { let a = open_of(g, q - 1); if g.tok(a - 1) != kw(s::PUB) { return q; } q = a - 1; }
+            _ => return q,
+        }
+    }
+}
+/// The bracket that the one at `q` closes.
+fn open_of(g: &G, mut q: u32) -> u32 {
+    let mut depth = 0;
+    loop {
+        let t = g.tok(q);
+        if matches!(t & 63, k::RP | k::RB | k::RC | k::NTC) { depth += 1; } else if crate::mac::opens(t) { depth -= 1; } else if matches!(t & 63, k::EOF | k::GAP) { return q; }
+        if depth == 0 { return q; }
+        q -= 1;
+    }
+}
+/// The first attribute called `name` of the item with a word of its head at `q`, or where that begins.
+#[cold]
+pub fn attr_of(g: &G, q: u32, name: &str) -> u32 {
+    let head = head_of(g, q);
+    let (mut at, mut found) = (head, head);
+    while g.tok(at - 1) & 63 == k::RB {
+        let a = open_of(g, at - 1);
+        if g.tok(a - 1) != k::HASH { break; }
+        at = a - 1;
+        let word = a + 1 + 2 * (g.tok(a + 1) == kw(s::UNSAFE)) as u32;
+        if g.tok(word) & 63 == k::IDENT && g.name(g.tok(word) >> 6) == name { found = at; }
+    }
+    found
+}
 /// Where the expression starts whose last token is before `end`.
-fn start_of(g: &G, end: u32) -> u32 {
+pub fn start_of(g: &G, end: u32) -> u32 {
     let closes = |t: u32| matches!(t & 63, k::RP | k::RB | k::RC | k::NTC);
     let block = g.tok(end - 1) & 63 == k::RC;
     let mut q = end;

@@ -93,6 +93,17 @@ impl<'g> Fx<'g> {
         self.early.push((q, r));
         r
     }
+    /// The call at `q`, matched as an expression, is a pattern if it makes a literal.
+    #[cold]
+    pub(super) fn mac_literal(&mut self, q: u32) {
+        let (mut a, mut b, _) = self.mac_ahead(q);
+        loop {
+            if self.g.tok(a) & 63 == k::NTO && a + (self.g.tok(a) >> 6) + 1 == b { (a, b) = (a + 1, b - 1); }
+            else if self.g.tok(self.call_at(a)) & 63 == k::MACID { (a, b, _) = self.mac_ahead(a); }
+            else { break; }
+        }
+        if matches!(self.g.tok(a) & 63, k::IDENT | k::LP | k::LB | k::PATH) || self.g.tok(a) == kw(s::UNDERSCORE) { fail(q, "arbitrary expressions aren't allowed in patterns"); }
+    }
     /// A `..` in the invisible brackets at `q` must be what is read: a pattern, or with `set` an expression that something is assigned to.
     #[cold]
     pub(super) fn rest_kind(&self, q: u32, set: bool) {

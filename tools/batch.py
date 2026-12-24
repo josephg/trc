@@ -404,7 +404,8 @@ def land(args):
           "  tools/fuzzloop.sh main          the endless fuzzer takes the new version\n"
           "  tools/batch.py baselines        into the next batch\n"
           "  cargo build --release           in core/ of the main checkout\n"
-          "  tools/freebsd.sh, tools/creep.sh")
+          "  tools/freebsd.sh, tools/creep.sh\n"
+          "  tools/tidy.py --go              old builds on the test machine")
 
 
 def baselines(args):

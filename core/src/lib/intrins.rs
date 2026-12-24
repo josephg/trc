@@ -139,11 +139,11 @@ impl<T: ?Sized> Points for &T { type To = T; } impl<T: ?Sized> Points for &mut T
 #[repr(C)] struct Fat<D, M> { d: D, m: M }
 #[rustc_intrinsic] pub const unsafe fn offset<Ptr: Points, Delta>(dst: Ptr, offset: Delta) -> Ptr { conv(arith_offset(cut::<Ptr, *const u8>(&dst), cut::<Delta, isize>(&offset).wrapping_mul(size_of_val(cut::<Ptr, *const Ptr::To>(&dst)) as isize))) }
 #[rustc_intrinsic] pub const unsafe fn arith_offset<T>(dst: *const T, offset: isize) -> *const T { arith_offset(dst, offset) }
-#[rustc_intrinsic] pub const unsafe fn slice_get_unchecked<ItemPtr: Points<To = T>, SlicePtr, T>(slice_ptr: SlicePtr, index: usize) -> ItemPtr { conv(arith_offset(cut::<SlicePtr, *const T>(&slice_ptr), index as isize)) }
+#[rustc_intrinsic] pub const unsafe fn slice_get_unchecked<ItemPtr: Points<To = T>, SlicePtr, T>(slice_ptr: SlicePtr, index: usize) -> ItemPtr { let p = cut::<SlicePtr, *const T>(&slice_ptr); let _ = conv::<SlicePtr, MD<SlicePtr>>(slice_ptr); conv(arith_offset(p, index as isize)) }
 #[rustc_intrinsic] pub fn ptr_mask<T>(ptr: *const T, mask: usize) -> *const T { (ptr as usize & mask) as *const T }
 #[rustc_intrinsic] pub const unsafe fn ptr_offset_from<T>(ptr: *const T, base: *const T) -> isize { conv::<_, isize>(ptr).wrapping_sub(conv(base)) / size_of::<T>() as isize }
-#[rustc_intrinsic] pub const unsafe fn ptr_offset_from_unsigned<T>(ptr: *const T, base: *const T) -> usize { conv::<_, usize>(ptr).wrapping_sub(conv(base)) / size_of::<T>() }
-#[rustc_intrinsic] pub const fn ptr_metadata<P: Pointee<Metadata = M> + ?Sized, M>(ptr: *const P) -> M { unsafe { cut::<*const P, Fat<*const (), M>>(&ptr).m } }
+#[rustc_intrinsic] pub const unsafe fn ptr_offset_from_unsigned<T>(ptr: *const T, base: *const T) -> usize { unchecked_div(conv::<_, usize>(ptr).wrapping_sub(conv(base)), size_of::<T>()) }
+#[rustc_intrinsic] pub const fn ptr_metadata<P: Pointee<Metadata = M> + ?Sized, M>(ptr: *const P) -> M { unsafe { read_via_copy(&raw const (*(&raw const ptr as *const Fat<*const (), M>)).m) } }
 #[rustc_intrinsic] pub const fn aggregate_raw_ptr<P, D, M>(data: D, meta: M) -> P { unsafe { conv(Fat { d: data, m: meta }) } }
 #[rustc_intrinsic] pub unsafe fn vtable_size(ptr: *const ()) -> usize { *(ptr as *const usize).wrapping_add(1) }
 #[rustc_intrinsic] pub unsafe fn vtable_align(ptr: *const ()) -> usize { *(ptr as *const usize).wrapping_add(2) }

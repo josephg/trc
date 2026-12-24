@@ -91,7 +91,7 @@ impl Goals {
 struct Inside;
 impl Inside {
     fn enter(g: &G, t: Ty, a: &Adt) -> Self {
-        LAYING.with_borrow_mut(|l| if l.len() > 200 || l.contains(&t) { fail(a.tok, format!("recursive type `{}` has infinite size", g.name(a.name))) } else { l.push(t) });
+        LAYING.with_borrow_mut(|l| if l.len() > 200 || l.contains(&t) { fail(crate::attr::head_of(g, a.tok - 1), format!("recursive type `{}` has infinite size", g.name(a.name))) } else { l.push(t) });
         Inside
     }
     /// The same for a closure or the body of an `async`. `G::endless` finds the circles that are there whatever the parameters of the fns are, but not all others.
@@ -485,6 +485,7 @@ pub struct G {
     /// Fns with a name for the linker, see `attr::symbol`.
     pub exports: Mutex<Vec<(u32, u32)>>,
     /// The static that is the `#[global_allocator]`, or 0, known when code is generated; and the fns that call it, in the order of `La::RALLOC` and those behind it, made when needed.
+    /** Errors that rustc only looks for if there are no others. */ pub lasts: Mutex<Vec<CompileError>>,
     /** Is a struct or enum of this crate too big to have values? */ pub bigs: AtomicBool,
     pub galloc: std::sync::atomic::AtomicU32, /** The parameter lists of fns with `#[rustc_force_inline]`. */ pub forced: Mutex<Vec<u32>>, /** `#[define_opaque(..)]`: where what is in the brackets begins. */ pub definers: Mutex<Vec<u32>>, /** Is there an `impl Trait` in an alias or an associated type of an impl? */ pub aliased: std::sync::atomic::AtomicBool, /** The bodies that define opaque types, with the thread that reads each now, and which one a thread waits for. */ pub reading: Mutex<(std::collections::HashMap<u32, Option<std::thread::ThreadId>>, std::collections::HashMap<std::thread::ThreadId, u32>)>, /** Which consts and statics define which opaque types. */ pub kdefs: Mutex<Vec<(u32, u32)>>, /** Fns with an alias that they name in `#[define_opaque(..)]`, by its name. */ pub uses: Mutex<Vec<(u32, u32)>>, /** The impls of other crates for opaque types of aliases. */ pub oimpls: Mutex<Vec<u32>>, /** `#[rustc_dump_layout(..)]`: the attribute, the item. */ pub dumps: Mutex<Vec<(u32, u32)>>, /** Where the bodies of naked fns begin. */ pub nakeds: Mutex<Vec<u32>>, /** `#[linkage = "extern_weak"]` of std: where it is. The value of such a static is the address of what has its name, or null. */ pub weaks: Mutex<Vec<u32>>, /** Attributes that `attrform::later` looks at, from the name to the end. */ pub marks: Mutex<Vec<(u32, u32)>>, /** Types with a value of an opaque type in them that a fn defines: laid out after the bodies. */ pub later: Mutex<Vec<Ty>>, pub gallocs: [std::sync::OnceLock<u32>; 4],
     /// Libraries that `#[link]` names, see `link::LIB`, and where.
@@ -493,6 +494,8 @@ pub struct G {
     pub has_static: Phase<bool>, /** see lint.rs */ pub lint: Phase<crate::lint::Lints>,
     /// May names of crates be in the root besides those of the library: was this one given others, or stands on some?
     pub others: Phase<bool>,
+    /// Statics with fns that are called before `main`, and which come first, see `Fx::before_main`; those in other sections, and the bounds of these.
+    pub firsts: Mutex<Vec<(u32, u32)>>,
     /// See `ctor_fn`.
     pub ctors: Mutex<HashMap<Def, u32>>,
     pub modules: VArr<Module>,
@@ -686,8 +689,14 @@ impl Names {
         let mut i = Self::home(key, sym);
         loop { let e = self.key(i & self.mask).load(Relaxed); if e == key || e == 0 { return i & self.mask; } i += 1; }
     }
+    /// What is not there has an entry of its own, not the free slot where the search ended: another thread may just be entering another name there.
     #[inline]
-    pub fn get(&self, owner: u32, sym: u32) -> &NameSlot { let e = unsafe { &*self.slots.add(self.find(owner, sym)) }; if e.key == 0 && !self.old.is_empty() { if let Some(e) = self.older(owner, sym) { return e; } } e }
+    pub fn get(&self, owner: u32, sym: u32) -> &NameSlot {
+        static NONE: NameSlot = NameSlot { key: 0, ty: 0, tvis: 0, val: 0, vvis: 0 };
+        let i = self.find(owner, sym);
+        if self.key(i).load(Relaxed) == (owner as u64) << 32 | (sym as u64 + 1) { return unsafe { &*self.slots.add(i) }; }
+        if self.old.is_empty() { &NONE } else { self.older(owner, sym).unwrap_or(&NONE) }
+    }
     /// The entry of a name, to change it. Adds the name if it is new.
     #[inline]
     pub fn at(&self, owner: u32, sym: u32) -> Entry<'_> {
@@ -869,6 +878,19 @@ impl G {
     }
     /// Re-applies pointer levels to a base type.
     pub fn remod(&self, mut b: Ty, ms: u32) -> Ty { if ms & 7 != 0 { b = self.ptr_to(b, ms & 7); } if ms >> 3 != 0 { b = self.ptr_to(b, ms >> 3); } b }
+    /// Has `t` only types of the crates this one uses in it? The impls of their traits for it are theirs too, and there from the start.
+    #[cold]
+    fn of_base(&self, t: Ty) -> bool {
+        let list = |a: u32, n: u32| self.tylist.slice(a as usize, n as usize).iter().all(|t| self.of_base(*t));
+        match self.tys[(t & BASE) as usize] {
+            Tk::Prim => true,
+            Tk::Struct(a) | Tk::Enum(a) => a < self.base.adts,
+            Tk::App(a, s, n) => a < self.base.adts && list(s, n),
+            Tk::Tuple(s, n) => list(s, n),
+            Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) => self.of_base(e),
+            _ => false,
+        }
+    }
     /// Is that a type of a trait like `Pointee`, which does not wait for impls?
     #[cold]
     fn metadata(&self, it: u32) -> bool { self.innate(self.atys[it as usize].tr).is_some() }
@@ -886,7 +908,7 @@ impl G {
             Tk::Closure(c, e) => self.intern(Tk::Closure(c, self.subst(e, args))),
             Tk::Tuple(a, n) => self.intern_tuple(&Few::new(a, n, |i| self.subst(self.tylist[i as usize], args))),
             Tk::App(d, a, n) => self.intern_app(d, &Few::new(a, n, |i| self.subst(self.tylist[i as usize], args))),
-            Tk::Proj(it, a) => { let a = self.subst(a, args); if self.opaque(it) { if shown() { self.reveal(it, a) } else { self.intern(Tk::Proj(it, a)) } } else if self.hasp(a) || *self.ready == 0 && !self.metadata(it) { self.intern(Tk::Proj(it, a)) } else { self.proj(it, a) } }
+            Tk::Proj(it, a) => { let a = self.subst(a, args); if self.opaque(it) { if shown() { self.reveal(it, a) } else { self.intern(Tk::Proj(it, a)) } } else if self.hasp(a) || *self.ready == 0 && !self.metadata(it) && !(it < self.base.atys && self.of_base(a)) { self.intern(Tk::Proj(it, a)) } else { self.proj(it, a) } }
             _ => t & BASE,
         };
         self.remod(r, mods(t))
@@ -1118,7 +1140,7 @@ impl G {
     #[inline(never)]
     fn find_nd(&self, t: Ty) -> u8 {
         thread_local!(static DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) });
-        if DEPTH.get() > 200 { DEPTH.set(0); if let Tk::Closure(..) = self.tys[t as usize] { endless_closure(self, &[t]); } fail(self.adt(t).map_or(0, |a| a.tok), format!("recursive type `{}` has infinite size", self.tyname(t))); }
+        if DEPTH.get() > 200 { DEPTH.set(0); if let Tk::Closure(..) = self.tys[t as usize] { endless_closure(self, &[t]); } fail(self.adt(t).map_or(0, |a| crate::attr::head_of(self, a.tok - 1)), format!("recursive type `{}` has infinite size", self.tyname(t))); }
         DEPTH.set(DEPTH.get() + 1);
         let r = if !*self.dr { 0 } else { match self.tys[t as usize] {
             Tk::Param(_) | Tk::Proj(..) => 1,
@@ -1381,6 +1403,8 @@ impl G {
         DEPTH.set(DEPTH.get() - 1);
         let s = s?;
         let (v, iargs) = self.slot(&s, self.iitem(mkdef(d::ATYPE, it), tr));
+        // An impl whose types are yet to be read: it stays as it is until then.
+        if v == 0 && *self.ready == 1 { return Some(p); }
         if v == 0 { fail(self.timpls[s.im as usize - 1].tok, "unsupported: a constant used in an associated type depends on that type"); }
         DEPTH.set(DEPTH.get() + 1);
         let Tk::Tuple(a, n) = self.tys[iargs as usize] else { unreachable!() };
@@ -1571,6 +1595,33 @@ impl G {
         if self.hasp(a) { return Some(self.told(self.intern(Tk::Proj(it, a)), env)); }
         self.try_proj(it, a)
     }
+    /// The associated type `it` of `a`, which has parameters in it, if the only impl that fits gives it.
+    #[cold]
+    fn type_by_impl(&self, it: u32, a: Ty, env: &[Bound]) -> Option<Ty> {
+        let tr = self.atys[it as usize].tr;
+        if a & LOCAL != 0 || self.own_split(it, a).1 != t::UNIT { return None; }
+        // `<M::Data as Yokeable>::Output`
+        let within = if let (0, Tk::Proj(it, a)) = (mods(a), self.tys[(a & BASE) as usize]) { self.type_by_impl(it, a, env) } else { None };
+        let a = within.unwrap_or(a);
+        let mut r = Sel { tr, args: a, im: 0, iargs: 0 };
+        for h in [self.head(self.trargs(tr, &a)[0]), ANY] {
+            let mut l = self.impls_for(tr, h, || Some(self.second(tr, a)));
+            while let Some((c, im)) = l.next(self) {
+                let mut b = vec![NONE; im.np as usize];
+                if c == r.im || !self.matr(im.args, a, &mut b, im.rlx) { continue; }
+                let l = self.bounds.slice(im.b0 as usize, im.nb as usize);
+                if im.par != 0 { return None; }
+                // Of impls only one holds for a type.
+                if !self.bind_rest(l, &mut b, env) || !l.iter().all(|x| self.follows(x.tr, self.subst(x.args, &b), env, 1)) { continue; }
+                if r.im != 0 { return None; }
+                (r.im, r.iargs) = (c, self.intern_tuple(&b));
+            }
+        }
+        if r.im == 0 { return None; }
+        let k = self.iitem(mkdef(d::ATYPE, it), tr);
+        let (v, iargs) = self.slot(&r, k);
+        (v != 0 && !self.is_default(&self.timpls[r.im as usize - 1], k)).then(|| self.subst(v - 1, self.tuple_of(iargs)))
+    }
     /// Is concrete type `t` an instance of `p`? Binds the parameters of `p` in `b`.
     fn mat(&self, p: Ty, t: Ty, b: &mut [Ty]) -> bool { self.matr(p, t, b, 0) }
     /// The same where the parameters in `rlx` may be a type without a size.
@@ -1626,6 +1677,17 @@ impl G {
         }
         t
     }
+    /// Do the bounds of associated type `it` of `whole` in its trait, or what these are bounds on in turn, say `args: tr`?
+    #[cold]
+    fn item_says(&self, it: u32, whole: Ty, tr: u32, args: Ty) -> bool {
+        let x = &self.atys[it as usize];
+        let (a, own) = self.own_split(it, whole);
+        let mut l = self.trargs(x.tr, &a).to_vec();
+        if own != t::UNIT { l.extend(self.tuple_of(own)); }
+        let mut said = self.bounds.slice(x.b0 as usize, x.nb as usize).iter().filter(|b| b.tr & BIND == 0).map(|b| Bound { tr: b.tr, args: self.subst(b.args, &l) }).collect();
+        self.supers(&mut said);
+        said.contains(&Bound { tr, args })
+    }
     /// Does `args: tr` follow from `env`, also with parameters in the types? Says no when that takes inference.
     pub fn follows(&self, tr: u32, args: Ty, env: &[Bound], depth: u32) -> bool {
         let args = if self.hasj(args) { self.told(args, env) } else { args };
@@ -1634,6 +1696,7 @@ impl G {
         if tr & BIND != 0 { let (a, t) = self.pair(args); return t & LOCAL == 0 && self.output_of(tr & !BIND, a, env) == Some(t); }
         if depth > 32 || tr > CLONE && tr <= FN { return false; }
         if self.is_auto(tr) { let n = LEFT.with_borrow(|l| l.len()); return self.auto(tr, args, env, &|_| None, &mut vec![]) == 2 && n == LEFT.with_borrow(|l| l.len()); }
+        if let (0, Tk::Proj(it, whole)) = (mods(args), self.tys[(args & BASE) as usize]) { if self.item_says(it, whole, tr, args) { return true; } if let Some(t) = self.type_by_impl(it, whole, env) { return self.follows(tr, t, env, depth + 1); } }
         if tr <= CLONE && !self.by_hand(tr, args) {
             let all = |a: u32, n: u32| self.tylist.slice(a as usize, n as usize).iter().all(|x| self.follows(tr, *x, env, depth + 1));
             if mods(args) != 0 { return self.deref(args).0 != MUTREF; }
@@ -1723,8 +1786,11 @@ impl G {
             Tk::Prim | Tk::Val(..) | Tk::FnDef(..) | Tk::FnPtr(_) => 2,
             // An opaque type has those of the type it is, which is known after all bodies.
             Tk::Proj(it, a) if self.opaque(it) => if shown() { self.auto(tr, self.reveal(it, a), env, caps, seen) } else { GRANTED.set(true); 2 },
-            // What its trait says of it.
-            Tk::Proj(it, a) => { let x = &self.atys[it as usize]; let (a, own) = self.own_split(it, a); let mut l = self.trargs(x.tr, &a).to_vec(); if own != t::UNIT { l.extend(self.tuple_of(own)); } self.bounds.slice(x.b0 as usize, x.nb as usize).iter().any(|b| b.tr == tr && self.subst(b.args, &l) == t) as u8 * 2 }
+            // What its trait says of it, or else what it is by an impl.
+            Tk::Proj(it, whole) => {
+                if self.item_says(it, whole, tr, t) { return 2; }
+                self.type_by_impl(it, whole, env).map_or(0, |t| self.auto(tr, t, env, caps, seen))
+            }
             Tk::Ptr(_) | Tk::Param(_) => 0,
             Tk::Array(e, _) | Tk::Slice(e) => all(&[e]),
             Tk::Dyn(..) => self.dyn_bounds(t).contains(&Bound { tr, args: t }) as u8 * 2,
@@ -2459,7 +2525,10 @@ impl G {
     /// Do the globs of module `m` give different things for `sym`, which it does not define itself?
     // Not within `ty_unsized`, which each type goes through: few names come from globs.
     #[inline(never)]
-    pub fn clash(&self, m: u32, sym: u32, ns: usize) -> bool { let e = self.names.get(m, sym); (if ns == 0 { e.ty } else { e.val }) == 0 && self.clash_of(m, sym, ns) }
+    pub fn clash(&self, m: u32, sym: u32, ns: usize) -> bool { let e = self.names.get(m, sym); (if ns == 0 { e.ty } else { e.val }) == 0 && self.clash_of(m, sym, ns) && !self.lets_clash(m) }
+    /// In a module of another crate that is but a lint.
+    #[cold]
+    fn lets_clash(&self, m: u32) -> bool { m < *self.root && self.syms.find("ambiguous_glob_imports").is_some_and(|n| self.allows(n)) }
     /// The same, whatever the module itself has under the name.
     pub fn clash_of(&self, m: u32, sym: u32, ns: usize) -> bool {
         let own = |m: u32| { let e = self.names.get(m, sym); if ns == 0 && m & TYOWN == 0 { (e.ty, e.tvis) } else { (e.val, e.vvis) } };
@@ -2518,10 +2587,11 @@ impl G {
                 let e = self.names.get(own, sym);
                 // Variants are also types.
                 let (r, v) = if ns == 0 && tm != NONE { (e.ty, e.tvis) } else { (e.val, e.vvis) };
-                if r != 0 && dk(r) != d::IMPORT && (tm == NONE && dk(r) == d::VARIANT || tm != NONE && self.is_visible(v, m)) {
-                    if !VIS { if found == 0 { found = r; } continue; }
+                if r != 0 && dk(r) != d::IMPORT && (tm == NONE && dk(r) == d::VARIANT && !(ns == 1 && self.no_value(r, m)) || tm != NONE && self.is_visible(v, m)) {
+                    // The list is the wrong way round, and the first counts where a clash is but a lint.
+                    if !VIS { found = r; continue; }
                     let v = self.narrower(gv, if tm == NONE { self.adt(di(gb.target) as u32).unwrap().vis } else { v });
-                    if found == 0 { (found, fvis) = (r, v); } else if found == r && self.is_visible(v, fvis) { fvis = v; }
+                    if found == 0 { (found, fvis) = (r, v); } else if self.is_visible(v, fvis) { (found, fvis) = (r, v); }
                 }
                 // A name of its own hides what comes from globs there, seen or not.
                 else if tm != NONE && (r == 0 || dk(r) == d::IMPORT) {
@@ -2536,6 +2606,11 @@ impl G {
             if STRICT && open { return (NONE, 0); }
         }
         (found, fvis)
+    }
+    /// Is struct or variant `x` nothing in the namespace of values, seen from module `from`: with braces, or `#[non_exhaustive]` in another crate?
+    pub fn no_value(&self, x: Def, from: u32) -> bool {
+        let (a, kind, open) = if dk(x) == d::VARIANT { let v = &self.variants[di(x)]; (v.adt as usize, v.kind, v.open) } else { let a = &self.adts[di(x)]; (di(x), a.kind, a.der & crate::attr::OPEN != 0) };
+        kind == 0 || open && self.crate_of(self.adts[a].module) != self.crate_of(from)
     }
     /// Next path segment inside `d`, for module `from`: nothing if it is not visible there.
     pub fn member(&self, x: Def, sym: u32, ns: usize, from: u32) -> Def {
@@ -2603,14 +2678,20 @@ impl G {
     }
     /// The crate that has the name `sym` in the crate of module `m`: what `::sym` is there.
     #[inline(never)]
-    pub fn outside(&self, m: u32, sym: u32) -> Def { match self.names.get(self.crate_of(m), EXT | sym).ty { 0 if sym == crate::lex::s::STD && self.unseen.name && self.crate_of(m) == *self.root => 0, 0 if sym == crate::lex::s::ALLOC && !self.alloc.load(Relaxed) && self.crate_of(m) == *self.root => 0, 0 => self.names.get(0, sym).ty, r => r } }
+    pub fn outside(&self, m: u32, sym: u32) -> Def { match self.names.get(self.crate_of(m), EXT | sym).ty { 0 if sym == crate::lex::s::STD && self.unseen.name && !self.std.load(Relaxed) && self.crate_of(m) == *self.root => 0, 0 if sym == crate::lex::s::ALLOC && !self.alloc.load(Relaxed) && self.crate_of(m) == *self.root => 0, 0 => self.names.get(0, sym).ty, r => r } }
     /// The root of the crate of module `m` if that is of edition 2015.
     #[inline]
     pub fn root15(&self, m: u32) -> Option<u32> { if self.e15.1 { self.root15_(m) } else { None } }
     #[cold]
     fn root15_(&self, m: u32) -> Option<u32> { let r = self.crate_of(m); self.crates.iter().any(|c| c.root == r && c.edition == "2015").then_some(r) }
+    /// The root of the crate of module `m` if the path that begins at `q` there is from a macro of edition 2015, and the crate is not: names are looked up in the root, and then among the crates.
+    #[inline]
+    pub fn virt15(&self, m: u32, q: u32) -> Option<u32> { if q >= crate::load::X0 && (self.e15.1 || crate::pm::any_edition()) { self.virt15_(m, q) } else { None } }
+    #[cold]
+    fn virt15_(&self, m: u32, q: u32) -> Option<u32> { let t = self.tok(q); (t & 63 == k::IDENT && !crate::mac::dollar(t) && self.root15(m).is_none() && self.edition_of(q) == "2015").then(|| self.crate_of(m)) }
     /// What `::sym` is in module `m`, in namespace `ns`.
-    pub fn colons(&self, m: u32, sym: u32, ns: usize) -> Def { match self.root15(m).map_or(0, |r| self.lookup(r, sym, ns)) { 0 if ns == 0 => self.outside(m, sym), x => x } }
+    /// The name is written at `q`.
+    pub fn colons(&self, m: u32, q: u32, sym: u32, ns: usize) -> Def { match self.root15(m).or_else(|| self.virt15(m, q)).map_or(0, |r| self.lookup(r, sym, ns)) { 0 if ns == 0 => self.outside(m, sym), x => x } }
     /// The edition of the crate with the token `q`; that of our core for the macros that are built in.
     #[cold]
     pub fn edition(&self, q: u32) -> &str { use crate::{load::X0, mac::PTOKS}; if q < X0 && q >= X0 - PTOKS as u32 { return "2024"; } self.crates.iter().rev().find(|c| q >= if q >= X0 { c.xtok } else { c.tok }).map_or("2021", |c| &c.edition) }
