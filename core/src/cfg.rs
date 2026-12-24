@@ -49,7 +49,7 @@ impl G {
             if !matches!(t >> 6, s::ALL | s::ANY | s::NOT) { self.no_predicate(t >> 6, *q - 1); }
             *q += 1;
             let (mut all, mut any, mut n) = (true, false, 0);
-            while *q < e { let r = self.cfg(q); all &= r; any |= r; n += 1; if *q < e { if self.tok(*q) != k::COMMA { fail(*q, "expected `,`"); } *q += 1; } }
+            while *q < e { let r = self.cfg(q); all &= r; any |= r; n += 1; if *q < e { if self.tok(*q) != k::COMMA { fail(*q, if self.tok(*q) == k::PATH { "malformed `cfg` attribute input: this is no name" } else { "expected `,`" }); } *q += 1; } }
             *q = e + 1;
             return match t >> 6 { s::ALL => all, s::ANY => any, s::NOT if n == 1 => !any, _ => fail(e, "invalid `cfg` predicate") };
         }

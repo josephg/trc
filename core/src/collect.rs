@@ -313,7 +313,18 @@ impl<'g> Collect<'g> {
     /// Is there an `async` behind the visibility at `q`?
     #[cold]
     fn asyn(&self, q: u32) -> bool { (q..q + 9).map(|q| self.g.tok(q)).take_while(|t| !matches!(t & 63, k::LC | k::SEMI | k::EOF) && *t != kw(s::FN)).any(|t| t == kw(s::ASYNC)) }
-    fn want(&mut self, t: u32, what: &str) { if !self.eat(t) { if self.t() & 63 == k::RC && self.g.tok(self.p - 1) & 63 == k::RB { fail(self.p - 1, "expected item after attributes"); } fail(self.p, if t == kw(s::FN) && self.asyn(self.p) { "expected `extern` or `fn`, found `async`".into() } else { format!("expected {what}") }); } }
+    fn want(&mut self, t: u32, what: &str) { if !self.eat(t) { if self.t() & 63 == k::RC && self.g.tok(self.p - 1) & 63 == k::RB { fail(self.p - 1, "expected item after attributes"); } if t == kw(s::FN) { self.no_fn(); } fail(self.p, format!("expected {what}")); } }
+    /// Behind what may stand before a `fn` there is none.
+    #[cold]
+    fn no_fn(&self) -> ! {
+        let g = self.g;
+        let (t, next) = (self.t(), g.tok(self.p + 1));
+        if self.asyn(self.p) { fail(self.p, "expected `extern` or `fn`, found `async`"); }
+        if t & 63 != k::IDENT { fail(self.p, "expected `fn`"); }
+        if g.name(t >> 6) == "async" && (next == kw(s::FN) || next == kw(s::UNSAFE)) { fail(self.p, "`async fn` is not permitted in Rust 2015"); }
+        if next & 63 == k::LP || next == k::LT { fail(self.p, "missing `fn` for function definition"); }
+        fail(self.p + 1, "expected one of `!` or `::`")
+    }
     /// Over a `where` in front of the `=` of a type.
     fn to_eq(&mut self) { if self.t() == kw(s::WHERE) { while !matches!(self.t() & 63, k::EQ | k::SEMI | k::EOF | k::RC) { self.p += match self.t() & 63 { k::LP | k::LB | k::LC => (self.t() >> 6) + 1, _ => 1 }; } } }
     fn ident(&mut self) -> u32 { let t = self.t(); if t & 63 != k::IDENT { fail(self.p, "expected identifier"); } self.p += 1; t >> 6 }
@@ -470,7 +481,7 @@ impl<'g> Collect<'g> {
                     if dd && !given { fail(start, "`#[derive(Default)]` on enum with no `#[default]`"); }
                     if flags & attr::REPR != 0 { a.repr = attr::repr(g, first, start, &a); }
                     let vs = &self.o.variants[a.variants as usize..];
-                    if vs.iter().any(|v| v.kind != 2) && a.repr >> attr::INT == 0 { if let Some(v) = vs.iter().find(|v| v.tok != 0) { fail(v.tok, "`#[repr(inttype)]` must be specified for enums with explicit discriminants and non-unit variants"); } }
+                    if vs.iter().any(|v| v.kind != 2) && a.repr >> attr::INT == 0 { if vs.iter().any(|v| v.tok != 0) { fail(a.tok - 1, "`#[repr(inttype)]` must be specified for enums with explicit discriminants and non-unit variants"); } }
                 } else {
                     if uni {
                         if self.t() & 63 != k::LC { fail(self.p, "expected `where`, or `{` after the name of a union"); }
@@ -535,7 +546,7 @@ impl<'g> Collect<'g> {
                 if ctr { for f in &mut self.o.fns[a.f0 as usize..] { f.tr |= KONST; } }
                 a.nf = self.o.fns.len() as u32 - a.f0; a.nc = self.o.consts.len() as u32 - a.c0; a.nt = self.o.atys.len() as u32 - a.t0;
                 if let (true, Some(p)) = (auto, self.o.fns.get(a.f0 as usize).map(|f| f.sig - 1).into_iter().chain(self.o.consts.get(a.c0 as usize).map(|c| c.tok)).chain(self.o.atys.get(a.t0 as usize).map(|t| t.tok)).min()) { fail(p, "auto traits cannot have associated items"); }
-                if (a.spec & 3 == 1 || a.spec & 4 != 0) && a.nf + a.nc + a.nt != 0 { fail(at, "marker traits cannot have associated items"); }
+                if (a.spec & 3 == 1 || a.spec & 4 != 0) && a.nf + a.nc + a.nt != 0 { let q = (at..).find(|q| g.tok(*q) & 63 == k::LC).unwrap() + 1; fail(attrs(g, q).0, "marker traits cannot have associated items"); }
                 self.o.traits.push(a);
                 self.define(name, mkdef(d::TRAIT, id), 0, vis, at);
             }
@@ -695,7 +706,7 @@ impl<'g> Collect<'g> {
             let flags = self.attrs();
             if flags & OFF != 0 { self.p = self.g.skip_item(self.p); continue; }
             if flags & PROC != 0 { if self.x.is_none() { return false; } match self.foreign(first, self.p, &mut |x, e| if !x.extern_items(e, un, c) { x.nobody() }) { Foreign::Later => { self.p = first; return false; } _ => continue } }
-            if self.t() & 63 != k::KW && !self.safety() && at_mac(self.g, self.p) { if self.x.is_none() { return false; } self.mac(flags, false, &mut |x, e| if !x.extern_items(e, un, c) { x.nobody() }); continue; }
+            if (self.t() & 63 != k::KW || self.g.tok(self.p + 1) == k::PATH) && !self.safety() && at_mac(self.g, self.p) { if self.x.is_none() { return false; } self.mac(flags, false, &mut |x, e| if !x.extern_items(e, un, c) { x.nobody() }); continue; }
             let start = self.p;
             let vis = self.vis(); let safe = self.safety();
             if self.t() == kw(s::UNSAFE) || safe {
@@ -708,6 +719,7 @@ impl<'g> Collect<'g> {
                 self.define(n, 0, c, vis, at); continue;
             }
             if self.t() == kw(s::TYPE) { self.extern_type(vis); continue; }
+            if self.t() == kw(s::CONST) && matches!(self.g.tok(self.p + 1), t if t & 63 == k::IDENT || t == kw(s::UNDERSCORE)) { fail(self.p + 1, "extern items cannot be `const`"); }
             self.no_item(); self.want(kw(s::FN), "`fn`"); let at = self.p; let (n, f) = self.func(1); self.plain_name(at, n); if self.g.name(n).starts_with("__enzyme_") { self.g.gate(at, "link_enzyme_intrinsics"); } self.o.fns[di(f)].tr |= if safe { 0 } else { UNSAFE } | if c { 0 } else { RUST } | if flags & attr::TRACK != 0 { TRACKED } else { 0 }; if flags & attr::SYMBOL != 0 { self.symbol(first, start, f, true); } if let Some(m) = self.from { self.import_from(m, f, n); } self.define(n, 0, f, vis, at);
         }
         true
@@ -1040,6 +1052,7 @@ impl<'g> Collect<'g> {
     /// `kind`: that of `Konst`, and 4 in an `extern` block, 8 if it is safe there, `WEAK`.
     fn assoc_const(&mut self) -> (u32, Def) { if self.t() == kw(s::UNDERSCORE) { fail(self.p, "`const` items in this context need a name"); } self.konst(0) }
     fn konst(&mut self, kind: u8) -> (u32, Def) {
+        if self.t() & 63 == k::LC { fail(self.p - 1, if self.g.feature("const_block_items") { "unsupported: const block items" } else { "const block items are experimental" }); }
         let name = if kind == 0 && self.eat(kw(s::UNDERSCORE)) { s::UNDERSCORE } else { self.ident() };
         if self.t() == k::LT { fail(self.p, "a `const` item with generic parameters is experimental, and not supported"); }
         self.o.consts.push(Con { name, module: self.m, tok: self.p, tr: 0, kind });
@@ -1103,6 +1116,7 @@ impl<'g> Collect<'g> {
                     let name = if self.eat(kw(s::AS)) { if self.eat(kw(s::UNDERSCORE)) { s::UNDERSCORE } else { self.ident() } } else { self.o.steps[up as usize - 1].sym };
                     return self.import(up, name, vis, if name == s::UNDERSCORE { TYPE_ONLY } else { 0 });
                 }
+                k::PATH => fail(tk, "the crate root in paths can only be used in start position"),
                 _ => fail(tk, "expected path"),
             }
         }

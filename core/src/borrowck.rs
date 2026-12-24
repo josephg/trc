@@ -20,6 +20,8 @@ struct Error {
     msg: String,
     /// The variable that is borrowed as `&mut` though it is not `mut`, or `NONE`.
     of: u32,
+    /// Without a move out of this place it is no error, or `NONE`.
+    from: u32,
 }
 
 impl Fx<'_> {
@@ -59,8 +61,8 @@ impl Fx<'_> {
         let at = self.p;
         let mut r = Reader::new(self);
         let ok = read(&mut r);
-        if r.fx.g.bck == SHOW { r.report(name, ok); }
         let error = if ok { r.check() } else { None };
+        if r.fx.g.bck == SHOW { r.report(name, ok); }
         r.end();
         self.p = at;
         if let Some(e) = error { fail(e.tk, e.msg); }
@@ -82,12 +84,23 @@ impl Reader<'_, '_> {
     /// The first error in the order of the text.
     fn check(&mut self) -> Option<Error> {
         let graphs = std::mem::take(&mut self.done);
-        let mut l: Vec<Error> = std::mem::take(&mut self.early).into_iter().map(|(tk, msg)| Error { tk, msg, of: NONE }).collect();
+        let mut l: Vec<Error> = std::mem::take(&mut self.early).into_iter().map(|(tk, msg, from)| Error { tk, msg, of: NONE, from }).collect();
         for gr in &graphs {
             self.moved(gr, &mut l);
             self.changed(gr, &mut l);
         }
+        if l.is_empty() || self.odd { return None; }
+        // What the main pass did not see is a mistake of this one: then nothing is said about the body.
+        if l.iter().any(|e| e.from != NONE && !self.witness(&graphs, e.from)) {
+            self.differs("a move that the main pass did not see");
+            return None;
+        }
         l.into_iter().min_by_key(|e| self.fx.g.written(e.tk))
+    }
+    /// Did the main pass see a move out of `n` or, if that is a variable, out of a place in it?
+    fn witness(&self, graphs: &[Graph], n: u32) -> bool {
+        if self.nodes[n as usize].par != NONE || !matches!(self.nodes[n as usize].el, El::Var(_) | El::Value) { return self.taken(n); }
+        graphs.iter().flat_map(|gr| &gr.sts).any(|x| x.what == Do::Move && self.nodes[x.node as usize].root == n && (x.clo || self.taken(x.node)))
     }
 
     // ------------------------------------------------------------ uses of what has no value
@@ -144,7 +157,7 @@ impl Reader<'_, '_> {
         let Some(b) = self.bits(gr) else { return };
         self.flow(gr, 2 * b.n, |x, now| self.apply(x, &b, now), |_, x, now| {
             if b.of[x.node as usize] == NONE { return; }
-            if let Some(msg) = self.wrong(x, &b, now) { out.push(Error { tk: x.tk, msg, of: NONE }); }
+            if let Some((msg, moved)) = self.wrong(x, &b, now) { out.push(Error { tk: x.tk, msg, of: NONE, from: if moved { self.nodes[x.node as usize].root } else { NONE } }); }
         });
     }
     // ------------------------------------------------------------ changes of what cannot be changed
@@ -174,7 +187,7 @@ impl Reader<'_, '_> {
                 if let El::Var(tk) = self.nodes[root as usize].el { for e in &mut out[from..] { if e.of == root { e.tk = tk; } } }
                 continue;
             }
-            out.push(Error { tk: x.tk, msg, of: if x.what == Do::Mut && why == root { root } else { NONE } });
+            out.push(Error { tk: x.tk, msg, of: if x.what == Do::Mut && why == root { root } else { NONE }, from: NONE });
         }
     }
     /// What forbids to change the place `n`: the place itself or one around it.
@@ -339,10 +352,10 @@ impl Reader<'_, '_> {
         &gr.sts[b.start as usize..(b.end.max(b.start) as usize).min(gr.sts.len())]
     }
     /// What is wrong with a statement before which the state is `now`.
-    fn wrong(&self, x: &St, b: &Bits, now: &[u64]) -> Option<String> {
+    fn wrong(&self, x: &St, b: &Bits, now: &[u64]) -> Option<(String, bool)> {
         let has = |i: u32, at: usize| { let i = b.of[i as usize] as usize; now[at + i / 64] >> (i % 64) & 1 != 0 };
         if matches!(x.what, Do::Let | Do::Live) { return None; }
-        if x.what == Do::Set { return self.set_wrong(x, b, now); }
+        if x.what == Do::Set { return self.set_wrong(x, b, now).map(|m| (m, false)); }
         let (mut part, mut moved) = (false, false);
         self.within(x.node, &mut |i| {
             part |= has(i, 0);
@@ -354,10 +367,10 @@ impl Reader<'_, '_> {
         let how = match x.what { Do::Ref | Do::Mut => "borrow", _ => "use" };
         if moved {
             let text = format!("{how} of {}moved value", if whole { "" } else { "partially " });
-            return Some(if self.nodes[x.node as usize].el == El::Value { text } else { format!("{text}: `{name}`") });
+            return Some((if self.nodes[x.node as usize].el == El::Value { text } else { format!("{text}: `{name}`") }, true));
         }
         let root = self.name_of(self.nodes[x.node as usize].root);
-        Some(if whole { format!("used binding `{root}` isn't initialized") } else { format!("partially assigned binding `{root}` isn't fully initialized") })
+        Some((if whole { format!("used binding `{root}` isn't initialized") } else { format!("partially assigned binding `{root}` isn't fully initialized") }, false))
     }
     /// An assignment needs what is around the place, not the place itself.
     fn set_wrong(&self, x: &St, b: &Bits, now: &[u64]) -> Option<String> {
