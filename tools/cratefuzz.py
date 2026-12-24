@@ -324,6 +324,13 @@ FORMS = {
 MACRO_CRATE_FORMS = {"argument": ["fz_macros::fz_tokens!({})"], "receiver": FORMS["receiver"], "let": ["fz_macros::fz_tokens!({})"]}
 
 
+def has_suffix(text):
+    """Is there a literal like "a"b, which only macros may see?"""
+    toks = Toks(text)
+    ends = {toks.end(i) for i, t in enumerate(toks.t) if t[-1:] in ("'", '"', "#") and len(t) > 1}
+    return any(toks.k[i] == "i" and toks.at[i] in ends for i in range(len(toks.t)))
+
+
 def change(text, rng, macros, last):
     """Changes a few places of a crate that make no difference. `last`: it is the program."""
     toks = Toks(text)
@@ -331,8 +338,9 @@ def change(text, rng, macros, last):
     edits, free = [], 0
     for kind, a, e in sorted(rng.sample(found, min(len(found), rng.randrange(1, 5))), key=lambda x: x[1]):
         if a >= free:
-            # Not in libraries: a known gap, what `fz_tokens!` makes in a generic fn is not in the library's file.
-            forms = MACRO_CRATE_FORMS if macros and last and rng.random() < 0.6 else FORMS
+            # Known gaps: what `fz_tokens!` makes in a generic fn is not in the library's file, and it cannot give "a"b back.
+            tokens = macros and last and rng.random() < 0.6 and not has_suffix(text[a:e])
+            forms = MACRO_CRATE_FORMS if tokens else FORMS
             form = rng.choice(forms[kind])
             edits.append((a, e, form.format(text[a:e])))
             free = e
@@ -464,14 +472,13 @@ class Fuzzer:
         if want[0] not in (0, 101):
             return "not usable", f"status {want[0]}"
         try:
-            crates = split(text, rng)
+            crates = plain = split(text, rng)
+            if plain and rng.random() < 0.7:
+                crates = changed(plain, rng)
         except UNREADABLE as e:
             return "not usable", f"the splitter: {e!r}"
-        if not crates:
+        if not plain:
             return "nothing to move", ""
-        plain = crates
-        if rng.random() < 0.7:
-            crates = changed(plain, rng)
         self.write(crates, directory)
         why = self.rustc_accepts(crates, directory)
         if why and crates is not plain:
