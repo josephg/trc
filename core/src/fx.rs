@@ -1876,7 +1876,10 @@ impl<'g> Fx<'g> {
     }
     /// The items of traits called `name`: all, or if they are very many those that type `x` may have.
     #[inline]
-    fn named(&self, name: u32, x: Ty) -> Named { if self.g.crowded(name) { self.named_for(name, x) } else if self.of_lib() { self.g.named(name) } else { self.g.named_outside(name) } }
+    fn named(&self, name: u32, x: Ty) -> Named { if self.g.crowded(name) { self.named_for(name, x) } else { self.named_here(name) } }
+    /// Those that this code can name, and maybe others.
+    #[inline]
+    fn named_here(&self, name: u32) -> Named { if self.of_lib() { self.g.named(name) } else { self.g.named_outside(name) } }
     #[cold]
     #[inline(never)]
     fn named_for(&self, name: u32, x: Ty) -> Named {
@@ -4672,7 +4675,7 @@ impl<'g> Fx<'g> {
         if kd != 0 { return 0; }
         // Methods that take less than this one come first.
         if g.crowded(name) { return 0; }
-        let mut l = g.named(name);
+        let mut l = self.named_here(name);
         while let Some((_, m)) = l.next(g) {
             if dk(m) != d::FN { continue; }
             let f = &g.fns[di(m)];
@@ -4684,7 +4687,7 @@ impl<'g> Fx<'g> {
     fn array_len(&self, ty: Ty) -> bool {
         let g = self.g;
         if !self.env.is_empty() || !matches!(self.lk(ty), Lt::Array(..)) { return false; }
-        let mut l = g.named(s::LEN);
+        let mut l = self.named_here(s::LEN);
         while let Some((tr, _)) = l.next(g) { if !g.in_core(g.traits[tr as usize].module) { return false; } }
         true
     }
