@@ -36,7 +36,7 @@ mod ubchk;
 mod pat;
 #[path = "cgen.rs"]
 mod cgen;
-#[path = "opaque.rs"] pub mod opaque; #[path = "gat.rs"] mod gat; #[path = "skel.rs"] mod skel;
+#[path = "opaque.rs"] pub mod opaque; #[path = "gat.rs"] pub mod gat; #[path = "skel.rs"] mod skel;
 #[path = "iconst.rs"]
 mod iconst;
 #[path = "exh.rs"]
@@ -225,7 +225,7 @@ pub struct Fx<'g> {
     /// Operations of constants that may panic each time: see `doubt`.
     pub(super) sures: Vec<(u32, u8, Ty, i64, i64)>,
     /// For denied.rs: where raw pointers are dereferenced; where casts of `&T` to these end, and `T`; where calls of `null` end; the method called on a `static mut`.
-    stars: Vec<u32>, refcasts: Vec<(u32, Ty)>, nulls: Vec<u32>, smut: u32,
+    /** What `any_life` found. */ anylf: bool, stars: Vec<u32>, refcasts: Vec<(u32, Ty)>, nulls: Vec<u32>, smut: u32,
     ltat: u32, // the `<` of the last list of arguments in a body, if it begins with a lifetime
     uasg: u32, // the `=` that makes a field of a union a place to write to
     /// See `ubchk.rs`.
@@ -448,7 +448,7 @@ impl<'g> Fx<'g> {
             cur: u32::MAX, asked: Default::default(), fatv: vec![], rems: (vec![], false), wide: false, cread: false, unsz: false, thunk: false, relaxes: false, openp: 0, reached: [(0, 0, 0); 16], mrlx: None, pk: false, jl: vec![(0, 0)], astuple: false, gone: 0, elem1: 0, none: false, unal: vec![], argof: 0, argat: 0, argin: (0, 0), kpath: (0, 0), reps: vec![], anys: vec![], cargs: false,
             impls: 0, hid: vec![], hidt: vec![], hiding: false, bare: false, hides: false, defs: vec![], known: vec![], al: 0, alw: 0, opqs: false, chain: (0, 0), held: vec![], unheld: Default::default(), apb: vec![],
             iconsts: vec![], early: vec![], roots: vec![], cpin: vec![], cmut: false, marks: vec![], cold: NONE, pn: vec![], pfi: 0,
-            chk: vec![], eqp: NONE, uns: false, lnt: None, sures: vec![], stars: vec![], refcasts: vec![], nulls: vec![], smut: 0, raws: vec![], ub: g.ub, theirs: (NONE, false, false), fmt: 0, fmtm: 0, good: vec![], rawp: NONE, uasg: 0, ltat: 0, lits: vec![], neg: NONE, own: NONE, owna: 0,
+            chk: vec![], eqp: NONE, uns: false, lnt: None, sures: vec![], anylf: false, stars: vec![], refcasts: vec![], nulls: vec![], smut: 0, raws: vec![], ub: g.ub, theirs: (NONE, false, false), fmt: 0, fmtm: 0, good: vec![], rawp: NONE, uasg: 0, ltat: 0, lits: vec![], neg: NONE, own: NONE, owna: 0,
             inbody: false, holes: false, trown: NONE, kb: (0, 0), pl: 0, wh: 0, granting: false, supq: 0, scand: 0, cparq: vec![], spec: false,
             coh: false, missed: 0, projd: 0, projs: Default::default(), projt: 0, projp: false, derefs: (0, 0), goals: vec![], proofs: vec![], waits: 0,
             bhd: 0, within: None, seenp: vec![], said: false, saids: vec![], binds: vec![], implied: vec![], sized: false, rlx: 0, foreign: false, own_rlx: (NOWN, 0), szd: 0, lf: 0, gener: false, ghost: false, used: false, halfo: false, half_or: 0, stop: 0, ufld: (0, vec![]), whole: false, unsure: false, prom: false, over: false, coro: NO_CORO, aout: NONE, is_coro: false, lend_ok: false, pt: 0, mutp: 0,
@@ -1154,7 +1154,7 @@ impl<'g> Fx<'g> {
             if !l.is_empty() { if let Some(a) = self.adt_of(ty).filter(|a| self.g.adts[*a as usize].kind == 3) { if dk(self.g.names.get(TYOWN | self.g.adts[a as usize].ty, sym).val) == d::VARIANT { denied::found(self.g, tk, crate::lint::l::ambiguous_associated_items, "ambiguous associated item: a variant has this name too"); } } }
         }
         if l.is_empty() {
-            if self.inbody { for i in 0..self.env.len() { let b = self.env[i]; if b.tr & BIND == 0 && self.trself(b.tr, b.args) == ty { let e = self.g.names.get(TROWN | b.tr, sym).ty; if e != 0 { l.push((di(e) as u32, b.args)); } } } } else { self.scan(ty, sym, &mut l); }
+            if self.inbody { for i in 0..self.env.len() { let b = self.env[i]; if b.tr & BIND == 0 && self.trself(b.tr, b.args) == ty { let e = self.g.names.get(TROWN | b.tr, sym).ty; if e != 0 { l.push((di(e) as u32, b.args)); } } } } else { self.anylf = false; self.scan(ty, sym, &mut l); if self.anylf { self.anylf = false; fail(tk, "cannot use the associated type of a trait with uninferred generic parameters"); } }
         }
         l.sort_unstable(); l.dedup();
         match l[..] { [(it, a)] => { let a = self.own_args(it, a, tk); self.proj(it, a, tk) } [] => fail(tk, format!("associated type `{}` not found for `{}`", self.g.name(sym), self.tn(ty))), _ => fail(tk, format!("ambiguous associated type `{}` in bounds of `{}`", self.g.name(sym), self.tn(ty))) }
@@ -1186,11 +1186,19 @@ impl<'g> Fx<'g> {
         self.scand -= 1;
         (self.p, self.half, self.halfo, self.binds) = save;
     }
+    /// The bound at `start`, on trait `tr`, has the lifetimes of the `for<..>` at `hr`: if they are among its arguments, `T::sym` does not say for which.
+    #[cold]
+    fn any_life(&mut self, hr: std::ops::Range<u32>, start: u32, sym: u32, tr: u32) {
+        let g = self.g;
+        self.anylf |= g.names.get(TROWN | tr, sym).ty != 0 && hr.into_iter().any(|q| g.tok(q) & 63 == k::LIFE && (start..self.p).any(|p| g.tok(p) == g.tok(q)));
+    }
     fn scan_bounds(&mut self, q: u32, me: Ty, sym: u32, l: &mut Vec<(u32, Ty)>) {
         (self.p, self.half, self.halfo) = (q, false, false);
         loop {
             if self.t() == odd::QUEST { self.p += 1; }
-            self.for_lifetimes(); self.const_mark();
+            let hr = self.p;
+            let hr = if self.for_lifetimes() { hr..self.p } else { 0..0 };
+            self.const_mark();
             let (t, start) = (self.t(), self.p);
             match t & 63 {
                 k::LIFE => self.p += 1,
@@ -1201,7 +1209,7 @@ impl<'g> Fx<'g> {
                     self.p += 1;
                     let cur = self.tpath(t);
                     // Read its arguments only if it is the one: they may name other associated types.
-                    if dk(cur) == d::TRAIT && self.sup_type(Bound { tr: di(cur) as u32, args: NONE }, sym).is_some() { self.p = start; let b = self.trait_ref(me); self.binds.clear(); l.extend(self.sup_type(b, sym)); }
+                    if dk(cur) == d::TRAIT && self.sup_type(Bound { tr: di(cur) as u32, args: NONE }, sym).is_some() { self.p = start; let b = self.trait_ref(me); self.binds.clear(); l.extend(self.sup_type(b, sym)); if !hr.is_empty() { self.any_life(hr, start, sym, b.tr); } }
                     else if self.at_lt(0) { self.p = self.g.skip_angles(self.p); }
                     else if self.t() & 63 == k::LP { self.group_skip(); if self.eat(k::ARROW) { self.p = self.g.skip_ty(self.p); } }
                 }

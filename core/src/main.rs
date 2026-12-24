@@ -1800,6 +1800,7 @@ fn impl_types(g: &'static G, fx: &mut fx::Fx, im: &Impl, id: usize) {
 fn self_by_value(g: &G) {
     for i in g.base.traits as usize..g.traits.len() {
         let t = g.traits[i];
+        if t.nt != 0 && !inside() { fx::gat::lent_by_self(g, i); }
         if g.self_sized(i as u32) || g.in_core(t.module) { continue; }
         let no = |tk| fail(tk, "the size for values of type `Self` cannot be known: `Self: Sized` is needed");
         for b in g.bounds.slice(t.b0 as usize, t.nb as usize) { if b.tr & BIND == 0 && g.trargs(b.tr, &b.args)[1..].iter().enumerate().any(|(i, t)| g.holds_self(*t, true) && !(*t == t::PARAM0 && { let x = &g.traits[b.tr as usize]; let mut wh = x.tok; while !matches!(g.tok(wh), lex::k::LC | lex::k::SEMI | lex::k::EOF) && g.tok(wh) & 63 != lex::k::LC && g.tok(wh) != lex::kw(lex::s::WHERE) { wh += 1; } fx::relaxed_in(g, x.gt, if g.tok(wh) == lex::kw(lex::s::WHERE) { wh } else { 0 }, i as u32) })) { no(t.tok - 1); } }
@@ -2251,7 +2252,9 @@ fn signatures(g: &'static G, threads: usize, lib: bool) {
         for t in &g.test_fns() { let mf = g.fns[t.f as usize];
             if mf.self_ty != NONE || mf.tr != 0 { fail(t.at, "the `#[test]` attribute may only be used on a free function"); }
             if mf.asyn { fail(t.at, "async functions cannot be used for tests"); }
-            if t.flags & 4 != 0 { if mf.nparams != 1 { fail(t.at, "functions used as benches must have signature `fn(&mut Bencher) -> impl Termination`"); } }
+            if t.flags & 4 != 0 { if mf.nparams != 1 { fail(t.at, "functions used as benches must have signature `fn(&mut Bencher) -> impl Termination`"); }
+                let x = g.tylist[mf.params as usize];
+                if mods(x) == 0 || g.deref(x).0 != MUTREF || g.adt(g.deref(x).1).is_none_or(|a| g.name(a.name) != "Bencher") { fail(mf.sig, format!("mismatched types: expected `&mut Bencher`, found `{}`", g.tyname(x))); } }
             else if mf.nparams != 0 { fail(t.at, "functions used as tests can not have any arguments"); }
             if mf.np != 0 { fail(t.at, "functions used as tests can not have any non-lifetime generic parameters"); }
             if t.flags & 6 == 2 && g.tok(mf.sig + (g.tok(mf.sig) >> 6) + 1) == lex::k::ARROW { fail(t.at, "functions using `#[should_panic]` must return `()`"); }
