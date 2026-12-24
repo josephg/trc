@@ -91,7 +91,7 @@ impl Goals {
 struct Inside;
 impl Inside {
     fn enter(g: &G, t: Ty, a: &Adt) -> Self {
-        LAYING.with_borrow_mut(|l| if l.len() > 200 || l.contains(&t) { fail(a.tok, format!("recursive type `{}` has infinite size", g.name(a.name))) } else { l.push(t) });
+        LAYING.with_borrow_mut(|l| if l.len() > 200 || l.contains(&t) { fail(crate::attr::head_of(g, a.tok - 1), format!("recursive type `{}` has infinite size", g.name(a.name))) } else { l.push(t) });
         Inside
     }
     /// The same for a closure or the body of an `async`. `G::endless` finds the circles that are there whatever the parameters of the fns are, but not all others.
@@ -485,6 +485,7 @@ pub struct G {
     /// Fns with a name for the linker, see `attr::symbol`.
     pub exports: Mutex<Vec<(u32, u32)>>,
     /// The static that is the `#[global_allocator]`, or 0, known when code is generated; and the fns that call it, in the order of `La::RALLOC` and those behind it, made when needed.
+    /** Errors that rustc only looks for if there are no others. */ pub lasts: Mutex<Vec<CompileError>>,
     /** Is a struct or enum of this crate too big to have values? */ pub bigs: AtomicBool,
     pub galloc: std::sync::atomic::AtomicU32, /** The parameter lists of fns with `#[rustc_force_inline]`. */ pub forced: Mutex<Vec<u32>>, /** `#[define_opaque(..)]`: where what is in the brackets begins. */ pub definers: Mutex<Vec<u32>>, /** Is there an `impl Trait` in an alias or an associated type of an impl? */ pub aliased: std::sync::atomic::AtomicBool, /** The bodies that define opaque types, with the thread that reads each now, and which one a thread waits for. */ pub reading: Mutex<(std::collections::HashMap<u32, Option<std::thread::ThreadId>>, std::collections::HashMap<std::thread::ThreadId, u32>)>, /** Which consts and statics define which opaque types. */ pub kdefs: Mutex<Vec<(u32, u32)>>, /** Fns with an alias that they name in `#[define_opaque(..)]`, by its name. */ pub uses: Mutex<Vec<(u32, u32)>>, /** The impls of other crates for opaque types of aliases. */ pub oimpls: Mutex<Vec<u32>>, /** `#[rustc_dump_layout(..)]`: the attribute, the item. */ pub dumps: Mutex<Vec<(u32, u32)>>, /** Where the bodies of naked fns begin. */ pub nakeds: Mutex<Vec<u32>>, /** `#[linkage = "extern_weak"]` of std: where it is. The value of such a static is the address of what has its name, or null. */ pub weaks: Mutex<Vec<u32>>, /** Attributes that `attrform::later` looks at, from the name to the end. */ pub marks: Mutex<Vec<(u32, u32)>>, /** Types with a value of an opaque type in them that a fn defines: laid out after the bodies. */ pub later: Mutex<Vec<Ty>>, pub gallocs: [std::sync::OnceLock<u32>; 4],
     /// Libraries that `#[link]` names, see `link::LIB`, and where.
@@ -1139,7 +1140,7 @@ impl G {
     #[inline(never)]
     fn find_nd(&self, t: Ty) -> u8 {
         thread_local!(static DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) });
-        if DEPTH.get() > 200 { DEPTH.set(0); if let Tk::Closure(..) = self.tys[t as usize] { endless_closure(self, &[t]); } fail(self.adt(t).map_or(0, |a| a.tok), format!("recursive type `{}` has infinite size", self.tyname(t))); }
+        if DEPTH.get() > 200 { DEPTH.set(0); if let Tk::Closure(..) = self.tys[t as usize] { endless_closure(self, &[t]); } fail(self.adt(t).map_or(0, |a| crate::attr::head_of(self, a.tok - 1)), format!("recursive type `{}` has infinite size", self.tyname(t))); }
         DEPTH.set(DEPTH.get() + 1);
         let r = if !*self.dr { 0 } else { match self.tys[t as usize] {
             Tk::Param(_) | Tk::Proj(..) => 1,

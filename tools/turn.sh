@@ -15,4 +15,8 @@ export DERUST_CACHE=${DERUST_CACHE:-$HOME/src/derust/target/std}
 # the filter makes them nearly empty where a script below sets 0 again.
 prlimit --pid $$ --core=1:1
 echo 0 > /proc/self/coredump_filter
-"$@" 7>&- 9>&-
+# A program that runs away must not take the whole machine with it (leaf, 2026-12-25): what is called with `busy` gets 40 % of the memory, all its processes together, and no swap.
+# Not `ulimit -v`: the compiler reserves 32 GB of addresses that it never uses.
+turn_limit=()
+[ $turn_kind != -s ] || turn_limit=(systemd-run --user --scope -q -p MemoryMax="${TURN_MEMORY:-40%}" -p MemorySwapMax=0 -p OOMPolicy=continue)
+"${turn_limit[@]}" "$@" 7>&- 9>&-

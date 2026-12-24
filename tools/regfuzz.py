@@ -355,7 +355,7 @@ def oracle(f, ps):
     return res[0].stdout, ps, bad, None
 def ours(f, src, t):
     """What the program prints as we compile it."""
-    o = f'{f}.{t or "host"}'; open(o + '.rs', 'w').write(src); p = sh(*([a.cc, *a.flags.split()] if a.cc != 'rustc' else RUSTC + MODES[1][1]), o + '.rs', '-o', fresh(o), *(['--target', t] if t else []))
+    o = f'{f}_{t or "host"}'; open(o + '.rs', 'w').write(src); p = sh(*([a.cc, *a.flags.split()] if a.cc != 'rustc' else RUSTC + MODES[1][1]), o + '.rs', '-o', fresh(o), *(['--target', t] if t else []))
     if p.returncode: return None, f'compiler: {p.returncode} {p.stderr[:300]}'
     q = sh(*(['wasmtime', 'run'] if 'wasm' in t else []), o); return q.stdout, f'exit {q.returncode}' if q.returncode else ''
 def one(first):
