@@ -13,7 +13,7 @@ ssh "$host" "mkdir -p ~/$F/bin; test -e ~/$F/bin/$sha/tools" || git archive --pr
 ssh "$host" "cd ~/$F || exit 1; cat > loop.new && mv loop.new loop.sh; echo $sha > loop.want.new && mv loop.want.new loop.want; rm -f loop.stop; if flock -n loop.lock true; then setsid nohup bash loop.sh > loop.out 2>&1 < /dev/null 7>&- & sleep 1; echo 'started: $sha'; else echo 'goes on with $sha'; fi" <<'R'
 # Made by tools/fuzzloop.sh, runs in target/fuzzall. A new text of it counts from the next start on.
 D=~/src/derust; cd $D/target/fuzzall || exit 1; exec 9> loop.lock; flock -n 9 || exit 0; mkdir -p use
-export CARGO_HOME=$D/target/cargo-home TMPDIR=$D/target/tmp PATH=$HOME/.cargo/bin:$PATH PYTHONDONTWRITEBYTECODE=1; [ ! -d $D/target/rust-src/library ] || export RUST_SRC=$D/target/rust-src
+export CARGO_HOME=$D/target/cargo-home TMPDIR=$D/target/tmp PATH=$HOME/.cargo/bin:$PATH PYTHONDONTWRITEBYTECODE=1 DERUST_CACHE=$D/target/std
 renice -n 19 $$ > /dev/null; ulimit -c 0; have=
 idle() { local a b; read -r _ a1 a2 a3 a4 a5 a6 a7 a8 _ < /proc/stat; sleep 10; read -r _ b1 b2 b3 b4 b5 b6 b7 b8 _ < /proc/stat
   a=$((b4 + b5 - a4 - a5)); b=$((b1 + b2 + b3 + b4 + b5 + b6 + b7 + b8 - a1 - a2 - a3 - a4 - a5 - a6 - a7 - a8)); echo $((a * $(nproc) / (b ? b : 1))); }

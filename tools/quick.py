@@ -66,12 +66,13 @@ class Setup:
     def __init__(self, commit):
         self.root = os.path.expanduser("~/src/derust")
         self.compiler = os.path.abspath("core/target/release/derust")
-        self.real = f"--std real --rust-src {self.root}/target/rust-src"
+        self.real = "--std real"
         self.environment = dict(
             os.environ,
             RUSTUP_AUTO_INSTALL="0",
             CARGO_HOME=f"{self.root}/target/cargo-home",
             TMPDIR=f"{self.root}/target/tmp",
+            DERUST_CACHE=os.path.abspath("target/std"),
             ORACLE=f"{self.root}/target/oracle",
             JOBS="4",
         )
@@ -147,7 +148,7 @@ def all_steps(setup, changed):
         steps.append((f"own-core-{target}", own_core_command(compiler, target), {}))
     steps.append(("routines", f"tools/routines.sh {compiler} --check", {}))
     steps.append(("crates", f"python3 tests/crates.py tests/crates -j 4 {compiler}", {}))
-    steps.append(("procmac", f"python3 tests/procmac.py {compiler}", {"REAL_ARGS": setup.real.removeprefix("--std real ")}))
+    steps.append(("procmac", f"python3 tests/procmac.py {compiler}", {}))
     steps.append(("cargo", f"tests/cargo.sh {compiler}", {}))
     steps.append(("rejected", only_ok(f"tests/reject.sh {compiler} {rejected}"), {}))
     steps.append(("cut", only_ok(f"tests/chunks.sh {compiler} {cut}"), {}))

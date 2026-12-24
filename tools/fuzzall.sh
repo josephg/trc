@@ -9,7 +9,7 @@ min= jobs= only= c=HEAD arm=
 while [ $# -gt 0 ]; do case $1 in --quick) min=2 jobs=8; shift;; --arm64) arm=1; shift;; -t) min=$2; shift 2;; -j) jobs=$2; shift 2;; --only) only=$2; shift 2;; -*) sed -n 2,7p "$0"; exit 2;; *) c=$1; shift;; esac; done
 sha=$(git rev-parse --short=12 "$c^{commit}"); tool=$(git rev-parse --short=12 HEAD); F=src/derust/target/fuzzall
 if [ $arm ]; then
-  D=$(cd "$(git rev-parse --git-common-dir)/.." && pwd)/target/fuzzall; mkdir -p "$D/bin" "$D/tmp"; run=$(date +%m%d-%H%M%S)-$sha-arm64; export PYTHONDONTWRITEBYTECODE=1 TMPDIR=$D/tmp
+  D=$(cd "$(git rev-parse --git-common-dir)/.." && pwd)/target/fuzzall; mkdir -p "$D/bin" "$D/tmp"; run=$(date +%m%d-%H%M%S)-$sha-arm64; export PYTHONDONTWRITEBYTECODE=1 TMPDIR=$D/tmp DERUST_CACHE=$D/std
   for s in $sha $tool; do [ -e "$D/bin/$s/tools" ] || git archive --prefix="$s/" "$s" core tools tests | tar x -C "$D/bin"; done
   build() { [ -x "$1/target/release/$2" ] || (cd "$1" && cargo build --release --offline 2>&1 | grep -A9 '^error' || true); [ -x "$1/target/release/$2" ] || { echo "no $2"; exit 1; }; }
   cd "$D"; build bin/$sha/core derust; build bin/$tool/tools/gen minigen; build bin/$tool/tools/difftest difftest
@@ -23,7 +23,7 @@ ssh "$host" "bash -s -- $sha $tool $min $jobs $(printf %q "$only")" <<'R'
 set -e; D=~/src/derust; cd $D/target/fuzzall; sha=$1 tool=$2 min=$3 jobs=$4 only=$5; run=$(date +%m%d-%H%M%S)-$sha
 # As long as this run holds these locks, no other one takes its compiler and tools away; the time of the last use is for those that do not know of the locks.
 mkdir -p use; exec 7> use/$sha 8> use/$tool; flock -s 7; [ $sha = $tool ] || flock -s 8; touch bin/$sha bin/$tool; [ -e bin/$sha/tools ] && [ -e bin/$tool/tools ] || { echo "bin/$sha was just removed: start again"; exit 1; }
-export CARGO_HOME=$D/target/cargo-home TMPDIR=$D/target/tmp PATH=$HOME/.cargo/bin:$PATH PYTHONDONTWRITEBYTECODE=1; [ ! -d $D/target/rust-src/library ] || export RUST_SRC=$D/target/rust-src
+export CARGO_HOME=$D/target/cargo-home TMPDIR=$D/target/tmp PATH=$HOME/.cargo/bin:$PATH PYTHONDONTWRITEBYTECODE=1 DERUST_CACHE=$D/target/std
 f() { python3 bin/$tool/tools/fuzzall.py --cc bin/$sha/core/target/release/derust --dir . --run $run --commit $sha --only "$only" "$@"; }
 # The builds are part of the first round: one place in the queue is enough for both.
 cat > $TMPDIR/$run.sh <<'S'
