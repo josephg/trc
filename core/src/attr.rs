@@ -232,6 +232,8 @@ pub fn other(g: &G, p: u32, end: u32, r: &mut u32) {
             g.needs(p, crate::mac::RUSTC);
             if !starts_closure(g, end + 1) { refuse(g, end, p, "the `rustc_capture_analysis` attribute can only be used on closures"); }
         }
+        "link_ordinal" if !lib => crate::attrform::link_ordinal(g, p, end),
+        "rustc_force_inline" if !lib => crate::attrform::force_inline(g, p, end),
         _ if !lib && n.starts_with("rustc_dump_") => crate::dump::attribute(g, p, end, &n[11..]),
         "define_opaque" => {
             if g.tok(p + 1) & 63 != k::LP || p + 2 + (g.tok(p + 1) >> 6) != end { malformed(g, p, end); }
