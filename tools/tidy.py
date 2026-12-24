@@ -5,7 +5,7 @@
     tools/tidy.py --go     removes it
 
 Only what has the name and the contents that our tools give goes, and nothing that a running program uses. Copies of the source stay.
-Of ~/src/derust/target/tmp, which lies in memory, all goes in which nothing is newer; the largest are named, with their sizes.
+Of ~/src/derust/target/tmp, on simbox in memory, all goes in which nothing is newer; the largest are named, with their sizes.
 """
 import argparse
 import os
