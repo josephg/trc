@@ -1944,7 +1944,8 @@ fn overlaps(g: &'static G, fx: &mut fx::Fx) {
         if x != y && !a.neg && !b.neg && if x { fits(&b, &a) } else { fits(&a, &b) } {
             let (c, p) = if x { (i, j) } else { (j, i) };
             if g.timpls[c].par == 0 { g.timpls.at(c).par = p as u32 + 1; }
-            if g.lint.wants(lint::l::coherence_leak_check) { g.lint.note(at, lint::l::coherence_leak_check, told()); }
+            // Who asks for it is looked at later.
+            g.lint.note(at, lint::l::coherence_leak_check, told());
             return;
         }
         fail(at, told()); } };
