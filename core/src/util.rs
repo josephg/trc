@@ -20,8 +20,6 @@ pub fn reserve(bytes: usize) -> *mut u8 {
     let n = bytes.next_multiple_of(PAGE);
     if l.1 - l.0 < n {
         let p = reserve_one(ALL) as usize;
-        #[cfg(target_os = "linux")]
-        unsafe { madvise(p as *mut c_void, ALL, 15); } // MADV_NOHUGEPAGE
         *l = (p, p + ALL);
     }
     l.0 += n;
@@ -31,9 +29,9 @@ fn reserve_one(bytes: usize) -> *mut u8 {
     let flags = if cfg!(target_os = "macos") { 0x1002 | 0x40 } else if cfg!(target_os = "freebsd") { 0x1002 | 0x20000 } else { 0x22 | 0x4000 }; // PRIVATE|ANON|NORESERVE; FreeBSD reserves nothing and has NOCORE
     let p = unsafe { mmap(std::ptr::null_mut(), bytes.max(1), 3, flags, -1, 0) };
     assert!(p as isize != -1, "mmap of {bytes} bytes failed");
-    // A crash should not write all of this to a core file.
+    // A crash should not write all of this to a core file. And where all get huge pages without asking, threads that write to the same new one at once would each clear one, and throw away all but one.
     #[cfg(target_os = "linux")]
-    if bytes >= 64 << 20 { unsafe { madvise(p, bytes, 16); } } // MADV_DONTDUMP
+    if bytes >= 64 << 20 { unsafe { madvise(p, bytes, 16); madvise(p, bytes, 15); } } // MADV_DONTDUMP, MADV_NOHUGEPAGE
     p as *mut u8
 }
 
