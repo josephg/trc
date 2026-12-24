@@ -109,12 +109,18 @@ file() { case $1 in minigen/*) echo "$out/in/${1#*/}.rs";; *) echo "$R/tests/$1.
 lap programs; raws=() par=() i=0; : > "$out/rejects.new"
 # Compilers from before the optimisations do not know -O (creep.sh still builds one).
 echo 'fn main() {}' > "$out/in/none.rs"; LLVM_PROFILE_FILE=$out/exe/none.profraw limited "$out/instr/release/$name" "$out/in/none.rs" -o "$out/exe/none" -O > /dev/null 2>&1 || { echo "pgo.sh: no -O here: not trained with it" >&2; RUNS=$(printf '%s\n' $RUNS | grep -v -- -O | tr '\n' ' '); }
+# With the real library, as programs are compiled today. Its images are made here, before there is a limit of time, and are no part of the profile.
+# Compilers from before it are trained with their own library.
+LIB=("--std" "real"); export DERUST_CACHE=$out/std
+for o in "" -O; do for T in ${tlist//,/ }; do t=; [ "$T" = default ] || t="--target $T"
+  LLVM_PROFILE_FILE=$out/exe/none.profraw "$out/instr/release/$name" "$out/in/none.rs" -o "$out/exe/none" "${LIB[@]}" $o $t > "$out/run.log" 2>&1 || { echo "pgo.sh: not trained with the real library: $(head -1 "$out/run.log" | cut -c1-200)" >&2; LIB=(); break 2; }; done; done
+lap images
 for n in "${names[@]}"; do
   f=$(file "$n") i=$((i + 1)) k=0
   for j in $RUNS; do for T in ${tlist//,/ }; do
     t="-j ${j%-O}"; [ "$j" = "${j%-O}" ] || t="$t -O"; [ "$T" = default ] || t="$t --target $T"; [ $crate = core ] || t= # baseline has no -j
     raw=$out/raw/$i.$k.profraw r=0
-    LLVM_PROFILE_FILE=$raw limited "$out/instr/release/$name" "$f" -o "$out/exe/$i" $t > /dev/null 2> "$out/run.log" || r=$?
+    LLVM_PROFILE_FILE=$raw limited "$out/instr/release/$name" "$f" -o "$out/exe/$i" $t ${LIB[@]+"${LIB[@]}"} > /dev/null 2> "$out/run.log" || r=$?
     case $r in 0) ;; 142) die "$n: the instrumented compiler took over 10 s ($t)";;
       1) if grep -q 'internal compiler error' "$out/run.log" || ! grep -q 'error: ' "$out/run.log"; then head -5 "$out/run.log" >&2; die "$n: the instrumented compiler failed ($t)"; fi
          echo "pgo.sh: $n is rejected: $(head -1 "$out/run.log")" >&2; echo "$n" >> "$out/rejects.new"; break;;
@@ -163,7 +169,7 @@ bad=$(grep -vc 'no profile data available .* up to 0 count discarded' "$out/warn
 [ "$bad" = 0 ] && [ $none -lt $((nf / 50)) ] || { grep -v ' up to 0 count' "$out/warn.log" | head -5 >&2; die "stale profile: $bad functions do not match, $none of $nf are missing"; }
 lap build; i=0
 [ -z "$release" ] || for n in "${names[@]}"; do i=$((i + 1)) # the optimised compiler must produce what the instrumented one did
-  limited "$out/use/release/$name" "$(file "$n")" -o "$out/exe/pgo" $([ $crate != core ] || echo -j 1) > /dev/null 2>&1 && cmp -s "$out/exe/pgo" "$out/exe/$i" || die "$n: the PGO binary fails or its output differs"; done
+  limited "$out/use/release/$name" "$(file "$n")" -o "$out/exe/pgo" ${LIB[@]+"${LIB[@]}"} $([ $crate != core ] || echo -j 1) > /dev/null 2>&1 && cmp -s "$out/exe/pgo" "$out/exe/$i" || die "$n: the PGO binary fails or its output differs"; done
 [ -z "$release" ] || lap verify; echo "seconds:$laps"
 cp "$out/use/release/$name" "$out/$name-pgo.new"; mv "$out/$name-pgo.new" "$out/$name-pgo"
 echo "built $out/$name-pgo (trained on ${#names[@]} programs${skip:+, without $skip}, $nf functions, profile $(basename "$prof" .profdata))"

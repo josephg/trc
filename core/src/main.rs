@@ -1264,6 +1264,7 @@ fn trait_impl(g: &'static G, fx: &mut fx::Fx, im: &Impl) {
     let t = g.traits[tr as usize];
     let name = || g.name(t.name);
     if im.uns && im.neg { fail(im.ty_tok, "negative impls cannot be unsafe"); }
+    if (im.uns || im.neg) && name() == "Freeze" && g.in_core(t.module) { g.gate(im.ty_tok, "freeze_impls"); }
     let dangles = (im.gt != 0 || im.uns) && (im.uns && !t.uns || tr == DROP && !im.uns) && dangle(g, im);
     if dangles && !im.uns { fail(im.ty_tok, "requires an `unsafe impl` declaration due to `#[may_dangle]` attribute"); }
     if im.uns && !t.uns && !dangles { fail(im.ty_tok, format!("implementing the trait `{}` is not unsafe", name())); }
@@ -1301,7 +1302,7 @@ fn trait_impl(g: &'static G, fx: &mut fx::Fx, im: &Impl) {
     // Not what is `where Self: Sized`, perhaps: see `Fx::check_impl`.
     let may = |mut q: u32| { while !matches!(g.tok(q) & 63, lex::k::SEMI | lex::k::LC | lex::k::EOF) { if g.tok(q) == lex::tok(lex::k::IDENT, s::SIZED) { return true; } q += 1; } false };
     if !im.neg && !spec {
-    if tr == DROP && t.nf > 1 && items.iter().all(|x| *x == 0) && g.own(im.ty_tok) { fail(im.ty_tok, "not all trait items implemented, missing: `drop`"); }
+    if tr == DROP && items[..t.nf as usize].iter().all(|x| *x == 0) { fail(im.ty_tok, "not all trait items implemented, missing: `drop`"); }
     for i in 0..nc { let c = &g.consts[(t.c0 + i) as usize]; if items[(t.nf + i) as usize] == 0 && !has_init(g, c.tok) { fail(im.ty_tok, format!("not all trait items implemented, missing: `{}`", g.name(c.name))); } }
     for i in 0..t.nt { if items[(t.nf + t.nc + i) as usize] == 0 && g.atys[(t.t0 + i) as usize].name != s::IMPL && !may(g.atys[(t.t0 + i) as usize].tok) { fail(im.ty_tok, format!("not all trait items implemented, missing: `{}`", g.name(g.atys[(t.t0 + i) as usize].name))); } }
     for i in 0..t.nf { let f = &g.fns[(t.f0 + i) as usize]; if f.body == 0 && items[i as usize] == 0 && !may(f.sig) { fail(im.ty_tok, format!("not all trait items implemented, missing: `{}`", g.name(f.name))); } }

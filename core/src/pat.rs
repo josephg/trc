@@ -183,7 +183,7 @@ impl Fx<'_> {
         if self.wide(e.ty()) { let h = self.halves(e); return self.wval(h).unwrap() as i128; }
         let v = self.s(e);
         if rk(v) == TMP { let i = self.b.insts[ri(v)]; if i.op == op::FCONST { return self.b.cval(if self.fkind(e.ty()) == KF32 { i.b } else { i.a }).unwrap() as i128; } }
-        self.b.cval(v).unwrap() as i128
+        self.lit(v).unwrap() as i128
     }
     fn unary_lit(&mut self, ty: Ty) -> E { let neg = self.eat(k::MINUS); if neg { self.neg = self.p; } if !matches!(self.t() & 63, k::INT | k::INTBIG | k::FLOAT | k::CHAR | k::BYTE) && self.t() != kw(s::TRUE) && self.t() != kw(s::FALSE) { self.err("expected pattern"); } let e = self.primary(ty, ND); if neg { self.negs.push((e.ty(), self.p - 1)); } if neg && self.wide(e.ty()) { return self.wneg(e, true); } if neg && self.is_flo(e.ty()) { let r = self.s(e); return E::new(e.ty(), S(match self.b.cval(r) { Some(v) => { let v = self.fneg(e.ty(), v); self.imm(v) } _ => self.e1(op::NEG, e.ty(), r, 0) })); } if neg { let S(r) = e.v() else { unreachable!() }; let v = self.b.cval(r).unwrap(); return E::new(e.ty(), S(self.imm(v.wrapping_neg()))); } e }
     pub(super) fn strip(&mut self, mut e: E, mut mode: u32) -> (E, u32) {
@@ -297,6 +297,7 @@ impl Fx<'_> {
                     if scalar { let e = if self.incl { self.leaf(e) } else { e }; let e = self.pre0::<false>(e); let a = self.s(e); if self.incl { self.peek_at(Some(a)); } self.test(op::EQ, ty, a, c, fl); }
                     else { if self.incl { self.note_all(pl.0, pl.1, ty); } let c = self.has(ty, pl.0, pl.1, di(x) as u32); if fl != 0 { self.br(false, c, fl); } if self.dr { self.is_variant(pl.0, pl.1, ty, di(x) as u32, fl); } }
                 }
+                if nx == k::LC { self.open_rest(x, self.p + (self.t() >> 6)); } else { self.open_ctor(x); }
                 if nx != k::LP && nx != k::LC { if kind != 2 { fail(start, format!("`{}` has fields, which its pattern must have too", self.path_text(start, self.p))); } return; }
                 let end = self.p + (self.t() >> 6);
                 self.p += 1;

@@ -62,7 +62,7 @@ impl Fx<'_> {
         let g = self.g;
         if tr & BIND != 0 || !g.traits[tr as usize].konst || depth > 16 { return true; }
         let args = self.nz(args);
-        if tr == self.lang(La::DESTRUCT) && !self.is_param(args) { return self.destructs(args); }
+        if tr == g.lang[La::DESTRUCT as usize] { let t = self.sh(args); return !self.sure_drop(t); }
         let n = (self.ltl.len(), self.lt.len(), self.env.len(), self.seenp.len());
         let old = std::mem::replace(&mut self.spec, true); self.fuel = FUEL;
         let r = match self.select(tr, args, 0) {
@@ -96,7 +96,7 @@ impl Fx<'_> {
         self.ltl.extend(to);
         l.iter().filter(|(_, b)| !at(b)).all(|(c, b)| { let t = self.inst(b.args, gv); self.cholds(c | always, b.tr, t, depth + 1) })
     }
-    fn cunmet(&self, always: bool, tr: u32, args: Ty, tk: u32) -> ! { let t = self.tn(self.trself(tr, args)); fail(tk, format!("the trait bound `{t}: {} {}` is not satisfied", if always { "const" } else { "[const]" }, self.g.name(self.g.traits[tr as usize].name))) }
+    fn cunmet(&self, always: bool, tr: u32, args: Ty, tk: u32) -> ! { let tk = if tr == self.g.lang[La::DESTRUCT as usize] { self.blame(self.p - 1) } else { self.sign_at(tr, tk) }; let t = self.tn(self.trself(tr, args)); fail(tk, format!("the trait bound `{t}: {} {}` is not satisfied", if always { "const" } else { "[const]" }, self.g.name(self.g.traits[tr as usize].name))) }
     /// A constant calls `fun` with the generic arguments at `gv`.
     #[cold]
     pub(super) fn ccall(&mut self, fun: &Func, gv: u32) {

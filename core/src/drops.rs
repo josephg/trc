@@ -3,6 +3,8 @@
 //! works out from the finished IR what is left at each `DROP`: all, nothing, or what a flag says. See docs/design/drop.md.
 //! In a crate without an impl of `Drop` (`Fx::dr`), nothing of this ever happens.
 use super::*;
+/// `Sch::lim`, from the end of a `super let` until `super_let` goes on: a temporary that belongs to the statement around.
+const AROUND: u32 = u32::MAX - 1;
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Own {
@@ -11,6 +13,8 @@ pub enum Own {
     Part,
     /// What a closure captured by value, should it turn out to own that.
     Env,
+    /// A temporary in a `super let` whose variables go to a `let` around: that `let` drops it at its end.
+    Around,
 }
 /// A value due to be dropped. `path`: NONE if nothing can move it. `lim`: not a temporary of its statement but of the `let` that began when
 /// the stack was this high, else `u32::MAX`. `tail`: a temporary of a statement, or
@@ -73,6 +77,7 @@ pub struct Drops {
     pub ext: bool,
     pub under: bool,
     pub extm: bool, // the next temporary is of that kind
+    sup: bool, // the next `let` is a `super let`
     pub shown: Option<(E, E)>, // see `Fx::asserted`
     pub lim: u32,
     /// `Sch::tail` of what becomes due now, or `LABT`.
@@ -539,18 +544,21 @@ impl Fx<'_> {
 
     // ------------------------------------------------------------ let
     /// Begins the initialiser of a `let`; returns what `end_let` needs.
-    pub(super) fn begin_let(&mut self) -> (u32, u32) { let old = (self.d.lim, self.d.labs); (self.d.lim, self.d.labs, self.d.ext) = (self.due() as u32, self.b.labels.len() as u32, true); old }
+    pub(super) fn begin_let(&mut self) -> (u32, u32) { let old = (self.d.lim, self.d.labs | (std::mem::take(&mut self.d.sup) as u32) << 31); (self.d.lim, self.d.labs, self.d.ext) = (self.due() as u32, self.b.labels.len() as u32, true); old }
     /// The end of the `let` before its variables are declared: its temporaries go, those that live on belong to the block now.
     pub(super) fn end_let(&mut self, m: usize, old: (u32, u32)) {
-        self.d.low = m;
-        self.leave(m);
-        self.d.low = usize::MAX;
-        for s in self.d.sch.from(m) { if s.lim == m as u32 { (s.lim, s.tail) = (u32::MAX, u32::MAX); } }
-        (self.d.lim, self.d.labs) = old;
+        if old.1 >> 31 == 0 {
+            if self.d.sch[m..].iter().any(|s| s.own == Own::Around) { for s in self.d.sch.from(m) { if s.own == Own::Around { (s.own, s.lim) = (Own::Value, u32::MAX); } } }
+            self.d.low = m;
+            self.leave(m);
+            self.d.low = usize::MAX;
+            for s in self.d.sch.from(m) { if s.lim == m as u32 { (s.lim, s.tail) = (u32::MAX, u32::MAX); } }
+        } else { for s in self.d.sch.from(m) { s.lim = if s.lim == m as u32 && s.own != Own::Around { u32::MAX } else { AROUND }; } }
+        (self.d.lim, self.d.labs) = (old.0, old.1 << 1 >> 1);
         (self.d.ext, self.d.under, self.d.extm) = (false, false, false);
     }
     /// `super let`: its variables are named in the block that began at height `m`, but live as long as a temporary of its last expression would.
-    /// If that is until the end of the statement around, `lim` is `m` up to the end of the block.
+    /// If that is until the end of the statement around, `lim` is `m` up to the end of the block. So it always is for the temporaries of the initialiser.
     #[cold]
     #[inline(never)]
     pub(super) fn super_let(&mut self, m: usize, ext: bool, under: u32) {
@@ -560,10 +568,12 @@ impl Fx<'_> {
         let first = self.b.locals.len() as u32;
         if !self.dr { self.let_::<false>(); return self.outlives(first); }
         let (labs, lab) = (if ext { self.d.labs } else { labs }, under == LABT);
+        self.d.sup = true;
         self.let_::<true>();
         self.outlives(first);
         for i in a..self.due() {
             let mut s = self.d.sch[i];
+            if s.lim == AROUND && s.own != Own::Part { s.own = if ext { Own::Around } else { Own::Value }; }
             if if ext { labs != self.b.labels.len() as u32 } else { lab } {
                 if s.path == NONE { s.path = self.root(s.p, s.ty, COND); self.ev(op::INITP, s.path, 0); } else { self.b.paths[s.path as usize].fld = COND; }
                 self.d.moves += 1; s.cond = true;

@@ -162,6 +162,19 @@ pub const FEATS: &[(&str, u64, &str)] = &[("macro_metavar_expr", METAVAR, "meta-
     ("const_closures", CONSTCLO, "const closures are experimental"), ("offset_of_enum", OFFENUM, "using enums in offset_of is experimental"), ("arbitrary_self_types_pointers", SELFPTR, "raw pointers as the type of `self` are experimental"),
     ("unboxed_closures", UNBOXED, "the precise format of `Fn`-family traits' type parameters is subject to change: write `Fn(A) -> B`"), ("fn_traits", FNTR, "use of unstable library feature `fn_traits`"), ("trait_alias", ALIAS, "trait aliases are experimental"), ("super_let", SUPERLET, "`super let` is experimental"), ("unsized_fn_params", UNSZ, ""), ("with_negative_coherence", NEGCO, "to use `strict_coherence` on this trait, the `with_negative_coherence` feature must be enabled"), ("dropck_eyepatch", EYEPATCH, "`may_dangle` has unstable semantics and may be removed in the future"), ("marker_trait_attr", MARKER, "marker traits is an experimental feature"), ("cfg_target_has_reliable_f16_f128", RELY, "`cfg(target_has_reliable_f*)` is experimental and subject to change"), ("f16", FF16, "the type `f16` is unstable"), ("f128", FF128, "the type `f128` is unstable"),
     ("type_alias_impl_trait", TAIT, "`impl Trait` in type aliases is unstable"), ("impl_trait_in_assoc_type", ITIAT, "`impl Trait` in associated types is unstable")];
+/// More of them, which nothing else asks for: `G::gate`.
+const GATES: &[(&str, &str)] = &[("auto_traits", "auto traits are experimental and possibly buggy"), ("negative_impls", "negative impls are experimental"), ("builtin_syntax", "`builtin #` syntax is unstable"),
+    ("cfg_overflow_checks", "`cfg(overflow_checks)` is experimental and subject to change"), ("cfg_ub_checks", "`cfg(ub_checks)` is experimental and subject to change"), ("cfg_contract_checks", "`cfg(contract_checks)` is experimental and subject to change"),
+    ("cfg_target_thread_local", "`cfg(target_thread_local)` is experimental and subject to change"), ("cfg_target_has_atomic", "`cfg(target_has_atomic_load_store)` is experimental and subject to change"), ("cfg_sanitize", "`cfg(sanitize)` is experimental and subject to change"),
+    ("cfg_version", "`cfg(version)` is experimental and subject to change"), ("cfg_relocation_model", "`cfg(relocation_model)` is experimental and subject to change"), ("cfg_sanitizer_cfi", "`cfg(sanitizer_cfi_*)` is experimental and subject to change"),
+    ("fmt_debug", "`cfg(fmt_debug)` is experimental and subject to change"), ("cfg_target_has_threads", "`cfg(target_has_threads)` is experimental and subject to change"), ("cfg_target_object_format", "`cfg(target_object_format)` is experimental and subject to change"),
+    ("closure_track_caller", "`#[track_caller]` on closures is currently unstable"), ("doc_cfg", "`#[doc(cfg)]` is experimental"), ("doc_masked", "`#[doc(masked)]` is experimental"), ("doc_notable_trait", "`#[doc(notable_trait)]` is experimental"),
+    ("freeze_impls", "explicit impls for the `Freeze` trait are not permitted"), ("link_enzyme_intrinsics", "linking to Enzyme intrinsics is experimental"), ("named_fn_trait_parameters", "named parameters in parenthesized generic argument lists are experimental"), ("used_with_arg", "`#[used(linker)]` and `#[used(compiler)]` are currently unstable")];
+/// Names in `cfg` with the feature that they need.
+pub const CFGS: &[(&str, &str)] = &[("overflow_checks", "cfg_overflow_checks"), ("ub_checks", "cfg_ub_checks"), ("contract_checks", "cfg_contract_checks"), ("target_thread_local", "cfg_target_thread_local"), ("target_has_atomic_load_store", "cfg_target_has_atomic"),
+    ("sanitize", "cfg_sanitize"), ("version", "cfg_version"), ("relocation_model", "cfg_relocation_model"), ("sanitizer_cfi_generalize_pointers", "cfg_sanitizer_cfi"), ("sanitizer_cfi_normalize_integers", "cfg_sanitizer_cfi"), ("fmt_debug", "fmt_debug"),
+    ("target_has_threads", "cfg_target_has_threads"), ("target_object_format", "cfg_target_object_format")];
+const GATE: u64 = 3 << 62;
 // Each feature has a bit of its own, also after a merge.
 const _: () = { let all = [TLS, COROF, GENB, YIELDF, METAVAR, CONCAT, DECL, RUSTC, TOOL, IMPLR, FINALF, CONSTT, DERIVEC, STAGED, AIUNSAFE, AIUNSTABLE, COVERAGE, FUNDAMENTAL, MOVELIMIT, SUSPEND, SANITIZE, TUNION, LANGI, EXPRA, FNSTATIC, SPECIAL, TRYB, TRYH, SPECALL, ADTC, CPTT, CONSTCLO, OFFENUM, SELFPTR, UNBOXED, FNTR, ALIAS, BARE, NOSTD, UNSZ, SUPERLET, NEGCO, MARKER, UCP, EYEPATCH, SIMDR, LLVMI, UNADJ, WITHSTD, FF16, FF128, RELY, TAIT, ITIAT, SPLAT, EXTTY, CFGEVAL, LINKAGE, NOMAIN]; let (mut i, mut seen) = (0, 0); while i < all.len() { assert!(seen & all[i] == 0 && all[i].is_power_of_two()); seen |= all[i]; i += 1; } };
 pub const METAVAR: u64 = 1; pub const CONCAT: u64 = 2; pub const DECL: u64 = 4; pub const RUSTC: u64 = 8; pub const TOOL: u64 = 16; pub const IMPLR: u64 = 32; pub const FINALF: u64 = 64; pub const CONSTT: u64 = 128; pub const DERIVEC: u64 = 256;
@@ -872,7 +885,6 @@ impl Def_<'_> {
                 let mut n = 0;
                 loop {
                     let t = g.tok(q);
-                    if t & 63 == k::IDENT && g.is_raw(q) { fail(q, "`${concat(..)}` currently does not support raw identifiers"); }
                     if q < e && t == odd::DOLLAR { used.push(var(&mut q)); } else if q < e && (matches!(norm(t) & 63, k::IDENT | k::KW) || t & 63 == k::STR) { q += 1; } else { fail(q, "expected identifier or string literal"); }
                     n += 1;
                     if q == e { break; }
@@ -1024,7 +1036,7 @@ impl<'g> X<'g> {
     /// Lints look at the expansions in bodies of the program once all are read.
     #[cold]
     #[inline(never)]
-    fn keep(&mut self) { if self.g.mine(self.g.written(self.call)) { self.base = self.pos; } }
+    fn keep(&mut self) { /* the last call may be in a macro of a library */ if self.g.mine(self.g.srcpos(self.call)) { self.base = self.pos; } }
     /// Forgets all expansions.
     #[inline]
     pub fn reset(&mut self) { if self.g.lint.on && self.pos != self.base { self.keep(); } self.pos = self.base; self.depth = 0; self.home.set((NONE, false)); self.notes.clear(); if !self.locals.is_empty() { self.locals.clear(); self.home_of.clear(); } }
@@ -2148,6 +2160,11 @@ impl G {
         };
         crate::glob::guard(again).ok().flatten()
     }
+    /// Where the token at `q` is written if that is in the source or an argument of a macro, and not in a macro.
+    pub fn given(&self, mut q: u32) -> Option<u32> {
+        while q >= X0 { let w = self.sidew(q); if w & CTX != 0 { return None; } q = w; }
+        Some(q)
+    }
     /// The same for one step: from where the last macro has the token at `q`.
     pub fn writer(&self, q: u32) -> u32 { let w = self.sidew(q); if w & CTX == 0 { w } else { match self.sidew((w & !CTX) + 1) & !INNER { 0 => self.tok(w & !CTX), o => o } } }
     /// Byte offset of the token at `q` in the source.
@@ -2259,7 +2276,14 @@ impl G {
         if !self.mine(w) || w < X0 && w >= X0 - PTOKS as u32 { return; }
         if self.mac.xitems.load(Relaxed) == 0 { self.mac.needs.lock().unwrap().push((q, f)); } else { self.has(q, f); }
     }
-    fn has(&self, q: u32, f: u64) { if self.mac.feats.load(Relaxed) & f == 0 { fail(q, FEATS.iter().find(|x| x.1 & f != 0).unwrap().2); } }
+    /// The same for a feature of `GATES`, which has no bit.
+    #[cold]
+    #[inline(never)]
+    pub fn gate(&self, q: u32, n: &str) { self.needs(q, GATE | GATES.iter().position(|x| x.0 == n).unwrap() as u64); }
+    fn has(&self, q: u32, f: u64) {
+        if f & GATE == GATE { let (n, m) = GATES[(f & !GATE) as usize]; if !self.feature(n) { fail(q, m); } return; }
+        if self.mac.feats.load(Relaxed) & f == 0 { fail(q, FEATS.iter().find(|x| x.1 & f != 0).unwrap().2); }
+    }
     /// Is token `q` of this crate, not of a library?
     pub fn own(&self, q: u32) -> bool { self.mine(q) && crate::image::away() == 0 }
     /// Is it in the text of this crate, or made while this one is compiled, if only for a body of a library?

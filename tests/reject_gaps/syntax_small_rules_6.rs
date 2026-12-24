@@ -1,9 +1,7 @@
-macro_rules! m {
-    ($e:expr) => {
-        #[$e] //~ ERROR
-        fn f() {}
-    };
+trait T<X> {
+    type I;
 }
-m!(inline(always));
+
+fn f<A, B: T<I = (), A>>() {} //~ ERROR
 
 fn main() {}

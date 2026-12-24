@@ -1006,7 +1006,7 @@ impl Vm<'_> {
                             op::LT..=op::GE if x.obj as u64 * y.obj as u64 != 0 => fold(i.op, (x.obj as i64) << 32 | x.v as u32 as i64, (y.obj as i64) << 32 | y.v as u32 as i64, 11),
                             op::SUB | op::WSUB if x.obj == y.obj => Some(x.v - y.v),
                             // To a multiple of an alignment that the object has, or an offset in it.
-                            op::AND if y.obj == 0 && x.un == 0 && y.v < 0 && y.v & (y.v - 1) == y.v << 1 && self.aligned(x.obj) as i64 >= -y.v => { tmp[pc] = Cv { v: x.v & y.v, ..x }; pc += 1; continue; }
+                            op::AND if y.obj == 0 && x.un == 0 && { let m = if kd(ty) & 3 == 2 { y.v as i32 as i64 } else { y.v }; m < 0 && m & (m - 1) == m << 1 && self.aligned(x.obj) as i64 >= -m } => { tmp[pc] = Cv { v: x.v & y.v, ..x }; pc += 1; continue; }
                             op::WADD if (x.obj == 0) != (y.obj == 0) && x.un | y.un == 0 => { tmp[pc] = Cv { v: x.v.wrapping_add(y.v), obj: x.obj | y.obj, un: 0 }; pc += 1; continue; }
                             _ => None,
                         };
@@ -1033,7 +1033,7 @@ impl Vm<'_> {
                 op::ISVAR => { let v = self.variant(val!(i.a), ty); tmp[pc] = Cv { v: (v == i.b) as i64, obj: 0, un: 0 }; }
                 op::DISC => { let v = if g.no_enum(ty) { 0 } else { let v = self.variant(val!(i.a), ty); g.disc(v as usize) }; tmp[pc] = Cv { v, obj: 0, un: 0 }; }
                 op::SETVAR => if let Some((o, k, v, wide)) = g.says(ty, i.b) { let (p, o) = (val!(i.a), i.x as usize + o as usize); self.put(p, o, 1 << (k & 3), Cv { v, obj: 0, un: 0 }); if wide { self.put(p, o + 8, 8, Cv { v: v >> 63, obj: 0, un: 0 }); } },
-                op::SIZEOF => tmp[pc] = Cv { v: if i.a == intr::CONSTS as u32 { 1 } else if i.a == intr::UB as u32 { g.ub as i64 } else { g.about(i.a, ty) }, obj: 0, un: 0 },
+                op::SIZEOF => tmp[pc] = Cv { v: if i.a == intr::CONSTS as u32 || i.a == intr::OFLOW as u32 { 1 } else if i.a == intr::UB as u32 { g.ub as i64 } else { g.about(i.a, ty) }, obj: 0, un: 0 },
                 op::ACONST => { let v = inst(g, i.a, rt(i.b)); tmp[pc] = Cv { v: g.kinsts[v as usize].val, obj: 0, un: 0 }; }
                 op::PICK => { let k = b.insts[ri(i.a)]; tmp[pc] = if g.kinsts[inst(g, k.a, rt(k.b)) as usize].holds == 0 { val!(i.a) } else { val!(i.b) }; }
                 op::ACADDR => { let k = inst(g, i.a, rt(i.b)); if g.kinsts[k as usize].over { self.bad(OVER); } tmp[pc] = Cv { v: 0, obj: GLOB + obj(g, k), un: 0 }; }
@@ -1195,10 +1195,12 @@ impl Vm<'_> {
     fn heap(&mut self, f: u32, l: &[Cv]) -> Option<Cv> {
         let name = self.g.name(self.g.fns[f as usize].name);
         if name == "const_allocate" {
-            if l[1].v < 1 || l[1].v & (l[1].v - 1) != 0 || l[1].v >> 30 != 0 { self.bad("invalid alignment passed to `const_allocate`"); }
+            // rustc 1.100 takes 0 as 1.
+            let align = l[1].v.max((l[1].v == 0) as i64);
+            if align < 1 || align & (align - 1) != 0 || align >> 30 != 0 { self.bad("invalid alignment passed to `const_allocate`"); }
             if l[0].v as u64 >> 30 != 0 { self.bad("a constant needs too much memory"); }
             let n = l[0].v as usize;
-            self.mem.push(Mem { bytes: vec![0; n], unset: vec![true; n], align: l[1].v as u32, heap: 1, ..Mem::default() });
+            self.mem.push(Mem { bytes: vec![0; n], unset: vec![true; n], align: align as u32, heap: 1, ..Mem::default() });
             self.heaps += 1;
             return Some(Cv { v: 0, obj: self.mem.len() as u32, un: 0 });
         }
@@ -1223,7 +1225,7 @@ impl Vm<'_> {
         let Some(m) = m.filter(|m| p.v == 0 && m.heap == 1 || m.heap == 2 && free) else { self.bad(format!("the pointer passed to `{name}` does not point to a heap allocation")) };
         if !free { m.heap = 2; return Some(p); }
         if m.heap == 2 { self.bad("a global allocation is deallocated in a constant"); }
-        if m.bytes.len() as i64 != l[1].v || m.align as i64 != l[2].v { self.bad("an allocation is freed with another size or alignment in a constant"); }
+        if m.bytes.len() as i64 != l[1].v || m.align as i64 != l[2].v.max((l[2].v == 0) as i64) { self.bad("an allocation is freed with another size or alignment in a constant"); }
         *m = Mem { heap: 3, ..Mem::default() };
         self.heaps -= 1;
         Some(p)

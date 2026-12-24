@@ -190,7 +190,7 @@ mod __derust_m {
 #[allow(dead_code)]
 mod __derust_p {
     struct At { file: *const u8, n: usize, line: u32, col: u32, text: *const u8, len: usize, ty: u32 }
-    extern "C" { fn __place(out: *mut At, at: *const At); fn __derust_said(at: *const At, p: *const u8, n: usize, fixed: i32) -> !; }
+    extern "C" { fn __place(out: *mut At, at: *const At); /* `how`: 1: the text stays; 2: nobody can catch it */ fn __derust_said(at: *const At, p: *const u8, n: usize, how: i32) -> !; }
     // What is longer is cut off.
     static mut SAY: [u8; 4096] = [0; 4096];
     static mut SAID: usize = 0;
@@ -204,18 +204,25 @@ mod __derust_p {
         let (p, n, t) = ((*what).text, (*what).len, (*what).ty);
         if t == 0 { __derust_said(at, p, n, 1); }
         SAID = 0;
+        let (mut x, mut y) = (x, y);
+        // See `places::pn::ALIGN`. From 64 on nobody can catch it.
+        if t == 65 {
+            if x & 0xffffffff == 0xffffffff { let s = if y & 1 == 0 { "null pointer dereference occurred" } else { "null reference produced" }; __derust_said(at, s as *const str as *const u8, *(&s as *const &str as *const usize).add(1), 3); }
+            let mut a = 1i64; x += 1; y |= 1; while y >> 31 == 0 { y = y << 1 | 1; x = (x << 1 | x >> 31) & 0xffffffff; a <<= 1; } y = a;
+        }
         let mut i = 0;
         while i < n {
             let c = *p.add(i);
             if c < 3 {
                 let v = if c == 1 { x } else { y };
-                if t == 2 { let s = if v & 1 != 0 { "true" } else { "false" }; __say(s as *const str as *const u8, 5 - (v & 1) as usize); }
+                if t >= 64 { __hex(v as u64); } else if t == 2 { let s = if v & 1 != 0 { "true" } else { "false" }; __say(s as *const str as *const u8, 5 - (v & 1) as usize); }
                 else if t < 10 && v < 0 { let m = 45u8; __say(&m, 1); __number(0u64.wrapping_sub(v as u64)); } else { __number(v as u64); }
             } else { __say(p.add(i), 1); }
             i += 1;
         }
-        __derust_said(at, &SAY[0], SAID, 0)
+        __derust_said(at, &SAY[0], SAID, if t >= 64 { 2 } else { 0 })
     } }
+    fn __hex(v: u64) { if v > 15 { __hex(v >> 4); } let c = (v & 15) as u8; let c = if c < 10 { c | 48 } else { c + 87 }; __say(&c, 1); }
     fn __fail(what: *const At) -> ! { __report(what, what, 0, 0) }
     fn __panic() -> ! { unsafe { __derust_said(0 as *const At, 0 as *const u8, 0, 0) } }
 }
