@@ -57,22 +57,22 @@ impl Fx<'_> {
         let name = match t & 63 { k::IDENT => self.g.name(t >> 6).to_string(), k::INT => (t >> 6).to_string(), k::INTBIG | k::FLOAT => "..".into(), _ => self.err("expected field name") };
         self.err(format!("`{}` has no field named `{name}`", self.tn(ty)))
     }
-    /// If nothing says what type `ty` is: tells it at the variable in front of the `.` before `q`, where that is declared, or else at `q`.
+    /// If nothing says what type `ty` is: tells it at the variable in front of the `.` before `q`, where that is declared, or else at the end of the value there.
     #[cold]
     pub(super) fn untold(&self, ty: Ty, q: u32) {
         if !self.is_var(ty) || matches!(self.lk(ty), Lt::IntVar | Lt::FloatVar) { return; }
-        self.untold_of(q - 2, q)
+        self.untold_of(q - 2, q - 2)
     }
     /// The same for the variable at `var`, else at `q`.
     #[cold]
     pub(super) fn untold_of(&self, var: u32, q: u32) -> ! { fail(self.declared(var).unwrap_or(q), "type annotations needed") }
-    /// Where the variable that is at `q`, not behind another `.`, is declared by a `let` or as the parameter of a closure.
+    /// Where the variable that is at `q`, not a field or a path, is declared by a `let` or as the parameter of a closure.
     fn declared(&self, q: u32) -> Option<u32> {
         let name = self.g.tok(q);
-        if name & 63 != k::IDENT || self.g.tok(q - 1) == k::DOT { return None; }
-        let first = self.g.fns[self.cur as usize].body;
-        let binds = |p: &u32| self.g.tok(*p) == name && matches!(self.g.tok(p - 1), t if t == kw(s::LET) || t == kw(s::MUT) || t == k::OR);
-        (first + 1..q).rev().find(binds)
+        if name & 63 != k::IDENT || matches!(self.g.tok(q - 1) & 63, k::DOT | k::PATH) { return None; }
+        let first = if q >= crate::X0 { q - (q - crate::X0).min(4096) } else { self.g.fns[self.cur as usize].body };
+        let binds = |p: &u32| self.g.tok(*p) == name && matches!(self.g.tok(p - 1), t if t == kw(s::LET) || t == kw(s::MUT) || t == kw(s::REF) || t == k::OR);
+        (first..q).skip(1).rev().find(binds)
     }
     /// Where a move is told: at the end of what is moved, or if a pattern does it, at the value that the pattern takes apart.
     #[cold]

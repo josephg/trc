@@ -333,7 +333,11 @@ impl Fx<'_> {
         let a = if off == 0 { p } else { self.addr(p, off) };
         self.b.ncalls += 1; self.b.ndrops += 1;
         self.u(a);
+        // What is wrong with it is told at the name.
+        let tk = if self.cmode { self.named_at(a, NONE) } else { NONE };
+        if tk != NONE { let m = (self.pos(), tk); self.marks.push(m); }
         let r = self.raw(op::DROP, x, ty, a, path);
+        if tk != NONE { let m = (self.pos(), self.p); self.marks.push(m); }
         self.last_call = r; self.last_side = self.pos();
     }
     /// The same at once, for all of it.
