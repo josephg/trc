@@ -3581,6 +3581,7 @@ impl<'g> Fx<'g> {
                     if self.is_open_ptr(l.ty()) { l = self.unpack(l); }
                     let t0 = self.pos();
                     let r = self.binary1::<DR>(4, l.ty(), ND);
+                    if self.lnt.is_some() { self.limits(t, st, at, l.ty()); }
                     if held && (self.prim(r.ty()) || self.is_var(r.ty()) || !self.on() || mods(self.sh(r.ty())) != 0) { l = self.rv(l); open = matches!(l.v(), M(..)); }
                     if open && (self.prim(r.ty()) || self.is_var(r.ty()) || !self.on()) { l = self.known(l); }
                     if late { l = self.reread(place, l, t0); }

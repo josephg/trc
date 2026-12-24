@@ -5,8 +5,10 @@ use crate::lint::{close, l, open};
 
 /// In place of an operation in `Fx::sures`, for what is told only once the types are known; see also `lint::NULL`.
 const UNDROPPED: u8 = 254; const NO_ENUM: u8 = 253; const COUNTED: u8 = 252; const ZERO: u8 = 251; const LOCK: u8 = 250; const TO_MUT: u8 = 249; const TO_NULL: u8 = 248;
+/// A comparison with a number, for those who ask, see `limits`.
+const USELESS: u8 = 247;
 /// Whether `o` is one of these.
-pub fn special(o: u8) -> bool { (TO_NULL..=UNDROPPED).contains(&o) }
+pub fn special(o: u8) -> bool { (USELESS..=UNDROPPED).contains(&o) }
 
 /// Notes a finding.
 #[cold]
@@ -135,11 +137,22 @@ impl Fx<'_> {
         let named = !m && g.tok(p) == k::EQ && g.tok(p - 1) & 63 == k::IDENT && g.tok(z) == k::SEMI && { let r = p - 2 - (g.tok(p - 2) == kw(s::MUT)) as u32; g.tok(r) == kw(s::REF) && g.tok(r - 1) == kw(s::LET) };
         if lent || named { self.static_lent(a, m); }
     }
+    /// The operands of the comparison `t` at `at`, which began at `st`, were read: one of them may be just a number. The other may always be more, or less.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn limits(&mut self, t: u32, st: u32, at: u32, ty: Ty) {
+        let g = self.g;
+        let int = |q: u32| g.tok(q) & 63 == k::INT;
+        let (v, t) = if self.p == at + 2 && int(at + 1) { (g.tok(at + 1), t) }
+            else if st + 1 == at && int(st) { (g.tok(st), match t { k::LT => k::GT, k::LE => k::GE, k::GT => k::LT, k::GE => k::LE, t => t }) }
+            else { return };
+        self.sures.push((at, USELESS, ty, (v >> 6) as i64, t as i64));
+    }
     #[cold]
     pub(super) fn static_lent(&self, q: u32, m: bool) { found(self.g, q, l::static_mut_refs, format!("creating a {} reference to mutable static", if m { "mutable" } else { "shared" })); }
     /// The types are known now: what `sures` has of the above.
     #[cold]
-    pub(crate) fn settle_denied(&mut self, q: u32, o: u8, ty: Ty, x: i64) {
+    pub(crate) fn settle_denied(&mut self, q: u32, o: u8, ty: Ty, x: i64, y: i64) {
         let g = self.g;
         let ty = self.norm(ty, true);
         let says = |lint, m: &str| found(g, q, lint, m);
@@ -154,6 +167,11 @@ impl Fx<'_> {
             TO_MUT => if mods(ty) != 0 || self.is_param(ty) || self.conc(ty) && !g.hasj(ty) && !g.cells(ty) {
                 says(l::invalid_reference_casting, if x != 0 { "casting `&T` to `&mut T` is undefined behavior, even if the reference is unused, consider instead using an `UnsafeCell`" } else { "assigning to `&T` is undefined behavior, consider using an `UnsafeCell`" })
             },
+            USELESS => {
+                let (min, max) = match ty { t::U8 => (0, u8::MAX as i64), t::U16 => (0, u16::MAX as i64), t::U32 | t::U64 | t::USIZE | t::U128 => (0, i64::MAX), t::I8 => (i8::MIN as i64, i8::MAX as i64), t::I16 => (i16::MIN as i64, i16::MAX as i64), _ => return };
+                let told = match y as u32 { k::LT => x > min && x <= max, k::LE => x >= min && x < max, k::GT => x >= min && x < max, k::GE => x > min && x <= max, _ => x >= min && x <= max };
+                if !told { says(l::unused_comparisons, "comparison is useless due to type limits"); }
+            }
             _ => {
                 if ty & LOCAL != 0 { fail(q, "type annotations needed"); }
                 let Some(mut a) = self.adt_of(ty) else { return };
