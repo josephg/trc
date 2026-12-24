@@ -292,12 +292,12 @@ impl Fx<'_> {
     #[cold]
     pub(super) fn alias_var(&mut self, it: u32, a: Ty) -> Ty {
         let g = self.g;
-        if let Some(h) = self.hid.iter().find(|h| h.0 == it && h.2 != NONE && self.same(h.2, a) == 2) { return h.1; }
+        if !self.coh { if let Some(h) = self.hid.iter().find(|h| h.0 == it && h.2 != NONE && self.same(h.2, a) == 2) { return h.1; } }
+        // Two of the same might be anything, as far as impls know.
+        if self.coh { let v = self.newvar(false); self.hid.push((it, v, a)); return v; }
         let n = self.norm(a, false);
         let v = match self.known.iter().find(|k| k.0 == it && k.1 == n) { Some(k) => k.2, None => self.newvar(false) };
         self.hid.push((it, v, a));
-        // `conflict` looks at the bounds later.
-        if self.coh { return v; }
         let l = self.elems(a);
         let gv = self.ltl.len() as u32;
         self.ltl.extend_from_slice(&l);
@@ -430,8 +430,10 @@ impl Fx<'_> {
     }
     /// The body that was just checked is the one to be compiled: tells all what its opaque types are.
     pub fn publish(&self) {
-        for &(it, t) in &self.hidt {
+        for (i, &(it, t)) in self.hidt.iter().enumerate() {
             let x = self.g.atys.at(it as usize);
+            // With other arguments in the same body.
+            if x.al != 0 && self.hidt[..i].iter().any(|h| h.0 == it && h.1 != t) { fail(self.def_tok(), "concrete type differs from previous defining opaque type use"); }
             // The same body, read again, has closures with other numbers.
             if x.al != 0 && x.hid != 0 && x.hid != t + 1 && x.tr != OPAQUE | self.cur { fail(self.def_tok(), "concrete type differs from previous defining opaque type use"); }
             if x.al != 0 && self.cur != u32::MAX && (x.hid == 0 || x.tr == OPAQUE | NOFN) { x.tr = OPAQUE | self.cur; }
@@ -446,10 +448,20 @@ impl Fx<'_> {
 pub fn check(g: &G, fx: &mut Fx) {
     for it in g.base.atys..g.atys.len() as u32 {
         let x = g.atys[it as usize];
-        if x.tr & OPAQUE == 0 || x.al == 0 || x.al & DEF != 0 || x.hid == 0 || !g.hasp(x.hid - 1) || g.clo_in(x.hid - 1, 0) { continue; }
+        if x.tr & OPAQUE == 0 || x.al == 0 || x.al & DEF != 0 || x.hid == 0 || x.al == ALIAS && x.w0 == 0 && !g.hasp(x.hid - 1) { continue; }
         let (b0, nb) = if x.al == ALIAS { (x.w0, x.nw) } else { let im = &g.timpls[(x.al - ALIAS - 1) as usize]; (im.b0, im.nb) };
         fx.enter_wf(b0, nb, None, x.tok);
         let id: Vec<Ty> = (0..t::NPARAM).map(|i| t::PARAM0 + i).collect();
+        // Of a closure: what the fn that it is in asks for. It is checked there that it meets the bounds.
+        let mut l = vec![];
+        g.closures_in(x.hid - 1, &mut l);
+        for (c, a) in &l {
+            let f = g.clos[*c as usize].own;
+            if f == crate::glob::NOWN { continue; }
+            let f = g.fns[f as usize];
+            for b in g.bounds.slice(f.b0 as usize, f.nb as usize) { let a = fx.nz(g.subst(b.args, g.tuple_of(*a))); fx.demand(b.tr, a, x.tok); }
+        }
+        if !l.is_empty() { fx.finish(); continue; }
         for b in g.bounds.slice(x.b0 as usize, x.nb as usize) {
             let old = crate::glob::show(true);
             let a = guard(|| g.subst(b.args, &id));
@@ -566,6 +578,17 @@ impl G {
             _ => return,
         };
         for x in l { self.opaques_in(x, depth + 1, yes, out); }
+    }
+    /// The closures in `t`, each with the arguments of the fn that it is in.
+    fn closures_in(&self, t: Ty, out: &mut Vec<(u32, Ty)>) {
+        if t == NONE || !self.hasc(t) { return; }
+        let l: Vec<Ty> = match self.tys[(t & BASE) as usize] {
+            Tk::Closure(c, a) => { out.push((c, a)); return; }
+            Tk::Tuple(a, n) | Tk::App(_, a, n) => (a..a + n).map(|i| self.tylist[i as usize]).collect(),
+            Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) => vec![e],
+            _ => return,
+        };
+        for x in l { self.closures_in(x, out); }
     }
     /// Is a closure in `t` whose number is `from` or later?
     fn clo_in(&self, t: Ty, from: u32) -> bool {

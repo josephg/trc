@@ -1035,6 +1035,8 @@ fn orphan(g: &G, tr: u32, args: Ty, tk: u32) {
         match g.tys[t as usize] {
             _ if adt(t).is_some_and(|a| a >= g.base.adts) => return,
             Tk::Dyn(d, _) if g.shape(d).0 != NONE && g.shape(d).0 >= g.base.traits => return,
+            // What it is may be the parameter itself.
+            Tk::Proj(it, a) if g.opaque(it) && g.hasp(a) => fail(tk, "type parameter of an opaque type must be covered by another type when it appears before the first local type"),
             Tk::Param(i) => fail(tk, format!("type parameter {} must be used as the type parameter for some local type: only traits defined in the current crate can be implemented for a type parameter", i + 1)),
             _ => {}
         }
