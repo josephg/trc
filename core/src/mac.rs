@@ -200,6 +200,8 @@ pub struct Shared {
     /// From which token position on which scope (index + 1 in `scopes`) holds, until the next entry or the end of that expansion.
     /// Sorted once all items are collected.
     pub log: Phase<Vec<(u32, u32)>>,
+    /// The same of each crate of an image, one after the other: in its text and in expansions.
+    pub logs: Phase<Vec<(&'static [(u32, u32)], &'static [(u32, u32)])>>,
     /// Per symbol: does a macro of this name make items? Only used for calls in bodies; empty if there are none.
     pub items: Phase<Vec<bool>>, /** Those of `items` that are there only because nothing known defines them. */ pub guess: Phase<Vec<bool>>,
     /// More of them, out of the files that a macro has `mod x;` for. Are there any?
@@ -214,7 +216,7 @@ pub struct Shared {
 }
 impl Shared {
     /// Text from `text` on, for at most `n` macros and symbols.
-    pub fn new(text: usize, n: usize) -> Self { Shared { last: false.into(), xnext: Alone(AtomicUsize::new(X0 as usize)), xitems: AtomicU32::new(0), top: AtomicU32::new(0), text: Alone(AtomicUsize::new(text)), limit: AtomicU32::new(128), feats: 0.into(), named: Default::default(), decls: Phase::new(false), own: Default::default(), needs: Default::default(), list: VArr::new(n), defs: VArr::new(n), core: Phase::new(false), uses: Phase::new(false), scopes: VArr::new(n), log: Phase::new(vec![]), items: Phase::new(vec![]), guess: Phase::new(vec![]), more: Default::default(), grown: false.into(), made: Phase::new(vec![]), procs: Phase::new(false), attrs: Default::default(), helpers: Default::default(), shadow: Phase::new(0), paths: VArr::new(n) } }
+    pub fn new(text: usize, n: usize) -> Self { Shared { last: false.into(), xnext: Alone(AtomicUsize::new(X0 as usize)), xitems: AtomicU32::new(0), top: AtomicU32::new(0), text: Alone(AtomicUsize::new(text)), limit: AtomicU32::new(128), feats: 0.into(), named: Default::default(), decls: Phase::new(false), own: Default::default(), needs: Default::default(), list: VArr::new(n), defs: VArr::new(n), core: Phase::new(false), uses: Phase::new(false), scopes: VArr::new(n), log: Phase::new(vec![]), logs: Phase::new(vec![]), items: Phase::new(vec![]), guess: Phase::new(vec![]), more: Default::default(), grown: false.into(), made: Phase::new(vec![]), procs: Phase::new(false), attrs: Default::default(), helpers: Default::default(), shadow: Phase::new(0), paths: VArr::new(n) } }
     /// May a macro called `sym` make items?
     #[inline]
     pub fn makes(&self, sym: u32) -> bool { self.items.get(sym as usize) == Some(&true) || self.grown.load(Relaxed) && self.more.lock().unwrap().contains(&sym) }
@@ -1147,7 +1149,7 @@ impl<'g> X<'g> {
                 Some(h) => (h, self.depth),
                 None => {
                     // The same everywhere in a fn.
-                    if self.home.get().0 == NONE { let r = g.root(p, g.mac.xitems.load(Relaxed)); let i = macs.log.partition_point(|x| x.0 <= r); self.home.set((if i == 0 { 0 } else { macs.log[i - 1].1 }, r < X0)); }
+                    if self.home.get().0 == NONE { let r = g.root(p, g.mac.xitems.load(Relaxed)); self.home.set((self.g.scope_at(r), r < X0)); }
                     let (h, src) = self.home.get();
                     (h, if src { self.depth } else { NONE })
                 }
@@ -2188,6 +2190,11 @@ impl G {
     /// Is token `q` of this crate, not of a library?
     pub fn own(&self, q: u32) -> bool { self.mine(q) && crate::image::away() == 0 }
     /// Is it in the text of this crate, or made while this one is compiled, if only for a body of a library?
+    /// The textual scope of macros at `r`, once all items are collected.
+    fn scope_at(&self, r: u32) -> u32 {
+        let last = |l: &[(u32, u32)]| { let i = l.partition_point(|x| x.0 <= r); if i == 0 { None } else { Some(l[i - 1].1) } };
+        if self.mine(r) { last(&self.mac.log) } else { self.mac.logs.iter().rev().find_map(|l| last(if r < X0 { l.0 } else { l.1 })) }.unwrap_or(0)
+    }
     pub fn mine(&self, q: u32) -> bool { q >= if q >= X0 { self.base.xtok } else { self.base.tok } }
     /// The recursion limit of the crate whose code this thread compiles.
     pub fn limit(&self) -> u32 { let own = self.mac.limit.load(Relaxed); match crate::image::away() { 0 => own, m => self.crates.iter().find(|c| c.root == m).map_or(own, |c| c.limit) } }

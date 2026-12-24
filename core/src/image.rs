@@ -626,9 +626,8 @@ impl Image {
         g.lang.get_mut().copy_from_slice(&l[3..]);
         let (mut exports, mut ctors) = (g.exports.lock().unwrap(), g.ctors.lock().unwrap());
         // By position: expansions are behind all text.
-        let log = g.mac.log.get_mut();
-        for text in [true, false] { for m in &row { let (a, b) = m.info.log.split_at(m.info.log.partition_point(|x| x.0 < X0)); log.extend(if text { a } else { b }); } }
-        debug_assert!(log.is_sorted_by_key(|x| x.0));
+        let log = g.mac.logs.get_mut();
+        for m in &row { log.push(m.info.log.split_at(m.info.log.partition_point(|x| x.0 < X0))); }
         for m in row {
             let i = &m.info;
             g.mac.made.get_mut().extend(i.made.chunks(2).map(|x| (x[0].0, x[0].1, x[1].0)));

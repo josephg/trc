@@ -1571,7 +1571,6 @@ pub fn collect(g: &G, mut chunks: Vec<Chunk>, threads: usize) {
         if !g.feat(NOMAIN) && (di(f) < g.base.fns as usize || g.real_std("rt", "lang_start", 1).is_some() || g.tok(q + (g.tok(q) >> 6) + 1) == k::ARROW || g.has_begin()) { *g.start.get_mut() = g.fns.push(Func { import: 3, body: 0, ..m }); }
     }
     if *g.mac.procs { shorten(g); }
-    // With the real library there are thousands, and few programs add some.
     let log = g.mac.log.get_mut();
     if !log.is_sorted_by_key(|x| x.0) { log.sort_by_key(|x| x.0); }
     g.mac.made.get_mut().sort_unstable();
@@ -1693,7 +1692,7 @@ fn in_bodies(g: &G, chunks: &mut [Chunk]) {
     let mut names = vec![false; g.syms.count()];
     let mut any = false;
     // A `macro_rules!` that its crate keeps to itself is not meant here; a `macro` may be, by its path.
-    for m in (0..g.base.macs as usize).map(|i| &g.mac.defs[i]) { if m.items && (m.exported || g.core.0 == 0 || g.tok(m.open - 2) == kw(s::MACRO)) { names[m.name as usize] = true; any = true; } }
+    for m in (0..g.base.macs as usize).map(|i| &g.mac.defs[i]) { if m.items && (m.exported || g.core.0 == 0 || m.at != crate::mac::GLOBAL && g.tok(m.open - 2) == kw(s::MACRO)) { names[m.name as usize] = true; any = true; } }
     // Those in bodies are not known by more than their tokens.
     let mut local = vec![];
     let decl_macro = g.mac.feats.load(Relaxed) & DECL != 0;

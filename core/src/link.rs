@@ -321,7 +321,8 @@ impl Around {
         if room && batches[0].start == 0 && total <= c.bytes() {
             let kept = 1 + batches.windows(2).take_while(|w| w[1].worker == by && w[1].start == w[0].end).count();
             let from = batches[kept - 1].end as usize;
-            if kept == batches.len() || c.n - from <= from { return Around { img: Img(unsafe { c.p.sub(crate::macho::HDR) }), kept, by, from, aside: c.cut_tail(from) }; }
+            // The code of an image comes behind that of a small program.
+            if kept == batches.len() || c.n - from <= from { if total > from && total - from < crate::util::HUGE { crate::util::soon_used(unsafe { c.p.add(from) }, total - from); } return Around { img: Img(unsafe { c.p.sub(crate::macho::HDR) }), kept, by, from, aside: c.cut_tail(from) }; }
         }
         let img = reserve(total);
         if threads == 1 { will_fill(img, total); } else { all_used(threads, &[(img, total)]); }

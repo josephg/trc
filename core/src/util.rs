@@ -43,7 +43,7 @@ pub const PAGE: usize = 1 << 16;
 const SMALL: usize = 256 << 10;
 #[cfg(target_os = "linux")]
 extern "C" { fn madvise(a: *mut c_void, l: usize, advice: i32) -> i32; }
-const HUGE: usize = 2 << 20;
+pub const HUGE: usize = 2 << 20;
 /// So much source pays for huge pages.
 pub const MUCH: usize = 2 << 20;
 /// Huge pages, or none. Where Linux gives them to everybody, the first byte of each large table costs one: a small program clears more memory than it uses.
