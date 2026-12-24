@@ -130,7 +130,7 @@ impl Fx<'_> {
             Lt::Array(e, n) => n != 0 && self.nd(e),
             Lt::Tuple(s, n) => any(s, n),
             Lt::App(d, s, n) => { let t = self.intern_app(d, &Few::new(0, n, |i| t::PARAM0 + i)); match self.g.nd(t) { 0 => false, 1 => any(s, n) || self.g.nd_items(t, &mut vec![]), _ => true } }
-            Lt::Link(_) if t & LOCAL == 0 && matches!(self.g.tys[t as usize], Tk::Closure(..)) => if self.pclos.is_empty() { self.g.needs_drop(t) } else { let c = self.clo_of(t); c.caps.iter().any(|c| self.nd(*c)) || c.kind == CORO && c.lends != 0 && self.nd(self.lender(t, c.lends)) },
+            Lt::Link(_) if t & LOCAL == 0 && matches!(self.g.tys[t as usize], Tk::Closure(..)) => if self.pclos.is_empty() { self.g.needs_drop(t) } else { let c = self.clo_of(t); c.caps.iter().any(|c| self.nd(*c)) || c.kind >= CORO && c.lends != 0 && self.nd(self.lender(t, c.lends)) },
             _ => false,
         }
     }
@@ -220,8 +220,8 @@ impl Fx<'_> {
         let fixed = rk(p) == OBJ && !self.g.ob(ri(p)).cst;
         if !(ptr | elem | fixed) || self.builtin(COPY, ty) != 0 || self.sh(ty) == t::NEVER { return; }
         let t = self.tn(ty);
-        if elem { self.err(format!("cannot move out of type `[{t}]`, a non-copy array or slice")); }
-        if ptr { self.err(format!("cannot move out of a value of type `{t}` which is behind a pointer")); }
+        if elem { fail(self.p - 1, format!("cannot move out of type `[{t}]`, a non-copy array or slice")); }
+        if ptr { fail(self.p - 1, format!("cannot move out of a value of type `{t}` which is behind a pointer")); }
         let o = ri(p) as u32;
         if let Some(c) = (0..self.g.consts.len()).map(|i| &self.g.consts[i]).find(|c| c.kind != 0 && c.obj == o) { self.err(format!("cannot move out of static item `{}`", self.g.name(c.name))); }
     }

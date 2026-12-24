@@ -152,7 +152,7 @@ macro_rules! r#try { ($e:expr $(,)?) => { match $e { $crate::result::Result::Ok(
 
 /// Features for which it is checked that the crate has them, and the error.
 pub const FEATS: &[(&str, u64, &str)] = &[("macro_metavar_expr", METAVAR, "meta-variable expressions are unstable"), ("macro_metavar_expr_concat", CONCAT, "the `concat` meta-variable expression is unstable"),
-    ("decl_macro", DECL, "`macro` is experimental"), ("cfg_eval", CFGEVAL, "`cfg_eval` is an experimental feature"), ("linkage", LINKAGE, "the `linkage` attribute is experimental and not portable across platforms"), ("extern_types", EXTTY, "extern types are experimental"), ("splat", SPLAT, "the `rustc_splat` attribute is an experimental feature"), ("cmp_splat", SPLAT, ""), ("rustc_attrs", RUSTC, "attributes starting with `rustc` are reserved for use by the `rustc` compiler"),
+    ("decl_macro", DECL, "`macro` is experimental"), ("cfg_eval", CFGEVAL, "`cfg_eval` is an experimental feature"), ("coroutines", COROF, "`yield` syntax is experimental: `#[coroutine]` closures need `coroutines`"), ("gen_blocks", GENB, "gen blocks are experimental"), ("yield_expr", YIELDF, ""), ("thread_local", TLS, "`#[thread_local]` is an experimental feature, and does not currently handle destructors"), ("linkage", LINKAGE, "the `linkage` attribute is experimental and not portable across platforms"), ("extern_types", EXTTY, "extern types are experimental"), ("splat", SPLAT, "the `rustc_splat` attribute is an experimental feature"), ("cmp_splat", SPLAT, ""), ("rustc_attrs", RUSTC, "attributes starting with `rustc` are reserved for use by the `rustc` compiler"),
     ("register_tool", TOOL, "cannot find this tool, of which an attribute is used here"), ("impl_restriction", IMPLR, "`impl` restrictions are experimental"), ("final_associated_functions", FINALF, "`final` on trait functions is experimental"),
     ("const_trait_impl", CONSTT, "const traits are experimental"), ("derive_const", DERIVEC, "use of unstable library feature `derive_const`"),
     ("staged_api", STAGED, "stability attributes may not be used outside of the standard library"), ("allow_internal_unsafe", AIUNSAFE, "the `allow_internal_unsafe` attribute side-steps the `unsafe_code` lint"), ("allow_internal_unstable", AIUNSTABLE, "the `allow_internal_unstable` attribute side-steps feature gating and stability checks"),
@@ -163,10 +163,10 @@ pub const FEATS: &[(&str, u64, &str)] = &[("macro_metavar_expr", METAVAR, "meta-
     ("unboxed_closures", UNBOXED, "the precise format of `Fn`-family traits' type parameters is subject to change: write `Fn(A) -> B`"), ("fn_traits", FNTR, "use of unstable library feature `fn_traits`"), ("trait_alias", ALIAS, "trait aliases are experimental"), ("super_let", SUPERLET, "`super let` is experimental"), ("unsized_fn_params", UNSZ, ""), ("with_negative_coherence", NEGCO, "to use `strict_coherence` on this trait, the `with_negative_coherence` feature must be enabled"), ("dropck_eyepatch", EYEPATCH, "`may_dangle` has unstable semantics and may be removed in the future"), ("marker_trait_attr", MARKER, "marker traits is an experimental feature"), ("cfg_target_has_reliable_f16_f128", RELY, "`cfg(target_has_reliable_f*)` is experimental and subject to change"), ("f16", FF16, "the type `f16` is unstable"), ("f128", FF128, "the type `f128` is unstable"),
     ("type_alias_impl_trait", TAIT, "`impl Trait` in type aliases is unstable"), ("impl_trait_in_assoc_type", ITIAT, "`impl Trait` in associated types is unstable")];
 // Each feature has a bit of its own, also after a merge.
-const _: () = { let all = [METAVAR, CONCAT, DECL, RUSTC, TOOL, IMPLR, FINALF, CONSTT, DERIVEC, STAGED, AIUNSAFE, AIUNSTABLE, COVERAGE, FUNDAMENTAL, MOVELIMIT, SUSPEND, SANITIZE, TUNION, LANGI, EXPRA, FNSTATIC, SPECIAL, TRYB, TRYH, SPECALL, ADTC, CPTT, CONSTCLO, OFFENUM, SELFPTR, UNBOXED, FNTR, ALIAS, BARE, NOSTD, UNSZ, SUPERLET, NEGCO, MARKER, UCP, EYEPATCH, SIMDR, LLVMI, UNADJ, WITHSTD, FF16, FF128, RELY, TAIT, ITIAT, SPLAT, EXTTY, CFGEVAL, LINKAGE, NOMAIN]; let (mut i, mut seen) = (0, 0); while i < all.len() { assert!(seen & all[i] == 0 && all[i].is_power_of_two()); seen |= all[i]; i += 1; } };
+const _: () = { let all = [TLS, COROF, GENB, YIELDF, METAVAR, CONCAT, DECL, RUSTC, TOOL, IMPLR, FINALF, CONSTT, DERIVEC, STAGED, AIUNSAFE, AIUNSTABLE, COVERAGE, FUNDAMENTAL, MOVELIMIT, SUSPEND, SANITIZE, TUNION, LANGI, EXPRA, FNSTATIC, SPECIAL, TRYB, TRYH, SPECALL, ADTC, CPTT, CONSTCLO, OFFENUM, SELFPTR, UNBOXED, FNTR, ALIAS, BARE, NOSTD, UNSZ, SUPERLET, NEGCO, MARKER, UCP, EYEPATCH, SIMDR, LLVMI, UNADJ, WITHSTD, FF16, FF128, RELY, TAIT, ITIAT, SPLAT, EXTTY, CFGEVAL, LINKAGE, NOMAIN]; let (mut i, mut seen) = (0, 0); while i < all.len() { assert!(seen & all[i] == 0 && all[i].is_power_of_two()); seen |= all[i]; i += 1; } };
 pub const METAVAR: u64 = 1; pub const CONCAT: u64 = 2; pub const DECL: u64 = 4; pub const RUSTC: u64 = 8; pub const TOOL: u64 = 16; pub const IMPLR: u64 = 32; pub const FINALF: u64 = 64; pub const CONSTT: u64 = 128; pub const DERIVEC: u64 = 256;
 pub const STAGED: u64 = 1 << 9; pub const AIUNSAFE: u64 = 1 << 10; pub const AIUNSTABLE: u64 = 1 << 11; pub const COVERAGE: u64 = 1 << 12; pub const FUNDAMENTAL: u64 = 1 << 13; pub const MOVELIMIT: u64 = 1 << 14; pub const SUSPEND: u64 = 1 << 15; pub const SANITIZE: u64 = 1 << 16; pub const TUNION: u64 = 1 << 17; pub const LANGI: u64 = 1 << 18; pub const EXPRA: u64 = 1 << 19; pub const FNSTATIC: u64 = 1 << 20; pub const SPECIAL: u64 = 1 << 21; pub const TRYB: u64 = 1 << 22; pub const TRYH: u64 = 1 << 23; pub const SPECALL: u64 = 1 << 24; pub const ADTC: u64 = 1 << 25; pub const CPTT: u64 = 1 << 26; pub const CONSTCLO: u64 = 1 << 27; pub const OFFENUM: u64 = 1 << 28; pub const SELFPTR: u64 = 1 << 29; /* `default` before something else than a fn */
-pub const UNBOXED: u64 = 1 << 30; pub const FNTR: u64 = 1 << 31; pub const ALIAS: u64 = 1 << 32; /* no feature: some module has `#![no_implicit_prelude]` */ pub const BARE: u64 = 1 << 33; /* `#![no_std]` */ pub const NOSTD: u64 = 1 << 34; pub const UNSZ: u64 = 1 << 35; pub const SUPERLET: u64 = 1 << 36; pub const NEGCO: u64 = 1 << 37; pub const MARKER: u64 = 1 << 38; pub const UCP: u64 = 1 << 39; pub const EYEPATCH: u64 = 1 << 40; pub const SIMDR: u64 = 1 << 41; pub const LLVMI: u64 = 1 << 42; pub const UNADJ: u64 = 1 << 43; /* `extern crate std` */ pub const WITHSTD: u64 = 1 << 44; pub const FF16: u64 = 1 << 45; pub const FF128: u64 = 1 << 46; pub const RELY: u64 = 1 << 47; pub const TAIT: u64 = 1 << 48; pub const ITIAT: u64 = 1 << 49; pub const SPLAT: u64 = 1 << 50; pub const EXTTY: u64 = 1 << 51; pub const CFGEVAL: u64 = 1 << 52; pub const LINKAGE: u64 = 1 << 53; /* `#![no_main]` */ pub const NOMAIN: u64 = 1 << 54;
+pub const UNBOXED: u64 = 1 << 30; pub const FNTR: u64 = 1 << 31; pub const ALIAS: u64 = 1 << 32; /* no feature: some module has `#![no_implicit_prelude]` */ pub const BARE: u64 = 1 << 33; /* `#![no_std]` */ pub const NOSTD: u64 = 1 << 34; pub const UNSZ: u64 = 1 << 35; pub const SUPERLET: u64 = 1 << 36; pub const NEGCO: u64 = 1 << 37; pub const MARKER: u64 = 1 << 38; pub const UCP: u64 = 1 << 39; pub const EYEPATCH: u64 = 1 << 40; pub const SIMDR: u64 = 1 << 41; pub const LLVMI: u64 = 1 << 42; pub const UNADJ: u64 = 1 << 43; /* `extern crate std` */ pub const WITHSTD: u64 = 1 << 44; pub const FF16: u64 = 1 << 45; pub const FF128: u64 = 1 << 46; pub const RELY: u64 = 1 << 47; pub const TAIT: u64 = 1 << 48; pub const ITIAT: u64 = 1 << 49; pub const SPLAT: u64 = 1 << 50; pub const EXTTY: u64 = 1 << 51; pub const CFGEVAL: u64 = 1 << 52; pub const LINKAGE: u64 = 1 << 53; pub const TLS: u64 = 1 << 55; pub const COROF: u64 = 1 << 56; pub const GENB: u64 = 1 << 57; pub const YIELDF: u64 = 1 << 58; /* `#![no_main]` */ pub const NOMAIN: u64 = 1 << 54;
 
 /// What all threads know about macros, apart from the tokens.
 pub struct Shared {
@@ -322,7 +322,7 @@ impl Skim<'_> {
             q = self.operand(q, ns);
             loop {
                 match self.t(q) & 63 {
-                    k::DOT => { q += 1; if !matches!(self.t(q) & 63, k::IDENT | k::INT | k::INTBIG | k::FLOAT) && !self.is(q, s::AWAIT) { fail(q, "expected field or method name"); } q += 1; if self.t(q) == k::PATH { q = self.args(q + 1); } }
+                    k::DOT => { q += 1; if !matches!(self.t(q) & 63, k::IDENT | k::INT | k::INTBIG | k::FLOAT) && !self.is(q, s::AWAIT) && !self.is(q, s::YIELD) { fail(q, "expected field or method name"); } q += 1; if self.t(q) == k::PATH { q = self.args(q + 1); } }
                     k::LP | k::LB => q = self.group(q),
                     k::ODD if self.t(q) == odd::QUEST => q += 1,
                     k::KW if self.is(q, s::AS) => q = self.ty(q + 1, false),
@@ -365,6 +365,7 @@ impl Skim<'_> {
             k::LC | k::LIFE => self.block_like(q),
             k::OR | k::OROR => self.closure(q, ns),
             k::NTO if matches!(self.nt(q), fr::EXPR | fr::EXPR21 | fr::LITERAL | fr::BLOCK | fr::PATH) => self.group(q),
+            k::IDENT if t == GENI && self.g.gen_at(q) => self.body(q + 1 + self.is(q + 1, s::MOVE) as u32),
             k::IDENT | k::MACID | k::PATH | k::LT | k::SHL => self.path_expr(q, ns),
             k::KW => match t >> 6 {
                 s::TRUE | s::FALSE | s::UNDERSCORE => q + 1,
@@ -372,7 +373,9 @@ impl Skim<'_> {
                 s::IF | s::MATCH | s::WHILE | s::FOR | s::LOOP | s::UNSAFE => self.block_like(q),
                 s::TRY if self.t(q + 1) & 63 == k::LC => self.block_like(q),
                 s::MOVE => self.closure(q + 1, ns),
-                s::ASYNC | s::CONST => { q += 1; if self.is(q, s::MOVE) { q += 1; } if matches!(self.t(q), k::OR | k::OROR) { self.closure(q, ns) } else { self.body(q) } }
+                s::STATIC => self.closure(q + 1 + self.is(q + 1, s::MOVE) as u32, ns),
+                s::YIELD => if begins_expr(self.t(q + 1)) && !(ns && self.t(q + 1) & 63 == k::LC) { self.expr(q + 1, ns) } else { q + 1 },
+                s::ASYNC | s::CONST => { q += 1; if t == kw(s::ASYNC) && self.t(q) == GENI { q += 1; } if self.is(q, s::MOVE) { q += 1; } if matches!(self.t(q), k::OR | k::OROR) { self.closure(q, ns) } else { self.body(q) } }
                 // `do yeet x`: only macros ever see it.
                 s::DO if self.t(q + 1) & 63 == k::IDENT && self.g.name(self.t(q + 1) >> 6) == "yeet" => if begins_expr(self.t(q + 2)) { self.expr(q + 2, ns) } else { q + 2 },
                 s::RETURN | s::BREAK => { q += 1; if t == kw(s::BREAK) && self.t(q) & 63 == k::LIFE && self.t(q + 1) != k::COLON { q += 1; } if begins_expr(self.t(q)) && !(ns && t == kw(s::BREAK) && self.t(q) & 63 == k::LC) { self.expr(q, false) } else { q } }
@@ -542,10 +545,12 @@ impl Skim<'_> {
             }
             k::KW | k::IDENT => {
                 match t >> 6 {
+                    s::STATIC if u == k::OR || u == k::OROR || u == kw(s::MOVE) => return None,
                     s::UNION | s::FN | s::STRUCT | s::ENUM | s::MOD | s::USE | s::STATIC | s::TYPE | s::TRAIT | s::IMPL | s::EXTERN => {}
                     s::MACRO if u & 63 == k::IDENT => {}
                     s::UNSAFE if u & 63 != k::LC => {}
-                    s::ASYNC if u == kw(s::FN) || u == kw(s::UNSAFE) => {}
+                    s::ASYNC if u == kw(s::FN) || u == kw(s::UNSAFE) || u == GENI && self.g.gen_at(q + 1) => {}
+                    s::GEN if self.g.gen_at(q) && u & 63 == k::KW => {}
                     s::CONST if u & 63 != k::LC => {}
                     _ => return None,
                 }
@@ -641,7 +646,7 @@ impl G {
     /// The end of the statement at `q`, which is cut out, with its `;`.
     pub fn skip_stmt(&self, q: u32, end: u32) -> u32 {
         // `union U {..}` and the like.
-        if self.tok(q) == kw(s::PUB) || self.tok(q) & 63 == k::IDENT && (self.tok(q + 1) & 63 == k::IDENT || self.tok(q + 1) & 63 == k::KW && self.tok(q + 1) != kw(s::AS)) { return self.skip_item(q); }
+        if self.tok(q) == kw(s::PUB) || self.tok(q) & 63 == k::IDENT && (self.tok(q + 1) & 63 == k::IDENT || self.tok(q + 1) & 63 == k::KW && self.tok(q + 1) != kw(s::AS)) && !(self.tok(q) == GENI && self.gen_at(q) && !self.gen_fn(q)) { return self.skip_item(q); }
         let e = self.stmt_end(q);
         if e < end && self.tok(e) == k::SEMI && self.tok(e - 1) != k::SEMI { return e + 1; }
         if e < end && !matches!(self.tok((q..e).rev().find(|x| self.tok(*x) & 63 != k::NTC).unwrap_or(q)) & 63, k::RC | k::SEMI) { fail(e, "expected `;` or `}`"); }
@@ -1010,9 +1015,13 @@ pub struct X<'g> {
 }
 impl<'g> X<'g> {
     pub fn new(g: &'g G) -> Self { X { g, base: 0, end: 0, pos: 0, start: 0, call: 0, notes: vec![], cur: vec![], nxt: vec![], bb: vec![], ev: vec![], order: vec![], lv: vec![], reps: vec![], at: vec![], depth: 0, locals: vec![], home_of: vec![], module: 0, live: 0, scope: None, until: NONE, first: false, expr: false, home: Cell::new((NONE, false)), uses: vec![], known: vec![Cell::new(((NONE, 0, 0), std::ptr::null())); KNOWN].into() } }
+    /// Lints look at the expansions in bodies of the program once all are read.
+    #[cold]
+    #[inline(never)]
+    fn keep(&mut self) { if self.g.mine(self.g.written(self.call)) { self.base = self.pos; } }
     /// Forgets all expansions.
     #[inline]
-    pub fn reset(&mut self) { self.pos = self.base; self.depth = 0; self.home.set((NONE, false)); self.notes.clear(); if !self.locals.is_empty() { self.locals.clear(); self.home_of.clear(); } }
+    pub fn reset(&mut self) { if self.g.lint.on && self.pos != self.base { self.keep(); } self.pos = self.base; self.depth = 0; self.home.set((NONE, false)); self.notes.clear(); if !self.locals.is_empty() { self.locals.clear(); self.home_of.clear(); } }
 
     /// The macro in `locals` that the context at `c` is of, or `GLOBAL`.
     #[inline]
@@ -1150,7 +1159,7 @@ impl<'g> X<'g> {
             // Only one that a macro has made: that must not hide anything.
             if h == 0 && !found.is_null() && self.module >= *g.root { let mut m = self.module; loop { twice(found, or(global(g.names.get(m, MACSYM | sym).ty), found)); if !g.modules[m as usize].block { break; } m = g.modules[m as usize].parent; } twice(found, or(global(self.around(sym)), found)); }
             if found.is_null() && !self.uses.is_empty() { found = global(self.by_use(sym)); }
-            if found.is_null() { found = global(g.lexical(self.module, MACSYM | sym, 0)); if !found.is_null() && self.module >= *g.root { self.sure(sym, q); } if found.is_null() && (*macs.uses || self.module < *g.root) { found = global(g.names.get(g.crate_of(self.module), EXT | MACSYM | sym).ty); } if found.is_null() { let p = g.prel_in(self.module); if p != 0 && p != NONE { found = global(g.lookup(p, MACSYM | sym, 0)); } } if found.is_null() && (q >= X0 || !g.name(sym).starts_with("__") || crate::inside()) { found = core(); } if !found.is_null() && g.feat(BARE) && !self.in_bare(q) { found = std::ptr::null(); } }
+            if found.is_null() { found = global(g.lexical(self.module, MACSYM | sym, 0)); let near = !found.is_null(); if near && self.module >= *g.root { self.sure(sym, q); } if found.is_null() && (*macs.uses || self.module < *g.root) { found = global(g.names.get(g.crate_of(self.module), EXT | MACSYM | sym).ty); } if found.is_null() { let p = g.prel_in(self.module); if p != 0 && p != NONE { found = global(g.lookup(p, MACSYM | sym, 0)); } } if found.is_null() && (q >= X0 || !g.name(sym).starts_with("__") || crate::inside()) { found = core(); } if !found.is_null() && !near && g.feat(BARE) && !self.in_bare(q) { found = std::ptr::null(); } }
             // While items are collected, more may become known; and whether one made by a macro may be meant depends on where.
             if self.scope.is_none() && !found.is_null() && unsafe { &*found }.depth == 0 { c.set((key, found)); }
             found
@@ -1244,7 +1253,7 @@ impl<'g> X<'g> {
             }
         }
     }
-    fn real(&self, m: *const Macro, q: u32) -> (*const Macro, u32, u32) { (if !m.is_null() && unsafe { &*m }.native == Native::Item { self.builtin(q, unsafe { &*m }.name) } else { m }, q, q + 2) }
+    fn real(&self, m: *const Macro, q: u32) -> (*const Macro, u32, u32) { (if !m.is_null() && unsafe { &*m }.native == Native::Item && self.g.name(unsafe { &*m }.name) != "iter" { self.builtin(q, unsafe { &*m }.name) } else { m }, q, q + 2) }
     #[cold]
     fn builtin(&self, q: u32, name: u32) -> *const Macro { match self.g.names.get(CORE, MACSYM | match self.g.name(name) { "const_format_args" => self.g.syms.find("format_args").unwrap(), "asm" => self.g.syms.find("__asm").unwrap(), "naked_asm" => self.g.syms.find("__naked_asm").unwrap(), "global_asm" => self.g.syms.find("__global_asm").unwrap(), _ => name }).ty { 0 => { if self.g.name(name) == "quote" { crate::realstd::want("<quote>"); } fail(q, format!("unsupported: macro `{}`", self.g.name(name))) } x => self.g.mac_of(di(x)) } }
     pub fn missing(&self, q: u32) -> ! {
@@ -1279,6 +1288,8 @@ impl<'g> X<'g> {
     // ------------------------------------------------------------ matching
     /// Expands the call of `m` at `call` with the arguments in the brackets at `open`: first token and end.
     fn expand(&mut self, m: &Macro, call: u32, open: u32) -> (u32, u32) {
+        // The closure itself, which sees where it is.
+        if m.native == Native::Item && self.g.name(m.name) == "iter" { return (open + 1, open + (self.g.tok(open) >> 6)); }
         if m.native == Native::Item { fail(call, format!("unsupported: macro `{}`", self.g.name(m.name))); }
         if m.native != Native::No { return if m.native.foreign() { self.bang(m, call, open) } else { self.native(m.native, call, open) }; }
         let (s, e) = (open + 1, open + (self.g.tok(open) >> 6));
@@ -1388,7 +1399,7 @@ impl<'g> X<'g> {
 
     // ------------------------------------------------------------ transcription
     /// The `side` word for the token at `q` of the macro's body.
-    fn own(&self, m: &Macro, q: u32) -> u32 { if m.ctxs.len() == 1 { return CTX | self.start; } let w = self.g.ctx(q); CTX | self.start + 2 * m.ctxs.iter().position(|c| *c == w).unwrap() as u32 }
+    fn own(&self, m: &Macro, q: u32) -> u32 { if m.ctxs.len() == 1 { return CTX | self.start; } if m.ctxs.is_empty() { return q; } let w = self.g.ctx(q); CTX | self.start + 2 * m.ctxs.iter().position(|c| *c == w).unwrap() as u32 }
     fn write(&mut self, m: &Macro, arm: &Arm, mut i: usize, end: usize) {
         while i < end {
             match arm.out[i] {
@@ -1612,7 +1623,7 @@ impl X<'_> {
             Native::Stringify => string(g.text(s, e).as_bytes()),
             Native::Concat => { let mut b = vec![]; let mut q = s; while q < e { q = self.piece(q, true, &mut b); if q < e { if g.tok(q) != k::COMMA { fail(q, "expected `,`"); } q += 1; } } string(&b) }
             Native::ConcatBytes => {
-                if !g.feature("concat_bytes") { fail(call, "use of unstable library feature `concat_bytes`"); }
+                if g.own(call) && !g.feature("concat_bytes") { fail(call, "use of unstable library feature `concat_bytes`"); }
                 let (mut b, mut q) = (vec![], s);
                 while q < e { q = self.bytes(q, false, &mut b); if q < e && g.tok(q) != k::COMMA { fail(q, "expected `,`"); } q += 1; }
                 tok(k::BSTR, g.new_bytes(&b))
@@ -1974,7 +1985,42 @@ impl G {
     pub fn root(&self, mut q: u32, lim: u32) -> u32 { while q >= lim.max(X0) { let w = self.sidew(q); q = if w & CTX == 0 { w } else { self.tok(w & !CTX) }; } q }
     /// The position in the source that the token at `q` comes from, or of the outermost call if it was written in a macro.
     pub fn srcpos(&self, q: u32) -> u32 { if q == NONE { q } else { self.root(q, 0) } }
-    /// The same; the name of a macro stands for its whole path.
+    /// Moves the error to the source: `tok` to the outermost call, `at` to where a macro of this crate has the token, if one does.
+    #[cold]
+    pub fn blame(&self, e: &mut CompileError) {
+        let q = e.tok;
+        e.tok = self.srcpos(q);
+        if e.at.is_some() || q == NONE { return; }
+        // What is missing at the end of a line, or of the file, is behind what is there.
+        if q < X0 && q > 1 && q >= self.base.tok + 2 {
+            let more = matches!(self.tok(q) & 63, k::COMMA | k::COLON | k::EQ | k::FATARROW | k::DOT | k::RP | k::RB);
+            let ends = self.tok(q) & 63 == k::EOF || !more && (e.msg == "expected `;`" || e.msg.starts_with("expected `;` or")) && self.place(q - 1).0 != self.place(q).0;
+            if ends { e.tok = q - 1; }
+            return;
+        }
+        if q < X0 { return; }
+        if let Ok(p) = guard(|| self.defpos(q)) { if p != e.tok { e.at = self.cut(p).map(|c| (c.file, self.offset(p))); } }
+    }
+    /// Where the token at `q` is written, be it in a macro of this crate: that expands its call once more, and notes where each token is from.
+    #[cold]
+    fn defpos(&self, mut q: u32) -> u32 {
+        while q >= X0 {
+            let w = self.sidew(q);
+            if w & CTX == 0 { q = w; continue; }
+            let c = w & !CTX;
+            let (call, open) = (self.tok(c), self.sidew(c + 1) & !INNER);
+            if open == 0 || !self.mine(open) { q = call; continue; }
+            let mut m = define(self, 0, open, GLOBAL, 0);
+            let start = c - 2 * m.ctxs.iter().position(|x| *x == self.sidew(c)).unwrap() as u32;
+            let nth = q - start - 2 * m.ctxs.len() as u32;
+            m.ctxs.clear();
+            let (s, e) = X::new(self).expand(&m, call, call + 2);
+            // Its own brackets are only known by what is next to them.
+            q = (s + nth..e).map(|i| self.sidew(i)).find(|w| w & CTX == 0).unwrap_or(call);
+        }
+        q
+    }
+    /// The same as `srcpos`; the name of a macro stands for its whole path.
     #[inline(never)]
     pub fn callpos(&self, q: u32) -> u32 {
         let mut q = self.srcpos(q);
@@ -1990,7 +2036,7 @@ impl G {
         while self.tok(q) != kw(s::FN) { q -= 1; }
         loop {
             let t = self.tok(q - 1);
-            if t & 63 == k::KW && matches!(t >> 6, s::UNSAFE | s::CONST | s::ASYNC | s::EXTERN | s::PUB) || t & 63 == k::STR || t & 63 == k::IDENT && matches!(self.name(t >> 6), "safe" | "default") { q -= 1; }
+            if t & 63 == k::KW && matches!(t >> 6, s::UNSAFE | s::CONST | s::ASYNC | s::EXTERN | s::PUB) || t & 63 == k::STR || t & 63 == k::IDENT && matches!(self.name(t >> 6), "safe" | "default" | "gen") { q -= 1; }
             else if t & 63 == k::RP { let mut p = q - 1; while self.tok(p) & 63 != k::LP { p -= 1; } if self.tok(p - 1) != kw(s::PUB) { return q; } q = p - 1; }
             else { return q; }
         }
@@ -2000,7 +2046,10 @@ impl G {
         if let Some(y) = crate::pm::edition(self, q) { return y; }
         let q = self.written(q);
         if q >= X0 - PTOKS as u32 { return self.edition(q); }
-        &self.crate_at(q).edition
+        let y = &self.crate_at(q).edition;
+        // The runtime module is as it is, whatever the program says.
+        if &y[..] >= "2024" && self.cut(q).is_some_and(|c| c.file.rank.load(Relaxed) == crate::load::RUNTIME) { return "2021"; }
+        y
     }
     /// The token that a macro copied to `q`: in its own text or in its arguments.
     pub fn written(&self, mut q: u32) -> u32 {
@@ -2286,8 +2335,8 @@ fn imports_of(g: &G, prel: bool) -> bool {
         if x == 0 { continue; }
         let old = g.names.get(im.module, MACSYM | im.name).ty;
         // At the root an exported macro has its name already.
-        if old == x { if im.name == sym && im.module == *g.root && im.up != 0 { let m = g.mac_of(di(x)); if m.exported && m.name == sym && m.at.load(Relaxed) == GLOBAL && g.own(m.open) { fail(tk, format!("the name `{}` is defined multiple times", g.name(im.name))); } } continue; }
-        if old != 0 { fail(tk, format!("the name `{}` is defined multiple times", g.name(im.name))); }
+        if old == x { if im.name == sym && im.module == *g.root && im.up != 0 { let m = g.mac_of(di(x)); if m.exported && m.name == sym && m.at.load(Relaxed) == GLOBAL && g.own(m.open) { fail(tk.max(m.open), format!("the name `{}` is defined multiple times", g.name(im.name))); } } continue; }
+        if old != 0 { let q = g.mac_of(di(old)).open; fail(if g.own(q) { tk.max(q) } else { tk }, format!("the name `{}` is defined multiple times", g.name(im.name))); }
         // `macro_rules!` without `#[macro_export]` is `pub(crate)`.
         let own = if im.up != 0 || new { v } else if g.mac_of(di(x)).exported { 0 } else { *g.root };
         let vis = if g.is_visible(own, im.vis) { im.vis } else { own };

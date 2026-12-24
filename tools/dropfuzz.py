@@ -683,7 +683,7 @@ def one(a, seed):
     r = run(['rustc', '--edition', a.edition, '-A', 'warnings', '-C', 'opt-level=0', '-C', 'debuginfo=0'] + how + a.t + [b + '.rs', '-o', b + '.ref'])
     if r.returncode: res = 'rejected', r.stderr.decode()
     else:
-        m = run([a.cc, '--edition', a.edition] + how + a.t + [b + '.rs', '-o', b + '.out'])
+        m = run([a.cc, '--edition', a.edition] + getattr(a, 'real', []) + how + a.t + [b + '.rs', '-o', b + '.out'])
         if m.returncode: res = 'COMPILE', m.stderr.decode()
         else:
             def end(cmd, env=None):

@@ -66,7 +66,7 @@ pub const OPEN: u8 = 1 << 7;
 
 /// Hints, lints and what only tools or other crates see.
 const IGNORED: &[&str] = &["allow_internal_unsafe", "allow_internal_unstable", "automatically_derived", "collapse_debuginfo", "coverage", "debugger_visualizer", "deprecated", "forbid",
-    "ignore", "must_not_suspend", "no_builtins", "no_link", "no_std", "non_exhaustive", "optimize", "pattern_complexity_limit", "move_size_limit", "must_use", "rustc_const_stable",
+    "ignore", "must_not_suspend", "no_builtins", "no_core", "no_link", "no_std", "non_exhaustive", "optimize", "pattern_complexity_limit", "move_size_limit", "must_use", "rustc_const_stable",
     "rustc_const_unstable", "sanitize",
     "should_panic", "stable", "target_feature", "type_length_limit", "unstable", "unstable_feature_bound", "used", "windows_subsystem"];
 /// Those of them that need a feature, by its bit in `mac::FEATS`.
@@ -79,11 +79,11 @@ const RUSTC_IGNORED: &[&str] = &["allow_const_fn_unstable", "allow_incoherent_im
     "no_implicit_autorefs", "no_implicit_bounds", "no_mir_inline", "no_writable", "non_const_trait_method", "nonnull_optimization_guaranteed", "nounwind", "on_unimplemented", "preserve_ub_checks", "promotable", "pub_transparent", "should_not_be_called_on_const_items",
     "scalable_vector", "show_spans", "simd_monomorphize_lane_limit", "trivial_field_reads"];
 /// Others that rustc has, but for most of its own (`rustc_..`).
-const KNOWN: &[&str] = &["alloc_error_handler", "cfg_accessible", "cfi_encoding", "coroutine", "custom_mir", "derive_const", "ffi_const", "ffi_pure", "instruction_set", "patchable_function_entry", "lang", "link_ordinal", 
-    "loop_match", "const_continue", "needs_allocator", "needs_panic_runtime", "no_core", "panic_runtime", "pin_v2", "prelude_import", "proc_macro",
-    "proc_macro_attribute", "proc_macro_derive", "profiler_runtime", "reexport_test_harness_main", "register_tool", "register_attribute_tool", "register_lint_tool", "test_runner", "thread_local", "compiler_builtins"];
+const KNOWN: &[&str] = &["alloc_error_handler", "cfg_accessible", "cfi_encoding", "custom_mir", "derive_const", "ffi_const", "ffi_pure", "instruction_set", "patchable_function_entry", "lang", "link_ordinal", 
+    "loop_match", "const_continue", "needs_allocator", "needs_panic_runtime", "panic_runtime", "pin_v2", "prelude_import", "proc_macro",
+    "proc_macro_attribute", "proc_macro_derive", "profiler_runtime", "reexport_test_harness_main", "register_tool", "register_attribute_tool", "register_lint_tool", "test_runner", "compiler_builtins"];
 /// Features that change what a program means without another syntax. All others are accepted: where they matter, what they allow is an error.
-const FEATURES: &[&str] = &["never_type_fallback", "no_core", "ref_pat_eat_one_layer_2024", "ref_pat_eat_one_layer_2024_structural"];
+const FEATURES: &[&str] = &["never_type_fallback", "ref_pat_eat_one_layer_2024", "ref_pat_eat_one_layer_2024_structural"];
 
 /// Is there a feature `n`? A crate with `staged_api` makes its own, and libraries may.
 fn known(g: &G, q: u32, n: &str) {
@@ -188,6 +188,11 @@ pub fn other(g: &G, p: u32, end: u32, r: &mut u32) {
             }
         }
         "no_std" | "no_core" if n == "no_std" || lib => if on_top(g, p) { g.mac.feats.fetch_or(crate::mac::NOSTD, Relaxed); }
+        // As if without a prelude: what the compiler itself needs of the library stays that of core.
+        "no_core" => {
+            if p + 1 != end { malformed(g, p, end); }
+            if on_top(g, p) { g.mac.feats.fetch_or(crate::mac::NOSTD | crate::mac::BARE, Relaxed); *r |= crate::collect::BARE; mark(g, p, end); }
+        }
         // The one named `prelude`, see `prelude_of`.
         "prelude_import" if lib || g.core.1 == u32::MAX => {}
         "register_tool" => g.needs(p, crate::mac::TOOL),
@@ -230,6 +235,10 @@ pub fn other(g: &G, p: u32, end: u32, r: &mut u32) {
             naked(g, end, p);
         }
         "compiler_builtins" if lib => {}
+        "coroutine" => {
+            g.needs(p, crate::mac::COROF);
+            if !starts_closure(g, end + 1) { placed(g, p, end, 0); refuse(g, end, p, "the `coroutine` attribute can only be used on closures"); }
+        }
         "rustc_capture_analysis" => {
             if p + 1 != end { malformed(g, p, end); }
             g.needs(p, crate::mac::RUSTC);
@@ -261,6 +270,7 @@ pub fn other(g: &G, p: u32, end: u32, r: &mut u32) {
         "lang" if lib => {}
         // There is one thread.
         "thread_local" if lib && g.target.arch == crate::target::Arch::Wasm32 => {}
+        "thread_local" => { g.needs(p, crate::mac::TLS); placed(g, p, end, STATIC); mark(g, p, end); }
         _ if lib && n.starts_with("rustc_") => {}
         _ if KNOWN.contains(&n) || n.starts_with("rustc_") => refuse(g, end, p, format!("unsupported attribute `{n}`")),
         // Of a derive, or a macro.
@@ -289,7 +299,7 @@ pub fn shows_captures(g: &G, mut q: u32) -> bool {
     }
     false
 }
-fn mark(g: &G, p: u32, end: u32) { g.marks.lock().unwrap().push((p, end)); }
+pub fn mark(g: &G, p: u32, end: u32) { g.marks.lock().unwrap().push((p, end)); }
 /// `link_section = "..."`: where something is does not matter, but for what is called before `main`. Who asks for the start of a section gets an error, as there is no such symbol.
 #[cold]
 fn section(g: &G, p: u32, end: u32) {
@@ -421,7 +431,7 @@ pub fn place(g: &G, p: u32, end: u32) -> u32 {
             s::EXTERN if n == kw(s::CRATE) => 12,
             s::EXTERN if n & 63 == k::LC || n & 63 == k::STR && g.tok(q + 2) & 63 == k::LC => 13,
             s::EXTERN => { q += 1 + (n & 63 == k::STR) as u32; continue; }
-            s::CONST | s::UNSAFE | s::ASYNC if n & 63 == k::KW => { q += 1; continue; }
+            s::CONST | s::UNSAFE | s::ASYNC if n & 63 == k::KW || n == crate::lex::GENI => { q += 1; continue; }
             _ => 32
         };
     }
@@ -450,7 +460,7 @@ fn form(g: &G, p: u32, end: u32, n: &str) {
         }
     };
     let ok = match n {
-        "cold" | "track_caller" | "non_exhaustive" | "no_mangle" | "automatically_derived" | "no_std" | "no_link" | "no_builtins" => word,
+        "cold" | "track_caller" | "non_exhaustive" | "no_mangle" | "automatically_derived" | "no_core" | "no_std" | "no_link" | "no_builtins" => word,
         "must_use" | "ignore" => word || text(),
         "should_panic" => word || text() || pairs(&["expected"]),
         "deprecated" => word || text() || pairs(&["since", "note", "suggestion"]),
@@ -949,6 +959,46 @@ impl G {
     }
 }
 
+/// Where the expression starts that ends before `p`, or is at `p`, for messages: read backwards. Of a block that ends in a value it is that one, unless
+/// `unit` says that there is none; of the block of a fn with a return type then that type.
+#[cold]
+pub fn expr_start(g: &G, p: u32, unit: bool) -> u32 {
+    if !unit && g.tok(p - 1) & 63 == k::RC {
+        // The bracket that it belongs to.
+        let (mut q, mut depth) = (p, 0);
+        loop { q -= 1; match g.tok(q) & 63 { k::RC | k::RP | k::RB | k::NTC => depth += 1, k::EOF | k::GAP => return p - 1, t if t == k::LC || crate::mac::opens(g.tok(q)) => depth -= 1, _ => {} } if depth == 0 { break; } }
+        let mut head = q;
+        // Not a struct's: `if x {`, `match x {` and `fn f() {` have their word before that.
+        let named = matches!(g.tok(q - 1) & 63, k::IDENT | k::GT | k::SHR) || g.tok(q - 1) == kw(s::SELFTY);
+        while named && !matches!(g.tok(head - 1) & 63, k::SEMI | k::LC | k::RC | k::EQ | k::FATARROW | k::LP | k::COMMA | k::ARROW | k::EOF | k::GAP) && ![s::IF, s::WHILE, s::MATCH, s::FOR].iter().any(|w| g.tok(head) == kw(*w)) { head -= 1; }
+        let block = !named || g.tok(head - 1) == k::ARROW || [s::IF, s::WHILE, s::MATCH, s::FOR].iter().any(|w| g.tok(head) == kw(*w));
+        let last = p - 1 - (g.tok(p - 2) & 63 == k::COMMA) as u32;
+        if block && !matches!(g.tok(last - 1) & 63, k::SEMI | k::LC) { return expr_start(g, last, unit); }
+    }
+    // At the end of a block without a value it is the block.
+    let end = p + (g.tok(p) & 63 == k::RC && matches!(g.tok(p - 1) & 63, k::SEMI | k::LC)) as u32;
+    let closes = |t: u32| matches!(t & 63, k::RP | k::RB | k::RC | k::NTC);
+    let block = g.tok(end - 1) & 63 == k::RC;
+    let mut q = end;
+    // `q` is where it starts if nothing before that belongs to it.
+    loop {
+        let (t, next) = (g.tok(q - 1), g.tok(q));
+        if closes(t) {
+            // Behind a `}` something new starts, but for what goes on with the value.
+            let goes_on = next == kw(s::ELSE) || matches!(next & 63, k::DOT | k::LP | k::LB) || next == tok(k::ODD, 1) || next == kw(s::AS);
+            if t & 63 == k::RC && q != end && !goes_on { return q; }
+            let mut depth = 0;
+            loop { q -= 1; let t = g.tok(q); if closes(t) { depth += 1; } else if crate::mac::opens(t) { depth -= 1; } else if matches!(t & 63, k::EOF | k::GAP) { return end - 1; } if depth == 0 { break; } }
+            continue;
+        }
+        if block && t == k::ARROW { return q; }
+        let heads = [s::IF, s::WHILE, s::MATCH, s::FOR, s::FN].iter().any(|w| t == kw(*w));
+        if heads && block { if g.tok(q - 2) == kw(s::ELSE) { q -= 2; continue; } return q - 1; }
+        let ends = crate::mac::opens(t) || matches!(t & 63, k::EOF | k::GAP | k::SEMI | k::COMMA | k::COLON | k::FATARROW | k::EQ..=k::OREQ);
+        if ends || heads || [s::RETURN, s::BREAK, s::IN, s::ELSE].iter().any(|w| t == kw(*w)) { return q; }
+        q -= 1;
+    }
+}
 /// Where the last `derive(Default)` before `p` is.
 #[cold]
 pub fn default_at(g: &G, p: u32) -> u32 {

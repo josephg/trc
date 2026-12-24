@@ -500,13 +500,13 @@ impl Wasm {
         // Parameters, whose locals may turn out to be unused or to be in memory: 1 << 30 marks those that have a place.
         const P: i32 = 1 << 30;
         let mut s = (result(g, rt), vec![]);
-        let c = b.cabi.then(|| classify(g, &b.params.iter().map(|l| res(g, b.ltres, b.locals[*l as usize].ty)).collect::<Vec<_>>(), rt));
+        let c = b.cabi.then(|| classify(g, &b.params.iter().map(|l| res(g, b.ltres, b.locals[(*l & !REST) as usize].ty)).collect::<Vec<_>>(), rt));
         match c.as_ref().map(|c| c.ret.by) { Some(By::One(k)) => s.0 = 1 + wt(k) as u64, Some(By::Ref) => s.0 = 0, _ => {} }
         let mut np = 0;
         let mut param = |ty: u8| { add(&mut s, np, ty); np += 1; np as i32 - 1 | P };
         if let Some(c) = &c {
             if c.ret.by == By::Ref { self.home[ri(b.sret)] = param(I32); }
-            for (a, &l) in c.args.iter().zip(b.params) { if a.by == By::Two { param(I64); self.home[l as usize] = param(I64); } else if a.by != By::None { self.home[l as usize] = param(match a.by { By::Val => wt(a.lay.kind), By::One(k) => wt(k), _ => I32 }); } }
+            for (a, l) in c.args.iter().zip(b.params) { let l = l & !REST; if a.by == By::Two { param(I64); self.home[l as usize] = param(I64); } else if a.by != By::None { self.home[l as usize] = param(match a.by { By::Val => wt(a.lay.kind), By::One(k) => wt(k), _ => I32 }); } }
         } else {
             for &p in b.params {
                 let l = (p & 0x3fff_ffff) as usize;
@@ -549,7 +549,7 @@ impl Wasm {
     fn enter(&mut self, g: &G, b: &Ir) {
         if self.frame != 0 { self.op2(GGET, 0); if self.al != 0 { self.tee(self.osp); } self.i32(self.frame as i32); self.op(SUB); if self.al != 0 { self.i32(-(self.al as i32)); self.op(AND); } if self.leaf { self.opl(SETL, self.fp); } else { self.tee(self.fp); self.op2(GSET, 0); } }
         if let Some(c) = self.cpar.take() {
-            for (a, &l) in c.args.iter().zip(b.params) {
+            for (a, l) in c.args.iter().zip(b.params) { let l = l & !REST;
                 let h = self.home[l as usize];
                 if h >= 0 || a.by == By::None { continue; }
                 match a.by { By::Ref => self.copy((self.fp, !h), (a.reg, 0), a.lay.size), By::One(k) => { self.get(self.fp); self.get(a.reg); self.mem(true, k, !h); } By::Two => for w in 0..2 { self.get(self.fp); self.get(a.reg + w); self.mem(true, KPTR, !h + 8 * w as i32); } _ => { self.get(self.fp); self.get(a.reg); self.mem(true, a.lay.kind, !h); } }
@@ -1003,7 +1003,7 @@ impl Wasm {
         let c = (f.wrapping_mul(0x9E37_79B1) ^ t.wrapping_mul(0x85EB_CA77)) as usize >> 13 & 1023;
         let e = self.icache[c];
         if e.2 != 0 && (e.0, e.1) == (f, t) { return e.2 - 1; }
-        let r = if f & CLOF == 0 && (g.fns[f as usize].vari || g.fns[f as usize].np == 0) { g.plain_fn(f) } else if f & CLOF == 0 && g.fns[f as usize].of_trait().is_some() { if g.fn_virt(f, t) { RVIRT | g.slot_of(f, t) } else { match g.resolve(f, t, self.depth + 1) { Ok(f) => g.plain_fn(f), Err(i) => RINST | i } } } else { RINST | g.instance(f, t, self.depth + 1) };
+        let r = if f & CLOF == 0 && g.fns[f as usize].np == 0 { g.plain_fn(f) } else if f & CLOF == 0 && g.fns[f as usize].vari && g.own_args(f, t) != t { return self.callee(g, f, g.own_args(f, t)); } else if f & CLOF == 0 && g.fns[f as usize].of_trait().is_some() { if g.fn_virt(f, t) { RVIRT | g.slot_of(f, t) } else { match g.resolve(f, t, self.depth + 1) { Ok(f) => g.plain_fn(f), Err(i) => RINST | i } } } else { RINST | g.instance(f, t, self.depth + 1) };
         self.icache[c] = (f, t, r + 1);
         r
     }

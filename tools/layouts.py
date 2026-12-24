@@ -3,6 +3,7 @@
 
     tools/layouts.py build SRC OUT          PGO build of the tree SRC into OUT, linked in ORDERS random orders: OUT/order.1 ..
     tools/layouts.py times OLD NEW FILE..   compile times of FILEs with both, OLD and NEW being such OUTs
+    tools/layouts.py phases OUT FILE        the alarm: which phases of compiling FILE depend on the order, at -j 1 and -j 8
 
 Where a fn happens to lie changes compile time by 1 to 2 %, so one binary per side cannot show a difference as small as that.
 There is one training and one compilation per side; only the last step, linking, is done once per order, with the same objects.
@@ -22,6 +23,8 @@ import stats
 
 ORDERS = 8
 RUNS = 2
+RUNS_OF_PHASES = 12
+ALARM = 5  # % between the best and the worst order
 MODES = [["-j", "1"], ["-j", "1", "-O"]]
 HERE = os.path.dirname(os.path.abspath(__file__))
 WRAPPER_OUTPUT = "DERUST_LAYOUTS_OUT"
@@ -117,12 +120,47 @@ def times(old, new, sources):
                 print(f"{name:24}{stats.value(a):9.2f} -> {stats.value(b):9.2f} ms  {stats.compare(b, a)}", flush=True)
 
 
+# ---- the alarm ----
+
+def phase_times(command):
+    """The phases of --time in ms, with the steps that SUBT=1 adds."""
+    text = subprocess.run([*command, "--time"], check=True, capture_output=True, text=True, env={**os.environ, "SUBT": "1"}).stderr
+    found = {}
+    for name, value in re.findall(r"([a-z]\w*) (\d+\.\d+)", text.split(" ms |")[0]):
+        found[name] = found.get(name, 0) + float(value)
+    return found
+
+
+def phases(out, source):
+    """Says which phases differ by more than ALARM between orders, and by more than a hundredth of the whole. The least of RUNS_OF_PHASES counts: what disturbs a run only adds to it."""
+    check_moved(out)
+    with tempfile.TemporaryDirectory() as directory:
+        for threads in ["1", "8"]:
+            least = {}
+            for _ in range(RUNS_OF_PHASES):
+                for number in range(1, ORDERS + 1):
+                    command = [order(out, number), "--edition", "2021", "-C", "debug-assertions=on", "-j", threads, source, "-o", os.path.join(directory, "program")]
+                    for name, value in phase_times(command).items():
+                        orders = least.setdefault(name, {})
+                        orders[number] = min(value, orders.get(number, value))
+            total = min(least["total"].values())
+            print(f"-j {threads}, ms in the best and the worst order:")
+            for name, orders in least.items():
+                best, worst = min(orders.values()), max(orders.values())
+                if worst < total / 100:
+                    continue
+                spread = 100 * (worst / best - 1)
+                print(f"  {name:10}{best:9.2f}{worst:9.2f}  {spread:5.1f} %{'   <-- depends on the order' if spread > ALARM and worst - best > total / 100 else ''}")
+
+
 def main():
     arguments = sys.argv[1:]
     if len(arguments) == 3 and arguments[0] == "build":
         build(*arguments[1:])
     elif len(arguments) >= 4 and arguments[0] == "times":
         times(arguments[1], arguments[2], arguments[3:])
+    elif len(arguments) == 3 and arguments[0] == "phases":
+        phases(*arguments[1:])
     elif WRAPPER_OUTPUT in os.environ:
         sys.exit(link(arguments, os.environ[WRAPPER_OUTPUT]))
     else:

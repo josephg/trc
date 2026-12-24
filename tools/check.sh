@@ -29,7 +29,7 @@ for f in "${all[@]}" "${big[@]}" "${bad[@]}" "${cuts[@]}"; do [ -s $f ] || { ech
 # Every directory of tests must be in a list above or be named here, as what has a line of its own below (tests/upstream: tools/upstream.py; tests/realstd: tools/realtests.sh).
 own=" $(echo spec_{files,privacy,cfg}{,_err} spec_{closures,drop,macros,traits}_err) crates crates_err procmac cargo harness unwind realstd upstream "
 for d in tests/*/; do d=${d%/}; [[ $own = *" ${d#tests/} "* ]] || printf '%s\n' "${all[@]}" "${bad[@]}" | grep -q "^$d/" || { echo "$d is run by nobody"; touch $T/bad; }; done
-need rejects 0 "${bad[@]}"; need tests 1181 "${here[@]}"; need wasm 1164 "${wasm[@]}"; need cuts 0 "${cuts[@]}"
+need rejects 0 "${bad[@]}"; need tests 1184 "${here[@]}"; need wasm 1167 "${wasm[@]}"; need cuts 0 "${cuts[@]}"
 # One after the other, each on several cores: at most $JOBS programs at once, none with more than 20 s of CPU time (HANDOVER, "Keeping the machine alive").
 export JOBS=${JOBS:-4}; ulimit -t 20
 tests/target.sh $D $host "${here[@]}" || touch $T/bad
@@ -61,12 +61,14 @@ src=${RUST_SRC:-$(cd -P target/bench/.. && pwd)/rust-src} # the source of the re
 real_args=; [ ! -d "$src/library" ] || real_args="--rust-src $src"
 REAL_ARGS=$real_args python3 tests/procmac.py $D || touch $T/bad; python3 tools/pmfuzz.py $D -n 150 -j $JOBS > $T/s || { head -12 $T/s; touch $T/bad; }; tail -1 $T/s # macros that are programs of their own
 { tests/unwind.sh $D && tests/unwind.sh "$D -O" && tests/unwind.sh "$D -O -C debug-assertions=on"; } || touch $T/bad
+# Real crates, if their sources are here: in the registry of cargo
+python3 tools/realcrates.py $D -j $JOBS $real_args || touch $T/bad
 tests/races.sh $D || touch $T/bad
 tests/broken_pipe.sh $D || touch $T/bad
 tests/before_main.sh $D || touch $T/bad
 # The real core, alloc and std. From RUST_SRC, or rust-src next to target/bench, or the rustc at hand; with another version of it there these tests are left out.
 src=${RUST_SRC:-$(cd -P target/bench/.. && pwd)/rust-src}; R="--std real"; [ ! -d "$src/library" ] || R+=" --rust-src $src"; echo 'fn main() {}' > $T/e.rs
-if $D $R $T/e.rs -o $T/e 2> $T/s; then for x in tools/realtests.sh tests/unwind.sh tests/messages.sh; do FLAGS=$R $x $D || touch $T/bad; done; O="-O -C debug-assertions=off"; FLAGS="$R $O" tools/realtests.sh $D || touch $T/bad; for o in "" "$O"; do python3 tools/precompiled.py -j $JOBS $D tests/realstd/*.rs -- $R $o || touch $T/bad; done; tests/std_images.sh $D ${R#--std real} || touch $T/bad; python3 tests/layout.py $D $R || touch $T/bad; FLAGS=$R tests/realstd/wasm.sh $D || touch $T/bad; for o in "" " $O"; do FLAGS=$R$o tests/target.sh $D wasm32-wasip1 $(ls tests/realstd/*.rs | grep -v 'unwind\|poison\|weak_math') tests/core/*.rs || touch $T/bad; done; for t in aarch64-apple-darwin x86_64-unknown-linux-gnu; do $D $R --target $t $T/e.rs -o $T/e || touch $T/bad; done
+if $D $R $T/e.rs -o $T/e 2> $T/s; then for x in tools/realtests.sh tests/unwind.sh tests/messages.sh; do FLAGS=$R $x $D || touch $T/bad; done; O="-O -C debug-assertions=off"; FLAGS="$R $O" tools/realtests.sh $D || touch $T/bad; for o in "" "$O"; do python3 tools/precompiled.py -j $JOBS $D tests/realstd/*.rs -- $R $o || touch $T/bad; done; tests/std_images.sh $D ${R#--std real} || touch $T/bad; python3 tests/layout.py $D $R || touch $T/bad; python3 tests/large_frames.py $D $R || touch $T/bad; FLAGS=$R tests/realstd/wasm.sh $D || touch $T/bad; for o in "" " $O"; do FLAGS=$R$o tests/target.sh $D wasm32-wasip1 $(ls tests/realstd/*.rs | grep -v 'unwind\|poison\|weak_math') tests/core/*.rs || touch $T/bad; done; for t in aarch64-apple-darwin x86_64-unknown-linux-gnu; do $D $R --target $t $T/e.rs -o $T/e || touch $T/bad; done
 elif grep -q "needs the source" $T/s; then echo "tests/realstd: not run: $(tail -1 $T/s)"; else cat $T/s; touch $T/bad; fi
 tests/reproducible.sh $D tests/core/*.rs tests/run_surface/*.rs || touch $T/bad; tests/volatile.sh $D || touch $T/bad; python3 tests/layout.py $D || touch $T/bad; tests/wasm_exports.sh $D || touch $T/bad; tests/link.sh $D || touch $T/bad; python3 tests/damage.py $D 200 || touch $T/bad; bash tests/cargo.sh $D || touch $T/bad; tests/harness/run.sh $D || touch $T/bad; tests/harness/run.sh $D wasm32-wasip1 wasmtime || touch $T/bad
 tools/cutfile.py target/bench/r100.rs $T/tree > /dev/null

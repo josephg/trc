@@ -125,9 +125,22 @@ impl G {
             s::CONST => !matches!(n & 63, k::LC | k::OR | k::OROR) && n != kw(s::MOVE),
             s::MACRO => n & 63 == k::IDENT,
             s::UNSAFE => n & 63 != k::LC,
-            s::ASYNC => n == kw(s::FN) || n == kw(s::UNSAFE) || n == kw(s::EXTERN),
+            s::ASYNC => n == kw(s::FN) || n == kw(s::UNSAFE) || n == kw(s::EXTERN) || n == GENI && self.gen_fn(q + 1),
             _ => false,
-        }
+        } || t == GENI && self.gen_fn(q)
+    }
+    /// Is the `gen` at `q` a keyword, before a block or a fn?
+    #[cold]
+    pub fn gen_at(&self, q: u32) -> bool { self.gen_fn(q) || { let n = self.tok(q + 1); (n & 63 == k::LC || n == kw(s::MOVE) && self.tok(q + 2) & 63 == k::LC) && self.edition_of(q) >= "2024" } }
+    #[cold]
+    pub fn gen_fn(&self, q: u32) -> bool { let n = self.tok(q + 1); self.tok(q) == GENI && (n == kw(s::FN) || n == kw(s::UNSAFE) || n == kw(s::EXTERN)) && self.edition_of(q) >= "2024" }
+    /// What an `async` or `gen` fn with its signature at `q` makes: `Clo::kind`.
+    #[cold]
+    pub fn flow_of(&self, q: u32) -> u8 {
+        let mut q = q;
+        while self.tok(q) != kw(s::FN) { q -= 1; }
+        while self.tok(q) != kw(s::ASYNC) && self.tok(q) != GENI { q -= 1; }
+        match self.tok(q) { GENI if self.tok(q - 1) == kw(s::ASYNC) => crate::glob::AGEN, GENI => crate::glob::GENR, _ => crate::glob::CORO }
     }
     /// Is the token at `q` a keyword that an item may start with, not that of `*const T` or `fn(T)`?
     pub fn item_kw(&self, q: u32) -> bool {
@@ -141,7 +154,7 @@ impl G {
         if self.tok(q) & 63 == k::STR { q -= 1; }
         if self.tok(q) == kw(s::EXTERN) { q -= 1; }
         if self.tok(q) == kw(s::UNSAFE) { q -= 1; }
-        self.tok(q) == kw(s::ASYNC)
+        self.tok(q) == kw(s::ASYNC) || self.tok(q) == GENI
     }
     /// Is the `const` at `q` that of a fn?
     #[inline]

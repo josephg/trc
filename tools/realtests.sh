@@ -21,9 +21,10 @@ export D=$(cd "$(dirname "$1")" && pwd)/$(basename "$1") T=$(mktemp -d) X=${FLAG
     for o in "" -O; do "$D" $X $o --target wasm32-wasip1 "$T/w.rs" -o "$T/w" 2> /dev/null && [ "$(wasmtime "$T/w" 2>&1)" = "0 1 2" ] || { bad=1; echo "FAIL wasm $o"; }; done; }; }
 one() {
     n=$T/$(echo "$1" | tr / _); p=; ! grep -q "catch_unwind\|spawn" "$1" || p="-C panic=unwind"
-    RUSTC_BOOTSTRAP=1 rustc --edition 2021 -A warnings $A ${p:--C panic=abort} "$1" -o "$n.r" 2>/dev/null || { echo "rustc rejects $1"; return; }
-    "$D" $X --edition 2021 ${p:--C panic=abort} "$1" -o "$n.d" 2> "$n.err" || { echo "FAIL $1: $(head -1 "$n.err")"; return; }
-    "$D" $X --edition 2021 --no-precompiled ${p:--C panic=abort} "$1" -o "$n.p" 2>/dev/null; cmp -s "$n.d" "$n.p" || echo "FAIL $1: other bytes without the code of the images"
+    e=$(sed -n "s|^// edition: ||p" "$1"); e=${e:-2021}
+    RUSTC_BOOTSTRAP=1 rustc --edition $e -A warnings $A ${p:--C panic=abort} "$1" -o "$n.r" 2>/dev/null || { echo "rustc rejects $1"; return; }
+    "$D" $X --edition $e ${p:--C panic=abort} "$1" -o "$n.d" 2> "$n.err" || { echo "FAIL $1: $(head -1 "$n.err")"; return; }
+    "$D" $X --edition $e --no-precompiled ${p:--C panic=abort} "$1" -o "$n.p" 2>/dev/null; cmp -s "$n.d" "$n.p" || echo "FAIL $1: other bytes without the code of the images"
     for k in r d; do "$n.$k" > "$n.$k.out" 2>/dev/null; echo "exit $?" >> "$n.$k.out"; done
     if cmp -s "$n.r.out" "$n.d.out"; then echo ok; else echo "FAIL $1: another output"; fi; rm -f "$n".*
 }

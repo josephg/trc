@@ -1,21 +1,21 @@
-AsyncGenFinished AssocConst
-AsyncGenPending AssocConst
-AsyncGenReady Method
+AsyncGenFinished AssocConst 1
+AsyncGenPending AssocConst 1
+AsyncGenReady Method 1
 Break Variant
 CStr Struct
 Context Struct
 Continue Variant
-Deref Trait
+Deref Trait 0
 DynTrait Struct
 Err Variant
-Fn Trait
+Fn Trait 1
 FnPtr Struct
-From Trait
+From Trait 1
 None Variant
-OffsetOf Fn
+OffsetOf Fn 1
 Ok Variant
 Option Enum
-Ordering Enum
+Ordering Enum 0
 Pending Variant
 Pin Struct
 Poll Enum
@@ -26,9 +26,9 @@ RangeFromCopy Struct
 RangeFull Struct
 RangeInclusive Struct
 RangeInclusiveCopy Struct
-RangeMax AssocConst
-RangeMin AssocConst
-RangeSub Method
+RangeMax AssocConst 0
+RangeMin AssocConst 0
+RangeSub Method 0
 RangeTo Struct
 RangeToInclusive Struct
 RangeToInclusiveCopy Struct
@@ -38,139 +38,139 @@ Some Variant
 String Struct
 Try Trait
 VariantId Struct
-add Trait
-add_assign Trait
+add Trait 1
+add_assign Trait 1
 alloc_layout Struct
 async_drop Trait
-async_drop_in_place Fn
-async_fn Trait
-async_fn_kind_helper Trait
-async_fn_kind_upvars AssocTy
-async_fn_mut Trait
-async_fn_once Trait
-async_fn_once_output AssocTy
-async_iterator Trait
-async_iterator_poll_next Method
+async_drop_in_place Fn 1
+async_fn Trait 1
+async_fn_kind_helper Trait 1
+async_fn_kind_upvars AssocTy 5
+async_fn_mut Trait 1
+async_fn_once Trait 1
+async_fn_once_output AssocTy 1
+async_iterator Trait 0
+async_iterator_poll_next Method 0
 begin_panic Fn
-bikeshed_guaranteed_no_drop Trait
-bitand Trait
-bitand_assign Trait
-bitor Trait
-bitor_assign Trait
-bitxor Trait
-bitxor_assign Trait
+bikeshed_guaranteed_no_drop Trait 0
+bitand Trait 1
+bitand_assign Trait 1
+bitor Trait 1
+bitor_assign Trait 1
+bitxor Trait 1
+bitxor_assign Trait 1
 branch Method
 c_void Enum
-call_once_future AssocTy
-call_ref_future AssocTy
+call_once_future AssocTy 1
+call_ref_future AssocTy 2
 clone Trait
 clone_fn Method
 clone_from_fn Method
 code ForeignTy
-coerce_pointee_validated Trait
-coerce_shared Trait
-coerce_unsized Trait
-compare_bytes Fn
-compiler_copy Fn
-compiler_move Fn
-complex Struct
+coerce_pointee_validated Trait 0
+coerce_shared Trait 1
+coerce_unsized Trait 1+
+compare_bytes Fn 0
+compiler_copy Fn 2
+compiler_move Fn 2
+complex Struct 1
 const_panic_fmt Fn
-const_param_ty Trait
+const_param_ty Trait 0
 contract_build_check_ensures Fn
 contract_check_ensures Fn
 contract_check_requires Fn
-copy Trait
-coroutine Trait
+copy Trait 0
+coroutine Trait 1
 coroutine_resume Method
-coroutine_return AssocTy
+coroutine_return AssocTy 1
 coroutine_state Enum
-coroutine_yield AssocTy
-covariant_unsafe_cell Struct
-debug Trait
+coroutine_yield AssocTy 1
+covariant_unsafe_cell Struct 1
+debug Trait 0
 default_trait1 Trait
 default_trait2 Trait
 default_trait3 Trait
 default_trait4 Trait
 deref
-deref_mut Trait
-deref_place Trait
+deref_mut Trait 0
+deref_place Trait 0
 deref_place_deref_place Method
 deref_place_pointee_handle AssocTy
-deref_pure Trait
+deref_pure Trait 0
 deref_target AssocTy
 destruct Trait
 discriminant_kind Trait
 discriminant_type AssocTy
-dispatch_from_dyn Trait
-div Trait
-div_assign Trait
+dispatch_from_dyn Trait 1+
+div Trait 1
+div_assign Trait 1
 drop Trait
-drop_glue Fn
+drop_glue Fn 1
 dyn_metadata Struct
 eh_personality Fn
-eq Trait
-f16b Struct
-field Trait
-field_base AssocTy
-field_offset AssocConst
-field_representing_type Struct
-field_type AssocTy
+eq Trait 0
+f16b Struct 0
+field Trait 0
+field_base AssocTy 0
+field_offset AssocConst 0
+field_representing_type Struct 3
+field_type AssocTy 0
 fn
 fn_addr_addr_fn Method
 fn_addr_as_ptr Method
-fn_addr_trait Trait
-fn_mut Trait
-fn_once Trait
+fn_addr_trait Trait 0
+fn_mut Trait 1
+fn_once Trait 1
 fn_once_output AssocTy
 fn_ptr_as_ptr
 fn_ptr_from_ptr Method
-fn_ptr_trait Trait
-fn_static Trait
+fn_ptr_trait Trait 0
+fn_static Trait 0
 fn_static_as_fn Method
 fn_static_fn_ptr AssocTy
 fn_static_instance AssocConst
 forget Trait
 format_argument Struct
 format_arguments Struct
-freeze Trait
+freeze Trait 0
 from Method
 from_output Method
 from_residual Method
 from_yeet Fn
-fused_iterator Trait
-future_output AssocTy
-future_trait Trait
+fused_iterator Trait 0
+future_output AssocTy 0
+future_trait Trait 0
 get_context Fn
 global_alloc_ty Struct
-index Trait
-index_mut Trait
-into_async_iter_into_iter Method
+index Trait 1
+index_mut Trait 1
+into_async_iter_into_iter Method 0
 into_future Method
 into_iter Method
 into_try_type Fn
-iterator Trait
+iterator Trait 0
 legacy_receiver Trait
-local_handle Struct
-manually_drop Struct
-maybe_dangling Struct
+local_handle Struct 1
+manually_drop Struct 1
+maybe_dangling Struct 1
 maybe_uninit Union
-mem_align_const AssocConst
-mem_size_const AssocConst
-meta_sized Trait
+mem_align_const AssocConst 0
+mem_size_const AssocConst 0
+meta_sized Trait 0
 metadata_type AssocTy
 move_trait Trait
-mul Trait
-mul_assign Trait
-neg Trait
+mul Trait 1
+mul_assign Trait 1
+neg Trait 0
 new_unchecked Method
 next Method
-non_null Struct
-not Trait
+non_null Struct 1
+not Trait 0
 offset_of
-owned_box Struct
-panic Fn
-panic_bounds_check Fn
-panic_cannot_unwind Fn
+owned_box Struct 1+
+panic Fn 0
+panic_bounds_check Fn 0
+panic_cannot_unwind Fn 0
 panic_const_add_overflow Fn
 panic_const_async_fn_resumed Fn
 panic_const_async_fn_resumed_drop Fn
@@ -196,50 +196,50 @@ panic_const_sub_overflow Fn
 panic_display Fn
 panic_fmt Fn
 panic_impl ForeignFn
-panic_in_cleanup Fn
+panic_in_cleanup Fn 0
 panic_info Struct
 panic_invalid_enum_construction Fn
 panic_location Struct
-panic_misaligned_pointer_dereference Fn
-panic_nounwind Fn
+panic_misaligned_pointer_dereference Fn 0
+panic_nounwind Fn 0
 panic_null_pointer_dereference Fn
 panic_null_reference_constructed Fn
-partial_eq Trait
-partial_ord Trait
-phantom_data Struct
+partial_eq Trait 1
+partial_ord Trait 1
+phantom_data Struct 1
 pin
-pointee_sized Trait
+pointee_sized Trait 0
 pointee_trait Trait
 poll Method
 ppcf128 Struct
-project_place Trait
+project_place Trait 1
 project_place_project_place Method
 project_place_projected AssocTy
 range_inclusive_new Method
-raw_eq Fn
-reborrow Trait
+raw_eq Fn 1
+reborrow Trait 0
 receiver Trait
 receiver_target AssocTy
-rem Trait
-rem_assign Trait
-send Trait
-shl Trait
-shl_assign Trait
-shr Trait
-shr_assign Trait
-sized Trait
+rem Trait 1
+rem_assign Trait 1
+send Trait 0
+shl Trait 1
+shl_assign Trait 1
+shr Trait 1
+shr_assign Trait 1
+sized Trait 0
 slice_len_fn Method
-start Fn
+start Fn 1
 structural_peq Trait
-sub Trait
-sub_assign Trait
-sync Trait
+sub Trait 1
+sub_assign Trait 1
+sync Trait 0
 termination Trait
-transmute_opts Struct
-transmute_trait Trait
+transmute_opts Struct 0
+transmute_trait Trait 2
 trivial_clone Trait
-try_as_dyn Trait
-tuple_trait Trait
+try_as_dyn Trait 1
+tuple_trait Trait 0
 type_id Struct
 type_info
 type_info_generic Enum
@@ -247,11 +247,11 @@ type_kind Enum
 unpin Trait
 unsafe_cell Struct
 unsafe_pinned Struct
-unsafe_unpin Trait
-unsize Trait
+unsafe_unpin Trait 0
+unsize Trait 1+
 use_cloned Trait
 va_arg_safe Trait
 va_list Struct
-variant_getter Fn
+variant_getter Fn 1
 x87_f80 Struct
 x87_f80_raw Struct
