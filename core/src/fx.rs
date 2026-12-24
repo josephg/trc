@@ -6771,10 +6771,8 @@ impl<'g> Fx<'g> {
         let _reading = if f < self.g.base.fns as usize { Some(crate::pre::Reading::body(f as u32, if self.thunk { 4 } else { self.wide as u32 | (self.cread as u32) << 1 })) } else { None };
         let generic = self.g.fns[f].np != 0;
         if generic { crate::glob::GENERIC.set(true); }
-        let check = self.g.bck != 0 && self.to_check(f);
-        if check { self.bk.on = true; }
         self.retry(|s| if s.g.fns[f].opaques == 0 { s.func_(f) } else { s.uncover(f) });
-        if check { self.check_body(f); }
+        if self.bk.on { self.check_body(f); }
         if generic { crate::glob::GENERIC.set(false); }
     }
     pub(super) fn func_(&mut self, f: usize) {
@@ -6841,6 +6839,7 @@ impl<'g> Fx<'g> {
     }
     fn func1(&mut self, f: usize) {
         self.reset();
+        if self.g.bck != 0 { self.bk.on = self.to_check(f); }
         self.late.clear(); self.fast = crate::load::X0;
         let g = self.g;
         let fun = &g.fns[f];

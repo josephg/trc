@@ -107,6 +107,8 @@ pub struct Reader<'a, 'g> {
     dead: bool,
     loops: Vec<Loop>,
     graphs: u32,
+    /// The first `|` of the `||` here was that at the end of the parameters around.
+    half: u32,
     pub done: Vec<Graph>,
     pub why: (u32, &'static str),
     pub gaps: Vec<(u32, &'static str)>,
@@ -117,7 +119,7 @@ impl<'a, 'g> Reader<'a, 'g> {
         let mut notes = std::mem::take(&mut fx.bk.l);
         notes.sort_by_key(|n| (n.tk, n.k));
         let g = fx.g;
-        let mut r = Reader { fx, g, p: 0, ns: false, notes, nodes: vec![], vars: HashMap::new(), gr: Graph::default(), cur: 0, dead: false, loops: vec![], graphs: 0, done: vec![], why: (0, ""), gaps: vec![] };
+        let mut r = Reader { fx, g, p: 0, ns: false, notes, nodes: vec![], vars: HashMap::new(), gr: Graph::default(), cur: 0, dead: false, loops: vec![], graphs: 0, half: NONE, done: vec![], why: (0, ""), gaps: vec![] };
         r.gr.blocks.push(Block { start: 0, end: NONE, seen: true });
         r
     }
@@ -562,8 +564,10 @@ impl<'a, 'g> Reader<'a, 'g> {
         }
         match self.note(nt, METHOD) {
             None => {
-                self.gap(nt, "a method without a note");
-                self.act(at, Do::Ref, n);
+                // One that is built in, of a number or a pointer.
+                let ty = self.ty(n);
+                if ty == NONE { self.gap(nt, "a method without a note"); }
+                self.compared(v);
             }
             Some(m) => {
                 let to = self.full(m.b);
@@ -580,7 +584,8 @@ impl<'a, 'g> Reader<'a, 'g> {
     }
     fn callee(&mut self, v: V, n: u32) {
         let Some(c) = self.note(self.p, CALLEE) else {
-            self.gap(self.p, "a call without a note");
+            let ty = self.ty(n);
+            if ty == NONE || self.moves(ty) { self.gap(self.p, "a call without a note"); }
             return self.compared(v);
         };
         let to = self.full(c.b);
@@ -760,7 +765,7 @@ impl<'a, 'g> Reader<'a, 'g> {
             return Ok(NIL);
         }
         if !self.at_end() {
-            let v = self.expr()?;
+            let v = self.free(|s| s.expr())?;
             self.take(v, false);
         }
         self.jump(brk);
@@ -788,12 +793,16 @@ impl<'a, 'g> Reader<'a, 'g> {
             return Ok(v);
         }
         if self.kind() == k::MACID { return self.stop("a macro without a note"); }
+        if self.kind() == k::IDENT && self.g.tok(at + 1) == k::HASH && self.g.name(self.t() >> 6) == "builtin" {
+            if self.g.name(self.g.tok(at + 2) >> 6) != "offset_of" { return self.stop("`builtin #`"); }
+            self.p = self.close_of(at + 3) + 1;
+            return Ok(NIL);
+        }
         let mut v = NIL;
         if let Some(x) = self.note(at, PATH) {
             self.p = x.b;
             if dk(x.a) == d::CONST && self.g.consts[di(x.a)].kind != 0 { v = V::Place(self.node(NONE, El::Static, NONE, 0), at); }
         } else {
-            if self.kind() == k::IDENT && self.g.name(self.t() >> 6) == "builtin" && self.g.tok(at + 1) == k::HASH { return self.stop("`builtin #`"); }
             self.p = self.g.skip_path(at);
         }
         if self.kind() == k::LC && !self.ns { return self.literal(at); }
@@ -1171,13 +1180,14 @@ impl<'a, 'g> Reader<'a, 'g> {
     fn let_(&mut self) -> R<()> {
         let pat = self.p;
         while !matches!(self.t(), k::EQ | k::COLON | k::SEMI) {
-            if matches!(self.kind(), k::LP | k::LC | k::LB | k::NTO) { self.p = self.close_of(self.p); }
             if matches!(self.kind(), k::EOF | k::RC) { return self.stop("a `let`"); }
+            if matches!(self.kind(), k::LP | k::LC | k::LB | k::NTO) { self.p = self.close_of(self.p); }
             self.p += 1;
         }
         let typed = self.eat(k::COLON);
         if typed { self.p = self.g.skip_ty(self.p); }
-        let given = self.eat(k::EQ);
+        // `Vec<Vec<T>>= ..`
+        let given = self.eat(k::EQ) || typed && (self.eat(k::GE) || self.eat(k::SHREQ));
         let v = if given { self.expr()? } else { NIL };
         let mut end = self.p;
         let mut l = vec![];
@@ -1390,7 +1400,9 @@ impl<'a, 'g> Reader<'a, 'g> {
                 (i, back) = (self.fx_count(end), true);
                 continue;
             }
-            let run = self.g.tok(self.p + 1) == k::AT && matches!(self.g.tok(self.p + 2), k::DOT2) || self.kind() == k::KW && self.g.tok(self.p + 3) == k::DOT2;
+            let mut q = self.p;
+            while self.g.tok(q) == kw(s::REF) || self.g.tok(q) == kw(s::MUT) { q += 1; }
+            let run = self.g.tok(q + 1) == k::AT && self.g.tok(q + 2) == k::DOT2;
             if run && self.rest_name(l, n)? {
                 self.comma(end)?;
                 (i, back) = (self.fx_count(end), true);
@@ -1488,14 +1500,18 @@ impl<'a, 'g> Reader<'a, 'g> {
         Ok(NIL)
     }
     fn params(&mut self) -> R<()> {
-        if !self.eat(k::OROR) {
-            self.want(k::OR)?;
+        if self.half == self.p || !self.eat(k::OROR) {
+            if self.half == self.p { self.p += 1; } else { self.want(k::OR)?; }
             let mut l = vec![];
             while !self.eat(k::OR) {
+                if self.t() == k::OROR {
+                    self.half = self.p;
+                    break;
+                }
                 if self.kind() == k::HASH { return self.stop("an attribute of a parameter"); }
                 self.pat(NONE, &mut l)?;
                 if self.eat(k::COLON) { self.p = self.g.skip_ty(self.p); }
-                if !self.eat(k::COMMA) && self.t() != k::OR { return self.stop("the parameters of a closure"); }
+                if !self.eat(k::COMMA) && self.t() != k::OR && self.t() != k::OROR { return self.stop("the parameters of a closure"); }
             }
             self.bind(&l, true, true);
         }
