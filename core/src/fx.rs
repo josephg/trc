@@ -4500,7 +4500,8 @@ impl<'g> Fx<'g> {
             {
                 if own != NONE {
                     let mut x = self.assoc(own, name);
-                    if dk(x) == d::CANDS {
+                    // One of another crate was alone when that was made, but a trait since then may have its name.
+                    if dk(x) == d::CANDS || dk(x) == d::FN && di(x) < self.g.base.fns as usize && !plain && self.g.tsym.raw_get(name) != 0 {
                         if !plain && self.g.tsym.raw_get(name) != 0 { x = self.at_once(x, e0.ty(), ty, name, nt); if x == 0 { return self.probe(e0, name, nt); } } else { x = self.pick(x, ty, nt); }
                     }
                     if dk(x) == d::FN {
@@ -4605,8 +4606,8 @@ impl<'g> Fx<'g> {
     /// Its name is that of a method of a trait too, perhaps of one of core of which the program knows nothing.
     fn at_once(&mut self, x: Def, t: Ty, ty: Ty, name: u32, nt: u32) -> Def {
         let g = self.g;
-        if g.cands[di(x)].next != 0 || *g.ready < 3 || self.dynamic(ty) { return 0; }
-        let x = self.pick(x, ty, nt);
+        if dk(x) == d::CANDS && g.cands[di(x)].next != 0 || *g.ready < 3 || self.dynamic(ty) { return 0; }
+        let x = if dk(x) == d::CANDS { self.pick(x, ty, nt) } else { if !*g.sigs { crate::ceval::early_sig(g, di(x)); } x };
         if dk(x) != d::FN { return 0; }
         let f = &g.fns[di(x)];
         if !f.has_self || g.odd_self(f) || !self.reaches(f, ty) { return 0; }
@@ -4774,6 +4775,9 @@ impl<'g> Fx<'g> {
             let mut f = self.assoc(self.g.adts[a as usize].ty, name);
             if dk(f) == d::CANDS { f = self.pick(f, x, self.p); }
             if dk(f) != d::FN { return false; }
+            // Alone, but for other arguments of the type.
+            let of = self.g.fns[di(f)].self_ty;
+            if of != x && !self.g.canon(of) && !self.may_be(of, x) { return false; }
             if !*self.g.sigs { crate::ceval::early_sig(self.g, di(f)); }
             let i = di(f);
             let f = &self.g.fns[i];
