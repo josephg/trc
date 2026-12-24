@@ -5,6 +5,8 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::Mutex;
 #[derive(Debug)] struct Big { c: Cell<u64>, more: [u64; 4] }
 #[derive(Debug)] struct One(Cell<u32>);
+// That there is a packed struct changes nothing for others.
+#[repr(C, packed)] struct Packed(u8, u32, u8);
 struct Loud(Cell<u32>);
 impl Drop for Loud { fn drop(&mut self) { println!("drop {}", self.0.get()); } }
 impl Big { fn hit(&self) -> bool { self.c.set(self.c.get() + 1); false } }
@@ -20,6 +22,7 @@ enum Alt { A(Loud, u32), B(u32, Loud), C(One, One) }
 fn alt(x: Alt) { match x { Alt::A(e, n) | Alt::B(n, e) if e.hit() || n > 7 => println!("first {n} {}", e.0.get()), Alt::A(e, n) | Alt::B(n, e) => println!("later {n} {}", e.0.get()), Alt::C(a, b) if a.hit() || b.hit() || b.hit() => println!("{a:?}"), Alt::C(a, b) => println!("{a:?} {b:?}") } }
 fn both(x: (Loud, Loud)) { match x { (e, _) | (_, e) if e.hit() || e.0.get() > 10 => println!("either {}", e.0.get()), (a, b) => println!("both {} {}", a.0.get(), b.0.get()) } }
 fn main() {
+    println!("{}", size_of::<Packed>());
     match big(1) { Err(e) if e.hit() => {} Err(e) if e.hit() => {} Err(e) => println!("{e:?}"), Ok(_) => {} }
     let r = big(5); match r { Err(e) if e.hit() => {} Err(e) => println!("{e:?}"), Ok(_) => {} }
     match Some(One(Cell::new(1))) { Some(e) if e.hit() => {} Some(e) => println!("{e:?}"), None => {} }

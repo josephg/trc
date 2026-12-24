@@ -1611,11 +1611,11 @@ impl G {
     }
     /// The associated type `it` of `a`, which has parameters in it, if the only impl that fits gives it.
     #[cold]
-    fn type_by_impl(&self, it: u32, a: Ty, env: &[Bound]) -> Option<Ty> {
+    fn type_by_impl(&self, it: u32, a: Ty, env: &[Bound], depth: u32) -> Option<Ty> {
         let tr = self.atys[it as usize].tr;
         if a & LOCAL != 0 || self.own_split(it, a).1 != t::UNIT { return None; }
         // `<M::Data as Yokeable>::Output`
-        let within = if let (0, Tk::Proj(it, a)) = (mods(a), self.tys[(a & BASE) as usize]) { self.type_by_impl(it, a, env) } else { None };
+        let within = if let (0, Tk::Proj(it, a)) = (mods(a), self.tys[(a & BASE) as usize]) { self.type_by_impl(it, a, env, depth) } else { None };
         let a = within.unwrap_or(a);
         let mut r = Sel { tr, args: a, im: 0, iargs: 0 };
         for h in [self.head(self.trargs(tr, &a)[0]), ANY] {
@@ -1626,7 +1626,7 @@ impl G {
                 let l = self.bounds.slice(im.b0 as usize, im.nb as usize);
                 if im.par != 0 { return None; }
                 // Of impls only one holds for a type.
-                if !self.bind_rest(l, &mut b, env) || !l.iter().all(|x| self.follows(x.tr, self.subst(x.args, &b), env, 1)) { continue; }
+                if !self.bind_rest(l, &mut b, env) || !l.iter().all(|x| self.follows(x.tr, self.subst(x.args, &b), env, depth)) { continue; }
                 if r.im != 0 { return None; }
                 (r.im, r.iargs) = (c, self.intern_tuple(&b));
             }
@@ -1707,10 +1707,10 @@ impl G {
         let args = if self.hasj(args) { self.told(args, env) } else { args };
         if env.iter().any(|b| (b.tr, b.args) == (tr, args)) { return true; }
         if !self.hasp(args) { return self.holds(tr, args, depth); }
-        if tr & BIND != 0 { let (a, t) = self.pair(args); return t & LOCAL == 0 && self.output_of(tr & !BIND, a, env) == Some(t); }
+        if tr & BIND != 0 { let (a, t) = self.pair(args); let it = tr & !BIND; return t & LOCAL == 0 && self.output_of(it, a, env).is_some_and(|x| x == t || self.leads_to(x, t, env, depth)); }
         if depth > 32 || tr > CLONE && tr <= FN { return false; }
         if self.is_auto(tr) { let n = LEFT.with_borrow(|l| l.len()); return self.auto(tr, args, env, &|_| None, &mut vec![]) == 2 && n == LEFT.with_borrow(|l| l.len()); }
-        if let (0, Tk::Proj(it, whole)) = (mods(args), self.tys[(args & BASE) as usize]) { if self.item_says(it, whole, tr, args) { return true; } if let Some(t) = self.type_by_impl(it, whole, env) { return self.follows(tr, t, env, depth + 1); } }
+        if let (0, Tk::Proj(it, whole)) = (mods(args), self.tys[(args & BASE) as usize]) { if self.item_says(it, whole, tr, args) { return true; } if let Some(t) = self.type_by_impl(it, whole, env, depth + 1) { return self.follows(tr, t, env, depth + 1); } }
         if tr <= CLONE && !self.by_hand(tr, args) {
             let all = |a: u32, n: u32| self.tylist.slice(a as usize, n as usize).iter().all(|x| self.follows(tr, *x, env, depth + 1));
             if mods(args) != 0 { return self.deref(args).0 != MUTREF; }
@@ -1731,6 +1731,17 @@ impl G {
             }
             false
         })
+    }
+    /// Is associated type `x`, which has parameters in it, `t` by the impls that fit?
+    #[cold]
+    fn leads_to(&self, mut x: Ty, t: Ty, env: &[Bound], depth: u32) -> bool {
+        for depth in depth..32 {
+            let (0, Tk::Proj(it, a)) = (mods(x), self.tys[(x & BASE) as usize]) else { return false };
+            let Some(y) = self.type_by_impl(it, a, env, depth + 1) else { return false };
+            if y == t { return true; }
+            x = y;
+        }
+        false
     }
     #[inline]
     pub fn is_auto(&self, tr: u32) -> bool { tr >= NBT && tr & BIND == 0 && self.traits[tr as usize].auto }
@@ -1803,7 +1814,7 @@ impl G {
             // What its trait says of it, or else what it is by an impl.
             Tk::Proj(it, whole) => {
                 if self.item_says(it, whole, tr, t) { return 2; }
-                self.type_by_impl(it, whole, env).map_or(0, |t| self.auto(tr, t, env, caps, seen))
+                self.type_by_impl(it, whole, env, 1).map_or(0, |t| self.auto(tr, t, env, caps, seen))
             }
             Tk::Ptr(_) | Tk::Param(_) => 0,
             Tk::Array(e, _) | Tk::Slice(e) => all(&[e]),

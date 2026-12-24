@@ -51,6 +51,23 @@ for o in "-O2" "-O0" "-Os -fcommon"; do
   cc -fPIC $o -c s1.c s2.c s3.c && rm -f libst.a && ar rcs libst.a s3.o s2.o s1.o 2> /dev/null || { echo "BAD link: cc $o"; bad=1; }
   $D s.rs -L native=$T -o s; ok "static, $o" "$(./s)" "three two"
 done
+# Fns of a static library that the loader calls before `main`, by their numbers, and at the end; beside constants and data with pointers.
+cat > c1.c <<'C'
+#include <stdio.h>
+#include <stdlib.h>
+int seen[4], at = 0; static int here = 7; int *there = &here;
+__attribute__((constructor(200))) static void second(void) { seen[at++] = 200; }
+__attribute__((constructor(101))) static void first(void) { seen[at++] = 101; }
+static void last(void) { printf("at the end %d\n", *there); }
+__attribute__((constructor)) static void third(void) { seen[at++] = here; atexit(last); }
+C
+echo '__attribute__((constructor)) static void other(void) { extern int unseen; unseen++; } int unseen;' > c2.c
+echo '#[link(name = "ct", kind = "static")] extern "C" { static seen: [i32; 4]; static at: i32; static there: *const i32; } static N: std::sync::Mutex<Vec<u8>> = std::sync::Mutex::new(vec![]);
+fn main() { N.lock().unwrap().push(1); unsafe { println!("{at} {seen:?} {}", *there); } }' > c.rs
+cc -fPIC -O1 -c c1.c c2.c && rm -f libct.a && ar rcs libct.a c1.o c2.o 2> /dev/null || { echo "BAD link: cc"; bad=1; }
+for o in "" "-O" "-g -C panic=unwind"; do $D c.rs $o -L native=$T -o c; ok "called before main $o" "$(./c)" "3 [101, 200, 7, 0] 7
+at the end 7"; done
+[ $(uname) != Darwin ] || { codesign -v c; ok "signature" $? 0; }
 grep -v 'fn main' s.rs > sl.rs; echo 'pub fn go() -> i32 { unsafe { work(2) } }' >> sl.rs; echo 'extern crate sl; fn main() { assert!(sl::go() == 5344); }' > sm.rs
 $D sl.rs --crate-type lib -o libsl.rlib 2> /dev/null; ok "a library without its static one" $? 1
 $D sl.rs --crate-type lib -L $T -o libsl.rlib && $D sm.rs --extern sl=libsl.rlib -L $T -o sm && ./sm; ok "static, of a library" $? 0

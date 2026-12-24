@@ -6752,7 +6752,8 @@ impl<'g> Fx<'g> {
     /// Only where there may be a `Cell` in it can one tell; elsewhere the guard has the copy. Notes this for variable `name`, bound to `e`.
     #[inline(never)]
     fn lend(&mut self, name: u32, e: E) {
-        if self.pk || !self.may_change(e.ty()) { return; }
+        if !self.may_change(e.ty()) { return; }
+        if self.pk { self.aligned(e); }
         let mut q = self.p;
         loop { let t = self.g.tok(q); match t & 63 { k::LP | k::LB | k::LC | k::NTO => q += t >> 6, k::FATARROW | k::EOF => return, k::KW if t == kw(s::IF) => break, _ => {} } q += 1; }
         let S(a) = self.addr_of(e) else { return };
