@@ -2,7 +2,7 @@
 // Where a call becomes instructions, in intrin.rs, its body is for types that are not known there, and says the same for each type.
 mod intrinsics_ {
 #![allow(warnings)]
-use crate::{any::TypeId, mem::type_info::{DynTrait, DynTraitPredicate, Trait, Type, TypeKind}, cmp::Ordering as Order, intrinsics::{AtomicOrdering::{self, SeqCst}, read_via_copy, type_name}, marker::{Tuple, DiscriminantKind}, mem::{ManuallyDrop as MD, MaybeUninit as MU}, panic::Location, ptr::{self, Pointee}, sync::atomic::{AtomicU32, Ordering::{Acquire, Relaxed, Release}}};
+use crate::{any::TypeId, ffi::{VaArgSafe, VaList}, mem::type_info::{DynTrait, DynTraitPredicate, Trait, Type, TypeKind}, cmp::Ordering as Order, intrinsics::{AtomicOrdering::{self, SeqCst}, read_via_copy, type_name}, marker::{Tuple, DiscriminantKind}, mem::{ManuallyDrop as MD, MaybeUninit as MU}, panic::Location, ptr::{self, Pointee}, sync::atomic::{AtomicU32, Ordering::{Acquire, Relaxed, Release}}};
 
 /// `pattern_type!(T is LO..=HI)`, both as numbers without a sign; if `HI` is less, all but what is between. The layout knows it.
 #[lang = "pattern_type"] #[derive(Clone, Copy)] #[repr(transparent)] pub struct Is<T, const LO: u128, const HI: u128>(T);
@@ -31,6 +31,27 @@ use self::transmute as conv;
 #[rustc_intrinsic] pub const unsafe fn transmute_unchecked<Src, Dst>(src: Src) -> Dst { conv(src) }
 #[rustc_intrinsic] pub const fn forget<T>(x: T) { let _ = unsafe { conv::<T, MD<T>>(x) }; }
 #[rustc_intrinsic] pub const fn black_box<T>(dummy: T) -> T { dummy }
+trait Varg { const FLOAT: bool; }
+impl<T> Varg for T { default const FLOAT: bool = false; }
+impl Varg for f64 { const FLOAT: bool = true; }
+/// The next one behind the parameters of a variadic C fn. In constants each has 16 bytes.
+#[rustc_intrinsic] #[inline] pub const unsafe fn va_arg<T: VaArgSafe>(ap: &mut VaList<'_>) -> T {
+    let n = size_of::<T>();
+    // Where that on the stack is. x86-64 has first how much of the registers has been taken: 6, then 8 of 16 bytes, and behind it where they are.
+    let at = ap as *mut VaList<'_> as *mut *const u8;
+    #[cfg(target_arch = "x86_64")] let at = at.add(1);
+    if in_const() { let p = *at; *at = p.add(16); return read_via_copy(p as *const T); }
+    #[cfg(target_arch = "x86_64")] {
+        let (taken, most, step) = if <T as Varg>::FLOAT { ((at as *mut u32).sub(1), 176, 16) } else { ((at as *mut u32).sub(2), 48, if n > 8 { n } else { 8 }) };
+        let o = *taken as usize;
+        if o + step <= most { *taken = (o + step) as u32; return read_via_copy((*at.add(1)).add(o) as *const T); }
+    }
+    let word = if cfg!(target_arch = "wasm32") { 4 } else { 8 };
+    let mut p = *at;
+    if align_of::<T>() > word { p = p.wrapping_add((p as usize).wrapping_neg() & align_of::<T>() - 1); }
+    *at = p.add(if n > word { n } else { word });
+    read_via_copy(p as *const T)
+}
 #[rustc_intrinsic] pub fn rustc_peek<T>(x: T) -> T { x }
 #[rustc_intrinsic] pub const unsafe fn write_via_move<T>(ptr: *mut T, value: T) { *(ptr as *mut MD<T>) = conv(value); }
 /// Of alloc: `B` is the box.

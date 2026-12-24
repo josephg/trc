@@ -159,6 +159,7 @@ impl G {
             if !y.has_self { return Some(format!("the associated function `{name}` has no `self` parameter")); }
             let ps = self.tylist.slice(y.params as usize, y.nparams as usize);
             if ps[1..].iter().any(|t| self.names_self(tr, *t, true)) { return Some(format!("method `{name}` references the `Self` type in its parameters")); }
+            if y.vari { return Some(format!("method `{name}` is C-variadic")); }
             if self.has_hidden(y.ret) { return Some(format!("method `{name}` references an `impl Trait` type in its return type")); }
             if self.names_self(tr, y.ret, true) { return Some(format!("method `{name}` references the `Self` type in its return type")); }
             if y.np != y.nig { return Some(format!("method `{name}` has generic type parameters")); }

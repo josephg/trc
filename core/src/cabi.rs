@@ -11,8 +11,8 @@ pub struct Pass { pub reg: u32, pub vreg: u32, pub sse: u8, pub off: u32, pub by
 /// Nothing, as it has no size | a scalar | the address of a copy | the bytes in units of 8 | the only scalar in it, of this kind | so many floats of this kind | a 128-bit integer as two i64
 #[derive(Clone, Copy, PartialEq)]
 pub enum By { None, Val, Ref, Bytes, One(u8), Hfa(u8, u32), Two }
-/// `stack`: bytes of arguments there. `ret`: `By::Ref` if the caller passes an address for the result. `vregs`: how many vector registers have arguments.
-pub struct CSig { pub args: Vec<Pass>, pub stack: u32, pub ret: Pass, pub vregs: u32 }
+/// `regs`: of the others. `stack`: bytes of arguments there. `ret`: `By::Ref` if the caller passes an address for the result. `vregs`: how many vector registers have arguments.
+pub struct CSig { pub args: Vec<Pass>, pub stack: u32, pub ret: Pass, pub vregs: u32, pub regs: u32 }
 /// Parameters, result, and how many of the parameters come before `...`, or `NONE`.
 pub type CFn = (Vec<Ty>, Ty, u32);
 
@@ -45,6 +45,8 @@ fn special(g: &G, t: Ty) {
     let Some(a) = g.adt(t) else { return };
     if g.inside(t, attr::ALIGNED | attr::PACKED | attr::SIMD) { fail(a.tok, format!("unsupported: type `{}` with this `repr` in a call from or to C", g.tyname(t))); }
 }
+/// In C it is an array there, which goes as its address.
+fn valist(g: &G, t: Ty) -> bool { mods(t) == 0 && g.adt(t).is_some_and(|a| a.ty == g.adts[g.lang[La::VALIST as usize] as usize].ty) }
 pub fn classify(g: &G, params: &[Ty], ret: Ty) -> CSig { classify_v(g, params, ret, NONE) }
 /// With `fixed` parameters before `...`. For wasm only those may be given.
 pub fn classify_v(g: &G, params: &[Ty], ret: Ty, fixed: u32) -> CSig {
@@ -83,7 +85,7 @@ pub fn classify_v(g: &G, params: &[Ty], ret: Ty, fixed: u32) -> CSig {
         let v = match b { By::Hfa(_, n) => n, By::Val if lay.kind & FL != 0 && arch != Arch::Wasm32 => 1, _ => sse.count_ones() };
         let n = if b == By::Bytes { lay.size.div_ceil(8) - v } else { (v == 0) as u32 };
         // x86-64: what is larger is itself among the stack arguments.
-        let copy = arch == Arch::X64 && b == By::Ref;
+        let copy = arch == Arch::X64 && b == By::Ref && !valist(g, *t);
         if arch == Arch::Wasm32 && lay.size == 16 && lay.lg == 4 && { let (mut n, mut w) = (0, true); leaves(g, *t, 0, &mut |_, k| { n += 1; w &= k == HALF; }); n == 2 && w } { reg += 2; return Pass { reg: reg - 2, vreg: 0, sse: 0, off: 0, by: By::Two, lay }; }
         if copy { b = By::Bytes; } else if n <= nreg - reg && v <= 8 - vreg { reg += n; vreg += v; return Pass { reg: reg - n, vreg: vreg - v, sse, off: 0, by: b, lay }; }
         // arm64: nothing goes to a register of the same sort after the first that did not fit. Apple packs scalars and floats.
@@ -93,7 +95,7 @@ pub fn classify_v(g: &G, params: &[Ty], ret: Ty, fixed: u32) -> CSig {
         sp = off + size;
         Pass { reg: NONE, vreg: 0, sse, off, by: b, lay }
     }).collect();
-    CSig { args, vregs: vreg, stack: (sp + 7) & !7, ret: Pass { reg: 0, vreg: 0, sse: rs, off: 0, by: rb, lay: rl } }
+    CSig { args, regs: reg, vregs: vreg, stack: (sp + 7) & !7, ret: Pass { reg: 0, vreg: 0, sse: rs, off: 0, by: rb, lay: rl } }
 }
 /// A signature as `classify` takes it: of fn `f` with type arguments `args`.
 pub fn sig_of(g: &G, f: u32, args: &[Ty]) -> (Vec<Ty>, Ty) { let f = &g.fns[f as usize]; (g.tylist.slice(f.params as usize, f.nparams as usize).iter().map(|t| g.subst(*t, args)).collect(), g.subst(f.ret, args)) }
@@ -104,7 +106,7 @@ pub fn callee(g: &G, b: &Ir, c: u32) -> CFn {
     let (f, s, n) = b.gcalls[(c & !GENF) as usize];
     let l = if n == TUPLE { g.tuple_of(res(g, b.ltres, s)) } else { &b.gargs[s as usize..(s + n) as usize] };
     // For a variadic fn they are the types of what is behind its parameters.
-    if g.fns[f as usize].vari { let (mut p, r) = sig_of(g, f, &[]); let n = p.len() as u32; p.extend(l); return (p, r, n); }
+    if g.fns[f as usize].vari { let (own, l) = l.split_at(g.fns[f as usize].np as usize); let (mut p, r) = sig_of(g, f, own); let n = p.len() as u32; p.extend(l); return (p, r, n); }
     let (p, r) = sig_of(g, f, l);
     (p, r, NONE)
 }
@@ -235,12 +237,24 @@ impl<I> Cg<I> where Cg<I>: Emit {
     /// Parameters of a C fn. Here no local lives in an argument register.
     #[inline(never)]
     pub fn c_params(&mut self, g: &G, b: &Ir) {
-        let ps: Vec<Ty> = b.params.iter().map(|l| res(g, b.ltres, b.locals[*l as usize].ty)).collect();
+        let (named, rest) = match b.params.split_last() { Some((l, x)) if l & REST != 0 => (x, Some(l & !REST)), _ => (b.params, None) };
+        let ps: Vec<Ty> = named.iter().map(|l| res(g, b.ltres, b.locals[*l as usize].ty)).collect();
         let s = classify(g, &ps, res(g, b.ltres, b.ret));
         if s.ret.by == By::Ref { let r = if g.target.arch == Arch::X64 { Self::arg(0) } else { Self::SRET }; let h = self.home[ri(b.sret)]; if h < 0 { self.mem(true, KPTR, r, Self::SP, !h); } else if h != i32::MAX { self.mov(h as u32, r); } }
         let (up, base) = self.stack_param(Self::NARG);
+        if let Some(l) = rest { let h = self.home[l as usize]; if h != i32::MAX {
+            // Where the arguments behind the parameters are on the stack. x86-64: that, how much of the registers is taken, and what is in all of them.
+            let r = if h < 0 { Self::A } else { h as u32 };
+            self.addi(r, up, (base + s.stack as i32) as i64);
+            if h < 0 { self.mem(true, KPTR, r, Self::SP, !h); }
+            if g.target.arch == Arch::X64 {
+                self.movi(Self::A, s.regs as i64 * 8 | (48 + 16 * s.vregs as i64) << 32); self.mem(true, KPTR, Self::A, Self::SP, !h + 8);
+                for i in 0..6 { self.mem(true, KPTR, Self::arg(i), Self::SP, !h + 16 + 8 * i as i32); }
+                for i in 0..8 { self.mem(true, KF64, V + i, Self::SP, !h + 64 + 16 * i as i32); }
+            }
+        } }
         // Vector registers first: the others copy with them.
-        for on in 0..3 { for (a, &l) in s.args.iter().zip(b.params) {
+        for on in 0..3 { for (a, &l) in s.args.iter().zip(named) {
             let h = self.home[l as usize];
             let fl = match a.by { By::Hfa(..) => true, By::Val => a.lay.kind & FL != 0, _ => a.sse != 0 };
             if a.by == By::None || h == i32::MAX || on != if a.reg == NONE { 2 } else { !fl as u32 } { continue; }

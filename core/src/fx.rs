@@ -4148,10 +4148,13 @@ impl<'g> Fx<'g> {
         if early { self.rewatch(); }
         if fun.vari {
             // Goes with the call like type arguments.
+            let mut ret = ret;
+            if fun.np != 0 || fun.nb != 0 { if !obliged { self.oblige_call(f, gv); } if !self.pending.is_empty() { self.poll(false); } self.learn(ret); ret = self.sh(ret); }
             let a = self.b.gargs.len() as u32;
-            self.b.gargs.extend(&rest); self.b.gcalls.push((f as u32, a, rest.len() as u32));
+            for i in 0..fun.np as u32 { let v = self.ltl[(gv + i) as usize]; self.b.gargs.push(v); }
+            self.b.gargs.extend(&rest); self.b.gcalls.push((f as u32, a, fun.np as u32 + rest.len() as u32));
             if fun.unsaf && !self.uns { self.unsafe_call(f, fun); }
-            if self.kctx && !self.past() { self.non_const(fun); }
+            if self.kctx && !fun.konst && !self.past() { self.non_const(fun); }
             self.c_open(fun);
             let fat = self.c_fats(fun, base, ret, gv);
             return self.emit_call(GENF | (self.b.gcalls.len() as u32 - 1), ret, base, dst, CCALL | 1 | fat);
@@ -4175,8 +4178,10 @@ impl<'g> Fx<'g> {
             let n = self.tn(t);
             match n.as_str() { "f32" => to(&n, "c_double"), "bool" | "i8" | "i16" => to(&n, "c_int"), "u8" | "u16" => to(&n, "c_uint"), _ => {} }
             if self.is_var(t) && !matches!(self.lk(t), Lt::IntVar | Lt::FloatVar) { fail(at, "type annotations needed"); }
+            // What has no size is not passed.
+            if self.cls(t) == Cls::Unit { if !self.eat(k::COMMA) && self.t() != k::RP { self.err("expected `,` or `)`"); } continue; }
             if let Lt::FnDef(..) = self.lk_any(t) { fail(at, "can't pass a function item to a variadic function"); }
-            if t != t::NEVER && (self.is_open(t) && !matches!(self.lk(t), Lt::IntVar | Lt::FloatVar) || self.cls(t) != Cls::Scalar && !(self.conc(t) && { let k = self.g.layout(self.g.c_inner(t)).kind; k != 0 && k & FL == 0 })) { fail(at, format!("unsupported: `{}` as a variadic argument", n)); }
+            if t != t::NEVER && (self.is_open(t) && !matches!(self.lk(t), Lt::IntVar | Lt::FloatVar) || self.cls(t) != Cls::Scalar && !(self.conc(t) && { let k = self.g.layout(self.g.c_inner(t)).kind; k != 0 && k & FL == 0 || crate::fx::wide::is_wide(t) && self.g.target.arch != crate::target::Arch::Wasm32 })) { fail(at, format!("unsupported: `{}` as a variadic argument", n)); }
             l.push(e.ty());
             if self.cls(e.ty()) == Cls::Agg { let d = self.memlocal(e.ty()); self.put(d, e); self.push_mem(d.p, e.ty()); } else { self.push_arg(e); }
             if !self.eat(k::COMMA) && self.t() != k::RP { self.err("expected `,` or `)`"); }
@@ -6855,12 +6860,43 @@ impl<'g> Fx<'g> {
     /// `...` at the cursor, which must be the last parameter.
     #[cold]
     fn variadic(&mut self, fun: &mut Func, end: u32) {
-        if fun.body != 0 && fun.cabi && fun.tr == 0 { self.err("unsupported: definition of a C-variadic function"); }
-        if fun.body != 0 || !fun.cabi { self.err("only foreign, `unsafe extern \"C\"`, or `unsafe extern \"C-unwind\"` functions may have a C-variadic arg"); }
+        if fun.body != 0 && fun.cabi { self.varargs(fun); } else if !fun.cabi { self.err("only foreign, `unsafe extern \"C\"`, or `unsafe extern \"C-unwind\"` functions may have a C-variadic arg"); }
         let q = self.p;
         self.p += 2; self.eat(k::COMMA);
         if self.p != end { fail(q, "`...` must be the last argument of a C-variadic function"); }
         fun.vari = true;
+    }
+    /// A definition with `...`, at the cursor: may it be one?
+    #[cold]
+    fn varargs(&mut self, fun: &Func) {
+        if self.g.tok(self.p - 1) != k::COLON { self.err("missing pattern for `...` argument"); }
+        if fun.asyn { self.err("functions cannot be both `async` and C-variadic"); }
+        if !fun.unsaf { self.err("functions with a C variable argument list must be unsafe"); }
+        if fun.konst && !self.g.writes("const_c_variadic") { self.err("c-variadic const function definitions are unstable"); }
+        if self.g.fn_marks(fun) > 7 && !self.g.lets_out(fun.sig) { self.err("unsupported: a C-variadic function with this ABI"); }
+        if self.g.lang[La::VALIST as usize] == 0 { self.err("C-variadic functions need the real library: `--std real`"); }
+    }
+    /// Gives what `...` stands for in a body its name: the parameter is at the cursor.
+    #[cold]
+    #[inline(never)]
+    fn rest_param(&mut self) {
+        let g = self.g;
+        while self.t() == k::HASH { self.param_attrs(u32::MAX); }
+        let ty = g.adts[self.lang(La::VALIST) as usize].ty; let ty = self.apply(self.p, ty, &[]);
+        let d = self.memlocal(ty);
+        // What the prologue leaves there, see `cabi::c_params`.
+        if g.target.arch == crate::target::Arch::X64 {
+            let a = self.mkarr(t::I64, 24); let a = self.memlocal(a);
+            self.b.params.push(ri(a.p) as u32 | REST);
+            for (to, from) in [(8, 0), (0, 8)] { let v = self.load(t::I64, a.p, from); self.store(t::I64, d.p, to, v); }
+            let v = self.addr(a.p, 16); self.store(t::USIZE, d.p, 16, v);
+        } else { let l = self.newlocal(t::USIZE, 0); self.b.params.push(l | REST); self.store(t::USIZE, d.p, 0, mk(LOC, l)); }
+        let v = L(d.p, 0);
+        self.declare(ty, v, true);
+        let q = if self.t() == kw(s::MUT) { self.p + 1 } else { self.p };
+        let nt = g.tok(q);
+        if nt & 63 == k::IDENT && g.tok(q + 1) == k::COLON && self.binds(nt >> 6) { let n = self.bsym(q, nt >> 6); self.bk.at = q; self.push_var(n, ty, v); }
+        else { self.bind_base = self.undo.len(); let q = self.p; let (b0, k0) = (self.pends(), self.pn.len()); self.pat1(E::new(ty, v), 0, 0); self.irrefutable(ty, k0, q, exh::PARAM); self.matched(b0); }
     }
     /// The type after `self:`.
     #[cold]
@@ -7011,6 +7047,7 @@ impl<'g> Fx<'g> {
             return self.finish();
         }
         self.bind_params(fun, ptys, &pls);
+        if fun.vari { self.rest_param(); }
         self.pls = pls;
         if self.undo.iter().any(|x| x.1 != 0) { self.err("two parameters have the same name"); }
         self.p = fun.body;
@@ -7029,7 +7066,7 @@ impl<'g> Fx<'g> {
         if !self.nd(t) { return true; }
         let d = self.g.lang[La::DESTRUCT as usize];
         if self.is_param(t) { return d != 0 && self.env.iter().any(|b| b.tr == d && self.sh(b.args) == t); }
-        mods(t) == 0 && t & LOCAL == 0 && !matches!(self.g.tys[t as usize], Tk::Proj(..) | Tk::Dyn(..) | Tk::Tuple(..)) && self.adt_of(t).is_none_or(|a| { let a = &self.g.adts[a as usize]; a.drop == 0 || !self.g.in_core(a.module) && self.g.timpls[a.drop as usize - 1].konst }) && self.g.drop_fields(t).iter().all(|x| self.const_drop(x.2))
+        mods(t) == 0 && t & LOCAL == 0 && !matches!(self.g.tys[t as usize], Tk::Proj(..) | Tk::Dyn(..) | Tk::Tuple(..)) && self.adt_of(t).is_none_or(|a| { let a = &self.g.adts[a as usize]; a.drop == 0 || self.g.timpls[a.drop as usize - 1].konst && (!self.g.in_core(a.module) || self.g.writes("const_destruct")) }) && self.g.drop_fields(t).iter().all(|x| self.const_drop(x.2))
     }
     /// Has every value of type `t` something to drop that is no `const`? One of an enum may have none.
     #[cold]
@@ -7037,7 +7074,7 @@ impl<'g> Fx<'g> {
         if mods(t) != 0 || t & LOCAL != 0 || self.const_drop(t) { return false; }
         if self.is_param(t) { return true; }
         let g = self.g;
-        if let Some(a) = self.adt_of(t) { let a = &g.adts[a as usize]; if a.drop != 0 && (g.in_core(a.module) || !g.timpls[a.drop as usize - 1].konst) { return true; } if a.kind == 3 { return false; } }
+        if let Some(a) = self.adt_of(t) { let a = &g.adts[a as usize]; if a.drop != 0 && (!g.timpls[a.drop as usize - 1].konst || g.in_core(a.module) && !g.writes("const_destruct")) { return true; } if a.kind == 3 { return false; } }
         matches!(g.tys[t as usize], Tk::App(..) | Tk::Tuple(..)) && g.drop_fields(t).iter().any(|x| self.sure_drop(x.2))
     }
     /// Rejects a `const fn` that drops a parameter, what surely needs it, or what a `&mut` may have changed. Other values may turn out to need none, which shows when it runs.

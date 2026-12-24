@@ -941,6 +941,7 @@ impl Vm<'_> {
             let whole = p >> 30 != PM_REG && g.by_addr(ty);
             if whole && p >> 30 == PM_HI { continue; }
             let Some(&a) = args.next() else { break };
+            if b.cabi && p >> 30 == PM_HI { if b.locals[l].flags & MEM != 0 { self.put(mem(l), 0, 8, a); self.put(mem(l), 8, 8, Cv::default()); } else { set!(l, a); } continue; }
             match p >> 30 {
                 PM_LO if whole => self.copy(mem(l), a, ty, 1),
                 PM_REG if b.cabi && c.home[l].0 == 0 && b.locals[l].flags & MEM != 0 => self.copy(mem(l), a, ty, 1),
@@ -1115,6 +1116,7 @@ impl Vm<'_> {
                         let t = rt(t);
                         if mods(t) != 0 && g.is_fat(t) { for o in [0, g.pw] { l.push(self.get(a, o as usize, g.pw as usize, false)); } } else { let k = kd(t); if k != 0 { l.push(self.get(a, 0, 1 << (k & 3), k & 4 != 0)); } else if !g.is_unit(g.inner(t)) { l.push(a); } }
                     }
+                    if f & CLOF == 0 && g.fns[f as usize].vari && i.a & GENF != 0 { let (p, _, n) = crate::cabi::callee(g, b, i.a); self.variadic(&mut l, &p, n as usize); targs = if g.fns[f as usize].np == 0 { NONE } else { g.own_args(f, targs) }; }
                     let to = b.extra[x + 1];
                     let to = if to != NOREF { val!(to) } else { Cv::default() };
                     let who = if b.track { self.who } else { b.at.binary_search_by_key(&(pc as u32), |a| a.i).map_or_else(|_| self.tok(), |a| b.at[a].tok) };
@@ -1140,6 +1142,17 @@ impl Vm<'_> {
         };
         if base != 0 { if self.heaps != 0 && self.mem[base..].iter().any(|m| m.heap.wrapping_sub(1) < 2) { for m in &mut self.mem[base..] { if m.heap == 0 { *m = Mem { heap: 3, ..Mem::default() }; } } } else { self.mem.truncate(base); } }
         r
+    }
+    /// Puts what a call has behind the first `n` parameters of a C fn into memory, 16 bytes for each, as `intrinsics_::va_arg` takes it in constants.
+    #[cold]
+    fn variadic(&mut self, l: &mut Vec<Cv>, tys: &[Ty], n: usize) {
+        let g = self.g;
+        let named = tys[..n].iter().filter(|t| !g.is_unit(g.inner(**t))).count();
+        let rest: Vec<Ty> = tys[n..].iter().map(|t| g.c_inner(*t)).collect();
+        self.mem.push(Mem { bytes: vec![0; 16 * rest.len()], unset: vec![true; 16 * rest.len()], relocs: vec![], align: 16, ..Mem::default() });
+        let to = Cv { v: 0, obj: self.mem.len() as u32, un: 0 };
+        for (i, t) in rest.iter().enumerate() { let (v, y) = (l[named + i], g.layout(*t)); if !g.by_addr(tys[n + i]) { self.put(to, 16 * i, y.size as usize, v); } else { self.copy(Cv { v: 16 * i as i64, ..to }, v, *t, 1); } }
+        l.truncate(named); l.push(to);
     }
     /// A routine for `f16` and `f128` that core only declares, see soft.rs.
     #[cold]
