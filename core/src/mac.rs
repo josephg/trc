@@ -231,6 +231,24 @@ impl G {
     }
 }
 
+impl G {
+    /// Where among the tokens `l`, which a macro made of the item at `p`, the item of the same kind and name begins.
+    #[cold]
+    fn same_item(&self, mut p: u32, l: &[u32]) -> Option<usize> {
+        let kind = |t: u32| matches!(t & 63, k::KW | k::IDENT) && matches!(t >> 6, s::STRUCT | s::ENUM | s::UNION | s::FN);
+        while !kind(self.tok(p)) { if self.tok(p) & 63 == k::EOF { return None; } p += if opens(self.tok(p)) { self.tok(p) >> 6 } else { 0 } + 1; }
+        let what = [self.tok(p), self.tok(p + 1)];
+        let (mut i, mut begin) = (0, 0);
+        while i + 1 < l.len() {
+            if l[i..i + 2] == what { return Some(begin); }
+            let t = l[i];
+            i += if opens(t) { t >> 6 } else { 0 } as usize + 1;
+            if t & 63 == k::LC || t & 63 == k::SEMI { begin = i; }
+        }
+        None
+    }
+}
+
 /// What the lexer reports as an identifier before a `!` is one.
 #[inline]
 pub fn norm(t: u32) -> u32 { if t & 63 == k::MACID { t - k::MACID + k::IDENT } else { t } }
@@ -397,6 +415,8 @@ impl Skim<'_> {
                 k::IDENT if self.t(q + 1) == k::COLON => self.bounds(q + 2),
                 _ => self.ty(q, false),
             };
+            // `Box<Trait + Send>` without `dyn`
+            if self.t(q) == k::PLUS { q = self.bounds(q + 1); }
             if self.t(q) == k::COMMA { q += 1; } else if !matches!(self.t(q), k::GT | k::SHR | k::GE | k::SHREQ) { fail(q, "expected `,` or `>`"); }
         }
         self.gt(q)
@@ -622,6 +642,10 @@ impl G {
     }
     /// Without `+`.
     pub fn skip_ty(&self, q: u32) -> u32 { Skim { g: self, half: false, eq: false, halfo: false, cmp: false }.ty(q, false) }
+    /// The end of the path of an expression at `q`.
+    pub fn skip_path(&self, q: u32) -> u32 { Skim { g: self, half: false, eq: false, halfo: false, cmp: false }.path(q, false) }
+    /// The end of the pattern at `q`, without alternatives.
+    pub fn skip_pat(&self, q: u32) -> u32 { Skim { g: self, half: false, eq: false, halfo: false, cmp: false }.pat(q, false) }
     pub fn skip_expr(&self, q: u32) -> u32 { Skim { g: self, half: false, eq: false, halfo: false, cmp: false }.expr(q, false) }
     /// The end of the match arm at `q`, which is cut out, with its comma.
     pub fn skip_arm(&self, q: u32, end: u32) -> u32 {
@@ -1092,6 +1116,7 @@ impl<'g> X<'g> {
             // What another macro made must not hide anything from code outside of it.
             // One that an expansion in this fn defines may be on both lists.
             let twice = |m: *const Macro, n: *const Macro| { if !m.is_null() && unsafe { (*m).open != (*n).open } { fail(q, format!("`{}` is ambiguous", g.name(sym))); } };
+            let or = |a: *const Macro, b| if a.is_null() { b } else { a };
             let mut found: *const Macro = std::ptr::null();
             while l != 0 { let x = &self.locals[l as usize - 1]; if x.m.name == sym { twice(found, &*x.m); found = &*x.m; if x.m.depth <= self.depth { return (found, q, q + 2); } } l = x.prev; }
             let (mut h, depth) = match self.scope {
@@ -1107,8 +1132,10 @@ impl<'g> X<'g> {
             let c = &self.known[(sym ^ h.wrapping_mul(37)) as usize % KNOWN];
             if found.is_null() && c.get().0 == key { return self.real(c.get().1, q); }
             while h != 0 { let x = macs.scopes[h as usize - 1]; if x.0 == sym { let m = g.mac_of(x.1 as usize); twice(found, m); found = m; if m.depth <= depth { break; } } h = x.2; }
+            // Only one that a macro has made: that must not hide anything.
+            if h == 0 && !found.is_null() && self.module >= *g.root { let mut m = self.module; loop { twice(found, or(global(g.names.get(m, MACSYM | sym).ty), found)); if !g.modules[m as usize].block { break; } m = g.modules[m as usize].parent; } twice(found, or(global(self.around(sym)), found)); }
             if found.is_null() && !self.uses.is_empty() { found = global(self.by_use(sym)); }
-            if found.is_null() { found = global(g.lexical(self.module, MACSYM | sym, 0)); if found.is_null() && (*macs.uses || self.module < *g.root) { found = global(g.names.get(g.crate_of(self.module), EXT | MACSYM | sym).ty); } if found.is_null() { let p = g.prel_in(self.module); if p != 0 && p != NONE { found = global(g.lookup(p, MACSYM | sym, 0)); } } if found.is_null() && (q >= X0 || !g.name(sym).starts_with("__") || crate::inside()) { found = core(); } if !found.is_null() && g.feat(BARE) && !self.in_bare(q) { found = std::ptr::null(); } }
+            if found.is_null() { found = global(g.lexical(self.module, MACSYM | sym, 0)); if !found.is_null() && self.module >= *g.root { self.sure(sym, q); } if found.is_null() && (*macs.uses || self.module < *g.root) { found = global(g.names.get(g.crate_of(self.module), EXT | MACSYM | sym).ty); } if found.is_null() { let p = g.prel_in(self.module); if p != 0 && p != NONE { found = global(g.lookup(p, MACSYM | sym, 0)); } } if found.is_null() && (q >= X0 || !g.name(sym).starts_with("__") || crate::inside()) { found = core(); } if !found.is_null() && g.feat(BARE) && !self.in_bare(q) { found = std::ptr::null(); } }
             // While items are collected, more may become known; and whether one made by a macro may be meant depends on where.
             if self.scope.is_none() && !found.is_null() && unsafe { &*found }.depth == 0 { c.set((key, found)); }
             found
@@ -1122,6 +1149,35 @@ impl<'g> X<'g> {
             if dk(x) == d::MOD { global(g.mac_at(di(x) as u32, sym, from, q).0) } else { std::ptr::null() }
         };
         self.real(m, q)
+    }
+    /// The macro that every module has: by `#[macro_use]`, of the prelude, or built in.
+    #[cold]
+    fn around(&self, sym: u32) -> Def {
+        let g = self.g;
+        let mut x = g.names.get(*g.root, EXT | MACSYM | sym).ty;
+        if x == 0 { let p = g.prel_in(self.module); if p != 0 && p != NONE { x = g.lookup(p, MACSYM | sym, 0); } }
+        if x == 0 { x = g.names.get(CORE, MACSYM | sym).ty; }
+        x
+    }
+    /// A macro from a glob import must not hide another one.
+    #[cold]
+    fn sure(&self, sym: u32, q: u32) {
+        let (g, mut m, mut found) = (self.g, self.module, 0);
+        loop {
+            let own = g.names.get(m, MACSYM | sym).ty;
+            // One that a macro has made, by an import or as it is, counts as little as one from a glob.
+            if own != 0 && found == 0 && (dk(own) != d::MACRO || q >= X0 || match (0..g.imports.len()).find(|i| g.imports[*i].module == m && g.imports[*i].name == sym) { Some(i) => g.imports[i].tok, None => g.mac_of(di(own)).open } < X0) { return; }
+            if own != 0 && found == 0 && g.modules[m as usize].globs != 0 { let y = g.lookup_globs::<false, false>(m, MACSYM | sym, 0, m).0; if y != 0 && y != own { fail(q, format!("`{}` is ambiguous: a macro has made one of this name", g.name(sym))); } }
+            let x = if own != 0 { own } else { g.lookup(m, MACSYM | sym, 0) };
+            if own == 0 && x != 0 && g.modules[m as usize].globs != 0 && g.clash_of(m, MACSYM | sym, 0) { fail(q, format!("`{}` is ambiguous: several glob imports have something of this name", g.name(sym))); }
+            if dk(x) == d::MACRO { if found == 0 { found = x; } else if x != found { fail(q, format!("`{}` is ambiguous", g.name(sym))); } }
+            if !g.modules[m as usize].block { break; }
+            m = g.modules[m as usize].parent;
+        }
+        // The library has some of its macros more than once.
+        if found == 0 || di(found) < g.base.macs as usize { return; }
+        let x = self.around(sym);
+        if dk(x) == d::MACRO && x != found { fail(q, format!("`{}` is ambiguous", g.name(sym))); }
     }
     /// May the name at `q`, which is not qualified, be a macro of the library, whatever `#![no_implicit_prelude]` says? Those that are built in are, and in edition 2015 all.
     #[cold]
@@ -1577,15 +1633,28 @@ impl X<'_> {
     fn bang(&mut self, m: &Macro, call: u32, open: u32) -> (u32, u32) {
         if m.native != Native::Bang { fail(call, format!("expected macro, found {} `{}`", if m.native == Native::Derive { "derive macro" } else { "attribute macro" }, self.g.name(m.name))); }
         let l: Vec<u32> = (open + 1..open + (self.g.tok(open) >> 6)).collect();
-        self.foreign(m, call, &[], &l)
+        self.foreign(m, call, &[], &l, None)
     }
     /// What the program of `m` makes of the tokens at `a` (arguments of an attribute) and `b`: the first token of the expansion and its end.
-    pub fn foreign(&mut self, m: &Macro, call: u32, a: &[u32], b: &[u32]) -> (u32, u32) {
+    /// `front`: an item, and attributes of it that are to be before what the macro makes of it.
+    pub fn foreign(&mut self, m: &Macro, call: u32, a: &[u32], b: &[u32], front: Option<(u32, &[u32])>) -> (u32, u32) {
         if self.depth >= self.g.limit() { fail(call, format!("recursion limit reached while expanding `{}`", self.g.name(m.name))); }
         let r = crate::pm::call(self.g, m, call, a, b, self.place(call), self.first);
         self.begin(call, GLOBAL, 0, &[0]);
-        self.need(r.t.len() as u32);
-        for (t, s) in r.t.iter().zip(&r.s) { self.set(self.pos, *t, crate::pm::side(self.g, call, self.start, a, b, *s)); self.pos += 1; }
+        let (front, before) = front.and_then(|(p, l)| Some((l, self.g.same_item(p, &r.t)?))).unwrap_or((&[], usize::MAX));
+        self.need((r.t.len() + front.len()) as u32);
+        for (i, (t, s)) in r.t.iter().zip(&r.s).enumerate() {
+            if i == before {
+                for (j, q) in front.iter().enumerate() {
+                    let mut t = self.g.tok(*q);
+                    // In a `cfg_attr` there is more between the brackets.
+                    if opens(t) { t = t & 63 | (front.iter().position(|x| *x == q + (t >> 6)).unwrap() - j << 6) as u32; }
+                    self.set(self.pos, t, crate::pm::side(self.g, call, self.start, front, &[], crate::pm::SITES + j as u32));
+                    self.pos += 1;
+                }
+            }
+            self.set(self.pos, *t, crate::pm::side(self.g, call, self.start, a, b, *s)); self.pos += 1;
+        }
         crate::pm::note_edition(self.g, m, self.start, self.pos, call);
         self.done(1)
     }
@@ -1807,7 +1876,7 @@ impl G {
     #[inline]
     fn rawed(&self, t: u32, q: u32) -> u32 { if t & 63 == k::IDENT && self.syms.raws.load(Relaxed) & crate::lex::raw_bit(t >> 6) != 0 && self.is_raw(q) { t | 1 << 31 } else { t } }
     #[cold]
-    fn is_raw(&self, q: u32) -> bool { let r = if q < X0 { q } else { self.sidew(q) }; r & CTX == 0 && self.tok(r) & 63 == k::IDENT && self.src[self.offset(r)..].starts_with(b"r#") }
+    pub fn is_raw(&self, q: u32) -> bool { let r = if q < X0 { q } else { self.sidew(q) }; r & CTX == 0 && self.tok(r) & 63 == k::IDENT && self.src[self.offset(r)..].starts_with(b"r#") }
     /// The `side` word of a token in an expansion.
     #[inline]
     pub fn sidew(&self, q: u32) -> u32 { unsafe { *self.side.add(q as usize) } }
@@ -2104,7 +2173,7 @@ pub fn at_mac(g: &G, p: u32) -> bool {
 }
 pub use crate::attr::{BUILTIN, EXPORTED, LOCAL_INNER, SEMI, USED};
 /// In the word next to `Macro::open`: `Macro::inner`.
-const INNER: u32 = 1 << 30;
+pub(crate) const INNER: u32 = 1 << 30;
 
 /// Resolves imports of macros; is there progress? Those of the prelude, as in `use format_args as f`, stand behind all others.
 pub fn macro_imports(g: &G) -> bool { imports_of(g, false) || imports_of(g, true) }

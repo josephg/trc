@@ -292,12 +292,12 @@ impl Fx<'_> {
     #[cold]
     pub(super) fn alias_var(&mut self, it: u32, a: Ty) -> Ty {
         let g = self.g;
-        if let Some(h) = self.hid.iter().find(|h| h.0 == it && h.2 != NONE && self.same(h.2, a) == 2) { return h.1; }
+        if !self.coh || self.hiding { if let Some(h) = self.hid.iter().find(|h| h.0 == it && h.2 != NONE && self.same(h.2, a) == 2) { return h.1; } }
+        // Two of the same might be anything, as far as impls know.
+        if self.coh { let v = self.newvar(false); self.hid.push((it, v, a)); return v; }
         let n = self.norm(a, false);
         let v = match self.known.iter().find(|k| k.0 == it && k.1 == n) { Some(k) => k.2, None => self.newvar(false) };
         self.hid.push((it, v, a));
-        // `conflict` looks at the bounds later.
-        if self.coh { return v; }
         let l = self.elems(a);
         let gv = self.ltl.len() as u32;
         self.ltl.extend_from_slice(&l);
@@ -325,7 +325,12 @@ impl Fx<'_> {
             let gv = self.ltl.len() as u32;
             self.ltl.extend_from_slice(&e);
             let x = g.atys[it as usize];
+            // They are for this one of several with the same arguments: `alias_var` takes the first.
+            self.hid.swap(0, i);
+            let old = std::mem::replace(&mut self.hiding, true);
             for b in g.bounds.slice(x.b0 as usize, x.nb as usize) { let t = self.inst(b.args, gv); l.push((b.tr, t)); }
+            self.hiding = old;
+            self.hid.swap(0, i);
         }
         l
     }
@@ -430,8 +435,10 @@ impl Fx<'_> {
     }
     /// The body that was just checked is the one to be compiled: tells all what its opaque types are.
     pub fn publish(&self) {
-        for &(it, t) in &self.hidt {
+        for (i, &(it, t)) in self.hidt.iter().enumerate() {
             let x = self.g.atys.at(it as usize);
+            // With other arguments in the same body.
+            if x.al != 0 && self.hidt[..i].iter().any(|h| h.0 == it && h.1 != t) { fail(self.def_tok(), "concrete type differs from previous defining opaque type use"); }
             // The same body, read again, has closures with other numbers.
             if x.al != 0 && x.hid != 0 && x.hid != t + 1 && x.tr != OPAQUE | self.cur { fail(self.def_tok(), "concrete type differs from previous defining opaque type use"); }
             if x.al != 0 && self.cur != u32::MAX && (x.hid == 0 || x.tr == OPAQUE | NOFN) { x.tr = OPAQUE | self.cur; }
@@ -444,25 +451,106 @@ impl Fx<'_> {
 /// Fails if what an opaque type of an alias is does not meet its bounds with nothing but what the alias, or the impl, says of its parameters.
 #[cold]
 pub fn check(g: &G, fx: &mut Fx) {
+    for &(f, name) in g.uses.lock().unwrap().iter() { lifetimes(g, &g.fns[f as usize], name); }
     for it in g.base.atys..g.atys.len() as u32 {
         let x = g.atys[it as usize];
-        if x.tr & OPAQUE == 0 || x.al == 0 || x.al & DEF != 0 || x.hid == 0 || !g.hasp(x.hid - 1) || g.clo_in(x.hid - 1, 0) { continue; }
+        if x.tr & OPAQUE == 0 || x.al == 0 || x.al & DEF != 0 || x.hid == 0 || x.al == ALIAS && x.w0 == 0 && !g.hasp(x.hid - 1) { continue; }
         let (b0, nb) = if x.al == ALIAS { (x.w0, x.nw) } else { let im = &g.timpls[(x.al - ALIAS - 1) as usize]; (im.b0, im.nb) };
         fx.enter_wf(b0, nb, None, x.tok);
+        // rustc tells it where the fn gives the value, if a fn does.
+        let f = x.tr & !OPAQUE;
+        let place = if f != NOFN && g.fns[f as usize].body != 0 { last_value(g, g.fns[f as usize].body) } else { x.tok };
         let id: Vec<Ty> = (0..t::NPARAM).map(|i| t::PARAM0 + i).collect();
+        // Of a closure: what the fn that it is in asks for. It is checked there that it meets the bounds.
+        let mut l = vec![];
+        g.closures_in(x.hid - 1, &mut l);
+        for (c, a) in &l {
+            let f = g.clos[*c as usize].own;
+            if f == crate::glob::NOWN { continue; }
+            let f = g.fns[f as usize];
+            let mut asked: Vec<(u32, Ty)> = g.bounds.slice(f.b0 as usize, f.nb as usize).iter().map(|b| (b.tr, b.args)).collect();
+            if let Some(tr) = f.of_trait() { asked.push((tr, fx.identity(tr))); }
+            for (tr, args) in asked { let args = fx.nz(g.subst(args, g.tuple_of(*a))); fx.demand(tr, args, g.clos[*c as usize].tok); }
+        }
+        if !l.is_empty() { fx.finish(); continue; }
         for b in g.bounds.slice(x.b0 as usize, x.nb as usize) {
             let old = crate::glob::show(true);
             let a = guard(|| g.subst(b.args, &id));
             crate::glob::show(old);
             let Ok(a) = a else { continue };
             let a = fx.nz(a);
-            fx.demand(b.tr, a, x.tok);
+            fx.demand(b.tr, a, place);
         }
         fx.finish();
     }
 }
 /// Does fn `f` define the opaque type of an alias?
 pub fn defines(g: &G, f: u32) -> bool { let mut i = g.fns[f as usize].opaques; while i != 0 { let x = &g.atys[i as usize - 1]; if x.al & DEF != 0 && x.al != DEF | NOFN { return true; } i = x.name; } false }
+/// Fails if fn `f`, which defines the opaque type of the alias with the name `name`, gives it a lifetime that is not one of its own parameters, or one of these twice.
+/// Only what the text shows: what else is the same or `'static` is for the borrow checker to find.
+#[cold]
+fn lifetimes(g: &G, f: &Func, name: u32) {
+    let after = |q: u32| q + 1 + (g.tok(q) >> 6);
+    let is_life = |q: u32| g.tok(q) & 63 == k::LIFE;
+    let mut bound: Vec<u32> = vec![]; // by a `for<..>`
+    let mut within = 0; // the end of the last `Fn(..) -> ..`, where `'_` is one of its own
+    // Where what the fn returns begins.
+    let mut q = f.sig;
+    if g.tok(q) == k::LT { q = g.skip_angles(q); }
+    let ret = after(q);
+    // What it returns is told at the end of the body, as there it is defined.
+    let place = |q: u32| if q > ret { last_value(g, f.body) } else { q };
+    let mut q = f.sig;
+    while q < f.body {
+        let t = g.tok(q);
+        // `x: impl Fn(A<'_>)` has a parameter of its own there, and defines nothing.
+        if t == kw(s::IMPL) && q < ret { q = type_end(g, q + 1, f.body); continue; }
+        if t == kw(s::FOR) && g.tok(q + 1) == k::LT {
+            bound.extend((q + 2..g.skip_angles(q + 1)).filter(|q| is_life(*q)).map(|q| g.tok(q) >> 6));
+        }
+        let closure = t == kw(s::FN) || t & 63 == k::IDENT && matches!(g.name(t >> 6), "Fn" | "FnMut" | "FnOnce");
+        if closure && g.tok(q + 1) & 63 == k::LP {
+            within = after(q + 1);
+            if g.tok(within) == k::ARROW { within = type_end(g, within + 1, f.body); }
+        }
+        if t == name && g.tok(q + 1) == k::LT {
+            let mut seen: Vec<u32> = vec![];
+            for q in (q + 2..g.skip_angles(q + 1)).filter(|q| is_life(*q)) {
+                let l = g.tok(q) >> 6;
+                if l == s::STATIC || bound.contains(&l) || l == s::UNDERSCORE && q < within { fail(place(q), format!("expected generic lifetime parameter, found `'{}`", g.name(l))); }
+                if l != s::UNDERSCORE && seen.contains(&l) { fail(place(q), "non-defining opaque type use in defining scope"); }
+                seen.push(l);
+            }
+        }
+        q += 1;
+    }
+}
+/// Where the last value of the block at `body` begins, or its last statement.
+fn last_value(g: &G, body: u32) -> u32 {
+    let end = body + (g.tok(body) >> 6);
+    let (mut q, mut last) = (body + 1, body + 1);
+    while q < end {
+        let t = g.tok(q);
+        if matches!(t & 63, k::LP | k::LB | k::LC) { q += t >> 6; }
+        if t == k::SEMI && q + 1 < end { last = q + 1; }
+        q += 1;
+    }
+    last
+}
+/// The end of the type at `q`: the first token before `end` that is in no group and cannot go on with it.
+fn type_end(g: &G, mut q: u32, end: u32) -> u32 {
+    while q < end {
+        match g.tok(q) & 63 {
+            k::LP | k::LB => q += g.tok(q) >> 6,
+            k::LT => { q = g.skip_angles(q); continue; }
+            k::RP | k::RB | k::LC | k::COMMA | k::PLUS | k::GT => return q,
+            k::KW if g.tok(q) == kw(s::WHERE) => return q,
+            _ => {}
+        }
+        q += 1;
+    }
+    end
+}
 /// Tells who defines the opaque types of aliases and of associated types: who names the alias in `#[define_opaque(..)]`, or has it in its body; for an associated type the
 /// items of the same impl that have it in their signature.
 #[cold]
@@ -500,6 +588,7 @@ pub fn link(g: &G, fx: &mut Fx) {
             let mut l = vec![];
             for ty in tys { g.opaques_in(ty, 0, &mut |it| own(it) == ALIAS, &mut l); }
             if l.is_empty() { fail(start, "item does not contain any opaque types"); }
+            if let (Some(f), d::ALIAS) = (f, dk(cur)) { g.uses.lock().unwrap().push((f, g.tok(p - 1))); }
             for it in l { if let Some(f) = f { add(f, it); } else if let Some(c) = c { addk(c, it); } }
             if p < end && g.tok(p) != k::COMMA { fail(p, "expected `,`"); }
             p += 1;
@@ -566,6 +655,17 @@ impl G {
             _ => return,
         };
         for x in l { self.opaques_in(x, depth + 1, yes, out); }
+    }
+    /// The closures in `t`, each with the arguments of the fn that it is in.
+    fn closures_in(&self, t: Ty, out: &mut Vec<(u32, Ty)>) {
+        if t == NONE || !self.hasc(t) { return; }
+        let l: Vec<Ty> = match self.tys[(t & BASE) as usize] {
+            Tk::Closure(c, a) => { out.push((c, a)); return; }
+            Tk::Tuple(a, n) | Tk::App(_, a, n) => (a..a + n).map(|i| self.tylist[i as usize]).collect(),
+            Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) => vec![e],
+            _ => return,
+        };
+        for x in l { self.closures_in(x, out); }
     }
     /// Is a closure in `t` whose number is `from` or later?
     fn clo_in(&self, t: Ty, from: u32) -> bool {

@@ -159,7 +159,7 @@ pub fn di(x: Def) -> usize { (x & 0xfff_ffff) as usize }
 pub struct Cand { pub def: Def, pub next: u32 /* + 1 */ }
 #[derive(Clone, Copy, Default)]
 /// Module 0 stands above all crates: what is visible in it is visible everywhere, and `::x` looks there, see `G::outside`. The roots of all crates are below it.
-pub struct Module { /* a block with items in it, see `Collect::inside`; `parent` is what it is in, which may be another one */ pub block: bool, /* `#![no_implicit_prelude]` */ pub bare: bool, pub name: u32, pub parent: u32, pub globs: u32 /* head of glob list + 1 */, pub open: u32 /* glob imports not resolved yet */ }
+pub struct Module { /* a block with items in it, see `Collect::inside`; `parent` is what it is in, which may be another one */ pub block: bool, /* `#![no_implicit_prelude]` */ pub bare: bool, pub name: u32, /* of its name, in the crate that is compiled */ pub tok: u32, pub parent: u32, pub globs: u32 /* head of glob list + 1 */, pub open: u32 /* glob imports not resolved yet */ }
 /// In `vis` of a fn, const or field: its type names one that is visible in fewer modules, see `G::hidden`.
 pub const LEAK: u32 = 1 << 31;
 pub fn edition_ix(e: &str) -> usize { match e { "2015" => 0, "2018" => 1, "2021" => 2, _ => 3 } }
@@ -401,6 +401,8 @@ pub struct G {
     pub lang: Phase<[u32; LANGS.len()]>,
     /// The first fn without text of this crate, see `Func::derived`.
     pub dfn0: Phase<u32>,
+    /// See `mention::strict` and `mention::note`.
+    pub strict: Phase<bool>, pub said: Mutex<Vec<crate::mention::Item>>,
 
     /// Is there any impl of `Drop`? If not, no table or list about drops is ever touched.
     pub dr: Phase<bool>,
@@ -480,7 +482,7 @@ pub struct G {
     /// Fns with a name for the linker, see `attr::symbol`.
     pub exports: Mutex<Vec<(u32, u32)>>,
     /// The static that is the `#[global_allocator]`, or 0, known when code is generated; and the fns that call it, in the order of `La::RALLOC` and those behind it, made when needed.
-    pub galloc: std::sync::atomic::AtomicU32, /** `#[define_opaque(..)]`: where what is in the brackets begins. */ pub definers: Mutex<Vec<u32>>, /** Is there an `impl Trait` in an alias or an associated type of an impl? */ pub aliased: std::sync::atomic::AtomicBool, /** The bodies that define opaque types, with the thread that reads each now, and which one a thread waits for. */ pub reading: Mutex<(std::collections::HashMap<u32, Option<std::thread::ThreadId>>, std::collections::HashMap<std::thread::ThreadId, u32>)>, /** Which consts and statics define which opaque types. */ pub kdefs: Mutex<Vec<(u32, u32)>>, /** Where the bodies of naked fns begin. */ pub nakeds: Mutex<Vec<u32>>, /** `#[linkage = "extern_weak"]` of std: where it is. The value of such a static is the address of what has its name, or null. */ pub weaks: Mutex<Vec<u32>>, /** Attributes that `attrform::later` looks at, from the name to the end. */ pub marks: Mutex<Vec<(u32, u32)>>, /** Types with a value of an opaque type in them that a fn defines: laid out after the bodies. */ pub later: Mutex<Vec<Ty>>, pub gallocs: [std::sync::OnceLock<u32>; 4],
+    pub galloc: std::sync::atomic::AtomicU32, /** The parameter lists of fns with `#[rustc_force_inline]`. */ pub forced: Mutex<Vec<u32>>, /** `#[define_opaque(..)]`: where what is in the brackets begins. */ pub definers: Mutex<Vec<u32>>, /** Is there an `impl Trait` in an alias or an associated type of an impl? */ pub aliased: std::sync::atomic::AtomicBool, /** The bodies that define opaque types, with the thread that reads each now, and which one a thread waits for. */ pub reading: Mutex<(std::collections::HashMap<u32, Option<std::thread::ThreadId>>, std::collections::HashMap<std::thread::ThreadId, u32>)>, /** Which consts and statics define which opaque types. */ pub kdefs: Mutex<Vec<(u32, u32)>>, /** Fns with an alias that they name in `#[define_opaque(..)]`, by its name. */ pub uses: Mutex<Vec<(u32, u32)>>, /** The impls of other crates for opaque types of aliases. */ pub oimpls: Mutex<Vec<u32>>, /** `#[rustc_dump_layout(..)]`: the attribute, the item. */ pub dumps: Mutex<Vec<(u32, u32)>>, /** Where the bodies of naked fns begin. */ pub nakeds: Mutex<Vec<u32>>, /** `#[linkage = "extern_weak"]` of std: where it is. The value of such a static is the address of what has its name, or null. */ pub weaks: Mutex<Vec<u32>>, /** Attributes that `attrform::later` looks at, from the name to the end. */ pub marks: Mutex<Vec<(u32, u32)>>, /** Types with a value of an opaque type in them that a fn defines: laid out after the bodies. */ pub later: Mutex<Vec<Ty>>, pub gallocs: [std::sync::OnceLock<u32>; 4],
     /// Libraries that `#[link]` names, see `link::LIB`, and where.
     pub libs: Mutex<Vec<(u32, String, u64)>>,
     /// Are there static libraries, which may call fns of ours?
@@ -532,7 +534,7 @@ pub struct G {
     /// `Opts::loud`, and the objects with the paths of files for it.
     /// May a panic be caught? Then `ask_unwind` notes the instances of what the linker needs for that: `La::UNWSTART` and those behind it.
     pub unwind: bool, /** Could it be, on this target? */ pub unwinds: bool, /** `Opts::aborts`. */ pub aborts: bool, pub uws: [AtomicU32; 5],
-    pub loud: bool, /** Is the library made with the optimisations of `-O`? */ pub libopt: bool, /** `-C debug-assertions`, for `ub_checks()` and `ubchk.rs`. */ pub ub: bool, /** The routines of the runtime are made, which may have no objects. */ pub rt: bool, /** The instance of `routines::REPORT`, if any code may need it. */ pub report: AtomicU32, pub paths: Mutex<HashMap<u64, u32>>, /** See `places::record`. */ pub recs: Mutex<HashMap<(u32, u32, u32), u32>>,
+    pub loud: bool, /** Is the library made with the optimisations of `-O`? */ pub libopt: bool, /** `-C borrowck`, see `fx::borrowck` */ pub bck: u8, /** `-C debug-assertions`, for `ub_checks()` and `ubchk.rs`. */ pub ub: bool, /** The routines of the runtime are made, which may have no objects. */ pub rt: bool, /** The instance of `routines::REPORT`, if any code may need it. */ pub report: AtomicU32, pub paths: Mutex<HashMap<u64, u32>>, /** See `places::record`. */ pub recs: Mutex<HashMap<(u32, u32, u32), u32>>,
     /// All crates, the one being compiled last.
     pub crates: Phase<Vec<crate::image::Crate>>,
     /// Do crates before this one declare fns in `extern` blocks?
@@ -1097,7 +1099,7 @@ impl G {
     #[inline(never)]
     fn find_nd(&self, t: Ty) -> u8 {
         thread_local!(static DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) });
-        if DEPTH.get() > 200 { DEPTH.set(0); fail(self.adt(t).map_or(0, |a| a.tok), format!("recursive type `{}` has infinite size", self.tyname(t))); }
+        if DEPTH.get() > 200 { DEPTH.set(0); if let Tk::Closure(..) = self.tys[t as usize] { endless_closure(self, &[t]); } fail(self.adt(t).map_or(0, |a| a.tok), format!("recursive type `{}` has infinite size", self.tyname(t))); }
         DEPTH.set(DEPTH.get() + 1);
         let r = if !*self.dr { 0 } else { match self.tys[t as usize] {
             Tk::Param(_) | Tk::Proj(..) => 1,
@@ -2366,9 +2368,10 @@ impl G {
     /// Do the globs of module `m` give different things for `sym`, which it does not define itself?
     // Not within `ty_unsized`, which each type goes through: few names come from globs.
     #[inline(never)]
-    pub fn clash(&self, m: u32, sym: u32, ns: usize) -> bool {
+    pub fn clash(&self, m: u32, sym: u32, ns: usize) -> bool { let e = self.names.get(m, sym); (if ns == 0 { e.ty } else { e.val }) == 0 && self.clash_of(m, sym, ns) }
+    /// The same, whatever the module itself has under the name.
+    pub fn clash_of(&self, m: u32, sym: u32, ns: usize) -> bool {
         let own = |m: u32| { let e = self.names.get(m, sym); if ns == 0 && m & TYOWN == 0 { (e.ty, e.tvis) } else { (e.val, e.vvis) } };
-        if own(m).0 != 0 { return false; }
         // Mostly there is one: `use super::*`.
         let one = self.globs[self.modules[m as usize].globs as usize - 1];
         if one.next == 0 && dk(one.target) == d::MOD && own(di(one.target) as u32).0 != 0 { return false; }

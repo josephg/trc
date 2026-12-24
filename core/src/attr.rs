@@ -148,8 +148,10 @@ pub fn other(g: &G, p: u32, end: u32, r: &mut u32) {
         "target_feature" => { *r |= FEAT; if g.tok(p + 1) & 63 == k::LP { crate::features::check(g, p, end); } if !lib { not_always(g, p, end); } }
         "global_allocator" => *r |= GALLOC,
         "rustc_builtin_macro" => { g.needs(p, crate::mac::RUSTC); *r |= BUILTIN; }
-        "default" if *r & HELPER != 0 => { if p + 1 != end { fail(p, "`#[default]` attribute does not accept a value"); } if *r & DEFAULT != 0 { fail(p, "multiple `#[default]` attributes"); } *r |= DEFAULT; }
+        "default" if *r & HELPER != 0 => { if p + 1 != end { fail(p, "`#[default]` attribute does not accept a value"); } if *r & DEFAULT != 0 { fail(default_at(g, p), "multiple declared defaults: multiple `#[default]` attributes"); } *r |= DEFAULT; }
         // Ours: a `Drop` that does nothing but drop what the value holds. Only in core.
+        // What a `cfg` cuts out no derive sees anyway.
+        "cfg_eval" if p + 1 == end && g.writes("cfg_eval") => {}
         "rustc_strict_coherence" => { g.needs(p, crate::mac::RUSTC); g.needs(end + 1, crate::mac::NEGCO); }
         "rustc_specialization_trait" => { g.needs(p, crate::mac::RUSTC); *r |= ALWAYS; }
         "rustc_allow_lifetime_dependent_specialization" | "rustc_unsafe_specialization_marker" => { g.needs(p, crate::mac::RUSTC); *r |= MARK; }
@@ -197,7 +199,6 @@ pub fn other(g: &G, p: u32, end: u32, r: &mut u32) {
         }
         _ if IGNORED.contains(&n) => if let Some(x) = GATED.iter().find(|x| x.0 == n) { g.needs(p, x.1); }
         // More pairs of impls conflict with it, but no program has another meaning.
-        "rustc_strict_coherence" => { g.needs(p, crate::mac::RUSTC); g.needs(p, crate::mac::NEGCO); }
         // An old name of `macro_use`.
         "macro_escape" if p + 1 == end => *r |= USED,
         "rustc_splat" => {
@@ -229,10 +230,16 @@ pub fn other(g: &G, p: u32, end: u32, r: &mut u32) {
         "compiler_builtins" if lib => {}
         "coroutine" => {
             g.needs(p, crate::mac::COROF);
-            let mut q = end + 1;
-            while g.tok(q) == k::HASH && g.tok(q + 1) & 63 == k::LB { q += 2 + (g.tok(q + 1) >> 6); }
-            if !matches!(g.tok(q), t if t == k::OR || t == k::OROR || t == kw(s::MOVE) || t == kw(s::STATIC) || t == kw(s::ASYNC)) { placed(g, p, end, 0); refuse(g, end, p, "the `coroutine` attribute can only be used on closures"); }
+            if !starts_closure(g, end + 1) { placed(g, p, end, 0); refuse(g, end, p, "the `coroutine` attribute can only be used on closures"); }
         }
+        "rustc_capture_analysis" => {
+            if p + 1 != end { malformed(g, p, end); }
+            g.needs(p, crate::mac::RUSTC);
+            if !starts_closure(g, end + 1) { refuse(g, end, p, "the `rustc_capture_analysis` attribute can only be used on closures"); }
+        }
+        "link_ordinal" if !lib => crate::attrform::link_ordinal(g, p, end),
+        "rustc_force_inline" if !lib => crate::attrform::force_inline(g, p, end),
+        _ if !lib && n.starts_with("rustc_dump_") => crate::dump::attribute(g, p, end, &n[11..]),
         "define_opaque" => {
             if g.tok(p + 1) & 63 != k::LP || p + 2 + (g.tok(p + 1) >> 6) != end { malformed(g, p, end); }
             g.needs(p, crate::mac::TAIT);
@@ -263,6 +270,27 @@ pub fn other(g: &G, p: u32, end: u32, r: &mut u32) {
         _ if *g.mac.procs => if !g.mac.helpers.iter().any(|h| h == n) || g.mac.attrs.iter().any(|a| a == n) { *r |= PROC; },
         _ => refuse(g, end, p, format!("cannot find attribute `{n}` in this scope")),
     }
+}
+/// Is there a closure at `q`, behind other attributes?
+#[cold]
+fn starts_closure(g: &G, mut q: u32) -> bool {
+    while g.tok(q) == k::HASH && g.tok(q + 1) & 63 == k::LB { q += 2 + (g.tok(q + 1) >> 6); }
+    while [s::MOVE, s::STATIC, s::ASYNC, s::CONST].iter().any(|w| g.tok(q) == kw(*w)) { q += 1; }
+    matches!(g.tok(q), k::OR | k::OROR)
+}
+/// Has the closure at `q` a `#[rustc_capture_analysis]`?
+#[cold]
+pub fn shows_captures(g: &G, mut q: u32) -> bool {
+    while [s::MOVE, s::STATIC, s::ASYNC, s::CONST].iter().any(|w| g.tok(q - 1) == kw(*w)) { q -= 1; }
+    while g.tok(q - 1) & 63 == k::RB {
+        let end = q - 1;
+        q = end - 1;
+        while g.tok(q) & 63 != k::LB || q + (g.tok(q) >> 6) != end { q -= 1; if q == 0 { return false; } }
+        if g.tok(q - 1) != k::HASH { return false; }
+        if g.tok(q + 1) & 63 == k::IDENT && g.name(g.tok(q + 1) >> 6) == "rustc_capture_analysis" { return true; }
+        q -= 1;
+    }
+    false
 }
 fn mark(g: &G, p: u32, end: u32) { g.marks.lock().unwrap().push((p, end)); }
 /// `link_section = "..."`: where something is does not matter, but for what is called before `main`. Who asks for the start of a section gets an error, as there is no such symbol.
@@ -350,21 +378,23 @@ pub fn lib_path(g: &G, p: u32, end: u32) -> Option<(u32, String)> {
         m += g.name(g.tok(q) >> 6);
     }
 }
-pub fn refuse(g: &G, end: u32, p: u32, e: impl Into<String>) {
+pub fn refuse(g: &G, end: u32, p: u32, e: impl Into<String>) { if stays(g, end, p) { fail(p, e); } }
+/// Does what the attribute at `p` is for, which ends before `end`, stay in spite of any `cfg` between them?
+pub fn stays(g: &G, end: u32, p: u32) -> bool {
     let end = end + (g.tok(end) & 63 == k::RP && g.tok(end + 1) & 63 == k::RB) as u32;
-    let (mut q, mut on) = (end + 1, g.tok(end) & 63 == k::RB && g.tok(p - 1) & 63 != k::BANG);
+    let (mut q, on) = (end + 1, g.tok(end) & 63 == k::RB && g.tok(p - 1) & 63 != k::BANG);
     while on && g.tok(q) == k::HASH && g.tok(q + 1) & 63 == k::LB {
-        if g.tok(q + 2) == tok(k::IDENT, s::CFG) && g.tok(q + 3) & 63 == k::LP { on = g.cfg(&mut (q + 4)); if !on { return; } }
+        if g.tok(q + 2) == tok(k::IDENT, s::CFG) && g.tok(q + 3) & 63 == k::LP && !g.cfg(&mut (q + 4)) { return false; }
         q += 2 + (g.tok(q + 1) >> 6);
     }
-    fail(p, e);
+    true
 }
 #[cold]
 #[inline(never)]
 pub fn malformed(g: &G, p: u32, end: u32) { refuse(g, end, p, format!("malformed `{}` attribute input", g.name(g.tok(p) >> 6))); }
 /// What an attribute may be before.
 pub const PLACES: [&str; 14] = ["structs", "enums", "traits", "modules", "functions", "statics", "constants", "type aliases", "use statements", "unions", "macro defs", "impl blocks", "extern crates", "foreign modules"];
-const STRUCT: u32 = 1; const ENUM: u32 = 2; pub const TRAIT: u32 = 4; pub const MODULE: u32 = 8; pub const IMPL: u32 = 1 << 11; const STATIC: u32 = 32; const UNIONS: u32 = 1 << 9; const MACRO: u32 = 1 << 10; const CRATE: u32 = 1 << 12;
+pub const STRUCT: u32 = 1; pub const ENUM: u32 = 2; pub const TRAIT: u32 = 4; pub const MODULE: u32 = 8; pub const IMPL: u32 = 1 << 11; pub const STATIC: u32 = 32; pub const CONST: u32 = 64; pub const TYPE: u32 = 128; pub const UNIONS: u32 = 1 << 9; pub const MACRO: u32 = 1 << 10; pub const CRATE: u32 = 1 << 12;
 pub const FNS: u32 = 16; pub const NO_MACRO: u32 = !(1 << 10); pub const ADTS: u32 = STRUCT | ENUM | UNIONS;
 /// Fails unless the attribute at `p`, which ends before `end`, is before one of `at`, or before something that is no item.
 #[inline]
@@ -431,7 +461,7 @@ fn form(g: &G, p: u32, end: u32, n: &str) {
         "target_feature" => t & 63 == k::LP && p + 3 != end && (g.tok(p + 3) == k::EQ && g.tok(p + 4) & 63 == k::STR),
         "windows_subsystem" => text() && matches!(&str_bytes(g.lit(g.tok(p + 2) >> 6), 0)[..], b"console" | b"windows"),
         "test" => word,
-        "global_allocator" => { if !word { fail(p, "malformed `global_allocator` attribute input"); } if matches!(place(g, p, end), 0..=4 | 6..=31) { refuse(g, end, p, "allocators must be statics"); } true }
+        "global_allocator" => { if !word { fail(p, "malformed `global_allocator` attribute input"); } if matches!(place(g, p, end), 0..=4 | 6..=31) { refuse(g, end, crate::attrform::item(g, end), "allocators must be statics"); } true }
         _ => true
     };
     if !ok { return malformed(g, p, end); }
@@ -915,6 +945,63 @@ impl G {
         l.sort_by(|a, b| a.name.cmp(&b.name));
         l
     }
+}
+
+/// Where the last `derive(Default)` before `p` is.
+#[cold]
+pub fn default_at(g: &G, p: u32) -> u32 {
+    let mut q = p;
+    while g.tok(q) & 63 != k::EOF && q != 0 { if g.tok(q) & 63 == k::IDENT && g.name(g.tok(q) >> 6) == "Default" && matches!(g.tok(q + 1) & 63, k::COMMA | k::RP) { return q; } q -= 1; }
+    p
+}
+/// Where the name of type `a` is.
+#[cold]
+pub fn name_at(g: &G, a: &crate::glob::Adt) -> u32 {
+    let mut q = a.tok - 1;
+    while g.tok(q) != tok(k::IDENT, a.name) || !(g.tok(q - 1) == kw(s::STRUCT) || g.tok(q - 1) == kw(s::ENUM) || g.tok(q - 1) & 63 == k::IDENT && g.name(g.tok(q - 1) >> 6) == "union") { q -= 1; if q == 0 || g.tok(q) & 63 == k::EOF { return a.tok - 1; } }
+    q
+}
+/// Where field `i` of type `a` is, counted over all variants, and where its type is.
+#[cold]
+pub fn field_at(g: &G, a: &crate::glob::Adt, i: u32) -> (u32, u32) {
+    /// Finds the field in the group at `q`, if it is there.
+    fn within(g: &G, q: u32, left: &mut u32) -> Option<(u32, u32)> {
+        let (mut p, end) = (q + 1, q + 1 + (g.tok(q) >> 6));
+        while p < end {
+            let (start, r) = crate::collect::attrs(g, p);
+            if start >= end { break; }
+            let mut x = start;
+            if g.tok(x) == kw(s::PUB) {
+                x += 1;
+                let area = [s::CRATE, s::SUPER, s::SELF, s::IN].iter().any(|w| g.tok(x + 1) == kw(*w));
+                if g.tok(x) & 63 == k::LP && (g.tok(q) & 63 == k::LC || area) { x += 2 + (g.tok(x) >> 6); }
+            }
+            if g.tok(q) & 63 == k::LC { x += 2; }
+            if r & OFF == 0 { if *left == 0 { return Some((start, x)); } *left -= 1; }
+            p = g.skip_ty(x);
+            while p < end && g.tok(p) != k::COMMA { p += if crate::mac::opens(g.tok(p)) { g.tok(p) >> 6 } else { 0 } + 1; }
+            p += 1;
+        }
+        None
+    }
+    let mut left = i;
+    if a.kind != 3 { return within(g, a.tok, &mut left).unwrap_or((a.tok - 1, a.tok - 1)); }
+    let (mut p, end) = (a.tok + 1, a.tok + 1 + (g.tok(a.tok) >> 6));
+    while p < end {
+        let (x, r) = crate::collect::variant_attrs(g, p);
+        if x >= end { break; }
+        if r & OFF == 0 && matches!(g.tok(x + 1) & 63, k::LP | k::LC) { if let Some(x) = within(g, x + 1, &mut left) { return x; } }
+        p = g.skip_variant(x);
+    }
+    (a.tok - 1, a.tok - 1)
+}
+/// Calls `f` for the fields of `a`. An error that it puts right before the body of `a` is moved to the field, or to its type.
+pub fn each_field(g: &G, a: &crate::glob::Adt, ty: bool, mut f: impl FnMut(&crate::glob::Field)) {
+    let mut at = 0;
+    let l = g.fields.slice(a.f0 as usize, a.nf as usize);
+    let Err(mut e) = crate::glob::guard(|| for x in l { f(x); at += 1; }) else { return };
+    if e.tok == a.tok - 1 { let x = field_at(g, a, at); e.tok = if ty { x.1 } else { x.0 }; }
+    std::panic::resume_unwind(Box::new(e))
 }
 
 /// Where a `derive` of the type whose name is at `q` names trait `name`: rustc says that calls in what it wrote are there. `q` if that is not found.

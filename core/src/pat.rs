@@ -21,6 +21,7 @@ fn hash(b: &[u8]) -> i64 { b.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, x| (h ^ *
 
 impl Fx<'_> {
     pub(super) fn bindname(&mut self, name: u32, e: E, mode: u32) {
+        if self.bk.on { self.jot_binding(self.p - 1, e.ty(), mode); }
         let e = if self.incl { let e = self.leaf(e); if mode == 0 { self.note_value(e); } e } else { e };
         if self.dr && mode == 0 && self.nd(e.ty()) { self.bind_value(name, e); return; }
         let (ty, v) = if mode == 0 { (e.ty(), self.rv(e).v()) } else { let e = if mode == MUTREF { self.own(e) } else { e }; if self.pk { self.aligned(e); } let v = self.addr_of(e); if self.incl { self.note_ref(v, mode, e.ty()); } (self.ptr_to(self.sh(e.ty()), mode), v) };
@@ -270,12 +271,14 @@ impl Fx<'_> {
                 if vd == 0 && td == 0 || matches!(nx, k::DOT2 | k::DOT2EQ) { let (e, _) = self.strip(e, mode); self.p = start; return self.range_or_lit(e, fl); }
                 if dk(vd) == d::CONST && nx == k::LC && td != 0 { vd = 0; }
                 if dk(vd) == d::CONST && matches!(nx, k::LP | k::LC) { fail(start, "expected struct, or tuple struct or variant, found a constant"); }
+                if dk(vd) == d::CONST && self.bk.on { self.jot(jot::PATH, start, vd, self.p); }
                 if dk(vd) == d::CONST { return self.const_pat(e, di(vd), fl); }
                 let (e, mode) = self.strip(e, mode);
                 let vd = if nx == k::LC { braced(td, vd) } else { vd };
                 let td = self.unalias(td);
                 let x = if nx == k::LC && dk(vd) != d::VARIANT { match (dk(td) == d::TYPE && di(td) >= t::NPRIM as usize).then(|| self.g.tys[di(td)]) { Some(Tk::Struct(a)) => mkdef(d::CTOR, a), _ => fail(start, "expected struct pattern") } } else { vd };
                 if !matches!(dk(x), d::VARIANT | d::CTOR) { fail(start, "expected pattern"); }
+                if self.bk.on { self.jot(jot::PATH, start, x, self.p); }
                 let own = self.pty;
                 let (ty, fields, n, kind) = self.ctor(x, own);
                 self.must(e.ty(), ty);
@@ -332,13 +335,31 @@ impl Fx<'_> {
             k::STR | k::BSTR => self.str_pat(e, self.p, fl),
             k::MACID | k::NTO | k::PATH => self.mac_pat(e, mode, fl),
             k::BANG => self.err("`!` patterns are experimental"),
-            _ => { let (e, _) = self.strip(e, mode); self.range_or_lit(e, fl); }
+            _ => { if t & 63 == k::KW { self.keyword(t); } let (e, _) = self.strip(e, mode); self.range_or_lit(e, fl); }
         }
+    }
+    /// Fails if `t` is a keyword that no pattern begins with.
+    fn keyword(&self, t: u32) {
+        if matches!(t >> 6, s::TRUE | s::FALSE) || t == kw(s::CONST) && self.peek(1) & 63 == k::LC { return; }
+        let name = self.g.name(t >> 6);
+        let reserved = matches!(name, "abstract" | "become" | "do" | "final" | "macro" | "override" | "priv" | "try" | "typeof" | "unsized" | "virtual" | "yield");
+        self.err(format!("expected identifier, found {}keyword `{name}`", if reserved { "reserved " } else { "" }));
+    }
+    /// Fails: a literal, range or path at the cursor for a value of type `ty`, which is no number.
+    #[cold]
+    fn no_number(&self, ty: Ty) -> ! {
+        let name = matches!(self.t() & 63, k::IDENT | k::PATH | k::LT) || self.t() & 63 == k::KW && !matches!(self.t() >> 6, s::TRUE | s::FALSE);
+        if name { self.err("cannot find the constant or variant that this pattern names"); }
+        let ty = self.tn(ty);
+        self.err(format!("mismatched types: expected `{ty}`, found a literal or a range"))
     }
     /// The value of a scrutinee, in a register that all tests can use.
     fn held(&mut self, e: E) -> Ref {
         let e = if self.incl { self.leaf(e) } else { e };
-        let e = self.pre0::<false>(e); let v = self.s(e);
+        let e = self.pre0::<false>(e);
+        let e = self.rv(e);
+        if !matches!(e.v(), S(_)) && !self.dead && !self.is_var(e.ty()) && e.ty() != t::NEVER { self.no_number(e.ty()); }
+        let v = self.s(e);
         if rk(v) == TMP { let l = self.newlocal(e.ty(), 0); self.set(l, v); mk(LOC, l) } else { v }
     }
     /// A literal or path to a constant: its value. The end of a range, or a pattern of its own.
@@ -487,7 +508,7 @@ impl Fx<'_> {
                         Some(n) => {
                             let t = self.array_of(el, n - k);
                             let x = E::new(t, L(q, off));
-                            if own && m == 0 && n != k { self.bind_run(name, x, (p, o), ty, i as u32..i as u32 + n - k); } else { self.bindname(name, x, m); }
+                            if own && m == 0 && n != k { if self.bk.on { self.jot_binding(self.p - 1, t, 0); } self.bind_run(name, x, (p, o), ty, i as u32..i as u32 + n - k); } else { self.bindname(name, x, m); }
                         }
                         None => {
                             if m == 0 { fail(a, format!("the size for values of type `[{}]` cannot be known at compilation time", self.tn(el))); }

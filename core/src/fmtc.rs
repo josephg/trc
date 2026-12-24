@@ -255,7 +255,7 @@ impl Fx<'_> {
         let out = p.out;
         // What a macro makes names no variables.
         if let Some(s) = all.first() { let mut q = tk; while g.tok(q) & 63 == k::NTO { q += 1; } if g.tok(q) & 63 != k::STR { fail(tk, format!("there is no argument named `{s}`")); } }
-        for s in all { let (a, z) = self.x.word(tk, &s); self.p = a; let e = self.fmt_arg(ext, make); if self.p != z { self.err("invalid format string"); } args.push(e); lits.push(Lit::No); }
+        for s in all { let (a, z) = self.x.word(tk, &s); if self.bk.on { self.jot(jot::WORD, end, a, z); } self.p = a; let e = self.fmt_arg(ext, make); if self.p != z { self.err("invalid format string"); } args.push(e); lits.push(Lit::No); }
         self.p = end;
         for x in &out { if let Piece::Arg { arg, kind, width, prec, .. } = x {
             self.oblige(self.lang(KINDS[*kind as usize]), args[*arg].0, tk);
