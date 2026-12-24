@@ -40,7 +40,8 @@ struct Job<'a> { o: &'a opts::Opts, base: Option<Arc<Image>>, externs: Vec<(Stri
 fn drive(o: &opts::Opts) -> i32 {
     let mut o = std::borrow::Cow::Borrowed(o);
     loop {
-        let r = stand(&o).map(|(base, externs, procs)| run(Job { o: &o, base, externs, procs, given: None, assets: vec![], drops: false }));
+        let on = stand(&o).or_else(|e| if realstd::mended(o.base.as_deref().into_iter().chain(o.externs.iter().map(|e| &*e.1))) { stand(&o) } else { Err(e) });
+        let r = on.map(|(base, externs, procs)| run(Job { o: &o, base, externs, procs, given: None, assets: vec![], drops: false }));
         let l = std::mem::take(&mut *realstd::WANTED.lock().unwrap());
         let r = r.and_then(|r| { for n in l.into_iter().filter(|_| r == MORE) { o.to_mut().externs.push((n.into(), realstd::more(n)?)); } Ok(r) });
         match r { Ok(MORE) => {} Ok(r) => return r, Err(e) => { if !e.is_empty() { opts::error(&e, ""); } return 1; } }

@@ -225,13 +225,13 @@ impl Shared {
 }
 /// A macro as it is in an image.
 #[derive(Clone, Copy)]
-pub struct MDef { pub name: u32, pub open: u32, pub at: u32, pub depth: u32, pub exported: bool, pub inner: bool, pub items: bool, pub native: Native }
+pub struct MDef { pub name: u32, pub open: u32, pub at: u32, pub depth: u32, pub exported: bool, pub inner: bool, pub items: bool, /** Is it a `macro`? */ pub path: bool, pub native: Native }
 impl Macro {
     /// One with `#[rustc_builtin_macro]`, whatever its rules are.
     pub fn builtin(name: u32, depth: u32) -> Self { Macro { ctxs: vec![0], ..Macro::new(name, Native::Item, depth, GLOBAL) } }
     /// One that is in a program of its own. It may make items wherever it is called.
     pub fn foreign(name: u32, native: Native, open: u32) -> Self { Macro { ctxs: vec![0], open, exported: true, items: native == Native::Bang, ..Macro::new(name, native, 0, GLOBAL) } }
-    pub fn def(&self) -> MDef { MDef { name: self.name, open: self.open, at: self.at.load(Relaxed), depth: self.depth, exported: self.exported, inner: self.inner, items: self.items, native: self.native } } }
+    pub fn def(&self) -> MDef { MDef { name: self.name, open: self.open, at: self.at.load(Relaxed), depth: self.depth, exported: self.exported, inner: self.inner, items: self.items, path: false, native: self.native } } }
 /// Where the path that ends with the name at `q` starts.
 pub fn call_start(g: &G, mut q: u32) -> u32 { while g.tok(q - 1) == k::PATH { q -= 1; if matches!(g.tok(q - 1) & 63, k::IDENT | k::KW) { q -= 1; } } q }
 /// Is one a keyword and the other a name with the same letters? It is a keyword of a later edition than that of the crate one is from.

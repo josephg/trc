@@ -206,12 +206,33 @@ pub fn image(target: &'static Target, src: Option<&str>, bare: bool) -> Result<S
         // Makes it new, too: `old` looks at its time.
         lock.set_len(0).and_then(|_| lock.write_all(MARK)).map_err(|e| format!("cannot write to `{}`: {e}", d.display()))?;
         // What a compiler left that was killed: we are alone, and without `libstd` there is no more than this.
-        for f in std::fs::read_dir(&d).into_iter().flatten().flatten() { if f.file_name().to_str().is_some_and(is_image) { let _ = std::fs::remove_file(f.path()); } }
+        empty(&d);
         make(&exe, target, &source(src)?, &d, bare)?;
+        // Nobody else has seen it yet, or he waits: a mistake in the making is not to last.
+        if let Err(e) = crate::image::open(&last.to_string_lossy(), target) { let _ = std::fs::remove_file(&last); return Err(format!("the image of std is not as it should be: {e}")); }
         old(&dir, target);
         return done().ok_or_else(|| format!("no image of std in `{}`", d.display()));
     }
     Err(why)
+}
+/// Removes the images in `d`.
+fn empty(d: &Path) { for f in std::fs::read_dir(d).into_iter().flatten().flatten() { if f.file_name().to_str().is_some_and(is_image) { let _ = std::fs::remove_file(f.path()); } } }
+/// After an error: are some of these images ours, and damaged? Then they are made again.
+#[cold]
+pub fn mended<'a>(on: impl Iterator<Item = &'a str>) -> bool {
+    use std::os::fd::AsRawFd;
+    let Some(from) = FROM.get() else { return false };
+    let bad = |p: &str| crate::image::open(p, from.0).is_err_and(|e| e.starts_with("cannot use"));
+    let ours: Vec<&str> = on.filter(|p| Path::new(p).parent().and_then(|d| d.file_name()?.to_str()).is_some_and(|d| d.starts_with(NAME)) && Path::new(p).file_name().and_then(|n| n.to_str()).is_some_and(is_image)).collect();
+    let Some(first) = ours.iter().find(|p| bad(p)) else { return false };
+    let d = Path::new(first).parent().unwrap();
+    {
+        let Ok(lock) = std::fs::File::options().append(true).open(d.join("lock")) else { return false };
+        unsafe { flock(lock.as_raw_fd(), 2); }
+        // Perhaps another compiler was here first. All others stand on that of std.
+        if bad(&d.join("libstd").to_string_lossy()) { eprintln!("derust: the images in `{}` are damaged", d.display()); empty(d); } else { for p in &ours { if bad(p) { eprintln!("derust: `{p}` is damaged"); let _ = std::fs::remove_file(p); } } }
+    }
+    ours.iter().all(|p| { let n = Path::new(p).file_name().unwrap().to_str().unwrap(); if n == "libstd" { image(from.0, from.1.as_deref(), from.2) } else { more(&n[3..]) }.is_ok() })
 }
 /// Notes now and then that the images in `d` are used.
 fn used(d: &Path) {

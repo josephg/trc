@@ -231,7 +231,7 @@ fn no_holes(g: &G) {
         AType { name tr tok b0 nb hid gt np w0 nw rlx sized al }
         TImpl { tr args np b0 nb items next tok neg part konst rlx dfl par }
         KInst { c args scalar over holds val obj }
-        MDef { name open at depth exported inner items native }
+        MDef { name open at depth exported inner items path native }
     }
     fn clear<T: Row + Copy>(v: &VArr<T>, base: u32) {
         let mut hole = vec![true; std::mem::size_of::<T>()];
@@ -277,7 +277,7 @@ fn news<'a>(below: &[&Image], l: Vec<(u32, usize, &'a [u8])>, threads: usize) ->
 pub fn save(g: &G, base: Option<&Arc<Image>>, threads: usize, exact: bool) -> &'static mut [u8] {
     close(g);
     let nsym = g.syms.count();
-    for i in g.mac.defs.len()..g.mac.list.len() { let mut d = unsafe { (*g.mac.list.read(i as u32)).def() }; d.items |= g.mac.makes(d.name); g.mac.defs.push(d); }
+    for i in g.mac.defs.len()..g.mac.list.len() { let mut d = unsafe { (*g.mac.list.read(i as u32)).def() }; d.items |= g.mac.makes(d.name); d.path = d.open != 0 && g.tok(d.open - 2) == crate::lex::kw(crate::lex::s::MACRO); g.mac.defs.push(d); }
     plain(unsafe { std::slice::from_raw_parts_mut(g.tys.raw().add(g.base.tys as usize) as *mut Tk, g.tys.len() - g.base.tys as usize) });
     if exact { no_holes(g); }
     // Nobody uses the real std without what is below it: with all in one file, there are few mappings to make and few ends of pages to copy.
@@ -506,7 +506,8 @@ pub fn bundle(top: &[u8], base: &Image, threads: usize) -> &'static mut [u8] {
             let b = cut(m.map, *r);
             end = s + (end - s).next_multiple_of(if b.len() > SMALL { ALIGN } else { 64 });
             r.0 = (end - s) as u64;
-            l.push((end, b));
+            // One without content is in nobody's way: behind another one that begins where it does, the search below would skip that.
+            if !b.is_empty() { l.push((end, b)); }
             end += b.len();
         }
         end = end.next_multiple_of(ALIGN);
@@ -516,6 +517,7 @@ pub fn bundle(top: &[u8], base: &Image, threads: usize) -> &'static mut [u8] {
     h.tail = end as u64 - h.size;
     for (s, x) in &heads { l.push((*s, bytes(std::slice::from_ref(x)))); }
     l.sort_unstable_by_key(|x| x.0);
+    debug_assert!(l.is_sorted_by_key(|x| x.0 + x.1.len()));
     let f = reserve(end) as usize;
     let sums = par::map(threads, end.div_ceil(CHUNK), |_| (), |_, i| {
         let (s, e) = (i * CHUNK, ((i + 1) * CHUNK).min(end));
