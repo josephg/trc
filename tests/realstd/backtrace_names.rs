@@ -13,6 +13,9 @@ fn main() {
     println!("{}", has("__rust_begin_short_backtrace"));
     let lines: Vec<&str> = text.lines().filter(|l| l.contains("::inner")).collect();
     println!("{}", cfg!(target_family = "wasm") || lines.len() == 2);
+    #[cfg(target_family = "wasm")]
+    let other = String::new();
+    #[cfg(not(target_family = "wasm"))]
     let other = std::thread::spawn(|| inner(0)).join().unwrap();
     println!("{} {}", cfg!(target_family = "wasm") || other.contains("::inner"), other.contains("deep"));
 }

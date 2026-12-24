@@ -174,7 +174,8 @@ impl Writer<'_> {
                 self.item(a.module, a.name);
                 self.put("<");
                 // The allocator that all have says nothing.
-                let usual = l.len() > 1 && matches!(g.tys[(l[l.len() - 1] & BASE) as usize], Tk::Struct(x) if x == g.lang[La::GLOBAL as usize]);
+                let last = |t: Ty| match g.tys[(t & BASE) as usize] { Tk::Param(i) => env.args.get(i as usize).copied().unwrap_or(t), _ => t };
+                let usual = l.len() > 1 && matches!(g.tys[(last(l[l.len() - 1]) & BASE) as usize], Tk::Struct(x) if x == g.lang[La::GLOBAL as usize]);
                 self.args(&l[..l.len() - usual as usize], env);
                 self.put(">");
             }
