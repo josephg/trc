@@ -961,6 +961,7 @@ fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops
     });
     subt("batches");
     // What a C library may ask for of other crates.
+    if !check && errs.lock().unwrap().is_empty() { if let Err(e) = guard(|| link::sections(g).iter().for_each(|x| for c in &x.members { ceval::need(g, *c as usize); })) { errs.lock().unwrap().push(e); } }
     if *g.has_static && !check && errs.lock().unwrap().is_empty() { if let Err(e) = guard(|| for f in g.far_exports() {
         if f & attr::OWN != 0 { ceval::need(g, (f & !attr::OWN) as usize); } else { fnpos.set(f as usize, (link::LATE, g.instance(f, t::UNIT, 0))); g.lates.lock().unwrap().push(f); }
     }) { errs.lock().unwrap().push(e); } }
@@ -2253,7 +2254,7 @@ fn signatures(g: &'static G, threads: usize, lib: bool) {
         let l = if g.pw == 8 { vec![if real { t::ISIZE } else { t::USIZE }, g.ptr_to(g.ptr_to(t::U8, CPTR), CPTR)] } else { vec![] };
         (f.body, f.params, f.nparams, f.ret) = (f.sig, g.tylist.extend(&l), l.len() as u32, if real { t::ISIZE } else { t::UNIT });
     }
-    else if !lib && *g.start == 0 && !g.firsts.lock().unwrap().is_empty() { fail(0, "unsupported: code that runs before `main`, in a program without that of Rust"); }
+    else if !lib && *g.start == 0 && g.firsts.lock().unwrap().iter().any(|x| x.1 >= attr::FIRST) { fail(0, "unsupported: code that runs before `main`, in a program without that of Rust"); }
     else if !lib && *g.main != u32::MAX && !g.feat(mac::NOMAIN) { let mf = g.fns[*g.main as usize]; 
         if mf.asyn { fail(mf.sig, "`main` function is not allowed to be `async`"); }
         if mf.feat { fail(mf.sig, "`main` function is not allowed to have `#[target_feature]`"); }

@@ -587,7 +587,7 @@ impl<'g> Collect<'g> {
         let Some(n) = attr::symbol(self.g, p, end, ext) else { return };
         if st { self.o.exports.push((f | attr::OWN, n)); } else if self.o.fns[f as usize].gt == 0 { self.o.exports.push((f, n)); }
     }
-    /// Static `c`, with the attributes at `p..end`, is the global allocator or a list of fns to call before `main`.
+    /// Static `c`, with the attributes at `p..end`, is the global allocator, or in a section that may matter.
     #[cold]
     fn special(&mut self, p: u32, end: u32, c: Def, flags: u32) {
         let c = di(c) as u32 | attr::OWN;
@@ -1963,7 +1963,7 @@ fn put(g: &G, p: &Piece, b: &Base, mods: &Mods) -> Vec<(u32, u32)> {
     let bare = |x: &Fun| x.tr & (INTRF | CDEF) == INTRF;
     if p.fns.iter().any(bare) { g.bare.lock().unwrap().extend((0..p.fns.len()).filter(|&i| bare(&p.fns[i])).map(|i| b.fns + i as u32)); }
     if !p.exports.is_empty() {
-        let early = |x: &(u32, u32)| (attr::FIRST..attr::HANDLER).contains(&x.1);
+        let early = |x: &(u32, u32)| (attr::FIRST..attr::HANDLER).contains(&x.1) || x.1 & 15 << 28 == attr::SECTION;
         g.firsts.lock().unwrap().extend(p.exports.iter().filter(|x| early(x)).map(|x| ((x.0 & !attr::OWN) + b.consts, x.1)));
         g.exports.lock().unwrap().extend(p.exports.iter().filter(|x| !early(x) && !attr::llvm(g, **x, b.fns)).map(|x| (x.0 + if x.0 & attr::OWN != 0 { b.consts } else { b.fns }, x.1)));
     }

@@ -442,7 +442,7 @@ impl Fx<'_> {
     #[cold]
     fn before_main(&mut self, args: &[E]) {
         let g = self.g;
-        let mut l = g.firsts.lock().unwrap().clone();
+        let mut l: Vec<_> = g.firsts.lock().unwrap().iter().filter(|x| x.1 >= crate::attr::FIRST).copied().collect();
         // A linker takes those of the program first, then those of what it stands on.
         l.sort_by_key(|x| (x.1, std::cmp::Reverse(g.crate_of(g.consts[x.0 as usize].module)), x.0));
         for (c, _) in l {

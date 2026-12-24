@@ -224,6 +224,7 @@ pub fn order<C: Gen>(g: &G, cgs: &[C], batches: &[Batch], fnpos: &VArr<(u32, u32
     // Code that the values of constants point to.
     for i in 0..own { let x = w.o.fnobjs[i]; if (x.0 as usize) < lit { w.add(x.1); } }
     if *g.has_static { for f in g.far_exports() { if f & OWN != 0 { reach(g, g.consts[(f & !OWN) as usize].obj as usize, lit, &mut w.seen, &mut w.o.lits); } } w.found(); }
+    for s in sections(g) { for c in s.members { reach(g, g.consts[c as usize].obj as usize, lit, &mut w.seen, &mut w.o.lits); } w.found(); }
     if base > 1 { for o in base..lit { for r in &g.ob(o).relocs { if (r.1 as usize) < base { reach(g, r.1 as usize, lit, &mut w.seen, &mut w.o.lits); } } } w.found(); }
     let mut uws = 0;
     let mut i = 0;
@@ -296,11 +297,31 @@ impl Walk<'_> {
             let to = mine(o);
             if to != NONE { with(vec![0; g.pw as usize], vec![(0, to, 0)]); continue; }
             let c = g.ob(o).own;
-            if c != NONE && g.consts[c as usize].import != 0 {
+            if c != NONE && g.consts[c as usize].import != 0 && g.consts[c as usize].val != crate::attr::AT_BOUND {
                 g.cells.lock().unwrap().push((o as u32, c));
             }
         }
     }
+}
+/// A section whose bounds the program asks for: objects that stand for them, `true` for the end, and the statics in it.
+pub struct Section { name: String, bounds: Vec<(u32, bool)>, pub members: Vec<u32> }
+/// Of a program: as `linkme` uses it, statics of several crates are one slice.
+pub fn sections(g: &G) -> Vec<Section> {
+    use crate::attr::{bound, section_name, BOUND, FIRST, SECTION};
+    let l = g.firsts.lock().unwrap();
+    let mut out: Vec<Section> = vec![];
+    for &(c, _) in l.iter().filter(|x| x.1 == BOUND) {
+        let k = &g.consts[c as usize];
+        let (name, end) = bound(g, g.link_name_of(k)).unwrap();
+        let i = out.iter().position(|s| s.name == name).unwrap_or_else(|| { out.push(Section { name, bounds: vec![], members: vec![] }); out.len() - 1 });
+        out[i].bounds.push((k.obj, end));
+    }
+    if out.is_empty() { return out; }
+    for &(c, v) in l.iter().filter(|x| x.1 < FIRST && x.1 & SECTION != 0) { let n = section_name(g, v & !SECTION); if let Some(s) = out.iter_mut().find(|s| s.name == n) { s.members.push(c); } }
+    out.sort_by(|a, b| a.name.cmp(&b.name));
+    // As a linker has them, see `Fx::before_main`.
+    for s in &mut out { s.members.sort_by_key(|&c| (std::cmp::Reverse(g.crate_of(g.consts[c as usize].module)), c)); }
+    out
 }
 /// Lists object `o`, made while bodies were compiled or in an image, and all it points to.
 fn reach(g: &G, o: usize, lit: usize, seen: &mut [bool], lits: &mut Vec<usize>) {
@@ -408,6 +429,10 @@ pub fn place(g: &G, o: Order, fnobjs: &[(u32, u32)], fnpos: &VArr<(u32, u32)>, s
     for x in fnobjs.iter() { if x.1 & RINST == 0 || ipos[(x.1 & (RINST - 1)) as usize] != u32::MAX { oaddr[x.0 as usize] = code_at(g, &batches, &bases, &ipos, fnpos, extra, s.stub, x.1) as u64; } }
     let same = twins(g, (first..lit).chain(lits.iter().copied()));
     for x in &same { oaddr[x.0] = 1; }
+    // Those have their place at the start of the data.
+    let sections = sections(g);
+    let of = |s: &Section| -> Vec<usize> { s.members.iter().map(|c| g.consts[*c as usize].obj as usize).filter(|o| *o != 0).collect() };
+    for s in &sections { for i in of(s).into_iter().chain(s.bounds.iter().map(|b| b.0 as usize)) { oaddr[i] = 1; } }
     for i in first..lit { let o = ob(i); if o.align == 1 && oaddr[i] == 0 && o.relocs.is_empty() && !g_static(g, i) { oaddr[i] = at as u64; at += o.bytes.len(); } }
     // String literals of function bodies were numbered in whatever order the workers met them. Laying
     // them out by first use makes the output reproducible and drops those used only by dead code.
@@ -415,6 +440,14 @@ pub fn place(g: &G, o: Order, fnobjs: &[(u32, u32)], fnpos: &VArr<(u32, u32)>, s
     let text = a(at, s.page);
     let mut dat = text + s.dhead;
     let (mut zeros, mut most) = (vec![], 0);
+    for s in &sections {
+        let l = of(s);
+        most = l.iter().map(|i| ob(*i).align as usize).fold(most.max(8), usize::max);
+        dat = a(dat, l.iter().map(|i| ob(*i).align as usize).fold(8, usize::max));
+        let from = dat;
+        for i in l { dat = a(dat, ob(i).align.max(1) as usize); oaddr[i] = dat as u64; dat += ob(i).bytes.len(); }
+        for b in &s.bounds { oaddr[b.0 as usize] = if b.1 { dat } else { from } as u64; }
+    }
     for i in first..lit { let o = ob(i); if oaddr[i] != 0 { continue; } if zero(o) { zeros.push(i); continue; } most = most.max(o.align as usize); dat = a(dat, o.align.max(8) as usize); oaddr[i] = dat as u64; dat += o.bytes.len(); }
     // Values of associated consts, evaluated for instances, and of consts and statics of other crates.
     for &i in &lits { let o = ob(i); if oaddr[i] == 0 && (o.align != 1 || !o.relocs.is_empty() || o.var) { if o.var && zero(o) { zeros.push(i); continue; } most = most.max(o.align as usize); dat = a(dat, o.align.max(8) as usize); oaddr[i] = dat as u64; dat += o.bytes.len(); } }
