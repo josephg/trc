@@ -20,6 +20,9 @@ type Pt = (i128, bool);
 fn after(v: i128) -> Pt { if v == i128::MAX { (v, true) } else { (v + 1, false) } }
 
 impl Fx<'_> {
+    /// Has this type no value, as far as one can see here?
+    #[cold]
+    pub(super) fn has_none(&self, ty: Ty) -> bool { Cx { g: self.g, n: &[], module: self.module, fuel: 0, tk: 0, led: false }.empty(ty, 0) }
     /// All patterns of a `match` have been read, those of arms with guards are gone; the nodes of the others start at `k0`.
     pub(super) fn covered(&mut self, e: E, k0: usize, tk: u32, valid: bool) {
         if !self.sure(k0) { let nodes = self.pn[k0..].to_vec(); self.chk.push(Chk { ty: e.ty(), valid, tk, what: MATCH, nodes }); }
