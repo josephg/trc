@@ -187,7 +187,7 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
     });
     let loaded = mfile + msize;
     let syms_at = a(loaded, 8);
-    let total = symbols.as_ref().map_or(loaded, |s| a(syms_at + s.all.len() * 24 + 24 + s.text.len() + SECTIONS.len(), 8) + 5 * 64);
+    let total = symbols.as_ref().map_or(loaded, |s| a(syms_at + s.n * 24 + 24 + s.text + SECTIONS.len(), 8) + 5 * 64);
     let site = Around::new(cgs, batches, total, g.layout.is_none(), threads);
     let img = Img(site.img.0);
     let put = |off: usize, b: &[u8]| unsafe { std::ptr::copy_nonoverlapping(b.as_ptr(), img.0.add(off), b.len()) };
@@ -271,22 +271,27 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
     put(mfile, os.interp); put(mfile + osym, &sym); put(mfile + ostr, &strs); put64(mfile + orela, &rela); put(mfile + oneed, &need); put(mfile + over, &versym);
     if let Some((t, at)) = &eh { t.write(unsafe { img.0.add(mfile + at) }, maddr + at, part_of(2), &code, threads); }
     if let Some(s) = &symbols {
-        let mut table = vec![0u8; 24];
+        let names = syms_at + 24 + s.n * 24;
+        put(syms_at, &[0; 24]);
         // Of a local fn in the first section.
-        for x in &s.all { table.extend(x.name.to_le_bytes()); table.extend([2, 0, 1, 0]); table.extend((x.at as u64).to_le_bytes()); table.extend(((x.end - x.at) as u64).to_le_bytes()); }
-        let names = syms_at + table.len();
-        put(syms_at, &table);
-        put(names, &s.text);
-        put(names + s.text.len(), SECTIONS);
+        s.write(&img, syms_at + 24, names, threads, |x, name| {
+            let mut e = [0u8; 24];
+            e[..4].copy_from_slice(&name.to_le_bytes());
+            (e[4], e[6]) = (2, 1);
+            e[8..16].copy_from_slice(&(x.at as u64).to_le_bytes());
+            e[16..].copy_from_slice(&((x.end - x.at) as u64).to_le_bytes());
+            e
+        });
+        put(names + s.text, SECTIONS);
         let at = |n: &[u8]| SECTIONS.windows(n.len()).position(|x| x == n).unwrap() as u64;
         // Name and type, flags, address, place in the file, size, the other section and how many are local, alignment, size of an entry.
         let own = |name: &[u8], kind: u64| at(name) | kind << 32;
         let code = (crate::macho::HDR, p.cstart - crate::macho::HDR);
         let mut heads: Vec<u64> = vec![0; 8];
         heads.extend([own(b".text", 1), 6, code.0 as u64, code.0 as u64, code.1 as u64, 0, 16, 0]);
-        heads.extend([own(b".symtab", 2), 0, 0, syms_at as u64, table.len() as u64, 3 | (s.all.len() as u64 + 1) << 32, 8, 24]);
-        heads.extend([own(b".strtab", 3), 0, 0, names as u64, s.text.len() as u64, 0, 1, 0]);
-        heads.extend([own(b".shstrtab", 3), 0, 0, (names + s.text.len()) as u64, SECTIONS.len() as u64, 0, 1, 0]);
+        heads.extend([own(b".symtab", 2), 0, 0, syms_at as u64, 24 + s.n as u64 * 24, 3 | (s.n as u64 + 1) << 32, 8, 24]);
+        heads.extend([own(b".strtab", 3), 0, 0, names as u64, s.text as u64, 0, 1, 0]);
+        heads.extend([own(b".shstrtab", 3), 0, 0, (names + s.text) as u64, SECTIONS.len() as u64, 0, 1, 0]);
         put64(total - 5 * 64, &heads);
     }
     // Code: copy and relocate per batch.

@@ -1,67 +1,89 @@
 //! The names of the fns in a program, for its symbol table: what `RUST_BACKTRACE=1`, debuggers and profilers show. Written as rustc's (v0) are when they are read, since nothing
 //! else needs them: `<alloc::vec::Vec<u8>>::push`, `main::{closure}`.
-use crate::{glob::*, link::{Batch, LATE}, par::par, util::*, HashMap};
+use crate::{glob::*, link::{Batch, Img}, par::par, util::*, HashMap};
 use std::sync::{atomic::{AtomicUsize, Ordering::*}, Mutex};
 
-/// A fn: from where to where its code goes, and where its name starts in `Symbols::text`, which ends with a 0.
+/// A fn: from where to where its code goes, and where its name starts in the text of its share.
 #[derive(Clone, Copy)]
 pub struct Symbol { pub at: u32, pub end: u32, pub name: u32 }
-pub struct Symbols { pub all: Vec<Symbol>, pub text: Vec<u8> }
+/// What one thread did at a time: fns, and their names, each with a 0 behind it.
+#[derive(Default)]
+struct Share { all: Vec<Symbol>, text: Vec<u8> }
+/// `text`: bytes of all names, with the 0 that the table of them begins with.
+pub struct Symbols { shares: Vec<Share>, pub n: usize, pub text: usize }
 
 /// A longer name is cut: types of iterators in iterators grow without end.
 const LONG: usize = 200;
-/// So many fns are named at a time by one thread.
-const SHARE: usize = 256;
+/// So many batches or instances are named at a time by one thread.
+const UNITS: usize = 128;
 
 /// `more`: names of what is no fn of the program, with their places, in order; the last has none, and ends what comes before it.
 #[cold]
 #[inline(never)]
 pub fn symbols(g: &G, batches: &[Batch], bases: &[usize], ipos: &[u32], fnpos: &VArr<(u32, u32)>, more: &[(usize, &str)], threads: usize) -> Symbols {
-    // What is there: its place, and as in `Reloc::target`; behind that the names in `more`.
-    let mut l: Vec<(u32, u32)> = vec![];
-    for f in 0..g.fns.len() {
-        if g.fns[f].body == 0 || g.fns[f].np != 0 { continue; }
-        let q = fnpos[f];
-        if q.0 != LATE && q.0 as usize >= batches.len() { continue; }
-        let at = if q.0 != LATE { let b = &batches[q.0 as usize]; if !(b.f0..b.f1).contains(&(f as u32)) { continue; } bases[q.0 as usize] + (q.1 - b.start) as usize } else if let Some(k) = ipos.get(q.1 as usize).filter(|k| **k != u32::MAX) { bases[*k as usize] } else { continue };
-        l.push((at as u32, f as u32));
-    }
-    // Those that stand for a fn come behind it, and go.
-    for (i, k) in ipos.iter().enumerate() { if *k != u32::MAX { l.push((bases[*k as usize] as u32, RINST | i as u32)); } }
-    for (i, x) in more.iter().enumerate() { l.push((x.0 as u32, NONE - i as u32)); }
-    crate::subt(" symbols: found");
-    l.sort_unstable();
-    l.dedup_by_key(|x| x.0);
-    let n = l.len().div_ceil(SHARE);
+    // Which instance a batch is the code of.
+    let mut whose = vec![NONE; batches.len()];
+    for (i, k) in ipos.iter().enumerate() { if *k != u32::MAX { whose[*k as usize] = i as u32; } }
+    let n = batches.len().div_ceil(UNITS);
     let next = AtomicUsize::new(0);
-    let parts: Vec<Mutex<(Vec<u32>, Vec<u8>)>> = (0..n).map(|_| Mutex::default()).collect();
+    let shares: Vec<Mutex<Share>> = (0..n).map(|_| Mutex::default()).collect();
     par(if n < 2 { 1 } else { threads.min(n) }, |_| {
         let mut w = Writer { g, out: vec![], paths: HashMap::default(), types: HashMap::default(), end: 0 };
+        let mut fns = vec![];
         loop {
             let i = next.fetch_add(1, Relaxed);
             if i >= n { break; }
-            let mut starts = Vec::with_capacity(SHARE);
+            let mut all = Vec::with_capacity(UNITS);
             w.types.clear();
-            for x in &l[i * SHARE..((i + 1) * SHARE).min(l.len())] {
-                starts.push(w.out.len() as u32);
-                if NONE - x.1 < more.len() as u32 { w.put(more[(NONE - x.1) as usize].1); } else { w.code(x.1); }
-                w.out.push(0);
+            for k in i * UNITS..((i + 1) * UNITS).min(batches.len()) {
+                let (b, base) = (&batches[k], bases[k] as u32);
+                let end = base + b.end - b.start;
+                if whose[k] != NONE {
+                    all.push(Symbol { at: base, end, name: w.out.len() as u32 });
+                    w.code(RINST | whose[k]);
+                    w.out.push(0);
+                    continue;
+                }
+                let own = |f: u32| { let x = &g.fns[f as usize]; let q = fnpos[f as usize]; (x.body != 0 && x.np == 0 && q.0 as usize == k).then(|| (base + q.1 - b.start, f)) };
+                fns.clear();
+                fns.extend((b.f0..b.f1).filter_map(own));
+                if !fns.is_sorted() { fns.sort_unstable(); }
+                for (j, (at, f)) in fns.iter().enumerate() {
+                    all.push(Symbol { at: *at, end: fns.get(j + 1).map_or(end, |x| x.0), name: w.out.len() as u32 });
+                    w.code(*f);
+                    w.out.push(0);
+                }
             }
-            *parts[i].lock().unwrap() = (starts, std::mem::take(&mut w.out));
+            *shares[i].lock().unwrap() = Share { all, text: std::mem::take(&mut w.out) };
         }
     });
-    crate::subt(" symbols: names");
-    let (mut all, mut text) = (Vec::with_capacity(l.len()), vec![0]);
-    for (i, p) in parts.into_iter().enumerate() {
-        let (starts, names) = p.into_inner().unwrap();
-        for (j, s) in starts.iter().enumerate() {
-            let k = i * SHARE + j;
-            let at = l[k].0;
-            if names[*s as usize] != 0 { all.push(Symbol { at, end: l.get(k + 1).map_or(at, |x| x.0), name: s + text.len() as u32 }); }
-        }
-        text.extend(names);
+    let mut shares: Vec<Share> = shares.into_iter().map(|x| x.into_inner().unwrap()).collect();
+    let mut last = Share::default();
+    for x in more.windows(2) {
+        last.all.push(Symbol { at: x[0].0 as u32, end: x[1].0 as u32, name: last.text.len() as u32 });
+        last.text.extend(x[0].1.as_bytes());
+        last.text.push(0);
     }
-    Symbols { all, text }
+    shares.push(last);
+    let (n, text) = shares.iter().fold((0, 1), |a, x| (a.0 + x.all.len(), a.1 + x.text.len()));
+    Symbols { shares, n, text }
+}
+impl Symbols {
+    /// Writes the table to `table` of the image and the names to `text`. `entry` makes the entry of a symbol whose name is at that place of the text.
+    pub fn write<const N: usize>(&self, img: &Img, table: usize, text: usize, threads: usize, entry: impl Fn(&Symbol, u32) -> [u8; N] + Sync) {
+        let mut at = (table, text + 1);
+        let places: Vec<(usize, usize)> = self.shares.iter().map(|x| { let p = at; at = (p.0 + x.all.len() * N, p.1 + x.text.len()); p }).collect();
+        let next = AtomicUsize::new(0);
+        let put = |at: usize, b: &[u8]| unsafe { std::ptr::copy_nonoverlapping(b.as_ptr(), img.0.add(at), b.len()) };
+        put(text, &[0]);
+        par(threads.min(self.shares.len()), |_| loop {
+            let i = next.fetch_add(1, Relaxed);
+            let Some(x) = self.shares.get(i) else { break };
+            let (table, names) = places[i];
+            for (j, s) in x.all.iter().enumerate() { put(table + j * N, &entry(s, (names - text) as u32 + s.name)); }
+            put(names, &x.text);
+        });
+    }
 }
 
 /// What the parameters in a type stand for, and those in that.

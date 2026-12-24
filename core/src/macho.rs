@@ -109,7 +109,7 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
         crate::symbols::symbols(g, batches, bases, &ipos, fnpos, &more, threads)
     });
     let syms_at = a(le + fx.0.len(), 8);
-    let (nsyms, names_n) = symbols.as_ref().map_or((0, 0), |s| (s.all.len(), s.text.len()));
+    let (nsyms, names_n) = symbols.as_ref().map_or((0, 0), |s| (s.n, s.text));
     let sig = a(if nsyms != 0 { syms_at + nsyms * 16 + names_n } else { le + fx.0.len() }, 16);
     let nslots = sig.div_ceil(PAGE);
     const ID: &[u8] = b"mini\0";
@@ -226,9 +226,13 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
     });
     if let Some(s) = &symbols {
         // Of a local symbol in the first section.
-        let table: Vec<u8> = s.all.iter().flat_map(|x| { let mut e = [0u8; 16]; e[..4].copy_from_slice(&x.name.to_le_bytes()); (e[4], e[5]) = (0xe, 1); e[8..].copy_from_slice(&(BASE + x.at as u64).to_le_bytes()); e }).collect();
-        put(syms_at, &table);
-        put(syms_at + table.len(), &s.text);
+        s.write(&img, syms_at, syms_at + nsyms * 16, threads, |x, name| {
+            let mut e = [0u8; 16];
+            e[..4].copy_from_slice(&name.to_le_bytes());
+            (e[4], e[5]) = (0xe, 1);
+            e[8..].copy_from_slice(&(BASE + x.at as u64).to_le_bytes());
+            e
+        });
     }
     // Signature. The UUID is derived from the page hashes, then page 0 is hashed again.
     let mut s = Vec::with_capacity(hoff);
