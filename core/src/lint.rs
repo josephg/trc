@@ -150,7 +150,7 @@ impl crate::fx::Fx<'_> {
         // An assignment: what is called last gives the value that is assigned.
         if assigns(g, a, z) { return; }
         let what = what.or_else(|| if matches!(g.tok(z) & 63, k::RC) { None } else { operation(g, a, z) }.map(|o| format!("unused {o} that must be used")));
-        if let Some(m) = what { self.lnt.as_mut().unwrap().unused.push((a, m)); }
+        if let Some(m) = what { self.lnt.as_mut().unwrap().unused.push((g.srcpos(a), m)); }
     }
     /// Is the type `t` one whose values must be used? Says what it is.
     fn needs_use(&self, t: Ty) -> Option<String> {

@@ -684,6 +684,7 @@ impl<I> Cg<I> where Cg<I>: Emit {
                 op::DSET => self.set_flags(b, *ins),
                 op::CHKIDX | op::CHKLE | op::CHKEQ | op::CHKNE => { let k = if ins.op >= op::CHKEQ { g.layout(res(g, b.ltres, ins.ty)).kind } else { KPTR }; self.check(b, *ins, k); self.opnds = (Opnd::No, Opnd::No); }
                 op::FENCE => self.fence(ins.a != 0),
+                op::HIDE => self.drop1(b, ins.a),
                 _ => {
                     // Pure or trapping value producers.
                     if ins.uses == 0 && matches!(ins.op, op::LOAD | op::PADD | op::FIELD | op::ELEM | op::CAST | op::FCONST | op::UMULH | op::ISVAR | op::DISC | op::PICK | op::UN | op::ROR | op::BITS | op::WMUL..=op::GE | op::AND..=op::OR | op::NOT | op::WNEG) { self.drop_ops(b, i); }

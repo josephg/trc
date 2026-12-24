@@ -312,6 +312,8 @@ pub mod intrinsics {
     pub use super::{mem::transmute, process::abort as abort_immediate, ptr::{copy, copy_nonoverlapping, write_bytes}};
     /// The code of `asm!`, and the block with what goes in and what comes out.
     #[rustc_intrinsic] pub unsafe fn asm_(block: *mut u8, code: *const u8);
+    /// What is at `p` may be read and changed here, by nobody knows whom.
+    #[rustc_intrinsic] pub const fn hide(p: *mut u8);
     /// Integers. Up to 64 bits the calls in here are instructions.
     pub trait Bits: Copy { fn ctpop(self) -> u32; fn ctlz(self) -> u32; fn cttz(self) -> u32; fn bswap(self) -> Self; fn bitreverse(self) -> Self; fn rol(self, n: u32) -> Self; fn ror(self, n: u32) -> Self;
         fn add_with_overflow(self, y: Self) -> (Self, bool); fn sub_with_overflow(self, y: Self) -> (Self, bool); fn mul_with_overflow(self, y: Self) -> (Self, bool);
@@ -575,7 +577,7 @@ pub mod primitive {
 }
 pub mod hint {
     pub(crate) use super::intrinsics::unlikely;
-    #[inline] pub const fn black_box<T>(dummy: T) -> T { dummy }
+    #[inline] pub const fn black_box<T>(dummy: T) -> T { let mut d = super::mem::ManuallyDrop::new(dummy); super::intrinsics::hide(&raw mut d as *mut u8); super::mem::ManuallyDrop::into_inner(d) }
     #[inline] pub const unsafe fn unreachable_unchecked() -> ! { panic!("unreachable code was reached") }
     #[inline] pub const unsafe fn assert_unchecked(cond: bool) { if !cond { panic!("unreachable code was reached") } }
     #[inline] pub fn spin_loop() {}

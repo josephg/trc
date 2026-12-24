@@ -12,7 +12,7 @@ pub(super) const DONE: u8 = 0; const GIVE: u8 = 1; const WAIT: u8 = 2; const STO
 fn operands(x: &mut Inst, extra: &mut [u32], f: &mut dyn FnMut(&mut Ref)) {
     match x.op {
         op::MUL..=op::GE | op::UMULH | op::ROR | op::CHKIDX..=op::CHKNE | op::ASTORE..=op::AMIN | op::ELEM | op::PICK | op::STORE => { f(&mut x.a); f(&mut x.b); }
-        op::NEG | op::NOT | op::WNEG | op::CAST | op::LOAD | op::PADD | op::FIELD | op::UN | op::BITS | op::ALOAD | op::BRT | op::BRF | op::ISVAR | op::DISC | op::SETVAR | op::DROP => f(&mut x.a),
+        op::NEG | op::NOT | op::WNEG | op::CAST | op::LOAD | op::PADD | op::FIELD | op::UN | op::BITS | op::ALOAD | op::BRT | op::BRF | op::ISVAR | op::DISC | op::SETVAR | op::DROP | op::HIDE => f(&mut x.a),
         op::RET | op::RETG => { if x.a != NOREF { f(&mut x.a); } if x.b != NOREF { f(&mut x.b); } }
         op::SET => f(&mut x.b),
         op::COPY | op::FILL => { let e = &mut extra[x.a as usize..]; f(&mut e[0]); f(&mut e[2]); }
