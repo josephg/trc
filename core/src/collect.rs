@@ -1781,6 +1781,11 @@ fn intrinsics(g: &G) {
         if x.body != 0 { if g.in_core(x.module) && g.name(x.name) == "const_eval_select" { x.intr = intr::CHOOSE; } if g.in_core(x.module) && own != NONE && x.module != own { let t = g.names.get(own, x.name).val; if dk(t) == d::FN && g.fns[di(t)].body != 0 { g.names.at(x.module, x.name).mean(1, t); } } continue; }
         if !g.in_core(x.module) && !crate::inside() {
             g.owned.store(true, Relaxed);
+            // The other gates are looked at later.
+            if !g.feature("intrinsics") {
+                let at = (1..x.sig).rev().find(|q| g.tok(*q) & 63 == k::IDENT && g.name(g.tok(*q) >> 6) == "rustc_intrinsic").unwrap_or(x.sig);
+                fail(at, "the `rustc_intrinsic` attribute is used to declare intrinsics as function items: it needs `#![feature(intrinsics)]`");
+            }
             let n = g.name(x.name);
             let Some(l) = include_str!("intrinsics.txt").lines().find(|l| l.split(' ').any(|w| w == n)) else { fail(x.sig, format!("unrecognized intrinsic function: `{n}`")) };
             let (a, b) = (&l[..5], look(x));
@@ -2126,7 +2131,7 @@ fn put(g: &G, p: &Piece, b: &Base, mods: &Mods) -> Vec<(u32, u32)> {
         let feat = x.tr & (FEATF | UNSAFE) == FEATF && x.body != 0;
         let has = |n| { let mut q = x.sig; while g.tok(q) != kw(s::FN) { q -= 1; } item_attr(g, q, n).is_some() };
         let new = staged && x.sig != 0 && (!has("stable") || has("rustc_const_unstable"));
-        if feat && tr != 0 { fail(x.sig, "cannot be applied to safe trait method: `#[target_feature(..)]`"); }
+        if feat && tr != 0 { fail(crate::attr::attr_of(g, x.sig - 1, "target_feature"), "cannot be applied to safe trait method: `#[target_feature(..)]`"); }
         g.fns.set(b.fns as usize + i, Func { name: x.name, module: md(x.module), self_ty, sig: x.sig, body: x.body, params: 0, nparams: 0, ret: 0, has_self: false, sized: false, cabi: c || tr == 0 && x.body == 0 && x.tr & RUST == 0, vari: false, unsaf: x.tr & UNSAFE != 0 || feat, feat, asyn: x.tr & ASYNC != 0, inner: x.tr & INNER != 0, konst: x.tr & KONST != 0, track: x.tr & TRACKED != 0, anon: false, opaques: 0, gives: false, inl: x.inl | if new { NEWFN } else { 0 }, intr: if x.tr & INTRF != 0 { INTRINSICS.iter().position(|n| *n == g.name(x.name)).map_or(0, |i| i as u8 + 1) } else { 0 }, import: 0, igt, gt: x.gt, tr, b0: 0, nb: 0, nig: 0, nib: 0, np: 0, vis: 0 });
     }
     let bare = |x: &Fun| x.tr & (INTRF | CDEF) == INTRF;

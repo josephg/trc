@@ -294,7 +294,8 @@ pub fn save(g: &G, base: Option<&Arc<Image>>, threads: usize, exact: bool) -> &'
         ctors.sort_unstable();
         let mut early: Vec<_> = g.firsts.lock().unwrap().iter().filter(|x| x.0 >= g.base.consts).copied().collect();
         early.sort_unstable();
-        Info { below: base.map(|b| (if b.is_core() && !crate::inside() { String::new() } else { b.path.clone() }, b.head.sum)), krate: Crate { libs: crate::link::own_libs(g), feats: g.mac.feats.load(std::sync::atomic::Ordering::Relaxed), limit: g.mac.limit.load(std::sync::atomic::Ordering::Relaxed), named: g.mac.named.lock().unwrap().iter().map(|n| g.name(*n)).collect::<Vec<_>>().join("\n").leak(), ..g.crates.last().unwrap().clone() }, files: crate::load::Lib { paths: paths.leak().as_bytes(), files: files.into_iter().map(|f| f.1).collect::<Vec<_>>().leak(), cuts: cuts.leak() }, made: g.mac.made.iter().filter(|x| x.0 >= if x.0 < X0 { g.base.tok } else { g.base.xtok }).flat_map(|x| [(x.0, x.1), (x.2, 0)]).collect::<Vec<_>>().leak(), log: g.mac.log.iter().filter(|x| x.0 >= if x.0 < X0 { g.base.tok } else { g.base.xtok }).copied().collect::<Vec<_>>().leak(), exports: g.exports.lock().unwrap()[base.map_or(vec![], |b| b.row()).iter().map(|m| m.info.exports.len()).sum()..].to_vec().leak(), early: early.leak(), renamed: g.mac.renamed.iter().filter(|x| x.1 == *g.root).copied().collect::<Vec<_>>().leak(), ctors: ctors.leak(), leads: g.old.leads.clone().leak(), kdefs: g.kdefs.lock().unwrap().iter().filter(|x| x.0 >= g.base.consts).copied().collect::<Vec<_>>().leak(), oimpls: opaque_impls(g).leak(), decls: if whole { g.old.found.lock().unwrap()[0].clone().leak() } else { &[] }, named: if whole { g.old.found.lock().unwrap()[1].clone().leak() } else { &[] }, lang: [g.core.0, if g.core.0 == *g.root { g.modules.len() as u32 - g.core.0 } else { g.core.1 }, *g.prel].into_iter().chain(*g.lang).collect() }
+        let place = |p: &str| if crate::inside() { std::path::Path::new(p).file_name().unwrap().to_string_lossy().into_owned() } else { p.to_string() }; // those of the library lie together
+        Info { below: base.map(|b| (if b.is_core() && !crate::inside() { String::new() } else { place(&b.path) }, b.head.sum)), krate: Crate { libs: crate::link::own_libs(g), feats: g.mac.feats.load(std::sync::atomic::Ordering::Relaxed), limit: g.mac.limit.load(std::sync::atomic::Ordering::Relaxed), named: g.mac.named.lock().unwrap().iter().map(|n| g.name(*n)).collect::<Vec<_>>().join("\n").leak(), ..g.crates.last().unwrap().clone() }, files: crate::load::Lib { paths: paths.leak().as_bytes(), files: files.into_iter().map(|f| f.1).collect::<Vec<_>>().leak(), cuts: cuts.leak() }, made: g.mac.made.iter().filter(|x| x.0 >= if x.0 < X0 { g.base.tok } else { g.base.xtok }).flat_map(|x| [(x.0, x.1), (x.2, 0)]).collect::<Vec<_>>().leak(), log: g.mac.log.iter().filter(|x| x.0 >= if x.0 < X0 { g.base.tok } else { g.base.xtok }).copied().collect::<Vec<_>>().leak(), exports: g.exports.lock().unwrap()[base.map_or(vec![], |b| b.row()).iter().map(|m| m.info.exports.len()).sum()..].to_vec().leak(), early: early.leak(), renamed: g.mac.renamed.iter().filter(|x| x.1 == *g.root).copied().collect::<Vec<_>>().leak(), ctors: ctors.leak(), leads: g.old.leads.clone().leak(), kdefs: g.kdefs.lock().unwrap().iter().filter(|x| x.0 >= g.base.consts).copied().collect::<Vec<_>>().leak(), oimpls: opaque_impls(g).leak(), decls: if whole { g.old.found.lock().unwrap()[0].clone().leak() } else { &[] }, named: if whole { g.old.found.lock().unwrap()[1].clone().leak() } else { &[] }, lang: [g.core.0, if g.core.0 == *g.root { g.modules.len() as u32 - g.core.0 } else { g.core.1 }, *g.prel].into_iter().chain(*g.lang).collect() }
     };
     // Regions: what, where in it, content.
     let mut l: Vec<(u32, usize, &[u8])> = tables(g, nsym).into_iter().enumerate().map(|(i, t)| (i as u32, 0, unsafe { std::slice::from_raw_parts(t.0 as *const u8, t.1) })).collect();
@@ -440,13 +441,17 @@ pub static DIRS: Mutex<Vec<String>> = Mutex::new(vec![]);
 static OPEN: Mutex<Vec<(u64, Arc<Image>)>> = Mutex::new(vec![]);
 /// Files are read again, as others may be there now.
 pub fn forget() { OPEN.lock().unwrap().clear(); }
+/// Those that others stand on and that `below` did not find.
+pub static LOST: Mutex<Vec<String>> = Mutex::new(vec![]);
 /// The image that the one at `path` stands on: where it was, next to that one, or in one of `DIRS`. Another with the same path is not it, even if made from the same text.
 fn below(path: &str, (at, sum): &(String, u64), target: &'static Target) -> Option<Arc<Image>> {
     if let Some(m) = OPEN.lock().unwrap().iter().find(|m| m.0 == *sum) { return Some(m.1.clone()); }
     if at.is_empty() { return crate::core_image(target).ok().filter(|m| m.head.sum == *sum); }
     let name = std::path::Path::new(at).file_name()?;
     let dirs: Vec<std::path::PathBuf> = std::iter::once(std::path::Path::new(path).parent()?.to_path_buf()).chain(DIRS.lock().unwrap().iter().map(|d| d.into())).collect();
-    std::iter::once(at.into()).chain(dirs.into_iter().map(|d| d.join(name))).find_map(|p| open(p.to_str()?, target).ok().filter(|m| m.head.sum == *sum))
+    let m = std::iter::once(at.into()).chain(dirs.into_iter().map(|d| d.join(name))).find_map(|p| open(p.to_str()?, target).ok().filter(|m| m.head.sum == *sum));
+    if m.is_none() { LOST.lock().unwrap().push(at.clone()); }
+    m
 }
 /// `FILE@OFFSET`: an image within a file.
 fn place(p: &str) -> (&str, u64) { p.rsplit_once('@').and_then(|(a, b)| Some((a, b.parse().ok()?))).unwrap_or((p, 0)) }
