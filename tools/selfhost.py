@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """derust compiled by derust must be the same compiler as derust compiled by rustc.
 
-    tools/selfhost.py COMPILER [-j N] [--only FILE..]
+    tools/selfhost.py COMPILER [-j N] [--all | --only FILE..]
 
 COMPILER, made by rustc, compiles core/ twice, without and with -O. Each of the two then compiles the tests, with and without -O
 and for wasm, and has to make the same bytes and to say the same as COMPILER does.
-FILE..: only these tests.
+Of the tests every fourth is taken; --all: all of them, four minutes on a machine with 16 cores; FILE..: only these.
 """
 import argparse
 import concurrent.futures
@@ -24,6 +24,7 @@ TESTS = ["tests/run*/*.rs", "tests/core/*.rs", "tests/panic/*.rs", "tests/realst
 # How many seconds one compilation of a test may take, and one of core/.
 SECONDS, SECONDS_CORE = 60, 600
 SHOWN = 10
+SAMPLE = 4
 NAMES = ["derust-debug", "derust-O"]
 
 
@@ -83,11 +84,12 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("compiler")
     parser.add_argument("-j", type=int, default=int(os.environ.get("JOBS", "4")))
+    parser.add_argument("--all", action="store_true")
     parser.add_argument("--only", nargs="+")
     arguments = parser.parse_args()
     os.chdir(ROOT)
     compiler = os.path.abspath(arguments.compiler)
-    tests = arguments.only or sorted(f for pattern in TESTS for f in glob.glob(pattern))
+    tests = arguments.only or sorted(f for pattern in TESTS for f in glob.glob(pattern))[::1 if arguments.all else SAMPLE]
     with tempfile.TemporaryDirectory() as folder, concurrent.futures.ThreadPoolExecutor(arguments.j) as pool:
         made = [build(compiler, folder, optimised) for optimised in (False, True)]
         jobs = [(file, options) for options in OPTIONS for file in tests]
