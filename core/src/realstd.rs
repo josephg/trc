@@ -330,7 +330,9 @@ fn one(exe: &Path, target: &'static Target, src: &Path, bare: bool, (name, editi
     let lib = src.join("library");
     let mut c = std::process::Command::new(exe);
     // As rustc has it; `panic=unwind` also for programs with `-C panic=abort`.
-    c.args(["--library", "--crate-type", "lib", "--crate-name", name, "--edition", edition, "--target", target.name, "-C", "debug-assertions=off"]).arg("--rust-src").arg(src);
+    // The same bytes each time, so that libraries of the user's fit on one that was made again. Not those of core, alloc and std: several threads make their code,
+    // and with one the first use of a compiler would take 2.2 s and not 1.1.
+    c.args(["--library", "--reproducible", "--crate-type", "lib", "--crate-name", name, "--edition", edition, "--target", target.name, "-C", "debug-assertions=off"]).arg("--rust-src").arg(src);
     if target.unwinds() { c.args(["-C", "panic=unwind"]); }
     if bare { c.arg("--no-checks"); }
     if src != own() { c.arg("--remap-path-prefix").arg(format!("{}={}/library", lib.display(), own().display())); }

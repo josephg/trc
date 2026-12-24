@@ -171,29 +171,41 @@ def test_damaged_below(place):
         check_all_images(place, cache, f'below, without {gone}')
 
 
+def same_but_time(one, other):
+    """Are two images the same but for one word, the time of the file?"""
+    different = [i for i, (x, y) in enumerate(zip(one, other)) if x != y]
+    return len(one) == len(other) and (not different or different[-1] - different[0] < 8)
+
+
 def test_library_stands_on_gone(place):
-    """A library of the user's stands on an image that the program does not ask for, and that is gone, damaged or in another cache."""
-    cache, other = place.path / 'given', place.path / 'other'
+    """A library of the user's stands on an image that the program does not ask for, and that is gone or damaged.
+
+    If std itself is made again, too, its code is in another order (several threads make it), and the library has to be compiled again: that is said."""
+    cache = place.path / 'given'
     (place.path / 'a.rs').write_text('extern crate proc_macro; pub fn text() -> &\'static str { let _ = proc_macro::is_available(); "hello" }')
     (place.path / 'hello.rs').write_text('fn main() { println!("{}", a::text()); }')
     subprocess.run([place.compiler, '--crate-type', 'lib', 'a.rs', '-o', 'liba.rlib'], cwd=place.path, env=dict(os.environ, DERUST_CACHE=str(cache)), capture_output=True)
     image = next(cache.glob('*/libproc_macro'))
     good = image.read_bytes()
 
-    def works(what, cache=cache):
+    def build():
         process = place.start(options=['--edition', '2021', '--extern', f'a={place.path}/liba.rlib'], DERUST_CACHE=cache)
         said = process.communicate(timeout=120)[1]
-        check(process.returncode == 0 and place.run() == 'hello\n', f'a library on an image that is {what}: {said}')
+        return process.returncode, said
+
+    def works(what):
+        code, said = build()
+        check(code == 0 and place.run() == 'hello\n', f'a library on an image that is {what}: {said}')
 
     works('there')
     image.unlink()
     works('gone')
+    check(same_but_time(image.read_bytes(), good), 'an image that is made again has other bytes')
     image.write_bytes(good[:50000])
     works('damaged')
     shutil.rmtree(cache)
-    works('gone with all others')
-    shutil.rmtree(cache)
-    works('in another cache', other)
+    code, said = build()
+    check(code == 1 and 'has changed or is missing: compile it again' in said, f'a library on images that are all gone: {said}')
 
 
 def test_no_room(place):
