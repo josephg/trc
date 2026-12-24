@@ -14,8 +14,8 @@ pub mod select;
 const MARK: u8 = op::NOP;
 /// How many places `values` leaves before a loop without another in it, and how many of them it may use for what is computed there; `finish` takes all or none.
 const ROOM: usize = 8; const LIFTED: u32 = 6;
-/// So few elements are written or copied one after the other.
-const SHORT_FILL: u32 = 8; const SHORT_COPY: u32 = 8;
+/// So few elements are copied one after the other. (With `memset` that made the shortest fills 1 ns faster and those of seven 1.5 ns slower, for more code.)
+const SHORT_COPY: u32 = 8;
 /// Limits: of the body of a callee of core, a closure or a derived one, or with `#[inline]`; of what a fn may grow by; of calls in calls; of the memory
 /// that a callee brings to the frame, and four times that for all of them.
 pub const HINTED: usize = 100; /** The same where the program has no `-O`: programs are as fast, and it is less work. */ const FEW: usize = 40; /** No limit is above it. */ const MOST: usize = 128; const LARGE: usize = 4000; const DEEP: u32 = 12; /** The `drop` of a type that is longer is called, except in loops. */ const GLUE: u32 = 12; /** In `seen` and `done`: it calls itself. */ const RING: usize = 3; const FRAME: u32 = 256;
@@ -85,7 +85,7 @@ struct State { /** Something in it says that nothing gets there. */ nots: bool, 
     deep: Vec<u32>, open: Vec<u32>, /** See `home`: a local of the body that is copied, and what it is here. */ homes: Vec<(u32, u32)>,
     // See `split` and `values`.
     acc: Vec<Acc>, cops: Vec<Cop>, /** What is written, in order: a local, and if that is in memory where in it and as what type, or `NONE`: anywhere. */ sets: Vec<(u32, u32, Ty)>, lsets: Vec<(u32, u32)>, pos: Vec<u32>, parts: Vec<Part>, first: Vec<u32>, /** When a local got a part last, or stayed whole. */ when: Vec<u32>, split: bool,
-    old: Vec<Inst>, left: Vec<u32>, vals: Vec<Ref>, kn: Vec<Ref>, log: Vec<(u32, Ref, u32)>, grave: Vec<u32>, jumps: Vec<Jump>, cps: Vec<(u32, u32)>, cph: Vec<u32>, als: Vec<Alias>, alh: Vec<u32>, after: Vec<(u32, u32)>, /** The next place in it. */ aft: u32, facts: Vec<Fact>, runs: Vec<Run>, /** The last write to memory in this run, and in all of the code so far; + 1. */ mem: u32, memory: u32, had: Vec<Had>, gen: u32, /** How often locals changed. */ ver: Vec<u32>, cse: bool, jump: bool, lift: bool, /** Parameters whose memory nobody writes to, by size. */ still: Vec<u32>, /** The free places before the loop. */ free: std::ops::Range<u32>, /** Nothing has happened in the loop yet. */ sure: bool, /** In which loop a local changes. */ inl: Vec<u32>, loops: u32, quiet: bool, now: u32, /** Counts jumps: the time for `log`. */ tick: u32, block: u32, /** Loops around the body that is copied. */ base: usize, known: bool,
+    old: Vec<Inst>, left: Vec<u32>, vals: Vec<Ref>, kn: Vec<Ref>, log: Vec<(u32, Ref, u32)>, grave: Vec<u32>, jumps: Vec<Jump>, cps: Vec<(u32, u32)>, cph: Vec<u32>, als: Vec<Alias>, alh: Vec<u32>, after: Vec<(u32, u32)>, /** The next place in it. */ aft: u32, facts: Vec<Fact>, runs: Vec<Run>, /** The last write to memory in this run, and in all of the code so far; + 1. */ mem: u32, memory: u32, had: Vec<Had>, /** The last of `had` in each slot; of an earlier body unless `had` says the same slot. */ heads: Vec<u32>, gen: u32, /** How often locals changed. */ ver: Vec<u32>, cse: bool, jump: bool, lift: bool, /** Parameters whose memory nobody writes to, by size. */ still: Vec<u32>, /** The free places before the loop. */ free: std::ops::Range<u32>, /** Nothing has happened in the loop yet. */ sure: bool, /** In which loop a local changes. */ inl: Vec<u32>, loops: u32, quiet: bool, now: u32, /** Counts jumps: the time for `log`. */ tick: u32, block: u32, /** Loops around the body that is copied. */ base: usize, known: bool,
     /// `Ir::at` of the code so far, by its instructions, and of `old`; the next one there. `place`: the token that panics of the callee being copied tell instead of their own, or 0.
     /// What is due in a panic, as in `Ir`: of the code so far, and of `old`; the nodes, with the paths of all bodies, and the node that is due now. `ndrops`: `DROP`s.
     due: Vec<(u32, u32)>, due0: Vec<(u32, u32)>, nodes: Vec<Node>, paths: Vec<Path>, up: u32, nmap: Vec<u32>, /** Addresses that nodes need, by operand of the body that is copied, and the local each is kept in. */ kept: Vec<(Ref, u32)>, ndrops: u32,
@@ -116,7 +116,7 @@ struct Way { to: u32, behind: u32, test: Ref, yes: bool }
 struct Run { start: u32, up: u32, end: u32, mem: u32 }
 /// Something computed before: instruction `at`, whose value is `v`; `a` and `b`: how often its operands had changed.
 #[derive(Clone, Copy, Default)]
-struct Had { gen: u32, at: u32, v: Ref, a: u32, b: u32 }
+struct Had { /** Where it is found: see `slot`; the one before it there. */ slot: u32, next: u32, at: u32, v: Ref, a: u32, b: u32 }
 /// The first jump to a label: when (`tick`), how long `grave` was, and how many there are. `run`: behind what all of them are.
 #[derive(Clone, Copy, Default)]
 struct Jump { at: u32, grave: u32, n: u32, run: u32, end: u32, mem: u32, /** With one: what is known there, as in `facts`. */ fact: Fact, /** The same of the last locals that were set, in `snaps`, and of the last fact. */ snap: (u32, u32), last: Fact }
@@ -1403,8 +1403,15 @@ impl Inl {
     /// The value of such an instruction that was made before, if it is the same now.
     fn same(&self, o: u8, t: Ty, a: Ref, b: Ref) -> Option<Ref> {
         if !self.s.cse { return None; }
-        let h = self.s.had[Self::slot(o, a, b)];
-        if h.gen != self.s.gen { return None; }
+        let mut k = self.last(Self::slot(o, a, b));
+        while let Some(&h) = self.s.had.get(k as usize) { if let Some(v) = self.is_same(h, o, t, a, b) { return Some(v); } k = h.next; }
+        None
+    }
+    /// The last one in this slot, or `NONE`.
+    #[inline(always)]
+    fn last(&self, slot: usize) -> u32 { let k = self.s.heads[slot]; if self.s.had.get(k as usize).is_some_and(|h| h.slot == slot as u32) { k } else { NONE } }
+    #[inline]
+    fn is_same(&self, h: Had, o: u8, t: Ty, a: Ref, b: Ref) -> Option<Ref> {
         let i = self.s.ins[h.at as usize];
         let mem = o == op::LOAD && !self.still(a, b, t);
         let hit = if i.op == op::STORE { o == op::LOAD && i.ty == t && i.a == a && i.x as u32 == b } else { i.op == o && i.ty == t && i.a == a && i.b == b };
@@ -1418,8 +1425,10 @@ impl Inl {
     /// Notes that instruction `at` made `v`.
     fn had(&mut self, o: u8, _: Ty, a: Ref, b: Ref, at: u32, v: Ref) {
         if !self.s.cse { return; }
-        let h = Had { gen: self.s.gen, at, v, a: self.ver(a), b: self.ver(match o { op::LOAD => v, op::CAST => NOREF, _ => b }) };
-        self.s.had[Self::slot(o, a, b)] = h;
+        // None is lost: the numbers of the operands are others where `flat` was there before, and what is found must not depend on them.
+        let slot = Self::slot(o, a, b);
+        let h = Had { slot: slot as u32, next: self.last(slot), at, v, a: self.ver(a), b: self.ver(match o { op::LOAD => v, op::CAST => NOREF, _ => b }) };
+        self.s.heads[slot] = self.s.had.len() as u32; self.s.had.push(h);
     }
     /// The instruction, or the value that it had before.
     fn one(&mut self, o: u8, t: Ty, a: Ref, b: Ref) -> Ref {
@@ -1811,7 +1820,7 @@ impl Inl {
         s.pos.clear(); s.pos.resize(s.refs.len(), 0);
         for (k, i) in s.old.iter().enumerate() { if i.op == op::LABEL { s.pos[i.a as usize] = k as u32; } }
         (s.dead, s.lost, s.block, s.tick) = (false, false, 0, 0); s.cells.clear();
-        s.runs.clear(); s.runs.push(Run::default()); (s.mem, s.memory) = (0, 0); s.gen += 1; s.had.resize(256, Had::default()); s.ver.clear(); s.ver.resize(nl, 0); s.inl.clear(); s.inl.resize(nl, 0); s.loops = 0; s.free = 0..0;
+        s.runs.clear(); s.runs.push(Run::default()); (s.mem, s.memory) = (0, 0); s.had.clear(); s.heads.resize(256, 0); s.ver.clear(); s.ver.resize(nl, 0); s.inl.clear(); s.inl.resize(nl, 0); s.loops = 0; s.free = 0..0;
         s.stack.clear(); s.tops.clear(); s.ends.clear();
         if s.lift {
             s.ends.resize(s.lsets.len(), 0);
@@ -2277,11 +2286,6 @@ impl State {
         let mut behind = to + 1; while self.ins.get(behind).is_some_and(|i| i.op == op::NOP && i.a == 0) { behind += 1; }
         if self.ins.get(behind).is_none_or(|i| i.op != op::LABEL || i.a != exit.b) { return false; }
         let none = Inst { op: op::NOP, uses: 0, x: 0, ty: 0, a: 0, b: 0 };
-        // A short one is faster as it is.
-        if self.room(from) {
-            self.call_before(from, (end, p), SHORT_FILL * size, f, t::USIZE, set.a, None, |n| ([3 | CCALL, NOREF, p, byte, n, 0, 0, 0, 0], Some(end)), g);
-            return false;
-        }
         let e = self.extra.len() as u32; self.extra.extend([3 | CCALL, NOREF, p, byte, tmp(at[1])]);
         let s = self;
         // `add` read `p`, as the call does; `test` was read by the branch, as the length is by the call; `end` is read once more.
@@ -2302,23 +2306,20 @@ impl State {
     /// Are the places before the loop at `from`, which `values` left, still free?
     fn room(&self, from: usize) -> bool { from >= ROOM && self.ins[from - ROOM..from].iter().all(|i| i.op == op::NOP && i.a == 0) }
     fn uses(&mut self, r: Ref) { if r == NOREF { return; } match rk(r) { TMP => self.to[ri(r)] += 1, LOC => self.locals[ri(r)].reads += 1, ADDR => self.locals[ri(r)].esc = true, _ => {} } }
-    /// Before the loop at `from`: if `x.0 - x.1` is at least `least`, a call of `f`, whose operands `args` makes of that length, and local `l` becomes what that says, or the result;
-    /// `out`: if `l` is `x.0` then, on to this label.
-    fn call_before(&mut self, from: usize, x: (Ref, Ref), least: u32, f: u32, ret: Ty, l: u32, out: Option<u32>, args: impl Fn(Ref) -> ([u32; 9], Option<Ref>), g: &G) {
+    /// Before the loop at `from`: if `n - i` is at least `SHORT_COPY`, `i = f(args)`, and if that is `n`, on to label `out`, if there is one.
+    fn call_before(&mut self, from: usize, (n, i): (Ref, Ref), out: Option<u32>, f: u32, args: &[Ref]) {
         let k = from - ROOM; let tmp = |j: usize| mk(TMP, (k + j) as u32);
         let (e, over) = (self.extra.len() as u32, self.refs.len() as u32);
-        let (list, then) = args(tmp(0)); let then = then.unwrap_or(tmp(3)); let n = (list[0] & NARGS) as usize;
-        self.extra.extend(&list[..2 + n]); self.refs.push(1); self.pos.push(from as u32 - 1);
+        self.extra.extend([args.len() as u32, NOREF]); self.extra.extend(args); self.refs.push(1); self.pos.push(from as u32 - 1);
         let new = |op: u8, ty: Ty, a: u32, b: u32| Inst { op, uses: 0, x: 0, ty, a, b };
-        self.ins[k..from].copy_from_slice(&[new(op::WSUB, t::USIZE, x.0, x.1), new(op::LT, t::USIZE, tmp(0), mk(IMM, least)), new(op::BRT, 0, tmp(1), over),
-            new(op::CALL, if list[0] & CCALL != 0 { g.fns[f as usize].ret } else { ret }, f, e), new(op::SET, 0, l, then), new(op::NOP, 0, 0, 0), new(op::NOP, 0, 0, 0), new(op::LABEL, 0, over, 0)]);
+        self.ins[k..from].copy_from_slice(&[new(op::WSUB, t::USIZE, n, i), new(op::LT, t::USIZE, tmp(0), mk(IMM, SHORT_COPY)), new(op::BRT, 0, tmp(1), over),
+            new(op::CALL, t::USIZE, f, e), new(op::SET, 0, ri(i) as u32, tmp(3)), new(op::NOP, 0, 0, 0), new(op::NOP, 0, 0, 0), new(op::LABEL, 0, over, 0)]);
         self.to[k..from].fill(0);
-        if let Some(o) = out {
-            (self.ins[k + 5], self.ins[k + 6]) = (new(op::EQ, t::USIZE, mk(LOC, l), x.0), new(op::BRT, 0, tmp(5), o)); self.refs[o as usize] += 1;
-            for r in [mk(LOC, l), x.0, tmp(5)] { self.uses(r); }
-        }
-        for r in [x.0, x.1, tmp(0), tmp(1), then] { self.uses(r); }
-        for r in &list[2..2 + n] { self.uses(*r); }
+        for r in [n, i, tmp(0), tmp(1), tmp(3)] { self.uses(r); }
+        for r in args { self.uses(*r); }
+        let Some(o) = out else { return };
+        (self.ins[k + 5], self.ins[k + 6]) = (new(op::EQ, t::USIZE, i, n), new(op::BRT, 0, tmp(5), o)); self.refs[o as usize] += 1;
+        for r in [i, n, tmp(5)] { self.uses(r); }
     }
     /// For `finish` as well: a loop that counts up and only copies from one array to another, or writes the same byte, as `for i in a..n { d[i] = s[i] }` with its checks of bounds, stays as it is,
     /// but before it `copy_up` or `fill_up` of `lib/intrins.rs` do what they can of it.
@@ -2391,7 +2392,8 @@ impl State {
             let l = self.refs.len() as u32; self.refs.push(0); self.pos.push(to as u32 + 1);
             self.ins[to + 1] = Inst { op: op::LABEL, a: l, ..none }; self.to[to + 1] = 0; out = Some(l);
         }
-        self.call_before(from, (n, i), SHORT_COPY, f, t::USIZE, ri(i) as u32, out, |_| ([if lim2 == NOREF { 6 } else { 7 }, NOREF, d, what, i, n, lim, mk(IMM, size), lim2], None), g);
+        let args = [d, what, i, n, lim, mk(IMM, size), lim2];
+        self.call_before(from, (n, i), out, f, &args[..if lim2 == NOREF { 6 } else { 7 }]);
     }
     /// For `finish`, backwards at a `MARK`: the loop that starts here is noted in `turns` if it starts with a test that leads out of it, whose values nobody else needs, and ends with a jump back.
     fn around(&mut self, k: usize, a: u32) {
