@@ -53,7 +53,15 @@ impl G {
             return match t >> 6 { s::ALL => all, s::ANY => any, s::NOT if n == 1 => !any, _ => fail(e, "invalid `cfg` predicate") };
         }
         let mut v = 0;
-        if self.tok(*q) == k::EQ { v = self.tok(*q + 1); if v & 63 != k::STR { fail(*q + 1, "expected a string literal"); } v >>= 6; *q += 2; }
+        if self.tok(*q) == k::EQ {
+            // `$l:literal` or `$e:expr` of a macro, perhaps one in the other.
+            let (mut at, mut inner) = (*q + 1, 0);
+            while self.tok(at) & 63 == k::NTO { at += 1; inner += 1; }
+            v = self.tok(at);
+            if v & 63 != k::STR || (1..=inner).any(|i| self.tok(at + i) & 63 != k::NTC) { fail(at, "expected a string literal"); }
+            v >>= 6;
+            *q = at + 1 + inner;
+        }
         else if self.name(t >> 6).starts_with("target_has_reliable_f") { self.needs(*q - 1, crate::mac::RELY); }
         let set = self.cfgs();
         if set.l.contains(&(t >> 6, v)) { return true; }

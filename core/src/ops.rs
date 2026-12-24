@@ -130,6 +130,8 @@ impl<'g> Fx<'g> {
     fn other(&mut self, tr: u32, lt: Ty) -> Ty {
         let (mut t, mut refs) = (lt, 0);
         while mods(t) != 0 && self.der(t).0 <= MUTREF { refs += 1; t = self.deref_ty(t).1; t = self.sh(t); }
+        // `str` compares with `String` and others too.
+        if t == t::STR { return NONE; }
         if t < t::NPRIM || mods(t) != 0 { return lt; }
         // Arrays compare their elements: `[String::new()] == [""]`.
         if let Lt::Array(e, n) = self.lk_any(t) {

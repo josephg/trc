@@ -3235,6 +3235,11 @@ impl<'g> Fx<'g> {
     #[inline(never)]
     fn settle_anys(&mut self) {
         for (from, to, tk) in std::mem::take(&mut self.anys) {
+            // `p as _`, see `open_cast`.
+            if self.is_var(to) { self.unify(to, from); continue; }
+            let l = self.sh(to);
+            if is_int(l) { continue; }
+            if mods(l) == 0 || self.der(l).0 < CPTR || self.cls(from) == Cls::Scalar && self.cls(l) == Cls::Fat && !matches!(self.lk_any(self.der(from).1), Lt::Array(..)) { fail(tk, format!("invalid cast from `{}` to `{}`", self.tn(from), self.tn(to))); }
             let ((kf, i), (kt, t)) = (self.der(from), self.der(to));
             let (i, t) = (self.sh(i), self.sh(t));
             if self.is_var(t) { self.unify(t, i); continue; }
@@ -3275,11 +3280,13 @@ impl<'g> Fx<'g> {
         let mut from = self.sh(e.ty());
         // A literal: nothing else can tell its type.
         if let (S(r), true) = (e.v(), from & LOCAL != 0 && matches!(self.lk_any(from), Lt::IntVar)) { if self.b.cval(r).is_some_and(|v| v as i32 as i64 == v) { self.unify(from, t::I32); from = t::I32; } }
-        if self.is_var(from) || mods(from) != 0 { return self.cast(e, ty); }
+        // A thin raw pointer may become another one, or a number.
+        let raw = mods(from) != 0 && self.der(from).0 >= CPTR && !self.is_open_ptr(from) && self.cls(from) == Cls::Scalar;
+        if self.is_var(from) || mods(from) != 0 && !raw { return self.cast(e, ty); }
         // What is done with it later on tells the number that it is.
-        if !(is_int(from) && !is_wide(from) || is_float(from) && !is_soft(from) || from == t::BOOL) { self.err("type annotations needed"); }
+        if !(raw || is_int(from) && !is_wide(from) || is_float(from) && !is_soft(from) || from == t::BOOL) { self.err("type annotations needed"); }
         self.narrow_(ty);
-        self.later.push((ty, self.p - 1, 2 + (from != t::BOOL) as u8));
+        if raw { self.anys.push((from, ty, self.p - 1)); } else { self.later.push((ty, self.p - 1, 2 + (from != t::BOOL) as u8)); }
         let r = self.s(e);
         E::new(ty, S(self.e1(op::CAST, ty, r, from)))
     }
@@ -5886,6 +5893,8 @@ impl<'g> Fx<'g> {
     #[inline(never)]
     fn if_(&mut self, want: Ty, dst: Dst) -> E {
         let mut m = self.merge(want, dst);
+        // The block of the first branch would make an open type its own, and the others may be more general.
+        if m.want == NONE && want != NONE && self.is_var(want) && self.hint(want, 0) == NONE { m.hint = NONE; }
         m.out = self.label();
         let (ext, tail, old) = (std::mem::take(&mut self.d.ext), self.d.tail, std::mem::take(&mut self.div));
         // What the first condition leaves stays for the statement; later ones belong to the `else`.
