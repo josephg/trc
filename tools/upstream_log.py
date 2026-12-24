@@ -7,6 +7,7 @@ tools/upstream_log.py brings these together with the baselines in the history of
 
 Columns: time (of the run, of a baseline that of its commit), commit (that was tested; `+`: with changes that are in no commit), commit_time, branch, source (`run` or
 `baseline`), system, suite, options (`shim`: --shim; `helpers`: with the C fns of rust_test_helpers, which made 37 more tests pass with the same compiler;
+`tests-VERSION`: from which version of rustc the tests are; without it: the checkout of its 1.103 development version of 2026-12-22;
 `rulesN`: how the runner judges, see RULES in tools/upstream.py; without it: the first rules), files, tests, relevant, pass, percent (of the relevant), wrong_accept (invalid programs that are accepted), wrong_run (wrong results),
 wrong_crash, gap (needs a feature that is missing), weak (rejected with another message than wanted), filter (`-`: the whole suite). `-`: not known.
 For a chart: the rows with suite `ui`, filter `-`, source `baseline` (the main line of development) or all."""
