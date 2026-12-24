@@ -59,6 +59,7 @@ def load(path, name, rev=None):
         elif k.startswith('needs-') and k not in NEEDS_OK:
             if k != 'needs-crate-type' or set(v.replace(',', ' ').split()) - {'bin', 'lib', 'rlib'}: t.skip = 'needs LLVM, asm, sanitizers ..: ' + k
     if path.endswith('lto/thin-lto-inlines2.rs'): t.skip = 'tests the optimiser'
+    if path.endswith('compiletest-self-test/rustc-env.rs'): t.skip = 'test of compiletest'
     return t
 
 def unwinds(): return 'wasm' not in (A.target or '')
@@ -163,12 +164,20 @@ def run(cmd, cwd, sec, env=None):
     rd = lambda f: open(f, 'rb').read(1 << 20)
     return r, rd(o), rd(e)
 
+def rustc_env(t):
+    """The environment of the compiler for a test."""
+    env = dict(os.environ)
+    for x in t.d['rustc-env'] if t else ():
+        k, _, v = x.partition('='); env[k] = v
+    for k in t.d['unset-rustc-env'] if t else (): env.pop(k, None)
+    return env
+
 def compile_(t, src, args, sec=10, out=None):
     """('ok' | 'error' | 'crash' | 'hang', message, line or None, column, file)"""
     out = out or os.path.join(A.dir, 'prog')
     try: os.remove(out)
     except FileNotFoundError: pass
-    r, o, e = run([A.cc, src, '-o', out, '-j', '1'] + (['--target', A.target] if A.cross else []) + ['--edition', '2021' if not t else t.edition if t.edition in ('2015', '2018', '2021') else '2024'] + A.cc_args + A.lib + args, os.path.dirname(src), sec)
+    r, o, e = run([A.cc, src, '-o', out, '-j', '1'] + (['--target', A.target] if A.cross else []) + ['--edition', '2021' if not t else t.edition if t.edition in ('2015', '2018', '2021') else '2024'] + A.cc_args + A.lib + args, os.path.dirname(src), sec, rustc_env(t))
     e = e.decode('utf-8', 'replace'); l = e.strip().split('\n'); first = next((x for x in l if x.startswith('error: ')), l[0]) # macros may have printed something before
     if r is None: return 'hang', 'overflowed its stack, then ' * ('overflowed its stack' in e) + 'no end', None, 0, ''
     if r == 0: return 'ok', '', None, 0, ''
@@ -192,7 +201,7 @@ def auxiliary(t, shim):
     def build(t, top):
         out = []
         for x in t.d['aux-build'] + t.d['aux-crate'] + (t.d['proc-macro'] if real_std() else []):
-            alias, _, f = x.rpartition('='); alias = alias.split(':')[-1]
+            alias, _, f = x.rpartition('='); alias = alias.split(':')[-1]; f = f.split(':')[-1] # `priv:`, `noprelude:` before it
             p = os.path.normpath(os.path.join(top, f.strip()))
             if p not in done:
                 done[p] = None; u = load(p, f, t.rev if t.rev and re.search(r'//@\s*revisions:.*\b' + re.escape(t.rev) + r'\b', open(p, errors='replace').read()) else None); u.need = set(); args = flags(u)

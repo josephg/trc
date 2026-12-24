@@ -65,12 +65,12 @@ const USAGE: &str = "usage: derust INPUT.rs [-o OUTPUT] [--crate-type bin|lib] [
 /// Pretend to be this rustc.
 const VERSION: &str = "1.100.0";
 
-/// The crate type, with its line and column, and the name.
-type Said = (Option<(String, (usize, usize))>, Option<String>);
+/// The crate type, with its line and column; the name; is it of several types, and one of them for macros?
+type Said = (Option<(String, (usize, usize))>, Option<String>, bool);
 /// `#![crate_type]` and `#![crate_name]` at the start of a file: whether it is a library must be known before it is read.
 fn inner(path: &str) -> Said {
     use std::io::Read;
-    let (mut b, mut r) = (vec![], (None, None));
+    let (mut b, mut r) = (vec![], (None, None, false));
     let Ok(mut f) = std::fs::File::open(path) else { return r };
     // Mostly the first piece is enough.
     let mut more = |b: &mut Vec<u8>| (&mut f).take(1 << 14).read_to_end(b).unwrap_or(0) != 0;
@@ -109,6 +109,7 @@ fn heads(b: &[u8], r: &mut Said) -> bool {
             if b.get(e) != Some(&b'"') { continue; }
             if let Some(n) = b[e + 1..].iter().position(|c| *c == b'"') {
                 let v = String::from_utf8_lossy(&b[e + 1..e + 1 + n]).into_owned();
+                r.2 |= !name && r.0.as_ref().is_some_and(|o| (o.0 == "proc-macro") != (v == "proc-macro"));
                 let line = b[..q].iter().rposition(|c| *c == b'\n').map_or(0, |i| i + 1);
                 if name { r.1 = Some(v); } else { r.0 = Some((v, (b[..q].iter().filter(|c| **c == b'\n').count() + 1, q - line + 1))); }
             }
@@ -175,7 +176,8 @@ pub fn parse(args: &[String]) -> Opts {
     for t in all("--crate-type").iter().flat_map(|t| t.split(',')) { types.push(t); }
     if free.len() > 1 { bad(format!("several files given: `{}` and `{}`", free[0], free[1])); }
     // What the file itself says about these; the command line comes first.
-    let (ty, own) = free.first().filter(|f| **f != "-").map_or((None, None), |f| inner(f));
+    let (ty, own, mixed) = free.first().filter(|f| **f != "-").map_or((None, None, false), |f| inner(f));
+    if types.is_empty() && mixed || types.contains(&"proc-macro") && types.iter().any(|t| *t != "proc-macro") { bad("cannot mix `proc-macro` crate type with others".into()); }
     if let (true, Some((t, at))) = (types.is_empty(), &ty) {
         if !matches!(t.as_str(), "bin" | "lib" | "rlib") && !(t == "proc-macro" && last("--std") == Some("real")) && !(t == "cdylib" && target.arch == target::Arch::Wasm32) { error(&format!("unsupported: crate type `{t}`"), &format!("\n --> {}:{}:{}", free[0], at.0, at.1)); std::process::exit(1); }
         types.push(t);

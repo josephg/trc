@@ -132,7 +132,7 @@ pub fn other(g: &G, p: u32, end: u32, r: &mut u32) {
     match n {
         "test" | "ignore" | "should_panic" if *g.testing => g.tests.lock().unwrap().push((p, match n { "test" => 0, "ignore" => 1, _ => 2 })),
         "bench" if *g.testing && g.real_std("rt", "lang_start", 1).is_some() => g.tests.lock().unwrap().push((p, 4)),
-        "proc_macro" | "proc_macro_attribute" | "proc_macro_derive" if *g.procmac => { if n == "proc_macro_derive" { mac_name(g, p); } g.tests.lock().unwrap().push((p, match n { "proc_macro" => 16, "proc_macro_attribute" => 32, _ => 48 })); }
+        "proc_macro" | "proc_macro_attribute" | "proc_macro_derive" if *g.procmac => { if n == "proc_macro_derive" { mac_name(g, p); } else if p + 1 != end { malformed(g, p, end); } g.tests.lock().unwrap().push((p, match n { "proc_macro" => 16, "proc_macro_attribute" => 32, _ => 48 })); }
         // Without `--test` these fns do not exist.
         "test" | "bench" | "test_case" => *r |= OFF,
         "no_mangle" | "export_name" | "link_section" if !lib && g.edition_of(p) >= "2024" && !(g.tok(p - 1) & 63 == k::LP && g.tok(p - 2) == kw(s::UNSAFE)) => fail(p, "unsafe attribute used without unsafe"),
@@ -146,6 +146,7 @@ pub fn other(g: &G, p: u32, end: u32, r: &mut u32) {
         "rustc_builtin_macro" => { g.needs(p, crate::mac::RUSTC); *r |= BUILTIN; }
         "default" if *r & HELPER != 0 => { if p + 1 != end { fail(p, "`#[default]` attribute does not accept a value"); } if *r & DEFAULT != 0 { fail(p, "multiple `#[default]` attributes"); } *r |= DEFAULT; }
         // Ours: a `Drop` that does nothing but drop what the value holds. Only in core.
+        "rustc_strict_coherence" => { g.needs(p, crate::mac::RUSTC); g.needs(end + 1, crate::mac::NEGCO); }
         "rustc_specialization_trait" => { g.needs(p, crate::mac::RUSTC); *r |= ALWAYS; }
         "rustc_allow_lifetime_dependent_specialization" | "rustc_unsafe_specialization_marker" => { g.needs(p, crate::mac::RUSTC); *r |= MARK; }
         "marker" => { if p + 1 != end { malformed(g, p, end); } g.needs(p, crate::mac::MARKER); if !lib && !of_trait(g, end) { refuse(g, end, p, "the `marker` attribute can only be used on traits"); } *r |= OVERLAP; }
@@ -476,7 +477,7 @@ pub fn import_module(g: &G, p: u32, end: u32) -> Option<u32> {
 pub fn uses(g: &G, p: u32, end: u32) -> Option<Vec<u32>> {
     let (mut l, mut all) = (vec![], false);
     each(g, p, end, &mut |p, end| {
-        if g.tok(p) >> 6 != s::MACRO_USE { return; }
+        if g.tok(p) >> 6 != s::MACRO_USE || g.tok(p + 1) == k::PATH { return; }
         if p + 1 == end { all = true; return; }
         if g.tok(p + 1) & 63 != k::LP { fail(p, "malformed `macro_use` attribute input"); }
         for q in p + 2..end - 1 { if g.tok(q) & 63 == k::IDENT { l.push(q); } else if g.tok(q) != k::COMMA { fail(q, "malformed `macro_use` attribute input"); } }
@@ -799,6 +800,11 @@ pub fn const_behind(g: &G, mut p: u32) -> Option<u32> {
     (g.tok(p) == k::COLON).then_some(p)
 }
 impl G {
+    /// The type `TokenStream` of the real `proc_macro`.
+    pub fn token_stream(&self) -> Ty {
+        let m = self.crates.iter().find(|c| c.name == "proc_macro" && c.metadata == "std").map(|c| c.root);
+        m.and_then(|m| self.syms.find("TokenStream").map(|n| self.lookup(m, n, 0))).filter(|x| dk(*x) == d::TYPE).map_or(NONE, |x| di(x) as Ty)
+    }
     /// The macros that this crate of macros has, in the order of the source.
     pub fn mac_fns(&self) -> Vec<MacFn> {
         let g = self;
