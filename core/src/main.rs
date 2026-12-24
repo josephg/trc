@@ -1470,7 +1470,7 @@ fn names_that_drop(g: &'static G) {
     }
     // The macros that make one, what drops any type, also `dyn`, and the trait whose associated type may be one without a call of its methods.
     // Those that core got when it was made.
-    if std { for s in 0..g.syms.count() { *g.patsym.at(s) &= !glob::DROPS; } }
+    if std { for s in 0..g.syms.count() { g.unmark(s as u32, glob::DROPS); } }
     let more = ["vec", "format", "drop_in_place", "ToOwned"].map(|n| g.syms.find(n));
     for n in more.into_iter().flatten() { mark(n, "", glob::DROPS); }
     if !std { return; }

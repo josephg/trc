@@ -806,6 +806,7 @@ impl G {
     /// Patterns must look `sym` up from now on. Racing workers write the same.
     #[inline]
     pub fn mark(&self, sym: u32, bit: u8) { unsafe { AtomicU8::from_ptr(self.patsym.spot(sym as usize)).fetch_or(bit, Relaxed); } }
+    pub fn unmark(&self, sym: u32, bit: u8) { unsafe { AtomicU8::from_ptr(self.patsym.spot(sym as usize)).fetch_and(!bit, Relaxed); } }
     #[inline]
     pub fn gp(&self, t: Ty) -> u8 { unsafe { AtomicU8::from_ptr(self.gp.spot(t as usize)).load(Relaxed) } }
     fn set_gp(&self, t: Ty, b: u8) { unsafe { AtomicU8::from_ptr(self.gp.spot(t as usize)).store(b, Relaxed) } }
