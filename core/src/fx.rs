@@ -2986,7 +2986,14 @@ impl<'g> Fx<'g> {
             k::KW => !matches!(t >> 6, s::SELF | s::SELFTY | s::SUPER | s::CRATE),
             k::BANG => !matches!(g.tok(q - 1) & 63, k::MACID | k::IDENT),
             // `f::<T>(x)` or `a > (x)`.
-            k::GT | k::SHR => !(q.saturating_sub(64)..q).any(|i| g.tok(i) & 63 == k::LT && g.tok(i - 1) == k::PATH),
+            k::GT | k::SHR => {
+                let mut open = 0;
+                for i in (q.saturating_sub(256).max(1)..=q).rev() {
+                    match g.tok(i) & 63 { k::GT => open += 1, k::SHR => open += 2, k::LT => open -= 1, k::SHL => open -= 2, _ => continue }
+                    if open <= 0 { return g.tok(i - 1) != k::PATH; }
+                }
+                true
+            }
             _ => t != odd::QUEST,
         }
     }
