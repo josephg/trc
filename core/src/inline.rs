@@ -85,7 +85,7 @@ enum Arg { Val(Ref, u32), Mem((Ref, u32), u32, Ty) }
 struct Ret { sret: (Ref, u32), gret: bool, l: (u32, u32), end: u32, single: bool }
 
 #[derive(Default)]
-struct State { /** Something in it says that nothing gets there. */ nots: bool, /** The branches that `values` made, in order. */ brs: Vec<u32>, /** See `select.rs`: arithmetic has no checks. */ wraps: bool, snaps: Vec<(u32, Ref)>, /** What is in memory, of this block: see `cell`. */ cells: Vec<Cell>, /** It has calls with `SIMDC`, see `merge`. */ vecs: bool, /** It copies something larger from a local to another, see `chain`. */ large: bool, /** The same of more than `SMALL` bytes, see `one_place`. */ huge: bool, ins: Vec<Inst>, /** `at` has places of what went before a loop, out of order. */ moved: bool, extra: Vec<u32>, locals: Vec<Loc>, bigs: Vec<i64>, gcalls: Vec<(u32, u32, u32)>, refs: Vec<u32>, map: Vec<(Ref, u32)>, subs: Vec<Sub>, stack: Vec<(u32, Ty)>, /** Per loop around here with a test that comes at its end: where that is in `old`, and the label of the body. `ends`: where loops end. */ tops: Vec<(u32, u32, u32)>, ends: Vec<u32>, /** Loops that `finish` turns, and those of them around here. */ turns: Vec<Turn>, turned: Vec<Turn>, args: Vec<Arg>, dead: bool, /** The last code was `nowhere`: what is known at its end is not so where it jumped to. */ lost: bool, took: u32, calls: u32, /** What callees brought to it. */ frame: u32, out: Body, to: Vec<u32>, /// Of an instruction of the result: calls before it << 8 | loops around it.
+struct State { /** What a local had was stored where it was to be copied to: see `unread`. */ maybe: bool, readers: Vec<u32>, /** Something in it says that nothing gets there. */ nots: bool, /** The branches that `values` made, in order. */ brs: Vec<u32>, /** See `select.rs`: arithmetic has no checks. */ wraps: bool, snaps: Vec<(u32, Ref)>, /** What is in memory, of this block: see `cell`. */ cells: Vec<Cell>, /** It has calls with `SIMDC`, see `merge`. */ vecs: bool, /** It copies something larger from a local to another, see `chain`. */ large: bool, /** The same of more than `SMALL` bytes, see `one_place`. */ huge: bool, ins: Vec<Inst>, /** `at` has places of what went before a loop, out of order. */ moved: bool, extra: Vec<u32>, locals: Vec<Loc>, bigs: Vec<i64>, gcalls: Vec<(u32, u32, u32)>, refs: Vec<u32>, map: Vec<(Ref, u32)>, subs: Vec<Sub>, stack: Vec<(u32, Ty)>, /** Per loop around here with a test that comes at its end: where that is in `old`, and the label of the body. `ends`: where loops end. */ tops: Vec<(u32, u32, u32)>, ends: Vec<u32>, /** Loops that `finish` turns, and those of them around here. */ turns: Vec<Turn>, turned: Vec<Turn>, args: Vec<Arg>, dead: bool, /** The last code was `nowhere`: what is known at its end is not so where it jumped to. */ lost: bool, took: u32, calls: u32, /** What callees brought to it. */ frame: u32, out: Body, to: Vec<u32>, /// Of an instruction of the result: calls before it << 8 | loops around it.
     deep: Vec<u32>, open: Vec<u32>, /** See `home`: a local of the body that is copied, and what it is here. */ homes: Vec<(u32, u32)>,
     // See `split` and `values`.
     acc: Vec<Acc>, cops: Vec<Cop>, /** What is written, in order: a local, and if that is in memory where in it and as what type, or `NONE`: anywhere. */ sets: Vec<(u32, u32, Ty)>, lsets: Vec<(u32, u32)>, pos: Vec<u32>, parts: Vec<Part>, first: Vec<u32>, /** When a local got a part last, or stayed whole. */ when: Vec<u32>, split: bool,
@@ -2074,7 +2074,13 @@ impl Inl {
         let x = [0, 1, 2, 3].map(|j| self.s.extra[e + j]);
         let (dl, sl) = (self.is_split(x[0]), self.is_split(x[2]));
         if !dl && !sl {
-            let (d, s) = (self.place(x[0], x[1]), self.place(x[2], x[3])); self.uv(d.0); self.uv(s.0);
+            let (d, s) = (self.place(x[0], x[1]), self.place(x[2], x[3]));
+            let z = g.layout(i.ty).size;
+            if i.x == 0 && z <= 8 && rk(s.0) == ADDR && d.1 < 1 << 16 {
+                let known = self.s.cells.iter().rev().find(|c| c.a == s.0 && c.o == s.1 && c.z == z && c.va == self.ver(s.0) && c.vv == self.ver(c.v)).map(|c| (c.ty, c.v));
+                if let Some((ty, v)) = known { self.uv(d.0); self.u(v); self.put(op::STORE, d.1 as u16, ty, d.0, v); self.stored(d.0, d.1, ty, v); self.s.maybe = true; return; }
+            }
+            self.uv(d.0); self.uv(s.0);
             self.s.extra[e..e + 4].copy_from_slice(&[d.0, d.1, s.0, s.1]); self.put(op::COPY, i.x, i.ty, i.a, 0); self.copied(d, s, g.layout(i.ty).size); return;
         }
         let size = g.layout(i.ty).size;
@@ -2098,7 +2104,7 @@ impl Inl {
         let s = &mut self.s;
         s.ins.clear(); s.to.clear(); s.extra.clear(); s.locals.clear(); s.bigs.clear(); s.gcalls.clear(); s.refs.clear(); s.refs.push(0); s.map.clear(); s.subs.clear(); s.stack.clear(); s.args.clear(); s.open.clear(); s.homes.clear(); s.acc.clear(); s.cops.clear(); s.sets.clear(); s.lsets.clear(); s.at.clear(); s.due.clear(); s.nodes.clear(); s.paths.clear(); s.nmap.clear(); s.kept.clear();
         (s.up, s.ndrops) = (NONE, 0);
-        s.nots = false; s.brs.clear();
+        s.nots = false; s.maybe = false; s.brs.clear();
         (s.place, s.here, s.track, s.lib) = (0, false, b.track, b.lib);
         s.base = 0; s.split = self.opt.has(crate::opt::SPLIT); s.known = self.opt.has(crate::opt::VALUES); s.cse = self.opt.has(crate::opt::CSE); s.jump = self.opt.has(crate::opt::JUMPS); s.lift = self.opt.has(crate::opt::LOOPS);
         (s.dead, s.took, s.calls, s.frame, s.vecs, s.huge, s.large) = (false, 0, 0, 0, false, false, false);
@@ -2144,6 +2150,7 @@ impl Inl {
         }
         if self.s.huge { self.one_place(b); }
         if self.opt.has(crate::opt::SELECT) && g.pw == 8 { let wraps = self.opt.has(crate::opt::WRAP) && self.s.lib & crate::pre::CHECKED == 0; /* what came from a fn without checks wraps already */ self.selects(wraps); }
+        if self.s.maybe { self.unread(); }
         self.finish(b);
         if *crate::verify::ON { crate::verify::verify(g, &self.s.out.ir(), "after inlining"); }
     }
@@ -2204,6 +2211,32 @@ impl Inl {
         let func = |m: u32, n: &str| { let x = g.names.get(m, g.syms.find(n)?).val; (dk(x) == d::FN).then_some(di(x) as u32) };
         let m = module(g.core.0, "intrinsics_")?; let l = module(m, "loops")?;
         Some((func(module(m, "bytes")?, "memset")?, [func(l, "copy_up")?, func(l, "copy_up2")?, func(l, "fill_up")?]))
+    }
+    /// Writes to a local in memory that nobody reads go, and what they copied from may then be unread too. An address that is a value somewhere counts as a reader; `esc` does not tell, since it stays when that is gone.
+    #[inline(never)]
+    fn unread(&mut self) {
+        let s = &mut *self.s;
+        let into = |i: &Inst, extra: &[u32]| match i.op { op::STORE => i.a, op::COPY | op::FILL => extra[i.a as usize], _ => NOREF };
+        // How often each is read, for those in memory.
+        let (ins, extra, locals, to) = (&mut s.ins, &mut s.extra, &mut s.locals, &mut s.to);
+        s.readers.clear(); s.readers.resize(locals.len(), 0);
+        let readers = &mut s.readers;
+        for i in ins.iter_mut() {
+            if i.op == MARK || i.op == op::NOP { continue; }
+            let d = into(i, extra); let mut first = d != NOREF;
+            // Of a write the first is where it goes.
+            each_ref(i, extra, |r| { if std::mem::take(&mut first) { return; } if rk(*r) == ADDR { readers[ri(*r)] += 1; } });
+        }
+        for k in (0..ins.len()).rev() {
+            let i = &mut ins[k];
+            if i.op == MARK || i.op == op::NOP { continue; }
+            let d = into(i, extra);
+            let gone = if d == NOREF { READS[i.op as usize] & 8 != 0 && to[k] == 0 } else { rk(d) == ADDR && readers[ri(d)] == 0 && locals[ri(d)].flags & MEM != 0 };
+            if !gone { continue; }
+            let mut first = d != NOREF;
+            each_ref(i, extra, |r| { if std::mem::take(&mut first) { return; } match rk(*r) { TMP => to[ri(*r)] -= 1, LOC => locals[ri(*r)].reads -= 1, ADDR => readers[ri(*r)] -= 1, _ => {} } });
+            *i = Inst { op: op::NOP, uses: 0, x: 0, ty: 0, a: 0, b: 0 };
+        }
     }
     fn finish(&mut self, b: &Ir) {
         let g = self.g;
