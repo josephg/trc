@@ -1861,7 +1861,7 @@ impl Inl {
                         let c = self.again(k + 2, t, &mut sets); let f = self.fact(c, self.s.old[t].op == op::BRF); if f.r != NOREF { self.s.facts.push(f); }
                         *self.s.tops.last_mut().unwrap() = (k as u32 + 2, t as u32, l); skip = t + 1;
                     }
-                } else if i.a == 2 { let (from, t, l) = self.s.tops.pop().unwrap(); if t != 0 { self.bottom(from as usize, t as usize, l, &mut sets); } self.s.free = 0..0; if self.s.stack.pop().unwrap().0 == 0 { self.put(MARK, 0, 0, 2, 0); } }
+                } else if i.a == 2 { let (from, t, l) = self.s.tops.pop().unwrap(); if t != 0 { self.bottom(from as usize, t as usize, l, &mut sets); } self.s.free = 0..0; if self.s.stack.pop().unwrap().0 == 0 { self.put(MARK, 0, 0, 2, 0); /* a place for a label */ self.put(op::NOP, 0, 0, 0, 0); } }
                 continue;
             }
             if i.op == op::LABEL {
@@ -2347,7 +2347,12 @@ impl State {
         let mut out = None;
         if !top {
             let mut k = to + 1; while self.ins.get(k).is_some_and(|i| i.op == op::NOP && i.a == 0) { k += 1; }
-            match self.ins.get(k) { Some(i) if i.op == op::LABEL => out = Some(i.a), _ => return }
+            match self.ins.get(k) {
+                Some(i) if i.op == op::LABEL => out = Some(i.a),
+                // The loop starts whatever `i` is, so nobody jumped there: a label is made once all is well.
+                Some(_) if k > to + 1 => out = Some(NONE),
+                _ => return,
+            }
         }
         let body = &at[body];
         let Some(set) = body.iter().copied().find(|k| self.ins[*k].op == op::SET) else { return };
@@ -2364,7 +2369,7 @@ impl State {
                 op::ELEM if index(x.b, k) && outside(x.a) => {}
                 op::LOAD if load.op == op::NOP && x.b == 0 => load = Inst { b: k as u32, ..x },
                 op::STORE if store.op == op::NOP && x.x == 0 => store = x,
-                op::WADD if add == NOREF && index(x.a, k) && x.b == mk(IMM, 1) && kind(g, x.ty) & (FL | 3) == 3 => add = tmp(k),
+                op::WADD | op::ADD if add == NOREF && index(x.a, k) && x.b == mk(IMM, 1) && kind(g, x.ty) & (FL | 3) == 3 => add = tmp(k),
                 op::SET if k == set && x.b == add => {}
                 _ => return,
             }
@@ -2382,6 +2387,10 @@ impl State {
             let Some(b) = base(load.a) else { return }; (if lim2 == NOREF { copy } else { copy2 }, b)
         };
         let n = test.b;
+        if out == Some(NONE) {
+            let l = self.refs.len() as u32; self.refs.push(0); self.pos.push(to as u32 + 1);
+            self.ins[to + 1] = Inst { op: op::LABEL, a: l, ..none }; self.to[to + 1] = 0; out = Some(l);
+        }
         self.call_before(from, (n, i), SHORT_COPY, f, t::USIZE, ri(i) as u32, out, |_| ([if lim2 == NOREF { 6 } else { 7 }, NOREF, d, what, i, n, lim, mk(IMM, size), lim2], None), g);
     }
     /// For `finish`, backwards at a `MARK`: the loop that starts here is noted in `turns` if it starts with a test that leads out of it, whose values nobody else needs, and ends with a jump back.

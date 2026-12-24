@@ -18,7 +18,7 @@ use std::hint::black_box as b;
 #[inline(never)] fn signed(s: &[i32], d: &mut [i32], n: i32) { for i in 0..n { d[i as usize] = s[i as usize]; } }
 #[inline(never)] fn grid(s: &[[u8; 20]], d: &mut [[u8; 20]]) { for i in 0..s.len() { for j in 0..20 { d[i][j] = s[i][j]; } } }
 #[inline(never)] fn after(s: &[u32], d: &mut [u32], n: usize) -> usize { let mut i = 0; while i < n { d[i] = s[i]; i += 1; } i }
-#[inline(never)] fn once(s: &[u32], d: &mut [u32], a: usize, n: usize) -> usize { let mut i = a; loop { d[i] = s[i]; i += 1; if i >= n { break; } } i }
+#[inline(never)] fn once(s: &[u32], d: &mut [u32], a: usize, n: usize) -> usize { let mut i = a; loop { d[i] = s[i]; i += 1; if i < n { continue; } break; } i }
 #[inline(never)] unsafe fn volatile(s: *const u8, d: *mut u8, n: usize) { unsafe { for i in 0..n { d.add(i).write_volatile(s.add(i).read_volatile()); } } }
 
 const fn made(s: &[u8; 30]) -> [u8; 30] { let mut d = [9; 30]; let mut i = 0; while i < 30 { d[i] = s[i]; i += 1; } let mut i = 10; while i < 20 { d[i] = 0; i += 1; } d }
