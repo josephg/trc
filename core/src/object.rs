@@ -709,7 +709,7 @@ impl Fx<'_> {
                     while let (None, Some((tr, m))) = (hit, l.next(g)) {
                         if dk(m) != d::FN { continue; }
                         let f = &g.fns[di(m)];
-                        if f.has_self && g.odd_self(f) && self.takes(f, want, x) && self.applies(tr, x, env) { hit = Some(di(m)); }
+                        if f.has_self && g.odd_self(f) && self.takes(f, want, x) && self.applies(tr, x, env) && !self.passed_over(di(m), name, x) { hit = Some(di(m)); }
                     }
                 }
             }

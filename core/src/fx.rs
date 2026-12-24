@@ -3155,7 +3155,7 @@ impl<'g> Fx<'g> {
             if self.cls(from) == Cls::Fat && kf <= MUTREF && kt >= CPTR && (kf == MUTREF || kt == CPTR) && self.is_var(it) && self.unify(it, i_f) { return e.typed(to); }
             if kf >= CPTR && kt >= CPTR && it & LOCAL != 0 && self.is_var(it) && !self.is_var(i_f) { if let Some(e) = self.cast_any(e, from, to) { return e; } }
             // `&[1, 2] as *const _`: to an element or to the array, what comes later tells.
-            let later = kf <= MUTREF && kt >= CPTR && (kf == MUTREF || kt == CPTR) && it & LOCAL != 0 && self.is_var(it) && mods(self.sh(i_f)) == 0 && matches!(self.lk_any(i_f), Lt::Array(..));
+            let later = self.t() != kw(s::AS) && kf <= MUTREF && kt >= CPTR && (kf == MUTREF || kt == CPTR) && it & LOCAL != 0 && self.is_var(it) && mods(self.sh(i_f)) == 0 && matches!(self.lk_any(i_f), Lt::Array(..));
             if later { if let Some(e) = self.cast_any(e, from, to) { return e; } }
             if kf >= CPTR && kt >= CPTR && (self.cls(to) == Cls::Fat || self.is_open_ptr(to) || self.may_open(it) && self.lacks_size(it)) { return self.cast_wide(e, from, to); }
             if self.cls(from) == Cls::Fat && self.cls(to) != Cls::Fat { if let (true, F(a, _)) = (kf >= CPTR && kt >= CPTR, e.v()) { return E::new(to, S(a)); } if kf <= MUTREF && self.is_var(it) && (kf == MUTREF || kt == CPTR) { self.unify(i_f, it); let to = self.sh(to); return self.cast(e, to); } return self.bad_cast(from, to); }
@@ -4477,7 +4477,7 @@ impl<'g> Fx<'g> {
                             if !*self.g.sigs { crate::ceval::early_sig(self.g, di(m)); }
                             let f = &self.g.fns[di(m)];
                             if !f.has_self || mods(self.g.tylist[f.params as usize]) != rm || odd && self.g.odd_self(f) || adj | rm == 0 && tr == self.lang(La::INTO_ITER) && self.by_ref_before(x, nt) || !self.applies(tr, x, env) { continue; }
-                            if di(m) < self.g.base.fns as usize && self.unstable(di(m)) && self.outdone(name, x) { continue; }
+                            if self.passed_over(di(m), name, x) { continue; }
                             if let Some((old, _)) = hit { let o = self.g.fns[old].of_trait().unwrap_or(0); if self.shadows(tr, o) { hit = Some((di(m), x)); } else if !self.shadows(o, tr) { fail(nt, format!("multiple applicable items in scope: `{}`", self.g.name(name))); } continue; }
                             hit = Some((di(m), x));
                         }
@@ -4558,6 +4558,8 @@ impl<'g> Fx<'g> {
         let x = self.sh(x);
         self.adt_of(x).is_none() && !self.is_var(x) && (self.has_inherent(x, name, 0) || self.has_inherent(x, name, REF))
     }
+    #[inline]
+    pub(super) fn passed_over(&self, f: usize, name: u32, x: Ty) -> bool { f < self.g.base.fns as usize && self.unstable(f) && self.outdone(name, x) }
     /// Has a trait in scope a fn `name` that may be used, so that an unstable one of another trait is passed over?
     #[cold]
     fn outdone(&self, name: u32, x: Ty) -> bool { let mut l = self.named(name, x); while let Some((_, m)) = l.next(self.g) { if dk(m) == d::FN && !self.unstable(di(m)) { return true; } } false }

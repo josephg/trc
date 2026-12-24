@@ -612,6 +612,7 @@ impl Fx<'_> {
             // From an impl for all types it may still be the same for each.
             let tr = g.consts[c].tr;
             let open = tr != 0 && tr & IMPLF == 0 && { let me = g.tuple_of(a)[0]; !self.env.iter().any(|b| b.tr == tr - 1 && self.trself(b.tr, b.args) == me) };
+            if let (true, Some(i)) = (open || tr == 0 || tr & IMPLF != 0, crate::ceval::for_all(g, c as u32, a)) { let x = &g.kinsts[i as usize]; return (ty, if x.scalar { Cv::Num(x.val as i128) } else { Cv::At(x.obj, 0) }); }
             fail(tk, if open { "unsupported: a constant from an impl for all types in a pattern" } else { "constant pattern cannot depend on generic parameters" });
         }
         let x = &g.kinsts[crate::ceval::inst(g, c as u32, a) as usize];

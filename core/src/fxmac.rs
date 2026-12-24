@@ -73,9 +73,9 @@ impl<'g> Fx<'g> {
         self.x.live = self.scope[*self.g.nsym];
         self.x.call(self.p)
     }
-    /// Is only a `;` left up to `end`, written in a macro of another crate?
+    /// Is only a `;` left up to `end`, written in a macro of another crate, or where the lint for that is spoken of?
     #[cold]
-    fn far_semi(&self, end: u32) -> bool { self.t() == k::SEMI && self.p + 1 == end && !self.g.own(self.g.written(self.p)) }
+    fn far_semi(&self, end: u32) -> bool { self.t() == k::SEMI && self.p + 1 == end && (!self.g.own(self.g.written(self.p)) || crate::opts::lint_named(self.g, "semicolon_in_expressions_from_macros")) }
     /// Reads the expansion of the call at the cursor with `f`.
     fn within<R>(&mut self, what: &str, f: impl FnOnce(&mut Self) -> R) -> R {
         let q = self.p;
