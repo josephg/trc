@@ -8,6 +8,8 @@ fn next() -> u32 { thread_local! { static N: Cell<u32> = Cell::new(10); } N.set(
 fn main() {
     NEXT.set(5);
     LIST.with_borrow_mut(|l| l.push(next() + NEXT.get()));
+    println!("{} {:?} {}", NEXT.get(), LIST.with_borrow(|l| l.clone()), next());
+    if cfg!(target_family = "wasm") { return; } // no threads there
     std::thread::spawn(|| { LOUD.with(|l| println!("see {}", l.0)); println!("{} {:?} {}", NEXT.get(), LIST.take(), next()); }).join().unwrap();
     println!("{} {:?} {}", NEXT.get(), LIST.take(), next());
 }
