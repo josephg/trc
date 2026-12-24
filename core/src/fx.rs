@@ -2715,7 +2715,6 @@ impl<'g> Fx<'g> {
             let t = g.tok(a);
             if t & 63 == k::IDENT {
                 let sym = t >> 6;
-                // Also if an item of the same name is nearer: rustc looks behind it.
                 let var = g.tok(a + 1) != k::PATH && self.var_at(a, sym) != 0;
                 if var || self.psc.iter().any(|x| x.0 == sym && x.2 == 0) { fail(a, if var { "imports cannot refer to local variables" } else { "imports cannot refer to type parameters" }); }
             }

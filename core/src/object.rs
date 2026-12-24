@@ -147,7 +147,9 @@ impl G {
         if self.self_sized(tr) { return Some("it requires `Self: Sized`".into()); }
         if self.bounds.slice(x.b0 as usize, x.nb.max(x.ns) as usize).iter().any(|b| { let a = if b.tr & BIND != 0 { self.pair(b.args).0 } else { b.args }; let tr = if b.tr & BIND != 0 { self.atys[(b.tr & !BIND) as usize].tr } else { b.tr }; self.trargs(tr, &a)[1..].iter().any(|t| self.names_self(tr, *t, false)) }) { return Some("it uses `Self` as a type parameter".into()); }
         if x.nc != 0 { return Some("it has an associated constant".into()); }
-        if self.syms.find("rustc_dyn_incompatible_trait").is_some() && x.tok != 0 && crate::collect::item_attr(self, x.tok - 1, "rustc_dyn_incompatible_trait").is_some() { return Some("it opted out of dyn-compatibility".into()); }
+        // `x.tok` is behind the parameters.
+        let word = || { let mut q = x.tok; while self.tok(q) != kw(s::TRAIT) { q -= 1; } q };
+        if x.tok != 0 && self.syms.find("rustc_dyn_incompatible_trait").is_some() && crate::collect::item_attr(self, word(), "rustc_dyn_incompatible_trait").is_some() { return Some("it opted out of dyn-compatibility".into()); }
         for i in x.t0..x.t0 + x.nt {
             let a = &self.atys[i as usize];
             if a.name == s::IMPL || self.type_wants_sized(a.tok, x.module) { continue; }
