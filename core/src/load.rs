@@ -190,7 +190,7 @@ fn text(g: &G, s: usize, e: usize) -> Result<(), LexErr> {
         let (a, b) = t[i..j].iter().fold((0, 0), |(a, b), c| (a | c, b | (*c == b'\r') as u8));
         cr |= b;
         // Few places have any other character.
-        if a >= 128 { if std::str::from_utf8(&t[i..j]).is_err() { bad = true; break; } if t[i..j].windows(3).any(turns) { TURNED.store(true, Relaxed); } }
+        if a >= 128 { if std::str::from_utf8(&t[i..j]).is_err() { bad = true; break; } if has_turn(&t[i..j]) { TURNED.store(true, Relaxed); } }
         i = j;
     }
     if (cr != 0 || bad) && t.windows(2).any(|w| w[0] == b'\r' && w[1] != b'\n') {
@@ -204,6 +204,12 @@ fn text(g: &G, s: usize, e: usize) -> Result<(), LexErr> {
 pub static TURNED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// U+202A to U+202E, U+2066 to U+2069.
 fn turns(w: &[u8]) -> bool { w[0] == 0xe2 && matches!((w[1], w[2]), (0x80, 0xaa..=0xae) | (0x81, 0xa6..=0xa9)) }
+#[inline(never)]
+fn has_turn(mut t: &[u8]) -> bool {
+    if !t.contains(&0xe2) { return false; } // many bytes at once
+    while let Some(i) = t.iter().position(|b| *b == 0xe2) { t = &t[i..]; if t.len() > 2 && turns(t) { return true; } t = &t[1..]; }
+    false
+}
 /// Finds these: rustc denies them in literals and comments, and elsewhere they are errors. One for each line: the token before it, the lint, and the place.
 #[cold]
 pub fn turned(g: &G) -> Vec<(u32, u8, (&'static File, usize))> {
