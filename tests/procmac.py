@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 """procmac.py COMPILER [cases..] : proc macros. Each case in tests/procmac is one file: `//@ m.rs` is a crate of macros as one writes them for rustc, other parts are crates that may use it
 (`//@ a.rs: b`: that crate uses `b`; the last one is main.rs), `//@ mod x.rs` a file of a module, `//@ env` as in crates.py. The macros are compiled by rustc, twice: as they are, and with our `proc_macro` (core/src/lib/proc_macro.rs) as a program of their own,
-which derust runs. The program made with rustc and those of derust with -j 1 and -j 8 must print the same, and the latter two be the same. Once more with what rustc made of the macros, which tools/macrohost.rs loads.
+which derust runs. The program made with rustc and those of derust with -j 1 and -j 8 must print the same, and the latter two be the same. Once more with what rustc made of the macros, which tools/macrohost.rs loads, and with macros that derust compiled with the real std and `proc_macro`.
 A case with `//~ TEXT` in a line must be rejected there with that text in the message, by derust; the first line may say `// ours only` if rustc is not to be asked. Without cases, also: a child whose compiler is killed ends."""
 import os, re, resource, subprocess, sys, tempfile, time
 from concurrent.futures import ThreadPoolExecutor
 resource.setrlimit(resource.RLIMIT_CPU, (20, resource.getrlimit(resource.RLIMIT_CPU)[1]))
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 D, cc = f'{ROOT}/tests/procmac', os.path.abspath(sys.argv[1])
+REAL = ['--std', 'real'] + os.environ.get('REAL_ARGS', '').split() # `REAL_ARGS=--rust-src DIR`
 cases = sys.argv[2:] or sorted(f for f in os.listdir(D) if f.endswith('.rs'))
 SO = "dylib" if sys.platform == "darwin" else "so"
 RUSTC = ['rustc', '--edition', '2021', '-A', 'warnings', '-C', 'debug-assertions=on']
@@ -50,8 +51,11 @@ def one(name):
     for f, _, t in macs:
         e = build(f[:-3], t, d, 'program' if ours else 'both')
         if e: return f'{name}: {f}: {e[:600]}'
+        if not ours:
+            r = run([cc, *REAL, '--edition', '2021', '--crate-type', 'proc-macro', f'{f}', '-o', f'{f[:-3]}.real'], d)
+            if r[0]: return f'{name}: {f} with the real std: {r[2][:600]}'
     outs = []
-    for mode in (['0'] if not ours else []) + ['1', '8'] + (['4h'] if not ours else []):
+    for mode in (['0'] if not ours else []) + ['1', '8'] + (['4h', '4r'] if not ours else []):
         rustc = mode == '0'
         for f, deps, t in parts:
             if f == 'env' or any(f == m[0] for m in macs): continue
@@ -59,8 +63,8 @@ def one(name):
             ex = []
             for x in deps:
                 u, _, c = x.partition('='); c = c or u; mac = any(c + '.rs' == m[0] for m in macs)
-                ex += ['--extern', f'{u}=' + (f'lib{c}.{SO}' if mac and mode in '04h' else f'{c}.mac' if mac else f'lib{c}{mode}.rlib')]
-            r, o, e = run((RUSTC if rustc else [cc, '-j', mode[0]]) + [f] + ex + ['--crate-name', n] + (['-L', '.', '-o', 'main' + mode] if f == 'main.rs' else ['--crate-type', 'lib', '-o', f'lib{n}{mode}.rlib']), d, env)
+                ex += ['--extern', f'{u}=' + (f'lib{c}.{SO}' if mac and mode in '04h' else f'{c}.real' if mac and mode == '4r' else f'{c}.mac' if mac else f'lib{c}{mode}.rlib')]
+            r, o, e = run((RUSTC if rustc else [cc, '-j', mode[0]] + REAL * (mode == '4r')) + [f] + ex + ['--crate-name', n] + (['-L', '.', '-o', 'main' + mode] if f == 'main.rs' else ['--crate-type', 'lib', '-o', f'lib{n}{mode}.rlib']), d, env)
             want = [(i + 1, l.split('//~', 1)[1].strip()) for i, l in enumerate(t.splitlines()) if '//~' in l]
             if want:
                 if r == 0: return f'{name}, -j {mode}: {f} accepted'
