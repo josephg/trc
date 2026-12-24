@@ -1043,7 +1043,7 @@ impl<'g> X<'g> {
     fn keep(&mut self) { /* the last call may be in a macro of a library */ if self.g.mine(self.g.srcpos(self.call)) { self.base = self.pos; } }
     /// Forgets all expansions.
     #[inline]
-    pub fn reset(&mut self) { if self.g.lint.on && self.pos != self.base { self.keep(); } self.pos = self.base; self.depth = 0; self.home.set((NONE, false)); self.notes.clear(); if !self.locals.is_empty() { self.locals.clear(); self.home_of.clear(); } }
+    pub fn reset(&mut self) { if self.g.lint.keeps() && self.pos != self.base { self.keep(); } self.pos = self.base; self.depth = 0; self.home.set((NONE, false)); self.notes.clear(); if !self.locals.is_empty() { self.locals.clear(); self.home_of.clear(); } }
 
     /// The macro in `locals` that the context at `c` is of, or `GLOBAL`.
     #[inline]
