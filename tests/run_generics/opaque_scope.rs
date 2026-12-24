@@ -23,3 +23,7 @@ fn main() {
     println!("{} {}", 7u8.later()(), num().later()());
     println!("{} {}", num().kind(), 1i32.kind());
 }
+// Nobody can call this, but it says what the type is.
+trait Never {}
+type Vain<'a> where &'a (): Never = impl Sized + 'a;
+#[define_opaque(Vain)] pub fn vain<'a>() -> Vain<'a> where &'a (): Never { || {} }

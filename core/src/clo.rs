@@ -501,6 +501,16 @@ impl Fx<'_> {
     pub(super) fn has_clo(&self) -> bool { matches!(self.t() & 63, k::LC | k::NTO | k::MACID) || matches!(self.t(), x if x == kw(s::UNSAFE) || x == kw(s::IF) || x == kw(s::MATCH)) || self.at_clo() }
     #[inline]
     pub(super) fn at_clo(&self) -> bool { let t = self.t(); if matches!(t & 63, k::LP | k::AND | k::ANDAND) { return self.at_clo_in(self.p); } t == k::OR || t == k::OROR || t & 63 == k::KW && (t == kw(s::MOVE) || t == kw(s::CONST) && self.const_clo(self.p) || self.async_clo(self.p)) }
+    /// Is the cursor at `(.., |x| ..)`? The first element of a tuple is seen by `has_clo`.
+    #[inline]
+    pub(super) fn holds_clo(&self) -> bool { self.t() & 63 == k::LP && self.tuple_has_clo() }
+    #[cold]
+    fn tuple_has_clo(&self) -> bool {
+        let end = self.p + (self.t() >> 6);
+        let mut q = self.p;
+        while q < end { if self.at_clo_in(q + 1) { return true; } q = self.comma(q + 1, end); }
+        false
+    }
     fn const_clo(&self, q: u32) -> bool { matches!(self.g.tok(q + 1), x if x == k::OR || x == k::OROR || x == kw(s::MOVE)) }
     /// The same for the token at `q`, in any number of parentheses and behind `&`.
     #[inline(never)]
