@@ -72,10 +72,10 @@ impl G {
             if b.tr & BIND != 0 { continue; }
             if self.traits[b.tr as usize].state == 0 { crate::trait_bounds(self, b.tr as usize); }
             let x = self.traits[b.tr as usize];
-            let object = x.ns != 0 && { let me = self.trargs(b.tr, &b.args)[0]; mods(me) == 0 && matches!(self.tys[me as usize], Tk::Dyn(..)) };
+            let object = || { let me = self.trargs(b.tr, &b.args)[0]; mods(me) == 0 && matches!(self.tys[me as usize], Tk::Dyn(..)) };
             for s in self.bounds.slice(x.b0 as usize, x.ns as usize) {
                 // A type told by means of `Self` is written in the type of the object, see `check_shape`.
-                if object && s.tr & BIND != 0 && self.names_self(b.tr, self.pair(s.args).1, false) { continue; }
+                if s.tr & BIND != 0 && object() && self.names_self(b.tr, self.pair(s.args).1, false) { continue; }
                 let b = Bound { tr: s.tr, args: self.subst(s.args, self.trargs(b.tr, &b.args)) }; if !out.contains(&b) { out.push(b); }
             }
         }
