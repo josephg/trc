@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""largefuzz.py --cc COMPILER [-n PROGRAMS] [-s SEED] [-j JOBS] [-t TARGET] [--show SEED]
+"""largefuzz.py --cc COMPILER [-n PROGRAMS] [-s SEED] [-j JOBS] [-t TARGET] [--ways] [--show SEED]
 Random programs that pass arrays of a few hundred bytes around: filled with one value, copied, changed after or before, from a constant, in structs, unions and boxes,
 through fns by value that change what they get, in loops and branches. An optimiser that saves copies must not be seen. What is expected is what rustc's program prints."""
 import argparse, os, random, re, subprocess, sys, tempfile
@@ -80,6 +80,100 @@ class Gen:
         return '\n'.join(out) + f'\nfn main() {{\n{calls}\n}}\n'
 
 
+WAYS = '''#![allow(unused)]
+type A = [u64; 12];
+#[derive(Clone, PartialEq, Debug)] struct B { a: A, tag: u64 }
+#[inline(never)] fn touch(a: &mut A, x: u64) { for (i, v) in a.iter_mut().enumerate() { *v = v.wrapping_mul(3).wrapping_add(x).wrapping_add(i as u64); } }
+fn soft(mut a: A, x: u64) -> A { let v = &mut a[(x % 12) as usize]; *v = v.wrapping_add(x); a }
+fn sum(a: &A) -> u64 { a.iter().fold(7, |s, v| s.wrapping_mul(31).wrapping_add(*v)) }
+struct Show<'a>(&'a A); impl Drop for Show<'_> { fn drop(&mut self) { println!("  drop {}", sum(self.0)); } }
+fn show(x: Result<A, u64>) { match x { Ok(a) => println!("ok {:?}", a), Err(e) => println!("err {e}") } }
+'''
+
+
+class Way:
+    """A fn that makes several arrays and gives back one of them on each of several ways, while something with a `Drop` may still look at another."""
+    def __init__(self, rng, number):
+        self.rng, self.lines, self.names, self.count = rng, [], [], 0
+        self.kind = rng.choice(["A", "A", "A", "Result<A, u64>", "Option<A>", "B"])
+        self.block(1, 0)
+        self.end(1)
+        attribute = rng.choice(["", "#[inline(never)] "])
+        self.text = f"{attribute}fn f{number}(c: u64) -> {self.kind} {{\n" + "\n".join(self.lines) + "\n}\n"
+
+    def put(self, level, text):
+        self.lines.append("    " * level + text)
+
+    def value(self, leave=False):
+        r = self.rng
+        if self.names and r.random() < (0.9 if leave else 0.4):
+            name = r.choice(self.names)
+            return r.choice([name, name, name, f"soft({name}, c)", f"soft({name}, sum(&{r.choice(self.names)}))"])
+        return f"[{r.randrange(9)}; 12]"
+
+    def end(self, level, leave=""):
+        r, value = self.rng, self.value(True)
+        if self.kind == "B":
+            text = f"B {{ a: {value}, tag: c }}"
+        elif self.kind == "A":
+            text = value
+        elif r.random() < 0.3:
+            text = "None" if self.kind[0] == "O" else f"Err({r.randrange(99)})"
+        else:
+            text = f"{'Some' if self.kind[0] == 'O' else 'Ok'}({value})"
+        self.put(level, f"return {text};" if leave else text)
+
+    def block(self, level, depth):
+        r, before = self.rng, len(self.names)
+        for _ in range(r.randrange(2, 6 - depth)):
+            pick = r.random()
+            if pick < 0.35 or not self.names:
+                self.count += 1
+                self.put(level, f"let mut v{self.count}: A = {self.value()};")
+                self.names.append(f"v{self.count}")
+            elif pick < 0.55:
+                amount = r.choice(["c", "5", f"sum(&{r.choice(self.names)})"])
+                self.put(level, f"{{ let x = {amount}; touch(&mut {r.choice(self.names)}, x); }}")
+            elif pick < 0.65:
+                self.put(level, f"{r.choice(self.names)} = {self.value()};")
+            elif pick < 0.75:
+                self.put(level, f"println!(\"  {{}}\", sum(&{r.choice(self.names)}));")
+            elif depth < 3:
+                self.nested(level, depth)
+        if depth:
+            del self.names[before:]
+
+    def nested(self, level, depth):
+        r = self.rng
+        head = r.choice([f"if c % {r.randrange(2, 5)} == {r.randrange(2)} {{", f"for i in 0..c % 4 {{", "{"])
+        self.put(level, head)
+        guard = r.random() < 0.4
+        if guard:
+            name = r.choice(self.names)
+            self.put(level + 1, f"let copy = {name}; let s = Show(&copy);" if r.random() < 0.2 else f"let s = Show(&{name});")
+            saved, self.names = self.names, [n for n in self.names if n != name]
+        inner = len(self.names)
+        self.block(level + 1, depth + 1)
+        if r.random() < 0.5:
+            self.put(level + 1, f"if c % {r.randrange(2, 5)} == {r.randrange(2)} {{")
+            self.end(level + 2, "return")
+            self.put(level + 1, "}")
+        if guard:
+            self.names = saved
+        self.put(level, "}")
+
+
+class Ways:
+    def __init__(self, seed):
+        self.seed = seed
+
+    def program(self):
+        rng = random.Random(self.seed)
+        fns = [Way(rng, i) for i in range(60)]
+        calls = [f'    for c in 0..8 {{ println!("f{i} {{c}} {{:?}}", f{i}(c)); }}' for i in range(len(fns))]
+        return WAYS + ''.join(f.text for f in fns) + 'fn main() {\n' + '\n'.join(calls) + '\n}\n'
+
+
 def run(command, seconds=60):
     try:
         r = subprocess.run(command, capture_output=True, timeout=seconds)
@@ -92,7 +186,7 @@ def one(a, seed):
     with tempfile.TemporaryDirectory(prefix='largefuzz') as tmp:
         src = f'{tmp}/a.rs'
         with open(src, 'w') as f:
-            f.write(Gen(seed).program())
+            f.write(a.gen(seed).program())
         target = ['--target', a.t] if a.t else []
         start = ['wasmtime'] if 'wasm' in a.t else []
         if (r := run(['rustc', '--edition', '2021', '-O', *target, src, '-o', f'{tmp}/r'])) and r[0]:
@@ -111,10 +205,11 @@ def one(a, seed):
 def main():
     p = argparse.ArgumentParser()
     p.add_argument('--cc'); p.add_argument('-n', type=int, default=100); p.add_argument('-s', type=int, default=0); p.add_argument('-j', type=int, default=os.cpu_count())
-    p.add_argument('-t', default=''); p.add_argument('--show', type=int)
+    p.add_argument('-t', default=''); p.add_argument('--show', type=int); p.add_argument('--ways', action='store_true', help='several values, each given back on a way of its own')
     a = p.parse_args()
+    a.gen = Ways if a.ways else Gen
     if a.show is not None:
-        return print(Gen(a.show).program())
+        return print(a.gen(a.show).program())
     count = dict(ok=0, bad=0, FAIL=0)
     with ThreadPoolExecutor(a.j) as pool:
         for seed, (kind, text) in zip(range(a.s, a.s + a.n), pool.map(lambda s: one(a, s), range(a.s, a.s + a.n))):

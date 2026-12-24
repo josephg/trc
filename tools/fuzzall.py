@@ -31,7 +31,7 @@ MODES = [(f'dropfuzz {m}'.strip(), f'P/dropfuzz.py --cc CC -j 1 -n N -s S --tmp 
   + [('macrofuzz', 'P/macrofuzz.py --cc CC -j 1 -n N -s S --tmp TMP', 40, counts(['ok'], ['FAIL'])),
      ('laterfuzz', 'P/laterfuzz.py --cc CC -j 1 -n N -s S --tmp TMP', 20, counts(['ok'], ['DIFF', 'COMPILE'])),
      ('regfuzz', 'P/regfuzz.py --cc CC -j 1 -n N -s S', 40, REG), ('numfuzz', 'P/numfuzz.py CC -j 1 -n N -s S', 10, OKBAD), ('checkfuzz', 'P/checkfuzz.py CC -j 1 -n N -s S --tmp TMP', 8, OKBAD), ('lockfuzz', 'P/lockfuzz.py CC -j 1 -n N -s S --tmp TMP', 4, OKBAD), ('loopfuzz', 'P/loopfuzz.py --cc CC -j 1 -n N -s S', 20, LOOP),
-     ('largefuzz', 'P/largefuzz.py --cc CC -j 1 -n N -s S', 30, counts(['ok'], ['FAIL'])), ('ptrfuzz', 'P/ptrfuzz.py --cc CC -j 1 -n N -s S --tmp TMP', 60, counts(['ok', 'stopped'], ['DIFF', 'REJECTED']))] \
+     ('largefuzz', 'P/largefuzz.py --cc CC -j 1 -n N -s S', 30, counts(['ok'], ['FAIL'])), ('largefuzz --ways', 'P/largefuzz.py --cc CC -j 1 -n N -s S --ways', 10, counts(['ok'], ['FAIL'])), ('ptrfuzz', 'P/ptrfuzz.py --cc CC -j 1 -n N -s S --tmp TMP', 60, counts(['ok', 'stopped'], ['DIFF', 'REJECTED']))] \
   + [(f'layfuzz {m}'.strip(), f'P/layfuzz.py --cc CC -j 1 -n N -s S --tmp TMP {m}', 10, lay) for m in ('', '--sizes', '--words', '--simd')] \
   + [(f'latefuzz {m}'.strip(), f'P/latefuzz.py CC -j 1 -n N -s S {m}', 30, LATE) for m in ('', '-g', '-d')] \
   + [(f'filefuzz {m}'.strip(), f'P/filefuzz.py --cc CC -j 1 -n N -s S -t 200 --tmp TMP {m}', 60, FILE) for m in ('', '--flat', '--vis', '--gen MINIGEN')] \
