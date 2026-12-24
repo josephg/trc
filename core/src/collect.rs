@@ -346,7 +346,20 @@ impl<'g> Collect<'g> {
     /// At the `{` of a body, not of a generic argument?
     fn at_body(&self) -> bool { self.t() & 63 == k::LC && !matches!(self.g.tok(self.p + (self.t() >> 6) + 1) & 63, k::COMMA | k::GT | k::SHR) }
     fn skip_where(&mut self) { if self.t() == kw(s::WHERE) { while !self.at_body() && self.t() & 63 != k::SEMI { if self.t() == k::EOF { fail(self.p, "expected `{`"); } if self.t() & 63 == k::LC { self.skip_group(); continue; } if matches!(self.t() & 63, k::LP | k::LB) { self.p += self.t() >> 6; } self.p += 1; } } }
-    fn skip_to_semi(&mut self) { loop { match self.t() & 63 { k::SEMI => break, k::LP | k::LB | k::LC => self.skip_group(), k::EOF => fail(self.p, "expected `;`"), _ => self.p += 1 } } self.p += 1; }
+    fn skip_to_semi(&mut self) { let from = self.p; loop { match self.t() & 63 { k::SEMI => break, k::LP | k::LB | k::LC => self.skip_group(), k::EOF => self.endless(from), _ => self.p += 1 } } self.p += 1; }
+    /// There is no `;` from `from` on: it is missing where the next line starts another item.
+    #[cold]
+    fn endless(&self, from: u32) -> ! {
+        let g = self.g;
+        let mut q = from;
+        while q < self.p {
+            let t = g.tok(q);
+            if matches!(t & 63, k::LP | k::LB | k::LC) { q += t >> 6; }
+            else if q > from && t & 63 == k::KW && matches!(t >> 6, s::CONST | s::ENUM | s::EXTERN | s::FN | s::IMPL | s::LET | s::MOD | s::PUB | s::STATIC | s::STRUCT | s::TRAIT | s::TYPE | s::USE) && g.place(q - 1).0 != g.place(q).0 { fail(q - 1, "expected `;`"); }
+            q += 1;
+        }
+        fail(self.p, "expected `;`")
+    }
     /// Reads items up to `end`. A module is an item that starts at its `{` and one that ends at its `}`: chunks may begin and end within.
     fn items(&mut self, end: u32) { while self.p < end { if self.t() == k::RC { self.leave(); } else { self.item(); } } }
     fn leave(&mut self) {

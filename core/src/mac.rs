@@ -1998,7 +1998,7 @@ impl G {
         // What is missing at the end of a line, or of the file, is behind what is there.
         if q < X0 && q > 1 && q >= self.base.tok + 2 {
             let more = matches!(self.tok(q) & 63, k::COMMA | k::COLON | k::EQ | k::FATARROW | k::DOT | k::RP | k::RB);
-            let ends = self.tok(q) & 63 == k::EOF || !more && (e.msg == "expected `;`" || e.msg.starts_with("expected `;` or")) && self.place(q - 1).0 != self.place(q).0;
+            let ends = self.tok(q) & 63 == k::EOF || !more && (e.msg == "expected `;`" || e.msg == "expected `,`" || e.msg.starts_with("expected `;` or")) && self.place(q - 1).0 != self.place(q).0;
             if ends { e.tok = q - 1; }
             return;
         }
@@ -2016,11 +2016,13 @@ impl G {
             if open == 0 || !self.mine(open) { q = call; continue; }
             let mut m = define(self, 0, open, GLOBAL, 0);
             let start = c - 2 * m.ctxs.iter().position(|x| *x == self.sidew(c)).unwrap() as u32;
-            let nth = q - start - 2 * m.ctxs.len() as u32;
+            let nth = q.wrapping_sub(start + 2 * m.ctxs.len() as u32);
             m.ctxs.clear();
             let (s, e) = X::new(self).expand(&m, call, call + 2);
             // Its own brackets are only known by what is next to them.
-            q = (s + nth..e).map(|i| self.sidew(i)).find(|w| w & CTX == 0).unwrap_or(call);
+            q = if nth < e - s { (s + nth..e).map(|i| self.sidew(i)).find(|w| w & CTX == 0).unwrap_or(call) }
+            // Another macro has it from there as an argument: the first that looks the same.
+            else { (s..e).filter(|i| self.tok(*i) == self.tok(q)).map(|i| self.sidew(i)).find(|w| w & CTX == 0 && *w > open).unwrap_or(call) };
         }
         q
     }

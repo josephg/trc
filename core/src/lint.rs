@@ -147,7 +147,7 @@ impl crate::fx::Fx<'_> {
             .or_else(|| f.filter(|f| *f >= NBF && crate::collect::fn_attr(g, *f, "must_use").is_some()).map(|f| format!("unused return value of `{}` that must be used", g.name(g.fns[f as usize].name))));
         let a = begins(g, z);
         let what = what.or_else(|| if matches!(g.tok(z) & 63, k::RC) { None } else { operation(g, a, z) }.map(|o| format!("unused {o} that must be used")));
-        if let Some(m) = what { self.lnt.as_mut().unwrap().unused.push((a, m)); }
+        if let Some(m) = what { self.lnt.as_mut().unwrap().unused.push((g.srcpos(a), m)); }
     }
     /// Is the type `t` one whose values must be used? Says what it is.
     fn needs_use(&self, t: Ty) -> Option<String> {

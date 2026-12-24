@@ -2243,10 +2243,10 @@ impl G {
         }
     }
     pub fn skip_angles(&self, mut q: u32) -> u32 {
-        let mut d = 0;
+        let (mut d, open) = (0, q);
         loop {
             let t = self.tok(q);
-            match t & 63 { k::LT => d += 1, k::GT => d -= 1, k::SHR => d -= 2, k::GE | k::SHREQ => { d -= if t == k::GE { 1 } else { 2 }; if d <= 0 { return q; } } k::SHL => d += 2, k::LP | k::LB | k::LC => q += t >> 6, k::EOF | k::SEMI | k::RC => fail(q, "expected `>`"), _ => {} }
+            match t & 63 { k::LT => d += 1, k::GT => d -= 1, k::SHR => d -= 2, k::GE | k::SHREQ => { d -= if t == k::GE { 1 } else { 2 }; if d <= 0 { return q; } } k::SHL => d += 2, k::LP | k::LB | k::LC => q += t >> 6, k::EOF | k::SEMI | k::RC => fail(open, "expected `>`"), _ => {} }
             q += 1;
             if d <= 0 { return q; }
         }

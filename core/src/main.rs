@@ -293,6 +293,14 @@ fn derived_bounds(g: &'static G, from: usize) {
         if let Some(f) = f { (f.b0, f.nb) = (b0, b.len() as u16); }
     }
 }
+/// Is `name` in a `derive_const` of `a`?
+#[cold]
+fn derived_const(g: &G, a: &glob::Adt, name: &str) -> bool {
+    use lex::k;
+    let mut q = a.tok - 1;
+    while q > 1 && !matches!(g.tok(q) & 63, k::RC | k::SEMI | k::EOF) { q -= 1; if g.tok(q) == lex::tok(k::IDENT, lex::s::DERIVE_CONST) { return (q + 2..q + 1 + (g.tok(q + 1) >> 6)).any(|i| g.tok(i) & 63 == k::IDENT && g.name(g.tok(i) >> 6) == name); } }
+    false
+}
 /// What is derived must hold for every field.
 fn derived_fields(g: &'static G, fx: &mut fx::Fx, from: usize) {
     for i in from..g.timpls.len() {
@@ -309,7 +317,10 @@ fn derived_fields(g: &'static G, fx: &mut fx::Fx, from: usize) {
             let up = g.lang[DERIVES[*k].1 as usize];
             fx.demand(up, if g.traits[up as usize].np == 1 { ty } else { g.intern_tuple(&[ty, ty]) }, attr::name_at(g, a));
         }
-        attr::each_field(g, a, false, |f| { let t = fx.nz(g.subst(f.ty, l)); fx.demand(im.tr, if np == 1 { t } else { g.intern_tuple(&[t, t]) }, a.tok - 1); if a.repr & attr::PACKED != 0 && im.tr != g.lang[La::DEFAULT as usize] { fx.demand(COPY, t, a.tok - 1); } });
+        let konst = g.feat(mac::DERIVEC) && !g.in_lib(*g.root) && derived_const(g, a, DERIVES[bit].0);
+        attr::each_field(g, a, false, |f| { let t = fx.nz(g.subst(f.ty, l));
+            if konst && g.adt(t).is_some() && g.select(im.tr, if np == 1 { t } else { g.intern_tuple(&[t, t]) }, 0).is_some_and(|x| (x.im as usize) < g.timpls.len() && !g.timpls[x.im as usize].konst) { fail(a.tok - 1, format!("cannot call the non-const `{}` of `{}` in constant functions", DERIVES[bit].0, g.tyname(t))); }
+            fx.demand(im.tr, if np == 1 { t } else { g.intern_tuple(&[t, t]) }, a.tok - 1); if a.repr & attr::PACKED != 0 && im.tr != g.lang[La::DEFAULT as usize] { fx.demand(COPY, t, a.tok - 1); } });
     }
 }
 static DUMP: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var_os("DUMP").is_some());
