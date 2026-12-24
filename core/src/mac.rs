@@ -1769,6 +1769,19 @@ impl X<'_> {
         }
         if dk(r) == d::MACRO { Some(g.mac_of(di(r))) } else { None }
     }
+    /// `named` has not found the name at `q`: may an import here give it later, or is it certain that there is none?
+    #[cold]
+    pub fn may_import(&self, q: u32) -> bool {
+        let (g, mut m) = (self.g, self.module);
+        if g.mac.last.load(Relaxed) { return false; }
+        // Before the first ones are entered nobody knows.
+        if g.imports.len() == 0 { return true; }
+        loop {
+            if (0..g.imports.len()).any(|i| g.imports[i].module == m && g.imports[i].name == g.tok(q) >> 6) { return true; }
+            if !g.modules[m as usize].block { return false; }
+            m = g.modules[m as usize].parent;
+        }
+    }
     /// What an argument of `concat_bytes!` at `q` adds to `out`; `inner`: an element of an array in there. Returns the token behind.
     #[cold]
     fn bytes(&mut self, q: u32, inner: bool, out: &mut Vec<u8>) -> u32 {

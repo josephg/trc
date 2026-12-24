@@ -100,6 +100,11 @@ pub fn on_top(g: &G, p: u32) -> bool {
     while q < p && g.tok(q) == k::HASH && g.tok(q + 1) == k::BANG { q += 3 + (g.tok(q + 2) >> 6); if p < q { return true; } }
     false
 }
+/// Attributes that are macros of the library, so an import may hide them, `use tokio::test;`: their bits in `Shared::shadow`, behind those of derives.
+pub const TESTS: [(&str, u32); 2] = [("test", 1 << 30), ("bench", 1 << 31)];
+/// Is the attribute at `p` one of those, and a foreign macro has its name?
+#[cold]
+pub fn hidden(g: &G, p: u32) -> bool { g.tok(p) & 63 == k::IDENT && g.tok(p - 1) != k::PATH && g.tok(p + 1) != k::PATH && TESTS.iter().any(|x| *g.mac.shadow & x.1 != 0 && x.0 == g.name(g.tok(p) >> 6)) }
 /// The attribute at `p`, which ends before `end`, and to which something stays that no `cfg` cut out.
 #[cold]
 #[inline(never)]
@@ -127,6 +132,11 @@ pub fn other(g: &G, p: u32, end: u32, r: &mut u32) {
         if *g.mac.procs { *r |= PROC; return; }
         refuse(g, end, p, format!("cannot find `{n}`, of which an attribute is used here")); return;
     }
+    if *g.mac.shadow != 0 && hidden(g, p) { *r |= PROC; return; }
+    plain(g, p, end, n, r)
+}
+/// The same for one of the language, `n`, or of a macro.
+pub fn plain(g: &G, p: u32, end: u32, n: &str, r: &mut u32) {
     form(g, p, end, n);
     // Bodies of other crates were checked when they were compiled.
     let lib = crate::inside() || !g.own(p);

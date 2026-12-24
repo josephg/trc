@@ -239,14 +239,15 @@ pub fn attr(g: &G, p: u32, end: u32, r: &mut u32) {
         s::DERIVE | s::DERIVE_CONST => { attr::placed(g, p, end, attr::ADTS); let mut q = p + 1; while q + 2 < end {
             q += 1;
             if g.tok(q) == k::COMMA || *r & OFF != 0 { continue; }
+            let mut lib = false;
             if g.tok(q) == k::PATH || g.tok(q + 1) == k::PATH {
                 const AT: [(&str, &str); 10] = [("marker", "ConstParamTy"), ("clone", "Clone"), ("marker", "Copy"), ("cmp", "PartialEq"), ("cmp", "Eq"), ("cmp", "PartialOrd"), ("cmp", "Ord"), ("hash", "Hash"), ("default", "Default"), ("fmt", "Debug")];
-                match attr::lib_path(g, q, end - 1) { Some((e, m)) if AT.iter().any(|x| x.1 == g.name(g.tok(e) >> 6) && (x.0 == m || m.starts_with("prelude::"))) => q = e, _ if *g.mac.procs => { *r |= PROC; while g.tok(q + 1) & 63 != k::COMMA && q + 2 < end { q += 1; } continue; } _ => { while g.tok(q) == k::PATH || g.tok(q + 1) == k::PATH { q += 1; } no_derive(g, q) } }
+                match attr::lib_path(g, q, end - 1) { Some((e, m)) if AT.iter().any(|x| x.1 == g.name(g.tok(e) >> 6) && (x.0 == m || m.starts_with("prelude::"))) => (q, lib) = (e, true), _ if *g.mac.procs => { *r |= PROC; while g.tok(q + 1) & 63 != k::COMMA && q + 2 < end { q += 1; } continue; } _ => { while g.tok(q) == k::PATH || g.tok(q + 1) == k::PATH { q += 1; } no_derive(g, q) } }
             }
             let t = g.tok(q);
             let bit = match (t & 63 == k::IDENT).then(|| derive_bit(g, t >> 6)).flatten() { Some(i) => i, None if t & 63 == k::IDENT && g.name(t >> 6) == "ConstParamTy" => continue, None if *g.mac.procs && t & 63 == k::IDENT => { *r |= PROC; continue; } _ => no_derive(g, q) };
             // It may be a foreign one with the same name.
-            if *g.mac.shadow >> bit & 1 != 0 { *r |= PROC; continue; }
+            if !lib && *g.mac.shadow >> bit & 1 != 0 { *r |= PROC; continue; }
             if *r >> bit & 1 != 0 { fail(q, format!("conflicting implementations of trait `{}`: it is derived twice", g.name(t >> 6))); }
             *r |= 1 << bit;
         } }
@@ -383,6 +384,7 @@ impl<'g> Collect<'g> {
         if flags & PROC != 0 {
             if self.x.is_none() { self.p = self.g.skip_item(start); return self.hole(first, false); }
             match self.foreign(first, start, &mut |c, e| c.items(e)) { Foreign::Done => return, Foreign::Later => { self.p = self.g.skip_item(start); return self.hole(first, false); } Foreign::Rest(b) => flags |= b }
+            if flags & OFF != 0 { self.p = self.g.skip_item(start); return; }
         }
         let vis = self.vis();
         let g = self.g;
@@ -1164,7 +1166,7 @@ impl<'g> Collect<'g> {
                     let at = name(q, n);
                     let bit = if at == q { derive_bit(g, g.tok(q) >> 6) } else { None };
                     if bit.is_none_or(|b| *g.mac.shadow >> b & 1 != 0) && !(at == q && g.name(g.tok(q) >> 6) == "ConstParamTy") {
-                        match (x.named(q, at), bit) { (Some(m), _) if m.native == crate::mac::Native::Derive => ds.push((i, at, m)), (None, Some(b)) => bits |= 1 << b, _ => { lost.get_or_insert((i, at, "derive macro")); } }
+                        match (x.named(q, at), bit) { (Some(m), _) if m.native == crate::mac::Native::Derive => ds.push((i, at, m)), (m, Some(b)) if m.is_some() || !x.may_import(q) => bits |= 1 << b, _ => { lost.get_or_insert((i, at, "derive macro")); } }
                     }
                 }
                 q = n + 1;
@@ -1186,7 +1188,13 @@ impl<'g> Collect<'g> {
             if r & PROC == 0 { continue; }
             let q = name(a, e);
             if q == a && ds.iter().any(|d| g.is_helper(d.2, g.name(g.tok(a) >> 6))) { continue; }
-            match x.named(a, q) { Some(m) if m.native == crate::mac::Native::Attribute => am = Some((i, a, q, e, m)), _ => { if lost.is_none_or(|x| x.0 > i) { lost = Some((i, q, "attribute")); } } }
+            match x.named(a, q) { Some(m) if m.native == crate::mac::Native::Attribute => am = Some((i, a, q, e, m)), m if attr::hidden(g, a) && (m.is_some() || !x.may_import(a)) => {
+                // That of the library.
+                let mut r = 0;
+                attr::plain(g, a, e, g.name(g.tok(a) >> 6), &mut r);
+                if r & OFF != 0 { self.p = start; return Foreign::Rest(OFF); }
+                continue;
+            } _ => { if lost.is_none_or(|x| x.0 > i) { lost = Some((i, q, "attribute")); } } }
             break;
         }
         let n = am.as_ref().map_or(l.len(), |x| x.0);

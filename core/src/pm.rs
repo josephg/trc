@@ -86,7 +86,7 @@ impl G {
             let d = self.mac.defs[i];
             if !d.native.foreign() { continue; }
             let m = self.mac_of(i);
-            if d.native == Native::Attribute { self.mac.attrs.get_mut().push(self.name(d.name).into()); }
+            if d.native == Native::Attribute { self.mac.attrs.get_mut().push(self.name(d.name).into()); *self.mac.shadow.get_mut() |= crate::attr::TESTS.iter().find(|x| x.0 == self.name(d.name)).map_or(0, |x| x.1); }
             if d.native == Native::Derive { *self.mac.shadow.get_mut() |= crate::collect::derive_bit(self, d.name).map_or(0, |b| 1 << b); }
             self.mac.helpers.get_mut().extend(parts(self, m)[1].split(' ').filter(|h| !h.is_empty()).map(|h| h.to_string()));
         }
