@@ -71,8 +71,8 @@ impl Macro {
 /// How `Out::Var` puts its fragment: within the arguments of another macro (then it stays recognisable), no brackets needed,
 /// where a statement may start, always in brackets.
 const INARG: u32 = 1; const SAFE: u32 = 2; const STMT: u32 = 4; const WRAP: u32 = 8;
-/// Before a comparison; where rustc never takes one.
-const CMP: u32 = 16; const UNFIT: u32 = 32;
+/// Before a comparison; where rustc never takes one; before a `;`.
+const CMP: u32 = 16; const UNFIT: u32 = 32; const ENDED: u32 = 64;
 
 /// Is `p` in module or block `m`, and in no other module in that? Yes if that is not known, as for a module with a file of its own.
 #[cold]
@@ -945,6 +945,7 @@ impl Def_<'_> {
             let mut m2 = mode;
             if a & !BEFORE == 0 && b & !BEHIND == 0 { m2 |= SAFE; }
             if a & START != 0 { m2 |= STMT; }
+            if b != !0 && b & m(&[k::SEMI]) != 0 { m2 |= ENDED; }
             if match self.arm.vars[v as usize].kind { fr::TY | fr::PATH => b != !0 && (b & m(&[k::LT, k::SHL, k::PATH]) != 0 || b & m(&[k::LC]) != 0 && a & m(&[k::SEMI, k::LC, k::RC]) == 0 /* no struct literal, unless as a statement */), fr::EXPR | fr::EXPR21 | fr::LITERAL => b & m(&[k::DOT, k::LP, k::LB]) != 0, fr::BLOCK => b != !0 && b & m(&[k::DOT, k::LP, k::LB]) != 0, fr::PAT | fr::PATP => a & m(&[k::AND, k::ANDAND, k::AT, k::KW]) != 0, _ => false } { m2 |= WRAP; }
             if b != !0 && b & m(&[k::EQEQ, k::NE, k::LT, k::GT, k::LE, k::GE]) != 0 { m2 |= CMP; }
             if self.arm.vars[v as usize].kind == fr::BLOCK && i > 0 && match self.arm.out[i - 1] { Out::Run(s, n) => { let t = self.g.tok(s + n - 1); t == kw(s::UNSAFE) || t == k::COLON && if n > 1 { self.g.tok(s + n - 2) & 63 == k::LIFE } else { i > 1 && matches!(self.arm.out[i - 2], Out::Var(l, _) if self.arm.vars[l as usize].kind == fr::LIFETIME) } } _ => false } || self.arm.vars[v as usize].kind == fr::PATH && b == 1 << k::BANG { m2 |= UNFIT; }
@@ -1619,6 +1620,12 @@ impl<'g> X<'g> {
         let whole = |x: u32| s < e && g.tok(s) & 63 == x && s + (g.tok(s) >> 6) + 1 == e;
         if mode & INARG != 0 { return if raw || whole(k::NTO) { self.copy(s, e) } else { self.wrapped(s, e, if kind == fr::EXPR21 { fr::EXPR } else if kind == fr::PATP { fr::PAT } else { kind }) }; }
         if !raw && self.pos > self.start && g.tok(self.pos - 1) == k::DOT && g.tok(self.pos - 2) != k::DOT2 { fail(s, format!("unexpected token: `{}` metavariable", self.g.frag_name(kind))); }
+        // `$a;` with a macro call in it is one as a statement, which may make several.
+        if mode & (STMT | ENDED) == STMT | ENDED && matches!(kind, fr::EXPR | fr::EXPR21) {
+            let (mut a, mut b) = (s, e);
+            while a < b && g.tok(a) & 63 == k::NTO && a + (g.tok(a) >> 6) + 1 == b { a += 1; b -= 1; }
+            if self.is_call(a, b) { return if a >= X0 { self.flat(a, b, None) } else { self.copy(a, b) }; }
+        }
         if s >= X0 && (s..e).any(|q| g.tok(q) & 63 == k::NTO) {
             if whole(k::NTO) && mode & WRAP != 0 { return self.copy(s, e); }
             if raw || whole(k::NTO) { return self.flat(s, e, None); }
@@ -1627,6 +1634,12 @@ impl<'g> X<'g> {
             let at = self.pos - self.start; self.own1(k::NTO); self.flat(s, e, None); return self.close(at, tok(k::NTC, kind));
         }
         if raw || !self.needs(s, e, kind, mode) { self.copy(s, e) } else { self.wrapped(s, e, kind) }
+    }
+    /// Is `q..e` a macro call and nothing else?
+    fn is_call(&self, mut q: u32, e: u32) -> bool {
+        let g = self.g;
+        while q < e && matches!(g.tok(q) & 63, k::IDENT | k::KW | k::PATH) { q += 1; }
+        q + 2 < e && g.tok(q) & 63 == k::MACID && g.tok(q + 1) == k::BANG && opens(g.tok(q + 2)) && q + 3 + (g.tok(q + 2) >> 6) == e
     }
     /// Must this fragment, no longer an argument of a macro, stay in invisible brackets?
     fn needs(&self, s: u32, e: u32, kind: u32, mode: u32) -> bool {
@@ -1640,10 +1653,10 @@ impl<'g> X<'g> {
                 if mode & (SAFE | STMT) == SAFE { return false; }
                 if t & 63 == k::NTO { let mut q = s; while g.tok(q) & 63 == k::NTO { q += 1; } if blocklike(g.tok(q)) { return true; } }
                 if mode & STMT != 0 {
-                    // `m! {..}` would be a statement by itself.
+                    // `m! {..}` would be a statement by itself, and what it makes statements.
                     let mut q = s;
                     while q < e && matches!(g.tok(q) & 63, k::IDENT | k::KW | k::PATH) { q += 1; }
-                    if q + 2 < e && g.tok(q) & 63 == k::MACID && g.tok(q + 2) & 63 == k::LC && q + 3 + (g.tok(q + 2) >> 6) != e { return true; }
+                    if q + 2 < e && g.tok(q) & 63 == k::MACID && g.tok(q + 2) & 63 == k::LC { return true; }
                 }
                 if blocklike(t) && mode & STMT != 0 { return Skim { g, half: false, eq: false, halfo: false, cmp: false }.block_like(s) != e; }
                 mode & SAFE == 0

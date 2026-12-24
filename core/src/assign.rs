@@ -2,8 +2,8 @@
 //! these are assigned one by one, each place being evaluated just before.
 use super::*;
 
-/// A part of the value on its way: where its place is written, its type, and the variable that holds it.
-struct Leaf { tk: u32, ty: Ty, v: V }
+/// A part of the value on its way: where its place is written, from `tk` to `end`, its type, and the variable that holds it.
+struct Leaf { tk: u32, end: u32, ty: Ty, v: V }
 /// `place`: the value is still elsewhere, and what no part of the pattern takes stays there.
 struct Parts { l: Vec<Leaf>, place: bool }
 
@@ -13,7 +13,24 @@ impl Fx<'_> {
         let end = q + (self.g.tok(q) >> 6);
         if self.g.tok(q) & 63 == k::NTO { let c = if self.g.tok(q + 1) & 63 == k::NTO { q + 1 } else { self.ctor_group(q + 1) }; return if matches!(self.g.tok(q + 1) & 63, k::LP | k::LB) { q + 1 + (self.g.tok(q + 1) >> 6) + 1 == end && self.takes_apart(q + 1) } else { c != 0 && c + (self.g.tok(c) >> 6) + 1 == end && (c != q + 1 || self.takes_apart(c)) }; }
         let t = self.g.tok(q + 1);
-        self.g.tok(q) & 63 != k::LP || q + 1 == end || matches!(t & 63, k::LP | k::LB | k::DOT2) || t == kw(s::UNDERSCORE) || self.has_comma(q + 1, end)
+        self.g.tok(q) & 63 != k::LP || q + 1 == end || matches!(t & 63, k::LP | k::LB | k::DOT2) || t == kw(s::UNDERSCORE) || self.has_comma(q + 1, end) || t & 63 == k::NTO && q + 1 + (t >> 6) + 1 == end && self.takes_apart(q + 1)
+    }
+    /// Is `a..b`, the expansion of a macro, a pattern when something is assigned to it?
+    pub(super) fn apart_in(&self, a: u32, b: u32) -> bool {
+        let t = self.g.tok(a);
+        if t == kw(s::UNDERSCORE) || a == b { return a + 1 == b; }
+        let c = if matches!(t & 63, k::LP | k::LB | k::NTO) { a } else { self.ctor_group(a) };
+        c != 0 && c + (self.g.tok(c) >> 6) + 1 == b && (c != a || self.takes_apart(a))
+    }
+    /// Is `a..b` the path of a unit struct or variant?
+    pub(super) fn unit_at(&mut self, mut a: u32, mut b: u32) -> bool {
+        while self.g.tok(a) & 63 == k::NTO && a + (self.g.tok(a) >> 6) + 1 == b { (a, b) = (a + 1, b - 1); }
+        if a == b || (a..b).any(|q| !matches!(self.g.tok(q) & 63, k::IDENT | k::KW | k::PATH)) || self.g.tok(a) & 63 == k::IDENT && self.scope[(self.g.tok(a) >> 6) as usize] != 0 { return false; }
+        let m = self.mark();
+        self.p = a;
+        let r = matches!(self.path(), P::Def(_, v) if self.p == b && matches!(dk(v), d::CTOR | d::VARIANT) && { let own = self.pty; self.ctor(v, own).3 == 2 });
+        self.rewind(&m);
+        r
     }
     /// The assignment whose left side, a pattern, is at `tk..eq`.
     #[cold]
@@ -41,7 +58,7 @@ impl Fx<'_> {
         for x in out.l {
             self.p = x.tk;
             let pl = self.binary(1, NONE, ND);
-            if !matches!(pl.v(), Var(_) | L(..) | F(..) | Unit) || !matches!(self.t() & 63, k::COMMA | k::RP | k::RB | k::RC | k::NTC) { self.err("invalid left-hand side of assignment"); }
+            if !matches!(pl.v(), Var(_) | L(..) | F(..) | Unit) || self.p != x.end { self.err("invalid left-hand side of assignment"); }
             let pl = self.own(pl);
             let path = if dr { self.path_at(pl) } else { NONE };
             let r = self.pre(E::new(x.ty, x.v));
@@ -79,12 +96,20 @@ impl Fx<'_> {
         let close = |s: &Self, q: u32| q + (s.g.tok(q) >> 6);
         match t & 63 {
             k::NTO if close(self, tk) + 1 == end => { self.p += 1; self.take_apart(e, end - 1, out); self.p = end; }
+            k::MACID | k::IDENT | k::KW | k::PATH if { let q = self.mac_at(); self.g.tok(q) & 63 == k::MACID && close(self, q + 2) + 1 == end } => {
+                let (a, b, _) = self.expand();
+                self.x.depth += 1;
+                self.p = a;
+                self.take_apart(e, b, out);
+                self.x.depth -= 1;
+                self.p = end;
+            }
             k::LP | k::LB if close(self, tk) + 1 == end && self.takes_apart(tk) => {
                 let end = end - 1;
                 self.p += 1;
-                if t & 63 == k::LP && self.p != end && self.t() != k::DOT2 && !self.has_comma(self.p, end) { self.take_apart(e, end, out); self.p = end + 1; return; }
+                if t & 63 == k::LP && self.p != end && !self.is_rest(self.p, end) && !self.has_comma(self.p, end) { self.take_apart(e, end, out); self.p = end + 1; return; }
                 let l = self.parts(end);
-                let rest = l.iter().position(|q| self.g.tok(q.0) == k::DOT2 && q.0 + 1 == q.1);
+                let rest = l.iter().position(|q| self.is_rest(q.0, q.1));
                 if t & 63 == k::LP && rest.is_none() && self.is_var(e.ty()) { let s = self.fresh(l.len() as u32); let t = self.newlt(Lt::Tuple(s, l.len() as u32)); self.unify(e.ty(), t); }
                 self.learn(e.ty());
                 let e = e.typed(self.sh(e.ty()));
@@ -149,7 +174,7 @@ impl Fx<'_> {
                 self.p += 1;
                 let end = end - 1;
                 let l = self.parts(end);
-                let rest = l.iter().position(|q| self.g.tok(q.0) == k::DOT2 && q.0 + 1 == q.1);
+                let rest = l.iter().position(|q| if named { self.g.tok(q.0) == k::DOT2 && q.0 + 1 == q.1 } else { self.is_rest(q.0, q.1) });
                 let given = l.len() as u32 - rest.is_some() as u32;
                 if given > n || given != n && rest.is_none() || named && rest.is_some_and(|r| r + 1 != l.len()) { self.err("the pattern does not have the fields of the type"); }
                 if given == 0 { self.p = end + 1; return; }
@@ -176,11 +201,14 @@ impl Fx<'_> {
             _ => {
                 let e = if self.incl { self.leaf(e) } else { e };
                 let v = if self.dr && self.nd(e.ty()) { self.bind_value(NONE, e) } else { let r = self.rv(e); let v = self.storage(e.ty()); self.assign(E::new(e.ty(), v), r); v };
-                out.l.push(Leaf { tk, ty: e.ty(), v });
+                out.l.push(Leaf { tk, end, ty: e.ty(), v });
                 self.p = end;
             }
         }
     }
+    /// Is the part `a..b` a `..`, also of a macro?
+    #[inline]
+    fn is_rest(&mut self, a: u32, b: u32) -> bool { self.g.tok(a) == k::DOT2 && a + 1 == b || a < b && self.rest_at(a) == b - a }
     /// The bracket after the path at `q`, or 0.
     fn ctor_group(&self, mut q: u32) -> u32 {
         loop {
