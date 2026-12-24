@@ -341,6 +341,8 @@ fn one(exe: &Path, target: &'static Target, src: &Path, bare: bool, (name, editi
     let r = if at.is_empty() { lib.join(place_of_ours(name)) } else { root(&lib, at, name).ok_or_else(|| format!("no `{at}` in `{}`", lib.display()))? };
     c.args(args).arg(r).arg("-o").arg(to).env("STD_ENV_ARCH", target.name.split('-').next().unwrap());
     if std::env::var_os("PRE").is_some() { c.arg("--time"); }
+    // Programs must not differ with it: see tools/precompiled.py.
+    if let Some(n) = std::env::var_os("STD_THREADS") { c.arg("-j").arg(n); }
     // It holds the lock as well, as what it reads from.
     let o = lock.try_clone().and_then(|l| c.stdin(l).output());
     let o = o.map_err(|e| format!("cannot run `{}`: {e}", exe.display()))?;

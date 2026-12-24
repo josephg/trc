@@ -35,7 +35,7 @@ FREEBSD = "x86_64-unknown-freebsd"
 HOST = MAC if sys.platform == "darwin" else LINUX
 
 # A list of tests that is shorter than it was once is a failure. tools/batch.py writes this line anew.
-COUNTS = {'rejects': 3198, 'tests': 1220, 'wasm': 1203, 'cuts': 719}
+COUNTS = {'rejects': 3198, 'tests': 1222, 'wasm': 1205, 'cuts': 719}
 
 ASSERTS = "-O -C debug-assertions=on"
 PLAIN = "-O -C debug-assertions=off"
@@ -255,6 +255,7 @@ class Steps:
             self.add(f"precompiled-{name}", command)
         for name, options in [("", ""), ("-O", PLAIN)]:
             self.add(f"precompiled-realstd{name}", f"tools/precompiled.py -j {self.jobs} {self.compiler} tests/realstd/*.rs -- {options}")
+        self.add("same-image", f"python3 tools/sameimage.py {self.compiler} tests/realstd/{{backtrace_lines,panic_parens,thread_locals}}.rs")
         self.add("std-images", f"python3 tests/std_images.py {self.compiler}")
         self.add("large-frames", f"python3 tests/large_frames.py {self.compiler}")
 

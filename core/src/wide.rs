@@ -163,6 +163,34 @@ impl Fx<'_> {
         };
         self.wjoin(ty, r.0, r.1)
     }
+    /// `a + b` and the carry, both in 64 bits.
+    fn carried(&mut self, a: Ref, b: Ref) -> (Ref, Ref) { let l = self.wbin(op::WADD, a, b); let c = self.bin(op::LT, W, l, b); (l, self.flag(c)) }
+    /// `intrinsics::carrying_mul_add` for `u128`: all 256 bits of `x * y + c + d`, as `(low, high)`. By it numbers are written in base 10, and core's own body, in
+    /// terms of `u128`, takes twice as many instructions. The operands are in memory.
+    pub(super) fn wide_mul(&mut self, base: usize) -> Option<E> {
+        if self.dead || self.args.len() != base + 4 || self.args[base..].iter().any(|a| a.1 < ARGT) { return None; }
+        if self.due() != 0 { self.take_args(base); }
+        let at = [0, 1, 2, 3].map(|i| self.args[base + i].0);
+        self.args.truncate(base);
+        let [x, y, c, d] = at.map(|p| self.halves(E::new(t::U128, L(p, 0))));
+        // Row by row: `x * y + c + d` of 64 bits each is never more than 128 bits.
+        let row = |s: &mut Self, y: Ref, c: (Ref, Ref), d: Ref| {
+            let mut out = [d; 3];
+            for (i, (x, c)) in [(x.0, c.0), (x.1, c.1)].into_iter().enumerate() {
+                let (l, h) = (s.wbin(op::WMUL, x, y), s.umulh(x, y));
+                let (l, k) = s.carried(l, c); let h = s.wbin(op::WADD, h, k);
+                let (l, k) = s.carried(l, out[i]);
+                out[i] = l; out[i + 1] = s.wbin(op::WADD, h, k);
+            }
+            out
+        };
+        let [r0, m, h] = row(self, y.0, c, d.0);
+        let [r1, r2, r3] = row(self, y.1, (m, h), d.1);
+        let ret = self.intern_tuple(&[t::U128, t::U128]);
+        let to = self.memlocal(ret);
+        for (i, (a, b)) in [(r0, r1), (r2, r3)].into_iter().enumerate() { let o = self.g.field_off(ret, i as u32) as u32; self.store(W, to.p, o, a); self.store(W, to.p, o + 8, b); }
+        Some(E::new(ret, M(to.p, 0)))
+    }
     fn sign(&mut self, a: Ref) -> Ref { let z = self.imm(0); self.bin(op::LT, t::I64, a, z) }
     /// Is `a < b`?
     fn wless(&mut self, a: (Ref, Ref), b: (Ref, Ref), sg: bool) -> Ref {
