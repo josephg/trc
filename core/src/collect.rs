@@ -156,9 +156,11 @@ pub fn inner(g: &G, p: u32) -> (u32, u32) { let r = attrs1(g, p, 2, 0); if r.1 &
 /// If the attributes at `q` in a body cut out what is behind them, a statement, an arm, a field or an element: where that ends.
 #[cold]
 pub fn cut_out(g: &G, mut q: u32, mut end: u32) -> Option<u32> {
-    fn one(g: &G, a: u32, r: &mut bool) { if g.tok(a) == tok(k::IDENT, s::CFG_ATTR) { each_cfg_attr(g, a, |a, _| one(g, a, r)); } else if g.tok(a) == tok(k::IDENT, s::CFG) && g.tok(a + 1) & 63 == k::LP && plain(g, a + 1) { *r |= !g.cfg(&mut (a + 2)); } }
+    fn one(g: &G, a: u32, r: &mut bool) { if g.tok(a) == tok(k::IDENT, s::CFG_ATTR) { if g.tok(a + 1) & 63 == k::LP && plain(g, a + 2, first(g, a + 1)) { each_cfg_attr(g, a, |a, _| one(g, a, r)); } } else if g.tok(a) == tok(k::IDENT, s::CFG) && g.tok(a + 1) & 63 == k::LP && plain(g, a + 1, a + 1 + (g.tok(a + 1) >> 6)) { *r |= !g.cfg(&mut (a + 2)); } }
     // Not in a macro's rule or in the arguments of `quote!`.
-    fn plain(g: &G, a: u32) -> bool { (a..a + (g.tok(a) >> 6)).all(|q| matches!(g.tok(q) & 63, k::IDENT | k::KW | k::LP | k::RP | k::EQ | k::COMMA | k::STR | k::NTO | k::NTC)) }
+    fn plain(g: &G, a: u32, e: u32) -> bool { (a..e).all(|q| matches!(g.tok(q) & 63, k::IDENT | k::KW | k::LP | k::RP | k::EQ | k::COMMA | k::STR | k::NTO | k::NTC)) }
+    // Where the first of what is in the parentheses at `a` ends.
+    fn first(g: &G, a: u32) -> u32 { let (mut q, e) = (a + 1, a + (g.tok(a) >> 6)); while q < e && g.tok(q) != k::COMMA { q += if opens(g.tok(q)) { g.tok(q) >> 6 } else { 0 } + 1; } q }
     let (mut r, first) = (false, q);
     while g.tok(q) == k::HASH && g.tok(q + 1) & 63 == k::LB { one(g, q + 2, &mut r); q += (g.tok(q + 1) >> 6) + 2; }
     if !r { return None; }

@@ -1213,6 +1213,8 @@ impl<'g> Fx<'g> {
     /// The associated type `it` of trait reference `args`.
     fn proj(&mut self, it: u32, args: Ty, tk: u32) -> Ty {
         let g = self.g;
+        // A constant in it was not evaluated: all is read again.
+        if self.nolazy && self.deferred { return t::UNIT; }
         let a = self.norm(args, false);
         if g.opaque(it) { return self.opq(it, a); }
         if !self.inbody { return if a & LOCAL != 0 { self.newvar(false) } else if g.hasp(a) || *g.ready < 2 { g.intern(Tk::Proj(it, a)) } else { self.proj_conc(it, a, tk) }; }
@@ -1303,7 +1305,7 @@ impl<'g> Fx<'g> {
         if let Some(t) = key.as_ref().and_then(|k| self.projs.get(&k.0)) { return Some(t.0); }
         self.projd += 1;
         let p = self.select(tr, ta, self.projd);
-        let key = if matches!(p, Pick::No) { None } else { key };
+        let mut key = if matches!(p, Pick::No) { None } else { key };
         let r = match p {
             Pick::Builtin if it == OUTPUT => { let (f, l) = self.pair(a); let (_, p, r) = self.callable(f).unwrap(); if !self.spec { self.unify(p, l); } Some(r) }
             Pick::Builtin if let Some(l) = g.innate(tr) => self.innate_type(l, it, ta),
@@ -1344,6 +1346,8 @@ impl<'g> Fx<'g> {
                 let first = !self.spec && g.hasj(v - 1) && (gv..gv + im.np).any(|i| { let t = self.ltl[i as usize]; self.norm(t, false) & LOCAL != 0 });
                 if first { settle(self); }
                 let t = self.inst(v - 1, gw);
+                // Only a bound could settle it, and nobody has asked for that yet.
+                if self.spec && key.is_some() && (gv..gv + im.np).any(|i| { let t = self.ltl[i as usize]; self.is_var(t) && !self.occurs(self.sh(t), ta) }) { key = None; }
                 if !first && self.norm(t, false) & LOCAL != 0 { if !self.spec { settle(self); } else if self.is_var(t) { if let Some(x) = self.said_of(&im, gv, t, tk) { self.projd -= 1; return Some(x); } } }
                 Some(self.norm(t, false))
             }
@@ -4752,6 +4756,7 @@ impl<'g> Fx<'g> {
             if !*self.g.sigs { crate::ceval::early_sig(self.g, di(f)); }
             let i = di(f);
             let f = &self.g.fns[i];
+            if !self.g.canon(f.self_ty) && !self.may_be(f.self_ty, x) { return false; }
             return f.has_self && self.g.by(f) == rm && !self.g.odd_self(f) && self.g.sees(f.vis & !LEAK, self.module) && !self.unstable(i) && self.reaches(f, x);
         }
         if self.on() { let o = self.own_prim(x, name); if o != NONE { let mut f = self.assoc(o, name); if dk(f) == d::CANDS { f = self.pick(f, x, self.p); } if dk(f) == d::FN { if !*self.g.sigs { crate::ceval::early_sig(self.g, di(f)); } let i = di(f); let f = &self.g.fns[i]; return f.has_self && self.g.by(f) == rm && !self.g.odd_self(f) && !self.unstable(i); } } }

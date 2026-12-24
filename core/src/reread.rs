@@ -1580,6 +1580,8 @@ impl<'a, 'g> Reader<'a, 'g> {
         let n = self.strip(n);
         // Elements of an array are counted from the start.
         let len = if n == NONE || self.ty(n) == NONE { None } else if let Tk::Array(_, m) = self.g.tys[self.ty(n) as usize] { Some(m).filter(|m| *m < 1 << 16) } else { None };
+        // An element may be a reference, which the pattern looks through.
+        let elem = if n == NONE || self.ty(n) == NONE { NONE } else if let Tk::Array(e, _) | Tk::Slice(e) = self.g.tys[self.ty(n) as usize] { e } else { NONE };
         let mut i = 0;
         let mut back = false;
         while self.p < end {
@@ -1605,14 +1607,14 @@ impl<'a, 'g> Reader<'a, 'g> {
                 };
                 let b = l.pop().unwrap();
                 for j in i..m.saturating_sub(left) {
-                    let c = self.child(n, El::At(j << 1), NONE);
+                    let c = self.child(n, El::At(j << 1), elem);
                     l.push(Bound { from: c, ..b });
                 }
                 if l.len() == from { l.push(Bound { from: NONE, ..b }); }
                 i = m.saturating_sub(left);
                 continue;
             }
-            let c = self.sub(n, El::At(i << 1 | back as u32), NONE);
+            let c = self.sub(n, El::At(i << 1 | back as u32), elem);
             self.alts(c, l)?;
             self.comma(end)?;
             if back { i -= 1; } else { i += 1; }

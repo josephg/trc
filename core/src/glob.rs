@@ -862,6 +862,19 @@ impl G {
     }
     /// Re-applies pointer levels to a base type.
     pub fn remod(&self, mut b: Ty, ms: u32) -> Ty { if ms & 7 != 0 { b = self.ptr_to(b, ms & 7); } if ms >> 3 != 0 { b = self.ptr_to(b, ms >> 3); } b }
+    /// Has `t` only types of the crates this one uses in it? The impls of their traits for it are theirs too, and there from the start.
+    #[cold]
+    fn of_base(&self, t: Ty) -> bool {
+        let list = |a: u32, n: u32| self.tylist.slice(a as usize, n as usize).iter().all(|t| self.of_base(*t));
+        match self.tys[(t & BASE) as usize] {
+            Tk::Prim => true,
+            Tk::Struct(a) | Tk::Enum(a) => a < self.base.adts,
+            Tk::App(a, s, n) => a < self.base.adts && list(s, n),
+            Tk::Tuple(s, n) => list(s, n),
+            Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) => self.of_base(e),
+            _ => false,
+        }
+    }
     /// Is that a type of a trait like `Pointee`, which does not wait for impls?
     #[cold]
     fn metadata(&self, it: u32) -> bool { self.innate(self.atys[it as usize].tr).is_some() }
@@ -879,7 +892,7 @@ impl G {
             Tk::Closure(c, e) => self.intern(Tk::Closure(c, self.subst(e, args))),
             Tk::Tuple(a, n) => self.intern_tuple(&Few::new(a, n, |i| self.subst(self.tylist[i as usize], args))),
             Tk::App(d, a, n) => self.intern_app(d, &Few::new(a, n, |i| self.subst(self.tylist[i as usize], args))),
-            Tk::Proj(it, a) => { let a = self.subst(a, args); if self.opaque(it) { if shown() { self.reveal(it, a) } else { self.intern(Tk::Proj(it, a)) } } else if self.hasp(a) || *self.ready == 0 && !self.metadata(it) { self.intern(Tk::Proj(it, a)) } else { self.proj(it, a) } }
+            Tk::Proj(it, a) => { let a = self.subst(a, args); if self.opaque(it) { if shown() { self.reveal(it, a) } else { self.intern(Tk::Proj(it, a)) } } else if self.hasp(a) || *self.ready == 0 && !self.metadata(it) && !(it < self.base.atys && self.of_base(a)) { self.intern(Tk::Proj(it, a)) } else { self.proj(it, a) } }
             _ => t & BASE,
         };
         self.remod(r, mods(t))
@@ -1558,6 +1571,27 @@ impl G {
         if self.hasp(a) { return Some(self.told(self.intern(Tk::Proj(it, a)), env)); }
         self.try_proj(it, a)
     }
+    /// The associated type `it` of `a`, which has parameters in it, if the only impl that fits gives it.
+    #[cold]
+    fn type_by_impl(&self, it: u32, a: Ty, env: &[Bound]) -> Option<Ty> {
+        let tr = self.atys[it as usize].tr;
+        if a & LOCAL != 0 || self.own_split(it, a).1 != t::UNIT { return None; }
+        let mut r = Sel { tr, args: a, im: 0, iargs: 0 };
+        for h in [self.head(self.trargs(tr, &a)[0]), ANY] {
+            let mut l = self.impls_for(tr, h, || Some(self.second(tr, a)));
+            while let Some((c, im)) = l.next(self) {
+                let mut b = vec![NONE; im.np as usize];
+                if c == r.im || !self.matr(im.args, a, &mut b, im.rlx) { continue; }
+                let l = self.bounds.slice(im.b0 as usize, im.nb as usize);
+                if r.im != 0 || im.par != 0 || !self.bind_rest(l, &mut b, env) || !l.iter().all(|x| self.follows(x.tr, self.subst(x.args, &b), env, 1)) { return None; }
+                (r.im, r.iargs) = (c, self.intern_tuple(&b));
+            }
+        }
+        if r.im == 0 { return None; }
+        let k = self.iitem(mkdef(d::ATYPE, it), tr);
+        let (v, iargs) = self.slot(&r, k);
+        (v != 0 && !self.is_default(&self.timpls[r.im as usize - 1], k)).then(|| self.subst(v - 1, self.tuple_of(iargs)))
+    }
     /// Is concrete type `t` an instance of `p`? Binds the parameters of `p` in `b`.
     fn mat(&self, p: Ty, t: Ty, b: &mut [Ty]) -> bool { self.matr(p, t, b, 0) }
     /// The same where the parameters in `rlx` may be a type without a size.
@@ -1710,8 +1744,15 @@ impl G {
             Tk::Prim | Tk::Val(..) | Tk::FnDef(..) | Tk::FnPtr(_) => 2,
             // An opaque type has those of the type it is, which is known after all bodies.
             Tk::Proj(it, a) if self.opaque(it) => if shown() { self.auto(tr, self.reveal(it, a), env, caps, seen) } else { GRANTED.set(true); 2 },
-            // What its trait says of it.
-            Tk::Proj(it, a) => { let x = &self.atys[it as usize]; let (a, own) = self.own_split(it, a); let mut l = self.trargs(x.tr, &a).to_vec(); if own != t::UNIT { l.extend(self.tuple_of(own)); } self.bounds.slice(x.b0 as usize, x.nb as usize).iter().any(|b| b.tr == tr && self.subst(b.args, &l) == t) as u8 * 2 }
+            // What its trait says of it, or else what it is by an impl.
+            Tk::Proj(it, whole) => {
+                let x = &self.atys[it as usize];
+                let (a, own) = self.own_split(it, whole);
+                let mut l = self.trargs(x.tr, &a).to_vec();
+                if own != t::UNIT { l.extend(self.tuple_of(own)); }
+                if self.bounds.slice(x.b0 as usize, x.nb as usize).iter().any(|b| b.tr == tr && self.subst(b.args, &l) == t) { return 2; }
+                self.type_by_impl(it, whole, env).map_or(0, |t| self.auto(tr, t, env, caps, seen))
+            }
             Tk::Ptr(_) | Tk::Param(_) => 0,
             Tk::Array(e, _) | Tk::Slice(e) => all(&[e]),
             Tk::Dyn(..) => self.dyn_bounds(t).contains(&Bound { tr, args: t }) as u8 * 2,
