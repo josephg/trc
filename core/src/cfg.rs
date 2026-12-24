@@ -61,6 +61,23 @@ impl G {
         let text = |v: u32| str_bytes(self.lit(v), 0);
         v != 0 && (set.esc || { let l = self.lit(v); l[1..].iter().find(|c| matches!(c, b'"' | b'\\')) == Some(&b'\\') }) && set.l.iter().any(|c| c.0 == t >> 6 && c.1 != 0 && text(c.1) == text(v))
     }
+    /// The parameter of `f` that is `#[rustc_splat]`, or `NONE`.
+    #[cold]
+    pub fn splat(&self, f: &crate::glob::Func, check: bool) -> u32 {
+        if f.sig == 0 || f.derived() || f.import == 3 { return NONE; }
+        let (mut p, end, mut i, mut r) = (f.sig + 1, f.sig + (self.tok(f.sig) >> 6), 0, NONE);
+        while p < end {
+            let (q, x) = if self.tok(p) == k::HASH { crate::collect::attrs(self, p) } else { (p, 0) };
+            if x & OFF == 0 {
+                let n = (p..q).filter(|q| self.tok(*q) & 63 == k::IDENT && self.name(self.tok(*q) >> 6) == "rustc_splat").count();
+                if check && (n > 1 || n != 0 && (r != NONE || f.vari || f.cabi || self.rust_call(f.sig))) { fail(p, "`rustc_splat` can be used once in a list of parameters, and not with `extern`"); }
+                if n != 0 { r = i; }
+                i += 1;
+            }
+            p = self.skip_field(q, end);
+        }
+        r
+    }
     /// The end of a field at `q` in a list that ends at `end`, after the comma.
     pub fn skip_field(&self, mut q: u32, end: u32) -> u32 {
         let mut d = 0;

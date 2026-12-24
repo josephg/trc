@@ -64,6 +64,29 @@ const UNSET: Layout = Layout { size: u32::MAX, lg: 0, kind: 0 };
 pub const TOO_LARGE: u64 = (1 << 31) - (1 << 16);
 thread_local!(pub static GENERIC: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
 thread_local!(static LAYING: std::cell::RefCell<Vec<Ty>> = const { std::cell::RefCell::new(vec![]) });
+thread_local!(static GOALS: std::cell::RefCell<Goals> = const { std::cell::RefCell::new(Goals { l: vec![], low: usize::MAX, n: 0 }) });
+/// The bounds that this thread looks for impls for, each needed by the one before, the first of them on which an answer that is not final depends, and how many of these there were.
+struct Goals { l: Vec<(u32, Ty)>, low: usize, n: u32 }
+impl Goals {
+    /// `f()`, which finds the impl for `args: tr`, and whether that is the last word. What needs itself does not hold, or does if all on the way are `#[rustc_coinductive]`.
+    fn with(g: &G, tr: u32, args: Ty, f: impl FnOnce() -> Sel) -> (Sel, bool) {
+        struct Out;
+        impl Drop for Out { fn drop(&mut self) { GOALS.with_borrow_mut(|x| { x.l.pop(); }); } }
+        let again = GOALS.with_borrow_mut(|x| {
+            let Some(k) = x.l.iter().position(|y| *y == (tr, args)) else { x.l.push((tr, args)); return None };
+            (x.low, x.n) = (x.low.min(k), x.n + 1);
+            Some((x.l[k..].iter().all(|y| g.coind(y.0)), x.n > 20000))
+        });
+        if let Some((yes, many)) = again {
+            if many { GOALS.with_borrow_mut(|x| x.n = 0); fail(0, format!("overflow evaluating the requirement `{}`", g.brname(tr, args))); }
+            return (Sel { tr, args, im: if yes { VIRT } else { 0 }, iargs: 0 }, false);
+        }
+        let out = Out;
+        let r = f();
+        drop(out);
+        (r, GOALS.with_borrow_mut(|x| { let last = x.low >= x.l.len(); if last { (x.low, x.n) = (usize::MAX, 0); } last }))
+    }
+}
 /// A type whose layout this thread is computing.
 struct Inside;
 impl Inside {
@@ -143,7 +166,7 @@ langs! { SYNC "sync" MAYBE_UNINIT "maybe_uninit" UNSAFE_CELL "unsafe_cell" NON_N
   NEG "neg" NOT "not" INDEX "index" INDEX_MUT "index_mut" DEREF "deref" DEREF_MUT "deref_mut" EQ "partial_eq" PARTIAL_ORD "partial_ord" ITERATOR "iterator" INTO_ITER "into_iterator"
   FULL "RangeFull" RANGE "Range" FROM "RangeFrom" TO "RangeTo" INCL "RangeInclusive" TO_INCL "RangeToInclusive" ORDERING "Ordering" OPTION "Option" RESULT "Result" CFROM "From" TEQ "eq" ORD "Ord" HASH "Hash" DEFAULT "Default" DEBUG "Debug" MANUALLY "manually_drop"
   ASYNC_ONCE "async_fn_once" TCOPY "copy" TCLONE "clone" TDROP "drop" TFNONCE "fn_once" TFNMUT "fn_mut" TFN "fn" TSIZED "sized" FNPTR "fn_ptr_trait" UNSIZE "unsize" COERCE "coerce_unsized" DISPATCH "dispatch_from_dyn" LEGACY "legacy_receiver" TRANSMUTE "transmute_trait" STRUCTEQ "structural_peq" BOX "owned_box" BOXDROP "box_drop" PIN "pin" CSTR "CStr"
-  POINTEE "pointee_trait" DISCR "discriminant_kind" TUPLE "tuple_trait" DESTRUCT "destruct" DYNMETA "dyn_metadata" TRY "Try" PSIZED "pointee_sized" MSIZED "meta_sized"
+  POINTEE "pointee_trait" DISCR "discriminant_kind" TUPLE "tuple_trait" DESTRUCT "destruct" DYNMETA "dyn_metadata" TRY "Try" PSIZED "pointee_sized" MSIZED "meta_sized" TRYDYN "try_as_dyn"
   DISPLAY "Display" LOWER_HEX "LowerHex" UPPER_HEX "UpperHex" OCTAL "Octal" BINARY "Binary" LOWER_EXP "LowerExp" UPPER_EXP "UpperExp" POINTER "Pointer" ARGUMENTS "format_arguments" ARGUMENT "format_argument" FORMATTER "Formatter" FMT_ERROR "format_error" LOCATION "Location" TERMINATION "termination" EXIT_CODE "ExitCode" BEGIN "program_begin" TESTS "tests"
   UNPIN "unpin" FUTURE "future_trait" INTO_FUTURE "into_future" POLL "Poll" CONTEXT "Context" RALLOC "rust_alloc" RDEALLOC "rust_dealloc" RREALLOC "rust_realloc" RZEROED "rust_alloc_zeroed" UNWSTART "unwind_start" UNWMAIN "unwind_main" UNWPERS "unwind_personality" UNWBEGIN "unwind_begin" UNWSAID "unwind_said" UNWDROP "unwind_drop" GLOBAL "global_alloc_ty" GALLOC "global_alloc" GDEALLOC "global_dealloc" GREALLOC "global_realloc" GZEROED "global_alloc_zeroed" }
 /// Traits that the text of core declares and the compiler knows by number, see `collect::adopt`.
@@ -221,7 +244,7 @@ impl Func {
 }
 /// A trait's parameter 0 is `Self`. Its fns, consts and types are consecutive in their tables. Bounds: `ns` supertraits, then others.
 #[derive(Clone, Copy)]
-pub struct Trait { pub lang: u8, pub name: u32, pub module: u32, pub gt: u32, pub lt: u32, pub tok: u32 /* after the parameters */, pub np: u32, pub f0: u32, pub nf: u32, pub c0: u32, pub nc: u32, pub t0: u32, pub nt: u32, pub b0: u32, pub ns: u32, pub na: u32 /* `ns` and those on associated types in these, `A<X: B>` */, pub nb: u32, pub state: u8 /* bounds: 0 unread, 1 being read, 2 known */, pub sized: bool /* `Self: Sized` is written */, pub auto: bool /* the type decides, without an impl: `auto trait`, and `FnPtr` */, pub uns: bool /* `unsafe trait` */, pub konst: bool, pub spec: u8 /* 1 for `attr::MARK`, 2 for `ALWAYS`, 3: an alias, `trait A = B;` */ }
+pub struct Trait { pub lang: u8, pub name: u32, pub module: u32, pub gt: u32, pub lt: u32, pub tok: u32 /* after the parameters */, pub np: u32, pub f0: u32, pub nf: u32, pub c0: u32, pub nc: u32, pub t0: u32, pub nt: u32, pub b0: u32, pub ns: u32, pub na: u32 /* `ns` and those on associated types in these, `A<X: B>` */, pub nb: u32, pub state: u8 /* bounds: 0 unread, 1 being read, 2 known */, pub sized: bool /* `Self: Sized` is written */, pub auto: bool /* the type decides, without an impl: `auto trait`, and `FnPtr` */, pub uns: bool /* `unsafe trait` */, pub konst: bool, pub spec: u8 /* 1 for `attr::MARK`, 2 for `ALWAYS`, 3: an alias, `trait A = B;`; or with 4 for `OVERLAP`, 8 for `COIND` */ }
 /// Associated type of a trait, with the bounds on it.
 #[derive(Clone, Copy)]
 /// Also an opaque type, the `impl Trait` in the result of a fn: `tr` is OPAQUE | fn, `tok` where it is, `name` the one before it in the same result, + 1, and
@@ -460,6 +483,8 @@ pub struct G {
     pub patsym: VArr<u8>,
     /// Types written after `self:` that are not `Self` or a reference to it: token, type, `Self`.
     pub odds: Mutex<Vec<(u32, Ty, Ty)>>,
+    /// Items of impls for a type with an associated type in it, which is not known yet.
+    pub selfj: Mutex<Vec<Def>>,
     pub objs: VArr<*const Obj>,
     pub objlock: Mutex<()>,
     pub strs: Mutex<HashMap<(u32, bool), u32, Bh>>,
@@ -1218,7 +1243,7 @@ impl G {
     /// Where in a box of type `t` the pointer is.
     pub fn box_ptr(&self, t: Ty) -> i32 { self.field_off(t, self.adts[self.lang[La::BOX as usize] as usize].fields) as i32 }
     /// Is struct `a` `#[fundamental]`, that is `Box<T>` or `Pin<T>`? It is as local as `T`.
-    pub fn funda(&self, a: u32) -> bool { a != 0 && (a == self.lang[La::BOX as usize] || a == self.lang[La::PIN as usize]) }
+    pub fn funda(&self, a: u32) -> bool { a != 0 && (a == self.lang[La::BOX as usize] || a == self.lang[La::PIN as usize] || self.adts[a as usize].kind != 3 && self.adts[a as usize].repr & crate::attr::LIKEREF != 0) }
     pub fn is_box(&self, t: Ty) -> bool { mods(t) == 0 && self.lang[La::BOX as usize] != 0 && matches!(self.tys[t as usize], Tk::App(a, ..) if a == self.lang[La::BOX as usize]) }
     /// What is in a box of type `t`.
     pub fn boxed(&self, t: Ty) -> Ty { let Tk::App(_, s, _) = self.tys[t as usize] else { unreachable!() }; self.tylist[s as usize] }
@@ -1533,7 +1558,7 @@ impl G {
     #[inline]
     pub fn is_auto(&self, tr: u32) -> bool { tr >= NBT && tr & BIND == 0 && self.traits[tr as usize].auto }
     /// Is this trait one of those that all types implement, or all tuples, without anyone saying so? With what `La` that is.
-    pub fn innate(&self, tr: u32) -> Option<La> { let l = self.traits[tr as usize].lang; [La::POINTEE, La::DISCR, La::TUPLE, La::DESTRUCT].into_iter().find(|x| *x as u8 + 1 == l) }
+    pub fn innate(&self, tr: u32) -> Option<La> { let l = self.traits[tr as usize].lang; [La::POINTEE, La::DISCR, La::TUPLE, La::DESTRUCT, La::TRYDYN].into_iter().find(|x| *x as u8 + 1 == l) }
     /// The associated type of such a trait for type `t` without parameters: of `Pointee` the metadata, of `DiscriminantKind` the type of the discriminant.
     #[cold]
     pub fn innate_type(&self, la: La, t: Ty) -> Ty {
@@ -1550,6 +1575,8 @@ impl G {
     /// Does auto trait `tr` hold for `t`, given `env`? 0 no, 1 not known yet, 2 yes. An impl for the type constructor decides; without one, it is what
     /// all that a value holds has. `caps`: captures of a closure in the body being read. `seen`: goals around this one, or found to hold. One that comes up again holds.
     pub fn auto(&self, tr: u32, t: Ty, env: &[Bound], caps: &dyn Fn(Ty) -> Option<Vec<Ty>>, seen: &mut Vec<(u32, Ty)>) -> u8 {
+        // Of a `dyn` type that gives no associated type.
+        if self.traits[tr as usize].lang == La::TRYDYN as u8 + 1 { return if t & LOCAL != 0 { 1 } else if env.iter().any(|b| (b.tr, b.args) == (tr, t)) || self.is_dyn(t) && matches!(self.tys[t as usize], Tk::Dyn(d, _) if self.shape(d).1.is_empty()) { 2 } else { 0 }; }
         if let Some(l) = self.innate(tr) { return if l != La::TUPLE || t & LOCAL == 0 && mods(t) == 0 && (t == t::UNIT || matches!(self.tys[t as usize], Tk::Tuple(..))) || env.iter().any(|b| (b.tr, b.args) == (tr, t)) { 2 } else { 0 }; }
         if t & LOCAL != 0 { return 1; }
         if seen.contains(&(tr, t)) || env.iter().any(|b| (b.tr, b.args) == (tr, t)) { return 2; }
@@ -1659,8 +1686,10 @@ impl G {
     fn sel(&self, tr: u32, args: Ty, depth: u32) -> Sel {
         let h = mix((tr as u64) << 32 | args as u64, 0x9E37_79B9_7F4A_7C15);
         let eq = |i: u32| { let x = &self.sels[i as usize]; (x.tr, x.args) == (tr, args) };
-        let i = self.selmap.find(h, eq).unwrap_or_else(|| { let s = self.find_impl(tr, args, depth); self.selmap.add(h, eq, || self.sels.push(s)) });
-        self.sels[i as usize]
+        if let Some(i) = self.selmap.find(h, eq) { return self.sels[i as usize]; }
+        let (s, last) = Goals::with(self, tr, args, || self.find_impl(tr, args, depth));
+        if last { self.selmap.add(h, eq, || self.sels.push(s)); }
+        s
     }
     /// The arguments with which impl `im` is one for `args`.
     #[inline]
@@ -1715,6 +1744,7 @@ impl G {
         }
         r
     }
+    pub fn coind(&self, tr: u32) -> bool { tr & BIND == 0 && self.traits[tr as usize].spec & 8 != 0 }
     pub fn brname(&self, tr: u32, args: Ty) -> String {
         if tr & BIND != 0 { let (a, t) = self.pair(args); return format!("{} == {}", self.tyname(self.intern(Tk::Proj(tr & !BIND, a))), self.tyname(t)); }
         let l = if args & LOCAL != 0 { &[] } else { self.trargs(tr, &args) };
@@ -1817,6 +1847,7 @@ impl G {
                 Tk::Dyn(..) => break DYN_TAIL,
                 // Not kept while the fields are not known.
                 Tk::App(a, ..) | Tk::Struct(a) if self.adts[a as usize].state != 2 => return SIZED,
+                Tk::Tuple(a, n) if n != 0 && { let x = self.tylist[(a + n - 1) as usize]; mods(x) == 0 && x >= t::STR && self.tail(x) == SIZED && self.tail_unknown(x) } => return SIZED,
                 _ => match self.tail_type(u) { t::UNIT => break SIZED, x if mods(x) != 0 => break SIZED, x if matches!(self.tys[x as usize], Tk::Param(_)) || self.open_proj(x) => break OPEN_TAIL, x => u = x },
             }
         };
@@ -1837,7 +1868,7 @@ impl G {
     pub fn endless_tail(&self, mut t: Ty) -> bool { for _ in 0..200 { t = self.tail_type(t); if t == t::UNIT || mods(t) != 0 || t < t::NPRIM { return false; } } true }
     /// What the last field of the struct `t` ends in, if that may have no size, or `()`.
     pub fn tail_type(&self, t: Ty) -> Ty {
-        match self.tys[t as usize] { Tk::App(a, s, n) => { let x = self.adts[a as usize].tail; if x == t::UNIT { x } else { self.subst(x, self.tylist.slice(s as usize, n as usize)) } } Tk::Struct(a) => self.adts[a as usize].tail, _ => t::UNIT }
+        match self.tys[t as usize] { Tk::App(a, s, n) => { let x = self.adts[a as usize].tail; if x == t::UNIT { x } else { self.subst(x, self.tylist.slice(s as usize, n as usize)) } } Tk::Struct(a) => self.adts[a as usize].tail, Tk::Tuple(a, n) if n != 0 => { let x = self.tylist[(a + n - 1) as usize]; if mods(x) == 0 && x >= t::STR && self.tail(x) >= LEN_TAIL { x } else { t::UNIT } } _ => t::UNIT }
     }
     /// The str or slice that `t`, which has no size, ends in.
     pub fn end_of(&self, mut t: Ty) -> Ty { while !(t == t::STR || matches!(self.tys[t as usize], Tk::Slice(_) | Tk::Dyn(..))) { t = self.tail_type(t); } t }
@@ -1995,7 +2026,8 @@ impl G {
                 let l = layout::fields(&p, 0, Shape::Tail, &mut of);
                 self.appoff.publish(i, self.offs.extend(&of));
                 (x.niche, x.un) = (l.niche, p.iter().any(|f| f.un));
-                self.lay_ok(l.size, l.lg)
+                let size = if self.no_size(ty) { of[of.len() - 1] as u64 + p[p.len() - 1].size } else { l.size };
+                self.lay_ok(size, l.lg)
             }
             Tk::FnDef(..) => Layout { size: 0, lg: 0, kind: 0 },
             // What only one state needs is behind the rest and shares its room with that of others.

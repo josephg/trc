@@ -1,5 +1,5 @@
 //! Attributes other than those that `collect::attrs` knows by their number: found by text, as they are rare.
-use crate::{collect::*, glob::*, lex::*, mac::{AIUNSAFE, AIUNSTABLE, COVERAGE, FUNDAMENTAL, MOVELIMIT, RUSTC, SANITIZE, STAGED, SUSPEND}};
+use crate::{collect::*, glob::*, lex::*, mac::{AIUNSAFE, AIUNSTABLE, COVERAGE, MOVELIMIT, RUSTC, SANITIZE, STAGED, SUSPEND}};
 use std::sync::atomic::Ordering::*;
 
 /// Do any two of these have a bit in common?
@@ -56,24 +56,28 @@ pub const HINT: u32 = INERT;
 pub const NEVER: u32 = DEFAULT;
 /// Before a trait: `#[marker]`, its impls may overlap.
 pub const OVERLAP: u32 = HELPER;
+/// Before a trait: `#[rustc_coinductive]`.
+pub const COIND: u32 = INTR;
+/// Before a type: `#[fundamental]`.
+pub const FUNDA: u32 = INTR;
 const _: () = assert!(LANGS.len() < 255);
 /// In `Adt::der`.
 pub const OPEN: u8 = 1 << 7;
 
 /// Hints, lints and what only tools or other crates see.
 const IGNORED: &[&str] = &["allow_internal_unsafe", "allow_internal_unstable", "automatically_derived", "collapse_debuginfo", "coverage", "debugger_visualizer", "deprecated", "forbid",
-    "fundamental", "ignore", "must_not_suspend", "no_builtins", "no_link", "no_std", "non_exhaustive", "optimize", "pattern_complexity_limit", "move_size_limit", "must_use", "rustc_const_stable",
+    "ignore", "must_not_suspend", "no_builtins", "no_link", "no_std", "non_exhaustive", "optimize", "pattern_complexity_limit", "move_size_limit", "must_use", "rustc_const_stable",
     "rustc_const_unstable", "sanitize",
     "should_panic", "stable", "target_feature", "type_length_limit", "unstable", "unstable_feature_bound", "used", "windows_subsystem"];
 /// Those of them that need a feature, by its bit in `mac::FEATS`.
-const GATED: &[(&str, u64)] = &[("allow_internal_unsafe", AIUNSAFE), ("allow_internal_unstable", AIUNSTABLE), ("coverage", COVERAGE), ("fundamental", FUNDAMENTAL), ("move_size_limit", MOVELIMIT), ("must_not_suspend", SUSPEND),
+const GATED: &[(&str, u64)] = &[("allow_internal_unsafe", AIUNSAFE), ("allow_internal_unstable", AIUNSTABLE), ("coverage", COVERAGE), ("move_size_limit", MOVELIMIT), ("must_not_suspend", SUSPEND),
     ("pattern_complexity_limit", RUSTC), ("sanitize", SANITIZE), ("stable", STAGED), ("unstable", STAGED), ("unstable_feature_bound", STAGED), ("rustc_const_stable", STAGED), ("rustc_const_unstable", STAGED)];
-/// The same with `rustc_` before it: for messages, lints, stability, constants, and what may be implemented where. `scalable_vector`: such a type is a struct like others, and its instructions are not known. `splat`: only the calls that need it are rejected.
-const RUSTC_IGNORED: &[&str] = &["allow_const_fn_unstable", "allow_incoherent_impl", "allowed_through_unstable_modules", "as_ptr", "assert_variance", "clean", "coherence_is_core", "coinductive",
+/// The same with `rustc_` before it: for messages, lints, stability, constants, and what may be implemented where. `scalable_vector`: such a type is a struct like others, and its instructions are not known.
+const RUSTC_IGNORED: &[&str] = &["allow_const_fn_unstable", "allow_incoherent_impl", "allowed_through_unstable_modules", "as_ptr", "assert_variance", "clean", "coherence_is_core",
     "comptime", "confusables", "const_stable_indirect", "conversion_suggestion", "default_body_unstable", "deny_explicit_impl", "deprecated_safe_2024", "diagnostic_item", "diagnostic_opaque", "do_not_const_check", "doc_primitive", "dummy",
     "dyn_incompatible_trait", "has_incoherent_inherent_impls", "inherit_overflow_checks", "insignificant_dtor", "intrinsic_const_stable_indirect", "lint_opt_deny_field_access", "lint_opt_ty", "legacy_const_generics", "lint_query_instability", "never_returns_null_ptr",
-    "no_implicit_autorefs", "no_mir_inline", "no_writable", "non_const_trait_method", "nonnull_optimization_guaranteed", "nounwind", "on_unimplemented", "preserve_ub_checks", "promotable", "pub_transparent", "should_not_be_called_on_const_items",
-    "scalable_vector", "simd_monomorphize_lane_limit", "splat", "trivial_field_reads"];
+    "no_implicit_autorefs", "no_implicit_bounds", "no_mir_inline", "no_writable", "non_const_trait_method", "nonnull_optimization_guaranteed", "nounwind", "on_unimplemented", "preserve_ub_checks", "promotable", "pub_transparent", "should_not_be_called_on_const_items",
+    "scalable_vector", "show_spans", "simd_monomorphize_lane_limit", "trivial_field_reads"];
 /// Others that rustc has, but for most of its own (`rustc_..`).
 const KNOWN: &[&str] = &["alloc_error_handler", "cfg_accessible", "cfg_eval", "cfi_encoding", "coroutine", "custom_mir", "derive_const", "ffi_const", "ffi_pure", "instruction_set", "patchable_function_entry", "lang", "link_ordinal", "link_section",
     "linkage", "loop_match", "const_continue", "needs_allocator", "needs_panic_runtime", "no_core", "no_main", "panic_handler", "panic_runtime", "pin_v2", "prelude_import", "proc_macro",
@@ -148,6 +152,8 @@ pub fn other(g: &G, p: u32, end: u32, r: &mut u32) {
         // Ours: a `Drop` that does nothing but drop what the value holds. Only in core.
         "rustc_specialization_trait" => { g.needs(p, crate::mac::RUSTC); *r |= ALWAYS; }
         "rustc_allow_lifetime_dependent_specialization" | "rustc_unsafe_specialization_marker" => { g.needs(p, crate::mac::RUSTC); *r |= MARK; }
+        "rustc_coinductive" => { g.needs(p, crate::mac::RUSTC); *r |= COIND; }
+        "fundamental" => { g.needs(p, crate::mac::FUNDAMENTAL); *r |= FUNDA; }
         "marker" => { if p + 1 != end { malformed(g, p, end); } g.needs(p, crate::mac::MARKER); if !lib && !of_trait(g, end) { refuse(g, end, p, "the `marker` attribute can only be used on traits"); } *r |= OVERLAP; }
         // What a value drops may be gone already: the borrow checker asks.
         "may_dangle" => if !lib { g.needs(p, crate::mac::EYEPATCH); if !of_drop(g, end) { refuse(g, end, p, "`#[may_dangle]` must be applied to a lifetime or type generic parameter in `Drop` impl"); } }
@@ -189,6 +195,17 @@ pub fn other(g: &G, p: u32, end: u32, r: &mut u32) {
             if let Some(i) = crate::glob::LANGS.iter().position(|x| x.as_bytes() == l) { *r |= (i as u32 + 1) << 16; }
         }
         _ if IGNORED.contains(&n) => if let Some(x) = GATED.iter().find(|x| x.0 == n) { g.needs(p, x.1); }
+        // More pairs of impls conflict with it, but no program has another meaning.
+        "rustc_strict_coherence" => { g.needs(p, crate::mac::RUSTC); g.needs(p, crate::mac::NEGCO); }
+        // An old name of `macro_use`.
+        "macro_escape" if p + 1 == end => *r |= USED,
+        "rustc_splat" => {
+            g.needs(p, crate::mac::SPLAT);
+            let (mut q, mut d) = (p - 2, 0);
+            if matches!(g.tok(q - 1) & 63, k::LP | k::COMMA | k::RB) { loop { q -= 1; match g.tok(q) & 63 { k::RP | k::RB | k::RC => d += 1, k::LP if d == 0 => break, k::LP | k::LB if d != 0 => d -= 1, k::LC if d != 0 => d -= 1, k::LC | k::LB | k::EOF => { q = 0; break; } _ => {} } } } else { q = 0; }
+            if q == 0 { fail(p, "the `rustc_splat` attribute cannot be used here"); }
+            if g.tok(q - 1) == kw(s::FN) { fail(p, "unsupported: `rustc_splat` in the type of a fn pointer"); }
+        }
         "rustc_scalable_vector" if g.target.arch != crate::target::Arch::Arm64 => fail(p, "scalable vectors are not supported on this architecture"),
         _ if n.strip_prefix("rustc_").is_some_and(|n| RUSTC_IGNORED.contains(&n)) => g.needs(p, crate::mac::RUSTC),
         // Of std: the fns that core and alloc call without knowing them, and what says nothing here or, for `linkage`, only to the linker.
@@ -493,6 +510,8 @@ pub const COERCE: u32 = 1 << INT;
 pub const RECV: u32 = 2 << INT;
 /// `repr(simd)`: a vector of the array in it. An enum has part of its integer type there, as with the two above.
 pub const SIMD: u32 = 4 << INT;
+/// `#[fundamental]`.
+pub const LIKEREF: u32 = 8 << INT;
 /// What `#[repr(..)]` among the attributes at `p..end` says about `a`.
 #[cold]
 pub fn repr(g: &G, p: u32, end: u32, a: &Adt) -> u32 {

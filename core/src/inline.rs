@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicUsize, Ordering::*};
 const MARK: u8 = op::NOP;
 /// Limits: of the body of a callee of core, a closure or a derived one, or with `#[inline]`; of what a fn may grow by; of calls in calls; of the memory
 /// that a callee brings to the frame, and four times that for all of them.
-pub const HINTED: usize = 100; /** The same where the program has no `-O`: programs are as fast, and it is less work. */ const FEW: usize = 40; /** No limit is above it. */ const MOST: usize = 128; const LARGE: usize = 4000; const DEEP: u32 = 12; /** In `seen` and `done`: it calls itself. */ const RING: usize = 3; const FRAME: u32 = 256;
+pub const HINTED: usize = 100; /** The same where the program has no `-O`: programs are as fast, and it is less work. */ const FEW: usize = 40; /** No limit is above it. */ const MOST: usize = 128; const LARGE: usize = 4000; const DEEP: u32 = 12; /** The `drop` of a type that is longer is called, except in loops. */ const GLUE: u32 = 12; /** In `seen` and `done`: it calls itself. */ const RING: usize = 3; const FRAME: u32 = 256;
 /// `Func::inl`.
 pub const HINT_: u8 = 1; pub const NEVER: u8 = 2; /** The linker knows its name. */ pub const OUT: u8 = 4;
 /// `Ir::info`: its only `RET` is at its end.
@@ -205,7 +205,7 @@ impl Inl {
         let slot = g.done[self.sort].slot(f, t);
         let p = slot.load(Acquire); if p > RING { return p; }
         let Some(mut k) = (if f == FSPREAD { self.with(|_, fx| { fx.spread(g.tuple_of(t)); fx.b.keep(g) }) } else { self.first(f) }) else { return 2 };
-        if k.stop != 0 || k.cabi || !k.hops.is_empty() || self.len(k) > 4 * self.limit(f) { return 2; }
+        if k.stop != 0 || k.cabi || !k.hops.is_empty() || k.insts.len() > 4 * self.limit(f) && self.len(k) > 4 * self.limit(f) { return 2; }
         let done = self.known(f); if k.late && !done { return 2; }
         if self.path.len() > 300 { return 0; }
         loop { match slot.load(Acquire) {
@@ -782,7 +782,7 @@ impl Inl {
         if own {
             let (f, a) = self.own_drop(t)?;
             if self.s.stack.contains(&(f, a)) { return None; }
-            let k = self.callee(f, a)?; if !self.fits(f, k, false) { return None; }
+            let k = self.callee(f, a)?; if !self.fits(f, k, false) { return None; } if self.s.open.is_empty() && k.cost > GLUE { return None; }
         }
         if g.is_box(t) { return Some(0); }
         let l = g.drop_fields(t);
@@ -1647,6 +1647,28 @@ impl Inl {
             _ => false,
         })
     }
+    /// What `b` will ask `callee` for, once each. For a body that is most of the program: several threads can make these before it is looked at.
+    pub fn wishes(&self, b: &Ir) -> Vec<(u32, Ty)> {
+        let g = self.g; let mut l = vec![];
+        if b.cabi || b.stop != 0 || !b.hops.is_empty() || self.skips(b) { return l; }
+        for i in b.insts {
+            let x = match i.op {
+                op::CALL | op::CALLG if b.extra[i.b as usize] & (CCALL | SIMDC) != 0 => None,
+                op::CALL | op::CALLG if i.a & GENF != 0 => {
+                    let (f, s, n) = b.gcalls[(i.a & !GENF) as usize];
+                    let t = if n == TUPLE { res(g, b.ltres, s) } else { let l: Vec<Ty> = b.gargs[s as usize..(s + n) as usize].iter().map(|t| res(g, b.ltres, *t)).collect(); g.intern_tuple(&l) };
+                    if f == FCALL { let mut t = g.tuple_of(t)[0]; while mods(t) != 0 { t = g.deref(t).1; } match g.tys[t as usize] { Tk::Closure(c, a) if !g.lends(t) => Some((CLOF | c, a)), Tk::FnDef(f, a) => self.target(f, a), _ => None } } else if f < NBF { None } else { self.target(f, t) }
+                }
+                op::CALL => Some((i.a, t::UNIT)),
+                op::DROP => { let t = res(g, b.ltres, i.ty); if mods(t) == 0 && g.needs_drop(t) && (g.is_box(t) || g.adt(t).is_some_and(|a| a.drop != 0)) { self.own_drop(t) } else { None } }
+                _ => None,
+            };
+            if let Some(x) = x { l.push(x); }
+        }
+        l.sort_unstable(); l.dedup(); l
+    }
+    /// The body of `f` for `t` is made, for others to find.
+    pub fn ahead_of(&mut self, f: u32, t: Ty) { self.start(NONE); self.callee(f, t); }
     /// Makes code of `b`, the body of `f`, better, if there is anything to do: then `out` has the result.
     pub fn top(&mut self, f: u32, b: &Ir) -> Option<Ir<'_>> {
         if b.cabi || b.stop != 0 || !b.hops.is_empty() || self.skips(b) { return None; }

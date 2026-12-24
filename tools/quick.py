@@ -29,7 +29,7 @@ LINUX = "x86_64-unknown-linux-gnu"
 WASM = "wasm32-wasip1"
 SAMPLE = 9
 STEP_SECONDS = 400
-CHANGED_TEST = re.compile(r"^tests/(run|core|panic|reject)[^/]*/[^/]*\.rs$")
+CHANGED_TEST = re.compile(r"^tests/(run|core|panic|realstd|reject)[^/]*/[^/]*\.rs$")
 OTHER_SYSTEMS = re.compile(r"^tests/run_(freebsd|linux|libc)/")
 FAILURE_LINE = re.compile(r"FAIL|BAD|DIFFERENT|error")
 BORING_LINE = re.compile(r"^ok\b|: ok$|\b0 bad$")
@@ -121,7 +121,8 @@ def all_steps(setup, changed):
     with open("tests/panics.txt") as f:
         panics = set(f.read().split())
     for_real = [f for f in files("tests/core/*.rs", "tests/run_drop/*.rs", "tests/run_closures/*.rs") if f not in panics]
-    for_real = shlex.join(for_real[::4])
+    new_for_real = [f for f in changed if f.startswith("tests/realstd/") and f not in panics]
+    for_real = shlex.join(for_real[::4] + new_for_real)
 
     steps = []
     for name, options in [("", ""), ("-O", "-O"), ("-O-asserts", "-O -C debug-assertions=on")]:

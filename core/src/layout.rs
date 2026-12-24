@@ -181,7 +181,7 @@ fn tagged(vs: &[&[Part]], discs: &[i64], repr: u32, int: u8, of: &mut Vec<u32>) 
         let o = of.len();
         let r = fields(v, repr, Shape::After(1 << lg, ta), of);
         size = size.max(r.size); align = align.max(r.lg);
-        if let Some(f) = (0..v.len()).filter(|i| !v[*i].nothing()).min_by_key(|i| (of[o + i], *i)) { first = first.min(v[f].lg); }
+        if let Some(f) = (0..v.len()).filter(|i| !v[*i].nothing()).min_by_key(|i| (of[o + i], v[*i].size != 0, v[*i].lg)) { first = first.min(v[f].lg); }
     }
     let size = up(size, align);
     // As wide as there is room in front of the fields, if an integer can be.
