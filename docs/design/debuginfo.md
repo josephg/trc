@@ -13,17 +13,19 @@ The image of std has `backtrace_rs::symbolize::gimli::resolve`, the one way to t
 - Names are plain, not mangled: `<bt::S>::method::<u8>`. std prints a name that it cannot demangle as it is. They end after about 200 bytes. A `Trait::Item` of a parameter keeps the parameter's name.
 - Made at link time and written straight into the file, in shares of 128 pieces of code by all threads. wasm has none: std cannot walk the stack there.
 
-Cost (`tools/creep.sh`, x86-64, own core), against the same compiler without any of this:
+Cost, x86-64 Linux, real std, `-C borrowck=no`:
 
-| program | M instructions, `-j1` | ms, `-j1` | ms, `-j8` |
+| program | M instructions, `-j1`: without, with `-g` | ms, `-j1` | file, KB |
 |---|---|---|---|
-| r100 | 394, 408 | 55.2, 57.7 | 13.4, 14.6 |
-| r1m | 4007, 4162 | 591, 623 | 123, 133 |
-| n100 | 863, 908 | 162, 167 | 39.6, 41.4 |
+| empty `main` | 3.0, 6.7 | | 310, 1030 |
+| r100 | 408, 426 | 59.5, 63.6 | 2399, 4066 |
+| r1m | 4207, 4377 | 617, 656 | |
+| m1 | 3293, 3373 | 426, 444 | |
+| n100 | 1432, 1478 | 269, 278 | 5511, 8991 |
 
-The files grow by half: r100 1.83 to 2.77 MB, n100 5.7 to 8.8 MB, hello with the real std 910 to 1043 KB.
+An empty `main` has 720 KB more with `-g`: its own names, and what of std reads them (gimli, addr2line, object).
 
-@@COST@@
+Without symbols the work for them is not done. What remains is a larger image of std (its new instances are in it for `-g`): 0.2 M instructions for each program.
 
 ## Lines (next, only with `-g`)
 
