@@ -4729,8 +4729,6 @@ impl<'g> Fx<'g> {
         if self.t() != k::PATH { return P::Def(cur, self.g.colons(self.module, sym, 1)); }
         self.segments(start, sym, cur)
     }
-    /// `Self` as the constructor of tuple struct `a`, which is not of this module.
-    #[cold]
     /// `Self(..)` at `p` in an item in a body: rustc still takes the type of the impl around it, if that has no parameters.
     #[cold]
     #[inline(never)]
@@ -4751,6 +4749,8 @@ impl<'g> Fx<'g> {
         }
         NONE
     }
+    /// `Self` as the constructor of tuple struct `a`, which is not of this module.
+    #[cold]
     fn self_ctor(&self, a: u32, tk: u32) { let a = &self.g.adts[a as usize]; if self.t() & 63 != k::LC && !self.g.sees(self.g.names.get(a.module, a.name).vvis, self.module) { self.private(a.name, tk); } }
     /// The rest of a path whose first segment `sym` is `cur`; the cursor is at `::`.
     #[inline(always)]
