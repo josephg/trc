@@ -22,6 +22,8 @@ pub mod pn {
     /// In place of a type: the operand is told in hexadecimal | those of `ALIGN`.
     pub const HEX: u32 = 64; pub const ROT: u32 = 65;
 }
+/// With a kind: although the fn has `#[track_caller]`, this tells its own place and not that of its caller, as it is from a fn without that was taken in.
+pub const HERE: u32 = 1 << 8;
 /// By kind: with the operands in place of the bytes 1 and 2; then the other parts of the message.
 const TEXTS: [&str; 31] = ["", "attempt to add with overflow", "attempt to subtract with overflow", "attempt to multiply with overflow", "attempt to negate with overflow", "attempt to shift left with overflow", "attempt to shift right with overflow",
     "attempt to divide with overflow", "attempt to calculate the remainder with overflow", "attempt to divide by zero", "attempt to calculate the remainder with a divisor of zero", "explicit panic",
@@ -62,14 +64,20 @@ impl Sites {
             let q = g.srcpos(a.tok);
             let Some(c) = g.cut(q) else { continue };
             let file = self.file(c.file, q);
-            if cur != Some(file) {
+            let here = b.track && a.here();
+            if here {
+                // Only the address behind the call is in a part of its own: what else is called around it still asks for the caller.
+                if cur.is_none() { self.rest(g, b, at, up); }
+                self.parts.push(Part { at: s.at - 1, rec: self.rec.len() as u32, file: file as u32, flags: 0 });
+                (cur, line, at) = (None, 0, s.at - 1);
+            } else if cur != Some(file) {
                 self.parts.push(Part { at, rec: self.rec.len() as u32, file: file as u32, flags: if !b.track { 0 } else if up.is_none() { TRACK | LEAF } else { TRACK } });
                 line = if b.track { self.tracked(g, b, up) } else { 0 };
                 cur = Some(file);
             }
             let (l, col) = g.place(q);
             var(&mut self.rec, (s.at - at) as u64);
-            let kind = match a.kind { pn::OP => op_kind(ins.op) + if s.i & BY0 != 0 { pn::ZERO } else { 0 }, pn::MAY => pn::CALL, k => k };
+            let kind = match a.what() { pn::OP => op_kind(ins.op) + if s.i & BY0 != 0 { pn::ZERO } else { 0 }, pn::MAY => pn::CALL, k => k };
             self.rec.push(kind as u8);
             var(&mut self.rec, zig(l as i64 - line)); var(&mut self.rec, col as u64);
             (line, at) = (l as i64, s.at);
@@ -82,12 +90,14 @@ impl Sites {
             }
         }
         // What is called from there may be a fn whose panics tell the place of the caller of this one.
-        if b.track && cur.is_none() {
-            let (file, flags) = g.cut(b.def).map_or((0, BARE), |c| (self.file(c.file, b.def) as u32, 0));
-            self.parts.push(Part { at: start, rec: self.rec.len() as u32, file, flags: flags | TRACK | if up.is_none() { LEAF } else { 0 } });
-            self.tracked(g, b, up);
-        }
+        if b.track && cur.is_none() { self.rest(g, b, at, up); }
         raw.clear(); self.raw = raw;
+    }
+    /// From `at` on there are no records of a fn that tells the place of its caller.
+    fn rest(&mut self, g: &G, b: &Ir, at: u32, up: Option<u32>) {
+        let (file, flags) = g.cut(b.def).map_or((0, BARE), |c| (self.file(c.file, b.def) as u32, 0));
+        self.parts.push(Part { at, rec: self.rec.len() as u32, file, flags: flags | TRACK | if up.is_none() { LEAF } else { 0 } });
+        self.tracked(g, b, up);
     }
     fn file(&mut self, f: &'static File, q: u32) -> usize { self.files.iter().position(|x| std::ptr::eq(x.0, f)).unwrap_or_else(|| { self.files.push((f, q)); self.files.len() - 1 }) }
     /// What stands before the records of a fn that tells the place of its caller: `up`, and the place of the fn itself, which counts if it was called through a pointer:
@@ -144,8 +154,8 @@ pub fn record(g: &G, b: &Ir, i: usize, zero: bool) -> Option<u32> {
     let a = &b.at[b.at.binary_search_by_key(&(i as u32), |a| a.i).ok()?];
     let (ins, q) = (b.insts[i], g.srcpos(a.tok));
     if g.cut(q).is_some_and(|c| c.file.rank.load(std::sync::atomic::Ordering::Relaxed) == crate::load::RUNTIME) { return None; }
-    let call = a.kind >= pn::CALL;
-    let kind = match a.kind { pn::OP => op_kind(ins.op) + if zero { pn::ZERO } else { 0 }, k => k };
+    let call = a.what() >= pn::CALL;
+    let kind = match a.what() { pn::OP => op_kind(ins.op) + if zero { pn::ZERO } else { 0 }, k => k };
     let ty = if kind >= pn::EQ && kind <= pn::NE { res(g, b.ltres, ins.ty) } else if (pn::INDEX..=pn::ORDER).contains(&kind) { t::USIZE } else if kind == pn::ALIGN { pn::ROT } else if (pn::NULL..=pn::ENUM).contains(&kind) { pn::HEX } else { 0 };
     let own = if kind == pn::TEXT || kind == pn::COND { ins.a } else { 0 };
     // The same place may be compiled with the routine and, for a number that is known, without.

@@ -85,7 +85,7 @@ struct State { /** See `select.rs`: arithmetic has no checks. */ wraps: bool, sn
     /// `Ir::at` of the code so far, by its instructions, and of `old`; the next one there. `place`: the token that panics of the callee being copied tell instead of their own, or 0.
     /// What is due in a panic, as in `Ir`: of the code so far, and of `old`; the nodes, with the paths of all bodies, and the node that is due now. `ndrops`: `DROP`s.
     due: Vec<(u32, u32)>, due0: Vec<(u32, u32)>, nodes: Vec<Node>, paths: Vec<Path>, up: u32, nmap: Vec<u32>, /** Addresses that nodes need, by operand of the body that is copied, and the local each is kept in. */ kept: Vec<(Ref, u32)>, ndrops: u32,
-    at: Vec<At>, at0: Vec<At>, ac: usize, place: u32, /** The fn has `#[track_caller]`. */ track: bool, /** `Ir::lib` of all that is in it. */ lib: u8 }
+    at: Vec<At>, at0: Vec<At>, ac: usize, place: u32, /** `place`, or else where a panic is, is not told in place of the caller of the fn that all goes into: see `places::HERE`. */ here: bool, /** The fn has `#[track_caller]`. */ track: bool, /** `Ir::lib` of all that is in it. */ lib: u8 }
 /// A read or write of what a local in memory holds; `w`: a write.
 #[derive(Clone, Copy)]
 struct Acc { l: u32, off: u32, ty: Ty, w: bool }
@@ -102,6 +102,8 @@ struct Turn { at: u32, lab: u32, br: u32, jmp: u32, body: u32 }
 const HEAD: usize = 6;
 /// See `nowhere`: how many instructions such a fn has.
 const SHORT: usize = 12;
+/// How `Fx::popcount` counts bits.
+const COUNT: [u8; 12] = [op::SHR, op::AND, op::WSUB, op::SHR, op::AND, op::AND, op::WADD, op::SHR, op::WADD, op::AND, op::WMUL, op::SHR];
 /// Where a jump leads: to `to`, or behind instruction `behind` of the old code; with a `test`: to the first if its outcome is `yes`, else to the other.
 struct Way { to: u32, behind: u32, test: Ref, yes: bool }
 /// A stretch of the new code in which each instruction is behind the one before, from `start` on. It comes behind instruction `end` of stretch `up`; the last
@@ -291,7 +293,13 @@ impl Inl {
     fn put(&mut self, op: u8, x: u16, ty: Ty, a: u32, b: u32) -> Ref { let s = &mut self.s; s.ins.push(Inst { op, uses: 0, x, ty, a, b }); s.to.push(0); mk(TMP, s.ins.len() as u32 - 1) }
     /// The last instruction panics as `a` says.
     #[inline(always)]
-    fn say(&mut self, a: Option<At>) { if let Some(a) = a { let i = self.s.ins.len() as u32 - 1; self.s.at.push(At { i, tok: if self.s.place != 0 { self.s.place } else { a.tok }, kind: a.kind }); } }
+    fn say(&mut self, a: Option<At>) { if let Some(a) = a { let i = self.s.ins.len() as u32 - 1; let a = self.told(a); self.s.at.push(At { i, ..a }); } }
+    /// What `a` of the body that is copied is in the fn that all goes into.
+    fn told(&self, a: At) -> At {
+        let s = &self.s;
+        let here = s.track && (a.here() || s.here);
+        At { tok: if s.place != 0 && !a.here() { s.place } else { a.tok }, kind: a.what() | if here { crate::places::HERE } else { 0 }, i: a.i }
+    }
     /// The same for one in place of the instruction of `old` that is looked at.
     #[inline(always)]
     fn say_old(&mut self) { let s = &mut *self.s; while s.ac < s.at0.len() && s.at0[s.ac].i < s.now { s.ac += 1; } if let Some(a) = s.at0.get(s.ac) { if a.i == s.now { s.at.push(At { i: s.ins.len() as u32 - 1, ..*a }); } } }
@@ -327,6 +335,25 @@ impl Inl {
         let mut b = [0; 8];
         b[..n as usize].copy_from_slice(ob.bytes.get(o as usize..(o + n) as usize)?);
         Some(self.imm(wrap(i64::from_le_bytes(b), k)))
+    }
+    /// The outcome of `x o 1`, `EQ` or `NE`, if `x` is how many bits of a number are set, as in `is_power_of_two`: counting them takes long, and this is
+    /// `n ^ n - 1 > n - 1`. What is counted has just been read, so a local is still the same.
+    fn one_bit(&mut self, x: Ref, o: u8) -> Option<Ref> {
+        if x == NOREF || rk(x) != TMP || self.g.pw != 8 { return None; }
+        let i = self.s.ins[ri(x)];
+        let at = if i.op == op::CAST && i.a != NOREF && rk(i.a) == TMP { ri(i.a) } else { ri(x) };
+        if at + 2 < self.s.ins.len() { return None; }
+        let i = self.s.ins[at];
+        let k = kind(self.g, i.ty); if !matches!(k, 2 | 3) { return None; }
+        // x86-64 adds the bits up: see `Fx::popcount`.
+        let i = if i.op == op::UN && i.b == un::CTPOP { i } else {
+            let sums = self.s.ins.get((at + 1).checked_sub(COUNT.len())?..=at)?;
+            if !sums.iter().zip(COUNT).all(|(i, o)| i.op == o) || self.cval(sums[10].b) != Some(wrap(0x0101_0101_0101_0101, k)) { return None; }
+            sums[0]
+        };
+        self.u(i.a); let less = self.put(op::WSUB, 0, i.ty, i.a, mk(IMM, 1));
+        self.u(i.a); self.u(less); let bits = self.put(op::XOR, 0, i.ty, i.a, less);
+        self.u(bits); self.u(less); Some(self.put(if o == op::EQ { op::GT } else { op::LE }, 0, i.ty, bits, less))
     }
     /// The outcome of `x o y`, if `y` alone tells it: `x` itself or 0.
     fn neutral(&self, o: u8, t: Ty, x: Ref, y: Ref) -> Option<Ref> {
@@ -631,6 +658,7 @@ impl Inl {
                     // The checks of a fn go with it.
                     if (b.lib & crate::pre::NOCHK != 0 || self.s.lib & !b.lib & crate::pre::CHECKED != 0) && kind(g, ty) & FL == 0 { o = crate::cg::wraps(o); if matches!(o, op::SHL | op::SHR) { y = self.within(y, 8 << (kind(g, ty) & 3)); } }
                     if o <= op::GE { if let (Some(p), Some(q)) = (self.cval(x), self.cval(y)) { let k = kind(g, ty); if let Some(v) = fold(o, p, q, k).filter(|v| k & FL == 0 || o >= op::EQ || !nan(*v, k)) { let v = self.imm(v); self.s.map[w.m0 + n] = (v, 0); continue; } } }
+                    if matches!(o, op::EQ | op::NE) && self.cval(y) == Some(1) { if let Some(v) = self.one_bit(x, o) { self.s.map[w.m0 + n] = (v, 0); continue; } }
                     if let Some(v) = self.neutral(o, ty, x, y).filter(|v| rk(*v) != LOC) { self.s.map[w.m0 + n] = (v, 0); continue; }
                     if (op::CHKIDX..=op::CHKNE).contains(&o) { if let (Some(p), Some(q)) = (self.cval(x), self.cval(y)) { if holds(o, p, q) { continue; } } }
                     if m & 1 != 0 { self.u(x); } if m & 2 != 0 { self.u(y); }
@@ -740,7 +768,7 @@ impl Inl {
     #[cold]
     fn keep_code(&self, f: u32, t: Ty) { self.g.instance(f, t, 1); }
     /// May `k` be taken in here? `told`: this place can be told in its panics.
-    fn fits(&self, f: u32, k: &Kept, told: bool) -> bool { k.cost as usize <= self.limit(f) && (k.at.is_empty() || if k.track { told } else { !self.s.track }) && (k.frame == 0 || k.frame <= FRAME && self.s.frame + k.frame <= 4 * FRAME) }
+    fn fits(&self, f: u32, k: &Kept, told: bool) -> bool { k.cost as usize <= self.limit(f) && (k.at.is_empty() || !k.track || told) && (k.frame == 0 || k.frame <= FRAME && self.s.frame + k.frame <= 4 * FRAME) }
     /// The closure that is behind a `dyn` type, if `v` is the vtable of one.
     #[cold]
     #[inline(never)]
@@ -821,10 +849,10 @@ impl Inl {
         self.s.took += 1;
         // Its panics tell the place of the call, if it is such a fn.
         self.s.lib |= k.lib;
-        let place = if let Some(a) = told { if self.s.place != 0 { self.s.place } else { a.tok } } else { 0 };
-        let place = std::mem::replace(&mut self.s.place, place);
+        let (place, here) = told.filter(|_| k.track).map_or((0, true), |a| { let a = self.told(a); (a.tok, a.here()) });
+        let place = (std::mem::replace(&mut self.s.place, place), std::mem::replace(&mut self.s.here, here));
         let r = self.expand(k, Some(Ret { sret, gret, l, end, single }), s0, depth + 1);
-        self.s.place = place;
+        (self.s.place, self.s.here) = place;
         self.s.stack.pop();
         self.s.subs.truncate(s0);
         if !single { if self.s.refs[end as usize] != 0 { self.s.dead = false; self.put(op::LABEL, 0, 0, end, 0); } let v = |l: u32| if l == NONE { none } else { (mk(LOC, l), 0) }; return ((v(l.0), v(l.1)), false); }
@@ -1857,7 +1885,7 @@ impl Inl {
         let s = &mut self.s;
         s.ins.clear(); s.to.clear(); s.extra.clear(); s.locals.clear(); s.bigs.clear(); s.gcalls.clear(); s.refs.clear(); s.refs.push(0); s.map.clear(); s.subs.clear(); s.stack.clear(); s.args.clear(); s.open.clear(); s.homes.clear(); s.acc.clear(); s.cops.clear(); s.sets.clear(); s.lsets.clear(); s.at.clear(); s.due.clear(); s.nodes.clear(); s.paths.clear(); s.nmap.clear(); s.kept.clear();
         (s.up, s.ndrops) = (NONE, 0);
-        (s.place, s.track, s.lib) = (0, b.track, b.lib);
+        (s.place, s.here, s.track, s.lib) = (0, false, b.track, b.lib);
         s.base = 0; s.split = self.opt.has(crate::opt::SPLIT); s.known = self.opt.has(crate::opt::VALUES); s.cse = self.opt.has(crate::opt::CSE); s.jump = self.opt.has(crate::opt::JUMPS); s.lift = self.opt.has(crate::opt::LOOPS);
         (s.dead, s.took, s.calls, s.frame, s.vecs, s.large) = (false, 0, 0, 0, false, false);
         s.subs.resize(b.locals.len(), Sub { r: NOREF, off: 0, ty: NONE, mem: false });
