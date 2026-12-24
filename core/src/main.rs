@@ -835,6 +835,7 @@ fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops
                     let mut c = l.next().unwrap();
                     // All into one: an image has the code of one worker.
                     let by: Vec<[u32; 4]> = std::iter::once([0; 4]).chain(l.map(|x| c.absorb(x))).collect();
+                    g.pbatch.set_len(g.insts.len());
                     for i in from..g.insts.len() {
                         let b = g.pbatch.at(i);
                         let [at, r, u, p] = by[b.worker as usize - g.old.parts.len()];
