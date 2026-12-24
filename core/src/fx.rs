@@ -501,9 +501,13 @@ impl<'g> Fx<'g> {
     /// Associated item or variant `sym` of a nominal type.
     #[inline]
     fn assoc(&self, ty: Ty, sym: u32) -> Def { self.cached(TYOWN | ty, sym, 1, || self.g.names.get(TYOWN | ty, sym).val) }
-    fn member(&self, x: Def, sym: u32, ns: usize) -> Def { let r = match dk(x) { d::MOD => match self.inside_of(di(x) as u32, sym, ns) { Ok(r) => r, Err(_) => self.private(sym, self.p - 1) }, d::TYPE => self.assoc(di(x) as u32, sym), _ => 0 }; self.using(r, self.p - 1); r }
-    /// Rejects the use at `tk` of `x` if that is an item of a library that needs a feature.
+    fn member(&self, x: Def, sym: u32, ns: usize) -> Def { let r = match dk(x) { d::MOD => match self.inside_of(di(x) as u32, sym, ns) { Ok(r) => r, Err(_) => self.private(sym, self.p - 1) }, d::TYPE => self.assoc(di(x) as u32, sym), _ => 0 }; if self.of_older(x) { self.using(r, self.p - 1); } r }
+    /// Is `x` a module or a type of a library? What else a path goes through has only items of its own, or imports, which were looked at.
     #[inline]
+    fn of_older(&self, x: Def) -> bool { (di(x) as u32) < if dk(x) == d::MOD { self.g.old.modules } else { self.g.base.tys } }
+    /// Rejects the use at `tk` of `x` if that is an item of a library that needs a feature.
+    #[cold]
+    #[inline(never)]
     fn using(&self, x: Def, tk: u32) { if (dk(x) != d::FN || self.newfn(di(x))) && crate::collect::older(self.g, x) && !self.g.in_lib(self.module) { self.using1(x, tk); } }
     #[inline]
     fn newfn(&self, f: usize) -> bool { self.g.fns[f].inl & crate::collect::NEWFN != 0 }
@@ -549,7 +553,7 @@ impl<'g> Fx<'g> {
     #[inline]
     fn both(&self, x: Def, sym: u32) -> P {
         // A private constructor does not matter before a `{`.
-        let v = if dk(x) == d::MOD { match self.inside_of(di(x) as u32, sym, 1) { Ok(r) => { self.using(r, self.p - 1); r } Err(_) => if self.t() & 63 == k::LC { 0 } else { self.private(sym, self.p - 1) } } } else { self.member(x, sym, 1) };
+        let v = if dk(x) == d::MOD { match self.inside_of(di(x) as u32, sym, 1) { Ok(r) => { if self.of_older(x) { self.using(r, self.p - 1); } r } Err(_) => if self.t() & 63 == k::LC { 0 } else { self.private(sym, self.p - 1) } } } else { self.member(x, sym, 1) };
         P::Def(if v == 0 || self.t() & 63 == k::LC { self.member(x, sym, 0) } else { 0 }, v)
     }
     /// Like `G::first`. Primitive names get their own keys: they would otherwise miss everywhere, every time.
@@ -4591,7 +4595,7 @@ impl<'g> Fx<'g> {
                             if let Some(x) = self.over_deref(e) { return self.method(x, name); }
                             fail(nt, "associated function called as a method");
                         }
-                        self.using(x, nt);
+                        if f.inl & crate::collect::NEWFN != 0 { self.using(x, nt); }
                         // One for other arguments of the type, as in `impl A<u8>`, hides nothing.
                         if f.self_ty != ty && (mods(f.self_ty) != 0 || !self.g.canon(f.self_ty)) && !self.may_be(f.self_ty, ty) {
                             if !plain && self.g.tsym.raw_get(name) != 0 { return self.probe(e0, name, nt); }
@@ -4756,7 +4760,7 @@ impl<'g> Fx<'g> {
                 }
                 let Some((f, x)) = hit else { continue };
                 let fun = &self.g.fns[f];
-                self.using(mkdef(d::FN, f as u32), nt);
+                if fun.inl & crate::collect::NEWFN != 0 { self.using(mkdef(d::FN, f as u32), nt); }
                 if fun.vis != 0 { self.see_sig(f, nt); }
                 if self.ltat != 0 { self.lifes_given(fun, true); }
                 let (f0, (f, gv)) = (f, match self.direct(f, x) { Some(f) => (f, 0), None => { let gv = self.fresh_on(x, fun.np as u32); self.bind_targs(nt, fun, gv); (f, gv) } });
@@ -4842,9 +4846,11 @@ impl<'g> Fx<'g> {
         if !self.g.own(self.p) { return ask(); }
         !self.g.in_lib(self.module) && self.cached(f as u32, UNSTABLE, 0, || 1 + ask() as Def) == 2
     }
-    /// An unstable fn `x` of the library, where a trait may have an item of that name: that one goes first.
+    /// An unstable fn or constant `x` of the library, where a trait may have an item of that name: that one goes first.
     #[inline]
-    fn yields_to(&self, x: Def, name: u32) -> bool { dk(x) == d::FN && di(x) < self.g.base.fns as usize && self.g.tsym.raw_get(name) != 0 && self.unstable(di(x)) }
+    fn yields_to(&self, x: Def, name: u32) -> bool { if dk(x) == d::CONST { return self.new_const(x, name); } dk(x) == d::FN && di(x) < self.g.base.fns as usize && self.g.tsym.raw_get(name) != 0 && self.unstable(di(x)) }
+    #[cold]
+    fn new_const(&self, x: Def, name: u32) -> bool { di(x) < self.g.base.consts as usize && self.g.tsym.raw_get(name) != 0 && !self.g.in_lib(self.module) && self.cached(x, NEWITEM, 0, || 1 + crate::collect::unstable_item(self.g, x, self.p) as Def) == 2 }
     /// Does type `x` itself have method `name`, taking `self` as `rm` says (0 by value, else kind of reference)?
     fn has_inherent(&mut self, x: Ty, name: u32, rm: u32) -> bool {
         if let (0, Some(a)) = (mods(x), self.adt_of(x)) {
@@ -5068,7 +5074,7 @@ impl<'g> Fx<'g> {
                     }
                     if hid && r == 0 { self.private(t >> 6, self.p - 1); }
                     if r == 0 { r = old; }
-                    self.using(r, self.p - 1);
+                    if self.of_older(cur) || dk(r) == d::FN { self.using(r, self.p - 1); }
                     return P::Def(0, r); }
                 // `use std::f64;`: what the module does not have the type may have.
                 if dk(cur) == d::MOD && self.p == start + 3 && prim(sym) != 0 && (0..2).all(|ns| self.g.lookup(di(cur) as u32, t >> 6, ns) == 0) { self.p = start + 1; return self.segments(start, sym, prim(sym)); }
