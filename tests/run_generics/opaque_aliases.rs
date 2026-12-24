@@ -52,7 +52,7 @@ fn main() {
     println!("{:?}", test2(["1", "3"].iter().cloned()).collect::<Vec<_>>());
     println!("{:?} {:?} {}", num(), plus(plus(num())), set(num()));
     let h = Holds { a: plus(num()), b: 500, c: Some(foo()) };
-    println!("{:?} {} {} {}", h.a, h.b, h.c.unwrap(), std::mem::size_of::<Holds>());
+    println!("{:?} {} {} {}", h.a, h.b, h.c.unwrap(), std::mem::size_of::<Holds>() / std::mem::size_of::<usize>());
     let k = Keep(clo(3)); println!("{}", (k.0)(14));
     println!("{:?} {:?}", 5u32.out(), 5u32.it().collect::<Vec<_>>());
     println!("{:?} {:?}", vec!['a', 'b'].out(), vec![1.5].it().collect::<Vec<_>>());
