@@ -40,19 +40,35 @@ impl Fx<'_> {
         match t & 63 {
             // `{ { N } }` is an operation with one.
             k::LC if self.g.tok(q + 1) & 63 == k::LC => None,
-            k::NTO | k::LC => self.bare(q + 1).filter(|r| r.2 == q + (t >> 6)).map(|r| (r.0, r.1, r.2 + 1)),
+            k::NTO => self.bare(q + 1).filter(|r| r.2 == q + (t >> 6)).map(|r| (r.0, r.1, r.2 + 1)),
+            k::LC => { let end = q + (t >> 6); let q = self.nothing(q + 1, end); self.bare(q).filter(|r| self.nothing(r.2, end) == end).map(|r| (r.0, r.1, end + 1)) }
             k::IDENT => self.cpar(t >> 6).map(|(a, b)| (a, b, q + 1)),
             // A macro may give the parameter.
             k::MACID => {
-                let p = std::mem::replace(&mut self.p, q);
-                let (s, e, after) = self.expand();
-                self.p = p;
-                self.early.push((q, (s, e, after)));
+                let (s, e, after) = self.expand_early(q);
                 if s == e || self.g.tok(s) & 63 == k::LC && self.g.tok(q - 1) & 63 == k::LC { return None; }
                 self.bare(s).filter(|r| r.2 == e).map(|r| (r.0, r.1, after))
             }
             _ => None,
         }
+    }
+    /// What the call at `q` makes; who reads it as an expression takes that.
+    fn expand_early(&mut self, q: u32) -> (u32, u32, u32) {
+        if let Some(x) = self.early.iter().find(|x| x.0 == q) { return x.1; }
+        let p = std::mem::replace(&mut self.p, q);
+        let r = self.expand();
+        self.p = p;
+        self.early.push((q, r));
+        r
+    }
+    /// The position behind the calls at `q..end` that make nothing.
+    fn nothing(&mut self, mut q: u32, end: u32) -> u32 {
+        while q < end && self.g.tok(q) & 63 == k::MACID {
+            let (s, e, after) = self.expand_early(q);
+            if self.nothing(s, e) != e { break; }
+            q = after;
+        }
+        q
     }
     /// The type of the const parameter whose name is at `q`.
     #[cold]

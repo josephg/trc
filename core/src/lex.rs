@@ -422,7 +422,7 @@ fn unkey(l: &mut [u32], syms: &Syms) {
         if l[i] & 63 != k::KW || !matches!(l[i] >> 6, s::ASYNC | s::AWAIT | s::TRY | s::DYN) { continue; }
         // `dyn` is one only before a bound.
         if l[i] == kw(s::DYN) { if let Some(&n) = l.get(i + 1) {
-            if matches!(n & 63, k::IDENT | k::LIFE) || n == odd::DOLLAR || n == odd::QUEST || matches!(n, x if x == kw(s::FOR) || x == kw(s::CRATE) || x == kw(s::SELF) || x == kw(s::SUPER)) || n & 63 == k::LP && i > 0 && (matches!(l[i - 1] & 63, k::AND | k::LT | k::LIFE) || l[i - 1] == kw(s::MUT)) { continue; }
+            if matches!(n & 63, k::IDENT | k::LIFE) || n == odd::DOLLAR || n == odd::QUEST || matches!(n, x if x == kw(s::FOR) || x == kw(s::CRATE) || x == kw(s::SELF) || x == kw(s::SUPER)) || n & 63 == k::LP && i > 0 && (matches!(l[i - 1] & 63, k::AND | k::LT | k::LIFE | k::ARROW) || l[i - 1] == kw(s::MUT)) { continue; }
         } }
         let mac = l.get(i + 1) == Some(&k::BANG);
         if mac { syms.macs.store(true, Relaxed); }

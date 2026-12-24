@@ -442,7 +442,7 @@ impl Fx<'_> {
     #[cold]
     fn before_main(&mut self, args: &[E]) {
         let g = self.g;
-        let mut l = g.early.lock().unwrap().clone();
+        let mut l = g.firsts.lock().unwrap().clone();
         // A linker takes those of the program first, then those of what it stands on.
         l.sort_by_key(|x| (x.1, std::cmp::Reverse(g.crate_of(g.consts[x.0 as usize].module)), x.0));
         for (c, _) in l {
@@ -471,7 +471,7 @@ impl Fx<'_> {
     /// The body of the fn that calls `main`: `__program_begin(); ExitCode::end(main())`, or without `end` if that has no result.
     pub(super) fn start(&mut self, args: &[E]) {
         let g = self.g;
-        if !g.early.lock().unwrap().is_empty() { self.before_main(args); }
+        if !g.firsts.lock().unwrap().is_empty() { self.before_main(args); }
         // `main` may be one of another crate.
         let f = (0..*g.start as usize).rev().find(|f| g.fns[*f].sig == g.fns[*g.start as usize].sig).unwrap();
         let base = self.args.len();
@@ -500,7 +500,7 @@ impl Fx<'_> {
     /// The program of `--test`: see core's `testing`.
     pub(super) fn tests(&mut self, args: &[E]) {
         let g = self.g;
-        if !g.early.lock().unwrap().is_empty() { self.before_main(args); }
+        if !g.firsts.lock().unwrap().is_empty() { self.before_main(args); }
         let l = g.test_fns();
         let base = self.args.len();
         if let Some(r) = g.real_std("rt", "lang_start", 1) { return self.real_tests(&l, args, di(r)); }
@@ -555,7 +555,7 @@ impl Fx<'_> {
     }
     /// The program of a crate of macros: see `lib/pm_main.rs`.
     pub(super) fn macros(&mut self, args: &[E]) {
-        if !self.g.early.lock().unwrap().is_empty() { self.before_main(args); }
+        if !self.g.firsts.lock().unwrap().is_empty() { self.before_main(args); }
         let (g, base) = (self.g, self.args.len());
         let m = g.crates.iter().find(|c| c.name == "derust_macros" && c.metadata == "std").map_or(0, |c| c.root);
         let of = |n: &str| di(g.syms.find(n).map_or(0, |n| g.lookup(m, n, 1)));

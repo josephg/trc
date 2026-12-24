@@ -762,7 +762,7 @@ impl G {
 /// `EXT`: none of these, for statics. `OWN` is also set in `G::exports` for statics.
 /// In `G::exports`, in place of a name: the static is the global allocator.
 pub const ALLOCATOR: u32 = u32::MAX - 1;
-/// From here on: the static is for `G::early`, with its rank.
+/// From here on: the static is for `G::firsts`, with its rank.
 pub const FIRST: u32 = 255 << 24;
 /// The same of `#[panic_handler]`.
 pub const HANDLER: u32 = u32::MAX - 2;

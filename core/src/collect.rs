@@ -1960,7 +1960,7 @@ fn put(g: &G, p: &Piece, b: &Base, mods: &Mods) -> Vec<(u32, u32)> {
     if p.fns.iter().any(bare) { g.bare.lock().unwrap().extend((0..p.fns.len()).filter(|&i| bare(&p.fns[i])).map(|i| b.fns + i as u32)); }
     if !p.exports.is_empty() {
         let early = |x: &(u32, u32)| (attr::FIRST..attr::HANDLER).contains(&x.1);
-        g.early.lock().unwrap().extend(p.exports.iter().filter(|x| early(x)).map(|x| ((x.0 & !attr::OWN) + b.consts, x.1)));
+        g.firsts.lock().unwrap().extend(p.exports.iter().filter(|x| early(x)).map(|x| ((x.0 & !attr::OWN) + b.consts, x.1)));
         g.exports.lock().unwrap().extend(p.exports.iter().filter(|x| !early(x) && !attr::llvm(g, **x, b.fns)).map(|x| (x.0 + if x.0 & attr::OWN != 0 { b.consts } else { b.fns }, x.1)));
     }
     for (i, x) in p.consts.iter().enumerate() {
