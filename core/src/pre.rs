@@ -67,7 +67,7 @@ pub fn bytes<T>(v: &[T]) -> &[u8] { unsafe { std::slice::from_raw_parts(v.as_ptr
 pub fn list<T>(b: &'static [u8]) -> &'static [T] { unsafe { std::slice::from_raw_parts(b.as_ptr() as *const T, b.len() / std::mem::size_of::<T>()) } }
 fn hash(k: &Key) -> usize { let h = mix((k[0] as u64) << 32 | k[1] as u64, 0x9E37_79B9_7F4A_7C15); mix(h ^ ((k[2] as u64) << 32 | k[3] as u64), 0x9E37_79B9_7F4A_7C15) as usize }
 
-thread_local! { /** The body of an image that is being read, + 1, or 0, and how many objects and closures it has made. */ static READ: std::cell::Cell<(u32, u32)> = const { std::cell::Cell::new((0, 0)) }; }
+thread_local! { /** The body of an image that is being read, + 1, or 0, and how many objects, closures and constants it has made. Each by itself: without messages for panics there are fewer objects. */ static READ: std::cell::Cell<(u32, [u32; 3])> = const { std::cell::Cell::new((0, [0; 3])) }; }
 thread_local! { static QUIET: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
 /// Is the code that is being made without the checks of `ub_checks()` because it is the library's own?
 pub fn quiet() -> bool { QUIET.get() }
@@ -83,18 +83,19 @@ impl G {
 pub const FNIR: usize = 0; pub const CLOIR: usize = 1; pub const CONSTIR: usize = 2; /* of fns, for arguments without a size, see `Fx::wide` */ pub const WIDEIR: usize = 3;
 const CONST: u32 = 7;
 /// While it lives, what is made belongs to a certain body, or to none.
-pub struct Reading((u32, u32));
+pub struct Reading((u32, [u32; 3]));
 impl Drop for Reading { fn drop(&mut self) { READ.set(self.0); } }
 impl Reading {
     /// `kind`: which one of the readings of `f` it is, below 7.
     #[cold]
-    pub fn body(f: u32, kind: u32) -> Reading { Reading(READ.replace(((kind << 29 | f) + 1, 0))) }
+    pub fn body(f: u32, kind: u32) -> Reading { Reading(READ.replace(((kind << 29 | f) + 1, [0; 3]))) }
     pub fn constant(g: &G, c: usize) -> Reading { if g.old.making || c < g.base.consts as usize { Reading::body(c as u32, CONST) } else { Reading::none() } }
     /// The const that is being read, or `NONE`.
     pub fn of() -> u32 { let x = READ.get().0; if x != 0 && x - 1 >> 29 == CONST { (x - 1) & !(CONST << 29) } else { NONE } }
-    pub fn none() -> Reading { Reading(READ.replace((0, 0))) }
+    pub fn none() -> Reading { Reading(READ.replace((0, [0; 3]))) }
 }
-fn next(tag: u32) -> Key { let (f, n) = READ.get(); READ.set((f, n + 1)); [tag, f, n, 0] }
+fn next(tag: u32) -> Key { let (f, mut l) = READ.get(); let n = &mut l[(tag - OBJ) as usize]; *n += 1; let k = [tag, f, *n - 1, 0]; READ.set((f, l)); k }
+const _: () = assert!(CLO == OBJ + 1 && CON == OBJ + 2);
 
 impl G {
     /// Finds what the image has made.
@@ -145,8 +146,14 @@ impl G {
     pub fn note_wide(&self, f: u32, n: u32, c: u32) { if self.old.making { self.old.made.lock().unwrap().insert([WCLO, f, n, 0], c); } }
     pub fn new_clo(&self, c: Clo) -> u32 {
         if READ.get().0 == 0 { return self.clos.extend(&[c]); }
-        let k = next(CLO);
-        if let Some(i) = self.made(k).or_else(|| self.made_now(k)) { return i; }
+        let k = loop {
+            let k = next(CLO);
+            let Some(i) = self.made(k).or_else(|| self.made_now(k)) else { break k };
+            // One that is in the message of a panic is not read if there are none.
+            let (a, b) = (self.clos[i as usize].tok, c.tok); let copy = |t: u32| t >= crate::load::X0;
+            if !self.loud && (copy(a) != copy(b) || !copy(a) && a != b) { continue; }
+            return i;
+        };
         let i = self.clos.extend(&[c]);
         if self.old.making { self.old.made.lock().unwrap().insert(k, i); }
         i
