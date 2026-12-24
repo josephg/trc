@@ -308,6 +308,15 @@ impl Fx<'_> {
         for (tr, a) in l { self.oblige(tr, a, self.p.saturating_sub(1)); }
         v
     }
+    /// `t`, the type of an impl, with variables for the opaque types that this body defines.
+    #[cold]
+    pub(super) fn with_vars(&mut self, t: Ty) -> Ty {
+        if t & LOCAL != 0 || self.defs.is_empty() || self.g.hasp(t) { return t; }
+        let old = std::mem::replace(&mut self.hiding, true);
+        let r = self.inst(t, self.ltl.len() as u32);
+        self.hiding = old;
+        r
+    }
     /// Two impls overlap also if an opaque type of an alias may be what the other one is for.
     #[cold]
     pub(super) fn any_alias(&mut self) {

@@ -41,6 +41,8 @@ pub const MACRO: u32 = 12;
 pub const WORD: u32 = 13;
 /// The assignment operator is that of a trait.
 pub const OP: u32 = 14;
+/// The `&mut` that ends here becomes a `&` or a raw pointer.
+pub const SHARED: u32 = 15;
 
 #[derive(Default)]
 pub struct Jots {
@@ -50,6 +52,11 @@ pub struct Jots {
     pub at: u32,
     /// Where each of `Fx::vars` was.
     pub vars: Vec<u32>,
+    /// Types of which it is known whether they have values, as seen from the module `from`.
+    pub none: std::collections::HashMap<Ty, bool, Bh>,
+    pub from: u32,
+    /// Where the value of a constant starts.
+    pub start: u32,
 }
 impl Jots {
     pub fn clear(&mut self) {
@@ -76,6 +83,22 @@ impl Fx<'_> {
     #[cold]
     #[inline(never)]
     pub(super) fn jot_result(&mut self, ret: Ty) { if ret == t::NEVER || ret >= t::NPRIM && mods(ret) == 0 { self.jot(ENDS, self.p - 1, ret, 0); } }
+    /// Of the arguments of a call of `f`, whose notes are from `from` on: a bound such as `I: Tr<T>` may have told what `T` is before the argument
+    /// for it was read, which then is borrowed again. rustc looks whether only one impl fits; here that is not known, and a `&mut` does not move.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn jot_told(&mut self, f: usize, gv: u32, from: usize) {
+        let g = self.g;
+        let fun = &g.fns[f];
+        let bounds = g.bounds.slice(fun.b0 as usize, fun.nb as usize);
+        let mut l = self.bk.l.split_off(from);
+        l.retain(|n| {
+            if n.k != MOVED { return true; }
+            let Some(i) = (0..fun.np as u32).find(|i| self.ltl[(gv + i) as usize] == n.a) else { return true };
+            !bounds.iter().any(|b| b.args != t::PARAM0 + i && g.occurs(b.args, i))
+        });
+        self.bk.l.extend(l);
+    }
     /// The last variable is new.
     #[cold]
     #[inline(never)]

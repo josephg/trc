@@ -400,6 +400,7 @@ fn instances<C: Gen>(g: &'static G, cgs: &Mutex<Vec<(usize, C)>>, out: &VArr<lin
                             if let Some(k) = &better { depends(k.lib); if *DUMP { k.dump(g, "better"); } }
                             c.func(g, better.as_ref().unwrap_or(&b), ins.f == *g.main);
                         });
+                        let e = match e { Err(e) if ceval::ran() && !g.old.making && *g.main != u32::MAX && ins.f >= NBF && stub(g, ins, &mut c, &mut r) => { g.unsure.lock().unwrap().push((i as u32, CompileError { tok: g.srcpos(e.tok), ..e })); inl = None; fx = None; Ok(()) } e => e };
                         if let Err(mut e) = e { r.f1 = u32::MAX; fx = None; if e.tok == 0 { e.tok = g.ftok(ins.f); } e.tok = g.srcpos(e.tok); errs.lock().unwrap().push(e); }
                         (r.end, r.r1, r.u1, r.p1) = (c.code().n as u32, c.relocs().len() as u32, c.unw().frs.len() as u32, c.sites().count());
                         out.set(i, r);
@@ -418,6 +419,19 @@ fn instances<C: Gen>(g: &'static G, cgs: &Mutex<Vec<(usize, C)>>, out: &VArr<lin
     first.store(next.load(Relaxed), Relaxed);
     cgs.lock().unwrap().extend(done.into_inner().unwrap());
     left.into_inner()
+}
+/// Code for an instance that cannot be made, which only panics: it is linked if nothing ever calls it. False if there is no body to go by.
+#[cold]
+fn stub<C: Gen>(g: &'static G, ins: Instance, c: &mut C, r: &mut link::Batch) -> bool {
+    let b = if ins.f & CLOF != 0 { g.clos[(ins.f & !CLOF) as usize].kept } else { g.gbodies.raw_get(ins.f) };
+    if (b as usize) < 3 || ins.args != t::UNIT && g.tuple_of(ins.args).iter().any(|t| g.no_size(*t)) { return false; }
+    guard(|| {
+        (r.start, r.r0, r.u0, r.p0) = (c.code().n as u32, c.relocs().len() as u32, c.unw().frs.len() as u32, c.sites().count());
+        let mut own = ir::Own::default();
+        let b = unsafe { &*b }.instance(g, if ins.args == t::UNIT { g.intern_tuple(&[]) } else { ins.args }, &mut own);
+        let trap = [ir::Inst { op: ir::op::TRAP, uses: 0, x: 0, ty: 0, a: 0, b: 0 }];
+        c.func(g, &ir::Ir { insts: &trap, at: &[], due: &[], nodes: &[], bigcross: &[], hops: &[], ncalls: 0, ndrops: 0, stop: 0, deadb: false, ..b }, false);
+    }).is_ok()
 }
 /// Is one of the associated types that this first body has thin pointers to, unsized with these arguments?
 #[inline]
@@ -668,7 +682,7 @@ fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops
     let (pw, pk) = (1u32 << target.lg, 8 | target.lg);
     let g = G {
         pbatch: VArr::new(1 << 26), old: Phase::new(pre::Old::default()), libopt: o.libopt, bck: if making { 0 } else { o.bck }, ub: if making { !o.bare } else { o.asserts && !o.routines }, opt: if making { opt::Opt { on: o.opt.on & !opt::WRAP | if o.bare { opt::WRAP } else { 0 }, ..o.opt } } else { o.opt }, short: if o.opt.has(opt::INLINE) && !o.bin.is_empty() { 8 * o.opt.limit } else { 0 }, done: Default::default(), nakeds: Default::default(), target, features: o.features.clone(), pw, pk, src, toks, syms: Phase::new(lex::Syms::new(len, nsym)), path: input.to_string(), files: load::Files::new(at, len), vispaths: Default::default(), lifes: Default::default(), lifeq: Default::default(), exports: Default::default(), libs: Default::default(), others: Phase::new(true), has_static: Phase::new(false), galloc: Default::default(), std: Default::default(), unseen: Phase::new(Unseen { name: false, alloc: NONE, std: NONE }), definers: Default::default(), aliased: Default::default(), kdefs: Default::default(), uses: Default::default(), oimpls: Default::default(), dumps: Default::default(), forced: Default::default(), reading: Default::default(), weaks: Default::default(), marks: Default::default(), later: Default::default(), gallocs: Default::default(), bare: Default::default(), owned: Default::default(), ctors: Default::default(),
-        tys: VArr::new(LOCAL as usize), strict: Phase::new(false), said: Default::default(), cmarks: Default::default(), stabs: Default::default(), lintat: Default::default(), lint: Default::default(), lay: VArr::new(LOCAL as usize), tylist: VArr::new(cap * 2), tymap: Default::default(), gp: VArr::new(LOCAL as usize), appoff: VArr::new(LOCAL as usize), offs: VArr::new(1 << 26), shapes: VArr::new(1 << 24), dynuse: Default::default(), dynb: VArr::new(LOCAL as usize), shapemap: Default::default(), vtabs: Default::default(), lxi: VArr::new(LOCAL as usize), lxs: VArr::new(LOCAL as usize), insts: VArr::new(1 << 26), instmap: Default::default(), gbodies: VArr::new(cap), wclos: Default::default(), wbodies: Default::default(), arena: if threads > 1 { VArr::new(1 << 31) } else { VArr::large(1 << 31) }, clos: VArr::new(cap), leaks: Default::default(), wheres: Default::default(), binders: Default::default(), flats: Default::default(), procmac: Phase::new(o.procmac), testing: Phase::new(o.test), tests: Default::default(), lates: Mutex::new(vec![]), seen: Default::default(), fnobjs: Default::default(),
+        tys: VArr::new(LOCAL as usize), strict: Phase::new(false), said: Default::default(), unsure: Default::default(), cmarks: Default::default(), stabs: Default::default(), lintat: Default::default(), lint: Default::default(), lay: VArr::new(LOCAL as usize), tylist: VArr::new(cap * 2), tymap: Default::default(), gp: VArr::new(LOCAL as usize), appoff: VArr::new(LOCAL as usize), offs: VArr::new(1 << 26), shapes: VArr::new(1 << 24), dynuse: Default::default(), dynb: VArr::new(LOCAL as usize), shapemap: Default::default(), vtabs: Default::default(), lxi: VArr::new(LOCAL as usize), lxs: VArr::new(LOCAL as usize), insts: VArr::new(1 << 26), instmap: Default::default(), gbodies: VArr::new(cap), wclos: Default::default(), wbodies: Default::default(), arena: if threads > 1 { VArr::new(1 << 31) } else { VArr::large(1 << 31) }, clos: VArr::new(cap), leaks: Default::default(), wheres: Default::default(), binders: Default::default(), flats: Default::default(), procmac: Phase::new(o.procmac), testing: Phase::new(o.test), tests: Default::default(), lates: Mutex::new(vec![]), seen: Default::default(), fnobjs: Default::default(),
         modules: VArr::new(cap), globs: VArr::new(cap), fields: VArr::new(cap), adts: VArr::new(cap), variants: VArr::new(cap), fns: VArr::new(cap), consts: VArr::new(cap), aliases: VArr::new(cap),
         imports: VArr::new(cap), steps: VArr::new(cap), impls: VArr::new(cap), assoc: VArr::new(cap), names: Phase::new(Names::new()), patsym: VArr::new(cap), odds: Default::default(), selfj: Default::default(), cands: VArr::new(cap), inners: VArr::new(cap), traits: VArr::new(cap), bounds: VArr::new(cap * 4), timpls: VArr::new(cap), iitems: VArr::new(cap * 4), tsym: VArr::new(cap), titems: VArr::new(cap), crowds: crowd::Crowds::new(o.crowds), layout: o.layout, atys: VArr::new(cap), ready: Phase::new(0), sigs: Phase::new(false), core: Default::default(), prel: Phase::new(0), prelc: Phase::new([0; 4]), prels: Phase::new([0; 4]), intrm: Phase::new(NONE), lang: Phase::new([0; LANGS.len()]), dfn0: Phase::new(u32::MAX), adtb: Phase::new(false), wfs: false.into(), kinsts: VArr::new(1 << 24), kmap: Default::default(), declared: Default::default(), cells: Default::default(), klock: Default::default(), halt: false.into(), cbodies: Default::default(), cnums: Default::default(), kbodies: VArr::new(cap), sels: VArr::new(1 << 26), selmap: Default::default(), dr: Phase::new(false), alloc: Default::default(), mayd: Phase::new(drops), noisy: Default::default(), packed: Default::default(), unions: Default::default(), dflts: Default::default(), hc: Phase::new(false), stands: Phase::new(vec![]), nds: VArr::new(LOCAL as usize), dtarget: [VArr::new(LOCAL as usize), VArr::new(LOCAL as usize)], objs: VArr::new(1 << 24), objlock: Default::default(), strs: Default::default(), main: Phase::new(u32::MAX), start: Phase::new(NONE), nstr0: Phase::new(0), nstr1: Phase::new(0), tails: VArr::new(LOCAL as usize),
         nsym: Phase::new(0), side: Phase::new(std::ptr::null_mut()), mac: Box::new(mac::Shared::new(X0 as usize + mac::PRELUDE.len() + 128, cap)),
@@ -881,7 +895,11 @@ fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops
                         let l = glob::showing(seen, || x.wishes(&fx.b.ir()));
                         if l.len() >= 32 { let next = AtomicUsize::new(0); par(spare.min(l.len() / 8), |_| { let mut x = inline::Inl::new(g); loop { let i = next.fetch_add(1, Relaxed); if i >= l.len() { break; } let _ = guard(|| glob::showing(seen, || x.ahead_of(l[i].0, l[i].1))); } }); }
                     }
-                    let better = inl.as_mut().and_then(|x| glob::showing(seen, || x.top(f as u32, &fx.b.ir()))); if *DUMP { if let Some(k) = &better { k.dump(g, "better"); } } (i as u32, c.func(g, &better.unwrap_or(fx.b.ir()), f == *g.main).0) });
+                    let better = match guard(|| inl.as_mut().and_then(|x| glob::showing(seen, || x.top(f as u32, &fx.b.ir())))) {
+                        // What it calls has a constant without a value: that is for the instance to say.
+                        Err(_) if ceval::ran() && *g.main != u32::MAX && !g.old.making => { inl = None; None }
+                        r => r.unwrap_or_else(|e| std::panic::resume_unwind(Box::new(e))),
+                    }; if *DUMP { if let Some(k) = &better { k.dump(g, "better"); } } (i as u32, c.func(g, &better.unwrap_or(fx.b.ir()), f == *g.main).0) });
                 match r { Ok(q) => fnpos.set(f as usize, q), Err(mut e) => { if e.tok == 0 { e.tok = g.fns[f as usize].sig; } e.tok = g.srcpos(e.tok); errs.lock().unwrap().push(e); fx = fx.anew(); } }
             }
             (b.end, b.r1, b.u1, b.p1) = (c.code().n as u32, c.relocs().len() as u32, c.unw().frs.len() as u32, c.sites().count());
@@ -947,6 +965,12 @@ fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops
         if failed(&errs) { return 1; }
         cgs.push(l.into_inner().unwrap().pop().unwrap().1);
     };
+    let unsure = std::mem::take(&mut *g.unsure.lock().unwrap());
+    if !unsure.is_empty() {
+        let l: Vec<u32> = unsure.iter().map(|x| x.0).collect();
+        if let Some(i) = link::needed(g, &cgs, &order, &fnpos, &l) { report(g, &unsure.iter().find(|x| x.0 == i).unwrap().1); return 1; }
+        if let Some(e) = mention::main(g) { report(g, &e); return 1; }
+    }
     if o.map {
         let (mut at, mut ats) = (0x1_0000_0400u64, vec![]);
         for b in &order.all { ats.push(at); at += (b.end - b.start) as u64; }
@@ -1184,7 +1208,7 @@ fn trait_impl(g: &'static G, fx: &mut fx::Fx, im: &Impl) {
     let t = g.traits[tr as usize];
     let name = || g.name(t.name);
     if im.uns && im.neg { fail(im.ty_tok, "negative impls cannot be unsafe"); }
-    let dangles = im.gt != 0 && (im.uns && !t.uns || tr == DROP && !im.uns) && dangle(g, im);
+    let dangles = (im.gt != 0 || im.uns) && (im.uns && !t.uns || tr == DROP && !im.uns) && dangle(g, im);
     if dangles && !im.uns { fail(im.ty_tok, "requires an `unsafe impl` declaration due to `#[may_dangle]` attribute"); }
     if im.uns && !t.uns && !dangles { fail(im.ty_tok, format!("implementing the trait `{}` is not unsafe", name())); }
     if !im.uns && t.uns && !im.neg { fail(im.ty_tok, format!("the trait `{}` requires an `unsafe impl` declaration", name())); }
@@ -1866,8 +1890,10 @@ fn well_formed(g: &'static G, fx: &mut fx::Fx, full: bool) {
 /// Does the impl have a parameter with `#[may_dangle]`?
 #[cold]
 fn dangle(g: &G, im: &Impl) -> bool {
-    let (mut p, mut n) = (im.gt & !GC, 0);
     let Some(s) = g.syms.find("may_dangle") else { return false };
+    let (mut p, mut n) = (im.gt & !GC, 0);
+    // Only lifetimes.
+    if p == 0 { p = im.ty_tok; while p > 0 && g.tok(p) != lex::kw(lex::s::IMPL) { p -= 1; } p += 1; }
     loop { let t = g.tok(p); if t == lex::k::LT { n += 1; } else if t == lex::k::GT { n -= 1; } else if t == lex::tok(lex::k::IDENT, s) { return true; } if n <= 0 || t == lex::k::EOF { return false; } p += 1; }
 }
 /// Has the type or trait `n`, declared around `at` in a library, `#[rustc_has_incoherent_inherent_impls]`?
@@ -1963,7 +1989,20 @@ fn which(g: &G, a: u32, b: u32) -> u32 {
     let mut q = a.min(b);
     while q < a.max(b) && !matches!(g.tok(q) & 63, lex::k::RC | lex::k::EOF) { q += if mac::opens(g.tok(q)) { g.tok(q) >> 6 } else { 0 } + 1; }
     let l = [a, b].map(|t| g.srcpos(t - 1)); // the name, if it is not generic
-    if q >= a.max(b) { l.into_iter().max_by_key(|q| g.order(*q)).unwrap() } else { l.into_iter().min_by_key(|q| g.order(*q)).unwrap() }
+    if q >= a.max(b) { l.into_iter().max_by_key(|q| g.order(*q)).unwrap() } else { l.into_iter().min_by_key(|q| way(g, *q)).unwrap() }
+}
+/// The places of the `mod x;` that lead from the root to the file of `q`, then `q`: this sorts places as they are read, files in the place of their `mod x;`.
+#[cold]
+fn way(g: &G, q: u32) -> Vec<u32> {
+    let mut l = vec![q];
+    let mut file = g.cut(q).map(|c| c.file);
+    while let Some(f) = file {
+        if f.at == 0 { break; }
+        l.push(f.at);
+        file = f.up;
+    }
+    l.reverse();
+    l
 }
 /// Where the second `type n` is in the impl whose type is at `p`.
 #[cold]
@@ -2056,7 +2095,7 @@ fn signatures(g: &'static G, threads: usize, lib: bool) {
         let mut l = vec![];
         fx.lf = 0;
         fx.enter_adt(&a);
-        if a.wh != 0 { fx.p = a.wh; fx.where_bounds(&mut l); }
+        if a.wh != 0 { (fx.p, fx.own_adt) = (a.wh, i as u32); fx.where_bounds(&mut l); fx.own_adt = NONE; }
         fx.param_bounds(a.gt, &mut l, true);
         if fx.lf != 0 { g.note_life(1, i); }
         if a.np != 0 && !l.is_empty() { let x = g.adts.at(i); (x.b0, x.nb) = (g.bounds.extend(&l), l.len() as u32); *g.adtb.get_mut() = true; g.wfs.store(true, Relaxed); }

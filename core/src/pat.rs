@@ -245,7 +245,7 @@ impl Fx<'_> {
                     let (e, mode) = self.strip(e, mode);
                     if self.p == end { self.must(t::UNIT, e.ty()); self.p += 1; return; }
                     let e = if e.ty() & LOCAL != 0 && matches!(self.lk(e.ty()), Lt::Var) { self.tuple_shape(e.ty(), end); e.typed(self.sh(e.ty())) } else { e };
-                    let Lt::Tuple(s0, n) = self.lk(e.ty()) else { let m = format!("expected `{}`, found tuple pattern", self.tn(e.ty())); self.err(m) };
+                    let Lt::Tuple(s0, n) = self.lk(e.ty()) else { self.uncover_for(e.ty(), e.ty()); let m = format!("expected `{}`, found tuple pattern", self.tn(e.ty())); self.err(m) };
                     let (p, o) = self.place(e);
                     let (mut i, mut rest) = (0, false);
                     let nd = self.pnote(pn::REC, e.ty(), n as i128, 0);
