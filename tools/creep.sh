@@ -22,8 +22,12 @@ import subprocess, sys, re, os, tempfile, random
 n, exe = int(sys.argv[1]), sys.argv[2:]
 tmp = tempfile.mkdtemp(dir='target/tmp'); out = tmp + '/out'
 open(tmp + '/empty.rs', 'w').write('fn main() {}\n')
+def without_borrowck(b): # the borrow checker has an account of its own; older compilers do not know the switch
+    known = subprocess.run([b, '-C', 'borrowck=no', tmp + '/empty.rs', '-o', out], capture_output=True).returncode == 0
+    return ['-C', 'borrowck=no'] if known else []
+off = {b: without_borrowck(b) for b in exe}
 def run(b, f, j):
-    r = subprocess.run((['taskset', '-c', '2' if j == 1 else '0-7'] + (['perf', 'stat', '-x,', '-e', 'instructions:u'] if j == 1 else [])) + [b, f, '-o', out, '-j', str(j), '--time'], capture_output=True, text=True, timeout=60)
+    r = subprocess.run((['taskset', '-c', '2' if j == 1 else '0-7'] + (['perf', 'stat', '-x,', '-e', 'instructions:u'] if j == 1 else [])) + [b, *off[b], f, '-o', out, '-j', str(j), '--time'], capture_output=True, text=True, timeout=60)
     if r.returncode: sys.exit(f'{b} {f}: {r.stderr[:300]}')
     d = {k: float(v) for k, v in re.findall(r'(\w+) ([\d.]+)', r.stderr.split('| ')[0])}
     d['total'] = float(re.search(r'total ([\d.]+)', r.stderr)[1])

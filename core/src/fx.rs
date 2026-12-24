@@ -571,7 +571,7 @@ impl<'g> Fx<'g> {
         self.cur = u32::MAX; self.asked.get_mut().clear(); self.pn.clear(); self.chk.clear(); self.iconsts.clear(); self.roots.clear(); self.early.clear(); self.cparq.clear(); self.cmut = false; self.marks.clear(); self.cold = NONE;
         self.pk = self.g.packed.load(std::sync::atomic::Ordering::Relaxed); if self.pk { self.unal.clear(); }
         self.d.el.0 = NOREF; if self.dr || used { self.reset_drops(); }
-        self.b.clear(); self.jl.truncate(1); self.cut_lt(0); self.kept.clear(); self.cut = (0, NOREF); self.ltl.clear(); self.vars.clear(); self.loopstack.clear(); self.cx.clear(); self.args.clear(); self.negs.clear(); self.lits.clear(); self.narrow.clear(); self.whalf.0 = NOREF; if !self.wides.is_empty() { self.first_wide(); } self.uns = false;
+        self.b.clear(); self.jl.truncate(1); self.cut_lt(0); self.kept.clear(); self.cut = (0, NOREF); self.ltl.clear(); self.vars.clear(); self.late.clear(); self.loopstack.clear(); self.cx.clear(); self.args.clear(); self.negs.clear(); self.lits.clear(); self.narrow.clear(); self.whalf.0 = NOREF; if !self.wides.is_empty() { self.first_wide(); } self.uns = false;
         self.pop_scope(0); if self.macs { self.reset_mac(); } self.psc.clear(); self.half = false; self.ltat = 0; self.targs.clear(); self.pty = NONE; self.rdst = ND; self.gret = NOREF; self.opent.set(0); self.inbody = false; self.holes = false; self.gener = false; self.halfo = false; if self.used { self.untrait(); } self.plain = false;
         self.raws.clear(); self.good.clear(); self.reps.clear(); self.anys.clear(); self.block_start = 0; self.last_call = 0; self.last_side = 0; self.dead = false; self.div = false; self.nostruct = false; self.inner = false; self.need_safe = false; self.hints.clear(); self.mwant = NONE; self.hinted = 0; self.guess = false; self.asms.clear(); self.alt_lo = usize::MAX; self.choosing = false; self.cmode = false; self.kctx = false; self.tagc = NOTAG; self.bind_base = 0;
     }
@@ -6276,6 +6276,12 @@ impl<'g> Fx<'g> {
             if off(r) { fail(self.p, "unsupported: `#![cfg]` here"); }
             self.p = q; return end;
         }
+        // Before an empty statement they mean nothing. Only a macro can put them there.
+        if self.p >= crate::load::X0 {
+            let mut q = self.p;
+            while g.tok(q) == k::HASH && g.tok(q + 1) & 63 == k::LB { q += 2 + (g.tok(q + 1) >> 6); }
+            if g.tok(q) == k::SEMI || g.tok(q) & 63 == k::NTO && g.tok(q + 1) == k::SEMI { self.p = q; return end; }
+        }
         let (q, r) = crate::collect::stmt_attrs(g, self.p);
         if q >= end { fail(q - 1, "expected a statement after this attribute"); }
         if off(r) { self.p = g.skip_stmt(q, end); return end; }
@@ -6899,7 +6905,7 @@ impl<'g> Fx<'g> {
     fn func1(&mut self, f: usize) {
         self.reset();
         if self.g.bck != 0 { self.bk.on = self.to_check(f); }
-        self.late.clear(); self.fast = crate::load::X0;
+        self.fast = crate::load::X0;
         let g = self.g;
         if g.lint.on { self.begin_facts(f); }
         let fun = &g.fns[f];

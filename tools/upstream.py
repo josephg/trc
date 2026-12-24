@@ -165,6 +165,12 @@ def run(cmd, cwd, sec, env=None):
     rd = lambda f: open(f, 'rb').read(1 << 20)
     return r, rd(o), rd(e)
 
+def variables(t, directive):
+    """The environment that `NAME=VALUE` after `rustc-env` or `exec-env` gives, without the names after `unset-..`."""
+    unset = {name.strip() for name in t.d['unset-' + directive]}
+    pairs = [x.partition('=') for x in t.d[directive]]
+    return {name.strip(): value for name, _, value in pairs if name.strip() not in unset}
+
 def compile_(t, src, args, sec=10, out=None):
     """('ok' | 'error' | 'crash' | 'hang', message, line or None, column, file)"""
     out = out or os.path.join(A.dir, 'prog')
@@ -173,7 +179,7 @@ def compile_(t, src, args, sec=10, out=None):
     env = None
     if t and t.d['rustc-env']:
         env = dict(os.environ)
-        env.update((k.strip(), v) for k, eq, v in (x.partition('=') for x in t.d['rustc-env']) if eq)
+        env.update(variables(t, 'rustc-env'))
     r, o, e = run([A.cc, src, '-o', out, '-j', '1'] + (['--target', A.target] if A.cross else []) + ['--edition', '2021' if not t else t.edition if t.edition in ('2015', '2018', '2021') else '2024'] + A.cc_args + A.lib + args, os.path.dirname(src), sec, env)
     e = e.decode('utf-8', 'replace'); l = e.strip().split('\n'); first = next((x for x in l if x.startswith('error: ')), l[0]) # macros may have printed something before
     if r is None: return 'hang', 'overflowed its stack, then ' * ('overflowed its stack' in e) + 'no end', None, 0, ''
@@ -286,8 +292,7 @@ def judge(t, src, args, shim=False):
     d = os.path.join(A.dir, 'run'); shutil.rmtree(d, ignore_errors=True); os.mkdir(d)
     env = dict(PATH='/usr/bin:/bin', HOME=d, TMPDIR=d, LANG='C.UTF-8')
     if 'only-nightly' in t.d: env['RUSTC_BOOTSTRAP'] = '1' # the real `test` crate takes it for a nightly one then
-    for x in t.d['exec-env']:
-        k, _, v = x.partition('='); env[k.strip()] = v
+    env.update(variables(t, 'exec-env'))
     r, o, e = run([os.path.join(A.dir, 'prog')] + ' '.join(t.d['run-flags']).split(), d, 10, env)
     # Threads that wait by turning round use up the seconds that `LIMIT` gives sooner than time goes by.
     if r is None or t.mode != 'run-crash' and r in (-signal.SIGXCPU, -signal.SIGKILL): return 'wrong-run', 'hang'

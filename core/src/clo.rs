@@ -271,6 +271,7 @@ impl Fx<'_> {
         if let Lt::FnDef(fi, _) = self.lk_any(e.ty()) {
             let f = &self.g.fns[fi as usize];
             if f.intr != 0 && self.g.in_core(f.module) && !self.g.in_core(self.module) && (f.module == *self.g.intrm || f.intr == intr::TRANSMUTE) { self.err(format!("cannot make a fn pointer of the intrinsic `{}`", self.g.name(f.name))); }
+            if self.g.feat(crate::mac::RUSTC) && self.g.forced.lock().unwrap().contains(&f.sig) { self.err("cannot coerce functions which must be inlined to function pointers"); }
             if self.g.feat(crate::mac::SPLAT) && self.g.splat(f, false) != NONE { self.err("unsupported: a pointer to a fn with `rustc_splat`"); }
             let n = l.len() + self.g.fn_marks(f) - if f.feat && self.g.has_features(fi, self.cur) { 2 } else { 0 }; l.resize(n, t::CABI);
         }
@@ -829,7 +830,7 @@ impl Fx<'_> {
             if self.dr { self.notes.order.push((ri(r) as u32, i)); self.note_captured(i, e); }
             return e;
         }
-        if let Var(l) = x.v() { let t = self.norm(x.ty(), false); if t & LOCAL == 0 && self.cls(t) == Cls::Agg { let y = &mut self.b.locals[l as usize]; y.ty = t; y.flags |= MEM; x.set_v(L(mk(ADDR, l), 0)); } }
+        if let Var(l) = x.v() { let t = self.norm(x.ty(), false); if t & LOCAL == 0 && self.cls(t) == Cls::Agg { let y = &mut self.b.locals[l as usize]; y.ty = t; y.flags |= MEM; x.set_v(L(mk(ADDR, l), 0)); } else if t & LOCAL != 0 && self.b.locals[l as usize].flags & (MEM | PAIR) == MEM { x.set_v(L(mk(ADDR, l), 0)); /* `[(D, {integer}); 2]` */ } }
         x
     }
     /// The address `r` of a place of type `ty` was taken, by a reference of kind `m`.
