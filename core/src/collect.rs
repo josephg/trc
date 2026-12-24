@@ -132,10 +132,11 @@ fn no_derive(g: &G, q: u32) -> ! {
     let ends = |i: &u32| *i == 0 || g.tok(*i) & 63 == k::EOF;
     let (from, to) = ((0..q).rev().find(ends).unwrap(), (q..).find(ends).unwrap());
     let written = |after: u32| (from + 1..to).any(|i| i != q && g.tok(i) == t && g.tok(i - 1) == after);
-    if let Some(f) = [("From", "derive_from"), ("CoercePointee", "derive_coerce_pointee")].iter().find(|x| x.0 == name) {
-        if !g.feature(f.1) && written(k::PATH) { fail(q, format!("use of unstable library feature `{}`", f.1)); }
+    if let Some(f) = [("From", "derive_from"), ("CoercePointee", "derive_coerce_pointee"), ("Reborrow", "reborrow"), ("CoerceShared", "reborrow")].iter().find(|x| x.0 == name) {
+        if !g.feature(f.1) && (g.tok(q - 1) == k::PATH || written(k::PATH)) { fail(q, format!("use of unstable library feature `{}`", f.1)); }
         fail(q, "unsupported derive");
     }
+    if g.tok(q - 1) == k::PATH && matches!(g.name(g.tok(q - 2) >> 6), "core" | "std") && g.tok(q - 3) != k::PATH && !DERIVES.iter().any(|x| x.0 == name) && !matches!(name, "Clone" | "Copy") { fail(q, format!("cannot find derive macro `{name}` in `{}`", g.name(g.tok(q - 2) >> 6))); }
     // Another name for one that we have, perhaps, or one of another crate.
     if DERIVES.iter().any(|x| x.0 == name) || matches!(name, "Clone" | "Copy" | "ConstParamTy") || name == "UnsizedConstParamTy" || written(kw(s::AS)) || g.crates.iter().any(|c| !g.in_lib(c.root)) && (written(k::PATH) || written(k::LC) || written(k::COMMA)) { fail(q, "unsupported derive"); }
     fail(q, format!("cannot find derive macro `{name}` in this scope"))
@@ -349,18 +350,7 @@ impl<'g> Collect<'g> {
     /// At the `{` of a body, not of a generic argument?
     fn at_body(&self) -> bool { self.t() & 63 == k::LC && !matches!(self.g.tok(self.p + (self.t() >> 6) + 1) & 63, k::COMMA | k::GT | k::SHR | k::RB) }
     fn skip_where(&mut self) { if self.t() == kw(s::WHERE) { while !self.at_body() && self.t() & 63 != k::SEMI { if self.t() == k::EOF { fail(self.p, "expected `{`"); } if self.t() & 63 == k::LC { self.skip_group(); continue; } if matches!(self.t() & 63, k::LP | k::LB) { self.p += self.t() >> 6; } self.p += 1; } } }
-    fn skip_to_semi(&mut self) { let q = self.p; loop { match self.t() & 63 { k::SEMI => break, k::LP | k::LB | k::LC => self.skip_group(), k::EOF => self.no_semi(q), _ => self.p += 1 } } self.p += 1; }
-    /// There is no `;` behind `q`: that is missed at the end of the first line behind which an item or nothing more comes.
-    #[cold]
-    fn no_semi(&self, mut q: u32) -> ! {
-        let g = self.g;
-        let ends = |q: u32| {
-            let t = g.tok(q);
-            matches!(t & 63, k::EOF | k::RC | k::HASH) || t & 63 == k::KW && matches!(t >> 6, s::CONST | s::FN | s::LET | s::STATIC | s::STRUCT | s::ENUM | s::TYPE | s::TRAIT | s::IMPL | s::USE | s::MOD | s::PUB | s::EXTERN)
-        };
-        while !(ends(q) && (g.tok(q) == k::EOF || g.place(g.srcpos(q)).0 != g.place(g.srcpos(q - 1)).0)) { q += if opens(g.tok(q)) { g.tok(q) >> 6 } else { 0 } + 1; }
-        fail(q, "expected `;`")
-    }
+    fn skip_to_semi(&mut self) { let q = self.p; loop { match self.t() & 63 { k::SEMI => break, k::LP | k::LB | k::LC => self.skip_group(), k::EOF => fail(q, crate::mac::NO_SEMI), _ => self.p += 1 } } self.p += 1; }
     /// Reads items up to `end`. A module is an item that starts at its `{` and one that ends at its `}`: chunks may begin and end within.
     fn items(&mut self, end: u32) { while self.p < end { if self.t() == k::RC { self.leave(); } else { self.item(); } } }
     fn leave(&mut self) {
@@ -740,8 +730,8 @@ impl<'g> Collect<'g> {
             self.gen_();
             let x = if self.eat(kw(s::FN)) { self.func(0) }
                 else if self.eat(kw(s::TYPE)) { let n = self.ident(); let q = self.p; if self.t() == k::LT { self.p = self.g.skip_angles(q); } self.to_eq(); self.want(k::EQ, "`=`"); self.skip_to_semi(); self.heads(q); (n, mkdef(d::ATYPE, q)) }
-                else if self.eat(kw(s::CONST)) { self.assoc_const() }
-                else if !matches!(self.t(), x if x == kw(s::UNSAFE) || x == kw(s::EXTERN)) && at_mac(self.g, self.p) { if self.g.tok(start) == kw(s::PUB) { fail(start, "can't qualify macro invocation with `pub`"); } if self.x.is_none() { return false; } self.mac(flags, false, &mut |c, e| if !c.impl_items(e, tr, ctr) { c.nobody() }); continue; }
+                else if self.eat(kw(s::CONST)) { self.named_const() }
+                else if !matches!(self.t(), x if x == kw(s::UNSAFE) || x == kw(s::EXTERN)) && at_mac(self.g, self.p) { if self.x.is_none() { return false; } if self.g.tok(start) == kw(s::PUB) { fail(start, "can't qualify macro invocation with `pub`"); } self.mac(flags, false, &mut |c, e| if !c.impl_items(e, tr, ctr) { c.nobody() }); continue; }
                 else { self.qualified(0) };
             if konst { self.o.fns[di(x.1)].tr |= KONST; }
             if flags & attr::TRACK != 0 && dk(x.1) == d::FN { self.o.fns[di(x.1)].tr |= TRACKED; }
@@ -775,7 +765,7 @@ impl<'g> Collect<'g> {
                 if !matches!(self.t(), k::COLON | k::SEMI) && self.t() != kw(s::WHERE) { fail(self.p, if self.t() == k::EQ { "defaults of associated types are experimental, and not supported" } else { "expected `:` or `;`" }); }
                 self.skip_to_semi();
             }
-            else if self.eat(kw(s::CONST)) { (nm, x) = self.assoc_const(); self.o.consts[di(x)].tr = id + 1; }
+            else if self.eat(kw(s::CONST)) { (nm, x) = self.named_const(); self.o.consts[di(x)].tr = id + 1; }
             else if !matches!(self.t(), x if x == kw(s::UNSAFE) || x == kw(s::EXTERN)) && at_mac(self.g, self.p) { if self.x.is_none() { return false; } self.mac(flags, false, &mut |c, e| if !c.trait_items(e, id) { c.nobody() }); continue; }
             else { (nm, x) = self.qualified(2); self.o.fns[di(x)].tr |= id + 1 | if flags & attr::TRACK != 0 { TRACKED } else { 0 }; if flags & attr::FEAT != 0 { self.o.fns[di(x)].tr |= FEATF; } let q = self.o.fns[di(x)].sig; if self.o.fns[di(x)].tr & ASYNC != 0 { self.ret_type(q, id); } let q = q + (self.g.tok(q) >> 6) + 1; if self.g.tok(q) == k::ARROW { self.rets(q, id); } }
             self.o.titems.push(TItem { def: x, tr: id, next: nm, n: 0 });
@@ -1027,13 +1017,17 @@ impl<'g> Collect<'g> {
         }
     }
     /// `kind`: that of `Konst`, and 4 in an `extern` block, 8 if it is safe there, `WEAK`.
-    fn assoc_const(&mut self) -> (u32, Def) { if self.t() == kw(s::UNDERSCORE) { fail(self.p, "`const` items in this context need a name"); } self.konst(0) }
     fn konst(&mut self, kind: u8) -> (u32, Def) {
         let name = if kind == 0 && self.eat(kw(s::UNDERSCORE)) { s::UNDERSCORE } else { self.ident() };
         if self.t() == k::LT { fail(self.p, "a `const` item with generic parameters is experimental, and not supported"); }
         self.o.consts.push(Con { name, module: self.m, tok: self.p, tr: 0, kind });
         let q = self.p; self.skip_to_semi(); self.body(q, 0);
         (name, mkdef(d::CONST, self.o.consts.len() as u32 - 1))
+    }
+    /// The same in an impl or a trait.
+    fn named_const(&mut self) -> (u32, Def) {
+        if self.t() == kw(s::UNDERSCORE) { fail(self.p, "`const` items in this context need a name"); }
+        self.konst(0)
     }
     /// `kind`: 0 with a body, 1 extern, 2 in a trait, 3 an intrinsic: these may be without.
     fn func(&mut self, kind: u32) -> (u32, Def) {
@@ -1580,6 +1574,7 @@ pub fn collect(g: &G, mut chunks: Vec<Chunk>, threads: usize) {
         (*g.main.get_mut(), *g.start.get_mut()) = (f, f);
     } else if dk(f) == d::FN && g.fns[di(f)].body != 0 {
         *g.main.get_mut() = di(f) as u32;
+        if g.fns[di(f)].cabi && !g.feat(NOMAIN) { fail(g.fns[di(f)].sig - 1, "`main` function has wrong type"); }
         // Room for the fn that calls it and does what comes before and after, see `Fx::start`.
         let m = g.fns[di(f)]; let q = m.sig;
         if !g.feat(NOMAIN) && (di(f) < g.base.fns as usize || g.real_std("rt", "lang_start", 1).is_some() || g.tok(q + (g.tok(q) >> 6) + 1) == k::ARROW || g.has_begin()) { *g.start.get_mut() = g.fns.push(Func { import: 3, body: 0, ..m }); }

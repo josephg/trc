@@ -153,7 +153,7 @@ impl G {
         for i in x.t0..x.t0 + x.nt {
             let a = &self.atys[i as usize];
             if a.name == s::IMPL || self.type_wants_sized(a.tok, x.module) { continue; }
-            if self.bounds.slice(a.b0 as usize, a.nb as usize).iter().any(|b| b.tr & BIND == 0 && self.trargs(b.tr, &b.args)[1..].iter().any(|t| self.names_self(tr, *t, true))) { return Some(format!("it uses `Self` as a type parameter in the bounds of `{}`", n(a.name))); }
+            if self.bounds.slice(a.b0 as usize, a.nb as usize).iter().any(|b| b.tr & BIND == 0 && self.trargs(b.tr, &b.args)[1..].iter().any(|t| self.names_self(tr, *t, true))) { return Some(format!("a bound of the associated type `{}` references the `Self` type", n(a.name))); }
             // `a.tok` is behind them.
             if a.tok != 0 && self.tok(a.tok - 1) == k::GT && self.tok(a.tok - 2) != k::LT { return Some(format!("the associated type `{}` has generic parameters", n(a.name))); }
         }

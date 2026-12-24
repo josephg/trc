@@ -39,23 +39,9 @@ impl Fx<'_> {
     #[inline(never)]
     fn rebound(&mut self, name: u32, i: usize) -> E {
         if i < self.alt_lo || self.again.contains(&name) { let m = format!("identifier `{}` is bound more than once in the same pattern", self.g.name(name)); self.err(m); }
-        self.same_mode(self.p - 1);
+        self.same_mode(name);
         self.again.push(name);
         self.vars[self.scope[name as usize] as usize - 1]
-    }
-    /// The name at `q` is that of an alternative before this one: both must be written with `ref`, with `mut`, or without.
-    #[cold]
-    fn same_mode(&self, q: u32) {
-        let g = self.g;
-        let mode = |q: u32| { let m = g.tok(q - 1) == kw(s::MUT); (m, g.tok(q - 1 - m as u32) == kw(s::REF)) };
-        let mut p = q - 1;
-        while !matches!(g.tok(p) & 63, k::SEMI | k::FATARROW | k::EOF | k::GAP | k::NTO | k::NTC) && p + 300 > q {
-            if g.tok(p) == g.tok(q) && !matches!(g.tok(p + 1), k::COLON | k::PATH) && g.tok(p - 1) != k::PATH {
-                if mode(p) != mode(q) { fail(q, format!("variable `{}` is bound inconsistently across alternatives separated by `|`", g.name(g.tok(q) >> 6))); }
-                return;
-            }
-            p -= 1;
-        }
     }
     /// Pattern with alternatives. `fail` 0 means irrefutable position.
     pub(super) fn pattern(&mut self, e: E, mode: u32, fail: u32) {
@@ -283,6 +269,7 @@ impl Fx<'_> {
             }
             k::IDENT | k::KW | k::LT | k::SHL | k::NTO | k::PATH if match t & 63 { k::PATH => !self.at_mac_path(), k::KW => matches!(t >> 6, s::SELFTY | s::SELF | s::CRATE | s::SUPER | s::NPRE..), k::NTO => self.nt_kind() == fr::PATH, _ => true } => {
                 let start = self.p;
+                if self.peek(1) & 63 == k::LC && t & 63 == k::IDENT && self.psc.iter().any(|x| x.0 == t >> 6) { let m = format!("expected struct, variant or union type, found type parameter `{}`", self.g.name(t >> 6)); self.err(m); }
                 let (td, mut vd) = match self.path() { P::Def(a, b) => (a, b), P::MinMax(..) => (0, 0), P::Mac => return self.mac_pat(e, mode, fl), P::Par(..) => fail(start, "const parameters cannot be referenced in patterns"), _ => self.not_pat(start) };
                 let nx = self.t() & 63;
                 if vd == 0 && td == 0 || matches!(nx, k::DOT2 | k::DOT2EQ) { let (e, _) = self.strip(e, mode); self.p = start; return self.range_or_lit(e, fl); }

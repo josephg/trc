@@ -193,7 +193,9 @@ pub fn parse(args: &[String]) -> Opts {
     // cargo asks with `--print` about all types at once.
     if !has("--print") && (types.is_empty() && mixed || types.contains(&"proc-macro") && types.iter().any(|t| *t != "proc-macro")) { bad("cannot mix `proc-macro` crate type with others".into()); }
     if let (true, Some((t, at))) = (types.is_empty(), &ty) {
-        if !matches!(t.as_str(), "bin" | "lib" | "rlib") && !(t == "proc-macro" && last("--std") == Some("real")) && !(t == "cdylib" && target.arch == target::Arch::Wasm32) { error(&format!("unsupported: crate type `{t}`"), &format!("\n --> {}:{}:{}", free[0], at.0, at.1)); std::process::exit(1); }
+        if !matches!(t.as_str(), "bin" | "lib" | "rlib") && !(t == "proc-macro" && last("--std") == Some("real")) && !(t == "cdylib" && target.arch == target::Arch::Wasm32) {
+            let m = match t.as_str() { "sdylib" => "the crate type `sdylib` is unstable".into(), "dylib" | "staticlib" | "cdylib" | "proc-macro" | "executable" => format!("unsupported: crate type `{t}`"), _ => format!("invalid `crate_type` value `{t}`") };
+            error(&m, &format!("\n --> {}:{}:{}", free[0], at.0, at.1)); std::process::exit(1); }
         types.push(t);
     }
     if let (Some(a), Some(b)) = (last("--crate-name"), &own) { if a != b { bad(format!("`--crate-name` and `#[crate_name]` are required to match, but `{a}` != `{b}`")); } }
