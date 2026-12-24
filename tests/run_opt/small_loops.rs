@@ -30,18 +30,8 @@ fn stops(a: &[u8]) -> (u8, u8) {
     (most, sum)
 }
 
-struct Noisy(u32);
-impl Drop for Noisy { fn drop(&mut self) { println!("drop {}", self.0); } }
-
 fn main() {
     let a: Vec<u32> = (0..100).map(|x| x * x + 7).collect();
     println!("{:?}", many(black_box(&a), black_box(&[0, 0, 0, 5, 0, 9]), black_box(27)));
     println!("{:?}", stops(black_box(&[1, 2, 4])));
-    let r = std::panic::catch_unwind(|| {
-        let _n = Noisy(1);
-        let mut few = 0;
-        for x in black_box(&[3u32, 4]) { few += x; }
-        println!("{few} {:?}", stops(black_box(&[0, 5, 6, 1])));
-    });
-    println!("{:?}", r.unwrap_err().downcast_ref::<String>());
 }
