@@ -6124,6 +6124,8 @@ impl<'g> Fx<'g> {
         let end = self.p + (self.t() >> 6);
         self.p += 1;
         let mut m = self.merge(want, dst);
+        // As in `if_`.
+        if m.want == NONE && want != NONE && self.is_var(want) && self.hint(want, 0) == NONE { m.hint = NONE; }
         m.out = self.label();
         let ns = std::mem::replace(&mut self.nostruct, false);
         let mut last = 0;
