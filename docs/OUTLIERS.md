@@ -25,6 +25,7 @@ Some change from one compiler to the next though the code does not. Counted per 
 | rposition | 1,361 / 1,362 | 334 | 337 |
 
 Branch misses are the same, too. In flat_map_sum the loop has the same 37 bytes in both; in the fast program they lie within one line of 64 bytes, in the slow one they cross into the next.
+Since `place` (25 Dec 2026) this is no longer left to chance, see docs/research/layout-noise.md.
 Of write_vec_macro_debug it is the time with rustc that changes (48 to 73 us), ours is the same (103 to 110 us).
 
 - `core::iter`: next_chunk_copied 105, zip_then_skip 92, next_chunk_trusted_random_access 82, zip_copy 41, range_step_by_fold_u16 20, flat_map_chain_ref_sum 8.6, range_step_by_loop_u32 7.4, zip_add 5.6, skip_trusted_random_access 5.5, multiple_take 5.4, next_chunk_filter_even 4.8, next_chunk_filter_map_even 4.7, flat_map_chain_sum 4.5, next_chunk_filter_predictably_true 4.4, next_chunk_filter_map_mostly_false 4.3, filter_map_sum 4.1, take_while_chain_ref_sum 4.0, range_step_by_fold_usize 3.9, next_chunk_filter_map_predictably_true 3.7, partial_cmp 3.5, lt 3.5, filter_map_ref_sum 3.2, next_chunk_filter_mostly_false 3.1, take_while_chain_sum 3.1, enumerate_chain_ref_sum 3.1

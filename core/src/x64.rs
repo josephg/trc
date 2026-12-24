@@ -211,7 +211,7 @@ impl Cg<X64> {
     fn to_label(&mut self, b: &Ir, l: u32, cc: u32) {
         let l = Self::label(b, l);
         let t = self.labpos[l as usize];
-        if t != u32::MAX { let d = t as i32 - self.code.n as i32 - 2; if fits8(d) { return self.e((if cc == 16 { 0xeb } else { 0x70 | cc } | (d as u8 as u32) << 8) as u64, 2); } }
+        if t != u32::MAX { let d = t as i32 - self.code.n as i32 - 2; if fits8(d) { self.e((if cc == 16 { 0xeb } else { 0x70 | cc } | (d as u8 as u32) << 8) as u64, 2); return self.back(l); } }
         if cc == 16 { self.e(0xe9, 5); } else { self.jcc(cc); }
         self.fix.push((self.code.n as u32 - 4, l));
     }
@@ -423,6 +423,11 @@ impl Emit for Cg<X64> {
     }
     fn pick(&mut self, d: u32, s: u32, cc: u32) { self.rr(W, 0x400f | cc << 8, d, s); }
     fn set_const(&mut self, d: u32, v: i64) { if v != 0 { return self.movi(d, v); } self.rr(0, 0xc7, 0, d); self.e(0, 4); }
+    fn nops(&mut self, mut n: u32) {
+        const NOPS: [u64; 8] = [0x90, 0x9066, 0x1f0f, 0x40_1f0f, 0x44_1f0f, 0x44_1f0f66, 0x80_1f0f, 0x84_1f0f];
+        while n > 8 { self.e(0x66, 1); self.e(NOPS[7], 8); n = n.saturating_sub(9); }
+        if n != 0 { self.e(NOPS[n as usize - 1], n as usize); }
+    }
     fn jump_end(&mut self) { self.e(0xe9, 5); self.rets.push(self.code.n as u32 - 4); }
     fn halt(&mut self) { self.e(0x0b0f, 2); } // ud2
     fn jump_cold(&mut self) { self.trap(); self.site(Site { at: 0, i: self.cur, x: self.opnds.0, y: self.opnds.1 }); }

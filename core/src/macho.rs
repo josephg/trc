@@ -117,7 +117,7 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
     const ID: &[u8] = b"mini\0";
     let hoff = 20 + 88 + ID.len();
     let total = sig + hoff + nslots * 32;
-    let site = Around::new(cgs, batches, total, hdr == HDR && g.layout.is_none(), threads);
+    let site = Around::new(cgs, batches, bases, total, threads);
     let img = Img(site.img.0);
     let put = |off: usize, b: &[u8]| unsafe { std::ptr::copy_nonoverlapping(b.as_ptr(), img.0.add(off), b.len()) };
     // Header.
