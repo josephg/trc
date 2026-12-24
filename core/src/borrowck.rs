@@ -33,12 +33,33 @@ impl Fx<'_> {
     #[cold]
     #[inline(never)]
     pub(super) fn check_body(&mut self, f: usize) {
+        let (body, name) = (self.g.fns[f].body, self.g.fns[f].name);
+        self.check_at(name, |r| r.body(body).is_ok());
+    }
+    /// The value of const or static `c` starts at the cursor.
+    #[cold]
+    #[inline(never)]
+    pub fn note_const(&mut self, c: usize) {
+        let g = self.g;
+        // One number needs no look.
+        let plain = matches!(g.tok(self.p) & 63, k::INT..=k::BSTR) && g.tok(self.p + 1) == k::SEMI;
+        self.bk.clear();
+        self.bk.on = !plain && c >= g.base.consts as usize && !g.in_lib(g.consts[c].module);
+        self.bk.start = self.p;
+    }
+    /// Checks the value of `c`, for which there are notes.
+    #[cold]
+    #[inline(never)]
+    pub fn check_value(&mut self, c: usize) {
+        let (start, name) = (self.bk.start, self.g.consts[c].name);
+        self.check_at(name, |r| r.value(start).is_ok());
+    }
+    fn check_at(&mut self, name: u32, read: impl FnOnce(&mut Reader) -> bool) {
         self.bk.on = false;
-        let (body, at) = (self.g.fns[f].body, self.p);
+        let at = self.p;
         let mut r = Reader::new(self);
-        let ok = r.body(body).is_ok();
-        let show = r.fx.g.bck == SHOW;
-        if show { r.report(f, ok); }
+        let ok = read(&mut r);
+        if r.fx.g.bck == SHOW { r.report(name, ok); }
         let error = if ok { r.check() } else { None };
         r.end();
         self.p = at;
@@ -52,9 +73,9 @@ impl Reader<'_, '_> {
         if matches!(t & 63, k::NTO | k::NTC | k::EOF) { "part of a macro".into() } else { self.fx.g.tok_text(t) }
     }
     /// For `-C borrowck=show`: what is not checked, and why.
-    fn report(&self, f: usize, ok: bool) {
+    fn report(&self, name: u32, ok: bool) {
         let g = self.fx.g;
-        let name = g.name(g.fns[f].name);
+        let name = g.name(name);
         if !ok { eprintln!("borrowck: skipped {name}: {} at token {} `{}`", self.why.1, g.written(self.why.0), self.word(self.why.0)); } else { eprintln!("borrowck: read {name}"); }
         for (tk, why) in &self.gaps { eprintln!("borrowck: gap in {name}: {why} at token {} `{}`", g.written(*tk), self.word(*tk)); }
     }

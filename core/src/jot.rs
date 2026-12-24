@@ -52,6 +52,11 @@ pub struct Jots {
     pub at: u32,
     /// Where each of `Fx::vars` was.
     pub vars: Vec<u32>,
+    /// Types of which it is known whether they have values, as seen from the module `from`.
+    pub none: std::collections::HashMap<Ty, bool, Bh>,
+    pub from: u32,
+    /// Where the value of a constant starts.
+    pub start: u32,
 }
 impl Jots {
     pub fn clear(&mut self) {
