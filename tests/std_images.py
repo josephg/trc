@@ -291,7 +291,7 @@ def test_old(place):
     check(time.time() - lock.stat().st_mtime < 60, 'it is not noted that images are used')
 
 
-TESTS = [test_places, test_together, test_killed, test_killed_alone, test_damaged, test_damaged_below, test_library_stands_on_gone, test_no_room, test_old]
+TESTS = [test_places, test_together, test_killed, test_killed_alone, test_damaged, test_damaged_below, test_library_made_first, test_library_stands_on_gone, test_no_room, test_old]
 
 
 def main():
