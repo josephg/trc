@@ -1157,7 +1157,7 @@ impl<'g> X<'g> {
     }
     fn real(&self, m: *const Macro, q: u32) -> (*const Macro, u32, u32) { (if !m.is_null() && unsafe { &*m }.native == Native::Item { self.builtin(q, unsafe { &*m }.name) } else { m }, q, q + 2) }
     #[cold]
-    fn builtin(&self, q: u32, name: u32) -> *const Macro { match self.g.names.get(CORE, MACSYM | match self.g.name(name) { "const_format_args" => self.g.syms.find("format_args").unwrap(), "asm" => self.g.syms.find("__asm").unwrap(), "naked_asm" => self.g.syms.find("__naked_asm").unwrap(), "global_asm" => self.g.syms.find("__global_asm").unwrap(), _ => name }).ty { 0 => fail(q, format!("unsupported: macro `{}`", self.g.name(name))), x => self.g.mac_of(di(x)) } }
+    fn builtin(&self, q: u32, name: u32) -> *const Macro { match self.g.names.get(CORE, MACSYM | match self.g.name(name) { "const_format_args" => self.g.syms.find("format_args").unwrap(), "asm" => self.g.syms.find("__asm").unwrap(), "naked_asm" => self.g.syms.find("__naked_asm").unwrap(), "global_asm" => self.g.syms.find("__global_asm").unwrap(), _ => name }).ty { 0 => { if self.g.name(name) == "quote" { crate::realstd::want("<quote>"); } fail(q, format!("unsupported: macro `{}`", self.g.name(name))) } x => self.g.mac_of(di(x)) } }
     pub fn missing(&self, q: u32) -> ! {
         let n = self.g.name(self.g.tok(q) >> 6);
         if matches!(n, "format" | "vec" | "thread_local" | "concat_bytes" | "offset_of" | "addr_of" | "addr_of_mut" | "pin" | "ready") { fail(q, format!("unsupported: macro `{n}!`")); }

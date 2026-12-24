@@ -58,6 +58,7 @@ fn run(mut j: Job) -> i32 {
 }
 /// Did a body turn out to need `Job::drops`?
 pub static DROPS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+fn lacking() -> bool { !realstd::WANTED.lock().unwrap().is_empty() }
 /// What `compile` returns if bodies needed files that were not read before, or `DROPS`.
 const AGAIN: i32 = -1;
 /// The same if it needs crates of the library that are not there: `realstd::WANTED`.
@@ -614,7 +615,10 @@ fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops
         g.crates.get_mut().push(Crate { id: 0, name: o.name.clone(), metadata: o.metadata.clone(), edition: o.edition.clone(), cfgs, remap: o.remap.clone(), externs, root, dollar, tok: g.base.tok, xtok: g.base.xtok, libs: o.libs.clone(), procs: procs.iter().map(|p| (p.name.clone(), p.path.clone())).collect(), feats: 0, named: vec![], limit: 0 });
         for (n, id) in &g.crates.last().unwrap().externs { let m = g.crates.iter().find(|c| c.id == *id).unwrap().root; g.names.set(root, EXT | g.sym_of(n, false), 0, mkdef(d::MOD, m)); }
         g.names.get_mut().reserve(foreign.len());
-        for (p, m) in procs.iter().zip(foreign) { g.names.set(root, EXT | g.sym_of(&p.name, false), 0, mkdef(d::MOD, m)); }
+        for (p, m) in procs.iter().zip(foreign) { 
+            // It takes the place of the one in `proc_macro`, which has no rules.
+            if p.name == "<quote>" { let q = mac::MACSYM | g.sym_of("quote", false); if let Some(c) = g.crates.iter().find(|c| c.name == "proc_macro" && c.metadata == "std") { let x = g.names.get(m, q).ty; g.names.set(c.root, q, 0, x); } continue; }
+            g.names.set(root, EXT | g.sym_of(&p.name, false), 0, mkdef(d::MOD, m)); }
         *g.e15.get_mut() = (o.edition == "2015", g.crates.iter().any(|c| c.edition == "2015"));
         if base.is_some() && g.core.0 != 0 { prelude_of(g, &o.edition); }
         if base.is_some() { let l = g.mac.log.get_mut(); let i = l.partition_point(|x| x.0 < g.base.tok); l.insert(i, (g.base.tok, 0)); l.push((g.base.xtok, 0)); }
@@ -652,13 +656,14 @@ fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops
         *g.direct.get_mut() = if g.connect() { u32::MAX } else { g.base.fns };
         subt("imports");
     }));
-    if !realstd::WANTED.lock().unwrap().is_empty() { return MORE; }
+    if lacking() { return MORE; }
     if let Err(e) = r { report(g, &e); return 1; }
     let nt: usize = g.files.cuts[g.base.cuts as usize..].iter().map(|c| c.n as usize).sum();
     let len: usize = g.files.cuts[g.base.cuts as usize..].iter().map(|c| c.e - c.s).sum();
     mark!("collect");
     let again = || DROPS.load(Relaxed) || !load::WANTED.lock().unwrap().is_empty();
     let r = guard(|| signatures(g, threads, o.lib));
+    if lacking() { return MORE; }
     if again() { return AGAIN; }
     if let Err(e) = r { report(g, &e); return 1; }
     mark!("sigs");
@@ -782,6 +787,7 @@ fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops
         }
     }
     subt("instances");
+    if lacking() { return MORE; }
     if again() { return AGAIN; }
     let failed = |errs: &Mutex<Vec<CompileError>>| { let mut errs = std::mem::take(&mut *errs.lock().unwrap()); errs.sort_by_cached_key(|e| (g.order(e.tok), e.msg.clone())); for e in errs.iter().take(20) { report(g, e); } !errs.is_empty() };
     if failed(&errs) { return 1; }

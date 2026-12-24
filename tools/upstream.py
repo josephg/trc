@@ -459,9 +459,19 @@ def main():
     a.tmp = os.path.join(a.tmp, f'run{os.getpid()}')
     try:
         a.lib = helpers(a)
+        images(a)
         if a.bugs: return bugs(a)
         for s in a.suite.split(','): suite(a, s)
     finally: shutil.rmtree(a.tmp, ignore_errors=True)
+
+def images(a):
+    """Has the compiler make its images of the real library now: they are larger than what a test may write, and take longer."""
+    if '--std real' not in ' '.join(a.cc_args): return
+    d = os.path.join(a.tmp, 'images'); os.makedirs(d, exist_ok=True); p = os.path.join(d, 'a.rs')
+    for args, text in ([], 'fn main() {}'), (['-O'], 'fn main() {}'), (['--test'], ''), (['--crate-type', 'proc-macro'], '#![feature(proc_macro_quote)] extern crate proc_macro; #[proc_macro] pub fn a(_: proc_macro::TokenStream) -> proc_macro::TokenStream { proc_macro::quote!(1) }'):
+        open(p, 'w').write(text)
+        r = subprocess.run([a.cc, p, '-o', os.path.join(d, 'a')] + (['--target', a.target] if a.cross else []) + a.cc_args + args, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=300)
+        if r.returncode: print('images of the real library:', args, r.stderr.decode('utf-8', 'replace')[:300], file=sys.stderr)
 
 def examples(a, top):
     """The examples in Markdown files (the Reference), as rustdoc tests them, written to files of their own."""
@@ -492,9 +502,9 @@ def log(a, label, files, tests, count, rel, ok):
     with open(p, 'a') as f: f.write(('\t'.join(LOG) + '\n' if new else '') + '\t'.join(map(str, row)) + '\n')
 
 # How `judge` decides, for the chart: with the same compiler, other rules give other numbers. 2: places of errors without one place (E0282.., recursion limit), codes for some
-# syntax errors, no files of `compiletest-ignore-dir`; 3: tests with `--test` run, and what a test prints is compared after its `normalize-stdout`.
+# syntax errors, no files of `compiletest-ignore-dir`; 3: tests with `--test` run, and what a test prints is compared after its `normalize-stdout`; 4, with the real library: tests with crates of macros are built.
 RULES = 'rules3'
-def options(a): return ','.join(['std-real'] * ('--std real' in ' '.join(a.cc_args)) + ['shim'] * bool(a.shim) + ['helpers'] * bool(a.lib) + [RULES])
+def options(a): return ','.join(['std-real'] * ('--std real' in ' '.join(a.cc_args)) + ['shim'] * bool(a.shim) + ['helpers'] * bool(a.lib) + ['rules4' if '--std real' in ' '.join(a.cc_args) else RULES])
 
 def helpers(a):
     """Options for `librust_test_helpers.a`, the C fns that tests of extern fns call, made with the C compiler that is there."""

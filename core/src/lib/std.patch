@@ -87,6 +87,8 @@ rust 1.100.1 20ddd01716a87c0fcf06ae4752d85a4abc15bcdf 55855a13386de816
 163-168
 = proc_macro/src/lib.rs
 1779 0 25 
+= proc_macro/src/quote.rs
+58 4 0 pub 
 = test/src/lib.rs
 +/// What derust calls for each `#[test]` of a program, before `derust_run`. `flags`: 1 `#[ignore]`, 2 `#[should_panic]`.
 +pub fn derust_test<T: Termination + 'static>(f: fn() -> T, name: &'static str, flags: u32, why: &'static str, expected: &'static str, file: &'static str, line: usize, col: usize) {

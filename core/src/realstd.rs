@@ -39,7 +39,7 @@ const MORE: &[(&str, &str, &str, &str)] = &[
 /// The `main` of crates of macros, with the other side of the bridge that the real `proc_macro` calls.
 const MACROS: &str = concat!("#![feature(proc_macro_internals, proc_macro_diagnostic)]\n#![allow(internal_features)]\nextern crate proc_macro;\n#[allow(dead_code, unused_macros, unused_imports)]\nmod ours {\n", include_str!("lib/proc_macro.rs"), "}\n", include_str!("lib/pm_server.rs"), include_str!("lib/pm_main.rs"));
 /// Of these a program may name.
-pub const NAMED: &[&str] = &["test", "proc_macro"];
+pub const NAMED: &[&str] = &["test", "proc_macro", "<quote>"];
 /// How `image` was called, and those of `NAMED` that turned out to be needed.
 static FROM: OnceLock<(&'static Target, Option<String>, bool)> = OnceLock::new();
 pub static WANTED: std::sync::Mutex<Vec<&'static str>> = std::sync::Mutex::new(vec![]);
@@ -51,7 +51,19 @@ pub fn more(name: &str) -> Result<String, String> {
     let (target, src, bare) = FROM.get().ok_or("there is no real std")?;
     let std = image(target, src.as_deref(), *bare)?;
     let (d, exe) = (Path::new(&std).parent().unwrap(), std::env::current_exe().map_err(|e| e.to_string())?);
-    let to = d.join(format!("lib{name}"));
+    let to = d.join(format!("lib{}", name.trim_matches(['<', '>'])));
+    // `proc_macro::quote!` is a macro of the compiler: here the fn that it is made of, in a program for this machine like other macros.
+    if name == "<quote>" {
+        if to.exists() { return Ok(to.to_string_lossy().into_owned()); }
+        let (new, text) = (d.join(format!("libquote.{}-0", std::process::id())), d.join(format!("libquote.{}-1", std::process::id())));
+        std::fs::write(&text, "#![feature(proc_macro_quote)]\nextern crate proc_macro;\n#[proc_macro]\npub fn quote(t: proc_macro::TokenStream) -> proc_macro::TokenStream { proc_macro::quote(t) }\n").map_err(|e| format!("cannot write to `{}`: {e}", text.display()))?;
+        let o = std::process::Command::new(&exe).args(["--std", "real", "--rust-src"]).arg(source(src.as_deref())?).args(["--crate-type", "proc-macro", "--crate-name", "quote", "--edition", "2021", "-o"]).arg(&new).arg(&text).output();
+        let _ = std::fs::remove_file(&text);
+        let o = o.map_err(|e| format!("cannot run `{}`: {e}", exe.display()))?;
+        if !o.status.success() { return Err(format!("`quote!` does not compile\n{}", String::from_utf8_lossy(&o.stderr))); }
+        std::fs::rename(&new, &to).map_err(|e| format!("cannot write to `{}`: {e}", to.display()))?;
+        return Ok(to.to_string_lossy().into_owned());
+    }
     if !to.exists() {
         let &(_, edition, at, below) = MORE.iter().find(|c| c.0 == name).unwrap();
         let below = if below.is_empty() { std.clone() } else { more(below)? };
@@ -165,11 +177,18 @@ pub fn image(target: &'static Target, src: Option<&str>, bare: bool) -> Result<S
         if let Some(p) = done() { return Ok(p); }
         // Makes it new, too: `old` looks at its time.
         lock.set_len(0).and_then(|_| lock.write_all(MARK)).map_err(|e| format!("cannot write to `{}`: {e}", d.display()))?;
+        // What a compiler left that was killed: we are alone, and without `libstd` there is no more than this.
+        for f in std::fs::read_dir(&d).into_iter().flatten().flatten() { if f.file_name().to_str().is_some_and(is_image) { let _ = std::fs::remove_file(f.path()); } }
         make(&exe, target, &source(src)?, &d, bare)?;
         if dir == own { old(&own, target); }
         return done().ok_or_else(|| format!("no image of std in `{}`", d.display()));
     }
     Err(why)
+}
+/// `libcore`, or `libcore.PID-N`, which a compiler that was killed has left.
+fn is_image(n: &str) -> bool {
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|c| c.is_ascii_digit());
+    n.strip_prefix("lib").is_some_and(|n| { let (n, r) = n.split_once('.').unwrap_or((n, "0-0")); (CRATES.iter().any(|c| c.0 == n) || MORE.iter().any(|c| c.0 == n)) && r.split_once('-').is_some_and(|(a, b)| digits(a) && digits(b)) })
 }
 fn make(exe: &Path, target: &'static Target, src: &Path, d: &Path, bare: bool) -> Result<(), String> {
     let (version, ..) = head();
@@ -216,9 +235,6 @@ fn one(exe: &Path, target: &'static Target, src: &Path, bare: bool, (name, editi
 /// have made: its `lock` says so, and images begin as such. Links are not followed; if anything else is there, all stays.
 fn old(dir: &Path, target: &Target) {
     use std::{io::Read, os::unix::fs::MetadataExt};
-    let digits = |s: &str| !s.is_empty() && s.bytes().all(|c| c.is_ascii_digit());
-    // `libcore`, or `libcore.PID-N`, which a compiler that was killed has left.
-    let image = |n: &str| n.strip_prefix("lib").is_some_and(|n| { let (n, r) = n.split_once('.').unwrap_or((n, "0-0")); (CRATES.iter().any(|c| c.0 == n) || MORE.iter().any(|c| c.0 == n)) && r.split_once('-').is_some_and(|(a, b)| digits(a) && digits(b)) });
     let begins = |p: &Path, with: &[u8]| { let mut b = vec![0; with.len()]; std::fs::File::open(p).and_then(|mut f| f.read_exact(&mut b)).is_ok() && b == with };
     for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
         let n = e.file_name(); let Some(n) = n.to_str() else { continue };
@@ -230,7 +246,7 @@ fn old(dir: &Path, target: &Target) {
         let day = l.modified().ok().and_then(|t| t.elapsed().ok()).is_some_and(|t| t.as_secs() > 24 * 3600);
         if !hex || h == format!("{:016x}", crate::image::ID) || !m.is_dir() || m.uid() != unsafe { geteuid() } || !l.is_file() || !day || !begins(&d.join("lock"), MARK) { continue; }
         let Ok(all) = std::fs::read_dir(&d).and_then(|l| l.collect::<Result<Vec<_>, _>>()) else { continue };
-        let ours = |f: &std::fs::DirEntry| f.file_type().is_ok_and(|t| t.is_file()) && f.file_name().to_str().is_some_and(|n| n == "lock" || image(n) && begins(&f.path(), &crate::image::MAGIC.to_le_bytes()));
+        let ours = |f: &std::fs::DirEntry| f.file_type().is_ok_and(|t| t.is_file()) && f.file_name().to_str().is_some_and(|n| n == "lock" || n == "libquote" || is_image(n) && begins(&f.path(), &crate::image::MAGIC.to_le_bytes()));
         if !all.iter().all(ours) { continue; }
         // The mark goes last.
         for f in all.iter().filter(|f| f.file_name() != "lock") { let _ = std::fs::remove_file(f.path()); }
