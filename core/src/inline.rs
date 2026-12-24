@@ -1846,6 +1846,7 @@ impl Inl {
                         s.refs[i.b as usize] -= 1; if s.refs[i.b as usize] == 0 { s.ins[n2] = none; }
                         i = s.ins[k];
                     }
+                    if s.jump && s.lift && s.past(k) { i = s.ins[k]; (n1, n2) = (s.next(k), n1); }
                     if s.jump && rk(i.a) == TMP && (op::LT..=op::GE).contains(&s.ins[ri(i.a)].op) && rk(s.ins[ri(i.a)].b) == IMM { s.range(g, k); } (n1, n2) = (k, n1); continue; }
                 _ => { (n1, n2) = (k, n1); continue; }
             } };
@@ -2044,11 +2045,32 @@ impl State {
             many += 1; if many > HEAD { return; }
             for (m, r) in [(1, i.a), (2, i.b)] { if READS[i.op as usize] & m != 0 { match rk(r) { TMP if ri(r) > lab => own += 1, ADDR => return, _ => {} } } }
             match i.op {
-                op::BRT | op::BRF => { if own == all && many > 1 && self.pos[i.b as usize] > end { self.turns.push(Turn { at: k as u32, lab: lab as u32, br: j as u32, jmp, body: 0 }); } return; }
+                op::BRT | op::BRF => { if own == all && many > 1 && (self.pos[i.b as usize] > end || self.pos[i.b as usize] == 0) { self.turns.push(Turn { at: k as u32, lab: lab as u32, br: j as u32, jmp, body: 0 }); } return; }
                 op::LOAD | op::CAST | op::NOT | op::PADD | op::ELEM | op::WADD | op::WSUB | op::AND | op::OR | op::XOR | op::EQ..=op::GE => all += self.to[j],
                 _ => return,
             }
         }
+    }
+    /// The next instruction behind `k` that stays.
+    fn next(&self, k: usize) -> usize { let mut j = k + 1; while j < self.ins.len() && self.ins[j].op == op::NOP && self.ins[j].a == 0 { j += 1; } j }
+    /// A branch at `k` to a label where there is only a jump goes to where that leads. `pos` has the labels behind `k`.
+    fn past(&mut self, k: usize) -> bool {
+        const NONE_: Inst = Inst { op: op::NOP, uses: 0, x: 0, ty: 0, a: 0, b: 0 };
+        let l = self.ins[k].b; let at = self.pos[l as usize] as usize; if at == 0 { return false; }
+        let jump = self.next(at); if jump >= self.ins.len() || self.ins[jump].op != op::JMP { return false; }
+        let to = self.ins[jump].a; if to == l { return false; }
+        self.ins[k].b = to; self.refs[l as usize] -= 1; self.refs[to as usize] += 1;
+        if self.refs[l as usize] != 0 { return true; }
+        self.ins[at] = NONE_;
+        let mut p = at; while p > k && self.ins[p].op == op::NOP { p -= 1; }
+        if !ends(self.ins[p].op) { return true; }
+        // Nobody gets to that jump any more, and the one before it may lead to the next instruction now.
+        self.ins[jump] = NONE_; self.refs[to as usize] -= 1;
+        let (q, i) = (self.next(jump), self.ins[p]);
+        if i.op == op::JMP && q < self.ins.len() && self.ins[q].op == op::LABEL && self.ins[q].a == i.a {
+            self.ins[p] = NONE_; self.refs[i.a as usize] -= 1; if self.refs[i.a as usize] == 0 { self.ins[q] = NONE_; }
+        }
+        true
     }
     /// `x >= lo && x <= hi` with constants, whose second branch is at `k`, is one test: `x - lo <= hi - lo` without a sign.
     fn range(&mut self, g: &G, k: usize) {
