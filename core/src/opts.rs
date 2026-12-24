@@ -181,7 +181,8 @@ pub fn parse(args: &[String]) -> Opts {
     if free.len() > 1 { bad(format!("several files given: `{}` and `{}`", free[0], free[1])); }
     // What the file itself says about these; the command line comes first.
     let (ty, own, mixed) = free.first().filter(|f| **f != "-").map_or((None, None, false), |f| inner(f));
-    if types.is_empty() && mixed || types.contains(&"proc-macro") && types.iter().any(|t| *t != "proc-macro") { bad("cannot mix `proc-macro` crate type with others".into()); }
+    // cargo asks with `--print` about all types at once.
+    if !has("--print") && (types.is_empty() && mixed || types.contains(&"proc-macro") && types.iter().any(|t| *t != "proc-macro")) { bad("cannot mix `proc-macro` crate type with others".into()); }
     if let (true, Some((t, at))) = (types.is_empty(), &ty) {
         if !matches!(t.as_str(), "bin" | "lib" | "rlib") && !(t == "proc-macro" && last("--std") == Some("real")) && !(t == "cdylib" && target.arch == target::Arch::Wasm32) { error(&format!("unsupported: crate type `{t}`"), &format!("\n --> {}:{}:{}", free[0], at.0, at.1)); std::process::exit(1); }
         types.push(t);
