@@ -217,6 +217,9 @@ class Steps:
         for name, options in [("", ""), ("-noopt", "-C opt=-all"), ("-O", "-O"), ("-asserts", ASSERTS)]:
             self.add(f"run{name}", f"tests/target.sh {self.compiler} {HOST} {here}", FLAGS=options)
             self.add(f"run-wasm{name}", f"tests/target.sh {self.compiler} {WASM} {wasm}", FLAGS=options)
+        # Without the places of panics, which on wasm are in globals. One reads them.
+        quiet = shlex.join(f for f in self.tests.wasm if f != "tests/run_bugs/derive_track.rs")
+        self.add("run-wasm-quiet", f"tests/target.sh {self.compiler} {WASM} {quiet}", FLAGS="--no-panic-messages")
         for name, options in [("", ""), ("-O", " -O"), ("-asserts", " " + ASSERTS)]:
             self.add(f"messages{name}", f"tests/messages.sh '{self.compiler}{options}'")
             self.add(f"messages-wasm{name}", f"tests/messages.sh '{self.compiler}{options}' {WASM} wasmtime")

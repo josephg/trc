@@ -160,7 +160,9 @@ pub fn link(g: &G, cgs: &[Wasm], batches: &[Batch], fnpos: &VArr<(u32, u32)>, mu
     section(&mut o, 3, OWN.len() + sigs.len(), &sec_fn);
     if !table.is_empty() { s.clear(); s.extend([0x70, 1]); for _ in 0..2 { leb(&mut s, table.len() + 1); } section(&mut o, 4, 1, &s); }
     s.clear(); s.push(0); leb(&mut s, heap.div_ceil(65536)); section(&mut o, 5, 1, &s);
-    s.clear(); s.extend([0x7f, 1]); cons(&mut s, STACK); s.push(0xb); if g.loud { s.extend([0x7f, 1, 0x41, 0, 0xb, 0x7f, 1, 0x41, 0, 0xb]); } section(&mut o, 6, if g.loud { 3 } else { 1 }, &s);
+    // The routines are made once, for programs that tell where a panic comes from; those without messages have them too.
+    let told = g.loud || (0..g.insts.len()).any(|i| ipos[i] != u32::MAX && (FRT..NBF).contains(&g.insts[i].f));
+    s.clear(); s.extend([0x7f, 1]); cons(&mut s, STACK); s.push(0xb); if told { s.extend([0x7f, 1, 0x41, 0, 0xb, 0x7f, 1, 0x41, 0, 0xb]); } section(&mut o, 6, if told { 3 } else { 1 }, &s);
     s.clear(); str(&mut s, "memory"); s.extend([2, 0]);
     let (main, out) = (*g.main != u32::MAX, g.exported());
     // Without WASI, whoever calls `main` gets the number.

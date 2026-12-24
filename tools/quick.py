@@ -123,6 +123,9 @@ def all_steps(setup, changed):
     for name, options in [("", ""), *OPTIONS.items()]:
         for target, short in [(LINUX, "linux"), (WASM, "wasm")]:
             steps.append((f"{short}{name}", f"tests/target.sh {compiler} {target} {programs}", {"FLAGS": options}))
+    # Without the places of panics, which on wasm are in globals. One reads them.
+    quiet = shlex.join(f for f in shlex.split(programs) if f != "tests/run_bugs/derive_track.rs")
+    steps.append(("wasm-quiet", f"tests/target.sh {compiler} {WASM} {quiet}", {"FLAGS": "--no-panic-messages"}))
     for name, options in [("", ""), ("-O", "-O")]:
         steps.append((f"realtests{name}", f"tools/realtests.sh {compiler}", {"FLAGS": options}))
         steps.append((f"unwind{name}", f"tests/unwind.sh '{compiler} {options}'", {}))
