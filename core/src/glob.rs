@@ -2628,6 +2628,12 @@ impl G {
     #[cold]
     pub fn own_args(&self, f: u32, t: Ty) -> Ty { let l = self.tuple_of(t); let n = self.fns[f as usize].np as usize; if l.len() == n { t } else { self.intern_tuple(&l[..n]) } }
     pub fn plain_fn(&self, f: u32) -> u32 { if f < *self.direct || f >= *self.dfn0 || self.is_short(f) { self.dep_fn(f) } else { f } }
+    /// The same for a call. Code of the image calls what the library only declares and the program has as something of C: through a slot, which the linker changes.
+    /// What is compiled anew does so too: so it has the same bytes.
+    #[inline]
+    pub fn called(&self, f: u32) -> u32 { if f < self.base.fns && self.fns[f as usize].body == 0 && self.slotted(f) { f } else { self.plain_fn(f) } }
+    #[cold]
+    pub fn slotted(&self, f: u32) -> bool { let x = &self.fns[f as usize]; !crate::inside() && self.target.arch == crate::target::Arch::X64 && x.cabi && x.import & attr::OWN != 0 && x.import & !attr::OWN >= self.base.fns }
     /// See `short`.
     pub fn is_short(&self, f: u32) -> bool { let x = &self.fns[f as usize]; self.short != 0 && x.body != 0 && x.np == 0 && x.opaques == 0 && !x.cabi && f >= self.base.fns && f < *self.dfn0 && f != *self.main && x.inl & (crate::inline::NEVER | crate::inline::OUT) == 0 && self.tok(x.body) >> 6 <= if x.inl != 0 { 8 * crate::inline::HINTED as u32 } else { self.short } && !(self.pw == 4 && self.modules[x.module as usize].parent == *self.files.rt) }
     /// Is the body of such a fn only in place of what the linker puts there?
