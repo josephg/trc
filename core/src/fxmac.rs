@@ -107,7 +107,8 @@ impl<'g> Fx<'g> {
     #[inline(never)]
     fn mac_apart(&mut self, q: u32) -> Option<u32> {
         let eq = q + 3 + (self.g.tok(q + 2) >> 6);
-        if self.g.tok(eq) != k::EQ { return None; }
+        // `*m!(..) = x` writes to where that points.
+        if self.g.tok(eq) != k::EQ || self.g.tok(self.p - 1) == k::STAR { return None; }
         let (mut a, mut b, _) = self.mac_ahead(self.p);
         loop {
             if self.apart_in(a, b) || self.unit_at(a, b) { return Some(eq); }

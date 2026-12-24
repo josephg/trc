@@ -6,6 +6,8 @@ macro_rules! paren { ($e:expr) => { ($e) } }
 macro_rules! fields { ($($t:tt)*) => { S { $($t)* } } }
 macro_rules! by_path { ($e:expr) => { crate::same!($e) } }
 use same;
+macro_rules! at { ($p:expr, $i:expr) => { to($p, $i) } }
+fn to(p: &mut [i32; 3], i: usize) -> &mut i32 { &mut p[i] }
 mod m { pub struct U; pub static mut T: i32 = 0; }
 struct U;
 struct S { a: i32, b: i32 }
@@ -30,6 +32,7 @@ fn main() {
     let mut l = [1, 2, 3];
     [same!(l[0]), _, same!((l[2]))] = [4, 5, 6]; println!("{l:?}");
     unsafe { same!(m::T) = 17; let t = m::T; println!("{t}"); }
+    *at!(&mut l, 1) = 7; *same!(&mut l[0]) = 8; *paren!(&mut l[2]) = 9; println!("{l:?}");
     let (mut x, mut y) = (D(1), D(2));
     same!((x, y)) = (D(3), D(4)); println!("set");
     (again!(y), same!(x)) = (x, y); println!("{} {}", x.0, y.0);

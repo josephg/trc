@@ -941,7 +941,7 @@ impl<'a, 'g> Reader<'a, 'g> {
             return Ok(V::Place(self.var(u.a, 0), at));
         }
         if let Some((a, b, after)) = self.expansion() {
-            if self.g.tok(after) == k::EQ && self.mac_apart(a, b) { return self.destructure(after); }
+            if self.g.tok(after) == k::EQ && self.g.tok(at - 1) != k::STAR && self.mac_apart(a, b) { return self.destructure(after); }
             self.p = a;
             let v = self.free(|s| s.expr())?;
             if self.p != b && !(self.t() == k::SEMI && self.p + 1 == b) { return self.stop("an expansion"); }
