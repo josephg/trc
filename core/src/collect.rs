@@ -1419,7 +1419,7 @@ fn lacks(g: &G, p: u32, at: Option<(u32, u32)>) -> bool {
     if !own && c.feats & crate::mac::STAGED != 0 { return false; }
     let Some((q, end)) = at else { return false };
     let n = (q + 2..end).find(|x| g.tok(*x) & 63 == k::IDENT && g.name(g.tok(*x) >> 6) == "feature" && g.tok(*x + 2) & 63 == k::STR);
-    n.is_some_and(|x| { let n = crate::lex::str_bytes(g.lit(g.tok(x + 2) >> 6), 0); if own { !g.mac.named.lock().unwrap().iter().any(|f| g.name(*f).as_bytes() == n) } else { !c.named.iter().any(|f| f.as_bytes() == n) } })
+    n.is_some_and(|x| { let n = crate::lex::str_bytes(g.lit(g.tok(x + 2) >> 6), 0); if own { !g.mac.named.lock().unwrap().iter().any(|f| g.name(*f).as_bytes() == n) } else { !c.named.lines().any(|f| f.as_bytes() == n) } })
 }
 /// Where attribute `name` of fn `f` is, and its end.
 #[cold]
