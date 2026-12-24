@@ -38,10 +38,10 @@ DIRECTORIES = ("run", "run_*", "spec_*", "realstd")
 UNFIT = re.compile(r"\b(line|column|file|module_path|include\w*)!|type_name|TypeId|size_of_val|#\[path|\bmod \w+;|#!\[no_(std|core)|\$crate|macro_rules! \w+ \{[^}]*\bmod\b")
 NAMED = ("struct", "enum", "trait", "type")
 SHARED_OPTIONS = ["--edition", "2021"]
-RUSTC = ["rustc", "-A", "warnings", "-A", "arithmetic_overflow", "-A", "unconditional_panic", "-C", "debug-assertions=on"]
-# Those that cargo gives to dependencies and to a program. The checks for overflow are always on: a crate without them
-# wraps, with rustc too, so that a program would do something else than in one piece.
-LEVELS = [[], [], ["-O", "-C", "debug-assertions=on"], ["-O", "-C", "overflow-checks=on"]]
+RUSTC = ["rustc", "-A", "warnings", "-A", "arithmetic_overflow", "-A", "unconditional_panic"]
+# Those that cargo gives to dependencies and to a program. A crate without the checks may do something else than the
+# program in one piece, with rustc too: what differs is asked of rustc with the same levels.
+LEVELS = [[], [], ["-O", "-C", "debug-assertions=on"], ["-O"]]
 MACRO_CRATE_SUFFIX = {"darwin": ".dylib"}.get(sys.platform, ".so")
 
 HELPERS = """
@@ -409,10 +409,6 @@ class Fuzzer:
         self.target = ["--target", args.target] if args.target else []
         self.log = threading.Lock()
 
-    def ours(self, rng):
-        options = ["--std", "real", "-j", rng.choice(["1", "8"])]
-        return options + rng.choice(LEVELS)
-
     def compile(self, compiler, crates, directory, out, options):
         os.makedirs(f"{directory}/{out}", exist_ok=True)
         for crate in crates:
@@ -431,8 +427,9 @@ class Fuzzer:
         # A panic; without unwinding it is an abort.
         return 101 if status in (-6, 134) else status, stdout
 
-    def make(self, crates, directory, out, rng):
-        self.compile([self.args.cc], crates, directory, out, lambda crate: self.ours(rng))
+    def make(self, crates, directory, out, rng, levels):
+        ours = lambda crate: ["--std", "real", "-j", rng.choice(["1", "8"]), *levels[crate.name]]
+        self.compile([self.args.cc], crates, directory, out, ours)
         return self.output(directory, out)
 
     def rustc_accepts(self, crates, directory):
@@ -444,9 +441,9 @@ class Fuzzer:
             return str(e)
         return None
 
-    def rustc_output(self, crates, directory):
+    def rustc_output(self, crates, directory, levels):
         try:
-            self.compile(RUSTC, crates, directory, "rustc", lambda crate: [])
+            self.compile(RUSTC, crates, directory, "rustc", lambda crate: levels[crate.name])
         except Failed as e:
             return str(e)
         return self.output(directory, "rustc")
@@ -493,7 +490,7 @@ class Fuzzer:
     def whole(self, text, directory, rng):
         whole = [Crate("main", text, [])]
         self.write(whole, directory)
-        return self.make(whole, directory, "whole", rng)
+        return self.make(whole, directory, "whole", rng, any_levels(whole, rng))
 
     def write(self, crates, directory):
         for crate in crates:
@@ -501,8 +498,9 @@ class Fuzzer:
                 f.write(crate.text)
 
     def compare(self, crates, directory, rng, want, why):
+        levels = any_levels(crates, rng)
         try:
-            got = self.make(crates, directory, "split", rng)
+            got = self.make(crates, directory, "split", rng, levels)
         except Failed as e:
             # Exit 1 is an error in the program. All else is a crash.
             if why and e.status == 1:
@@ -512,10 +510,14 @@ class Fuzzer:
             return "invalid", why
         if got == want:
             return "ok changed" if crates[0].name == "fz_helpers" else "ok", ""
-        rustc = self.rustc_output(crates, directory)
-        if rustc != want:
+        rustc = self.rustc_output(crates, directory, levels)
+        if rustc == got:
             return "rustc differs too", f"{want} {rustc}"
-        return "FAIL", f"one file: {want[0]} {want[1][:60]}, split: {got[0]} {got[1][:60]}"
+        return "FAIL", f"one file: {want[0]} {want[1][:60]}, split: {got[0]} {got[1][:60]}, rustc's: {str(rustc)[:80]}"
+
+
+def any_levels(crates, rng):
+    return {crate.name: rng.choice(LEVELS) for crate in crates}
 
 
 def programs():
