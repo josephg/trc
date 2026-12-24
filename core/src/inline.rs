@@ -89,7 +89,7 @@ struct State { /** What a local had was stored where it was to be copied to: see
     deep: Vec<u32>, open: Vec<u32>, /** See `home`: a local of the body that is copied, and what it is here. */ homes: Vec<(u32, u32)>,
     // See `split` and `values`.
     acc: Vec<Acc>, cops: Vec<Cop>, /** What is written, in order: a local, and if that is in memory where in it and as what type, or `NONE`: anywhere. */ sets: Vec<(u32, u32, Ty)>, lsets: Vec<(u32, u32)>, pos: Vec<u32>, parts: Vec<Part>, first: Vec<u32>, /** When a local got a part last, or stayed whole. */ when: Vec<u32>, split: bool,
-    old: Vec<Inst>, left: Vec<u32>, vals: Vec<Ref>, kn: Vec<Ref>, log: Vec<(u32, Ref, u32)>, grave: Vec<u32>, jumps: Vec<Jump>, cps: Vec<(u32, u32)>, cph: Vec<u32>, als: Vec<Alias>, alh: Vec<u32>, after: Vec<(u32, u32)>, /** The next place in it. */ aft: u32, facts: Vec<Fact>, runs: Vec<Run>, /** The last write to memory in this run, and in all of the code so far; + 1. */ mem: u32, memory: u32, had: Vec<Had>, /** The last of `had` in each slot; of an earlier body unless `had` says the same slot. */ heads: Vec<u32>, gen: u32, /** How often locals changed. */ ver: Vec<u32>, cse: bool, jump: bool, lift: bool, /** Parameters whose memory nobody writes to, by size. */ still: Vec<u32>, /** The free places before the loop. */ free: std::ops::Range<u32>, /** Nothing has happened in the loop yet. */ sure: bool, /** In which loop a local changes. */ inl: Vec<u32>, loops: u32, quiet: bool, now: u32, /** Counts jumps: the time for `log`. */ tick: u32, block: u32, /** Loops around the body that is copied. */ base: usize, known: bool,
+    old: Vec<Inst>, left: Vec<u32>, vals: Vec<Ref>, kn: Vec<Ref>, log: Vec<(u32, Ref, u32)>, grave: Vec<u32>, jumps: Vec<Jump>, cps: Vec<(u32, u32)>, cph: Vec<u32>, als: Vec<Alias>, alh: Vec<u32>, after: Vec<(u32, u32)>, /** The next place in it. */ aft: u32, facts: Vec<Fact>, runs: Vec<Run>, /** The last write to memory in this run, and in all of the code so far; + 1. */ mem: u32, memory: u32, had: Vec<Had>, /** The last of `had` in each slot; of an earlier body unless `had` says the same slot (the upper 8 bits of the hash). */ heads: Vec<u32>, gen: u32, /** How often locals changed. */ ver: Vec<u32>, cse: bool, jump: bool, lift: bool, /** Parameters whose memory nobody writes to, by size. */ still: Vec<u32>, /** The free places before the loop. */ free: std::ops::Range<u32>, /** Nothing has happened in the loop yet. */ sure: bool, /** In which loop a local changes. */ inl: Vec<u32>, loops: u32, quiet: bool, now: u32, /** Counts jumps: the time for `log`. */ tick: u32, block: u32, /** Loops around the body that is copied. */ base: usize, known: bool,
     /// `Ir::at` of the code so far, by its instructions, and of `old`; the next one there. `place`: the token that panics of the callee being copied tell instead of their own, or 0.
     /// What is due in a panic, as in `Ir`: of the code so far, and of `old`; the nodes, with the paths of all bodies, and the node that is due now. `ndrops`: `DROP`s.
     due: Vec<(u32, u32)>, due0: Vec<(u32, u32)>, nodes: Vec<Node>, paths: Vec<Path>, up: u32, nmap: Vec<u32>, /** Addresses that nodes need, by operand of the body that is copied, and the local each is kept in. */ kept: Vec<(Ref, u32)>, ndrops: u32,
@@ -120,7 +120,7 @@ struct Way { to: u32, behind: u32, test: Ref, yes: bool }
 struct Run { start: u32, up: u32, end: u32, mem: u32 }
 /// Something computed before: instruction `at`, whose value is `v`; `a` and `b`: how often its operands had changed.
 #[derive(Clone, Copy, Default)]
-struct Had { /** Where it is found: see `slot`; the one before it there. */ slot: u32, next: u32, at: u32, v: Ref, a: u32, b: u32 }
+struct Had { /** See `hash`; the one before it in its slot. */ hash: u32, next: u32, at: u32, v: Ref, a: u32, b: u32 }
 /// The first jump to a label: when (`tick`), how long `grave` was, and how many there are. `run`: behind what all of them are.
 #[derive(Clone, Copy, Default)]
 struct Jump { at: u32, grave: u32, n: u32, run: u32, end: u32, mem: u32, /** With one: what is known there, as in `facts`. */ fact: Fact, /** The same of the last locals that were set, in `snaps`, and of the last fact. */ snap: (u32, u32), last: Fact }
@@ -1558,18 +1558,18 @@ impl Inl {
         false
     }
     fn ver(&self, r: Ref) -> u32 { if r != NOREF && rk(r) == LOC { self.s.ver[ri(r)] } else { 0 } }
-    /// Where such an instruction is in `had`. Numbers of types and objects may be others in each run, so they have no part in it: which one is overwritten must not depend on them.
-    fn slot(o: u8, a: Ref, b: Ref) -> usize { let f = |r: Ref| if r != NOREF && rk(r) == OBJ { 0 } else { r }; ((f(a) ^ if o == op::CAST { 0 } else { f(b).rotate_left(13) } ^ (o as u32) << 9).wrapping_mul(0x9E37_79B1) >> 24) as usize }
+    /// By this such an instruction is found in `had`.
+    fn hash(o: u8, a: Ref, b: Ref) -> u32 { let f = |r: Ref| if r != NOREF && rk(r) == OBJ { 0 } else { r }; ((f(a) ^ if o == op::CAST { 0 } else { f(b).rotate_left(13) } ^ (o as u32) << 9).wrapping_mul(0x9E37_79B1)) }
     /// The value of such an instruction that was made before, if it is the same now.
     fn same(&self, o: u8, t: Ty, a: Ref, b: Ref) -> Option<Ref> {
         if !self.s.cse { return None; }
-        let mut k = self.last(Self::slot(o, a, b));
-        while let Some(&h) = self.s.had.get(k as usize) { if let Some(v) = self.is_same(h, o, t, a, b) { return Some(v); } k = h.next; }
+        let x = Self::hash(o, a, b); let mut k = self.last(x);
+        while let Some(&h) = self.s.had.get(k as usize) { if h.hash == x { if let Some(v) = self.is_same(h, o, t, a, b) { return Some(v); } } k = h.next; }
         None
     }
-    /// The last one in this slot, or `NONE`.
+    /// The last one in the slot of this hash, or `NONE`.
     #[inline(always)]
-    fn last(&self, slot: usize) -> u32 { let k = self.s.heads[slot]; if self.s.had.get(k as usize).is_some_and(|h| h.slot == slot as u32) { k } else { NONE } }
+    fn last(&self, hash: u32) -> u32 { let k = self.s.heads[(hash >> 24) as usize]; if self.s.had.get(k as usize).is_some_and(|h| h.hash >> 24 == hash >> 24) { k } else { NONE } }
     #[inline]
     fn is_same(&self, h: Had, o: u8, t: Ty, a: Ref, b: Ref) -> Option<Ref> {
         let i = self.s.ins[h.at as usize];
@@ -1586,9 +1586,9 @@ impl Inl {
     fn had(&mut self, o: u8, _: Ty, a: Ref, b: Ref, at: u32, v: Ref) {
         if !self.s.cse { return; }
         // None is lost: the numbers of the operands are others where `flat` was there before, and what is found must not depend on them.
-        let slot = Self::slot(o, a, b);
-        let h = Had { slot: slot as u32, next: self.last(slot), at, v, a: self.ver(a), b: self.ver(match o { op::LOAD => v, op::CAST => NOREF, _ => b }) };
-        self.s.heads[slot] = self.s.had.len() as u32; self.s.had.push(h);
+        let hash = Self::hash(o, a, b);
+        let h = Had { hash, next: self.last(hash), at, v, a: self.ver(a), b: self.ver(match o { op::LOAD => v, op::CAST => NOREF, _ => b }) };
+        self.s.heads[(hash >> 24) as usize] = self.s.had.len() as u32; self.s.had.push(h);
     }
     /// The instruction, or the value that it had before.
     fn one(&mut self, o: u8, t: Ty, a: Ref, b: Ref) -> Ref {
