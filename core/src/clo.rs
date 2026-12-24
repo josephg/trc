@@ -345,7 +345,7 @@ impl Fx<'_> {
         self.narrow_(l.ty());
         let shift = o == op::SHL || o == op::SHR;
         if self.wide(r.ty()) && !shift { self.unify(l.ty(), r.ty()); }
-        let ty = if cmp { t::BOOL } else { self.newvar(false) };
+        let ty = if cmp { t::BOOL } else { let v = self.newvar(false); if self.wide(v) { self.unify(l.ty(), v); } self.narrow_(v); v };
         let args = self.tuple(&[l.ty(), r.ty(), ty]);
         let (a, b) = (self.s(l), if shift && self.wide(r.ty()) { self.wamount(r, if o == op::SHL { crate::places::pn::SHL } else { crate::places::pn::SHR }) } else { self.s(r) });
         self.oblige(OPQ + o as u32, args, self.p - 1);

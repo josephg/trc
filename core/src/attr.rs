@@ -1257,7 +1257,7 @@ pub fn field_at(g: &G, a: &crate::glob::Adt, i: u32) -> (u32, u32) {
             if g.tok(x) == kw(s::PUB) {
                 x += 1;
                 let area = [s::CRATE, s::SUPER, s::SELF, s::IN].iter().any(|w| g.tok(x + 1) == kw(*w));
-                if g.tok(x) & 63 == k::LP && (g.tok(q) & 63 == k::LC || area) { x += 2 + (g.tok(x) >> 6); }
+                if g.tok(x) & 63 == k::LP && (g.tok(q) & 63 == k::LC || area) { x += 1 + (g.tok(x) >> 6); }
             }
             if g.tok(q) & 63 == k::LC { x += 2; }
             if r & OFF == 0 { if *left == 0 { return Some((start, x)); } *left -= 1; }
@@ -1277,6 +1277,26 @@ pub fn field_at(g: &G, a: &crate::glob::Adt, i: u32) -> (u32, u32) {
         p = g.skip_variant(x);
     }
     (a.tok - 1, a.tok - 1)
+}
+/// Is there a `T::A` in the type of field `i` of `a` as it is written, for a parameter `T`? Only then a derived impl has bounds for such types:
+/// not for `<T as Tr>::A`, or what an alias stands for.
+#[cold]
+pub fn names_types_of(g: &G, a: &crate::glob::Adt, i: u32) -> bool {
+    let mut names = vec![];
+    g.generics(a.gt, |n, _| names.push(n));
+    let (mut p, mut angles) = (field_at(g, a, i).1, 0);
+    loop {
+        let t = g.tok(p);
+        match t & 63 {
+            k::EOF | k::SEMI | k::RC | k::RP => return false,
+            k::COMMA if angles == 0 => return false,
+            k::IDENT if g.tok(p + 1) == k::PATH && g.tok(p - 1) != k::PATH && names.contains(&(t >> 6)) => return true,
+            _ => {}
+        }
+        // Within brackets there are commas, too.
+        angles += match t & 63 { k::LT | k::LP | k::LB => 1, _ => 0 };
+        p += 1;
+    }
 }
 /// Calls `f` for the fields of `a`. An error that it puts right before the body of `a` is moved to the field, or to its type.
 pub fn each_field(g: &G, a: &crate::glob::Adt, ty: bool, mut f: impl FnMut(&crate::glob::Field)) {

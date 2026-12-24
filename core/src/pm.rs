@@ -285,7 +285,7 @@ fn coded(k: &mut Kid, n: usize, at: impl Fn(usize) -> (u32, u32), text: impl Fn(
         let s = if near { s | CLOSE } else { s };
         let mut put = |w: u32| { c.t.push(w); c.s.push(s); };
         match t & 63 {
-            k::IDENT | k::KW | k::MACID => { let y = t >> 6; let raw = t & 63 != k::KW && (y < NKW && !old_name(g, y) || raw(i)); put(if raw { W_RAW } else { W_IDENT } | k.text(y, if t & 63 == k::KW { t } else if y < NKW { kw(y) } else { tok(k::IDENT, y) }, || g.name(y).into()) << 3); }
+            k::IDENT | k::KW | k::MACID => { let y = t >> 6; let raw = t & 63 != k::KW && (y < NKW && !old_name(g, y) || raw(i)); put(if raw { W_RAW } else { W_IDENT } | k.text(y, if t & 63 == k::KW { t } else if y < NKW { kw(y) } else { tok(k::IDENT, y) }, || if is_crate(g, t) { "$crate".into() } else { g.name(y).into() }) << 3); }
             k::LIFE => { let y = t >> 6; put(W_JOINT | (b'\'' as u32) << 3); put(W_IDENT | k.text(y, if y < NKW { kw(y) } else { tok(k::IDENT, y) }, || g.name(y).into()) << 3); }
             k::INT..=k::BSTR => {
                 let end = i + 1 < n && at(i + 1).0 == odd::SUFFIX;
@@ -332,6 +332,8 @@ fn decode(g: &G, k: &mut Kid, f: &Frame, a: &[u32], b: &[u32]) -> Result<Made, S
         match w & 7 {
             W_IDENT | W_RAW => {
                 let t = ident(g, k, x, w & 7 == W_RAW)?;
+                // The text does not say whose `$crate` it is, but the place does.
+                let t = if is_crate(g, t) && s >= SITES { let i = (s - SITES) as usize; let was = g.tok(if i < a.len() { a[i] } else { b[i - a.len()] }); if is_crate(g, was) { was } else { t } } else { t };
                 // `quote!` means its own crate.
                 put(if s == 2 && t == kw(s::CRATE) { g.crates.iter().find(|c| c.name == "proc_macro" && c.metadata == "std").map_or(t, |c| kw(c.dollar)) } else { t })
             }
@@ -369,6 +371,8 @@ fn decode(g: &G, k: &mut Kid, f: &Frame, a: &[u32], b: &[u32]) -> Result<Made, S
     if !open.is_empty() { return bad("a bracket that is not closed"); }
     Ok(o)
 }
+/// Is token `t` the `$crate` of some crate?
+fn is_crate(g: &G, t: u32) -> bool { t & 63 == k::KW && g.name(t >> 6).is_empty() }
 /// Is the keyword `y` a name like others in this crate?
 fn old_name(g: &G, y: u32) -> bool { g.syms.e15 && matches!(y, s::ASYNC | s::AWAIT | s::TRY) }
 /// The token for text `x` as an identifier.

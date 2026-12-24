@@ -295,8 +295,9 @@ fn derived_bounds(g: &'static G, from: usize) {
         b.extend(g.bounds.slice(a.b0 as usize, a.nb as usize));
         // The value that is the default has no fields.
         let nf = if a.kind == 3 && im.tr == g.lang[La::DEFAULT as usize] { 0 } else { a.nf };
-        for f in g.fields.slice(a.f0 as usize, nf as usize) {
-            projs(g, f.ty, &mut |t| { let x = Bound { tr: im.tr, args: if np == 1 { t } else { g.intern_tuple(&[t, t]) } }; if !b.iter().any(|y| (y.tr, y.args) == (x.tr, x.args)) { b.push(x); } });
+        for (k, f) in g.fields.slice(a.f0 as usize, nf as usize).iter().enumerate() {
+            let mut told = None;
+            projs(g, f.ty, &mut |t| { if !*told.get_or_insert_with(|| attr::names_types_of(g, a, k as u32)) { return; } let x = Bound { tr: im.tr, args: if np == 1 { t } else { g.intern_tuple(&[t, t]) } }; if !b.iter().any(|y| (y.tr, y.args) == (x.tr, x.args)) { b.push(x); } });
         }
         if b.len() == im.nb as usize { continue; }
         let nb = b.len() as u32;
@@ -1882,6 +1883,18 @@ impl G {
         }
         r
     }
+    /// Is the impl whose type is at `tok` for something called with a reference of any lifetime, as `&dyn Fn(&A)`?
+    #[cold]
+    fn takes_any_life(&self, tok: u32) -> bool {
+        use lex::k;
+        let mut p = tok;
+        while !matches!(self.tok(p) & 63, k::LC | k::SEMI | k::EOF) && self.tok(p) != lex::kw(lex::s::WHERE) {
+            let called = self.tok(p) == lex::kw(lex::s::FN) || self.tok(p) & 63 == k::IDENT && matches!(self.name(self.tok(p) >> 6), "Fn" | "FnMut" | "FnOnce");
+            if called && self.tok(p + 1) & 63 == k::LP { return (p + 2..p + 1 + (self.tok(p + 1) >> 6)).any(|q| matches!(self.tok(q), k::AND | k::ANDAND) && self.tok(q + 1) & 63 != k::LIFE); }
+            p += 1;
+        }
+        false
+    }
 }
 fn overlaps(g: &'static G, fx: &mut fx::Fx) {
     let head = |x: &TImpl| g.head(g.trargs(x.tr, &x.args)[0]);
@@ -1897,6 +1910,10 @@ fn overlaps(g: &'static G, fx: &mut fx::Fx) {
             if x != y { if x { g.no_circle(&a, &b); } else { g.no_circle(&b, &a); } }
             if x != y && (if x { a.konst || !b.konst || old(j) } else { b.konst || !a.konst || old(i) }) { specs.push(if x { (i, j) } else { (j, i) }); return; } }
         if fx.denied(&a, &b) { return; }
+        // `&dyn Fn(A)` is for no `&dyn Fn(&u8)`, in which the lifetime is any. As types have none, that is one of the first here; so the other goes before it.
+        let (x, y) = (g.takes_any_life(a.tok), g.takes_any_life(b.tok));
+        let fits = |p: &TImpl, t: &TImpl| g.matr(p.args, t.args, &mut vec![NONE; p.np as usize], p.rlx);
+        if x != y && !a.neg && !b.neg && if x { fits(&b, &a) } else { fits(&a, &b) } { let (c, p) = if x { (i, j) } else { (j, i) }; if g.timpls[c].par == 0 { g.timpls.at(c).par = p as u32 + 1; } return; }
         let l = i.max(j); fail(g.timpls[l].tok, format!("conflicting implementations of trait `{}` for type `{}`", g.name(g.traits[a.tr as usize].name), g.tyname(g.trargs(a.tr, &g.timpls[l].args)[0]))); } };
     let many = (g.base.timpls as usize..g.timpls.len()).filter(|i| head(&g.timpls[*i]) == ANY).nth(g.crowds.limits.1 as usize).is_some();
     for i in g.base.timpls as usize..g.timpls.len() {
