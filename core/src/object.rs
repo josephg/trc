@@ -859,6 +859,27 @@ impl Fx<'_> {
             self.pls = pls;
             return self.finish();
         }
+        if g.is_c(u) {
+            // Its arguments and result are as C has them.
+            let (ptr, m) = match g.tys[u as usize] { Tk::FnPtr(l) => (true, g.ptr_sig(l).2 as usize), Tk::FnDef(f, _) => (false, g.fn_marks(&g.fns[f as usize])), _ => unreachable!() };
+            if g.win_abi(m) { fail(0, format!("unsupported: a call of an {}fn", abi_text(m as u8))); }
+            if ptr { let e = self.rv(at); self.push_arg(e); }
+            self.pass_args(&l[1..], &pls[1..]);
+            self.fat_args(&l[1..], base + ptr as usize, false);
+            let a = self.b.gargs.len() as u32;
+            let target = match g.tys[u as usize] {
+                Tk::FnDef(f, _) if g.fns[f as usize].np == 0 => f,
+                Tk::FnDef(f, l) => { let l = g.tuple_of(l); self.b.gargs.extend(l); self.b.gcalls.push((f, a, l.len() as u32)); GENF | (self.b.gcalls.len() as u32 - 1) }
+                _ => { self.b.gargs.push(u); self.b.gcalls.push((FPTR, a, 1)); GENF | (self.b.gcalls.len() as u32 - 1) }
+            };
+            let fat = (mods(ret) != 0 && self.is_fat(ret)) as u32 * 2;
+            let d = self.rdst;
+            let e = self.emit_call(target, ret, base, d, if ptr { 1 } else { CCALL | 1 } | fat);
+            if eaten { self.drop_eaten(t, u, me); }
+            if !self.dead { self.ret_(e); }
+            self.pls = pls;
+            return self.finish();
+        }
         let mut held = NOREF;
         let f = match at.v() { F(p, m) => { let t0 = self.pos(); self.args.push((p, t0)); self.args.push((m, t0)); FCALLM } _ => { let S(p) = self.addr_of(at) else { unreachable!() }; held = p; let t0 = self.pos(); self.args.push((p, t0)); FCALL } };
         self.pass_args(&l[1..], &pls[1..]);

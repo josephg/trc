@@ -411,7 +411,7 @@ impl<'g> Collect<'g> {
                 self.p = p;
                 let flags = flags | r;
                 let path = if first == start { NONE } else { path_attr(g, first, start) };
-                let new = Module { name, parent: self.m, bare: flags & BARE != 0, ..Default::default() };
+                let new = Module { name, parent: self.m, bare: flags & BARE != 0, tok: at, ..Default::default() };
                 let id = if self.x.is_none() { self.mods.push(new); self.mods.len() as u32 - 1 } else { g.modules.extend(&[new]) };
                 self.define(name, mkdef(d::MOD, id), 0, vis, at);
                 self.m = id;
@@ -586,7 +586,7 @@ impl<'g> Collect<'g> {
         self.want(k::SEMI, "`;` or `{`");
         let g = self.g;
         let kid = Kid { tok: at, name, path: if first == start { NONE } else { path_attr(g, first, start) } };
-        let new = Module { name, parent: self.m, bare: flags & BARE != 0, ..Default::default() };
+        let new = Module { name, parent: self.m, bare: flags & BARE != 0, tok: at, ..Default::default() };
         let used = flags & USED != 0;
         if self.x.is_none() {
             self.mods.push(new);
@@ -658,6 +658,8 @@ impl<'g> Collect<'g> {
     }
     /// At `safe fn` or `safe static`?
     fn safety(&self) -> bool { self.t() & 63 == k::IDENT && matches!(self.g.tok(self.p + 1), x if x == kw(s::FN) || x == kw(s::STATIC)) && self.g.name(self.t() >> 6) == "safe" }
+    /// The linker gets the name of an item in an `extern` block.
+    fn plain_name(&self, p: u32, n: u32) { if !self.g.name(n).is_ascii() { fail(p, "items in `extern` blocks cannot use non-ascii identifiers"); } }
     /// `un`: of an `unsafe extern` block, whose items may say `safe` or `unsafe`.
     fn extern_items(&mut self, end: u32, un: bool, c: bool) -> bool {
         while self.p < end {
@@ -673,13 +675,33 @@ impl<'g> Collect<'g> {
                 self.p += 1;
             }
             if self.eat(kw(s::STATIC)) {
-                let m = self.eat(kw(s::MUT)); let at = self.p; let (n, c) = self.konst(5 + m as u8 | (safe as u8) << 3 | (crate::inside() && self.g.weaks.lock().unwrap().iter().any(|p| (first..start).contains(p))) as u8 * WEAK);
+                let m = self.eat(kw(s::MUT)); let at = self.p; let (n, c) = self.konst(5 + m as u8 | (safe as u8) << 3 | (self.g.weaks.lock().unwrap().iter().any(|p| (first..start).contains(p))) as u8 * WEAK); self.plain_name(at, n);
                 if flags & attr::SYMBOL != 0 { self.symbol(first, start, c, true); }
                 self.define(n, 0, c, vis, at); continue;
             }
-            self.want(kw(s::FN), "`fn`"); let at = self.p; let (n, f) = self.func(1); self.o.fns[di(f)].tr |= if safe { 0 } else { UNSAFE } | if c { 0 } else { RUST } | if flags & attr::TRACK != 0 { TRACKED } else { 0 }; if flags & attr::SYMBOL != 0 { self.symbol(first, start, f, true); } if let Some(m) = self.from { self.import_from(m, f, n); } self.define(n, 0, f, vis, at);
+            if self.t() == kw(s::TYPE) { self.extern_type(vis); continue; }
+            self.want(kw(s::FN), "`fn`"); let at = self.p; let (n, f) = self.func(1); self.plain_name(at, n); self.o.fns[di(f)].tr |= if safe { 0 } else { UNSAFE } | if c { 0 } else { RUST } | if flags & attr::TRACK != 0 { TRACKED } else { 0 }; if flags & attr::SYMBOL != 0 { self.symbol(first, start, f, true); } if let Some(m) = self.from { self.import_from(m, f, n); } self.define(n, 0, f, vis, at);
         }
         true
+    }
+    /// `type T;`: a struct without fields, but nothing that needs its size may use it.
+    #[cold]
+    fn extern_type(&mut self, vis: u32) {
+        let g = self.g;
+        g.needs(self.p, EXTTY);
+        self.p += 1;
+        let at = self.p; let name = self.ident(); self.plain_name(at, name);
+        match self.t() & 63 {
+            k::LT => fail(self.p, "`type`s inside `extern` blocks cannot have generic parameters"),
+            k::COLON => fail(self.p, "bounds on `type`s in `extern` blocks have no effect"),
+            k::EQ => fail(self.p, "incorrect `type` inside `extern` block"),
+            _ if self.t() == kw(s::WHERE) => fail(self.p, "`type`s inside `extern` blocks cannot have `where` clauses"),
+            _ => {}
+        }
+        let id = self.o.adts.len() as u32;
+        self.define(name, mkdef(d::TYPE, id), 0, vis, at);
+        self.o.adts.push(Adt { tail: t::UNIT, name, module: self.m, tok: self.p, ty: 0, fields: 0, nfields: 0, kind: 2, thin: 0, state: 0, lang: 0, der: 0, derive: 0, repr: attr::FOREIGN, variants: self.o.variants.len() as u32, nvariants: 0, gt: 0, lt: 0, np: 0, f0: 0, nf: 0, wh: 0, b0: 0, nb: 0, drop: 0, vis });
+        self.want(k::SEMI, "`;`");
     }
     /// `tr`: of a trait; `ctr`: of a `const impl`.
     fn impl_items(&mut self, end: u32, tr: bool, ctr: bool) -> bool {
@@ -1491,6 +1513,9 @@ pub fn collect(g: &G, mut chunks: Vec<Chunk>, threads: usize) {
     im.check(g);
     let mut f = g.names.get(root, s::MAIN).val;
     if f == 0 && g.modules[root as usize].globs != 0 { f = g.lookup(root, s::MAIN, 1); if f != 0 && g.clash(root, s::MAIN, 1) { f = 0; } }
+    if let (false, Some(x)) = (*g.testing, crate::attrform::marked_main(g)) { f = x; }
+    // The program has one for the linker.
+    if g.feat(NOMAIN) { f = g.symbol_fn("main").map_or(0, |f| mkdef(d::FN, f)); }
     if *g.testing || *g.procmac {
         // It calls the tests, see `Fx::tests`; a `main` is one fn of many.
         let m = g.fns[FCLONE as usize]; let sig = g.crates.last().unwrap().tok;
@@ -1500,7 +1525,7 @@ pub fn collect(g: &G, mut chunks: Vec<Chunk>, threads: usize) {
         *g.main.get_mut() = di(f) as u32;
         // Room for the fn that calls it and does what comes before and after, see `Fx::start`.
         let m = g.fns[di(f)]; let q = m.sig;
-        if di(f) < g.base.fns as usize || g.real_std("rt", "lang_start", 1).is_some() || g.tok(q + (g.tok(q) >> 6) + 1) == k::ARROW || g.has_begin() { *g.start.get_mut() = g.fns.push(Func { import: 3, body: 0, ..m }); }
+        if !g.feat(NOMAIN) && (di(f) < g.base.fns as usize || g.real_std("rt", "lang_start", 1).is_some() || g.tok(q + (g.tok(q) >> 6) + 1) == k::ARROW || g.has_begin()) { *g.start.get_mut() = g.fns.push(Func { import: 3, body: 0, ..m }); }
     }
     // With the real library there are thousands, and few programs add some.
     let log = g.mac.log.get_mut();
