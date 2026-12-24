@@ -948,7 +948,7 @@ impl<'g> Fx<'g> {
         let l = if self.at_lt(0) { if fns && !value && !self.g.in_core(self.module) { self.g.needs(start, crate::mac::UNBOXED); } self.argof = cur; self.targ_list() } else if fns && self.t() & 63 == k::LP {
             let im = std::mem::replace(&mut self.impls, 0);
             let a = self.ty_list(false);
-            let r = if self.eat(k::ARROW) { self.lf |= 1; self.ty() } else { t::UNIT };
+            let r = if self.eat(k::ARROW) { self.lf |= 1; self.ty_unsized() } else { t::UNIT };
             self.impls = im;
             self.used = true; self.binds.push((s::OUTPUT, r, t::UNIT, 0));
             vec![self.plist(&a)]
@@ -2720,7 +2720,7 @@ impl<'g> Fx<'g> {
         self.open_lt();
         let mut l = vec![];
         while !matches!(self.t(), k::GT | k::SHR | k::GE | k::SHREQ) {
-            if self.t() & 63 == k::LIFE { if !l.is_empty() { self.err("type provided when a lifetime was expected"); } self.life(); } else if self.t() & 63 == k::IDENT && (matches!(self.peek(1), k::EQ | k::COLON) || self.gat_bind().is_some()) { let n = self.ident(); let own = if self.at_lt(0) { self.bind_args() } else { t::UNIT }; self.p += 1; self.used = true; if self.g.tok(self.p - 1) == k::COLON { self.binds.push((n, NONE, own, self.p)); self.skip_bounds(); if !self.eat(k::COMMA) { break; } continue; } let im = self.impls; self.impls &= 3 | opaque::ALI; let t = self.ty_unsized(); self.impls = im; self.binds.push((n, t, own, 0)); } else if self.binds.len() != nb { self.err("generic arguments must come before the first constraint") } else if self.at_carg() { let t = self.carg(of, l.len()); l.push(t); } else { (self.argat, self.argin) = (self.p, (of, l.len())); let t = self.ty_unsized(); l.push(t); }
+            if self.t() & 63 == k::LIFE { if !l.is_empty() { self.err("type provided when a lifetime was expected"); } self.life(); } else if self.t() & 63 == k::IDENT && (matches!(self.peek(1), k::EQ | k::COLON) || self.gat_bind().is_some()) { let n = self.ident(); let own = if self.at_lt(0) { self.bind_args() } else { t::UNIT }; self.p += 1; self.used = true; if self.g.tok(self.p - 1) == k::COLON { self.binds.push((n, NONE, own, self.p)); self.skip_bounds(); if !self.eat(k::COMMA) { break; } continue; } let im = self.impls; self.impls &= 3 | opaque::ALI; let t = self.ty_unsized(); self.impls = im | self.impls & opaque::MET; self.binds.push((n, t, own, 0)); } else if self.binds.len() != nb { self.err("generic arguments must come before the first constraint") } else if self.at_carg() { let t = self.carg(of, l.len()); l.push(t); } else { (self.argat, self.argin) = (self.p, (of, l.len())); let t = self.ty_unsized(); l.push(t); }
             if !self.eat(k::COMMA) { break; }
         }
         self.close_gt();
@@ -4636,7 +4636,7 @@ impl<'g> Fx<'g> {
             // What has no size is not passed.
             if self.cls(t) == Cls::Unit { if !self.eat(k::COMMA) && self.t() != k::RP { self.err("expected `,` or `)`"); } continue; }
             if let Lt::FnDef(..) = self.lk_any(t) { fail(at, "can't pass a function item to a variadic function"); }
-            if t != t::NEVER && (self.is_open(t) && !matches!(self.lk(t), Lt::IntVar | Lt::FloatVar) || self.cls(t) != Cls::Scalar && !(self.conc(t) && { let k = self.g.layout(self.g.c_inner(t)).kind; k != 0 && k & FL == 0 || crate::fx::wide::is_wide(t) && self.g.target.arch != crate::target::Arch::Wasm32 })) { fail(at, format!("unsupported: `{}` as a variadic argument", n)); }
+            if t != t::NEVER && !self.is_param(t) && (self.is_open(t) && !matches!(self.lk(t), Lt::IntVar | Lt::FloatVar) || self.cls(t) != Cls::Scalar && !(self.conc(t) && { let k = self.g.layout(self.g.c_inner(t)).kind; k != 0 && k & FL == 0 || crate::fx::wide::is_wide(t) && self.g.target.arch != crate::target::Arch::Wasm32 })) { fail(at, format!("unsupported: `{}` as a variadic argument", n)); }
             l.push(e.ty());
             if self.cls(e.ty()) == Cls::Agg { let d = self.memlocal(e.ty()); self.put(d, e); self.push_mem(d.p, e.ty()); } else { self.push_arg(e); }
             if !self.eat(k::COMMA) && self.t() != k::RP { self.err("expected `,` or `)`"); }
@@ -7505,7 +7505,9 @@ impl<'g> Fx<'g> {
                 let mut l = self.ty_list(true);
                 let v = { let e = end - (self.g.tok(end - 1) == k::COMMA) as u32; self.g.tok(e - 1) == k::DOT && self.g.tok(e - 2) == k::DOT2 };
                 if v && !c { fail(end - 1, "C-variadic functions must have a compatible calling convention, like `C`"); }
-                l.push(if self.eat(k::ARROW) { self.lf |= 1; self.ty() } else { t::UNIT }); let n = l.len() + c as usize + 2 * u as usize + 4 * v as usize + if c { no } else { 0 }; l.resize(n, t::CABI);
+                let ret = self.p + 1;
+                // `str` there is one of the marks behind the result.
+                l.push(if self.eat(k::ARROW) { self.lf |= 1; let r = self.ty_unsized(); if r == t::CABI { self.no_size(r, ret); } r } else { t::UNIT }); let n = l.len() + c as usize + 2 * u as usize + 4 * v as usize + if c { no } else { 0 }; l.resize(n, t::CABI);
                 self.impls = im;
                 let l = self.tuple(&l); self.mkfnptr(l)
             }

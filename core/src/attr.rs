@@ -1131,7 +1131,7 @@ impl G {
 /// `unit` says that there is none; of the block of a fn with a return type then that type.
 #[cold]
 pub fn expr_start(g: &G, p: u32, unit: bool) -> u32 {
-    if !unit && g.tok(p - 1) & 63 == k::RC {
+    if g.tok(p - 1) & 63 == k::RC && (!unit || !matches!(g.tok(p - 2) & 63, k::SEMI | k::LC | k::RC)) {
         // The bracket that it belongs to.
         let (mut q, mut depth) = (p, 0);
         loop { q -= 1; match g.tok(q) & 63 { k::RC | k::RP | k::RB | k::NTC => depth += 1, k::EOF | k::GAP => return p - 1, t if t == k::LC || crate::mac::opens(g.tok(q)) => depth -= 1, _ => {} } if depth == 0 { break; } }
