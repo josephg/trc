@@ -141,6 +141,8 @@ def all_steps(setup, changed):
     for name, options in [("", ""), ("-O", "-O -C debug-assertions=off")]:
         command = f"tools/precompiled.py -j 4 {compiler} {real_programs} -- {setup.real} {options}"
         steps.append((f"precompiled-real{name}", command, {}))
+        command = f"tools/precompiled.py -j 4 {compiler} {for_real} -- {setup.real} {options} --target {WASM}"
+        steps.append((f"precompiled-real-wasm{name}", command, {}))
     for name, options in [("linux", f"--target {LINUX}"), ("linux-O", f"--target {LINUX} -O"),
                           ("wasm-O", f"--target {WASM} -O"), ("mac", "--target aarch64-apple-darwin")]:
         steps.append((f"precompiled-{name}", f"tools/precompiled.py -j 4 {compiler} {programs} -- {options}", {}))
