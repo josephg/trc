@@ -4905,6 +4905,7 @@ impl<'g> Fx<'g> {
         let k = &self.g.consts[c];
         if k.unsaf && !self.uns && !self.raw_static() { self.risky(if k.kind == 2 { "use of mutable static" } else { "use of extern static" }, self.p - 1); }
         if self.g.consts[c].import != 0 { return self.outer_static(c); }
+        if self.g.consts[c].tls { return self.thread_place(c); }
         if self.incl && !self.cmode && crate::ceval::within(self.g, c) { return self.const_own(c); }
         // Of a static another constant needs no more than the address; the evaluator asks for the value when it reads it. Nothing is read of
         // a value without size, but it may be a cycle.
@@ -4915,6 +4916,22 @@ impl<'g> Fx<'g> {
         let p = mk(OBJ, c.obj);
         E::new(c.ty, if c.kind == 0 { let e = E::new(c.ty, L(p, 0)); self.const_use(e, c.holds).v() } else { L(p, 0) })
     }
+    /// The copy that this thread has of static `c`. On wasm there is one thread.
+    #[cold]
+    fn thread_place(&mut self, c: usize) -> E {
+        if self.cmode || self.kclo || self.kctx { self.err("thread-local statics cannot be accessed at compile-time"); }
+        crate::ceval::need(self.g, c);
+        let k = &self.g.consts[c];
+        let p = mk(OBJ, k.obj);
+        if self.g.target.arch == crate::target::Arch::Wasm32 { return E::new(k.ty, L(p, 0)); }
+        let Some(f) = self.g.core_fn_at("intrinsics_", "thread_copy") else { self.err("unsupported attribute `thread_local` without `--std real`") };
+        let y = self.g.layout(k.ty);
+        let base = self.args.len();
+        for v in [p, self.imm(y.size as i64), self.imm(y.align() as i64)] { self.push_arg(E::new(t::USIZE, S(v))); }
+        let e = self.call_end(f as usize, base, ND, 0, t::USIZE);
+        let p = self.s(e);
+        E::new(k.ty, L(p, 0))
+    }
     /// A static from an `extern` block: one of this program, or behind an address that the loader finds out.
     #[cold]
     fn outer_static(&mut self, c: usize) -> E {
@@ -4923,6 +4940,7 @@ impl<'g> Fx<'g> {
         if k.import & crate::attr::OWN != 0 { /* What counts is how it is declared here. */ let u = std::mem::replace(&mut self.uns, true); let v = self.const_place((k.import & !crate::attr::OWN) as usize).v(); self.uns = u; if !self.cmode { return E::new(k.ty, v); } }
         // No constant can read it. `ceval::publish` or the writers of files make an address in a constant that of the static, not of its slot.
         if self.cmode { return E::new(k.ty, L(mk(OBJ, k.obj), 0)); }
+        if k.tls { self.err("unsupported: a `thread_local` static of another program"); }
         // The slot itself is what has the address as its value.
         if k.val != 0 { return E::new(k.ty, L(mk(OBJ, k.obj), 0)); }
         let p = self.load(t::USIZE, mk(OBJ, k.obj), 0);
