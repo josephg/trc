@@ -362,15 +362,7 @@ fn instances<C: Gen>(g: &'static G, cgs: &Mutex<Vec<(usize, C)>>, out: &VArr<lin
                             let virt = ins.f & CLOF == 0 && g.fns[ins.f as usize].of_trait().is_some() && g.fn_virt(ins.f, ins.args);
                             let b = if virt { wide_body(g, ins.f, None, fx.get_or_insert_with(|| fx::Fx::new(g))) } else if ins.f & CLOF != 0 { g.clo_ir(ins.f & !CLOF, &mut fx) } else if ins.f >= g.base.fns && ins.f < *g.dfn0 { g.gbodies.raw_get(ins.f) } else {
                                 let fx = fx.get_or_insert_with(|| fx::Fx::new(g));
-                                let x = &g.fns[ins.f as usize];
-                                if x.np == 0 && x.opaques == 0 {
-                                    image::within(g, x.module, || fx.func(ins.f as usize));
-                                    fx.p = 0; c.depth(0);
-                                    depends(fx.b.lib);
-                                    if *DUMP { fx.b.ir().dump(g, &format!("other {}", g.name(x.name))); }
-                                    if fx.opqs { let k = fx.b.keep(g); c.func(g, &unsafe { &*k }.instance(g, g.intern_tuple(&[]), &mut own), false); } else { let b = fx.b.ir(); let better = inl.as_mut().and_then(|x| x.top(ins.f, &b)); if let Some(b) = &better { depends(b.lib); if *DUMP { b.dump(g, "better"); } } c.func(g, better.as_ref().unwrap_or(&b), false); }
-                                    return;
-                                }
+                                // Also one without parameters: read a second time for the pass, its closures and constants would be there twice.
                                 dep_body(g, ins.f, fx)
                             };
                             let b0 = b;
