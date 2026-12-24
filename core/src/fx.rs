@@ -5818,6 +5818,13 @@ impl<'g> Fx<'g> {
         fail(from, if t == kw(s::IN) { "missing `in` in `for` loop" } else { "expected `=` after the pattern" })
     }
     fn body(&mut self, want: Ty, dst: Dst) -> E { if self.t() & 63 != k::LC { self.err("expected `{`"); } self.block(want, dst) }
+    /// The `if` at `at` has no `else`, but gives a value of type `ty`. As a statement it is that value which is wrong.
+    #[cold]
+    fn no_else(&mut self, at: u32, ty: Ty) -> ! {
+        let ends = matches!(self.t() & 63, k::RC | k::RP | k::RB | k::SEMI | k::COMMA | k::DOT);
+        if !ends && self.sh(ty) != t::UNIT { let m = format!("mismatched types: expected `()`, found `{}`", self.tn(ty)); fail(crate::attr::expr_start(self.g, self.p, false), m); }
+        fail(at, "`if` without `else` has type `()`")
+    }
     #[inline(never)]
     fn if_(&mut self, want: Ty, dst: Dst) -> E {
         let mut m = self.merge(want, dst);
@@ -5847,7 +5854,7 @@ impl<'g> Fx<'g> {
             if !std::mem::take(&mut self.div) || !has_else { div = div.or(Some(false)); }
             if !has_else {
                 if m.any && self.is_var(m.ty) { self.unify(m.ty, t::UNIT); }
-                if m.any && self.sh(m.ty) != t::UNIT || !m.any && want != NONE && { let w = self.sh(want); w != t::UNIT && w & LOCAL == 0 } { fail(at, "`if` without `else` has type `()`"); }
+                if m.any && self.sh(m.ty) != t::UNIT || !m.any && want != NONE && { let w = self.sh(want); w != t::UNIT && w & LOCAL == 0 } { self.no_else(at, m.ty); }
                 m.any = true; m.ty = t::UNIT;
                 if self.due() > base {
                     if !self.dead { self.jmp(m.out); }
