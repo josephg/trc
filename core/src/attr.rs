@@ -998,8 +998,23 @@ pub fn expr_start(g: &G, p: u32, unit: bool) -> u32 {
         let last = p - 1 - (g.tok(p - 2) & 63 == k::COMMA) as u32;
         if block && !matches!(g.tok(last - 1) & 63, k::SEMI | k::LC) { return expr_start(g, last, unit); }
     }
-    // At the end of a block without a value it is the block.
-    let end = p + (g.tok(p) & 63 == k::RC && matches!(g.tok(p - 1) & 63, k::SEMI | k::LC)) as u32;
+    // At the end of a block without a value it is the block. What `cfg` took away is none.
+    let mut last = p;
+    if g.tok(p) & 63 == k::RC { while !matches!(g.tok(last - 1) & 63, k::SEMI | k::LC) { let q = start_of(g, last); if q >= last || !cut_off(g, q) { break; } last = q; } }
+    let none = g.tok(p) & 63 == k::RC && matches!(g.tok(last - 1) & 63, k::SEMI | k::LC);
+    start_of(g, if none { p + 1 } else { last })
+}
+/// Has what starts at `q` a `cfg` that does not hold?
+fn cut_off(g: &G, mut q: u32) -> bool {
+    while g.tok(q) == k::HASH && g.tok(q + 1) & 63 == k::LB {
+        let mut a = q + 3;
+        if g.tok(q + 2) >> 6 == s::CFG && g.tok(a) & 63 == k::LP { a += 1; if !g.cfg(&mut a) { return true; } }
+        q += 2 + (g.tok(q + 1) >> 6);
+    }
+    false
+}
+/// Where the expression starts whose last token is before `end`.
+fn start_of(g: &G, end: u32) -> u32 {
     let closes = |t: u32| matches!(t & 63, k::RP | k::RB | k::RC | k::NTC);
     let block = g.tok(end - 1) & 63 == k::RC;
     let mut q = end;
