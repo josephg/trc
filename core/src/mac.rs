@@ -468,7 +468,7 @@ impl Skim<'_> {
                 // Modifiers of bounds are a part of the type, though they are not stable.
                 let m = self.t(q + 1);
                 if (m == kw(s::ASYNC) || m == kw(s::CONST) || m & 63 == k::LB && self.t(q + 2) == kw(s::CONST)) && self.g.edition_of(q) != "2015" && !self.g.feature(if m == kw(s::ASYNC) { "async_trait_bounds" } else { "const_trait_impl" }) { fail(q + 1, format!("`{}` trait bounds are unstable", if m == kw(s::ASYNC) { "async" } else { "const" })); }
-                let at = q + 1 + if m & 63 == k::LB { (m >> 6) + 1 } else { matches!(m, x if x == kw(s::ASYNC) || x == kw(s::CONST)) as u32 };
+                let at = q + 1 + if m & 63 == k::LB && self.t(q + 2) == kw(s::CONST) { (m >> 6) + 1 } else { matches!(m, x if x == kw(s::ASYNC) || x == kw(s::CONST)) as u32 };
                 if self.bound(at) { self.bounds(at) } else { q + 1 }
             },
             k::ODD if t == odd::QUEST => self.bounds(q),
