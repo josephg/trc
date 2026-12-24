@@ -970,7 +970,7 @@ impl<'a, 'g> Reader<'a, 'g> {
             if dk(x.a) == d::CONST {
                 let c = &self.g.consts[di(x.a)];
                 let el = match c.kind { 0 => El::Temp, 1 => El::Frozen(c.name), _ => El::Static };
-                if c.kind != 0 { v = V::Place(self.node(NONE, el, NONE, 0), at); }
+                if c.kind != 0 { let ty = self.full(c.ty); v = V::Place(self.node(NONE, el, ty, 0), at); }
             }
         } else {
             self.p = self.g.skip_path(at);
