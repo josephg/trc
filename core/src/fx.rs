@@ -7329,11 +7329,11 @@ impl<'g> Fx<'g> {
         if simple { self.p = q + 1; } else { while !matches!(self.t(), k::EQ | k::COLON | k::SEMI) { if matches!(self.t() & 63, k::LP | k::LC | k::LB) { self.p += self.t() >> 6; } else if matches!(self.t() & 63, k::EOF | k::RC) { if self.g.tok(pat + 1) == k::LT { fail(pat + 1, "generic args in patterns require the turbofish syntax"); } self.err("expected `=`, `:` or `;`"); } self.p += 1; } }
         let pe = self.p;
         let mut ty = NONE;
+        // `let _: str` asks for no room: that type, if there is a value.
+        let mut place = NONE;
         if self.eat(k::COLON) {
-            let q = self.p;
-            // `let _: str;` asks for no room.
             ty = if nt == kw(s::UNDERSCORE) { self.ty_unsized() } else { self.ty() };
-            if nt == kw(s::UNDERSCORE) && self.t() != k::SEMI && self.unsized_(ty) { self.no_size(ty, q); }
+            if nt == kw(s::UNDERSCORE) && self.t() != k::SEMI && self.unsized_(ty) { place = std::mem::replace(&mut ty, NONE); }
         }
         if self.eat(k::SEMI) {
             if !simple { let end = std::mem::replace(&mut self.p, pat); let t = self.let_names(DR); self.p = end; if ty != NONE { self.must(ty, t); } return; }
@@ -7350,6 +7350,7 @@ impl<'g> Fx<'g> {
         let d = Dst { p: mk(ADDR, l), off: 0 };
         let e = match if !simple && self.refs(pat, pe) { self.held_all(k::SEMI) } else { None } { Some(e) => e, _ => self.expr1::<DR>(ty, d) };
         let e = self.coerce(e, ty);
+        if place != NONE { self.must(place, e.ty()); }
         if !simple && nt == kw(s::UNDERSCORE) && pe == pat + 1 { self.dropped_at_once(pat, e.ty()); }
         if self.tl_on { if simple { self.tl_ends(e.ty()); } else { self.tl_val(e); self.tl_scrut(e.ty(), pe + 1, false); } }
         if e.v() == Done || matches!(e.v(), M(p, 0) | L(p, 0) if p == d.p) { let x = &mut self.b.locals[l as usize]; x.ty = e.ty(); x.flags |= MEM; }
