@@ -1,7 +1,7 @@
 // Arrays of a few equal numbers, which are stored as one, and read as one or one by one.
 use std::hint::black_box as b;
 
-#[inline(never)] fn eight(x: u8) -> usize { usize::from_ne_bytes([x; 8]) }
+#[inline(never)] fn eight(x: u8) -> u64 { u64::from_ne_bytes([x; 8]) }
 #[inline(never)] fn known() -> (u64, u32, u16) { (u64::from_ne_bytes([0xf1; 8]), u32::from_ne_bytes([200; 4]), u16::from_ne_bytes([7; 2])) }
 #[inline(never)] fn small(x: u8) -> (u32, u16) { (u32::from_le_bytes([x; 4]), u16::from_be_bytes([x; 2])) }
 #[inline(never)] fn signed(x: i8, y: i16, z: i32) -> ([i8; 8], [i16; 4], [i32; 2]) { ([x; 8], [y; 4], [z; 2]) }
