@@ -118,6 +118,28 @@ fn outer(g: &G, mods: &[Module], m: u32) -> u32 { if m & UP != 0 { m + 1 } else 
 
 pub use attr::{BARE, OFF, PROC};
 use attr::{DERIVED, HINT, NEVER};
+/// Says what is wrong with the entry of a `derive` at `q`.
+#[cold]
+fn no_derive(g: &G, q: u32) -> ! {
+    let t = g.tok(q);
+    if t & 63 == k::STR { fail(q, "expected path to a trait, found literal"); }
+    if t & 63 == k::LP { fail(q, "traits in `#[derive(...)]` don't accept arguments"); }
+    if t == k::EQ { fail(q, "traits in `#[derive(...)]` don't accept values"); }
+    if t & 63 == k::KW { fail(q, format!("expected identifier, found keyword `{}`", g.name(t >> 6))); }
+    if t & 63 != k::IDENT { fail(q, "expected identifier"); }
+    let name = g.name(t >> 6);
+    // In this file, as far as it is read: other files are not known yet.
+    let ends = |i: &u32| *i == 0 || g.tok(*i) & 63 == k::EOF;
+    let (from, to) = ((0..q).rev().find(ends).unwrap(), (q..).find(ends).unwrap());
+    let written = |after: u32| (from + 1..to).any(|i| i != q && g.tok(i) == t && g.tok(i - 1) == after);
+    if let Some(f) = [("From", "derive_from"), ("CoercePointee", "derive_coerce_pointee")].iter().find(|x| x.0 == name) {
+        if !g.feature(f.1) && written(k::PATH) { fail(q, format!("use of unstable library feature `{}`", f.1)); }
+        fail(q, "unsupported derive");
+    }
+    // Another name for one that we have, perhaps, or one of another crate.
+    if DERIVES.iter().any(|x| x.0 == name) || matches!(name, "Clone" | "Copy" | "ConstParamTy") || name == "UnsizedConstParamTy" || written(kw(s::AS)) || g.crates.iter().any(|c| !g.in_lib(c.root)) && (written(k::PATH) || written(k::LC) || written(k::COMMA)) { fail(q, "unsupported derive"); }
+    fail(q, format!("cannot find derive macro `{name}` in this scope"))
+}
 /// Of a trait of the library that can be derived: its bit.
 pub fn derive_bit(g: &G, sym: u32) -> Option<u32> { match sym { s::CLONE => Some(CLONE), s::COPY => Some(COPY), _ => DERIVES.iter().position(|x| x.0 == g.name(sym)).map(|i| 8 + i as u32) } }
 const NODERIVE: &str = "`derive` may only be applied to `struct`s, `enum`s and `union`s";
@@ -219,10 +241,10 @@ pub fn attr(g: &G, p: u32, end: u32, r: &mut u32) {
             if g.tok(q) == k::COMMA || *r & OFF != 0 { continue; }
             if g.tok(q) == k::PATH || g.tok(q + 1) == k::PATH {
                 const AT: [(&str, &str); 10] = [("marker", "ConstParamTy"), ("clone", "Clone"), ("marker", "Copy"), ("cmp", "PartialEq"), ("cmp", "Eq"), ("cmp", "PartialOrd"), ("cmp", "Ord"), ("hash", "Hash"), ("default", "Default"), ("fmt", "Debug")];
-                match attr::lib_path(g, q, end - 1) { Some((e, m)) if AT.iter().any(|x| x.1 == g.name(g.tok(e) >> 6) && (x.0 == m || m.starts_with("prelude::"))) => q = e, _ if *g.mac.procs => { *r |= PROC; while g.tok(q + 1) & 63 != k::COMMA && q + 2 < end { q += 1; } continue; } _ => fail(q, "unsupported: this path to a derive macro") }
+                match attr::lib_path(g, q, end - 1) { Some((e, m)) if AT.iter().any(|x| x.1 == g.name(g.tok(e) >> 6) && (x.0 == m || m.starts_with("prelude::"))) => q = e, _ if *g.mac.procs => { *r |= PROC; while g.tok(q + 1) & 63 != k::COMMA && q + 2 < end { q += 1; } continue; } _ => { while g.tok(q) == k::PATH || g.tok(q + 1) == k::PATH { q += 1; } no_derive(g, q) } }
             }
             let t = g.tok(q);
-            let bit = match (t & 63 == k::IDENT).then(|| derive_bit(g, t >> 6)).flatten() { Some(i) => i, None if t & 63 == k::IDENT && g.name(t >> 6) == "ConstParamTy" => continue, None if *g.mac.procs && t & 63 == k::IDENT => { *r |= PROC; continue; } _ => fail(q, "unsupported derive") };
+            let bit = match (t & 63 == k::IDENT).then(|| derive_bit(g, t >> 6)).flatten() { Some(i) => i, None if t & 63 == k::IDENT && g.name(t >> 6) == "ConstParamTy" => continue, None if *g.mac.procs && t & 63 == k::IDENT => { *r |= PROC; continue; } _ => no_derive(g, q) };
             // It may be a foreign one with the same name.
             if *g.mac.shadow >> bit & 1 != 0 { *r |= PROC; continue; }
             if *r >> bit & 1 != 0 { fail(q, format!("conflicting implementations of trait `{}`: it is derived twice", g.name(t >> 6))); }
@@ -405,7 +427,7 @@ impl<'g> Collect<'g> {
             }
             s::UNSAFE | s::FN => { if t == kw(s::UNSAFE) { self.want(kw(s::FN), "`fn`"); } let at = self.p; let (n, f) = self.func(if flags & attr::INTR != 0 { 3 } else { 0 }); if t == kw(s::UNSAFE) { self.o.fns[di(f)].tr |= UNSAFE; } if flags & attr::SYMBOL != 0 { self.symbol(first, start, f, false); } self.define(n, 0, f, vis, at); }
             s::STRUCT | s::ENUM => {
-                let name = self.ident(); let lt = self.lt(); let (gt, np) = self.skip_generics(); let wh = if gt != 0 || self.t() == kw(s::WHERE) { g.find_where(self.p) } else { 0 }; self.skip_where();
+                let name = self.ident(); let lt = self.lt(); let (gt, np) = self.skip_generics(); let wh = if gt != 0 || self.t() == kw(s::WHERE) || self.t() & 63 == k::LP && g.tok(self.p + (self.t() >> 6) + 1) == kw(s::WHERE) { g.find_where(self.p) } else { 0 }; self.skip_where();
                 let id = self.o.adts.len() as u32;
                 let mut a = Adt { tail: t::UNIT, name, module: self.m, tok: self.p, ty: 0, fields: 0, nfields: 0, kind: 3, thin: 0, state: 0, lang: (flags >> 16) as u8, der: (flags >> 8) as u8, derive: (flags & 3) as u8, repr: 0, variants: self.o.variants.len() as u32, nvariants: 0, gt, lt, np, f0: 0, nf: 0, wh, b0: 0, nb: 0, drop: 0, vis };
                 if t == kw(s::ENUM) {
@@ -420,7 +442,7 @@ impl<'g> Collect<'g> {
                         if r & OFF != 0 { self.p = g.skip_variant(self.p); continue; }
                         let dflt = r & attr::DEFAULT != 0;
                         if dflt && !dd { fail(at, "cannot find attribute `default` in this scope: the enum does not derive `Default`"); }
-                        if dflt && std::mem::replace(&mut given, true) { fail(at, "multiple declared defaults"); }
+                        if dflt && std::mem::replace(&mut given, true) { fail(attr::default_at(g, at), "multiple declared defaults"); }
                         if self.p == end { break; }
                         let vn = self.ident();
                         let kind = match self.t() & 63 { k::LP => 1, k::LC => 0, _ => 2 };
@@ -440,7 +462,7 @@ impl<'g> Collect<'g> {
                 } else {
                     if uni {
                         if self.t() & 63 != k::LC { fail(self.p, "expected `where`, or `{` after the name of a union"); }
-                        if a.der & 125 != 0 { fail(start, "this trait cannot be derived for unions"); }
+                        if a.der & 125 != 0 { fail(attr::derive_at(g, start, g.syms.find(DERIVES[(a.der & 125).trailing_zeros() as usize].0).unwrap()), "this trait cannot be derived for unions"); }
                     }
                     a.kind = match self.t() & 63 { k::LC => 0, k::LP => 1, _ => 2 };
                     if a.kind != 2 { self.skip_group(); }
@@ -937,7 +959,7 @@ impl<'g> Collect<'g> {
             if at == NONE { return items || self.made.len() > n; }
             if blocks.peek() == Some(&at) {
                 blocks.next();
-                let new = Module { block: true, parent: self.m, ..Default::default() };
+                let new = Module { block: true, parent: self.m, tok: at, ..Default::default() };
                 let id = if self.x.is_none() { self.mods.push(new); self.mods.len() as u32 - 1 } else { g.modules.extend(&[new]) };
                 self.o.names.push(Name { m: AT, sym: BLOCK | at, ty: mkdef(d::MOD, id), val: 0, vis: AT, tok: at });
                 open.push((at + (g.tok(at) >> 6), self.m));

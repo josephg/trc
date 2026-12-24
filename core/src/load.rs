@@ -27,7 +27,7 @@ pub const TEXT: &str = "<text>"; pub const ENV: &str = "<env>"; pub const UNSET:
 /// Names of assets that were only found to be needed when it was too late.
 pub static WANTED: Mutex<Vec<String>> = Mutex::new(vec![]);
 /// A source file. Text `s..e`, without a BOM; `dir`, `rel`: where the files of its modules are, see `inner_dir`.
-pub struct File { pub path: String, pub s: usize, pub e: usize, dir: String, rel: u32, up: Option<&'static File>, deep: u32, /* where `mod x;` names it, or 0 */ pub at: u32, /* place in the order of the source */ pub rank: AtomicU32, lines: OnceLock<Vec<u32>>, /* `include!`d into this module, or `NONE` */ inc: u32 }
+pub struct File { pub path: String, pub s: usize, pub e: usize, dir: String, rel: u32, pub up: Option<&'static File>, deep: u32, /* where `mod x;` names it, or 0 */ pub at: u32, /* place in the order of the source */ pub rank: AtomicU32, lines: OnceLock<Vec<u32>>, /* `include!`d into this module, or `NONE` */ inc: u32 }
 /// Text `s..e` of `file` became the `n` tokens from `base` on. `offs`: their offsets, on demand.
 pub struct Cut { pub s: usize, pub e: usize, pub base: u32, pub n: u32, pub file: &'static File, /** Where its tokens are, if that had to be found out in one go. */ pub offs: OnceLock<Vec<u32>>, /** How many lines end before each `LINES` bytes of it, and in all of it. */ lines: OnceLock<Vec<u32>>, /** The number of its first line. */ line: OnceLock<u32> }
 const LINES: usize = 128; // Looking for a place should not read more of the source than it must: that is no longer in the cache.
@@ -200,7 +200,11 @@ fn text(g: &G, s: usize, e: usize) -> Result<(), LexErr> {
 fn lex_err(g: &G, file: &'static File, p: usize, e: LexErr) -> CompileError {
     let mut buf: Vec<u32> = Vec::with_capacity(file.e - p + 2);
     let e = lex::lex(&g.src[..file.e + PAD], p, file.e, buf.as_mut_ptr(), &g.syms, Some(&mut vec![]), None).err().unwrap_or(e);
-    CompileError { tok: 0, msg: e.1.into(), at: Some((file, e.0)) }
+    if e.1 != "unclosed bracket" { return CompileError { tok: 0, msg: e.1.into(), at: Some((file, e.0)) }; }
+    // It shows at the end of the file, but where it opens says more.
+    let line = g.src[file.s..e.0].iter().filter(|c| **c == b'\n').count() + 1;
+    let last = g.src[p..file.e].iter().rposition(|c| !c.is_ascii_whitespace()).map_or(e.0, |i| p + i);
+    CompileError { tok: 0, msg: format!("this file contains an unclosed delimiter: the `{}` in line {line}", g.src[e.0] as char), at: Some((file, last)) }
 }
 
 /// What came of a file: its chunks, and the number of the first of the files it names.

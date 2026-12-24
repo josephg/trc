@@ -2,7 +2,7 @@
 //! Every item has the names that occur in it. From the roots (`main`, what others can see, tests, what `allow` is said of) one gets to
 //! all items with a name that occurs in one that is reached. Two items with one name are used together: so an unused one may be missed,
 //! but none is reported that is used.
-use crate::{collect, glob::*, lex::{k, kw, s, tok, UNI}, lint::{close, extent, open, regions}, mac};
+use crate::{collect, glob::*, lex::{k, kw, s, tok, UNI}, lint::{angles, close, extent, open, regions}, mac};
 use std::collections::{HashMap, HashSet};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -307,7 +307,7 @@ impl Scan<'_> {
             self.enter(q, i, In::Else);
         }
         // The patterns before the types of the parameters.
-        let list = if g.tok(q + 2) == k::LT { g.skip_angles(q + 2) } else { q + 2 };
+        let list = if g.tok(q + 2) == k::LT { angles(g, q + 2) } else { q + 2 };
         if g.tok(list) & 63 == k::LP {
             let (mut p, e) = (list + 1, close(g, list));
             while p < e {
@@ -321,7 +321,7 @@ impl Scan<'_> {
     fn adt(&mut self, q: u32, kind: Kind) -> u32 {
         let g = self.g;
         let i = self.item(q, q + 1, kind);
-        let mut p = if g.tok(q + 2) == k::LT { g.skip_angles(q + 2) } else { q + 2 };
+        let mut p = if g.tok(q + 2) == k::LT { angles(g, q + 2) } else { q + 2 };
         while !matches!(g.tok(p) & 63, k::LC | k::LP | k::SEMI | k::EOF) { p += 1; }
         let what = if kind == Kind::Enum { In::Variants(i) } else if g.tok(p) & 63 == k::LP && g.tok(q + 2) != kw(s::WHERE) { In::Places(i) } else { In::Fields(i) };
         self.enter(q + 2, i, what)
@@ -337,7 +337,7 @@ impl Scan<'_> {
     }
     fn impl_(&mut self, q: u32) -> u32 {
         let g = self.g;
-        let start = if g.tok(q + 1) == k::LT { g.skip_angles(q + 1) } else { q + 1 };
+        let start = if g.tok(q + 1) == k::LT { angles(g, q + 1) } else { q + 1 };
         let brace = self.until(start, |t| t & 63 == k::LC);
         // `impl Tr for S`, but `for<'a>` is a part of a type.
         let mut of = 0;
@@ -456,7 +456,7 @@ impl Scan<'_> {
     fn until_type(&self, mut p: u32) -> u32 {
         loop {
             let t = self.g.tok(p);
-            match t & 63 { k::LT => { p = self.g.skip_angles(p); continue; } k::COMMA => return p + 1, k::RP | k::EOF => return p, k::LP | k::LB | k::LC => p = close(self.g, p), _ => {} }
+            match t & 63 { k::LT => { p = angles(self.g, p); continue; } k::COMMA => return p + 1, k::RP | k::EOF => return p, k::LP | k::LB | k::LC => p = close(self.g, p), _ => {} }
             p += 1;
         }
     }
@@ -611,6 +611,6 @@ impl Scan<'_> {
 }
 /// Is the first parameter of the fn whose name is at `q` a `self`?
 fn has_self(g: &G, q: u32) -> bool {
-    let p = if g.tok(q + 1) == k::LT { g.skip_angles(q + 1) } else { q + 1 };
+    let p = if g.tok(q + 1) == k::LT { angles(g, q + 1) } else { q + 1 };
     (p + 1..p + 5).take_while(|q| !matches!(g.tok(*q) & 63, k::COMMA | k::RP | k::COLON)).any(|q| g.tok(q) == kw(s::SELF))
 }
