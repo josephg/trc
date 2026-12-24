@@ -120,6 +120,7 @@ Checks on that code: `tools/check.sh` passes, all 818 reject tests agree with ru
 - `tests/run*`, `panic`, `spec_*` must behave as with rustc; `reject*`, `spec_*_err` must be rejected (`tests/reject.sh`); `tests/chunks.sh`: the place of the cuts between chunks does not matter.
 - `tools/check.sh` (`tools/check.py`) build + all tests, several steps at once, with the seconds of each at the end; `--only NAME` takes some of them, `--list` shows them, `--leaf` runs it on both machines and compares the hashes, `--pgo` takes the PGO binary. New tests: raise the numbers in `COUNTS`; `tools/batch.py` does that by itself. `tests/quick.sh COMPILER files..` differential
   run against rustc.
+- How agents work and hand over: docs/WORKING.md.
 - **Every bug that rustc's tests do not catch gets a small test of our own that fails without the fix** (the user, 2026-12-25), also if a fuzzer found it; slow compilation gets a test with a limit.
 - `tests/crates*`: programs of several crates in one file each (`//@ name.rs: dependencies`), `tests/crates.py DIR COMPILER`; `crates_err` must be rejected at the `//~`. `tests/damage.py` damages libraries, `tests/cargo.sh` builds a workspace with cargo, `tools/split.py` compiles every other test as
   library and program. `tools/cratebench.py COMPILER` times programs of several crates (EXPERIMENTS 36).
