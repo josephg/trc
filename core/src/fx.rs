@@ -3717,7 +3717,7 @@ impl<'g> Fx<'g> {
     /// Where the operand at `q` begins if it is in parentheses or an argument of a macro as a whole.
     #[cold]
     #[inline(never)]
-    fn raw_from(&self, mut q: u32) -> u32 {
+    pub(super) fn raw_from(&self, mut q: u32) -> u32 {
         loop {
             let t = self.g.tok(q);
             if !matches!(t & 63, k::LP | k::NTO) { return q; }
@@ -3746,6 +3746,14 @@ impl<'g> Fx<'g> {
             self.rewind(&m);
         }
         if matches!(g.tok(q) & 63, k::LP | k::NTO) { self.p = p - 1; named = self.raw_place(q + 1); self.p = at; }
+        if g.tok(q) & 63 == k::MACID {
+            let on = std::mem::replace(&mut self.bk.on, false);
+            let (a, b, after) = self.mac_ahead(q);
+            self.bk.on = on;
+            (self.p, p) = (b, after);
+            named = self.raw_place(a);
+            self.p = at;
+        }
         // Fields and elements of what comes before the first of them.
         let mut parts = vec![];
         while p < end {

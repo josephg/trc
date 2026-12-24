@@ -463,6 +463,13 @@ impl<'a, 'g> Reader<'a, 'g> {
         let e = self.close_of(self.p) + 1;
         (self.g.tok(e) == k::EQ && self.fx.takes_apart(self.p)).then_some(e)
     }
+    /// The same for a macro whose expansion is `a..b`.
+    #[cold]
+    #[inline(never)]
+    fn mac_apart(&self, mut a: u32, mut b: u32) -> bool {
+        while let Some(m) = self.note(a, MACRO).filter(|_| self.g.tok(a) & 63 == k::MACID && self.close_of(a + 2) + 1 == b) { (a, b) = (m.a, m.b); }
+        self.fx.apart_in(a, b)
+    }
     fn destructure(&mut self, eq: u32) -> R<V> {
         let at = std::mem::replace(&mut self.p, eq + 1);
         // Of a place only parts may move, which ones is not looked at.
@@ -478,6 +485,13 @@ impl<'a, 'g> Reader<'a, 'g> {
             self.p += 1;
             return Ok(());
         }
+        if let Some((a, b, after)) = self.expansion().filter(|x| matches!(self.g.tok(x.2) & 63, k::COMMA | k::RP | k::RB | k::RC | k::EQ | k::NTC | k::EOF)) {
+            self.p = a;
+            self.set_parts()?;
+            if self.p != b { return self.stop("an expansion"); }
+            self.p = after;
+            return Ok(());
+        }
         let mut names = false;
         if matches!(t & 63, k::IDENT | k::KW | k::PATH | k::LT) && self.note(self.p, USE).is_none() {
             let q = self.g.skip_path(self.p);
@@ -486,7 +500,7 @@ impl<'a, 'g> Reader<'a, 'g> {
         }
         let t = self.t();
         let c = self.g.tok(self.close_of(self.p) + 1) & 63;
-        if matches!(t & 63, k::LP | k::LB | k::LC) && matches!(c, k::COMMA | k::RP | k::RB | k::RC | k::EQ | k::NTC) {
+        if matches!(t & 63, k::LP | k::LB | k::LC) && matches!(c, k::COMMA | k::RP | k::RB | k::RC | k::EQ | k::NTC | k::EOF) {
             let end = self.close_of(self.p);
             self.p += 1;
             while self.p < end {
@@ -499,7 +513,7 @@ impl<'a, 'g> Reader<'a, 'g> {
         }
         let tk = self.p;
         let v = self.binary(1)?;
-        if !matches!(self.kind(), k::COMMA | k::RP | k::RB | k::RC | k::EQ | k::NTC) { return self.stop("a pattern that is assigned to"); }
+        if !matches!(self.kind(), k::COMMA | k::RP | k::RB | k::RC | k::EQ | k::NTC | k::EOF) { return self.stop("a pattern that is assigned to"); }
         let V::Place(n, _) = v else { return self.stop("a pattern that is assigned to") };
         self.act(tk, Do::Set, n);
         Ok(())
@@ -927,6 +941,7 @@ impl<'a, 'g> Reader<'a, 'g> {
             return Ok(V::Place(self.var(u.a, 0), at));
         }
         if let Some((a, b, after)) = self.expansion() {
+            if self.g.tok(after) == k::EQ && self.mac_apart(a, b) { return self.destructure(after); }
             self.p = a;
             let v = self.free(|s| s.expr())?;
             if self.p != b && !(self.t() == k::SEMI && self.p + 1 == b) { return self.stop("an expansion"); }
@@ -1536,14 +1551,23 @@ impl<'a, 'g> Reader<'a, 'g> {
         i
     }
     /// A `..` at the cursor: its tokens, or 0.
-    fn rest_at(&self) -> u32 { self.fx.rest_at(self.p) }
+    fn rest_at(&mut self) -> u32 {
+        if self.kind() != k::MACID { return self.fx.rest_at(self.p); }
+        let Some((mut a, mut b, after)) = self.expansion() else { return 0 };
+        loop {
+            if self.g.tok(a) & 63 == k::NTO && self.close_of(a) + 1 == b { (a, b) = (a + 1, b - 1); continue; }
+            let Some(m) = self.note(a, MACRO).filter(|_| self.g.tok(a) & 63 == k::MACID) else { break };
+            (a, b) = (m.a, m.b);
+        }
+        if self.g.tok(a) == k::DOT2 && a + 1 == b { after - self.p } else { 0 }
+    }
     /// How many patterns there are from the cursor to `end`.
     fn count(&self, end: u32) -> u32 { self.fx.parts(end).into_iter().filter(|x| self.g.tok(x.0) != k::HASH).count() as u32 }
     fn comma(&mut self, end: u32) -> R<()> { if self.eat(k::COMMA) || self.p == end { Ok(()) } else { self.stop("a pattern") } }
     fn tuple_pat(&mut self, n: u32, l: &mut Vec<Bound>) -> R<()> {
         let end = self.close_of(self.p);
         self.p += 1;
-        if self.p < end && self.rest_at() == 0 && !self.fx.has_comma(self.p, end) {
+        if self.p < end && (self.kind() == k::MACID || self.rest_at() == 0) && !self.fx.has_comma(self.p, end) {
             self.alts(n, l)?;
             if self.p != end { return self.stop("a pattern"); }
             self.p += 1;
