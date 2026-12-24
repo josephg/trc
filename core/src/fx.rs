@@ -2662,7 +2662,7 @@ impl<'g> Fx<'g> {
         let (a, b) = (self.norm(want, false), self.norm(e.ty(), false));
         if (a | b) & LOCAL == 0 && a != b && b != t::NEVER && self.conc(a) && self.conc(b) && !self.unsized_(a) { self.must(a, b); }
     }
-    fn must(&mut self, a: Ty, b: Ty) { if !self.unify(a, b) { self.uncover_for(a, b); let m = format!("mismatched types: expected `{}`, found `{}`", self.tn(a), self.tn(b)); self.err(m); } }
+    fn must(&mut self, a: Ty, b: Ty) { if !self.unify(a, b) { self.uncover_for(a, b); let m = format!("mismatched types: expected `{}`, found `{}`", self.tn(a), self.tn(b)); fail(crate::attr::expr_start(self.g, self.p, self.sh(b) == t::UNIT), m); } }
     #[inline(never)]
     fn cls_ptr(&self, t: Ty) -> Cls { if self.is_open_ptr(t) { return Cls::Agg; } if t & LOCAL == 0 && self.g.hasj(t) { self.note_open(t); } Cls::Scalar }
     fn cls(&self, t: Ty) -> Cls {
@@ -3946,6 +3946,13 @@ impl<'g> Fx<'g> {
             self.push_mem(d.p, pt);
         } else { let e = self.expr(pt, ND); let e = self.coerce(e, pt); let e = self.rv(e); self.push_arg(e); }
     }
+    /// An error about the number of arguments is at what is called: before the `(` that is still open here.
+    #[cold]
+    pub(super) fn call_err(&self, m: impl Into<String>) -> ! {
+        let mut q = self.p - 1;
+        while !matches!(self.g.tok(q) & 63, k::LP | k::LB | k::LC) || q + (self.g.tok(q) >> 6) < self.p { q -= 1; }
+        fail(q - 1, m)
+    }
     /// If `fun` has a `#[rustc_splat]`, its arguments from `skip` on. Which parameter is next.
     #[cold]
     #[inline(never)]
@@ -3956,7 +3963,7 @@ impl<'g> Fx<'g> {
         for i in skip..fun.nparams {
             if i == n { self.splat(fun, i, gv, h, lp + (self.g.tok(lp) >> 6)); continue; }
             if self.t() == k::HASH { self.elem(); }
-            if self.t() == k::RP { self.err(format!("this function takes {} arguments", fun.nparams)); }
+            if self.t() == k::RP { self.call_err(format!("this function takes {} arguments", fun.nparams)); }
             let pt = self.g.tylist[(fun.params + i) as usize];
             let pt = if fun.np != 0 { self.inst(pt, gv) } else { pt };
             self.arg(pt, h);
@@ -3975,7 +3982,7 @@ impl<'g> Fx<'g> {
         let (mut at, mut q) = (vec![], self.p);
         while q < close { q = self.comma(q, close); at.push(q); if q < close { q += 1; } }
         let rest = (fun.nparams - 1 - i) as usize;
-        if at.len() < rest { self.err(format!("this function takes at least {} arguments", fun.nparams - 1)); }
+        if at.len() < rest { self.call_err(format!("this function takes at least {} arguments", fun.nparams - 1)); }
         let end = if rest == 0 { close } else if at.len() == rest { self.p } else { at[at.len() - rest - 1] };
         let w = if self.is_var(pt) { self.hint(pt, h) } else { pt };
         let e = self.paren_to(end, true, w, ND);
@@ -4080,7 +4087,7 @@ impl<'g> Fx<'g> {
         for i in from..fun.nparams {
             if self.t() == k::HASH { self.elem(); }
             if fun.nb != 0 && (self.has_clo() || self.holds_clo()) { self.clo_args(f, i, gv, h); obliged = true; break; }
-            if self.t() == k::RP { self.err(format!("this function takes {} arguments", fun.nparams)); }
+            if self.t() == k::RP { self.call_err(format!("this function takes {} arguments", fun.nparams)); }
             let mut pt = self.g.tylist[(fun.params + i) as usize];
             if fun.np != 0 { pt = self.inst(pt, gv); }
             // An argument that has an expected type is made that, whatever the bounds say.
@@ -4090,7 +4097,7 @@ impl<'g> Fx<'g> {
         }
         if self.t() == k::HASH { self.elem(); }
         let rest = if fun.vari { self.c_rest() } else { vec![] };
-        if !self.eat(k::RP) { self.err(format!("this function takes {} arguments", fun.nparams)); }
+        if !self.eat(k::RP) { self.call_err(format!("this function takes {} arguments", fun.nparams)); }
         self.nostruct = ns;
         self.hints.truncate(h);
         if early { self.rewatch(); }
@@ -4627,7 +4634,7 @@ impl<'g> Fx<'g> {
         // First the constants: types of parameters depend on them.
         let (mut at, mut q) = (vec![], tk + 1);
         while q < end { at.push(q); q = g.skip_expr(q); if q < end { if g.tok(q) != k::COMMA { fail(q, "expected `,` or `)`"); } q += 1; } }
-        if at.len() != fun.nparams as usize + l.len() { self.err(format!("this function takes {} arguments", fun.nparams as usize + l.len())); }
+        if at.len() != fun.nparams as usize + l.len() { self.call_err(format!("this function takes {} arguments", fun.nparams as usize + l.len())); }
         let mut targs = vec![];
         for (i, &n) in l.iter().enumerate() { self.p = at[n]; let t = self.carg_expr(mkdef(d::FN, f as u32), i); if !matches!(self.t(), k::COMMA) && self.p != end { self.err("expected `,` or `)`"); } targs.push(t); }
         self.targs = targs;
@@ -5004,7 +5011,7 @@ impl<'g> Fx<'g> {
                 s::BREAK | s::CONTINUE => {
                     self.p += 1;
                     let i = if self.t() & 63 == k::LIFE { self.p += 1; self.label_at(self.p - 1) } else { let i = self.cx.iter().rposition(|c| c.label < TRYBIKE); if i.is_some_and(|i| self.cx[i].cond) { fail(tk, "`break` or `continue` with no label in the condition of a `while` loop"); } i };
-                    let Some(i) = i else { fail(tk, if self.coro.out != NONE { "`break` or `continue` inside `async` block" } else { "break or continue outside of a loop" }) };
+                    let Some(i) = i else { if self.p > tk + 1 && self.coro.out == NONE { fail(tk + 1, "use of undeclared label"); } fail(tk, if self.coro.out != NONE { "`break` or `continue` inside `async` block" } else { "break or continue outside of a loop" }) };
                     if self.cx[i].cont == NONE && (t == kw(s::CONTINUE) || self.g.tok(self.p - 1) & 63 != k::LIFE) { fail(tk, if t == kw(s::CONTINUE) && self.g.tok(self.p - 1) & 63 == k::LIFE { "`continue` pointing to a labeled block" } else { "unlabeled `break` or `continue` inside of a labeled block" }); }
                     if t == kw(s::CONTINUE) { let m = self.cx[i].due; self.exit_to(m); let c = self.cx[i].cont; self.jmp(c); self.div = true; return Self::never(); }
                     self.break_(i, false);
@@ -5103,12 +5110,12 @@ impl<'g> Fx<'g> {
                     for i in 0..n {
                         self.d.ext = ext;
                         if self.t() == k::HASH { self.elem(); }
-                        if self.t() == k::RP { self.err(format!("this constructor takes {n} arguments")); }
+                        if self.t() == k::RP { self.call_err(format!("this constructor takes {n} arguments")); }
                         self.finit(ty, ds, fields + i);
                         if !self.eat(k::COMMA) && self.t() != k::RP { self.err("expected `,` or `)`"); }
                     }
                     if self.t() == k::HASH { self.elem(); }
-                    if !self.eat(k::RP) { self.err(format!("this constructor takes {n} arguments")); }
+                    if !self.eat(k::RP) { self.call_err(format!("this constructor takes {n} arguments")); }
                     self.nostruct = ns;
                     self.land(s0);
                     return E::new(ty, v);

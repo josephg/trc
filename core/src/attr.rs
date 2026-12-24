@@ -939,6 +939,46 @@ impl G {
     }
 }
 
+/// Where the expression starts that ends before `p`, or is at `p`, for messages: read backwards. Of a block that ends in a value it is that one, unless
+/// `unit` says that there is none; of the block of a fn with a return type then that type.
+#[cold]
+pub fn expr_start(g: &G, p: u32, unit: bool) -> u32 {
+    if !unit && g.tok(p - 1) & 63 == k::RC {
+        // The bracket that it belongs to.
+        let (mut q, mut depth) = (p, 0);
+        loop { q -= 1; match g.tok(q) & 63 { k::RC | k::RP | k::RB | k::NTC => depth += 1, k::EOF | k::GAP => return p - 1, t if t == k::LC || crate::mac::opens(g.tok(q)) => depth -= 1, _ => {} } if depth == 0 { break; } }
+        let mut head = q;
+        // Not a struct's: `if x {`, `match x {` and `fn f() {` have their word before that.
+        let named = matches!(g.tok(q - 1) & 63, k::IDENT | k::GT | k::SHR) || g.tok(q - 1) == kw(s::SELFTY);
+        while named && !matches!(g.tok(head - 1) & 63, k::SEMI | k::LC | k::RC | k::EQ | k::FATARROW | k::LP | k::COMMA | k::EOF | k::GAP) && ![s::IF, s::WHILE, s::MATCH, s::FOR].iter().any(|w| g.tok(head) == kw(*w)) { head -= 1; }
+        let block = !named || [s::IF, s::WHILE, s::MATCH, s::FOR].iter().any(|w| g.tok(head) == kw(*w));
+        let last = p - 1 - (g.tok(p - 2) & 63 == k::COMMA) as u32;
+        if block && !matches!(g.tok(last - 1) & 63, k::SEMI | k::LC) { return expr_start(g, last, unit); }
+    }
+    // At the end of a block without a value it is the block.
+    let end = p + (g.tok(p) & 63 == k::RC && matches!(g.tok(p - 1) & 63, k::SEMI | k::LC)) as u32;
+    let closes = |t: u32| matches!(t & 63, k::RP | k::RB | k::RC | k::NTC);
+    let block = g.tok(end - 1) & 63 == k::RC;
+    let mut q = end;
+    // `q` is where it starts if nothing before that belongs to it.
+    loop {
+        let (t, next) = (g.tok(q - 1), g.tok(q));
+        if closes(t) {
+            // Behind a `}` something new starts, but for what goes on with the value.
+            let goes_on = next == kw(s::ELSE) || matches!(next & 63, k::DOT | k::LP | k::LB) || next == tok(k::ODD, 1) || next == kw(s::AS);
+            if t & 63 == k::RC && q != end && !goes_on { return q; }
+            let mut depth = 0;
+            loop { q -= 1; let t = g.tok(q); if closes(t) { depth += 1; } else if crate::mac::opens(t) { depth -= 1; } else if matches!(t & 63, k::EOF | k::GAP) { return end - 1; } if depth == 0 { break; } }
+            continue;
+        }
+        if block && t == k::ARROW { return q; }
+        let heads = [s::IF, s::WHILE, s::MATCH, s::FOR, s::FN].iter().any(|w| t == kw(*w));
+        if heads && block { if g.tok(q - 2) == kw(s::ELSE) { q -= 2; continue; } return q - 1; }
+        let ends = crate::mac::opens(t) || matches!(t & 63, k::EOF | k::GAP | k::SEMI | k::COMMA | k::COLON | k::FATARROW | k::EQ..=k::OREQ);
+        if ends || heads || [s::RETURN, s::BREAK, s::IN, s::ELSE].iter().any(|w| t == kw(*w)) { return q; }
+        q -= 1;
+    }
+}
 /// Where the last `derive(Default)` before `p` is.
 #[cold]
 pub fn default_at(g: &G, p: u32) -> u32 {

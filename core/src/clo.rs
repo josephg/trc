@@ -188,14 +188,14 @@ impl Fx<'_> {
             self.p += 1;
             let mut t0 = 0;
             for (i, &p) in ps.iter().enumerate() {
-                if self.t() == k::RP { self.err(format!("this function takes {} arguments", ps.len())); }
+                if self.t() == k::RP { self.call_err(format!("this function takes {} arguments", ps.len())); }
                 let e = self.expr(p, ND); let e = self.coerce(e, p); let e = self.rv(e);
                 l[i] = if i + 1 < ps.len() { self.over_left(e) } else { e };
                 if i == 0 { t0 = self.pos(); }
                 if !self.eat(k::COMMA) && self.t() != k::RP { self.err("expected `,` or `)`"); }
             }
             self.hzv(l[0].v(), t0);
-            if !self.eat(k::RP) { self.err(format!("this function takes {} arguments", ps.len())); }
+            if !self.eat(k::RP) { self.call_err(format!("this function takes {} arguments", ps.len())); }
             self.nostruct = ns;
             return self.calc(name, ty, ret, l[0], l[1]);
         }
@@ -441,7 +441,7 @@ impl Fx<'_> {
         let ps = self.elems(ps);
         self.args_from(&ps, self.hints.len());
         let rest = if vari { self.c_rest() } else { vec![] };
-        if self.p != end { self.err(format!("this function takes {} arguments", ps.len())); }
+        if self.p != end { self.call_err(format!("this function takes {} arguments", ps.len())); }
         self.p += 1;
         self.nostruct = ns;
         if c { self.fat_args(&ps, base + 1, false); }
@@ -547,7 +547,7 @@ impl Fx<'_> {
     fn args_from(&mut self, ps: &[Ty], h: usize) {
         for (i, &pt) in ps.iter().enumerate() {
             if self.t() == k::HASH { self.elem(); }
-            if self.t() == k::RP { self.err("this function takes more arguments"); }
+            if self.t() == k::RP { self.call_err("this function takes more arguments"); }
             if self.at_clo() && i + 1 < ps.len() && self.sig_open(pt) {
                 // rustc looks at closures after all other arguments, which may settle what it is told of their types.
                 let at = self.arg_starts(ps.len() - i);

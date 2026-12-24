@@ -1332,7 +1332,7 @@ impl<'g> X<'g> {
 
     // ------------------------------------------------------------ transcription
     /// The `side` word for the token at `q` of the macro's body.
-    fn own(&self, m: &Macro, q: u32) -> u32 { if m.ctxs.len() == 1 { return CTX | self.start; } let w = self.g.ctx(q); CTX | self.start + 2 * m.ctxs.iter().position(|c| *c == w).unwrap() as u32 }
+    fn own(&self, m: &Macro, q: u32) -> u32 { if m.ctxs.len() == 1 { return CTX | self.start; } if m.ctxs.is_empty() { return q; } let w = self.g.ctx(q); CTX | self.start + 2 * m.ctxs.iter().position(|c| *c == w).unwrap() as u32 }
     fn write(&mut self, m: &Macro, arm: &Arm, mut i: usize, end: usize) {
         while i < end {
             match arm.out[i] {
@@ -1843,7 +1843,34 @@ impl G {
     pub fn root(&self, mut q: u32, lim: u32) -> u32 { while q >= lim.max(X0) { let w = self.sidew(q); q = if w & CTX == 0 { w } else { self.tok(w & !CTX) }; } q }
     /// The position in the source that the token at `q` comes from, or of the outermost call if it was written in a macro.
     pub fn srcpos(&self, q: u32) -> u32 { if q == NONE { q } else { self.root(q, 0) } }
-    /// The same; the name of a macro stands for its whole path.
+    /// Moves the error to the source: `tok` to the outermost call, `at` to where a macro of this crate has the token, if one does.
+    #[cold]
+    pub fn blame(&self, e: &mut CompileError) {
+        let q = e.tok;
+        e.tok = self.srcpos(q);
+        if q == NONE || q < X0 || e.at.is_some() { return; }
+        if let Ok(p) = guard(|| self.defpos(q)) { if p != e.tok { e.at = self.cut(p).map(|c| (c.file, self.offset(p))); } }
+    }
+    /// Where the token at `q` is written, be it in a macro of this crate: that expands its call once more, and notes where each token is from.
+    #[cold]
+    fn defpos(&self, mut q: u32) -> u32 {
+        while q >= X0 {
+            let w = self.sidew(q);
+            if w & CTX == 0 { q = w; continue; }
+            let c = w & !CTX;
+            let (call, open) = (self.tok(c), self.sidew(c + 1) & !INNER);
+            if open == 0 || !self.mine(open) { q = call; continue; }
+            let mut m = define(self, 0, open, GLOBAL, 0);
+            let start = c - 2 * m.ctxs.iter().position(|x| *x == self.sidew(c)).unwrap() as u32;
+            let nth = q - start - 2 * m.ctxs.len() as u32;
+            m.ctxs.clear();
+            let (s, e) = X::new(self).expand(&m, call, call + 2);
+            // Its own brackets are only known by what is next to them.
+            q = (s + nth..e).map(|i| self.sidew(i)).find(|w| w & CTX == 0).unwrap_or(call);
+        }
+        q
+    }
+    /// The same as `srcpos`; the name of a macro stands for its whole path.
     #[inline(never)]
     pub fn callpos(&self, q: u32) -> u32 {
         let mut q = self.srcpos(q);
