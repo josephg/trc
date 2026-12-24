@@ -72,7 +72,12 @@ impl G {
             if b.tr & BIND != 0 { continue; }
             if self.traits[b.tr as usize].state == 0 { crate::trait_bounds(self, b.tr as usize); }
             let x = self.traits[b.tr as usize];
-            for s in self.bounds.slice(x.b0 as usize, x.ns as usize) { let b = Bound { tr: s.tr, args: self.subst(s.args, self.trargs(b.tr, &b.args)) }; if !out.contains(&b) { out.push(b); } }
+            let object = x.ns != 0 && { let me = self.trargs(b.tr, &b.args)[0]; mods(me) == 0 && matches!(self.tys[me as usize], Tk::Dyn(..)) };
+            for s in self.bounds.slice(x.b0 as usize, x.ns as usize) {
+                // A type told by means of `Self` is written in the type of the object, see `check_shape`.
+                if object && s.tr & BIND != 0 && self.names_self(b.tr, self.pair(s.args).1, false) { continue; }
+                let b = Bound { tr: s.tr, args: self.subst(s.args, self.trargs(b.tr, &b.args)) }; if !out.contains(&b) { out.push(b); }
+            }
         }
     }
     /// What stands for all types of one trait, where inherent impls are looked up.
@@ -120,11 +125,12 @@ impl G {
         let mut l = vec![Bound { tr, args: me }];
         self.supers(&mut l);
         for b in l.iter().filter(|b| b.tr & BIND == 0) { if let Some(why) = self.no_dyn(b.tr) { fail(tok, format!("the trait `{}` is not dyn compatible: {why}", self.name(self.traits[tr as usize].name))); } }
+        // What a supertrait says of a type counts, unless it names `Self`, which the object hides.
         for b in l.iter().filter(|b| b.tr & BIND == 0) {
             let x = &self.traits[b.tr as usize];
             for i in x.t0..x.t0 + x.nt {
                 let a = &self.atys[i as usize];
-                if a.name == s::IMPL || items.contains(&i) || self.type_wants_sized(a.tok, x.module) || l.iter().any(|b| b.tr == BIND | i) { continue; }
+                if a.name == s::IMPL || items.contains(&i) || self.type_wants_sized(a.tok, x.module) || l.iter().any(|b| b.tr == BIND | i && !self.names_self(tr, self.pair(b.args).1, false)) { continue; }
                 fail(tok, format!("the value of the associated type `{}` in `{}` must be specified", self.name(a.name), self.name(x.name)));
             }
         }

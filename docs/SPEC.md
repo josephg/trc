@@ -40,6 +40,9 @@ A program is a tree of UTF-8 files (4.7); the one given to the compiler is the c
 Of the standard library there is a small core with its prelude (docs/design/core.md); macros are in §11.6. IO and allocation go through `extern "C"` libc functions.
 `extern "C"` fns, declared or defined (only free fns can be defined so), follow the C ABI of the target, with aggregates of any size. Fat pointers in the signature of one that is defined or called are errors. `"system"`, `"cdecl"`, `"sysv64"`, `"efiapi"` and their `-unwind` forms are called as C's, but fn pointers with different ones are different types.
 
+What is written has the names that rustc gives (tests/names.py): without `-o` the program is `x` (`x.wasm`) for `x.rs`, a library `libx.rlib`, after the name of the crate if that is given (`--crate-name`, `#![crate_name]`), in the
+directory of `--out-dir`, with `-C extra-filename` behind it. With several kinds of output, `--emit`, only the stem of what `-o` says counts. The source is never written over.
+
 Declared fns, and with the real library `unsafe` ones with a body (`mut ap: ...` is a `VaList`), may be **variadic**, `fn printf(f: *const c_char, ...) -> c_int;`, and so may pointers to them, `unsafe extern "C" fn(*const c_char, ...) -> c_int`. Behind the parameters a call passes any number of integers of 32 or 64 bits, `char`s, `f64`s, enums like C's, thin pointers and references;
 `f32`, `bool`, integers of 8 and 16 bits and fn items are errors as in rustc (E0617), which wants casts, not promotions. Unsupported, though valid: other types there (128 bits, aggregates), and
 defining them (unstable in rustc).

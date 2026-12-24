@@ -37,7 +37,7 @@ FREEBSD = "x86_64-unknown-freebsd"
 HOST = MAC if sys.platform == "darwin" else LINUX
 
 # A list of tests that is shorter than it was once is a failure. tools/batch.py writes this line anew.
-COUNTS = {'rejects': 3084, 'tests': 1203, 'wasm': 1186, 'cuts': 708}
+COUNTS = {'rejects': 3098, 'tests': 1206, 'wasm': 1189, 'cuts': 711}
 
 ASSERTS = "-O -C debug-assertions=on"
 PLAIN = "-O -C debug-assertions=off"
@@ -302,6 +302,7 @@ class Steps:
     def single_scripts(self):
         for name in ("races", "broken_pipe", "before_main", "volatile", "wasm_exports", "link"):
             self.add(name.replace("_", "-"), f"tests/{name}.sh {self.compiler}")
+        self.add("names", f"python3 tests/names.py {self.compiler}")
         self.add("layout", f"python3 tests/layout.py {self.compiler}")
         self.add("harness", f"tests/harness/run.sh {self.compiler}")
         self.add("harness-wasm", f"tests/harness/run.sh {self.compiler} {WASM} wasmtime")
