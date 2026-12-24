@@ -510,7 +510,7 @@ impl Fx<'_> {
             c.body.ltres = std::mem::take(&mut self.b.ltres);
             if k.np != 0 { g.kbodies.set(c.c as usize, self.b.keep(g)); }
             std::mem::swap(&mut self.b, &mut c.body);
-            if k.np == 0 && !c.off { c.body.ltres.clone_from(&self.b.ltres); c.body.late |= self.opqs; crate::ceval::settle_value(g, c.c as usize, &mut c.body, c.cmut); }
+            if k.np == 0 && !c.off { c.body.ltres.clone_from(&self.b.ltres); crate::ceval::settle_value(g, c.c as usize, &mut c.body, c.cmut, self.opqs); }
             k.state = 2;
             self.pool.push(c.body);
         }

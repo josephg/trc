@@ -113,11 +113,13 @@ pub fn closure(g: &G, c: usize, x: usize) {
 /// The IR just made; with opaque types an instance of it, where they are what is behind them.
 fn body(g: &G, fx: &mut Fx) -> Ir<'static> {
     if !fx.opqs { return unsafe { std::mem::transmute::<Ir, Ir<'static>>(fx.b.ir()) }; }
-    fx.b.late = true;
     shown(g, &mut fx.b)
 }
 fn shown(g: &G, b: &mut Body) -> Ir<'static> {
+    // The next to use this one, perhaps for a closure, does not set it.
+    b.late = true;
     let k = unsafe { *b.keep(g) };
+    b.late = false;
     let _shown = Shown(crate::glob::show(true));
     k.instance(g, g.intern_tuple(&[]), Box::leak(Box::default()))
 }
@@ -696,9 +698,9 @@ fn depends(g: &G, b: &Ir) -> Option<Vec<i64>> {
 /// Is this in compiler_builtins? Its routines are not `const`, but operators on `f128` are.
 fn routine(g: &G, tok: u32) -> bool { g.crate_at(tok).name == "compiler_builtins" }
 /// Runs the body of const `c`, a block in a fn without type parameters. No other thread knows it, so this one takes the lock only for what it refers to.
-pub fn settle_value(g: &G, c: usize, b: &mut Body, cmut: bool) {
+pub fn settle_value(g: &G, c: usize, b: &mut Body, cmut: bool, late: bool) {
     let k = g.consts.at(c);
-    let ir = if b.late { shown(g, b) } else { b.ir() };
+    let ir = if late { shown(g, b) } else { b.ir() };
     let (obj, over) = run1(g, &ir, &[], k.tok, true, NONE, promoted(g, c as u32));
     later(g);
     if over { k.vis = 1; }
