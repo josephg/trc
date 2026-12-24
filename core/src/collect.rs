@@ -355,6 +355,9 @@ impl<'g> Collect<'g> {
             let n = g.tok(self.p + 1);
             if !g.const_trait(self.p) && t != kw(s::TRAIT) && n != kw(s::TRAIT) && !(t == kw(s::UNSAFE) && n == tok(k::IDENT, s::AUTO)) { fail(self.p, "expected `trait`"); }
         }
+        // `default impl`, `default unsafe impl`.
+        let part = t & 63 == k::IDENT && crate::cfg::default_item(g, self.p) && (g.tok(self.p + 1) == kw(s::IMPL) || g.tok(self.p + 1) == kw(s::UNSAFE) && g.tok(self.p + 2) == kw(s::IMPL));
+        if part { g.needs(self.p, SPECALL); self.p += 1; t = self.t(); }
         let ctr = t & 63 == k::KW && g.const_trait(self.p);
         if ctr { g.needs(self.p, CONSTT); self.p += 1; t = self.t(); }
         let uns = t == kw(s::UNSAFE) && (matches!(g.tok(self.p + 1), x if x == kw(s::TRAIT) || x == kw(s::IMPL)) || g.tok(self.p + 1) == tok(k::IDENT, s::AUTO) && g.tok(self.p + 2) == kw(s::TRAIT));
@@ -364,7 +367,7 @@ impl<'g> Collect<'g> {
         // A union is a struct, the fields of which are all in the same place.
         let uni = t == UNI && g.tok(self.p + 1) & 63 == k::IDENT;
         if uni { t = kw(s::STRUCT); }
-        if t & 63 == k::IDENT && crate::cfg::default_item(g, self.p) { fail(self.p, if g.tok(self.p + 1) == kw(s::IMPL) { "unsupported: `default impl`" } else { "an item cannot be `default`" }); }
+        if t & 63 == k::IDENT && crate::cfg::default_item(g, self.p) { fail(self.p, "an item cannot be `default`"); }
         if t & 63 != k::KW { if self.p == start && at_mac(g, self.p) { return self.mac(flags, true, &mut |c, e| c.items(e)); } fail(self.p, "expected item"); }
         if g.tok(start) == kw(s::PUB) && t == kw(s::IMPL) { fail(start, NOVIS); }
         if flags & DERIVED != 0 && t != kw(s::STRUCT) && t != kw(s::ENUM) { fail(start, NODERIVE); }
@@ -463,6 +466,7 @@ impl<'g> Collect<'g> {
                 let mut for_tok = 0;
                 while !self.at_body() { if self.t() == k::EOF { fail(self.p, "expected `{`"); } if self.t() & 63 == k::LC { self.skip_group(); continue; } if self.t() == kw(s::FOR) && for_tok == 0 && !(g.tok(self.p + 1) == k::LT && (g.tok(self.p + 2) & 63 == k::LIFE || g.tok(self.p + 2) == k::GT)) { for_tok = self.p; } if self.t() == k::BANG { self.skip_call(); } else { self.p += 1; } }
                 self.heads(start);
+                if part && (for_tok == 0 || neg) { fail(ty_tok, if neg { "negative impls cannot be default impls" } else { "inherent impls cannot be default" }); }
                 if for_tok == 0 && (neg || uns) { fail(ty_tok, if neg { "inherent impls cannot be negative" } else { "inherent impls cannot be unsafe" }); }
                 let items = self.o.assoc.len() as u32;
                 let f0 = self.o.fns.len();
@@ -471,7 +475,7 @@ impl<'g> Collect<'g> {
                 let n = self.o.assoc.len() as u32 - items;
                 let id = self.o.ntimpls;
                 if for_tok != 0 { self.o.ntimpls += 1; } else { self.o.inh += n; }
-                self.o.impls.push(Impl { module: self.m, gt, lt, ty_tok, for_tok, items, n, id, neg, uns, konst: ctr, inert: flags & attr::INERT != 0 });
+                self.o.impls.push(Impl { module: self.m, gt, lt, ty_tok, for_tok, items, n, id, neg, part, uns, konst: ctr, inert: flags & attr::INERT != 0 });
             }
             s::TRAIT => {
                 let name = self.ident(); let lt = self.lt(); let (gt, n) = self.skip_generics();

@@ -251,7 +251,7 @@ fn derives(g: &'static G) {
                 items[0] = mkdef(d::FN, g.fns.push(f));
             }
             let head = HEAD | g.head(ty);
-            g.timpls.push(TImpl { tr, args, np: a.np, b0, nb: nb as u32, items: g.iitems.extend(&items), next: 0, tok: a.tok, neg: false, konst: dconst, rlx: (0..a.np.min(64)).filter(|j| fx::relaxed(g, i as u32, *j)).map(|j| 1 << j).sum(), dfl: false, par: 0 });
+            g.timpls.push(TImpl { tr, args, np: a.np, b0, nb: nb as u32, items: g.iitems.extend(&items), next: 0, tok: a.tok, neg: false, part: false, konst: dconst, rlx: (0..a.np.min(64)).filter(|j| fx::relaxed(g, i as u32, *j)).map(|j| 1 << j).sum(), dfl: false, par: 0 });
             g.list_impl(tr, head, id);
         }
     }
@@ -1030,7 +1030,7 @@ pub fn trait_bounds(g: &G, i: usize) {
     if t.spec == 3 {
         let x = *x;
         let rlx = (fx.rlx & !fx.szd) & !1 | !x.sized as u64;
-        let id = g.timpls.push(TImpl { tr: i as u32, args: me, np: t.np, b0: x.b0, nb: x.nb, items: 0, next: 0, tok: t.tok, neg: false, konst: t.konst, rlx, dfl: false, par: 0 });
+        let id = g.timpls.push(TImpl { tr: i as u32, args: me, np: t.np, b0: x.b0, nb: x.nb, items: 0, next: 0, tok: t.tok, neg: false, part: false, konst: t.konst, rlx, dfl: false, par: 0 });
         g.names.set(TROWN | i as u32, HEAD | g.head(t::PARAM0), 1, id + 1);
         return ceval::done(fx);
     }
@@ -1134,6 +1134,11 @@ fn trait_impl(g: &'static G, fx: &mut fx::Fx, im: &Impl) {
     if im.konst && !t.konst { fail(im.ty_tok, format!("const `impl` for trait `{}` which is not `const`", name())); }
     let own = t.tok != 0 && g.own(t.tok);
     if own && g.feat(mac::IMPLR) && !collect::may_impl(g, &t, im.module) { fail(im.ty_tok, format!("trait `{}` cannot be implemented here: its `impl` restriction says where", name())); }
+    if im.part {
+        if g.is_auto(tr) { fail(im.ty_tok, "impls of auto traits cannot be default"); }
+        // In it the type has the trait, whoever implements it.
+        l.push(Bound { tr, args });
+    }
     let id = im.id;
     let mut items = vec![0; (t.nf + t.nc + t.nt) as usize];
     let b0 = g.bounds.extend(&l);
@@ -1171,7 +1176,7 @@ fn trait_impl(g: &'static G, fx: &mut fx::Fx, im: &Impl) {
     fx.rlx &= !fx.szd;
     if fx.rlx != 0 { for t in g.trargs(tr, &args) { fx.sized_args(*t, &l, im.ty_tok, true); } }
     let head = HEAD | g.head(g.trargs(tr, &args)[0]);
-    g.timpls.set(id as usize, TImpl { tr, args, np, b0, nb: l.len() as u32, items: g.iitems.extend(&items), next: head, tok: im.ty_tok, neg: im.neg, konst: im.konst || g.in_core(im.module) && !inside(), rlx: fx.rlx, dfl, par: 0 });
+    g.timpls.set(id as usize, TImpl { tr, args, np, b0, nb: l.len() as u32, items: g.iitems.extend(&items), next: head, tok: im.ty_tok, neg: im.neg, part: im.part, konst: im.konst || g.in_core(im.module) && !inside(), rlx: fx.rlx, dfl, par: 0 });
 }
 /// Is trait impl `im` for an associated type? What that is has to be known before anything can find the impl.
 fn for_proj(g: &G, im: &Impl) -> bool { let x = &g.timpls[im.id as usize]; let t = g.trargs(x.tr, &x.args)[0]; mods(t) == 0 && matches!(g.tys[t as usize], Tk::Proj(..)) }
@@ -1201,7 +1206,7 @@ fn plain_head(g: &'static G, fx: &mut fx::Fx, im: &Impl) {
 fn reveal_impls(g: &'static G) {
     for i in g.base.timpls as usize..g.timpls.len() {
         let x = g.timpls[i];
-        if !g.hasj(x.args) || x.neg { continue; }
+        if !g.hasj(x.args) || x.neg || x.part { continue; }
         let old = glob::show(true);
         let a = guard(|| g.subst(x.args, &(0..t::NPARAM).map(|i| t::PARAM0 + i).collect::<Vec<Ty>>()));
         glob::show(old);
@@ -1216,7 +1221,7 @@ fn reveal_impls(g: &'static G) {
 fn link_impl(g: &'static G, im: &Impl) {
     let x = g.timpls.at(im.id as usize);
     // Nothing implements a trait unless something says so, but for auto traits.
-    if im.neg && !g.is_auto(x.tr) { x.next = 0; return; }
+    if im.neg && !g.is_auto(x.tr) || im.part { x.next = 0; return; }
     if im.neg { whole(g, x.args, x.np, im.ty_tok, &format!("!{}", g.name(g.traits[x.tr as usize].name))); }
     if x.tr == DROP { drop_impl(g, x.args, im.id, x.np, im); }
     if x.tr <= CLONE { hand_impl(g, x.tr, x.args, im); }
@@ -1653,9 +1658,20 @@ fn overlaps(g: &'static G, fx: &mut fx::Fx) {
     let head = |x: &TImpl| g.head(g.trargs(x.tr, &x.args)[0]);
     let spec = g.feat(mac::SPECIAL);
     let mut specs = vec![];
+    let test = |fx: &mut fx::Fx, specs: &mut Vec<(usize, usize)>, i: usize, j: usize| { let (a, b) = (g.timpls[i], g.timpls[j]); if fx.conflict(&a, &b) {
+        if g.traits[a.tr as usize].spec & 4 != 0 && !a.neg && !b.neg {
+            // The same but for lifetimes: which one is meant cannot be told. Nor by us which ones differ.
+            if a.args == b.args && a.nb == 0 && b.nb == 0 && g.head_lifes(a.tok) & g.head_lifes(b.tok) & 1 != 0 { fail(a.tok.min(b.tok), format!("type annotations needed: cannot satisfy `{}: {}`", g.tyname(g.trargs(a.tr, &a.args)[0]), g.name(g.traits[a.tr as usize].name))); }
+            return;
+        }
+        if spec && a.neg == b.neg { let (x, y) = (fx.specializes(&a, &b), fx.specializes(&b, &a)); let old = |i| i < g.base.timpls as usize; // all of core's are taken for const
+            if x != y && (if x { a.konst || !b.konst || old(j) } else { b.konst || !a.konst || old(i) }) { specs.push(if x { (i, j) } else { (j, i) }); return; } }
+        if fx.denied(&a, &b) { return; }
+        let l = i.max(j); fail(g.timpls[l].tok, format!("conflicting implementations of trait `{}` for type `{}`", g.name(g.traits[a.tr as usize].name), g.tyname(g.trargs(a.tr, &g.timpls[l].args)[0]))); } };
     let many = (g.base.timpls as usize..g.timpls.len()).filter(|i| head(&g.timpls[*i]) == ANY).nth(g.crowds.limits.1 as usize).is_some();
     for i in g.base.timpls as usize..g.timpls.len() {
         let a = g.timpls[i];
+        if a.part { continue; }
         if a.neg {
             if !g.is_auto(a.tr) {
                 // In no list. The real core has `impl<T: ?Sized> !Clone for &mut T`.
@@ -1665,25 +1681,20 @@ fn overlaps(g: &'static G, fx: &mut fx::Fx) {
             }
             if let (0, Tk::Struct(d) | Tk::Enum(d) | Tk::App(d, ..)) = (mods(a.args), g.tys[(a.args & BASE) as usize]) { same_bounds(g, fx, &g.adts[d as usize], &a); }
         }
-        let mut test = |j: usize| { let b = g.timpls[j]; if fx.conflict(&a, &b) {
-            if g.traits[a.tr as usize].spec & 4 != 0 && !a.neg && !b.neg {
-                // The same but for lifetimes: which one is meant cannot be told. Nor by us which ones differ.
-                if a.args == b.args && a.nb == 0 && b.nb == 0 && g.head_lifes(a.tok) & g.head_lifes(b.tok) & 1 != 0 { fail(a.tok.min(b.tok), format!("type annotations needed: cannot satisfy `{}: {}`", g.tyname(g.trargs(a.tr, &a.args)[0]), g.name(g.traits[a.tr as usize].name))); }
-                return;
-            }
-            if spec && a.neg == b.neg { let (x, y) = (fx.specializes(&a, &b), fx.specializes(&b, &a)); let old = |i| i < g.base.timpls as usize; // all of core's are taken for const
-                if x != y && (if x { a.konst || !b.konst || old(j) } else { b.konst || !a.konst || old(i) }) { specs.push(if x { (i, j) } else { (j, i) }); return; } }
-            if fx.denied(&a, &b) { return; }
-            let l = i.max(j); fail(g.timpls[l].tok, format!("conflicting implementations of trait `{}` for type `{}`", g.name(g.traits[a.tr as usize].name), g.tyname(g.trargs(a.tr, &g.timpls[l].args)[0]))); } };
+        let one = |fx: &mut fx::Fx, specs: &mut Vec<(usize, usize)>, j: usize| if !g.timpls[j].part { test(fx, specs, i, j) };
         let mut l = g.rivals(i, many);
-        while let Some((c, _)) = l.next(g) { test(c as usize - 1); }
-        if g.aliased.load(Relaxed) && matches!(g.tys[(head(&a) & BASE) as usize % g.tys.len()], Tk::Proj(..)) && !a.neg { for j in 0..g.timpls.len() { let b = g.timpls[j]; if j != i && b.tr == a.tr && !b.neg { test(j); } } }
+        while let Some((c, _)) = l.next(g) { one(fx, &mut specs, c as usize - 1); }
+        if g.aliased.load(Relaxed) && matches!(g.tys[(head(&a) & BASE) as usize % g.tys.len()], Tk::Proj(..)) && !a.neg { for j in 0..g.timpls.len() { let b = g.timpls[j]; if j != i && b.tr == a.tr && !b.neg { one(fx, &mut specs, j); } } }
         // Those for all types in this crate test this one; those of other crates do not.
         if g.base.timpls != 0 && head(&a) != ANY {
             let mut c = g.names.get(TROWN | a.tr, HEAD | ANY).val;
-            while c != 0 { if c <= g.base.timpls { test(c as usize - 1); } c = g.timpls[c as usize - 1].next; }
+            while c != 0 { if c <= g.base.timpls { one(fx, &mut specs, c as usize - 1); } c = g.timpls[c as usize - 1].next; }
         }
     }
+    // `default impl`s are in no list.
+    if spec { for i in (0..g.timpls.len()).filter(|i| g.timpls[*i].part) {
+        for j in 0..g.timpls.len() { let b = g.timpls[j]; if j != i && b.tr == g.timpls[i].tr && !b.neg && (!b.part || j < i) && i.max(j) >= g.base.timpls as usize { test(fx, &mut specs, i, j); } }
+    } }
     if spec { inherit(g, &specs); }
     if spec && !g.feat(mac::SPECALL) { for i in g.base.timpls as usize..g.timpls.len() { let a = g.timpls[i]; if !a.neg && g.traits[a.tr as usize].spec & 4 == 0 && (a.par != 0 || g.traits[a.tr as usize].spec & 3 == 2) { fx.applies_always(&a); } } }
     if !spec && g.mac.feats.load(Relaxed) & mac::RUSTC != 0 { for i in g.base.timpls as usize..g.timpls.len() { let a = &g.timpls[i]; if g.traits[a.tr as usize].spec & 3 == 2 { fail(a.tok, "implementing `rustc_specialization_trait` traits is unstable"); } } }
@@ -1704,7 +1715,7 @@ fn inherit(g: &'static G, l: &[(usize, usize)]) {
             let up = if im.par != 0 { g.climb(im.par, k) } else { (0, 0) };
             let (name, given) = if k < t.nf { let f = &g.fns[(t.f0 + k) as usize]; (f.name, f.body != 0) } else if k < t.nf + t.nc { let c = &g.consts[(t.c0 + k - t.nf) as usize]; (c.name, has_init(g, c.tok)) } else { let n = g.atys[(t.t0 + k - t.nf - t.nc) as usize].name; (n, n == lex::s::IMPL) };
             // What the impl right above leaves out is final as well.
-            if g.iitems[(im.items + k) as usize] == 0 { if !given && up.1 == 0 && !g.skips(&im, k) { fail(im.tok, format!("not all trait items implemented, missing: `{}`", g.name(name))); } }
+            if g.iitems[(im.items + k) as usize] == 0 { if !given && up.1 == 0 && !im.part && !g.skips(&im, k) { fail(im.tok, format!("not all trait items implemented, missing: `{}`", g.name(name))); } }
             else if im.par != 0 && !g.is_default(&g.timpls[im.par as usize - 1], k) { let v = g.iitems[(im.items + k) as usize]; fail(if k < t.nf { g.fns[di(v)].sig } else if k < t.nf + t.nc { g.consts[di(v)].tok } else { im.tok }, format!("`{}` specializes an item from a parent `impl`, but that item is not marked `default`", g.name(name))); }
         }
     }
