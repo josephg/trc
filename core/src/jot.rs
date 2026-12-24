@@ -83,6 +83,22 @@ impl Fx<'_> {
     #[cold]
     #[inline(never)]
     pub(super) fn jot_result(&mut self, ret: Ty) { if ret == t::NEVER || ret >= t::NPRIM && mods(ret) == 0 { self.jot(ENDS, self.p - 1, ret, 0); } }
+    /// Of the arguments of a call of `f`, whose notes are from `from` on: a bound such as `I: Tr<T>` may have told what `T` is before the argument
+    /// for it was read, which then is borrowed again. rustc looks whether only one impl fits; here that is not known, and a `&mut` does not move.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn jot_told(&mut self, f: usize, gv: u32, from: usize) {
+        let g = self.g;
+        let fun = &g.fns[f];
+        let bounds = g.bounds.slice(fun.b0 as usize, fun.nb as usize);
+        let mut l = self.bk.l.split_off(from);
+        l.retain(|n| {
+            if n.k != MOVED { return true; }
+            let Some(i) = (0..fun.np as u32).find(|i| self.ltl[(gv + i) as usize] == n.a) else { return true };
+            !bounds.iter().any(|b| b.args != t::PARAM0 + i && g.occurs(b.args, i))
+        });
+        self.bk.l.extend(l);
+    }
     /// The last variable is new.
     #[cold]
     #[inline(never)]
