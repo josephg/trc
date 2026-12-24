@@ -466,6 +466,8 @@ impl Fx<'_> {
         else if kind == 1 && f != FPTR { self.b.gargs.push(t::UNIT); }
         self.b.gcalls.push((f, a, self.b.gargs.len() as u32 - a));
         if once { self.owe_callee(ty, me); }
+        // The place of this call is that of all of it, which begins with what is called.
+        if self.g.lines { self.ln = self.g.callee_start(tk); }
         let r = self.emit_call(GENF | (self.b.gcalls.len() as u32 - 1), ret, base, ND, 1 | (c && mods(ret) != 0 && self.is_fat(ret)) as u32 * 2);
         if once { self.drop_callee(ty, me); }
         r

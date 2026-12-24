@@ -971,6 +971,8 @@ impl Def_<'_> {
     fn modes(&mut self) {
         const fn m(l: &[u32]) -> u64 { let mut r = 0; let mut i = 0; while i < l.len() { r |= 1 << l[i]; i += 1; } r }
         const START: u64 = m(&[k::EOF, k::LC, k::RC, k::SEMI, k::FATARROW]);
+        const START_ONLY: u64 = m(&[k::EOF]);
+        const ARROW_ONLY: u64 = m(&[k::FATARROW]);
         const BEFORE: u64 = START | m(&[k::LP, k::LB, k::COMMA, k::EQ, k::COLON]);
         const BEHIND: u64 = m(&[k::EOF, k::RP, k::RB, k::RC, k::COMMA, k::SEMI, k::FATARROW]);
         let n = self.arm.out.len();
@@ -985,7 +987,7 @@ impl Def_<'_> {
             if b != !0 && b & m(&[k::SEMI]) != 0 { m2 |= ENDED; }
             if match self.arm.vars[v as usize].kind { fr::TY | fr::PATH => b != !0 && (b & m(&[k::LT, k::SHL, k::PATH]) != 0 || b & m(&[k::LC]) != 0 && a & m(&[k::SEMI, k::LC, k::RC]) == 0 /* no struct literal, unless as a statement */), fr::EXPR | fr::EXPR21 | fr::LITERAL => b & m(&[k::DOT, k::LP, k::LB]) != 0, fr::BLOCK => b != !0 && b & m(&[k::DOT, k::LP, k::LB]) != 0, fr::PAT | fr::PATP => a & m(&[k::AND, k::ANDAND, k::AT, k::KW]) != 0, _ => false } { m2 |= WRAP; }
             if b != !0 && b & m(&[k::EQEQ, k::NE, k::LT, k::GT, k::LE, k::GE]) != 0 { m2 |= CMP; }
-            if self.arm.vars[v as usize].kind == fr::BLOCK && i > 0 && match self.arm.out[i - 1] { Out::Run(s, n) => { let t = self.g.tok(s + n - 1); t == kw(s::UNSAFE) || t == k::COLON && if n > 1 { self.g.tok(s + n - 2) & 63 == k::LIFE } else { i > 1 && matches!(self.arm.out[i - 2], Out::Var(l, _) if self.arm.vars[l as usize].kind == fr::LIFETIME) } } _ => false } || self.arm.vars[v as usize].kind == fr::PATH && b == 1 << k::BANG { m2 |= UNFIT; }
+            if self.arm.vars[v as usize].kind == fr::BLOCK && i > 0 && match self.arm.out[i - 1] { Out::Run(s, n) => { let t = self.g.tok(s + n - 1); t == kw(s::UNSAFE) || t == k::COLON && if n > 1 { self.g.tok(s + n - 2) & 63 == k::LIFE } else { i > 1 && matches!(self.arm.out[i - 2], Out::Var(l, _) if self.arm.vars[l as usize].kind == fr::LIFETIME) } } _ => false } || self.arm.vars[v as usize].kind == fr::PATH && matches!(a, START_ONLY | ARROW_ONLY) && b == 1 << k::BANG /* `$m!(..)` is a call, but not where there must be an expression */ { m2 |= UNFIT; }
             self.arm.out[i] = Out::Var(v, m2);
         }
     }
@@ -1046,6 +1048,8 @@ pub struct X<'g> {
     /// The piece, and the next free position in it.
     base: u32, end: u32, pos: u32,
     start: u32,
+    /// The last expansion that starts with `$p!`, where `$p` is a path, and where that is written: no expression.
+    pub unfit: (u32, u32),
     /// What this expansion is of; those in bodies, if there are foreign macros: start, end, and what they are of.
     call: u32, notes: Vec<(u32, u32, u64)>,
     cur: Vec<Th>, nxt: Vec<Th>, bb: Vec<Th>, ev: Vec<Ev>, order: Vec<u32>,
@@ -1056,7 +1060,7 @@ pub struct X<'g> {
     /// Per variable: where the transcriber is, (level, index).
     at: Vec<(u32, u32)>,
     /// Expansions being read, one within the other.
-    pub depth: u32, marks: bool, /** Where the rule that got furthest did not match. */ far: u32,
+    pub depth: u32, /** `G::lines` */ lines: bool, marks: bool, /** Where the rule that got furthest did not match. */ far: u32,
     pub locals: Vec<LocalMac>,
     /// Contexts of expansions of these that say `GLOBAL`: position, index in `locals`.
     home_of: Vec<(u32, u32)>,
@@ -1074,7 +1078,7 @@ pub struct X<'g> {
     known: Box<[Cell<((u32, u32, u32), *const Macro)>]>,
 }
 impl<'g> X<'g> {
-    pub fn new(g: &'g G) -> Self { X { g, base: 0, end: 0, pos: 0, start: 0, call: 0, notes: vec![], cur: vec![], nxt: vec![], bb: vec![], ev: vec![], order: vec![], lv: vec![], reps: vec![], at: vec![], depth: 0, marks: false, far: 0, locals: vec![], home_of: vec![], module: 0, live: 0, scope: None, until: NONE, first: false, expr: false, home: Cell::new((NONE, false)), uses: vec![], known: vec![Cell::new(((NONE, 0, 0), std::ptr::null())); KNOWN].into() } }
+    pub fn new(g: &'g G) -> Self { X { g, lines: g.lines, base: 0, end: 0, pos: 0, start: 0, unfit: (0, 0), call: 0, notes: vec![], cur: vec![], nxt: vec![], bb: vec![], ev: vec![], order: vec![], lv: vec![], reps: vec![], at: vec![], depth: 0, marks: false, far: 0, locals: vec![], home_of: vec![], module: 0, live: 0, scope: None, until: NONE, first: false, expr: false, home: Cell::new((NONE, false)), uses: vec![], known: vec![Cell::new(((NONE, 0, 0), std::ptr::null())); KNOWN].into() } }
     /// Lints look at the expansions in bodies of the program once all are read.
     #[cold]
     #[inline(never)]
@@ -1094,11 +1098,16 @@ impl<'g> X<'g> {
     pub fn used(&self) -> bool { self.end != 0 || !self.locals.is_empty() }
 
     #[inline]
-    fn set(&self, q: u32, t: u32, side: u32) { unsafe { *(self.g.toks as *mut u32).add(q as usize) = t; *self.g.side.add(q as usize) = side; } }
+    fn set(&self, q: u32, t: u32, side: u32) { if self.lines { self.came(q, 0, 1); } unsafe { *(self.g.toks as *mut u32).add(q as usize) = t; *self.g.side.add(q as usize) = side; } }
+    /// The `n` tokens from `q` on are those from `s` on, or if that is 0 come from nowhere.
+    #[cold]
+    #[inline(never)]
+    fn came(&self, q: u32, s: u32, n: u32) { for i in 0..n { unsafe { *self.g.sources.add((q - X0 + i) as usize) = if s == 0 { 0 } else { self.g.source_of(s + i) }; } } }
     /// Writes the `n` tokens from `s` on, which stay as they are; `side` gives the `side` words from the `i`th on.
     /// There must be room; writes up to `BLOCK` tokens too many, as most runs are short.
     #[inline(always)]
     fn set_all(&mut self, s: u32, n: u32, side: impl Fn(usize) -> Block) {
+        if self.lines { self.came(self.pos, s, n); }
         unsafe {
             let (from, to, w) = ((self.g.toks as *const u32).add(s as usize), (self.g.toks as *mut u32).add(self.pos as usize), self.g.side.add(self.pos as usize));
             let mut i = 0;
@@ -1122,7 +1131,7 @@ impl<'g> X<'g> {
         let new = self.g.mac.xnext.0.fetch_add(size, Relaxed);
         if new + size > XMAX || size > 1 << 27 { fail(if old > 0 { self.g.tok(self.start) } else { 0 }, "macro expansions take too much space"); }
         let new = new as u32;
-        for i in 0..old { let (q, mut w) = (self.start + i, self.g.sidew(self.start + i)); if w & CTX != 0 && w & !CTX >= self.start && w & !CTX < self.pos { w += new - self.start; } self.set(new + i, self.g.tok(q), w); }
+        for i in 0..old { let (q, mut w) = (self.start + i, self.g.sidew(self.start + i)); if w & CTX != 0 && w & !CTX >= self.start && w & !CTX < self.pos { w += new - self.start; } self.set(new + i, self.g.tok(q), w); if self.lines { self.came(new + i, q, 1); } }
         (self.base, self.start, self.pos, self.end) = (new, new, new + old, new + size as u32);
     }
     /// The `side` word for the token at `s` of the arguments.
@@ -1527,7 +1536,7 @@ impl<'g> X<'g> {
                     self.need(n);
                     self.meet(self.g.tok(s));
                     let c = CTX | self.start;
-                    if m.ctxs.len() == 1 { self.set_all(s, n, |_| [c; BLOCK]); } else { for j in 0..n { self.set(self.pos + j, self.g.tok(s + j), self.own(m, s + j)); } self.pos += n; }
+                    if m.ctxs.len() == 1 { self.set_all(s, n, |_| [c; BLOCK]); } else { for j in 0..n { self.set(self.pos + j, self.g.tok(s + j), self.own(m, s + j)); } if self.lines { self.came(self.pos, s, n); } self.pos += n; }
                 }
                 Out::Open(k, j) => {
                     let at = self.pos - self.start;
@@ -1536,10 +1545,15 @@ impl<'g> X<'g> {
                     self.write(m, arm, i + 1, j);
                     let Out::Close(t) = arm.out[j] else { unreachable!() };
                     self.close(at, t);
+                    if self.lines {
+                        // Where the brackets are in the macro, what is in them tells.
+                        let q = match arm.out[i + 1] { Out::Run(s, _) | Out::Nt(s, _) => s - 1, Out::Crate(q) => q - 2, _ => 0 };
+                        if opens(self.g.tok(q)) { self.came(self.start + at, q, 1); self.came(self.pos - 1, q + (self.g.tok(q) >> 6), 1); }
+                    }
                     i = j;
                 }
                 Out::Close(_) => unreachable!(),
-                Out::Crate(q) => { self.need(1); let c = self.own(m, q); self.push(kw(m.dollar), c); }
+                Out::Crate(q) => { self.need(1); let c = self.own(m, q); self.push(kw(m.dollar), c); if self.lines { self.came(self.pos - 1, q - 1, 1); } }
                 Out::Nt(s, e) => { self.flat(s, e, Some(m)); }
                 Out::Count(v, d, q) => {
                     let x = &arm.vars[v as usize];
@@ -1566,7 +1580,10 @@ impl<'g> X<'g> {
                     let (l, n) = self.at[v as usize];
                     if l != x.depth { fail(self.spot(m, arm, i), format!("variable `{}` is still repeating at this depth", self.g.name(x.sym))); }
                     let (a, b) = self.lv[(x.base + l) as usize][n as usize];
-                    if mode & UNFIT != 0 && mode & INARG == 0 { fail(self.spot(m, arm, i), format!("cannot use a `{}` macro fragment here", self.g.frag_name(x.kind))); }
+                    if mode & UNFIT != 0 && mode & INARG == 0 {
+                        // At the start it depends on what the call is.
+                        if i == 0 && x.kind == fr::PATH { self.unfit = (self.pos, self.spot(m, arm, i)); } else { fail(self.spot(m, arm, i), format!("cannot use a `{}` macro fragment here", self.g.frag_name(x.kind))); }
+                    }
                     if mode & CMP != 0 && mode & INARG == 0 && matches!(x.kind, fr::EXPR | fr::EXPR21) { let mut sk = skim(self.g); sk.expr(a, false); if sk.cmp { fail(a, "comparison operators cannot be chained"); } }
                     self.fragment(a, b, x.kind, mode);
                     // A `let` that is a statement ends with it, also without a `;`.
@@ -1667,7 +1684,7 @@ impl<'g> X<'g> {
         let n = e - s;
         self.need(n);
         let g = self.g;
-        if n == 1 { let t = g.tok(s); self.meet(t); self.set(self.pos, norm(t), self.from(s)); self.pos += 1; return; }
+        if n == 1 { let t = g.tok(s); self.meet(t); self.set(self.pos, norm(t), self.from(s)); if self.lines { self.came(self.pos, s, 1); } self.pos += 1; return; }
         self.meet(if n == 0 { 0 } else { g.tok(s) });
         if s < X0 || self.marks { self.set_all(s, n, |i| std::array::from_fn(|j| s + (i + j) as u32)); } else { self.set_all(s, n, |i| unsafe { (g.side.add(s as usize + i) as *const Block).read_unaligned() }); }
     }
@@ -1764,7 +1781,7 @@ impl<'g> X<'g> {
             let t = g.tok(q);
             self.need(1);
             let w = match m { Some(m) => self.own(m, q), None => self.from(q) };
-            if !opens(t) { self.meet(t); let keep = t & 63 == k::MACID && g.tok(q + 1) == k::BANG && q + 1 < e; self.push(if keep { t } else { norm(t) }, w); q += 1; continue; }
+            if !opens(t) { self.meet(t); let keep = t & 63 == k::MACID && g.tok(q + 1) == k::BANG && q + 1 < e; self.push(if keep { t } else { norm(t) }, w); if self.lines { self.came(self.pos - 1, q, 1); } q += 1; continue; }
             let c = q + (t >> 6);
             if t & 63 == k::NTO {
                 let kind = g.tok(c) >> 6;
@@ -1773,11 +1790,12 @@ impl<'g> X<'g> {
                 if !self.needs(q + 1, c, kind, mode) { self.flat(q + 1, c, m); q = c + 1; continue; }
             } else if q >= s + 2 && g.tok(q - 1) == k::BANG && g.tok(q - 2) & 63 == k::MACID && m.is_none() { self.copy(q, c + 1); q = c + 1; continue; }
             let at = self.pos - self.start;
-            self.push(t & 63, w);
-            if t & 63 != k::NTO && q >= s + 2 && g.tok(q - 1) == k::BANG && g.tok(q - 2) & 63 == k::MACID { for j in q + 1..c { self.need(1); let w = self.own(m.unwrap(), j); self.push(g.tok(j), w); } } else { self.flat(q + 1, c, m); }
+            self.push(t & 63, w); if self.lines { self.came(self.pos - 1, q, 1); }
+            if t & 63 != k::NTO && q >= s + 2 && g.tok(q - 1) == k::BANG && g.tok(q - 2) & 63 == k::MACID { for j in q + 1..c { self.need(1); let w = self.own(m.unwrap(), j); self.push(g.tok(j), w); if self.lines { self.came(self.pos - 1, j, 1); } } } else { self.flat(q + 1, c, m); }
             self.close(at, g.tok(c));
             // It is from there too: `stringify!` asks for the space behind it.
             if m.is_none() { self.set(self.pos - 1, g.tok(c), self.from(c)); }
+            if self.lines { self.came(self.pos - 1, c, 1); }
             q = c + 1;
         }
     }
@@ -2289,6 +2307,23 @@ impl G {
         }
         p
     }
+    /// Where the token at `q` was written if a macro wrote it, or 0. Only with `lines`.
+    pub fn source_of(&self, q: u32) -> u32 { if q < X0 { return q; } match unsafe { *self.sources.add((q - X0) as usize) } { 0 => { let w = self.sidew(q); if w & CTX == 0 { self.source_of(w) } else { 0 } } s => s } }
+    /// Where the token at `q` is for debuggers, as rustc's `walk_chain_collapsed` has it: at the outermost call of a macro that is of another crate than the call, or that the compiler has itself;
+    /// without such a one where it is written, be that in a macro.
+    #[cold]
+    pub fn seen_at(&self, q: u32) -> u32 {
+        let (mut p, mut own) = (q, NONE);
+        while p >= X0 && p != NONE {
+            let w = self.sidew(p);
+            if w & CTX == 0 { p = w; continue; }
+            let (call, open) = (self.tok(w & !CTX), self.sidew((w & !CTX) + 1) & !INNER);
+            let local = open != 0 && !(X0 - PTOKS as u32..X0).contains(&open) && self.crate_at(open).root == self.crate_at(call).root;
+            if !local { own = NONE; } else if own == NONE { own = match self.source_of(p) { 0 => self.written(p), s => s }; }
+            p = call;
+        }
+        if own != NONE { own } else { p }
+    }
     /// The last of the contexts in front of the expansion that the token at `q` is in.
     fn head_of(&self, q: u32) -> Option<u32> { (X0..q).rev().find(|h| self.tok(*h) & 63 == 63).map(|h| h - 1) }
     /// The next `=` behind `q` that is not in brackets.
@@ -2484,7 +2519,8 @@ impl G {
         self.new_text(&v)
     }
     pub fn module_path(&self, m: u32) -> String {
-        let x = &self.modules[self.real(m) as usize];
+        let m = self.real(m);
+        let x = &self.modules[m as usize];
         if x.parent != 0 { return format!("{}::{}", self.module_path(x.parent), self.name(x.name)); }
         self.crates.iter().find(|c| c.root == m).map_or(String::new(), |c| c.name.clone())
     }
