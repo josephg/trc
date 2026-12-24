@@ -119,12 +119,12 @@ enum Pick { No, Builtin, Env(usize), Impl(u32, u32), Maybe }
 /// Where to go on after the expansion of a macro that is a statement. `last`: what it leaves is the value of the block. `semi`: a `;` followed.
 #[derive(Clone, Copy)]
 struct Frame { after: u32, end: u32, want: Ty, dst: Dst, last: bool, semi: bool }
-struct LoopCx { due: usize, broken: bool /* there is a `break`, not counting those whose value diverges */, label: u32, brk: u32, cont: u32, res: E, dst: Dst, slot: u32, want: Ty, hint: Ty, is_loop: bool, mem: bool, never: bool, cond: bool /* at the condition of a `while` */ }
+struct LoopCx { /* as in `Merge` */ node: u32, due: usize, broken: bool /* there is a `break`, not counting those whose value diverges */, label: u32, brk: u32, cont: u32, res: E, dst: Dst, slot: u32, want: Ty, hint: Ty, is_loop: bool, mem: bool, never: bool, cond: bool /* at the condition of a `while` */ }
 /// `LoopCx::label` of a `try` block, and of one with a type.
 const TRY: u32 = u32::MAX;
 const TRYBIKE: u32 = u32::MAX - 1;
 impl LoopCx {
-    fn sofar(&self) -> Merge { Merge { out: self.brk, node: NONE, back: false, code: false, ty: self.res.ty(), want: self.want, hint: self.hint, dst: self.dst, slot: self.slot, any: self.res.v() != Unit, mem: self.mem, never: self.never } }
+    fn sofar(&self) -> Merge { Merge { out: self.brk, node: self.node, back: false, code: false, ty: self.res.ty(), want: self.want, hint: self.hint, dst: self.dst, slot: self.slot, any: self.res.v() != Unit, mem: self.mem, never: self.never } }
 }
 /// A place to go back to (`rewind`).
 struct Mark { p: u32, n: u32, x: usize, bs: u32, dead: bool, due: usize, recs: usize, drops: u32, trail: usize }
@@ -6140,6 +6140,7 @@ impl<'g> Fx<'g> {
             s.array_(LOCAL | (s.lt.len() as u32 - 1), dst, 0)
         };
         let mut n = 0u32;
+        let whole = self.tl_whole(end, NONE);
         while self.p < end {
             if self.t() == k::HASH { self.elem(); continue; }
             // A closure after a fn item: both are pointers, which says what the closure takes.
@@ -6184,6 +6185,7 @@ impl<'g> Fx<'g> {
                 let anew = self.made_anew(e0, self.p - 1);
                 let shut = self.p - 1;
                 let e = self.rv(e);
+                self.tl_part(whole, trail::El::Index);
                 let holes = std::mem::replace(&mut self.holes, true);
                 let cnt = self.const_usize();
                 self.holes = holes;
@@ -6197,6 +6199,7 @@ impl<'g> Fx<'g> {
                 break;
             }
             self.put(d, e);
+            self.tl_part(whole, trail::El::Index);
             if self.dr { self.part(el, d.p, d.off); }
             n += 1;
             if !self.eat(k::COMMA) && self.p != end { self.err("expected `,` or `]`"); }
@@ -6208,6 +6211,7 @@ impl<'g> Fx<'g> {
         self.huge |= n >= LEN;
         let ty = if n >= LEN { self.mkarr(ne, n) } else if ne & LOCAL == 0 { self.intern(Tk::Array(ne, n)) } else { self.lt.push(Lt::Array(ne, n)); LOCAL | (self.lt.len() as u32 - 1) };
         if dst.p == NOREF { self.b.locals[ri(ds.p)].ty = ty; }
+        self.tl_done(whole, mark.p, ty);
         let now = self.pos();
         if now - mark.n >= crate::arrays::FEW && !self.cmode && !self.dead && { let i = &self.b.insts[now as usize - 1]; i.op == op::STORE && matches!(rk(i.b), IMM | BIG | OBJ | TMP) || i.op == op::COPY } && self.g.opt.has(crate::opt::ARRAYS) { self.b.arrs.push(crate::arrays::Arr { a: mark.n, b: now, l0, to: ds.p, off: ds.off, ty }); }
         E::new(ty, v)
@@ -6797,7 +6801,7 @@ impl<'g> Fx<'g> {
         let mut m = self.cx[i].sofar();
         let due = self.cx[i].due;
         if self.dr && self.clash(m.dst, due) && self.cls(e.ty()) == Cls::Agg { let e = self.temp(e); self.exit_cx(due, i); let e = self.pre0::<false>(e); self.join(&mut m, e); } else { self.join(&mut m, e); self.exit_cx(due, i); }
-        self.cx[i].brk = m.out; self.cx[i].res = E::new(m.ty, if m.any { Done } else { Unit }); self.cx[i].slot = m.slot; self.cx[i].mem = m.mem; self.cx[i].never = m.never;
+        self.cx[i].brk = m.out; self.cx[i].res = E::new(m.ty, if m.any { Done } else { Unit }); self.cx[i].node = m.node; self.cx[i].slot = m.slot; self.cx[i].mem = m.mem; self.cx[i].never = m.never;
         let b = self.cx[i].brk; self.jmp(b);
         if self.tl_on { self.tl.put(trail::K::Break, 0, self.p, i as u32, 0); }
         self.cx[i].broken |= !self.div; self.div = true;
@@ -6814,14 +6818,14 @@ impl<'g> Fx<'g> {
         let brk = self.label();
         let m = self.merge(want, dst);
         if self.tl_on { self.tl.put(trail::K::Block, 0, self.p, 0, 0); }
-        self.cx.push(LoopCx { cond: false, due, broken: false, label, brk, cont: NONE, res: E::new(t::NEVER, Unit), dst: m.dst, slot: m.slot, want: m.want, hint: m.hint, is_loop: true, mem: false, never: false });
+        self.cx.push(LoopCx { node: NONE, cond: false, due, broken: false, label, brk, cont: NONE, res: E::new(t::NEVER, Unit), dst: m.dst, slot: m.slot, want: m.want, hint: m.hint, is_loop: true, mem: false, never: false });
         self.break_(self.cx.len() - 1, true);
         if self.tl_on { self.tl.put(trail::K::Exit, 0, self.p, 0, 0); }
         let c = self.cx.pop().unwrap();
         (self.dead, self.ghost) = (true, false);
         self.div = div | !c.broken;
         self.bind(c.brk);
-        let e = self.merged(Merge { out: c.brk, node: NONE, back: false, code: false, ty: c.res.ty(), want: c.want, hint: c.hint, dst: c.dst, slot: c.slot, any: c.res.v() != Unit, mem: c.mem, never: c.never }, dst);
+        let e = self.merged(Merge { out: c.brk, node: c.node, back: false, code: false, ty: c.res.ty(), want: c.want, hint: c.hint, dst: c.dst, slot: c.slot, any: c.res.v() != Unit, mem: c.mem, never: c.never }, dst);
         if !lab { self.leave(due); } else if tail != drops::LABT { self.outlive(self.cx.len()); }
         (self.d.tail, self.d.out) = (tail, old);
         e
@@ -6837,7 +6841,7 @@ impl<'g> Fx<'g> {
         let (brk, cont) = (self.label(), if is_loop { head } else { self.label() });
         let m = if is_loop { self.merge(want, dst) } else { Merge { out: 0, node: NONE, back: true, code: true, ty: t::NEVER, want: t::UNIT, hint: t::UNIT, dst: ND, slot: NOREF, any: false, mem: false, never: false } };
         if self.tl_on { self.tl.put(trail::K::Loop, 0, self.p, 0, 0); }
-        self.cx.push(LoopCx { cond: false, due: self.due(), broken: false, label, brk, cont, res: E::new(t::NEVER, Unit), dst: m.dst, slot: m.slot, want: m.want, hint: m.hint, is_loop, mem: false, never: false });
+        self.cx.push(LoopCx { node: NONE, cond: false, due: self.due(), broken: false, label, brk, cont, res: E::new(t::NEVER, Unit), dst: m.dst, slot: m.slot, want: m.want, hint: m.hint, is_loop, mem: false, never: false });
         head
     }
     fn exit_loop(&mut self) -> LoopCx {
@@ -6863,7 +6867,7 @@ impl<'g> Fx<'g> {
             (self.dead, self.ghost) = (true, false);
             self.div = div | !c.broken;
             self.bind(c.brk);
-            return self.merged(Merge { out: c.brk, node: NONE, back: false, code: false, ty: c.res.ty(), want: c.want, hint: c.hint, dst: c.dst, slot: c.slot, any: c.res.v() != Unit, mem: c.mem, never: c.never }, dst);
+            return self.merged(Merge { out: c.brk, node: c.node, back: false, code: false, ty: c.res.ty(), want: c.want, hint: c.hint, dst: c.dst, slot: c.slot, any: c.res.v() != Unit, mem: c.mem, never: c.never }, dst);
         }
         if t == kw(s::WHILE) {
             let head = self.enter_loop(label, t::UNIT, ND, false);

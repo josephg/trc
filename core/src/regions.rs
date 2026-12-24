@@ -254,7 +254,10 @@ impl Maker<'_, '_> {
         self.variances(b.ty, var, &mut l);
         if l.len() != a.l.len() || l.len() != b.l.len() { s.lost += 1; return; }
         // An object behind a `&mut` is coerced to one that lives shorter.
-        if mods(b.ty) == MUTREF && matches!(self.g.tys[(self.g.deref(b.ty).1 & BASE) as usize], Tk::Dyn(..)) && mods(self.g.deref(b.ty).1) == 0 { if let Some(x) = l.get_mut(1) { *x = var; } }
+        if mods(b.ty) != 0 {
+            let (k, to) = self.g.deref(b.ty);
+            if k == MUTREF && mods(to) == 0 && matches!(self.g.tys[to as usize], Tk::Dyn(..)) { if let Some(x) = l.get_mut(1) { *x = var; } }
+        }
         for ((x, y), v) in a.l.iter().zip(b.l.iter()).zip(l) {
             if v & CO != 0 { s.edge(*x, *y, tk, why); }
             if v & CONTRA != 0 { s.edge(*y, *x, tk, why); }
