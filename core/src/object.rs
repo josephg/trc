@@ -233,9 +233,8 @@ impl G {
         match (self.tys[t as usize], self.tys[u as usize]) {
             (Tk::Array(x, _), Tk::Slice(y)) => x == y,
             (Tk::App(d, a, n), Tk::App(x, b, _)) if d == x && self.adts[d as usize].kind != 3 => {
-                // Only the last field may change, by one parameter that is the end of it.
-                let i = self.adts[d as usize].tail.wrapping_sub(t::PARAM0);
-                i < n && self.ends_alone(d) && (0..n).all(|j| j == i || self.tylist[(a + j) as usize] == self.tylist[(b + j) as usize]) && self.unsizes(self.intern_tuple(&[self.tylist[(a + i) as usize], self.tylist[(b + i) as usize]]))
+                // Only the last field may change, by parameters that it alone has.
+                self.ends_open(d) && self.ends_alone(d) && (0..n).all(|j| self.in_tail(d, j) || self.tylist[(a + j) as usize] == self.tylist[(b + j) as usize]) && self.unsizes(self.intern_tuple(&[self.tail_type(t), self.tail_type(u)]))
             }
             _ => false,
         }
@@ -243,8 +242,12 @@ impl G {
     /// Is the last field of struct `d`, which ends in a type parameter, the only one that this is a part of?
     pub fn ends_alone(&self, d: u32) -> bool {
         let a = &self.adts[d as usize];
-        !self.fields.slice(a.f0 as usize, a.nf.saturating_sub(1) as usize).iter().any(|f| self.mentions(f.ty, &|i| t::PARAM0 + i == a.tail))
+        !self.fields.slice(a.f0 as usize, a.nf.saturating_sub(1) as usize).iter().any(|f| self.mentions(f.ty, &|i| self.in_tail(d, i)))
     }
+    /// Does parameter `i` of struct `d` tell what that ends in?
+    pub fn in_tail(&self, d: u32, i: u32) -> bool { let x = self.adts[d as usize].tail; x == t::PARAM0 + i || x.wrapping_sub(t::PARAM0) >= t::NPARAM && self.mentions(x, &|j| i == j) }
+    /// Does struct `d` end in a parameter, or in an associated type of some?
+    pub fn ends_open(&self, d: u32) -> bool { let x = self.adts[d as usize].tail; x.wrapping_sub(t::PARAM0) < t::NPARAM || matches!(self.tys[x as usize], Tk::Proj(..)) }
     /// Is a call of a fn of trait `tr` with these arguments one through a vtable?
     #[inline]
     pub fn virt(&self, tr: u32, args: Ty) -> bool { self.has_dyn() && self.is_dyn(self.trargs(tr, &args)[0]) && self.dyn_bounds(self.trargs(tr, &args)[0]).contains(&Bound { tr, args }) }
@@ -370,7 +373,7 @@ impl G {
     /// What `t: Unsize<u>` is about: of structs, their last fields.
     #[cold]
     pub fn unsized_end(&self, mut t: Ty, mut u: Ty) -> (Ty, Ty) {
-        while mods(t) | mods(u) == 0 { let (Tk::App(d, a, _), Tk::App(x, b, _)) = (self.tys[t as usize], self.tys[u as usize]) else { break }; if d != x { break; } let i = self.adts[d as usize].tail - t::PARAM0; (t, u) = (self.tylist[(a + i) as usize], self.tylist[(b + i) as usize]); }
+        while mods(t) | mods(u) == 0 { let (Tk::App(d, ..), Tk::App(x, ..)) = (self.tys[t as usize], self.tys[u as usize]) else { break }; if d != x { break; } (t, u) = (self.tail_type(t), self.tail_type(u)); }
         (t, u)
     }
     /// The object with the vtable of `t` for the `dyn` type `o`.
@@ -673,7 +676,7 @@ impl Fx<'_> {
         t
     }
     /// Of a struct that may end in a type without a size, the last field's type.
-    fn last_ty(&mut self, t: Ty) -> Option<Ty> {
+    pub(super) fn last_ty(&mut self, t: Ty) -> Option<Ty> {
         let (d, s, n) = match if mods(t) != 0 { return None } else { self.lk(t) } { Lt::App(d, s, n) => (d, s, n), _ => (self.adt_of(t)?, 0, 0) };
         let x = self.g.adts[d as usize].tail;
         if x == t::UNIT { return None; }

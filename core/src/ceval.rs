@@ -464,7 +464,7 @@ fn read_fields(g: &G, adt: u32) {
 // Fields of variants are as visible as the enum.
             let vis = if a.kind != 3 { crate::collect::vis_at(g, a.module, &mut p) } else if g.tok(p) == kw(s::PUB) { fail(p, "visibility qualifiers are not permitted here") } else { 0 };
             let name = if kind == 0 { if g.tok(p) & 63 != k::IDENT || g.tok(p + 1) != k::COLON { fail(p, "expected field"); } p += 2; g.tok(p - 2) >> 6 } else { (l.len() - first) as u32 };
-            if a.gt == 0 { fx.reset_sig(); }
+            if a.gt == 0 { fx.reset_sig(); fx.wh = a.wh; }
             (fx.p, fx.module, fx.self_ty) = (p, a.module, if a.gt == 0 { a.ty } else { fx.self_ty });
             let ty = fx.ty_unsized();
             // What a struct of another type ends in is known with its fields.
