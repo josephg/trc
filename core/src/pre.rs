@@ -246,11 +246,11 @@ impl G {
         Some(p)
     }
     /// What `Inl::flat` finds for fn or closure `f`: `None`: the image does not know that for this program.
-    pub fn old_flat(&self, f: u32) -> Option<Option<&'static crate::ir::Kept>> {
+    pub fn old_flat(&self, f: u32, wide: bool) -> Option<Option<&'static crate::ir::Kept>> {
         let o = &*self.old;
         let (kind, i) = if f & CLOF != 0 { (CLOIR, f & !CLOF) } else { (FNIR, f) };
         let p = o.parts.iter().rfind(|p| p.from[1 + kind] <= i)?;
-        let at = *p.irs[kind].get((i - p.from[1 + kind]) as usize)? as usize;
+        let at = *p.irs[if wide { WIDEIR } else { kind }].get((i - p.from[1 + kind]) as usize)? as usize;
         let mask = o.mask.load(Relaxed);
         if at == 0 || mask & ALL != 0 { return None; }
         let n = crate::ir::Ir::flat_of(&p.ir[at..]);
@@ -379,15 +379,16 @@ pub fn make<C: crate::cg::Gen + 'static>(g: &'static G, threads: usize, c: C, ru
         let ([fns, clos, consts, wide], ir, spots) = &mut *l;
         let mut toks = vec![];
         ir.push(0);
-        // Those with their small callees in them, by fn and then by closure.
+        // Those with their small callees in them, by fn, by closure, and by fn for arguments without a size.
         let (nf, nc) = (g.fns.len() - from[1] as usize, g.clos.len() - from[2] as usize);
-        let kept = |i: usize| if i < nf { g.gbodies.raw_get(from[1] + i as u32) } else { g.clos[from[2] as usize + i - nf].kept };
-        let mut flats = vec![1usize; nf + nc];
+        let second = |i: usize| g.wbodies.lock().unwrap().get(&(from[1] + i as u32)).and_then(|k| k.get()).map_or(std::ptr::null(), |k| *k as *const crate::ir::Kept);
+        let kept = |i: usize| if i < nf { g.gbodies.raw_get(from[1] + i as u32) } else if i < nf + nc { g.clos[from[2] as usize + i - nf].kept } else { second(i - nf - nc) };
+        let mut flats = vec![1usize; nf + nc + nf];
         // Bodies that were not needed before may be read here.
         loop {
-            let l: Vec<usize> = (0..nf + nc).filter(|i| flats[*i] == 1 && kept(*i) as usize > 2).collect();
+            let l: Vec<usize> = (0..flats.len()).filter(|i| flats[*i] == 1 && kept(*i) as usize > 2).collect();
             if l.is_empty() { break; }
-            let r = crate::par::map(threads, l.len(), |_| crate::inline::Inl::new(g), |inl, j| { let i = l[j]; let f = if i < nf { from[1] + i as u32 } else { (from[2] as usize + i - nf) as u32 | CLOF }; guard(|| inl.flat(f, unsafe { &*kept(i) })).unwrap_or(None).map_or(0, |p| p as *const crate::ir::Kept as usize) });
+            let r = crate::par::map(threads, l.len(), |_| crate::inline::Inl::new(g), |inl, j| { let i = l[j]; let wide = i >= nf + nc; let f = if i < nf { from[1] + i as u32 } else if wide { from[1] + (i - nf - nc) as u32 } else { (from[2] as usize + i - nf) as u32 | CLOF }; guard(|| inl.flat(f, unsafe { &*kept(i) }, wide)).unwrap_or(None).map_or(0, |p| p as *const crate::ir::Kept as usize) });
             for (i, p) in l.into_iter().zip(r) { flats[i] = p; }
         }
         let mut one = |k: *const crate::ir::Kept, i: usize| if k as usize > 2 {
@@ -398,8 +399,7 @@ pub fn make<C: crate::cg::Gen + 'static>(g: &'static G, threads: usize, c: C, ru
         fns.extend((0..nf).map(|i| one(kept(i), i)));
         clos.extend((0..nc).map(|i| one(kept(nf + i), nf + i)));
         consts.extend((from[3] as usize..g.consts.len()).map(|c| if g.consts[c].state == 2 && g.consts[c].np != 0 { one(g.kbodies.raw_get(c as u32), usize::MAX) } else { 0 }));
-        let made = g.wbodies.lock().unwrap();
-        wide.extend((from[1]..g.fns.len() as u32).map(|f| made.get(&f).and_then(|k| k.get()).map_or(0, |k| one(*k as *const _, usize::MAX))));
+        wide.extend((0..nf).map(|i| one(second(i), nf + nc + i)));
         for q in toks { spots.extend([g.srcpos(q), g.callpos(q)].map(|q| (q, 0, 0))); }
         spots.sort_unstable(); spots.dedup();
         spots.retain_mut(|x| x.0 != 0 && g.cut(x.0).is_some() && { let (l, c) = g.place(x.0); *x = (x.0, l as u32, c as u32); true });
