@@ -1224,7 +1224,7 @@ impl<'g> Fx<'g> {
         r
     }
     #[cold]
-    fn unproved(&self, tr: u32, a: Ty, tk: u32) -> ! { let g = self.g; fail(tk, if a & LOCAL == 0 { g.unmet(tr, a) } else { format!("the trait bound `{}: {}` is not satisfied", self.tn(self.trself(tr, a)), g.name(g.traits[tr as usize].name)) }) }
+    fn unproved(&self, tr: u32, a: Ty, tk: u32) -> ! { let g = self.g; if tr == FN || tr == FNMUT { self.wrong_kind(tr, self.trself(tr, a), tk); } fail(tk, if a & LOCAL == 0 { g.unmet(tr, a) } else { format!("the trait bound `{}: {}` is not satisfied", self.tn(self.trself(tr, a)), g.name(g.traits[tr as usize].name)) }) }
     /// What bounds of the impl say that its parameter `t` is, without settling it: `I: Iterator<Item = &T>`.
     #[cold]
     fn said_of(&mut self, im: &TImpl, gv: u32, t: Ty, tk: u32) -> Option<Ty> {
@@ -5715,7 +5715,13 @@ impl<'g> Fx<'g> {
         self.bind(ok);
         end
     }
-    fn skip_to(&mut self, t: u32) { loop { let x = self.t(); if x == t { return; } match x & 63 { k::LP | k::LB | k::LC => { self.p += x >> 6; } k::EOF | k::RC | k::SEMI => self.err("unexpected token in pattern"), _ => {} } self.p += 1; } }
+    fn skip_to(&mut self, t: u32) { let (from, mut path) = (self.p, false); loop { let x = self.t(); if x == t { return; } match x & 63 { k::LP | k::LB | k::LC => { self.p += x >> 6; } k::LT => path = true, k::COMMA if path => {} k::EOF | k::RC | k::SEMI | k::RP | k::RB | k::COMMA => self.no_pat(t, from), _ => {} } self.p += 1; } }
+    /// The pattern at `from` is not followed by `t`.
+    #[cold]
+    fn no_pat(&self, t: u32, from: u32) -> ! {
+        if t == k::COLON { self.err("expected one of `:`, `@`, or `|` after the pattern of a parameter"); }
+        fail(from, if t == kw(s::IN) { "missing `in` in `for` loop" } else { "expected `=` after the pattern" })
+    }
     fn body(&mut self, want: Ty, dst: Dst) -> E { if self.t() & 63 != k::LC { self.err("expected `{`"); } self.block(want, dst) }
     #[inline(never)]
     fn if_(&mut self, want: Ty, dst: Dst) -> E {
