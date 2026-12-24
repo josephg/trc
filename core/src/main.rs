@@ -824,7 +824,7 @@ fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops
                 let r = guard(|| { fx.func(f as usize);
                     // With opaque types it is compiled after all bodies are checked, as an instance.
                     if fx.opqs { fx.publish(); g.gbodies.set(f as usize, fx.b.keep(g)); g.lates.lock().unwrap().push(f); return (link::LATE, g.instance(f, g.intern_tuple(&[]), 0)); }
-                    if *g.strict { mention::note(g, f as u32, &fx.b.ir()); }
+                    if fx.b.deadb { mention::note(g, &fx.b.ir()); }
                     fx.p = 0; if *DUMP { fx.b.ir().dump(g, g.name(g.fns[f as usize].name)); } c.depth(0);
                     if let Some(x) = inl.as_ref().filter(|_| spare > 1 && fx.b.gcalls.len() >= 32) {
                         let l = glob::showing(seen, || x.wishes(&fx.b.ir()));

@@ -346,6 +346,7 @@ impl<'a> Ir<'a> {
     #[cold]
     #[inline(never)]
     pub fn required(&self, g: &crate::glob::G) {
+        if *g.strict { crate::mention::note(g, self); }
         let mut on = false;
         for i in self.insts {
             match i.op {

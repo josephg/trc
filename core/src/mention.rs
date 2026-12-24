@@ -27,12 +27,12 @@ fn may_fail(g: &G, mut p: u32) -> bool {
         p += 1;
     }
 }
-/// All that a finished body mentions, except where no branch at all leads.
-pub fn items(g: &G, b: &Ir, out: &mut Vec<Item>) {
-    let (mut on, ty) = (true, |t: Ty| res(g, b.ltres, t));
+/// All that a finished body mentions, except where no branch at all leads; or only what those do that are never taken.
+pub fn items(g: &G, b: &Ir, dead: bool, out: &mut Vec<Item>) {
+    let (mut on, ty) = (!dead, |t: Ty| res(g, b.ltres, t));
     for i in b.insts {
         match i.op {
-            op::LABEL => on = true,
+            op::LABEL => on = !dead,
             op::NOP if i.x == DEADB => on = true,
             op::NOP if i.x == DEADD && on => out.push(Item::Drop(ty(i.ty))),
             op::JMP | op::RET | op::RETG | op::TRAP => on = false,
@@ -50,17 +50,23 @@ pub fn items(g: &G, b: &Ir, out: &mut Vec<Item>) {
         }
     }
 }
-/// Notes what fn `f` without parameters mentions, whose body is not kept.
+/// Notes what the branches of a body mention that are never taken.
 #[cold]
-pub fn note(g: &G, f: u32, b: &Ir) { let mut l = vec![]; items(g, b, &mut l); g.said.lock().unwrap().insert(f, l); }
+pub fn note(g: &G, b: &Ir) { let mut l = vec![]; items(g, b, true, &mut l); g.said.lock().unwrap().extend(l); }
 
 struct Walk { g: &'static G, fx: Option<crate::fx::Fx<'static>>, seen: HashSet<Item>, todo: Vec<Item>, objs: HashSet<u32>, errs: Vec<CompileError> }
 /// Evaluates every constant that is mentioned by what the program needs. The errors.
 #[cold]
 pub fn walk(g: &'static G, lib: bool) -> Vec<CompileError> {
+    let l = std::mem::take(&mut *g.said.lock().unwrap());
+    if l.is_empty() { return vec![]; }
     let _shown = Shown(show(true));
-    let mut w = Walk { g, fx: None, seen: HashSet::new(), todo: vec![], objs: HashSet::new(), errs: vec![] };
-    if lib || *g.main == NONE { for f in g.said.lock().unwrap().keys() { w.todo.push(Item::Fn(*f, t::UNIT)); } } else { w.todo.push(Item::Fn(*g.main, t::UNIT)); }
+    let r = from(g, l);
+    // Does the program need the fn where that is?
+    if r.is_empty() || lib || *g.main == NONE { r } else { from(g, vec![Item::Fn(*g.main, t::UNIT)]) }
+}
+fn from(g: &'static G, todo: Vec<Item>) -> Vec<CompileError> {
+    let mut w = Walk { g, fx: None, seen: HashSet::new(), todo, objs: HashSet::new(), errs: vec![] };
     while let Some(i) = w.todo.pop() {
         if w.seen.len() > MANY { break; }
         if !w.seen.insert(i) { continue; }
@@ -148,11 +154,10 @@ impl Walk {
         }
         let of = if f & CLOF != 0 { g.clos[(f & !CLOF) as usize].own } else { f };
         if of != NOWN && of < g.base.fns && !self.own(a) { return; }
-        if f & CLOF == 0 && g.fns[f as usize].np == 0 { if let Some(l) = g.said.lock().unwrap().get(&f) { self.todo.extend(l); return; } }
         if f & CLOF == 0 && g.fns[f as usize].body == 0 { return; }
         let b = if f & CLOF != 0 { g.clo_ir(f & !CLOF, &mut self.fx) } else { crate::dep_body(g, f, self.fx.get_or_insert_with(|| crate::fx::Fx::new(g))) };
         if b.is_null() { return; }
         let mut own = Own::default();
-        items(g, &unsafe { &*b }.instance(g, if a == t::UNIT { g.intern_tuple(&[]) } else { a }, &mut own), &mut self.todo);
+        items(g, &unsafe { &*b }.instance(g, if a == t::UNIT { g.intern_tuple(&[]) } else { a }, &mut own), false, &mut self.todo);
     }
 }
