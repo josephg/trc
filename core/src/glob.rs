@@ -357,6 +357,7 @@ pub struct G {
     pub pk: u8,
     pub src: &'static [u8],
     pub toks: *const u32,
+    /** Not that of any other `G` of this process, unlike the address of `toks`: for what a thread keeps from one call to the next. */ pub id: usize,
     pub syms: Phase<Syms>,
     pub path: String,
     /// Names in `pub(in ..)` that are imports: token, module it is looked up in, module that it should be.
@@ -427,6 +428,8 @@ pub struct G {
     pub packed: AtomicBool,
     /// Has this crate an `extern crate alloc`? Only then does it know the name.
     pub alloc: AtomicBool,
+    /// Or one under any name? Then the methods in it are there.
+    pub allocs: AtomicBool,
     /// And std?
     pub std: AtomicBool,
     pub unseen: Phase<Unseen>,
@@ -539,7 +542,7 @@ pub struct G {
     /// Number of symbols in the source.
     pub nsym: Phase<usize>,
     /// Macros: tokens from position `X0` on are expansions, each with a `side` word. See `mac`.
-    pub side: Phase<*mut u32>, /** With `lines`: for each token from `X0` on that a macro wrote, where that was written; else 0. */ pub sources: Phase<*mut u32>, /** See `G::of_core`. */ pub told: std::sync::OnceLock<Box<crate::lines::Known>>,
+    pub side: Phase<*mut u32>, /** With `lines`: for each token from `X0` on that a macro wrote, where that was written; else 0. */ pub sources: Phase<*mut u32>, /** See `G::of_core`. */ pub told: std::sync::OnceLock<Box<crate::lines::Known>>, /** With `lines`: where the bodies of fns begin that are in no image, in order, and whose they are. */ pub bodies: std::sync::OnceLock<Vec<(u32, u32)>>, /** With `lines`: of the images. */ pub ready_lines: std::sync::OnceLock<Vec<crate::lines::Ready>>,
     pub mac: Box<Shared>,
     pub cfg: crate::cfg::Cfg,
     /// The root module of the crate being compiled. Those with lower numbers belong to crates it depends on.
@@ -798,8 +801,9 @@ impl G {
         if sym < s::NPRE { return PRE[sym as usize]; }
         let l = self.lit(sym);
         let mut e = l.iter().position(|c| !c.is_ascii_alphanumeric() && *c != b'_').unwrap();
-        if l[e] > 127 { e = crate::unicode::more(l); }
-        std::str::from_utf8(&l[..e]).unwrap()
+        if l[e] > 127 { e = crate::unicode::more(l); return std::str::from_utf8(&l[..e]).unwrap(); }
+        // Letters, digits and `_`.
+        unsafe { std::str::from_utf8_unchecked(&l[..e]) }
     }
 
     // ---- types
@@ -1310,7 +1314,7 @@ impl G {
     pub fn leads(&self, s: u32) -> bool {
         let l = &self.old.leads;
         let l = &l[l.partition_point(|x| x.0 < s)..l.partition_point(|x| x.0 <= s)];
-        l.is_empty() || !self.only_std() || (self.syms.occurs("std") || self.syms.occurs("core") || self.alloc.load(Relaxed)) && l.iter().any(|x| self.syms.occurs(self.name(x.1)))
+        l.is_empty() || !self.only_std() || (self.syms.occurs("std") || self.syms.occurs("core") || self.allocs.load(Relaxed)) && l.iter().any(|x| self.syms.occurs(self.name(x.1)))
     }
     /// Is there a type with bounds in the (global) type `t`?
     pub fn asks(&self, t: Ty) -> bool {
@@ -2686,6 +2690,8 @@ impl G {
         for (from, to) in self.crate_at(q).remap.iter().rev() { if let Ok(r) = std::path::Path::new(p).strip_prefix(from) { return if r.as_os_str().is_empty() { to.clone() } else { std::path::Path::new(to).join(r).to_string_lossy().into_owned() }; } }
         p.into()
     }
+    /// What `extern crate sym` finds in the crate of module `m`.
+    pub fn krate(&self, m: u32, sym: u32) -> Def { match self.names.get(self.crate_of(m), EXT | sym).ty { 0 => self.names.get(0, sym).ty, r => r } }
     /// The crate that has the name `sym` in the crate of module `m`: what `::sym` is there.
     #[inline(never)]
     pub fn outside(&self, m: u32, sym: u32) -> Def { match self.names.get(self.crate_of(m), EXT | sym).ty { 0 if sym == crate::lex::s::STD && self.unseen.name && !self.std.load(Relaxed) && self.crate_of(m) == *self.root => 0, 0 if sym == crate::lex::s::ALLOC && !self.alloc.load(Relaxed) && self.crate_of(m) == *self.root => 0, 0 => self.names.get(0, sym).ty, r => r } }

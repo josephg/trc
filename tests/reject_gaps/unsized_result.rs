@@ -16,4 +16,10 @@ fn take<F: Fn() -> dyn ToString>(_: F) {}
 fn give(f: fn() -> dyn ToString) {
     take(f); //~ ERROR
 }
+struct Tail([i32]);
+struct Any<X: ?Sized>(X);
+fn makers() {
+    let _: fn(_) -> Tail = Tail; //~ ERROR
+    Any as fn(str) -> Any<str>; //~ ERROR
+}
 fn main() {}

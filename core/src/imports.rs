@@ -123,7 +123,7 @@ fn find(g: &G, im: &Import, strict: bool, last: &mut ((u32, u32), Def)) -> [Seen
         return [(if dk(r) == d::ALIAS { alias_target(g, r) } else { r }, 0), (0, 0)];
     }
     // `extern crate` means no name in the root.
-    if im.flags & XCRATE != 0 && g.e15.1 { let x = g.outside(m, im.sym); if x != 0 { return [(x, 0), (0, 0)]; } }
+    if im.flags & XCRATE != 0 && (g.e15.1 || im.sym == s::ALLOC) { let x = g.krate(m, im.sym); if x != 0 { return [(x, 0), (0, 0)]; } }
     if last.0 != (im.module, im.up) { *last = ((im.module, im.up), path(g, im.module, im.up, strict)); }
     let x = last.1;
     if x == 0 || x == WAIT { return [(x, 0); 2]; }
