@@ -94,6 +94,27 @@ impl Inside {
         LAYING.with_borrow_mut(|l| if l.len() > 200 || l.contains(&t) { fail(a.tok, format!("recursive type `{}` has infinite size", g.name(a.name))) } else { l.push(t) });
         Inside
     }
+    /// The same for a closure or the body of an `async`. `G::endless` finds the circles that are there whatever the parameters of the fns are, but not all others.
+    fn closure(g: &G, t: Ty) -> Self {
+        let circle = LAYING.with_borrow(|l| if l.len() > 200 { Some(l.clone()) } else { l.iter().position(|x| *x == t).map(|i| l[i..].to_vec()) });
+        if let Some(l) = circle { endless_closure(g, &l); }
+        LAYING.with_borrow_mut(|l| l.push(t));
+        Inside
+    }
+}
+/// The types in `circle` consist of each other. The error is for one without parameters, if there is any: with other arguments the rest may well end.
+#[cold]
+#[inline(never)]
+fn endless_closure(g: &G, circle: &[Ty]) -> ! {
+    let all: Vec<(u32, Ty)> = circle.iter().filter_map(|t| match g.tys[(*t & BASE) as usize] { Tk::Closure(c, a) => Some((c, a)), _ => None }).collect();
+    let is_coro = |c: u32| g.clos[c as usize].kind == CORO;
+    let plain = |x: &&(u32, Ty)| is_coro(x.0) && g.tuple_of(x.1).is_empty();
+    let c = all.iter().find(plain).or(all.iter().find(|x| is_coro(x.0))).unwrap_or(&all[0]).0;
+    let c = &g.clos[c as usize];
+    if c.kind != CORO { fail(c.tok, "cannot resolve opaque type"); }
+    let f = c.own;
+    let of_fn = f != NOWN && g.fns[f as usize].asyn && c.tok <= g.fns[f as usize].body;
+    fail(c.tok, format!("recursion in an async {} requires boxing", if of_fn { "fn" } else { "block" }))
 }
 impl Drop for Inside { fn drop(&mut self) { LAYING.with_borrow_mut(|l| l.pop()); } }
 
@@ -2030,6 +2051,7 @@ impl G {
             Tk::FnDef(..) => Layout { size: 0, lg: 0, kind: 0 },
             // What only one state needs is behind the rest and shares its room with that of others.
             Tk::Closure(c, a) if self.clos[c as usize].kind == CORO => {
+                let _in = Inside::closure(self, ty);
                 let c = &self.clos[c as usize];
                 let a = self.tuple_of(a);
                 let p: Vec<Part> = self.tylist.slice(c.caps as usize, c.ncaps as usize).iter().map(|t| self.part(self.subst(*t, a))).collect();
@@ -2051,6 +2073,7 @@ impl G {
                 self.lay_ok(up(size, align), align)
             }
             Tk::Closure(c, a) => {
+                let _in = Inside::closure(self, ty);
                 let c = &self.clos[c as usize];
                 let a = self.tuple_of(a);
                 let p: Vec<Part> = self.tylist.slice(c.caps as usize, c.ncaps as usize).iter().map(|t| self.part(self.subst(*t, a))).collect();
