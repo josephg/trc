@@ -449,20 +449,6 @@ impl Fx<'_> {
         if mods(t) != 0 && self.der(t).0 == MUTREF && self.deref_ty(t).1 == self.deref_ty(w).1 { self.tl_deref(t); } else if mods(t) != 0 { return; }
         self.tl.take_as(if m { Mut } else { Ref });
     }
-    /// What must change is of type `to`, on the way from a value of type `was`. Is there a `&` on it?
-    fn tl_behind(&mut self, was: Ty, to: Ty) {
-        let to = self.sh(to);
-        let mut t = self.sh(was);
-        while mods(t) != 0 && t != to {
-            let on = self.deref_ty(t).1;
-            if self.der(t).0 == REF {
-                self.tl.temp(self.p, t);
-                self.tl.go(El::Deref, on);
-                return self.tl.take_as(Mut);
-            }
-            t = self.sh(on);
-        }
-    }
     /// The operand, a value of type `was`, was followed to one of type `to`, for which a method is looked for once more.
     #[cold]
     #[inline(never)]
