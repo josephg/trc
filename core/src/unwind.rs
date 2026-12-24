@@ -39,6 +39,13 @@ pub struct Unw { pub frs: Vec<Fr>, pub rows: Vec<u8>, pub rel: Vec<(u32, u32)> }
 impl Unw {
     /// From an image.
     pub fn lent(r: &crate::pre::Raw) -> Unw { use crate::pre::{lent, list}; Unw { frs: lent(list(r.unw[0])), rows: lent(r.unw[1]), rel: lent(list(r.unw[2])) } }
+    /// Appends those of another, whose code begins at `at` now.
+    pub fn absorb(&mut self, o: Unw, at: u32) {
+        let (rows, rel) = (self.rows.len() as u32, self.rel.len() as u32);
+        self.frs.extend(o.frs.into_iter().map(|f| Fr { at: f.at + at, rows: if f.rows == NONE { NONE } else { f.rows + rows }, rel: f.rel + rel, ..f }));
+        self.rel.extend(o.rel.into_iter().map(|(p, t)| (p + rows, t)));
+        self.rows.extend(o.rows);
+    }
     #[inline]
     pub fn note(&mut self, at: u32, word: u32) { if word != NONE { self.frs.push(Fr { at, word, rows: NONE, rel: self.rel.len() as u32 }); } }
     /// What is due in the code that `note` has got last, which begins at `at`: from each offset on that step, or `NONE`. Gives if there is anything.

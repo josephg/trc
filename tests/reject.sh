@@ -11,6 +11,12 @@ one() { [ -d "$1" ] && set -- "$1/main.rs"; d=$(mktemp -d); trap 'rm -rf "$d"' E
     case "$r $e" in "1 error: internal"*|"1 error: unsupported"*) echo "FAIL $1: $e"; exit;; "1 error: "*) ;; *) echo "FAIL $1: exit $r $e"; exit;; esac
     # The same errors with any number of threads
     [ $j = 1 ] && first=$e; [ "$e" = "$first" ] || { echo "FAIL $1: with -j $j not as with -j 1: $e"; exit; }; done
+  # `//~ ERROR` marks the lines where the error may be told, if the test is about that.
+  lines=$(grep -n '//~ ERROR' "$1" | cut -d: -f1)
+  if [ "$lines" ]; then
+    told=$(sed -n 's/^ --> .*:\([0-9]*\):[0-9]*$/\1/p' <<<"$e" | head -1)
+    grep -qx "$told" <<<"$lines" || { echo "FAIL $1: the error is told in line $told"; exit; }
+  fi
   echo "ok $1: $(head -1 <<<"$e")"; }
 export -f one
 printf '%s\n' "$@" | xargs -P ${JOBS:-4} -I{} bash -c 'one {}' | sort

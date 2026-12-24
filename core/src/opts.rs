@@ -66,7 +66,7 @@ const CODEGEN: &str = "borrowck opt ar code-model codegen-units collapse-macro-d
     linker-features linker-flavor linker-plugin-lto llvm-args lto metadata no-prepopulate-passes no-redzone no-stack-check no-vectorize-loops no-vectorize-slp opt-level overflow-checks panic \
     passes prefer-dynamic profile-generate profile-sample-use profile-use relocation-model relro-level remark rpath save-temps soft-float split-debuginfo strip symbol-mangling-version \
     target-cpu target-feature unsafe-allow-abi-mismatch";
-const USAGE: &str = "usage: derust INPUT.rs [-o OUTPUT] [--crate-type bin|lib] [--crate-name NAME] [--extern NAME=FILE] [--edition YEAR] [--target T] [--cfg X] [--emit link,metadata,dep-info] [--out-dir DIR] [-C metadata=X] [-C extra-filename=X] [-O | -C opt-level=N] [-C opt=+NAME,-NAME] [-C overflow-checks=on|off] [-C debug-assertions=on|off] [-C panic=abort|unwind|immediate-abort] [--test] [--print X] [--std own|real] [--rust-src DIR] [--image FILE] [-j N] [--dep-info FILE] [--reproducible] [--no-panic-messages] [--no-precompiled] [--time]";
+const USAGE: &str = "usage: derust INPUT.rs [-o OUTPUT] [--crate-type bin|lib] [--crate-name NAME] [--extern NAME=FILE] [--edition YEAR] [--target T] [--cfg X] [--emit link,metadata,dep-info] [--out-dir DIR] [-C metadata=X] [-C extra-filename=X] [-O | -C opt-level=N] [-C opt=+NAME,-NAME] [-C overflow-checks=on|off] [-C debug-assertions=on|off] [-C panic=abort|unwind|immediate-abort] [--test] [--print X] [--std own|real] [--rust-src DIR] [--make-std [TARGET..]] [--licenses] [--image FILE] [-j N] [--dep-info FILE] [--reproducible] [--no-panic-messages] [--no-precompiled] [--time]";
 /// Pretend to be this rustc.
 const VERSION: &str = "1.100.0";
 
@@ -145,7 +145,7 @@ pub fn parse(args: &[String]) -> Opts {
         if a.starts_with("--") {
             let (n, v) = a.split_once('=').map_or((a, None), |(n, v)| (n, Some(v)));
             match n {
-                "--time" | "--map" | "--library" | "--routines" | "--reproducible" | "--no-panic-messages" | "--no-precompiled" | "--no-checks" | "--core" | "--no-core" | "--verbose" | "--version" | "--help" | "--test" | "--warnings" => l.push((n, "")),
+                "--time" | "--map" | "--library" | "--routines" | "--reproducible" | "--no-panic-messages" | "--no-precompiled" | "--no-checks" | "--make-std" | "--licenses" | "--core" | "--no-core" | "--verbose" | "--version" | "--help" | "--test" | "--warnings" => l.push((n, "")),
                 "--target" | "--cfg" | "--check-cfg" | "--dep-info" | "--reps" | "--crate-type" | "--crate-name" | "--extern" | "--edition" | "--emit" | "--out-dir" | "--codegen" | "--print" | "--error-format" | "--json" | "--cap-lints" | "--color" | "--diagnostic-width" | "--remap-path-prefix" | "--remap-path-scope" | "--image" | "--std" | "--rust-src"
                     | "--warn" | "--allow" | "--deny" | "--forbid" | "--force-warn" => l.push((if n == "--codegen" { "-C" } else { n }, v.unwrap_or_else(value))),
                 _ => bad(format!("unknown option `{a}`\n{USAGE}")),
@@ -170,11 +170,17 @@ pub fn parse(args: &[String]) -> Opts {
         if has("-v") || has("--verbose") { println!("binary: rustc\ncommit-hash: {:016x}\ncommit-date: unknown\nhost: {}\nrelease: {VERSION}", crate::image::ID, target::host().name); }
         std::process::exit(0);
     }
+    if has("--licenses") { use std::io::Write; let _ = std::io::stdout().write_all(&crate::realstd::licenses()); std::process::exit(0); }
     let target = last("--target").map_or(target::host(), |t| target::find(t).unwrap_or_else(|| bad(format!("unknown target `{t}`; known: {}", target::TARGETS.map(|t| t.name).join(", ")))));
     if let Some(f) = last("--error-format") { if f.starts_with("json") { let _ = JSON.set(all("--json").iter().any(|x| x.split(',').any(|x| x == "artifacts"))); } }
     let _ = crate::attrform::FORBID.set(l.iter().filter(|x| matches!(x.0, "-F" | "--forbid")).flat_map(|x| x.1.split(',')).map(|x| x.replace('-', "_")).collect());
     let _ = crate::lint::SAID.set(crate::lint::Said::new(&l));
     if !has("--library") { for c in all("--cfg") { if let Some(m) = crate::lint::own_cfg(c) { bad(m); } } }
+    if has("--make-std") {
+        let l: Vec<_> = if free.is_empty() { vec![target] } else { free.iter().map(|t| target::find(t).unwrap_or_else(|| bad(format!("unknown target `{t}`")))).collect() };
+        if let Err(e) = crate::realstd::make_all(&l, last("--rust-src")) { error(&e, ""); std::process::exit(1) }
+        std::process::exit(0);
+    }
     let codegen = |n: &str| all("-C").iter().rev().find_map(|x| x.split_once('=').filter(|x| x.0 == n).map(|x| x.1.to_string())).unwrap_or_default();
     let wish: Vec<&str> = all("-C").iter().filter_map(|x| x.strip_prefix("target-feature=")).collect();
     let features = crate::features::chosen(target.arch, target.base, &codegen("target-cpu"), &wish).unwrap_or_else(|e| bad(e));
@@ -228,7 +234,7 @@ pub fn parse(args: &[String]) -> Opts {
     let stem = format!("{dir}{}{name}{extra}", if lib || procmac && !test { "lib" } else { "" });
     crate::INSIDE.store(has("--library"), std::sync::atomic::Ordering::Relaxed);
     let _ = OFF.set(if last("--cap-lints").is_some_and(|x| matches!(x, "allow" | "warn")) { vec!["*".into()] } else { l.iter().filter(|x| matches!(x.0, "-A" | "-W" | "--allow" | "--warn" | "--force-warn")).map(|x| x.1.replace('-', "_")).collect() });
-    if let (true, Some(d)) = (has("--library"), last("--rust-src")) { crate::realstd::overlay(d, target); }
+    if let (true, Some(d)) = (has("--library"), last("--rust-src")) { crate::realstd::overlay(d, target, &name); }
     let mut o = Opts {
         features,
         bck: if has("--library") { 0 } else { match codegen("borrowck").as_str() { "" | "yes" | "on" => crate::fx::borrowck::CHECK, "no" | "off" => 0, "show" => crate::fx::borrowck::SHOW, v => bad(format!("`-C borrowck={v}`: yes, no or show")) } },

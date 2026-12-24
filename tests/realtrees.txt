@@ -23,7 +23,7 @@ borsh 1.6.1 ok
 brotli 7.0.0 ok
 brotli-decompressor 4.0.2 ok
 bstr 1.12.1 ok
-bytemuck_derive 1.12.1 no
+bytemuck_derive 1.12.1 ok
 capstone-sys 0.18.0 ok
 castaway 0.2.4 ok
 cc 1.13.0 ok

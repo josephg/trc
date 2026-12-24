@@ -12,7 +12,7 @@ pub(super) const DONE: u8 = 0; const GIVE: u8 = 1; const WAIT: u8 = 2; const STO
 fn operands(x: &mut Inst, extra: &mut [u32], f: &mut dyn FnMut(&mut Ref)) {
     match x.op {
         op::MUL..=op::GE | op::UMULH | op::ROR | op::CHKIDX..=op::CHKNE | op::ASTORE..=op::AMIN | op::ELEM | op::PICK | op::STORE => { f(&mut x.a); f(&mut x.b); }
-        op::NEG | op::NOT | op::WNEG | op::CAST | op::LOAD | op::PADD | op::FIELD | op::UN | op::BITS | op::ALOAD | op::BRT | op::BRF | op::ISVAR | op::DISC | op::SETVAR | op::DROP => f(&mut x.a),
+        op::NEG | op::NOT | op::WNEG | op::CAST | op::LOAD | op::PADD | op::FIELD | op::UN | op::BITS | op::ALOAD | op::BRT | op::BRF | op::ISVAR | op::DISC | op::SETVAR | op::DROP | op::HIDE => f(&mut x.a),
         op::RET | op::RETG => { if x.a != NOREF { f(&mut x.a); } if x.b != NOREF { f(&mut x.b); } }
         op::SET => f(&mut x.b),
         op::COPY | op::FILL => { let e = &mut extra[x.a as usize..]; f(&mut e[0]); f(&mut e[2]); }
@@ -127,6 +127,8 @@ impl Fx<'_> {
             let ends = kind == GENR || kind == AGEN;
             if ends { s.coro.none = s.label(); s.b.labels[s.coro.none as usize].refs = 1; }
             let e = if asy.is_none() && kind < COR { s.block(out, ND) } else { s.coro.end = s.expr_end(); s.d.tail = s.due() as u32; s.term(NONE); s.expr(out, ND) };
+            // As in `closure_with`: the target of the jump is not dead.
+            let e = if let J(..) = e.v() { s.rv(e) } else { e };
             if !s.dead { s.ret_(e); } else { s.coerce(e, out); }
             if ends { let l = s.coro.none; s.bind(l); let div = s.div; s.unowing(|s| s.ready(STOP, None)); (s.dead, s.div) = (true, div); }
             Self::never()

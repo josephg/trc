@@ -6,8 +6,6 @@ import argparse, os, random, subprocess, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor
 ap = argparse.ArgumentParser(description=__doc__); ap.add_argument('cc'); ap.add_argument('-n', type=int, default=8); ap.add_argument('-s', type=int, default=1); ap.add_argument('-j', type=int, default=2)
 ap.add_argument('-r', type=int, default=12); ap.add_argument('--tmp', default=''); ap.add_argument('--cc-args', default='--std real'); a = ap.parse_args()
-if '--std real' in a.cc_args and '--rust-src' not in a.cc_args and os.path.isdir(os.environ.get('RUST_SRC', '') + '/library'):
-    a.cc_args += ' --rust-src ' + os.environ['RUST_SRC']
 D = a.tmp or tempfile.mkdtemp(); os.makedirs(D, exist_ok=True)
 # Each is the body of a fn that gives what is printed; T threads, K rounds, P: every how many rounds one panics (0: never), C a small number.
 PARTS = {
