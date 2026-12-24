@@ -34,7 +34,7 @@ pub struct Opts {
     /// `--remap-path-prefix` where its scope covers what programs see: `file!()` and the places of panics.
     pub remap: Vec<(String, String)>, /** See `named`. */ pub symbols: bool,
     /// Files to write; none if empty.
-    pub bin: String, pub rlib: String, pub rmeta: String, pub dep: String,
+    pub bin: String, pub rlib: String, pub rmeta: String, pub dep: String, /** `--emit llvm-ir`: see `outputs`. */ pub ll: String,
     /// See `opt.rs`.
     pub opt: crate::opt::Opt,
     /// Are bodies of the library made with the optimisations of `-O`, as they are in its image? Not with `-C opt=`, which counts for all.
@@ -61,7 +61,7 @@ pub fn tell(level: &str, msg: &str, at: &str) {
 pub fn wrote(file: &str, what: &str) { if JSON.get() == Some(&true) { eprintln!("{{\"$message_type\":\"artifact\",\"artifact\":{},\"emit\":\"{what}\"}}", json(file)); } }
 impl Opts {
     /// For a library that the compiler needs itself.
-    pub fn none(target: &'static Target) -> Opts { Opts { input: String::new(), target, features: target.has(), opt: crate::opt::Opt::level(false), bck: 0, libopt: true, pre: true, bare: false, layout: None, threads: 0, crowds: (crate::crowd::CROWD, crate::crowd::CROWD), time: false, cdylib: false, procmac: false, map: false, loud: false, unwind: false, aborts: false, symbols: false, remap: vec![], repro: false, reps: 1, routines: false, cfgs: vec![], asserts: true, test: false, name: String::new(), lib: true, edition: "2021".into(), metadata: String::new(), externs: vec![], libs: vec![], base: None, core: false, bin: String::new(), rlib: String::new(), rmeta: String::new(), dep: String::new(), dir: String::new(), about: String::new() } }
+    pub fn none(target: &'static Target) -> Opts { Opts { input: String::new(), target, features: target.has(), opt: crate::opt::Opt::level(false), bck: 0, libopt: true, pre: true, bare: false, layout: None, threads: 0, crowds: (crate::crowd::CROWD, crate::crowd::CROWD), time: false, cdylib: false, procmac: false, map: false, loud: false, unwind: false, aborts: false, symbols: false, remap: vec![], repro: false, reps: 1, routines: false, cfgs: vec![], asserts: true, test: false, name: String::new(), lib: true, edition: "2021".into(), metadata: String::new(), externs: vec![], libs: vec![], base: None, core: false, bin: String::new(), rlib: String::new(), rmeta: String::new(), dep: String::new(), dir: String::new(), ll: String::new(), about: String::new() } }
 }
 /// Where files go that have no name of their own: the directory, the name of the crate for metadata, and what others are named after.
 struct Files { dir: PathBuf, krate: String, stem: String, extra: String }
@@ -91,7 +91,7 @@ impl Files {
 /// The source is not written over, and a directory is not in the way.
 fn harmless(o: &Opts) {
     use std::os::unix::fs::MetadataExt;
-    for f in [&o.bin, &o.rlib, &o.rmeta, &o.dep] {
+    for f in [&o.bin, &o.rlib, &o.rmeta, &o.dep, &o.ll] {
         let Ok(m) = std::fs::metadata(f) else { continue };
         let same = || std::fs::metadata(&o.input).is_ok_and(|i| (i.dev(), i.ino()) == (m.dev(), m.ino())) && std::fs::canonicalize(f).ok() == std::fs::canonicalize(&o.input).ok();
         let what = if m.is_dir() { format!("the generated executable for the input file \"{}\" conflicts with the existing directory \"{f}\"", o.input) } else if same() { format!("the input file \"{}\" would be overwritten by the generated executable", o.input) } else { continue };
@@ -306,7 +306,7 @@ pub fn parse(args: &[String]) -> Opts {
         remap: { let l: Vec<(String, String)> = all("--remap-path-prefix").iter().map(|x| x.rsplit_once('=').map(|(a, b)| (a.into(), b.into())).unwrap_or_else(|| bad("`--remap-path-prefix` must contain `=` between FROM and TO".into()))).collect(); if last("--remap-path-scope").is_some_and(|s| !s.split(',').any(|x| matches!(x, "macro" | "object" | "all"))) { vec![] } else { l } }, threads: last("-j").map_or(0, |n| n.parse().unwrap_or_else(|_| bad("-j needs a number".into()))), reps: last("--reps").map_or(1, |n| n.parse().unwrap_or_else(|_| bad("--reps needs a number".into()))),
         asserts, test, crowds: (limit("crowd-items"), limit("crowd-impls")), layout, cfgs: all("--cfg").iter().map(|x| x.to_string()).chain(test.then(|| "test".into())).collect(), edition: last("--edition").unwrap_or("2021").into(), metadata: codegen("metadata"), lib, cdylib, procmac, base: last("--image").filter(|x| *x != "none").map(|x| x.into()),
         core: !(has("--no-core") || has("--routines") || last("--image") == Some("none") || lib && name == "core"),
-        externs: vec![], libs: vec![], bin: String::new(), rlib: String::new(), rmeta: String::new(), dep: last("--dep-info").unwrap_or("").into(), dir: String::new(), about: String::new(), name,
+        externs: vec![], libs: vec![], bin: String::new(), rlib: String::new(), rmeta: String::new(), dep: last("--dep-info").unwrap_or("").into(), dir: String::new(), ll: String::new(), about: String::new(), name,
     };
     if !matches!(o.edition.as_str(), "2015" | "2018" | "2021" | "2024") { bad(format!("unknown edition `{}`", o.edition)); }
     *crate::image::DIRS.lock().unwrap() = all("-L").iter().map(|d| d.split_once('=').map_or(*d, |d| d.1).to_string()).collect();
@@ -344,6 +344,7 @@ pub fn parse(args: &[String]) -> Opts {
             "link" => o.bin = given.unwrap_or_else(|| files.of(if cdylib { "cdylib" } else if procmac && !test { "proc-macro" } else { "bin" }, target, &o.name)),
             "metadata" => o.rmeta = given.unwrap_or_else(|| files.path(&format!("lib{}{extra}.rmeta", files.krate))),
             "dep-info" => o.dep = given.unwrap_or_else(|| files.with("d")),
+            "llvm-ir" => o.ll = given.unwrap_or_else(|| files.with("ll")),
             _ => bad(format!("`--emit {e}` is not supported")),
         }
     }

@@ -12,6 +12,10 @@ pub fn seven(_: TokenStream) -> TokenStream { "7".parse().unwrap() }
 pub fn make(i: TokenStream) -> TokenStream { format!("pub struct {i}(pub u32);").parse().unwrap() }
 #[proc_macro_attribute]
 pub fn same(_: TokenStream, i: TokenStream) -> TokenStream { i }
+#[proc_macro]
+pub fn back(i: TokenStream) -> TokenStream { i }
+#[proc_macro]
+pub fn twice(i: TokenStream) -> TokenStream { let mut o = i.clone(); o.extend(TokenStream::from(TokenTree::from(Punct::new('+', Spacing::Alone)))); o.extend(i); o }
 //@ n.rs
 extern crate proc_macro;
 use proc_macro::*;
@@ -33,6 +37,11 @@ pub mod inner { pub use m::*; }
 m::make!(Made);
 extern crate self as base;
 #[derive(Name)] pub struct Here;
+// Bodies that are read again where they are used.
+pub fn given<T>(x: T) -> T { m::back!(x) }
+#[inline] pub fn doubled(x: u32) -> u32 { let y = m::twice! { x }; #[derive(m::Name)] struct Inner; y + <Inner as Name>::len() as u32 }
+macro_rules! sum { ($x:expr) => { m::twice!(m::back!($x)) } }
+pub fn summed<T: Copy + core::ops::Add<Output = T>>(x: T) -> T { sum!(x) + { m::make!(L); let _ = L(1); x } }
 //@ other.rs: n
 pub use n::*;
 #[macro_export] macro_rules! eight { () => { $crate::seven! {} } }
@@ -67,5 +76,6 @@ fn main() {
     s(["zero", "one", "two", "three"][Mine::len() - Third(1).0 as usize]); let _ = base::Made(3);
     for d in D::DOCS { s(d); }
     #[derive(Name)] struct InFn; s(InFn::NAME);
+    let l = ["six", "seven", "eight", "nine"]; s(l[base::given(1)]); s(base::given("given")); s(l[base::doubled(1) as usize - 7]); s(l[base::summed(1) as usize - 1]); s(l[(|| base::summed(1u8))() as usize - 3]);
     { use other::seven; s(["six", "seven", "eight"][seven!() - 6]); }
 }

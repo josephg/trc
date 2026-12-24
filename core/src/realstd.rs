@@ -134,8 +134,13 @@ fn clean(p: &Path) -> PathBuf {
 }
 /// Stands for the directory with the text in the compiler. It is what rustc calls that of its own library, so names of files are right without more.
 fn own() -> PathBuf { format!("/rustc/{}", head().1).into() }
-/// The text of the file `p`, if it is in the compiler or the patch has something about it.
+/// The text of the file `p`, if it is in the compiler, or the patch has something about it, or it is `-`, the standard input.
 pub fn patched(p: &str) -> Option<std::io::Result<&'static [u8]>> {
+    // It is read once: another start from the beginning must find it, too.
+    if p == "-" {
+        static TEXT: OnceLock<Vec<u8>> = OnceLock::new();
+        return Some(Ok(TEXT.get_or_init(|| { let mut t = vec![]; let _ = std::io::Read::read_to_end(&mut std::io::stdin(), &mut t); t })));
+    }
     let (dir, m, texts) = OVER.get()?;
     let p = clean(Path::new(p));
     let name = p.strip_prefix(dir).ok()?.to_str()?;
@@ -267,8 +272,12 @@ pub fn mended<'a>(on: impl Iterator<Item = &'a str>) -> bool {
     let Some(from) = FROM.get() else { return false };
     let ours: Vec<&str> = on.filter(|p| Path::new(p).parent().and_then(|d| d.file_name()?.to_str()).is_some_and(|d| d.starts_with(NAME)) && Path::new(p).file_name().and_then(|n| n.to_str()).is_some_and(is_image)).collect();
     let Some(first) = ours.first() else { return false };
-    if TRIES.fetch_add(1, std::sync::atomic::Ordering::Relaxed) == 3 { return false; }
+    let tried = TRIES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    if tried == 3 { return false; }
     let d = Path::new(first).parent().unwrap();
+    crate::image::forget();
+    // Mostly it is a crate of the user's that is damaged: then nobody has to wait for the lock, and one more try is enough.
+    if ours.iter().all(|p| crate::image::open(p, from.0).is_ok()) { return tried == 0; }
     crate::image::forget();
     { let Ok(_lock) = locked(d) else { return false }; weeded(d, from.0); }
     crate::image::forget();

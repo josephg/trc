@@ -12,6 +12,9 @@ echo 'pub fn f() {}' > $T/l.rs; for i in 1 2 3 4 5; do $cc --crate-type lib --cr
 sleep 1; sed 's/x \* 10/x * 100/' a/src/m.rs > $T/m && cp $T/m a/src/m.rs; c build || bad "after a change"
 [ "$(grep -c Compiling $T/log)" = 3 ] || bad "a change must make 3 crates new"; [ "$($T/target/debug/app | tr '\n' ' ')" = "300 5 100 " ] || bad "output after a change"
 c check || bad check; c run --release || bad "run --release"; grep -q '^300$' $T/log || bad "output of run --release"
+# As `autocfg` tries things: without a real result, but it must tell what does not compile.
+mkdir $T/probe; probe() { echo "$1" | $cc --crate-name p --crate-type=lib --out-dir $T/probe --emit=llvm-ir - 2> $T/log; }
+probe 'pub fn p() { let _ = 1u8.count_ones(); }' && [ -s $T/probe/p.ll ] || bad "a probe"; probe 'pub type P = u7;' && bad "a probe that fails"
 # `cargo test`: two pass, then one fails.
 echo '#[cfg(test)] mod t { use super::*; #[test] fn one() { m::say(1); } #[test] #[should_panic(expected = "text")] fn two() { panic!("some text") } }' >> a/src/lib.rs
 c test -p a --lib || bad test; grep -q '^test t::one ... ok' $T/log && grep -q '^test t::two - should panic ... ok' $T/log && grep -q '^test result: ok. 2 passed; 0 failed' $T/log || bad "output of test"

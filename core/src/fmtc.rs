@@ -444,9 +444,40 @@ impl Fx<'_> {
         // An enum without variants.
         if !self.dead { self.raw(op::TRAP, 0, 0, 0, 0); self.dead = true; }
     }
+    /// Calls the fns in statics like `#[link_section = ".init_array"] static F: extern "C" fn() = f;` with what the program is called with. The loader would do so, but then each format of programs would need such a table.
+    #[cold]
+    fn before_main(&mut self, args: &[E]) {
+        let g = self.g;
+        let mut l: Vec<_> = g.firsts.lock().unwrap().iter().filter(|x| x.1 >= crate::attr::FIRST).copied().collect();
+        // A linker takes those of the program first, then those of what it stands on.
+        l.sort_by_key(|x| (x.1, std::cmp::Reverse(g.crate_of(g.consts[x.0 as usize].module)), x.0));
+        for (c, _) in l {
+            let c = c as usize;
+            let k = &g.consts[c];
+            if mods(k.ty) == 0 && g.hasp(k.ty) || g.layout(k.ty).size % 8 != 0 { fail(k.tok, "unsupported: a static of this type with code that runs before `main`"); }
+            let u = std::mem::replace(&mut self.uns, true);
+            let (L(p, o) | M(p, o)) = self.const_place(c).v() else { continue };
+            self.uns = u;
+            // One fn pointer, or an array of them.
+            let mut sig: Vec<Ty> = args.iter().map(|a| a.ty()).collect();
+            sig.extend([t::UNIT, t::CABI]);
+            let ty = g.intern(Tk::FnPtr(g.intern_tuple(&sig)));
+            for i in 0..g.layout(k.ty).size / 8 {
+                let base = self.args.len();
+                let f = self.load(ty, p, o + 8 * i as u32);
+                self.push_arg(E::new(ty, S(f)));
+                for a in args { let a = self.pre(*a); self.push_arg(a); }
+                let a = self.b.gargs.len() as u32;
+                self.b.gargs.push(ty);
+                self.b.gcalls.push((FPTR, a, 1));
+                self.emit_call(GENF | (self.b.gcalls.len() as u32 - 1), t::UNIT, base, ND, 1);
+            }
+        }
+    }
     /// The body of the fn that calls `main`: `__program_begin(); ExitCode::end(main())`, or without `end` if that has no result.
     pub(super) fn start(&mut self, args: &[E]) {
         let g = self.g;
+        if !g.firsts.lock().unwrap().is_empty() { self.before_main(args); }
         // `main` may be one of another crate.
         let f = (0..*g.start as usize).rev().find(|f| g.fns[*f].sig == g.fns[*g.start as usize].sig).unwrap();
         let base = self.args.len();
@@ -475,6 +506,7 @@ impl Fx<'_> {
     /// The program of `--test`: see core's `testing`.
     pub(super) fn tests(&mut self, args: &[E]) {
         let g = self.g;
+        if !g.firsts.lock().unwrap().is_empty() { self.before_main(args); }
         let l = g.test_fns();
         let base = self.args.len();
         if let Some(r) = g.real_std("rt", "lang_start", 1) { return self.real_tests(&l, args, di(r)); }
@@ -529,6 +561,7 @@ impl Fx<'_> {
     }
     /// The program of a crate of macros: see `lib/pm_main.rs`.
     pub(super) fn macros(&mut self, args: &[E]) {
+        if !self.g.firsts.lock().unwrap().is_empty() { self.before_main(args); }
         let (g, base) = (self.g, self.args.len());
         let m = g.crates.iter().find(|c| c.name == "derust_macros" && c.metadata == "std").map_or(0, |c| c.root);
         let of = |n: &str| di(g.syms.find(n).map_or(0, |n| g.lookup(m, n, 1)));

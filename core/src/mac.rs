@@ -18,6 +18,8 @@ pub const TEXT: usize = 1 << 28;
 /// Expansions within expansions, as many as rustc allows.
 /// In a captured range: its first (last) token is the second (first) half of a `>>`.
 const HALF: u32 = 1 << 31;
+/// With `HALF`: the token is a `>>=`, split into `>`, `>` and `=`, and both of the first are used up here.
+const BOTH: u32 = 1 << 30;
 pub const GLOBAL: u32 = (1 << 26) - 1;
 /// In place of that for a `macro`, plus its module: names in its body mean what they do there.
 pub const HYGIENIC: u32 = 1 << 25;
@@ -31,7 +33,7 @@ pub mod fr {
 /// fails, `?`: depends on what is in it. From rustc 1.100, by experiment.
 const FITS: [&[u8; 15]; 15] = [
     b"yyynennnnnnyynn", b"eyynen?eyyeyynn", b"eyynen?eyyeyynn", b"nnnnnnnnnnnnnnn", b"nnnnynnnnnnyynn", b"nnnnnnnnnnnnnnn", b"eyynenyeyyeyynn", b"nnnnennyeeeeynn",
-    b"nnnnenneyyeeynn", b"nnnnenneyyeeynn", b"nyynenn?yyyyyyn", b"ennnennenneyynn", b"nnnnnnnnnnnnnnn", b"nnnnenn?ee?eyyn", b"nnnnennnnnneyny"];
+    b"nnnnenneyyeeynn", b"nnnnenneyyeeynn", b"nyynenn?yyyyyyn", b"ennnennenneyynn", b"nnnnnnnnnnnnnnn", b"nnnnenn?ee?eyyn", b"nnnnynnnnnnyyny"];
 
 /// One step of a matcher. Repetitions: `Seq`, what is repeated, then `Again` or `Sep`, `After`.
 #[derive(Clone, Copy, Debug)]
@@ -219,6 +221,8 @@ pub struct Shared {
     /// The same of each crate of an image, one after the other: in its text and in expansions.
     pub logs: Phase<Vec<(&'static [(u32, u32)], &'static [(u32, u32)])>>,
     /// Per symbol: does a macro of this name make items? Only used for calls in bodies; empty if there are none.
+    /// Names of macros that make items, or may, which a `pub use a as b` of a crate gave them: each with the root of that crate.
+    pub renamed: Phase<Vec<(u32, u32)>>,
     pub items: Phase<Vec<bool>>, /** Those of `items` that are there only because nothing known defines them. */ pub guess: Phase<Vec<bool>>,
     /// More of them, out of the files that a macro has `mod x;` for. Are there any?
     pub more: std::sync::Mutex<Vec<u32>>, pub grown: std::sync::atomic::AtomicBool,
@@ -234,7 +238,7 @@ pub struct Shared {
 }
 impl Shared {
     /// Text from `text` on, for at most `n` macros and symbols.
-    pub fn new(text: usize, n: usize) -> Self { Shared { last: false.into(), xnext: Alone(AtomicUsize::new(X0 as usize)), xitems: AtomicU32::new(0), top: AtomicU32::new(0), text: Alone(AtomicUsize::new(text)), limit: AtomicU32::new(128), feats: 0.into(), named: Default::default(), decls: Phase::new(false), own: Default::default(), needs: Default::default(), list: VArr::new(n), defs: VArr::new(n), core: Phase::new(false), uses: Phase::new(false), scopes: VArr::new(n), log: Phase::new(vec![]), passed: Default::default(), logs: Phase::new(vec![]), items: Phase::new(vec![]), guess: Phase::new(vec![]), more: Default::default(), grown: false.into(), made: Phase::new(vec![]), procs: Phase::new(false), attrs: Default::default(), helpers: Default::default(), shadow: Phase::new(0), paths: VArr::new(n) } }
+    pub fn new(text: usize, n: usize) -> Self { Shared { renamed: Phase::new(vec![]), last: false.into(), xnext: Alone(AtomicUsize::new(X0 as usize)), xitems: AtomicU32::new(0), top: AtomicU32::new(0), text: Alone(AtomicUsize::new(text)), limit: AtomicU32::new(128), feats: 0.into(), named: Default::default(), decls: Phase::new(false), own: Default::default(), needs: Default::default(), list: VArr::new(n), defs: VArr::new(n), core: Phase::new(false), uses: Phase::new(false), scopes: VArr::new(n), log: Phase::new(vec![]), passed: Default::default(), logs: Phase::new(vec![]), items: Phase::new(vec![]), guess: Phase::new(vec![]), more: Default::default(), grown: false.into(), made: Phase::new(vec![]), procs: Phase::new(false), attrs: Default::default(), helpers: Default::default(), shadow: Phase::new(0), paths: VArr::new(n) } }
     /// May a macro called `sym` make items?
     #[inline]
     pub fn makes(&self, sym: u32) -> bool { self.items.get(sym as usize) == Some(&true) || self.grown.load(Relaxed) && self.more.lock().unwrap().contains(&sym) }
@@ -322,6 +326,8 @@ struct Skim<'g, const DEEP: bool> { g: &'g G, half: bool /* the first `>` of the
 fn skim(g: &G) -> Skim<'_, false> { Skim { g, half: false, eq: false, halfo: false, cmp: false, groups: 0 } }
 impl<const DEEP: bool> Skim<'_, DEEP> {
     #[inline]
+    /// What of the token at the cursor is used up, for a captured range.
+    fn used(&self) -> u32 { if self.eq { HALF | BOTH } else if self.half { HALF } else { 0 } }
     fn t(&self, q: u32) -> u32 { let t = self.g.tok(q); if t == k::SHR && self.half { k::GT } else if t == k::SHL && self.halfo { k::LT } else if self.half && matches!(t, k::GE | k::SHREQ) { if t == k::GE || self.eq { k::EQ } else { k::GE } } else { t } }
     fn group(&self, q: u32) -> u32 { q + (self.g.tok(q) >> 6) + 1 }
     /// The same; `DEEP`: looks into it.
@@ -608,7 +614,7 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
                 // A const, static, type, use or struct ends with `;`, the others (and structs too) with a block.
                 let semi = matches!(t >> 6, s::USE | s::STATIC | s::TYPE) || t == kw(s::CONST) && !matches!(u, x if x == kw(s::FN) || x == kw(s::UNSAFE) || x == kw(s::EXTERN) || x == kw(s::TRAIT) || x == kw(s::IMPL) || x == tok(k::IDENT, s::AUTO));
                 loop {
-                    match self.t(q) & 63 { k::SEMI => return Some(q + 1), k::LC if !semi && d <= 0 => return Some(self.group(q)), k::LT => { d += 1; q += 1 } k::SHL => { d += 2; q += 1 } k::GT => { d -= 1; q += 1 } k::GE if d > 0 => { d -= 1; q += 1 } k::SHREQ if d > 0 => { d -= 2; q += 1 } k::SHR => { d -= 2; q += 1 } k::LP | k::LB | k::LC | k::NTO => q = self.group(q), k::EOF | k::RP | k::RB | k::RC => fail(q, "unexpected end of an item"), _ => q += 1 }
+                    match self.t(q) & 63 { k::SEMI => return Some(q + 1), k::LC if !semi && d <= 0 => return Some(self.group(q)), k::NTO if !semi && d <= 0 && self.nt(q) == fr::BLOCK => return Some(self.group(q)), k::LT => { d += 1; q += 1 } k::SHL => { d += 2; q += 1 } k::GT => { d -= 1; q += 1 } k::GE if d > 0 => { d -= 1; q += 1 } k::SHREQ if d > 0 => { d -= 2; q += 1 } k::SHR => { d -= 2; q += 1 } k::LP | k::LB | k::LC | k::NTO => q = self.group(q), k::EOF | k::RP | k::RB | k::RC => fail(q, "unexpected end of an item"), _ => q += 1 }
                 }
             }
             _ => None,
@@ -1425,8 +1431,7 @@ impl<'g> X<'g> {
                         Op::Frag(kind, v) if q != e && sk.starts(kind, q) => {
                             let a = q;
                             q = sk.frag(kind, q);
-                            if sk.eq { fail(q, "unsupported: a fragment that ends within a `>>=`"); }
-                            th.ev = self.event(th.ev, v, a, q | if sk.half { HALF } else { 0 });
+                            th.ev = self.event(th.ev, v, a, q | sk.used());
                             if sk.half { th.ip += 1; break; }
                         }
                         Op::Name(x, p) if g.rawed(x, p) == t || same_word(g.rawed(x, p), t) => q += 1,
@@ -1473,10 +1478,9 @@ impl<'g> X<'g> {
                 (0, 1) => {
                     let th = self.bb[0];
                     let Op::Frag(kind, v) = arm.ops[th.ip as usize] else { unreachable!() };
-                    let a = q | if sk.half { HALF } else { 0 };
-                    if sk.half && matches!(kind, fr::TT) { q += 1; sk.half = false; } else { q = sk.frag(kind, q); }
-                            if sk.eq { fail(q, "unsupported: a fragment that ends within a `>>=`"); }
-                    let b = q | if sk.half { HALF } else { 0 };
+                    let a = q | sk.used();
+                    if sk.half && matches!(kind, fr::TT) { q += 1; (sk.half, sk.eq) = (false, false); } else { q = sk.frag(kind, q); }
+                    let b = q | sk.used();
                     let ev = self.event(th.ev, v, a, b);
                     self.cur.push(Th { ip: th.ip + 1, ev });
                 }
@@ -1655,14 +1659,16 @@ impl<'g> X<'g> {
         if s < X0 || self.marks { self.set_all(s, n, |i| std::array::from_fn(|j| s + (i + j) as u32)); } else { self.set_all(s, n, |i| unsafe { (g.side.add(s as usize + i) as *const Block).read_unaligned() }); }
     }
     fn wrapped(&mut self, s: u32, e: u32, kind: u32) { let at = self.pos - self.start; self.own1(k::NTO); self.copy(s, e); self.close(at, tok(k::NTC, kind)); }
+    /// What a fragment that ends within a `>>` has of it.
+    fn ends(&mut self, b: u32) { let e = b & !(HALF | BOTH); let w = self.from(e); for _ in 0..1 + (b & BOTH != 0) as u32 { self.push(k::GT, w); } }
     fn fragment(&mut self, a: u32, b: u32, kind: u32, mode: u32) {
         let g = self.g;
-        let (s, e) = (a & !HALF, b & !HALF);
-        if a & HALF != 0 { let w = self.from(s); return self.push(match g.tok(s) { k::GE => k::EQ, k::SHREQ => k::GE, _ => k::GT }, w); }
+        let (s, e) = (a & !(HALF | BOTH), b & !(HALF | BOTH));
+        if a & HALF != 0 { let w = self.from(s); return self.push(match g.tok(s) { k::GE => k::EQ, k::SHREQ if a & BOTH == 0 => k::GE, k::SHREQ => k::EQ, _ => k::GT }, w); }
         if b & HALF != 0 {
             // It ends in the middle of a `>>`.
-            if mode & INARG != 0 { let at = self.pos - self.start; self.own1(k::NTO); self.copy(s, e); self.own1(k::GT); self.close(at, tok(k::NTC, kind)); }
-            else { if s >= X0 { self.flat(s, e, None); } else { self.copy(s, e); } self.own1(k::GT); }
+            if mode & INARG != 0 { let at = self.pos - self.start; self.own1(k::NTO); self.copy(s, e); self.ends(b); self.close(at, tok(k::NTC, kind)); }
+            else { if s >= X0 { self.flat(s, e, None); } else { self.copy(s, e); } self.ends(b); }
             return;
         }
         let raw = matches!(kind, fr::TT | fr::IDENT | fr::LIFETIME);
@@ -1900,6 +1906,19 @@ impl X<'_> {
         }
         if dk(r) == d::MACRO { Some(g.mac_of(di(r))) } else { None }
     }
+    /// `named` has not found the name at `q`: may an import here give it later, or is it certain that there is none?
+    #[cold]
+    pub fn may_import(&self, q: u32) -> bool {
+        let (g, mut m) = (self.g, self.module);
+        if g.mac.last.load(Relaxed) { return false; }
+        // Before the first ones are entered nobody knows.
+        if g.imports.len() == 0 { return true; }
+        loop {
+            if (0..g.imports.len()).any(|i| g.imports[i].module == m && g.imports[i].name == g.tok(q) >> 6) { return true; }
+            if !g.modules[m as usize].block { return false; }
+            m = g.modules[m as usize].parent;
+        }
+    }
     /// What an argument of `concat_bytes!` at `q` adds to `out`; `inner`: an element of an array in there. Returns the token behind.
     #[cold]
     fn bytes(&mut self, q: u32, inner: bool, out: &mut Vec<u8>) -> u32 {
@@ -2082,6 +2101,8 @@ impl G {
         let (r, v) = self.lookup_vis(x, MACSYM | sym, 0, m);
         // A `use` may still mean the fn or type of that name.
         if !self.sees(v, m) && [0, 1].iter().any(|n| { let (d, v) = self.lookup_vis(x, sym, *n, m); d != 0 && self.sees(v, m) }) { return (0, v); }
+        // An item that waits for its derives may have the name, too.
+        if !self.sees(v, m) && *self.mac.procs && !self.mac.last.load(Relaxed) { return (0, v); }
         if !self.sees(v, m) { fail(q, format!("macro import `{}` is private", self.name(sym))); }
         (r, v)
     }
@@ -2520,6 +2541,8 @@ impl G {
                 if r & CTX == 0 && (r >= X0 || self.tok(r) == t) && (matches!(t & 63, k::INT | k::CHAR | k::BYTE) || t == odd::SUFFIX || t & 63 == k::IDENT && self.src[self.offset(r)..].starts_with(b"r#")) { let a = self.offset(r); o.push_str(&String::from_utf8_lossy(&self.src[a..a + self.raw_len(r)])); } else { o.push_str(&self.tok_text(t)); }
                 // What stands behind it may be from elsewhere: `$a == $b`.
                 joint = !self.spaced(q) && (q < X0 || q + 1 == e || self.sidew(q).wrapping_add(1) == self.sidew(q + 1));
+                // Two parts of one `>>=`.
+                if t == k::GT && q >= X0 && q + 1 < e && r & CTX == 0 && self.sidew(q + 1) == r { joint = true; }
             }
             q = last + 1;
             if q >= e { break; }
