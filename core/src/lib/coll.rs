@@ -137,7 +137,7 @@ pub mod rc {
     use crate::string::String;
     use crate::vec::Vec;
     #[repr(C, align(2))]
-    struct RcInner<#[rustc_assert_variance(covariant)] T: ?Sized> {
+    struct RcInner<T: ?Sized> {
         strong: Cell<usize>,
         weak: Cell<usize>,
         value: T,
