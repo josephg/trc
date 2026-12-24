@@ -113,7 +113,7 @@ impl Fx<'_> {
     #[inline(never)]
     pub(super) fn reset_drops(&mut self) { let y24 = self.dr && self.g.since2024(); let d = &mut self.d; d.y24 = y24; d.sch.truncate(0); d.seen.clear(); d.tops.clear(); d.el.0 = NOREF; d.recs.clear(); d.boxes.clear(); d.held.2 = NOREF; d.kids.clear(); d.at.clear(); d.pend.clear(); d.roots.clear(); d.chains.clear(); d.chain.clear(); d.more.clear(); (d.plain, d.noted, d.moved) = (false, 0, true); d.low = usize::MAX; d.newest = None; d.moves = 0; (d.ext, d.under, d.extm, d.top) = (false, false, false, false); d.tail = u32::MAX; d.test = (0, 0, 0); }
     /// This body may have values that need drop, though others of this crate have none, see `G::mayd`.
-    pub fn drops_on(&mut self) { if !self.bdr { (self.dr, self.bdr) = (true, true); self.reset_drops(); } }
+    pub fn drops_on(&mut self) { if !self.bdr { (self.dr, self.bdr, self.unw) = (true, true, self.g.unwinds); self.reset_drops(); } }
     /// May a value of this type need drop?
     #[inline]
     pub(super) fn nd(&self, t: Ty) -> bool { mods(t) == 0 && t >= t::NPRIM && self.bdr && self.nd1(t) }
@@ -703,6 +703,31 @@ impl Fx<'_> {
     pub(super) fn drop_callee(&mut self, ty: Ty, p: Ref) { self.d.more.clear(); if self.nd(ty) { self.drop_at(ty, p, 0, NONE, DF_ONCE); } }
 
     // ------------------------------------------------------------ elaboration
+    /// By root path: is there anywhere a reference to the value or a part of it, through which it may become another variant?
+    fn lent_out(&self) -> Vec<bool> {
+        let b = &self.b;
+        let mut lent = vec![false; b.paths.len()];
+        // Which root the address that an instruction gives belongs to.
+        let mut of = vec![NONE; b.insts.len()];
+        let mut extra = b.extra.clone();
+        for (n, i) in b.insts.iter().enumerate() {
+            let root = |of: &[u32], r: Ref| match rk(r) {
+                _ if r == NOREF => NONE,
+                TMP => of[ri(r)],
+                LOC | ADDR => b.lroot.get(ri(r)).map_or(NONE, |q| q.wrapping_sub(1)),
+                _ => NONE,
+            };
+            match i.op {
+                op::FIELD | op::PADD | op::ELEM => of[n] = root(&of, i.a),
+                // What a box in it points to is a part of it.
+                op::LOAD if i.ty == NONE || i.ty == t::USIZE || mods(i.ty) != 0 => of[n] = root(&of, i.a),
+                op::LOAD | op::COPY | op::ISVAR | op::DISC | op::SETVAR | op::DROP | op::INITP | op::MOVEP | op::VARP => {}
+                op::STORE => { let q = root(&of, i.b); if q != NONE { lent[q as usize] = true; } }
+                _ => crate::inline::each_ref(&mut i.clone(), &mut extra, |r| { let q = root(&of, *r); if q != NONE { lent[q as usize] = true; } }),
+            }
+        }
+        lent
+    }
     /// Decides for every `DROP` what is left to drop there: a forward dataflow over the finished IR.
     #[inline(never)]
     pub(super) fn elab(&mut self) {
@@ -741,6 +766,9 @@ impl Fx<'_> {
         let mut reached = vec![false; b.labels.len()];
         let mut flag = vec![NONE; np];
         let mut late: Vec<(u32, u32)> = vec![];
+        let lent = if evs.iter().any(|&i| self.b.insts[i as usize].op == op::VARP) { self.lent_out() } else { vec![] };
+        let b = &mut self.b;
+        let known = |b: &Body, mut q: u32| { while b.paths[q as usize].par != NONE { q = b.paths[q as usize].par; } !lent[q as usize] };
         // What a panic finds: room for the state, and for the nodes.
         let (mut then, mut ns): (Vec<u64>, Vec<Node>) = (vec![], vec![]);
         // The nodes of the last entry of `due`, the lowest first: each with its path if what is left of it depends on that, and how many of `chain` there are up to it.
@@ -851,7 +879,7 @@ impl Fx<'_> {
                     op::JMP | op::BRT | op::BRF | op::YIELD => { let l = label(b, if matches!(x.op, op::JMP | op::YIELD) { x.a } else { x.b }); if join(&mut at, &mut reached, l, &cur) && seen[l] { again = true; } live = x.op != op::JMP; }
                     op::RET | op::RETG | op::TRAP => live = false,
                     op::INITP => { let (a, u) = cur.split_at_mut(w); below(x.a, &mut |q| { set(a, q, true); set(u, q, false); }); }
-                    op::VARP => {
+                    op::VARP => if known(b, x.a) {
                         // Parts of other variants are neither there nor gone.
                         let v = &self.g.variants[(x.b & !(1 << 31)) as usize];
                         let mut c = first[x.a as usize];

@@ -10,7 +10,7 @@ The sample is every ninth test, all tests that COMMIT added or changed since mai
 
 All steps run at the same time. For each one that fails, its first lines are shown and how to run it alone.
 
-The copy of the sources there, ~/src/derust/target/check/quick/COMMIT, is removed at the end.
+The copy of the sources there, ~/src/derust/target/check/quick/COMMIT-PROCESS, is removed at the end.
 """
 import argparse
 import concurrent.futures
@@ -29,7 +29,7 @@ LINUX = "x86_64-unknown-linux-gnu"
 WASM = "wasm32-wasip1"
 SAMPLE = 9
 STEP_SECONDS = 400
-CHANGED_TEST = re.compile(r"^tests/(run|core|panic|reject)[^/]*/[^/]*\.rs$")
+CHANGED_TEST = re.compile(r"^tests/(run|core|panic|realstd|reject)[^/]*/[^/]*\.rs$")
 OTHER_SYSTEMS = re.compile(r"^tests/run_(freebsd|linux|libc)/")
 FAILURE_LINE = re.compile(r"FAIL|BAD|DIFFERENT|error")
 BORING_LINE = re.compile(r"^ok\b|: ok$|\b0 bad$")
@@ -48,7 +48,7 @@ def send_and_run(commit, only):
     base = git("merge-base", "main", commit)
     changed = git("diff", "--name-only", "--diff-filter=AM", base, commit, "--", "tests").splitlines()
     changed = [f for f in changed if CHANGED_TEST.match(f)]
-    place = f"{DIRECTORY}/{commit}"
+    place = f"{DIRECTORY}/{commit}-{os.getpid()}"  # the same commit may be tested twice at once
     archive = subprocess.Popen(["git", "archive", commit, "core", "tools", "tests"], stdout=subprocess.PIPE)
     subprocess.run(["ssh", HOST, f"mkdir -p {place} && tar x -m -C {place}"], stdin=archive.stdout, check=True)
     subprocess.run(["scp", "-q", __file__, f"{HOST}:{place}/tools/quick.py"], check=True)  # COMMIT may be older than it
@@ -121,7 +121,8 @@ def all_steps(setup, changed):
     with open("tests/panics.txt") as f:
         panics = set(f.read().split())
     for_real = [f for f in files("tests/core/*.rs", "tests/run_drop/*.rs", "tests/run_closures/*.rs") if f not in panics]
-    for_real = shlex.join(for_real[::4])
+    new_for_real = [f for f in changed if f.startswith("tests/realstd/") and f not in panics]
+    for_real = shlex.join(for_real[::4] + new_for_real)
 
     steps = []
     for name, options in [("", ""), ("-O", "-O"), ("-O-asserts", "-O -C debug-assertions=on")]:
@@ -208,7 +209,7 @@ def report(commit, results):
 def remove_copy(commit):
     """Removes the directory this runs in, if it is the one that send_and_run made."""
     here = os.getcwd()
-    if here.endswith(f"/target/check/quick/{commit}"):
+    if re.search(rf"/target/check/quick/{commit}-\d+$", here):
         os.chdir("..")
         shutil.rmtree(here)
 

@@ -297,7 +297,11 @@ fn decode(g: &G, k: &mut Kid, f: &Frame, n: usize) -> Result<Made, String> {
         i += 1;
         let mut put = |t: u32| { o.t.push(t); o.s.push(s); };
         match w & 7 {
-            W_IDENT | W_RAW => put(ident(g, k, x, w & 7 == W_RAW)?),
+            W_IDENT | W_RAW => {
+                let t = ident(g, k, x, w & 7 == W_RAW)?;
+                // `quote!` means its own crate.
+                put(if s == 2 && t == kw(s::CRATE) { g.crates.iter().find(|c| c.name == "proc_macro" && c.metadata == "std").map_or(t, |c| kw(c.dollar)) } else { t })
+            }
             W_LIT => { let Some(t) = k.texts.get_mut(x as usize) else { return bad("a literal without text") }; if t.lit.is_none() { t.lit = Some(literal(g, &t.t)?); } for t in t.lit.as_ref().unwrap() { put(*t); } }
             W_OPEN => {
                 let d = if x & 3 != 3 { x & 3 } else { match f.t.get(i - 1 + (w >> 5) as usize) { Some(c) if c & 31 == W_CLOSE | 3 << 3 && c >> 5 <= crate::mac::fr::VIS + 1 => c >> 3, _ => return bad("brackets that do not match") } };
