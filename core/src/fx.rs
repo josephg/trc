@@ -1764,7 +1764,12 @@ impl<'g> Fx<'g> {
         if n != 0 { return if n == 1 { hit } else { Pick::Maybe }; }
         if g.traits[tr as usize].lang != 0 && mods(me) == 0 && me & LOCAL == 0 { if let Some((kind, r, _)) = self.flows(tr, args) { return if kind >= COR && { let l = self.pair(args).1; self.same(r, l) == 0 } { Pick::No } else { Pick::Builtin }; } }
         if tr <= FN && !(tr <= CLONE && *g.hc && self.adt_of(me).is_some_and(|a| g.adts[a as usize].derive >> (HAND + tr) & 1 != 0)) { return if tr <= CLONE { match self.builtin(tr, me) { 0 => Pick::No, 1 => Pick::Maybe, _ => Pick::Builtin } } else { match self.fn_sel(tr, me, args) { Pick::No if self.may_impl_fn(me) => self.select_impl(tr, args, me, depth), p => p } }; }
-        if g.is_auto(tr) { return match self.auto(tr, args) { 0 => Pick::No, 1 => Pick::Maybe, _ => Pick::Builtin }; }
+        if g.is_auto(tr) {
+            match self.auto(tr, args) { 0 => return Pick::No, 1 => return Pick::Maybe, _ => {} }
+            let left = LEFT.take();
+            if left.is_empty() { return Pick::Builtin; }
+            if left != [(tr, self.norm(args, false))] { return Pick::Maybe; }
+        }
         if depth > 128 || self.fuel == 0 { let a = self.norm(args, false); self.err(format!("overflow evaluating the requirement `{}`", g.brname(tr, a))); }
         self.fuel -= 1;
         // A goal that comes up again while it is being tried says nothing new.
@@ -1882,6 +1887,7 @@ impl<'g> Fx<'g> {
         let list = |l: &[Ty]| l.iter().map(|t| self.norm(*t, false)).collect();
         let parts = |t: Ty| if self.pclos.is_empty() { None } else if let Tk::Closure(c, _) = self.g.tys[t as usize] { self.pclos.binary_search_by_key(&c, |x| x.id).ok().map(|i| list(&self.pclos[i].real)) }
             else if self.g.plain(t) { None } else if let Some(x) = self.held.iter().find(|x| x.0 == t) { Some(list(&x.1)) } else { self.unheld.borrow_mut().push(t); Some(vec![LOCAL]) };
+        LEFT.take();
         self.g.auto(tr, t, &self.env, &parts, &mut vec![])
     }
     /// The same; finds the fields of types with a closure of this body in them, which `G` does not know yet: they may name what it returns.
@@ -1943,7 +1949,11 @@ impl<'g> Fx<'g> {
             let r = self.auto_in(tr, a);
             if r == 0 { self.unproved(tr, a, tk); }
             if r == 2 && GRANTED.get() { let env = self.env.iter().map(|b| Bound { tr: b.tr, args: self.norm(b.args, false) }).filter(|b| b.args & LOCAL == 0).collect(); g.leaks.lock().unwrap().push((tk, tr, a, env)); }
-            return r == 2;
+            let left = LEFT.take();
+            if r != 2 || left.is_empty() { return r == 2; }
+            // An impl asks what a closure of this body takes and returns.
+            let me = self.norm(a, false);
+            if left != [(tr, me)] { for x in left { self.oblige(x.0, x.1, tk); } return true; }
         }
         if g.has_dyn() && self.dyn_self(tr, a) { self.dyn_items(tr, a, tk); }
         if a & LOCAL != 0 && tr == self.lang(La::UNSIZE) { if self.known_unsize(a) { return true; } let (f, o) = self.pair(a); if self.is_var(f) || self.is_var(o) { return false; } }
@@ -2352,6 +2362,17 @@ impl<'g> Fx<'g> {
         self.ltl.truncate(gv); self.cut_lt(lv); self.cut_env(known.0); self.seenp.truncate(known.1);
         ok
     }
+    /// May `ty` be the type `st` of an impl?
+    fn may_be(&mut self, st: Ty, ty: Ty) -> bool {
+        let gv = self.ltl.len() as u32;
+        self.ltl.resize(self.ltl.len() + t::NPARAM as usize, NONE);
+        // Whether the impl says `?Sized` is asked where the call is settled.
+        let old = self.mrlx.replace(u64::MAX);
+        let ok = self.mat(st, ty, gv) != 0;
+        self.mrlx = old;
+        self.ltl.truncate(gv as usize);
+        ok
+    }
     /// The one candidate in list `x` that is defined for type `ty` (`NONE`: not known).
     #[cold]
     fn pick(&mut self, x: Def, ty: Ty, tk: u32) -> Def {
@@ -2361,14 +2382,7 @@ impl<'g> Fx<'g> {
         while c != 0 {
             let Cand { def, next } = self.g.cands[c as usize - 1];
             let st = if dk(def) == d::FN { self.g.fns[di(def)].self_ty } else { self.g.consts[di(def)].self_ty };
-            let gv = self.ltl.len() as u32;
-            self.ltl.resize(self.ltl.len() + t::NPARAM as usize, NONE);
-            // Whether the impl says `?Sized` is asked where the call is settled.
-            let old = self.mrlx.replace(u64::MAX);
-            let ok = ty == NONE || self.mat(st, ty, gv) != 0;
-            self.mrlx = old;
-            self.ltl.truncate(gv as usize);
-            if ok { if !self.usable(def) { hid = def; } else { if r != 0 && !self.rules(def, ty) { c = next; continue; } if r != 0 && self.rules(r, ty) { fail(tk, "multiple applicable items in scope"); } r = def; } }
+            if ty == NONE || self.may_be(st, ty) { if !self.usable(def) { hid = def; } else { if r != 0 && !self.rules(def, ty) { c = next; continue; } if r != 0 && self.rules(r, ty) { fail(tk, "multiple applicable items in scope"); } r = def; } }
             c = next;
         }
         // Nor does one that is not for this type hide it.
@@ -2607,7 +2621,7 @@ impl<'g> Fx<'g> {
         };
         let own = fun.of_trait().map_or(0, |t| g.traits[t as usize].tok);
         self.relaxed_in(&l, &[(head, 0), (iw, u32::MAX), (own, u32::MAX), (fun.gt & !GC, 0), (wh, u32::MAX)], &mut r, &mut szd);
-        if fun.anon { self.relaxed_impls(fun.sig, l.len() as u32, &mut r, &mut szd); }
+        if fun.anon { self.relaxed_impls(fun, l.len() as u32, &mut r, &mut szd); }
         r & !szd
     }
     /// What the bounds in `at` (from, to: 0 for the end of the list in `<>`, `u32::MAX` for a body) say of the parameters `l`: which are `?Sized`, which `Sized`.
@@ -2637,9 +2651,11 @@ impl<'g> Fx<'g> {
         for i in i..args.len() { if g.lacking(args[i]) && if i == 0 { g.self_sized(im.tr) } else { r & !szd & 1 << i == 0 } { self.no_size(args[i], im.tok); } }
     }
     /// Those that `impl A + ?Sized` in the parameters at `sig` stands for, which are numbered from `i` on.
-    fn relaxed_impls(&self, sig: u32, mut i: u32, r: &mut u64, szd: &mut u64) {
-        let g = self.g;
-        for q in sig + 1..sig + (g.tok(sig) >> 6) {
+    fn relaxed_impls(&self, fun: &Func, mut i: u32, r: &mut u64, szd: &mut u64) {
+        let (g, sig) = (self.g, fun.sig);
+        // In the order in which they became parameters.
+        let gt = if fun.gt == 0 { sig } else { fun.gt & !GC };
+        for q in (sig + 1..sig + (g.tok(sig) >> 6)).chain(gt..sig) {
             if g.tok(q) != kw(s::IMPL) { continue; }
             if i > 63 { return; }
             let mut p = q + 1;
@@ -3544,7 +3560,8 @@ impl<'g> Fx<'g> {
                 let e = self.unary::<DR>(want, ND);
                 let e = if self.sh(e.ty()) == t::NEVER { self.coerce(e, want) } else { e };
                 self.st = tk - 1;
-                if self.on() && (!self.prim(e.ty()) || self.is_var(e.ty()) && !self.learn(e.ty())) { return self.over_un(La::NEG, e); }
+                if self.is_var(e.ty()) { self.learn(e.ty()); }
+                if self.on() && !self.prim(e.ty()) { return self.over_un(La::NEG, e); }
                 self.need_num(e.ty(), true);
                 self.negs.push((e.ty(), tk));
                 if self.wide(e.ty()) { let e = self.rv(e); return self.wneg(e, lit); }
@@ -3568,7 +3585,8 @@ impl<'g> Fx<'g> {
                 let e = self.pre(e);
                 if self.sh(e.ty()) == t::NEVER { return e; }
                 if self.sh(e.ty()) == t::BOOL { let J(c, l) = self.boolv(e) else { unreachable!() }; let (t, f) = self.jl[l as usize]; let c = self.not(c); return E::new(t::BOOL, if l == 0 { S(c) } else { self.pend(c, f, t) }); }
-                if self.on() && (!self.prim(e.ty()) || self.is_var(e.ty()) && !self.learn(e.ty())) { return self.over_un(La::NOT, e); }
+                if self.is_var(e.ty()) { self.learn(e.ty()); }
+                if self.on() && !self.prim(e.ty()) { return self.over_un(La::NOT, e); }
                 self.need_num(e.ty(), false);
                 if self.wide(e.ty()) { return self.wnot(e); }
                 let a = self.s(e);
@@ -4463,16 +4481,21 @@ impl<'g> Fx<'g> {
                             if let Some(x) = self.over_deref(e) { return self.method(x, name); }
                             fail(nt, "associated function called as a method");
                         }
+                        // One for other arguments of the type, as in `impl A<u8>`, hides nothing.
+                        if f.self_ty != ty && (mods(f.self_ty) != 0 || !self.g.canon(f.self_ty)) && !self.may_be(f.self_ty, ty) {
+                            if !plain && self.g.tsym.raw_get(name) != 0 { return self.probe(e0, name, nt); }
+                            if let Some(x) = self.over_deref(e) { return self.method(x, name); }
+                        }
                         if f.np != 0 && self.g.hasj(f.ret) && self.asks(f.ret) && !self.returns(f, ty) { if let Some(x) = self.over_deref(e) { return self.method(x, name); } }
                         if self.ltat != 0 { self.lifes_given(f, true); }
                         let mut pt = self.g.tylist[f.params as usize];
                         let gv = if f.np != 0 {
                             let (gv, ok) = self.callee_args(f, ty);
-                            if !ok { if let Some(x) = self.over_deref(e) { return self.method(x, name); } fail(nt, format!("method `{}` is not implemented for `{}`", self.g.name(name), self.tn(ty))); }
+                            if !ok { fail(nt, format!("method `{}` is not implemented for `{}`", self.g.name(name), self.tn(ty))); }
                             self.bind_targs(nt, f, gv);
                             pt = self.inst(pt, gv);
                             gv
-                        } else { self.no_targs(nt); if !self.unify(f.self_ty, ty) { if let Some(x) = self.over_deref(e) { return self.method(x, name); } fail(nt, format!("method `{}` is not implemented for `{}`", self.g.name(name), self.tn(ty))); } 0 };
+                        } else { self.no_targs(nt); if !self.unify(f.self_ty, ty) { fail(nt, format!("method `{}` is not implemented for `{}`", self.g.name(name), self.tn(ty))); } 0 };
                         let base = self.args.len();
                         let by = self.g.by(f);
                         if self.bk.on { self.jot(jot::METHOD, nt, by, e.ty()); }
@@ -7153,7 +7176,11 @@ impl<'g> Fx<'g> {
         self.where_bounds(&mut l);
         // `where Self: Copy` asks for a size too.
         fun.sized = self.sized || fun.of_trait().is_some() && g.asks_size(t::PARAM0, &l[fun.nb as usize..]);
+        // `<I: Iterator<Item = impl A>>`: one more parameter, as for an argument.
+        if fun.gt != 0 && (fun.body | fun.tr) != 0 { self.impls = opaque::ARG; }
         self.param_bounds(fun.gt, &mut l, false);
+        self.impls = 0;
+        if self.psc.len() > fun.np as usize { (fun.np, fun.anon) = (self.psc.len() as u16, true); }
         l.append(&mut self.apb);
         self.rlx &= !self.szd;
         if self.rlx != 0 && fun.body != 0 { let sig = if self.has_feat(crate::mac::UNSZ) { &[] } else { sig }; if let Some(t) = sig.iter().chain([&fun.ret]).find(|t| t.wrapping_sub(t::PARAM0) < t::NPARAM && self.rlx >> (*t - t::PARAM0) & 1 != 0 && !g.asks_size(**t, &l)) { self.no_size(*t, fun.sig); } for t in sig.iter().chain([&fun.ret]) { self.sized_args(*t, &l, fun.sig, false); } }
