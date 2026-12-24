@@ -847,6 +847,7 @@ fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops
         if !inside() && g.crates.iter().any(|c| c.name == "test" && c.metadata == "std") { test_named(g); }
         subt("imports");
     }));
+    if r.is_err() && g.renamed() { return AGAIN; }
     if r.is_err() && named(g) { return MORE; }
     if let Err(e) = r { report(g, &e); return 1; }
     let nt: usize = g.files.cuts.iter().map(|c| c.n as usize).sum();

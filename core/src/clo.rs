@@ -528,7 +528,10 @@ impl Fx<'_> {
     // ------------------------------------------------------------ arguments
     /// Is the cursor at an expression that may be a closure and must know what is expected of it? Also a block that ends in one.
     #[inline]
-    pub(super) fn has_clo(&self) -> bool { matches!(self.t() & 63, k::LC | k::NTO | k::MACID) || matches!(self.t(), x if x == kw(s::UNSAFE) || x == kw(s::IF) || x == kw(s::MATCH)) || self.at_clo() }
+    pub(super) fn has_clo(&self) -> bool { matches!(self.t() & 63, k::LC | k::NTO | k::MACID) || matches!(self.t(), x if x == kw(s::UNSAFE) || x == kw(s::IF) || x == kw(s::MATCH)) || self.at_clo() || self.t() == k::PATH && self.mac_by_path() || self.peek(1) == k::PATH && (self.peek(2) & 63 == k::MACID || self.peek(3) == k::PATH && self.mac_by_path()) }
+    #[cold]
+    #[inline(never)]
+    fn mac_by_path(&self) -> bool { self.macs && self.at_mac_path() }
     #[inline]
     pub(super) fn at_clo(&self) -> bool { let t = self.t(); if matches!(t & 63, k::LP | k::AND | k::ANDAND) { return self.at_clo_in(self.p); } t == k::OR || t == k::OROR || t & 63 == k::KW && (t == kw(s::MOVE) || t == kw(s::CONST) && self.const_clo(self.p) || self.async_clo(self.p)) }
     /// Is the cursor at `(.., |x| ..)`? The first element of a tuple is seen by `has_clo`.
