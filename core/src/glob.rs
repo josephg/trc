@@ -1532,6 +1532,12 @@ impl G {
             if k == old { return !k.contains(&false); }
         }
     }
+    /// Does closure `c` occur in `t`?
+    pub fn has_closure(&self, t: Ty, c: u32) -> bool {
+        if t & LOCAL != 0 || !self.hasc(t) { return false; }
+        let list = |a: u32, n: u32| self.tylist.slice(a as usize, n as usize).iter().any(|t| self.has_closure(*t, c));
+        match self.tys[(t & BASE) as usize] { Tk::Closure(x, _) => x == c, Tk::App(_, a, n) | Tk::Tuple(a, n) => list(a, n), Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) => self.has_closure(e, c), _ => false }
+    }
     /// Does a closure occur in `t` whose fn is still being read?
     fn unread(&self, t: Ty) -> bool {
         if t & LOCAL != 0 || !self.hasc(t) { return false; }
@@ -2411,10 +2417,24 @@ impl G {
     }
     /// `v`, or the smallest area of a struct or enum in `t`.
     fn area(&self, t: Ty, mut v: u32) -> u32 { while let Some(a) = self.hidden(t, v) { v = a.vis; } v }
+    /// A struct or enum of this crate in the (global) type `t` that is not `pub`.
+    fn not_pub(&self, t: Ty) -> Option<&Adt> {
+        if t == NONE || t & LOCAL != 0 || t & BASE < t::NPRIM { return None; }
+        let list = |a: u32, n: u32| self.tylist.slice(a as usize, n as usize).iter().find_map(|t| self.not_pub(*t));
+        let adt = |a: u32| Some(&self.adts[a as usize]).filter(|x| a >= self.base.adts && x.vis != 0);
+        match self.tys[(t & BASE) as usize] {
+            Tk::Struct(a) | Tk::Enum(a) => adt(a),
+            Tk::App(a, s, n) => adt(a).or_else(|| list(s, n)),
+            Tk::Tuple(s, n) => list(s, n),
+            Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) => self.not_pub(e),
+            _ => None,
+        }
+    }
     /// Rejects associated types of an impl that are visible in fewer places than the trait and the types it is for.
     pub fn check_area(&self, tr: u32, args: Ty, ty: Ty, tk: u32) {
-        if self.gp(ty & BASE) & 128 == 0 { return; }
         let t = &self.traits[tr as usize];
+        if let Some(a) = self.not_pub(ty) { if self.names.get(t.module, t.name).tvis == 0 && self.trargs(tr, &args).iter().all(|t| self.not_pub(*t).is_none()) { fail(tk, format!("private type `{}` in public interface", self.name(a.name))); } }
+        if self.gp(ty & BASE) & 128 == 0 { return; }
         let v = self.trargs(tr, &args).iter().fold(if tr < NBT { 0 } else { self.names.get(t.module, t.name).tvis }, |v, t| self.area(*t, v));
         if let Some(a) = self.hidden(ty, v) { fail(tk, format!("private type `{}` in public interface", self.name(a.name))); }
     }

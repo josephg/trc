@@ -163,7 +163,7 @@ pub const FEATS: &[(&str, u64, &str)] = &[("macro_metavar_expr", METAVAR, "meta-
     ("unboxed_closures", UNBOXED, "the precise format of `Fn`-family traits' type parameters is subject to change: write `Fn(A) -> B`"), ("fn_traits", FNTR, "use of unstable library feature `fn_traits`"), ("trait_alias", ALIAS, "trait aliases are experimental"), ("super_let", SUPERLET, "`super let` is experimental"), ("unsized_fn_params", UNSZ, ""), ("with_negative_coherence", NEGCO, "to use `strict_coherence` on this trait, the `with_negative_coherence` feature must be enabled"), ("dropck_eyepatch", EYEPATCH, "`may_dangle` has unstable semantics and may be removed in the future"), ("marker_trait_attr", MARKER, "marker traits is an experimental feature"), ("cfg_target_has_reliable_f16_f128", RELY, "`cfg(target_has_reliable_f*)` is experimental and subject to change"), ("f16", FF16, "the type `f16` is unstable"), ("f128", FF128, "the type `f128` is unstable"),
     ("type_alias_impl_trait", TAIT, "`impl Trait` in type aliases is unstable"), ("impl_trait_in_assoc_type", ITIAT, "`impl Trait` in associated types is unstable")];
 /// More of them, which nothing else asks for: `G::gate`.
-const GATES: &[(&str, &str)] = &[("auto_traits", "auto traits are experimental and possibly buggy"), ("negative_impls", "negative impls are experimental"), ("builtin_syntax", "`builtin #` syntax is unstable"),
+const GATES: &[(&str, &str)] = &[("auto_traits", "auto traits are experimental and possibly buggy"), ("negative_impls", "negative impls are experimental"), ("builtin_syntax", "`builtin #` syntax is unstable"), ("optimize_attribute", "the `optimize` attribute is an experimental feature"),
     ("cfg_overflow_checks", "`cfg(overflow_checks)` is experimental and subject to change"), ("cfg_ub_checks", "`cfg(ub_checks)` is experimental and subject to change"), ("cfg_contract_checks", "`cfg(contract_checks)` is experimental and subject to change"),
     ("cfg_target_thread_local", "`cfg(target_thread_local)` is experimental and subject to change"), ("cfg_target_has_atomic", "`cfg(target_has_atomic_load_store)` is experimental and subject to change"), ("cfg_sanitize", "`cfg(sanitize)` is experimental and subject to change"),
     ("cfg_version", "`cfg(version)` is experimental and subject to change"), ("cfg_relocation_model", "`cfg(relocation_model)` is experimental and subject to change"), ("cfg_sanitizer_cfi", "`cfg(sanitizer_cfi_*)` is experimental and subject to change"),
@@ -833,6 +833,7 @@ impl Def_<'_> {
                     } else if n == kw(s::CRATE) && q + 1 < end { flush!(); self.arm.out.push(Out::Crate(q + 1)); q += 2; run = q; }
                     else if n == odd::DOLLAR && q + 1 < end { flush!(); g.needs(q, METAVAR); run = q + 1; q += 2; }
                     else if n & 63 == k::LC && q + 1 < end { flush!(); self.metavar(q + 2, q + 1 + (n >> 6), used); q += (n >> 6) + 2; run = q; }
+                    else if n & 63 == k::LB && q + 1 < end { fail(q + 1, "expected `(` or `{`, found `[`"); }
                     else { q += 1; }
                 }
                 k::NTO => { flush!(); q += (t >> 6) + 1; self.arm.out.push(Out::Nt(q - (t >> 6) - 1, q)); run = q; }
@@ -884,7 +885,7 @@ impl Def_<'_> {
                 let mut n = 0;
                 loop {
                     let t = g.tok(q);
-                    if q < e && t == odd::DOLLAR { used.push(var(&mut q)); } else if q < e && (matches!(norm(t) & 63, k::IDENT | k::KW) || t & 63 == k::STR) { q += 1; } else { fail(q, "expected identifier or string literal"); }
+                    if q < e && t == odd::DOLLAR { used.push(var(&mut q)); } else if q < e && (matches!(norm(t) & 63, k::IDENT | k::KW) || t & 63 == k::STR) && !g.raw_name(q) { q += 1; } else { fail(q, "expected identifier or string literal"); }
                     n += 1;
                     if q == e { break; }
                     if g.tok(q) != k::COMMA { fail(q, "expected comma"); }
@@ -1537,6 +1538,7 @@ impl<'g> X<'g> {
                 if l != x.depth { fail(q, "`${concat(...)}` variable is still repeating at this depth"); }
                 let (a, z) = self.lv[(x.base + l) as usize][n as usize];
                 t = g.tok(a);
+                if matches!(t & 63, k::IDENT | k::KW) && g.raw_name(a) { fail(q, "`${concat(..)}` currently does not support raw identifiers"); }
                 // Invisible brackets around a literal.
                 if t & 63 == k::NTO && t >> 6 == 2 { t = g.tok(a + 1); } else if z != a + 1 { t = k::EOF; }
                 if !matches!(x.kind, fr::IDENT | fr::LITERAL | fr::TT) || matches!(t & 63, k::INT | k::INTBIG | k::FLOAT) && x.kind == fr::TT { t = k::EOF; }
@@ -2025,6 +2027,9 @@ impl G {
     pub fn ctx(&self, q: u32) -> u32 { if q < X0 { return 0; } let w = self.sidew(q); if w & CTX == 0 { 0 } else { w } }
     /// Goes back from expansion to call until the position is less than `lim`.
     pub fn root(&self, mut q: u32, lim: u32) -> u32 { while q >= lim.max(X0) { let w = self.sidew(q); q = if w & CTX == 0 { w } else { self.tok(w & !CTX) }; } q }
+    /// Is the name at `q` written as `r#name`?
+    #[cold]
+    fn raw_name(&self, q: u32) -> bool { let q = self.srcpos(q); q != NONE && self.src[self.offset(q)..].starts_with(b"r#") }
     /// The position in the source that the token at `q` comes from, or of the outermost call if it was written in a macro.
     pub fn srcpos(&self, q: u32) -> u32 { if q == NONE { q } else { self.root(q, 0) } }
     /// Moves the error to the source: `tok` to the outermost call, `at` to where a macro of this crate has the token, if one does.
