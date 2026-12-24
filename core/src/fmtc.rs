@@ -451,14 +451,14 @@ impl Fx<'_> {
     /// The program of `--test`: see core's `testing`.
     pub(super) fn tests(&mut self, args: &[E]) {
         let g = self.g;
-        let ty = g.adts[self.lang(La::TESTS) as usize].ty;
         let l = g.test_fns();
         let base = self.args.len();
+        if let Some(r) = g.real_std("rt", "lang_start", 1) { return self.real_tests(&l, args, di(r)); }
+        let ty = g.adts[self.lang(La::TESTS) as usize].ty;
         for t in &l {
-            let text = |s: &mut Self, b: &[u8]| { let n = s.imm(b.len() as i64); let o = g.obj(Obj { unset: vec![], bytes: b.to_vec(), relocs: vec![], align: 1, cst: false, own: NONE, var: false, val: false }); s.push_arg(E::new(t::STR | REF << 24, F(mk(OBJ, o), n))); };
-            text(self, t.name.as_bytes());
+            self.text_arg(t.name.as_bytes());
             let n = self.imm(t.flags as i64); self.push_arg(E::new(t::U32, S(n)));
-            text(self, &t.why); text(self, &t.expected); text(self, t.place.as_bytes());
+            self.text_arg(&t.why); self.text_arg(&t.expected); self.text_arg(format!("{}:{}:{}", t.file, t.line, t.col).as_bytes());
             self.core_fn(ty, "add", base, ND);
         }
         if args.is_empty() { for t in [t::USIZE, g.ptr_to(g.ptr_to(t::U8, CPTR), CPTR)] { let z = self.imm(0); self.push_arg(E::new(t, S(z))); } } else { for a in args { let a = self.pre(*a); self.push_arg(a); } }
@@ -478,6 +478,68 @@ impl Fx<'_> {
         }
         self.core_fn(ty, "finish", base, ND);
         self.ret_(Self::unit());
+    }
+    fn text_arg(&mut self, b: &[u8]) {
+        let n = self.imm(b.len() as i64);
+        let o = self.g.obj(Obj { unset: vec![], bytes: b.to_vec(), relocs: vec![], align: 1, cst: false, own: NONE, var: false, val: false });
+        self.push_arg(E::new(t::STR | REF << 24, F(mk(OBJ, o), n)));
+    }
+    /// The same with the crate `test` of the library: what is called here is at its end, see `lib/std.patch`.
+    fn real_tests(&mut self, l: &[TestFn], args: &[E], start: usize) {
+        let (g, base) = (self.g, self.args.len());
+        let m = g.crates.iter().find(|c| c.name == "test" && c.metadata == "std").map_or(0, |c| c.root);
+        let of = |n: &str| di(g.syms.find(n).map_or(0, |n| g.lookup(m, n, 1)));
+        for t in l {
+            let f = &g.fns[t.f as usize];
+            let ty = self.mkfndef(t.f, g.intern_tuple(&[]));
+            let e = self.reify(E::new(ty, V::Unit));
+            self.push_arg(e);
+            self.text_arg(t.name.as_bytes());
+            let n = self.imm(t.flags as i64); self.push_arg(E::new(t::U32, S(n)));
+            self.text_arg(&t.why); self.text_arg(&t.expected); self.text_arg(t.file.as_bytes());
+            for n in [t.line, t.col] { let n = self.imm(n as i64); self.push_arg(E::new(t::USIZE, S(n))); }
+            let gv = self.fresh_on(f.ret, 1);
+            self.call_end(of(if t.flags & 4 != 0 { "derust_bench" } else { "derust_test" }), base, ND, gv, NONE);
+        }
+        self.start_with(of("derust_run"), args, start);
+    }
+    /// The program of a crate of macros: see `lib/pm_main.rs`.
+    pub(super) fn macros(&mut self, args: &[E]) {
+        let (g, base) = (self.g, self.args.len());
+        let m = g.crates.iter().find(|c| c.name == "derust_macros" && c.metadata == "std").map_or(0, |c| c.root);
+        let of = |n: &str| di(g.syms.find(n).map_or(0, |n| g.lookup(m, n, 1)));
+        let l = g.mac_fns();
+        let mut t = String::from("derust proc-macro 1\n");
+        for x in &l { t += ["", "bang ", "attribute ", "derive "][x.kind as usize]; t += &x.name; for h in &x.helpers { t.push(' '); t += h; } t.push('\n'); }
+        let n = self.imm(t.len() as i64);
+        t.push('\0');
+        let o = g.obj(Obj { unset: vec![], bytes: t.into_bytes(), relocs: vec![], align: 16, cst: false, own: NONE, var: false, val: false });
+        self.push_arg(E::new(t::STR | REF << 24, F(mk(OBJ, o), n)));
+        self.call_end(of("table"), base, ND, 0, NONE);
+        for x in &l {
+            let ty = self.mkfndef(x.f, g.intern_tuple(&[]));
+            // For a generic parameter: by address, though there is nothing.
+            let l = self.newlocal(ty, MEM);
+            self.push_mem(mk(ADDR, l), ty);
+            self.text_arg(x.name.as_bytes());
+            let gv = self.fresh_on(ty, 1);
+            self.call_end(of(["", "bang", "attribute", "derive"][x.kind as usize]), base, ND, gv, NONE);
+        }
+        let Some(start) = g.real_std("rt", "lang_start", 1) else { self.err("unsupported: a crate of macros without the real std") };
+        self.start_with(of("serve"), args, di(start));
+    }
+    /// `lang_start(run, argc, argv, 0)`.
+    fn start_with(&mut self, run: usize, args: &[E], start: usize) {
+        let (g, base) = (self.g, self.args.len());
+        let ty = self.mkfndef(run as u32, g.intern_tuple(&[]));
+        let e = self.reify(E::new(ty, V::Unit));
+        self.push_arg(e);
+        for a in args { let a = self.pre(*a); self.push_arg(a); }
+        if args.is_empty() { let z = self.imm(0); self.push_arg(E::new(t::ISIZE, S(z))); let z = self.imm(0); self.push_arg(E::new(g.ptr_to(g.ptr_to(t::U8, CPTR), CPTR), S(z))); }
+        let z = self.imm(0); self.push_arg(E::new(t::U8, S(z)));
+        let gv = self.fresh_on(g.fns[run].ret, 1);
+        let e = self.call_end(start, base, ND, gv, NONE);
+        self.ret_(e)
     }
     /// The fn `name` of core's type `ty`.
     pub(super) fn core_def(&mut self, ty: Ty, name: &str) -> usize {

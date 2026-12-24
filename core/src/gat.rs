@@ -8,7 +8,7 @@ impl Fx<'_> {
     pub(super) fn own_args(&mut self, it: u32, a: Ty, tk: u32) -> Ty {
         let turbo = self.t() == k::PATH && self.at_lt(1);
         let x = &self.g.atys[it as usize];
-        if x.np == 0 && !self.at_lt(0) && !turbo { if (x.sized || x.nw != 0) && self.inbody { self.own_where(it, a, tk); } return a; }
+        if x.np == 0 && !self.at_lt(0) && !turbo { if !self.inbody && matches!(self.g.tok(x.tok - 1), k::GT | k::SHR) { fail(tk, format!("missing generics for associated type `{}`", self.g.name(x.name))); } if (x.sized || x.nw != 0) && self.inbody { self.own_where(it, a, tk); } return a; }
         self.own_args1(it, a, tk, turbo)
     }
     #[cold]

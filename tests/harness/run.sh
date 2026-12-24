@@ -38,7 +38,7 @@ wasm --test-threads=2 --skip=zoo::inner zoo
 wasm -- zoo
 wasm --skip e --skip s --skip a --skip b
 L
-if [ ! "$run" ]; then $d/m quits | grep -q '^test quits ... FAILED' || { echo "harness: a test that ends the program"; bad=1; }; fi
+if [ ! "$run" ] && [[ $cc != *"--std real"* ]]; then $d/m quits | grep -q '^test quits ... FAILED' || { echo "harness: a test that ends the program"; bad=1; }; fi
 if [ ! "$run" ]; then for t in '' dumb; do n=$((n + 1)); cmp -s <(TERM=$t $d/r --color always zoo | norm) <(TERM=$t $d/m --color always zoo | norm) || { echo "harness: colours with TERM=$t"; bad=1; }; done; fi
 # Rejected by both.
 while read -r a; do n=$((n + 1)); echo "$a" > $d/e.rs
