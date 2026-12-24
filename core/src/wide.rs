@@ -310,13 +310,32 @@ impl Fx<'_> {
             // A type with operators of its own, or a parameter, was read like a number, too.
             if b & LOCAL != 0 || mods(b) != 0 || !matches!(self.cls(b), Cls::Agg) { return; }
         }
-        // The first of its class: up to there nothing changes.
-        let i = (0..=i).find(|j| self.sh(LOCAL | j) == a).unwrap();
+        let i = self.first_of(a);
+        self.again_with(i, b);
+    }
+    /// The first variable of the class of `a`: up to there nothing changes.
+    fn first_of(&self, a: Ty) -> u32 { (0..=a & (LOCAL - 1)).find(|j| self.sh(LOCAL | j) == a).unwrap() }
+    /// Starts again, and variable `i` is a `b` from the beginning.
+    fn again_with(&mut self, i: u32, b: Ty) {
         // A pass that expects nothing of operands (`strict`) has other variables.
         let s = self.strict;
         self.wides.retain(|w| w.0 != s || w.1 < i); self.wides.push((s, i, b)); self.wides.sort_unstable();
         self.rewide = true;
         self.err("type annotations needed: this is known only later on");
+    }
+    /// `t` is what a pointer leads to where one to an object is expected: if nothing is known of it, it is taken for the object.
+    #[cold]
+    pub(super) fn guess_dyn(&mut self, t: Ty) { let t = self.sh(t); if self.is_var(t) { let i = self.first_of(t); self.dyns.push((t & (LOCAL - 1), i)); } }
+    /// The second type in `args` should be `b`. Starts again if it was taken for an object: `Box::new(e)` where only later is known what `e` is.
+    #[cold]
+    pub(super) fn guessed(&mut self, args: Ty, b: Ty) {
+        let (mut t, b) = (self.pair(args).1, self.norm(b, false));
+        while b & LOCAL == 0 && t & LOCAL != 0 && mods(t) == 0 {
+            let i = t & (LOCAL - 1);
+            if let Some(&(_, first)) = self.dyns.iter().find(|x| x.0 == i) { self.again_with(first, b); }
+            let Lt::Link(next) = self.lt[i as usize] else { return };
+            t = next;
+        }
     }
     /// The variable that is made next is known to be wide.
     #[cold]

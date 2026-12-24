@@ -1600,11 +1600,22 @@ impl G {
         }
         true
     }
+    /// How `f`, a type with parameters, can be called with the arguments `l`, and what it returns. What a closure is must be known by now.
+    #[cold]
+    fn called_with(&self, f: Ty, l: Ty) -> Option<(u8, Ty)> { if f & LOCAL != 0 || self.unread(f) { return None; } self.callable(f).filter(|x| x.1 == l).map(|x| (x.0, x.2)) }
+    /// The associated type `it` of `a` if that is a closure or a future, which have no impl.
+    #[cold]
+    fn body_gives(&self, it: u32, a: Ty) -> Option<Ty> {
+        if it == OUTPUT { let (f, l) = self.pair(a); return self.called_with(f, l).map(|x| x.1); }
+        if a & LOCAL != 0 || !self.hasc(a) || self.unread(a) || self.flows(self.atys[it as usize].tr, a).is_none() { return None; }
+        self.try_proj(it, a)
+    }
     /// The associated type `it` of `a`: what `env` tells or an impl. Of a type with parameters it may stay as it is.
     fn output_of(&self, it: u32, a: Ty, env: &[Bound]) -> Option<Ty> {
         let told = env.iter().filter(|e| e.tr == BIND | it).map(|e| self.pair(e.args)).find(|e| e.0 == a);
         if let Some((_, t)) = told { return Some(t); }
         if a & LOCAL != 0 { return None; }
+        if self.hasp(a) { if let Some(t) = self.body_gives(it, a) { return Some(t); } }
         if self.hasp(a) { return Some(self.told(self.intern(Tk::Proj(it, a)), env)); }
         self.try_proj(it, a)
     }
@@ -1613,6 +1624,7 @@ impl G {
     fn type_by_impl(&self, it: u32, a: Ty, env: &[Bound]) -> Option<Ty> {
         let tr = self.atys[it as usize].tr;
         if a & LOCAL != 0 || self.own_split(it, a).1 != t::UNIT { return None; }
+        if let Some(t) = self.body_gives(it, a) { return Some(t); }
         // `<M::Data as Yokeable>::Output`
         let within = if let (0, Tk::Proj(it, a)) = (mods(a), self.tys[(a & BASE) as usize]) { self.type_by_impl(it, a, env) } else { None };
         let a = within.unwrap_or(a);
@@ -1707,6 +1719,8 @@ impl G {
         if env.iter().any(|b| (b.tr, b.args) == (tr, args)) { return true; }
         if !self.hasp(args) { return self.holds(tr, args, depth); }
         if tr & BIND != 0 { let (a, t) = self.pair(args); return t & LOCAL == 0 && self.output_of(tr & !BIND, a, env) == Some(t); }
+        if (FNONCE..=FN).contains(&tr) { let (f, l) = self.pair(args); return self.called_with(f, l).is_some_and(|x| x.0 as u32 > tr - FNONCE); }
+        if self.hasc(args) && !self.unread(args) && self.flows(tr, args).is_some() { return true; }
         if depth > 32 || tr > CLONE && tr <= FN { return false; }
         if self.is_auto(tr) { let n = LEFT.with_borrow(|l| l.len()); return self.auto(tr, args, env, &|_| None, &mut vec![]) == 2 && n == LEFT.with_borrow(|l| l.len()); }
         if let (0, Tk::Proj(it, whole)) = (mods(args), self.tys[(args & BASE) as usize]) { if self.item_says(it, whole, tr, args) { return true; } if let Some(t) = self.type_by_impl(it, whole, env) { return self.follows(tr, t, env, depth + 1); } }
@@ -1802,7 +1816,11 @@ impl G {
             // What its trait says of it, or else what it is by an impl.
             Tk::Proj(it, whole) => {
                 if self.item_says(it, whole, tr, t) { return 2; }
-                self.type_by_impl(it, whole, env).map_or(0, |t| self.auto(tr, t, env, caps, seen))
+                if let Some(t) = self.type_by_impl(it, whole, env) { return self.auto(tr, t, env, caps, seen); }
+                // Of one that names an opaque type, once it is known what that is.
+                let own: Vec<Ty> = (0..t::NPARAM).map(|i| t::PARAM0 + i).collect();
+                let real = if shown() { self.subst(t, &own) } else { t };
+                if real != t { self.auto(tr, real, env, caps, seen) } else { 0 }
             }
             Tk::Ptr(_) | Tk::Param(_) => 0,
             Tk::Array(e, _) | Tk::Slice(e) => all(&[e]),

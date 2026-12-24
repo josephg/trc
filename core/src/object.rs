@@ -789,6 +789,7 @@ impl Fx<'_> {
             let (w, f) = (self.der(w).1, self.der(f).1);
             let (w, f) = (self.sh(w), self.sh(f));
             if self.by_unsize(f, w) { return true; }
+            if self.dynamic(w) && self.is_var(f) && !self.diverges(f) { self.guess_dyn(f); return false; }
             if self.dynamic(w) { return self.diverges(f) || w != f && !self.is_var(f) && !matches!((self.lk_any(w), self.lk_any(f)), (Lt::Dyn(x, _), Lt::Dyn(y, _)) if x == y); }
             return mods(w) == 0 && mods(f) == 0 && (matches!((self.lk(w), self.lk(f)), (Lt::Slice(_), Lt::Array(..))) || matches!((self.lk(w), self.lk(f)), (Lt::App(x, ..), Lt::App(y, ..)) if x == y && self.g.adts[x as usize].tail != t::UNIT) && self.shrinks(w, f));
         }
