@@ -2684,7 +2684,7 @@ impl<'g> Fx<'g> {
     /// `&{ e }` for a `&want`: the value of the block has to be a `want`, unless that is not sized.
     #[cold]
     fn block_tail(&mut self, want: Ty, e: E) -> E {
-        if !matches!(self.g.tok(self.p - 1) & 63, k::RC) || self.of_lib() { return e; }
+        if !matches!(self.g.tok(self.p - 1) & 63, k::RC) { return e; }
         let (a, b) = (self.sh(want), self.sh(e.ty()));
         if a == b || b == t::NEVER || self.is_var(a) || self.is_var(b) || self.unsized_(a) || self.may_open(a) { return e; }
         self.coerce(e, a)
