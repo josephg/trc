@@ -568,3 +568,106 @@ pub fn bodies(g: &G) {
         if !(named(b, q) || named(w.back(sig), sig) || im != 0 && named(im, g.skip_angles(im))) { undeclared(g, q); }
     }
 }
+
+// ------------------------------------------------------------ the lint `mismatched_lifetime_syntaxes`
+
+/// How a lifetime in a signature is written: not at all, `Path` for `Path<'a>`; `&T` or `'_`; or by its name.
+#[derive(Clone, Copy, PartialEq)]
+enum Way { Hidden, Elided, Named }
+/// A lifetime in a signature: where, how, and its name, or 0 if it has none.
+#[derive(Clone, Copy)]
+struct Place { at: u32, way: Way, name: u32 }
+
+impl W<'_> {
+    /// The lifetimes in the type `a..b`, without those in the parameters and results of `Fn(..) -> ..`.
+    fn places(&self, a: u32, b: u32) -> Vec<Place> {
+        let mut l = vec![];
+        let mut q = a;
+        while q < b {
+            let t = self.t(q);
+            match t & 63 {
+                k::AND | k::ANDAND => {
+                    if t == k::ANDAND { l.push(Place { at: q, way: Way::Elided, name: 0 }); }
+                    if self.t(q + 1) & 63 != k::LIFE { l.push(Place { at: q, way: Way::Elided, name: 0 }); }
+                }
+                k::LIFE if t >> 6 == s::UNDERSCORE => l.push(Place { at: q, way: Way::Elided, name: 0 }),
+                k::LIFE => l.push(Place { at: q, way: Way::Named, name: t >> 6 }),
+                k::LP if matches!(self.t(q - 1) & 63, k::IDENT | k::KW) => {
+                    q += (t >> 6) + 1;
+                    if self.t(q) == k::ARROW { q = self.ext(q + 1, b, false); }
+                    continue;
+                }
+                k::IDENT if self.t(q + 1) != k::PATH && !matches!(self.t(q + 1), k::EQ | k::COLON | k::BANG) => {
+                    let given = self.t(q + 1) == k::LT && self.t(q + 2) & 63 == k::LIFE;
+                    if !given { for _ in 0..self.lifes(q) { l.push(Place { at: q, way: Way::Hidden, name: 0 }); } }
+                }
+                _ => {}
+            }
+            q += 1;
+        }
+        l
+    }
+    /// The lifetimes in the parameters of the fn whose `(` is at `q`, and which of them those left out in the result are: all with its name, or the one at a place.
+    fn inputs(&self, q: u32) -> (Vec<Place>, Option<Place>) {
+        let end = q + (self.t(q) >> 6);
+        let (mut all, mut of_self, mut p) = (vec![], None, q + 1);
+        while p < end {
+            let e = self.g.skip_field(p, end);
+            // Behind the pattern; `self` has none.
+            let me = (p..e.min(p + 4)).any(|i| self.t(i) == kw(s::SELF) && self.t(i + 1) != k::PATH);
+            let from = match self.colon(p, e) { Some(c) => c + 1, None => p };
+            let l = self.places(from, e.min(end));
+            if me { of_self = l.first().copied(); }
+            all.extend(l);
+            p = e;
+        }
+        let one = all.first().copied().filter(|x| all.len() == 1 || x.name != 0 && all.iter().all(|y| y.name == x.name));
+        (all, of_self.or(one))
+    }
+    /// What the signature of `f` writes in different ways: where, and the message.
+    fn mismatched(&mut self, f: &Func) -> Vec<(u32, String)> {
+        let pe = f.sig + (self.t(f.sig) >> 6);
+        if self.t(pe + 1) != k::ARROW { return vec![]; }
+        self.module = f.module;
+        self.names.clear();
+        let a = self.back(f.sig);
+        if a != f.sig { self.list(a); }
+        let (inputs, elided) = self.inputs(f.sig);
+        let mut outputs = self.places(pe + 2, self.ext(pe + 2, u32::MAX, true));
+        // What is left out in the result is one of the parameters.
+        let unnamed = elided.is_some_and(|x| x.name == 0);
+        if let Some(x) = elided { for o in &mut outputs { if o.name == 0 { o.name = x.name; } } }
+        let mut names: Vec<u32> = outputs.iter().map(|o| o.name).collect();
+        names.sort_unstable();
+        names.dedup();
+        names.into_iter().filter(|n| *n != 0 || unnamed).filter_map(|n| {
+            let ins = inputs.iter().filter(|x| x.name == n && (n != 0 || elided.is_some_and(|e| e.at == x.at)));
+            let l: Vec<Place> = ins.chain(outputs.iter().filter(|x| x.name == n)).copied().collect();
+            let first = |way: Way| l.iter().find(|x| x.way == way).map(|x| x.at);
+            let from_input = inputs.iter().any(|x| x.name == n);
+            if !from_input { return None; }
+            let (what, other) = match (first(Way::Hidden), first(Way::Elided), first(Way::Named)) {
+                (Some(_), Some(_), Some(_)) => ("hiding or eliding", "named"),
+                (Some(_), Some(_), None) => ("hiding", "elided"),
+                (Some(_), None, Some(_)) => ("hiding", "named"),
+                (None, Some(_), Some(_)) => ("eliding", "named"),
+                _ => return None,
+            };
+            let at = first(Way::Hidden).or(first(Way::Elided)).unwrap();
+            Some((at, format!("{what} a lifetime that's {other} elsewhere is confusing")))
+        }).collect()
+    }
+}
+/// The signatures of this crate in which one lifetime is written in different ways.
+pub fn mismatched(g: &G) -> Vec<(u32, String)> {
+    let long = long(g);
+    let mut w = W { g, module: 0, me: 0, names: vec![], cand: vec![], fresh: 0, lax: true, long: &long, ranks: vec![], all: false, asyn: false };
+    let mut l = vec![];
+    for i in g.base.fns as usize..g.fns.len() {
+        let f = &g.fns[i];
+        if f.import != 0 || f.derived() || f.sig == 0 || g.tok(f.sig) & 63 != k::LP { continue; }
+        // Anything wrong in it is told elsewhere.
+        l.extend(crate::glob::guard(|| w.mismatched(f)).unwrap_or_default());
+    }
+    l
+}

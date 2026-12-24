@@ -27,6 +27,8 @@ So 1,063 of the 2,410 (44 %) need lifetimes in types or the borrow checker, and 
    of lifetimes than in the trait; E0726 and E0226. 16 tests, done on branch left77; none needs lifetimes in types.
 2. **Syntax that we let through** (d): 62 have no code. About 16 of them are wrong only within items that `#[cfg(false)]` takes out, which are
    not parsed, by decision: every program with such items would pay for it. The rest is a line or two each.
-3. **Lints** (c): those with an own walk of the text already, first `unused_must_use`, `deprecated`, `unreachable_code`, `unused_parens`. A lint that is
-   only a warning costs nobody anything if it is not there, so the ones for old editions come last.
+3. **Lints** (c): done on branch left77, about 45 tests: `mismatched_lifetime_syntaxes`, `dangling_pointers_from_temporaries`, `unused_must_use` for traits
+   and closures, `deprecated` for calls, `meta_variable_misuse`, `invalid_doc_attributes`, `dropping_*` and `forgetting_*`, and a dozen small ones. What is
+   left has one to four tests each: `unreachable_code` of operands, `missing_docs`, `unused_macro_rules`, `redundant_imports`, `trivial_casts`. Those for old
+   editions (`rust_2021_*`, `rust_2024_*`, `if_let_rescope`, `tail_expr_drop_order`) come last: whoever has no old code never sees them.
 4. **Valid programs** (f): what is left is single, except for `for<'a> fn` types, which wait for (a2).
