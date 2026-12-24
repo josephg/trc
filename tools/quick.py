@@ -151,6 +151,8 @@ def all_steps(setup, changed):
     steps.append(("crates", f"python3 tests/crates.py tests/crates -j 4 {compiler}", {}))
     steps.append(("procmac", f"python3 tests/procmac.py {compiler}", {"REAL_ARGS": setup.real.removeprefix("--std real ")}))
     steps.append(("cargo", f"tests/cargo.sh {compiler}", {}))
+    for directory in files("tests/spec_*_err"):
+        steps.append((os.path.basename(directory), f"bash {directory}/check.sh {compiler}", {}))
     steps.append(("rejected", only_ok(f"tests/reject.sh {compiler} {rejected}"), {}))
     steps.append(("cut", only_ok(f"tests/chunks.sh {compiler} {cut}"), {}))
     return steps
