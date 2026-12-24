@@ -457,8 +457,10 @@ impl crate::fx::Fx<'_> {
         let z = self.p - 1;
         // What a call gives, as `size_of`, is not known to rustc here.
         let called = |q: u32| g.tok(q) & 63 == k::LP && matches!(g.tok(q - 1) & 63, k::IDENT | k::GT);
-        if !self.dead && !self.cmode && !g.old.making && g.mine(z) && !(begins(g, z)..z).any(called) { self.sures.push((z, o, ty, x, y)); }
+        if self.doubts_here(z) && !(begins(g, z)..z).any(called) { self.sures.push((z, o, ty, x, y)); }
     }
+    /// Are operations looked at that end at `z`? As in rustc not those of `async` blocks and other coroutines.
+    pub fn doubts_here(&self, z: u32) -> bool { !self.dead && !self.cmode && !self.g.old.making && self.g.mine(z) && !self.in_coroutine() }
     /// The types are known now.
     #[cold]
     #[inline(never)]
@@ -554,7 +556,7 @@ fn after(g: &G, q: u32) -> Option<(u32, &'static str)> {
     Some((if literal { o - 1 } else { o }, "unreachable expression"))
 }
 /// Where the expression begins that ends at `z` and is a statement.
-fn begins(g: &G, z: u32) -> u32 {
+pub fn begins(g: &G, z: u32) -> u32 {
     let mut q = z;
     loop {
         match g.tok(q) & 63 {
