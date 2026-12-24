@@ -7,17 +7,18 @@ cd "$(dirname "$0")/.."; T=$(mktemp -d); trap 'rm -rf $T' EXIT
 A=core/target/asserts/debug/derust
 if [ "$BUILT" ]; then [ -x $A ] && [ -z "$(find core/src core/build.rs core/Cargo.toml core/Cargo.lock -newer $A 2>&1)" ] || { echo "BUILD FAILED: $A is older than the source"; exit 1; }
 else (cd core && CARGO_PROFILE_DEV_OVERFLOW_CHECKS=false CARGO_TARGET_DIR=target/asserts cargo build 2>&1 | grep -E '^error' -A9 && exit 1; exit 0) || { echo "BUILD FAILED"; exit 1; }; fi
-A=$PWD/$A; export A T
-# With it the images of the real library, which take longer than a test may.
-if [ "$1" = --build ]; then $A --make-std $($A -vV | sed -n 's/^host: //p') || { echo "BUILD FAILED: the images of the real library"; exit 1; }; exit 0; fi
+[ "$1" = --build ] && exit 0
+cp $A $T/derust; export T
+# Images of the library are made by this compiler, not taken from another one: making them is a test, too.
+export DERUST_CACHE=$T/std
 one() {
   n=$T/$(tr / _ <<< "$1"); m=$1; [ -d "$1" ] && m=$1/main.rs
-  perl -e 'alarm 60; exec @ARGV' $A $FLAGS "$m" -j 2 -o $n.out > $n.log 2>&1; r=$?
+  perl -e 'alarm 60; exec @ARGV' $T/derust $FLAGS "$m" -j 2 -o $n.out > $n.log 2>&1; r=$?
   if grep -q 'panicked at src/' $n.log; then echo "BAD $1: $(grep -A1 'panicked at src/' $n.log | head -2 | tr '\n' ' ')"; elif [ $r -gt 100 ]; then echo "BAD $1: exit $r"; else echo ok; fi
   rm -rf $n.*
 }
 export -f one
 # The places of all tokens of the library, once: they do not depend on the program.
-echo 'fn main() {}' > $T/lib.rs; for o in "" "$FLAGS"; do DERUST_PLACES=1 perl -e 'alarm 60; exec @ARGV' $A $o $T/lib.rs -j 2 -o $T/lib.out > $T/lib.log 2>&1 || { echo "BAD places of the library: $(head -3 $T/lib.log | tr '\n' ' ')"; exit 1; }; done
+echo 'fn main() {}' > $T/lib.rs; for o in "" "$FLAGS"; do DERUST_PLACES=1 perl -e 'alarm 60; exec @ARGV' $T/derust $o $T/lib.rs -j 2 -o $T/lib.out > $T/lib.log 2>&1 || { echo "BAD places of the library: $(head -3 $T/lib.log | tr '\n' ' ')"; exit 1; }; done
 printf '%s\0' "$@" | xargs -0 -n 1 -P ${JOBS:-4} bash -c 'one "$0"' > $T/all
 grep -v '^ok' $T/all; n=$(grep -c '^ok' $T/all); echo "no assertion failed: $n of $# ok"; [ $n = $# ]

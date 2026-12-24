@@ -835,6 +835,7 @@ fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops
                     let mut c = l.next().unwrap();
                     // All into one: an image has the code of one worker.
                     let by: Vec<[u32; 4]> = std::iter::once([0; 4]).chain(l.map(|x| c.absorb(x))).collect();
+                    g.pbatch.set_len(g.insts.len());
                     for i in from..g.insts.len() {
                         let b = g.pbatch.at(i);
                         let [at, r, u, p] = by[b.worker as usize - g.old.parts.len()];
@@ -1487,7 +1488,7 @@ fn names_that_drop(g: &'static G) {
     }
     // The macros that make one, what drops any type, also `dyn`, and the trait whose associated type may be one without a call of its methods.
     // Those that core got when it was made.
-    if std { for s in 0..g.patsym.len() { *g.patsym.at(s) &= !glob::DROPS; } }
+    if std { for s in 0..g.syms.count() { g.unmark(s as u32, glob::DROPS); } }
     let more = ["vec", "format", "drop_in_place", "ToOwned"].map(|n| g.syms.find(n));
     for n in more.into_iter().flatten() { mark(n, "", glob::DROPS); }
     if !std { return; }

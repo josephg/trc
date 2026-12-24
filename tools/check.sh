@@ -47,8 +47,8 @@ for f in "-C opt=-all" -O "-O -C debug-assertions=on"; do echo "with $f:"; FLAGS
 for t in $($D --print target-list); do python3 tools/hashes.py $D -t $t "${all[@]}" "${big[@]}" >> $T/h || touch $T/bad; python3 tools/hashes.py $D -j 1,2,8 -t $t -O "${all[@]}" "${big[@]}" >> $T/h || touch $T/bad; done; cat $T/h # one by one: all would pass the limit of 20 s
 tests/chunks.sh $D "${cuts[@]}" > $T/c; grep -v '^ok' $T/c; n=$(grep -c '^ok' $T/c); echo "cut in other places: $n ok"; [ $n = ${#cuts[@]} ] || touch $T/bad
 tests/reject.sh $D "${bad[@]}" > $T/r; grep -v '^ok' $T/r; n=$(grep -c '^ok' $T/r); echo "rejected: $n ok"; [ $n = ${#bad[@]} ] || touch $T/bad
-BUILT=1 FLAGS=$R tests/asserts.sh "${here[@]}" "${bad[@]}" tests/spec_{cfg,privacy}/*.rs > $T/a || { head -20 $T/a; touch $T/bad; }; tail -1 $T/a
-BUILT=1 FLAGS="$R -O" tests/asserts.sh "${here[@]}" > $T/a || { head -20 $T/a; touch $T/bad; }; tail -1 $T/a
+BUILT=1 FLAGS=$R tests/asserts.sh "${bad[@]}" tests/spec_{cfg,privacy}/*.rs > $T/a || { head -20 $T/a; touch $T/bad; }; tail -1 $T/a
+for f in "" " -O" " --target wasm32-wasip1"; do BUILT=1 FLAGS="$R$f" tests/asserts.sh "${here[@]}" > $T/a || { head -20 $T/a; touch $T/bad; }; echo "internal checks$f: $(tail -1 $T/a)"; done
 for t in tests/spec_{closures,drop,macros,traits}_err; do bash $t/check.sh $D > $T/s || { head -20 $T/s; touch $T/bad; }; tail -1 $T/s; done
 for t in tests/spec_{files,privacy,cfg}{,_err}; do bash $t/check.sh -j $JOBS $D > $T/s || { head -20 $T/s; touch $T/bad; }; tail -1 $T/s; done
 tools/routines.sh $OWN --check || touch $T/bad
