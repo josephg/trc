@@ -14,8 +14,10 @@ unsafe extern "C" fn text(fmt: *const c_char, mut ap: ...) {
 }
 unsafe fn by_val(mut ap: VaList<'_>) { println!("first again: {}", unsafe { ap.next_arg::<c_int>() }); by_ref(&mut ap); by_ref(&mut ap); }
 unsafe fn by_ref(ap: &mut VaList) { println!("{:?}", unsafe { ap.next_arg::<f64>() }) }
-unsafe extern "C" { fn vsnprintf(to: *mut c_char, n: usize, fmt: *const c_char, ap: VaList) -> c_int; }
-unsafe extern "C" fn my_printf(fmt: *const c_char, ap: ...) -> c_int { let mut b = [0u8; 200]; let n = unsafe { vsnprintf(b.as_mut_ptr() as *mut c_char, 200, fmt, ap) }; println!("[{}]", std::str::from_utf8(&b[..n as usize]).unwrap()); n }
+// Our libc for WASI has no `vsnprintf`.
+#[cfg(target_family = "wasm")] unsafe extern "C" fn my_printf(_: *const c_char, mut ap: ...) -> c_int { unsafe { ap.next_arg() } }
+#[cfg(not(target_family = "wasm"))] unsafe extern "C" { fn vsnprintf(to: *mut c_char, n: usize, fmt: *const c_char, ap: VaList) -> c_int; }
+#[cfg(not(target_family = "wasm"))] unsafe extern "C" fn my_printf(fmt: *const c_char, ap: ...) -> c_int { let mut b = [0u8; 200]; let n = unsafe { vsnprintf(b.as_mut_ptr() as *mut c_char, 200, fmt, ap) }; println!("[{}]", std::str::from_utf8(&b[..n as usize]).unwrap()); n }
 unsafe extern "C" fn nothing(_: ...) -> u8 { 7 }
 unsafe extern "C-unwind" fn only(mut ap: ...) -> *const u8 { unsafe { ap.next_arg() } }
 unsafe extern "C" fn takes(x: c_int, mut a: VaList, mut b: ...) -> (i32, i32) { unsafe { (a.next_arg::<i32>() + x, b.next_arg()) } }

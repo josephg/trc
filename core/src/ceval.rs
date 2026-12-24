@@ -939,7 +939,7 @@ impl Vm<'_> {
             let ty = rt(b.locals[l].ty);
             // Here a transparent struct goes by address, as others do: parts of it may be unset.
             let whole = p >> 30 != PM_REG && g.by_addr(ty);
-            if whole && p >> 30 == PM_HI { continue; }
+            if whole && p >> 30 == PM_HI && !b.cabi { continue; }
             let Some(&a) = args.next() else { break };
             if b.cabi && p >> 30 == PM_HI { if b.locals[l].flags & MEM != 0 { self.put(mem(l), 0, 8, a); self.put(mem(l), 8, 8, Cv::default()); } else { set!(l, a); } continue; }
             match p >> 30 {

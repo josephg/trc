@@ -3780,14 +3780,22 @@ impl<'g> Fx<'g> {
     fn base(&mut self, e: E) -> ((Ref, u32), Ref) { if let F(a, m) = e.v() { ((a, 0), m) } else { (self.place(e), NOREF) } }
     /// The place of a field of type `ty` at `p + o`, of a value with metadata `m`, which is that of its last field.
     #[inline]
-    fn part_v(&mut self, of: Ty, ty: Ty, p: Ref, o: u32, m: Ref) -> V { if self.g.feat(crate::mac::EXTTY) && (self.lacking(ty) || self.wide && self.open_base(ty)) { self.thin_v(of); } if m != NOREF { return self.end_v(of, ty, p, o, m); } L(p, o) }
+    fn part_v(&mut self, of: Ty, ty: Ty, p: Ref, o: u32, m: Ref) -> V { if self.g.feat(crate::mac::EXTTY) && (self.lacking(ty) || self.may_lack(ty)) { self.thin_v(of); } if m != NOREF { return self.end_v(of, ty, p, o, m); } L(p, o) }
+    /// May the last field, of type `ty`, have no size in some instance? Pointers to extern types are thin, so that this need not be a second body.
+    #[cold]
+    fn may_lack(&mut self, ty: Ty) -> bool {
+        let old = self.openp;
+        if !self.wide && (self.cur as usize) < self.g.fns.len() { self.openp = self.relaxed_of(self.cur as usize); }
+        let r = self.open_base(self.sh(ty)); self.openp = old; r
+    }
     /// The last field of a value of type `of` is wanted, which has no size: if it ends in an extern type its place cannot be told.
     #[cold]
     fn thin_v(&mut self, of: Ty) {
         let of = self.norm(of, false);
         let open = !self.conc(of);
         // The library has none.
-        let end = if open { of } else { self.g.thin_end(of).unwrap_or(NONE) };
+        let mut end = if open { of } else { self.g.thin_end(of).unwrap_or(NONE) };
+        if open { for _ in 0..200 { if mods(end) != 0 || end & LOCAL != 0 || end < t::NPRIM { break; } let t = self.g.tail_type(end); if t == t::UNIT { break; } end = t; } }
         if crate::inside() || end == NONE || open && self.kctx { return; }
         if self.cmode || self.kctx { self.err(crate::ceval::NO_OFFSET); }
         let Some(f) = self.g.core_fn_at("intrinsics_", "no_offset") else { self.err("unsupported: the place of an extern type in a struct needs the real library: `--std real`") };

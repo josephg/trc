@@ -52,3 +52,4 @@ tests/unwind/uncaught.rs
 tests/realstd/stops.rs
 tests/realstd/spin_intrinsic.rs
 tests/realstd/coroutine_ends.rs
+tests/realstd/extern_type_generic.rs
