@@ -517,6 +517,21 @@ fn missing(g: &G, n: &str) -> String {
     if g.feature(feature) { return format!("unsupported attribute `{n}`"); }
     if lib { format!("use of unstable library feature `{n}`") } else { format!("the `{n}` attribute is an experimental feature: it needs `#![feature({feature})]`") }
 }
+/// Rejects the attributes at `q` that a parameter of a fn cannot have. Unknown ones are errors before that.
+#[cold]
+pub fn of_param(g: &G, mut q: u32) {
+    while g.tok(q) == k::HASH && g.tok(q + 1) & 63 == k::LB {
+        let (a, end) = (q + 2, q + 1 + (g.tok(q + 1) >> 6));
+        let n = if matches!(g.tok(a) & 63, k::IDENT | k::KW) && g.tok(a + 1) != k::PATH { g.name(g.tok(a) >> 6) } else { "" };
+        match n {
+            "" | "allow" | "cfg" | "cfg_attr" | "deny" | "expect" | "forbid" | "warn" | "rustc_splat" => {}
+            "doc" => fail(a, "documentation comments cannot be applied to function parameters"),
+            _ if IGNORED.contains(&n) || KNOWN.contains(&n) || matches!(n, "inline" | "cold" | "repr" | "track_caller" | "no_mangle" | "export_name" | "link_section" | "path" | "macro_use" | "test" | "naked") => fail(a, "allow, cfg, cfg_attr, deny, expect, forbid, and warn are the only allowed built-in attributes in function parameters"),
+            _ => {}
+        }
+        q = end + 1;
+    }
+}
 /// Does the crate name `tool` in a `register_tool` whose attributes it may have?
 #[cold]
 fn registered(g: &G, tool: u32) -> bool {

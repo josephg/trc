@@ -62,6 +62,7 @@ impl Fx<'_> {
         let g = self.g;
         if tr & BIND != 0 || !g.traits[tr as usize].konst || depth > 16 { return true; }
         let args = self.nz(args);
+        if tr == g.lang[La::DESTRUCT as usize] { let t = self.sh(args); return !self.sure_drop(t); }
         let n = (self.ltl.len(), self.lt.len(), self.env.len(), self.seenp.len());
         let old = std::mem::replace(&mut self.spec, true); self.fuel = FUEL;
         let r = match self.select(tr, args, 0) {
@@ -95,7 +96,7 @@ impl Fx<'_> {
         self.ltl.extend(to);
         l.iter().filter(|(_, b)| !at(b)).all(|(c, b)| { let t = self.inst(b.args, gv); self.cholds(c | always, b.tr, t, depth + 1) })
     }
-    fn cunmet(&self, always: bool, tr: u32, args: Ty, tk: u32) -> ! { let t = self.tn(self.trself(tr, args)); fail(tk, format!("the trait bound `{t}: {} {}` is not satisfied", if always { "const" } else { "[const]" }, self.g.name(self.g.traits[tr as usize].name))) }
+    fn cunmet(&self, always: bool, tr: u32, args: Ty, tk: u32) -> ! { let tk = self.sign_at(tr, tk); let t = self.tn(self.trself(tr, args)); fail(tk, format!("the trait bound `{t}: {} {}` is not satisfied", if always { "const" } else { "[const]" }, self.g.name(self.g.traits[tr as usize].name))) }
     /// A constant calls `fun` with the generic arguments at `gv`.
     #[cold]
     pub(super) fn ccall(&mut self, fun: &Func, gv: u32) {
@@ -119,7 +120,7 @@ impl Fx<'_> {
         let t = g.traits[im.tr as usize];
         self.cheads = vec![impl_head(g, id)];
         for (a, b) in self.cmarks(trait_head(g, im.tr)) { let x = self.nz(g.subst(b.args, g.trargs(im.tr, &im.args))); if !self.cholds(a, b.tr, x, 0) { self.cunmet(a, b.tr, x, im.tok); } }
-        for it in t.t0..t.t0 + t.nt { if g.atys[it as usize].np == 0 && g.atys[it as usize].name != s::IMPL { for (a, b) in self.cmarks(item_head(g, it)) { let x = self.nz(g.subst(b.args, g.trargs(im.tr, &im.args))); if !self.cholds(a, b.tr, x, 0) { self.cunmet(a, b.tr, x, im.tok); } } } }
+        for it in t.t0..t.t0 + t.nt { if g.atys[it as usize].np == 0 && g.atys[it as usize].name != s::IMPL { for (a, b) in self.cmarks(item_head(g, it)) { let x = self.nz(g.subst(b.args, g.trargs(im.tr, &im.args))); if !self.cholds(a, b.tr, x, 0) { self.cunmet(a, b.tr, x, self.item_at(im, it)); } } } }
         self.cheads.clear();
     }
 }

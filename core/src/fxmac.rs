@@ -282,7 +282,7 @@ impl<'g> Fx<'g> {
     pub(super) fn stmt_value<const DR: bool>(&mut self, e: E, up: u32) -> bool {
         let f = *self.up.last().unwrap();
         if f.last { return false; }
-        if !f.semi { let ty = self.sh(e.ty()); if ty != t::UNIT && ty != t::NEVER { if self.is_end(up) { return false; } let m = format!("expected `()`, found `{}`", self.tn(ty)); self.err(m); } }
+        if !f.semi { let ty = self.sh(e.ty()); if ty != t::UNIT && ty != t::NEVER { if self.is_end(up) { return false; } let m = format!("mismatched types: expected `()`, found `{}`", self.tn(ty)); self.err(m); } }
         self.discard::<DR>(e);
         true
     }
