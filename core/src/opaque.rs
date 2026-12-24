@@ -599,9 +599,17 @@ impl G {
     /// The opaque types that const `c` defines.
     #[cold]
     pub fn const_defs(&self, c: u32) -> Vec<u32> { self.kdefs.lock().unwrap().iter().filter(|x| x.0 == c).map(|x| x.1).collect() }
+    /// Is what opaque type `it` is told by a constant, and stays when a library is written? A number is not evaluated again, others are. Closures get other numbers then.
+    pub fn told_by_const(&self, it: u32) -> bool {
+        let hidden = self.atys[it as usize].hid;
+        hidden != 0 && !self.clo_in(hidden - 1, 0) && self.kdefs.lock().unwrap().iter().any(|x| x.1 == it)
+    }
     /// Fails for an opaque type of an alias that nothing defines.
     #[cold]
     pub fn undefined(&self) {
+        // Constants that a library evaluates again.
+        let defined: Vec<u32> = self.kdefs.lock().unwrap().iter().map(|x| x.1).filter(|it| *it >= self.base.atys).collect();
+        for it in defined { crate::ask_own(self, it); }
         for it in self.base.atys..self.atys.len() as u32 { let x = &self.atys[it as usize]; if x.tr & OPAQUE != 0 && x.al != 0 && x.al & DEF == 0 && x.hid == 0 { fail(x.tok, "unconstrained opaque type"); } }
     }
 }
