@@ -59,8 +59,10 @@ def load(path, name, rev=None):
         elif k.startswith('needs-') and k not in NEEDS_OK:
             if k != 'needs-crate-type' or set(v.replace(',', ' ').split()) - {'bin', 'lib', 'rlib'}: t.skip = 'needs LLVM, asm, sanitizers ..: ' + k
     if path.endswith('lto/thin-lto-inlines2.rs'): t.skip = 'tests the optimiser'
+    if path.endswith('compiletest-self-test/rustc-env.rs'): t.skip = 'test of compiletest'
     return t
 
+LINTS = re.compile(r'-[AWDF]|--(allow|warn|deny|forbid|force-warn|cap-lints)=')
 def unwinds(): return 'wasm' not in (A.target or '')
 def flags(t):
     """Arguments for derust; sets skip or need."""
@@ -76,10 +78,9 @@ def flags(t):
             elif x[13:] == 'proc-macro' and real_std(): out += ['--crate-type', 'proc-macro']
             elif x[13:] != 'bin': t.need.add('crate type ' + x[13:])
         elif x.startswith('--extern') and (t.d['aux-build'] or t.d['aux-crate'] or t.d['proc-macro']): pass # `auxiliary` names them all
-        elif x.startswith('--crate-name'): out.append(x)
+        elif x.startswith('--crate-name') or LINTS.match(x): out.append(x)
         elif x.startswith(('-Cmetadata', '--remap-path')): out.append(x)
         elif x == '--test': out.append(x)
-        elif re.match(r'(--(force-warn|warn|allow|cap-lints)|-[AW])', x): out.append(x)
         elif x.startswith('--target'): t.skip = 'other targets'
         elif re.match(r'-C(overflow-checks|debug-assertions|panic=abort)', x) or x == '-Cpanic=unwind' and unwinds(): out.append(x)
         elif x.startswith('-Cpanic') or x in ('-Zub-checks', '-Zpanic-abort-tests'): t.need.add('flag ' + x.split('=')[0])
@@ -151,6 +152,7 @@ LIMIT = ['/bin/sh', '-c', 'echo 0 > /proc/self/coredump_filter; ulimit -c 0 -t "
 if sys.platform == 'linux': LIMIT[2] = LIMIT[2].replace('ulimit -c 0 -t "$0" -f 131072', 'ulimit -c 0; ulimit -t "$0"; ulimit -f 131072') # dash; the filter: a core dump of the compiler's reserved memory takes minutes
 def run(cmd, cwd, sec, env=None):
     """(exit code, negative for signals, None for a hang; stdout; stderr)"""
+    sec *= getattr(A, 'patience', 1)
     o, e = os.path.join(A.dir, 'stdout'), os.path.join(A.dir, 'stderr')
     with open(o, 'wb') as fo, open(e, 'wb') as fe:
         p = subprocess.Popen(LIMIT + [str(sec)] + cmd, cwd=cwd, stdin=subprocess.DEVNULL, stdout=fo, stderr=fe, env=env, start_new_session=True)
@@ -171,7 +173,7 @@ def compile_(t, src, args, sec=10, out=None):
     env = None
     if t and t.d['rustc-env']:
         env = dict(os.environ)
-        env.update(x.split('=', 1) for x in t.d['rustc-env'] if '=' in x)
+        env.update((k.strip(), v) for k, eq, v in (x.partition('=') for x in t.d['rustc-env']) if eq)
     r, o, e = run([A.cc, src, '-o', out, '-j', '1'] + (['--target', A.target] if A.cross else []) + ['--edition', '2021' if not t else t.edition if t.edition in ('2015', '2018', '2021') else '2024'] + A.cc_args + A.lib + args, os.path.dirname(src), sec, env)
     e = e.decode('utf-8', 'replace'); l = e.strip().split('\n'); first = next((x for x in l if x.startswith('error: ')), l[0]) # macros may have printed something before
     if r is None: return 'hang', 'overflowed its stack, then ' * ('overflowed its stack' in e) + 'no end', None, 0, ''
@@ -186,7 +188,7 @@ DANGER = re.compile(r'\bstd\s*::\s*net\b|\bTcp(Listener|Stream)\b|\bUdpSocket\b|
 SYNTAX = re.compile(r'^(expected|unexpected|unclosed|mismatched closing|unterminated|unknown (literal|escape)|bad |invalid (integer|left)|pattern without|break or continue)')
 # Not about syntax, though they begin like that: our message, rustc's codes for the same.
 SAME = [(re.compile(a), set(b.split())) for a, b in (('break or continue', 'E0267 E0268 E0767'), ('invalid left', 'E0067 E0070 E0368'), ('expected pattern', 'E0532'), ('expected fields in pattern', 'E0533 E0769'),
-    ('expected struct', 'E0532 E0533 E0574 E0164'), ('expected function', 'E0618'), ('expected an array or slice', 'E0529'), ('expected constant in pattern', 'E0532 E0533'), ('expected tuple', 'E0532'))]
+    ('expected struct', 'E0532 E0533 E0574 E0164'), ('expected function', 'E0618'), ('expected an array or slice', 'E0529'), ('expected constant in pattern', 'E0532 E0533'), ('expected tuple', 'E0532'), ('expected generic', 'E0792'))]
 MISSING = re.compile(r'^unsupported|^calls are not allowed in const|^expected ABI string|^expected scalar value|cannot be compared$|^unsupported operation in constant')
 def real_std(): return '--std real' in ' '.join(A.cc_args)
 def auxiliary(t, shim):
@@ -196,7 +198,7 @@ def auxiliary(t, shim):
     def build(t, top):
         out = []
         for x in t.d['aux-build'] + t.d['aux-crate'] + (t.d['proc-macro'] if real_std() else []):
-            alias, _, f = x.rpartition('='); alias = alias.split(':')[-1]
+            alias, _, f = x.rpartition('='); alias = alias.split(':')[-1]; f = f.split(':')[-1] # `priv:`, `noprelude:` before it
             p = os.path.normpath(os.path.join(top, f.strip()))
             if p not in done:
                 done[p] = None; u = load(p, f, t.rev if t.rev and re.search(r'//@\s*revisions:.*\b' + re.escape(t.rev) + r'\b', open(p, errors='replace').read()) else None); u.need = set(); args = flags(u)
@@ -225,7 +227,7 @@ def auxiliary(t, shim):
     except (OSError, IndexError) as e: return None, ('gap', f'other crates: {e}')
     return (None, r) if isinstance(r, tuple) else (r, None)
 # They assert sizes of futures with the drop flags that rustc saves for unwinding; ours are smaller (SPEC 11.7). Relevant and not passed, under a name of their own.
-KNOWN_SIZE = ('async-await/async-fn-size-moved-locals', 'async-await/async-fn-size-uninit-locals')
+KNOWN_SIZE = ('async-await/async-fn-size', 'async-await/async-fn-size-moved-locals', 'async-await/async-fn-size-uninit-locals')
 
 def other_stdout(t, o):
     """Did it print something else than the file next to the test says?"""
@@ -275,7 +277,7 @@ def judge(t, src, args, shim=False):
         if 'the recursion limit while instantiating' in msg and any(c in ('E0275', 'E0320') or 'the recursion limit while' in m for _, c, m in ex or []): return 'pass', msg
         # The only thing wrong is a type that nothing tells; which of the places without it is named differs.
         if msg.startswith('type annotations needed') and ex and all(c in ('E0282', 'E0283', 'E0284') for k, c, _ in ex if k == 'error' and not _.startswith('aborting')) and any(k == 'error' for k, _, _ in ex): return 'pass', msg
-        if free or not lines: return 'weak', msg
+        if free or not lines: return 'pass' if any(m == msg for _, _, m in ex or []) else 'weak', msg
         return 'gap', msg
     if kind == 'error': return 'gap', msg
     if t.mode in ('check-pass', 'build-pass'): return 'pass', ''
@@ -285,9 +287,10 @@ def judge(t, src, args, shim=False):
     env = dict(PATH='/usr/bin:/bin', HOME=d, TMPDIR=d, LANG='C.UTF-8')
     if 'only-nightly' in t.d: env['RUSTC_BOOTSTRAP'] = '1' # the real `test` crate takes it for a nightly one then
     for x in t.d['exec-env']:
-        k, _, v = x.partition('='); env[k] = v
+        k, _, v = x.partition('='); env[k.strip()] = v
     r, o, e = run([os.path.join(A.dir, 'prog')] + ' '.join(t.d['run-flags']).split(), d, 10, env)
-    if r is None: return 'wrong-run', 'hang'
+    # Threads that wait by turning round use up the seconds that `LIMIT` gives sooner than time goes by.
+    if r is None or t.mode != 'run-crash' and r in (-signal.SIGXCPU, -signal.SIGKILL): return 'wrong-run', 'hang'
     how = f'signal {-r}' if r < 0 else f'exit {r}'
     if t.mode == 'run-pass':
         if r: return 'wrong-run', how + ' ' + e.decode('utf-8', 'replace')[:100].replace('\n', ' ')
@@ -531,9 +534,10 @@ def log(a, label, files, tests, count, rel, ok):
     with open(p, 'a') as f: f.write(('\t'.join(LOG) + '\n' if new else '') + '\t'.join(map(str, row)) + '\n')
 
 # How `judge` decides, for the chart: with the same compiler, other rules give other numbers. 2: places of errors without one place (E0282.., recursion limit), codes for some
-# syntax errors, no files of `compiletest-ignore-dir`; 3: tests with `--test` run, and what a test prints is compared after its `normalize-stdout`; 4, with the real library: tests with crates of macros are built.
-RULES = 'rules3'
-def options(a): return ','.join(['std-real'] * ('--std real' in ' '.join(a.cc_args)) + ['shim'] * bool(a.shim) + ['helpers'] * bool(a.lib) + ['rules4' if '--std real' in ' '.join(a.cc_args) else RULES])
+# syntax errors, no files of `compiletest-ignore-dir`; 3: tests with `--test` run, and what a test prints is compared after its `normalize-stdout`; 4, with the real library: tests with crates of macros are built;
+# 5, with either library: an error without a place, or in a test without marked lines, counts if its message is one of rustc's (39 tests more), and options with levels of lints are passed on.
+RULES = 'rules5'
+def options(a): return ','.join(['std-real'] * ('--std real' in ' '.join(a.cc_args)) + ['shim'] * bool(a.shim) + ['helpers'] * bool(a.lib) + [RULES])
 
 def helpers(a):
     """Options for `librust_test_helpers.a`, the C fns that tests of extern fns call, made with the C compiler that is there."""
@@ -549,6 +553,17 @@ def warm(a):
     for o in [], ['-O']:
         r = subprocess.run([a.cc, *a.cc_args, *o, f, '-o', f[:-3]], capture_output=True, text=True, timeout=300)
         if r.returncode: sys.exit('upstream.py: no images of the real std: ' + r.stderr[:600])
+def hung(result):
+    return result[1] == 'wrong-hang' or result[1] == 'wrong-run' and result[2].endswith('hang')
+def again(a, files, results):
+    """Tests that ran out of time once more, one after the other and with three times the limit: a machine that is busy does not change the counts."""
+    names = {r[0].partition('#')[0] for r in results if hung(r)}
+    if not names: return results
+    patient = argparse.Namespace(**{**vars(a), 'patience': 3})
+    with multiprocessing.get_context('fork').Pool(1, start, (patient,)) as pool:
+        second = {r[0]: r for l in pool.map(one, [f for f in files if f[1] in names]) for r in l}
+    print(f'  out of time: {sum(map(hung, results))}, alone and with more time still: {sum(hung(second[r[0]]) for r in results if hung(r))}')
+    return [second[r[0]] if hung(r) else r for r in results]
 def suite(a, s):
     places = dict(ui='tests/ui', crashes='tests/crashes', miri='src/tools/miri/tests/pass', cranelift='compiler/rustc_codegen_cranelift/example', gcc='compiler/rustc_codegen_gcc/tests/run')
     top = os.path.join(a.rust, places[s]) if s in places else os.path.abspath(s); a.kind = s if s in ('ui', 'crashes', 'miri') else 'run' if s in places else 'dg'
@@ -564,6 +579,7 @@ def suite(a, s):
     with multiprocessing.get_context('fork').Pool(a.j, start, (a,)) as pool:
         res = sorted((x for l in pool.imap_unordered(one, fs, 16) for x in l), key=lambda x: x[0])
         miss, why = pool.apply(probes)
+    res = again(a, fs, res)
     # `gap` without a missing feature in sight
     res = [(n, 'reject' if st == 'gap' and mode not in ('check-fail', 'build-fail') and not any(x in miss or x not in uf.KNOWN for x in need) else st, msg, line, need, mode, ed) for n, st, msg, line, need, mode, ed in res]
     res = [(r[0], 'known-size', *r[2:]) if r[0] in KNOWN_SIZE and r[1] == 'wrong-run' and '101' in r[2] else r for r in res]

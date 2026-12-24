@@ -953,7 +953,7 @@ pub mod result {
     #[cold] #[inline(never)] #[track_caller] pub(crate) fn failed(msg: &str, error: &dyn Debug) -> ! { panic!("{msg}: {error:?}") }
     use core::fmt::Debug;
     use self::Result::*;
-    #[lang = "Result"] #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)] pub enum Result<T, E> { Ok(T), Err(E) }
+    #[lang = "Result"] #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)] #[must_use] pub enum Result<T, E> { Ok(T), Err(E) }
     impl<T, E> Result<T, E> {
         #[inline] pub const fn is_ok(&self) -> bool { matches!(*self, Ok(_)) }
         #[inline] pub const fn is_err(&self) -> bool { !self.is_ok() }

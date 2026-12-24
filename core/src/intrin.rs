@@ -77,7 +77,7 @@ impl Fx<'_> {
         if fun.intr > intr::TRANSMUTE && fun.module == *self.g.intrm && !self.g.in_lib(self.module) && self.module >= *self.g.root && !matches!(self.g.name(fun.name), "copy" | "copy_nonoverlapping" | "write_bytes") && !self.g.feature("core_intrinsics") && self.g.wrote(fun.name) && self.g.mine(self.g.written(self.p)) && !self.g.owned.load(std::sync::atomic::Ordering::Relaxed) {
             self.err(format!("use of unstable library feature `core_intrinsics`: `{}`", self.g.name(fun.name)));
         }
-        if fun.intr == intr::OTHER { return None; }
+        if fun.intr == intr::OTHER { if !crate::inside() && !self.g.in_lib(self.module) { self.note_simd(fun, gv); } return None; }
         // What the program is made with, also in the library. Assertions for debugging are always on.
         // The own code of a real crate is without these checks, as that of rustc's std is, but what a program calls of its generic fns has them if it wants to: see `pre::LAX`.
         if fun.intr == intr::UB && (crate::inside() || self.g.in_lib(self.module) && self.g.asking()) { self.b.lib |= crate::pre::ASKS; let r = self.raw(op::SIZEOF, 0, t::U8, intr::UB as u32, 0); return Some(E::new(ret, S(r))); }
@@ -112,6 +112,7 @@ impl Fx<'_> {
                 return Some(E::new(ret, F(p, n)));
             }
             intr::SIZE_VAL | intr::ALIGN_VAL => {
+                if self.lacking(ty) && !self.unsized_(ty) { self.no_size(ty, self.p.saturating_sub(1)); }
                 let (a, n) = (self.args[base], self.args.get(base + 1).copied());
                 self.args.truncate(base);
                 if self.dead { return Some(E::new(ret, self.poison(ret))); }

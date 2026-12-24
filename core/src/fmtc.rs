@@ -253,6 +253,8 @@ impl Fx<'_> {
         if line { p.text('\n'); }
         if let Some(i) = p.used.iter().position(|x| !x) { fail(tk, if p.names.iter().any(|x| x.1 == i) { "named argument never used" } else { "argument never used" }); }
         let out = p.out;
+        // What a macro makes names no variables.
+        if let Some(s) = all.first() { let mut q = tk; while g.tok(q) & 63 == k::NTO { q += 1; } if g.tok(q) & 63 != k::STR { fail(tk, format!("there is no argument named `{s}`")); } }
         for s in all { let (a, z) = self.x.word(tk, &s); if self.bk.on { self.jot(jot::WORD, end, a, z); } self.p = a; let e = self.fmt_arg(ext, make); if self.p != z { self.err("invalid format string"); } args.push(e); lits.push(Lit::No); }
         self.p = end;
         for x in &out { if let Piece::Arg { arg, kind, width, prec, .. } = x {
@@ -533,7 +535,8 @@ impl Fx<'_> {
         self.push_arg(E::new(t::STR | REF << 24, F(mk(OBJ, o), n)));
         self.call_end(of("table"), base, ND, 0, NONE);
         for x in &l {
-            let ty = self.mkfndef(x.f, g.intern_tuple(&[]));
+            // Its own type parameters, if there are any, are `TokenStream`.
+            let ty = self.mkfndef(x.f, g.intern_tuple(&vec![g.token_stream(); g.fns[x.f as usize].np as usize]));
             // For a generic parameter: by address, though there is nothing.
             let l = self.newlocal(ty, MEM);
             self.push_mem(mk(ADDR, l), ty);

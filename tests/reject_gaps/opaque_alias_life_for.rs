@@ -1,0 +1,1 @@
+#![feature(type_alias_impl_trait, impl_trait_in_assoc_type)] type A<'a> = impl Sized + 'a; fn id<'a>(x: &'a u8) -> &'a u8 { x } #[define_opaque(A)] fn f() -> impl for<'x> Fn(&'x u8) -> A<'x> { id } fn main() { f(); }

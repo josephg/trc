@@ -45,9 +45,11 @@ fn json(s: &str) -> String {
     for c in s.chars() { match c { '"' => o += "\\\"", '\\' => o += "\\\\", '\n' => o += "\\n", c if c < ' ' => o += &format!("\\u{:04x}", c as u32), c => o.push(c) } }
     o + "\""
 }
-pub fn error(msg: &str, at: &str) {
-    if JSON.get().is_none() { eprintln!("error: {msg}{at}"); return; }
-    eprintln!("{{\"$message_type\":\"diagnostic\",\"message\":{},\"code\":null,\"level\":\"error\",\"spans\":[],\"children\":[],\"rendered\":{}}}", json(msg), json(&format!("error: {msg}{at}\n\n")));
+pub fn error(msg: &str, at: &str) { tell("error", msg, at); }
+/// `level`: error or warning.
+pub fn tell(level: &str, msg: &str, at: &str) {
+    if JSON.get().is_none() { eprintln!("{level}: {msg}{at}"); return; }
+    eprintln!("{{\"$message_type\":\"diagnostic\",\"message\":{},\"code\":null,\"level\":\"{level}\",\"spans\":[],\"children\":[],\"rendered\":{}}}", json(msg), json(&format!("{level}: {msg}{at}\n\n")));
 }
 /// Tells that `file` is written.
 pub fn wrote(file: &str, what: &str) { if JSON.get() == Some(&true) { eprintln!("{{\"$message_type\":\"artifact\",\"artifact\":{},\"emit\":\"{what}\"}}", json(file)); } }
@@ -65,12 +67,12 @@ const USAGE: &str = "usage: derust INPUT.rs [-o OUTPUT] [--crate-type bin|lib] [
 /// Pretend to be this rustc.
 const VERSION: &str = "1.100.0";
 
-/// The crate type, with its line and column, and the name.
-type Said = (Option<(String, (usize, usize))>, Option<String>);
+/// The crate type, with its line and column; the name; is it of several types, and one of them for macros?
+type Said = (Option<(String, (usize, usize))>, Option<String>, bool);
 /// `#![crate_type]` and `#![crate_name]` at the start of a file: whether it is a library must be known before it is read.
 fn inner(path: &str) -> Said {
     use std::io::Read;
-    let (mut b, mut r) = (vec![], (None, None));
+    let (mut b, mut r) = (vec![], (None, None, false));
     let Ok(mut f) = std::fs::File::open(path) else { return r };
     // Mostly the first piece is enough.
     let mut more = |b: &mut Vec<u8>| (&mut f).take(1 << 14).read_to_end(b).unwrap_or(0) != 0;
@@ -109,6 +111,7 @@ fn heads(b: &[u8], r: &mut Said) -> bool {
             if b.get(e) != Some(&b'"') { continue; }
             if let Some(n) = b[e + 1..].iter().position(|c| *c == b'"') {
                 let v = String::from_utf8_lossy(&b[e + 1..e + 1 + n]).into_owned();
+                r.2 |= !name && r.0.as_ref().is_some_and(|o| (o.0 == "proc-macro") != (v == "proc-macro"));
                 let line = b[..q].iter().rposition(|c| *c == b'\n').map_or(0, |i| i + 1);
                 if name { r.1 = Some(v); } else { r.0 = Some((v, (b[..q].iter().filter(|c| **c == b'\n').count() + 1, q - line + 1))); }
             }
@@ -139,7 +142,7 @@ pub fn parse(args: &[String]) -> Opts {
         if a.starts_with("--") {
             let (n, v) = a.split_once('=').map_or((a, None), |(n, v)| (n, Some(v)));
             match n {
-                "--time" | "--map" | "--library" | "--routines" | "--reproducible" | "--no-panic-messages" | "--no-precompiled" | "--no-checks" | "--core" | "--no-core" | "--verbose" | "--version" | "--help" | "--test" => l.push((n, "")),
+                "--time" | "--map" | "--library" | "--routines" | "--reproducible" | "--no-panic-messages" | "--no-precompiled" | "--no-checks" | "--core" | "--no-core" | "--verbose" | "--version" | "--help" | "--test" | "--warnings" => l.push((n, "")),
                 "--target" | "--cfg" | "--check-cfg" | "--dep-info" | "--reps" | "--crate-type" | "--crate-name" | "--extern" | "--edition" | "--emit" | "--out-dir" | "--codegen" | "--print" | "--error-format" | "--json" | "--cap-lints" | "--color" | "--diagnostic-width" | "--remap-path-prefix" | "--remap-path-scope" | "--image" | "--std" | "--rust-src"
                     | "--warn" | "--allow" | "--deny" | "--forbid" | "--force-warn" => l.push((if n == "--codegen" { "-C" } else { n }, v.unwrap_or_else(value))),
                 _ => bad(format!("unknown option `{a}`\n{USAGE}")),
@@ -167,6 +170,8 @@ pub fn parse(args: &[String]) -> Opts {
     let target = last("--target").map_or(target::host(), |t| target::find(t).unwrap_or_else(|| bad(format!("unknown target `{t}`; known: {}", target::TARGETS.map(|t| t.name).join(", ")))));
     if let Some(f) = last("--error-format") { if f.starts_with("json") { let _ = JSON.set(all("--json").iter().any(|x| x.split(',').any(|x| x == "artifacts"))); } }
     let _ = crate::attrform::FORBID.set(l.iter().filter(|x| matches!(x.0, "-F" | "--forbid")).flat_map(|x| x.1.split(',')).map(|x| x.replace('-', "_")).collect());
+    let _ = crate::lint::SAID.set(crate::lint::Said::new(&l));
+    if !has("--library") { for c in all("--cfg") { if let Some(m) = crate::lint::own_cfg(c) { bad(m); } } }
     let codegen = |n: &str| all("-C").iter().rev().find_map(|x| x.split_once('=').filter(|x| x.0 == n).map(|x| x.1.to_string())).unwrap_or_default();
     let wish: Vec<&str> = all("-C").iter().filter_map(|x| x.strip_prefix("target-feature=")).collect();
     let features = crate::features::chosen(target.arch, target.base, &codegen("target-cpu"), &wish).unwrap_or_else(|e| bad(e));
@@ -175,7 +180,9 @@ pub fn parse(args: &[String]) -> Opts {
     for t in all("--crate-type").iter().flat_map(|t| t.split(',')) { types.push(t); }
     if free.len() > 1 { bad(format!("several files given: `{}` and `{}`", free[0], free[1])); }
     // What the file itself says about these; the command line comes first.
-    let (ty, own) = free.first().filter(|f| **f != "-").map_or((None, None), |f| inner(f));
+    let (ty, own, mixed) = free.first().filter(|f| **f != "-").map_or((None, None, false), |f| inner(f));
+    // cargo asks with `--print` about all types at once.
+    if !has("--print") && (types.is_empty() && mixed || types.contains(&"proc-macro") && types.iter().any(|t| *t != "proc-macro")) { bad("cannot mix `proc-macro` crate type with others".into()); }
     if let (true, Some((t, at))) = (types.is_empty(), &ty) {
         if !matches!(t.as_str(), "bin" | "lib" | "rlib") && !(t == "proc-macro" && last("--std") == Some("real")) && !(t == "cdylib" && target.arch == target::Arch::Wasm32) { error(&format!("unsupported: crate type `{t}`"), &format!("\n --> {}:{}:{}", free[0], at.0, at.1)); std::process::exit(1); }
         types.push(t);

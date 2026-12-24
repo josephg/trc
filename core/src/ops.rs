@@ -475,7 +475,7 @@ impl<'g> Fx<'g> {
         self.pop_scope(mark);
         if !self.dead { self.jmp(head); }
         self.exit_loop();
-        self.dead = true;
+        (self.dead, self.ghost) = (true, false);
         self.bind(brk);
         self.leave(m0);
         self.div = div;
@@ -526,7 +526,7 @@ impl<'g> Fx<'g> {
         self.tag(mkdef(d::VARIANT, vi), d, rt);
         if let Some(i) = to { self.break_with(i, E::new(rt, v)); } else { self.ret_(E::new(rt, v)); }
         self.div = div;
-        self.dead = true;
+        (self.dead, self.ghost) = (true, false);
         self.bind(ok);
         if self.dr { self.is_variant(p, o, ty, a.variants + good, 0); }
         let (gt, gp, go) = self.fplace(ty, p, o, self.g.variants[(a.variants + good) as usize].fields);
@@ -579,7 +579,7 @@ impl<'g> Fx<'g> {
         let r = self.call_tr(from, 0, &[rt, rty], base, ND, NONE);
         if let Some(i) = to { self.break_with(i, r); } else { self.ret_(r); }
         self.div = div;
-        self.dead = true;
+        (self.dead, self.ghost) = (true, false);
         self.bind(ok);
         if self.dr { self.is_variant(p, o, fty, a.variants, 0); }
         let (gt, gp, go) = self.fplace(fty, p, o, self.g.variants[a.variants as usize].fields);

@@ -98,8 +98,7 @@ impl Fx<'_> {
         let mut x = me;
         while mods(x) != 0 { x = self.deref_ty(x).1; }
         if self.is_var(x) { return Pick::Maybe; }
-        // Only safe fns with Rust's own ABI have the `Fn` traits.
-        if match self.lk_any(x) { Lt::FnPtr(l) => marks(&self.elems(l)).1 != 0, Lt::FnDef(f, _) => { let f = &self.g.fns[f as usize]; f.cabi || f.unsaf } _ => false } { return Pick::No; }
+        if match self.lk_any(x) { Lt::FnPtr(l) => marks(&self.elems(l)).1 & 6 != 0, Lt::FnDef(f, _) => { let f = &self.g.fns[f as usize]; f.unsaf || f.vari } _ => false } { return Pick::No; }
         if tr != FNONCE && !self.lend_ok && self.lending(x) { return Pick::No; }
         let want = self.pair(args).1;
         match self.callable(me) { Some((k, p, _)) if k as u32 > tr - FNONCE && self.same(p, want) != 0 => Pick::Builtin, _ => Pick::No }
@@ -401,8 +400,8 @@ impl Fx<'_> {
         if self.may_impl_fn(ty) && self.callable(ty).is_none() { if let Some(r) = self.call_own(e0) { return r; } }
         if self.kctx && !self.past() && !self.g.in_core(self.module) && !matches!(self.lk_any(ty), Lt::FnDef(..)) && !(self.is_param(ty) && self.ctraits() && self.marked_const(ty)) { fail(tk, "cannot call closures and fn pointers in constants and `const fn`s"); }
         let base = self.args.len();
-        let mut vari = false;
-        if let Lt::FnPtr(l) = self.lk_any(ty) { let m = marks(&self.elems(l)).1; vari = m & 4 != 0; if m > 7 && self.g.win_abi(m as usize) { fail(tk, format!("unsupported: a call of an {}fn", abi_text(m))); } if m & 2 != 0 { self.risky("call to unsafe function", tk); } }
+        let (mut vari, mut c) = (false, false);
+        if let Lt::FnPtr(l) = self.lk_any(ty) { let m = marks(&self.elems(l)).1; (vari, c) = (m & 4 != 0, m & 1 != 0); if m > 7 && self.g.win_abi(m as usize) { fail(tk, format!("unsupported: a call of an {}fn", abi_text(m))); } if m & 2 != 0 { self.risky("call to unsafe function", tk); } }
         if let Lt::FnDef(f, a) = self.lk_any(ty) { let gv = self.ltl.len() as u32; let l = self.elems(a); self.ltl.extend(l); return self.call(f as usize, base, 0, ND, gv, NONE); }
         let Some((kind, ps, ret)) = self.callable(ty) else { fail(tk, format!("expected function, found `{}`", self.tn(ty))) };
         if over && kind == 2 { e = self.own(e); }
@@ -427,6 +426,7 @@ impl Fx<'_> {
         if self.p != end { self.err(format!("this function takes {} arguments", ps.len())); }
         self.p += 1;
         self.nostruct = ns;
+        if c { self.fat_args(&ps, base + 1, false); }
         if !self.pending.is_empty() { self.poll(false); self.learn(ret); }
         let ret = self.sh(ret);
         if self.bk.on { self.jot_result(ret); }
@@ -438,7 +438,7 @@ impl Fx<'_> {
         else if kind == 1 && f != FPTR { self.b.gargs.push(t::UNIT); }
         self.b.gcalls.push((f, a, self.b.gargs.len() as u32 - a));
         if once { self.owe_callee(ty, me); }
-        let r = self.emit_call(GENF | (self.b.gcalls.len() as u32 - 1), ret, base, ND, 1);
+        let r = self.emit_call(GENF | (self.b.gcalls.len() as u32 - 1), ret, base, ND, 1 | (c && mods(ret) != 0 && self.is_fat(ret)) as u32 * 2);
         if once { self.drop_callee(ty, me); }
         r
     }
@@ -503,6 +503,16 @@ impl Fx<'_> {
     pub(super) fn has_clo(&self) -> bool { matches!(self.t() & 63, k::LC | k::NTO | k::MACID) || matches!(self.t(), x if x == kw(s::UNSAFE) || x == kw(s::IF) || x == kw(s::MATCH)) || self.at_clo() }
     #[inline]
     pub(super) fn at_clo(&self) -> bool { let t = self.t(); if matches!(t & 63, k::LP | k::AND | k::ANDAND) { return self.at_clo_in(self.p); } t == k::OR || t == k::OROR || t & 63 == k::KW && (t == kw(s::MOVE) || t == kw(s::CONST) && self.const_clo(self.p) || self.async_clo(self.p)) }
+    /// Is the cursor at `(.., |x| ..)`? The first element of a tuple is seen by `has_clo`.
+    #[inline]
+    pub(super) fn holds_clo(&self) -> bool { self.t() & 63 == k::LP && self.tuple_has_clo() }
+    #[cold]
+    fn tuple_has_clo(&self) -> bool {
+        let end = self.p + (self.t() >> 6);
+        let mut q = self.p;
+        while q < end { if self.at_clo_in(q + 1) { return true; } q = self.comma(q + 1, end); }
+        false
+    }
     fn const_clo(&self, q: u32) -> bool { matches!(self.g.tok(q + 1), x if x == k::OR || x == k::OROR || x == kw(s::MOVE)) }
     /// The same for the token at `q`, in any number of parentheses and behind `&`.
     #[inline(never)]
@@ -714,6 +724,7 @@ impl Fx<'_> {
         inner.clear();
         self.whalf.0 = NOREF;
         let (outer, n0) = (replace(&mut self.b, inner), self.pclos.len());
+        let ghost = replace(&mut self.ghost, false);
         let saved = (replace(&mut self.ret, ret), self.rdst, self.gret, take(&mut self.loopstack), take(&mut self.cx), (self.block_start, self.last_call, self.last_side, self.dead, self.div, self.nostruct, self.cmode, self.kctx), self.tagc, self.bind_base);
         let up = (self.incl, self.fast, self.vbase, { let x = self.npool.pop().unwrap_or_default(); replace(&mut self.notes, x) });
         let about = self.other_body();
@@ -751,6 +762,7 @@ impl Fx<'_> {
         let lent = if coro { self.lent() } else { vec![] };
         let asy = coro && self.coro.asy;
         let (nodes, items, kind) = self.captures(mv && !asy, self.g.edition_of(tk) < "2021", ty);
+        if g.feat(crate::mac::RUSTC) && crate::attr::shows_captures(g, tk) { self.show_captures(tk, &nodes, &items); }
         // It may also have a `&mut` of the closure's to itself: that is all the same to a call by value.
         // The copy of a pointer in a box refers to what is the closure's, too.
         let lends = if asy && mv && items.iter().any(|i| !i.val || i.bx != NONE) { 1 } else if asy && items.iter().any(|i| i.mode == WRITE && (!i.val || i.reborrow)) { NONE } else { 0 };
@@ -764,7 +776,7 @@ impl Fx<'_> {
         self.whalf.0 = NOREF; self.this_body(about);
         let body = replace(&mut self.b, outer);
         let chains = match outer_d { Some((d, dr)) => { let c = take(&mut self.d.chains); self.d = d; self.dr = dr; c } None => vec![] };
-        (self.ret, self.rdst, self.gret, self.loopstack, self.cx, (self.block_start, self.last_call, self.last_side, self.dead, self.div, self.nostruct, self.cmode, self.kctx), self.tagc, self.bind_base) = saved; self.kclo = kclo;
+        (self.ret, self.rdst, self.gret, self.loopstack, self.cx, (self.block_start, self.last_call, self.last_side, self.dead, self.div, self.nostruct, self.cmode, self.kctx), self.tagc, self.bind_base) = saved; self.ghost = ghost; self.kclo = kclo;
         let used = replace(&mut self.notes, up.3);
         self.npool.push(used);
         (self.incl, self.fast, self.vbase) = (up.0, up.1, up.2);
@@ -798,13 +810,14 @@ impl Fx<'_> {
                 self.raw(op::RET, 0, 0, a, b);
             }
         }
-        self.dead = true;
+        (self.dead, self.ghost) = (true, false);
     }
     /// The place of variable `i` of the enclosing body, a parameter of an `async fn`, which goes into the future even if it is not used.
     pub(super) fn argument(&mut self, i: u32) -> V { let e = self.slow_var(i); if let L(r, _) = e.v() { self.notes.uses.push((r, 0, MOVE_, e.ty())); } e.v() }
     /// Variable `i`, if it is one of an enclosing body or its type was not known when it was declared.
     #[cold]
     pub(super) fn slow_var(&mut self, i: u32) -> E {
+        if let Some(l) = &mut self.lnt { l.used(self.g, i as usize, self.p - 1); }
         let mut x = self.vars[i as usize];
         if i < self.vbase {
             if x.v() == Unit { return E::new(x.ty(), Unit); }
@@ -1070,6 +1083,27 @@ impl Fx<'_> {
         if self.dr { self.end_env(&own, ways, clo, kind); }
         (nodes, items, kind)
     }
+    /// For `#[rustc_capture_analysis]`: an error with what the closure at `tk` captures. Fields are told by where they are, in bytes.
+    #[cold]
+    #[inline(never)]
+    fn show_captures(&self, tk: u32, nodes: &[Node], items: &[Item]) -> ! {
+        let mut l = vec![];
+        for it in items {
+            let mut place = String::new();
+            let (mut node, mut off) = (it.at.node, it.at.off);
+            loop {
+                if off != 0 { place = format!("+{off}{place}"); }
+                let x = nodes[node as usize];
+                if let Step::Deref(..) = x.step { place = format!(".*{place}"); }
+                if x.par == NONE { break; }
+                (node, off) = (x.par, x.off);
+            }
+            let name = self.scope.iter().position(|v| *v == it.var + 1).map_or("_", |sym| self.g.name(sym as u32));
+            let how = if it.val && !it.reborrow { "ByValue" } else if it.mode == READ { "Immutable" } else { "Mutable" };
+            l.push(format!("{name}{place} -> {how}"));
+        }
+        fail(tk, format!("Min Capture analysis includes: {}", if l.is_empty() { "nothing".into() } else { l.join(", ") }))
+    }
     /// The path of a captured place. A place in a box that only a closure in this body gets to has none, but the box has one.
     fn path_near(&self, im: &[Addr], lm: &[Addr], nodes: &[Node], it: &Item) -> u32 {
         let mut at = if it.bx != NONE { Place { ty: it.bx, ..it.at } } else { it.at };
@@ -1260,10 +1294,33 @@ impl Fx<'_> {
         for (a, b, tk) in std::mem::take(&mut self.trans) {
             let (a, b) = (self.norm(a, true), self.norm(b, true));
             if a == b || (a | b) & LOCAL != 0 { continue; }
+            self.made_mutable(a, b, tk);
             let param = |t: Ty| t.wrapping_sub(t::PARAM0) < t::NPARAM;
             // Of a pointer it is enough whether what it points to has a length.
             let mut size = |t: Ty| if self.conc(t) && !g.hasj(t) && !g.no_size(t) { Some(g.layout(t).size as u64) } else if mods(t) == 0 { None } else { let p = g.deref(t).1; if self.unsized_(p) { Some(2 * g.pw as u64) } else if self.sizeless(p) { None } else { Some(g.pw as u64) } };
             if param(a) || param(b) || matches!((size(a), size(b)), (Some(x), Some(y)) if x != y) { fail(tk, g.unlike(a, b)); }
+        }
+    }
+    /// Notes a call of `simd_*` for `check_simds`. The cursor is behind it.
+    #[cold]
+    pub(super) fn note_simd(&mut self, fun: &Func, gv: u32) {
+        let g = self.g;
+        // rustc looks at them when it makes code, and for a constant it makes none.
+        if self.cur == u32::MAX || !g.name(fun.name).starts_with("simd_") { return; }
+        // Back to the parentheses, and in front of these to the name.
+        let end = self.p - 1;
+        let mut q = end - 1;
+        while g.tok(q) & 63 != k::LP || q + (g.tok(q) >> 6) != end { q -= 1; }
+        let name = (q.saturating_sub(64)..q).rev().find(|q| g.tok(*q) == tok(k::IDENT, fun.name)).unwrap_or(q);
+        self.simds.push((fun.name, self.ltl[gv as usize..][..fun.np as usize].to_vec(), name));
+    }
+    #[cold]
+    pub(super) fn check_simds(&mut self) {
+        for (name, types, tk) in std::mem::take(&mut self.simds) {
+            let types: Vec<Ty> = types.into_iter().map(|t| self.norm(t, true)).collect();
+            // What depends on parameters is not known here.
+            if !types.iter().all(|t| self.conc(*t) && !self.g.hasj(*t)) { continue; }
+            if let Err(e) = crate::simdcheck::check(self.g, self.g.name(name), &types) { fail(tk, e); }
         }
     }
     /// Publishes the closures of the fn, now that all types are known.
