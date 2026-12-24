@@ -52,6 +52,8 @@ pub fn start(n: usize) {
     SIZE.store(n, Relaxed);
     if old == 1 { spawn(1, n); } else { for i in old..n { spawn(i, 0); } }
 }
+/// How many threads there are.
+pub fn size() -> usize { SIZE.load(Relaxed).max(1) }
 /// Runs `f(worker)` on `n` threads (inline when n == 1). Only one thread may use this, and not from within `f`.
 pub fn par(n: usize, f: impl Fn(usize) + Sync) {
     let n = n.min(MAX);

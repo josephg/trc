@@ -8,7 +8,7 @@ from concurrent.futures import ThreadPoolExecutor
 resource.setrlimit(resource.RLIMIT_CPU, (20, resource.getrlimit(resource.RLIMIT_CPU)[1]))
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 D, cc = f'{ROOT}/tests/procmac', os.path.abspath(sys.argv[1])
-REAL = ['--std', 'real'] + os.environ.get('REAL_ARGS', '').split() # `REAL_ARGS=--rust-src DIR`
+REAL = ['--std', 'real']
 cases = sys.argv[2:] or sorted(f for f in os.listdir(D) if f.endswith('.rs'))
 SO = "dylib" if sys.platform == "darwin" else "so"
 RUSTC = ['rustc', '--edition', '2021', '-A', 'warnings', '-C', 'debug-assertions=on']

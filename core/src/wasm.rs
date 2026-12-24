@@ -97,6 +97,13 @@ impl Gen for Wasm {
     fn sites(&self) -> &crate::places::Sites { &self.sites }
     fn unw(&self) -> &crate::unwind::Unw { const { &crate::unwind::Unw { frs: vec![], rows: vec![], rel: vec![] } } }
     fn stats(&self) -> &Stats { &self.stats }
+    fn absorb(&mut self, mut o: Self) -> [u32; 4] {
+        let by: Vec<u32> = o.isigs.iter().map(|s| self.isigs.iter().position(|x| x == s).unwrap_or_else(|| { self.isigs.push(*s); self.isigs.len() - 1 }) as u32).collect();
+        for r in &mut o.relocs { if r.target >> 29 == RSIG >> 29 { r.target = RSIG | by[(r.target & ((1 << 29) - 1)) as usize]; } }
+        let l = crate::cg::absorb(&mut self.code, &mut self.relocs, &mut self.sites, (&o.code, o.relocs, &o.sites));
+        self.fns.extend(o.fns.into_iter().map(|(at, s)| (at + l[0], s)));
+        l
+    }
     fn depth(&mut self, d: u32) {
         self.depth = d;
         // Then a fn may mean another instance: see `pre::LAX`.
@@ -188,6 +195,7 @@ impl Gen for Wasm {
                 op::COPY => { let e = ins.a as usize; let x = [b.extra[e], b.extra[e + 1], b.extra[e + 2], b.extra[e + 3]]; let n = g.layout(res(g, b.ltres, ins.ty)).size; let s = self.at(b, x[2]); let d = self.at(b, x[0]); self.copy((d.0, d.1 + x[1] as i32), (s.0, s.1 + x[3] as i32), n); }
                 op::FILL => self.fill(g, b, i),
                 op::DROP => self.drop_value(g, b, i),
+                op::HIDE => self.drop1(b, ins.a),
                 op::DSET => { let l = if ins.b == 0 { std::slice::from_ref(&ins.a) } else { &b.extra[ins.a as usize..(ins.a + ins.b) as usize] }; for &l in l { let h = self.home[l as usize]; if h != i32::MAX { self.i32(ins.x as i32); self.set(h as u32); } } }
                 op::CHKEQ | op::CHKNE => { let k = g.layout(res(g, b.ltres, ins.ty)).kind; self.check(g, b, k, if ins.op == op::CHKEQ { op::NE } else { op::EQ }, ins); }
                 op::CHKIDX | op::CHKLE => { self.check(g, b, 10, if ins.op == op::CHKIDX { op::GE } else { op::GT }, ins); }

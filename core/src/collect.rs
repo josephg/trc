@@ -349,7 +349,20 @@ impl<'g> Collect<'g> {
     /// At the `{` of a body, not of a generic argument?
     fn at_body(&self) -> bool { self.t() & 63 == k::LC && !matches!(self.g.tok(self.p + (self.t() >> 6) + 1) & 63, k::COMMA | k::GT | k::SHR) }
     fn skip_where(&mut self) { if self.t() == kw(s::WHERE) { while !self.at_body() && self.t() & 63 != k::SEMI { if self.t() == k::EOF { fail(self.p, "expected `{`"); } if self.t() & 63 == k::LC { self.skip_group(); continue; } if matches!(self.t() & 63, k::LP | k::LB) { self.p += self.t() >> 6; } self.p += 1; } } }
-    fn skip_to_semi(&mut self) { loop { match self.t() & 63 { k::SEMI => break, k::LP | k::LB | k::LC => self.skip_group(), k::EOF => fail(self.p, "expected `;`"), _ => self.p += 1 } } self.p += 1; }
+    fn skip_to_semi(&mut self) { let from = self.p; loop { match self.t() & 63 { k::SEMI => break, k::LP | k::LB | k::LC => self.skip_group(), k::EOF => self.endless(from), _ => self.p += 1 } } self.p += 1; }
+    /// There is no `;` from `from` on: it is missing where the next line starts another item.
+    #[cold]
+    fn endless(&self, from: u32) -> ! {
+        let g = self.g;
+        let mut q = from;
+        while q < self.p {
+            let t = g.tok(q);
+            if matches!(t & 63, k::LP | k::LB | k::LC) { q += t >> 6; }
+            else if q > from && t & 63 == k::KW && matches!(t >> 6, s::CONST | s::ENUM | s::EXTERN | s::FN | s::IMPL | s::LET | s::MOD | s::PUB | s::STATIC | s::STRUCT | s::TRAIT | s::TYPE | s::USE) && g.place(q - 1).0 != g.place(q).0 { fail(q - 1, "expected `;`"); }
+            q += 1;
+        }
+        fail(self.p, "expected `;`")
+    }
     /// Reads items up to `end`. A module is an item that starts at its `{` and one that ends at its `}`: chunks may begin and end within.
     fn items(&mut self, end: u32) { while self.p < end { if self.t() == k::RC { self.leave(); } else { self.item(); } } }
     fn leave(&mut self) {
@@ -1420,7 +1433,7 @@ fn lacks(g: &G, p: u32, at: Option<(u32, u32)>) -> bool {
     if !own && c.feats & crate::mac::STAGED != 0 { return false; }
     let Some((q, end)) = at else { return false };
     let n = (q + 2..end).find(|x| g.tok(*x) & 63 == k::IDENT && g.name(g.tok(*x) >> 6) == "feature" && g.tok(*x + 2) & 63 == k::STR);
-    n.is_some_and(|x| { let n = crate::lex::str_bytes(g.lit(g.tok(x + 2) >> 6), 0); if own { !g.mac.named.lock().unwrap().iter().any(|f| g.name(*f).as_bytes() == n) } else { !c.named.iter().any(|f| f.as_bytes() == n) } })
+    n.is_some_and(|x| { let n = crate::lex::str_bytes(g.lit(g.tok(x + 2) >> 6), 0); if own { !g.mac.named.lock().unwrap().iter().any(|f| g.name(*f).as_bytes() == n) } else { !c.named.lines().any(|f| f.as_bytes() == n) } })
 }
 /// Where attribute `name` of fn `f` is, and its end.
 #[cold]
@@ -1768,7 +1781,7 @@ fn macro_uses(g: &G, (sym, first, start): (u32, u32, u32)) {
     for (s, x) in l { g.names.set(*g.root, EXT | s, 0, x); }
     *g.mac.uses.get_mut() = true;
 }
-fn export(g: &G, name: u32, id: u32, at: u32) { g.names.get_mut().reserve(1); g.mac.paths.set(name as usize, 1); if !g.names.at(*g.root, MACSYM | name).define(0, mkdef(d::MACRO, id), 0) { fail(at, format!("the name `{}` is defined multiple times", g.name(name))); } }
+fn export(g: &G, name: u32, id: u32, at: u32) { g.names.get_mut().reserve(1); g.mac.paths.set(name as usize, 1); if !g.names.at(*g.root, MACSYM | name).define(0, mkdef(d::MACRO, id), 0) { let open = g.mac_of(id as usize).open; fail(if open == 0 { at } else { open - 1 }, format!("the name `{}` is defined multiple times", g.name(name))); } }
 
 /// Goes through definitions and calls of macros in the order of the source, which gives the textual scope of each call, and fills the holes: those
 /// that may define macros at once, the others in parallel afterwards. That is a guess. If one of the others does define a macro, all are done one after the other.

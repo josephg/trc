@@ -155,7 +155,6 @@ def report(findings):
 
 def sort_there(args):
     fuzzall = os.path.expanduser(f"~/{REMOTE_ROOT}/target/fuzzall")
-    os.environ["RUST_SRC"] = os.path.expanduser(f"~/{REMOTE_ROOT}/target/rust-src")
     bin_directory = f"{fuzzall}/bin"
     with open(f"{fuzzall}/loop.want") as f:
         newest = f.read().strip()

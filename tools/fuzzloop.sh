@@ -13,7 +13,7 @@ ssh "$host" "mkdir -p ~/$F/bin; test -e ~/$F/bin/$sha/tools" || git archive --pr
 ssh "$host" "cd ~/$F || exit 1; cat > loop.new && mv loop.new loop.sh; echo $sha > loop.want.new && mv loop.want.new loop.want; rm -f loop.stop; if flock -n loop.lock true; then setsid nohup bash loop.sh > loop.out 2>&1 < /dev/null 7>&- & sleep 1; echo 'started: $sha'; else echo 'goes on with $sha'; fi" <<'R'
 # Made by tools/fuzzloop.sh, runs in target/fuzzall. A new text of it counts from the next start on.
 D=~/src/derust; cd $D/target/fuzzall || exit 1; exec 9> loop.lock; flock -n 9 || exit 0; mkdir -p use
-export CARGO_HOME=$D/target/cargo-home TMPDIR=$D/target/tmp PATH=$HOME/.cargo/bin:$PATH PYTHONDONTWRITEBYTECODE=1; [ ! -d $D/target/rust-src/library ] || export RUST_SRC=$D/target/rust-src
+export CARGO_HOME=$D/target/cargo-home TMPDIR=$D/target/tmp PATH=$HOME/.cargo/bin:$PATH PYTHONDONTWRITEBYTECODE=1 DERUST_CACHE=$D/target/std
 renice -n 19 $$ > /dev/null; prlimit --pid $$ --core=1:1; echo 0 > /proc/self/coredump_filter; have=
 idle() { local a b; read -r _ a1 a2 a3 a4 a5 a6 a7 a8 _ < /proc/stat; sleep 10; read -r _ b1 b2 b3 b4 b5 b6 b7 b8 _ < /proc/stat
   a=$((b4 + b5 - a4 - a5)); b=$((b1 + b2 + b3 + b4 + b5 + b6 + b7 + b8 - a1 - a2 - a3 - a4 - a5 - a6 - a7 - a8)); echo $((a * $(nproc) / (b ? b : 1))); }
@@ -24,7 +24,7 @@ while [ ! -e loop.stop ]; do
   want=$(cat loop.want)
   if [ "$want" != "$have" ]; then
     sums >> loop.log; have=$want; exec 8> use/$have; flock -s 8
-    build bin/$have/core derust && build bin/$have/tools/gen minigen && build bin/$have/tools/difftest difftest || { echo "$(date '+%m-%d %H:%M') $have does not build" >> loop.log; have=; sleep 120; continue; }
+    build bin/$have/core derust && build bin/$have/tools/gen minigen && build bin/$have/tools/difftest difftest && bin/$have/core/target/release/derust --make-std x86_64-unknown-linux-gnu wasm32-wasip1 || { echo "$(date '+%m-%d %H:%M') $have does not build" >> loop.log; have=; sleep 120; continue; }
   fi
   j=$(($(idle) * 3 / 4)); [ $j -le 16 ] || j=16
   if [ $j -lt 2 ] || [ $(awk '/^MemAvailable/ { print int($2 / 1048576) }' /proc/meminfo) -lt 16 ] || [ $(df --output=avail -BG . | tail -1 | tr -dc 0-9) -lt 40 ]; then echo "$(date '+%H:%M') $have waits: $j cores" > loop.now; sleep 20; continue; fi
