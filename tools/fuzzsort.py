@@ -34,7 +34,10 @@ REMOTE_ROOT = "src/derust"
 SECONDS = 120
 MAX_SEEDS = 5
 JOBS = 8
-FAILED_SEED = re.compile(r"^(?:seed )?(\d{4,})(?:: |, run | \[| DIFF| HANG| COMPILE| FAIL)|-s (\d{4,}) \(from", re.M)
+FAILED_SEED = re.compile(r"^(?:seed )?(\d{4,})(?:: |, run | \[| \(\S+\): | DIFF| HANG| COMPILE| FAIL)|-s (\d{4,}) \(from|^\S*/m(\d{4,})\.rs: ", re.M)
+
+# The compiler itself or one of the wrappers that fuzzall.py makes.
+COMPILER = re.compile(r"/release/derust$|/[or]cc$|/derust-(real|own)$")
 
 
 class Finding:
@@ -56,7 +59,7 @@ class Finding:
 
     def seeds(self):
         """The seeds of the programs that failed, at most a few of them."""
-        found = [a or b for a, b in FAILED_SEED.findall(self.output)]
+        found = ["".join(groups) for groups in FAILED_SEED.findall(self.output)]
         return list(dict.fromkeys(found))[:MAX_SEEDS]
 
     def sign(self):
@@ -103,14 +106,19 @@ def takes_options(fuzzer, tools):
 def passes(finding, seed, tools, compiler):
     """Runs the command of the finding for one seed. None: it cannot be said."""
     with tempfile.TemporaryDirectory(prefix="fuzzsort-") as directory:
-        if finding.options and takes_options(finding.fuzzer, tools):
-            compiler = write_wrapper(directory, compiler, finding.options)
+        options = finding.options if takes_options(finding.fuzzer, tools) else ""
+        if any(word.endswith("/derust-own") for word in finding.command):
+            options = f"--std own {options}"
+        if options:
+            compiler = write_wrapper(directory, compiler, options)
         command = list(finding.command)
         for i, word in enumerate(command):
             if re.search(r"/tools/\w+\.py$", word):
                 command[i] = f"{tools}/{os.path.basename(word)}"
-            elif re.search(r"/release/derust$|/[or]cc$", word):  # the last two are wrappers of fuzzall.py
+            elif COMPILER.search(word):
                 command[i] = compiler
+        if compiler not in command:
+            return None
         replace_option(command, "-s", seed)
         replace_option(command, "-n", "1")
         if "--tmp" in command:
@@ -158,6 +166,9 @@ def sort_there(args):
     bin_directory = f"{fuzzall}/bin"
     with open(f"{fuzzall}/loop.want") as f:
         newest = f.read().strip()
+    if not os.path.exists(f"{bin_directory}/{newest}/core/target/release/derust"):
+        return f"{newest} is not built yet: tools/fuzzloop.sh does that when its round ends"
+    os.environ["DERUST_CACHE"] = os.path.expanduser(f"~/{REMOTE_ROOT}/target/std")
     paths = sorted(glob.glob(f"{fuzzall}/found/*{args.only}*"))
     findings = [Finding(p) for p in paths if os.path.exists(f"{p}/log")]
     if not args.all:

@@ -352,10 +352,11 @@ impl Wasm {
     fn fail(&mut self, g: &G, b: &Ir, zero: bool, x: Option<[(u32, i64); 2]>) {
         let Some(o) = crate::places::record(g, b, self.cur as usize, zero) else { self.bl(QUIET); return self.op(0); };
         // What is not in the message is not needed.
-        let x = x.filter(|_| b.at.binary_search_by_key(&self.cur, |a| a.i).is_ok_and(|a| b.at[a].kind >= pn::INDEX));
+        let x = x.filter(|_| b.at.binary_search_by_key(&self.cur, |a| a.i).is_ok_and(|a| b.at[a].what() >= pn::INDEX));
         self.op(0x41); self.rel(ROBJ | o, 5);
-        if x.is_none() && self.place == NONE { self.bl(FAIL); return self.op(0); }
-        if self.place != NONE { self.get(self.place); } else { self.op(0x41); self.rel(ROBJ | o, 5); }
+        let place = self.caller(b);
+        if x.is_none() && place == NONE { self.bl(FAIL); return self.op(0); }
+        if place != NONE { self.get(place); } else { self.op(0x41); self.rel(ROBJ | o, 5); }
         let ins = b.insts[self.cur as usize];
         let k = if matches!(ins.op, op::CHKEQ | op::CHKNE) { self.k(g, b, ins.ty) } else { g.pk };
         for i in 0..2 { match x { None => self.cons(I64, 0), Some(x) if x[i].0 == NONE => self.cons(I64, x[i].1), Some(x) => { self.get(x[i].0); if wt(k) == I32 { self.op(if k & 4 != 0 { EXT_S } else { EXT_U }); } } } }
@@ -372,11 +373,14 @@ impl Wasm {
         self.num(match o { op::EQ => EQ, op::NE => EQ + 1, op::GT => GT + u, _ => GE + u }, ty);
         self.trap_if(g, b, false, Some([x, y]));
     }
+    /// The local with the place that the current instruction tells, or `NONE` for its own.
+    fn caller(&self, b: &Ir) -> u32 { if self.place != NONE && b.at.binary_search_by_key(&self.cur, |a| a.i).is_ok_and(|a| b.at[a].here()) { NONE } else { self.place } }
     /// Tells what is called next where that is, or `what` it says when it panics.
     fn tell(&mut self, g: &G, b: &Ir, what: bool) {
         let Some(o) = crate::places::record(g, b, self.cur as usize, false) else { return };
         if what { self.op(0x41); self.rel(ROBJ | o, 5); self.op2(GSET, WHAT); }
-        if self.place != NONE { self.get(self.place); } else { self.op(0x41); self.rel(ROBJ | o, 5); }
+        let place = self.caller(b);
+        if place != NONE { self.get(place); } else { self.op(0x41); self.rel(ROBJ | o, 5); }
         self.op2(GSET, CALLER);
     }
     fn br(&mut self, o: u8, l: u32) { let i = if l == NONE - 1 || self.pos[l as usize] == NONE { 1 } else { self.ctrl.iter().rposition(|x| *x == l).expect("target of a jump is open") }; let d = self.ctrl.len() - 1 - i; self.opl(o, d as u32); }
@@ -973,7 +977,7 @@ impl Wasm {
     fn called(&mut self, g: &G, b: &Ir, target: u32) {
         let Ok(a) = b.at.binary_search_by_key(&self.cur, |a| a.i) else { return };
         let f = if target == NONE { None } else if target & RINST != 0 { Some(g.told_of(target & (RINST - 1))) } else { Some(target) };
-        match b.at[a].kind { pn::MAY => if f.is_some_and(|f| f & CLOF == 0 && f < RPANIC && g.fns[f as usize].track) { self.tell(g, b, false); }, pn::CALL => self.tell(g, b, false), _ => if self.says { self.tell(g, b, true); } }
+        match b.at[a].what() { pn::MAY => if f.is_some_and(|f| f & CLOF == 0 && f < RPANIC && g.fns[f as usize].track) { self.tell(g, b, false); }, pn::CALL => self.tell(g, b, false), _ => if self.says { self.tell(g, b, true); } }
     }
     /// Puts the arguments behind the parameters of a variadic fn into memory, at the last operand, which is what the fn gets.
     #[cold]

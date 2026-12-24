@@ -274,10 +274,12 @@ def run(cmd, t=20):
 def same(a, x, y):
     """Output and exit code of rustc's program against ours. An abort of rustc's programs loses what stdout still held, on
     wasm and with glibc; there `stdbuf` helps."""
-    want, got = (101 if x[0] in (-6, 134) else x[0]), y[0]
+    want, got = (101 if r[0] in (-6, 134) else r[0] for r in (x, y))
     return want == got and (y[1].startswith(x[1]) if a.wasm and want == 101 else x[1] == y[1])
 def setup(a):
     a.wasm = a.target.startswith('wasm'); a.run = ['wasmtime', 'run'] if a.wasm else []; a.ref = a.run or (['stdbuf', '-o0'] if sys.platform == 'linux' else []); a.t = ['--target', a.target] if a.target else []
+    # The images of the library, which are larger than what `run` lets a program write.
+    subprocess.run([a.cc, '--make-std', *a.t[1:]], capture_output=True)
 def one(a, seed):
     f = f'{a.tmp}/m{seed}'
     open(f + '.rs', 'w').write(Gen(seed).program())

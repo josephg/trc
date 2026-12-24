@@ -502,7 +502,7 @@ fn lex1<const POS: bool>(src: &[u8], begin: usize, end: usize, out: *mut u32, sy
                 let mut v = 0u64;
                 let mut p = st;
                 while at!(p).is_ascii_digit() { v = v.wrapping_mul(10).wrapping_add((at!(p) - b'0') as u64); p += 1; }
-                if p == e && len < 8 && (c != b'0' || len == 1) && !(at!(e) == b'.' && fraction(at!(e + 1)) && !(at!(e + 1) == b'$' && st > 1 && at!(st - 1) == b'.' && at!(st - 2) != b'.')) { push!(tok(k::INT, v as u32), st); continue; }
+                if p == e && len < 8 && (c != b'0' || len == 1) && !(at!(e) == b'.' && fraction(src, e) && !(at!(e + 1) == b'$' && st > 1 && at!(st - 1) == b'.' && at!(st - 2) != b'.')) { push!(tok(k::INT, v as u32), st); continue; }
                 let (f, kind) = number(src, st)?;
                 push!(tok(kind, syms.intern(key_of(src, st, f - st), st as u32)), st);
                 // `e` can be within the number.
@@ -900,14 +900,14 @@ pub fn str_bytes(src: &[u8], off: usize) -> Vec<u8> {
     if let Err(e) = r { fail(0, e.1); }
     v
 }
-/// Does a `.` between a number and `c` belong to the number? Not in `1..2` and `1.max(2)`.
+/// Does the `.` at `p`, behind a number, belong to it? Not in `1..2` and `1.max(2)`.
 #[inline]
-fn fraction(c: u8) -> bool { c != b'.' && CLASS[c as usize] & 2 == 0 }
+fn fraction(src: &[u8], p: usize) -> bool { let c = src[p + 1]; c != b'.' && CLASS[c as usize] & 2 == 0 && (c < 128 || !named(src, p + 1)) }
 /// End and kind of the number at `st`.
 #[inline(never)]
 fn number(src: &[u8], st: usize) -> Result<(usize, u32), LexErr> {
     let run = |mut p: usize, m: u8| { while CLASS[src[p] as usize] & m != 0 || src[p] == b'_' { p += 1; } p };
-    let dot = |p: usize| src[p] == b'.' && fraction(src[p + 1]);
+    let dot = |p: usize| src[p] == b'.' && fraction(src, p);
     if src[st] == b'0' && matches!(src[st + 1], b'x' | b'o' | b'b') { let (e, hex) = (run(st, 1), src[st + 1] == b'x'); digits(src, st, e)?; let bare = src[st + 2..e].iter().all(|c| *c == b'_' || if hex { c.is_ascii_hexdigit() } else { c.is_ascii_digit() }); return if bare && dot(e) { Err(LexErr(st, "only decimal float literals are supported")) } else { Ok((e, k::INTBIG)) }; }
     let mut p = run(st, 4);
     let mut kind = k::INTBIG;
