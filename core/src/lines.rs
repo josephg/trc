@@ -116,25 +116,23 @@ impl Known {
             match (module, name) {
                 ("ptr", "drop_glue") => r.glue = g.spot(g.fn_start(f.sig)),
                 ("panicking", "panic_fmt") => r.start = calls(f, &["panic_impl"]),
-                ("panicking", "assert_failed") => { r.checks.insert(name.to_string(), (i as u32, calls(f, &["assert_failed_inner"]))); }
-                ("panicking" | "panic_const", _) if name.starts_with("panic_") || name == "panic" || name == "assert_failed_inner" => { r.checks.insert(name.to_string(), (i as u32, calls(f, &["panic_fmt", "panic", "panic_nounwind_fmt"]))); }
+                ("panicking" | "panic_const", _) if name.starts_with("panic_") || name == "panic" => { r.checks.insert(name.to_string(), (i as u32, calls(f, &["panic_fmt", "panic", "panic_nounwind_fmt"]))); }
                 _ => {}
             }
         }
         r
     }
-    /// The fns that a check of this kind goes through before `panic_fmt`; the operands have the type `ty`, and `said` is what a macro says.
-    fn through(&self, g: &G, kind: u32, ty: Ty, said: &[u8]) -> Vec<(u32, Ty, Spot)> {
+    /// The fns that a check of this kind goes through before `panic_fmt`; `said` is what a macro says.
+    fn through(&self, kind: u32, said: &[u8]) -> Vec<(u32, Ty, Spot)> {
         let l: &[&str] = match kind {
             pn::ADD..=pn::INDEX => &CHECKS[kind as usize - 1..kind as usize],
-            pn::EQ | pn::NE => &["assert_failed", "assert_failed_inner"],
             pn::COND => &["panic"],
             pn::TEXT if PLAINLY.contains(&said) => &["panic"],
             pn::NULL => &["panic_null_pointer_dereference"], pn::NULLREF => &["panic_null_reference_constructed"],
             pn::ALIGN => &["panic_misaligned_pointer_dereference"], pn::ENUM => &["panic_invalid_enum_construction"],
             _ => &[],
         };
-        l.iter().filter_map(|n| { let (f, at) = self.checks.get(*n)?; Some((*f, if *n == "assert_failed" { g.intern_tuple(&[ty, ty]) } else { t::UNIT }, (*at)?)) }).collect()
+        l.iter().filter_map(|n| { let (f, at) = self.checks.get(*n)?; Some((*f, t::UNIT, (*at)?)) }).collect()
     }
 }
 /// Of `FnOnce`, `FnMut` and `Fn`.
@@ -178,8 +176,7 @@ impl Lines {
     pub fn fails(&mut self, g: &G, b: &Ir, at: u32, i: u32) -> Option<Line> {
         let (kind, ins) = crate::places::kind_at(b, i)?;
         let said: &[u8] = if kind == pn::TEXT { &g.ob(ins.a as usize).bytes } else { &[] };
-        let ty = if kind == pn::EQ || kind == pn::NE { res(g, b.ltres, ins.ty) } else { t::UNIT };
-        self.through(at, g.of_core().through(g, kind, ty, said))
+        self.through(at, g.of_core().through(kind, said))
     }
 }
 impl G {

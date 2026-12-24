@@ -78,7 +78,6 @@ pub struct Drops {
     pub under: bool,
     pub extm: bool, // the next temporary is of that kind
     sup: bool, // the next `let` is a `super let`
-    pub shown: Option<(E, E)>, // see `Fx::asserted`
     pub lim: u32,
     /// `Sch::tail` of what becomes due now, or `LABT`.
     pub tail: u32,
@@ -674,7 +673,9 @@ impl Fx<'_> {
         }
     }
     #[inline]
-    pub(super) fn matched(&mut self, from: usize) { if self.pends() > from { self.commit(from); self.enter(from); } }
+    pub(super) fn matched(&mut self, from: usize) {
+        if self.tl_on { self.tl.pend = None; }
+        if self.pends() > from { self.commit(from); self.enter(from); } }
 
     // ------------------------------------------------------------ closures
     /// In a new closure: what it captures by value is path 0, until it is known if it owns that.

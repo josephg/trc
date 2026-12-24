@@ -84,8 +84,8 @@ impl Chunk {
     /// Takes back the name of the module at its end.
     pub fn unname(&mut self) { self.unnamed = true; self.pieces.last_mut().unwrap().names.pop(); }
 }
-/// What starts where a walk starts: nothing, the crate, a file of a module, what the target adds.
-pub const MIDDLE: u8 = 0; pub const CRATE: u8 = 1; pub const FILE: u8 = 2; pub const EXTRA: u8 = 3;
+/// What starts where a walk starts: nothing, the crate, a file of a module.
+pub const MIDDLE: u8 = 0; pub const CRATE: u8 = 1; pub const FILE: u8 = 2;
 /// What became of a hole. `leaks`: it changes what macros the code after it sees.
 struct Filled { pieces: Vec<Piece>, log: Vec<(u32, u32)>, /* the scope behind it */ head: u32, exports: Vec<(u32, u32, u32)>, /* see `Mark::Uses` */ uses: Vec<(u32, u32, u32)>, /* see `Shared::made` */ made: Vec<(u32, u32, u32)>, leaks: bool }
 
@@ -106,11 +106,8 @@ fn walk1(g: &G, p: u32, end: u32, start: u8, force: Vec<u32>) -> Vec<Chunk> {
         if r & OFF != 0 { return vec![Chunk { end: UP, off: true, pieces: vec![Piece::default()], ..Default::default() }]; }
         bare = r & BARE != 0;
         if start == FILE { c.marks.push(Mark::Start(p, r & USED != 0)); }
-        // A module without a name.
-        if start == EXTRA { c.mods.push(Module { name: s::UNDERSCORE, parent: UP, ..Default::default() }); c.m = 0; }
     }
     c.items(end);
-    if start >= EXTRA { c.m = UP; }
     c.cut(None);
     (c.ended[0].args, c.ended[0].bare) = (Some((end, start)), bare);
     c.ended
@@ -530,7 +527,7 @@ impl<'g> Collect<'g> {
                 let n = self.o.assoc.len() as u32 - items;
                 let id = self.o.ntimpls;
                 if for_tok != 0 { self.o.ntimpls += 1; } else { self.o.inh += n; }
-                self.o.impls.push(Impl { module: self.m, gt, lt, ty_tok, for_tok, items, n, id, neg, part, uns, konst: ctr, inert: flags & attr::INERT != 0 });
+                self.o.impls.push(Impl { module: self.m, gt, lt, ty_tok, for_tok, items, n, id, neg, part, uns, konst: ctr });
             }
             s::TRAIT => {
                 let name = self.ident(); let lt = self.lt(); let (gt, n) = self.skip_generics();
@@ -1666,8 +1663,6 @@ pub fn collect(g: &G, mut chunks: Vec<Chunk>, threads: usize) {
         while cur != root { cur = g.modules[cur as usize].parent; m.up.push(cur); }
         for x in &c.mods { let parent = m.get(g, x.parent, 0); assert!(parent < g.modules.len() as u32, "module inside itself"); g.modules.push(Module { parent, ..*x }); }
         g.note_dirs(c, m.up[0], |x| m.get(g, x, 0));
-        // What the target adds.
-        if c.mods.first().is_some_and(|m| m.name == s::UNDERSCORE) { *g.files.rt.get_mut() = m.base; }
         cur = m.get(g, c.end, 0);
         mods.push(m);
         if let Some(k) = &c.kid { assert!(g.modules[cur as usize].name == k.name, "file for another module"); }
@@ -1733,8 +1728,8 @@ pub fn collect(g: &G, mut chunks: Vec<Chunk>, threads: usize) {
     } else if dk(f) == d::FN && g.fns[di(f)].body != 0 {
         *g.main.get_mut() = di(f) as u32;
         // Room for the fn that calls it and does what comes before and after, see `Fx::start`.
-        let m = g.fns[di(f)]; let q = m.sig;
-        if !g.feat(NOMAIN) && (di(f) < g.base.fns as usize || g.real_std("rt", "lang_start", 1).is_some() || g.tok(q + (g.tok(q) >> 6) + 1) == k::ARROW || g.has_begin()) { *g.start.get_mut() = g.fns.push(Func { import: 3, body: 0, ..m }); }
+        let m = g.fns[di(f)];
+        if !g.feat(NOMAIN) && g.real_std("rt", "lang_start", 1).is_some() { *g.start.get_mut() = g.fns.push(Func { import: 3, body: 0, ..m }); }
     }
     passed(g);
     if *g.mac.procs { shorten(g); }

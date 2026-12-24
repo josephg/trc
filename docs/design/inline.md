@@ -45,7 +45,7 @@ Items 1, 2, 5, 7 and 11 of docs/research/runtime.md in one pass over the finishe
 
 ## Bodies of the library
 
-Instances of library fns go through the pass also without `-O` if the library is the real one (`-C opt=-lib`: not; `-C opt=+lib`: with our own core too), unless their body has neither a loop nor a call of something that may be small (`Inl::gains`, from the generic body). To the pass most of them look alike: the same `ptr::add` goes into the same `next` for each type. So `flat.rs` does that part once, on the generic body, when an image is made (or, with `--no-precompiled`, at the first instance):
+Instances of library fns go through the pass also without `-O` (`-C opt=-lib`: not), unless their body has neither a loop nor a call of something that may be small (`Inl::gains`, from the generic body). To the pass most of them look alike: the same `ptr::add` goes into the same `next` for each type. So `flat.rs` does that part once, on the generic body, when an image is made (or, with `--no-precompiled`, at the first instance):
 
 - A callee is taken in if it is known which fn it is (no trait), its code runs straight from start to end in at most 40 instructions, it drops nothing, and it is known how what is passed travels: by its type, or as a value of open type on both sides, which is copied.
 - Nothing is folded, not even sizes; types under parameters are substituted by types of the caller. So the outcome depends on the bodies alone, not on who asks and when.
@@ -69,6 +69,8 @@ For a program with a `HashMap` on the real std 182 callees are finished in place
 - Code of the library that is in the image is always made with the whole set, for programs without `-O` as well (`G::of_image`), also where `--no-precompiled` makes it again. If something with `DEPENDS` is taken in, the instance depends on the checks of the program too.
 
 - Bodies with opaque types stay calls: what they are is known only when all bodies are checked, and the result may not depend on the order.
+- No drafts: a body that needs no work of its own once went to its callers raw, to save its own pass. What a body does not do, each of its callers has to do, and it is taken in several times: the cost follows the instructions that are copied. It made
+  `n100` slower, not faster, so each body is finished before anyone takes it in.
 - `async`: the pass runs on the state machine. A temporary that is set again where the fn goes on becomes a variable.
 
 ## Drops

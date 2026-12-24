@@ -164,7 +164,7 @@ impl Fx<'_> {
     /// A call of `core::intrinsics_::name`.
     #[cold]
     fn soft(&mut self, name: &str, args: &[E], ret: Ty) -> E {
-        let Some(f) = self.g.core_fn_at("intrinsics_", name) else { self.err("computing with `f16` and `f128` does not go with `--std own`") };
+        let Some(f) = self.g.core_fn_at("intrinsics_", name) else { self.err("computing with `f16` and `f128` does not go without the core of Rust") };
         let base = self.args.len();
         let l: Vec<E> = args.iter().map(|a| if self.wide(a.ty()) { self.wmem(*a) } else { *a }).collect();
         for a in l { if let M(p, o) | L(p, o) = a.v() { let p = self.addr(p, o); self.push_mem(p, a.ty()); } else { self.push_arg(a); } }

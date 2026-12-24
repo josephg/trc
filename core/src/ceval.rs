@@ -7,7 +7,7 @@ use std::{cell::RefCell, sync::atomic::Ordering::*};
 thread_local! { static POOL: RefCell<Vec<Box<Fx<'static>>>> = const { RefCell::new(Vec::new()) }; }
 
 /// Keeps one that is no longer needed: to make another takes as long as compiling a fn.
-pub fn done(mut fx: Box<Fx<'static>>) { fx.bk.on = false; POOL.with(|p| p.borrow_mut().push(fx)); }
+pub fn done(mut fx: Box<Fx<'static>>) { fx.tl_on = false; POOL.with(|p| p.borrow_mut().push(fx)); }
 /// An evaluator; not one that belongs to an earlier compilation.
 pub fn evaluator(g: &'static G) -> Box<Fx<'static>> { POOL.with(|p| p.borrow_mut().pop()).filter(|f| std::ptr::eq(f.g, g)).unwrap_or_else(|| Box::new(Fx::new(g))) }
 
@@ -91,7 +91,7 @@ fn initial(g: &'static G, c: usize, fx: &mut Fx<'static>) -> Option<i64> {
         fx.p += 1;
         (fx.cmode, fx.kctx) = (true, true);
         let ty = if g.aliased.load(std::sync::atomic::Ordering::Relaxed) { let l = g.const_defs(c as u32); if l.is_empty() { kc.ty } else { fx.hide_const(l, kc.ty) } } else { kc.ty };
-        if g.bck != 0 { fx.note_const(c); }
+        if g.bck != 0 { fx.tl_const(c); }
         fx.const_init(ty)
     });
     HEADS.with(|h| h.borrow_mut().retain(|x| *x != c));
@@ -152,7 +152,7 @@ pub fn eval(g: &G, c: usize) {
     } else if kc.kind != 0 && !g.no_size(ty) && !(g.aliased.load(Relaxed) && g.has_opaque(ty, 0)) { crate::glob::moved(0, || kc.tok - 1, || g.layout(ty)); }
     if g.tok(fx.p) != k::SEMI { fail(fx.p, "expected `;`"); }
     fx.finish();
-    if fx.bk.on { fx.check_value(c); }
+    if fx.tl_on { fx.check_trail(fx.g.consts[c].name); }
     fx.publish();
     if kc.import != 0 { state(g, c).store(2, Release); done(fx); return; }
     let kd = g.layout(ty).kind;
@@ -604,12 +604,12 @@ pub fn build(g: &G, c: usize) {
         // Before its IR is there: it may name itself, which shows when it gets a value.
         kc.state = 1;
         has = fx.at_eq();
-        if has { fx.p += 1; (fx.cmode, fx.kctx) = (true, true); if g.bck != 0 { fx.note_const(c); } fx.const_init(kc.ty); }
+        if has { fx.p += 1; (fx.cmode, fx.kctx) = (true, true); if g.bck != 0 { fx.tl_const(c); } fx.const_init(kc.ty); }
     });
     if has {
         if g.tok(fx.p) != k::SEMI { fail(fx.p, "expected `;`"); }
         fx.finish();
-        if fx.bk.on { fx.check_value(c); }
+        if fx.tl_on { fx.check_trail(fx.g.consts[c].name); }
         fx.store_init(kc.ty);
         g.kbodies.set(c, fx.b.keep(g));
     } else if kc.tr == 0 || kc.tr & IMPLF != 0 || g.tok(fx.p) != k::SEMI { fail(fx.p, "expected `=`"); }
@@ -1085,7 +1085,7 @@ impl Vm<'_> {
                 op::CHKIDX => if num!(i.a).v as u64 >= num!(i.b).v as u64 { self.bad("index out of bounds in constant"); },
                 op::CHKLE => if num!(i.a).v as u64 > num!(i.b).v as u64 { if self.prom && self.depth == 0 { self.over = true; } else { self.bad("slice out of bounds, or overflow, in constant"); } },
                 op::CHKNE if b.cval(i.b) == Some(0) && val!(i.a).obj != 0 => {}
-                op::CHKEQ | op::CHKNE => if (num!(i.a).v == num!(i.b).v) != (i.op == op::CHKEQ) { self.bad("evaluation panicked"); },
+                op::CHKNE => if num!(i.a).v == num!(i.b).v { self.bad("evaluation panicked"); },
                 op::NOP if i.x == WITHIN => { let (p, n) = (num!(i.a), num!(i.b).v); self.within(p, if g.pw == 4 { n as i32 as i64 } else { n }, g.layout(ty).size as i64); }
                 op::LABEL | op::NOP | op::HIDE | op::INITP | op::MOVEP | op::VARP => {}
                 op::DSET => { let l = if i.b == 0 { std::slice::from_ref(&i.a) } else { &b.extra[i.a as usize..(i.a + i.b) as usize] }; for &l in l { loc[l as usize].v = i.x as i64; } }

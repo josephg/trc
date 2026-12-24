@@ -54,7 +54,7 @@ impl Fx<'_> {
             // In a fn that tells the place of its caller its body finds out.
             intr::CALLER if !self.g.loud || !self.b.track => { let q = self.g.callpos(self.st); let o = crate::places::caller(self.g, q); return Some(E::new(ret, S(mk(OBJ, o)))); }
             // 1: no panic, the end at once.
-            intr::STOP | intr::HALT | intr::NOWHERE => { self.raw(op::TRAP, (fun.intr == intr::NOWHERE) as u16, 0, 0, (fun.intr != intr::STOP) as u32); (self.dead, self.div) = (true, true); return Some(Self::never()); }
+            intr::HALT | intr::NOWHERE => { self.raw(op::TRAP, (fun.intr == intr::NOWHERE) as u16, 0, 0, 1); (self.dead, self.div) = (true, true); return Some(Self::never()); }
             intr::CALLER | intr::LOCATE | intr::PANICF => return None,
             // `fn<T>(b: Box<MaybeUninit<T>>, x: T)` as `fn<B, T>(b: B, x: T)`: core does not know a box.
             intr::TWIN => { let v = self.ltl[gv as usize]; let gv = self.ltl.len() as u32; self.ltl.extend([ret, v]); return Some(self.call_end((fun.import & !crate::attr::OWN) as usize, base, ND, gv, NONE)); }
@@ -89,7 +89,7 @@ impl Fx<'_> {
         // A program can declare one wrongly.
         let (tys, args) = match fun.intr {
             intr::TYPE_NAME => (1, 0), intr::DISCR => (1, 1),
-            0..=intr::UNINIT => (1 + (fun.intr == intr::SAME) as u16, 0), intr::DROP | intr::SIZE_VAL | intr::ALIGN_VAL => (1, 1), intr::SLICE | intr::SLICE_MUT => (1, 2), intr::TRANSMUTE => (2, 1),
+            0..=intr::NEEDS_DROP => (1, 0), intr::DROP | intr::SIZE_VAL | intr::ALIGN_VAL => (1, 1), intr::TRANSMUTE => (2, 1),
             intr::ADD..=intr::ROR => (1, 2), intr::FENCE | intr::CFENCE => (1, 0), intr::ACAS | intr::ACASW => (3, 3), intr::ALOAD => (3, 1), intr::ASTORE => (3, 2), intr::AXCHG.. => (2, 2), _ => (1, 1),
         };
         if fun.np < tys || fun.nparams != args { return None; }
@@ -97,7 +97,6 @@ impl Fx<'_> {
         if matches!(fun.intr, intr::SIZE | intr::ALIGN) && (self.unsized_(ty) || !self.g.in_core(self.module) && self.may_open(ty) && !self.g.asks_size(ty, &self.env)) { self.no_size(ty, self.p - 1); }
         if fun.intr == intr::TRANSMUTE && !self.g.in_core(self.module) { self.trans.push((self.ltl[gv as usize], self.ltl[gv as usize + 1], self.p - 1)); }
         let v = match fun.intr {
-            intr::UNINIT => { let d = self.memlocal(ty); let e = self.pre(E::new(ty, L(d.p, 0))); return Some(e); }
             intr::DROP => {
                 let ((p, t0), m) = (self.args[base], self.args.get(base + 1).copied());
                 self.args.truncate(base);
@@ -106,13 +105,6 @@ impl Fx<'_> {
                 if let Some((m, t1)) = m { self.hz(m, t1); if self.dr { self.drop_with(ty, p, m); } return Some(Self::unit()); }
                 if self.dr && self.nd(ty) { self.b.ncalls += 1; self.b.ndrops += 1; self.u(p); let r = self.raw(op::DROP, 0, ty, p, NONE); self.last_call = r; self.last_side = self.pos(); }
                 return Some(Self::unit());
-            }
-            intr::SAME => { let ty = self.tuple(&[ty, self.ltl[gv as usize + 1]]); self.raw(op::SIZEOF, 0, ty, intr::SAME as u32, 0); return Some(Self::unit()); }
-            intr::SLICE | intr::SLICE_MUT => {
-                let ((p, t0), (n, t1)) = (self.args[base], self.args[base + 1]);
-                self.args.truncate(base);
-                self.hz(p, t0); self.hz(n, t1);
-                return Some(E::new(ret, F(p, n)));
             }
             intr::SIZE_VAL | intr::ALIGN_VAL => {
                 if self.lacking(ty) && !self.unsized_(ty) { self.no_size(ty, self.p.saturating_sub(1)); }
