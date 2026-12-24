@@ -1,10 +1,9 @@
 // flags: -C overflow-checks=no
 // The same without checks: all of it wraps.
-use std::{hint::black_box as bb, num::NonZero, panic::catch_unwind};
-fn show<T: std::fmt::Debug>(f: impl FnOnce() -> T + std::panic::UnwindSafe) { println!("{:?}", catch_unwind(f).ok()); }
+use std::{hint::black_box as bb, num::NonZero};
+fn show<T: std::fmt::Debug>(f: impl FnOnce() -> T) { println!("{:?}", f()); }
 #[inline(always)] fn neg(x: i32) -> i32 { if x < 0 { -x } else { x } }
 fn main() {
-    std::panic::set_hook(Box::new(|_| {}));
     show(|| bb(i32::MIN).abs());
     show(|| neg(bb(i32::MIN)));
     show(|| { let x = bb(i64::MIN); if x < 0 { -x } else { x } });

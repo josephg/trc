@@ -2274,7 +2274,7 @@ impl G {
         // `#[rustc_simd_monomorphize_lane_limit = "8"]` in front of it.
         let most = self.syms.find("rustc_simd_monomorphize_lane_limit").and_then(|s| (1..64u32.min(ad.tok)).map(|i| ad.tok - i).take_while(|q| self.tok(*q) != k::SEMI).find(|q| self.tok(*q) == tok(k::IDENT, s)).and_then(|q| str_bytes(self.lit(self.tok(q + 2) >> 6), 0).iter().try_fold(0, |v, c| c.is_ascii_digit().then(|| v * 10 + (c - b'0') as u32)))).unwrap_or(1 << 15);
         if n > most { fail(ad.tok, format!("the SIMD type `{}` has more elements than the limit {most}", name())); }
-        if self.layout(e).kind == 0 || e == t::BOOL || e == t::CHAR || self.adt(e).is_some() || is_wide(e) { fail(ad.tok, "SIMD vector element type should be a primitive scalar (integer/float/pointer) type"); }
+        if self.layout(e).kind == 0 || e == t::BOOL || e == t::CHAR || self.adt(e).is_some() || is_wide(e) { fail(ad.tok, format!("monomorphising SIMD type `{}` with a non-primitive-scalar (integer/float/pointer) element type `{}`", name(), self.tyname(e))); }
         if size > 128 && !crate::inside() && self.own(ad.tok) { fail(ad.tok, format!("unsupported: `{}`, a vector of more than 128 bytes", name())); }
     }
     /// A struct or enum with these fields, those of all variants one after the other.
@@ -2371,7 +2371,7 @@ impl G {
     /// Notes that life.rs must look at something: 0 impl, 1 struct or enum, 2 fn, 3 const.
     #[cold]
     pub fn note_life(&self, kind: usize, i: usize) { self.lifeq.lock().unwrap()[kind].push(i as u32); }
-    pub fn life(&self, q: u32) { let n = self.tok(q) >> 6; if n < NKW && n != s::STATIC && n != s::UNDERSCORE { fail(q, "lifetimes cannot use keyword names"); } }
+    pub fn life(&self, q: u32) { let n = self.tok(q) >> 6; if n < NKW && n != s::STATIC && n != s::UNDERSCORE || n == crate::lex::GENI >> 6 && self.own(q) && self.edition_of(q) == "2024" && !self.src[self.offset(self.srcpos(q))..].starts_with(b"'r#") { fail(q, "lifetimes cannot use keyword names"); } }
     /// Walks a generic parameter list at `<`, reporting type parameter names: (count, token after `>`).
     /// The second argument of `f` is the token of the name; before that of a constant is `const`.
     pub fn generics(&self, q: u32, mut f: impl FnMut(u32, u32)) -> (u32, u32) {
@@ -2383,7 +2383,7 @@ impl G {
         while q < end {
             let t = self.tok(q);
             match t & 63 { k::HASH if head => { q = self.generic_attrs(q); continue; } k::LIFE if head => { if n != 0 { fail(q, "lifetime parameters must be declared prior to type and const parameters"); } self.lifetime(q0, q); } k::LT => d += 1, k::GT | k::GE => d -= 1, k::SHR | k::SHREQ => d -= 2, k::SHL => d += 2, k::LP | k::LB | k::LC => q += t >> 6, k::COMMA if d == 1 => { if head { fail(q, "expected a generic parameter, found `,`"); } head = true; q += 1; continue; } k::IDENT if head => { if miss != 0 { break; } if dflt { miss = q; } f(t >> 6, q); n += 1; } _ => {} }
-            match t { k::EQ | k::ADDEQ | k::GE | k::SHREQ if d == 1 => { if self.tok(q0 - 1) == kw(s::IMPL) || self.tok(q0 - 2) == kw(s::FN) { fail(q, "defaults for generic parameters are not allowed here"); } (dflt, miss) = (true, 0); self.forward(q0, q + (t == k::EQ) as u32, end); } _ => {} }
+            match t { k::EQ | k::ADDEQ | k::GE | k::SHREQ if d == 1 => { if n == 0 && self.tok(q - 1) & 63 == k::LIFE { fail(q, "unexpected default lifetime parameter"); } if self.tok(q0 - 1) == kw(s::IMPL) || self.tok(q0 - 2) == kw(s::FN) { fail(q, "defaults for generic parameters are not allowed here"); } (dflt, miss) = (true, 0); self.forward(q0, q + (t == k::EQ) as u32, end); } _ => {} }
             if q + 1 < end && t != k::LT && t != kw(s::CONST) { head = false; }
             q += 1;
         }
