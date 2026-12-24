@@ -315,7 +315,11 @@ impl Fx<'_> {
                 // Safe ones go where unsafe ones may be.
                 let (a, mut b) = (self.elems(a), self.elems(b));
                 let ty = if marks(&b).1 & 2 == 0 && marks(&a).1 == marks(&b).1 + 2 { b.extend([t::CABI; 2]); let b = self.tuple(&b); self.mkfnptr(b) } else { r.ty() };
-                self.must(w, ty); return r.typed(w);
+                self.must(w, ty);
+                // Only now it may show that what a struct of one field makes has no size.
+                let to = a[marks(&a).0];
+                if self.unsized_(to) { self.no_size(to, self.p - 1); }
+                return r.typed(w);
             }
         }
         self.must(w, f);
