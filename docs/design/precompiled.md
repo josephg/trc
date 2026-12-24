@@ -227,10 +227,22 @@ x86-64 (simbox), `-j1`, PGO build 097ae250, without the borrow checker, 24 Dec 2
 - **Ready in the image** could be at most 2,080 of 17,000 (n100): the others name a type or a closure of the program.
 - The rest, 163 M on n100, is 1.47 times the instances: `subst`, code generation, constants with a `Layout`, places of panics.
 
-Proposed, not built: **one instance for all types that a fn sees only by their layout.** `Vec<T>::push`, `index`, `ptr::add` do the same for each `T` of one size and alignment without a drop. When the image is made, a bit per
-parameter of a fn says that its body uses it only so: behind pointers, in moves, in `SIZE` and `ALIGN`, and in calls of fns with that bit; no method of a trait, no drop, no `TypeId` or name, not within an enum
-(whose niche it would decide). A call then asks for the instance of a stand-in, such as `[u64; 3]`, before anything is made. Guess: 200 to 280 M of the 1,397 for n100, smaller programs, and it helps our own optimiser and
-code generation alike. What it needs: a rule for values in registers, and `tools/precompiled.py` and the fuzzers with it on and off.
+### Tried, not kept: one instance for all types that a body sees only by their layout
+Branch `shared` (8e323a4e), only for `-j1`. The key of an instance is its generic body and all that this body asks of its types: layouts and scalars in them, places of fields, tests of variants, values of constants, whether something is dropped, what is known behind a
+reference, and for each call the shared instance that it reaches. So closures and calls through traits are covered, and a key is known before the optimiser runs. The programs did the same, six of bench/runtime took as long as before.
+M1 Pro, `-j1`, not PGO, M instructions [M]; "free": the same, less what finding the keys costs (measured by finding them and not sharing):
+
+| | without | with | free |
+|---|---|---|---|
+| n100 | 1844 | 1985, +7.6 % | -4.0 % |
+| n100l | 2069 | 2243, +8.4 % | -3.5 % |
+| r100 | 704 | 658, first run disturbed | -0.4 % |
+| code, n100 / n100l / r100 | | | -6.1 % / -3.0 % / -2.6 % |
+
+- Of 30,900 instances of n100 that are asked for, 7,700 were like another one (n100l 10,700 of 35,600). They are the shortest: a third of the fns are copies, but only 6 % of the bytes.
+- Finding a key costs some 6,900 machine instructions here. Even at no cost at all it would not be worth a rule that every change of the optimiser has to keep.
+- No single criterion keeps the others apart: without telling apart what is dropped, 1,500 fewer remain on n100, without constants 1,800 fewer on n100l; without all but the layouts (wrong code) n100 gains 3.8 % and n100l 7.8 %.
+- That 73 % of the bodies come out as long as an earlier one of the same fn, as said above, does not mean that they are the same.
 
 ## Left open
 - With several threads, may a program's thread need an instance of the image that was left out and be waiting for it? No new case, as it is compiled like all others [I].
