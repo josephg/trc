@@ -1,0 +1,1 @@
+#![feature(type_alias_impl_trait, impl_trait_in_assoc_type)] trait T { type O; fn f() -> Self::O; } struct S; impl T for S { type O = impl Copy; fn f() -> Self::O { 1u8 } } fn main() { let _: u8 = S::f(); }

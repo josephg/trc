@@ -225,7 +225,7 @@ pub struct Trait { pub lang: u8, pub name: u32, pub module: u32, pub gt: u32, pu
 /// Also an opaque type, the `impl Trait` in the result of a fn: `tr` is OPAQUE | fn, `tok` where it is, `name` the one before it in the same result, + 1, and
 /// `hid` the type that the body returns, + 1, once that is checked. Its arguments are the tuple of all parameters of the fn.
 pub struct AType { pub name: u32, pub tr: u32, pub tok: u32 /* after the name */, pub b0: u32, pub nb: u32, pub hid: u32,
-    /** `<` of its own parameters, or 0, how many of these are types or constants, and the bounds on them, see gat.rs */ pub gt: u32, pub np: u32, pub w0: u32, pub nw: u32, pub rlx: bool /* `?Sized` */, pub sized: bool /* `where Self: Sized` */ }
+    /** `<` of its own parameters, or 0, how many of these are types or constants, and the bounds on them, see gat.rs */ pub gt: u32, pub np: u32, pub w0: u32, pub nw: u32, pub rlx: bool /* `?Sized` */, pub sized: bool /* `where Self: Sized` */, pub al: u32 /* see opaque.rs, `ALIAS` */ }
 /// `args: tr`. `args` is `Self`, or the tuple `(Self, parameters..)` if the trait has any.
 #[derive(Clone, Copy, PartialEq)]
 pub struct Bound { pub tr: u32, pub args: Ty }
@@ -286,7 +286,7 @@ pub struct NameSlot { pub key: u64, pub ty: Def, pub tvis: u32, pub val: Def, pu
 pub struct G {
     pub opt: crate::opt::Opt,
     /// Bodies of up to so many tokens are read first and only get code if a call of them is left; 0: none.
-    pub short: u32, pub done: [crate::inline::Done; 2],
+    pub short: u32, pub done: [crate::inline::Done; 4],
     pub target: &'static crate::target::Target,
     /// What the target has, or the options say.
     pub features: Vec<String>,
@@ -376,7 +376,7 @@ pub struct G {
     /// Bounds on the parameters of associated types in impls: impl, item.
     pub wheres: Mutex<Vec<(u32, u32, Vec<Bound>)>>,
     /// Bounds written with `for<'a>`.
-    pub binders: Mutex<Vec<Bound>>,
+    pub binders: Mutex<Vec<Bound>>, /** see cond.rs */ pub cmarks: Mutex<Vec<(u32, bool, Bound)>>, /** What `#[stable]` and `#[unstable]` say of features: 1 for an unstable one, 2 for one that implies another; since when, or that; where. */ /** The attributes about lints: name and end. */ pub lintat: Mutex<Vec<(u32, u32)>>, pub stabs: Mutex<Vec<(String, u8, Vec<u8>, u32)>>,
     /// Bounds on types without parameters, see `Fx::closed_bounds`.
     pub flats: Mutex<Vec<(u32, Bound)>>,
     /// With `--test`; then: the attributes `test` (0), `ignore` (1) and `should_panic` (2), and where they are.
@@ -429,11 +429,13 @@ pub struct G {
     /// Fns with a name for the linker, see `attr::symbol`.
     pub exports: Mutex<Vec<(u32, u32)>>,
     /// The static that is the `#[global_allocator]`, or 0, known when code is generated; and the fns that call it, in the order of `La::RALLOC` and those behind it, made when needed.
-    pub galloc: std::sync::atomic::AtomicU32, /** `#[define_opaque(..)]` of std: where what is in the brackets begins. */ pub definers: Mutex<Vec<u32>>, /** Where the bodies of naked fns begin. */ pub nakeds: Mutex<Vec<u32>>, /** `#[linkage = "extern_weak"]` of std: where it is. The value of such a static is the address of what has its name, or null. */ pub weaks: Mutex<Vec<u32>>, /** Types with a value of an opaque type in them that a fn defines: laid out after the bodies. */ pub later: Mutex<Vec<Ty>>, pub gallocs: [std::sync::OnceLock<u32>; 4],
+    pub galloc: std::sync::atomic::AtomicU32, /** `#[define_opaque(..)]`: where what is in the brackets begins. */ pub definers: Mutex<Vec<u32>>, /** Is there an `impl Trait` in an alias or an associated type of an impl? */ pub aliased: std::sync::atomic::AtomicBool, /** The bodies that define opaque types, with the thread that reads each now, and which one a thread waits for. */ pub reading: Mutex<(std::collections::HashMap<u32, Option<std::thread::ThreadId>>, std::collections::HashMap<std::thread::ThreadId, u32>)>, /** Which consts and statics define which opaque types. */ pub kdefs: Mutex<Vec<(u32, u32)>>, /** Where the bodies of naked fns begin. */ pub nakeds: Mutex<Vec<u32>>, /** `#[linkage = "extern_weak"]` of std: where it is. The value of such a static is the address of what has its name, or null. */ pub weaks: Mutex<Vec<u32>>, /** Types with a value of an opaque type in them that a fn defines: laid out after the bodies. */ pub later: Mutex<Vec<Ty>>, pub gallocs: [std::sync::OnceLock<u32>; 4],
     /// Libraries that `#[link]` names, see `link::LIB`, and where.
     pub libs: Mutex<Vec<(u32, String, u64)>>,
     /// Are there static libraries, which may call fns of ours?
     pub has_static: Phase<bool>,
+    /// May names of crates be in the root besides those of the library: was this one given others, or stands on some?
+    pub others: Phase<bool>,
     /// See `ctor_fn`.
     pub ctors: Mutex<HashMap<Def, u32>>,
     pub modules: VArr<Module>,
@@ -787,7 +789,7 @@ impl G {
         self.tymap.get(h, |t| match self.tys[t as usize] { Tk::Tuple(a, n) if adt == NONE => same(self.tylist.slice(a as usize, n as usize), l), Tk::App(d, a, n) if d == adt => same(self.tylist.slice(a as usize, n as usize), l), _ => false }, || {
             let a = self.tylist.extend(l);
             let canon = !l.is_empty() && l.iter().enumerate().all(|(i, t)| *t == t::PARAM0 + i as u32);
-            let gp = l.iter().fold(0, |a, t| a | self.gp(t & BASE) & 225) | (canon as u8) << 1 | if adt != NONE { self.gp(self.adts[adt as usize].ty) & 128 } else { 0 };
+            let gp = l.iter().fold(0, |a, t| a | self.gp(t & BASE) & 225) | (canon as u8) << 1 | if adt != NONE { self.gp(self.adts[adt as usize].ty) & 192 } else { 0 };
             self.new_ty(if adt == NONE { Tk::Tuple(a, l.len() as u32) } else { Tk::App(adt, a, l.len() as u32) }, gp)
         })
     }
@@ -1057,6 +1059,13 @@ impl G {
         if r != 1 || self.hasp(t) { unsafe { AtomicU8::from_ptr(self.nds.spot(t as usize)).fetch_or(r + 1, Relaxed); } }
         r
     }
+    /// Does it depend on an associated type if dropping a value of the generic type `t` does anything, as that of `Peekable<I>` with an `I::Item`? What the arguments need does not tell then.
+    #[cold]
+    pub fn nd_items(&self, t: Ty, seen: &mut Vec<Ty>) -> bool {
+        if self.nd(t) != 1 || seen.contains(&t) { return false; }
+        seen.push(t);
+        match self.tys[t as usize] { Tk::Proj(..) => true, Tk::Param(_) => false, Tk::Array(e, _) | Tk::Slice(e) => self.nd_items(e, seen), _ => self.drop_fields(t).iter().any(|x| self.nd_items(x.2, seen)) }
+    }
     /// `f()`, which says something about type `t`, kept in the two bits of `nds` from `at` on; not while impls are read, nor what a closure or a parameter may change.
     fn once(&self, t: Ty, at: u8, f: impl FnOnce() -> bool) -> bool {
         let x = unsafe { AtomicU8::from_ptr(self.nds.spot(t as usize)) };
@@ -1174,6 +1183,22 @@ impl G {
     }
     /// The fields whose `clone` does more, as in `drop_fields`.
     pub fn clone_fields(&self, t: Ty) -> Vec<(u32, u32, Ty)> { if self.is_union(t) { return vec![]; } self.parts(t, |t| !self.flat(t)) }
+    /// Is this the crate `std` of the real library, whose image is made and has all that is below it?
+    pub fn all_of_std(&self) -> bool { self.old.making && self.real_core() && self.crates.last().is_some_and(|c| c.name == "std") }
+    /// Is all that this crate stands on library?
+    pub fn only_std(&self) -> bool { self.crates[..self.crates.len() - 1].iter().all(|c| self.in_lib(c.root)) }
+    /// Does name `s` of the library, which occurs here, lead to what needs drop? Not without that of a module which has it, and of a root, see `names_that_drop`; another crate may have done that part.
+    pub fn leads(&self, s: u32) -> bool {
+        let l = &self.old.leads;
+        let l = &l[l.partition_point(|x| x.0 < s)..l.partition_point(|x| x.0 <= s)];
+        l.is_empty() || !self.only_std() || (self.syms.occurs("std") || self.syms.occurs("core") || self.alloc.load(Relaxed)) && l.iter().any(|x| self.syms.occurs(self.name(x.1)))
+    }
+    /// Is there a type with bounds in the (global) type `t`?
+    pub fn asks(&self, t: Ty) -> bool {
+        let t = if t == NONE { return false } else { t & BASE };
+        let any = |s: u32, n: u32| self.tylist.slice(s as usize, n as usize).iter().any(|t| self.asks(*t));
+        match self.tys[t as usize] { Tk::App(d, s, n) => self.adts[d as usize].nb != 0 || any(s, n), Tk::Tuple(s, n) => any(s, n), Tk::Array(e, _) | Tk::Slice(e) | Tk::FnPtr(e) | Tk::Dyn(_, e) => self.asks(e), Tk::Proj(..) => true, _ => false }
+    }
     /// The nominal type definition behind `t`, if any.
     pub fn adt(&self, t: Ty) -> Option<&Adt> { if mods(t) != 0 { return None; } match self.tys[t as usize] { Tk::Struct(a) | Tk::Enum(a) | Tk::App(a, ..) => Some(&self.adts[a as usize]), _ => None } }
     /// The code of the `drop` that type `t` itself implements: `Reloc::target`.
@@ -1278,9 +1303,10 @@ impl G {
         let f = x.tr & !OPAQUE;
         // That of another crate is found when it is needed; `reveal` runs only after all bodies of this one were checked.
         if f < self.base.fns { crate::ask_body(self, f); }
-        if x.hid == 0 { fail(x.tok, "cannot resolve opaque type"); }
+        if x.hid == 0 { crate::ask_own(self, it); }
+        if self.atys[it as usize].hid == 0 { fail(x.tok, "cannot resolve opaque type"); }
         DEPTH.set(DEPTH.get() + 1);
-        let r = self.subst(x.hid - 1, self.tuple_of(a));
+        let r = self.subst(self.atys[it as usize].hid - 1, self.tuple_of(a));
         DEPTH.set(DEPTH.get() - 1);
         self.appoff.publish(p as usize, r + 1);
         r
@@ -1311,6 +1337,17 @@ impl G {
             Tk::App(a, ..) if a == self.lang[La::PHANTOM as usize] => false,
             Tk::Struct(_) | Tk::Enum(_) | Tk::App(..) => self.all_fields(t).iter().any(|x| self.has_opaque(x.2, depth + 1)),
             _ => false,
+        }
+    }
+    /// The layouts of these types are not known while bodies are read, as they are made of `impl Trait` of aliases.
+    #[cold]
+    pub fn unlaid(&self, l: &[Ty]) {
+        for &t in l { self.set_gp(t, self.gp(t) | 64); }
+        // And of all that was made of them.
+        for t in self.base.tys..self.tys.len() as u32 {
+            let list = |a: u32, n: u32| self.tylist.slice(a as usize, n as usize).iter().fold(0, |x, t| x | self.gp(*t & BASE));
+            let x = match self.tys[t as usize] { Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) | Tk::FnPtr(e) | Tk::Dyn(_, e) | Tk::FnDef(_, e) | Tk::Proj(_, e) => self.gp(e & BASE), Tk::Tuple(a, n) => list(a, n), Tk::App(d, a, n) => list(a, n) | self.gp(self.adts[d as usize].ty & BASE), _ => 0 };
+            if x & 64 != 0 { self.set_gp(t, self.gp(t) | 64); }
         }
     }
     /// Fails if an opaque type of this crate is made of itself.
@@ -1756,7 +1793,7 @@ impl G {
     /// Does a bound begin at `q` that takes `Sized` away: `?Sized`, or one of the traits above it in the hierarchy, which only core and programs with a feature name?
     pub fn relaxing(&self, q: u32) -> bool {
         let t = self.tok(q);
-        t == crate::lex::odd::QUEST || t & 63 == k::IDENT && matches!(t >> 6, crate::lex::s::POINTEE_SIZED | crate::lex::s::META_SIZED) && (crate::inside() || !self.own(q) || self.syms.find("sized_hierarchy").is_some())
+        t == crate::lex::odd::QUEST || t & 63 == k::IDENT && matches!(t >> 6, crate::lex::s::POINTEE_SIZED | crate::lex::s::META_SIZED) && (crate::inside() || !self.own(q) || self.writes("sized_hierarchy"))
     }
     /// What is at the end of values of the (global) type `t`, no pointer: `SIZED`, `LEN_TAIL`, `DYN_TAIL`, or `OPEN_TAIL` if that depends on an argument.
     #[inline]
@@ -2014,7 +2051,7 @@ impl G {
             Tk::Prim if ty == t::STR => Layout { size: 0, lg: 0, kind: 0 },
             Tk::Dyn(..) => Layout { size: 0, lg: 0, kind: 0 },
             // A field with the opaque type of an alias: the fn that defines it was checked before all others, or is one of another crate.
-            Tk::Proj(it, a) if self.opaque(it) && (it < self.base.atys || self.atys[it as usize].hid != 0 && !self.definers.lock().unwrap().is_empty()) => { let r = self.reveal(it, a); let l = self.layout(r); x = self.lx(r); l }
+            Tk::Proj(it, a) if self.opaque(it) && (it < self.base.atys || { if self.aliased.load(Relaxed) || crate::ceval::busy() { crate::ask_own(self, it); } self.atys[it as usize].hid != 0 }) => { let r = self.reveal(it, a); let l = self.layout(r); x = self.lx(r); l }
             _ => fail(0, "type has no size"),
         };
         if x.niche.is_some() || x.un || x.enc.kind != 0 || x.enc.one != NONE { self.lxi.publish(i, self.lxs.extend(&[x.keep()]) + 1); }
@@ -2315,7 +2352,7 @@ impl G {
     pub fn real(&self, mut m: u32) -> u32 { while self.modules[m as usize].block { m = self.modules[m as usize].parent; } m }
     /// `lookup` of a name that is not qualified: the prelude comes last.
     #[inline]
-    pub fn scoped(&self, m: u32, sym: u32, ns: usize) -> Def { let mut r = self.lexical(m, sym, ns); if r == 0 && ns == 0 && self.crates.len() > 2 { r = self.other_crate(m, sym); } if r == 0 { self.in_prel(m, sym, ns) } else { r } }
+    pub fn scoped(&self, m: u32, sym: u32, ns: usize) -> Def { let mut r = self.lexical(m, sym, ns); if r == 0 && ns == 0 && *self.others { r = self.other_crate(m, sym); } if r == 0 { self.in_prel(m, sym, ns) } else { r } }
     /// The crate `sym` among those that the crate of `m` was given: such a name hides one of the prelude.
     #[cold]
     pub fn other_crate(&self, m: u32, sym: u32) -> Def { self.names.get(self.crate_of(m), EXT | sym).ty }
@@ -2332,13 +2369,25 @@ impl G {
     pub fn bare(&self, mut m: u32) -> bool { loop { let x = &self.modules[m as usize]; if x.bare { return true; } if x.parent == 0 { return false; } m = x.parent; } }
     /// Is module `m` one of our core?
     #[inline]
+    /// Does this crate have the feature `n`? Once its attributes are read. The library has all.
+    #[cold]
+    pub fn feature(&self, n: &str) -> bool { crate::inside() || self.mac.named.lock().unwrap().iter().any(|x| self.name(*x) == n) }
+    /// Has this crate the name `n` in it, say of a feature or a lint? It is not looked at where.
+    #[cold]
+    pub fn writes(&self, n: &str) -> bool { self.syms.find(n).is_some_and(|n| self.old.nsym == 0 || self.old.making || n >= self.old.nsym || self.wrote(n)) }
+    /// Is the lint `n` named anywhere but in `deny` and `forbid`?
+    #[cold]
+    pub fn allows(&self, n: u32) -> bool {
+        self.files.cuts[self.base.cuts as usize..].iter().any(|c| { let l = self.toks_at(c.base, c.base + c.n); (0..l.len()).any(|i| l[i] == tok(k::IDENT, n) && match l[..i].iter().rposition(|t| t & 63 == k::LP) { Some(p) if p != 0 && l[p - 1] & 63 == k::IDENT => !matches!(self.name(l[p - 1] >> 6), "deny" | "forbid"), _ => true }) })
+    }
+    pub fn wrote(&self, n: u32) -> bool { self.files.cuts[self.base.cuts as usize..].iter().any(|c| self.toks_at(c.base, c.base + c.n).contains(&tok(k::IDENT, n))) }
     pub fn in_core(&self, m: u32) -> bool { m.wrapping_sub(self.core.0) < self.core.1 }
     /// Or of the real alloc or std, or of a crate that they use? Then its code is that of the library, however the program is made.
     #[inline]
     pub fn in_lib(&self, m: u32) -> bool { m < self.old.modules || self.in_core(m) }
     /// May a program not name `sym` of module `m`, or that module itself (`NONE`)? Without its feature `core::intrinsics` has only what was stable before it.
     #[cold]
-    pub fn gated(&self, m: u32, sym: u32) -> bool { m == *self.intrm && (sym == NONE || !matches!(self.name(sym), "transmute" | "copy" | "copy_nonoverlapping" | "write_bytes")) && self.syms.find("core_intrinsics").is_none() }
+    pub fn gated(&self, m: u32, sym: u32) -> bool { m == *self.intrm && (sym == NONE || !matches!(self.name(sym), "transmute" | "copy" | "copy_nonoverlapping" | "write_bytes")) && !self.writes("core_intrinsics") }
     /// The module around module `x`; 0 for a root.
     pub fn up(&self, x: Def) -> Def { match self.modules[self.real(di(x) as u32) as usize].parent { 0 => 0, p => mkdef(d::MOD, self.real(p)) } }
     /// First segment of a path (type namespace), handling crate/self/super. What is neither in the module nor primitive is a crate.
