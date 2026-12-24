@@ -86,6 +86,10 @@ def times(old, new, sources):
         sys.exit("layouts.py: these are the same builds")
     with tempfile.TemporaryDirectory() as directory:
         output = os.path.join(directory, "program")
+        # The first run of a compiler makes its images of the library.
+        for side in [old, new]:
+            for number in range(1, ORDERS + 1):
+                user_time([order(side, number), "--edition", "2021", sources[0], "-o", output])
         for source in sources:
             for options in MODES:
                 a, b = measure([old, new], ["--edition", "2021", *options], source, output)
