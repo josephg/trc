@@ -162,6 +162,19 @@ pub const FEATS: &[(&str, u64, &str)] = &[("macro_metavar_expr", METAVAR, "meta-
     ("const_closures", CONSTCLO, "const closures are experimental"), ("offset_of_enum", OFFENUM, "using enums in offset_of is experimental"), ("arbitrary_self_types_pointers", SELFPTR, "raw pointers as the type of `self` are experimental"),
     ("unboxed_closures", UNBOXED, "the precise format of `Fn`-family traits' type parameters is subject to change: write `Fn(A) -> B`"), ("fn_traits", FNTR, "use of unstable library feature `fn_traits`"), ("trait_alias", ALIAS, "trait aliases are experimental"), ("super_let", SUPERLET, "`super let` is experimental"), ("unsized_fn_params", UNSZ, ""), ("with_negative_coherence", NEGCO, "to use `strict_coherence` on this trait, the `with_negative_coherence` feature must be enabled"), ("dropck_eyepatch", EYEPATCH, "`may_dangle` has unstable semantics and may be removed in the future"), ("marker_trait_attr", MARKER, "marker traits is an experimental feature"), ("cfg_target_has_reliable_f16_f128", RELY, "`cfg(target_has_reliable_f*)` is experimental and subject to change"), ("f16", FF16, "the type `f16` is unstable"), ("f128", FF128, "the type `f128` is unstable"),
     ("type_alias_impl_trait", TAIT, "`impl Trait` in type aliases is unstable"), ("impl_trait_in_assoc_type", ITIAT, "`impl Trait` in associated types is unstable")];
+/// More of them, which nothing else asks for: `G::gate`.
+const GATES: &[(&str, &str)] = &[("auto_traits", "auto traits are experimental and possibly buggy"), ("negative_impls", "negative impls are experimental"), ("builtin_syntax", "`builtin #` syntax is unstable"),
+    ("cfg_overflow_checks", "`cfg(overflow_checks)` is experimental and subject to change"), ("cfg_ub_checks", "`cfg(ub_checks)` is experimental and subject to change"), ("cfg_contract_checks", "`cfg(contract_checks)` is experimental and subject to change"),
+    ("cfg_target_thread_local", "`cfg(target_thread_local)` is experimental and subject to change"), ("cfg_target_has_atomic", "`cfg(target_has_atomic_load_store)` is experimental and subject to change"), ("cfg_sanitize", "`cfg(sanitize)` is experimental and subject to change"),
+    ("cfg_version", "`cfg(version)` is experimental and subject to change"), ("cfg_relocation_model", "`cfg(relocation_model)` is experimental and subject to change"), ("cfg_sanitizer_cfi", "`cfg(sanitizer_cfi_*)` is experimental and subject to change"),
+    ("fmt_debug", "`cfg(fmt_debug)` is experimental and subject to change"), ("cfg_target_has_threads", "`cfg(target_has_threads)` is experimental and subject to change"), ("cfg_target_object_format", "`cfg(target_object_format)` is experimental and subject to change"),
+    ("closure_track_caller", "`#[track_caller]` on closures is currently unstable"), ("doc_cfg", "`#[doc(cfg)]` is experimental"), ("doc_masked", "`#[doc(masked)]` is experimental"), ("doc_notable_trait", "`#[doc(notable_trait)]` is experimental"),
+    ("freeze_impls", "explicit impls for the `Freeze` trait are not permitted"), ("link_enzyme_intrinsics", "linking to Enzyme intrinsics is experimental"), ("named_fn_trait_parameters", "named parameters in parenthesized generic argument lists are experimental"), ("used_with_arg", "`#[used(linker)]` and `#[used(compiler)]` are currently unstable")];
+/// Names in `cfg` with the feature that they need.
+pub const CFGS: &[(&str, &str)] = &[("overflow_checks", "cfg_overflow_checks"), ("ub_checks", "cfg_ub_checks"), ("contract_checks", "cfg_contract_checks"), ("target_thread_local", "cfg_target_thread_local"), ("target_has_atomic_load_store", "cfg_target_has_atomic"),
+    ("sanitize", "cfg_sanitize"), ("version", "cfg_version"), ("relocation_model", "cfg_relocation_model"), ("sanitizer_cfi_generalize_pointers", "cfg_sanitizer_cfi"), ("sanitizer_cfi_normalize_integers", "cfg_sanitizer_cfi"), ("fmt_debug", "fmt_debug"),
+    ("target_has_threads", "cfg_target_has_threads"), ("target_object_format", "cfg_target_object_format")];
+const GATE: u64 = 3 << 62;
 // Each feature has a bit of its own, also after a merge.
 const _: () = { let all = [TLS, COROF, GENB, YIELDF, METAVAR, CONCAT, DECL, RUSTC, TOOL, IMPLR, FINALF, CONSTT, DERIVEC, STAGED, AIUNSAFE, AIUNSTABLE, COVERAGE, FUNDAMENTAL, MOVELIMIT, SUSPEND, SANITIZE, TUNION, LANGI, EXPRA, FNSTATIC, SPECIAL, TRYB, TRYH, SPECALL, ADTC, CPTT, CONSTCLO, OFFENUM, SELFPTR, UNBOXED, FNTR, ALIAS, BARE, NOSTD, UNSZ, SUPERLET, NEGCO, MARKER, UCP, EYEPATCH, SIMDR, LLVMI, UNADJ, WITHSTD, FF16, FF128, RELY, TAIT, ITIAT, SPLAT, EXTTY, CFGEVAL, LINKAGE, NOMAIN]; let (mut i, mut seen) = (0, 0); while i < all.len() { assert!(seen & all[i] == 0 && all[i].is_power_of_two()); seen |= all[i]; i += 1; } };
 pub const METAVAR: u64 = 1; pub const CONCAT: u64 = 2; pub const DECL: u64 = 4; pub const RUSTC: u64 = 8; pub const TOOL: u64 = 16; pub const IMPLR: u64 = 32; pub const FINALF: u64 = 64; pub const CONSTT: u64 = 128; pub const DERIVEC: u64 = 256;
@@ -467,8 +480,9 @@ impl Skim<'_> {
             k::KW if t == kw(s::DYN) || t == kw(s::IMPL) => {
                 // Modifiers of bounds are a part of the type, though they are not stable.
                 let m = self.t(q + 1);
-                if (m == kw(s::ASYNC) || m == kw(s::CONST) || m & 63 == k::LB && self.t(q + 2) == kw(s::CONST)) && self.g.edition_of(q) != "2015" { fail(q + 1, format!("`{}` trait bounds are unstable", if m == kw(s::ASYNC) { "async" } else { "const" })); }
-                if self.bound(q + 1) { self.bounds(q + 1) } else { q + 1 }
+                if (m == kw(s::ASYNC) || m == kw(s::CONST) || m & 63 == k::LB && self.t(q + 2) == kw(s::CONST)) && self.g.edition_of(q) != "2015" && !self.g.feature(if m == kw(s::ASYNC) { "async_trait_bounds" } else { "const_trait_impl" }) { fail(q + 1, format!("`{}` trait bounds are unstable", if m == kw(s::ASYNC) { "async" } else { "const" })); }
+                let at = q + 1 + if m & 63 == k::LB && self.t(q + 2) == kw(s::CONST) { (m >> 6) + 1 } else { matches!(m, x if x == kw(s::ASYNC) || x == kw(s::CONST)) as u32 };
+                if self.bound(at) { self.bounds(at) } else { q + 1 }
             },
             k::ODD if t == odd::QUEST => self.bounds(q),
             k::KW if matches!(t >> 6, s::FN | s::UNSAFE | s::EXTERN | s::FOR) => {
@@ -996,7 +1010,7 @@ pub struct X<'g> {
     /// Per variable: where the transcriber is, (level, index).
     at: Vec<(u32, u32)>,
     /// Expansions being read, one within the other.
-    pub depth: u32,
+    pub depth: u32, marks: bool, /** Where the rule that got furthest did not match. */ far: u32,
     pub locals: Vec<LocalMac>,
     /// Contexts of expansions of these that say `GLOBAL`: position, index in `locals`.
     home_of: Vec<(u32, u32)>,
@@ -1014,11 +1028,11 @@ pub struct X<'g> {
     known: Box<[Cell<((u32, u32, u32), *const Macro)>]>,
 }
 impl<'g> X<'g> {
-    pub fn new(g: &'g G) -> Self { X { g, base: 0, end: 0, pos: 0, start: 0, call: 0, notes: vec![], cur: vec![], nxt: vec![], bb: vec![], ev: vec![], order: vec![], lv: vec![], reps: vec![], at: vec![], depth: 0, locals: vec![], home_of: vec![], module: 0, live: 0, scope: None, until: NONE, first: false, expr: false, home: Cell::new((NONE, false)), uses: vec![], known: vec![Cell::new(((NONE, 0, 0), std::ptr::null())); KNOWN].into() } }
+    pub fn new(g: &'g G) -> Self { X { g, base: 0, end: 0, pos: 0, start: 0, call: 0, notes: vec![], cur: vec![], nxt: vec![], bb: vec![], ev: vec![], order: vec![], lv: vec![], reps: vec![], at: vec![], depth: 0, marks: false, far: 0, locals: vec![], home_of: vec![], module: 0, live: 0, scope: None, until: NONE, first: false, expr: false, home: Cell::new((NONE, false)), uses: vec![], known: vec![Cell::new(((NONE, 0, 0), std::ptr::null())); KNOWN].into() } }
     /// Lints look at the expansions in bodies of the program once all are read.
     #[cold]
     #[inline(never)]
-    fn keep(&mut self) { if self.g.mine(self.g.written(self.call)) { self.base = self.pos; } }
+    fn keep(&mut self) { /* the last call may be in a macro of a library */ if self.g.mine(self.g.srcpos(self.call)) { self.base = self.pos; } }
     /// Forgets all expansions.
     #[inline]
     pub fn reset(&mut self) { if self.g.lint.on && self.pos != self.base { self.keep(); } self.pos = self.base; self.depth = 0; self.home.set((NONE, false)); self.notes.clear(); if !self.locals.is_empty() { self.locals.clear(); self.home_of.clear(); } }
@@ -1065,6 +1079,9 @@ impl<'g> X<'g> {
         for i in 0..old { let (q, mut w) = (self.start + i, self.g.sidew(self.start + i)); if w & CTX != 0 && w & !CTX >= self.start && w & !CTX < self.pos { w += new - self.start; } self.set(new + i, self.g.tok(q), w); }
         (self.base, self.start, self.pos, self.end) = (new, new, new + old, new + size as u32);
     }
+    /// The `side` word for the token at `s` of the arguments.
+    #[inline]
+    fn from(&self, s: u32) -> u32 { if s < X0 || self.marks { s } else { self.g.sidew(s) } }
     /// Writes a token that belongs to the first context of this expansion.
     #[inline]
     fn own1(&mut self, t: u32) { self.need(1); self.set(self.pos, t, CTX | self.start); self.pos += 1; }
@@ -1293,6 +1310,7 @@ impl<'g> X<'g> {
         if m.native == Native::Item { fail(call, format!("unsupported: macro `{}`", self.g.name(m.name))); }
         if m.native != Native::No { return if m.native.foreign() { self.bang(m, call, open) } else { self.native(m.native, call, open) }; }
         let (s, e) = (open + 1, open + (self.g.tok(open) >> 6));
+        self.far = call;
         for arm in &m.arms {
             if !self.run(arm, s, e, call) { continue; }
             self.begin(call, m.at.load(Relaxed), m.open | if m.inner { INNER } else { 0 }, &m.ctxs);
@@ -1300,7 +1318,16 @@ impl<'g> X<'g> {
             self.write(m, arm, 0, arm.out.len());
             return self.done(m.ctxs.len());
         }
-        fail(call, format!("no rules of `{}` expected these arguments", self.g.name(m.name)))
+        fail(if self.far < s || self.far >= e { call } else { self.far }, format!("no rules of `{}` expected these arguments", self.g.name(m.name)))
+    }
+    /// Expands the call of `m`, which has no `ctxs`: then with `marks` all that it writes has the place it is from as `side` word.
+    #[cold]
+    fn expand_marked(&mut self, m: &Macro, call: u32, (open, end): (u32, u32), ctxs: &[u32]) -> Option<(u32, u32)> {
+        let arm = m.arms.iter().find(|arm| self.run(arm, open + 1, end, call))?;
+        self.begin(call, GLOBAL, m.open, ctxs);
+        self.at.resize(arm.vars.len(), (0, 0));
+        self.write(m, arm, 0, arm.out.len());
+        Some(self.done(ctxs.len()))
     }
     fn event(&mut self, prev: u32, what: u32, a: u32, b: u32) -> u32 { self.ev.push(Ev { prev, what, a, b }); self.ev.len() as u32 - 1 }
     /// Matches `s..e` against one rule, like rustc: all ways at once, but only one of them may meet a fragment.
@@ -1327,9 +1354,9 @@ impl<'g> X<'g> {
                             if sk.half { th.ip += 1; break; }
                         }
                         Op::Name(x, p) if g.rawed(x, p) == t || same_word(g.rawed(x, p), t) => q += 1,
-                        Op::Tok(_) | Op::Name(..) | Op::Open(_) | Op::Frag(..) => return false,
+                        Op::Tok(_) | Op::Name(..) | Op::Open(_) | Op::Frag(..) => { self.far = self.far.max(q); return false; }
                         Op::Sep(x) if x != t => th.ip += 1,
-                        Op::End => { if q == e { self.matched(arm, th.ev); } return q == e; }
+                        Op::End => { if q == e { self.matched(arm, th.ev); } else { self.far = self.far.max(q); } return q == e; }
                         _ => break,
                     }
                     th.ip += 1;
@@ -1365,7 +1392,7 @@ impl<'g> X<'g> {
             }
             if q == e { if ends > 1 { fail(call, "ambiguity: multiple successful parses"); } if ends == 1 { self.matched(arm, end); } return ends == 1; }
             match (self.nxt.len(), self.bb.len()) {
-                (0, 0) => return false,
+                (0, 0) => { self.far = self.far.max(q); return false; }
                 (_, 0) => { std::mem::swap(&mut self.cur, &mut self.nxt); if sk.half { (sk.half, sk.eq) = (false, false); } q += 1; }
                 (0, 1) => {
                     let th = self.bb[0];
@@ -1398,7 +1425,7 @@ impl<'g> X<'g> {
     }
 
     // ------------------------------------------------------------ transcription
-    /// The `side` word for the token at `q` of the macro's body.
+    /// The `side` word for the token at `q` of the macro's body; see also `expand_marked`.
     fn own(&self, m: &Macro, q: u32) -> u32 { if m.ctxs.len() == 1 { return CTX | self.start; } if m.ctxs.is_empty() { return q; } let w = self.g.ctx(q); CTX | self.start + 2 * m.ctxs.iter().position(|c| *c == w).unwrap() as u32 }
     fn write(&mut self, m: &Macro, arm: &Arm, mut i: usize, end: usize) {
         while i < end {
@@ -1544,15 +1571,15 @@ impl<'g> X<'g> {
         let n = e - s;
         self.need(n);
         let g = self.g;
-        if n == 1 { let t = g.tok(s); self.meet(t); self.set(self.pos, norm(t), if s < X0 { s } else { g.sidew(s) }); self.pos += 1; return; }
+        if n == 1 { let t = g.tok(s); self.meet(t); self.set(self.pos, norm(t), self.from(s)); self.pos += 1; return; }
         self.meet(if n == 0 { 0 } else { g.tok(s) });
-        if s < X0 { self.set_all(s, n, |i| std::array::from_fn(|j| s + (i + j) as u32)); } else { self.set_all(s, n, |i| unsafe { (g.side.add(s as usize + i) as *const Block).read_unaligned() }); }
+        if s < X0 || self.marks { self.set_all(s, n, |i| std::array::from_fn(|j| s + (i + j) as u32)); } else { self.set_all(s, n, |i| unsafe { (g.side.add(s as usize + i) as *const Block).read_unaligned() }); }
     }
     fn wrapped(&mut self, s: u32, e: u32, kind: u32) { let at = self.pos - self.start; self.own1(k::NTO); self.copy(s, e); self.close(at, tok(k::NTC, kind)); }
     fn fragment(&mut self, a: u32, b: u32, kind: u32, mode: u32) {
         let g = self.g;
         let (s, e) = (a & !HALF, b & !HALF);
-        if a & HALF != 0 { let w = if s < X0 { s } else { g.sidew(s) }; return self.push(match g.tok(s) { k::GE => k::EQ, k::SHREQ => k::GE, _ => k::GT }, w); }
+        if a & HALF != 0 { let w = self.from(s); return self.push(match g.tok(s) { k::GE => k::EQ, k::SHREQ => k::GE, _ => k::GT }, w); }
         if b & HALF != 0 {
             // It ends in the middle of a `>>`.
             if mode & INARG != 0 { let at = self.pos - self.start; self.own1(k::NTO); self.copy(s, e); self.own1(k::GT); self.close(at, tok(k::NTC, kind)); }
@@ -1608,7 +1635,7 @@ impl<'g> X<'g> {
         while q < e {
             let t = g.tok(q);
             self.need(1);
-            let w = match m { Some(m) => self.own(m, q), None => if q < X0 { q } else { g.sidew(q) } };
+            let w = match m { Some(m) => self.own(m, q), None => self.from(q) };
             if !opens(t) { self.meet(t); let keep = t & 63 == k::MACID && g.tok(q + 1) == k::BANG && q + 1 < e; self.push(if keep { t } else { norm(t) }, w); q += 1; continue; }
             let c = q + (t >> 6);
             if t & 63 == k::NTO {
@@ -2010,32 +2037,11 @@ impl G {
         if q < X0 && q > 1 && q >= self.base.tok + 2 {
             let more = matches!(self.tok(q) & 63, k::COMMA | k::COLON | k::EQ | k::FATARROW | k::DOT | k::RP | k::RB);
             let ends = self.tok(q) & 63 == k::EOF || !more && (e.msg == "expected `;`" || e.msg == "expected `,`" || e.msg.starts_with("expected `;` or")) && self.place(q - 1).0 != self.place(q).0;
-            if ends { e.tok = q - 1; }
+            if ends { e.tok = q - 1; e.at = self.cut(q - 1).map(|c| (c.file, self.offset(q - 1))); }
             return;
         }
         if q < X0 { return; }
-        if let Ok(p) = guard(|| self.defpos(q)) { if p != e.tok { e.at = self.cut(p).map(|c| (c.file, self.offset(p))); } }
-    }
-    /// Where the token at `q` is written, be it in a macro of this crate: that expands its call once more, and notes where each token is from.
-    #[cold]
-    fn defpos(&self, mut q: u32) -> u32 {
-        while q >= X0 {
-            let w = self.sidew(q);
-            if w & CTX == 0 { q = w; continue; }
-            let c = w & !CTX;
-            let (call, open) = (self.tok(c), self.sidew(c + 1) & !INNER);
-            if open == 0 || !self.mine(open) { q = call; continue; }
-            let mut m = define(self, 0, open, GLOBAL, 0);
-            let start = c - 2 * m.ctxs.iter().position(|x| *x == self.sidew(c)).unwrap() as u32;
-            let nth = q.wrapping_sub(start + 2 * m.ctxs.len() as u32);
-            m.ctxs.clear();
-            let (s, e) = X::new(self).expand(&m, call, call + 2);
-            // Its own brackets are only known by what is next to them.
-            q = if nth < e - s { (s + nth..e).map(|i| self.sidew(i)).find(|w| w & CTX == 0).unwrap_or(call) }
-            // Another macro has it from there as an argument: the first that looks the same.
-            else { (s..e).filter(|i| self.tok(*i) == self.tok(q)).map(|i| self.sidew(i)).find(|w| w & CTX == 0 && *w > open).unwrap_or(call) };
-        }
-        q
+        if let Ok(p) = guard(|| self.text_of(q)) { if p != e.tok { e.at = self.cut(p).map(|c| (c.file, self.offset(p))); } }
     }
     /// The same as `srcpos`; the name of a macro stands for its whole path.
     #[inline(never)]
@@ -2072,6 +2078,66 @@ impl G {
     pub fn written(&self, mut q: u32) -> u32 {
         while q >= X0 { q = self.writer(q); }
         q
+    }
+    /// Where this crate has the token at `q`: in the innermost macro of its own that wrote it, else in the call.
+    fn text_of(&self, q: u32) -> u32 {
+        let mut p = q;
+        while p >= X0 && p != NONE {
+            let w = self.sidew(p);
+            if w & CTX == 0 { p = w; continue; }
+            let c = w & !CTX;
+            let Some(head) = self.head_of(p) else { return self.srcpos(q) };
+            // Whoever passes on an argument leaves the word that it has.
+            let passed = c > head || self.tok(c) != self.tok(head) || self.sidew(c + 1) != self.sidew(head + 1);
+            let open = self.sidew(head + 1) & !INNER;
+            let of_source = (open >= X0 || open < X0 - PTOKS as u32) && self.own(open);
+            p = match () {
+                _ if open == 0 && passed => self.in_args(p, head),
+                _ if open != 0 && (passed || of_source) => self.in_body(p, head),
+                _ => None,
+            }.unwrap_or(self.tok(head));
+        }
+        p
+    }
+    /// The last of the contexts in front of the expansion that the token at `q` is in.
+    fn head_of(&self, q: u32) -> Option<u32> { (X0..q).rev().find(|h| self.tok(*h) & 63 == 63).map(|h| h - 1) }
+    /// The next `=` behind `q` that is not in brackets.
+    #[cold]
+    pub fn skip_eq(&self, mut q: u32) -> Option<u32> {
+        loop {
+            match self.tok(q) & 63 { k::EQ => return Some(q), k::SEMI | k::EOF | k::RP | k::RB | k::RC => return None, _ => {} }
+            q += if opens(self.tok(q)) { self.tok(q) >> 6 } else { 0 } + 1;
+        }
+    }
+    /// The brackets with the arguments of the call at `q`.
+    fn args_of(&self, mut q: u32) -> (u32, u32) { while !opens(self.tok(q)) { q += 1; } (q, q + (self.tok(q) >> 6)) }
+    /// The token at `q` among the arguments of a macro that the compiler has itself: the first that looks like it.
+    fn in_args(&self, q: u32, head: u32) -> Option<u32> {
+        let (open, end) = self.args_of(self.tok(head));
+        (open + 1..end).find(|p| self.tok(*p) == self.tok(q) && *p >= X0 && self.sidew(*p) == self.sidew(q))
+    }
+    /// From where the macro whose expansion has the token at `q` took it: from its rules or its arguments. An expansion does not note that, so it is
+    /// made once more. `head`: the last of its contexts.
+    fn in_body(&self, q: u32, head: u32) -> Option<u32> {
+        let (call, open) = (self.tok(head), self.sidew(head + 1) & !INNER);
+        let again = || {
+            let mut m = define(self, self.tok(call) >> 6, open, GLOBAL, 0);
+            let ctxs = std::mem::take(&mut m.ctxs);
+            let mut x = X::new(self);
+            x.marks = true;
+            let (first, end) = x.expand_marked(&m, call, self.args_of(call), &ctxs)?;
+            let mut p = first + (q - head - 2);
+            if p >= end || self.tok(p) != self.tok(q) { return None; }
+            // Brackets have no mark.
+            while p >= first && self.sidew(p) & CTX != 0 { p -= 1; }
+            (p >= first).then(|| self.sidew(p))
+        };
+        crate::glob::guard(again).ok().flatten()
+    }
+    /// Where the token at `q` is written if that is in the source or an argument of a macro, and not in a macro.
+    pub fn given(&self, mut q: u32) -> Option<u32> {
+        while q >= X0 { let w = self.sidew(q); if w & CTX != 0 { return None; } q = w; }
+        Some(q)
     }
     /// The same for one step: from where the last macro has the token at `q`.
     pub fn writer(&self, q: u32) -> u32 { let w = self.sidew(q); if w & CTX == 0 { w } else { match self.sidew((w & !CTX) + 1) & !INNER { 0 => self.tok(w & !CTX), o => o } } }
@@ -2184,7 +2250,14 @@ impl G {
         if !self.mine(w) || w < X0 && w >= X0 - PTOKS as u32 { return; }
         if self.mac.xitems.load(Relaxed) == 0 { self.mac.needs.lock().unwrap().push((q, f)); } else { self.has(q, f); }
     }
-    fn has(&self, q: u32, f: u64) { if self.mac.feats.load(Relaxed) & f == 0 { fail(q, FEATS.iter().find(|x| x.1 & f != 0).unwrap().2); } }
+    /// The same for a feature of `GATES`, which has no bit.
+    #[cold]
+    #[inline(never)]
+    pub fn gate(&self, q: u32, n: &str) { self.needs(q, GATE | GATES.iter().position(|x| x.0 == n).unwrap() as u64); }
+    fn has(&self, q: u32, f: u64) {
+        if f & GATE == GATE { let (n, m) = GATES[(f & !GATE) as usize]; if !self.feature(n) { fail(q, m); } return; }
+        if self.mac.feats.load(Relaxed) & f == 0 { fail(q, FEATS.iter().find(|x| x.1 & f != 0).unwrap().2); }
+    }
     /// Is token `q` of this crate, not of a library?
     pub fn own(&self, q: u32) -> bool { self.mine(q) && crate::image::away() == 0 }
     /// Is it in the text of this crate, or made while this one is compiled, if only for a body of a library?
