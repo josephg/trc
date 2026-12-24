@@ -36,6 +36,9 @@ MAX_SEEDS = 5
 JOBS = 8
 FAILED_SEED = re.compile(r"^(?:seed )?(\d{4,})(?:: |, run | \[| \(\S+\): | DIFF| HANG| COMPILE| FAIL)|-s (\d{4,}) \(from|^\S*/m(\d{4,})\.rs: ", re.M)
 
+# The compiler itself or one of the wrappers that fuzzall.py makes.
+COMPILER = re.compile(r"/release/derust$|/[or]cc$|/derust-real$")
+
 
 class Finding:
     def __init__(self, path):
@@ -103,14 +106,19 @@ def takes_options(fuzzer, tools):
 def passes(finding, seed, tools, compiler):
     """Runs the command of the finding for one seed. None: it cannot be said."""
     with tempfile.TemporaryDirectory(prefix="fuzzsort-") as directory:
-        if finding.options and takes_options(finding.fuzzer, tools):
-            compiler = write_wrapper(directory, compiler, finding.options)
+        options = finding.options if takes_options(finding.fuzzer, tools) else ""
+        if any(word.endswith("/derust-real") for word in finding.command):
+            options = f"--std real {options}"
+        if options:
+            compiler = write_wrapper(directory, compiler, options)
         command = list(finding.command)
         for i, word in enumerate(command):
             if re.search(r"/tools/\w+\.py$", word):
                 command[i] = f"{tools}/{os.path.basename(word)}"
-            elif re.search(r"/release/derust$|/[or]cc$", word):  # the last two are wrappers of fuzzall.py
+            elif COMPILER.search(word):
                 command[i] = compiler
+        if compiler not in command:
+            return None
         replace_option(command, "-s", seed)
         replace_option(command, "-n", "1")
         if "--tmp" in command:
