@@ -17,13 +17,18 @@ Of core/src/lib, our own core, alloc and collections are frozen: no features, no
 4. Our own library is deleted: in core/src/lib core.rs, alloc.rs, boxed.rs, coll.rs, libm.rs, real.rs, test.rs, unwind.rs and vec.rs, and what stands on them (`core_image`, `__program_begin`); the steps with `--std own`; what is said of our own core in SPEC 4.3, 7.1, 7.2 and 7.3.
 
 What the switch of the default changes for a program, 24 Dec 2026, and what is open:
-- Compiling: 1.5 ms more for every program, and 2 to 3 % (open: the 1.5 ms, on the way to hello world). The first program for a target waits one or two seconds for the images, 140 MB in the cache.
-- Running without `-O`: even on average (0.98 of the instructions); open: sort (3.45), print (1.71), grid (1.24); with `-O` print (1.72) and grid (1.40).
-- Size: hello world has 264 KB on arm64 macOS, 302 KB on x86-64 Linux and 135 KB on WASI, where it had 50, 38 and 37 KB. rustc's has 472 KB on macOS, 343 KB without symbols and 286 KB
-  with `-C opt-level=z -C lto=fat -C panic=abort`. It is what std starts with and its hook for panics (backtraces with the demangler of names, some 420 fns), so it is there once. No option of ours takes it out: `-C panic=immediate-abort` saves 50 KB.
-- Open: programs that use much of the library compile slower than with ours: n100 +65 % instructions, n100l +77 %, where +15 to 20 % was wanted. Why, and what would help: docs/design/precompiled.md.
-- Open: a module for wasm32-unknown-unknown with one `extern "C" fn add` has 38 KB (448 bytes with our own library, 62 with rustc). The part of wasmrt.rs that turns a failed check into a panic of the library is
-  ordinary fns of the program, which always go into it, and they need std's panics. They ought to come in only when a check refers to them, as `rt_report` does elsewhere (`g.report` in link.rs).
+- What `derust hello.rs` costs (PGO, simbox, `-j 1`; before: 38 to 50 KB and 2.5 ms, WASI 33 KB and 3.4 ms). The first program for a target waits for the images, 142 MB on the disk (`ls` says 235: there are holes).
+
+  | target | first | later | program |
+  |---|---|---|---|
+  | x86-64 Linux | 0.92 s | 3.9 ms | 290 KB |
+  | x86-64 FreeBSD | 0.89 s | 3.9 ms | 290 KB |
+  | arm64 macOS (on an M-series Mac: 0.77 s and 7.0 ms) | 0.90 s | 3.9 ms | 248 KB |
+  | wasm32-wasip1 | 0.70 s | 4.0 ms | 112 KB |
+  | wasm32-unknown-unknown | 0.66 s | 3.7 ms | 63 KB (rustc 27) |
+
+  With `-O` it is 1.5 ms more, for bodies of the library that are taken in. What the 290 KB are: docs/design/shipping-std.md.
+- Open: programs that use much of the library compile slower than with ours: n100 +55 % instructions, n100l +66 % (r100 +1, k100 +2), where +15 to 20 % was wanted. Why, and what would help: docs/design/precompiled.md.
 - Libraries that were compiled with the other library do not go together with a program: compile them again.
 
 ## Landing work in batches
