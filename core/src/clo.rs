@@ -330,10 +330,27 @@ impl Fx<'_> {
         let ty = if cmp { t::BOOL } else { self.newvar(false) };
         let args = self.tuple(&[l.ty(), r.ty(), ty]);
         let (a, b) = (self.s(l), if shift && self.wide(r.ty()) { self.wamount(r, if o == op::SHL { crate::places::pn::SHL } else { crate::places::pn::SHR }) } else { self.s(r) });
+        if !cmp && self.on() { self.binops.push((self.p - 1, self.binat)); }
         self.oblige(OPQ + o as u32, args, self.p - 1);
         if o == op::REM { if let Some(x) = self.rems.0.iter().find(|x| x.0 == self.p - 1) { return E::new(ty, S(self.frem(x.1, a, b))); } }
         E::new(ty, S(self.e2(o, l.ty(), a, b)))
     }
+    /// The left operand of an operator turns out to be of a type that has it by an impl, `&i32` say: then the body is read once more, as for `late_cast`.
+    #[cold]
+    fn late_op(&mut self, o: u8, x: Ty, y: Ty, out: Ty, tk: u32) -> bool {
+        let traits = [La::MUL, La::DIV, La::REM, La::ADD, La::SUB, La::SHL, La::SHR, La::BITAND, La::BITXOR, La::BITOR];
+        let (Some(t), Some(&(_, at))) = (traits.get(o as usize), self.binops.iter().rev().find(|b| b.0 == tk)) else { return false };
+        if matches!(self.lk_any(x), Lt::IntVar | Lt::FloatVar) || self.prim(x) { return false; }
+        let tr = self.lang(*t);
+        if tr == 0 { return false; }
+        let args = self.tuple(&[x, y]);
+        let r = self.item_ty(Bound { tr, args }, s::OUTPUT, tk);
+        self.casts.push((x, at));
+        self.unify(r, out)
+    }
+    /// The left operand of the operator at `at`, if an earlier reading of the body has found its type.
+    #[cold]
+    pub(super) fn told_op(&mut self, at: u32, t: Ty) { if self.is_var(t) { if let Some(x) = self.castv.iter().find(|x| x.0 == at) { let to = x.1; self.unify(t, to); } } }
     /// Decides an operator once its left operand is known.
     #[cold]
     pub(super) fn prove_op(&mut self, o: u8, a: Ty, tk: u32) -> bool {
@@ -343,6 +360,7 @@ impl Fx<'_> {
         if self.is_var(x) { return false; }
 
         if x & LOCAL != 0 && (matches!(self.lk_any(x), Lt::IntVar) && (shift || !is_int(y)) || matches!(self.lk_any(x), Lt::FloatVar) && !is_float(y)) { return false; }
+        if x >= t::NPRIM && self.on() && self.late_op(o, x, y, l[2], tk) { return true; }
         if shift && self.is_var(y) { return false; }
         let fits = if shift { is_int(y) || matches!(self.lk_any(y), Lt::IntVar) } else { self.unify(x, y) };
         if !fits { fail(tk, format!("mismatched types: expected `{}`, found `{}`", self.tn(x), self.tn(y))); }

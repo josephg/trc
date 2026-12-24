@@ -318,6 +318,7 @@ pub struct Fx<'g> {
     targs: Vec<Ty>, // set by `path` and `postfix`: turbofish arguments of the last segment
     rdst: Dst, // where an in-memory return value goes
     gret: Ref, // saved sret pointer if the return type is a bare parameter
+    binat: u32, binops: Vec<(u32, u32)>, // operators on a type not known yet, see `late_op`: where the last one is; the end of each, and where it is
     casts: Vec<(Ty, u32)>, castv: Vec<(u32, Ty)>, // see `late_cast`: variables and where they are; what they turned out to be there
     asked: std::cell::RefCell<Vec<(u32, bool)>>, // type variables whose pointers were taken as thin, or as fat if they are in `fatv`; or (true) see `late_move`
     pub(super) rems: (Vec<(u32, Ty)>, bool), // the `%` of floats whose type an earlier reading only found out later; was one found in this?
@@ -457,7 +458,7 @@ type About = (Vec<(Ref, Ty, u32)>, Vec<(Ref, u32, u32)>, Vec<(Ref, u32, Ty, u32)
 impl<'g> Fx<'g> {
     pub fn new(g: &'g G) -> Self {
         Fx { g, opat: 0, huge: false, own_adt: NONE, tl_on: false, tl: Default::default(), bound_at: 0, lents: vec![], named: vec![], cheads: vec![], cut: (0, NOREF), low: crate::par::low(0), tail: 0, branch: (0, 0), p: 0, st: 0, last_text: (NOREF, 0), macs: !g.side.is_null(), sited: if *g.mac.decls { crate::load::X0 } else { NONE }, home: NONE, up: Default::default(), x: Box::new(X::new(g)), hy: Default::default(), module: 0, self_ty: NONE, b: Body::default(), ret: 0, lt: Default::default(), ltps: Default::default(), kept: vec![], ltl: vec![], vars: vec![], scope: vec![0; *g.nsym + 1], undo: vec![], pls: vec![], loopstack: vec![], cx: vec![], args: vec![],
-            cur: u32::MAX, asked: Default::default(), casts: vec![], castv: vec![], fatv: vec![], movev: vec![], rems: (vec![], false), wide: false, cread: false, unsz: false, thunk: false, relaxes: false, openp: 0, reached: [(0, 0, 0); 16], mrlx: None, pk: false, jl: vec![(0, 0)], astuple: false, gone: 0, elem1: 0, none: false, unal: vec![], argof: 0, argat: 0, argin: (0, 0), kpath: (0, 0), reps: vec![], anys: vec![], cargs: false,
+            cur: u32::MAX, asked: Default::default(), binat: 0, binops: vec![], casts: vec![], castv: vec![], fatv: vec![], movev: vec![], rems: (vec![], false), wide: false, cread: false, unsz: false, thunk: false, relaxes: false, openp: 0, reached: [(0, 0, 0); 16], mrlx: None, pk: false, jl: vec![(0, 0)], astuple: false, gone: 0, elem1: 0, none: false, unal: vec![], argof: 0, argat: 0, argin: (0, 0), kpath: (0, 0), reps: vec![], anys: vec![], cargs: false,
             impls: 0, hid: vec![], hidt: vec![], hiding: false, bare: false, hides: false, defs: vec![], known: vec![], al: 0, alw: 0, opqs: false, chain: (0, 0), held: vec![], unheld: Default::default(), apb: vec![],
             iconsts: vec![], early: vec![], roots: vec![], cpin: vec![], cmut: false, marks: vec![], cold: NONE, pn: vec![], pfi: 0,
             chk: vec![], eqp: NONE, uns: false, lnt: None, sures: vec![], odds: vec![], anylf: false, stars: vec![], refcasts: vec![], nulls: vec![], smut: 0, raws: vec![], ub: g.ub, theirs: (NONE, false, false), fmt: 0, fmtm: 0, good: vec![], rawp: NONE, uasg: 0, ltat: 0, lits: vec![], neg: NONE, own: NONE, owna: 0,
@@ -616,7 +617,7 @@ impl<'g> Fx<'g> {
         self.named.clear();
         if self.tl_on { self.tl.clear(); }
         self.st = 0; // what a fn that the compiler makes says must not depend on the one read before
-        self.cur = u32::MAX; self.asked.get_mut().clear(); self.casts.clear(); self.pn.clear(); self.chk.clear(); self.iconsts.clear(); self.roots.clear(); self.early.clear(); self.cparq.clear(); self.cmut = false; self.marks.clear(); self.cold = NONE;
+        self.cur = u32::MAX; self.asked.get_mut().clear(); self.casts.clear(); self.binops.clear(); self.pn.clear(); self.chk.clear(); self.iconsts.clear(); self.roots.clear(); self.early.clear(); self.cparq.clear(); self.cmut = false; self.marks.clear(); self.cold = NONE;
         self.foreign = self.g.feat(crate::mac::EXTTY); self.pk = self.g.packed.load(std::sync::atomic::Ordering::Relaxed); if self.pk { self.unal.clear(); }
         self.d.el.0 = NOREF; if self.dr || used { self.reset_drops(); }
         self.b.clear(); self.jl.truncate(1); self.cut_lt(0); self.kept.clear(); self.cut = (0, NOREF); self.ltl.clear(); self.vars.clear(); self.late.clear(); self.loopstack.clear(); self.cx.clear(); self.args.clear(); self.negs.clear(); self.ptr_casts.clear(); self.lits.clear(); self.narrow.clear(); self.whalf.0 = NOREF; if !self.wides.is_empty() { self.first_wide(); } self.uns = false;
@@ -3817,6 +3818,7 @@ impl<'g> Fx<'g> {
                 }
                 _ => {
                     let at = self.p - 1;
+                    if !self.castv.is_empty() { self.told_op(at, l.ty()); }
                     l = self.rv(l);
                     if let M(..) = l.v() { l = self.known(l); }
                     self.learn(l.ty());
@@ -3830,6 +3832,7 @@ impl<'g> Fx<'g> {
                     let r = self.rv(r);
                     if DR && own { self.land(m0); }
                     self.st = st;
+                    self.binat = at;
                     l = if own || self.on() && !self.prim(r.ty()) { self.over_bin((t, at), l, r, t0) } else { self.arith(t, l, r, t0) };
                 }
             }
@@ -5757,6 +5760,7 @@ impl<'g> Fx<'g> {
                     if !self.eat(k::RP) { self.call_err(format!("this constructor takes {n} arguments")); }
                     self.nostruct = ns;
                     self.land(s0);
+                    if self.tl_on { self.tl.flush(); }
                     return E::new(ty, v);
                 }
                 if kind != 2 { if kind != 1 { fail(tk, "constructor used without arguments"); } return self.ctor_value(vd, ty, fields, n, tk); }
@@ -6014,6 +6018,7 @@ impl<'g> Fx<'g> {
         if self.p != end { self.err("expected `}`"); }
         self.d.ext = false;
         self.land(s0);
+        if self.tl_on { self.tl.flush(); }
         let uni = kind == 0 && n != 0 && self.g.adts[self.adt_of(self.sh(ty)).unwrap() as usize].repr & crate::attr::UNION != 0 && dk(x) != d::VARIANT;
         if uni && (seen.count_ones() != 1 || self.g.tok(end - 1) & 63 == k::DOT2 || cnt != 1) { self.err("union expressions should have exactly one field"); }
         if cnt < n && !uni { fail(crate::attr::start_of(self.g, end + 1), format!("missing fields in initializer of `{}`", self.g.tyname(ty))); }
