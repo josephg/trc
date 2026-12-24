@@ -70,7 +70,7 @@ impl Fx<'_> {
             Pick::Env(_) => self.cknown(always, tr, args, depth),
             _ => true,
         };
-        self.spec = old; self.ltl.truncate(n.0); self.lt.truncate(n.1); self.env.truncate(n.2); self.seenp.truncate(n.3);
+        self.spec = old; self.ltl.truncate(n.0); self.cut_lt(n.1); self.env.truncate(n.2); self.seenp.truncate(n.3);
         r
     }
     fn cknown(&mut self, always: bool, tr: u32, args: Ty, depth: u32) -> bool {

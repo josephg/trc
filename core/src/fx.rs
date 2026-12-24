@@ -1451,7 +1451,7 @@ impl<'g> Fx<'g> {
     }
     /// Forgets all local types from `n` on, and what is known by them.
     #[inline]
-    fn cut_lt(&mut self, n: usize) { self.lt.truncate(n); if self.projt as usize > n { self.cut_projs(n as u32); } }
+    fn cut_lt(&mut self, n: usize) { self.lt.truncate(n); if self.projt as usize > n { self.cut_projs(n as u32); } if !self.wides.is_empty() { self.first_wide(); } }
     #[cold]
     #[inline(never)]
     fn cut_projs(&mut self, n: u32) { self.projs.retain(|_, v| v.1 & !PARAMS <= n); self.projt = self.projs.values().map(|v| v.1 & !PARAMS).max().unwrap_or(0); }
@@ -2231,6 +2231,7 @@ impl<'g> Fx<'g> {
         if (tf.cabi || f.cabi) && (g.fn_marks(tf) ^ g.fn_marks(f)) & !6 != 0 { bad("has an incompatible type for its trait: they have different ABIs"); }
         if g.feat(crate::mac::SPLAT) && !f.derived() && g.splat(tf, false) != g.splat(f, false) { bad("has an incompatible type for trait: only one of them has `rustc_splat`"); }
         if tf.nparams != f.nparams { fail(if f.nparams != 0 { f.sig + 1 } else { f.sig - 1 }, format!("method `{}` has the wrong number of parameters for its trait", g.name(f.name))); }
+        if f.np > f.nig && f.gt != 0 && !f.derived() && !crate::inside() { gat::longer(g, &im, f, tf); }
         let mut l = g.trargs(im.tr, &im.args).to_vec();
         l.extend((f.nig..f.np).map(|i| t::PARAM0 + i as u32));
         let list = |f: &Func| g.tylist.slice(f.params as usize, f.nparams as usize);
@@ -3838,6 +3839,7 @@ impl<'g> Fx<'g> {
                 if self.cmode && (m || { let t = self.sh(e.ty()); t & LOCAL != 0 || self.g.cells(t) }) { self.cmut = true; }
                 if raw && !self.is_place(e) && e.v() != Unit && self.sh(e.ty()) != t::NEVER { self.p = q; self.err("cannot take address of a temporary"); }
                 let v = if raw { self.addr_of0(e) } else { self.addr_of(e) };
+                if DR && self.cmode && !raw && !ext { self.brief(e, v, m); }
                 if DR { self.d.extm = false; }
                 if self.incl { self.note_ref(v, kd, e.ty()); }
                 if m && self.kctx { if let S(a) = v { let t = self.sh(e.ty()); if t & LOCAL != 0 || self.g.needs_drop(t) { self.lents.push(a); } } }
@@ -4747,7 +4749,7 @@ impl<'g> Fx<'g> {
                         let base = self.args.len();
                         let by = self.g.by(f);
                         if self.bk.on { self.jot(jot::METHOD, nt, by, e.ty()); }
-                        if by != 0 { if nt == self.smut { self.static_lent(nt - 2, by == MUTREF); } let e = if by == MUTREF { self.own(e) } else { self.fixed(e) }; if self.pk { self.aligned(e); } let v = self.addr_of(e); if self.incl { self.note_ref(v, by, e.ty()); } self.push_arg(E::new(pt, v)); }
+                        if by != 0 { if nt == self.smut { self.static_lent(nt - 2, by == MUTREF); } let e = if by == MUTREF { self.own(e) } else { self.fixed(e) }; if self.pk { self.aligned(e); } let v = self.addr_of(e); if self.cmode { self.brief(e, v, by == MUTREF); } if self.incl { self.note_ref(v, by, e.ty()); } self.push_arg(E::new(pt, v)); }
                         else if self.cls(pt) == Cls::Agg { let d = self.memlocal(pt); self.put(d, e); self.push_mem(d.p, pt); }
                         else { let e = self.rv(e); self.push_arg(e); }
                         return self.call(di(x), base, 1, ND, gv, NONE);
@@ -4934,7 +4936,7 @@ impl<'g> Fx<'g> {
     }
     /// The place `e` of type `c`, or if `adj` says so a reference to it.
     #[inline]
-    fn receiver(&mut self, e: E, c: Ty, adj: u32) -> E { if adj == 0 { return e; } let e = if adj == MUTREF { self.own(e) } else { self.fixed(e) }; if self.pk { self.aligned(e); } let v = self.addr_of(e); if self.incl { self.note_ref(v, adj, e.ty()); } E::new(self.ptr_to(c, adj), v) }
+    fn receiver(&mut self, e: E, c: Ty, adj: u32) -> E { if adj == 0 { return e; } let e = if adj == MUTREF { self.own(e) } else { self.fixed(e) }; if self.pk { self.aligned(e); } let v = self.addr_of(e); if self.cmode { self.brief(e, v, adj == MUTREF); } if self.incl { self.note_ref(v, adj, e.ty()); } E::new(self.ptr_to(c, adj), v) }
     /// The fn of an impl that a call of trait fn `f` on known type `x` means, if neither has other parameters: an ordinary call then.
     #[inline(never)]
     fn direct(&self, f: usize, x: Ty) -> Option<usize> {
@@ -5030,7 +5032,7 @@ impl<'g> Fx<'g> {
         let a = self.trref(tr, a);
         self.fuel = FUEL;
         let r = !matches!(self.select(tr, a, 0), Pick::No);
-        self.ltl.truncate(l); self.cut_lt(m); self.cut_env(known.0); self.seenp.truncate(known.1); if !self.wides.is_empty() { self.first_wide(); }
+        self.ltl.truncate(l); self.cut_lt(m); self.cut_env(known.0); self.seenp.truncate(known.1);
         r
     }
     /// Trait `tr` is in scope. Does it only come from globs, to a module that has something else of this name?
@@ -5139,8 +5141,9 @@ impl<'g> Fx<'g> {
     #[cold]
     fn crate_path(&mut self, start: u32) -> P {
         let sym = self.ident();
-        let cur = self.g.colons(self.module, sym, 0);
-        if self.t() != k::PATH { return P::Def(cur, self.g.colons(self.module, sym, 1)); }
+        let q = self.p - 1;
+        let cur = self.g.colons(self.module, q, sym, 0);
+        if self.t() != k::PATH { return P::Def(cur, self.g.colons(self.module, q, sym, 1)); }
         self.segments(start, sym, cur)
     }
     /// `Self(..)` at `p` in an item in a body: rustc still takes the type of the impl around it, if that has no parameters.
@@ -6799,6 +6802,12 @@ impl<'g> Fx<'g> {
         self.named.push((l as u32, self.bk.at));
         if self.cmode { self.b.locals[l].flags |= NAMED; }
     }
+    /// A temporary that nothing extends is borrowed at `at` in a constant, by `&mut` if `m`: it is gone in the end, unless it is promoted, as all are that can be.
+    #[cold]
+    fn brief(&mut self, e: E, at: V, m: bool) {
+        if matches!(e.v(), L(..) | Var(_) | F(..)) { return; }
+        if let S(p) = at { if rk(p) == ADDR { self.b.locals[ri(p)].flags |= if m { BRIEF | NAMED } else { BRIEF }; } }
+    }
     /// Where the local that is at `r` got its name, or else `or`.
     #[cold]
     fn named_at(&self, r: Ref, or: u32) -> u32 { if matches!(rk(r), LOC | ADDR) { self.named.iter().rev().find(|n| n.0 as usize == ri(r)).map_or(or, |n| n.1) } else { or } }
@@ -7387,7 +7396,7 @@ impl<'g> Fx<'g> {
     #[inline(never)]
     fn tpath1(&mut self, t: u32) -> Def {
         let sym = t >> 6;
-        let mut cur = if t == k::PATH { let n = self.ident(); self.g.colons(self.module, n, 0) } else if sym == s::SELFTY { if self.self_ty == NONE || mods(self.self_ty) != 0 { fail(self.p - 1, "`Self` outside an impl"); } mkdef(d::TYPE, self.self_ty) } else { self.first(self.module, sym, 0) };
+        let mut cur = if t == k::PATH { let n = self.ident(); self.g.colons(self.module, self.p - 1, n, 0) } else if sym == s::SELFTY { if self.self_ty == NONE || mods(self.self_ty) != 0 { fail(self.p - 1, "`Self` outside an impl"); } mkdef(d::TYPE, self.self_ty) } else { self.first(self.module, sym, 0) };
         if self.g.modules[self.module as usize].globs != 0 && t & 63 == k::IDENT { self.using(cur, self.p - 1); }
         let mut sup = t == kw(s::SUPER) || t == kw(s::SELF);
         while self.t() == k::PATH { if self.at_lt(1) { self.p += 1; break; } let t = self.peek(1); self.p += 2; if sup && t == kw(s::SUPER) { cur = self.up(cur); continue; } sup = false; if cur == 0 { break; } cur = self.member(cur, t >> 6, 0); }
@@ -7400,7 +7409,7 @@ impl<'g> Fx<'g> {
     /// Is the parameter at the cursor but a type?
     #[cold]
     #[inline(never)]
-    fn unnamed(&self, end: u32) -> bool { self.g.crate_at(self.p).edition == "2015" && !self.g.colon(self.p, end) }
+    fn unnamed(&self, end: u32) -> bool { (self.g.crate_at(self.p).edition == "2015" || self.p > crate::X0 && self.g.edition_of(self.p - 1) == "2015") && !self.g.colon(self.p, end) }
     pub fn signature(&mut self, f: usize, out: &mut Vec<Ty>) {
         let g = self.g;
         let fun = g.fns.at(f);

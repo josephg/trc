@@ -416,7 +416,7 @@ fn instances<C: Gen>(g: &'static G, cgs: &Mutex<Vec<(usize, C)>>, out: &VArr<lin
                             // The same body with its small callees in it. It is for the pass only.
                             let raw = unsafe { &*b }; let mut tried = false;
                             let b = raw.instance(g, args, &mut own);
-                            if b.deadb { b.required(g); }
+                            if b.deadb { b.required(g); if ins.f & CLOF == 0 && args != t::UNIT { mention::endless(g, raw, &b, ins.f); } }
                             depends(b.lib);
                             c.depth(ins.depth);
                             if *DUMP { b.dump(g, &format!("instance {}", if ins.f & CLOF != 0 { "closure" } else { g.name(g.fns[ins.f as usize].name) })); }
@@ -1107,11 +1107,13 @@ fn outputs(g: &G, o: &opts::Opts, lib: &mut [u8], bin: &[u8]) -> i32 {
     if !o.dir.is_empty() && std::fs::create_dir_all(&o.dir).is_err() { opts::error("failed to find or create the directory specified by `--out-dir`", ""); return 1; }
     // `autocfg`, with which build scripts try what the compiler can, asks for this, only to see whether it fails.
     if !o.ll.is_empty() && !one(&o.ll, "llvm-ir", std::fs::write(&o.ll, "; derust does not use LLVM and has no such code.\n")) { return 1; }
-    if !o.rmeta.is_empty() && !one(&o.rmeta, "metadata", if o.lib { image::write(&o.rmeta, lib, o.repro) } else { std::fs::write(&o.rmeta, "") }) { return 1; }
+    // An image of the library has its time in it all the same: else each program would read all of it.
+    let plain = o.repro && !inside();
+    if !o.rmeta.is_empty() && !one(&o.rmeta, "metadata", if o.lib { image::write(&o.rmeta, lib, plain) } else { std::fs::write(&o.rmeta, "") }) { return 1; }
     if !o.rlib.is_empty() {
         // Both files are the same.
         if !image::special(&o.rlib) { let _ = std::fs::remove_file(&o.rlib); }
-        if !one(&o.rlib, "link", if o.rmeta.is_empty() || image::special(&o.rlib) || std::fs::hard_link(&o.rmeta, &o.rlib).is_err() { image::write(&o.rlib, lib, o.repro) } else { Ok(()) }) { return 1; }
+        if !one(&o.rlib, "link", if o.rmeta.is_empty() || image::special(&o.rlib) || std::fs::hard_link(&o.rmeta, &o.rlib).is_err() { image::write(&o.rlib, lib, plain) } else { Ok(()) }) { return 1; }
     }
     if !o.bin.is_empty() {
         let dev = image::special(&o.bin);
