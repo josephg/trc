@@ -463,7 +463,9 @@ impl Fx<'_> {
         let mut hid: Vec<(u32, u32)> = vec![];
         for i in 0..mark { let n = self.undo[i].0; if n as usize != mac && !hid.iter().any(|h| h.0 == n) { hid.push((n, replace(&mut self.scope[n as usize], 0))); } }
         let prom = (replace(&mut self.prom, one), take(&mut self.over));
+        let odds = self.odds.len();
         let (ty, known) = self.const_expr(want, one, !one);
+        if self.odds.len() > odds { self.settle_odds(odds); }
         let over = replace(&mut self.over, prom.1); self.prom = prom.0;
         let ty = if one { ty } else { want };
         for (n, v) in hid { self.scope[n as usize] = v; }

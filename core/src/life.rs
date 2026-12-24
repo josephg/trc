@@ -189,6 +189,7 @@ impl W<'_> {
                 k::AND | k::ANDAND => { if t == k::ANDAND { self.left(q, m, 0); } if self.t(q + 1) & 63 != k::LIFE { self.left(q, m, 0); } }
                 k::LIFE => {
                     let n = t >> 6;
+                    if self.t(q + 1) & 63 == k::LIFE { fail(q + 1, format!("expected one of `+` or `,`, found `'{}`", g.name(self.t(q + 1) >> 6))); }
                     if n == s::UNDERSCORE { self.left(q, m, 0); }
                     else if self.lax || n == s::STATIC || self.names.contains(&n) { if m == M::Count { self.cand.push(n); } }
                     else { undeclared(g, q); }

@@ -3,7 +3,7 @@
 //! when it is written, what its operands were last set to. Only if that would fail is the body looked at: was it surely that value?
 //! In doubt nothing is said.
 use crate::fx::Fx;
-use crate::glob::{t, Ty, G};
+use crate::glob::{t, Ty, G, LOCAL};
 use crate::ir::{fold, op, ri, rk, Ref, ADDR, BIG, IMM, LOC, MEM, NOREF, TMP};
 use crate::lex::{k, kw, s};
 
@@ -12,6 +12,8 @@ pub struct Odd { at: u32, q: u32, op: u8, ty: Ty, a: Ref, b: Ref, x: i64, y: i64
 
 /// How many variables one is a copy of another.
 const CHAIN: usize = 3;
+/// How many operations on constants are followed.
+const SUM: usize = 30;
 
 impl Fx<'_> {
     /// What `r` was last set to, wherever that was.
@@ -23,13 +25,23 @@ impl Fx<'_> {
             if i.op != op::SET || i.a as usize != ri(r) { return None; }
             r = i.b;
         }
-        self.b.cval(r)
+        self.b.cval(r).or_else(|| self.folded(r, SUM))
+    }
+    /// What operations on constants give, whose type is not known yet: `2 * 3 + 1`. As wide as constants are here.
+    fn folded(&self, r: Ref, left: usize) -> Option<i64> {
+        if rk(r) != TMP || r == NOREF || left == 0 { return self.b.cval(r); }
+        let i = &self.b.insts[ri(r)];
+        match i.op {
+            op::MUL..=op::SHR => { let y = self.folded(i.b, left - 1)?; fold(i.op, self.folded(i.a, left - 1)?, y, 8 | 7) }
+            op::NEG => fold(op::SUB, 0, self.folded(i.a, left - 1)?, 8 | 7),
+            _ => None,
+        }
     }
     /// The next instruction is the checked operation `o` of `a` and `b`.
     #[inline]
     pub(super) fn may_fail(&mut self, o: u8, ty: Ty, a: Ref, b: Ref) {
         let alone = matches!(o, op::DIV | op::REM | op::SHL | op::SHR);
-        if rk(b) != LOC && rk(a) != LOC && !alone { return; }
+        if rk(b) != LOC && rk(a) != LOC && !alone && ty & LOCAL == 0 { return; }
         let Some(y) = self.last_set(b) else { return };
         // `x / 2` and `x << 3` are always right.
         if alone && (1..8).contains(&y) { return; }

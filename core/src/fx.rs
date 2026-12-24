@@ -399,7 +399,7 @@ pub struct Fx<'g> {
     /// There is a `const { .. }` in it: only if its type has no `Cell` and needs no drop may it be borrowed itself.
     unsure: bool,
     /// Is a promoted constant read, and did an operator in it overflow?
-    prom: bool, over: bool, /** The place in a constant that was read last in `const_expr`, if it is one. */ within: Option<(Ref, u32)>,
+    pub(super) prom: bool, over: bool, /** The place in a constant that was read last in `const_expr`, if it is one. */ within: Option<(Ref, u32)>,
     /// In an async body: the type of its value (else NONE), `cx`, the first instruction behind the prologue, the end of the block, and what is in scope at each `YIELD` (a label): type and place;
     /// and locals with the position behind which they are out of scope.
     coro: Coro, /// The type after `->` of the `async fn` whose body is read.
@@ -1011,7 +1011,7 @@ impl<'g> Fx<'g> {
             // `Sized` holds for everything a bound can be about; what is not sized is rejected where it matters.
             let (mut hr, n) = (self.for_lifetimes(), out.len());
             let cst = self.const_mark();
-            match self.t() & 63 { k::LIFE => { if hr { self.err("`for<...>` may only modify trait bounds, not lifetime bounds"); } self.life() } k::ODD if self.t() == odd::QUEST => { self.p += 1; self.relax(me); } k::IDENT if self.t() >> 6 == s::SIZED && self.g.lexical(self.module, s::SIZED, 0) == 0 => { self.sized |= me == t::PARAM0; self.says_sized(me); if me.wrapping_sub(t::PARAM0) >= t::NPARAM { let tr = self.g.lang[La::TSIZED as usize]; if tr != 0 { out.push(Bound { tr, args: me }); } } self.p += 1 } k::LP => {
+            match self.t() & 63 { k::LIFE => { if hr { self.err("`for<...>` may only modify trait bounds, not lifetime bounds"); } self.life() } k::ODD if self.t() == odd::QUEST => { self.p += 1; self.relax(me); } k::IDENT if self.t() >> 6 == s::SIZED && self.g.lexical(self.module, s::SIZED, 0) == 0 => { self.sized |= me == t::PARAM0; self.says_sized(me); if me == t::NEVER || me.wrapping_sub(t::PARAM0) >= t::NPARAM { let tr = self.g.lang[La::TSIZED as usize]; if tr != 0 { out.push(Bound { tr, args: me }); } } self.p += 1 } k::LP => {
                 let end = self.p + (self.t() >> 6);
                 self.p += 1;
                 if self.t() == kw(s::USE) { self.err("precise capturing lists may not be parenthesized"); }
@@ -1031,7 +1031,7 @@ impl<'g> Fx<'g> {
                 let sized = self.g.traits[b.tr as usize].lang == La::TSIZED as u8 + 1;
                 const PSZ: u8 = La::PSIZED as u8; const MSZ: u8 = La::MSIZED as u8;
                 if part { self.want(tok(k::NTC, fr::PATH), "the end of a macro fragment"); }
-                if sized { self.sized |= me == t::PARAM0; self.says_sized(me); if me.wrapping_sub(t::PARAM0) >= t::NPARAM { out.push(b); } }
+                if sized { self.sized |= me == t::PARAM0; self.says_sized(me); if me == t::NEVER || me.wrapping_sub(t::PARAM0) >= t::NPARAM { out.push(b); } }
                 else if matches!(self.g.traits[b.tr as usize].lang.wrapping_sub(1), PSZ | MSZ) { let i = me.wrapping_sub(t::PARAM0); if i < t::NPARAM { self.rlx |= 1 << i; } else { self.relaxes = true; if self.impls != 0 { self.relaxed_opaque(me); } } }
                 else { out.push(b); }
                 for (sym, ty, own, at) in std::mem::take(&mut self.binds) {
@@ -1056,7 +1056,7 @@ impl<'g> Fx<'g> {
             let t = self.t();
             self.p += 1;
             // The type that stands for a constant is in the way of no `derive`.
-            if t == kw(s::CONST) { let n = self.t() >> 6; let me = self.psc.iter().rev().find(|x| x.0 == n).unwrap().1; out.extend([Bound { tr: COPY, args: me }, Bound { tr: CLONE, args: me }]); self.p += 2; let of = self.ty(); if self.eat(k::EQ) { if matches!(self.t() & 63, k::LC | k::NTO) { let q = self.p; self.p += self.t() >> 6; if self.g.tok(q) & 63 == k::LC && self.p > q + 2 { self.const_default(q, of); } } else { self.literal_default(of); } self.p += 1; } if self.eat(k::COMMA) { continue; } break; }
+            if t == kw(s::CONST) { let n = self.t() >> 6; let me = self.psc.iter().rev().find(|x| x.0 == n).unwrap().1; out.extend([Bound { tr: COPY, args: me }, Bound { tr: CLONE, args: me }]); self.p += 2; let of = self.ty(); if self.eat(k::EQ) { if matches!(self.t() & 63, k::LC | k::NTO) { let q = self.p; self.p += self.t() >> 6; if self.g.tok(q) & 63 == k::LC && self.p > q + 1 { self.const_default(q, of); } } else { self.literal_default(of); } self.p += 1; } if self.eat(k::COMMA) { continue; } break; }
             if t & 63 != k::LIFE && t & 63 != k::IDENT { break; }
             if self.eat(k::COLON) { if t & 63 == k::LIFE { while self.t() & 63 == k::LIFE || self.t() == k::PLUS { self.lf |= 1; self.p += 1; } } else { let me = self.psc.iter().rev().find(|x| x.0 == t >> 6).unwrap().1; self.bound_list(me, out); } }
             if self.at_eq() { if !dflt { self.err("defaults for generic parameters are not allowed here"); } if t & 63 == k::IDENT { self.default_(t >> 6); } self.p = self.g.skip_default(self.p + 1); }
@@ -3295,11 +3295,12 @@ impl<'g> Fx<'g> {
                 if let Some(v) = fold(o, x, y, kd) { return self.imm(v); }
                 if self.cmode && !self.dead {
                     if self.nochk() { let y = if matches!(o, op::SHL | op::SHR) { y & ((8 << (kd & 3)) - 1) } else { y }; if let Some(v) = fold(crate::cg::wraps(o), x, y, kd) { return self.imm(v); } }
+                    if self.prom { self.doubt(o, ty, x, y); }
                     self.fails(); return self.imm(0);
                 }
             }
             self.doubt(o, ty, x, y);
-        } else if o <= op::SHR && !self.cmode { self.may_fail(o, ty, a, b); }
+        } else if o <= op::SHR && (!self.cmode || self.prom && ty & LOCAL != 0) { self.may_fail(o, ty, a, b); }
         if o == op::REM && !self.cmode && self.is_flo(ty) { return self.frem(ty, a, b); }
         let r = self.e2(o, ty, a, b);
         if o <= op::SHR { self.tell(pn::OP); }
@@ -3636,7 +3637,7 @@ impl<'g> Fx<'g> {
     fn binary_since<const DR: bool>(&mut self, mut l: E, min: u8, want: Ty, m: usize, st: u32) -> E {
         loop {
             let t = self.t();
-            if t == kw(s::AS) { self.p += 1; let ty = self.ty(); l = if ty & LOCAL != 0 { self.open_cast(l, ty, want, min) } else { self.cast(l, ty) }; if matches!(self.t(), k::LT | k::SHL) && !matches!(self.g.tok(self.p - 1) & 63, k::RP | k::RB | k::NTC) { self.err("`<` after a cast is parsed as generics"); } continue; }
+            if t == kw(s::AS) { let at = self.p; self.p += 1; let ty = self.ty(); if mods(ty) != 0 && l.ty() & LOCAL != 0 { self.address(at, l.ty()); } l = if ty & LOCAL != 0 { self.open_cast(l, ty, want, min) } else { self.cast(l, ty) }; if matches!(self.t(), k::LT | k::SHL) && !matches!(self.g.tok(self.p - 1) & 63, k::RP | k::RB | k::NTC) { self.err("`<` after a cast is parsed as generics"); } continue; }
             if t >= 64 { return l; }
             let pr = PREC[t as usize];
             if pr < min || pr == 0 { return l; }
@@ -3744,7 +3745,7 @@ impl<'g> Fx<'g> {
                 let e = if self.sh(e.ty()) == t::NEVER { self.coerce(e, want) } else { e };
                 self.as_wanted(e.ty(), want);
                 self.st = tk - 1;
-                if self.is_var(e.ty()) && !self.learn(e.ty()) { self.told_enough(e.ty(), tk); }
+                if self.is_var(e.ty()) && !self.learn(e.ty()) { if self.of_never(tk) { return Self::never(); } self.told_enough(e.ty(), tk); }
                 if self.on() && !self.prim(e.ty()) { return self.over_un(La::NEG, e); }
                 self.need_num(e.ty(), true);
                 self.negs.push((e.ty(), tk));
@@ -3758,7 +3759,7 @@ impl<'g> Fx<'g> {
                     if self.cmode && kd == 0 { return E::new(e.ty(), S(self.imm(-v))); }
                 }
                 if self.sh(e.ty()) == t::F16 { return E::new(t::F16, S(self.half_neg(a))); }
-                if rk(a) == LOC && !self.cmode { let z = self.imm(0); self.may_fail(op::SUB, e.ty(), z, a); }
+                if (rk(a) == LOC || e.ty() & LOCAL != 0) && !self.cmode { let z = self.imm(0); self.may_fail(op::SUB, e.ty(), z, a); }
                 let v = self.e1(op::NEG, e.ty(), a, 0);
                 self.tell(pn::OP);
                 E::new(e.ty(), S(v))
@@ -3773,7 +3774,7 @@ impl<'g> Fx<'g> {
                 self.as_wanted(e.ty(), want);
                 if self.sh(e.ty()) == t::NEVER { return e; }
                 if self.sh(e.ty()) == t::BOOL { let J(c, l) = self.boolv(e) else { unreachable!() }; let (t, f) = self.jl[l as usize]; let c = self.not(c); return E::new(t::BOOL, if l == 0 { S(c) } else { self.pend(c, f, t) }); }
-                if self.is_var(e.ty()) && !self.learn(e.ty()) { self.told_enough(e.ty(), tk); }
+                if self.is_var(e.ty()) && !self.learn(e.ty()) { if self.of_never(tk) { return Self::never(); } self.told_enough(e.ty(), tk); }
                 if self.on() && !self.prim(e.ty()) { return self.over_un(La::NOT, e); }
                 self.need_num(e.ty(), false);
                 if self.wide(e.ty()) { return self.wnot(e); }

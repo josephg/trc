@@ -111,6 +111,23 @@ impl Fx<'_> {
         if self.p == tk + 1 { self.untold_of(tk, tk - 1); }
         fail(tk - 1, "type annotations needed")
     }
+    /// Is the operand at `tk` a variable that was declared as `x: !`?
+    #[cold]
+    pub(super) fn of_never(&self, tk: u32) -> bool {
+        self.p == tk + 1 && self.declared(tk).is_some_and(|q| (q + 1..q + 4).map(|q| self.g.tok(q)).eq([k::COLON, k::BANG, k::EQ]))
+    }
+    /// What the `as` at `at` makes a pointer is of type `ty`: a literal, also `-1`, `!0` and `(1)`, is a `usize`.
+    #[cold]
+    pub(super) fn address(&mut self, at: u32, ty: Ty) {
+        let ty = self.sh(ty);
+        if ty & LOCAL == 0 || mods(ty) != 0 || !matches!(self.lk(ty), Lt::IntVar) { return; }
+        let mut q = at - 1;
+        while self.g.tok(q) & 63 == k::RP { q -= 1; }
+        if !matches!(self.g.tok(q) & 63, k::INT | k::INTBIG) { return; }
+        let mut open = at - 1 - q;
+        while open != 0 && q > 0 { q -= 1; match self.g.tok(q) & 63 { k::LP => open -= 1, k::MINUS | k::BANG => {} _ => return } }
+        self.unify(ty, t::USIZE);
+    }
     /// Where the variable that is at `q`, not a field or a path, is declared by a `let` or as the parameter of a closure.
     fn declared(&self, q: u32) -> Option<u32> {
         let name = self.g.tok(q);
