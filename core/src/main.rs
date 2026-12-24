@@ -1,4 +1,4 @@
-mod arm64; mod symbols; mod mention; mod arrays; mod attr; mod attrform; mod cabi; mod ceval; mod asm; mod asm_arm; mod asm_x86; mod cfg; mod cg; mod collect; mod crowd; mod cycles; mod dead; mod dump; mod elf; mod flat; mod fx; mod glob; mod heap; mod image; mod imports; mod inline; mod ir; mod layout; mod lex; mod life; mod lint; mod link; mod load; mod mac; mod macho; mod neon; mod features; mod sse; mod objs; mod opt; mod opts; mod order; mod par; mod places; mod pm; mod pre; mod realstd; mod stdpack; mod reflect; mod routines; mod sha; mod simdcheck; mod target; mod transmute; mod unicode; mod unwind; mod used; mod util; mod v128; mod verify; mod wasm; mod wasmlink; mod words; mod ctypes; mod x64;
+mod arm64; mod lines; mod symbols; mod mention; mod arrays; mod attr; mod attrform; mod cabi; mod ceval; mod asm; mod asm_arm; mod asm_x86; mod cfg; mod cg; mod collect; mod crowd; mod cycles; mod dead; mod dump; mod elf; mod flat; mod fx; mod glob; mod heap; mod image; mod imports; mod inline; mod ir; mod known; mod layout; mod lex; mod life; mod lint; mod link; mod load; mod mac; mod macho; mod neon; mod features; mod sse; mod objs; mod opt; mod opts; mod order; mod par; mod places; mod pm; mod pre; mod realstd; mod stdpack; mod reflect; mod routines; mod sha; mod simdcheck; mod target; mod transmute; mod unicode; mod unwind; mod used; mod util; mod v128; mod verify; mod wasm; mod wasmlink; mod words; mod ctypes; mod x64;
 use cg::Gen;
 use glob::*;
 use image::{Crate, Image};
@@ -458,7 +458,7 @@ fn stub<C: Gen>(g: &'static G, ins: Instance, c: &mut C, r: &mut link::Batch) ->
         let mut own = ir::Own::default();
         let b = unsafe { &*b }.instance(g, if ins.args == t::UNIT { g.intern_tuple(&[]) } else { ins.args }, &mut own);
         let trap = [ir::Inst { op: ir::op::TRAP, uses: 0, x: 0, ty: 0, a: 0, b: 0 }];
-        c.func(g, &ir::Ir { insts: &trap, at: &[], due: &[], nodes: &[], bigcross: &[], hops: &[], ncalls: 0, ndrops: 0, stop: 0, deadb: false, ..b }, false);
+        c.func(g, &ir::Ir { insts: &trap, at: &[], notes: &lines::NO_NOTES, due: &[], nodes: &[], bigcross: &[], hops: &[], ncalls: 0, ndrops: 0, stop: 0, deadb: false, ..b }, false);
     }).is_ok()
 }
 /// Is one of the associated types that this first body has thin pointers to, unsized with these arguments?
@@ -759,8 +759,8 @@ fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops
         tys: VArr::new(LOCAL as usize), strict: Phase::new(false), said: Default::default(), unsure: Default::default(), cmarks: Default::default(), stabs: Default::default(), lintat: Default::default(), lint: Default::default(), lay: VArr::new(LOCAL as usize), tylist: VArr::new(cap * 2), tymap: Default::default(), gp: VArr::new(LOCAL as usize), appoff: VArr::new(LOCAL as usize), offs: VArr::new(1 << 26), shapes: VArr::new(1 << 24), dynuse: Default::default(), dynb: VArr::new(LOCAL as usize), shapemap: Default::default(), vtabs: Default::default(), lxi: VArr::new(LOCAL as usize), lxs: VArr::new(LOCAL as usize), insts: VArr::new(1 << 26), instmap: Default::default(), gbodies: VArr::new(cap), wclos: Default::default(), wbodies: Default::default(), arena: if threads > 1 { VArr::new(1 << 31) } else { VArr::large(1 << 31) }, clos: VArr::new(cap), leaks: Default::default(), wheres: Default::default(), binders: Default::default(), flats: Default::default(), procmac: Phase::new(o.procmac), testing: Phase::new(o.test), tests: Default::default(), lates: Mutex::new(vec![]), seen: Default::default(), fnobjs: Default::default(),
         modules: VArr::new(cap), globs: VArr::new(cap), fields: VArr::new(cap), adts: VArr::new(cap), variants: VArr::new(cap), fns: VArr::new(cap), consts: VArr::new(cap), aliases: VArr::new(cap),
         imports: VArr::new(cap), steps: VArr::new(cap), impls: VArr::new(cap), assoc: VArr::new(cap), names: Phase::new(Names::new()), patsym: VArr::new(cap), odds: Default::default(), selfj: Default::default(), cands: VArr::new(cap), inners: VArr::new(cap), traits: VArr::new(cap), bounds: VArr::new(cap * 4), timpls: VArr::new(cap), iitems: VArr::new(cap * 4), tsym: VArr::new(cap), titems: VArr::new(cap), crowds: crowd::Crowds::new(o.crowds), layout: o.layout, atys: VArr::new(cap), ready: Phase::new(0), sigs: Phase::new(false), core: Default::default(), prel: Phase::new(0), prelc: Phase::new([0; 4]), prels: Phase::new([0; 4]), intrm: Phase::new(NONE), lang: Phase::new([0; LANGS.len()]), dfn0: Phase::new(u32::MAX), adtb: Phase::new(false), wfs: false.into(), kinsts: VArr::new(1 << 24), kmap: Default::default(), declared: Default::default(), cells: Default::default(), klock: Default::default(), halt: false.into(), cbodies: Default::default(), cnums: Default::default(), kbodies: VArr::new(cap), sels: VArr::new(1 << 26), selmap: Default::default(), dr: Phase::new(false), alloc: Default::default(), mayd: Phase::new(drops), noisy: Default::default(), packed: Default::default(), unions: Default::default(), dflts: Default::default(), hc: Phase::new(false), stands: Phase::new(vec![]), nds: VArr::new(LOCAL as usize), dtarget: [VArr::new(LOCAL as usize), VArr::new(LOCAL as usize)], objs: VArr::new(1 << 24), objlock: Default::default(), strs: Default::default(), main: Phase::new(u32::MAX), start: Phase::new(NONE), nstr0: Phase::new(0), nstr1: Phase::new(0), tails: VArr::new(LOCAL as usize),
-        nsym: Phase::new(0), side: Phase::new(std::ptr::null_mut()), mac: Box::new(mac::Shared::new(X0 as usize + mac::PRELUDE.len() + 128, cap)),
-        cfg: Default::default(), root: Phase::new(0), base: Default::default(), direct: Phase::new(0), loud: o.loud, symbols: o.symbols, unwind: o.unwind || making && target.unwinds(), unwinds: o.target.unwinds(), aborts: o.aborts, uws: [const { std::sync::atomic::AtomicU32::new(NONE) }; 5], rt: o.routines, report: NONE.into(), lax: Default::default(), paths: Default::default(), recs: Default::default(), crates: Phase::new(vec![]), has_externs: Phase::new(false), e15: Phase::new((false, false)), given,
+        nsym: Phase::new(0), side: Phase::new(std::ptr::null_mut()), sources: Phase::new(std::ptr::null_mut()), told: Default::default(), mac: Box::new(mac::Shared::new(X0 as usize + mac::PRELUDE.len() + 128, cap)),
+        cfg: Default::default(), root: Phase::new(0), base: Default::default(), direct: Phase::new(0), loud: o.loud, symbols: o.symbols, lines: o.lines || making && target.unwinds(), unwind: o.unwind || making && target.unwinds(), unwinds: o.target.unwinds(), aborts: o.aborts, uws: [const { std::sync::atomic::AtomicU32::new(NONE) }; 5], rt: o.routines, report: NONE.into(), lax: Default::default(), paths: Default::default(), recs: Default::default(), crates: Phase::new(vec![]), has_externs: Phase::new(false), e15: Phase::new((false, false)), given,
     };
     let g: &'static G = Box::leak(Box::new(g));
     let r = guard(|| {
@@ -820,6 +820,7 @@ fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops
         subt("-");
         if g.syms.macs.load(Relaxed) {
             *g.side.get_mut() = unsafe { toks.add(lex::XMAX) };
+            if g.lines { *g.sources.get_mut() = util::reserve((lex::XMAX - X0 as usize) * 4) as *mut u32; }
             if !*g.mac.core {
                 let p = X0 as usize - mac::PTOKS;
                 let n = mac::lex_prelude(src.as_ptr(), X0 as usize, unsafe { toks.add(p) }, &g.syms);
@@ -847,6 +848,7 @@ fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops
         if !inside() && g.crates.iter().any(|c| c.name == "test" && c.metadata == "std") { test_named(g); }
         subt("imports");
     }));
+    if r.is_err() && g.renamed() { return AGAIN; }
     if r.is_err() && named(g) { return MORE; }
     if let Err(e) = r { report(g, &e); return 1; }
     let nt: usize = g.files.cuts.iter().map(|c| c.n as usize).sum();
@@ -1718,6 +1720,25 @@ fn copy_fields(g: &'static G, fx: &mut fx::Fx) {
         }
     }
 }
+/// Each lifetime of a type must occur in it.
+fn occur_lifetimes(g: &G) {
+    use lex::k;
+    for a in g.adts.slice(g.base.adts as usize, g.adts.len() - g.base.adts as usize) {
+        if a.lt == 0 || !g.mine(a.tok) { continue; }
+        let mut open = a.tok;
+        while !matches!(g.tok(open) & 63, k::LC | k::SEMI) && !(open == a.tok && g.tok(open) & 63 == k::LP) { open += 1; }
+        let end = if g.tok(open) & 63 == k::SEMI { open } else { open + (g.tok(open) >> 6) };
+        let mut head = true;
+        for q in a.lt + 1..g.skip_angles(a.lt) {
+            let t = g.tok(q);
+            // `T: Tr<'a>` with a field of type `T::Item`, and `T: Tr<Item = &'a u8>` with one of type `T`.
+            let told = || (open..end).any(|p| g.tok(p) == k::PATH) || (q + 1..open).any(|p| g.tok(p) == k::EQ);
+            let bound = || (q + 1..open).any(|p| g.tok(p) == t && !matches!(g.tok(p - 1), k::COLON | k::PLUS) && g.tok(p + 1) != k::COLON) && told();
+            if t & 63 == k::LIFE && head && !(open..end).any(|p| g.tok(p) == t || g.tok(p) & 63 == k::MACID) && !bound() { fail(q, format!("lifetime parameter `'{}` is never used", g.name(t >> 6))); }
+            head = t == k::COMMA || t & 63 == k::RB;
+        }
+    }
+}
 /// Each type parameter of a type must occur in it, and not only as an argument for one that does not.
 fn occur(g: &G) {
     let b = g.base.adts as usize;
@@ -1841,6 +1862,7 @@ fn impl_types(g: &'static G, fx: &mut fx::Fx, im: &Impl, id: usize) {
         if dk(x) != d::ATYPE { continue; }
         fx.p = di(x) as u32;
         let it = di(g.names.get(TROWN | ti.tr, n).ty) as u32;
+        fx.same_lifetimes(it);
         let plain = g.tok(fx.p) == lex::k::EQ && g.atys[it as usize].np == 0;
         if plain { fx.p += 1; } else { fx.gat_value(im, id as u32, it); }
         (fx.impls, fx.al) = (if fx.has_feat(mac::ITIAT) || inside() { fx::opaque::RET | fx::opaque::ALI } else { 0 }, fx::opaque::ALIAS + 1 + id as u32);
@@ -2275,7 +2297,7 @@ fn signatures(g: &'static G, threads: usize, lib: bool) {
     subt("impls");
     // A constant that one of these needs may need others.
     for i in g.base.adts as usize..g.adts.len() { placed(g.adts[i].tok, || ceval::fields(g, i as u32)); }
-    occur(g); finite(g);
+    occur_lifetimes(g); occur(g); finite(g);
     subt("fields");
     if der0 != g.timpls.len() { derived_bounds(g, der0); }
     for a in g.adts.slice(g.base.adts as usize, g.adts.len() - g.base.adts as usize) { if a.nvariants != 0 { discs(g, a); } }

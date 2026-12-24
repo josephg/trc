@@ -860,6 +860,7 @@ impl Fx<'_> {
         let base = self.args.len();
         let Var(me) = pls[0] else { unreachable!() };
         let me = mk(LOC, me);
+        if g.lines && g.callable(t).is_some() { self.shim_line(t, own.map_or_else(|| if once { 0 } else { g.callable(t).map_or(0, |c| c.0 as usize - 1) }, |x| (x.0 - FNONCE) as usize)); }
         // Through references as far as they go; the last step finds the object, if it is one.
         let (mut at, mut u) = (E::new(t, L(me, 0)), t);
         // A box whose call drops what is in it is left with memory to free.
@@ -934,6 +935,7 @@ impl Fx<'_> {
         self.fast = crate::load::X0;
         (self.inbody, self.uns, self.gener, self.openp, self.p) = (true, true, false, 0, 0);
         let Some((_, _, ret)) = g.callable(t) else { fail(0, format!("`{}` cannot be called", g.tyname(t))) };
+        if g.lines { self.shim_line(t, FKIND.iter().position(|k| *k == x[2]).unwrap_or(0)); }
         // What `const_eval_select` calls tells of the caller of that.
         let f = &g.fns[g.tracked(t) as usize];
         self.b.track = g.loud && f.track;

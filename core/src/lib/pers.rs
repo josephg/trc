@@ -55,6 +55,7 @@
         unsafe {
             let mut rows = _Unwind_GetLanguageSpecificData(c);
             if rows.is_null() { return GO_ON; }
+            if cfg!(target_os = "freebsd") { byte(&mut rows); }
             let kind = byte(&mut rows);
             if actions & 1 != 0 { return if kind == 0 { GO_ON } else { FOUND }; }
             if kind != 1 { run(rows, c); }

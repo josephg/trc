@@ -243,7 +243,9 @@ pub fn attr(g: &G, p: u32, end: u32, r: &mut u32) {
         s::DERIVE if g.tok(p - 2) == k::BANG => fail(p, "`derive` attribute cannot be used at crate level"),
         s::DERIVE | s::DERIVE_CONST => { attr::placed(g, p, end, attr::ADTS); let mut q = p + 1; while q + 2 < end {
             q += 1;
-            if g.tok(q) == k::COMMA || *r & OFF != 0 { continue; }
+            if *r & OFF != 0 { continue; }
+            if g.tok(q) == k::COMMA { if q == p + 2 || g.tok(q - 1) == k::COMMA { fail(q, "expected identifier, found `,`"); } continue; }
+            if g.tok(q) & 63 == k::IDENT && g.tok(q - 1) & 63 == k::IDENT { fail(q, format!("expected one of `(`, `,`, `::`, or `=`, found `{}`", g.name(g.tok(q) >> 6))); }
             let mut lib = false;
             if g.tok(q) == k::PATH || g.tok(q + 1) == k::PATH {
                 const AT: [(&str, &str); 10] = [("marker", "ConstParamTy"), ("clone", "Clone"), ("marker", "Copy"), ("cmp", "PartialEq"), ("cmp", "Eq"), ("cmp", "PartialOrd"), ("cmp", "Ord"), ("hash", "Hash"), ("default", "Default"), ("fmt", "Debug")];
@@ -1030,7 +1032,7 @@ impl<'g> Collect<'g> {
     fn veiled(&mut self, w: u32) -> u32 {
         let key = BLOCK | w & !CTX;
         if let Some(n) = self.o.names.iter().rev().find(|n| n.m == AT && n.sym == key) { return di(n.ty) as u32; }
-        let id = self.g.modules.extend(&[Module { block: true, parent: self.m, ..Default::default() }]);
+        let id = self.g.modules.extend(&[Module { block: true, veiled: true, parent: self.m, tok: w & !CTX, ..Default::default() }]);
         self.o.names.push(Name { m: AT, sym: key, ty: mkdef(d::MOD, id), val: 0, vis: AT, tok: w & !CTX });
         id
     }
@@ -1645,6 +1647,7 @@ fn ctor_vis(g: &G, a: &Adt) -> u32 {
 /// Enters all items of the crate, given what the walks of its chunks have found.
 pub fn collect(g: &G, mut chunks: Vec<Chunk>, threads: usize) {
     if g.syms.macs.load(Relaxed) { in_bodies(g, &mut chunks); }
+    if *g.mac.procs { for i in chunks.iter().flat_map(|c| &c.pieces).flat_map(|p| &p.imports) { if i.name != i.sym && i.flags & GLOB == 0 { g.renames(i.name); } } }
     // Modules, in the order of the source.
     let root = *g.root;
     let mut cur = root;
