@@ -1,7 +1,7 @@
 // A closure with a return type has a block as its body: what follows that belongs to the closure.
 // Types that are too big are no mistake as long as nothing has them.
 #![allow(dead_code)]
-struct Unused([u8; 1 << 61]);
+struct Unused([u8; 1 << (usize::BITS - 3)]);
 
 fn twice(x: Option<u32>) -> Result<u32, String> {
     let Some(x) = x else { return Err("none".into()) };
