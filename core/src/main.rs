@@ -2202,7 +2202,7 @@ fn signatures(g: &'static G, threads: usize, lib: bool) {
     let sync = g.lang[La::SYNC as usize];
     if !g.marks.lock().unwrap().is_empty() { attrform::later(g, lib); }
     for &(c, n) in g.exports.lock().unwrap().iter() { if n == attr::ALLOCATOR && c & !attr::OWN >= g.base.consts { let (c, f) = (&g.consts[(c & !attr::OWN) as usize], g.lang[La::GALLOC as usize]); let tr = if f == 0 { g.galloc_fn(0).map_or(0, |x| x.0) } else { g.bounds[g.fns[f as usize].b0 as usize].tr }; if !g.holds(tr, c.ty, 0) { fail(c.tok + 1, format!("the trait bound `{}` is not satisfied", g.brname(tr, c.ty))); } } }
-    if g.core.0 != 0 { for c in &g.consts.slice(g.base.consts as usize, g.consts.len() - g.base.consts as usize)[..] { if c.kind == 1 && has_init(g, c.tok) && !g.holds(sync, c.ty, 0) { fail(c.tok + 1, format!("`{}` cannot be shared between threads safely", g.tyname(c.ty))); } } }
+    if g.core.0 != 0 { for c in &g.consts.slice(g.base.consts as usize, g.consts.len() - g.base.consts as usize)[..] { if c.kind == 1 && !c.tls && has_init(g, c.tok) && !g.holds(sync, c.ty, 0) { fail(c.tok + 1, format!("`{}` cannot be shared between threads safely", g.tyname(c.ty))); } } }
     if tr { for c in g.base.consts as usize..g.consts.len() { fx.check_const(c); } }
     subt("consts");
     life::check(g);

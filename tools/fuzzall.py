@@ -27,7 +27,7 @@ DIFFT = rx(r'(\d+) passed, (\d+) failed, (\d+) invalid', lambda n, p, f, i: (p +
 # name, command (P: python3 tools/), programs in the first portion, how to read it
 MODES = [(f'dropfuzz {m}'.strip(), f'P/dropfuzz.py --cc CC -j 1 -n N -s S --tmp TMP {m}', 60, DROP) for m in ('', '--let-else', '--core', '--labels', '--box', '--half', '--half --edition 2024', '--macros', '--half --macros', '--unwind', '--unwind --box --rc', '--unwind --half')] \
   + [('operandfuzz', 'P/operandfuzz.py --cc CC -j 1 -n N -s S', 30, DROP)] \
-  + [(f'asyncfuzz {m}'.strip(), f'P/asyncfuzz.py --cc CC -j 1 -n N -s S --tmp TMP {m}', 40, DROP) for m in ('', '--drops', '--drops --edition 2024', '--drops --closures', '--macros', '--drops --closures --macros', '--drops --unwind', '--drops --closures --unwind', '--parts --drops', '--parts --drops --unwind')] \
+  + [(f'asyncfuzz {m}'.strip(), f'P/asyncfuzz.py --cc CC -j 1 -n N -s S --tmp TMP {m}', 40, DROP) for m in ('', '--drops', '--drops --edition 2024', '--drops --closures', '--macros', '--drops --closures --macros', '--drops --unwind', '--drops --closures --unwind', '--parts --drops', '--parts --drops --unwind', '--coroutines --drops', '--coroutines --drops --unwind')] \
   + [('macrofuzz', 'P/macrofuzz.py --cc CC -j 1 -n N -s S --tmp TMP', 40, counts(['ok'], ['FAIL'])),
      ('laterfuzz', 'P/laterfuzz.py --cc CC -j 1 -n N -s S --tmp TMP', 20, counts(['ok'], ['DIFF', 'COMPILE'])),
      ('regfuzz', 'P/regfuzz.py --cc CC -j 1 -n N -s S', 40, REG), ('numfuzz', 'P/numfuzz.py CC -j 1 -n N -s S', 10, OKBAD), ('checkfuzz', 'P/checkfuzz.py CC -j 1 -n N -s S --tmp TMP', 8, OKBAD), ('lockfuzz', 'P/lockfuzz.py CC -j 1 -n N -s S --tmp TMP', 4, OKBAD), ('loopfuzz', 'P/loopfuzz.py --cc CC -j 1 -n N -s S', 20, LOOP),

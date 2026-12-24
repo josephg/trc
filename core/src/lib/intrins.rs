@@ -2,7 +2,7 @@
 // Where a call becomes instructions, in intrin.rs, its body is for types that are not known there, and says the same for each type.
 mod intrinsics_ {
 #![allow(warnings)]
-use crate::{any::TypeId, mem::type_info::{DynTrait, DynTraitPredicate, Trait, Type, TypeKind}, cmp::Ordering as Order, intrinsics::{AtomicOrdering::{self, SeqCst}, read_via_copy, type_name}, marker::{Tuple, DiscriminantKind}, mem::{ManuallyDrop as MD, MaybeUninit as MU}, panic::Location, ptr::{self, Pointee}, sync::atomic::{AtomicU32, Ordering::{Acquire, Relaxed, Release}}};
+use crate::{any::TypeId, ffi::{VaArgSafe, VaList}, mem::type_info::{DynTrait, DynTraitPredicate, Trait, Type, TypeKind}, cmp::Ordering as Order, intrinsics::{AtomicOrdering::{self, SeqCst}, read_via_copy, type_name}, marker::{Tuple, DiscriminantKind}, mem::{ManuallyDrop as MD, MaybeUninit as MU}, panic::Location, ptr::{self, Pointee}, sync::atomic::{AtomicU32, Ordering::{Acquire, Relaxed, Release}}};
 
 /// `pattern_type!(T is LO..=HI)`, both as numbers without a sign; if `HI` is less, all but what is between. The layout knows it.
 #[lang = "pattern_type"] #[derive(Clone, Copy)] #[repr(transparent)] pub struct Is<T, const LO: u128, const HI: u128>(T);
@@ -31,6 +31,27 @@ use self::transmute as conv;
 #[rustc_intrinsic] pub const unsafe fn transmute_unchecked<Src, Dst>(src: Src) -> Dst { conv(src) }
 #[rustc_intrinsic] pub const fn forget<T>(x: T) { let _ = unsafe { conv::<T, MD<T>>(x) }; }
 #[rustc_intrinsic] pub const fn black_box<T>(dummy: T) -> T { dummy }
+trait Varg { const FLOAT: bool; }
+impl<T> Varg for T { default const FLOAT: bool = false; }
+impl Varg for f64 { const FLOAT: bool = true; }
+/// The next one behind the parameters of a variadic C fn. In constants each has 16 bytes.
+#[rustc_intrinsic] #[inline] pub const unsafe fn va_arg<T: VaArgSafe>(ap: &mut VaList<'_>) -> T {
+    let n = size_of::<T>();
+    // Where that on the stack is. x86-64 has first how much of the registers has been taken: 6, then 8 of 16 bytes, and behind it where they are.
+    let at = ap as *mut VaList<'_> as *mut *const u8;
+    #[cfg(target_arch = "x86_64")] let at = at.add(1);
+    if in_const() { let p = *at; *at = p.add(16); return read_via_copy(p as *const T); }
+    #[cfg(target_arch = "x86_64")] {
+        let (taken, most, step) = if <T as Varg>::FLOAT { ((at as *mut u32).sub(1), 176, 16) } else { ((at as *mut u32).sub(2), 48, if n > 8 { n } else { 8 }) };
+        let o = *taken as usize;
+        if o + step <= most { *taken = (o + step) as u32; return read_via_copy((*at.add(1)).add(o) as *const T); }
+    }
+    let word = if cfg!(target_arch = "wasm32") { 4 } else { 8 };
+    let mut p = *at;
+    if align_of::<T>() > word { p = p.wrapping_add((p as usize).wrapping_neg() & align_of::<T>() - 1); }
+    *at = p.add(if n > word { n } else { word });
+    read_via_copy(p as *const T)
+}
 #[rustc_intrinsic] pub fn rustc_peek<T>(x: T) -> T { x }
 #[rustc_intrinsic] pub const unsafe fn write_via_move<T>(ptr: *mut T, value: T) { *(ptr as *mut MD<T>) = conv(value); }
 /// Of alloc: `B` is the box.
@@ -150,6 +171,48 @@ const fn type_vtable(id: *const (), of: *const ()) -> *const () { ptr::null() }
 /// The linker makes it, but not for wasm: there a panic is the end.
 unsafe fn attempt(f: unsafe fn(*mut u8), data: *mut u8, caught: unsafe fn(*mut u8, *mut u8)) -> bool { f(data); false }
 #[rustc_intrinsic] pub unsafe fn catch_unwind<Data>(try_fn: unsafe fn(*mut Data), data: *mut Data, catch_fn: unsafe fn(*mut Data, *mut u8)) -> bool { attempt(conv(try_fn), data as *mut u8, conv(catch_fn)) }
+
+/// The place of a field of type `T` is wanted, an extern type, or of the last field of a `T`, which ends in one.
+fn no_offset<T: crate::marker::PointeeSized>() {
+    crate::panicking::panic_nounwind_fmt(format_args!("attempted to compute the size or alignment of extern type `{}`", type_name::<T>().split_once("::").map_or("", |x| x.1)), false)
+}
+
+/// Where this thread has its copy of the `#[thread_local]` static at `from`, made when it asks first. The copies are in a list behind one key of pthread.
+#[cfg(not(target_family = "wasm"))]
+fn thread_copy(from: usize, size: usize, align: usize) -> usize {
+    use crate::sync::atomic::AtomicUsize;
+    #[cfg(target_vendor = "apple")] type Key = usize;
+    #[cfg(not(target_vendor = "apple"))] type Key = u32;
+    unsafe extern "C" {
+        fn pthread_key_create(k: *mut Key, f: Option<unsafe extern "C" fn(*mut Copy)>) -> i32; fn pthread_key_delete(k: Key) -> i32;
+        fn pthread_getspecific(k: Key) -> *mut Copy; fn pthread_setspecific(k: Key, v: *mut Copy) -> i32;
+        fn posix_memalign(p: *mut *mut u8, align: usize, size: usize) -> i32; fn free(p: *mut Copy);
+    }
+    struct Copy { next: *mut Copy, of: usize }
+    unsafe extern "C" fn forget(mut p: *mut Copy) { unsafe { while !p.is_null() { let next = (*p).next; free(p); p = next; } } }
+    /// The key, + 1.
+    static KEY: AtomicUsize = AtomicUsize::new(0);
+    unsafe {
+        let mut key = KEY.load(Acquire);
+        if key == 0 {
+            let mut k: Key = 0;
+            if pthread_key_create(&mut k, Some(forget)) != 0 { stop(); }
+            key = match KEY.compare_exchange(0, k as usize + 1, Release, Acquire) { Ok(_) => k as usize + 1, Err(x) => { pthread_key_delete(k); x } };
+        }
+        let key = (key - 1) as Key;
+        let head = if align > 16 { align } else { 16 };
+        let all = pthread_getspecific(key);
+        let mut p = all;
+        while !p.is_null() { if (*p).of == from { return p as usize + head; } p = (*p).next; }
+        let mut new = ptr::null_mut();
+        if posix_memalign(&mut new, head, head + size) != 0 { stop(); }
+        let p = new as *mut Copy;
+        p.write(Copy { next: all, of: from });
+        ptr::copy_nonoverlapping(from as *const u8, new.add(head), size);
+        if pthread_setspecific(key, p) != 0 { stop(); }
+        new as usize + head
+    }
+}
 
 // Places.
 /// Those that `caller_location` was asked for, by a hash of where they are. When there is no more room it says nothing about others.

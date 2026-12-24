@@ -102,7 +102,7 @@ def gates(t, un, acc, std):
         if m.group(1) and t.rev and m.group(1).strip() != t.rev and re.fullmatch(r'\w+', m.group(1).strip()): continue
         for x in re.findall(r'\w+', re.sub(r'//[^\n]*', '', m.group(2))):
             if x in acc: continue
-            if x == 'specialization': continue # derust has it
+            if x in ('specialization', 'coroutines', 'gen_blocks', 'yield_expr'): continue # derust has them
             if x in std: t.need.add('nightly, used by the real std: ' + x)
             elif x in un: t.skip = t.skip or 'nightly: ' + x
             else: t.need.add('unstable library')
