@@ -159,7 +159,7 @@ pub fn di(x: Def) -> usize { (x & 0xfff_ffff) as usize }
 pub struct Cand { pub def: Def, pub next: u32 /* + 1 */ }
 #[derive(Clone, Copy, Default)]
 /// Module 0 stands above all crates: what is visible in it is visible everywhere, and `::x` looks there, see `G::outside`. The roots of all crates are below it.
-pub struct Module { /* a block with items in it, see `Collect::inside`; `parent` is what it is in, which may be another one */ pub block: bool, /* `#![no_implicit_prelude]` */ pub bare: bool, pub name: u32, pub parent: u32, pub globs: u32 /* head of glob list + 1 */, pub open: u32 /* glob imports not resolved yet */ }
+pub struct Module { /* a block with items in it, see `Collect::inside`; `parent` is what it is in, which may be another one */ pub block: bool, /* `#![no_implicit_prelude]` */ pub bare: bool, pub name: u32, /* of its name, in the crate that is compiled */ pub tok: u32, pub parent: u32, pub globs: u32 /* head of glob list + 1 */, pub open: u32 /* glob imports not resolved yet */ }
 /// In `vis` of a fn, const or field: its type names one that is visible in fewer modules, see `G::hidden`.
 pub const LEAK: u32 = 1 << 31;
 pub fn edition_ix(e: &str) -> usize { match e { "2015" => 0, "2018" => 1, "2021" => 2, _ => 3 } }
@@ -169,7 +169,8 @@ pub struct Glob { pub target: Def, pub vis: u32, pub next: u32 }
 pub struct Field { pub name: u32, pub ty: Ty, pub off: u32, pub vis: u32 /* module in which it is visible, `LEAK` */ }
 #[derive(Clone, Copy)]
 pub struct Adt { pub tail: Ty /* `G::tail_type`, in terms of its own parameters: known with the fields */, pub name: u32, pub module: u32, pub tok: u32, pub ty: Ty, pub fields: u32, pub nfields: u32, pub kind: u8 /* 0 named 1 tuple 2 unit 3 enum */, pub thin: u8 /* may travel as a field of it: 1 `repr(transparent)`, 2 like `Option`, 3 `Box`, see `G::inner` */, pub state: u8 /* of the list of fields: 0 not read, 1 being read, 2 there */, pub lang: u8 /* index in `LANGS` + 1 */, pub der: u8 /* per `DERIVES` */, pub derive: u8 /* bit per builtin trait: derived; from `HAND` on: implemented by hand */, pub repr: u32 /* see `attr::repr` */, pub variants: u32, pub nvariants: u32, pub gt: u32 /* token of `<`, or 0 */, pub lt: u32 /* the same, if there are lifetimes in the list */, pub np: u32, pub f0: u32, pub nf: u32 /* all fields of all variants */, pub wh: u32 /* token of `where`, or 0 */, pub b0: u32, pub nb: u32, pub drop: u32 /* its impl of `Drop` + 1, or 0 */, pub vis: u32 }
-pub const SIZED: u8 = 1; pub const OPEN_TAIL: u8 = 2; pub const LEN_TAIL: u8 = 3; pub const DYN_TAIL: u8 = 4;
+pub const SIZED: u8 = 1; pub const OPEN_TAIL: u8 = 2; pub const LEN_TAIL: u8 = 3; pub const DYN_TAIL: u8 = 4; /// A type of an `extern` block: it has no size, but pointers to it have nothing more.
+pub const THIN_TAIL: u8 = 5;
 #[derive(Clone, Copy)]
 pub struct Variant { pub name: u32, pub adt: u32, pub disc: i64 /* see `G::disc` */, pub fields: u32, pub nfields: u32, pub tok: u32 /* after the `=`, or 0 */, pub kind: u8, pub state: u8 /* of `disc`: 0 not known, 1 being evaluated, 2 known */, pub dflt: bool /* that of `derive(Default)` */ }
 #[derive(Clone, Copy)]
@@ -277,7 +278,7 @@ pub struct AType { pub name: u32, pub tr: u32, pub tok: u32 /* after the name */
 pub struct Bound { pub tr: u32, pub args: Ty }
 /// Impl of a trait, over its own parameters. `items`: start in `G::iitems` of its definition of each fn, const and type (+ 1) of the trait, or 0.
 #[derive(Default, Clone, Copy)]
-pub struct TImpl { pub tr: u32, pub args: Ty, pub np: u32, pub b0: u32, pub nb: u32, pub items: u32, pub next: u32, pub tok: u32, pub neg: bool /* `impl !Trait`, of an auto trait: others are not listed */, pub konst: bool, pub rlx: u64 /* parameters with `?Sized` */, pub dfl: bool /* some items are `default`: behind `items` is one more word for each, 1 if it is */, pub par: u32 /* the impl it specializes most closely, + 1 */ }
+pub struct TImpl { pub tr: u32, pub args: Ty, pub np: u32, pub b0: u32, pub nb: u32, pub items: u32, pub next: u32, pub tok: u32, pub neg: bool /* `impl !Trait`, of an auto trait: others are not listed */, pub part: bool /* `default impl`: implements nothing and is not listed; those that specialize it have its items */, pub konst: bool, pub rlx: u64 /* parameters with `?Sized` */, pub dfl: bool /* some items are `default`: behind `items` is one more word for each, 1 if it is */, pub par: u32 /* the impl it specializes most closely, + 1 */ }
 /// A trait item, listed by name.
 #[derive(Clone, Copy)]
 pub struct TItem { pub def: Def, pub tr: u32, pub next: u32, pub n: u32 /* how many there are from here on */ }
@@ -317,7 +318,7 @@ pub const GLOB: u8 = 1; pub const TYPE_ONLY: u8 = 2;
 pub const XCRATE: u8 = 4;
 /// `items`: start of its `n` items in `G::assoc`; `id`: of a trait: its place in `G::timpls`.
 #[derive(Clone, Copy)]
-pub struct Impl { pub module: u32, pub gt: u32, pub lt: u32, pub ty_tok: u32, pub for_tok: u32 /* of a trait: token of `for`, else 0 */, pub items: u32, pub n: u32, pub id: u32, pub neg: bool, pub uns: bool, pub konst: bool, pub inert: bool /* `rustc_drops_only_contents` */ }
+pub struct Impl { pub module: u32, pub gt: u32, pub lt: u32, pub ty_tok: u32, pub for_tok: u32 /* of a trait: token of `for`, else 0 */, pub items: u32, pub n: u32, pub id: u32, pub neg: bool, /** `default impl` */ pub part: bool, pub uns: bool, pub konst: bool, pub inert: bool /* `rustc_drops_only_contents` */ }
 
 impl Obj { /** The address at `off`. */ pub fn reloc(&self, off: usize) -> Option<&(u32, u32, u32)> { self.relocs.binary_search_by_key(&off, |r| r.0 as usize).ok().map(|i| &self.relocs[i]) }
     /** Is one of the `n` bytes from `at` on not set? */ pub fn is_unset(&self, at: u32, n: u32) -> bool { !self.unset.is_empty() && self.unset.get(self.unset.partition_point(|r| r.1 <= at)).is_some_and(|r| r.0 < at + n) } }
@@ -380,6 +381,8 @@ pub struct G {
     pub tsym: VArr<u32>,
     pub titems: VArr<TItem>,
     pub crowds: crate::crowd::Crowds,
+    /// `-Z layout-seed`: see `link::Gaps`.
+    pub layout: Option<u64>,
     pub atys: VArr<AType>,
     /// 0 impls are being read, 1 their headers and bounds are known, 2 associated types too, 3 fields, discriminants and layouts too.
     pub ready: Phase<u8>,
@@ -396,6 +399,8 @@ pub struct G {
     pub lang: Phase<[u32; LANGS.len()]>,
     /// The first fn without text of this crate, see `Func::derived`.
     pub dfn0: Phase<u32>,
+    /// See `mention::strict` and `mention::note`.
+    pub strict: Phase<bool>, pub said: Mutex<Vec<crate::mention::Item>>,
 
     /// Is there any impl of `Drop`? If not, no table or list about drops is ever touched.
     pub dr: Phase<bool>,
@@ -475,11 +480,11 @@ pub struct G {
     /// Fns with a name for the linker, see `attr::symbol`.
     pub exports: Mutex<Vec<(u32, u32)>>,
     /// The static that is the `#[global_allocator]`, or 0, known when code is generated; and the fns that call it, in the order of `La::RALLOC` and those behind it, made when needed.
-    pub galloc: std::sync::atomic::AtomicU32, /** `#[define_opaque(..)]`: where what is in the brackets begins. */ pub definers: Mutex<Vec<u32>>, /** Is there an `impl Trait` in an alias or an associated type of an impl? */ pub aliased: std::sync::atomic::AtomicBool, /** The bodies that define opaque types, with the thread that reads each now, and which one a thread waits for. */ pub reading: Mutex<(std::collections::HashMap<u32, Option<std::thread::ThreadId>>, std::collections::HashMap<std::thread::ThreadId, u32>)>, /** Which consts and statics define which opaque types. */ pub kdefs: Mutex<Vec<(u32, u32)>>, /** Where the bodies of naked fns begin. */ pub nakeds: Mutex<Vec<u32>>, /** `#[linkage = "extern_weak"]` of std: where it is. The value of such a static is the address of what has its name, or null. */ pub weaks: Mutex<Vec<u32>>, /** Types with a value of an opaque type in them that a fn defines: laid out after the bodies. */ pub later: Mutex<Vec<Ty>>, pub gallocs: [std::sync::OnceLock<u32>; 4],
+    pub galloc: std::sync::atomic::AtomicU32, /** `#[define_opaque(..)]`: where what is in the brackets begins. */ pub definers: Mutex<Vec<u32>>, /** Is there an `impl Trait` in an alias or an associated type of an impl? */ pub aliased: std::sync::atomic::AtomicBool, /** The bodies that define opaque types, with the thread that reads each now, and which one a thread waits for. */ pub reading: Mutex<(std::collections::HashMap<u32, Option<std::thread::ThreadId>>, std::collections::HashMap<std::thread::ThreadId, u32>)>, /** Which consts and statics define which opaque types. */ pub kdefs: Mutex<Vec<(u32, u32)>>, /** Fns with an alias that they name in `#[define_opaque(..)]`, by its name. */ pub uses: Mutex<Vec<(u32, u32)>>, /** The impls of other crates for opaque types of aliases. */ pub oimpls: Mutex<Vec<u32>>, /** `#[rustc_dump_layout(..)]`: the attribute, the item. */ pub dumps: Mutex<Vec<(u32, u32)>>, /** Where the bodies of naked fns begin. */ pub nakeds: Mutex<Vec<u32>>, /** `#[linkage = "extern_weak"]` of std: where it is. The value of such a static is the address of what has its name, or null. */ pub weaks: Mutex<Vec<u32>>, /** Attributes that `attrform::later` looks at, from the name to the end. */ pub marks: Mutex<Vec<(u32, u32)>>, /** Types with a value of an opaque type in them that a fn defines: laid out after the bodies. */ pub later: Mutex<Vec<Ty>>, pub gallocs: [std::sync::OnceLock<u32>; 4],
     /// Libraries that `#[link]` names, see `link::LIB`, and where.
     pub libs: Mutex<Vec<(u32, String, u64)>>,
     /// Are there static libraries, which may call fns of ours?
-    pub has_static: Phase<bool>,
+    pub has_static: Phase<bool>, /** see lint.rs */ pub lint: Phase<crate::lint::Lints>,
     /// May names of crates be in the root besides those of the library: was this one given others, or stands on some?
     pub others: Phase<bool>,
     /// See `ctor_fn`.
@@ -816,7 +821,7 @@ impl G {
     #[cold]
     pub fn unnote(&self, l: std::ops::Range<u32>) {
         self.dflts.lock().unwrap().retain(|q| !l.contains(q)); self.tests.lock().unwrap().retain(|x| !l.contains(&x.0)); self.libs.lock().unwrap().retain(|x| !l.contains(&x.0));
-        self.mac.needs.lock().unwrap().retain(|x| !l.contains(&x.0)); self.definers.lock().unwrap().retain(|q| !l.contains(q)); self.weaks.lock().unwrap().retain(|q| !l.contains(q));
+        self.mac.needs.lock().unwrap().retain(|x| !l.contains(&x.0)); self.definers.lock().unwrap().retain(|q| !l.contains(q)); self.weaks.lock().unwrap().retain(|q| !l.contains(q)); self.marks.lock().unwrap().retain(|x| !l.contains(&x.0));
     }
     /// Does an associated type occur in this (global) type?
     #[inline]
@@ -1024,7 +1029,9 @@ impl G {
         }
         None
     }
-    /// How a value of concrete type `t` can be called through the `Fn` traits, which those of C do not have: (kind as in `Clo`, parameters, result).
+    /// Is `t`, or what it refers to, a fn or a pointer to one by the convention of C, which has the `Fn` traits all the same?
+    pub fn is_c(&self, t: Ty) -> bool { match self.tys[t as usize] { Tk::FnPtr(l) => self.ptr_sig(l).2 & 1 != 0, Tk::FnDef(f, _) => self.fns[f as usize].cabi, _ => false } }
+    /// How a value of concrete type `t` can be called through the `Fn` traits, which safe fns without `...` have: (kind as in `Clo`, parameters, result).
     pub fn callable(&self, t: Ty) -> Option<(u8, Ty, Ty)> {
         if mods(t) != 0 {
             let (k, i) = self.deref(t);
@@ -1032,8 +1039,8 @@ impl G {
             return match k { REF if c == 3 => Some((3, p, r)), MUTREF if c >= 2 => Some((2, p, r)), _ => None };
         }
         match self.tys[t as usize] {
-            Tk::FnPtr(l) => { let (p, r, m) = self.ptr_sig(l); if m != 0 { return None; } Some((3, self.plist(p), r)) }
-            Tk::FnDef(f, a) => { let f = &self.fns[f as usize]; if f.cabi || f.unsaf { return None; } let a = self.tuple_of(a); let l: Vec<Ty> = self.tylist.slice(f.params as usize, f.nparams as usize).iter().map(|t| self.subst(*t, a)).collect(); Some((3, self.plist(&l), self.subst(f.ret, a))) }
+            Tk::FnPtr(l) => { let (p, r, m) = self.ptr_sig(l); if m & 6 != 0 { return None; } Some((3, self.plist(p), r)) }
+            Tk::FnDef(f, a) => { let f = &self.fns[f as usize]; if f.unsaf || f.vari { return None; } let a = self.tuple_of(a); let l: Vec<Ty> = self.tylist.slice(f.params as usize, f.nparams as usize).iter().map(|t| self.subst(*t, a)).collect(); Some((3, self.plist(&l), self.subst(f.ret, a))) }
             Tk::Closure(c, _) if self.clos[c as usize].kind == CORO => None,
             Tk::Closure(c, a) => { let c = &self.clos[c as usize]; let a = self.tuple_of(a); Some((c.kind, self.subst(c.params, a), self.subst(c.ret, a))) }
             Tk::Dyn(..) => self.dyn_call(t),
@@ -1090,7 +1097,7 @@ impl G {
     #[inline(never)]
     fn find_nd(&self, t: Ty) -> u8 {
         thread_local!(static DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) });
-        if DEPTH.get() > 200 { DEPTH.set(0); fail(self.adt(t).map_or(0, |a| a.tok), format!("recursive type `{}` has infinite size", self.tyname(t))); }
+        if DEPTH.get() > 200 { DEPTH.set(0); if let Tk::Closure(..) = self.tys[t as usize] { endless_closure(self, &[t]); } fail(self.adt(t).map_or(0, |a| a.tok), format!("recursive type `{}` has infinite size", self.tyname(t))); }
         DEPTH.set(DEPTH.get() + 1);
         let r = if !*self.dr { 0 } else { match self.tys[t as usize] {
             Tk::Param(_) | Tk::Proj(..) => 1,
@@ -1266,6 +1273,8 @@ impl G {
     pub fn is_box(&self, t: Ty) -> bool { mods(t) == 0 && self.lang[La::BOX as usize] != 0 && matches!(self.tys[t as usize], Tk::App(a, ..) if a == self.lang[La::BOX as usize]) }
     /// What is in a box of type `t`.
     pub fn boxed(&self, t: Ty) -> Ty { let Tk::App(_, s, _) = self.tys[t as usize] else { unreachable!() }; self.tylist[s as usize] }
+    /// The allocator of a box of type `t`, if it must be dropped once the memory is freed: where it is and its type.
+    pub fn box_alloc(&self, t: Ty) -> Option<(i32, Ty)> { self.drop_fields(t).first().map(|&(_, i, a)| (self.field_off(t, i) as i32, a)) }
     /// What to call to drop a box with what is in it. Its `drop` only frees the memory.
     pub fn box_drop(&self, t: Ty, depth: u32) -> u32 {
         let s = self.select(self.lang[La::BOXDROP as usize], t, 0).unwrap();
@@ -1495,10 +1504,10 @@ impl G {
     /// Is concrete type `t` an instance of `p`? Binds the parameters of `p` in `b`.
     fn mat(&self, p: Ty, t: Ty, b: &mut [Ty]) -> bool { self.matr(p, t, b, 0) }
     /// The same where the parameters in `rlx` may be a type without a size.
-    fn matr(&self, p: Ty, t: Ty, b: &mut [Ty], rlx: u64) -> bool {
+    pub fn matr(&self, p: Ty, t: Ty, b: &mut [Ty], rlx: u64) -> bool {
         if !self.hasv(p) { return p == t; }
         if mods(p) != 0 { if mods(t) == 0 { return false; } let ((kp, ip), (kt, it)) = (self.deref(p), self.deref(t)); return kp == kt && self.matr(ip, it, b, rlx); }
-        if let Tk::Param(i) = self.tys[p as usize] { let x = &mut b[i as usize]; if *x == NONE { *x = t; } return *x == t && !(mods(t) == 0 && (i > 63 || rlx >> i & 1 == 0) && self.no_size(t)); }
+        if let Tk::Param(i) = self.tys[p as usize] { let x = &mut b[i as usize]; if *x == NONE { *x = t; } return *x == t && !(mods(t) == 0 && (i > 63 || rlx >> i & 1 == 0) && self.lacking(t)); }
         if let Tk::Proj(..) = self.tys[p as usize] { return true; } // compared when all parameters are bound
         if mods(t) != 0 { return false; }
         let mut list = |a: u32, c: u32, n: u32| (0..n).all(|i| self.matr(self.tylist[(a + i) as usize], self.tylist[(c + i) as usize], b, rlx));
@@ -1600,7 +1609,7 @@ impl G {
         if t & LOCAL != 0 { return 1; }
         if seen.contains(&(tr, t)) || env.iter().any(|b| (b.tr, b.args) == (tr, t)) { return 2; }
         // `Sized`, which only bounds on other types than parameters say.
-        if tr == self.lang[La::TSIZED as usize] { return !(self.no_size(t) || self.open_proj(t)) as u8 * 2; }
+        if tr == self.lang[La::TSIZED as usize] { return !(self.lacking(t) || self.open_proj(t)) as u8 * 2; }
         let n = seen.len();
         let up = Above::new(self, tr, t, n == 0);
         seen.push((tr, t));
@@ -1649,6 +1658,7 @@ impl G {
             Tk::Closure(c, _) if tr == self.lang[La::UNPIN as usize] && self.clos[c as usize].kind == CORO => 0,
             // The captures are a tuple in rustc: one step more.
             Tk::Closure(c, a) => { let _up = Above::new(self, tr, NONE, false); match caps(t) { Some(l) => all(&l), None => { let c = &self.clos[c as usize]; let a = self.tuple_of(a); let l = |a: u32, n: u32| self.tylist.slice(a as usize, n as usize); all(&l(c.real, if c.kind == CORO { c.st } else { c.ncaps }).iter().chain(l(c.inner.0, c.inner.1)).map(|t| self.subst(*t, a)).collect::<Vec<_>>()) } } },
+            Tk::Struct(a) if self.adts[a as usize].repr & crate::attr::FOREIGN != 0 => 0,
             Tk::Struct(_) | Tk::Enum(_) | Tk::App(..) => match caps(t) { Some(l) => all(&l), None => all(&self.all_fields(t).iter().map(|x| x.2).collect::<Vec<_>>()) },
         }
     }
@@ -1743,7 +1753,7 @@ impl G {
     /// The first impl with item `k` from impl `p` (its number + 1) upwards, and the item, or 0.
     pub fn climb(&self, mut p: u32, k: u32) -> (u32, Def) { loop { let im = &self.timpls[p as usize - 1]; let v = self.iitems[(im.items + k) as usize]; if v != 0 || im.par == 0 { return (p, v); } p = im.par; } }
     /// Is item `k` of an impl `default`?
-    pub fn is_default(&self, im: &TImpl, k: u32) -> bool { im.dfl && { let t = &self.traits[im.tr as usize]; self.iitems[(im.items + t.nf + t.nc + t.nt + k) as usize] != 0 } }
+    pub fn is_default(&self, im: &TImpl, k: u32) -> bool { im.part || im.dfl && { let t = &self.traits[im.tr as usize]; self.iitems[(im.items + t.nf + t.nc + t.nt + k) as usize] != 0 } }
     #[inline(never)]
     fn find_impl(&self, tr: u32, args: Ty, depth: u32) -> Sel {
         if tr == self.lang[La::FUTURE as usize] && self.coro(args).is_some() { return Sel { tr, args, im: VIRT, iargs: NONE }; }
@@ -1777,6 +1787,13 @@ impl G {
         // A struct has a size only if its last field has one.
         while s != t { if s & LOCAL != 0 || s < t::NPRIM || mods(s) != 0 { return false; } s = self.tail_type(s); }
         true
+    }
+    /// Does fn `f` say `PointeeSized` of a type parameter? `?Sized` asks for something whose size a pointer tells.
+    #[cold]
+    pub fn any_pointee(&self, f: &Func) -> bool {
+        let said = |mut q: u32, end: u32| { while q < end && !(end == u32::MAX && matches!(self.tok(q) & 63, k::LC | k::SEMI | k::EOF)) { if self.tok(q) == tok(k::IDENT, crate::lex::s::POINTEE_SIZED) { return true; } q += 1; } false };
+        let of = f.of_trait().map_or(0, |t| self.traits[t as usize].tok);
+        [f.igt, f.gt].iter().any(|q| *q != 0 && { let q = q & !GC; said(q, self.skip_angles(q)) }) || f.sig != 0 && said(f.sig + (self.tok(f.sig) >> 6) + 1, u32::MAX) || of != 0 && said(of, u32::MAX)
     }
     /// Does one of these bounds say that `t` is `Sized`?
     #[cold]
@@ -1842,7 +1859,9 @@ impl G {
     pub fn open_proj(&self, t: Ty) -> bool { mods(t) == 0 && t & LOCAL == 0 && self.hasj(t) && matches!(self.tys[t as usize], Tk::Proj(it, _) if self.atys[it as usize].rlx) }
     /// Has a value of this (global) type no size of its own?
     #[inline]
-    pub fn no_size(&self, t: Ty) -> bool { t >= t::STR && mods(t) == 0 && self.tail(t) >= LEN_TAIL }
+    pub fn no_size(&self, t: Ty) -> bool { t >= t::STR && mods(t) == 0 && self.tail(t).wrapping_sub(LEN_TAIL) < 2 }
+    /// The same, also of types of `extern` blocks, whose pointers are like those to others.
+    pub fn lacking(&self, t: Ty) -> bool { t >= t::STR && mods(t) == 0 && self.tail(t) >= LEN_TAIL }
     /// Does a bound begin at `q` that takes `Sized` away: `?Sized`, or one of the traits above it in the hierarchy, which only core and programs with a feature name?
     pub fn relaxing(&self, q: u32) -> bool {
         let t = self.tok(q);
@@ -1864,6 +1883,7 @@ impl G {
                 _ if u == t::STR => break LEN_TAIL,
                 Tk::Slice(_) => break LEN_TAIL,
                 Tk::Dyn(..) => break DYN_TAIL,
+                Tk::Struct(a) if self.adts[a as usize].repr & crate::attr::FOREIGN != 0 => break THIN_TAIL,
                 // Not kept while the fields are not known.
                 Tk::App(a, ..) | Tk::Struct(a) if self.adts[a as usize].state != 2 => return SIZED,
                 Tk::Tuple(a, n) if n != 0 && { let x = self.tylist[(a + n - 1) as usize]; mods(x) == 0 && x >= t::STR && self.tail(x) == SIZED && self.tail_unknown(x) } => return SIZED,
@@ -1905,7 +1925,7 @@ impl G {
     #[inline]
     pub fn is_fat(&self, t: Ty) -> bool {
         // Exactly one pointer level over something without a size.
-        mods(t) != 0 && mods(t) >> 3 == 0 && { let b = t & BASE; b >= t::STR && b & LOCAL == 0 && self.tail(b) >= LEN_TAIL }
+        mods(t) != 0 && mods(t) >> 3 == 0 && { let b = t & BASE; b >= t::STR && b & LOCAL == 0 && self.tail(b).wrapping_sub(LEN_TAIL) < 2 }
     }
     #[inline]
     pub fn layout(&self, t: Ty) -> Layout {
@@ -2320,9 +2340,10 @@ impl G {
     /// Do the globs of module `m` give different things for `sym`, which it does not define itself?
     // Not within `ty_unsized`, which each type goes through: few names come from globs.
     #[inline(never)]
-    pub fn clash(&self, m: u32, sym: u32, ns: usize) -> bool {
+    pub fn clash(&self, m: u32, sym: u32, ns: usize) -> bool { let e = self.names.get(m, sym); (if ns == 0 { e.ty } else { e.val }) == 0 && self.clash_of(m, sym, ns) }
+    /// The same, whatever the module itself has under the name.
+    pub fn clash_of(&self, m: u32, sym: u32, ns: usize) -> bool {
         let own = |m: u32| { let e = self.names.get(m, sym); if ns == 0 && m & TYOWN == 0 { (e.ty, e.tvis) } else { (e.val, e.vvis) } };
-        if own(m).0 != 0 { return false; }
         // Mostly there is one: `use super::*`.
         let one = self.globs[self.modules[m as usize].globs as usize - 1];
         if one.next == 0 && dk(one.target) == d::MOD && own(di(one.target) as u32).0 != 0 { return false; }

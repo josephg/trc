@@ -135,7 +135,7 @@ macro_rules! r#try { ($e:expr $(,)?) => { match $e { $crate::result::Result::Ok(
 
 /// Features for which it is checked that the crate has them, and the error.
 pub const FEATS: &[(&str, u64, &str)] = &[("macro_metavar_expr", METAVAR, "meta-variable expressions are unstable"), ("macro_metavar_expr_concat", CONCAT, "the `concat` meta-variable expression is unstable"),
-    ("decl_macro", DECL, "`macro` is experimental"), ("splat", SPLAT, "the `rustc_splat` attribute is an experimental feature"), ("cmp_splat", SPLAT, ""), ("rustc_attrs", RUSTC, "attributes starting with `rustc` are reserved for use by the `rustc` compiler"),
+    ("decl_macro", DECL, "`macro` is experimental"), ("cfg_eval", CFGEVAL, "`cfg_eval` is an experimental feature"), ("linkage", LINKAGE, "the `linkage` attribute is experimental and not portable across platforms"), ("extern_types", EXTTY, "extern types are experimental"), ("splat", SPLAT, "the `rustc_splat` attribute is an experimental feature"), ("cmp_splat", SPLAT, ""), ("rustc_attrs", RUSTC, "attributes starting with `rustc` are reserved for use by the `rustc` compiler"),
     ("register_tool", TOOL, "cannot find this tool, of which an attribute is used here"), ("impl_restriction", IMPLR, "`impl` restrictions are experimental"), ("final_associated_functions", FINALF, "`final` on trait functions is experimental"),
     ("const_trait_impl", CONSTT, "const traits are experimental"), ("derive_const", DERIVEC, "use of unstable library feature `derive_const`"),
     ("staged_api", STAGED, "stability attributes may not be used outside of the standard library"), ("allow_internal_unsafe", AIUNSAFE, "the `allow_internal_unsafe` attribute side-steps the `unsafe_code` lint"), ("allow_internal_unstable", AIUNSTABLE, "the `allow_internal_unstable` attribute side-steps feature gating and stability checks"),
@@ -146,10 +146,10 @@ pub const FEATS: &[(&str, u64, &str)] = &[("macro_metavar_expr", METAVAR, "meta-
     ("unboxed_closures", UNBOXED, "the precise format of `Fn`-family traits' type parameters is subject to change: write `Fn(A) -> B`"), ("fn_traits", FNTR, "use of unstable library feature `fn_traits`"), ("trait_alias", ALIAS, "trait aliases are experimental"), ("super_let", SUPERLET, "`super let` is experimental"), ("unsized_fn_params", UNSZ, ""), ("with_negative_coherence", NEGCO, "to use `strict_coherence` on this trait, the `with_negative_coherence` feature must be enabled"), ("dropck_eyepatch", EYEPATCH, "`may_dangle` has unstable semantics and may be removed in the future"), ("marker_trait_attr", MARKER, "marker traits is an experimental feature"), ("cfg_target_has_reliable_f16_f128", RELY, "`cfg(target_has_reliable_f*)` is experimental and subject to change"), ("f16", FF16, "the type `f16` is unstable"), ("f128", FF128, "the type `f128` is unstable"),
     ("type_alias_impl_trait", TAIT, "`impl Trait` in type aliases is unstable"), ("impl_trait_in_assoc_type", ITIAT, "`impl Trait` in associated types is unstable")];
 // Each feature has a bit of its own, also after a merge.
-const _: () = { let all = [METAVAR, CONCAT, DECL, RUSTC, TOOL, IMPLR, FINALF, CONSTT, DERIVEC, STAGED, AIUNSAFE, AIUNSTABLE, COVERAGE, FUNDAMENTAL, MOVELIMIT, SUSPEND, SANITIZE, TUNION, LANGI, EXPRA, FNSTATIC, SPECIAL, TRYB, TRYH, SPECALL, ADTC, CPTT, CONSTCLO, OFFENUM, SELFPTR, UNBOXED, FNTR, ALIAS, BARE, NOSTD, UNSZ, SUPERLET, NEGCO, MARKER, UCP, EYEPATCH, SIMDR, LLVMI, UNADJ, WITHSTD, FF16, FF128, RELY, TAIT, ITIAT, SPLAT]; let (mut i, mut seen) = (0, 0); while i < all.len() { assert!(seen & all[i] == 0 && all[i].is_power_of_two()); seen |= all[i]; i += 1; } };
+const _: () = { let all = [METAVAR, CONCAT, DECL, RUSTC, TOOL, IMPLR, FINALF, CONSTT, DERIVEC, STAGED, AIUNSAFE, AIUNSTABLE, COVERAGE, FUNDAMENTAL, MOVELIMIT, SUSPEND, SANITIZE, TUNION, LANGI, EXPRA, FNSTATIC, SPECIAL, TRYB, TRYH, SPECALL, ADTC, CPTT, CONSTCLO, OFFENUM, SELFPTR, UNBOXED, FNTR, ALIAS, BARE, NOSTD, UNSZ, SUPERLET, NEGCO, MARKER, UCP, EYEPATCH, SIMDR, LLVMI, UNADJ, WITHSTD, FF16, FF128, RELY, TAIT, ITIAT, SPLAT, EXTTY, CFGEVAL, LINKAGE, NOMAIN]; let (mut i, mut seen) = (0, 0); while i < all.len() { assert!(seen & all[i] == 0 && all[i].is_power_of_two()); seen |= all[i]; i += 1; } };
 pub const METAVAR: u64 = 1; pub const CONCAT: u64 = 2; pub const DECL: u64 = 4; pub const RUSTC: u64 = 8; pub const TOOL: u64 = 16; pub const IMPLR: u64 = 32; pub const FINALF: u64 = 64; pub const CONSTT: u64 = 128; pub const DERIVEC: u64 = 256;
 pub const STAGED: u64 = 1 << 9; pub const AIUNSAFE: u64 = 1 << 10; pub const AIUNSTABLE: u64 = 1 << 11; pub const COVERAGE: u64 = 1 << 12; pub const FUNDAMENTAL: u64 = 1 << 13; pub const MOVELIMIT: u64 = 1 << 14; pub const SUSPEND: u64 = 1 << 15; pub const SANITIZE: u64 = 1 << 16; pub const TUNION: u64 = 1 << 17; pub const LANGI: u64 = 1 << 18; pub const EXPRA: u64 = 1 << 19; pub const FNSTATIC: u64 = 1 << 20; pub const SPECIAL: u64 = 1 << 21; pub const TRYB: u64 = 1 << 22; pub const TRYH: u64 = 1 << 23; pub const SPECALL: u64 = 1 << 24; pub const ADTC: u64 = 1 << 25; pub const CPTT: u64 = 1 << 26; pub const CONSTCLO: u64 = 1 << 27; pub const OFFENUM: u64 = 1 << 28; pub const SELFPTR: u64 = 1 << 29; /* `default` before something else than a fn */
-pub const UNBOXED: u64 = 1 << 30; pub const FNTR: u64 = 1 << 31; pub const ALIAS: u64 = 1 << 32; /* no feature: some module has `#![no_implicit_prelude]` */ pub const BARE: u64 = 1 << 33; /* `#![no_std]` */ pub const NOSTD: u64 = 1 << 34; pub const UNSZ: u64 = 1 << 35; pub const SUPERLET: u64 = 1 << 36; pub const NEGCO: u64 = 1 << 37; pub const MARKER: u64 = 1 << 38; pub const UCP: u64 = 1 << 39; pub const EYEPATCH: u64 = 1 << 40; pub const SIMDR: u64 = 1 << 41; pub const LLVMI: u64 = 1 << 42; pub const UNADJ: u64 = 1 << 43; /* `extern crate std` */ pub const WITHSTD: u64 = 1 << 44; pub const FF16: u64 = 1 << 45; pub const FF128: u64 = 1 << 46; pub const RELY: u64 = 1 << 47; pub const TAIT: u64 = 1 << 48; pub const ITIAT: u64 = 1 << 49; pub const SPLAT: u64 = 1 << 50;
+pub const UNBOXED: u64 = 1 << 30; pub const FNTR: u64 = 1 << 31; pub const ALIAS: u64 = 1 << 32; /* no feature: some module has `#![no_implicit_prelude]` */ pub const BARE: u64 = 1 << 33; /* `#![no_std]` */ pub const NOSTD: u64 = 1 << 34; pub const UNSZ: u64 = 1 << 35; pub const SUPERLET: u64 = 1 << 36; pub const NEGCO: u64 = 1 << 37; pub const MARKER: u64 = 1 << 38; pub const UCP: u64 = 1 << 39; pub const EYEPATCH: u64 = 1 << 40; pub const SIMDR: u64 = 1 << 41; pub const LLVMI: u64 = 1 << 42; pub const UNADJ: u64 = 1 << 43; /* `extern crate std` */ pub const WITHSTD: u64 = 1 << 44; pub const FF16: u64 = 1 << 45; pub const FF128: u64 = 1 << 46; pub const RELY: u64 = 1 << 47; pub const TAIT: u64 = 1 << 48; pub const ITIAT: u64 = 1 << 49; pub const SPLAT: u64 = 1 << 50; pub const EXTTY: u64 = 1 << 51; pub const CFGEVAL: u64 = 1 << 52; pub const LINKAGE: u64 = 1 << 53; /* `#![no_main]` */ pub const NOMAIN: u64 = 1 << 54;
 
 /// What all threads know about macros, apart from the tokens.
 pub struct Shared {
@@ -1105,6 +1105,7 @@ impl<'g> X<'g> {
             // What another macro made must not hide anything from code outside of it.
             // One that an expansion in this fn defines may be on both lists.
             let twice = |m: *const Macro, n: *const Macro| { if !m.is_null() && unsafe { (*m).open != (*n).open } { fail(q, format!("`{}` is ambiguous", g.name(sym))); } };
+            let or = |a: *const Macro, b| if a.is_null() { b } else { a };
             let mut found: *const Macro = std::ptr::null();
             while l != 0 { let x = &self.locals[l as usize - 1]; if x.m.name == sym { twice(found, &*x.m); found = &*x.m; if x.m.depth <= self.depth { return (found, q, q + 2); } } l = x.prev; }
             let (mut h, depth) = match self.scope {
@@ -1120,8 +1121,10 @@ impl<'g> X<'g> {
             let c = &self.known[(sym ^ h.wrapping_mul(37)) as usize % KNOWN];
             if found.is_null() && c.get().0 == key { return self.real(c.get().1, q); }
             while h != 0 { let x = macs.scopes[h as usize - 1]; if x.0 == sym { let m = g.mac_of(x.1 as usize); twice(found, m); found = m; if m.depth <= depth { break; } } h = x.2; }
+            // Only one that a macro has made: that must not hide anything.
+            if h == 0 && !found.is_null() && self.module >= *g.root { let mut m = self.module; loop { twice(found, or(global(g.names.get(m, MACSYM | sym).ty), found)); if !g.modules[m as usize].block { break; } m = g.modules[m as usize].parent; } twice(found, or(global(self.around(sym)), found)); }
             if found.is_null() && !self.uses.is_empty() { found = global(self.by_use(sym)); }
-            if found.is_null() { found = global(g.lexical(self.module, MACSYM | sym, 0)); if found.is_null() && (*macs.uses || self.module < *g.root) { found = global(g.names.get(g.crate_of(self.module), EXT | MACSYM | sym).ty); } if found.is_null() { let p = g.prel_in(self.module); if p != 0 && p != NONE { found = global(g.lookup(p, MACSYM | sym, 0)); } } if found.is_null() && (q >= X0 || !g.name(sym).starts_with("__") || crate::inside()) { found = core(); } if !found.is_null() && g.feat(BARE) && !self.in_bare(q) { found = std::ptr::null(); } }
+            if found.is_null() { found = global(g.lexical(self.module, MACSYM | sym, 0)); if !found.is_null() && self.module >= *g.root { self.sure(sym, q); } if found.is_null() && (*macs.uses || self.module < *g.root) { found = global(g.names.get(g.crate_of(self.module), EXT | MACSYM | sym).ty); } if found.is_null() { let p = g.prel_in(self.module); if p != 0 && p != NONE { found = global(g.lookup(p, MACSYM | sym, 0)); } } if found.is_null() && (q >= X0 || !g.name(sym).starts_with("__") || crate::inside()) { found = core(); } if !found.is_null() && g.feat(BARE) && !self.in_bare(q) { found = std::ptr::null(); } }
             // While items are collected, more may become known; and whether one made by a macro may be meant depends on where.
             if self.scope.is_none() && !found.is_null() && unsafe { &*found }.depth == 0 { c.set((key, found)); }
             found
@@ -1135,6 +1138,35 @@ impl<'g> X<'g> {
             if dk(x) == d::MOD { global(g.mac_at(di(x) as u32, sym, from, q).0) } else { std::ptr::null() }
         };
         self.real(m, q)
+    }
+    /// The macro that every module has: by `#[macro_use]`, of the prelude, or built in.
+    #[cold]
+    fn around(&self, sym: u32) -> Def {
+        let g = self.g;
+        let mut x = g.names.get(*g.root, EXT | MACSYM | sym).ty;
+        if x == 0 { let p = g.prel_in(self.module); if p != 0 && p != NONE { x = g.lookup(p, MACSYM | sym, 0); } }
+        if x == 0 { x = g.names.get(CORE, MACSYM | sym).ty; }
+        x
+    }
+    /// A macro from a glob import must not hide another one.
+    #[cold]
+    fn sure(&self, sym: u32, q: u32) {
+        let (g, mut m, mut found) = (self.g, self.module, 0);
+        loop {
+            let own = g.names.get(m, MACSYM | sym).ty;
+            // One that a macro has made, by an import or as it is, counts as little as one from a glob.
+            if own != 0 && found == 0 && (dk(own) != d::MACRO || q >= X0 || match (0..g.imports.len()).find(|i| g.imports[*i].module == m && g.imports[*i].name == sym) { Some(i) => g.imports[i].tok, None => g.mac_of(di(own)).open } < X0) { return; }
+            if own != 0 && found == 0 && g.modules[m as usize].globs != 0 { let y = g.lookup_globs::<false, false>(m, MACSYM | sym, 0, m).0; if y != 0 && y != own { fail(q, format!("`{}` is ambiguous: a macro has made one of this name", g.name(sym))); } }
+            let x = if own != 0 { own } else { g.lookup(m, MACSYM | sym, 0) };
+            if own == 0 && x != 0 && g.modules[m as usize].globs != 0 && g.clash_of(m, MACSYM | sym, 0) { fail(q, format!("`{}` is ambiguous: several glob imports have something of this name", g.name(sym))); }
+            if dk(x) == d::MACRO { if found == 0 { found = x; } else if x != found { fail(q, format!("`{}` is ambiguous", g.name(sym))); } }
+            if !g.modules[m as usize].block { break; }
+            m = g.modules[m as usize].parent;
+        }
+        // The library has some of its macros more than once.
+        if found == 0 || di(found) < g.base.macs as usize { return; }
+        let x = self.around(sym);
+        if dk(x) == d::MACRO && x != found { fail(q, format!("`{}` is ambiguous", g.name(sym))); }
     }
     /// May the name at `q`, which is not qualified, be a macro of the library, whatever `#![no_implicit_prelude]` says? Those that are built in are, and in edition 2015 all.
     #[cold]
@@ -2128,7 +2160,7 @@ pub fn at_mac(g: &G, p: u32) -> bool {
 }
 pub use crate::attr::{BUILTIN, EXPORTED, LOCAL_INNER, SEMI, USED};
 /// In the word next to `Macro::open`: `Macro::inner`.
-const INNER: u32 = 1 << 30;
+pub(crate) const INNER: u32 = 1 << 30;
 
 /// Resolves imports of macros; is there progress? Those of the prelude, as in `use format_args as f`, stand behind all others.
 pub fn macro_imports(g: &G) -> bool { imports_of(g, false) || imports_of(g, true) }

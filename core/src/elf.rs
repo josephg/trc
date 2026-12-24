@@ -171,7 +171,7 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
     }
     let msize = eh.as_ref().map_or(over + versym.len(), |(t, at)| at + t.sizes().1);
     let total = mfile + msize;
-    let site = Around::new(cgs, batches, total, true, threads);
+    let site = Around::new(cgs, batches, total, g.layout.is_none(), threads);
     let img = Img(site.img.0);
     let put = |off: usize, b: &[u8]| unsafe { std::ptr::copy_nonoverlapping(b.as_ptr(), img.0.add(off), b.len()) };
     let put64 = |off: usize, v: &[u64]| for (i, x) in v.iter().enumerate() { put(off + i * 8, &x.to_le_bytes()); };

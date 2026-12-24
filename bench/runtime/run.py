@@ -1,60 +1,235 @@
 #!/usr/bin/env python3
-"""run.py [-n ROUNDS] [-k PLACES] [-c CPU] [-t TARGET] [-o OUT.json] [-p PROG,..] DERUST[=LABEL].. [+VARIANT..]
-Builds the programs of this directory with derust and with rustc and times them: rounds are interleaved, one program at a time on one core.
-A compiler `a/derust` is a path; options for it may follow after commas: `a/derust,-C,opt=-div=label` (with a `=` in them there must be a label). Variants of rustc: +O0 +O1 +O2 +O3 (as users get
-them), +O2c (with overflow checks, as derust has them), and so on; +X:FLAGS=label passes any flags. A directory
-holds finished programs, one per source. Default: +O0 +O1c +O2c +O3c +O2 +O3.
--k: each round takes the next of so many builds of ours, with an unused fn of another size in front. Where a loop lies relative to the lines of the
-cache changes the cycles of some programs by up to 30% at the same instructions; so compare medians over places (-n 8 -k 8).
-All outputs must agree. Prints user time (median, ms), and with `perf` instructions and cycles; then ratios to the last variant named +O2c or +O2.
-Linux: `flock target/bench.lock taskset -c 2 bench/runtime/run.py ..`"""
-import shlex, subprocess, sys, os, json, re, tempfile, math, shutil, statistics as st
-here = os.path.dirname(os.path.abspath(__file__)); a = sys.argv[1:]; opt = dict(n=5, k=1, c=None, t=None, o=None, p=None)
-while a and re.fullmatch('-[nkctop]', a[0]): opt[a[0][1]] = a[1]; a = a[2:]
-if not a: sys.exit(__doc__)
-progs = opt['p'].split(',') if opt['p'] else sorted(f[:-3] for f in os.listdir(here) if f.endswith('.rs'))
-T = ['--target', opt['t']] if opt['t'] else []; run = ['wasmtime', 'run'] if opt['t'] and 'wasm' in opt['t'] else []
-V = []
-for x in a if any(x[0] == '+' for x in a) else a + ['+O0', '+O1c', '+O2c', '+O3c', '+O2', '+O3']:
-    cmd, _, lab = x.rpartition('=') if '=' in x and (x[0] != '+' or ':' in x) else x.partition('=')
-    if x[0] == '+':
-        if ':' in x: flags = shlex.split(cmd.split(':', 1)[1])
-        else: flags = ['-Copt-level=' + cmd[2]] + (['-Coverflow-checks=on'] if cmd.endswith('c') else [])
-        V.append((lab or cmd[1:], ['rustc', '--edition', '2021', '-Awarnings', '-Cpanic=abort', *flags, *T]))
-    else: V.append((lab or 'derust', cmd.split(',') + T))
-names = [v[0] for v in V]; D = tempfile.mkdtemp(); perf = bool(shutil.which('perf')); pin = ['taskset', '-c', opt['c']] if opt['c'] else []
-R = {}
-for p in progs:
-    want = None; src = open(f'{here}/{p}.rs').read().split('\n'); at = next(i for i, l in enumerate(src) if not l.startswith(('//!', '#![')))
-    for k in range(1, int(opt['k'])): open(f'{D}/{p}{k}.rs', 'w').write('\n'.join(src[:at] + ['#[allow(dead_code)] fn pad_(x: &mut [u8; 16]) { ' + 'x[3] = 7; ' * k + '}'] + src[at:]))
-    for lab, cmd in V:
-        out = f'{D}/{p}.{lab}.'
-        if os.path.isdir(cmd[0]): shutil.copy(f'{cmd[0]}/{p}', out + '0'); continue
-        for k in range(int(opt['k']) if cmd[0] != 'rustc' else 1):
-            e = subprocess.run(pin + cmd + [f'{D}/{p}{k}.rs' if k else f'{here}/{p}.rs', '-o', f'{out}{k}'], capture_output=True, text=True, timeout=60)
-            if e.returncode: sys.exit(f'{p} {lab}: {e.stderr[:600]}')
-    for r in range(int(opt['n'])):
-        for lab, c in V:
-            k = r % int(opt['k']) if c[0] != 'rustc' and not os.path.isdir(c[0]) else 0
-            cmd = pin + (['perf', 'stat', '-x,', '-e', 'instructions:u,cycles:u', '-o', D + '/perf'] if perf and not run else []) + run + [f'{D}/{p}.{lab}.{k}']
-            f = subprocess.Popen(cmd, stdout=subprocess.PIPE); got = f.stdout.read(); _, s, u = os.wait4(f.pid, 0)
-            if s: sys.exit(f'{p} {lab}: exit {s}')
-            want = want or got
-            if got != want: sys.exit(f'{p} {lab}: wrong result {got} instead of {want}')
-            m = R.setdefault(p, {}).setdefault(lab, dict(ms=[], ins=[], cyc=[])); m['ms'].append(u.ru_utime * 1000)
-            if perf and not run:
-                t = open(D + '/perf').read()
-                for k, w in (('ins', 'instructions'), ('cyc', 'cycles')): m[k].append(int(re.search(r'^(\d+),,' + w, t, re.M)[1]))
-base = [n for n in names if n in ('O2c', 'O2')][-1:] or names[-1:]; base = base[0]
-med = lambda p, v, k: st.median(R[p][v][k])
-geo = lambda v: math.exp(sum(map(math.log, v)) / len(v))
-for k, title, d in [('ms', 'user time, ms', 1)] + ([('cyc', 'cycles, millions', 1e6), ('ins', 'instructions, millions', 1e6)] if perf and not run else []):
-    print(f"\n{title:22}" + ''.join(f'{v[:11]:>12}' for v in names))
-    for p in progs: print(f'{p:22}' + ''.join(f'{med(p, v, k) / d:12.0f}' for v in names))
-    print(f"{'ratio to ' + base:22}" + ''.join(f'{v[:11]:>12}' for v in names))
-    for p in progs: print(f'{p:22}' + ''.join(f'{med(p, v, k) / med(p, base, k):12.2f}' for v in names))
-    print(f"{'geometric mean':22}" + ''.join(f'{geo([med(p, v, k) / med(p, base, k) for p in progs]):12.2f}' for v in names))
-sp = [(max(m[k]) - min(m[k])) / st.median(m[k]) for p in progs for m in R[p].values() for k in (['cyc'] if perf and not run else ['ms'])]
-print(f'\nspread (max - min) / median: median {st.median(sp):.1%}, worst {max(sp):.1%}; {opt["n"]} rounds')
-if opt['o']: json.dump(dict(names=names, base=base, runs=R), open(opt['o'], 'w'))
-shutil.rmtree(D)
+"""Builds the programs of this directory with derust and with rustc, and times them.
+
+    run.py [options] DERUST[=LABEL].. [+VARIANT..]
+
+A compiler `a/derust` is a path; options for it may follow after commas: `a/derust,-O,-C,opt=-div=label` (with a `=`
+in them there must be a label). A directory holds finished programs, one per source.
+Variants of rustc: +O0 +O1 +O2 +O3 (as users get them), +O2c (with overflow checks, as derust has them), and so on;
++X:FLAGS=label passes any flags. With a single compiler: +O0 +O1c +O2c +O3c +O2 +O3 are added.
+
+-k LAYOUTS  builds each program so many times, with an unused fn of another size in front, and takes them in turn.
+            Where a loop lies relative to the lines of the cache changes some programs by up to 30 % at the same
+            instructions. Without -k nothing is resolved, whatever the number of rounds.
+-n ROUNDS   default 5, and at least as many as there are layouts
+-p A,B      only these programs     -c CPU     pins to it            -t TARGET
+-b LABEL    what the others are compared with; default: the last of +O2c or +O2, or else the first compiler
+-o FILE     writes all runs as JSON
+
+Rounds are interleaved, one program at a time. All outputs must agree. Prints the time of each program (median in a
+layout, mean over layouts), with `perf` also cycles and instructions, then each ratio with its 95 % interval
+(tools/stats.py).
+Linux: `./quiet bench/runtime/run.py -c 2 -k 8 ..`
+"""
+import argparse
+import hashlib
+import json
+import os
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(HERE, "../../tools"))
+import stats  # noqa: E402
+
+DEFAULT_VARIANTS = ["+O0", "+O1c", "+O2c", "+O3c", "+O2", "+O3"]
+MEASURES = {"ms": "user time, ms", "cyc": "cycles, millions", "ins": "instructions, millions"}
+
+
+class Variant:
+    """A compiler with options, or a directory with finished programs."""
+
+    def __init__(self, text, target):
+        self.target = ["--target", target] if target else []
+        self.directory = None
+        if text.startswith("+"):
+            self.parse_rustc(text)
+        else:
+            self.parse_derust(text)
+
+    def parse_rustc(self, text):
+        name = text[1:]
+        if ":" in name:
+            flags, _, label = name.partition(":")[2].rpartition("=")
+            self.label = label
+            options = shlex.split(flags)
+        else:
+            name, _, label = name.partition("=")
+            self.label = label or name
+            options = ["-Copt-level=" + name[1]]
+            if name.endswith("c"):
+                options.append("-Coverflow-checks=on")
+        self.command = ["rustc", "--edition", "2021", "-Awarnings", "-Cpanic=abort", *options, *self.target]
+
+    def parse_derust(self, text):
+        command, _, label = text.rpartition("=") if "=" in text else (text, "", "")
+        self.label = label or "derust"
+        self.command = command.split(",") + self.target
+        self.command[0] = os.path.abspath(self.command[0])
+        if os.path.isdir(self.command[0]):
+            self.directory = self.command[0]
+
+
+# ---- building ----
+
+def padded(source, size):
+    """The program with a fn in front that nobody calls. No compiler and no linker may leave it out."""
+    lines = source.split("\n")
+    first = next(i for i, line in enumerate(lines) if not line.startswith(("//!", "#![")))
+    body = "std::ptr::write_volatile(x, 7); " * (size + 1)  # what is volatile is not folded into one
+    pad = f'#[no_mangle] pub unsafe extern "C" fn pad_(x: *mut u32) {{ {body}}}'
+    pad += " #[used] static KEEP_PAD: unsafe extern \"C\" fn(*mut u32) = pad_;"  # or else the linker drops it
+    return "\n".join(lines[:first] + [pad] + lines[first:])
+
+
+def build(program, variant, layouts, directory):
+    """The paths of the finished programs, one for each layout."""
+    if variant.directory:
+        return [os.path.join(variant.directory, program)]
+    with open(f"{HERE}/{program}.rs") as f:
+        source = f.read()
+    paths = []
+    for layout in range(layouts):
+        # Each in a directory of its own under the same name, as the name of a source can be in the program.
+        place = f"{directory}/{program}.{variant.label}.{layout}"
+        os.mkdir(place)
+        with open(f"{place}/main.rs", "w") as f:
+            f.write(padded(source, layout) if layouts > 1 else source)
+        done = subprocess.run([*variant.command, "main.rs", "-o", "program"], cwd=place, capture_output=True, text=True)
+        if done.returncode != 0:
+            sys.exit(f"{program} {variant.label}: {done.stderr[:600]}")
+        paths.append(f"{place}/program")
+    need_different(paths, f"{program} {variant.label}")
+    return paths
+
+
+def need_different(paths, what):
+    """Layouts with the same bytes are one layout: then -k would do nothing without anybody seeing it."""
+    seen = set()
+    for path in paths:
+        with open(path, "rb") as f:
+            seen.add(hashlib.sha256(f.read()).digest())
+    if len(seen) < len(paths):
+        sys.exit(f"{what}: only {len(seen)} different programs for {len(paths)} layouts")
+
+
+# ---- running ----
+
+class Runner:
+    def __init__(self, args, directory):
+        self.pin = ["taskset", "-c", args.cpu] if args.cpu else []
+        self.wasm = ["wasmtime", "run"] if args.target and "wasm" in args.target else []
+        self.counts = f"{directory}/perf"
+        self.perf = bool(shutil.which("perf")) and not self.wasm
+
+    def run(self, path):
+        """(output, {measure: value})"""
+        count = ["perf", "stat", "-x,", "-e", "instructions:u,cycles:u", "-o", self.counts] if self.perf else []
+        process = subprocess.Popen([*self.pin, *count, *self.wasm, path], stdout=subprocess.PIPE)
+        output = process.stdout.read()
+        _, status, usage = os.wait4(process.pid, 0)
+        if status:
+            sys.exit(f"{path}: exit {status}")
+        values = {"ms": usage.ru_utime * 1000}
+        if self.perf:
+            with open(self.counts) as f:
+                text = f.read()
+            for measure, name in [("ins", "instructions"), ("cyc", "cycles")]:
+                values[measure] = int(re.search(rf"^(\d+),,{name}", text, re.M)[1]) / 1e6
+        return output, values
+
+
+def measure_program(program, variants, args, runner, directory):
+    """{label: {measure: [layouts, each a list of runs]}}"""
+    paths = {v.label: build(program, v, args.layouts, directory) for v in variants}
+    runs = {label: {m: [[] for _ in built] for m in MEASURES} for label, built in paths.items()}
+    expected = None
+    for round_ in range(max(args.rounds, args.layouts)):
+        for label, built in paths.items():
+            layout = round_ % len(built)
+            output, values = runner.run(built[layout])
+            expected = expected or output
+            if output != expected:
+                sys.exit(f"{program} {label}: wrong result {output} instead of {expected}")
+            for measure, x in values.items():
+                runs[label][measure][layout].append(max(x, 1e-3))
+    return runs
+
+
+# ---- report ----
+
+def print_table(title, labels, rows):
+    print(f"\n{title:26}" + "".join(f"{label[:32]:>34}" for label in labels))
+    for name, cells in rows:
+        print(f"{name:26}" + "".join(f"{cell:>34}" for cell in cells))
+
+
+def report(results, labels, base, measures):
+    for measure in measures:
+        rows = []
+        for program, runs in results.items():
+            rows.append((program, [f"{stats.value(runs[label][measure]):.1f}" for label in labels]))
+        print_table(MEASURES[measure], labels, rows)
+
+        others = [label for label in labels if label != base]
+        if not others:
+            continue
+        ratios = {label: [stats.compare(runs[label][measure], runs[base][measure]) for runs in results.values()]
+                  for label in others}
+        rows = [(program, [str_ratio(ratios[label][i]) for label in others]) for i, program in enumerate(results)]
+        rows.append(("geometric mean", [str_ratio(stats.mean_ratio(ratios[label])) for label in others]))
+        print_table(f"times {base}", others, rows)
+
+
+def str_ratio(ratio):
+    if ratio.error is None:
+        return f"{ratio.ratio:.2f} (one layout)"
+    low, high = ratio.interval()
+    return f"{ratio.ratio:.2f} ({low:.2f}..{high:.2f}{'' if ratio.resolved() else ' unresolved'})"
+
+
+def default_base(labels, variants):
+    for label in ["O2c", "O2"]:
+        if label in labels:
+            return label
+    return variants[0].label
+
+
+def parse_arguments():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("-n", dest="rounds", type=int, default=5)
+    parser.add_argument("-k", dest="layouts", type=int, default=1)
+    parser.add_argument("-c", dest="cpu")
+    parser.add_argument("-t", dest="target")
+    parser.add_argument("-p", dest="programs")
+    parser.add_argument("-b", dest="base")
+    parser.add_argument("-o", dest="output")
+    parser.add_argument("variants", nargs="+")
+    return parser.parse_args()
+
+
+def main():
+    args = parse_arguments()
+    names = args.variants if len(args.variants) > 1 else args.variants + DEFAULT_VARIANTS
+    variants = [Variant(name, args.target) for name in names]
+    labels = [v.label for v in variants]
+    if len(set(labels)) < len(labels):
+        sys.exit(f"two variants have the same label: {labels}")
+    base = args.base or default_base(labels, variants)
+    all_programs = sorted(f.removesuffix(".rs") for f in os.listdir(HERE) if f.endswith(".rs"))
+    programs = args.programs.split(",") if args.programs else all_programs
+    with tempfile.TemporaryDirectory() as directory:
+        runner = Runner(args, directory)
+        results = {p: measure_program(p, variants, args, runner, directory) for p in programs}
+    report(results, labels, base, MEASURES if runner.perf else ["ms"])
+    if args.output:
+        with open(args.output, "w") as f:
+            json.dump({"names": labels, "base": base, "runs": results}, f)
+
+
+if __name__ == "__main__":
+    main()

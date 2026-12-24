@@ -12,7 +12,7 @@ pub struct Opts {
     pub routines: bool,
     /// See `features::chosen`.
     pub features: Vec<String>,
-    pub cfgs: Vec<String>, /* `cfg(debug_assertions)` */ pub asserts: bool, /* `--test` */ pub test: bool, /** See `Crowds::limits`. */ pub crowds: (u32, u32), pub name: String, pub lib: bool, pub cdylib: bool, /** A crate of macros. */ pub procmac: bool, pub edition: String, pub metadata: String,
+    pub cfgs: Vec<String>, /* `cfg(debug_assertions)` */ pub asserts: bool, /* `--test` */ pub test: bool, /** See `Crowds::limits`. */ pub crowds: (u32, u32), /** `-Z layout-seed`. */ pub layout: Option<u64>, pub name: String, pub lib: bool, pub cdylib: bool, /** A crate of macros. */ pub procmac: bool, pub edition: String, pub metadata: String,
     /// Names of crates and where their images are; another image to stand on (`--image`): all crates in it can be named.
     pub externs: Vec<(String, String)>, pub base: Option<String>,
     /// Other libraries to link (`-l`), as in `link::natives`.
@@ -45,15 +45,17 @@ fn json(s: &str) -> String {
     for c in s.chars() { match c { '"' => o += "\\\"", '\\' => o += "\\\\", '\n' => o += "\\n", c if c < ' ' => o += &format!("\\u{:04x}", c as u32), c => o.push(c) } }
     o + "\""
 }
-pub fn error(msg: &str, at: &str) {
-    if JSON.get().is_none() { eprintln!("error: {msg}{at}"); return; }
-    eprintln!("{{\"$message_type\":\"diagnostic\",\"message\":{},\"code\":null,\"level\":\"error\",\"spans\":[],\"children\":[],\"rendered\":{}}}", json(msg), json(&format!("error: {msg}{at}\n\n")));
+pub fn error(msg: &str, at: &str) { tell("error", msg, at); }
+/// `level`: error or warning.
+pub fn tell(level: &str, msg: &str, at: &str) {
+    if JSON.get().is_none() { eprintln!("{level}: {msg}{at}"); return; }
+    eprintln!("{{\"$message_type\":\"diagnostic\",\"message\":{},\"code\":null,\"level\":\"{level}\",\"spans\":[],\"children\":[],\"rendered\":{}}}", json(msg), json(&format!("{level}: {msg}{at}\n\n")));
 }
 /// Tells that `file` is written.
 pub fn wrote(file: &str, what: &str) { if JSON.get() == Some(&true) { eprintln!("{{\"$message_type\":\"artifact\",\"artifact\":{},\"emit\":\"{what}\"}}", json(file)); } }
 impl Opts {
     /// For a library that the compiler needs itself.
-    pub fn none(target: &'static Target) -> Opts { Opts { input: String::new(), target, features: target.has(), opt: crate::opt::Opt::level(false), libopt: true, pre: true, bare: false, threads: 0, crowds: (crate::crowd::CROWD, crate::crowd::CROWD), time: false, cdylib: false, procmac: false, map: false, loud: false, unwind: false, aborts: false, remap: vec![], repro: false, reps: 1, routines: false, cfgs: vec![], asserts: true, test: false, name: String::new(), lib: true, edition: "2021".into(), metadata: String::new(), externs: vec![], libs: vec![], base: None, core: false, bin: String::new(), rlib: String::new(), rmeta: String::new(), dep: String::new(), about: String::new() } }
+    pub fn none(target: &'static Target) -> Opts { Opts { input: String::new(), target, features: target.has(), opt: crate::opt::Opt::level(false), libopt: true, pre: true, bare: false, layout: None, threads: 0, crowds: (crate::crowd::CROWD, crate::crowd::CROWD), time: false, cdylib: false, procmac: false, map: false, loud: false, unwind: false, aborts: false, remap: vec![], repro: false, reps: 1, routines: false, cfgs: vec![], asserts: true, test: false, name: String::new(), lib: true, edition: "2021".into(), metadata: String::new(), externs: vec![], libs: vec![], base: None, core: false, bin: String::new(), rlib: String::new(), rmeta: String::new(), dep: String::new(), about: String::new() } }
 }
 fn bad(m: String) -> ! { eprintln!("error: {m}"); std::process::exit(1) }
 const CODEGEN: &str = "opt ar code-model codegen-units collapse-macro-debuginfo control-flow-guard debug-assertions debuginfo default-linker-libraries dlltool dwarf-version embed-bitcode \
@@ -140,7 +142,7 @@ pub fn parse(args: &[String]) -> Opts {
         if a.starts_with("--") {
             let (n, v) = a.split_once('=').map_or((a, None), |(n, v)| (n, Some(v)));
             match n {
-                "--time" | "--map" | "--library" | "--routines" | "--reproducible" | "--no-panic-messages" | "--no-precompiled" | "--no-checks" | "--core" | "--no-core" | "--verbose" | "--version" | "--help" | "--test" => l.push((n, "")),
+                "--time" | "--map" | "--library" | "--routines" | "--reproducible" | "--no-panic-messages" | "--no-precompiled" | "--no-checks" | "--core" | "--no-core" | "--verbose" | "--version" | "--help" | "--test" | "--warnings" => l.push((n, "")),
                 "--target" | "--cfg" | "--check-cfg" | "--dep-info" | "--reps" | "--crate-type" | "--crate-name" | "--extern" | "--edition" | "--emit" | "--out-dir" | "--codegen" | "--print" | "--error-format" | "--json" | "--cap-lints" | "--color" | "--diagnostic-width" | "--remap-path-prefix" | "--remap-path-scope" | "--image" | "--std" | "--rust-src"
                     | "--warn" | "--allow" | "--deny" | "--forbid" | "--force-warn" => l.push((if n == "--codegen" { "-C" } else { n }, v.unwrap_or_else(value))),
                 _ => bad(format!("unknown option `{a}`\n{USAGE}")),
@@ -168,6 +170,8 @@ pub fn parse(args: &[String]) -> Opts {
     let target = last("--target").map_or(target::host(), |t| target::find(t).unwrap_or_else(|| bad(format!("unknown target `{t}`; known: {}", target::TARGETS.map(|t| t.name).join(", ")))));
     if let Some(f) = last("--error-format") { if f.starts_with("json") { let _ = JSON.set(all("--json").iter().any(|x| x.split(',').any(|x| x == "artifacts"))); } }
     let _ = crate::attrform::FORBID.set(l.iter().filter(|x| matches!(x.0, "-F" | "--forbid")).flat_map(|x| x.1.split(',')).map(|x| x.replace('-', "_")).collect());
+    let _ = crate::lint::SAID.set(crate::lint::Said::new(&l));
+    if !has("--library") { for c in all("--cfg") { if let Some(m) = crate::lint::own_cfg(c) { bad(m); } } }
     let codegen = |n: &str| all("-C").iter().rev().find_map(|x| x.split_once('=').filter(|x| x.0 == n).map(|x| x.1.to_string())).unwrap_or_default();
     let wish: Vec<&str> = all("-C").iter().filter_map(|x| x.strip_prefix("target-feature=")).collect();
     let features = crate::features::chosen(target.arch, target.base, &codegen("target-cpu"), &wish).unwrap_or_else(|e| bad(e));
@@ -177,7 +181,8 @@ pub fn parse(args: &[String]) -> Opts {
     if free.len() > 1 { bad(format!("several files given: `{}` and `{}`", free[0], free[1])); }
     // What the file itself says about these; the command line comes first.
     let (ty, own, mixed) = free.first().filter(|f| **f != "-").map_or((None, None, false), |f| inner(f));
-    if types.is_empty() && mixed || types.contains(&"proc-macro") && types.iter().any(|t| *t != "proc-macro") { bad("cannot mix `proc-macro` crate type with others".into()); }
+    // cargo asks with `--print` about all types at once.
+    if !has("--print") && (types.is_empty() && mixed || types.contains(&"proc-macro") && types.iter().any(|t| *t != "proc-macro")) { bad("cannot mix `proc-macro` crate type with others".into()); }
     if let (true, Some((t, at))) = (types.is_empty(), &ty) {
         if !matches!(t.as_str(), "bin" | "lib" | "rlib") && !(t == "proc-macro" && last("--std") == Some("real")) && !(t == "cdylib" && target.arch == target::Arch::Wasm32) { error(&format!("unsupported: crate type `{t}`"), &format!("\n --> {}:{}:{}", free[0], at.0, at.1)); std::process::exit(1); }
         types.push(t);
@@ -215,6 +220,8 @@ pub fn parse(args: &[String]) -> Opts {
     match codegen("panic").as_str() { "" | "abort" | "immediate-abort" => {} "unwind" if target.unwinds() => {} "unwind" => bad("unsupported: `-C panic=unwind` for this target".into()), v => bad(format!("`-C panic={v}`: abort, unwind or immediate-abort")) }
     // How a compiler of ours finds things; any other `-Z` means nothing here.
     let limit = |n: &str| all("-Z").iter().rev().find_map(|x| x.strip_prefix(n)?.strip_prefix('=')).map_or(crate::crowd::CROWD, |v| v.parse().unwrap_or_else(|_| bad(format!("`-Z {n}={v}` needs a number"))));
+    let layout = all("-Z").iter().rev().find_map(|x| x.strip_prefix("layout-seed=")).map(|v| v.parse().unwrap_or_else(|_| bad(format!("`-Z layout-seed={v}` needs a number"))));
+    if layout.is_some() && target.arch == crate::target::Arch::Wasm32 { bad("`-Z layout-seed` does nothing for wasm: the engine decides where code goes".into()) }
     let stem = format!("{dir}{}{name}{extra}", if lib || procmac && !test { "lib" } else { "" });
     crate::INSIDE.store(has("--library"), std::sync::atomic::Ordering::Relaxed);
     let _ = OFF.set(if last("--cap-lints").is_some_and(|x| matches!(x, "allow" | "warn")) { vec!["*".into()] } else { l.iter().filter(|x| matches!(x.0, "-A" | "-W" | "--allow" | "--warn" | "--force-warn")).map(|x| x.1.replace('-', "_")).collect() });
@@ -223,7 +230,7 @@ pub fn parse(args: &[String]) -> Opts {
         features,
         pre: !has("--no-precompiled") && (libopt || (opt.on | crate::opt::LIB) & !crate::opt::WRAP == crate::opt::Opt::level(true).on), bare: has("--no-checks"), libopt, opt, input: input.to_string(), target, time: has("--time"), map: has("--map"), routines: has("--routines"), repro: has("--reproducible"), unwind, aborts: !test && !unwind && codegen("panic") != "", loud: !has("--no-panic-messages") && codegen("panic") != "immediate-abort",
         remap: { let l: Vec<(String, String)> = all("--remap-path-prefix").iter().map(|x| x.rsplit_once('=').map(|(a, b)| (a.into(), b.into())).unwrap_or_else(|| bad("`--remap-path-prefix` must contain `=` between FROM and TO".into()))).collect(); if last("--remap-path-scope").is_some_and(|s| !s.split(',').any(|x| matches!(x, "macro" | "object" | "all"))) { vec![] } else { l } }, threads: last("-j").map_or(0, |n| n.parse().unwrap_or_else(|_| bad("-j needs a number".into()))), reps: last("--reps").map_or(1, |n| n.parse().unwrap_or_else(|_| bad("--reps needs a number".into()))),
-        asserts, test, crowds: (limit("crowd-items"), limit("crowd-impls")), cfgs: all("--cfg").iter().map(|x| x.to_string()).chain(test.then(|| "test".into())).collect(), edition: last("--edition").unwrap_or("2021").into(), metadata: codegen("metadata"), lib, cdylib, procmac, base: last("--image").filter(|x| *x != "none").map(|x| x.into()),
+        asserts, test, crowds: (limit("crowd-items"), limit("crowd-impls")), layout, cfgs: all("--cfg").iter().map(|x| x.to_string()).chain(test.then(|| "test".into())).collect(), edition: last("--edition").unwrap_or("2021").into(), metadata: codegen("metadata"), lib, cdylib, procmac, base: last("--image").filter(|x| *x != "none").map(|x| x.into()),
         core: !(has("--no-core") || has("--routines") || last("--image") == Some("none") || lib && name == "core"),
         externs: vec![], libs: vec![], bin: String::new(), rlib: String::new(), rmeta: String::new(), dep: last("--dep-info").unwrap_or("").into(), about: String::new(), name,
     };

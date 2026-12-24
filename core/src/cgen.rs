@@ -185,6 +185,7 @@ impl Fx<'_> {
         let old = (std::mem::replace(&mut self.cmode, true), std::mem::replace(&mut self.dr, false), std::mem::replace(&mut self.holes, true), std::mem::replace(&mut self.kctx, true));
         // An `unsafe` around it does not reach into it.
         let uns = std::mem::replace(&mut self.uns, false);
+        let block = self.lnt.as_mut().map_or(0, |l| std::mem::take(&mut l.block));
         let inner = std::mem::replace(&mut self.inner, true);
         // In a borrowed constant a length is still a constant of its own: what fails there is an error.
         let prom = std::mem::replace(&mut self.prom, false);
@@ -199,6 +200,7 @@ impl Fx<'_> {
         (self.pty, self.targs, self.tq) = path;
         (self.cmode, self.dr, self.holes, self.kctx) = old;
         (self.uns, self.inner, self.prom) = (uns, inner, prom);
+        if let Some(l) = &mut self.lnt { l.block = block; }
         let ty = self.norm(e.ty(), false);
         if (p..self.p).any(|q| self.g.tok(q) & 63 == k::LIFE || self.g.tok(q) == kw(s::SELFTY)) { self.no_generics(p); }
         let int = ty & LOCAL != 0 && mods(ty) == 0 && matches!(self.lk(ty), Lt::IntVar);

@@ -903,10 +903,10 @@ impl<I> Cg<I> where Cg<I>: Emit {
         while mods(t) != 0 { t = g.deref(t).1; d += 1; }
         if f == FCALLM && !(d == 0 && g.is_dyn(t)) { let m = self.fl.remove(1).0; self.drop1(b, m); }
         match g.tys[t as usize] {
-            Tk::FnPtr(l) => { self.csig = g.ptr_csig(l, if f == FPTR { rest } else { &[] }); self.fl.remove(0); (NONE, (a, d + (f != FPTR) as u32), 0) }
+            Tk::FnPtr(l) if f == FPTR || !g.is_c(t) => { self.csig = g.ptr_csig(l, if f == FPTR { rest } else { &[] }); self.fl.remove(0); (NONE, (a, d + (f != FPTR) as u32), 0) }
             Tk::Dyn(..) if d == 0 => (RVIRT | g.call_slot(t), (NOREF, 0), 0),
             _ if d == 0 && matches!(rest.last(), Some(&(t::UNIT | t::U8))) && g.lends(t) => (self.callee(g, FONCE, g.intern_tuple(&[t])), (NOREF, 0), 0),
-            _ if (g.is_dyn(t) || g.is_box(t)) && g.callable(me).is_some() => (self.callee(g, FSHIM, g.intern_tuple(&[me])), (NOREF, 0), 0),
+            _ if (g.is_dyn(t) || g.is_box(t) || f != FPTR && g.is_c(t)) && g.callable(me).is_some() => (self.callee(g, FSHIM, g.intern_tuple(&[me])), (NOREF, 0), 0),
             Tk::Closure(c, args) if g.clos[c as usize].ncaps != 0 => {
                 if d != 0 { self.fl[0].2 = KPTR; }
                 (self.callee(g, CLOF | c, args), (NOREF, 0), if d > 1 { d - 1 } else { 0 })
@@ -998,7 +998,8 @@ impl<I> Cg<I> where Cg<I>: Emit {
         if g.is_box(t) {
             if own == ST_DEAD { return; }
             self.pieces(g, b, st, q + 1, g.boxed(t), at.at(g.box_ptr(t)).to(0), u8::MAX, only, out);
-            out.push((Do::Drop(g.own_drop(g.adt(t).unwrap(), t, self.depth + 1)), at, flag, only.clone()));
+            out.push((Do::Drop(g.own_drop(g.adt(t).unwrap(), t, self.depth + 1)), at.clone(), flag, only.clone()));
+            if let Some((off, a)) = g.box_alloc(t) { let (f, o) = g.drop_at(a, u8::MAX, self.depth + 1); out.push((Do::Drop(f), at.at(off + o as i32), flag, only.clone())); }
             return;
         }
         let al = al.min(g.packed_to(t));
@@ -1091,10 +1092,13 @@ impl<I> Cg<I> where Cg<I>: Emit {
             self.slots_free.push((s as u32 - self.spill_base) / 8);
             let skip = if own != ST_LIVE { self.if_flag(own) } else { None };
             let target = g.own_drop(g.adt(t).unwrap(), t, self.depth + 1);
-            let n = self.at(at, Self::arg(0));
-            self.addi(Self::arg(0), n, at.1 as i64);
-            self.next_piece();
-            self.bl(g, target);
+            let more = g.box_alloc(t).map(|(off, a)| { let (f, o) = g.drop_at(a, u8::MAX, self.depth + 1); (f, off as i64 + o as i64) });
+            for (target, off) in [Some((target, 0)), more].into_iter().flatten() {
+                let n = self.at(at, Self::arg(0));
+                self.addi(Self::arg(0), n, at.1 as i64 + off);
+                self.next_piece();
+                self.bl(g, target);
+            }
             if let Some(at) = skip { let n = self.code.n as u32; self.patch(at, n); }
             return;
         }
