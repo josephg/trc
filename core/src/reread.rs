@@ -559,8 +559,6 @@ impl<'a, 'g> Reader<'a, 'g> {
                     self.join(no);
                 }
                 3 => {
-                    // `~~5`, see `mac::PRELUDE`.
-                    if self.t() == odd::TRAP { self.p += 3; }
                     self.compared(l);
                     let r = self.binary(4)?;
                     self.compared(r);
@@ -1078,7 +1076,7 @@ impl<'a, 'g> Reader<'a, 'g> {
         self.p = end + 1;
         Ok(NIL)
     }
-    /// What only the macros of the prelude have, see `mac::PRELUDE`.
+    /// What only built-in macros have, see `mac::PRELUDE`.
     fn trap(&mut self) -> R<V> {
         self.p += 1;
         if self.kind() == k::LB {

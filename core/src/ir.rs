@@ -29,7 +29,7 @@ ops! {
   COPY FILL // extra[a..]: dst, doff, src, soff | dst, doff, val, count (FILL with x = 1: val is an address)
   CHKIDX    // trap unless a < b (unsigned)
   CHKLE     // trap unless a <= b
-  CHKEQ CHKNE // trap unless a == b | a != b; ty = operand type
+  CHKNE // trap unless a != b; ty = operand type
   CALL      // ty = ret, a = fn or GENF | gcalls index, b = extra[nargs, sret, args..]
   CALLG     // call in a generic body with operands whose register class depends on the instance:
             // extra[nargs, sret, args.., types..]; an argument with a type (!= NONE) is the address of the value

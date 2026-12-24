@@ -270,7 +270,7 @@ impl Emit for Cg<Arm64> {
     fn check(&mut self, b: &Ir, ins: Inst, k: u8) {
         let n = self.reg(b, ins.a, A);
         let y = match b.cval(ins.b) { Some(v) if (0..4096).contains(&v) => { self.w(0x7100001f | sf(k) | n << 5 | (v as u32) << 10); Opnd::Imm(v) } _ => { let m = self.reg(b, ins.b, B); self.w(rrr(0x6b00001f | sf(k), 0, n, m)); Opnd::Reg(m) } };
-        self.opnds = (Opnd::Reg(n), y); self.trap_if(match ins.op { op::CHKIDX => HS, op::CHKLE => HI, op::CHKEQ => NE, _ => EQ }); }
+        self.opnds = (Opnd::Reg(n), y); self.trap_if(match ins.op { op::CHKIDX => HS, op::CHKLE => HI, _ => EQ }); }
     fn enter(&mut self) {
         let save = self.save() as i32;
         self.stubs = false;

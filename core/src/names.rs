@@ -67,15 +67,11 @@ impl G {
         let mut fx = crate::fx::Fx::new(self);
         (0..l.len()).take_while(|n| { let k = l.len() - 1 - n; let mut v = l[..k].to_vec(); fx.defaults(x.gt, x.module, None, &mut v); v.get(k) == Some(&l[k]) }).count()
     }
-    /// Path of an item of module `m` with a token at `tok`. Of core it is the one in the real core, as far as we know it.
+    /// Path of an item of module `m` with a token at `tok`.
     fn item_path(&self, m: u32, tok: u32, name: u32) -> String {
         let (r, n) = (self.real(m), self.name(name));
         let mut p = self.module_path(r);
-        if self.in_core(r) {
-            p = p.split("::").map(|x| x.trim_end_matches('_')).collect::<Vec<_>>().join("::");
-            let sub = match n { "Range" | "RangeFrom" | "RangeTo" | "RangeFull" | "RangeInclusive" | "RangeToInclusive" | "Bound" => "ops::range", "Fn" | "FnMut" | "FnOnce" => "ops::function", "NonZero" => "num::nonzero", "Iter" | "IterMut" if p == "core::slice" => "slice::iter", "Iterator" => "iter::traits::iterator", _ => "" };
-            if !sub.is_empty() { p = format!("core::{sub}"); }
-        } else if m != r { for f in self.around_item(tok) { p = self.fn_path_in(f, &[], Some(p)); } }
+        if m != r { for f in self.around_item(tok) { p = self.fn_path_in(f, &[], Some(p)); } }
         format!("{p}::{n}")
     }
     /// The fns that have the token in their bodies, from the outside in.

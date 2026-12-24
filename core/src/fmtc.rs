@@ -15,7 +15,7 @@ type Pieces = (Vec<Piece>, Vec<(Ty, Ref)>, Vec<Lit>);
 #[derive(Clone, Copy, PartialEq)]
 enum Lit { No, Tok(u32), Obj(u32) }
 /// What `panic!`, `unreachable!`, `todo!` and `unimplemented!` say before the message.
-const WHAT: [&str; 4] = ["", "internal error: entered unreachable code", "not yet implemented", "not implemented"];
+const WHAT: [&str; 2] = ["", "internal error: entered unreachable code"];
 enum Piece { Text(Vec<u8>), Arg { arg: usize, kind: u8, flags: u32, width: Count, prec: Count } }
 
 /// A format string and the names it may use: those of its arguments and then those it takes from around it.
@@ -91,8 +91,7 @@ impl Parse<'_> {
 }
 
 impl Fx<'_> {
-    /// `~n (message, arguments)`: evaluates the arguments and stops. `n` is a place in `WHAT`, 4 for `assert!`, whose condition is in the brackets, or 5 or 6 for `assert_eq!`
-    /// and `assert_ne!`, see `asserted`. `~[message, arguments]` is `format_args!`, with another `~` in front of the message `format_args_nl!`.
+    /// `~n (message, arguments)`: evaluates the arguments and stops. `n` is a place in `WHAT`, or 4 for `assert!`, whose condition is in the brackets. `~[message, arguments]` is `format_args!`, with another `~` in front of the message `format_args_nl!`.
     pub(super) fn trap(&mut self) -> E {
         let at = self.p;
         self.p += 1;
@@ -104,7 +103,6 @@ impl Fx<'_> {
         self.p += 1;
         let tk = self.p;
         let make = self.g.loud && !self.cmode && !self.dead;
-        let shown = self.d.shown.take();
         let (mut a, mut b, mut kind) = (0, 0, pn::EXPLICIT);
         if what == 4 {
             self.p = end;
@@ -125,30 +123,22 @@ impl Fx<'_> {
         else if self.p < end || make && what != 0 {
             let old = if self.p < end && what < 2 && self.g.edition_of(tk) < "2021" { self.any_message(tk, end, what, make) } else { None };
             let given = self.p < end || old.is_some();
-            let (mut out, mut args, mut lits) = old.unwrap_or_else(|| if self.p < end { self.format(end, false, make) } else { Default::default() });
+            let (mut out, args, mut lits) = old.unwrap_or_else(|| if self.p < end { self.format(end, false, make) } else { Default::default() });
             // `panic!("{}", x)` alone does not look at what `x` is: its payload is a `String`.
             if what == 0 && matches!(&out[..], [Piece::Arg { .. }]) { lits.fill(Lit::No); }
             if make && !self.dead {
-                let eq = ["", "assertion `left == right` failed", "assertion `left != right` failed"];
-                let s = if what < 4 { WHAT[what as usize] } else { eq[what as usize - 4] };
+                let s = WHAT[what as usize];
                 if !s.is_empty() { out.insert(0, Piece::Text(format!("{s}{}", if given { ": " } else { "" }).into_bytes())); }
-                if let Some((l, r)) = shown { for (s, e) in [("\n  left: ", l), ("\n right: ", r)] {
-                    // Its halves are no pointer with a length.
-                    let e = match e.v() { F(a, b) if self.wide(e.ty()) => self.wjoin(e.ty(), a, b), _ => e };
-                    let S(p) = self.addr_of(e) else { let ty = self.ptr_to(self.sh(e.ty()), REF); let v = self.addr_of(e); let e = self.temp(E::new(ty, v)); let L(p, _) = e.v() else { unreachable!() }; out.push(Piece::Text(s.into())); out.push(Piece::Arg { arg: args.len(), kind: 1, flags: PLAIN, width: Count::No, prec: Count::No }); args.push((ty, p)); lits.push(Lit::No); continue };
-                    out.push(Piece::Text(s.into())); out.push(Piece::Arg { arg: args.len(), kind: 1, flags: PLAIN, width: Count::No, prec: Count::No });
-                    args.push((self.sh(e.ty()), p)); lits.push(Lit::No);
-                } }
                 match self.template(&out, &args, &lits) {
                     Ok(e) => { 
-                        let ty = self.g.adts[self.lang(La::LOCATION) as usize].ty;
                         let base = self.args.len();
                         if let L(p, o) = e.v() { let p = self.addr(p, o); self.push_mem(p, e.ty()); }
                         self.st = at;
                         // In a `const fn` a message may be one that is given as a `&str`.
                         let text = self.kctx && matches!(&out[..], [Piece::Arg { kind: 0, .. }]) && { let t = self.sh(args[0].0); let t = if mods(t) != 0 && self.der(t).0 <= MUTREF { self.sh(self.der(t).1) } else { t }; t == t::STR };
                         let old = self.kctx; self.kctx = old && !text;
-                        self.core_fn(ty, "panic_fmt", base, ND);
+                        let Some(f) = self.panic_fn() else { self.err("unsupported: a panic without the core of Rust") };
+                        self.call_end(f, base, ND, 0, NONE);
                         self.kctx = old;
                     }
                     Err(text) => { a = self.g.obj(Obj { unset: vec![], bytes: text, relocs: vec![], align: 1, cst: false, own: NONE, var: false, val: false }); kind = pn::TEXT; }
@@ -164,7 +154,7 @@ impl Fx<'_> {
     #[cold]
     fn any_panic(&mut self, at: u32, end: u32) -> bool {
         let g = self.g;
-        let Some(f) = g.real_std("rt", "begin_panic", 1).filter(|_| !g.feat(crate::mac::NOSTD)).map(di).or_else(|| g.core_fn_at("unwind_", "panic_any").map(|f| f as usize)) else { return false };
+        let Some(f) = g.real_std("rt", "begin_panic", 1).filter(|_| !g.feat(crate::mac::NOSTD)).map(di) else { return false };
         let (fun, base, gv) = (&g.fns[f], self.args.len(), self.fresh(1));
         let ty = self.inst(g.tylist[fun.params as usize], gv);
         let tk = self.p;
@@ -381,13 +371,10 @@ impl Fx<'_> {
         // The name of a variant without fields goes to where one call prints it.
         let (short, plain) = (self.label(), list.iter().filter(|x| x.4 == 0).count() > 1);
         let (p, n) = if plain { (self.newlocal(t::USIZE, 0), self.newlocal(t::USIZE, 0)) } else { (0, 0) };
-        // The real core takes the names of the fields one by one, or a list of them.
-        let real = g.core.0 != 0 && self.panic_fn("panic_fmt").is_some();
         for (i, &(v, name, kind, f0, nf)) in list.iter().enumerate() {
             let next = self.label();
             if i + 1 < list.len() { let c = self.has(ty, a.0, a.1, v); self.br(false, c, next); }
-            let mut text = g.name(name).as_bytes().to_vec();
-            if kind == 0 && !real { for x in g.fields.slice(f0 as usize, nf as usize) { text.push(b' '); text.extend(g.name(x.name).as_bytes()); } }
+            let text = g.name(name).as_bytes().to_vec();
             let len = self.imm(text.len() as i64);
             let o = mk(OBJ, g.obj(Obj { unset: vec![], bytes: text, relocs: vec![], align: 1, cst: false, own: NONE, var: false, val: false }));
             if nf == 0 && plain { self.set(p, o); self.set(n, len); self.jmp(short); self.bind(next); continue; }
@@ -401,12 +388,13 @@ impl Fx<'_> {
             let base = self.args.len();
             self.push_arg(f);
             self.push_arg(E::new(t::STR | REF << 24, F(o, len)));
-            let name = if nf == 0 { "write_str".to_string() } else { format!("debug_{}_field{}_finish", if kind != 0 && real { "tuple" } else { "struct" }, if nf > 5 { "s".to_string() } else { nf.to_string() }) };
+            let name = if nf == 0 { "write_str".to_string() } else { format!("debug_{}_field{}_finish", if kind != 0 { "tuple" } else { "struct" }, if nf > 5 { "s".to_string() } else { nf.to_string() }) };
             let d = self.core_def(ft, if nf == 0 { "debug_struct_field1_finish" } else { &name });
             // The list of values, or the last of them.
             let dynd = g.tylist[(g.fns[d].params + g.fns[d].nparams - 1) as usize];
             let (dynt, arr) = if nf > 5 { let Tk::Slice(e) = g.tys[g.deref(dynd).1 as usize] else { unreachable!() }; (g.deref(e).1, self.memlocal(g.intern(Tk::Array(e, nf)))) } else { (g.deref(dynd).1, ND) };
-            let named = kind == 0 && real;
+            // The names of the fields go in one by one, or as a list.
+            let named = kind == 0;
             let mut names = vec![];
             if named { for x in g.fields.slice(f0 as usize, nf as usize) { let s = g.name(x.name).as_bytes().to_vec(); let n = self.imm(s.len() as i64); names.push(F(mk(OBJ, g.obj(Obj { unset: vec![], bytes: s, relocs: vec![], align: 1, cst: false, own: NONE, var: false, val: false })), n)); } }
             if named && nf > 5 {
@@ -521,15 +509,13 @@ impl Fx<'_> {
     }
     /// The fn `name` of core's type `ty`.
     pub(super) fn core_def(&mut self, ty: Ty, name: &str) -> usize {
-        // The real core has it as a fn of its own.
-        if name == "panic_fmt" { if let Some(f) = self.panic_fn(name) { return f; } }
         let mut f = self.assoc(ty, self.g.syms.find(name).unwrap()); if dk(f) == d::CANDS { f = self.pick(f, ty, self.p); } if dk(f) != d::FN { self.err(format!("the library has no `{name}`")); } di(f) }
-    /// The fn `core::panicking::NAME`, which only the real core has.
-    fn panic_fn(&self, name: &str) -> Option<usize> {
+    /// The fn `core::panicking::panic_fmt`.
+    fn panic_fn(&self) -> Option<usize> {
         let g = self.g;
         let m = g.lookup(g.core.0, g.syms.find("panicking")?, 0);
         if dk(m) != d::MOD { return None; }
-        let f = g.lookup(di(m) as u32, g.syms.find(name)?, 1);
+        let f = g.lookup(di(m) as u32, g.syms.find("panic_fmt")?, 1);
         (dk(f) == d::FN).then(|| di(f))
     }
     /// Does the target have an instruction for this one of LLVM's?
@@ -537,7 +523,7 @@ impl Fx<'_> {
     pub(super) fn has_simd(&self, fun: &Func) -> bool { self.g.llvm_name(fun).is_some_and(|n| match self.g.target.arch { crate::target::Arch::Arm64 => crate::neon::knows(n), crate::target::Arch::X64 => crate::sse::knows(n), crate::target::Arch::Wasm32 => crate::v128::knows(n) }) }
     /// The vector instructions of x86-64 that this fn may use: 0 SSE2, 1 SSSE3, 2 SSE4.1, 3 SSE4.2, 4 AVX, 5 AVX2, and 8 more with FMA.
     pub(super) fn level(&self) -> u32 { if self.g.target.arch == crate::target::Arch::X64 { self.g.level(self.cur) << LEVEL } else { 0 } }
-    /// The call of an intrinsic that we do not have: in the real core that is an error only for a program that comes there.
+    /// The call of an intrinsic that we do not have: that is an error only for a program that comes there.
     #[cold]
     pub(super) fn no_body(&mut self, fun: &Func, ret: Ty, base: usize) -> E {
         let text = format!("unsupported: intrinsic `{}`", self.g.llvm_name(fun).unwrap_or(self.g.name(fun.name)));

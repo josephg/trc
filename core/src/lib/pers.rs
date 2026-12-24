@@ -1,4 +1,4 @@
-// What the unwinder calls for each frame of ours, for our own core and the real one: the inside of a module `pers_`, which main.rs writes around it, with
+// What the unwinder calls for each frame of ours: the inside of a module `pers_`, which main.rs writes around it, with
 // `stuck` and the `_Unwind_*` that this needs in scope. Fns with `__` in front are known to the compiler. Design: docs/design/unwind.md.
     /// Runs one drop on the way up. Another panic may not get out of that: it says so.
     extern "C" fn __unwind_drop(f: unsafe fn(*mut u8), p: *mut u8) { unsafe { f(p); } }

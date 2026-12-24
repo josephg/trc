@@ -179,7 +179,7 @@ fn lang_items(g: &G) {
         let f = g.fns.at(i);
         if f.intr != 0 { continue; }
         f.intr = match (g.name(g.modules[f.module as usize].name), g.name(f.name)) {
-            // Of the real core, whose bodies ask a constant for it.
+            // Of core, whose bodies ask a constant for it.
             ("mem", "size_of") if f.self_ty == NONE => intr::SIZE, ("mem", "align_of") if f.self_ty == NONE => intr::ALIGN, ("mem", "needs_drop") if f.self_ty == NONE => intr::NEEDS_DROP,
             // `new_unchecked` is none of them, for its check. No types are known here yet.
             ("non_null" | "unique", n) => match n { "as_ptr" | "cast" | "from_ref" | "from_mut" | "from" | "from_non_null" => intr::WORD, /* that of `NonNull<[T]>` has two words */ "as_non_null_ptr" if g.name(g.modules[f.module as usize].name) == "unique" => intr::WORD, "as_ref" | "as_mut" => intr::WORDAT, "add" | "offset" => intr::WORDADD, "eq" => intr::WORDEQ, _ => 0 },
@@ -193,7 +193,7 @@ fn lang_items(g: &G) {
     for i in g.base.fns as usize..g.fns.len() { let f = &g.fns[i]; if matches!(g.name(g.modules[f.module as usize].name), "imp" | "pers_") { if let Some(k) = g.name(f.name).strip_prefix("__").and_then(|n| LANGS.iter().position(|x| *x == n)) { l[k] = i as u32; } } }
     for i in 0..g.traits.len() { let t = &g.traits[i]; if t.lang != 0 { l[t.lang as usize - 1] = i as u32; } }
     for i in 0..g.adts.len() { let t = &g.adts[i]; if t.lang != 0 { l[t.lang as usize - 1] = i as u32; } }
-    // The real core has no attribute for these.
+    // Core has no attribute for these.
     let at = |m: u32, n: &str, ns| g.syms.find(n).map_or(0, |s| g.lookup(m, s, ns));
     for (la, m, n) in BY_PATH {
         if l[la as usize] != 0 { continue; }
@@ -1565,12 +1565,12 @@ fn drop_impl(g: &'static G, ty: Ty, id: u32, np: u32, im: &Impl) {
     whole(g, ty, np, im.ty_tok, "Drop");
     if x.derive >> COPY & 1 != 0 { fail(attr::name_at(g, x), "the trait `Copy` cannot be implemented for a type with a destructor"); }
     x.drop = id + 1;
-    // One that only drops what the value holds has nothing to do as long as no other type has a `Drop`, and is no reason to track moves. All others are.
-    if !im.inert { *g.dr.get_mut() = true; *g.mayd.get_mut() = true; if g.core.0 == *g.root { g.noisy.lock().unwrap().push(a); } }
+    *g.dr.get_mut() = true; *g.mayd.get_mut() = true;
+    if g.core.0 == *g.root { g.noisy.lock().unwrap().push(a); }
 }
 /// Notes in the definition of `ty` that impl `im` is that of `tr`, `Copy` or `Clone`.
 fn hand_impl(g: &'static G, tr: u32, ty: Ty, im: &Impl) {
-    // The real core has impls for what is `Copy` by itself; they say the same.
+    // Core has impls for what is `Copy` by itself; they say the same.
     if g.in_core(im.module) && (mods(ty) != 0 || !matches!(g.tys[ty as usize], Tk::Struct(_) | Tk::Enum(_) | Tk::App(..))) { return; }
     let name = g.name(g.traits[tr as usize].name);
     let (Tk::Struct(a) | Tk::Enum(a) | Tk::App(a, ..), 0) = (g.tys[(ty & BASE) as usize], mods(ty)) else { fail(im.ty_tok, format!("the trait `{name}` may only be implemented for structs and enums")) };
@@ -1837,7 +1837,7 @@ fn overlaps(g: &'static G, fx: &mut fx::Fx) {
         if a.part { continue; }
         if a.neg {
             if !g.is_auto(a.tr) {
-                // In no list. The real core has `impl<T: ?Sized> !Clone for &mut T`.
+                // In no list. Core has `impl<T: ?Sized> !Clone for &mut T`.
                 if a.tr <= CLONE && mods(a.args) != 0 && (a.tr == CLONE || g.deref(a.args).0 != MUTREF) && !g.in_core(*g.root) { fail(a.tok, format!("conflicting implementations of trait `{}`", g.name(g.traits[a.tr as usize].name))); }
                 for j in 0..g.timpls.len() { let b = g.timpls[j]; if j != i && b.tr == a.tr && (if b.neg { j < i && a.args == b.args } else { fx.conflict(&a, &b) && !fx.denied(&a, &b) }) { fail(if b.neg { a.tok } else { g.timpls[i.max(j)].tok }, format!("conflicting implementations of trait `{}`", g.name(g.traits[a.tr as usize].name))); } }
                 continue;

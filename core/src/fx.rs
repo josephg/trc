@@ -3605,11 +3605,7 @@ impl<'g> Fx<'g> {
                 3 => {
                     let at = self.p - 1;
                     if t == k::LT && self.t() == k::MINUS { self.no_arrow(at); }
-                    // See `mac::PRELUDE`.
-                    let late = self.t() == odd::TRAP && self.peek(1) == odd::TRAP;
-                    let how = if late { self.p += 3; self.g.tok(self.p - 1) >> 6 } else { 0 };
-                    if self.on() && !self.prim(l.ty()) { self.st = st; l = self.over_cmp(t, l, how); continue; }
-                    let place = l;
+                    if self.on() && !self.prim(l.ty()) { self.st = st; l = self.over_cmp(t, l); continue; }
                     // A place is only looked at if the type turns out to have a comparison of its own.
                     let held = matches!(l.v(), L(..)) && self.is_var(l.ty()) && !self.learn(l.ty());
                     if !held { l = self.rv(l); }
@@ -3622,14 +3618,11 @@ impl<'g> Fx<'g> {
                     if self.lnt.is_some() { self.limits(t, st, at, l.ty()); }
                     if held && (self.prim(r.ty()) || self.is_var(r.ty()) || !self.on() || mods(self.sh(r.ty())) != 0) { l = self.rv(l); open = matches!(l.v(), M(..)); }
                     if open && (self.prim(r.ty()) || self.is_var(r.ty()) || !self.on()) { l = self.known(l); }
-                    if late { l = self.reread(place, l, t0); }
-                    if self.on() && !self.prim(r.ty()) && !self.is_var(r.ty()) && mods(self.sh(l.ty())) == 0 && !matches!(self.lk_any(l.ty()), Lt::FnPtr(_)) { let y = self.sh(r.ty()); let r = if mods(y) != 0 { self.rv(r) } else { self.at_place(r, y) }; if late { self.oblige(self.lang(La::DEBUG), r.ty(), self.p - 1); } self.hzv(l.v(), t0); l = self.for_op(at, |f| f.cmp_places((t - k::EQEQ) as u8 + op::EQ, l, r)); continue; }
+                    if self.on() && !self.prim(r.ty()) && !self.is_var(r.ty()) && mods(self.sh(l.ty())) == 0 && !matches!(self.lk_any(l.ty()), Lt::FnPtr(_)) { let y = self.sh(r.ty()); let r = if mods(y) != 0 { self.rv(r) } else { self.at_place(r, y) }; self.hzv(l.v(), t0); l = self.for_op(at, |f| f.cmp_places((t - k::EQEQ) as u8 + op::EQ, l, r)); continue; }
                     let r = if self.sh(r.ty()) == t::NEVER || l.ty() >= t::NPRIM && { let t = self.sh(l.ty()); if mods(t) != 0 { self.der(t).0 >= CPTR } else { matches!(self.lk_any(t), Lt::FnPtr(_)) } } { self.coerce(r, l.ty()) } else { r };
                     if l.ty() & LOCAL != 0 && self.is_var(l.ty()) { let r = self.rv(r); self.hzv(l.v(), t0); l = self.open_op((t - k::EQEQ) as u8 + op::EQ, l, r); continue; }
                     self.must(l.ty(), r.ty());
                     let ty = self.sh(l.ty());
-                    if late { self.st = st; }
-                    let r = if late { match self.asserted(how, l, r, t0) { Ok(x) => { (l, _) = x; x.1 } Err(e) => { l = e; continue; } } } else { r };
                     if is_odd(ty) { self.hzv(l.v(), t0); let o = (t - k::EQEQ) as u8 + op::EQ; l = E::new(t::BOOL, S(if ty == t::F16 { let (a, b) = (self.s(l), self.s(r)); self.half_op(o, a, b) } else { self.wcmp(o, l, r) })); if PREC[(self.t() & 63) as usize] == 3 { self.err("comparison operators cannot be chained"); } continue; }
                     if mods(ty) != 0 && self.der(ty).0 > MUTREF && self.cls(ty) != Cls::Scalar {
                         self.hzv(l.v(), t0);
@@ -4029,7 +4022,7 @@ impl<'g> Fx<'g> {
         if open { for _ in 0..200 { if mods(end) != 0 || end & LOCAL != 0 || end < t::NPRIM { break; } let t = self.g.tail_type(end); if t == t::UNIT { break; } end = t; } }
         if crate::inside() || end == NONE || open && self.kctx { return; }
         if self.cmode || self.kctx { self.err(crate::ceval::NO_OFFSET); }
-        let Some(f) = self.g.core_fn_at("intrinsics_", "no_offset") else { self.err("unsupported: the place of an extern type in a struct with `--std own`") };
+        let Some(f) = self.g.core_fn_at("intrinsics_", "no_offset") else { self.err("unsupported: the place of an extern type in a struct without the core of Rust") };
         let ok = self.label();
         if open { let c = self.raw(op::SIZEOF, 0, of, intr::THIN as u32, 0); self.br(false, c, ok); }
         let (gv, base) = (self.ltl.len() as u32, self.args.len());
@@ -4590,7 +4583,7 @@ impl<'g> Fx<'g> {
         self.spec = old; self.ltl.truncate(n.0); self.cut_lt(n.1); self.cut_env(n.2); self.seenp.truncate(n.3);
         matches!(p, Pick::Impl(i, _) if !self.g.timpls[i as usize].konst)
     }
-    /// The comparison of an `a` with a `b` in a constant of a crate with const traits: do the impls allow that? Those of our own core do not say.
+    /// The comparison of an `a` with a `b` in a constant of a crate with const traits: do the impls allow that?
     #[cold]
     pub(super) fn const_cmp(&mut self, tr: u32, a: Ty, b: Ty) {
         let g = self.g;
@@ -5309,7 +5302,7 @@ impl<'g> Fx<'g> {
         let y = self.g.layout(k.ty);
         // One without size may be where another static begins, and the copies are found by their addresses.
         if self.g.target.arch == crate::target::Arch::Wasm32 || y.size == 0 { return E::new(k.ty, L(p, 0)); }
-        let Some(f) = self.g.core_fn_at("intrinsics_", "thread_copy") else { self.err("unsupported attribute `thread_local` with `--std own`") };
+        let Some(f) = self.g.core_fn_at("intrinsics_", "thread_copy") else { self.err("unsupported attribute `thread_local` without the core of Rust") };
         let base = self.args.len();
         for v in [p, self.imm(y.size as i64), self.imm(y.align() as i64)] { self.push_arg(E::new(t::USIZE, S(v))); }
         let e = self.call_end(f as usize, base, ND, 0, t::USIZE);
@@ -5690,7 +5683,7 @@ impl<'g> Fx<'g> {
         let (mut p, mut off) = (zero, 0);
         let mut within = NONE;
         loop {
-            // The macro of the real core takes an expression.
+            // The macro of core takes an expression.
             while self.t() & 63 == k::NTO { self.p += 1; }
             let t = self.t();
             self.p += 1;
@@ -7346,7 +7339,7 @@ impl<'g> Fx<'g> {
         if !fun.unsaf { self.err("functions with a C variable argument list must be unsafe"); }
         if fun.konst && !self.g.writes("const_c_variadic") { self.err("c-variadic const function definitions are unstable"); }
         if self.g.fn_marks(fun) > 7 && !self.g.lets_out(fun.sig) { self.err("unsupported: a C-variadic function with this ABI"); }
-        if self.g.lang[La::VALIST as usize] == 0 { self.err("unsupported: C-variadic functions with `--std own`"); }
+        if self.g.lang[La::VALIST as usize] == 0 { self.err("unsupported: C-variadic functions without the core of Rust"); }
     }
     /// Gives what `...` stands for in a body its name: the parameter is at the cursor.
     #[cold]

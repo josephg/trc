@@ -100,7 +100,7 @@ impl Fx<'_> {
     /// A block, to which `f` moves the cursor, as a future of `out`. What `pre` computes is computed again each time it goes on.
     /// `asy`: the body of an `async` closure, whose variables begin there. With `mv` it takes from the closure only what it uses up.
     pub(super) fn coroutine<T>(&mut self, Flow { kind, yt, rt }: Flow, tk: u32, mv: bool, out: Ty, dst: Dst, asy: Option<u32>, pre: impl FnOnce(&mut Self) -> T, f: impl FnOnce(&mut Self, T)) -> E {
-        if self.lang(G::flow_tr(kind)) == 0 { fail(tk, if kind == CORO { "unsupported: async without the traits of core" } else { "unsupported: coroutines with `--std own`" }); }
+        if self.lang(G::flow_tr(kind)) == 0 { fail(tk, if kind == CORO { "unsupported: async without the traits of core" } else { "unsupported: coroutines without the core of Rust" }); }
         let pin = self.g.adts[self.lang(La::PIN) as usize].ty;
         let me = { let t = self.ptr_to(t::UNIT, MUTREF); if kind == GENR { t } else { self.apply(tk, pin, &[t]) } };
         let mut tys = vec![me];

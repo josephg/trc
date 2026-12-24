@@ -89,7 +89,7 @@ impl Fx<'_> {
         // A program can declare one wrongly.
         let (tys, args) = match fun.intr {
             intr::TYPE_NAME => (1, 0), intr::DISCR => (1, 1),
-            0..=intr::UNINIT => (1 + (fun.intr == intr::SAME) as u16, 0), intr::DROP | intr::SIZE_VAL | intr::ALIGN_VAL => (1, 1), intr::SLICE | intr::SLICE_MUT => (1, 2), intr::TRANSMUTE => (2, 1),
+            0..=intr::UNINIT => (1, 0), intr::DROP | intr::SIZE_VAL | intr::ALIGN_VAL => (1, 1), intr::SLICE | intr::SLICE_MUT => (1, 2), intr::TRANSMUTE => (2, 1),
             intr::ADD..=intr::ROR => (1, 2), intr::FENCE | intr::CFENCE => (1, 0), intr::ACAS | intr::ACASW => (3, 3), intr::ALOAD => (3, 1), intr::ASTORE => (3, 2), intr::AXCHG.. => (2, 2), _ => (1, 1),
         };
         if fun.np < tys || fun.nparams != args { return None; }
@@ -107,7 +107,6 @@ impl Fx<'_> {
                 if self.dr && self.nd(ty) { self.b.ncalls += 1; self.b.ndrops += 1; self.u(p); let r = self.raw(op::DROP, 0, ty, p, NONE); self.last_call = r; self.last_side = self.pos(); }
                 return Some(Self::unit());
             }
-            intr::SAME => { let ty = self.tuple(&[ty, self.ltl[gv as usize + 1]]); self.raw(op::SIZEOF, 0, ty, intr::SAME as u32, 0); return Some(Self::unit()); }
             intr::SLICE | intr::SLICE_MUT => {
                 let ((p, t0), (n, t1)) = (self.args[base], self.args[base + 1]);
                 self.args.truncate(base);
