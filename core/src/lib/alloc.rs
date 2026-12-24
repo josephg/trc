@@ -682,7 +682,7 @@ pub mod alloc {
         use crate::ptr;
         #[cfg(target_arch = "wasm32")] const MIN_ALIGN: usize = 8;
         #[cfg(not(target_arch = "wasm32"))] const MIN_ALIGN: usize = 16;
-        extern "C" { fn malloc(size: usize) -> *mut u8; fn calloc(n: usize, size: usize) -> *mut u8; fn realloc(ptr: *mut u8, size: usize) -> *mut u8; fn free(ptr: *mut u8); fn posix_memalign(out: *mut *mut u8, align: usize, size: usize) -> i32; }
+        unsafe extern "C" { fn malloc(size: usize) -> *mut u8; fn calloc(n: usize, size: usize) -> *mut u8; fn realloc(ptr: *mut u8, size: usize) -> *mut u8; fn free(ptr: *mut u8); fn posix_memalign(out: *mut *mut u8, align: usize, size: usize) -> i32; }
         unsafe fn aligned_malloc(layout: &Layout) -> *mut u8 { let mut out = ptr::null_mut(); let align = layout.align().max(crate::mem::size_of::<usize>()); if posix_memalign(&mut out, align, layout.size()) != 0 { ptr::null_mut() } else { out } }
         #[inline] pub unsafe fn alloc(layout: Layout) -> *mut u8 { if layout.align() <= MIN_ALIGN && layout.align() <= layout.size() { malloc(layout.size()) } else { aligned_malloc(&layout) } }
         #[inline] pub unsafe fn alloc_zeroed(layout: Layout) -> *mut u8 {
