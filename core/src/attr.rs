@@ -539,7 +539,8 @@ fn form(g: &G, p: u32, end: u32, n: &str) {
 /// The names of lints in the attribute at `p`: `(a, b::c, reason = "..")`.
 #[inline(never)]
 pub fn lints(g: &G, p: u32, end: u32) {
-    if !crate::inside() { g.lintat.lock().unwrap().push((p, end)); /* Those of a dependency, in a body that is read again, are not for this crate. */ if g.own(p) && g.tok(p) & 63 == k::IDENT && matches!(g.name(g.tok(p) >> 6), "warn" | "deny" | "forbid") { crate::lint::seen(); } }
+    // Those of a dependency, in a body that is read again, are not for this crate.
+    if !crate::inside() && g.own(p) { g.lintat.lock().unwrap().push((p, end)); if g.tok(p) & 63 == k::IDENT && matches!(g.name(g.tok(p) >> 6), "warn" | "deny" | "forbid") { crate::lint::seen(); } }
     if p + 1 == end || g.tok(p + 1) & 63 != k::LP { if g.tok(p + 1) & 63 != k::NTO { malformed(g, p, end); } return; }
     let (mut q, e) = (p + 2, end - 1);
     while q < e {

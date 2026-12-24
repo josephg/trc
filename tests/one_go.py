@@ -13,9 +13,16 @@ LIBRARY = """
 pub fn f(x: u32) -> u32 { #[warn(unused_variables)] let y = 1; #[deny(unused_mut)] let mut z = x; z += 1; z }
 pub fn g<T: Copy>(x: T) -> T { #[forbid(unused_must_use)] { x } }
 """
-PROGRAM = "fn main() { println!(\"{}\", a::f(1) + a::g(2)); }"
-# Here the attribute counts: the second go is what is wanted, and shows that the lines are still there to be counted.
-ASKS = "fn main() { #[warn(unused_variables)] let y = 1; println!(\"{}\", a::f(1)); }"
+BODY = "println!(\"{}\", a::f(1) + a::g(2));"
+# Name, text, more options, how many goes.
+PROGRAMS = [
+    ("a lint in a dependency", f"fn main() {{ {BODY} }}", [], 1),
+    ("a lint that is not looked for", f"#![deny(clippy::all)] fn main() {{ {BODY} }}", [], 1),
+    ("lints that are capped", f"#![deny(unused_variables)] fn main() {{ let y = 1; {BODY} }}", ["--cap-lints", "allow"], 1),
+    ("capped, in a body", f"fn main() {{ #[deny(unused_variables)] let y = 1; {BODY} }}", ["--cap-lints", "allow"], 1),
+    # Here the attribute counts: the second go is what is wanted, and shows that the lines are still there to be counted.
+    ("a lint in a body", f"fn main() {{ #[warn(unused_variables)] let y = 1; {BODY} }}", [], 2),
+]
 
 
 def compile_in(folder, compiler, name, text, *more):
@@ -32,15 +39,16 @@ def compile_in(folder, compiler, name, text, *more):
 
 def main():
     compiler = [os.path.abspath(sys.argv[1]), *sys.argv[2:]]
+    bad = 0
     with tempfile.TemporaryDirectory() as folder:
         compile_in(folder, compiler, "a", LIBRARY, "--crate-name", "a", "--crate-type", "lib", "-o", "liba.rlib")
         use = ["--extern", "a=liba.rlib", "-o", "program"]
-        compile_in(folder, compiler, "warm", PROGRAM, *use)  # this one may make images, too
-        goes = compile_in(folder, compiler, "program", PROGRAM, *use)
-        asked = compile_in(folder, compiler, "asks", ASKS, *use)
-    print(f"a lint in a dependency: {goes} go, one in the program: {asked}")
-    if (goes, asked) != (1, 2):
-        sys.exit("FAIL: 1 and 2 are expected")
+        compile_in(folder, compiler, "warm", PROGRAMS[0][1], *use)  # this one may make images, too
+        for name, text, more, wanted in PROGRAMS:
+            goes = compile_in(folder, compiler, "program", text, *use, *more)
+            bad += goes != wanted
+            print(f"{'ok' if goes == wanted else 'FAIL'}: {name}: {goes} of {wanted}")
+    sys.exit(bad != 0)
 
 
 main()
