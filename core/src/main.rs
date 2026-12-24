@@ -297,6 +297,12 @@ fn derived_fields(g: &'static G, fx: &mut fx::Fx, from: usize) {
         if a.kind == 3 && im.tr == g.lang[La::DEFAULT as usize] { continue; }
         let l = if let Tk::App(_, s, n) = g.tys[ty as usize] { g.tylist.slice(s as usize, n as usize) } else { &[] };
         fx.enter_wf(im.b0, im.nb, None, im.tok);
+        // What its trait asks for as well, unless that is derived too.
+        let t = &g.traits[im.tr as usize];
+        let derived = |tr: u32| glob::DERIVES.iter().position(|d| g.lang[d.1 as usize] == tr).is_some_and(|i| a.der >> i & 1 != 0);
+        for b in g.bounds.slice(t.b0 as usize, t.ns as usize) {
+            if b.tr & BIND == 0 && b.tr != g.lang[La::TSIZED as usize] && !derived(b.tr) { let args = fx.nz(g.subst(b.args, g.trargs(im.tr, &im.args))); fx.demand(b.tr, args, a.tok - 1); }
+        }
         for f in g.fields.slice(a.f0 as usize, a.nf as usize) { let t = fx.nz(g.subst(f.ty, l)); fx.demand(im.tr, if np == 1 { t } else { g.intern_tuple(&[t, t]) }, a.tok - 1); if a.repr & attr::PACKED != 0 && im.tr != g.lang[La::DEFAULT as usize] { fx.demand(COPY, t, a.tok - 1); } }
     }
 }

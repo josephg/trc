@@ -353,6 +353,7 @@ pub struct Fx<'g> {
     binds: Vec<(u32, Ty, Ty, u32)>, // set by `trait_ref`: `Item = Type`, `Item<Own..> = Type`; of `Item: Bounds` where these are, else 0
     pub sized: bool, // `Sized` was asked of the first parameter
     pub rlx: u64, // parameters with `?Sized`
+    own_rlx: (u32, u64), // the same of the fn whose body this is, once it was asked for, and which fn that was
     pub szd: u64, // and with `Sized`
     /// What the types read since it was reset have: 1 lifetimes that are named, or types that have some; 2 references without. See life.rs.
     pub lf: u8,
@@ -423,7 +424,7 @@ impl<'g> Fx<'g> {
             chk: vec![], eqp: NONE, uns: false, lnt: None, sures: vec![], raws: vec![], ub: g.ub, theirs: (NONE, false, false), fmt: 0, fmtm: 0, good: vec![], rawp: NONE, uasg: 0, ltat: 0, lits: vec![], neg: NONE, own: NONE, owna: 0,
             inbody: false, holes: false, trown: NONE, kb: (0, 0), pl: 0, wh: 0, granting: false, supq: 0, scand: 0, cparq: vec![], spec: false,
             coh: false, missed: 0, projd: 0, projs: Default::default(), projt: 0, projp: false, derefs: (0, 0), goals: vec![], proofs: vec![], waits: 0,
-            bhd: 0, within: None, seenp: vec![], said: false, saids: vec![], binds: vec![], implied: vec![], sized: false, rlx: 0, szd: 0, lf: 0, gener: false, ghost: false, used: false, halfo: false, half_or: 0, stop: 0, ufld: (0, vec![]), whole: false, unsure: false, prom: false, over: false, coro: NO_CORO, aout: NONE, is_coro: false, lend_ok: false, pt: 0, mutp: 0,
+            bhd: 0, within: None, seenp: vec![], said: false, saids: vec![], binds: vec![], implied: vec![], sized: false, rlx: 0, own_rlx: (NOWN, 0), szd: 0, lf: 0, gener: false, ghost: false, used: false, halfo: false, half_or: 0, stop: 0, ufld: (0, vec![]), whole: false, unsure: false, prom: false, over: false, coro: NO_CORO, aout: NONE, is_coro: false, lend_ok: false, pt: 0, mutp: 0,
             block_start: 0, last_call: 0, last_side: 0, dead: false, div: false, nostruct: false, safe: false,
             need_safe: false, hints: vec![], mwant: NONE, hinted: 0, guess: false, strict: false, opens: vec![], asms: vec![], alt_lo: usize::MAX,
             again: vec![], choosing: false, choice: vec![], chosen: 0, cmode: false, kclo: false, inner: false, kctx: false,
@@ -2608,12 +2609,22 @@ impl<'g> Fx<'g> {
         if np == 0 { return ty; }
         let a = self.adt_of(ty).unwrap();
         for (i, &x) in l.iter().enumerate() { if x >= t::STR && self.lacking(x) && !self.relaxed(a, i as u32) && !self.granted(self.lang(La::TSIZED), x) { self.no_size(x, tk); } }
+        if self.inbody && self.cur != NOWN { self.open_args(a, l, tk); }
         let (gt, m) = { let a = &self.g.adts[a as usize]; (a.gt, a.module) };
         let mut fit;
         let l = if gt & GC != 0 || self.cargs { fit = l.to_vec(); self.fit(gt, m, &mut fit, tk); &fit[..] } else { l };
         let r = if l.iter().all(|x| x & LOCAL == 0) { self.intern_app(a, l) } else { let s = self.ltl.len() as u32; self.ltl.extend(l); self.newlt(Lt::App(a, s, np)) };
         if *self.g.adtb { if self.inbody { self.wf_app(a, r, tk); } else if self.g.adts[a as usize].nb != 0 { self.g.wfs.store(true, std::sync::atomic::Ordering::Relaxed); } }
         r
+    }
+    /// In a body: rejects parameters of the fn that may have no size as arguments `l` of the type `a`, if it needs one.
+    #[inline]
+    fn open_args(&mut self, a: u32, l: &[Ty], tk: u32) {
+        for (i, &x) in l.iter().enumerate() {
+            if x.wrapping_sub(t::PARAM0) >= 64 { continue; }
+            if self.own_rlx.0 != self.cur { self.own_rlx = (self.cur, self.relaxed_of(self.cur as usize)); }
+            if self.own_rlx.1 >> (x - t::PARAM0) & 1 != 0 && !self.relaxed(a, i as u32) && !self.g.asks_size(x, &self.env) { self.no_size(x, tk); }
+        }
     }
     /// `T::<u8>::f` with `trait T<A, B = A>`, whose parameters are the variables from `gv` on.
     fn path_defaults(&mut self, tr: u32, gv: u32, l: &mut Vec<Ty>) { let t = self.g.traits[tr as usize]; if (l.len() as u32) + 1 < t.np { let me = self.ltl[gv as usize]; self.defaults(t.gt, t.module, Some(me), l); } }
@@ -2657,10 +2668,11 @@ impl<'g> Fx<'g> {
     fn tn(&self, t: Ty) -> String { let n = self.norm(t, false); if n & LOCAL != 0 && n != NONE && mods(n) == 0 { match self.lt[(n & (LOCAL - 1)) as usize] { Lt::IntVar => return "{integer}".into(), Lt::FloatVar => return "{float}".into(), _ => {} } } self.g.tyname(n) }
     /// `&{ e }` for a `&want`: the value of the block has to be a `want`, unless that is not sized.
     #[cold]
-    fn block_tail(&mut self, want: Ty, e: E) {
-        if !matches!(self.g.tok(self.p - 1) & 63, k::RC) || self.of_lib() { return; }
-        let (a, b) = (self.norm(want, false), self.norm(e.ty(), false));
-        if (a | b) & LOCAL == 0 && a != b && b != t::NEVER && self.conc(a) && self.conc(b) && !self.unsized_(a) { self.must(a, b); }
+    fn block_tail(&mut self, want: Ty, e: E) -> E {
+        if !matches!(self.g.tok(self.p - 1) & 63, k::RC) || self.of_lib() { return e; }
+        let (a, b) = (self.sh(want), self.sh(e.ty()));
+        if a == b || b == t::NEVER || self.is_var(a) || self.is_var(b) || self.unsized_(a) || self.may_open(a) { return e; }
+        self.coerce(e, a)
     }
     fn must(&mut self, a: Ty, b: Ty) { if !self.unify(a, b) { self.uncover_for(a, b); let m = format!("mismatched types: expected `{}`, found `{}`", self.tn(a), self.tn(b)); self.err(m); } }
     #[inline(never)]
@@ -3519,7 +3531,7 @@ impl<'g> Fx<'g> {
                     if t == k::ANDAND && !self.unsure { self.p -= 1; return self.promoted2(want); }
                     let q = self.p;
                     let e = self.promoted(iw);
-                    if iw != NONE && self.g.tok(q) & 63 == k::LC { self.block_tail(iw, e); }
+                    let e = if iw != NONE && self.g.tok(q) & 63 == k::LC { self.block_tail(iw, e) } else { e };
                     let r = E::new(self.ptr_to(self.sh(e.ty()), REF), self.addr_of(e));
                     return if t == k::ANDAND { let v = self.addr_of(r); E::new(self.ptr_to(r.ty(), REF), v) } else { r };
                 }
@@ -3527,7 +3539,7 @@ impl<'g> Fx<'g> {
                 if DR { self.d.under = ext; }
                 let q = self.p;
                 let e = self.unary::<DR>(iw, ND);
-                if iw != NONE && !raw && matches!(self.g.tok(q), t if t & 63 == k::LC || t == kw(s::MATCH) || t == kw(s::IF) || t == kw(s::UNSAFE)) { self.block_tail(iw, e); }
+                let e = if iw != NONE && !raw && matches!(self.g.tok(q), t if t & 63 == k::LC || t == kw(s::MATCH) || t == kw(s::IF) || t == kw(s::UNSAFE)) { self.block_tail(iw, e) } else { e };
                 let e = if self.sh(e.ty()) == t::NEVER && self.yields(q) { let v = self.newvar(false); self.coerce(e, v) } else { e };
                 if DR { self.d.extm = ext; }
                 if raw && !self.raw_place(q) { fail(q, "cannot take address of a temporary"); }
@@ -5527,7 +5539,21 @@ impl<'g> Fx<'g> {
     #[cold]
     fn other_code(&self) -> bool { !self.at_clo_in(self.p + (self.t() & 63 == k::LC) as u32) }
     /// Destination and expected type for the next arm of a merge.
-    fn mw(&self, m: &Merge) -> (Ty, Dst) { (if m.any && m.want == NONE && m.code && self.other_code() { NONE } else if m.any && m.want == NONE && mods(self.sh(m.ty)) == 0 { m.ty } else { m.hint }, m.dst) }
+    fn mw(&self, m: &Merge) -> (Ty, Dst) {
+        if !m.any || m.want != NONE { return (m.hint, m.dst); }
+        if m.code && self.other_code() { return (NONE, m.dst); }
+        // Only if there is nothing in the type of the one before that would be converted: rustc does not tell it.
+        let t = self.sh(m.ty);
+        if mods(t) == 0 && (t < t::NPRIM || self.is_var(t)) { return (m.ty, m.dst); }
+        // What still has to be converted is not made in the place of the result.
+        (m.hint, if mods(t) == 0 && self.of_unsized(t) { ND } else { m.dst })
+    }
+    /// Is there a type without a size among the arguments of the struct `t`, as in `Pin<Box<dyn Tr>>`?
+    fn of_unsized(&self, t: Ty) -> bool {
+        let t = self.sh(t);
+        if mods(t) != 0 { return false; }
+        self.unsized_(t) || if let Lt::App(_, s, n) = self.lk(t) { (0..n).any(|i| self.of_unsized(self.telem(t, s, i))) } else { false }
+    }
     /// `G::lacking`, also of types that are not global.
     pub(crate) fn lacking(&self, t: Ty) -> bool { t != NONE && { let t = self.sh(t); mods(t) == 0 && if t & LOCAL == 0 { self.g.lacking(t) } else { self.unsized_(t) || { let e = self.end_var(t); mods(e) == 0 && e & LOCAL == 0 && self.g.lacking(e) } } } }
     /// The operand of `&` is told `[T]` where `&[T]` is expected, but is itself an array.
