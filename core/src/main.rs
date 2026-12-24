@@ -1814,7 +1814,9 @@ fn well_formed(g: &'static G, fx: &mut fx::Fx, full: bool) {
         let b = more && f.nb != 0;
         if !(a || b) { continue; }
         fx.enter_wf(0, 0, Some(f), f.sig); fx.cur = i as u32;
-        if a { for t in l.iter().chain([&f.ret, &f.self_ty]) { if *t != NONE { let t = fx.nz(*t); fx.wf(t, f.sig); } } }
+        if a { for t in l.iter().chain([&f.ret]) { if *t != NONE { let t = fx.nz(*t); fx.wf(t, f.sig); } } }
+        let around = || g.impls.slice(0, g.impls.len()).iter().find(|m| g.items(m).iter().any(|x| x.1 == mkdef(d::FN, i as u32))).map_or(f.sig, |m| m.ty_tok);
+        if a && f.self_ty != NONE { glob::moved(f.sig, around, || { let t = fx.nz(f.self_ty); fx.wf(t, f.sig); }); }
         if b { fx.wf_bounds(f.b0, f.nb as u32, f.sig); }
     }
     for i in g.base.adts as usize..g.adts.len() {
@@ -1852,13 +1854,15 @@ fn well_formed(g: &'static G, fx: &mut fx::Fx, full: bool) {
         for t in g.trargs(m.tr, &m.args) { let t = fx.nz(*t); fx.wf(t, m.tok); }
         for (k, v) in g.iitems.slice((m.items + t.nf + t.nc) as usize, t.nt as usize).iter().enumerate() {
             let it = t.t0 + k as u32;
+            glob::moved(m.tok, || g.given_at(&m, it), || {
             if g.atys[it as usize].np != 0 { fx.enter_wf(m.b0, m.nb, None, m.tok); fx.gat_impl(i as u32, &m, it); }
-            if *v == 0 { continue; } // inherited, or not needed
+            if *v == 0 { return; } // inherited, or not needed
             let x = &g.atys[it as usize];
             let own = if x.name == lex::s::IMPL { g.fn_around(&t, x).map_or(0, |f| g.iitems[(m.items + f - t.f0) as usize]) } else { 0 };
             if own != 0 { let f = &g.fns[di(own)]; fx.assume_all(g.bounds.slice(f.b0 as usize, f.nb as usize)); }
             let t = fx.nz(*v - 1); fx.wf(t, m.tok);
             if own != 0 || x.np != 0 { fx.enter_wf(m.b0, m.nb, None, m.tok); }
+            });
         }
     }
 }

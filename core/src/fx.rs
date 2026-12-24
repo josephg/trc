@@ -6,6 +6,8 @@ use crate::{crowd::Named, glob::*, ir::*, lex::*, mac::*, places::pn, util::{sam
 mod clo;
 #[path = "names.rs"]
 mod names;
+#[path = "say.rs"]
+pub mod say;
 #[path = "coro.rs"]
 mod coro;
 #[path = "object.rs"]
@@ -139,6 +141,8 @@ pub struct Fx<'g> {
     pub p: u32,
     /// Where the expression begins that is being made: the place that a panic in it tells.
     st: u32,
+    /// The operator whose trait is asked for, or 0.
+    opat: u32,
     /// The last `fmt::Arguments` made that is only a text: where it is, and the object with the text.
     last_text: (Ref, u32),
     /// The last expression in the block read last, or its `}`: for messages.
@@ -426,7 +430,7 @@ const PREC: [u8; 64] = { let mut p = [0u8; 64];
 type About = (Vec<(Ref, Ty, u32)>, Vec<(Ref, u32, u32)>, Vec<(Ref, u32, Ty, u32)>, Vec<(u32, Ref)>, Vec<(Ref, Ty)>);
 impl<'g> Fx<'g> {
     pub fn new(g: &'g G) -> Self {
-        Fx { g, bk: Default::default(), lents: vec![], cheads: vec![], cut: (0, NOREF), low: crate::par::low(0), tail: 0, p: 0, st: 0, last_text: (NOREF, 0), macs: !g.side.is_null(), sited: if *g.mac.decls { crate::load::X0 } else { NONE }, home: NONE, up: Default::default(), x: Box::new(X::new(g)), hy: Default::default(), module: 0, self_ty: NONE, b: Body::default(), ret: 0, lt: Default::default(), ltps: Default::default(), kept: vec![], ltl: vec![], vars: vec![], scope: vec![0; *g.nsym + 1], undo: vec![], pls: vec![], loopstack: vec![], cx: vec![], args: vec![],
+        Fx { g, opat: 0, bk: Default::default(), lents: vec![], cheads: vec![], cut: (0, NOREF), low: crate::par::low(0), tail: 0, p: 0, st: 0, last_text: (NOREF, 0), macs: !g.side.is_null(), sited: if *g.mac.decls { crate::load::X0 } else { NONE }, home: NONE, up: Default::default(), x: Box::new(X::new(g)), hy: Default::default(), module: 0, self_ty: NONE, b: Body::default(), ret: 0, lt: Default::default(), ltps: Default::default(), kept: vec![], ltl: vec![], vars: vec![], scope: vec![0; *g.nsym + 1], undo: vec![], pls: vec![], loopstack: vec![], cx: vec![], args: vec![],
             cur: u32::MAX, asked: Default::default(), fatv: vec![], rems: (vec![], false), wide: false, cread: false, unsz: false, thunk: false, relaxes: false, openp: 0, reached: [(0, 0, 0); 16], mrlx: None, pk: false, jl: vec![(0, 0)], astuple: false, gone: 0, elem1: 0, none: false, unal: vec![], argof: 0, argat: 0, argin: (0, 0), kpath: (0, 0), reps: vec![], anys: vec![], cargs: false,
             impls: 0, hid: vec![], hidt: vec![], hiding: false, bare: false, hides: false, defs: vec![], known: vec![], al: 0, alw: 0, opqs: false, chain: (0, 0), held: vec![], unheld: Default::default(), apb: vec![],
             iconsts: vec![], early: vec![], roots: vec![], cpin: vec![], cmut: false, marks: vec![], cold: NONE, pn: vec![], pfi: 0,
@@ -1226,7 +1230,20 @@ impl<'g> Fx<'g> {
         r
     }
     #[cold]
-    fn unproved(&self, tr: u32, a: Ty, tk: u32) -> ! { let g = self.g; if tr == FN || tr == FNMUT { self.wrong_kind(tr, self.trself(tr, a), tk); } fail(tk, if a & LOCAL == 0 { g.unmet(tr, a) } else { format!("the trait bound `{}: {}` is not satisfied", self.tn(self.trself(tr, a)), g.name(g.traits[tr as usize].name)) }) }
+    /// If `tk` ends a call with one argument, where that begins: rustc finds it to blame.
+    fn blame(&self, tk: u32) -> u32 {
+        let g = self.g;
+        if g.tok(tk) != k::RP { return tk; }
+        let Some(q) = (tk.saturating_sub(1 << 16)..tk).rev().find(|q| g.tok(*q) & 63 == k::LP && q + (g.tok(*q) >> 6) == tk) else { return tk };
+        let mut p = q + 1;
+        while p < tk {
+            match g.tok(p) & 63 { k::COMMA if p + 1 != tk => return tk, k::LP | k::LB | k::LC | k::NTO => p += g.tok(p) >> 6, _ => {} }
+            p += 1;
+        }
+        (q + 1).min(tk)
+    }
+    #[cold]
+    fn unproved(&self, tr: u32, a: Ty, tk: u32) -> ! { let (g, tk) = (self.g, self.blame(tk)); if tr == FN || tr == FNMUT { self.wrong_kind(tr, self.trself(tr, a), tk); } fail(tk, if a & LOCAL == 0 { g.unmet(tr, a) } else { format!("the trait bound `{}: {}` is not satisfied", self.tn(self.trself(tr, a)), g.name(g.traits[tr as usize].name)) }) }
     /// What bounds of the impl say that its parameter `t` is, without settling it: `I: Iterator<Item = &T>`.
     #[cold]
     fn said_of(&mut self, im: &TImpl, gv: u32, t: Ty, tk: u32) -> Option<Ty> {
@@ -2000,7 +2017,7 @@ impl<'g> Fx<'g> {
     /// What a call of `f` requires of its type arguments at `ltl[gv..]`.
     #[inline(never)]
     fn oblige_call(&mut self, f: usize, gv: u32) {
-        let (g, tk) = (self.g, self.p - 1);
+        let (g, tk) = (self.g, if self.opat != 0 { self.opat } else { self.p - 1 });
         let f = &g.fns[f];
         if let Some(tr) = f.of_trait() { let a = self.trref(tr, gv); self.oblige(tr, a, tk); }
         for b in g.bounds.slice(f.b0 as usize, f.nb as usize) { let i = b.args.wrapping_sub(t::PARAM0); let a = if i < t::NPARAM { self.ltl[(gv + i) as usize] } else { self.inst(b.args, gv) }; self.oblige(b.tr, a, tk); }
@@ -2087,11 +2104,7 @@ impl<'g> Fx<'g> {
     fn prove_item(&mut self, tr: u32, args: Ty, im: &TImpl, it: u32) {
         let g = self.g;
         if tr & BIND == 0 && args & LOCAL == 0 && !g.hasp(args) && !g.hasj(args) && g.holds(tr, args, 0) { return; }
-        let (mut q, name) = (im.tok, tok(k::IDENT, g.atys[it as usize].name));
-        while g.tok(q) & 63 != k::LC { q += 1; }
-        let end = q + (g.tok(q) >> 6);
-        while q < end && (g.tok(q) != kw(s::TYPE) || g.tok(q + 1) != name) { q += 1; }
-        let at = if q < end { let mut e = q + 2; while e < end && g.tok(e) != k::EQ && g.tok(e) != k::SEMI { e += 1; } e + 1 } else { im.tok };
+        let at = g.given_at(im, it);
         // Behind a `default` it could be any type; the one that is given counts too.
         if im.dfl && g.atys[it as usize].np == 0 {
             let t = &g.traits[im.tr as usize];
@@ -2130,16 +2143,16 @@ impl<'g> Fx<'g> {
         if im.konst && g.feat(crate::mac::CONSTT) { self.cimpl(id, im); }
         // Is there a `where` at a type of this impl?
         let says = t.nt != 0 && g.wheres.lock().unwrap().iter().any(|w| w.0 == id);
-        for it in t.t0..t.t0 + t.nt {
+        for it in t.t0..t.t0 + t.nt { crate::glob::moved(im.tok, || g.given_at(im, it), || {
             let x = g.atys[it as usize];
             let (e, s) = (self.env.len(), self.seenp.len());
-            if g.iitems[(im.items + t.nf + t.nc + it - t.t0) as usize] == 0 && g.skips(im, t.nf + t.nc + it - t.t0) { continue; }
+            if g.iitems[(im.items + t.nf + t.nc + it - t.t0) as usize] == 0 && g.skips(im, t.nf + t.nc + it - t.t0) { return; }
             if x.name == s::IMPL { let f = g.fn_around(&t, &x).map_or(0, |f| g.iitems[(im.items + f - t.f0) as usize]); if f != 0 { let f = &g.fns[di(f)]; self.assume_all(g.bounds.slice(f.b0 as usize, f.nb as usize)); } }
             let l = if x.np | x.nw != 0 || x.gt != 0 || x.sized || says { self.gat_impl(id, im, it) } else { g.trargs(im.tr, &im.args).to_vec() };
             for b in g.bounds.slice(x.b0 as usize, x.nb as usize) { self.prove_item(b.tr, g.subst(b.args, &l), im, it); }
             if x.np != 0 { self.nz(g.iitems[(im.items + t.nf + t.nc + it - t.t0) as usize] - 1); }
             self.cut_env(e); self.seenp.truncate(s);
-        }
+        }); }
     }
     #[cold]
     fn supers(&mut self, tr: u32, a: Ty, tk: u32, depth: u32) {
@@ -3110,7 +3123,7 @@ impl<'g> Fx<'g> {
         let t = self.sh(t);
         if is_int(t) || t & LOCAL != 0 && mods(t) == 0 && matches!(self.lt[(t & (LOCAL - 1)) as usize], Lt::IntVar) { return false; }
         if fl && self.is_flo(t) { return t == t::F16; }
-        let m = format!("expected {}, found `{}`", if fl { "number" } else { "integer" }, self.tn(t)); self.err(m)
+        let m = format!("this operator takes {}, and has no implementation for `{}`", if fl { "numbers" } else { "integers" }, self.tn(t)); self.err(m)
     }
     fn is_flo(&self, t: Ty) -> bool { let t = self.sh(t); is_float(t) || t & LOCAL != 0 && mods(t) == 0 && matches!(self.lt[(t & (LOCAL - 1)) as usize], Lt::FloatVar) }
     /// A cast from or to a float.
@@ -3405,6 +3418,7 @@ impl<'g> Fx<'g> {
                     l = E::new(t::BOOL, if pr == 2 { self.pend(c, t, lab) } else { self.pend(c, lab, f) });
                 }
                 3 => {
+                    let at = self.p - 1;
                     // See `mac::PRELUDE`.
                     let late = self.t() == odd::TRAP && self.peek(1) == odd::TRAP;
                     let how = if late { self.p += 3; self.g.tok(self.p - 1) >> 6 } else { 0 };
@@ -3422,7 +3436,7 @@ impl<'g> Fx<'g> {
                     if held && (self.prim(r.ty()) || self.is_var(r.ty()) || !self.on() || mods(self.sh(r.ty())) != 0) { l = self.rv(l); open = matches!(l.v(), M(..)); }
                     if open && (self.prim(r.ty()) || self.is_var(r.ty()) || !self.on()) { l = self.known(l); }
                     if late { l = self.reread(place, l, t0); }
-                    if self.on() && !self.prim(r.ty()) && !self.is_var(r.ty()) && mods(self.sh(l.ty())) == 0 && !matches!(self.lk_any(l.ty()), Lt::FnPtr(_)) { let y = self.sh(r.ty()); let r = if mods(y) != 0 { self.rv(r) } else { self.at_place(r, y) }; if late { self.oblige(self.lang(La::DEBUG), r.ty(), self.p - 1); } self.hzv(l.v(), t0); l = self.cmp_places((t - k::EQEQ) as u8 + op::EQ, l, r); continue; }
+                    if self.on() && !self.prim(r.ty()) && !self.is_var(r.ty()) && mods(self.sh(l.ty())) == 0 && !matches!(self.lk_any(l.ty()), Lt::FnPtr(_)) { let y = self.sh(r.ty()); let r = if mods(y) != 0 { self.rv(r) } else { self.at_place(r, y) }; if late { self.oblige(self.lang(La::DEBUG), r.ty(), self.p - 1); } self.hzv(l.v(), t0); l = self.for_op(at, |f| f.cmp_places((t - k::EQEQ) as u8 + op::EQ, l, r)); continue; }
                     let r = if self.sh(r.ty()) == t::NEVER || l.ty() >= t::NPRIM && { let t = self.sh(l.ty()); if mods(t) != 0 { self.der(t).0 >= CPTR } else { matches!(self.lk_any(t), Lt::FnPtr(_)) } } { self.coerce(r, l.ty()) } else { r };
                     if l.ty() & LOCAL != 0 && self.is_var(l.ty()) { let r = self.rv(r); self.hzv(l.v(), t0); l = self.open_op((t - k::EQEQ) as u8 + op::EQ, l, r); continue; }
                     self.must(l.ty(), r.ty());
@@ -3446,6 +3460,7 @@ impl<'g> Fx<'g> {
                     if PREC[(self.t() & 63) as usize] == 3 { self.err("comparison operators cannot be chained"); }
                 }
                 _ => {
+                    let at = self.p - 1;
                     l = self.rv(l);
                     if let M(..) = l.v() { l = self.known(l); }
                     self.learn(l.ty());
@@ -3459,7 +3474,7 @@ impl<'g> Fx<'g> {
                     let r = self.rv(r);
                     if DR && own { self.land(m0); }
                     self.st = st;
-                    l = if own || self.on() && !self.prim(r.ty()) { self.over_bin(t, l, r, t0) } else { self.arith(t, l, r, t0) };
+                    l = if own || self.on() && !self.prim(r.ty()) { self.over_bin((t, at), l, r, t0) } else { self.arith(t, l, r, t0) };
                 }
             }
         }
@@ -3718,7 +3733,7 @@ impl<'g> Fx<'g> {
                     else if t & 63 == k::IDENT { let at = self.p - 1; self.targs.clear(); if self.t() == k::PATH && self.at_lt(1) { self.p += 1; let n = self.binds.len(); self.targs = self.targ_list(); if self.binds.len() != n { self.err("associated item constraints are not allowed here"); } } if self.t() & 63 == k::LP { self.st = at; if want != NONE { self.expect_call(want); } e = self.method(e, t >> 6); self.mwant = NONE; } else { if DR { self.d.extm = ext && self.only_fields(self.p); } e = self.field(e, t >> 6, false); if DR { self.d.extm = false; } } }
                     else if t & 63 == k::FLOAT { if DR { self.d.extm = ext && self.only_fields(self.p); } e = self.two_fields(e, t >> 6); if DR { self.d.extm = false; } }
                     else if t == kw(s::AWAIT) { e = self.suspend(e); }
-                    else { self.p -= 1; self.err("expected field or method name"); }
+                    else { self.p -= 1; self.no_member(e.ty()); }
                     if !self.is_place(e) { self.begin(e); }
                 }
                 k::LB => { if self.p == self.stop { return e; } if self.bk.on { self.jot_type(e); } if DR { self.d.extm = ext && self.only_fields(self.p); } e = self.index(e, st); }
@@ -5045,7 +5060,7 @@ impl<'g> Fx<'g> {
                     let mut d = self.rdst;
                     if self.dr && self.clash(d, 0) { d = ND; }
                     let ns = std::mem::replace(&mut self.nostruct, false);
-                    let e = if self.at_end() { Self::unit() } else { self.expr(rt, d) };
+                    let e = if self.at_end() || self.t() == k::DOT { Self::unit() } else { self.expr(rt, d) };
                     self.nostruct = ns;
                     self.ret_(e);
                     self.div = true;
@@ -5054,14 +5069,14 @@ impl<'g> Fx<'g> {
                 s::BREAK | s::CONTINUE => {
                     self.p += 1;
                     let i = if self.t() & 63 == k::LIFE { self.p += 1; self.label_at(self.p - 1) } else { let i = self.cx.iter().rposition(|c| c.label < TRYBIKE); if i.is_some_and(|i| self.cx[i].cond) { fail(tk, "`break` or `continue` with no label in the condition of a `while` loop"); } i };
-                    let Some(i) = i else { fail(tk, if self.coro.out != NONE { "`break` or `continue` inside `async` block" } else { "break or continue outside of a loop" }) };
+                    let Some(i) = i else { if self.g.tok(self.p - 1) & 63 == k::LIFE { fail(self.p - 1, format!("use of undeclared label `'{}`", self.g.name(self.g.tok(self.p - 1) >> 6))); } fail(tk, if self.coro.out != NONE { "`break` or `continue` inside `async` block" } else { "break or continue outside of a loop" }) };
                     if self.cx[i].cont == NONE && (t == kw(s::CONTINUE) || self.g.tok(self.p - 1) & 63 != k::LIFE) { fail(tk, if t == kw(s::CONTINUE) && self.g.tok(self.p - 1) & 63 == k::LIFE { "`continue` pointing to a labeled block" } else { "unlabeled `break` or `continue` inside of a labeled block" }); }
                     if t == kw(s::CONTINUE) { let m = self.cx[i].due; self.exit_to(m); let c = self.cx[i].cont; self.jmp(c); self.div = true; return Self::never(); }
                     self.break_(i, false);
                     Self::never()
                 }
                 s::UNDERSCORE if self.peek(1) == k::EQ => self.destructure(tk, tk + 1),
-                _ => self.err("expected expression"),
+                _ => self.no_expr(),
             },
             k::DOT2 | k::DOT2EQ if self.on() => self.range_val(None, want),
             k::HASH => { let (q, r) = crate::collect::attrs(self.g, self.p); if self.g.tok(q) & 63 != k::LC && self.gone != self.p { self.g.needs(self.p, crate::mac::EXPRA); } if r & crate::collect::OFF != 0 { if self.elem1 == self.p { self.none = true; self.p = self.g.stmt_end(q); return Self::never(); } if self.gone != self.p { self.err("removing an expression is not supported in this position"); } self.p = self.g.stmt_end(q); return Self::unit(); } self.p = q; if self.dr { self.unary::<true>(want, dst) } else { self.unary::<false>(want, dst) } }
@@ -5384,8 +5399,8 @@ impl<'g> Fx<'g> {
             }
             let t = self.t();
             let fs = self.g.fields.slice(fields as usize, n as usize);
-            let i = if t & 63 == k::INT && kind == 1 { (t >> 6).min(n) } else if t & 63 == k::IDENT && kind == 0 { if guess < n && fs[guess as usize].name == t >> 6 { guess } else { fs.iter().position(|f| f.name == t >> 6).map_or(n, |x| x as u32) } } else { self.err("expected field name") };
-            if i >= n { self.err(format!("no such field on `{}`", self.g.tyname(ty))); }
+            let i = if t & 63 == k::INT && kind == 1 { (t >> 6).min(n) } else if t & 63 == k::IDENT && kind == 0 { if guess < n && fs[guess as usize].name == t >> 6 { guess } else { fs.iter().position(|f| f.name == t >> 6).map_or(n, |x| x as u32) } } else { self.no_field(ty) };
+            if i >= n { self.no_field(ty); }
             if i < 128 { if seen >> i & 1 != 0 { self.err("field specified more than once"); } seen |= 1 << i; }
             guess = i + 1;
             cnt += 1;
@@ -6746,7 +6761,7 @@ impl<'g> Fx<'g> {
                 self.p += 1;
                 let sym = t >> 6;
                 if t == k::PATH {} else if self.t() != k::PATH {
-                    if !self.psc.is_empty() { if let Some(x) = self.psc.iter().rev().find(|x| x.0 == sym).filter(|x| x.2 == 0 || !matches!(dk(self.first(self.module, sym, 0)), d::TYPE | d::ALIAS)) { if x.2 != 0 { if self.argat != start || !matches!(self.t(), k::COMMA | k::GT | k::SHR) { fail(start, format!("expected type, found const parameter `{}`", self.g.name(sym))); } self.cargs = true; } return x.1; } }
+                    if !self.psc.is_empty() { if let Some(x) = self.psc.iter().rev().find(|x| x.0 == sym).filter(|x| x.2 == 0 || !matches!(dk(self.first(self.module, sym, 0)), d::TYPE | d::ALIAS)) { if x.2 != 0 { if self.argat != start || !matches!(self.t(), k::COMMA | k::GT | k::SHR) { fail(start, format!("cannot find type `{}` in this scope: it is a const parameter", self.g.name(sym))); } self.cargs = true; } return x.1; } }
                     if sym == s::SELFTY && self.self_ty != NONE { return self.self_ty; }
                     if sym != s::SELFTY && !self.at_lt(0) {
                         let m = if start >= self.sited { self.g.near(start, if self.home == NONE { self.module } else { self.home }, sym) } else { self.module };

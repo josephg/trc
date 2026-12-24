@@ -998,7 +998,7 @@ pub fn each_field(g: &G, a: &crate::glob::Adt, ty: bool, mut f: impl FnMut(&crat
     let mut at = 0;
     let l = g.fields.slice(a.f0 as usize, a.nf as usize);
     let Err(mut e) = crate::glob::guard(|| for x in l { f(x); at += 1; }) else { return };
-    if e.tok == a.tok - 1 { let x = field_at(g, a, at); e.tok = if ty { x.1 } else { x.0 }; }
+    if e.tok == a.tok - 1 || e.tok == a.tok { let x = field_at(g, a, at); e.tok = if ty { x.1 } else { x.0 }; }
     std::panic::resume_unwind(Box::new(e))
 }
 

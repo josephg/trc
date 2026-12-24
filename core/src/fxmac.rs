@@ -111,7 +111,7 @@ impl<'g> Fx<'g> {
     #[cold]
     pub(super) fn path_in(&mut self, q: u32) -> P {
         self.p = q;
-        if self.t() & 63 != k::NTO || self.nt_kind() != fr::PATH { self.err("expected expression"); }
+        if self.t() & 63 != k::NTO || self.nt_kind() != fr::PATH { self.no_expr(); }
         let end = q + (self.t() >> 6);
         self.p += 1;
         let r = self.path();
@@ -131,7 +131,7 @@ impl<'g> Fx<'g> {
             if matches!(self.nt_kind(), fr::EXPR | fr::EXPR21 | fr::LITERAL | fr::BLOCK) { return self.inside(|s| s.expr(want, dst)); } self.err("expected expression, found a matched fragment");
         }
         if t == odd::TRAP { return self.trap(); }
-        if t & 63 != k::MACID && !(t == k::PATH && self.at_mac_path()) { self.err("expected expression"); }
+        if t & 63 != k::MACID && !(t == k::PATH && self.at_mac_path()) { self.no_expr(); }
         self.mac_path(want, dst)
     }
     /// The same for a path to a macro at the cursor.
@@ -142,7 +142,7 @@ impl<'g> Fx<'g> {
         let t = self.t();
         if t & 63 == k::NTO { if matches!(self.nt_kind(), fr::TY | fr::PATH) { return self.inside(|s| s.ty_unsized()); } self.err("expected type, found a matched fragment"); }
         if t == odd::TRAP && self.g.tok(self.p + 1) >> 6 == 8 { return self.pattern_type(); }
-        if t & 63 != k::MACID && !self.at_mac_path() { self.err("expected type"); }
+        if t & 63 != k::MACID && !self.at_mac_path() { self.no_type(); }
         self.no_include("type");
         self.within("type", |s| s.ty_unsized())
     }

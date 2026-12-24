@@ -1,0 +1,85 @@
+//! What is wrong where no expression, type, pattern or item begins: programs that are not Rust, or not stable Rust, get here by a few known ways.
+use super::*;
+
+/// Is it no part of a path without arguments?
+fn not_path(t: u32) -> bool { t != k::PATH && !matches!(t & 63, k::IDENT | k::KW) }
+impl Fx<'_> {
+    /// `yes` if the program may use the feature, which we do not have, else that it is experimental.
+    fn gate(&self, feature: &str, what: &str) -> ! {
+        if self.g.feature(feature) { self.err(format!("unsupported: {what}")) }
+        self.err(format!("{what} is experimental, see the feature `{feature}`"))
+    }
+    /// The text of the tokens `a..b`, names and `::` only.
+    pub(super) fn path_text(&self, a: u32, b: u32) -> String {
+        if (a..b).any(|q| not_path(self.g.tok(q))) { return "<..>::..".into(); }
+        (a..b).map(|q| if self.g.tok(q) == k::PATH { "::" } else { self.g.name(self.g.tok(q) >> 6) }).collect()
+    }
+    /// No expression begins at the cursor.
+    #[cold]
+    pub(super) fn no_expr(&self) -> ! {
+        let next = self.peek(1);
+        let bar = |t: u32| t == k::OR || t == k::OROR;
+        match self.t() {
+            t if t == kw(s::UNDERSCORE) => self.err("the placeholder `_` is not a value: it is allowed on the left of an assignment, and for types and lengths that a body tells"),
+            t if [s::SUPER, s::CRATE, s::SELFTY].iter().any(|x| t == kw(*x)) => self.err(format!("cannot find a value, unit struct or constant `{}` in this scope", self.g.name(t >> 6))),
+            t if t == kw(s::BECOME) => self.gate("explicit_tail_calls", "`become`"),
+            t if t == kw(s::DO) && next & 63 == k::IDENT && self.g.name(next >> 6) == "yeet" => self.gate("yeet_expr", "`do yeet`"),
+            t if t == kw(s::USE) && (bar(next) || next == kw(s::MOVE)) => self.gate("ergonomic_clones", "a `use` closure"),
+            t if t == kw(s::STATIC) && (bar(next) || next == kw(s::MOVE)) => self.err("closures cannot be static"),
+            _ => self.err("expected expression"),
+        }
+    }
+    /// No type begins at the cursor.
+    #[cold]
+    pub(super) fn no_type(&self) -> ! {
+        let t = self.t() & 63;
+        if self.p > 0 && self.g.tok(self.p - 1) == k::EQ && matches!(t, k::INT | k::INTBIG | k::CHAR | k::BYTE | k::STR | k::MINUS | k::LC) { self.err("a value for an associated constant in a bound is experimental, and the design is incomplete"); }
+        if t == k::HASH { self.gate("where_clause_attrs", "an attribute in a `where` clause"); }
+        self.err("expected type")
+    }
+    /// What the path from `q` to the cursor names is no value of a pattern.
+    #[cold]
+    pub(super) fn unknown_pat(&self, q: u32) -> ! {
+        let name = self.path_text(q, self.p);
+        fail(q, match self.t() & 63 {
+            k::LP => format!("cannot find tuple struct or tuple variant `{name}`"),
+            k::LC => format!("cannot find struct, variant or union type `{name}`"),
+            _ => format!("cannot find constant, unit struct or unit variant `{name}` for this pattern"),
+        })
+    }
+    /// The path from `q` to the cursor names something else than a pattern needs.
+    #[cold]
+    pub(super) fn not_pat(&self, q: u32) -> ! { fail(q, format!("`{}` is not a struct, a variant or a constant, which a pattern needs here", self.path_text(q, self.p))) }
+    /// The token at the cursor names no field of `ty` in `S { name: .. }`.
+    #[cold]
+    pub(super) fn no_field(&self, ty: Ty) -> ! {
+        let t = self.t();
+        let name = match t & 63 { k::IDENT => self.g.name(t >> 6).to_string(), k::INT => (t >> 6).to_string(), k::INTBIG | k::FLOAT => "..".into(), _ => self.err("expected field name") };
+        self.err(format!("`{}` has no field named `{name}`", self.tn(ty)))
+    }
+    /// Neither a field nor a method is behind the `.` before the cursor.
+    #[cold]
+    pub(super) fn no_member(&self, ty: Ty) -> ! {
+        match self.t() {
+            t if t == kw(s::MATCH) => self.gate("postfix_match", "a postfix `match`"),
+            t if t == kw(s::USE) => self.gate("ergonomic_clones", "`.use`"),
+            t if t & 63 == k::INTBIG => self.err(format!("`{}` has no field with this number", self.tn(ty))),
+            _ => self.err("expected field or method name"),
+        }
+    }
+}
+
+/// No item begins at `q`.
+#[cold]
+pub fn no_item(g: &G, q: u32) -> ! {
+    let word = |q: u32, w: &str| matches!(g.tok(q) & 63, k::IDENT | k::KW) && g.name(g.tok(q) >> 6) == w;
+    let is_fn = |q: u32| g.tok(q) == kw(s::FN) || g.tok(q) == kw(s::UNSAFE);
+    let gated = |feature: &str, what: &str| if g.feature(feature) { format!("unsupported: {what}") } else { format!("{what} is experimental, see the feature `{feature}`") };
+    fail(q, match () {
+        _ if word(q, "async") && (is_fn(q + 1) || word(q + 1, "gen")) && g.edition_of(q) == "2015" => "`async fn` is not permitted in Rust 2015".to_string(),
+        _ if word(q, "gen") && is_fn(q + 1) || word(q, "async") && word(q + 1, "gen") => gated("gen_blocks", "a `gen fn`"),
+        _ if word(q, "reuse") && matches!(g.tok(q + 1) & 63, k::IDENT | k::KW | k::PATH | k::LT) => gated("fn_delegation", "`reuse`, the delegation to another fn,"),
+        _ if (q..q + 3).all(|q| g.tok(q) == k::MINUS) => gated("frontmatter", "a frontmatter"),
+        _ => "expected item".to_string(),
+    })
+}
