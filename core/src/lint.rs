@@ -471,8 +471,7 @@ fn bodies(g: &G, found: &mut Vec<(u32, u8, String)>) {
         if t == kw(s::SELF) && x & CHANGED == 0 && g.tok(q - 1) == kw(s::MUT) && g.tok(q - 2) & 63 != k::AND && g.tok(q - 2) & 63 != k::LIFE { found.push((q - 1, l::unused_mut, "variable does not need to be mutable".into())); }
         if t & 63 != k::IDENT { continue; }
         let n = g.name(t >> 6);
-        // Where attributes in macros reach is not sure enough.
-        if q < X0 && x & READ == 0 && !n.starts_with('_') { found.push((q, l::unused_variables, format!("unused variable: `{n}`"))); }
+        if x & READ == 0 && !n.starts_with('_') { found.push((q, l::unused_variables, format!("unused variable: `{n}`"))); }
         // The name of a field is not that of a variable.
         let field = matches!(g.tok(q - 1) & 63, k::LC | k::COMMA) || matches!(g.tok(q - 1), x if x == kw(s::MUT) || x == kw(s::REF));
         let short = field && matches!(g.tok(q + 1) & 63, k::COMMA | k::RC) && short(g, q);
