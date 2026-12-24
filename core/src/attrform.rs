@@ -45,12 +45,14 @@ pub fn check(g: &G, p: u32, end: u32, n: &str, variant: bool) {
     if list && n == "deprecated" { if let Some(q) = (p + 2..end).find(|q| g.tok(*q) & 63 == k::MACID && g.tok(*q - 1) == k::EQ) { return refuse(g, end, q, "expected a literal here, found a macro call"); } }
     if (p + 1..end).any(|q| matches!(g.tok(q) & 63, k::NTO | k::MACID)) { return literal(g, p, end); }
     literal(g, p, end);
-    if list && (p + 2..end - 1).any(|q| g.tok(q) & 63 == k::STR && g.tok(q + 1) & 63 == k::IDENT) { return refuse(g, end, p, "attribute items not separated with `,`"); }
+    if list && (p + 2..end - 1).any(|q| g.tok(q) & 63 == k::STR && g.tok(q + 1) & 63 == k::IDENT) { let q = (p + 2..end).find(|q| g.tok(*q) & 63 == k::STR && g.tok(*q + 1) & 63 == k::IDENT).unwrap(); return refuse(g, end, q, "attribute items not separated with `,`"); }
     let bad = || malformed(g, p, end);
     let at = |l: u32| placed(g, p, end, l);
     let place = place(g, p, end);
     match n {
         "deprecated" => { twice(g, p, end, n); if list { for q in p + 2..end { if word(g, q) == "suggestion" && !g.writes("deprecated_suggestion") { refuse(g, end, q, "suggestions on deprecated items are unstable"); } } } }
+        "alloc_error_handler" => if g.feature(n) && !oom_handler(g, end) { fail(end + 2, "mismatched types: a function with `#[alloc_error_handler]` must be a `fn(Layout) -> !`"); },
+        "cfg_accessible" => if g.feature(n) { accessible(g, p, end); },
         "coverage" => {
             if !list || !matches!(word(g, p + 2), "on" | "off") || !(p + 4 == end || p + 5 == end && g.tok(p + 3) == k::COMMA) { return bad(); }
             twice(g, p, end, n); at(FNS | MODULE | IMPL);
@@ -80,7 +82,7 @@ pub fn check(g: &G, p: u32, end: u32, n: &str, variant: bool) {
                 Some(l) => lang(g, p, end, l),
             }
         },
-        "crate_name" => if is_str(g, p + 2) && g.tok(p + 1) == k::EQ { if text(g, p + 2).is_empty() && on_top(g, p) { fail(p, "crate name must not be empty"); } in_cfg(g, p, n); },
+        "crate_name" => if is_str(g, p + 2) && g.tok(p + 1) == k::EQ { if on_top(g, p) { let s = text(g, p + 2); let s = String::from_utf8_lossy(&s); if s.is_empty() { fail(p, "crate name must not be empty"); } if let Some(c) = s.chars().find(|c| !c.is_alphanumeric() && *c != '_') { fail(p + 2, format!("invalid character '{c}' in crate name: `{s}`")); } } in_cfg(g, p, n); },
         "crate_type" => in_cfg(g, p, n),
         "register_tool" | "register_attribute_tool" | "register_lint_tool" => {
             if place != 32 { return refuse(g, end, p, "crate-level attribute should be an inner attribute: add an exclamation mark: `#![register_tool]`"); }
@@ -424,8 +426,31 @@ fn handler(g: &G, p: u32, end: u32, f: u32) {
     if x.nparams == 0 && coreless(g) { fail(x.sig, "requires `panic_info` lang_item"); }
     let info = |t: Ty| mods(t) != 0 && matches!(g.deref(t), (REF, i) if g.adt(i).is_some_and(|a| g.name(a.name) == "PanicInfo" && a.ty < g.base.tys));
     if x.nparams != 1 || !info(g.tylist[x.params as usize]) || x.ret != t::NEVER || x.cabi || (x.sig..x.sig + (g.tok(x.sig) >> 6)).any(|q| g.tok(q) & 63 == k::LIFE && g.name(g.tok(q) >> 6).ends_with("static")) { fail(x.sig, "`#[panic_handler]` function has wrong type"); }
-    if beside(g, p, end, |q| { let q = if g.tok(q) == kw(s::UNSAFE) { q + 2 } else { q }; matches!(word(g, q), "no_mangle" | "export_name") }) { fail(x.sig, "`#[no_mangle]` and `#[export_name]` cannot be used on internal language items"); }
+    let mangled = std::cell::Cell::new(0);
+    beside(g, p, end, |q| { let q = if g.tok(q) == kw(s::UNSAFE) { q + 2 } else { q }; if matches!(word(g, q), "no_mangle" | "export_name") { mangled.set(q); } false });
+    if mangled.get() != 0 { fail(mangled.get(), "`#[no_mangle]` and `#[export_name]` cannot be used on internal language items"); }
     if !g.feat(crate::mac::NOSTD) || g.feat(crate::mac::WITHSTD) || g.exports.lock().unwrap().iter().any(|e| e.0 != f && e.0 & OWN == 0 && e.1 == HANDLER && (g.unseen.std == NONE || g.crate_of(g.fns[e.0 as usize].module) != g.unseen.std)) { fail(p, "found duplicate lang item `panic_impl`"); }
+}
+/// Has the fn behind the attribute that ends at `end` the form of a handler of failed allocations? What is no fn is told elsewhere.
+#[cold]
+fn oom_handler(g: &G, end: u32) -> bool {
+    if g.tok(end + 1) != kw(s::FN) || g.tok(end + 3) & 63 != k::LP { return true; }
+    let (open, close) = (end + 3, end + 3 + (g.tok(end + 3) >> 6));
+    let params = (open + 1..close).filter(|q| g.tok(*q) == k::COLON).count();
+    params == 1 && !(open..close).any(|q| g.tok(q) == k::AND) && g.tok(close + 1) == k::ARROW && g.tok(close + 2) == k::BANG
+}
+/// The form of `cfg_accessible(path)`.
+#[cold]
+fn accessible(g: &G, p: u32, end: u32) {
+    if g.tok(p + 1) & 63 != k::LP { fail(p, "malformed `cfg_accessible` attribute input"); }
+    let what = match () {
+        _ if p + 3 == end => "is not specified",
+        _ if (p + 2..end - 1).any(|q| g.tok(q) == k::COMMA) => "is given more than once",
+        _ if matches!(g.tok(p + 2) & 63, k::STR | k::INT) => "cannot be a literal",
+        _ if (p + 2..end - 1).any(|q| g.tok(q) == k::EQ || g.tok(q) & 63 == k::LP) => "cannot accept arguments",
+        _ => return,
+    };
+    fail(p, format!("`cfg_accessible` path {what}"))
 }
 /// `rustc_must_implement_one_of(a, b)` of a trait: an impl must have one of these fns.
 fn one_of(g: &G, p: u32, end: u32) {

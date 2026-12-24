@@ -129,6 +129,7 @@ impl Fx<'_> {
                 // The second reading uses the pointer: closures must capture it.
                 if self.incl && a.1 < ARGT && self.may_open(ty) { let z = self.imm(0); self.e2(op::GE, t::USIZE, a.0, z); }
                 self.hz(a.0, a.1);
+                if self.g.bigs.load(std::sync::atomic::Ordering::Relaxed) && self.conc(ty) && !self.g.hasj(ty) { let at = self.p - 1; crate::glob::moved(0, || at, || self.g.layout(ty)); }
                 let what = if fun.intr == intr::SIZE_VAL { intr::SIZE } else { intr::ALIGN } as u32;
                 let el = if mods(ty) != 0 { NONE } else { match self.lk(ty) { Lt::Slice(e) => self.sh(e), Lt::Link(t::STR) => t::U8, _ => NONE } };
                 let size = self.raw(op::SIZEOF, 0, if el != NONE { el } else { ty }, what, 0);

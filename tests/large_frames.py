@@ -2,7 +2,8 @@
 """tests/large_frames.py COMPILER [ARGS..]: a stack that is used up by large frames ends the program at the page that guards its end.
 
 Such a frame could jump over that page into other memory, so each fn that makes one touches every page on the way down.
-rustc's std says "has overflowed its stack" for an access to that page only; one that goes past it is another fault."""
+rustc's std says "has overflowed its stack" for an access to that page only; one that goes past it is another fault.
+REMOTE=HOST: the programs run there by ssh, with a stack of 8 MB, one at a time (give `--target` too). The one file there is removed at the end."""
 import os
 import subprocess
 import sys
@@ -56,9 +57,29 @@ fn main() {
 """
 
 
+REMOTE = os.environ.get("REMOTE")
+FREEBSD = any("freebsd" in arg for arg in sys.argv)
+THERE = "derust-large-frames"
+
+
+def remote(command, **more):
+    return subprocess.run(["ssh", "-o", "BatchMode=yes", REMOTE, command], timeout=60, **more)
+
+
 def run(path, *args):
+    if REMOTE:
+        done = remote(f"ulimit -c 0; ulimit -s 8192; ulimit -t 10; nice -n 20 ./{THERE} {' '.join(args)}; exit $?", capture_output=True, text=True)
+        # The shell there says 128 and the number of the signal.
+        code = done.returncode
+        return 128 - code if code > 128 else code, done.stderr
     done = subprocess.run([path, *args], capture_output=True, text=True, timeout=60)
     return done.returncode, done.stderr
+
+
+def send(path):
+    if REMOTE:
+        with open(path, "rb") as f:
+            remote(f"cat > {THERE} && chmod 700 {THERE}", stdin=f, check=True)
 
 
 def check(path, what, thread):
@@ -66,7 +87,9 @@ def check(path, what, thread):
     code, err = run(path, what, thread, "1000000")
     name = "main" if thread == "main" else "deep"
     said = any(line.startswith(f"thread '{name}'") and line.endswith("has overflowed its stack") for line in err.split("\n"))
-    if code != -6 or not said:
+    # std has no such message on FreeBSD, also with rustc: there it is the plain signal.
+    good = code == -11 if FREEBSD else code == -6 and said
+    if not good:
         return f"{what} in {thread}: code {code}, {err.strip()[-200:]!r}"
     return None
 
@@ -80,11 +103,14 @@ def main():
             f.write(PROGRAM)
         for level in ["-Copt-level=0", "-Copt-level=3"]:
             subprocess.run([compiler, source, "-o", program, *args, level], check=True)
+            send(program)
             for what in ["page", "pages", "large", "wide", "passed"]:
                 bad += [check(program, what, thread) for thread in ["main", "spawned", "small"]]
                 if what != "large" and run(program, what, "spawned", "3")[0] != 0:
                     bad.append(f"{what}: does not run with enough stack")
             bad += [check(program, "once", thread) for thread in ["main", "spawned", "small"]]
+    if REMOTE:
+        remote(f"rm -f {THERE}", check=True)
     bad = [x for x in bad if x]
     for x in bad:
         print("FAIL", x)

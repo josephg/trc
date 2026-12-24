@@ -684,6 +684,7 @@ impl Fx<'_> {
                 if !self.eat(k::COMMA) && !matches!(self.t(), k::OR | k::OROR) { self.err("expected `,` or `|`"); }
             }
         }
+        let block = self.t() == k::ARROW;
         let ret = if self.eat(k::ARROW) { let t = self.ty(); if self.t() & 63 != k::LC { self.err("expected `{`"); } if let Some(e) = eret { if (t | self.norm(e, true)) & LOCAL != 0 { self.unify(t, e); } } t } else { eret.unwrap_or_else(|| self.newvar(false)) };
         let ptys = tys.clone();
         let out = ret;
@@ -707,7 +708,8 @@ impl Fx<'_> {
             let d = s.rdst;
             s.d.tail = s.due() as u32; s.term(NONE);
             s.kctx = konst;
-            s.expr(ret, d)
+            // `|| -> T { .. }()` is a call of the closure.
+            if block { s.block(ret, d) } else { s.expr(ret, d) }
         });
         if asy { self.paired(e.ty(), ret); }
         e

@@ -1130,6 +1130,17 @@ pub fn name_at(g: &G, a: &crate::glob::Adt) -> u32 {
     while g.tok(q) != tok(k::IDENT, a.name) || !(g.tok(q - 1) == kw(s::STRUCT) || g.tok(q - 1) == kw(s::ENUM) || g.tok(q - 1) & 63 == k::IDENT && g.name(g.tok(q - 1) >> 6) == "union") { q -= 1; if q == 0 || g.tok(q) & 63 == k::EOF { return a.tok - 1; } }
     q
 }
+/// Where variant `i` of `a` is, counted without those that are cut out.
+#[cold]
+pub fn variant_at(g: &G, a: &crate::glob::Adt, i: u32) -> u32 {
+    let (mut p, end, mut left) = (a.tok + 1, a.tok + 1 + (g.tok(a.tok) >> 6), i);
+    while p < end {
+        let (x, r) = crate::collect::variant_attrs(g, p);
+        if r & OFF == 0 { if left == 0 { return x; } left -= 1; }
+        p = g.skip_variant(x);
+    }
+    a.tok - 1
+}
 /// Where field `i` of type `a` is, counted over all variants, and where its type is.
 #[cold]
 pub fn field_at(g: &G, a: &crate::glob::Adt, i: u32) -> (u32, u32) {
