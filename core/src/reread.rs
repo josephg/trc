@@ -79,6 +79,7 @@ enum V {
 const NIL: V = V::Val(NONE);
 
 /// What a pattern binds.
+#[derive(Clone, Copy)]
 struct Bound {
     tk: u32,
     from: u32,
@@ -107,6 +108,8 @@ pub struct Reader<'a, 'g> {
     dead: bool,
     loops: Vec<Loop>,
     graphs: u32,
+    /// Where the value of the pattern that is read is written.
+    on: u32,
     /// The first `|` of the `||` here was that at the end of the parameters around.
     half: u32,
     pub done: Vec<Graph>,
@@ -119,7 +122,7 @@ impl<'a, 'g> Reader<'a, 'g> {
         let mut notes = std::mem::take(&mut fx.bk.l);
         notes.sort_by_key(|n| (n.tk, n.k));
         let g = fx.g;
-        let mut r = Reader { fx, g, p: 0, ns: false, notes, nodes: vec![], vars: HashMap::new(), gr: Graph::default(), cur: 0, dead: false, loops: vec![], graphs: 0, half: NONE, done: vec![], why: (0, ""), gaps: vec![] };
+        let mut r = Reader { fx, g, p: 0, ns: false, notes, nodes: vec![], vars: HashMap::new(), gr: Graph::default(), cur: 0, dead: false, loops: vec![], graphs: 0, on: 0, half: NONE, done: vec![], why: (0, ""), gaps: vec![] };
         r.gr.blocks.push(Block { start: 0, end: NONE, seen: true });
         r
     }
@@ -133,7 +136,10 @@ impl<'a, 'g> Reader<'a, 'g> {
         Ok(())
     }
     /// Gives back the buffer of the notes.
-    pub fn end(self) { self.fx.bk.l = self.notes; }
+    pub fn end(self) {
+        self.fx.bk.l = self.notes;
+        self.fx.bk.clear();
+    }
 
     // ------------------------------------------------------------ tokens and notes
     fn t(&self) -> u32 { self.g.tok(self.p) }
@@ -295,8 +301,21 @@ impl<'a, 'g> Reader<'a, 'g> {
         self.join(n);
     }
     fn push(&mut self, tk: u32, what: Do, node: u32) { if !self.dead { self.gr.sts.push(St { tk, what, node, clo: false }); } }
+    /// If `n` is in a union, that: what moves out of a field, or is put there, counts for all of it.
+    fn union_of(&self, n: u32) -> u32 {
+        let (mut i, mut r) = (n, n);
+        while self.nodes[i as usize].par != NONE {
+            let (up, field) = (self.nodes[i as usize].par, matches!(self.nodes[i as usize].el, El::Field(_)));
+            let ty = self.ty(up);
+            if field && ty != NONE && mods(ty) == 0 && self.g.adt(ty).is_some_and(|a| a.kind != 3 && a.repr & crate::attr::UNION != 0) { r = up; }
+            if self.nodes[i as usize].el == El::Deref { break; }
+            i = up;
+        }
+        r
+    }
     /// Place `n` is used. If a call of `deref` or `index` leads there, what is used is what that borrows.
     fn act(&mut self, tk: u32, what: Do, n: u32) {
+        let n = self.union_of(n);
         let (mut i, mut over) = (n, NONE);
         while i != NONE {
             if self.nodes[i as usize].el == El::Over { over = i; }
@@ -311,6 +330,11 @@ impl<'a, 'g> Reader<'a, 'g> {
     fn take(&mut self, v: V, sure: bool) {
         let V::Place(n, tk) = v else { return };
         let ty = self.ty(n);
+        if ty == t::NEVER {
+            self.act(tk, Do::Copy, n);
+            self.dead = true;
+            return;
+        }
         if !sure && self.mutref(ty) {
             let t = self.g.deref(ty).1;
             let n = self.child(n, El::Deref, t);
@@ -420,6 +444,12 @@ impl<'a, 'g> Reader<'a, 'g> {
         Ok(())
     }
     fn binary(&mut self, min: u8) -> R<V> {
+        if min == 1 && self.group().is_some_and(|q| matches!(self.g.tok(q), k::ANDAND | k::OROR)) {
+            let no = self.label();
+            self.cond(no)?;
+            self.join(no);
+            return Ok(NIL);
+        }
         let mut l = self.unary()?;
         loop {
             let t = self.t();
@@ -435,12 +465,10 @@ impl<'a, 'g> Reader<'a, 'g> {
             self.p += 1;
             match pr {
                 1 | 2 => {
-                    self.take(l, false);
-                    let out = self.label();
-                    self.fork(out);
-                    let r = self.binary(pr + 1)?;
-                    self.take(r, false);
-                    self.join(out);
+                    self.p -= 1;
+                    let no = self.label();
+                    self.cond_on(Some(l), no)?;
+                    self.join(no);
                 }
                 3 => {
                     // `~~5`, see `mac::PRELUDE`.
@@ -534,6 +562,8 @@ impl<'a, 'g> Reader<'a, 'g> {
                 _ => {
                     self.p += 1;
                     self.take(v, true);
+                    let out = self.loops.iter().rev().find(|x| x.label == TRY).map(|x| x.brk);
+                    if let Some(l) = out { self.fork(l); }
                     NIL
                 }
             };
@@ -734,6 +764,15 @@ impl<'a, 'g> Reader<'a, 'g> {
                 self.p = self.close_of(self.p + 1) + 1;
                 Ok(NIL)
             }
+            s::TRY if next & 63 == k::LC => {
+                self.p += 1;
+                let brk = self.label();
+                self.loops.push(Loop { label: TRY, brk, cont: NONE });
+                self.block()?;
+                self.loops.pop();
+                self.join(brk);
+                Ok(NIL)
+            }
             s::MOVE | s::CONST | s::ASYNC | s::STATIC => self.closure(),
             s::RETURN => {
                 self.p += 1;
@@ -928,13 +967,25 @@ impl<'a, 'g> Reader<'a, 'g> {
     // ------------------------------------------------------------ branches
     /// Does the operand that ends before `q` end the condition or a part of it?
     fn ends_part(&self, q: u32) -> bool { matches!(self.g.tok(q) & 63, k::ANDAND | k::OROR | k::LC | k::RP | k::NTC | k::FATARROW) }
+    /// If a condition in brackets starts at the cursor, maybe behind a `!`: where it ends.
+    fn group(&self) -> Option<u32> {
+        let q = self.p + (self.t() == k::BANG) as u32;
+        let u = self.g.tok(q);
+        let group = u & 63 == k::LP || u & 63 == k::NTO && matches!(self.g.tok(self.close_of(q)) >> 6, fr::EXPR | fr::EXPR21);
+        (group && u >> 6 > 1).then(|| self.close_of(q) + 1)
+    }
     /// A condition; goes to `no` if it does not hold.
-    fn cond(&mut self, no: u32) -> R<()> {
+    fn cond(&mut self, no: u32) -> R<()> { self.cond_on(None, no) }
+    /// The same if its first part was read already.
+    fn cond_on(&mut self, mut first: Option<V>, no: u32) -> R<()> {
         let ok = self.label();
         loop {
             let next = self.label();
             loop {
-                self.part(next)?;
+                if let Some(v) = first.take() {
+                    self.take(v, false);
+                    self.fork(next);
+                } else { self.part(next)?; }
                 if !self.eat(k::ANDAND) { break; }
             }
             if !self.eat(k::OROR) {
@@ -957,12 +1008,9 @@ impl<'a, 'g> Reader<'a, 'g> {
             return self.let_cond(no);
         }
         let not = t == k::BANG;
-        let q = self.p + not as u32;
-        let u = self.g.tok(q);
-        let group = u & 63 == k::LP || u & 63 == k::NTO && matches!(self.g.tok(self.close_of(q)) >> 6, fr::EXPR | fr::EXPR21);
-        if group && u >> 6 > 1 && self.ends_part(self.close_of(q) + 1) {
-            let end = self.close_of(q);
-            self.p = q + 1;
+        if let Some(q) = self.group().filter(|q| self.ends_part(*q)) {
+            let end = q - 1;
+            self.p += 1 + not as u32;
             if not {
                 let yes = self.label();
                 self.free(|s| s.cond(yes))?;
@@ -1235,6 +1283,7 @@ impl<'a, 'g> Reader<'a, 'g> {
     fn pattern(&mut self, v: V, l: &mut Vec<Bound>) -> R<()> {
         // Where a name is written matters, but of a value that is moved whole it is that of the value.
         let n = match v { V::Place(n, _) => n, _ => NONE };
+        if let V::Place(_, tk) = v { self.on = tk; }
         let first = l.len();
         self.alts(n, l)?;
         if let V::Place(n, tk) = v { for b in &mut l[first..] { if b.from == n && b.mode == 0 { b.tk = tk; } } }
@@ -1268,7 +1317,8 @@ impl<'a, 'g> Reader<'a, 'g> {
         }
         n
     }
-    fn look(&mut self, n: u32, what: Do) { if n != NONE { self.act(self.p, what, n); } }
+    /// The value is tested: that is said of where it is written.
+    fn look(&mut self, n: u32, what: Do) { if n != NONE { self.act(self.on, what, n); } }
     fn sub(&mut self, n: u32, el: El, ty: Ty) -> u32 { if n == NONE { NONE } else { self.child(n, el, ty) } }
     fn pat(&mut self, n: u32, l: &mut Vec<Bound>) -> R<()> {
         let t = self.t();
@@ -1331,8 +1381,9 @@ impl<'a, 'g> Reader<'a, 'g> {
         let var = self.var(tk, id);
         // One that is bound through a reference stands behind it.
         let from = if mode == 0 || n == NONE { n } else { self.walk_to(n, self.full(first.a)) };
-        l.push(Bound { tk, from, mode, ty: self.full(first.a), var });
+        // What is within is bound first.
         if self.eat(k::AT) { self.pat(n, l)?; }
+        l.push(Bound { tk, from, mode, ty: self.full(first.a), var });
         Ok(())
     }
     /// Of type `r`, a reference, is the one to `n` or to what is behind it.
@@ -1390,6 +1441,8 @@ impl<'a, 'g> Reader<'a, 'g> {
         let end = self.close_of(self.p);
         self.p += 1;
         let n = self.strip(n);
+        // Elements of an array are counted from the start.
+        let len = if n == NONE || self.ty(n) == NONE { None } else if let Tk::Array(_, m) = self.g.tys[self.ty(n) as usize] { Some(m).filter(|m| *m < 1 << 16) } else { None };
         let mut i = 0;
         let mut back = false;
         while self.p < end {
@@ -1397,15 +1450,29 @@ impl<'a, 'g> Reader<'a, 'g> {
             if r != 0 {
                 self.p += r;
                 self.comma(end)?;
-                (i, back) = (self.fx_count(end), true);
+                i = self.fx_count(end);
+                if let Some(m) = len { i = m.saturating_sub(i); } else { back = true; }
                 continue;
             }
             let mut q = self.p;
             while self.g.tok(q) == kw(s::REF) || self.g.tok(q) == kw(s::MUT) { q += 1; }
             let run = self.g.tok(q + 1) == k::AT && self.g.tok(q + 2) == k::DOT2;
-            if run && self.rest_name(l, n)? {
+            if run {
+                let from = l.len();
+                self.rest_name(l, n)?;
                 self.comma(end)?;
-                (i, back) = (self.fx_count(end), true);
+                let left = self.fx_count(end);
+                let Some(m) = len else {
+                    (i, back) = (left, true);
+                    continue;
+                };
+                let b = l.pop().unwrap();
+                for j in i..m.saturating_sub(left) {
+                    let c = self.child(n, El::At(j << 1), NONE);
+                    l.push(Bound { from: c, ..b });
+                }
+                if l.len() == from { l.push(Bound { from: NONE, ..b }); }
+                i = m.saturating_sub(left);
                 continue;
             }
             let c = self.sub(n, El::At(i << 1 | back as u32), NONE);
@@ -1417,7 +1484,7 @@ impl<'a, 'g> Reader<'a, 'g> {
         Ok(())
     }
     /// `name @ ..`, maybe with `ref` or `mut`.
-    fn rest_name(&mut self, l: &mut Vec<Bound>, n: u32) -> R<bool> {
+    fn rest_name(&mut self, l: &mut Vec<Bound>, n: u32) -> R<()> {
         while self.t() == kw(s::REF) || self.t() == kw(s::MUT) { self.p += 1; }
         if self.note(self.p, BINDS).is_none() || self.g.tok(self.p + 1) != k::AT { return self.stop("a slice pattern"); }
         let c = self.sub(n, El::At(NONE), NONE);
@@ -1428,7 +1495,7 @@ impl<'a, 'g> Reader<'a, 'g> {
         let id = self.gr.id;
         let (ty, var) = (self.full(ty), self.var(tk, id));
         l.push(Bound { tk, from: c, mode, ty, var });
-        Ok(true)
+        Ok(())
     }
     /// `Path`, `Path(..)` or `Path { .. }` for a struct or variant.
     fn path_pat(&mut self, n: u32, x: Jot, l: &mut Vec<Bound>) -> R<()> {
@@ -1508,7 +1575,11 @@ impl<'a, 'g> Reader<'a, 'g> {
                     self.half = self.p;
                     break;
                 }
-                if self.kind() == k::HASH { return self.stop("an attribute of a parameter"); }
+                if self.kind() == k::HASH {
+                    let (q, r) = crate::collect::attrs(self.g, self.p);
+                    if r & crate::collect::OFF != 0 { return self.stop("a parameter that is cut out"); }
+                    self.p = q;
+                }
                 self.pat(NONE, &mut l)?;
                 if self.eat(k::COLON) { self.p = self.g.skip_ty(self.p); }
                 if !self.eat(k::COMMA) && self.t() != k::OR && self.t() != k::OROR { return self.stop("the parameters of a closure"); }
@@ -1564,5 +1635,7 @@ impl<'a, 'g> Reader<'a, 'g> {
         n
     }
 }
+/// `Loop::label` of a `try` block.
+const TRY: u32 = NONE - 1;
 /// `Bound::mode` of a `&mut` that is borrowed again.
 const MOVED_ON: u32 = 100;
