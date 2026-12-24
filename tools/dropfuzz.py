@@ -659,8 +659,9 @@ def same(a, x, y):
     wasm and with glibc; there `stdbuf` helps; with --unwind ours abort too."""
     # rustc ends a program at once if a drop panics on the way up; of a value of which something is moved out later we may drop the next field before that.
     if UNWIND: return x == y or x[0] == y[0] == -6 and y[1].startswith(x[1].rstrip(b' ')) and len(y[1]) - len(x[1]) < 100
-    want, got = (101 if x[0] in (-6, 134) else x[0]), y[0]
-    return want == got and (y[1].startswith(x[1]) if a.wasm and want == 101 else x[1] == y[1])
+    # With the real std ours end in the same way as rustc's, and lose something too.
+    want, got = (101 if x[0] in (-6, 134) else x[0]), 101 if a.wasm and y[0] == 134 else y[0]
+    return want == got and (y[1].startswith(x[1]) or y[0] == 134 and x[1].startswith(y[1]) and len(x[1]) - len(y[1]) < 1024 if a.wasm and want == 101 else x[1] == y[1])
 def setup(a):
     a.wasm = a.target.startswith('wasm'); a.run = ['wasmtime', 'run'] if a.wasm else []; a.ref = a.run or (['stdbuf', '-o0'] if sys.platform == 'linux' else []); a.t = ['--target', a.target] if a.target else []
 UNWIND = False; EVENT = None; OVER = False
