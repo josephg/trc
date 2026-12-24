@@ -637,3 +637,11 @@ time	commit	commit_time	branch	source	system	suite	options	files	tests	relevant	
 2026-12-24T18:16:41+11:00	ea4d598a73e8	2026-12-24T18:13:50+11:00	merge-next63	run	linux	ui	std-real,helpers,rules6,tests-1.100.1	20329	22404	18344	15440	84.17	480	15	0	657	311	-
 2026-12-24T18:18:00+11:00	de62b893796a	2026-12-24T18:09:08+11:00	valid9	run	linux	ui	std-real,helpers,rules6,tests-1.100.1	0	0	0	0	0.00	0	0	0	0	0	no-such-test
 2026-12-24T18:18:32+11:00	de62b893796a	2026-12-24T18:09:08+11:00	valid9	run	linux	ui	std-real,shim,helpers,rules6,tests-1.100.1	20329	22404	18344	15552	84.78	474	15	0	611	252	-
+2026-12-24T18:23:59+11:00	b299e7801d79	2026-12-24T18:23:59+11:00	main	baseline	-	ui-real	helpers,rules6	-	22404	18344	15440	84.17	480	15	0	657	311	-
+2026-12-24T18:26:37+11:00	ea4d598a73e8	2026-12-24T18:13:50+11:00	valid9	run	linux	ui	std-real,helpers,rules6,tests-1.100.1	0	0	0	0	0.00	0	0	0	0	0	no-such-test
+2026-12-24T18:27:03+11:00	ea4d598a73e8	2026-12-24T18:13:50+11:00	valid9	run	linux	ui	std-real,shim,helpers,rules6,tests-1.100.1	20329	22404	18344	15440	84.17	480	15	0	657	311	-
+2026-12-24T18:29:11+11:00	6a1f2a0a426d	2026-12-24T18:23:29+11:00	valid9	run	linux	ui	std-real,helpers,rules6,tests-1.100.1	0	0	0	0	0.00	0	0	0	0	0	no-such-test
+2026-12-24T18:29:41+11:00	6a1f2a0a426d	2026-12-24T18:23:29+11:00	places10	run	linux	ui	std-real,shim,helpers,rules6,tests-1.100.1	20329	22404	18344	15554	84.79	474	15	0	610	251	-
+2026-12-24T18:35:59+11:00	61943ac2b23f	2026-12-24T18:30:21+11:00	merge-next64	run	linux	ui	std-real,helpers,rules6,tests-1.100.1	20329	22404	18344	15554	84.79	474	15	0	610	251	-
+2026-12-24T18:39:31+11:00	a5f56d4b559f	2026-12-24T18:35:57+11:00	realnext	run	linux	ui	std-real,helpers,rules6,tests-1.100.1	20329	22404	18344	15594	85.01	466	15	0	601	248	-
+2026-12-24T18:40:08+11:00	61943ac2b23f	2026-12-24T18:30:21+11:00	realnext	run	linux	ui	std-real,helpers,rules6,tests-1.100.1	20329	22404	18344	15554	84.79	474	15	0	610	251	-
