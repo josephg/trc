@@ -45,7 +45,12 @@ fn casts() {
     let p: *const *mut i8 = v.as_ptr(); println!("{} {}", unsafe { (*p).is_null() }, v.len());
     let n = l[0] as _; let k: usize = n; println!("{}", k == l[0] as usize);
 }
+// `cfg!` with what a macro got; what is on the right of `&str ==` may be a `String` that an `if` or `format!` makes.
+macro_rules! has { ($($f:literal = $d:ident,)*) => { $(print!("{} {} ", cfg!(feature = $f), stringify!($d));)* } }
+macro_rules! os { ($o:expr) => { cfg!(target_os = $o) || cfg!(any(target_family = $o, target_os = $o)) } }
+fn texts(l: &str) -> bool { l == format!("a{}", 1) || *l == if l.len() > 1 { String::from("b2") } else { String::new() } || l == (match l { "c" => String::from("c"), _ => String::new() }) }
 fn main() {
+    has!("x" = Y, "z" = Q,); println!("{} {}", os!("windows"), os!("none")); println!("{} {} {} {}", texts("a1"), texts("b2"), texts("c"), texts("d"));
     branches(std::env::args().count() == 1); casts();
     repeat! { ($T); u8, u16: made!({ 2 }, $T); } println!();
     late_lets();
