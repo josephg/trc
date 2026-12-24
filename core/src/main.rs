@@ -1301,6 +1301,7 @@ fn trait_impl(g: &'static G, fx: &mut fx::Fx, im: &Impl) {
     // Not what is `where Self: Sized`, perhaps: see `Fx::check_impl`.
     let may = |mut q: u32| { while !matches!(g.tok(q) & 63, lex::k::SEMI | lex::k::LC | lex::k::EOF) { if g.tok(q) == lex::tok(lex::k::IDENT, s::SIZED) { return true; } q += 1; } false };
     if !im.neg && !spec {
+    if tr == DROP && items[..t.nf as usize].iter().all(|x| *x == 0) { fail(im.ty_tok, "not all trait items implemented, missing: `drop`"); }
     for i in 0..nc { let c = &g.consts[(t.c0 + i) as usize]; if items[(t.nf + i) as usize] == 0 && !has_init(g, c.tok) { fail(im.ty_tok, format!("not all trait items implemented, missing: `{}`", g.name(c.name))); } }
     for i in 0..t.nt { if items[(t.nf + t.nc + i) as usize] == 0 && g.atys[(t.t0 + i) as usize].name != s::IMPL && !may(g.atys[(t.t0 + i) as usize].tok) { fail(im.ty_tok, format!("not all trait items implemented, missing: `{}`", g.name(g.atys[(t.t0 + i) as usize].name))); } }
     for i in 0..t.nf { let f = &g.fns[(t.f0 + i) as usize]; if f.body == 0 && items[i as usize] == 0 && !may(f.sig) { fail(im.ty_tok, format!("not all trait items implemented, missing: `{}`", g.name(f.name))); } }

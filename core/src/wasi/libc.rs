@@ -29,9 +29,9 @@ mod __derust_c {
         fn path_link(fd: i32, look: i32, p: *const u8, n: usize, to: i32, q: *const u8, m: usize) -> i32; fn path_rename(fd: i32, p: *const u8, n: usize, to: i32, q: *const u8, m: usize) -> i32;
         fn path_symlink(p: *const u8, n: usize, fd: i32, q: *const u8, m: usize) -> i32; fn path_readlink(fd: i32, p: *const u8, n: usize, buf: *mut u8, len: usize, out: *mut usize) -> i32;
     }
-    #[no_mangle] static mut errno: i32 = 0;
-    #[no_mangle] static _CLOCK_REALTIME: u8 = 0;
-    #[no_mangle] static _CLOCK_MONOTONIC: u8 = 1;
+    #[unsafe(no_mangle)] static mut errno: i32 = 0;
+    #[unsafe(no_mangle)] static _CLOCK_REALTIME: u8 = 0;
+    #[unsafe(no_mangle)] static _CLOCK_MONOTONIC: u8 = 1;
     fn __errno_location() -> *mut i32 { unsafe { &mut errno } }
     /// The numbers of WASI's errors are those of this libc.
     fn __set(e: i32) -> i32 { unsafe { errno = e; } -1 }
@@ -47,7 +47,8 @@ mod __derust_c {
     fn puts(p: *const u8) -> i32 { unsafe { let mut i = 0; while *p.add(i) != 0 { putchar(*p.add(i) as i32); i += 1; } putchar(10) } }
     fn exit(c: i32) -> ! { __end(); unsafe { proc_exit(c) } }
     fn _exit(c: i32) -> ! { unsafe { proc_exit(c) } }
-    fn abort() -> ! { unsafe { __stop() } }
+    fn abort() -> ! { __end(); unsafe { __stop() } }
+    fn sched_yield() -> i32 { 0 }
 
     // There is one thread, and it does not end before the program does: no destructor of a key ever runs.
     static mut KEYS: [usize; 128] = [0; 128];

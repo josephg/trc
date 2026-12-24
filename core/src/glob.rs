@@ -1161,6 +1161,7 @@ impl G {
             intr::NAME => self.name_obj(t).1 as i64,
             intr::CONSTS => 0,
             intr::VARIANTS => self.adt(t).map_or(0, |a| if a.kind == 3 { a.nvariants as i64 } else { 0 }),
+            intr::OFLOW => 0,
             intr::UB => (self.ub && !crate::pre::quiet()) as i64,
             intr::LANES => self.lanes(t),
             intr::THIN => self.thin_end(t).is_some() as i64,
@@ -1542,10 +1543,18 @@ impl G {
     fn bind_rest(&self, l: &[Bound], b: &mut [Ty], env: &[Bound]) -> bool {
         while b.contains(&NONE) {
             let n = b.iter().filter(|x| **x == NONE).count();
-            for x in l { if x.tr & BIND != 0 { let (a, t) = self.pair(x.args); if !self.mentions(a, &|i| b[i as usize] == NONE) { let a = self.subst(a, b); let told = env.iter().filter(|e| e.tr == x.tr).map(|e| self.pair(e.args)).find(|e| e.0 == a); let Some(r) = told.map(|e| e.1).or_else(|| if (a & LOCAL) != 0 || self.hasp(a) { None } else { self.try_proj(x.tr & !BIND, a) }) else { return false }; if !self.mat(t, r, b) { return false; } } } }
+            for x in l { if x.tr & BIND != 0 { let (a, t) = self.pair(x.args); if !self.mentions(a, &|i| b[i as usize] == NONE) { let Some(r) = self.output_of(x.tr & !BIND, self.subst(a, b), env) else { return false }; if !self.mat(t, r, b) { return false; } } } }
             if n == b.iter().filter(|x| **x == NONE).count() { return false; }
         }
         true
+    }
+    /// The associated type `it` of `a`: what `env` tells or an impl. Of a type with parameters it may stay as it is.
+    fn output_of(&self, it: u32, a: Ty, env: &[Bound]) -> Option<Ty> {
+        let told = env.iter().filter(|e| e.tr == BIND | it).map(|e| self.pair(e.args)).find(|e| e.0 == a);
+        if let Some((_, t)) = told { return Some(t); }
+        if a & LOCAL != 0 { return None; }
+        if self.hasp(a) { return Some(self.told(self.intern(Tk::Proj(it, a)), env)); }
+        self.try_proj(it, a)
     }
     /// Is concrete type `t` an instance of `p`? Binds the parameters of `p` in `b`.
     fn mat(&self, p: Ty, t: Ty, b: &mut [Ty]) -> bool { self.matr(p, t, b, 0) }
@@ -1607,7 +1616,8 @@ impl G {
         let args = if self.hasj(args) { self.told(args, env) } else { args };
         if env.iter().any(|b| (b.tr, b.args) == (tr, args)) { return true; }
         if !self.hasp(args) { return self.holds(tr, args, depth); }
-        if depth > 32 || tr & BIND != 0 || tr > CLONE && tr <= FN { return false; }
+        if tr & BIND != 0 { let (a, t) = self.pair(args); return t & LOCAL == 0 && self.output_of(tr & !BIND, a, env) == Some(t); }
+        if depth > 32 || tr > CLONE && tr <= FN { return false; }
         if self.is_auto(tr) { let n = LEFT.with_borrow(|l| l.len()); return self.auto(tr, args, env, &|_| None, &mut vec![]) == 2 && n == LEFT.with_borrow(|l| l.len()); }
         if tr <= CLONE && !self.by_hand(tr, args) {
             let all = |a: u32, n: u32| self.tylist.slice(a as usize, n as usize).iter().all(|x| self.follows(tr, *x, env, depth + 1));

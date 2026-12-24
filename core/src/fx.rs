@@ -2962,7 +2962,7 @@ impl<'g> Fx<'g> {
     fn s(&mut self, e: E) -> Ref { match self.rv(e).v() { S(r) => r, _ if self.dead || self.sh(e.ty()) == t::NEVER => self.imm(0), L(p, o) | M(p, o) if self.is_var(e.ty()) => self.load(e.ty(), p, o), _ => { let m = format!("expected scalar value, found `{}`", self.tn(e.ty())); self.err(m) } } }
     /// Writes a value to memory.
     fn put(&mut self, d: Dst, e: E) {
-        match self.rv(e).v() { Unit | Done => {} S(r) => self.store(e.ty(), d.p, d.off, r), F(a, b) => { self.has_size(e); self.store(t::USIZE, d.p, d.off, a); self.store(t::USIZE, d.p, d.off + self.g.pw, b) } M(p, o) | L(p, o) => self.copy(e.ty(), d.p, d.off, p, o), _ => unreachable!() }
+        match self.rv(e).v() { Unit | Done => {} S(r) => self.store(e.ty(), d.p, d.off, r), F(a, b) => { self.has_size(e); /* two words, or the halves of 128 bits */ let (t, n) = if self.g.pw == 4 && self.wide(e.ty()) { (t::U64, 8) } else { (t::USIZE, self.g.pw) }; self.store(t, d.p, d.off, a); self.store(t, d.p, d.off + n, b) } M(p, o) | L(p, o) => self.copy(e.ty(), d.p, d.off, p, o), _ => unreachable!() }
     }
     /// Two words are a pointer or, not to be moved, a place without a known size.
     fn has_size(&self, e: E) { let t = self.sh(e.ty()); if mods(t) == 0 && self.lacking(t) { self.no_size(t, self.p.saturating_sub(1)); } }
@@ -3223,7 +3223,7 @@ impl<'g> Fx<'g> {
             // A constant takes the target type; a variable keeps its own, which is still open.
             if let S(r) = e.v() { if let Some(v) = self.b.cval(r) { if is_int(to) || to == t::CHAR || mods(to) != 0 && self.cls(to) != Cls::Fat { let kd = if to == t::CHAR { self.must(t::U8, from); self.g.layout(t::U8).kind } else { self.kind(to) }; if is_int(to) { self.must(to, from); } return E::new(to, S(self.imm(wrap(v, kd)))); } } }
             if to == t::CHAR { self.must(t::U8, from); }
-            if is_int(to) { let S(r) = e.v() else { return e.typed(to) }; return E::new(to, S(self.e1(op::CAST, to, r, from))); }
+            if is_int(to) || to == t::CHAR { let S(r) = e.v() else { return e.typed(to) }; return E::new(to, S(self.e1(op::CAST, to, r, from))); }
             // `!0 as *mut T`: the literal is a `usize`; the type of a variable is still open.
             if mods(to) != 0 && self.der(to).0 >= CPTR && self.cls(to) == Cls::Scalar {
                 let S(r) = e.v() else { return e.typed(to) };
@@ -3320,7 +3320,7 @@ impl<'g> Fx<'g> {
         if want != NONE && !self.is_var(want) && alone { self.hinted += 1; self.unify(ty, want); return self.cast(e, ty); }
         let mut from = self.sh(e.ty());
         // A literal: nothing else can tell its type.
-        if let (S(r), true) = (e.v(), from & LOCAL != 0 && matches!(self.lk_any(from), Lt::IntVar)) { if self.b.cval(r).is_some_and(|v| v as i32 as i64 == v) { self.unify(from, t::I32); from = t::I32; } }
+        if let (S(r), true) = (e.v(), from & LOCAL != 0 && matches!(self.lk_any(from), Lt::IntVar)) { if self.lit(r).is_some_and(|v| v as i32 as i64 == v) { self.unify(from, t::I32); from = t::I32; } }
         // A thin raw pointer may become another one, or a number.
         let raw = mods(from) != 0 && self.der(from).0 >= CPTR && !self.is_open_ptr(from) && self.cls(from) == Cls::Scalar;
         if self.is_var(from) || mods(from) != 0 && !raw { return self.cast(e, ty); }
@@ -4462,7 +4462,7 @@ impl<'g> Fx<'g> {
         if !plain && self.g.patsym.raw_get(name) & ODD != 0 { return self.probe(e0, name, nt); }
         loop {
             let ty = e.ty();
-            let own = if mods(ty) == 0 { match self.adt_of(ty) { Some(a) => self.g.adts[a as usize].ty, _ if self.on() => self.own_prim(ty, name), _ => NONE } } else if self.on() && self.der(ty).0 > MUTREF { self.own_prim(ty, name) } else { NONE };
+            let own = if mods(ty) == 0 { match self.adt_of(ty) { Some(a) => self.g.adts[a as usize].ty, _ if self.on() => self.own_prim(ty, name), _ => NONE } } else if self.on() && self.der(ty).0 > MUTREF { let i = self.der(ty).1; if i & LOCAL != 0 && self.is_var(i) && !self.learn(i) { fail(nt, "type annotations needed"); } self.own_prim(ty, name) } else { NONE };
             {
                 if own != NONE {
                     let mut x = self.assoc(own, name);
@@ -5155,6 +5155,11 @@ impl<'g> Fx<'g> {
         E::new(ty, S(if !is_int(t) { self.lits.push((ty, v - neg as u128, tk)); if neg || !self.lax(tk) { r } else { self.e1(op::CAST, ty, r, t::I64) } }
             else if self.fits(t, v - (neg && is_signed(t)) as u128, tk) { r } else { self.imm(wrap(v as i64, self.g.layout(t).kind)) }))
     }
+    /// The value of a literal, also of one that `big` leaves to be cut to its type.
+    pub(super) fn lit(&self, r: Ref) -> Option<i64> {
+        if rk(r) == TMP { let i = self.b.insts[ri(r)]; if i.op == op::CAST && i.b == t::I64 { return self.b.cval(i.a); } }
+        self.b.cval(r)
+    }
     /// The lint can be allowed; where it is so in the crate is not looked at.
     /// For the library only what it says itself counts, and for code of an image being made what a program will find later.
     fn lax(&self, tk: u32) -> bool {
@@ -5210,7 +5215,7 @@ impl<'g> Fx<'g> {
                 s::TRY if self.peek(1) & 63 == k::LC || self.bikeshed(self.p + 1) => self.try_(want, dst),
                 s::RETURN => {
                     if self.cmode { self.err("return statement outside of function body"); }
-                    if let Some(l) = &mut self.lnt { l.leaves(tk); }
+                    if let Some(l) = &mut self.lnt { l.leaves(self.g, tk); }
                     self.p += 1;
                     let rt = self.ret;
                     let mut d = self.rdst;

@@ -182,7 +182,7 @@ impl Fx<'_> {
         if self.wide(e.ty()) { let h = self.halves(e); return self.wval(h).unwrap() as i128; }
         let v = self.s(e);
         if rk(v) == TMP { let i = self.b.insts[ri(v)]; if i.op == op::FCONST { return self.b.cval(if self.fkind(e.ty()) == KF32 { i.b } else { i.a }).unwrap() as i128; } }
-        self.b.cval(v).unwrap() as i128
+        self.lit(v).unwrap() as i128
     }
     fn unary_lit(&mut self, ty: Ty) -> E { let neg = self.eat(k::MINUS); if neg { self.neg = self.p; } if !matches!(self.t() & 63, k::INT | k::INTBIG | k::FLOAT | k::CHAR | k::BYTE) && self.t() != kw(s::TRUE) && self.t() != kw(s::FALSE) { self.err("expected pattern"); } let e = self.primary(ty, ND); if neg { self.negs.push((e.ty(), self.p - 1)); } if neg && self.wide(e.ty()) { return self.wneg(e, true); } if neg && self.is_flo(e.ty()) { let r = self.s(e); return E::new(e.ty(), S(match self.b.cval(r) { Some(v) => { let v = self.fneg(e.ty(), v); self.imm(v) } _ => self.e1(op::NEG, e.ty(), r, 0) })); } if neg { let S(r) = e.v() else { unreachable!() }; let v = self.b.cval(r).unwrap(); return E::new(e.ty(), S(self.imm(v.wrapping_neg()))); } e }
     pub(super) fn strip(&mut self, mut e: E, mut mode: u32) -> (E, u32) {

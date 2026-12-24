@@ -7,6 +7,7 @@
 Builds COMMIT on the test machine and runs a sample of the tests there for every kind of target, library
 and optimisation. The whole tools/check.sh has failed for branches that were tested in only one of these ways.
 The sample is every ninth test, all tests that COMMIT added or changed since main, and the tests of the real library.
+All of it is compiled with the real library; our own, which goes away, is only looked after in the steps `own-..`.
 
 All steps run at the same time. For each one that fails, its first lines are shown and how to run it alone.
 
@@ -28,6 +29,7 @@ DIRECTORY = "src/derust/target/check/quick"
 LINUX = "x86_64-unknown-linux-gnu"
 WASM = "wasm32-wasip1"
 SAMPLE = 9
+OPTIONS = {"-O": "-O", "-O-asserts": "-O -C debug-assertions=on", "-noopt": "-C opt=-all"}
 STEP_SECONDS = 400
 CHANGED_TEST = re.compile(r"^tests/(run|core|panic|realstd|reject)[^/]*/[^/]*\.rs$")
 OTHER_SYSTEMS = re.compile(r"^tests/run_(freebsd|linux|libc)/")
@@ -67,13 +69,14 @@ class Setup:
         self.root = os.path.expanduser("~/src/derust")
         self.compiler = os.path.abspath("core/target/release/derust")
         self.real = "--std real"
+        self.with_real = os.path.abspath("target/derust-real")
         self.environment = dict(
             os.environ,
             RUSTUP_AUTO_INSTALL="0",
             CARGO_HOME=f"{self.root}/target/cargo-home",
             TMPDIR=f"{self.root}/target/tmp",
-            DERUST_CACHE=os.path.abspath("target/std"),
             ORACLE=f"{self.root}/target/oracle",
+            DERUST_CACHE=os.path.abspath("target/std"),
             JOBS="4",
         )
 
@@ -90,15 +93,18 @@ class Setup:
         if done.returncode != 0 or "warning: unused" in done.stdout:
             sys.exit(f"{done.stdout[-3000:]}\nBUILD FAILED")
 
+    def write_with_real(self):
+        """A script that is the compiler with the options for the real library, for tests that take only the name of a compiler."""
+        with open(self.with_real, "w") as f:
+            f.write(f'#!/bin/sh\nexec {self.compiler} {self.real} "$@"\n')
+        os.chmod(self.with_real, 0o755)
+
     def make_images(self):
-        """The first program with the real library makes its images; do that before many steps want them."""
-        empty = "target/empty"
-        with open(f"{empty}.rs", "w") as f:
-            f.write("fn main() {}\n")
-        for options in ["", "-O", f"--target {WASM}", f"--target {WASM} -O"]:
-            done = self.shell(f"{self.compiler} {self.real} {options} {empty}.rs -o {empty}")
-            if done.returncode != 0:
-                sys.exit(f"{done.stdout[-3000:]}\nTHE IMAGES OF THE REAL LIBRARY FAIL, options: {options}")
+        """Has the images of the real library made before many steps want them: tests may neither write so much nor run so long."""
+        targets = self.shell(f"{self.compiler} --print target-list").stdout.split()
+        done = self.shell(f"{self.compiler} --make-std {' '.join(targets)}")
+        if done.returncode != 0:
+            sys.exit(f"{done.stdout[-3000:]}\nTHE IMAGES OF THE REAL LIBRARY FAIL")
 
 
 def files(*patterns):
@@ -112,52 +118,49 @@ def sample(names, changed, prefix):
 
 def all_steps(setup, changed):
     """[(name, command, more environment)]"""
-    compiler = setup.compiler
+    real, own = setup.with_real, setup.compiler
     directories = ["tests/run*/*.rs", "tests/core/*.rs", *(f"tests/spec_{x}/*.rs" for x in ("closures", "drop", "macros", "traits"))]
-    own = [f for f in files(*directories) if not OTHER_SYSTEMS.match(f)]
-    own_changed = [f for f in changed if not OTHER_SYSTEMS.match(f)]
-    programs = shlex.join(sample(own, own_changed, ("tests/run", "tests/core")))
+    all_programs = [f for f in files(*directories) if not OTHER_SYSTEMS.match(f)]
+    changed_programs = [f for f in changed if not OTHER_SYSTEMS.match(f)]
+    programs = shlex.join(sample(all_programs, changed_programs, ("tests/run", "tests/core")))
     rejected = shlex.join(sample(files("tests/reject*/*.rs"), changed, "tests/reject"))
     cut = shlex.join(files("tests/*_chunks/*.rs", "tests/*_privacy/*.rs", "tests/*_lex/*.rs")[::SAMPLE])
-    # A program for wasm that panics loses its last output with the real library, so none that means to.
-    with open("tests/panics.txt") as f:
-        panics = set(f.read().split())
-    for_real = [f for f in files("tests/core/*.rs", "tests/run_drop/*.rs", "tests/run_closures/*.rs") if f not in panics]
-    new_for_real = [f for f in changed if f.startswith("tests/realstd/") and f not in panics]
-    for_real = shlex.join(for_real[::4] + new_for_real)
+    real_programs = shlex.join(files("tests/realstd/*.rs"))
 
     steps = []
-    for name, options in [("", ""), ("-O", "-O"), ("-O-asserts", "-O -C debug-assertions=on")]:
+    for name, options in [("", ""), *OPTIONS.items()]:
         for target, short in [(LINUX, "linux"), (WASM, "wasm")]:
-            steps.append((f"own-{short}{name}", f"tests/target.sh {compiler} {target} {programs}", {"FLAGS": options}))
+            steps.append((f"{short}{name}", f"tests/target.sh {real} {target} {programs}", {"FLAGS": options}))
     for name, options in [("", ""), ("-O", "-O")]:
-        flags = {"FLAGS": f"{setup.real} {options}"}
-        for target, short in [(LINUX, "linux"), (WASM, "wasm")]:
-            steps.append((f"real-{short}{name}", f"tests/target.sh {compiler} {target} {for_real}", flags))
-        steps.append((f"realtests{name}", f"tools/realtests.sh {compiler}", flags))
-        steps.append((f"unwind{name}", f"tests/unwind.sh '{compiler} {options}'", {}))
-        steps.append((f"messages{name}", f"tests/messages.sh '{compiler} {options}'", {}))
-    real_programs = shlex.join(files("tests/realstd/*.rs"))
+        steps.append((f"realtests{name}", f"tools/realtests.sh {own}", {"FLAGS": f"{setup.real} {options}"}))
+        steps.append((f"unwind{name}", f"tests/unwind.sh '{real} {options}'", {}))
+        steps.append((f"messages{name}", f"tests/messages.sh '{real} {options}'", {}))
     for name, options in [("", ""), ("-O", "-O -C debug-assertions=off")]:
-        command = f"tools/precompiled.py -j 4 {compiler} {real_programs} -- {setup.real} {options}"
-        steps.append((f"precompiled-real{name}", command, {}))
-    for name, options in [("linux", f"--target {LINUX}"), ("linux-O", f"--target {LINUX} -O"),
-                          ("wasm-O", f"--target {WASM} -O"), ("mac", "--target aarch64-apple-darwin")]:
-        steps.append((f"precompiled-{name}", f"tools/precompiled.py -j 4 {compiler} {programs} -- {options}", {}))
-    for target in setup.shell(f"{compiler} --print target-list").stdout.split():
-        steps.append((f"threads-{target}", f"python3 tools/hashes.py {compiler} -j 1,8 -t {target} -O {programs}", {}))
-        steps.append((f"own-core-{target}", own_core_command(compiler, target), {}))
-    steps.append(("split", f"python3 tools/split.py {compiler} -j 4 {shlex.join(own)}", {}))
-    steps.append(("routines", f"tools/routines.sh {compiler} --check", {}))
-    steps.append(("crates", f"python3 tests/crates.py tests/crates -j 4 {compiler}", {}))
-    steps.append(("procmac", f"python3 tests/procmac.py {compiler}", {}))
+        steps.append((f"precompiled{name}", f"tools/precompiled.py -j 4 {real} {real_programs} -- {options}", {}))
+    for name, options in [("wasm-O", f"--target {WASM} -O"), ("mac", "--target aarch64-apple-darwin")]:
+        steps.append((f"precompiled-{name}", f"tools/precompiled.py -j 4 {real} {programs} -- {options}", {}))
+    for target in setup.shell(f"{own} --print target-list").stdout.split():
+        steps.append((f"threads-{target}", f"python3 tools/hashes.py {real} -j 1,8 -t {target} -O {programs}", {}))
+    steps.append(("split", f"python3 tools/split.py {real} -j 4 {shlex.join(all_programs)}", {}))
+    steps.append(("routines", f"tools/routines.sh {own} --check", {}))
+    steps.append(("crates", f"python3 tests/crates.py tests/crates -j 4 {real}", {}))
+    steps.append(("procmac", f"python3 tests/procmac.py {own}", {}))
     # Those of the list whose sources are in target/cargo-home/registry/src.
-    steps.append(("realcrates", f"python3 tools/realcrates.py {compiler} -j 4", {}))
-    steps.append(("cargo", f"tests/cargo.sh {compiler}", {}))
+    steps.append(("realcrates", f"python3 tools/realcrates.py {own} -j 4", {}))
+    steps.append(("cargo", f"tests/cargo.sh {real}", {}))
     for directory in files("tests/spec_*_err"):
-        steps.append((os.path.basename(directory), f"bash {directory}/check.sh {compiler}", {}))
-    steps.append(("rejected", only_ok(f"tests/reject.sh {compiler} {rejected}"), {}))
-    steps.append(("cut", only_ok(f"tests/chunks.sh {compiler} {cut}"), {}))
+        steps.append((os.path.basename(directory), f"bash {directory}/check.sh {real}", {}))
+    steps.append(("rejected", only_ok(f"tests/reject.sh {real} {rejected}"), {}))
+    steps.append(("cut", only_ok(f"tests/chunks.sh {real} {cut}"), {}))
+    return steps + own_steps(own, programs)
+
+
+def own_steps(compiler, programs):
+    """Until our own library goes away it must not break: the sample once for each kind of target, and all of the library itself."""
+    steps = []
+    for target, short in [(LINUX, "linux"), (WASM, "wasm")]:
+        steps.append((f"own-{short}", f"tests/target.sh {compiler} {target} {programs}", {}))
+        steps.append((f"own-core-{short}", own_core_command(compiler, target), {}))
     return steps
 
 
@@ -235,7 +238,9 @@ def run_all_steps(args):
     setup = Setup(args.commit)
     setup.build()
     print(f"built in {time.time() - started:.0f} s", flush=True)
+    setup.write_with_real()
     setup.make_images()
+    print(f"with the images of the real library {time.time() - started:.0f} s", flush=True)
     write_own_core()
     steps = [s for s in all_steps(setup, args.changed) if args.only in s[0]]
     if not steps:
