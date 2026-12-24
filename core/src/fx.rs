@@ -6628,11 +6628,11 @@ impl<'g> Fx<'g> {
         self.named.push((l as u32, self.bk.at));
         if self.cmode { self.b.locals[l].flags |= NAMED; }
     }
-    /// A temporary that nothing extends is borrowed in a constant: it is gone in the end, unless it is promoted, as all are that can be.
+    /// A temporary that nothing extends is borrowed at `at` in a constant, by `&mut` if `m`: it is gone in the end, unless it is promoted, as all are that can be.
     #[cold]
     fn brief(&mut self, e: E, at: V, m: bool) {
         if matches!(e.v(), L(..) | Var(_) | F(..)) { return; }
-        if let S(p) = at { let t = self.sh(e.ty()); if (m || t & LOCAL == 0 && self.g.cells(t)) && !(self.conc(t) && self.g.layout(t).size == 0) { self.name_local(L(p, 0)); } }
+        if let S(p) = at { if rk(p) == ADDR { self.b.locals[ri(p)].flags |= if m { BRIEF | NAMED } else { BRIEF }; } }
     }
     /// Where the local that is at `r` got its name, or else `or`.
     #[cold]

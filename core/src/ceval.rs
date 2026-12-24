@@ -784,7 +784,7 @@ fn run1(g: &G, b: &Ir, marks: &[(u32, u32)], tk: u32, cst: bool, into: u32, prom
     impl Drop for Back { fn drop(&mut self) { BUSY.set(self.0); } }
     let _back = Back(BUSY.replace(true));
     let _shown = Shown(crate::glob::show(b.late || crate::glob::shown()));
-    let gone = b.locals.iter().map(|l| l.flags & NAMED != 0).collect();
+    let gone = b.locals.iter().map(|l| if l.flags & BRIEF == 0 { l.flags & NAMED != 0 } else { let t = res(g, b.ltres, l.ty); g.layout(t).size != 0 && (l.flags & NAMED != 0 || g.cells(t)) }).collect();
     let mut m = Vm { g, gone, tk, marks, at: 0, stat: into != NONE, mem: vec![], steps: 0, who: 0, depth: 0, prom, over: false, heaps: 0, codes: Default::default() };
     let c = Code::new(g, *b);
     m.exec(&c, &[], Cv::default());
