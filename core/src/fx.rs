@@ -3476,7 +3476,7 @@ impl<'g> Fx<'g> {
         if let Some(v) = self.b.cval(r) { return E::new(to, S(self.imm(wrap(v, kt)))); }
         let kf = self.kind(from);
         // Same-width, or a widening whose register form is already canonical.
-        if kf == kt || kf & 3 == 3 && kt & 3 == 3 { return E::new(to, S(r)); }
+        if kf == kt || kf & 3 == 3 && kt & 3 == 3 || self.g.pw == 4 && kf & 3 == 2 && kt & 3 == 2 && (kf | kt) & FL == 0 { return E::new(to, S(r)); }
         E::new(to, S(self.e1(op::CAST, to, r, from)))
     }
     /// The raw pointer `e` as `*mut _`: what comes later may say what `_` is, and else it is what `e` points to.
@@ -5411,7 +5411,7 @@ impl<'g> Fx<'g> {
     /// The copy that this thread has of static `c`. On wasm there is one thread.
     #[cold]
     fn thread_place(&mut self, c: usize) -> E {
-        if self.cmode || self.kclo || self.kctx { self.err("thread-local statics cannot be accessed at compile-time"); }
+        if self.cmode || self.kctx { self.err("thread-local statics cannot be accessed at compile-time"); }
         crate::ceval::need(self.g, c);
         let k = &self.g.consts[c];
         let p = mk(OBJ, k.obj);

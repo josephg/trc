@@ -2,7 +2,7 @@
 //!
 //! Function numbers: imports, a few of our own (`OWN`), ordinary fns in source order, instances. Memory: stack, data, zeros, heap.
 use crate::{cg::*, glob::*, link::*, util::*, wasm::*};
-use std::collections::HashMap;
+use std::{collections::HashMap, sync::atomic::{AtomicUsize, Ordering::Relaxed}};
 
 const STACK: usize = 1 << 20;
 const RT: &str = include_str!("wasmrt.rs");
@@ -13,7 +13,7 @@ pub fn library(t: &crate::target::Target) -> String {
     let mut o = String::from("#![no_std]\n#![allow(warnings)]\n");
     for line in parts.join("//---").lines() {
         let name = line.strip_prefix("    fn ").and_then(|r| r.split('(').next());
-        let out = name.is_some_and(|n| !n.starts_with("__") || n.starts_with("__wasilibc_") || HELP.contains(&n) || ["__place", "__end", "__errno_location"].contains(&n));
+        let out = name.is_some_and(|n| !n.starts_with("__") || n.starts_with("__wasilibc_") || HELP.contains(&n) || ["__end", "__errno_location"].contains(&n));
         if out { o.push_str("    #[no_mangle] pub extern \"C\" "); o.push_str(line.trim_start()); } else { o.push_str(line); }
         o.push('\n');
     }
@@ -58,6 +58,9 @@ pub fn link(g: &G, cgs: &[Wasm], batches: &[Batch], fnpos: &VArr<(u32, u32)>, mu
     if let Some(f) = natives(g, &|_| None).1.first() { fail(0, format!("unsupported: linking the static library `{f}` for wasm")); }
     // Calls that never happen need a fn of the right type all the same, so all these are imported.
     live(g, cgs, &o, fnpos, &fnobjs, &mut vec![]);
+    // Which code is whose, for the names.
+    let mut named = vec![];
+    if g.opt.has(crate::opt::INLINE) { named = merge(g, cgs, fnpos, batches.len(), &mut o); }
     // What a linker of wasm says about memory; no other static can come from outside.
     const ENDS: [&str; 3] = ["__data_end", "__heap_base", "__heap_end"];
     let mut names = vec![];
@@ -158,7 +161,7 @@ pub fn link(g: &G, cgs: &[Wasm], batches: &[Batch], fnpos: &VArr<(u32, u32)>, mu
     s.clear(); s.push(0); leb(&mut s, heap.div_ceil(65536)); section(&mut o, 5, 1, &s);
     // The routines are made once, for programs that tell where a panic comes from; those without messages have them too.
     let told = g.loud || (0..g.insts.len()).any(|i| ipos[i] != u32::MAX && (FRT..NBF).contains(&g.insts[i].f));
-    s.clear(); s.extend([0x7f, 1]); cons(&mut s, STACK); s.push(0xb); if told { s.extend([0x7f, 1, 0x41, 0, 0xb, 0x7f, 1, 0x41, 0, 0xb]); } section(&mut o, 6, if told { 3 } else { 1 }, &s);
+    s.clear(); s.extend([0x7f, 1]); cons(&mut s, STACK); s.push(0xb); if told { for _ in 0..3 { s.extend([0x7f, 1, 0x41, 0, 0xb]); } } section(&mut o, 6, if told { 4 } else { 1 }, &s);
     s.clear(); str(&mut s, "memory"); s.extend([2, 0]);
     let (main, out) = (*g.main != u32::MAX, g.exported());
     // Without WASI, whoever calls `main` gets the number.
@@ -179,21 +182,35 @@ pub fn link(g: &G, cgs: &[Wasm], batches: &[Batch], fnpos: &VArr<(u32, u32)>, mu
         match i { 8 => f.push(0), 1 if real && !wasi => {} 1 if real => {
             // What `lang_start` returns is how the program ends.
             f = vec![1, 1, 0x7f]; call(&mut f, Some(*g.main as usize)); f.extend([0x21, 0]); call(&mut f, find("__end")); f.extend([0x20, 0, 0x04, 0x40, 0x20, 0]); call(&mut f, find("exit")); f.extend([0, 0xb]);
-        } 0 | 7 if quiet(g) => f.push(0), 0 | 7 => { if let (true, Some(r)) = (g.loud, find("__report")) { f.extend([0x23, WHAT, 0x23, CALLER, 0x42, (i == 7) as u8, 0x42, 0]); call(&mut f, Some(r)); } else { call(&mut f, find("__panic")); } f.push(0); } 1 => { call(&mut f, Some(*g.main as usize).filter(|f| *f != u32::MAX as usize)); call(&mut f, find("__end")); } 2 => f.extend([0x20, 0, 0x40, 0]), 3 => f.extend([0x3f, 0]), 5 => f.extend([0x20, 0, 0x20, 1, 0x20, 2, 0xfc, 10, 0, 0]), 6 => f.extend([0x20, 0, 0x20, 1, 0x20, 2, 0xfc, 11, 0]), _ => cons(&mut f, heap) }
+        } 0 | 7 if quiet(g) => f.push(0), 0 | 7 => { if let (true, Some(r)) = (g.loud, find("__report")) { f.extend([0x23, WHAT, 0x23, WHERE, 0x42, (i == 7) as u8, 0x42, 0]); call(&mut f, Some(r)); } else { call(&mut f, find("__panic")); } f.push(0); } 1 => { call(&mut f, Some(*g.main as usize).filter(|f| *f != u32::MAX as usize)); call(&mut f, find("__end")); } 2 => f.extend([0x20, 0, 0x40, 0]), 3 => f.extend([0x3f, 0]), 5 => f.extend([0x20, 0, 0x20, 1, 0x20, 2, 0xfc, 10, 0, 0]), 6 => f.extend([0x20, 0, 0x20, 1, 0x20, 2, 0xfc, 11, 0]), _ => cons(&mut f, heap) }
         f.push(0xb); leb(&mut c, f.len()); c.extend(f);
     }
-    let code: usize = all.iter().map(|b| (b.end - b.start) as usize).sum();
+    // Code was made without knowing numbers of fns and addresses, with room for the largest.
+    let write = |i: usize, to: Option<*mut u8>| {
+        let b = &all[i];
+        let c = &cgs[b.worker as usize];
+        shrink(c, b, to, |t| {
+            let x = t & 0x3fff_ffff;
+            match t >> 30 { 0 => (func(x), 4), 1 => (oaddr[x as usize], 5), 3 => (slot[&func(x)], 5), _ if x >> 29 != 0 => (ity[b.worker as usize][(x & ((1 << 29) - 1)) as usize], 4), _ => (help[x as usize], 4) }
+        })
+    };
+    let sizes: Vec<AtomicUsize> = all.iter().map(|_| AtomicUsize::new(0)).collect();
+    let rough: Vec<usize> = all.iter().scan(0, |n, b| { let x = *n; *n += (b.end - b.start) as usize; Some(x) }).collect();
+    each(threads, &rough, |i| sizes[i].store(write(i, None), Relaxed));
+    let code: usize = sizes.iter().map(|x| x.load(Relaxed)).sum();
     o.push(10); leb(&mut o, c.len() + code); o.extend(c);
     let mut bases = Vec::with_capacity(all.len());
     let mut at = o.len();
-    for b in &all { bases.push(at); at += (b.end - b.start) as usize; }
+    for x in &sizes { bases.push(at); at += x.load(Relaxed); }
     let mut d = vec![];
     if dend > STACK { s.clear(); s.extend([1, 0]); cons(&mut s, STACK); s.push(0xb); leb(&mut s, dend - STACK); d.push(11); leb(&mut d, s.len() + dend - STACK); d.extend(&s); }
     let data = at + d.len();
-    let total = data + dend - STACK;
+    let section = if g.symbols { name_section(g, cgs, &all, if named.is_empty() { &ipos } else { &named }, fnpos, (&imports, &first), threads) } else { vec![] };
+    let end = data + dend - STACK;
+    let total = end + section.len();
     let img = Img({ let p = reserve(total); all_used(threads, &[(p, total)]); p });
     let put = |off: usize, b: &[u8]| unsafe { debug_assert!(off + b.len() <= total); std::ptr::copy_nonoverlapping(b.as_ptr(), img.0.add(off), b.len()) };
-    put(0, &o); put(at, &d);
+    put(0, &o); put(at, &d); put(end, &section);
     for i in 0..g.objs.len() {
         if (oaddr[i] as usize) < STACK || oaddr[i] as usize >= dend { continue; }
         let p = data + oaddr[i] as usize - STACK;
@@ -201,15 +218,113 @@ pub fn link(g: &G, cgs: &[Wasm], batches: &[Batch], fnpos: &VArr<(u32, u32)>, mu
         for &(q, t, add) in &ob(i).relocs { put(p + q as usize, &oaddr[t as usize].wrapping_add(add).to_le_bytes()); }
     }
     for x in &ends { let v = match names[x.1] { "__data_end" => dend, "__heap_base" => heap, _ => heap.next_multiple_of(65536) }; put(data + oaddr[x.0] as usize - STACK, &(v as u32).to_le_bytes()); }
-    each(threads, &bases, |i| {
-        let b = &all[i];
-        let c = &cgs[b.worker as usize];
-        let o = unsafe { let o = { let r = &img; r.0 }.add(bases[i]); std::ptr::copy_nonoverlapping(c.code().p.add(b.start as usize), o, (b.end - b.start) as usize); o };
-        for r in &c.relocs()[b.r0 as usize..b.r1 as usize] {
-            let x = r.target & 0x3fff_ffff;
-            let (v, n) = match r.target >> 30 { 0 => (func(x), 4), 1 => (oaddr[x as usize], 5), 3 => (slot[&func(x)], 5), _ if x >> 29 != 0 => (ity[b.worker as usize][(x & ((1 << 29) - 1)) as usize], 4), _ => (help[x as usize], 4) };
-            for j in 0..n { let last = j + 1 == n; unsafe { *o.add((r.at - b.start) as usize + j) = (v >> (7 * j)) as u8 & 127 | (!last as u8) << 7; } }
-        }
-    });
+    each(threads, &bases, |i| { write(i, Some(unsafe { { let r = &img; r.0 }.add(bases[i]) })); });
     (img.0, total)
 }
+/// The section with the names of all fns, for `-g`: imported ones, `OWN`, and those of `all`, whose first number is in `first`.
+#[cold]
+fn name_section(g: &G, cgs: &[Wasm], all: &[Batch], ipos: &[u32], fnpos: &VArr<(u32, u32)>, (imports, first): (&[(&str, usize)], &[u32]), threads: usize) -> Vec<u8> {
+    // Where each would be in the code if nothing was made shorter.
+    let bases: Vec<usize> = all.iter().scan(0, |n, b| { let x = *n; *n += (b.end - b.start) as usize; Some(x) }).collect();
+    let mut at = vec![];
+    for (i, b) in all.iter().enumerate() {
+        let c = &cgs[b.worker as usize];
+        let (x, y) = (c.fns.partition_point(|f| f.0 < b.start), c.fns.partition_point(|f| f.0 < b.end));
+        at.extend(c.fns[x..y].iter().enumerate().map(|(k, f)| (bases[i] as u32 + f.0 - b.start, first[i] + k as u32)));
+    }
+    let mut l: Vec<(u32, Vec<u8>)> = imports.iter().map(|i| i.0.split_once('\0').map_or(i.0, |x| x.1)).chain(OWN).enumerate().map(|(i, n)| (i as u32, n.as_bytes().to_vec())).collect();
+    crate::symbols::symbols(g, all, &bases, ipos, fnpos, &[], threads).each(|p, n| if let Ok(i) = at.binary_search_by_key(&p, |x| x.0) { l.push((at[i].1, n.to_vec())); });
+    l.sort_unstable();
+    l.dedup_by_key(|x| x.0);
+    let mut s = vec![];
+    leb(&mut s, l.len());
+    for (i, n) in &l { leb(&mut s, *i as usize); leb(&mut s, n.len()); s.extend(n); }
+    let mut body = vec![];
+    str(&mut body, "name"); body.push(1); leb(&mut body, s.len()); body.extend(s);
+    let mut o = vec![0];
+    leb(&mut o, body.len()); o.extend(body);
+    o
+}
+
+/// Of instances with the same code only the first stays: those of a generic fn for two types with the same layout, for example. Those before `n` are no instances,
+/// and those without arguments are none without the code of the image, where the result has to be the same. The result: `ipos` without those that are gone.
+fn merge(g: &G, cgs: &[Wasm], fnpos: &VArr<(u32, u32)>, n: usize, o: &mut crate::link::Order) -> Vec<u32> {
+    let mut is: Vec<u32> = (0..o.all.len() as u32).collect();
+    // Where a relocation leads, by batch and not by instance.
+    let to = |is: &[u32], c: &Wasm, t: u32| {
+        let mut x = t & 0x3fff_ffff;
+        // One of an image that is named as itself.
+        if matches!(t >> 30, 0 | 3) && x & RINST == 0 && fnpos[x as usize].0 == LATE { x = RINST | fnpos[x as usize].1; }
+        match t >> 30 { 0 | 3 if x & RINST != 0 => (t >> 30, is[o.ipos[(x & (RINST - 1)) as usize] as usize] as u64), 2 if x >> 29 != 0 => (4, c.isigs[(x & ((1 << 29) - 1)) as usize]), k => (k + 5, x as u64) }
+    };
+    let relocs = |b: &Batch| &cgs[b.worker as usize].relocs()[b.r0 as usize..b.r1 as usize];
+    let code = |b: &Batch| unsafe { std::slice::from_raw_parts(cgs[b.worker as usize].code().p.add(b.start as usize), (b.end - b.start) as usize) };
+    let sigs = |b: &Batch| { let l = &cgs[b.worker as usize].fns; l[l.partition_point(|f| f.0 < b.start)..l.partition_point(|f| f.0 < b.end)].iter().map(|f| f.1) };
+    let alike = |is: &[u32], a: &Batch, b: &Batch| {
+        let (x, y) = (&cgs[a.worker as usize], &cgs[b.worker as usize]);
+        code(a) == code(b) && sigs(a).eq(sigs(b)) && relocs(a).len() == relocs(b).len() && relocs(a).iter().zip(relocs(b)).all(|(p, q)| p.at - a.start == q.at - b.start && to(is, x, p.target) == to(is, y, q.target))
+    };
+    let texts: Vec<u64> = o.all[n..].iter().map(|b| code(b).chunks(8).fold(0, |h, c| { let mut w = [0; 8]; w[..c.len()].copy_from_slice(c); crate::util::mix(h ^ u64::from_le_bytes(w), 0x9E37_79B9_7F4A_7C15) })).collect();
+    let mut able = vec![false; o.all.len()];
+    for (i, p) in o.ipos.iter().enumerate() { if *p != u32::MAX { let x = &g.insts[i]; able[*p as usize] = *p as usize >= n && (x.f & CLOF != 0 || x.f < NBF || g.fns[x.f as usize].np != 0); } }
+    // Those that call the same may be the same once that is one.
+    for _ in 0..4 {
+        let mut seen: crate::HashMap<u64, u32, crate::glob::Bh> = Default::default();
+        let mut found = false;
+        for k in n..o.all.len() {
+            if is[k] != k as u32 || !able[k] { continue; }
+            let b = &o.all[k];
+            let c = &cgs[b.worker as usize];
+            let h = relocs(b).iter().fold(texts[k - n], |h, r| { let (k, x) = to(&is, c, r.target); crate::util::mix(h ^ ((k as u64) << 58 ^ x), 0x9E37_79B9_7F4A_7C15) });
+            let first = *seen.entry(h).or_insert(k as u32);
+            if first != k as u32 && alike(&is, &o.all[first as usize], b) { is[k] = first; found = true; }
+        }
+        for k in n..is.len() { is[k] = is[is[k] as usize]; }
+        if !found { break; }
+    }
+    let mut at = vec![0; is.len()];
+    let mut all = Vec::with_capacity(is.len());
+    for k in 0..is.len() { at[k] = if is[k] == k as u32 { all.push(o.all[k]); all.len() as u32 - 1 } else { at[is[k] as usize] }; }
+    let named = o.ipos.iter().map(|p| if *p != u32::MAX && is[*p as usize] == *p { at[*p as usize] } else { u32::MAX }).collect();
+    for p in o.ipos.iter_mut().filter(|p| **p != u32::MAX) { *p = at[*p as usize]; }
+    o.all = all;
+    named
+}
+
+/// Writes the fns of `b` to `to`, if there is one, with the numbers that `value` tells in as few bytes as they need, and says how many bytes that is.
+fn shrink(c: &Wasm, b: &Batch, to: Option<*mut u8>, value: impl Fn(u32) -> (u32, u32)) -> usize {
+    let old = |at: u32| unsafe { *c.code().p.add(at as usize) };
+    let unsigned = |v: u32| (32 - (v | 1).leading_zeros()).div_ceil(7);
+    // What an address needs, as a signed number.
+    let short = |v: u32, n: u32| if n == 4 { unsigned(v) } else { (33 - (v ^ (v as i32 >> 31) as u32).leading_zeros()).div_ceil(7) };
+    let relocs = &c.relocs()[b.r0 as usize..b.r1 as usize];
+    let (x, y) = (c.fns.partition_point(|f| f.0 < b.start), c.fns.partition_point(|f| f.0 < b.end));
+    let (mut n, mut r) = (0, 0);
+    for i in x..y {
+        let (start, end) = (c.fns[i].0, if i + 1 < y { c.fns[i + 1].0 } else { b.end });
+        let first = r;
+        let mut less = 0;
+        while r < relocs.len() && relocs[r].at < end { let (v, z) = value(relocs[r].target); less += z - short(v, z); r += 1; }
+        let mut body = start;
+        while old(body) > 127 { body += 1; }
+        body += 1;
+        let size = end - body - less;
+        if let Some(to) = to {
+            let mut at = n;
+            number(to, &mut at, size, unsigned(size));
+            let mut from = body;
+            for r in &relocs[first..r] {
+                let (v, z) = value(r.target);
+                unsafe { std::ptr::copy_nonoverlapping(c.code().p.add(from as usize), to.add(at), (r.at - from) as usize); }
+                at += (r.at - from) as usize;
+                number(to, &mut at, v, short(v, z));
+                from = r.at + z;
+            }
+            unsafe { std::ptr::copy_nonoverlapping(c.code().p.add(from as usize), to.add(at), (end - from) as usize); }
+        }
+        n += (unsigned(size) + size) as usize;
+    }
+    n
+}
+/// `v` in `n` bytes.
+fn number(to: *mut u8, at: &mut usize, v: u32, n: u32) { for j in 0..n { unsafe { *to.add(*at) = (v as i32 >> (7 * j)) as u8 & 127 | ((j + 1 != n) as u8) << 7; } *at += 1; } }

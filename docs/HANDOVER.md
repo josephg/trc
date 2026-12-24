@@ -20,8 +20,8 @@ What the switch of the default changes for a program, 24 Dec 2026, and what is o
   | x86-64 Linux | 0.92 s | 3.9 ms | 290 KB |
   | x86-64 FreeBSD | 0.89 s | 3.9 ms | 290 KB |
   | arm64 macOS (on an M-series Mac: 0.77 s and 7.0 ms) | 0.90 s | 3.9 ms | 248 KB |
-  | wasm32-wasip1 | 0.70 s | 4.0 ms | 112 KB |
-  | wasm32-unknown-unknown | 0.66 s | 3.7 ms | 63 KB (rustc 27) |
+  | wasm32-wasip1 | 0.70 s | 4.0 ms | 73 KB (rustc 69) |
+  | wasm32-unknown-unknown | 0.66 s | 3.7 ms | 43 KB (rustc 36) |
 
   With `-O` it is 1.5 ms more, for bodies of the library that are taken in. What the 290 KB are: docs/design/shipping-std.md.
 - Open: programs that use much of the library compile slower than with ours: n100 +55 % instructions, n100l +66 % (r100 +1, k100 +2), where +15 to 20 % was wanted. Why, and what would help: docs/design/precompiled.md.
