@@ -300,13 +300,20 @@ impl Fx<'_> {
     /// After an error, to go on with another attempt.
     #[cold]
     pub(super) fn fresh_start(&mut self) { let w = std::mem::take(&mut self.wides); let l = (self.nolazy, self.deferred); let new = Fx::new(self.g); let old = std::mem::replace(self, new); self.x = old.x; (self.nolazy, self.deferred) = l; self.wides = w; }
-    /// Runs `f`, again and again while it finds types to be wide that it took for others.
+    /// Runs `f`, again and again while it finds types to be wide that it took for others. What it found is all that the next attempt gets: if that was so before,
+    /// it would go on for ever.
     pub fn retry<R>(&mut self, mut f: impl FnMut(&mut Self) -> R) -> R {
+        let mut tried = vec![];
         loop {
             match guard(|| f(self)) {
                 Ok(r) => { if !self.wides.is_empty() { self.wides.clear(); self.wnext = NONE; } return r; }
                 Err(e) if !self.rewide || self.wides.len() > 2000 => std::panic::resume_unwind(Box::new(e)),
-                Err(_) => self.fresh_start(),
+                Err(e) => {
+                    let sum = { use std::hash::{Hash, Hasher}; let mut h = std::hash::DefaultHasher::new(); self.wides.hash(&mut h); h.finish() };
+                    if tried.contains(&sum) { std::panic::resume_unwind(Box::new(e)); }
+                    tried.push(sum);
+                    self.fresh_start();
+                }
             }
         }
     }
