@@ -4,8 +4,15 @@
 A batch is a branch `merge-nextN` with a worktree of its own. The usual way:
 
     tools/batch.py status             what is open, what is in it, has it passed?
+    tools/ready.py list               what agents have handed over
+    tools/landing.py merge            merges that
+    tools/landing.py go               checks, lands, opens the next batch and does all that follows
+
+The single steps, for when something went wrong:
+
     tools/batch.py new                open the next batch, on top of the newest open one
-    tools/batch.py add COMMIT "TEXT"  merge a branch into the newest batch
+    tools/batch.py next               the same if none is open, and the baselines of the landed one
+    tools/batch.py add COMMIT "TEXT"  merge a commit into the newest batch, if it was handed over (else --draft)
     tools/batch.py try                only rustc's tests/ui, about two minutes
     tools/batch.py check              the whole of tools/check.sh and tests/ui, about ten minutes
     tools/batch.py land               move main forward to the batch, if exactly this commit has passed
@@ -20,6 +27,7 @@ import argparse
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import time
@@ -63,13 +71,39 @@ class Failed(Exception):
     """Something the user of this tool has to look at."""
 
 
+# ---- what differs from one computer to the next ----
+
+def local(name):
+    """A value of target/batch/local.json, which is not in the repository; None if it is not there."""
+    path = os.path.join(STATE_DIR, "local.json")
+    if not os.path.exists(path):
+        return None
+    with open(path) as f:
+        return json.load(f).get(name)
+
+
+def in_slot(command):
+    """The command, waiting for its turn if this computer has a limit on what runs at once."""
+    slot = local("slot")
+    return [slot, *command] if slot else command
+
+
 # ---- running commands ----
+
+def how_it_ended(code):
+    """An exit code of subprocess in words: a program that crashed often says nothing itself."""
+    if code < 0:
+        return f"killed by {signal.Signals(-code).name}"
+    if code > 128 and code - 128 in set(signal.Signals):
+        return f"exit {code}, perhaps killed by {signal.Signals(code - 128).name}"
+    return f"exit {code}"
+
 
 def run(*command, cwd=None, check=True):
     """The output of a command; an error with what it said if it fails."""
     done = subprocess.run(command, cwd=cwd, capture_output=True, text=True)
     if check and done.returncode != 0:
-        raise Failed(f"{' '.join(command)}\n{done.stdout}{done.stderr}")
+        raise Failed(f"{' '.join(command)}: {how_it_ended(done.returncode)}\n{done.stdout}{done.stderr}")
     return done.stdout.strip()
 
 
@@ -210,11 +244,27 @@ def add(args):
         text = args.commit
         commit = git("rev-parse", "--short=8", "MERGE_HEAD", cwd=tree)
     else:
-        text = args.text
-        batch.need_clean()
         commit = git("rev-parse", "--short=8", args.commit + "^{commit}", cwd=tree)
-        refuse_unwanted_history(commit)
-        subprocess.run(["git", "merge", "--no-ff", "--no-commit", commit], cwd=tree, capture_output=True)
+        if not args.draft and not was_handed_over(commit):
+            raise Failed(f"{commit} was not handed over (tools/ready.py), so it may be a draft; --draft takes it all the same")
+        return merge_commit(batch, commit, args.text)
+    finish_merge(batch, commit, text)
+
+
+def was_handed_over(commit):
+    refs = git("for-each-ref", "--format=%(refname)", "--points-at", commit, "refs/ready", cwd=ROOT)
+    return bool(refs) or commit == git("rev-parse", "--short=8", "main", cwd=ROOT)
+
+
+def merge_commit(batch, commit, text):
+    batch.need_clean()
+    refuse_unwanted_history(commit)
+    subprocess.run(["git", "merge", "--no-ff", "--no-commit", commit], cwd=batch.tree, capture_output=True)
+    finish_merge(batch, commit, text)
+
+
+def finish_merge(batch, commit, text):
+    tree = batch.tree
     if not text:
         raise Failed("a text for the merge commit is missing")
     refuse_strange_files(tree)
@@ -227,18 +277,22 @@ def add(args):
     note(f"batch {batch.number}: + {commit} {text} = {batch.commit}")
 
 
-def warn_without_tests(tree):
-    """A bug that rustc's tests do not catch needs a test of our own. Only a warning: a faster compiler needs none."""
-    changed = git("diff", "--cached", "--name-only", "HEAD", cwd=tree).splitlines()
+def lacks_test(changed):
+    """Is the compiler among the changed files, but no test of our own?"""
     compiler = any(name.startswith("core/src/") for name in changed)
     tested = any(name.startswith("tests/") and not name.startswith("tests/upstream/") for name in changed)
-    if compiler and not tested:
+    return compiler and not tested
+
+
+def warn_without_tests(tree):
+    """A bug that rustc's tests do not catch needs a test of our own. Only a warning: a faster compiler needs none."""
+    if lacks_test(git("diff", "--cached", "--name-only", "HEAD", cwd=tree).splitlines()):
         print("batch.py: NO TEST: this changes the compiler but nothing in tests/. Does it mend a bug?")
 
 
 def with_trailer(text):
-    """$BATCH_TRAILER: lines for the end of every commit message."""
-    trailer = os.environ.get("BATCH_TRAILER", "")
+    """$BATCH_TRAILER, or "trailer" in local.json: lines for the end of every commit message."""
+    trailer = os.environ.get("BATCH_TRAILER") or local("trailer")
     return f"{text}\n\n{trailer}" if trailer else text
 
 
@@ -312,6 +366,34 @@ def ui_result(batch):
     return found and f"{found[2]} of {found[1]} ({found[3]})"
 
 
+def worse_than_baseline(batch):
+    """What tools/upstream.py says of tests that got worse; empty if there are none. Not after --update."""
+    with open(batch.file(UI), errors="replace") as f:
+        found = re.search(r"^worse than.*?(?=^better than|\Z)", f.read(), re.M | re.S)
+    text = found[0].strip() if found else "nothing to compare"
+    return "" if re.match(r"worse than the baseline: 0\b", text) else text
+
+
+def read_baseline(text):
+    """{test: status} of a file in tests/upstream."""
+    result, status = {}, None
+    for line in text.splitlines():
+        if line.startswith("= "):
+            status = line[2:]
+        elif line and not line.startswith("#"):
+            folder, _, names = line.partition(": ")
+            result.update({f"{folder}/{name}": status for name in names.split()})
+    return result
+
+
+def lost_tests(batch):
+    """Tests that passed by the baseline in the batch, and do not by the one that its check has written."""
+    old = read_baseline(git("show", f"{batch.branch}:tests/upstream/{UI}", cwd=ROOT))
+    with open(batch.file("baseline-" + UI)) as f:
+        new = read_baseline(f.read())
+    return [f"{test}: {new.get(test, 'gap or skip')}" for test in sorted(old) if old[test] == "pass" and new.get(test) != "pass"]
+
+
 def report_ui(batch):
     print("tests/ui:", ui_result(batch) or "NO RESULT")
 
@@ -321,9 +403,7 @@ def try_batch(args):
     batch.need_clean()
     run_ui_tests(batch)
     report_ui(batch)
-    with open(batch.file(UI), errors="replace") as f:
-        found = re.search(r"^worse than.*?(?=^better than|\Z)", f.read(), re.M | re.S)
-    print("\n" + (found[0].strip() if found else "nothing to compare"))
+    print("\n" + (worse_than_baseline(batch) or "worse than the baseline: 0"))
 
 
 def check(args):
@@ -339,6 +419,8 @@ def check(args):
     checks.wait()
     keep_new_baselines(batch)
     report_ui(batch)
+    lost = lost_tests(batch)
+    print(f"tests that passed before and do not now: {len(lost)}", *lost[:20], sep="\n    ")
     if batch.commit != commit:
         raise Failed("the batch got other commits during the check, so it counts for nothing")
     minutes = (time.time() - started) / 60
@@ -403,6 +485,9 @@ def land(args):
     batch = chosen_batch(args)
     if not batch.passed():
         raise Failed(f"batch {batch.number}: {batch.commit} has not passed the check")
+    lost = lost_tests(batch)
+    if lost and not args.accept_worse:
+        raise Failed(f"{len(lost)} tests of rustc got worse; if that is right: --accept-worse\n  " + "\n  ".join(lost[:20]))
     if git("branch", "--show-current", cwd=ROOT) != "main":
         raise Failed(f"{ROOT} does not have main checked out")
     if git("status", "--porcelain", "--untracked-files=no", cwd=ROOT):
@@ -410,12 +495,14 @@ def land(args):
     git("merge", "--ff-only", batch.branch, cwd=ROOT)
     git("branch", "--force", "next", "main", cwd=ROOT)
     note(f"batch {batch.number}: LANDED as {batch.commit}; tests/ui {ui_result(batch)}")
-    print("still to do, each by itself:\n"
-          "  tools/fuzzloop.sh main          the endless fuzzer takes the new version\n"
-          "  tools/batch.py baselines        into the next batch\n"
-          "  cargo build --release           in core/ of the main checkout\n"
-          "  tools/freebsd.sh, tools/creep.sh\n"
-          "  tools/tidy.py --go              old builds on the test machine")
+    print("what follows a landing is done by tools/landing.py go")
+
+
+def next_batch(args):
+    """After a landing: a batch that is open, with the baselines of the one that landed."""
+    if not open_batches():
+        new(args)
+    baselines(args)
 
 
 def baselines(args):
@@ -440,11 +527,15 @@ def arguments():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--batch", type=int, help="number of the batch; default: the newest open one")
     commands = parser.add_subparsers(required=True)
-    simple = {"status": status, "new": new, "try": try_batch, "check": check, "land": land, "baselines": baselines}
+    simple = {"status": status, "new": new, "try": try_batch, "check": check, "land": land, "baselines": baselines, "next": next_batch}
     for name, function in simple.items():
-        commands.add_parser(name).set_defaults(function=function)
+        command = commands.add_parser(name)
+        command.set_defaults(function=function)
+        if name == "land":
+            command.add_argument("--accept-worse", action="store_true", help="although tests of rustc got worse")
     adding = commands.add_parser("add")
     adding.add_argument("--continue", dest="go_on", action="store_true", help="after conflicts were resolved")
+    adding.add_argument("--draft", action="store_true", help="a commit that was not handed over")
     adding.add_argument("commit", help="the commit; with --continue the text")
     adding.add_argument("text", nargs="?", help="of the merge commit")
     adding.set_defaults(function=add)

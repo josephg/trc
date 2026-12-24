@@ -140,6 +140,9 @@ def all_steps(setup, changed):
         steps.append((f"threads-{target}", f"python3 tools/hashes.py {compiler} -j 1,8 -t {target} -O {programs}", {}))
     steps.append(("split", f"python3 tools/split.py {compiler} -j 4 {shlex.join(all_programs)}", {}))
     steps.append(("std-images", f"python3 tests/std_images.py {compiler} killed_alone damaged_below no_room", {}))
+    # One process makes the images of several libraries: what is kept of one must not be taken for the next.
+    steps.append(("images-asserts", f"tests/asserts.sh --build && core/target/asserts/debug/derust --make-std {LINUX} {WASM}",
+                  {"DERUST_CACHE": os.path.abspath("target/std-asserts")}))
     steps.append(("names", f"python3 tests/names.py {compiler}", {}))
     steps.append(("strip", f"bash tests/strip.sh {compiler}", {}))
     steps.append(("wasm-exports", f"bash tests/wasm_exports.sh {compiler}", {}))
