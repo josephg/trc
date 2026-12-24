@@ -827,7 +827,7 @@ impl Fx<'_> {
         let g = self.g;
         self.reset();
         if *g.dr { self.drops_on(); }
-        self.late.clear(); self.fast = crate::load::X0;
+        self.fast = crate::load::X0;
         (self.inbody, self.uns, self.gener, self.openp, self.p) = (true, true, false, 0, 0);
         // By an impl of the program: `FKIND` says which of the traits is meant. What is in a box has it.
         let own = if let [_, a, k] = *x { Some((FNONCE + FKIND.iter().position(|x| *x == k).unwrap() as u32, a)) } else { None };
@@ -888,7 +888,7 @@ impl Fx<'_> {
         let g = self.g;
         let (t, a, once) = (x[0], x[1], x[2] == FKIND[0]);
         self.reset();
-        self.late.clear(); self.fast = crate::load::X0;
+        self.fast = crate::load::X0;
         (self.inbody, self.uns, self.gener, self.openp, self.p) = (true, true, false, 0, 0);
         let Some((_, _, ret)) = g.callable(t) else { fail(0, format!("`{}` cannot be called", g.tyname(t))) };
         // What `const_eval_select` calls tells of the caller of that.
@@ -1002,7 +1002,7 @@ impl Fx<'_> {
         let g = self.g;
         self.reset();
         if *self.g.dr { self.drops_on(); }
-        self.late.clear(); self.fast = crate::load::X0;
+        self.fast = crate::load::X0;
         (self.inbody, self.uns, self.gener, self.openp, self.p) = (true, true, false, 0, 0);
         self.ret = if f == FDROPM { t::UNIT } else { t::USIZE };
         self.b.ret = self.ret; self.b.cabi = false;
