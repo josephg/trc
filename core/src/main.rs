@@ -1509,7 +1509,7 @@ fn names_that_drop(g: &'static G) {
     }
     // The macros that make one, what drops any type, also `dyn`, and the trait whose associated type may be one without a call of its methods.
     // Those that core got when it was made.
-    if std { for s in 0..g.syms.count() { g.unmark(s as u32, glob::DROPS); } }
+    if std { for s in 0..g.syms.count() { g.unmark(s as u32, glob::DROPS); } g.inner_last(); }
     let more = ["vec", "format", "drop_in_place", "ToOwned"].map(|n| g.syms.find(n));
     for n in more.into_iter().flatten() { mark(n, "", glob::DROPS); }
     if !std { return; }
@@ -2043,7 +2043,7 @@ fn inherent_impl(g: &'static G, fx: &mut fx::Fx, im: &Impl, clash: &mut Vec<(Ty,
     if np == 0 && g.hasj(ty) { g.selfj.lock().unwrap().extend(g.items(im).iter().map(|x| x.1)); }
     for &(n, x, vis) in g.items(im) {
         if dk(x) == d::FN { let f = g.fns.at(di(x)); f.vis = vis; f.self_ty = ty; f.igt = im.gt; (f.b0, f.nb, f.nib) = (b0, nb, nb); } else if dk(x) == d::CONST { let c = g.consts.at(di(x)); (c.self_ty, c.igt, c.np, c.b0, c.nb, c.vis) = (ty, im.gt, np, b0, nb as u32, vis); g.mark(n, 1); } else { fail(di(x) as u32, "associated types are only allowed in impls of traits"); }
-        let y = if dk(x) == d::FN && g.tsym.raw_get(n) != 0 { mkdef(d::CANDS, g.cands.extend(&[Cand { def: x, next: 0 }])) } else { x };
+        let y = if dk(x) == d::FN && g.in_traits(n) { mkdef(d::CANDS, g.cands.extend(&[Cand { def: x, next: 0 }])) } else { x };
         if (own || object) && g.adt(ty).is_none() { g.mark(n, 2); }
         if !g.names.at(TYOWN | owner, n).define(1, y, 0) { clash.push((owner, n, x)); }
     }

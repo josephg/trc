@@ -1876,7 +1876,7 @@ impl<'g> Fx<'g> {
     }
     /// The items of traits called `name`: all, or if they are very many those that type `x` may have.
     #[inline]
-    fn named(&self, name: u32, x: Ty) -> Named { if self.g.crowded(name) { self.named_for(name, x) } else { self.g.named(name) } }
+    fn named(&self, name: u32, x: Ty) -> Named { if self.g.crowded(name) { self.named_for(name, x) } else if self.of_lib() { self.g.named(name) } else { self.g.named_outside(name) } }
     #[cold]
     #[inline(never)]
     fn named_for(&self, name: u32, x: Ty) -> Named {
@@ -4556,25 +4556,25 @@ impl<'g> Fx<'g> {
                 if own != NONE {
                     let mut x = self.assoc(own, name);
                     if dk(x) == d::CANDS {
-                        if !plain && self.g.tsym.raw_get(name) != 0 { x = self.at_once(x, e0.ty(), ty, name, nt); if x == 0 { return self.probe(e0, name, nt); } } else { x = self.pick(x, ty, nt); }
+                        if !plain && self.in_traits(name) { x = self.at_once(x, e0.ty(), ty, name, nt); if x == 0 { return self.probe(e0, name, nt); } } else { x = self.pick(x, ty, nt); }
                     }
                     if dk(x) == d::FN {
                         if !*self.g.sigs { crate::ceval::early_sig(self.g, di(x)); }
-                        if !plain && self.g.tsym.raw_get(name) != 0 && self.unstable(di(x)) { return self.probe(e0, name, nt); }
+                        if !plain && self.in_traits(name) && self.unstable(di(x)) { return self.probe(e0, name, nt); }
                         let f = &self.g.fns[di(x)];
                         if !self.g.open(f.vis) && f.vis != self.module {
-                            if !self.usable(x) { if !plain && self.g.tsym.raw_get(name) != 0 { return self.probe(e0, name, nt); } if let Some(x) = self.over_deref(e) { return self.method(x, name); } self.private(name, nt); }
+                            if !self.usable(x) { if !plain && self.in_traits(name) { return self.probe(e0, name, nt); } if let Some(x) = self.over_deref(e) { return self.method(x, name); } self.private(name, nt); }
                             self.see_sig(di(x), nt);
                         }
                         if !f.has_self {
                             // rustc looks on, in what the type derefs to.
-                            if !plain && self.g.tsym.raw_get(name) != 0 { return self.probe(e0, name, nt); }
+                            if !plain && self.in_traits(name) { return self.probe(e0, name, nt); }
                             if let Some(x) = self.over_deref(e) { return self.method(x, name); }
                             fail(nt, "associated function called as a method");
                         }
                         // One for other arguments of the type, as in `impl A<u8>`, hides nothing.
                         if f.self_ty != ty && (mods(f.self_ty) != 0 || !self.g.canon(f.self_ty)) && !self.may_be(f.self_ty, ty) {
-                            if !plain && self.g.tsym.raw_get(name) != 0 { return self.probe(e0, name, nt); }
+                            if !plain && self.in_traits(name) { return self.probe(e0, name, nt); }
                             if let Some(x) = self.over_deref(e) { return self.method(x, name); }
                         }
                         if f.np != 0 && self.g.hasj(f.ret) && self.asks(f.ret) && !self.returns(f, ty) { if let Some(x) = self.over_deref(e) { return self.method(x, name); } }
@@ -4599,7 +4599,7 @@ impl<'g> Fx<'g> {
                 }
             }
             if mods(ty) == 0 {
-                if !plain && self.g.tsym.raw_get(name) != 0 && !(name == s::LEN && self.array_len(ty)) { return self.probe(e0, name, nt); }
+                if !plain && self.in_traits(name) && !(name == s::LEN && self.array_len(ty)) { return self.probe(e0, name, nt); }
                 let end = self.p + (self.t() >> 6);
                 if is_int(ty) {
                     if is_wide(ty) && matches!(name, s::WADD | s::WSUB | s::WMUL | s::WNEG) { let e = self.wread(e); let v = self.wide_method(ty, name, e); return self.close(end, v); }
@@ -4625,7 +4625,7 @@ impl<'g> Fx<'g> {
             }
             let (kd, inner) = self.der(ty);
             if kd > MUTREF {
-                if !plain && self.g.tsym.raw_get(name) != 0 { return self.probe(e0, name, nt); }
+                if !plain && self.in_traits(name) { return self.probe(e0, name, nt); }
                 let end = self.p + (self.t() >> 6);
                 let a = if name == s::IS_NULL && self.cls(ty) != Cls::Scalar { let e = self.rv(e); let F(a, _) = self.unpack(e).v() else { unreachable!() }; a } else { self.s(e) };
                 self.learn(inner);
@@ -4651,8 +4651,8 @@ impl<'g> Fx<'g> {
             e = self.deref(e);
         }
         if self.learn(e.ty()) { return self.method(e0, name); }
-        if plain || self.g.tsym.raw_get(name) == 0 { if let Some(x) = self.over_deref(e) { return self.method(x, name); } }
-        if !plain && self.g.tsym.raw_get(name) != 0 { return self.probe(e0, name, nt); }
+        if plain || !self.in_traits(name) { if let Some(x) = self.over_deref(e) { return self.method(x, name); } }
+        if !plain && self.in_traits(name) { return self.probe(e0, name, nt); }
         self.untold(e.ty(), nt);
         fail(nt, format!("no method named `{}` found for type `{}`", self.g.name(name), self.tn(e.ty())))
     }
@@ -4688,6 +4688,9 @@ impl<'g> Fx<'g> {
         while let Some((tr, _)) = l.next(g) { if !g.in_core(g.traits[tr as usize].module) { return false; } }
         true
     }
+    /// Has a trait that this code could name an item `name`?
+    #[inline]
+    fn in_traits(&self, name: u32) -> bool { self.g.in_traits(name) || self.g.tsym.raw_get(name) != 0 && self.of_lib() }
     /// Method lookup when a trait has a method of this name: SPEC 6.6 with 11.3.
     #[inline(never)]
     fn probe(&mut self, e0: E, name: u32, nt: u32) -> E {
@@ -4823,7 +4826,7 @@ impl<'g> Fx<'g> {
     }
     /// An unstable fn `x` of the library, where a trait may have an item of that name: that one goes first.
     #[inline]
-    fn yields_to(&self, x: Def, name: u32) -> bool { dk(x) == d::FN && di(x) < self.g.base.fns as usize && self.g.tsym.raw_get(name) != 0 && self.unstable(di(x)) }
+    fn yields_to(&self, x: Def, name: u32) -> bool { dk(x) == d::FN && di(x) < self.g.base.fns as usize && self.in_traits(name) && self.unstable(di(x)) }
     /// Does type `x` itself have method `name`, taking `self` as `rm` says (0 by value, else kind of reference)?
     fn has_inherent(&mut self, x: Ty, name: u32, rm: u32) -> bool {
         if let (0, Some(a)) = (mods(x), self.adt_of(x)) {
@@ -5038,7 +5041,7 @@ impl<'g> Fx<'g> {
                     let hid = r != 0 && !self.usable(r);
                     let old = if r != 0 && !hid && self.yields_to(r, t >> 6) { r } else { 0 };
                     if hid || old != 0 { r = 0; }
-                    if r == 0 && self.g.tsym.raw_get(t >> 6) != 0 {
+                    if r == 0 && self.in_traits(t >> 6) {
                         if self.pty == NONE { self.pty = match self.adt_of(ty) { Some(a) if self.g.adts[a as usize].np != 0 => { let n = self.g.adts[a as usize].np; let s = self.fresh(n); self.newlt(Lt::App(a, s, n)) } _ => ty }; }
                         r = self.trait_item(self.pty, t >> 6, self.p - 1);
                     }
