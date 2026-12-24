@@ -32,6 +32,8 @@ pub fn place(_: TokenStream) -> TokenStream {
     let t = std::format!("{:?}", Span::call_site());
     TokenTree::Literal(Literal::string(&t)).into()
 }
+#[proc_macro_attribute]
+pub fn same(_: TokenStream, i: TokenStream) -> TokenStream { i }
 //@ bare.rs: k
 #![no_std]
 k::with_std!();
@@ -43,6 +45,10 @@ macro_rules! seven { () => { 7 } }
 macro_rules! fns { ($($n:ident)*) => { $(pub fn $n() -> u8 { seven!() })* } }
 fns! { a b }
 pub fn c() -> u8 { seven!() + 1 }
+// This file is read when a macro has made its `mod`, and nothing before it says that there are calls in it.
+#[cfg(all())]
+#[k::same]
+pub fn d() -> usize { let _ = k::place!(); 9 }
 //@ main.rs: k bare
 bare::pick! { mod x; }
 mod t {
@@ -64,7 +70,7 @@ mod e {
 macro_rules! places { () => { [k::place!(), k::place!()] } }
 fn main() {
     use t::T;
-    println!("{} {} {} {}", x::a(), x::b(), x::c(), bare::two());
+    println!("{} {} {} {} {}", x::a(), x::b(), x::c(), x::d(), bare::two());
     println!("{} {}", (&mut 3u8 as &mut dyn T).get_a(), (Box::new(4u8) as Box<dyn T>).get_b());
     println!("{}", Box::<dyn std::error::Error>::from(e::Error::A));
     let (p, q) = (places!(), places!());

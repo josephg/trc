@@ -1640,6 +1640,8 @@ impl<'g> Fx<'g> {
             let Ob { tr, args, .. } = self.pending[i];
             if tr & BIND != 0 || self.env.iter().any(|b| b.tr == tr && self.same(b.args, args) != 0) { continue; }
             let me = self.trself(tr, args);
+            // Of a type that nobody knows no impl is asked, as with rustc.
+            if self.is_var(me) { continue; }
             let h = self.head(me);
             let mut fit = vec![];
             for h in std::iter::once(h).chain((h != ANY).then_some(ANY)) {
@@ -7271,7 +7273,12 @@ impl<'g> Fx<'g> {
         if simple { self.p = q + 1; } else { while !matches!(self.t(), k::EQ | k::COLON | k::SEMI) { if matches!(self.t() & 63, k::LP | k::LC | k::LB) { self.p += self.t() >> 6; } else if matches!(self.t() & 63, k::EOF | k::RC) { if self.g.tok(pat + 1) == k::LT { fail(pat + 1, "generic args in patterns require the turbofish syntax"); } self.err("expected `=`, `:` or `;`"); } self.p += 1; } }
         let pe = self.p;
         let mut ty = NONE;
-        if self.eat(k::COLON) { ty = self.ty(); }
+        if self.eat(k::COLON) {
+            let q = self.p;
+            // `let _: str;` asks for no room.
+            ty = if nt == kw(s::UNDERSCORE) { self.ty_unsized() } else { self.ty() };
+            if nt == kw(s::UNDERSCORE) && self.t() != k::SEMI && self.unsized_(ty) { self.no_size(ty, q); }
+        }
         if self.eat(k::SEMI) {
             if !simple { let end = std::mem::replace(&mut self.p, pat); let t = self.let_names(DR); self.p = end; if ty != NONE { self.must(ty, t); } return; }
             if ty == NONE || ty & LOCAL != 0 { if ty == NONE { ty = self.newvar(false); } let l = self.newlocal(ty, 0); self.newlocal(t::USIZE, 0); let n = self.bsym(q, nt >> 6); self.bound_at = q; self.push_var(n, ty, Var(l)); if self.tl_on { let q = self.bound_at; self.tl_let(q, ty, trail::K::Unset); } self.fast = 0; self.late.push((self.vars.len() as u32 - 1, l)); if DR { self.declare(ty, Var(l), false); } return; }

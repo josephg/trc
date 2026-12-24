@@ -1724,7 +1724,7 @@ impl G {
         let args = if self.hasj(args) { self.told(args, env) } else { args };
         if env.iter().any(|b| (b.tr, b.args) == (tr, args)) { return true; }
         if !self.hasp(args) { return self.holds(tr, args, depth); }
-        if tr & BIND != 0 { let (a, t) = self.pair(args); return t & LOCAL == 0 && self.output_of(tr & !BIND, a, env) == Some(t); }
+        if tr & BIND != 0 { let (a, t) = self.pair(args); return t & LOCAL == 0 && (self.output_of(tr & !BIND, a, env) == Some(t) || self.type_by_impl(tr & !BIND, a, env) == Some(t)); }
         if (FNONCE..=FN).contains(&tr) { let (f, l) = self.pair(args); return self.called_with(f, l).is_some_and(|x| x.0 as u32 > tr - FNONCE); }
         if self.hasc(args) && !self.unread(args) && self.flows(tr, args).is_some() { return true; }
         if depth > 32 || tr > CLONE && tr <= FN { return false; }

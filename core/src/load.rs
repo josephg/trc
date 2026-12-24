@@ -71,6 +71,8 @@ pub struct Files {
     /// Where the files go that macros name, one after the other.
     room: Mutex<Room>,
     dirs: Mutex<HashMap<u32, Dir>>,
+    /// Modules whose files a macro named, for `order`, which takes them from here.
+    pub named: Mutex<Vec<(u32, &'static Cut)>>,
     /// Are bodies read by now? What earlier goes found.
     fixed: std::sync::atomic::AtomicBool, pub known: Phase<Vec<String>>,
     /// Once this much text is taken, the crate is a large one.
@@ -426,7 +428,7 @@ impl Files {
     /// The root file has `len` bytes, and its place starts at `at`.
     pub fn new(at: crate::image::Free, len: usize) -> Files {
         let end = |at: usize| (at + len + PAD + GAPS).next_multiple_of(crate::util::PAGE);
-        Files { text: end(at.text).into(), toks: end(at.toks).into(), old: Phase::new(vec![]), cuts: Phase::new(vec![]), late: Default::default(), room: Default::default(), dirs: Default::default(), fixed: false.into(), known: Phase::new(vec![]), large: Phase::new(usize::MAX) }
+        Files { text: end(at.text).into(), toks: end(at.toks).into(), old: Phase::new(vec![]), cuts: Phase::new(vec![]), late: Default::default(), room: Default::default(), named: Default::default(), dirs: Default::default(), fixed: false.into(), known: Phase::new(vec![]), large: Phase::new(usize::MAX) }
     }
     /// For files, each by where its text begins: its path and a token of it.
     #[cold]
@@ -578,6 +580,7 @@ impl G {
         let (file, p) = read(self, &Task { id: 0, tok, name, path, at, up: file.unwrap() }, &mut room);
         let c = lex_whole(self, file, p, &mut room).unwrap_or_else(|e| std::panic::resume_unwind(Box::new(e)));
         self.files.late.lock().unwrap().push(c);
+        if *self.mac.procs { self.files.named.lock().unwrap().push((m, c)); }
         self.files.dirs.lock().unwrap().insert(m, Dir::File(file));
         (c.base, c.base + c.n)
     }

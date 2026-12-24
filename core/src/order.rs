@@ -25,8 +25,11 @@ impl<'g> Walk<'g> {
     pub fn new(g: &'g G, files: Vec<(u32, u32)>) -> Self { Walk { g, c: None, begun: false, idle: false, todo: vec![], names: vec![], files, log: vec![], place: Place::default(), live: 0, blocks: vec![], fresh: 0, unsure: vec![] } }
     /// Calls what can be called now. Did it get on?
     pub fn step(&mut self) -> bool {
-        if self.idle { return false; }
         let g = self.g;
+        // Threads have read them.
+        let mut named = std::mem::take(&mut *g.files.named.lock().unwrap());
+        if self.idle && named.is_empty() { return false; }
+        named.sort_by_key(|x| x.1.file.path);
         self.leads();
         self.log = g.mac.log.to_vec();
         self.log.sort_by_key(|x| x.0);
@@ -37,9 +40,11 @@ impl<'g> Walk<'g> {
         if !std::mem::replace(&mut self.begun, true) {
             // Often a macro crate is named and not used here.
             let mut own = g.files.cuts.iter().filter(|c| g.own(c.base) && c.base < crate::load::X0);
-            if !own.any(|c| (c.base..c.base + c.n).any(|q| self.led(g.tok(q)) || g.tok(q) == tok(k::MACID, s::INCLUDE))) { self.idle = true; return false; }
-            self.file(&mut c, *g.root);
+            self.idle = !own.any(|c| self.used(c));
+            if !self.idle { self.file(&mut c, *g.root); }
         }
+        for (m, x) in named { if self.used(x) { self.idle = false; self.files.push((m, x.base)); self.file(&mut c, m); } }
+        if self.idle { return false; }
         // rustc takes them from the end of its list.
         for mut t in old.into_iter().rev() {
             while let Some(s) = t.place.new.first() { let x = g.names.get(t.place.m, *s).ty; if dk(x) != d::MOD { break; } t.place.m = di(x) as u32; t.place.new.remove(0); }
@@ -56,6 +61,7 @@ impl<'g> Walk<'g> {
         self.todo.len() != n
     }
     fn led(&self, t: u32) -> bool { matches!(t & 63, k::IDENT | k::MACID) && self.names.get((t >> 6) as usize) == Some(&true) }
+    fn used(&self, c: &crate::load::Cut) -> bool { (c.base..c.base + c.n).any(|q| self.led(self.g.tok(q)) || self.g.tok(q) == tok(k::MACID, s::INCLUDE)) }
     fn leads(&mut self) {
         let g = self.g;
         self.names.resize(g.syms.count(), false);
@@ -82,9 +88,11 @@ impl<'g> Walk<'g> {
     /// The items in the file of module `m`, if it has one of its own.
     fn file(&mut self, c: &mut Collect<'g>, m: u32) {
         let g = self.g;
-        let Some(&(_, p)) = self.files.iter().find(|x| x.0 == m) else { return };
-        let Some(f) = g.cut(p).map(|c| c.file) else { return };
-        let e = g.files.cuts.iter().filter(|c| std::ptr::eq(c.file, f)).map(|c| c.base + c.n).max().unwrap_or(p);
+        // Once each.
+        let Some(i) = self.files.iter().position(|x| x.0 == m) else { return };
+        let p = self.files.swap_remove(i).1;
+        let Some(&crate::load::Cut { file: f, base, n, .. }) = g.cut(p) else { return };
+        let e = g.files.cuts.iter().filter(|c| std::ptr::eq(c.file, f)).map(|c| c.base + c.n).max().unwrap_or(base + n);
         let old = std::mem::replace(&mut self.place, Place { m, new: vec![] });
         let (p, r) = inner(g, p);
         if r & OFF == 0 { self.items(c, p, e); }
