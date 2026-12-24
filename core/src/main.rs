@@ -1963,7 +1963,20 @@ fn which(g: &G, a: u32, b: u32) -> u32 {
     let mut q = a.min(b);
     while q < a.max(b) && !matches!(g.tok(q) & 63, lex::k::RC | lex::k::EOF) { q += if mac::opens(g.tok(q)) { g.tok(q) >> 6 } else { 0 } + 1; }
     let l = [a, b].map(|t| g.srcpos(t - 1)); // the name, if it is not generic
-    if q >= a.max(b) { l.into_iter().max_by_key(|q| g.order(*q)).unwrap() } else { l.into_iter().min_by_key(|q| g.order(*q)).unwrap() }
+    if q >= a.max(b) { l.into_iter().max_by_key(|q| g.order(*q)).unwrap() } else { l.into_iter().min_by_key(|q| way(g, *q)).unwrap() }
+}
+/// The places of the `mod x;` that lead from the root to the file of `q`, then `q`: this sorts places as they are read, files in the place of their `mod x;`.
+#[cold]
+fn way(g: &G, q: u32) -> Vec<u32> {
+    let mut l = vec![q];
+    let mut file = g.cut(q).map(|c| c.file);
+    while let Some(f) = file {
+        if f.at == 0 { break; }
+        l.push(f.at);
+        file = f.up;
+    }
+    l.reverse();
+    l
 }
 /// Where the second `type n` is in the impl whose type is at `p`.
 #[cold]
