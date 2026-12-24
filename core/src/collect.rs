@@ -316,7 +316,7 @@ impl<'g> Collect<'g> {
     #[cold]
     fn skip_call(&mut self) { if self.g.tok(self.p - 1) & 63 == k::MACID { self.p += 1; self.skip_group(); } else { self.p += 1; } }
     fn skip_group(&mut self) { self.p += (self.t() >> 6) + 1; }
-    fn attrs(&mut self) -> u32 { self.inl = 0; if self.t() != k::HASH { return 0; } let (r, first); (first, (self.p, r)) = (self.p, item_attrs(self.g, self.p)); self.inl = (r & HINT != 0) as u8 | ((r & NEVER != 0) as u8) << 1; let r = r & !NEVER; if !self.g.mac.attrs.is_empty() { r | self.twins(first) } else { r } }
+    fn attrs(&mut self) -> u32 { self.inl = 0; if self.t() != k::HASH { return 0; } let (r, first); (first, (self.p, r)) = (self.p, item_attrs(self.g, self.p)); self.inl = (r & HINT != 0) as u8 | ((r & NEVER != 0) as u8) << 1; let r = r & !NEVER; if r & attr::LOOK == attr::LOOK { self.inl |= crate::inline::LOOK; } if !self.g.mac.attrs.is_empty() { r | self.twins(first) } else { r } }
     #[cold]
     #[inline(never)]
     fn twins(&self, mut p: u32) -> u32 { while p < self.p { if twin(self.g, p + 2) { return PROC; } p += (self.g.tok(p + 1) >> 6) + 2; } 0 }
@@ -533,7 +533,7 @@ impl<'g> Collect<'g> {
                 self.o.traits.push(a);
                 self.define(name, mkdef(d::TRAIT, id), 0, vis, at);
             }
-            s::CONST => { let (n, c) = self.konst(0); if n != s::UNDERSCORE { self.define(n, 0, c, vis, at); } }
+            s::CONST => { if flags & attr::SYMBOL != 0 { attr::no_symbol(g, first, start, self.p - 1); } let (n, c) = self.konst(0); if n != s::UNDERSCORE { self.define(n, 0, c, vis, at); } }
             s::STATIC => { let m = self.eat(kw(s::MUT)); let at = self.p; let (n, c) = self.konst(1 + m as u8); if flags & attr::SYMBOL != 0 { self.symbol(first, start, c, false); } if flags & attr::GALLOC != 0 { self.o.exports.push((di(c) as u32 | attr::OWN, attr::ALLOCATOR)); } self.define(n, 0, c, vis, at); }
             s::TYPE => { let n = self.ident(); let lt = self.lt(); let (gt, np) = self.skip_generics(); self.to_eq(); if gt != 0 && matches!(self.t(), k::GE | k::SHREQ) { self.p += 1; } else { self.want(k::EQ, "`=`"); } self.o.aliases.push(Alias { module: self.m, tok: self.p, ty: 0, state: 0, gt, lt, np }); let a = self.o.aliases.len() as u32 - 1; self.define(n, mkdef(d::ALIAS, a), 0, vis, at);
                 let q = self.p; self.skip_to_semi(); self.heads(start); if let Some(q) = (q..self.p).find(|q| g.tok(*q) == kw(s::WHERE)) { fail(q, "where clauses are not allowed after the type for type aliases"); } }
@@ -748,7 +748,7 @@ impl<'g> Collect<'g> {
             let first = self.p;
             let flags = self.attrs();
             if flags & OFF != 0 { self.p = self.g.skip_item(self.p); continue; }
-            if (flags >> 16) as u8 != 0 { self.o.lang = (flags >> 16) as u8; }
+            if (flags >> 16) as u8 != 0 && flags & attr::LOOK != attr::LOOK { self.o.lang = (flags >> 16) as u8; }
             if flags & DERIVED != 0 { fail(self.p, NODERIVE); }
             if flags & PROC != 0 { if self.x.is_none() { return false; } match self.foreign(first, self.p, &mut |c, e| if !c.trait_items(e, id) { c.nobody() }) { Foreign::Later => { self.p = first; return false; } _ => continue } }
             let (nm, x);
@@ -1027,8 +1027,9 @@ impl<'g> Collect<'g> {
     }
     /// `kind`: 0 with a body, 1 extern, 2 in a trait, 3 an intrinsic: these may be without.
     fn func(&mut self, kind: u32) -> (u32, Def) {
-        let inl = std::mem::take(&mut self.inl);
+        let mut inl = std::mem::take(&mut self.inl);
         let at = self.p; let name = self.ident(); let (gt, np) = self.skip_generics();
+        if np != 0 && crate::inside() && (at..self.p).any(|q| self.g.tok(q) & 63 == k::IDENT && self.g.name(self.g.tok(q) >> 6) == "rustc_panics_when_zero") { inl |= crate::inline::LOOK; }
         if kind == 1 && np != 0 { fail(at, "foreign items may not have type parameters"); }
         if self.t() & 63 != k::LP { fail(self.p, "expected `(`"); }
         let sig = self.p; self.skip_group();
@@ -1097,6 +1098,10 @@ impl<'g> Collect<'g> {
             if !late { fail(p, "macro definition is not supported in `trait`s or `impl`s"); }
             let (name, open, after) = rules(g, p);
             let depth = self.x.as_ref().map_or(0, |x| x.depth);
+            if flags & BUILTIN != 0 && !crate::inside() && g.core.0 != *g.root && g.names.get(CORE, crate::mac::MACSYM | name).ty == 0 {
+                let mut q = p; while g.tok(q) & 63 != k::IDENT || g.name(g.tok(q) >> 6) != "rustc_builtin_macro" { q -= 1; }
+                if g.tok(q + 1) & 63 != k::LP { fail(p, format!("cannot find a built-in macro with name `{}`", g.name(name))); }
+            }
             let mut m = Box::new(if flags & BUILTIN != 0 { Macro::builtin(name, depth) } else { define(g, name, open, GLOBAL, depth) });
             (m.exported, m.inner, m.order) = (flags & EXPORTED != 0, flags & crate::mac::LOCAL_INNER != 0, self.order.into());
             let m: &Macro = Box::leak(m);

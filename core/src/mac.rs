@@ -837,7 +837,7 @@ impl Def_<'_> {
                     } else if n == kw(s::CRATE) && q + 1 < end { flush!(); self.arm.out.push(Out::Crate(q + 1)); q += 2; run = q; }
                     else if n == odd::DOLLAR && q + 1 < end { flush!(); g.needs(q, METAVAR); run = q + 1; q += 2; }
                     else if n & 63 == k::LC && q + 1 < end { flush!(); self.metavar(q + 2, q + 1 + (n >> 6), used); q += (n >> 6) + 2; run = q; }
-                    else if n & 63 == k::LB && q + 1 < end { fail(q + 1, "expected `(` or `{`, found `[`"); }
+                    else if q + 1 < end && !matches!(n & 63, k::IDENT | k::MACID | k::KW | k::NTO) && g.own(q) { fail(q + 1, if n & 63 == k::LB { "expected `(` or `{`, found `[`" } else { "expected an identifier behind `$`" }); }
                     else { q += 1; }
                 }
                 k::NTO => { flush!(); q += (t >> 6) + 1; self.arm.out.push(Out::Nt(q - (t >> 6) - 1, q)); run = q; }
@@ -1199,12 +1199,20 @@ impl<'g> X<'g> {
             let mut x = if a == q { g.root15(from).map_or(0, |r| mkdef(d::MOD, r)) } else if a != p { g.colons(from, g.tok(a) >> 6, 0) } else { g.first(from, g.tok(a) >> 6, 0) };
             a += 2;
             while a < q { let t = g.tok(a); x = if x == 0 { 0 } else if t == kw(s::SUPER) { g.up(x) } else { g.member(x, t >> 6, 0, from) }; a += 2; }
-            if dk(x) == d::MOD { global(g.mac_at(di(x) as u32, sym, from, q).0) } else { std::ptr::null() }
+            if dk(x) == d::MOD { let y = g.mac_at(di(x) as u32, sym, from, q).0; if di(x) as u32 == *g.root { self.made_export(y, sym, q); } global(y) } else { std::ptr::null() }
         };
         self.real(m, q)
     }
     /// The start of a path must not come from a glob import if a crate or another module has the name too.
     fn apart_first(&self, m: u32, a: u32) { if crate::imports::doubtful_in(self.g, None, m, self.g.tok(a) >> 6, 0, a, false) { fail(a, format!("`{}` is ambiguous", self.g.name(self.g.tok(a) >> 6))); } }
+    /// Macro `x` is named `sym` by a path from the root: rustc denies that for a `#[macro_export]` that a macro has made.
+    #[cold]
+    fn made_export(&self, x: Def, sym: u32, q: u32) {
+        let g = self.g;
+        if dk(x) != d::MACRO || di(x) < g.base.macs as usize { return; }
+        let m = g.mac_of(di(x));
+        if m.exported && m.name == sym && m.open >= X0 { crate::fx::denied::found(g, q, crate::lint::l::macro_expanded_macro_exports_accessed_by_absolute_paths, "macro-expanded `macro_export` macros from the current crate cannot be referred to by absolute paths"); }
+    }
     /// `m`, a `macro_rules` seen because of where it is in the text, must not hide one that a module has, unless it is within that module.
     fn apart(&self, sym: u32, q: u32, m: &Macro) {
         let (g, mut at) = (self.g, self.module);
