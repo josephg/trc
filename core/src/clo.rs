@@ -447,6 +447,8 @@ impl Fx<'_> {
         else if kind == 1 && f != FPTR { self.b.gargs.push(t::UNIT); }
         self.b.gcalls.push((f, a, self.b.gargs.len() as u32 - a));
         if once { self.owe_callee(ty, me); }
+        // The place of this call is that of all of it, which begins with what is called.
+        if self.g.lines { self.ln = self.g.callee_start(tk); }
         let r = self.emit_call(GENF | (self.b.gcalls.len() as u32 - 1), ret, base, ND, 1 | (c && mods(ret) != 0 && self.is_fat(ret)) as u32 * 2);
         if once { self.drop_callee(ty, me); }
         r
@@ -509,7 +511,10 @@ impl Fx<'_> {
     // ------------------------------------------------------------ arguments
     /// Is the cursor at an expression that may be a closure and must know what is expected of it? Also a block that ends in one.
     #[inline]
-    pub(super) fn has_clo(&self) -> bool { matches!(self.t() & 63, k::LC | k::NTO | k::MACID) || matches!(self.t(), x if x == kw(s::UNSAFE) || x == kw(s::IF) || x == kw(s::MATCH)) || self.at_clo() }
+    pub(super) fn has_clo(&self) -> bool { matches!(self.t() & 63, k::LC | k::NTO | k::MACID) || matches!(self.t(), x if x == kw(s::UNSAFE) || x == kw(s::IF) || x == kw(s::MATCH)) || self.at_clo() || self.t() == k::PATH && self.mac_by_path() || self.peek(1) == k::PATH && (self.peek(2) & 63 == k::MACID || self.peek(3) == k::PATH && self.mac_by_path()) }
+    #[cold]
+    #[inline(never)]
+    fn mac_by_path(&self) -> bool { self.macs && self.at_mac_path() }
     #[inline]
     pub(super) fn at_clo(&self) -> bool { let t = self.t(); if matches!(t & 63, k::LP | k::AND | k::ANDAND) { return self.at_clo_in(self.p); } t == k::OR || t == k::OROR || t & 63 == k::KW && (t == kw(s::MOVE) || t == kw(s::CONST) && self.const_clo(self.p) || self.async_clo(self.p)) }
     /// Is the cursor at `(.., |x| ..)`? The first element of a tuple is seen by `has_clo`.

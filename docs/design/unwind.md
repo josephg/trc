@@ -77,7 +77,7 @@ a program in a prologue see a wrong frame there.) FDEs of neighbours that are al
 *Routines* (`rt_*`, compiled by tools/routines.sh) need entries too; `routines::UP` has half of what they need.
 
 ## Tables
-Per fn with something due, a record in `__TEXT,__const` or `.rodata`, which the unwinder hands to the personality (LSDA). Our own format, as nobody else reads it; all addresses relative, so that the loader has nothing to do.
+Per fn with something due, a record in `__TEXT,__const` or `.rodata`, which the unwinder hands to the personality (LSDA). Our own format, as nobody else reads it (on FreeBSD with a byte 0xFF before it, which its libunwind asks for); all addresses relative, so that the loader has nothing to do.
 ```
 fn:    kind (cleanup | try | abort | abort in cleanup), rows, nodes
 row:   distance from the last one (varint), node      what is due from this return address on, until the next row

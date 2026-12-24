@@ -327,6 +327,7 @@ impl Fx<'_> {
     }
     /// Takes entry `i` out before its drop, if somebody asks for what is due then. Puts nothing back: see `restore`. In the middle something stays for it, so that the others keep their places.
     fn popped(&mut self, i: usize) {
+        if self.g.lines { self.drop_line(i); }
         if !self.unw { return; }
         if i + 1 == self.due() { self.d.sch.truncate(i); } else { let s = self.d.sch.at(i); (s.own, s.ty) = (Own::Value, t::UNIT); }
     }

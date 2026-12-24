@@ -224,7 +224,9 @@ impl Fx<'_> {
         self.push_val(E::new(pt, v));
         let (cx, ct) = (self.coro.cx, self.context(tk));
         self.push_arg(E::new(ct, S(cx)));
+        self.ln = self.p - 1;
         let r = self.call_tr(self.lang(La::FUTURE), 0, &[ty], base, ND, NONE);
+        self.ln = 0;
         self.learn(r.ty());
         let r = r.typed(self.norm(r.ty(), false));
         let (p, o) = self.place(r);
@@ -734,6 +736,7 @@ impl Fx<'_> {
             b.due = due;
         }
         b.at.retain_mut(|a| { let i = a.i as usize; if a.i & NEW != 0 { a.i &= !NEW; return true; } a.i = map[i]; !gone[i] });
+        for l in &mut b.notes.lines { l.i = begin[l.i as usize]; }
         for c in &mut b.bigcross { c.0 = map[c.0 as usize]; }
         for h in &mut b.hops { *h = (to(h.0), to(h.1)); }
         for x in &mut b.shared { if rk(x.1) == TMP { x.1 = map[ri(x.1)]; } }
@@ -823,7 +826,11 @@ impl Fx<'_> {
         } else {
             let (z, ct) = (self.imm(0), self.context(0));
             self.push_arg(E::new(ct, S(z)));
+            // If that panics, the state says so and the closure is still there: once more from the start.
+            let m = self.due();
+            if g.unwinds && g.room(t).is_some() { self.owe(t, p); }
             self.call_tr(self.lang(G::flow_tr(c.kind)), 0, &[t], base, ND, NONE);
+            self.forget(m);
         }
         self.bind(end);
         self.ret_(E::new(t::UNIT, Unit));

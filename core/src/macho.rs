@@ -104,12 +104,15 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
     // All are in libSystem; with others, whichever has the name.
     for (i, o) in noff.iter().enumerate() { fx.u32(if natives.is_empty() { 1 } else { 0xFE } | (weak.contains(&i) as u32) << 8 | o << 9); }
     fx.0.extend(&names);
-    let le = dend;
-    // The symbol table and its names, behind that.
     let symbols = g.symbols.then(|| {
         let more = [(0, "__mh_execute_header"), (stubs, "stubs"), (panic, "panicked"), (around, "start"), (around + 32, "__rust_try"), (around + AROUND, "")];
         crate::symbols::symbols(g, batches, bases, &ipos, fnpos, &more, threads)
     });
+    // With `-g` the lines are in a segment of their own. The library looks for one in the program, debuggers too, and so it needs no `.dSYM` beside it.
+    let lines = symbols.as_ref().filter(|_| g.lines).map(|s| crate::lines::tables(g, cgs, batches, bases, s, BASE, threads));
+    let nlines = lines.as_ref().map_or(0, |l| l.size());
+    let le = a(dend + nlines, PAGE);
+    // The symbol table and its names, behind that.
     let syms_at = a(le + fx.0.len(), 8);
     let (nsyms, names_n) = symbols.as_ref().map_or((0, 0), |s| (s.n, s.text));
     let sig = a(if nsyms != 0 { syms_at + nsyms * 16 + names_n } else { le + fx.0.len() }, 16);
@@ -123,7 +126,7 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
     // Header.
     let mut h = W(vec![]);
     let nlibs = natives.len() as u32;
-    for v in [0xFEEDFACF, 0x0100000C, 0, 2, 11 + nlibs + symbols.is_some() as u32, 0, 0x00200085, 0] { h.u32(v); }
+    for v in [0xFEEDFACF, 0x0100000C, 0, 2, 11 + nlibs + symbols.is_some() as u32 + lines.is_some() as u32, 0, 0x00200085, 0] { h.u32(v); }
     let main = if uw.is_some() { around } else { code(*g.main) };
     h.seg("__PAGEZERO", 0, BASE, 0, 0, 0, 0);
     h.seg("__TEXT", BASE, text as u64, 0, text as u64, 5, 2 + uw.is_some() as u32);
@@ -133,7 +136,12 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
     if let Some(t) = &uw { h.sect("__unwind_info", "__TEXT", BASE + (around + AROUND) as u64, t.room(5) as u64, (around + AROUND) as u32, 2, 0); }
     h.seg("__DATA", BASE + text as u64, (vend - text) as u64, text as u64, (dend - text) as u64, 3, 1);
     h.sect("__data", "__DATA", BASE + text as u64, (dat - text) as u64, text as u32, 3, 0);
-    h.seg("__LINKEDIT", BASE + vend as u64, a(total - le, PAGE) as u64, le as u64, (total - le) as u64, 1, 0);
+    if let Some(l) = &lines {
+        let (va, mut from) = (BASE + vend as u64 - dend as u64, dend);
+        h.seg("__DWARF", va + dend as u64, (le - dend) as u64, dend as u64, (le - dend) as u64, 1, 3);
+        for (n, size) in crate::lines::SECTIONS.iter().zip(l.sizes()) { h.sect(&format!("__{n}"), "__DWARF", va + from as u64, size as u64, from as u32, 0, 0x0200_0000); from += size; }
+    }
+    h.seg("__LINKEDIT", BASE + (vend + le - dend) as u64, a(total - le, PAGE) as u64, le as u64, (total - le) as u64, 1, 0);
     for v in [0x80000034, 16, le as u32, fx.0.len() as u32] { h.u32(v); }
     h.u32(0xE); h.u32(32); h.u32(12); h.0.extend(b"/usr/lib/dyld\0\0\0\0\0\0\0");
     h.u32(0x80000028); h.u32(24); h.u64(main as u64); h.u64(0);
@@ -223,6 +231,7 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
             }
         }
     });
+    if let Some(l) = &lines { l.write(&img, dend, threads); }
     if let Some(s) = &symbols {
         // Of a local symbol in the first section.
         s.write(&img, syms_at, syms_at + nsyms * 16, threads, |x, name| {

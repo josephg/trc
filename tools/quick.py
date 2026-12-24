@@ -7,7 +7,7 @@
 Builds COMMIT on the test machine and runs a sample of the tests there for every kind of target and
 optimisation. The whole tools/check.sh has failed for branches that were tested in only one of these ways.
 The sample is every ninth test, all tests that COMMIT added or changed since main, and the tests of the real library.
-All steps run at the same time. For each one that fails, its first lines are shown and how to run it alone.
+Eight steps run at the same time, or as many as -j says. For each one that fails, its first lines are shown and how to run it alone.
 
 The copy of the sources there, ~/src/derust/target/check/quick/COMMIT-PROCESS, is removed at the end.
 """
@@ -41,7 +41,7 @@ def git(*arguments):
     return subprocess.run(["git", *arguments], capture_output=True, text=True, check=True).stdout.strip()
 
 
-def send_and_run(commit, only, at_once):
+def send_and_run(commit, only, jobs):
     """Copies the commit to HOST and calls this script there."""
     os.chdir(git("rev-parse", "--show-toplevel"))
     commit = git("rev-parse", "--short=8", commit + "^{commit}")
@@ -52,9 +52,7 @@ def send_and_run(commit, only, at_once):
     archive = subprocess.Popen(["git", "archive", commit, "core", "tools", "tests"], stdout=subprocess.PIPE)
     subprocess.run(["ssh", HOST, f"mkdir -p {place} && tar x -m -C {place}"], stdin=archive.stdout, check=True)
     subprocess.run(["scp", "-q", __file__, f"{HOST}:{place}/tools/quick.py"], check=True)  # COMMIT may be older than it
-    seconds = "900" if at_once > 1 else "2400"
-    call = ["../../../../busy", "timeout", seconds, "python3", "tools/quick.py", "--there", commit, "--only", only]
-    call += ["--at-once", str(at_once)]
+    call = ["../../../../busy", "timeout", str(max(900, 7200 // jobs)), "python3", "tools/quick.py", "--there", commit, "--only", only, "-j", str(jobs)]
     call += ["--changed", *changed]
     print(f"{commit} on {HOST}, {len(changed)} changed tests", flush=True)
     return subprocess.run(["ssh", HOST, f"cd {place} && {shlex.join(call)}"]).returncode
@@ -224,7 +222,7 @@ def run_all_steps(args):
     steps = [s for s in all_steps(setup, args.changed) if args.only in s[0]]
     if not steps:
         sys.exit(f"no step has {args.only!r} in its name")
-    with concurrent.futures.ThreadPoolExecutor(args.at_once) as pool:
+    with concurrent.futures.ThreadPoolExecutor(args.j) as pool:
         results = list(pool.map(lambda s: run_step(setup, s), steps))
     failed = report(args.commit, results)
     print(f"\nquick: {len(steps) - failed} of {len(steps)} steps passed, {time.time() - started:.0f} s")
@@ -235,13 +233,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("commit", nargs="?", default="HEAD")
     parser.add_argument("--only", default="", help="part of the name of a step")
-    parser.add_argument("--at-once", type=int, default=8, help="how many steps at once (8), each of up to 4 jobs")
+    parser.add_argument("-j", "--at-once", dest="j", type=int, default=8, help="steps at the same time, each of which may have 4 jobs")
     parser.add_argument("--there", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--changed", nargs="*", default=[], help=argparse.SUPPRESS)
     args = parser.parse_args()
     if args.there:
         return run_there(args)
-    return send_and_run(args.commit, args.only, args.at_once)
+    return send_and_run(args.commit, args.only, args.j)
 
 
 if __name__ == "__main__":

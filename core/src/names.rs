@@ -61,7 +61,7 @@ impl G {
         self.item_path(x.module, x.tok, x.name) + &if l.is_empty() { String::new() } else { format!("<{}>", l.join(", ")) }
     }
     /// How many of the last arguments `l` of type `a` are what its parameters have by default: those do not show.
-    fn by_default(&self, a: u32, l: &[Ty]) -> usize {
+    pub fn by_default(&self, a: u32, l: &[Ty]) -> usize {
         let x = &self.adts[a as usize];
         if l.is_empty() || !(x.gt & !GC..self.skip_angles(x.gt & !GC)).any(|q| self.tok(q) == k::EQ) { return 0; }
         let mut fx = crate::fx::Fx::new(self);
