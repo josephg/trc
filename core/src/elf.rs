@@ -84,6 +84,8 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
     if bsd {
         let lib = |n: &str| if n.contains('@') || n.starts_with("_Unwind_") || version(os.libs, n).is_some() { None } else { BSD.iter().find(|x| n.starts_with(x.2)) };
         libs.retain(|l| BSD.iter().all(|x| x.1 != l) || names.iter().any(|n| lib(n).is_some_and(|x| x.1 == l)));
+        // What libc has in its place always fails.
+        if names.iter().any(|n| *n == "pthread_key_create") && !names.iter().any(|n| version(os.libs, n).is_some_and(|x| x.0 == "libthr.so.3")) { libs.push("libthr.so.3".into()); }
     }
     let n = names.len();
     // Files and versions. As with a linker, libc comes last.
