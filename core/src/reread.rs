@@ -365,7 +365,9 @@ impl<'a, 'g> Reader<'a, 'g> {
         if !sure && self.mutref(ty) {
             let t = self.g.deref(ty).1;
             let n = self.child(n, El::Deref, t);
-            let shared = self.note(self.p - 1, SHARED).is_some();
+            // The value of a block is made another at its end. Behind a `&` it can only have become one, or the main pass has said nothing.
+            let end = self.kind() == k::RC && self.note(self.p, SHARED).is_some();
+            let shared = end || self.note(self.p - 1, SHARED).is_some() || self.frozen(n).is_some();
             return self.act(tk, if shared { Do::Ref } else { Do::Mut }, n);
         }
         let what = if self.moves(ty) { Do::Move } else { Do::Copy };
@@ -1669,7 +1671,9 @@ impl<'a, 'g> Reader<'a, 'g> {
             // A change behind a `&` is an error where the closure is, not in it.
             if what == Do::Mut && self.nodes[self.nodes[n as usize].root as usize].own >= self.gr.id {
                 if let Some(why) = self.frozen(n).filter(|x| self.nodes[*x as usize].el == El::Deref) {
-                    let m = format!("cannot borrow `{}` as mutable, as it is behind {}", self.name_of(why), self.behind(why));
+                    let mut top = n;
+                    while self.nodes[top as usize].el != El::Deref { top = self.nodes[top as usize].par; }
+                    let m = format!("cannot borrow `{}` as mutable, as it is behind {}", self.name_of(top), self.behind(why));
                     self.early.push((tk, m));
                 }
             }
