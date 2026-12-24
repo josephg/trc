@@ -626,7 +626,7 @@ impl Fx<'_> {
     #[cold]
     fn other_eq(&self, ty: Ty, tok: u32) -> bool {
         let g = self.g;
-        g.select(self.lang(La::EQ), g.intern_tuple(&[ty, ty]), 0).is_some_and(|x| (x.im as usize) < g.timpls.len() && g.timpls[x.im as usize].tok != tok)
+        g.select(self.lang(La::EQ), g.intern_tuple(&[ty, ty]), 0).is_some_and(|x| x.im as usize <= g.timpls.len() && g.timpls[x.im as usize - 1].tok != tok)
     }
     /// Is `e`, of the concrete type `ty`, the value `c`?
     fn cpat(&mut self, e: E, ty: Ty, c: Cv, fl: u32, tk: u32) {

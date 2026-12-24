@@ -5207,7 +5207,7 @@ impl<'g> Fx<'g> {
                     Self::never()
                 }
                 s::UNDERSCORE if self.peek(1) == k::EQ => self.destructure(tk, tk + 1),
-                k::KW if self.t() == kw(s::UNDERSCORE) => self.err("in expressions, `_` can only be used on the left-hand side of an assignment"),
+                s::UNDERSCORE => self.err("in expressions, `_` can only be used on the left-hand side of an assignment"),
                 _ => self.err("expected expression"),
             },
             k::DOT2 | k::DOT2EQ if self.on() => self.range_val(None, want),
