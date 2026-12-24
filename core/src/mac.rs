@@ -232,6 +232,9 @@ impl Macro {
     pub fn def(&self) -> MDef { MDef { name: self.name, open: self.open, at: self.at.load(Relaxed), depth: self.depth, exported: self.exported, inner: self.inner, items: self.items, native: self.native } } }
 /// Where the path that ends with the name at `q` starts.
 pub fn call_start(g: &G, mut q: u32) -> u32 { while g.tok(q - 1) == k::PATH { q -= 1; if matches!(g.tok(q - 1) & 63, k::IDENT | k::KW) { q -= 1; } } q }
+/// Is one a keyword and the other a name with the same letters? It is a keyword of a later edition than that of the crate one is from.
+#[inline]
+fn same_word(x: u32, t: u32) -> bool { x ^ t == k::IDENT ^ k::KW && (x & 63 == k::KW || t & 63 == k::KW) }
 impl G {
     /// Macro `i` outside of fns.
     #[inline]
@@ -1303,7 +1306,7 @@ impl<'g> X<'g> {
                 loop {
                     let t = if q == e { k::EOF } else { g.rawed(norm(g.tok(q)), q) };
                     match arm.ops[th.ip as usize] {
-                        Op::Tok(x) if x == t || x & t & 63 == k::STR && g.same_doc(x, t) => q += 1,
+                        Op::Tok(x) if x == t || x & t & 63 == k::STR && g.same_doc(x, t) || same_word(x, t) => q += 1,
                         Op::Open(x) if x == t & 63 => q += 1,
                         Op::Frag(kind, v) if q != e && sk.starts(kind, q) => {
                             let a = q;
@@ -1312,7 +1315,7 @@ impl<'g> X<'g> {
                             th.ev = self.event(th.ev, v, a, q | if sk.half { HALF } else { 0 });
                             if sk.half { th.ip += 1; break; }
                         }
-                        Op::Name(x, p) if g.rawed(x, p) == t => q += 1,
+                        Op::Name(x, p) if g.rawed(x, p) == t || same_word(g.rawed(x, p), t) => q += 1,
                         Op::Tok(_) | Op::Name(..) | Op::Open(_) | Op::Frag(..) => return false,
                         Op::Sep(x) if x != t => th.ip += 1,
                         Op::End => { if q == e { self.matched(arm, th.ev); } return q == e; }
@@ -1329,8 +1332,8 @@ impl<'g> X<'g> {
             while let Some(mut th) = self.cur.pop() {
                 loop {
                     match arm.ops[th.ip as usize] {
-                        Op::Tok(x) => { if x == t || x & t & 63 == k::STR && g.same_doc(x, t) { self.nxt.push(Th { ip: th.ip + 1, ev: th.ev }); } break; }
-                        Op::Name(x, p) => { if g.rawed(x, p) == t { self.nxt.push(Th { ip: th.ip + 1, ev: th.ev }); } break; }
+                        Op::Tok(x) => { if x == t || x & t & 63 == k::STR && g.same_doc(x, t) || same_word(x, t) { self.nxt.push(Th { ip: th.ip + 1, ev: th.ev }); } break; }
+                        Op::Name(x, p) => { if g.rawed(x, p) == t || same_word(g.rawed(x, p), t) { self.nxt.push(Th { ip: th.ip + 1, ev: th.ev }); } break; }
                         Op::Open(x) => { if x == t & 63 { self.nxt.push(Th { ip: th.ip + 1, ev: th.ev }); } break; }
                         Op::Frag(kind, _) => { if q != e && sk.starts(kind, q) { self.bb.push(th); } break; }
                         Op::Seq { end, id, opt } => {
