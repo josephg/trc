@@ -2229,6 +2229,7 @@ impl<'g> Fx<'g> {
         if g.feat(crate::mac::UNBOXED) && !f.derived() && g.rust_call(tf.sig) != g.rust_call(f.sig) { bad("has an incompatible type for trait: only one of them is `extern \"rust-call\"`"); }
         if tf.np - tf.nig != f.np - f.nig { bad("has the wrong number of type parameters for its trait"); }
         if tf.anon != f.anon { bad("has an incompatible signature for its trait: one of them has `impl Trait` where the other has a type parameter"); }
+        crate::life::same_early(g, tf, f);
         if (tf.gt | f.gt) & GC != 0 && self.cpars(tf.gt, tf.module) != self.cpars(f.gt, f.module) { bad("has an incompatible generic parameter for its trait"); }
         if f.feat && !tf.unsaf { fail(crate::attr::attr_of(g, f.sig - 1, "target_feature"), "cannot be applied to safe trait method: `#[target_feature(..)]`"); }
         if f.unsaf != tf.unsaf && !f.feat { bad("has an incompatible type for its trait: one of them is `unsafe`"); }

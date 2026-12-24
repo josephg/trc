@@ -24,8 +24,9 @@ So 1,063 of the 2,410 (44 %) need lifetimes in types or the borrow checker, and 
 ## What is worth it, by tests for the work
 
 1. **Checks on the names of lifetimes** (d): E0582 and E0581, a lifetime in a result or a binding that no parameter names; E0195, another number
-   of lifetimes than in the trait; E0726. About 17 tests, and none needs lifetimes in types.
-2. **Syntax that we let through** (d): about 40 of the 62 without a code, most of them a line or two each.
+   of lifetimes than in the trait; E0726 and E0226. 16 tests, done on branch left77; none needs lifetimes in types.
+2. **Syntax that we let through** (d): 62 have no code. About 16 of them are wrong only within items that `#[cfg(false)]` takes out, which are
+   not parsed, by decision: every program with such items would pay for it. The rest is a line or two each.
 3. **Lints** (c): those with an own walk of the text already, first `unused_must_use`, `deprecated`, `unreachable_code`, `unused_parens`. A lint that is
    only a warning costs nobody anything if it is not there, so the ones for old editions come last.
 4. **Valid programs** (f): what is left is single, except for `for<'a> fn` types, which wait for (a2).
