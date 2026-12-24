@@ -7,9 +7,11 @@ use crate::{cg::Gen, glob::*, link::Batch};
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct Fr { pub at: u32, pub word: u32, pub rows: u32, pub rel: u32 }
-/// The first byte of the rows of a fn.
+/// The first byte of the rows of a fn, but for `BSD`.
 pub mod kind {
     /// Drops what the rows say | catches: a varint has the distance of its landing pad from its beginning | rows, then the program ends | the same, for a drop on the way.
+    /// Before it on FreeBSD, whose libunwind from 15 on complains on stderr about every table that does not begin like one of C++.
+    pub const BSD: u8 = 0xff;
     pub const ROWS: u8 = 0; pub const TRY: u8 = 1; pub const ABORT: u8 = 2; pub const DROP: u8 = 3;
 }
 
@@ -49,10 +51,11 @@ impl Unw {
     #[inline]
     pub fn note(&mut self, at: u32, word: u32) { if word != NONE { self.frs.push(Fr { at, word, rows: NONE, rel: self.rel.len() as u32 }); } }
     /// What is due in the code that `note` has got last, which begins at `at`: from each offset on that step, or `NONE`. Gives if there is anything.
-    pub fn due(&mut self, k: u8, at: u32, rows: &[(u32, u32)], steps: &[Act]) -> bool {
+    pub fn due(&mut self, bsd: bool, k: u8, at: u32, rows: &[(u32, u32)], steps: &[Act]) -> bool {
         let Some(f) = self.frs.last_mut() else { return false };
         if k == kind::ROWS && rows.iter().all(|r| r.1 == NONE) { return false; }
         f.rows = self.rows.len() as u32;
+        if bsd { self.rows.push(kind::BSD); }
         self.rows.push(k);
         // Only steps that somebody needs, each behind the one it goes on with.
         let (mut b, mut pos, mut rel): (Vec<u8>, _, Vec<(usize, u32)>) = (vec![], vec![NONE; steps.len()], vec![]);

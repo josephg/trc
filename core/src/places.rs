@@ -181,6 +181,12 @@ pub fn record(g: &G, b: &Ir, i: usize, zero: bool) -> Option<u32> {
     let mut m = g.recs.lock().unwrap();
     Some(*m.entry(key).or_insert_with(|| g.new_obj(Obj { unset: vec![], bytes: l, relocs: rel, align: g.pw, cst: false, own: NONE, var: false, val: false })))
 }
+/// What message instruction `i`, with `BY0` or without, panics with, and that instruction.
+pub fn kind_at<'a>(b: &'a Ir, i: u32) -> Option<(u32, &'a Inst)> {
+    let a = &b.at[b.at.binary_search_by_key(&(i & !BY0), |a| a.i).ok()?];
+    let ins = &b.insts[a.i as usize];
+    Some((match a.what() { pn::OP => op_kind(ins.op) + if i & BY0 != 0 { pn::ZERO } else { 0 }, k => k }, ins))
+}
 /// What the operator does when it fails.
 fn op_kind(o: u8) -> u32 { match o { op::ADD => pn::ADD, op::SUB => pn::SUB, op::MUL => pn::MUL, op::NEG => pn::NEG, op::SHL => pn::SHL, op::SHR => pn::SHR, o => pn::DIV + (o == op::REM) as u32 } }
 
