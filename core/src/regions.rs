@@ -20,12 +20,14 @@ pub enum Why {
     Cast,
     Argument,
     Assign,
+    /// A type says so.
+    Told,
     Predicate,
     Boring,
 }
 impl Why {
     /// `constraint_interest` of rustc.
-    fn rank(self) -> u8 { match self { Why::Return => 0, Why::Cast | Why::Argument | Why::Assign => 2, Why::Predicate => 4, Why::Boring => 5 } }
+    fn rank(self) -> u8 { match self { Why::Return => 0, Why::Cast | Why::Argument | Why::Assign | Why::Told => 2, Why::Predicate => 4, Why::Boring => 5 } }
 }
 /// `long` outlives `short`. `next`: another one with the same `long`.
 struct Edge { long: u32, short: u32, tk: u32, why: Why, next: u32 }
@@ -91,17 +93,18 @@ impl Maker<'_, '_> {
         let f = self.fx.cur;
         if f == NONE { return vec![]; }
         let Some(sig) = self.fx.known_sig(f) else { return vec![] };
-        // `'static` alone outlives all.
-        if sig.n < 2 { return vec![]; }
+        // `'static` alone outlives all; a type may not.
+        if sig.n < 2 && self.g.fns[f as usize].np == 0 { return vec![]; }
         let mut s = Lives::default();
         for _ in 0..sig.n { s.fresh(); }
-        self.params(&mut s, &sig);
+        let params = std::mem::take(&mut self.fx.tl.params);
+        self.params(&mut s, &sig, &params);
         self.values(&mut s, &sig);
         if self.g.bck >= borrowck::SHOW { for e in &s.edges { eprintln!("  '{} : '{} {:?} at {}", e.long, e.short, e.why, self.g.written(e.tk)); } eprintln!("  lost {}", s.lost); }
-        self.unproven(&s, &sig)
+        self.unproven(&s, &sig, &params)
     }
-    fn params(&mut self, s: &mut Lives, sig: &Sig) {
-        for (i, n) in std::mem::take(&mut self.fx.tl.params) {
+    fn params(&mut self, s: &mut Lives, sig: &Sig, params: &[(u32, u32)]) {
+        for &(i, n) in params {
             let (Some(p), ty) = (sig.params.get(i as usize), self.ty(n)) else { continue };
             if ty == NONE { continue; }
             let l = self.said(p, ty);
@@ -126,6 +129,7 @@ impl Maker<'_, '_> {
                 K::Lend => self.lend(s, e.node, e.ty, e.tk),
                 K::Call => self.called(s, e.node as usize, e.tk),
                 K::Bind => self.bound(s, e),
+                K::Told => self.told(s, sig, e),
                 _ => {}
             }
         }
@@ -165,6 +169,12 @@ impl Maker<'_, '_> {
             if let Some(p) = self.held(s, n) { s.edge(p.l[0], r, tk, Why::Boring); }
             if kind == REF { return; }
         }
+    }
+    /// A type was written for a place.
+    fn told(&mut self, s: &mut Lives, sig: &Sig, e: &Ev) {
+        let (Some(p), Some(a)) = (self.fx.known_at(e.ty, sig), self.held(s, e.node)) else { return };
+        let Some(b) = self.said(&p, a.ty) else { s.lost += 1; return };
+        self.relate(s, &a, &b, INV, e.tk, Why::Told);
     }
     fn bound(&mut self, s: &mut Lives, e: &Ev) {
         match (e.x & !OF_PARAM) as u32 {
@@ -390,16 +400,41 @@ impl Maker<'_, '_> {
     }
 
     // ------------------------------------------------------------ errors
-    fn unproven(&self, s: &Lives, sig: &Sig) -> Vec<(u32, String)> {
+    fn unproven(&self, s: &Lives, sig: &Sig, params: &[(u32, u32)]) -> Vec<(u32, String)> {
         let known = outlived(sig);
         let mut l = vec![];
         for a in 1..sig.n {
             let by = s.reach(a);
             let bad = (0..sig.n).find(|b| *b != a && by[*b as usize] != NONE && !known[a as usize][*b as usize]);
             let Some(b) = bad else { continue };
-            l.push((s.blame(&by, a, b).tk, "lifetime may not live long enough".to_string()));
+            let e = s.blame(&by, a, b);
+            l.push((e.tk, self.said_of(sig, params, a, b, e.why)));
+        }
+        for &(i, r, tk) in &s.types {
+            if r >= BOUND { continue; }
+            let by = s.reach(r);
+            let asked = |b: u32| b == r || by[b as usize] != NONE;
+            let holds = |b: u32| sig.types.iter().any(|(j, x)| *j == i && *x < sig.n && known[*x as usize][b as usize]);
+            if (0..sig.n).any(|b| asked(b) && !holds(b)) { l.push((tk, format!("the parameter type `{}` may not live long enough", self.fx.tn(self.g.intern(Tk::Param(i)))))); }
         }
         l
+    }
+    /// What rustc says if `a` has to outlive `b`, as `report_region_error` does.
+    fn said_of(&self, sig: &Sig, params: &[(u32, u32)], a: u32, b: u32, why: Why) -> String {
+        let fun = &self.g.fns[self.fx.cur as usize];
+        let named = |x: u32| sig.names.iter().any(|n| n.1 == x);
+        let of = |x: u32| sig.params.iter().position(|p| p.l.contains(&x));
+        let anon = if named(b) && !named(a) { of(a) } else if named(a) && b != STATIC && !named(b) { of(b) } else { None };
+        let in_impl = fun.tr & IMPLF != 0;
+        if let Some(i) = anon.filter(|i| !in_impl && !(*i == 0 && fun.has_self)) {
+            let node = params.iter().find(|p| p.0 == i as u32).map(|p| self.nodes[p.1 as usize].el);
+            return if let Some(El::Var(tk)) = node { format!("explicit lifetime required in the type of `{}`", self.g.tok_text(self.g.tok(tk))) } else { "explicit lifetime required in parameter type".into() };
+        }
+        if why == Why::Argument && sig.late[a as usize] && !sig.late[b as usize] && of(a).is_some() {
+            let what = if fun.has_self { "method" } else if fun.self_ty != NONE { "associated function" } else { "function" };
+            return format!("borrowed data escapes outside of {what}");
+        }
+        "lifetime may not live long enough".into()
     }
 }
 

@@ -29,6 +29,8 @@ pub struct Sig {
     /// How many lifetimes it has, `'static` included, and their names.
     pub n: u32,
     pub names: Vec<(u32, u32)>,
+    /// Which of them a caller cannot name: those that are left out, and those of the fn in the types of parameters that nothing is asked of.
+    pub late: Vec<bool>,
     /// `'a: 'b`, also those that the types of the parameters imply, and `T: 'a`.
     pub outlives: Vec<(u32, u32)>,
     pub types: Vec<(u32, u32)>,
@@ -40,7 +42,7 @@ pub struct Fields { pub l: Vec<Pat>, /** As in `Sig`. */ pub outlives: Vec<(u32,
 /// What the reader has seen. `starts`: of the types around the cursor, where they began in `l` and in the text. `segs`: types that are done, how deep they were, and
 /// where they are in `l`.
 #[derive(Default)]
-pub struct Record { l: Vec<u32>, tys: Vec<Ty>, starts: Vec<(usize, u32)>, segs: Vec<(usize, usize, usize)>, me: Option<Pat>, item: Option<usize> }
+pub struct Record { l: Vec<u32>, tys: Vec<Ty>, starts: Vec<(usize, u32)>, segs: Vec<(usize, usize, usize)>, me: Option<Pat>, item: Option<usize>, /** In a body, where more is left to be found out. */ body: bool }
 
 #[derive(Default)]
 pub struct Known { sigs: std::collections::HashMap<u32, Option<Rc<Sig>>>, fields: std::collections::HashMap<u32, Option<Rc<Fields>>>, aliases: std::collections::HashMap<usize, Option<Rc<(Pat, Vec<(u32, u32)>)>>>, pub vars: std::collections::HashMap<u32, Rc<(Vec<u8>, Vec<u8>)>> }
@@ -59,7 +61,7 @@ impl Fx<'_> {
     pub(super) fn record_own(&mut self, near: Option<(usize, u32)>, start: u32) {
         let after = self.g.tok(start.max(1) - 1) == k::COMMA;
         let c = self.slo.rec.as_mut().unwrap();
-        let x = if near.is_some() { c.region(near, 0) } else if after { UNKNOWN } else { STATIC };
+        let x = if near.is_some() { c.region(near, 0) } else if after || c.body { UNKNOWN } else { STATIC };
         self.slo.binders.last_mut().unwrap().own = c.l.len();
         c.put(x);
     }
@@ -164,6 +166,19 @@ impl Fx<'_> {
         self.binder(false);
         for q in lists { if *q & !GC != 0 { self.bind_names(*q & !GC); } }
         self.slo.rec = Some(Box::new(Record { item, ..Default::default() }));
+    }
+    /// The type at `q` in the body of a fn with these lifetimes.
+    pub(super) fn known_at(&mut self, q: u32, sig: &Sig) -> Option<Pat> {
+        let (p, old, marking) = (self.p, std::mem::take(&mut self.slo), self.marking);
+        self.start_record(&[], None);
+        let b = &mut self.slo.binders[0];
+        b.names = sig.names.iter().map(|n| (n.0, n.1 - 1)).collect();
+        b.n = sig.n - 1;
+        self.slo.rec.as_mut().unwrap().body = true;
+        self.p = q;
+        let r = guard(|| { self.ty_unsized(); self.recorded() }).ok();
+        (self.p, self.slo, self.marking) = (p, old, marking);
+        r
     }
     fn end_record(&mut self) -> Vec<(u32, u32)> {
         let names = std::mem::take(&mut self.slo.binders[0].names);
@@ -273,11 +288,37 @@ impl Fx<'_> {
         self.read_bounds(&heads, &mut r.outlives, &mut r.types);
         r.n = self.slo.binders[0].n + 1;
         r.names = self.end_record().into_iter().filter(|n| n.1 != NONE).map(|n| (n.0, n.1 + 1)).collect();
+        r.late = self.late(&r, mine & !GC, heads[3]);
         let types: Vec<Ty> = g.tylist.slice(fun.params as usize, fun.nparams as usize).iter().copied().chain([fun.ret]).collect();
         let l: Vec<Pat> = r.params.iter().chain([&r.ret]).cloned().collect();
         for (t, p) in types.iter().zip(&l) { self.implied(*t, &p.l, &mut r.outlives, &mut r.types); }
         for l in [&mut r.outlives, &mut r.types] { l.sort(); l.dedup(); }
         Some(r)
+    }
+    /// See `Sig::late`. `list`: the `<..>` of the fn, `wh`: its `where`, or 0.
+    fn late(&self, r: &Sig, list: u32, wh: u32) -> Vec<bool> {
+        let g = self.g;
+        let (mut own, mut asked) = (vec![], vec![]);
+        let mut bound = false;
+        if list != 0 {
+            for q in list + 1..g.skip_angles(list) {
+                match g.tok(q) {
+                    t if t & 63 == k::LIFE => if bound { asked.push(t >> 6) } else { own.push(t >> 6) },
+                    k::COLON => { bound = true; if g.tok(q - 1) & 63 == k::LIFE { asked.push(g.tok(q - 1) >> 6); } }
+                    // Only lifetimes come before the first bound of a type; what is in the bounds of others is asked for in any case.
+                    k::COMMA if g.tok(q + 1) & 63 == k::LIFE && matches!(g.tok(q + 2), k::COMMA | k::COLON | k::GT) => bound = false,
+                    _ => {}
+                }
+            }
+        }
+        if wh != 0 {
+            let mut q = wh;
+            while !matches!(g.tok(q) & 63, k::LC | k::SEMI | k::EOF) { if g.tok(q) & 63 == k::LIFE { asked.push(g.tok(q) >> 6); } q += 1; }
+        }
+        (0..r.n).map(|i| match r.names.iter().find(|n| n.1 == i) {
+            Some((n, _)) => own.contains(n) && !asked.contains(n) && r.params.iter().any(|p| p.l.contains(&i)),
+            None => i != STATIC,
+        }).collect()
     }
     /// `'a: 'b + 'c` and `T: .. + 'a` in the lists of parameters and the `where`s at `heads`.
     fn read_bounds(&mut self, heads: &[u32], out: &mut Vec<(u32, u32)>, types: &mut Vec<(u32, u32)>) {

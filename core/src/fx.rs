@@ -7195,10 +7195,11 @@ impl<'g> Fx<'g> {
         let pe = self.p;
         let mut ty = NONE;
         if self.eat(k::COLON) { ty = self.ty(); }
+        let told = if self.tl_on && ty != NONE { self.tl_named(pe + 1) } else { 0 };
         if self.eat(k::SEMI) {
             if !simple { let end = std::mem::replace(&mut self.p, pat); let t = self.let_names(DR); self.p = end; if ty != NONE { self.must(ty, t); } return; }
             if ty == NONE || ty & LOCAL != 0 { if ty == NONE { ty = self.newvar(false); } let l = self.newlocal(ty, 0); self.newlocal(t::USIZE, 0); let n = self.bsym(q, nt >> 6); self.bound_at = q; self.push_var(n, ty, Var(l)); if self.tl_on { let q = self.bound_at; self.tl_let(q, ty, trail::K::Unset); } self.fast = 0; self.late.push((self.vars.len() as u32 - 1, l)); if DR { self.declare(ty, Var(l), false); } return; }
-            let v = self.storage(ty); let n = self.bsym(q, nt >> 6); self.bound_at = q; self.push_var(n, ty, v); if self.tl_on { let q = self.bound_at; self.tl_let(q, ty, trail::K::Unset); } if DR { self.declare(ty, v, false); } return;
+            let v = self.storage(ty); let n = self.bsym(q, nt >> 6); self.bound_at = q; self.push_var(n, ty, v); if self.tl_on { let q = self.bound_at; self.tl_let(q, ty, trail::K::Unset); self.tl.told(self.tl.nodes.len() as u32 - 1, told); } if DR { self.declare(ty, v, false); } return;
         }
         if !self.at_eq() { self.err("expected `=`"); }
         self.p += 1;
@@ -7211,7 +7212,7 @@ impl<'g> Fx<'g> {
         let e = match if !simple && self.refs(pat, pe) { self.held_all(k::SEMI) } else { None } { Some(e) => e, _ => self.expr1::<DR>(ty, d) };
         let e = self.coerce(e, ty);
         if !simple && nt == kw(s::UNDERSCORE) && pe == pat + 1 { self.dropped_at_once(pat, e.ty()); }
-        if self.tl_on { if simple { self.tl_ends(e.ty()); } else { self.tl_val(e); self.tl_scrut(e.ty(), pe + 1, false); } }
+        if self.tl_on { if simple { self.tl_ends(e.ty()); } else { self.tl_val(e); self.tl_scrut(e.ty(), pe + 1, false); self.tl.told(self.tl.sc.node, told); } }
         if e.v() == Done || matches!(e.v(), M(p, 0) | L(p, 0) if p == d.p) { let x = &mut self.b.locals[l as usize]; x.ty = e.ty(); x.flags |= MEM; }
         let end = self.p;
         if simple && self.sh(e.ty()) == t::NEVER {
@@ -7229,7 +7230,7 @@ impl<'g> Fx<'g> {
             let n = self.bsym(q, nt >> 6);
             self.bound_at = q;
             self.push_var(n, ty, v);
-            if self.tl_on { self.tl_let(q, ty, trail::K::Let); }
+            if self.tl_on { self.tl_let(q, ty, trail::K::Let); self.tl.told(self.tl.nodes.len() as u32 - 1, told); }
             if DR { self.end_let_of(m, old, ty, v); self.declare(ty, v, true); }
         } else {
             let e = if DR && self.nd(e.ty()) { let by_ref = (pat..pe).any(|q| self.g.tok(q) == kw(s::REF)); match e.v() { Done => self.let_scrut(E::new(e.ty(), M(d.p, 0)), by_ref), M(..) => self.let_scrut(e, by_ref), _ => e } } else { e };

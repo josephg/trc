@@ -563,7 +563,7 @@ impl<'a, 'g> Maker<'a, 'g> {
                 self.capture(&mut gr, o.tk);
                 self.done.push(gr);
             }
-            K::Give | K::Lend | K::Call | K::Nothing => {}
+            K::Give | K::Lend | K::Call | K::Told | K::Nothing => {}
         }
     }
     fn leave(&mut self, tk: u32) {

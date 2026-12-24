@@ -67,6 +67,8 @@ pub enum K {
     Give,
     Lend,
     Call,
+    /// The type at the token `ty` was written for the place `node`.
+    Told,
     /// Taken back.
     Nothing,
 }
@@ -250,6 +252,8 @@ impl Trail {
         let (from, tk) = (std::mem::replace(&mut self.val, NONE), self.val_tk);
         if from != NONE && from != to { self.put(Give, 0, tk, to, from); }
     }
+    /// The type at `q` was written for the place `n`. 0: none was, or it names no lifetimes.
+    pub fn told(&mut self, n: u32, q: u32) { if q != 0 { self.put(Told, 0, q, n, q); } }
     /// A pointer of type `ty` to the place `n` is made at `tk`.
     pub fn point(&mut self, n: u32, tk: u32, ty: Ty) {
         if n == NONE { return self.val = NONE; }
@@ -569,6 +573,9 @@ impl Fx<'_> {
         self.tl.put(Call, 0, tk, i, 0);
         self.tl.made(to, tk);
     }
+    /// Where the type from `q` to the cursor begins if it names lifetimes, else 0.
+    #[cold]
+    pub(super) fn tl_named(&self, q: u32) -> u32 { if (q..self.p).any(|i| self.g.tok(i) & 63 == k::LIFE && self.g.tok(i) >> 6 != s::UNDERSCORE) { q } else { 0 } }
     /// The last variable is bound at `tk`.
     #[cold]
     #[inline(never)]
