@@ -5,6 +5,8 @@ Kept by `tools/creep.sh --note "WHAT LANDED"`: milliseconds on simbox (minimum, 
 Two things to know when reading this (found in a review on 24 December):
 - The row e6653438 was almost certainly timed on leaf, not on simbox: its reference comes out at 28.5 ms for r100 and 22.2 for k100, against 38.4 to 39.3 and 29.2 to 29.9 in all others. Compare only its percentages, and those with care. New rows name their machine.
 - Each row is one build, thus one layout of the compiler's code, and that alone moves the times by 1 to 2 %. The sum of about 40 % is real; steps of 1 to 2 % between rows are not proven. Go by the instructions.
+- **The series breaks once: at the row of dd6941fb** (24 December; the row above it has the numbers). Rows above it were compiled with the library that derust had of its own, those from there on with that of Rust, which costs 1.5 ms for each program and 2 to 3 % of the instructions of r100, k100, r1m and m1. The reference fdc9bf8 has only its own library, so from that row on the percentages have these 2 to 3 % in them, and always will.
+  That our own library was removed (25 December) breaks nothing more. The four programs were generated without a library: they bring their own `Opt`, print with `putchar`, and take from core only methods of numbers, slices and pointers (`wrapping_add`, `len`, `is_null`). So they go on to say what the compiler's own work on a program costs; what the library costs say n100 and n100l, which `tools/creep.sh` prints but does not note here.
 
 | Date | Commit | Landed | empty -j1 | empty -j8 | instr | r100 -j1 | r100 -j8 | instr | k100 -j1 | k100 -j8 | instr | r1m -j1 | r1m -j8 | instr | m1 -j1 | m1 -j8 | instr |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|

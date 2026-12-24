@@ -246,7 +246,7 @@ constructors). A tuple or unit struct is in both. Enum variants live in their en
 of one name in one namespace of a module: error. Functions contain no items.
 
 ### 4.2 Path resolution
-`crate` is the root, `self` the current module, `super` the parent (repeatable; of the root: error). `::x` names a crate: one given with `--extern x=file`, named by `extern crate`, or `core`, `std`, `alloc` (with `--std own` all our own core). `Self` is the impl's type. Otherwise
+`crate` is the root, `self` the current module, `super` the parent (repeatable; of the root: error). `::x` names a crate: one given with `--extern x=file`, named by `extern crate`, or `core`, `std`, `alloc`. `Self` is the impl's type. Otherwise
 the first segment is looked up as in §4.3; each later segment is looked up in the module, enum or type named so far.
 `Type::name` finds a variant first, then an associated fn or const from any inherent impl. For a multi-segment path the
 first segment uses the type namespace.
@@ -319,7 +319,7 @@ name may occur once in a pattern, and once in a parameter list.
 ## 5. Types and layout
 
 - `i8 i16 i32 i64 i128 isize u8 u16 u32 u64 u128 usize` (`isize`/`usize` are as wide as pointers but distinct types; `i128` and `u128` are aligned to 16 on all targets), `f32`, `f64`, `bool` (1 byte), `char`
-- `f16` and `f128` (features of the same names, not with `--std own`): literals, constants, patterns, casts and all operators, exact as in rustc. The routines of compiler_builtins compute, `f16` by way of `f32`. An error, though valid in rustc: either of them, also within a struct, in the signature of an `extern "C"` fn, and thus `f128::sin` and what else std takes from the C library.
+- `f16` and `f128` (features of the same names): literals, constants, patterns, casts and all operators, exact as in rustc. The routines of compiler_builtins compute, `f16` by way of `f32`. An error, though valid in rustc: either of them, also within a struct, in the signature of an `extern "C"` fn, and thus `f128::sin` and what else std takes from the C library.
   (4 bytes).
 - `&T`, `&mut T`, `*const T`, `*mut T`: 8 bytes. `&[T]`, `&mut [T]`, `&str`: 16 bytes, pointer and length.
 - `()`, tuples and `[T; N]` have structural identity; structs and enums nominal identity.
@@ -451,7 +451,7 @@ Builtin methods and constants:
 | On | Members |
 |---|---|
 | `[T]` (hence arrays) | `len(&self) -> usize` |
-| `str`, `char`, `u8` | those of core, see 7.2 |
+| `str`, `char`, `u8` | those of core |
 | integers | `wrapping_add`, `wrapping_sub`, `wrapping_mul` `(self, Self) -> Self`; `wrapping_neg(self)`; `MIN`, `MAX` |
 | `*const T`, `*mut T` | `is_null(self) -> bool`; `add(self, usize) -> Self` (scaled, unchecked, `unsafe`) |
 
@@ -497,32 +497,21 @@ constant expression. `if`, blocks, `match`, calls, and struct update are exclude
   variable of the initialiser. An object is checked by the type that its vtable is for. In unions and `MaybeUninit` anything goes, in `ManuallyDrop` references may dangle. Reading a part of an address is unsupported. Not checked: `add` and `offset` out of bounds, `match` on an enum without such a variant, writes through `&`, `NonZero` and `NonNull` of 0.
 - Not checked: `Sync` of statics.
 
-7.1 to 7.3 are about our own core, `--std own`. The real library, the default, does what its documentation says; what of it is missing is in `core/src/lib/std.patch`.
+The library does what its documentation says; what of it is missing is in `core/src/lib/std.patch`.
 
-### 7.1 Numbers and atomics in core
-- `f32`, `f64`: constants (also in `core::f32`, `core::f64::consts`) and methods as in core, `sqrt floor ceil round trunc mul_add powi ..` too, which rustc has in std. `mul_add` is exact, but slow: no target uses its instruction. `sin exp ln powf cbrt ..` are those of the target's libm, as with rustc; `cbrt` on Linux and FreeBSD, and all of them on wasm, are those of rust-lang/libm (`core/src/lib/libm.rs`, written by `tools/libm.py`, with its license). On wasm the last digit can differ from rustc's, which takes wasi-libc's. Missing: `gamma`, `ln_gamma`, `erf`, `erfc` (unstable), `f16`, `f128`.
-- All integer types: the stable methods of core; those that are `const fn` in core can be used in constants.
-- `NonZero<T>` and its names are from the real core (7.2), with `Option<NonZero<T>>` as large as `T`. For `u128` and `i128` the `Option` has 32 bytes, with rustc 16: niches of 16 bytes are missing.
-- `core::sync::atomic`: `AtomicBool`, `AtomicPtr`, `AtomicI8` to `AtomicU64`, `AtomicIsize`, `AtomicUsize`, `fence`, `compiler_fence`, `Ordering`. Loads, stores and fences are as strong as asked; operations that read and write are always sequentially consistent.
-  wasm32 has no threads and gets plain operations. Not in constants, except `new`. Orderings that make no sense (a load with `Release`) panic; rustc rejects them if they are constant.
+### 7.1 Where the compiler comes in
+- `sin exp ln powf ..` are those of the target's libm, as with rustc; on wasm those of rust-lang/libm in compiler_builtins, so the last digit can differ from rustc's, which takes wasi-libc's.
+- `Option<NonZero<u128>>` has 32 bytes, with rustc 16: niches of 16 bytes are missing.
 - `#[rustc_intrinsic]`: fns with the names in `glob::INTRINSICS` are made by the compiler if their parameters fit, others are what their bodies say. Without a body (`fn name(..);`) the name means the fn of `core::intrinsics` or, in core itself, the one in `crate::intrinsics_`; only the compiler's own can be called if there is none. In a program it must be one that rustc knows, with the same safety and numbers of generics, parameters and results (`intrinsics.txt`, made from the real core); types are not compared, and the bounds are those of our fn. Atomic ones take the ordering as a const parameter, `AtomicOrdering`, as in the real core; if it is not known where the body is read, the strongest is used.
 
-### 7.2 Taken from the real core
-`core::str`, `slice`, `char`, `ascii`, `unicode`, `num` (`NonZero`, `Wrapping`, `Saturating`, errors, `FromStr` of integers and what our own integer methods lack), `mem::SizedTypeProperties` `time::Duration` and `ops::range` are, for the most part, the files of rust-lang/rust, `library/core`, at the commit named at the top
-of `core/src/lib/real.rs`, so they do what they do there. Also `core::fmt` (7.3), `FromStr` of floats, `CStr`, `pin`, `task`, `future`, `ops::ControlFlow` and the traits behind `?`. Also `net`. Missing: `Error`, `advance_by` and `TrustedLen`, sorting, `Context::ext`, `any`. Where the real core has one path for constants and one for running programs, ours takes that for constants.
-Messages of panics are the full ones.
-
-### 7.3 Formatting and printing
-- `format_args! write! writeln! print! println! eprint! eprintln!`, `#[derive(Debug)]` and all of `core::fmt`, with the text that rustc's give. `format!` and `ToString` come with `String`. Format strings: a literal, or what `concat!`, `stringify!` and macros make of literals;
+### 7.2 Formatting and printing
+- `format_args! write! writeln! print! println! eprint! eprintln!`, `#[derive(Debug)]` and all of `core::fmt`, with the text that rustc's give.  Format strings: a literal, or what `concat!`, `stringify!` and macros make of literals;
   arguments by position, by name and from the scope (`{x}`), all kinds (`{}`, `{:?}`, `{:x?}`, `{:X?}`, `x X o b e E p`), fill, alignment, sign, `#`, `0`, width and precision, also `$` and `.*`. Mistakes that rustc reports are errors: too few or unused arguments, unknown kinds, a type without the trait.
-- `print!` and `eprint!` behave as in std, though there is no `std::io` yet: standard output is buffered by lines, also into a file or pipe, and flushed at the end of `main` and by `process::exit`, not by `abort` or a signal; standard error is not buffered. A write error of standard output panics, but one of a file that was closed
-  before is ignored. On wasm32-wasip1 through `fd_write`; on wasm32-unknown-unknown nothing is printed. The buffer has no lock: there are no threads yet.
-- `main` may return what implements `Termination`: `()`, `!`, `ExitCode`, `Result<T, E>` with `E: Debug`, whose error is printed as `Error: {e:?}`, exit code 1.
-- **Panics** print what std does, with the place, also those that the compiler makes and with `#[track_caller]`: docs/design/panics.md, with the few differences (places in core, pointers to fns of `extern` blocks, no hooks, no backtrace). `--no-panic-messages` turns it off;
+- **Panics** print what std does, with the place, also those that the compiler makes and with `#[track_caller]`: docs/design/panics.md, with the few differences (places in core, pointers to fns of `extern` blocks). `--no-panic-messages` turns it off;
   in editions up to 2018 `panic!(value)` says `Box<dyn Any>` also for a `&str`.
 - **`--remap-path-prefix`** changes what `file!()` and the places of panics say, for the text of the crate that is compiled with it; not what the compiler's own messages say. `--remap-path-scope` without `macro` or `object` turns it off.
 - **`#[non_exhaustive]`** on an enum with one variant: a closure that matches on it captures the fields that it uses, where rustc captures all of the value (closures/2229_closure_analysis/match/partial-move-drop-order).
-- Different from rustc: the size of a slice behind a wide raw pointer prints as `usize`; a name from the scope is also accepted in a string made by `concat!`; libc's `exit`, called directly, flushes standard output. Before `main` ours does what rustc's std does (ignores `SIGPIPE`, opens files 0 to 2 that are closed on `/dev/null`, tells of a stack that overflows and aborts), except that on macOS the thread is not called `main` for debuggers. An overflow is a fault in the 1 MB below the stack, not only in the first page, as we do not touch the pages of a large frame in order; a frame larger than that gets the plain signal.
+- Different from rustc: the size of a slice behind a wide raw pointer prints as `usize`; a name from the scope is also accepted in a string made by `concat!`.
 
 ## 8. Evaluation
 
@@ -567,7 +556,7 @@ pointer access and so on).
 
 **Panic action**: control goes to a cold `noreturn` runtime routine that writes the message and unwinds (docs/design/unwind.md); a program in which nobody could see that ends at once with libc's `exit(101)`, as those do that
 cannot unwind (wasm). `exit` flushes stdio, so all output before the panic is observable. With `-C panic=abort` it is `abort()`: no destructors, and what stdout still holds is lost, as with rustc. The
-message on stderr is that of rustc (7.3). Where a check is and what it says is in a table, see docs/design/panics.md.
+message on stderr is that of rustc (7.2). Where a check is and what it says is in a table, see docs/design/panics.md.
 
 ### 8.4 Foreign functions
 C ABI. `printf` declared without `...` prints garbage on arm64 macOS, which passes variadic arguments on the stack. Parameter and return types are integers up to 128 bits, floats, `bool`, thin raw
@@ -583,8 +572,8 @@ Each has a name and can be switched alone.
 |---|---|
 | `-O`, `-C opt-level=N` | `N` from 1 to 3, `s` or `z`: the whole set; 0: only what is on by default. The last one counts, as in rustc |
 | `-C opt=+NAME,-NAME,..` | on top of that, from left to right; `all` stands for every name. Without it, bodies of the library are made with the whole set, whatever `-O` says, as rustc's are; with it, it counts for them too |
-| `--std own\|real` | the library of a program. `real`, the default: the real core, alloc and std, whose text is in the compiler, unchanged but for core/src/lib/std.patch and without comments (docs/design/shipping-std.md). `own`: ours, which is smaller and goes away. All libraries of a program need the same one. Compiled at the first use for each target into a cache, `DERUST_CACHE` or that of the user; `--make-std [TARGET..]` does it ahead, `--rust-src DIR` takes another place for the text, `--licenses` prints the notices. On arm64 macOS, x86-64 Linux and FreeBSD, wasm32-wasip1 and wasm32-unknown-unknown. On WASI below it is a small libc of ours, core/src/wasi/libc.rs, tested against wasi-libc: files, folders, the environment, arguments, stdio, clocks, `sleep`, random numbers; no sockets, no threads (`spawn` returns an error). Without WASI all that needs a system does what rustc's does there: `println!` prints nothing, a panic is `unreachable` |
-| `-C opt=+lib`, `-lib` | generic fns of the library, whose code is made with the program, get the whole set also without `-O`. By default, but not with `--std own`; with `-O` all fns have it. What the image of the library has ready is as before. `all` does not mean it |
+| `--std real` | says nothing new, for scripts that also call older compilers: programs stand on the core, alloc and std of Rust. Their text is in the compiler, unchanged but for core/src/lib/std.patch and without comments (docs/design/shipping-std.md). Compiled at the first use for each target into a cache, `DERUST_CACHE` or that of the user; `--make-std [TARGET..]` does it ahead, `--rust-src DIR` takes another place for the text, `--licenses` prints the notices. On arm64 macOS, x86-64 Linux and FreeBSD, wasm32-wasip1 and wasm32-unknown-unknown. On WASI below it is a small libc of ours, core/src/wasi/libc.rs, tested against wasi-libc: files, folders, the environment, arguments, stdio, clocks, `sleep`, random numbers; no sockets, no threads (`spawn` returns an error). Without WASI all that needs a system does what rustc's does there: `println!` prints nothing, a panic is `unreachable` |
+| `-C opt=+lib`, `-lib` | generic fns of the library, whose code is made with the program, get the whole set also without `-O`. By default; with `-O` all fns have it. What the image of the library has ready is as before. `all` does not mean it |
 | `--no-precompiled` | code of the library that its image has ready is not used; the program must be the same, byte for byte (docs/design/precompiled.md). For tests |
 | `-Z crowd-items=N`, `-Z crowd-impls=N` | from how many entries on lists of trait items with one name, and lists of the impls of a trait for one kind of type, are searched sorted (crowd.rs); 64, 0 for all, 4000000000 for none. Programs and errors are the same. For tests and timings; every other `-Z` is read over |
 | `-Z layout-seed=N` | the same code in the same order, but with 0 to 63 bytes in front of each fn, others for each N (link.rs, `Gaps`): for timings, as the places of code alone change how fast a program is. Without it nothing changes. An error for wasm |
@@ -831,7 +820,7 @@ macros that define macros, and calls as expressions, statements, patterns, types
 - **Built in**: `stringify! concat! line! column! file! module_path! cfg! cfg_select! compile_error! matches! assert! assert_eq! assert_ne! debug_assert! debug_assert_eq! debug_assert_ne! panic! unreachable! todo! unimplemented!`,
   also as `std::m!` and `core::m!`. A panic exits like any other (8.3).
 - **Messages** (of `panic!`, `assert!`, ..): a string literal, whose `{}`, `{:?}`, `{name}`, .. are matched against the arguments. With `--no-panic-messages` arguments are checked and evaluated, but not formatted.
-- **Formatting**: 7.3.
+- **Formatting**: 7.2.
 - **Proc macros** are programs that the compiler starts and asks over a pipe; `--extern m=FILE` takes one as it takes a library. Derives (with helper attributes), attributes and calls work on items, on items and statements in bodies, and calls also as expressions, patterns and types. derust cannot compile a macro crate itself yet: docs/design/proc-macros.md, "As built".
 - **`asm!`** (not on wasm): `in`, `out`, `lateout`, `inout`, `inlateout` with classes and registers by name, `const` (also of generics), `sym` for fns and own statics (jumps, `adrp` with the `add` behind it, `lea` and `mov` from `rip`), `clobber_abi`, `options`, names, numbers and modifiers; `naked_asm!` with `#[unsafe(naked)]`. Our own assembler (core/src/asm*.rs) knows the instructions that crates use, those of vectors in part; another one is an error. "Unsupported": `label`, `att_syntax`, `may_unwind`; `global_asm!`. The patterns of the parameters of a naked fn are not checked. The errors of rustc for operands and options are there; that an operand is initialised or may be changed is for the borrow checker.
 - **Not there**: `format!`, `vec!`, `include!`.
