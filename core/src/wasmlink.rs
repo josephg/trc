@@ -264,22 +264,26 @@ fn merge(g: &G, cgs: &[Wasm], fnpos: &VArr<(u32, u32)>, n: usize, o: &mut crate:
         let (x, y) = (&cgs[a.worker as usize], &cgs[b.worker as usize]);
         code(a) == code(b) && sigs(a).eq(sigs(b)) && relocs(a).len() == relocs(b).len() && relocs(a).iter().zip(relocs(b)).all(|(p, q)| p.at - a.start == q.at - b.start && to(is, x, p.target) == to(is, y, q.target))
     };
-    let texts: Vec<u64> = o.all[n..].iter().map(|b| code(b).chunks(8).fold(0, |h, c| { let mut w = [0; 8]; w[..c.len()].copy_from_slice(c); crate::util::mix(h ^ u64::from_le_bytes(w), 0x9E37_79B9_7F4A_7C15) })).collect();
     let mut able = vec![false; o.all.len()];
     for (i, p) in o.ipos.iter().enumerate() { if *p != u32::MAX { let x = &g.insts[i]; able[*p as usize] = *p as usize >= n && (x.f & CLOF != 0 || x.f < NBF || g.fns[x.f as usize].np != 0); } }
+    // Only those whose bytes are there twice are looked at any further.
+    let mut texts: Vec<(u64, u32)> = (n..o.all.len()).filter(|k| able[*k]).map(|k| (code(&o.all[k]).chunks(8).fold(0, |h, c| { let mut w = [0; 8]; w[..c.len()].copy_from_slice(c); crate::util::mix(h ^ u64::from_le_bytes(w), 0x9E37_79B9_7F4A_7C15) }), k as u32)).collect();
+    texts.sort_unstable();
+    let mut twice: Vec<(u32, u64)> = texts.chunk_by(|a, b| a.0 == b.0).filter(|c| c.len() > 1).flatten().map(|t| (t.1, t.0)).collect();
+    twice.sort_unstable();
     // Those that call the same may be the same once that is one.
     for _ in 0..4 {
         let mut seen: crate::HashMap<u64, u32, crate::glob::Bh> = Default::default();
         let mut found = false;
-        for k in n..o.all.len() {
-            if is[k] != k as u32 || !able[k] { continue; }
-            let b = &o.all[k];
+        for &(k, text) in &twice {
+            if is[k as usize] != k { continue; }
+            let b = &o.all[k as usize];
             let c = &cgs[b.worker as usize];
-            let h = relocs(b).iter().fold(texts[k - n], |h, r| { let (k, x) = to(&is, c, r.target); crate::util::mix(h ^ ((k as u64) << 58 ^ x), 0x9E37_79B9_7F4A_7C15) });
-            let first = *seen.entry(h).or_insert(k as u32);
-            if first != k as u32 && alike(&is, &o.all[first as usize], b) { is[k] = first; found = true; }
+            let h = relocs(b).iter().fold(text, |h, r| { let (k, x) = to(&is, c, r.target); crate::util::mix(h ^ ((k as u64) << 58 ^ x), 0x9E37_79B9_7F4A_7C15) });
+            let first = *seen.entry(h).or_insert(k);
+            if first != k && alike(&is, &o.all[first as usize], b) { is[k as usize] = first; found = true; }
         }
-        for k in n..is.len() { is[k] = is[is[k] as usize]; }
+        for (k, _) in &twice { is[*k as usize] = is[is[*k as usize] as usize]; }
         if !found { break; }
     }
     let mut at = vec![0; is.len()];
