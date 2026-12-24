@@ -10,8 +10,8 @@ fn never() -> u32 {
 }
 
 fn main() {
-    let a = 0xffff_ffff_f as *const u8;
-    let b = (0x8000_0000_0000) as *mut u16;
+    let a = 0xffff_ffff as *const u8;
+    let b = (0x8000_0000) as *mut u16;
     let c = !0 as *const u32;
     let d = 7;
     let e = d as *const u8;

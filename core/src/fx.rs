@@ -7396,7 +7396,7 @@ impl<'g> Fx<'g> {
         (self.p, self.half, self.halfo) = (al.tok, false, false);
     }
     fn read_alias1(&mut self, al: Alias) -> Ty {
-        if al.gt == 0 { return self.ty_unsized(); }
+        if al.gt == 0 { let ty = self.ty_unsized(); if self.t() != k::SEMI { fail(self.p, "expected `;`"); } return ty; }
         self.used = true; self.pl = al.gt;
         let q = self.g.skip_angles(al.gt & !GC);
         self.wh = if self.g.tok(q) == kw(s::WHERE) { q } else { 0 };
