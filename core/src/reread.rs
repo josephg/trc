@@ -8,7 +8,9 @@ use std::collections::HashMap;
 pub enum El {
     /// The variable bound at a token.
     Var(u32),
+    /// `static mut`, and one that is not, of that name.
     Static,
+    Frozen(u32),
     Temp,
     Deref,
     /// What `Deref::deref` or `Index::index` lead to.
@@ -856,7 +858,11 @@ impl<'a, 'g> Reader<'a, 'g> {
         let mut v = NIL;
         if let Some(x) = self.note(at, PATH) {
             self.p = x.b;
-            if dk(x.a) == d::CONST && self.g.consts[di(x.a)].kind != 0 { v = V::Place(self.node(NONE, El::Static, NONE, 0), at); }
+            if dk(x.a) == d::CONST {
+                let c = &self.g.consts[di(x.a)];
+                let el = match c.kind { 0 => El::Temp, 1 => El::Frozen(c.name), _ => El::Static };
+                if c.kind != 0 { v = V::Place(self.node(NONE, el, NONE, 0), at); }
+            }
         } else {
             self.p = self.g.skip_path(at);
         }

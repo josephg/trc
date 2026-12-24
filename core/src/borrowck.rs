@@ -1,6 +1,7 @@
 //! The checks of the borrow checker on the graph that `reread.rs` makes: so far that nothing is used that was moved or never set. The rules
 //! are those of `rustc_borrowck` 1.100 (`check_if_path_or_subpath_is_moved` and its neighbours). See docs/research/borrowck.md.
 use super::{reread::*, *};
+use std::collections::HashMap;
 
 /// How `G::bck` says what to do.
 pub const CHECK: u8 = 1;
@@ -17,6 +18,8 @@ struct Bits {
 struct Error {
     tk: u32,
     msg: String,
+    /// The variable that is borrowed as `&mut` though it is not `mut`, or `NONE`.
+    of: u32,
 }
 
 impl Fx<'_> {
@@ -59,7 +62,10 @@ impl Reader<'_, '_> {
     fn check(&mut self) -> Option<Error> {
         let graphs = std::mem::take(&mut self.done);
         let mut l: Vec<Error> = vec![];
-        for gr in &graphs { self.moved(gr, &mut l); }
+        for gr in &graphs {
+            self.moved(gr, &mut l);
+            self.changed(gr, &mut l);
+        }
         l.into_iter().min_by_key(|e| self.fx.g.written(e.tk))
     }
 
@@ -115,7 +121,114 @@ impl Reader<'_, '_> {
     }
     fn moved(&self, gr: &Graph, out: &mut Vec<Error>) {
         let Some(b) = self.bits(gr) else { return };
-        let (n, w) = (gr.blocks.len(), 2 * b.n);
+        self.flow(gr, 2 * b.n, |x, now| self.apply(x, &b, now), |_, x, now| {
+            if b.of[x.node as usize] == NONE { return; }
+            if let Some(msg) = self.wrong(x, &b, now) { out.push(Error { tk: x.tk, msg, of: NONE }); }
+        });
+    }
+    // ------------------------------------------------------------ changes of what cannot be changed
+    /// Assignments and borrows as `&mut` of what is not `mut`, or behind a `&` or `*const`.
+    fn changed(&self, gr: &Graph, out: &mut Vec<Error>) {
+        let mut bad = vec![];
+        for (i, x) in gr.sts.iter().enumerate() {
+            if x.clo || !matches!(x.what, Do::Set | Do::Mut) { continue; }
+            if let Some(why) = self.frozen(x.node) { bad.push((i, why)); }
+        }
+        if bad.is_empty() { return; }
+        let set = self.set_before(gr, &bad);
+        let from = out.len();
+        for &(i, why) in &bad {
+            let x = &gr.sts[i];
+            let known = match set.get(&(i as u32)) { Some(s) => *s, None => false };
+            if !known { continue; }
+            let root = self.nodes[x.node as usize].root;
+            let first = out[from..].iter().any(|e: &Error| e.of == root);
+            let msg = self.why_frozen(gr, x, why);
+            // Two or more borrows of the same variable are one error, where that is bound.
+            if x.what == Do::Mut && why == root && first {
+                if let El::Var(tk) = self.nodes[root as usize].el { for e in &mut out[from..] { if e.of == root { e.tk = tk; } } }
+                continue;
+            }
+            out.push(Error { tk: x.tk, msg, of: if x.what == Do::Mut && why == root { root } else { NONE } });
+        }
+    }
+    /// What forbids to change the place `n`: the place itself or one around it.
+    fn frozen(&self, mut n: u32) -> Option<u32> {
+        // Behind a `&mut` it does not matter whether the variable that holds that is `mut`.
+        let mut any = false;
+        loop {
+            let x = &self.nodes[n as usize];
+            if x.par == NONE {
+                let ok = match x.el { El::Var(tk) => any || self.said_mut(tk), El::Frozen(_) => false, _ => true };
+                return (!ok).then_some(n);
+            }
+            if x.el == El::Deref {
+                let up = self.nodes[x.par as usize].ty;
+                if up == NONE { return None; }
+                if mods(up) != 0 {
+                    match self.fx.g.deref(up).0 {
+                        REF | CPTR => return Some(n),
+                        MUTREF => any = true,
+                        _ => return None,
+                    }
+                }
+            }
+            n = x.par;
+        }
+    }
+    /// Is the name at `tk` bound with `mut`? Also if that cannot be told.
+    fn said_mut(&self, tk: u32) -> bool {
+        let g = self.fx.g;
+        let (a, b) = (g.tok(tk - 1), g.tok(tk - 2));
+        if a & 63 == k::NTO { return true; }
+        // `ref mut x`, `&mut x`, `&'a mut self`
+        a == kw(s::MUT) && b != kw(s::REF) && !matches!(b & 63, k::AND | k::ANDAND | k::LIFE)
+    }
+    /// For each of these statements that is in a block that is reached: may its variable have been given a value before?
+    fn set_before(&self, gr: &Graph, bad: &[(usize, u32)]) -> HashMap<u32, bool> {
+        // Variables without a value at first, a bit for each; the others have one.
+        let mut late: Vec<u32> = vec![];
+        for x in &gr.sts { if x.what == Do::Live && bad.iter().any(|b| self.nodes[gr.sts[b.0].node as usize].root == x.node) && !late.contains(&x.node) { late.push(x.node); } }
+        let bit = |n: u32| late.iter().position(|x| *x == n);
+        let words = late.len().div_ceil(64);
+        let step = |x: &St, now: &mut [u64]| {
+            if !matches!(x.what, Do::Live | Do::Let | Do::Set) { return; }
+            let Some(i) = bit(x.node) else { return };
+            if x.what == Do::Live { now[i / 64] &= !(1 << (i % 64)); } else { now[i / 64] |= 1 << (i % 64); }
+        };
+        let mut r = HashMap::new();
+        self.flow(gr, words, step, |i, x, now| {
+            if x.clo || !matches!(x.what, Do::Set | Do::Mut) { return; }
+            r.insert(i, bit(self.nodes[x.node as usize].root).is_none_or(|i| now[i / 64] >> (i % 64) & 1 != 0));
+        });
+        r
+    }
+    fn why_frozen(&self, gr: &Graph, x: &St, why: u32) -> String {
+        let name = self.name_of(x.node);
+        let root = &self.nodes[self.nodes[x.node as usize].root as usize];
+        let own = root.own >= gr.id;
+        if x.what == Do::Set && why == x.node && self.nodes[why as usize].par == NONE && own && matches!(root.el, El::Var(_)) {
+            let bound = gr.sts.iter().any(|y| y.node == x.node && matches!(y.what, Do::Let | Do::Live));
+            return if bound { format!("cannot assign twice to immutable variable `{name}`") } else { format!("cannot assign to immutable argument `{name}`") };
+        }
+        let (start, end) = if x.what == Do::Set { ("assign to", "") } else { ("borrow", " as mutable") };
+        let by = &self.nodes[why as usize];
+        let reason = match by.el {
+            El::Frozen(_) if why == x.node => return format!("cannot {start} immutable static item `{name}`{end}"),
+            El::Frozen(s) => format!(", as `{}` is an immutable static item", self.fx.g.name(s)),
+            El::Var(_) if why == x.node => ", as it is not declared as mutable".into(),
+            El::Var(_) => format!(", as `{}` is not declared as mutable", self.name_of(why)),
+            _ => {
+                let kind = if self.fx.g.deref(self.nodes[by.par as usize].ty).0 == REF { "`&` reference" } else { "`*const` pointer" };
+                format!(", {} a {kind}", if x.what == Do::Set { "which is behind" } else { "as it is behind" })
+            }
+        };
+        format!("cannot {start} `{name}`{end}{reason}")
+    }
+    /// Goes through the blocks until nothing changes: `step` is what a statement does to the state, sets of `w` words that only grow where ways
+    /// meet. Then `see` gets each statement that is reached, with its number and the state before it.
+    fn flow(&self, gr: &Graph, w: usize, step: impl Fn(&St, &mut [u64]), mut see: impl FnMut(u32, &St, &[u64])) {
+        let n = gr.blocks.len();
         let mut next: Vec<Vec<u32>> = vec![vec![]; n];
         for e in &gr.edges { next[e.0 as usize].push(e.1); }
         let mut states = vec![0u64; n * w];
@@ -126,7 +239,7 @@ impl Reader<'_, '_> {
         while let Some(i) = work.pop_first() {
             let i = i as usize;
             now.copy_from_slice(&states[i * w..(i + 1) * w]);
-            for x in self.of_block(gr, i) { self.apply(x, &b, &mut now); }
+            for x in self.of_block(gr, i) { step(x, &mut now); }
             for &j in &next[i] {
                 let at = j as usize * w;
                 let mut more = !std::mem::replace(&mut seen[j as usize], true);
@@ -140,9 +253,9 @@ impl Reader<'_, '_> {
         for i in 0..n {
             if !seen[i] { continue; }
             now.copy_from_slice(&states[i * w..(i + 1) * w]);
-            for x in self.of_block(gr, i) {
-                if b.of[x.node as usize] != NONE { if let Some(msg) = self.wrong(x, &b, &now) { out.push(Error { tk: x.tk, msg }); } }
-                self.apply(x, &b, &mut now);
+            for (j, x) in self.of_block(gr, i).iter().enumerate() {
+                see(gr.blocks[i].start + j as u32, x, &now);
+                step(x, &mut now);
             }
         }
     }
@@ -192,14 +305,27 @@ impl Reader<'_, '_> {
         match x.el {
             El::Var(tk) => g.tok_text(g.tok(tk)),
             El::Static | El::Temp => "value".into(),
+            El::Frozen(name) => g.name(name).into(),
             El::Deref => format!("*{}", up()),
             El::Over => up(),
-            El::Field(f) if f & PART_ != 0 => format!("{}.{}", up(), f & !PART_),
+            // `a.b` where `*a` has the field
+            El::Field(_) | El::Index | El::At(_) if self.nodes[x.par as usize].el == El::Deref && self.nodes[self.nodes[x.par as usize].par as usize].el != El::Temp => {
+                let whole = self.piece(x);
+                format!("{}{whole}", self.name_of(self.nodes[x.par as usize].par))
+            }
+            El::Field(_) | El::Index | El::At(_) => format!("{}{}", up(), self.piece(x)),
+        }
+    }
+    /// How one element is written behind what it is in.
+    fn piece(&self, x: &reread::Node) -> String {
+        let g = self.fx.g;
+        match x.el {
+            El::Field(f) if f & PART_ != 0 => format!(".{}", f & !PART_),
             El::Field(f) => {
                 let name = g.fields[f as usize].name;
-                if self.nodes[x.par as usize].ty != NONE && name != 0 { format!("{}.{}", up(), g.name(name)) } else { format!("{}.0", up()) }
+                if self.nodes[x.par as usize].ty != NONE && name != 0 { format!(".{}", g.name(name)) } else { ".0".into() }
             }
-            El::Index | El::At(_) => format!("{}[..]", up()),
+            _ => "[..]".into(),
         }
     }
 }
