@@ -1237,7 +1237,7 @@ pub fn name_at(g: &G, a: &crate::glob::Adt) -> u32 {
 /// Where variant `i` of `a` is, counted without those that are cut out.
 #[cold]
 pub fn variant_at(g: &G, a: &crate::glob::Adt, i: u32) -> u32 {
-    let (mut p, end, mut left) = (a.tok + 1, a.tok + 1 + (g.tok(a.tok) >> 6), i);
+    let (mut p, end, mut left) = (a.tok + 1, a.tok + (g.tok(a.tok) >> 6), i);
     while p < end {
         let (x, r) = crate::collect::variant_attrs(g, p);
         if r & OFF == 0 { if left == 0 { return x; } left -= 1; }
@@ -1250,7 +1250,7 @@ pub fn variant_at(g: &G, a: &crate::glob::Adt, i: u32) -> u32 {
 pub fn field_at(g: &G, a: &crate::glob::Adt, i: u32) -> (u32, u32) {
     /// Finds the field in the group at `q`, if it is there.
     fn within(g: &G, q: u32, left: &mut u32) -> Option<(u32, u32)> {
-        let (mut p, end) = (q + 1, q + 1 + (g.tok(q) >> 6));
+        let (mut p, end) = (q + 1, q + (g.tok(q) >> 6));
         while p < end {
             let (start, r) = crate::collect::attrs(g, p);
             if start >= end { break; }
@@ -1270,7 +1270,7 @@ pub fn field_at(g: &G, a: &crate::glob::Adt, i: u32) -> (u32, u32) {
     }
     let mut left = i;
     if a.kind != 3 { return within(g, a.tok, &mut left).unwrap_or((a.tok - 1, a.tok - 1)); }
-    let (mut p, end) = (a.tok + 1, a.tok + 1 + (g.tok(a.tok) >> 6));
+    let (mut p, end) = (a.tok + 1, a.tok + (g.tok(a.tok) >> 6));
     while p < end {
         let (x, r) = crate::collect::variant_attrs(g, p);
         if x >= end { break; }

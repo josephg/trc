@@ -1693,6 +1693,8 @@ impl<'g> Fx<'g> {
             let Ob { tr, args, .. } = self.pending[i];
             if tr & BIND != 0 || self.env.iter().any(|b| b.tr == tr && self.same(b.args, args) != 0) { continue; }
             let me = self.trself(tr, args);
+            // For a type that nobody knows no impl is chosen, as with rustc, even if there is only one.
+            if self.is_var(me) { continue; }
             let h = self.head(me);
             let mut fit = vec![];
             for h in std::iter::once(h).chain((h != ANY).then_some(ANY)) {
@@ -2326,7 +2328,9 @@ impl<'g> Fx<'g> {
         if !self.anys.is_empty() { self.settle_anys(); }
         // The body is read again, and then more is known.
         if !self.casts.is_empty() { self.pending.clear(); self.opens.clear(); return; }
-        while !self.pending.is_empty() && self.settle_impls() { self.poll(true); }
+        // An impl may ask for the like of what it is for, with ever new types.
+        let mut left = self.pending.len() + self.g.limit() as usize;
+        while !self.pending.is_empty() && left > 0 && self.settle_impls() { left -= 1; self.poll(true); }
         if let Some(o) = self.pending.first() { fail(o.tk, "type annotations needed"); }
         if let Some(o) = self.opens.first() { fail(o.2, "type annotations needed"); }
     }
