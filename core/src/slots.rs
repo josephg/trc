@@ -54,7 +54,7 @@ impl<'a> Life<'a> {
         (self.arg.set(i), self.off.set(0));
     }
     /// The lifetime of an object, before all else in it: only what is around it can bind that.
-    pub fn own(&self) -> bool { let r = self.is_bound(0); self.base.set(self.base.get() + 1); r }
+    pub fn own(&self) -> bool { let r = self.up.is_some_and(|u| u.is_bound(0)); self.base.set(self.base.get() + 1); r }
     pub fn bound(&self) -> bool { self.is_bound(0) }
     /// Is the slot bound that is the `n`th from here?
     fn is_bound(&self, n: u32) -> bool {
@@ -180,7 +180,8 @@ impl Fx<'_> {
     #[inline(never)]
     pub(super) fn binder(&mut self, object: bool) {
         let first = if self.marking { self.slo.binders.last().unwrap().first } else { self.slo.binders.len() };
-        let near = self.slo.near.take().filter(|n| self.marking && object && n.0 == self.p);
+        let start = self.p - (self.g.tok(self.p - 1) == kw(s::DYN)) as u32;
+        let near = self.slo.near.take().filter(|n| self.marking && object && n.0 == start);
         // The lifetime of an object comes before all else in it.
         self.slo.binders.push(Binder { was: self.marking, first, base: object as u32, ..Default::default() });
         self.marking = true;
