@@ -730,8 +730,10 @@ impl<'a, 'g> Reader<'a, 'g> {
     /// The type of place `n` was that of a value that the main pass took out of a place or bound to a name.
     pub fn taken(&self, n: u32) -> bool {
         let ty = self.ty(n);
-        // Nobody can move what has no size. The rest of an array has no type here, but is moved only where it gets a name.
-        self.g.no_size(ty) || ty == NONE && self.nodes[n as usize].el == El::At(NONE) || self.notes.iter().any(|x| (x.k == TAKEN || x.k == BINDS && x.b == 0) && self.full(x.a) == ty || x.k == CALLEE && x.a == 1 && self.full(x.b) == ty)
+        // Nobody can move what has no size. The parts of an array have no type here, but are moved only where a pattern gives them a name.
+        let mut up = n;
+        while up != NONE && !matches!(self.nodes[up as usize].el, El::At(_)) { up = self.nodes[up as usize].par; }
+        self.g.no_size(ty) || ty == NONE && up != NONE || self.notes.iter().any(|x| (x.k == TAKEN || x.k == BINDS && x.b == 0) && self.full(x.a) == ty || x.k == CALLEE && x.a == 1 && self.full(x.b) == ty)
     }
     /// The arguments in the brackets at the cursor, and the call.
     fn args(&mut self) -> R<()> {
