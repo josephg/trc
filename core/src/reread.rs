@@ -637,7 +637,7 @@ impl<'a, 'g> Reader<'a, 'g> {
         self.p = end + 1;
         if let Some(x) = self.note(end, ENDS) {
             let ty = self.full(x.a);
-            if ty != NONE && self.fx.no_value(ty) { self.dead = true; }
+            if ty != NONE && self.fx.has_none(ty) { self.dead = true; }
         }
         Ok(())
     }
