@@ -86,7 +86,7 @@ def test(seed, programs, args):
         return "not the same twice", ""
 
     name = f"seed {seed} ({os.path.relpath(path, ROOT)})"
-    built = run([args.cc, *args.cc_args.split(), *options, *optimise, f"{base}.rs", "-o", f"{base}.d"])
+    built = run([args.cc, *args.cc_args.split(), *options, *optimise, "-C", "panic=abort", f"{base}.rs", "-o", f"{base}.d"])
     if built is None or built[0] != 0:
         errors = built[2].decode(errors="replace") if built else "does not end"
         return "COMPILE", f"{name}: COMPILE {errors.strip()[:200]}"
