@@ -146,7 +146,7 @@ impl Fx<'_> {
         let rlx = self.relaxes;
         self.sized = false;
         self.where_bounds(&mut w);
-        if self.t() != k::SEMI { fail(self.p - 1, "expected `;`"); }
+        if self.t() != k::SEMI { fail(self.p, "expected `;`"); }
         let x = g.atys.at(a as usize);
         (x.b0, x.nb, x.rlx, x.sized) = (g.bounds.extend(&l), l.len() as u32, rlx, self.sized);
         (x.w0, x.nw) = (g.bounds.extend(&w), w.len() as u32);
@@ -176,7 +176,7 @@ impl Fx<'_> {
         self.p = p;
         let _ = self.ty_unsized();
         self.where_bounds(&mut l);
-        if self.t() != k::SEMI { fail(self.p - 1, "expected `;`"); }
+        if self.t() != k::SEMI { fail(self.p, "expected `;`"); }
         self.p = p;
         for i in 0..64 { if self.szd >> i & 1 != 0 { l.push(Bound { tr: g.lang[La::TSIZED as usize], args: t::PARAM0 + i }); } }
         if !l.is_empty() { g.wheres.lock().unwrap().push((id, it, l)); }

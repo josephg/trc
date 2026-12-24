@@ -1,6 +1,6 @@
 //! Resolves `use` declarations, in rounds: first what each import finds, given what is known so far, then the results are entered, both in
 //! parallel. What an import finds in a round does not depend on the others in it, so the order of work does not matter.
-use crate::{glob::*, lex::*, mac::{opens, MACSYM}, par};
+use crate::{glob::*, lex::*, mac::MACSYM, par};
 
 /// Not known yet: something that is not resolved could still turn up under the name, or hide what is there.
 const WAIT: Def = NONE;
@@ -121,18 +121,6 @@ impl Open {
     }
     fn nothing(&self) -> bool { self.found.iter().all(|x| matches!(*x, 0 | NO)) }
     fn done(&self, g: &G) -> bool { self.found[0] != 0 && (self.found[1] != 0 || g.imports[self.i as usize].flags & TYPE_ONLY != 0) }
-}
-/// The item behind `im` in the same block that has its name, else the import.
-#[cold]
-fn later(g: &G, im: &Import) -> u32 {
-    let mut q = im.tok;
-    while !matches!(g.tok(q) & 63, k::SEMI | k::EOF) { q += 1; }
-    while !matches!(g.tok(q) & 63, k::RC | k::EOF) {
-        let t = g.tok(q);
-        if t == tok(k::IDENT, im.name) && (g.tok(q - 1) & 63 == k::KW || g.tok(q - 1) & 63 == k::IDENT && g.name(g.tok(q - 1) >> 6) == "union") { return q; }
-        q += if opens(t) { (t >> 6) + 1 } else { 1 };
-    }
-    im.tok
 }
 impl Imports {
     /// Resolves as many as possible. `fin`: all other names are known.
@@ -257,13 +245,15 @@ impl Imports {
             }
         }
     }
-    /// Reports the first name that an import in `bad` defines once more: at the last import of that name, as the order in a round is not known.
+    /// Reports the first name that an import in `bad` defines once more: at the last definition of that name, as the order in a round is not known.
     #[cold]
     fn twice(&self, g: &G, bad: &[u32]) -> ! {
         let key = |i: u32| { let im = &g.imports[i as usize]; (im.module, im.name) };
         let last = |i: u32| (0..self.n as u32).rev().find(|j| key(*j) == key(i) && g.imports[*j as usize].flags & GLOB == 0).unwrap();
         let i = bad.iter().map(|i| last(*i)).min().unwrap();
-        fail(later(g, &g.imports[i as usize]), format!("`{}` is defined multiple times", g.name(g.imports[i as usize].name)))
+        let e = g.names.get(g.imports[i as usize].module, g.imports[i as usize].name);
+        let at = [e.ty, e.val].map(|x| item_tok(g, x, g.imports[i as usize].module)).into_iter().fold(g.imports[i as usize].tok, u32::max);
+        fail(at, format!("`{}` is defined multiple times", g.name(g.imports[i as usize].name)))
     }
 }
 /// In edition 2015 a path begins in the root of the crate, which has other crates only by `extern crate`.
@@ -296,6 +286,22 @@ fn without(g: &G, im: &Import, last: &mut ((u32, u32), Def)) -> [Seen; 2] {
     // An alias, or what only the import itself defines.
     if x == 0 || dk(x) == d::ALIAS { return find(g, im, false, last); }
     [member(g, x, im.sym, 0, false, m), member(g, x, im.sym, 1, false, m)]
+}
+/// Where an item is defined, if in module `m`, or 0.
+#[cold]
+fn item_tok(g: &G, x: Def, m: u32) -> u32 {
+    let i = di(x);
+    let (q, of) = match dk(x) {
+        d::MOD => (g.modules[i].tok, g.modules[i].parent),
+        d::TYPE => g.adt(i as Ty).map_or((0, 0), |a| (a.tok - 1, a.module)),
+        d::CTOR => (g.adts[i].tok - 1, g.adts[i].module),
+        d::ALIAS => (g.aliases[i].tok, g.aliases[i].module),
+        d::FN => (g.fns[i].sig - 1, g.fns[i].module),
+        d::CONST => (g.consts[i].tok - 1, g.consts[i].module),
+        d::TRAIT => (g.traits[i].tok, g.traits[i].module),
+        _ => (0, 0),
+    };
+    if of == m && q != 0 { q } else { 0 }
 }
 /// In edition 2015 the root has the name `std`, or `core`, before anything is defined.
 #[cold]

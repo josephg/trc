@@ -105,21 +105,6 @@ impl Fx<'_> {
     /// The token before the one at `q`, without the marks around what a macro was given.
     #[cold]
     pub(super) fn before(&self, q: u32) -> u32 { (1..q).rev().find(|q| self.g.tok(*q) & 63 != k::NTC).unwrap_or(q) }
-    /// The arguments around the cursor are not as many as there should be: told at what is called.
-    #[cold]
-    pub(super) fn miscounted(&self, msg: String) -> ! {
-        let mut inner = 0u32;
-        for q in (1..self.p).rev() {
-            match self.g.tok(q) & 63 {
-                k::RP | k::RB | k::RC | k::NTC => inner += 1,
-                k::LP if inner == 0 => fail(self.before(q), msg),
-                k::LP | k::LB | k::LC | k::NTO => inner = inner.saturating_sub(1),
-                63 | k::EOF => break,
-                _ => {}
-            }
-        }
-        self.err(msg)
-    }
     /// Neither a field nor a method is behind the `.` before the cursor.
     #[cold]
     pub(super) fn no_member(&self, ty: Ty) -> ! {

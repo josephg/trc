@@ -76,7 +76,7 @@ pub fn check(g: &G, p: u32, end: u32, n: &str, variant: bool) {
             match LANGITEMS.lines().find(|l| l.split(' ').next().unwrap().as_bytes() == &v[..]) {
                 None => refuse(g, end, p, format!("definition of an unknown lang item: `{}`", String::from_utf8_lossy(&v))),
                 Some(_) if matches!(place, 3 | 5..=8 | 10..=13) => refuse(g, end, p, format!("the `lang` attribute cannot be used on {}", PLACES[place as usize])),
-                _ => {}
+                Some(l) => lang(g, p, end, l),
             }
         },
         "crate_name" => if is_str(g, p + 2) && g.tok(p + 1) == k::EQ { if text(g, p + 2).is_empty() && on_top(g, p) { fail(p, "crate name must not be empty"); } in_cfg(g, p, n); },
@@ -91,6 +91,72 @@ pub fn check(g: &G, p: u32, end: u32, n: &str, variant: bool) {
         _ => {}
     }
     if variant && matches!(n, "inline" | "repr" | "cold" | "track_caller") { refuse(g, end, p, format!("the `{n}` attribute cannot be used on enum variants")); }
+}
+/// Is the item after `#[lang = ".."]` what line `l` of `LANGITEMS` asks for?
+#[cold]
+fn lang(g: &G, p: u32, end: u32, l: &str) {
+    let mut l = l.split(' ');
+    let (name, kind, n) = (l.next().unwrap(), l.next().unwrap_or(""), l.next().unwrap_or(""));
+    let (what, word) = match kind { "Trait" => ("a trait", s::TRAIT), "Fn" => ("a function", s::FN), "Struct" => ("a struct", s::STRUCT), "Enum" => ("an enum", s::ENUM), _ => return };
+    let mut q = item(g, end);
+    while !matches!(g.tok(q), t if t == kw(s::TRAIT) || t == kw(s::FN) || t == kw(s::STRUCT) || t == kw(s::ENUM) || matches!(t & 63, k::EOF | k::LC | k::SEMI)) { q += 1; }
+    if g.tok(q) & 63 != k::KW { return; }
+    if g.tok(q) != kw(word) { return refuse(g, end, p, format!("`{name}` lang item must be applied to {what}")); }
+    if let Ok(least) = n.trim_end_matches('+').parse::<usize>() {
+        let has = params(g, q + 2);
+        let more = n.ends_with('+');
+        if has < least || has > least && !more { return refuse(g, end, p, format!("`{name}` lang item must be applied to {what} with {}{least} generic argument{}", if more { "at least " } else { "" }, if least == 1 { "" } else { "s" })); }
+    }
+    if name == "start" { mark(g, p, end); }
+}
+/// How many generic parameters there are in the `<..>` at `q`, if one is.
+fn params(g: &G, q: u32) -> usize {
+    if g.tok(q) != k::LT { return 0; }
+    let end = g.skip_angles(q) - 1;
+    let (mut n, mut open, mut q) = (0, false, q + 1);
+    while q < end {
+        match g.tok(q) & 63 {
+            k::COMMA => open = false,
+            k::LT => { q = g.skip_angles(q); continue; }
+            t => { if !open { n += 1; } open = true; if matches!(t, k::LP | k::LB | k::LC) { q += g.tok(q) >> 6; } }
+        }
+        q += 1;
+    }
+    n
+}
+/// The lang item `start` of this crate: `fn<T>(fn() -> T, isize, *const *const u8, u8) -> isize`.
+fn start(g: &G, p: u32, f: u32) {
+    let x = &g.fns[f as usize];
+    if x.feat { fail(p, "`#[target_feature]` cannot be applied to a lang item function"); }
+    let has: Vec<String> = g.tylist.slice(x.params as usize, x.nparams as usize).iter().chain([&x.ret]).map(|t| g.tyname(*t)).collect();
+    if has != ["fn() -> T0", "isize", "*const *const u8", "u8", "isize"] { fail(x.sig, "lang item `start` function has wrong type"); }
+    fail(p, "unsupported: a `start` lang item of a program");
+}
+/// Does this crate say `#![no_core]`?
+#[cold]
+pub fn coreless(g: &G) -> bool {
+    let mut has = false;
+    if g.feat(crate::mac::BARE) { each_top(g, g.mac.top.load(std::sync::atomic::Ordering::Relaxed), u32::MAX, &mut |q, _| has |= word(g, q) == "no_core"); }
+    has
+}
+/// `#![no_core]`: is there an own lang item for what this crate has? Only the first such error is told.
+fn no_core(g: &G) {
+    let from = g.base.tok;
+    let mut q = from;
+    let (mut own, mut first, mut later) = (vec![], None, None);
+    while g.tok(q) & 63 != k::EOF {
+        let t = g.tok(q);
+        // The library is there after all.
+        if t == kw(s::EXTERN) && g.tok(q + 1) == kw(s::CRATE) { return; }
+        if t == tok(k::IDENT, s::LANG) && g.tok(q + 1) == k::EQ && is_str(g, q + 2) { own.push(text(g, q + 2)); }
+        if t == kw(s::FN) && g.tok(q + 1) & 63 == k::IDENT { first.get_or_insert(q); if g.is_async(q + 1) { later.get_or_insert(q); } }
+        q += 1;
+    }
+    let has = |n: &str| own.iter().any(|x| x == n.as_bytes());
+    if let (Some(q), false) = (first, has("sized")) { fail(q, "requires `sized` lang_item"); }
+    if let (Some(q), false) = (later, has("ResumeTy")) { fail(q, "requires `ResumeTy` lang_item"); }
+    // Those that would do something: here it is core's item that does.
+    if let Some(n) = own.iter().map(|x| String::from_utf8_lossy(x)).find(|x| matches!(&x[..], "drop" | "exchange_malloc" | "termination") || x.starts_with("panic")) { fail(first.unwrap_or(from), format!("unsupported: a lang item `{n}` of a program")); }
 }
 /// The attributes `#![..]` of the crate from `q` to `p`.
 fn each_top(g: &G, mut q: u32, p: u32, f: &mut dyn FnMut(u32, u32)) { while q < p && g.tok(q) == k::HASH && g.tok(q + 1) == k::BANG { let e = q + 2 + (g.tok(q + 2) >> 6); if e > p { return; } each(g, q + 1, e, &mut |a, b| f(a, b)); if g.tok(q + 3) & 63 == k::IDENT { f(q + 3, e); } q = e + 1; } }
@@ -334,6 +400,11 @@ pub fn later(g: &G, lib: bool) {
                 g.consts.at(c).tls = true;
             }
             "rustc_must_implement_one_of" => one_of(g, p, end),
+            "lang" => if let Some(f) = fn_behind(g, end).and_then(|q| fn_at(g, q)) { start(g, p, f); },
+            "no_core" => {
+                if !g.mac.named.lock().unwrap().iter().any(|n| g.name(*n) == "no_core") { fail(p, "the `#[no_core]` attribute is an experimental feature: use of unstable feature `no_core`"); }
+                no_core(g);
+            }
             "linkage" => {
                 let Some(c) = (g.base.consts as usize..g.consts.len()).map(|i| &g.consts[i]).filter(|c| c.tok > end).min_by_key(|c| c.tok) else { continue };
                 if place(g, p, end) != 5 || c.import == 0 { continue; }
@@ -350,6 +421,7 @@ fn handler(g: &G, p: u32, end: u32, f: u32) {
     if x.np != 0 { fail(p, "`#[panic_handler]` function should have no type parameters"); }
     if x.track { fail(p, "`#[panic_handler]` function is not allowed to have `#[track_caller]`"); }
     if x.feat { fail(p, "`#[target_feature]` cannot be applied to a `#[panic_handler]` function"); }
+    if x.nparams == 0 && coreless(g) { fail(x.sig, "requires `panic_info` lang_item"); }
     let info = |t: Ty| mods(t) != 0 && matches!(g.deref(t), (REF, i) if g.adt(i).is_some_and(|a| g.name(a.name) == "PanicInfo" && a.ty < g.base.tys));
     if x.nparams != 1 || !info(g.tylist[x.params as usize]) || x.ret != t::NEVER || x.cabi || (x.sig..x.sig + (g.tok(x.sig) >> 6)).any(|q| g.tok(q) & 63 == k::LIFE && g.name(g.tok(q) >> 6).ends_with("static")) { fail(x.sig, "`#[panic_handler]` function has wrong type"); }
     if beside(g, p, end, |q| { let q = if g.tok(q) == kw(s::UNSAFE) { q + 2 } else { q }; matches!(word(g, q), "no_mangle" | "export_name") }) { fail(x.sig, "`#[no_mangle]` and `#[export_name]` cannot be used on internal language items"); }
