@@ -77,7 +77,7 @@ enum Arg { Val(Ref, u32), Mem((Ref, u32), u32, Ty) }
 struct Ret { sret: (Ref, u32), gret: bool, l: (u32, u32), end: u32, single: bool }
 
 #[derive(Default)]
-struct State { snaps: Vec<(u32, Ref)>, /** What is in memory, of this block: see `cell`. */ cells: Vec<Cell>, /** It has calls with `SIMDC`, see `merge`. */ vecs: bool, /** It copies something larger from a local to another, see `chain`. */ large: bool, ins: Vec<Inst>, /** `at` has places of what went before a loop, out of order. */ moved: bool, extra: Vec<u32>, locals: Vec<Loc>, bigs: Vec<i64>, gcalls: Vec<(u32, u32, u32)>, refs: Vec<u32>, map: Vec<(Ref, u32)>, subs: Vec<Sub>, stack: Vec<(u32, Ty)>, /** Per loop around here with a test that comes at its end: where that is in `old`, and the label of the body. `ends`: where loops end. */ tops: Vec<(u32, u32, u32)>, ends: Vec<u32>, /** Loops that `finish` turns, and those of them around here. */ turns: Vec<Turn>, turned: Vec<Turn>, args: Vec<Arg>, dead: bool, took: u32, calls: u32, /** What callees brought to it. */ frame: u32, out: Body, to: Vec<u32>, /// Of an instruction of the result: calls before it << 8 | loops around it.
+struct State { /** See `select.rs`: arithmetic has no checks. */ wraps: bool, snaps: Vec<(u32, Ref)>, /** What is in memory, of this block: see `cell`. */ cells: Vec<Cell>, /** It has calls with `SIMDC`, see `merge`. */ vecs: bool, /** It copies something larger from a local to another, see `chain`. */ large: bool, ins: Vec<Inst>, /** `at` has places of what went before a loop, out of order. */ moved: bool, extra: Vec<u32>, locals: Vec<Loc>, bigs: Vec<i64>, gcalls: Vec<(u32, u32, u32)>, refs: Vec<u32>, map: Vec<(Ref, u32)>, subs: Vec<Sub>, stack: Vec<(u32, Ty)>, /** Per loop around here with a test that comes at its end: where that is in `old`, and the label of the body. `ends`: where loops end. */ tops: Vec<(u32, u32, u32)>, ends: Vec<u32>, /** Loops that `finish` turns, and those of them around here. */ turns: Vec<Turn>, turned: Vec<Turn>, args: Vec<Arg>, dead: bool, took: u32, calls: u32, /** What callees brought to it. */ frame: u32, out: Body, to: Vec<u32>, /// Of an instruction of the result: calls before it << 8 | loops around it.
     deep: Vec<u32>, open: Vec<u32>, /** See `home`: a local of the body that is copied, and what it is here. */ homes: Vec<(u32, u32)>,
     // See `split` and `values`.
     acc: Vec<Acc>, cops: Vec<Cop>, /** What is written, in order: a local, and if that is in memory where in it and as what type, or `NONE`: anywhere. */ sets: Vec<(u32, u32, Ty)>, lsets: Vec<(u32, u32)>, pos: Vec<u32>, parts: Vec<Part>, first: Vec<u32>, /** When a local got a part last, or stayed whole. */ when: Vec<u32>, split: bool,
@@ -487,10 +487,14 @@ impl Inl {
         let due: &[(u32, u32)] = if g.unwinds { b.due } else { &[] };
         if b.ndrops != 0 || !due.is_empty() { self.s.nmap.resize(w.n0 + b.nodes.len(), NONE - 1); self.owing(b, &w, own.is_some()); }
         let held = self.s.kept.len() > w.k0;
-        let (mut when, mut omit) = (NONE, false);
+        let (mut when, mut omit) = ((NONE, NONE), 0);
         for (n, i) in b.insts.iter().enumerate() {
-            let cond = i.op == op::SET && i.x == select::COND;
-            if !cond { omit = false; if when != NONE { self.put(op::LABEL, 0, 0, when, 0); when = NONE; } }
+            let cond = if i.op == op::SET { i.x } else { 0 };
+            if when.0 != NONE && cond != select::IF {
+                // The arm for yes is over, or both.
+                if cond != 0 && when.1 == NONE { let l = self.label(); self.jmp(l); self.put(op::LABEL, 0, 0, when.0, 0); self.s.dead = false; when = (l, l); }
+                if cond == 0 { self.put(op::LABEL, 0, 0, when.0, 0); when = (NONE, NONE); }
+            }
             if self.s.homes.len() > h0 && !self.s.dead && i.op != op::RET2 && n != 0 { if n > 1 && b.insts[n - 1].op == op::RET2 { self.home(b, &w, n - 2, h0); } self.home(b, &w, n - 1, h0); }
             if held && !self.s.dead && i.op != op::RET2 && n != 0 { if n > 1 && b.insts[n - 1].op == op::RET2 { self.hold(b, &w, mk(TMP, n as u32 - 2)); } self.hold(b, &w, mk(TMP, n as u32 - 1)); }
             while n as u32 >= lend { self.s.open.pop(); self.mark(2); lend = if self.s.open.len() > o0 { *self.s.open.last().unwrap() } else { u32::MAX }; }
@@ -517,11 +521,14 @@ impl Inl {
                 }
                 // A branch again, until all is in place.
                 op::WHEN => {
-                    let c = self.m(b, &w, i.a);
-                    if let Some(v) = self.cval(c) { omit = (v != 0) != (i.x == 1); continue; }
-                    when = self.label(); self.s.refs[when as usize] += 1; self.u(c); self.put(if i.x == 1 { op::BRF } else { op::BRT }, 0, 0, c, when); continue;
+                    let c = self.m(b, &w, i.a); let first = b.insts[n + 1].x;
+                    if b.insts[n + 1].op != op::SET || first == 0 { continue; }
+                    if let Some(v) = self.cval(c) { omit = if v != 0 { select::UNLESS } else { select::IF }; continue; }
+                    // The second one of a pair is the end of both arms, once there is one.
+                    omit = 0; let l = self.label(); when = (l, if first == select::IF { NONE } else { l });
+                    self.s.refs[l as usize] += 1; self.u(c); self.put(if first == select::IF { op::BRF } else { op::BRT }, 0, 0, c, l); continue;
                 }
-                op::SET if cond && omit => continue,
+                op::SET if cond != 0 && cond == omit => continue,
                 op::SET => { let v = self.m(b, &w, i.b); let x = self.sub(b, s0, i.a as usize);
                     if b.stops && !x.mem && rk(i.b) == TMP && b.insts[ri(i.b)].op == op::LOAD { if b.locals[i.a as usize].ty == NONE { self.s.locals[ri(x.r)].ty = rt(b.insts[ri(i.b)].ty); } if !self.s.homes[h0..].iter().any(|h| h.0 == i.a) { self.s.homes.push((i.a, ri(x.r) as u32)); } }
                     if x.mem { self.store((x.r, x.off), x.ty, v); } else { self.set(ri(x.r) as u32, v); } if held { self.hold(b, &w, mk(LOC, i.a)); } continue; }
@@ -1816,7 +1823,7 @@ impl Inl {
         }
         let found = self.split();
         if found || self.s.known { self.values(); }
-        if self.opt.has(crate::opt::SELECT) && g.pw == 8 { self.selects(); }
+        if self.opt.has(crate::opt::SELECT) && g.pw == 8 { self.selects(b.nochk(g)); }
         self.finish(b);
         if *crate::verify::ON { crate::verify::verify(g, &self.s.out.ir(), "after inlining"); }
     }

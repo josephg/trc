@@ -5,26 +5,44 @@ use super::*;
 
 /// How many instructions are computed that may not be needed, and how many locals depend on the outcome.
 const EXTRA: usize = 3; const PICKS: usize = 2;
-/// Of a `SET`: it depends on the `WHEN` before it.
-pub const COND: u16 = 1;
+/// Of a `SET`: it happens if the `WHEN` before it says yes, or no. Those for yes come first.
+pub const IF: u16 = 1; pub const UNLESS: u16 = 2;
+
+const EMPTY: Inst = Inst { op: op::NOP, uses: 0, x: 0, ty: 0, a: 0, b: 0 };
 
 /// One side of a branch: what it computes, then the locals that it sets.
 #[derive(Default)]
 struct Arm { calc: Vec<u32>, sets: Vec<u32>, /** The first instruction behind it. */ end: usize }
 
+fn empty(i: &Inst) -> bool { i.op == op::NOP && i.a == 0 }
 /// Costs little, and nothing happens if it is computed in vain.
-fn cheap(o: u8) -> bool { matches!(o, op::WADD | op::WSUB | op::AND | op::OR | op::XOR | op::EQ..=op::GE | op::NOT | op::WNEG | op::CAST | op::PADD | op::ELEM) }
+fn cheap(o: u8) -> bool { matches!(o, op::WMUL | op::WADD | op::WSUB | op::AND | op::OR | op::XOR | op::EQ..=op::GE | op::NOT | op::WNEG | op::CAST | op::PADD | op::ELEM) }
 
 impl Inl {
     /// Changes the branches of the body in `ins` that only choose.
-    pub fn selects(&mut self) {
+    pub fn selects(&mut self, wraps: bool) {
+        if !self.s.ins.iter().any(|i| matches!(i.op, op::BRT | op::BRF)) { return; }
+        self.unneeded();
+        self.s.wraps = wraps;
         for k in 0..self.s.ins.len() { if matches!(self.s.ins[k].op, op::BRT | op::BRF) && !self.s.due_near(k) { self.choose(k); } }
+    }
+    /// Takes away what only computes for nobody, as the second walk does, so that the arms are what is left in the end.
+    fn unneeded(&mut self) {
+        let s = &mut *self.s;
+        for k in (0..s.ins.len()).rev() {
+            let mut i = s.ins[k];
+            let gone = if READS[i.op as usize] & 8 != 0 { s.to[k] == 0 } else { i.op == op::SET && s.locals[i.a as usize].reads == 0 && s.locals[i.a as usize].flags & MEM == 0 };
+            if !gone { continue; }
+            let (to, locals) = (&mut s.to, &mut s.locals);
+            each_ref(&mut i, &mut s.extra, |r| match rk(*r) { TMP => to[ri(*r)] -= 1, LOC => locals[ri(*r)].reads -= 1, _ => {} });
+            s.ins[k] = EMPTY;
+        }
     }
     fn choose(&mut self, k: usize) {
         let i = self.s.ins[k];
         if i.a == NOREF || rk(i.a) != TMP { return; }
         let Some(one) = self.arm(k + 1) else { return };
-        let next = self.s.ins.get(one.end).copied().unwrap_or(Inst { op: op::NOP, uses: 0, x: 0, ty: 0, a: 0, b: 0 });
+        let next = self.s.ins.get(one.end).copied().unwrap_or(EMPTY);
         // Without an `else`, or with one.
         let two = if self.leads(one.end, i.b) { Arm::default() } else {
             if next.op != op::JMP || self.s.refs[i.b as usize] != 1 { return; }
@@ -34,45 +52,43 @@ impl Inl {
             if !self.leads(two.end, next.a) { return; }
             two
         };
-        // What both set is set first, and then once more if need be.
-        let turn = !self.covers(&one, &two);
-        if turn && !self.covers(&two, &one) { return; }
-        let (last, first) = if turn { (&two, &one) } else { (&one, &two) };
-        if last.sets.is_empty() || last.sets.len() > PICKS || one.calc.len() + two.calc.len() > EXTRA { return; }
-        let early: Vec<u32> = first.sets.iter().map(|&j| self.s.ins[j as usize].a).collect();
-        let reads = |s: &State, j: u32| { let mut found = false; let mut x = s.ins[j as usize]; each_ref(&mut x, &mut [], |r| found |= rk(*r) == LOC && early.contains(&(ri(*r) as u32))); found };
+        let of = |j: u32| self.s.ins[j as usize].a;
+        // What both set gets the value of the second first, and then that of the first if need be.
+        let both = |j: u32| one.sets.iter().any(|i| of(*i) == of(j));
+        let mut early: Vec<u32> = two.sets.iter().copied().filter(|j| both(*j)).collect();
+        let reads = |j: u32, l: &[u32]| { let mut found = false; let mut x = self.s.ins[j as usize]; each_ref(&mut x, &mut [], |r| found |= rk(*r) == LOC && l.iter().any(|j| of(*j) == ri(*r) as u32)); found };
         let c = ri(i.a);
-        let before = self.back(k);
-        // The comparison moves along, so that it is right before what reads it.
-        let moves = before == Some(c) && self.s.to[c] == 1 && match self.s.ins[c].op { op::EQ..=op::GE => kind(self.g, self.s.ins[c].ty) & FL == 0, o => o == op::ISVAR };
-        if last.sets.iter().any(|j| reads(&self.s, *j)) || moves && reads(&self.s, c as u32) { return; }
+        // The test moves along, so that it is right before what reads it.
+        let moves = self.back(k) == Some(c) && self.s.to[c] == 1 && match self.s.ins[c].op { op::EQ..=op::GE => kind(self.g, self.s.ins[c].ty) & FL == 0, o => o == op::ISVAR };
+        if one.sets.iter().chain(&two.sets).any(|j| reads(*j, &early)) || moves && reads(c as u32, &early) { early.clear(); }
+        let late: Vec<u32> = two.sets.iter().copied().filter(|j| !early.contains(j)).collect();
+        if one.sets.len() + late.len() == 0 || one.sets.len() + late.len() > PICKS || one.calc.len() + two.calc.len() > EXTRA { return; }
 
-        // The first arm runs if the test says so: `BRF` jumps around it if not.
-        let yes = (i.op == op::BRF) != turn;
-        let mut l: Vec<(u32, u16)> = one.calc.iter().chain(&two.calc).chain(&first.sets).map(|j| (*j, 0)).collect();
+        // `BRF` jumps around the first arm if the test says no.
+        let (yes, no) = if i.op == op::BRF { (IF, UNLESS) } else { (UNLESS, IF) };
+        let mut l: Vec<(u32, u16)> = one.calc.iter().chain(&two.calc).chain(&early).map(|j| (*j, 0)).collect();
         if moves { l.push((c as u32, 0)); }
-        l.push((k as u32, yes as u16));
-        l.extend(last.sets.iter().map(|j| (*j, COND)));
+        l.push((k as u32, 0));
+        l.extend(one.sets.iter().map(|j| (*j, yes)).chain(late.iter().map(|j| (*j, no))));
         let from = if moves { c } else { k };
         let new: Vec<(Inst, u32)> = l.iter().map(|&(j, x)| {
             let mut n = self.s.ins[j as usize];
             if j == k as u32 { (n.op, n.b) = (op::WHEN, 0); }
-            if matches!(n.op, op::WHEN | op::SET) { n.x = x; }
+            if n.op == op::SET { n.x = x; }
             each_ref(&mut n, &mut [], |r| if rk(*r) == TMP { if let Some(p) = l.iter().position(|x| x.0 as usize == ri(*r)) { *r = mk(TMP, (from + p) as u32); } });
             (n, self.s.to[j as usize])
         }).collect();
         let end = if two.end != 0 { two.end } else { one.end };
         self.s.refs[i.b as usize] -= 1;
         if two.end != 0 { self.s.refs[next.a as usize] -= 1; }
-        for j in from..end { (self.s.ins[j], self.s.to[j]) = new.get(j - from).copied().unwrap_or((Inst { op: op::NOP, uses: 0, x: 0, ty: 0, a: 0, b: 0 }, 0)); }
+        for j in from..end { (self.s.ins[j], self.s.to[j]) = new.get(j - from).copied().unwrap_or((EMPTY, 0)); }
     }
-    /// Does `a` set all that `b` sets?
-    fn covers(&self, a: &Arm, b: &Arm) -> bool { b.sets.iter().all(|j| a.sets.iter().any(|i| self.s.ins[*i as usize].a == self.s.ins[*j as usize].a)) }
-    fn skip(&self, mut k: usize) -> usize { while self.s.ins.get(k).is_some_and(|i| i.op == op::NOP) { k += 1; } k }
-    fn back(&self, k: usize) -> Option<usize> { (0..k).rev().find(|j| self.s.ins[*j].op != op::NOP) }
-    /// Is the label `l` at `k`, or behind other labels there?
+    /// Behind places that are empty. One with an `a` is a `MARK`: a loop starts or ends.
+    fn skip(&self, mut k: usize) -> usize { while self.s.ins.get(k).is_some_and(empty) { k += 1; } k }
+    fn back(&self, k: usize) -> Option<usize> { (0..k).rev().find(|j| !empty(&self.s.ins[*j])) }
+    /// Does it go on at the label `l` from `k`? The end of a loop jumps to its start, as do branches in it that have nothing else to do.
     fn leads(&self, mut k: usize, l: u32) -> bool {
-        loop { match self.s.ins.get(k) { Some(i) if i.op == op::LABEL && i.a == l => return true, Some(i) if matches!(i.op, op::LABEL | op::NOP) => k += 1, _ => return false } }
+        loop { match self.s.ins.get(k) { Some(i) if matches!(i.op, op::LABEL | op::JMP) && i.a == l => return true, Some(i) if i.op == op::LABEL || empty(i) => k += 1, _ => return false } }
     }
     /// What starts at `k`, if it only computes a little and sets locals to that.
     fn arm(&self, mut k: usize) -> Option<Arm> {
@@ -88,7 +104,7 @@ impl Inl {
                     if l.flags & MEM != 0 || l.reads == 0 || float(l.ty) || rk(i.b) == TMP && float(s.ins[ri(i.b)].ty) || a.sets.len() == PICKS { return None; }
                     a.sets.push(k as u32);
                 }
-                o if cheap(o) && !float(i.ty) && a.calc.len() < EXTRA => {
+                o if cheap(if s.wraps { crate::cg::wraps(o) } else { o }) && !float(i.ty) && a.calc.len() < EXTRA => {
                     // It goes in front of what was set already.
                     let mut late = false;
                     each_ref(&mut { i }, &mut [], |r| late |= rk(*r) == LOC && a.sets.iter().any(|j| s.ins[*j as usize].a == ri(*r) as u32));

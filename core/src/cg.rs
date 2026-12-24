@@ -1145,9 +1145,9 @@ impl<I> Cg<I> where Cg<I>: Emit {
     /// The `WHEN` at `i` and what depends on it. All that it does between the test and the last choice leaves the flags alone.
     fn when(&mut self, g: &G, b: &Ir, i: usize) -> usize {
         let is = self.test(g, b, b.insts[i].a);
-        let no = b.insts[i].x == 0;
         let mut j = i + 1;
-        while let Some(x) = b.insts.get(j).filter(|x| x.op == op::SET && x.x == crate::inline::select::COND) {
+        while let Some(x) = b.insts.get(j).filter(|x| x.op == op::SET && x.x != 0) {
+            let no = x.x == crate::inline::select::UNLESS;
             let (l, v) = (x.a as usize, b.cval(x.b));
             let h = self.home[l];
             self.cur = j as u32;
