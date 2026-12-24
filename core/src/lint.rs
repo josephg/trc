@@ -239,6 +239,8 @@ pub fn regions(g: &G, made: bool) -> Vec<(u32, u32)> {
 }
 /// `skip_angles`, for tokens that macros have made: there may be a piece that was given up half way, and it is no error.
 pub fn angles(g: &G, q: u32) -> u32 { guard(|| g.skip_angles(q)).unwrap_or(q + 1) }
+/// Is there one of the pairs at `q` that an expansion begins with, see `X::begin`? They are no tokens.
+fn context(g: &G, q: u32) -> bool { q >= X0 && g.tok(q + 1) & 63 == 63 }
 /// If the attributes at `q` cut out what is behind them: where that ends. Not only in bodies.
 pub fn cut_out(g: &G, q: u32, end: u32) -> Option<u32> {
     let e = guard(|| crate::collect::cut_out(g, q, end)).ok()??;
@@ -284,6 +286,7 @@ fn levels(g: &'static G, made: bool) -> Vec<Rule> {
         // Groups that are open, with their ends.
         let (mut up, mut q) = (vec![(a, b)], a);
         while q < b {
+            if context(g, q) { q += 2; continue; }
             let t = g.tok(q);
             while up.len() > 1 && up.last().unwrap().1 <= q { up.pop(); }
             match t & 63 {
@@ -668,6 +671,7 @@ impl Text {
         // The body of a fn is to come; where the last item with braces ends.
         let (mut body, mut item) = (false, 0);
         while q < b {
+            if context(g, q) { q += 2; continue; }
             let t = g.tok(q);
             while up.last().is_some_and(|x| x.0 <= q) { up.pop(); }
             let me = up.last().map_or(In::Else, |x| x.1);
