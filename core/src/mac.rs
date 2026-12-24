@@ -1584,10 +1584,10 @@ impl<'g> X<'g> {
                 if mode & (SAFE | STMT) == SAFE { return false; }
                 if t & 63 == k::NTO { let mut q = s; while g.tok(q) & 63 == k::NTO { q += 1; } if blocklike(g.tok(q)) { return true; } }
                 if mode & STMT != 0 {
-                    // `m! {..}` would be a statement by itself.
+                    // `m! {..}` would be a statement by itself, and what it makes statements.
                     let mut q = s;
                     while q < e && matches!(g.tok(q) & 63, k::IDENT | k::KW | k::PATH) { q += 1; }
-                    if q + 2 < e && g.tok(q) & 63 == k::MACID && g.tok(q + 2) & 63 == k::LC && q + 3 + (g.tok(q + 2) >> 6) != e { return true; }
+                    if q + 2 < e && g.tok(q) & 63 == k::MACID && g.tok(q + 2) & 63 == k::LC { return true; }
                 }
                 if blocklike(t) && mode & STMT != 0 { return Skim { g, half: false, eq: false, halfo: false, cmp: false }.block_like(s) != e; }
                 mode & SAFE == 0
