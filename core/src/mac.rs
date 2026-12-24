@@ -394,6 +394,8 @@ impl Skim<'_> {
                 k::IDENT if self.t(q + 1) == k::COLON => self.bounds(q + 2),
                 _ => self.ty(q, false),
             };
+            // `Box<Trait + Send>` without `dyn`
+            if self.t(q) == k::PLUS { q = self.bounds(q + 1); }
             if self.t(q) == k::COMMA { q += 1; } else if !matches!(self.t(q), k::GT | k::SHR | k::GE | k::SHREQ) { fail(q, "expected `,` or `>`"); }
         }
         self.gt(q)

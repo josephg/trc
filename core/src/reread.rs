@@ -101,13 +101,17 @@ pub struct Reader<'a, 'g> {
     /// No `Name { .. }` here.
     ns: bool,
     notes: Vec<Jot>,
+    /// Where the last note was found: the next is mostly near.
+    near: std::cell::Cell<usize>,
     pub nodes: Vec<Node>,
-    vars: HashMap<u32, u32>,
+    vars: HashMap<u32, u32, Bh>,
     gr: Graph,
     cur: u32,
     dead: bool,
     loops: Vec<Loop>,
     graphs: u32,
+    /// The block that comes next is a statement: its value moves.
+    sure: bool,
     /// Where the value of the pattern that is read is written.
     on: u32,
     /// The first `|` of the `||` here was that at the end of the parameters around.
@@ -120,9 +124,9 @@ pub struct Reader<'a, 'g> {
 impl<'a, 'g> Reader<'a, 'g> {
     pub fn new(fx: &'a mut Fx<'g>) -> Self {
         let mut notes = std::mem::take(&mut fx.bk.l);
-        notes.sort_by_key(|n| (n.tk, n.k));
+        notes.sort_by_key(Jot::key);
         let g = fx.g;
-        let mut r = Reader { fx, g, p: 0, ns: false, notes, nodes: vec![], vars: HashMap::new(), gr: Graph::default(), cur: 0, dead: false, loops: vec![], graphs: 0, on: 0, half: NONE, done: vec![], why: (0, ""), gaps: vec![] };
+        let mut r = Reader { fx, g, p: 0, ns: false, notes, near: Default::default(), nodes: vec![], vars: HashMap::with_hasher(Bh), gr: Graph::default(), cur: 0, dead: false, loops: vec![], graphs: 0, sure: false, on: 0, half: NONE, done: vec![], why: (0, ""), gaps: vec![] };
         r.gr.blocks.push(Block { start: 0, end: NONE, seen: true });
         r
     }
@@ -158,9 +162,18 @@ impl<'a, 'g> Reader<'a, 'g> {
     fn want(&mut self, t: u32) -> R<()> { if self.eat(t) { Ok(()) } else { self.stop("a token that is not expected") } }
     fn gap(&mut self, tk: u32, why: &'static str) { self.gaps.push((tk, why)); }
     fn all(&self, tk: u32, k: u32) -> &[Jot] {
-        let a = self.notes.partition_point(|n| (n.tk, n.k) < (tk, k));
-        let n = self.notes[a..].iter().take_while(|n| n.tk == tk && n.k == k).count();
-        &self.notes[a..a + n]
+        let key = (tk as u64) << 32 | k as u64;
+        let l = &self.notes[..];
+        let from = self.near.get();
+        let before = |i: usize| i == 0 || l[i - 1].key() < key;
+        // The first that is not before `key`: near the last one, or by halves.
+        let a = if before(from) {
+            let near = l[from..].iter().take(8).take_while(|n| n.key() < key).count();
+            if near < 8 { from + near } else { from + 8 + l[from + 8..].partition_point(|n| n.key() < key) }
+        } else { l[..from].partition_point(|n| n.key() < key) };
+        self.near.set(a);
+        let n = l[a..].iter().take_while(|n| n.key() == key).count();
+        &l[a..a + n]
     }
     fn note(&self, tk: u32, k: u32) -> Option<Jot> { self.all(tk, k).first().copied() }
     fn full(&self, t: Ty) -> Ty {
@@ -1157,6 +1170,7 @@ impl<'a, 'g> Reader<'a, 'g> {
     }
     /// Statements up to `end`. The value at the end is taken like those before it.
     fn stmts(&mut self, end: u32) -> R<()> {
+        let sure = std::mem::replace(&mut self.sure, false);
         while self.p < end {
             let (t, at) = (self.t(), self.p);
             if t == k::SEMI {
@@ -1199,6 +1213,7 @@ impl<'a, 'g> Reader<'a, 'g> {
             }
             let mut last = false;
             let v = if self.fx.is_blocklike(at) {
+                self.sure = t & 63 == k::LC && self.g.tok(self.close_of(at) + 1) == k::SEMI;
                 let v = self.primary()?;
                 if self.t() == k::DOT || self.t() == odd::QUEST {
                     // The whole is an expression after all, which is read anew.
@@ -1208,7 +1223,7 @@ impl<'a, 'g> Reader<'a, 'g> {
                     v
                 }
             } else { self.expr()? };
-            self.take(v, self.p < end);
+            self.take(v, self.p < end || sure);
             if !last && self.p < end && self.kind() != k::HASH { self.want(k::SEMI)?; }
         }
         if self.p == end { Ok(()) } else { self.stop("the end of a block") }

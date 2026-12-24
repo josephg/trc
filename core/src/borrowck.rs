@@ -176,10 +176,10 @@ impl Reader<'_, '_> {
             let el = self.nodes[n as usize].el;
             n = self.nodes[n as usize].par;
             let (unset, moved) = (has(n, 0), has(n, b.n));
-            if unset && matches!(el, El::Deref | El::Field(_)) {
-                if moved { return Some(format!("{} moved value: `{}`", if el == El::Deref { "use of" } else { "assign to part of" }, self.name_of(n))); }
+            if unset && el != El::Over {
+                if moved { return Some(format!("{} moved value: `{}`", if matches!(el, El::Field(_)) { "assign to part of" } else { "use of" }, self.name_of(n))); }
                 let root = self.name_of(self.nodes[n as usize].root);
-                return Some(if el == El::Deref { format!("used binding `{root}` isn't initialized") } else { format!("partially assigned binding `{root}` isn't fully initialized") });
+                return Some(if !matches!(el, El::Field(_)) { format!("used binding `{root}` isn't initialized") } else { format!("partially assigned binding `{root}` isn't fully initialized") });
             }
             if el == El::Deref { return None; }
         }

@@ -5,6 +5,11 @@ use super::*;
 /// `k` says something about the token `tk`.
 #[derive(Clone, Copy)]
 pub struct Jot { pub tk: u32, pub k: u32, pub a: u32, pub b: u32 }
+impl Jot {
+    /// In the order of the tokens.
+    #[inline]
+    pub fn key(&self) -> u64 { (self.tk as u64) << 32 | self.k as u64 }
+}
 /// The name is that of the variable bound at token `a`.
 pub const USE: u32 = 0;
 /// The name is bound here, to a value of type `a` in the way `b`: 0, `REF` or `MUTREF`.
