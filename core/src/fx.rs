@@ -2189,6 +2189,7 @@ impl<'g> Fx<'g> {
         if (tf.cabi || f.cabi) && (g.fn_marks(tf) ^ g.fn_marks(f)) & !6 != 0 { bad("has an incompatible type for its trait: they have different ABIs"); }
         if g.feat(crate::mac::SPLAT) && !f.derived() && g.splat(tf, false) != g.splat(f, false) { bad("has an incompatible type for trait: only one of them has `rustc_splat`"); }
         if tf.nparams != f.nparams { bad("has the wrong number of parameters for its trait"); }
+        if f.np > f.nig && f.gt != 0 && !f.derived() && !crate::inside() { gat::longer(g, &im, f, tf); }
         let mut l = g.trargs(im.tr, &im.args).to_vec();
         l.extend((f.nig..f.np).map(|i| t::PARAM0 + i as u32));
         let list = |f: &Func| g.tylist.slice(f.params as usize, f.nparams as usize);
@@ -3752,9 +3753,9 @@ impl<'g> Fx<'g> {
                 let e = if m && self.on() { self.own(e) } else { e };
                 if self.pk && !raw { self.aligned(e); }
                 if self.cmode && (m || { let t = self.sh(e.ty()); t & LOCAL != 0 || self.g.cells(t) }) { self.cmut = true; }
-                if self.cmode && !raw && !ext { self.brief(e, m); }
                 if raw && !self.is_place(e) && e.v() != Unit && self.sh(e.ty()) != t::NEVER { self.p = q; self.err("cannot take address of a temporary"); }
                 let v = if raw { self.addr_of0(e) } else { self.addr_of(e) };
+                if self.cmode && !raw && !ext { self.brief(e, v, m); }
                 if DR { self.d.extm = false; }
                 if self.incl { self.note_ref(v, kd, e.ty()); }
                 if m && self.kctx { if let S(a) = v { let t = self.sh(e.ty()); if t & LOCAL != 0 || self.g.needs_drop(t) { self.lents.push(a); } } }
@@ -4811,7 +4812,7 @@ impl<'g> Fx<'g> {
     }
     /// The place `e` of type `c`, or if `adj` says so a reference to it.
     #[inline]
-    fn receiver(&mut self, e: E, c: Ty, adj: u32) -> E { if adj == 0 { return e; } if self.cmode { self.brief(e, adj == MUTREF); } let e = if adj == MUTREF { self.own(e) } else { self.fixed(e) }; if self.pk { self.aligned(e); } let v = self.addr_of(e); if self.incl { self.note_ref(v, adj, e.ty()); } E::new(self.ptr_to(c, adj), v) }
+    fn receiver(&mut self, e: E, c: Ty, adj: u32) -> E { if adj == 0 { return e; } let e = if adj == MUTREF { self.own(e) } else { self.fixed(e) }; if self.pk { self.aligned(e); } let v = self.addr_of(e); if self.cmode { self.brief(e, v, adj == MUTREF); } if self.incl { self.note_ref(v, adj, e.ty()); } E::new(self.ptr_to(c, adj), v) }
     /// The fn of an impl that a call of trait fn `f` on known type `x` means, if neither has other parameters: an ordinary call then.
     #[inline(never)]
     fn direct(&self, f: usize, x: Ty) -> Option<usize> {
@@ -6629,7 +6630,10 @@ impl<'g> Fx<'g> {
     }
     /// A temporary that nothing extends is borrowed in a constant: it is gone in the end, unless it is promoted, as all are that can be.
     #[cold]
-    fn brief(&mut self, e: E, m: bool) { if let M(..) = e.v() { if m || { let t = self.sh(e.ty()); t & LOCAL == 0 && self.g.cells(t) } { self.name_local(e.v()); } } }
+    fn brief(&mut self, e: E, at: V, m: bool) {
+        if matches!(e.v(), L(..) | Var(_) | F(..)) { return; }
+        if let S(p) = at { if m || { let t = self.sh(e.ty()); t & LOCAL == 0 && self.g.cells(t) } { self.name_local(L(p, 0)); } }
+    }
     /// Where the local that is at `r` got its name, or else `or`.
     #[cold]
     fn named_at(&self, r: Ref, or: u32) -> u32 { if matches!(rk(r), LOC | ADDR) { self.named.iter().rev().find(|n| n.0 as usize == ri(r)).map_or(or, |n| n.1) } else { or } }
