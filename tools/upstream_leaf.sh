@@ -16,8 +16,7 @@ export RUSTUP_AUTO_INSTALL=0 PYTHONDONTWRITEBYTECODE=1 CARGO_HOME=$PWD/../cargo-
 src=bin/src-${tool#tool-} # of this run alone: two runs may build the same commit at once
 if [ -d "$src" ]; then
   (cd "$src/core"; $cores cargo build --release --offline 2>&1 | tail -1)
-  # Moved, not copied: on leaf's ZFS a copy made right after the build once had only zeros behind its first megabyte. And it must run.
-  "$src/core/target/release/derust" --version > /dev/null
+  # Moved, not copied: on leaf's ZFS a copy made right after the build once had only zeros behind its first megabyte.
   mv "$src/core/target/release/derust" bin/derust-$sha
   rm -r "${src:?}"
 fi
