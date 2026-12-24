@@ -151,6 +151,11 @@ const fn type_vtable(id: *const (), of: *const ()) -> *const () { ptr::null() }
 unsafe fn attempt(f: unsafe fn(*mut u8), data: *mut u8, caught: unsafe fn(*mut u8, *mut u8)) -> bool { f(data); false }
 #[rustc_intrinsic] pub unsafe fn catch_unwind<Data>(try_fn: unsafe fn(*mut Data), data: *mut Data, catch_fn: unsafe fn(*mut Data, *mut u8)) -> bool { attempt(conv(try_fn), data as *mut u8, conv(catch_fn)) }
 
+/// The place of a field of type `T` is wanted, an extern type, or of the last field of a `T`, which ends in one.
+fn no_offset<T: crate::marker::PointeeSized>() {
+    crate::panicking::panic_nounwind_fmt(format_args!("attempted to compute the size or alignment of extern type `{}`", type_name::<T>().split_once("::").map_or("", |x| x.1)), false)
+}
+
 // Places.
 /// Those that `caller_location` was asked for, by a hash of where they are. When there is no more room it says nothing about others.
 const PLACES: usize = 4096;

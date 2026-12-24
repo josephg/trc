@@ -246,7 +246,7 @@ pub mod intr { pub const SIZE: u8 = 1; pub const ALIGN: u8 = 2; pub const NEEDS_
     pub const ALOAD: u8 = 29; pub const ASTORE: u8 = 30; pub const AXCHG: u8 = 31; pub const AADD: u8 = 32; pub const AAND: u8 = 33; pub const AMAX: u8 = 36; pub const AUMAX: u8 = 38; pub const AUMIN: u8 = 39; pub const ACAS: u8 = 40; pub const ACASW: u8 = 41; pub const FENCE: u8 = 42; pub const CFENCE: u8 = 43;
     pub const WADD: u8 = 44; pub const WMUL: u8 = 46; pub const UADD: u8 = 47; pub const UMUL: u8 = 49; pub const OFFSET: u8 = 50; pub const ELEM: u8 = 51; pub const READ: u8 = 52; pub const TYPE_NAME: u8 = 53; pub const DISCR: u8 = 54; pub const OFLOW: u8 = 55; pub const UB: u8 = 56; /* `Location::caller`; `panic::locate`, which the linker makes; `panic::stop`: the end */ pub const CALLER: u8 = 245; pub const LOCATE: u8 = 246; pub const STOP: u8 = 247; /* `intrinsics::abort` */ pub const HALT: u8 = 232; pub const PANICF: u8 = 253; /** `unwind_::attempt`, which the linker makes. The number of `NAME`, which no fn has. */ pub const TRY: u8 = 236; pub const BEGIN: u8 = 235; pub const ENDS: u8 = 234;
     /// Only for lib/intrins.rs: is a constant being computed (by `SIZEOF`); the number of a variant.
-    pub const CONSTS: u8 = 239; pub const NUMBER: u8 = 238; /* what the lanes of a vector are */ pub const LANES: u8 = 233; /* `write_box_via_move`: `import` is the fn with its body */ pub const TWIN: u8 = 237; /* `const_eval_select` */ pub const CHOOSE: u8 = 231; /* `aggregate_raw_ptr` and `ptr_metadata`: of what is known to be two words nothing has to go through memory */ pub const PAIR: u8 = 228; pub const META: u8 = 229; /* `intrinsics_::nowhere`: nothing gets there */ pub const NOWHERE: u8 = 230;
+    pub const THIN: u8 = 227; /* only in `SIZEOF`: see `G::thin_end` */ pub const CONSTS: u8 = 239; pub const NUMBER: u8 = 238; /* what the lanes of a vector are */ pub const LANES: u8 = 233; /* `write_box_via_move`: `import` is the fn with its body */ pub const TWIN: u8 = 237; /* `const_eval_select` */ pub const CHOOSE: u8 = 231; /* `aggregate_raw_ptr` and `ptr_metadata`: of what is known to be two words nothing has to go through memory */ pub const PAIR: u8 = 228; pub const META: u8 = 229; /* `intrinsics_::nowhere`: nothing gets there */ pub const NOWHERE: u8 = 230;
     // `NonNull` and `Unique` of the real core, structs of one word: the word passes on, is read behind a reference, moves by so many elements, is compared.
     pub const WORD: u8 = 60; pub const WORDAT: u8 = 61; pub const WORDADD: u8 = 62; pub const WORDEQ: u8 = 63;
     // Not known, but looked at: `ord_lint`, those of `core::intrinsics` that only programs with a feature may name.
@@ -1127,6 +1127,15 @@ impl G {
         if *self.ready >= 3 && !self.hasp(t) && !self.hasc(t) { x.fetch_or((1 + r as u8) << at, Relaxed); }
         r
     }
+    /// The extern type that `t` ends in, if nobody can tell where its last field is: it ends in an extern type and is not the first.
+    #[cold]
+    pub fn thin_end(&self, t: Ty) -> Option<Ty> {
+        if mods(t) != 0 || t < t::NPRIM || self.tail(t) != THIN_TAIL { return None; }
+        let (i, mut e) = self.all_fields(t).last().map(|x| (x.1, x.2))?;
+        if self.field_off(t, i) == 0 { return None; }
+        while let Some(x) = self.all_fields(e).last() { e = x.2; }
+        Some(e)
+    }
     /// The value of `op::SIZEOF`: `what` it asks about `t`, as in `intr`.
     pub fn about(&self, what: u32, t: Ty) -> i64 {
         match what as u8 {
@@ -1139,6 +1148,7 @@ impl G {
             intr::CONSTS => 0,
             intr::UB => (self.ub && !crate::pre::quiet()) as i64,
             intr::LANES => self.lanes(t),
+            intr::THIN => self.thin_end(t).is_some() as i64,
             intr::ISDYN => (mods(t) == 0 && self.tail(t) == DYN_TAIL) as i64,
             intr::NEEDS_DROP => (if *self.dr { self.needs_drop(t) } else { self.has_glue(t) }) as i64,
             intr::SAME => { let l = self.tuple_of(t); if self.layout(l[0]).size != self.layout(l[1]).size { fail(0, self.unlike(l[0], l[1])); } 0 }

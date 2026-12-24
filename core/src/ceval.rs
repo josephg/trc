@@ -198,6 +198,7 @@ fn legit(g: &G, kind: u8, ty: Ty, o: u32, tk: u32) {
         for (ft, at) in live(g, t, ob, off) { todo.push((ft, o, at, false)); }
     }
 }
+pub const NO_OFFSET: &str = "`extern type` field does not have a known offset";
 /// The value of type `ty` in `o`, and what it refers to, must be one that its type allows (E0080).
 fn valid(g: &G, ty: Ty, o: u32, tk: u32) { valid_in(g, ty, g.ob(o as usize), tk) }
 /// The same for a scalar that is known without running anything.
@@ -232,6 +233,7 @@ fn valid_in(g: &G, ty: Ty, o: &Obj, tk: u32) {
             let Some(&(_, x, at)) = rel(off) else {
                 match word(off, pw) { 0 => bad("a null reference"), v if size != 0 && !loose => bad(&format!("a dangling reference ({v:#x} has no provenance)")), v if v % align.max(1) as u64 != 0 => bad("an unaligned reference"), _ => { if size == 0 { todo.push((to, &none, 0, false, n)); } continue } }
             };
+            if !fat && g.thin_end(to).is_some() { fail(tk, NO_OFFSET); }
             let to_ob = g.ob(x as usize);
             // A static may not have its value yet, and is checked for itself.
             if to_ob.own != NONE || loose { continue; }

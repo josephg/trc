@@ -3739,7 +3739,24 @@ impl<'g> Fx<'g> {
     fn base(&mut self, e: E) -> ((Ref, u32), Ref) { if let F(a, m) = e.v() { ((a, 0), m) } else { (self.place(e), NOREF) } }
     /// The place of a field of type `ty` at `p + o`, of a value with metadata `m`, which is that of its last field.
     #[inline]
-    fn part_v(&mut self, of: Ty, ty: Ty, p: Ref, o: u32, m: Ref) -> V { if m != NOREF { return self.end_v(of, ty, p, o, m); } L(p, o) }
+    fn part_v(&mut self, of: Ty, ty: Ty, p: Ref, o: u32, m: Ref) -> V { if self.g.feat(crate::mac::EXTTY) && (self.lacking(ty) || self.wide && self.open_base(ty)) { self.thin_v(of); } if m != NOREF { return self.end_v(of, ty, p, o, m); } L(p, o) }
+    /// The last field of a value of type `of` is wanted, which has no size: if it ends in an extern type its place cannot be told.
+    #[cold]
+    fn thin_v(&mut self, of: Ty) {
+        let of = self.norm(of, false);
+        let open = !self.conc(of);
+        // The library has none.
+        let end = if open { of } else { self.g.thin_end(of).unwrap_or(NONE) };
+        if crate::inside() || end == NONE || open && self.kctx { return; }
+        if self.cmode || self.kctx { self.err(crate::ceval::NO_OFFSET); }
+        let Some(f) = self.g.core_fn_at("intrinsics_", "no_offset") else { self.err("unsupported: the place of an extern type in a struct needs the real library: `--std real`") };
+        let ok = self.label();
+        if open { let c = self.raw(op::SIZEOF, 0, of, intr::THIN as u32, 0); self.br(false, c, ok); }
+        let (gv, base) = (self.ltl.len() as u32, self.args.len());
+        self.ltl.push(end);
+        self.call_end(f as usize, base, ND, gv, t::UNIT);
+        self.bind(ok);
+    }
     #[cold]
     fn end_v(&mut self, of: Ty, ty: Ty, p: Ref, o: u32, m: Ref) -> V { let t = self.sh(ty); if mods(t) == 0 && (self.unsized_(t) || self.wide && self.open_base(t)) { let a = self.addr(p, o); let pack = if self.pk { self.adt_of(of).map_or(u8::MAX, |a| self.g.field_align(u8::MAX, self.g.adts[a as usize].repr)) } else { u8::MAX }; let a = self.end_at(t, pack, a, m); F(a, m) } else { L(p, o) } }
     fn place(&mut self, e: E) -> (Ref, u32) { match e.v() { M(..) if self.dr && self.nd(e.ty()) => { let e = self.own_temp(e, true); self.place(e) } L(p, o) | M(p, o) => (p, o), _ => match self.addr_of(e) { S(p) => (p, 0), _ => self.err("not a sized place") } } }
