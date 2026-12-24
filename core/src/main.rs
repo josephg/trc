@@ -224,6 +224,7 @@ fn derives(g: &'static G) {
     let dconst = g.feat(mac::DERIVEC) || g.core.1 == u32::MAX;
     for i in g.base.adts as usize..g.adts.len() {
         let a = *g.adts.at(i);
+        if a.np != 0 && (a.der & 127 != 0 || a.derive & 3 != 0) { g.generics(a.gt, |sym, q| if sym == a.name { fail(q, format!("type arguments are not allowed on type parameter `{}`", g.name(sym))); }); }
         if a.der & 127 == 0 { continue; }
         let l: Vec<Ty> = (0..a.np).map(|i| t::PARAM0 + i).collect();
         let ty = if a.np == 0 { a.ty } else { g.intern_app(i as u32, &l) };
@@ -301,7 +302,14 @@ fn derived_fields(g: &'static G, fx: &mut fx::Fx, from: usize) {
         if a.kind == 3 && im.tr == g.lang[La::DEFAULT as usize] { continue; }
         let l = if let Tk::App(_, s, n) = g.tys[ty as usize] { g.tylist.slice(s as usize, n as usize) } else { &[] };
         fx.enter_wf(im.b0, im.nb, None, im.tok);
-        for f in g.fields.slice(a.f0 as usize, a.nf as usize) { let t = fx.nz(g.subst(f.ty, l)); fx.demand(im.tr, if np == 1 { t } else { g.intern_tuple(&[t, t]) }, a.tok - 1); if a.repr & attr::PACKED != 0 && im.tr != g.lang[La::DEFAULT as usize] { fx.demand(COPY, t, a.tok - 1); } }
+        // Traits that it stands on may be written by hand, with other bounds.
+        let bit = DERIVES.iter().position(|d| g.lang[d.1 as usize] == im.tr).unwrap();
+        for k in [&[][..], &[0], &[0], &[1, 2], &[], &[], &[]][bit] {
+            if a.der >> k & 1 != 0 { continue; }
+            let up = g.lang[DERIVES[*k].1 as usize];
+            fx.demand(up, if g.traits[up as usize].np == 1 { ty } else { g.intern_tuple(&[ty, ty]) }, attr::name_at(g, a));
+        }
+        attr::each_field(g, a, false, |f| { let t = fx.nz(g.subst(f.ty, l)); fx.demand(im.tr, if np == 1 { t } else { g.intern_tuple(&[t, t]) }, a.tok - 1); if a.repr & attr::PACKED != 0 && im.tr != g.lang[La::DEFAULT as usize] { fx.demand(COPY, t, a.tok - 1); } });
     }
 }
 static DUMP: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var_os("DUMP").is_some());
@@ -1227,7 +1235,7 @@ fn trait_impl(g: &'static G, fx: &mut fx::Fx, im: &Impl) {
             _ => {}
         }
         let slot = &mut items[g.iitem(tx, tr) as usize];
-        if *slot != 0 { fail(im.ty_tok, format!("duplicate definitions with name `{}`", g.name(n))); }
+        if *slot != 0 { fail(match dk(x) { d::FN => g.fns[di(x)].sig - 1, d::CONST => g.consts[di(x)].tok - 1, _ => twice_at(g, im.ty_tok, n) }, format!("duplicate definitions with name `{}`", g.name(n))); }
         *slot = x;
     }
     let nc = if im.neg { items.fill(0); 0 } else { t.nc };
@@ -1479,7 +1487,7 @@ fn drop_impl(g: &'static G, ty: Ty, id: u32, np: u32, im: &Impl) {
     let a = match if mods(ty) == 0 { g.tys[ty as usize] } else { Tk::Prim } { Tk::Struct(a) | Tk::Enum(a) | Tk::App(a, ..) => a, _ => fail(im.ty_tok, "the `Drop` trait may only be implemented for local structs and enums") };
     let x = g.adts.at(a as usize);
     whole(g, ty, np, im.ty_tok, "Drop");
-    if x.derive >> COPY & 1 != 0 { fail(im.ty_tok, "the trait `Copy` cannot be implemented for a type with a destructor"); }
+    if x.derive >> COPY & 1 != 0 { fail(attr::name_at(g, x), "the trait `Copy` cannot be implemented for a type with a destructor"); }
     x.drop = id + 1;
     // One that only drops what the value holds has nothing to do as long as no other type has a `Drop`, and is no reason to track moves. All others are.
     if !im.inert { *g.dr.get_mut() = true; *g.mayd.get_mut() = true; if g.core.0 == *g.root { g.noisy.lock().unwrap().push(a); } }
@@ -1502,7 +1510,7 @@ fn copies(g: &'static G, fx: &mut fx::Fx) {
         if a.derive & 3 == 1 << CLONE && a.repr & attr::PACKED != 0 {
             fx.enter_wf(a.b0, a.nb, None, a.tok - 1);
             fx.assume_all(&(0..a.np).map(|i| Bound { tr: COPY, args: t::PARAM0 + i }).collect::<Vec<_>>());
-            for f in g.fields.slice(a.f0 as usize, a.nf as usize) { let t = fx.nz(f.ty); fx.demand(COPY, t, a.tok - 1); }
+            attr::each_field(g, a, false, |f| { let t = fx.nz(f.ty); fx.demand(COPY, t, a.tok - 1); });
         }
         if a.derive & 3 != 1 << COPY { continue; }
         let l: Vec<Ty> = (0..a.np).map(|i| t::PARAM0 + i).collect();
@@ -1537,12 +1545,12 @@ fn unions(g: &'static G, fx: &mut fx::Fx) {
         if a.repr & attr::UNION == 0 { continue; }
         if a.nf == 0 { fail(a.tok - 1, "unions cannot have zero fields"); }
         fx.enter_wf(a.b0, a.nb, None, a.tok - 1);
-        for f in g.fields.slice(a.f0 as usize, a.nf as usize) { let t = fx.nz(f.ty); if !fits(g, fx, t) { let q = (a.tok..a.tok + (g.tok(a.tok) >> 6)).find(|q| g.tok(*q) >> 6 == f.name && g.tok(*q) & 63 == lex::k::IDENT && g.tok(q + 1) == lex::k::COLON).unwrap_or(a.tok); fail(q, format!("the field `{}` of a union must implement `Copy` or be wrapped in `ManuallyDrop<...>`", g.name(f.name))); } }
+        attr::each_field(g, a, false, |f| { let t = fx.nz(f.ty); if !fits(g, fx, t) { fail(a.tok - 1, format!("the field `{}` of a union must implement `Copy` or be wrapped in `ManuallyDrop<...>`", g.name(f.name))); } });
         // What `derive(Clone)` makes for a union is a copy.
         if a.derive & 3 == 1 << CLONE {
             let l: Vec<Ty> = (0..a.np).map(|i| t::PARAM0 + i).collect();
             fx.assume_all(&l.iter().map(|t| Bound { tr: CLONE, args: *t }).collect::<Vec<_>>());
-            fx.demand(COPY, if a.np == 0 { a.ty } else { g.intern_app(i as u32, &l) }, a.tok - 1);
+            fx.demand(COPY, if a.np == 0 { a.ty } else { g.intern_app(i as u32, &l) }, attr::derive_at(g, attr::name_at(g, a), lex::s::CLONE));
         }
     }
 }
@@ -1563,7 +1571,7 @@ fn copy_fields(g: &'static G, fx: &mut fx::Fx) {
             let mut l: Vec<_> = (0..a.np).map(|i| Bound { tr, args: t::PARAM0 + i }).collect();
             if a.np != 0 { for f in fs { projs(g, f.ty, &mut |t| l.push(Bound { tr, args: t })); } }
             fx.assume_all(&l);
-            for f in fs { if easy(f.ty, d) { continue; } let t = fx.nz(f.ty); if fx.builtin(tr, t) != 2 { fail(a.tok, if tr == CLONE { format!("the trait bound `{}: Clone` is not satisfied", g.tyname(t)) } else { format!("the trait `Copy` cannot be implemented for this type: a field is `{}`, which is not `Copy`", g.tyname(t)) }); } }
+            attr::each_field(g, a, false, |f| { if easy(f.ty, d) { return; } let t = fx.nz(f.ty); if fx.builtin(tr, t) != 2 { fail(a.tok - 1, if tr == CLONE { format!("the trait bound `{}: Clone` is not satisfied", g.tyname(t)) } else { format!("the trait `Copy` cannot be implemented for this type: a field is `{}`, which is not `Copy`", g.tyname(t)) }); } });
         }
     }
 }
@@ -1839,7 +1847,7 @@ fn well_formed(g: &'static G, fx: &mut fx::Fx, full: bool) {
         if a.np == 0 && a.wh != 0 && l.iter().any(|f| j(&f.ty)) { continue; } // its bounds never hold
         if !(full || more && a.nb != 0 || a.np != 0 && l.iter().any(|f| j(&f.ty))) { continue; }
         fx.enter_wf(a.b0, a.nb, None, a.tok - 1);
-        for f in l { let t = fx.nz(f.ty); fx.wf(t, a.tok - 1); }
+        attr::each_field(g, a, true, |f| { let t = fx.nz(f.ty); fx.wf(t, a.tok - 1); });
         if more { fx.wf_bounds(a.b0, a.nb, a.tok - 1); }
     }
     if full { for i in g.base.consts as usize..g.consts.len() { let c = &g.consts[i]; if c.kind == 1 && c.ty != NONE { fx.enter_wf(0, 0, None, c.tok + 1); fx.wf(c.ty, c.tok + 1); } } }
@@ -1960,12 +1968,11 @@ fn cands(g: &'static G, fx: &mut fx::Fx, clash: &[(Ty, u32, Def)]) -> Vec<(Def, 
         if dk(old) == d::VARIANT { continue; }
         let mut c = if dk(old) == d::CANDS { di(old) as u32 } else { let c = g.cands.push(Cand { def: old, next: 0 }); g.names.set(TYOWN | owner, n, 1, mkdef(d::CANDS, c)); c };
         let of = |x: Def| match dk(x) { d::FN => { let f = &g.fns[di(x)]; (f.self_ty, f.sig) } d::CONST => { let c = &g.consts[di(x)]; (c.self_ty, c.tok) } _ => (owner, 1) };
-        let at = |tok: u32| g.srcpos(tok - 1); // the name, if it is not generic
         let (ty, tok) = of(x);
         loop {
             let Cand { def, next } = g.cands[c as usize];
             let o = of(def);
-            if fx.overlap(o.0, ty) { if [def, x].iter().any(|x| dk(*x) == d::FN && g.fns[di(*x)].nib != 0 || dk(*x) == d::CONST && g.consts[di(*x)].nb != 0) { twins.push((def, x, n)); if next == 0 { break; } c = next - 1; continue; } let q = [at(o.1), at(tok)].into_iter().max_by_key(|q| g.order(*q)).unwrap(); bad = bad.min((g.order(q), format!("duplicate definitions with name `{}`", g.name(n)), q)); }
+            if fx.overlap(o.0, ty) { if [def, x].iter().any(|x| dk(*x) == d::FN && g.fns[di(*x)].nib != 0 || dk(*x) == d::CONST && g.consts[di(*x)].nb != 0) { twins.push((def, x, n)); if next == 0 { break; } c = next - 1; continue; } let q = which(g, o.1, tok); bad = bad.min((g.order(q), format!("duplicate definitions with name `{}`", g.name(n)), q)); }
             if next == 0 { break; }
             c = next - 1;
         }
@@ -1974,13 +1981,27 @@ fn cands(g: &'static G, fx: &mut fx::Fx, clash: &[(Ty, u32, Def)]) -> Vec<(Def, 
     if bad.2 != NONE { fail(bad.2, bad.1); }
     twins
 }
+/// Of two items with one name whose names end at `a` and `b`: the later one if both are in one impl, else the earlier one, as rustc does.
+#[cold]
+fn which(g: &G, a: u32, b: u32) -> u32 {
+    let mut q = a.min(b);
+    while q < a.max(b) && !matches!(g.tok(q) & 63, lex::k::RC | lex::k::EOF) { q += if mac::opens(g.tok(q)) { g.tok(q) >> 6 } else { 0 } + 1; }
+    let l = [a, b].map(|t| g.srcpos(t - 1)); // the name, if it is not generic
+    if q >= a.max(b) { l.into_iter().max_by_key(|q| g.order(*q)).unwrap() } else { l.into_iter().min_by_key(|q| g.order(*q)).unwrap() }
+}
+/// Where the second `type n` is in the impl whose type is at `p`.
+#[cold]
+fn twice_at(g: &G, p: u32, n: u32) -> u32 {
+    let is = |q: &u32| g.tok(*q) == lex::tok(lex::k::IDENT, n) && g.tok(q - 1) == lex::kw(lex::s::TYPE);
+    (p..p + 100_000).take_while(|q| g.tok(*q) & 63 != lex::k::EOF).filter(is).nth(1).unwrap_or(p)
+}
 /// Do the impls that `l` are of overlap? As for impls of a trait, once all of these are known.
 #[cold]
 #[inline(never)]
 fn twins(g: &'static G, fx: &mut fx::Fx, l: &[(Def, Def, u32)]) {
     // What each stands for, as an impl of a trait that has the type as its argument.
     let of = |x: Def| { let (args, np, b0, nb, tok) = if dk(x) == d::FN { let f = &g.fns[di(x)]; (f.self_ty, f.np as u32, f.b0, f.nib as u32, f.sig) } else { let c = &g.consts[di(x)]; (c.self_ty, c.np, c.b0, c.nb, c.tok) }; TImpl { args, np, b0, nb, tok, rlx: u64::MAX, ..Default::default() } };
-    let bad = l.iter().filter_map(|&(x, y, n)| { let (a, b) = (of(x), of(y)); fx.conflict(&a, &b).then(|| { let q = [a.tok, b.tok].map(|t| g.srcpos(t - 1)).into_iter().max_by_key(|q| g.order(*q)).unwrap(); (g.order(q), n, q) }) }).min_by_key(|x| x.0);
+    let bad = l.iter().filter_map(|&(x, y, n)| { let (a, b) = (of(x), of(y)); fx.conflict(&a, &b).then(|| { let q = which(g, a.tok, b.tok); (g.order(q), n, q) }) }).min_by_key(|x| x.0);
     if let Some((_, n, q)) = bad { fail(q, format!("duplicate definitions with name `{}`", g.name(n))); }
 }
 /// `f(fx, i, out)` for all `i < n`, by several threads in batches of `N`, each with a list `out`; these in order. What needs a constant evaluated or an

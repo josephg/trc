@@ -4,7 +4,7 @@
 use super::*;
 
 /// A closure of the fn being checked. Its types may still be inferred.
-pub struct PClo { pub id: u32, pub kind: u8, pub params: Ty, pub ret: Ty, pub caps: Vec<Ty>, pub real: Vec<Ty> /* see `Clo::real`; of `CORO` these and then `Clo::inner` */, pub tok: u32, pub at: Vec<u32> /* see `Clo::at` */, pub lends: u32, pub body: Body }
+pub struct PClo { pub id: u32, pub kind: u8, pub params: Ty, pub ret: Ty, pub caps: Vec<Ty>, pub real: Vec<Ty> /* see `Clo::real`; of `CORO` these and then `Clo::inner` */, pub tok: u32, pub at: Vec<u32> /* see `Clo::at` */, pub lends: u32, pub body: Body, pub why: [(u32, u8); 2] /* why it is not `Fn`, and not `FnMut`: the first use, and how */ }
 /// How a place is used, strongest last.
 const READ: u8 = 0;
 const WRITE: u8 = 1;
@@ -24,8 +24,11 @@ pub struct Notes {
     order: Vec<(u32, u32)>,
     /// Loads of the pointer of a box, whose type this is.
     boxes: Vec<(u32, Ty)>,
+    /// Where the accesses in `roots` are written, and `PClo::why`.
+    at: Vec<u32>,
+    why: [(u32, u8); 2],
 }
-impl Notes { /** Addresses of what references are made to. */ pub(super) fn borrows(&self) -> impl Iterator<Item = Ref> + '_ { self.uses.iter().filter(|u| u.2 != MOVE_).map(|u| u.0) } fn clear(&mut self) { self.roots.clear(); self.uses.clear(); self.taken.clear(); self.peeks.clear(); self.order.clear(); self.boxes.clear(); } }
+impl Notes { /** Addresses of what references are made to. */ pub(super) fn borrows(&self) -> impl Iterator<Item = Ref> + '_ { self.uses.iter().filter(|u| u.2 != MOVE_).map(|u| u.0) } fn clear(&mut self) { self.roots.clear(); self.uses.clear(); self.taken.clear(); self.peeks.clear(); self.order.clear(); self.boxes.clear(); self.at.clear(); } }
 /// Step from a captured variable to a place in it. `off`: constant offset in the parent before the step.
 #[derive(Clone, Copy, PartialEq)]
 enum Step { Var(u32), Field(u32, Ty), Deref(Ty, Ty) /* type of the pointer; of the box, or `NONE` */, Elem }
@@ -90,6 +93,22 @@ impl Fx<'_> {
             Lt::Link(_) if t & LOCAL == 0 && matches!(self.g.tys[t as usize], Tk::Closure(..)) => { if self.pclos.is_empty() { return self.g.callable(t); } let c = self.clo_of(t); (c.kind != CORO).then_some((c.kind, c.params, c.ret)) }
             _ => None,
         }
+    }
+    /// Fails if `t` is a closure of this body that is not `tr` because of what it does with its captures: where rustc says so.
+    #[cold]
+    pub(super) fn wrong_kind(&self, tr: u32, t: Ty, tk: u32) {
+        let mut t = self.sh(t);
+        while mods(t) != 0 { t = self.sh(self.der(t).1); }
+        if t & LOCAL != 0 || self.pclos.is_empty() || !matches!(self.g.tys[t as usize], Tk::Closure(..)) { return; }
+        let c = self.clo_of(t);
+        if c.kind == CORO || c.kind as u32 > tr - FNONCE { return; }
+        let (at, mode) = c.why[(FN - tr) as usize];
+        let (trait_, only) = (["FnOnce", "FnMut", "Fn"][(tr - FNONCE) as usize], ["FnOnce", "FnMut"][c.kind as usize - 1]);
+        // One that is made before says itself what it is.
+        if at == NONE || c.tok < tk && self.g.tok(c.tok - 1) != k::AND { fail(c.tok, format!("expected a closure that implements the `{trait_}` trait, but this closure only implements `{only}`")); }
+        // What a body within it does shows at its end.
+        let (at, name) = if self.g.tok(at) & 63 == k::IDENT { (at, self.g.name(self.g.tok(at) >> 6)) } else { (c.tok, "a value") };
+        fail(at, if mode == MOVE_ { format!("cannot move out of `{name}`, a captured variable in an `{trait_}` closure") } else { format!("cannot change or borrow `{name}` as mutable: it is a captured variable in a `{trait_}` closure") });
     }
     /// Is it an `async` closure of this body whose future refers to it? That is no `FnMut`.
     pub(super) fn lending(&self, t: Ty) -> bool { let t = self.sh(t); !self.pclos.is_empty() && t & LOCAL == 0 && mods(t) == 0 && matches!(self.g.tys[t as usize], Tk::Closure(..)) && self.clo_of(t).lends != 0 }
@@ -763,6 +782,7 @@ impl Fx<'_> {
         let lent = if coro { self.lent() } else { vec![] };
         let asy = coro && self.coro.asy;
         let (nodes, items, kind) = self.captures(mv && !asy, self.g.edition_of(tk) < "2021", ty);
+        let why = self.notes.why;
         if g.feat(crate::mac::RUSTC) && crate::attr::shows_captures(g, tk) { self.show_captures(tk, &nodes, &items); }
         // It may also have a `&mut` of the closure's to itself: that is all the same to a call by value.
         // The copy of a pointer in a box refers to what is the closure's, too.
@@ -793,7 +813,7 @@ impl Fx<'_> {
             if coro { g.clos.at(id as usize).st = items.len() as u32; let q = self.addr(ds.p, ds.off); let f = self.e1(op::FIELD, ty, q, items.len() as u32); let z = self.imm(0); self.store(t::U8, f, 0, z); if lends == 1 { let f = self.e1(op::FIELD, ty, q, (items.len() + 1 + across.0.len()) as u32); self.store(t::USIZE, f, 0, z); } }
         }
         let (kind, ret) = if coro { caps.push(t::U8); caps.extend(&across.0); real.extend(&across.1); (CORO, out) } else { (kind, ret) };
-        self.pclos.push(PClo { id, kind, params, ret, caps, real, tok: tk, at: across.2, lends, body });
+        self.pclos.push(PClo { id, kind, params, ret, caps, real, tok: tk, at: across.2, lends, body, why });
         E::new(ty, v)
     }
     /// `return` in a closure: how the value travels depends on its type, which may have become known only now, or not yet.
@@ -825,7 +845,7 @@ impl Fx<'_> {
             // Two instructions, whose meaning `captures` decides.
             let r = self.e1(op::FIELD, t::UNIT, mk(LOC, 0), 0);
             let r = self.load(t::USIZE, r, 0);
-            self.notes.roots.push((ri(r) as u32, i));
+            self.notes.roots.push((ri(r) as u32, i)); self.notes.at.push(self.p - 1);
             let e = E::new(x.ty(), L(r, 0));
             if self.dr { self.notes.order.push((ri(r) as u32, i)); self.note_captured(i, e); }
             return e;
@@ -915,7 +935,7 @@ impl Fx<'_> {
     pub(super) fn peek_at(&mut self, r: Option<Ref>) { let i = match r { Some(r) if rk(r) == TMP => ri(r) as u32, _ => self.pos().wrapping_sub(1) }; self.notes.peeks.push(i); }
     /// Forgets notes on instructions that were dropped.
     #[cold]
-    pub(super) fn trim(&mut self, n: u32) { let x = &mut self.notes; x.roots.retain(|r| r.0 < n); x.uses.retain(|r| rk(r.0) != TMP || (ri(r.0) as u32) < n); x.taken.retain(|r| *r < n); x.peeks.retain(|r| *r < n); x.boxes.retain(|r| r.0 < n); }
+    pub(super) fn trim(&mut self, n: u32) { let x = &mut self.notes; x.roots.retain(|r| r.0 < n); x.at.truncate(x.roots.len()); x.uses.retain(|r| rk(r.0) != TMP || (ri(r.0) as u32) < n); x.taken.retain(|r| *r < n); x.peeks.retain(|r| *r < n); x.boxes.retain(|r| r.0 < n); }
     /// The last instruction loads the pointer of a box of type `t`.
     #[cold]
     pub(super) fn note_box(&mut self, r: Ref, t: Ty) { if rk(r) == TMP { self.notes.boxes.push((ri(r) as u32, t)); } }
@@ -925,6 +945,7 @@ impl Fx<'_> {
     /// Works out from the finished body what it captures, makes its accesses use the captured values, and tells which `Fn` traits it has.
     /// `old`: the rules before edition 2021, all of each variable that is in it, if only in `let _ = x`.
     fn captures(&mut self, mv: bool, old: bool, clo: Ty) -> (Vec<Node>, Vec<Item>, u8) {
+        self.notes.why = [(NONE, 0); 2];
         if self.notes.roots.is_empty() { self.notes.clear(); if self.dr { self.end_env(&[], vec![], clo, 3); } return (vec![], vec![], 3); }
         let mut notes = std::mem::take(&mut self.notes);
         let mut b = std::mem::take(&mut self.b);
@@ -940,7 +961,7 @@ impl Fx<'_> {
         let mut kind = 3;
         let add = |nodes: &mut Vec<Node>, x: Node| nodes.iter().position(|y| *y == x).unwrap_or_else(|| { nodes.push(x); nodes.len() - 1 }) as u32 + 1;
         for (a, &(i, v)) in notes.roots.iter().enumerate() { im[i as usize] = (add(&mut nodes, Node { par: NONE, off: 0, step: Step::Var(v) }), 0, a as u32 + 1); }
-        macro_rules! used { ($m:expr, $ty:expr, $mode:expr) => { { let m = $m; let (k, mut it) = self.use_of(mv, &nodes, m.0 - 1, m.1, $ty, $mode); if self.dr && it.val && it.at.ty != NONE && self.builtin(COPY, it.at.ty) != 2 { it.at = self.whole_at(&im, &lm, it.at); } kind = kind.min(k); uses.push(Use { acc: m.2 - 1, it }); } }; }
+        macro_rules! used { ($m:expr, $ty:expr, $mode:expr) => { { let m = $m; let (k, mut it) = self.use_of(mv, &nodes, m.0 - 1, m.1, $ty, $mode); if self.dr && it.val && it.at.ty != NONE && self.builtin(COPY, it.at.ty) != 2 { it.at = self.whole_at(&im, &lm, it.at); } if k < kind { for i in k..kind { notes.why[3 - 1 - i as usize] = (notes.at[m.2 as usize - 1], it.mode); } kind = k; } uses.push(Use { acc: m.2 - 1, it }); } }; }
         macro_rules! at { ($r:expr) => { { let r = $r; match rk(r) { TMP => im[ri(r)], LOC => lm[ri(r)], _ => (0, 0, 0) } } }; }
         blank(&mut peek, n, false);
         for i in &notes.peeks { if (*i as usize) < n { peek[*i as usize] = true; } }
