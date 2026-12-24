@@ -16,14 +16,16 @@ for r in rust:
 gone -= ok
 open(f'{root}/core/src/features.txt', 'w').write('\n'.join(sorted(ok) + ['-' + x for x in sorted(gone)]) + '\n')
 print(len(ok), 'and removed', len(gone))
-# core/src/langitems.txt: what `#[lang = ".."]` may name, with what it is; of the library alone without that.
+# core/src/langitems.txt: what `#[lang = ".."]` may name, with what it is and how many generic parameters it must have (`1+`: at least one); of the library alone without that.
 names = {}
 for r in rust:
     f = f'{r}/compiler/rustc_attr_ir/src/lang_items.rs'
     if os.path.exists(f):
         s = open(f).read(); s = s[s.index('language_item_table! {'):]
         text = dict(re.findall(r'^\s+(\w+): "([^"]*)",', open(f'{r}/compiler/rustc_span/src/symbol.rs').read(), re.M))
-        for n, t in re.findall(r'^\s+\w+,\s+(?:sym|kw)::(?:r#)?(\w+),\s+\w+,\s+Target::(\w+)', s, re.M): names.setdefault(text.get(n, n), t)
+        row = r'^\s+\w+,\s+(?:sym|kw)::(?:r#)?(\w+),\s+\w+,\s+Target::(\w+).*?GenericRequirement::(\w+)(?:\((\d+)\))?;'
+        for n, t, how, count in re.findall(row, s, re.M):
+            names.setdefault(text.get(n, n), ' '.join([t, count + '+' * (how == 'Minimum')]).strip())
     for d, _, l in os.walk(f'{r}/library'):
         for f in l:
             if f.endswith('.rs'):

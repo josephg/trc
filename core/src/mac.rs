@@ -1155,7 +1155,7 @@ impl<'g> X<'g> {
             // Only one that a macro has made: that must not hide anything.
             if h == 0 && !found.is_null() && self.module >= *g.root { let mut m = self.module; loop { twice(found, or(global(g.names.get(m, MACSYM | sym).ty), found)); if !g.modules[m as usize].block { break; } m = g.modules[m as usize].parent; } twice(found, or(global(self.around(sym)), found)); }
             if found.is_null() && !self.uses.is_empty() { found = global(self.by_use(sym)); }
-            if found.is_null() { found = global(g.lexical(self.module, MACSYM | sym, 0)); if !found.is_null() && self.module >= *g.root { self.sure(sym, q); } if found.is_null() && (*macs.uses || self.module < *g.root) { found = global(g.names.get(g.crate_of(self.module), EXT | MACSYM | sym).ty); } if found.is_null() { let p = g.prel_in(self.module); if p != 0 && p != NONE { found = global(g.lookup(p, MACSYM | sym, 0)); } } if found.is_null() && (q >= X0 || !g.name(sym).starts_with("__") || crate::inside()) { found = core(); } if !found.is_null() && g.feat(BARE) && !self.in_bare(q) { found = std::ptr::null(); } }
+            if found.is_null() { found = global(g.lexical(self.module, MACSYM | sym, 0)); let near = !found.is_null(); if near && self.module >= *g.root { self.sure(sym, q); } if found.is_null() && (*macs.uses || self.module < *g.root) { found = global(g.names.get(g.crate_of(self.module), EXT | MACSYM | sym).ty); } if found.is_null() { let p = g.prel_in(self.module); if p != 0 && p != NONE { found = global(g.lookup(p, MACSYM | sym, 0)); } } if found.is_null() && (q >= X0 || !g.name(sym).starts_with("__") || crate::inside()) { found = core(); } if !found.is_null() && !near && g.feat(BARE) && !self.in_bare(q) { found = std::ptr::null(); } }
             // While items are collected, more may become known; and whether one made by a macro may be meant depends on where.
             if self.scope.is_none() && !found.is_null() && unsafe { &*found }.depth == 0 { c.set((key, found)); }
             found
@@ -1395,7 +1395,7 @@ impl<'g> X<'g> {
 
     // ------------------------------------------------------------ transcription
     /// The `side` word for the token at `q` of the macro's body.
-    fn own(&self, m: &Macro, q: u32) -> u32 { if m.ctxs.len() == 1 { return CTX | self.start; } let w = self.g.ctx(q); CTX | self.start + 2 * m.ctxs.iter().position(|c| *c == w).unwrap() as u32 }
+    fn own(&self, m: &Macro, q: u32) -> u32 { if m.ctxs.len() == 1 { return CTX | self.start; } if m.ctxs.is_empty() { return q; } let w = self.g.ctx(q); CTX | self.start + 2 * m.ctxs.iter().position(|c| *c == w).unwrap() as u32 }
     fn write(&mut self, m: &Macro, arm: &Arm, mut i: usize, end: usize) {
         while i < end {
             match arm.out[i] {
@@ -1981,7 +1981,42 @@ impl G {
     pub fn root(&self, mut q: u32, lim: u32) -> u32 { while q >= lim.max(X0) { let w = self.sidew(q); q = if w & CTX == 0 { w } else { self.tok(w & !CTX) }; } q }
     /// The position in the source that the token at `q` comes from, or of the outermost call if it was written in a macro.
     pub fn srcpos(&self, q: u32) -> u32 { if q == NONE { q } else { self.root(q, 0) } }
-    /// The same; the name of a macro stands for its whole path.
+    /// Moves the error to the source: `tok` to the outermost call, `at` to where a macro of this crate has the token, if one does.
+    #[cold]
+    pub fn blame(&self, e: &mut CompileError) {
+        let q = e.tok;
+        e.tok = self.srcpos(q);
+        if e.at.is_some() || q == NONE { return; }
+        // What is missing at the end of a line, or of the file, is behind what is there.
+        if q < X0 && q > 1 && q >= self.base.tok + 2 {
+            let more = matches!(self.tok(q) & 63, k::COMMA | k::COLON | k::EQ | k::FATARROW | k::DOT | k::RP | k::RB);
+            let ends = self.tok(q) & 63 == k::EOF || !more && (e.msg == "expected `;`" || e.msg.starts_with("expected `;` or")) && self.place(q - 1).0 != self.place(q).0;
+            if ends { e.tok = q - 1; }
+            return;
+        }
+        if q < X0 { return; }
+        if let Ok(p) = guard(|| self.defpos(q)) { if p != e.tok { e.at = self.cut(p).map(|c| (c.file, self.offset(p))); } }
+    }
+    /// Where the token at `q` is written, be it in a macro of this crate: that expands its call once more, and notes where each token is from.
+    #[cold]
+    fn defpos(&self, mut q: u32) -> u32 {
+        while q >= X0 {
+            let w = self.sidew(q);
+            if w & CTX == 0 { q = w; continue; }
+            let c = w & !CTX;
+            let (call, open) = (self.tok(c), self.sidew(c + 1) & !INNER);
+            if open == 0 || !self.mine(open) { q = call; continue; }
+            let mut m = define(self, 0, open, GLOBAL, 0);
+            let start = c - 2 * m.ctxs.iter().position(|x| *x == self.sidew(c)).unwrap() as u32;
+            let nth = q - start - 2 * m.ctxs.len() as u32;
+            m.ctxs.clear();
+            let (s, e) = X::new(self).expand(&m, call, call + 2);
+            // Its own brackets are only known by what is next to them.
+            q = (s + nth..e).map(|i| self.sidew(i)).find(|w| w & CTX == 0).unwrap_or(call);
+        }
+        q
+    }
+    /// The same as `srcpos`; the name of a macro stands for its whole path.
     #[inline(never)]
     pub fn callpos(&self, q: u32) -> u32 {
         let mut q = self.srcpos(q);
@@ -2296,8 +2331,8 @@ fn imports_of(g: &G, prel: bool) -> bool {
         if x == 0 { continue; }
         let old = g.names.get(im.module, MACSYM | im.name).ty;
         // At the root an exported macro has its name already.
-        if old == x { if im.name == sym && im.module == *g.root && im.up != 0 { let m = g.mac_of(di(x)); if m.exported && m.name == sym && m.at.load(Relaxed) == GLOBAL && g.own(m.open) { fail(tk, format!("the name `{}` is defined multiple times", g.name(im.name))); } } continue; }
-        if old != 0 { fail(tk, format!("the name `{}` is defined multiple times", g.name(im.name))); }
+        if old == x { if im.name == sym && im.module == *g.root && im.up != 0 { let m = g.mac_of(di(x)); if m.exported && m.name == sym && m.at.load(Relaxed) == GLOBAL && g.own(m.open) { fail(tk.max(m.open), format!("the name `{}` is defined multiple times", g.name(im.name))); } } continue; }
+        if old != 0 { let q = g.mac_of(di(old)).open; fail(if g.own(q) { tk.max(q) } else { tk }, format!("the name `{}` is defined multiple times", g.name(im.name))); }
         // `macro_rules!` without `#[macro_export]` is `pub(crate)`.
         let own = if im.up != 0 || new { v } else if g.mac_of(di(x)).exported { 0 } else { *g.root };
         let vis = if g.is_visible(own, im.vis) { im.vis } else { own };
