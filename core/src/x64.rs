@@ -413,8 +413,9 @@ impl Emit for Cg<X64> {
         } else { let r = self.reg(b, ins.a, A); self.rr(0, 0x85, r, r); self.to_label(b, ins.b, NE ^ f); }
     }
     fn test(&mut self, g: &G, b: &Ir, a: Ref) -> Result<bool, u32> {
+        // `a` may be a local, whose number says nothing about instructions.
+        if rk(a) != TMP || b.insts[ri(a)].x != FUSED { let r = self.reg(b, a, A); self.rr(0, 0x85, r, r); return Err(NE); }
         let c = b.insts[ri(a)];
-        if rk(a) != TMP || c.x != FUSED { let r = self.reg(b, a, A); self.rr(0, 0x85, r, r); return Err(NE); }
         if c.op == op::ISVAR { return self.on_variant(g, b, c); }
         let k = self.k(g, b, c.ty);
         self.cmp(b, k, c.a, c.b);
