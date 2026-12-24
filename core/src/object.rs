@@ -124,19 +124,19 @@ impl G {
             let x = &self.traits[b.tr as usize];
             for i in x.t0..x.t0 + x.nt {
                 let a = &self.atys[i as usize];
-                if a.name == s::IMPL || items.contains(&i) || self.type_wants_sized(a.tok) || l.iter().any(|b| b.tr == BIND | i) { continue; }
+                if a.name == s::IMPL || items.contains(&i) || self.type_wants_sized(a.tok, x.module) || l.iter().any(|b| b.tr == BIND | i) { continue; }
                 fail(tok, format!("the value of the associated type `{}` in `{}` must be specified", self.name(a.name), self.name(x.name)));
             }
         }
     }
     /// Has the associated type declared before `q` a `where Self: Sized`?
-    fn type_wants_sized(&self, mut q: u32) -> bool {
+    fn type_wants_sized(&self, mut q: u32, m: u32) -> bool {
         let mut wh = false;
         loop {
             let t = self.tok(q);
             if matches!(t & 63, k::SEMI | k::EOF | k::RC) { return false; }
             wh |= t == kw(s::WHERE);
-            if wh && t == kw(s::SELFTY) && self.tok(q + 1) == k::COLON { let mut q = q + 2; loop { let t = self.tok(q); if t == tok(k::IDENT, s::SIZED) { return true; } if t & 63 != k::IDENT && t != k::PLUS && t != k::PATH { break; } q += 1; } }
+            if wh && t == kw(s::SELFTY) && self.tok(q + 1) == k::COLON { let mut q = q + 2; loop { let t = self.tok(q); if t == tok(k::IDENT, s::SIZED) || t & 63 == k::IDENT && { let x = self.scoped(m, t >> 6, 0); dk(x) == d::TRAIT && self.traits[di(x)].sized } { return true; } if t & 63 != k::IDENT && t != k::PLUS && t != k::PATH { break; } q += 1; } }
             q = if matches!(t & 63, k::LP | k::LB | k::LC) { q + (t >> 6) + 1 } else { q + 1 };
         }
     }
@@ -149,7 +149,7 @@ impl G {
         if x.nc != 0 { return Some("it has an associated constant".into()); }
         for i in x.t0..x.t0 + x.nt {
             let a = &self.atys[i as usize];
-            if a.name == s::IMPL || self.type_wants_sized(a.tok) { continue; }
+            if a.name == s::IMPL || self.type_wants_sized(a.tok, x.module) { continue; }
             // `a.tok` is behind them.
             if a.tok != 0 && self.tok(a.tok - 1) == k::GT && self.tok(a.tok - 2) != k::LT { return Some(format!("the associated type `{}` has generic parameters", n(a.name))); }
         }
@@ -160,6 +160,7 @@ impl G {
             if !y.has_self { return Some(format!("the associated function `{name}` has no `self` parameter")); }
             let ps = self.tylist.slice(y.params as usize, y.nparams as usize);
             if ps[1..].iter().any(|t| self.names_self(tr, *t, true)) { return Some(format!("method `{name}` references the `Self` type in its parameters")); }
+            if y.vari { return Some(format!("method `{name}` is C-variadic")); }
             if self.has_hidden(y.ret) { return Some(format!("method `{name}` references an `impl Trait` type in its return type")); }
             if self.names_self(tr, y.ret, true) { return Some(format!("method `{name}` references the `Self` type in its return type")); }
             if y.np != y.nig { return Some(format!("method `{name}` has generic type parameters")); }
@@ -710,7 +711,7 @@ impl Fx<'_> {
                     while let (None, Some((tr, m))) = (hit, l.next(g)) {
                         if dk(m) != d::FN { continue; }
                         let f = &g.fns[di(m)];
-                        if f.has_self && g.odd_self(f) && self.takes(f, want, x) && self.applies(tr, x, env) { hit = Some(di(m)); }
+                        if f.has_self && g.odd_self(f) && self.takes(f, want, x) && self.applies(tr, x, env) && !self.passed_over(di(m), name, x) { hit = Some(di(m)); }
                     }
                 }
             }

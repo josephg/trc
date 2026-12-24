@@ -107,14 +107,14 @@ impl Inside {
 #[inline(never)]
 fn endless_closure(g: &G, circle: &[Ty]) -> ! {
     let all: Vec<(u32, Ty)> = circle.iter().filter_map(|t| match g.tys[(*t & BASE) as usize] { Tk::Closure(c, a) => Some((c, a)), _ => None }).collect();
-    let is_coro = |c: u32| g.clos[c as usize].kind == CORO;
+    let is_coro = |c: u32| g.clos[c as usize].kind >= CORO;
     let plain = |x: &&(u32, Ty)| is_coro(x.0) && g.tuple_of(x.1).is_empty();
     let c = all.iter().find(plain).or(all.iter().find(|x| is_coro(x.0))).unwrap_or(&all[0]).0;
     let c = &g.clos[c as usize];
-    if c.kind != CORO { fail(c.tok, "cannot resolve opaque type"); }
+    if c.kind < CORO { fail(c.tok, "cannot resolve opaque type"); }
     let f = c.own;
     let of_fn = f != NOWN && g.fns[f as usize].asyn && c.tok <= g.fns[f as usize].body;
-    fail(c.tok, format!("recursion in an async {} requires boxing", if of_fn { "fn" } else { "block" }))
+    fail(c.tok, format!("recursion in {} requires boxing", match c.kind { CORO if of_fn => "an async fn", CORO => "an async block", GENR if of_fn => "a gen fn", GENR => "a gen block", _ => "a coroutine" }))
 }
 impl Drop for Inside { fn drop(&mut self) { LAYING.with_borrow_mut(|l| l.pop()); } }
 
@@ -190,7 +190,7 @@ langs! { SYNC "sync" MAYBE_UNINIT "maybe_uninit" UNSAFE_CELL "unsafe_cell" NON_N
   ASYNC_ONCE "async_fn_once" TCOPY "copy" TCLONE "clone" TDROP "drop" TFNONCE "fn_once" TFNMUT "fn_mut" TFN "fn" TSIZED "sized" FNPTR "fn_ptr_trait" UNSIZE "unsize" COERCE "coerce_unsized" DISPATCH "dispatch_from_dyn" LEGACY "legacy_receiver" TRANSMUTE "transmute_trait" STRUCTEQ "structural_peq" BOX "owned_box" BOXDROP "box_drop" PIN "pin" CSTR "CStr"
   POINTEE "pointee_trait" DISCR "discriminant_kind" TUPLE "tuple_trait" DESTRUCT "destruct" DYNMETA "dyn_metadata" TRY "Try" PSIZED "pointee_sized" MSIZED "meta_sized" TRYDYN "try_as_dyn"
   DISPLAY "Display" LOWER_HEX "LowerHex" UPPER_HEX "UpperHex" OCTAL "Octal" BINARY "Binary" LOWER_EXP "LowerExp" UPPER_EXP "UpperExp" POINTER "Pointer" ARGUMENTS "format_arguments" ARGUMENT "format_argument" FORMATTER "Formatter" FMT_ERROR "format_error" LOCATION "Location" TERMINATION "termination" EXIT_CODE "ExitCode" BEGIN "program_begin" TESTS "tests"
-  UNPIN "unpin" FUTURE "future_trait" INTO_FUTURE "into_future" POLL "Poll" CONTEXT "Context" RALLOC "rust_alloc" RDEALLOC "rust_dealloc" RREALLOC "rust_realloc" RZEROED "rust_alloc_zeroed" UNWSTART "unwind_start" UNWMAIN "unwind_main" UNWPERS "unwind_personality" UNWBEGIN "unwind_begin" UNWSAID "unwind_said" UNWDROP "unwind_drop" GLOBAL "global_alloc_ty" GALLOC "global_alloc" GDEALLOC "global_dealloc" GREALLOC "global_realloc" GZEROED "global_alloc_zeroed" }
+  UNPIN "unpin" FUTURE "future_trait" INTO_FUTURE "into_future" POLL "Poll" CONTEXT "Context" RALLOC "rust_alloc" RDEALLOC "rust_dealloc" RREALLOC "rust_realloc" RZEROED "rust_alloc_zeroed" UNWSTART "unwind_start" UNWMAIN "unwind_main" UNWPERS "unwind_personality" UNWBEGIN "unwind_begin" UNWSAID "unwind_said" UNWDROP "unwind_drop" GLOBAL "global_alloc_ty" GALLOC "global_alloc" GDEALLOC "global_dealloc" GREALLOC "global_realloc" GZEROED "global_alloc_zeroed" COROUTINE "coroutine" COSTATE "coroutine_state" FUSED "fused_iterator" AITER "async_iterator" VALIST "va_list" }
 /// Traits that the text of core declares and the compiler knows by number, see `collect::adopt`.
 pub const ADOPTED: [(La, u32); 6] = [(La::TCOPY, COPY), (La::TCLONE, CLONE), (La::TDROP, DROP), (La::TFNONCE, FNONCE), (La::TFNMUT, FNMUT), (La::TFN, FN)];
 /// The place of `Default` in there.
@@ -246,7 +246,7 @@ pub mod intr { pub const SIZE: u8 = 1; pub const ALIGN: u8 = 2; pub const NEEDS_
     pub const ALOAD: u8 = 29; pub const ASTORE: u8 = 30; pub const AXCHG: u8 = 31; pub const AADD: u8 = 32; pub const AAND: u8 = 33; pub const AMAX: u8 = 36; pub const AUMAX: u8 = 38; pub const AUMIN: u8 = 39; pub const ACAS: u8 = 40; pub const ACASW: u8 = 41; pub const FENCE: u8 = 42; pub const CFENCE: u8 = 43;
     pub const WADD: u8 = 44; pub const WMUL: u8 = 46; pub const UADD: u8 = 47; pub const UMUL: u8 = 49; pub const OFFSET: u8 = 50; pub const ELEM: u8 = 51; pub const READ: u8 = 52; pub const TYPE_NAME: u8 = 53; pub const DISCR: u8 = 54; pub const OFLOW: u8 = 55; pub const UB: u8 = 56; pub const VARIANTS: u8 = 57; /* `Location::caller`; `panic::locate`, which the linker makes; `panic::stop`: the end */ pub const CALLER: u8 = 245; pub const LOCATE: u8 = 246; pub const STOP: u8 = 247; /* `intrinsics::abort` */ pub const HALT: u8 = 232; pub const PANICF: u8 = 253; /** `unwind_::attempt`, which the linker makes. The number of `NAME`, which no fn has. */ pub const TRY: u8 = 236; pub const BEGIN: u8 = 235; pub const ENDS: u8 = 234;
     /// Only for lib/intrins.rs: is a constant being computed (by `SIZEOF`); the number of a variant.
-    pub const CONSTS: u8 = 239; pub const NUMBER: u8 = 238; /* what the lanes of a vector are */ pub const LANES: u8 = 233; /* `write_box_via_move`: `import` is the fn with its body */ pub const TWIN: u8 = 237; /* `const_eval_select` */ pub const CHOOSE: u8 = 231; /* `aggregate_raw_ptr` and `ptr_metadata`: of what is known to be two words nothing has to go through memory */ pub const PAIR: u8 = 228; pub const META: u8 = 229; /* `intrinsics_::nowhere`: nothing gets there */ pub const NOWHERE: u8 = 230;
+    pub const THIN: u8 = 227; /* only in `SIZEOF`: see `G::thin_end` */ pub const CONSTS: u8 = 239; pub const NUMBER: u8 = 238; /* what the lanes of a vector are */ pub const LANES: u8 = 233; /* `write_box_via_move`: `import` is the fn with its body */ pub const TWIN: u8 = 237; /* `const_eval_select` */ pub const CHOOSE: u8 = 231; /* `aggregate_raw_ptr` and `ptr_metadata`: of what is known to be two words nothing has to go through memory */ pub const PAIR: u8 = 228; pub const META: u8 = 229; /* `intrinsics_::nowhere`: nothing gets there */ pub const NOWHERE: u8 = 230;
     // `NonNull` and `Unique` of the real core, structs of one word: the word passes on, is read behind a reference, moves by so many elements, is compared.
     pub const WORD: u8 = 60; pub const WORDAT: u8 = 61; pub const WORDADD: u8 = 62; pub const WORDEQ: u8 = 63;
     // Not known, but looked at: `ord_lint`, those of `core::intrinsics` that only programs with a feature may name.
@@ -294,13 +294,15 @@ pub struct Clo { pub tok: u32, pub st: u32 /* `CORO`: the field with its state, 
 pub const NOWN: u32 = !0;
 /// `Clo::kind` of an async block, which is no closure: `caps` has the captures, the state, and what lives across an `.await`. `ret`: the value.
 pub const CORO: u8 = 9;
+/// Others of the kind: a `gen` block, `async gen`, a `#[coroutine]` closure, for which `Clo::ret` has what it yields and returns, and one that is `static`.
+pub const GENR: u8 = 10; pub const AGEN: u8 = 11; pub const COR: u8 = 12; pub const SCOR: u8 = 13;
 /// A monomorphic instance of a generic fn; `args` is a tuple type.
 #[derive(Clone, Copy)]
 pub struct Instance { pub f: u32, pub args: Ty, pub depth: u32 }
 #[derive(Clone, Copy)]
 pub struct Konst { pub name: u32, pub module: u32, pub self_ty: Ty, pub tok: u32 /* at `:` */, pub ty: Ty, pub state: u8 /* 1: being evaluated, 3: its body is being read, 2: done */, pub kind: u8 /* 0 const, 1 static, 2 static mut */, pub unsaf: bool, pub val: i64, pub obj: u32, pub scalar: bool, pub holds: u8 /* see `ceval::holds` */,
     pub igt: u32, pub tr: u32, pub np: u32, pub b0: u32, pub nb: u32 /* as in `Func`; with parameters, only instances have a value */, pub vis: u32 /* likewise */,
-    pub import: u32 /* 0, or it is declared in an `extern` block: as in `Func`, or `attr::EXT`; `val` 1: see `G::weaks` */ }
+    pub import: u32 /* 0, or it is declared in an `extern` block: as in `Func`, or `attr::EXT`; `val` 1: see `G::weaks` */, /** `#[thread_local]`: `obj` has the value that the copy of each thread begins with. */ pub tls: bool }
 /// Value of a const with parameters for the arguments `args` (a tuple); `obj` 0 = none yet.
 #[derive(Clone, Copy)]
 pub struct KInst { pub c: u32, pub args: Ty, pub scalar: bool, pub over: bool /* promoted, but an operator overflows: its place panics */, pub holds: u8, pub val: i64, pub obj: u32 }
@@ -1048,7 +1050,7 @@ impl G {
         match self.tys[t as usize] {
             Tk::FnPtr(l) => { let (p, r, m) = self.ptr_sig(l); if m & 6 != 0 { return None; } Some((3, self.plist(p), r)) }
             Tk::FnDef(f, a) => { let f = &self.fns[f as usize]; if f.unsaf || f.vari { return None; } let a = self.tuple_of(a); let l: Vec<Ty> = self.tylist.slice(f.params as usize, f.nparams as usize).iter().map(|t| self.subst(*t, a)).collect(); Some((3, self.plist(&l), self.subst(f.ret, a))) }
-            Tk::Closure(c, _) if self.clos[c as usize].kind == CORO => None,
+            Tk::Closure(c, _) if self.clos[c as usize].kind >= CORO => None,
             Tk::Closure(c, a) => { let c = &self.clos[c as usize]; let a = self.tuple_of(a); Some((c.kind, self.subst(c.params, a), self.subst(c.ret, a))) }
             Tk::Dyn(..) => self.dyn_call(t),
             Tk::App(..) if self.is_box(t) => self.callable(self.boxed(t)),
@@ -1136,6 +1138,15 @@ impl G {
         if *self.ready >= 3 && !self.hasp(t) && !self.hasc(t) { x.fetch_or((1 + r as u8) << at, Relaxed); }
         r
     }
+    /// The extern type that `t` ends in, if nobody can tell where its last field is: it ends in an extern type and is not the first.
+    #[cold]
+    pub fn thin_end(&self, t: Ty) -> Option<Ty> {
+        if mods(t) != 0 || t < t::NPRIM || self.tail(t) != THIN_TAIL { return None; }
+        let (i, mut e) = self.all_fields(t).last().map(|x| (x.1, x.2))?;
+        if self.field_off(t, i) == 0 { return None; }
+        while let Some(x) = self.all_fields(e).last() { e = x.2; }
+        Some(e)
+    }
     /// The value of `op::SIZEOF`: `what` it asks about `t`, as in `intr`.
     pub fn about(&self, what: u32, t: Ty) -> i64 {
         match what as u8 {
@@ -1149,6 +1160,7 @@ impl G {
             intr::VARIANTS => self.adt(t).map_or(0, |a| if a.kind == 3 { a.nvariants as i64 } else { 0 }),
             intr::UB => (self.ub && !crate::pre::quiet()) as i64,
             intr::LANES => self.lanes(t),
+            intr::THIN => self.thin_end(t).is_some() as i64,
             intr::ISDYN => (mods(t) == 0 && self.tail(t) == DYN_TAIL) as i64,
             intr::NEEDS_DROP => (if *self.dr { self.needs_drop(t) } else { self.has_glue(t) }) as i64,
             intr::SAME => { let l = self.tuple_of(t); if self.layout(l[0]).size != self.layout(l[1]).size { fail(0, self.unlike(l[0], l[1])); } 0 }
@@ -1219,7 +1231,7 @@ impl G {
     pub fn parts(&self, t: Ty, which: impl Fn(Ty) -> bool) -> Vec<(u32, u32, Ty)> {
         let (a, args): (u32, &[Ty]) = match self.tys[t as usize] {
             Tk::Tuple(a, n) => return self.tylist.slice(a as usize, n as usize).iter().enumerate().filter(|x| which(*x.1)).map(|(i, t)| (NONE, i as u32, *t)).collect(),
-            Tk::Closure(c, a) => { let c = &self.clos[c as usize]; let a = self.tuple_of(a); return self.tylist.slice(c.caps as usize, c.ncaps as usize).iter().map(|t| self.subst(*t, a)).chain(if c.lends != 0 && c.kind == CORO { self.room(t).map(|r| r.0) } else { None }).enumerate().filter(|x| which(x.1)).map(|(i, t)| (NONE, i as u32, t)).collect(); }
+            Tk::Closure(c, a) => { let c = &self.clos[c as usize]; let a = self.tuple_of(a); return self.tylist.slice(c.caps as usize, c.ncaps as usize).iter().map(|t| self.subst(*t, a)).chain(if c.lends != 0 && c.kind >= CORO { self.room(t).map(|r| r.0) } else { None }).enumerate().filter(|x| which(x.1)).map(|(i, t)| (NONE, i as u32, t)).collect(); }
             Tk::Struct(a) | Tk::Enum(a) => (a, &[]),
             Tk::App(a, s, n) => (a, self.tylist.slice(s as usize, n as usize)),
             _ => return vec![],
@@ -1351,7 +1363,7 @@ impl G {
         if self.virt(tr, args) { let r = self.dyn_bounds(self.trargs(tr, &args)[0]).iter().find_map(|b| if b.tr == BIND | it { let (a, t) = self.pair(b.args); (a == args).then_some(t) } else { None })?; self.appoff.publish(p as usize, r + 1); return Some(self.known(r)); }
         if let Some(l) = self.innate(tr) { let r = self.innate_type(l, args); self.appoff.publish(p as usize, r + 1); return Some(self.known(r)); }
         DEPTH.set(DEPTH.get() + 1);
-        if let Some((c, a)) = if tr == self.lang[La::FUTURE as usize] { self.coro(args) } else { None } { let r = self.subst(self.clos[c as usize].ret, self.tuple_of(a)); DEPTH.set(DEPTH.get() - 1); self.appoff.publish(p as usize, r + 1); return Some(self.known(r)); }
+        if let Some((c, a)) = self.flows(tr, args) { let x = &self.clos[c as usize]; let r = self.subst(self.flow_ty(x.kind, x.ret, tr, it), self.tuple_of(a)); DEPTH.set(DEPTH.get() - 1); self.appoff.publish(p as usize, r + 1); return Some(self.known(r)); }
         let s = self.select(tr, args, 0);
         DEPTH.set(DEPTH.get() - 1);
         let s = s?;
@@ -1455,7 +1467,7 @@ impl G {
                 Tk::Tuple(a, n) | Tk::App(_, a, n) => list(a, n, on, done),
                 Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) | Tk::FnPtr(e) | Tk::FnDef(_, e) | Tk::Dyn(_, e) => walk(g, e, on, done),
                 // A future may hold itself behind a pointer.
-                Tk::Closure(c, _) if g.clos[c as usize].kind == CORO => inside(g, t, 0, on, done),
+                Tk::Closure(c, _) if g.clos[c as usize].kind >= CORO => inside(g, t, 0, on, done),
                 Tk::Closure(c, _) => { let c = &g.clos[c as usize]; list(c.caps, c.ncaps, on, done); }
                 Tk::Proj(it, a) => {
                     walk(g, a, on, done);
@@ -1680,9 +1692,9 @@ impl G {
             Tk::Dyn(..) => self.dyn_bounds(t).contains(&Bound { tr, args: t }) as u8 * 2,
             Tk::Tuple(a, n) => all(self.tylist.slice(a as usize, n as usize)),
             Tk::App(d, a, n) if d == self.lang[La::PHANTOM as usize] => all(self.tylist.slice(a as usize, n as usize)),
-            Tk::Closure(c, _) if tr == self.lang[La::UNPIN as usize] && self.clos[c as usize].kind == CORO => 0,
+            Tk::Closure(c, _) if tr == self.lang[La::UNPIN as usize] && self.clos[c as usize].kind >= CORO => matches!(self.clos[c as usize].kind, GENR | COR) as u8 * 2,
             // The captures are a tuple in rustc: one step more.
-            Tk::Closure(c, a) => { let _up = Above::new(self, tr, NONE, false); match caps(t) { Some(l) => all(&l), None => { let c = &self.clos[c as usize]; let a = self.tuple_of(a); let l = |a: u32, n: u32| self.tylist.slice(a as usize, n as usize); all(&l(c.real, if c.kind == CORO { c.st } else { c.ncaps }).iter().chain(l(c.inner.0, c.inner.1)).map(|t| self.subst(*t, a)).collect::<Vec<_>>()) } } },
+            Tk::Closure(c, a) => { let _up = Above::new(self, tr, NONE, false); match caps(t) { Some(l) => all(&l), None => { let c = &self.clos[c as usize]; let a = self.tuple_of(a); let l = |a: u32, n: u32| self.tylist.slice(a as usize, n as usize); all(&l(c.real, if c.kind >= CORO { c.st } else { c.ncaps }).iter().chain(l(c.inner.0, c.inner.1)).map(|t| self.subst(*t, a)).collect::<Vec<_>>()) } } },
             Tk::Struct(a) if self.adts[a as usize].repr & crate::attr::FOREIGN != 0 => 0,
             Tk::Struct(_) | Tk::Enum(_) | Tk::App(..) => match caps(t) { Some(l) => all(&l), None => all(&self.all_fields(t).iter().map(|x| x.2).collect::<Vec<_>>()) },
         }
@@ -1692,8 +1704,8 @@ impl G {
     pub fn unmet(&self, tr: u32, t: Ty) -> String {
         let mut l = if t & LOCAL != 0 { t::UNIT } else { self.trargs(tr, &t)[0] };
         if let (0, Tk::Proj(it, a)) = (mods(l), self.tys[(l & BASE) as usize]) { if self.opaque(it) && shown() && !self.hasp(a) && self.atys[it as usize].hid != 0 { l = self.reveal(it, a); } }
-        let future = self.coro(l).is_some();
-        match self.name(self.traits[tr as usize].name) { "Send" if future => "future cannot be sent between threads safely".into(), "Sync" if future => "future cannot be shared between threads safely".into(), _ => format!("the trait bound `{}` is not satisfied", self.brname(tr, t)) }
+        let co = self.coro(l).map(|c| if self.clos[c.0 as usize].kind == CORO { "future" } else { "coroutine" });
+        match (self.name(self.traits[tr as usize].name), co) { ("Send", Some(n)) => format!("{n} cannot be sent between threads safely"), ("Sync", Some(n)) => format!("{n} cannot be shared between threads safely"), _ => format!("the trait bound `{}` is not satisfied", self.brname(tr, t)) }
     }
     /// The questions in `leaks`, once opaque types are known.
     #[cold]
@@ -1781,7 +1793,7 @@ impl G {
     pub fn is_default(&self, im: &TImpl, k: u32) -> bool { im.part || im.dfl && { let t = &self.traits[im.tr as usize]; self.iitems[(im.items + t.nf + t.nc + t.nt + k) as usize] != 0 } }
     #[inline(never)]
     fn find_impl(&self, tr: u32, args: Ty, depth: u32) -> Sel {
-        if tr == self.lang[La::FUTURE as usize] && self.coro(args).is_some() { return Sel { tr, args, im: VIRT, iargs: NONE }; }
+        if self.flows(tr, args).is_some() { return Sel { tr, args, im: VIRT, iargs: NONE }; }
         if depth > 128 { fail(0, format!("overflow evaluating the requirement `{}`", self.brname(tr, args))); }
         let h = self.head(self.trargs(tr, &args)[0]);
         let mut r = Sel { tr, args, im: 0, iargs: 0 };
@@ -1836,7 +1848,23 @@ impl G {
         if l == NONE { Ok(m) } else { Err(self.instance(m, l, depth)) }
     }
     /// Is `t` the type of an async block? Its number and arguments.
-    pub fn coro(&self, t: Ty) -> Option<(u32, Ty)> { if mods(t) != 0 { return None; } match self.tys[t as usize] { Tk::Closure(c, a) if self.clos[c as usize].kind == CORO => Some((c, a)), _ => None } }
+    pub fn coro(&self, t: Ty) -> Option<(u32, Ty)> { if mods(t) != 0 { return None; } match self.tys[t as usize] { Tk::Closure(c, a) if self.clos[c as usize].kind >= CORO => Some((c, a)), _ => None } }
+    /// The trait that a coroutine of such a kind has of itself.
+    pub fn flow_tr(kind: u8) -> La { match kind { CORO => La::FUTURE, GENR => La::ITERATOR, AGEN => La::AITER, _ => La::COROUTINE } }
+    /// `args` of trait `tr`, if its type is a coroutine that has the trait of itself.
+    #[inline]
+    pub fn flows(&self, tr: u32, args: Ty) -> Option<(u32, Ty)> { if self.traits[tr as usize].lang == 0 { None } else { self.flows1(tr, args) } }
+    fn flows1(&self, tr: u32, args: Ty) -> Option<(u32, Ty)> {
+        let l = self.traits[tr as usize].lang;
+        if ![La::FUTURE, La::ITERATOR, La::FUSED, La::COROUTINE, La::AITER].iter().any(|x| *x as u8 + 1 == l) { return None; }
+        let (me, arg) = if l == La::COROUTINE as u8 + 1 { self.pair(args) } else { (args, NONE) };
+        let (c, a) = self.coro(me)?;
+        let x = &self.clos[c as usize];
+        let of = Self::flow_tr(x.kind);
+        (of as u8 + 1 == l && (arg == NONE || self.subst(self.pair(x.params).1, self.tuple_of(a)) == arg) || of == La::ITERATOR && l == La::FUSED as u8 + 1).then_some((c, a))
+    }
+    /// The associated type `it` of trait `tr` for one of `kind` with `Clo::ret`.
+    pub fn flow_ty(&self, kind: u8, ret: Ty, tr: u32, it: u32) -> Ty { if kind < COR { ret } else { let (y, r) = self.pair(ret); if it == self.traits[tr as usize].t0 { y } else { r } } }
     /// The definition that trait fn `f` applied to `args` means, and its arguments, `NONE` if it has none.
     pub fn resolved(&self, f: u32, args: Ty) -> (u32, Ty) {
         let Tk::Tuple(a, n) = self.tys[args as usize] else { unreachable!() };
@@ -1846,7 +1874,7 @@ impl G {
         let f = if f == FCLONE { t.f0 } else { f };
         let (own, rest) = l.split_at(t.np as usize);
         let ta = if t.np == 1 { own[0] } else { self.intern_tuple(own) };
-        if let Some((c, a)) = if tr == self.lang[La::FUTURE as usize] { self.coro(ta) } else { None } { return (CLOF | c, a); }
+        if let Some((c, a)) = self.flows(tr, ta) { return if f == t.f0 { (CLOF | c, a) } else { (f, args) }; }
         if tr == CLONE && !self.by_hand(CLONE, ta) { return if f == t.f0 { (FCLONE, ta) } else { (f, args) }; }
         if t.auto && self.fn_ptr_trait(tr) && self.holds(tr, ta, 0) { let f0 = &self.fns[f as usize]; return if f0.body != 0 { (f, args) } else { (FADDR, f0.ret) }; }
         if tr.wrapping_sub(FNONCE) <= FN - FNONCE && self.callable(l[0]).is_some() { return (FSPREAD, self.intern_tuple(&[l[0], l[1], FKIND[(tr - FNONCE) as usize]])); }
@@ -2095,7 +2123,7 @@ impl G {
             }
             Tk::FnDef(..) => Layout { size: 0, lg: 0, kind: 0 },
             // What only one state needs is behind the rest and shares its room with that of others.
-            Tk::Closure(c, a) if self.clos[c as usize].kind == CORO => {
+            Tk::Closure(c, a) if self.clos[c as usize].kind >= CORO => {
                 let _in = Inside::closure(self, ty);
                 let c = &self.clos[c as usize];
                 let a = self.tuple_of(a);
@@ -2251,7 +2279,7 @@ impl G {
             Tk::Val(ty, lo, hi) => { let v = lo as i64 | (hi as i64) << 32; if ty == t::BOOL { (v != 0).to_string() } else if ty == t::CHAR { char::from_u32(lo).map_or("?".into(), |c| format!("{c:?}")) } else if ty >= t::U8 { (v as u64).to_string() } else { v.to_string() } }
             Tk::Slice(e) => format!("[{}]", self.tyname(e)), Tk::Ptr(i) => self.tyname(i), Tk::Param(i) => format!("T{i}"), Tk::Proj(it, _) if self.opaque(it) => "impl Trait".into(), Tk::Proj(it, a) => { let x = &self.atys[it as usize]; let (a, o) = self.own_split(it, a); let own = if o == t::UNIT { String::new() } else { format!("<{}>", self.tuple_of(o).iter().map(|x| self.tyname(*x)).collect::<Vec<_>>().join(", ")) }; format!("<{} as {}>::{}{own}", self.tyname(self.trargs(x.tr, &a)[0]), self.name(self.traits[x.tr as usize].name), self.name(x.name)) }
             Tk::FnPtr(l) => { let (p, r, m) = self.ptr_sig(l); format!("{}{}fn({}{}){}", if m & 2 != 0 { "unsafe " } else { "" }, abi_text(m), p.iter().map(|x| self.tyname(*x)).collect::<Vec<_>>().join(", "), if m & 4 == 0 { "" } else if p.is_empty() { "..." } else { ", ..." }, if r == t::UNIT { String::new() } else { format!(" -> {}", self.tyname(r)) }) }
-            Tk::FnDef(f, _) => format!("fn item {{{}}}", self.name(self.fns[f as usize].name)), Tk::Closure(..) => if self.coro(t).is_some() { "{async block}" } else { "{closure}" }.into(), Tk::Dyn(..) => self.dyn_name(t),
+            Tk::FnDef(f, _) => format!("fn item {{{}}}", self.name(self.fns[f as usize].name)), Tk::Closure(c, _) => match self.clos[c as usize].kind { CORO => "{async block}", GENR => "{gen block}", AGEN => "{async gen block}", COR => "{coroutine}", SCOR => "{static coroutine}", _ => "{closure}" }.into(), Tk::Dyn(..) => self.dyn_name(t),
             Tk::App(d, a, n) => format!("{}<{}>", self.name(self.adts[d as usize].name), self.tylist.slice(a as usize, n as usize).iter().map(|x| self.tyname(*x)).collect::<Vec<_>>().join(", ")),
         }
     }
@@ -2539,6 +2567,9 @@ impl G {
     }
     /// The code of fn `f`, which has no parameters: `Reloc::target`. Those of other crates and derived ones are compiled when something refers to them, like instances.
     #[inline]
+    /// The type arguments in `t`, those of a call of `f`: with `...` the types of what is behind the parameters come after them.
+    #[cold]
+    pub fn own_args(&self, f: u32, t: Ty) -> Ty { let l = self.tuple_of(t); let n = self.fns[f as usize].np as usize; if l.len() == n { t } else { self.intern_tuple(&l[..n]) } }
     pub fn plain_fn(&self, f: u32) -> u32 { if f < *self.direct || f >= *self.dfn0 || self.is_short(f) { self.dep_fn(f) } else { f } }
     /// See `short`.
     pub fn is_short(&self, f: u32) -> bool { let x = &self.fns[f as usize]; self.short != 0 && x.body != 0 && x.np == 0 && x.opaques == 0 && !x.cabi && f >= self.base.fns && f < *self.dfn0 && f != *self.main && x.inl & (crate::inline::NEVER | crate::inline::OUT) == 0 && self.tok(x.body) >> 6 <= if x.inl != 0 { 8 * crate::inline::HINTED as u32 } else { self.short } && !(self.pw == 4 && self.modules[x.module as usize].parent == *self.files.rt) }

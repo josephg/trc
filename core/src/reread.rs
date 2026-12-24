@@ -217,8 +217,8 @@ impl<'a, 'g> Reader<'a, 'g> {
     fn child(&mut self, par: u32, el: El, ty: Ty) -> u32 {
         let mut i = self.nodes[par as usize].child;
         while i != NONE {
-            // `Deref` leads to different types when a method goes on by it more than once.
-            if self.nodes[i as usize].el == el && (el != El::Over || self.nodes[i as usize].ty == ty) { return i; }
+            // `Deref` leads to different types when a method goes on by it more than once, and an index to an element or, with a range, to a slice.
+            if self.nodes[i as usize].el == el && (!matches!(el, El::Over | El::Index) || self.nodes[i as usize].ty == ty) { return i; }
             i = self.nodes[i as usize].next;
         }
         self.node(par, el, ty, 0)

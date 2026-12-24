@@ -102,6 +102,24 @@ impl Fx<'_> {
             }
         }
     }
+    /// The token before the one at `q`, without the marks around what a macro was given.
+    #[cold]
+    pub(super) fn before(&self, q: u32) -> u32 { (1..q).rev().find(|q| self.g.tok(*q) & 63 != k::NTC).unwrap_or(q) }
+    /// The arguments around the cursor are not as many as there should be: told at what is called.
+    #[cold]
+    pub(super) fn miscounted(&self, msg: String) -> ! {
+        let mut inner = 0u32;
+        for q in (1..self.p).rev() {
+            match self.g.tok(q) & 63 {
+                k::RP | k::RB | k::RC | k::NTC => inner += 1,
+                k::LP if inner == 0 => fail(self.before(q), msg),
+                k::LP | k::LB | k::LC | k::NTO => inner = inner.saturating_sub(1),
+                63 | k::EOF => break,
+                _ => {}
+            }
+        }
+        self.err(msg)
+    }
     /// Neither a field nor a method is behind the `.` before the cursor.
     #[cold]
     pub(super) fn no_member(&self, ty: Ty) -> ! {
@@ -122,7 +140,6 @@ pub fn no_item(g: &G, q: u32) -> ! {
     let gated = |feature: &str, what: &str| if g.feature(feature) { format!("unsupported: {what}") } else { format!("{what} is experimental, see the feature `{feature}`") };
     fail(q, match () {
         _ if word(q, "async") && (is_fn(q + 1) || word(q + 1, "gen")) && g.edition_of(q) == "2015" => "`async fn` is not permitted in Rust 2015".to_string(),
-        _ if word(q, "gen") && is_fn(q + 1) || word(q, "async") && word(q + 1, "gen") => gated("gen_blocks", "a `gen fn`"),
         _ if word(q, "reuse") && matches!(g.tok(q + 1) & 63, k::IDENT | k::KW | k::PATH | k::LT) => gated("fn_delegation", "`reuse`, the delegation to another fn,"),
         _ if (q..q + 3).all(|q| g.tok(q) == k::MINUS) => gated("frontmatter", "a frontmatter"),
         _ => "expected item".to_string(),

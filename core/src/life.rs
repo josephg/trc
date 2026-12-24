@@ -212,9 +212,11 @@ impl W<'_> {
                         let mut i = c;
                         while i < e { match self.t(i) & 63 { k::LT => { i = g.skip_angles(i); continue; } k::LP | k::LB | k::LC => i += self.t(i) >> 6, k::KW if self.t(i) == kw(s::FOR) && n != self.names.len() && self.t(i + 1) == k::LT && self.t(i + 2) != k::GT => fail(i, "nested quantification of lifetimes"), _ => {} } i += 1; }
                     }
-                    let r = self.ranks.len();
+                    let (r, c) = (self.ranks.len(), self.cand.len());
                     self.ranks.extend_from_slice(&self.names[n..]);
                     self.scan(p, e, m);
+                    // Its own lifetimes are not those of the parameters.
+                    for i in (c..self.cand.len()).rev() { if self.names[n..].contains(&self.cand[i]) { self.cand.remove(i); } }
                     self.ranks.truncate(r);
                     self.names.truncate(n);
                     q = e; continue;

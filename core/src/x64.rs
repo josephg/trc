@@ -423,7 +423,16 @@ impl Emit for Cg<X64> {
         let mut m = self.saved; while m != 0 { let r = m.trailing_zeros(); m &= m - 1; self.push(r); }
         let f = self.adj();
         if self.over() { self.mov(5, RSP); }
-        if f != 0 { self.alu(5, KPTR, false, RSP, Src::I(f as i32)); }
+        // What is taken for the alignment comes on top.
+        let more = if self.over() { let al = 1 << (31 - self.aligns.leading_zeros()); if al < 4096 { 0 } else { al } } else { 0 };
+        if f + more < 4096 { if f != 0 { self.alu(5, KPTR, false, RSP, Src::I(f as i32)); } } else {
+            // Every page is touched on the way down, so that a large frame does not jump over the one that guards the end of the stack.
+            self.mov(B, RSP); self.alu(5, KPTR, false, B, Src::I(((f + more) & !4095) as i32));
+            // sub rsp, 4096; or qword [rsp], 0; cmp rsp, r11; jne back
+            self.e(0x1000_ec8148, 7); self.e(0x00_240c8348, 5); self.e(0xdc394c, 3); self.e(0xef75, 2);
+            if f & 4095 != 0 { self.alu(5, KPTR, false, RSP, Src::I((f & 4095) as i32)); }
+            if more != 0 { self.alu(0, KPTR, false, RSP, Src::I(more as i32)); }
+        }
         if self.over() { let al = 1 << (31 - self.aligns.leading_zeros()); self.alu(4, KPTR, false, RSP, Src::I(-al)); }
     }
     fn leave(&mut self) {

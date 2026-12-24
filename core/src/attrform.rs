@@ -101,6 +101,27 @@ pub(crate) fn is_tool(g: &G, n: u32, p: u32) -> bool {
     each_top(g, top, p, &mut |q, e| found |= matches!(word(g, q), "register_tool" | "register_attribute_tool") && (q + 2..e).any(|q| g.tok(q) == n));
     found
 }
+/// The module with its name at `at` hides a tool of that name from the attributes beside it.
+#[cold]
+pub(crate) fn hidden_tool(g: &G, at: u32) {
+    let tool = g.tok(at);
+    if g.feat(crate::mac::TOOL) && !matches!(g.name(tool >> 6), "rustfmt" | "clippy" | "diagnostic" | "miri" | "rust_analyzer") && !is_tool(g, tool, at) { return; }
+    let ends = |q: u32| matches!(g.tok(q) & 63, k::EOF | k::RP | k::RB | k::RC | k::NTC);
+    let opens = |q: u32| matches!(g.tok(q) & 63, k::LP | k::LB | k::LC | k::NTO);
+    // To the start of what the module is in ..
+    let (mut q, mut inner) = (at, 0u32);
+    while q > 1 && g.tok(q - 1) & 63 != k::EOF && (inner != 0 || !opens(q - 1)) {
+        q -= 1;
+        if ends(q) { inner += 1; } else if opens(q) { inner -= 1; }
+    }
+    // .. and through it.
+    while !ends(q) {
+        if g.tok(q) == k::HASH && g.tok(q + 1) & 63 == k::LB && g.tok(q + 2) == tool && g.tok(q + 3) == k::PATH {
+            fail(q + 2, format!("`{}` is a tool and a module here, so this attribute is ambiguous or cannot be found", g.name(tool >> 6)));
+        }
+        q += if opens(q) { g.tok(q) >> 6 } else { 0 } + 1;
+    }
+}
 /// Crate attributes that `cfg_attr` may not make.
 fn in_cfg(g: &G, p: u32, n: &str) { let mut q = g.mac.top.load(std::sync::atomic::Ordering::Relaxed); if !on_top(g, p) { return; } while q < p && g.tok(q) == k::HASH && g.tok(q + 1) == k::BANG { let e = q + 2 + (g.tok(q + 2) >> 6); if p < e { if g.tok(q + 3) == tok(k::IDENT, s::CFG_ATTR) { fail(p, format!("the `{n}` attribute is forbidden within a `cfg_attr` attribute")); } return; } q = e + 1; } }
 /// Has the item of the attribute at `p`, before or after it, another one for which `f`?
@@ -307,6 +328,11 @@ pub fn later(g: &G, lib: bool) {
     for (p, end) in l {
         match word(g, p) {
             "panic_handler" => { if let Some(f) = fn_behind(g, end).and_then(|q| fn_at(g, q)) { handler(g, p, end, f); if !lib && !g.real_core() { fail(p, "unsupported attribute `panic_handler` without `--std real`"); } if !lib && !g.feat(crate::mac::NOMAIN) { fail(0, "using `fn main` requires the standard library"); } } }
+            "thread_local" => {
+                let Some(c) = (g.base.consts as usize..g.consts.len()).filter(|i| g.consts[*i].tok > end).min_by_key(|i| g.consts[*i].tok) else { continue };
+                if g.exports.lock().unwrap().iter().any(|x| x.0 == c as u32 | OWN && x.1 == ALLOCATOR) { fail(p, "allocators cannot be `#[thread_local]`"); }
+                g.consts.at(c).tls = true;
+            }
             "rustc_must_implement_one_of" => one_of(g, p, end),
             "linkage" => {
                 let Some(c) = (g.base.consts as usize..g.consts.len()).map(|i| &g.consts[i]).filter(|c| c.tok > end).min_by_key(|c| c.tok) else { continue };

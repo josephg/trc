@@ -140,6 +140,8 @@ impl<'g> Fx<'g> {
     fn other(&mut self, tr: u32, lt: Ty) -> Ty {
         let (mut t, mut refs) = (lt, 0);
         while mods(t) != 0 && self.der(t).0 <= MUTREF { refs += 1; t = self.deref_ty(t).1; t = self.sh(t); }
+        // `str` compares with `String` and others too.
+        if t == t::STR { return NONE; }
         if t < t::NPRIM || mods(t) != 0 { return lt; }
         // Arrays compare their elements: `[String::new()] == [""]`.
         if let Lt::Array(e, n) = self.lk_any(t) {
@@ -321,7 +323,10 @@ impl<'g> Fx<'g> {
             if self.same(e.ty(), to) != 0 && self.unify(e.ty(), to) { break; }
         }
         if kd == MUTREF { if shared { self.err("cannot borrow data in a `&` reference as mutable"); } e = self.own(e); }
-        Some(E::new(w, self.addr_of(e)))
+        let v = self.addr_of(e);
+        // What is in a box is reached by a `&mut`; this says how it is used.
+        if self.incl { self.note_ref(v, kd, e.ty()); }
+        Some(E::new(w, v))
     }
     /// The pointer `e` as another one of the values in `m`, all pointers. If it cannot become what they are, they must become what it is: that happens
     /// on their way out, so their jumps go somewhere else from now on.

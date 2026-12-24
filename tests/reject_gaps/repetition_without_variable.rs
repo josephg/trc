@@ -1,8 +1,6 @@
 macro_rules! sums {
     ($($e:expr),*) => {
-        1 + $(
-            2 //~ ERROR
-        )*
+        1 + $(2)* //~ ERROR
     };
 }
 

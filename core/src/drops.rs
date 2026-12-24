@@ -132,7 +132,7 @@ impl Fx<'_> {
             Lt::Array(e, n) => n != 0 && self.nd(e),
             Lt::Tuple(s, n) => any(s, n),
             Lt::App(d, s, n) => { let t = self.intern_app(d, &Few::new(0, n, |i| t::PARAM0 + i)); match self.g.nd(t) { 0 => false, 1 => any(s, n) || self.g.nd_items(t, &mut vec![]), _ => true } }
-            Lt::Link(_) if t & LOCAL == 0 && matches!(self.g.tys[t as usize], Tk::Closure(..)) => if self.pclos.is_empty() { self.g.needs_drop(t) } else { let c = self.clo_of(t); c.caps.iter().any(|c| self.nd(*c)) || c.kind == CORO && c.lends != 0 && self.nd(self.lender(t, c.lends)) },
+            Lt::Link(_) if t & LOCAL == 0 && matches!(self.g.tys[t as usize], Tk::Closure(..)) => if self.pclos.is_empty() { self.g.needs_drop(t) } else { let c = self.clo_of(t); c.caps.iter().any(|c| self.nd(*c)) || c.kind >= CORO && c.lends != 0 && self.nd(self.lender(t, c.lends)) },
             _ => false,
         }
     }
@@ -632,7 +632,9 @@ impl Fx<'_> {
                 if x.sel.is_empty() { self.ev(op::MOVEP, x.src, tk); } else if !self.dead {
                     let l = self.label();
                     for &(s, k) in x.sel.iter().rev() { let k = self.imm(k as i64); let c = self.e2(op::EQ, t::USIZE, mk(LOC, s), k); self.br(false, c, l); }
-                    self.ev(op::MOVEP, x.src, tk);
+                    // Another alternative may move the same: only one of them does.
+                    let other = self.d.pend[from..i].iter().any(|y| y.src == x.src && y.sel != x.sel);
+                    self.ev(op::MOVEP, x.src, if other { NONE } else { tk });
                     self.bind(l);
                 }
             }
