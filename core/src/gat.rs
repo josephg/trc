@@ -164,6 +164,7 @@ impl Fx<'_> {
             self.p = end;
         }
         let x = g.atys[it as usize];
+        if self.p != at { longer_type(g, at, &x); }
         let (n, m) = if gt | x.np != 0 { self.generics(im.gt, gt, false) } else { (0, 0) };
         if m - n != x.np { fail(at - 1, format!("type `{}` has {} generic parameters but its trait declaration has {}", g.name(x.name), m - n, x.np)); }
         if (gt | x.gt) & GC != 0 && self.cpars(gt, self.module) != self.cpars(x.gt, g.traits[x.tr as usize].module) { fail(at - 1, format!("type `{}` has an incompatible generic parameter for its trait", g.name(x.name))); }
@@ -277,4 +278,73 @@ fn lent(g: &G, mut q: u32, to: u32, at: u32, end: u32, n: u32) -> Option<bool> {
         q = e;
     }
     Some(all)
+}
+/// The bounds of a list or a `where`, from `q` on, that are lifetimes: `on` gets the name before the `:`, as a token, and where the lifetime is.
+fn long_bounds(g: &G, mut q: u32, end: u32, on: &mut impl FnMut(u32, u32)) {
+    let mut who = 0;
+    while q < end {
+        let t = g.tok(q);
+        match t & 63 {
+            k::LC | k::SEMI | k::EOF | k::SHL => return,
+            k::LP | k::LB => q += t >> 6,
+            k::LT => { q = g.skip_angles(q); continue; }
+            _ if t == k::COMMA => who = 0,
+            k::IDENT | k::LIFE if g.tok(q + 1) == k::COLON && (matches!(g.tok(q - 1), k::COMMA | k::LT) || g.tok(q - 1) == kw(s::WHERE)) => who = t,
+            k::LIFE if who != 0 && matches!(g.tok(q - 1), k::COLON | k::PLUS) => on(who, q),
+            _ => {}
+        }
+        q += 1;
+    }
+}
+/// Where the text of an item from `q` on has a body or ends.
+fn head_end(g: &G, mut q: u32) -> u32 { while !matches!(g.tok(q) & 63, k::LC | k::SEMI | k::EOF) { q += if matches!(g.tok(q) & 63, k::LP | k::LB) { g.tok(q) >> 6 } else { 0 } + 1; } q }
+fn forever(g: &G, a: u32, b: u32) -> bool { (a..b).any(|q| g.tok(q) == tok(k::LIFE, s::STATIC)) }
+const STRICTER: &str = "impl has stricter requirements than trait";
+/// `f` of impl `im` must not ask for `F: 'static` if `tf` of the trait does not. Where that may follow from anything else there it is accepted.
+pub fn longer(g: &G, im: &TImpl, f: &Func, tf: &Func) {
+    let gt = f.gt & !GC;
+    let mut hits = vec![];
+    let mut on = |who: u32, q: u32| if who & 63 == k::IDENT && g.tok(q) >> 6 == s::STATIC { hits.push((who >> 6, q)); };
+    long_bounds(g, gt + 1, g.skip_angles(gt), &mut on);
+    let q = f.sig + (g.tok(f.sig) >> 6) + 1;
+    let end = head_end(g, q);
+    if let Some(q) = (q..end).find(|q| g.tok(*q) == kw(s::WHERE)) { long_bounds(g, q + 1, end, &mut on); }
+    if !hits.is_empty() { longer1(g, im, f, tf, &hits); }
+}
+#[cold]
+fn longer1(g: &G, im: &TImpl, f: &Func, tf: &Func, hits: &[(u32, u32)]) {
+    let from = if tf.gt != 0 { tf.gt & !GC } else { tf.sig };
+    let mut head = im.tok; while head > 0 && g.tok(head) != kw(s::IMPL) { head -= 1; }
+    if forever(g, from, head_end(g, tf.sig)) || forever(g, head, head_end(g, im.tok)) { return; }
+    // A bound on a trait that is `'static` itself, as `Any` is.
+    let (mut todo, mut seen): (Vec<u32>, Vec<u32>) = (g.bounds.slice(tf.b0 as usize, tf.nb as usize).iter().filter(|b| b.tr & BIND == 0).map(|b| b.tr).collect(), vec![]);
+    while let Some(tr) = todo.pop() {
+        if seen.contains(&tr) { continue; }
+        seen.push(tr);
+        let t = &g.traits[tr as usize];
+        if forever(g, t.tok, head_end(g, t.tok)) { return; }
+        todo.extend(g.bounds.slice(t.b0 as usize, t.ns as usize).iter().filter(|b| b.tr & BIND == 0).map(|b| b.tr));
+    }
+    let mut names = vec![];
+    g.generics(f.gt, |n, _| names.push(n));
+    for &(who, q) in hits {
+        let Some(i) = names.iter().position(|n| *n == who) else { continue };
+        let p = t::PARAM0 + tf.nig as u32 + i as u32;
+        // `W<F>` among the parameters may imply it.
+        let implied = g.tylist.slice(tf.params as usize, tf.nparams as usize).iter().chain([&tf.ret]).any(|t| { let mut t = *t; while mods(t) != 0 { t = g.deref(t).1; } t != p && g.swap(t, p, t::UNIT) != t });
+        if !implied { fail(q, STRICTER); }
+    }
+}
+/// The same for a type with the parameters at `at`, of `x` in the trait: also `'a: 'b`.
+#[cold]
+fn longer_type(g: &G, at: u32, x: &AType) {
+    let mut from = x.tok;
+    while g.tok(from) != tok(k::IDENT, x.name) { from -= 1; }
+    let told = |a: u32, b: u32| { let mut any = false; let mut on = |_: u32, _: u32| any = true; let e = if g.tok(a) == k::LT { g.skip_angles(a) } else { a }; if e != a { long_bounds(g, a + 1, e, &mut on); } if let Some(q) = (e..b).find(|q| g.tok(*q) == kw(s::WHERE)) { long_bounds(g, q + 1, b, &mut on); } any };
+    if told(from + 1, head_end(g, x.tok)) || !told(at, head_end(g, at)) { return; }
+    let (end, stop) = (g.skip_angles(at), head_end(g, at));
+    let own = |t: u32| (at..end).any(|q| g.tok(q) == t && matches!(g.tok(q - 1), k::LT | k::COMMA));
+    let mut on = |who: u32, q: u32| if own(who) && (g.tok(q) >> 6 == s::STATIC || own(g.tok(q)) && g.tok(q) != who) { fail(q, STRICTER); };
+    long_bounds(g, at + 1, end, &mut on);
+    if let Some(q) = (end..stop).find(|q| g.tok(*q) == kw(s::WHERE)) { long_bounds(g, q + 1, stop, &mut on); }
 }

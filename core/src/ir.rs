@@ -76,6 +76,7 @@ pub const FUSED: u16 = 1 << 14; // compare (or `ISVAR`) consumed by the branch r
 pub const HINT: u16 = FUSED - 1;
 pub const HARG: u16 = 1; // hints 1..=8: argument register; HLOC + n: local n
 pub const HLOC: u16 = 16;
+pub const WITHIN: u16 = 0x57a9; // of a NOP that only `ceval` looks at: `a` plus `b` elements of type `ty` must stay in the object
 
 #[derive(Clone, Copy)]
 #[repr(C)]
@@ -85,6 +86,7 @@ pub const MEM: u8 = 1; // must live in memory (aggregate or address taken)
 pub const HELD: u8 = 4; // was read, then used after a store or call
 pub const PAIR: u8 = 2; // the following local must be adjacent in memory
 pub const NAMED: u8 = 16; // in a constant: has a name, so it is gone when the constant has its value
+pub const BRIEF: u8 = 64; // in a constant: a temporary that nothing extends. It is gone then too if it has a cell in it or, with `NAMED`, in any case, unless it is of size 0
 pub const DFLAG: u8 = 8; // drop flag of a value of type `ty`: nothing at all if that needs no drop. `depth`: 1 or 2 if it starts as 0 or 1. Without a type it is there in any case
 pub const OWNED: u8 = 32; // the address of an argument, which is the callee's
 #[derive(Clone, Copy)]

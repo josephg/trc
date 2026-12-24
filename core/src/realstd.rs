@@ -270,10 +270,18 @@ fn weeded(d: &Path, target: &'static Target) -> bool {
 pub fn mended<'a>(on: impl Iterator<Item = &'a str>) -> bool {
     static TRIES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     let Some(from) = FROM.get() else { return false };
-    let ours: Vec<&str> = on.filter(|p| Path::new(p).parent().and_then(|d| d.file_name()?.to_str()).is_some_and(|d| d.starts_with(NAME)) && Path::new(p).file_name().and_then(|n| n.to_str()).is_some_and(is_image)).collect();
-    let Some(first) = ours.first() else { return false };
-    if TRIES.fetch_add(1, std::sync::atomic::Ordering::Relaxed) == 3 { return false; }
-    let d = Path::new(first).parent().unwrap();
+    let mut ours: Vec<String> = on.filter(|p| Path::new(p).parent().and_then(|d| d.file_name()?.to_str()).is_some_and(|d| d.starts_with(NAME)) && Path::new(p).file_name().and_then(|n| n.to_str()).is_some_and(is_image)).map(|p| p.into()).collect();
+    let Some(first) = ours.first().cloned() else { return false };
+    let tried = TRIES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    if tried == 3 { return false; }
+    let d = Path::new(&first).parent().unwrap();
+    // A library of the user's may stand on one that this program does not ask for, such as `proc_macro`. Where the library was made the images may have been in another place.
+    let lost = std::mem::take(&mut *crate::image::LOST.lock().unwrap());
+    ours.extend(MORE.iter().map(|c| format!("lib{}", c.0)).filter(|n| lost.iter().any(|p| Path::new(p).ends_with(n))).map(|n| d.join(n).to_string_lossy().into_owned()));
+    crate::image::DIRS.lock().unwrap().push(d.to_string_lossy().into_owned());
+    crate::image::forget();
+    // Mostly it is a crate of the user's that is damaged: then nobody has to wait for the lock, and one more try is enough.
+    if ours.iter().all(|p| crate::image::open(p, from.0).is_ok()) { return tried == 0; }
     crate::image::forget();
     { let Ok(_lock) = locked(d) else { return false }; weeded(d, from.0); }
     crate::image::forget();
@@ -322,7 +330,9 @@ fn one(exe: &Path, target: &'static Target, src: &Path, bare: bool, (name, editi
     let lib = src.join("library");
     let mut c = std::process::Command::new(exe);
     // As rustc has it; `panic=unwind` also for programs with `-C panic=abort`.
-    c.args(["--library", "--crate-type", "lib", "--crate-name", name, "--edition", edition, "--target", target.name, "-C", "debug-assertions=off"]).arg("--rust-src").arg(src);
+    // The same bytes each time, so that libraries of the user's fit on one that was made again. Not those of core, alloc and std: several threads make their code,
+    // and with one the first use of a compiler would take 2.2 s and not 1.1.
+    c.args(["--library", "--reproducible", "--crate-type", "lib", "--crate-name", name, "--edition", edition, "--target", target.name, "-C", "debug-assertions=off"]).arg("--rust-src").arg(src);
     if target.unwinds() { c.args(["-C", "panic=unwind"]); }
     if bare { c.arg("--no-checks"); }
     if src != own() { c.arg("--remap-path-prefix").arg(format!("{}={}/library", lib.display(), own().display())); }

@@ -54,6 +54,30 @@ pub fn items(g: &G, b: &Ir, dead: bool, out: &mut Vec<Item>) {
 #[cold]
 pub fn note(g: &G, b: &Ir) { let mut l = vec![]; items(g, b, true, &mut l); g.said.lock().unwrap().extend(l); }
 
+/// Does a branch of `b`, an instance of `raw`, the body of generic fn `f`, that is never taken call `f` for other types, and that again, without an end?
+#[cold]
+pub fn endless(g: &G, raw: &Kept, b: &Ir, f: u32) {
+    let next = |b: &Ir, out: &mut Vec<Ty>| {
+        let mut on = false;
+        for i in b.insts {
+            match i.op {
+                op::NOP if i.x == DEADB => on = true,
+                op::LABEL | op::JMP | op::RET | op::RETG | op::TRAP => on = false,
+                op::CALL | op::CALLG if on && i.a & GENF != 0 => { let c = b.gcalls[(i.a & !GENF) as usize]; if c.0 == f && c.2 == TUPLE { out.push(res(g, b.ltres, c.1)); } }
+                _ => {}
+            }
+        }
+    };
+    let (mut l, mut seen, mut n) = (vec![], HashSet::new(), 0);
+    next(b, &mut l);
+    while let Some(a) = l.pop() {
+        if !seen.insert(a) { continue; }
+        n += 1;
+        if n > g.limits().max(128) { fail(g.ftok(f), "reached the recursion limit while instantiating a generic function"); }
+        next(&raw.instance(g, a, &mut Own::default()), &mut l);
+    }
+}
+
 struct Walk { g: &'static G, fx: Option<crate::fx::Fx<'static>>, seen: HashSet<Item>, todo: Vec<Item>, objs: HashSet<u32>, errs: Vec<CompileError> }
 /// Evaluates every constant that is mentioned by what the program needs. The errors.
 #[cold]
