@@ -1548,7 +1548,8 @@ impl<'g> Fx<'g> {
         match self.lk(t) { Lt::Array(e, _) | Lt::Slice(e) | Lt::FnDef(_, e) | Lt::FnPtr(e, _) | Lt::Ptr(e) | Lt::Opq(_, e) | Lt::Dyn(_, e, _) => self.endless(e, depth + 1), Lt::Tuple(s, n) | Lt::App(_, s, n) => (0..n).any(|i| self.endless(self.telem(t, s, i), depth + 1)), _ => false }
     }
     /// Could both impls apply to one type?
-    pub fn conflict(&mut self, a: &TImpl, b: &TImpl) -> bool {
+    pub fn conflict(&mut self, a: &TImpl, b: &TImpl) -> bool { self.exact = true; let r = self.conflict1(a, b); self.exact = false; r }
+    fn conflict1(&mut self, a: &TImpl, b: &TImpl) -> bool {
         self.reset(); self.used = true; self.inbody = true; self.spec = true; self.coh = true; self.fuel = FUEL; self.p = a.tok;
         if self.g.aliased.load(std::sync::atomic::Ordering::Relaxed) { self.any_alias(); }
         let (x, y) = (self.fresh(a.np), self.fresh(b.np));

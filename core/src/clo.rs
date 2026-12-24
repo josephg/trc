@@ -288,10 +288,14 @@ impl Fx<'_> {
         match self.lk_any(t) { Lt::FnDef(..) => true, Lt::Link(_) => t & LOCAL == 0 && mods(t) == 0 && matches!(self.g.tys[t as usize], Tk::Closure(..)) && self.clo_of(t).caps.is_empty(), _ => false }
     }
     /// Makes a fn pointer of a fn item or a closure without captures.
-    pub(super) fn reify(&mut self, e: E) -> E {
+    pub(super) fn reify(&mut self, e: E) -> E { self.reify_as(e, true) }
+    /// `told`: nothing else says what type the pointer has, so it matters which lifetimes it binds.
+    fn reify_as(&mut self, e: E, told: bool) -> E {
+        let mut mark = 0;
         let (_, p, r) = self.callable(e.ty()).unwrap();
         let mut l = self.elems(p); l.push(r);
         if let Lt::FnDef(fi, _) = self.lk_any(e.ty()) {
+            if told { mark = self.sig_mark(fi); }
             let f = &self.g.fns[fi as usize];
             if f.intr != 0 && self.g.in_core(f.module) && !self.g.in_core(self.module) && (f.module == *self.g.intrm || f.intr == intr::TRANSMUTE) { self.err(format!("cannot make a fn pointer of the intrinsic `{}`", self.g.name(f.name))); }
             if self.g.feat(crate::mac::RUSTC) && self.g.forced.lock().unwrap().contains(&f.sig) { self.err("cannot coerce functions which must be inlined to function pointers"); }
@@ -299,7 +303,7 @@ impl Fx<'_> {
             let n = l.len() + self.g.fn_marks(f) - if f.feat && self.g.has_features(fi, self.cur) { 2 } else { 0 }; l.resize(n, t::CABI);
         }
         let l = self.tuple(&l);
-        E::new(self.mkfnptr(l, 0), S(self.raw(op::FNADDR, 0, t::USIZE, 0, self.sh(e.ty()))))
+        E::new(self.mkfnptr(l, mark), S(self.raw(op::FNADDR, 0, t::USIZE, 0, self.sh(e.ty()))))
     }
     /// Where values of different fn types may meet, as in the arms of an `if`: pointers from the first on.
     #[inline(never)]
@@ -326,7 +330,7 @@ impl Fx<'_> {
     #[cold]
     pub(super) fn coerce_fn(&mut self, e: E, w: Ty, f: Ty) -> E {
         if let Lt::FnPtr(a, _) = self.lk_any(w) {
-            let r = if self.is_code(f) { self.reify(e) } else { e };
+            let r = if self.is_code(f) { self.reify_as(e, false) } else { e };
             if let Lt::FnPtr(b, mark) = self.lk_any(r.ty()) {
                 // Safe ones go where unsafe ones may be.
                 let (a, mut b) = (self.elems(a), self.elems(b));

@@ -1,7 +1,7 @@
 //! `type_name`: types with the paths of their items, written like rustc does.
 use crate::glob::*;
 use crate::lex::k;
-use crate::fx::slots::{Life, RET};
+use crate::fx::slots::{Life, OWN, RET};
 
 impl G {
     /// The object with the name of `t`, and its length.
@@ -16,7 +16,7 @@ impl G {
         if is_ptr(t) {
             let (k, i) = self.deref(t);
             let bound = k <= MUTREF && life.next();
-            let object = life.is_bound() && self.is_dyn(i);
+            let object = mods(i) == 0 && matches!(self.tys[i as usize], Tk::Dyn(_, _, m) if self.mark_of(m).iter().any(|m| m.0 == OWN));
             let s = self.long(i, life);
             let s = if object { format!("({s} + '_)") } else { s };
             return format!("{}{}", [["", "&", "&mut ", "*const ", "*mut "], ["", "&'_ ", "&'_ mut ", "*const ", "*mut "]][bound as usize][k as usize], s);
@@ -35,7 +35,7 @@ impl G {
             Tk::Array(e, n) => format!("[{}; {}]", self.long(e, life), if n < LEN { n.to_string() } else { self.long(n & !LEN, life) }),
             Tk::Slice(e) => format!("[{}]", self.long(e, life)),
             Tk::Ptr(i) => self.long(i, life),
-            Tk::FnPtr(l, mark) => { let own = Life::new(self.mark_of(mark), 0); let (p, r, m) = self.ptr_sig(l); let p: Vec<String> = p.iter().enumerate().map(|(i, x)| { own.arg(i as u32); self.long(*x, &own) }).chain((m & 4 != 0).then(|| "...".into())).collect(); format!("{}{}fn({}){}", if m & 2 != 0 { "unsafe " } else { "" }, abi_text(m), p.join(", "), if r == t::UNIT { String::new() } else { format!(" -> {}", { own.arg(RET); self.long(r, &own) }) }) }
+            Tk::FnPtr(l, mark) => { let own = Life::new(self.mark_of(mark)); let (p, r, m) = self.ptr_sig(l); let p: Vec<String> = p.iter().enumerate().map(|(i, x)| { own.arg(i as u32); self.long(*x, &own) }).chain((m & 4 != 0).then(|| "...".into())).collect(); format!("{}{}fn({}){}", if m & 2 != 0 { "unsafe " } else { "" }, abi_text(m), p.join(", "), if r == t::UNIT { String::new() } else { format!(" -> {}", { own.arg(RET); self.long(r, &own) }) }) }
             Tk::FnDef(f, l) => self.fn_path(f, &self.tuple_of(l)),
             Tk::Closure(c, l) => {
                 let x = &self.clos[c as usize];
@@ -46,7 +46,7 @@ impl G {
                 p
             }
             Tk::Dyn(d, l, mark) => {
-                let own = Life::new(self.mark_of(mark), 1);
+                let own = Life::new(self.mark_of(mark));
                 let (tr, items, autos) = self.shape(d);
                 let l = self.tuple_of(l);
                 let mut p = vec![];

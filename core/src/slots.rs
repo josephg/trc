@@ -12,6 +12,8 @@ use super::*;
 
 /// The result, as the number of an argument.
 pub const RET: u32 = 255;
+/// The lifetime bound of an object, the same.
+pub const OWN: u32 = 254;
 /// The lifetime is free.
 const FREE: u32 = NONE;
 /// A type that binds lifetimes and is being read.
@@ -39,12 +41,12 @@ pub struct Slots { binders: Vec<Binder>, /** What `&'a dyn Tr` says of the objec
 #[derive(Default)]
 pub struct Life { marks: Vec<(u32, u32, u32)>, arg: std::cell::Cell<u32>, off: std::cell::Cell<u32> }
 impl Life {
-    pub fn new(marks: Vec<(u32, u32, u32)>, off: u32) -> Life { Life { marks, arg: Default::default(), off: off.into() } }
+    pub fn new(marks: Vec<(u32, u32, u32)>) -> Life { Life { marks, ..Default::default() } }
     pub fn at(&self) -> u32 { self.off.get() }
     pub fn to(&self, at: u32, n: u32) { self.off.set(at + n); }
     pub fn arg(&self, i: u32) { self.arg.set(i); self.off.set(0); }
     /// Is the next slot bound?
-    pub fn is_bound(&self) -> bool { self.marks.iter().any(|m| (m.0, m.1) == (self.arg.get(), self.off.get())) }
+    fn is_bound(&self) -> bool { self.marks.iter().any(|m| (m.0, m.1) == (self.arg.get(), self.off.get())) }
     pub fn next(&self) -> bool { let r = self.is_bound(); self.off.set(self.off.get() + 1); r }
 }
 
@@ -114,11 +116,10 @@ impl Fx<'_> {
     #[cold]
     #[inline(never)]
     pub(super) fn binder(&mut self, object: bool) {
-        // The lifetime bound of an object is its first slot.
         let first = if self.marking { self.slo.binders.last().unwrap().first } else { self.slo.binders.len() };
         let near = self.slo.near.take().filter(|_| self.marking && object);
-        self.slo.binders.push(Binder { off: object as u32, was: self.marking, first, ..Default::default() });
-        if let Some((k, i)) = near { let d = (self.slo.binders.len() - 1 - k) as u32; self.slo.binders.last_mut().unwrap().marks.push((0, 0, d << 16 | i)); }
+        self.slo.binders.push(Binder { was: self.marking, first, ..Default::default() });
+        if let Some((k, i)) = near { let d = (self.slo.binders.len() - 1 - k) as u32; self.slo.binders.last_mut().unwrap().marks.push((OWN, 0, d << 16 | i)); }
         self.marking = true;
     }
     /// It ends: its mark.
@@ -138,11 +139,11 @@ impl Fx<'_> {
     }
     /// The next argument, or the result, of a fn pointer or `Fn(..)` begins.
     #[cold]
-    pub(super) fn slot_arg(&mut self, i: u32) { let b = self.slo.binders.last_mut().unwrap(); (b.arg, b.off) = (i.min(RET), 0); }
+    pub(super) fn slot_arg(&mut self, i: u32) { let b = self.slo.binders.last_mut().unwrap(); (b.arg, b.off) = (i.min(RET - 2), 0); }
     #[cold]
     pub(super) fn slot_args(&mut self) { self.slo.binders.last_mut().unwrap().elides = ARGS; }
     #[cold]
-    pub(super) fn slot_out(&mut self) { self.slo.binders.last_mut().unwrap().elides = OUT; self.slot_arg(RET); }
+    pub(super) fn slot_out(&mut self) { self.slo.binders.last_mut().unwrap().elides = OUT; let b = self.slo.binders.last_mut().unwrap(); (b.arg, b.off) = (RET, 0); }
     #[cold]
     pub(super) fn slot_done(&mut self) { self.slo.binders.last_mut().unwrap().elides = 0; }
     /// What `name`, or one that is left out (`UNDERSCORE`), means: the binder and which of its lifetimes.
@@ -195,8 +196,8 @@ impl Fx<'_> {
         let r = self.bound_by(self.g.tok(self.p - 1) >> 6);
         let l = &mut self.slo.binders;
         let d = l.len() - 1;
-        l[d].marks.retain(|m| (m.0, m.1) != (0, 0));
-        if let Some((k, i)) = r { l[d].marks.push((0, 0, ((d - k) as u32) << 16 | i)); }
+        l[d].marks.retain(|m| m.0 != OWN);
+        if let Some((k, i)) = r { l[d].marks.push((OWN, 0, ((d - k) as u32) << 16 | i)); }
     }
     /// Lifetimes that a path leaves out, of a type or trait with the parameters `lt`.
     #[cold]
@@ -211,5 +212,63 @@ impl Fx<'_> {
         let b = self.slo.binders.last_mut().unwrap();
         if !plain { b.marks.truncate(at.1); }
         b.off = at.0 + n;
+    }
+    /// The mark of a pointer to fn `f`, where the text does not give a type for it: the lifetimes of its signature that its own `<..>` has, or that are left out.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn sig_mark(&self, f: u32) -> Ty {
+        let fun = &self.g.fns[f as usize];
+        if fun.sig == 0 || fun.derived() || fun.import != 0 || self.g.life_slots(self.g.intern_tuple(self.g.tylist.slice(fun.params as usize, fun.nparams as usize))) == 0 { return 0; }
+        guard(|| Fx::new(self.g).read_sig(fun)).unwrap_or(0)
+    }
+    fn read_sig(&mut self, fun: &Func) -> Ty {
+        let g = self.g;
+        (self.p, self.module, self.self_ty) = (fun.sig, fun.module, fun.self_ty);
+        let end = self.p + (self.t() >> 6);
+        // Those that stand for parameters would have to be made again.
+        if (self.p..end).any(|q| g.tok(q) == kw(s::IMPL)) { return 0; }
+        let tr = fun.of_trait().is_some();
+        if fun.igt | fun.gt != 0 || tr { self.generics(fun.igt, fun.gt, tr); }
+        if fun.igt | fun.gt | fun.tr != 0 { self.scope_item(fun.tr); (self.kb, self.pl) = ((fun.b0, fun.nb as u32), fun.gt); }
+        self.wh = fun.sig;
+        self.p += 1;
+        self.binder(false);
+        if fun.gt != 0 { self.bind_names(fun.gt & !GC); }
+        self.slot_args();
+        let (mut n, mut own) = (0, None);
+        while self.p < end {
+            if self.t() == k::HASH { self.param_attrs(end); continue; }
+            self.slot_arg(n);
+            let q = self.p;
+            if n == 0 && fun.has_self {
+                let amp = self.eat(k::AND);
+                let named = amp && self.t() & 63 == k::LIFE;
+                self.p += named as u32;
+                if amp { own = self.slot(if named { g.tok(self.p - 1) >> 6 } else { s::UNDERSCORE }); }
+                self.eat(kw(s::MUT));
+                if !self.eat(kw(s::SELF)) { return 0; }
+                if self.eat(k::COLON) { self.ty_unsized(); }
+            } else {
+                if !g.colon(self.p, end) { return 0; }
+                self.skip_to(k::COLON);
+                self.p += 1;
+                if self.t() == k::DOT2 { break; }
+                self.ty_unsized();
+            }
+            n += 1;
+            if !self.eat(k::COMMA) && self.p != end || self.p == q { return 0; }
+        }
+        self.p = end + 1;
+        let known = self.slo.binders.last().unwrap().n;
+        if self.t() == k::ARROW && !fun.asyn && !(end..fun.body.max(end)).any(|q| g.tok(q) == kw(s::IMPL)) {
+            self.p += 1;
+            self.slot_out();
+            // In a method it is the one of `&self`.
+            if let Some((_, i)) = own { self.slo.binders.last_mut().unwrap().inputs = vec![(i, 0)]; }
+            self.ty_unsized();
+        }
+        // A lifetime that is only in the result belongs to the fn, not to the pointer.
+        self.slo.binders.last_mut().unwrap().marks.retain(|m| m.2 < known || m.2 >> 16 != 0);
+        self.binder_end()
     }
 }
