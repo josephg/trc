@@ -1673,6 +1673,25 @@ fn copy_fields(g: &'static G, fx: &mut fx::Fx) {
         }
     }
 }
+/// Each lifetime of a type must occur in it.
+fn occur_lifetimes(g: &G) {
+    use lex::k;
+    for a in g.adts.slice(g.base.adts as usize, g.adts.len() - g.base.adts as usize) {
+        if a.lt == 0 || !g.mine(a.tok) { continue; }
+        let mut open = a.tok;
+        while !matches!(g.tok(open) & 63, k::LC | k::SEMI) && !(open == a.tok && g.tok(open) & 63 == k::LP) { open += 1; }
+        let end = if g.tok(open) & 63 == k::SEMI { open } else { open + (g.tok(open) >> 6) };
+        let mut head = true;
+        for q in a.lt + 1..g.skip_angles(a.lt) {
+            let t = g.tok(q);
+            // `T: Tr<'a>` with a field of type `T::Item`, and `T: Tr<Item = &'a u8>` with one of type `T`.
+            let told = || (open..end).any(|p| g.tok(p) == k::PATH) || (q + 1..open).any(|p| g.tok(p) == k::EQ);
+            let bound = || (q + 1..open).any(|p| g.tok(p) == t && !matches!(g.tok(p - 1), k::COLON | k::PLUS) && g.tok(p + 1) != k::COLON) && told();
+            if t & 63 == k::LIFE && head && !(open..end).any(|p| g.tok(p) == t || g.tok(p) & 63 == k::MACID) && !bound() { fail(q, format!("lifetime parameter `'{}` is never used", g.name(t >> 6))); }
+            head = t == k::COMMA || t & 63 == k::RB;
+        }
+    }
+}
 /// Each type parameter of a type must occur in it, and not only as an argument for one that does not.
 fn occur(g: &G) {
     let b = g.base.adts as usize;
@@ -1796,6 +1815,7 @@ fn impl_types(g: &'static G, fx: &mut fx::Fx, im: &Impl, id: usize) {
         if dk(x) != d::ATYPE { continue; }
         fx.p = di(x) as u32;
         let it = di(g.names.get(TROWN | ti.tr, n).ty) as u32;
+        fx.same_lifetimes(it);
         let plain = g.tok(fx.p) == lex::k::EQ && g.atys[it as usize].np == 0;
         if plain { fx.p += 1; } else { fx.gat_value(im, id as u32, it); }
         (fx.impls, fx.al) = (if fx.has_feat(mac::ITIAT) || inside() { fx::opaque::RET | fx::opaque::ALI } else { 0 }, fx::opaque::ALIAS + 1 + id as u32);
@@ -2230,7 +2250,7 @@ fn signatures(g: &'static G, threads: usize, lib: bool) {
     subt("impls");
     // A constant that one of these needs may need others.
     for i in g.base.adts as usize..g.adts.len() { placed(g.adts[i].tok, || ceval::fields(g, i as u32)); }
-    occur(g); finite(g);
+    occur_lifetimes(g); occur(g); finite(g);
     subt("fields");
     if der0 != g.timpls.len() { derived_bounds(g, der0); }
     for a in g.adts.slice(g.base.adts as usize, g.adts.len() - g.base.adts as usize) { if a.nvariants != 0 { discs(g, a); } }

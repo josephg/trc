@@ -241,7 +241,9 @@ pub fn attr(g: &G, p: u32, end: u32, r: &mut u32) {
         s::DERIVE if g.tok(p - 2) == k::BANG => fail(p, "`derive` attribute cannot be used at crate level"),
         s::DERIVE | s::DERIVE_CONST => { attr::placed(g, p, end, attr::ADTS); let mut q = p + 1; while q + 2 < end {
             q += 1;
-            if g.tok(q) == k::COMMA || *r & OFF != 0 { continue; }
+            if *r & OFF != 0 { continue; }
+            if g.tok(q) == k::COMMA { if q == p + 2 || g.tok(q - 1) == k::COMMA { fail(q, "expected identifier, found `,`"); } continue; }
+            if g.tok(q) & 63 == k::IDENT && g.tok(q - 1) & 63 == k::IDENT { fail(q, format!("expected one of `(`, `,`, `::`, or `=`, found `{}`", g.name(g.tok(q) >> 6))); }
             if g.tok(q) == k::PATH || g.tok(q + 1) == k::PATH {
                 const AT: [(&str, &str); 10] = [("marker", "ConstParamTy"), ("clone", "Clone"), ("marker", "Copy"), ("cmp", "PartialEq"), ("cmp", "Eq"), ("cmp", "PartialOrd"), ("cmp", "Ord"), ("hash", "Hash"), ("default", "Default"), ("fmt", "Debug")];
                 match attr::lib_path(g, q, end - 1) { Some((e, m)) if AT.iter().any(|x| x.1 == g.name(g.tok(e) >> 6) && (x.0 == m || m.starts_with("prelude::"))) => q = e, _ if *g.mac.procs => { *r |= PROC; while g.tok(q + 1) & 63 != k::COMMA && q + 2 < end { q += 1; } continue; } _ => { while g.tok(q) == k::PATH || g.tok(q + 1) == k::PATH { q += 1; } no_derive(g, q) } }

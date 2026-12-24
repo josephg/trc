@@ -1186,7 +1186,7 @@ impl<'g> X<'g> {
             // Only one that a macro has made: that must not hide anything.
             if h == 0 && !found.is_null() && self.module >= *g.root { let mut m = self.module; loop { twice(found, or(global(g.names.get(m, MACSYM | sym).ty), found)); if !g.modules[m as usize].block { break; } m = g.modules[m as usize].parent; } twice(found, or(global(self.around(sym)), found)); }
             if found.is_null() && !self.uses.is_empty() { found = global(self.by_use(sym)); }
-            if found.is_null() { found = global(g.lexical(self.module, MACSYM | sym, 0)); let near = !found.is_null(); if near && self.module >= *g.root { self.sure(sym, q); } if !near && *g.procmac { self.own_proc(q); } if found.is_null() && (*macs.uses || self.module < *g.root) { found = global(g.names.get(g.crate_of(self.module), EXT | MACSYM | sym).ty); } if found.is_null() { let p = g.prel_in(self.module); if p != 0 && p != NONE { found = global(g.lookup(p, MACSYM | sym, 0)); } } if found.is_null() && (q >= X0 || !g.name(sym).starts_with("__") || crate::inside()) { found = core(); } if !found.is_null() && !near && g.feat(BARE) && !self.in_bare(q) { found = std::ptr::null(); } }
+            if found.is_null() { found = global(g.lexical(self.module, MACSYM | sym, 0)); let near = !found.is_null(); if near && self.module >= *g.root { self.sure(sym, q); } if *g.procmac { self.own_proc(q); } if found.is_null() && (*macs.uses || self.module < *g.root) { found = global(g.names.get(g.crate_of(self.module), EXT | MACSYM | sym).ty); } if found.is_null() { let p = g.prel_in(self.module); if p != 0 && p != NONE { found = global(g.lookup(p, MACSYM | sym, 0)); } } if found.is_null() && (q >= X0 || !g.name(sym).starts_with("__") || crate::inside()) { found = core(); } if !found.is_null() && !near && g.feat(BARE) && !self.in_bare(q) { found = std::ptr::null(); } }
             // While items are collected, more may become known; and whether one made by a macro may be meant depends on where.
             if !found.is_null() { self.steady(unsafe { &*found }, q); }
             if self.scope.is_none() && !found.is_null() && unsafe { &*found }.depth == 0 { c.set((key, found)); }
@@ -1257,8 +1257,9 @@ impl<'g> X<'g> {
     #[inline(never)]
     fn own_proc(&self, q: u32) {
         let g = self.g;
-        let x = g.lexical(self.module, g.tok(q) >> 6, 1);
-        if dk(x) == d::FN && crate::collect::item_attr(g, g.fns[di(x)].sig - 1, "proc_macro").is_some() { fail(q, "can't use a procedural macro from the same crate that defines it"); }
+        let from = if g.tok(q - 1) == k::PATH { *g.root } else { self.module };
+        let x = g.lexical(from, g.tok(q) >> 6, 1);
+        if dk(x) == d::FN && crate::collect::fn_attr(g, di(x) as u32, "proc_macro").is_some() { fail(q, "can't use a procedural macro from the same crate that defines it"); }
     }
     /// A macro from a glob import must not hide another one.
     #[cold]

@@ -204,6 +204,8 @@ impl Fx<'_> {
         let ty = self.norm(e.ty(), false);
         if (p..self.p).any(|q| self.g.tok(q) & 63 == k::LIFE || self.g.tok(q) == kw(s::SELFTY)) { self.no_generics(p); }
         let int = ty & LOCAL != 0 && mods(ty) == 0 && matches!(self.lk(ty), Lt::IntVar);
+        // In the head of an impl nothing else looks at it.
+        if (one || p + 2 == self.p) && self.g.tok(p) == k::MINUS && ty & LOCAL == 0 && is_int(ty) && !is_signed(ty) { fail(p, format!("cannot apply unary operator `-` to type `{}`", self.tn(ty))); }
         if ty & LOCAL != 0 && !int { fail(p, "type annotations needed"); }
         if is_wide(ty) { self.chk.truncate(checks); return (ty, crate::ceval::anon128(self.g, p, self.module, (self.self_ty, self.own, self.owna), ty, one).0); }
         if !int && !self.plain(ty) { return if (ty == want || want == NONE && ty != t::UNIT) && self.as_tree(ty) { self.chk.truncate(checks); (ty, crate::ceval::anon_tree(self.g, p, self.module, (self.self_ty, self.own, self.owna), ty, one) as i128) } else { (t::UNIT, 0) }; }
@@ -236,6 +238,18 @@ impl Fx<'_> {
             self.const_num(of, true);
             self.p = end;
         }
+    }
+    /// The default of a constant parameter of type `of`, at the cursor, which is a literal or a name. Leaves the cursor at its last token.
+    #[cold]
+    pub(super) fn literal_default(&mut self, of: Ty) {
+        let (q, neg) = (self.p, self.eat(k::MINUS));
+        let of = self.sh(of);
+        let fits = match self.t() {
+            t if t == kw(s::TRUE) || t == kw(s::FALSE) => of == t::BOOL,
+            t => match t & 63 { k::INT | k::INTBIG => is_int(of), k::CHAR => of == t::CHAR, k::BYTE => of == t::U8, k::FLOAT | k::STR | k::BSTR => false, k::LP | k::LB => self.err("expressions must be enclosed in braces to be used as const generic arguments"), _ => return },
+        };
+        if !fits { fail(self.p, format!("mismatched types: expected `{}`", self.tn(of))); }
+        if neg && !is_signed(of) { fail(q, format!("cannot apply unary operator `-` to type `{}`", self.tn(of))); }
     }
     /// The constant from `p` on names a lifetime from outside, or a `Self` with one?
     #[cold]

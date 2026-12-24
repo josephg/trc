@@ -31,6 +31,8 @@ impl Fx<'_> {
         let alone = matches!(o, op::DIV | op::REM | op::SHL | op::SHR);
         if rk(b) != LOC && rk(a) != LOC && !alone { return; }
         let Some(y) = self.last_set(b) else { return };
+        // `x / 2` and `x << 3` are always right.
+        if alone && (1..8).contains(&y) { return; }
         let x = self.last_set(a);
         if x.is_none() && !alone { return; }
         let v = x.unwrap_or(1);
@@ -59,31 +61,37 @@ impl Fx<'_> {
         for i in self.odds.split_off(from) {
             let vars = [i.a, i.b].iter().filter(|r| rk(**r) == LOC && **r != NOREF).count() - (i.a == i.b && rk(i.b) == LOC) as usize;
             let sure = |r: Ref| r == NOREF || self.set_once(r, i.at as usize, CHAIN);
-            if sure(i.a) && sure(i.b) && !self.steered(i.at as usize) && told(self.g, i.q, vars) { self.sures.push((i.q, i.op, i.ty, i.x, i.y)); }
+            if sure(i.a) && sure(i.b) && !self.steered(i.at as usize) && told(self.g, i.q, vars, i.a == NOREF) { self.sures.push((i.q, i.op, i.ty, i.x, i.y)); }
         }
     }
     /// Does operand `r` of instruction `at` have the value for certain that `last_set` gave?
     fn set_once(&self, r: Ref, at: usize, left: usize) -> bool {
         if rk(r) != LOC { return true; }
-        if left == 0 || self.b.locals[ri(r)].flags & MEM != 0 || self.b.params.contains(&(ri(r) as u32)) { return false; }
+        left != 0 && self.b.locals[ri(r)].flags & MEM == 0 && self.setter(r, at).is_some_and(|def| self.set_once(self.b.insts[def].b, def, left - 1))
+    }
+    /// What sets variable `r` for its use in instruction `at`, if nothing else can. As in rustc: it is set once, or in the same block.
+    fn setter(&self, r: Ref, at: usize) -> Option<usize> {
+        if self.b.params.contains(&(ri(r) as u32)) { return None; }
         let sets = |i: &crate::ir::Inst| i.op == op::SET && i.a as usize == ri(r);
-        let Some(def) = self.b.insts[..at].iter().rposition(sets) else { return false };
-        // As in rustc: set once, or in the same block.
-        let near = || self.b.insts[def..at].iter().all(|i| matches!(i.op, op::SET | op::NOP | op::CAST));
-        (self.b.insts.iter().filter(|i| sets(i)).count() == 1 || near()) && self.set_once(self.b.insts[def].b, def, left - 1)
+        let def = self.b.insts[..at].iter().rposition(sets)?;
+        let near = || self.b.insts[def..at].iter().all(|i| matches!(i.op, op::SET | op::NOP | op::CAST | op::EQ..=op::GE | op::NOT));
+        (self.b.insts.iter().filter(|i| sets(i)).count() == 1 || near()).then_some(def)
     }
     /// Does a branch before `at` depend only on what may be known? Then rustc may see that nothing gets to `at`.
-    fn steered(&self, at: usize) -> bool { self.b.insts[..at].iter().any(|i| matches!(i.op, op::BRT | op::BRF) && self.from_consts(i.a, 8)) }
-    fn from_consts(&self, r: Ref, left: usize) -> bool {
+    fn steered(&self, at: usize) -> bool { (0..at).any(|p| matches!(self.b.insts[p].op, op::BRT | op::BRF) && self.from_consts(self.b.insts[p].a, p, 8)) }
+    /// May rustc know what `r` is in instruction `at`?
+    fn from_consts(&self, r: Ref, at: usize, left: usize) -> bool {
         if r == NOREF || left == 0 { return true; }
         match rk(r) {
-            IMM | BIG | ADDR => true,
-            LOC => !self.b.params.contains(&(ri(r) as u32)) && self.b.insts.iter().any(|i| i.op == op::SET && i.a as usize == ri(r) && rk(i.b) != LOC && self.from_consts(i.b, left - 1)),
+            IMM | BIG => true,
+            // Not what a call has put there or may have changed.
+            ADDR => !self.b.insts[..at].iter().any(|i| matches!(i.op, op::CALL | op::CALLG) && self.call_has(i, r)),
+            LOC => self.setter(r, at).is_some_and(|def| self.from_consts(self.b.insts[def].b, def, left - 1)),
             TMP => {
                 let i = &self.b.insts[ri(r)];
                 match i.op {
-                    op::MUL..=op::GE => self.from_consts(i.a, left - 1) && self.from_consts(i.b, left - 1),
-                    op::NEG | op::NOT | op::WNEG | op::CAST | op::LOAD | op::FIELD | op::PADD | op::ISVAR | op::DISC => self.from_consts(i.a, left - 1),
+                    op::MUL..=op::GE => self.from_consts(i.a, ri(r), left - 1) && self.from_consts(i.b, ri(r), left - 1),
+                    op::NEG | op::NOT | op::WNEG | op::CAST | op::LOAD | op::FIELD | op::PADD | op::ISVAR | op::DISC => self.from_consts(i.a, ri(r), left - 1),
                     op::CALL | op::CALLG => false,
                     _ => true,
                 }
@@ -91,10 +99,19 @@ impl Fx<'_> {
             _ => true,
         }
     }
+    /// Has call `i` the operand `r`, or does it write its result there?
+    fn call_has(&self, i: &crate::ir::Inst, r: Ref) -> bool {
+        let at = i.b as usize;
+        self.b.extra[at + 1..at + 2 + (self.b.extra[at] & crate::ir::NARGS) as usize].contains(&r)
+    }
 }
-/// The operation that ends at `z` is of `vars` variables. Is what they are set to written without a call, whose result rustc does not know?
-fn told(g: &G, z: u32, vars: usize) -> bool {
-    let from = if g.tok(z) & 63 == k::RB { crate::lint::open(g, z) } else { crate::lint::begins(g, z) };
+/// The operation that ends at `z` is of `vars` variables. Is it written without a call, whose result rustc does not know, and what
+/// they are set to as well? `right`: only the right operand matters.
+fn told(g: &G, z: u32, vars: usize, right: bool) -> bool {
+    let mut from = if g.tok(z) & 63 == k::RB { crate::lint::open(g, z) + 1 } else { crate::lint::begins(g, z) };
+    let divides = |q: &u32| matches!(g.tok(*q) & 63, k::SLASH | k::PCT | k::SHL | k::SHR | k::DIVEQ | k::REMEQ | k::SHLEQ | k::SHREQ);
+    if right { from = (from..z).rev().find(divides).map_or(from, |q| q + 1); }
+    if (from..z).any(|q| g.tok(q + 1) & 63 == k::LP && matches!(g.tok(q) & 63, k::IDENT | k::GT | k::BANG)) { return false; }
     let mut names: Vec<u32> = (from..=z).map(|q| g.tok(q)).filter(|t| t & 63 == k::IDENT).collect();
     names.sort_unstable();
     names.dedup();
@@ -123,7 +140,7 @@ fn calls(g: &G, mut q: u32) -> bool {
         match t & 63 {
             k::LP | k::LB | k::LC => {
                 let before = g.tok(q - 1);
-                if t & 63 == k::LP && matches!(before & 63, k::IDENT | k::GT | k::RP) || before == k::BANG && g.tok(q - 2) != crate::lex::tok(k::IDENT, s::CFG) { return true; }
+                if t & 63 == k::LP && matches!(before & 63, k::IDENT | k::GT | k::RP) || before == k::BANG && g.tok(q - 2) >> 6 != s::CFG { return true; }
                 depth += 1;
             }
             k::RP | k::RB | k::RC => { if depth == 0 { return false; } depth -= 1; }
