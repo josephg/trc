@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""asyncfuzz.py --cc COMPILER [-n COUNT] [-s SEED] [-j JOBS] [--tmp DIR] [--keep] [-v] [--drops] [--closures] [--macros] [--parts] [--unwind] [--edition E] [--target T]
+"""asyncfuzz.py --cc COMPILER [-n COUNT] [-s SEED] [-j JOBS] [--tmp DIR] [--keep] [-v] [--drops] [--closures] [--macros] [--parts] [--unwind] [--coroutines] [--edition E] [--target T]
 Random async fns and blocks: `.await` within operands, places and aggregates that are half done, in loops, conditions and patterns, borrows
 across it. Each program polls its future 0, 1, 2 .. times and drops it then, until it is ready. With --drops values say when they are dropped, with --closures there are
 `async` closures, called by reference and by value, that borrow, copy or use up what is around them. With --parts there are
 closures, `async` closures and blocks, with and without `move`, in each other, boxed and given away, that use only parts of a variable.
+With --coroutines each future is a `#[coroutine]` closure that is given a value with a `drop` whenever it goes on, and yields one.
 All are accepted by rustc, whose output is compared with that of COMPILER."""
-import argparse, os, random, sys
+import argparse, os, random, re, sys
 from concurrent.futures import ThreadPoolExecutor
 import dropfuzz
 
@@ -56,7 +57,7 @@ fn main() { let mut k = 0; loop {
 PRIM = ['i32', 'i32', 'i32', 'u8', 'u64', 'bool', 'u128', 'f64', 'f32']
 COPY = PRIM + ['&str', '[i32; 4]', '(u8, u64)', 'S', 'S', 'Option<i32>', 'Result<i32, u8>']
 FIELDS = {'S': [('a', 'i32'), ('b', 'u8'), ('c', 'u64'), ('d', '[i32; 4]'), ('e', '(u8, u64)')], '(u8, u64)': [('0', 'u8'), ('1', 'u64')], '[i32; 4]': None}
-DROPS = CLOS = MACROS = PARTS = False
+DROPS = CLOS = MACROS = PARTS = CORO = False
 # For --parts: a variable with parts in parts, in a box, and with a `drop`.
 NEST = """struct N { a: u8, i: (u16, S), b: Box<S>, p: P, q: (u8, P) }
 fn nest(n: i32) -> N { let s = |a: i32| S { a, b: 3, c: 1 << 33 | a as u64, d: [a, 7, 9, 1], e: (4, 1 << 34 | a as u64) }; N { a: 5, i: (6, s(n)), b: Box::new(s(n + 1)), p: P { a: D(n), n: 8, b: D(n + 2) }, q: (9, P { a: D(n + 3), n: 10, b: D(n + 4) }) } }
@@ -298,6 +299,46 @@ def unwinding(p):
     a = 'fn ch(c: u8) { unsafe { putchar(c as i32); } }'; assert p.count(a) == 1 and p.count('fn main() {') == 1
     p = p.replace(a, 'static mut EV: i32 = 0; fn ch(c: u8) { unsafe { putchar(c as i32); if EV > 0 && (c < 48 || c > 57) { EV -= 1; if EV == 0 { std::panic::resume_unwind(Box::new(c)); } } } }')
     return p.replace('fn main() {', 'fn main() { let mut n = 1; loop { unsafe { EV = n; } let r = std::panic::catch_unwind(run); let over = unsafe { let e = EV; EV = 0; e > 0 }; ch(if r.is_ok() { b\'+\' } else { b\'/\' }); ch(10); if over || r.is_ok() || n > 3000 { return; } n += 1 + n / 32; } }\nfn run() {')
+# For --coroutines: what stands for the futures.
+COHEAD = '''#![feature(coroutines, coroutine_trait, stmt_expr_attributes)]
+use std::{ops::{Coroutine, CoroutineState::*}, pin::Pin};
+macro_rules! aw { ($e:expr) => { match Co::co($e) { mut f => { let mut a = D(1); loop { match unsafe { Pin::new_unchecked(&mut f) }.resume(a) { Yielded(x) => a = yield x, Complete(r) => break r } } } } } }
+trait Co { type G: Coroutine<D, Yield = D, Return = Self::R>; type R; fn co(self) -> Self::G; }
+impl<G: Coroutine<D, Yield = D>> Co for G { type G = G; type R = G::Return; fn co(self) -> G { self } }
+impl<T> Co for I<T> { type G = Y<T>; type R = T; fn co(self) -> Y<T> { ch(b'i'); y(1, self.0) } }
+impl<T> Coroutine<D> for Y<T> { type Yield = D; type Return = T; fn resume(mut self: Pin<&mut Self>, a: D) -> std::ops::CoroutineState<D, T> { a.say(); if self.0 == 0 { ch(b'r'); return Complete(self.1.take().unwrap()); } self.0 -= 1; ch(b'p'); Yielded(D(self.0 as i32 + 100)) } }
+'''
+def opening(p, i):
+    """Where the operand of the `.await` at i begins."""
+    while True:
+        c = p[i - 1]
+        if c in ')]}':
+            depth = 0
+            while True:
+                i -= 1
+                depth += (p[i] in ')]}') - (p[i] in '([{')
+                if depth == 0: break
+            m = re.search(r'async (move )?$', p[:i])
+            if m and p[i] == '{': return m.start()
+        elif c.isalnum() or c in '_.:!': i -= 1
+        else: return i
+def coroutines(p):
+    """The same program with coroutines."""
+    names = p[p.index('extern "C"'):p.index('impl<T> Future for Y<T>')]
+    rest = p[p.index('trait V {'):]
+    p = COHEAD + names + p[p.index('fn y<T>('):p.index('struct I<T>(T);')] + 'struct I<T>(T);' + '\n' + rest
+    # `async` closures are another matter.
+    p = '\n'.join(l for l in p.split('\n') if 'AsyncFn' not in l and 'fn plain<' not in l)
+    while '.await' in p:
+        i = p.index('.await'); b = opening(p, i); p = p[:b] + 'aw!(' + p[b:i] + ')' + p[i + 6:]
+    p = re.sub(r'async fn (\w+)([^{]*?) -> ([^{]*?) \{', r'fn \1\2 -> impl Coroutine<D, Yield = D, Return = \3> { #[coroutine] static move |given: D| { given.say(); ', p)
+    # Each of these fns ends its line.
+    p = '\n'.join(l + ' }' if '#[coroutine] static move |given: D| { given.say(); ' in l and l.startswith('fn ') else l for l in p.split('\n'))
+    p = re.sub(r'async (move )?\{', lambda m: f'#[coroutine] static {m.group(1) or ""}|_: D| {{', p)
+    p = p.replace('<F: Future>', '<F: Coroutine<D, Yield = D>>').replace('F::Output', 'F::Return')
+    p = re.sub(r'(impl|dyn) Future<Output = T>', r'\1 Coroutine<D, Yield = D, Return = T>', p)
+    p = p.replace('let mut cx = Context::from_waker(Waker::noop()); ', '').replace('if let Poll::Ready(x) = f.as_mut().poll(&mut cx) {', 'if let Complete(x) = f.as_mut().resume(D(2)) {')
+    return p
 def program(seed):
     g = Gen(random.Random(seed)); out = HEAD + dropfuzz.ALLOC
     fns = []
@@ -306,7 +347,8 @@ def program(seed):
         out += g.fn(f'f{i}', t, a, 2); g.fns.append((f'f{i}', t, ['i32'] + a))
     if PARTS: out += NEST
     if MACROS: out = out.replace('fn main() { ', 'fn main() { dbg!(1); ')
-    return out.replace('&str, ', "&'static str, ").replace(': &str', ": &'static str").replace('-> &str', "-> &'static str") + g.fn('test', 'u64', [], 3)
+    turn = coroutines if CORO else lambda p: p
+    return turn(out.replace('&str, ', "&'static str, ").replace(': &str', ": &'static str").replace('-> &str', "-> &'static str") + g.fn('test', 'u64', [], 3))
 if __name__ == '__main__':
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--cc', required=True); p.add_argument('-n', type=int, default=100); p.add_argument('-s', type=int, default=0); p.add_argument('-j', type=int, default=3)
@@ -314,8 +356,11 @@ if __name__ == '__main__':
     p.add_argument('--macros', action='store_true', help='with `assert_eq!`, `format!`, `dbg!` and others around `.await`')
     p.add_argument('--parts', action='store_true', help='with closures and blocks that use parts of a variable')
     p.add_argument('--unwind', action='store_true', help='with a panic in every place in turn, which is caught')
+    p.add_argument('--coroutines', action='store_true', help='with coroutines in place of futures, for the real std and edition 2024')
     p.add_argument('--edition', default='2021'); p.add_argument('--target', default='', help='for rustc and COMPILER; default: the host')
-    a = p.parse_args(); dropfuzz.setup(a); DROPS = a.drops; CLOS = a.closures; MACROS = a.macros; PARTS = a.parts; dropfuzz.program = program; dropfuzz.UNWIND = a.unwind; dropfuzz.EVENT = unwinding if a.unwind else None; os.makedirs(a.tmp, exist_ok=True); a.cc = os.path.abspath(a.cc)
+    a = p.parse_args()
+    if a.coroutines: a.edition, a.real = '2024', ['--std', 'real']; os.environ['RUSTC_BOOTSTRAP'] = '1'
+    dropfuzz.setup(a); DROPS = a.drops; CLOS = a.closures; MACROS = a.macros; PARTS = a.parts; CORO = a.coroutines; dropfuzz.program = program; dropfuzz.UNWIND = a.unwind; dropfuzz.EVENT = unwinding if a.unwind else None; os.makedirs(a.tmp, exist_ok=True); a.cc = os.path.abspath(a.cc)
     count = {}
     with ThreadPoolExecutor(a.j) as ex:
         for seed, (k, msg) in ex.map(lambda s: dropfuzz.one(a, s), range(a.s, a.s + a.n)):

@@ -274,7 +274,7 @@ impl Scan<'_> {
     /// Is `pub` before the item whose keyword is at `q`?
     fn visible(&self, mut q: u32) -> bool {
         let g = self.g;
-        while matches!(g.tok(q - 1) & 63, k::STR) || g.tok(q - 1) & 63 == k::KW && matches!(g.tok(q - 1) >> 6, s::UNSAFE | s::CONST | s::ASYNC | s::EXTERN) { q -= 1; }
+        while matches!(g.tok(q - 1) & 63, k::STR) || g.tok(q - 1) & 63 == k::KW && matches!(g.tok(q - 1) >> 6, s::UNSAFE | s::CONST | s::ASYNC | s::EXTERN) || g.tok(q - 1) == crate::lex::GENI { q -= 1; }
         g.tok(q - 1) == kw(s::PUB)
     }
     /// The end of the item at `q`, whose body is read as `what`.

@@ -279,6 +279,9 @@ impl<'g> Collect<'g> {
     fn t(&self) -> u32 { self.g.tok(self.p) }
     #[inline]
     fn eat(&mut self, t: u32) -> bool { let r = self.t() == t; self.p += r as u32; r }
+    /// Moves over the `gen` of a fn.
+    #[inline]
+    fn gen_(&mut self) -> bool { let r = self.t() == GENI && self.g.gen_fn(self.p); if r { self.g.needs(self.p, GENB); self.p += 1; } r }
     /// Is there an `async` behind the visibility at `q`?
     #[cold]
     fn asyn(&self, q: u32) -> bool { (q..q + 9).map(|q| self.g.tok(q)).take_while(|t| !matches!(t & 63, k::LC | k::SEMI | k::EOF) && *t != kw(s::FN)).any(|t| t == kw(s::ASYNC)) }
@@ -368,13 +371,14 @@ impl<'g> Collect<'g> {
         let uni = t == UNI && g.tok(self.p + 1) & 63 == k::IDENT;
         if uni { t = kw(s::STRUCT); }
         if t & 63 == k::IDENT && crate::cfg::default_item(g, self.p) { fail(self.p, "an item cannot be `default`"); }
+        if t == GENI && g.gen_fn(self.p) { g.needs(self.p, GENB); self.p += 1; t = self.t(); }
         if t & 63 != k::KW { if self.p == start && at_mac(g, self.p) { return self.mac(flags, true, &mut |c, e| c.items(e)); } fail(self.p, "expected item"); }
         if g.tok(start) == kw(s::PUB) && t == kw(s::IMPL) { fail(start, NOVIS); }
         if flags & DERIVED != 0 && t != kw(s::STRUCT) && t != kw(s::ENUM) { fail(start, NODERIVE); }
         // `const fn` and the like: the same without the `const`.
         let konst = self.g.const_fn(self.p);
         if konst { self.p += 1; t = self.t(); }
-        if t == kw(s::ASYNC) { self.p += 1; t = self.t(); if !matches!(t >> 6, s::FN | s::UNSAFE | s::EXTERN) { fail(self.p, "expected `fn`"); } }
+        if t == kw(s::ASYNC) { self.p += 1; self.gen_(); t = self.t(); if !matches!(t >> 6, s::FN | s::UNSAFE | s::EXTERN) { fail(self.p, "expected `fn`"); } }
         self.p += 1;
         let at = self.p;
         if flags & attr::REPR != 0 && !matches!(t >> 6, s::STRUCT | s::ENUM) { fail(first, "attribute `repr` can only be used on structs, enums and unions"); }
@@ -698,6 +702,7 @@ impl<'g> Collect<'g> {
             let konst = self.g.const_fn(self.p);
             if konst { if tr { fail(self.p, NOCONST); } if ctr { fail(self.p, "redundant `const` fn marker in const impl"); } self.p += 1; }
             if self.t() == kw(s::ASYNC) && self.g.item_at(self.p) { if ctr { fail(self.p, "async functions are not allowed in `const` impls"); } self.p += 1; }
+            self.gen_();
             let x = if self.eat(kw(s::FN)) { self.func(0) }
                 else if self.eat(kw(s::TYPE)) { let n = self.ident(); let q = self.p; if self.t() == k::LT { self.p = self.g.skip_angles(q); } self.to_eq(); self.want(k::EQ, "`=`"); self.skip_to_semi(); self.heads(q); (n, mkdef(d::ATYPE, q)) }
                 else if self.eat(kw(s::CONST)) { self.konst(0) }
@@ -729,6 +734,7 @@ impl<'g> Collect<'g> {
             }
             if self.g.const_fn(self.p) { fail(self.p, NOCONST); }
             if self.t() == kw(s::ASYNC) && self.g.item_at(self.p) { self.p += 1; }
+            self.gen_();
             if self.eat(kw(s::TYPE)) {
                 nm = self.ident(); let (gt, np) = self.skip_generics(); x = mkdef(d::ATYPE, self.o.atys.len() as u32); self.o.atys.push(AType { name: nm, tr: id, tok: self.p, b0: 0, nb: 0, hid: 0, gt, np, w0: 0, nw: 0, rlx: false, sized: false, al: 0 });
                 if !matches!(self.t(), k::COLON | k::SEMI) && self.t() != kw(s::WHERE) { fail(self.p, "expected `:` or `;`"); }

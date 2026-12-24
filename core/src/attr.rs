@@ -79,7 +79,7 @@ const RUSTC_IGNORED: &[&str] = &["allow_const_fn_unstable", "allow_incoherent_im
     "no_implicit_autorefs", "no_implicit_bounds", "no_mir_inline", "no_writable", "non_const_trait_method", "nonnull_optimization_guaranteed", "nounwind", "on_unimplemented", "preserve_ub_checks", "promotable", "pub_transparent", "should_not_be_called_on_const_items",
     "scalable_vector", "show_spans", "simd_monomorphize_lane_limit", "trivial_field_reads"];
 /// Others that rustc has, but for most of its own (`rustc_..`).
-const KNOWN: &[&str] = &["alloc_error_handler", "cfg_accessible", "cfi_encoding", "coroutine", "custom_mir", "derive_const", "ffi_const", "ffi_pure", "instruction_set", "patchable_function_entry", "lang", "link_ordinal", 
+const KNOWN: &[&str] = &["alloc_error_handler", "cfg_accessible", "cfi_encoding", "custom_mir", "derive_const", "ffi_const", "ffi_pure", "instruction_set", "patchable_function_entry", "lang", "link_ordinal", 
     "loop_match", "const_continue", "needs_allocator", "needs_panic_runtime", "no_core", "panic_runtime", "pin_v2", "prelude_import", "proc_macro",
     "proc_macro_attribute", "proc_macro_derive", "profiler_runtime", "reexport_test_harness_main", "register_tool", "register_attribute_tool", "register_lint_tool", "test_runner", "compiler_builtins"];
 /// Features that change what a program means without another syntax. All others are accepted: where they matter, what they allow is an error.
@@ -227,6 +227,12 @@ pub fn other(g: &G, p: u32, end: u32, r: &mut u32) {
             naked(g, end, p);
         }
         "compiler_builtins" if lib => {}
+        "coroutine" => {
+            g.needs(p, crate::mac::COROF);
+            let mut q = end + 1;
+            while g.tok(q) == k::HASH && g.tok(q + 1) & 63 == k::LB { q += 2 + (g.tok(q + 1) >> 6); }
+            if !matches!(g.tok(q), t if t == k::OR || t == k::OROR || t == kw(s::MOVE) || t == kw(s::STATIC) || t == kw(s::ASYNC)) { placed(g, p, end, 0); refuse(g, end, p, "the `coroutine` attribute can only be used on closures"); }
+        }
         "define_opaque" => {
             if g.tok(p + 1) & 63 != k::LP || p + 2 + (g.tok(p + 1) >> 6) != end { malformed(g, p, end); }
             g.needs(p, crate::mac::TAIT);
@@ -388,7 +394,7 @@ pub fn place(g: &G, p: u32, end: u32) -> u32 {
             s::EXTERN if n == kw(s::CRATE) => 12,
             s::EXTERN if n & 63 == k::LC || n & 63 == k::STR && g.tok(q + 2) & 63 == k::LC => 13,
             s::EXTERN => { q += 1 + (n & 63 == k::STR) as u32; continue; }
-            s::CONST | s::UNSAFE | s::ASYNC if n & 63 == k::KW => { q += 1; continue; }
+            s::CONST | s::UNSAFE | s::ASYNC if n & 63 == k::KW || n == crate::lex::GENI => { q += 1; continue; }
             _ => 32
         };
     }

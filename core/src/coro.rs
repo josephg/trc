@@ -6,6 +6,8 @@ use super::*;
 /// States: not begun, 1: done, a panic went through it, and from here on at the `.await`s.
 pub const PANICKED: u32 = 2;
 const BEGUN: u32 = 3;
+/// See `Fx::ready`.
+pub(super) const DONE: u8 = 0; const GIVE: u8 = 1; const WAIT: u8 = 2; const STOP: u8 = 3;
 /// Calls `f` with each operand of instruction `x` that is a `Ref`, also those in `extra`.
 fn operands(x: &mut Inst, extra: &mut [u32], f: &mut dyn FnMut(&mut Ref)) {
     match x.op {
@@ -86,32 +88,34 @@ impl Fx<'_> {
     /// `async [move] { .. }`; the cursor is after `async`.
     #[cold]
     #[inline(never)]
-    pub(super) fn async_block(&mut self, dst: Dst) -> E {
+    pub(super) fn async_block(&mut self, kind: u8, dst: Dst) -> E {
         let tk = self.p - 1;
+        if kind != CORO { self.g.needs(tk, crate::mac::GENB); }
         let mv = self.eat(kw(s::MOVE));
         if self.kctx && !self.g.in_core(self.module) { fail(tk, "`async` blocks are not allowed in constant functions"); }
         if self.t() & 63 != k::LC { self.err("expected `{`"); }
         let out = self.newvar(false);
-        self.coroutine(tk, mv, out, dst, None, |_| (), |_, _| ())
+        self.coroutine(Flow { kind, yt: out, rt: NONE }, tk, mv, if kind == CORO { out } else { t::UNIT }, dst, None, |_| (), |_, _| ())
     }
     /// A block, to which `f` moves the cursor, as a future of `out`. What `pre` computes is computed again each time it goes on.
     /// `asy`: the body of an `async` closure, whose variables begin there. With `mv` it takes from the closure only what it uses up.
-    pub(super) fn coroutine<T>(&mut self, tk: u32, mv: bool, out: Ty, dst: Dst, asy: Option<u32>, pre: impl FnOnce(&mut Self) -> T, f: impl FnOnce(&mut Self, T)) -> E {
-        if self.lang(La::FUTURE) == 0 { fail(tk, "unsupported: async without the traits of core"); }
+    pub(super) fn coroutine<T>(&mut self, Flow { kind, yt, rt }: Flow, tk: u32, mv: bool, out: Ty, dst: Dst, asy: Option<u32>, pre: impl FnOnce(&mut Self) -> T, f: impl FnOnce(&mut Self, T)) -> E {
+        if self.lang(G::flow_tr(kind)) == 0 { fail(tk, if kind == CORO { "unsupported: async without the traits of core" } else { "unsupported: coroutines without `--std real`" }); }
         let pin = self.g.adts[self.lang(La::PIN) as usize].ty;
-        let me = { let t = self.ptr_to(t::UNIT, MUTREF); self.apply(tk, pin, &[t]) };
-        let cx = self.context(tk);
-        let poll = self.g.adts[self.lang(La::POLL) as usize].ty;
-        let ret = self.apply(tk, poll, &[out]);
-        let old = std::mem::replace(&mut self.coro, Coro { tk, out, cx: NOREF, env: 0, end: 0, held: vec![], ends: vec![], own: vec![], asy: asy.is_some(), base: asy.unwrap_or(0) });
+        let me = { let t = self.ptr_to(t::UNIT, MUTREF); if kind == GENR { t } else { self.apply(tk, pin, &[t]) } };
+        let mut tys = vec![me];
+        if kind != GENR { tys.push(if kind < COR { self.context(tk) } else { rt }); }
+        let ret = self.flow_ret(kind, yt, out);
+        let old = std::mem::replace(&mut self.coro, Coro { tk, out, cx: NOREF, env: 0, end: 0, held: vec![], ends: vec![], own: vec![], asy: asy.is_some(), base: asy.unwrap_or(0), kind, yt, rt, arg: None, none: 0, wide: false });
         self.is_coro = true;
-        let e = self.closure_with(tk, mv, &[me, cx], ret, dst, |s, vals| {
+        let e = self.closure_with(tk, mv, &tys, ret, dst, |s, vals| {
             // The first parameter, `Pin<&mut Self>`, says where the captures are.
-            let (p, o) = s.place(E::new(me, vals[0]));
-            let (_, p, o) = s.fplace(me, p, o, s.g.adts[s.lang(La::PIN) as usize].fields);
-            let r = s.load(t::USIZE, p, o);
+            let (p, o) = if kind == GENR { (NOREF, 0) } else { s.place(E::new(me, vals[0])) };
+            let r = if kind == GENR { let V::Var(l) = vals[0] else { unreachable!() }; mk(LOC, l) } else { let (_, p, o) = s.fplace(me, p, o, s.g.adts[s.lang(La::PIN) as usize].fields); s.load(t::USIZE, p, o) };
             s.u(r); s.raw(op::SET, 0, 0, 0, r); s.use_local(0);
-            let Var(c) = vals[1] else { unreachable!() };
+            // Who drops it gives no context; the others look at a bit of the state, see `states`.
+            let c = if kind == CORO || kind == AGEN { let Var(c) = vals[1] else { unreachable!() }; c } else { let l = s.newlocal(t::USIZE, 0); let one = s.imm(1); s.raw(op::SET, 0, 0, l, one); s.use_local(l as usize); l };
+            s.coro.arg = vals.get(1).copied();
             // The place for the result is one for `Poll`.
             (s.ret, s.rdst) = (out, ND);
             let x = pre(s);
@@ -120,8 +124,11 @@ impl Fx<'_> {
             if asy.is_some() && mv { s.lent_call(FBEGIN); }
             f(s, x);
             s.coro.end = s.p + (s.t() >> 6);
-            let e = if asy.is_none() { s.block(out, ND) } else { s.coro.end = s.expr_end(); s.d.tail = s.due() as u32; s.term(NONE); s.expr(out, ND) };
+            let ends = kind == GENR || kind == AGEN;
+            if ends { s.coro.none = s.label(); s.b.labels[s.coro.none as usize].refs = 1; }
+            let e = if asy.is_none() && kind < COR { s.block(out, ND) } else { s.coro.end = s.expr_end(); s.d.tail = s.due() as u32; s.term(NONE); s.expr(out, ND) };
             if !s.dead { s.ret_(e); } else { s.coerce(e, out); }
+            if ends { let l = s.coro.none; s.bind(l); let div = s.div; s.unowing(|s| s.ready(STOP, None)); (s.dead, s.div) = (true, div); }
             Self::never()
         });
         self.coro = old;
@@ -129,18 +136,35 @@ impl Fx<'_> {
     }
     /// `&mut Context<'_>`.
     fn context(&mut self, tk: u32) -> Ty { let t = self.g.adts[self.lang(La::CONTEXT) as usize].ty; let t = self.apply(tk, t, &[]); self.ptr_to(t, MUTREF) }
-    /// `Poll::Ready(e)` or, without `e`, `Poll::Pending` as the result of this body.
+    /// What a call that lets it go on returns.
+    fn flow_ret(&mut self, kind: u8, yt: Ty, out: Ty) -> Ty {
+        let (la, l) = match kind { CORO => (La::POLL, vec![out]), GENR => (La::OPTION, vec![yt]), AGEN => (La::POLL, vec![self.flow_ret(GENR, yt, out)]), _ => (La::COSTATE, vec![yt, out]) };
+        let t = self.g.adts[self.lang(la) as usize].ty;
+        self.apply(self.p, t, &l)
+    }
+    /// Variant `k` of `la`, an enum of type `ty`, with `e` in it.
+    fn made(&mut self, la: La, k: u32, ty: Ty, e: Option<E>) -> E {
+        let v0 = self.g.adts[self.lang(la) as usize].variants + k;
+        let (d, v) = self.aggdst(ty, ND);
+        if let Some(e) = e { let (_, p, o) = self.fplace(ty, d.p, d.off, self.g.variants[v0 as usize].fields); self.put(Dst { p, off: o }, e); }
+        self.tag(mkdef(d::VARIANT, v0), d, ty);
+        E::new(ty, v)
+    }
+    /// The body returns because it is done, with `e` as its value, because it gives (`GIVE`) `e`, or because it waits or is dropped.
     #[cold]
     #[inline(never)]
-    pub(super) fn ready(&mut self, e: Option<E>) {
-        let out = self.coro.out;
-        let ai = self.lang(La::POLL);
-        let a = self.g.adts[ai as usize];
-        let pt = self.apply(self.p, a.ty, &[out]);
-        let e = e.map(|e| self.coerce(e, out));
-        let (d, v) = self.aggdst(pt, ND);
-        if let Some(e) = e { let (_, p, o) = self.fplace(pt, d.p, d.off, self.g.variants[a.variants as usize].fields); self.put(Dst { p, off: o }, e); self.tag(mkdef(d::VARIANT, a.variants), d, pt); }
-        else { self.tag(mkdef(d::VARIANT, a.variants + 1), d, pt); }
+    pub(super) fn ready(&mut self, how: u8, e: Option<E>) {
+        let (kind, yt, out) = (self.coro.kind, self.coro.yt, self.coro.out);
+        let pt = self.flow_ret(kind, yt, out);
+        let e = e.map(|e| self.coerce(e, if how == GIVE { yt } else { out }));
+        let r = match kind {
+            CORO => self.made(La::POLL, (how != DONE) as u32, pt, e),
+            GENR => self.made(La::OPTION, (how == GIVE) as u32, pt, e.filter(|_| how == GIVE)),
+            AGEN if how == WAIT => self.made(La::POLL, 1, pt, None),
+            AGEN => { let t = self.flow_ret(GENR, yt, out); let e = self.made(La::OPTION, (how == GIVE) as u32, t, e.filter(|_| how == GIVE)); self.made(La::POLL, 0, pt, Some(e)) }
+            _ => self.made(La::COSTATE, (how != GIVE) as u32, pt, e),
+        };
+        let v = r.v();
         let ret = std::mem::replace(&mut self.ret, pt);
         self.clo_ret(E::new(pt, v));
         self.ret = ret;
@@ -150,7 +174,7 @@ impl Fx<'_> {
     #[inline(never)]
     pub(super) fn suspend(&mut self, e: E) -> E {
         let tk = self.p - 1;
-        if self.coro.out == NONE { fail(tk, "`await` is only allowed inside `async` functions and blocks"); }
+        if self.coro.out == NONE || !matches!(self.coro.kind, CORO | AGEN) { fail(tk, "`await` is only allowed inside `async` functions and blocks"); }
         // The arguments of the calls here are no operands of the expression around.
         let term = std::mem::take(&mut self.d.term);
         self.learn(e.ty());
@@ -176,7 +200,7 @@ impl Fx<'_> {
                 let c = self.e2(op::EQ, t::USIZE, cx, z);
                 self.br(false, c, again);
                 let div = self.div;
-                self.ready(None);
+                self.ready(WAIT, None);
                 self.div = div;
             } else { self.lref(again); }
             self.bind(again);
@@ -200,7 +224,7 @@ impl Fx<'_> {
         let c = self.has(r.ty(), p, o, a.variants);
         self.br(true, c, done);
         let div = self.div;
-        if !self.dead { let to = if self.dr { resume } else { again }; self.in_scope(to, ty); self.raw(op::YIELD, 0, 0, to, 0); self.unowing(|s| s.ready(None)); }
+        if !self.dead { let to = if self.dr { resume } else { again }; self.in_scope(to, ty); self.raw(op::YIELD, 0, 0, to, 0); self.unowing(|s| s.ready(WAIT, None)); }
         self.div = div;
         self.dead = true;
         self.bind(done);
@@ -213,6 +237,54 @@ impl Fx<'_> {
         self.out_of_scope(L(it, 0));
         self.d.term = term;
         e
+    }
+    /// `yield e`, or `e.yield`; the cursor is at `yield` or behind it.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn yield_(&mut self, e: Option<E>) -> E {
+        let tk = if e.is_some() { self.p - 1 } else { self.p };
+        if self.coro.out == NONE || self.coro.kind == CORO { fail(tk, "`yield` can only be used in `#[coroutine]` closures, or `gen` blocks"); }
+        let yt = self.coro.yt;
+        let e = match e { Some(e) => e, None => { self.p += 1; let ns = std::mem::replace(&mut self.nostruct, false); let e = if self.at_end() { Self::unit() } else { self.expr(yt, ND) }; self.nostruct = ns; e } };
+        let term = std::mem::take(&mut self.d.term);
+        let e = self.coerce(e, yt);
+        let e = self.rv(e);
+        let (resume, again) = (self.label(), self.label());
+        let div = self.div;
+        if !self.dead {
+            self.lref(resume);
+            self.in_scope(resume, t::UNIT);
+            self.raw(op::YIELD, 0, 0, resume, 0);
+            self.unowing(|s| s.ready(GIVE, Some(e)));
+            self.bind(resume);
+            if self.dr {
+                let (cx, z) = (self.coro.cx, self.imm(0));
+                let c = self.e2(op::EQ, t::USIZE, cx, z);
+                self.br(false, c, again);
+                self.ready(WAIT, None);
+                self.bind(again);
+            }
+        }
+        self.div = div;
+        let r = if self.coro.kind < COR { Self::unit() } else {
+            let rt = self.coro.rt;
+            let v = self.arrived(rt);
+            E::new(rt, match v { Var(l) if self.cls(rt) == Cls::Fat => F(mk(LOC, l), mk(LOC, l + 1)), Var(l) => S(mk(LOC, l)), L(p, o) => M(p, o), v => v })
+        };
+        self.d.term = term;
+        r
+    }
+    /// What it was given now, of type `t`, where no later call changes it.
+    pub(super) fn arrived(&mut self, t: Ty) -> V {
+        let v = self.coro.arg.unwrap();
+        let e = |v| E::new(t, v);
+        match (v, self.cls(t)) {
+            (Unit, _) | (_, Cls::Unit) => Unit,
+            (Var(l), Cls::Fat) => { let n = self.newlocal(t::USIZE, 0); self.newlocal(t::USIZE, 0); self.set(n, mk(LOC, l)); self.set(n + 1, mk(LOC, l + 1)); Var(n) }
+            (Var(l), _) => { let n = self.newlocal(t, 0); self.set(n, mk(LOC, l)); Var(n) }
+            (L(p, o), _) => { let d = self.memlocal(t); self.put(d, e(M(p, o))); L(d.p, 0) }
+            _ => unreachable!(),
+        }
     }
     /// Notes what is in scope at an `.await`, of a future of type `ty`.
     fn in_scope(&mut self, at: u32, ty: Ty) {
@@ -232,6 +304,9 @@ impl Fx<'_> {
     }
     /// The place `v` is no longer needed.
     pub(super) fn out_of_scope(&mut self, v: V) { let l = match v { L(p, 0) if rk(p) == ADDR => ri(p) as u32, Var(l) => l, _ => return }; let p = self.pos(); self.coro.ends.push((l, p)); }
+    /// The statement whose first local is `from` is over, and it was no `let`: its temporaries are gone.
+    #[cold]
+    pub(super) fn temps_end(&mut self, from: usize) { let p = self.pos(); for l in from..self.b.locals.len() { if self.b.locals[l].flags & MEM != 0 { self.coro.ends.push((l as u32, p)); } } }
     #[cold]
     pub(super) fn scope_ends(&mut self, mark: usize) { for i in mark..self.undo.len() { if self.undo[i].0 as usize == *self.g.nsym { continue; } let v = self.scope[self.undo[i].0 as usize]; for v in [v, self.undo[i].1] { if v > self.vbase && (i == mark || v != self.undo[i].1) { let v = self.vars[v as usize - 1].v(); self.out_of_scope(v); } } } }
     /// The locals that a reference was made to.
@@ -256,6 +331,10 @@ impl Fx<'_> {
         // These are there again each time.
         let mut own = vec![false; nl];
         own[0] = true;
+        let flow = self.coro.kind;
+        // What drops the others says it with the highest bit of the state.
+        let bit = flow == GENR || flow >= COR;
+        if bit { own[ri(self.coro.cx)] = true; }
         for p in &b.params { own[(p & 0x3fff_ffff) as usize] = true; }
         if b.sret != NOREF { own[ri(b.sret)] = true; }
         // Temporaries that cross blocks lie in locals too.
@@ -274,6 +353,9 @@ impl Fx<'_> {
             dead |= matches!(x.op, op::JMP | op::RET | op::RETG | op::TRAP);
         }
         let yields: Vec<usize> = (0..len).filter(|i| b.insts[*i].op == op::YIELD && !gone[*i]).collect();
+        let wide = bit && yields.len() > 120 || yields.len() > 250;
+        self.coro.wide = wide;
+        let sty = if wide { t::U16 } else { t::U8 };
         // ---- what a panic reads: per node the place and the flags, and per instruction the node that is due
         let mut extra = std::mem::take(&mut b.extra);
         let asks: Vec<Vec<Ref>> = b.nodes.iter().map(|x| { let mut l = vec![x.p]; if x.x & N_TO == 0 { l.extend(flags(ins(op::DROP, 0, x.x as u16 & (DF_FLAG | DF_OPEN), 0, 0, x.b), &extra).into_iter().map(|f| mk(LOC, f))); } l }).collect();
@@ -376,13 +458,15 @@ impl Fx<'_> {
         there.sort_unstable();
         there.dedup();
         let mems = sum(nl, yields.iter().map(|y| &used[label(&b, b.insts[*y].a) as usize]));
-        if let Some(&last) = yields.last() { for i in 0..nl { if !inreg(&b, i) && !own[i] && !second(&b, i) && (away[i] && first[i] < last || has(&mems.one, i)) {
+        // Where the scope of each ends. One that begins and ends between two `.await`s is in no field.
+        let end: Vec<usize> = { let mut e = vec![len; nl]; for &(l, p) in &self.coro.ends { let e = &mut e[l as usize]; *e = if *e == len { p as usize } else { (*e).max(p as usize) }; } e };
+        let over = |l: usize| yields.partition_point(|y| *y < first[l]) == yields.partition_point(|y| *y < end[l]);
+        if let Some(&last) = yields.last() { for i in 0..nl { if !inreg(&b, i) && !own[i] && !second(&b, i) && (away[i] && first[i] < last && !over(i) || has(&mems.one, i)) {
             field[i] = n + 1 + tys.len() as u32;
             if b.locals[i].flags & PAIR != 0 { field[i + 1] = field[i]; }
             tys.push(if b.locals[i].flags & PAIR != 0 { two } else if b.locals[i].ty == NONE { t::USIZE } else { b.locals[i].ty });
         } } }
         // ---- states that need each field. What only one needs can share its room with what only others need, if they are never there at once.
-        let end: Vec<usize> = { let mut e = vec![len; nl]; for &(l, p) in &self.coro.ends { let e = &mut e[l as usize]; *e = if *e == len { p as usize } else { (*e).max(p as usize) }; } e };
         let mut only = vec![NONE; tys.len()];
         let mut some: Vec<usize> = vec![];
         for i in 0..nl { if field[i] != NONE && !second(&b, i) {
@@ -462,10 +546,22 @@ impl Fx<'_> {
         let (mut map, mut begin) = (vec![0u32; len + 1], vec![0u32; len + 1]);
         for i in 0..head as usize { map[i] = i as u32; begin[i] = i as u32; out.push(old[i]); }
         let f = place(&mut out, n);
-        out.push(ins(op::LOAD, 0, 0, t::U8, f, 0));
-        let st = out.len() as u32 - 1;
+        out.push(ins(op::LOAD, 0, 0, sty, f, 0));
+        let mut st = out.len() as u32 - 1;
+        // A panic changes one byte of it only.
+        if wide { let f = place(&mut out, n); out.push(ins(op::STORE, 0, 0, sty, f, mk(IMM, PANICKED))); }
+        if bit {
+            let high = if wide { 1 << 15 } else { 1 << 7 };
+            let c = ri(self.coro.cx);
+            out[st as usize].uses = 2;
+            out.push(ins(op::LT, 1, 0, sty, st, mk(IMM, high)));
+            let i = out.len() as u32;
+            out.push(ins(op::SET, 0, 0, 0, c as u32, i - 1));
+            out.push(ins(op::AND, 0, 0, sty, st, mk(IMM, high - 1)));
+            st = i + 1;
+        }
         let sl = b.locals.len() as u32;
-        b.locals.push(Local { ty: t::U8, start: st, end: st, weight: 2, call_s: 0, call_e: 0, last_mod: 0, loopid: 0, depth: 0, flags: 0 });
+        b.locals.push(Local { ty: sty, start: st, end: st, weight: 2, call_s: 0, call_e: 0, last_mod: 0, loopid: 0, depth: 0, flags: 0 });
         out[st as usize].uses = 1;
         out.push(ins(op::SET, 0, 0, 0, sl, st));
         let num = |v: u32| mk(IMM, v);
@@ -473,17 +569,18 @@ impl Fx<'_> {
         let start = label_new(&mut b);
         for k in std::iter::once(0).chain(yields.iter().enumerate().map(|(k, _)| k as u32 + BEGUN)) {
             let l = if k == 0 { start } else { let l = label_new(&mut b); stubs.push(l); l };
-            out.push(ins(op::EQ, 1, FUSED, t::U8, mk(LOC, sl), num(k)));
+            out.push(ins(op::EQ, 1, FUSED, sty, mk(LOC, sl), num(k)));
             let c = out.len() as u32 - 1;
             out.push(ins(op::BRT, 0, 0, 0, c, l));
         }
+        if flow == GENR || flow == AGEN { out.push(ins(op::EQ, 1, FUSED, sty, mk(LOC, sl), num(1))); let c = out.len() as u32 - 1; let l = label(&b, self.coro.none); out.push(ins(op::BRT, 0, 0, 0, c, l)); }
         b.locals[sl as usize].end = out.len() as u32;
         for panicked in [true, false] {
         if panicked && !self.g.unwinds { continue; }
         let other = label_new(&mut b);
-        if panicked { out.push(ins(op::EQ, 1, FUSED, t::U8, mk(LOC, sl), num(PANICKED))); let c = out.len() as u32 - 1; out.push(ins(op::BRF, 0, 0, 0, c, other)); b.locals[sl as usize].end = out.len() as u32; }
+        if panicked { out.push(ins(op::EQ, 1, FUSED, sty, mk(LOC, sl), num(PANICKED))); let c = out.len() as u32 - 1; out.push(ins(op::BRF, 0, 0, 0, c, other)); b.locals[sl as usize].end = out.len() as u32; }
         if self.g.loud {
-            let text = self.g.obj(Obj { unset: vec![], bytes: if panicked { b"`async fn` resumed after panicking".to_vec() } else { b"`async fn` resumed after completion".to_vec() }, relocs: vec![], align: 1, cst: false, own: NONE, var: false, val: false });
+            let text = self.g.obj(Obj { unset: vec![], bytes: match (flow, panicked) { (GENR, true) => "`gen fn` should just keep returning `None` after panicking".into(), (_, p) => format!("{} resumed after {}", match flow { CORO => "`async fn`", AGEN => "`async gen fn`", _ => "coroutine" }, if p { "panicking" } else { "completion" }) }.into_bytes(), relocs: vec![], align: 1, cst: false, own: NONE, var: false, val: false });
             b.at.insert(b.at.partition_point(|a| a.i < head || a.i & NEW != 0), At { i: out.len() as u32 | NEW, tok: self.g.srcpos(self.coro.tk), kind: crate::places::pn::TEXT });
             out.push(ins(op::TRAP, 0, 0, 0, text, 0));
         } else { out.push(ins(op::TRAP, 0, 0, 0, 0, 0)); }
@@ -517,12 +614,12 @@ impl Fx<'_> {
                 op::YIELD => {
                     let to = label(&b, x.a);
                     for i in 0..nl { if has(&inn[to as usize], i) && inreg(&b, i) { let p = place(&mut out, field[i]); out.push(ins(op::STORE, 0, 0, tys[(field[i] - n - 1) as usize], p, mk(LOC, i as u32))); } }
-                    let p = place(&mut out, n); out.push(ins(op::STORE, 0, 0, t::U8, p, num(k)));
+                    let p = place(&mut out, n); out.push(ins(op::STORE, 0, 0, sty, p, num(k)));
                     (k, stops) = (k + 1, true);
                     map[i] = out.len() as u32 - 1;
                     continue;
                 }
-                op::RET | op::RETG => { if !stops { let p = place(&mut out, n); out.push(ins(op::STORE, 0, 0, t::U8, p, num(1))); } stops = false; }
+                op::RET | op::RETG => { if !stops { let p = place(&mut out, n); out.push(ins(op::STORE, 0, 0, sty, p, num(1))); } stops = false; }
                 _ => {}
             }
             // What it holds goes one by one: as a whole it is dropped by this fn.
@@ -562,7 +659,7 @@ impl Fx<'_> {
             out.push(x);
             if x.op == op::LABEL && via.iter().any(|v| v.0 == i as u32) {
                 let go = label_new(&mut b);
-                let test = |out: &mut Vec<Inst>, b: &mut Body, op: u8, k: u32, l: u32| { b.labels[l as usize].refs += 1; out.push(ins(op::EQ, 1, FUSED, t::U8, mk(LOC, sl), num(k))); let c = out.len() as u32 - 1; out.push(ins(op, 0, 0, 0, c, l)); };
+                let test = |out: &mut Vec<Inst>, b: &mut Body, op: u8, k: u32, l: u32| { b.labels[l as usize].refs += 1; out.push(ins(op::EQ, 1, FUSED, sty, mk(LOC, sl), num(k))); let c = out.len() as u32 - 1; out.push(ins(op, 0, 0, 0, c, l)); };
                 b.labels[go as usize].refs = 0;
                 test(&mut out, &mut b, op::BRT, 0, go);
                 for &(_, k, l) in via.iter().filter(|v| v.0 == i as u32) {
@@ -588,6 +685,7 @@ impl Fx<'_> {
             (l.start, l.last_mod) = (to(l.start), to(l.last_mod));
             if l.end != 0 && l.end != u32::MAX { l.end = to(l.end); }
         }
+        if bit { let l = &mut b.locals[ri(self.coro.cx)]; (l.end, l.last_mod) = (out.len() as u32, l.last_mod.max(first_state)); }
         for l in b.loops.iter_mut().skip(1) { (l.start, l.end) = (to(l.start), to(l.end)); }
         if self.g.unwinds {
             // What is due: the same in other places, what it holds one by one, and last of all the state.
@@ -660,13 +758,16 @@ impl Fx<'_> {
         (self.ret, self.b.ret, self.b.cabi) = (t::UNIT, t::UNIT, false);
         let l = self.newlocal(t::USIZE, 0); self.b.params.push(l);
         let p = mk(LOC, l);
-        let n = g.clos[g.coro(t).unwrap().0 as usize].st;
+        let (c, args) = g.coro(t).unwrap();
+        let c = g.clos[c as usize];
+        let n = c.st;
+        let sty = g.tylist.slice(c.caps as usize, c.ncaps as usize)[n as usize];
         let f = self.e1(op::FIELD, t, p, n);
-        let st = self.load(t::U8, f, 0);
-        let r = self.newlocal(t::U8, 0); self.set(r, st);
+        let st = self.load(sty, f, 0);
+        let r = self.newlocal(sty, 0); self.set(r, st);
         let (begun, end) = (self.label(), self.label());
-        let z = self.imm(0); let c = self.e2(op::EQ, t::U8, mk(LOC, r), z);
-        self.br(false, c, begun);
+        let z = self.imm(0); let e = self.e2(op::EQ, sty, mk(LOC, r), z);
+        self.br(false, e, begun);
         // If the drop of one panics, the others go too.
         let m = self.due();
         let l: Vec<(Ty, Ref)> = g.drop_fields(t).into_iter().filter(|f| f.1 < n).map(|(_, i, ty)| (ty, self.e1(op::FIELD, t, p, i))).collect();
@@ -684,19 +785,36 @@ impl Fx<'_> {
             self.jmp(end);
             self.bind(other);
         }
-        let last = self.imm(PANICKED as i64); let c = self.e2(op::LE, t::U8, mk(LOC, r), last);
-        self.br(true, c, end);
+        let last = self.imm(PANICKED as i64); let e = self.e2(op::LE, sty, mk(LOC, r), last);
+        self.br(true, e, end);
+        if c.kind == GENR || c.kind >= COR { let high = self.imm(if sty == t::U16 { 1 << 15 } else { 1 << 7 }); let v = self.e2(op::OR, sty, mk(LOC, r), high); let f = self.e1(op::FIELD, t, p, n); self.store(sty, f, 0, v); }
         let pin = g.adts[self.lang(La::PIN) as usize];
         let to = self.ptr_to(t, MUTREF);
+        if c.kind == GENR {
+            let base = self.args.len();
+            self.push_val(E::new(to, S(p)));
+            self.call_tr(self.lang(La::ITERATOR), 0, &[t], base, ND, NONE);
+            self.bind(end);
+            self.ret_(E::new(t::UNIT, Unit));
+            return self.finish();
+        }
         let pt = self.apply(0, pin.ty, &[to]);
         let (d, v) = self.aggdst(pt, ND);
         let (_, q, o) = self.fplace(pt, d.p, d.off, pin.fields);
         self.put(Dst { p: q, off: o }, E::new(to, S(p)));
         let base = self.args.len();
         self.push_val(E::new(pt, v));
-        let (z, ct) = (self.imm(0), self.context(0));
-        self.push_arg(E::new(ct, S(z)));
-        self.call_tr(self.lang(La::FUTURE), 0, &[t], base, ND, NONE);
+        if c.kind >= COR {
+            // It does not look at what it is given.
+            let r = g.subst(g.pair(c.params).1, g.tuple_of(args));
+            let d = self.memlocal(r);
+            self.push_val(E::new(r, if self.cls(r) == Cls::Unit { Unit } else { M(d.p, 0) }));
+            self.call_tr(self.lang(La::COROUTINE), 0, &[t, r], base, ND, NONE);
+        } else {
+            let (z, ct) = (self.imm(0), self.context(0));
+            self.push_arg(E::new(ct, S(z)));
+            self.call_tr(self.lang(G::flow_tr(c.kind)), 0, &[t], base, ND, NONE);
+        }
         self.bind(end);
         self.ret_(E::new(t::UNIT, Unit));
         self.finish();
