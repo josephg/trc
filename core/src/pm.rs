@@ -19,11 +19,13 @@ const MOST: (u32, u32) = (1 << 26, 1 << 25);
 const SITES: u32 = 3;
 /// In a span: nothing is between the token and the next.
 const CLOSE: u32 = 1 << 31;
+/// In the last token of a span that is asked for: that is a bracket, and its partner is meant.
+const WHOLE: u32 = 1 << 29;
 
 // ---------------------------------------------------------------- crates
-/// A crate of macros: the name it has here, its file, and per macro kind, name and helper attributes.
+/// A crate of macros: the name it has here, its file, its edition if that is known, and per macro kind, name and helper attributes.
 #[derive(Clone)]
-pub struct Lib { pub name: String, pub path: String, macros: Vec<(Native, String, String)> }
+pub struct Lib { pub name: String, pub path: String, edition: String, macros: Vec<(Native, String, String)> }
 const TABLE: &str = "derust proc-macro 1\n";
 /// The program that loads macros which rustc compiled, for tests: `DERUST_MACRO_HOST FILE` serves those in `FILE`, with `--list` before it it prints the table.
 fn host(path: &str) -> Option<String> { if path.ends_with(".so") || path.ends_with(".dylib") { std::env::var("DERUST_MACRO_HOST").ok().filter(|h| !h.is_empty()) } else { None } }
@@ -39,14 +41,15 @@ pub fn open(name: &str, path: &str) -> Option<Lib> {
         Some(t) => &t[..t.iter().position(|c| *c == 0)?],
         None => { let o = Command::new(host(path)?).arg("--list").arg(path).stdin(Stdio::null()).stderr(Stdio::inherit()).output().ok()?; own = o.stdout; &own[..] }
     };
-    let mut macros = vec![];
+    let (mut macros, mut edition) = (vec![], String::new());
     for l in std::str::from_utf8(text).ok()?.strip_prefix(TABLE)?.lines() {
         let (k, l) = l.split_once(' ')?;
+        if k == "edition" { edition = l.into(); continue; }
         let (n, h) = l.split_once(' ').unwrap_or((l, ""));
         if n.is_empty() || !n.bytes().all(|c| c == b'_' || c.is_ascii_alphanumeric() || c >= 128) { return None; }
         macros.push((match k { "derive" => Native::Derive, "attribute" => Native::Attribute, "bang" => Native::Bang, _ => return None }, n.into(), h.into()));
     }
-    Some(Lib { name: name.into(), path: path.into(), macros })
+    Some(Lib { name: name.into(), path: path.into(), edition, macros })
 }
 /// Where the file is now that was at `path` when a library was compiled: there, or in one of the directories to look in.
 pub fn locate(path: &str) -> Option<String> {
@@ -64,7 +67,7 @@ pub fn enter(g: &G, l: &[Lib]) -> Vec<u32> {
         g.names.get_mut().reserve(c.macros.len());
         for (kind, name, helpers) in &c.macros {
             let sym = g.sym_of(name, false);
-            let x = Box::leak(Box::new(Macro::foreign(sym, *kind, g.new_text(format!("{}\0{helpers}\0", c.path).as_bytes()))));
+            let x = Box::leak(Box::new(Macro::foreign(sym, *kind, g.new_text(format!("{}\0{helpers}\0{}\0", c.path, c.edition).as_bytes()))));
             g.mac.defs.push(x.def());
             g.names.set(m, crate::mac::MACSYM | sym, 0, mkdef(d::MACRO, g.mac.add(x)));
             g.mac.paths.set(sym as usize, 1);
@@ -72,10 +75,10 @@ pub fn enter(g: &G, l: &[Lib]) -> Vec<u32> {
         m
     }).collect()
 }
-/// The path of the program of a foreign macro, and its helper attributes.
-fn parts<'g>(g: &'g G, m: &Macro) -> (&'g str, &'g str) { let mut l = g.lit(m.open).split(|c| *c == 0).map(|t| std::str::from_utf8(t).unwrap_or("")); (l.next().unwrap(), l.next().unwrap()) }
+/// The path of the program of a foreign macro, its helper attributes, and its edition if that is known.
+fn parts<'g>(g: &'g G, m: &Macro) -> [&'g str; 3] { let mut l = g.lit(m.open).split(|c| *c == 0).map(|t| std::str::from_utf8(t).unwrap_or("")); [(); 3].map(|_| l.next().unwrap()) }
 impl G {
-    pub fn is_helper(&self, m: &Macro, name: &str) -> bool { parts(self, m).1.split(' ').any(|h| h == name) }
+    pub fn is_helper(&self, m: &Macro, name: &str) -> bool { parts(self, m)[1].split(' ').any(|h| h == name) }
     /// Once all crates are known: the names that matter where attributes are read.
     #[cold]
     pub fn note_foreign(&self) {
@@ -85,7 +88,7 @@ impl G {
             let m = self.mac_of(i);
             if d.native == Native::Attribute { self.mac.attrs.get_mut().push(self.name(d.name).into()); }
             if d.native == Native::Derive { *self.mac.shadow.get_mut() |= crate::collect::derive_bit(self, d.name).map_or(0, |b| 1 << b); }
-            self.mac.helpers.get_mut().extend(parts(self, m).1.split(' ').filter(|h| !h.is_empty()).map(|h| h.to_string()));
+            self.mac.helpers.get_mut().extend(parts(self, m)[1].split(' ').filter(|h| !h.is_empty()).map(|h| h.to_string()));
         }
     }
 }
@@ -116,6 +119,32 @@ static MADE: RwLock<BTreeMap<u32, (u32, u64)>> = RwLock::new(BTreeMap::new());
 pub fn note(s: u32, e: u32, of: u64) { MADE.write().unwrap_or_else(|e| e.into_inner()).insert(s, (e, of)); }
 /// The one that `p` is in: its start, and what it is of.
 pub fn made(p: u32) -> Option<(u32, u64)> { MADE.read().unwrap_or_else(|e| e.into_inner()).range(..=p).next_back().filter(|x| p < x.1.0).map(|(s, x)| (*s, x.1)) }
+/// What macros of crates of another edition made: where it starts and ends, their edition, and the word that `side` gives for `call_site`.
+static EDITIONS: RwLock<BTreeMap<u32, (u32, &'static str, u32)>> = RwLock::new(BTreeMap::new());
+static ANY_EDITION: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Notes the expansion of `m` at `s..e` for the call at `call`.
+pub fn note_edition(g: &G, m: &Macro, s: u32, e: u32, call: u32) {
+    let y = parts(g, m)[2];
+    let Some(y) = ["2015", "2018", "2021", "2024"].into_iter().find(|x| *x == y && g.crates.last().unwrap().edition != y) else { return };
+    let mut l = EDITIONS.write().unwrap_or_else(|e| e.into_inner());
+    // What was there before is gone.
+    let old: Vec<u32> = l.range(s..e).map(|x| *x.0).collect();
+    for x in old { l.remove(&x); }
+    if let Some((_, x)) = l.range_mut(..s).next_back() { x.0 = x.0.min(s); }
+    l.insert(s, (e, y, side(g, call, 0, &[], &[], 0)));
+    ANY_EDITION.store(true, Relaxed);
+}
+/// The edition of the token at `q` if such a macro has written it.
+pub fn edition(g: &G, mut q: u32) -> Option<&'static str> {
+    if q < X0 || !ANY_EDITION.load(Relaxed) { return None; }
+    let l = EDITIONS.read().unwrap_or_else(|e| e.into_inner());
+    while q >= X0 {
+        let w = g.sidew(q);
+        if let Some((_, x)) = l.range(..=q).next_back() { if q < x.0 && (w == x.2 || w & CTX != 0) { return Some(x.1); } }
+        q = g.writer(q);
+    }
+    None
+}
 /// Has `m` been called at `call`?
 #[cold]
 pub fn answered(m: &Macro, place: u64) -> bool { ANSWERS.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|l| l.contains_key(&(place, m.name, m.open))) }
@@ -129,8 +158,9 @@ pub fn end() {
     for k in KIDS.lock().unwrap_or_else(|e| e.into_inner()).drain(..) { if let Some(mut k) = held(&k.1).take() { k.stop(); } }
     *ANSWERS.lock().unwrap_or_else(|e| e.into_inner()) = None;
     MADE.write().unwrap_or_else(|e| e.into_inner()).clear();
+    EDITIONS.write().unwrap_or_else(|e| e.into_inner()).clear();
 }
-struct Frame { kind: u32, new: usize, a: u32, t: Vec<u32>, s: Vec<u32> }
+struct Frame { kind: u32, new: usize, a: u32, b: u32, t: Vec<u32>, s: Vec<u32> }
 impl Kid {
     fn start(path: &str, name: &str) -> Result<Kid, String> {
         let mut c = match host(path) { Some(h) => { let mut c = Command::new(h); c.arg(path); c } None => Command::new(if path.contains('/') { path.into() } else { format!("./{path}") }) };
@@ -209,7 +239,7 @@ impl Kid {
         if h[2] != self.call { return broken("wrong call"); }
         if !matches!(h[1], F_DONE | F_PANIC | F_LEX | F_ASK) { return broken("unknown frame"); }
         let (nt, size, n) = (h[3], h[4], h[5]);
-        if nt > MOST.1 || size > MOST.0 || n > MOST.1 || h[6] != 0 || h[8] != 0 { return broken("lengths"); }
+        if nt > MOST.1 || size > MOST.0 || n > MOST.1 || h[6] != 0 { return broken("lengths"); }
         let lens = words(&self.bytes(nt as usize * 4)?);
         if lens.iter().map(|x| *x as u64).sum::<u64>() != size as u64 { return broken("lengths of texts"); }
         let b = self.bytes((size as usize).next_multiple_of(4))?;
@@ -221,7 +251,7 @@ impl Kid {
         let s = words(&self.bytes(n as usize * 4)?);
         // Only for `SUBT`.
         SPENT[2].fetch_add(h[9] as u64, Relaxed);
-        Ok(Frame { kind: h[1], new, a: h[7], t, s })
+        Ok(Frame { kind: h[1], new, a: h[7], b: h[8], t, s })
     }
     /// The number of the text `t`, which is `sym` with us.
     fn text(&mut self, sym: u32, id: u32, t: impl FnOnce() -> String) -> u32 {
@@ -253,7 +283,7 @@ fn coded(k: &mut Kid, n: usize, at: impl Fn(usize) -> (u32, u32), text: impl Fn(
         let s = if near { s | CLOSE } else { s };
         let mut put = |w: u32| { c.t.push(w); c.s.push(s); };
         match t & 63 {
-            k::IDENT | k::KW | k::MACID => { let y = t >> 6; let raw = t & 63 != k::KW && (y < NKW || raw(i)); put(if raw { W_RAW } else { W_IDENT } | k.text(y, if t & 63 == k::KW { t } else if y < NKW { kw(y) } else { tok(k::IDENT, y) }, || g.name(y).into()) << 3); }
+            k::IDENT | k::KW | k::MACID => { let y = t >> 6; let raw = t & 63 != k::KW && (y < NKW && !old_name(g, y) || raw(i)); put(if raw { W_RAW } else { W_IDENT } | k.text(y, if t & 63 == k::KW { t } else if y < NKW { kw(y) } else { tok(k::IDENT, y) }, || g.name(y).into()) << 3); }
             k::LIFE => { let y = t >> 6; put(W_JOINT | (b'\'' as u32) << 3); put(W_IDENT | k.text(y, if y < NKW { kw(y) } else { tok(k::IDENT, y) }, || g.name(y).into()) << 3); }
             k::INT..=k::BSTR => {
                 let end = i + 1 < n && at(i + 1).0 == odd::SUFFIX;
@@ -336,13 +366,15 @@ fn decode(g: &G, k: &mut Kid, f: &Frame, n: usize) -> Result<Made, String> {
     if !open.is_empty() { return bad("a bracket that is not closed"); }
     Ok(o)
 }
+/// Is the keyword `y` a name like others in this crate?
+fn old_name(g: &G, y: u32) -> bool { g.syms.e15 && matches!(y, s::ASYNC | s::AWAIT | s::TRY) }
 /// The token for text `x` as an identifier.
 fn ident(g: &G, k: &mut Kid, x: u32, raw: bool) -> Result<u32, String> {
     let Some(t) = k.texts.get_mut(x as usize) else { return Err("the macro gave a wrong stream of tokens: a name without text".into()) };
     if t.id == 0 {
         t.id = if t.t == "_" { kw(s::UNDERSCORE) } else {
             let y = g.new_name(&t.t).ok_or_else(|| format!("the macro made `{}`, which is not a valid identifier", t.t))?;
-            if y < NKW && !(g.syms.e15 && matches!(y, s::ASYNC | s::AWAIT | s::TRY)) { kw(y) } else { tok(k::IDENT, y) }
+            if y < NKW && !old_name(g, y) { kw(y) } else { tok(k::IDENT, y) }
         };
     }
     if raw && t.id & 63 == k::KW {
@@ -354,20 +386,23 @@ fn ident(g: &G, k: &mut Kid, x: u32, raw: bool) -> Result<u32, String> {
 /// The tokens of a literal, with a `-` in front of it.
 fn literal(g: &G, t: &str) -> Result<Vec<u32>, String> {
     let wrong = || format!("the macro made `{t}`, which is not a valid literal");
-    let l = lexed(g, t).ok_or_else(wrong)?.0;
+    let l = lexed(g, t, "").map_err(|_| wrong())?.0;
     let n = (l.first() == Some(&k::MINUS)) as usize;
     let lit = |t: u32| if n == 1 { matches!(t & 63, k::INT | k::INTBIG | k::FLOAT) } else { matches!(t & 63, k::INT..=k::BSTR) };
     if l.len() != n + 1 || !lit(l[n]) || !t.is_ascii() && t.starts_with(char::is_whitespace) || t.trim() != t { return Err(wrong()); }
     Ok(l)
 }
-/// Tokens of a text, and where each starts in the source; `None` if it has none.
-fn lexed(g: &G, t: &str) -> Option<(Vec<u32>, Vec<u32>)> {
+/// Tokens of a text in a crate of this edition, and where each starts in the source; or why it has none.
+fn lexed(g: &G, t: &str, edition: &str) -> Result<(Vec<u32>, Vec<u32>), String> {
     // Nobody writes behind it, where the lexer may look.
     let at = g.new_room(t);
     let (mut b, mut pos) = (Vec::with_capacity(t.len() + 130), vec![]);
-    let n = lex(&g.src[..(at + t.len() + 128).min(g.src.len())], at, at + t.len(), b.as_mut_ptr(), &g.syms, Some(&mut pos), None).ok()?;
+    let mut loose = Loose { strict: (!edition.is_empty()).then_some(edition >= "2021"), ..Default::default() };
+    let n = lex(&g.src[..(at + t.len() + 128).min(g.src.len())], at, at + t.len(), b.as_mut_ptr(), &g.syms, Some(&mut pos), Some(&mut loose)).map_err(|e| if e.1 == UNMATCHED { format!("unexpected closing delimiter: `{}`", g.src[e.0] as char) } else { e.1.into() })?;
     unsafe { b.set_len(n); }
-    Some((b, pos))
+    if !loose.close.is_empty() { return Err("unexpected closing delimiter: `}`".into()); }
+    if !loose.open.is_empty() { return Err("this file contains an unclosed delimiter".into()); }
+    Ok((b, pos))
 }
 
 // ---------------------------------------------------------------- calls
@@ -381,7 +416,7 @@ pub fn call(g: &G, m: &Macro, call: u32, a: &[u32], b: &[u32], place: u64, first
     if !first { fail(call, format!("unsupported: a call of the foreign macro `{}` here", g.name(m.name))); }
     let (kind, what) = match m.native { Native::Derive => (0, "proc-macro derive"), Native::Attribute => (1, "custom attribute"), _ => (2, "proc macro") };
     if SPENT[0].load(Relaxed) > 4 { g.offsets(g.srcpos(call)); }
-    let path = parts(g, m).0;
+    let path = parts(g, m)[0];
     let name = g.name(m.name);
     let slot = { let mut l = KIDS.lock().unwrap_or_else(|e| e.into_inner()); match l.iter().find(|x| x.0 == path) { Some(x) => x.1.clone(), None => { let s = Slot::default(); l.push((path.into(), s.clone())); s } } };
     let mut held = held(&slot);
@@ -417,9 +452,9 @@ fn ask(g: &G, k: &mut Kid, m: &Macro, call: u32, kind: u32, a: &[u32], b: &[u32]
             F_LEX => {
                 // The text that was sent last.
                 let t = k.texts.get(f.new..).and_then(|l| l.last()).map_or(String::new(), |t| t.t.clone());
-                match lexed(g, &t) {
-                    None => k.send(F_LEXED, [&Coded::default(), &Coded::default()], [0; 3])?,
-                    Some((l, pos)) => {
+                match lexed(g, &t, parts(g, m)[2]) {
+                    Err(e) => { k.add(e, 0); k.send(F_LEXED, [&Coded::default(), &Coded::default()], [0; 3])? }
+                    Ok((l, pos)) => {
                         let src = |i: usize| &g.src[pos[i] as usize..];
                         let text = |i: usize| g.lit_at(l[i], Some(src(i)));
                         let apart = |i: usize| pos[i] as usize + g.len_at(l[i], src(i)) != pos[i + 1] as usize;
@@ -429,17 +464,17 @@ fn ask(g: &G, k: &mut Kid, m: &Macro, call: u32, kind: u32, a: &[u32], b: &[u32]
                 }
             }
             _ => {
-                let p = match f.a { x if x < SITES || x >= SITES + (a.len() + b.len()) as u32 => call, x => { let i = (x - SITES) as usize; if i < a.len() { a[i] } else { b[i - a.len()] } } };
-                let p = g.srcpos(p);
+                let of = |s: u32| match s & !WHOLE { x if x < SITES || x >= SITES + (a.len() + b.len()) as u32 => call, x => { let i = (x - SITES) as usize; if i < a.len() { a[i] } else { b[i - a.len()] } } };
+                let (p, last) = (g.srcpos(of(f.a)), g.srcpos(of(f.b)));
                 match g.cut(p) {
                     None => k.send(F_PLACE, [&Coded::default(), &Coded::default()], [0; 3])?,
                     Some(c) => {
-                        let (at, t) = (g.offset(p), g.tok(p));
-                        let e = if crate::mac::opens(t) { g.offset(p + (t >> 6)) + 1 } else { at + g.raw_len(p) };
+                        let (at, t) = (g.offset(p), g.tok(last));
+                        let e = if f.b & WHOLE != 0 && crate::mac::opens(t) { g.offset(last + (t >> 6)) + 1 } else { g.offset(last) + g.raw_len(last) };
                         let e = e.min(c.file.e).max(at);
                         k.add(c.file.path.clone(), 0); k.add(String::from_utf8_lossy(&g.src[at..e]).into(), 0);
                         let ((l0, c0), (l1, c1)) = (g.line(c.file, at), g.line(c.file, e));
-                        let w = [l0, c0, l1, c1].map(|x| x as u32).to_vec();
+                        let w = [l0, c0, l1, c1, at - c.file.s, e - c.file.s].map(|x| x as u32).to_vec();
                         k.send(F_PLACE, [&Coded { s: w.clone(), t: w }, &Coded::default()], [1, 0, 0])?
                     }
                 }

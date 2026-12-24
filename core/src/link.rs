@@ -288,7 +288,7 @@ fn reach(g: &G, o: usize, lit: usize, seen: &mut [bool], lits: &mut Vec<usize>) 
 }
 /// Objects backing `static`s must stay writable/addressable in data.
 pub fn g_static(g: &G, i: usize) -> bool { i >= *g.nstr0 as usize && i < *g.nstr1 as usize }
-/// Where the image is made: around the code of the first `kept` batches, which one worker made one behind the other, in the room that `Code` keeps in front of its buffer
+/// Where the image is made: around the code of the first `kept` batches, which one worker made one behind the other (`room`: may that be, are there no gaps?), in the room that `Code` keeps in front of its buffer
 /// and after it. The rest of its code is put aside: between its instances there may be some of the library's image. Without such batches it is a new place.
 pub struct Around { pub img: Img, kept: usize, by: u32, from: usize, aside: Vec<u8> }
 impl Around {
@@ -328,6 +328,20 @@ pub fn each(threads: usize, bases: &[usize], f: impl Fn(usize) + Sync) {
 /// What a format needs: room for its header in front; size of the stubs of imported fns, which begin the `extra` bytes after the
 /// code; bytes in front of the data; page size.
 pub struct Shape { pub hdr: usize, pub stub: usize, pub extra: usize, pub dhead: usize, pub page: usize }
+/// With `-Z layout-seed=N`, for timings: some bytes in front of each batch, less than a line of the cache, others for each N. The code is the same and in the same order, only elsewhere:
+/// how fast a program is must not be judged by one place of its code. Then each fn is a batch of its own. Without a seed there are none.
+struct Gaps { state: Option<u64>, step: usize }
+impl Gaps {
+    fn new(g: &G) -> Self { Gaps { state: g.layout, step: if g.target.arch == crate::target::Arch::Arm64 { 4 } else { 1 } } }
+    /// Splitmix64.
+    fn next(&mut self) -> usize {
+        let Some(s) = &mut self.state else { return 0 };
+        *s = s.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let x = (*s ^ *s >> 30).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        let x = (x ^ x >> 27).wrapping_mul(0x94d0_49bb_1331_11eb);
+        ((x ^ x >> 31) & 63) as usize / self.step * self.step
+    }
+}
 /// Where everything goes, as offsets from the start of the image, which is also the file up to `dend`: code of each batch, `extra`,
 /// constants from `cstart` to `at`; a new page at `text`: data from there to `dat`, zeros from `dend` to `vend`. `oaddr`: per object, 0 if left out.
 pub struct Place { pub batches: Vec<Batch>, pub bases: Vec<usize>, pub ipos: Vec<u32>, pub extra: usize, pub cstart: usize, pub at: usize, pub text: usize, pub dat: usize, pub dend: usize, pub vend: usize, pub most: usize /* that a static is aligned to, or 0 */, pub oaddr: Vec<u64> }
@@ -361,7 +375,8 @@ pub fn place(g: &G, o: Order, fnobjs: &[(u32, u32)], fnpos: &VArr<(u32, u32)>, s
     let Order { all: batches, lits, ipos, .. } = o;
     let mut bases = Vec::with_capacity(batches.len());
     let mut at = s.hdr;
-    for b in &batches { bases.push(at); at += (b.end - b.start) as usize; }
+    let mut gaps = Gaps::new(g);
+    for b in &batches { at += gaps.next(); bases.push(at); at += (b.end - b.start) as usize; }
     let extra = at;
     at += s.extra;
     // Objects: pointer-free, immutable byte strings go to text, the rest to data.

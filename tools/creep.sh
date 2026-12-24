@@ -6,7 +6,8 @@
 #   --note adds a line to docs/CREEP.md, the account of what each landing cost against $REF, so that the sum is seen and not only the last tenth.
 # Then the stack that one call of each fn takes that expressions, statements, blocks and types go through: it grows when the compiler puts a large, rare part into such a fn, and every nested
 # expression pays for that. For information; `#[inline(never)]` on the part takes it out again.
-# Times are good to 1% (0.5% for instructions, which do not say what a change costs in time: most of the time goes to fetching code).
+# Each commit is built once, so this compares one layout of the code with one other: a difference in time below 5% is not resolved, however many runs agree (tools/stats.py), and is
+# marked with a `~`. Instructions are good to 0.5%, but do not say what a change costs in time: most of the time goes to fetching code. For ordinary landings they are what counts.
 set -e; cd "$(dirname "$0")/.."
 REF=fdc9bf8; n=15; note=
 while :; do case $1 in -n) n=$2; shift 2;; --note) note=$2; shift 2;; *) break;; esac; done
@@ -30,6 +31,8 @@ def run(b, f, j):
     if i: d['instr'] = float(i[1])
     return d
 pc = lambda a, b: f'{100 * a / b - 100:+.1f}%' if b == b else '-'
+def timed(new, old): # the same for times: `~` if two layouts alone could make the difference
+    return ('' if new != new or old != old or abs(new / old - 1) >= .05 else '~') + pc(new, old)
 print(f"{'':10}{'before the features':>20}{'base':>9}{'new':>9}{'to base':>9}{'since':>9}   phases that grew against base, ms")
 row = []
 for name in ['empty', 'r100', 'k100', 'r1m', 'm1', 'n100', 'n100l']:
@@ -48,7 +51,7 @@ for name in ['empty', 'r100', 'k100', 'r1m', 'm1', 'n100', 'n100l']:
         a, b, c = (x['total'] for x in l)
         grew = sorted(((l[2][k] - l[1].get(k, 0), k) for k in l[2] if k not in ('total', 'instr')), reverse=True)
         grew = ', '.join(f'{k} +{d:.2f}' for d, k in grew if d > max(.005 * b, .02))
-        print(f'{name:6} -j{j}{a:20.2f}{b:9.2f}{c:9.2f}{pc(c, b):>9}{pc(c, a):>9}   {grew}')
+        print(f'{name:6} -j{j}{a:20.2f}{b:9.2f}{c:9.2f}{timed(c, b):>9}{timed(c, a):>9}   {grew}')
         if j == 1: i = [x['instr'] / 1e6 for x in l]; print(f'  M instr.{i[0]:20.1f}{i[1]:9.1f}{i[2]:9.1f}{pc(i[2], i[1]):>9}{pc(i[2], i[0]):>9}'); ins = pc(i[2], i[0])
         if new: continue
         row.append(f'{c:.2f} ({pc(c, a)})')
@@ -72,4 +75,4 @@ print('ROW ' + ' | '.join(row))
 P
 )
 grep -v '^ROW ' <<< "$r"
-[ -z "$note" ] || echo "| $(git log -1 --format=%cs $new) | $(git rev-parse --short=8 $new) | $note | $(sed -n 's/^ROW //p' <<< "$r") |" >> docs/CREEP.md
+[ -z "$note" ] || echo "| $(git log -1 --format=%cs $new) | $(git rev-parse --short=8 $new) ($host) | $note | $(sed -n 's/^ROW //p' <<< "$r") |" >> docs/CREEP.md
