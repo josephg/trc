@@ -786,7 +786,7 @@ impl G {
             let n = self.link_name(&Func { import, ..*x });
             if names.contains_key(n) || matches!(n, "__rust_alloc_error_handler" | "__rust_no_alloc_shim_is_unstable_v2" | "__rust_alloc" | "__rust_dealloc" | "__rust_realloc" | "__rust_alloc_zeroed") { l.push((i as u32, import)); asked.insert(n); }
         }
-        if (0..self.consts.len()).any(|i| self.consts[i].import != 0 && names.contains_key(self.link_name_of(&self.consts[i]))) { return Default::default(); }
+        if (0..self.consts.len()).any(|i| self.consts[i].import != 0 && self.consts[i].import & OWN == 0 && names.contains_key(self.link_name_of(&self.consts[i]))) { return Default::default(); }
         [l, exports.iter().copied().filter(|&(f, lit)| lit == ALLOCATOR || asked.contains(self.linked(if f & OWN != 0 { self.consts[(f & !OWN) as usize].name } else { self.fns[f as usize].name }, lit))).collect()]
     }
     /// Connects declarations in `extern` blocks with fns of this program that have a name for the linker.
@@ -817,7 +817,7 @@ impl G {
             if lit == ALLOCATOR { if self.galloc.swap(f & !OWN, Relaxed) != 0 { fail(self.consts[(f & !OWN) as usize].tok - 1, "cannot define multiple global allocators"); } self.old.mask.fetch_or(crate::pre::GALLOC, Relaxed); continue; }
             if f & OWN != 0 {
                 let x = self.consts.at((f & !OWN) as usize);
-                if x.import != 0 { if !known { x.import = lit | LINK; } continue; }
+                if x.import != 0 { if known { } else if x.import & OWN != 0 { lits.insert(f, lit | LINK); } else { x.import = lit | LINK; } continue; }
                 let n = self.linked(x.name, lit);
                 if pass != 0 { names.entry(n).or_insert(f); continue; }
                 if n == "main" && !self.feat(crate::mac::NOMAIN) || names.insert(n, f).is_some() { fail(x.tok - 1, format!("symbol `{n}` is already defined")); }
@@ -858,7 +858,7 @@ impl G {
         for i in if known { lib.1 as usize } else { 0 }..nc {
             let x = self.consts.at(i);
             if x.import == 0 { continue; }
-            let Some(&f) = names.get(self.link_name_of(x)) else { continue };
+            let Some(&f) = names.get(lits.get(&(i as u32 | OWN)).map_or_else(|| self.link_name_of(x), |l| self.linked(x.name, l & !LINK))) else { continue };
             if f & OWN == 0 { fail(x.tok - 1, "unsupported: this names a fn of the program"); }
             if x.val == 1 { fail(x.tok - 1, "unsupported: `extern_weak` for a static of the program"); }
             if std::mem::replace(&mut x.import, f) != f && i < self.base.consts as usize { self.old.mask.fetch_or(crate::pre::ALL, Relaxed); }
