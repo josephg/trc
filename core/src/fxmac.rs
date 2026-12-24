@@ -75,6 +75,14 @@ impl<'g> Fx<'g> {
         if self.bk.on { self.jot(jot::MACRO, self.p, r.0, r.1); }
         r
     }
+    /// The same, to look ahead: when the call is read it is expanded again, and only that is noted for the borrow checker.
+    #[cold]
+    fn preview(&mut self) -> (u32, u32) {
+        let on = std::mem::replace(&mut self.bk.on, false);
+        let (a, b, _) = self.expand();
+        self.bk.on = on;
+        (a, b)
+    }
     /// Is only a `;` left up to `end`, written in a macro of another crate, or where the lint for that is spoken of?
     #[cold]
     fn far_semi(&self, end: u32) -> bool { self.t() == k::SEMI && self.p + 1 == end && (!self.g.own(self.g.written(self.p)) || crate::opts::lint_named(self.g, "semicolon_in_expressions_from_macros")) }
@@ -250,7 +258,7 @@ impl<'g> Fx<'g> {
             let after = q + (g.tok(q + 2) >> 6) + 3;
             let p = std::mem::replace(&mut self.p, q);
             self.x.depth += 1;
-            let (a, b, _) = self.expand();
+            let (a, b) = self.preview();
             self.p = p;
             let r = self.vanishes(a, b, depth + 1);
             self.x.depth -= 1;
@@ -302,7 +310,7 @@ impl<'g> Fx<'g> {
             self.p = p;
             if self.t() & 63 != k::MACID && !self.at_mac_path() || self.t() == tok(k::MACID, s::MACRO_RULES) { return false; }
             let Some((after, false)) = self.stmt_call(end, None) else { return false };
-            let (a, b, _) = self.expand();
+            let (a, b) = self.preview();
             self.x.depth += 1;
             let r = self.empty(a, b);
             self.x.depth -= 1;
@@ -317,7 +325,7 @@ impl<'g> Fx<'g> {
     #[inline(never)]
     pub(super) fn range_in(&mut self) -> Vec<(u32, u32, bool)> {
         let g = self.g;
-        let (p, mut l) = (self.p, vec![]);
+        let (p, mut l, mut seen) = (self.p, vec![], vec![]);
         loop {
             let t = self.t();
             let q = self.p + (t >> 6) + 1;
@@ -328,6 +336,7 @@ impl<'g> Fx<'g> {
             while matches!(g.tok(q) & 63, k::IDENT | k::KW) && g.tok(q + 1) == k::PATH { q += 2; }
             if g.tok(q) & 63 == k::MACID && matches!(g.tok(q + 2) & 63, k::LP | k::LB | k::LC) && whole(q + (g.tok(q + 2) >> 6) + 3) {
                 let (a, b, after) = self.expand();
+                seen.push((self.p, (a, b, after)));
                 self.x.depth += 1;
                 self.p = a; l.push((after, b, true)); continue;
             }
@@ -335,6 +344,8 @@ impl<'g> Fx<'g> {
             while q < end { let t = g.tok(q); match t & 63 { k::LP | k::LB | k::LC | k::NTO => q += t >> 6, k::DOT2 | k::DOT2EQ => return l, _ => {} } q += 1; }
             break;
         }
+        // It is read from the start again: with the same expansions.
+        self.early.extend(seen);
         self.x.depth -= l.iter().filter(|x| x.2).count() as u32;
         self.p = p;
         vec![]
