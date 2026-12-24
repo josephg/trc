@@ -29,7 +29,7 @@ for f in "${all[@]}" "${big[@]}" "${bad[@]}" "${cuts[@]}"; do [ -s $f ] || { ech
 # Every directory of tests must be in a list above or be named here, as what has a line of its own below (tests/upstream: tools/upstream.py; tests/realstd: tools/realtests.sh).
 own=" $(echo spec_{files,privacy,cfg}{,_err} spec_{closures,drop,macros,traits}_err) crates crates_err procmac cargo harness unwind realstd upstream "
 for d in tests/*/; do d=${d%/}; [[ $own = *" ${d#tests/} "* ]] || printf '%s\n' "${all[@]}" "${bad[@]}" | grep -q "^$d/" || { echo "$d is run by nobody"; touch $T/bad; }; done
-need rejects 0 "${bad[@]}"; need tests 1134 "${here[@]}"; need wasm 1117 "${wasm[@]}"; need cuts 0 "${cuts[@]}"
+need rejects 0 "${bad[@]}"; need tests 1136 "${here[@]}"; need wasm 1119 "${wasm[@]}"; need cuts 0 "${cuts[@]}"
 # One after the other, each on several cores: at most $JOBS programs at once, none with more than 20 s of CPU time (HANDOVER, "Keeping the machine alive").
 export JOBS=${JOBS:-4}; ulimit -t 20
 tests/target.sh $D $host "${here[@]}" || touch $T/bad
@@ -57,7 +57,9 @@ for t in $host wasm32-wasip1; do
   python3 tests/crates.py tests/crates -j $JOBS --target $t $D > $T/s && python3 tests/crates.py tests/crates_err -j $JOBS --target $t $D >> $T/s && if [ $t = $host ]; then python3 tools/split.py $D -j $JOBS "${here[@]}" tests/spec_{cfg,privacy}/*.rs tests/spec_files/*/; else python3 tools/split.py $D --target $t -j $JOBS "${wasm[@]}"; fi >> $T/s || touch $T/bad; tail -5 $T/s | cut -c1-400; done
 for t in aarch64-apple-darwin x86_64-unknown-linux-gnu wasm32-wasip1 x86_64-unknown-freebsd; do python3 tests/crates.py tests/crates -j $JOBS --target $t --hash $D | grep '^hash' | tee -a $T/h || touch $T/bad; done
 grep '"<core>"' core/src/main.rs | grep -o 'lib/[a-z]*\.rs' | while read f; do case $f in lib/pers.rs) echo '#[cfg(panic = "unwind")] mod pers_ { use crate::unwind_::imp::*;'; cat core/src/$f; echo '}';; *) cat core/src/$f;; esac; done > $T/core.rs; for t in $($D --print target-list); do $D --target $t --edition 2024 --crate-type lib --crate-name core $T/core.rs -o $T/core.img || touch $T/bad; done # all of it, not only what a program uses
-python3 tests/procmac.py $D || touch $T/bad; python3 tools/pmfuzz.py $D -n 150 -j $JOBS > $T/s || { head -12 $T/s; touch $T/bad; }; tail -1 $T/s # macros that are programs of their own
+src=${RUST_SRC:-$(cd -P target/bench/.. && pwd)/rust-src} # the source of the real library, if it is there
+real_args=; [ ! -d "$src/library" ] || real_args="--rust-src $src"
+REAL_ARGS=$real_args python3 tests/procmac.py $D || touch $T/bad; python3 tools/pmfuzz.py $D -n 150 -j $JOBS > $T/s || { head -12 $T/s; touch $T/bad; }; tail -1 $T/s # macros that are programs of their own
 { tests/unwind.sh $D && tests/unwind.sh "$D -O" && tests/unwind.sh "$D -O -C debug-assertions=on"; } || touch $T/bad
 tests/races.sh $D || touch $T/bad
 tests/broken_pipe.sh $D || touch $T/bad
