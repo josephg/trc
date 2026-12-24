@@ -222,7 +222,7 @@ pub struct Shared {
     pub logs: Phase<Vec<(&'static [(u32, u32)], &'static [(u32, u32)])>>,
     /// Per symbol: does a macro of this name make items? Only used for calls in bodies; empty if there are none.
     /// Names of macros that make items, or may, which a `pub use a as b` of a crate gave them: each with the root of that crate.
-    pub renamed: Phase<Vec<(u32, u32)>>,
+    /** Names that an import gives and that a macro has which may make items. */ pub covers: Phase<Vec<u32>>, pub renamed: Phase<Vec<(u32, u32)>>,
     pub items: Phase<Vec<bool>>, /** Those of `items` that are there only because nothing known defines them. */ pub guess: Phase<Vec<bool>>,
     /// More of them, out of the files that a macro has `mod x;` for. Are there any?
     pub more: std::sync::Mutex<Vec<u32>>, pub grown: std::sync::atomic::AtomicBool,
@@ -238,7 +238,7 @@ pub struct Shared {
 }
 impl Shared {
     /// Text from `text` on, for at most `n` macros and symbols.
-    pub fn new(text: usize, n: usize) -> Self { Shared { renamed: Phase::new(vec![]), last: false.into(), xnext: Alone(AtomicUsize::new(X0 as usize)), xitems: AtomicU32::new(0), top: AtomicU32::new(0), text: Alone(AtomicUsize::new(text)), limit: AtomicU32::new(128), feats: 0.into(), named: Default::default(), decls: Phase::new(false), own: Default::default(), needs: Default::default(), list: VArr::new(n), defs: VArr::new(n), core: Phase::new(false), uses: Phase::new(false), scopes: VArr::new(n), log: Phase::new(vec![]), passed: Default::default(), logs: Phase::new(vec![]), items: Phase::new(vec![]), guess: Phase::new(vec![]), more: Default::default(), grown: false.into(), made: Phase::new(vec![]), procs: Phase::new(false), attrs: Default::default(), helpers: Default::default(), shadow: Phase::new(0), paths: VArr::new(n) } }
+    pub fn new(text: usize, n: usize) -> Self { Shared { covers: Phase::new(vec![]), renamed: Phase::new(vec![]), last: false.into(), xnext: Alone(AtomicUsize::new(X0 as usize)), xitems: AtomicU32::new(0), top: AtomicU32::new(0), text: Alone(AtomicUsize::new(text)), limit: AtomicU32::new(128), feats: 0.into(), named: Default::default(), decls: Phase::new(false), own: Default::default(), needs: Default::default(), list: VArr::new(n), defs: VArr::new(n), core: Phase::new(false), uses: Phase::new(false), scopes: VArr::new(n), log: Phase::new(vec![]), passed: Default::default(), logs: Phase::new(vec![]), items: Phase::new(vec![]), guess: Phase::new(vec![]), more: Default::default(), grown: false.into(), made: Phase::new(vec![]), procs: Phase::new(false), attrs: Default::default(), helpers: Default::default(), shadow: Phase::new(0), paths: VArr::new(n) } }
     /// May a macro called `sym` make items?
     #[inline]
     pub fn makes(&self, sym: u32) -> bool { self.items.get(sym as usize) == Some(&true) || self.grown.load(Relaxed) && self.more.lock().unwrap().contains(&sym) }
@@ -1190,6 +1190,13 @@ impl<'g> X<'g> {
     /// Must the call at `p` wait? Its macro is not known, or one that has not been called there yet.
     pub fn waits(&self, p: u32) -> bool { self.held(self.find(p)) }
     pub fn held(&self, (m, q, _): (*const Macro, u32, u32)) -> bool { m.is_null() || !self.first && unsafe { (*m).native.foreign() } && !self.g.mac.last.load(Relaxed) && !crate::pm::answered(unsafe { &*m }, self.place(q)) }
+    /// Is `m`, called at `p`, one of the library, though an import that is not known yet has its name?
+    pub fn hides(&self, (m, q, _): (*const Macro, u32, u32), p: u32) -> bool {
+        let g = self.g;
+        if q != p || unsafe { (*m).open } != 0 && g.mine(unsafe { (*m).open }) { return false; }
+        let sym = g.tok(q) >> 6;
+        g.mac.covers.contains(&sym) && g.lexical(self.module, MACSYM | sym, 0) == 0
+    }
     /// The macro called at `p`, with the positions of its name and its opening bracket. The macro is 0 if there is none.
     pub fn find(&self, p: u32) -> (*const Macro, u32, u32) {
         let g = self.g;
@@ -2555,7 +2562,7 @@ impl G {
     /// The same for `t`, which is what `l` starts with.
     pub fn len_at(&self, t: u32, l: &[u8]) -> usize {
         let quoted = |c: u8, mut e: usize| { while l[e] != c { e += 1 + (l[e] == b'\\') as usize; } e + 1 };
-        match t & 63 { k::IDENT if l.starts_with(b"r#") => 2 + self.name(t >> 6).len(), k::LIFE if l.starts_with(b"'r#") && !self.name(t >> 6).starts_with("r#") => 3 + self.name(t >> 6).len(), k::INT => l.iter().position(|c| !c.is_ascii_digit()).unwrap(), k::ODD if t == odd::SUFFIX => crate::unicode::more(l), k::CHAR => quoted(b'\'', 1), k::BYTE => quoted(b'\'', 2), _ => self.tok_text(t).len() }
+        match t & 63 { k::IDENT if l.starts_with(b"r#") => 2 + self.name(t >> 6).len(), k::LIFE if l.starts_with(b"'r#") => 3 + crate::unicode::more(&l[3..]), k::INT => l.iter().position(|c| !c.is_ascii_digit()).unwrap(), k::ODD if t == odd::SUFFIX => crate::unicode::more(l), k::CHAR => quoted(b'\'', 1), k::BYTE => quoted(b'\'', 2), _ => self.tok_text(t).len() }
     }
     /// The text of the literal `t`, or what follows it, for a macro. `src`: what starts with it, if that is known; the number that `INT` is may be written in several ways.
     pub fn lit_at(&self, t: u32, src: Option<&[u8]>) -> String {

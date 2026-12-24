@@ -33,7 +33,8 @@ pub fn natives(g: &G, soname: &dyn Fn(&[u8]) -> Option<String>) -> (Vec<String>,
     let dirs = crate::image::DIRS.lock().unwrap().clone();
     // Where the system has its own: known on a Mac, where they are no files; else only to be found if this is such a system.
     let system: &[&str] = if mac || g.target.name != crate::target::host().name { &[] } else { &["/lib/x86_64-linux-gnu", "/usr/lib/x86_64-linux-gnu", "/lib64", "/usr/lib64", "/lib", "/usr/lib", "/usr/local/lib"] };
-    let find = |file: &str| dirs.iter().map(|d| &d[..]).chain(system.iter().copied()).map(|d| format!("{d}/{file}")).find(|p| std::path::Path::new(p).is_file());
+    let own = |file: &str| dirs.iter().map(|d| &d[..]).chain(system.iter().copied()).map(|d| format!("{d}/{file}")).find(|p| std::path::Path::new(p).is_file());
+    let find = |file: &str| own(file).or_else(|| if system.is_empty() { None } else { of_gcc(file) });
     for (n, k) in l {
         if g.target.os == "freebsd" && k == LIB { if let Some(x) = crate::elf::BSD.iter().find(|x| x.0 == n) { out.push(x.1.into()); continue; } }
         if k != FRAMEWORK && matches!(&n[..], "c" | "m" | "pthread" | "dl" | "rt" | "util" | "System") { continue; }
@@ -58,6 +59,13 @@ pub fn natives(g: &G, soname: &dyn Fn(&[u8]) -> Option<String>) -> (Vec<String>,
         if !out.contains(&s) { out.push(s); }
     }
     (out, stat)
+}
+/// The file `file` in the directory of the newest gcc: what C++ needs is there.
+#[cold]
+fn of_gcc(file: &str) -> Option<String> {
+    let l = std::fs::read_dir("/usr/lib/gcc/x86_64-linux-gnu").ok()?;
+    let version = |p: &std::path::Path| p.file_name().and_then(|n| n.to_str()).and_then(|n| n.split('.').next()?.parse().ok()).unwrap_or(0u32);
+    l.flatten().map(|e| e.path()).filter(|p| p.join(file).is_file()).max_by_key(|p| version(p)).map(|p| p.join(file).to_string_lossy().into_owned())
 }
 fn no_static(n: &str) -> ! { fail(0, format!("could not find native static library `{n}`, perhaps an -L flag is missing? There is no `lib{n}.a` in the directories that it gives")) }
 /// The static libraries of a library must be there when it is made, though only a program needs them.

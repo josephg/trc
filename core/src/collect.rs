@@ -956,7 +956,7 @@ impl<'g> Collect<'g> {
         let f = x.find(p);
         if f.0.is_null() { self.unsure |= p >= crate::load::X0; return; }
         // The walk in order.rs has not come there yet.
-        if x.held(f) { self.unsure = true; return; }
+        if x.held(f) || !self.g.mac.last.load(Relaxed) && x.hides(f, p) { self.unsure = true; return; }
         let (s, e, after) = x.call(p);
         x.depth += 1;
         let n = self.made.len();
@@ -980,7 +980,7 @@ impl<'g> Collect<'g> {
             if if q == b { exp } else { matches!(g.tok(q - 1) & 63, k::LC | k::RC | k::SEMI) || q == inner } && (exp || block != NONE) {
                 let mut a = q;
                 while g.tok(a) == k::HASH && g.tok(a + 1) & 63 == k::LB { a += (g.tok(a + 1) >> 6) + 2; }
-                if g.item_at(a) { l.push((block, q, 0)); q = g.skip_item(a); continue; }
+                if g.item_at(a) && !(q == b && fn_type(g, a)) { l.push((block, q, 0)); q = g.skip_item(a); continue; }
                 if g.tok(a) == tok(k::MACID, s::MACRO_RULES) { l.push((block, q, 1)); }
             }
             if t == k::HASH { if let Some(e) = cut_out(g, q, end) { q = e; continue; } }
@@ -1815,6 +1815,8 @@ fn hot(g: &G, q: u32) -> bool { let o = call_group(g, q); called(g, q) && (named
 fn named(g: &G, q: u32) -> bool { let t = g.tok(q); t & 63 == k::MACID && g.mac.makes(t >> 6) }
 /// The bracket after the name of a macro at `q`, and that of a new one for `macro_rules`.
 pub fn call_group(g: &G, q: u32) -> u32 { q + 2 + (g.tok(q + 2) & 63 == k::IDENT) as u32 }
+/// Is `unsafe extern "C" fn(..)` at `q`, a type?
+fn fn_type(g: &G, mut q: u32) -> bool { while matches!(g.tok(q), x if x == kw(s::UNSAFE) || x == kw(s::EXTERN) || x & 63 == k::STR) { q += 1; } g.tok(q) == kw(s::FN) && g.tok(q + 1) & 63 == k::LP }
 /// Which macros of the file at `p..end`, that another one has asked for, make items?
 #[cold]
 fn late_macros(g: &G, p: u32, end: u32) {
@@ -1904,6 +1906,7 @@ fn in_bodies(g: &G, chunks: &mut [Chunk]) {
         any = true;
     }
     if !renamed.is_empty() { g.mac.renamed.get_mut().append(&mut renamed); }
+    if any { *g.mac.covers.get_mut() = chunks.iter().flat_map(|c| &c.pieces).flat_map(|p| &p.imports).map(|i| i.name).filter(|n| names.get(*n as usize) == Some(&true)).collect(); }
     // `macro_rules! $name` in the rules of one: what its calls name may be a macro that makes items.
     let namer = |o: u32| tokens(g, o, o + (g.tok(o) >> 6)).any(|q| g.tok(q) == tok(k::MACID, s::MACRO_RULES) && g.tok(q + 2) == crate::lex::odd::DOLLAR);
     let made: Vec<u32> = if !any { vec![] } else { local.iter().filter(|l| namer(l.1)).map(|l| l.0).chain(chunks.iter().flat_map(|c| &c.marks).filter_map(|m| if let Mark::Macro(m, _) = m { Some(m) } else { None }).filter(|m| m.rules() && namer(m.open)).map(|m| m.name)).collect() };
@@ -1928,7 +1931,7 @@ fn in_bodies(g: &G, chunks: &mut [Chunk]) {
                 q = e;
             }
         }
-        l.retain(|q| { let i = holes.partition_point(|h| h.0 <= *q); i == 0 || holes[i - 1].1 < *q });
+        l.retain(|q| { let i = holes.partition_point(|h| h.0 <= *q); i == 0 || holes[i - 1].1 <= *q });
         if l.is_empty() { continue; }
         l.sort_unstable();
         let a = chunks[i].args.take().unwrap();

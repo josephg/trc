@@ -264,6 +264,18 @@ impl<'g> Fx<'g> {
         if matches!(self.lk_any(t), Lt::Opq(..)) { self.know(t); }
         self.env.iter().any(|b| b.tr == tr && self.same(self.trself(tr, b.args), t) == 2) || { let h = self.head(t); h != ANY && !self.is_var(t) && self.g.impls_for(tr, h, || None).next(self.g).is_some() }
     }
+    /// Does `t` implement `Index`? Where there is a `Deref` too, only if the bounds of an impl hold.
+    fn indexes(&mut self, t: Ty) -> bool {
+        if !self.has_lang(La::INDEX, t) { return false; }
+        if self.adt_of(t).is_none() || !self.has_lang(La::DEREF, t) { return true; }
+        let v = self.newvar(false);
+        let a = self.tuple(&[t, v]);
+        let old = std::mem::replace(&mut self.spec, true);
+        self.fuel = FUEL;
+        let ok = self.may(self.lang(La::INDEX), a, 0);
+        self.spec = old;
+        ok
+    }
     /// `*e` for a type with `Deref`.
     #[cold]
     #[inline(never)]
@@ -362,7 +374,7 @@ impl<'g> Fx<'g> {
     #[cold]
     #[inline(never)]
     pub(super) fn over_index(&mut self, mut e: E, st: u32) -> E {
-        while !self.has_lang(La::INDEX, self.sh(e.ty())) { match self.over_deref(e) { Some(x) => { e = self.autoderef(x); if mods(e.ty()) == 0 && matches!(self.lk(e.ty()), Lt::Array(..) | Lt::Slice(_)) { return self.index(e, st); } } _ => { let m = format!("cannot index into a value of type `{}`", self.tn(e.ty())); self.err(m) } } }
+        while !self.indexes(self.sh(e.ty())) { match self.over_deref(e) { Some(x) => { e = self.autoderef(x); if mods(e.ty()) == 0 && matches!(self.lk(e.ty()), Lt::Array(..) | Lt::Slice(_)) { return self.index(e, st); } } _ => { let m = format!("cannot index into a value of type `{}`", self.tn(e.ty())); self.err(m) } } }
         let end = self.p + (self.t() >> 6);
         self.p += 1;
         // Both words, also of what may or may not have a size: `S: Index<..> + ?Sized`.

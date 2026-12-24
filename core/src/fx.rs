@@ -2525,33 +2525,44 @@ impl<'g> Fx<'g> {
             if matches!(self.g.tys[f.self_ty as usize], Tk::Slice(_) | Tk::Array(..)) { return true; }
             if self.g.canon(f.self_ty) { let Lt::App(_, a, n) = self.lk(x) else { return true }; if !(0..n).any(|i| { let t = self.telem(x, a, i); self.unsized_(t) }) { return true; } }
         }
-        if x & LOCAL != 0 { return self.reaches1(f, x); }
+        let (what, own) = ((f.self_ty, f.np as u32, f.igt), (f.b0, f.nib as u32));
+        if x & LOCAL != 0 { return self.reaches1(what, own, x); }
         let (key, at) = ((f.igt, x, if self.g.hasp(x) { self.cur } else { NONE }), (f.igt ^ x) as usize & 15);
         if self.reached[at] == key { return true; }
-        let ok = self.reaches1(f, x);
+        let ok = self.reaches1(what, own, x);
         if ok { self.reached[at] = key; }
         ok
     }
+    /// Has the inherent impl of `r`, a fn or constant, parameters, so that it may have bounds?
+    fn asks_more(&self, r: Def) -> bool { match dk(r) { d::FN => { let f = &self.g.fns[di(r)]; f.tr == 0 && f.nig != 0 } d::CONST => { let c = &self.g.consts[di(r)]; c.tr == 0 && c.np != 0 } _ => false } }
+    /// `reaches` for `r`, a fn or constant.
     #[cold]
     #[inline(never)]
-    fn reaches1(&mut self, f: &Func, x: Ty) -> bool {
+    fn item_reaches(&mut self, r: Def, x: Ty) -> bool {
+        if dk(r) == d::FN { let f = self.g.fns[di(r)]; return self.reaches(&f, x); }
+        let c = &self.g.consts[di(r)];
+        self.reaches1((c.self_ty, c.np, c.igt), (c.b0, c.nb), x)
+    }
+    #[cold]
+    #[inline(never)]
+    fn reaches1(&mut self, (of, np, igt): (Ty, u32, u32), (b0, nb): (u32, u32), x: Ty) -> bool {
         let g = self.g;
         let (gv, lv, known) = (self.ltl.len(), self.lt.len(), (self.env.len(), self.seenp.len()));
         self.ltl.resize(gv + t::NPARAM as usize, NONE);
         let old = self.mrlx.replace(u64::MAX);
-        self.mat(f.self_ty, x, gv as u32);
+        self.mat(of, x, gv as u32);
         self.mrlx = old;
         let mut rlx = None;
         let mut ok = true;
-        for i in gv..gv + f.np as usize {
+        for i in gv..gv + np as usize {
             let t = self.ltl[i];
             if t == NONE { let v = self.newvar(false); self.ltl[i] = v; continue; }
-            if self.unsized_(t) && *rlx.get_or_insert_with(|| { let (mut r, mut s, mut l) = (0, 0, vec![]); g.generics(f.igt, |n, _| l.push(n)); let q = f.igt & !GC; self.relaxed_in(&l, &[(q, 0), (g.find_where(g.skip_angles(q)), u32::MAX)], &mut r, &mut s); r & !s }) >> (i - gv) & 1 == 0 { ok = false; }
+            if self.unsized_(t) && *rlx.get_or_insert_with(|| { let (mut r, mut s, mut l) = (0, 0, vec![]); g.generics(igt, |n, _| l.push(n)); let q = igt & !GC; self.relaxed_in(&l, &[(q, 0), (g.find_where(g.skip_angles(q)), u32::MAX)], &mut r, &mut s); r & !s }) >> (i - gv) & 1 == 0 { ok = false; }
         }
         // Only a trial: nothing waits for what is cut off below.
         let old = std::mem::replace(&mut self.spec, true);
         self.fuel = FUEL;
-        ok = ok && g.bounds.slice(f.b0 as usize, f.nib as usize).iter().all(|b| { let a = self.inst(b.args, gv as u32); self.may(b.tr, a, 0) });
+        ok = ok && g.bounds.slice(b0 as usize, nb as usize).iter().all(|b| { let a = self.inst(b.args, gv as u32); self.may(b.tr, a, 0) });
         self.spec = old;
         self.ltl.truncate(gv); self.cut_lt(lv); self.cut_env(known.0); self.seenp.truncate(known.1);
         ok
@@ -2682,7 +2693,7 @@ impl<'g> Fx<'g> {
     /// Which `sym` in `cur` has the arguments that follow, if some may be constants, whose types it tells.
     fn arg_owner(&self, cur: Def, sym: u32) -> Def {
         let g = self.g;
-        if !matches!(self.peek(1) & 63, k::LC | k::NTO) { return 0; }
+        if !(self.p + 1..g.skip_angles(self.p)).any(|q| matches!(g.tok(q) & 63, k::LC | k::NTO)) { return 0; }
         if dk(cur) == d::TYPE { return g.names.get(TYOWN | di(cur) as u32, sym).val; }
         if dk(cur) != d::MOD { return 0; }
         match g.member(cur, sym, 0, self.module) { x if matches!(dk(x), d::TYPE | d::TRAIT | d::ALIAS) => x, _ => g.member(cur, sym, 1, self.module) }
@@ -4090,9 +4101,13 @@ impl<'g> Fx<'g> {
     /// Is what ends before the cursor just the name of a variable? For rustc the parameters and the result of what that holds are only related by
     /// subtyping, so what is expected of the one tells nothing of the other.
     fn at_var(&self) -> bool {
+        let g = self.g;
         let mut q = self.p - 1;
-        while self.g.tok(q) & 63 == k::RP { q -= 1; }
-        self.g.tok(q) & 63 == k::IDENT && !matches!(self.g.tok(q - 1), k::DOT | k::PATH)
+        while g.tok(q) & 63 == k::RP { q -= 1; }
+        if g.tok(q) & 63 != k::IDENT || matches!(g.tok(q - 1), k::DOT | k::PATH) { return false; }
+        // `(x)`, not `f(x)`.
+        let n = self.p - 1 - q;
+        n == 0 || (1..=n).all(|i| g.tok(q - i) & 63 == k::LP) && !matches!(g.tok(q - n - 1) & 63, k::IDENT | k::RP | k::RB | k::GT | k::BANG)
     }
     /// Is it a place, and not a value?
     #[inline]
@@ -5285,7 +5300,11 @@ impl<'g> Fx<'g> {
             if self.t() != k::PATH {
                 if dk(cur) == d::TYPE { let ty = di(cur) as u32; if ty < t::NPRIM { if is_int(ty) && (t >> 6 == s::MIN || t >> 6 == s::MAX) { return P::MinMax(ty, t >> 6 == s::MAX); } if self.has_builtin(ty, t >> 6) { return P::Method(ty, t >> 6); } } let mut r = self.g.names.get(TYOWN | ty, t >> 6).val; if self.g.unseen.name && r != 0 && ty < t::NPRIM && self.unseen(ty, t >> 6) { r = 0; } if dk(r) == d::CANDS { r = self.pick(r, self.pty, self.p - 1); } else if self.pty != NONE && r != 0 && !self.of_pty(r) { r = 0; }
                     let hid = r != 0 && !self.usable(r);
-                    let old = if r != 0 && !hid && self.yields_to(r, t >> 6) { r } else { 0 };
+                    let mut old = if r != 0 && !hid && self.yields_to(r, t >> 6) { r } else { 0 };
+                    if r != 0 && !hid && old == 0 && self.in_traits(t >> 6) && self.asks_more(r) {
+                        if self.pty == NONE { self.pty = match self.adt_of(ty) { Some(a) if self.g.adts[a as usize].np != 0 => { let n = self.g.adts[a as usize].np; let s = self.fresh(n); self.newlt(Lt::App(a, s, n)) } _ => ty }; }
+                        if !self.item_reaches(r, self.pty) { old = r; }
+                    }
                     if hid || old != 0 { r = 0; }
                     if r == 0 && self.in_traits(t >> 6) {
                         if self.pty == NONE { self.pty = match self.adt_of(ty) { Some(a) if self.g.adts[a as usize].np != 0 => { let n = self.g.adts[a as usize].np; let s = self.fresh(n); self.newlt(Lt::App(a, s, n)) } _ => ty }; }
@@ -5348,7 +5367,7 @@ impl<'g> Fx<'g> {
         let mut r = match self.adt_of(ty) { Some(a) if mods(ty) == 0 => self.assoc(self.g.adts[a as usize].ty, sym), _ if self.on() => match self.own_prim(ty, sym) { NONE => 0, o => self.assoc(o, sym) }, _ => 0 };
         if dk(r) == d::CANDS { r = self.pick(r, ty, tk); }
         let hid = r != 0 && !self.usable(r);
-        let old = if r != 0 && !hid && self.yields_to(r, sym) { r } else { 0 };
+        let old = if r != 0 && !hid && (self.yields_to(r, sym) || self.in_traits(sym) && self.asks_more(r) && !self.item_reaches(r, ty)) { r } else { 0 };
         if r == 0 || hid || old != 0 { r = self.trait_item(ty, sym, tk); }
         if hid && r == 0 { self.private(sym, tk); }
         if r == 0 { r = old; }
