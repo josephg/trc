@@ -150,3 +150,104 @@ def all_steps(setup, changed):
     steps.append(("images-asserts", f"tests/asserts.sh --build && core/target/asserts/debug/derust --make-std {LINUX} {WASM}",
                   {"DERUST_CACHE": os.path.abspath("target/std-asserts")}))
     steps += [(name, command, {}) for when, name, command in check.scripts(compiler) if when == "quick"]
+    steps.append(("crates", f"python3 tests/crates.py tests/crates -j 4 {compiler}", {}))
+    # The real library has another crate there, which has to be the same with and without checks.
+    steps.append(("crates-wasm", f"python3 tests/crates.py tests/crates -j 4 --target {WASM} {compiler}", {}))
+    steps.append(("procmac", f"python3 tests/procmac.py {compiler}", {}))
+    # Those of the list whose sources are in target/cargo-home/registry/src.
+    steps.append(("realcrates", f"python3 tools/realcrates.py {compiler} -j 4", {}))
+    steps.append(("cargo", f"tests/cargo.sh {compiler}", {}))
+    for directory in files("tests/spec_*_err"):
+        steps.append((os.path.basename(directory), f"bash {directory}/check.sh {compiler}", {}))
+    steps.append(("rejected", only_ok(f"tests/reject.sh {compiler} {rejected}"), {}))
+    steps.append(("cut", only_ok(f"tests/chunks.sh {compiler} {cut}"), {}))
+    # Pointers that are thin or fat by instance: no test had what these saw within a few programs. Others for each day.
+    seed = int(time.time()) // 86400 * 1000
+    for mode in ("-g", "-d"):
+        for name, options in [("", ""), ("-O", "-O")]:
+            steps.append((f"latefuzz{mode}{name}", f"python3 tools/latefuzz.py {compiler} {mode} --flags={options} -j 4 -n 24 -s {seed}", {}))
+    return steps
+
+
+def only_ok(command):
+    """For scripts that print a line for each file: fails if one does not begin with `ok`."""
+    return f"! {command} | grep -v '^ok'"
+
+
+def run_step(setup, step):
+    """(name, passed, seconds, output)"""
+    name, command, environment = step
+    started = time.time()
+    try:
+        done = setup.shell(command, **environment)
+        passed, output = done.returncode == 0, done.stdout
+    except subprocess.TimeoutExpired:
+        passed, output = False, f"no end after {STEP_SECONDS} s"
+    return name, passed, time.time() - started, output
+
+
+def report(commit, results):
+    print("passed:", ", ".join(f"{name} {seconds:.0f}s" for name, passed, seconds, _ in results if passed))
+    failures = [r for r in results if not r[1]]
+    shown = {}  # what a step said first -> its name
+    for name, _, seconds, output in failures:
+        lines = [x for x in output.splitlines() if not BORING_LINE.search(x)]
+        lines = lines or ["it does not say why; its last lines:", *output.splitlines()[-3:]]
+        sign = next((x for x in lines if FAILURE_LINE.search(x)), name)
+        if sign in shown:
+            print(f"\nFAILED: {name}, begins as {shown[sign]}")
+            continue
+        shown[sign] = name
+        print(f"\nFAILED: {name} ({seconds:.0f} s)")
+        print("\n".join("    " + x[:200] for x in lines[:12]))
+        print(f"    alone: tools/quick.py {commit} --only {name}")
+    return len(failures)
+
+
+def remove_copy(commit):
+    """Removes the directory this runs in, if it is the one that send_and_run made."""
+    here = os.getcwd()
+    if re.search(rf"/target/check/quick/{commit}-\d+$", here):
+        os.chdir("..")
+        shutil.rmtree(here)
+
+
+def run_there(args):
+    try:
+        return run_all_steps(args)
+    finally:
+        remove_copy(args.commit)
+
+
+def run_all_steps(args):
+    started = time.time()
+    setup = Setup(args.commit)
+    setup.build()
+    print(f"built in {time.time() - started:.0f} s", flush=True)
+    setup.make_images()
+    print(f"with the images of the real library {time.time() - started:.0f} s", flush=True)
+    steps = [s for s in all_steps(setup, args.changed) if args.only in s[0]]
+    if not steps:
+        sys.exit(f"no step has {args.only!r} in its name")
+    with concurrent.futures.ThreadPoolExecutor(args.j) as pool:
+        results = list(pool.map(lambda s: run_step(setup, s), steps))
+    failed = report(args.commit, results)
+    print(f"\nquick: {len(steps) - failed} of {len(steps)} steps passed, {time.time() - started:.0f} s")
+    return failed != 0
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("commit", nargs="?", default="HEAD")
+    parser.add_argument("--only", default="", help="part of the name of a step")
+    parser.add_argument("-j", "--at-once", dest="j", type=int, default=8, help="steps at the same time, each of which may have 4 jobs")
+    parser.add_argument("--there", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--changed", nargs="*", default=[], help=argparse.SUPPRESS)
+    args = parser.parse_args()
+    if args.there:
+        return run_there(args)
+    return send_and_run(args.commit, args.only, args.j)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
