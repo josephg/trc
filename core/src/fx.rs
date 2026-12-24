@@ -5086,7 +5086,7 @@ impl<'g> Fx<'g> {
     #[cold]
     fn unseen(&self, o: Ty, name: u32) -> bool {
         let (g, u) = (self.g, *self.g.unseen);
-        let far = |x: Def| { let r = g.crate_of(match dk(x) { d::FN => g.fns[di(x)].module, d::CONST => g.consts[di(x)].module, _ => return false }); r == u.alloc && !g.alloc.load(std::sync::atomic::Ordering::Relaxed) || r == u.std && !g.std.load(std::sync::atomic::Ordering::Relaxed) };
+        let far = |x: Def| { let r = g.crate_of(match dk(x) { d::FN => g.fns[di(x)].module, d::CONST => g.consts[di(x)].module, _ => return false }); r == u.alloc && !g.allocs.load(std::sync::atomic::Ordering::Relaxed) || r == u.std && !g.std.load(std::sync::atomic::Ordering::Relaxed) };
         let x = self.assoc(o, name);
         if !g.own(self.p) { return false; }
         if dk(x) != d::CANDS { return far(x); }

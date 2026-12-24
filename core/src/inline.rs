@@ -1134,6 +1134,8 @@ impl Inl {
         let mut ms: Vec<M> = (0..self.s.locals.len()).map(|l| { let x = self.s.locals[l]; let ok = x.ty != NONE && x.flags & (PAIR | DFLAG) == 0 && !g.no_size(x.ty) && g.layout(x.ty).kind == 0 && (8..=64).contains(&g.layout(x.ty).size) && self.leaves(x.ty).is_none(); M { size: if ok { g.layout(x.ty).size } else { 0 }, leak: !ok, is: l as u32, ..M::default() } }).collect();
         // What comes in was written before the first instruction, and is left alone.
         for &p in params { ms[(p & 0x3fff_ffff) as usize].leak = true; }
+        // Neither is what a panic drops.
+        for x in &self.s.nodes { if rk(x.p) == ADDR { ms[ri(x.p)].leak = true; } }
         let (mut block, mut gone, mut same, mut cons) = (1, vec![], vec![], vec![]);
         let s = &mut *self.s;
         for (n, i) in s.ins.iter().enumerate() {
@@ -1243,7 +1245,7 @@ impl Inl {
                     // What it writes may be an argument too.
                     if rk(e[1]) == ADDR && e[1] != NOREF && e[2..2 + (e[0] & NARGS) as usize].contains(&e[1]) { ms[ri(e[1])].leak = true; }
                 }
-                o => far = writes(o) || matches!(o, op::ISVAR | op::DISC),
+                o => far = writes(o) || /* a `drop` looks at what is there by then */ throws(o) || matches!(o, op::ISVAR | op::DISC),
             }
             if far { wild = p; }
             let drop = matches!(i.op, op::DROP | op::DSET | op::SETVAR);
