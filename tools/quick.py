@@ -133,6 +133,10 @@ def all_steps(setup, changed):
         steps.append((f"realtests{name}", f"tools/realtests.sh {compiler}", flags))
         steps.append((f"unwind{name}", f"tests/unwind.sh '{compiler} {options}'", {}))
         steps.append((f"messages{name}", f"tests/messages.sh '{compiler} {options}'", {}))
+    real_programs = shlex.join(files("tests/realstd/*.rs"))
+    for name, options in [("", ""), ("-O", "-O -C debug-assertions=off")]:
+        command = f"tools/precompiled.py -j 4 {compiler} {real_programs} -- {setup.real} {options}"
+        steps.append((f"precompiled-real{name}", command, {}))
     for name, options in [("linux", f"--target {LINUX}"), ("linux-O", f"--target {LINUX} -O"),
                           ("wasm-O", f"--target {WASM} -O"), ("mac", "--target aarch64-apple-darwin")]:
         steps.append((f"precompiled-{name}", f"tools/precompiled.py -j 4 {compiler} {programs} -- {options}", {}))
