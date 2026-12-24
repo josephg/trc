@@ -223,7 +223,12 @@ impl Syms {
     fn key(n: &str) -> u64 { let mut b = [0u8; 40]; b[..n.len()].copy_from_slice(n.as_bytes()); key_of(&b, 0, n.len()) }
     /// Another thread may be entering it: its number comes after the key.
     fn here(&self, key: u64) -> Option<u32> {
-        self.tabs.iter().find_map(|(t, mask)| { let h = home(key) & mask; (h..h + WIN).find_map(|i| { let s = unsafe { &*t.add(i as usize) }; (s.key.load(Acquire) == key).then(|| loop { let id = s.id.load(Acquire); if id != 0 { return id - 1; } std::hint::spin_loop(); }) }) })
+        // Where there is still room, there is none in the later levels.
+        for (t, mask) in &self.tabs { let h = home(key) & mask; for i in h..h + WIN {
+            let s = unsafe { &*t.add(i as usize) };
+            match s.key.load(Acquire) { 0 => return None, k if k == key => loop { let id = s.id.load(Acquire); if id != 0 { return Some(id - 1); } std::hint::spin_loop(); }, _ => {} }
+        } }
+        None
     }
     #[cold]
     #[inline(never)]
