@@ -137,6 +137,7 @@ def all_steps(setup, changed):
     for target in setup.shell(f"{compiler} --print target-list").stdout.split():
         steps.append((f"threads-{target}", f"python3 tools/hashes.py {compiler} -j 1,8 -t {target} -O {programs}", {}))
     steps.append(("split", f"python3 tools/split.py {compiler} -j 4 {shlex.join(all_programs)}", {}))
+    steps.append(("std-images", f"python3 tests/std_images.py {compiler} killed_alone damaged_below no_room", {}))
     steps.append(("names", f"python3 tests/names.py {compiler}", {}))
     steps.append(("wasm-exports", f"bash tests/wasm_exports.sh {compiler}", {}))
     steps.append(("routines", f"tools/routines.sh {compiler} --check", {}))
@@ -206,6 +207,7 @@ def report(commit, results):
     shown = {}  # what a step said first -> its name
     for name, _, seconds, output in failures:
         lines = [x for x in output.splitlines() if not BORING_LINE.search(x)]
+        lines = lines or ["it does not say why; its last lines:", *output.splitlines()[-3:]]
         sign = next((x for x in lines if FAILURE_LINE.search(x)), name)
         if sign in shown:
             print(f"\nFAILED: {name}, begins as {shown[sign]}")
