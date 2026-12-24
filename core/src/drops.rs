@@ -630,7 +630,9 @@ impl Fx<'_> {
                 if x.sel.is_empty() { self.ev(op::MOVEP, x.src, tk); } else if !self.dead {
                     let l = self.label();
                     for &(s, k) in x.sel.iter().rev() { let k = self.imm(k as i64); let c = self.e2(op::EQ, t::USIZE, mk(LOC, s), k); self.br(false, c, l); }
-                    self.ev(op::MOVEP, x.src, tk);
+                    // Another alternative may move the same: only one of them does.
+                    let other = self.d.pend[from..i].iter().any(|y| y.src == x.src && y.sel != x.sel);
+                    self.ev(op::MOVEP, x.src, if other { NONE } else { tk });
                     self.bind(l);
                 }
             }

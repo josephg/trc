@@ -34,7 +34,7 @@ impl G {
     }
     fn cfg_set(&self, list: &[String]) -> Set {
         let add = |t: &str, lit: bool| self.sym_of(t, lit);
-        Set { l: list.iter().map(|x| match x.split_once('=') { Some((n, v)) => (add(n, false), add(v, true)), None => (add(x, false), 0) }).collect(), esc: list.iter().any(|x| x.contains('\\')) }
+        Set { l: list.iter().map(|x| x.strip_prefix("r#").unwrap_or(x)).map(|x| match x.split_once('=') { Some((n, v)) => (add(n, false), add(v, true)), None => (add(x, false), 0) }).collect(), esc: list.iter().any(|x| x.contains('\\')) }
     }
     /// The value of the predicate at `*q`, which moves past it.
     pub fn cfg(&self, q: &mut u32) -> bool {

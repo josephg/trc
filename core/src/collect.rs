@@ -1374,12 +1374,22 @@ fn no_std(g: &G) {
 /// Is fn `f` of the library one that the crate of token `p` needs a feature for which it does not have? In the library itself, all may be called.
 #[cold]
 #[inline(never)]
-pub fn is_unstable(g: &G, f: u32, p: u32) -> bool {
+pub fn is_unstable(g: &G, f: u32, p: u32) -> bool { lacks(g, p, fn_attr(g, f, "unstable")) }
+/// The same for constant `c` of a trait.
+#[cold]
+pub fn unstable_const(g: &G, c: u32, p: u32) -> bool {
+    let mut q = g.consts[c as usize].tok;
+    if c >= g.base.consts || q == 0 { return false; }
+    while g.tok(q) != kw(s::CONST) { q -= 1; }
+    lacks(g, p, item_attr(g, q, "unstable"))
+}
+/// Does the crate of token `p` lack the feature that the attribute `unstable` at `at` names?
+fn lacks(g: &G, p: u32, at: Option<(u32, u32)>) -> bool {
     let (own, a) = (g.own(p), crate::image::away());
     // What a macro makes has numbers of this run.
     let c = if a != 0 { g.crates.iter().find(|c| c.root == a).unwrap_or_else(|| g.crate_at(p)) } else { g.crate_at(p) };
     if !own && c.feats & crate::mac::STAGED != 0 { return false; }
-    let Some((q, end)) = fn_attr(g, f, "unstable") else { return false };
+    let Some((q, end)) = at else { return false };
     let n = (q + 2..end).find(|x| g.tok(*x) & 63 == k::IDENT && g.name(g.tok(*x) >> 6) == "feature" && g.tok(*x + 2) & 63 == k::STR);
     n.is_some_and(|x| { let n = crate::lex::str_bytes(g.lit(g.tok(x + 2) >> 6), 0); if own { !g.mac.named.lock().unwrap().iter().any(|f| g.name(*f).as_bytes() == n) } else { !c.named.iter().any(|f| f.as_bytes() == n) } })
 }

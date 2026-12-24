@@ -184,7 +184,9 @@ fn legit(g: &G, kind: u8, ty: Ty, o: u32, tk: u32) {
             let Some(r) = ob.reloc(off as usize) else { continue };
             let x = g.ob(r.1 as usize);
             if x.own != NONE { continue; }
-            if kind != 2 && (k == MUTREF || k == MPTR) { fail(tk, "mutable borrows of temporaries that have their lifetime extended until the end of the program are not allowed"); }
+            // `&mut []` is one to nothing.
+            let none = x.bytes.is_empty() && mods(to) == 0 && to != t::UNIT && !matches!(g.tys[to as usize], Tk::Struct(_) | Tk::Tuple(..));
+            if kind != 2 && (k == MUTREF || k == MPTR) && !none { fail(tk, "mutable borrows of temporaries that have their lifetime extended until the end of the program are not allowed"); }
             if seen.insert((r.1, r.2, to)) {
                 if let (Tk::Slice(el), z) = (g.tys[(to & BASE) as usize], g.pw as usize) { if mods(to) == 0 && g.layout(el).size != 0 {
                     let mut n = [0; 8]; n[..z].copy_from_slice(&ob.bytes[off as usize + z..off as usize + 2 * z]);

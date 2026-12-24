@@ -254,6 +254,9 @@ impl Fx<'_> {
             }
         }
     }
+    /// Is there only a `_` in the parentheses at the cursor?
+    #[cold]
+    fn shut_hole(&self) -> bool { let mut q = self.p; while self.g.tok(q) & 63 == k::LP { q += 1; } self.g.tok(q) == kw(s::UNDERSCORE) && self.g.tok(q + 1) & 63 == k::RP }
     pub fn const_usize(&mut self) -> u32 {
         let t = self.t();
         if t & 63 == k::INT && self.peek(1) == k::RB { self.p += 1; return t >> 6; }
@@ -265,7 +268,7 @@ impl Fx<'_> {
             }
             self.err("generic parameters may not be used in const operations");
         }
-        if t == kw(s::UNDERSCORE) && self.holes && self.inbody { self.p += 1; return LEN | self.newvar(false); }
+        if self.holes && self.inbody && (t == kw(s::UNDERSCORE) || t & 63 == k::LP && self.shut_hole()) { self.p += 1 + if t & 63 == k::LP { t >> 6 } else { 0 }; return LEN | self.newvar(false); }
         if self.nolazy { self.deferred = true; while self.t() & 63 != k::RB { if matches!(self.t() & 63, k::LP | k::LB | k::LC) { self.p += self.t() >> 6; } self.p += 1; } return 0; }
         let v = self.const_num(t::USIZE, false).1 as u64 as i128;
         if (0..LEN as i128).contains(&v) { v as u32 } else if v >= LEN as i128 && v <= if self.g.pw == 8 { u64::MAX } else { u32::MAX as u64 } as i128 { LEN | self.g.val(t::USIZE, v as i64) } else { self.err("expected constant array length") }
