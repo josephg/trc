@@ -457,6 +457,9 @@ pub fn check(g: &G, fx: &mut Fx) {
         if x.tr & OPAQUE == 0 || x.al == 0 || x.al & DEF != 0 || x.hid == 0 || x.al == ALIAS && x.w0 == 0 && !g.hasp(x.hid - 1) { continue; }
         let (b0, nb) = if x.al == ALIAS { (x.w0, x.nw) } else { let im = &g.timpls[(x.al - ALIAS - 1) as usize]; (im.b0, im.nb) };
         fx.enter_wf(b0, nb, None, x.tok);
+        // rustc tells it where the fn gives the value, if a fn does.
+        let f = x.tr & !OPAQUE;
+        let place = if f != NOFN && g.fns[f as usize].body != 0 { last_value(g, g.fns[f as usize].body) } else { x.tok };
         let id: Vec<Ty> = (0..t::NPARAM).map(|i| t::PARAM0 + i).collect();
         // Of a closure: what the fn that it is in asks for. It is checked there that it meets the bounds.
         let mut l = vec![];
@@ -476,7 +479,7 @@ pub fn check(g: &G, fx: &mut Fx) {
             crate::glob::show(old);
             let Ok(a) = a else { continue };
             let a = fx.nz(a);
-            fx.demand(b.tr, a, x.tok);
+            fx.demand(b.tr, a, place);
         }
         fx.finish();
     }
