@@ -2036,11 +2036,10 @@ impl<'g> Fx<'g> {
         let list = |f: &Func| g.tylist.slice(f.params as usize, f.nparams as usize);
         // Types that match as they are, and no bounds of its own: nothing to prove.
         if f.nb as u32 == im.nb && list(tf).iter().chain([&tf.ret]).zip(list(f).iter().chain([&f.ret])).all(|(a, b)| !g.hasj(*a) && g.subst(*a, &l) == *b) { return; }
-        if f.nb != 0 && self.vain(f) { return; }
         let mut sig = vec![];
-        for (a, b) in list(tf).iter().chain([&tf.ret]).zip(list(f).iter().chain([&f.ret])) {
+        if f.nb == 0 || !self.vain(f) { for (a, b) in list(tf).iter().chain([&tf.ret]).zip(list(f).iter().chain([&f.ret])) {
             sig.push((g.subst(*a, &l), *b));
-        }
+        } }
         // Its own bounds may ask no more than the trait's do.
         let mut env = g.bounds.slice(im.b0 as usize, im.nb as usize).to_vec();
         env.extend(g.bounds.slice(tf.b0 as usize, tf.nb as usize).iter().map(|b| Bound { tr: b.tr, args: g.subst(b.args, &l) }));
@@ -6808,7 +6807,7 @@ impl<'g> Fx<'g> {
         self.b.ret = fret; self.b.cabi = fun.cabi; self.b.track = fun.track; let core = g.in_lib(fun.module); self.ub = g.ub && !core; if core { use crate::pre::*; self.b.lib = g.libopt as u8 * OPT | if self.unmarked(fun.sig) { NOCHK } else { DEPENDS }; } else if fun.module < *g.root { self.b.lib = self.checks(fun); } if fun.track && self.g.loud && !self.g.rt { self.b.def = self.g.srcpos(self.g.fn_start(fun.sig)); }
         self.unw = self.bdr && (g.unwind || g.unwinds && g.in_lib(fun.module));
         if g.unwinds && fun.cabi && !fun.derived() { self.b.stop = if f as u32 == g.lang[La::UNWDROP as usize] { crate::unwind::kind::DROP } else if !g.lets_out(fun.sig) && (!g.in_core(fun.module) || fun.module == g.fns[g.lang[La::UNWPERS as usize] as usize].module) { crate::unwind::kind::ABORT } else { 0 }; }
-        if fun.nb != 0 && !fun.derived() && self.vain(fun) { self.p = fun.body; self.raw(op::TRAP, 0, 0, 0, 0); self.dead = true; return self.finish(); }
+        if fun.nb != 0 && !fun.derived() && self.vain(fun) { self.b.ret = t::UNIT; self.p = fun.body; self.raw(op::TRAP, 0, 0, 0, 0); self.dead = true; return self.finish(); }
         let pls = self.params(ptys, fret, fun.cabi);
         if self.thunk { return self.pass_on(f, ptys, pls); }
         if fun.derived() { let l: Vec<Ty> = ptys.to_vec(); if fun.import == 2 { self.ctor_body(fun.igt, fret, &l, &pls); } else if fun.import == 3 { let l: Vec<E> = l.iter().zip(&pls).map(|(t, v)| E::new(*t, *v)).collect(); if *g.testing { self.tests(&l); } else { self.start(&l); } } else if fun.import == 4 { self.galloc_body(fun.igt, &l, &pls); } else if fun.import == 5 { self.ret_(Self::unit()); } else if fun.import >= 6 && fun.sig == fun.body { self.galloc_real(fun.import - 6, &l, &pls); } else { self.derived(f, &l, &pls); } self.pls = pls; return self.finish(); }
