@@ -487,7 +487,8 @@ fn bodies(g: &G, found: &mut Vec<(u32, u8, String)>) {
     for (q, m) in f.unused { found.push((q, l::unused_must_use, m)); }
     // What macros make is often so, and an item is always there.
     for q in f.dead.into_iter().filter(|q| *q < X0 && !g.item_at(*q)) { found.push((q, l::unreachable_code, "unreachable statement".into())); }
-    for q in f.gone.into_iter().filter(|q| *q < X0) { if let Some((q, m)) = after(g, q) { found.push((q, l::unreachable_code, m.into())); } }
+    // The arguments of a macro are looked at where they are written.
+    for q in f.gone.into_iter().map(|q| (g.srcpos(q), g.written(q))).filter(|x| x.0 == x.1).map(|x| x.0) { if let Some((q, m)) = after(g, q) { found.push((q, l::unreachable_code, m.into())); } }
 }
 /// What is never reached because the operand at `q` leaves: the next one, or what they are operands of. `q` is where a `return` begins or a call ends;
 /// only operands in a list are looked at, and only if nothing else is around them.
