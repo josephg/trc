@@ -214,19 +214,20 @@ impl Fx<'_> {
         b.off = at.0 + n;
     }
     /// The mark of a pointer to fn `f`, where the text does not give a type for it: the lifetimes of its signature that its own `<..>` has, or that are left out.
+    /// And those of its parameters, or `RET`, whose type is another one within the pointer: `&dyn Tr` is an object that lives as long as a lifetime that is bound there.
     #[cold]
     #[inline(never)]
-    pub(super) fn sig_mark(&self, f: u32) -> Ty {
+    pub(super) fn sig_mark(&self, f: u32) -> (Ty, Vec<(u32, Ty)>) {
         let fun = &self.g.fns[f as usize];
-        if fun.sig == 0 || fun.derived() || fun.import != 0 || self.g.life_slots(self.g.intern_tuple(self.g.tylist.slice(fun.params as usize, fun.nparams as usize))) == 0 { return 0; }
-        guard(|| Fx::new(self.g).read_sig(fun)).unwrap_or(0)
+        if fun.sig == 0 || fun.derived() || fun.import != 0 || self.g.life_slots(self.g.intern_tuple(self.g.tylist.slice(fun.params as usize, fun.nparams as usize))) == 0 { return (0, vec![]); }
+        guard(|| Fx::new(self.g).read_sig(fun)).ok().flatten().unwrap_or((0, vec![]))
     }
-    fn read_sig(&mut self, fun: &Func) -> Ty {
+    fn read_sig(&mut self, fun: &Func) -> Option<(Ty, Vec<(u32, Ty)>)> {
         let g = self.g;
         (self.p, self.module, self.self_ty) = (fun.sig, fun.module, fun.self_ty);
         let end = self.p + (self.t() >> 6);
         // Those that stand for parameters would have to be made again.
-        if (self.p..end).any(|q| g.tok(q) == kw(s::IMPL)) { return 0; }
+        if (self.p..end).any(|q| g.tok(q) == kw(s::IMPL)) { return None; }
         let tr = fun.of_trait().is_some();
         if fun.igt | fun.gt != 0 || tr { self.generics(fun.igt, fun.gt, tr); }
         if fun.igt | fun.gt | fun.tr != 0 { self.scope_item(fun.tr); (self.kb, self.pl) = ((fun.b0, fun.nb as u32), fun.gt); }
@@ -235,7 +236,7 @@ impl Fx<'_> {
         self.binder(false);
         if fun.gt != 0 { self.bind_names(fun.gt & !GC); }
         self.slot_args();
-        let (mut n, mut own) = (0, None);
+        let (mut n, mut own, mut odd) = (0, None, vec![]);
         while self.p < end {
             if self.t() == k::HASH { self.param_attrs(end); continue; }
             self.slot_arg(n);
@@ -246,17 +247,18 @@ impl Fx<'_> {
                 self.p += named as u32;
                 if amp { own = self.slot(if named { g.tok(self.p - 1) >> 6 } else { s::UNDERSCORE }); }
                 self.eat(kw(s::MUT));
-                if !self.eat(kw(s::SELF)) { return 0; }
+                if !self.eat(kw(s::SELF)) { return None; }
                 if self.eat(k::COLON) { self.ty_unsized(); }
             } else {
-                if !g.colon(self.p, end) { return 0; }
+                if !g.colon(self.p, end) { return None; }
                 self.skip_to(k::COLON);
                 self.p += 1;
                 if self.t() == k::DOT2 { break; }
-                self.ty_unsized();
+                let t = self.ty_unsized();
+                if t != g.tylist[(fun.params + n) as usize] { odd.push((n, t)); }
             }
             n += 1;
-            if !self.eat(k::COMMA) && self.p != end || self.p == q { return 0; }
+            if !self.eat(k::COMMA) && self.p != end || self.p == q { return None; }
         }
         self.p = end + 1;
         let known = self.slo.binders.last().unwrap().n;
@@ -265,10 +267,13 @@ impl Fx<'_> {
             self.slot_out();
             // In a method it is the one of `&self`.
             if let Some((_, i)) = own { self.slo.binders.last_mut().unwrap().inputs = vec![(i, 0)]; }
-            self.ty_unsized();
+            let t = self.ty_unsized();
+            if t != fun.ret { odd.push((RET, t)); }
         }
         // A lifetime that is only in the result belongs to the fn, not to the pointer.
         self.slo.binders.last_mut().unwrap().marks.retain(|m| m.2 < known || m.2 >> 16 != 0);
-        self.binder_end()
+        // Types that differ in more than marks are not the text's doing.
+        odd.retain(|(i, t)| g.but_marks(*t, if *i == RET { fun.ret } else { g.tylist[(fun.params + i) as usize] }));
+        Some((self.binder_end(), odd))
     }
 }

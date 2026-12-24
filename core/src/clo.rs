@@ -294,8 +294,12 @@ impl Fx<'_> {
         let mut mark = 0;
         let (_, p, r) = self.callable(e.ty()).unwrap();
         let mut l = self.elems(p); l.push(r);
-        if let Lt::FnDef(fi, _) = self.lk_any(e.ty()) {
-            if told { mark = self.sig_mark(fi); }
+        if let Lt::FnDef(fi, args) = self.lk_any(e.ty()) {
+            if told {
+                let odd;
+                (mark, odd) = self.sig_mark(fi);
+                if !odd.is_empty() { let a = self.elems(args); let gv = self.ltl.len() as u32; self.ltl.extend(a); let r = l.len() - 1; for (i, t) in odd { l[r.min(i as usize)] = self.inst(t, gv); } }
+            }
             let f = &self.g.fns[fi as usize];
             if f.intr != 0 && self.g.in_core(f.module) && !self.g.in_core(self.module) && (f.module == *self.g.intrm || f.intr == intr::TRANSMUTE) { self.err(format!("cannot make a fn pointer of the intrinsic `{}`", self.g.name(f.name))); }
             if self.g.feat(crate::mac::RUSTC) && self.g.forced.lock().unwrap().contains(&f.sig) { self.err("cannot coerce functions which must be inlined to function pointers"); }
