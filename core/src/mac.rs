@@ -1722,7 +1722,8 @@ impl<'g> X<'g> {
                 if t & 63 == k::LC && mode & (WRAP | STMT) == WRAP | STMT { return true; }
                 if e == s + 1 || matches!(t & 63, k::LP | k::LB | k::NTO) && s + (t >> 6) + 1 == e { return false; }
                 if e == s + 2 && t == k::MINUS { return mode & WRAP != 0; }
-                if mode & (SAFE | STMT) == SAFE { return false; }
+                // A call of a macro may stand where a pattern is read, and what was matched as an expression is only one if it makes a literal.
+                if mode & (SAFE | STMT) == SAFE { return matches!(t & 63, k::MACID | k::IDENT | k::KW | k::PATH) && self.is_call(s, e); }
                 if t & 63 == k::NTO { let mut q = s; while g.tok(q) & 63 == k::NTO { q += 1; } if blocklike(g.tok(q)) { return true; } }
                 if mode & STMT != 0 {
                     // `m! {..}` would be a statement by itself, and what it makes statements.
