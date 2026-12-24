@@ -279,7 +279,7 @@ fn derives(g: &'static G) {
 fn projs(g: &G, t: Ty, f: &mut dyn FnMut(Ty)) {
     match g.tys[(t & BASE) as usize] {
         Tk::Proj(_, e) => { if g.hasp(t) { f(t & BASE); } projs(g, e, f) }
-        Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) | Tk::FnPtr(e) => projs(g, e, f),
+        Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) | Tk::FnPtr(e, _) => projs(g, e, f),
         Tk::Tuple(a, n) | Tk::App(_, a, n) => for e in g.tylist.slice(a as usize, n as usize) { projs(g, *e, f); },
         _ => {}
     }
@@ -1268,7 +1268,7 @@ fn orphan(g: &G, tr: u32, args: Ty, im: &Impl) {
         if mods(t) != 0 { continue; }
         match g.tys[t as usize] {
             _ if adt(t).is_some_and(|a| a >= g.base.adts) => return,
-            Tk::Dyn(d, _) if g.shape(d).0 != NONE && g.shape(d).0 >= g.base.traits => return,
+            Tk::Dyn(d, _, _) if g.shape(d).0 != NONE && g.shape(d).0 >= g.base.traits => return,
             // What it is may be the parameter itself.
             Tk::Proj(it, a) if g.opaque(it) && g.hasp(a) => fail(tk, "type parameter of an opaque type must be covered by another type when it appears before the first local type"),
             Tk::Param(i) if !consts(i) => fail(tk, format!("type parameter {} must be used as the type parameter for some local type: only traits defined in the current crate can be implemented for a type parameter", i + 1)),
@@ -1490,7 +1490,7 @@ fn names_that_drop(g: &'static G) {
             Tk::App(a, s, n) => own[a as usize] || any(s, n),
             Tk::Tuple(s, n) => any(s, n),
             Tk::Proj(i, e) => items[i as usize] || within(g, own, items, e),
-            Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) | Tk::FnPtr(e) | Tk::Dyn(_, e) => within(g, own, items, e),
+            Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) | Tk::FnPtr(e, _) | Tk::Dyn(_, e, _) => within(g, own, items, e),
             _ => false,
         }
     }
@@ -1754,8 +1754,8 @@ fn occur(g: &G) {
             Tk::Param(i) => 1 << i,
             Tk::App(d, a, n) if d >= g.base.adts && !inv => (0..n).filter(|i| seen[(d - g.base.adts) as usize] >> i & 1 != 0).fold(0, |m, i| m | of(g, seen, g.tylist[(a + i) as usize], false)),
             Tk::App(_, a, n) | Tk::Tuple(a, n) => all(a, n, inv),
-            Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) | Tk::FnPtr(e) | Tk::FnDef(_, e) => of(g, seen, e, inv),
-            Tk::Proj(_, e) | Tk::Dyn(_, e) => of(g, seen, e, true),
+            Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) | Tk::FnPtr(e, _) | Tk::FnDef(_, e) => of(g, seen, e, inv),
+            Tk::Proj(_, e) | Tk::Dyn(_, e, _) => of(g, seen, e, true),
             _ => 0,
         }
     }
@@ -2105,9 +2105,9 @@ fn inherent_impl(g: &'static G, fx: &mut fx::Fx, im: &Impl, clash: &mut Vec<(Ty,
     let mut own = g.core.0 == *g.root || g.feat(mac::RUSTC) && allowed(g, im);
     let ty = if own || g.feat(mac::EXTTY) || g.edition(fx.p) < "2021" || g.tok(fx.p) == lex::kw(lex::s::DYN) || g.tok(fx.p) & 63 == lex::k::LP { fx.ty_unsized() } else { fx.ty() };
     let object = mods(ty) == 0 && matches!(g.tys[ty as usize], Tk::Dyn(..));
-    if own && g.core.0 != *g.root && mods(ty) == 0 { if let Some((n, q)) = match g.tys[ty as usize] { Tk::Dyn(d, _) => (g.shape(d).0 != NONE).then(|| { let t = &g.traits[g.shape(d).0 as usize]; (t.name, t.tok) }), _ => g.adt(ty).map(|a| (a.name, a.tok)) } { own = open_to(g, n, q); } }
-    if object && matches!(g.tys[ty as usize], Tk::Dyn(d, _) if g.shape(d).0 == NONE) { fail(im.ty_tok, "cannot define inherent `impl` for a dyn auto trait"); }
-    if let Tk::Dyn(d, _) = g.tys[(ty & glob::BASE) as usize] { if object && !own && g.shape(d).0 != NONE && g.shape(d).0 < g.base.traits { fail(im.ty_tok, format!("cannot define inherent `impl` for a type outside of the crate where the type is defined: `{}`", g.tyname(ty))); } }
+    if own && g.core.0 != *g.root && mods(ty) == 0 { if let Some((n, q)) = match g.tys[ty as usize] { Tk::Dyn(d, _, _) => (g.shape(d).0 != NONE).then(|| { let t = &g.traits[g.shape(d).0 as usize]; (t.name, t.tok) }), _ => g.adt(ty).map(|a| (a.name, a.tok)) } { own = open_to(g, n, q); } }
+    if object && matches!(g.tys[ty as usize], Tk::Dyn(d, _, _) if g.shape(d).0 == NONE) { fail(im.ty_tok, "cannot define inherent `impl` for a dyn auto trait"); }
+    if let Tk::Dyn(d, _, _) = g.tys[(ty & glob::BASE) as usize] { if object && !own && g.shape(d).0 != NONE && g.shape(d).0 < g.base.traits { fail(im.ty_tok, format!("cannot define inherent `impl` for a type outside of the crate where the type is defined: `{}`", g.tyname(ty))); } }
     if g.tok(fx.p) & 63 != lex::k::LC && g.tok(fx.p) != lex::kw(lex::s::WHERE) { fail(fx.p, "expected `{`"); }
     let mut l = vec![];
     fx.self_ty = ty;

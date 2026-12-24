@@ -946,7 +946,7 @@ impl<I> Cg<I> where Cg<I>: Emit {
         while mods(t) != 0 { t = g.deref(t).1; d += 1; }
         if f == FCALLM && !(d == 0 && g.is_dyn(t)) { let m = self.fl.remove(1).0; self.drop1(b, m); }
         match g.tys[t as usize] {
-            Tk::FnPtr(l) if f == FPTR || !g.is_c(t) => { self.csig = g.ptr_csig(l, if f == FPTR { rest } else { &[] }); self.fl.remove(0); (NONE, (a, d + (f != FPTR) as u32), 0) }
+            Tk::FnPtr(l, _) if f == FPTR || !g.is_c(t) => { self.csig = g.ptr_csig(l, if f == FPTR { rest } else { &[] }); self.fl.remove(0); (NONE, (a, d + (f != FPTR) as u32), 0) }
             Tk::Dyn(..) if d == 0 => (RVIRT | g.call_slot(t), (NOREF, 0), 0),
             _ if d == 0 && matches!(rest.last(), Some(&(t::UNIT | t::U8))) && g.lends(t) => (self.callee(g, FONCE, g.intern_tuple(&[t])), (NOREF, 0), 0),
             _ if (g.is_dyn(t) || g.is_box(t) || f != FPTR && g.is_c(t)) && g.callable(me).is_some() => (self.callee(g, FSHIM, g.intern_tuple(&[me])), (NOREF, 0), 0),

@@ -302,7 +302,7 @@ impl<'a> Writer<'a> {
             Tk::Array(e, n) => { self.put("["); self.ty(e, env); self.put("; "); if n < LEN { self.put(&n.to_string()); } else { self.ty(n & !LEN, env); } self.put("]"); }
             Tk::Slice(e) => { self.put("["); self.ty(e, env); self.put("]"); }
             Tk::Ptr(i) => self.ty(i, env),
-            Tk::FnPtr(l) => {
+            Tk::FnPtr(l, _) => {
                 let (p, r, _) = g.ptr_sig(l);
                 self.put("fn(");
                 self.args(p, env);
@@ -311,7 +311,7 @@ impl<'a> Writer<'a> {
             }
             Tk::FnDef(f, l) => self.func(f, g.tuple_of(l), env),
             Tk::Closure(c, l) => self.closure(c, g.tuple_of(l), env),
-            Tk::Dyn(d, l) => {
+            Tk::Dyn(d, l, _) => {
                 self.put("dyn ");
                 let (tr, items, autos) = g.shape(d);
                 if tr != NONE {

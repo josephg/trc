@@ -462,7 +462,7 @@ impl Fx<'_> {
             // One fn pointer, or an array of them.
             let mut sig: Vec<Ty> = args.iter().map(|a| a.ty()).collect();
             sig.extend([t::UNIT, t::CABI]);
-            let ty = g.intern(Tk::FnPtr(g.intern_tuple(&sig)));
+            let ty = g.intern(Tk::FnPtr(g.intern_tuple(&sig), 0));
             for i in 0..g.layout(k.ty).size / 8 {
                 let base = self.args.len();
                 let f = self.load(ty, p, o + 8 * i as u32);

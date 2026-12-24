@@ -361,7 +361,7 @@ impl Fx<'_> {
         match self.lk_any(t) {
             Lt::Opq(i, a) => i == it || self.names_opaque(a, it),
             Lt::Tuple(s, n) | Lt::App(_, s, n) => (0..n).any(|i| self.names_opaque(self.telem(t, s, i), it)),
-            Lt::Array(e, _) | Lt::Slice(e) | Lt::FnPtr(e) | Lt::FnDef(_, e) | Lt::Dyn(_, e) => self.names_opaque(e, it),
+            Lt::Array(e, _) | Lt::Slice(e) | Lt::FnPtr(e, _) | Lt::FnDef(_, e) | Lt::Dyn(_, e, _) => self.names_opaque(e, it),
             _ => false,
         }
     }
@@ -660,7 +660,7 @@ impl G {
                 vec![a]
             }
             Tk::Tuple(a, n) | Tk::App(_, a, n) => (a..a + n).map(|i| self.tylist[i as usize]).collect(),
-            Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) | Tk::FnPtr(e) | Tk::FnDef(_, e) | Tk::Dyn(_, e) => vec![e],
+            Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) | Tk::FnPtr(e, _) | Tk::FnDef(_, e) | Tk::Dyn(_, e, _) => vec![e],
             _ => return,
         };
         for x in l { self.opaques_in(x, depth + 1, yes, out); }
@@ -680,7 +680,7 @@ impl G {
     fn clo_in(&self, t: Ty, from: u32) -> bool {
         if t == NONE { return false; }
         let list = |a: u32, n: u32| (a..a + n).any(|i| self.clo_in(self.tylist[i as usize], from));
-        match self.tys[(t & BASE) as usize] { Tk::Closure(c, a) => c >= from || self.clo_in(a, from), Tk::Tuple(a, n) | Tk::App(_, a, n) => list(a, n), Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) | Tk::FnPtr(e) | Tk::FnDef(_, e) | Tk::Dyn(_, e) | Tk::Proj(_, e) => self.clo_in(e, from), _ => false }
+        match self.tys[(t & BASE) as usize] { Tk::Closure(c, a) => c >= from || self.clo_in(a, from), Tk::Tuple(a, n) | Tk::App(_, a, n) => list(a, n), Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) | Tk::FnPtr(e, _) | Tk::FnDef(_, e) | Tk::Dyn(_, e, _) | Tk::Proj(_, e) => self.clo_in(e, from), _ => false }
     }
     /// The opaque types that const `c` defines.
     #[cold]
