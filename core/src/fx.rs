@@ -1693,6 +1693,8 @@ impl<'g> Fx<'g> {
             let Ob { tr, args, .. } = self.pending[i];
             if tr & BIND != 0 || self.env.iter().any(|b| b.tr == tr && self.same(b.args, args) != 0) { continue; }
             let me = self.trself(tr, args);
+            // For a type that nobody knows no impl is chosen, as with rustc, even if there is only one.
+            if self.is_var(me) { continue; }
             let h = self.head(me);
             let mut fit = vec![];
             for h in std::iter::once(h).chain((h != ANY).then_some(ANY)) {
