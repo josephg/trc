@@ -329,6 +329,15 @@ impl Obj {
     /** Is one of the `n` bytes from `at` on not set? */ pub fn is_unset(&self, at: u32, n: u32) -> bool { !self.unset.is_empty() && self.unset.get(self.unset.partition_point(|r| r.1 <= at)).is_some_and(|r| r.0 < at + n) } }
 /// Static data object (string, static, promoted constant).
 pub struct Obj { pub bytes: Vec<u8>, pub unset: Vec<(u32, u32)> /* from, to: which of them are not set, in order */, pub relocs: Vec<(u32, u32, u32)> /* off, target obj, addend; in this order */, pub align: u32 /* 0: a static that is not evaluated yet, `own` */, pub cst: bool /* value of a `const` */, pub var: bool /* in a `static`: must be in memory that can be written to */, pub own: u32 /* the static whose value this is, or NONE */, pub val: bool /* the value of a constant, or what one points to: see `link::twins` */ }
+impl Obj {
+    /// The `n` (up to 8) bytes at `o` as a number, if they are one and stay the same.
+    pub fn number(&self, o: u32, n: u32) -> Option<u64> {
+        if self.var || self.unset.iter().any(|r| r.0 < o + n && o < r.1) || self.relocs.iter().any(|r| r.0 < o + n && o < r.0 + 8) { return None; }
+        let mut b = [0; 8];
+        b[..n as usize].copy_from_slice(self.bytes.get(o as usize..(o + n) as usize)?);
+        Some(u64::from_le_bytes(b))
+    }
+}
 
 /// What a name stands for, and the modules in which that is visible. Each namespace is one word (`Names::word`).
 #[derive(Clone, Copy)]
@@ -2457,11 +2466,12 @@ impl G {
         let mut d = 0;
         while q < end {
             let t = self.tok(q);
-            match t & 63 { k::HASH if head => { q = self.generic_attrs(q); continue; } k::LIFE if head => { if n != 0 { fail(q, "lifetime parameters must be declared prior to type and const parameters"); } self.lifetime(q0, q); } k::LT => d += 1, k::GT | k::GE => d -= 1, k::SHR | k::SHREQ => d -= 2, k::SHL => d += 2, k::LP | k::LB | k::LC => q += t >> 6, k::COMMA if d == 1 => { if head { fail(q, "expected a generic parameter, found `,`"); } head = true; q += 1; continue; } k::IDENT if head => { if miss != 0 { break; } if dflt { miss = q; } f(t >> 6, q); n += 1; } _ => {} }
+            match t & 63 { k::HASH if head => { q = self.generic_attrs(q); continue; } k::LIFE if head => { if n != 0 { fail(q, "lifetime parameters must be declared prior to type and const parameters"); } self.lifetime(q0, q); if matches!(self.tok(q + 1) & 63, k::IDENT | k::LIFE) { fail(q + 1, "expected one of `,`, `:`, or `>`"); } } k::LT => d += 1, k::GT | k::GE => d -= 1, k::SHR | k::SHREQ => d -= 2, k::SHL => d += 2, k::LP | k::LB | k::LC => q += t >> 6, k::COMMA if d == 1 => { if head { fail(q, "expected a generic parameter, found `,`"); } head = true; q += 1; continue; } k::IDENT if head => { if miss != 0 { break; } if dflt { miss = q; } f(t >> 6, q); n += 1; if !matches!(self.tok(q + 1), k::COLON | k::COMMA | k::EQ | k::GT | k::GE | k::SHR | k::SHREQ) { fail(q + 1, "expected one of `,`, `:`, `=`, or `>`"); } } _ if head && t != kw(s::CONST) => fail(q, "expected one of `#`, `>`, `const`, identifier, or lifetime"), _ => {} }
             match t { k::EQ | k::ADDEQ | k::GE | k::SHREQ if d == 1 => { if n == 0 && self.tok(q - 1) & 63 == k::LIFE { fail(q, "unexpected default lifetime parameter"); } if self.tok(q0 - 1) == kw(s::IMPL) || self.tok(q0 - 2) == kw(s::FN) { fail(q, "defaults for generic parameters are not allowed here"); } (dflt, miss) = (true, 0); self.forward(q0, q + (t == k::EQ) as u32, end); } _ => {} }
             if q + 1 < end && t != k::LT && t != kw(s::CONST) { head = false; }
             q += 1;
         }
+        if d < 0 { fail(end - 1, "expected one of `:`, `=`, `where`, or `{`, found `>`"); }
         if miss != 0 { fail(miss, "generic parameters with a default must be trailing"); }
         (n, end)
     }

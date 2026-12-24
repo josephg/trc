@@ -318,11 +318,16 @@ impl<I: Send + Sync> Gen for Cg<I> where Cg<I>: Emit {
             let f = g.own_drop(a, t, self.depth + 1); self.bl(g, f);
             self.row(NONE);
         }
-        let fields = |s: &mut Self, f: &[(u32, u32, Ty)]| for (i, x) in f.iter().enumerate() {
-            if rows { let up = due(s, &f[i + 1..], &vec![], NONE); s.row(up); }
-            let (target, o) = g.drop_at(x.2, al, s.depth + 1);
-            s.addi(Self::arg(0), me, g.field_off(t, x.1) as i64 + o as i64);
-            if i + 1 < f.len() { s.bl_drop(g, x.2, target); } else { s.glue_leave(2); s.tail(target); }
+        let fields = |s: &mut Self, f: &[(u32, u32, Ty)]| {
+            // While field `i` is dropped, those behind it are due: `after[i]`, one chain for all of them.
+            let mut after = vec![NONE; if rows { f.len() } else { 0 }];
+            for i in (1..after.len()).rev() { after[i - 1] = due(s, &f[i..i + 1], &vec![], after[i]); }
+            for (i, x) in f.iter().enumerate() {
+                if rows { s.row(after[i]); }
+                let (target, o) = g.drop_at(x.2, al, s.depth + 1);
+                s.addi(Self::arg(0), me, g.field_off(t, x.1) as i64 + o as i64);
+                if i + 1 < f.len() { s.bl_drop(g, x.2, target); } else { s.glue_leave(2); s.tail(target); }
+            }
         };
         if l.is_empty() || l[0].0 != NONE {
             if !l.is_empty() { let e = g.enc(t); if e.one == NONE { self.tag(e.kind, x, me, e.off as i32); } }

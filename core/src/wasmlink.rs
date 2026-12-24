@@ -135,6 +135,8 @@ pub fn link(g: &G, cgs: &[Wasm], batches: &[Batch], fnpos: &VArr<(u32, u32)>, mu
     let ob = |i: usize| g.ob(i);
     let mut at = STACK;
     let mut zeros = vec![];
+    // The slots that are filled in at the end: their objects have no bytes.
+    for x in &ends { oaddr[x.0] = at as u32; at += 4; }
     let same = crate::link::twins(g, (start..lit).chain(lits.iter().copied()));
     for x in &same { oaddr[x.0] = 1; }
     for i in (start..lit).chain(lits.iter().copied()) {
@@ -194,7 +196,7 @@ pub fn link(g: &G, cgs: &[Wasm], batches: &[Batch], fnpos: &VArr<(u32, u32)>, mu
     let data = at + d.len();
     let total = data + dend - STACK;
     let img = Img({ let p = reserve(total); all_used(threads, &[(p, total)]); p });
-    let put = |off: usize, b: &[u8]| unsafe { std::ptr::copy_nonoverlapping(b.as_ptr(), img.0.add(off), b.len()) };
+    let put = |off: usize, b: &[u8]| unsafe { debug_assert!(off + b.len() <= total); std::ptr::copy_nonoverlapping(b.as_ptr(), img.0.add(off), b.len()) };
     put(0, &o); put(at, &d);
     for i in 0..g.objs.len() {
         if (oaddr[i] as usize) < STACK || oaddr[i] as usize >= dend { continue; }

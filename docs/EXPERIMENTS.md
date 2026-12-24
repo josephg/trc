@@ -1158,7 +1158,7 @@ What is left is flat: many small fns of core that are not inlined.
 
 **The image of core** differed from one time to the next, by padding in one kind of record (`Niche`, `Lx`) and by the order of threads. Now one thread makes it, in 40 to 50 ms once per installation, and the padding is a field. Two compilers that make it at the same time: the first file stays (`tests/first.sh`).
 ## 42. What programs pay for features they do not use (branch `lean`)
-Between fdc9bf8 and 627880b0 compiling `r100`, `k100`, `r1m` and `m1` got 27 to 34% slower at `-j 1` and 22 to 52% at `-j 8` (simbox), though none of them uses what came in between. `tools/creep.sh` measures this from now on, docs/CREEP.md keeps the account.
+Between fdc9bf8 and 627880b0 compiling `r100`, `k100`, `r1m` and `m1` got 27 to 34% slower at `-j 1` and 22 to 52% at `-j 8` (simbox), though none of them uses what came in between. `tools/creep.sh` measures this from now on, docs/CREEP.md keeps the account. (The numbers at `-j 8` are only good to about 8%, see section 45; that it got much slower stands.)
 
 **Where it goes.** The counters of the 7950X on r100 at `-j 1`, old and new: operations retired 265 -> 341 M (+28%), cycles +32%. The shares hardly move: waiting for instructions 49 -> 52% of all slots, wrong guesses 15 -> 13%, waiting for data 9.5 -> 8.7%, useful 28 -> 27%. So the compiler does more, and does it as well as before. No single place stands out. In instructions, without the lexer (M, under valgrind): types +8, code generation +5.5, method calls +11 (half of it was waste, see below), layouts +5, items +5, expressions +4, the frame of a fn +3; the rest is a hundred fns with less than 2 each.
 The target does not matter: fdc9bf8 always made arm64 code, and the new compiler takes the same time for arm64 and x86-64.
@@ -1170,13 +1170,13 @@ The target does not matter: fdc9bf8 always made arm64 code, and the new compiler
 | At `-j` > 1 one thread lays out core's image while the others lex | r100 -3%, k100 -6.7% at `-j 8` (7950X) |
 | LLVM orders blocks by ext-tsp (a flag in `tools/pgo.sh`) | -2.5% on r100 and k100; fdc9bf8 gains it too |
 | UTF-8 is checked only where a file is not ASCII | -0.6% instructions |
-| Imports: no walks over all of them for names and globs that only core has | -1.3% at `-j 8` |
+| Imports: no walks over all of them for names and globs that only core has | -1.3% at `-j 8` (not proven, section 45) |
 | Methods: if the type's own method comes first by the rules, no search through the traits (`Fx::at_once`); `len` of arrays | -1.0 to -1.4% cycles; r100 looked up 3552 of its 26,000 methods twice, m1 14,387 calls of `len` in seven steps each |
 
 **What did not**
 | Idea | Result |
 |---|---|
-| `Fx` for several fns, then `cg` for them, 100 to 5000 instructions of IR at a time | misses of the instruction cache -9 to -25%, cycles at `-j 1` 0 to -1.4%, time the same; r100 at `-j 8` +11 to +28% |
+| `Fx` for several fns, then `cg` for them, 100 to 5000 instructions of IR at a time | misses of the instruction cache -9 to -25%, cycles at `-j 1` 0 to -1.4%, time the same; r100 at `-j 8` +11 to +28% (part of it may be the clock, section 45) |
 | A short path in front of `unary` and `binary_since` for variables, small numbers and plain types | -1.0 to -1.9% instructions, time -0.1 to +0.5% |
 | Hot and cold code in sections of their own, functions split, other limits for what counts as cold | no better than ext-tsp alone, some worse |
 | No tail duplication, partial inlining, functions aligned to 64, no unrolling, vectors of 128 bits | within 0.5% |
@@ -1188,7 +1188,7 @@ The target does not matter: fdc9bf8 always made arm64 code, and the new compiler
 **Lessons.** Count work, not cache misses. What paid was work done twice: `tools/prof.sh` does not show it, but the number of calls of each fn in callgrind, old against new, does.
 Calls of each fn are now close to what they were, so what is left is that each visit does a little more; no single change will bring it back.
 A short way has to do all that the long way did. `len` of an array gave the constant and forgot the array, so that `[D(1), D(2)].len()` dropped nothing: the outputs differed, the difference looked harmless in one place, and only running all tests showed it. Core compiled as a library by several threads, and the build with assertions, found two more faults, in the image that is loaded beside the lexer. So: `tools/check.sh` after each step, not after several.
-Timings of one machine do not hold for another: the `mmap`s cost 5% on the 7950X and 25% on simbox.
+Timings of one machine do not hold for another: the `mmap`s cost 5% on the 7950X and 25% on simbox. (The 25% are from `-j 8` without a pause, section 45. What stands are the 87 M cycles in the kernel, about 2.4 ms of 15.)
 
 
 ## 43. Programs that use the newer features (branch `newbench`)
@@ -1301,7 +1301,7 @@ sigs +1.9, lex +1.3, collect +1.1. User instructions 372M to 885M, page faults 3
 - `cells` and `has_glue`: 133,000 and 138,000 calls for 793 and 705 types, from `seek` in `ceval.rs`, each walks all fields (241,000 `parts`). Remembering both per type, tried in a copy: `n100l` -2.8% of user instructions
   (1059M to 1030M, build without PGO), `n100` -0.8%, `r100` 0, same output.
 
-merge-next12 (01c5d9cf, with the index of section 44) against e6653438, simbox, PGO of two different training sets, minimum of 9, `-j 1` / `-j 8`: `r100` 56.3 to 54.7 / 13.5 to 13.3 ms, `n100` 145.2 to 146.7 / 40.9 to 41.2, `n100l` 158.0 to 155.6 / 45.4 to 45.6.
+merge-next12 (01c5d9cf, with the index of section 44) against e6653438, simbox, PGO of two different training sets, minimum of 9, `-j 1` / `-j 8`: `r100` 56.3 to 54.7 / 13.5 to 13.3 ms, `n100` 145.2 to 146.7 / 40.9 to 41.2, `n100l` 158.0 to 155.6 / 45.4 to 45.6. **Of the numbers at `-j 8`, all from simbox without a pause, nothing holds (section 45): the differences are 0.5 to 1.5%, chance alone makes up to 7%.**
 
 **With the features of that day** (e6653438, leaf, us per copy beyond `plain` at 26.9 ns per token): `gats` 295, `box_dyn` 285, `dyn_calls` 219, `vec_box_dyn` 183, `vec_sort` 138 (much code: 177 bytes per token), `async_trait` 81,
 `vec_many_types` 71, `async_fn` 48, `traits_std` 47, `adapters` 44, `impl_trait_arg` 35, `arc_rc` 32, `box_dyn_error` 25, `vec_one_type` 18, `panic_messages` 13, `string` 7.7, `format_string` 5.8.
@@ -1388,3 +1388,65 @@ found among the last 4096). What `n100l` still pays over our own core is 1.34 ti
 | | 1600 | 385 | 74 | |
 | `let v = g()?;`, each with a destructor | 400 | 12 | 12 | each exit drops all that is alive: the code itself is quadratic. At 800 "function too large" |
 | One module with that many items, `use ffi::*` | 8000 | 19 | 19 | linear |
+
+## 45. The clock: why the same compiler was up to 10% slower at `-j 8` (branch `clock`)
+
+**What it looked like.** `tools/creep.sh` gave `n100` at `-j 8` +11.1% for one batch of changes, with the same instructions and no difference at `-j 1`, while `n100l` got 3.5% faster in the same run. Hours later the same build was again
+slower than its successor. So it seemed to belong to that build: an unlucky layout of code or data, such as two busy values in one cache line. That was wrong.
+
+**What it is.** simbox (Ryzen 7 5800X, 8 cores) cannot keep all cores at full speed for long. When a compilation with 8 threads starts right after another one, its cores run at 4.0 GHz; 20 ms later they would run at 4.5 GHz.
+Whoever starts at once pays for the one before. The work is the same to within a percent, only the clock differs (`n100`, 60 runs each, all cores counted from outside, M per run):
+
+| | total, ms | clock, GHz | user cycles | kernel cycles | user instructions |
+|---|---|---|---|---|---|
+| `-j 8`, one after the other | 70.0 | 4.02 | 1415 | 360 | 1467 |
+| `-j 8`, 20 ms of pause | 61.7 | 4.50 | 1423 | 377 | 1468 |
+| `-j 4`, one after the other | 89.4 | 4.59 | 1287 | 220 | 1457 |
+| `-j 4`, 20 ms of pause | 89.5 | 4.59 | 1287 | 221 | 1457 |
+| `-j 1`, one after the other | 267.7 | 4.77 | 1187 | 142 | 1446 |
+| `-j 1`, 20 ms of pause | 268.2 | 4.77 | 1188 | 143 | 1446 |
+
+**Why it looked like a property of the build.** `creep.sh` took the lowest of 15 runs, which is right when disturbances are rare. Here the disturbed state was the normal one: without a pause most runs take 66 to 72 ms, and now and then one gets
+about 61. Whether such a one is among 15 is chance. Drawn from 240 recorded runs of one build, the lowest of 15 against the lowest of another 15 differs by more than 5% in 13% of all cases (95% range -6.8 to +7.3%); with a pause the range is
+-1.5 to +1.5%. That the same build came out slow twice was such a chance, too.
+
+**How it was found**, with what was ruled out on the way (`n100`, `-j 8`):
+
+| Question | Answer |
+|---|---|
+| Does it follow the build? | No. 120 runs per side in random turns: +1.8% instead of +11%; the build that `creep.sh` gave 67.8 ms had a minimum of 61.4 on the same night |
+| The training of the PGO build? | No, the same with two of them |
+| Where the library's image lies in memory? | No. Four images made separately agree within 1% |
+| An image that was only just written? | No. As fast as an old one in each 5 s of its first minute |
+| Where the compiler's file lies in memory? | No. Eight copies, half of them dropped from the page cache and read again: medians of 62.3 to 62.8 ms |
+| Huge pages that the kernel refuses? | No. 35 given and none refused in every run, no compaction |
+| Two values in one cache line? | No. Then the cycles would differ, and they are the same |
+
+All these comparisons came out clean, and that was the clue. They ran under `perf stat`, and under it each run took 61 to 65 ms; without it, in the same random turns, 61 to 88. The measuring took the effect away. Even `perf stat -e task-clock`, which
+uses no counter of the processor, did so. A parent process that waits, another priority, other cores, no randomised addresses, an empty environment: none of these changed anything. What was left is that `perf` takes some time to start. A plain `sleep` before the
+compiler did the same: 5 ms helped halfway, 20 ms fully, and it did not matter whether that time was slept or spent in a loop on one core.
+
+**To take away.**
+- Look at all runs, not at their minimum: one picture of the distribution shows two states at once. The minimum is only good if the undisturbed state is common.
+- Compare a build with itself first. If that differs, nothing else is worth comparing.
+- Time and cycles are two things. With the clock beside the time (cycles / task-clock) this would have been seen on the first day.
+- If a tool makes the effect vanish, the tool is the best clue there is.
+
+**What was changed.** `tools/creep.sh`, `tools/bench.py` and `tools/layouts.py phases` wait 30 ms before each run, and `creep.sh` prints the clock of both sides. The proof, for three builds: the minimum of 15 runs, what `creep.sh` says of the second against the first, with the old program and the new one by turns, `-j 8`:
+
+| | old program | new program | `-j 1` |
+|---|---|---|---|
+| `n100`, e318fce5 to 25383ddc | +7.6, -4.9, +6.2, +5.4, +6.2% | +2.4, +0.4, +2.4, +0.6, 0.0% | +2.2% |
+| `n100l`, the same | +5.9, -1.7, -0.7, +3.9, +3.4% | +2.7, +1.4, +1.3, +2.0, +4.3% | +1.8% |
+| `n100`, 25383ddc to 98645b55 | -7.1, +1.4, -2.8, +4.8, -1.9% | -0.7, -0.7, -1.6, -0.7, -1.1% | -1.0% |
+| `n100l`, the same | -6.1, -2.6, -0.4, -1.3, +2.0% | -1.0, -0.7, -3.1, -1.4, +0.2% | -1.2% |
+| `n100`, 25383ddc to itself | +2.6, -0.1, +4.4, +0.9% | -1.0, -0.8, +0.2, +1.0% | |
+| `n100l`, the same | +3.2, +1.9, -1.5, -2.5% | +0.1, -1.3, -0.8, +0.4% | |
+
+With the pause, the clock was 4.52 to 4.58 GHz on both sides every time. So +11% and -7% were the clock; what is true is the 1 to 2% that `-j 1` shows as well. One thing is left open: with the old program 25383ddc came out slower than e318fce5 four times
+of five for `n100`, more often than chance alone would have it. Work of 1 to 2% more could cost some clock too.
+30 ms are enough after a long load as well: right after 45 s of compiling on all 16 threads `n100` took 62.0 ms at 4.56 GHz, and in the 10 s that followed 61.4 to 64.4.
+
+**What it means for older numbers.** Those at `-j 1` and `-j 4` stand: the clock stays the same there. At `-j 8` on simbox, a difference below about 8% that rests on the minimum of 9 to 15 runs proves nothing, in either direction. One row of docs/CREEP.md was measured again: 9d36fec2 against fdc9bf8 `r100` -9.7% instead of -4.5%, `k100` -3.9 instead of -2.1, `m1` +1.5 instead of +1.9, `r1m` +3.9 instead of +4.1. So
+the account as a whole holds, what does not are the steps between its rows. Claims in this file that rest on such small differences are marked: section 42 (imports at `-j 8`, several fns at a time, the cost of `mmap`) and merge-next12 in section 43.
+Numbers from leaf (16 cores) were not checked again: whether its clock does the same is not known.

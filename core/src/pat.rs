@@ -182,7 +182,13 @@ impl Fx<'_> {
     fn litval(&mut self, e: E) -> i128 {
         if self.wide(e.ty()) { let h = self.halves(e); return self.wval(h).unwrap() as i128; }
         let v = self.s(e);
-        if rk(v) == TMP { let i = self.b.insts[ri(v)]; if i.op == op::FCONST { return self.b.cval(if self.fkind(e.ty()) == KF32 { i.b } else { i.a }).unwrap() as i128; } }
+        if rk(v) == TMP {
+            let single = self.fkind(e.ty()) == KF32;
+            let i = self.b.insts[ri(v)];
+            // `-0.0` of a type that is not known yet.
+            let (i, sign) = if i.op == op::NEG && rk(i.a) == TMP { (self.b.insts[ri(i.a)], if single { 1 << 31 } else { i64::MIN }) } else { (i, 0) };
+            if i.op == op::FCONST { return (self.b.cval(if single { i.b } else { i.a }).unwrap() ^ sign) as i128; }
+        }
         self.lit(v).unwrap() as i128
     }
     fn unary_lit(&mut self, ty: Ty) -> E { let neg = self.eat(k::MINUS); if neg { self.neg = self.p; } if !matches!(self.t() & 63, k::INT | k::INTBIG | k::FLOAT | k::CHAR | k::BYTE) && self.t() != kw(s::TRUE) && self.t() != kw(s::FALSE) { self.err("expected pattern"); } let e = self.primary(ty, ND); if neg { self.negs.push((e.ty(), self.p - 1)); } if neg && self.wide(e.ty()) { return self.wneg(e, true); } if neg && self.is_flo(e.ty()) { let r = self.s(e); return E::new(e.ty(), S(match self.b.cval(r) { Some(v) => { let v = self.fneg(e.ty(), v); self.imm(v) } _ => self.e1(op::NEG, e.ty(), r, 0) })); } if neg { let S(r) = e.v() else { unreachable!() }; let v = self.b.cval(r).unwrap(); return E::new(e.ty(), S(self.imm(v.wrapping_neg()))); } e }
@@ -336,7 +342,7 @@ impl Fx<'_> {
                 self.noted(nd);
                 self.p += 1;
             }
-            k::NTO if matches!(self.nt_kind(), fr::LITERAL | fr::EXPR | fr::EXPR21) => { let q = self.p + 1; if self.nt_kind() != fr::LITERAL && self.g.tok(self.call_at(q)) & 63 == k::MACID { self.mac_literal(q); return self.inside(|s| s.mac_pat(e, mode, fl)); } if matches!(self.g.tok(q) & 63, k::IDENT | k::LP | k::LB) && self.nt_kind() != fr::LITERAL { fail(q, "arbitrary expressions aren't allowed in patterns"); } if matches!(self.g.tok(q) & 63, k::STR | k::BSTR) { return self.str_pat(e, q, fl); } let (e, _) = self.strip(e, mode); self.range_or_lit(e, fl); }
+            k::NTO if matches!(self.nt_kind(), fr::LITERAL | fr::EXPR | fr::EXPR21) => { let q = self.p + 1; if matches!(self.g.tok(q + (t >> 6)), k::DOT2 | k::DOT2EQ) && !matches!(self.g.tok(q) & 63, k::LP | k::LB) { let (e, _) = self.strip(e, mode); return self.range_or_lit(e, fl); } if self.nt_kind() != fr::LITERAL && self.g.tok(self.call_at(q)) & 63 == k::MACID { self.mac_literal(q); return self.inside(|s| s.mac_pat(e, mode, fl)); } if matches!(self.g.tok(q) & 63, k::IDENT | k::LP | k::LB) && self.nt_kind() != fr::LITERAL { fail(q, "arbitrary expressions aren't allowed in patterns"); } if matches!(self.g.tok(q) & 63, k::STR | k::BSTR) { return self.str_pat(e, q, fl); } let (e, _) = self.strip(e, mode); self.range_or_lit(e, fl); }
             k::STR | k::BSTR => self.str_pat(e, self.p, fl),
             k::MACID | k::NTO | k::PATH => self.mac_pat(e, mode, fl),
             k::BANG => self.err("`!` patterns are experimental"),
@@ -370,10 +376,11 @@ impl Fx<'_> {
     /// A literal or path to a constant: its value. The end of a range, or a pattern of its own.
     fn patval(&mut self, ty: Ty) -> i128 {
         if self.t() & 63 == k::NTO { return self.inside(|s| s.patval(ty)); }
+        if self.p >= crate::X0 && self.at_mac_path() { return self.within("pattern", |s| s.patval(ty)); }
         self.patlit(ty)
     }
     /// A literal but a string, or a range.
-    fn range_or_lit(&mut self, e: E, fl: u32) {
+    pub(super) fn range_or_lit(&mut self, e: E, fl: u32) {
         let start = self.p;
         let from = !matches!(self.t(), k::DOT2 | k::DOT2EQ);
         if self.is_var(e.ty()) { let q = self.p; if !from { self.p += 1; } self.patval(e.ty()); self.p = q; }
@@ -394,7 +401,7 @@ impl Fx<'_> {
         // `a...b`
         let t = if t == k::DOT2 && self.t() == k::DOT { if self.g.crate_at(self.p).edition.as_str() >= "2021" { fail(self.p - 1, "`...` range patterns are not allowed"); } self.p += 1; k::DOT2EQ } else { t };
         let u = self.t();
-        let ends = matches!(u & 63, k::IDENT | k::INT..=k::BSTR | k::MINUS | k::PATH | k::LT | k::SHL | k::NTO) && u & 63 != k::KW || u & 63 == k::KW && matches!(u >> 6, s::SELFTY | s::SELF | s::CRATE | s::SUPER | s::TRUE | s::FALSE | s::NPRE..);
+        let ends = matches!(u & 63, k::IDENT | k::INT..=k::BSTR | k::MINUS | k::PATH | k::LT | k::SHL | k::NTO) && u & 63 != k::KW || u & 63 == k::MACID && self.p >= crate::X0 || u & 63 == k::KW && matches!(u >> 6, s::SELFTY | s::SELF | s::CRATE | s::SUPER | s::TRUE | s::FALSE | s::NPRE..);
         if !from && !ends { fail(start, "`..` patterns are not allowed here"); }
         if !ends && t == k::DOT2EQ { fail(self.p - 1, "inclusive range with no end"); }
         let hi = ends.then(|| self.patval(e.ty()));

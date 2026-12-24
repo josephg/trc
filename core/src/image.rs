@@ -441,6 +441,8 @@ pub static DIRS: Mutex<Vec<String>> = Mutex::new(vec![]);
 static OPEN: Mutex<Vec<(u64, Arc<Image>)>> = Mutex::new(vec![]);
 /// Files are read again, as others may be there now.
 pub fn forget() { OPEN.lock().unwrap().clear(); }
+/// The file at `path` gets another name: what stands on the image is to note that one, so it is opened again there.
+pub fn renamed(path: &str) { OPEN.lock().unwrap().retain(|m| m.1.path != path); }
 /// Those that others stand on and that `below` did not find.
 pub static LOST: Mutex<Vec<String>> = Mutex::new(vec![]);
 /// The image that the one at `path` stands on: where it was, next to that one, or in one of `DIRS`. Another with the same path is not it, even if made from the same text.

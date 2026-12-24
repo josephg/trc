@@ -25,4 +25,17 @@ ok "$(size -O)" small; ok "$(add 2 3)" 5
 ok "$(size -C panic=immediate-abort)" small; ok "$(add 2 3)" 5; ok "$(add 2147483647 1)" trap
 # WASI has code for the end of a program.
 t=wasm32-wasip1; ok "$($D --target $t --crate-type cdylib -O $T/add.rs -o $T/add.wasm && [ $(wc -c < $T/add.wasm) -lt 4000 ] && echo small)" small
+# The names for the ends of the data and of the heap: each has its value, and none lies on data of the program.
+cat > $T/ends.rs <<'R'
+unsafe extern "C" { static __data_end: u8; static __heap_base: u8; static __heap_end: u8; }
+static mut ROOM: [u8; 100000] = [0; 100000];
+static mut WORDS: [u32; 4] = [1, 2, 3, 4];
+#[inline(never)] fn ends() -> [usize; 3] { unsafe { [&raw const __data_end as usize, &raw const __heap_base as usize, &raw const __heap_end as usize] } }
+fn main() {
+    let [data, base, end] = std::hint::black_box(ends as fn() -> [usize; 3])();
+    let (room, words) = (&raw const ROOM as usize, &raw const WORDS as usize);
+    println!("{} {} {} {} {:?}", words + 16 <= data, data <= room && room + 100000 <= base, base <= end, end % 65536, unsafe { WORDS });
+}
+R
+for o in "" -O; do $D --target $t --edition 2024 $o $T/ends.rs -o $T/ends.wasm; ok "$(perl -e 'alarm 10; exec @ARGV' $W run $T/ends.wasm)" "true true true 0 [1, 2, 3, 4]"; done
 rm -rf "$T"; [ $bad = 0 ] && echo "wasm exports: $n ok"

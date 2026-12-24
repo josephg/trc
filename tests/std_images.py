@@ -171,6 +171,21 @@ def test_damaged_below(place):
         check_all_images(place, cache, f'below, without {gone}')
 
 
+def test_library_made_first(place):
+    """The first that a compiler makes, after the images themselves, is a library: it notes them by their names, not by those that they had while they were made."""
+    (place.path / 'a.rs').write_text('pub fn text() -> &\'static str { "hello" }')
+    (place.path / 'hello.rs').write_text('fn main() { println!("{}", a::text()); }')
+    for options in ([], ['-O']):
+        cache = place.path / f'given{len(options)}'
+        environment = dict(os.environ, DERUST_CACHE=str(cache))
+        done = subprocess.run([place.compiler, *options, '--crate-type', 'lib', 'a.rs', '-o', 'liba.rlib'], cwd=place.path, env=environment, capture_output=True, text=True)
+        check(done.returncode == 0 and b'/libstd.' not in (place.path / 'liba.rlib').read_bytes(), f'the first library with {options}: {done.stderr}')
+        for others in ([], ['-O']):
+            process = place.start(options=['--edition', '2021', '--extern', f'a={place.path}/liba.rlib', *others], DERUST_CACHE=cache)
+            said = process.communicate(timeout=120)[1]
+            check(process.returncode == 0 and place.run() == 'hello\n', f'a program with {others} on the first library with {options}: {said}')
+
+
 def same_but_time(one, other):
     """Are two images the same but for one word, the time of the file?"""
     different = [i for i, (x, y) in enumerate(zip(one, other)) if x != y]
@@ -276,7 +291,7 @@ def test_old(place):
     check(time.time() - lock.stat().st_mtime < 60, 'it is not noted that images are used')
 
 
-TESTS = [test_places, test_together, test_killed, test_killed_alone, test_damaged, test_damaged_below, test_library_stands_on_gone, test_no_room, test_old]
+TESTS = [test_places, test_together, test_killed, test_killed_alone, test_damaged, test_damaged_below, test_library_made_first, test_library_stands_on_gone, test_no_room, test_old]
 
 
 def main():

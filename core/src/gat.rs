@@ -127,6 +127,22 @@ impl Fx<'_> {
         if !matches!(self.t(), k::COMMA | k::GT | k::SHR | k::GE | k::SHREQ) { self.err("expected `,` or `>`"); }
         (self.p, self.half, self.halfo, self.eqp) = save;
     }
+    /// Has the associated type of an impl, whose parameters or `=` are at the cursor, as many lifetimes as `it` in the trait?
+    pub fn same_lifetimes(&self, it: u32) {
+        let (g, tok) = (self.g, self.g.atys[it as usize].tok);
+        let list = tok != 0 && matches!(g.tok(tok - 1) & 63, k::GT | k::SHR);
+        if list || self.t() == k::LT { self.same_lifetimes1(tok, list); }
+    }
+    #[cold]
+    fn same_lifetimes1(&self, tok: u32, list: bool) {
+        let g = self.g;
+        // Each that begins an entry of the list at `q`.
+        let count = |q: u32| (q + 1..g.skip_angles(q)).filter(|p| g.tok(*p) & 63 == k::LIFE && matches!(g.tok(*p - 1) & 63, k::LT | k::COMMA | k::RB)).count();
+        let theirs = if list { count((0..tok).rev().find(|q| g.tok(*q - 1) == kw(s::TYPE)).unwrap() + 1) } else { 0 };
+        let own = self.t() == k::LT;
+        if theirs == if own { count(self.p) } else { 0 } { return; }
+        fail(if own { self.p } else { self.p - 1 }, format!("lifetime parameters or bounds on associated type `{}` do not match the trait declaration", g.name(g.tok(self.p - 1) >> 6)));
+    }
     /// Reads the parameters and bounds of associated type `a` of trait `i`, whose parameters are in scope.
     #[cold]
     pub fn gat_decl(&mut self, i: u32, a: u32) {

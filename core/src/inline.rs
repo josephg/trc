@@ -17,7 +17,7 @@ const MARK: u8 = op::NOP;
 /// How many places `values` leaves before a loop without another in it, and how many of them it may use for what is computed there; `finish` takes all or none.
 const ROOM: usize = 8; const LIFTED: u32 = 6;
 /// So few elements are copied one after the other. (With `memset` that made the shortest fills 1 ns faster and those of seven 1.5 ns slower, for more code.)
-const SHORT_COPY: u32 = 8;
+const SHORT_COPY: u32 = 16;
 /// Limits: of the body of a callee of core, a closure or a derived one, or with `#[inline]`; of what a fn may grow by; of calls in calls; of the memory
 /// that a callee brings to the frame, and four times that for all of them.
 pub const HINTED: usize = 100; /** The same where the program has no `-O`: programs are as fast, and it is less work. */ const FEW: usize = 40; /** No limit is above it. */ const MOST: usize = 128; const LARGE: usize = 4000; const DEEP: u32 = 12; /** The `drop` of a type that is longer is called, except in loops. */ const GLUE: u32 = 12; /** In `seen` and `done`: it calls itself. */ const RING: usize = 3; const FRAME: u32 = 256;
@@ -89,6 +89,7 @@ struct State { /** What a local had was stored where it was to be copied to: see
     deep: Vec<u32>, open: Vec<u32>, /** See `home`: a local of the body that is copied, and what it is here. */ homes: Vec<(u32, u32)>,
     // See `split` and `values`.
     acc: Vec<Acc>, cops: Vec<Cop>, /** What is written, in order: a local, and if that is in memory where in it and as what type, or `NONE`: anywhere. */ sets: Vec<(u32, u32, Ty)>, lsets: Vec<(u32, u32)>, pos: Vec<u32>, parts: Vec<Part>, first: Vec<u32>, /** When a local got a part last, or stayed whole. */ when: Vec<u32>, split: bool,
+    /** Where `ins` has `LABEL`s, before `values`. */ labs: Vec<u32>, /** Is one of `locals` a drop flag? */ flags: bool,
     old: Vec<Inst>, left: Vec<u32>, vals: Vec<Ref>, kn: Vec<Ref>, log: Vec<(u32, Ref, u32)>, grave: Vec<u32>, jumps: Vec<Jump>, cps: Vec<(u32, u32)>, cph: Vec<u32>, als: Vec<Alias>, alh: Vec<u32>, after: Vec<(u32, u32)>, /** The next place in it. */ aft: u32, facts: Vec<Fact>, runs: Vec<Run>, /** The last write to memory in this run, and in all of the code so far; + 1. */ mem: u32, memory: u32, had: Vec<Had>, /** The last of `had` in each slot; of an earlier body unless `had` says the same slot (the upper 8 bits of the hash). */ heads: Vec<u32>, gen: u32, /** How often locals changed. */ ver: Vec<u32>, cse: bool, jump: bool, lift: bool, /** Parameters whose memory nobody writes to, by size. */ still: Vec<u32>, /** The free places before the loop. */ free: std::ops::Range<u32>, /** Nothing has happened in the loop yet. */ sure: bool, /** In which loop a local changes. */ inl: Vec<u32>, loops: u32, quiet: bool, now: u32, /** Counts jumps: the time for `log`. */ tick: u32, block: u32, /** Loops around the body that is copied. */ base: usize, known: bool,
     /// `Ir::at` of the code so far, by its instructions, and of `old`; the next one there. `place`: the token that panics of the callee being copied tell instead of their own, or 0.
     /// What is due in a panic, as in `Ir`: of the code so far, and of `old`; the nodes, with the paths of all bodies, and the node that is due now. `ndrops`: `DROP`s.
@@ -334,20 +335,20 @@ impl Inl {
     fn load(&mut self, a: (Ref, u32), o: u32, t: Ty) -> Ref { if let Some(v) = self.of_const(a.0, a.1.wrapping_add(o), t) { return v; } if rk(a.0) == ADDR { self.s.acc.push(Acc { l: ri(a.0) as u32, off: a.1.wrapping_add(o), ty: t, w: false }); } else { self.u(a.0); } self.put(op::LOAD, 0, t, a.0, a.1.wrapping_add(o)) }
     /// What is at `a` + `o`, if that is within the value of a const: a `const { .. }` in a fn with parameters is such.
     #[inline(always)]
-    fn of_const(&mut self, a: Ref, o: u32, t: Ty) -> Option<Ref> { if a != NOREF && rk(a) == TMP && self.s.ins[ri(a)].op == op::ACADDR && t != NONE { self.of_const1(a, o, t) } else { None } }
+    fn of_const(&mut self, a: Ref, o: u32, t: Ty) -> Option<Ref> { if a != NOREF && (rk(a) == TMP && self.s.ins[ri(a)].op == op::ACADDR || rk(a) == OBJ) && t != NONE { self.of_const1(a, o, t) } else { None } }
     #[cold]
     #[inline(never)]
     fn of_const1(&mut self, a: Ref, o: u32, t: Ty) -> Option<Ref> {
-        let i = self.s.ins[ri(a)];
         let (g, k) = (self.g, kind(self.g, t));
         if mods(t) != 0 || k == 0 || k & FL != 0 || !(t::BOOL..t::STR).contains(&t) { return None; }
-        let v = crate::ceval::inst(g, i.a, i.b);
-        if g.kinsts[v as usize].holds != 0 { return None; }
-        let (ob, n) = (g.ob(crate::ceval::obj(g, v) as usize), 1 << (k & 3));
-        if ob.var || ob.unset.iter().any(|r| r.0 < o + n && o < r.1) || ob.relocs.iter().any(|r| r.0 < o + n && o < r.0 + 8) { return None; }
-        let mut b = [0; 8];
-        b[..n as usize].copy_from_slice(ob.bytes.get(o as usize..(o + n) as usize)?);
-        Some(self.imm(wrap(i64::from_le_bytes(b), k)))
+        let ob = if rk(a) == OBJ { let ob = g.ob(ri(a)); if !ob.cst { return None; } ob } else {
+            let i = self.s.ins[ri(a)];
+            let v = crate::ceval::inst(g, i.a, i.b);
+            if g.kinsts[v as usize].holds != 0 { return None; }
+            g.ob(crate::ceval::obj(g, v) as usize)
+        };
+        let v = ob.number(o, 1 << (k & 3))?;
+        Some(self.imm(wrap(v as i64, k)))
     }
     /// The outcome of `x o 1`, `EQ` or `NE`, if `x` is how many bits of a number are set, as in `is_power_of_two`: counting them takes long, and this is
     /// `n ^ n - 1 > n - 1`. What is counted has just been read, so a local is still the same.
@@ -407,6 +408,8 @@ impl Inl {
         if a == 1 { self.s.lsets.push((n, NONE)); let b = self.s.lsets.len() as u32 - 1; self.put(MARK, 0, 0, 1, b); }
         else { if let Some(x) = self.s.lsets.iter_mut().rev().find(|x| x.1 == NONE) { x.1 = n; } self.put(MARK, 0, 0, 2, 0); }
     }
+    /// `LABEL` in the first walk, for `values` to find.
+    fn mark_label(&mut self, l: u32) -> Ref { let k = self.s.ins.len() as u32; self.s.labs.push(k); self.put(op::LABEL, 0, 0, l, 0) }
     fn jmp(&mut self, l: u32) { self.s.refs[l as usize] += 1; self.put(op::JMP, 0, 0, l, 0); self.s.dead = true; }
     fn val(&mut self, a: Arg) -> (Ref, u32) { match a { Arg::Val(r, o) => (r, o), Arg::Mem(a, o, t) => (self.load(a, o, t), 0) } }
 
@@ -449,7 +452,7 @@ impl Inl {
     fn dflag(&mut self, b: &Ir, w: &Walk, l: u32) -> u32 {
         let x = self.s.subs[w.s0 + l as usize]; if x.r != NOREF { return ri(x.r) as u32; }
         debug_assert!(b.locals[l as usize].flags & DFLAG != 0);
-        let n = self.local(NONE, MEM | DFLAG); let y = &mut self.s.locals[n as usize]; (y.depth, y.esc) = (0, true);
+        self.s.flags = true; let n = self.local(NONE, MEM | DFLAG); let y = &mut self.s.locals[n as usize]; (y.depth, y.esc) = (0, true);
         self.s.subs[w.s0 + l as usize] = Sub { r: mk(ADDR, n), off: 0, ty: NONE, mem: true }; n
     }
     /// The parts of a `DF_OPEN`.
@@ -556,7 +559,7 @@ impl Inl {
             while li < b.loops.len() && b.loops[li].start as usize <= n { let l = b.loops[li]; li += 1; if l.end as usize > n && !self.s.dead { self.s.open.push(l.end); lend = l.end; self.mark(1); } }
             if self.s.dead {
                 // Nothing jumps from behind to where nothing got to, except in a loop, which is not reached either.
-                if i.op == op::LABEL && self.s.refs[lab(i.a) as usize] != 0 { self.s.dead = false; let l = lab(i.a); self.put(op::LABEL, 0, 0, l, 0); }
+                if i.op == op::LABEL && self.s.refs[lab(i.a) as usize] != 0 { self.s.dead = false; let l = lab(i.a); self.mark_label(l); }
                 continue;
             }
             let mut told = None;
@@ -571,7 +574,7 @@ impl Inl {
             }
             let ty = rt(i.ty);
             let r: (Ref, u32) = match i.op {
-                op::LABEL => { let l = lab(i.a); (self.put(op::LABEL, 0, 0, l, 0), 0) }
+                op::LABEL => { let l = lab(i.a); (self.mark_label(l), 0) }
                 op::JMP => { let l = lab(i.a); if never(l) { self.s.dead = true; } else { self.jmp(l); } continue; }
                 op::BRT | op::BRF => {
                     let l = lab(i.b);
@@ -625,7 +628,7 @@ impl Inl {
                             self.s.refs[end as usize] += 1; self.u(c); self.put(op::BRF, 0, 0, c, end); end
                         } else { NONE };
                         let a = self.at(b, &w, i.a); self.dropping(a, ty, depth);
-                        if end != NONE { self.s.dead = false; self.put(op::LABEL, 0, 0, end, 0); }
+                        if end != NONE { self.s.dead = false; self.mark_label(end); }
                         continue;
                     }
                     let a = self.m(b, &w, i.a);
@@ -713,9 +716,9 @@ impl Inl {
     #[cold]
     #[inline(never)]
     fn arms(&mut self, when: (u32, u32), more: bool) -> (u32, u32) {
-        if !more { self.put(op::LABEL, 0, 0, when.0, 0); return (NONE, NONE); }
+        if !more { self.mark_label(when.0); return (NONE, NONE); }
         if when.1 != NONE { return when; }
-        let l = self.label(); self.jmp(l); self.put(op::LABEL, 0, 0, when.0, 0); self.s.dead = false;
+        let l = self.label(); self.jmp(l); self.mark_label(when.0); self.s.dead = false;
         (l, l)
     }
     /// Is the value at `a` of the variant that `is` tells of?
@@ -900,7 +903,7 @@ impl Inl {
         if g.lines { self.s.exit(line); }
         self.s.stack.pop();
         self.s.subs.truncate(s0);
-        if !single { if self.s.refs[end as usize] != 0 { self.s.dead = false; self.put(op::LABEL, 0, 0, end, 0); } let v = |l: u32| if l == NONE { none } else { (mk(LOC, l), 0) }; return ((v(l.0), v(l.1)), false); }
+        if !single { if self.s.refs[end as usize] != 0 { self.s.dead = false; self.mark_label(end); } let v = |l: u32| if l == NONE { none } else { (mk(LOC, l), 0) }; return ((v(l.0), v(l.1)), false); }
         (r, true)
     }
     // ---- drops
@@ -984,7 +987,7 @@ impl Inl {
             else { let v = self.solid(at); self.u(v); self.wild(); self.s.ndrops += 1; self.put(op::DROP, if g.layout(f.2).lg > al { DF_PACK } else { 0 }, f.2, v, NONE); }
         }
         if self.s.up != up { self.owe(up); }
-        if end != NONE { self.s.dead = false; self.put(op::LABEL, 0, 0, end, 0); }
+        if end != NONE { self.s.dead = false; self.mark_label(end); }
     }
     /// Local `l` of the callee, a parameter, gets the value `v`.
     fn give(&mut self, k: &Ir, s0: usize, l: usize, v: (Ref, u32)) {
@@ -2002,13 +2005,14 @@ impl Inl {
         s.kn.clear(); s.kn.resize(nl, NOREF); s.cph.clear(); s.cph.resize(nl, 0); s.alh.clear(); s.alh.resize(nl, 0);
         s.log.clear(); s.grave.clear(); s.cps.clear(); s.als.clear(); s.after.clear(); s.aft = NONE; s.facts.clear(); s.snaps.clear(); s.jumps.clear(); s.jumps.resize(s.refs.len(), Jump::default());
         s.pos.clear(); s.pos.resize(s.refs.len(), 0);
-        for (k, i) in s.old.iter().enumerate() { if i.op == op::LABEL { s.pos[i.a as usize] = k as u32; } }
+        for &k in &s.labs { let i = &s.old[k as usize]; if i.op == op::LABEL { s.pos[i.a as usize] = k; } }
+        debug_assert!(s.old.iter().enumerate().all(|(k, i)| i.op != op::LABEL || s.labs.binary_search(&(k as u32)).is_ok()));
         (s.dead, s.lost, s.block, s.tick) = (false, false, 0, 0); s.cells.clear();
         s.runs.clear(); s.runs.push(Run::default()); (s.mem, s.memory) = (0, 0); s.had.clear(); s.heads.resize(256, 0); s.ver.clear(); s.ver.resize(nl, 0); s.inl.clear(); s.inl.resize(nl, 0); s.loops = 0; s.free = 0..0;
         s.stack.clear(); s.tops.clear(); s.ends.clear();
         if s.lift {
             s.ends.resize(s.lsets.len(), 0);
-            for (k, i) in s.old.iter().enumerate() { if i.op == MARK { if i.a == 1 { s.stack.push((i.b, 0)); } else if i.a == 2 { let l = s.stack.pop().unwrap().0; s.ends[l as usize] = k as u32; } } }
+            if !s.lsets.is_empty() { for (k, i) in s.old.iter().enumerate() { if i.op == MARK { if i.a == 1 { s.stack.push((i.b, 0)); } else if i.a == 2 { let l = s.stack.pop().unwrap().0; s.ends[l as usize] = k as u32; } } } }
         }
         let mut sets = vec![];
         let mut skip = 0;
@@ -2131,6 +2135,7 @@ impl Inl {
     /// Makes the finished form of `b` in `out`.
     fn run(&mut self, b: &Ir) {
         let s = &mut self.s;
+        s.labs.clear(); s.flags = false;
         s.ins.clear(); s.to.clear(); s.extra.clear(); s.locals.clear(); s.bigs.clear(); s.gcalls.clear(); s.refs.clear(); s.refs.push(0); s.map.clear(); s.subs.clear(); s.stack.clear(); s.args.clear(); s.open.clear(); s.homes.clear(); s.acc.clear(); s.cops.clear(); s.sets.clear(); s.lsets.clear(); s.at.clear(); s.lines.clear(); s.into.clear(); (s.line, s.within) = (None, 0); s.due.clear(); s.nodes.clear(); s.paths.clear(); s.nmap.clear(); s.kept.clear();
         (s.up, s.ndrops) = (NONE, 0);
         s.nots = false; s.maybe = false; s.brs.clear();
@@ -2145,7 +2150,7 @@ impl Inl {
             // Nobody uses it: then its type may be one that has no size, as in codegen.
             let ty = if y.ty == NONE || y.end == 0 && y.weight == 0 && !pair { NONE } else { res(g, b.ltres, y.ty) };
             if y.flags & DFLAG != 0 {
-                let on = y.ty == NONE || g.needs_drop(res(g, b.ltres, y.ty));
+                let on = y.ty == NONE || g.needs_drop(res(g, b.ltres, y.ty)); self.s.flags |= on;
                 self.s.locals.push(Loc { ty: NONE, flags: if on { MEM | DFLAG } else { 0 }, depth: y.depth, esc: true, reads: 0 }); self.s.subs[n] = Sub { r: mk(ADDR, n as u32), off: 0, ty: NONE, mem: true }; continue;
             }
             self.s.locals.push(Loc { ty, flags: y.flags & (MEM | PAIR) | if pair { MEM } else { 0 }, depth: 0, esc: y.flags & PAIR != 0 || pair, reads: 0 });
@@ -2337,7 +2342,7 @@ impl Inl {
         macro_rules! lab { ($l:expr) => { { let l = $l as usize; if refs[l] & NUM == 0 { refs[l] = NUM | o.labels.len() as u32; o.labels.push(Lab { refs: 0, alias: 0 }); } refs[l] & !NUM } } }
         let _ = lab!(0);
         // Flags are also named by nodes and by lists of what is left: with something to drop all keep their numbers.
-        if s.ndrops != 0 || !s.nodes.is_empty() || locals.iter().any(|l| l.flags & DFLAG != 0) {
+        if s.ndrops != 0 || !s.nodes.is_empty() || s.flags {
             for l in 0..locals.len() { if locals[l].reads & NUM == 0 { number(o, locals, l); } }
             for l in &mut o.locals { if l.flags & DFLAG != 0 { (l.start, l.end, l.weight) = (0, u32::MAX, 1); o.ndrops = 1; } }
             o.paths.extend(&s.paths);
