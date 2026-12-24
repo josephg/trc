@@ -28,11 +28,9 @@ PROGRAMS = {
     'matmul-iter': ('kostya/matmul/matmul.rs/src/main.rs', ['700']),
     'primes': ('kostya/primes/primes.rs/src/main.rs', []),
     'binarytrees-3': (f'{ALGO}/binarytrees/3.rs', ['16']),
-    'binarytrees-4': (f'{ALGO}/binarytrees/4.rs', ['16']),
     'binarytrees-5': (f'{ALGO}/binarytrees/5.rs', ['16']),
     'fannkuch': (f'{ALGO}/fannkuch-redux/1.rs', ['10']),
     'fasta-1': (f'{ALGO}/fasta/1.rs', ['2500000']),
-    'fasta-1c': (f'{ALGO}/fasta/1c.rs', ['2500000']),
     'fasta-6': (f'{ALGO}/fasta/6.rs', ['2500000']),
     'merkletrees': (f'{ALGO}/merkletrees/1.rs', ['16']),
     'nbody': (f'{ALGO}/nbody/1.rs', ['3000000']),
@@ -108,9 +106,9 @@ def fetch(home):
 
 
 def compilers(derust):
-    """Label, command, environment. The first is what we compare with."""
+    """Label and command; ours with the real library. The first is what we compare with."""
     ours = [str(derust)]
-    return [('rustc -O', ['rustc', '-O']), ('rustc', ['rustc']), ('ours -O', ours + ['-O']), ('real -O', ours + ['-O', '--std', 'real']), ('ours', ours)]
+    return [('rustc -O', ['rustc', '-O']), ('rustc', ['rustc']), ('ours -O', ours + ['-O', '--std', 'real']), ('ours', ours + ['--std', 'real'])]
 
 
 def compile_(cmd, src, exe, edition, more=()):
@@ -139,7 +137,6 @@ def show(rows, labels, unit):
     """`rows`: name -> label -> time or a word."""
     def behind(row):
         a, b = row.get('ours -O'), row.get('rustc -O')
-        if not isinstance(a, float): a = row.get('real -O')
         return a / b if isinstance(a, float) and isinstance(b, float) and b > 0 else -1.0
     print(f"{'':44}{'rustc -O':>12}" + ''.join(f'{l:>10}' for l in labels[1:]) + f'   (rustc -O in {unit}, the others relative to it)')
     for name in sorted(rows, key=lambda n: -behind(rows[n])):
