@@ -394,7 +394,7 @@ pub fn nth(src: &[u8], p: usize, mut n: u32, line: &mut (u32, usize)) -> Option<
                 // Most strings are short and simple.
                 b'"' => { let mut e = p + 1; while at(e) != b'"' { if matches!(at(e), b'\\' | b'\n' | 0) { return None; } e += 1; } e += 1; if CLASS[at(e) as usize] & 1 != 0 || at(e) > 127 { return None; } e - p }
                 _ => return None,
-            } } else { { if d == b'=' && t[1] != 0 { 2 } else if d == c && t[2] != 0 { 2 + (at(p + 2) == b'=' && matches!(c, b'<' | b'>' | b'.')) as usize } else if d == b'>' && (c == b'-' || c == b'=') { 2 } else { 1 } } };
+            } } else if d == b'=' && t[1] != 0 { 2 } else if d == c && t[2] != 0 { 2 + (at(p + 2) == b'=' && matches!(c, b'<' | b'>' | b'.')) as usize } else if d == b'>' && (c == b'-' || c == b'=') { 2 } else { 1 };
             if e == p + 1 { continue; }
             if e - base < 64 { start &= !0 << (e - base); } else { (next, prev) = (e, 0); break; }
         }
