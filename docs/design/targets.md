@@ -169,6 +169,8 @@ rustc differs: a panic in its wasm ends in a trap, exit code 134, and what stdou
 - Calls whose parameters are at most 6 scalars and whose result is one stay ordinary calls, so output for existing programs is the same.
 - Rejected ("unsupported"): fat pointers in such signatures (rustc warns), ABIs other than "C", "system" and "C-unwind", pointers to variadic fns.
 - Variadic arguments: macOS puts all of them on the stack, in 8 bytes each; x86-64 passes them like others and says in `al` how many vector registers are used; wasm gets the address of a buffer that holds them, each aligned to its size.
+- Definitions, `unsafe extern "C" fn f(n: i32, mut ap: ...)`, with the real library: the prologue (`cabi::c_params`) puts into a hidden last parameter, marked `REST`, where the arguments on the stack begin,
+  and on x86-64 how much of the registers is taken and all argument registers; `Fx::rest_param` makes the `VaList` of it. `next_arg` is `intrinsics_::va_arg`, in Rust. In constants the caller puts them into memory, 16 bytes each (`ceval::variadic`).
 - Fields stay in declared order for every struct, so `repr(C)` changes nothing yet.
 
 ## 5. State

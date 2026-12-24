@@ -116,10 +116,11 @@ impl Sites {
 /// A `panic::Location`: that of the token at `q`; and the object with the name of its file, which it begins with a pointer to.
 pub fn location(g: &G, q: u32) -> (Vec<u8>, u32) {
     let (file, line, col) = g.cut(q).map_or((0, 0, 0), |c| {
-        let o = *g.paths.lock().unwrap().entry(c.file.s as u64).or_insert_with(|| if let Some(o) = g.made([crate::pre::PATH, 0, c.file.s as u32, 0]) { o } else { text(g, g.shown_path(&c.file.path, q).into_bytes()) });
+        let o = *g.paths.lock().unwrap().entry(c.file.s as u64).or_insert_with(|| if let Some(o) = g.made([crate::pre::PATH, 0, c.file.s as u32, 0]) { o } else { text(g, (g.shown_path(&c.file.path, q) + "\0").into_bytes()) });
         let (l, n) = g.place(q); (o, l as u32, n as u32)
     });
-    let n = g.ob(file as usize).bytes.len() as u64;
+    // Behind it is a 0, for `Location::file_as_c_str`.
+    let n = g.ob(file as usize).bytes.len() as u64 - 1;
     let mut b = vec![0; g.pw as usize];
     b.extend(&n.to_le_bytes()[..g.pw as usize]);
     b.extend(line.to_le_bytes()); b.extend(col.to_le_bytes());
@@ -186,7 +187,7 @@ impl Table {
             for p in &s.parts[from..to] {
                 let file = if p.flags & BARE != 0 { 0 } else { let f = s.files[p.file as usize]; files.iter().position(|x| std::ptr::eq(x.0, f.0)).unwrap_or_else(|| { files.push(f); files.len() - 1 }) };
                 parts.push((i as u32, p.at - b.start));
-                idx.push([0, p.rec - r0 + rec.len() as u32, (file as u32) << 4 | p.flags & 15]);
+                idx.push([0, p.rec - r0 + rec.len() as u32, (file as u32) << 5 | p.flags & 15]);
             }
             rec.extend(&s.rec[r0 as usize..end]);
             if s.parts[to - 1].flags & TRACK != 0 { parts.push((i as u32, b.end - b.start)); idx.push([0, rec.len() as u32, 0]); }
@@ -196,7 +197,8 @@ impl Table {
         let texts = b.len() as u32;
         for t in TEXTS { var(&mut b, t.len() as u64); b.extend(t.as_bytes()); }
         let names = b.len() as u32;
-        for (f, q) in files { let t = g.shown_path(&f.path, q); var(&mut b, t.len() as u64); b.extend(t.as_bytes()); }
+        // An empty name between them: a 0 for `Location::file_as_c_str`.
+        for (f, q) in files { let t = g.shown_path(&f.path, q); var(&mut b, t.len() as u64); b.extend(t.as_bytes()); b.push(0); }
         let n = b.len() as u32;
         idx.push([0, rec.len() as u32, 0]);
         b.extend(rec);

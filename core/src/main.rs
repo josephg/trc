@@ -354,7 +354,9 @@ fn instances<C: Gen>(g: &'static G, cgs: &Mutex<Vec<(usize, C)>>, out: &VArr<lin
                             let mut inl = inl.as_mut().filter(|_| better); if let Some(x) = &mut inl { x.inst = i as u32; }
                             let depends = |lib: u8| if g.old.making { if lib & pre::DEPENDS != 0 { g.note_inst(i as u32, pre::CHECKS); } if lib & pre::ASKS != 0 { g.note_inst(i as u32, pre::LAX); } };
                             if let Some(k) = inl.as_mut().and_then(|x| x.alone(ins.f, ins.args)) { c.depth(ins.depth); depends(k.lib); if g.old.making { let n = if inline::Inl::is_big(k) && k.lib & pre::DEPENDS == 0 { pre::BIG } else { 0 } | if inl.as_ref().is_some_and(|x| x.is_own(ins.f, k)) { pre::OWN } else { 0 }; if n != 0 { g.note_inst(i as u32, n); } } if *DUMP { k.dump(g, &format!("finished {}", if ins.f & CLOF != 0 { "closure" } else { g.name(g.fns[ins.f as usize].name) })); } c.func(g, k, false); return; }
-                            let b = if ins.f & CLOF != 0 { g.clo_ir(ins.f & !CLOF, &mut fx) } else if ins.f >= g.base.fns && ins.f < *g.dfn0 { g.gbodies.raw_get(ins.f) } else {
+                            // A fn pointer to a method of an object: it may have no body.
+                            let virt = ins.f & CLOF == 0 && g.fns[ins.f as usize].of_trait().is_some() && g.fn_virt(ins.f, ins.args);
+                            let b = if virt { wide_body(g, ins.f, None, fx.get_or_insert_with(|| fx::Fx::new(g))) } else if ins.f & CLOF != 0 { g.clo_ir(ins.f & !CLOF, &mut fx) } else if ins.f >= g.base.fns && ins.f < *g.dfn0 { g.gbodies.raw_get(ins.f) } else {
                                 let fx = fx.get_or_insert_with(|| fx::Fx::new(g));
                                 let x = &g.fns[ins.f as usize];
                                 if x.np == 0 && x.opaques == 0 {
@@ -369,7 +371,7 @@ fn instances<C: Gen>(g: &'static G, cgs: &Mutex<Vec<(usize, C)>>, out: &VArr<lin
                             };
                             let b0 = b;
                             let fun = if ins.f & CLOF == 0 { ins.f } else { g.clos[(ins.f & !CLOF) as usize].own };
-                            let b = if fun != NOWN && ins.f & CLOF == 0 && g.fns[fun as usize].of_trait().is_some() && g.fn_virt(fun, ins.args) { wide_body(g, fun, None, fx.get_or_insert_with(|| fx::Fx::new(g))) } else if fun != NOWN && ins.args != t::UNIT && (g.tuple_of(ins.args).iter().any(|t| g.no_size(*t)) || is_open(g, unsafe { &*b }, ins.args)) {
+                            let b = if virt { b } else if fun != NOWN && ins.args != t::UNIT && (g.tuple_of(ins.args).iter().any(|t| g.no_size(*t)) || is_open(g, unsafe { &*b }, ins.args)) {
                                 let w = wide_body(g, fun, Some(ins.args), fx.get_or_insert_with(|| fx::Fx::new(g)));
                                 let by = unsafe { (*w).open };
                                 if !by.is_empty() { let l = g.tuple_of(ins.args); if by.iter().any(|t| !g.no_size(g.subst(*t, l))) { fail(0, "unsupported: a value that has a size, passed on where another has none"); } }
@@ -1150,13 +1152,16 @@ fn traits(g: &'static G) {
 /// An impl of a trait of another crate must be for a type of this one: some type in the trait reference, with no type parameter before it that is not within another type.
 fn adt_no(g: &G, t: Ty) -> Option<u32> { match g.tys[(t & BASE) as usize] { Tk::Struct(a) | Tk::Enum(a) | Tk::App(a, ..) if mods(t) == 0 => Some(a), _ => None } }
 
-fn orphan(g: &G, tr: u32, args: Ty, tk: u32, neg: bool) {
+fn orphan(g: &G, tr: u32, args: Ty, im: &Impl) {
+    let (tk, neg) = (im.ty_tok, im.neg);
     // What the compiler implements itself is dealt with where that is known.
     if tr >= g.base.traits { return; }
     let l = g.trargs(tr, &args);
     let adt = |t: Ty| match g.tys[(t & BASE) as usize] { Tk::Struct(a) | Tk::Enum(a) | Tk::App(a, ..) => Some(a), _ => None };
     if tr < NBT && !(neg && !g.in_core(*g.root)) && !adt(l[0]).is_some_and(|a| a < g.base.adts) { return; }
     if g.is_auto(tr) && adt(l[0]).is_none() | (mods(l[0]) != 0) && !matches!(g.tys[(l[0] & BASE) as usize], Tk::Param(_)) { fail(tk, format!("cross-crate traits with a default impl, like `{}`, can only be implemented for a struct/enum type", g.name(g.traits[tr as usize].name))); }
+    // Is that parameter a constant?
+    let consts = |i: u32| { let (mut n, mut r) = (0, false); g.generics(im.gt, |_, q| { r |= n == i && g.tok(q - 1) == lex::kw(lex::s::CONST); n += 1; }); r };
     for t in l {
         // `&T` and `Box<T>` are as local as `T`.
         let mut t = *t;
@@ -1167,7 +1172,7 @@ fn orphan(g: &G, tr: u32, args: Ty, tk: u32, neg: bool) {
             Tk::Dyn(d, _) if g.shape(d).0 != NONE && g.shape(d).0 >= g.base.traits => return,
             // What it is may be the parameter itself.
             Tk::Proj(it, a) if g.opaque(it) && g.hasp(a) => fail(tk, "type parameter of an opaque type must be covered by another type when it appears before the first local type"),
-            Tk::Param(i) => fail(tk, format!("type parameter {} must be used as the type parameter for some local type: only traits defined in the current crate can be implemented for a type parameter", i + 1)),
+            Tk::Param(i) if !consts(i) => fail(tk, format!("type parameter {} must be used as the type parameter for some local type: only traits defined in the current crate can be implemented for a type parameter", i + 1)),
             _ => {}
         }
     }
@@ -1197,7 +1202,7 @@ fn trait_impl(g: &'static G, fx: &mut fx::Fx, im: &Impl) {
         g.needs(im.ty_tok, mac::FNTR);
     }
     if fx.p != im.for_tok { fail(fx.p, "expected `for`"); }
-    if !fx.deferred && !g.hasj(args) { orphan(g, tr, args, im.ty_tok, im.neg); }
+    if !fx.deferred && !g.hasj(args) { orphan(g, tr, args, im); }
     fx.enter_impl(im, tr, args);
     fx.p = q;
     let mut l = vec![];
@@ -1208,7 +1213,7 @@ fn trait_impl(g: &'static G, fx: &mut fx::Fx, im: &Impl) {
     let t = g.traits[tr as usize];
     let name = || g.name(t.name);
     if im.uns && im.neg { fail(im.ty_tok, "negative impls cannot be unsafe"); }
-    let dangles = im.gt != 0 && (im.uns && !t.uns || tr == DROP && !im.uns) && dangle(g, im);
+    let dangles = (im.gt != 0 || im.uns) && (im.uns && !t.uns || tr == DROP && !im.uns) && dangle(g, im);
     if dangles && !im.uns { fail(im.ty_tok, "requires an `unsafe impl` declaration due to `#[may_dangle]` attribute"); }
     if im.uns && !t.uns && !dangles { fail(im.ty_tok, format!("implementing the trait `{}` is not unsafe", name())); }
     if !im.uns && t.uns && !im.neg { fail(im.ty_tok, format!("the trait `{}` requires an `unsafe impl` declaration", name())); }
@@ -1280,7 +1285,7 @@ fn plain_head(g: &'static G, fx: &mut fx::Fx, im: &Impl) {
         let t = fx.head_as_bound(x);
         if t & LOCAL == 0 { x.args = t; }
     }
-    orphan(g, x.tr, x.args, im.ty_tok, im.neg);
+    orphan(g, x.tr, x.args, im);
     let ty = g.trargs(x.tr, &x.args)[0];
     for &(_, i, _) in g.items(im) { match dk(i) { d::FN => g.fns.at(di(i)).self_ty = ty, d::CONST => g.consts.at(di(i)).self_ty = ty, _ => {} } }
     if new { x.next = HEAD | g.head(ty); link_impl(g, im); }
@@ -1890,8 +1895,10 @@ fn well_formed(g: &'static G, fx: &mut fx::Fx, full: bool) {
 /// Does the impl have a parameter with `#[may_dangle]`?
 #[cold]
 fn dangle(g: &G, im: &Impl) -> bool {
-    let (mut p, mut n) = (im.gt & !GC, 0);
     let Some(s) = g.syms.find("may_dangle") else { return false };
+    let (mut p, mut n) = (im.gt & !GC, 0);
+    // Only lifetimes.
+    if p == 0 { p = im.ty_tok; while p > 0 && g.tok(p) != lex::kw(lex::s::IMPL) { p -= 1; } p += 1; }
     loop { let t = g.tok(p); if t == lex::k::LT { n += 1; } else if t == lex::k::GT { n -= 1; } else if t == lex::tok(lex::k::IDENT, s) { return true; } if n <= 0 || t == lex::k::EOF { return false; } p += 1; }
 }
 /// Has the type or trait `n`, declared around `at` in a library, `#[rustc_has_incoherent_inherent_impls]`?
@@ -2194,7 +2201,7 @@ fn signatures(g: &'static G, threads: usize, lib: bool) {
     let sync = g.lang[La::SYNC as usize];
     if !g.marks.lock().unwrap().is_empty() { attrform::later(g, lib); }
     for &(c, n) in g.exports.lock().unwrap().iter() { if n == attr::ALLOCATOR && c & !attr::OWN >= g.base.consts { let (c, f) = (&g.consts[(c & !attr::OWN) as usize], g.lang[La::GALLOC as usize]); let tr = if f == 0 { g.galloc_fn(0).map_or(0, |x| x.0) } else { g.bounds[g.fns[f as usize].b0 as usize].tr }; if !g.holds(tr, c.ty, 0) { fail(c.tok + 1, format!("the trait bound `{}` is not satisfied", g.brname(tr, c.ty))); } } }
-    if g.core.0 != 0 { for c in &g.consts.slice(g.base.consts as usize, g.consts.len() - g.base.consts as usize)[..] { if c.kind == 1 && has_init(g, c.tok) && !g.holds(sync, c.ty, 0) { fail(c.tok + 1, format!("`{}` cannot be shared between threads safely", g.tyname(c.ty))); } } }
+    if g.core.0 != 0 { for c in &g.consts.slice(g.base.consts as usize, g.consts.len() - g.base.consts as usize)[..] { if c.kind == 1 && !c.tls && has_init(g, c.tok) && !g.holds(sync, c.ty, 0) { fail(c.tok + 1, format!("`{}` cannot be shared between threads safely", g.tyname(c.ty))); } } }
     if tr { for c in g.base.consts as usize..g.consts.len() { fx.check_const(c); } }
     subt("consts");
     life::check(g);
