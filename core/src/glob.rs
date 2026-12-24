@@ -2299,9 +2299,10 @@ impl G {
     /// Do the globs of module `m` give different things for `sym`, which it does not define itself?
     // Not within `ty_unsized`, which each type goes through: few names come from globs.
     #[inline(never)]
-    pub fn clash(&self, m: u32, sym: u32, ns: usize) -> bool {
+    pub fn clash(&self, m: u32, sym: u32, ns: usize) -> bool { let e = self.names.get(m, sym); (if ns == 0 { e.ty } else { e.val }) == 0 && self.clash_of(m, sym, ns) }
+    /// The same, whatever the module itself has under the name.
+    pub fn clash_of(&self, m: u32, sym: u32, ns: usize) -> bool {
         let own = |m: u32| { let e = self.names.get(m, sym); if ns == 0 && m & TYOWN == 0 { (e.ty, e.tvis) } else { (e.val, e.vvis) } };
-        if own(m).0 != 0 { return false; }
         // Mostly there is one: `use super::*`.
         let one = self.globs[self.modules[m as usize].globs as usize - 1];
         if one.next == 0 && dk(one.target) == d::MOD && own(di(one.target) as u32).0 != 0 { return false; }
