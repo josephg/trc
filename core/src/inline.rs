@@ -1769,9 +1769,9 @@ impl Inl {
             // A value that is needed here.
             macro_rules! value { ($r:expr) => { {
                     let r: &mut Ref = $r; let t = to[ri(*r)] as usize; *r = mk(TMP, t as u32);
-                    // It went into a local that has not changed since: so it is read there, and does not need a register of its own.
+                    // It went into a local that has not changed since, nor does further down in a loop around here: so it is read there, and does not need a register of its own.
                     let y = if t + 1 < p as usize { out[t + 1] } else { out[t] };
-                    if s.jump && y.op == op::SET && y.b == *r && o.locals[y.a as usize].last_mod as usize == t + 2 && out[t].uses != 255 && out[t].x & CROSS == 0 {
+                    if s.jump && y.op == op::SET && y.b == *r && o.locals[y.a as usize].last_mod as usize == t + 2 && stack.last().is_none_or(|&l| o.loops[l as usize].start as usize <= t) && out[t].uses != 255 && out[t].x & CROSS == 0 {
                         out[t].uses -= 1; if out[t].uses == 1 && y.a < (HINT - HLOC) as u32 && out[t].x == 0 && out[t].op != op::RET2 { out[t].x = HLOC + y.a as u16; }
                         *r = mk(LOC, y.a); mention(o, stack, y.a as usize, p);
                     } else {
