@@ -65,6 +65,14 @@ pub fn walk(g: &'static G, lib: bool) -> Vec<CompileError> {
     // Does the program need the fn where that is?
     if r.is_empty() || lib || *g.main == NONE { r } else { from(g, vec![Item::Fn(*g.main, t::UNIT)]) }
 }
+/// The first error of what `main` and the exported fns of the crate need, whether code for it is left or not.
+#[cold]
+pub fn main(g: &'static G) -> Option<CompileError> {
+    let _shown = Shown(show(true));
+    let mut l: Vec<Item> = g.exports.lock().unwrap().iter().filter(|x| x.0 & crate::attr::OWN == 0 && x.0 >= g.base.fns && g.fns[x.0 as usize].body != 0).map(|x| Item::Fn(x.0, t::UNIT)).collect();
+    l.push(Item::Fn(*g.main, t::UNIT));
+    from(g, l).into_iter().next()
+}
 fn from(g: &'static G, todo: Vec<Item>) -> Vec<CompileError> {
     let mut w = Walk { g, fx: None, seen: HashSet::new(), todo, objs: HashSet::new(), errs: vec![] };
     while let Some(i) = w.todo.pop() {

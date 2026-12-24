@@ -66,6 +66,8 @@ def items(T, i, e):
         v = i = attrs(T, i, e); w = i = vis(T, i)
         while T.t[i] in ('unsafe', 'const', 'extern', 'async', 'default') and (T.t[i + 1] in ('fn', 'unsafe', 'extern', 'impl', 'trait', 'async') or T.t[i] == 'default' and T.t[i + 1] in ('const', 'type') or T.k[i + 1] == 'l' and T.t[i + 2] == 'fn'): i += 1 + (T.k[i + 1] == 'l')
         kw, name, body = T.t[i], None, None
+        # `union` is a keyword only before a name. It has fields as a struct has.
+        if kw == 'union' and T.t[i + 1] != '!': kw = 'struct'
         if kw not in KINDS: kw = 'call'
         if kw == 'macro_rules': name = T.t[i + 2]; q = i + 3
         elif kw in ('impl', 'extern'): q = i + 1

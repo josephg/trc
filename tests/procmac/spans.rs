@@ -35,7 +35,11 @@ pub fn errors(_: TokenStream) -> TokenStream {
     for s in ["a )", "a b", "'a' }", "{ a }", "]"] { o += &match s.parse::<TokenStream>() { Ok(t) => format!("{}\n", t), Err(e) => format!("error: {e}\n") }; }
     text(&o)
 }
-/// A `macro_rules!` whose name comes from a macro.
+/// Tokens from a text are where the whole call is.
+#[proc_macro]
+pub fn again(i: TokenStream) -> TokenStream { i.to_string().parse().unwrap() }
+#[proc_macro]
+pub fn call(i: TokenStream) -> TokenStream { let t = i.into_iter().next().unwrap(); text(&format!("{:?} {:?}", t.span().source_text(), Span::call_site().source_text())) }
 #[proc_macro]
 pub fn id(i: TokenStream) -> TokenStream { i }
 //@ main.rs: m
@@ -49,6 +53,8 @@ fn main() {
         e) "s
 t" { f { g } } [] 'x' 'life 1.5));
     println!("{}", m::errors!());
+    println!("{}", m::call!(a b));
+    println!("{}", m::again!(m::call!(a b)));
     // A macro in a body that calls a macro of another program.
     macro_rules! inner { ($($t:tt)*) => { m::id! { let v = $($t)*; } println!("{v}"); } }
     inner!(1 + 2);

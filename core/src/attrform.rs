@@ -171,6 +171,44 @@ fn beside(g: &G, p: u32, end: u32, f: impl Fn(u32) -> bool) -> bool {
     while g.tok(q) == k::HASH && g.tok(q + 1) & 63 == k::LB { if f(q + 2) { hit.set(true); } q += 2 + (g.tok(q + 1) >> 6); }
     hit.get()
 }
+/// `#[link_ordinal(N)]` is always an error: it needs a library of kind `raw-dylib`, which no target of ours has.
+#[cold]
+pub fn link_ordinal(g: &G, p: u32, end: u32) {
+    let number = p + 2;
+    if g.tok(p + 1) & 63 != k::LP || p + 4 != end || g.tok(number) & 63 != k::INT { crate::attr::malformed(g, p, end); }
+    // Items that are only declared, in an `extern` block, end with a `;` and have no value.
+    let mut q = end + 1;
+    while !matches!(g.tok(q) & 63, k::LC | k::SEMI | k::EQ | k::EOF) { q += if matches!(g.tok(q) & 63, k::LP | k::LB) { g.tok(q) >> 6 } else { 0 } + 1; }
+    let place = crate::attr::place(g, p, end);
+    if place < 32 && !matches!(place, 4 | 5) || g.tok(q) != k::SEMI {
+        let what = crate::attr::PLACES.get(place as usize).unwrap_or(&"this");
+        return refuse(g, end, p, format!("the `link_ordinal` attribute cannot be used on {what}"));
+    }
+    if beside(g, p, end, |q| word(g, q) == "link_name") { return refuse(g, end, p, "cannot use `#[link_name]` with `#[link_ordinal]`"); }
+    let ordinal = g.tok(number) >> 6;
+    if ordinal > u16::MAX as u32 { return refuse(g, end, p, format!("ordinal value in `link_ordinal` is too large: `{ordinal}`")); }
+    refuse(g, end, p, "`#[link_ordinal]` is only supported if link kind is `raw-dylib`");
+}
+/// `#[rustc_force_inline]`: only for fns that rustc could take in anywhere. Whether we do changes nothing that a program sees.
+#[cold]
+pub fn force_inline(g: &G, p: u32, end: u32) {
+    let text = |q: u32| g.tok(q) & 63 == k::STR;
+    let right = p + 1 == end
+        || g.tok(p + 1) == k::EQ && text(p + 2) && p + 3 == end
+        || g.tok(p + 1) & 63 == k::LP && text(p + 2) && p + 4 == end;
+    if !right { crate::attr::malformed(g, p, end); }
+    g.needs(p, crate::mac::RUSTC);
+    crate::attr::placed(g, p, end, crate::attr::FNS);
+    let has = |name: &str| beside(g, p, end, |q| word(g, q) == name);
+    if has("inline") { return refuse(g, end, p, "`#[rustc_force_inline]` and `#[inline]` cannot be used together"); }
+    let Some(list) = crate::attr::fn_behind(g, end) else { return };
+    let close = list + (g.tok(list) >> 6);
+    let variadic = g.tok(close - 1) == k::DOT && g.tok(close - 2) == k::DOT2;
+    for (no, why) in [(has("rustc_no_mir_inline"), "#[rustc_no_mir_inline]"), (variadic, "C variadic"), (has("cold"), "cold")] {
+        if no { return refuse(g, end, p, format!("this fn is incompatible with `#[rustc_force_inline]`: {why}")); }
+    }
+    g.forced.lock().unwrap().push(list);
+}
 /// Where the item after the attributes is, behind `pub`.
 pub fn item(g: &G, end: u32) -> u32 {
     let mut q = end;

@@ -150,6 +150,8 @@ pub fn other(g: &G, p: u32, end: u32, r: &mut u32) {
         "rustc_builtin_macro" => { g.needs(p, crate::mac::RUSTC); *r |= BUILTIN; }
         "default" if *r & HELPER != 0 => { if p + 1 != end { fail(p, "`#[default]` attribute does not accept a value"); } if *r & DEFAULT != 0 { fail(default_at(g, p), "multiple declared defaults: multiple `#[default]` attributes"); } *r |= DEFAULT; }
         // Ours: a `Drop` that does nothing but drop what the value holds. Only in core.
+        // What a `cfg` cuts out no derive sees anyway.
+        "cfg_eval" if p + 1 == end && g.writes("cfg_eval") => {}
         "rustc_strict_coherence" => { g.needs(p, crate::mac::RUSTC); g.needs(end + 1, crate::mac::NEGCO); }
         "rustc_specialization_trait" => { g.needs(p, crate::mac::RUSTC); *r |= ALWAYS; }
         "rustc_allow_lifetime_dependent_specialization" | "rustc_unsafe_specialization_marker" => { g.needs(p, crate::mac::RUSTC); *r |= MARK; }
@@ -202,7 +204,6 @@ pub fn other(g: &G, p: u32, end: u32, r: &mut u32) {
         }
         _ if IGNORED.contains(&n) => if let Some(x) = GATED.iter().find(|x| x.0 == n) { g.needs(p, x.1); }
         // More pairs of impls conflict with it, but no program has another meaning.
-        "rustc_strict_coherence" => { g.needs(p, crate::mac::RUSTC); g.needs(p, crate::mac::NEGCO); }
         // An old name of `macro_use`.
         "macro_escape" if p + 1 == end => *r |= USED,
         "rustc_splat" => {
@@ -237,6 +238,8 @@ pub fn other(g: &G, p: u32, end: u32, r: &mut u32) {
             g.needs(p, crate::mac::RUSTC);
             if !starts_closure(g, end + 1) { refuse(g, end, p, "the `rustc_capture_analysis` attribute can only be used on closures"); }
         }
+        "link_ordinal" if !lib => crate::attrform::link_ordinal(g, p, end),
+        "rustc_force_inline" if !lib => crate::attrform::force_inline(g, p, end),
         _ if !lib && n.starts_with("rustc_dump_") => crate::dump::attribute(g, p, end, &n[11..]),
         "define_opaque" => {
             if g.tok(p + 1) & 63 != k::LP || p + 2 + (g.tok(p + 1) >> 6) != end { malformed(g, p, end); }
@@ -458,7 +461,7 @@ fn form(g: &G, p: u32, end: u32, n: &str) {
         "target_feature" => t & 63 == k::LP && p + 3 != end && (g.tok(p + 3) == k::EQ && g.tok(p + 4) & 63 == k::STR),
         "windows_subsystem" => text() && matches!(&str_bytes(g.lit(g.tok(p + 2) >> 6), 0)[..], b"console" | b"windows"),
         "test" => word,
-        "global_allocator" => { if !word { fail(p, "malformed `global_allocator` attribute input"); } if matches!(place(g, p, end), 0..=4 | 6..=31) { refuse(g, end, p, "allocators must be statics"); } true }
+        "global_allocator" => { if !word { fail(p, "malformed `global_allocator` attribute input"); } if matches!(place(g, p, end), 0..=4 | 6..=31) { refuse(g, end, crate::attrform::item(g, end), "allocators must be statics"); } true }
         _ => true
     };
     if !ok { return malformed(g, p, end); }
@@ -662,6 +665,8 @@ pub fn thin(g: &G, a: &Adt) {
     if g.fields.slice(a.f0 as usize, a.nf as usize).iter().filter(|f| !g.empty(f.ty)).count() > 1 { fail(a.tok, "transparent type needs at most one field of a size or alignment that is not trivial"); }
 }
 impl G {
+    /// Is it promised that `a` is like its private field? Those of core that are `transparent` say so, by `rustc_pub_transparent`.
+    fn as_inside(&self, a: &Adt) -> bool { a.repr & TRANSPARENT != 0 && self.in_core(a.module) }
     /// Has `t` neither size nor alignment, whatever its parameters are, and will it stay so? Not promised by `repr(C)` and types of other crates with private fields.
     #[cold]
     fn empty(&self, t: Ty) -> bool {
@@ -674,7 +679,7 @@ impl G {
                 if i == self.lang[La::PHANTOM as usize] { return true; }
                 let a = &self.adts[i as usize];
                 let l = if let Tk::App(_, s, n) = self.tys[t as usize] { self.tylist.slice(s as usize, n as usize) } else { &[] };
-                a.repr & C == 0 && (self.plain(t) || a.repr & ALIGNED == 0 && (a.kind != 3 || a.nvariants < 2)) && self.fields.slice(a.f0 as usize, a.nf as usize).iter().all(|f| !(i < self.base.adts && f.vis != 0) && self.empty(self.subst(f.ty, l)))
+                a.repr & C == 0 && (self.plain(t) || a.repr & ALIGNED == 0 && (a.kind != 3 || a.nvariants < 2)) && self.fields.slice(a.f0 as usize, a.nf as usize).iter().all(|f| !(i < self.base.adts && f.vis != 0 && !self.as_inside(a)) && self.empty(self.subst(f.ty, l)))
             }
             _ => self.plain(t),
         }

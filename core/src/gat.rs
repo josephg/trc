@@ -20,6 +20,8 @@ impl Fx<'_> {
         let old = self.binds.len();
         let mut l = if self.at_lt(0) { self.argof = 0; self.targ_list() } else { vec![] };
         if self.binds.len() != old { fail(tk, "associated item constraints are not allowed here"); }
+        // `T::Item::new()`: they are found out, as those of `Vec::new()`.
+        if l.is_empty() && !turbo && self.inbody && self.t() == k::PATH { l = (0..x.np).map(|_| self.newvar(false)).collect(); }
         if l.len() as u32 != x.np { fail(tk, format!("associated type takes {} generic arguments but {} were supplied", x.np, l.len())); }
         if x.np == 0 { if self.inbody { self.own_where(it, a, tk); } return a; }
         self.fit(x.gt, g.traits[x.tr as usize].module, &mut l, tk);
@@ -80,7 +82,7 @@ impl Fx<'_> {
         let (mut q, mut d) = (self.p + 1, 0);
         loop {
             let t = self.g.tok(q);
-            match t & 63 { k::LT => d += 1, k::SHL => d += 2, k::GT => d -= 1, k::SHR => d -= 2, k::LP | k::LB | k::LC => q += t >> 6, k::GE | k::SHREQ | k::EOF | k::SEMI => return None, _ => {} }
+            match t & 63 { k::LT => d += 1, k::SHL => d += 2, k::GT => d -= 1, k::SHR => d -= 2, k::LP | k::LB | k::LC => q += t >> 6, /* `Item<'a>=` */ k::GE if d == 1 => return Some(q), k::SHREQ if d == 2 => return Some(q), k::GE | k::SHREQ | k::EOF | k::SEMI => return None, _ => {} }
             q += 1;
             // Below 0: the end of the list around it.
             if d <= 0 { return (d == 0 && matches!(self.g.tok(q), k::EQ | k::COLON)).then_some(q); }
