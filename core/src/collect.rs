@@ -427,7 +427,7 @@ impl<'g> Collect<'g> {
             }
             s::UNSAFE | s::FN => { if t == kw(s::UNSAFE) { self.want(kw(s::FN), "`fn`"); } let at = self.p; let (n, f) = self.func(if flags & attr::INTR != 0 { 3 } else { 0 }); if t == kw(s::UNSAFE) { self.o.fns[di(f)].tr |= UNSAFE; } if flags & attr::SYMBOL != 0 { self.symbol(first, start, f, false); } self.define(n, 0, f, vis, at); }
             s::STRUCT | s::ENUM => {
-                let name = self.ident(); let lt = self.lt(); let (gt, np) = self.skip_generics(); let wh = if gt != 0 || self.t() == kw(s::WHERE) { g.find_where(self.p) } else { 0 }; self.skip_where();
+                let name = self.ident(); let lt = self.lt(); let (gt, np) = self.skip_generics(); let wh = if gt != 0 || self.t() == kw(s::WHERE) || self.t() & 63 == k::LP && g.tok(self.p + (self.t() >> 6) + 1) == kw(s::WHERE) { g.find_where(self.p) } else { 0 }; self.skip_where();
                 let id = self.o.adts.len() as u32;
                 let mut a = Adt { tail: t::UNIT, name, module: self.m, tok: self.p, ty: 0, fields: 0, nfields: 0, kind: 3, thin: 0, state: 0, lang: (flags >> 16) as u8, der: (flags >> 8) as u8, derive: (flags & 3) as u8, repr: 0, variants: self.o.variants.len() as u32, nvariants: 0, gt, lt, np, f0: 0, nf: 0, wh, b0: 0, nb: 0, drop: 0, vis };
                 if t == kw(s::ENUM) {
@@ -960,7 +960,7 @@ impl<'g> Collect<'g> {
             if at == NONE { return items || self.made.len() > n; }
             if blocks.peek() == Some(&at) {
                 blocks.next();
-                let new = Module { block: true, parent: self.m, ..Default::default() };
+                let new = Module { block: true, parent: self.m, tok: at, ..Default::default() };
                 let id = if self.x.is_none() { self.mods.push(new); self.mods.len() as u32 - 1 } else { g.modules.extend(&[new]) };
                 self.o.names.push(Name { m: AT, sym: BLOCK | at, ty: mkdef(d::MOD, id), val: 0, vis: AT, tok: at });
                 open.push((at + (g.tok(at) >> 6), self.m));

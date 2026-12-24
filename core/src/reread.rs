@@ -8,7 +8,11 @@ use std::collections::HashMap;
 pub enum El {
     /// The variable bound at a token.
     Var(u32),
+    /// `static mut`, and one that is not, of that name.
     Static,
+    Frozen(u32),
+    /// A value without a name that a pattern takes apart.
+    Value,
     Temp,
     Deref,
     /// What `Deref::deref` or `Index::index` lead to.
@@ -63,6 +67,8 @@ pub struct Graph {
     pub sts: Vec<St>,
     pub blocks: Vec<Block>,
     pub edges: Vec<(u32, u32)>,
+    /// A closure with `move`.
+    pub mv: bool,
 }
 
 /// Reading ends here, for a reason that is in `Reader::why`.
@@ -112,11 +118,17 @@ pub struct Reader<'a, 'g> {
     graphs: u32,
     /// The block that comes next is a statement: its value moves.
     sure: bool,
+    /// An argument is taken.
+    arg: bool,
     /// Where the value of the pattern that is read is written.
     on: u32,
     /// The first `|` of the `||` here was that at the end of the parameters around.
     half: u32,
     pub done: Vec<Graph>,
+    /// Errors that depend on nothing that comes before them.
+    pub early: Vec<(u32, String)>,
+    /// What the pattern of an arm has bound while its guard is read.
+    pub guard: Vec<u32>,
     pub why: (u32, &'static str),
     pub gaps: Vec<(u32, &'static str)>,
 }
@@ -126,7 +138,7 @@ impl<'a, 'g> Reader<'a, 'g> {
         let mut notes = std::mem::take(&mut fx.bk.l);
         notes.sort_by_key(Jot::key);
         let g = fx.g;
-        let mut r = Reader { fx, g, p: 0, ns: false, notes, near: Default::default(), nodes: vec![], vars: HashMap::with_hasher(Bh), gr: Graph::default(), cur: 0, dead: false, loops: vec![], graphs: 0, sure: false, on: 0, half: NONE, done: vec![], why: (0, ""), gaps: vec![] };
+        let mut r = Reader { fx, g, p: 0, ns: false, notes, near: Default::default(), nodes: vec![], vars: HashMap::with_hasher(Bh), gr: Graph::default(), cur: 0, dead: false, loops: vec![], graphs: 0, sure: false, arg: false, on: 0, half: NONE, done: vec![], early: vec![], guard: vec![], why: (0, ""), gaps: vec![] };
         r.gr.blocks.push(Block { start: 0, end: NONE, seen: true });
         r
     }
@@ -134,6 +146,16 @@ impl<'a, 'g> Reader<'a, 'g> {
     pub fn body(&mut self, p: u32) -> R<()> {
         self.p = p;
         self.block()?;
+        self.close();
+        let gr = std::mem::take(&mut self.gr);
+        self.done.push(gr);
+        Ok(())
+    }
+    /// Reads the value of a constant.
+    pub fn value(&mut self, p: u32) -> R<()> {
+        self.p = p;
+        let v = self.expr()?;
+        self.take(v, false);
         self.close();
         let gr = std::mem::take(&mut self.gr);
         self.done.push(gr);
@@ -195,7 +217,8 @@ impl<'a, 'g> Reader<'a, 'g> {
     fn child(&mut self, par: u32, el: El, ty: Ty) -> u32 {
         let mut i = self.nodes[par as usize].child;
         while i != NONE {
-            if self.nodes[i as usize].el == el { return i; }
+            // `Deref` leads to different types when a method goes on by it more than once.
+            if self.nodes[i as usize].el == el && (el != El::Over || self.nodes[i as usize].ty == ty) { return i; }
             i = self.nodes[i as usize].next;
         }
         self.node(par, el, ty, 0)
@@ -334,6 +357,10 @@ impl<'a, 'g> Reader<'a, 'g> {
             if self.nodes[i as usize].el == El::Over { over = i; }
             i = self.nodes[i as usize].par;
         }
+        if !self.dead {
+            if what == Do::Move { if let Some(m) = self.cannot_move(n) { self.early.push((tk, m)); } }
+            if !self.guard.is_empty() { if let Some(m) = self.in_guard(what, n) { self.early.push((tk, m)); } }
+        }
         if over == NONE { return self.push(tk, what, n); }
         let what = if matches!(what, Do::Mut | Do::Set) { Do::Mut } else { Do::Ref };
         let base = self.nodes[over as usize].par;
@@ -351,7 +378,11 @@ impl<'a, 'g> Reader<'a, 'g> {
         if !sure && self.mutref(ty) {
             let t = self.g.deref(ty).1;
             let n = self.child(n, El::Deref, t);
-            return self.act(tk, Do::Mut, n);
+            // The value of a block is made another at its end. Behind a `&` it can only have become one,
+            // or it was made one where the main pass says nothing: with arguments it does.
+            let end = self.kind() == k::RC && self.note(self.p, SHARED).is_some();
+            let shared = end || self.note(self.p - 1, SHARED).is_some() || !self.arg && self.frozen(n).is_some();
+            return self.act(tk, if shared { Do::Ref } else { Do::Mut }, n);
         }
         let what = if self.moves(ty) { Do::Move } else { Do::Copy };
         self.act(tk, what, n);
@@ -372,6 +403,7 @@ impl<'a, 'g> Reader<'a, 'g> {
         if let Some(eq) = self.apart() { return self.destructure(eq); }
         if matches!(self.t(), k::DOT2 | k::DOT2EQ) { return self.range(None); }
         let mark = (self.gr.sts.len(), self.gr.blocks.len(), self.gr.edges.len(), self.cur, self.dead, self.done.len());
+        let early = self.early.len();
         let l = self.binary(1)?;
         let t = self.t();
         if matches!(t, k::DOT2 | k::DOT2EQ) { return self.range(Some(l)); }
@@ -398,9 +430,17 @@ impl<'a, 'g> Reader<'a, 'g> {
         (self.cur, self.dead) = (mark.3, mark.4);
         self.done.truncate(mark.5);
         if !self.dead { self.gr.blocks[self.cur as usize].end = NONE; }
+        self.early.truncate(early);
         let r = self.expr()?;
-        self.take(r, false);
+        // `S { a, .. } = x`, `S(a, b) = x`: of a place only parts may move, which ones is not looked at.
+        let parts = matches!(l, V::Val(_));
+        if !parts { self.take(r, false); }
         let end = std::mem::replace(&mut self.p, at);
+        if parts {
+            self.free(|s| s.set_parts())?;
+            self.p = end;
+            return Ok(NIL);
+        }
         let l = self.binary(1)?;
         self.p = end;
         if let V::Place(n, _) = l { self.act(at, Do::Set, n); }
@@ -438,11 +478,19 @@ impl<'a, 'g> Reader<'a, 'g> {
             self.p += 1;
             return Ok(());
         }
+        let mut names = false;
+        if matches!(t & 63, k::IDENT | k::KW | k::PATH | k::LT) && self.note(self.p, USE).is_none() {
+            let q = self.g.skip_path(self.p);
+            names = self.g.tok(q) & 63 == k::LC;
+            if names || self.g.tok(q) & 63 == k::LP { self.p = q; }
+        }
+        let t = self.t();
         let c = self.g.tok(self.close_of(self.p) + 1) & 63;
-        if matches!(t & 63, k::LP | k::LB) && matches!(c, k::COMMA | k::RP | k::RB | k::RC | k::EQ | k::NTC) {
+        if matches!(t & 63, k::LP | k::LB | k::LC) && matches!(c, k::COMMA | k::RP | k::RB | k::RC | k::EQ | k::NTC) {
             let end = self.close_of(self.p);
             self.p += 1;
             while self.p < end {
+                if names && self.g.tok(self.p + 1) == k::COLON { self.p += 2; }
                 self.set_parts()?;
                 if !self.eat(k::COMMA) && self.p != end { return self.stop("a pattern that is assigned to"); }
             }
@@ -467,7 +515,7 @@ impl<'a, 'g> Reader<'a, 'g> {
         loop {
             let t = self.t();
             if t == kw(s::AS) {
-                self.take(l, false);
+                self.cast(l);
                 self.p = self.g.skip_ty(self.p + 1);
                 l = NIL;
                 continue;
@@ -499,6 +547,18 @@ impl<'a, 'g> Reader<'a, 'g> {
             l = NIL;
         }
     }
+    /// `v as ..`, with the cursor at `as`: a `&mut` lends what it leads to, to be changed or not.
+    fn cast(&mut self, v: V) {
+        let V::Place(n, tk) = v else { return };
+        let ty = self.ty(n);
+        if !self.mutref(ty) { return self.take(v, false); }
+        let (a, mut q) = (self.g.tok(self.p + 1), self.p + 2);
+        if self.g.tok(q) & 63 == k::LIFE { q += 1; }
+        let changed = matches!(a, k::AND | k::STAR) && self.g.tok(q) == kw(s::MUT);
+        let to = self.g.deref(ty).1;
+        let n = self.child(n, El::Deref, to);
+        self.act(tk, if changed { Do::Mut } else { Do::Ref }, n);
+    }
     fn compared(&mut self, v: V) {
         let V::Place(n, _) = v else { return };
         let ty = self.ty(n);
@@ -515,19 +575,25 @@ impl<'a, 'g> Reader<'a, 'g> {
                 Ok(NIL)
             }
             k::STAR => {
-                self.p += 1;
+                let stars = (self.p..).take_while(|q| self.g.tok(*q) == k::STAR).count() as u32;
+                self.p += stars;
                 let v = self.unary()?;
                 let ty = self.noted();
-                let V::Place(n, _) = (match v { V::Val(NONE) => self.placed(V::Val(ty), at), v => self.placed(v, at) }) else { unreachable!() };
+                let V::Place(mut n, _) = (match v { V::Val(NONE) => self.placed(V::Val(ty), at), v => self.placed(v, at) }) else { unreachable!() };
                 if self.ty(n) == NONE { self.nodes[n as usize].ty = ty; }
-                let n = match self.inner(self.ty(n)) {
-                    Some(t) => self.child(n, El::Deref, t),
-                    None => {
-                        let to = self.note(self.p - 1, OVER).map_or(NONE, |x| x.a);
-                        let to = self.full(to);
-                        self.child(n, El::Over, to)
-                    }
-                };
+                // All that `*` calls is noted at the end, that of the last `*` first.
+                let mut calls = 0;
+                for _ in 0..stars {
+                    n = match self.inner(self.ty(n)) {
+                        Some(t) => self.child(n, El::Deref, t),
+                        None => {
+                            let to = self.all(self.p - 1, OVER).get(calls).map_or(NONE, |x| x.a);
+                            calls += 1;
+                            let to = self.full(to);
+                            self.child(n, El::Over, to)
+                        }
+                    };
+                }
                 Ok(V::Place(n, at))
             }
             k::AND | k::ANDAND => {
@@ -538,7 +604,7 @@ impl<'a, 'g> Reader<'a, 'g> {
                 if raw { self.eat(kw(s::CONST)); }
                 let m = self.eat(kw(s::MUT));
                 let v = self.unary()?;
-                self.borrow(v, if m { Do::Mut } else { Do::Ref });
+                if let V::Place(n, _) = v { self.act(at, if m { Do::Mut } else { Do::Ref }, n); }
                 let ty = match v { V::Place(n, _) => self.ty(n), V::Val(t) => t };
                 if raw || t == k::ANDAND || ty == NONE { return Ok(NIL); }
                 Ok(V::Val(self.g.ptr_to(ty, if m { MUTREF } else { REF })))
@@ -650,9 +716,22 @@ impl<'a, 'g> Reader<'a, 'g> {
         self.p = end + 1;
         if let Some(x) = self.note(end, ENDS) {
             let ty = self.full(x.a);
-            if ty != NONE && self.fx.has_none(ty) { self.dead = true; }
+            if ty != NONE && self.empty(ty) { self.dead = true; }
         }
         Ok(())
+    }
+    /// Has this type no values? Most calls give one of few types.
+    fn empty(&mut self, ty: Ty) -> bool {
+        if ty == t::NEVER { return true; }
+        let (bk, module) = (&mut self.fx.bk, self.fx.module);
+        if bk.from != module {
+            bk.none.clear();
+            bk.from = module;
+        }
+        if let Some(x) = bk.none.get(&ty) { return *x; }
+        let r = self.fx.has_none(ty);
+        self.fx.bk.none.insert(ty, r);
+        r
     }
     /// Values up to `end`, with commas.
     fn list(&mut self, end: u32, args: bool) -> R<()> {
@@ -660,7 +739,9 @@ impl<'a, 'g> Reader<'a, 'g> {
             if self.kind() == k::HASH && self.cut(end) { continue; }
             let v = self.expr()?;
             let sure = args && self.note(self.p - 1, MOVED).is_some();
+            self.arg = args;
             self.take(v, sure);
+            self.arg = false;
             if !self.eat(k::COMMA) && self.p != end { return self.stop("a list"); }
         }
         Ok(())
@@ -768,6 +849,11 @@ impl<'a, 'g> Reader<'a, 'g> {
                 self.p += 1;
                 Ok(NIL)
             }
+            // In a pattern that is assigned to, which is read once more as one.
+            s::UNDERSCORE => {
+                self.p += 1;
+                Ok(NIL)
+            }
             s::IF => self.if_(),
             s::MATCH => self.match_(),
             s::LOOP | s::WHILE => self.looped(NONE),
@@ -777,8 +863,8 @@ impl<'a, 'g> Reader<'a, 'g> {
                 self.block()
             }
             s::CONST if next & 63 == k::LC => {
-                self.p = self.close_of(self.p + 1) + 1;
-                Ok(NIL)
+                self.p += 1;
+                self.block()
             }
             s::TRY if next & 63 == k::LC => {
                 self.p += 1;
@@ -856,7 +942,11 @@ impl<'a, 'g> Reader<'a, 'g> {
         let mut v = NIL;
         if let Some(x) = self.note(at, PATH) {
             self.p = x.b;
-            if dk(x.a) == d::CONST && self.g.consts[di(x.a)].kind != 0 { v = V::Place(self.node(NONE, El::Static, NONE, 0), at); }
+            if dk(x.a) == d::CONST {
+                let c = &self.g.consts[di(x.a)];
+                let el = match c.kind { 0 => El::Temp, 1 => El::Frozen(c.name), _ => El::Static };
+                if c.kind != 0 { v = V::Place(self.node(NONE, el, NONE, 0), at); }
+            }
         } else {
             self.p = self.g.skip_path(at);
         }
@@ -865,9 +955,13 @@ impl<'a, 'g> Reader<'a, 'g> {
     }
     /// `{ field: value, ..base }`, behind the path at `at`.
     fn literal(&mut self, at: u32) -> R<V> {
-        let Some(x) = self.note(self.p, LIT) else { return self.stop("a struct without a note") };
         let end = self.close_of(self.p);
-        if self.g.tok(end + 1) == k::EQ { return self.stop("a pattern that is assigned to"); }
+        if self.g.tok(end + 1) == k::EQ {
+            // A pattern that is assigned to: see `set_parts`.
+            self.p = end + 1;
+            return Ok(NIL);
+        }
+        let Some(x) = self.note(self.p, LIT) else { return self.stop("a struct without a note") };
         self.p += 1;
         let mut seen = vec![];
         let ns = std::mem::replace(&mut self.ns, false);
@@ -1099,7 +1193,10 @@ impl<'a, 'g> Reader<'a, 'g> {
             // A guard only looks at what is bound; it moves behind it.
             if self.eat(kw(s::IF)) {
                 self.bind(&l, false, true);
+                let outer = self.guard.len();
+                self.guard.extend(l.iter().map(|b| b.var));
                 self.cond(next)?;
+                self.guard.truncate(outer);
                 self.bind(&l, true, false);
             } else { self.bind(&l, true, true); }
             self.want(k::FATARROW)?;
@@ -1240,6 +1337,13 @@ impl<'a, 'g> Reader<'a, 'g> {
             self.p = crate::collect::inner(g, self.p).0;
             return;
         }
+        // Before an empty statement nobody looks at them.
+        let mut q = self.p;
+        while g.tok(q) == k::HASH { q = self.close_of(q + 1) + 1; }
+        if g.tok(q) == k::SEMI || g.tok(q) & 63 == k::NTO && matches!(g.tok(q + 1) & 63, k::SEMI | k::NTC) {
+            self.p = q;
+            return;
+        }
         let (q, r) = crate::collect::stmt_attrs(g, self.p);
         self.p = if r & crate::collect::OFF != 0 { g.skip_stmt(q, end) } else { q };
     }
@@ -1304,6 +1408,8 @@ impl<'a, 'g> Reader<'a, 'g> {
     /// Reads a pattern for `v`, with alternatives. Tests of the value are statements at once; `l` gets what it binds.
     fn pattern(&mut self, v: V, l: &mut Vec<Bound>) -> R<()> {
         // Where a name is written matters, but of a value that is moved whole it is that of the value.
+        // Of a value without a place its type says what may be done with its parts.
+        let v = match v { V::Val(ty) if ty != NONE => self.placed(v, self.p), v => v };
         let n = match v { V::Place(n, _) => n, _ => NONE };
         if let V::Place(_, tk) = v { self.on = tk; }
         let first = l.len();
@@ -1401,6 +1507,13 @@ impl<'a, 'g> Reader<'a, 'g> {
         let mode = notes.iter().map(|x| x.b).find(|b| *b != 0).unwrap_or(0);
         let id = self.gr.id;
         let var = self.var(tk, id);
+        let n = if n == NONE && mode == 0 && self.t() == k::AT {
+            // `a @ (b, c)` of a value without a name
+            let ty = self.full(first.a);
+            let n = self.node(NONE, El::Value, ty, id);
+            self.push(tk, Do::Let, n);
+            n
+        } else { n };
         // One that is bound through a reference stands behind it.
         let from = if mode == 0 || n == NONE { n } else { self.walk_to(n, self.full(first.a)) };
         // What is within is bound first.
@@ -1582,8 +1695,9 @@ impl<'a, 'g> Reader<'a, 'g> {
             self.take(v, false);
         }
         self.close();
-        let gr = std::mem::replace(&mut self.gr, old.0);
+        let mut gr = std::mem::replace(&mut self.gr, old.0);
         (self.cur, self.dead, self.loops) = (old.1, old.2, old.3);
+        gr.mv = mv;
         self.capture(&gr, tk, mv);
         self.done.push(gr);
         Ok(NIL)
@@ -1635,7 +1749,17 @@ impl<'a, 'g> Reader<'a, 'g> {
             while up != NONE && !all.iter().any(|y| y.0 == up) { up = self.nodes[up as usize].par; }
             if up != NONE { continue; }
             let what = match how { 0 => Do::Ref, 1 => Do::Mut, _ => if self.moves(self.ty(n)) { Do::Move } else { Do::Copy } };
-            if !self.dead { self.gr.sts.push(St { tk, what, node: n, clo: true }); }
+            if self.dead { continue; }
+            // A change behind a `&` is an error where the closure is, not in it.
+            if what == Do::Mut && self.nodes[self.nodes[n as usize].root as usize].own >= self.gr.id {
+                if let Some(why) = self.frozen(n).filter(|x| self.nodes[*x as usize].el == El::Deref) {
+                    let mut top = n;
+                    while self.nodes[top as usize].el != El::Deref { top = self.nodes[top as usize].par; }
+                    let m = format!("cannot borrow `{}` as mutable, as it is behind {}", self.name_of(top), self.behind(why));
+                    self.early.push((tk, m));
+                }
+            }
+            self.gr.sts.push(St { tk, what, node: n, clo: true });
         }
     }
     /// As much of the way to `n` as a closure captures.

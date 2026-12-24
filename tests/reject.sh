@@ -8,7 +8,9 @@ one() { [ -d "$1" ] && set -- "$1/main.rs"; d=$(mktemp -d); trap 'rm -rf "$d"' E
   [ "$NO_ORACLE" ] || { RUSTC_ICE=0 RUSTC_BOOTSTRAP=1 rustc --edition 2021 -A warnings $(sed -n 's|^// rustc: ||p;s|^// flags: ||p' "$1") --emit=obj "$1" -o $o 2>/dev/null; r=$?
   [ $r = 0 ] && { echo "ORACLE-ACCEPTS $1"; exit; }; [ $r -ge 128 ] && { echo "ORACLE-KILLED $1: exit $r"; exit; }; }
   for j in 1 8; do e=$(perl -e 'alarm 10; exec @ARGV' $cc $(sed -n 's|^// flags: ||p' "$1") "$1" -o $o -j $j 2>&1); r=$?
-    case "$r $e" in "1 error: internal"*|"1 error: unsupported"*) echo "FAIL $1: $e"; exit;; "1 error: "*) ;; *) echo "FAIL $1: exit $r $e"; exit;; esac; done
+    case "$r $e" in "1 error: internal"*|"1 error: unsupported"*) echo "FAIL $1: $e"; exit;; "1 error: "*) ;; *) echo "FAIL $1: exit $r $e"; exit;; esac
+    # The same errors with any number of threads
+    [ $j = 1 ] && first=$e; [ "$e" = "$first" ] || { echo "FAIL $1: with -j $j not as with -j 1: $e"; exit; }; done
   # `//~ ERROR` marks the lines where the error may be told, if the test is about that.
   lines=$(grep -n '//~ ERROR' "$1" | cut -d: -f1)
   if [ "$lines" ]; then

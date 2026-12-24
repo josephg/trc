@@ -1001,7 +1001,7 @@ impl Fx<'_> {
     }
     /// Where a last field of type `ty` with metadata `m` is that would be at `p` if it were aligned to no more than is known of it.
     /// `pack`: log2 of what the struct is packed to.
-    pub(super) fn end_at(&mut self, ty: Ty, pack: u8, p: Ref, m: Ref) -> Ref { if pack == 0 || self.ends_dyn(ty) == Some(false) { return p; } let al = self.align_with(ty, m); let al = self.at_most(al, pack); self.round(p, al) }
+    pub(super) fn end_at(&mut self, ty: Ty, pack: u8, p: Ref, m: Ref) -> Ref { if pack == 0 || self.ends_dyn(ty) == Some(false) { return p; } let al = self.align_with(ty, m); let al = self.at_most(al, pack); let r = self.round(p, al); self.note_end(r); r }
     fn at_most(&mut self, al: Ref, pack: u8) -> Ref { if pack == u8::MAX { al } else { self.choose(al, 1 << pack, op::LE) } }
     /// `a`, if it is so to `b`, or `b`.
     fn choose(&mut self, a: Ref, b: i64, how: u8) -> Ref {
