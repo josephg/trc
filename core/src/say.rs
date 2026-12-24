@@ -20,7 +20,7 @@ impl Fx<'_> {
         let next = self.peek(1);
         let bar = |t: u32| t == k::OR || t == k::OROR;
         match self.t() {
-            t if t == kw(s::UNDERSCORE) => self.err("the placeholder `_` is not a value: it is allowed on the left of an assignment, and for types and lengths that a body tells"),
+            t if t == kw(s::UNDERSCORE) => self.err("in expressions, `_` can only be used on the left-hand side of an assignment"),
             t if [s::SUPER, s::CRATE, s::SELFTY].iter().any(|x| t == kw(*x)) => self.err(format!("cannot find a value, unit struct or constant `{}` in this scope", self.g.name(t >> 6))),
             t if t == kw(s::BECOME) => self.gate("explicit_tail_calls", "`become`"),
             t if t == kw(s::DO) && next & 63 == k::IDENT && self.g.name(next >> 6) == "yeet" => self.gate("yeet_expr", "`do yeet`"),
@@ -105,6 +105,8 @@ impl Fx<'_> {
     /// The token before the one at `q`, without the marks around what a macro was given.
     #[cold]
     pub(super) fn before(&self, q: u32) -> u32 { (1..q).rev().find(|q| self.g.tok(*q) & 63 != k::NTC).unwrap_or(q) }
+    /// The first token from `q` on that is not the mark in front of what a macro was given.
+    pub(super) fn past_marks(&self, mut q: u32) -> u32 { while self.g.tok(q) & 63 == k::NTO { q += 1; } q }
     /// Neither a field nor a method is behind the `.` before the cursor.
     #[cold]
     pub(super) fn no_member(&self, ty: Ty) -> ! {
