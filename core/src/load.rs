@@ -27,7 +27,7 @@ pub const TEXT: &str = "<text>"; pub const ENV: &str = "<env>"; pub const UNSET:
 /// Names of assets that were only found to be needed when it was too late.
 pub static WANTED: Mutex<Vec<String>> = Mutex::new(vec![]);
 /// A source file. Text `s..e`, without a BOM; `dir`, `rel`: where the files of its modules are, see `inner_dir`.
-pub struct File { pub path: String, pub s: usize, pub e: usize, dir: String, rel: u32, pub up: Option<&'static File>, deep: u32, /* where `mod x;` names it, or 0 */ pub at: u32, /* place in the order of the source */ pub rank: AtomicU32, lines: OnceLock<Vec<u32>>, /* `include!`d into this module, or `NONE` */ inc: u32, /** Where the `include!` is, or 0. */ pub by: u32 }
+pub struct File { pub path: &'static str, pub s: usize, pub e: usize, dir: String, rel: u32, pub up: Option<&'static File>, deep: u32, /* where `mod x;` names it, or 0 */ pub at: u32, /* place in the order of the source */ pub rank: AtomicU32, lines: OnceLock<Vec<u32>>, /* `include!`d into this module, or `NONE` */ inc: u32, /** Where the `include!` is, or 0. */ pub by: u32 }
 impl File {
     /// Does it hold items? Not one that an `include!` in a body puts there.
     pub fn items(&self) -> bool { self.at != 0 || self.inc != NONE || self.by == 0 }
@@ -150,7 +150,7 @@ fn read(g: &G, t: &Task, room: &mut Room) -> (&'static File, usize) {
     let (at, e) = fill(g, &mut f, room).unwrap_or_else(|e| fail(t.tok, format!("couldn't read `{path}`: {e}")));
     let (s, p) = head(g, at, e);
     let dir = dir_of(&path);
-    (Box::leak(Box::new(File { path, s, e, dir, rel, up: Some(t.up), deep: t.up.deep + 1, at: t.tok, rank: u32::MAX.into(), lines: OnceLock::new(), inc: NONE, by: 0 })), p)
+    (Box::leak(Box::new(File { path: path.leak(), s, e, dir, rel, up: Some(t.up), deep: t.up.deep + 1, at: t.tok, rank: u32::MAX.into(), lines: OnceLock::new(), inc: NONE, by: 0 })), p)
 }
 /// Reads all of `f` into `room`; returns where it is.
 fn fill(g: &G, f: &mut From, room: &mut Room) -> std::io::Result<(usize, usize)> {
@@ -368,7 +368,7 @@ impl Cut {
     pub fn new(s: usize, e: usize, base: u32, n: u32, file: &'static File) -> Cut { Cut { s, e, base, n, file, offs: OnceLock::new(), lines: OnceLock::new(), line: OnceLock::new() } }
 }
 impl File { /// One of an image.
-    pub fn old(path: String, s: usize, e: usize, rank: u32) -> File { File { path, s, e, dir: String::new(), rel: 0, up: None, deep: 0, at: 0, rank: rank.into(), lines: OnceLock::new(), inc: NONE, by: 0 } } }
+    pub fn old(path: &'static str, s: usize, e: usize, rank: u32) -> File { File { path, s, e, dir: String::new(), rel: 0, up: None, deep: 0, at: 0, rank: rank.into(), lines: OnceLock::new(), inc: NONE, by: 0 } } }
 impl Files {
     /// The root file has `len` bytes, and its place starts at `at`.
     pub fn new(at: crate::image::Free, len: usize) -> Files {
@@ -401,7 +401,7 @@ pub fn load(g: &G, first: impl FnOnce() -> Result<(), CompileError> + Send, at: 
     let end = at.text + len;
     let (s, p) = head(g, at.text, end);
     let lone = lone(g);
-    let root: &'static File = Box::leak(Box::new(File { path: g.path.clone(), s, e: end, dir: dir_of(&g.path), rel: 0, up: None, deep: 0, at: 0, rank: 0.into(), lines: OnceLock::new(), inc: NONE, by: 0 }));
+    let root: &'static File = Box::leak(Box::new(File { path: g.path.clone().leak(), s, e: end, dir: dir_of(&g.path), rel: 0, up: None, deep: 0, at: 0, rank: 0.into(), lines: OnceLock::new(), inc: NONE, by: 0 }));
     let mut own = vec![]; // `first` adds those of other crates
     let chunks = lex_all(g, first, root, p, at.toks + p - at.text, if lone { 1 } else { *threads }, collect::CRATE, &mut own);
     let all = g.files.cuts.get_mut();
@@ -450,7 +450,7 @@ fn own_file(g: &G, name: &str, text: &str, rank: u32, start: u8) -> Result<Vec<C
     let mut room = Room::new(g, text.len() + PAD);
     let (s, e) = (room.s, room.s + text.len());
     unsafe { std::ptr::copy_nonoverlapping(text.as_ptr(), (g.src.as_ptr() as *mut u8).add(s), text.len()); }
-    let file: &'static File = Box::leak(Box::new(File { path: name.into(), s, e, dir: String::new(), rel: 0, up: None, deep: 0, at: 0, rank: rank.into(), lines: OnceLock::new(), inc: NONE, by: 0 }));
+    let file: &'static File = Box::leak(Box::new(File { path: String::from(name).leak(), s, e, dir: String::new(), rel: 0, up: None, deep: 0, at: 0, rank: rank.into(), lines: OnceLock::new(), inc: NONE, by: 0 }));
     let c = lex_whole(g, file, s, &mut room)?;
     let all = g.files.cuts.get_mut();
     all.push(c); all.sort_unstable_by_key(|c| c.base);
@@ -518,7 +518,7 @@ impl G {
     pub fn asset(&self, at: u32, name: &str, into: u32) -> Result<&'static Cut, String> {
         let q = self.srcpos(at);
         let not_set = name.strip_prefix(ENV).map(|n| format!("{UNSET}{n}"));
-        let is = |c: &&&'static Cut| (c.file.path == name || Some(&c.file.path) == not_set.as_ref()) && c.file.inc == NONE;
+        let is = |c: &&&'static Cut| (c.file.path == name || Some(c.file.path) == not_set.as_deref()) && c.file.inc == NONE;
         if !self.mine(q) { let k = self.crate_at(q).root; return self.files.cuts.iter().filter(|c| self.crate_at(c.base).root == k).find(is).copied().ok_or_else(|| format!("couldn't find `{name}` in the library")); }
         let mut room = self.files.room.lock().unwrap_or_else(|e| e.into_inner());
         if into == NONE { if let Some(c) = self.files.late.lock().unwrap().iter().find(is) { return Ok(c); } }
@@ -537,7 +537,7 @@ impl G {
         let (s, p) = if toks { head(self, s, e) } else { (s, s) };
         // Before an expression a first line `#!..` is an error.
         let p = if into == NONE { s } else { p };
-        let file: &'static File = Box::leak(Box::new(File { dir: dir_of(&path), path, s, e, rel: 0, up, deep, at: 0, rank: u32::MAX.into(), lines: OnceLock::new(), inc: into, by: at }));
+        let file: &'static File = Box::leak(Box::new(File { dir: dir_of(&path), path: path.leak(), s, e, rel: 0, up, deep, at: 0, rank: u32::MAX.into(), lines: OnceLock::new(), inc: into, by: at }));
         let c = if toks { lex_whole(self, file, p, &mut room).unwrap_or_else(|e| std::panic::resume_unwind(Box::new(e))) } else {
             if room.te - room.t < 2 { room.toks(self, 2); }
             room.t += 2;

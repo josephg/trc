@@ -203,7 +203,7 @@ x86-64 (simbox), `-j1`, not a PGO build, medians in ms; own library / real std:
 | `println!("hello")` | 1.26 / 2.93 | 1.26 / 2.66 | 5.7 M for 1.0 M | same |
 
 It was a factor and a constant. The factor: alloc and std have types that need drop and packed structs, so every program was compiled as if it had some. Now names tell, see `names_that_drop`; as std has many of them that are common words, one counts only together with a module that has it. A method that gives such a value begins the compile again.
-The constant, some 1.4 ms, is left: about twice the page faults (1,250 for 610), over the tables of twelve crates, and the 1,800 instances that `println!` links. `hot.txt` puts what every program reaches side by side, which took a fifth of the link.
+The constant, some 1.4 ms at first and 1 ms since hello world takes 2.8 M instructions in place of 4.4 (0.9 M with our library; Linux, `-j1`) [M], is left: about twice the page faults (1,250 for 610), over the tables of twelve crates, and the 1,800 instances that `println!` links. `hot.txt` puts what every program reaches side by side, which took a fifth of the link.
 What finds a value that needs drop while `mayd` is off: a build that fails at each place of such a type, on all of tests/ui with `--std real`. It found that `"abc".to_owned()` leaked.
 
 ## Left open

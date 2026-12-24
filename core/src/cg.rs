@@ -27,6 +27,18 @@ impl Code {
     #[inline(always)]
     pub fn at(&mut self, i: usize) -> &mut u32 { debug_assert!(i < self.n); unsafe { &mut *(self.p.add(i) as *mut u32) } }
 }
+/// `Gen::absorb` but for the frames.
+pub fn absorb(code: &mut Code, relocs: &mut Vec<Reloc>, sites: &mut Sites, (c, r, s): (&Code, Vec<Reloc>, &Sites)) -> [u32; 4] {
+    code.n = code.n.next_multiple_of(16);
+    let at = code.n as u32;
+    if code.n + c.n >= code.cap { fail(0, "program too large"); }
+    unsafe { std::ptr::copy_nonoverlapping(c.p, code.p.add(code.n), c.n); }
+    code.n += c.n;
+    let l = [at, relocs.len() as u32, 0, sites.count()];
+    relocs.extend(r.into_iter().map(|r| Reloc { at: r.at + at, ..r }));
+    sites.absorb(s, at);
+    l
+}
 /// The operator without a check for overflow.
 pub fn wraps(o: u8) -> u8 { match o { op::ADD => op::WADD, op::SUB => op::WSUB, op::MUL => op::WMUL, op::NEG => op::WNEG, o => o } }
 /// What the driver and the linkers need of a code generator.
@@ -41,6 +53,8 @@ pub trait Gen: Send + Sync + Sized {
     fn sites(&self) -> &Sites;
     fn unw(&self) -> &Unw;
     fn stats(&self) -> &Stats;
+    /// Appends what `o` has made; how far its code, relocations, frames and `Sites` move with that.
+    fn absorb(&mut self, o: Self) -> [u32; 4];
     /// Instantiation depth of what is compiled next.
     fn depth(&mut self, d: u32);
     fn func(&mut self, g: &G, b: &Ir, is_main: bool) -> (u32, u32);
@@ -232,6 +246,7 @@ impl<I: Send + Sync> Gen for Cg<I> where Cg<I>: Emit {
     fn relocs(&self) -> &Vec<Reloc> { &self.relocs }
     fn sites(&self) -> &Sites { &self.sites }
     fn unw(&self) -> &Unw { &self.unw }
+    fn absorb(&mut self, o: Self) -> [u32; 4] { let mut l = absorb(&mut self.code, &mut self.relocs, &mut self.sites, (&o.code, o.relocs, &o.sites)); l[2] = self.unw.frs.len() as u32; self.unw.absorb(o.unw, l[0]); l }
     fn stats(&self) -> &Stats { &self.stats }
     fn depth(&mut self, d: u32) {
         self.depth = d;

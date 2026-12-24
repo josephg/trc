@@ -102,6 +102,13 @@ impl Sites {
     pub fn none(&mut self, at: u32) { if self.parts.last().is_some_and(|p| p.flags & TRACK != 0) { self.parts.push(Part { at, rec: self.rec.len() as u32, file: 0, flags: BARE }); } }
     /// `up` of the fn that starts at `at`.
     pub fn up_of(&self, at: u32) -> u32 { let Some(p) = self.parts.iter().find(|p| p.at == at) else { return 0 }; if p.flags & TRACK == 0 { return 0; } if p.flags & LEAF != 0 { return NONE; } let (mut v, mut s) = (0, 0); for b in &self.rec[p.rec as usize..] { v |= (*b as u32 & 127) << s; s += 7; if *b < 128 { break; } } v }
+    /// Appends those of another, whose code begins at `at` now.
+    pub fn absorb(&mut self, o: &Sites, at: u32) {
+        let by: Vec<u32> = o.files.iter().map(|f| self.file(f.0, f.1) as u32).collect();
+        let rec = self.rec.len() as u32;
+        self.parts.extend(o.parts.iter().map(|p| Part { at: p.at + at, rec: p.rec + rec, file: if p.flags & BARE != 0 { p.file } else { by[p.file as usize] }, flags: p.flags }));
+        self.rec.extend(&o.rec);
+    }
     pub fn count(&self) -> u32 { self.parts.len() as u32 }
     /// For an image, and from one.
     pub fn raw(&self) -> (&[u8], &[u8], Vec<u32>) { (crate::pre::bytes(&self.parts), &self.rec, self.files.iter().map(|f| f.1).collect()) }
@@ -141,12 +148,14 @@ pub fn record(g: &G, b: &Ir, i: usize, zero: bool) -> Option<u32> {
     let kind = match a.kind { pn::OP => op_kind(ins.op) + if zero { pn::ZERO } else { 0 }, k => k };
     let ty = if kind >= pn::EQ && kind <= pn::NE { res(g, b.ltres, ins.ty) } else if (pn::INDEX..=pn::ORDER).contains(&kind) { t::USIZE } else if kind == pn::ALIGN { pn::ROT } else if (pn::NULL..=pn::ENUM).contains(&kind) { pn::HEX } else { 0 };
     let own = if kind == pn::TEXT || kind == pn::COND { ins.a } else { 0 };
-    if let Some(o) = g.recs.lock().unwrap().get(&(q, kind << 8 | ty, own)) { return Some(*o); }
-    if let Some(o) = g.made([crate::pre::REC, q, kind << 8 | ty, own]) { return Some(o); }
+    // The same place may be compiled with the routine and, for a number that is known, without.
+    let two = !call && matches!(ins.op, op::CALL | op::CALLG);
+    let key = (q, kind << 8 | ty | (two as u32) << 16, own);
+    if let Some(o) = g.recs.lock().unwrap().get(&key) { return Some(*o); }
+    if let Some(o) = g.made([crate::pre::REC, key.0, key.1, key.2]) { return Some(o); }
     let (mut l, file) = location(g, q);
     let mut rel = vec![(0, file, 0)];
     if !call {
-        let two = matches!(ins.op, op::CALL | op::CALLG);
         let place = l.clone();
         for k in &[kind, if kind > pn::REM && kind < pn::EXPLICIT { kind - pn::ZERO } else { kind }][..1 + two as usize] {
             if !rel.is_empty() && l.len() > place.len() { rel.push((l.len() as u32, file, 0)); l.extend(&place); }
@@ -160,7 +169,7 @@ pub fn record(g: &G, b: &Ir, i: usize, zero: bool) -> Option<u32> {
         }
     }
     let mut m = g.recs.lock().unwrap();
-    Some(*m.entry((q, kind << 8 | ty, own)).or_insert_with(|| g.new_obj(Obj { unset: vec![], bytes: l, relocs: rel, align: g.pw, cst: false, own: NONE, var: false, val: false })))
+    Some(*m.entry(key).or_insert_with(|| g.new_obj(Obj { unset: vec![], bytes: l, relocs: rel, align: g.pw, cst: false, own: NONE, var: false, val: false })))
 }
 /// What the operator does when it fails.
 fn op_kind(o: u8) -> u32 { match o { op::ADD => pn::ADD, op::SUB => pn::SUB, op::MUL => pn::MUL, op::NEG => pn::NEG, op::SHL => pn::SHL, op::SHR => pn::SHR, o => pn::DIV + (o == op::REM) as u32 } }
