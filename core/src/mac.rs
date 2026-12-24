@@ -30,7 +30,7 @@ pub mod fr {
 /// fails, `?`: depends on what is in it. From rustc 1.100, by experiment.
 const FITS: [&[u8; 15]; 15] = [
     b"yyynennnnnnyynn", b"eyynen?eyyeyynn", b"eyynen?eyyeyynn", b"nnnnnnnnnnnnnnn", b"nnnnynnnnnnyynn", b"nnnnnnnnnnnnnnn", b"eyynenyeyyeyynn", b"nnnnennyeeeeynn",
-    b"nnnnenneyyeeynn", b"nnnnenneyyeeynn", b"nyynenn?yyyyyyn", b"ennnennenneyynn", b"nnnnnnnnnnnnnnn", b"nnnnenn?ee?eyyn", b"nnnnennnnnneyny"];
+    b"nnnnenneyyeeynn", b"nnnnenneyyeeynn", b"nyynenn?yyyyyyn", b"ennnennenneyynn", b"nnnnnnnnnnnnnnn", b"nnnnenn?ee?eyyn", b"nnnnynnnnnnyyny"];
 
 /// One step of a matcher. Repetitions: `Seq`, what is repeated, then `Again` or `Sep`, `After`.
 #[derive(Clone, Copy, Debug)]
@@ -1975,6 +1975,8 @@ impl G {
         let (r, v) = self.lookup_vis(x, MACSYM | sym, 0, m);
         // A `use` may still mean the fn or type of that name.
         if !self.sees(v, m) && [0, 1].iter().any(|n| { let (d, v) = self.lookup_vis(x, sym, *n, m); d != 0 && self.sees(v, m) }) { return (0, v); }
+        // An item that waits for its derives may have the name, too.
+        if !self.sees(v, m) && *self.mac.procs && !self.mac.last.load(Relaxed) { return (0, v); }
         if !self.sees(v, m) { fail(q, format!("macro import `{}` is private", self.name(sym))); }
         (r, v)
     }

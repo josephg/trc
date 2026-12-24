@@ -443,6 +443,13 @@ impl Fx<'_> {
         let near = start > 0 && matches!(g.tok(start - 1), x if x == k::AND || x == k::ANDAND || x & 63 == k::LIFE || x == kw(s::MUT) || x == kw(s::CONST));
         self.dyn_ty(near)
     }
+    /// `Any::downcast_ref` before 2021, where the trait `tr` at `start` has no item `t`: that is one of `dyn Any`.
+    #[cold]
+    pub(super) fn bare_owner(&self, tr: u32, t: u32, start: u32) -> Option<Ty> {
+        let g = self.g;
+        if t & 63 != k::IDENT || g.traits[tr as usize].np != 1 || g.names.get(TROWN | tr, t >> 6).val != 0 || g.edition_of(start) >= "2021" { return None; }
+        Some(g.intern(Tk::Dyn(g.mkshape(tr, &[], &[]), g.intern_tuple(&[]))))
+    }
     /// `dyn A + B`. `near`: right behind `&` or `*`, where rustc does not take a `+`.
     #[cold]
     #[inline(never)]

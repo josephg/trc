@@ -36,6 +36,8 @@ extern "C" { fn read(f: i32, p: *mut std::ffi::c_void, n: usize) -> isize; fn wr
 /// The compiler, and how many more seconds the present call may take.
 static CALLER: AtomicI32 = AtomicI32::new(0);
 static LEFT: AtomicU32 = AtomicU32::new(0);
+/// The number of this call in the crate. `defmt` makes names of it, by way of the text of a span.
+static CALL: AtomicU32 = AtomicU32::new(0);
 /// Each second of a call: if the compiler is gone, nobody else would stop a macro that hangs.
 extern "C" fn tick(_: i32) { unsafe { if getppid() != CALLER.load(Relaxed) || LEFT.fetch_sub(1, Relaxed) <= 1 { _exit(1) } alarm(1); } }
 const DUP: i32 = if cfg!(target_os = "linux") { 1030 } else if cfg!(target_os = "macos") { 67 } else { 17 };
@@ -105,6 +107,7 @@ pub fn run(l: &[(&str, Run)]) -> ! {
         let Some(m) = l.iter().find(|m| *m.0 == *name) else { panic!("there is no macro `{name}` in this program") };
         STATE.with_borrow_mut(|s| s.spans.clear());
         LEFT.store(f.args[2], Relaxed);
+        CALL.store(f.args[1] >> 2, Relaxed);
         let start = std::time::Instant::now();
         unsafe { alarm(1); }
         let r = match &m.1 { Run::One(f) => f(b), Run::Two(f) => f(a, b), Run::Any(f) => f(a, b) };
@@ -169,7 +172,7 @@ impl Span {
     pub fn file(&self) -> String { self.place().map_or(String::new(), |p| p.0.to_string()) }
     pub fn local_file(&self) -> Option<std::path::PathBuf> { self.place().map(|p| (*p.0).into()) }
 }
-impl fmt::Debug for Span { fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { write!(f, "#0 bytes({0}..{0})", self.0) } }
+impl fmt::Debug for Span { fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { write!(f, "#{1} bytes({0}..{0})", self.0, CALL.load(Relaxed)) } }
 
 // ---------------------------------------------------------------- streams
 /// Trees in the order of the source, brackets with what is between them: a part of an array that may have several owners.

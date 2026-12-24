@@ -1134,7 +1134,12 @@ impl<'g> Collect<'g> {
         self.p = end;
         let Some(x) = &mut self.x else { return self.hole(p, (open..after).any(|q| g.tok(q) == tok(k::MACID, s::MACRO_RULES))) };
         (x.module, x.scope, x.until) = (self.m, Some(self.sc.head), self.order);
-        if x.waits(p) { if !late { x.missing(q); } return self.hole(p, false); }
+        if x.waits(p) {
+            if late { return self.hole(p, false); }
+            // Another macro in this impl or trait has made the call: all of it once more, later.
+            if g.mac.last.load(Relaxed) { x.missing(q); }
+            return self.unsure = true;
+        }
         let (s, e, _) = x.call(p);
         x.depth += 1;
         self.p = s;
@@ -1559,12 +1564,14 @@ pub fn collect(g: &G, mut chunks: Vec<Chunk>, threads: usize) {
         let any = macro_imports(g) | walk.as_mut().is_some_and(|w| { let t = std::time::Instant::now(); let r = w.step(); walked += t.elapsed().as_micros() as u64; r });
         let old: Vec<u32> = late.iter().map(|h| h.p).collect();
         let mut list = vec![];
-        let new = g.mac.xnext.0.load(Relaxed) as u32;
-        for (h, r) in late.iter().zip(expand(g, &late, threads)) {
+        let (new, nfiles) = (g.mac.xnext.0.load(Relaxed) as u32, g.files.late.lock().unwrap().len());
+        let filled = expand(g, &late, threads);
+        let files = g.files.late.lock().unwrap()[nfiles..].to_vec();
+        for (h, r) in late.iter().zip(filled) {
             let r = r.unwrap_or_else(|e| std::panic::resume_unwind(Box::new(e)));
             // The entries around it are there, and hold behind it.
             let l = link(g, h, &r);
-            g.mac.log.get_mut().extend(r.log.iter().filter(|x| !l || x.0 >= new));
+            g.mac.log.get_mut().extend(r.log.iter().filter(|x| !l || x.0 >= new || files.iter().any(|c| (c.base..=c.base + c.n).contains(&x.0))));
             g.mac.made.get_mut().extend(r.made);
             for (name, id, at) in r.exports { export(g, name, id, at); }
             for u in r.uses { macro_uses(g, u); }
@@ -1845,7 +1852,7 @@ fn scopes(g: &G, chunks: &[Chunk], mods: &[Mods], threads: usize) -> Vec<Vec<Pie
                             for &(name, id, at) in &r.exports { export(g, name, id, at); exports.push(name); }
                             for u in &r.uses { macro_uses(g, *u); }
                             sc.log.extend(&r.log);
-                            sc.head = c.sc.head;
+                            sc.head = r.head;
                             found.push(Some(r));
                         } else {
                             let mut h = h;

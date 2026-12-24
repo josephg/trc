@@ -352,17 +352,20 @@ impl<'a, 'g> Reader<'a, 'g> {
     /// Place `n` is used. If a call of `deref` or `index` leads there, what is used is what that borrows.
     fn act(&mut self, tk: u32, what: Do, n: u32) {
         let n = self.union_of(n);
-        let (mut i, mut over) = (n, NONE);
+        // Behind a raw pointer: finding that changes nothing.
+        let (mut i, mut over, mut raw, mut read) = (n, NONE, false, false);
         while i != NONE {
-            if self.nodes[i as usize].el == El::Over { over = i; }
-            i = self.nodes[i as usize].par;
+            let (el, up) = (self.nodes[i as usize].el, self.nodes[i as usize].par);
+            if el == El::Over { (over, read) = (i, raw); }
+            if el == El::Deref && up != NONE { let t = self.ty(up); raw |= t != NONE && mods(t) != 0 && self.g.deref(t).0 > MUTREF; }
+            i = up;
         }
         if !self.dead {
             if what == Do::Move { if let Some(m) = self.cannot_move(n) { self.early.push((tk, m)); } }
             if !self.guard.is_empty() { if let Some(m) = self.in_guard(what, n) { self.early.push((tk, m)); } }
         }
         if over == NONE { return self.push(tk, what, n); }
-        let what = if matches!(what, Do::Mut | Do::Set) { Do::Mut } else { Do::Ref };
+        let what = if matches!(what, Do::Mut | Do::Set) && !read { Do::Mut } else { Do::Ref };
         let base = self.nodes[over as usize].par;
         self.push(tk, what, base);
     }

@@ -442,7 +442,7 @@ fn ask(g: &G, k: &mut Kid, m: &Macro, call: u32, kind: u32, a: &[u32], b: &[u32]
     k.call = k.call.wrapping_add(1);
     let name = k.name.clone();
     let i = k.text(m.name, 0, || name);
-    k.send(F_CALL, [&x, &y], [i, kind, l.saturating_add(5)])?;
+    k.send(F_CALL, [&x, &y], [i, kind | (SPENT[0].load(Relaxed) as u32) << 2, l.saturating_add(5)])?;
     loop {
         let f = k.receive()?;
         let new = |k: &Kid| k.texts.get(f.new).map_or(String::new(), |t| t.t.clone());

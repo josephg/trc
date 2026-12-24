@@ -287,10 +287,11 @@ fn derived_bounds(g: &'static G, from: usize) {
         if im.np == 0 { continue; }
         let np = g.traits[im.tr as usize].np;
         let a = g.adt(g.trargs(im.tr, &im.args)[0]).unwrap();
-        if a.kind == 3 && im.tr == g.lang[La::DEFAULT as usize] { continue; }
         let mut b = g.bounds.slice(im.b0 as usize, im.nb as usize).to_vec();
         b.extend(g.bounds.slice(a.b0 as usize, a.nb as usize));
-        for f in g.fields.slice(a.f0 as usize, a.nf as usize) {
+        // The value that is the default has no fields.
+        let nf = if a.kind == 3 && im.tr == g.lang[La::DEFAULT as usize] { 0 } else { a.nf };
+        for f in g.fields.slice(a.f0 as usize, nf as usize) {
             projs(g, f.ty, &mut |t| { let x = Bound { tr: im.tr, args: if np == 1 { t } else { g.intern_tuple(&[t, t]) } }; if !b.iter().any(|y| (y.tr, y.args) == (x.tr, x.args)) { b.push(x); } });
         }
         if b.len() == im.nb as usize { continue; }
@@ -1055,6 +1056,8 @@ fn outputs(g: &G, o: &opts::Opts, lib: &mut [u8], bin: &[u8]) -> i32 {
     use std::os::unix::fs::OpenOptionsExt;
     let one = |f: &str, what: &str, r: std::io::Result<()>| match r { Ok(()) => { opts::wrote(f, what); true } Err(e) => { opts::error(&format!("cannot write `{f}`: {e}"), ""); false } };
     if !o.dep.is_empty() && !one(&o.dep, "dep-info", std::fs::write(&o.dep, load::dep_info(g, &o.about))) { return 1; }
+    // `autocfg`, with which build scripts try what the compiler can, asks for this, only to see whether it fails.
+    if !o.ll.is_empty() && !one(&o.ll, "llvm-ir", std::fs::write(&o.ll, "; derust does not use LLVM and has no such code.\n")) { return 1; }
     if !o.rmeta.is_empty() && !one(&o.rmeta, "metadata", if o.lib { image::write(&o.rmeta, lib, o.repro) } else { std::fs::write(&o.rmeta, "") }) { return 1; }
     if !o.rlib.is_empty() {
         // Both files are the same.
