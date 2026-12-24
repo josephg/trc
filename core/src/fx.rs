@@ -5695,7 +5695,7 @@ impl<'g> Fx<'g> {
             let d = if n == 0 { Dst { p: ds.p, off: ds.off } } else if self.conc(ne) { Dst { p: ds.p, off: ds.off + n * self.g.layout(ne).size } } else { let q = self.addr(ds.p, ds.off); let i = self.imm(n as i64); Dst { p: self.e2(op::ELEM, ne, q, i), off: 0 } };
             let fwd = rk(d.p) != TMP && !(self.dr && n == 0 && !self.is_tail(end));
             self.d.ext = ext;
-            let (e0, t0) = (self.p, self.pos());
+            let (e0, t0, c0) = (self.p, self.pos(), self.iconsts.len());
             self.elem1 = e0;
             let e = self.expr(if n < free { NONE } else { el }, if fwd { d } else { ND });
             if std::mem::take(&mut self.none) { if !self.eat(k::COMMA) && self.p != end { self.err("expected `,` or `]`"); } continue; }
@@ -5739,7 +5739,7 @@ impl<'g> Fx<'g> {
                 let val = match e.v() { S(r) => r, Done => self.addr(d.p, d.off), M(p, o) => self.addr(p, o), F(..) => { let t = self.memlocal(el); self.put(t, e); t.p } _ => self.imm(0) };
                 if e.v() != Unit && !self.uninit(t0) { self.u(d.p); self.u(val); let x = self.b.extra.len() as u32; self.b.extra.extend([d.p, d.off, val, cnt]); let byref = !matches!(e.v(), S(_)) as u16; self.raw(op::FILL, byref, el, x, 0); }
                 if self.dr && cnt == 0 && !anew && !self.cast_const(e0, shut) { self.drop_unused(e.typed(el)); }
-                if cnt == 0 && self.g.tok(e0) == kw(s::CONST) { self.unmade(t0, e0); }
+                if cnt == 0 && self.g.tok(e0) == kw(s::CONST) { self.unmade(t0, c0); }
                 n = cnt;
                 break;
             }
@@ -5758,12 +5758,12 @@ impl<'g> Fx<'g> {
         if now - mark.n >= crate::arrays::FEW && !self.cmode && !self.dead && { let i = &self.b.insts[now as usize - 1]; i.op == op::STORE && matches!(rk(i.b), IMM | BIG | OBJ | TMP) || i.op == op::COPY } && self.g.opt.has(crate::opt::ARRAYS) { self.b.arrs.push(crate::arrays::Arr { a: mark.n, b: now, l0, to: ds.p, off: ds.off, ty }); }
         E::new(ty, v)
     }
-    /// `[const { .. }; 0]` does not ask for the value, which need not exist. The code is from `t0` on, the text from `e0` on.
+    /// `[const { .. }; 0]` does not ask for the value, which need not exist. Its code is from `t0` on, its constants from number `c0` on.
     #[cold]
-    fn unmade(&mut self, t0: u32, e0: u32) {
+    fn unmade(&mut self, t0: u32, c0: usize) {
         for i in &mut self.b.insts[t0 as usize..] { i.op = op::NOP; }
         self.roots.retain(|r| ri(r.0) < t0 as usize);
-        for c in &mut self.iconsts { if c.tok >= e0 { c.off = true; } }
+        for c in &mut self.iconsts[c0..] { c.off = true; }
     }
     /// Has all code from `t0` on only called `MaybeUninit::uninit`? Then it goes: there is nothing to write in `[MaybeUninit::uninit(); N]`, of which formatting has many.
     fn uninit(&mut self, t0: u32) -> bool {
