@@ -1296,6 +1296,27 @@ impl Fx<'_> {
             if param(a) || param(b) || matches!((size(a), size(b)), (Some(x), Some(y)) if x != y) { fail(tk, g.unlike(a, b)); }
         }
     }
+    /// Notes a call of `simd_*` for `check_simds`. The cursor is behind it.
+    #[cold]
+    pub(super) fn note_simd(&mut self, fun: &Func, gv: u32) {
+        let g = self.g;
+        if !g.name(fun.name).starts_with("simd_") { return; }
+        // Back to the parentheses, and in front of these to the name.
+        let end = self.p - 1;
+        let mut q = end - 1;
+        while g.tok(q) & 63 != k::LP || q + (g.tok(q) >> 6) != end { q -= 1; }
+        let name = (q.saturating_sub(64)..q).rev().find(|q| g.tok(*q) == tok(k::IDENT, fun.name)).unwrap_or(q);
+        self.simds.push((fun.name, self.ltl[gv as usize..][..fun.np as usize].to_vec(), name));
+    }
+    #[cold]
+    pub(super) fn check_simds(&mut self) {
+        for (name, types, tk) in std::mem::take(&mut self.simds) {
+            let types: Vec<Ty> = types.into_iter().map(|t| self.norm(t, true)).collect();
+            // What depends on parameters is not known here.
+            if !types.iter().all(|t| self.conc(*t) && !self.g.hasj(*t)) { continue; }
+            if let Err(e) = crate::simdcheck::check(self.g, self.g.name(name), &types) { fail(tk, e); }
+        }
+    }
     /// Publishes the closures of the fn, now that all types are known.
     #[inline(never)]
     pub(super) fn finish_closures(&mut self) {

@@ -263,6 +263,7 @@ pub struct Fx<'g> {
     pool: Vec<Body>,
     later: Vec<(Ty, u32, u8)>, // cast to an integer: (type, token, 1: or a float, 2 or 3: that is what it is cast to), checked at the end
     trans: Vec<(Ty, Ty, u32)>, // transmute: (from, to, token), checked at the end
+    simds: Vec<(u32, Vec<Ty>, u32)>, // `simd_*`: (name, type arguments, token), checked at the end
     divs: Vec<Ty>, // types given to values of type `!`: what they are if nothing else settles them (rustc before 1.100: `()`)
     cinit: V,
     /// Generic parameters in scope: name -> parameter type.
@@ -426,7 +427,7 @@ impl<'g> Fx<'g> {
             negs: vec![], wides: vec![], wat: 0, wnext: NONE, whalf: (NOREF, 0, 0, 0), narrow: vec![],
             rewide: false, late: vec![], incl: false, vbase: 0, fast: 0, notes: Default::default(),
             scratch: Default::default(), npool: vec![], dr: false, bdr: false, unw: false, d: Default::default(), pclos: vec![],
-            pool: vec![], later: vec![], trans: vec![], divs: vec![], cinit: Unit, psc: vec![], half: false, pty: NONE,
+            pool: vec![], later: vec![], trans: vec![], simds: vec![], divs: vec![], cinit: Unit, psc: vec![], half: false, pty: NONE,
             targs: vec![], rdst: ND, gret: NOREF, opent: Default::default(), env: vec![], pending: vec![],
             fuel: 0, plain: false, tq: vec![], sigb: vec![], sigf: vec![] }
     }
@@ -6944,6 +6945,7 @@ impl<'g> Fx<'g> {
         if self.dr { self.elab(); }
         if !self.later.is_empty() { self.check_later(); }
         if !self.trans.is_empty() { self.check_trans(); }
+        if !self.simds.is_empty() { self.check_simds(); }
         if !self.pclos.is_empty() { self.finish_closures(); }
         if !self.iconsts.is_empty() { self.finish_consts(); }
         if self.hides { self.settled_hid(); }
