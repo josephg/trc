@@ -246,6 +246,7 @@ impl Fx<'_> {
             if is_wide(ty) { let (x, y) = (self.wread(E::new(ty, L(a, 0))), self.wread(E::new(ty, L(b, 0)))); return Some(self.warith(o, x, y)); }
             return Some(E::new(ty, S(self.bin(o, ty, a, b))));
         }
+        if what == intr::OFFSET && (self.cmode || self.cread) { self.u(a); self.u(b); self.raw(op::NOP, WITHIN, inner, a, b); }
         if what != intr::READ { return Some(E::new(ret, S(self.e2(op::ELEM, inner, a, b)))); }
         let e = self.pre0::<false>(E::new(inner, L(a, 0)));
         Some(if let M(..) = e.v() { let d = self.memlocal(inner); self.put(d, e); E::new(inner, M(d.p, 0)) } else { e })

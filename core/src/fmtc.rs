@@ -19,9 +19,15 @@ const WHAT: [&str; 2] = ["", "internal error: entered unreachable code"];
 enum Piece { Text(Vec<u8>), Arg { arg: usize, kind: u8, flags: u32, width: Count, prec: Count } }
 
 /// A format string and the names it may use: those of its arguments and then those it takes from around it.
-struct Parse<'a> { tk: u32, c: Vec<char>, i: usize, next: usize, given: usize, names: Vec<(String, usize)>, used: Vec<bool>, out: Vec<Piece>, all: &'a mut Vec<String> }
+struct Parse<'a> { g: &'a G, tk: u32, c: Vec<char>, i: usize, next: usize, given: usize, names: Vec<(String, usize)>, used: Vec<bool>, out: Vec<Piece>, all: &'a mut Vec<String> }
 impl Parse<'_> {
-    fn bad(&self, m: &str) -> ! { fail(self.tk, format!("invalid format string: {m}")) }
+    fn bad(&self, m: &str) -> ! { self.wrong(format!("invalid format string: {m}")) }
+    /// An error at the character that was read last, if the string is one literal of the source.
+    #[cold]
+    fn wrong(&self, msg: String) -> ! {
+        let at = self.g.within_string(self.g.srcpos(self.tk), self.i.saturating_sub(1));
+        std::panic::resume_unwind(Box::new(CompileError { tok: self.tk, msg, at }))
+    }
     fn at(&self, n: usize) -> char { self.c.get(self.i + n).copied().unwrap_or('\0') }
     fn eat(&mut self, c: char) -> bool { let r = self.at(0) == c && self.i < self.c.len(); self.i += r as usize; r }
     fn spaces(&mut self) { while self.at(0).is_whitespace() { self.i += 1; } }
@@ -41,7 +47,7 @@ impl Parse<'_> {
         if s == "r" && self.at(0) == '#' { self.bad("raw identifiers are not supported"); }
         Some(crate::unicode::nfc(s).unwrap_or(s.to_string()))
     }
-    fn position(&mut self, n: usize) -> usize { if n >= self.given { fail(self.tk, if self.given == 0 { format!("invalid reference to positional argument {n} (no arguments were given)") } else { format!("invalid reference to positional argument {n} (there {} {} argument{})", if self.given == 1 { "is" } else { "are" }, self.given, if self.given == 1 { "" } else { "s" }) }); } self.used[n] = true; n }
+    fn position(&mut self, n: usize) -> usize { if n >= self.given { self.wrong(if self.given == 0 { format!("invalid reference to positional argument {n} (no arguments were given)") } else { format!("invalid reference to positional argument {n} (there {} {} argument{})", if self.given == 1 { "is" } else { "are" }, self.given, if self.given == 1 { "" } else { "s" }) }); } self.used[n] = true; n }
     fn named(&mut self, s: String) -> usize {
         if let Some(x) = self.names.iter().find(|x| x.0 == s) { let n = x.1; if n < self.given { self.used[n] = true; } return n; }
         let n = self.given + self.all.len();
@@ -238,7 +244,7 @@ impl Fx<'_> {
         }
         if self.p != end { self.err("expected `,`"); }
         let mut all = vec![];
-        let mut p = Parse { tk, c: String::from_utf8_lossy(&text).chars().collect(), i: 0, next: 0, given: args.len(), names, used: vec![false; args.len()], out: vec![], all: &mut all };
+        let mut p = Parse { g, tk, c: String::from_utf8_lossy(&text).chars().collect(), i: 0, next: 0, given: args.len(), names, used: vec![false; args.len()], out: vec![], all: &mut all };
         p.run();
         if line { p.text('\n'); }
         if let Some(i) = p.used.iter().position(|x| !x) { fail(tk, if p.names.iter().any(|x| x.1 == i) { "named argument never used" } else { "argument never used" }); }
@@ -426,9 +432,40 @@ impl Fx<'_> {
         // An enum without variants.
         if !self.dead { self.raw(op::TRAP, 0, 0, 0, 0); self.dead = true; }
     }
+    /// Calls the fns in statics like `#[link_section = ".init_array"] static F: extern "C" fn() = f;` with what the program is called with. The loader would do so, but then each format of programs would need such a table.
+    #[cold]
+    fn before_main(&mut self, args: &[E]) {
+        let g = self.g;
+        let mut l: Vec<_> = g.firsts.lock().unwrap().iter().filter(|x| x.1 >= crate::attr::FIRST).copied().collect();
+        // A linker takes those of the program first, then those of what it stands on.
+        l.sort_by_key(|x| (x.1, std::cmp::Reverse(g.crate_of(g.consts[x.0 as usize].module)), x.0));
+        for (c, _) in l {
+            let c = c as usize;
+            let k = &g.consts[c];
+            if mods(k.ty) == 0 && g.hasp(k.ty) || g.layout(k.ty).size % 8 != 0 { fail(k.tok, "unsupported: a static of this type with code that runs before `main`"); }
+            let u = std::mem::replace(&mut self.uns, true);
+            let (L(p, o) | M(p, o)) = self.const_place(c).v() else { continue };
+            self.uns = u;
+            // One fn pointer, or an array of them.
+            let mut sig: Vec<Ty> = args.iter().map(|a| a.ty()).collect();
+            sig.extend([t::UNIT, t::CABI]);
+            let ty = g.intern(Tk::FnPtr(g.intern_tuple(&sig)));
+            for i in 0..g.layout(k.ty).size / 8 {
+                let base = self.args.len();
+                let f = self.load(ty, p, o + 8 * i as u32);
+                self.push_arg(E::new(ty, S(f)));
+                for a in args { let a = self.pre(*a); self.push_arg(a); }
+                let a = self.b.gargs.len() as u32;
+                self.b.gargs.push(ty);
+                self.b.gcalls.push((FPTR, a, 1));
+                self.emit_call(GENF | (self.b.gcalls.len() as u32 - 1), t::UNIT, base, ND, 1);
+            }
+        }
+    }
     /// The body of the fn that calls `main`: `lang_start(main, argc, argv, 0)`.
     pub(super) fn start(&mut self, args: &[E]) {
         let g = self.g;
+        if !g.firsts.lock().unwrap().is_empty() { self.before_main(args); }
         // `main` may be one of another crate.
         let f = (0..*g.start as usize).rev().find(|f| g.fns[*f].sig == g.fns[*g.start as usize].sig).unwrap();
         let base = self.args.len();
@@ -446,6 +483,7 @@ impl Fx<'_> {
     /// The program of `--test`, with the crate `test` of the library: what is called here is at its end, see `lib/std.patch`.
     pub(super) fn tests(&mut self, args: &[E]) {
         let (g, base) = (self.g, self.args.len());
+        if !g.firsts.lock().unwrap().is_empty() { self.before_main(args); }
         let (l, start) = (g.test_fns(), di(g.real_std("rt", "lang_start", 1).unwrap()));
         let m = g.crates.iter().find(|c| c.name == "test" && c.metadata == "std").map_or(0, |c| c.root);
         let of = |n: &str| di(g.syms.find(n).map_or(0, |n| g.lookup(m, n, 1)));
@@ -470,6 +508,7 @@ impl Fx<'_> {
     }
     /// The program of a crate of macros: see `lib/pm_main.rs`.
     pub(super) fn macros(&mut self, args: &[E]) {
+        if !self.g.firsts.lock().unwrap().is_empty() { self.before_main(args); }
         let (g, base) = (self.g, self.args.len());
         let m = g.crates.iter().find(|c| c.name == "derust_macros" && c.metadata == "std").map_or(0, |c| c.root);
         let of = |n: &str| di(g.syms.find(n).map_or(0, |n| g.lookup(m, n, 1)));

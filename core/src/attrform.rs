@@ -131,7 +131,7 @@ fn params(g: &G, q: u32) -> usize {
 /// The lang item `start` of this crate: `fn<T>(fn() -> T, isize, *const *const u8, u8) -> isize`.
 fn start(g: &G, p: u32, f: u32) {
     let x = &g.fns[f as usize];
-    if x.feat { fail(p, "`#[target_feature]` cannot be applied to a lang item function"); }
+    if x.feat { fail(crate::attr::attr_of(g, x.sig - 1, "target_feature"), "`#[target_feature]` cannot be applied to a lang item function"); }
     let has: Vec<String> = g.tylist.slice(x.params as usize, x.nparams as usize).iter().chain([&x.ret]).map(|t| g.tyname(*t)).collect();
     if has != ["fn() -> T0", "isize", "*const *const u8", "u8", "isize"] { fail(x.sig, "lang item `start` function has wrong type"); }
     fail(p, "unsupported: a `start` lang item of a program");
@@ -398,7 +398,7 @@ pub fn later(g: &G, lib: bool) {
             "panic_handler" => { if let Some(f) = fn_behind(g, end).and_then(|q| fn_at(g, q)) { handler(g, p, end, f); if !lib && g.lang[crate::glob::La::VALIST as usize] == 0 { fail(p, "unsupported attribute `panic_handler` without the core of Rust"); } } }
             "thread_local" => {
                 let Some(c) = (g.base.consts as usize..g.consts.len()).filter(|i| g.consts[*i].tok > end).min_by_key(|i| g.consts[*i].tok) else { continue };
-                if g.exports.lock().unwrap().iter().any(|x| x.0 == c as u32 | OWN && x.1 == ALLOCATOR) { fail(p, "allocators cannot be `#[thread_local]`"); }
+                if g.exports.lock().unwrap().iter().any(|x| x.0 == c as u32 | OWN && x.1 == ALLOCATOR) { fail(crate::attr::head_of(g, g.consts[c].tok - 1), "allocators cannot be `#[thread_local]`"); }
                 g.consts.at(c).tls = true;
             }
             "rustc_must_implement_one_of" => one_of(g, p, end),
@@ -420,9 +420,9 @@ pub fn later(g: &G, lib: bool) {
 }
 fn handler(g: &G, p: u32, end: u32, f: u32) {
     let x = &g.fns[f as usize];
-    if x.np != 0 { fail(p, "`#[panic_handler]` function should have no type parameters"); }
-    if x.track { fail(p, "`#[panic_handler]` function is not allowed to have `#[track_caller]`"); }
-    if x.feat { fail(p, "`#[target_feature]` cannot be applied to a `#[panic_handler]` function"); }
+    if x.np != 0 { fail(x.sig - 1, "`#[panic_handler]` function should have no type parameters"); }
+    if x.track { fail(crate::attr::attr_of(g, x.sig - 1, "track_caller"), "`#[panic_handler]` function is not allowed to have `#[track_caller]`"); }
+    if x.feat { fail(crate::attr::attr_of(g, x.sig - 1, "target_feature"), "`#[target_feature]` cannot be applied to a `#[panic_handler]` function"); }
     if x.nparams == 0 && coreless(g) { fail(x.sig, "requires `panic_info` lang_item"); }
     let info = |t: Ty| mods(t) != 0 && matches!(g.deref(t), (REF, i) if g.adt(i).is_some_and(|a| g.name(a.name) == "PanicInfo" && a.ty < g.base.tys));
     if x.nparams != 1 || !info(g.tylist[x.params as usize]) || x.ret != t::NEVER || x.cabi || (x.sig..x.sig + (g.tok(x.sig) >> 6)).any(|q| g.tok(q) & 63 == k::LIFE && g.name(g.tok(q) >> 6).ends_with("static")) { fail(x.sig, "`#[panic_handler]` function has wrong type"); }

@@ -116,6 +116,8 @@ def all_steps(setup, changed):
     rejected = shlex.join(sample(files("tests/reject*/*.rs"), changed, "tests/reject"))
     cut = shlex.join(files("tests/*_chunks/*.rs", "tests/*_privacy/*.rs", "tests/*_lex/*.rs")[::SAMPLE])
     real_programs = shlex.join(files("tests/realstd/*.rs"))
+    # A panic ends the program there.
+    for_wasm = shlex.join(f for f in files("tests/realstd/*.rs") if not re.search("unwind|poison|weak_math", f))
 
     steps = []
     for name, options in [("", ""), *OPTIONS.items()]:
@@ -126,6 +128,7 @@ def all_steps(setup, changed):
     steps.append(("wasm-quiet", f"tests/target.sh {compiler} {WASM} {quiet}", {"FLAGS": "--no-panic-messages"}))
     for name, options in [("", ""), ("-O", "-O")]:
         steps.append((f"realtests{name}", f"tools/realtests.sh {compiler}", {"FLAGS": options}))
+        steps.append((f"realstd-wasm{name}", f"tests/target.sh {compiler} {WASM} {for_wasm}", {"FLAGS": options}))
         steps.append((f"unwind{name}", f"tests/unwind.sh '{compiler} {options}'", {}))
         steps.append((f"messages{name}", f"tests/messages.sh '{compiler} {options}'", {}))
     for name, options in [("", ""), ("-O", "-O -C debug-assertions=off")]:

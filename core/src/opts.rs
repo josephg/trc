@@ -32,7 +32,7 @@ pub struct Opts {
     /// `--remap-path-prefix` where its scope covers what programs see: `file!()` and the places of panics.
     pub remap: Vec<(String, String)>, /** See `named`. */ pub symbols: bool,
     /// Files to write; none if empty.
-    pub bin: String, pub rlib: String, pub rmeta: String, pub dep: String,
+    pub bin: String, pub rlib: String, pub rmeta: String, pub dep: String, /** `--emit llvm-ir`: see `outputs`. */ pub ll: String,
     /// See `opt.rs`.
     pub opt: crate::opt::Opt,
     /// Are bodies of the library made with the optimisations of `-O`, as they are in its image? Not with `-C opt=`, which counts for all.
@@ -85,7 +85,7 @@ impl Files {
 /// The source is not written over, and a directory is not in the way.
 fn harmless(o: &Opts) {
     use std::os::unix::fs::MetadataExt;
-    for f in [&o.bin, &o.rlib, &o.rmeta, &o.dep] {
+    for f in [&o.bin, &o.rlib, &o.rmeta, &o.dep, &o.ll] {
         let Ok(m) = std::fs::metadata(f) else { continue };
         let same = || std::fs::metadata(&o.input).is_ok_and(|i| (i.dev(), i.ino()) == (m.dev(), m.ino())) && std::fs::canonicalize(f).ok() == std::fs::canonicalize(&o.input).ok();
         let what = if m.is_dir() { format!("the generated executable for the input file \"{}\" conflicts with the existing directory \"{f}\"", o.input) } else if same() { format!("the input file \"{}\" would be overwritten by the generated executable", o.input) } else { continue };
@@ -103,7 +103,7 @@ const USAGE: &str = "usage: derust INPUT.rs [-o OUTPUT] [--crate-type bin|lib] [
 const VERSION: &str = "1.100.0";
 
 /// The crate type, with its line and column; the name; is it of several types, and one of them for macros?
-type Said = (Option<(String, (usize, usize))>, Option<String>, bool);
+type Said = (Option<(String, (usize, usize))>, Option<(String, (usize, usize))>, bool);
 /// `#![crate_type]` and `#![crate_name]` at the start of a file: whether it is a library must be known before it is read.
 fn inner(path: &str) -> Said {
     use std::io::Read;
@@ -148,7 +148,8 @@ fn heads(b: &[u8], r: &mut Said) -> bool {
                 let v = String::from_utf8_lossy(&b[e + 1..e + 1 + n]).into_owned();
                 r.2 |= !name && r.0.as_ref().is_some_and(|o| (o.0 == "proc-macro") != (v == "proc-macro"));
                 let line = b[..q].iter().rposition(|c| *c == b'\n').map_or(0, |i| i + 1);
-                if name { r.1 = Some(v); } else { r.0 = Some((v, (b[..q].iter().filter(|c| **c == b'\n').count() + 1, q - line + 1))); }
+                let at = (b[..q].iter().filter(|c| **c == b'\n').count() + 1, q - line + 1);
+                *(if name { &mut r.1 } else { &mut r.0 }) = Some((v, at));
             }
         }
         let mut d = 0;
@@ -244,7 +245,11 @@ pub fn parse(args: &[String]) -> Opts {
             error(&m, &format!("\n --> {}:{}:{}", free[0], at.0, at.1)); std::process::exit(1); }
         types.push(t);
     }
-    if let (Some(a), Some(b)) = (last("--crate-name"), &own) { if a != b { bad(format!("`--crate-name` and `#[crate_name]` are required to match, but `{a}` != `{b}`")); } }
+    if let (Some(a), Some((b, at))) = (last("--crate-name"), &own) { if a != b {
+        error(&format!("`--crate-name` and `#[crate_name]` are required to match, but `{a}` != `{b}`"), &format!("\n --> {}:{}:{}", free[0], at.0, at.1));
+        std::process::exit(1);
+    } }
+    let own = own.map(|o| o.0);
     let name = last("--crate-name").or(own.as_deref()).map_or_else(|| free.first().map_or(String::new(), |i| std::path::Path::new(i).file_stem().map_or(String::new(), |s| if *i == "-" { "rust_out".into() } else { s.to_string_lossy().replace('-', "_") })), |n| n.into());
     let named = last("--crate-name").or(own.as_deref());
     let files = Files::new(Path::new(last("--out-dir").unwrap_or("")), named, free.first().map_or("", |i| i), &extra, false);
@@ -293,7 +298,7 @@ pub fn parse(args: &[String]) -> Opts {
         symbols: has_symbols(&l, &codegen("strip")),
         remap: { let l: Vec<(String, String)> = all("--remap-path-prefix").iter().map(|x| x.rsplit_once('=').map(|(a, b)| (a.into(), b.into())).unwrap_or_else(|| bad("`--remap-path-prefix` must contain `=` between FROM and TO".into()))).collect(); if last("--remap-path-scope").is_some_and(|s| !s.split(',').any(|x| matches!(x, "macro" | "object" | "all"))) { vec![] } else { l } }, threads: last("-j").map_or(0, |n| n.parse().unwrap_or_else(|_| bad("-j needs a number".into()))), reps: last("--reps").map_or(1, |n| n.parse().unwrap_or_else(|_| bad("--reps needs a number".into()))),
         asserts, test, crowds: (limit("crowd-items"), limit("crowd-impls")), layout, cfgs: all("--cfg").iter().map(|x| x.to_string()).chain(test.then(|| "test".into())).collect(), edition: last("--edition").unwrap_or("2021").into(), metadata: codegen("metadata"), lib, cdylib, procmac, base: last("--image").filter(|x| *x != "none").map(|x| x.into()),
-        externs: vec![], libs: vec![], bin: String::new(), rlib: String::new(), rmeta: String::new(), dep: last("--dep-info").unwrap_or("").into(), dir: String::new(), about: String::new(), name,
+        externs: vec![], libs: vec![], bin: String::new(), rlib: String::new(), rmeta: String::new(), dep: last("--dep-info").unwrap_or("").into(), dir: String::new(), ll: String::new(), about: String::new(), name,
     };
     if !matches!(o.edition.as_str(), "2015" | "2018" | "2021" | "2024") { bad(format!("unknown edition `{}`", o.edition)); }
     *crate::image::DIRS.lock().unwrap() = all("-L").iter().map(|d| d.split_once('=').map_or(*d, |d| d.1).to_string()).collect();
@@ -331,6 +336,7 @@ pub fn parse(args: &[String]) -> Opts {
             "link" => o.bin = given.unwrap_or_else(|| files.of(if cdylib { "cdylib" } else if procmac && !test { "proc-macro" } else { "bin" }, target, &o.name)),
             "metadata" => o.rmeta = given.unwrap_or_else(|| files.path(&format!("lib{}{extra}.rmeta", files.krate))),
             "dep-info" => o.dep = given.unwrap_or_else(|| files.with("d")),
+            "llvm-ir" => o.ll = given.unwrap_or_else(|| files.with("ll")),
             _ => bad(format!("`--emit {e}` is not supported")),
         }
     }

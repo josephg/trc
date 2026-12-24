@@ -51,6 +51,9 @@ Instances of library fns go through the pass also without `-O` (`-C opt=-lib`: n
 - Nothing is folded, not even sizes; types under parameters are substituted by types of the caller. So the outcome depends on the bodies alone, not on who asks and when.
 - The result is only for `expand`. Uses, ranges and hints are not right in it, and constants never run it. Bodies that drop something in this instance (`busy`) are compiled from the body itself.
 - Its `Kept::open` also has the types that a callee takes pointers to.
+- The second body, for arguments without a size (`Fx::wide`), gets its small callees too. Pointers to a parameter that may have none are of open type there. A callee that gets such an argument, or one that has no size for sure (`[T]`), is taken in with its second body, which is right for all types.
+- A result of open type without `GRET` is in memory whatever the types are (`emit_call`), so it is copied.
+- The bodies of intrinsics in `lib/intrins.rs` should have no drop and no check that can fail: either keeps them from being taken in.
 
 For a program with a `HashMap` on the real std 182 callees are finished in place of 338.
 

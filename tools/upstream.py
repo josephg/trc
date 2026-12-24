@@ -248,6 +248,26 @@ def told_somewhere(msg, texts, errors):
     """Is `msg` an error that has no line? Either it has the text behind a `//~? ERROR` in it, as compiletest wants, or it begins with an error of the .stderr.
     An annotation without a text tells nothing here; for compiletest any error fits it, but that also compares the whole .stderr."""
     return any(x and x in msg for x in texts) or any(m and msg.startswith(m) for _, _, m in errors)
+def stderr_text(t):
+    """The .stderr of the test, or a picture of it in colours, or ''."""
+    base = t.path[:-3]
+    for path in ([f'{base}.{t.rev}.stderr', f'{base}.{t.rev}.svg'] if t.rev else []) + [base + '.stderr', base + '.svg']:
+        if os.path.exists(path): return open(path, errors='replace').read()
+    return ''
+def lines_in_stderr(t):
+    """The lines that errors in the .stderr are about, in each of its formats: with an arrow, `short` and `json`."""
+    name, found = re.escape(os.path.basename(t.path)), set()
+    for block in re.split(r'\n(?=(?:error|warning|note|help)\b)', stderr_text(t)):
+        m = re.match(r'error\b[^\n]*(?:\n[^\n]*?)??' + name + r':(\d+):', block)
+        if m: found.add(int(m.group(1)))
+    found.update(int(n) for n in re.findall(name + r':(\d+):\d+: error', stderr_text(t)))
+    found.update(int(n) for n in re.findall(r'--&gt; [^\n<]*?' + name + r':(\d+):', stderr_text(t)))
+    for line in stderr_text(t).split('\n'):
+        if not line.startswith('{'): continue
+        try: said = json.loads(line)
+        except ValueError: continue
+        if said.get('level') == 'error': found.update(x['line_start'] for x in said['spans'] if x['is_primary'])
+    return found
 def judge(t, src, args):
     """(status, message)"""
     if t.d['aux-build'] or t.d['aux-crate'] or t.d['proc-macro']:
@@ -284,6 +304,8 @@ def judge(t, src, args):
         if 'the recursion limit while instantiating' in msg and any(c in ('E0275', 'E0320') or 'the recursion limit while' in m for _, c, m in ex or []): return 'pass', msg
         # The only thing wrong is a type that nothing tells; which of the places without it is named differs.
         if msg.startswith('type annotations needed') and ex and all(c in ('E0282', 'E0283', 'E0284') for k, c, _ in ex if k == 'error' and not _.startswith('aborting')) and any(k == 'error' for k, _, _ in ex): return 'pass', msg
+        # Tests of the formats of messages have no marked lines. That a macro of the test panicked is no error that rustc tells.
+        if not lines and not free and 'it panicked: ' not in msg and line in lines_in_stderr(t): return ('weak' if MISSING.search(msg) else 'pass'), msg
         if free or not lines: return 'pass' if told_somewhere(msg, free, ex or []) else 'weak', msg
         return 'gap', msg
     if kind == 'error': return 'gap', msg
@@ -529,7 +551,8 @@ def log(a, label, files, tests, count, rel, ok):
 # 6: a crate that a test needs gets those built before it only if it names them, and one of the same name as an earlier one replaces that;
 # 7: an error without a place counts if it has the text of a `//~? ERROR` in it or begins with a message of rustc's, before it had to be equal; codes for two more of our messages about paths;
 # 8: the code E0753 for our message about inner doc comments.
-RULES = 'rules8'
+# 9: in a test, or a revision of it, without marked lines, one that an error of its .stderr names.
+RULES = 'rules9'
 
 
 def tests_of_rustc():
