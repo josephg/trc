@@ -185,7 +185,7 @@ pub struct Shared {
     /// Is there a `macro` that is not built in?
     pub decls: Phase<bool>,
     /// Nothing waits any more for names that a `use` in a body brings.
-    pub last: std::sync::atomic::AtomicBool,
+    pub last: std::sync::atomic::AtomicBool, /** The items and imports of the source are, those that macros make come later. */ pub entered: std::sync::atomic::AtomicBool,
     /// Items whose names a `macro` wrote: module, name; 0 for all that a glob import finds.
     pub own: Phase<std::collections::HashSet<(u32, u32)>>,
     /// Have the macros of `core` been entered?
@@ -217,7 +217,7 @@ pub struct Shared {
 }
 impl Shared {
     /// Text from `text` on, for at most `n` macros and symbols.
-    pub fn new(text: usize, n: usize) -> Self { Shared { covers: Phase::new(vec![]), renamed: Phase::new(vec![]), last: false.into(), xnext: Alone(AtomicUsize::new(X0 as usize)), xitems: AtomicU32::new(0), top: AtomicU32::new(0), text: Alone(AtomicUsize::new(text)), limit: AtomicU32::new(128), feats: 0.into(), named: Default::default(), decls: Phase::new(false), own: Default::default(), needs: Default::default(), list: VArr::new(n), defs: VArr::new(n), core: Phase::new(false), uses: Phase::new(false), scopes: VArr::new(n), log: Phase::new(vec![]), passed: Default::default(), logs: Phase::new(vec![]), items: Phase::new(vec![]), guess: Phase::new(vec![]), more: Default::default(), grown: false.into(), made: Phase::new(vec![]), procs: Phase::new(false), attrs: Default::default(), helpers: Default::default(), shadow: Phase::new(0), paths: VArr::new(n) } }
+    pub fn new(text: usize, n: usize) -> Self { Shared { covers: Phase::new(vec![]), renamed: Phase::new(vec![]), last: false.into(), entered: false.into(), xnext: Alone(AtomicUsize::new(X0 as usize)), xitems: AtomicU32::new(0), top: AtomicU32::new(0), text: Alone(AtomicUsize::new(text)), limit: AtomicU32::new(128), feats: 0.into(), named: Default::default(), decls: Phase::new(false), own: Default::default(), needs: Default::default(), list: VArr::new(n), defs: VArr::new(n), core: Phase::new(false), uses: Phase::new(false), scopes: VArr::new(n), log: Phase::new(vec![]), passed: Default::default(), logs: Phase::new(vec![]), items: Phase::new(vec![]), guess: Phase::new(vec![]), more: Default::default(), grown: false.into(), made: Phase::new(vec![]), procs: Phase::new(false), attrs: Default::default(), helpers: Default::default(), shadow: Phase::new(0), paths: VArr::new(n) } }
     /// May a macro called `sym` make items?
     #[inline]
     pub fn makes(&self, sym: u32) -> bool { self.items.get(sym as usize) == Some(&true) || self.grown.load(Relaxed) && self.more.lock().unwrap().contains(&sym) }
@@ -1183,12 +1183,12 @@ impl<'g> X<'g> {
     /// Must the call at `p` wait? Its macro is not known, or one that has not been called there yet.
     pub fn waits(&self, p: u32) -> bool { self.held(self.find(p)) }
     pub fn held(&self, (m, q, _): (*const Macro, u32, u32)) -> bool { m.is_null() || !self.first && unsafe { (*m).native.foreign() } && !self.g.mac.last.load(Relaxed) && !crate::pm::answered(unsafe { &*m }, self.place(q)) }
-    /// Is `m`, called at `p`, one of the library, though an import that is not known yet has its name?
+    /// Is `m`, called at `p`, one of the library, though an import that is not known yet has its name? One in the body that is being read is known, see `note_use`.
     pub fn hides(&self, (m, q, _): (*const Macro, u32, u32), p: u32) -> bool {
         let g = self.g;
         if q != p || unsafe { (*m).open } != 0 && g.mine(unsafe { (*m).open }) { return false; }
         let sym = g.tok(q) >> 6;
-        g.mac.covers.contains(&sym) && g.lexical(self.module, MACSYM | sym, 0) == 0
+        g.mac.covers.contains(&sym) && g.lexical(self.module, MACSYM | sym, 0) == 0 && self.by_use(sym) == 0
     }
     /// The macro called at `p`, with the positions of its name and its opening bracket. The macro is 0 if there is none.
     pub fn find(&self, p: u32) -> (*const Macro, u32, u32) {

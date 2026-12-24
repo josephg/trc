@@ -1,5 +1,5 @@
 // flags: -C strip=symbols
-// Without a table of names, which is what a program gets if nobody asks for one, a backtrace has its frames still, but no names. (Walking the stack needs its tables, which are there if panics unwind: so there is a `spawn`.)
+// Without a table of names, which is what a program gets if nobody asks for one, a backtrace has its frames still, but no names. (With `-C panic=abort` rustc has no tables to walk the stack by on macOS, unless there is `-g`; ours always has. So this asks tools/realtests.sh for unwinding, by the word catch_unwind.)
 use std::{backtrace::{Backtrace, BacktraceStatus}, hint::black_box};
 #[inline(never)]
 fn inner(n: u32) -> Backtrace { if n == 0 { black_box(Backtrace::force_capture()) } else { black_box(inner(n - 1)) } }

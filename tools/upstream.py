@@ -21,6 +21,7 @@ Every program and compiler runs with limits of time and file size, in an own dir
 import argparse, collections, glob, json, multiprocessing, os, re, shutil, signal, subprocess, sys, time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import upstream_features as uf
+os.environ['RUSTC_BOOTSTRAP'] = '1' # as compiletest does
 os.environ['RUSTUP_AUTO_INSTALL'] = '0' # some crates have a rust-toolchain.toml: rustup would download what it names
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 A = None
@@ -580,7 +581,7 @@ def warm(a):
     os.makedirs(a.tmp, exist_ok=True); f = os.path.join(a.tmp, 'warm.rs'); open(f, 'w').write('fn main() {}\n')
     for o in [], ['-O']:
         r = subprocess.run([a.cc, *a.cc_args, *o, f, '-o', f[:-3]], capture_output=True, text=True, timeout=300)
-        if r.returncode: sys.exit('upstream.py: no images of the real std: ' + r.stderr[:600])
+        if r.returncode: sys.exit(f'upstream.py: no images of the real std, {a.cc} ended with {r.returncode} (below 0: killed by that signal): ' + r.stderr[:600])
 def hung(result):
     return result[1] == 'wrong-hang' or result[1] == 'wrong-run' and result[2].endswith('hang')
 def again(a, files, results):

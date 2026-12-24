@@ -12,7 +12,7 @@ pub const MATCH: u8 = 0; pub const LET: u8 = 1; pub const PARAM: u8 = 2; pub con
 #[derive(Clone, Copy)]
 struct Col { ty: Ty, valid: bool, top: bool }
 type Row = Vec<u32>; // per column a node, or NONE
-struct Cx<'a> { g: &'a G, n: &'a [Pn], module: u32, fuel: u32, tk: u32, /** Only values count that the last row covers, which is no row like the others: see `useful`. */ led: bool }
+struct Cx<'a> { g: &'a G, /** What the bounds in scope say of a type. */ nz: Option<&'a std::cell::RefCell<&'a mut dyn FnMut(Ty) -> Ty>>, n: &'a [Pn], module: u32, fuel: u32, tk: u32, /** Only values count that the last row covers, which is no row like the others: see `useful`. */ led: bool }
 /// Beyond the last `usize` or `isize`, however large these are.
 const INF: i128 = 1 << 80;
 /// Between two numbers: before this one, or behind the last of all.
@@ -22,7 +22,7 @@ fn after(v: i128) -> Pt { if v == i128::MAX { (v, true) } else { (v + 1, false) 
 impl Fx<'_> {
     /// Has this type no value, as far as one can see here?
     #[cold]
-    pub(super) fn has_none(&self, ty: Ty) -> bool { Cx { g: self.g, n: &[], module: self.module, fuel: 0, tk: 0, led: false }.empty(ty, 0) }
+    pub(super) fn has_none(&self, ty: Ty) -> bool { Cx { g: self.g, nz: None, n: &[], module: self.module, fuel: 0, tk: 0, led: false }.empty(ty, 0) }
     /// All patterns of a `match` have been read, those of arms with guards are gone; the nodes of the others start at `k0`.
     pub(super) fn covered(&mut self, e: E, k0: usize, tk: u32, valid: bool) {
         if !self.sure(k0) { let nodes = self.pn[k0..].to_vec(); self.chk.push(Chk { ty: e.ty(), valid, tk, what: MATCH, nodes }); }
@@ -68,7 +68,10 @@ impl Fx<'_> {
             let mut rows = vec![];
             let mut i = 0;
             while i < c.nodes.len() { rows.push(vec![i as u32]); i += c.nodes[i].len as usize; }
-            let mut cx = Cx { g: self.g, n: &c.nodes, module: self.module, fuel: 20_000_000, tk: c.tk, led: false };
+            let (g, module) = (self.g, self.module);
+            let mut nz = |t| { let t = self.nz(t); self.norm(t, true) };
+            let nz = std::cell::RefCell::new(&mut nz as &mut dyn FnMut(Ty) -> Ty);
+            let mut cx = Cx { g, nz: Some(&nz), n: &c.nodes, module, fuel: 20_000_000, tk: c.tk, led: false };
             let Some(w) = cx.find(&[Col { ty, valid: c.valid, top: true }], rows) else { continue };
             let w = &w[0];
             fail(c.tk, match c.what {
@@ -206,7 +209,7 @@ impl Cx<'_> {
         crate::ceval::fields(g, a);
         let (f, n) = if v == NONE { let a = &g.adts[a as usize]; (a.fields, a.nfields) } else { let v = &g.variants[v as usize]; (v.fields, v.nfields) };
         // That a field is empty is not known where it cannot be seen. For a lint, nor in another crate, which may say `#[non_exhaustive]`.
-        (f..f + n).map(|i| { let x = &g.fields[i as usize]; let ty = g.subst(x.ty, args); col(if (v == NONE && !g.sees(x.vis & !LEAK, self.module) || self.led && a < g.base.adts && !g.only_std()) && self.empty(ty, 0) { NONE } else { ty }) }).collect()
+        (f..f + n).map(|i| { let x = &g.fields[i as usize]; let ty = g.subst(x.ty, args); let ty = match self.nz { Some(f) if g.hasj(ty) => (f.borrow_mut())(ty), _ => ty }; col(if (v == NONE && !g.sees(x.vis & !LEAK, self.module) || self.led && a < g.base.adts && !g.only_std()) && self.empty(ty, 0) { NONE } else { ty }) }).collect()
     }
     /// Is the enum `ty` one of another crate with `#[non_exhaustive]`?
     fn open_enum(&self, ty: Ty) -> bool {
@@ -368,7 +371,7 @@ impl Fx<'_> {
             let useful = |n: &[Pn], rows: &[Row], q: u32| {
                 let mut rows = rows.to_vec();
                 rows.push(vec![q]);
-                Cx { g: self.g, n, module: self.module, fuel: 1_000_000, tk: m.l[0].tk, led: true }.find(&cols, rows).is_some()
+                Cx { g: self.g, nz: None, n, module: self.module, fuel: 1_000_000, tk: m.l[0].tk, led: true }.find(&cols, rows).is_some()
             };
             for arm in &m.l {
                 let mut i = 0;

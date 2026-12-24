@@ -95,7 +95,7 @@ impl G {
             while x != me {
                 x = if mods(x) != 0 { let (k, i) = self.deref(x); if k > MUTREF && !self.feat(crate::mac::SELFPTR) { self.no_recv(tk, t); } i } else {
                     match self.tys[x as usize] {
-                        Tk::App(d, s, n) if n != 0 => { if self.adts[d as usize].repr & crate::attr::RECV == 0 { self.no_recv(tk, t); } self.tylist[s as usize] }
+                        Tk::App(d, s, n) if n != 0 => { if self.adts[d as usize].repr & crate::attr::RECV == 0 { self.no_recv(tk, t); } let i = self.tylist[s as usize]; /* It is what the pointer in it goes to. */ if i == me && d == self.lang[La::PIN as usize] { fail(tk, format!("invalid `self` parameter type: `{}`", self.tyname(t))); } i }
                         Tk::Param(_) => self.no_recv(tk, t),
                         _ => fail(tk, format!("invalid `self` parameter type: `{}`", self.tyname(t))),
                     }
@@ -484,6 +484,7 @@ impl Fx<'_> {
         let mut own = l.iter().filter(|b| b.tr & BIND == 0 && !g.is_auto(b.tr));
         let me = own.next().copied();
         if own.next().is_some() { fail(start, "only auto traits can be used as additional traits in a trait object"); }
+        if l.iter().any(|b| b.tr == self.lang(La::TSIZED)) { fail(start, if l.len() > 1 && me.is_some() { "only auto traits can be used as additional traits in a trait object" } else { "the trait `Sized` is not dyn compatible: it requires `Self: Sized`" }); }
         if me.is_none() && autos.is_empty() { fail(start, "at least one trait is required for an object type"); }
         let mut items: Vec<(u32, Ty)> = l.iter().filter(|b| b.tr & BIND != 0).map(|b| (b.tr & !BIND, self.pair(b.args).1)).collect();
         items.sort_unstable_by_key(|x| x.0);
@@ -789,6 +790,7 @@ impl Fx<'_> {
             let (w, f) = (self.der(w).1, self.der(f).1);
             let (w, f) = (self.sh(w), self.sh(f));
             if self.by_unsize(f, w) { return true; }
+            if self.dynamic(w) && self.is_var(f) && !self.diverges(f) { self.guess_dyn(f); return false; }
             if self.dynamic(w) { return self.diverges(f) || w != f && !self.is_var(f) && !matches!((self.lk_any(w), self.lk_any(f)), (Lt::Dyn(x, _), Lt::Dyn(y, _)) if x == y); }
             return mods(w) == 0 && mods(f) == 0 && (matches!((self.lk(w), self.lk(f)), (Lt::Slice(_), Lt::Array(..))) || matches!((self.lk(w), self.lk(f)), (Lt::App(x, ..), Lt::App(y, ..)) if x == y && self.g.adts[x as usize].tail != t::UNIT) && self.shrinks(w, f));
         }

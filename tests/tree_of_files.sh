@@ -1,6 +1,7 @@
 #!/bin/bash
 # tests/tree_of_files.sh COMPILER FILE : FILE cut into a tree of modules gives the same program, with any number of
 # threads and any size of chunks. Without messages, which name the files.
+export RUSTC_BOOTSTRAP=1 # some of the tests need a feature
 cd "$(dirname "$0")/.." || exit 1
 ulimit -t 20
 cc=$1
