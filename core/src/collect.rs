@@ -1100,6 +1100,9 @@ impl<'g> Collect<'g> {
             let mut r = 0;
             if g.tok(a) & 63 == k::IDENT && matches!(g.tok(a) >> 6, s::DERIVE | s::DOC) || g.tok(a) & 63 == k::IDENT && g.name(g.tok(a) >> 6) == "link" { continue; }
             attr(g, a, e, &mut r);
+            // Before the derive that has it, a helper could also be a macro.
+            let helps = |d: &(usize, u32, &'static crate::mac::Macro)| g.is_helper(d.2, g.name(g.tok(a) >> 6));
+            if a + 1 == e && ds.iter().any(helps) && !ds.iter().any(|d| d.0 < i && helps(d)) && x.named(a, a).is_some_and(|m| m.native == crate::mac::Native::Attribute) { fail(a, format!("`{}` is ambiguous: an attribute macro and a derive helper attribute", g.name(g.tok(a) >> 6))); }
             if r & PROC == 0 && twin(g, a) {
                 if x.named(a, a).is_some_and(|m| m.native == crate::mac::Native::Attribute) { fail(a, format!("`{}` is ambiguous: a macro and a builtin attribute", g.name(g.tok(a) >> 6))); }
                 if !last { lost.get_or_insert((i, a, "attribute")); }
@@ -1555,7 +1558,8 @@ fn in_bodies(g: &G, chunks: &mut [Chunk]) {
     }
     holes.sort_unstable();
     // The arguments of one have `mod a;`: the macros in that file are not known yet. Any that is called and not known may be one of them.
-    if holes.iter().any(|h| (h.0..h.1).any(|q| g.tok(q) == kw(s::MOD) && g.tok(q + 1) & 63 == k::IDENT && g.tok(q + 2) == k::SEMI)) {
+    // So may one that a macro of another kind makes.
+    if *g.mac.procs && !holes.is_empty() || holes.iter().any(|h| (h.0..h.1).any(|q| g.tok(q) == kw(s::MOD) && g.tok(q + 1) & 63 == k::IDENT && g.tok(q + 2) == k::SEMI)) {
         let mut known = vec![false; names.len()];
         let mut guess = vec![false; names.len()];
         for n in (0..g.base.macs as usize).map(|i| g.mac.defs[i].name).chain(local.iter().map(|l| l.0)).chain(chunks.iter().flat_map(|c| c.marks.iter().filter_map(|m| if let Mark::Macro(m, _) = m { Some(m.name) } else { None }).chain(c.pieces.iter().flat_map(|p| p.macros.iter().map(|m| m.0.name))))) { known[n as usize] = true; }
