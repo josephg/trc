@@ -2447,12 +2447,12 @@ impl State {
     /// The code from here on comes from `spot`, in the callee `into`.
     #[cold]
     #[inline(never)]
-    fn line(&mut self, spot: Spot, into: u32) { self.line = Some((spot, into)); crate::lines::note(&mut self.lines, self.ins.len(), spot, into); }
+    fn line(&mut self, spot: Spot, into: u32) { let spot = spot.or(self.line.map(|l| l.0)); self.line = Some((spot, into)); crate::lines::note(&mut self.lines, self.ins.len(), spot, into); }
     /// `f` is taken in here; `exit` gets what this gives.
     #[cold]
     #[inline(never)]
     fn enter(&mut self, f: u32, ty: Ty) -> Option<(Spot, u32, u32)> {
-        let (spot, into) = self.line?;
+        let (spot, into) = self.line.unwrap_or((Spot::default(), self.within));
         self.into.push(Into { up: into, spot, f, ty });
         let old = std::mem::replace(&mut self.within, self.into.len() as u32);
         // What it does before its first line belongs to it all the same.
@@ -2487,8 +2487,8 @@ impl State {
     #[cold]
     #[inline(never)]
     fn hold_into(&mut self, b: &Ir, rt: impl Fn(Ty) -> Ty) -> u32 {
-        let (n, within) = (self.into.len() as u32, self.within);
-        self.into.extend(b.notes.into.iter().map(|x| Into { up: if x.up == 0 { within } else { n + x.up }, ty: rt(x.ty), ..*x }));
+        let (n, within, at) = (self.into.len() as u32, self.within, self.line.map(|l| l.0));
+        self.into.extend(b.notes.into.iter().map(|x| Into { up: if x.up == 0 { within } else { n + x.up }, spot: x.spot.or(at), ty: rt(x.ty), ..*x }));
         n
     }
     /// For `finish`, at the start of a loop, in which all is tidy already: one that only writes the same byte everywhere, as `fill` and `iter_mut` make them, calls `memset`, which is `f`.

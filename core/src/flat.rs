@@ -166,7 +166,7 @@ impl Flat {
         let b = &self.b;
         let was = (b.insts.len(), b.extra.len(), b.locals.len(), b.bigs.len(), b.gcalls.len(), b.gargs.len(), b.at.len(), self.map.len(), b.notes.lines.len(), b.notes.into.len());
         // It ends in the line where it began.
-        let into = if let Some(x) = self.b.notes.lines.last().copied().filter(|_| !g.unseen_fn(c, t)) { self.b.notes.into.push(Into { up: x.into, spot: x.spot, f: c, ty: t }); let n = self.b.notes.into.len() as u32; note(&mut self.b.notes.lines, self.b.insts.len(), x.spot, n); n } else { self.b.notes.lines.last().map_or(0, |x| x.into) };
+        let into = if g.lines && !g.unseen_fn(c, t) { let x = self.b.notes.lines.last().copied().unwrap_or_default(); self.b.notes.into.push(Into { up: x.into, spot: x.spot, f: c, ty: t }); let n = self.b.notes.into.len() as u32; note(&mut self.b.notes.lines, self.b.insts.len(), x.spot, n); n } else { self.b.notes.lines.last().map_or(0, |x| x.into) };
         self.stack.push(c);
         let r = self.enter(inl, f, i, k, l, told, (depth, into));
         self.stack.pop();

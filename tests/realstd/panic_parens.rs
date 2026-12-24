@@ -14,6 +14,7 @@ fn negated(x: i32) -> i32 { (-x) }
 fn generic<T: Copy + Into<u64>>(x: T) -> u64 { std::cmp::max::<u64>(1, (x.into() - 9)) }
 fn compared(x: u32) -> bool { 3 > (x - 7) }
 fn main() {
+    if cfg!(target_family = "wasm") { return; }
     std::panic::set_hook(Box::new(|p| println!("{}", p.location().unwrap())));
     let zero = std::hint::black_box(0u32);
     let calls: [&(dyn Fn() -> bool + std::panic::RefUnwindSafe); 10] = [

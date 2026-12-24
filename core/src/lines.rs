@@ -9,10 +9,12 @@ const COL: u32 = 10;
 impl Spot {
     fn new(file: usize, line: usize, col: usize) -> Spot { Spot { file: file as u32, lc: (line.min((1 << (32 - COL)) - 1) << COL | col.min((1 << COL) - 1)) as u32 } }
     pub fn line(self) -> u32 { self.lc >> COL }
+    /// The default one is none: of a fn that nobody wrote, which is then told as its caller.
+    pub fn or(self, o: Option<Spot>) -> Spot { if self.lc == 0 { o.unwrap_or(self) } else { self } }
     pub fn col(self) -> u32 { self.lc & ((1 << COL) - 1) }
 }
 /// From instruction `i` on the code comes from `spot`; `into`: number + 1 of the callee that was taken in and has it, or 0.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 pub struct Line { pub i: u32, pub spot: Spot, pub into: u32 }
 /// Fn or closure `f` was taken in, with the tuple `ty` of its type arguments, for a call at `spot` in the callee `up`: number + 1, or 0.
 #[derive(Clone, Copy)]
@@ -47,8 +49,10 @@ impl Lines {
         self.end(at);
         self.from = (self.rows.len(), self.into.len());
         let n = self.into.len() as u32;
-        self.into.extend(b.notes.into.iter().map(|x| Into { up: if x.up == 0 { 0 } else { n + x.up }, ty: res(g, b.ltres, x.ty), ..*x }));
-        if let Some(l) = b.notes.lines.first() { self.rows.push(Line { i: at, spot: l.spot, into: 0 }); }
+        // What stands for `FnOnce::call_once` is there.
+        let own = g.of_core().calls[0];
+        self.into.extend(b.notes.into.iter().map(|x| Into { up: if x.up == 0 { 0 } else { n + x.up }, spot: x.spot.or(own), ty: res(g, b.ltres, x.ty), ..*x }));
+        if let Some(l) = b.notes.lines.first() { self.rows.push(Line { i: at, spot: l.spot.or(own), into: 0 }); }
     }
     /// The code before `at` has ended: what would have held from there on belongs to nothing.
     fn end(&mut self, at: u32) { while self.rows.last().is_some_and(|l| l.i >= at) { self.rows.pop(); } }
@@ -58,7 +62,7 @@ impl Lines {
     /// What note `l` says holds from `at` on.
     #[cold]
     #[inline(never)]
-    pub fn row(&mut self, l: &Line, at: u32) { note(&mut self.rows, at as usize, l.spot, if l.into == 0 { 0 } else { self.from.1 as u32 + l.into }); }
+    pub fn row(&mut self, l: &Line, at: u32) { let old = self.rows.last().map(|x| x.spot); note(&mut self.rows, at as usize, l.spot.or(old), if l.into == 0 { 0 } else { self.from.1 as u32 + l.into }); }
     /// Instruction `i` goes on at `at`, away from those around it.
     #[cold]
     #[inline(never)]
