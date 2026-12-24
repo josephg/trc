@@ -16,6 +16,7 @@ impl<'g> Fx<'g> {
     pub(super) fn prim(&self, t: Ty) -> bool { t < t::NPRIM && t != t::STR && t != t::UNIT || { let t = self.sh(t); mods(t) == 0 && (t < t::NPRIM && t != t::STR && t != t::UNIT || t & LOCAL != 0 && matches!(self.lt[(t & (LOCAL - 1)) as usize], Lt::Var | Lt::IntVar | Lt::FloatVar)) || mods(t) == 0 && matches!(self.lk(t), Lt::FnPtr(_)) || mods(t) != 0 && self.der(t).0 > MUTREF } }
     /// Calls fn `k` of trait `tr` with the arguments queued from `base` on; `tys`: `Self` and the first parameters of the trait.
     pub(super) fn call_tr(&mut self, tr: u32, k: u32, tys: &[Ty], base: usize, dst: Dst, want: Ty) -> E {
+        if self.tl_on { self.tl.flush(); }
         let f = (self.g.traits[tr as usize].f0 + k) as usize;
         let gv = self.ltl.len() as u32;
         self.ltl.extend(tys);
@@ -91,8 +92,8 @@ impl<'g> Fx<'g> {
     #[cold]
     #[inline(never)]
     pub(super) fn over_assign(&mut self, tk: u32, pl: E) -> E {
+        if self.tl_on { self.tl.take_as(trail::K::Mut); }
         self.gated("this operator");
-        if self.bk.on { self.jot(jot::OP, self.p - 1, 0, 0); }
         let at = self.p - 1;
         let o = [La::MUL_A, La::DIV_A, La::REM_A, La::ADD_A, La::SUB_A, La::SHL_A, La::SHR_A, La::BITAND_A, La::BITXOR_A, La::BITOR_A];
         let pl = self.own(pl);
@@ -172,6 +173,7 @@ impl<'g> Fx<'g> {
     #[cold]
     #[inline(never)]
     pub(super) fn over_cmp(&mut self, tk: u32, l: E, how: u32) -> E {
+        if self.tl_on { self.tl.take_as(trail::K::Look); }
         self.gated("this comparison");
         let (late, st, at) = (how != 0, self.st, self.p - 1);
         let o = (tk - k::EQEQ) as u8 + op::EQ;
@@ -183,6 +185,7 @@ impl<'g> Fx<'g> {
         // What is on the right need not be the same type.
         let w = if tag { lt } else { let tr = self.lang(if o <= op::NE { La::EQ } else { La::PARTIAL_ORD }); self.other(tr, lt) };
         let r = self.binary(4, w, ND);
+        if self.tl_on { self.tl.take_as(trail::K::Look); }
         self.st = st;
         let r = if w != NONE && self.sh(r.ty()) == t::NEVER { self.coerce(r, w) } else { r };
         // `assert_eq!` would print them.
@@ -268,6 +271,21 @@ impl<'g> Fx<'g> {
     #[cold]
     #[inline(never)]
     pub(super) fn over_deref(&mut self, e: E) -> Option<E> {
+        if !self.tl_on { return self.over_deref0(e); }
+        let p = self.tl.pend.take();
+        self.tl.quiet += 1;
+        let r = self.over_deref0(e);
+        self.tl.pend = None;
+        self.tl.quiet -= 1;
+        let Some(r) = r else { self.tl.pend = p; return None };
+        let t = self.sh(e.ty());
+        let bx = self.adt_of(t).is_some_and(|a| a == self.g.lang[La::BOX as usize]);
+        self.tl.pend = p;
+        if p.is_none() { self.tl.temp(self.p, t); }
+        self.tl.go(if bx { trail::El::Deref } else { trail::El::Over }, r.ty());
+        Some(r)
+    }
+    fn over_deref0(&mut self, e: E) -> Option<E> {
         if !self.on() { return None; }
         let t = self.sh(e.ty());
         if self.adt_of(t).is_some_and(|a| a == self.g.lang[La::BOX as usize]) { return Some(self.unbox(e, t)); }
@@ -281,7 +299,6 @@ impl<'g> Fx<'g> {
         let u = self.ufld.0;
         if u != 0 && (self.p > u || self.t() & 63 == k::LB) && (u..self.p).all(|q| matches!(self.g.tok(q) & 63, k::DOT | k::IDENT | k::INT | k::FLOAT | k::RP)) && self.adt_of(t) == Some(self.g.lang[La::MANUALLY as usize]) { let n = self.b.gcalls.len() as u32; self.ufld.1.push(n - 1); }
         let e = self.deref(r);
-        if self.bk.on { self.jot(jot::OVER, self.p - 1, e.ty(), 0); }
         Some(e)
     }
     /// Has the box `t` the allocator that has no size?
@@ -387,7 +404,6 @@ impl<'g> Fx<'g> {
         let it = self.sh(i.ty());
         let r = self.call_op(self.st, self.lang(La::INDEX), &[t, it], base);
         let e = self.deref(r);
-        if self.bk.on { self.jot(jot::INDEX, self.p - 1, e.ty(), 0); }
         e
     }
     /// A place found through `Index::index` or `Deref::deref`, the call of which is instruction `i`, is about to be changed: that takes the other fn.
@@ -435,7 +451,7 @@ impl<'g> Fx<'g> {
         let (rt, a) = self.lang_adt(kind, &[ty]);
         let d = self.memlocal(rt);
         let mut i = 0;
-        let mut one = |s: &mut Self, e: E| { let e = s.coerce(e, ty); let (_, p, o) = s.fplace(rt, d.p, 0, a.fields + i); s.put(Dst { p, off: o }, e); i += 1; };
+        let mut one = |s: &mut Self, e: E| { let e = s.coerce(e, ty); if s.tl_on { s.tl.flush(); } let (_, p, o) = s.fplace(rt, d.p, 0, a.fields + i); s.put(Dst { p, off: o }, e); i += 1; };
         if let Some(l) = lo { one(self, l); }
         if !none { let h = self.binary(1, ty, ND); one(self, h); }
         if kind == La::INCL { let z = self.imm(0); let (_, p, o) = self.fplace(rt, d.p, 0, a.fields + 2); self.put(Dst { p, off: o }, E::new(t::BOOL, S(z))); }
@@ -454,6 +470,7 @@ impl<'g> Fx<'g> {
         let base = self.args.len();
         self.push_val(a);
         let t = self.sh(a.ty());
+        let sc = if self.tl_on { self.tl.flush(); self.tl_scrut(NONE, tk, false); self.tl.sc } else { trail::Sc::default() };
         let it = self.call_op(tk, self.lang(La::INTO_ITER), &[t], base);
         let ty = self.sh(it.ty());
         if !self.learn(ty) && self.is_var(ty) { fail(tk, "type annotations needed"); }
@@ -478,6 +495,7 @@ impl<'g> Fx<'g> {
         let c = self.has(o.ty(), p, off, opt.variants + 1);
         self.br(false, c, brk);
         if self.dr { self.is_variant(p, off, o.ty(), opt.variants + 1, 0); }
+        self.tl_back(sc);
         let (ity, p, off) = self.fplace(o.ty(), p, off, self.g.variants[opt.variants as usize + 1].fields);
         self.learn(ity);
         let end = std::mem::replace(&mut self.p, pat);
@@ -505,6 +523,16 @@ impl<'g> Fx<'g> {
     #[cold]
     #[inline(never)]
     pub(super) fn question(&mut self, e: E) -> E {
+        if !self.tl_on { return self.question0(e); }
+        self.tl.flush();
+        self.tl.quiet += 1;
+        let r = self.question0(e);
+        self.tl.pend = None;
+        self.tl.quiet -= 1;
+        self.tl_ends(r.ty());
+        r
+    }
+    fn question0(&mut self, e: E) -> E {
         let tk = self.p - 1;
         self.gated("`?`");
         self.learn(e.ty());

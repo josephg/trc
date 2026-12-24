@@ -21,8 +21,16 @@ fn hash(b: &[u8]) -> i64 { b.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, x| (h ^ *
 
 impl Fx<'_> {
     pub(super) fn bindname(&mut self, name: u32, e: E, mode: u32) {
-        self.bk.at = self.p - 1;
-        if self.bk.on { self.jot_binding(self.p - 1, e.ty(), mode); }
+        self.bound_at = self.p - 1;
+        if !self.tl_on { return self.bindname0(name, e, mode); }
+        self.tl.pend = None;
+        self.tl_bind(name, e.ty(), mode);
+        self.tl.quiet += 1;
+        self.bindname0(name, e, mode);
+        self.tl.pend = None;
+        self.tl.quiet -= 1;
+    }
+    fn bindname0(&mut self, name: u32, e: E, mode: u32) {
         let e = if self.incl { let e = self.leaf(e); if mode == 0 { self.note_value(e); } e } else { e };
         if self.dr && mode == 0 && self.nd(e.ty()) { self.bind_value(name, e); return; }
         let (ty, v) = if mode == 0 { (e.ty(), self.rv(e).v()) } else { let e = if mode == MUTREF { self.own(e) } else { e }; if self.pk { self.aligned(e); } let v = self.addr_of(e); if self.incl { self.note_ref(v, mode, e.ty()); } (self.ptr_to(self.sh(e.ty()), mode), v) };
@@ -53,6 +61,7 @@ impl Fx<'_> {
         if !alts { return self.pat1(e, mode, fail); }
         if self.choosing { return self.pick_alt(e, mode, fail); }
         let or = self.pnote(pn::OR, NONE, 0, 0);
+        if self.tl_on { self.tl.put(trail::K::Alts, 0, self.p, 0, 0); }
         let ok = self.label();
         let tagc = self.tagc;
         let (mut sel, mut k) = (NONE, 0);
@@ -69,10 +78,11 @@ impl Fx<'_> {
             if k == 0 { n = self.undo.len() - a0 + self.again.len() - r0; self.alt_lo = lo.min(a0); } else if self.again.len() - r0 != n || self.undo.len() - a0 > n { self.err("a variable is not bound in all patterns"); }
             if self.pends() > b0 { if top { self.commit(b0); } else { self.select_alt(b0, &mut sel, k); } }
             k += 1;
-            if self.eat(k::OR) { self.jmp(ok); self.bind(next); if self.b.labels[next as usize].refs == 0 { self.dead = true; } self.not_variant(next); } else { self.alias(next, fail); break; }
+            if self.eat(k::OR) { if self.tl_on { self.tl.put(trail::K::Alt, 0, self.p, 0, 0); } self.jmp(ok); self.bind(next); if self.b.labels[next as usize].refs == 0 { self.dead = true; } self.not_variant(next); } else { self.alias(next, fail); break; }
         }
         self.alt_lo = lo;
         if lo == usize::MAX { self.again.truncate(r0); }
+        if self.tl_on { self.tl.put(trail::K::AltEnd, 0, self.p, 0, 0); }
         self.bind(ok);
         self.noted(or);
     }
@@ -187,7 +197,7 @@ impl Fx<'_> {
     }
     fn unary_lit(&mut self, ty: Ty) -> E { let neg = self.eat(k::MINUS); if neg { self.neg = self.p; } if !matches!(self.t() & 63, k::INT | k::INTBIG | k::FLOAT | k::CHAR | k::BYTE) && self.t() != kw(s::TRUE) && self.t() != kw(s::FALSE) { self.err("expected pattern"); } let e = self.primary(ty, ND); if neg { self.negs.push((e.ty(), self.p - 1)); } if neg && self.wide(e.ty()) { return self.wneg(e, true); } if neg && self.is_flo(e.ty()) { let r = self.s(e); return E::new(e.ty(), S(match self.b.cval(r) { Some(v) => { let v = self.fneg(e.ty(), v); self.imm(v) } _ => self.e1(op::NEG, e.ty(), r, 0) })); } if neg { let S(r) = e.v() else { unreachable!() }; let v = self.b.cval(r).unwrap(); return E::new(e.ty(), S(self.imm(v.wrapping_neg()))); } e }
     pub(super) fn strip(&mut self, mut e: E, mut mode: u32) -> (E, u32) {
-        loop { let t = self.sh(e.ty()); e.set_ty(t); let m = mods(t); if m == 0 { if self.learn(t) { continue; } return (e, mode); } let kd = self.der(t).0; if kd > MUTREF { return (e, mode); }  mode = if kd == REF || mode == REF { REF } else { MUTREF }; e = self.deref(e); }
+        loop { let t = self.sh(e.ty()); e.set_ty(t); let m = mods(t); if m == 0 { if self.learn(t) { continue; } return (e, mode); } let kd = self.der(t).0; if kd > MUTREF { return (e, mode); } if self.tl_on { self.tl.part(trail::El::Deref); }  mode = if kd == REF || mode == REF { REF } else { MUTREF }; e = self.deref(e); }
     }
     /// Makes `ty`, unknown so far, a tuple of as many elements as the pattern from the cursor to `end` has.
     #[cold]
@@ -220,6 +230,12 @@ impl Fx<'_> {
     #[cold]
     fn ref_shape(&mut self, ty: Ty, m: u32) -> Ty { let v = self.newvar(false); let r = self.ptr_to(v, m); self.unify(ty, r); r }
     pub(super) fn pat1(&mut self, e: E, mode: u32, fl: u32) {
+        if !self.tl_on { return self.pat1_(e, mode, fl); }
+        let pp = self.tl.pp;
+        self.pat1_(e, mode, fl);
+        self.tl.pp = pp;
+    }
+    fn pat1_(&mut self, e: E, mode: u32, fl: u32) {
         if crate::par::here() < self.low { self.deep(); }
         let t = self.t();
         match t & 63 {
@@ -235,7 +251,7 @@ impl Fx<'_> {
                 self.p += 1; let m = if self.eat(kw(s::MUT)) { MUTREF } else { REF };
                 let q = self.p;
                 let mut e = e;
-                for &m in &[REF, m][(t != k::ANDAND) as usize..] { let ty = self.sh(e.ty()); let ty = if self.is_var(ty) { self.ref_shape(ty, m) } else { ty }; if mods(ty) == 0 || self.der(ty).0 != m { let m = format!("mismatched types: expected `{}`, found a reference pattern", self.tn(ty)); self.err(m); } e = self.deref(e); }
+                for &m in &[REF, m][(t != k::ANDAND) as usize..] { let ty = self.sh(e.ty()); let ty = if self.is_var(ty) { self.ref_shape(ty, m) } else { ty }; if mods(ty) == 0 || self.der(ty).0 != m { let m = format!("mismatched types: expected `{}`, found a reference pattern", self.tn(ty)); self.err(m); } e = self.deref(e); if self.tl_on { self.tl.part(trail::El::Deref); } }
                 self.pat1(e, 0, fl);
                 if q < crate::load::X0 && (q..self.p).any(|q| matches!(self.g.tok(q), k::DOT2 | k::DOT2EQ) && self.g.tok(q + 1) != k::DOT) && !matches!(self.g.tok(q) & 63, k::LP | k::LB | k::NTO | k::MACID) && self.g.tok(self.p - 1) & 63 != k::RP && self.g.tok(self.p - 1) & 63 != k::RC && self.g.tok(q + 1) != k::AT { fail(q, "the range pattern here has ambiguous interpretation"); }
             }
@@ -258,7 +274,7 @@ impl Fx<'_> {
                         if r != 0 { i = self.skip_rest(r, i, n, end, &mut rest); continue; }
                         if i >= n { self.err("too many elements in tuple pattern"); }
                         let et = self.telem(e.ty(), s0, i);
-                        if self.t() == kw(s::UNDERSCORE) && self.peek(1) & 63 != k::OR { self.p += 1; } else { let x = self.sub(p, o, e.ty(), i, et); self.part_of(i); self.pattern(x, mode, fl); }
+                        if self.t() == kw(s::UNDERSCORE) && self.peek(1) & 63 != k::OR { self.p += 1; } else { let x = self.sub(p, o, e.ty(), i, et); self.part_of(i); let pp = self.tl.pp; if self.tl_on { self.tl.part(trail::El::Field(trail::PART | i)); } self.pattern(x, mode, fl); self.tl.pp = pp; }
                         i += 1;
                         if !self.eat(k::COMMA) && self.p != end { self.err("expected `,` or `)`"); }
                     }
@@ -275,14 +291,12 @@ impl Fx<'_> {
                 if vd == 0 && td == 0 || matches!(nx, k::DOT2 | k::DOT2EQ) { let (e, _) = self.strip(e, mode); self.p = start; return self.range_or_lit(e, fl); }
                 if dk(vd) == d::CONST && nx == k::LC && td != 0 { vd = 0; }
                 if dk(vd) == d::CONST && matches!(nx, k::LP | k::LC) { fail(start, "expected struct, or tuple struct or variant, found a constant"); }
-                if dk(vd) == d::CONST && self.bk.on { self.jot(jot::PATH, start, vd, self.p); }
                 if dk(vd) == d::CONST { return self.const_pat(e, di(vd), fl); }
                 let (e, mode) = self.strip(e, mode);
                 let vd = if nx == k::LC { braced(td, vd) } else { vd };
                 let td = self.unalias(td);
                 let x = if nx == k::LC && dk(vd) != d::VARIANT { match (dk(td) == d::TYPE && di(td) >= t::NPRIM as usize).then(|| self.g.tys[di(td)]) { Some(Tk::Struct(a)) => mkdef(d::CTOR, a), _ => fail(start, "expected struct pattern") } } else { vd };
                 if !matches!(dk(x), d::VARIANT | d::CTOR) { self.not_pat(start); }
-                if self.bk.on { self.jot(jot::PATH, start, x, self.p); }
                 let own = self.pty;
                 let (ty, fields, n, kind) = self.ctor(x, own);
                 self.must(e.ty(), ty);
@@ -293,6 +307,7 @@ impl Fx<'_> {
                 let nd = if dk(x) == d::VARIANT { self.pnote(pn::VAR, ty, di(x) as i128, 0) } else { self.pnote(pn::REC, ty, n as i128, 0) };
                 if self.incl && dk(x) == d::VARIANT && !scalar { self.open_read(di(x), pl, ty); }
                 if dk(x) == d::VARIANT && self.g.adts[self.g.variants[di(x)].adt as usize].nvariants > 1 {
+                    if self.tl_on { self.tl_look(); }
                     let c = self.imm(self.g.disc(di(x)));
                     if scalar { let e = if self.incl { self.leaf(e) } else { e }; let e = self.pre0::<false>(e); let a = self.s(e); if self.incl { self.peek_at(Some(a)); } self.test(op::EQ, ty, a, c, fl); }
                     else { if self.incl { self.note_all(pl.0, pl.1, ty); } let c = self.has(ty, pl.0, pl.1, di(x) as u32); if fl != 0 { self.br(false, c, fl); } if self.dr { self.is_variant(pl.0, pl.1, ty, di(x) as u32, fl); } }
@@ -311,7 +326,7 @@ impl Fx<'_> {
                     if nx == k::LP {
                         if cnt >= n { self.err("too many fields in pattern"); }
                         self.see_field(&self.g.fields[(fields + cnt) as usize], self.field_tok());
-                        if self.t() == kw(s::UNDERSCORE) && self.peek(1) & 63 != k::OR { self.p += 1; } else { let (fty, p, o) = self.fplace(ty, pl.0, pl.1, fields + cnt); self.part_of(cnt); let v = self.part_v(ty, fty, p, o, pm); self.pattern(E::new(fty, v), mode, fl); }
+                        if self.t() == kw(s::UNDERSCORE) && self.peek(1) & 63 != k::OR { self.p += 1; } else { let (fty, p, o) = self.fplace(ty, pl.0, pl.1, fields + cnt); self.part_of(cnt); let v = self.part_v(ty, fty, p, o, pm); let pp = self.tl.pp; if self.tl_on { self.tl.part(trail::El::Field(fields + cnt)); } self.pattern(E::new(fty, v), mode, fl); self.tl.pp = pp; }
                     } else {
                         let short = self.peek(1) != k::COLON;
                         let q = self.p;
@@ -325,7 +340,8 @@ impl Fx<'_> {
                         if uni && !self.uns && (short || !(self.p + 2..end).all(|q| matches!(self.g.tok(q) & 63, k::OR | k::COMMA) || self.g.tok(q) == kw(s::UNDERSCORE))) { self.risky(UREAD, self.p); }
                         let (fty, p, o) = self.fplace(ty, pl.0, pl.1, fields + i);
                         let fe = E::new(fty, self.part_v(ty, fty, p, o, pm));
-                        if short && (q != self.p || self.binds(nt >> 6)) { if q != self.p { self.no_shadow(self.p, nt >> 6); } let m = if self.g.tok(q) == kw(s::REF) { if self.g.tok(q + 1) == kw(s::MUT) { MUTREF } else { REF } } else if q != self.p { 0 } else { mode }; let n = self.bsym(self.p, nt >> 6); self.p += 1; self.bindname(n, fe, m); } else { if !short { self.p += 2; } self.part_of(i); self.pattern(fe, mode, fl); } // `K { a }` where `a` may be a constant
+                        let pp = self.tl.pp; if self.tl_on { self.tl.part(trail::El::Field(fields + i)); }
+                        if short && (q != self.p || self.binds(nt >> 6)) { if q != self.p { self.no_shadow(self.p, nt >> 6); } let m = if self.g.tok(q) == kw(s::REF) { if self.g.tok(q + 1) == kw(s::MUT) { MUTREF } else { REF } } else if q != self.p { 0 } else { mode }; let n = self.bsym(self.p, nt >> 6); self.p += 1; self.bindname(n, fe, m); } else { if !short { self.p += 2; } self.part_of(i); self.pattern(fe, mode, fl); } self.tl.pp = pp; // `K { a }` where `a` may be a constant
                     }
                     cnt += 1;
                     if !self.eat(k::COMMA) && self.p != end { self.err("expected `,`"); }
@@ -374,6 +390,7 @@ impl Fx<'_> {
     }
     /// A literal but a string, or a range.
     fn range_or_lit(&mut self, e: E, fl: u32) {
+        if self.tl_on { self.tl_look(); }
         let start = self.p;
         let from = !matches!(self.t(), k::DOT2 | k::DOT2EQ);
         if self.is_var(e.ty()) { let q = self.p; if !from { self.p += 1; } self.patval(e.ty()); self.p = q; }
@@ -505,6 +522,7 @@ impl Fx<'_> {
         };
         let own = self.dr && len.is_some() && self.nd(el);
         let seen = if self.incl { self.accesses() } else { (0, 0) };
+        let pp0 = self.tl.pp;
         for (i, &x) in l.iter().enumerate() {
             let after = rest.is_some_and(|r| r < i);
             if rest == Some(i) {
@@ -513,6 +531,7 @@ impl Fx<'_> {
                     self.p = a;
                     let mut m = mode;
                     if self.eat(kw(s::REF)) { m = if self.eat(kw(s::MUT)) { MUTREF } else { REF }; } else if self.eat(kw(s::MUT)) { m = 0; }
+                    if self.tl_on { self.tl_rest(len.is_some().then_some(i as u32..i as u32 + len.unwrap_or(0) - k), m); }
                     let q = self.p; let name = self.ident(); let name = self.bsym(q, name);
                     if self.p + 2 != b { self.err("unexpected token in pattern"); }
                     let (q, off) = at(self, i as u32, false);
@@ -520,7 +539,7 @@ impl Fx<'_> {
                         Some(n) => {
                             let t = self.array_of(el, n - k);
                             let x = E::new(t, L(q, off));
-                            if own && m == 0 && n != k { if self.bk.on { self.jot_binding(self.p - 1, t, 0); } self.bind_run(name, x, (p, o), ty, i as u32..i as u32 + n - k); } else { self.bindname(name, x, m); }
+                            if own && m == 0 && n != k { if self.tl_on { self.tl_bind(name, t, 0); } self.bind_run(name, x, (p, o), ty, i as u32..i as u32 + n - k); } else { self.bindname(name, x, m); }
                         }
                         None => {
                             if m == 0 { fail(a, format!("the size for values of type `[{}]` cannot be known at compilation time", self.tn(el))); }
@@ -533,6 +552,7 @@ impl Fx<'_> {
                     }
                 }
                 self.p = x.1;
+                self.tl.pp = pp0;
             } else {
                 self.p = x.0;
                 if self.t() == kw(s::UNDERSCORE) && self.peek(1) & 63 != k::OR { self.p += 1; } else {
@@ -541,7 +561,8 @@ impl Fx<'_> {
                     if own { let i = if after { len.unwrap() - j } else { j }; self.note_field((p, o), ty, i, el, (q, off)); }
                     if self.pk { self.in_packed((p, o), ty, (q, off), el); }
                     self.part_of(if after { i - 1 } else { i } as u32);
-                    self.pattern(E::new(el, L(q, off)), mode, fl);
+                    let pp = self.tl.pp; if self.tl_on { let i = if let Some(n) = len { (if after { n - j } else { j }) << 1 } else { j << 1 | after as u32 }; self.tl.part(trail::El::At(i)); }
+                    self.pattern(E::new(el, L(q, off)), mode, fl); self.tl.pp = pp;
                 }
             }
             if self.p != x.1 { self.err("unexpected token in pattern"); }
@@ -569,6 +590,7 @@ impl Fx<'_> {
     /// A string literal, whose token is at `q`: only for `&str`, `&[u8]` or `&[u8; N]`, not behind more references.
     #[inline(never)]
     fn str_pat(&mut self, e: E, q: u32, fl: u32) {
+        if self.tl_on { self.tl_look(); }
         let t = self.g.tok(q);
         let b = str_bytes(self.g.lit(t >> 6), 0);
         self.learn(e.ty());
@@ -601,6 +623,7 @@ impl Fx<'_> {
     /// The path that has just been read is constant `c`.
     #[inline(never)]
     fn const_pat(&mut self, e: E, c: usize, fl: u32) {
+        if self.tl_on { self.tl_look(); }
         let (own, tk) = (self.pty, self.p - 1);
         if self.g.consts[c].kind != 0 { fail(tk, "match bindings cannot shadow statics"); }
         self.learn(e.ty());
@@ -774,7 +797,13 @@ impl Fx<'_> {
     #[inline]
     fn part_of(&mut self, i: u32) { self.pfi = i;  }
     fn at_pat(&mut self, n: u32, e: E, m: u32, mode: u32, fl: u32) {
+        let n0 = self.tl.l.len();
         self.bindname(n, e, m);
-        if self.eat(k::AT) { self.pat1(e, mode, fl); }
+        if self.eat(k::AT) {
+            // What is bound in it comes first.
+            let own = if self.tl_on { self.tl.l.split_off(n0) } else { vec![] };
+            self.pat1(e, mode, fl);
+            self.tl.l.extend(own);
+        }
     }
 }

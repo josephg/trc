@@ -255,7 +255,7 @@ impl Fx<'_> {
         let out = p.out;
         // What a macro makes names no variables.
         if let Some(s) = all.first() { let mut q = tk; while g.tok(q) & 63 == k::NTO { q += 1; } if g.tok(q) & 63 != k::STR { fail(tk, format!("there is no argument named `{s}`")); } }
-        for s in all { let (a, z) = self.x.word(tk, &s); if self.bk.on { self.jot(jot::WORD, end, a, z); } self.p = a; let e = self.fmt_arg(ext, make); if self.p != z { self.err("invalid format string"); } args.push(e); lits.push(Lit::No); }
+        for s in all { let (a, z) = self.x.word(tk, &s); self.p = a; let e = self.fmt_arg(ext, make); if self.p != z { self.err("invalid format string"); } args.push(e); lits.push(Lit::No); }
         self.p = end;
         for x in &out { if let Piece::Arg { arg, kind, width, prec, .. } = x {
             self.oblige(self.lang(KINDS[*kind as usize]), args[*arg].0, tk);
@@ -330,8 +330,9 @@ impl Fx<'_> {
         let ty = self.sh(e.ty());
         if ty == t::NEVER { return (ty, self.imm(0)); }
         // Nobody reads it. A field of a packed struct has to be looked at, but not in the library, whose code would depend on whether any crate has such a struct.
-        if !make && !self.incl && matches!(e.v(), Var(_)) && (!self.pk || self.g.in_lib(self.module)) { return (ty, NOREF); }
+        if !make && !self.incl && matches!(e.v(), Var(_)) && (!self.pk || self.g.in_lib(self.module)) { if self.tl_on { self.tl.take_as(trail::K::Look); } return (ty, NOREF); }
         if self.pk { self.aligned(e); }
+        if self.tl_on { self.tl.take_as(trail::K::Ref); }
         self.fmt = self.fmtm;
         let v = self.addr_of(e);
         self.fmt = 0;
