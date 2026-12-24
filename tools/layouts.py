@@ -6,7 +6,8 @@
 
 Where a fn happens to lie changes compile time by 1 to 2 %, so one binary per side cannot show a difference as small as that.
 There is one training and one compilation per side; only the last step, linking, is done once per order, with the same objects.
-Linux only: it uses `--shuffle-sections` of the linker that rustc brings.
+Linux only: it uses `--shuffle-sections` of the linker that rustc brings. That alone moves only cold fns: hot ones are sorted by the
+call graph of the PGO profile, which has to be turned off. `times` refuses builds whose fns did not move.
 
 `times` prints the difference with its 95 % interval (tools/stats.py).
 """
@@ -39,11 +40,28 @@ def build(source, out):
     missing = [n for n in range(1, ORDERS + 1) if not os.path.exists(order(out, n))]
     if code or missing:
         sys.exit(f"layouts.py: pgo.sh ended with {code}, orders that were not made: {missing}")
+    check_moved(out)
     print(f"{ORDERS} orders in {out}")
 
 
 def order(out, number):
     return os.path.join(out, f"order.{number}")
+
+
+def places(binary):
+    """The address of each fn."""
+    lines = subprocess.check_output(["nm", binary], text=True).splitlines()
+    return {name: address for address, kind, name in (line.split(None, 2) for line in lines if not line.startswith(" ")) if kind in "tT"}
+
+
+def check_moved(out):
+    """Ends the script if orders have more than a tenth of their fns at the same place."""
+    first = places(order(out, 1))
+    for number in range(2, ORDERS + 1):
+        other = places(order(out, number))
+        same = sum(other.get(name) == address for name, address in first.items())
+        if same > len(first) / 10:
+            sys.exit(f"layouts.py: {same} of {len(first)} fns are at the same place in orders 1 and {number} of {out}: these are not different layouts")
 
 
 def link(arguments, out):
@@ -55,7 +73,7 @@ def link(arguments, out):
     for number in range(1, ORDERS + 1):
         shuffled = list(arguments)
         shuffled[shuffled.index("-o") + 1] = order(out, number)
-        shuffled.append(f"-Wl,--shuffle-sections=.text*={number}")
+        shuffled += ["-Wl,--call-graph-profile-sort=none", f"-Wl,--shuffle-sections=.text*={number}"]
         code = code or subprocess.run(["cc", *shuffled]).returncode
     return code
 
@@ -84,6 +102,8 @@ def measure(sides, options, source, output):
 def times(old, new, sources):
     if old == new:
         sys.exit("layouts.py: these are the same builds")
+    for side in [old, new]:
+        check_moved(side)
     with tempfile.TemporaryDirectory() as directory:
         output = os.path.join(directory, "program")
         # The first run of a compiler makes its images of the library.
