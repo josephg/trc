@@ -159,6 +159,27 @@ fn no_core(g: &G) {
     // Those that would do something: here it is core's item that does.
     if let Some(n) = own.iter().map(|x| String::from_utf8_lossy(x)).find(|x| matches!(&x[..], "drop" | "exchange_malloc" | "termination") || x.starts_with("panic")) { fail(first.unwrap_or(from), format!("unsupported: a lang item `{n}` of a program")); }
 }
+/// The module with its name at `at` hides a tool of that name from the attributes beside it.
+#[cold]
+pub(crate) fn hidden_tool(g: &G, at: u32) {
+    let tool = g.tok(at);
+    if g.feat(crate::mac::TOOL) && !matches!(g.name(tool >> 6), "rustfmt" | "clippy" | "diagnostic" | "miri" | "rust_analyzer") && !crate::attr::registered(g, tool) { return; }
+    let ends = |q: u32| matches!(g.tok(q) & 63, k::EOF | k::RP | k::RB | k::RC | k::NTC);
+    let opens = |q: u32| matches!(g.tok(q) & 63, k::LP | k::LB | k::LC | k::NTO);
+    // To the start of what the module is in ..
+    let (mut q, mut inner) = (at, 0u32);
+    while q > 1 && g.tok(q - 1) & 63 != k::EOF && (inner != 0 || !opens(q - 1)) {
+        q -= 1;
+        if ends(q) { inner += 1; } else if opens(q) { inner -= 1; }
+    }
+    // .. and through it.
+    while !ends(q) {
+        if g.tok(q) == k::HASH && g.tok(q + 1) & 63 == k::LB && g.tok(q + 2) == tool && g.tok(q + 3) == k::PATH {
+            fail(q + 2, format!("`{}` is a tool and a module here, so this attribute is ambiguous or cannot be found", g.name(tool >> 6)));
+        }
+        q += if opens(q) { g.tok(q) >> 6 } else { 0 } + 1;
+    }
+}
 /// The attributes `#![..]` of the crate from `q` to `p`.
 pub fn each_top(g: &G, mut q: u32, p: u32, f: &mut dyn FnMut(u32, u32)) { while q < p && g.tok(q) == k::HASH && g.tok(q + 1) == k::BANG { let e = q + 2 + (g.tok(q + 2) >> 6); if e > p { return; } each(g, q + 1, e, &mut |a, b| f(a, b)); if g.tok(q + 3) & 63 == k::IDENT { f(q + 3, e); } q = e + 1; } }
 /// Crate attributes that `cfg_attr` may not make.
@@ -271,6 +292,8 @@ pub fn staged(g: &G) {
     while g.tok(q) == k::HASH && g.tok(q + 1) == k::BANG { q += 3 + (g.tok(q + 2) >> 6); }
     if !any { fail(q.saturating_sub(1), "module has missing stability attribute"); }
 }
+/// `G::gate` for an attribute that ends before `end`, unless a `cfg` behind it takes both away.
+fn gate(g: &G, end: u32, q: u32, n: &str) { if stays(g, end, q) { g.gate(q, n); } }
 /// The arguments of `#[doc(..)]`.
 #[cold]
 #[inline(never)]
@@ -299,6 +322,9 @@ pub fn doc(g: &G, p: u32, end: u32) {
                 else if g.tok(q + 1) & 63 == k::LP { let (mut v, z) = (q + 2, q + 1 + (g.tok(q + 1) >> 6)); while v < z { one(v); v = next(g, v, z) + 1; } }
                 else if !(q + 1..to).any(|q| g.tok(q) & 63 == k::NTO) { return refuse(g, end, q, "doc alias attribute expects a string `#[doc(alias = \"a\")]` or a list of strings `#[doc(alias(\"a\", \"b\"))]`"); }
             }
+            "cfg" | "auto_cfg" => gate(g, end, q, "doc_cfg"),
+            "masked" => gate(g, end, q, "doc_masked"),
+            "notable_trait" => gate(g, end, q, "doc_notable_trait"),
             "keyword" | "attribute" | "fake_variadic" | "search_unbox" | "rust_logo" => {
                 if !g.writes("rustdoc_internals") { return refuse(g, end, q, "this subset of the `doc` attribute is meant for internal use only"); }
                 if matches!(n, "keyword" | "attribute") {

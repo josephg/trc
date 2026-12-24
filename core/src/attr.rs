@@ -73,11 +73,11 @@ const IGNORED: &[&str] = &["allow_internal_unsafe", "allow_internal_unstable", "
 const GATED: &[(&str, u64)] = &[("allow_internal_unsafe", AIUNSAFE), ("allow_internal_unstable", AIUNSTABLE), ("coverage", COVERAGE), ("move_size_limit", MOVELIMIT), ("must_not_suspend", SUSPEND),
     ("pattern_complexity_limit", RUSTC), ("sanitize", SANITIZE), ("stable", STAGED), ("unstable", STAGED), ("unstable_feature_bound", STAGED), ("rustc_const_stable", STAGED), ("rustc_const_unstable", STAGED)];
 /// The same with `rustc_` before it: for messages, lints, stability, constants, and what may be implemented where. `scalable_vector`: such a type is a struct like others, and its instructions are not known.
-const RUSTC_IGNORED: &[&str] = &["allow_const_fn_unstable", "allow_incoherent_impl", "allowed_through_unstable_modules", "as_ptr", "assert_variance", "clean", "coherence_is_core",
+const RUSTC_IGNORED: &[&str] = &["allow_const_fn_unstable", "allow_incoherent_impl", "allowed_through_unstable_modules", "as_ptr", "clean", "coherence_is_core",
     "comptime", "confusables", "const_stable_indirect", "conversion_suggestion", "default_body_unstable", "deny_explicit_impl", "paren_sugar", "deprecated_safe_2024", "diagnostic_item", "diagnostic_opaque", "do_not_const_check", "doc_primitive", "dummy",
     "dyn_incompatible_trait", "has_incoherent_inherent_impls", "inherit_overflow_checks", "insignificant_dtor", "intrinsic_const_stable_indirect", "lint_opt_deny_field_access", "lint_opt_ty", "legacy_const_generics", "lint_query_instability", "never_returns_null_ptr",
     "no_implicit_autorefs", "no_implicit_bounds", "no_mir_inline", "no_writable", "non_const_trait_method", "nonnull_optimization_guaranteed", "nounwind", "on_unimplemented", "preserve_ub_checks", "promotable", "pub_transparent", "should_not_be_called_on_const_items",
-    "scalable_vector", "show_spans", "simd_monomorphize_lane_limit", "trivial_field_reads"];
+    "scalable_vector", "simd_monomorphize_lane_limit", "trivial_field_reads"];
 /// Others that rustc has, but for most of its own (`rustc_..`).
 const KNOWN: &[&str] = &["alloc_error_handler", "cfg_accessible", "cfi_encoding", "custom_mir", "derive_const", "ffi_const", "ffi_pure", "instruction_set", "patchable_function_entry", "lang", "link_ordinal", 
     "loop_match", "const_continue", "needs_allocator", "needs_panic_runtime", "panic_runtime", "pin_v2", "prelude_import", "proc_macro",
@@ -470,6 +470,7 @@ fn form(g: &G, p: u32, end: u32, n: &str) {
         _ => true
     };
     if !ok { return malformed(g, p, end); }
+    if n == "used" && !word && stays(g, end, p) { g.gate(p, "used_with_arg"); }
     if n == "track_caller" && other_abi(g, end + 1) { fail(p, "`#[track_caller]` can only be used with the Rust ABI"); }
     placed(g, p, end, match n { "non_exhaustive" => STRUCT | ENUM | MACRO, "export_name" => FNS | STATIC | MACRO, "track_caller" | "target_feature" => FNS | MACRO, "used" => STATIC, "test" => FNS, "no_link" => CRATE | MACRO,
         "collapse_debuginfo" => MACRO, "debugger_visualizer" => MODULE | CRATE, _ => return });
@@ -517,9 +518,24 @@ fn missing(g: &G, n: &str) -> String {
     if g.feature(feature) { return format!("unsupported attribute `{n}`"); }
     if lib { format!("use of unstable library feature `{n}`") } else { format!("the `{n}` attribute is an experimental feature: it needs `#![feature({feature})]`") }
 }
+/// Rejects the attributes at `q` that a parameter of a fn cannot have. Unknown ones are errors before that.
+#[cold]
+pub fn of_param(g: &G, mut q: u32) {
+    while g.tok(q) == k::HASH && g.tok(q + 1) & 63 == k::LB {
+        let (a, end) = (q + 2, q + 1 + (g.tok(q + 1) >> 6));
+        let n = if matches!(g.tok(a) & 63, k::IDENT | k::KW) && g.tok(a + 1) != k::PATH { g.name(g.tok(a) >> 6) } else { "" };
+        match n {
+            "" | "allow" | "cfg" | "cfg_attr" | "deny" | "expect" | "forbid" | "warn" | "rustc_splat" => {}
+            "doc" => fail(a, "documentation comments cannot be applied to function parameters"),
+            _ if IGNORED.contains(&n) || KNOWN.contains(&n) || matches!(n, "inline" | "cold" | "repr" | "track_caller" | "no_mangle" | "export_name" | "link_section" | "path" | "macro_use" | "test" | "naked") => fail(a, "allow, cfg, cfg_attr, deny, expect, forbid, and warn are the only allowed built-in attributes in function parameters"),
+            _ => {}
+        }
+        q = end + 1;
+    }
+}
 /// Does the crate name `tool` in a `register_tool` whose attributes it may have?
 #[cold]
-fn registered(g: &G, tool: u32) -> bool {
+pub(crate) fn registered(g: &G, tool: u32) -> bool {
     let mut found = false;
     if g.writes("register_tool") || g.writes("register_attribute_tool") {
         crate::attrform::each_top(g, g.mac.top.load(Relaxed), u32::MAX, &mut |q, e| if matches!(g.name(g.tok(q) >> 6), "register_tool" | "register_attribute_tool") { found |= (q + 2..e).any(|i| g.tok(i) == tool); });
@@ -557,7 +573,7 @@ fn link(g: &G, p: u32, end: u32) {
     while q < end - 1 {
         let n = g.name(g.tok(q) >> 6);
         if n == "cfg" && g.tok(q + 1) & 63 == k::LP {
-            if !crate::inside() { fail(q, "link cfg is unstable"); }
+            if !g.feature("link_cfg") { fail(q, "link cfg is unstable"); }
             q += 2; on = g.cfg(&mut q); q += 1;
             if q < end - 1 { q += 1; }
             continue;
@@ -946,13 +962,16 @@ impl G {
         let mut at = g.tests.lock().unwrap().clone();
         at.sort_unstable(); at.dedup();
         let of: std::collections::HashMap<u32, u32> = (g.base.fns as usize..g.fns.len()).filter(|f| g.fns[*f].import == 0).map(|f| (g.fns[f].sig, f as u32)).collect();
-        at.iter().filter(|x| x.1 >= 16).filter_map(|&(p, what)| {
+        let mut l: Vec<MacFn> = at.iter().filter(|x| x.1 >= 16).filter_map(|&(p, what)| {
             let what = what >> 4;
             let Some(q) = fn_behind(g, p) else { fail(p, format!("the `#[{}]` attribute may only be used on bare functions", g.name(g.tok(p) >> 6))) };
             let f = *of.get(&q)?;
             let (name, helpers) = if what == 3 { mac_name(g, p) } else { (g.name(g.fns[f as usize].name).to_string(), vec![]) };
             Some(MacFn { f, at: p, kind: what, name, helpers })
-        }).collect()
+        }).collect();
+        // Where a macro put its tokens is another place in each run.
+        l.sort_by_cached_key(|m| (g.srcpos(m.at), m.name.clone()));
+        l
     }
     /// The tests, sorted by name.
     pub fn test_fns(&self) -> Vec<TestFn> {
@@ -1096,7 +1115,7 @@ pub fn each_field(g: &G, a: &crate::glob::Adt, ty: bool, mut f: impl FnMut(&crat
     let mut at = 0;
     let l = g.fields.slice(a.f0 as usize, a.nf as usize);
     let Err(mut e) = crate::glob::guard(|| for x in l { f(x); at += 1; }) else { return };
-    if e.tok == a.tok - 1 { let x = field_at(g, a, at); e.tok = if ty { x.1 } else { x.0 }; }
+    if e.tok == a.tok - 1 || e.tok == a.tok { let x = field_at(g, a, at); e.tok = if ty { x.1 } else { x.0 }; }
     std::panic::resume_unwind(Box::new(e))
 }
 

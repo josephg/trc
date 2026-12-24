@@ -172,7 +172,7 @@ pub struct Adt { pub tail: Ty /* `G::tail_type`, in terms of its own parameters:
 pub const SIZED: u8 = 1; pub const OPEN_TAIL: u8 = 2; pub const LEN_TAIL: u8 = 3; pub const DYN_TAIL: u8 = 4; /// A type of an `extern` block: it has no size, but pointers to it have nothing more.
 pub const THIN_TAIL: u8 = 5;
 #[derive(Clone, Copy)]
-pub struct Variant { pub name: u32, pub adt: u32, pub disc: i64 /* see `G::disc` */, pub fields: u32, pub nfields: u32, pub tok: u32 /* after the `=`, or 0 */, pub kind: u8, pub state: u8 /* of `disc`: 0 not known, 1 being evaluated, 2 known */, pub dflt: bool /* that of `derive(Default)` */ }
+pub struct Variant { pub name: u32, pub adt: u32, pub disc: i64 /* see `G::disc` */, pub fields: u32, pub nfields: u32, pub tok: u32 /* after the `=`, or 0 */, pub kind: u8, pub state: u8 /* of `disc`: 0 not known, 1 being evaluated, 2 known */, pub dflt: bool /* that of `derive(Default)` */, pub open: bool /* `#[non_exhaustive]` */ }
 #[derive(Clone, Copy)]
 pub struct Func { pub name: u32, pub module: u32, pub self_ty: Ty, pub sig: u32, pub body: u32 /* 0 = extern */, pub params: u32, pub nparams: u32, pub ret: Ty, pub import: u32, pub igt: u32, pub gt: u32 /* generics of the impl and of the fn: token of `<`, or 0 */,
     pub tr: u32 /* fn of a trait: its id + 1; of a trait impl: IMPLF | impl; else 0 */, pub b0: u32, pub nb: u16 /* bounds: the impl's, then its own */, pub nig: u16, pub nib: u16 /* of an inherent impl: how many of the bounds are its own */, pub np: u16 /* parameters: of the impl, in total */, pub has_self: bool, pub sized: bool /* `where Self: Sized` */, pub cabi: bool /* `extern "C"` */, pub vari: bool /* `...` after its parameters */, pub unsaf: bool, pub feat: bool /* safe, but with features: a call needs these, or `unsafe` */, pub asyn: bool, pub inner: bool /* there are items in its body */, pub konst: bool, pub track: bool /* `#[track_caller]` */, pub anon: bool /* the last of its parameters are `impl Trait` */, pub opaques: u32 /* the last opaque type in its result, + 1 */, pub inl: u8 /* `inline::HINT_` or `NEVER` */, pub intr: u8 /* in `INTRINSICS`, + 1; else 0 */, pub gives: bool /* of core: one who calls it may get a value that needs drop, see `names_that_drop` */,
@@ -729,6 +729,13 @@ pub fn fail(tok: u32, msg: impl Into<String>) -> ! {
     std::panic::resume_unwind(Box::new(CompileError { tok, msg: msg.into(), at: None }))
 }
 
+/// `f()`; what it says of token `from`, or the one before it, is said of `to()`.
+pub fn moved<R>(from: u32, to: impl FnOnce() -> u32, f: impl FnOnce() -> R) -> R {
+    guard(f).unwrap_or_else(|mut e| {
+        if e.tok == from || e.tok + 1 == from { e.tok = to(); }
+        std::panic::resume_unwind(Box::new(e))
+    })
+}
 /// Runs `f`; an error comes back as one.
 pub fn guard<R>(f: impl FnOnce() -> R) -> Result<R, CompileError> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).map_err(|e| match e.downcast::<CompileError>() { Ok(c) => *c, Err(e) => { let m = e.downcast_ref::<String>().cloned().or(e.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_default(); CompileError { tok: 0, msg: format!("internal compiler error: {m}"), at: None } } })
@@ -740,6 +747,8 @@ thread_local! {
 }
 thread_local! {
     /// `G::auto` took something for granted that `G::leaked` must look at.
+    /// What `auto` said yes to provided that this holds too: only `Fx` knows how the closures of the body it reads are called.
+    pub static LEFT: std::cell::RefCell<Vec<(u32, Ty)>> = const { std::cell::RefCell::new(vec![]) };
     pub static GRANTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 pub fn shown() -> bool { SHOWN.get() }
@@ -1042,8 +1051,8 @@ impl G {
             return match k { REF if c == 3 => Some((3, p, r)), MUTREF if c >= 2 => Some((2, p, r)), _ => None };
         }
         match self.tys[t as usize] {
-            Tk::FnPtr(l) => { let (p, r, m) = self.ptr_sig(l); if m & 6 != 0 { return None; } Some((3, self.plist(p), r)) }
-            Tk::FnDef(f, a) => { let f = &self.fns[f as usize]; if f.unsaf || f.vari { return None; } let a = self.tuple_of(a); let l: Vec<Ty> = self.tylist.slice(f.params as usize, f.nparams as usize).iter().map(|t| self.subst(*t, a)).collect(); Some((3, self.plist(&l), self.subst(f.ret, a))) }
+            Tk::FnPtr(l) => { let (p, r, m) = self.ptr_sig(l); if m != 0 { return None; } Some((3, self.plist(p), r)) }
+            Tk::FnDef(f, a) => { let f = &self.fns[f as usize]; if f.unsaf || f.vari || f.cabi { return None; } let a = self.tuple_of(a); let l: Vec<Ty> = self.tylist.slice(f.params as usize, f.nparams as usize).iter().map(|t| self.subst(*t, a)).collect(); Some((3, self.plist(&l), self.subst(f.ret, a))) }
             Tk::Closure(c, _) if self.clos[c as usize].kind >= CORO => None,
             Tk::Closure(c, a) => { let c = &self.clos[c as usize]; let a = self.tuple_of(a); Some((c.kind, self.subst(c.params, a), self.subst(c.ret, a))) }
             Tk::Dyn(..) => self.dyn_call(t),
@@ -1152,6 +1161,7 @@ impl G {
             intr::NAME => self.name_obj(t).1 as i64,
             intr::CONSTS => 0,
             intr::VARIANTS => self.adt(t).map_or(0, |a| if a.kind == 3 { a.nvariants as i64 } else { 0 }),
+            intr::OFLOW => 0,
             intr::UB => (self.ub && !crate::pre::quiet()) as i64,
             intr::LANES => self.lanes(t),
             intr::THIN => self.thin_end(t).is_some() as i64,
@@ -1280,6 +1290,23 @@ impl G {
     #[inline]
     /// The fn of trait `t` that has the `impl Trait` for which `x` stands; a type may also be called `r#impl`.
     pub fn fn_around(&self, t: &Trait, x: &AType) -> Option<u32> { (t.f0..t.f0 + t.nf).filter(|f| self.fns[*f as usize].sig < x.tok).max_by_key(|f| self.fns[*f as usize].sig) }
+    /// Where impl `im` gives the associated type `it` of its trait.
+    #[cold]
+    pub fn given_at(&self, im: &TImpl, it: u32) -> u32 {
+        let (x, t) = (&self.atys[it as usize], &self.traits[im.tr as usize]);
+        if x.name == s::IMPL {
+            let f = self.fn_around(t, x).map_or(0, |f| self.iitems[(im.items + f - t.f0) as usize]);
+            return if f != 0 { self.fns[di(f)].sig } else { im.tok };
+        }
+        let mut q = im.tok;
+        while self.tok(q) & 63 != k::LC { q += 1; }
+        let end = q + (self.tok(q) >> 6);
+        while q < end && (self.tok(q) != kw(s::TYPE) || self.tok(q + 1) != tok(k::IDENT, x.name)) { q += 1; }
+        if q == end { return im.tok; }
+        q += 2;
+        while q < end && self.tok(q) != k::EQ && self.tok(q) != k::SEMI { q += 1; }
+        q + 1
+    }
     /// Where in a box of type `t` the pointer is.
     pub fn box_ptr(&self, t: Ty) -> i32 { self.field_off(t, self.adts[self.lang[La::BOX as usize] as usize].fields) as i32 }
     /// Is struct `a` `#[fundamental]`, that is `Box<T>` or `Pin<T>`? It is as local as `T`.
@@ -1505,15 +1532,29 @@ impl G {
             if k == old { return !k.contains(&false); }
         }
     }
-    /// Binds the parameters that only bounds settle, see `settled`; false if a bound does not hold.
+    /// Does a closure occur in `t` whose fn is still being read?
+    fn unread(&self, t: Ty) -> bool {
+        if t & LOCAL != 0 || !self.hasc(t) { return false; }
+        let list = |a: u32, n: u32| self.tylist.slice(a as usize, n as usize).iter().any(|t| self.unread(*t));
+        match self.tys[(t & BASE) as usize] { Tk::Closure(c, a) => self.clos[c as usize].kind == 0 || self.unread(a), Tk::App(_, a, n) | Tk::Tuple(a, n) => list(a, n), Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) | Tk::FnPtr(e) | Tk::FnDef(_, e) | Tk::Proj(_, e) => self.unread(e), _ => false }
+    }
+    /// Binds the parameters that only bounds settle, see `settled`; false if a bound does not hold. `env`: bounds in scope.
     #[cold]
-    fn bind_rest(&self, l: &[Bound], b: &mut [Ty]) -> bool {
+    fn bind_rest(&self, l: &[Bound], b: &mut [Ty], env: &[Bound]) -> bool {
         while b.contains(&NONE) {
             let n = b.iter().filter(|x| **x == NONE).count();
-            for x in l { if x.tr & BIND != 0 { let (a, t) = self.pair(x.args); if !self.mentions(a, &|i| b[i as usize] == NONE) { let Some(r) = self.try_proj(x.tr & !BIND, self.subst(a, b)) else { return false }; if !self.mat(t, r, b) { return false; } } } }
+            for x in l { if x.tr & BIND != 0 { let (a, t) = self.pair(x.args); if !self.mentions(a, &|i| b[i as usize] == NONE) { let Some(r) = self.output_of(x.tr & !BIND, self.subst(a, b), env) else { return false }; if !self.mat(t, r, b) { return false; } } } }
             if n == b.iter().filter(|x| **x == NONE).count() { return false; }
         }
         true
+    }
+    /// The associated type `it` of `a`: what `env` tells or an impl. Of a type with parameters it may stay as it is.
+    fn output_of(&self, it: u32, a: Ty, env: &[Bound]) -> Option<Ty> {
+        let told = env.iter().filter(|e| e.tr == BIND | it).map(|e| self.pair(e.args)).find(|e| e.0 == a);
+        if let Some((_, t)) = told { return Some(t); }
+        if a & LOCAL != 0 { return None; }
+        if self.hasp(a) { return Some(self.told(self.intern(Tk::Proj(it, a)), env)); }
+        self.try_proj(it, a)
     }
     /// Is concrete type `t` an instance of `p`? Binds the parameters of `p` in `b`.
     fn mat(&self, p: Ty, t: Ty, b: &mut [Ty]) -> bool { self.matr(p, t, b, 0) }
@@ -1575,8 +1616,9 @@ impl G {
         let args = if self.hasj(args) { self.told(args, env) } else { args };
         if env.iter().any(|b| (b.tr, b.args) == (tr, args)) { return true; }
         if !self.hasp(args) { return self.holds(tr, args, depth); }
-        if depth > 32 || tr & BIND != 0 || tr > CLONE && tr <= FN { return false; }
-        if self.is_auto(tr) { return self.auto(tr, args, env, &|_| None, &mut vec![]) == 2; }
+        if tr & BIND != 0 { let (a, t) = self.pair(args); return t & LOCAL == 0 && self.output_of(tr & !BIND, a, env) == Some(t); }
+        if depth > 32 || tr > CLONE && tr <= FN { return false; }
+        if self.is_auto(tr) { let n = LEFT.with_borrow(|l| l.len()); return self.auto(tr, args, env, &|_| None, &mut vec![]) == 2 && n == LEFT.with_borrow(|l| l.len()); }
         if tr <= CLONE && !self.by_hand(tr, args) {
             let all = |a: u32, n: u32| self.tylist.slice(a as usize, n as usize).iter().all(|x| self.follows(tr, *x, env, depth + 1));
             if mods(args) != 0 { return self.deref(args).0 != MUTREF; }
@@ -1592,7 +1634,8 @@ impl G {
             let mut l = self.impls_for(tr, h, || Some(self.second(tr, args)));
             while let Some((_, im)) = l.next(self) {
                 let mut b = vec![NONE; im.np as usize];
-                if self.matr(im.args, args, &mut b, im.rlx) && !b.contains(&NONE) && self.bounds.slice(im.b0 as usize, im.nb as usize).iter().all(|x| self.follows(x.tr, self.subst(x.args, &b), env, depth + 1)) { return true; }
+                let l = self.bounds.slice(im.b0 as usize, im.nb as usize);
+                if self.matr(im.args, args, &mut b, im.rlx) && (!b.contains(&NONE) || self.bind_rest(l, &mut b, env)) && l.iter().all(|x| self.follows(x.tr, self.subst(x.args, &b), env, depth + 1)) { return true; }
             }
             false
         })
@@ -1643,8 +1686,11 @@ impl G {
             while c != 0 {
                 let im = self.timpls[c as usize - 1];
                 let mut b = vec![NONE; im.np as usize];
-                if self.matr(im.args, t, &mut b, im.rlx) && !b.contains(&NONE) {
-                    let l = self.bounds.slice(im.b0 as usize, im.nb as usize);
+                let l = self.bounds.slice(im.b0 as usize, im.nb as usize);
+                if !self.matr(im.args, t, &mut b, im.rlx) { c = im.next; continue; }
+                // How a closure is called is not known here before its fn has been read: nobody may ask, as the answer would be kept. `Fx` does it, see `LEFT`.
+                if !im.neg && l.iter().any(|x| matches!(x.tr & !BIND, FNONCE..=FN) || x.tr == BIND | OUTPUT) && b.iter().any(|t| *t != NONE && self.unread(*t)) { LEFT.with_borrow_mut(|l| if !l.contains(&(tr, t)) { l.push((tr, t)); }); r = 2; }
+                else if !b.contains(&NONE) || self.bind_rest(l, &mut b, env) {
                     let x = if im.neg { 0 } else { l.iter().map(|x| { let a = self.subst(x.args, &b); if self.is_auto(x.tr) { self.auto(x.tr, a, env, caps, seen) } else if a & LOCAL != 0 { 1 } else { self.follows(x.tr, a, env, 0) as u8 * 2 } }).min().unwrap_or(2) };
                     // One that says no is not outdone by another.
                     if im.neg { return 0; }
@@ -1734,11 +1780,25 @@ impl G {
         if last { self.selmap.add(h, eq, || self.sels.push(s)); }
         s
     }
+    /// Some impls have become known: asks again for which there was none, of what was asked from number `from` on. Only one thread runs.
+    #[cold]
+    pub fn select_again(&self, from: usize) {
+        loop {
+            let mut new = false;
+            for i in from..self.sels.len() {
+                let x = self.sels[i];
+                if x.im != 0 { continue; }
+                let (s, _) = Goals::with(self, x.tr, x.args, || self.find_impl(x.tr, x.args, 0));
+                if s.im != 0 { *self.sels.at(i) = s; new = true; }
+            }
+            if !new { return; }
+        }
+    }
     /// The arguments with which impl `im` is one for `args`.
     #[inline]
     fn fit(&self, im: &TImpl, args: Ty, depth: u32) -> Option<Vec<Ty>> {
         let mut b = vec![NONE; im.np as usize];
-        (self.matr(im.args, args, &mut b, im.rlx) && (!b.contains(&NONE) || self.bind_rest(self.bounds.slice(im.b0 as usize, im.nb as usize), &mut b)) && (!self.hasj(im.args) || self.subst(im.args, &b) == args) && self.bounds.slice(im.b0 as usize, im.nb as usize).iter().all(|x| self.holds(x.tr, self.subst(x.args, &b), depth + 1))).then_some(b)
+        (self.matr(im.args, args, &mut b, im.rlx) && (!b.contains(&NONE) || self.bind_rest(self.bounds.slice(im.b0 as usize, im.nb as usize), &mut b, &[])) && (!self.hasj(im.args) || self.subst(im.args, &b) == args) && self.bounds.slice(im.b0 as usize, im.nb as usize).iter().all(|x| self.holds(x.tr, self.subst(x.args, &b), depth + 1))).then_some(b)
     }
     /// Does impl `c` specialize impl `p` (numbers + 1)?
     #[cold]

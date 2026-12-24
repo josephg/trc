@@ -222,7 +222,7 @@ fn no_holes(g: &G) {
     rows! {
         Module { block bare name tok parent globs open }
         Adt { tail name module tok ty fields nfields kind thin state lang der derive repr variants nvariants gt lt np f0 nf wh b0 nb drop vis }
-        Variant { name adt disc fields nfields tok kind state dflt }
+        Variant { name adt disc fields nfields tok kind state dflt open }
         Func { name module self_ty sig body params nparams ret import igt gt tr b0 nb nig nib np has_self sized cabi vari unsaf asyn inner konst track anon opaques intr inl gives vis feat }
         Clo { tok st caps inner at real ncaps kind params ret kept up asy own nth lends }
         Konst { name module self_ty tok ty state kind unsaf val obj scalar holds igt tr np b0 nb vis import tls }

@@ -144,7 +144,8 @@ impl Cx<'_> {
             _ if c.ty == t::NEVER => if c.valid || c.top { None } else { missing(self, "_".into()) },
             Tk::Enum(_) | Tk::App(..) | Tk::Struct(_) if g.adt(c.ty).is_some_and(|a| a.kind == 3) => {
                 let a = *g.adt(c.ty).unwrap();
-                if a.nvariants == 0 { return if c.valid || c.top { None } else { missing(self, "_".into()) }; }
+                let more = a.der & crate::attr::OPEN != 0 && self.open_enum(c.ty);
+                if a.nvariants == 0 && !more { return if c.valid || c.top { None } else { missing(self, "_".into()) }; }
                 let mut used = vec![0u8; a.nvariants as usize]; // 2: whatever its fields are
                 for r in &rows { if r[0] != NONE { let x = &self.n[r[0] as usize]; let u = &mut used[(x.a as u32 - a.variants) as usize]; *u = (*u).max(if x.len == 1 && rest.is_empty() && !self.led { 2 } else { 1 }); } }
                 let show = |v: u32| { let x = &g.variants[v as usize]; format!("{}::{}", g.name(a.name), g.name(x.name)) };
@@ -157,7 +158,7 @@ impl Cx<'_> {
                     return missing(self, match g.variants[v as usize].kind { 0 if !fs.is_empty() => format!("{} {{ .. }}", show(v)), _ => hold(v, &vec!["_".into(); fs.len()]) });
                 }
                 // There may be more of them one day.
-                if self.led && lead.is_none() && self.open_enum(c.ty) { return missing(self, "_".into()); }
+                if more && lead.is_none() { return missing(self, "_".into()); }
                 for i in 0..a.nvariants {
                     let v = a.variants + i;
                     if used[i as usize] != 1 { continue; }
@@ -211,7 +212,7 @@ impl Cx<'_> {
     fn open_enum(&self, ty: Ty) -> bool {
         let g = self.g;
         let i = match g.tys[ty as usize] { Tk::App(a, ..) | Tk::Enum(a) => a, _ => return false };
-        i < g.base.adts && guard(|| crate::collect::item_attr(g, keyword_of(g, g.adts[i as usize].tok), "non_exhaustive").is_some()).unwrap_or(true)
+        i < g.base.adts && g.adts[i as usize].der & crate::attr::OPEN != 0 && g.own(self.tk)
     }
     /// Is there no value of this type, as far as one can see here?
     fn empty(&self, ty: Ty, depth: u32) -> bool {
@@ -222,7 +223,7 @@ impl Cx<'_> {
         match g.tys[ty as usize] {
             Tk::Array(e, n) => n != 0 && self.empty(e, depth + 1),
             Tk::Tuple(..) | Tk::Struct(_) | Tk::Enum(_) | Tk::App(..) => {
-                if let Some(a) = g.adt(ty).filter(|a| a.kind == 3) { return (a.variants..a.variants + a.nvariants).all(|v| self.fields_of(c, v, depth)); }
+                if let Some(a) = g.adt(ty).filter(|a| a.kind == 3) { return !(a.nvariants == 0 && self.open_enum(ty)) && (a.variants..a.variants + a.nvariants).all(|v| self.fields_of(c, v, depth)); }
                 self.fields_of(c, NONE, depth)
             }
             _ => false,
@@ -269,7 +270,7 @@ impl Cx<'_> {
         let hollow = self.empty(el, 0) && c.valid;
         let mut kinds = vec![]; // (from the start, from the end, more between them)
         match len {
-            Some(n) => { if !looked { if hollow && n != 0 { return None; } kinds.push((0, 0, n != 0)); } else if fixed != 0 || p + s >= n { kinds.push((n, 0, false)); } else { kinds.push((p, s, true)); } }
+            Some(n) => { if hollow && n != 0 { return None; } if !looked { kinds.push((0, 0, n != 0)); } else if fixed != 0 || p + s >= n { kinds.push((n, 0, false)); } else { kinds.push((p, s, true)); } }
             None => { if fixed > p + s { p = fixed - s; } for n in 0..p + s { kinds.push((n, 0, false)); } kinds.push((p, s, true)); }
         }
         for miss in [true, false] { for &(a, b, open) in &kinds {
@@ -440,5 +441,3 @@ fn fields(g: &G, name: String, f: u32, l: &[String]) -> String {
     if l.is_empty() { return name; }
     format!("{name} {{ {} }}", l.iter().enumerate().map(|(i, x)| format!("{}: {x}", g.name(g.fields[f as usize + i].name))).collect::<Vec<_>>().join(", "))
 }
-/// Where the `enum` is before `q`, in the head of one.
-fn keyword_of(g: &G, mut q: u32) -> u32 { while q > 1 && g.tok(q) != kw(s::ENUM) { q -= 1; } q }

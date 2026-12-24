@@ -36,7 +36,10 @@ impl Fx<'_> {
         if self.p == end { self.err("requires at least a template string argument"); }
         self.x.module = self.module;
         self.x.live = self.scope[*g.nsym];
-        while self.p < end && (text.is_empty() || self.asm_string(self.p)) {
+        let mut first = true;
+        while self.p < end && (first || self.asm_string(self.behind_attrs())) {
+            first = false;
+            if self.asm_gone(end) { continue; }
             if !text.is_empty() { text.push(b'\n'); }
             self.p = self.x.piece(self.p, false, &mut text);
             if text.is_empty() { text.push(b'\n'); }
@@ -48,6 +51,7 @@ impl Fx<'_> {
         let block = self.memlocal(g.intern(Tk::Array(t::U128, (2 * commas * (slot / 16)).max(1))));
         let (mut ops, mut opts, mut abi): (Vec<Op>, u32, bool) = (vec![], 0, false);
         while self.p < end {
+            if self.asm_gone(end) { continue; }
             let at = self.p;
             let mut name = None;
             if self.t() & 63 == k::IDENT && self.peek(1) == k::EQ { name = Some(self.t() >> 6); if ops.iter().any(|o| o.name == name) { self.err(format!("duplicate argument named `{}`", g.name(self.t() >> 6))); } self.p += 2; }
@@ -199,6 +203,30 @@ impl Fx<'_> {
         Self::unit()
     }
     /// Is what starts at `q` a string, or a macro that gives one?
+    /// The token behind the attributes at the cursor, which can only be `cfg`.
+    #[cold]
+    fn behind_attrs(&self) -> u32 {
+        let mut q = self.p;
+        while self.g.tok(q) == k::HASH {
+            if self.g.tok(q + 1) == k::BANG { fail(q, "an inner attribute is not permitted in this context"); }
+            if !matches!(self.g.name(self.g.tok(q + 2) >> 6), "cfg" | "cfg_attr") { fail(q, "this attribute is not supported on assembly"); }
+            q += 2 + (self.g.tok(q + 1) >> 6);
+        }
+        q
+    }
+    /// Goes over attributes at the cursor. Does a `cfg` take away what is behind them? Then that too, up to the next argument.
+    #[inline]
+    fn asm_gone(&mut self, end: u32) -> bool { self.t() == k::HASH && self.asm_gone1(end) }
+    #[cold]
+    fn asm_gone1(&mut self, end: u32) -> bool {
+        self.behind_attrs();
+        let (q, r) = crate::collect::attrs(self.g, self.p);
+        self.p = q;
+        if r & crate::collect::OFF == 0 { return false; }
+        self.p = self.comma(q, end);
+        self.eat(k::COMMA);
+        true
+    }
     fn asm_string(&self, mut q: u32) -> bool { while self.g.tok(q) & 63 == k::NTO { q += 1; } matches!(self.g.tok(q) & 63, k::STR | k::MACID) }
     fn asm_fn(&self) -> Option<u32> {
         let g = self.g;
