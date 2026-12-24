@@ -1763,7 +1763,12 @@ impl<'g> Fx<'g> {
         if n != 0 { return if n == 1 { hit } else { Pick::Maybe }; }
         if g.traits[tr as usize].lang != 0 && mods(me) == 0 && me & LOCAL == 0 { if let Some((kind, r, _)) = self.flows(tr, args) { return if kind >= COR && { let l = self.pair(args).1; self.same(r, l) == 0 } { Pick::No } else { Pick::Builtin }; } }
         if tr <= FN && !(tr <= CLONE && *g.hc && self.adt_of(me).is_some_and(|a| g.adts[a as usize].derive >> (HAND + tr) & 1 != 0)) { return if tr <= CLONE { match self.builtin(tr, me) { 0 => Pick::No, 1 => Pick::Maybe, _ => Pick::Builtin } } else { match self.fn_sel(tr, me, args) { Pick::No if self.may_impl_fn(me) => self.select_impl(tr, args, me, depth), p => p } }; }
-        if g.is_auto(tr) { return match self.auto(tr, args) { 0 => Pick::No, 1 => Pick::Maybe, _ => Pick::Builtin }; }
+        if g.is_auto(tr) {
+            match self.auto(tr, args) { 0 => return Pick::No, 1 => return Pick::Maybe, _ => {} }
+            let left = LEFT.take();
+            if left.is_empty() { return Pick::Builtin; }
+            if left != [(tr, self.norm(args, false))] { return Pick::Maybe; }
+        }
         if depth > 128 || self.fuel == 0 { let a = self.norm(args, false); self.err(format!("overflow evaluating the requirement `{}`", g.brname(tr, a))); }
         self.fuel -= 1;
         // A goal that comes up again while it is being tried says nothing new.
@@ -1881,6 +1886,7 @@ impl<'g> Fx<'g> {
         let list = |l: &[Ty]| l.iter().map(|t| self.norm(*t, false)).collect();
         let parts = |t: Ty| if self.pclos.is_empty() { None } else if let Tk::Closure(c, _) = self.g.tys[t as usize] { self.pclos.binary_search_by_key(&c, |x| x.id).ok().map(|i| list(&self.pclos[i].real)) }
             else if self.g.plain(t) { None } else if let Some(x) = self.held.iter().find(|x| x.0 == t) { Some(list(&x.1)) } else { self.unheld.borrow_mut().push(t); Some(vec![LOCAL]) };
+        LEFT.take();
         self.g.auto(tr, t, &self.env, &parts, &mut vec![])
     }
     /// The same; finds the fields of types with a closure of this body in them, which `G` does not know yet: they may name what it returns.
@@ -1942,7 +1948,11 @@ impl<'g> Fx<'g> {
             let r = self.auto_in(tr, a);
             if r == 0 { self.unproved(tr, a, tk); }
             if r == 2 && GRANTED.get() { let env = self.env.iter().map(|b| Bound { tr: b.tr, args: self.norm(b.args, false) }).filter(|b| b.args & LOCAL == 0).collect(); g.leaks.lock().unwrap().push((tk, tr, a, env)); }
-            return r == 2;
+            let left = LEFT.take();
+            if r != 2 || left.is_empty() { return r == 2; }
+            // An impl asks what a closure of this body takes and returns.
+            let me = self.norm(a, false);
+            if left != [(tr, me)] { for x in left { self.oblige(x.0, x.1, tk); } return true; }
         }
         if g.has_dyn() && self.dyn_self(tr, a) { self.dyn_items(tr, a, tk); }
         if a & LOCAL != 0 && tr == self.lang(La::UNSIZE) { if self.known_unsize(a) { return true; } let (f, o) = self.pair(a); if self.is_var(f) || self.is_var(o) { return false; } }
