@@ -1038,7 +1038,8 @@ impl G {
             let Some(q) = fn_behind(g, p) else { continue }; let Some(&f) = of.get(&q) else { continue };
             let x = &g.fns[f as usize];
             // Nobody can name one in a body.
-            if g.real(x.module) != x.module || l.iter().any(|t| t.f == f) { continue; }
+            if g.real(x.module) != x.module { if g.lint.wants(crate::lint::l::unnameable_test_items) { crate::fx::denied::found(g, p, crate::lint::l::unnameable_test_items, "cannot test inner items"); } continue; }
+            if l.iter().any(|t| t.f == f) { continue; }
             let path = g.module_path(x.module);
             let name = path.split_once("::").map_or(String::new(), |x| format!("{}::", x.1)) + g.name(x.name);
             let mut n = q - 1; while g.tok(n - 1) != kw(s::FN) { n -= 1; }
