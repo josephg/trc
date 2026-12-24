@@ -81,7 +81,7 @@ NO = re.compile(r"cannot find|no function|no method|no associated|not found|unre
 tmp = tempfile.mkdtemp()
 def run(k):
     p = f'{tmp}/{k % 4}_{k}'; open(p + '.rs', 'w').write(probes[k][2])
-    r = subprocess.run([cc, '--edition', '2024', p + '.rs', '-o', p], capture_output=True, text=True, timeout=20); os.remove(p + '.rs')
+    r = subprocess.run([cc, '--std', 'own', '--edition', '2024', p + '.rs', '-o', p], capture_output=True, text=True, timeout=20); os.remove(p + '.rs')
     if os.path.exists(p): os.remove(p)
     if r.returncode == 0: return None
     e = r.stderr.split('\n')[0]; return ('no' if NO.search(e) or probes[k][1].startswith('impl ') and 'is not satisfied' in e else 'yes' if 'type annotations needed' in e or 'is not satisfied' in e else '?'), e

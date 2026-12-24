@@ -3785,7 +3785,7 @@ impl<'g> Fx<'g> {
     /// Where the operand at `q` begins if it is in parentheses or an argument of a macro as a whole.
     #[cold]
     #[inline(never)]
-    fn raw_from(&self, mut q: u32) -> u32 {
+    pub(super) fn raw_from(&self, mut q: u32) -> u32 {
         loop {
             let t = self.g.tok(q);
             if !matches!(t & 63, k::LP | k::NTO) { return q; }
@@ -3814,6 +3814,14 @@ impl<'g> Fx<'g> {
             self.rewind(&m);
         }
         if matches!(g.tok(q) & 63, k::LP | k::NTO) { self.p = p - 1; named = self.raw_place(q + 1); self.p = at; }
+        if g.tok(q) & 63 == k::MACID {
+            let on = std::mem::replace(&mut self.bk.on, false);
+            let (a, b, after) = self.mac_ahead(q);
+            self.bk.on = on;
+            (self.p, p) = (b, after);
+            named = self.raw_place(a);
+            self.p = at;
+        }
         // Fields and elements of what comes before the first of them.
         let mut parts = vec![];
         while p < end {
@@ -3989,7 +3997,7 @@ impl<'g> Fx<'g> {
         if open { for _ in 0..200 { if mods(end) != 0 || end & LOCAL != 0 || end < t::NPRIM { break; } let t = self.g.tail_type(end); if t == t::UNIT { break; } end = t; } }
         if crate::inside() || end == NONE || open && self.kctx { return; }
         if self.cmode || self.kctx { self.err(crate::ceval::NO_OFFSET); }
-        let Some(f) = self.g.core_fn_at("intrinsics_", "no_offset") else { self.err("unsupported: the place of an extern type in a struct needs the real library: `--std real`") };
+        let Some(f) = self.g.core_fn_at("intrinsics_", "no_offset") else { self.err("unsupported: the place of an extern type in a struct with `--std own`") };
         let ok = self.label();
         if open { let c = self.raw(op::SIZEOF, 0, of, intr::THIN as u32, 0); self.br(false, c, ok); }
         let (gv, base) = (self.ltl.len() as u32, self.args.len());
@@ -4493,7 +4501,8 @@ impl<'g> Fx<'g> {
         let r = self.raw(if typed { op::CALLG } else { op::CALL }, 0, ret, target, x);
         self.b.ncalls += 1;
         self.last_call = r; self.last_side = self.pos();
-        if ret == t::NEVER { self.raw(op::TRAP, 0, 0, 0, 0); (self.dead, self.div) = (true, true); return Self::never(); }
+        // Nothing comes back, so what follows is no panic, only a trap: else each such call would lead to all that panics need.
+        if ret == t::NEVER { self.raw(op::TRAP, 0, 0, 0, 1); (self.dead, self.div) = (true, true); return Self::never(); }
         let v = match c { Cls::Unit => Unit, Cls::Scalar => S(r), Cls::Fat => F(r, self.raw(op::RET2, 0, t::USIZE, r, 0)), Cls::Agg => res };
         E::new(ret, v)
     }
@@ -4574,7 +4583,8 @@ impl<'g> Fx<'g> {
             {
                 if own != NONE {
                     let mut x = self.assoc(own, name);
-                    if dk(x) == d::CANDS {
+                    // One of another crate was alone when that was made, but a trait since then may have its name.
+                    if dk(x) == d::CANDS || dk(x) == d::FN && di(x) < self.g.base.fns as usize && !plain && self.g.tsym.raw_get(name) != 0 {
                         if !plain && self.g.tsym.raw_get(name) != 0 { x = self.at_once(x, e0.ty(), ty, name, nt); if x == 0 { return self.probe(e0, name, nt); } } else { x = self.pick(x, ty, nt); }
                     }
                     if dk(x) == d::FN {
@@ -4679,8 +4689,8 @@ impl<'g> Fx<'g> {
     /// Its name is that of a method of a trait too, perhaps of one of core of which the program knows nothing.
     fn at_once(&mut self, x: Def, t: Ty, ty: Ty, name: u32, nt: u32) -> Def {
         let g = self.g;
-        if g.cands[di(x)].next != 0 || *g.ready < 3 || self.dynamic(ty) { return 0; }
-        let x = self.pick(x, ty, nt);
+        if dk(x) == d::CANDS && g.cands[di(x)].next != 0 || *g.ready < 3 || self.dynamic(ty) { return 0; }
+        let x = if dk(x) == d::CANDS { self.pick(x, ty, nt) } else { if !*g.sigs { crate::ceval::early_sig(g, di(x)); } x };
         if dk(x) != d::FN { return 0; }
         let f = &g.fns[di(x)];
         if !f.has_self || g.odd_self(f) || !self.reaches(f, ty) { return 0; }
@@ -4849,6 +4859,9 @@ impl<'g> Fx<'g> {
             let mut f = self.assoc(self.g.adts[a as usize].ty, name);
             if dk(f) == d::CANDS { f = self.pick(f, x, self.p); }
             if dk(f) != d::FN { return false; }
+            // Alone, but for other arguments of the type.
+            let of = self.g.fns[di(f)].self_ty;
+            if of != x && !self.g.canon(of) && !self.may_be(of, x) { return false; }
             if !*self.g.sigs { crate::ceval::early_sig(self.g, di(f)); }
             let i = di(f);
             let f = &self.g.fns[i];
@@ -5242,9 +5255,10 @@ impl<'g> Fx<'g> {
         crate::ceval::need(self.g, c);
         let k = &self.g.consts[c];
         let p = mk(OBJ, k.obj);
-        if self.g.target.arch == crate::target::Arch::Wasm32 { return E::new(k.ty, L(p, 0)); }
-        let Some(f) = self.g.core_fn_at("intrinsics_", "thread_copy") else { self.err("unsupported attribute `thread_local` without `--std real`") };
         let y = self.g.layout(k.ty);
+        // One without size may be where another static begins, and the copies are found by their addresses.
+        if self.g.target.arch == crate::target::Arch::Wasm32 || y.size == 0 { return E::new(k.ty, L(p, 0)); }
+        let Some(f) = self.g.core_fn_at("intrinsics_", "thread_copy") else { self.err("unsupported attribute `thread_local` with `--std own`") };
         let base = self.args.len();
         for v in [p, self.imm(y.size as i64), self.imm(y.align() as i64)] { self.push_arg(E::new(t::USIZE, S(v))); }
         let e = self.call_end(f as usize, base, ND, 0, t::USIZE);
@@ -6032,7 +6046,7 @@ impl<'g> Fx<'g> {
         }
     }
     /// Is the block at the cursor, where an expression should be, the body that belongs behind it?
-    fn bare_body(&self) -> bool { matches!(self.g.tok(self.p + (self.t() >> 6) + 1) & 63, k::RC | k::SEMI | k::KW | k::IDENT | k::MACID | k::EOF) }
+    fn bare_body(&self) -> bool { let t = self.g.tok(self.p + (self.t() >> 6) + 1); t != kw(s::AS) && matches!(t & 63, k::RC | k::SEMI | k::KW | k::IDENT | k::MACID | k::EOF) }
     fn cond(&mut self) -> u32 {
         let ns = std::mem::replace(&mut self.nostruct, true);
         let start = self.p;
@@ -6537,7 +6551,7 @@ impl<'g> Fx<'g> {
         let a = self.given(a);
         let mut a = self.rv(a);
         // `1.. {`: no end.
-        if self.on() && self.t() == k::DOT2 && (self.peek(1) & 63 == k::LC || close > 0 && self.peek(1) == k::RP) { self.range_from(&mut a, NONE); }
+        if self.on() && self.t() == k::DOT2 && (matches!(self.peek(1) & 63, k::LC | k::NTC) || close > 0 && self.peek(1) == k::RP) { self.range_from(&mut a, NONE); }
         if self.on() && self.t() != k::DOT2 && self.t() != k::DOT2EQ { self.range_out(from); for _ in 0..close { self.want(k::RP, "`)`"); } self.nostruct = ns; return self.for_iter(label, pat, a, pat); }
         let i = self.newlocal(a.ty(), 0);
         if self.is_open(a.ty()) || self.wide(a.ty()) { self.b.locals[i as usize].flags |= MEM; self.put(Dst { p: mk(ADDR, i), off: 0 }, a); } else { let av = self.s(a); self.set(i, av); }
@@ -6934,7 +6948,7 @@ impl<'g> Fx<'g> {
         self.p += 1;
         let (mut cnt, mut seen) = (0, vec![]);
         while self.p < end {
-            let r = self.rest_at(self.p);
+            let r = self.rest_at(self.p, false);
             if r != 0 { self.p += r; if self.p != end { self.err("a pattern of this kind needs an initialiser"); } cnt = n; break; }
             let i = if nx == k::LP { cnt } else {
                 let q = self.p + (self.t() == kw(s::MUT)) as u32;
@@ -7280,7 +7294,7 @@ impl<'g> Fx<'g> {
         if !fun.unsaf { self.err("functions with a C variable argument list must be unsafe"); }
         if fun.konst && !self.g.writes("const_c_variadic") { self.err("c-variadic const function definitions are unstable"); }
         if self.g.fn_marks(fun) > 7 && !self.g.lets_out(fun.sig) { self.err("unsupported: a C-variadic function with this ABI"); }
-        if self.g.lang[La::VALIST as usize] == 0 { self.err("C-variadic functions need the real library: `--std real`"); }
+        if self.g.lang[La::VALIST as usize] == 0 { self.err("unsupported: C-variadic functions with `--std own`"); }
     }
     /// Gives what `...` stands for in a body its name: the parameter is at the cursor.
     #[cold]

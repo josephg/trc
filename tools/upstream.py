@@ -196,7 +196,11 @@ SYNTAX = re.compile(r'^(expected|unexpected|unclosed|mismatched closing|untermin
 SAME = [(re.compile(a), set(b.split())) for a, b in (('break or continue', 'E0267 E0268 E0767'), ('invalid left', 'E0067 E0070 E0368'), ('expected pattern', 'E0532'), ('expected fields in pattern', 'E0533 E0769'),
     ('expected outer doc comment', 'E0753'), ('expected struct', 'E0532 E0533 E0574 E0164 E0071'), ('expected trait, found', 'E0404'), ('expected function', 'E0618'), ('expected an array or slice', 'E0529'), ('expected constant in pattern', 'E0532 E0533'), ('expected tuple', 'E0532'), ('expected generic', 'E0792'))]
 MISSING = re.compile(r'^unsupported|^calls are not allowed in const|^expected ABI string|^expected scalar value|cannot be compared$|^unsupported operation in constant')
-def real_std(): return '--std real' in ' '.join(A.cc_args)
+def real_std(a=None):
+    """With the real library, which is the default, or with ours, `--std own`?"""
+    args = (a or A).cc_args
+    named = [args[i + 1] for i, x in enumerate(args[:-1]) if x == '--std']
+    return named[-1:] != ['own']
 def auxiliary(t, shim):
     """Builds the crates that a test needs. (their options, None) or (None, (status, message))"""
     d = os.path.join(A.dir, 'aux'); shutil.rmtree(d, ignore_errors=True); os.mkdir(d)
@@ -496,7 +500,7 @@ def images(a):
 
     They are larger than what a test may write, and take longer than one may run.
     """
-    if '--std real' not in ' '.join(a.cc_args):
+    if not real_std(a):
         return
     folder = os.path.join(a.tmp, 'images')
     os.makedirs(folder, exist_ok=True)
@@ -566,7 +570,7 @@ def tests_version(a):
     return 'tests-' + os.path.basename(a.rust).removeprefix('rust-')
 
 
-def options(a): return ','.join(['std-real'] * ('--std real' in ' '.join(a.cc_args)) + ['shim'] * bool(a.shim) + ['helpers'] * bool(a.lib) + [RULES, tests_version(a)])
+def options(a): return ','.join(['std-real'] * real_std(a) + ['shim'] * bool(a.shim) + ['helpers'] * bool(a.lib) + [RULES, tests_version(a)])
 
 def helpers(a):
     """Options for `librust_test_helpers.a`, the C fns that tests of extern fns call, made with the C compiler that is there."""
@@ -577,7 +581,7 @@ def helpers(a):
     return ['-L', 'native=' + d] if ok else []
 def warm(a):
     """The images of the real std are made here, before the tests: one that has to make them runs into `LIMIT`, and each after it, and what they leave fills the disk."""
-    if '--std real' not in ' '.join(a.cc_args): return
+    if not real_std(a): return
     os.makedirs(a.tmp, exist_ok=True); f = os.path.join(a.tmp, 'warm.rs'); open(f, 'w').write('fn main() {}\n')
     for o in [], ['-O']:
         r = subprocess.run([a.cc, *a.cc_args, *o, f, '-o', f[:-3]], capture_output=True, text=True, timeout=300)
@@ -642,7 +646,7 @@ def suite(a, s):
         greedy([t for t, _ in good_], miss, a.steps, 'The same, if the whole library were there', lib)
     if a.json: json.dump(dict(results=res, missing=why), open(a.json, 'w'))
     if a.mutate: return
-    p = os.path.join(a.baseline, label + ('-real' if '--std real' in ' '.join(a.cc_args) else '') + '.txt') # with the real library: a baseline of its own
+    p = os.path.join(a.baseline, label + ('-real' if real_std(a) else '') + '.txt') # with the real library: a baseline of its own
     if a.update:
         baseline_write(p, res, f'# {label}: status of each test for tools/upstream.py, written by --update{" --shim" if a.shim else ""}{" with helpers" if a.lib else ""} {RULES}, target {a.target}. Tests that are not here are missing features (gap) or not relevant (skip).\n# {dict(sorted(count.items()))}\n'); print('written', p)
     elif os.path.exists(p):

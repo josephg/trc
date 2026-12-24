@@ -122,6 +122,7 @@ pub struct Path { pub par: u32, pub fld: u32, pub ty: u32 }
 /// What message a panic of instruction `i` has (`crate::places::k`), and the token whose place it tells.
 #[derive(Clone, Copy)]
 pub struct At { pub i: u32, pub tok: u32, pub kind: u32 }
+impl At { pub fn what(&self) -> u32 { self.kind & !crate::places::HERE } pub fn here(&self) -> bool { self.kind & crate::places::HERE != 0 } }
 
 /// Something to do when a panic goes through a call: drop the value of type `ty` at `p + off`, then what `up` says. `x`: 0 or `DF_FLAG` or `DF_OPEN`, with `b` as in
 /// `DROP` (before `elab` its path); or `DF_ONCE`; or `N_FROM`: this value goes to the place of the next one, `N_TO`, whose path is `b`; or

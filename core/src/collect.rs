@@ -1272,6 +1272,9 @@ impl<'g> Collect<'g> {
         let mut q = self.p + 1;
         while q < end {
             let t = g.tok(q);
+            // What `cfg` leaves out is not called.
+            if t == k::HASH && g.tok(q + 1) & 63 == k::LB { let (start, r) = item_attrs(g, q); q = if r & OFF != 0 { g.skip_item(start) } else { start }; if r & OFF != 0 { continue; } }
+            let t = g.tok(q);
             if matches!(g.tok(q - 1) & 63, k::LC | k::RC | k::RB | k::SEMI) && at_mac(g, q) && t != tok(k::MACID, s::MACRO_RULES) { let f = x.find(q); if x.held(f) { return true; } q = f.2; continue; }
             q += if opens(t) { t >> 6 } else { 0 } + 1;
         }
@@ -1795,15 +1798,33 @@ fn in_bodies(g: &G, chunks: &mut [Chunk]) {
 fn macro_uses(g: &G, (sym, first, start): (u32, u32, u32)) {
     let x = g.outside(*g.root, sym);
     if x == 0 { return; }
+    // Its root, and what that hands on by `pub use m::*`: a name nearer to the root counts.
+    let mut mods = vec![di(x) as u32];
+    let mut i = 0;
+    while i < mods.len() {
+        let mut n = g.modules[mods[i] as usize].globs;
+        while n != 0 {
+            let b = g.globs[n as usize - 1];
+            if b.vis == 0 && dk(b.target) == d::MOD && !mods.contains(&(di(b.target) as u32)) { mods.push(di(b.target) as u32); }
+            n = b.next;
+        }
+        i += 1;
+    }
     let mut l = vec![];
-    g.names.each(|e| { let sym = e.key as u32 - 1; if (e.key >> 32) as usize == di(x) && sym & (EXT | SCOPE | MACSYM) == MACSYM && e.tvis == 0 { l.push((sym, e.ty)); } });
+    g.names.each(|e| {
+        let sym = e.key as u32 - 1;
+        if sym & (EXT | SCOPE | MACSYM) != MACSYM || e.tvis != 0 { return; }
+        if let Some(i) = mods.iter().position(|m| *m == (e.key >> 32) as u32) { l.push((sym, e.ty, i)); }
+    });
+    l.sort_unstable_by_key(|x| (x.0, x.2));
+    l.dedup_by_key(|x| x.0);
     // `#[macro_use(a, b)]` takes these only.
     if let Some(only) = attr::uses(g, first, start) {
         if let Some(q) = only.iter().find(|q| !l.iter().any(|x| x.0 == MACSYM | g.tok(**q) >> 6)) { fail(*q, "imported macro not found"); }
         l.retain(|x| only.iter().any(|q| x.0 == MACSYM | g.tok(*q) >> 6));
     }
     g.names.get_mut().reserve(l.len());
-    for (s, x) in l { g.names.set(*g.root, EXT | s, 0, x); }
+    for (s, x, _) in l { g.names.set(*g.root, EXT | s, 0, x); }
     *g.mac.uses.get_mut() = true;
 }
 fn export(g: &G, name: u32, id: u32, at: u32) { g.names.get_mut().reserve(1); g.mac.paths.set(name as usize, 1); if !g.names.at(*g.root, MACSYM | name).define(0, mkdef(d::MACRO, id), 0) { let open = g.mac_of(id as usize).open; fail(if open == 0 { at } else { open - 1 }, format!("the name `{}` is defined multiple times", g.name(name))); } }

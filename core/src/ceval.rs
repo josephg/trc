@@ -1148,7 +1148,8 @@ impl Vm<'_> {
                     if f & CLOF == 0 && g.fns[f as usize].vari && i.a & GENF != 0 { let (p, _, n) = crate::cabi::callee(g, b, i.a); self.variadic(&mut l, &p, n as usize); targs = if g.fns[f as usize].np == 0 { NONE } else { g.own_args(f, targs) }; }
                     let to = b.extra[x + 1];
                     let to = if to != NOREF { val!(to) } else { Cv::default() };
-                    let who = if b.track { self.who } else { b.at.binary_search_by_key(&(pc as u32), |a| a.i).map_or_else(|_| self.tok(), |a| b.at[a].tok) };
+                    let at = b.at.binary_search_by_key(&(pc as u32), |a| a.i).ok().map(|a| b.at[a]);
+                    let who = if b.track && !at.is_some_and(|a| a.here()) { self.who } else { at.map_or_else(|| self.tok(), |a| a.tok) };
                     if f & CLOF == 0 && g.fns[f as usize].intr == intr::CALLER { tmp[pc] = Cv { v: 0, obj: GLOB + crate::places::caller(g, who), un: 0 }; pc += 1; continue; }
                     if f & CLOF == 0 && g.fns[f as usize].intr == intr::OTHER { if let Some(v) = self.heap(f, &l) { tmp[pc] = v; pc += 1; continue; } }
                     if f & CLOF == 0 && g.fns[f as usize].cabi && g.fns[f as usize].body == 0 { if let Some(v) = self.soft(f, &l) { if to.obj != 0 { for (o, v) in [(0, v), (8, v >> 64)] { self.put(to, o, 8, Cv { v: v as i64, obj: 0, un: 0 }); } } else { tmp[pc] = Cv { v: v as i64, obj: 0, un: 0 }; } pc += 1; continue; } }

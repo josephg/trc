@@ -37,11 +37,12 @@ MODES = [(f'dropfuzz {m}'.strip(), f'P/dropfuzz.py --cc CC -j 1 -n N -s S --tmp 
   + [(f'latefuzz {m}'.strip(), f'P/latefuzz.py CC -j 1 -n N -s S {m}', 30, LATE) for m in ('', '-g', '-d')] \
   + [(f'filefuzz {m}'.strip(), f'P/filefuzz.py --cc CC -j 1 -n N -s S -t 200 --tmp TMP {m}', 60, FILE) for m in ('', '--flat', '--vis', '--gen MINIGEN')] \
   + [(f'difftest --fuzz {m}'.strip(), f'DIFFTEST --cc CC -j 1 --fuzz N --seed S --tmp TMP --cache TMP/cache {m}', 24, DIFFT) for m in ('', '--panics', '--numbers', '--lines 900')] \
+  + [('cratefuzz', 'P/cratefuzz.py --cc CC -j 1 -n N -s S --tmp TMP', 20, counts(['ok', 'ok changed'], ['FAIL']))] \
   + [('simdfuzz', 'P/simdfuzz.py --cc CC -j 1 -n N -s S --tmp TMP', 100, OKBAD)] \
   + [('abifuzz', 'P/abifuzz.py --cc CC -j 1 -n N -s S --tmp TMP', 20, OKBAD), ('patfuzz', 'P/patfuzz.py --cc CC -j 1 -n N -s S', 2, pat), ('promfuzz', 'P/promfuzz.py CC -j 1 -n N -s S', 3000, PROM), ('litfuzz', 'P/litfuzz.py CC -j 1 -n N -s S', 5, lit),
      ('lexfuzz', 'P/lexfuzz.py CC -j 1 -n N -s S', 100, LEX), ('pmfuzz', 'P/pmfuzz.py CC -j 1 -n N --seed S', 60, BADOF), ('damage', 'P/../tests/damage.py CC N S', 100, BADOF)]
 # Each mode whose programs run is there for wasm too, with a tenth of the time: with the option that the fuzzer has for it, or with a compiler, and a rustc, whose programs are scripts that call wasmtime.
-OPT = {'dropfuzz': '--target', 'asyncfuzz': '--target', 'macrofuzz': '--target', 'regfuzz': '-t', 'loopfuzz': '-t', 'numfuzz': '-t', 'layfuzz': '-t', 'simdfuzz': '-t', 'abifuzz': '-t', 'ptrfuzz': '-t'}; VIA = 'latefuzz', 'filefuzz', 'litfuzz' # not difftest: its programs have literals of 64 bits for `usize`
+OPT = {'dropfuzz': '--target', 'asyncfuzz': '--target', 'macrofuzz': '--target', 'cratefuzz': '--target', 'regfuzz': '-t', 'loopfuzz': '-t', 'numfuzz': '-t', 'layfuzz': '-t', 'simdfuzz': '-t', 'abifuzz': '-t', 'ptrfuzz': '-t'}; VIA = 'latefuzz', 'filefuzz', 'litfuzz' # not difftest: its programs have literals of 64 bits for `usize`
 MODES += [(f'{m} (wasm)', f'{c} {OPT[f]} {W}' if f in OPT else c.replace(' CC ', ' WASMCC '), (n + 3) // 4, r) for m, c, n, r in MODES for f in [m.split()[0]] if (f in OPT or f in VIA) and '--unwind' not in m]
 WASMCC = f"""#!/bin/bash
 # The compiler for {W}; what it writes to -o FILE is a script.
@@ -52,7 +53,7 @@ printf '#!/bin/sh\\nwasmtime run "$0.wasm"; r=$?; [ $r != 134 ] || r=101; exit $
 OFF = '-C debug-assertions=off -C overflow-checks=off'
 share = lambda m: .1 if m.endswith('(wasm)') else 1
 NEEDS = {'abifuzz (wasm)': ['clang', 'wasm-merge', 'wasm-tools', 'wasmtime']}
-NO_O = 'laterfuzz', 'lexfuzz', 'pmfuzz', 'damage', 'checkfuzz', 'lockfuzz', 'ptrfuzz' # the last three choose their options themselves
+NO_O = 'laterfuzz', 'lexfuzz', 'pmfuzz', 'damage', 'checkfuzz', 'lockfuzz', 'ptrfuzz', 'cratefuzz', 'cratefuzz (wasm)' # these four choose their options themselves
 def missing(m): return [x for x in NEEDS.get(m, ['wasmtime'] if '(wasm)' in m else []) if not shutil.which(x)]
 class Json:
     """A file that several processes change."""
@@ -76,13 +77,13 @@ def report(a):
     if weak: print('WEAK, less than half of the programs are valid: ' + '; '.join(weak))
     print(f'{sum(x["good"] for x in d.values())} programs compared, {sum(x["bad"] for x in d.values())} differences, {sum(x["odd"] for x in d.values())} portions broken' + (f': see {a.dir}/found/*{a.run}*' if worse else ''))
     return bool(worse or any('(needs' not in m for m in idle))
-def with_real_library(compiler, tmp):
-    """A script that is the compiler with `--std real`, whose images are made first: the fuzzers limit the size of files."""
+def with_library(which, compiler, tmp):
+    """A script that is the compiler with `--std WHICH`. The images of the real library are made first: the fuzzers limit the size of files."""
     host = 'x86_64-unknown-linux-gnu' if sys.platform == 'linux' else 'aarch64-apple-darwin'
-    if subprocess.run([compiler, '--make-std', host, W]).returncode: sys.exit('THE IMAGES OF THE REAL LIBRARY FAIL')
+    if which == 'real' and subprocess.run([compiler, '--make-std', host, W]).returncode: sys.exit('THE IMAGES OF THE REAL LIBRARY FAIL')
     os.makedirs(tmp, exist_ok=True)
-    script = f'{tmp}/derust-real'
-    with open(script, 'w') as f: f.write(f'#!/bin/sh\nexec {shlex.quote(compiler)} --std real "$@"\n')
+    script = f'{tmp}/derust-{which}'
+    with open(script, 'w') as f: f.write(f'#!/bin/sh\nexec {shlex.quote(compiler)} --std {which} "$@"\n')
     os.chmod(script, 0o755)
     return script
 def main():
@@ -97,7 +98,7 @@ def main():
     if a.report: return report(a) or bool(lost)
     a.cc = os.path.abspath(a.cc); end = time.time() + a.t; lock = threading.Lock(); busy = set(); gone = []; tmp = os.path.join(os.environ.get('TMPDIR', '/tmp'), f'fuzzall-{a.run}-{os.getpid()}'); procs = set()
     binary = a.cc
-    if not a.own: a.cc = with_real_library(binary, tmp)
+    a.cc = with_library('own' if a.own else 'real', binary, tmp)
     todo = [m for m in MODES if not missing(m[0]) and (not a.only or any(w in m[0] for w in a.only.split(',')))]
     hello = tempfile.mkdtemp(); open(hello + '/a.rs', 'w').write('fn main() {}\n'); has_o = subprocess.run([a.cc, '-O', hello + '/a.rs', '-o', hello + '/a'], capture_output=True).returncode == 0; shutil.rmtree(hello)
     if not has_o: print('no -O in this compiler')

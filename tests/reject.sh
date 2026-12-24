@@ -3,7 +3,8 @@
 # A line `// rustc: FLAGS` has flags for rustc alone, `// flags: FLAGS` for both. A rustc that is killed has not rejected anything.
 # NO_ORACLE=1: without rustc, on a machine that has none or another one, where the answers are compared with those of one that has (tools/freebsd_host.sh).
 # It writes long names of types to a file next to the output, of one test 1.8 GB: a limit, and a directory that goes away.
-ulimit -t 20 -f 100000; cc=$1; shift; export cc
+# The images of the library are larger, so they are made before.
+cc=$1; shift; export cc; $cc --make-std > /dev/null 2>&1; ulimit -t 20 -f 100000
 one() { [ -d "$1" ] && set -- "$1/main.rs"; d=$(mktemp -d); trap 'rm -rf "$d"' EXIT; o=$d/o
   [ "$NO_ORACLE" ] || { RUSTC_ICE=0 RUSTC_BOOTSTRAP=1 rustc --edition 2021 -A warnings $(sed -n 's|^// rustc: ||p;s|^// flags: ||p' "$1") --emit=obj "$1" -o $o 2>/dev/null; r=$?
   [ $r = 0 ] && { echo "ORACLE-ACCEPTS $1"; exit; }; [ $r -ge 128 ] && { echo "ORACLE-KILLED $1: exit $r"; exit; }; }
