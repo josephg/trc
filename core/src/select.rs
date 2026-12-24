@@ -23,6 +23,7 @@ impl Inl {
     pub fn selects(&mut self, wraps: bool) {
         if !self.s.ins.iter().any(|i| matches!(i.op, op::BRT | op::BRF)) { return; }
         self.unneeded();
+        if std::mem::take(&mut self.s.moved) { self.s.at.sort_by_key(|a| a.i); }
         self.s.wraps = wraps;
         for k in 0..self.s.ins.len() { if matches!(self.s.ins[k].op, op::BRT | op::BRF) && !self.s.due_near(k) { self.choose(k); } }
     }
@@ -74,13 +75,18 @@ impl Inl {
         let new: Vec<(Inst, u32)> = l.iter().map(|&(j, x)| {
             let mut n = self.s.ins[j as usize];
             if j == k as u32 { (n.op, n.b) = (op::WHEN, 0); }
-            if n.op == op::SET { n.x = x; }
+            if n.op == op::SET { n.x = x; } else if self.s.wraps { n.op = crate::cg::wraps(n.op); }
             each_ref(&mut n, &mut [], |r| if rk(*r) == TMP { if let Some(p) = l.iter().position(|x| x.0 as usize == ri(*r)) { *r = mk(TMP, (from + p) as u32); } });
+            // A reference is not 0, and a value computed in vain may be: neither the type before nor after may say so.
+            if n.op == op::CAST && one.calc.iter().chain(&two.calc).any(|p| *p == j) { (n.ty, n.b) = (plain(n.ty), plain(n.b)); }
             (n, self.s.to[j as usize])
         }).collect();
         let end = if two.end != 0 { two.end } else { one.end };
         self.s.refs[i.b as usize] -= 1;
         if two.end != 0 { self.s.refs[next.a as usize] -= 1; }
+        // Arithmetic without checks has no place of its own.
+        let i0 = self.s.at.partition_point(|a| (a.i as usize) < from); let i1 = self.s.at.partition_point(|a| (a.i as usize) < end);
+        self.s.at.drain(i0..i1);
         for j in from..end { (self.s.ins[j], self.s.to[j]) = new.get(j - from).copied().unwrap_or((EMPTY, 0)); }
     }
     /// Behind places that are empty. One with an `a` is a `MARK`: a loop starts or ends.
@@ -89,6 +95,16 @@ impl Inl {
     /// Does it go on at the label `l` from `k`? The end of a loop jumps to its start, as do branches in it that have nothing else to do.
     fn leads(&self, mut k: usize, l: u32) -> bool {
         loop { match self.s.ins.get(k) { Some(i) if matches!(i.op, op::LABEL | op::JMP) && i.a == l => return true, Some(i) if i.op == op::LABEL || empty(i) => k += 1, _ => return false } }
+    }
+    /// A shift by a known number of bits that is not too large, or an unsigned division that is one.
+    fn shifts(&self, i: &Inst) -> bool {
+        if i.ty == NONE || mods(i.ty) != 0 || !is_int(i.ty) || matches!(i.ty, t::I128 | t::U128) { return false; }
+        let Some(c) = self.cval(i.b) else { return false };
+        match i.op {
+            op::SHL | op::SHR => (0..8i64 << (kind(self.g, i.ty) & 3)).contains(&c),
+            op::DIV | op::REM => !is_signed(i.ty) && c > 0 && c & (c - 1) == 0,
+            _ => false,
+        }
     }
     /// What starts at `k`, if it only computes a little and sets locals to that.
     fn arm(&self, mut k: usize) -> Option<Arm> {
@@ -104,11 +120,11 @@ impl Inl {
                     if l.flags & MEM != 0 || l.reads == 0 || float(l.ty) || rk(i.b) == TMP && float(s.ins[ri(i.b)].ty) || a.sets.len() == PICKS { return None; }
                     a.sets.push(k as u32);
                 }
-                o if cheap(if s.wraps { crate::cg::wraps(o) } else { o }) && !float(i.ty) && a.calc.len() < EXTRA => {
+                o if (cheap(if s.wraps { crate::cg::wraps(o) } else { o }) || self.shifts(&i)) && !float(i.ty) && a.calc.len() < EXTRA => {
                     // It goes in front of what was set already.
                     let mut late = false;
                     each_ref(&mut { i }, &mut [], |r| late |= rk(*r) == LOC && a.sets.iter().any(|j| s.ins[*j as usize].a == ri(*r) as u32));
-                    if late || o == op::CAST && float(i.b) { return None; }
+                    if late || o == op::CAST && (float(i.b) || i.ty == NONE || mods(i.ty) == 0 && !is_int(i.ty)) { return None; }
                     a.calc.push(k as u32);
                 }
                 _ => { a.end = k; return Some(a); }
