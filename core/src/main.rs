@@ -220,8 +220,8 @@ fn derives(g: &'static G) {
     let dconst = g.feat(mac::DERIVEC) || g.core.1 == u32::MAX;
     for i in g.base.adts as usize..g.adts.len() {
         let a = *g.adts.at(i);
+        if a.np != 0 && (a.der & 127 != 0 || a.derive & 3 != 0) { g.generics(a.gt, |sym, q| if sym == a.name { fail(q, format!("type arguments are not allowed on type parameter `{}`", g.name(sym))); }); }
         if a.der & 127 == 0 { continue; }
-        if a.np != 0 { g.generics(a.gt, |sym, q| if sym == a.name { fail(q, format!("type arguments are not allowed on type parameter `{}`", g.name(sym))); }); }
         let l: Vec<Ty> = (0..a.np).map(|i| t::PARAM0 + i).collect();
         let ty = if a.np == 0 { a.ty } else { g.intern_app(i as u32, &l) };
         for (k, &(_, lang)) in DERIVES.iter().enumerate() {
@@ -1207,7 +1207,7 @@ fn trait_impl(g: &'static G, fx: &mut fx::Fx, im: &Impl) {
             _ => {}
         }
         let slot = &mut items[g.iitem(tx, tr) as usize];
-        if *slot != 0 { fail(im.ty_tok, format!("duplicate definitions with name `{}`", g.name(n))); }
+        if *slot != 0 { fail(match dk(x) { d::FN => g.fns[di(x)].sig - 1, d::CONST => g.consts[di(x)].tok - 1, _ => twice_at(g, im.ty_tok, n) }, format!("duplicate definitions with name `{}`", g.name(n))); }
         *slot = x;
     }
     let nc = if im.neg { items.fill(0); 0 } else { t.nc };
@@ -1940,12 +1940,11 @@ fn cands(g: &'static G, fx: &mut fx::Fx, clash: &[(Ty, u32, Def)]) -> Vec<(Def, 
         if dk(old) == d::VARIANT { continue; }
         let mut c = if dk(old) == d::CANDS { di(old) as u32 } else { let c = g.cands.push(Cand { def: old, next: 0 }); g.names.set(TYOWN | owner, n, 1, mkdef(d::CANDS, c)); c };
         let of = |x: Def| match dk(x) { d::FN => { let f = &g.fns[di(x)]; (f.self_ty, f.sig) } d::CONST => { let c = &g.consts[di(x)]; (c.self_ty, c.tok) } _ => (owner, 1) };
-        let at = |tok: u32| g.srcpos(tok - 1); // the name, if it is not generic
         let (ty, tok) = of(x);
         loop {
             let Cand { def, next } = g.cands[c as usize];
             let o = of(def);
-            if fx.overlap(o.0, ty) { if [def, x].iter().any(|x| dk(*x) == d::FN && g.fns[di(*x)].nib != 0 || dk(*x) == d::CONST && g.consts[di(*x)].nb != 0) { twins.push((def, x, n)); if next == 0 { break; } c = next - 1; continue; } let q = [at(o.1), at(tok)].into_iter().max_by_key(|q| g.order(*q)).unwrap(); bad = bad.min((g.order(q), format!("duplicate definitions with name `{}`", g.name(n)), q)); }
+            if fx.overlap(o.0, ty) { if [def, x].iter().any(|x| dk(*x) == d::FN && g.fns[di(*x)].nib != 0 || dk(*x) == d::CONST && g.consts[di(*x)].nb != 0) { twins.push((def, x, n)); if next == 0 { break; } c = next - 1; continue; } let q = which(g, o.1, tok); bad = bad.min((g.order(q), format!("duplicate definitions with name `{}`", g.name(n)), q)); }
             if next == 0 { break; }
             c = next - 1;
         }
@@ -1954,13 +1953,27 @@ fn cands(g: &'static G, fx: &mut fx::Fx, clash: &[(Ty, u32, Def)]) -> Vec<(Def, 
     if bad.2 != NONE { fail(bad.2, bad.1); }
     twins
 }
+/// Of two items with one name whose names end at `a` and `b`: the later one if both are in one impl, else the earlier one, as rustc does.
+#[cold]
+fn which(g: &G, a: u32, b: u32) -> u32 {
+    let mut q = a.min(b);
+    while q < a.max(b) && !matches!(g.tok(q) & 63, lex::k::RC | lex::k::EOF) { q += if mac::opens(g.tok(q)) { g.tok(q) >> 6 } else { 0 } + 1; }
+    let l = [a, b].map(|t| g.srcpos(t - 1)); // the name, if it is not generic
+    if q >= a.max(b) { l.into_iter().max_by_key(|q| g.order(*q)).unwrap() } else { l.into_iter().min_by_key(|q| g.order(*q)).unwrap() }
+}
+/// Where the second `type n` is in the impl whose type is at `p`.
+#[cold]
+fn twice_at(g: &G, p: u32, n: u32) -> u32 {
+    let is = |q: &u32| g.tok(*q) == lex::tok(lex::k::IDENT, n) && g.tok(q - 1) == lex::kw(lex::s::TYPE);
+    (p..p + 100_000).take_while(|q| g.tok(*q) & 63 != lex::k::EOF).filter(is).nth(1).unwrap_or(p)
+}
 /// Do the impls that `l` are of overlap? As for impls of a trait, once all of these are known.
 #[cold]
 #[inline(never)]
 fn twins(g: &'static G, fx: &mut fx::Fx, l: &[(Def, Def, u32)]) {
     // What each stands for, as an impl of a trait that has the type as its argument.
     let of = |x: Def| { let (args, np, b0, nb, tok) = if dk(x) == d::FN { let f = &g.fns[di(x)]; (f.self_ty, f.np as u32, f.b0, f.nib as u32, f.sig) } else { let c = &g.consts[di(x)]; (c.self_ty, c.np, c.b0, c.nb, c.tok) }; TImpl { args, np, b0, nb, tok, rlx: u64::MAX, ..Default::default() } };
-    let bad = l.iter().filter_map(|&(x, y, n)| { let (a, b) = (of(x), of(y)); fx.conflict(&a, &b).then(|| { let q = [a.tok, b.tok].map(|t| g.srcpos(t - 1)).into_iter().max_by_key(|q| g.order(*q)).unwrap(); (g.order(q), n, q) }) }).min_by_key(|x| x.0);
+    let bad = l.iter().filter_map(|&(x, y, n)| { let (a, b) = (of(x), of(y)); fx.conflict(&a, &b).then(|| { let q = which(g, a.tok, b.tok); (g.order(q), n, q) }) }).min_by_key(|x| x.0);
     if let Some((_, n, q)) = bad { fail(q, format!("duplicate definitions with name `{}`", g.name(n))); }
 }
 /// `f(fx, i, out)` for all `i < n`, by several threads in batches of `N`, each with a list `out`; these in order. What needs a constant evaluated or an
