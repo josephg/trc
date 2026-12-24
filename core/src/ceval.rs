@@ -506,7 +506,7 @@ fn read_fields(g: &G, adt: u32) {
             if !last && fx.lacking(ty) { fx.no_size(ty, p); }
             let e = if !last && ty >= t::NPRIM && mods(ty) == 0 && ty & LOCAL == 0 && g.tail(ty) == OPEN_TAIL { g.tail_type(ty) } else { ty };
             if e.wrapping_sub(t::PARAM0) < t::NPARAM && !last && fx.relaxed(adt, e - t::PARAM0) && !g.asks_size(e, g.bounds.slice(a.b0 as usize, a.nb as usize)) { fx.no_size(ty, p); }
-            if kind == 0 && l[first..].iter().any(|f| f.name == name) { fail(p - 2, "field is already declared"); }
+            if kind == 0 && l[first..].iter().any(|f| f.name == name) { fail(p - 1, "field is already declared"); }
             let leak = g.hidden(ty, if a.kind == 3 { a.vis } else { vis }).is_some();
             l.push(Field { name, ty, off: 0, vis: vis | if leak { LEAK } else { 0 } });
             p = fx.p;

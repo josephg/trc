@@ -289,6 +289,9 @@ impl Imports {
         let i = bad.iter().map(|i| last(*i)).min().unwrap();
         let e = g.names.get(g.imports[i as usize].module, g.imports[i as usize].name);
         let at = [e.ty, e.val].map(|x| item_tok(g, x, g.imports[i as usize].module)).into_iter().fold(g.imports[i as usize].tok, u32::max);
+        // Of a path that a macro made, the last name may be from its arguments.
+        let mut at = at;
+        while at > crate::X0 && g.tok(at - 1) == crate::lex::k::PATH { at -= 2; }
         fail(at, format!("`{}` is defined multiple times", g.name(g.imports[i as usize].name)))
     }
 }

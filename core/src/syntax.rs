@@ -81,8 +81,11 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
     /// Things with commas between them.
     fn list(&mut self, mut q: u32, end: u32, close: &str, one: impl Fn(&mut Self, u32) -> u32) {
         while q < end {
+            self.diff_marker(q);
             q = one(self, q);
             if q == end { break; }
+            // A closure whose body has no braces.
+            if self.t(q) == k::SEMI { give_up(); }
             if self.t(q) != k::COMMA { self.wrong(q, &format!("one of `,` or {close}")); }
             q += 1;
         }
@@ -100,12 +103,14 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
         if self.t(q) == k::DOT2 && self.t(q + 1) == k::DOT { return q + 2; }
         if self.is(q, s::MUT) { q += 1; }
         if (matches!(self.t(q) & 63, k::IDENT) || self.is(q, s::UNDERSCORE) || self.is(q, s::SELF)) && self.t(q + 1) == k::COLON { q += 2; }
-        self.ty(q, true)
+        let e = self.ty(q, true);
+        // A pattern, which is told later.
+        if self.t(e) == k::COLON { self.ty(e + 1, true) } else { e }
     }
     fn field_pat(&mut self, q: u32) -> u32 {
         let mut q = self.attrs(q);
         if self.t(q) == k::DOT2 { return q + 1; }
-        if self.t(q + 1) == k::COLON && matches!(self.t(q) & 63, k::IDENT | k::INT) { return self.pat(q + 2, true); }
+        if self.t(q + 1) == k::COLON && matches!(self.t(q) & 63, k::IDENT | k::INT | k::INTBIG) { return self.pat(q + 2, true); }
         if self.is(q, s::BOX) { give_up(); }
         if self.is(q, s::REF) { q += 1; }
         if self.is(q, s::MUT) { q += 1; }
@@ -124,7 +129,7 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
                 if q != end { self.wrong(q, "`}`"); }
                 return;
             }
-            if !matches!(self.t(q) & 63, k::IDENT | k::INT) { self.wrong(q, "identifier"); }
+            if !matches!(self.t(q) & 63, k::IDENT | k::INT | k::INTBIG) { self.wrong(q, "identifier"); }
             let named = self.t(q) & 63 == k::IDENT;
             q += 1;
             if self.t(q) == k::COLON { q = self.expr(q + 1, false); } else if self.t(q) == k::EQ { self.wrong(q, "`:`"); } else if !named { self.wrong(q, "`:`"); }
@@ -160,6 +165,30 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
         self.wrong(e, "one of `,`, `.`, `?`, `}`, or an operator")
     }
 
+    fn diff_marker(&self, q: u32) {
+        if self.t(q) == k::SHL && self.t(q + 1) == k::SHL && self.t(q + 2) == k::SHL && self.t(q + 3) == k::LT { fail(q, "encountered diff marker"); }
+    }
+
+    // ------------------------------------------------------------ syntax that is not stable: another check tells of it
+    pub fn after_dot(&self, q: u32) { if !self.is(q, s::AWAIT) { give_up(); } }
+    pub fn strange_operand(&self, q: u32) {
+        let (t, u) = (self.t(q), self.t(q + 1));
+        if t == kw(s::BECOME) || t == kw(s::FOR) && u == k::LT || t == kw(s::MOVE) && u & 63 == k::LP || t == kw(s::TRY) && u & 63 != k::LC { give_up(); }
+        if t & 63 == k::IDENT && u == k::HASH && self.g.name(t >> 6) == "builtin" { give_up(); }
+    }
+    pub fn strange_for(&self, q: u32) { if self.is(q + 1, s::AWAIT) { give_up(); } }
+    pub fn strange_pattern(&self, q: u32) { if self.is(q, s::MUT) && self.is(q + 1, s::REF) || self.is(q, s::BOX) { give_up(); } }
+    pub fn strange_type(&self, q: u32) {
+        let (t, u) = (self.t(q), self.t(q + 1));
+        if t == kw(s::TYPEOF) || t == kw(s::UNSAFE) && u == k::LT || t & 63 == k::LP && u == k::DOT2 { give_up(); }
+    }
+    /// An argument in `<..>`, or `Name<..> = Type`.
+    pub fn deep_arg(&mut self, q: u32) -> u32 {
+        let e = self.ty(q, false);
+        if self.eats_eq(e) { return self.const_arg_or_type(e + 1); }
+        if self.t(e) == k::COLON { self.bounds(e + 1) } else { e }
+    }
+
     fn inner_attrs(&self, mut q: u32) -> u32 { while self.t(q) == k::HASH && self.t(q + 1) == k::BANG && self.t(q + 2) & 63 == k::LB { q = self.group(q + 2); } q }
     fn block(&mut self, a: u32, end: u32) {
         let mut q = self.inner_attrs(a);
@@ -171,6 +200,7 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
         let start = q;
         while q < end {
             if self.t(q) == k::SEMI { q += 1; continue; }
+            self.diff_marker(q);
             let from = q;
             let whole;
             (q, whole) = self.statement(q, end);
@@ -239,7 +269,7 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
     fn items(&mut self, mut q: u32, end: u32, around: Around) {
         q = self.inner_attrs(q);
         while q < end {
-            if self.t(q) == k::SHL && self.t(q + 1) == k::SHL && self.t(q + 2) == k::SHL && self.t(q + 3) == k::LT { fail(q, "encountered diff marker"); }
+            self.diff_marker(q);
             // An error of its own, that is told later.
             if self.t(q) == k::SEMI { q += 1; continue; }
             let from = q;
@@ -252,7 +282,7 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
         let mut q = self.vis(from);
         let t = self.t(q);
         if matches!(t & 63, k::MACID | k::PATH) || t & 63 == k::IDENT && self.t(q + 1) == k::PATH || path_kw(t) { return self.item_call(q); }
-        if !self.item_at(q) { if q == from { self.wrong(q, "item"); } if t & 63 == k::IDENT { give_up(); } self.wrong(q, "item"); }
+        if !self.item_at(q) { self.no_item(q); }
         if self.is(q, s::EXTERN) && self.is(q + 1, s::CRATE) { return self.extern_crate(q + 2); }
         // `const` names a constant, unless another word of a fn or trait follows.
         let start = q;
@@ -284,6 +314,14 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
             s::MACRO => { let mut q = self.name(q + 1); if self.t(q) & 63 == k::LP { q = self.group(q); } if self.t(q) & 63 != k::LC { self.wrong(q, "one of `(` or `{`"); } self.group(q) }
             _ => self.wrong(q, "item"),
         }
+    }
+    /// Neither a call nor the word of an item is at `q`.
+    fn no_item(&self, q: u32) -> ! {
+        let (t, u) = (self.t(q), self.t(q + 1));
+        if t == kw(s::FINAL) || t & 63 == k::IDENT && matches!(u & 63, k::IDENT | k::KW | k::PATH) { give_up(); }
+        if t & 63 != k::IDENT { self.wrong(q, "item"); }
+        if u & 63 == k::LP { fail(q, "missing `fn` for function definition"); }
+        self.wrong(q + 1, "one of `!` or `::`")
     }
     fn item_call(&mut self, q: u32) -> u32 {
         let mut q = self.path(q, false);
@@ -341,7 +379,7 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
             } else if t & 63 == k::IDENT {
                 q += 1;
                 if self.t(q) == k::COLON { q = self.bounds_or_none(q + 1); }
-                if self.eats_eq(q) { q = self.ty(q + 1, false); }
+                if self.eats_eq(q) || self.t(q) == k::ADDEQ { q = self.ty(q + 1, false); }
             } else { self.wrong(q, "one of `#`, `>`, `const`, identifier, or lifetime"); }
             if self.t(q) == k::COMMA { q += 1; } else if !matches!(self.t(q), k::GT | k::SHR | k::GE | k::SHREQ) { self.wrong(q, "one of `,`, `:`, `=`, or `>`"); }
         }
@@ -407,7 +445,7 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
         if self.t(q) == k::ARROW { q = self.ty(q + 1, true); }
         q = self.wheres(q, false);
         if self.t(q) == k::SEMI { return q + 1; }
-        if self.t(q) & 63 != k::LC { self.wrong(q, "one of `->`, `where`, or `{`"); }
+        if self.t(q) & 63 != k::LC { fail(q - self.new_line(q) as u32, format!("expected one of `->`, `where`, or `{{`, found {}", self.found(q))); }
         self.body(q)
     }
     fn parameter(&mut self, q: u32, types: bool) -> u32 {
@@ -442,6 +480,7 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
         let end = self.close(q);
         let mut q = q + 1;
         while q < end {
+            self.diff_marker(q);
             q = self.attrs(q);
             if q == end { fail(q - 1, "expected identifier, found `}`"); }
             q = self.vis(q);
@@ -503,13 +542,16 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
         let generic = self.t(q) == k::LT && (matches!(t, k::GT | k::HASH) || t == kw(s::CONST) || matches!(t & 63, k::LIFE | k::IDENT) && matches!(u, k::GT | k::COMMA | k::COLON | k::EQ));
         let mut q = if generic { self.params(q) } else { q };
         if self.is(q, s::CONST) { q += 1; }
+        // `impl(crate) trait`
+        if self.t(q) & 63 == k::LP && self.t(self.group(q)) & 63 == k::KW { give_up(); }
         // `!` is also a type.
         if self.t(q) == k::BANG && begins_type(self.t(q + 1)) { q += 1; }
         let first = q;
         q = self.ty(q, false);
         if self.is(q, s::FOR) {
             if self.t(first) == odd::QUEST { fail(first, "expected a trait, found type"); }
-            q = self.ty(q + 1, false);
+            // `impl Trait for ..`, which was the syntax of `auto trait`.
+            q = if self.t(q + 1) == k::DOT2 { q + 2 } else { self.ty(q + 1, false) };
         } else if begins_type(self.t(q)) { fail(q, "missing `for` in a trait impl"); }
         q = self.wheres(q, false);
         if self.t(q) & 63 != k::LC { self.wrong(q, "one of `for`, `where`, or `{`"); }

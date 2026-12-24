@@ -321,7 +321,7 @@ impl Fx<'_> {
                         if i >= n { self.err("no such field in pattern"); }
                         if i < 128 && seen >> i & 1 != 0 { self.err("field bound multiple times in the pattern"); }
                         seen |= 1u128.checked_shl(i).unwrap_or(0);
-                        self.see_field(&self.g.fields[(fields + i) as usize], self.p);
+                        self.see_named(&self.g.fields[(fields + i) as usize], self.p);
                         if uni && !self.uns && (short || !(self.p + 2..end).all(|q| matches!(self.g.tok(q) & 63, k::OR | k::COMMA) || self.g.tok(q) == kw(s::UNDERSCORE))) { self.risky(UREAD, self.p); }
                         let (fty, p, o) = self.fplace(ty, pl.0, pl.1, fields + i);
                         let fe = E::new(fty, self.part_v(ty, fty, p, o, pm));

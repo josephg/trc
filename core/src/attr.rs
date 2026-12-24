@@ -1091,8 +1091,43 @@ fn cut_off(g: &G, mut q: u32) -> bool {
     }
     false
 }
+/// Where the item, field or variant with a word of its head at `q` begins, behind its attributes.
+#[cold]
+pub fn head_of(g: &G, mut q: u32) -> u32 {
+    loop {
+        match g.tok(q - 1) & 63 {
+            k::IDENT | k::KW | k::STR => q -= 1,
+            k::RP => { let a = open_of(g, q - 1); if g.tok(a - 1) != kw(s::PUB) { return q; } q = a - 1; }
+            _ => return q,
+        }
+    }
+}
+/// The bracket that the one at `q` closes.
+fn open_of(g: &G, mut q: u32) -> u32 {
+    let mut depth = 0;
+    loop {
+        let t = g.tok(q);
+        if matches!(t & 63, k::RP | k::RB | k::RC | k::NTC) { depth += 1; } else if crate::mac::opens(t) { depth -= 1; } else if matches!(t & 63, k::EOF | k::GAP) { return q; }
+        if depth == 0 { return q; }
+        q -= 1;
+    }
+}
+/// The first attribute called `name` of the item with a word of its head at `q`, or where that begins.
+#[cold]
+pub fn attr_of(g: &G, q: u32, name: &str) -> u32 {
+    let head = head_of(g, q);
+    let (mut at, mut found) = (head, head);
+    while g.tok(at - 1) & 63 == k::RB {
+        let a = open_of(g, at - 1);
+        if g.tok(a - 1) != k::HASH { break; }
+        at = a - 1;
+        let word = a + 1 + 2 * (g.tok(a + 1) == kw(s::UNSAFE)) as u32;
+        if g.tok(word) & 63 == k::IDENT && g.name(g.tok(word) >> 6) == name { found = at; }
+    }
+    found
+}
 /// Where the expression starts whose last token is before `end`.
-fn start_of(g: &G, end: u32) -> u32 {
+pub fn start_of(g: &G, end: u32) -> u32 {
     let closes = |t: u32| matches!(t & 63, k::RP | k::RB | k::RC | k::NTC);
     let block = g.tok(end - 1) & 63 == k::RC;
     let mut q = end;

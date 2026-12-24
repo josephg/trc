@@ -346,7 +346,7 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
             q = self.operand(q, ns);
             loop {
                 match self.t(q) & 63 {
-                    k::DOT => { q += 1; if !matches!(self.t(q) & 63, k::IDENT | k::INT | k::INTBIG | k::FLOAT) && !self.is(q, s::AWAIT) && !self.is(q, s::YIELD) { fail(q, "expected field or method name"); } q += 1; if self.t(q) == k::PATH { q = self.args(q + 1); } }
+                    k::DOT => { q += 1; if DEEP && self.t(q) & 63 == k::KW { self.after_dot(q); } if !matches!(self.t(q) & 63, k::IDENT | k::INT | k::INTBIG | k::FLOAT) && !self.is(q, s::AWAIT) && !self.is(q, s::YIELD) { fail(q, "expected field or method name"); } q += 1 + (self.t(q) & 63 == k::FLOAT && self.t(q + 1) & 63 == k::INT) as u32; if self.t(q) == k::PATH { q = self.args(q + 1); } }
                     k::LP => q = self.within(q, In::Exprs),
                     k::LB => q = self.within(q, In::Index),
                     k::ODD if self.t(q) == odd::QUEST => q += 1,
@@ -382,12 +382,17 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
             },
             s::MATCH => { q = self.expr(q + 1, true); if self.t(q) & 63 == k::LC { self.within(q, In::Arms) } else { self.body(q) } }
             s::WHILE => { q = self.expr(q + 1, true); self.body(q) }
-            s::FOR => { q = self.pat(q + 1, true); q = self.want(q, kw(s::IN), "`in`"); q = self.expr(q, true); self.body(q) }
+            s::FOR => {
+                if DEEP { self.strange_for(q); }
+                q = self.pat(q + 1, true); q = self.want(q, kw(s::IN), "`in`");
+                if DEEP && self.t(q) & 63 == k::LC && self.t(self.group(q)) & 63 != k::LC { fail(q - 1, "missing expression to iterate on in `for` loop"); }
+                q = self.expr(q, true); self.body(q) }
             _ => self.body(q + 1), // `loop`, `unsafe`, `const`
         }
     }
     fn operand(&mut self, mut q: u32, ns: bool) -> u32 {
         let t = self.t(q);
+        if DEEP { self.strange_operand(q); }
         match t & 63 {
             k::INT..=k::BSTR => q + 1,
             k::LP => self.within(q, In::Exprs),
@@ -440,9 +445,9 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
             if !matches!(t & 63, k::IDENT | k::MACID) && !path_kw(t) { fail(q, "expected identifier"); }
             q += 1;
             if ty && matches!(self.t(q), k::LT | k::SHL) { q = self.args(q); }
-            else if ty && self.t(q) & 63 == k::LP { q = self.within(q, In::Types); if self.t(q) == k::ARROW { q = self.ty(q + 1, false); } }
+            else if ty && self.t(q) & 63 == k::LP { q = self.within(q, In::FnTypes); if self.t(q) == k::ARROW { q = self.ty(q + 1, false); } }
             else if self.t(q) == k::PATH && matches!(self.t(q + 1), k::LT | k::SHL) { q = self.args(q + 1); }
-            else if DEEP && self.t(q) == k::PATH && self.t(q + 1) & 63 == k::LP { q = self.within(q + 1, In::Types); if self.t(q) == k::ARROW { q = self.ty(q + 1, false); } }
+            else if DEEP && self.t(q) == k::PATH && self.t(q + 1) & 63 == k::LP { q = self.within(q + 1, In::FnTypes); if self.t(q) == k::ARROW { q = self.ty(q + 1, false); } }
             if self.t(q) != k::PATH { return q; }
             q += 1;
         }
@@ -464,6 +469,7 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
                 k::NTO if matches!(self.nt(q), fr::LITERAL | fr::EXPR | fr::EXPR21 | fr::BLOCK) => self.group(q),
                 k::IDENT if self.t(q + 1) == k::EQ => if DEEP { self.const_arg_or_type(q + 2) } else { self.ty(q + 2, false) },
                 k::IDENT if self.t(q + 1) == k::COLON => self.bounds(q + 2),
+                _ if DEEP => self.deep_arg(q),
                 _ => self.ty(q, false),
             };
             // `Box<Trait + Send>` without `dyn`
@@ -495,6 +501,7 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
     /// `plus`: `A + B` is allowed.
     fn ty(&mut self, mut q: u32, plus: bool) -> u32 {
         let t = self.t(q);
+        if DEEP { self.strange_type(q); if t & 63 == k::LIFE { return self.bounds(q); } }
         match t & 63 {
             k::AND | k::ANDAND => { q += 1; if self.t(q) & 63 == k::LIFE { q += 1; } if self.is(q, s::MUT) { q += 1; } self.ty(q, false) }
             k::STAR => { if !self.is(q + 1, s::CONST) && !self.is(q + 1, s::MUT) { fail(q + 1, "expected `mut` or `const` keyword in raw pointer type"); } self.ty(q + 2, false) }
@@ -530,6 +537,7 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
     fn pat1(&mut self, mut q: u32) -> u32 {
         let from = q;
         let t = self.t(q);
+        if DEEP { self.strange_pattern(q); }
         match t & 63 {
             k::KW if t == kw(s::UNDERSCORE) => return q + 1,
             k::AND | k::ANDAND => { q += 1; if self.is(q, s::MUT) { q += 1; } return self.pat1(q); }
