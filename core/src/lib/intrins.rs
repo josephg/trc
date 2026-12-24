@@ -30,7 +30,9 @@ use self::transmute as conv;
 #[rustc_intrinsic] pub const unsafe fn transmute<Src, Dst>(src: Src) -> Dst { MD::into_inner(Same::<Src, Dst> { a: MD::new(src) }.b) }
 #[rustc_intrinsic] pub const unsafe fn transmute_unchecked<Src, Dst>(src: Src) -> Dst { conv(src) }
 #[rustc_intrinsic] pub const fn forget<T>(x: T) { let _ = unsafe { conv::<T, MD<T>>(x) }; }
-#[rustc_intrinsic] pub const fn black_box<T>(dummy: T) -> T { dummy }
+/// What is at `p` may be read and changed here, by nobody knows whom.
+#[rustc_intrinsic] const fn hide(p: *mut u8);
+#[rustc_intrinsic] #[inline] pub const fn black_box<T>(dummy: T) -> T { let mut d = MD::new(dummy); hide(&raw mut d as *mut u8); MD::into_inner(d) }
 trait Varg { const FLOAT: bool; }
 impl<T> Varg for T { default const FLOAT: bool = false; }
 impl Varg for f64 { const FLOAT: bool = true; }

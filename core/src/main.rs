@@ -109,6 +109,16 @@ pub fn core_image(target: &'static target::Target) -> Result<Arc<Image>, String>
     }
     Err("cannot write the image of the library".into())
 }
+/// The message for two libraries that stand on different versions of `name`, at the `extern crate` of one of them if there is one.
+#[cold]
+fn versions(o: &opts::Opts, name: &str, a: &Image, b: &Image) -> String {
+    let both = format!("`{}` and `{}`: compile what depends on it again", a.path, b.path);
+    let users: Vec<&str> = [a, b].iter().map(|m| &m.krate().name[..]).filter(|n| *n != name).collect();
+    let what = match users.first() { Some(n) => format!("found possibly newer version of crate `{name}` which `{n}` depends on, in {both}"), None => format!("multiple candidates for `rlib` dependency `{name}` found: {both}") };
+    let text = std::fs::read_to_string(&o.input).unwrap_or_default();
+    let named = |l: &str| l.trim_start().strip_prefix("extern crate ").is_some_and(|r| { let n = r.split(|c: char| !c.is_alphanumeric() && c != '_').next(); if users.is_empty() { n == Some(name) } else { n.is_some_and(|n| users.contains(&n)) } });
+    match text.lines().position(named) { Some(i) => format!("{what}\n --> {}:{}:1", o.input, i + 1), None => what }
+}
 /// The image that has all crates that this one may use, and their names and ids. If there is none yet, it is made: on that with the most crates, the others are
 /// compiled again, up to their signatures, from the text in the other images. It stays next to the libraries for the next time.
 /// Crates of macros are in none, they come as they are.
@@ -133,7 +143,7 @@ fn stand(o: &opts::Opts) -> Result<(Option<Arc<Image>>, Vec<(String, u64)>, Vec<
         let c = x.krate();
         match at.entry((&c.name, &c.metadata)) {
             Entry::Vacant(e) => { e.insert(all.len()); all.push((x, m)); }
-            Entry::Occupied(e) => { let y = all[*e.get()]; if y.0.krate().id != c.id { return Err(format!("found different versions of crate `{}` in `{}` and `{}`: compile what depends on it again", c.name, y.1.path, m.path)); } }
+            Entry::Occupied(e) => { let y = all[*e.get()]; if y.0.krate().id != c.id { return Err(versions(o, &c.name, y.1, m)); } }
         }
     } }
     let mut cur = l.iter().max_by_key(|m| m.count()).unwrap().clone();
@@ -293,6 +303,14 @@ fn derived_bounds(g: &'static G, from: usize) {
         if let Some(f) = f { (f.b0, f.nb) = (b0, b.len() as u16); }
     }
 }
+/// Is `name` in a `derive_const` of `a`?
+#[cold]
+fn derived_const(g: &G, a: &glob::Adt, name: &str) -> bool {
+    use lex::k;
+    let mut q = a.tok - 1;
+    while q > 1 && !matches!(g.tok(q) & 63, k::RC | k::SEMI | k::EOF) { q -= 1; if g.tok(q) == lex::tok(k::IDENT, lex::s::DERIVE_CONST) { return (q + 2..q + 1 + (g.tok(q + 1) >> 6)).any(|i| g.tok(i) & 63 == k::IDENT && g.name(g.tok(i) >> 6) == name); } }
+    false
+}
 /// What is derived must hold for every field.
 fn derived_fields(g: &'static G, fx: &mut fx::Fx, from: usize) {
     for i in from..g.timpls.len() {
@@ -309,7 +327,10 @@ fn derived_fields(g: &'static G, fx: &mut fx::Fx, from: usize) {
             let up = g.lang[DERIVES[*k].1 as usize];
             fx.demand(up, if g.traits[up as usize].np == 1 { ty } else { g.intern_tuple(&[ty, ty]) }, attr::name_at(g, a));
         }
-        attr::each_field(g, a, false, |f| { let t = fx.nz(g.subst(f.ty, l)); fx.demand(im.tr, if np == 1 { t } else { g.intern_tuple(&[t, t]) }, a.tok - 1); if a.repr & attr::PACKED != 0 && im.tr != g.lang[La::DEFAULT as usize] { fx.demand(COPY, t, a.tok - 1); } });
+        let konst = g.feat(mac::DERIVEC) && !g.in_lib(*g.root) && derived_const(g, a, DERIVES[bit].0);
+        attr::each_field(g, a, false, |f| { let t = fx.nz(g.subst(f.ty, l));
+            if konst && g.adt(t).is_some() && g.select(im.tr, if np == 1 { t } else { g.intern_tuple(&[t, t]) }, 0).is_some_and(|x| x.im as usize <= g.timpls.len() && !g.timpls[x.im as usize - 1].konst) { fail(a.tok - 1, format!("cannot call the non-const `{}` of `{}` in constant functions", DERIVES[bit].0, g.tyname(t))); }
+            fx.demand(im.tr, if np == 1 { t } else { g.intern_tuple(&[t, t]) }, a.tok - 1); if a.repr & attr::PACKED != 0 && im.tr != g.lang[La::DEFAULT as usize] { fx.demand(COPY, t, a.tok - 1); } });
     }
 }
 static DUMP: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var_os("DUMP").is_some());
@@ -865,7 +886,7 @@ fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops
                 for f in batches[i].f0..batches[i].f1 {
                     let x = &g.fns[f as usize];
                     if x.body == 0 || x.np == 0 && !g.is_short(f) || x.opaques != 0 { continue; }
-                    match guard(|| { fx.func(f as usize); fx.publish(); }) { Ok(()) => g.gbodies.set(f as usize, fx.b.keep(g)), Err(mut e) => { if e.tok == 0 { e.tok = g.fns[f as usize].sig; } g.blame(&mut e); errs.lock().unwrap().push(e); fx = fx.anew(); } }
+                    match guard(|| { fx.func(f as usize); fx.publish(); }) { Ok(()) => g.gbodies.set(f as usize, fx.b.keep(g)), Err(mut e) => { if e.tok == 0 { e.tok = fx.lost(f); } g.blame(&mut e); errs.lock().unwrap().push(e); fx = fx.anew(); } }
                     fnpos.set(f as usize, (link::LATE, 0));
                 }
                 ready.fetch_add(1, Release);
@@ -880,7 +901,7 @@ fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops
             (b.worker, b.start, b.r0, b.u0, b.p0) = ((w + g.old.parts.len()) as u32, c.code().n as u32, c.relocs().len() as u32, c.unw().frs.len() as u32, c.sites().count());
             for f in b.f0..b.f1 {
                 if g.fns[f as usize].body == 0 || defs.contains(&f) { continue; }
-                if check { if let Err(mut e) = guard(|| { fx.func(f as usize); fx.publish(); }) { if e.tok == 0 { e.tok = g.fns[f as usize].sig; } g.blame(&mut e); errs.lock().unwrap().push(e); fx = fx.anew(); } continue; }
+                if check { if let Err(mut e) = guard(|| { fx.func(f as usize); fx.publish(); }) { if e.tok == 0 { e.tok = fx.lost(f); } g.blame(&mut e); errs.lock().unwrap().push(e); fx = fx.anew(); } continue; }
                 if g.short != 0 && g.fns[f as usize].np != 0 && g.fns[f as usize].opaques == 0 || g.is_short(f) { continue; }
                 if g.fns[f as usize].opaques != 0 {
                     match own_body(g, f, &mut fx) { Ok(()) => if g.fns[f as usize].np == 0 { fnpos.set(f as usize, (link::LATE, g.instance(f, g.intern_tuple(&[]), 0))); }, Err(mut e) => { g.blame(&mut e); errs.lock().unwrap().push(e); fx = fx.anew(); } }
@@ -888,7 +909,7 @@ fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops
                 }
                 if g.fns[f as usize].np != 0 {
                     // Generic: check once, keep the IR; instances are generated later.
-                    match guard(|| { fx.func(f as usize); fx.publish(); }) { Ok(()) => g.gbodies.set(f as usize, fx.b.keep(g)), Err(mut e) => { if e.tok == 0 { e.tok = g.fns[f as usize].sig; } g.blame(&mut e); errs.lock().unwrap().push(e); fx = fx.anew(); } }
+                    match guard(|| { fx.func(f as usize); fx.publish(); }) { Ok(()) => g.gbodies.set(f as usize, fx.b.keep(g)), Err(mut e) => { if e.tok == 0 { e.tok = fx.lost(f); } g.blame(&mut e); errs.lock().unwrap().push(e); fx = fx.anew(); } }
                     continue;
                 }
                 let r = guard(|| { fx.func(f as usize);
@@ -905,7 +926,7 @@ fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops
                         Err(_) if ceval::ran() && *g.main != u32::MAX && !g.old.making => { inl = None; None }
                         r => r.unwrap_or_else(|e| std::panic::resume_unwind(Box::new(e))),
                     }; if *DUMP { if let Some(k) = &better { k.dump(g, "better"); } } (i as u32, c.func(g, &better.unwrap_or(fx.b.ir()), f == *g.main).0) });
-                match r { Ok(q) => fnpos.set(f as usize, q), Err(mut e) => { if e.tok == 0 { e.tok = g.fns[f as usize].sig; } g.blame(&mut e); errs.lock().unwrap().push(e); fx = fx.anew(); } }
+                match r { Ok(q) => fnpos.set(f as usize, q), Err(mut e) => { if e.tok == 0 { e.tok = fx.lost(f); } g.blame(&mut e); errs.lock().unwrap().push(e); fx = fx.anew(); } }
             }
             (b.end, b.r1, b.u1, b.p1) = (c.code().n as u32, c.relocs().len() as u32, c.unw().frs.len() as u32, c.sites().count());
             done.set(i, b);

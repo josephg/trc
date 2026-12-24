@@ -425,7 +425,7 @@ impl Fx<'_> {
         let (mut vari, mut c) = (false, false);
         if let Lt::FnPtr(l) = self.lk_any(ty) { let m = marks(&self.elems(l)).1; (vari, c) = (m & 4 != 0, m & 1 != 0); if m > 7 && self.g.win_abi(m as usize) { fail(tk, format!("unsupported: a call of an {}fn", abi_text(m))); } if m & 2 != 0 { self.risky("call to unsafe function", tk); } }
         if let Lt::FnDef(f, a) = self.lk_any(ty) { let gv = self.ltl.len() as u32; let l = self.elems(a); self.ltl.extend(l); return self.call(f as usize, base, 0, ND, gv, NONE); }
-        let Some((kind, ps, ret)) = self.callable(ty) else { fail(tk, format!("expected function, found `{}`", self.tn(ty))) };
+        let Some((kind, ps, ret)) = self.callable(ty) else { fail(crate::attr::expr_start(self.g, tk, false), format!("expected function, found `{}`", self.tn(ty))) };
         if over && kind == 2 { e = self.own(e); }
         if self.bk.on { let ptr = matches!(self.lk_any(ty), Lt::FnPtr(_)); self.jot(jot::CALLEE, tk, if ptr { 0 } else { kind as u32 }, ty); }
         let (mut once, mut me) = (false, NOREF);
@@ -966,7 +966,12 @@ impl Fx<'_> {
                     let t = if x.op == op::LOAD { self.box_at(i) } else { NONE };
                     l.push((x, t, self.dr && self.d.boxes.contains(&r))); r = x.a;
                 }
-                LOC => match self.b.insts.iter().rev().find(|x| x.op == op::SET && x.a == ri(r) as u32) { Some(x) => r = x.b, None => return e },
+                LOC => {
+                    // A variable of the closure may get another value, maybe by an assignment further down in a loop. Only what a match keeps has one for good.
+                    if self.vars[self.vbase as usize..].iter().any(|v| matches!(v.v(), Var(l) if l == ri(r) as u32)) { return e; }
+                    let mut sets = self.b.insts.iter().filter(|x| x.op == op::SET && x.a == ri(r) as u32);
+                    match (sets.next(), sets.next()) { (Some(x), None) => r = x.b, _ => return e }
+                }
                 _ => return e,
             }
         };

@@ -61,6 +61,7 @@ impl Fx<'_> {
             intr::CONSTS => { let r = self.raw(op::SIZEOF, 0, t::U8, intr::CONSTS as u32, 0); return Some(E::new(ret, S(r))); }
             intr::LANES | intr::VARIANTS => { let ty = self.sh(self.ltl[gv as usize]); let r = self.raw(op::SIZEOF, 0, ty, fun.intr as u32, 0); return Some(E::new(ret, S(r))); }
             intr::NUMBER => { let ty = self.sh(self.ltl[gv as usize]); let (p, t0) = self.args[base]; self.hz(p, t0); self.args.truncate(base); let r = self.e1(op::DISC, ty, p, 0); return Some(E::new(ret, S(r))); }
+            intr::HIDE => { let (p, t0) = self.args[base]; self.hz(p, t0); self.args.truncate(base); self.raw(op::HIDE, 0, 0, p, 0); self.last_side = self.pos(); return Some(Self::unit()); }
             intr::CHOOSE => return self.choice(ret, base, gv),
             // Two scalars that are one fat pointer.
             intr::PAIR | intr::META => {
