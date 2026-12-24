@@ -24,7 +24,7 @@ while [ ! -e loop.stop ]; do
   want=$(cat loop.want)
   if [ "$want" != "$have" ]; then
     sums >> loop.log; have=$want; exec 8> use/$have; flock -s 8
-    build bin/$have/core derust && build bin/$have/tools/gen minigen && build bin/$have/tools/difftest difftest || { echo "$(date '+%m-%d %H:%M') $have does not build" >> loop.log; have=; sleep 120; continue; }
+    build bin/$have/core derust && build bin/$have/tools/gen minigen && build bin/$have/tools/difftest difftest && bin/$have/core/target/release/derust --make-std x86_64-unknown-linux-gnu wasm32-wasip1 || { echo "$(date '+%m-%d %H:%M') $have does not build" >> loop.log; have=; sleep 120; continue; }
   fi
   j=$(($(idle) * 3 / 4)); [ $j -le 16 ] || j=16
   if [ $j -lt 2 ] || [ $(awk '/^MemAvailable/ { print int($2 / 1048576) }' /proc/meminfo) -lt 16 ] || [ $(df --output=avail -BG . | tail -1 | tr -dc 0-9) -lt 40 ]; then echo "$(date '+%H:%M') $have waits: $j cores" > loop.now; sleep 20; continue; fi

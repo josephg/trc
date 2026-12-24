@@ -259,7 +259,9 @@ fn one(exe: &Path, target: &'static Target, src: &Path, bare: bool, (name, editi
     let o = o.map_err(|e| format!("cannot run `{}`: {e}", exe.display()))?;
     if std::env::var_os("PRE").is_some() { eprint!("{name}: {}", String::from_utf8_lossy(&o.stderr)); }
     if let (true, Some(p)) = (o.status.success(), std::env::var_os("STD_FILES")) { note(p, name, to); }
-    if !o.status.success() { return Err(format!("the real {name} does not compile\n{}", String::from_utf8_lossy(&o.stderr).lines().take(8).collect::<Vec<_>>().join("\n"))); }
+    if !o.status.success() { let said = String::from_utf8_lossy(&o.stderr).lines().take(8).collect::<Vec<_>>().join("\n");
+        // Killed, by a limit of memory for instance.
+        return Err(format!("the real {name} does not compile\n{}", if said.is_empty() { o.status.to_string() } else { said })); }
     Ok(())
 }
 /// For tools/stdpack.py: adds a line for each file that the crate `name` was read from.

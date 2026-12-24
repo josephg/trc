@@ -13,6 +13,8 @@ if [ $arm ]; then
   for s in $sha $tool; do [ -e "$D/bin/$s/tools" ] || git archive --prefix="$s/" "$s" core tools tests | tar x -C "$D/bin"; done
   build() { [ -x "$1/target/release/$2" ] || (cd "$1" && cargo build --release --offline 2>&1 | grep -A9 '^error' || true); [ -x "$1/target/release/$2" ] || { echo "no $2"; exit 1; }; }
   cd "$D"; build bin/$sha/core derust; build bin/$tool/tools/gen minigen; build bin/$tool/tools/difftest difftest
+  # The fuzzers limit the size of files, which is less than that of an image.
+  bin/$sha/core/target/release/derust --make-std aarch64-apple-darwin
   f=(python3 bin/$tool/tools/fuzzall.py --cc bin/$sha/core/target/release/derust --dir . --run $run --commit $sha --native); [ -z "$only" ] || f+=(--only "$only")
   "${f[@]}" -t $((${min:-5} * 60)) -j ${jobs:-4} || true
   ls -dt bin/* | tail -n +4 | xargs rm -rf; "${f[@]}" --report; exit
@@ -29,6 +31,8 @@ f() { python3 bin/$tool/tools/fuzzall.py --cc bin/$sha/core/target/release/derus
 cat > $TMPDIR/$run.sh <<'S'
 build() { [ -x "$1/target/release/$2" ] || (cd "$1"; cargo build --release --offline 2>&1 | grep -A9 '^error' || true); [ -x "$1/target/release/$2" ] || { echo "no $2"; exit 3; }; }
 build bin/$sha/core derust; for x in gen:minigen difftest:difftest; do build bin/$tool/tools/${x%:*} ${x#*:}; done
+# The fuzzers limit the size of files, which is less than that of an image.
+bin/$sha/core/target/release/derust --make-std x86_64-unknown-linux-gnu wasm32-wasip1 || exit 3
 exec systemd-run --user --scope -q -p MemoryMax=10G -p MemorySwapMax=0 -p OOMPolicy=continue python3 bin/$tool/tools/fuzzall.py --cc bin/$sha/core/target/release/derust --dir . --run $run --commit $sha --only "$only" -t $n -j $jobs
 S
 export sha tool run only n jobs; trap 'rm -f $TMPDIR/$run.sh' EXIT
