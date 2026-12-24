@@ -1886,7 +1886,7 @@ impl<'g> Fx<'g> {
             let (k, i) = self.deref_ty(t);
             t = if k != 0 && k <= MUTREF { i } else { let u = self.sh(t); match self.lk(u) { Lt::App(a, s, _) if mods(u) == 0 && self.g.funda(a) && a < self.g.base.adts => self.telem(u, s, 0), _ => return u } };
         };
-        let own = |t: Ty| { let t = peel(t); self.adt_of(t).is_some_and(|a| a >= self.g.base.adts) || matches!(self.lk(t), Lt::Dyn(d, _) if mods(t) == 0 && self.g.shape(d).0 != NONE && self.g.shape(d).0 >= self.g.base.traits) };
+        let own = |t: Ty| { let t = peel(t); self.adt_of(t).is_some_and(|a| a >= self.g.base.adts) || matches!(self.lk(t), Lt::Dyn(d, _, _) if mods(t) == 0 && self.g.shape(d).0 != NONE && self.g.shape(d).0 >= self.g.base.traits) };
         if tr <= CLONE { return own(args); }
         if tr <= FN || self.g.fn_ptr_trait(tr) || self.g.innate(tr).is_some() { return true; } // no other impls can come up: they are `#[fundamental]`
         // `dyn A: Unsize<dyn B>` holds without an impl.
