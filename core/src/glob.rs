@@ -189,8 +189,8 @@ langs! { SYNC "sync" MAYBE_UNINIT "maybe_uninit" UNSAFE_CELL "unsafe_cell" NON_N
   FULL "RangeFull" RANGE "Range" FROM "RangeFrom" TO "RangeTo" INCL "RangeInclusive" TO_INCL "RangeToInclusive" ORDERING "Ordering" OPTION "Option" RESULT "Result" CFROM "From" TEQ "eq" ORD "Ord" HASH "Hash" DEFAULT "Default" DEBUG "Debug" MANUALLY "manually_drop"
   ASYNC_ONCE "async_fn_once" TCOPY "copy" TCLONE "clone" TDROP "drop" TFNONCE "fn_once" TFNMUT "fn_mut" TFN "fn" TSIZED "sized" FNPTR "fn_ptr_trait" UNSIZE "unsize" COERCE "coerce_unsized" DISPATCH "dispatch_from_dyn" LEGACY "legacy_receiver" TRANSMUTE "transmute_trait" STRUCTEQ "structural_peq" BOX "owned_box" BOXDROP "box_drop" PIN "pin" CSTR "CStr"
   POINTEE "pointee_trait" DISCR "discriminant_kind" TUPLE "tuple_trait" DESTRUCT "destruct" DYNMETA "dyn_metadata" TRY "Try" PSIZED "pointee_sized" MSIZED "meta_sized" TRYDYN "try_as_dyn"
-  DISPLAY "Display" LOWER_HEX "LowerHex" UPPER_HEX "UpperHex" OCTAL "Octal" BINARY "Binary" LOWER_EXP "LowerExp" UPPER_EXP "UpperExp" POINTER "Pointer" ARGUMENTS "format_arguments" ARGUMENT "format_argument" FORMATTER "Formatter" FMT_ERROR "format_error" LOCATION "Location" TERMINATION "termination" EXIT_CODE "ExitCode" BEGIN "program_begin" TESTS "tests"
-  UNPIN "unpin" FUTURE "future_trait" INTO_FUTURE "into_future" POLL "Poll" CONTEXT "Context" RALLOC "rust_alloc" RDEALLOC "rust_dealloc" RREALLOC "rust_realloc" RZEROED "rust_alloc_zeroed" UNWSTART "unwind_start" UNWMAIN "unwind_main" UNWPERS "unwind_personality" UNWBEGIN "unwind_begin" UNWSAID "unwind_said" UNWDROP "unwind_drop" GLOBAL "global_alloc_ty" GALLOC "global_alloc" GDEALLOC "global_dealloc" GREALLOC "global_realloc" GZEROED "global_alloc_zeroed" COROUTINE "coroutine" COSTATE "coroutine_state" FUSED "fused_iterator" AITER "async_iterator" VALIST "va_list" }
+  DISPLAY "Display" LOWER_HEX "LowerHex" UPPER_HEX "UpperHex" OCTAL "Octal" BINARY "Binary" LOWER_EXP "LowerExp" UPPER_EXP "UpperExp" POINTER "Pointer" ARGUMENTS "format_arguments" ARGUMENT "format_argument" FORMATTER "Formatter" FMT_ERROR "format_error"
+  UNPIN "unpin" FUTURE "future_trait" INTO_FUTURE "into_future" POLL "Poll" CONTEXT "Context" UNWSTART "unwind_start" UNWMAIN "unwind_main" UNWPERS "unwind_personality" UNWSAID "unwind_said" UNWDROP "unwind_drop" GLOBAL "global_alloc_ty" COROUTINE "coroutine" COSTATE "coroutine_state" FUSED "fused_iterator" AITER "async_iterator" VALIST "va_list" }
 /// Traits that the text of core declares and the compiler knows by number, see `collect::adopt`.
 pub const ADOPTED: [(La, u32); 6] = [(La::TCOPY, COPY), (La::TCLONE, CLONE), (La::TDROP, DROP), (La::TFNONCE, FNONCE), (La::TFNMUT, FNMUT), (La::TFN, FN)];
 /// The place of `Default` in there.
@@ -237,14 +237,15 @@ pub const FRT: u32 = 16; pub const NBF: u32 = FRT + crate::routines::N;
 /// In `Instance::f`: a closure. In `Reloc::target`: a generic instance.
 pub const CLOF: u32 = 1 << 31; pub const RINST: u32 = 1 << 29;
 /// Those that the compiler knows. Others with `#[rustc_intrinsic]` are what their bodies say.
-pub const INTRINSICS: &[&str] = &["size_of", "align_of", "needs_drop", "same_size", "uninit", "drop_in_place", "size_of_val", "align_of_val", "slice_from_raw_parts", "slice_from_raw_parts_mut",
+/// By number, see `intr`.
+pub const INTRINSICS: &[&str] = &["size_of", "align_of", "needs_drop", "", "", "" /* `DROP` */, "size_of_val", "align_of_val", "", "",
     "transmute", "add_with_overflow", "sub_with_overflow", "mul_with_overflow", "rotate_left", "rotate_right", "ctpop", "ctlz", "cttz", "bswap", "bitreverse", "sqrt", "fabs", "floor", "ceil", "trunc", "round_ties_even", "round",
     "atomic_load", "atomic_store", "atomic_xchg", "atomic_xadd", "atomic_and", "atomic_or", "atomic_xor", "atomic_max", "atomic_min", "atomic_umax", "atomic_umin", "atomic_cxchg", "atomic_cxchgweak", "atomic_fence", "atomic_singlethreadfence",
     "wrapping_add", "wrapping_sub", "wrapping_mul", "unchecked_add", "unchecked_sub", "unchecked_mul", "offset", "arith_offset", "read_via_copy", "type_name", "discriminant_value", "overflow_checks", "ub_checks", "variant_count", "hide"];
-pub mod intr { pub const SIZE: u8 = 1; pub const ALIGN: u8 = 2; pub const NEEDS_DROP: u8 = 3; pub const SAME: u8 = 4; pub const UNINIT: u8 = 5; pub const DROP: u8 = 6; pub const SIZE_VAL: u8 = 7; pub const ALIGN_VAL: u8 = 8; pub const SLICE: u8 = 9; pub const SLICE_MUT: u8 = 10;
+pub mod intr { pub const SIZE: u8 = 1; pub const ALIGN: u8 = 2; pub const NEEDS_DROP: u8 = 3; pub const DROP: u8 = 6; pub const SIZE_VAL: u8 = 7; pub const ALIGN_VAL: u8 = 8;
     pub const TRANSMUTE: u8 = 11; pub const ADD: u8 = 12; pub const SUB: u8 = 13; pub const MUL: u8 = 14; pub const ROL: u8 = 15; pub const ROR: u8 = 16; pub const CTPOP: u8 = 17;
     pub const ALOAD: u8 = 29; pub const ASTORE: u8 = 30; pub const AXCHG: u8 = 31; pub const AADD: u8 = 32; pub const AAND: u8 = 33; pub const AMAX: u8 = 36; pub const AUMAX: u8 = 38; pub const AUMIN: u8 = 39; pub const ACAS: u8 = 40; pub const ACASW: u8 = 41; pub const FENCE: u8 = 42; pub const CFENCE: u8 = 43;
-    pub const WADD: u8 = 44; pub const WMUL: u8 = 46; pub const UADD: u8 = 47; pub const UMUL: u8 = 49; pub const OFFSET: u8 = 50; pub const ELEM: u8 = 51; pub const READ: u8 = 52; pub const TYPE_NAME: u8 = 53; pub const DISCR: u8 = 54; pub const OFLOW: u8 = 55; pub const UB: u8 = 56; pub const VARIANTS: u8 = 57; pub const HIDE: u8 = 58; /* `Location::caller`; `panic::locate`, which the linker makes; `panic::stop`: the end */ pub const CALLER: u8 = 245; pub const LOCATE: u8 = 246; pub const STOP: u8 = 247; /* `intrinsics::abort` */ pub const HALT: u8 = 232; pub const PANICF: u8 = 253; /** `unwind_::attempt`, which the linker makes. The number of `NAME`, which no fn has. */ pub const TRY: u8 = 236; pub const BEGIN: u8 = 235; pub const ENDS: u8 = 234;
+    pub const WADD: u8 = 44; pub const WMUL: u8 = 46; pub const UADD: u8 = 47; pub const UMUL: u8 = 49; pub const OFFSET: u8 = 50; pub const ELEM: u8 = 51; pub const READ: u8 = 52; pub const TYPE_NAME: u8 = 53; pub const DISCR: u8 = 54; pub const OFLOW: u8 = 55; pub const UB: u8 = 56; pub const VARIANTS: u8 = 57; pub const HIDE: u8 = 58; /* `Location::caller`; `intrinsics_::locate`, which the linker makes */ pub const CALLER: u8 = 245; pub const LOCATE: u8 = 246; /* `intrinsics::abort` */ pub const HALT: u8 = 232; pub const PANICF: u8 = 253; /** `intrinsics_::attempt`, which the linker makes. The number of `NAME`, which no fn has. */ pub const TRY: u8 = 236;
     /// Only for lib/intrins.rs: is a constant being computed (by `SIZEOF`); the number of a variant.
     pub const THIN: u8 = 227; /* only in `SIZEOF`: see `G::thin_end` */ pub const CONSTS: u8 = 239; pub const NUMBER: u8 = 238; /* what the lanes of a vector are */ pub const LANES: u8 = 233; /* `write_box_via_move`: `import` is the fn with its body */ pub const TWIN: u8 = 237; /* `const_eval_select` */ pub const CHOOSE: u8 = 231; /* `aggregate_raw_ptr` and `ptr_metadata`: of what is known to be two words nothing has to go through memory */ pub const PAIR: u8 = 228; pub const META: u8 = 229; /* `intrinsics_::nowhere`: nothing gets there */ pub const NOWHERE: u8 = 230;
     // `NonNull` and `Unique` of the real core, structs of one word: the word passes on, is read behind a reference, moves by so many elements, is compared.
@@ -320,7 +321,7 @@ pub const GLOB: u8 = 1; pub const TYPE_ONLY: u8 = 2;
 pub const XCRATE: u8 = 4;
 /// `items`: start of its `n` items in `G::assoc`; `id`: of a trait: its place in `G::timpls`.
 #[derive(Clone, Copy)]
-pub struct Impl { pub module: u32, pub gt: u32, pub lt: u32, pub ty_tok: u32, pub for_tok: u32 /* of a trait: token of `for`, else 0 */, pub items: u32, pub n: u32, pub id: u32, pub neg: bool, /** `default impl` */ pub part: bool, pub uns: bool, pub konst: bool, pub inert: bool /* `rustc_drops_only_contents` */ }
+pub struct Impl { pub module: u32, pub gt: u32, pub lt: u32, pub ty_tok: u32, pub for_tok: u32 /* of a trait: token of `for`, else 0 */, pub items: u32, pub n: u32, pub id: u32, pub neg: bool, /** `default impl` */ pub part: bool, pub uns: bool, pub konst: bool }
 
 impl Obj {
     /// A constant without a size is nowhere in the program. As with rustc its address is its alignment; statics have places of their own.
@@ -493,10 +494,10 @@ pub struct G {
     pub bare: Mutex<Vec<u32>>, pub owned: AtomicBool,
     /// Fns with a name for the linker, see `attr::symbol`.
     pub exports: Mutex<Vec<(u32, u32)>>,
-    /// The static that is the `#[global_allocator]`, or 0, known when code is generated; and the fns that call it, in the order of `La::RALLOC` and those behind it, made when needed.
+    /// The static that is the `#[global_allocator]`, or 0, known when code is generated.
     /** Errors that rustc only looks for if there are no others. */ pub lasts: Mutex<Vec<CompileError>>,
     /** Is a struct or enum of this crate too big to have values? */ pub bigs: AtomicBool,
-    pub galloc: std::sync::atomic::AtomicU32, /** The parameter lists of fns with `#[rustc_force_inline]`. */ pub forced: Mutex<Vec<u32>>, /** `#[define_opaque(..)]`: where what is in the brackets begins. */ pub definers: Mutex<Vec<u32>>, /** Is there an `impl Trait` in an alias or an associated type of an impl? */ pub aliased: std::sync::atomic::AtomicBool, /** The bodies that define opaque types, with the thread that reads each now, and which one a thread waits for. */ pub reading: Mutex<(std::collections::HashMap<u32, Option<std::thread::ThreadId>>, std::collections::HashMap<std::thread::ThreadId, u32>)>, /** Which consts and statics define which opaque types. */ pub kdefs: Mutex<Vec<(u32, u32)>>, /** Fns with an alias that they name in `#[define_opaque(..)]`, by its name. */ pub uses: Mutex<Vec<(u32, u32)>>, /** The impls of other crates for opaque types of aliases. */ pub oimpls: Mutex<Vec<u32>>, /** `#[rustc_dump_layout(..)]`: the attribute, the item. */ pub dumps: Mutex<Vec<(u32, u32)>>, /** Where the bodies of naked fns begin. */ pub nakeds: Mutex<Vec<u32>>, /** `#[linkage = "extern_weak"]` of std: where it is. The value of such a static is the address of what has its name, or null. */ pub weaks: Mutex<Vec<u32>>, /** Attributes that `attrform::later` looks at, from the name to the end. */ pub marks: Mutex<Vec<(u32, u32)>>, /** Types with a value of an opaque type in them that a fn defines: laid out after the bodies. */ pub later: Mutex<Vec<Ty>>, pub gallocs: [std::sync::OnceLock<u32>; 4],
+    pub galloc: std::sync::atomic::AtomicU32, /** The parameter lists of fns with `#[rustc_force_inline]`. */ pub forced: Mutex<Vec<u32>>, /** `#[define_opaque(..)]`: where what is in the brackets begins. */ pub definers: Mutex<Vec<u32>>, /** Is there an `impl Trait` in an alias or an associated type of an impl? */ pub aliased: std::sync::atomic::AtomicBool, /** The bodies that define opaque types, with the thread that reads each now, and which one a thread waits for. */ pub reading: Mutex<(std::collections::HashMap<u32, Option<std::thread::ThreadId>>, std::collections::HashMap<std::thread::ThreadId, u32>)>, /** Which consts and statics define which opaque types. */ pub kdefs: Mutex<Vec<(u32, u32)>>, /** Fns with an alias that they name in `#[define_opaque(..)]`, by its name. */ pub uses: Mutex<Vec<(u32, u32)>>, /** The impls of other crates for opaque types of aliases. */ pub oimpls: Mutex<Vec<u32>>, /** `#[rustc_dump_layout(..)]`: the attribute, the item. */ pub dumps: Mutex<Vec<(u32, u32)>>, /** Where the bodies of naked fns begin. */ pub nakeds: Mutex<Vec<u32>>, /** `#[linkage = "extern_weak"]` of std: where it is. The value of such a static is the address of what has its name, or null. */ pub weaks: Mutex<Vec<u32>>, /** Attributes that `attrform::later` looks at, from the name to the end. */ pub marks: Mutex<Vec<(u32, u32)>>, /** Types with a value of an opaque type in them that a fn defines: laid out after the bodies. */ pub later: Mutex<Vec<Ty>>,
     /// Libraries that `#[link]` names, see `link::LIB`, and where.
     pub libs: Mutex<Vec<(u32, String, u64)>>,
     /// Are there static libraries, which may call fns of ours?
@@ -549,7 +550,7 @@ pub struct G {
     pub direct: Phase<u32>,
     /// `Opts::loud`, and the objects with the paths of files for it.
     /// May a panic be caught? Then `ask_unwind` notes the instances of what the linker needs for that: `La::UNWSTART` and those behind it.
-    pub unwind: bool, /** Could it be, on this target? */ pub unwinds: bool, /** `Opts::aborts`. */ pub aborts: bool, pub uws: [AtomicU32; 5],
+    pub unwind: bool, /** Could it be, on this target? */ pub unwinds: bool, /** `Opts::aborts`. */ pub aborts: bool, pub uws: [AtomicU32; 4],
     /// The program has a table with the names of its fns, see `symbols.rs`.
     pub symbols: bool, /** And one with its lines, see `lines.rs`. */ pub lines: bool,
     pub loud: bool, /** Is the library made with the optimisations of `-O`? */ pub libopt: bool, /** `-C borrowck`, see `fx::borrowck` */ pub bck: u8, /** `-C debug-assertions`, for `ub_checks()` and `ubchk.rs`. */ pub ub: bool, /** The routines of the runtime are made, which may have no objects. */ pub rt: bool, /** The instance of `routines::REPORT`, if any code may need it. */ pub report: AtomicU32, pub paths: Mutex<HashMap<u64, u32>>, /** See `places::record`. */ pub recs: Mutex<HashMap<(u32, u32, u32), u32>>,
@@ -912,8 +913,8 @@ impl G {
             Tk::Slice(e) => self.intern(Tk::Slice(self.subst(e, args))),
             Tk::Ptr(e) => self.intern(Tk::Ptr(self.subst(e, args))),
             Tk::FnDef(f, e) => self.intern(Tk::FnDef(f, self.subst(e, args))),
-            Tk::FnPtr(e, m) => self.intern(Tk::FnPtr(self.subst(e, args), m)),
-            Tk::Dyn(d, e, m) => self.intern(Tk::Dyn(d, self.subst(e, args), m)),
+            Tk::FnPtr(o, m) => { let e = self.subst(o, args); self.intern(Tk::FnPtr(e, if m == 0 { 0 } else { self.mark_with(m, o, e, NONE) })) }
+            Tk::Dyn(d, o, m) => { let e = self.subst(o, args); self.intern(Tk::Dyn(d, e, if m == 0 { 0 } else { self.mark_with(m, o, e, d) })) }
             Tk::Closure(c, e) => self.intern(Tk::Closure(c, self.subst(e, args))),
             Tk::Tuple(a, n) => self.intern_tuple(&Few::new(a, n, |i| self.subst(self.tylist[i as usize], args))),
             Tk::App(d, a, n) => self.intern_app(d, &Few::new(a, n, |i| self.subst(self.tylist[i as usize], args))),
@@ -1207,7 +1208,6 @@ impl G {
             intr::THIN => self.thin_end(t).is_some() as i64,
             intr::ISDYN => (mods(t) == 0 && self.tail(t) == DYN_TAIL) as i64,
             intr::NEEDS_DROP => (if *self.dr { self.needs_drop(t) } else { self.has_glue(t) }) as i64,
-            intr::SAME => { let l = self.tuple_of(t); if self.layout(l[0]).size != self.layout(l[1]).size { fail(0, self.unlike(l[0], l[1])); } 0 }
             _ => if mods(t) == 0 && matches!(self.tys[t as usize], Tk::Array(..)) { self.big_size(t) as i64 } else { self.layout(t).size as i64 },
         }
     }
@@ -2736,19 +2736,16 @@ impl G {
     #[cold]
     pub fn slotted(&self, f: u32) -> bool { let x = &self.fns[f as usize]; !crate::inside() && self.target.arch == crate::target::Arch::X64 && x.cabi && x.import & attr::OWN != 0 && x.import & !attr::OWN >= self.base.fns }
     /// See `short`.
-    pub fn is_short(&self, f: u32) -> bool { let x = &self.fns[f as usize]; self.short != 0 && x.body != 0 && x.np == 0 && x.opaques == 0 && !x.cabi && f >= self.base.fns && f < *self.dfn0 && f != *self.main && x.inl & (crate::inline::NEVER | crate::inline::OUT) == 0 && self.tok(x.body) >> 6 <= if x.inl != 0 { 8 * crate::inline::HINTED as u32 } else { self.short } && !(self.pw == 4 && self.modules[x.module as usize].parent == *self.files.rt) }
+    pub fn is_short(&self, f: u32) -> bool { let x = &self.fns[f as usize]; self.short != 0 && x.body != 0 && x.np == 0 && x.opaques == 0 && !x.cabi && f >= self.base.fns && f < *self.dfn0 && f != *self.main && x.inl & (crate::inline::NEVER | crate::inline::OUT) == 0 && self.tok(x.body) >> 6 <= if x.inl != 0 { 8 * crate::inline::HINTED as u32 } else { self.short } }
     /// Is the body of such a fn only in place of what the linker puts there?
-    pub fn of_linker(&self, intr: u8) -> bool { matches!(intr, intr::LOCATE | intr::TRY | intr::BEGIN | intr::ENDS) }
+    pub fn of_linker(&self, intr: u8) -> bool { matches!(intr, intr::LOCATE | intr::TRY) }
     #[cold]
     fn dep_fn(&self, f: u32) -> u32 {
         let x = &self.fns[f as usize];
         // A new one has to go into `of_linker` too.
         if x.intr == intr::LOCATE { return crate::cg::RPANIC | 1; }
         if x.intr == intr::TRY && self.unwinds { if self.unwind { self.ask_unwind(); } return crate::cg::RPANIC | 2; }
-        if x.intr == intr::BEGIN && self.unwinds { return crate::cg::RPANIC | 3; }
-        if x.intr == intr::ENDS && self.unwinds { self.ask_unwind(); return crate::cg::RPANIC | 4; }
         let f = if x.body == 0 && x.import & attr::OWN != 0 { if x.cabi && f >= self.base.fns && self.target.arch == crate::target::Arch::Wasm32 { crate::wasm::same_types(self, f, x.import & !attr::OWN); } x.import & !attr::OWN } else { f };
-        let f = if self.galloc.load(Relaxed) != 0 { self.to_galloc(f) } else { f };
         if f >= self.base.fns && f < *self.dfn0 && !self.is_short(f) || self.fns[f as usize].body == 0 { f } else { RINST | self.instance(f, t::UNIT, 0) }
     }
     /// There is something to do on the way of a panic.
@@ -2757,10 +2754,8 @@ impl G {
         if self.uws[2].load(Relaxed) != NONE { return; }
         for i in 0..self.uws.len() { let f = self.lang[La::UNWSTART as usize + i]; if f != 0 { self.uws[i].store(self.instance(f, t::UNIT, 0), Relaxed); } }
     }
-    /// Does the program stand on the real core? Then its panics go to `panic_impl`, and lib/intrins.rs has the parts.
-    pub fn real_core(&self) -> bool { self.lang[La::UNWSAID as usize] != 0 && self.lang[La::UNWBEGIN as usize] == 0 }
-    /// Does the program begin with `__program_begin` of our own std?
-    pub fn has_begin(&self) -> bool { self.target.is_unix() && self.lang[La::BEGIN as usize] != 0 && !self.feat(crate::mac::NOSTD) && self.real_std("rt", "lang_start", 1).is_none() }
+    /// Is there a core? Then panics go to its `panic_impl`, and lib/intrins.rs has the parts.
+    pub fn has_core(&self) -> bool { self.lang[La::UNWSAID as usize] != 0 }
     /// `name` of module `m` of the real std, if the program stands on that.
     #[cold]
     pub fn real_std(&self, m: &str, name: &str, ns: usize) -> Option<Def> {
@@ -2779,13 +2774,6 @@ impl G {
         if dk(t) != d::TRAIT { return None; }
         let (n, tr) = (self.syms.find(["alloc", "dealloc", "realloc", "alloc_zeroed"][k as usize])?, &self.traits[di(t)]);
         Some((di(t) as u32, (tr.f0..tr.f0 + tr.nf).find(|&f| self.fns[f as usize].name == n)?))
-    }
-    /// With a global allocator: what stands for `f` if that is one of the fns that `Global` calls.
-    #[cold]
-    pub fn to_galloc(&self, f: u32) -> u32 {
-        // The real core has none of them: see `attr::connect`.
-        let Some(i) = (0..4).find(|i| f != 0 && self.lang[La::RALLOC as usize + i] == f) else { return f };
-        *self.gallocs[i].get_or_init(|| self.fns.extend(&[Func { import: 4, igt: self.lang[La::GALLOC as usize + i], ..self.fns[f as usize] }]))
     }
     pub fn str_obj(&self, sym: u32) -> (u32, u32) {
         let mut m = self.strs.lock().unwrap();

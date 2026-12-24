@@ -98,9 +98,10 @@ impl Fx<'_> {
     }
     /// Fails if `t` is a closure of this body that is not `tr` because of what it does with its captures: where rustc says so.
     #[cold]
-    pub(super) fn wrong_kind(&self, tr: u32, t: Ty, tk: u32) {
+    pub(super) fn wrong_kind(&self, mut tr: u32, t: Ty, tk: u32) {
         let mut t = self.sh(t);
-        while mods(t) != 0 { t = self.sh(self.der(t).1); }
+        // Behind a `&`, it has to be `Fn` for any of them.
+        while mods(t) != 0 { let (kind, inner) = self.der(t); if kind == REF { tr = FN; } t = self.sh(inner); }
         if t & LOCAL != 0 || self.pclos.is_empty() || !matches!(self.g.tys[t as usize], Tk::Closure(..)) { return; }
         let c = self.clo_of(t);
         if c.kind == CORO || c.kind as u32 > tr - FNONCE { return; }
@@ -177,13 +178,7 @@ impl Fx<'_> {
     #[cold]
     pub(super) fn method_value(&mut self, ty: Ty, name: u32, tk: u32) -> E {
         let ty = self.sh(ty);
-        let (ps, ret) = match name {
-            s::WNEG => (vec![ty], ty),
-            s::LEN => (vec![self.ptr_to(ty, REF)], t::USIZE),
-            s::AS_BYTES => (vec![t::STR | REF << 24], self.intern(Tk::Slice(t::U8)) | REF << 24),
-            s::IS_NULL => (vec![ty], t::BOOL),
-            _ => (vec![ty, ty], ty),
-        };
+        let (ps, ret) = (vec![ty; if name == s::WNEG { 1 } else { 2 }], ty);
         if self.t() & 63 == k::LP {
             // Called at once.
             let mut l = [E::new(ty, Unit); 2];
@@ -201,23 +196,22 @@ impl Fx<'_> {
             if self.t() == k::HASH { self.elem(); }
             if !self.eat(k::RP) { self.call_err(format!("this function takes {} arguments", ps.len())); }
             self.nostruct = ns;
-            return self.calc(name, ty, ret, l[0], l[1]);
+            return self.calc(name, ty, l[0], l[1]);
         }
-        self.closure_with(tk, false, &ps, ret, ND, |s, v| { let a = s.rv(E::new(ps[0], v[0])); let b = if ps.len() == 2 { s.rv(E::new(ty, v[1])) } else { a }; s.calc(name, ty, ret, a, b) })
+        self.closure_with(tk, false, &ps, ret, ND, |s, v| { let a = s.rv(E::new(ps[0], v[0])); let b = if ps.len() == 2 { s.rv(E::new(ty, v[1])) } else { a }; s.calc(name, ty, a, b) })
     }
     /// What the builtin method `name` of `ty` says of values.
     #[cold]
-    fn calc(&mut self, name: u32, ty: Ty, ret: Ty, a: E, b: E) -> E {
-        match (name, a.v()) {
-            (s::LEN | s::AS_BYTES, F(p, n)) => E::new(ret, if name == s::LEN { S(n) } else { F(p, n) }),
+    fn calc(&mut self, name: u32, ty: Ty, a: E, b: E) -> E {
+        match a.v() {
             _ if is_wide(ty) => {
                 let a = self.wread(a);
                 if name == s::WNEG { self.wneg(a, true) } else { self.warith(match name { s::WADD => op::WADD, s::WSUB => op::WSUB, _ => op::WMUL }, a, b) }
             }
-            (_, S(a)) => {
+            S(a) => {
                 let z = self.imm(0);
-                let b = if matches!(name, s::WADD | s::WSUB | s::WMUL) { self.s(b) } else { z };
-                E::new(ret, S(match name { s::WNEG => self.bin(op::WSUB, ty, z, a), s::IS_NULL => self.bin(op::EQ, t::USIZE, a, z), s::WADD => self.bin(op::WADD, ty, a, b), s::WSUB => self.bin(op::WSUB, ty, a, b), _ => self.bin(op::WMUL, ty, a, b) }))
+                let b = if name == s::WNEG { z } else { self.s(b) };
+                E::new(ty, S(match name { s::WNEG => self.bin(op::WSUB, ty, z, a), s::WADD => self.bin(op::WADD, ty, a, b), s::WSUB => self.bin(op::WSUB, ty, a, b), _ => self.bin(op::WMUL, ty, a, b) }))
             }
             _ => unreachable!(),
         }
@@ -237,20 +231,8 @@ impl Fx<'_> {
         for (i, &t) in ptys.iter().enumerate() { let (_, p, off) = self.fplace(ty, ds.p, ds.off, fields + i as u32); self.put(Dst { p, off }, E::new(t, pls[i])); }
         self.ret_(E::new(ty, r));
     }
-    /// The body of one of the fns that `Global` calls: `f` of the library with the allocator of the program before the parameters.
-    pub(super) fn galloc_body(&mut self, f: u32, ptys: &[Ty], pls: &[V]) {
-        let e = self.const_place(self.g.galloc.load(std::sync::atomic::Ordering::Relaxed) as usize);
-        let (base, gv) = (self.args.len(), self.ltl.len() as u32);
-        self.ltl.push(e.ty());
-        let (v, ty) = (self.addr_of(e), self.ptr_to(e.ty(), REF));
-        self.push_arg(E::new(ty, v));
-        for (t, v) in ptys.iter().zip(pls) { self.push_val(E::new(*t, *v)); }
-        self.uns = true;
-        let e = self.call_end(f as usize, base, ND, gv, NONE);
-        self.ret_(e);
-    }
-    /// The same with the real alloc: `__rust_alloc`, `.._dealloc`, `.._realloc` or `.._alloc_zeroed`, which take the alignment as an `Alignment` and the memory as a `NonNull<u8>`.
-    pub(super) fn galloc_real(&mut self, k: u32, ptys: &[Ty], pls: &[V]) {
+    /// The body of one of the fns that alloc declares: `__rust_alloc`, `.._dealloc`, `.._realloc` or `.._alloc_zeroed`, which take the alignment as an `Alignment` and the memory as a `NonNull<u8>`.
+    pub(super) fn galloc_body(&mut self, k: u32, ptys: &[Ty], pls: &[V]) {
         let g = self.g;
         let own = g.galloc.load(std::sync::atomic::Ordering::Relaxed);
         if own == 0 {
@@ -294,11 +276,9 @@ impl Fx<'_> {
         let mut mark = 0;
         let (_, p, r) = self.callable(e.ty()).unwrap();
         let mut l = self.elems(p); l.push(r);
-        if let Lt::FnDef(fi, args) = self.lk_any(e.ty()) {
+        if let Lt::FnDef(fi, _) = self.lk_any(e.ty()) {
             if told {
-                let odd;
-                (mark, odd) = self.sig_mark(fi);
-                if !odd.is_empty() { let a = self.elems(args); let gv = self.ltl.len() as u32; self.ltl.extend(a); let r = l.len() - 1; for (i, t) in odd { l[r.min(i as usize)] = self.inst(t, gv); } }
+                mark = self.sig_mark(fi);
             }
             let f = &self.g.fns[fi as usize];
             if f.intr != 0 && self.g.in_core(f.module) && !self.g.in_core(self.module) && (f.module == *self.g.intrm || f.intr == intr::TRANSMUTE) { self.err(format!("cannot make a fn pointer of the intrinsic `{}`", self.g.name(f.name))); }
@@ -432,7 +412,7 @@ impl Fx<'_> {
         let mut ty = self.sh(e.ty());
         // What leads to something that can be called.
         let mut over = false;
-        while mods(ty) == 0 && self.adt_of(ty).is_some() {
+        while mods(ty) == 0 && (self.adt_of(ty).is_some() || self.is_param(ty)) {
             if self.callable(ty).is_some() { break; }
             let Some(x) = self.over_deref(e) else { break };
             e = self.autoderef(x); ty = self.sh(e.ty()); over = true;

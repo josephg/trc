@@ -202,13 +202,13 @@ impl Gen for Wasm {
                 op::DROP => self.drop_value(g, b, i),
                 op::HIDE => self.drop1(b, ins.a),
                 op::DSET => { let l = if ins.b == 0 { std::slice::from_ref(&ins.a) } else { &b.extra[ins.a as usize..(ins.a + ins.b) as usize] }; for &l in l { let h = self.home[l as usize]; if h != i32::MAX { self.i32(ins.x as i32); self.set(h as u32); } } }
-                op::CHKEQ | op::CHKNE => { let k = g.layout(res(g, b.ltres, ins.ty)).kind; self.check(g, b, k, if ins.op == op::CHKEQ { op::NE } else { op::EQ }, ins); }
+                op::CHKNE => { let k = g.layout(res(g, b.ltres, ins.ty)).kind; self.check(g, b, k, op::EQ, ins); }
                 op::CHKIDX | op::CHKLE => { self.check(g, b, 10, if ins.op == op::CHKIDX { op::GE } else { op::GT }, ins); }
                 op::NOP | op::INITP | op::MOVEP | op::VARP | op::RET2 => {}
                 // Evaluated even if nobody uses it: that may fail.
                 op::ACONST | op::ACADDR if ins.uses == 0 => { let v = crate::ceval::inst(g, ins.a, res(g, b.ltres, ins.b)); if g.kinsts[v as usize].over { self.i32(1); self.trap(g, b); } }
                 _ => {
-                    if ins.uses == 0 && matches!(ins.op, op::LOAD | op::PADD | op::FIELD | op::ELEM | op::CAST | op::FCONST | op::ISVAR | op::DISC | op::PICK | op::UN | op::ROR | op::BITS | op::WMUL..=op::GE | op::AND..=op::OR | op::NOT | op::SIZEOF | op::FNADDR) && !(ins.op == op::SIZEOF && ins.a == intr::SAME as u32) { if !matches!(ins.op, op::SIZEOF | op::FNADDR | op::FCONST) { self.drop1(b, ins.a); } if matches!(ins.op, op::ELEM | op::ROR | op::WMUL..=op::GE | op::AND..=op::OR) { self.drop1(b, ins.b); } }
+                    if ins.uses == 0 && matches!(ins.op, op::LOAD | op::PADD | op::FIELD | op::ELEM | op::CAST | op::FCONST | op::ISVAR | op::DISC | op::PICK | op::UN | op::ROR | op::BITS | op::WMUL..=op::GE | op::AND..=op::OR | op::NOT | op::SIZEOF | op::FNADDR) { if !matches!(ins.op, op::SIZEOF | op::FNADDR | op::FCONST) { self.drop1(b, ins.a); } if matches!(ins.op, op::ELEM | op::ROR | op::WMUL..=op::GE | op::AND..=op::OR) { self.drop1(b, ins.b); } }
                     else if ins.x != FUSED { self.value(g, b, i); }
                 }
             }
@@ -358,7 +358,7 @@ impl Wasm {
         if x.is_none() && place == NONE { self.bl(FAIL); return self.op(0); }
         if place != NONE { self.get(place); } else { self.op(0x41); self.rel(ROBJ | o, 5); }
         let ins = b.insts[self.cur as usize];
-        let k = if matches!(ins.op, op::CHKEQ | op::CHKNE) { self.k(g, b, ins.ty) } else { g.pk };
+        let k = if ins.op == op::CHKNE { self.k(g, b, ins.ty) } else { g.pk };
         for i in 0..2 { match x { None => self.cons(I64, 0), Some(x) if x[i].0 == NONE => self.cons(I64, x[i].1), Some(x) => { self.get(x[i].0); if wt(k) == I32 { self.op(if k & 4 != 0 { EXT_S } else { EXT_U }); } } } }
         self.bl(REPORT); self.op(0);
     }
@@ -1091,9 +1091,10 @@ impl Wasm {
     /// See `Cg::open`.
     #[allow(clippy::too_many_arguments)]
     fn rest(&mut self, g: &G, b: &Ir, st: &[(u32, u32)], q: usize, t: Ty, at: At, al: u8) {
-        let (path, own) = st[q];
+        let own = st[q].1;
         if !g.needs_drop(t) { return; }
-        if !st[q + 1..].iter().any(|x| b.paths[x.0 as usize].par == path) { if own != ST_DEAD { self.drop_at(g, t, own, at, al); } return; }
+        let kids = b.parts_of(st, q);
+        if kids.is_empty() { if own != ST_DEAD { self.drop_at(g, t, own, at, al); } return; }
         if g.is_box(t) {
             if own == ST_DEAD { return; }
             let l = self.local(I32);
@@ -1108,7 +1109,7 @@ impl Wasm {
             return;
         }
         let al = al.min(g.packed_to(t));
-        let kid = |i: u32| (q + 1..st.len()).find(|&k| { let p = b.paths[st[k].0 as usize]; p.par == path && p.fld == i });
+        let kid = |i: u32| kids.binary_search_by_key(&i, |x| x.0).ok().map(|k| kids[k].1);
         for f in g.open_fields(t, |i| kid(i).is_some()).chunk_by(|x, y| x.0 == y.0) {
             if own == ST_DEAD && f.iter().all(|x| kid(x.1).is_none()) { continue; }
             self.if_variant(g, t, f[0].0, at);

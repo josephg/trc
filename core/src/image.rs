@@ -36,7 +36,7 @@ impl Crate {
 struct Sec { region: u32, _pad: u32, at: u64, off: u64, len: u64 }
 #[derive(Clone, Copy)]
 #[repr(C)]
-struct Head { magic: u64, compiler: u64, target: u64, size: u64, /* of the images behind it in the file, see `bundle` */ tail: u64, /* of all behind the head */ sum: u64, /* where `Info` and the list of sections are */ info: (u64, u64), secs: (u64, u64), symtab: (u64, u64), keys: (u64, u64), names: (u64, u64), types: (u64, u64), parts: [u64; 16], /* see pre.rs: its parts, then the tables of instances and of values of constants with parameters */ pre: [(u64, u64); 26], iparts: [u64; 16], /* `G::report` */ report: u64, /* `G::uws` */ uws: [u64; 5], patches: (u64, u64), /* number in the row */ nth: u64, /* that of the last one, up to this, which is whole: its sections, names and types are also those of all below it */ whole: u64, /* numbers of modules, traits and types */ bound: [u64; 3], /* the first symbol of `keys` */ key0: u64, nsym: u64, text: u64, toks: u64, mactext: u64, xnext: u64, /* `Syms::raws` */ raws: u64, flags: u64, /* of the head up to here */ hsum: u64, mtime: u64 }
+struct Head { magic: u64, compiler: u64, target: u64, size: u64, /* of the images behind it in the file, see `bundle` */ tail: u64, /* of all behind the head */ sum: u64, /* where `Info` and the list of sections are */ info: (u64, u64), secs: (u64, u64), symtab: (u64, u64), keys: (u64, u64), names: (u64, u64), types: (u64, u64), parts: [u64; 16], /* see pre.rs: its parts, then the tables of instances and of values of constants with parameters */ pre: [(u64, u64); 26], iparts: [u64; 16], /* `G::report` */ report: u64, /* `G::uws` */ uws: [u64; 4], patches: (u64, u64), /* number in the row */ nth: u64, /* that of the last one, up to this, which is whole: its sections, names and types are also those of all below it */ whole: u64, /* numbers of modules, traits and types */ bound: [u64; 3], /* the first symbol of `keys` */ key0: u64, nsym: u64, text: u64, toks: u64, mactext: u64, xnext: u64, /* `Syms::raws` */ raws: u64, flags: u64, /* of the head up to here */ hsum: u64, mtime: u64 }
 const HEAD_LEN: usize = std::mem::size_of::<Head>();
 /// Of the crate alone, but for `lang`.
 struct Info { /* path, or nothing for our core, and `Head::sum` */ below: Option<(String, u64)>, krate: Crate, /* see `load::Lib` */ files: crate::load::Lib, log: &'static [(u32, u32)], /* see `Shared::made`, two for each */ made: &'static [(u32, u32)], exports: &'static [(u32, u32)], early: &'static [(u32, u32)], /* `Shared::renamed` */ renamed: &'static [(u32, u32)], /* our core and how many modules it has, its prelude, `G::lang` */ lang: Vec<u32>, ctors: &'static [(u32, u32)], /* `G::kdefs` */ kdefs: &'static [(u32, u32)], /* `G::oimpls` of this crate, with 0 */ oimpls: &'static [(u32, u32)], /* `Old::leads` */ leads: &'static [(u32, u32)], /* `Old::decls` and `named` */ decls: &'static [(u32, u32)], named: &'static [(u32, u32)] }
@@ -109,7 +109,7 @@ impl Info {
 }
 
 /// An image that is open.
-pub struct Image { pub path: String, /** Not of those that are bundled, whose tables another one has. */ file: Option<std::fs::File>, at: u64, map: &'static [u8], head: Head, info: Info, below: Option<Arc<Image>>, /** Where the sections with its text are: the file and `Head::secs`, of itself or of the one it is bundled with. */ texts: (&'static [u8], (u64, u64)) }
+pub struct Image { pub path: String, /** Not of those that are bundled, whose tables another one has. */ file: Option<std::fs::File>, map: &'static [u8], head: Head, info: Info, below: Option<Arc<Image>>, /** Where the sections with its text are: the file and `Head::secs`, of itself or of the one it is bundled with. */ texts: (&'static [u8], (u64, u64)) }
 /// The symbols of an image: the first number, their keys, and a table (see `symbol`).
 pub type OldSyms = (u32, &'static [u64], &'static [u64]);
 /// Where the crate to be compiled may put its text and tokens.
@@ -295,7 +295,7 @@ pub fn save(g: &G, base: Option<&Arc<Image>>, threads: usize, exact: bool) -> &'
         let mut early: Vec<_> = g.firsts.lock().unwrap().iter().filter(|x| x.0 >= g.base.consts).copied().collect();
         early.sort_unstable();
         let place = |p: &str| if crate::inside() { std::path::Path::new(p).file_name().unwrap().to_string_lossy().into_owned() } else { p.to_string() }; // those of the library lie together
-        Info { below: base.map(|b| (if b.is_core() && !crate::inside() { String::new() } else { place(&b.path) }, b.head.sum)), krate: Crate { libs: crate::link::own_libs(g), feats: g.mac.feats.load(std::sync::atomic::Ordering::Relaxed), limit: g.mac.limit.load(std::sync::atomic::Ordering::Relaxed), named: g.mac.named.lock().unwrap().iter().map(|n| g.name(*n)).collect::<Vec<_>>().join("\n").leak(), ..g.crates.last().unwrap().clone() }, files: crate::load::Lib { paths: paths.leak().as_bytes(), files: files.into_iter().map(|f| f.1).collect::<Vec<_>>().leak(), cuts: cuts.leak() }, made: g.mac.made.iter().filter(|x| x.0 >= if x.0 < X0 { g.base.tok } else { g.base.xtok }).flat_map(|x| [(x.0, x.1), (x.2, 0)]).collect::<Vec<_>>().leak(), log: g.mac.log.iter().filter(|x| x.0 >= if x.0 < X0 { g.base.tok } else { g.base.xtok }).copied().collect::<Vec<_>>().leak(), exports: g.exports.lock().unwrap()[base.map_or(vec![], |b| b.row()).iter().map(|m| m.info.exports.len()).sum()..].to_vec().leak(), early: early.leak(), renamed: g.mac.renamed.iter().filter(|x| x.1 == *g.root).copied().collect::<Vec<_>>().leak(), ctors: ctors.leak(), leads: g.old.leads.clone().leak(), kdefs: g.kdefs.lock().unwrap().iter().filter(|x| x.0 >= g.base.consts).copied().collect::<Vec<_>>().leak(), oimpls: opaque_impls(g).leak(), decls: if whole { g.old.found.lock().unwrap()[0].clone().leak() } else { &[] }, named: if whole { g.old.found.lock().unwrap()[1].clone().leak() } else { &[] }, lang: [g.core.0, if g.core.0 == *g.root { g.modules.len() as u32 - g.core.0 } else { g.core.1 }, *g.prel].into_iter().chain(*g.lang).collect() }
+        Info { below: base.map(|b| (place(&b.path), b.head.sum)), krate: Crate { libs: crate::link::own_libs(g), feats: g.mac.feats.load(std::sync::atomic::Ordering::Relaxed), limit: g.mac.limit.load(std::sync::atomic::Ordering::Relaxed), named: g.mac.named.lock().unwrap().iter().map(|n| g.name(*n)).collect::<Vec<_>>().join("\n").leak(), ..g.crates.last().unwrap().clone() }, files: crate::load::Lib { paths: paths.leak().as_bytes(), files: files.into_iter().map(|f| f.1).collect::<Vec<_>>().leak(), cuts: cuts.leak() }, made: g.mac.made.iter().filter(|x| x.0 >= if x.0 < X0 { g.base.tok } else { g.base.xtok }).flat_map(|x| [(x.0, x.1), (x.2, 0)]).collect::<Vec<_>>().leak(), log: g.mac.log.iter().filter(|x| x.0 >= if x.0 < X0 { g.base.tok } else { g.base.xtok }).copied().collect::<Vec<_>>().leak(), exports: g.exports.lock().unwrap()[base.map_or(vec![], |b| b.row()).iter().map(|m| m.info.exports.len()).sum()..].to_vec().leak(), early: early.leak(), renamed: g.mac.renamed.iter().filter(|x| x.1 == *g.root).copied().collect::<Vec<_>>().leak(), ctors: ctors.leak(), leads: g.old.leads.clone().leak(), kdefs: g.kdefs.lock().unwrap().iter().filter(|x| x.0 >= g.base.consts).copied().collect::<Vec<_>>().leak(), oimpls: opaque_impls(g).leak(), decls: if whole { g.old.found.lock().unwrap()[0].clone().leak() } else { &[] }, named: if whole { g.old.found.lock().unwrap()[1].clone().leak() } else { &[] }, lang: [g.core.0, if g.core.0 == *g.root { g.modules.len() as u32 - g.core.0 } else { g.core.1 }, *g.prel].into_iter().chain(*g.lang).collect() }
     };
     // Regions: what, where in it, content.
     let mut l: Vec<(u32, usize, &[u8])> = tables(g, nsym).into_iter().enumerate().map(|(i, t)| (i as u32, 0, unsafe { std::slice::from_raw_parts(t.0 as *const u8, t.1) })).collect();
@@ -448,45 +448,39 @@ pub static LOST: Mutex<Vec<String>> = Mutex::new(vec![]);
 /// The image that the one at `path` stands on: where it was, next to that one, or in one of `DIRS`. Another with the same path is not it, even if made from the same text.
 fn below(path: &str, (at, sum): &(String, u64), target: &'static Target) -> Option<Arc<Image>> {
     if let Some(m) = OPEN.lock().unwrap().iter().find(|m| m.0 == *sum) { return Some(m.1.clone()); }
-    if at.is_empty() { return crate::core_image(target).ok().filter(|m| m.head.sum == *sum); }
     let name = std::path::Path::new(at).file_name()?;
     let dirs: Vec<std::path::PathBuf> = std::iter::once(std::path::Path::new(path).parent()?.to_path_buf()).chain(DIRS.lock().unwrap().iter().map(|d| d.into())).collect();
     let m = std::iter::once(at.into()).chain(dirs.into_iter().map(|d| d.join(name))).find_map(|p| open(p.to_str()?, target).ok().filter(|m| m.head.sum == *sum));
     if m.is_none() { LOST.lock().unwrap().push(at.clone()); }
     m
 }
-/// `FILE@OFFSET`: an image within a file.
-fn place(p: &str) -> (&str, u64) { p.rsplit_once('@').and_then(|(a, b)| Some((a, b.parse().ok()?))).unwrap_or((p, 0)) }
 /// Opens an image. Damage is found here: what comes later believes all it reads.
 pub fn open(path: &str, target: &'static Target) -> Result<Arc<Image>, String> {
     let bad = |m: &str| format!("cannot use `{path}`: {m}");
     let io = |e: std::io::Error| format!("cannot read `{path}`: {e}");
-    let (file, at) = place(path);
-    let file = std::fs::File::open(file).map_err(io)?;
+    let file = std::fs::File::open(path).map_err(io)?;
     let md = file.metadata().map_err(io)?;
     if !md.is_file() { return Err(bad("not a regular file")); }
-    let whole = path.len() == place(path).0.len();
     let mut h: Head = unsafe { std::mem::zeroed() };
-    let left = md.len().saturating_sub(at);
-    if left < ALIGN as u64 || at % ALIGN as u64 != 0 { return Err(bad("it is not a library made by derust")); }
-    { use std::os::unix::fs::FileExt; file.read_exact_at(unsafe { std::slice::from_raw_parts_mut(&raw mut h as *mut u8, HEAD_LEN) }, at).map_err(io)?; }
+    let left = md.len();
+    if left < ALIGN as u64 { return Err(bad("it is not a library made by derust")); }
+    { use std::os::unix::fs::FileExt; file.read_exact_at(unsafe { std::slice::from_raw_parts_mut(&raw mut h as *mut u8, HEAD_LEN) }, 0).map_err(io)?; }
     if h.magic != MAGIC { return Err(bad("it is not a library made by derust")); }
     if h.compiler != ID { return Err(bad("it was made by another version of derust")); }
     if h.hsum != hash(&bytes(std::slice::from_ref(&h))[..HEAD_LEN - 16]) { return Err(bad("the file is damaged")); }
     if h.target != target.id as u64 { return Err(bad(&format!("it is for the target `{}`, not `{}`", target::TARGETS.iter().find(|t| t.id as u64 == h.target).map_or("?", |t| t.name), target.name))); }
     let size = h.size.saturating_add(h.tail);
-    if left < size || whole && left != size { return Err(bad("the file is damaged")); }
+    if left != size { return Err(bad("the file is damaged")); }
     let time = md.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos() as u64);
-    let sure = !whole || time == h.mtime;
+    let sure = time == h.mtime;
     if sure { if let Some(m) = OPEN.lock().unwrap().iter().find(|m| m.0 == h.sum) { return Ok(m.1.clone()); } }
-    let map = map_shared(&file, at, size as usize).map_err(io)?;
-    // Within another file it is part of the compiler.
+    let map = map_shared(&file, 0, size as usize).map_err(io)?;
     if !sure && whole_sum(map) != h.sum { return Err(bad("the file is damaged")); }
     if h.tail != 0 { bundled(path, map, &h).ok_or_else(|| bad("the file is damaged"))?; }
     let info = Info::unpack(cut(map, h.info)).ok_or_else(|| bad("the file is damaged"))?;
-    let below = match &info.below { None => None, Some(b) => Some(below(path, b, target).ok_or_else(|| bad(&if b.0.is_empty() { "it was made with another core".to_string() } else { format!("it needs `{}`, which has changed or is missing: compile it again", b.0) }))?) };
+    let below = match &info.below { None => None, Some(b) => Some(below(path, b, target).ok_or_else(|| bad(&format!("it needs `{}`, which has changed or is missing: compile it again", b.0)))?) };
     if h.nth != below.as_ref().map_or(0, |b| b.head.nth + 1) { return Err(bad("the file is damaged")); }
-    let m = Arc::new(Image { path: path.into(), file: Some(file), at, map, head: h, info, below, texts: (map, h.secs) });
+    let m = Arc::new(Image { path: path.into(), file: Some(file), map, head: h, info, below, texts: (map, h.secs) });
     OPEN.lock().unwrap().push((h.sum, m.clone()));
     Ok(m)
 }
@@ -498,7 +492,7 @@ fn bundled(path: &str, map: &'static [u8], h: &Head) -> Option<()> {
         let x = unsafe { std::ptr::read(map.get(at..at + HEAD_LEN)?.as_ptr() as *const Head) };
         let m = map.get(at..at + x.size as usize)?;
         if x.size == 0 || x.nth != below.as_ref().map_or(0, |b| b.head.nth + 1) { return None; }
-        let i = Arc::new(Image { path: path.into(), file: None, at: 0, map: m, head: x, info: Info::unpack(cut(m, x.info))?, below, texts: (map, h.secs) });
+        let i = Arc::new(Image { path: path.into(), file: None, map: m, head: x, info: Info::unpack(cut(m, x.info))?, below, texts: (map, h.secs) });
         OPEN.lock().unwrap().push((x.sum, i.clone()));
         (at, below) = (at + m.len(), Some(i));
     }
@@ -555,7 +549,6 @@ impl Image {
     pub fn count(&self) -> usize { self.head.nth as usize + 1 }
     /// Is it the next one above `m`?
     pub fn is_on(&self, m: &Image) -> bool { self.below.as_ref().is_some_and(|b| b.head.sum == m.head.sum) }
-    fn is_core(&self) -> bool { self.head.nth == 0 && self.info.krate.name == "core" }
     /// This one and all below it, from the lowest on.
     pub fn row(&self) -> Vec<&Image> { let mut l: Vec<&Image> = std::iter::successors(Some(self), |m| m.below.as_deref()).collect(); l.reverse(); l }
     /// Those whose sections are all there is: from the last whole one on.
@@ -602,7 +595,7 @@ impl Image {
                 // The first page may be in part that of the image below.
                 let own = if n <= SMALL { n } else { (ALIGN - s.at as usize % ALIGN) % ALIGN };
                 unsafe { std::ptr::copy_nonoverlapping(m.map.as_ptr().add(s.off as usize), p, own); }
-                if own < n { map_over(unsafe { p.add(own) }, m.file.as_ref().unwrap(), m.at + s.off + own as u64, n - own)?; }
+                if own < n { map_over(unsafe { p.add(own) }, m.file.as_ref().unwrap(), s.off + own as u64, n - own)?; }
             }
         }
         let mut l = In(cut(self.map, self.head.patches));
@@ -677,22 +670,3 @@ pub fn within<R>(g: &G, m: u32, f: impl FnOnce() -> R) -> R {
     let _back = Back(AWAY.replace(if r == *g.root { 0 } else { r }), crate::glob::show(false));
     f()
 }
-
-/// The images that every crate stands on, one per target, within the compiler: `DERUST_IMAGES=DIR cargo build --features embed` takes `DIR/<target>.img`.
-/// They are read like any other, from the file of the compiler, at the place that they have in memory.
-#[cfg(feature = "embed")]
-pub fn own(t: &Target) -> Option<String> {
-    #[repr(C, align(16384))]
-    struct A<T: ?Sized>(T);
-    macro_rules! img { ($t:literal) => {{ static I: &A<[u8]> = &A(*include_bytes!(concat!(env!("DERUST_IMAGES"), "/", $t, ".img"))); &I.0 }}; }
-    let l: [(&str, &[u8]); 5] = [("aarch64-apple-darwin", img!("aarch64-apple-darwin")), ("x86_64-unknown-linux-gnu", img!("x86_64-unknown-linux-gnu")), ("wasm32-wasip1", img!("wasm32-wasip1")), ("wasm32-unknown-unknown", img!("wasm32-unknown-unknown")), ("x86_64-unknown-freebsd", img!("x86_64-unknown-freebsd"))];
-    let i = l.iter().find(|x| x.0 == t.name)?.1;
-    extern "C" {
-        #[cfg_attr(target_os = "macos", link_name = "_mh_execute_header")]
-        #[cfg_attr(any(target_os = "linux", target_os = "freebsd"), link_name = "__ehdr_start")]
-        static START: u8;
-    }
-    Some(format!("{}@{}", std::env::current_exe().ok()?.to_str()?, i.as_ptr() as usize - &raw const START as usize))
-}
-#[cfg(not(feature = "embed"))]
-pub fn own(_: &Target) -> Option<String> { None }

@@ -4,7 +4,6 @@ Every fuzzer in every mode for SECONDS, each always with seeds that were not use
 DIR/found. --run NAME: several calls add up to one table, which --report prints. Usually called by tools/fuzzall.sh. A new fuzzer or a new option of one gets a line in MODES;
 --native leaves wasm out. A third of the portions, and the first of each mode with --unwind, is compiled with -O, if the compiler knows that: half of them as it is, against
 a rustc without debug assertions and checks for overflow too, half with them. --opt="FLAGS": all of them with these.
-The programs are compiled with the real library; --own: with our own.
 --list compares that with the files that are there."""
 import argparse, ast, fcntl, glob, json, os, re, shlex, shutil, signal, subprocess, sys, tempfile, threading, time
 T = os.path.dirname(os.path.abspath(__file__)); W = 'wasm32-wasip1'
@@ -78,19 +77,19 @@ def report(a):
     if weak: print('WEAK, less than half of the programs are valid: ' + '; '.join(weak))
     print(f'{sum(x["good"] for x in d.values())} programs compared, {sum(x["bad"] for x in d.values())} differences, {sum(x["odd"] for x in d.values())} portions broken' + (f': see {a.dir}/found/*{a.run}*' if worse else ''))
     return bool(worse or any('(needs' not in m for m in idle))
-def with_library(which, compiler, tmp):
-    """A script that is the compiler with `--std WHICH`. The images of the real library are made first: the fuzzers limit the size of files."""
+def with_images(compiler, tmp):
+    """A script that is the compiler with `--std real`, which older ones need to be told. The images of the library are made first: the fuzzers limit the size of files."""
     host = 'x86_64-unknown-linux-gnu' if sys.platform == 'linux' else 'aarch64-apple-darwin'
-    if which == 'real' and subprocess.run([compiler, '--make-std', host, W]).returncode: sys.exit('THE IMAGES OF THE REAL LIBRARY FAIL')
+    if subprocess.run([compiler, '--make-std', host, W]).returncode: sys.exit('THE IMAGES OF THE LIBRARY FAIL')
     os.makedirs(tmp, exist_ok=True)
-    script = f'{tmp}/derust-{which}'
-    with open(script, 'w') as f: f.write(f'#!/bin/sh\nexec {shlex.quote(compiler)} --std {which} "$@"\n')
+    script = f'{tmp}/derust-real'
+    with open(script, 'w') as f: f.write(f'#!/bin/sh\nexec {shlex.quote(compiler)} --std real "$@"\n')
     os.chmod(script, 0o755)
     return script
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('--cc'); p.add_argument('-t', type=float, default=600); p.add_argument('-j', type=int, default=5); p.add_argument('--dir', default=os.path.join(T, '../target/fuzzall')); p.add_argument('--run', default=time.strftime('%m%d-%H%M%S'))
-    p.add_argument('--report', action='store_true'); p.add_argument('--list', action='store_true'); p.add_argument('--opt', default=''); p.add_argument('--native', action='store_true'); p.add_argument('--own', action='store_true'); p.add_argument('--only', default=''); p.add_argument('--commit', default='?'); p.add_argument('--gen', default=os.path.join(T, 'gen/target/release/minigen')); p.add_argument('--difftest', default=os.path.join(T, 'difftest/target/release/difftest'))
+    p.add_argument('--report', action='store_true'); p.add_argument('--list', action='store_true'); p.add_argument('--opt', default=''); p.add_argument('--native', action='store_true'); p.add_argument('--only', default=''); p.add_argument('--commit', default='?'); p.add_argument('--gen', default=os.path.join(T, 'gen/target/release/minigen')); p.add_argument('--difftest', default=os.path.join(T, 'difftest/target/release/difftest'))
     a = p.parse_args(); a.dir = os.path.abspath(a.dir); os.makedirs(a.dir + '/found', exist_ok=True); os.makedirs(a.dir + '/runs', exist_ok=True); a.state = f'{a.dir}/runs/{a.run}.json'
     if a.native: MODES[:] = [m for m in MODES if share(m[0]) == 1]
     lost = {os.path.basename(f)[:-3] for f in glob.glob(T + '/*fuzz.py')} - {m[0].split()[0] for m in MODES}
@@ -99,7 +98,7 @@ def main():
     if a.report: return report(a) or bool(lost)
     a.cc = os.path.abspath(a.cc); end = time.time() + a.t; lock = threading.Lock(); busy = set(); gone = []; tmp = os.path.join(os.environ.get('TMPDIR', '/tmp'), f'fuzzall-{a.run}-{os.getpid()}'); procs = set()
     binary = a.cc
-    a.cc = with_library('own' if a.own else 'real', binary, tmp)
+    a.cc = with_images(binary, tmp)
     todo = [m for m in MODES if not missing(m[0]) and (not a.only or any(w in m[0] for w in a.only.split(',')))]
     hello = tempfile.mkdtemp(); open(hello + '/a.rs', 'w').write('fn main() {}\n'); has_o = subprocess.run([a.cc, '-O', hello + '/a.rs', '-o', hello + '/a'], capture_output=True).returncode == 0; shutil.rmtree(hello)
     if not has_o: print('no -O in this compiler')

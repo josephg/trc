@@ -661,7 +661,7 @@ impl<I> Cg<I> where Cg<I>: Emit {
                     if i < n_ { self.jump_end(); }
                     continue;
                 }
-                op::SIZEOF => if ins.uses != 0 || ins.a == intr::SAME as u32 { let v = g.about(ins.a, res(g, b.ltres, ins.ty)); if ins.uses != 0 { let d = self.dst(b, i); self.movi(d, v); self.fin(b, i, d); } },
+                op::SIZEOF => if ins.uses != 0 { let v = g.about(ins.a, res(g, b.ltres, ins.ty)); let d = self.dst(b, i); self.movi(d, v); self.fin(b, i, d); },
                 // Evaluated even if nobody uses it: that may fail.
                 op::ACONST | op::ACADDR => { let v = crate::ceval::inst(g, ins.a, res(g, b.ltres, ins.b)); if g.kinsts[v as usize].over { self.jump_cold(); } if ins.uses != 0 {
                     let d = self.dst(b, i);
@@ -720,7 +720,7 @@ impl<I> Cg<I> where Cg<I>: Emit {
                 op::NOP | op::INITP | op::MOVEP | op::VARP => {}
                 op::DROP => self.drop_value(g, b, i),
                 op::DSET => self.set_flags(b, *ins),
-                op::CHKIDX | op::CHKLE | op::CHKEQ | op::CHKNE => { let k = if ins.op >= op::CHKEQ { g.layout(res(g, b.ltres, ins.ty)).kind } else { KPTR }; self.check(b, *ins, k); self.opnds = (Opnd::No, Opnd::No); }
+                op::CHKIDX | op::CHKLE | op::CHKNE => { let k = if ins.op == op::CHKNE { g.layout(res(g, b.ltres, ins.ty)).kind } else { KPTR }; self.check(b, *ins, k); self.opnds = (Opnd::No, Opnd::No); }
                 op::FENCE => self.fence(ins.a != 0),
                 op::HIDE => self.drop1(b, ins.a),
                 _ => {
@@ -772,8 +772,8 @@ impl<I> Cg<I> where Cg<I>: Emit {
     #[inline]
     pub fn cold_at(&mut self, at: u32) { self.cold.push(Site { at, i: self.cur, x: self.opnds.0, y: self.opnds.1 }); }
     fn track(&mut self, g: &G, b: &Ir) {
-        if g.loud && g.report.load(Relaxed) == NONE {
-            if g.unwinds && g.real_core() { g.ask_unwind(); }
+        if g.loud && g.report.load(Relaxed) == NONE && g.has_core() {
+            if g.unwinds { g.ask_unwind(); }
             g.report.store(g.instance(FRT + crate::routines::REPORT, g.intern_tuple(&[t::UNIT]), 0), Relaxed);
         }
         let (start, up) = (self.start, self.up()); self.sites.end(g, b, start, up);
@@ -1031,10 +1031,11 @@ impl<I> Cg<I> where Cg<I>: Emit {
     /// What `open` drops, in this order.
     #[allow(clippy::too_many_arguments, clippy::type_complexity)]
     fn pieces(&self, g: &G, b: &Ir, st: &[(u32, u32)], q: usize, t: Ty, at: Seat, al: u8, only: &Only, out: &mut Vec<(Do, Seat, Option<i32>, Only)>) {
-        let (path, own) = st[q];
+        let own = st[q].1;
         if !g.needs_drop(t) { return; }
+        let kids = b.parts_of(st, q);
         let flag = (own != ST_LIVE && own != ST_DEAD).then(|| !self.home[own as usize]);
-        if !st[q + 1..].iter().any(|x| b.paths[x.0 as usize].par == path) {
+        if kids.is_empty() {
             if own != ST_DEAD { let (f, o) = g.drop_at(t, al, self.depth + 1); out.push((Do::Drop(f), at.at(o as i32), flag, only.clone())); }
             return;
         }
@@ -1046,7 +1047,7 @@ impl<I> Cg<I> where Cg<I>: Emit {
             return;
         }
         let al = al.min(g.packed_to(t));
-        let kid = |i: u32| (q + 1..st.len()).find(|&k| { let p = b.paths[st[k].0 as usize]; p.par == path && p.fld == i });
+        let kid = |i: u32| kids.binary_search_by_key(&i, |x| x.0).ok().map(|k| kids[k].1);
         for f in g.open_fields(t, |i| kid(i).is_some()).chunk_by(|x, y| x.0 == y.0) {
             if own == ST_DEAD && f.iter().all(|x| kid(x.1).is_none()) { continue; }
             let Some(only) = Self::variant(g, t, f[0].0, &at, only) else { continue };
@@ -1117,9 +1118,10 @@ impl<I> Cg<I> where Cg<I>: Emit {
     /// is aligned to `al`.
     #[allow(clippy::too_many_arguments)]
     pub fn open(&mut self, g: &G, b: &Ir, st: &[(u32, u32)], q: usize, t: Ty, at: (Option<i32>, i32), al: u8) {
-        let (path, own) = st[q];
+        let own = st[q].1;
         if !g.needs_drop(t) { return; }
-        if !st[q + 1..].iter().any(|x| b.paths[x.0 as usize].par == path) {
+        let kids = b.parts_of(st, q);
+        if kids.is_empty() {
             if own == ST_DEAD { return; }
             let skip = if own != ST_LIVE { self.if_flag(own) } else { None };
             let (target, o) = g.drop_at(t, al, self.depth + 1);
@@ -1152,7 +1154,7 @@ impl<I> Cg<I> where Cg<I>: Emit {
             return;
         }
         let al = al.min(g.packed_to(t));
-        let kid = |i: u32| (q + 1..st.len()).find(|&k| { let p = b.paths[st[k].0 as usize]; p.par == path && p.fld == i });
+        let kid = |i: u32| kids.binary_search_by_key(&i, |x| x.0).ok().map(|k| kids[k].1);
         let l = g.open_fields(t, |i| kid(i).is_some());
         for f in l.chunk_by(|x, y| x.0 == y.0) {
             if own == ST_DEAD && f.iter().all(|x| kid(x.1).is_none()) { continue; }

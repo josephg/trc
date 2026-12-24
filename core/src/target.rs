@@ -19,7 +19,6 @@ pub const TARGETS: [Target; 5] = [
     Target { name: "x86_64-unknown-freebsd", arch: Arch::X64, id: 5, lg: 3, arch_name: "x86_64", os: "freebsd", family: "unix", vendor: "unknown", env: "", base: "fxsr sse sse2" },
 ];
 impl Target {
-    pub fn has(&self) -> Vec<String> { self.base.split(' ').map(|x| x.to_string()).collect() }
     pub fn is_unix(&self) -> bool { self.family == "unix" }
     /// Can a panic be caught there?
     pub fn unwinds(&self) -> bool { self.arch != Arch::Wasm32 }

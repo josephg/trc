@@ -79,7 +79,7 @@ pub struct Ev {
 }
 
 /// A step from a place to one in it, or where a place starts.
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum El {
     /// The variable bound at a token.
     Var(u32),
@@ -97,7 +97,11 @@ pub enum El {
     Index,
     /// An element that a slice pattern names: `2 * i` from the start, or `2 * i + 1` from the end.
     At(u32),
+    /// Those that `x @ ..` stands for in an array of known length: number of a range in `Trail::ranges`. It has elements in common with others.
+    Rest(u32),
 }
+/// So many places in another one are looked at one by one.
+const FEW: u32 = 16;
 /// A field of a tuple.
 pub const PART: u32 = 1 << 31;
 
@@ -144,6 +148,12 @@ pub struct Sc {
 pub struct Trail {
     pub l: Vec<Ev>,
     pub nodes: Vec<Place>,
+    /// Of places with many others in them: which those are.
+    wide: std::collections::HashMap<u32, std::collections::HashMap<El, Vec<u32>>>,
+    /// The elements from .. to of each `El::Rest`.
+    pub ranges: Vec<(u32, u32)>,
+    /// Those places.
+    pub rests: Vec<u32>,
     /// Per variable of the main pass its place.
     vars: Vec<u32>,
     pub pend: Option<Pend>,
@@ -174,6 +184,9 @@ impl Trail {
     pub fn clear(&mut self) {
         self.l.clear();
         self.nodes.clear();
+        self.wide.clear();
+        self.ranges.clear();
+        self.rests.clear();
         self.vars.clear();
         self.pend = None;
         (self.quiet, self.clos, self.own) = (0, 0, 0);
@@ -221,8 +234,10 @@ impl Trail {
     pub fn step(&mut self, par: u32, el: El, ty: Ty) -> u32 {
         let up = &self.nodes[par as usize];
         let (root, first, over) = (up.root, up.child, up.over | (el == El::Over));
-        let mut i = first;
+        let (mut i, mut n) = (first, 0);
         while i != NONE {
+            if n == FEW { match self.step_wide(par, el, ty) { Some(i) => return i, None => break } }
+            n += 1;
             let x = &self.nodes[i as usize];
             // `Deref` leads to different types when a method goes on by it more than once.
             if x.el == el && (el != El::Over || x.ty == ty) { return i; }
@@ -231,7 +246,23 @@ impl Trail {
         let i = self.nodes.len() as u32;
         self.nodes.push(Place { par, el, ty, root, child: NONE, next: first, own: 0, over, way: 0 });
         self.nodes[par as usize].child = i;
+        if n == FEW { if let Some(m) = self.wide.get_mut(&par) { m.entry(el).or_default().push(i); } }
         i
+    }
+    /// The same if `par` has many: they are in a table.
+    #[cold]
+    fn step_wide(&mut self, par: u32, el: El, ty: Ty) -> Option<u32> {
+        let nodes = &self.nodes;
+        let l = self.wide.entry(par).or_insert_with(|| {
+            let mut m: std::collections::HashMap<El, Vec<u32>> = Default::default();
+            let mut i = nodes[par as usize].child;
+            while i != NONE {
+                m.entry(nodes[i as usize].el).or_default().push(i);
+                i = nodes[i as usize].next;
+            }
+            m
+        });
+        l.get(&el)?.iter().copied().find(|i| el != El::Over || nodes[*i as usize].ty == ty)
     }
     /// The operand is now this place in the one it was.
     pub fn go(&mut self, el: El, ty: Ty) {
@@ -487,19 +518,14 @@ impl Fx<'_> {
         let all = pp == sc.node && mode == 0 && !matches!(self.tl.nodes[pp as usize].el, El::Value);
         self.tl.put(Bind, mode as u8 | if sc.param { OF_PARAM } else { 0 }, if all { sc.tk } else { tk }, node, pp);
     }
-    /// A slice pattern binds these elements of an array, or some of a slice, to one name: the last of them is what `tl_bind` is told of.
+    /// The name that a slice pattern has at the cursor is for these elements of an array, or for some of a slice.
     #[cold]
     #[inline(never)]
-    pub(super) fn tl_rest(&mut self, l: Option<std::ops::Range<u32>>, mode: u32) {
+    pub(super) fn tl_rest(&mut self, l: Option<std::ops::Range<u32>>) {
         let Some(l) = l else { return self.tl.part(El::Index) };
-        // There may be none; then a place is said that nothing else is.
-        let last = if l.is_empty() { u32::MAX >> 2 } else { l.end - 1 };
-        let k = match mode { 0 => Use, REF => Ref, _ => Mut };
-        for i in l.start..last.min(l.end) {
-            let n = self.tl.step(self.tl.pp, El::At(2 * i), NONE);
-            self.tl.put(k, 0, self.p, n, NONE);
-        }
-        self.tl.part(El::At(2 * last));
+        self.tl.ranges.push((l.start, l.end));
+        self.tl.part(El::Rest(self.tl.ranges.len() as u32 - 1));
+        self.tl.rests.push(self.tl.pp);
     }
     /// The operand, of type `ty`, is taken apart by a pattern. `st`: where it begins, if it has no place.
     #[cold]

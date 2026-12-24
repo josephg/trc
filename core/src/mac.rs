@@ -121,38 +121,17 @@ pub const MACSYM: u32 = 1 << 27;
 /// Owner of the names of the macros of `core`.
 pub const CORE: u32 = 0;
 
-/// The macros of `core` that need no more than others. `~` is `odd::TRAP`, the number behind it says what, see `Fx::trap`. `assert_eq` and the like do not bind references
-/// to their operands: `==` borrows them, and scalars stay in registers. `~~`, which has the number of the check behind it, or 7 if there is a message: a place on the left is read after the right side has run, as with
-/// the references of rustc. By `match` the temporaries live until after the
-/// panic: none is dropped if it comes to that. The `;` drops them before the locals of a fn that ends with the macro.
+/// What stands for macros of `core` that say `rustc_builtin_macro`, see `X::builtin`. `~` is `odd::TRAP`, the number behind it says what, see `Fx::trap`.
 pub const PRELUDE: &str = r#"
 macro_rules! panic { ($($t:tt)*) => { ~0 ($($t)*) } }
 macro_rules! unreachable { ($($t:tt)*) => { ~1 ($($t)*) } }
-macro_rules! todo { ($($t:tt)*) => { ~2 ($($t)*) } }
-macro_rules! unimplemented { ($($t:tt)*) => { ~3 ($($t)*) } }
 macro_rules! assert { ($c:expr $(,)?) => { if !$c { ~4 ($c) } }; ($c:expr, $($t:tt)+) => { if !$c { ~0 ($($t)+) } } }
-macro_rules! assert_eq { ($l:expr, $r:expr $(,)?) => { { match ($l) == ~~5 ($r) { true => {}, false => { ~5 () } }; } }; ($l:expr, $r:expr, $($t:tt)+) => { { match ($l) == ~~7 ($r) { true => {}, false => { ~5 ($($t)+) } }; } } }
-macro_rules! assert_ne { ($l:expr, $r:expr $(,)?) => { { match ($l) == ~~6 ($r) { false => {}, true => { ~6 () } }; } }; ($l:expr, $r:expr, $($t:tt)+) => { { match ($l) == ~~7 ($r) { false => {}, true => { ~6 ($($t)+) } }; } } }
-macro_rules! debug_assert { ($c:expr $(,)?) => { if cfg!(debug_assertions) { if !$c { ~4 ($c) } } }; ($c:expr, $($t:tt)+) => { if cfg!(debug_assertions) { if !$c { ~0 ($($t)+) } } } }
-macro_rules! debug_assert_eq { ($l:expr, $r:expr $(,)?) => { if cfg!(debug_assertions) { match ($l) == ~~5 ($r) { true => {}, false => { ~5 () } }; } }; ($l:expr, $r:expr, $($t:tt)+) => { if cfg!(debug_assertions) { match ($l) == ~~7 ($r) { true => {}, false => { ~5 ($($t)+) } }; } } }
-macro_rules! debug_assert_ne { ($l:expr, $r:expr $(,)?) => { if cfg!(debug_assertions) { match ($l) == ~~6 ($r) { false => {}, true => { ~6 () } }; } }; ($l:expr, $r:expr, $($t:tt)+) => { if cfg!(debug_assertions) { match ($l) == ~~7 ($r) { false => {}, true => { ~6 ($($t)+) } }; } } }
-macro_rules! vec { () => { $crate::vec::Vec::new() }; ($elem:expr; $n:expr) => { $crate::vec::from_elem_global($elem, $n) }; ($($x:expr),+ $(,)?) => { $crate::vec::from_array([$($x),+]) } }
 macro_rules! format_args { ($($t:tt)*) => { ~[$($t)*] } }
 macro_rules! format_args_nl { ($($t:tt)*) => { ~[~ $($t)*] } }
-macro_rules! format { ($($t:tt)*) => { $crate::string::format(~[$($t)*]) } }
-macro_rules! print { ($($t:tt)*) => { $crate::stdio::_print(~[$($t)*]) } }
-macro_rules! println { ($($t:tt)*) => { $crate::stdio::_print(~[~ $($t)*]) } }
-macro_rules! eprint { ($($t:tt)*) => { $crate::stdio::_eprint(~[$($t)*]) } }
-macro_rules! eprintln { ($($t:tt)*) => { $crate::stdio::_eprint(~[~ $($t)*]) } }
-macro_rules! dbg { () => { $crate::stdio::_eprint(~[~ "[{}:{}:{}]", file!(), line!(), column!()]) }; ($val:expr $(,)?) => { match $val { tmp => { $crate::stdio::_eprint(~[~ "[{}:{}:{}] {} = {:#?}", file!(), line!(), column!(), stringify!($val), &&tmp]); tmp } } }; ($($val:expr),+ $(,)?) => { ($(dbg!($val)),+,) } }
-macro_rules! write { ($d:expr, $($t:tt)*) => { $d.write_fmt(~[$($t)*]) } }
-macro_rules! writeln { ($d:expr $(,)?) => { $d.write_fmt(~[~]) }; ($d:expr, $($t:tt)*) => { $d.write_fmt(~[~ $($t)*]) } }
-macro_rules! matches { ($e:expr, $p:pat $(if $g:expr)? $(,)?) => { match $e { $p $(if $g)? => true, _ => false } } }
 macro_rules! __asm { ($($t:tt)*) => { builtin # asm($($t)*) } }
 macro_rules! __naked_asm { ($($t:tt)*) => { builtin # naked_asm($($t)*) } }
 macro_rules! __global_asm { ($($t:tt)*) => { const _: () = { fn global_asm_() { builtin # global_asm($($t)*) } }; } }
 macro_rules! pattern_type { ($($t:tt)*) => { ~8 ($($t)*) } }
-macro_rules! r#try { ($e:expr $(,)?) => { match $e { $crate::result::Result::Ok(v) => v, $crate::result::Result::Err(e) => { return $crate::result::Result::Err($crate::convert::From::from(e)); } } } }
 "#;
 
 /// Features for which it is checked that the crate has them, and the error.
@@ -971,6 +950,8 @@ impl Def_<'_> {
     fn modes(&mut self) {
         const fn m(l: &[u32]) -> u64 { let mut r = 0; let mut i = 0; while i < l.len() { r |= 1 << l[i]; i += 1; } r }
         const START: u64 = m(&[k::EOF, k::LC, k::RC, k::SEMI, k::FATARROW]);
+        const START_ONLY: u64 = m(&[k::EOF]);
+        const ARROW_ONLY: u64 = m(&[k::FATARROW]);
         const BEFORE: u64 = START | m(&[k::LP, k::LB, k::COMMA, k::EQ, k::COLON]);
         const BEHIND: u64 = m(&[k::EOF, k::RP, k::RB, k::RC, k::COMMA, k::SEMI, k::FATARROW]);
         let n = self.arm.out.len();
@@ -985,7 +966,7 @@ impl Def_<'_> {
             if b != !0 && b & m(&[k::SEMI]) != 0 { m2 |= ENDED; }
             if match self.arm.vars[v as usize].kind { fr::TY | fr::PATH => b != !0 && (b & m(&[k::LT, k::SHL, k::PATH]) != 0 || b & m(&[k::LC]) != 0 && a & m(&[k::SEMI, k::LC, k::RC]) == 0 /* no struct literal, unless as a statement */), fr::EXPR | fr::EXPR21 | fr::LITERAL => b & m(&[k::DOT, k::LP, k::LB]) != 0, fr::BLOCK => b != !0 && b & m(&[k::DOT, k::LP, k::LB]) != 0, fr::PAT | fr::PATP => a & m(&[k::AND, k::ANDAND, k::AT, k::KW]) != 0, _ => false } { m2 |= WRAP; }
             if b != !0 && b & m(&[k::EQEQ, k::NE, k::LT, k::GT, k::LE, k::GE]) != 0 { m2 |= CMP; }
-            if self.arm.vars[v as usize].kind == fr::BLOCK && i > 0 && match self.arm.out[i - 1] { Out::Run(s, n) => { let t = self.g.tok(s + n - 1); t == kw(s::UNSAFE) || t == k::COLON && if n > 1 { self.g.tok(s + n - 2) & 63 == k::LIFE } else { i > 1 && matches!(self.arm.out[i - 2], Out::Var(l, _) if self.arm.vars[l as usize].kind == fr::LIFETIME) } } _ => false } || self.arm.vars[v as usize].kind == fr::PATH && b == 1 << k::BANG { m2 |= UNFIT; }
+            if self.arm.vars[v as usize].kind == fr::BLOCK && i > 0 && match self.arm.out[i - 1] { Out::Run(s, n) => { let t = self.g.tok(s + n - 1); t == kw(s::UNSAFE) || t == k::COLON && if n > 1 { self.g.tok(s + n - 2) & 63 == k::LIFE } else { i > 1 && matches!(self.arm.out[i - 2], Out::Var(l, _) if self.arm.vars[l as usize].kind == fr::LIFETIME) } } _ => false } || self.arm.vars[v as usize].kind == fr::PATH && matches!(a, START_ONLY | ARROW_ONLY) && b == 1 << k::BANG /* `$m!(..)` is a call, but not where there must be an expression */ { m2 |= UNFIT; }
             self.arm.out[i] = Out::Var(v, m2);
         }
     }
@@ -1046,6 +1027,8 @@ pub struct X<'g> {
     /// The piece, and the next free position in it.
     base: u32, end: u32, pos: u32,
     start: u32,
+    /// The last expansion that starts with `$p!`, where `$p` is a path, and where that is written: no expression.
+    pub unfit: (u32, u32),
     /// What this expansion is of; those in bodies, if there are foreign macros: start, end, and what they are of.
     call: u32, notes: Vec<(u32, u32, u64)>,
     cur: Vec<Th>, nxt: Vec<Th>, bb: Vec<Th>, ev: Vec<Ev>, order: Vec<u32>,
@@ -1074,7 +1057,7 @@ pub struct X<'g> {
     known: Box<[Cell<((u32, u32, u32), *const Macro)>]>,
 }
 impl<'g> X<'g> {
-    pub fn new(g: &'g G) -> Self { X { g, lines: g.lines, base: 0, end: 0, pos: 0, start: 0, call: 0, notes: vec![], cur: vec![], nxt: vec![], bb: vec![], ev: vec![], order: vec![], lv: vec![], reps: vec![], at: vec![], depth: 0, marks: false, far: 0, locals: vec![], home_of: vec![], module: 0, live: 0, scope: None, until: NONE, first: false, expr: false, home: Cell::new((NONE, false)), uses: vec![], known: vec![Cell::new(((NONE, 0, 0), std::ptr::null())); KNOWN].into() } }
+    pub fn new(g: &'g G) -> Self { X { g, lines: g.lines, base: 0, end: 0, pos: 0, start: 0, unfit: (0, 0), call: 0, notes: vec![], cur: vec![], nxt: vec![], bb: vec![], ev: vec![], order: vec![], lv: vec![], reps: vec![], at: vec![], depth: 0, marks: false, far: 0, locals: vec![], home_of: vec![], module: 0, live: 0, scope: None, until: NONE, first: false, expr: false, home: Cell::new((NONE, false)), uses: vec![], known: vec![Cell::new(((NONE, 0, 0), std::ptr::null())); KNOWN].into() } }
     /// Lints look at the expansions in bodies of the program once all are read.
     #[cold]
     #[inline(never)]
@@ -1576,7 +1559,10 @@ impl<'g> X<'g> {
                     let (l, n) = self.at[v as usize];
                     if l != x.depth { fail(self.spot(m, arm, i), format!("variable `{}` is still repeating at this depth", self.g.name(x.sym))); }
                     let (a, b) = self.lv[(x.base + l) as usize][n as usize];
-                    if mode & UNFIT != 0 && mode & INARG == 0 { fail(self.spot(m, arm, i), format!("cannot use a `{}` macro fragment here", self.g.frag_name(x.kind))); }
+                    if mode & UNFIT != 0 && mode & INARG == 0 {
+                        // At the start it depends on what the call is.
+                        if i == 0 && x.kind == fr::PATH { self.unfit = (self.pos, self.spot(m, arm, i)); } else { fail(self.spot(m, arm, i), format!("cannot use a `{}` macro fragment here", self.g.frag_name(x.kind))); }
+                    }
                     if mode & CMP != 0 && mode & INARG == 0 && matches!(x.kind, fr::EXPR | fr::EXPR21) { let mut sk = skim(self.g); sk.expr(a, false); if sk.cmp { fail(a, "comparison operators cannot be chained"); } }
                     self.fragment(a, b, x.kind, mode);
                     // A `let` that is a statement ends with it, also without a `;`.
@@ -2109,7 +2095,7 @@ pub fn lex_prelude(src: *const u8, end: usize, out: *mut u32, syms: &Syms) -> us
     n
 }
 /// Room for the tokens of `PRELUDE`.
-pub const PTOKS: usize = 4096;
+pub const PTOKS: usize = 512;
 /// Is `q` a token of `PRELUDE`? They lie behind those of all crates, but belong to core.
 #[inline]
 pub fn in_prelude(q: u32) -> bool { (X0 - PTOKS as u32..X0).contains(&q) }

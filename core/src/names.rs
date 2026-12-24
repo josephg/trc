@@ -1,7 +1,7 @@
 //! `type_name`: types with the paths of their items, written like rustc does.
 use crate::glob::*;
 use crate::lex::k;
-use crate::fx::slots::{Life, OWN, RET};
+use crate::fx::slots::{Life, RET};
 
 impl G {
     /// The object with the name of `t`, and its length.
@@ -16,9 +16,9 @@ impl G {
         if is_ptr(t) {
             let (k, i) = self.deref(t);
             let bound = k <= MUTREF && life.next();
-            let object = mods(i) == 0 && matches!(self.tys[i as usize], Tk::Dyn(_, _, m) if self.mark_of(m).iter().any(|m| m.0 == OWN));
+            let object = mods(i) == 0 && matches!(self.tys[i as usize], Tk::Dyn(..)) && life.bound();
             let s = self.long(i, life);
-            let s = if object { format!("({s} + '_)") } else { s };
+            let s = if object { format!("({s})") } else { s };
             return format!("{}{}", [["", "&", "&mut ", "*const ", "*mut "], ["", "&'_ ", "&'_ mut ", "*const ", "*mut "]][bound as usize][k as usize], s);
         }
         let at = life.at();
@@ -35,7 +35,7 @@ impl G {
             Tk::Array(e, n) => format!("[{}; {}]", self.long(e, life), if n < LEN { n.to_string() } else { self.long(n & !LEN, life) }),
             Tk::Slice(e) => format!("[{}]", self.long(e, life)),
             Tk::Ptr(i) => self.long(i, life),
-            Tk::FnPtr(l, mark) => { let own = Life::new(self.mark_of(mark)); let (p, r, m) = self.ptr_sig(l); let p: Vec<String> = p.iter().enumerate().map(|(i, x)| { own.arg(i as u32); self.long(*x, &own) }).chain((m & 4 != 0).then(|| "...".into())).collect(); format!("{}{}fn({}){}", if m & 2 != 0 { "unsafe " } else { "" }, abi_text(m), p.join(", "), if r == t::UNIT { String::new() } else { format!(" -> {}", { own.arg(RET); self.long(r, &own) }) }) }
+            Tk::FnPtr(l, mark) => { let own = Life::new(self.mark_of(mark), life); let (p, r, m) = self.ptr_sig(l); let p: Vec<String> = p.iter().enumerate().map(|(i, x)| { own.arg(i as u32); self.long(*x, &own) }).chain((m & 4 != 0).then(|| "...".into())).collect(); format!("{}{}fn({}){}", if m & 2 != 0 { "unsafe " } else { "" }, abi_text(m), p.join(", "), if r == t::UNIT { String::new() } else { format!(" -> {}", { own.arg(RET); self.long(r, &own) }) }) }
             Tk::FnDef(f, l) => self.fn_path(f, &self.tuple_of(l)),
             Tk::Closure(c, l) => {
                 let x = &self.clos[c as usize];
@@ -46,7 +46,8 @@ impl G {
                 p
             }
             Tk::Dyn(d, l, mark) => {
-                let own = Life::new(self.mark_of(mark));
+                let own = Life::new(self.mark_of(mark), life);
+                let lives = own.own();
                 let (tr, items, autos) = self.shape(d);
                 let l = self.tuple_of(l);
                 let mut p = vec![];
@@ -62,6 +63,7 @@ impl G {
                     });
                 }
                 p.extend(autos.iter().map(|a| { let x = &self.traits[*a as usize]; self.item_path(x.module, x.tok, x.name) }));
+                if lives { p.push("'_".into()); }
                 format!("dyn {}", p.join(" + "))
             }
             _ => self.tyname(t),
@@ -82,15 +84,11 @@ impl G {
         let mut fx = crate::fx::Fx::new(self);
         (0..l.len()).take_while(|n| { let k = l.len() - 1 - n; let mut v = l[..k].to_vec(); fx.defaults(x.gt, x.module, None, &mut v); v.get(k) == Some(&l[k]) }).count()
     }
-    /// Path of an item of module `m` with a token at `tok`. Of core it is the one in the real core, as far as we know it.
+    /// Path of an item of module `m` with a token at `tok`.
     fn item_path(&self, m: u32, tok: u32, name: u32) -> String {
         let (r, n) = (self.real(m), self.name(name));
         let mut p = self.module_path(r);
-        if self.in_core(r) {
-            p = p.split("::").map(|x| x.trim_end_matches('_')).collect::<Vec<_>>().join("::");
-            let sub = match n { "Range" | "RangeFrom" | "RangeTo" | "RangeFull" | "RangeInclusive" | "RangeToInclusive" | "Bound" => "ops::range", "Fn" | "FnMut" | "FnOnce" => "ops::function", "NonZero" => "num::nonzero", "Iter" | "IterMut" if p == "core::slice" => "slice::iter", "Iterator" => "iter::traits::iterator", _ => "" };
-            if !sub.is_empty() { p = format!("core::{sub}"); }
-        } else if m != r { for f in self.around_item(tok) { p = self.fn_path_in(f, &[], Some(p)); } }
+        if m != r { for f in self.around_item(tok) { p = self.fn_path_in(f, &[], Some(p)); } }
         format!("{p}::{n}")
     }
     /// The fns that have the token in their bodies, from the outside in.

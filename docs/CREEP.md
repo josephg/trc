@@ -2,9 +2,15 @@
 
 Kept by `tools/creep.sh --note "WHAT LANDED"`: milliseconds on simbox (minimum, PGO build with the recipe of that day), in brackets the difference to fdc9bf8, the last commit before the language features of December 2026, built and timed the same way. The programs use none of what came since, so all of it is creep. Instructions are those at `-j 1`.
 
-Two things to know when reading this (found in a review on 24 December):
+**The columns `-j8` up to 98645b55 (25 December) are not to be trusted to better than about 8 %, in either direction.** They were measured without a pause between the runs, so the clock of the processor was at 4.0 or at 4.5 GHz by chance (docs/EXPERIMENTS.md, "The clock"). One row measured again with the pause, 9d36fec2 against fdc9bf8, both with our own library, minimum (median) of 15: r100 -9.7 % (-10.9), k100 -3.9 % (-6.5), m1 +1.5 % (+0.6), r1m +3.9 % (+1.6);
+the row says -4.5, -2.1, +1.9 and +4.1. So what the column says on the whole holds: at `-j8` the features cost these programs little or nothing. Steps of a few per cent from row to row mean nothing. The rows with the real library: 98645b55 is at r100 +14.9 %, k100 +27.4 %, m1 +12.8 %, r1m +15.9 % (its row: +10.5, +18.8, +12.0, +17.9).
+From then on `creep.sh` waits before each run and prints the clock. The columns `-j1` and the instructions were never affected.
+
+Two more things to know when reading this (found in a review on 24 December):
 - The row e6653438 was almost certainly timed on leaf, not on simbox: its reference comes out at 28.5 ms for r100 and 22.2 for k100, against 38.4 to 39.3 and 29.2 to 29.9 in all others. Compare only its percentages, and those with care. New rows name their machine.
 - Each row is one build, thus one layout of the compiler's code, and that alone moves the times by 1 to 2 %. The sum of about 40 % is real; steps of 1 to 2 % between rows are not proven. Go by the instructions.
+- **The series breaks once: at the row of dd6941fb** (24 December; the row above it has the numbers). Rows above it were compiled with the library that derust had of its own, those from there on with that of Rust, which costs 1.5 ms for each program and 2 to 3 % of the instructions of r100, k100, r1m and m1. The reference fdc9bf8 has only its own library, so from that row on the percentages have these 2 to 3 % in them, and always will.
+  That our own library was removed (25 December) breaks nothing more. The four programs were generated without a library: they bring their own `Opt`, print with `putchar`, and take from core only methods of numbers, slices and pointers (`wrapping_add`, `len`, `is_null`). So they go on to say what the compiler's own work on a program costs; what the library costs say n100 and n100l, which `tools/creep.sh` prints but does not note here.
 
 | Date | Commit | Landed | empty -j1 | empty -j8 | instr | r100 -j1 | r100 -j8 | instr | k100 -j1 | k100 -j8 | instr | r1m -j1 | r1m -j8 | instr | m1 -j1 | m1 -j8 | instr |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
