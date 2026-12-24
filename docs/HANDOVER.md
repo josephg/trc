@@ -131,6 +131,7 @@ Checks on that code: `tools/check.sh` passes, all 818 reject tests agree with ru
   build, run it, build; `tools/check.sh` fails if the file is not what the compiler makes.
 - A test in `run_files`, `reject_files`, `spec_files*` is a directory with a `main.rs`; all test scripts take directories.
 - `tools/cutfile.py FILE.rs OUTDIR` cuts a program at its modules into a tree of files of 1 to 100 KB. `tools/filefuzz.py` makes random trees out of tests (`--vis`, `--flat`), `tools/skipcheck.py` checks that what `cfg` leaves out is skipped right.
+- `tools/cratefuzz.py --cc COMPILER -n N -s SEED [--target T]` splits programs of tests/ into two or three crates (items with all that they need, macros with `$crate`, `Deref` and closures at the border, a macro crate in some), each made with or without -O and at -j 1 or 8 as it comes. They must do what the one file does; rustc checks every split, and the last lines say how many it accepted (about 85 %).
 - `tools/race.py COMPILER files..` compiles again and again with several threads and compares the outputs.
 - `tools/bench.py -n N compA,compB files..` interleaved per-phase minimums. On Linux give `-c 0-7,16-23` for `-j 16`: above 8 threads it does not pin. `tools/prof.sh compiler file [threads] [lines]`.
 - `tools/leaf.sh COMMIT,COMMIT files..` PGO builds of commits, timed on `leaf`; `--plain`, `--both`.
