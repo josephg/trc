@@ -272,7 +272,9 @@ impl W<'_> {
                 let Some((at, _, name)) = outputs.iter().find(|(a, b, _)| (*a..*b).any(|q| self.t(q) == life)) else { continue };
                 let life = self.g.name(life >> 6);
                 if is_fn { fail(*at, format!("return type references lifetime `'{life}`, which is not constrained by the fn input types")); }
-                fail(*at, format!("binding for associated type `{}` references lifetime `'{life}`, which does not appear in the trait input types", if *name == 0 { "Output" } else { self.g.name(*name) }));
+                // It is told where the name is.
+                let at = if *name == 0 { *at } else { let mut p = *at - 2; while self.t(p) >> 6 != *name || self.t(p) & 63 != k::IDENT { p -= 1; } p };
+                fail(at, format!("binding for associated type `{}` references lifetime `'{life}`, which does not appear in the trait input types", if *name == 0 { "Output" } else { self.g.name(*name) }));
             }
         }
     }
@@ -291,10 +293,10 @@ impl W<'_> {
                 }
                 k::LT => {
                     self.heads(q, |a, b| {
-                        // `Name<..> = T`
+                        // `Name<..> = T`: what the name takes is an input.
                         let mut p = a + 1;
                         if self.t(p) == k::LT { p = self.g.skip_angles(p); }
-                        if self.t(a) & 63 == k::IDENT && self.t(p) == k::EQ { outputs.push((a, b, self.t(a) >> 6)); } else { inputs.push((a, b)); }
+                        if self.t(a) & 63 == k::IDENT && self.t(p) == k::EQ { inputs.push((a, p)); outputs.push((p + 1, b, self.t(a) >> 6)); } else { inputs.push((a, b)); }
                     });
                     return is_fn;
                 }

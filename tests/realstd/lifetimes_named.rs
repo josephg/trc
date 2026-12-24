@@ -1,5 +1,8 @@
 use std::future::Future;
 struct Ref<'a>(&'a u8);
+trait Lend { type Item<'a> where Self: 'a; fn lend<'a>(&'a mut self) -> Self::Item<'a>; }
+impl Lend for u8 { type Item<'a> = &'a u8; fn lend<'a>(&'a mut self) -> &'a u8 { *self += 1; self } }
+fn lends<L>(mut l: L) -> u8 where L: for<'a> Lend<Item<'a> = &'a u8> { *l.lend() }
 trait Get<'a> { type Out; }
 impl<'a> Get<'a> for u8 { type Out = &'a u8; }
 trait Tr { const N: u8; fn f<'a>(&self, x: &'a u8) -> &'a u8; fn g<'a, 'b: 'a>(x: &'a u8, y: &'b u8) -> &'a u8; fn h<'a>(x: &'a u8) -> &'a u8 where 'a: 'a; fn e(&self, x: &u8) -> u8; }
@@ -26,6 +29,7 @@ fn run<F: Future>(f: F) -> F::Output {
 }
 fn main() {
     println!("{} {} {} {}", a(|x| x), b(|x, _| x), c(|r| r), d(vec![1u8, 2]));
+    println!("{}", lends(8));
     println!("{} {} {}", e(|x| x), g(&|x| Box::new(move |y| *x + y)), one(Box::new(|| 7)));
     println!("{}", run(h(Ref(&1), "abc", &|r| *r.0)));
     println!("{} {} {} {} {}", A.f(&1), A::g(&1, &2), A::h(&3), A.e(&4), A::N);
