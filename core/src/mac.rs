@@ -74,6 +74,23 @@ const INARG: u32 = 1; const SAFE: u32 = 2; const STMT: u32 = 4; const WRAP: u32 
 /// Before a comparison; where rustc never takes one.
 const CMP: u32 = 16; const UNFIT: u32 = 32;
 
+/// Is `p` in module or block `m`, and in no other module in that? Yes if that is not known, as for a module with a file of its own.
+#[cold]
+fn within(g: &G, p: u32, m: u32) -> bool {
+    // The brackets of a module that has some.
+    let open = |k: &Module| if k.block { k.tok } else { k.tok + 1 };
+    let holds = |k: &Module| { let o = open(k); k.tok != 0 && k.tok < X0 && g.tok(o) & 63 == k::LC && (o..o + (g.tok(o) >> 6)).contains(&p) };
+    let mut near = m;
+    while g.modules[near as usize].block {
+        let k = &g.modules[near as usize];
+        if k.tok != 0 && k.tok < X0 && !holds(k) { return false; }
+        near = k.parent;
+    }
+    let inner = (*g.root as usize + 1..g.modules.len()).filter(|i| !g.modules[*i].block && holds(&g.modules[*i])).max_by_key(|i| g.modules[*i].tok);
+    let k = &g.modules[near as usize];
+    let written = near != *g.root && k.tok != 0 && k.tok < X0 && g.tok(open(k)) & 63 == k::LC;
+    if written { inner == Some(near as usize) } else { inner.is_none() || near != *g.root && k.tok == 0 }
+}
 /// The textual scope of macros while items are collected. `head`: its last entry in `Shared::scopes` (+ 1). `log`: see `Shared::log`.
 #[derive(Default)]
 pub struct Scope { pub head: u32, open: Vec<u32>, pub log: Vec<(u32, u32)> }
@@ -1089,7 +1106,7 @@ impl<'g> X<'g> {
             let twice = |m: *const Macro, n: *const Macro| { if !m.is_null() && unsafe { (*m).open != (*n).open } { fail(q, format!("`{}` is ambiguous", g.name(sym))); } };
             let or = |a: *const Macro, b| if a.is_null() { b } else { a };
             let mut found: *const Macro = std::ptr::null();
-            while l != 0 { let x = &self.locals[l as usize - 1]; if x.m.name == sym { twice(found, &*x.m); found = &*x.m; if x.m.depth <= self.depth { return (found, q, q + 2); } } l = x.prev; }
+            while l != 0 { let x = &self.locals[l as usize - 1]; if x.m.name == sym { twice(found, &*x.m); found = &*x.m; if x.m.depth <= self.depth { if q < X0 && self.module >= *g.root { self.apart(sym, q, &x.m); } return (found, q, q + 2); } } l = x.prev; }
             let (mut h, depth) = match self.scope {
                 Some(h) => (h, self.depth),
                 None => {
@@ -1102,7 +1119,7 @@ impl<'g> X<'g> {
             let key = (h, sym, self.module);
             let c = &self.known[(sym ^ h.wrapping_mul(37)) as usize % KNOWN];
             if found.is_null() && c.get().0 == key { return self.real(c.get().1, q); }
-            while h != 0 { let x = macs.scopes[h as usize - 1]; if x.0 == sym { let m = g.mac_of(x.1 as usize); twice(found, m); found = m; if m.depth <= depth { break; } } h = x.2; }
+            while h != 0 { let x = macs.scopes[h as usize - 1]; if x.0 == sym { let m = g.mac_of(x.1 as usize); twice(found, m); found = m; if m.depth <= depth { if q < X0 && self.module >= *g.root { self.apart(sym, q, m); } break; } } h = x.2; }
             // Only one that a macro has made: that must not hide anything.
             if h == 0 && !found.is_null() && self.module >= *g.root { let mut m = self.module; loop { twice(found, or(global(g.names.get(m, MACSYM | sym).ty), found)); if !g.modules[m as usize].block { break; } m = g.modules[m as usize].parent; } twice(found, or(global(self.around(sym)), found)); }
             if found.is_null() && !self.uses.is_empty() { found = global(self.by_use(sym)); }
@@ -1120,6 +1137,18 @@ impl<'g> X<'g> {
             if dk(x) == d::MOD { global(g.mac_at(di(x) as u32, sym, from, q).0) } else { std::ptr::null() }
         };
         self.real(m, q)
+    }
+    /// `m`, a `macro_rules` seen because of where it is in the text, must not hide one that a module has, unless it is within that module.
+    fn apart(&self, sym: u32, q: u32, m: &Macro) {
+        let (g, mut at) = (self.g, self.module);
+        loop {
+            let k = &g.modules[at as usize];
+            let mut x = g.names.get(at, MACSYM | sym).ty;
+            if x == 0 && k.globs != 0 { x = g.lookup_globs::<false, false>(at, MACSYM | sym, 0, at).0; }
+            if x != 0 && dk(x) == d::MACRO && m.open < X0 && !std::ptr::eq(g.mac_of(di(x)), m) && g.mac_of(di(x)).open != m.open && !within(g, m.open, at) { fail(q, format!("`{}` is ambiguous: a `macro_rules` and a macro of another module have this name", g.name(sym))); }
+            if !k.block { return; }
+            at = k.parent;
+        }
     }
     /// The macro that every module has: by `#[macro_use]`, of the prelude, or built in.
     #[cold]
