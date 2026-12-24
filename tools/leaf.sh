@@ -35,7 +35,7 @@ done
 T=$B/${tool:0:12}/tools; recipe=$("$T/pgo.sh" --recipe-id) W=$B/work-pgo; mkdir -p "$W"
 binary() { local d=$B/${2:0:12}; if [ $1 = pgo ]; then echo "$d-pgo-$recipe${skip:+-$(echo "$skip" | git hash-object --stdin | cut -c1-4)}/derust-pgo"; else echo "$d/core/target/release/derust"; fi; }
 one() { local x w=$W/${2:0:12}-$recipe; x=$(binary $1 $2); [ ! -x "$x" ] || return 0
-  if [ $1 = pgo ]; then "$T/pgo.sh" --src "$B/${2:0:12}" --out "$w" ${skip:+--skip "$skip"} > "$w.log" 2>&1 && mkdir -p "${x%/*}" && cp "$w/derust-pgo" "$x"
+  if [ $1 = pgo ]; then "$T/pgo.sh" --src "$B/${2:0:12}" --out "$w" ${skip:+--skip "$skip"} > "$w.log" 2>&1 && mkdir -p "${x%/*}" && cp --sparse=never "$w/derust-pgo" "$x" && "$x" --version > /dev/null
   else (cd "$B/${2:0:12}/core"; cargo build --release --offline > "$W/${2:0:12}-plain.log" 2>&1); fi; }
 builds() { local s k n=0; for s in "${shas[@]}"; do for k in $kinds; do one $k $s & n=$((n + 1)); [ $((n % 4)) != 0 ] || wait; done; done; wait; } # 4 at a time
 missing() { local s k; for s in "${shas[@]}"; do for k in $kinds; do [ -x "$(binary $k $s)" ] || return 0; done; done; return 1; }
