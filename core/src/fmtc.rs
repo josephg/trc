@@ -525,7 +525,7 @@ impl Fx<'_> {
         let m = g.crates.iter().find(|c| c.name == "derust_macros" && c.metadata == "std").map_or(0, |c| c.root);
         let of = |n: &str| di(g.syms.find(n).map_or(0, |n| g.lookup(m, n, 1)));
         let l = g.mac_fns();
-        let mut t = String::from("derust proc-macro 1\n");
+        let mut t = format!("derust proc-macro 1\nedition {}\n", g.crates.last().unwrap().edition);
         for x in &l { t += ["", "bang ", "attribute ", "derive "][x.kind as usize]; t += &x.name; for h in &x.helpers { t.push(' '); t += h; } t.push('\n'); }
         let n = self.imm(t.len() as i64);
         t.push('\0');

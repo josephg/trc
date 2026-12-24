@@ -43,7 +43,7 @@ fn split(t: &str) -> (LitKind, &str, &str) {
 fn lit(l: &ours::Literal) -> Lit { let t = ours::text(l.t); let (kind, s, x) = split(&t); Lit { kind, symbol: ours::number(s), suffix: (!x.is_empty()).then(|| ours::number(x)), span: l.s.into() } }
 fn theirs(t: Tt) -> Tree {
     match t {
-        Tt::Group(g) => { let (open, close) = (g.open.into(), g.close.into()); TokenTree::Group(bridge::Group { delimiter: match g.d { ours::Delimiter::Parenthesis => proc_macro::Delimiter::Parenthesis, ours::Delimiter::Brace => proc_macro::Delimiter::Brace, ours::Delimiter::Bracket => proc_macro::Delimiter::Bracket, ours::Delimiter::None => proc_macro::Delimiter::None }, stream: (!g.s.is_empty()).then_some(g.s), span: DelimSpan { open, close, entire: open } }) }
+        Tt::Group(g) => { let (open, close, entire) = (g.open.into(), g.close.into(), g.span().into()); TokenTree::Group(bridge::Group { delimiter: match g.d { ours::Delimiter::Parenthesis => proc_macro::Delimiter::Parenthesis, ours::Delimiter::Brace => proc_macro::Delimiter::Brace, ours::Delimiter::Bracket => proc_macro::Delimiter::Bracket, ours::Delimiter::None => proc_macro::Delimiter::None }, stream: (!g.s.is_empty()).then_some(g.s), span: DelimSpan { open, close, entire } }) }
         Tt::Ident(i) => TokenTree::Ident(bridge::Ident { sym: i.t, is_raw: i.raw, span: i.s.into() }),
         Tt::Punct(p) => TokenTree::Punct(bridge::Punct { ch: p.as_char() as u8, joint: p.spacing() == ours::Spacing::Joint, span: p.span().into() }),
         Tt::Literal(l) => TokenTree::Literal(lit(&l)),
@@ -85,7 +85,7 @@ impl server::Server for Host {
     fn span_debug(&mut self, s: Sp) -> String { format!("{:?}", s.o()) }
     fn span_parent(&mut self, _: Sp) -> Option<Sp> { None }
     fn span_source(&mut self, s: Sp) -> Sp { s }
-    fn span_byte_range(&mut self, _: Sp) -> Range<usize> { 0..0 }
+    fn span_byte_range(&mut self, s: Sp) -> Range<usize> { s.o().byte_range() }
     fn span_start(&mut self, s: Sp) -> Sp { s.o().start().into() }
     fn span_end(&mut self, s: Sp) -> Sp { s.o().end().into() }
     fn span_line(&mut self, s: Sp) -> usize { s.o().line() }
