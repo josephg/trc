@@ -1286,6 +1286,7 @@ fn trait_impl(g: &'static G, fx: &mut fx::Fx, im: &Impl) {
         let tx = { let e = g.names.get(TROWN | tr, n); if dk(x) == d::ATYPE { e.ty } else { e.val } };
         let at = || match dk(x) { d::FN => g.fns[di(x)].sig - 1, d::CONST => g.consts[di(x)].tok - 1, d::ATYPE => di(x) as u32 - 1, _ => im.ty_tok };
         if tx == 0 || dk(tx) != dk(x) { fail(at(), format!("`{}` is not a member of trait `{}`", g.name(n), g.name(t.name))); }
+        if (dk(tx) == d::CONST || dk(tx) == d::FN && g.fns[di(tx)].inl & collect::NEWFN != 0) && collect::older(g, tx) { collect::stable(g, tx, at()); }
         match dk(x) {
             d::FN => { if g.feat(mac::FINALF) && collect::is_final(g, g.fns[di(tx)].sig) { fail(at(), format!("cannot override `{}` because it already has a `final` definition in the trait", g.name(n))); } let track = g.fns[di(tx)].track; let f = g.fns.at(di(x)); f.track |= track; (f.self_ty, f.igt, f.b0, f.nb, f.tr) = (ty, im.gt, b0, l.len() as u16, IMPLF | id); }
             d::CONST => { let c = g.consts.at(di(x)); (c.self_ty, c.igt, c.b0, c.nb, c.tr, c.np) = (ty, im.gt, b0, l.len() as u32, IMPLF | id, np); }
