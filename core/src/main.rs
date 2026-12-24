@@ -1393,21 +1393,32 @@ fn link_impl(g: &'static G, im: &Impl) {
     if g.traits[x.tr as usize].lang == La::COERCE as u8 + 1 { if let Some(d) = adt_no(g, g.trargs(x.tr, &x.args)[0]) { g.adts.at(d as usize).repr |= attr::COERCE; } }
     g.list_impl(x.tr, x.next, im.id);
 }
-/// Fails if an impl of `tr` is for `ty` but not for all types of its kind.
+/// Fails if an impl of `tr` is for `ty` but not for all types of its kind. It may have more parameters, which its bounds settle: `T: Trait<Assoc = U>`.
 fn whole(g: &G, ty: Ty, np: u32, tk: u32, tr: &str) {
     if let (0, Tk::App(_, s, n)) = (mods(ty), g.tys[(ty & BASE) as usize]) {
         let l = g.tylist.slice(s as usize, n as usize);
-        if n != np || l.iter().enumerate().any(|(i, t)| t.wrapping_sub(t::PARAM0) >= t::NPARAM || l[..i].contains(t)) { fail(tk, format!("`{tr}` impls cannot be specialized")); }
+        if n > np || l.iter().enumerate().any(|(i, t)| t.wrapping_sub(t::PARAM0) >= t::NPARAM || l[..i].contains(t)) { fail(tk, format!("`{tr}` impls cannot be specialized")); }
     }
 }
 /// Fails if impl `im`, for all types of kind `a`, has bounds that the definition of `a` does not have.
 fn same_bounds(g: &'static G, fx: &mut fx::Fx, a: &Adt, im: &TImpl) {
     if im.nb == 0 { return; }
     // From the parameters of the impl to those of the type.
-    let mut to = vec![0; im.np as usize];
+    let mut to = vec![NONE; im.np as usize];
     if let Tk::App(_, s, n) = g.tys[im.args as usize] { for (i, t) in g.tylist.slice(s as usize, n as usize).iter().enumerate() { to[(t - t::PARAM0) as usize] = t::PARAM0 + i as u32; } }
+    let l = g.bounds.slice(im.b0 as usize, im.nb as usize);
+    // Those that the type does not have are what a bound says.
+    while to.contains(&NONE) {
+        let n = to.iter().filter(|t| **t == NONE).count();
+        for b in l.iter().filter(|b| b.tr & BIND != 0 && b.tr < fx::OPQ) {
+            let (x, t) = g.pair(b.args);
+            let t = t.wrapping_sub(t::PARAM0) as usize;
+            if t < to.len() && to[t] == NONE && !g.mentions(x, &|i| to[i as usize] == NONE) { to[t] = g.intern(Tk::Proj(b.tr & !BIND, g.subst(x, &to))); }
+        }
+        if n == to.iter().filter(|t| **t == NONE).count() { return; }
+    }
     fx.enter_wf(a.b0, a.nb, None, a.tok - 1);
-    for b in g.bounds.slice(im.b0 as usize, im.nb as usize) { let t = g.subst(b.args, &to); let t = fx.nz(t); fx.demand(b.tr, t, im.tok); }
+    for b in l { let t = g.subst(b.args, &to); let t = fx.nz(t); fx.demand(b.tr, t, im.tok); }
 }
 /// A parameter that needs no size in type `a` needs none in the impl of `Drop` either.
 fn same_sizes(g: &G, a: u32, im: &TImpl) {
