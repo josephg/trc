@@ -10,6 +10,7 @@
 //! Marks are made where the text of a type is read. Types that differ only in marks fit each other in `Fx::unify`: whether that is right is for the borrow checker
 //! to say. Where a type is looked up (impls, `TypeId`, instances) they are different types.
 use super::*;
+use super::lifetimes::Record;
 use std::cell::Cell;
 
 /// The result, as the number of an argument.
@@ -20,27 +21,29 @@ const FREE: u32 = NONE;
 #[derive(Default)]
 pub struct Binder {
     /// Those of its `for<..>`, and which number each has: `NONE` before it turns up.
-    names: Vec<(u32, u32)>, n: u32,
+    pub names: Vec<(u32, u32)>, pub n: u32,
     /// Does `&T` or `'_` in it mean a lifetime that is bound here? In the parameters of a fn pointer or `Fn(..)`: `ARGS`. Or, in its result, the one that is in them: `OUT`.
-    elides: u8,
+    pub elides: u8,
     /// The lifetimes in the parameters, each once: a number, or `FREE` and the name.
-    inputs: Vec<(u32, u32)>,
+    pub inputs: Vec<(u32, u32)>,
     /// Where the next slot is.
     arg: u32, off: u32,
     /// How many slots there are before this argument.
     base: u32,
+    /// Of an object: where `Record::l` has its lifetime.
+    pub own: usize,
     marks: Marks,
     /// Was the reader within another such type, and which is the outermost that can be seen from here?
     was: bool, first: usize,
 }
 impl Binder { fn to_arg(&mut self, i: u32) { (self.arg, self.base, self.off) = (i, self.base + self.off, 0); } }
-const ARGS: u8 = 1;
+pub const ARGS: u8 = 1;
 const OUT: u8 = 2;
 /// The argument, the slot in it, the lifetime.
 pub type Marks = Vec<(u32, u32, u32)>;
 /// The state of the reader; `binders` is empty outside of such types.
 #[derive(Default)]
-pub struct Slots { binders: Vec<Binder>, /** `&'a` stands before the token, where an object may begin, which then lives for `'a`: which binder, and which of its lifetimes. */ near: Option<(u32, usize, u32)> }
+pub struct Slots { pub binders: Vec<Binder>, /** `&'a` stands before the token, where an object may begin, which then lives for `'a`: which binder, and which of its lifetimes. */ near: Option<(u32, usize, u32)>, /** What lifetimes.rs reads. */ pub rec: Option<Box<Record>>, /** The alias that the path before the cursor names. */ pub alias: Option<usize> }
 
 /// Goes over the slots of a type, to say which are bound. `up`: the same for what it is in; `base`: how many slots came before this argument.
 #[derive(Default)]
@@ -64,7 +67,7 @@ impl<'a> Life<'a> {
     pub fn next(&self) -> bool { let r = self.is_bound(0); self.off.set(self.off.get() + 1); r }
 }
 /// A type taken apart: how many slots it has before those of its parts; `open`: it is not known how many it has.
-pub struct Open { n: u32, parts: Vec<Ty>, open: bool }
+pub struct Open { pub n: u32, pub parts: Vec<Ty>, pub open: bool }
 type Opens<'a> = &'a dyn Fn(Ty) -> Open;
 fn count(t: Ty, of: Opens) -> u32 { let o = of(t); o.n + o.parts.iter().map(|t| count(*t, of)).sum::<u32>() }
 /// `new` is `old` with types for some that were not known: from which slot to which each one comes that was there. `at`: the next ones in both.
@@ -88,7 +91,7 @@ impl G {
     /// In how many places of `t` a lifetime can stand.
     #[cold]
     pub fn life_slots(&self, t: Ty) -> u32 { count(t, &|t| self.opened(t)) }
-    fn opened(&self, t: Ty) -> Open {
+    pub fn opened(&self, t: Ty) -> Open {
         let open = |open| Open { n: 0, parts: vec![], open };
         if t == NONE || t & BASE >= LOCAL { return open(true); }
         if mods(t) != 0 { let (k, i) = self.deref(t); return Open { n: (k <= MUTREF) as u32, parts: vec![i], open: false }; }
@@ -158,7 +161,7 @@ impl G {
 impl Fx<'_> {
     /// `G::life_slots`, also of what is not known yet.
     fn life_slots(&self, t: Ty) -> u32 { count(t, &|t| self.opened(t)) }
-    fn opened(&self, t: Ty) -> Open {
+    pub(super) fn opened(&self, t: Ty) -> Open {
         let t = self.sh(t);
         if t & LOCAL == 0 || t == NONE { return self.g.opened(t); }
         if mods(t) != 0 { let (k, i) = self.der(t); return Open { n: (k <= MUTREF) as u32, parts: vec![i], open: false }; }
@@ -185,6 +188,7 @@ impl Fx<'_> {
         // The lifetime of an object comes before all else in it.
         self.slo.binders.push(Binder { was: self.marking, first, base: object as u32, ..Default::default() });
         self.marking = true;
+        if object && self.slo.rec.is_some() { self.record_own(near.map(|(_, k, i)| (k, i)), start); }
         if let Some((_, k, i)) = near { self.mark_own(Some((k, i))); }
     }
     /// The object that is being read lives as long as this lifetime.
@@ -226,7 +230,7 @@ impl Fx<'_> {
     #[cold]
     pub(super) fn slot_done(&mut self) { self.slo.binders.last_mut().unwrap().elides = 0; }
     /// What `name`, or one that is left out (`UNDERSCORE`), means: the binder and which of its lifetimes.
-    fn bound_by(&mut self, name: u32) -> Option<(usize, u32)> {
+    pub(super) fn bound_by(&mut self, name: u32) -> Option<(usize, u32)> {
         let l = &mut self.slo.binders;
         let first = l.last().unwrap().first;
         let near = l[first..].iter().rposition(|b| b.elides != 0).map(|i| first + i);
@@ -257,6 +261,7 @@ impl Fx<'_> {
     pub(super) fn slot(&mut self, name: u32) -> Option<(usize, u32)> {
         let r = self.bound_by(name);
         let d = self.slo.binders.len() - 1;
+        if self.slo.rec.is_some() { self.record(r, name); }
         if let Some((k, i)) = r { let at = self.slot_in(k, d + 1); self.slo.binders[k].marks.push((at.0, at.1, i)); }
         self.slo.binders[d].off += 1;
         r
@@ -272,7 +277,9 @@ impl Fx<'_> {
     /// `+ 'a` of an object: before the cursor.
     #[cold]
     pub(super) fn slot_bound(&mut self) {
-        let r = self.bound_by(self.g.tok(self.p - 1) >> 6);
+        let name = self.g.tok(self.p - 1) >> 6;
+        let r = self.bound_by(name);
+        if self.slo.rec.is_some() { self.record_bound(r, name); }
         self.mark_own(r);
     }
     /// Lifetimes that a path leaves out, of a type or trait with the parameters `lt`.
@@ -280,11 +287,12 @@ impl Fx<'_> {
     pub(super) fn slots_left_out(&mut self, lt: u32) { if lt != 0 { for _ in self.g.lifes_of(lt) { self.slot(s::UNDERSCORE); } } }
     /// Where the type at the cursor begins, for `slot_type`.
     #[cold]
-    pub(super) fn slot_here(&mut self) -> (u32, Vec<usize>) { (self.slo.binders.last().unwrap().off, self.slo.binders.iter().map(|b| b.marks.len()).collect()) }
+    pub(super) fn slot_here(&mut self) -> (u32, Vec<usize>) { if self.slo.rec.is_some() { self.record_here(); } (self.slo.binders.last().unwrap().off, self.slo.binders.iter().map(|b| b.marks.len()).collect()) }
     /// The type that began at `at` is `t`. What the text says of its lifetimes counts only if `plain`: not in the arguments of an alias or of an associated type.
     #[cold]
     pub(super) fn slot_type(&mut self, at: (u32, Vec<usize>), t: Ty, plain: bool) {
         let n = self.life_slots(t);
+        if self.slo.rec.is_some() { self.record_type(t, n, plain); }
         if !plain { for (b, n) in self.slo.binders.iter_mut().zip(at.1) { b.marks.truncate(n); } }
         self.slo.binders.last_mut().unwrap().off = at.0 + n;
     }

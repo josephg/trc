@@ -47,6 +47,8 @@ pub mod cond;
 mod ops;
 #[path = "slots.rs"]
 pub mod slots;
+#[path = "lifetimes.rs"]
+pub mod lifetimes;
 #[path = "trail.rs"]
 pub mod trail;
 #[path = "graph.rs"]
@@ -7571,6 +7573,7 @@ impl<'g> Fx<'g> {
                 if dk(cur) == d::TRAIT { return self.bare_dyn(start); }
                 if self.marking && dk(cur) == d::TYPE && !(self.at_lt(0) && self.peek(1) & 63 == k::LIFE) { if let Some(a) = self.adt_of(di(cur) as u32) { let lt = self.g.adts[a as usize].lt; self.slots_left_out(lt); } }
                 let l = if self.at_lt(0) { let n = self.binds.len(); self.argof = cur; let l = self.targ_list(); if self.binds.len() != n { fail(start, "associated type constraints are only allowed on traits"); } if l.is_empty() && dk(cur) == d::TYPE && di(cur) < t::NPRIM as usize && self.g.tok(self.p - 2) != k::LT { fail(start, "generic arguments are not allowed on a builtin type"); } l } else { vec![] };
+                if self.marking && dk(cur) == d::ALIAS { self.slo.alias = Some(di(cur)); }
                 (self.nominal_ty, self.marking) = (dk(cur) == d::TYPE, false);
                 match dk(cur) { d::TYPE => if di(cur) < t::NPRIM as usize && l.is_empty() { di(cur) as u32 } else { self.apply(start, di(cur) as u32, &l) }, d::ALIAS => self.applied_alias(di(cur), l, start, false), d::MOD if self.p == start + 1 && dk(prim(self.g.tok(start) >> 6)) == d::TYPE => di(prim(self.g.tok(start) >> 6)) as u32, _ if self.argat == start && matches!(self.t(), k::COMMA | k::GT | k::SHR) => { self.p = start; let (of, i) = self.argin; self.carg(of, i) } _ if t == kw(s::IMPL) => self.impl_ty(start), _ => { let mut q = start + (t == k::PATH) as u32; while self.g.tok(q + 1) == k::PATH && self.g.tok(q + 2) & 63 == k::IDENT { q += 2; } fail(start, format!("cannot find type `{}` in this scope", self.g.name(self.g.tok(q) >> 6))) } }
             }

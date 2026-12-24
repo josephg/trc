@@ -179,6 +179,7 @@ pub struct Trail {
     pub none: Vec<u8>,
     pub seen_from: u32,
     pub spare: graph::Spare,
+    pub known: lifetimes::Known,
 }
 impl Trail {
     pub fn clear(&mut self) {

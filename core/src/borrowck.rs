@@ -58,9 +58,11 @@ impl Maker<'_, '_> {
         if self.gaps.is_empty() { eprintln!("borrowck: read {name}"); }
         for (tk, why) in &self.gaps { eprintln!("borrowck: gap in {name}: {why} at token {} `{}`", g.written(*tk), self.word(*tk)); }
     }
-    fn show(&self, name: u32) {
+    fn show(&mut self, name: u32) {
         let g = self.g;
         eprintln!("trail of {}", g.name(name));
+        let f = self.fx.cur;
+        if f != NONE { eprintln!("lifetimes: {:?}", self.fx.known_sig(f)); }
         for (i, e) in self.fx.tl.l.iter().enumerate() {
             let place = if e.node < self.nodes.len() as u32 && !matches!(e.k, K::Ends | K::Closure | K::Break | K::Continue | K::May) { format!("{} ({})", self.name_of(e.node), if self.ty(e.node) == NONE { "?".into() } else { g.tyname(self.ty(e.node)) }) } else { e.node.to_string() };
             eprintln!("{i:4} {:?} {} {place} {} at {} `{}`", e.k, e.x, e.ty, g.written(e.tk), self.word(e.tk));
