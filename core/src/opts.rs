@@ -100,7 +100,7 @@ const CODEGEN: &str = "borrowck opt ar code-model codegen-units collapse-macro-d
     target-cpu target-feature unsafe-allow-abi-mismatch";
 const USAGE: &str = "usage: derust INPUT.rs [-o OUTPUT] [--crate-type bin|lib] [--crate-name NAME] [--extern NAME=FILE] [--edition YEAR] [--target T] [--cfg X] [--emit link,metadata,dep-info] [--out-dir DIR] [-C metadata=X] [-C extra-filename=X] [-O | -C opt-level=N] [-C opt=+NAME,-NAME] [-C overflow-checks=on|off] [-C debug-assertions=on|off] [-C panic=abort|unwind|immediate-abort] [-g | -C debuginfo=N] [-C strip=none|debuginfo|symbols] [--test] [--print X] [--std real] [--rust-src DIR] [--make-std [TARGET..]] [--licenses] [--image FILE] [-j N] [--dep-info FILE] [--reproducible] [--no-panic-messages] [--no-precompiled] [--time]";
 /// Pretend to be this rustc.
-const VERSION: &str = "1.100.0";
+const VERSION: &str = "1.100.1";
 
 /// The crate type, with its line and column; the name; is it of several types, and one of them for macros?
 type Said = (Option<(String, (usize, usize))>, Option<(String, (usize, usize))>, bool);
@@ -296,7 +296,7 @@ pub fn parse(args: &[String]) -> Opts {
     if let (true, Some(d)) = (has("--library"), last("--rust-src")) { crate::realstd::overlay(d, target, &name); }
     let mut o = Opts {
         features,
-        bck: if has("--library") { 0 } else { match codegen("borrowck").as_str() { "" | "yes" | "on" => crate::fx::borrowck::CHECK, "no" | "off" => 0, "show" => crate::fx::borrowck::SHOW, v => bad(format!("`-C borrowck={v}`: yes, no or show")) } },
+        bck: if has("--library") { 0 } else { match codegen("borrowck").as_str() { "" | "yes" | "on" => crate::fx::borrowck::CHECK, "no" | "off" => 0, "show" => crate::fx::borrowck::SHOW, "trail" => crate::fx::borrowck::TRAIL, v => bad(format!("`-C borrowck={v}`: yes, no, show or trail")) } },
         pre: !has("--no-precompiled") && (libopt || (opt.on | crate::opt::LIB) & !(crate::opt::WRAP | crate::opt::SMALL) == crate::opt::Opt::level(true).on), bare: has("--no-checks"), libopt, opt, input: input.to_string(), target, time: has("--time"), map: has("--map"), routines: has("--routines"), repro: has("--reproducible"), unwind, aborts: !test && !unwind && codegen("panic") != "", loud: !has("--no-panic-messages") && codegen("panic") != "immediate-abort",
         symbols: tables(&l, &codegen("strip")).0, lines: tables(&l, &codegen("strip")).1 && target.unwinds(),
         remap: { let l: Vec<(String, String)> = all("--remap-path-prefix").iter().map(|x| x.rsplit_once('=').map(|(a, b)| (a.into(), b.into())).unwrap_or_else(|| bad("`--remap-path-prefix` must contain `=` between FROM and TO".into()))).collect(); if last("--remap-path-scope").is_some_and(|s| !s.split(',').any(|x| matches!(x, "macro" | "object" | "all"))) { vec![] } else { l } }, threads: last("-j").map_or(0, |n| n.parse().unwrap_or_else(|_| bad("-j needs a number".into()))), reps: last("--reps").map_or(1, |n| n.parse().unwrap_or_else(|_| bad("--reps needs a number".into()))),

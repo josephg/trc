@@ -3,7 +3,8 @@
 -c pins to a taskset CPU list; on Linux the default is CPU 2 for -j 1 and 0-7 up to -j 8. -m 1 adds phase medians. Then: median, quartiles, max, ns per token.
 With several compilers: the difference of the medians of `total` to the first. Each compiler is one layout of its code, so below 5% that proves nothing (tools/stats.py).
 All compile with the real library. Old ones, which had one of their own, are told to; one that knows no `--std` takes what it has, and that is said."""
-import subprocess,sys,re,os,tempfile,shutil
+import subprocess,sys,re,os,tempfile,shutil,time,random
+PAUSE=.03 # s before each run: with all cores busy the clock falls, and who starts at once pays for the run before (docs/EXPERIMENTS.md, "The clock")
 a=sys.argv[1:]; n=15; js=['1','8']; cpus=None; meds=False
 os.environ.setdefault('DERUST_CACHE',os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)),'../target/std')))
 while a and a[0].startswith('-'):
@@ -30,13 +31,15 @@ for f in a[1:]:
     for j in js:
         acc={}; pin=cpus or (shutil.which('taskset') and ('2' if j=='1' else '0-7' if int(j)<9 else None)); pre=['taskset','-c',pin] if pin else []
         for r in range(n):            # interleave compilers so that noise hits all of them
-            for c in a[0].split(','):
-                e=subprocess.run(pre+[c,*options[c],f,'-o',out,'-j',j,'--time'],capture_output=True,text=True,timeout=20)
+            l=a[0].split(',')
+            for c in random.sample(l,len(l)):
+                time.sleep(PAUSE); e=subprocess.run(pre+[c,*options[c],f,'-o',out,'-j',j,'--time'],capture_output=True,text=True,timeout=20)
                 if e.returncode: sys.exit(c+': '+e.stderr[:300])
                 d=dict((k,float(v)) for k,v in re.findall(r'(\w+) ([\d.]+)',e.stderr.split('| ')[0]+' '+re.search(r'total [\d.]+',e.stderr)[0]))
                 m=acc.setdefault(c,[{},e.stderr]); 
                 for k,v in d.items(): m[0].setdefault(k,[]).append(v)
-        for c,(m,err) in acc.items():
+        for c in a[0].split(','):
+            m,err=acc[c]
             lines=int(re.search(r'(\d+) lines',err)[1]); t=sorted(m['total'])
             code=re.search(r'code (\d+)',err)
             print(f"  -j{j:2} "+'  '.join(f"{k} {min(v):.2f}" for k,v in m.items())+f"  med {t[len(t)//2]:.2f} q {t[len(t)//4]:.2f}-{t[len(t)*3//4]:.2f} max {t[-1]:.2f} | {min(t)*1e6/int(re.search(r'(\d+) tokens',err)[1]):.2f} ns/tok {lines/min(t)/1e3:.1f} Ml/s code {int(code[1])//1024 if code else '?'}K  {label(c)}")

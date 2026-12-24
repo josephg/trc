@@ -1,7 +1,7 @@
 //! What makes programs faster and can be switched on and off, and the numbers for divisions by a constant.
 
 /// Name; is it on without `-O`?
-const TABLE: &[(&str, bool)] = &[("floats", true), ("div", false), ("arrays", true), ("inline", false), ("split", false), ("values", false), ("cse", false), ("jumps", false), ("loops", false), ("modes", true), ("drops", false), ("select", false), ("fills", false)];
+const TABLE: &[(&str, bool)] = &[("floats", true), ("div", false), ("arrays", true), ("inline", false), ("split", false), ("values", false), ("cse", false), ("jumps", false), ("loops", false), ("modes", true), ("drops", false), ("select", false), ("fills", false), ("place", false)];
 /// Temporaries that wait across jumps and calls stay in float registers if they are floats.
 pub const FLOATS: u32 = 1;
 /// Division by a constant without a division.
@@ -26,13 +26,15 @@ pub const DROPS: u32 = 1024;
 pub const SELECT: u32 = 2048;
 /// A loop that only writes the same byte is a call of `memset`.
 pub const FILLS: u32 = 4096;
+/// Small loops lie within one line of the cache, see `nudge.rs`.
+pub const PLACE: u32 = 8192;
 /// All of that for bodies of the library that the program makes the code of, also without `-O`. Not in the table: `all` does not mean it.
 pub const LIB: u32 = 1 << 30;
 /// `opt-level=s` or `z`, which only wasm knows: fewer bodies in place of calls. Not in the table.
 pub const SMALL: u32 = 1 << 29;
 /// Without the checks for overflow; not in the table, since it changes what a program does.
 pub const WRAP: u32 = 1 << 31;
-const _: () = assert!(crate::attr::apart(&[FLOATS, DIV, ARRAYS, INLINE, SPLIT, VALUES, CSE, JUMPS, LOOPS, MODES, DROPS, SELECT, FILLS, LIB, WRAP, SMALL]));
+const _: () = assert!(crate::attr::apart(&[FLOATS, DIV, ARRAYS, INLINE, SPLIT, VALUES, CSE, JUMPS, LOOPS, MODES, DROPS, SELECT, FILLS, PLACE, LIB, WRAP, SMALL]));
 
 #[derive(Clone, Copy)]
 pub struct Opt { pub on: u32, /// How many instructions a fn may have to be taken in.

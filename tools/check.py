@@ -35,7 +35,7 @@ FREEBSD = "x86_64-unknown-freebsd"
 HOST = MAC if sys.platform == "darwin" else LINUX
 
 # A list of tests that is shorter than it was once is a failure. tools/batch.py writes this line anew.
-COUNTS = {'rejects': 3183, 'tests': 1215, 'wasm': 1198, 'cuts': 715}
+COUNTS = {'rejects': 3198, 'tests': 1222, 'wasm': 1205, 'cuts': 719}
 
 ASSERTS = "-O -C debug-assertions=on"
 PLAIN = "-O -C debug-assertions=off"
@@ -255,6 +255,7 @@ class Steps:
             self.add(f"precompiled-{name}", command)
         for name, options in [("", ""), ("-O", PLAIN)]:
             self.add(f"precompiled-realstd{name}", f"tools/precompiled.py -j {self.jobs} {self.compiler} tests/realstd/*.rs -- {options}")
+        self.add("same-image", f"python3 tools/sameimage.py {self.compiler} tests/realstd/{{backtrace_lines,panic_parens,thread_locals}}.rs")
         self.add("std-images", f"python3 tests/std_images.py {self.compiler}")
         self.add("large-frames", f"python3 tests/large_frames.py {self.compiler}")
 
@@ -270,6 +271,8 @@ class Steps:
         self.add("procmac-fuzz", f"python3 tools/pmfuzz.py {self.compiler} -n 150 -j {self.jobs}")
         # Those whose sources are in the registry of cargo.
         self.add("realcrates", f"python3 tools/realcrates.py {self.compiler} -j {self.jobs}")
+        # Their own tests, of a few crates.
+        self.add("cratetests", f"python3 tools/cratetests.py {self.compiler} --quick -j {self.jobs}")
         self.add("cargo", f"bash tests/cargo.sh {self.compiler}")
         self.add("damage", f"python3 tests/damage.py {self.compiler} 200")
 

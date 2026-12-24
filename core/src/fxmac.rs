@@ -68,19 +68,16 @@ impl<'g> Fx<'g> {
     // ------------------------------------------------------------ calls
     /// Expands the call at the cursor: start and end of the expansion, position after the call.
     pub(super) fn expand(&mut self) -> (u32, u32, u32) {
-        if !self.early.is_empty() { if let Some(i) = self.early.iter().rposition(|x| x.0 == self.p) { let r = self.early.swap_remove(i).1; if self.bk.on { self.jot(jot::MACRO, self.p, r.0, r.1); } return r; } }
+        if !self.early.is_empty() { if let Some(i) = self.early.iter().rposition(|x| x.0 == self.p) { return self.early.swap_remove(i).1; } }
         self.x.module = self.module;
         self.x.live = self.scope[*self.g.nsym];
         let r = self.x.call(self.p);
-        if self.bk.on { self.jot(jot::MACRO, self.p, r.0, r.1); }
         r
     }
-    /// The same, to look ahead: when the call is read it is expanded again, and only that is noted for the borrow checker.
+    /// The same, to look ahead: when the call is read it is expanded again.
     #[cold]
     fn preview(&mut self) -> (u32, u32) {
-        let on = std::mem::replace(&mut self.bk.on, false);
         let (a, b, _) = self.expand();
-        self.bk.on = on;
         (a, b)
     }
     /// The expansion of the call at `q`, and the position after it. When the call is read it is not expanded again.

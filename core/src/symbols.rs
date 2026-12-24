@@ -107,11 +107,9 @@ pub struct Writer<'a> {
     blank: bool,
     /// Of types: how many of their parameters have a default.
     defaults: HashMap<u32, usize, Bh>,
-    /// With `-g`, once one was asked for: where the bodies of fns begin, in order.
-    bodies: Vec<(u32, u32)>,
 }
 impl<'a> Writer<'a> {
-    pub fn new(g: &'a G) -> Self { Writer { g, out: vec![], paths: HashMap::default(), types: HashMap::default(), end: 0, inner: false, blank: false, defaults: HashMap::default(), bodies: vec![] } }
+    pub fn new(g: &'a G) -> Self { Writer { g, out: vec![], paths: HashMap::default(), types: HashMap::default(), end: 0, inner: false, blank: false, defaults: HashMap::default() } }
     /// Before `out` is another.
     pub fn clear(&mut self) { self.types.clear(); }
     fn put(&mut self, s: &str) { self.out.extend(s.as_bytes()); }
@@ -129,19 +127,13 @@ impl<'a> Writer<'a> {
     #[cold]
     fn around(&mut self, m: u32) {
         let g = self.g;
-        if self.bodies.is_empty() {
-            self.bodies = (0..g.fns.len() as u32).map(|f| (g.fns[f as usize].body, f)).filter(|x| x.0 != 0).collect();
-            self.bodies.sort_unstable();
-        }
-        // Fns in fns begin later; what a macro wrote is where it was called.
-        let around = |at: u32| self.bodies[..self.bodies.partition_point(|x| x.0 <= at)].iter().rev().take(32).find(|x| at <= x.0 + (g.tok(x.0) >> 6)).map(|x| x.1);
         let mut at = g.modules[m as usize].tok;
         if g.modules[m as usize].veiled { at = g.tok(at); }
-        let mut f = around(at);
+        let mut f = g.fn_with(at);
         while f.is_none() && at >= X0 && at != NONE {
             let w = g.sidew(at);
             at = if w & CTX == 0 { w } else { g.tok(w & !CTX) };
-            f = around(at);
+            f = g.fn_with(at);
         }
         let Some(f) = f else { return self.module(m) };
         let x = &g.fns[f as usize];
@@ -168,7 +160,9 @@ impl<'a> Writer<'a> {
         // What the system calls, if the program's `main` is not that itself.
         if t == *self.g.start { return self.put("main"); }
         if t & RINST == 0 { return self.of(t, t::UNIT); }
-        let x = self.g.insts[(t & (RINST - 1)) as usize];
+        let i = (t & (RINST - 1)) as usize;
+        let x = self.g.insts[i];
+        if self.g.lines && i < self.g.pbatch.len() { if let Some(n) = self.g.ready_name(x.f, x.args) { return self.out.extend(n); } }
         self.of(x.f, x.args);
     }
     /// Fn `f` with these arguments.

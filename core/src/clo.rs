@@ -98,9 +98,10 @@ impl Fx<'_> {
     }
     /// Fails if `t` is a closure of this body that is not `tr` because of what it does with its captures: where rustc says so.
     #[cold]
-    pub(super) fn wrong_kind(&self, tr: u32, t: Ty, tk: u32) {
+    pub(super) fn wrong_kind(&self, mut tr: u32, t: Ty, tk: u32) {
         let mut t = self.sh(t);
-        while mods(t) != 0 { t = self.sh(self.der(t).1); }
+        // Behind a `&`, it has to be `Fn` for any of them.
+        while mods(t) != 0 { let (kind, inner) = self.der(t); if kind == REF { tr = FN; } t = self.sh(inner); }
         if t & LOCAL != 0 || self.pclos.is_empty() || !matches!(self.g.tys[t as usize], Tk::Closure(..)) { return; }
         let c = self.clo_of(t);
         if c.kind == CORO || c.kind as u32 > tr - FNONCE { return; }
@@ -329,10 +330,27 @@ impl Fx<'_> {
         let ty = if cmp { t::BOOL } else { self.newvar(false) };
         let args = self.tuple(&[l.ty(), r.ty(), ty]);
         let (a, b) = (self.s(l), if shift && self.wide(r.ty()) { self.wamount(r, if o == op::SHL { crate::places::pn::SHL } else { crate::places::pn::SHR }) } else { self.s(r) });
+        if !cmp && self.on() { self.binops.push((self.p - 1, self.binat)); }
         self.oblige(OPQ + o as u32, args, self.p - 1);
         if o == op::REM { if let Some(x) = self.rems.0.iter().find(|x| x.0 == self.p - 1) { return E::new(ty, S(self.frem(x.1, a, b))); } }
         E::new(ty, S(self.e2(o, l.ty(), a, b)))
     }
+    /// The left operand of an operator turns out to be of a type that has it by an impl, `&i32` say: then the body is read once more, as for `late_cast`.
+    #[cold]
+    fn late_op(&mut self, o: u8, x: Ty, y: Ty, out: Ty, tk: u32) -> bool {
+        let traits = [La::MUL, La::DIV, La::REM, La::ADD, La::SUB, La::SHL, La::SHR, La::BITAND, La::BITXOR, La::BITOR];
+        let (Some(t), Some(&(_, at))) = (traits.get(o as usize), self.binops.iter().rev().find(|b| b.0 == tk)) else { return false };
+        if matches!(self.lk_any(x), Lt::IntVar | Lt::FloatVar) || self.prim(x) { return false; }
+        let tr = self.lang(*t);
+        if tr == 0 { return false; }
+        let args = self.tuple(&[x, y]);
+        let r = self.item_ty(Bound { tr, args }, s::OUTPUT, tk);
+        self.casts.push((x, at));
+        self.unify(r, out)
+    }
+    /// The left operand of the operator at `at`, if an earlier reading of the body has found its type.
+    #[cold]
+    pub(super) fn told_op(&mut self, at: u32, t: Ty) { if self.is_var(t) { if let Some(x) = self.castv.iter().find(|x| x.0 == at) { let to = x.1; self.unify(t, to); } } }
     /// Decides an operator once its left operand is known.
     #[cold]
     pub(super) fn prove_op(&mut self, o: u8, a: Ty, tk: u32) -> bool {
@@ -342,6 +360,7 @@ impl Fx<'_> {
         if self.is_var(x) { return false; }
 
         if x & LOCAL != 0 && (matches!(self.lk_any(x), Lt::IntVar) && (shift || !is_int(y)) || matches!(self.lk_any(x), Lt::FloatVar) && !is_float(y)) { return false; }
+        if x >= t::NPRIM && self.on() && self.late_op(o, x, y, l[2], tk) { return true; }
         if shift && self.is_var(y) { return false; }
         let fits = if shift { is_int(y) || matches!(self.lk_any(y), Lt::IntVar) } else { self.unify(x, y) };
         if !fits { fail(tk, format!("mismatched types: expected `{}`, found `{}`", self.tn(x), self.tn(y))); }
@@ -393,13 +412,19 @@ impl Fx<'_> {
     /// Calls the value `e`; the cursor is at `(`.
     #[inline(never)]
     pub(super) fn call_val(&mut self, e: E) -> E {
-        let (tk, e0) = (self.p, e);
+        if !self.tl_on || matches!(self.lk_any(self.sh(e.ty())), Lt::FnDef(..)) { return self.call_val0(e); }
+        let r = self.call_val0(e);
+        self.tl_ends(r.ty());
+        r
+    }
+    fn call_val0(&mut self, e: E) -> E {
+        let (tk, e0, want) = (self.p, e, std::mem::replace(&mut self.mwant, NONE));
         let mut e = self.autoderef(e);
         if self.learn(e.ty()) { e = self.autoderef(e); }
         let mut ty = self.sh(e.ty());
         // What leads to something that can be called.
         let mut over = false;
-        while mods(ty) == 0 && self.adt_of(ty).is_some() {
+        while mods(ty) == 0 && (self.adt_of(ty).is_some() || self.is_param(ty)) {
             if self.callable(ty).is_some() { break; }
             let Some(x) = self.over_deref(e) else { break };
             e = self.autoderef(x); ty = self.sh(e.ty()); over = true;
@@ -410,10 +435,10 @@ impl Fx<'_> {
         let base = self.args.len();
         let (mut vari, mut c) = (false, false);
         if let Lt::FnPtr(l) = self.lk_any(ty) { let m = marks(&self.elems(l)).1; (vari, c) = (m & 4 != 0, m & 1 != 0); if m > 7 && self.g.win_abi(m as usize) { fail(tk, format!("unsupported: a call of an {}fn", abi_text(m))); } if m & 2 != 0 { self.risky("call to unsafe function", tk); } }
-        if let Lt::FnDef(f, a) = self.lk_any(ty) { let gv = self.ltl.len() as u32; let l = self.elems(a); self.ltl.extend(l); return self.call(f as usize, base, 0, ND, gv, NONE); }
+        if let Lt::FnDef(f, a) = self.lk_any(ty) { let gv = self.ltl.len() as u32; let l = self.elems(a); self.ltl.extend(l); return self.call(f as usize, base, 0, ND, gv, want); }
         let Some((kind, ps, ret)) = self.callable(ty) else { fail(self.past_marks(crate::attr::expr_start(self.g, tk, false)), format!("expected function, found `{}`", self.tn(ty))) };
         if over && kind == 2 { e = self.own(e); }
-        if self.bk.on { let ptr = matches!(self.lk_any(ty), Lt::FnPtr(_)); self.jot(jot::CALLEE, tk, if ptr { 0 } else { kind as u32 }, ty); }
+        if self.tl_on { if matches!(self.lk_any(ty), Lt::FnPtr(_)) || kind == 1 { self.tl.flush(); } else { self.tl_recv(if kind == 2 { MUTREF } else { REF }, e0, e.typed(ty)); } }
         let (mut once, mut me) = (false, NOREF);
         let f = if let Lt::FnPtr(_) = self.lk_any(ty) { let e = self.rv(e); self.push_arg(e); FPTR } else {
             once = self.dr && kind == 1 && self.nd(ty);
@@ -429,7 +454,10 @@ impl Fx<'_> {
         let end = self.p + (self.t() >> 6);
         self.p += 1;
         let ps = self.elems(ps);
-        self.args_from(&ps, self.hints.len());
+        let h = self.hints.len();
+        if want != NONE { self.expect_val(&ps, ret, want); }
+        self.args_from(&ps, h);
+        self.hints.truncate(h);
         let rest = if vari { self.c_rest() } else { vec![] };
         if self.t() == k::HASH { self.elem(); }
         if self.p != end { self.call_err(format!("this function takes {} arguments", ps.len())); }
@@ -438,7 +466,6 @@ impl Fx<'_> {
         if c { self.fat_args(&ps, base + 1, false); }
         if !self.pending.is_empty() { self.poll(false); self.learn(ret); }
         let ret = self.sh(ret);
-        if self.bk.on { self.jot_result(ret); }
         let a = self.b.gargs.len() as u32;
         self.b.gargs.push(ty); self.b.gargs.extend(&rest);
         // Only an instance knows what is called: that may have the trait by an impl.
@@ -494,6 +521,7 @@ impl Fx<'_> {
                     self.oblige(tr, a, tk);
                     self.poll(false);
                     let base = self.args.len();
+                    if self.tl_on && tr != FNONCE { self.tl_recv(if tr == FN { REF } else { MUTREF }, e, e.typed(u)); }
                     let r = self.receiver(e, u, match tr { FN => REF, FNMUT => MUTREF, _ => 0 });
                     self.push_val(r);
                     self.astuple = true;
@@ -765,8 +793,8 @@ impl Fx<'_> {
                 if s.dr { s.declare(ptys[i], vals[i], true); }
                 let q = if g.tok(q) == kw(s::MUT) { q + 1 } else { q };
                 let nt = g.tok(q);
-                if nt & 63 == k::IDENT && matches!(g.tok(q + 1), k::COLON | k::COMMA | k::OR | k::OROR) && s.binds(nt >> 6) { let n = s.bsym(q, nt >> 6); s.bk.at = q; s.push_var(n, ptys[i], vals[i]); }
-                else { s.bind_base = s.undo.len(); s.p = pats[i]; let (b0, k0) = (s.pends(), s.pn.len()); s.pat1(E::new(ptys[i], vals[i]), 0, 0); s.irrefutable(ptys[i], k0, pats[i], exh::PARAM); s.matched(b0); if !matches!(s.t() & 63, k::COLON | k::COMMA | k::OR | k::OROR) { s.err("expected `|`"); } }
+                if nt & 63 == k::IDENT && matches!(g.tok(q + 1), k::COLON | k::COMMA | k::OR | k::OROR) && s.binds(nt >> 6) { let n = s.bsym(q, nt >> 6); s.bound_at = q; s.push_var(n, ptys[i], vals[i]); if s.tl_on { s.tl_let(q, ptys[i], trail::K::Param); } }
+                else { s.bind_base = s.undo.len(); if s.tl_on { s.tl_scrut(ptys[i], pats[i], true); } s.p = pats[i]; let (b0, k0) = (s.pends(), s.pn.len()); s.pat1(E::new(ptys[i], vals[i]), 0, 0); s.irrefutable(ptys[i], k0, pats[i], exh::PARAM); s.matched(b0); if !matches!(s.t() & 63, k::COLON | k::COMMA | k::OR | k::OROR) { s.err("expected `|`"); } }
             }
             for i in first + 1..s.undo.len() { if s.undo[first..i].iter().any(|x| x.0 == s.undo[i].0) { s.err("two parameters have the same name"); } }
             s.p = body;
@@ -781,6 +809,8 @@ impl Fx<'_> {
     pub(super) fn closure_with(&mut self, tk: u32, mv: bool, tys: &[Ty], ret: Ty, dst: Dst, f: impl FnOnce(&mut Self, &[V]) -> E) -> E {
         use std::mem::{replace, take};
         let g = self.g;
+        let was = (self.tl.sc, self.tl.pp, self.tl.fork, self.tl.from, self.tl.own);
+        if self.tl_on { self.tl.clos += 1; self.tl.own = self.tl.clos; self.tl.put(trail::K::Closure, (mv && !self.is_coro) as u8, tk, self.tl.own, 0); }
         let mut inner = self.pool.pop().unwrap_or_default();
         inner.clear();
         self.whalf.0 = NOREF;
@@ -815,6 +845,8 @@ impl Fx<'_> {
         if let J(..) = e.v() { e = self.rv(e); }
         if !self.dead { self.ret_(e); } else { let e = self.coerce(e, ret); let e = self.pre(e); self.note_moved(match e.v() { M(p, o) => E::new(e.ty(), L(p, o)), _ => e }); }
         self.pop_scope(mark);
+        if self.tl_on { self.tl.put(trail::K::ClosureEnd, 0, self.p.max(1) - 1, 0, 0); }
+        (self.tl.sc, self.tl.pp, self.tl.fork, self.tl.from, self.tl.own) = was;
         let id = g.new_clo(Clo { tok: tk, st: 0, inner: (0, 0), at: 0, caps: 0, real: 0, ncaps: 0, kind: if coro { self.coro.kind } else { 0 }, params: 0, ret: 0, kept: std::ptr::null(), own: NOWN, up: NONE, asy: coro && self.coro.asy, nth: 0, lends: 0 });
         for p in &self.pclos[n0..] { let c = g.clos.at(p.id as usize); if c.up == NONE { c.up = id; } }
         let l: Vec<Ty> = (0..self.psc.len() as u32).map(|i| t::PARAM0 + i).collect();

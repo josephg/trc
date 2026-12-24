@@ -16,6 +16,8 @@ Frozen benchmark inputs. Unpack with
 | `k100`, `m1` | control without traits, and for comparison with older results | 100 k, 1 M | | |
 | `k10` | the same, small | 10 k | | |
 
+`n100` is for builds without `-O` only: `use` names a fn that stands behind `#[cfg(debug_assertions)]`, so with `-O` rustc rejects it, and so do we.
+
 `target/bench/traits` (not stored here) holds trait-heavy programs: a stress test, not a basis for decisions.
 
 `r*` come from `minigen --profile real --seed 1 --lines 30000|100000|1000000`, generator of commit 1e4a793. The current minigen no longer

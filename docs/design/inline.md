@@ -1,7 +1,7 @@
 # Taking in small fns, splitting locals, known values (`core/src/inline.rs`)
 
 Items 1, 2, 5, 7 and 11 of docs/research/runtime.md in one pass over the finished IR of a fn, just before code is made of it. Only with `-O`, or with the flags
-`inline`, `split`, `values`, `cse`, `jumps`, `loops`, `drops`, `select`, `fills` (SPEC 8.5). Without them nothing of it runs.
+`inline`, `split`, `values`, `cse`, `jumps`, `loops`, `drops`, `select`, `fills` (SPEC 8.5). Without them nothing of it runs. `place` is not here: it only moves the code of small loops, see `nudge.rs` and docs/research/layout-noise.md.
 
 ## The walks
 | walk | does | cost |
@@ -69,6 +69,8 @@ For a program with a `HashMap` on the real std 182 callees are finished in place
 - Code of the library that is in the image is always made with the whole set, for programs without `-O` as well (`G::of_image`), also where `--no-precompiled` makes it again. If something with `DEPENDS` is taken in, the instance depends on the checks of the program too.
 
 - Bodies with opaque types stay calls: what they are is known only when all bodies are checked, and the result may not depend on the order.
+- No drafts: a body that needs no work of its own once went to its callers raw, to save its own pass. What a body does not do, each of its callers has to do, and it is taken in several times: the cost follows the instructions that are copied. It made
+  `n100` slower, not faster, so each body is finished before anyone takes it in.
 - `async`: the pass runs on the state machine. A temporary that is set again where the fn goes on becomes a variable.
 
 ## Drops

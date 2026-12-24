@@ -201,7 +201,7 @@ pub struct Shared {
     pub logs: Phase<Vec<(&'static [(u32, u32)], &'static [(u32, u32)])>>,
     /// Per symbol: does a macro of this name make items? Only used for calls in bodies; empty if there are none.
     /// Names of macros that make items, or may, which a `pub use a as b` of a crate gave them: each with the root of that crate.
-    pub renamed: Phase<Vec<(u32, u32)>>,
+    /** Names that an import gives and that a macro has which may make items. */ pub covers: Phase<Vec<u32>>, pub renamed: Phase<Vec<(u32, u32)>>,
     pub items: Phase<Vec<bool>>, /** Those of `items` that are there only because nothing known defines them. */ pub guess: Phase<Vec<bool>>,
     /// More of them, out of the files that a macro has `mod x;` for. Are there any?
     pub more: std::sync::Mutex<Vec<u32>>, pub grown: std::sync::atomic::AtomicBool,
@@ -217,7 +217,7 @@ pub struct Shared {
 }
 impl Shared {
     /// Text from `text` on, for at most `n` macros and symbols.
-    pub fn new(text: usize, n: usize) -> Self { Shared { renamed: Phase::new(vec![]), last: false.into(), xnext: Alone(AtomicUsize::new(X0 as usize)), xitems: AtomicU32::new(0), top: AtomicU32::new(0), text: Alone(AtomicUsize::new(text)), limit: AtomicU32::new(128), feats: 0.into(), named: Default::default(), decls: Phase::new(false), own: Default::default(), needs: Default::default(), list: VArr::new(n), defs: VArr::new(n), core: Phase::new(false), uses: Phase::new(false), scopes: VArr::new(n), log: Phase::new(vec![]), passed: Default::default(), logs: Phase::new(vec![]), items: Phase::new(vec![]), guess: Phase::new(vec![]), more: Default::default(), grown: false.into(), made: Phase::new(vec![]), procs: Phase::new(false), attrs: Default::default(), helpers: Default::default(), shadow: Phase::new(0), paths: VArr::new(n) } }
+    pub fn new(text: usize, n: usize) -> Self { Shared { covers: Phase::new(vec![]), renamed: Phase::new(vec![]), last: false.into(), xnext: Alone(AtomicUsize::new(X0 as usize)), xitems: AtomicU32::new(0), top: AtomicU32::new(0), text: Alone(AtomicUsize::new(text)), limit: AtomicU32::new(128), feats: 0.into(), named: Default::default(), decls: Phase::new(false), own: Default::default(), needs: Default::default(), list: VArr::new(n), defs: VArr::new(n), core: Phase::new(false), uses: Phase::new(false), scopes: VArr::new(n), log: Phase::new(vec![]), passed: Default::default(), logs: Phase::new(vec![]), items: Phase::new(vec![]), guess: Phase::new(vec![]), more: Default::default(), grown: false.into(), made: Phase::new(vec![]), procs: Phase::new(false), attrs: Default::default(), helpers: Default::default(), shadow: Phase::new(0), paths: VArr::new(n) } }
     /// May a macro called `sym` make items?
     #[inline]
     pub fn makes(&self, sym: u32) -> bool { self.items.get(sym as usize) == Some(&true) || self.grown.load(Relaxed) && self.more.lock().unwrap().contains(&sym) }
@@ -432,7 +432,7 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
             if ty && matches!(self.t(q), k::LT | k::SHL) { q = self.args(q); }
             else if ty && self.t(q) & 63 == k::LP { q = self.within(q, In::FnTypes); if self.t(q) == k::ARROW { q = self.ty(q + 1, false); } }
             else if self.t(q) == k::PATH && matches!(self.t(q + 1), k::LT | k::SHL) { q = self.args(q + 1); }
-            else if DEEP && self.t(q) == k::PATH && self.t(q + 1) & 63 == k::LP { q = self.within(q + 1, In::FnTypes); if self.t(q) == k::ARROW { q = self.ty(q + 1, false); } }
+            else if self.t(q) == k::PATH && self.t(q + 1) & 63 == k::LP { q = self.within(q + 1, In::FnTypes); if self.t(q) == k::ARROW { q = self.ty(q + 1, false); } }
             if self.t(q) != k::PATH { return q; }
             q += 1;
         }
@@ -1169,6 +1169,13 @@ impl<'g> X<'g> {
     /// Must the call at `p` wait? Its macro is not known, or one that has not been called there yet.
     pub fn waits(&self, p: u32) -> bool { self.held(self.find(p)) }
     pub fn held(&self, (m, q, _): (*const Macro, u32, u32)) -> bool { m.is_null() || !self.first && unsafe { (*m).native.foreign() } && !self.g.mac.last.load(Relaxed) && !crate::pm::answered(unsafe { &*m }, self.place(q)) }
+    /// Is `m`, called at `p`, one of the library, though an import that is not known yet has its name?
+    pub fn hides(&self, (m, q, _): (*const Macro, u32, u32), p: u32) -> bool {
+        let g = self.g;
+        if q != p || unsafe { (*m).open } != 0 && g.mine(unsafe { (*m).open }) { return false; }
+        let sym = g.tok(q) >> 6;
+        g.mac.covers.contains(&sym) && g.lexical(self.module, MACSYM | sym, 0) == 0
+    }
     /// The macro called at `p`, with the positions of its name and its opening bracket. The macro is 0 if there is none.
     pub fn find(&self, p: u32) -> (*const Macro, u32, u32) {
         let g = self.g;
@@ -1709,7 +1716,7 @@ impl<'g> X<'g> {
     fn is_call(&self, mut q: u32, e: u32) -> bool {
         let g = self.g;
         while q < e && matches!(g.tok(q) & 63, k::IDENT | k::KW | k::PATH) { q += 1; }
-        q + 2 < e && g.tok(q) & 63 == k::MACID && g.tok(q + 1) == k::BANG && opens(g.tok(q + 2)) && q + 3 + (g.tok(q + 2) >> 6) == e
+        q + 2 < e && g.tok(q) & 63 == k::MACID && g.tok(q + 1) == k::BANG && matches!(g.tok(q + 2) & 63, k::LP | k::LB | k::LC) && q + 3 + (g.tok(q + 2) >> 6) == e
     }
     /// Must this fragment, no longer an argument of a macro, stay in invisible brackets?
     /// Would the fragment that ends at `e` take in what is behind it: `0..`, `return`, `break 'a`, for instance the block in `for i in $e {}`? A lone `..` also says by its brackets whether it is a pattern.
@@ -2350,6 +2357,7 @@ impl G {
         // The stretch of source that was looked at last: its word; whose, its first token, and where those in it are.
         thread_local! { static LAST: std::cell::RefCell<(usize, u32, Vec<u32>)> = const { std::cell::RefCell::new((0, 0, vec![])) }; }
         let Some(c) = self.cut(q) else { return 0 };
+        match self.put(q) { 0 => {} p => return p }
         if let Some(v) = c.offs.get() { return v.get((q - c.base) as usize).map_or(c.e, |p| *p as usize); }
         let (n, s, m, e) = NEAR.with(|near| self.around(c, q - c.base, near));
         LAST.with_borrow_mut(|(of, first, l)| {
@@ -2415,16 +2423,49 @@ impl G {
     }
     /// Line and column of the token at `q`.
     pub fn place(&self, q: u32) -> (usize, usize) {
-        // The last one asked for: whose, the token, where it is, its line and where that begins. The next is often not far behind it.
-        thread_local! { static LAST: std::cell::Cell<(usize, u32, usize, (u32, usize))> = const { std::cell::Cell::new((0, 0, 0, (0, 0))) }; }
         if let Some(x) = self.old_spot(q) { return x; }
         let Some(c) = self.cut(q) else { return (0, 1) };
-        let (of, t, p, l) = LAST.get();
-        let (n, s, mut l) = if of == self.toks as usize && q >= t && q - t < 16 && t >= c.base { (q - t, p, l) } else if c.n >> 26 != 0 { return self.line(c.file, self.offset(q)); }
-            else { let (n, s, ..) = NEAR.with(|near| self.around(c, q - c.base, near)); (q - c.base - n, s, self.line_in(c, s)) };
-        let p = crate::lex::nth(self.src, s, n, &mut l).unwrap_or_else(|| { let p = self.offset(q); l = self.line_in(c, p); p });
-        LAST.set((self.toks as usize, q, p, l));
-        (l.0 as usize, 1 + self.src[l.1..p].iter().filter(|c| **c as i8 >= -64).count())
+        self.place_in(c, q)
+    }
+    /// The same for one that is in `c`.
+    pub fn place_in(&self, c: &'static crate::load::Cut, q: u32) -> (usize, usize) {
+        // A token, where it is, its line, where that begins, and its column. Of whom, and the last two asked for: the next is mostly close behind one of them.
+        type At = (u32, usize, (u32, usize), usize);
+        thread_local! { static LAST: std::cell::Cell<(usize, [At; 2])> = const { std::cell::Cell::new((0, [(0, 0, (0, 0), 0); 2])) }; }
+        let (of, last) = LAST.get();
+        let same = of == self.toks as usize;
+        let (mut p, mut l) = (self.put(q), (0, 0));
+        let near = if p != 0 {
+            let near = last.iter().find(|x| same && p.wrapping_sub(x.1) < 64);
+            l = match near {
+                Some(x) => match crate::lex::newlines(self.src, x.1) & !(!0 << (p - x.1)) { 0 => x.2, m => (x.2.0 + m.count_ones(), x.1 + 64 - m.leading_zeros() as usize) },
+                None => self.line_in(c, p),
+            };
+            near
+        } else {
+            let near = last.iter().filter(|x| same && q >= x.0 && q - x.0 < 64 && x.0 >= c.base).max_by_key(|x| x.0);
+            let (n, s) = match near {
+                Some(x) => { l = x.2; (q - x.0, x.1) }
+                None if c.n >> 26 != 0 => return self.line(c.file, self.offset(q)),
+                None => { let (n, s, ..) = NEAR.with(|near| self.around(c, q - c.base, near)); l = self.line_in(c, s); (q - c.base - n, s) }
+            };
+            p = crate::lex::nth(self.src, s, n, &mut l).unwrap_or_else(|| { let p = self.offset(q); l = self.line_in(c, p); p });
+            near
+        };
+        let col = match near { Some(x) if x.2 == l => x.3 + self.chars(x.1, p), _ => 1 + self.chars(l.1, p) };
+        let new = (q, p, l, col);
+        LAST.set((self.toks as usize, if same && p < last[0].1 { [last[0], new] } else { [new, last[0]] }));
+        (l.0 as usize, col)
+    }
+    /// Where the lexer has put the token at `q`, if it was told to keep that, or 0.
+    #[inline]
+    fn put(&self, q: u32) -> usize { let l = self.syms.places.1; if l.is_null() || q >= X0 { 0 } else { unsafe { *l.add(q as usize) as usize } } }
+    /// How many characters are in this part of the text.
+    fn chars(&self, a: usize, b: usize) -> usize {
+        let t = &self.src[a..b];
+        let (words, rest) = t.as_chunks::<8>();
+        let high = words.iter().fold(0, |a, w| a | u64::from_ne_bytes(*w)) & 0x8080_8080_8080_8080 != 0 || rest.iter().any(|c| *c > 127);
+        if high { t.iter().filter(|c| **c as i8 >= -64).count() } else { t.len() }
     }
     /// The text of a literal, and what follows it.
     pub fn lit(&self, sym: u32) -> &[u8] { let o = self.syms.names.raw_get(sym) as usize; &self.src[o..] }
@@ -2534,7 +2575,7 @@ impl G {
     /// The same for `t`, which is what `l` starts with.
     pub fn len_at(&self, t: u32, l: &[u8]) -> usize {
         let quoted = |c: u8, mut e: usize| { while l[e] != c { e += 1 + (l[e] == b'\\') as usize; } e + 1 };
-        match t & 63 { k::IDENT if l.starts_with(b"r#") => 2 + self.name(t >> 6).len(), k::INT => l.iter().position(|c| !c.is_ascii_digit()).unwrap(), k::ODD if t == odd::SUFFIX => crate::unicode::more(l), k::CHAR => quoted(b'\'', 1), k::BYTE => quoted(b'\'', 2), _ => self.tok_text(t).len() }
+        match t & 63 { k::IDENT if l.starts_with(b"r#") => 2 + self.name(t >> 6).len(), k::LIFE if l.starts_with(b"'r#") => 3 + crate::unicode::more(&l[3..]), k::INT => l.iter().position(|c| !c.is_ascii_digit()).unwrap(), k::ODD if t == odd::SUFFIX => crate::unicode::more(l), k::CHAR => quoted(b'\'', 1), k::BYTE => quoted(b'\'', 2), _ => self.tok_text(t).len() }
     }
     /// The text of the literal `t`, or what follows it, for a macro. `src`: what starts with it, if that is known; the number that `INT` is may be written in several ways.
     pub fn lit_at(&self, t: u32, src: Option<&[u8]>) -> String {
@@ -2569,7 +2610,7 @@ impl G {
                 joint = !self.spaced(last);
             } else {
                 let r = if q < X0 { q } else { self.sidew(q) };
-                if r & CTX == 0 && (r >= X0 || self.tok(r) == t) && (matches!(t & 63, k::INT | k::CHAR | k::BYTE) || t == odd::SUFFIX || t & 63 == k::IDENT && self.src[self.offset(r)..].starts_with(b"r#")) { let a = self.offset(r); o.push_str(&String::from_utf8_lossy(&self.src[a..a + self.raw_len(r)])); } else { o.push_str(&self.tok_text(t)); }
+                if r & CTX == 0 && (r >= X0 || self.tok(r) == t) && (matches!(t & 63, k::INT | k::CHAR | k::BYTE) || t == odd::SUFFIX || t & 63 == k::IDENT && self.src[self.offset(r)..].starts_with(b"r#") || t & 63 == k::LIFE && self.src[self.offset(r)..].starts_with(b"'r#")) { let a = self.offset(r); o.push_str(&String::from_utf8_lossy(&self.src[a..a + self.raw_len(r)])); } else { o.push_str(&self.tok_text(t)); }
                 // What stands behind it may be from elsewhere: `$a == $b`.
                 joint = !self.spaced(q) && (q < X0 || q + 1 == e || self.sidew(q).wrapping_add(1) == self.sidew(q + 1));
                 // Two parts of one `>>=`.
