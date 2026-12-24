@@ -954,7 +954,7 @@ impl Def_<'_> {
             if b != !0 && b & m(&[k::SEMI]) != 0 { m2 |= ENDED; }
             if match self.arm.vars[v as usize].kind { fr::TY | fr::PATH => b != !0 && (b & m(&[k::LT, k::SHL, k::PATH]) != 0 || b & m(&[k::LC]) != 0 && a & m(&[k::SEMI, k::LC, k::RC]) == 0 /* no struct literal, unless as a statement */), fr::EXPR | fr::EXPR21 | fr::LITERAL => b & m(&[k::DOT, k::LP, k::LB]) != 0, fr::BLOCK => b != !0 && b & m(&[k::DOT, k::LP, k::LB]) != 0, fr::PAT | fr::PATP => a & m(&[k::AND, k::ANDAND, k::AT, k::KW]) != 0, _ => false } { m2 |= WRAP; }
             if b != !0 && b & m(&[k::EQEQ, k::NE, k::LT, k::GT, k::LE, k::GE]) != 0 { m2 |= CMP; }
-            if self.arm.vars[v as usize].kind == fr::BLOCK && i > 0 && match self.arm.out[i - 1] { Out::Run(s, n) => { let t = self.g.tok(s + n - 1); t == kw(s::UNSAFE) || t == k::COLON && if n > 1 { self.g.tok(s + n - 2) & 63 == k::LIFE } else { i > 1 && matches!(self.arm.out[i - 2], Out::Var(l, _) if self.arm.vars[l as usize].kind == fr::LIFETIME) } } _ => false } || self.arm.vars[v as usize].kind == fr::PATH && b == 1 << k::BANG { m2 |= UNFIT; }
+            if self.arm.vars[v as usize].kind == fr::BLOCK && i > 0 && match self.arm.out[i - 1] { Out::Run(s, n) => { let t = self.g.tok(s + n - 1); t == kw(s::UNSAFE) || t == k::COLON && if n > 1 { self.g.tok(s + n - 2) & 63 == k::LIFE } else { i > 1 && matches!(self.arm.out[i - 2], Out::Var(l, _) if self.arm.vars[l as usize].kind == fr::LIFETIME) } } _ => false } || self.arm.vars[v as usize].kind == fr::PATH && a == 1 << k::FATARROW && b == 1 << k::BANG /* `$m!(..)` is a call, but not where there must be an expression */ { m2 |= UNFIT; }
             self.arm.out[i] = Out::Var(v, m2);
         }
     }
