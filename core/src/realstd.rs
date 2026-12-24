@@ -244,6 +244,8 @@ fn is_image(n: &str) -> bool {
     let digits = |s: &str| !s.is_empty() && s.bytes().all(|c| c.is_ascii_digit());
     n.strip_prefix("lib").is_some_and(|n| { let (n, r) = n.split_once('.').unwrap_or((n, "0-0")); (CRATES.iter().any(|c| c.0 == n) || MORE.iter().any(|c| c.0 == n)) && r.split_once('-').is_some_and(|(a, b)| digits(a) && digits(b)) })
 }
+/// Is the text of this crate of the library in the compiler?
+pub fn ours(name: &str) -> bool { CRATES.iter().any(|c| c.0 == name && c.2.is_empty()) || MORE.iter().any(|c| c.0 == name && c.2.is_empty()) }
 fn make(exe: &Path, target: &'static Target, src: &Path, d: &Path, bare: bool) -> Result<(), String> {
     eprintln!("derust: compiling the library of Rust {} for {}{} into `{}`: once for this compiler, about a second", head().0, target.name, if bare { " and `-O`" } else { "" }, d.display());
     let file = |n: &str| d.join(format!("lib{n}"));
