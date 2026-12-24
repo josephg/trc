@@ -1051,8 +1051,8 @@ impl G {
             return match k { REF if c == 3 => Some((3, p, r)), MUTREF if c >= 2 => Some((2, p, r)), _ => None };
         }
         match self.tys[t as usize] {
-            Tk::FnPtr(l) => { let (p, r, m) = self.ptr_sig(l); if m & 6 != 0 { return None; } Some((3, self.plist(p), r)) }
-            Tk::FnDef(f, a) => { let f = &self.fns[f as usize]; if f.unsaf || f.vari { return None; } let a = self.tuple_of(a); let l: Vec<Ty> = self.tylist.slice(f.params as usize, f.nparams as usize).iter().map(|t| self.subst(*t, a)).collect(); Some((3, self.plist(&l), self.subst(f.ret, a))) }
+            Tk::FnPtr(l) => { let (p, r, m) = self.ptr_sig(l); if m != 0 { return None; } Some((3, self.plist(p), r)) }
+            Tk::FnDef(f, a) => { let f = &self.fns[f as usize]; if f.unsaf || f.vari || f.cabi { return None; } let a = self.tuple_of(a); let l: Vec<Ty> = self.tylist.slice(f.params as usize, f.nparams as usize).iter().map(|t| self.subst(*t, a)).collect(); Some((3, self.plist(&l), self.subst(f.ret, a))) }
             Tk::Closure(c, _) if self.clos[c as usize].kind >= CORO => None,
             Tk::Closure(c, a) => { let c = &self.clos[c as usize]; let a = self.tuple_of(a); Some((c.kind, self.subst(c.params, a), self.subst(c.ret, a))) }
             Tk::Dyn(..) => self.dyn_call(t),
@@ -2355,7 +2355,7 @@ impl G {
     /// Notes that life.rs must look at something: 0 impl, 1 struct or enum, 2 fn, 3 const.
     #[cold]
     pub fn note_life(&self, kind: usize, i: usize) { self.lifeq.lock().unwrap()[kind].push(i as u32); }
-    pub fn life(&self, q: u32) { let n = self.tok(q) >> 6; if n < NKW && n != s::STATIC && n != s::UNDERSCORE { fail(q, "lifetimes cannot use keyword names"); } }
+    pub fn life(&self, q: u32) { let n = self.tok(q) >> 6; if n < NKW && n != s::STATIC && n != s::UNDERSCORE || n == crate::lex::GENI >> 6 && self.own(q) && self.edition_of(q) == "2024" && !self.src[self.offset(self.srcpos(q))..].starts_with(b"'r#") { fail(q, "lifetimes cannot use keyword names"); } }
     /// Walks a generic parameter list at `<`, reporting type parameter names: (count, token after `>`).
     /// The second argument of `f` is the token of the name; before that of a constant is `const`.
     pub fn generics(&self, q: u32, mut f: impl FnMut(u32, u32)) -> (u32, u32) {
@@ -2367,7 +2367,7 @@ impl G {
         while q < end {
             let t = self.tok(q);
             match t & 63 { k::HASH if head => { q = self.generic_attrs(q); continue; } k::LIFE if head => { if n != 0 { fail(q, "lifetime parameters must be declared prior to type and const parameters"); } self.lifetime(q0, q); } k::LT => d += 1, k::GT | k::GE => d -= 1, k::SHR | k::SHREQ => d -= 2, k::SHL => d += 2, k::LP | k::LB | k::LC => q += t >> 6, k::COMMA if d == 1 => { if head { fail(q, "expected a generic parameter, found `,`"); } head = true; q += 1; continue; } k::IDENT if head => { if miss != 0 { break; } if dflt { miss = q; } f(t >> 6, q); n += 1; } _ => {} }
-            match t { k::EQ | k::ADDEQ | k::GE | k::SHREQ if d == 1 => { if self.tok(q0 - 1) == kw(s::IMPL) || self.tok(q0 - 2) == kw(s::FN) { fail(q, "defaults for generic parameters are not allowed here"); } (dflt, miss) = (true, 0); self.forward(q0, q + (t == k::EQ) as u32, end); } _ => {} }
+            match t { k::EQ | k::ADDEQ | k::GE | k::SHREQ if d == 1 => { if n == 0 && self.tok(q - 1) & 63 == k::LIFE { fail(q, "unexpected default lifetime parameter"); } if self.tok(q0 - 1) == kw(s::IMPL) || self.tok(q0 - 2) == kw(s::FN) { fail(q, "defaults for generic parameters are not allowed here"); } (dflt, miss) = (true, 0); self.forward(q0, q + (t == k::EQ) as u32, end); } _ => {} }
             if q + 1 < end && t != k::LT && t != kw(s::CONST) { head = false; }
             q += 1;
         }
@@ -2508,6 +2508,22 @@ impl G {
     /// The module that `self` is in `m`: itself, unless it is a block.
     #[inline]
     pub fn real(&self, mut m: u32) -> u32 { while self.modules[m as usize].block { m = self.modules[m as usize].parent; } m }
+    /// Trait `tr` is in scope in module `m`: only by globs, and is its name there that of something else?
+    pub fn hidden_trait(&self, mut m: u32, tr: u32) -> bool {
+        let (name, me) = (self.traits[tr as usize].name, mkdef(d::TRAIT, tr));
+        let mut hidden = false;
+        loop {
+            let x = &self.modules[m as usize];
+            if self.names.get(m, SCOPE | tr).ty != 0 { return false; }
+            if x.globs != 0 && self.lookup_globs::<false, false>(m, SCOPE | tr, 0, m).0 != 0 {
+                let own = self.names.get(m, name).ty;
+                if own == 0 || own == me || dk(own) == d::IMPORT || self.lookup_globs::<false, false>(m, name, 0, m).0 != me { return false; }
+                hidden = true;
+            }
+            if !x.block { return hidden && self.in_prel(m, SCOPE | tr, 0) == 0; }
+            m = x.parent;
+        }
+    }
     /// `lookup` of a name that is not qualified: the prelude comes last.
     #[inline]
     pub fn scoped(&self, m: u32, sym: u32, ns: usize) -> Def { let mut r = self.lexical(m, sym, ns); if r == 0 && ns == 0 && *self.others { r = self.other_crate(m, sym); } if r == 0 { self.in_prel(m, sym, ns) } else { r } }

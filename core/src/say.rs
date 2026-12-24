@@ -107,6 +107,26 @@ impl Fx<'_> {
     pub(super) fn before(&self, q: u32) -> u32 { (1..q).rev().find(|q| self.g.tok(*q) & 63 != k::NTC).unwrap_or(q) }
     /// The first token from `q` on that is not the mark in front of what a macro was given.
     pub(super) fn past_marks(&self, mut q: u32) -> u32 { while self.g.tok(q) & 63 == k::NTO { q += 1; } q }
+    /// `x<-1`: the two characters are one token.
+    #[cold]
+    pub(super) fn no_arrow(&self) {
+        let (g, q) = (self.g, self.p - 1);
+        if q + 1 < crate::X0 && g.own(q) && g.offset(q) + 1 == g.offset(q + 1) { fail(q, "unexpected token: `<-`"); }
+    }
+    /// `name` is bound at the cursor as it was in an alternative before: `ref`, `mut`, both or none in all of them?
+    #[cold]
+    pub(super) fn same_mode(&self, name: u32) {
+        let g = self.g;
+        let at = self.p - 1;
+        if at >= crate::X0 || g.tok(at) != tok(k::IDENT, name) { return; }
+        let mode = |q: u32| { let m = g.tok(q - 1) == kw(s::MUT); (m, g.tok(q - 1 - m as u32) == kw(s::REF)) };
+        for q in (at.saturating_sub(200)..at).rev() {
+            if g.tok(q) & 63 == k::EOF || g.tok(q) == kw(s::MATCH) || g.tok(q) == kw(s::LET) { return; }
+            if g.tok(q) != g.tok(at) || matches!(g.tok(q + 1), k::COLON | k::PATH) || matches!(g.tok(q + 1) & 63, k::LP | k::LC) { continue; }
+            if mode(q) != mode(at) { fail(at, format!("variable `{}` is bound inconsistently across alternatives separated by `|`", g.name(name))); }
+            return;
+        }
+    }
     /// What begins like an item at `q`, in a body, is none.
     #[cold]
     pub(super) fn no_item_here(&self, q: u32) -> ! {

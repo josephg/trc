@@ -106,7 +106,11 @@ pub fn on_top(g: &G, p: u32) -> bool {
 pub fn other(g: &G, p: u32, end: u32, r: &mut u32) {
     let t = g.tok(p);
     // A `$x:meta`, `unsafe(..)`.
-    if t & 63 == k::NTO { return attr(g, p + 1, p + (t >> 6), r); }
+    if t & 63 == k::NTO {
+        use crate::mac::fr;
+        if !matches!(g.tok(p + (t >> 6)) >> 6, fr::META | fr::PATH) && g.own(p) { fail(p, "expected identifier, found metavariable"); }
+        return attr(g, p + 1, p + (t >> 6), r);
+    }
     if t == kw(s::UNSAFE) {
         if g.tok(p + 1) & 63 != k::LP { fail(p + 1, "expected `(`"); }
         let n = g.tok(p + 2);

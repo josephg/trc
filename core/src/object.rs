@@ -149,6 +149,7 @@ impl G {
         if x.nc != 0 { return Some("it has an associated constant".into()); }
         for i in x.t0..x.t0 + x.nt {
             let a = &self.atys[i as usize];
+            if self.bounds.slice(a.b0 as usize, a.nb as usize).iter().any(|b| b.tr & BIND == 0 && self.trargs(b.tr, &b.args)[1..].iter().any(|t| self.names_self(tr, *t, false))) && a.name != s::IMPL { return Some(format!("a bound of the associated type `{}` references the `Self` type", n(a.name))); }
             if a.name == s::IMPL || self.type_wants_sized(a.tok, x.module) { continue; }
             // `a.tok` is behind them.
             if a.tok != 0 && self.tok(a.tok - 1) == k::GT && self.tok(a.tok - 2) != k::LT { return Some(format!("the associated type `{}` has generic parameters", n(a.name))); }

@@ -820,6 +820,7 @@ impl Def_<'_> {
                     } else if n == kw(s::CRATE) && q + 1 < end { flush!(); self.arm.out.push(Out::Crate(q + 1)); q += 2; run = q; }
                     else if n == odd::DOLLAR && q + 1 < end { flush!(); g.needs(q, METAVAR); run = q + 1; q += 2; }
                     else if n & 63 == k::LC && q + 1 < end { flush!(); self.metavar(q + 2, q + 1 + (n >> 6), used); q += (n >> 6) + 2; run = q; }
+                    else if q + 1 < end && !matches!(n & 63, k::IDENT | k::MACID | k::KW | k::NTO) && g.own(q) { fail(q + 1, if n & 63 == k::LB { "expected `(` or `{`, found `[`" } else { "expected an identifier behind `$`" }); }
                     else { q += 1; }
                 }
                 k::NTO => { flush!(); q += (t >> 6) + 1; self.arm.out.push(Out::Nt(q - (t >> 6) - 1, q)); run = q; }
@@ -871,6 +872,7 @@ impl Def_<'_> {
                 let mut n = 0;
                 loop {
                     let t = g.tok(q);
+                    if t & 63 == k::IDENT && g.is_raw(q) { fail(q, "`${concat(..)}` currently does not support raw identifiers"); }
                     if q < e && t == odd::DOLLAR { used.push(var(&mut q)); } else if q < e && (matches!(norm(t) & 63, k::IDENT | k::KW) || t & 63 == k::STR) { q += 1; } else { fail(q, "expected identifier or string literal"); }
                     n += 1;
                     if q == e { break; }
