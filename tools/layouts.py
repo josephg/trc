@@ -10,6 +10,8 @@ There is one training and one compilation per side; only the last step, linking,
 Linux only: it uses `--shuffle-sections` of the linker that rustc brings. That alone moves only cold fns: hot ones are sorted by the
 call graph of the PGO profile, which has to be turned off. `times` refuses builds whose fns did not move.
 
+All is compiled with the real library, also by an OLD from before it was the default.
+
 `times` prints the difference with its 95 % interval (tools/stats.py).
 """
 import os
@@ -25,8 +27,9 @@ ORDERS = 8
 RUNS = 2
 RUNS_OF_PHASES = 12
 ALARM = 5  # % between the best and the worst order
-MODES = [["-j", "1"], ["-j", "1", "-O"]]
+MODES = [["--std", "real", "-j", "1"], ["--std", "real", "-j", "1", "-O"]]
 HERE = os.path.dirname(os.path.abspath(__file__))
+os.environ.setdefault("DERUST_CACHE", os.path.abspath(os.path.join(HERE, "../target/std")))
 WRAPPER_OUTPUT = "DERUST_LAYOUTS_OUT"
 
 
@@ -109,10 +112,11 @@ def times(old, new, sources):
         check_moved(side)
     with tempfile.TemporaryDirectory() as directory:
         output = os.path.join(directory, "program")
-        # The first run of a compiler makes its images of the library.
+        # The first run of a compiler makes its images of the library, which are others with -O.
         for side in [old, new]:
             for number in range(1, ORDERS + 1):
-                user_time([order(side, number), "--edition", "2021", sources[0], "-o", output])
+                for options in MODES:
+                    user_time([order(side, number), "--edition", "2021", *options, sources[0], "-o", output])
         for source in sources:
             for options in MODES:
                 a, b = measure([old, new], ["--edition", "2021", *options], source, output)

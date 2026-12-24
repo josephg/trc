@@ -37,7 +37,7 @@ JOBS = 8
 FAILED_SEED = re.compile(r"^(?:seed )?(\d{4,})(?:: |, run | \[| \(\S+\): | DIFF| HANG| COMPILE| FAIL)|-s (\d{4,}) \(from|^\S*/m(\d{4,})\.rs: ", re.M)
 
 # The compiler itself or one of the wrappers that fuzzall.py makes.
-COMPILER = re.compile(r"/release/derust$|/[or]cc$|/derust-real$")
+COMPILER = re.compile(r"/release/derust$|/[or]cc$|/derust-(real|own)$")
 
 
 class Finding:
@@ -107,8 +107,8 @@ def passes(finding, seed, tools, compiler):
     """Runs the command of the finding for one seed. None: it cannot be said."""
     with tempfile.TemporaryDirectory(prefix="fuzzsort-") as directory:
         options = finding.options if takes_options(finding.fuzzer, tools) else ""
-        if any(word.endswith("/derust-real") for word in finding.command):
-            options = f"--std real {options}"
+        if any(word.endswith("/derust-own") for word in finding.command):
+            options = f"--std own {options}"
         if options:
             compiler = write_wrapper(directory, compiler, options)
         command = list(finding.command)

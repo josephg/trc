@@ -2242,6 +2242,7 @@ fn signatures(g: &'static G, threads: usize, lib: bool) {
     flats.sort_by_key(|x| x.0);
     for (q, b) in flats { fx.reset(); let a = fx.nz(b.args); if !g.holds(b.tr, a, 0) { fail(q, if b.tr & BIND != 0 { "type mismatch resolving an associated type in a bound".into() } else { g.unmet(b.tr, a) }); } }
     if *g.procmac { macro_crate(g, &mut fx); }
+    let mut nostd = false;
     if *g.procmac && !*g.testing {
         let f = g.fns.at(*g.start as usize);
         let l = [t::ISIZE, g.ptr_to(g.ptr_to(t::U8, CPTR), CPTR)];
@@ -2271,6 +2272,7 @@ fn signatures(g: &'static G, threads: usize, lib: bool) {
         if mf.nparams != 0 { fail(mf.sig, "`main` function must take no arguments"); }
         if mf.cabi || mf.unsaf { fail(mf.sig, "`main` function has wrong type"); }
         let real = g.real_std("rt", "lang_start", 1);
+        if (real.is_none() || !matches!(g.unseen.std, 0 | NONE)) && g.lang[La::VALIST as usize] != 0 { nostd = true; }
         if mf.ret != t::UNIT && mf.ret != t::NEVER || *g.main < g.base.fns || real.is_some() || g.has_begin() {
             let tr = if real.is_some() { g.real_std("process", "Termination", 0).map_or(NONE, |t| di(t) as u32) } else { g.lang[La::TERMINATION as usize] };
             // An opaque type is looked at in the call.
@@ -2284,6 +2286,7 @@ fn signatures(g: &'static G, threads: usize, lib: bool) {
     for c in g.consts.slice(g.base.consts as usize, g.consts.len() - g.base.consts as usize) { if c.kind != 0 && c.ty >= t::NEVER && mods(c.ty) == 0 && g.lx(c.ty).un { fail(c.tok - 1, "static of uninhabited type"); } }
     let sync = g.lang[La::SYNC as usize];
     if !g.marks.lock().unwrap().is_empty() { attrform::later(g, lib); }
+    if nostd { fail(0, "using `fn main` requires the standard library"); }
     for &(c, n) in g.exports.lock().unwrap().iter() { if n == attr::ALLOCATOR && c & !attr::OWN >= g.base.consts { let (c, f) = (&g.consts[(c & !attr::OWN) as usize], g.lang[La::GALLOC as usize]); let tr = if f == 0 { g.galloc_fn(0).map_or(0, |x| x.0) } else { g.bounds[g.fns[f as usize].b0 as usize].tr }; if !g.holds(tr, c.ty, 0) { fail(c.tok + 1, format!("the trait bound `{}` is not satisfied", g.brname(tr, c.ty))); } } }
     if g.core.0 != 0 { for c in &g.consts.slice(g.base.consts as usize, g.consts.len() - g.base.consts as usize)[..] { if c.kind == 1 && !c.tls && has_init(g, c.tok) && !g.holds(sync, c.ty, 0) { fail(c.tok + 1, format!("`{}` cannot be shared between threads safely", g.tyname(c.ty))); } } }
     if tr { for c in g.base.consts as usize..g.consts.len() { fx.check_const(c); } }

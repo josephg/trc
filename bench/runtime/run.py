@@ -4,7 +4,8 @@
     run.py [options] DERUST[=LABEL].. [+VARIANT..]
 
 A compiler `a/derust` is a path; options for it may follow after commas: `a/derust,-O,-C,opt=-div=label` (with a `=`
-in them there must be a label). A directory holds finished programs, one per source.
+in them there must be a label). Its library is the real one, as for users; `,--std,own` takes ours, `,--std,real` is
+for an older compiler, which has ours by itself. A directory holds finished programs, one per source.
 Variants of rustc: +O0 +O1 +O2 +O3 (as users get them), +O2c (with overflow checks, as derust has them), and so on;
 +X:FLAGS=label passes any flags. With a single compiler: +O0 +O1c +O2c +O3c +O2 +O3 are added.
 
@@ -34,6 +35,7 @@ import sys
 import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+os.environ.setdefault("DERUST_CACHE", os.path.abspath(os.path.join(HERE, "../../target/std")))
 sys.path.insert(0, os.path.join(HERE, "../../tools"))
 import stats  # noqa: E402
 

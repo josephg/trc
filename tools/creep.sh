@@ -4,7 +4,7 @@
 # r100, k100, r1m, m1; and n100, n100l, which use them, against BASE alone. PGO builds of tools/leaf.sh, on the machine of tools/host.sh, alone. For each file: milliseconds at -j 1 and -j 8 (minimum), instructions
 # at -j 1, and the phases that grew against BASE. Use it at each landing, before the merge.
 #   --note adds a line to docs/CREEP.md, the account of what each landing cost against $REF, so that the sum is seen and not only the last tenth.
-# COMMIT and BASE compile with the real library, $REF with its own, which is smaller: about 1.5 ms and 2 to 3 % of what they differ is that.
+# COMMIT and BASE compile with the real library (`--std real` is given, as not every BASE has it as its default), $REF with its own, which is smaller: about 1.5 ms and 2 to 3 % of what they differ is that.
 # Then the stack that one call of each fn takes that expressions, statements, blocks and types go through: it grows when the compiler puts a large, rare part into such a fn, and every nested
 # expression pays for that. For information; `#[inline(never)]` on the part takes it out again.
 # Each commit is built once, so this compares one layout of the code with one other: a difference in time below 5% is not resolved, however many runs agree (tools/stats.py), and is
