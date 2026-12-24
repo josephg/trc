@@ -21,6 +21,8 @@ struct Fun { name: u32, module: u32, sig: u32, body: u32, gt: u32, tr: u32, inl:
 const NOCONST: &str = "functions in traits and their impls cannot be declared const";
 /// In `Fun::tr`: an `extern "C" fn`, not in an `extern` block; there are items in the body; a `const fn`; an intrinsic; an `unsafe fn`.
 const CDEF: u32 = 1 << 31; const INNER: u32 = 1 << 30; const KONST: u32 = 1 << 29; const INTRF: u32 = 1 << 28; const UNSAFE: u32 = 1 << 27; const ASYNC: u32 = 1 << 25; /** In a block that is `extern "Rust"`. */ const RUST: u32 = 1 << 26; const TRACKED: u32 = 1 << 24; /** `#[target_feature]`. */ const FEATF: u32 = 1 << 23;
+/// In `Func::inl`, next to those of inline.rs: a fn of a library that may need a feature, see `mark`.
+pub const NEWFN: u8 = 16;
 const _: () = assert!(attr::apart(&[CDEF, INNER, KONST, INTRF, UNSAFE, RUST, ASYNC, TRACKED, FEATF]));
 #[derive(Clone, Copy)]
 struct Con { name: u32, module: u32, tok: u32, tr: u32, kind: u8 }
@@ -2053,6 +2055,7 @@ fn adopt(g: &G, i0: u32, t0: u32) {
 /// Copies a piece into the tables. Returns names (owner, symbol) that were taken.
 fn put(g: &G, p: &Piece, b: &Base, mods: &Mods) -> Vec<(u32, u32)> {
     let mut bad = vec![];
+    let staged = g.feat(crate::mac::STAGED);
     let md = |m: u32| mods.get(g, m, 0);
     // Items of a trait have its parameters, `Self` first.
     let of = |tr: u32| if tr == 0 { (0, NONE, 0, 0) } else { let t = &p.traits[tr as usize - 1]; (tr + b.traits, t::PARAM0, t.gt, t.np) };
@@ -2060,8 +2063,10 @@ fn put(g: &G, p: &Piece, b: &Base, mods: &Mods) -> Vec<(u32, u32)> {
         let c = x.tr & CDEF != 0;
         let (tr, self_ty, igt, _) = of(x.tr & !(CDEF | INNER | KONST | INTRF | UNSAFE | RUST | ASYNC | TRACKED | FEATF));
         let feat = x.tr & (FEATF | UNSAFE) == FEATF && x.body != 0;
+        let has = |n| { let mut q = x.sig; while g.tok(q) != kw(s::FN) { q -= 1; } item_attr(g, q, n).is_some() };
+        let new = staged && x.sig != 0 && (!has("stable") || has("rustc_const_unstable"));
         if feat && tr != 0 { fail(x.sig, "cannot be applied to safe trait method: `#[target_feature(..)]`"); }
-        g.fns.set(b.fns as usize + i, Func { name: x.name, module: md(x.module), self_ty, sig: x.sig, body: x.body, params: 0, nparams: 0, ret: 0, has_self: false, sized: false, cabi: c || tr == 0 && x.body == 0 && x.tr & RUST == 0, vari: false, unsaf: x.tr & UNSAFE != 0 || feat, feat, asyn: x.tr & ASYNC != 0, inner: x.tr & INNER != 0, konst: x.tr & KONST != 0, track: x.tr & TRACKED != 0, anon: false, opaques: 0, gives: false, inl: x.inl, intr: if x.tr & INTRF != 0 { INTRINSICS.iter().position(|n| *n == g.name(x.name)).map_or(0, |i| i as u8 + 1) } else { 0 }, import: 0, igt, gt: x.gt, tr, b0: 0, nb: 0, nig: 0, nib: 0, np: 0, vis: 0 });
+        g.fns.set(b.fns as usize + i, Func { name: x.name, module: md(x.module), self_ty, sig: x.sig, body: x.body, params: 0, nparams: 0, ret: 0, has_self: false, sized: false, cabi: c || tr == 0 && x.body == 0 && x.tr & RUST == 0, vari: false, unsaf: x.tr & UNSAFE != 0 || feat, feat, asyn: x.tr & ASYNC != 0, inner: x.tr & INNER != 0, konst: x.tr & KONST != 0, track: x.tr & TRACKED != 0, anon: false, opaques: 0, gives: false, inl: x.inl | if new { NEWFN } else { 0 }, intr: if x.tr & INTRF != 0 { INTRINSICS.iter().position(|n| *n == g.name(x.name)).map_or(0, |i| i as u8 + 1) } else { 0 }, import: 0, igt, gt: x.gt, tr, b0: 0, nb: 0, nig: 0, nib: 0, np: 0, vis: 0 });
     }
     let bare = |x: &Fun| x.tr & (INTRF | CDEF) == INTRF;
     if p.fns.iter().any(bare) { g.bare.lock().unwrap().extend((0..p.fns.len()).filter(|&i| bare(&p.fns[i])).map(|i| b.fns + i as u32)); }
