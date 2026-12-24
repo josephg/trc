@@ -2221,6 +2221,8 @@ impl Inl {
         let (ins, extra, locals, to) = (&mut s.ins, &mut s.extra, &mut s.locals, &mut s.to);
         s.readers.clear(); s.readers.resize(locals.len(), 0);
         let readers = &mut s.readers;
+        // What a panic drops is read there.
+        for n in &s.nodes { if rk(n.p) == ADDR { readers[ri(n.p)] += 1; } }
         for i in ins.iter_mut() {
             if i.op == MARK || i.op == op::NOP { continue; }
             let d = into(i, extra); let mut first = d != NOREF;
