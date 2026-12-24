@@ -833,6 +833,54 @@ impl<'g> Fx<'g> {
             _ => {}
         }
     }
+    /// The type `ty` that an impl gives the associated type `it`, whose size must be known unless that is `?Sized`.
+    #[cold]
+    pub fn open_value(&mut self, im: &TImpl, it: u32, ty: Ty) {
+        let (g, was) = (self.g, self.rlx);
+        let l = g.bounds.slice(im.b0 as usize, im.nb as usize);
+        self.rlx = im.rlx;
+        if !g.atys[it as usize].rlx && ty.wrapping_sub(t::PARAM0) < 64 && self.rlx >> (ty - t::PARAM0) & 1 != 0 && !g.asks_size(ty, l) { self.no_size(ty, self.p - 1); }
+        self.sized_args(ty, l, self.p - 1, true);
+        self.rlx = was;
+    }
+    /// The type `ty` of a const of trait `tr`.
+    #[cold]
+    pub fn open_const(&mut self, tr: u32, ty: Ty, tk: u32) {
+        let (g, was) = (self.g, self.rlx);
+        let t = &g.traits[tr as usize];
+        if t.gt == 0 || !g.hasp(ty) { return; }
+        self.rlx = self.open_params(&mut vec![s::SELFTY], t.gt, t.tok);
+        if self.rlx != 0 { self.sized_args(ty, g.bounds.slice(t.b0 as usize, t.nb as usize), tk, true); }
+        self.rlx = was;
+    }
+    /// The same for what is applied in the fields of types and in the signatures of traits.
+    pub fn open_decls(&mut self) {
+        let g = self.g;
+        let was = self.rlx;
+        for a in g.adts.slice(g.base.adts as usize, g.adts.len() - g.base.adts as usize) {
+            if a.np == 0 { continue; }
+            self.rlx = self.open_params(&mut vec![], a.gt, a.wh);
+            if self.rlx != 0 { let l = g.bounds.slice(a.b0 as usize, a.nb as usize); crate::attr::each_field(g, a, true, |f| self.sized_args(f.ty, l, a.tok - 1, true)); }
+        }
+        for t in g.traits.slice(g.base.traits as usize, g.traits.len() - g.base.traits as usize) {
+            // `Self` is looked at by `self_by_value`, and those of the fn itself were by `fn_bounds`.
+            if t.gt == 0 || self.open_params(&mut vec![s::SELFTY], t.gt, t.tok) == 0 { continue; }
+            for i in t.f0..t.f0 + t.nf {
+                let f = &g.fns[i as usize];
+                self.rlx = self.relaxed_of(i as usize) & !1;
+                let l = g.bounds.slice(f.b0 as usize, f.nb as usize);
+                for t in g.tylist.slice(f.params as usize, f.nparams as usize).iter().chain([&f.ret]) { self.sized_args(*t, l, f.sig, false); }
+            }
+        }
+        self.rlx = was;
+    }
+    /// Which of `l` and the parameters at `gt` are `?Sized`, by what is said there and in the `where` at `wh`.
+    fn open_params(&self, l: &mut Vec<u32>, gt: u32, wh: u32) -> u64 {
+        let (mut r, mut szd) = (0, 0);
+        self.g.generics(gt, |n, _| l.push(n));
+        self.relaxed_in(l, &[(gt & !GC, 0), (wh, u32::MAX)], &mut r, &mut szd);
+        r & !szd
+    }
     /// Notes a pointer that the first body takes for thin and that may be fat by instance, though no type argument shows it.
     #[cold]
     #[inline(never)]
@@ -7694,7 +7742,7 @@ impl<'g> Fx<'g> {
         if self.psc.len() > fun.np as usize { (fun.np, fun.anon) = (self.psc.len() as u16, true); }
         l.append(&mut self.apb);
         self.rlx &= !self.szd;
-        if self.rlx != 0 && fun.body != 0 { let sig = if self.has_feat(crate::mac::UNSZ) { &[] } else { sig }; if let Some(t) = sig.iter().chain([&fun.ret]).find(|t| t.wrapping_sub(t::PARAM0) < t::NPARAM && self.rlx >> (*t - t::PARAM0) & 1 != 0 && !g.asks_size(**t, &l)) { self.no_size(*t, fun.sig); } for t in sig.iter().chain([&fun.ret]) { self.sized_args(*t, &l, fun.sig, false); } }
+        if self.rlx != 0 { let sig = if self.has_feat(crate::mac::UNSZ) { &[] } else { sig }; if let Some(t) = sig.iter().chain([&fun.ret]).filter(|_| fun.body != 0).find(|t| t.wrapping_sub(t::PARAM0) < t::NPARAM && self.rlx >> (*t - t::PARAM0) & 1 != 0 && !g.asks_size(**t, &l)) { self.no_size(*t, fun.sig); } for t in sig.iter().chain([&fun.ret]) { self.sized_args(*t, &l, fun.sig, false); } }
         if l.len() == fun.nb as usize { return; }
         self.sigf.push((f as u32, self.sigb.len() as u32, l.len() as u32));
         self.sigb.extend(l);

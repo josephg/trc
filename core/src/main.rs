@@ -1858,6 +1858,7 @@ fn impl_types(g: &'static G, fx: &mut fx::Fx, im: &Impl, id: usize) {
         fx.impls = 0;
         g.check_area(ti.tr, ti.args, ty, fx.p - 1);
         if ty & LOCAL == 0 && g.lacking(ty) && !g.atys[it as usize].rlx { fail(fx.p - 1, format!("the size of `{}` is not known, as an associated type must be", g.tyname(ty))); }
+        if ti.rlx != 0 && ti.rlx != !0 { fx.open_value(&ti, it, ty); }
         if plain && g.tok(fx.p) == lex::kw(lex::s::WHERE) { fx.p = di(x) as u32; fx.gat_value(im, id as u32, it); fx.ty_unsized(); }
         else if g.tok(fx.p) != lex::k::SEMI && plain { fail(fx.p, "expected `;`"); }
         if g.atys[it as usize].np != 0 { fx.generics(im.gt, 0, false); }
@@ -2323,6 +2324,7 @@ fn signatures(g: &'static G, threads: usize, lib: bool) {
     subt("derived fields");
     if g.packed.load(Relaxed) { for a in g.adts.slice(g.base.adts as usize, g.adts.len() - g.base.adts as usize) { if a.repr & attr::PACKED != 0 && a.tail != t::UNIT { packed_tail(g, a); } } }
     // For core alone it is hardly ever needed; an alias of another crate may hide one.
+    if !inside() { fx.open_decls(); }
     if tr { well_formed(g, &mut fx, *g.adtb && (g.wfs.load(Relaxed) || !g.only_std())); }
     if *g.mayd { drop_bounds(g, &mut fx); }
     if tr && !inside() { for i in g.base.timpls as usize..g.timpls.len() { let im = &g.timpls[i]; if im.nb != 0 { g.no_cycle(im); } } }
