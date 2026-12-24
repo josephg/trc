@@ -8,7 +8,7 @@ use std::{collections::HashMap, path::{Component, Path, PathBuf}, sync::OnceLock
 const PATCH: &str = include_str!("lib/std.patch");
 fn head() -> (&'static str, &'static str, &'static str) { let mut l = PATCH.lines().next().unwrap().split(' ').skip(1); (l.next().unwrap(), l.next().unwrap(), l.next().unwrap()) }
 
-/// The crates that std is made of: (name, edition, where, options, the target if only one has it). All before one are known to it, but core and alloc only by `--image`.
+/// The crates that std is made of: (name, edition, where, options, the target if only one has it, or the family of those). All before one are known to it, but core and alloc only by `--image`.
 const CRATES: &[(&str, &str, &str, &str, &str)] = &[
     ("core", "2024", "core", "--no-core", ""),
     ("alloc", "2024", "alloc", "", ""),
@@ -19,6 +19,13 @@ const CRATES: &[(&str, &str, &str, &str, &str)] = &[
     ("libc", "2021", "vendor/libc-0.2", "feature=\"extra_traits\" freebsd12", ""),
     ("hashbrown", "2024", "vendor/hashbrown-", "feature=\"nightly\" feature=\"rustc-internal-api\" feature=\"core\" feature=\"alloc\"", ""),
     ("rustc_demangle", "2018", "vendor/rustc-demangle-", "", ""),
+    // What finds the names and lines of a backtrace in the program's file.
+    ("adler2", "2021", "vendor/adler2-", "feature=\"rustc-dep-of-std\"", "unix"),
+    ("miniz_oxide", "2021", "vendor/miniz_oxide-", "feature=\"rustc-dep-of-std\"", "unix"),
+    ("memchr", "2021", "vendor/memchr-", "feature=\"rustc-dep-of-std\"", "unix"),
+    ("gimli", "2024", "vendor/gimli-", "feature=\"rustc-dep-of-std\" feature=\"read\" feature=\"read-core\"", "unix"),
+    ("object", "2018", "vendor/object-", "feature=\"rustc-dep-of-std\" feature=\"read_core\" feature=\"elf\" feature=\"macho\" feature=\"pe\" feature=\"coff\" feature=\"unaligned\" feature=\"archive\"", "unix"),
+    ("addr2line", "2018", "vendor/addr2line-", "feature=\"rustc-dep-of-std\"", "unix"),
     ("unwind", "2024", "unwind", "", ""),
     ("std_detect", "2024", "std_detect", "", ""),
     ("wasip1", "2021", "vendor/wasip1-", "feature=\"rustc-dep-of-std\"", "wasm32-wasip1"),
@@ -195,7 +202,7 @@ fn make(exe: &Path, target: &'static Target, src: &Path, d: &Path, bare: bool) -
     let (version, ..) = head();
     eprintln!("derust: making the images of core, alloc and std {version} for {}{} from `{}`: once for this compiler, some seconds. `--std real` is experimental.", target.name, if bare { " and `-O` (without checks for overflow)" } else { "" }, src.display());
     let file = |n: &str| d.join(format!("lib{n}"));
-    let l: Vec<_> = CRATES.iter().filter(|c| c.4.is_empty() || c.4 == target.name).collect();
+    let l: Vec<_> = CRATES.iter().filter(|c| c.4.is_empty() || c.4 == target.name || c.4 == target.family).collect();
     for (i, &&(name, edition, at, cfgs, _)) in l.iter().enumerate() {
         let mut c = vec![];
         for x in if i == 0 { CORE_CFGS } else { cfgs }.split_whitespace() { c.extend(["--cfg", x]); }

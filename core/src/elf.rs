@@ -58,6 +58,8 @@ fn hash(s: &str) -> u32 { let mut h = 0u32; for c in s.bytes() { h = (h << 4).wr
 const TELL: usize = 384;
 /// Of the code around `main` and of `unwind_::attempt` and `unwinds`.
 const AROUND: usize = 96;
+/// Names of sections, each with a 0 behind it.
+const SECTIONS: &[u8] = b"\0.text\0.symtab\0.strtab\0.shstrtab\0";
 pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, threads: usize) -> (*mut u8, usize) {
     // Position-independent, like what rustc makes. The code always is; only pointers in data need the loader.
     let fnobjs = std::mem::take(&mut o.fnobjs);
@@ -178,7 +180,14 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
         ehf = at..at + t.sizes().0; eh = Some((t, at));
     }
     let msize = eh.as_ref().map_or(over + versym.len(), |(t, at)| at + t.sizes().1);
-    let total = mfile + msize;
+    // Behind what is loaded: the names of the fns, the table of them, and the sections that say where both are.
+    let symbols = g.symbols.then(|| {
+        let more = [(stubs, "stubs"), (panic, "panicked"), (entry, "_start"), (around, "start"), (own_end, "")];
+        crate::symbols::symbols(g, batches, bases, &p.ipos, fnpos, &more, threads)
+    });
+    let loaded = mfile + msize;
+    let syms_at = a(loaded, 8);
+    let total = symbols.as_ref().map_or(loaded, |s| a(syms_at + s.all.len() * 24 + 24 + s.text.len() + SECTIONS.len(), 8) + 5 * 64);
     let site = Around::new(cgs, batches, total, g.layout.is_none(), threads);
     let img = Img(site.img.0);
     let put = |off: usize, b: &[u8]| unsafe { std::ptr::copy_nonoverlapping(b.as_ptr(), img.0.add(off), b.len()) };
@@ -195,9 +204,9 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
     if bsd { phdrs.push((4, 4, mfile + note, maddr + note, 24, 24, 4)); }
     if unw { phdrs.push((0x6474_e550, 4, mfile + ehf.start, maddr + ehf.start, ehf.len(), ehf.len(), 4)); }
     h.extend(3u16.to_le_bytes()); h.extend(62u16.to_le_bytes()); h.extend(1u32.to_le_bytes());
-    for v in [entry as u64, 64, 0] { h.extend(v.to_le_bytes()); }
+    for v in [entry as u64, 64, if symbols.is_some() { total - 5 * 64 } else { 0 } as u64] { h.extend(v.to_le_bytes()); }
     h.extend(0u32.to_le_bytes());
-    for v in [64u16, 56, nph as u16, 64, 0, 0] { h.extend(v.to_le_bytes()); }
+    for v in if symbols.is_some() { [64u16, 56, nph as u16, 64, 5, 4] } else { [64, 56, nph as u16, 64, 0, 0] } { h.extend(v.to_le_bytes()); }
     for &(t, f, off, va, fs, ms, al) in &phdrs { h.extend(t.to_le_bytes()); h.extend(f.to_le_bytes()); for v in [off as u64, va as u64, va as u64, fs as u64, ms as u64, al as u64] { h.extend(v.to_le_bytes()); } }
     put(0, &h);
     // Stubs, panic routine (the stack may be misaligned: a leaf can trap), entry point.
@@ -261,6 +270,25 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
     put64(got + n * 8, &dynamic);
     put(mfile, os.interp); put(mfile + osym, &sym); put(mfile + ostr, &strs); put64(mfile + orela, &rela); put(mfile + oneed, &need); put(mfile + over, &versym);
     if let Some((t, at)) = &eh { t.write(unsafe { img.0.add(mfile + at) }, maddr + at, part_of(2), &code, threads); }
+    if let Some(s) = &symbols {
+        let mut table = vec![0u8; 24];
+        // Of a local fn in the first section.
+        for x in &s.all { table.extend(x.name.to_le_bytes()); table.extend([2, 0, 1, 0]); table.extend((x.at as u64).to_le_bytes()); table.extend(((x.end - x.at) as u64).to_le_bytes()); }
+        let names = syms_at + table.len();
+        put(syms_at, &table);
+        put(names, &s.text);
+        put(names + s.text.len(), SECTIONS);
+        let at = |n: &[u8]| SECTIONS.windows(n.len()).position(|x| x == n).unwrap() as u64;
+        // Name and type, flags, address, place in the file, size, the other section and how many are local, alignment, size of an entry.
+        let own = |name: &[u8], kind: u64| at(name) | kind << 32;
+        let code = (crate::macho::HDR, p.cstart - crate::macho::HDR);
+        let mut heads: Vec<u64> = vec![0; 8];
+        heads.extend([own(b".text", 1), 6, code.0 as u64, code.0 as u64, code.1 as u64, 0, 16, 0]);
+        heads.extend([own(b".symtab", 2), 0, 0, syms_at as u64, table.len() as u64, 3 | (s.all.len() as u64 + 1) << 32, 8, 24]);
+        heads.extend([own(b".strtab", 3), 0, 0, names as u64, s.text.len() as u64, 0, 1, 0]);
+        heads.extend([own(b".shstrtab", 3), 0, 0, (names + s.text.len()) as u64, SECTIONS.len() as u64, 0, 1, 0]);
+        put64(total - 5 * 64, &heads);
+    }
     // Code: copy and relocate per batch.
     each(threads, bases, |i| {
         let b = &batches[i];

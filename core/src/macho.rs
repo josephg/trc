@@ -103,7 +103,14 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
     for (i, o) in noff.iter().enumerate() { fx.u32(if natives.is_empty() { 1 } else { 0xFE } | (weak.contains(&i) as u32) << 8 | o << 9); }
     fx.0.extend(&names);
     let le = dend;
-    let sig = a(le + fx.0.len(), 16);
+    // The symbol table and its names, behind that.
+    let symbols = g.symbols.then(|| {
+        let more = [(hdr, "__mh_execute_header"), (stubs, "stubs"), (panic, "panicked"), (around, "start"), (stubs + code_n, "")];
+        crate::symbols::symbols(g, batches, bases, &ipos, fnpos, &more, threads)
+    });
+    let syms_at = a(le + fx.0.len(), 8);
+    let (nsyms, names_n) = symbols.as_ref().map_or((0, 0), |s| (s.all.len(), s.text.len()));
+    let sig = a(if nsyms != 0 { syms_at + nsyms * 16 + names_n } else { le + fx.0.len() }, 16);
     let nslots = sig.div_ceil(PAGE);
     const ID: &[u8] = b"mini\0";
     let hoff = 20 + 88 + ID.len();
@@ -114,7 +121,7 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
     // Header.
     let mut h = W(vec![]);
     let nlibs = natives.len() as u32;
-    for v in [0xFEEDFACF, 0x0100000C, 0, 2, 11 + nlibs, 0, 0x00200085, 0] { h.u32(v); }
+    for v in [0xFEEDFACF, 0x0100000C, 0, 2, 11 + nlibs + symbols.is_some() as u32, 0, 0x00200085, 0] { h.u32(v); }
     let main = if uw.is_some() { around } else { code(*g.main) };
     h.seg("__PAGEZERO", 0, BASE, 0, 0, 0, 0);
     h.seg("__TEXT", BASE, text as u64, 0, text as u64, 5, 2 + uw.is_some() as u32);
@@ -134,6 +141,7 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
     h.u32(0x1B); h.u32(24); h.u64(0); h.u64(0);
     for v in [0x32, 24, 1, 11 << 16, 11 << 16, 0] { h.u32(v); }
     for v in [0x1D, 16, sig as u32, (total - sig) as u32] { h.u32(v); }
+    if nsyms != 0 { for v in [2, 24, syms_at as u32, nsyms as u32, (syms_at + nsyms * 16) as u32, names_n as u32] { h.u32(v); } }
     let cmds = h.0.len() as u32 - 32;
     h.0[20..24].copy_from_slice(&cmds.to_le_bytes());
     assert!(h.0.len() <= hdr);
@@ -216,6 +224,12 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
             }
         }
     });
+    if let Some(s) = &symbols {
+        // Of a local symbol in the first section.
+        let table: Vec<u8> = s.all.iter().flat_map(|x| { let mut e = [0u8; 16]; e[..4].copy_from_slice(&x.name.to_le_bytes()); (e[4], e[5]) = (0xe, 1); e[8..].copy_from_slice(&(BASE + x.at as u64).to_le_bytes()); e }).collect();
+        put(syms_at, &table);
+        put(syms_at + table.len(), &s.text);
+    }
     // Signature. The UUID is derived from the page hashes, then page 0 is hashed again.
     let mut s = Vec::with_capacity(hoff);
     let be = |s: &mut Vec<u8>, v: u32| s.extend(v.to_be_bytes());
