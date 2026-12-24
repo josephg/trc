@@ -1913,7 +1913,10 @@ impl G {
         if let Some(y) = crate::pm::edition(self, q) { return y; }
         let q = self.written(q);
         if q >= X0 - PTOKS as u32 { return self.edition(q); }
-        &self.crate_at(q).edition
+        let y = &self.crate_at(q).edition;
+        // The runtime module is as it is, whatever the program says.
+        if &y[..] >= "2024" && self.cut(q).is_some_and(|c| c.file.rank.load(Relaxed) == crate::load::RUNTIME) { return "2021"; }
+        y
     }
     /// The token that a macro copied to `q`: in its own text or in its arguments.
     pub fn written(&self, mut q: u32) -> u32 {
