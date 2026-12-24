@@ -674,7 +674,9 @@ impl Fx<'_> {
         }
     }
     #[inline]
-    pub(super) fn matched(&mut self, from: usize) { if self.pends() > from { self.commit(from); self.enter(from); } }
+    pub(super) fn matched(&mut self, from: usize) {
+        if self.tl_on { self.tl.pend = None; }
+        if self.pends() > from { self.commit(from); self.enter(from); } }
 
     // ------------------------------------------------------------ closures
     /// In a new closure: what it captures by value is path 0, until it is known if it owns that.
