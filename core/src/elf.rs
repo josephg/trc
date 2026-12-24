@@ -119,6 +119,7 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
     let main = if unw { around } else { code(*g.main) };
     if p.vend > 2 << 30 { fail(0, "program too large"); }
     let ob = |i: usize| g.ob(i);
+    crate::subt("place");
     // Tables for the loader, in the file after the data and mapped on their own.
     let mut strs = vec![0u8];
     let str = |s: &[u8], strs: &mut Vec<u8>| { let o = strs.len(); strs.extend(s); strs.push(0); o };
@@ -177,6 +178,7 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
         let t = Eh::new(cgs, batches, bases, &l, own_end as u32, threads);
         ehf = at..at + t.sizes().0; eh = Some((t, at));
     }
+    crate::subt("tables");
     let msize = eh.as_ref().map_or(over + versym.len(), |(t, at)| at + t.sizes().1);
     let total = mfile + msize;
     let site = Around::new(cgs, batches, total, g.layout.is_none(), threads);
@@ -261,6 +263,7 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
     put64(got + n * 8, &dynamic);
     put(mfile, os.interp); put(mfile + osym, &sym); put(mfile + ostr, &strs); put64(mfile + orela, &rela); put(mfile + oneed, &need); put(mfile + over, &versym);
     if let Some((t, at)) = &eh { t.write(unsafe { img.0.add(mfile + at) }, maddr + at, part_of(2), &code, threads); }
+    crate::subt("data");
     // Code: copy and relocate per batch.
     each(threads, bases, |i| {
         let b = &batches[i];

@@ -100,7 +100,7 @@ impl Panics {
 pub fn cells<'g, C: Gen>(g: &'g G, cgs: &[C], o: &Order, names: &mut Vec<&'g str>) -> Vec<(usize, usize)> {
     let l = g.cells.lock().unwrap();
     if l.is_empty() { return vec![]; }
-    let m: std::collections::HashMap<u32, u32> = l.iter().copied().collect();
+    let m: crate::HashMap<u32, u32, Bh> = l.iter().copied().collect();
     let mut out: Vec<(usize, usize)> = vec![];
     let mut add = |ob: u32| {
         let Some(&c) = m.get(&ob) else { return };

@@ -603,7 +603,7 @@ fn report(g: &G, e: &CompileError) { tell(g, "error", e); }
 fn tell(g: &G, level: &str, e: &CompileError) {
     // Without a place: that of the crate.
     let tok = g.srcpos(if e.tok == 0 { g.crates.last().map_or(0, |c| c.tok) } else { e.tok });
-    let (file, (line, col)) = match e.at { Some((f, o)) => (&f.path, g.line(f, o)), None => (g.cut(tok).map_or(&g.path, |c| &c.file.path), g.place(tok)) };
+    let (file, (line, col)) = match e.at { Some((f, o)) => (f.path, g.line(f, o)), None => (g.cut(tok).map_or(&g.path[..], |c| c.file.path), g.place(tok)) };
     let msg = if tok != 0 && e.at.is_none() && g.tok(tok) == lex::odd::SUFFIX { lex::SUFFIX } else { &e.msg };
     opts::tell(level, msg, &format!("\n --> {file}:{line}:{col}"));
 }
@@ -956,6 +956,7 @@ fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops
     let order = loop {
         let mut miss = vec![];
         let o = match guard(|| link::order(g, &cgs, done.slice(0, batches.len()), &fnpos, ibatch.raw(), &mut miss)) { Ok(x) => x, Err(e) => { report(g, &e); return 1; } };
+        subt("order");
         if miss.is_empty() { break o; }
         // Only code and objects of an image have named these instances, whose own code does not do.
         miss.sort_unstable();
