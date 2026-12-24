@@ -9,7 +9,7 @@ mod names;
 #[path = "coro.rs"]
 mod coro;
 #[path = "object.rs"]
-mod object;
+pub mod object;
 #[path = "drops.rs"]
 mod drops;
 #[path = "assign.rs"]
@@ -34,15 +34,21 @@ mod ubchk;
 mod pat;
 #[path = "cgen.rs"]
 mod cgen;
-#[path = "opaque.rs"] pub mod opaque; #[path = "gat.rs"] mod gat;
+#[path = "opaque.rs"] pub mod opaque; #[path = "gat.rs"] mod gat; #[path = "skel.rs"] mod skel;
 #[path = "iconst.rs"]
 mod iconst;
 #[path = "exh.rs"]
-mod exh;
+pub(crate) mod exh;
 #[path = "cond.rs"]
 pub mod cond;
 #[path = "ops.rs"]
 mod ops;
+#[path = "jot.rs"]
+mod jot;
+#[path = "reread.rs"]
+mod reread;
+#[path = "borrowck.rs"]
+pub mod borrowck;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum V {
@@ -111,7 +117,7 @@ impl LoopCx {
     fn sofar(&self) -> Merge { Merge { out: self.brk, back: false, code: false, ty: self.res.ty(), want: self.want, hint: self.hint, dst: self.dst, slot: self.slot, any: self.res.v() != Unit, mem: self.mem, never: self.never } }
 }
 /// A place to go back to (`rewind`).
-struct Mark { p: u32, n: u32, x: usize, bs: u32, dead: bool, due: usize, recs: usize, drops: u32 }
+struct Mark { p: u32, n: u32, x: usize, bs: u32, dead: bool, due: usize, recs: usize, drops: u32, notes: usize }
 /// `want` is what arms coerce to; `hint` is only passed down to them. `mem`: an arm of open type (see `is_open`)
 /// went to memory, so the others do too.
 /// An arm of a `match` whose guard has a `let`, with alternatives of which a value may match several: `A | B if let P = x => y` is read as `A if let P = x => y, B if let P = x => y`.
@@ -146,6 +152,8 @@ pub struct Fx<'g> {
     /// Headers whose `[const]` bounds are taken for granted, if not those around `cur`, see cond.rs.
     cheads: Vec<(u32, u32)>,
     pub self_ty: Ty,
+    /// The struct, enum or union whose `where` is read, or `NONE`.
+    pub own_adt: u32,
     pub b: Body,
     ret: Ty,
     lt: Lts,
@@ -157,6 +165,8 @@ pub struct Fx<'g> {
     cut: (u32, Ref),
     ltl: Vec<Ty>,
     vars: Vec<E>,
+    /// See `jot.rs`.
+    pub bk: Box<jot::Jots>,
     scope: Vec<u32>,       // symbol -> var index + 1
     undo: Vec<(u32, u32)>, // (symbol, previous)
     pls: Vec<V>, // places of the parameters
@@ -166,7 +176,7 @@ pub struct Fx<'g> {
     block_start: u32,
     last_call: u32,
     last_side: u32, // position after the last store or call
-    dead: bool,
+    pub(crate) dead: bool,
     /// An expression of type `!` has been read since the start of the body, whatever else: a block without a value then has type `!`
     /// too. Not `dead`, which also knows that `while true` never ends, but not that a `break` there was said to.
     div: bool,
@@ -197,7 +207,11 @@ pub struct Fx<'g> {
     kpath: (u32, u32), reps: Vec<(u32, Ty, u32)>, anys: Vec<(Ty, Ty, u32)>, /* see `cast_any` */
     /// Blocks in what is read may have items in them.
     pub inner: bool,
-    uns: bool, // in an unsafe block or fn
+    pub(crate) uns: bool, // in an unsafe block or fn; if lints are looked for, only in such a fn
+    /// Only if lints are looked for.
+    pub(super) lnt: Option<Box<crate::lint::Facts>>,
+    /// Operations of constants that may panic each time: see `doubt`.
+    pub(super) sures: Vec<(u32, u8, Ty, i64, i64)>,
     ltat: u32, // the `<` of the last list of arguments in a body, if it begins with a lifetime
     uasg: u32, // the `=` that makes a field of a union a place to write to
     /// See `ubchk.rs`.
@@ -233,7 +247,7 @@ pub struct Fx<'g> {
     /// Inside a closure; then variables below `vbase` belong to enclosing bodies.
     incl: bool,
     vbase: u32,
-    fast: u32, // where variables are named before this token, they are what `vars` says; if 0, they need `slow_var`
+    pub(crate) fast: u32, // where variables are named before this token, they are what `vars` says; if 0, they need `slow_var`
     notes: clo::Notes,
     scratch: clo::Scratch,
     npool: Vec<clo::Notes>,
@@ -263,6 +277,7 @@ pub struct Fx<'g> {
     pool: Vec<Body>,
     later: Vec<(Ty, u32, u8)>, // cast to an integer: (type, token, 1: or a float, 2 or 3: that is what it is cast to), checked at the end
     trans: Vec<(Ty, Ty, u32)>, // transmute: (from, to, token), checked at the end
+    simds: Vec<(u32, Vec<Ty>, u32)>, // `simd_*`: (name, type arguments, token), checked at the end
     divs: Vec<Ty>, // types given to values of type `!`: what they are if nothing else settles them (rustc before 1.100: `()`)
     cinit: V,
     /// Generic parameters in scope: name -> parameter type.
@@ -351,6 +366,7 @@ pub struct Fx<'g> {
     pub szd: u64, // and with `Sized`
     /// What the types read since it was reset have: 1 lifetimes that are named, or types that have some; 2 references without. See life.rs.
     pub lf: u8,
+    ghost: bool, // in a branch that is not taken, whose drops are asked for all the same: see `mention`
     gener: bool, // in a fn with type parameters
     used: bool, // the fields for traits and bounds need a reset
     /// Postfix operators from here on are not of the operand that is read.
@@ -410,14 +426,14 @@ const PREC: [u8; 64] = { let mut p = [0u8; 64];
 type About = (Vec<(Ref, Ty, u32)>, Vec<(Ref, u32, u32)>, Vec<(Ref, u32, Ty, u32)>, Vec<(u32, Ref)>, Vec<(Ref, Ty)>);
 impl<'g> Fx<'g> {
     pub fn new(g: &'g G) -> Self {
-        Fx { g, lents: vec![], cheads: vec![], cut: (0, NOREF), low: crate::par::low(0), tail: 0, p: 0, st: 0, last_text: (NOREF, 0), macs: !g.side.is_null(), sited: if *g.mac.decls { crate::load::X0 } else { NONE }, home: NONE, up: Default::default(), x: Box::new(X::new(g)), hy: Default::default(), module: 0, self_ty: NONE, b: Body::default(), ret: 0, lt: Default::default(), ltps: Default::default(), kept: vec![], ltl: vec![], vars: vec![], scope: vec![0; *g.nsym + 1], undo: vec![], pls: vec![], loopstack: vec![], cx: vec![], args: vec![],
+        Fx { g, own_adt: NONE, bk: Default::default(), lents: vec![], cheads: vec![], cut: (0, NOREF), low: crate::par::low(0), tail: 0, p: 0, st: 0, last_text: (NOREF, 0), macs: !g.side.is_null(), sited: if *g.mac.decls { crate::load::X0 } else { NONE }, home: NONE, up: Default::default(), x: Box::new(X::new(g)), hy: Default::default(), module: 0, self_ty: NONE, b: Body::default(), ret: 0, lt: Default::default(), ltps: Default::default(), kept: vec![], ltl: vec![], vars: vec![], scope: vec![0; *g.nsym + 1], undo: vec![], pls: vec![], loopstack: vec![], cx: vec![], args: vec![],
             cur: u32::MAX, asked: Default::default(), fatv: vec![], rems: (vec![], false), wide: false, cread: false, unsz: false, thunk: false, relaxes: false, openp: 0, reached: [(0, 0, 0); 16], mrlx: None, pk: false, jl: vec![(0, 0)], astuple: false, gone: 0, elem1: 0, none: false, unal: vec![], argof: 0, argat: 0, argin: (0, 0), kpath: (0, 0), reps: vec![], anys: vec![], cargs: false,
             impls: 0, hid: vec![], hidt: vec![], hiding: false, bare: false, hides: false, defs: vec![], known: vec![], al: 0, alw: 0, opqs: false, chain: (0, 0), held: vec![], unheld: Default::default(), apb: vec![],
             iconsts: vec![], early: vec![], roots: vec![], cpin: vec![], cmut: false, marks: vec![], cold: NONE, pn: vec![], pfi: 0,
-            chk: vec![], eqp: NONE, uns: false, raws: vec![], ub: g.ub, theirs: (NONE, false, false), fmt: 0, fmtm: 0, good: vec![], rawp: NONE, uasg: 0, ltat: 0, lits: vec![], neg: NONE, own: NONE, owna: 0,
+            chk: vec![], eqp: NONE, uns: false, lnt: None, sures: vec![], raws: vec![], ub: g.ub, theirs: (NONE, false, false), fmt: 0, fmtm: 0, good: vec![], rawp: NONE, uasg: 0, ltat: 0, lits: vec![], neg: NONE, own: NONE, owna: 0,
             inbody: false, holes: false, trown: NONE, kb: (0, 0), pl: 0, wh: 0, granting: false, supq: 0, scand: 0, cparq: vec![], spec: false,
             coh: false, missed: 0, projd: 0, projs: Default::default(), projt: 0, projp: false, derefs: (0, 0), goals: vec![], proofs: vec![], waits: 0,
-            bhd: 0, within: None, seenp: vec![], said: false, saids: vec![], binds: vec![], implied: vec![], sized: false, rlx: 0, szd: 0, lf: 0, gener: false, used: false, halfo: false, half_or: 0, stop: 0, ufld: (0, vec![]), whole: false, unsure: false, prom: false, over: false, coro: NO_CORO, aout: NONE, is_coro: false, lend_ok: false, pt: 0, mutp: 0,
+            bhd: 0, within: None, seenp: vec![], said: false, saids: vec![], binds: vec![], implied: vec![], sized: false, rlx: 0, szd: 0, lf: 0, gener: false, ghost: false, used: false, halfo: false, half_or: 0, stop: 0, ufld: (0, vec![]), whole: false, unsure: false, prom: false, over: false, coro: NO_CORO, aout: NONE, is_coro: false, lend_ok: false, pt: 0, mutp: 0,
             block_start: 0, last_call: 0, last_side: 0, dead: false, div: false, nostruct: false, safe: false,
             need_safe: false, hints: vec![], mwant: NONE, hinted: 0, guess: false, strict: false, opens: vec![], asms: vec![], alt_lo: usize::MAX,
             again: vec![], choosing: false, choice: vec![], chosen: 0, cmode: false, kclo: false, inner: false, kctx: false,
@@ -426,7 +442,7 @@ impl<'g> Fx<'g> {
             negs: vec![], wides: vec![], wat: 0, wnext: NONE, whalf: (NOREF, 0, 0, 0), narrow: vec![],
             rewide: false, late: vec![], incl: false, vbase: 0, fast: 0, notes: Default::default(),
             scratch: Default::default(), npool: vec![], dr: false, bdr: false, unw: false, d: Default::default(), pclos: vec![],
-            pool: vec![], later: vec![], trans: vec![], divs: vec![], cinit: Unit, psc: vec![], half: false, pty: NONE,
+            pool: vec![], later: vec![], trans: vec![], simds: vec![], divs: vec![], cinit: Unit, psc: vec![], half: false, pty: NONE,
             targs: vec![], rdst: ND, gret: NOREF, opent: Default::default(), env: vec![], pending: vec![],
             fuel: 0, plain: false, tq: vec![], sigb: vec![], sigf: vec![] }
     }
@@ -552,11 +568,12 @@ impl<'g> Fx<'g> {
         self.dr = self.bdr; self.unw = self.bdr && self.g.unwinds;
         self.held.clear(); self.opqs = false; self.ufld = (0, vec![]); self.hid.clear(); self.hidt.clear(); if self.hides { (self.hides, self.hiding) = (false, false); self.defs.clear(); }
         self.lents.clear();
+        if self.bk.on { self.bk.clear(); }
         self.st = 0; // what a fn that the compiler makes says must not depend on the one read before
         self.cur = u32::MAX; self.asked.get_mut().clear(); self.pn.clear(); self.chk.clear(); self.iconsts.clear(); self.roots.clear(); self.early.clear(); self.cparq.clear(); self.cmut = false; self.marks.clear(); self.cold = NONE;
         self.pk = self.g.packed.load(std::sync::atomic::Ordering::Relaxed); if self.pk { self.unal.clear(); }
         self.d.el.0 = NOREF; if self.dr || used { self.reset_drops(); }
-        self.b.clear(); self.jl.truncate(1); self.cut_lt(0); self.kept.clear(); self.cut = (0, NOREF); self.ltl.clear(); self.vars.clear(); self.loopstack.clear(); self.cx.clear(); self.args.clear(); self.negs.clear(); self.lits.clear(); self.narrow.clear(); self.whalf.0 = NOREF; if !self.wides.is_empty() { self.first_wide(); } self.uns = false;
+        self.b.clear(); self.jl.truncate(1); self.cut_lt(0); self.kept.clear(); self.cut = (0, NOREF); self.ltl.clear(); self.vars.clear(); self.late.clear(); self.loopstack.clear(); self.cx.clear(); self.args.clear(); self.negs.clear(); self.lits.clear(); self.narrow.clear(); self.whalf.0 = NOREF; if !self.wides.is_empty() { self.first_wide(); } self.uns = false;
         self.pop_scope(0); if self.macs { self.reset_mac(); } self.psc.clear(); self.half = false; self.ltat = 0; self.targs.clear(); self.pty = NONE; self.rdst = ND; self.gret = NOREF; self.opent.set(0); self.inbody = false; self.holes = false; self.gener = false; self.halfo = false; if self.used { self.untrait(); } self.plain = false;
         self.raws.clear(); self.good.clear(); self.reps.clear(); self.anys.clear(); self.block_start = 0; self.last_call = 0; self.last_side = 0; self.dead = false; self.div = false; self.nostruct = false; self.inner = false; self.need_safe = false; self.hints.clear(); self.mwant = NONE; self.hinted = 0; self.guess = false; self.asms.clear(); self.alt_lo = usize::MAX; self.choosing = false; self.cmode = false; self.kctx = false; self.tagc = NOTAG; self.bind_base = 0;
     }
@@ -612,7 +629,7 @@ impl<'g> Fx<'g> {
         t
     }
     /// Fully resolved form: global if everything inside is known, otherwise as resolved as possible.
-    fn norm(&self, t: Ty, dflt: bool) -> Ty {
+    pub(crate) fn norm(&self, t: Ty, dflt: bool) -> Ty {
         let t = self.sh(t);
         if t & LOCAL == 0 || t == NONE { return t; }
         let r = match self.lt[(t & (LOCAL - 1)) as usize] {
@@ -674,7 +691,7 @@ impl<'g> Fx<'g> {
     }
     /// Fully known and free of generic parameters, so its layout can be computed now.
     #[inline]
-    fn conc(&self, t: Ty) -> bool { t & LOCAL == 0 && self.g.plain(t) }
+    pub(crate) fn conc(&self, t: Ty) -> bool { t & LOCAL == 0 && self.g.plain(t) }
     fn is_var(&self, t: Ty) -> bool { let t = self.sh(t); t != NONE && t & LOCAL != 0 && mods(t) == 0 && matches!(self.lt[(t & (LOCAL - 1)) as usize], Lt::Var) }
     /// A bare generic parameter: a value whose register class only the instance knows. Kept in memory.
     /// So is an associated type of one.
@@ -959,6 +976,7 @@ impl<'g> Fx<'g> {
                     let Some((it, a)) = self.sup_type(b, sym) else { fail(tk, format!("associated type `{}` not found for `{}`", self.g.name(sym), self.g.name(self.g.traits[b.tr as usize].name))) };
                     let a = self.bind_own(it, a, own, tk);
                     if at != 0 { let n = out.len(); self.item_bounds(it, a, at, out); if me == t::PARAM0 { self.implied.extend_from_slice(&out[n..]); } continue; }
+                    if ty & LOCAL == 0 && self.g.hasj(ty) { self.g.own_answer(it, a, ty, tk); }
                     let args = self.tuple(&[a, ty]); out.push(Bound { tr: BIND | it, args });
                 }
             } _ => return }
@@ -1002,7 +1020,7 @@ impl<'g> Fx<'g> {
         if !self.eat(kw(s::WHERE)) { return; }
         if self.t() == k::LT && (self.peek(1) == k::GT || matches!(self.peek(1) & 63, k::LIFE | k::IDENT) && matches!(self.peek(2), k::GT | k::COMMA | k::COLON | k::EQ)) { self.err("generic parameters on `where` clauses are reserved for future use"); }
         while !matches!(self.t() & 63, k::LC | k::SEMI | k::EQ) {
-            if self.t() & 63 == k::LIFE { if self.peek(1) != k::COLON { fail(self.p + 1, "expected `:`"); } while matches!(self.t() & 63, k::LIFE | k::COLON | k::PLUS) { self.lf |= 1; self.p += 1; } } else { let (q, hr, n) = (self.p, self.for_lifetimes(), out.len()); let me = self.ty_unsized(); self.want(k::COLON, "`:`"); self.bound_list(me, out); if me & LOCAL == 0 && !self.g.hasp(me) { self.closed_bounds(q, &out[n..]); } if hr { self.g.binders.lock().unwrap().extend(&out[n..]); } }
+            if self.t() & 63 == k::LIFE { if self.peek(1) != k::COLON { fail(self.p + 1, "expected `:`"); } while matches!(self.t() & 63, k::LIFE | k::COLON | k::PLUS) { self.lf |= 1; self.p += 1; } } else { let (q, hr, n) = (self.p, self.for_lifetimes(), out.len()); let me = self.ty_unsized(); self.want(k::COLON, "`:`"); if self.own_adt != NONE && matches!(self.t() & 63, k::COMMA | k::LC | k::SEMI) && self.g.names_adt(me, self.own_adt) { fail(q, format!("overflow evaluating whether `{}` is well-formed", self.tn(me))); } self.bound_list(me, out); if me & LOCAL == 0 && !self.g.hasp(me) { self.closed_bounds(q, &out[n..]); } if hr { self.g.binders.lock().unwrap().extend(&out[n..]); } }
             if !self.eat(k::COMMA) { if !matches!(self.t() & 63, k::LC | k::SEMI | k::EQ) { self.err("expected `,` or `{`"); } break; }
         }
     }
@@ -1209,7 +1227,7 @@ impl<'g> Fx<'g> {
         r
     }
     #[cold]
-    fn unproved(&self, tr: u32, a: Ty, tk: u32) -> ! { let g = self.g; fail(tk, if a & LOCAL == 0 { g.unmet(tr, a) } else { format!("the trait bound `{}: {}` is not satisfied", self.tn(self.trself(tr, a)), g.name(g.traits[tr as usize].name)) }) }
+    fn unproved(&self, tr: u32, a: Ty, tk: u32) -> ! { let g = self.g; if tr == FN || tr == FNMUT { self.wrong_kind(tr, self.trself(tr, a), tk); } fail(tk, if a & LOCAL == 0 { g.unmet(tr, a) } else { format!("the trait bound `{}: {}` is not satisfied", self.tn(self.trself(tr, a)), g.name(g.traits[tr as usize].name)) }) }
     /// What bounds of the impl say that its parameter `t` is, without settling it: `I: Iterator<Item = &T>`.
     #[cold]
     fn said_of(&mut self, im: &TImpl, gv: u32, t: Ty, tk: u32) -> Option<Ty> {
@@ -1394,9 +1412,12 @@ impl<'g> Fx<'g> {
             // Auto traits came last: they look into types that the other bounds may rule out.
             let l = [(a, x), (b, y)].iter().flat_map(|(m, gv)| self.g.bounds.slice(m.b0 as usize, m.nb as usize).iter().map(|b| (b.tr, b.args, *gv)).collect::<Vec<_>>()).collect::<Vec<_>>();
             let l = if self.hid.is_empty() { l } else { [l, self.alias_bounds().into_iter().map(|(tr, a)| (tr, a, NONE)).collect()].concat() };
-            self.together(l) && (!(self.g.hasj(a.args) || self.g.hasj(b.args)) || { let (s, t) = (self.inst(a.args, x), self.inst(b.args, y)); self.unify(s, t) })
+            self.together(l) && (!(self.g.hasj(a.args) || self.g.hasj(b.args)) || self.still_same(a.args, x, b.args, y))
         }
     }
+    /// Are `a` and `b` the same now that more is known? They may be if one has no end.
+    #[cold]
+    fn still_same(&mut self, a: Ty, x: u32, b: Ty, y: u32) -> bool { guard(|| { let (s, t) = (self.inst(a, x), self.inst(b, y)); self.unify(s, t) }).unwrap_or(true) }
     /// With `with_negative_coherence`: does a negative impl deny a bound of one of two impls, or what follows from it, for all types that both are for?
     #[cold]
     #[inline(never)]
@@ -1877,6 +1898,8 @@ impl<'g> Fx<'g> {
             Lt::Opq(..) => self.env.iter().any(|b| b.tr == tr && self.same(b.args, t) == 2) as u8 * 2,
             // A future is neither, whatever it holds.
             Lt::Link(_) if self.g.coro(t).is_some() => 0,
+            // The body is done, see `finish_closures`.
+            Lt::Link(_) if self.pclos.is_empty() && matches!(self.g.tys[t as usize], Tk::Closure(..)) => { let Tk::Closure(c, a) = self.g.tys[t as usize] else { unreachable!() }; let (c, a) = (&self.g.clos[c as usize], self.g.tuple_of(a)); self.g.tylist.slice(c.caps as usize, c.ncaps as usize).iter().map(|t| self.builtin(tr, self.g.subst(*t, a))).min().unwrap_or(2) }
             Lt::Link(_) if matches!(self.g.tys[t as usize], Tk::Closure(..)) => self.clo_of(t).caps.iter().map(|c| self.builtin(tr, *c)).min().unwrap_or(2),
             Lt::Link(_) => if self.is_param(t) { self.env.iter().any(|b| b.tr == tr && b.args == t) as u8 * 2 } else { self.g.builtin(tr, t) as u8 * 2 },
         }
@@ -2207,7 +2230,7 @@ impl<'g> Fx<'g> {
         }
         if let Tk::Param(i) = self.g.tys[p as usize] {
             let s = (gv + i) as usize;
-            if (self.unsized_(t) || self.inbody && t.wrapping_sub(t::PARAM0) < t::NPARAM && self.may_open(t)) && self.mrlx.is_none_or(|r| i > 63 || r >> i & 1 == 0) { return 0; }
+            if (self.lacking(t) || self.inbody && t.wrapping_sub(t::PARAM0) < t::NPARAM && self.may_open(t)) && self.mrlx.is_none_or(|r| i > 63 || r >> i & 1 == 0) { return 0; }
             if self.ltl[s] == NONE { self.ltl[s] = t; return 2; }
             let r = self.same(self.ltl[s], t);
             // What is known goes on, for the bounds: `Vec<_>: Extend<&S>` is not the impl for `T: Copy` if `S` is not.
@@ -2388,7 +2411,7 @@ impl<'g> Fx<'g> {
         match self.lk(t) { Lt::App(_, a, _) if t & LOCAL != 0 => a, Lt::App(_, a, n) => { let s = self.ltl.len() as u32; for i in a..a + n { let e = self.g.tylist[i as usize]; self.ltl.push(e); } s } _ => 0 }
     }
     /// The nominal type definition behind `t`, if any.
-    fn adt_of(&self, t: Ty) -> Option<u32> {
+    pub(crate) fn adt_of(&self, t: Ty) -> Option<u32> {
         if mods(t) != 0 { return None; }
         if t & LOCAL != 0 { return match self.lt[(t & (LOCAL - 1)) as usize] { Lt::App(a, ..) => Some(a), _ => None }; }
         match self.g.tys[t as usize] { Tk::Struct(a) | Tk::Enum(a) | Tk::App(a, ..) => Some(a), _ => None }
@@ -2559,13 +2582,13 @@ impl<'g> Fx<'g> {
     fn sized_head(&self, im: &TImpl) {
         let g = self.g;
         let args = g.trargs(im.tr, &im.args);
-        let Some(i) = args.iter().position(|t| g.no_size(*t)) else { return };
+        let Some(i) = args.iter().position(|t| g.lacking(*t)) else { return };
         let t = &g.traits[im.tr as usize];
         if t.gt | t.tok == 0 { return; }
         let (mut r, mut szd, mut l) = (0, 0, vec![s::SELFTY]);
         if t.gt != 0 { g.generics(t.gt, |n, _| l.push(n)); }
         self.relaxed_in(&l, &[(t.gt & !GC, 0), (t.tok, u32::MAX)], &mut r, &mut szd);
-        for i in i..args.len() { if g.no_size(args[i]) && if i == 0 { g.self_sized(im.tr) } else { r & !szd & 1 << i == 0 } { self.no_size(args[i], im.tok); } }
+        for i in i..args.len() { if g.lacking(args[i]) && if i == 0 { g.self_sized(im.tr) } else { r & !szd & 1 << i == 0 } { self.no_size(args[i], im.tok); } }
     }
     /// Those that `impl A + ?Sized` in the parameters at `sig` stands for, which are numbered from `i` on.
     fn relaxed_impls(&self, sig: u32, mut i: u32, r: &mut u64, szd: &mut u64) {
@@ -2598,7 +2621,7 @@ impl<'g> Fx<'g> {
         if np as usize != l.len() { fail(tk, format!("`{}` takes {np} generic arguments but {} were supplied", self.g.tyname(ty), l.len())); }
         if np == 0 { return ty; }
         let a = self.adt_of(ty).unwrap();
-        for (i, &x) in l.iter().enumerate() { if x >= t::STR && self.unsized_(x) && !self.relaxed(a, i as u32) && !self.granted(self.lang(La::TSIZED), x) { self.no_size(x, tk); } }
+        for (i, &x) in l.iter().enumerate() { if x >= t::STR && self.lacking(x) && !self.relaxed(a, i as u32) && !self.granted(self.lang(La::TSIZED), x) { self.no_size(x, tk); } }
         let (gt, m) = { let a = &self.g.adts[a as usize]; (a.gt, a.module) };
         let mut fit;
         let l = if gt & GC != 0 || self.cargs { fit = l.to_vec(); self.fit(gt, m, &mut fit, tk); &fit[..] } else { l };
@@ -2663,7 +2686,7 @@ impl<'g> Fx<'g> {
         if t < t::NPRIM { return if t <= t::NEVER { Cls::Unit } else if is_wide(t) { Cls::Agg } else { Cls::Scalar }; }
         match self.g.tys[t as usize] { Tk::Enum(_) if self.g.is_cenum(t) => Cls::Scalar, Tk::FnPtr(_) => Cls::Scalar, _ => Cls::Agg }
     }
-    fn kind(&self, t: Ty) -> u8 { let t = self.sh(t); if mods(t) != 0 { self.g.pk } else if t & LOCAL != 0 || !self.g.plain(t) { 0 } else { self.g.layout(t).kind } }
+    pub(crate) fn kind(&self, t: Ty) -> u8 { let t = self.sh(t); if mods(t) != 0 { self.g.pk } else if t & LOCAL != 0 || !self.g.plain(t) { 0 } else { self.g.layout(t).kind } }
 
     // ------------------------------------------------------------ IR building
     #[inline]
@@ -2781,9 +2804,9 @@ impl<'g> Fx<'g> {
     fn addr(&mut self, p: Ref, off: u32) -> Ref { if off == 0 && (rk(p) != LOC || !self.safe) { p } else { self.e1(op::PADD, 0, p, off) } }
     fn label(&mut self) -> u32 { self.b.labels.push(Lab { refs: 0, alias: 0 }); self.b.labels.len() as u32 - 1 }
     fn lref(&mut self, l: u32) { if !self.dead { self.b.labels[l as usize].refs += 1; } }
-    fn bind(&mut self, l: u32) { if self.b.labels[l as usize].refs > 0 { self.dead = false; self.raw(op::LABEL, 0, 0, l, 0); self.block_start = self.pos(); } }
+    fn bind(&mut self, l: u32) { if self.b.labels[l as usize].refs > 0 { (self.dead, self.ghost) = (false, false); self.raw(op::LABEL, 0, 0, l, 0); self.block_start = self.pos(); } }
     /// What follows is not reached because a condition is known.
-    fn dead_branch(&mut self) { self.cold = self.pos(); if self.gener { self.raw(op::NOP, DEADB, 0, 0, 0); self.b.deadb = true; } }
+    fn dead_branch(&mut self) { self.cold = self.pos(); if self.gener || *self.g.strict { self.raw(op::NOP, DEADB, 0, 0, 0); self.b.deadb = true; self.ghost = *self.g.strict; } }
     fn jmp(&mut self, l: u32) { self.lref(l); self.raw(op::JMP, 0, 0, l, 0); self.dead = true; }
     fn br(&mut self, sense: bool, c: Ref, l: u32) {
         if let Some(v) = self.b.cval(c) { if (v != 0) == sense { let live = !self.dead; self.jmp(l); if live { self.dead_branch(); } } return; }
@@ -2869,7 +2892,7 @@ impl<'g> Fx<'g> {
         match self.rv(e).v() { Unit | Done => {} S(r) => self.store(e.ty(), d.p, d.off, r), F(a, b) => { self.has_size(e); self.store(t::USIZE, d.p, d.off, a); self.store(t::USIZE, d.p, d.off + self.g.pw, b) } M(p, o) | L(p, o) => self.copy(e.ty(), d.p, d.off, p, o), _ => unreachable!() }
     }
     /// Two words are a pointer or, not to be moved, a place without a known size.
-    fn has_size(&self, e: E) { let t = self.sh(e.ty()); if mods(t) == 0 && self.unsized_(t) { self.no_size(t, self.p.saturating_sub(1)); } }
+    fn has_size(&self, e: E) { let t = self.sh(e.ty()); if mods(t) == 0 && self.lacking(t) { self.no_size(t, self.p.saturating_sub(1)); } }
     fn memlocal(&mut self, ty: Ty) -> Dst { let l = self.newlocal(ty, MEM); Dst { p: mk(ADDR, l), off: 0 } }
     fn temp(&mut self, e: E) -> E { let d = self.memlocal(e.ty()); self.put(d, e); E::new(e.ty(), L(d.p, 0)) }
     /// Every use of a `const` is a new value, though all read one object: gives places inside it their
@@ -2924,7 +2947,7 @@ impl<'g> Fx<'g> {
                 let p = self.pos();
                 let fat = self.cls(e.ty()) == Cls::Fat;
                 let x = &mut self.b.locals[l as usize];
-                if x.flags & MEM == 0 { if x.flags & HELD != 0 && !self.loopstack.is_empty() { self.need_safe = true; } x.last_mod = p + 1; x.flags |= MEM | (fat as u8) * PAIR; x.end = u32::MAX; if fat { let y = &mut self.b.locals[l as usize + 1]; y.last_mod = p + 1; y.flags |= MEM; y.end = u32::MAX; } }
+                if x.flags & MEM == 0 { if x.flags & HELD != 0 && !self.loopstack.is_empty() { self.need_safe = true; } x.last_mod = p + 1; x.flags |= MEM | (fat as u8) * PAIR; x.end = u32::MAX; if fat { x.ty = t::USIZE; /* else it has room for both, after `let s;` */ let y = &mut self.b.locals[l as usize + 1]; y.last_mod = p + 1; y.flags |= MEM; y.end = u32::MAX; } }
                 S(mk(ADDR, l))
             }
             F(a, b) if mods(self.sh(e.ty())) == 0 => if self.wide { self.pack_ref(e) } else { F(a, b) },
@@ -2955,7 +2978,10 @@ impl<'g> Fx<'g> {
     #[inline]
     pub(super) fn coerce_refs(&mut self, e: E, w: Ty, f: Ty) -> Option<E> {
         let ((kw_, iw), (kf, i_f)) = (self.der(w), self.der(f));
-        if kw_ != kf && !matches!((kf, kw_), (MUTREF, REF) | (REF, CPTR) | (MUTREF, MPTR) | (MUTREF, CPTR) | (MPTR, CPTR)) { return None; }
+        if kw_ != kf {
+            if !matches!((kf, kw_), (MUTREF, REF) | (REF, CPTR) | (MUTREF, MPTR) | (MUTREF, CPTR) | (MPTR, CPTR)) { return None; }
+            if self.bk.on && kf == MUTREF && kw_ != MPTR { self.jot(jot::SHARED, self.p - 1, 0, 0); }
+        }
         let (iw, i_f) = (self.sh(iw), self.sh(i_f));
         let i_f = if self.dynamic(iw) && self.diverges(i_f) { t::NEVER } else { i_f };
         if self.dynamic(iw) && iw != i_f && !self.is_var(i_f) { return self.to_dyn(e, w, iw, i_f); }
@@ -3038,6 +3064,7 @@ impl<'g> Fx<'g> {
                     self.fails(); return self.imm(0);
                 }
             }
+            self.doubt(o, ty, x, y);
         }
         if o == op::REM && !self.cmode && self.is_flo(ty) { return self.frem(ty, a, b); }
         let r = self.e2(o, ty, a, b);
@@ -3238,7 +3265,7 @@ impl<'g> Fx<'g> {
     pub(super) fn bad_cast(&self, f: Ty, t: Ty) -> E { let m = format!("invalid cast from `{}` to `{}`", self.tn(f), self.tn(t)); self.err(m) }
 
     // ------------------------------------------------------------ expressions
-    fn mark(&self) -> Mark { Mark { p: self.p, n: self.pos(), x: self.b.extra.len(), bs: self.block_start, dead: self.dead, due: self.due(), recs: if self.dr { self.recs() } else { 0 }, drops: self.b.ndrops } }
+    fn mark(&self) -> Mark { Mark { p: self.p, n: self.pos(), x: self.b.extra.len(), bs: self.block_start, dead: self.dead, due: self.due(), recs: if self.dr { self.recs() } else { 0 }, drops: self.b.ndrops, notes: self.bk.l.len() } }
     /// Back to `m`: what was made since is dropped, to be made again another way.
     #[cold]
     fn rewind(&mut self, m: &Mark) {
@@ -3248,6 +3275,7 @@ impl<'g> Fx<'g> {
         self.last_call = self.last_call.min(m.n); self.last_side = self.last_side.min(m.n);
         while self.b.loops.last().is_some_and(|l| l.start >= m.n && l.end != 0) { self.b.loops.pop(); }
         if self.incl { self.trim(m.n); }
+        if self.bk.on { self.bk.l.truncate(m.notes); }
         self.p = m.p;
     }
     /// The start of a range was made in the place of the range: once more, on its own.
@@ -3263,7 +3291,7 @@ impl<'g> Fx<'g> {
         let d0 = if DR { (self.due(), self.recs(), self.b.ndrops) } else { (0, 0, 0) };
         let mut e = self.binary1::<DR>(1, want, dst);
         let t = self.t();
-        if t.wrapping_sub(k::EQ) > k::OREQ - k::EQ { if (t == k::DOT2 || t == k::DOT2EQ) && self.on() { if matches!(e.v(), Done) { let m = Mark { p: p0, n: n0, x: x0, bs, dead, due: d0.0, recs: d0.1, drops: d0.2 }; e = self.start_again(&m); } self.range_from(&mut e, want); } return e; }
+        if t.wrapping_sub(k::EQ) > k::OREQ - k::EQ { if (t == k::DOT2 || t == k::DOT2EQ) && self.on() { if matches!(e.v(), Done) { let m = Mark { p: p0, n: n0, x: x0, bs, dead, due: d0.0, recs: d0.1, drops: d0.2, notes: usize::MAX }; e = self.start_again(&m); } self.range_from(&mut e, want); } return e; }
         // Assignment. The right side is evaluated before the place, so if parsing the place emitted
         // code, drop that code and parse the place again afterwards.
         if !matches!(e.v(), Var(_) | L(..) | F(..) | Unit) || matches!(e.v(), Unit) && (matches!(self.lk_any(e.ty()), Lt::FnDef(..)) || self.g.tok(self.p - 1) & 63 == k::RP && !matches!(self.g.tok(p0) & 63, k::LP | k::STAR)) { self.err("invalid left-hand side of assignment"); }
@@ -3302,7 +3330,7 @@ impl<'g> Fx<'g> {
         if t == k::EQ { if DR { r = self.drop_old(pl, path, r); } self.assign(pl, r); if DR { self.filled(path); } } else {
             if self.on() && !self.prim(r.ty()) {
                 // Not builtin after all: the place comes first. What is there so far is made again in that order.
-                self.rewind(&Mark { p: p0, n: n0, x: x0, bs, dead, due: d0.0, recs: d0.1, drops: d0.2 });
+                self.rewind(&Mark { p: p0, n: n0, x: x0, bs, dead, due: d0.0, recs: d0.1, drops: d0.2, notes: usize::MAX });
                 let e = self.binary1::<DR>(1, NONE, ND);
                 self.p = at;
                 self.st = p0;
@@ -3360,7 +3388,7 @@ impl<'g> Fx<'g> {
                     if DR && self.due() > m { r = self.rv(r); self.leave(m); }
                     let J(c, l1) = self.boolv(r) else { unreachable!() };
                     let (t, f) = self.jl[l1 as usize];
-                    if self.sh(r.ty()) == t::NEVER { self.dead = true; }
+                    if self.sh(r.ty()) == t::NEVER { (self.dead, self.ghost) = (true, false); }
                     self.div = div;
                     let mine = if pr == 2 { f } else { t };
                     if mine != 0 { self.alias(mine, lab); }
@@ -3482,10 +3510,14 @@ impl<'g> Fx<'g> {
                 let e = self.unary::<DR>(NONE, ND);
                 if self.p == tk0 + 2 || !self.is_place(e) { self.begin(e); }
                 if self.uasg == self.p { self.risky(UREAD, tk0); }
+                if self.bk.on { self.jot_type(e); }
                 let mut ty = self.sh(e.ty());
                 if mods(ty) == 0 && self.learn(ty) { ty = self.sh(ty); }
                 if mods(ty) == 0 { self.ufld.0 = 0; if DR { self.d.extm = under; } let e = self.over_deref(e); if DR { self.d.extm = false; } if let Some(e) = e { return e; } let m = format!("type `{}` cannot be dereferenced", self.tn(ty)); self.err(m); }
-                if !self.uns && self.der(ty).0 > MUTREF && !raw { self.risky("dereference of raw pointer", tk0); }
+                if self.der(ty).0 > MUTREF && !raw {
+                    if !self.uns { self.risky("dereference of raw pointer", tk0); }
+                    if let S(r) = e.v() { if self.b.cval(r) == Some(0) { let t = self.der(ty).1; self.deref_null(tk0, t); } }
+                }
                 let raw = self.ub && self.der(ty).0 > MUTREF;
                 let e = if self.incl && self.der(ty).0 > MUTREF { self.raw_value(e) } else { e };
                 let e = self.deref(e);
@@ -3533,7 +3565,9 @@ impl<'g> Fx<'g> {
             // Half of all operands are variables and small numbers: no expected type or destination matters to the first, and nothing to follow it needs a look ahead.
             k::IDENT | k::KW if self.scope[(t >> 6) as usize] != 0 && self.peek(1) != k::PATH && self.p < self.fast => {
                 self.p += 1;
-                let x = self.vars[self.scope[(t >> 6) as usize] as usize - 1];
+                let i = self.scope[(t >> 6) as usize] - 1;
+                if self.bk.on { self.jot_use(self.p - 1, i); }
+                let x = self.vars[i as usize];
                 if DR { self.d.extm = self.d.under; (self.d.ext, self.d.under) = (false, false); }
                 let e = self.postfix::<DR>(x, want, self.p - 1);
                 if DR { self.d.extm = false; }
@@ -3666,6 +3700,7 @@ impl<'g> Fx<'g> {
             match self.t() & 63 {
                 k::DOT => {
                     if self.p == self.stop { return e; }
+                    if self.bk.on { self.jot_type(e); }
                     self.p += 1;
                     let t = self.t();
                     self.p += 1;
@@ -3676,9 +3711,9 @@ impl<'g> Fx<'g> {
                     else { self.p -= 1; self.err("expected field or method name"); }
                     if !self.is_place(e) { self.begin(e); }
                 }
-                k::LB => { if self.p == self.stop { return e; } if DR { self.d.extm = ext && self.only_fields(self.p); } e = self.index(e, st); }
-                k::LP => { e = self.call_val(e); self.begin(e); }
-                k::ODD if self.t() == odd::QUEST && self.on() => { self.p += 1; e = self.question(e); self.begin(e); }
+                k::LB => { if self.p == self.stop { return e; } if self.bk.on { self.jot_type(e); } if DR { self.d.extm = ext && self.only_fields(self.p); } e = self.index(e, st); }
+                k::LP => { if self.bk.on { self.jot_type(e); } e = self.call_val(e); self.begin(e); }
+                k::ODD if self.t() == odd::QUEST && self.on() => { if self.bk.on { self.jot_type(e); } self.p += 1; e = self.question(e); self.begin(e); }
                 _ => return e,
             }
         }
@@ -3761,10 +3796,10 @@ impl<'g> Fx<'g> {
                         let f = &self.g.fields[(a.fields + i) as usize];
                         // One that is private does not hide those behind `Deref`.
                         if !self.g.open(f.vis) && f.vis != self.module && !self.g.sees(f.vis & !LEAK, self.module) { if let Some(x) = self.over_deref(e) { return self.field(x, name, idx); } }
-                        self.see_field(f, self.p - 1); if a.repr & crate::attr::UNION != 0 { let (p, o) = self.place(e); return self.union_field(ty, p, o, a.fields + i); } let ((p, o), m) = self.base(e); let of = ty; let (ty, p, o) = self.fplace(ty, p, o, a.fields + i); let v = self.part_v(of, ty, p, o, m); return E::new(ty, v); }
+                        self.see_field(f, self.p - 1); if a.repr & crate::attr::UNION != 0 { let (p, o) = self.place(e); return self.union_field(ty, p, o, a.fields + i); } let ((p, o), m) = self.base(e); let of = ty; let (ty, p, o) = self.fplace(ty, p, o, a.fields + i); let v = self.part_v(of, ty, p, o, m); if self.bk.on { self.jot(jot::FIELD, self.p - 1, a.fields + i, ty); } return E::new(ty, v); }
                 }
             }
-            if idx { if let Lt::Tuple(s, n) = self.lk(ty) { if name < n { let et = self.telem(ty, s, name); let ((p, o), m) = self.base(e); let r = self.sub(p, o, ty, name, et); if let (true, L(p, o)) = (m != NOREF, r.v()) { let v = self.part_v(ty, et, p, o, m); return E::new(et, v); } return r; } } }
+            if idx { if let Lt::Tuple(s, n) = self.lk(ty) { if name < n { let et = self.telem(ty, s, name); if self.bk.on { self.jot(jot::FIELD, self.p - 1, jot::PART | name, et); } let ((p, o), m) = self.base(e); let r = self.sub(p, o, ty, name, et); if let (true, L(p, o)) = (m != NOREF, r.v()) { let v = self.part_v(ty, et, p, o, m); return E::new(et, v); } return r; } } }
         }
         if self.learn(ty) { return self.field(e, name, idx); }
         if let Some(x) = self.over_deref(e) { return self.field(x, name, idx); }
@@ -3778,6 +3813,7 @@ impl<'g> Fx<'g> {
         // A closure takes all of it.
         let (p, off) = if self.incl { self.note_all(p, off, ty); (self.addr(p, off), 0) } else { (p, off) };
         let (ty, p, o) = self.fplace(ty, p, off, fi);
+        if self.bk.on { self.jot(jot::FIELD, tk, fi, ty); }
         let mut e = E::new(ty, L(p, o));
         self.ufld.0 = self.p;
         if self.uns { return e; }
@@ -3876,7 +3912,7 @@ impl<'g> Fx<'g> {
         r
     }
     fn chk(&mut self, o: u8, a: Ref, b: Ref, kind: u32) {
-        if let (Some(x), Some(y)) = (self.b.cval(a), self.b.cval(b)) { if (x as u64) < y as u64 || o == op::CHKLE && x == y { return; } if self.cmode { self.err("index out of bounds in constant"); } }
+        if let (Some(x), Some(y)) = (self.b.cval(a), self.b.cval(b)) { if (x as u64) < y as u64 || o == op::CHKLE && x == y { return; } if self.cmode { self.err("index out of bounds in constant"); } if kind == pn::INDEX { self.doubt(o, t::USIZE, x, y); } }
         self.e2(o, t::USIZE, a, b); self.tell(kind);
     }
     fn group_skip(&mut self) -> u32 { self.p += (self.t() >> 6) + 1; self.p }
@@ -3915,6 +3951,7 @@ impl<'g> Fx<'g> {
             let w = self.hint(pt, h);
             let w = if w == NONE && self.has_clo() { pt } else { w };
             let e = self.expr(w, ND);
+            if self.bk.on && w == NONE && self.is_var(pt) { self.jot(jot::MOVED, self.p - 1, 0, 0); }
             // A number whose type is open is of the expected one.
             if w < t::NPRIM && e.ty() & LOCAL != 0 { let t = self.sh(e.ty()); if t & LOCAL != 0 && mods(t) == 0 && matches!((self.lk_any(t), self.kind(w) != 0), (Lt::IntVar, true)) { self.hinted += 1; self.unify(t, w); } }
             let e = self.coerce(e, pt);
@@ -3957,6 +3994,8 @@ impl<'g> Fx<'g> {
     fn splat(&mut self, fun: &Func, i: u32, gv: u32, h: usize, close: u32) {
         let pt = self.g.tylist[(fun.params + i) as usize];
         let pt = if fun.np != 0 { self.inst(pt, gv) } else { pt };
+        let is = self.sh(pt);
+        if mods(is) != 0 || is < t::NPRIM && is != t::UNIT || is & LOCAL == 0 && matches!(self.g.tys[is as usize], Tk::App(..) | Tk::Struct(_) | Tk::Enum(_) | Tk::Array(..)) { fail(fun.sig, format!("cannot use `rustc_splat` attribute; the splatted argument type must be a tuple or unit, not a {}", self.tn(is))); }
         let (mut at, mut q) = (vec![], self.p);
         while q < close { q = self.comma(q, close); at.push(q); if q < close { q += 1; } }
         let rest = (fun.nparams - 1 - i) as usize;
@@ -4064,7 +4103,7 @@ impl<'g> Fx<'g> {
         let from = if g.feat(crate::mac::SPLAT) { self.splat_args(fun, skip, gv, h) } else { skip };
         for i in from..fun.nparams {
             if self.t() == k::HASH { self.elem(); }
-            if fun.nb != 0 && self.has_clo() { self.clo_args(f, i, gv, h); obliged = true; break; }
+            if fun.nb != 0 && (self.has_clo() || self.holds_clo()) { self.clo_args(f, i, gv, h); obliged = true; break; }
             if self.t() == k::RP { self.err(format!("this function takes {} arguments", fun.nparams)); }
             let mut pt = self.g.tylist[(fun.params + i) as usize];
             if fun.np != 0 { pt = self.inst(pt, gv); }
@@ -4086,7 +4125,8 @@ impl<'g> Fx<'g> {
             if fun.unsaf && !self.uns { self.unsafe_call(f, fun); }
             if self.kctx && !self.past() { self.non_const(fun); }
             self.c_open(fun);
-            return self.emit_call(GENF | (self.b.gcalls.len() as u32 - 1), ret, base, dst, CCALL | 1);
+            let fat = self.c_fats(fun, base, ret, gv);
+            return self.emit_call(GENF | (self.b.gcalls.len() as u32 - 1), ret, base, dst, CCALL | 1 | fat);
         }
         self.st = st;
         self.call_fin(f, fun, ret, obliged, base, dst, gv, want)
@@ -4135,10 +4175,12 @@ impl<'g> Fx<'g> {
             ret = self.sh(ret);
         } else if fun.nb != 0 { self.oblige_call(f, gv); }
         if fun.unsaf && !self.uns { self.unsafe_call(f, fun); }
+        if let Some(l) = &mut self.lnt { l.call(self.g, f, self.p - 1); }
         if (f as u32) < NBF || fun.tr == DROP + 1 && !(if self.g.in_core(self.module) { self.trown == DROP } else { self.of_lib() }) || fun.tr == CLONE + 1 && self.g.traits[CLONE as usize].f0 == f as u32 { if fun.tr == DROP + 1 { self.explicit_drop(); } return self.clone_(base, ret, dst); }
         if fun.intr != 0 { if let Some(e) = self.intrinsic(fun, ret, base, gv) { return if fun.intr == intr::TRANSMUTE && self.ub { self.enum_ok(e, ND, gv) } else { e }; } if fun.body == 0 && !self.has_simd(fun) { return self.no_body(fun, ret, base); } }
+        if self.bk.on { self.jot_result(ret); }
         let target = if fun.np == 0 { f as u32 } else { let a = self.b.gargs.len() as u32; for i in 0..fun.np as u32 { let v = self.ltl[(gv + i) as usize]; self.b.gargs.push(v); } self.b.gcalls.push((f as u32, a, fun.np as u32)); GENF | (self.b.gcalls.len() as u32 - 1) };
-        let how = if fun.cabi { CCALL | self.c_open(fun) as u32 } else if fun.intr == intr::OTHER && self.g.in_vectors(fun) { SIMDC | self.level() } else { 0 };
+        let how = if fun.cabi { CCALL | self.c_open(fun) as u32 | self.c_fats(fun, base, ret, gv) } else if fun.intr == intr::OTHER && self.g.in_vectors(fun) { SIMDC | self.level() } else { 0 };
         // Which fn of a trait it is may only be known later.
         let track = self.g.loud && (fun.track || fun.tr != 0 && fun.tr & IMPLF == 0);
         let e = self.emit_call(target, ret, base, dst, how);
@@ -4146,16 +4188,51 @@ impl<'g> Fx<'g> {
         if fun.intr == intr::TRANSMUTE && self.ub { return self.enum_ok(e, dst, gv); }
         e
     }
+    /// Gets a call of the C fn `fun` ready, for which a pointer of two words is a struct. Returns 2 if the result is one.
+    #[inline(never)]
+    fn c_fats(&mut self, fun: &Func, base: usize, ret: Ty, gv: u32) -> u32 {
+        let l = self.g.tylist.slice(fun.params as usize, fun.nparams as usize);
+        if l.iter().any(|t| *t >= t::STR) {
+            let l: Vec<Ty> = l.iter().map(|t| { let t = if fun.np != 0 { self.inst(*t, gv) } else { *t }; self.sh(t) }).collect();
+            // What a method of a trait object is called with is looked at where that is known.
+            let me = fun.has_self && fun.of_trait().is_some() && mods(l[0]) != 0 && { let i = self.der(l[0]).1; matches!(self.lk_any(i), Lt::Dyn(..)) };
+            self.fat_args(&l, base, me);
+        }
+        (mods(self.sh(ret)) != 0 && self.is_fat(ret)) as u32 * 2
+    }
+    /// The arguments queued from `base` on are for parameters of the types `l` of a C fn: pairs go to memory. `me`: but the first.
+    pub(super) fn fat_args(&mut self, l: &[Ty], base: usize, me: bool) {
+        if !l.iter().skip(me as usize).any(|t| self.cls(*t) == Cls::Fat) { return; }
+        if self.due() != 0 { self.take_args(base); }
+        let old = self.args.split_off(base);
+        let mut it = old.into_iter();
+        for (i, t) in l.iter().enumerate() {
+            match self.cls(*t) {
+                Cls::Unit => {}
+                Cls::Fat if i != 0 || !me => {
+                    let (a, b) = (it.next().unwrap(), it.next().unwrap());
+                    self.hz(a.0, a.1); self.hz(b.0, b.1);
+                    let d = self.memlocal(*t);
+                    self.store(t::USIZE, d.p, d.off, a.0); self.store(t::USIZE, d.p, d.off + self.g.pw, b.0);
+                    self.args.push((d.p, NONE));
+                }
+                Cls::Fat => self.args.extend(it.by_ref().take(2)),
+                _ => self.args.extend(it.next()),
+            }
+        }
+        self.args.extend(it);
+    }
     /// Emits a call with the arguments queued from `base` on. `any`: in the form that leaves register classes open.
     #[inline(always)]
-    /// `how`: 1 if the types have to go along, `CCALL`, `CHOICE`.
+    /// `how`: 1 if the types have to go along, 2 if a fat result is in memory, `CCALL`, `CHOICE`.
     fn emit_call(&mut self, target: u32, ret: Ty, base: usize, dst: Dst, how: u32) -> E {
         if self.due() != 0 { self.take_args(base); }
-        let c = self.cls(ret);
+        let c = if how & 2 != 0 { Cls::Agg } else { self.cls(ret) };
         let gret = c == Cls::Agg && self.regs(ret);
         let typed = how & 1 != 0 || gret || self.args[base..].iter().any(|a| a.1 >= ARGT && a.1 != NONE);
         let (mut sret, mut res) = (NOREF, Done);
         if gret { let d = self.memlocal(ret); sret = d.p; res = M(d.p, 0); self.u(sret); }
+        else if how & 2 != 0 { let d = self.memlocal(ret); sret = d.p; res = L(d.p, 0); self.u(sret); }
         else if c == Cls::Agg { if dst.p != NOREF { sret = self.addr(dst.p, dst.off); } else { let d = self.memlocal(ret); sret = d.p; res = M(d.p, 0); } self.u(sret); }
         let x = self.b.extra.len() as u32;
         let n = self.args.len() - base;
@@ -4232,11 +4309,11 @@ impl<'g> Fx<'g> {
     #[cold]
     fn non_const(&self, f: &Func) -> ! { fail(self.p - 1, format!("cannot call non-const {} `{}` in constants and `const fn`s", if f.tr != 0 { "method" } else { "function" }, self.g.name(f.name))) }
     #[cold]
-    fn risky(&self, what: &str, tk: u32) { if !self.uns { fail(tk, format!("{what} is unsafe and requires unsafe function or block")); } }
+    fn risky(&self, what: &str, tk: u32) { if !self.uns && !self.lnt.as_ref().is_some_and(|l| l.need()) { fail(tk, format!("{what} is unsafe and requires unsafe function or block")); } }
     #[cold]
     fn unsafe_call(&self, f: usize, fun: &Func) {
         // `std::env::set_var` became unsafe with an edition.
-        if !fun.feat && f < self.g.base.fns as usize && self.g.edition_of(self.p - 1) < "2024" && crate::collect::fn_attr(self.g, f as u32, "rustc_deprecated_safe_2024").is_some() { return; }
+        if !fun.feat && f < self.g.base.fns as usize && self.g.edition_of(self.p - 1) < "2024" && crate::collect::fn_attr(self.g, f as u32, "rustc_deprecated_safe_2024").is_some() { if let Some(l) = &self.lnt { l.need(); } return; }
         if !fun.feat { self.risky("call to unsafe function", self.p - 1); }
         else if !self.g.has_features(f as u32, self.cur) { self.risky(&format!("call to function `{}` with `#[target_feature]`", self.g.name(fun.name)), self.p - 1); }
     }
@@ -4282,6 +4359,7 @@ impl<'g> Fx<'g> {
                         } else { self.no_targs(nt); if !self.unify(f.self_ty, ty) { fail(nt, format!("method `{}` is not implemented for `{}`", self.g.name(name), self.tn(ty))); } 0 };
                         let base = self.args.len();
                         let by = self.g.by(f);
+                        if self.bk.on { self.jot(jot::METHOD, nt, by, e.ty()); }
                         if by != 0 { let e = if by == MUTREF { self.own(e) } else { self.fixed(e) }; if self.pk { self.aligned(e); } let v = self.addr_of(e); if self.incl { self.note_ref(v, by, e.ty()); } self.push_arg(E::new(pt, v)); }
                         else if self.cls(pt) == Cls::Agg { let d = self.memlocal(pt); self.put(d, e); self.push_mem(d.p, pt); }
                         else { let e = self.rv(e); self.push_arg(e); }
@@ -4403,7 +4481,7 @@ impl<'g> Fx<'g> {
                 let mut ways = [(c, adj), (NONE, 0)];
                 if adj != 0 { ways[1] = (self.ptr_to(c, adj), 0); } else if mods(c) != 0 { let (kd, i) = self.der(c); if kd <= MUTREF { ways[1] = (self.sh(i), kd); } }
                 for (x, rm) in ways { if x != NONE && self.has_inherent(x, name, rm) { if self.dynamic(x) && self.of_object(x, name, rm) { fail(nt, "multiple applicable items in scope"); } self.plain = true; return self.method(e, name); } }
-                if odd { if let Some((f, x)) = self.odd_method(c, adj, name, nt, true) { let e = self.receiver(e, c, adj); return self.odd_call(f, x, e, nt); } }
+                if odd { if let Some((f, x)) = self.odd_method(c, adj, name, nt, true) { let e = self.receiver(e, c, adj); if self.bk.on { self.jot(jot::METHOD, nt, adj, c); } return self.odd_call(f, x, e, nt); } }
                 let mut hit = None;
                 for env in [true, false] {
                     for (x, rm) in ways {
@@ -4421,7 +4499,7 @@ impl<'g> Fx<'g> {
                     }
                     if hit.is_some() { break; }
                 }
-                if hit.is_none() && odd { if let Some((f, x)) = self.odd_method(c, adj, name, nt, false) { let e = self.receiver(e, c, adj); return self.odd_call(f, x, e, nt); }
+                if hit.is_none() && odd { if let Some((f, x)) = self.odd_method(c, adj, name, nt, false) { let e = self.receiver(e, c, adj); if self.bk.on { self.jot(jot::METHOD, nt, adj, c); } return self.odd_call(f, x, e, nt); }
                     // `*mut T` will do for `*const T`.
                     if adj == 0 && mods(c) != 0 && self.der(c).0 == MPTR { let i = self.der(c).1; let k = self.ptr_to(i, CPTR); if let Some((f, x)) = self.odd_method(k, 0, name, nt, true).or_else(|| self.odd_method(k, 0, name, nt, false)) { let e = self.rv(e).typed(k); return self.odd_call(f, x, e, nt); } }
                 }
@@ -4431,6 +4509,7 @@ impl<'g> Fx<'g> {
                 if self.ltat != 0 { self.lifes_given(fun, true); }
                 let (f0, (f, gv)) = (f, match self.direct(f, x) { Some(f) => (f, 0), None => { let gv = self.fresh_on(x, fun.np as u32); self.bind_targs(nt, fun, gv); (f, gv) } });
                 let r = self.receiver(e, c, adj);
+                if self.bk.on { self.jot(jot::METHOD, nt, adj, c); }
                 let base = self.args.len();
                 if self.unsz && adj == 0 && self.sizeless(r.ty()) { self.push_unsized(r, r.ty()); }
                 else if self.cls(r.ty()) == Cls::Agg { let d = self.memlocal(r.ty()); self.put(d, r); self.push_mem(d.p, r.ty()); } else { let r = self.rv(r); self.push_arg(r); }
@@ -4618,9 +4697,9 @@ impl<'g> Fx<'g> {
         self.p += 1;
         self.pty = NONE; self.targs.clear();
         if self.t() != k::PATH || t == k::LT || t == k::SHL {
-            if t & 63 == k::IDENT { let v = self.var_at(start, sym); if v != 0 { return P::Var(v - 1); } if let Some((t, c)) = self.cpar(sym) { return P::Par(t, c); } let v = self.scoped(self.module, sym, 1);
+            if t & 63 == k::IDENT { let v = self.var_at(start, sym); if v != 0 { if self.bk.on { self.jot_use(start, v - 1); } return P::Var(v - 1); } if let Some((t, c)) = self.cpar(sym) { return P::Par(t, c); } let v = self.scoped(self.module, sym, 1);
                 return P::Def(if v == 0 || self.t() & 63 == k::LC { self.scoped(self.module, sym, 0) } else { 0 }, v); }
-            if sym == s::SELF { let v = self.var_at(start, sym); if v != 0 { return P::Var(v - 1); } fail(start, "`self` is not available here"); }
+            if sym == s::SELF { let v = self.var_at(start, sym); if v != 0 { if self.bk.on { self.jot_use(start, v - 1); } return P::Var(v - 1); } fail(start, "`self` is not available here"); }
             if sym == s::SELFTY && self.self_ty != NONE { let ty = self.self_ty; if mods(ty) != 0 { fail(start, "expected value"); } let ty = di(self.tdef(ty)) as u32; let c = if let Tk::Struct(a) = self.g.tys[ty as usize] { if self.g.adts[a as usize].kind != 0 { if self.g.adts[a as usize].module != self.module { self.self_ctor(a, start); } mkdef(d::CTOR, a) } else { 0 } } else { 0 }; return P::Def(mkdef(d::TYPE, ty), c); }
             if t == k::LT || t == k::SHL { self.p -= 1; self.open_lt(); return self.qpath(); }
             if t == k::PATH { return self.crate_path(start); }
@@ -4933,11 +5012,12 @@ impl<'g> Fx<'g> {
                 s::CONST if matches!(self.peek(1), x if x == k::OR || x == k::OROR || x == kw(s::MOVE)) => self.closure(want, dst),
                 s::ASYNC if matches!(self.g.tok(self.p + 1), t if t & 63 == k::LC || t == kw(s::MOVE)) => { self.p += 1; self.async_block(dst) }
                 s::CONST if self.peek(1) & 63 == k::LC => self.inline_const(want),
-                s::UNSAFE => { if let Some(e) = self.borrowed(tk + 1) { return e; } self.p += 1; let old = std::mem::replace(&mut self.uns, true); let e = self.block(want, dst); self.uns = old; e }
+                s::UNSAFE => { if let Some(e) = self.borrowed(tk + 1) { return e; } self.p += 1; if self.lnt.is_some() { return self.noted_unsafe(want, dst); } let old = std::mem::replace(&mut self.uns, true); let e = self.block(want, dst); self.uns = old; e }
                 s::LOOP | s::WHILE | s::FOR => self.looplike(0, want, dst),
                 s::TRY if self.peek(1) & 63 == k::LC || self.bikeshed(self.p + 1) => self.try_(want, dst),
                 s::RETURN => {
                     if self.cmode { self.err("return statement outside of function body"); }
+                    if let Some(l) = &mut self.lnt { l.leaves(tk); }
                     self.p += 1;
                     let rt = self.ret;
                     let mut d = self.rdst;
@@ -4991,7 +5071,7 @@ impl<'g> Fx<'g> {
             if a != NOREF { self.u(a); } if b != NOREF { self.u(b); }
             self.raw(op::RET, 0, 0, a, b);
         }
-        self.dead = true;
+        (self.dead, self.ghost) = (true, false);
     }
     #[inline(never)]
     fn path_expr(&mut self, want: Ty, dst: Dst) -> E {
@@ -5011,6 +5091,7 @@ impl<'g> Fx<'g> {
             P::Method(ty, name) => return self.method_value(ty, name, tk),
         };
         if let Some(e) = self.held_path(tk, &mut def) { return e; }
+        if self.bk.on { self.jot_def(tk, def.1); }
         let (td, vd) = def;
         let own = self.pty;
         let nx = self.t() & 63;
@@ -5239,6 +5320,7 @@ impl<'g> Fx<'g> {
     fn struct_lit(&mut self, x: Def, dst: Dst, own: Ty, want: Ty) -> E {
         let tk = self.p - 1;
         let x = if dk(x) == d::TYPE { match (di(x) >= t::NPRIM as usize).then(|| self.g.tys[di(x)]) { Some(Tk::Struct(a)) => mkdef(d::CTOR, a), _ => fail(tk, "expected struct") } } else { x };
+        if self.bk.on { self.jot(jot::LIT, self.p, x, 0); }
         let (ty, fields, n, kind) = self.ctor(x, own);
         if ty & LOCAL != 0 && want != NONE { let w = self.sh(want); if self.adt_of(w) == self.adt_of(ty) && !self.unsized_(w) { self.unify(ty, w); } }
         let end = self.p + (self.t() >> 6);
@@ -5322,7 +5404,7 @@ impl<'g> Fx<'g> {
                 self.d.ext = ext && first.is_none();
                 if known { let off = ds.off + self.g.field_off(w, i) as u32; self.init(et, Dst { p: ds.p, off }); if self.dr { self.part(et, ds.p, off); } tys.push(et); }
                 else {
-                    if let Some((a, n)) = part { if i < n { et = self.telem(w, a, i); if self.is_var(et) { et = NONE; } } }
+                    if let Some((a, n)) = part { if i < n { et = self.telem(w, a, i); if self.is_var(et) && !self.has_clo() { et = NONE; } } }
                     let e = match first.take() { Some(e) => e, None => self.expr(et, ND) };
                     let e = self.coerce(e, et);
                     let e = self.given(e);
@@ -5476,6 +5558,8 @@ impl<'g> Fx<'g> {
     fn other_code(&self) -> bool { !self.at_clo_in(self.p + (self.t() & 63 == k::LC) as u32) }
     /// Destination and expected type for the next arm of a merge.
     fn mw(&self, m: &Merge) -> (Ty, Dst) { (if m.any && m.want == NONE && m.code && self.other_code() { NONE } else if m.any && m.want == NONE && mods(self.sh(m.ty)) == 0 { m.ty } else { m.hint }, m.dst) }
+    /// `G::lacking`, also of types that are not global.
+    pub(crate) fn lacking(&self, t: Ty) -> bool { t != NONE && { let t = self.sh(t); mods(t) == 0 && if t & LOCAL == 0 { self.g.lacking(t) } else { self.unsized_(t) || { let e = self.end_var(t); mods(e) == 0 && e & LOCAL == 0 && self.g.lacking(e) } } } }
     /// The operand of `&` is told `[T]` where `&[T]` is expected, but is itself an array.
     pub(crate) fn unsized_(&self, t: Ty) -> bool { t != NONE && { let t = self.sh(t); mods(t) == 0 && if t & LOCAL == 0 { self.g.no_size(t) } else { match self.lt[(t & (LOCAL - 1)) as usize] { Lt::Slice(_) | Lt::Dyn(..) => true, Lt::App(d, ..) if self.g.adts[d as usize].tail != t::UNIT => { let e = self.end_var(t); e == t::STR || e != t::UNIT && mods(e) == 0 && if e & LOCAL == 0 { self.g.no_size(e) } else { matches!(self.lk(e), Lt::Dyn(..)) } } _ => false } } } }
     fn merge(&mut self, want: Ty, dst: Dst) -> Merge {
@@ -5578,6 +5662,7 @@ impl<'g> Fx<'g> {
         self.p += 1;
         // Not `&&` and what binds less.
         let e = match if self.refs(pat, self.p) { self.held_all(k::LC) } else { None } { Some(e) => e, _ => self.binary(3, NONE, ND) };
+        if self.bk.on { self.jot_type(e); }
         let e = self.scrut(e);
         self.d.scr = self.due();
         self.d.tail = u32::MAX;
@@ -5589,6 +5674,7 @@ impl<'g> Fx<'g> {
         let k0 = self.pn.len();
         self.pattern(e, 0, f);
         if self.p != eq { self.err("expected `=`"); }
+        if self.lnt.is_some() && self.pn.len() > k0 { self.note_arm(pat, pat, k0, false); self.note_arms(pat, e.ty(), true); }
         self.pn.truncate(k0);
         self.matched(b0);
         self.p = end;
@@ -5632,11 +5718,17 @@ impl<'g> Fx<'g> {
             self.drop_run(l.last().map_or(m, |x| x.1), h);
         }
         if !self.dead { self.jmp(end); }
-        self.dead = true;
+        (self.dead, self.ghost) = (true, false);
         self.bind(ok);
         end
     }
-    fn skip_to(&mut self, t: u32) { loop { let x = self.t(); if x == t { return; } match x & 63 { k::LP | k::LB | k::LC => { self.p += x >> 6; } k::EOF | k::RC | k::SEMI => self.err("unexpected token in pattern"), _ => {} } self.p += 1; } }
+    fn skip_to(&mut self, t: u32) { let (from, mut path) = (self.p, false); loop { let x = self.t(); if x == t { return; } match x & 63 { k::LP | k::LB | k::LC => { self.p += x >> 6; } k::LT => path = true, k::COMMA if path => {} k::EOF | k::RC | k::SEMI | k::RP | k::RB | k::COMMA => self.no_pat(t, from), _ => {} } self.p += 1; } }
+    /// The pattern at `from` is not followed by `t`.
+    #[cold]
+    fn no_pat(&self, t: u32, from: u32) -> ! {
+        if t == k::COLON { self.err("expected one of `:`, `@`, or `|` after the pattern of a parameter"); }
+        fail(from, if t == kw(s::IN) { "missing `in` in `for` loop" } else { "expected `=` after the pattern" })
+    }
     fn body(&mut self, want: Ty, dst: Dst) -> E { if self.t() & 63 != k::LC { self.err("expected `{`"); } self.block(want, dst) }
     #[inline(never)]
     fn if_(&mut self, want: Ty, dst: Dst) -> E {
@@ -5750,6 +5842,7 @@ impl<'g> Fx<'g> {
         let ns = std::mem::replace(&mut self.nostruct, true);
         let e = match self.held_all(k::LC) { Some(e) => e, _ => self.expr(NONE, ND) };
         self.nostruct = ns;
+        if self.bk.on { self.jot_type(e); }
         // Is it a place that surely holds a value of its type? What is behind a pointer, or a static, may not.
         let valid = self.p == on + 1 && !matches!(e.v(), L(p, _) if rk(p) == OBJ) || !matches!(e.v(), L(p, _) if rk(p) != ADDR);
         // A `bool` with an arm for `true` and one for `false` branches like an `if`.
@@ -5775,7 +5868,7 @@ impl<'g> Fx<'g> {
             self.bind_base = mark;
             self.tagc = tagc;
             self.div = false;
-            let (b0, k1) = (self.pends(), self.pn.len());
+            let (b0, k1, first) = (self.pends(), self.pn.len(), self.p);
             let alts = if again.is_some() { None } else { self.guarded_alts() };
             if let Some((guard, nested)) = alts.filter(|a| self.let_ahead(a.0 + 1)) { self.eat(k::OR); again = Some(Box::new(Again { guard, nested, at: self.p, choice: vec![], names: None })); }
             if let Some(mut a) = again.take() {
@@ -5817,6 +5910,7 @@ impl<'g> Fx<'g> {
                     self.not_variant(next);
                 }
                 self.bind(ok);
+                if self.lnt.is_some() && self.pn.len() > k1 { self.note_arm(on, first, k1, true); }
                 self.pn.truncate(k1);
                 if self.pends() > b0 { self.enter(b0); }
             } else if two != 0 {
@@ -5828,6 +5922,7 @@ impl<'g> Fx<'g> {
                 self.pattern(e, 0, f);
                 self.tagc = NOTAG;
                 if self.pn.len() == k1 { self.pnote(pat::pn::WILD, NONE, 0, 0); }
+                if self.lnt.is_some() { let guard = self.t() == kw(s::IF); self.note_arm(on, first, k1, guard); }
                 if self.eat(kw(s::IF)) {
                     self.pn.truncate(k1);
                     let (g0, b1) = (self.due(), self.pends());
@@ -5941,7 +6036,7 @@ impl<'g> Fx<'g> {
         self.cx.push(LoopCx { cond: false, due, broken: false, label, brk, cont: NONE, res: E::new(t::NEVER, Unit), dst: m.dst, slot: m.slot, want: m.want, hint: m.hint, is_loop: true, mem: false, never: false });
         self.break_(self.cx.len() - 1, true);
         let c = self.cx.pop().unwrap();
-        self.dead = true;
+        (self.dead, self.ghost) = (true, false);
         self.div = div | !c.broken;
         self.bind(c.brk);
         let e = self.merged(Merge { out: c.brk, back: false, code: false, ty: c.res.ty(), want: c.want, hint: c.hint, dst: c.dst, slot: c.slot, any: c.res.v() != Unit, mem: c.mem, never: c.never }, dst);
@@ -5981,7 +6076,7 @@ impl<'g> Fx<'g> {
             self.leave(m);
             if !self.dead { self.jmp(head); }
             let c = self.exit_loop();
-            self.dead = true;
+            (self.dead, self.ghost) = (true, false);
             self.div = div | !c.broken;
             self.bind(c.brk);
             return self.merged(Merge { out: c.brk, back: false, code: false, ty: c.res.ty(), want: c.want, hint: c.hint, dst: c.dst, slot: c.slot, any: c.res.v() != Unit, mem: c.mem, never: c.never }, dst);
@@ -6004,7 +6099,7 @@ impl<'g> Fx<'g> {
             self.pop_scope(mark);
             if !self.dead { self.jmp(head); }
             self.exit_loop();
-            self.dead = true;
+            (self.dead, self.ghost) = (true, false);
             if scr != m { self.bind(f); self.not_variant(f); self.leave(m); if !self.dead { self.jmp(brk); } }
             self.bind(brk);
             self.div = div;
@@ -6053,7 +6148,7 @@ impl<'g> Fx<'g> {
         self.bind_base = mark;
         // An immutable loop variable can be the counter itself.
         let pt = self.t();
-        if pt & 63 == k::IDENT && self.peek(1) == kw(s::IN) && self.binds(pt >> 6) { let n = self.bsym(self.p, pt >> 6); self.push_var(n, a.ty(), Var(i)); } else { let k0 = self.pn.len(); self.pattern(E::new(a.ty(), if wide { L(mk(ADDR, i), 0) } else { S(iv) }), 0, 0); if self.t() != kw(s::IN) { self.err("missing `in` in `for` loop"); } self.irrefutable(a.ty(), k0, pat, exh::FOR); }
+        if pt & 63 == k::IDENT && self.peek(1) == kw(s::IN) && self.binds(pt >> 6) { let n = self.bsym(self.p, pt >> 6); self.bk.at = self.p; self.push_var(n, a.ty(), Var(i)); } else { let k0 = self.pn.len(); self.pattern(E::new(a.ty(), if wide { L(mk(ADDR, i), 0) } else { S(iv) }), 0, 0); if self.t() != kw(s::IN) { self.err("missing `in` in `for` loop"); } self.irrefutable(a.ty(), k0, pat, exh::FOR); }
         self.p = end;
         let m = self.due();
         let e = self.body(t::UNIT, ND);
@@ -6082,11 +6177,11 @@ impl<'g> Fx<'g> {
     pub fn pop_scope(&mut self, mark: usize) { if self.coro.out != NONE { self.scope_ends(mark); } while self.undo.len() > mark { let (s, o) = self.undo.pop().unwrap(); self.scope[s as usize] = o; } }
     #[cold]
     fn name_local(&mut self, v: V) { if let Var(l) = v { self.b.locals[l as usize].flags |= NAMED; } else if let L(r, _) | M(r, _) = v { if rk(r) == ADDR { self.b.locals[ri(r)].flags |= NAMED; } } }
-    fn push_var(&mut self, sym: u32, ty: Ty, v: V) { if self.cmode { self.name_local(v); } self.vars.push(E::new(ty, v)); self.undo.push((sym, self.scope[sym as usize])); self.scope[sym as usize] = self.vars.len() as u32; }
+    fn push_var(&mut self, sym: u32, ty: Ty, v: V) { if self.cmode { self.name_local(v); } if let Some(l) = &mut self.lnt { l.var(self.vars.len()); } self.vars.push(E::new(ty, v)); if self.bk.on { self.jot_var(ty); } self.undo.push((sym, self.scope[sym as usize])); self.scope[sym as usize] = self.vars.len() as u32; }
 
     // ---- blocks and statements
     #[inline]
-    fn block(&mut self, want: Ty, dst: Dst) -> E { let want = if want >= t::NPRIM && want != NONE && self.unsized_(want) && !matches!(self.lk_any(want), Lt::Slice(_)) { NONE } else { want }; if self.inner { self.block_items(want, dst) } else { self.block_(want, dst) } }
+    pub(crate) fn block(&mut self, want: Ty, dst: Dst) -> E { let want = if want >= t::NPRIM && want != NONE && self.unsized_(want) && !matches!(self.lk_any(want), Lt::Slice(_)) { NONE } else { want }; if self.inner { self.block_items(want, dst) } else { self.block_(want, dst) } }
     /// A block that may have items in it: their names hide variables around it.
     #[cold]
     fn block_items(&mut self, want: Ty, dst: Dst) -> E {
@@ -6132,10 +6227,11 @@ impl<'g> Fx<'g> {
             if self.cmode { let m = (self.pos(), self.p); self.marks.push(m); }
             if DR { self.end_stmt(s0); s0 = self.due(); let last = self.is_last(end) && (up == 0 || self.up.last().unwrap().last); self.d.ext = ext && last; if last && y24 { self.term(end); } else { self.d.term.st = 0; } self.d.tail = if !last || y24 { s0 as u32 } else if under == drops::LABT { under } else { under.min(m as u32) }; }
             let (t, at) = (self.t(), self.p);
+            if self.div { if let Some(l) = &mut self.lnt { if !matches!(t, k::SEMI | k::HASH) { l.unreached(at); } } }
             if matches!(t, k::SEMI | k::HASH) { if t == k::SEMI { self.p += 1; } else { end = self.attr_stmt(end); } continue; }
             if t == kw(s::LET) { self.let_::<DR>(); if DR { s0 = self.due(); } continue; }
             if t == kw(s::SUPER) && self.peek(1) == kw(s::LET) { self.super_let(m, ext, under); if DR { s0 = self.due(); } continue; }
-            if (t & 63 == k::KW || t == UNI) && (ITEMS | 1 << s::PUB | 1 << s::UNSAFE | 1 << s::ASYNC) >> (t >> 6) & 1 != 0 && self.g.item_at(at) { if up != 0 && at >= self.g.mac.xitems.load(std::sync::atomic::Ordering::Relaxed) || !self.inner { self.err("unsupported: an item that a macro makes in a fn"); } self.p = self.g.skip_item(at); continue; }
+            if ((t & 63 == k::KW || t == UNI) && (ITEMS | 1 << s::PUB | 1 << s::UNSAFE | 1 << s::ASYNC) >> (t >> 6) & 1 != 0 || t == tok(k::IDENT, s::AUTO)) && self.g.item_at(at) { if up != 0 && at >= self.g.mac.xitems.load(std::sync::atomic::Ordering::Relaxed) || !self.inner { self.err("unsupported: an item that a macro makes in a fn"); } self.p = self.g.skip_item(at); continue; }
             if self.is_blocklike(self.p) {
                 let last = (want != NONE || dst.p != NOREF) && { let q = self.stmt_end(self.p); if self.g.tok(q) == k::HASH && self.off_from(q, end) { end = q; } q == end };
                 let (w, d) = if !last { (NONE, ND) } else if want == t::UNIT { (want, ND) } else { (want, dst) };
@@ -6193,6 +6289,12 @@ impl<'g> Fx<'g> {
             if off(r) { fail(self.p, "unsupported: `#![cfg]` here"); }
             self.p = q; return end;
         }
+        // Before an empty statement they mean nothing. Only a macro can put them there.
+        if self.p >= crate::load::X0 {
+            let mut q = self.p;
+            while g.tok(q) == k::HASH && g.tok(q + 1) & 63 == k::LB { q += 2 + (g.tok(q + 1) >> 6); }
+            if g.tok(q) == k::SEMI || g.tok(q) & 63 == k::NTO && g.tok(q + 1) == k::SEMI { self.p = q; return end; }
+        }
         let (q, r) = crate::collect::stmt_attrs(g, self.p);
         if q >= end { fail(q - 1, "expected a statement after this attribute"); }
         if off(r) { self.p = g.skip_stmt(q, end); return end; }
@@ -6210,6 +6312,7 @@ impl<'g> Fx<'g> {
     }
     /// Force side effects of a pending bool.
     fn discard<const DR: bool>(&mut self, e: E) {
+        if self.lnt.is_some() { self.unused_value(e); }
         if let L(p, o) = e.v() { if !self.dead && mods(e.ty()) == 0 { self.unowned(p, o, e.ty()); } }
         if self.incl { self.note_value(e); }
         if DR { return self.drop_unused(e); }
@@ -6279,8 +6382,8 @@ impl<'g> Fx<'g> {
         if self.eat(k::COLON) { ty = self.ty(); }
         if self.eat(k::SEMI) {
             if !simple { let end = std::mem::replace(&mut self.p, pat); let t = self.let_names(DR); self.p = end; if ty != NONE { self.must(ty, t); } return; }
-            if ty == NONE || ty & LOCAL != 0 { if ty == NONE { ty = self.newvar(false); } let l = self.newlocal(ty, 0); self.newlocal(t::USIZE, 0); let n = self.bsym(q, nt >> 6); self.push_var(n, ty, Var(l)); self.fast = 0; self.late.push((self.vars.len() as u32 - 1, l)); if DR { self.declare(ty, Var(l), false); } return; }
-            let v = self.storage(ty); let n = self.bsym(q, nt >> 6); self.push_var(n, ty, v); if DR { self.declare(ty, v, false); } return;
+            if ty == NONE || ty & LOCAL != 0 { if ty == NONE { ty = self.newvar(false); } let l = self.newlocal(ty, 0); self.newlocal(t::USIZE, 0); let n = self.bsym(q, nt >> 6); self.bk.at = q; self.push_var(n, ty, Var(l)); self.fast = 0; self.late.push((self.vars.len() as u32 - 1, l)); if DR { self.declare(ty, Var(l), false); } return; }
+            let v = self.storage(ty); let n = self.bsym(q, nt >> 6); self.bk.at = q; self.push_var(n, ty, v); if DR { self.declare(ty, v, false); } return;
         }
         if !self.at_eq() { self.err("expected `=`"); }
         self.p += 1;
@@ -6292,6 +6395,7 @@ impl<'g> Fx<'g> {
         let d = Dst { p: mk(ADDR, l), off: 0 };
         let e = match if !simple && self.refs(pat, pe) { self.held_all(k::SEMI) } else { None } { Some(e) => e, _ => self.expr1::<DR>(ty, d) };
         let e = self.coerce(e, ty);
+        if self.bk.on { self.jot_type(e); }
         if e.v() == Done || matches!(e.v(), M(p, 0) | L(p, 0) if p == d.p) { let x = &mut self.b.locals[l as usize]; x.ty = e.ty(); x.flags |= MEM; }
         let end = self.p;
         if simple && self.sh(e.ty()) == t::NEVER {
@@ -6299,12 +6403,14 @@ impl<'g> Fx<'g> {
             let (ty, p) = (self.given(e).ty(), self.imm(8));
             self.b.locals[l as usize].ty = t::NEVER;
             let n = self.bsym(q, nt >> 6);
+            self.bk.at = q;
             self.push_var(n, ty, L(p, 0));
             if DR { self.end_let(m, old); }
         } else if simple {
             if self.incl { self.note_value(e); }
             let (ty, v) = self.settle(e, l);
             let n = self.bsym(q, nt >> 6);
+            self.bk.at = q;
             self.push_var(n, ty, v);
             if DR { self.end_let_of(m, old, ty, v); self.declare(ty, v, true); }
         } else {
@@ -6320,7 +6426,7 @@ impl<'g> Fx<'g> {
             let k0 = self.pn.len();
             self.pattern(E::new(ty, v), 0, other);
             if self.p != pe { self.err("expected `=`"); }
-            if other != 0 { self.pn.truncate(k0); } else { self.irrefutable(ty, k0, pat, exh::LET); }
+            if other != 0 { if self.lnt.is_some() && self.pn.len() > k0 { self.note_arm(pat, pat, k0, false); self.note_arms(pat, ty, true); } self.pn.truncate(k0); } else { self.irrefutable(ty, k0, pat, exh::LET); }
             if other != 0 { let mark = self.bind_base; self.commit(b0); let sch = if DR { let s = self.due_now(); self.end_let(m, old); s } else { vec![] }; self.enter(b0); self.p = end; self.let_else(pat, other, mark, m, sch); return; }
             if DR { self.commit(b0); self.end_let(m, old); self.enter(b0); }
             self.p = end;
@@ -6347,6 +6453,7 @@ impl<'g> Fx<'g> {
         let ty = self.newvar(false);
         let l = self.newlocal(ty, 0); self.newlocal(t::USIZE, 0);
         let n = self.bsym(self.p - 1, n >> 6);
+        self.bk.at = self.p - 1;
         self.push_var(n, ty, Var(l)); self.fast = 0; self.late.push((self.vars.len() as u32 - 1, l));
         if dr { self.declare(ty, Var(l), false); }
         ty
@@ -6359,6 +6466,7 @@ impl<'g> Fx<'g> {
         let (nx, td) = (self.t() & 63, self.unalias(td));
         let x = match (nx == k::LC && dk(td) == d::TYPE && di(td) >= t::NPRIM as usize).then(|| self.g.tys[di(td)]) { Some(Tk::Struct(a)) => mkdef(d::CTOR, a), _ => vd };
         if dk(x) != d::CTOR || !matches!(nx, k::LP | k::LC) { fail(start, "a pattern of this kind needs an initialiser"); }
+        if self.bk.on { self.jot_def(start, x); }
         let (ty, fields, n, kind) = self.ctor(x, NONE);
         let gv = self.app_args(ty);
         let end = self.p + (self.t() >> 6);
@@ -6404,7 +6512,7 @@ impl<'g> Fx<'g> {
         }
         let on = self.label();
         if !self.dead { self.jmp(on); }
-        self.dead = true;
+        (self.dead, self.ghost) = (true, false);
         self.bind(other);
         self.not_variant(other);
         let sch = if self.dr { self.due_was(m, sch) } else { sch };
@@ -6418,7 +6526,7 @@ impl<'g> Fx<'g> {
         self.div = div;
         for (n, v) in names { self.scope[n as usize] = v; }
         if self.dr { self.due_again(sch); }
-        self.dead = true;
+        (self.dead, self.ghost) = (true, false);
         self.bind(on);
         self.want(k::SEMI, "`;`");
     }
@@ -6510,7 +6618,7 @@ impl<'g> Fx<'g> {
     pub fn resolve_aliases(&mut self) { for a in self.g.base.aliases as usize..self.g.aliases.len() { if self.g.aliases[a].state != 2 { self.reset(); (self.p, self.module) = (self.g.aliases[a].tok, self.g.aliases[a].module); self.alias_ty(a); } } }
     /// A type of which there can be values.
     #[inline]
-    pub fn ty(&mut self) -> Ty { let q = self.p; let t = self.ty_unsized(); if t >= t::STR && mods(t) == 0 && self.unsized_(t) && !self.granted(self.lang(La::TSIZED), t) { self.no_size(t, q) } if t >= t::STR && mods(t) == 0 && t & LOCAL == 0 && self.g.tail_unknown(t) && self.g.endless_tail(t) { fail(q, format!("recursive type `{}` has infinite size", self.tn(t))); } t }
+    pub fn ty(&mut self) -> Ty { let q = self.p; let t = self.ty_unsized(); if t >= t::STR && mods(t) == 0 && self.lacking(t) && !self.granted(self.lang(La::TSIZED), t) { self.no_size(t, q) } if t >= t::STR && mods(t) == 0 && t & LOCAL == 0 && self.g.tail_unknown(t) && self.g.endless_tail(t) { fail(q, format!("recursive type `{}` has infinite size", self.tn(t))); } t }
     /// In a signature: does a `where` there or of the impl say `args: tr`, though it is wrong?
     #[cold]
     fn granted(&mut self, tr: u32, args: Ty) -> bool {
@@ -6636,7 +6744,7 @@ impl<'g> Fx<'g> {
         (self.p, self.module, self.self_ty) = (fun.sig, fun.module, fun.self_ty);
         let tr = fun.of_trait().is_some();
         if fun.igt | fun.gt != 0 || tr { let (a, b) = self.generics(fun.igt, fun.gt, tr); (fun.nig, fun.np) = (a as u16, b as u16); }
-        if fun.igt | fun.gt | fun.tr != 0 { self.scope_item(fun.tr); (self.kb, self.pl, self.wh) = ((fun.b0, fun.nb as u32), fun.gt, fun.sig); }
+        if fun.igt | fun.gt | fun.tr != 0 { self.scope_item(fun.tr); (self.kb, self.pl, self.wh) = ((fun.b0, fun.nb as u32), fun.gt, fun.sig); } else { self.wh = fun.sig; }
         let end = self.p + (self.t() >> 6);
         self.p += 1;
         let base = out.len();
@@ -6743,6 +6851,7 @@ impl<'g> Fx<'g> {
         let generic = self.g.fns[f].np != 0;
         if generic { crate::glob::GENERIC.set(true); }
         self.retry(|s| if s.g.fns[f].opaques == 0 { s.func_(f) } else { s.uncover(f) });
+        if self.bk.on { self.check_body(f); }
         if generic { crate::glob::GENERIC.set(false); }
     }
     pub(super) fn func_(&mut self, f: usize) {
@@ -6758,7 +6867,7 @@ impl<'g> Fx<'g> {
     /// Where the result and the parameters of the body will be.
     #[inline(always)]
     pub(super) fn params(&mut self, ptys: &[Ty], fret: Ty, cabi: bool) -> Vec<V> {
-        if self.cls(fret) == Cls::Agg {
+        if self.cls(fret) == Cls::Agg || cabi && self.is_fat(fret) {
             let l = self.newlocal(t::USIZE, 0); self.b.sret = mk(LOC, l); self.rdst = Dst { p: self.b.sret, off: 0 };
             if cabi || self.regs(fret) { self.gret = self.b.sret; self.rdst = self.memlocal(fret); }
         }
@@ -6767,7 +6876,7 @@ impl<'g> Fx<'g> {
         pls.clear();
         for &ty in ptys {
             if self.unsz && self.unsized_(ty) { let v = self.unsized_param(ty); pls.push(v); continue; }
-            let v = match self.cls(ty) { Cls::Unit => Unit, Cls::Agg if cabi => { let d = self.memlocal(ty); self.b.params.push(ri(d.p) as u32); L(d.p, 0) } Cls::Scalar => { let l = self.newlocal(ty, 0); self.b.params.push(l); Var(l) } Cls::Fat => { let l = self.newlocal(t::USIZE, 0); self.newlocal(t::USIZE, 0); self.b.params.extend([l, l + 1]); Var(l) } Cls::Agg if self.regs(ty) => { let d = self.memlocal(ty); self.reg_param(ty, ri(d.p) as u32); L(d.p, 0) } Cls::Agg => { let l = self.newlocal(t::USIZE, OWNED); self.b.params.push(l); L(mk(LOC, l), 0) } };
+            let v = match self.cls(ty) { Cls::Unit => Unit, Cls::Agg | Cls::Fat if cabi => { let d = self.memlocal(ty); self.b.params.push(ri(d.p) as u32); L(d.p, 0) } Cls::Scalar => { let l = self.newlocal(ty, 0); self.b.params.push(l); Var(l) } Cls::Fat => { let l = self.newlocal(t::USIZE, 0); self.newlocal(t::USIZE, 0); self.b.params.extend([l, l + 1]); Var(l) } Cls::Agg if self.regs(ty) => { let d = self.memlocal(ty); self.reg_param(ty, ri(d.p) as u32); L(d.p, 0) } Cls::Agg => { let l = self.newlocal(t::USIZE, OWNED); self.b.params.push(l); L(mk(LOC, l), 0) } };
             pls.push(v);
         }
         pls
@@ -6788,12 +6897,12 @@ impl<'g> Fx<'g> {
             while self.t() == k::HASH { self.param_attrs(u32::MAX); }
             let ty = ptys[i as usize];
             let v = pls[i as usize];
-            if i == 0 && fun.has_self { while self.t() != kw(s::SELF) { self.p += 1; } let n = self.bsym(self.p, s::SELF); while self.t() != k::COMMA && self.t() != k::RP { self.p = match self.t() & 63 { k::LT | k::SHL => g.skip_angles(self.p), k::LP | k::LB | k::NTO => self.p + (self.t() >> 6) + 1, _ => self.p + 1 }; } self.push_var(n, ty, v); if self.dr { self.declare(ty, v, true); } self.eat(k::COMMA); continue; }
+            if i == 0 && fun.has_self { while self.t() != kw(s::SELF) { self.p += 1; } let n = self.bsym(self.p, s::SELF); self.bk.at = self.p; while self.t() != k::COMMA && self.t() != k::RP { self.p = match self.t() & 63 { k::LT | k::SHL => g.skip_angles(self.p), k::LP | k::LB | k::NTO => self.p + (self.t() >> 6) + 1, _ => self.p + 1 }; } self.push_var(n, ty, v); if self.dr { self.declare(ty, v, true); } self.eat(k::COMMA); continue; }
             let q = if self.t() == kw(s::MUT) { self.p + 1 } else { self.p };
             if self.dr { self.declare(ty, v, true); }
             let nt = g.tok(q);
             let anon = g.tok(q + 1) != k::COLON && fun.of_trait().is_some() && self.unnamed(fun.sig + (g.tok(fun.sig) >> 6));
-            if anon {} else if nt & 63 == k::IDENT && g.tok(q + 1) == k::COLON && self.binds(nt >> 6) { let n = self.bsym(q, nt >> 6); self.push_var(n, ty, v); self.p = q; } else { self.bind_base = self.undo.len(); let q = self.p; let (b0, k0) = (self.pends(), self.pn.len()); self.pat1(E::new(ty, v), 0, 0); self.irrefutable(ty, k0, q, exh::PARAM); self.matched(b0); if self.t() != k::COLON { self.err("expected `:`"); } self.p = q; }
+            if anon {} else if nt & 63 == k::IDENT && g.tok(q + 1) == k::COLON && self.binds(nt >> 6) { let n = self.bsym(q, nt >> 6); self.bk.at = q; self.push_var(n, ty, v); self.p = q; } else { self.bind_base = self.undo.len(); let q = self.p; let (b0, k0) = (self.pends(), self.pn.len()); self.pat1(E::new(ty, v), 0, 0); self.irrefutable(ty, k0, q, exh::PARAM); self.matched(b0); if self.t() != k::COLON { self.err("expected `:`"); } self.p = q; }
             if !anon { self.skip_to(k::COLON); }
             while self.p < fun.sig + (g.tok(fun.sig) >> 6) && self.t() != k::COMMA { if matches!(self.t() & 63, k::LP | k::LB) { self.p += self.t() >> 6; } if self.at_lt(0) { self.p = self.g.skip_angles(self.p); } else { self.p += 1; } }
             self.p += 1;
@@ -6809,12 +6918,14 @@ impl<'g> Fx<'g> {
     }
     fn func1(&mut self, f: usize) {
         self.reset();
-        self.late.clear(); self.fast = crate::load::X0;
+        if self.g.bck != 0 { self.bk.on = self.to_check(f); }
+        self.fast = crate::load::X0;
         let g = self.g;
+        if g.lint.on { self.begin_facts(f); }
         let fun = &g.fns[f];
         let mut fret = fun.ret;
         (self.inbody, self.holes, self.uns) = (true, true, fun.unsaf && !fun.feat);
-        self.gener = fun.np != 0;
+        (self.gener, self.ghost) = (fun.np != 0, false);
         self.cur = f as u32;
         if f < g.base.fns as usize || fun.konst && fun.np != 0 { self.drops_on(); }
         self.openp = if self.wide { self.relaxed_of(f) } else { 0 };
@@ -6831,7 +6942,8 @@ impl<'g> Fx<'g> {
         self.b.ret = fret; self.b.cabi = fun.cabi; self.b.track = fun.track; let core = g.in_lib(fun.module); self.ub = g.ub && !core; if core { use crate::pre::*; self.b.lib = g.libopt as u8 * OPT | if self.unmarked(fun.sig) { NOCHK } else { DEPENDS }; } else if fun.module < *g.root { self.b.lib = self.checks(fun); } if fun.track && self.g.loud && !self.g.rt { self.b.def = self.g.srcpos(self.g.fn_start(fun.sig)); }
         self.unw = self.bdr && (g.unwind || g.unwinds && g.in_lib(fun.module));
         if g.unwinds && fun.cabi && !fun.derived() { self.b.stop = if f as u32 == g.lang[La::UNWDROP as usize] { crate::unwind::kind::DROP } else if !g.lets_out(fun.sig) && (!g.in_core(fun.module) || fun.module == g.fns[g.lang[La::UNWPERS as usize] as usize].module) { crate::unwind::kind::ABORT } else { 0 }; }
-        if fun.nb != 0 && !fun.derived() && self.vain(fun) { self.b.ret = t::UNIT; self.p = fun.body; self.raw(op::TRAP, 0, 0, 0, 0); self.dead = true; return self.finish(); }
+        // It is read if it says what an opaque type is.
+        if fun.nb != 0 && fun.opaques == 0 && !fun.derived() && self.vain(fun) { self.b.ret = t::UNIT; self.p = fun.body; self.raw(op::TRAP, 0, 0, 0, 0); self.dead = true; return self.finish(); }
         let pls = self.params(ptys, fret, fun.cabi);
         if self.thunk { return self.pass_on(f, ptys, pls); }
         if fun.derived() { let l: Vec<Ty> = ptys.to_vec(); if fun.import == 2 { self.ctor_body(fun.igt, fret, &l, &pls); } else if fun.import == 3 { let l: Vec<E> = l.iter().zip(&pls).map(|(t, v)| E::new(*t, *v)).collect(); if *g.testing { self.tests(&l); } else if *g.procmac { self.macros(&l); } else { self.start(&l); } } else if fun.import == 4 { self.galloc_body(fun.igt, &l, &pls); } else if fun.import == 5 { self.ret_(Self::unit()); } else if fun.import >= 6 && fun.sig == fun.body { self.galloc_real(fun.import - 6, &l, &pls); } else { self.derived(f, &l, &pls); } self.pls = pls; return self.finish(); }
@@ -6943,10 +7055,13 @@ impl<'g> Fx<'g> {
         if self.dr { self.elab(); }
         if !self.later.is_empty() { self.check_later(); }
         if !self.trans.is_empty() { self.check_trans(); }
+        if !self.simds.is_empty() { self.check_simds(); }
         if !self.pclos.is_empty() { self.finish_closures(); }
         if !self.iconsts.is_empty() { self.finish_consts(); }
         if self.hides { self.settled_hid(); }
         self.b.late = self.opqs;
+        if !self.sures.is_empty() { self.doubts(); }
+        if self.lnt.is_some() { if self.g.lint.wants(crate::lint::l::unreachable_patterns) { self.unreached_patterns(); } self.end_facts(); }
         if !self.b.arrs.is_empty() { crate::arrays::arrays(self.g, &mut self.b); }
     }
     #[cold]
@@ -6965,7 +7080,7 @@ impl<'g> Fx<'g> {
                 let f = &self.g.fns[c.0 as usize];
                 let skip = (f.of_trait().is_some() && !f.sized) as u32;
                 if skip != 0 && c.0 >= NBF && f.has_self && self.g.has_dyn() && self.g.tylist[f.params as usize] == t::PARAM0 && self.g.no_size(self.b.gargs[c.1 as usize]) { fail(self.p.saturating_sub(1), format!("cannot move a value of type `{}`", self.g.tyname(self.b.gargs[c.1 as usize]))); }
-                for i in c.1 + skip..c.1 + c.2 { let r = self.b.gargs[i as usize]; if r.wrapping_sub(t::PARAM0) < 64 || self.g.open_proj(r) { self.passes(r, c.0, i - c.1, &mut own); } if self.g.no_size(r) && (i - c.1 > 63 || self.relaxed_of(c.0 as usize) >> (i - c.1) & 1 == 0) { fail(self.p.saturating_sub(1), format!("the size of `{}` is not known, as a type argument must be", self.g.tyname(r))); } }
+                for i in c.1 + skip..c.1 + c.2 { let r = self.b.gargs[i as usize]; if r.wrapping_sub(t::PARAM0) < 64 || self.g.open_proj(r) { self.passes(r, c.0, i - c.1, &mut own); } if self.g.lacking(r) && (i - c.1 > 63 || self.relaxed_of(c.0 as usize) >> (i - c.1) & 1 == 0 || !self.g.no_size(r) && c.0 >= NBF && !self.g.any_pointee(f)) { fail(self.p.saturating_sub(1), format!("the size of `{}` is not known, as a type argument must be", self.g.tyname(r))); } }
             }
     }
 }

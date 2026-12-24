@@ -1,0 +1,1 @@
+#![feature(type_alias_impl_trait, impl_trait_in_assoc_type)] type A<T> = impl Sized; #[define_opaque(A)] fn f<T>(x: T) -> A<T> { x } struct L; impl<T> PartialEq<L> for A<T> { fn eq(&self, _: &L) -> bool { true } } fn main() { f(1); }

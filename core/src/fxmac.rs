@@ -10,7 +10,7 @@ impl<'g> Fx<'g> {
 
     /// The symbol to bind for the identifier `sym` at `q`.
     #[inline(always)]
-    pub(super) fn bsym(&mut self, q: u32, sym: u32) -> u32 { if q < crate::load::X0 { sym } else { self.own_sym(q) } }
+    pub(super) fn bsym(&mut self, q: u32, sym: u32) -> u32 { if let Some(l) = &mut self.lnt { l.name(q); } if q < crate::load::X0 { sym } else { self.own_sym(q) } }
     #[inline(never)]
     fn own_sym(&mut self, q: u32) -> u32 {
         let (sym, w) = (self.g.tok(q) >> 6, self.g.ctx(q));
@@ -68,10 +68,12 @@ impl<'g> Fx<'g> {
     // ------------------------------------------------------------ calls
     /// Expands the call at the cursor: start and end of the expansion, position after the call.
     pub(super) fn expand(&mut self) -> (u32, u32, u32) {
-        if !self.early.is_empty() { if let Some(i) = self.early.iter().rposition(|x| x.0 == self.p) { return self.early.swap_remove(i).1; } }
+        if !self.early.is_empty() { if let Some(i) = self.early.iter().rposition(|x| x.0 == self.p) { let r = self.early.swap_remove(i).1; if self.bk.on { self.jot(jot::MACRO, self.p, r.0, r.1); } return r; } }
         self.x.module = self.module;
         self.x.live = self.scope[*self.g.nsym];
-        self.x.call(self.p)
+        let r = self.x.call(self.p);
+        if self.bk.on { self.jot(jot::MACRO, self.p, r.0, r.1); }
+        r
     }
     /// Is only a `;` left up to `end`, written in a macro of another crate?
     #[cold]

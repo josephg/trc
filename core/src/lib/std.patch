@@ -85,8 +85,6 @@ rust 1.100.1 20ddd01716a87c0fcf06ae4752d85a4abc15bcdf 55855a13386de816
 74-75
 = portable-simd/crates/std_float/src/lib.rs
 163-168
-= proc_macro/src/lib.rs
-1779 0 25 
 = proc_macro/src/quote.rs
 58 4 0 pub 
 = test/src/lib.rs
@@ -104,6 +102,8 @@ rust 1.100.1 20ddd01716a87c0fcf06ae4752d85a4abc15bcdf 55855a13386de816
 +}
 +static DERUST: Mutex<Vec<TestDescAndFn>> = Mutex::new(Vec::new());
 +pub fn derust_run() -> ExitCode { let l = std::mem::take(&mut *DERUST.lock().unwrap()); test_main_env_args(&l.iter().collect::<Vec<_>>()) }
+= std/src/alloc.rs
+438 0 0 #[rustc_std_internal_symbol] unsafe fn __rg_oom(size: usize, align: usize) -> ! { rust_oom(unsafe { Layout::from_size_align_unchecked(size, align) }) }
 = std/src/lib.rs
 801-801
 806-806
