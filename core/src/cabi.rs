@@ -86,7 +86,7 @@ pub fn classify_v(g: &G, params: &[Ty], ret: Ty, fixed: u32) -> CSig {
         let n = if b == By::Bytes { size.div_ceil(8) - v } else { (v == 0) as u32 };
         // x86-64: what is larger is itself among the stack arguments.
         let copy = arch == Arch::X64 && b == By::Ref;
-        if arch == Arch::Wasm32 && lay.size == 16 && lay.lg == 4 && { let (mut n, mut w) = (0, true); leaves(g, *t, 0, &mut |_, k| { n += 1; w &= k == HALF; }); n == 2 && w } { reg += 2; return Pass { reg: reg - 2, vreg: 0, sse: 0, off: 0, by: By::Two, lay }; }
+        if arch == Arch::Wasm32 && lay.size == 16 && { let (mut n, mut w) = (0, true); leaves(g, *t, 0, &mut |_, k| { n += 1; w &= k == HALF; }); n == 2 && w } { reg += 2; return Pass { reg: reg - 2, vreg: 0, sse: 0, off: 0, by: By::Two, lay }; }
         if copy { b = By::Bytes; } else if n <= nreg - reg && v <= 8 - vreg { reg += n; vreg += v; return Pass { reg: reg - n, vreg: vreg - v, sse, off: 0, by: b, lay: Layout { size, ..lay } }; }
         // arm64: nothing goes to a register of the same sort after the first that did not fit. Apple packs scalars and floats, these also in structs with another alignment.
         if arch == Arch::Arm64 { if v != 0 { vreg = 8; } else { reg = nreg; } }
