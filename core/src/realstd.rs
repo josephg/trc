@@ -96,12 +96,17 @@ const CORE_CFGS: &str = "target_c_char=\"i8\" target_c_short=\"i16\" target_c_in
 /// `library/` and what the patch says, by the files below it: while a crate of these is compiled (`--rust-src` with `--library`).
 /// The text too, if it is that in the compiler.
 static OVER: OnceLock<(PathBuf, HashMap<&'static str, Vec<&'static str>>, Option<HashMap<&'static str, &'static [u8]>>)> = OnceLock::new();
+/// The text of the crate that is compiled, if it is one of ours. It has a place among the others, `library/derust/NAME.rs`, that is the same for all images: that is a part of what the crate is (`crate_id`).
+static OURS: OnceLock<(String, &'static [u8])> = OnceLock::new();
+fn place_of_ours(krate: &str) -> String { format!("derust/{krate}.rs") }
 /// `krate`: the one that is compiled.
 pub fn overlay(src: &str, target: &Target, krate: &str) {
     let (mut m, mut on, mut file): (HashMap<&str, Vec<&str>>, _, _) = (HashMap::new(), true, "");
     for l in PATCH.lines().skip(1) {
         if let Some(t) = l.strip_prefix("? ") { on = t.split(' ').any(|t| t == target.name); } else if let Some(f) = l.strip_prefix("= ") { file = f; } else if on { m.entry(file).or_default().push(l); }
     }
+    let ours = match krate { crate::wasmlink::CRATE => Some(crate::wasmlink::library(target)), "derust_macros" => Some(MACROS.into()), _ => None };
+    if let Some(t) = ours { let _ = OURS.set((place_of_ours(krate), t.leak().as_bytes())); }
     let _ = OVER.set((clean(&Path::new(src).join("library")), m, (Path::new(src) == own()).then(|| stdpack::files(krate).unwrap_or_default())));
 }
 /// Without `.` and `..`, as far as names tell.
@@ -117,6 +122,7 @@ pub fn patched(p: &str) -> Option<std::io::Result<&'static [u8]>> {
     let (dir, m, texts) = OVER.get()?;
     let p = clean(Path::new(p));
     let name = p.strip_prefix(dir).ok()?.to_str()?;
+    if let Some(o) = OURS.get().filter(|o| o.0 == name) { return Some(Ok(o.1)); }
     let l = m.get(name);
     if let Some(m) = texts { let Some(&t) = m.get(name) else { return Some(Err(std::io::ErrorKind::NotFound.into())) }; if l.is_none() { return Some(Ok(t)); } }
     let l = l?;
@@ -273,15 +279,13 @@ fn one(exe: &Path, target: &'static Target, src: &Path, bare: bool, (name, editi
     if bare { c.arg("--no-checks"); }
     if src != own() { c.arg("--remap-path-prefix").arg(format!("{}={}/library", lib.display(), own().display())); }
     if let Some(p) = on { c.args(["--image", p]); }
-    let own = at.is_empty().then(|| to.with_extension(format!("{}-1", std::process::id())));
-    let r = match &own { Some(p) => { std::fs::write(p, if name == crate::wasmlink::CRATE { crate::wasmlink::library(target).into() } else { std::borrow::Cow::from(MACROS) }.as_bytes()).map_err(|e| format!("cannot write to `{}`: {e}", p.display()))?; p.clone() } None => root(&lib, at, name).ok_or_else(|| format!("no `{at}` in `{}`", lib.display()))? };
+    let r = if at.is_empty() { lib.join(place_of_ours(name)) } else { root(&lib, at, name).ok_or_else(|| format!("no `{at}` in `{}`", lib.display()))? };
     c.args(args).arg(r).arg("-o").arg(to).env("STD_ENV_ARCH", target.name.split('-').next().unwrap());
     if std::env::var_os("PRE").is_some() { c.arg("--time"); }
     let o = c.output();
-    if let Some(p) = own { let _ = std::fs::remove_file(p); }
     let o = o.map_err(|e| format!("cannot run `{}`: {e}", exe.display()))?;
     if std::env::var_os("PRE").is_some() { eprint!("{name}: {}", String::from_utf8_lossy(&o.stderr)); }
-    if let (true, Some(p)) = (o.status.success(), std::env::var_os("STD_FILES")) { note(p, name, to); }
+    if let (true, Some(p)) = (o.status.success() && !at.is_empty(), std::env::var_os("STD_FILES")) { note(p, name, to); }
     if !o.status.success() { let said = String::from_utf8_lossy(&o.stderr).lines().take(8).collect::<Vec<_>>().join("\n");
         // Killed, by a limit of memory for instance.
         return Err(format!("the real {name} does not compile\n{}", if said.is_empty() { o.status.to_string() } else { said })); }

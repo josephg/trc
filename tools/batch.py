@@ -28,7 +28,7 @@ HOST = os.environ.get("DERUST_HOST", "leaf")
 REMOTE_ROOT = "src/derust"
 SOURCE_DIRS = ["core", "tests", "tools", "docs", "bench"]
 MAX_NEW_FILES = 300
-COUNTS_LINE = re.compile(r"^need rejects .*$", re.M)
+COUNTS_LINE = re.compile(r"^COUNTS = .*$", re.M)
 CONFLICT_MARK = re.compile(r"^(<<<<<<<|>>>>>>>) ", re.M)
 
 # Runs on HOST. $1 is the directory of the batch below the root.
@@ -253,16 +253,16 @@ def refuse_strange_files(tree):
 
 
 def settle_test_counts(tree):
-    """The line with the numbers of tests in check.sh is computed anew, so a conflict there means nothing."""
-    path = os.path.join(tree, "tools/check.sh")
+    """The line with the numbers of tests in check.py is computed anew, so a conflict there means nothing."""
+    path = os.path.join(tree, "tools/check.py")
     with open(path) as f:
         text = f.read()
-    conflict = r"<<<<<<< [^\n]*\n(need rejects [^\n]*\n)=======\nneed rejects [^\n]*\n>>>>>>> [^\n]*\n"
+    conflict = r"<<<<<<< [^\n]*\n(COUNTS = [^\n]*\n)=======\nCOUNTS = [^\n]*\n>>>>>>> [^\n]*\n"
     settled = re.sub(conflict, r"\1", text)
     if settled != text and not CONFLICT_MARK.search(settled):
         with open(path, "w") as f:
             f.write(settled)
-        git("add", "tools/check.sh", cwd=tree)
+        git("add", "tools/check.py", cwd=tree)
 
 
 def show_conflicts(tree):
@@ -273,20 +273,13 @@ def show_conflicts(tree):
 
 
 def set_test_counts(tree):
-    """check.sh fails if a list of tests gets shorter than the number that is written there."""
-    path = os.path.join(tree, "tools/check.sh")
+    """check.py fails if a list of tests gets shorter than the number that is written there."""
+    counts = run("python3", "tools/check.py", "--counts", cwd=tree)
+    path = os.path.join(tree, "tools/check.py")
     with open(path) as f:
         text = f.read()
-    start = text.index("all=(")
-    end = text.index("\n", text.index("\nbig=("))
-    lists = text[start:end]
-    script = f"host=aarch64-apple-darwin\n{lists}\necho ${{#bad[@]}} ${{#here[@]}} ${{#wasm[@]}} ${{#cuts[@]}}"
-    counts = run("bash", "-c", script, cwd=tree).split()
-    line = COUNTS_LINE.search(text)[0]
-    for name, count in zip(["rejects", "tests", "wasm", "cuts"], counts):
-        line = re.sub(rf"need {name} \d+", f"need {name} {count}", line)
     with open(path, "w") as f:
-        f.write(COUNTS_LINE.sub(lambda _: line, text))
+        f.write(COUNTS_LINE.sub(f"COUNTS = {counts}", text))
 
 
 # ---- try and check ----
