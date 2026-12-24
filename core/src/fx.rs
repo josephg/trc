@@ -310,7 +310,7 @@ pub struct Fx<'g> {
     targs: Vec<Ty>, // set by `path` and `postfix`: turbofish arguments of the last segment
     rdst: Dst, // where an in-memory return value goes
     gret: Ref, // saved sret pointer if the return type is a bare parameter
-    casts: Vec<(Ty, u32)>, castv: Vec<(Ty, Ty)>, // see `late_cast`: variables and where they are; what they turned out to be
+    casts: Vec<(Ty, u32)>, castv: Vec<(u32, Ty)>, // see `late_cast`: variables and where they are; what they turned out to be there
     asked: std::cell::RefCell<Vec<(u32, bool)>>, // type variables whose pointers were taken as thin, or as fat if they are in `fatv`; or (true) see `late_move`
     pub(super) rems: (Vec<(u32, Ty)>, bool), // the `%` of floats whose type an earlier reading only found out later; was one found in this?
     movev: Vec<u32>, // types with variables, by number, that an earlier reading of this body found not to be `Copy`
@@ -845,7 +845,7 @@ impl<'g> Fx<'g> {
         for (v, tk) in std::mem::take(&mut self.casts) {
             let to = self.norm(v, false);
             if to & LOCAL != 0 { fail(tk, "type annotations needed"); }
-            self.castv.push((v, to));
+            self.castv.push((tk, to));
             again = true;
         }
         for (v, moves) in std::mem::take(self.asked.get_mut()) {
@@ -1345,7 +1345,7 @@ impl<'g> Fx<'g> {
         if let Some(t) = key.as_ref().and_then(|k| self.projs.get(&k.0)) { return Some(t.0); }
         self.projd += 1;
         let p = self.select(tr, ta, self.projd);
-        let mut key = if matches!(p, Pick::No) { None } else { key };
+        let key = if matches!(p, Pick::No) { None } else { key };
         let loose = self.loose.0;
         let r = match p {
             Pick::Builtin if it == OUTPUT => { let (f, l) = self.pair(a); let (_, p, r) = self.callable(f).unwrap(); if !self.spec { self.unify(p, l); } Some(r) }
@@ -1386,15 +1386,15 @@ impl<'g> Fx<'g> {
                 let settle = |f: &mut Self| for b in g.bounds.slice(im.b0 as usize, im.nb as usize) { if b.tr & BIND != 0 { let a = f.inst(b.args, gv); f.oblige(b.tr, a, tk); } };
                 let first = !self.spec && g.hasj(v - 1) && (gv..gv + im.np).any(|i| { let t = self.ltl[i as usize]; self.norm(t, false) & LOCAL != 0 });
                 if first { settle(self); }
-                let t = self.inst(v - 1, gw);
+                let mut t = self.inst(v - 1, gw);
+                if !first && self.norm(t, false) & LOCAL != 0 { if !self.spec { settle(self); } else if self.is_var(t) { t = self.said_of(&im, gv, t, tk).unwrap_or(t); } }
                 // Only a bound could settle it, and nobody has asked for that yet.
-                if self.spec && key.is_some() && (gv..gv + im.np).any(|i| { let t = self.ltl[i as usize]; self.is_var(t) && !self.occurs(self.sh(t), ta) }) { key = None; self.loose.0 += 1; }
-                if !first && self.norm(t, false) & LOCAL != 0 { if !self.spec { settle(self); } else if self.is_var(t) { if let Some(x) = self.said_of(&im, gv, t, tk) { self.projd -= 1; return Some(x); } } }
+                if self.spec && key.is_some() && (gv..gv + im.np).any(|i| { let v = self.ltl[i as usize]; self.is_var(v) && self.occurs(self.sh(v), t) && !self.occurs(self.sh(v), ta) }) { self.loose.0 += 1; }
                 Some(self.norm(t, false))
             }
         };
         self.projd -= 1;
-        if let (Some(k), Some(t)) = (key, r) { let t = self.norm(t, false); let (k, mut top) = k; let had = top & PARAMS; if self.spell(t, &mut vec![], &mut top) && top & PARAMS == had { (self.projt, self.projp) = (self.projt.max(top & !PARAMS), self.projp || top & PARAMS != 0); self.used = true; if self.loose.0 != loose { self.loose.1.push(k.clone()); } self.projs.insert(k, (t, top)); } }
+        if let (Some(k), Some(t)) = (key, r) { let t = self.norm(t, false); let (k, mut top) = k; let had = top & PARAMS; if self.spell(t, &mut vec![], &mut top) && top & PARAMS == had { (self.projt, self.projp) = (self.projt.max(top & !PARAMS), self.projp || top & PARAMS != 0); self.used = true; if self.spec && self.loose.0 != loose { self.loose.1.push(k.clone()); } self.projs.insert(k, (t, top)); } }
         r
     }
     /// Spells type `t` out. A variable is there until it is solved. `top`: how many local types it needs; `PARAMS`: it has a parameter.
@@ -2162,6 +2162,8 @@ impl<'g> Fx<'g> {
         self.poll(true);
         if !self.opens.is_empty() { self.settle_opens(); }
         if !self.anys.is_empty() { self.settle_anys(); }
+        // The body is read again, and then more is known.
+        if !self.casts.is_empty() { self.pending.clear(); self.opens.clear(); return; }
         if let Some(o) = self.pending.first() { fail(o.tk, "type annotations needed"); }
         if let Some(o) = self.opens.first() { fail(o.2, "type annotations needed"); }
     }
@@ -3435,9 +3437,9 @@ impl<'g> Fx<'g> {
     /// `e as _`, where only what comes later says what is wanted: a fn pointer, or a `Box<dyn Trait>`. The first reading of the body finds that out, see `late_fat`.
     #[cold]
     fn late_cast(&mut self, e: E, ty: Ty) -> E {
-        let v = self.sh(ty);
-        if let Some(x) = self.castv.iter().find(|x| x.0 == v) { let to = x.1; self.unify(ty, to); return self.cast(e, ty); }
-        self.casts.push((v, self.p - 1));
+        let at = self.p - 1;
+        if let Some(x) = self.castv.iter().find(|x| x.0 == at) { let to = x.1; self.unify(ty, to); return self.cast(e, ty); }
+        self.casts.push((self.sh(ty), at));
         let x = self.poison(ty);
         E::new(ty, x)
     }

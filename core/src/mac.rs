@@ -581,7 +581,7 @@ impl Skim<'_> {
                 // A const, static, type, use or struct ends with `;`, the others (and structs too) with a block.
                 let semi = matches!(t >> 6, s::USE | s::STATIC | s::TYPE) || t == kw(s::CONST) && !matches!(u, x if x == kw(s::FN) || x == kw(s::UNSAFE) || x == kw(s::EXTERN) || x == kw(s::TRAIT) || x == kw(s::IMPL) || x == tok(k::IDENT, s::AUTO));
                 loop {
-                    match self.t(q) & 63 { k::SEMI => return Some(q + 1), k::LC if !semi && d <= 0 => return Some(self.group(q)), k::LT => { d += 1; q += 1 } k::SHL => { d += 2; q += 1 } k::GT => { d -= 1; q += 1 } k::GE if d > 0 => { d -= 1; q += 1 } k::SHREQ if d > 0 => { d -= 2; q += 1 } k::SHR => { d -= 2; q += 1 } k::LP | k::LB | k::LC | k::NTO => q = self.group(q), k::EOF | k::RP | k::RB | k::RC => fail(q, "unexpected end of an item"), _ => q += 1 }
+                    match self.t(q) & 63 { k::SEMI => return Some(q + 1), k::LC if !semi && d <= 0 => return Some(self.group(q)), k::NTO if !semi && d <= 0 && self.nt(q) == fr::BLOCK => return Some(self.group(q)), k::LT => { d += 1; q += 1 } k::SHL => { d += 2; q += 1 } k::GT => { d -= 1; q += 1 } k::GE if d > 0 => { d -= 1; q += 1 } k::SHREQ if d > 0 => { d -= 2; q += 1 } k::SHR => { d -= 2; q += 1 } k::LP | k::LB | k::LC | k::NTO => q = self.group(q), k::EOF | k::RP | k::RB | k::RC => fail(q, "unexpected end of an item"), _ => q += 1 }
                 }
             }
             _ => None,

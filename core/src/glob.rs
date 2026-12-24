@@ -1582,6 +1582,9 @@ impl G {
     fn type_by_impl(&self, it: u32, a: Ty, env: &[Bound]) -> Option<Ty> {
         let tr = self.atys[it as usize].tr;
         if a & LOCAL != 0 || self.own_split(it, a).1 != t::UNIT { return None; }
+        // `<M::Data as Yokeable>::Output`
+        let within = if let (0, Tk::Proj(it, a)) = (mods(a), self.tys[(a & BASE) as usize]) { self.type_by_impl(it, a, env) } else { None };
+        let a = within.unwrap_or(a);
         let mut r = Sel { tr, args: a, im: 0, iargs: 0 };
         for h in [self.head(self.trargs(tr, &a)[0]), ANY] {
             let mut l = self.impls_for(tr, h, || Some(self.second(tr, a)));
@@ -1589,7 +1592,10 @@ impl G {
                 let mut b = vec![NONE; im.np as usize];
                 if c == r.im || !self.matr(im.args, a, &mut b, im.rlx) { continue; }
                 let l = self.bounds.slice(im.b0 as usize, im.nb as usize);
-                if r.im != 0 || im.par != 0 || !self.bind_rest(l, &mut b, env) || !l.iter().all(|x| self.follows(x.tr, self.subst(x.args, &b), env, 1)) { return None; }
+                if im.par != 0 { return None; }
+                // Of impls only one holds for a type.
+                if !self.bind_rest(l, &mut b, env) || !l.iter().all(|x| self.follows(x.tr, self.subst(x.args, &b), env, 1)) { continue; }
+                if r.im != 0 { return None; }
                 (r.im, r.iargs) = (c, self.intern_tuple(&b));
             }
         }
@@ -1653,6 +1659,17 @@ impl G {
         }
         t
     }
+    /// Do the bounds of associated type `it` of `whole` in its trait, or what these are bounds on in turn, say `args: tr`?
+    #[cold]
+    fn item_says(&self, it: u32, whole: Ty, tr: u32, args: Ty) -> bool {
+        let x = &self.atys[it as usize];
+        let (a, own) = self.own_split(it, whole);
+        let mut l = self.trargs(x.tr, &a).to_vec();
+        if own != t::UNIT { l.extend(self.tuple_of(own)); }
+        let mut said = self.bounds.slice(x.b0 as usize, x.nb as usize).iter().filter(|b| b.tr & BIND == 0).map(|b| Bound { tr: b.tr, args: self.subst(b.args, &l) }).collect();
+        self.supers(&mut said);
+        said.contains(&Bound { tr, args })
+    }
     /// Does `args: tr` follow from `env`, also with parameters in the types? Says no when that takes inference.
     pub fn follows(&self, tr: u32, args: Ty, env: &[Bound], depth: u32) -> bool {
         let args = if self.hasj(args) { self.told(args, env) } else { args };
@@ -1661,7 +1678,7 @@ impl G {
         if tr & BIND != 0 { let (a, t) = self.pair(args); return t & LOCAL == 0 && self.output_of(tr & !BIND, a, env) == Some(t); }
         if depth > 32 || tr > CLONE && tr <= FN { return false; }
         if self.is_auto(tr) { let n = LEFT.with_borrow(|l| l.len()); return self.auto(tr, args, env, &|_| None, &mut vec![]) == 2 && n == LEFT.with_borrow(|l| l.len()); }
-        if let (0, Tk::Proj(it, whole)) = (mods(args), self.tys[(args & BASE) as usize]) { if let Some(t) = self.type_by_impl(it, whole, env) { return self.follows(tr, t, env, depth + 1); } }
+        if let (0, Tk::Proj(it, whole)) = (mods(args), self.tys[(args & BASE) as usize]) { if self.item_says(it, whole, tr, args) { return true; } if let Some(t) = self.type_by_impl(it, whole, env) { return self.follows(tr, t, env, depth + 1); } }
         if tr <= CLONE && !self.by_hand(tr, args) {
             let all = |a: u32, n: u32| self.tylist.slice(a as usize, n as usize).iter().all(|x| self.follows(tr, *x, env, depth + 1));
             if mods(args) != 0 { return self.deref(args).0 != MUTREF; }
@@ -1753,11 +1770,7 @@ impl G {
             Tk::Proj(it, a) if self.opaque(it) => if shown() { self.auto(tr, self.reveal(it, a), env, caps, seen) } else { GRANTED.set(true); 2 },
             // What its trait says of it, or else what it is by an impl.
             Tk::Proj(it, whole) => {
-                let x = &self.atys[it as usize];
-                let (a, own) = self.own_split(it, whole);
-                let mut l = self.trargs(x.tr, &a).to_vec();
-                if own != t::UNIT { l.extend(self.tuple_of(own)); }
-                if self.bounds.slice(x.b0 as usize, x.nb as usize).iter().any(|b| b.tr == tr && self.subst(b.args, &l) == t) { return 2; }
+                if self.item_says(it, whole, tr, t) { return 2; }
                 self.type_by_impl(it, whole, env).map_or(0, |t| self.auto(tr, t, env, caps, seen))
             }
             Tk::Ptr(_) | Tk::Param(_) => 0,

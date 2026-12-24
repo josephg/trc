@@ -577,7 +577,15 @@ impl<'g> Collect<'g> {
     #[cold]
     fn symbol(&mut self, p: u32, end: u32, f: Def, ext: bool) {
         let (f, st) = (di(f) as u32, dk(f) == d::CONST);
-        let Some(n) = attr::symbol(self.g, p, end, ext) else { return };
+        let (g, m, scope, until) = (self.g, self.m, self.sc.head, self.order);
+        let x = &mut self.x;
+        let n = attr::symbol(g, p, end, ext, &mut |q| {
+            let (x, mut b) = (x.as_mut()?, vec![]);
+            (x.module, x.scope, x.until) = (m, Some(scope), until);
+            x.piece(q, true, &mut b);
+            Some(g.new_text(format!("{:?}", String::from_utf8_lossy(&b)).as_bytes()))
+        });
+        let Some(n) = n else { return };
         if st { self.o.exports.push((f | attr::OWN, n)); } else if self.o.fns[f as usize].gt == 0 { self.o.exports.push((f, n)); }
     }
     /// Static `c`, with the attributes at `p..end`, is the global allocator, or in a section that may matter.

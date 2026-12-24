@@ -159,7 +159,7 @@ pub fn plain(g: &G, p: u32, end: u32, n: &str, r: &mut u32) {
         // Without `--test` these fns do not exist.
         "test" | "bench" | "test_case" => *r |= OFF,
         "no_mangle" | "export_name" | "link_section" if !lib && g.edition_of(p) >= "2024" && !(g.tok(p - 1) & 63 == k::LP && g.tok(p - 2) == kw(s::UNSAFE)) => fail(p, "unsafe attribute used without unsafe"),
-        "no_mangle" | "export_name" | "link_name" => { if n != "no_mangle" && str_bytes(g.lit(value(g, p, end)), 0).contains(&0) { fail(p, format!("`{n}` may not contain null characters")); } *r |= SYMBOL; }
+        "no_mangle" | "export_name" | "link_name" => { if n != "no_mangle" && called(g, p, end).is_none() && str_bytes(g.lit(value(g, p, end)), 0).contains(&0) { fail(p, format!("`{n}` may not contain null characters")); } *r |= SYMBOL; }
         "rustc_intrinsic" => *r |= INTR,
         // The checks of `assert_unsafe_precondition!`: taken in they would leave no room for what they guard.
         "rustc_no_mir_inline" => { g.needs(p, crate::mac::RUSTC); if *r & HELPER == 0 { *r |= NEVER; } }
@@ -644,6 +644,13 @@ fn joined(g: &G, q: u32) -> Option<u32> {
     }
     Some(g.new_text(format!("{:?}", String::from_utf8_lossy(&b)).as_bytes()))
 }
+/// The macro called in `export_name = prefix!()` at `p`, if that takes more than `value`.
+#[cold]
+fn called(g: &G, p: u32, end: u32) -> Option<u32> {
+    let mut q = p + 2;
+    while g.tok(q) & 63 == k::NTO { q += 1; }
+    (g.tok(p + 1) == k::EQ && q + 1 < end && g.tok(q) & 63 == k::MACID && (g.name(g.tok(q) >> 6) != "concat" || joined(g, q + 1).is_none())).then_some(q)
+}
 fn value(g: &G, p: u32, end: u32) -> u32 {
     let mut q = p + 2;
     while g.tok(q) & 63 == k::NTO { q += 1; }
@@ -681,10 +688,11 @@ pub fn each(g: &G, mut p: u32, end: u32, f: &mut dyn FnMut(u32, u32)) {
     while p < end && g.tok(p) == k::HASH { let e = p + 1 + (g.tok(p + 1) >> 6); one(g, p + 2, e, f); p = e + 1; }
 }
 /// The name for the linker that the attributes at `p..end` of an item give, if they do: `NONE` for its own name, or the symbol of a literal.
-/// `ext`: does the item stand for one from outside?
+/// `ext`: does the item stand for one from outside? `of`: what the macro called at a position gives.
 #[cold]
-pub fn symbol(g: &G, p: u32, end: u32, ext: bool) -> Option<u32> {
+pub fn symbol(g: &G, p: u32, end: u32, ext: bool, of: &mut dyn FnMut(u32) -> Option<u32>) -> Option<u32> {
     let mut r = None;
+    let mut value = |g: &G, p, end| called(g, p, end).and_then(&mut *of).unwrap_or_else(|| value(g, p, end));
     each(g, p, end, &mut |p, end| match g.name(g.tok(p) >> 6) { "no_mangle" | "rustc_std_internal_symbol" if !ext && r.is_none() => r = Some(NONE), "panic_handler" if !ext => r = Some(HANDLER), "export_name" if !ext => r = Some(value(g, p, end)), "link_name" if ext => r = Some(value(g, p, end)), _ => {} });
     r
 }

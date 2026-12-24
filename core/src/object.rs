@@ -709,6 +709,7 @@ impl Fx<'_> {
         while let Some(t) = self.within_ptr(*l.last().unwrap()) { l.push(t); }
         for &x in &l {
             if self.is_var(x) { continue; }
+            if self.dynamic(x) { self.know_dyn(x); }
             let mut hit = None;
             if own {
                 let o = if mods(x) != 0 { NONE } else if let Some(a) = self.adt_of(x) { g.adts[a as usize].ty } else if self.on() { self.own_prim(x, name) } else { NONE };
