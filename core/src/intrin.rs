@@ -78,6 +78,7 @@ impl Fx<'_> {
         if fun.intr > intr::TRANSMUTE && fun.module == *self.g.intrm && !self.g.in_lib(self.module) && self.module >= *self.g.root && !matches!(self.g.name(fun.name), "copy" | "copy_nonoverlapping" | "write_bytes") && !self.g.feature("core_intrinsics") && self.g.wrote(fun.name) && self.g.mine(self.g.written(self.p)) && !self.g.owned.load(std::sync::atomic::Ordering::Relaxed) {
             self.err(format!("use of unstable library feature `core_intrinsics`: `{}`", self.g.name(fun.name)));
         }
+        if fun.intr == intr::OTHER && fun.nparams == 4 && self.g.name(fun.name) == "carrying_mul_add" && self.sh(self.ltl[gv as usize]) == t::U128 { return self.wide_mul(base); }
         if fun.intr == intr::OTHER { if !crate::inside() && !self.g.in_lib(self.module) { self.note_simd(fun, gv); } return None; }
         // What the program is made with, also in the library. Assertions for debugging are always on.
         // The own code of a real crate is without these checks, as that of rustc's std is, but what a program calls of its generic fns has them if it wants to: see `pre::LAX`.
@@ -317,7 +318,7 @@ impl Fx<'_> {
         if f == t { return a; }
         match self.b.cval(a) { Some(v) => self.imm(wrap(v, t)), _ => self.e1(op::CAST, to, a, from) }
     }
-    fn k1(&mut self, o: u8, ty: Ty, a: Ref, v: i64) -> Ref { let v = self.imm(v); self.bin(o, ty, a, v) }
+    pub(super) fn k1(&mut self, o: u8, ty: Ty, a: Ref, v: i64) -> Ref { let v = self.imm(v); self.bin(o, ty, a, v) }
     fn recast(&mut self, a: Ref, from: Ty, to: Ty) -> Ref { if self.kind(from) == self.kind(to) { return a; } match self.b.cval(a) { Some(v) => { let k = self.kind(to); self.imm(wrap(v, k)) } _ => self.e1(op::CAST, to, a, from) } }
     fn un(&mut self, w: u32, ty: Ty, a: Ref) -> Ref { if let Some(v) = self.b.cval(a) { let k = self.kind(ty); return self.imm(fold_un(w, v, k)); } self.e1(op::UN, ty, a, w) }
     /// Counts and reversals of bits. Of 8 and 16 bits: made of those of 32.

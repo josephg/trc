@@ -208,7 +208,7 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
     let loaded = mfile + msize;
     let syms_at = a(loaded, 8);
     let total = symbols.as_ref().map_or(loaded, |s| a(syms_at + s.n * 24 + 24 + s.text + snames.len() + lines.as_ref().map_or(0, |l| l.size()), 8) + heads * 64);
-    let site = Around::new(cgs, batches, total, g.layout.is_none(), threads);
+    let site = Around::new(cgs, batches, bases, total, threads);
     let img = Img(site.img.0);
     let put = |off: usize, b: &[u8]| unsafe { std::ptr::copy_nonoverlapping(b.as_ptr(), img.0.add(off), b.len()) };
     let put64 = |off: usize, v: &[u64]| for (i, x) in v.iter().enumerate() { put(off + i * 8, &x.to_le_bytes()); };
