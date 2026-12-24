@@ -467,7 +467,7 @@ impl<'a, 'g> Reader<'a, 'g> {
     #[cold]
     #[inline(never)]
     fn mac_apart(&self, mut a: u32, mut b: u32) -> bool {
-        while let Some(m) = self.note(a, MACRO).filter(|_| self.g.tok(a) & 63 == k::MACID && self.close_of(a + 2) + 1 == b) { (a, b) = (m.a, m.b); }
+        while let Some(m) = self.note(a, MACRO).filter(|_| self.close_of(self.fx.call_at(a) + 2) + 1 == b) { (a, b) = (m.a, m.b); }
         self.fx.apart_in(a, b)
     }
     fn destructure(&mut self, eq: u32) -> R<V> {
@@ -1552,11 +1552,11 @@ impl<'a, 'g> Reader<'a, 'g> {
     }
     /// A `..` at the cursor: its tokens, or 0.
     fn rest_at(&mut self) -> u32 {
-        if self.kind() != k::MACID { return self.fx.rest_at(self.p); }
+        if matches!(self.kind(), k::DOT2 | k::NTO) { return self.fx.rest_at(self.p); }
         let Some((mut a, mut b, after)) = self.expansion() else { return 0 };
         loop {
             if self.g.tok(a) & 63 == k::NTO && self.close_of(a) + 1 == b { (a, b) = (a + 1, b - 1); continue; }
-            let Some(m) = self.note(a, MACRO).filter(|_| self.g.tok(a) & 63 == k::MACID) else { break };
+            let Some(m) = self.note(a, MACRO) else { break };
             (a, b) = (m.a, m.b);
         }
         if self.g.tok(a) == k::DOT2 && a + 1 == b { after - self.p } else { 0 }
@@ -1567,7 +1567,7 @@ impl<'a, 'g> Reader<'a, 'g> {
     fn tuple_pat(&mut self, n: u32, l: &mut Vec<Bound>) -> R<()> {
         let end = self.close_of(self.p);
         self.p += 1;
-        if self.p < end && (self.kind() == k::MACID || self.rest_at() == 0) && !self.fx.has_comma(self.p, end) {
+        if self.p < end && (!matches!(self.kind(), k::DOT2 | k::NTO) || self.rest_at() == 0) && !self.fx.has_comma(self.p, end) {
             self.alts(n, l)?;
             if self.p != end { return self.stop("a pattern"); }
             self.p += 1;

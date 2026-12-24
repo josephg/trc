@@ -4,6 +4,8 @@ macro_rules! again { ($e:expr) => { same!($e) } }
 macro_rules! tokens { ($($t:tt)*) => { $($t)* } }
 macro_rules! paren { ($e:expr) => { ($e) } }
 macro_rules! fields { ($($t:tt)*) => { S { $($t)* } } }
+macro_rules! by_path { ($e:expr) => { crate::same!($e) } }
+use same;
 mod m { pub struct U; pub static mut T: i32 = 0; }
 struct U;
 struct S { a: i32, b: i32 }
@@ -15,6 +17,7 @@ fn main() {
     (same!(a), b) = (1, 2); println!("{a} {b}");
     same!((a, b)) = (3, 4); println!("{a} {b}");
     again!((a, _)) = (5, 6); println!("{a} {b}");
+    by_path!((a, _)) = (5, 6); crate::same!((_, a)) = (7, a); by_path!(m::U) = m::U;
     tokens!((_, b)) = (7, 8); println!("{a} {b}");
     (paren!((a, _)), b) = ((9, 10), 11); println!("{a} {b}");
     fields!(a, ..) = S { a: 12, b: 13 }; println!("{a} {b}");

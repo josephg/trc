@@ -99,7 +99,7 @@ impl<'g> Fx<'g> {
     pub(super) fn mac_rest(&mut self, q: u32) -> u32 {
         let (mut a, mut b, after) = self.mac_ahead(q);
         while self.g.tok(a) & 63 == k::NTO && a + (self.g.tok(a) >> 6) + 1 == b { (a, b) = (a + 1, b - 1); }
-        let rest = self.g.tok(a) == k::DOT2 && a + 1 == b || self.g.tok(a) & 63 == k::MACID && { let r = self.mac_rest(a); r != 0 && a + r == b };
+        let rest = self.g.tok(a) == k::DOT2 && a + 1 == b || self.g.tok(self.call_at(a)) & 63 == k::MACID && { let r = self.mac_rest(a); r != 0 && a + r == b };
         if rest { after - q } else { 0 }
     }
     /// Does the call of a macro at the cursor, whose name is at `q`, make a pattern that something is assigned to? Then where the `=` is.
@@ -111,7 +111,7 @@ impl<'g> Fx<'g> {
         let (mut a, mut b, _) = self.mac_ahead(self.p);
         loop {
             if self.apart_in(a, b) || self.unit_at(a, b) { return Some(eq); }
-            if self.g.tok(a) & 63 != k::MACID { return None; }
+            if self.g.tok(self.call_at(a)) & 63 != k::MACID { return None; }
             let x = self.mac_ahead(a);
             if x.2 != b { return None; }
             (a, b) = (x.0, x.1);
@@ -267,7 +267,9 @@ impl<'g> Fx<'g> {
     /// Is the path at the cursor one to a macro?
     pub(super) fn at_mac_path(&self) -> bool { self.g.tok(self.mac_at()) & 63 == k::MACID }
     /// Where the last name of a path of names at the cursor is.
-    pub(super) fn mac_at(&self) -> u32 { let mut q = self.p + (self.t() == k::PATH) as u32; while matches!(self.g.tok(q) & 63, k::IDENT | k::KW) && self.g.tok(q + 1) == k::PATH { q += 2; } q }
+    pub(super) fn mac_at(&self) -> u32 { self.call_at(self.p) }
+    /// The same for `p`.
+    pub(super) fn call_at(&self, p: u32) -> u32 { let mut q = p + (self.g.tok(p) == k::PATH) as u32; while matches!(self.g.tok(q) & 63, k::IDENT | k::KW) && self.g.tok(q + 1) == k::PATH { q += 2; } q }
     /// What to do about macros at a statement: nothing (0), it was a definition and is done (1), or it is a call that is a statement of its
     /// own. Then the cursor goes to the expansion, whose end is returned, and there is one more `Frame`. `end`, `up`, `want`, `dst`: as in `block1`.
     #[inline(never)]
