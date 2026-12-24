@@ -1184,7 +1184,7 @@ impl G {
     /// The fields whose `clone` does more, as in `drop_fields`.
     pub fn clone_fields(&self, t: Ty) -> Vec<(u32, u32, Ty)> { if self.is_union(t) { return vec![]; } self.parts(t, |t| !self.flat(t)) }
     /// Is this the crate `std` of the real library, whose image is made and has all that is below it?
-    pub fn all_of_std(&self) -> bool { self.old.making && self.real_core() && self.crates.last().is_some_and(|c| c.name == "std") }
+    pub fn all_of_std(&self) -> bool { self.old.making && self.crates.len() > 1 && self.crates.last().is_some_and(|c| c.name == "std") }
     /// Is all that this crate stands on library?
     pub fn only_std(&self) -> bool { self.crates[..self.crates.len() - 1].iter().all(|c| self.in_lib(c.root)) }
     /// Does name `s` of the library, which occurs here, lead to what needs drop? Not without that of a module which has it, and of a root, see `names_that_drop`; another crate may have done that part.

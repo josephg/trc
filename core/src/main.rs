@@ -1488,8 +1488,16 @@ fn finite(g: &G) {
                 Tk::Tuple(a, n) => g.tylist.slice(a as usize, n as usize).iter().fold(0, |m, t| m | self.ty(*t)),
                 Tk::Struct(a) | Tk::Enum(a) => { self.adt(a); 0 }
                 Tk::App(d, a, n) => { self.adt(d); (0..n).filter(|i| self.held[d as usize] >> i & 1 != 0).collect::<Vec<_>>().into_iter().fold(0, |m, i| m | self.ty(g.tylist[(a + i) as usize])) }
+                // `struct S<A: Tr>(A::Out<Self>)`: only an instance tells. Each body asks for these if there may be something to drop.
+                Tk::Proj(_, a) => { if self.around(a) { *g.mayd.get_mut() = true; } 0 }
                 _ => 0,
             }
+        }
+        /// Is a type that is being looked at one of those in `t`?
+        fn around(&self, t: Ty) -> bool {
+            let any = |a: u32, n: u32| self.g.tylist.slice(a as usize, n as usize).iter().any(|t| self.around(*t));
+            if mods(t) != 0 || t < t::NPRIM { return false; }
+            match self.g.tys[t as usize] { Tk::App(d, a, n) => self.state[d as usize] == 1 || any(a, n), Tk::Tuple(a, n) => any(a, n), Tk::Array(e, _) | Tk::Proj(_, e) => self.around(e), _ => false }
         }
         fn adt(&mut self, d: u32) {
             let (g, i) = (self.g, d as usize);
@@ -1672,7 +1680,9 @@ fn packed_tail(g: &G, a: &Adt) {
 fn well_formed(g: &'static G, fx: &mut fx::Fx, full: bool) {
     // Hardly any trait asks for something other than its supertraits.
     let ask = |t: &Trait| t.nb > t.ns;
-    let more = full || g.traits.slice(g.base.traits as usize, g.traits.len() - g.base.traits as usize).iter().any(ask) || g.bounds.slice(g.base.bounds as usize, g.bounds.len() - g.base.bounds as usize).iter().any(|b| b.tr & BIND == 0 && ask(&g.traits[b.tr as usize]));
+    // What is asked of an associated type of a trait of its own may lead back to where it is asked.
+    let knot = |b: &Bound| { let t = g.bself(b); mods(t) == 0 && matches!(g.tys[t as usize], Tk::Proj(i, _) if i >= g.base.atys) };
+    let more = full || g.traits.slice(g.base.traits as usize, g.traits.len() - g.base.traits as usize).iter().any(ask) || g.bounds.slice(g.base.bounds as usize, g.bounds.len() - g.base.bounds as usize).iter().any(|b| b.tr & BIND == 0 && (ask(&g.traits[b.tr as usize]) || knot(b)));
     let j = |t: &Ty| *t != NONE && g.hasj(*t);
     let own = g.atys.slice(0, g.atys.len()).iter().any(|x| x.sized || x.nw != 0);
     for i in g.base.fns as usize..g.fns.len() {
