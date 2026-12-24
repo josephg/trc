@@ -2626,12 +2626,11 @@ impl<'g> Fx<'g> {
     /// `<` type arguments `>` with the cursor at `<`.
     fn targ_list(&mut self) -> Vec<Ty> {
         let of = std::mem::take(&mut self.argof);
-        let at = self.p;
+        let (at, nb) = (self.p, self.binds.len());
         self.open_lt();
         let mut l = vec![];
-        let nb = self.binds.len();
         while !matches!(self.t(), k::GT | k::SHR | k::GE | k::SHREQ) {
-            if self.t() & 63 == k::LIFE { if !l.is_empty() { self.err("type provided when a lifetime was expected"); } self.life(); } else if self.t() & 63 == k::IDENT && (matches!(self.peek(1), k::EQ | k::COLON) || self.gat_bind().is_some()) { let n = self.ident(); let own = if self.at_lt(0) { self.bind_args() } else { t::UNIT }; self.p += 1; self.used = true; if self.g.tok(self.p - 1) == k::COLON { self.binds.push((n, NONE, own, self.p)); self.skip_bounds(); if !self.eat(k::COMMA) { break; } continue; } let im = self.impls; self.impls &= 3 | opaque::ALI; let t = self.ty_unsized(); self.impls = im; self.binds.push((n, t, own, 0)); } else if self.binds.len() != nb { self.err("generic arguments must come before the first constraint"); } else if self.at_carg() { let t = self.carg(of, l.len()); l.push(t); } else { (self.argat, self.argin) = (self.p, (of, l.len())); let t = self.ty_unsized(); l.push(t); }
+            if self.t() & 63 == k::LIFE { if !l.is_empty() { self.err("type provided when a lifetime was expected"); } self.life(); } else if self.t() & 63 == k::IDENT && (matches!(self.peek(1), k::EQ | k::COLON) || self.gat_bind().is_some()) { let n = self.ident(); let own = if self.at_lt(0) { self.bind_args() } else { t::UNIT }; self.p += 1; self.used = true; if self.g.tok(self.p - 1) == k::COLON { self.binds.push((n, NONE, own, self.p)); self.skip_bounds(); if !self.eat(k::COMMA) { break; } continue; } let im = self.impls; self.impls &= 3 | opaque::ALI; let t = self.ty_unsized(); self.impls = im; self.binds.push((n, t, own, 0)); } else if self.binds.len() != nb { self.err("generic arguments must come before the first constraint") } else if self.at_carg() { let t = self.carg(of, l.len()); l.push(t); } else { (self.argat, self.argin) = (self.p, (of, l.len())); let t = self.ty_unsized(); l.push(t); }
             if !self.eat(k::COMMA) { break; }
         }
         self.close_gt();
@@ -4858,7 +4857,7 @@ impl<'g> Fx<'g> {
     fn applies(&mut self, tr: u32, x: Ty, env: bool) -> bool {
         if env && !self.env.iter().any(|b| b.tr == tr && self.same(self.trself(tr, b.args), x) == 2) { return false; }
         // Bounds on a parameter bring its methods with them; those on other types do not.
-        if (!env || x.wrapping_sub(t::PARAM0) >= t::NPARAM && !self.dynamic(x)) && (tr > CLONE || *self.g.prel != 0 && self.g.prel_in(self.module) == NONE) && tr != self.own && match self.scoped(self.module, SCOPE | tr, 0) { 0 => true, _ => !self.of_lib() && tr >= NBT && (self.g.modules[self.module as usize].block || self.g.names.get(self.module, self.g.traits[tr as usize].name).ty != 0) && self.g.hidden_trait(self.module, tr) } && !self.by_alias(tr) { return false; }
+        if (!env || x.wrapping_sub(t::PARAM0) >= t::NPARAM && !self.dynamic(x)) && (tr > CLONE || *self.g.prel != 0 && self.g.prel_in(self.module) == NONE) && tr != self.own && (self.scoped(self.module, SCOPE | tr, 0) == 0 || self.g.modules[self.module as usize].globs != 0 && self.hidden(tr)) && !self.by_alias(tr) { return false; }
         if env { return true; }
         if self.g.traits[tr as usize].np == 1 && *self.g.ready >= 2 && !self.coh { let x = self.sh(x); if self.conc(x) { return self.g.holds(tr, x, 0); } }
         let (l, m, known) = (self.ltl.len(), self.lt.len(), (self.env.len(), self.seenp.len()));
@@ -4868,6 +4867,23 @@ impl<'g> Fx<'g> {
         let r = !matches!(self.select(tr, a, 0), Pick::No);
         self.ltl.truncate(l); self.cut_lt(m); self.cut_env(known.0); self.seenp.truncate(known.1); if !self.wides.is_empty() { self.first_wide(); }
         r
+    }
+    /// Trait `tr` is in scope. Does it only come from globs, to a module that has something else of this name?
+    #[inline(never)]
+    fn hidden(&self, tr: u32) -> bool {
+        let (g, n, mut m) = (self.g, self.g.traits[tr as usize].name, self.module);
+        let mut hid = false;
+        loop {
+            if g.names.get(m, SCOPE | tr).ty != 0 { return false; }
+            if g.modules[m as usize].globs != 0 && g.lookup_globs::<false, false>(m, SCOPE | tr, 0, m).0 != 0 {
+                let own = g.names.get(m, n).ty;
+                // It may come under another name, or as `_`.
+                if own == 0 || own == mkdef(d::TRAIT, tr) || dk(own) == d::IMPORT || g.lookup_globs::<false, false>(m, n, 0, m).0 != mkdef(d::TRAIT, tr) { return false; }
+                hid = true;
+            }
+            if !g.modules[m as usize].block { return hid; }
+            m = g.modules[m as usize].parent;
+        }
     }
     /// Is an alias in scope that stands for trait `tr`, among others?
     #[inline]

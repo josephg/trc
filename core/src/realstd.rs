@@ -8,7 +8,7 @@ use std::{collections::HashMap, path::{Component, Path, PathBuf}, sync::OnceLock
 const PATCH: &str = include_str!("lib/std.patch");
 fn head() -> (&'static str, &'static str, &'static str) { let mut l = PATCH.lines().next().unwrap().split(' ').skip(1); (l.next().unwrap(), l.next().unwrap(), l.next().unwrap()) }
 
-/// The crates that std is made of: (name, edition, where, options, the target if only one has it). All before one are known to it, but core and alloc only by `--image`.
+/// The crates that std is made of: (name, edition, where, options, how the targets begin that have it). All before one are known to it, but core and alloc only by `--image`.
 const CRATES: &[(&str, &str, &str, &str, &str)] = &[
     ("core", "2024", "core", "--no-core", ""),
     ("alloc", "2024", "alloc", "", ""),
@@ -23,6 +23,8 @@ const CRATES: &[(&str, &str, &str, &str, &str)] = &[
     ("std_detect", "2024", "std_detect", "", ""),
     ("wasip1", "2021", "vendor/wasip1-", "feature=\"rustc-dep-of-std\"", "wasm32-wasip1"),
     ("dlmalloc", "2021", "vendor/dlmalloc-", "feature=\"rustc-dep-of-std\"", "wasm32-unknown-unknown"),
+    // Ours, `wasmlink::library`.
+    (crate::wasmlink::CRATE, "2021", "", "", "wasm32"),
     ("panic_abort", "2024", "panic_abort", "", ""),
     // Which of the two a program gets is told by its `-C panic`.
     ("panic_unwind", "2024", "panic_unwind", "", ""),
@@ -94,12 +96,17 @@ const CORE_CFGS: &str = "target_c_char=\"i8\" target_c_short=\"i16\" target_c_in
 /// `library/` and what the patch says, by the files below it: while a crate of these is compiled (`--rust-src` with `--library`).
 /// The text too, if it is that in the compiler.
 static OVER: OnceLock<(PathBuf, HashMap<&'static str, Vec<&'static str>>, Option<HashMap<&'static str, &'static [u8]>>)> = OnceLock::new();
+/// The text of the crate that is compiled, if it is one of ours. It has a place among the others, `library/derust/NAME.rs`, that is the same for all images: that is a part of what the crate is (`crate_id`).
+static OURS: OnceLock<(String, &'static [u8])> = OnceLock::new();
+fn place_of_ours(krate: &str) -> String { format!("derust/{krate}.rs") }
 /// `krate`: the one that is compiled.
 pub fn overlay(src: &str, target: &Target, krate: &str) {
     let (mut m, mut on, mut file): (HashMap<&str, Vec<&str>>, _, _) = (HashMap::new(), true, "");
     for l in PATCH.lines().skip(1) {
         if let Some(t) = l.strip_prefix("? ") { on = t.split(' ').any(|t| t == target.name); } else if let Some(f) = l.strip_prefix("= ") { file = f; } else if on { m.entry(file).or_default().push(l); }
     }
+    let ours = match krate { crate::wasmlink::CRATE => Some(crate::wasmlink::library(target)), "derust_macros" => Some(MACROS.into()), _ => None };
+    if let Some(t) = ours { let _ = OURS.set((place_of_ours(krate), t.leak().as_bytes())); }
     let _ = OVER.set((clean(&Path::new(src).join("library")), m, (Path::new(src) == own()).then(|| stdpack::files(krate).unwrap_or_default())));
 }
 /// Without `.` and `..`, as far as names tell.
@@ -115,6 +122,7 @@ pub fn patched(p: &str) -> Option<std::io::Result<&'static [u8]>> {
     let (dir, m, texts) = OVER.get()?;
     let p = clean(Path::new(p));
     let name = p.strip_prefix(dir).ok()?.to_str()?;
+    if let Some(o) = OURS.get().filter(|o| o.0 == name) { return Some(Ok(o.1)); }
     let l = m.get(name);
     if let Some(m) = texts { let Some(&t) = m.get(name) else { return Some(Err(std::io::ErrorKind::NotFound.into())) }; if l.is_none() { return Some(Ok(t)); } }
     let l = l?;
@@ -148,7 +156,7 @@ fn root(lib: &Path, at: &str, name: &str) -> Option<PathBuf> {
 pub fn sum(src: &Path) -> Option<u64> {
     let lib = src.join("library");
     let mut l = vec![];
-    let mut dirs: Vec<PathBuf> = CRATES.iter().map(|c| c.2).chain(MORE.iter().map(|c| c.2).filter(|c| !c.is_empty())).map(|c| Some(root(&lib, c, "")?.parent()?.to_path_buf())).collect::<Option<_>>()?;
+    let mut dirs: Vec<PathBuf> = CRATES.iter().map(|c| c.2).chain(MORE.iter().map(|c| c.2)).filter(|c| !c.is_empty()).map(|c| Some(root(&lib, c, "")?.parent()?.to_path_buf())).collect::<Option<_>>()?;
     dirs.extend(["backtrace/src", "stdarch/crates/core_arch/src", "portable-simd/crates/core_simd/src", "portable-simd/crates/std_float/src", "compiler-builtins/libm/src"].map(|d| lib.join(d)));
     while let Some(d) = dirs.pop() { for e in std::fs::read_dir(d).ok()?.flatten() { let p = e.path(); if p.is_dir() { dirs.push(p); } else if p.extension().is_some_and(|x| x == "rs") { l.push(p); } } }
     l.sort();
@@ -204,12 +212,33 @@ pub fn image(target: &'static Target, src: Option<&str>, bare: bool) -> Result<S
         // Makes it new, too: `old` looks at its time.
         lock.set_len(0).and_then(|_| lock.write_all(MARK)).map_err(|e| format!("cannot write to `{}`: {e}", d.display()))?;
         // What a compiler left that was killed: we are alone, and without `libstd` there is no more than this.
-        for f in std::fs::read_dir(&d).into_iter().flatten().flatten() { if f.file_name().to_str().is_some_and(is_image) { let _ = std::fs::remove_file(f.path()); } }
+        empty(&d);
         make(&exe, target, &source(src)?, &d, bare)?;
+        // A mistake in the making is not to last.
+        if let Err(e) = crate::image::open(&last.to_string_lossy(), target) { let _ = std::fs::remove_file(&last); return Err(format!("the image of std is not as it should be: {e}")); }
         old(&dir, target);
         return done().ok_or_else(|| format!("no image of std in `{}`", d.display()));
     }
     Err(why)
+}
+/// Removes the images in `d`.
+fn empty(d: &Path) { for f in std::fs::read_dir(d).into_iter().flatten().flatten() { if f.file_name().to_str().is_some_and(is_image) { let _ = std::fs::remove_file(f.path()); } } }
+/// After an error: are some of these images ours, and damaged? Then they are made again.
+#[cold]
+pub fn mended<'a>(on: impl Iterator<Item = &'a str>) -> bool {
+    use std::os::fd::AsRawFd;
+    let Some(from) = FROM.get() else { return false };
+    let bad = |p: &str| crate::image::open(p, from.0).is_err_and(|e| e.starts_with("cannot use"));
+    let ours: Vec<&str> = on.filter(|p| Path::new(p).parent().and_then(|d| d.file_name()?.to_str()).is_some_and(|d| d.starts_with(NAME)) && Path::new(p).file_name().and_then(|n| n.to_str()).is_some_and(is_image)).collect();
+    let Some(first) = ours.iter().find(|p| bad(p)) else { return false };
+    let d = Path::new(first).parent().unwrap();
+    {
+        let Ok(lock) = std::fs::File::options().append(true).open(d.join("lock")) else { return false };
+        unsafe { flock(lock.as_raw_fd(), 2); }
+        // Perhaps another compiler was here first. All others stand on that of std.
+        if bad(&d.join("libstd").to_string_lossy()) { eprintln!("derust: the images in `{}` are damaged", d.display()); empty(d); } else { for p in &ours { if bad(p) { eprintln!("derust: `{p}` is damaged"); let _ = std::fs::remove_file(p); } } }
+    }
+    ours.iter().all(|p| { let n = Path::new(p).file_name().unwrap().to_str().unwrap(); if n == "libstd" { image(from.0, from.1.as_deref(), from.2) } else { more(&n[3..]) }.is_ok() })
 }
 /// Notes now and then that the images in `d` are used.
 fn used(d: &Path) {
@@ -224,7 +253,7 @@ fn is_image(n: &str) -> bool {
 fn make(exe: &Path, target: &'static Target, src: &Path, d: &Path, bare: bool) -> Result<(), String> {
     eprintln!("derust: compiling the library of Rust {} for {}{} into `{}`: once for this compiler, about a second", head().0, target.name, if bare { " and `-O`" } else { "" }, d.display());
     let file = |n: &str| d.join(format!("lib{n}"));
-    let l: Vec<_> = CRATES.iter().filter(|c| c.4.is_empty() || c.4 == target.name).collect();
+    let l: Vec<_> = CRATES.iter().filter(|c| target.name.starts_with(c.4)).collect();
     for (i, &&(name, edition, at, cfgs, _)) in l.iter().enumerate() {
         let mut c = vec![];
         for x in if i == 0 { CORE_CFGS } else { cfgs }.split_whitespace() { c.extend(["--cfg", x]); }
@@ -250,15 +279,13 @@ fn one(exe: &Path, target: &'static Target, src: &Path, bare: bool, (name, editi
     if bare { c.arg("--no-checks"); }
     if src != own() { c.arg("--remap-path-prefix").arg(format!("{}={}/library", lib.display(), own().display())); }
     if let Some(p) = on { c.args(["--image", p]); }
-    let own = at.is_empty().then(|| to.with_extension(format!("{}-1", std::process::id())));
-    let r = match &own { Some(p) => { std::fs::write(p, MACROS).map_err(|e| format!("cannot write to `{}`: {e}", p.display()))?; p.clone() } None => root(&lib, at, name).ok_or_else(|| format!("no `{at}` in `{}`", lib.display()))? };
+    let r = if at.is_empty() { lib.join(place_of_ours(name)) } else { root(&lib, at, name).ok_or_else(|| format!("no `{at}` in `{}`", lib.display()))? };
     c.args(args).arg(r).arg("-o").arg(to).env("STD_ENV_ARCH", target.name.split('-').next().unwrap());
     if std::env::var_os("PRE").is_some() { c.arg("--time"); }
     let o = c.output();
-    if let Some(p) = own { let _ = std::fs::remove_file(p); }
     let o = o.map_err(|e| format!("cannot run `{}`: {e}", exe.display()))?;
     if std::env::var_os("PRE").is_some() { eprint!("{name}: {}", String::from_utf8_lossy(&o.stderr)); }
-    if let (true, Some(p)) = (o.status.success(), std::env::var_os("STD_FILES")) { note(p, name, to); }
+    if let (true, Some(p)) = (o.status.success() && !at.is_empty(), std::env::var_os("STD_FILES")) { note(p, name, to); }
     if !o.status.success() { let said = String::from_utf8_lossy(&o.stderr).lines().take(8).collect::<Vec<_>>().join("\n");
         // Killed, by a limit of memory for instance.
         return Err(format!("the real {name} does not compile\n{}", if said.is_empty() { o.status.to_string() } else { said })); }

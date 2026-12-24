@@ -251,9 +251,15 @@ impl Fx<'_> {
                 let mut a = e;
                 while a > 1 && !matches!(g.tok(a - 1) & 63, k::LC | k::RC | k::SEMI | k::EOF | k::RB) { a -= 1; }
                 // The type alone: a trait before it may have lifetimes that it does not.
-                while a < e && ![s::IMPL, s::STRUCT, s::ENUM].iter().any(|x| g.tok(a) == kw(*x)) { a += 1; }
-                if a >= e { continue; }
-                a = if g.tok(a) != kw(s::IMPL) { a + 1 } else if g.tok(a + 1) == k::LT { g.skip_angles(a + 1) } else { a + 1 };
+                while a < e && g.tok(a) != kw(s::IMPL) { a += 1; }
+                if a >= e {
+                    // Of a type, whose own parameters count.
+                    let mut a = e;
+                    while a > 1 && !matches!(g.tok(a - 1) & 63, k::LC | k::RC | k::SEMI | k::EOF | k::RB) { a -= 1; }
+                    if let Some(i) = (a..e).find(|i| g.tok(*i) == k::LT) { if (a..i).any(|i| g.tok(i) == kw(s::STRUCT) || g.tok(i) == kw(s::ENUM)) { fail(q, "generic `Self` types are currently not permitted in anonymous constants"); } }
+                    continue;
+                }
+                a = if g.tok(a + 1) == k::LT { g.skip_angles(a + 1) } else { a + 1 };
                 let to = (a..e).find(|i| g.tok(*i) == kw(s::WHERE)).unwrap_or(e);
                 if let Some(i) = (a..to).find(|i| g.tok(*i) == kw(s::FOR) && g.tok(*i + 1) != k::LT) { a = i + 1; }
                 if (a..to).any(|i| g.tok(i) & 63 == k::LIFE && g.tok(i) >> 6 != s::STATIC) { fail(q, "generic `Self` types are currently not permitted in anonymous constants"); }

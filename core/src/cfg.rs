@@ -18,10 +18,10 @@ impl G {
     /// Any thread may be the first to ask, also while others are lexing: adding symbols is safe at any time.
     fn cfgs(&self) -> &Set {
         let m = crate::image::away();
-        if m == 0 { return self.cfg.set.get_or_init(|| self.cfg_set(&self.crates.last().unwrap().cfgs)); }
+        if m == 0 { return self.cfg.set.get_or_init(|| self.cfg_set(self.crates.last().unwrap())); }
         let mut l = self.cfg.old.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(x) = l.iter().find(|x| x.0 == m) { return x.1; }
-        let s: &'static Set = Box::leak(Box::new(self.cfg_set(&self.crates.iter().find(|c| c.root == m).unwrap().cfgs)));
+        let s: &'static Set = Box::leak(Box::new(self.cfg_set(self.crates.iter().find(|c| c.root == m).unwrap())));
         l.push((m, s));
         s
     }
@@ -32,9 +32,9 @@ impl G {
         unsafe { std::ptr::copy_nonoverlapping(t.as_ptr(), (self.src.as_ptr() as *mut u8).add(at), t.len()); }
         self.syms.intern(key_of(&self.src[..at + t.len() + 16], at, t.len()) | (lit as u64) << 63, at as u32)
     }
-    fn cfg_set(&self, list: &[String]) -> Set {
+    fn cfg_set(&self, c: &crate::image::Crate) -> Set {
         let add = |t: &str, lit: bool| self.sym_of(t, lit);
-        Set { l: list.iter().map(|x| x.strip_prefix("r#").unwrap_or(x)).map(|x| match x.split_once('=') { Some((n, v)) => (add(n, false), add(v, true)), None => (add(x, false), 0) }).collect(), esc: list.iter().any(|x| x.contains('\\')) }
+        Set { l: c.cfgs().map(|x| x.strip_prefix("r#").unwrap_or(x)).map(|x| match x.split_once('=') { Some((n, v)) => (add(n, false), add(v, true)), None => (add(x, false), 0) }).collect(), esc: c.cfgs.contains('\\') }
     }
     /// The value of the predicate at `*q`, which moves past it.
     pub fn cfg(&self, q: &mut u32) -> bool {

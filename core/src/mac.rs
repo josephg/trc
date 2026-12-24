@@ -213,12 +213,16 @@ pub struct Shared {
     /// From which token position on which scope (index + 1 in `scopes`) holds, until the next entry or the end of that expansion.
     /// Sorted once all items are collected.
     pub log: Phase<Vec<(u32, u32)>>,
+    /// The same of each crate of an image, one after the other: in its text and in expansions.
+    pub logs: Phase<Vec<(&'static [(u32, u32)], &'static [(u32, u32)])>>,
     /// Per symbol: does a macro of this name make items? Only used for calls in bodies; empty if there are none.
     pub items: Phase<Vec<bool>>, /** Those of `items` that are there only because nothing known defines them. */ pub guess: Phase<Vec<bool>>,
     /// More of them, out of the files that a macro has `mod x;` for. Are there any?
     pub more: std::sync::Mutex<Vec<u32>>, pub grown: std::sync::atomic::AtomicBool,
     /// Calls in bodies that were expanded to find the items they make: position, first token, end. Sorted once all items are collected.
     pub made: Phase<Vec<(u32, u32, u32)>>,
+    /// Calls whose macro was found behind another one that was still to be expanded: position, name, scope, `Macro::open` of what was found.
+    pub passed: std::sync::Mutex<Vec<(u32, u32, u32, u32)>>,
     /// Are there macros that are programs of their own? Then: the names of their attributes, and of the helpers of their derives; those derives of the library that
     /// one of them has the name of, as bits.
     pub procs: Phase<bool>, pub attrs: Phase<Vec<String>>, pub helpers: Phase<Vec<String>>, pub shadow: Phase<u32>,
@@ -227,7 +231,7 @@ pub struct Shared {
 }
 impl Shared {
     /// Text from `text` on, for at most `n` macros and symbols.
-    pub fn new(text: usize, n: usize) -> Self { Shared { last: false.into(), xnext: Alone(AtomicUsize::new(X0 as usize)), xitems: AtomicU32::new(0), top: AtomicU32::new(0), text: Alone(AtomicUsize::new(text)), limit: AtomicU32::new(128), feats: 0.into(), named: Default::default(), decls: Phase::new(false), own: Default::default(), needs: Default::default(), list: VArr::new(n), defs: VArr::new(n), core: Phase::new(false), uses: Phase::new(false), scopes: VArr::new(n), log: Phase::new(vec![]), items: Phase::new(vec![]), guess: Phase::new(vec![]), more: Default::default(), grown: false.into(), made: Phase::new(vec![]), procs: Phase::new(false), attrs: Default::default(), helpers: Default::default(), shadow: Phase::new(0), paths: VArr::new(n) } }
+    pub fn new(text: usize, n: usize) -> Self { Shared { last: false.into(), xnext: Alone(AtomicUsize::new(X0 as usize)), xitems: AtomicU32::new(0), top: AtomicU32::new(0), text: Alone(AtomicUsize::new(text)), limit: AtomicU32::new(128), feats: 0.into(), named: Default::default(), decls: Phase::new(false), own: Default::default(), needs: Default::default(), list: VArr::new(n), defs: VArr::new(n), core: Phase::new(false), uses: Phase::new(false), scopes: VArr::new(n), log: Phase::new(vec![]), passed: Default::default(), logs: Phase::new(vec![]), items: Phase::new(vec![]), guess: Phase::new(vec![]), more: Default::default(), grown: false.into(), made: Phase::new(vec![]), procs: Phase::new(false), attrs: Default::default(), helpers: Default::default(), shadow: Phase::new(0), paths: VArr::new(n) } }
     /// May a macro called `sym` make items?
     #[inline]
     pub fn makes(&self, sym: u32) -> bool { self.items.get(sym as usize) == Some(&true) || self.grown.load(Relaxed) && self.more.lock().unwrap().contains(&sym) }
@@ -236,13 +240,13 @@ impl Shared {
 }
 /// A macro as it is in an image.
 #[derive(Clone, Copy)]
-pub struct MDef { pub name: u32, pub open: u32, pub at: u32, pub depth: u32, pub exported: bool, pub inner: bool, pub items: bool, pub native: Native }
+pub struct MDef { pub name: u32, pub open: u32, pub at: u32, pub depth: u32, pub exported: bool, pub inner: bool, pub items: bool, /** Is it a `macro`? */ pub path: bool, pub native: Native }
 impl Macro {
     /// One with `#[rustc_builtin_macro]`, whatever its rules are.
     pub fn builtin(name: u32, depth: u32) -> Self { Macro { ctxs: vec![0], ..Macro::new(name, Native::Item, depth, GLOBAL) } }
     /// One that is in a program of its own. It may make items wherever it is called.
     pub fn foreign(name: u32, native: Native, open: u32) -> Self { Macro { ctxs: vec![0], open, exported: true, items: native == Native::Bang, ..Macro::new(name, native, 0, GLOBAL) } }
-    pub fn def(&self) -> MDef { MDef { name: self.name, open: self.open, at: self.at.load(Relaxed), depth: self.depth, exported: self.exported, inner: self.inner, items: self.items, native: self.native } } }
+    pub fn def(&self) -> MDef { MDef { name: self.name, open: self.open, at: self.at.load(Relaxed), depth: self.depth, exported: self.exported, inner: self.inner, items: self.items, path: false, native: self.native } } }
 /// Where the path that ends with the name at `q` starts.
 pub fn call_start(g: &G, mut q: u32) -> u32 { while g.tok(q - 1) == k::PATH { q -= 1; if matches!(g.tok(q - 1) & 63, k::IDENT | k::KW) { q -= 1; } } q }
 /// Is one a keyword and the other a name with the same letters? It is a keyword of a later edition than that of the crate one is from.
@@ -1168,7 +1172,7 @@ impl<'g> X<'g> {
                 Some(h) => (h, self.depth),
                 None => {
                     // The same everywhere in a fn.
-                    if self.home.get().0 == NONE { let r = g.root(p, g.mac.xitems.load(Relaxed)); let i = macs.log.partition_point(|x| x.0 <= r); self.home.set((if i == 0 { 0 } else { macs.log[i - 1].1 }, r < X0)); }
+                    if self.home.get().0 == NONE { let r = g.root(p, g.mac.xitems.load(Relaxed)); self.home.set((self.g.scope_at(r), r < X0)); }
                     let (h, src) = self.home.get();
                     (h, if src { self.depth } else { NONE })
                 }
@@ -1176,18 +1180,21 @@ impl<'g> X<'g> {
             let key = (h, sym, self.module);
             let c = &self.known[(sym ^ h.wrapping_mul(37)) as usize % KNOWN];
             if found.is_null() && c.get().0 == key { return self.real(c.get().1, q); }
-            while h != 0 { let x = macs.scopes[h as usize - 1]; if x.0 == sym { let m = g.mac_of(x.1 as usize); twice(found, m); found = m; if m.depth <= depth { if q < X0 && self.module >= *g.root { self.apart(sym, q, m); } break; } } h = x.2; }
+            let (h0, mut passed) = (h, false);
+            while h != 0 { let x = macs.scopes[h as usize - 1]; passed |= x.0 == NONE; if x.0 == sym { let m = g.mac_of(x.1 as usize); twice(found, m); found = m; if m.depth <= depth { if q < X0 && self.module >= *g.root { self.apart(sym, q, m); } break; } } h = x.2; }
             // Only one that a macro has made: that must not hide anything.
             if h == 0 && !found.is_null() && self.module >= *g.root { let mut m = self.module; loop { twice(found, or(global(g.names.get(m, MACSYM | sym).ty), found)); if !g.modules[m as usize].block { break; } m = g.modules[m as usize].parent; } twice(found, or(global(self.around(sym)), found)); }
             if found.is_null() && !self.uses.is_empty() { found = global(self.by_use(sym)); }
             if found.is_null() { found = global(g.lexical(self.module, MACSYM | sym, 0)); let near = !found.is_null(); if near && self.module >= *g.root { self.sure(sym, q); } if found.is_null() && (*macs.uses || self.module < *g.root) { found = global(g.names.get(g.crate_of(self.module), EXT | MACSYM | sym).ty); } if found.is_null() { let p = g.prel_in(self.module); if p != 0 && p != NONE { found = global(g.lookup(p, MACSYM | sym, 0)); } } if found.is_null() && (q >= X0 || !g.name(sym).starts_with("__") || crate::inside()) { found = core(); } if !found.is_null() && !near && g.feat(BARE) && !self.in_bare(q) { found = std::ptr::null(); } }
             // While items are collected, more may become known; and whether one made by a macro may be meant depends on where.
             if self.scope.is_none() && !found.is_null() && unsafe { &*found }.depth == 0 { c.set((key, found)); }
+            if passed && self.scope.is_some() && !found.is_null() { macs.passed.lock().unwrap().push((q, sym, h0, unsafe { &*found }.open)); }
             found
         } else {
             let mut a = p + (g.tok(p) == k::PATH) as u32;
             if matches!(g.tok(a), x if x == tok(k::IDENT, s::CORE) || x == tok(k::IDENT, s::STD) || x == tok(k::IDENT, s::ALLOC)) { let own = || { let x = g.names.get(0, g.tok(a) >> 6).ty; x == 0 || x == mkdef(d::MOD, g.core.0) }; if a + 2 == q && (a != p && own() || { let x = g.first(self.module, g.tok(a) >> 6, 0); x == 0 && g.tok(a) != tok(k::IDENT, s::ALLOC) || x == mkdef(d::MOD, g.core.0) }) { let m = core(); if !m.is_null() { return (m, q, q + 2); } } }
             let from = g.near(a, self.module, g.tok(a) >> 6);
+            if a < q && a == p && self.module >= *g.root { self.apart_first(from, a); }
             let mut x = if a == q { g.root15(from).map_or(0, |r| mkdef(d::MOD, r)) } else if a != p { g.colons(from, g.tok(a) >> 6, 0) } else { g.first(from, g.tok(a) >> 6, 0) };
             a += 2;
             while a < q { let t = g.tok(a); x = if x == 0 { 0 } else if t == kw(s::SUPER) { g.up(x) } else { g.member(x, t >> 6, 0, from) }; a += 2; }
@@ -1195,6 +1202,8 @@ impl<'g> X<'g> {
         };
         self.real(m, q)
     }
+    /// The start of a path must not come from a glob import if a crate or another module has the name too.
+    fn apart_first(&self, m: u32, a: u32) { if crate::imports::doubtful_in(self.g, None, m, self.g.tok(a) >> 6, 0, a, false) { fail(a, format!("`{}` is ambiguous", self.g.name(self.g.tok(a) >> 6))); } }
     /// Macro `x` is named `sym` by a path from the root: rustc denies that for a `#[macro_export]` that a macro has made.
     #[cold]
     fn made_export(&self, x: Def, sym: u32, q: u32) {
@@ -2299,6 +2308,11 @@ impl G {
     /// Is token `q` of this crate, not of a library?
     pub fn own(&self, q: u32) -> bool { self.mine(q) && crate::image::away() == 0 }
     /// Is it in the text of this crate, or made while this one is compiled, if only for a body of a library?
+    /// The textual scope of macros at `r`, once all items are collected.
+    fn scope_at(&self, r: u32) -> u32 {
+        let last = |l: &[(u32, u32)]| { let i = l.partition_point(|x| x.0 <= r); if i == 0 { None } else { Some(l[i - 1].1) } };
+        if self.mine(r) { last(&self.mac.log) } else { self.mac.logs.iter().rev().find_map(|l| last(if r < X0 { l.0 } else { l.1 })) }.unwrap_or(0)
+    }
     pub fn mine(&self, q: u32) -> bool { q >= if q >= X0 { self.base.xtok } else { self.base.tok } }
     /// The recursion limit of the crate whose code this thread compiles.
     pub fn limit(&self) -> u32 { let own = self.mac.limit.load(Relaxed); match crate::image::away() { 0 => own, m => self.crates.iter().find(|c| c.root == m).map_or(own, |c| c.limit) } }

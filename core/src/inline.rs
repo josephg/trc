@@ -1898,7 +1898,7 @@ impl Inl {
         }
         let found = self.split();
         if found || self.s.known { self.values(); }
-        if self.opt.has(crate::opt::SELECT) && g.pw == 8 { self.selects(b.nochk(g)); }
+        if self.opt.has(crate::opt::SELECT) && g.pw == 8 { let wraps = self.opt.has(crate::opt::WRAP) && self.s.lib & crate::pre::CHECKED == 0; /* what came from a fn without checks wraps already */ self.selects(wraps); }
         self.finish(b);
         if *crate::verify::ON { crate::verify::verify(g, &self.s.out.ir(), "after inlining"); }
     }

@@ -730,8 +730,8 @@ impl<'g> Collect<'g> {
             self.gen_();
             let x = if self.eat(kw(s::FN)) { self.func(0) }
                 else if self.eat(kw(s::TYPE)) { let n = self.ident(); let q = self.p; if self.t() == k::LT { self.p = self.g.skip_angles(q); } self.to_eq(); self.want(k::EQ, "`=`"); self.skip_to_semi(); self.heads(q); (n, mkdef(d::ATYPE, q)) }
-                else if self.eat(kw(s::CONST)) { self.named_const() }
-                else if !matches!(self.t(), x if x == kw(s::UNSAFE) || x == kw(s::EXTERN)) && at_mac(self.g, self.p) { if self.x.is_none() { return false; } if self.g.tok(start) == kw(s::PUB) { fail(start, "can't qualify macro invocation with `pub`"); } self.mac(flags, false, &mut |c, e| if !c.impl_items(e, tr, ctr) { c.nobody() }); continue; }
+                else if self.eat(kw(s::CONST)) { self.assoc_const() }
+                else if !matches!(self.t(), x if x == kw(s::UNSAFE) || x == kw(s::EXTERN)) && at_mac(self.g, self.p) { if self.g.tok(start) == kw(s::PUB) { fail(start, "can't qualify macro invocation with `pub`"); } if self.x.is_none() { return false; } self.mac(flags, false, &mut |c, e| if !c.impl_items(e, tr, ctr) { c.nobody() }); continue; }
                 else { self.qualified(0) };
             if konst { self.o.fns[di(x.1)].tr |= KONST; }
             if flags & attr::TRACK != 0 && dk(x.1) == d::FN { self.o.fns[di(x.1)].tr |= TRACKED; }
@@ -765,7 +765,7 @@ impl<'g> Collect<'g> {
                 if !matches!(self.t(), k::COLON | k::SEMI) && self.t() != kw(s::WHERE) { fail(self.p, if self.t() == k::EQ { "defaults of associated types are experimental, and not supported" } else { "expected `:` or `;`" }); }
                 self.skip_to_semi();
             }
-            else if self.eat(kw(s::CONST)) { (nm, x) = self.named_const(); self.o.consts[di(x)].tr = id + 1; }
+            else if self.eat(kw(s::CONST)) { (nm, x) = self.assoc_const(); self.o.consts[di(x)].tr = id + 1; }
             else if !matches!(self.t(), x if x == kw(s::UNSAFE) || x == kw(s::EXTERN)) && at_mac(self.g, self.p) { if self.x.is_none() { return false; } self.mac(flags, false, &mut |c, e| if !c.trait_items(e, id) { c.nobody() }); continue; }
             else { (nm, x) = self.qualified(2); self.o.fns[di(x)].tr |= id + 1 | if flags & attr::TRACK != 0 { TRACKED } else { 0 }; if flags & attr::FEAT != 0 { self.o.fns[di(x)].tr |= FEATF; } let q = self.o.fns[di(x)].sig; if self.o.fns[di(x)].tr & ASYNC != 0 { self.ret_type(q, id); } let q = q + (self.g.tok(q) >> 6) + 1; if self.g.tok(q) == k::ARROW { self.rets(q, id); } }
             self.o.titems.push(TItem { def: x, tr: id, next: nm, n: 0 });
@@ -1017,17 +1017,13 @@ impl<'g> Collect<'g> {
         }
     }
     /// `kind`: that of `Konst`, and 4 in an `extern` block, 8 if it is safe there, `WEAK`.
+    fn assoc_const(&mut self) -> (u32, Def) { if self.t() == kw(s::UNDERSCORE) { fail(self.p, "`const` items in this context need a name"); } self.konst(0) }
     fn konst(&mut self, kind: u8) -> (u32, Def) {
         let name = if kind == 0 && self.eat(kw(s::UNDERSCORE)) { s::UNDERSCORE } else { self.ident() };
         if self.t() == k::LT { fail(self.p, "a `const` item with generic parameters is experimental, and not supported"); }
         self.o.consts.push(Con { name, module: self.m, tok: self.p, tr: 0, kind });
         let q = self.p; self.skip_to_semi(); self.body(q, 0);
         (name, mkdef(d::CONST, self.o.consts.len() as u32 - 1))
-    }
-    /// The same in an impl or a trait.
-    fn named_const(&mut self) -> (u32, Def) {
-        if self.t() == kw(s::UNDERSCORE) { fail(self.p, "`const` items in this context need a name"); }
-        self.konst(0)
     }
     /// `kind`: 0 with a body, 1 extern, 2 in a trait, 3 an intrinsic: these may be without.
     fn func(&mut self, kind: u32) -> (u32, Def) {
@@ -1318,6 +1314,14 @@ fn link(g: &G, h: &Hole, r: &Filled) -> bool {
     if h.own && h.before(g) != r.head { g.mac.scopes.at(h.scope as usize - 1).2 = r.head; }
     h.own
 }
+/// What was still to be expanded before a call must not have made another macro of its name.
+fn passed(g: &G) {
+    let mut l = std::mem::take(&mut *g.mac.passed.lock().unwrap());
+    l.sort_unstable();
+    for (q, sym, mut h, open) in l {
+        while h != 0 { let x = g.mac.scopes[h as usize - 1]; if x.0 == sym { if g.mac_of(x.1 as usize).open != open { fail(q, format!("`{}` is ambiguous", g.name(sym))); } break; } h = x.2; }
+    }
+}
 /// Takes the entries without a name out of the way: each derive of a foreign macro has one, and most define no macro.
 #[cold]
 fn shorten(g: &G) {
@@ -1574,13 +1578,12 @@ pub fn collect(g: &G, mut chunks: Vec<Chunk>, threads: usize) {
         (*g.main.get_mut(), *g.start.get_mut()) = (f, f);
     } else if dk(f) == d::FN && g.fns[di(f)].body != 0 {
         *g.main.get_mut() = di(f) as u32;
-        if g.fns[di(f)].cabi && !g.feat(NOMAIN) { fail(g.fns[di(f)].sig - 1, "`main` function has wrong type"); }
         // Room for the fn that calls it and does what comes before and after, see `Fx::start`.
         let m = g.fns[di(f)]; let q = m.sig;
         if !g.feat(NOMAIN) && (di(f) < g.base.fns as usize || g.real_std("rt", "lang_start", 1).is_some() || g.tok(q + (g.tok(q) >> 6) + 1) == k::ARROW || g.has_begin()) { *g.start.get_mut() = g.fns.push(Func { import: 3, body: 0, ..m }); }
     }
+    passed(g);
     if *g.mac.procs { shorten(g); }
-    // With the real library there are thousands, and few programs add some.
     let log = g.mac.log.get_mut();
     if !log.is_sorted_by_key(|x| x.0) { log.sort_by_key(|x| x.0); }
     g.mac.made.get_mut().sort_unstable();
@@ -1702,7 +1705,7 @@ fn in_bodies(g: &G, chunks: &mut [Chunk]) {
     let mut names = vec![false; g.syms.count()];
     let mut any = false;
     // A `macro_rules!` that its crate keeps to itself is not meant here; a `macro` may be, by its path.
-    for m in (0..g.base.macs as usize).map(|i| &g.mac.defs[i]) { if m.items && (m.exported || g.core.0 == 0 || g.tok(m.open - 2) == kw(s::MACRO)) { names[m.name as usize] = true; any = true; } }
+    for m in (0..g.base.macs as usize).map(|i| &g.mac.defs[i]) { if m.items && (m.exported || g.core.0 == 0 || m.path) { names[m.name as usize] = true; any = true; } }
     // Those in bodies are not known by more than their tokens.
     let mut local = vec![];
     let decl_macro = g.mac.feats.load(Relaxed) & DECL != 0;

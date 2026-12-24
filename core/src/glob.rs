@@ -2538,22 +2538,6 @@ impl G {
     /// The module that `self` is in `m`: itself, unless it is a block.
     #[inline]
     pub fn real(&self, mut m: u32) -> u32 { while self.modules[m as usize].block { m = self.modules[m as usize].parent; } m }
-    /// Trait `tr` is in scope in module `m`: only by globs, and is its name there that of something else?
-    pub fn hidden_trait(&self, mut m: u32, tr: u32) -> bool {
-        let (name, me) = (self.traits[tr as usize].name, mkdef(d::TRAIT, tr));
-        let mut hidden = false;
-        loop {
-            let x = &self.modules[m as usize];
-            if self.names.get(m, SCOPE | tr).ty != 0 { return false; }
-            if x.globs != 0 && self.lookup_globs::<false, false>(m, SCOPE | tr, 0, m).0 != 0 {
-                let own = self.names.get(m, name).ty;
-                if own == 0 || own == me || dk(own) == d::IMPORT || self.lookup_globs::<false, false>(m, name, 0, m).0 != me { return false; }
-                hidden = true;
-            }
-            if !x.block { return hidden && self.in_prel(m, SCOPE | tr, 0) == 0; }
-            m = x.parent;
-        }
-    }
     /// `lookup` of a name that is not qualified: the prelude comes last.
     #[inline]
     pub fn scoped(&self, m: u32, sym: u32, ns: usize) -> Def { let mut r = self.lexical(m, sym, ns); if r == 0 && ns == 0 && *self.others { r = self.other_crate(m, sym); } if r == 0 { self.in_prel(m, sym, ns) } else { r } }
@@ -2582,9 +2566,9 @@ impl G {
     /// Is the lint `n` named anywhere but in `deny` and `forbid`?
     #[cold]
     pub fn allows(&self, n: u32) -> bool {
-        self.files.cuts[self.base.cuts as usize..].iter().any(|c| { let l = self.toks_at(c.base, c.base + c.n); (0..l.len()).any(|i| l[i] == tok(k::IDENT, n) && match l[..i].iter().rposition(|t| t & 63 == k::LP) { Some(p) if p != 0 && l[p - 1] & 63 == k::IDENT => !matches!(self.name(l[p - 1] >> 6), "deny" | "forbid"), _ => true }) })
+        self.files.cuts.iter().any(|c| { let l = self.toks_at(c.base, c.base + c.n); (0..l.len()).any(|i| l[i] == tok(k::IDENT, n) && match l[..i].iter().rposition(|t| t & 63 == k::LP) { Some(p) if p != 0 && l[p - 1] & 63 == k::IDENT => !matches!(self.name(l[p - 1] >> 6), "deny" | "forbid"), _ => true }) })
     }
-    pub fn wrote(&self, n: u32) -> bool { self.files.cuts[self.base.cuts as usize..].iter().any(|c| self.toks_at(c.base, c.base + c.n).contains(&tok(k::IDENT, n))) }
+    pub fn wrote(&self, n: u32) -> bool { self.files.cuts.iter().any(|c| self.toks_at(c.base, c.base + c.n).contains(&tok(k::IDENT, n))) }
     pub fn in_core(&self, m: u32) -> bool { m.wrapping_sub(self.core.0) < self.core.1 }
     /// Or of the real alloc or std, or of a crate that they use? Then its code is that of the library, however the program is made.
     #[inline]
@@ -2644,6 +2628,12 @@ impl G {
     #[cold]
     pub fn own_args(&self, f: u32, t: Ty) -> Ty { let l = self.tuple_of(t); let n = self.fns[f as usize].np as usize; if l.len() == n { t } else { self.intern_tuple(&l[..n]) } }
     pub fn plain_fn(&self, f: u32) -> u32 { if f < *self.direct || f >= *self.dfn0 || self.is_short(f) { self.dep_fn(f) } else { f } }
+    /// The same for a call. Code of the image calls what the library only declares and the program has as something of C: through a slot, which the linker changes.
+    /// What is compiled anew does so too: so it has the same bytes.
+    #[inline]
+    pub fn called(&self, f: u32) -> u32 { if f < self.base.fns && self.fns[f as usize].body == 0 && self.slotted(f) { f } else { self.plain_fn(f) } }
+    #[cold]
+    pub fn slotted(&self, f: u32) -> bool { let x = &self.fns[f as usize]; !crate::inside() && self.target.arch == crate::target::Arch::X64 && x.cabi && x.import & attr::OWN != 0 && x.import & !attr::OWN >= self.base.fns }
     /// See `short`.
     pub fn is_short(&self, f: u32) -> bool { let x = &self.fns[f as usize]; self.short != 0 && x.body != 0 && x.np == 0 && x.opaques == 0 && !x.cabi && f >= self.base.fns && f < *self.dfn0 && f != *self.main && x.inl & (crate::inline::NEVER | crate::inline::OUT) == 0 && self.tok(x.body) >> 6 <= if x.inl != 0 { 8 * crate::inline::HINTED as u32 } else { self.short } && !(self.pw == 4 && self.modules[x.module as usize].parent == *self.files.rt) }
     /// Is the body of such a fn only in place of what the linker puts there?
@@ -2656,7 +2646,7 @@ impl G {
         if x.intr == intr::TRY && self.unwinds { if self.unwind { self.ask_unwind(); } return crate::cg::RPANIC | 2; }
         if x.intr == intr::BEGIN && self.unwinds { return crate::cg::RPANIC | 3; }
         if x.intr == intr::ENDS && self.unwinds { self.ask_unwind(); return crate::cg::RPANIC | 4; }
-        let f = if x.body == 0 && x.import & attr::OWN != 0 { x.import & !attr::OWN } else { f };
+        let f = if x.body == 0 && x.import & attr::OWN != 0 { if x.cabi && f >= self.base.fns && self.target.arch == crate::target::Arch::Wasm32 { crate::wasm::same_types(self, f, x.import & !attr::OWN); } x.import & !attr::OWN } else { f };
         let f = if self.galloc.load(Relaxed) != 0 { self.to_galloc(f) } else { f };
         if f >= self.base.fns && f < *self.dfn0 && !self.is_short(f) || self.fns[f as usize].body == 0 { f } else { RINST | self.instance(f, t::UNIT, 0) }
     }
