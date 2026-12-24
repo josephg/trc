@@ -1613,8 +1613,14 @@ impl G {
         if a & LOCAL != 0 || self.own_split(it, a).1 != t::UNIT { return None; }
         if let Some(t) = self.body_gives(it, a) { return Some(t); }
         // `<M::Data as Yokeable>::Output`
-        let within = if let (0, Tk::Proj(it, a)) = (mods(a), self.tys[(a & BASE) as usize]) { self.type_by_impl(it, a, env) } else { None };
-        let a = within.unwrap_or(a);
+        let mut within = a;
+        for _ in 0..16 {
+            let Tk::Proj(i, x) = self.tys[(within & BASE) as usize] else { break };
+            if mods(within) != 0 { break; }
+            within = if !self.opaque(i) { let Some(t) = self.type_by_impl(i, x, env) else { break }; t } else if shown() { self.reveal(i, x) } else { break };
+        }
+        if within != a { if let Some(t) = self.body_gives(it, within) { return Some(t); } }
+        let a = within;
         let mut r = Sel { tr, args: a, im: 0, iargs: 0 };
         for h in [self.head(self.trargs(tr, &a)[0]), ANY] {
             let mut l = self.impls_for(tr, h, || Some(self.second(tr, a)));

@@ -372,7 +372,7 @@ fn decode(g: &G, k: &mut Kid, f: &Frame, a: &[u32], b: &[u32]) -> Result<Made, S
     Ok(o)
 }
 /// Is token `t` the `$crate` of some crate?
-fn is_crate(g: &G, t: u32) -> bool { t & 63 == k::KW && g.name(t >> 6).is_empty() }
+pub fn is_crate(g: &G, t: u32) -> bool { t & 63 == k::KW && g.name(t >> 6).is_empty() }
 /// Is the keyword `y` a name like others in this crate?
 fn old_name(g: &G, y: u32) -> bool { g.syms.e15 && matches!(y, s::ASYNC | s::AWAIT | s::TRY) }
 /// The token for text `x` as an identifier.
