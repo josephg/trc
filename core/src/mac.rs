@@ -2504,15 +2504,18 @@ impl G {
         v.push(b'"');
         self.new_text(&v)
     }
+    /// `module_path!()`: a name that is a keyword is written `r#type`.
     pub fn module_path(&self, m: u32) -> String {
         let m = self.real(m);
         let x = &self.modules[m as usize];
-        if x.parent != 0 { return format!("{}::{}", self.module_path(x.parent), self.name(x.name)); }
+        if x.parent != 0 { return format!("{}::{}", self.module_path(x.parent), self.raw(x.name)); }
         self.crates.iter().find(|c| c.root == m).map_or(String::new(), |c| c.name.clone())
     }
+    /// Name `n` as it has to be written.
+    pub fn raw(&self, n: u32) -> String { if n < NKW { format!("r#{}", self.name(n)) } else { self.name(n).into() } }
     pub fn tok_text(&self, t: u32) -> String {
         match t & 63 {
-            k::IDENT | k::MACID if t >> 6 < NKW => format!("r#{}", self.name(t >> 6)),
+            k::IDENT | k::MACID if t >> 6 < NKW => self.raw(t >> 6),
             k::KW if t >> 6 >= s::NPRE => "$crate".into(),
             k::IDENT | k::MACID | k::KW => self.name(t >> 6).into(),
             k::LIFE => format!("'{}", self.name(t >> 6)),
