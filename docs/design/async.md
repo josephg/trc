@@ -52,7 +52,7 @@ A future that holds itself has no size: `endless` (opaque.rs) walks captures tod
 ## Async closures
 `async |x| b` = a closure whose result is the block `b`, which owns the arguments (`Coro::asy`). The captures of the block are found first, as if without `move`. If the closure is `move` and the block moves an outer variable out, once more with `move`: all goes into
 the future, `FnOnce`. If it is `move` and the block has something by reference, it refers to the closure: the closure *lends* (`Clo::lends`: of the closure 1, of its future the closure's id + 1). Called by reference that is all.
-Called by value, the closure must live as long as the future. rustc makes a second body for that; we keep one: behind its fields such a future has room for the closure and two addresses (`G::room`), 0 when made. The instance `FONCE` of the closure calls the
+Called by value, the closure must live as long as the future. rustc makes a second body for that; we keep one: behind its fields such a future has room for the closure and an address (`G::room`), 0 when made. The instance `FONCE` of the closure calls the
 body and moves the closure into that room (`keep`). The first `poll` (`FBEGIN`) turns the references into the old closure into ones into the room, when the future no longer moves; the end or the drop of the future drops it (`FEND`). Costs only these futures something.
 `AsyncFn*` are traits of core.rs with an impl for each fn whose result is a future; there `Fx::lend_ok` lets closures through that lend and are thus no `FnMut`.
 

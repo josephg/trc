@@ -16,8 +16,8 @@ real alloc --on "$O/core" --flags "${opts[*]}"
 im=$O/alloc/liballoc x=()
 # With metadata of their own: a program may use another cfg_if or libc.
 one() { local n=$1 e=$2 f=$3; shift 3; "$D" --library --crate-type lib --crate-name $n -C metadata=std --edition $e --image "$im" "${x[@]}" "${opts[@]}" "$@" $f -o "$O/dep/lib$n" || exit 1; im=$O/dep/lib$n; x+=(--extern "$n=$im"); }
-# What it would do in assembler it also has in Rust. f16 and f128 are missing.
-one compiler_builtins 2024 "$L"/compiler-builtins/compiler-builtins/src/lib.rs --cfg 'feature="compiler-builtins"' --cfg 'feature="unmangled-names"' --cfg intrinsics_enabled --cfg optimizations_enabled --cfg mem_unaligned $([ "$t" != wasm32-wasip1 ] || echo '--cfg target_os="unknown"')
+# What it would do in assembler it also has in Rust.
+one compiler_builtins 2024 "$L"/compiler-builtins/compiler-builtins/src/lib.rs --cfg 'feature="compiler-builtins"' --cfg 'feature="unmangled-names"' --cfg intrinsics_enabled --cfg optimizations_enabled --cfg mem_unaligned --cfg f16_enabled --cfg f128_enabled $([ "$t" != wasm32-wasip1 ] || echo '--cfg target_os="unknown"')
 one cfg_if 2018 "$V"/cfg-if-*/src/lib.rs
 one libc 2021 "$V"/libc-0.2*/src/lib.rs --cfg 'feature="extra_traits"'
 one hashbrown 2024 "$V"/hashbrown-*/src/lib.rs --cfg 'feature="nightly"' --cfg 'feature="rustc-internal-api"' --cfg 'feature="core"' --cfg 'feature="alloc"'

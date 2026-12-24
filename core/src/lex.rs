@@ -30,7 +30,7 @@ syms! { NPRE:
   // What items begin with; see `itemlike`. The last one is no keyword.
   CONST "const" ENUM "enum" EXTERN "extern" FN "fn" IMPL "impl" MOD "mod" STATIC "static" STRUCT "struct" TRAIT "trait" TYPE "type" USE "use" MACRO "macro"
   UNION "union"
-  BOOL "bool" TCHAR "char" I128 "i128" I8 "i8" I16 "i16" I32 "i32" I64 "i64" ISIZE "isize" U8 "u8" U16 "u16" U32 "u32" U64 "u64" USIZE "usize" U128 "u128" TSTR "str" F32 "f32" F64 "f64"
+  BOOL "bool" TCHAR "char" I128 "i128" I8 "i8" I16 "i16" I32 "i32" I64 "i64" ISIZE "isize" U8 "u8" U16 "u16" U32 "u32" U64 "u64" USIZE "usize" U128 "u128" TSTR "str" F32 "f32" F64 "f64" F16 "f16" F128 "f128"
   MAIN "main" LEN "len" AS_BYTES "as_bytes" WADD "wrapping_add" WSUB "wrapping_sub" WMUL "wrapping_mul" WNEG "wrapping_neg"
   IS_NULL "is_null" PADD "add" CORE "core" MEM "mem" SIZE_OF "size_of" MIN "MIN" MAX "MAX"
   SIZED "Sized" FCLONE "clone" DERIVE "derive" DERIVE_CONST "derive_const" CLONE "Clone" COPY "Copy" ALLOW "allow" WARN "warn" DENY "deny" EXPECT "expect" INLINE "inline"
@@ -436,7 +436,7 @@ fn lex1<const POS: bool>(src: &[u8], begin: usize, end: usize, out: *mut u32, sy
     // Behind a literal that ended at `$e`: a suffix?
     macro_rules! suffix { ($e:expr) => {{ let p = $e; if CLASS[at!(p) as usize] & 2 != 0 || at!(p) > 127 { let e = suffix(src, p)?; if e > p { push!(odd::SUFFIX, p); } e } else { p } }}; }
     // The name right before a quote or `#`, if it is not the suffix of another literal.
-    macro_rules! before { ($st:expr) => { if n > 0 && unsafe { *out.add(n - 1) } == odd::SUFFIX { None } else { prefix(src, begin, $st) } }; }
+    macro_rules! before { ($st:expr) => { if n > 0 && unsafe { *out.add(n - 1) } == odd::SUFFIX { None } else { prefix(src, begin, $st, n > 2 && unsafe { *out.add(n - 3) == odd::SUFFIX && *out.add(n - 2) == k::HASH }) } }; }
     let mut mac = (0u32, u32::MAX / 2); // the outermost `name!` that something open belongs to: how many brackets were open, and its token
     let mut about = (NONE, 0); // the number of tokens before the last doc comment, and where that is
     macro_rules! doc { ($s:expr, $e:expr) => {{
@@ -489,10 +489,11 @@ fn lex1<const POS: bool>(src: &[u8], begin: usize, end: usize, out: *mut u32, sy
                 let id = syms.intern(key, st as u32);
                 push!(id << 6 | (k::IDENT + (id < NKW) as u32), st);
             } else {
+                // In a macro, `$x.0.$f()` is of the fields `0` and `$f`: the `0.` is no number.
                 let mut v = 0u64;
                 let mut p = st;
                 while at!(p).is_ascii_digit() { v = v.wrapping_mul(10).wrapping_add((at!(p) - b'0') as u64); p += 1; }
-                if p == e && len < 8 && (c != b'0' || len == 1) && !(at!(e) == b'.' && fraction(at!(e + 1))) { push!(tok(k::INT, v as u32), st); continue; }
+                if p == e && len < 8 && (c != b'0' || len == 1) && !(at!(e) == b'.' && fraction(at!(e + 1)) && !(at!(e + 1) == b'$' && st > 1 && at!(st - 1) == b'.' && at!(st - 2) != b'.')) { push!(tok(k::INT, v as u32), st); continue; }
                 let (f, kind) = number(src, st)?;
                 push!(tok(kind, syms.intern(key_of(src, st, f - st), st as u32)), st);
                 // `e` can be within the number.
@@ -625,15 +626,16 @@ fn bang(out: *mut u32, n: usize, syms: &Syms, inside: bool) {
 #[cold]
 #[inline(never)]
 fn odd_tok(c: u8, st: usize) -> Result<u32, LexErr> { Ok(match c { b'$' => odd::DOLLAR, b'?' => odd::QUEST, b'~' => odd::TILDE, _ => return Err(LexErr(st, "unexpected character")) }) }
-/// The start of the identifier right before the character at `q`, unless it is a raw one, a number or the name of a lifetime.
+/// The start of the identifier right before the character at `q`, unless it is a raw one, a number or the name of a lifetime. `lit`: a suffix of a literal and `#` come before it, as in `"a"r#x`.
 #[cold]
-fn prefix(src: &[u8], begin: usize, q: usize) -> Option<usize> {
+fn prefix(src: &[u8], begin: usize, q: usize, lit: bool) -> Option<usize> {
     let n = src[begin..q].iter().rev().take_while(|c| CLASS[**c as usize] & 1 != 0).count();
-    let raw = |at: usize| at > begin + 1 && src[at - 2..].starts_with(b"r#") && (at < begin + 3 || CLASS[src[at - 3] as usize] & 1 == 0);
+    let raw = |at: usize| at > begin + 1 && src[at - 2..].starts_with(b"r#") && (at < begin + 3 || CLASS[src[at - 3] as usize] & 1 == 0 && !(lit && matches!(src[at - 3], b'"' | b'\'')));
     // Of a name with others than ASCII letters this may be the end only.
     let all = q - src[begin..q].iter().rev().take_while(|c| **c > 127 || CLASS[**c as usize] & 1 != 0).count();
-    let raw = raw(q - n) || all < q - n && raw(all) && all + unicode::more(&src[all..]) == q;
-    (n != 0 && !raw && src[q - n] > b'9' && !(q - n > begin && src[q - n - 1] == b'\'')).then_some(q - n)
+    let life = |at: usize| at > begin && src[at - 1] == b'\'';
+    let no = |at: usize| raw(at) || life(at);
+    (n != 0 && src[q - n] > b'9' && !(no(q - n) || all < q - n && no(all) && all + unicode::more(&src[all..]) == q)).then_some(q - n)
 }
 const PREFIX: &str = "unknown literal prefix"; pub const SUFFIX: &str = "suffixes on string, byte and char literals are invalid"; const NOEND: &str = "unterminated string"; const CR: &str = "bare CR not allowed in this literal"; const NONASCII: &str = "non-ASCII character in byte literal";
 const ONE: &str = "character literal may only contain one codepoint";
@@ -924,7 +926,7 @@ pub fn float_lit(src: &[u8], off: usize) -> Option<(String, u32)> {
     let e = number(src, off).ok()?.0;
     let t: String = src[off..e].iter().filter(|c| **c != b'_').map(|c| *c as char).collect();
     let n = t.bytes().position(|c| !(c.is_ascii_digit() || matches!(c, b'.' | b'e' | b'E' | b'+' | b'-'))).unwrap_or(t.len());
-    let suf = match &t[n..] { "" => 0, "f32" => s::F32, "f64" => s::F64, _ => return None };
+    let suf = match &t[n..] { "" => 0, "f32" => s::F32, "f64" => s::F64, "f16" => s::F16, "f128" => s::F128, _ => return None };
     Some((t[..n].into(), suf))
 }
 /// Value and suffix symbol of an INTBIG literal at `off`.

@@ -11,11 +11,16 @@ use std::sync::{atomic::{AtomicPtr, AtomicU32, Ordering::*}, Mutex};
 pub const FAILED: u32 = 1; pub const CHECKS: u32 = 2; pub const GALLOC: u32 = 4; pub const ALL: u32 = 0x80;
 /// More bits there, never in `Old::mask`: without the checks of `ub_checks()`, which it or a generic fn that it calls would have; there is another one with them | that one.
 pub const LAX: u32 = 8; pub const STRICT: u32 = 16;
-/// Bits of `Body::lib`: made with the optimisations for the library | without checks for overflow | the program's flags decide something | see there.
-pub const OPT: u8 = 1; pub const NOCHK: u8 = 2; pub const DEPENDS: u8 = 4; /** It asks `ub_checks()`, in the real library. */ pub const ASKS: u8 = 16; /** The code of a `naked_asm!` and nothing else. */ pub const NAKED: u8 = 8;
+/// More than any caller takes in, whatever the flags: who meets a call of it need not look. Not of one in a circle, see `Inl::callee1`.
+pub const BIG: u32 = 32;
+/// A plain fn that calls others and has no `#[inline]`: as in rustc it is not taken in outside of the library.
+pub const OWN: u32 = 64;
+/// Bits of `Body::lib`: made with the optimisations for the library | without checks for overflow | the program's flags decide something | see there | with checks for overflow, also if the
+/// program has none.
+pub const OPT: u8 = 1; pub const NOCHK: u8 = 2; pub const DEPENDS: u8 = 4; /** It asks `ub_checks()`, in the real library. */ pub const ASKS: u8 = 16; /** The code of a `naked_asm!` and nothing else. */ pub const NAKED: u8 = 8; /** The body of a coroutine: what it drops, and the flags for that, are in its state. */ pub const CORO: u8 = 64; pub const CHECKED: u8 = 32;
 
 /// Kinds of keys. `CODE`: `fn_obj`; `OBJ`, `CLO` and `CON`: the n-th object, closure or constant with parameters that reading a body made.
-pub const STR: u32 = 1; pub const CODE: u32 = 2; pub const VTABLE: u32 = 3; pub const PATH: u32 = 4; pub const REC: u32 = 5; pub const OBJ: u32 = 6; pub const CLO: u32 = 7; pub const CON: u32 = 8; /** Of an instance with `LAX`, the one with the checks. */ pub const TWIN: u32 = 9; /** Of one with `STRICT`, the one without, if that came later. */ pub const PLAIN: u32 = 10;
+pub const STR: u32 = 1; pub const CODE: u32 = 2; pub const VTABLE: u32 = 3; pub const PATH: u32 = 4; pub const REC: u32 = 5; pub const OBJ: u32 = 6; pub const CLO: u32 = 7; pub const CON: u32 = 8; /** Of an instance with `LAX`, the one with the checks. */ pub const TWIN: u32 = 9; /** Of one with `STRICT`, the one without, if that came later. */ pub const PLAIN: u32 = 10; /** The n-th closure of a fn as its body for arguments without a size has it, see `G::wclos`. */ pub const WCLO: u32 = 11;
 type Key = [u32; 4];
 #[derive(Clone, Copy)]
 #[repr(C)]
@@ -64,7 +69,7 @@ pub fn bytes<T>(v: &[T]) -> &[u8] { unsafe { std::slice::from_raw_parts(v.as_ptr
 pub fn list<T>(b: &'static [u8]) -> &'static [T] { unsafe { std::slice::from_raw_parts(b.as_ptr() as *const T, b.len() / std::mem::size_of::<T>()) } }
 fn hash(k: &Key) -> usize { let h = mix((k[0] as u64) << 32 | k[1] as u64, 0x9E37_79B9_7F4A_7C15); mix(h ^ ((k[2] as u64) << 32 | k[3] as u64), 0x9E37_79B9_7F4A_7C15) as usize }
 
-thread_local! { /** The body of an image that is being read, + 1, or 0, and how many objects and closures it has made. */ static READ: std::cell::Cell<(u32, u32)> = const { std::cell::Cell::new((0, 0)) }; }
+thread_local! { /** The body of an image that is being read, + 1, or 0, and how many objects, closures and constants it has made. Each by itself: without messages for panics there are fewer objects. */ static READ: std::cell::Cell<(u32, [u32; 3])> = const { std::cell::Cell::new((0, [0; 3])) }; }
 thread_local! { static QUIET: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
 /// Is the code that is being made without the checks of `ub_checks()` because it is the library's own?
 pub fn quiet() -> bool { QUIET.get() }
@@ -80,18 +85,19 @@ impl G {
 pub const FNIR: usize = 0; pub const CLOIR: usize = 1; pub const CONSTIR: usize = 2; /* of fns, for arguments without a size, see `Fx::wide` */ pub const WIDEIR: usize = 3;
 const CONST: u32 = 7;
 /// While it lives, what is made belongs to a certain body, or to none.
-pub struct Reading((u32, u32));
+pub struct Reading((u32, [u32; 3]));
 impl Drop for Reading { fn drop(&mut self) { READ.set(self.0); } }
 impl Reading {
     /// `kind`: which one of the readings of `f` it is, below 7.
     #[cold]
-    pub fn body(f: u32, kind: u32) -> Reading { Reading(READ.replace(((kind << 29 | f) + 1, 0))) }
+    pub fn body(f: u32, kind: u32) -> Reading { Reading(READ.replace(((kind << 29 | f) + 1, [0; 3]))) }
     pub fn constant(g: &G, c: usize) -> Reading { if g.old.making || c < g.base.consts as usize { Reading::body(c as u32, CONST) } else { Reading::none() } }
     /// The const that is being read, or `NONE`.
     pub fn of() -> u32 { let x = READ.get().0; if x != 0 && x - 1 >> 29 == CONST { (x - 1) & !(CONST << 29) } else { NONE } }
-    pub fn none() -> Reading { Reading(READ.replace((0, 0))) }
+    pub fn none() -> Reading { Reading(READ.replace((0, [0; 3]))) }
 }
-fn next(tag: u32) -> Key { let (f, n) = READ.get(); READ.set((f, n + 1)); [tag, f, n, 0] }
+fn next(tag: u32) -> Key { let (f, mut l) = READ.get(); let n = &mut l[(tag - OBJ) as usize]; *n += 1; let k = [tag, f, *n - 1, 0]; READ.set((f, l)); k }
+const _: () = assert!(CLO == OBJ + 1 && CON == OBJ + 2);
 
 impl G {
     /// Finds what the image has made.
@@ -138,10 +144,18 @@ impl G {
         if self.old.making { self.old.made.lock().unwrap().insert(k, i); }
         i
     }
+    /// For the image: see `WCLO`.
+    pub fn note_wide(&self, f: u32, n: u32, c: u32) { if self.old.making { self.old.made.lock().unwrap().insert([WCLO, f, n, 0], c); } }
     pub fn new_clo(&self, c: Clo) -> u32 {
         if READ.get().0 == 0 { return self.clos.extend(&[c]); }
-        let k = next(CLO);
-        if let Some(i) = self.made(k).or_else(|| self.made_now(k)) { return i; }
+        let k = loop {
+            let k = next(CLO);
+            let Some(i) = self.made(k).or_else(|| self.made_now(k)) else { break k };
+            // One that is in the message of a panic is not read if there are none.
+            let (a, b) = (self.clos[i as usize].tok, c.tok); let copy = |t: u32| t >= crate::load::X0;
+            if !self.loud && (copy(a) != copy(b) || !copy(a) && a != b) { continue; }
+            return i;
+        };
         let i = self.clos.extend(&[c]);
         if self.old.making { self.old.made.lock().unwrap().insert(k, i); }
         i
@@ -211,6 +225,8 @@ impl G {
     pub fn of_image(&self, i: u32) -> bool { self.libopt && (self.old.making || self.old.some.load(Acquire) && self.old.again.lock().unwrap().1.get(&i).is_some_and(|o| self.galloc.load(Relaxed) == 0 || self.insts[*o as usize].depth & GALLOC == 0)) }
     /// The code `target` as the image names it.
     pub fn as_named(&self, target: u32) -> u32 { if target & RINST == 0 || !self.old.some.load(Acquire) { return target; } self.old.again.lock().unwrap().1.get(&(target & (RINST - 1))).map_or(target, |i| RINST | i) }
+    /// What the image found out of an instance: `BIG`, `OWN`. With the checks of `ub_checks()` another one may be short: it has less taken in. So may one without messages.
+    pub fn noted(&self, f: u32, args: Ty) -> u32 { self.peek(f, args).filter(|i| *i < self.base.insts).map_or(0, |i| { let d = self.insts[i as usize].depth; if d & (LAX | STRICT) != 0 { self.insts[self.twin(i) as usize].depth } else { d } }) & if self.loud { BIG | OWN } else { OWN } }
     /// Instance `i` of the image being made has something for `mask`.
     pub fn note_inst(&self, i: u32, flags: u32) { self.old.notes.lock().unwrap().push((i, flags)); }
     /// The IR of fn, closure or const `i`, if the image has it and it is right for this program.
@@ -228,6 +244,19 @@ impl G {
         let p = self.arena.alloc(std::mem::size_of_val(&k).div_ceil(8)) as *mut crate::ir::Kept;
         unsafe { p.write(k); }
         Some(p)
+    }
+    /// What `Inl::flat` finds for fn or closure `f`: `None`: the image does not know that for this program.
+    pub fn old_flat(&self, f: u32) -> Option<Option<&'static crate::ir::Kept>> {
+        let o = &*self.old;
+        let (kind, i) = if f & CLOF != 0 { (CLOIR, f & !CLOF) } else { (FNIR, f) };
+        let p = o.parts.iter().rfind(|p| p.from[1 + kind] <= i)?;
+        let at = *p.irs[kind].get((i - p.from[1 + kind]) as usize)? as usize;
+        let mask = o.mask.load(Relaxed);
+        if at == 0 || mask & ALL != 0 { return None; }
+        let n = crate::ir::Ir::flat_of(&p.ir[at..]);
+        let k = crate::ir::Ir::unpack(&p.ir[at - n..]);
+        if k.lib & DEPENDS != 0 && mask & CHECKS != 0 { return None; }
+        Some(if n == 0 { None } else { Some(unsafe { let p = self.arena.alloc(std::mem::size_of_val(&k).div_ceil(8)) as *mut crate::ir::Kept; p.write(k); &*p }) })
     }
     /// The line and column of token `q`, if the image knows them.
     #[inline]
@@ -269,7 +298,7 @@ impl G {
     }
 }
 /// Compiles the fns of the crate just read that have no parameters, and what they use, for its image. `run` makes the code of all instances.
-pub fn make<C: crate::cg::Gen + 'static>(g: &'static G, c: C, run: impl Fn(C, usize) -> (C, Vec<CompileError>)) -> Vec<CompileError> {
+pub fn make<C: crate::cg::Gen + 'static>(g: &'static G, threads: usize, c: C, run: impl Fn(C, usize) -> (C, Vec<CompileError>)) -> Vec<CompileError> {
     // What is read now is read as in a program: as if this crate were done.
     let (base, direct) = (*g.base, *g.direct);
     g.base.get_mut().fns = g.fns.len() as u32; *g.direct.get_mut() = u32::MAX;
@@ -331,12 +360,27 @@ pub fn make<C: crate::cg::Gen + 'static>(g: &'static G, c: C, run: impl Fn(C, us
         let ([fns, clos, consts, wide], ir, spots) = &mut *l;
         let mut toks = vec![];
         ir.push(0);
-        let mut one = |k: *const crate::ir::Kept| if k as usize > 2 { let k = unsafe { &*k }; toks.extend(k.at.iter().map(|a| a.tok)); toks.push(k.def); k.pack(ir) } else { 0 };
-        fns.extend((from[1] as usize..g.fns.len()).map(|f| one(g.gbodies.raw_get(f as u32))));
+        // Those with their small callees in them, by fn and then by closure.
+        let (nf, nc) = (g.fns.len() - from[1] as usize, g.clos.len() - from[2] as usize);
+        let kept = |i: usize| if i < nf { g.gbodies.raw_get(from[1] + i as u32) } else { g.clos[from[2] as usize + i - nf].kept };
+        let mut flats = vec![1usize; nf + nc];
+        // Bodies that were not needed before may be read here.
+        loop {
+            let l: Vec<usize> = (0..nf + nc).filter(|i| flats[*i] == 1 && kept(*i) as usize > 2).collect();
+            if l.is_empty() { break; }
+            let r = crate::par::map(threads, l.len(), |_| crate::inline::Inl::new(g), |inl, j| { let i = l[j]; let f = if i < nf { from[1] + i as u32 } else { (from[2] as usize + i - nf) as u32 | CLOF }; guard(|| inl.flat(f, unsafe { &*kept(i) })).unwrap_or(None).map_or(0, |p| p as *const crate::ir::Kept as usize) });
+            for (i, p) in l.into_iter().zip(r) { flats[i] = p; }
+        }
+        let mut one = |k: *const crate::ir::Kept, i: usize| if k as usize > 2 {
+            let flat = flats.get(i).map_or(0, |p| *p & !1) as *const crate::ir::Kept;
+            let mut put = |k: *const crate::ir::Kept, flat| { let k = unsafe { &*k }; toks.extend(k.at.iter().map(|a| a.tok)); toks.push(k.def); k.pack(ir, flat) };
+            let flat = if flat.is_null() { 0 } else { put(flat, 0) }; put(k, flat)
+        } else { 0 };
+        fns.extend((0..nf).map(|i| one(kept(i), i)));
+        clos.extend((0..nc).map(|i| one(kept(nf + i), nf + i)));
+        consts.extend((from[3] as usize..g.consts.len()).map(|c| if g.consts[c].state == 2 && g.consts[c].np != 0 { one(g.kbodies.raw_get(c as u32), usize::MAX) } else { 0 }));
         let made = g.wbodies.lock().unwrap();
-        wide.extend((from[1]..g.fns.len() as u32).map(|f| made.get(&f).and_then(|k| k.get()).map_or(0, |k| one(*k as *const _))));
-        clos.extend((from[2] as usize..g.clos.len()).map(|c| one(g.clos[c].kept)));
-        consts.extend((from[3] as usize..g.consts.len()).map(|c| if g.consts[c].state == 2 && g.consts[c].np != 0 { one(g.kbodies.raw_get(c as u32)) } else { 0 }));
+        wide.extend((from[1]..g.fns.len() as u32).map(|f| made.get(&f).and_then(|k| k.get()).map_or(0, |k| one(*k as *const _, usize::MAX))));
         for q in toks { spots.extend([g.srcpos(q), g.callpos(q)].map(|q| (q, 0, 0))); }
         spots.sort_unstable(); spots.dedup();
         spots.retain_mut(|x| x.0 != 0 && g.cut(x.0).is_some() && { let (l, c) = g.place(x.0); *x = (x.0, l as u32, c as u32); true });

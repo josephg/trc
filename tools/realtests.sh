@@ -9,7 +9,16 @@ export D=$(cd "$(dirname "$1")" && pwd)/$(basename "$1") T=$(mktemp -d) X=${FLAG
         n=$((n + 1)); { echo '#![no_std]'; echo "$l"; } > "$T/l.rs"; r=ok o=ok
         rustc --edition 2021 -A warnings --crate-type lib --emit metadata "$T/l.rs" -o "$T/l.r" 2> /dev/null || r=no; "$D" $X --edition 2021 --crate-type lib "$T/l.rs" -o "$T/l.d" 2> "$T/l.err" || o=no
         [ $r = $o ] || { bad=1; echo "FAIL no_std: rustc $r, ours $o $(head -1 "$T/l.err"): $l"; }
-    done < tests/realstd/no_std.txt; echo "no_std: $n cases"; }
+    done < tests/realstd/no_std.txt; echo "no_std: $n cases"
+    # The methods of std are there for a program with `#![no_std]` if a library that it uses has std, also one that says `no_std` and `extern crate std`.
+    { echo '#![no_std] extern crate std; pub fn f() {}'; } > "$T/l.rs"; echo '#![no_std] fn main() { l::f(); assert!(2.5f64.floor() == 2.0); }' > "$T/m.rs"
+    "$D" $X --edition 2021 --crate-type lib --crate-name l "$T/l.rs" -o "$T/libl.rlib" && "$D" $X --edition 2021 "$T/m.rs" --extern l="$T/libl.rlib" -o "$T/m" && "$T/m" || { bad=1; echo "FAIL no_std: a library that uses std"; }
+    # Without messages for panics bodies of the library are read again.
+    echo 'fn main() { let r = std::panic::catch_unwind(|| [1, 2][std::hint::black_box(2)]); println!("{:?} {}", vec![1.5], r.is_err()); }' > "$T/q.rs"
+    for o in "" -O; do "$D" $X $o --no-panic-messages "$T/q.rs" -o "$T/q" 2> /dev/null && [ "$("$T/q" 2> /dev/null)" = "[1.5] true" ] || { bad=1; echo "FAIL --no-panic-messages $o"; }; done
+    # The code of the library for wasm, with and without `-O`, at least once.
+    ! command -v wasmtime > /dev/null || { echo 'fn main() { let v: Vec<String> = (0..3).map(|i| format!("{i}")).collect(); println!("{}", v.join(" ")); }' > "$T/w.rs"
+    for o in "" -O; do "$D" $X $o --target wasm32-wasip1 "$T/w.rs" -o "$T/w" 2> /dev/null && [ "$(wasmtime "$T/w" 2>&1)" = "0 1 2" ] || { bad=1; echo "FAIL wasm $o"; }; done; }; }
 one() {
     n=$T/$(echo "$1" | tr / _); p=; ! grep -q "catch_unwind\|spawn" "$1" || p="-C panic=unwind"
     RUSTC_BOOTSTRAP=1 rustc --edition 2021 -A warnings $A ${p:--C panic=abort} "$1" -o "$n.r" 2>/dev/null || { echo "rustc rejects $1"; return; }

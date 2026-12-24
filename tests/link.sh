@@ -12,6 +12,11 @@ pub fn four(x: i32) -> i32 { unsafe { twice(twice(x)) } }' > a.rs
 echo 'extern crate a; extern "C" { fn printf(f: *const u8, ...) -> i32; fn strlen(s: *const u8) -> usize; }
 fn main() { unsafe { a::counter += 1; printf(b"%d %d %d\n\0".as_ptr(), a::four(3), a::counter, strlen(b"abc\0".as_ptr()) as i32); } }' > m.rs
 $D a.rs -L native=$T -o liba.rlib && $D m.rs --extern a=liba.rlib -L native=$T -o m; ok "attribute in a library" "$(./m)" "12 6 3"
+# Two libraries that do not know each other, one of them with the attribute: one of them is compiled again, on the image of the other.
+echo '#![crate_type = "lib"] pub fn five() -> i32 { 5 }' > z.rs; echo 'fn main() { std::process::exit(a::four(z::five()) - 20); }' > two.rs
+$D z.rs -o libz.rlib && $D two.rs --edition 2021 --extern a=liba.rlib --extern z=libz.rlib -L native=$T -o two && ./two; ok "a library with the attribute on the image of another" $? 0
+{ echo '#![crate_type = "lib"]'; for i in 1 2 3 4 5 6 7 8 9; do echo "pub fn f$i(x: i32) -> i32 { x * $i }"; done; echo 'pub fn five() -> i32 { 5 }'; } > z.rs
+$D z.rs -o libz.rlib && $D two.rs --edition 2021 --extern a=liba.rlib --extern z=libz.rlib -L native=$T -o two && ./two; ok "the same with the other one larger" $? 0
 sed 's/#\[link(name = "dy")\]//' a.rs > b.rs
 $D b.rs --crate-name a -l dylib=dy -o liba.rlib && $D m.rs --extern a=liba.rlib -L $T -o m; ok "-l for a library" "$(./m)" "12 6 3"
 $D b.rs --crate-name a -o liba.rlib && $D m.rs --extern a=liba.rlib -L $T -ldy -o m; ok "-l for the program" "$(./m)" "12 6 3"

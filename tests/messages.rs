@@ -121,9 +121,32 @@ fn main() {
         96 => { let mut i = 0; while i < id(3) { let mut j = 0; while j < id(2) { println!("{}", idx(&[1, 2, id(3)], id(i) + 1)); j += 1; } i += 1; } }
         97 => { let (n, k) = (id(3), id(5)); let mut x = 0; for i in 0..n { for j in 0..n { x += s[k - 2] + s[k - 1 + (i & 0)]; } } println!("{x}"); }
         98 => { let (a, b) = (id(40u8), id(7u8)); let mut t = 0u8; loop { t += a; println!("{t}"); if t > a * b { break; } } }
+        99 => { unsafe { println!("{}", *(id(0x1001usize) as *const u32)); } }
+        100 => { unsafe { *(id(0x1002usize) as *mut u64) = 5; } }
+        101 => { let r = unsafe { &*(id(0x1003usize) as *const u16) }; println!("one"); }
+        102 => { let r = unsafe { &mut *(id(0usize) as *mut u16) }; println!("one"); }
+        103 => { unsafe { *(id(0usize) as *mut u8) = 1; } }
+        104 => { let r = unsafe { &*(id(0usize) as *const u8) }; println!("one"); }
+        105 => { unsafe { println!("{}", raw(&3u32) + raw(id(0x1006usize) as *const u32)); } }
+        106 => { raw(id(0usize) as *const ()); raw(id(0usize) as *const u64); }
+        107 => { let (a, mut p) = (7u32, id(0usize) as *const u32); if id(true) { p = &a; } unsafe { println!("{}", *p); p = id(0x1001usize) as *const u32; println!("{}", *p); } }
+        108 => { let (a, p) = ([1u64; 4], id(0usize)); for i in 0..3 { let q = if i < 2 { &a[i] as *const u64 } else { p as *const u64 }; if i == 7 { unsafe { println!("{}", *q); } } unsafe { println!("{} {}", *q, *q); } } }
+        109 => { let p = id(0x1002usize) as *const u32; unsafe { let q = p as *const u16; let r = &*q; if z == 0 { println!("{}", *p); } } }
+        110 => { let p = id(0x1004usize) as *const En2; let q = unsafe { &raw const (*p).1 }; println!("{:?}", q); let q = unsafe { &(*p).1 }; }
+        111 => { let e: En = unsafe { std::mem::transmute(id(7u8)) }; println!("one"); }
+        112 => { let e: Option<bool> = unsafe { std::mem::transmute(id(3u8)) }; println!("one"); }
+        113 => { let e: std::cmp::Ordering = unsafe { std::mem::transmute(id(2i8)) }; println!("one"); }
+        114 => { let r = std::panic::catch_unwind(|| unsafe { *(id(0usize) as *const u32) }); println!("never {}", r.is_err()); }
+        115 => { let w = id(&Wb { a: 1, b: [2; 23] }); let k = 1 - (&raw const w.b as usize & 1); unsafe { println!("{:x}", *(&raw const w.b[k] as *const u16)); } }
+        116 => { let mut a = [0u32; 4]; let p = id((&raw mut a as usize + 1) as *mut u32); unsafe { *p = { *(p as *const u8) as u32 }; } println!("{}", a[0]); }
         _ => {}
     }
 }
+// What is behind a raw pointer: see core/src/ubchk.rs.
+#[inline(never)] fn raw<T: Copy>(p: *const T) -> T { unsafe { *p } }
+#[repr(u8)] #[derive(Debug, Clone, Copy)] enum En { A = 1, B = 2, C = 5 }
+#[repr(C)] struct En2(u32, u64);
+#[repr(C)] struct Wb { a: u8, b: [u8; 23] }
 const fn said(x: Result<u8, &'static str>) -> u8 { match x { Ok(v) => v, Err(e) => panic!("{}", e) } }
 #[track_caller] fn ptrd(x: bool) { println!("{:?}", place()); let g: fn() -> (u32, u32) = place; println!("{:?} {:?}", g(), place()); assert!(!x, "called through a pointer"); }
 #[track_caller]

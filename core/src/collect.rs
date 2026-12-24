@@ -72,10 +72,10 @@ pub struct Chunk {
 #[derive(Clone, Copy)]
 pub struct Kid { pub tok: u32, pub name: u32, pub path: u32 }
 impl Chunk {
-    /// From the names and `#[path]`s of the modules in the file around its start to those around its end.
+    /// From the names (`NONE`: a block) and `#[path]`s of the modules in the file around its start to those around its end.
     pub fn around(&self, l: &mut Vec<(u32, u32)>) {
         let (mut m, mut new) = (self.end, vec![]);
-        while m & UP == 0 { new.push((self.mods[m as usize].name, self.paths.iter().find(|p| p.0 == m).map_or(NONE, |p| p.1))); m = self.mods[m as usize].parent; }
+        while m & UP == 0 { new.push((if self.mods[m as usize].block { NONE } else { self.mods[m as usize].name }, self.paths.iter().find(|p| p.0 == m).map_or(NONE, |p| p.1))); m = self.mods[m as usize].parent; }
         l.truncate(l.len().saturating_sub((m & !UP) as usize));
         l.extend(new.into_iter().rev());
     }
@@ -88,7 +88,7 @@ pub const MIDDLE: u8 = 0; pub const CRATE: u8 = 1; pub const FILE: u8 = 2; pub c
 struct Filled { pieces: Vec<Piece>, log: Vec<(u32, u32)>, /* the scope behind it */ head: u32, exports: Vec<(u32, u32, u32)>, /* see `Shared::made` */ made: Vec<(u32, u32, u32)>, leaks: bool }
 
 /// Walks item tokens, skipping bodies via bracket partners. Without `x` this is the walk of a chunk: macros stay holes, and nothing outside of it is written.
-pub struct Collect<'g> { g: &'g G, pub p: u32, m: u32, o: Piece, done: Vec<Piece>, mods: Vec<Module>, marks: Vec<Mark>, pub x: Option<Box<X<'g>>>, sc: Scope, /* see `fill` */ unsure: bool, /* the call that waited before, and its place in the scope */ again: (u32, u32), exports: Vec<(u32, u32, u32)>, order: u32, ended: Vec<Chunk>, paths: Vec<(u32, u32)>, /* bodies of the item being read: from .. to, fn + 1 or 0 */ bodies: Vec<(u32, u32, u32)>, /* see `Chunk::calls` */ calls: Vec<u32>, /* calls in bodies that make items: what has them becomes a hole */ force: Vec<u32>, made: Vec<(u32, u32, u32)>, start: u32, /* `#[link(wasm_import_module)]` of the `extern` block being read */ from: Option<u32>, /* `Func::inl` of the next fn, from its attributes */ inl: u8 }
+pub struct Collect<'g> { g: &'g G, /* levels out of the start of the chunk up to which there are blocks */ blocks: u32, pub p: u32, m: u32, o: Piece, done: Vec<Piece>, mods: Vec<Module>, marks: Vec<Mark>, pub x: Option<Box<X<'g>>>, sc: Scope, /* see `fill` */ unsure: bool, /* the call that waited before, and its place in the scope */ again: (u32, u32), exports: Vec<(u32, u32, u32)>, order: u32, ended: Vec<Chunk>, paths: Vec<(u32, u32)>, /* bodies of the item being read: from .. to, fn + 1 or 0 */ bodies: Vec<(u32, u32, u32)>, /* see `Chunk::calls` */ calls: Vec<u32>, /* calls in bodies that make items: what has them becomes a hole */ force: Vec<u32>, made: Vec<(u32, u32, u32)>, start: u32, /* `#[link(wasm_import_module)]` of the `extern` block being read */ from: Option<u32>, /* `Func::inl` of the next fn, from its attributes */ inl: u8 }
 /// Lists the items in the chunk at `p..end`.
 pub fn walk(g: &G, p: u32, end: u32, start: u8) -> Vec<Chunk> { walk1(g, p, end, start, vec![]) }
 const WEAK: u8 = 16;
@@ -134,7 +134,9 @@ pub fn inner(g: &G, p: u32) -> (u32, u32) { let r = attrs1(g, p, 2, 0); if r.1 &
 /// If the attributes at `q` in a body cut out what is behind them, a statement, an arm, a field or an element: where that ends.
 #[cold]
 pub fn cut_out(g: &G, mut q: u32, mut end: u32) -> Option<u32> {
-    fn one(g: &G, a: u32, r: &mut bool) { if g.tok(a) == tok(k::IDENT, s::CFG_ATTR) { each_cfg_attr(g, a, |a, _| one(g, a, r)); } else if g.tok(a) == tok(k::IDENT, s::CFG) && g.tok(a + 1) & 63 == k::LP { *r |= !g.cfg(&mut (a + 2)); } }
+    fn one(g: &G, a: u32, r: &mut bool) { if g.tok(a) == tok(k::IDENT, s::CFG_ATTR) { each_cfg_attr(g, a, |a, _| one(g, a, r)); } else if g.tok(a) == tok(k::IDENT, s::CFG) && g.tok(a + 1) & 63 == k::LP && plain(g, a + 1) { *r |= !g.cfg(&mut (a + 2)); } }
+    // Not in a macro's rule or in the arguments of `quote!`.
+    fn plain(g: &G, a: u32) -> bool { (a..a + (g.tok(a) >> 6)).all(|q| matches!(g.tok(q) & 63, k::IDENT | k::KW | k::LP | k::RP | k::EQ | k::COMMA | k::STR | k::NTO | k::NTC)) }
     let (mut r, first) = (false, q);
     while g.tok(q) == k::HASH && g.tok(q + 1) & 63 == k::LB { one(g, q + 2, &mut r); q += (g.tok(q + 1) >> 6) + 2; }
     if !r { return None; }
@@ -161,7 +163,8 @@ pub fn cut_out(g: &G, mut q: u32, mut end: u32) -> Option<u32> {
         a += 1;
     }
     if matches!(g.tok(first - 1) & 63, k::LP | k::LB | k::COMMA) || g.tok(q) & 63 == k::IDENT && g.tok(q + 1) == k::COLON { return Some(a); }
-    Some(g.skip_stmt(q, end))
+    // In the arguments of a macro there may be anything.
+    guard(|| g.skip_stmt(q, end)).ok()
 }
 #[cold]
 fn misplaced(p: u32) -> ! { fail(p, "an inner attribute is not permitted in this context") }
@@ -269,7 +272,7 @@ impl<'g> Collect<'g> {
     /// Goes to module `m` and the textual scope `h`, to ask only.
     pub fn at(&mut self, m: u32, h: u32) { (self.m, self.sc, self.order) = (m, Scope::at(h), NONE); }
     pub fn forget(&mut self) { self.sc = Scope::default(); }
-    pub fn new(g: &'g G, p: u32, m: u32, x: Option<Box<X<'g>>>) -> Self { Collect { g, p, m, o: Default::default(), done: vec![], mods: vec![], marks: vec![], x, unsure: false, sc: Default::default(), again: (0, 0), exports: vec![], order: 0, ended: vec![], paths: vec![], bodies: vec![], calls: vec![], force: vec![], made: vec![], start: p, from: None, inl: 0 } }
+    pub fn new(g: &'g G, p: u32, m: u32, x: Option<Box<X<'g>>>) -> Self { Collect { g, blocks: 0, p, m, o: Default::default(), done: vec![], mods: vec![], marks: vec![], x, unsure: false, sc: Default::default(), again: (0, 0), exports: vec![], order: 0, ended: vec![], paths: vec![], bodies: vec![], calls: vec![], force: vec![], made: vec![], start: p, from: None, inl: 0 } }
     #[inline]
     fn t(&self) -> u32 { self.g.tok(self.p) }
     #[inline]
@@ -336,7 +339,7 @@ impl<'g> Collect<'g> {
         let mut flags = self.attrs();
         let start = self.p;
         if start != first { self.g.attributed(start, NONE); if flags & OFF != 0 { self.p = self.g.skip_item(start); return; } }
-        if !self.force.is_empty() || self.x.is_some() && !self.g.mac.items.is_empty() { if self.must_wait(start) { self.p = self.g.skip_item(start); return self.hole(first, false); } }
+        if !self.force.is_empty() || self.x.is_some() && !self.g.mac.no_items() { if self.must_wait(start) { self.p = self.g.skip_item(start); return self.hole(first, false); } }
         if flags & PROC != 0 {
             if self.x.is_none() { self.p = self.g.skip_item(start); return self.hole(first, false); }
             match self.foreign(first, start, &mut |c, e| c.items(e)) { Foreign::Done => return, Foreign::Later => { self.p = self.g.skip_item(start); return self.hole(first, false); } Foreign::Rest(b) => flags |= b }
@@ -515,7 +518,7 @@ impl<'g> Collect<'g> {
         let name = if self.eat(kw(s::AS)) { if self.eat(kw(s::UNDERSCORE)) { s::UNDERSCORE } else { self.ident() } } else if own { fail(tk, "`extern crate self;` requires renaming") } else { sym };
         self.want(k::SEMI, "`;`");
         if sym == s::ALLOC { g.alloc.store(true, std::sync::atomic::Ordering::Relaxed); }
-        if sym == s::STD { g.std.store(true, std::sync::atomic::Ordering::Relaxed); }
+        if sym == s::STD { g.std.store(true, std::sync::atomic::Ordering::Relaxed); g.mac.feats.fetch_or(crate::mac::WITHSTD, std::sync::atomic::Ordering::Relaxed); }
         // What there is of the library needs no crate yet.
         if !own && matches!(g.name(sym), "core" | "std" | "alloc") && g.outside(*g.root, sym) == 0 {
             if name != sym && name != s::UNDERSCORE { fail(tk, "unsupported: another name for a crate of the library"); }
@@ -560,6 +563,11 @@ impl<'g> Collect<'g> {
             self.mods.push(new);
             let id = self.mods.len() as u32 - 1;
             self.define(name, mkdef(d::MOD, id), 0, vis, at);
+            // `real` is wanted for what follows in the bodies around it.
+            let (mut b, mut n) = (self.m, 0);
+            while b & UP == 0 && self.mods[b as usize].block { b = self.mods[b as usize].parent; n += 1; }
+            if b & UP != 0 && (1..=self.blocks).contains(&(b & !UP)) { n += self.blocks + 1 - (b & !UP); }
+            self.blocks = n;
             self.m = id;
             self.marks.push(Mark::Open(used));
             self.cut(Some(kid));
@@ -570,6 +578,7 @@ impl<'g> Collect<'g> {
         // Out of a macro.
         let (id, up, after) = (g.modules.extend(&[new]), self.m, self.p);
         let (s, e) = g.load_late(id, up, name, kid.path, at);
+        late_macros(g, s, e);
         let (p, r) = inner(g, s);
         if r & OFF != 0 { return; }
         if r & BARE != 0 { g.modules.at(id as usize).bare = true; }
@@ -599,7 +608,7 @@ impl<'g> Collect<'g> {
         let mut off = false;
         let known = (self.x.is_none() || !self.waits()) && { self.p += 1; if self.t() == k::HASH { let r; (self.p, r) = inner(self.g, self.p); off = r & OFF != 0; } !off && f(self, end) };
         // What the macros in it made may call others.
-        let known = known && !(self.x.is_some() && !self.g.mac.items.is_empty() && (nb..self.bodies.len()).any(|i| { let (b, e, _) = self.bodies[i]; self.unknown(b, e) }));
+        let known = known && !(self.x.is_some() && !self.g.mac.no_items() && (nb..self.bodies.len()).any(|i| { let (b, e, _) = self.bodies[i]; self.unknown(b, e) }));
         self.p = end + 1;
         if !known {
             self.o.names.truncate(l.0); self.o.fns.truncate(l.1); self.o.consts.truncate(l.2); self.o.atys.truncate(l.3); self.o.titems.truncate(l.4); self.o.assoc.truncate(l.5); self.o.exports.truncate(l.6); self.bodies.truncate(nb);
@@ -723,7 +732,7 @@ impl<'g> Collect<'g> {
         r
     }
     /// The module around the cursor that is not a block.
-    fn real(&self) -> u32 { let mut m = self.m; if self.x.is_some() { return self.g.real(m); } while m & UP == 0 && self.mods[m as usize].block { m = self.mods[m as usize].parent; } m }
+    fn real(&self) -> u32 { let mut m = self.m; if self.x.is_some() { return self.g.real(m); } while m & UP == 0 && self.mods[m as usize].block { m = self.mods[m as usize].parent; } if m & UP != 0 && m & !UP != 0 && m & !UP <= self.blocks { UP | self.blocks + 1 } else { m } }
     /// Notes the body from `b` to the cursor, of fn `f` - 1 if not 0, if there may be items in it.
     #[inline]
     fn body(&mut self, b: u32, f: u32) {
@@ -745,7 +754,8 @@ impl<'g> Collect<'g> {
         self.p = a + 1;
         while self.p < end {
             let q = self.p;
-            if self.t() & 63 == k::LC && matches!(self.g.tok(q - 1) & 63, k::SEMI | k::EQ | k::LT | k::COMMA) { self.skip_group(); self.body(q, 0); } else { self.p += 1; }
+            // `where T: X, {` is no argument.
+            if self.t() & 63 == k::LC && match self.g.tok(q - 1) & 63 { k::SEMI | k::EQ | k::LT => true, k::COMMA => matches!(self.g.tok(q + (self.t() >> 6) + 1) & 63, k::COMMA | k::GT | k::SHR | k::GE | k::SHREQ), _ => false } { self.skip_group(); self.body(q, 0); } else { self.p += 1; }
         }
         self.p = end;
     }
@@ -765,7 +775,7 @@ impl<'g> Collect<'g> {
         if g.tok(q) == kw(s::PUB) { q += 1; if g.tok(q) & 63 == k::LP { q += (g.tok(q) >> 6) + 1; } }
         if g.tok(q) == kw(s::MOD) || g.tok(q) == kw(s::MACRO) { return false; }
         let end = g.skip_item(start);
-        if self.x.is_none() { return self.force.iter().any(|q| (start..end).contains(q)); }
+        if self.x.is_none() { let i = self.force.partition_point(|q| *q < start); return self.force.get(i).is_some_and(|q| *q < end); }
         self.unknown(q, end)
     }
     /// Is there a call at `q..end` of a macro that may make items and is not known yet?
@@ -773,7 +783,7 @@ impl<'g> Collect<'g> {
     #[inline(never)]
     fn unknown(&mut self, mut q: u32, end: u32) -> bool {
         let g = self.g;
-        let (mut local, mut ahead, mut globs) = (vec![], vec![], false);
+        let (mut local, mut ahead, mut globs, mut libs) = (vec![], vec![], false, vec![]);
         let start = q;
         while q < end {
             if g.tok(q) == k::HASH { if let Some(e) = cut_out(g, q, end) { q = e; continue; } }
@@ -783,7 +793,9 @@ impl<'g> Collect<'g> {
                 let n = x.uses.len();
                 x.note_use(self.m, q + 1, 0);
                 let new = x.uses.split_off(n);
-                let (glob, last) = (new.iter().any(|x| x.1 == NONE), g.mac.last.load(Relaxed));
+                // What is in modules of other crates is known.
+                libs.extend(new.iter().filter(|x| x.1 == NONE && x.2 != 0 && di(x.2) < *g.root as usize).map(|x| di(x.2) as u32));
+                let (glob, last) = (new.iter().any(|x| x.1 == NONE && di(x.2) >= *g.root as usize), g.mac.last.load(Relaxed));
                 globs |= glob || last;
                 while q < end && g.tok(q) != k::SEMI { if g.tok(q) & 63 == k::IDENT { let s = g.tok(q) >> 6; if new.iter().any(|x| x.1 == s) || glob || last { local.push(s); } else { ahead.push(s); } } q += 1; }
                 local.extend(new.iter().map(|x| x.1));
@@ -801,7 +813,7 @@ impl<'g> Collect<'g> {
             let sym = g.tok(q) >> 6;
             let open = call_group(g, q);
             if sym == s::MACRO_RULES { local.push(g.tok(q + 2) >> 6); }
-            else if opens(g.tok(open)) && hot(g, q) && !(g.tok(q - 1) != k::PATH && local.contains(&sym)) {
+            else if opens(g.tok(open)) && hot(g, q) && !(g.tok(q - 1) != k::PATH && (local.contains(&sym) || libs.iter().any(|m| g.lookup_vis(*m, MACSYM | sym, 0, self.m).0 != 0))) {
                 let x = self.x.as_mut().unwrap();
                 (x.module, x.scope, x.until) = (self.m, Some(self.sc.head), self.order);
                 if g.tok(q - 1) != k::PATH && ahead.contains(&sym) || x.waits(call_start(g, q)) && !(globs && g.tok(q - 1) != k::PATH) && !(g.mac.last.load(Relaxed) && (q < args || g.mac.guess.get(sym as usize) == Some(&true))) { return true; }
@@ -819,9 +831,12 @@ impl<'g> Collect<'g> {
     #[cold]
     #[inline(never)]
     fn nested(&mut self) {
-        let (m, after) = (self.m, self.p);
-        for (b, end, f) in std::mem::take(&mut self.bodies) { self.stretch(b, end, f, false); }
-        (self.m, self.p) = (m, after);
+        let (m, after, n) = (self.m, self.p, self.ended.len());
+        for (b, end, f) in std::mem::take(&mut self.bodies) {
+            self.stretch(b, end, Some((f, n)), false);
+        }
+        if self.ended.len() == n { self.m = m; }
+        self.p = after;
     }
     /// The call of a macro at `p` in a body: the items in what it makes.
     fn made(&mut self, p: u32) {
@@ -834,12 +849,12 @@ impl<'g> Collect<'g> {
         let n = self.made.len();
         self.made.push((p, s, e));
         self.sc.log(s);
-        if !self.stretch(s, e, 0, true) { self.made.truncate(n); }
+        if !self.stretch(s, e, None, true) { self.made.truncate(n); }
         self.x.as_mut().unwrap().depth -= 1;
         self.sc.log(after);
     }
-    /// The body, of fn `f` - 1 if not 0, or the expansion in one, at `b..end`. Are there items in it?
-    fn stretch(&mut self, b: u32, end: u32, f: u32, exp: bool) -> bool {
+    /// The body, of fn `f` - 1 if not 0 (and how many chunks had ended before it), or the expansion in one, at `b..end`. Are there items in it?
+    fn stretch(&mut self, b: u32, end: u32, f: Option<(u32, usize)>, exp: bool) -> bool {
         let g = self.g;
         // Statements that are items (0), define macros (1), or calls that may make items (2), each with the `{` around it.
         let (mut l, mut open, mut q) = (vec![], vec![], b);
@@ -866,7 +881,8 @@ impl<'g> Collect<'g> {
         // Macros that an expansion defines are seen by the calls behind it, which may make items.
         if !l.iter().any(|x| x.2 != 1) { if exp { l.retain(|x| x.0 == NONE); } if !exp || l.is_empty() { return false; } }
         let (n, items) = (self.made.len(), l.iter().any(|x| x.2 == 0) || !l.iter().any(|x| x.2 != 1));
-        if f != 0 { self.o.fns[f as usize - 1].tr |= INNER; }
+        // A `mod x;` in a body before may have ended the chunk that the fn is in.
+        if let Some((f @ 1.., n)) = f { let o = if self.ended.len() == n { &mut self.o } else { self.ended[n].pieces.last_mut().unwrap() }; o.fns[f as usize - 1].tr |= INNER; }
         // The blocks that this opens: where it ends, the module around it.
         let mut open: Vec<(u32, u32)> = vec![];
         let mut blocks: Vec<u32> = l.iter().map(|x| x.0).filter(|x| *x != NONE).collect();
@@ -879,7 +895,7 @@ impl<'g> Collect<'g> {
             let at = l.peek().map_or(NONE, |x| x.1).min(blocks.peek().copied().unwrap_or(NONE));
             while open.last().is_some_and(|o| o.0 < at) {
                 let o = open.pop().unwrap();
-                self.m = o.1;
+                self.m = if self.x.is_none() { outer(g, &self.mods, self.m) } else { o.1 };
                 if self.x.is_none() { self.marks.push(Mark::Close(o.0 + 1)); } else { self.sc.leave(o.0 + 1); }
             }
             if at == NONE { return items || self.made.len() > n; }
@@ -1280,6 +1296,15 @@ pub fn is_final(g: &G, sig: u32) -> bool {
     while matches!(g.tok(q - 1) & 63, k::STR) || matches!(g.tok(q - 1), x if x == kw(s::EXTERN) || x == kw(s::UNSAFE)) { q -= 1; }
     g.tok(q - 1) == kw(s::FINAL)
 }
+/// In edition 2015 the root has an `extern crate std;`, or `core`, unless it is another's name there.
+#[cold]
+fn old_root(g: &G, root: u32) {
+    let sym = if g.feat(crate::mac::NOSTD) { s::CORE } else { s::STD };
+    let x = g.outside(root, sym);
+    if x == 0 || dk(x) != d::MOD || g.names.get(root, sym).ty != 0 { return; }
+    g.names.get_mut().reserve(1);
+    g.names.at(root, sym).define(0, x, root);
+}
 /// `#![no_std]`, on the real library: what is of alloc and std is out of reach unless something here names them, or a crate that this one uses has them.
 #[cold]
 fn no_std(g: &G) {
@@ -1288,7 +1313,7 @@ fn no_std(g: &G) {
     if std == 0 || std == g.core.0 || !g.feat(crate::mac::NOSTD) || g.std.load(std::sync::atomic::Ordering::Relaxed) { return; }
     let n = g.crates.len() - 1;
     let k = g.crates.iter().position(|c| c.root == std).unwrap();
-    let used = g.crates[k + 1..n].iter().any(|c| c.feats & crate::mac::NOSTD == 0);
+    let used = g.crates[k + 1..n].iter().any(|c| c.feats & (crate::mac::NOSTD | crate::mac::WITHSTD) != crate::mac::NOSTD);
     *g.unseen.get_mut() = Unseen { name: true, alloc: if g.alloc.load(std::sync::atomic::Ordering::Relaxed) || k + 1 < n { NONE } else { alloc }, std: if used { NONE } else { std } };
 }
 /// Is fn `f` of the library one that the crate of token `p` needs a feature for which it does not have? In the library itself, all may be called.
@@ -1380,6 +1405,7 @@ pub fn collect(g: &G, mut chunks: Vec<Chunk>, threads: usize) {
     let mut list = vec![];
     for (i, c) in chunks.into_iter().enumerate() { for p in c.pieces { let h = p.hole.is_some(); list.push((i, p)); if h { list.extend(filled.next().unwrap().into_iter().map(|p| (own, p))); } } }
     let mut late = enter(g, &list, &mods, threads);
+    if !crate::inside() && g.crates.last().unwrap().edition == "2015" { old_root(g, root); }
     if crate::inside() || g.feat(crate::mac::NOSTD) { crate::prelude_of(g, &g.crates.last().unwrap().edition); if !crate::inside() { no_std(g); } }
     crate::subt(" enter");
     // Imports, and what waits for macros by path, which in turn may make items and imports.
@@ -1478,9 +1504,25 @@ fn intrinsics(g: &G) {
 }
 /// May the call of the macro named at `q` make items, going by its name or its arguments?
 fn hot(g: &G, q: u32) -> bool { let o = call_group(g, q); named(g, q) || opens(g.tok(o)) && (o..o + (g.tok(o) >> 6)).any(|q| g.item_kw(q) || named(g, q)) }
-fn named(g: &G, q: u32) -> bool { let t = g.tok(q); t & 63 == k::MACID && g.mac.items.get((t >> 6) as usize) == Some(&true) }
+fn named(g: &G, q: u32) -> bool { let t = g.tok(q); t & 63 == k::MACID && g.mac.makes(t >> 6) }
 /// The bracket after the name of a macro at `q`, and that of a new one for `macro_rules`.
 pub fn call_group(g: &G, q: u32) -> u32 { q + 2 + (g.tok(q + 2) & 63 == k::IDENT) as u32 }
+/// Which macros of the file at `p..end`, that another one has asked for, make items?
+#[cold]
+fn late_macros(g: &G, p: u32, end: u32) {
+    let mut l: Vec<u32> = (p..end).filter(|q| g.tok(*q) == tok(k::MACID, s::MACRO_RULES) && g.tok(q + 2) & 63 == k::IDENT).collect();
+    loop {
+        let n = l.len();
+        l.retain(|q| {
+            let (sym, o) = (g.tok(q + 2) >> 6, call_group(g, *q));
+            if g.mac.makes(sym) { return false; }
+            let yes = opens(g.tok(o)) && (o..o + (g.tok(o) >> 6)).any(|q| g.item_kw(q) || named(g, q));
+            if yes { g.mac.more.lock().unwrap().push(sym); g.mac.grown.store(true, Relaxed); }
+            !yes
+        });
+        if l.len() == n { break; }
+    }
+}
 /// Calls in bodies of macros that make items: what is around them must wait until macros are known. That is rare, so the walk of a chunk does not
 /// look at calls; here the chunks with some are walked once more.
 fn in_bodies(g: &G, chunks: &mut [Chunk]) {
@@ -1538,6 +1580,7 @@ fn in_bodies(g: &G, chunks: &mut [Chunk]) {
         }
         l.retain(|q| { let i = holes.partition_point(|h| h.0 <= *q); i == 0 || holes[i - 1].1 < *q });
         if l.is_empty() { continue; }
+        l.sort_unstable();
         let a = chunks[i].args.take().unwrap();
         let mut new = walk1(g, p, a.0, a.1, l);
         for c in chunks.iter_mut().filter(|c| c.from.0 == p) {

@@ -446,6 +446,7 @@ impl Fx<'_> {
             }
         }
         // ---- the new body
+        b.lib |= crate::pre::CORO;
         const NEW: u32 = 1 << 31;
         let env = mk(LOC, 0);
         let old = std::mem::take(&mut b.insts);
@@ -671,6 +672,15 @@ impl Fx<'_> {
         self.lent_end(t, p);
         self.jmp(end);
         self.bind(begun);
+        // The way of a panic drops what the body holds, but not the closure that called it.
+        if g.unwinds && g.room(t).is_some() {
+            let other = self.label();
+            let x = self.imm(PANICKED as i64); let c = self.e2(op::EQ, t::U8, mk(LOC, r), x);
+            self.br(false, c, other);
+            self.lent_end(t, p);
+            self.jmp(end);
+            self.bind(other);
+        }
         let last = self.imm(PANICKED as i64); let c = self.e2(op::LE, t::U8, mk(LOC, r), last);
         self.br(true, c, end);
         let pin = g.adts[self.lang(La::PIN) as usize];
@@ -701,7 +711,7 @@ impl Fx<'_> {
     /// Calls `f` for the future that this body is.
     #[cold]
     pub(super) fn lent_call(&mut self, f: u32) { self.coro.own.push(self.b.gargs.len() as u32); self.meta_call(f, t::UNIT, &[mk(LOC, 0)], t::UNIT); }
-    /// Room for the closure in the future of type `t` at `p`: its address, the type of the closure, and the closure's address.
+    /// Room for the closure in the future of type `t` at `p`: the address of where the closure was, the type of the closure, and the closure's address.
     fn lent_room(&mut self, t: Ty, p: Ref) -> Option<(Ref, Ty, Ref)> { let (c, o) = self.g.room(t)?; let n = self.g.clos[self.g.coro(t).unwrap().0 as usize].ncaps; let r = self.e1(op::FIELD, t, p, n); Some((r, c, self.e1(op::PADD, t::USIZE, r, o))) }
     /// The closure of type `c` at `me` was called by value, and its future of type `t` is at `to`.
     #[cold]
@@ -710,9 +720,6 @@ impl Fx<'_> {
         let q = self.addr(to.p, to.off);
         let (r, _, to) = self.lent_room(t, q).unwrap();
         self.store(t::USIZE, r, 0, me);
-        let n = self.imm(self.g.layout(c).size as i64);
-        let end = self.e2(op::ADD, t::USIZE, me, n);
-        self.store(t::USIZE, r, self.g.pw, end);
         self.copy(c, to, 0, me, 0);
     }
     /// Drops the closure in the future of type `t` at `p`, if there is one.
@@ -722,6 +729,8 @@ impl Fx<'_> {
         let (b, z) = (self.load(t::USIZE, r, 0), self.imm(0));
         let x = self.e2(op::NE, t::USIZE, b, z);
         self.br(false, x, no);
+        // First, as this may panic, and then the future is dropped.
+        let z = self.imm(0); self.store(t::USIZE, r, 0, z);
         self.drop_now(c, q);
         self.bind(no);
     }
@@ -743,20 +752,15 @@ impl Fx<'_> {
             let (b, z) = (self.load(t::USIZE, r, 0), self.imm(0));
             let x = self.e2(op::NE, t::USIZE, b, z);
             self.br(false, x, no);
-            // All its references into where the closure was.
+            // All its references into where the closure was. That to a part is to where the variable would begin, so it may lie outside.
             for i in 0..c.st {
                 let y = g.subst(g.tylist[(c.caps + i) as usize], g.tuple_of(a));
-                if mods(y) == 0 || g.deref(y).0 > MUTREF { continue; }
-                let next = self.label();
+                if y & BASE != t::NEVER || mods(y) == 0 { continue; }
                 let f = self.e1(op::FIELD, t, p, i);
                 let (v, b) = (self.load(t::USIZE, f, 0), self.load(t::USIZE, r, 0));
-                let (d, e) = (self.e2(op::WSUB, t::USIZE, v, b), self.load(t::USIZE, r, g.pw));
-                let n = self.e2(op::WSUB, t::USIZE, e, b);
-                let x = self.e2(op::LT, t::USIZE, d, n);
-                self.br(false, x, next);
+                let d = self.e2(op::WSUB, t::USIZE, v, b);
                 let v = self.e2(op::WADD, t::USIZE, to, d);
                 self.store(t::USIZE, f, 0, v);
-                self.bind(next);
             }
             self.bind(no);
         }

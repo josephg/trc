@@ -93,7 +93,8 @@ impl Fx<'_> {
         let L(p, o) = e.v() else { return e };
         let mut q = p;
         while rk(q) == TMP && matches!(self.b.insts[ri(q)].op, op::ELEM | op::FIELD | op::PADD) { q = self.b.insts[ri(q)].a; }
-        if rk(q) != TMP || self.b.insts[ri(q)].op != op::LOAD { return e; }
+        // `&b"ab"[0]`: in the text.
+        if rk(q) != OBJ && (rk(q) != TMP || self.b.insts[ri(q)].op != op::LOAD) { return e; }
         self.bhd = 2;
         E::new(self.ptr_to(self.sh(e.ty()), REF), S(self.addr(p, o)))
     }
@@ -449,7 +450,7 @@ impl Fx<'_> {
         let outer = replace(&mut self.b, inner);
         let flow = (self.block_start, self.last_call, self.last_side, self.dead, self.div, self.nostruct, (self.cmode, self.kctx), self.holes, std::mem::replace(&mut self.cold, NONE), std::mem::take(&mut self.cmut));
         let saved = (self.ret, self.rdst, self.gret, take(&mut self.loopstack), take(&mut self.cx), self.tagc, self.bind_base);
-        let up = (self.incl, self.fast, self.vbase, self.dr, take(&mut self.d), self.unal.len());
+        let up = (self.incl, self.fast, self.vbase, self.dr, take(&mut self.d), self.other_body());
         (self.block_start, self.last_call, self.last_side, self.dead, self.div, self.nostruct, (self.cmode, self.kctx)) = (0, 0, 0, false, false, one && flow.5, (true, true));
         (self.ret, self.rdst, self.gret, self.tagc, self.incl, self.fast, self.dr) = (NONE, ND, NOREF, NOTAG, false, 0, self.bdr);
         self.whalf.0 = NOREF;
@@ -471,7 +472,7 @@ impl Fx<'_> {
         (self.ret, self.rdst, self.gret, self.loopstack, self.cx, self.tagc, self.bind_base) = saved;
         let cmut = self.cmut;
         (self.block_start, self.last_call, self.last_side, self.dead, self.div, self.nostruct, (self.cmode, self.kctx), self.holes, self.cold, self.cmut) = flow;
-        self.unal.truncate(up.5);
+        self.this_body(up.5);
         (self.incl, self.fast, self.vbase, self.dr, self.d) = (up.0, up.1, up.2, up.3, up.4);
         if over && !self.dead { self.raw(op::TRAP, 0, 0, 0, 0); self.tell(pn::EXPLICIT); self.dead = true; }
         // A part of a constant keeps its place in it, and with that the alignment of the whole.

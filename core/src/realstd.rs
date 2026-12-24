@@ -12,8 +12,8 @@ fn head() -> (&'static str, &'static str, &'static str) { let mut l = PATCH.line
 const CRATES: &[(&str, &str, &str, &str, &str)] = &[
     ("core", "2024", "core", "--no-core", ""),
     ("alloc", "2024", "alloc", "", ""),
-    // What it would do in assembler it also has in Rust. f16 and f128 are missing.
-    ("compiler_builtins", "2024", "compiler-builtins/compiler-builtins", "feature=\"compiler-builtins\" feature=\"unmangled-names\" intrinsics_enabled optimizations_enabled mem_unaligned", ""),
+    // What it would do in assembler it also has in Rust.
+    ("compiler_builtins", "2024", "compiler-builtins/compiler-builtins", "feature=\"compiler-builtins\" feature=\"unmangled-names\" intrinsics_enabled optimizations_enabled mem_unaligned f16_enabled f128_enabled", ""),
     ("cfg_if", "2018", "vendor/cfg-if-", "", ""),
     ("libc", "2021", "vendor/libc-0.2", "feature=\"extra_traits\"", ""),
     ("hashbrown", "2024", "vendor/hashbrown-", "feature=\"nightly\" feature=\"rustc-internal-api\" feature=\"core\" feature=\"alloc\"", ""),

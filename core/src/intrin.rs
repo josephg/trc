@@ -62,6 +62,14 @@ impl Fx<'_> {
             intr::LANES => { let ty = self.sh(self.ltl[gv as usize]); let r = self.raw(op::SIZEOF, 0, ty, intr::LANES as u32, 0); return Some(E::new(ret, S(r))); }
             intr::NUMBER => { let ty = self.sh(self.ltl[gv as usize]); let (p, t0) = self.args[base]; self.hz(p, t0); self.args.truncate(base); let r = self.e1(op::DISC, ty, p, 0); return Some(E::new(ret, S(r))); }
             intr::CHOOSE => return self.choice(ret, base, gv),
+            // Two scalars that are one fat pointer.
+            intr::PAIR | intr::META => {
+                let (meta, &[(p, t0), (n, t1)]) = (fun.intr == intr::META, &self.args[base..]) else { return None };
+                if self.dead || t0 >= ARGT || t1 >= ARGT || self.cls(ret) != (if meta { Cls::Scalar } else { Cls::Fat }) { return None; }
+                self.args.truncate(base);
+                self.hz(p, t0); self.hz(n, t1);
+                return Some(E::new(ret, if meta { S(n) } else { F(p, n) }));
+            }
             intr::WORD..=intr::WORDEQ => return self.word(fun, ret, base, gv),
             _ => {}
         }
@@ -159,7 +167,7 @@ impl Fx<'_> {
                 for i in base..self.args.len() { let (r, t0) = self.args[i]; if t0 < ARGT { self.hz(r, t0); } a[i - base] = r; }
                 self.args.truncate(base);
                 match what {
-                    intr::TRANSMUTE => return Some(E::new(to, S(self.retype(a[0], ty, to)))),
+                    intr::TRANSMUTE => { let e = E::new(to, S(self.retype(a[0], ty, to))); return Some(if self.incl && mods(ty) != 0 { self.raw_value(e) } else { e }); }
                     intr::ADD | intr::SUB | intr::MUL => return Some(self.overflowing(what, ty, a[0], a[1])),
                     intr::ROL | intr::ROR => self.rotate(ty, a[0], a[1], what == intr::ROL),
                     _ if is_float(ty) => self.funary(what - intr::CTPOP, ty, a[0]),
@@ -283,7 +291,8 @@ impl Fx<'_> {
         for i in base..self.args.len() { let (r, t0) = self.args[i]; if t0 < ARGT { self.hz(r, t0); } a[i - base] = r; }
         self.args.truncate(base);
         let v = match what {
-            intr::ALOAD => if arch == Arch::X64 || self.order(ord) == RELAXED { self.load(ty, a[0], 0) } else { self.e1(op::ALOAD, ty, a[0], 0) },
+            // Never a `LOAD`: a loop that waits for another thread has to look each time.
+            intr::ALOAD => self.e1(op::ALOAD, ty, a[0], (arch == Arch::X64 || self.order(ord) == RELAXED) as u32),
             intr::ASTORE => {
                 let o = self.order(ord);
                 if o == RELAXED || arch == Arch::X64 && o != SEQ_CST { self.store(ty, a[0], 0, a[1]); } else { self.e2(op::ASTORE, ty, a[0], a[1]); self.last_side = self.pos(); }
@@ -304,7 +313,7 @@ impl Fx<'_> {
         Some(E::new(ty, S(v)))
     }
     /// The same bits as a value of another type.
-    fn retype(&mut self, a: Ref, from: Ty, to: Ty) -> Ref {
+    pub(super) fn retype(&mut self, a: Ref, from: Ty, to: Ty) -> Ref {
         let (f, t) = (self.kind(from), self.kind(to));
         if (f ^ t) & FL != 0 { return match self.b.cval(a) { Some(v) => self.imm(if t == KF32 { v as u32 as i64 } else { wrap(v, t) }), _ => self.e1(op::BITS, to, a, 0) }; }
         if f == t { return a; }
@@ -363,7 +372,7 @@ impl Fx<'_> {
         let b = self.k1(op::SHR, u, a, 4); let a = self.bin(op::WADD, u, a, b); let a = self.k1(op::AND, u, a, m(0x0f0f_0f0f_0f0f_0f0f));
         let a = self.k1(op::WMUL, u, a, m(0x0101_0101_0101_0101)); self.k1(op::SHR, u, a, if u == t::U64 { 56 } else { 24 })
     }
-    fn ror(&mut self, u: Ty, a: Ref, n: Ref) -> Ref {
+    pub(super) fn ror(&mut self, u: Ty, a: Ref, n: Ref) -> Ref {
         if let Some(c) = self.b.cval(n) { let k = self.kind(u); if let Some(v) = self.b.cval(a) { return self.imm(fold_ror(v, c, k)); } let c = c & if k & 3 == 3 { 63 } else { 31 }; if c == 0 { return a; } let n = self.imm(c); return self.e2(op::ROR, u, a, n); }
         self.e2(op::ROR, u, a, n)
     }
@@ -380,8 +389,9 @@ impl Fx<'_> {
         let r = self.ror(u, a, n);
         let r = self.recast(r, u, own); self.recast(r, own, ty)
     }
-    fn funary(&mut self, w: u8, ty: Ty, a: Ref) -> Ref {
+    pub(super) fn funary(&mut self, w: u8, ty: Ty, a: Ref) -> Ref {
         let w = w as u32;
+        if ty == t::F16 { return self.half_un(w, a); }
         // `sqrt` and `abs` everywhere; SSE2 does not round, wasm not away from zero.
         let rt = match (self.g.target.arch, w) { (_, un::SQRT | un::ABS) | (Arch::Arm64, _) => NONE, (Arch::Wasm32, w) if w != un::ROUND => NONE, (_, un::FLOOR) => crate::routines::FLOOR, (_, un::CEIL) => crate::routines::CEIL, (_, un::TRUNC) => crate::routines::TRUNC, (_, un::RINT) => crate::routines::RINT, _ => crate::routines::ROUND };
         if rt == NONE { return self.un(w, ty, a); }

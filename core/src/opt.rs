@@ -1,7 +1,7 @@
 //! What makes programs faster and can be switched on and off, and the numbers for divisions by a constant.
 
 /// Name; is it on without `-O`?
-const TABLE: &[(&str, bool)] = &[("floats", true), ("div", false), ("arrays", true), ("inline", false), ("split", false), ("values", false), ("cse", false), ("jumps", false), ("loops", false), ("modes", true)];
+const TABLE: &[(&str, bool)] = &[("floats", true), ("div", false), ("arrays", true), ("inline", false), ("split", false), ("values", false), ("cse", false), ("jumps", false), ("loops", false), ("modes", true), ("drops", false)];
 /// Temporaries that wait across jumps and calls stay in float registers if they are floats.
 pub const FLOATS: u32 = 1;
 /// Division by a constant without a division.
@@ -20,9 +20,13 @@ pub const JUMPS: u32 = 128;
 pub const LOOPS: u32 = 256;
 /// An element of an array is read and written by base and index in one instruction, a constant is written without a register.
 pub const MODES: u32 = 512;
+/// The pass also changes and takes in bodies with something to drop.
+pub const DROPS: u32 = 1024;
+/// All of that for bodies of the library that the program makes the code of, also without `-O`. Not in the table: `all` does not mean it.
+pub const LIB: u32 = 1 << 30;
 /// Without the checks for overflow; not in the table, since it changes what a program does.
 pub const WRAP: u32 = 1 << 31;
-const _: () = assert!(crate::attr::apart(&[FLOATS, DIV, ARRAYS, INLINE, SPLIT, VALUES, CSE, JUMPS, LOOPS, MODES, WRAP]));
+const _: () = assert!(crate::attr::apart(&[FLOATS, DIV, ARRAYS, INLINE, SPLIT, VALUES, CSE, JUMPS, LOOPS, MODES, DROPS, LIB, WRAP]));
 
 #[derive(Clone, Copy)]
 pub struct Opt { pub on: u32, /// How many instructions a fn may have to be taken in.
@@ -30,13 +34,13 @@ pub struct Opt { pub on: u32, /// How many instructions a fn may have to be take
 impl Opt {
     #[inline(always)]
     pub fn has(self, x: u32) -> bool { self.on & x != 0 }
-    pub fn level(o: bool) -> Opt { Opt { on: TABLE.iter().enumerate().map(|(i, x)| ((x.1 || o) as u32) << i).sum(), limit: 16 } }
+    pub fn level(o: bool) -> Opt { Opt { on: TABLE.iter().enumerate().map(|(i, x)| ((x.1 || o) as u32) << i).sum::<u32>() | LIB, limit: 16 } }
     /// `+div,-floats`, one after the other; `+all` and `-all` for every one.
     pub fn change(&mut self, l: &str) -> Result<(), String> {
         for x in l.split(',').filter(|x| !x.is_empty()) {
             let n = x.trim_start_matches(['+', '-']);
             if let Some(v) = n.strip_prefix("inline=") { self.limit = v.parse().map_err(|_| format!("`{n}` needs a number"))?; self.on |= INLINE; continue; }
-            let m = match TABLE.iter().position(|t| t.0 == n) { Some(i) => 1 << i, None if n == "all" => (1 << TABLE.len()) - 1, None => return Err(format!("unknown optimisation `{n}`; known: all, {}", TABLE.iter().map(|t| t.0).collect::<Vec<_>>().join(", "))) };
+            let m = match TABLE.iter().position(|t| t.0 == n) { Some(i) => 1 << i, None if n == "all" => (1 << TABLE.len()) - 1, None if n == "lib" => LIB, None => return Err(format!("unknown optimisation `{n}`; known: all, lib, {}", TABLE.iter().map(|t| t.0).collect::<Vec<_>>().join(", "))) };
             if x.starts_with('-') { self.on &= !m; } else { self.on |= m; }
         }
         Ok(())
