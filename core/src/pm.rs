@@ -77,11 +77,23 @@ pub fn enter(g: &G, l: &[Lib]) -> Vec<u32> {
 }
 /// The path of the program of a foreign macro, its helper attributes, and its edition if that is known.
 fn parts<'g>(g: &'g G, m: &Macro) -> [&'g str; 3] { let mut l = g.lit(m.open).split(|c| *c == 0).map(|t| std::str::from_utf8(t).unwrap_or("")); [(); 3].map(|_| l.next().unwrap()) }
+/// Bits of `Shared::shadow` that only the imports of the crate told.
+static HIDDEN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 impl G {
     pub fn is_helper(&self, m: &Macro, name: &str) -> bool { parts(self, m)[1].split(' ').any(|h| h == name) }
+    /// Is an import seen that gives a macro the name of a derive of the library or the like? What was read before did not know it.
+    #[cold]
+    pub fn renames(&self, name: u32) {
+        let bit = crate::collect::derive_bit(self, name).map(|b| 1 << b).or_else(|| crate::attr::TESTS.iter().find(|x| x.0 == self.name(name)).map(|x| x.1));
+        if let Some(b) = bit { if *self.mac.shadow & b == 0 { HIDDEN.fetch_or(b, Relaxed); crate::util::fail(0, "a renamed macro"); } }
+    }
+    /// Did `renames` find one? Then all is done once more, and `note_foreign` knows.
+    #[cold]
+    pub fn renamed(&self) -> bool { *self.mac.procs && HIDDEN.load(Relaxed) & !*self.mac.shadow != 0 }
     /// Once all crates are known: the names that matter where attributes are read.
     #[cold]
     pub fn note_foreign(&self) {
+        *self.mac.shadow.get_mut() |= HIDDEN.load(Relaxed);
         for i in 0..self.mac.defs.len() {
             let d = self.mac.defs[i];
             if !d.native.foreign() { continue; }

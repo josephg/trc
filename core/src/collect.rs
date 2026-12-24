@@ -1645,6 +1645,7 @@ fn ctor_vis(g: &G, a: &Adt) -> u32 {
 /// Enters all items of the crate, given what the walks of its chunks have found.
 pub fn collect(g: &G, mut chunks: Vec<Chunk>, threads: usize) {
     if g.syms.macs.load(Relaxed) { in_bodies(g, &mut chunks); }
+    if *g.mac.procs { for i in chunks.iter().flat_map(|c| &c.pieces).flat_map(|p| &p.imports) { if i.name != i.sym && i.flags & GLOB == 0 { g.renames(i.name); } } }
     // Modules, in the order of the source.
     let root = *g.root;
     let mut cur = root;

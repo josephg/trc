@@ -142,7 +142,7 @@ impl<'g> Fx<'g> {
     #[cold]
     fn far_semi(&self, end: u32) -> bool { self.t() == k::SEMI && self.p + 1 == end && (!self.g.own(self.g.written(self.p)) || crate::opts::lint_named(self.g, "semicolon_in_expressions_from_macros")) }
     /// Reads the expansion of the call at the cursor with `f`.
-    fn within<R>(&mut self, what: &str, f: impl FnOnce(&mut Self) -> R) -> R {
+    pub(super) fn within<R>(&mut self, what: &str, f: impl FnOnce(&mut Self) -> R) -> R {
         let q = self.p;
         let (s, e, after) = self.expand();
         if s == e { fail(q, format!("expected {what}, found the end of a macro expansion")); }
@@ -269,9 +269,12 @@ impl<'g> Fx<'g> {
     }
     /// `include!` only makes items and expressions.
     fn no_include(&self, what: &str) { if self.t() == tok(k::MACID, s::INCLUDE) && unsafe { (*self.x.find(self.p).0).native } == crate::mac::Native::Include { self.err(&format!("non-{what} macro in {what} position: include")); } }
+    /// Is the call at the cursor the start of a range? That can only be if it was matched as an expression, whose brackets are gone.
+    fn bounds(&self) -> bool { let q = self.mac_at() + 2; matches!(self.g.tok(q + (self.g.tok(q) >> 6) + 1), k::DOT2 | k::DOT2EQ) }
     #[inline(never)]
     pub(super) fn mac_pat(&mut self, e: E, mode: u32, fl: u32) {
         if self.t() & 63 == k::NTO { if matches!(self.nt_kind(), fr::PAT | fr::PATP) { return self.inside(|s| s.pattern(e, mode, fl)); } return self.inside(|s| s.pat1(e, mode, fl)); }
+        if self.p >= crate::X0 && self.bounds() { let (e, _) = self.strip(e, mode); return self.range_or_lit(e, fl); }
         self.no_include("pattern");
         self.within("pattern", |s| s.pattern(e, mode, fl))
     }
