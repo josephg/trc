@@ -3549,7 +3549,8 @@ impl<'g> Fx<'g> {
                 let e = self.unary::<DR>(want, ND);
                 let e = if self.sh(e.ty()) == t::NEVER { self.coerce(e, want) } else { e };
                 self.st = tk - 1;
-                if self.on() && (!self.prim(e.ty()) || self.is_var(e.ty()) && !self.learn(e.ty())) { return self.over_un(La::NEG, e); }
+                if self.is_var(e.ty()) { self.learn(e.ty()); }
+                if self.on() && !self.prim(e.ty()) { return self.over_un(La::NEG, e); }
                 self.need_num(e.ty(), true);
                 self.negs.push((e.ty(), tk));
                 if self.wide(e.ty()) { let e = self.rv(e); return self.wneg(e, lit); }
@@ -3573,7 +3574,8 @@ impl<'g> Fx<'g> {
                 let e = self.pre(e);
                 if self.sh(e.ty()) == t::NEVER { return e; }
                 if self.sh(e.ty()) == t::BOOL { let J(c, l) = self.boolv(e) else { unreachable!() }; let (t, f) = self.jl[l as usize]; let c = self.not(c); return E::new(t::BOOL, if l == 0 { S(c) } else { self.pend(c, f, t) }); }
-                if self.on() && (!self.prim(e.ty()) || self.is_var(e.ty()) && !self.learn(e.ty())) { return self.over_un(La::NOT, e); }
+                if self.is_var(e.ty()) { self.learn(e.ty()); }
+                if self.on() && !self.prim(e.ty()) { return self.over_un(La::NOT, e); }
                 self.need_num(e.ty(), false);
                 if self.wide(e.ty()) { return self.wnot(e); }
                 let a = self.s(e);
