@@ -615,7 +615,8 @@ pub fn ask_own(g: &G, it: u32) {
     let g: &'static G = unsafe { &*(g as *const G) };
     let x = g.atys[it as usize];
     // Of another crate: only what a constant defines, the fns are asked in `reveal`.
-    if x.hid != 0 || it < g.base.atys && x.tr & !OPAQUE != fx::opaque::NOFN || !*g.sigs { return; }
+    if x.hid != 0 || it < g.base.atys && x.tr & !OPAQUE != fx::opaque::NOFN { return; }
+    if !*g.sigs && x.tr & !OPAQUE == fx::opaque::NOFN { return; }
     let _none = pre::Reading::none();
     let gen = glob::GENERIC.replace(false);
     let f = x.tr & !OPAQUE;
@@ -625,6 +626,14 @@ pub fn ask_own(g: &G, it: u32) {
     };
     glob::GENERIC.set(gen);
     if let Err(e) = r { std::panic::resume_unwind(Box::new(e)); }
+    if f != fx::opaque::NOFN && g.atys[it as usize].hid == 0 { same_opaque(g, it); }
+}
+/// A signature that a constant needs early is read again later, and then has other opaque types: `it` is what the one at the same place is.
+#[cold]
+fn same_opaque(g: &G, it: u32) {
+    let tok = g.atys[it as usize].tok;
+    let known = (g.base.atys as usize..g.atys.len()).map(|i| &g.atys[i]).find(|x| x.tok == tok && x.tr & OPAQUE != 0 && x.hid != 0).map(|x| x.hid);
+    if let Some(hid) = known { g.atys.at(it as usize).hid = hid; }
 }
 /// There is no `main`: is one declared in an `extern` block?
 #[cold]

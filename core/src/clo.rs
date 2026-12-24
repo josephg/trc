@@ -418,7 +418,7 @@ impl Fx<'_> {
         let mut ty = self.sh(e.ty());
         // What leads to something that can be called.
         let mut over = false;
-        while mods(ty) == 0 && self.adt_of(ty).is_some() {
+        while mods(ty) == 0 && (self.adt_of(ty).is_some() || self.is_param(ty)) {
             if self.callable(ty).is_some() { break; }
             let Some(x) = self.over_deref(e) else { break };
             e = self.autoderef(x); ty = self.sh(e.ty()); over = true;
