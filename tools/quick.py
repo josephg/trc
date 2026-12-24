@@ -147,6 +147,7 @@ def all_steps(setup, changed):
         steps.append((f"own-core-{target}", own_core_command(compiler, target), {}))
     steps.append(("routines", f"tools/routines.sh {compiler} --check", {}))
     steps.append(("crates", f"python3 tests/crates.py tests/crates -j 4 {compiler}", {}))
+    steps.append(("procmac", f"python3 tests/procmac.py {compiler}", {"REAL_ARGS": setup.real.removeprefix("--std real ")}))
     steps.append(("rejected", only_ok(f"tests/reject.sh {compiler} {rejected}"), {}))
     steps.append(("cut", only_ok(f"tests/chunks.sh {compiler} {cut}"), {}))
     return steps
