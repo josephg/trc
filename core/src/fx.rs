@@ -3755,7 +3755,7 @@ impl<'g> Fx<'g> {
                 if self.cmode && (m || { let t = self.sh(e.ty()); t & LOCAL != 0 || self.g.cells(t) }) { self.cmut = true; }
                 if raw && !self.is_place(e) && e.v() != Unit && self.sh(e.ty()) != t::NEVER { self.p = q; self.err("cannot take address of a temporary"); }
                 let v = if raw { self.addr_of0(e) } else { self.addr_of(e) };
-                if self.cmode && !raw && !ext { self.brief(e, v, m); }
+                if DR && self.cmode && !raw && !ext { self.brief(e, v, m); }
                 if DR { self.d.extm = false; }
                 if self.incl { self.note_ref(v, kd, e.ty()); }
                 if m && self.kctx { if let S(a) = v { let t = self.sh(e.ty()); if t & LOCAL != 0 || self.g.needs_drop(t) { self.lents.push(a); } } }
@@ -6632,7 +6632,7 @@ impl<'g> Fx<'g> {
     #[cold]
     fn brief(&mut self, e: E, at: V, m: bool) {
         if matches!(e.v(), L(..) | Var(_) | F(..)) { return; }
-        if let S(p) = at { if m || { let t = self.sh(e.ty()); t & LOCAL == 0 && self.g.cells(t) } { self.name_local(L(p, 0)); } }
+        if let S(p) = at { let t = self.sh(e.ty()); if (m || t & LOCAL == 0 && self.g.cells(t)) && !(self.conc(t) && self.g.layout(t).size == 0) { self.name_local(L(p, 0)); } }
     }
     /// Where the local that is at `r` got its name, or else `or`.
     #[cold]
