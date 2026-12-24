@@ -21,11 +21,27 @@ fn cheap(o: u8) -> bool { matches!(o, op::WMUL | op::WADD | op::WSUB | op::AND |
 impl Inl {
     /// Changes the branches of the body in `ins` that only choose.
     pub fn selects(&mut self, wraps: bool) {
-        if !self.s.ins.iter().any(|i| matches!(i.op, op::BRT | op::BRF)) { return; }
+        if !(0..self.s.ins.len()).any(|k| matches!(self.s.ins[k].op, op::BRT | op::BRF) && self.may(k)) { return; }
         self.unneeded();
         if std::mem::take(&mut self.s.moved) { self.s.at.sort_by_key(|a| a.i); }
         self.s.wraps = wraps;
         for k in 0..self.s.ins.len() { if matches!(self.s.ins[k].op, op::BRT | op::BRF) && !self.s.due_near(k) { self.choose(k); } }
+    }
+    /// Is there little behind the branch at `k`? A quick look that saves the walks for most bodies.
+    fn may(&self, k: usize) -> bool {
+        let mut found = false;
+        for j in k + 1..self.s.ins.len().min(k + 16) {
+            let i = &self.s.ins[j];
+            match i.op {
+                op::SET => found = true,
+                op::JMP => return true,
+                op::LABEL => return found,
+                op::DIV | op::REM | op::SHL | op::SHR => {}
+                o if o == op::NOP || cheap(crate::cg::wraps(o)) || READS[o as usize] & 8 != 0 && self.s.to[j] == 0 => {}
+                _ => return false,
+            }
+        }
+        false
     }
     /// Takes away what only computes for nobody, as the second walk does, so that the arms are what is left in the end.
     fn unneeded(&mut self) {
