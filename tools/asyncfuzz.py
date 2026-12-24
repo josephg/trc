@@ -359,7 +359,7 @@ if __name__ == '__main__':
     p.add_argument('--coroutines', action='store_true', help='with coroutines in place of futures, for the real std and edition 2024')
     p.add_argument('--edition', default='2021'); p.add_argument('--target', default='', help='for rustc and COMPILER; default: the host')
     a = p.parse_args()
-    if a.coroutines: a.edition, a.real = '2024', ['--std', 'real']; os.environ['RUSTC_BOOTSTRAP'] = '1'
+    if a.coroutines: src = os.environ.get('RUST_SRC', ''); a.edition, a.real = '2024', ['--std', 'real'] + (['--rust-src', src] if os.path.isdir(src + '/library') else []); os.environ['RUSTC_BOOTSTRAP'] = '1'
     dropfuzz.setup(a); DROPS = a.drops; CLOS = a.closures; MACROS = a.macros; PARTS = a.parts; CORO = a.coroutines; dropfuzz.program = program; dropfuzz.UNWIND = a.unwind; dropfuzz.EVENT = unwinding if a.unwind else None; os.makedirs(a.tmp, exist_ok=True); a.cc = os.path.abspath(a.cc)
     count = {}
     with ThreadPoolExecutor(a.j) as ex:
