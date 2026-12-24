@@ -51,3 +51,4 @@ tests/unwind/catch.rs
 tests/unwind/uncaught.rs
 tests/realstd/stops.rs
 tests/realstd/spin_intrinsic.rs
+tests/realstd/coroutine_ends.rs

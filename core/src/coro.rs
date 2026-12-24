@@ -224,7 +224,7 @@ impl Fx<'_> {
         let c = self.has(r.ty(), p, o, a.variants);
         self.br(true, c, done);
         let div = self.div;
-        if !self.dead { let to = if self.dr { resume } else { again }; self.in_scope(to, ty); self.raw(op::YIELD, 0, 0, to, 0); self.unowing(|s| s.ready(WAIT, None)); }
+        if !self.dead { let to = if self.dr { resume } else { again }; self.in_scope(to, ty, p); self.raw(op::YIELD, 0, 0, to, 0); self.unowing(|s| s.ready(WAIT, None)); }
         self.div = div;
         (self.dead, self.ghost) = (true, false);
         self.bind(done);
@@ -253,7 +253,7 @@ impl Fx<'_> {
         let div = self.div;
         if !self.dead {
             self.lref(resume);
-            self.in_scope(resume, t::UNIT);
+            self.in_scope(resume, t::UNIT, NOREF);
             self.raw(op::YIELD, 0, 0, resume, 0);
             self.unowing(|s| s.ready(GIVE, Some(e)));
             self.bind(resume);
@@ -287,7 +287,7 @@ impl Fx<'_> {
         }
     }
     /// Notes what is in scope at an `.await`, of a future of type `ty`.
-    fn in_scope(&mut self, at: u32, ty: Ty) {
+    fn in_scope(&mut self, at: u32, ty: Ty, but: Ref) {
         let base = self.vbase;
         self.coro.held.push((at, ty, Unit));
         let mut l: Vec<(u32, u32)> = self.undo.iter().filter(|u| u.0 as usize != *self.g.nsym).flat_map(|u| [(u.1, u.0), (self.scope[u.0 as usize], u.0)]).filter(|i| i.0 > base).collect();
@@ -300,7 +300,8 @@ impl Fx<'_> {
             if none && (e.ty() == t::UNIT || !(self.p..self.coro.end).any(|q| self.g.tok(q) == k::IDENT | s << 6)) { continue; }
             self.coro.held.push((at, e.ty(), if none { Unit } else { e.v() }));
         }
-        self.coro.held.extend(self.d.owed().map(|(t, v)| (at, t, v)));
+        // What a poll gave has nothing in it here.
+        self.coro.held.extend(self.d.owed().filter(|(_, v)| !matches!(*v, L(p, _) | M(p, _) if p == but)).map(|(t, v)| (at, t, v)));
     }
     /// The place `v` is no longer needed.
     pub(super) fn out_of_scope(&mut self, v: V) { let l = match v { L(p, 0) if rk(p) == ADDR => ri(p) as u32, Var(l) => l, _ => return }; let p = self.pos(); self.coro.ends.push((l, p)); }
@@ -500,7 +501,7 @@ impl Fx<'_> {
                     op::BRT | op::BRF | op::YIELD => { let l = label(&b, if x.op == op::YIELD { x.a } else { x.b }) as usize; for (a, b) in live.iter_mut().zip(&used[l]) { *a |= b; } }
                     _ => {}
                 }
-                while let Some(e) = ends.pop_if(|e| e.0 >= i) { put(&mut lent, e.1); }
+                while let Some(e) = ends.pop_if(|e| e.0 > i) { put(&mut lent, e.1); }
                 while let Some(m) = makes.pop_if(|m| m.0 > i) { cut(&mut lent, m.1); }
                 let mut now: Bits = live.iter().zip(&lent).map(|(a, b)| a | b).collect();
                 if x.op == op::SET && which[x.a as usize] != usize::MAX { put(&mut now, which[x.a as usize]); }
@@ -808,7 +809,8 @@ impl Fx<'_> {
             // It does not look at what it is given.
             let r = g.subst(g.pair(c.params).1, g.tuple_of(args));
             let d = self.memlocal(r);
-            self.push_val(E::new(r, if self.cls(r) == Cls::Unit { Unit } else { M(d.p, 0) }));
+            let e = match self.cls(r) { Cls::Unit => E::new(r, Unit), Cls::Agg => E::new(r, M(d.p, 0)), _ => self.rv(E::new(r, L(d.p, 0))) };
+            self.push_val(e);
             self.call_tr(self.lang(La::COROUTINE), 0, &[t, r], base, ND, NONE);
         } else {
             let (z, ct) = (self.imm(0), self.context(0));
