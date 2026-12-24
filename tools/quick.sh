@@ -3,19 +3,20 @@
 # of the tests with every kind of target, library and optimisation, where the whole tools/check.sh has failed for branches that were tested in one of these ways only. All steps run at the same time.
 # FILTER (a pattern of grep -E) picks steps by name. Every step that fails is named with the first lines of what it said and the command that runs it alone. Exit code 0: all passed.
 # The sample: each STEP-th test (default 9), always the tests that COMMIT changed against main, always the tests with the real library.
-set -e; cd "$(dirname "$0")/.."
+set -e; cd "$(dirname "$0")/.." # of the tests that panic on purpose none runs with the real library: on wasm their last output is lost
 if [ "$1" != --there ]; then . tools/host.sh; put_locks; sha=$(git rev-parse --short "${1:-HEAD}^{commit}"); dir=target/check/quick-$sha
   new=$(git diff --name-only --diff-filter=AM "$(git merge-base main "$sha")" "$sha" -- tests | grep -E '^tests/(run|core|panic|realstd|reject)[^/]*/[^/]*\.rs$' | head -80 | tr '\n' ' ') || true
-  git archive "$sha" core tools tests | ssh "$host" "mkdir -p ~/src/derust/$dir && tar x -m -C ~/src/derust/$dir"
+  git archive "$sha" core tools tests | ssh "$host" "mkdir -p ~/src/derust/$dir && tar x -m -C ~/src/derust/$dir"; ssh "$host" "cat > ~/src/derust/$dir/tools/quick.sh; chmod +x ~/src/derust/$dir/tools/quick.sh" < tools/quick.sh # also for commits that are older than it
   ssh "$host" "cd ~/src/derust/$dir && export NEW='$new' STEP='${STEP:-9}' QUICK='${2:-.}' && ../../../busy timeout 900 tools/quick.sh --there"; r=$?; ssh "$host" "rm -r ~/src/derust/$dir"; exit $r
 fi
 set +e; r=$(cd ../../.. && pwd); [ -e target/bench ] || { mkdir -p target; ln -s "$r/target/bench" target/bench; }; export RUSTUP_AUTO_INSTALL=0 CARGO_HOME=$r/target/cargo-home TMPDIR=$r/target/tmp ORACLE=$r/target/oracle JOBS=4 BUILT=1; t0=$(date +%s)
-T=$(mktemp -d); trap 'rm -r "$T"' EXIT; (cd core && CARGO_TARGET_DIR=$r/target/quick-build cargo build --release --offline 2>&1) > $T/build; cp "$r/target/quick-build/release/derust" $T/derust 2>/dev/null
+T=$(mktemp -d); trap 'rm -r "$T"' EXIT; 
+( flock 9; cd core && touch src/main.rs && CARGO_TARGET_DIR=$r/target/quick-build cargo build --release --offline > $T/build 2>&1; cp "$r/target/quick-build/release/derust" $T/derust 2>/dev/null ) 9> "$r/target/quick-build.lock"
 if grep -qE '^(error|warning: unused)' $T/build; then grep -E '^(error|warning: unused)' -A7 $T/build | head -30; echo "BUILD FAILED"; exit 1; fi; echo "built in $(($(date +%s) - t0)) s"
 export D=$T/derust T; src=$r/target/rust-src; R="--std real"; [ ! -d "$src/library" ] || R+=" --rust-src $src"; export R; ulimit -c 0
 for o in "" -O "--target wasm32-wasip1" "--target wasm32-wasip1 -O"; do echo 'fn main() {}' > $T/e.rs; $D $R $o $T/e.rs -o $T/e > $T/img 2>&1 || { cat $T/img; echo "THE IMAGES OF THE REAL LIBRARY FAIL $o"; exit 1; }; done
 pick() { ls "$@" 2>/dev/null | awk -v s="$STEP" 'NR % s == 1 % s'; }; new() { for f in $NEW; do case $f in $1) [ -s "$f" ] && echo "$f";; esac; done; }
-both=$( { pick tests/run*/*.rs tests/core/*.rs tests/spec_{closures,drop,macros,traits}/*.rs; new 'tests/run*'; new 'tests/core/*'; } | grep -vE 'tests/run_(freebsd|linux|libc)/' | sort -u); std=$(ls tests/core/*.rs tests/run_drop/*.rs tests/run_closures/*.rs | awk 'NR % 4 == 1'); L=x86_64-unknown-linux-gnu; W=wasm32-wasip1
+both=$( { pick tests/run*/*.rs tests/core/*.rs tests/spec_{closures,drop,macros,traits}/*.rs; new 'tests/run*'; new 'tests/core/*'; } | grep -vE 'tests/run_(freebsd|linux|libc)/' | sort -u); std=$(ls tests/core/*.rs tests/run_drop/*.rs tests/run_closures/*.rs | grep -vxFf tests/panics.txt | awk 'NR % 4 == 1'); L=x86_64-unknown-linux-gnu; W=wasm32-wasip1
 bad=$( { pick tests/reject*/*.rs; new 'tests/reject*'; } | sort -u)
 names=(); step() { n=$1; shift; echo "$n" | grep -qE "$QUICK" || return; names+=("$n"); printf '%s\n' "$*" > "$T/$n.cmd"; ( s=$(date +%s); bash -c "$*" > "$T/$n.out" 2>&1; echo $? > "$T/$n.rc"; echo $(($(date +%s) - s)) > "$T/$n.s" ) & }
 for o in "" "-O" "-O -C debug-assertions=on"; do k=${o//[^A-Za-z]/}; step "own-linux$k" "FLAGS='$o' tests/target.sh \$D $L" $both; step "own-wasm$k" "FLAGS='$o' tests/target.sh \$D $W" $both; done
