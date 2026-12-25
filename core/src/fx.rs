@@ -59,6 +59,8 @@ mod graph;
 pub mod denied;
 #[path = "advice.rs"]
 pub mod advice;
+#[path = "migrate.rs"]
+mod migrate;
 #[path = "borrowck.rs"]
 pub mod borrowck;
 
@@ -1021,7 +1023,7 @@ impl<'g> Fx<'g> {
     fn tuple(&mut self, l: &[Ty]) -> Ty { if l.iter().all(|x| x & LOCAL == 0) { self.intern_tuple(l) } else { let s = self.ltl.len() as u32; self.ltl.extend(l); self.newlt(Lt::Tuple(s, l.len() as u32)) } }
     /// Is it one of `AsyncFnOnce`, `AsyncFnMut` and `AsyncFn`, which core declares in a row?
     #[inline(never)]
-    fn async_fns(&self, tr: u32) -> bool { let a = self.lang(La::ASYNC_ONCE); a != 0 && tr.wrapping_sub(a) < 3 }
+    pub(super) fn async_fns(&self, tr: u32) -> bool { let a = self.lang(La::ASYNC_ONCE); a != 0 && tr.wrapping_sub(a) < 3 }
     fn trself(&self, tr: u32, args: Ty) -> Ty { if self.g.traits[tr as usize].np == 1 { return self.sh(args); } let Lt::Tuple(s, _) = self.lk(args) else { unreachable!() }; self.sh(self.telem(args, s, 0)) }
     /// Reads `Trait<..>`, applied to `me`.
     pub fn trait_ref(&mut self, me: Ty) -> Bound { self.trait_ref0(me, false) }
@@ -3829,7 +3831,8 @@ impl<'g> Fx<'g> {
         if want != NONE && !self.is_var(want) && alone { self.hinted += 1; self.unify(ty, want); return self.cast(e, ty); }
         // A thin raw pointer may become another one, or a number.
         let raw = mods(from) != 0 && self.der(from).0 >= CPTR && !self.is_open_ptr(from) && self.cls(from) == Cls::Scalar;
-        if self.is_var(from) || mods(from) != 0 && !raw { return self.cast(e, ty); }
+        let fat = mods(from) != 0 && self.der(from).0 >= CPTR && self.cls(from) == Cls::Fat;
+        if self.is_var(from) || mods(from) != 0 && !raw && !fat { return self.cast(e, ty); }
         // What is done with it later on tells the number that it is.
         if !(raw || is_int(from) && !is_wide(from) || is_float(from) && !is_soft(from) || from == t::BOOL) { return self.late_cast(e, ty); }
         self.narrow_(ty);
@@ -4682,7 +4685,30 @@ impl<'g> Fx<'g> {
             let e = self.coerce(e, pt);
             self.put(d, e);
             self.push_mem(d.p, pt);
-        } else { let e = self.expr(pt, ND); let e = self.coerce(e, pt); let e = self.rv(e); self.push_arg(e); }
+        } else {
+            let e = self.expr(pt, ND);
+            if self.hints.len() != h && mods(pt) != 0 { self.leads_to(pt, e.ty(), h); }
+            let e = self.coerce(e, pt); let e = self.rv(e); self.push_arg(e);
+        }
+    }
+    /// `take(&mut s)` where a `u8` is expected and `s` is a `&mut u8` or `Box<u8>`: the parameter `&mut T` is a `&mut u8`, and the argument leads to one.
+    #[cold]
+    fn leads_to(&mut self, pt: Ty, of: Ty, h: usize) {
+        let t = self.der(self.sh(pt)).1;
+        let w = if self.is_var(t) { self.hint(t, h) } else { NONE };
+        let of = self.sh(of);
+        if w == NONE || mods(of) == 0 { return; }
+        let (w, mut x) = (self.sh(w), self.sh(self.der(of).1));
+        if x == w || self.is_var(x) { return; }
+        loop {
+            x = match self.lk_any(x) {
+                _ if mods(x) != 0 => { if self.der(x).0 > MUTREF { return; } self.der(x).1 }
+                Lt::App(a, s, _) if a == self.lang(La::BOX) => self.telem(x, s, 0),
+                _ => return,
+            };
+            x = self.sh(x);
+            if x == w { self.hinted += 1; self.unify(t, w); return; }
+        }
     }
     /// The argument for a parameter `&Q` of fn `f`, where `Q` is not known yet. Of a reference to a reference, or to what has a `Deref`, the bounds tell how often
     /// it is followed: `map.get(&key)` with a `key: &K`, if `K: Borrow<Q>` holds for one type only. Were they asked?
@@ -7518,10 +7544,15 @@ impl<'g> Fx<'g> {
                 // Nor for `let _: str = *s;`, which only names one.
                 if self.at_eq() && ty >= t::STR && mods(ty) == 0 && self.g.lacking(ty) && self.reads_as_place(self.p + 1, k::SEMI) { (just, ty) = (ty, NONE); }
                 else if self.t() != k::SEMI { ty = self.with_size(ty, at); }
-            } else { ty = self.ty(); }
+            } else {
+                let at = self.p;
+                ty = self.ty_unsized();
+                // `let (a, _): (u8, str);`: only what has a name needs one.
+                if simple || self.t() != k::SEMI { ty = self.with_size(ty, at); }
+            }
         }
         if self.eat(k::SEMI) {
-            if !simple { let end = std::mem::replace(&mut self.p, pat); let t = self.let_names(DR); self.p = end; if ty != NONE { self.must(ty, t); } return; }
+            if !simple { let end = std::mem::replace(&mut self.p, pat); let n = self.vars.len(); let t = self.let_names(DR); self.p = end; if ty != NONE { self.must(ty, t); for i in n..self.vars.len() { self.with_size(self.vars[i].ty(), pat); } } return; }
             if ty == NONE || ty & LOCAL != 0 { if ty == NONE { ty = self.newvar(false); } let l = self.newlocal(ty, 0); self.newlocal(t::USIZE, 0); let n = self.bsym(q, nt >> 6); self.bound_at = q; self.push_var(n, ty, Var(l)); if self.tl_on { let q = self.bound_at; self.tl_let(q, ty, trail::K::Unset); } self.fast = 0; self.late.push((self.vars.len() as u32 - 1, l)); if DR { self.declare(ty, Var(l), false); } return; }
             let v = self.storage(ty); let n = self.bsym(q, nt >> 6); self.bound_at = q; self.push_var(n, ty, v); if self.tl_on { let q = self.bound_at; self.tl_let(q, ty, trail::K::Unset); } if DR { self.declare(ty, v, false); } return;
         }

@@ -1973,7 +1973,7 @@ fn copy_fields(g: &'static G, fx: &mut fx::Fx) {
             fx.enter_wf(a.b0, a.nb, None, a.tok - 1);
             // As in `derived_bounds`.
             let mut l: Vec<_> = (0..a.np).map(|i| Bound { tr, args: t::PARAM0 + i }).collect();
-            if a.np != 0 { for f in fs { projs(g, f.ty, &mut |t| l.push(Bound { tr, args: t })); } }
+            for (k, f) in fs.iter().enumerate().filter(|_| a.np != 0) { let mut told = None; projs(g, f.ty, &mut |t| if *told.get_or_insert_with(|| attr::names_types_of(g, a, k as u32)) { l.push(Bound { tr, args: t }); }); }
             fx.assume_all(&l);
             attr::each_field(g, a, false, |f| { if easy(f.ty, d) { return; } let t = fx.nz(f.ty); if fx.builtin(tr, t) != 2 { fail(a.tok - 1, if tr == CLONE { format!("the trait bound `{}: Clone` is not satisfied", g.tyname(t)) } else { format!("the trait `Copy` cannot be implemented for this type: a field is `{}`, which is not `Copy`", g.tyname(t)) }); } });
         }

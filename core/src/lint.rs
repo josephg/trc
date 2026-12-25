@@ -27,7 +27,7 @@ lints! { warnings WARN false renamed_and_removed_lints WARN false unknown_lints 
     function_casts_as_integer WARN false deprecated WARN false non_shorthand_field_patterns WARN false unused_import_braces ALLOW false non_ascii_idents ALLOW false break_with_label_and_loop WARN false
     ambiguous_negative_literals ALLOW false mismatched_lifetime_syntaxes WARN false
     missing_docs ALLOW false missing_debug_implementations ALLOW false missing_copy_implementations ALLOW false trivial_casts ALLOW false trivial_numeric_casts ALLOW false
-    redundant_imports ALLOW false unused_extern_crates ALLOW false rust_2024_prelude_collisions ALLOW false deprecated_safe_2024 ALLOW false
+    redundant_imports ALLOW false unused_extern_crates ALLOW false rust_2024_prelude_collisions ALLOW false deprecated_safe_2024 ALLOW false rust_2021_incompatible_closure_captures ALLOW false
     let_underscore_drop ALLOW false unused_macro_rules ALLOW false missing_abi WARN false missing_unsafe_on_extern ALLOW false unsafe_attr_outside_unsafe ALLOW false
     meta_variable_misuse ALLOW false invalid_doc_attributes WARN false dangling_pointers_from_temporaries WARN false drop_bounds WARN false dyn_drop WARN false coherence_leak_check WARN false }
 /// Other names that rustc knows.
@@ -48,6 +48,7 @@ fn members(n: &str) -> Vec<u8> {
         "keyword_idents" => of(&|x| x.0.starts_with(n)), "rust_2024_compatibility" => of(&|x| matches!(x.0, "keyword_idents_2024" | "static_mut_refs" | "missing_unsafe_on_extern" | "unsafe_attr_outside_unsafe" | "rust_2024_prelude_collisions" | "deprecated_safe_2024")),
         "rust_2018_idioms" => of(&|x| x.0 == "unused_extern_crates"),
         "future_incompatible" => of(&|x| matches!(x.0, "ambiguous_associated_items" | "aligned_fields_in_packed" | "macro_expanded_macro_exports_accessed_by_absolute_paths")), "let_underscore" => of(&|x| x.0.starts_with(n)),
+        "rust_2021_compatibility" => of(&|x| x.0 == "rust_2021_incompatible_closure_captures"),
         "rust_2018_compatibility" => of(&|x| matches!(x.0, "keyword_idents_2018" | "absolute_paths_not_starting_with_crate")), _ => of(&|x| x.0 == n) }
 }
 /// In the tokens `a..b`, the lint has this level.

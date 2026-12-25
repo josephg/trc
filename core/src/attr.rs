@@ -1335,13 +1335,13 @@ pub fn names_types_of(g: &G, a: &crate::glob::Adt, i: u32) -> bool {
     loop {
         let t = g.tok(p);
         match t & 63 {
-            k::EOF | k::SEMI | k::RC | k::RP => return false,
-            k::COMMA if angles == 0 => return false,
+            k::EOF => return false,
+            k::SEMI | k::RC | k::RP | k::COMMA if angles == 0 => return false,
             k::IDENT if g.tok(p + 1) == k::PATH && g.tok(p - 1) != k::PATH && names.contains(&(t >> 6)) => return true,
             _ => {}
         }
         // Within brackets there are commas, too.
-        angles += match t & 63 { k::LT | k::LP | k::LB => 1, _ => 0 };
+        angles += match t & 63 { k::LT | k::LP | k::LB | k::LC => 1, k::GT | k::RP | k::RB | k::RC => -1, k::SHR => -2, _ => 0 };
         p += 1;
     }
 }

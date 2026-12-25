@@ -1,14 +1,14 @@
 //! Closures and calls of values. A closure's body is compiled where it stands, into a `Body` of its own that shares the
 //! inference table with the enclosing fn. What it captures, and how, is read off the finished IR; only then is the
 //! closure value built. See docs/design/closures.md.
-use super::*;
+use super::{migrate::Part, *};
 
 /// A closure of the fn being checked. Its types may still be inferred.
-pub struct PClo { pub id: u32, pub kind: u8, pub params: Ty, pub ret: Ty, pub caps: Vec<Ty>, pub real: Vec<Ty> /* see `Clo::real`; of `CORO` these and then `Clo::inner` */, pub tok: u32, pub at: Vec<u32> /* see `Clo::at` */, pub lends: u32, pub body: Body, pub why: [(u32, u8); 2] /* why it is not `Fn`, and not `FnMut`: the first use, and how */ }
+pub struct PClo { pub id: u32, pub kind: u8, pub params: Ty, pub ret: Ty, pub caps: Vec<Ty>, pub real: Vec<Ty> /* see `Clo::real`; of `CORO` these and then `Clo::inner` */, pub tok: u32, pub at: Vec<u32> /* see `Clo::at` */, pub lends: u32, pub body: Body, pub why: [(u32, u8); 2] /* why it is not `Fn`, and not `FnMut`: the first use, and how */, pub once: bool /* it was made where only `FnOnce` is asked for: so it is no more, whatever its body does */ }
 /// How a place is used, strongest last.
-const READ: u8 = 0;
-const WRITE: u8 = 1;
-const MOVE_: u8 = 2;
+pub(super) const READ: u8 = 0;
+pub(super) const WRITE: u8 = 1;
+pub(super) const MOVE_: u8 = 2;
 /// Notes taken while the body of a closure is compiled.
 #[derive(Default)]
 pub struct Notes {
@@ -29,6 +29,8 @@ pub struct Notes {
     /// Where the accesses in `roots` are written, and `PClo::why`.
     at: Vec<u32>,
     why: [(u32, u8); 2],
+    /// What the rules since 2021 would change: see migrate.rs.
+    changes: u8,
 }
 impl Notes { /** Addresses of what references are made to. */ pub(super) fn borrows(&self) -> impl Iterator<Item = Ref> + '_ { self.uses.iter().filter(|u| u.2 != MOVE_).map(|u| u.0) } fn clear(&mut self) { self.roots.clear(); self.uses.clear(); self.taken.clear(); self.peeks.clear(); self.ends.clear(); self.order.clear(); self.boxes.clear(); self.at.clear(); } }
 /// Step from a captured variable to a place in it. `off`: constant offset in the parent before the step.
@@ -122,7 +124,7 @@ impl Fx<'_> {
         if self.is_var(x) { return Pick::Maybe; }
         // Only safe ones with the ABI of Rust, as of 1.100.
         if match self.lk_any(x) { Lt::FnPtr(l, _) => marks(&self.elems(l)).1 != 0, Lt::FnDef(f, _) => { let f = &self.g.fns[f as usize]; f.unsaf || f.vari || f.cabi } _ => false } { return Pick::No; }
-        if tr != FNONCE && !self.lend_ok && self.lending(x) { return Pick::No; }
+        if tr != FNONCE && (!self.lend_ok && self.lending(x) || self.is_once(x)) { return Pick::No; }
         let want = self.pair(args).1;
         match self.callable(me) { Some((k, p, _)) if k as u32 > tr - FNONCE && self.same(p, want) != 0 => Pick::Builtin, _ => Pick::No }
     }
@@ -453,7 +455,8 @@ impl Fx<'_> {
         // It may be the type of a fn, but then nobody can call that.
         let gives = if let Lt::FnPtr(l, _) = self.lk_any(ty) { let l = self.elems(l); l[marks(&l).0] } else { self.callable(ty).map_or(NONE, |c| c.2) };
         if self.unsized_(gives) { self.no_size(gives, self.g.callee_start(tk)); }
-        let Some((kind, ps, ret)) = self.callable(ty) else { fail(self.past_marks(crate::attr::expr_start(self.g, tk, false)), format!("expected function, found `{}`", self.tn(ty))) };
+        let Some((mut kind, ps, ret)) = self.callable(ty) else { fail(self.past_marks(crate::attr::expr_start(self.g, tk, false)), format!("expected function, found `{}`", self.tn(ty))) };
+        if kind != 1 && self.is_once(ty) { kind = 1; }
         if over && kind == 2 { e = self.own(e); }
         if self.tl_on { if matches!(self.lk_any(ty), Lt::FnPtr(_, _)) || kind == 1 { self.tl.flush(); } else { self.tl_recv(if kind == 2 { MUTREF } else { REF }, e0, e.typed(ty)); } }
         let (mut once, mut me) = (false, NOREF);
@@ -744,6 +747,7 @@ impl Fx<'_> {
             if block { s.block(ret, d) } else { s.expr(ret, d) }
         });
         if asy { self.paired(e.ty(), ret); }
+        if want != NONE && self.told_once(want) { let t = self.sh(e.ty()); if let Tk::Closure(c, _) = self.g.tys[t as usize] { self.pclos.iter_mut().rev().find(|x| x.id == c).unwrap().once = true; } }
         e
     }
     /// The closure `c` makes futures of type `f`: do these refer to it?
@@ -754,6 +758,22 @@ impl Fx<'_> {
         let (i, j) = (at(self, c), at(self, f));
         if self.pclos[j].lends == NONE { (self.pclos[i].lends, self.pclos[j].lends) = (NONE, 0); } else if self.pclos[j].lends != 0 { (self.pclos[i].lends, self.pclos[j].lends) = (1, c + 1); }
     }
+    /// Is of what will be `want` only asked that it can be called once?
+    fn told_once(&mut self, want: Ty) -> bool {
+        let w = self.sh(want);
+        if !self.is_var(w) { return false; }
+        let asy = self.lang(La::ASYNC_ONCE);
+        let mut once = false;
+        for i in 0..self.pending.len() {
+            let (tr, args) = (self.pending[i].tr, self.pending[i].args);
+            if tr & BIND != 0 || tr >= OPQ || self.trself(tr, args) != w { continue; }
+            if tr == FNONCE || asy != 0 && tr == asy { once = true; continue; }
+            // Also not if a trait may ask for more.
+            if tr.wrapping_sub(FNONCE) <= FN - FNONCE || self.async_fns(tr) || tr >= NBT && self.g.traits[tr as usize].ns != 0 { return false; }
+        }
+        once
+    }
+    fn is_once(&self, t: Ty) -> bool { let t = self.sh(t); !self.pclos.is_empty() && t & LOCAL == 0 && mods(t) == 0 && matches!(self.g.tys[t as usize], Tk::Closure(..)) && self.clo_of(t).once }
     /// What the future of an `async` closure is expected to give, if `want` is expected and that says it returns `ret`.
     #[cold]
     fn expected_out(&mut self, want: Ty, ret: Option<Ty>) -> Option<Ty> {
@@ -875,6 +895,7 @@ impl Fx<'_> {
         let asy = coro && self.coro.asy;
         let (nodes, items, kind) = self.captures(mv && !asy, self.g.edition_of(tk) < "2021", ty);
         let why = self.notes.why;
+        if self.notes.changes != 0 { self.tell_changes(tk, self.notes.changes); }
         if g.feat(crate::mac::RUSTC) && crate::attr::shows_captures(g, tk) { self.show_captures(tk, &nodes, &items); }
         // It may also have a `&mut` of the closure's to itself: that is all the same to a call by value.
         // The copy of a pointer in a box refers to what is the closure's, too.
@@ -910,7 +931,7 @@ impl Fx<'_> {
             if coro { g.clos.at(id as usize).st = items.len() as u32; let q = self.addr(ds.p, ds.off); let f = self.e1(op::FIELD, ty, q, items.len() as u32); let z = self.imm(0); self.store(state, f, 0, z); if lends == 1 { let f = self.e1(op::FIELD, ty, q, (items.len() + 1 + across.0.len()) as u32); self.store(t::USIZE, f, 0, z); } }
         }
         let (kind, ret) = if coro { caps.push(state); caps.extend(&across.0); real.extend(&across.1); (flow, out) } else { (kind, ret) };
-        self.pclos.push(PClo { id, kind, params, ret, caps, real, tok: tk, at: across.2, lends, body, why });
+        self.pclos.push(PClo { id, kind, params, ret, caps, real, tok: tk, at: across.2, lends, body, why, once: false });
         E::new(ty, v)
     }
     /// `return` in a closure: how the value travels depends on its type, which may have become known only now, or not yet.
@@ -1053,7 +1074,7 @@ impl Fx<'_> {
     /// Works out from the finished body what it captures, makes its accesses use the captured values, and tells which `Fn` traits it has.
     /// `old`: the rules before edition 2021, all of each variable that is in it, if only in `let _ = x`.
     fn captures(&mut self, mv: bool, old: bool, clo: Ty) -> (Vec<Node>, Vec<Item>, u8) {
-        self.notes.why = [(NONE, 0); 2];
+        (self.notes.why, self.notes.changes) = ([(NONE, 0); 2], 0);
         if self.notes.roots.is_empty() { self.notes.clear(); if self.dr { self.end_env(&[], vec![], clo, 3); } return (vec![], vec![], 3); }
         let mut notes = std::mem::take(&mut self.notes);
         let mut b = std::mem::take(&mut self.b);
@@ -1146,6 +1167,7 @@ impl Fx<'_> {
             of.fill(NONE);
         }
         for r in &notes.roots { if !vars.contains(&r.1) { vars.push(r.1); } }
+        let asks = old && self.g.lint.wants(crate::lint::l::rust_2021_incompatible_closure_captures);
         let twins = if self.dr { self.twins(&b, &im, &lm) } else { vec![] };
         if vars.len() > 1 { uses.sort_by_key(|u| vars.iter().position(|v| *v == u.it.var)); }
         for us in uses.chunk_by(|x, y| x.it.var == y.it.var) {
@@ -1153,7 +1175,12 @@ impl Fx<'_> {
             let k0 = items.len();
             for u in us { self.merge_use(&mut items, k0, u.it, &nodes); }
             for u in us { let k = items[k0..].iter().position(|i| self.covers(&nodes, i.at, u.it.at) == 2).map_or(NONE, |x| (k0 + x) as u32); let o = &mut of[u.acc as usize]; if k == NONE || *o != NONE && *o != k { *o = NONE - 1; } else { *o = k; } }
-            if us.iter().any(|u| of[u.acc as usize] == NONE - 1) || items[k0..].iter().any(|i| i.val && i.at.ty == NONE) || twins.contains(&v) || old {
+            let whole = us.iter().any(|u| of[u.acc as usize] == NONE - 1) || items[k0..].iter().any(|i| i.val && i.at.ty == NONE) || twins.contains(&v);
+            if asks && !whole {
+                let parts: Vec<Part> = items[k0..].iter().map(|i| Part { ty: self.norm(i.at.ty, true), off: i.at.off as u64, mode: if i.val { MOVE_ } else { i.mode } }).collect();
+                if items[k0..].iter().all(|i| !i.val || nodes[i.at.node as usize].par == NONE) { notes.changes |= self.capture_changes(self.vars[v as usize].ty(), &parts, mv); }
+            }
+            if whole || old {
                 // An access that no single part serves: all of the variable.
                 items.truncate(k0);
                 let node = nodes.iter().position(|n| n.step == Step::Var(v)).unwrap() as u32;
@@ -1163,6 +1190,7 @@ impl Fx<'_> {
         }
         if old { for &v in &vars { if !items.iter().any(|i| i.var == v) {
             let node = nodes.iter().position(|n| n.step == Step::Var(v)).unwrap() as u32;
+            if asks { notes.changes |= self.capture_changes(self.vars[v as usize].ty(), &[], mv); }
             items.push(Item { var: v, at: Place { node, off: 0, size: INF, ty: self.vars[v as usize].ty() }, val: mv, mode: READ, reborrow: false, bx: NONE });
         } } }
         for it in &mut items {
