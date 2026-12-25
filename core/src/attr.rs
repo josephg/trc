@@ -159,6 +159,8 @@ pub fn plain(g: &G, p: u32, end: u32, n: &str, r: &mut u32) {
         "test" | "ignore" | "should_panic" if *g.testing => g.tests.lock().unwrap().push((p, match n { "test" => 0, "ignore" => 1, _ => 2 })),
         "bench" if *g.testing && g.real_std("rt", "lang_start", 1).is_some() => g.tests.lock().unwrap().push((p, 4)),
         "proc_macro" | "proc_macro_attribute" | "proc_macro_derive" if *g.procmac => { if n == "proc_macro_derive" { mac_name(g, p); } else if p + 1 != end { malformed(g, p, end); } g.tests.lock().unwrap().push((p, match n { "proc_macro" => 16, "proc_macro_attribute" => 32, _ => 48 })); }
+        // `cargo test` does not say that the crate is one of macros.
+        "proc_macro" | "proc_macro_attribute" | "proc_macro_derive" if *g.testing => {}
         // Without `--test` these fns do not exist.
         "test" | "bench" | "test_case" => { if !lib { on_item(g, p, end, n); } *r |= OFF }
         "no_mangle" | "export_name" | "link_section" if !lib && g.edition_of(p) >= "2024" && !(g.tok(p - 1) & 63 == k::LP && g.tok(p - 2) == kw(s::UNSAFE)) => fail(p, "unsafe attribute used without unsafe"),
