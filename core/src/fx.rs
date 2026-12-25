@@ -7933,7 +7933,7 @@ impl<'g> Fx<'g> {
     #[inline(never)]
     fn ty_marked(&mut self) -> Ty {
         let (at, t) = (self.slot_here(), self.t());
-        let own = !matches!(t & 63, k::LT | k::SHL | k::IDENT | k::PATH) && !(t & 63 == k::KW && matches!(t >> 6, s::SELFTY | s::CRATE | s::SELF | s::SUPER));
+        let own = !matches!(t & 63, k::LT | k::SHL | k::IDENT | k::PATH) && !(t & 63 == k::KW && matches!(t >> 6, s::SELFTY | s::CRATE | s::SELF | s::SUPER | s::IMPL));
         self.nominal_ty = false;
         let r = self.ty_unsized1();
         // Texts elsewhere, such as that of a default, are read without it.

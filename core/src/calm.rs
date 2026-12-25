@@ -67,7 +67,7 @@ impl Maker<'_, '_> {
     pub fn calm(&mut self) -> bool {
         let g = self.g;
         let fun = &g.fns[self.fx.cur as usize];
-        if self.fx.tl.clos != 0 { return false; }
+        if self.fx.tl.clos != 0 || fun.opaques != 0 { return false; }
         let params = g.tylist.slice(fun.params as usize, fun.nparams as usize);
         let some = params.iter().any(|t| self.about(*t) & LIVES != 0);
         // Without lifetimes of its own nothing outside can be asked for.
