@@ -25,5 +25,5 @@ fn main() {
   println!("{}", (16777217.0000000001 as f32).to_bits());
   println!("{}", (-16777217.0000000001 as f32).to_bits());
   println!("{}", ((-16777217.0000000001) as f32).to_bits());
-  println!("{:?}", (0xdeadbeef00) as *const u8);
+  println!("{:?}", (0xdeadbeef) as *const u8);
 }

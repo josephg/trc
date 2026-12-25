@@ -457,7 +457,9 @@ pub fn finish(g: &'static G) -> Vec<(CompileError, bool)> {
     if !lint.on { rules.extend(levels(g, false)); }
     rules.extend(levels(g, true));
     if lint.on { asked(g, &rules, &mut found); }
-    found.retain(|x| (lint.wants(x.1) || NAMES[x.1 as usize].1 == DENY) && (x.0 == 0 || g.mine(x.0) && !g.by_program(x.0) && g.mine(g.written(x.0)) && !crate::mac::in_prelude(g.written(x.0))));
+    // Mostly not what a macro of another crate writes; `deprecated` counts there, too.
+    let ours = |q: u32, l: u8| g.mine(q) && !crate::mac::in_prelude(g.written(q)) && (l == l::deprecated || !g.by_program(q) && g.mine(g.written(q)));
+    found.retain(|x| (lint.wants(x.1) || NAMES[x.1 as usize].1 == DENY) && (x.0 == 0 || ours(x.0, x.1)));
     found.sort_by_key(|x| (g.order(g.srcpos(x.0)), x.0, x.1));
     // What a macro made several times is said once.
     found.dedup_by(|x, y| x.1 == y.1 && g.srcpos(x.0) == g.srcpos(y.0) && x.2 == y.2);
