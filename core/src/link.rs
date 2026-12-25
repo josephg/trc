@@ -195,7 +195,7 @@ fn visit<C: Gen>(g: &G, cgs: &[C], o: &Order, fnpos: &VArr<(u32, u32)>, fnobjs: 
                     if b == LATE { todo.push(RINST | from); continue; }
                     let b = &o.all[b as usize];
                     // Up to the next one.
-                    (b, from, (x + 1..b.f1).find(|&f| { let f = &g.fns[f as usize]; f.body != 0 && f.np == 0 } && fnpos[f as usize].0 != LATE).map_or(u32::MAX, |f| fnpos[f as usize].1))
+                    (b, from, (x + 1..b.f1).find(|&f| { let x = &g.fns[f as usize]; x.body != 0 && x.np == 0 && fnpos[f as usize].0 != LATE }).map_or(u32::MAX, |f| fnpos[f as usize].1))
                 };
                 let l = &cgs[b.worker as usize].relocs()[b.r0 as usize..b.r1 as usize];
                 let l = &l[l.partition_point(|r| r.at < from)..];

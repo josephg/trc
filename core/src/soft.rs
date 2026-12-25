@@ -228,7 +228,7 @@ fn from_lit(s: &Fx, e: E) -> bool { let S(mut l) = e.v() else { return false }; 
 fn numbers() {
     for s in ["0", "1", "1.5", "0.1", "65504", "65519.99", "65520", "5.9604644775390625e-8", "2.98e-8", "2.9802322387695312e-8", "6.1e-5", "1e400", "1e-9999999999999", "123456789.0"] { assert_eq!(parse(s, HALF), half_of(0.0f64) as u128 | { let v: f64 = s.parse().unwrap(); half_of(v) as u128 }, "{s}"); }
     for s in ["0.1", "1", "3.141592653589793238", "1.7976931348623157e308", "4.9e-324", "2.2250738585072011e-308", "123456789012345678901234567890", "1e309", "9007199254740993", "9007199254740992.9999999999999999999999999"] { assert_eq!(parse(s, (53, 11)) as u64, s.parse::<f64>().unwrap().to_bits(), "{s}"); }
-    assert_eq!(parse("1", QUAD), 0x3fff << 112); assert_eq!(parse("3.14159265358979323846264338327950288419716939937510582097494459230781640628620899862803482534211706798214", QUAD), 0x4000921fb54442d18469898cc51701b8);
+    assert_eq!(parse("1", QUAD), 0x3fff << 112); let pi = concat!("3.14159265358979323846264338327950288419716939937510", "582097494459230781640628620899862803482534211706798214"); assert_eq!(parse(pi, QUAD), 0x4000921fb54442d18469898cc51701b8);
     assert_eq!(parse("1.18973149535723176508575932662800702e+4932", QUAD), 0x7ffeffffffffffffffffffffffffffff); assert_eq!(parse("6.47517511943802511092443895822764655e-4966", QUAD), 1);
     // One and a half, a third and so on: as `f64` does it, where that is exact enough to tell.
     let q = |v: f64| convert(v.to_bits() as u128, (53, 11), QUAD); let back = |v: u128| f64::from_bits(convert(v, QUAD, (53, 11)) as u64);

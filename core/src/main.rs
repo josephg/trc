@@ -53,6 +53,7 @@ mod pm;
 mod pre;
 mod realstd;
 mod reflect;
+#[rustfmt::skip] // generated
 mod routines;
 mod sha;
 mod simdcheck;
@@ -63,6 +64,7 @@ mod stores;
 mod symbols;
 mod target;
 mod transmute;
+#[rustfmt::skip] // generated
 mod unicode;
 mod unwind;
 mod used;

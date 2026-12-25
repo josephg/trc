@@ -57,7 +57,9 @@ pub fn tell(level: &str, msg: &str, at: &str) {
     // A lint has its name behind the message. Cargo looks for some, as for `unused_crate_dependencies`, whose crates it finds in the message, and tells them in its own way.
     let name = |n: &str| n.bytes().all(|c| c == b'_' || c.is_ascii_lowercase() || c.is_ascii_digit());
     let (text, code) = match msg.strip_suffix(']').and_then(|m| m.rsplit_once(" [")).filter(|x| name(x.1)) { Some((m, n)) => (m, format!("{{\"code\":\"{n}\",\"explanation\":null}}")), None => (msg, "null".into()) };
-    eprintln!("{{\"$message_type\":\"diagnostic\",\"message\":{},\"code\":{code},\"level\":\"{level}\",\"spans\":[],\"children\":[],\"rendered\":{}}}", json(text), json(&format!("{level}: {msg}{at}\n\n")));
+    let (message, rendered) = (json(text), json(&format!("{level}: {msg}{at}\n\n")));
+    eprintln!("{{\"$message_type\":\"diagnostic\",\"message\":{message},\"code\":{code},\"level\":\"{level}\",\
+        \"spans\":[],\"children\":[],\"rendered\":{rendered}}}");
 }
 /// Are the crates of `--extern` that nothing names told by `unused`, and not as a lint: `--json=unused-externs`?
 pub static EXTERNS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -101,10 +103,15 @@ fn harmless(o: &Opts) {
     }
 }
 fn bad(m: String) -> ! { eprintln!("error: {m}"); std::process::exit(1) }
-const CODEGEN: &str = "borrowck opt ar code-model codegen-units collapse-macro-debuginfo control-flow-guard debug-assertions debuginfo default-linker-libraries dlltool dwarf-version embed-bitcode embed-metadata \
-    extra-filename force-frame-pointers force-unwind-tables incremental inline-threshold instrument-coverage jump-tables link-arg link-args link-dead-code link-self-contained linker \
-    linker-features linker-flavor linker-plugin-lto llvm-args lto metadata no-prepopulate-passes no-redzone no-stack-check no-vectorize-loops no-vectorize-slp opt-level overflow-checks panic \
-    passes prefer-dynamic profile-generate profile-sample-use profile-use relocation-model relro-level remark rpath save-temps soft-float split-debuginfo strip symbol-mangling-version \
+const CODEGEN: &str = "borrowck opt ar code-model codegen-units collapse-macro-debuginfo \
+    control-flow-guard debug-assertions debuginfo default-linker-libraries dlltool dwarf-version \
+    embed-bitcode embed-metadata \
+    extra-filename force-frame-pointers force-unwind-tables incremental inline-threshold \
+    instrument-coverage jump-tables link-arg link-args link-dead-code link-self-contained linker \
+    linker-features linker-flavor linker-plugin-lto llvm-args lto metadata no-prepopulate-passes \
+    no-redzone no-stack-check no-vectorize-loops no-vectorize-slp opt-level overflow-checks panic \
+    passes prefer-dynamic profile-generate profile-sample-use profile-use relocation-model relro-level \
+    remark rpath save-temps soft-float split-debuginfo strip symbol-mangling-version \
     target-cpu target-feature unsafe-allow-abi-mismatch";
 const USAGE: &str = "usage: derust INPUT.rs [-o OUTPUT] [--crate-type bin|lib] [--crate-name NAME] [--extern NAME=FILE] [--edition YEAR] [--target T] [--cfg X] [--emit link,metadata,dep-info] [--out-dir DIR] [-C metadata=X] [-C extra-filename=X] [-O | -C opt-level=N] [-C opt=+NAME,-NAME] [-C overflow-checks=on|off] [-C debug-assertions=on|off] [-C panic=abort|unwind|immediate-abort] [-g | -C debuginfo=N] [-C strip=none|debuginfo|symbols] [--test] [--print X] [--std real] [--rust-src DIR] [--make-std [TARGET..]] [--licenses] [--image FILE] [-j N] [--dep-info FILE] [--reproducible] [--no-panic-messages] [--no-precompiled] [--time]";
 
