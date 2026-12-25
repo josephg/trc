@@ -7,6 +7,7 @@
 | Date | Commit | Landed | empty -j1 ms | empty -j8 ms | empty M | r100 -j1 ms | r100 -j8 ms | r100 M | r1m -j1 ms | r1m -j8 ms | r1m M | n100 -j1 ms | n100 -j8 ms | n100 M | tokio M | serde_core M | syn@3.0.10 M | ripgrep ms | ripgrep M | just ms | just M |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
 | 2026-12-26 | afe62a4d (simbox) | batch 92, the first with this table | 1.72 | 2.21 | 2.60 | 84.60 | 19.87 | 552 | 882 | 172 | 5628 | 350 | 71.58 | 1840 | 1596 | 883 | 705 | 843 | 10927 | 2385 | 36948 |
+| 2026-12-26 | fb143728 (simbox) | batch 94 | 1.78 | 2.43 | 2.62 | 87.77 | 21.90 | 576 | 914 | 196 | 5869 | 355 | 73.81 | 1866 | 1585 | 884 | 705 | 841 | 10944 | 2382 | 37054 |
 
 ## History, until batch 91
 
