@@ -805,7 +805,7 @@ impl Fx<'_> {
     fn tl_value_lent(&mut self, by: u32, was: Ty, to: Ty) {
         let n = self.tl.val;
         // Constants and what is made of them are there for ever.
-        let made = self.nd(was) || self.tl.calls.last().is_some_and(|c| c.to == n && (c.f == NONE || !self.g.fns[c.f as usize].derived())) && !self.lasting(self.tl.val_tk, false);
+        let made = self.nd(was) || self.tl.calls.last().is_some_and(|c| c.to == n && (c.f == NONE || !self.g.fns[c.f as usize].derived())) && !self.size_called(self.tl.val_tk);
         self.tl_way(was, to);
         if self.tl.pend.is_some() { self.tl_relent(by == MUTREF, false); } else {
             let t = self.sh(to);
