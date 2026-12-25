@@ -6392,8 +6392,7 @@ impl<'g> Fx<'g> {
     }
     fn ret_(&mut self, e: E) {
         if self.tl_on {
-            // There is nothing before the first token that a macro makes.
-            let at = if self.p >= crate::X0 && self.p == self.tail { self.p } else { self.p.max(1) - 1 };
+            let at = self.last_token();
             self.tl_coerce(self.ret); self.tl.give(NONE); let mut n = std::mem::replace(&mut self.tl.rest, NONE); self.tl.passed(&mut n, at); self.tl.put(trail::K::Stop, 1, at, 0, 0);
         }
         if self.coro.out != NONE { return self.ready(coro::DONE, Some(e)); }

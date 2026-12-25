@@ -649,6 +649,12 @@ impl Fx<'_> {
     #[cold]
     pub(super) fn tl_val(&mut self, e: E) { if matches!(e.v(), S(_) | M(..) | J(..) | Done) { self.tl.flush(); } }
     /// There is a value of type `ty`, which may be one that has none.
+    /// The token that was read last, where something ends.
+    #[inline]
+    pub(super) fn last_token(&self) -> u32 {
+        // At the end of a fn the cursor goes back to its last expression. If a macro made that, there is no token before it.
+        if self.p >= crate::X0 && self.p == self.tail { self.p } else { self.p.max(1) - 1 }
+    }
     #[inline]
     pub(super) fn tl_ends(&mut self, ty: Ty) {
         self.tl.flush();
@@ -657,7 +663,8 @@ impl Fx<'_> {
         if self.tl.none.get(ty as usize) == Some(&1) || ty >= LOCAL && matches!(self.lk_any(self.sh(ty)), Lt::IntVar | Lt::FloatVar | Lt::Ptr(_) | Lt::FnPtr(_, _) | Lt::FnDef(..)) { return; }
         // But no closure is in a struct or an enum without parameters.
         if ty < LOCAL && matches!(self.g.tys[ty as usize], Tk::Struct(_) | Tk::Enum(_)) && !self.valueless(ty) { return; }
-        self.tl.put(Ends, 0, self.p.max(1) - 1, 0, ty);
+        let at = self.last_token();
+        self.tl.put(Ends, 0, at, 0, ty);
     }
     /// The operand becomes a value of type `w`: a `&mut` is lent on, in a closure a `&` as well.
     #[cold]
@@ -710,7 +717,8 @@ impl Fx<'_> {
     pub(super) fn tl_past(&mut self, from: u32, all: bool) {
         if self.tl.brief.len() as u32 <= from { return; }
         self.tl.flush();
-        self.tl.over(from, self.p.max(1) - 1, all);
+        let at = self.last_token();
+        self.tl.over(from, at, all);
     }
     /// The value read last, a pointer to a pointer, becomes one of type `w` to what is behind that.
     fn tl_behind(&mut self, w: Ty) {
