@@ -1039,7 +1039,9 @@ impl G {
         let s = str_bytes(self.lit(self.tok(p) >> 6), 0);
         let s = String::from_utf8_lossy(&s);
         let x64 = self.target.arch == crate::target::Arch::X64;
-        if matches!(&s[..], "custom" | "rust-cold" | "rust-preserve-none" | "tail") || x64 && matches!(&s[..], "vectorcall" | "vectorcall-unwind" | "x86-interrupt") { fail(p, format!("unsupported: the extern \"{s}\" ABI is experimental and subject to change")); }
+        if s == "custom" { fail(p, "unsupported: the extern \"custom\" ABI"); }
+        let feature = match &s[..] { "rust-cold" => "rust_cold_cc", "rust-preserve-none" => "rust_preserve_none_cc", "tail" => "rust_tail_cc", "vectorcall" | "vectorcall-unwind" if x64 => "abi_vectorcall", "x86-interrupt" if x64 => "abi_x86_interrupt", _ => "" };
+        if feature != "" { fail(p, format!("{}the extern \"{s}\" ABI is experimental and subject to change", if self.writes(feature) { "unsupported: " } else { "" })); }
         if FOREIGN.contains(&&s[..]) { fail(p, format!("\"{s}\" is not a supported ABI for the current target")); }
         fail(p, format!("invalid ABI: found `{s}`"))
     }
