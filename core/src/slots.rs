@@ -137,6 +137,12 @@ impl G {
         let l: Vec<Ty> = l.iter().map(|x| self.intern(Tk::Val(t::U32, x.0 << 24 | x.1, x.2))).collect();
         self.intern_tuple(&l)
     }
+    /// Does a pointer to a fn or an object in the type bind lifetimes?
+    #[cold]
+    pub fn marked(&self, t: Ty) -> bool {
+        if mods(t) != 0 { return self.marked(self.deref(t).1); }
+        matches!(self.tys[t as usize], Tk::FnPtr(_, m) | Tk::Dyn(_, _, m) if m != 0) || self.opened(t).parts.iter().any(|t| self.marked(*t))
+    }
     /// Are two known types that are not the same equal but for their marks?
     #[cold]
     pub fn but_marks(&self, a: Ty, b: Ty) -> bool {

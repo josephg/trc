@@ -1619,6 +1619,8 @@ impl<'g> Fx<'g> {
     }
     /// Could both impls apply to one type?
     pub fn conflict(&mut self, a: &TImpl, b: &TImpl) -> bool { self.exact = true; let r = self.conflict1(a, b); self.exact = false; r }
+    /// Are they only for different types because these bind other lifetimes?
+    pub fn near(&mut self, a: &TImpl, b: &TImpl) -> bool { (self.g.marked(a.args) || self.g.marked(b.args)) && self.conflict1(a, b) }
     fn conflict1(&mut self, a: &TImpl, b: &TImpl) -> bool {
         self.reset(); self.used = true; self.inbody = true; self.spec = true; self.coh = true; self.fuel = FUEL; self.p = a.tok;
         if self.g.aliased.load(std::sync::atomic::Ordering::Relaxed) { self.any_alias(); }
@@ -2611,10 +2613,8 @@ impl<'g> Fx<'g> {
         self.cut_lt(0); self.kept.clear(); self.ltl.clear();
         let (x, y) = (self.fresh(t::NPARAM), self.fresh(t::NPARAM));
         let (a, b) = (self.inst(a, x), self.inst(b, y));
-        self.exact = true;
-        let r = self.unify(a, b);
-        self.exact = false;
-        r
+        // Which lifetimes the types bind does not count.
+        self.unify(a, b)
     }
     /// Do the bounds of the impl that `x` is of allow type `ty`, as far as that is known?
     #[cold]
