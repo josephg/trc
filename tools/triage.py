@@ -11,7 +11,7 @@ RESULTS, the first argument, is what tools/upstream.py writes with --json; witho
 
 The file has a section for each cause: a line `[VERDICT CAUSE] why`, then the tests, one line for each folder.
 VERDICT is `fix` (to be done), `later` (relevant, but something else comes first) or `ignore` (not for us).
-Ignored tests are left out of the second share only: the first one is always that of all tests that are relevant to tools/upstream.py.
+Ignored tests are not in the total: 100 % means finished (user, 2026-12-26). So `ignore` is only for what derust is never to do, not for what is hard.
 """
 import argparse
 import collections
@@ -80,6 +80,16 @@ def read_results(path):
     return {row[0]: row[1] for row in rows}, {row[0]: row[2] for row in rows}
 
 
+def share(passed, total):
+    return f"{passed} of {total} ({100 * passed / total:.1f}%)"
+
+
+def share_for_us(passed, relevant):
+    """The same from the two counts of tools/upstream.py, which knows nothing of verdicts."""
+    ignored = sum(len(cause.tests) for cause in read_file(FILE).values() if cause.verdict == "ignore")
+    return share(passed, relevant - ignored)
+
+
 class State:
     """The verdicts beside the results."""
 
@@ -95,9 +105,8 @@ class State:
         return set().union(*(cause.tests for cause in self.causes.values() if cause.verdict == verdict)) & self.failing
 
     def shares(self):
-        passed, relevant = len(self.status) - len(self.failing), len(self.status)
-        ours = relevant - len(self.failing_with("ignore"))
-        return f"{passed} of {relevant} ({100 * passed / relevant:.1f}%), of those for us {passed} of {ours} ({100 * passed / ours:.1f}%)"
+        passed = len(self.status) - len(self.failing)
+        return share(passed, passed + len(self.failing - self.failing_with("ignore")))
 
     def line(self):
         counts = ", ".join(f"{len(self.failing_with(verdict))} {verdict}" for verdict in VERDICTS)
