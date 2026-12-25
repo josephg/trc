@@ -485,7 +485,7 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
         match t & 63 { k::LC => self.body(q), k::MINUS => q + 2, k::INT..=k::BSTR => self.behind(q, t), _ if literal(t) => q + 1, _ => self.path(q, true) }
     }
     /// The value of an associated type or constant.
-    pub fn const_arg_or_type(&mut self, q: u32) -> u32 { let t = self.t(q); if t & 63 == k::LIFE { fail(q, "lifetimes are not permitted in this context"); } if literal(t) || matches!(t & 63, k::LC | k::MINUS) { self.const_arg(q) } else { self.ty(q, true) } }
+    pub fn const_arg_or_type(&mut self, q: u32) -> u32 { let t = self.t(q); if t & 63 == k::LIFE { fail(q, "lifetimes are not permitted in this context"); } if literal(t) || matches!(t & 63, k::LC | k::MINUS) { if self.cut { self.unstable(q, "the value of an associated constant as a bound"); } self.const_arg(q) } else { self.ty(q, true) } }
     fn bounds_or_none(&mut self, q: u32) -> u32 { if self.bound(q) || self.modifier(q) { self.bounds(q) } else { q } }
     pub fn modifier(&self, q: u32) -> bool { let t = self.t(q); t == odd::TILDE || t == kw(s::CONST) || t == kw(s::ASYNC) || t & 63 == k::LB || t == kw(s::USE) || t == k::BANG }
     /// A bound, with what may stand before the trait.
@@ -552,6 +552,7 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
         if self.is(p, s::MUT) { p += 1; }
         if self.is(p, s::SELF) && self.t(p + 1) != k::PATH { return if self.t(p + 1) == k::COLON { self.ty(p + 2, true) } else { p + 1 }; }
         if self.t(q) == k::DOT2 && self.t(q + 1) == k::DOT { return q + 2; }
+        if self.is(q, s::CONST) && self.t(q + 1) & 63 == k::IDENT { fail(q, "function arg const generics are experimental"); }
         if types {
             let mut p = q;
             while matches!(self.t(p), k::AND | k::ANDAND) || self.is(p, s::MUT) { p += 1; }
@@ -582,7 +583,8 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
             q = self.attrs(q);
             if q == end { fail(q - 1, "expected identifier, found `}`"); }
             q = self.vis(q);
-            if self.is(q, s::UNSAFE) || self.is(q, s::MUT) { give_up(); }
+            if self.is(q, s::UNSAFE) { self.unstable(q, "an `unsafe` field"); }
+            if self.is(q, s::MUT) { give_up(); }
             q = self.want_colon(self.name(q));
             q = self.ty(q, true);
             if self.t(q) == k::EQ { q = self.expr(q + 1, false); }

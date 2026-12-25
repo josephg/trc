@@ -274,6 +274,7 @@ def lines_in_stderr(t):
         except ValueError: continue
         if said.get('level') == 'error': found.update(x['line_start'] for x in said['spans'] if x['is_primary'])
     return found
+ENDLESS = re.compile(r'^(recursive type|cycle (detected|in)|overflow evaluating|reached the recursion limit)')
 def judge(t, src, args):
     """(status, message)"""
     if t.d['aux-build'] or t.d['aux-crate'] or t.d['proc-macro']:
@@ -287,6 +288,7 @@ def judge(t, src, args):
     if t.mode in ('check-fail', 'build-fail'):
         ex = expected(t); lines, free = annotations(t.src, t.rev)
         late = {c for c, _, _ in ex or []}
+        errors = [x for x in ex or [] if x[0] == 'error' and not x[2].startswith('aborting')]
         if any(CLI.search(m) or c in ('E0602',) for _, c, m in ex or []): return 'skip', 'command line of rustc'
         if kind == 'ok':
             codes = ' '.join(sorted({c or m for k, c, m in ex or [] if k == 'error'}))[:160]
@@ -308,6 +310,8 @@ def judge(t, src, args):
             return 'pass', msg
         # Found where an instance is compiled, far from the line that rustc names: the same error.
         if 'the recursion limit while instantiating' in msg and any(c in ('E0275', 'E0320') or 'the recursion limit while' in m for _, c, m in ex or []): return 'pass', msg
+        # Types or impls that lead back to themselves: which one of the circle is named differs.
+        if ENDLESS.search(msg) and errors and all(c in ('E0072', 'E0275', 'E0391') or ENDLESS.search(m) for _, c, m in errors): return 'pass', msg
         # The only thing wrong is a type that nothing tells; which of the places without it is named differs.
         if msg.startswith('type annotations needed') and ex and all(c in ('E0282', 'E0283', 'E0284') for k, c, _ in ex if k == 'error' and not _.startswith('aborting')) and any(k == 'error' for k, _, _ in ex): return 'pass', msg
         # Tests of the formats of messages have no marked lines. That a macro of the test panicked is no error that rustc tells.
