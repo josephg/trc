@@ -51,8 +51,10 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
     let ob = |i: usize| g.ob(i);
     let mut libs = W(vec![]);
     for l in &natives { let n = a(l.len() + 1, 8); for v in [0xC, 24 + n as u32, 24, 2, 0x10000, 0x10000] { libs.u32(v); } libs.0.extend(l.as_bytes()); libs.0.resize(libs.0.len() + n - l.len(), 0); }
+    // The lists that the loader knows by their sections, with what is around them.
+    let lists: Vec<(&str, usize, usize, u32)> = [("__mod_init_func", 0, 3, 9), ("__thread_data", 3, c.tls.max(1).ilog2(), 17), ("__thread_vars", 4, 3, 19)].into_iter().filter(|x| c.calls[x.1].1 != 0).map(|x| (x.0, x.1, x.2 as usize, x.3)).collect();
     // Without other libraries there is room for all in front of the code where that is made.
-    let hdr = a(HDR + libs.0.len() + if c.calls[0].1 != 0 { 160 } else { 0 }, HDR);
+    let hdr = a(HDR + libs.0.len() + 80 * lists.len(), HDR);
     let ni = imp_names.len();
     // The stubs, then the panic routine; the pointers, then its state.
     let around = ni * 12 + pan.as_ref().map_or(8, |p| p.size(TELL)).next_multiple_of(16);
@@ -127,7 +129,7 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
     // Header.
     let mut h = W(vec![]);
     let nlibs = natives.len() as u32;
-    for v in [0xFEEDFACF, 0x0100000C, 0, 2, 11 + nlibs + symbols.is_some() as u32 + lines.is_some() as u32, 0, 0x00200085, 0] { h.u32(v); }
+    for v in [0xFEEDFACF, 0x0100000C, 0, 2, 11 + nlibs + symbols.is_some() as u32 + lines.is_some() as u32, 0, 0x00200085 | if c.calls[4].1 != 0 { 1 << 23 } else { 0 }, 0] { h.u32(v); }
     let main = if unw { around } else { code(*g.main) };
     h.seg("__PAGEZERO", 0, BASE, 0, 0, 0, 0);
     h.seg("__TEXT", BASE, text as u64, 0, text as u64, 5, 2 + uw.is_some() as u32);
@@ -135,10 +137,15 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
     h.sect("__text", "__TEXT", BASE + hdr as u64, (if uw.is_some() { around + AROUND } else { cstart } - hdr) as u64, hdr as u32, 2, 0x80000400);
     h.sect("__const", "__TEXT", BASE + cstart as u64, (at - cstart) as u64, cstart as u32, 0, 0);
     if let Some(t) = &uw { h.sect("__unwind_info", "__TEXT", BASE + (around + AROUND) as u64, t.room(5) as u64, (around + AROUND) as u32, 2, 0); }
-    h.seg("__DATA", BASE + text as u64, (vend - text) as u64, text as u64, (dend - text) as u64, 3, if c.calls[0].1 != 0 { 3 } else { 1 });
-    // The loader calls what is in the second.
-    let (from, size) = c.calls[0];
-    for (name, from, to, kind) in if size != 0 { vec![("__data", text, c.db + from, 0), ("__mod_init_func", c.db + from, c.db + from + size, 9), ("__rest", c.db + from + size, dat, 0)] } else { vec![("__data", text, dat, 0)] } { h.sect(name, "__DATA", BASE + from as u64, (to - from) as u64, from as u32, 3, kind); }
+    h.seg("__DATA", BASE + text as u64, (vend - text) as u64, text as u64, (dend - text) as u64, 3, 1 + lists.len() as u32 + !lists.is_empty() as u32);
+    let mut from = text;
+    for (i, &(name, list, align, kind)) in lists.iter().enumerate() {
+        let (at, size) = (c.db + c.calls[list].0, c.calls[list].1);
+        if i == 0 { h.sect("__data", "__DATA", BASE + from as u64, (at - from) as u64, from as u32, 3, 0); }
+        h.sect(name, "__DATA", BASE + at as u64, size as u64, at as u32, align as u32, kind);
+        from = at + size;
+    }
+    h.sect(if lists.is_empty() { "__data" } else { "__rest" }, "__DATA", BASE + from as u64, (dat - from) as u64, from as u32, 3, 0);
     if let Some(l) = &lines {
         let (va, mut from) = (BASE + vend as u64 - dend as u64, dend);
         h.seg("__DWARF", va + dend as u64, (le - dend) as u64, dend as u64, (le - dend) as u64, 1, 3);

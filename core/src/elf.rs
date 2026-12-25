@@ -111,7 +111,7 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
     for &i in &weak { known[i] = None; }
     for pass in [false, true] { for (f, _) in known.iter().flatten() { if (*f == os.libc) == pass && files.iter().all(|x| x.0 != *f) { files.push((f, vec![])); } } }
     for k in &known { vers.push(k.map(|(f, v)| { let i = files.iter().position(|x| x.0 == f).unwrap(); let l = &mut files[i].1; (i, l.iter().position(|x| *x == v).unwrap_or_else(|| { l.push(v); l.len() - 1 })) })); }
-    let ndyn = 12 + files.len() + bsd as usize + libs.len() + 2 * c.calls.iter().filter(|x| x.1 != 0).count();
+    let ndyn = 12 + files.len() + bsd as usize + libs.len() + 2 * c.calls[..3].iter().filter(|x| x.1 != 0).count();
     // After the code: a stub per import, for those whose address is taken; the panic routine; the entry point; `parts`; what `AROUND` is for.
     let (panic, entry) = (n * 6, (n * 6 + 16 + pan.as_ref().map_or(0, |p| p.size(TELL))).next_multiple_of(8));
     // The state of the panic routine comes last in front of the data.
@@ -217,7 +217,7 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
     // Headers.
     let mut h: Vec<u8> = b"\x7fELF\x02\x01\x01\0\0\0\0\0\0\0\0\0".to_vec();
     if bsd { h[7] = 9; }
-    let nph = 7 + bsd as usize + tables as usize;
+    let nph = 7 + bsd as usize + tables as usize + (c.calls[3].1 != 0) as usize;
     let mut phdrs: Vec<(u32, u32, usize, usize, usize, usize, usize)> = vec![ // type, flags, file offset, address, size in the file, in memory, alignment
         (6, 4, 64, 64, 56 * nph, 56 * nph, 8), (3, 4, mfile, maddr, os.interp.len(), os.interp.len(), 1),
         (1, 5, 0, 0, p.at, p.at, PAGE), (1, 6, p.text, p.text, p.dat - p.text, p.vend - p.text, PAGE.max(p.most)), (1, 4, mfile, maddr, msize, msize, PAGE),
@@ -225,6 +225,7 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
     ];
     if bsd { phdrs.push((4, 4, mfile + note, maddr + note, 24, 24, 4)); }
     if tables { phdrs.push((0x6474_e550, 4, mfile + ehf.start, maddr + ehf.start, ehf.len(), ehf.len(), 4)); }
+    if let (from @ 1.., size) = (c.db + c.calls[3].0, c.calls[3].1) { if size != 0 { phdrs.push((7, 4, from, from, size, size, c.tls)); } }
     h.extend(3u16.to_le_bytes()); h.extend(62u16.to_le_bytes()); h.extend(1u32.to_le_bytes());
     for v in [entry as u64, 64, if symbols.is_some() { total - heads * 64 } else { 0 } as u64] { h.extend(v.to_le_bytes()); }
     h.extend(0u32.to_le_bytes());
