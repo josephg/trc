@@ -70,15 +70,33 @@ impl Maker<'_, '_> {
         if self.fx.tl.clos != 0 { return false; }
         let params = g.tylist.slice(fun.params as usize, fun.nparams as usize);
         let some = params.iter().any(|t| self.about(*t) & LIVES != 0);
-        if !some && fun.np == 0 && self.about(fun.ret) & LIVES == 0 { return true; }
-        (self.takes_only(params, fun.ret) || self.lends_one(fun, params) || self.fx.known_sig(self.fx.cur).is_none_or(|s| self.settled(&s))) && self.asks_nothing(fun.np != 0)
+        // Without lifetimes of its own nothing outside can be asked for.
+        let named = fun.gt != 0 || matches!(g.tok(fun.sig - 1), k::GT | k::SHR) || fun.imp != 0 && g.impl_at(fun.imp as usize - 1).lt != 0;
+        if !some && fun.np == 0 && self.about(fun.ret) & LIVES == 0 { return !named || self.asks_nothing(false); }
+        let still = self.lends_one(fun, params) || !self.changes_params() && (self.takes_only(params, fun.ret) || self.fx.known_sig(self.fx.cur).is_none_or(|s| self.settled(&s)));
+        still && self.asks_nothing(fun.np != 0)
+    }
+    /// Does the body put something with a lifetime into a parameter, or lend it to be changed? Then it has the lifetimes that the signature says, no shorter ones.
+    fn changes_params(&self) -> bool {
+        let l = &self.fx.tl.l;
+        let own = |mut n: u32| loop {
+            let x = &self.nodes[n as usize];
+            if x.par == NONE { return l.iter().any(|e| e.k == K::Param && e.node == n); }
+            // What is behind a pointer counts by the type of that.
+            if matches!(x.el, El::Deref | El::Over) && mods(self.ty(x.par)) != 0 { return false; }
+            n = x.par;
+        };
+        l.iter().any(|e| {
+            let n = match e.k { K::Set | K::Change | K::Mut => e.node, K::Bind if e.x & !OF_PARAM > 1 => e.ty, _ => return false };
+            self.lives_in(n) && own(n)
+        })
     }
     /// Is there only one lifetime, which nobody names?
     fn lends_one(&mut self, fun: &Func, params: &[Ty]) -> bool {
         let g = self.g;
         let all = params.iter().chain([&fun.ret]).fold(0, |r, t| r | self.about(*t));
         fun.np == 0 && !fun.forever && all & (OBJECT | FOREVER | OPEN) == 0 && params.iter().map(|t| self.slots(*t)).sum::<u32>() == 1
-            && fun.gt == 0 && !matches!(g.tok(fun.sig - 1), k::GT | k::SHR) && (fun.imp == 0 || g.impl_at(fun.imp as usize - 1).lt == 0)
+            && fun.gt == 0 && !matches!(g.tok(fun.sig - 1), k::GT | k::SHR) && (fun.imp == 0 || g.impl_at(fun.imp as usize - 1).lt == 0 && self.about(fun.self_ty) & LIVES == 0)
     }
     /// Are the parameters covariant in all their lifetimes, and has the result none?
     fn takes_only(&mut self, params: &[Ty], ret: Ty) -> bool {
@@ -126,9 +144,13 @@ impl Maker<'_, '_> {
     }
     fn asks_not(&mut self, e: &Ev, generic: bool) -> bool {
         match e.k {
+            K::Give if e.node != NONE && matches!(self.nodes[e.ty as usize].el, El::Temp) => { let t = self.ty(e.ty); self.slots(t) < 2 || !self.has_bounds(t) }
             K::Told => !(self.lives_in(e.node) && (e.ty..self.g.skip_ty(e.ty)).any(|q| self.g.tok(q) & 63 == k::LIFE)),
             K::Call => {
                 let c = self.fx.tl.calls[e.node as usize];
+                if c.said != 0 { return false; }
+                // Those of a trait may be known from a bound.
+                if c.f != NONE && self.g.fns[c.f as usize].of_trait().is_some_and(|t| self.g.traits[t as usize].lt != 0) { return false; }
                 if !generic && !self.lives_in(c.to) && !(c.args.0..c.args.1).any(|i| self.lives_in(self.fx.tl.args[i as usize])) { return true; }
                 c.f != NONE && self.fn_is_calm(c.f)
             }

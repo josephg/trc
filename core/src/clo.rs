@@ -446,7 +446,7 @@ impl Fx<'_> {
         let r = self.call_val0(e);
         self.tl.flush();
         // An own impl of `Fn` was called as a fn.
-        if self.tl.calls.len() == calls || self.tl.calls.last().is_none_or(|c| c.to != self.tl.val) { self.tl_called(NONE as usize, 0, given, tk, r.ty()); } else { self.tl.given.truncate(given); }
+        if self.tl.calls.len() == calls || self.tl.calls.last().is_none_or(|c| c.to != self.tl.val) { self.tl_called(NONE as usize, 0, given, tk, r.ty(), 0); } else { self.tl.given.truncate(given); }
         self.tl_ends(r.ty());
         r
     }
