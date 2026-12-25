@@ -1098,6 +1098,12 @@ fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops
 
 fn times(marks: &[(&str, f64)]) -> String { marks.iter().map(|m| format!("{} {:.2}", m.0, m.1)).collect::<Vec<_>>().join("  ") }
 /// Writes all files that were asked for.
+/// Removes a file. While it is open its memory stays, and to give that back takes a third of the time that writing takes: a thread does it meanwhile, if the new file has `n` bytes and that is much.
+fn remove(path: &str, n: usize) {
+    let old = if cfg!(target_os = "linux") && n > 1 << 20 { std::fs::File::open(path).ok() } else { None };
+    let _ = std::fs::remove_file(path);
+    if let Some(f) = old { *util::LAST.lock().unwrap() = std::thread::Builder::new().stack_size(64 << 10).spawn(move || drop(f)).ok(); }
+}
 fn outputs(g: &G, o: &opts::Opts, lib: &mut [u8], bin: &[u8]) -> i32 {
     use std::os::unix::fs::OpenOptionsExt;
     let one = |f: &str, what: &str, r: std::io::Result<()>| match r { Ok(()) => { opts::wrote(f, what); true } Err(e) => { opts::error(&format!("cannot write `{f}`: {e}"), ""); false } };
@@ -1118,7 +1124,7 @@ fn outputs(g: &G, o: &opts::Opts, lib: &mut [u8], bin: &[u8]) -> i32 {
     }
     if !o.bin.is_empty() {
         let dev = image::special(&o.bin);
-        if !dev { let _ = std::fs::remove_file(&o.bin); }
+        if !dev { remove(&o.bin, bin.len()); }
         if !one(&o.bin, "link", if dev { std::fs::write(&o.bin, bin) } else { std::fs::OpenOptions::new().write(true).create_new(true).mode(0o755).open(&o.bin).and_then(|mut f| util::write_all(&mut f, bin)) }) { return 1; }
     }
     0

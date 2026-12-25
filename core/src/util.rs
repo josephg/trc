@@ -146,10 +146,13 @@ pub fn map_shared(f: &std::fs::File, at: u64, n: usize) -> std::io::Result<&'sta
 static MAPS: [(AtomicUsize, AtomicUsize); 1024] = [const { (AtomicUsize::new(0), AtomicUsize::new(0)) }; 1024];
 static MAPPED: AtomicUsize = AtomicUsize::new(0);
 fn mapped(p: usize, n: usize) { if let Some(m) = MAPS.get(MAPPED.fetch_add(1, Relaxed)) { m.0.store(p, Relaxed); m.1.store(n, Release); } }
+/// A thread that is no worker and may still be at work when all else is done: it needs its memory.
+pub static LAST: std::sync::Mutex<Option<std::thread::JoinHandle<()>>> = std::sync::Mutex::new(None);
 /// Ends the process. Linux gives the memory back on one thread, which takes 1 ms for 12 MB: if there is much, the workers that there are do most of it before.
 pub fn end(code: i32) -> ! {
+    if let Some(t) = LAST.lock().unwrap().take() { let _ = t.join(); }
     #[cfg(target_os = "linux")]
-    if crate::par::size() > 1 && std::fs::read_to_string("/proc/self/statm").is_ok_and(|t| t.split(' ').nth(1).is_some_and(|n| n.parse().is_ok_and(|n: usize| n >= MUCH_LEFT >> 12))) {
+    if (2..=32).contains(&crate::par::size()) && std::fs::read_to_string("/proc/self/statm").is_ok_and(|t| t.split(' ').nth(1).is_some_and(|n| n.parse().is_ok_and(|n: usize| n >= MUCH_LEFT >> 12))) {
         extern "C" { fn atexit(f: extern "C" fn()) -> i32; }
         // Runs when Rust has flushed its output, and before what was registered earlier: the profile of an instrumented build.
         unsafe { atexit(let_go); }
@@ -186,9 +189,9 @@ extern "C" fn let_go() {
         while w != 0 { std::thread::sleep(std::time::Duration::from_secs(1)); }
         while DONE.load(Acquire) < all() { std::thread::yield_now(); }
     }
-    let n = crate::par::size().min(8);
-    THREADS.store(n, Relaxed);
-    crate::par::last(n, part);
+    // All of them: one that is not here may be starting, or ending its last piece of work, and needs the heap for that.
+    THREADS.store(crate::par::size(), Relaxed);
+    crate::par::last(crate::par::size(), part);
 }
 /// Says why the program ends if a page of a mapped file cannot be had. On tmpfs that happens also for a hole that is only read, if no memory is left for it.
 #[cfg(target_os = "linux")]
