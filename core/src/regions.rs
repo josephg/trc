@@ -33,7 +33,7 @@ impl Why {
 pub const EVERYWHERE: u32 = u32::MAX;
 /// `long` outlives `short`, from the event `ev` of the trail on. `next`: another one with the same `long`.
 #[derive(Clone, Copy)]
-pub struct Edge { pub long: u32, pub short: u32, pub ev: u32, tk: u32, why: Why, next: u32 }
+pub struct Edge { pub long: u32, pub short: u32, pub ev: u32, pub tk: u32, pub(super) why: Why, next: u32 }
 
 /// A type with what stands in its slots.
 #[derive(Clone)]
@@ -53,12 +53,12 @@ pub struct Lives {
     at: u32,
     first: Vec<u32>,
     /// Per place, what is in it.
-    of: Vec<Option<Option<Full>>>,
+    pub(super) of: Vec<Option<Option<Full>>>,
     /// Parameters and associated types that have to outlive a lifetime: which, that, where.
     types: Vec<(Ty, u32, u32)>,
     pub lost: u32,
     /// Per lifetime the closure that the place belongs to in whose type it is; 0: the fn itself.
-    own: Vec<u32>,
+    pub(super) own: Vec<u32>,
     cur: u32,
     /// Those in the parameters of closures that stand for any lifetime, and which closure that is.
     any: Vec<(u32, u32)>,
@@ -68,10 +68,10 @@ pub struct Lives {
     during: Vec<u32>,
     /// The closures around the event, and those that are done, by their types.
     open: Vec<Inner>,
-    clos: HashMap<Ty, Rc<Inner>>,
+    pub(super) clos: HashMap<Ty, Rc<Inner>>,
 }
 /// A closure. All that it captures outlives `all`, and `types` are the parameters and associated types in the types of that. Its results go to the place `ret`.
-struct Inner { own: u32, by_move: bool, all: u32, types: Vec<Ty>, ret: u32, tk: u32, /** Pointers made to places outside of it, where they live, and which of these places it changes. */ lent: Vec<(u32, u32, u32)>, changed: Vec<u32> }
+pub(super) struct Inner { pub own: u32, by_move: bool, pub all: u32, types: Vec<Ty>, pub ret: u32, tk: u32, /** Pointers made to places outside of it, where they live, and which of these places it changes. */ lent: Vec<(u32, u32, u32)>, changed: Vec<u32> }
 impl Lives {
     /// What stands for any lifetime in closure `c` is a new one with each call: not known here.
     fn any_of(&self, c: u32, mut a: Full) -> Full {
@@ -376,7 +376,6 @@ impl Maker<'_, '_> {
     }
     /// What the lifetimes and the parameters of an impl stand for, for these arguments of its trait. `same`: two that stand for the same one.
     fn matched(&mut self, head: &Head, params: &[Ty], of: &[Full], same: &mut Vec<(u32, u32)>) -> Option<(Vec<u32>, Vec<Vec<u32>>)> {
-        let g = self.g;
         let mut own = vec![UNKNOWN; head.n as usize];
         let mut put = |at: &mut u32, x: u32| if *at == UNKNOWN { *at = x } else if x != *at { same.push((*at, x)) };
         let mut parts: Vec<Vec<u32>> = params.iter().map(|t| vec![UNKNOWN; self.slots(*t) as usize]).collect();
@@ -490,7 +489,9 @@ impl Maker<'_, '_> {
             let to = sub(bt[0], ys[0]);
             if let (Some(l), Some(by)) = (self.follow(s, a, bt[0]), y.first()) {
                 for x in l.1 { s.edge(x, *by, tk, Why::Boring); }
-                return self.relate(s, &l.0, &to, if self.g.deref(b.ty).0 == MUTREF { INV } else { CO }, tk, Why::Boring);
+                // An object is coerced once more, to one that lives shorter.
+                let object = mods(to.ty) == 0 && matches!(self.g.tys[to.ty as usize], Tk::Dyn(..));
+                return self.relate(s, &l.0, &to, if self.g.deref(b.ty).0 == MUTREF && !object { INV } else { CO }, tk, Why::Boring);
             }
             if let (Some(x), Some(y)) = (x.first(), y.first()) { s.edge(*x, *y, tk, Why::Cast); }
             let inner = if self.g.deref(b.ty).0 == MUTREF { INV } else { CO };
@@ -558,7 +559,7 @@ impl Maker<'_, '_> {
             s.types.extend(c.types.iter().map(|i| (*i, y, tk)));
         }
     }
-    fn closures_in(&self, s: &Lives, t: Ty, l: &mut Vec<Rc<Inner>>) {
+    pub(super) fn closures_in(&self, s: &Lives, t: Ty, l: &mut Vec<Rc<Inner>>) {
         if s.clos.is_empty() { return; }
         if let Some(c) = s.clos.get(&t) { return l.push(c.clone()); }
         for t in self.g.opened(t).parts { self.closures_in(s, t, l); }
@@ -737,6 +738,7 @@ impl Maker<'_, '_> {
         // The trait and its `Output` come one after the other: both are done with the trait.
         if b.tr & BIND != 0 { return true; }
         let Some(c) = args.get((ask.who - t::PARAM0) as usize).and_then(|t| s.clos.get(t)).cloned() else { return true };
+        if l[1] != t::UNIT && (mods(l[1]) != 0 || !matches!(g.tys[l[1] as usize], Tk::Tuple(..))) { return true; }
         let params: Vec<_> = g.tuple_of(l[1]).to_vec().into_iter().zip(&ask.args).map(|(t, p)| self.asked(s, p, t, own, parts, args)).collect();
         let out = bounds.iter().filter(|b| b.tr == BIND | once).map(|b| g.tuple_of(b.args)).find(|x| g.trargs(FNONCE, &x[0])[0] == l[0]).map(|x| x[1]);
         let ret = if let (Some((_, p)), Some(t)) = (ask.items.first(), out) { self.asked(s, p, t, own, parts, args) } else { None };
@@ -855,7 +857,8 @@ impl Maker<'_, '_> {
     }
     /// What a closure has captured by value or to change it is there for the time of a call.
     fn during_call(&mut self, s: &mut Lives, c: &Inner, ty: Ty) {
-        if c.lent.is_empty() || ty == NONE { return; }
+        // One that is asked for as `FnOnce` gives away what it holds.
+        if c.lent.is_empty() || ty == NONE || self.fx.tl.once.contains(&c.own) { return; }
         let Tk::Closure(id, _) = self.g.tys[ty as usize] else { return };
         let kind = self.g.clos.at(id as usize).kind;
         if !(2..=3).contains(&kind) { return; }

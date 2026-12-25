@@ -208,6 +208,10 @@ pub struct Trail {
     pub params: Vec<(u32, u32)>,
     /// The same of closures: which closure, the place, and the type that was written, or 0.
     pub asked: Vec<(u32, u32, u32)>,
+    /// The closures of which only `FnOnce` is asked where they stand.
+    pub once: Vec<u32>,
+    /// Is the next closure such a one?
+    pub only: bool,
     /// Does nothing say what the parameters of the next closure are?
     pub free: bool,
     /// The arguments read so far of the calls around the cursor, one call after the other.
@@ -230,6 +234,8 @@ impl Trail {
         self.args.clear();
         self.params.clear();
         self.asked.clear();
+        self.once.clear();
+        self.only = false;
         self.given.clear();
         self.indices.clear();
         self.by = NONE;

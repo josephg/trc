@@ -126,6 +126,20 @@ impl Fx<'_> {
         let want = self.pair(args).1;
         match self.callable(me) { Some((k, p, _)) if k as u32 > tr - FNONCE && self.same(p, want) != 0 => Pick::Builtin, _ => Pick::No }
     }
+    /// Is `FnOnce` all that is asked of the closure that goes where `want` is expected?
+    #[cold]
+    fn asked_once(&mut self, want: Ty) -> bool {
+        if want == NONE { return false; }
+        let w = self.sh(want);
+        if !self.is_var(w) { return false; }
+        let (mut once, mut more) = (false, false);
+        for i in 0..self.pending.len() {
+            let b = Bound { tr: self.pending[i].tr, args: self.pending[i].args };
+            if b.tr & BIND != 0 || b.tr.wrapping_sub(FNONCE) > FN - FNONCE || self.trself(b.tr, b.args) != w { continue; }
+            if b.tr == FNONCE { once = true; } else { more = true; }
+        }
+        once && !more
+    }
     /// The signature that is expected of a closure where `want` is: from a fn pointer type, or from the bounds on a type not known yet.
     fn expected_sig(&mut self, want: Ty) -> (Option<Ty>, Option<Ty>) {
         if want == NONE { return (None, None); }
@@ -702,6 +716,7 @@ impl Fx<'_> {
         let asy = self.eat(kw(s::ASYNC)) || iter;
         let mv = self.eat(kw(s::MOVE));
         let mut yt = NONE;
+        let once = self.tl_on && !flow && self.asked_once(want);
         let (eps, mut eret) = if flow { let l = self.expected_flow(want); yt = l[1]; ((l[0] != NONE).then(|| self.plist(&l[..1])), (l[2] != NONE).then_some(l[2])) } else { self.expected_sig(want) };
         if asy && !iter { eret = self.expected_out(want, eret); }
         let eps = eps.filter(|p| !self.is_var(self.sh(*p))).map(|p| self.elems(p));
@@ -738,7 +753,7 @@ impl Fx<'_> {
             return self.coroutine(Flow { kind: if fixed { SCOR } else { COR }, yt, rt }, tk, mv, out, dst, None, |_| (), |s, _| if !pats.is_empty() { let v = s.arrived(rt); s.clo_params(&pats, &ptys, &[v], half) });
         }
         let ret = if asy { self.newvar(false) } else { ret };
-        self.tl.free = eps.is_none();
+        (self.tl.free, self.tl.only) = (eps.is_none(), once);
         let e = self.closure_with(tk, mv, &tys, ret, dst, |s, vals| {
             if asy {
                 let v0 = s.vars.len() as u32;
@@ -839,7 +854,7 @@ impl Fx<'_> {
         use std::mem::{replace, take};
         let g = self.g;
         let was = (self.tl.sc, self.tl.pp, self.tl.fork, self.tl.from, self.tl.own);
-        if self.tl_on { self.tl.flush(); let to = self.tl.root(trail::El::Temp, ret); self.tl.clos += 1; self.tl.own = self.tl.clos; self.tl.put(trail::K::Closure, (mv && !self.is_coro) as u8, tk, self.tl.own, to); }
+        if self.tl_on { self.tl.flush(); let to = self.tl.root(trail::El::Temp, ret); self.tl.clos += 1; self.tl.own = self.tl.clos; if std::mem::take(&mut self.tl.only) { self.tl.once.push(self.tl.own); } self.tl.put(trail::K::Closure, (mv && !self.is_coro) as u8, tk, self.tl.own, to); }
         let mut inner = self.pool.pop().unwrap_or_default();
         inner.clear();
         self.whalf.0 = NOREF;

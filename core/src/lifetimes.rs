@@ -433,7 +433,8 @@ impl Fx<'_> {
                     k::SHR => deep -= 2,
                     k::COMMA if deep == 0 => { (who, head) = (None, true); p += 1; continue; }
                     k::LIFE if deep == 0 && head => who = Some(Err(t >> 6)),
-                    k::LIFE if deep == 0 => {
+                    // Not that of a pointer, as in `F: Fn() -> &'static T`.
+                    k::LIFE if deep == 0 && matches!(g.tok(p - 1), k::COLON | k::PLUS) => {
                         let to = self.bound_by(t >> 6);
                         let to = self.slo.rec.as_ref().unwrap().region(to, t >> 6);
                         match who { Some(Err(a)) => { let a = self.bound_by(a); if let Some((0, a)) = a { out.push((a + 1, to)); } } Some(Ok(i)) => types.push((i, to)), None => types.push((NONE, to)) }

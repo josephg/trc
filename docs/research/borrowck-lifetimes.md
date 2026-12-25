@@ -152,4 +152,46 @@ names a lifetime twice, `impl Trait` that captures by default in edition 2024, o
 3. Associated types, closures, higher-ranked types, the marks.
 4. Checks of items.
 
-Speed is measured after 1 and 2. My guess for step 2 alone is +3 to +6 % on r100, as most of its bodies have a reference in the signature, and most of those only `&self`.
+## What it costs
+
+Checker on against off, 25 December 2026, commit 1e6343ec, without loans. Times are medians of 41 runs on the machine for timings. My guess for step 2 before it was built was 3 to 6 % on r100; that was wrong.
+
+| program | instructions | time, all threads | time, one thread |
+|---|---|---|---|
+| r100 | +17.3 % | 22.9 to 26.6 ms, +16 % | +23 % |
+| k100 | +21.8 % | 17.8 to 21.2 ms, +19 % | +27 % |
+| n100l | +16.8 % | 94.4 to 107.6 ms, +14 % | +20 % |
+
+The check of moves alone, before this step, cost 12.0, 16.6 and 4.1 % in instructions.
+
+**Where the 83 million of r100 go** (samples of several runs, each number good to one or two million; the parts were measured in different runs):
+
+| part | M |
+|---|---|
+| main pass: the hooks that write the trail (`coerce_said`, `index_said`, `tl_recv`, `tl_deref`, `tl_called`, `step`, `tl_var`, ..), none above 5 | about 38 |
+| is the body calm (`calm.rs`): the walk over the events 3, `known_sig` 3 to 7, `shrinks` 2, `about` 1; the 175 bodies looked at in full 3 | 14 to 18 |
+| is the body straight (`straight.rs`) | 12 |
+| the types of the places (`Maker::types`): `about` 4, the rest is spread | 11 |
+| memory of `Spare` and `Trail`, cleared and given back per body | 3 |
+
+r100 has 7,135 bodies and 205,000 events (before calls without lifetimes were left out): 29 events each, a call or a value given in every third.
+
+**What brought it down** from +112 % on r100: readers of signatures that are kept instead of made anew (to +60 %), `calm.rs` (to +26 %), calls whose signature asks for nothing need not read it (to +23 %), `straight.rs` (to +18.5 %),
+calls through which no lifetime goes are not recorded (to +17.3 %).
+
+**For the long round at the end**, not tried yet:
+- One walk over the events for `calm.rs`, `straight.rs` and the look for loans in danger, instead of one each.
+- Write less: no event for a variable that holds a number and is never without a value; a `Param` only in closures.
+- Types of places only when they are asked for. Many are asked for by one of the looks, so what that saves is open.
+- Lifetimes of signatures read with the signatures, and kept in the images of the library.
+- `Place` has 36 bytes, `Ev` 20. Time grows more than instructions do, so memory may matter; not looked into.
+
+## Short looks
+
+Most bodies cannot have an error, and two looks at the trail show that. Both are only allowed to err to one side. With `-C borrowck=show` the full check runs too, and says `WRONG:` if it finds what the short look has ruled out.
+
+- **Calm** (`calm.rs`): no lifetime of the signature is asked to outlive another one or `'static`. The parameters may be shortened in all their lifetimes and the result has none, or all is known to outlive what it goes to; nothing in
+  the body names a lifetime, holds an object, or calls a fn that asks for `'static`. Bodies with closures are never calm.
+- **Straight** (`straight.rs`): nothing is touched after it was moved or before it has a value, and all that is changed may be changed. Arms of `if` and `match` are kept apart, a loop counts as run twice. No graph is made for these.
+
+In r100 and k100 all bodies are straight, and all but 175 and 172 of those with lifetimes are calm. In n100l 3,346 of 33,860 are not straight, and 4,819 of 20,845 not calm.
