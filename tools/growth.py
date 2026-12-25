@@ -161,14 +161,21 @@ def items_cut_out(n):
     return lines(n, lambda i: f'#[cfg(feature = "no{i % 7}")]\npub fn f{i}(a: u32, b: &str) -> u32 {{ a }}') + "\nfn main() {}\n"
 
 
+def parts_cut_out(n):
+    """Fields, arms, statements and items of a body."""
+    cut = lambda text: lines(n, lambda i: f'#[cfg(feature = "no{i % 7}")] ' + text.replace("#", str(i)))
+    return (f"pub struct S {{ {cut('pub f#: u32,')} pub last: u32 }}\npub fn arms(x: u32) -> u32 {{ match x {{ {cut('# => 1,')} _ => 0 }} }}\n"
+            f"pub fn body() {{ {cut('let x = #;')} {cut('fn f#() {}')} {cut('arms(#);')} }}\nfn main() {{ body(); arms(S {{ {cut('f#: 1,')} last: 1 }}.last); }}\n")
+
+
 # Each with its smaller size: at FACTOR times that it takes some tens of milliseconds.
 KINDS = {rest_pattern: 10000, rest_moved: 5000, long_pattern: 1000, long_pattern_moved: 500, literals_in_pattern: 1000, fields: 500, fields_from_base: 1000, fields_borrowed: 1000, variables: 750,
          set_later: 600, changed: 2000, arms: 2000, arms_with_guards: 1000, arms_that_move: 500, alternatives: 1000, conditions: 1000, captures: 750, closures: 500, blocks_in_blocks: 800,
-         loops: 500, calls: 1500, static_table: 2000, tuple_pattern: 400, questions: 500, moves_in_ways: 1000, refs_in_struct: 1500, macro_made: 750, items_cut_out: 2000}
+         loops: 500, calls: 1500, static_table: 2000, tuple_pattern: 400, questions: 500, moves_in_ways: 1000, refs_in_struct: 1500, macro_made: 750, items_cut_out: 2000, parts_cut_out: 1000}
 # After each arm other values are left to be dropped; at each `?` a temporary is due below the variables, and their list is gone through again.
 SQUARE = {arms_that_move, questions}
 # With the warnings that rustc gives without being asked.
-LINTED = {items_cut_out}
+LINTED = {items_cut_out, parts_cut_out}
 
 
 def seconds(command):

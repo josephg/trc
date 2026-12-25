@@ -1,6 +1,6 @@
 //! The lints `improper_ctypes` and `improper_ctypes_definitions`: types of which C knows nothing in the signatures of C fns.
 //! Only read if something asks for it, see lint.rs. In doubt a type is one that C knows.
-use crate::{attr, glob::*, lex::{k, kw, s}, lint::l};
+use crate::{attr, glob::*, lex::{k, kw, odd, s, tok}, lint::l};
 
 struct Types<'a> { g: &'a G, /** Is it a fn with a body? A pointer that is made here may point to anything with a size. */ own: bool, seen: Vec<Ty> }
 /// What is wrong with a type.
@@ -11,8 +11,36 @@ pub fn read(g: &G) -> Vec<(u32, u8, String)> {
     let mut found = vec![];
     // Where something has no layout, that is an error of its own.
     for i in g.base.fns as usize..g.fns.len() { if let Ok(l) = guard(|| signature(g, &g.fns[i])) { found.extend(l); } }
+    for i in g.base.aliases as usize..g.aliases.len() { if let Ok(Some(x)) = guard(|| alias(g, &g.aliases[i])) { found.push(x); } }
     for i in g.base.consts as usize..g.consts.len() { if let Ok(Some(x)) = guard(|| foreign_static(g, &g.consts[i])) { found.push(x); } }
     found
+}
+/// A pointer to a C fn that has a name.
+fn alias(g: &G, a: &Alias) -> Option<(u32, u8, String)> {
+    if a.ty == NONE || a.ty == 0 || !g.mine(a.tok) || !g.lint.wants(l::improper_ctypes_definitions) { return None; }
+    pointers(g, a.ty).map(|n| (a.tok, l::improper_ctypes_definitions, format!("`extern` fn uses type `{n}`, which is not FFI-safe")))
+}
+/// `t`, if it is an `Option` or the like of a pointer to a parameter of `f` that may have no size: it may be a wide one.
+fn maybe_wide(g: &G, f: &Func, t: Ty) -> Option<String> {
+    let Tk::App(a, s, 1) = g.tys[(t & BASE) as usize] else { return None };
+    let to = g.tylist[s as usize];
+    if mods(t) != 0 || g.adts[a as usize].kind != 3 || !is_ptr(to) || f.gt & !GC == 0 { return None; }
+    let to = g.deref(to).1;
+    let (0, Tk::Param(i)) = (mods(to), g.tys[(to & BASE) as usize]) else { return None };
+    let mut names = vec![];
+    for q in [f.igt, f.gt] { if q != 0 { g.generics(q, |n, _| names.push(n)); } }
+    let name = names.get(i as usize)?;
+    let mut q = f.gt & !GC;
+    while !matches!(g.tok(q) & 63, k::LC | k::SEMI | k::EOF) {
+        if g.tok(q) == odd::QUEST && g.tok(q + 1) == tok(k::IDENT, s::SIZED) {
+            // Back over other bounds to `T:`.
+            let mut p = q;
+            while !matches!(g.tok(p) & 63, k::COLON | k::LP | k::SEMI) { p -= 1; }
+            if g.tok(p - 1) == tok(k::IDENT, *name) { return Some(g.tyname(t).replace(&g.tyname(to), g.name(*name))); }
+        }
+        q += 1;
+    }
+    None
 }
 fn foreign_static(g: &G, c: &Konst) -> Option<(u32, u8, String)> {
     if c.import & attr::EXT == 0 || c.ty == NONE || !g.lint.wants(l::improper_ctypes) { return None; }
@@ -35,12 +63,12 @@ fn signature(g: &G, f: &Func) -> Vec<(u32, u8, String)> {
     }
     for (n, t) in params.iter().enumerate() {
         let mut c = Types { g, own, seen: vec![] };
-        let r = if let (0, Tk::Array(..)) = (mods(*t), g.tys[(*t & BASE) as usize]) { Type(g.tyname(*t)) } else { c.of(*t) };
+        let r = if let (0, Tk::Array(..)) = (mods(*t), g.tys[(*t & BASE) as usize]) { Type(g.tyname(*t)) } else if let Some(x) = maybe_wide(g, f, *t) { Type(x) } else { c.of(*t) };
         if let Some(x) = c.name(r, *t) { said(place(g, f, n), x); }
     }
     if f.ret == t::UNIT { return found; }
     let mut c = Types { g, own, seen: vec![] };
-    let r = c.of(f.ret);
+    let r = if let Some(x) = maybe_wide(g, f, f.ret) { Type(x) } else { c.of(f.ret) };
     if let Some(x) = c.name(r, f.ret) {
         let e = f.sig + (g.tok(f.sig) >> 6) + 1;
         said(if g.tok(e) == k::ARROW { e + 1 } else { f.sig }, x);

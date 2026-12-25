@@ -156,7 +156,7 @@ impl Reader<'_> {
             if t & 63 == k::LIFE && !g.name(t >> 6).trim_start_matches('\'').starts_with('_') {
                 let uses: Vec<u32> = (q + 1..end).filter(|i| *i != p && g.tok(*i) == t).collect();
                 // One in `impl Trait` has to have a name.
-                let named = uses.len() == 1 && (e..uses[0]).any(|i| g.tok(i) == kw(s::IMPL));
+                let named = uses.len() == 1 && (e..uses[0]).any(|i| g.tok(i) == kw(s::IMPL)) && !g.feature("anonymous_lifetime_in_impl_trait");
                 let name = format!("'{}", g.name(t >> 6).trim_start_matches('\''));
                 let bound = g.tok(p + 1) == k::COLON;
                 if uses.is_empty() && !bound { self.say(p, l::unused_lifetimes, format!("lifetime parameter `{name}` never used")); }

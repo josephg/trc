@@ -205,21 +205,19 @@ pub fn cut_from(g: &G, mut q: u32) -> Option<u32> {
 }
 /// If the attributes at `q` in a body cut out what is behind them, a statement, an arm, a field or an element: where that ends.
 #[cold]
-pub fn cut_out(g: &G, first: u32, mut end: u32) -> Option<u32> {
+pub fn cut_out(g: &G, first: u32, end: u32) -> Option<u32> {
     let q = cut_from(g, first)?;
     // A statement that ends with its block.
     let t = g.tok(q);
     if (t & 63 == k::LC || t & 63 == k::KW && matches!(t >> 6, s::IF | s::MATCH | s::WHILE | s::FOR | s::LOOP | s::UNSAFE)) && matches!(g.tok(first - 1) & 63, k::LC | k::RC | k::SEMI) { let e = g.stmt_end(q); if g.tok(e) == k::SEMI { return Some(e + 1); } if g.tok(e) & 63 == k::RC || g.tok(e - 1) & 63 == k::RC && g.tok(e) != k::COMMA { return Some(e); } }
-    // Not beyond the block around it.
-    let mut a = q;
-    while a < end && !matches!(g.tok(a) & 63, k::RC | k::RP | k::RB | k::NTC) { a += if opens(g.tok(a)) { g.tok(a) >> 6 } else { 0 } + 1; }
-    end = a.min(end);
+    if matches!(g.tok(first - 1) & 63, k::LC | k::RC | k::SEMI) && g.item_at(q) { return guard(|| g.skip_stmt(q, end)).ok(); }
     // Up to the first comma that is not one between arguments of a type, or the `>` of generic parameters. A `<` may also compare, but what is behind a comma then starts like a field.
+    // Not beyond the block around it, and nothing behind that end is read: a block may have thousands of these.
     let (mut a, mut d) = (q, 0);
-    while a < end {
+    while a < end && !closes(g.tok(a)) {
         let n = g.tok(a + 1);
         match g.tok(a) & 63 {
-            k::COMMA if d <= 0 || a + 1 == end || matches!(n & 63, k::HASH | k::DOT2) || n == kw(s::PUB) || n & 63 == k::IDENT && g.tok(a + 2) == k::COLON => return Some(a + 1),
+            k::COMMA if d <= 0 || a + 1 == end || closes(n) || matches!(n & 63, k::HASH | k::DOT2) || n == kw(s::PUB) || n & 63 == k::IDENT && g.tok(a + 2) == k::COLON => return Some(a + 1),
             k::FATARROW => return Some(g.skip_arm(q, end)),
             k::SEMI => break,
             k::LP | k::LB | k::LC | k::NTO => a += g.tok(a) >> 6,
