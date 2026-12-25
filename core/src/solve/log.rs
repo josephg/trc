@@ -27,6 +27,8 @@ pub struct Region {
     /// The variable that has it in its type, or NONE for a region of a temporary. There is a second one where a drop keeps fewer regions
     /// alive than a use: its mentions are the drops.
     pub vars: [u32; 2],
+    /// More variables, a list in `Log::more`, or NONE: a closure has one set of lifetimes, whichever variables it is in.
+    pub more: u32,
     pub flags: u32,
 }
 
@@ -73,6 +75,7 @@ pub struct Start {
 pub struct Log {
     pub regions: Vec<Region>,
     pub vars: Vec<Var>,
+    pub more: Vec<Vec<u32>>,
     pub rels: Vec<Rel>,
     /// The relations that hold everywhere once more, from and to. They are few.
     pub always: Vec<(u32, u32)>,
@@ -93,6 +96,7 @@ impl Log {
     pub fn clear(&mut self) {
         self.regions.clear();
         self.vars.clear();
+        self.more.clear();
         self.rels.clear();
         self.always.clear();
         self.mentions.clear();
@@ -110,6 +114,12 @@ impl Log {
     pub fn relate(&mut self, from: u32, to: u32, at: u32) {
         let next = std::mem::replace(&mut self.regions[from as usize].rel, self.rels.len() as u32);
         self.rels.push(Rel { to, at, next });
+    }
+
+    /// The variables of `region` beside its two.
+    #[inline]
+    pub fn more_of(&self, region: &Region) -> &[u32] {
+        self.more.get(region.more as usize).map_or(&[], |l| l)
     }
 
     /// Variable `v` is used, or its value is gone after this place. In the order of places, as conflicts and kills.
@@ -190,7 +200,7 @@ impl Log {
         }
         for r in &self.regions {
             must(r.flags as u8 & (FORWARD | BACKWARD) != 0, "a region has a direction, both if it is not known");
-            must(r.vars[0] != NONE || r.vars[1] == NONE, "the first variable comes first");
+            must(r.vars[0] != NONE || r.vars[1] == NONE && r.more == NONE, "the first variable comes first");
         }
         // Between two places a loan stays only in what is alive. A region of a temporary that no variable has must be left where it is entered.
         let mut entered: Vec<Vec<u32>> = vec![vec![]; self.regions.len()];

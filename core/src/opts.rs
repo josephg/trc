@@ -241,6 +241,10 @@ pub fn parse(args: &[String]) -> Opts {
     if let Some(f) = last("--error-format") { if f.starts_with("json") { let _ = JSON.set(all("--json").iter().any(|x| x.split(',').any(|x| x == "artifacts"))); EXTERNS.store(all("--json").iter().any(|x| x.split(',').any(|x| x.starts_with("unused-externs"))), std::sync::atomic::Ordering::Relaxed); } }
     let _ = crate::attrform::FORBID.set(l.iter().filter(|x| matches!(x.0, "-F" | "--forbid")).flat_map(|x| x.1.split(',')).map(|x| x.replace('-', "_")).collect());
     let _ = crate::lint::SAID.set(crate::lint::Said::new(&l));
+    if has("--check-cfg") && !has("--library") {
+        let x = crate::checkcfg::Expected::new(&all("--check-cfg")).unwrap_or_else(|e| bad(e));
+        if last("--cap-lints") != Some("allow") { let _ = crate::checkcfg::EXPECTED.set(x); }
+    }
     if !has("--library") { for c in all("--cfg") { if let Some(m) = crate::lint::own_cfg(c) { bad(m); } } }
     if has("--make-std") {
         let l: Vec<_> = if free.is_empty() { vec![target] } else { free.iter().map(|t| target::find(t).unwrap_or_else(|| bad(format!("unknown target `{t}`")))).collect() };
@@ -367,6 +371,15 @@ pub fn parse(args: &[String]) -> Opts {
     }
     o.dir = last("--out-dir").filter(|_| !(o.bin.is_empty() && o.rlib.is_empty() && o.rmeta.is_empty())).unwrap_or("").into();
     harmless(&o);
+    if !o.bin.is_empty() {
+        let given: Vec<(bool, &str)> = all("-C").iter().filter_map(|x| x.split_once('=')).filter(|x| matches!(x.0, "link-arg" | "link_arg" | "link-args" | "link_args")).map(|x| (x.0.ends_with('s'), x.1)).collect();
+        if !given.is_empty() {
+            crate::linkargs::set(&given);
+            let a = crate::linkargs::args();
+            o.libs.extend(a.libs.iter().cloned());
+            crate::image::DIRS.lock().unwrap().extend(a.dirs.iter().cloned());
+        }
+    }
     // `--image`: on that instead, or on `none`.
     if !alone && last("--image").is_none() {
         let failed = |e: String| -> ! { error(&e, ""); std::process::exit(1) };

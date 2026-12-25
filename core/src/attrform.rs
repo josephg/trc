@@ -1,6 +1,6 @@
 //! More about the form and the place of attributes, for those that programs rarely have, as in rustc's `compiler/rustc_attr_parsing`: only in the crate that is compiled,
 //! and only when there is one of them. `attr::form` has the common ones.
-use crate::{attr::*, glob::*, mac::dollar, lex::{k, kw, s, str_bytes, tok}};
+use crate::{attr::*, glob::*, mac::{dollar, opens}, lex::{k, kw, s, str_bytes, tok}};
 
 /// `name Kind` of each `#[lang]` item, from tools/features.py.
 const LANGITEMS: &str = include_str!("langitems.txt");
@@ -383,6 +383,39 @@ pub fn doc(g: &G, p: u32, end: u32) {
         q = to + 1;
     }
 }
+/// The call at `q` of `include_str!` in `#[doc = ..]` must give a text. Of a file with a plain name that is not read.
+fn text_exists(g: &G, q: u32) {
+    if is_str(g, q + 3) {
+        let name = String::from_utf8_lossy(&text(g, q + 3)).into_owned();
+        if let Err(e) = std::fs::metadata(g.beside(q, &name)) { fail(q, format!("couldn't read `{name}`: {e}")); }
+        return;
+    }
+    let mut name = String::new();
+    if plain_text(g, q + 3, &mut name) != Some(q + 2 + (g.tok(q + 2) >> 6)) { return; }
+    match std::fs::read(g.beside(q, &name)) {
+        Err(e) => fail(q, format!("couldn't read `{name}`: {e}")),
+        Ok(b) => if std::str::from_utf8(&b).is_err() { fail(q, format!("`{name}` wasn't a utf-8 file")); }
+    }
+}
+/// Adds the text at `q` if that is a literal, or `concat!` and `env!` of literals; behind it. Nothing is expanded here: that would take places that others count on.
+fn plain_text(g: &G, q: u32, out: &mut String) -> Option<u32> {
+    if is_str(g, q) { out.push_str(&String::from_utf8_lossy(&text(g, q))); return Some(q + 1); }
+    if g.tok(q + 1) != k::BANG || !opens(g.tok(q + 2)) { return None; }
+    let end = q + 2 + (g.tok(q + 2) >> 6);
+    let mut p = q + 3;
+    match word(g, q) {
+        "env" if is_str(g, p) => {
+            let name = String::from_utf8_lossy(&text(g, p)).into_owned();
+            out.push_str(&std::env::var(&name).ok()?);
+        }
+        "concat" => while p < end {
+            p = plain_text(g, p, out)?;
+            if p < end { if g.tok(p) != k::COMMA { return None; } p += 1; }
+        },
+        _ => return None,
+    }
+    Some(end + 1)
+}
 /// Rejects `#[doc = name!()]` if nothing anywhere is a macro `name`: these are not expanded.
 #[cold]
 pub fn doc_macros(g: &G) {
@@ -391,6 +424,7 @@ pub fn doc_macros(g: &G) {
     let named = |n: u32, (a, b): (u32, u32)| (a..b).any(|q| g.tok(q) >> 6 == n && matches!(g.tok(q) & 63, k::IDENT | k::MACID) && matches!(g.tok(q + 1) & 63, k::LP | k::LB | k::LC) && matches!(g.tok(q - 1) & 63, k::BANG | k::KW));
     for q in l {
         let n = g.tok(q) >> 6;
+        if matches!(g.name(n), "include_str") && g.own(q) && g.tok(q + 1) == k::BANG && opens(g.tok(q + 2)) { text_exists(g, q); }
         if known(n) || crate::lint::regions(g, true).into_iter().any(|x| named(n, x)) { continue; }
         fail(q, format!("cannot find macro `{}` in this scope", g.name(n)));
     }

@@ -53,6 +53,9 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
     let ob = |i: usize| g.ob(i);
     let mut libs = W(vec![]);
     for l in &natives { let n = a(l.len() + 1, 8); for v in [0xC, 24 + n as u32, 24, 2, 0x10000, 0x10000] { libs.u32(v); } libs.0.extend(l.as_bytes()); libs.0.resize(libs.0.len() + n - l.len(), 0); }
+    // LC_RPATH
+    let rpath = &crate::linkargs::args().rpath;
+    for r in rpath { let n = a(12 + r.len() + 1, 8); for v in [0x8000001c, n as u32, 12] { libs.u32(v); } libs.0.extend(r.as_bytes()); libs.0.resize(libs.0.len() + n - 12 - r.len(), 0); }
     let rest = c.data != 0;
     // Without libraries there is room for all in front of the code where that is made. What there may be more: a list of fns, descriptors, what is copied and descriptors again.
     let more = [c.calls[0].1, c.calls[4].1, c.calls[3].1 | copied.len(), copied.len()].iter().filter(|x| **x != 0).count();
@@ -131,7 +134,7 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
     let put = |off: usize, b: &[u8]| unsafe { std::ptr::copy_nonoverlapping(b.as_ptr(), img.0.add(off), b.len()) };
     // Header.
     let mut h = W(vec![]);
-    let nlibs = natives.len() as u32;
+    let nlibs = (natives.len() + rpath.len()) as u32;
     // MH_HAS_TLV_DESCRIPTORS
     let local = if thread.size != 0 { 1 << 23 } else { 0 };
     for v in [0xFEEDFACF, 0x0100000C, 0, 2, 11 + nlibs + symbols.is_some() as u32 + lines.is_some() as u32, 0, 0x00200085 | local, 0] { h.u32(v); }
@@ -161,7 +164,7 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
     h.seg("__LINKEDIT", BASE + (vend + le - dend) as u64, a(total - le, PAGE) as u64, le as u64, (total - le) as u64, 1, 0);
     for v in [0x80000034, 16, le as u32, fx.0.len() as u32] { h.u32(v); }
     h.u32(0xE); h.u32(32); h.u32(12); h.0.extend(b"/usr/lib/dyld\0\0\0\0\0\0\0");
-    h.u32(0x80000028); h.u32(24); h.u64(main as u64); h.u64(0);
+    h.u32(0x80000028); h.u32(24); h.u64(main as u64); h.u64(crate::linkargs::args().stack.unwrap_or(0).next_multiple_of(0x4000));
     for v in [0xC, 56, 24, 2, 0x10000, 0x10000] { h.u32(v); } h.0.extend(b"/usr/lib/libSystem.B.dylib\0\0\0\0\0\0");
     h.0.extend(&libs.0);
     let uuid_at = h.0.len() + 8;

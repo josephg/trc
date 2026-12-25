@@ -173,6 +173,8 @@ pub const UNBOXED: u64 = 1 << 30; pub const FNTR: u64 = 1 << 31; pub const ALIAS
 pub struct Shared {
     /// End of the token space that is taken, and of the part of it that holds items; the rest is private to one worker.
     pub xnext: Alone<AtomicUsize>,
+    /// Room that `in_body` had for its last expansion, from where to where: it needs none of it any more.
+    spare: std::sync::Mutex<(u32, u32)>,
     pub xitems: AtomicU32,
     /// End of the text of literals made by macros.
     pub text: Alone<AtomicUsize>,
@@ -223,7 +225,7 @@ pub struct Shared {
 }
 impl Shared {
     /// Text from `text` on, for at most `n` macros and symbols.
-    pub fn new(text: usize, n: usize) -> Self { Shared { covers: Phase::new(vec![]), renamed: Phase::new(vec![]), last: false.into(), entered: false.into(), xnext: Alone(AtomicUsize::new(X0 as usize)), xitems: AtomicU32::new(0), top: AtomicU32::new(0), text: Alone(AtomicUsize::new(text)), limit: AtomicU32::new(128), cut: Default::default(), feats: 0.into(), named: Default::default(), decls: Phase::new(false), own: Default::default(), needs: Default::default(), list: VArr::new(n), defs: VArr::new(n), core: Phase::new(false), uses: Phase::new(false), scopes: VArr::new(n), log: Phase::new(vec![]), passed: Default::default(), logs: Phase::new(vec![]), items: Phase::new(vec![]), guess: Phase::new(vec![]), more: Default::default(), grown: false.into(), made: Phase::new(vec![]), procs: Phase::new(false), attrs: Default::default(), helpers: Default::default(), shadow: Phase::new(0), paths: VArr::new(n) } }
+    pub fn new(text: usize, n: usize) -> Self { Shared { spare: Default::default(), covers: Phase::new(vec![]), renamed: Phase::new(vec![]), last: false.into(), entered: false.into(), xnext: Alone(AtomicUsize::new(X0 as usize)), xitems: AtomicU32::new(0), top: AtomicU32::new(0), text: Alone(AtomicUsize::new(text)), limit: AtomicU32::new(128), cut: Default::default(), feats: 0.into(), named: Default::default(), decls: Phase::new(false), own: Default::default(), needs: Default::default(), list: VArr::new(n), defs: VArr::new(n), core: Phase::new(false), uses: Phase::new(false), scopes: VArr::new(n), log: Phase::new(vec![]), passed: Default::default(), logs: Phase::new(vec![]), items: Phase::new(vec![]), guess: Phase::new(vec![]), more: Default::default(), grown: false.into(), made: Phase::new(vec![]), procs: Phase::new(false), attrs: Default::default(), helpers: Default::default(), shadow: Phase::new(0), paths: VArr::new(n) } }
     /// May a macro called `sym` make items?
     #[inline]
     pub fn makes(&self, sym: u32) -> bool { self.items.get(sym as usize) == Some(&true) || self.grown.load(Relaxed) && self.more.lock().unwrap().contains(&sym) }
@@ -2380,7 +2382,7 @@ impl G {
         q
     }
     /// Where this crate has the token at `q`: in the innermost macro of its own that wrote it, else in the call.
-    fn text_of(&self, q: u32) -> u32 {
+    pub fn text_of(&self, q: u32) -> u32 {
         let mut p = q;
         while p >= X0 && p != NONE {
             let w = self.sidew(p);
@@ -2442,14 +2444,23 @@ impl G {
             let ctxs = std::mem::take(&mut m.ctxs);
             let mut x = X::new(self);
             x.marks = true;
-            let (first, end) = x.expand_marked(&m, call, self.args_of(call), &ctxs)?;
-            let mut p = first + (q - head - 2);
-            if p >= end || self.tok(p) != self.tok(q) { return None; }
-            // Brackets have no mark.
-            while p >= first && self.sidew(p) & CTX != 0 { p -= 1; }
-            (p >= first).then(|| self.sidew(p))
+            // The room of the one before: with many warnings there are thousands of these.
+            let (a, e) = std::mem::take(&mut *self.mac.spare.lock().unwrap());
+            (x.base, x.pos, x.start, x.end) = (a, a, a, e);
+            let made = x.expand_marked(&m, call, self.args_of(call), &ctxs);
+            let room = (x.base, x.end);
+            let r = made.and_then(|(first, end)| self.made_from(first + (q - head - 2), first, end, q));
+            *self.mac.spare.lock().unwrap() = room;
+            r
         };
         crate::glob::guard(again).ok().flatten()
+    }
+    /// From where the token at `p` of the expansion `first..end` with marks is, which has to be the one at `q`.
+    fn made_from(&self, mut p: u32, first: u32, end: u32, q: u32) -> Option<u32> {
+        if p >= end || self.tok(p) != self.tok(q) { return None; }
+        // Brackets have no mark.
+        while p >= first && self.sidew(p) & CTX != 0 { p -= 1; }
+        (p >= first).then(|| self.sidew(p))
     }
     /// Where the token at `q` is written if that is in the source or an argument of a macro, and not in a macro.
     pub fn given(&self, mut q: u32) -> Option<u32> {

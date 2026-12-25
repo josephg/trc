@@ -33,6 +33,14 @@ impl<'g> Fx<'g> {
         self.opat = 0;
         e
     }
+    /// The same for the operator of the trait `tr` at `at`, which these types may not have at all.
+    #[cold]
+    fn gated_op(&mut self, at: u32, tr: u32, a: Ty, b: Ty) {
+        let l = self.tuple(&[a, b]);
+        self.fuel = FUEL;
+        if !self.may(tr, l, 0) { fail(at, format!("there is no such operator for `{}` and `{}`", self.tn(a), self.tn(b))); }
+        self.gated("this operator");
+    }
     /// Queues a value.
     pub(super) fn push_val(&mut self, e: E) { let e = self.rv(e); if self.cls(e.ty()) == Cls::Agg { match e.v() { M(..) | L(..) => { let e = self.temp(e); if let L(p, _) = e.v() { self.push_mem(p, e.ty()); } } _ => { let d = self.memlocal(e.ty()); self.put(d, e); self.push_mem(d.p, e.ty()); } } } else { self.push_arg(e); } }
     fn push_ref(&mut self, e: E) { let v = self.addr_of(e); if self.incl { self.note_ref(v, REF, e.ty()); } let ty = self.ptr_to(self.sh(e.ty()), REF); self.push_arg(E::new(ty, v)); }
@@ -43,8 +51,8 @@ impl<'g> Fx<'g> {
     #[cold]
     #[inline(never)]
     pub(super) fn over_bin(&mut self, (tk, at): (u32, u32), l: E, r: E, t0: u32) -> E {
-        self.gated("this operator");
         let o = [La::MUL, La::DIV, La::REM, La::ADD, La::SUB, La::SHL, La::SHR, La::BITAND, La::BITXOR, La::BITOR];
+        if self.kctx { self.gated_op(at, self.lang(o[(tk - k::STAR) as usize]), l.ty(), r.ty()); }
         if let Some((l, r)) = self.lit_refs(tk, l, r) { return self.arith(tk, l, r, t0); }
         self.hzv(l.v(), t0);
         let r = if self.sh(r.ty()) == t::NEVER { let t = self.newvar(false); self.coerce(r, t).typed(t) } else { r };
@@ -356,7 +364,8 @@ impl<'g> Fx<'g> {
     #[inline(never)]
     pub(super) fn lub(&mut self, m: &mut Merge, e: E) -> E {
         let (w, f) = (self.sh(m.ty), self.sh(e.ty()));
-        if w == f { return e; }
+        // As rustc: from the second arm on a `&mut` is lent on, not moved.
+        if w == f { if self.tl_on { self.tl_coerce(w); } return e; }
         if self.tl_on { self.tl_coerce(w); self.tl.flush(); }
         let e = self.rv(e);
         // As rustc: once an arm has been converted, those before stay as they are. An `if` in an `else` is a merge of its own there.
@@ -383,6 +392,7 @@ impl<'g> Fx<'g> {
         if !self.dead { self.jmp(out); }
         self.bind(over);
         (m.out, m.ty) = (out, f);
+        for i in m.taken.drain(..) { if let Some(e) = self.tl.l.get_mut(i as usize).filter(|e| e.k == trail::K::Use) { e.k = trail::K::Look; } }
         E::new(f, v)
     }
     /// `e[..]` for a type without builtin indexing; the cursor is at `[`.
@@ -609,7 +619,7 @@ impl<'g> Fx<'g> {
         if let Some(e) = pay { let (_, dp, doff) = self.fplace(rt, d.p, d.off, bad.fields); self.put(Dst { p: dp, off: doff }, e); }
         let vi = a.variants + 1 - good;
         self.tag(mkdef(d::VARIANT, vi), d, rt);
-        if let Some(i) = to { self.break_with(i, E::new(rt, v)); } else { self.ret_(E::new(rt, v)); }
+        if let Some(i) = to { self.break_with(i, E::new(rt, v), false); } else { self.tl.rest = NONE; self.ret_(E::new(rt, v)); }
         self.div = div;
         (self.dead, self.ghost) = (true, false);
         self.bind(ok);
@@ -662,7 +672,7 @@ impl<'g> Fx<'g> {
         let r = if self.dr && self.nd(rty) { self.moved(rp, ro, rty); M(rp, ro) } else { L(rp, ro) };
         self.push_val(E::new(rty, r));
         let r = self.call_tr(from, 0, &[rt, rty], base, ND, NONE);
-        if let Some(i) = to { self.break_with(i, r); } else { self.ret_(r); }
+        if let Some(i) = to { self.break_with(i, r, false); } else { self.tl.rest = NONE; self.ret_(r); }
         self.div = div;
         (self.dead, self.ghost) = (true, false);
         self.bind(ok);

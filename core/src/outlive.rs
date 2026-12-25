@@ -223,6 +223,6 @@ pub fn dropped(g: &G, im: &Impl, a: &Adt) {
     for (a, b) in parts(g, body + 1, stop) { known.formed(g, &names, a, b); }
     for (who, q) in wants {
         let (Some(a), Some(b)) = (to(who), to(g.tok(q))) else { continue };
-        if !known.holds(a, b) { crate::glob::fail(q, "`Drop` impl requires a bound on a lifetime that the type it is implemented for does not have"); }
+        if !known.holds(a, b) { crate::glob::fail(if g.tok(q) == STATIC || who & 63 != k::LIFE { q } else { im.ty_tok }, "`Drop` impl requires a bound on a lifetime that the type it is implemented for does not have"); }
     }
 }
