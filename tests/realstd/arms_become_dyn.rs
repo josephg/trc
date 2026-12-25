@@ -1,4 +1,4 @@
-// The arms before one that is a `Box<dyn ..>` become one, too.
+// The arms before one that is a `Box<dyn ..>` become one, too; so do the elements of an array.
 mod marc {
     use std::fmt::Debug;
     use std::sync::Arc;
@@ -134,6 +134,18 @@ mod dropd {
         }
     }
 }
+mod elements {
+    use std::fmt::Debug;
+    use std::rc::Rc;
+    pub fn main() {
+        let d: Box<dyn Debug> = Box::new(1);
+        let s = String::from("own");
+        let a = [Box::new(s), Box::new(String::new()), d, Box::new(String::from("last"))];
+        println!("{a:?}");
+        let d: Rc<dyn Debug> = Rc::new('c');
+        println!("{:?} {:?}", [Rc::new(1), d.clone()], vec![Rc::new(2), d]);
+    }
+}
 fn main() {
     marc::main();
     pinbox::main();
@@ -143,4 +155,5 @@ fn main() {
     generic::main();
     arg::main();
     dropd::main();
+    elements::main();
 }

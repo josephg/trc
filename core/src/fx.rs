@@ -6351,6 +6351,8 @@ impl<'g> Fx<'g> {
                 let ptr = if n == 1 { self.raised(ptr, f).unwrap_or(ptr) } else { ptr };
                 return again(self, ptr);
             }
+            // A `Box<dyn Debug>` after a `Box<u8>`: all are such.
+            if n != 0 && open && w >= t::NPRIM && mods(w) == 0 && self.widens(w, f) { return again(self, f); }
             let e = if n != 0 && open && w != f && mods(w) != 0 && mods(f) != 0 {
                 if self.tl_on { self.tl_coerce(w); self.tl.flush(); }
                 let e = self.rv(e);
@@ -6458,7 +6460,11 @@ impl<'g> Fx<'g> {
     #[inline]
     fn widen(&mut self, m: &mut Merge, e: &E) {
         let (w, f) = (self.sh(m.ty), self.sh(e.ty()));
-        if w == f || mods(f) != 0 { return; }
+        if self.widens(w, f) { self.widen_to(m, w, f); }
+    }
+    /// Is `w` a `Box<u8>` and `f` a `Box<dyn Debug>`, or another pointer of the library?
+    fn widens(&self, w: Ty, f: Ty) -> bool {
+        if w == f || mods(f) != 0 { return false; }
         // What they are pointers to, also within a `Pin`.
         let (mut x, mut y) = (w, f);
         while let (0, 0, Some(a), Some(b)) = (mods(x), mods(y), self.adt_of(x), self.adt_of(y)) {
@@ -6467,7 +6473,7 @@ impl<'g> Fx<'g> {
             (x, y) = (self.telem(x, s, 0), self.telem(y, r, 0));
             (x, y) = (self.sh(x), self.sh(y));
         }
-        if y != f && self.unsized_(y) && !self.unsized_(x) && !self.is_var(x) { self.widen_to(m, w, f); }
+        y != f && self.unsized_(y) && !self.unsized_(x) && !self.is_var(x)
     }
     #[cold]
     #[inline(never)]
