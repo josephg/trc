@@ -94,6 +94,11 @@ What it needed:
 - `x = value` drops what was in `x`: a use of its lifetimes, also in the next round of a loop, but not of those of the new value.
 - `.await` has an event (`K::Item` with 1), and an object says the associated types that are written in its type.
 - Constructors of tuple structs and fn items given as callbacks have signatures as other fns.
+- An `impl Trait + 'static`, or `for<'a> Tr<'a>` with `trait Tr<'a>: 'a`, keeps nothing of what it captures alive.
+- `G::select` must never be asked for an auto trait or one that the compiler answers itself (`G::is_auto`): it keeps "no impl" as the answer for all, and code generation then finds no `Drop`.
+
+What is still accepted wrongly, from 3,600 fns (6 of 1,913 that rustc rejects): what a `move` closure owns and lends to its result when it is called once (`s.spawn(move || w.as_ref().unwrap())`, E0515), a
+`&mut` that it has captured and gives away (E0507), a value without a name that goes through two calls (`Edit { r }.short()`, E0716), and in a loop a loan that an adaptor holds in `l` of the round before.
 
 ## Checks of a body
 
