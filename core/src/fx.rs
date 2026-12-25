@@ -8467,7 +8467,7 @@ impl<'g> Fx<'g> {
                 if dk(cur) == d::TRAIT { return self.bare_dyn(start); }
                 if self.marking && dk(cur) == d::TYPE && !(self.at_lt(0) && self.peek(1) & 63 == k::LIFE) { if let Some(a) = self.adt_of(di(cur) as u32) { let lt = self.g.adts[a as usize].lt; self.slots_left_out(lt); } }
                 if self.marking && dk(cur) == d::ALIAS && self.slo.rec.is_some() && !(self.at_lt(0) && self.peek(1) & 63 == k::LIFE) { let lt = self.g.aliases[di(cur)].lt; self.slots_left_out(lt); }
-                let l = if self.at_lt(0) { let n = self.binds.len(); self.argof = cur; let l = self.targ_list(); if self.binds.len() != n { fail(start, "associated type constraints are only allowed on traits"); } if l.is_empty() && dk(cur) == d::TYPE && di(cur) < t::NPRIM as usize && self.g.tok(self.p - 2) != k::LT { fail(start, "generic arguments are not allowed on a builtin type"); } l } else { vec![] };
+                let l = if self.at_lt(0) { let n = self.binds.len(); self.argof = cur; let l = self.targ_list(); if self.binds.len() != n { self.no_constraints(start); } if l.is_empty() && dk(cur) == d::TYPE && di(cur) < t::NPRIM as usize && self.g.tok(self.p - 2) != k::LT { fail(start, "generic arguments are not allowed on a builtin type"); } l } else { vec![] };
                 if self.marking && dk(cur) == d::ALIAS { self.slo.alias = Some(di(cur)); }
                 (self.nominal_ty, self.marking) = (dk(cur) == d::TYPE, false);
                 match dk(cur) { d::TYPE => if di(cur) < t::NPRIM as usize && l.is_empty() { di(cur) as u32 } else { self.apply(start, di(cur) as u32, &l) }, d::ALIAS => self.applied_alias(di(cur), l, start, false), d::MOD if self.p == start + 1 && dk(prim(self.g.tok(start) >> 6)) == d::TYPE => di(prim(self.g.tok(start) >> 6)) as u32, _ if self.argat == start && matches!(self.t(), k::COMMA | k::GT | k::SHR) => { self.p = start; let (of, i) = self.argin; self.carg(of, i) } _ if t == kw(s::IMPL) => self.impl_ty(start), _ => { let mut q = start + (t == k::PATH) as u32; while self.g.tok(q + 1) == k::PATH && self.g.tok(q + 2) & 63 == k::IDENT { q += 2; } fail(start, format!("cannot find type `{}` in this scope", self.g.name(self.g.tok(q) >> 6))) } }
@@ -8476,6 +8476,12 @@ impl<'g> Fx<'g> {
         }
     }
 
+    /// The path at `q` is not one of a trait and says what an associated type is.
+    #[cold]
+    pub(super) fn no_constraints(&self, q: u32) -> ! {
+        let end = (q..self.p).find(|i| self.g.tok(*i) & 63 == k::IDENT && self.g.tok(*i + 1) == k::EQ).unwrap_or(q);
+        fail(end, "associated item constraints are not allowed here")
+    }
     /// Rest of a path to a type or trait whose first token `t` was consumed.
     fn tpath(&mut self, t: u32) -> Def { if self.p > self.sited { self.p -= 1; return self.at_site(|s| { s.p += 1; s.tpath1(t) }); } self.tpath1(t) }
     #[inline(never)]
@@ -8558,7 +8564,7 @@ impl<'g> Fx<'g> {
         fun.params = base as u32;
         let hid = |t: &Ty| t & LOCAL == 0 && g.gp(t & BASE) & 128 != 0;
         if hid(&fun.ret) || out[base..].iter().any(hid) { self.leak(fun, &out[base..]); }
-        if fun.body != 0 && self.t() & 63 != k::LC && self.t() != kw(s::WHERE) { if self.t() & 63 == k::IDENT && g.name(self.t() >> 6).starts_with("contract_") { self.gate("contracts_internals", "contract internal machinery"); } self.err("expected function body"); }
+        if fun.body != 0 && self.t() & 63 != k::LC && self.t() != kw(s::WHERE) { if self.t() == k::LT { self.no_constraint_of_self(); } if self.t() & 63 == k::IDENT && g.name(self.t() >> 6).starts_with("contract_") { self.gate("contracts_internals", "contract internal machinery"); } self.err("expected function body"); }
         if fun.body == 0 && fun.import == 0 && self.t() != k::SEMI && self.t() != kw(s::WHERE) { self.err("expected one of `;`, `where`, or `{`"); }
         if self.lf == 2 && fun.has_self && g.tok(fun.sig + 1) == k::AND { self.lf = 0; }
         if fun.gt != 0 || fun.anon || self.t() == kw(s::WHERE) { self.fn_bounds(f, &out[base..]); }
@@ -8566,6 +8572,9 @@ impl<'g> Fx<'g> {
         fun.still = self.lf == 0 && fun.np == 0 && fun.opaques == 0 && !self.forever && out[base..].iter().chain([&fun.ret]).all(|t| *t < t::NPRIM || g.life_slots(*t) == 0);
         if self.lf != 0 || fun.anon || matches!(g.tok(fun.sig - 1), k::GT | k::SHR) && (fun.gt == 0 || g.tok((fun.gt & !GC) + 1) & 63 == k::LIFE) { g.note_life(2, f); }
     }
+    /// `Self<N = u8>`, at the `<`.
+    #[cold]
+    fn no_constraint_of_self(&self) { if self.g.tok(self.p + 1) & 63 == k::IDENT && self.g.tok(self.p + 2) == k::EQ { fail(self.p + 1, "associated item constraints are not allowed here"); } }
     /// `...` at the cursor, which must be the last parameter.
     #[cold]
     fn variadic(&mut self, fun: &mut Func, end: u32) {
