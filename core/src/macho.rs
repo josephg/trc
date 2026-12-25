@@ -52,7 +52,7 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
     let mut libs = W(vec![]);
     for l in &natives { let n = a(l.len() + 1, 8); for v in [0xC, 24 + n as u32, 24, 2, 0x10000, 0x10000] { libs.u32(v); } libs.0.extend(l.as_bytes()); libs.0.resize(libs.0.len() + n - l.len(), 0); }
     // Without other libraries there is room for all in front of the code where that is made.
-    let hdr = a(HDR + libs.0.len(), HDR);
+    let hdr = a(HDR + libs.0.len() + if c.calls[0].1 != 0 { 160 } else { 0 }, HDR);
     let ni = imp_names.len();
     // The stubs, then the panic routine; the pointers, then its state.
     let around = ni * 12 + pan.as_ref().map_or(8, |p| p.size(TELL)).next_multiple_of(16);
@@ -135,8 +135,10 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
     h.sect("__text", "__TEXT", BASE + hdr as u64, (if uw.is_some() { around + AROUND } else { cstart } - hdr) as u64, hdr as u32, 2, 0x80000400);
     h.sect("__const", "__TEXT", BASE + cstart as u64, (at - cstart) as u64, cstart as u32, 0, 0);
     if let Some(t) = &uw { h.sect("__unwind_info", "__TEXT", BASE + (around + AROUND) as u64, t.room(5) as u64, (around + AROUND) as u32, 2, 0); }
-    h.seg("__DATA", BASE + text as u64, (vend - text) as u64, text as u64, (dend - text) as u64, 3, 1);
-    h.sect("__data", "__DATA", BASE + text as u64, (dat - text) as u64, text as u32, 3, 0);
+    h.seg("__DATA", BASE + text as u64, (vend - text) as u64, text as u64, (dend - text) as u64, 3, if c.calls[0].1 != 0 { 3 } else { 1 });
+    // The loader calls what is in the second.
+    let (from, size) = c.calls[0];
+    for (name, from, to, kind) in if size != 0 { vec![("__data", text, c.db + from, 0), ("__mod_init_func", c.db + from, c.db + from + size, 9), ("__rest", c.db + from + size, dat, 0)] } else { vec![("__data", text, dat, 0)] } { h.sect(name, "__DATA", BASE + from as u64, (to - from) as u64, from as u32, 3, kind); }
     if let Some(l) = &lines {
         let (va, mut from) = (BASE + vend as u64 - dend as u64, dend);
         h.seg("__DWARF", va + dend as u64, (le - dend) as u64, dend as u64, (le - dend) as u64, 1, 3);

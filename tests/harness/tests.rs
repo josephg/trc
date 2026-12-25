@@ -22,3 +22,5 @@ mod order { #[test] fn b() {} #[test] fn a() {} }
 #[test] fn lines() { print!("no end of line"); panic!("two\nlines"); }
 fn in_body() { #[test] fn unseen() { panic!() } }
 #[test] fn quits() { std::process::exit(7) }
+// The names of these tests keep their `r#`.
+mod r#enum { #[test] fn r#while() {} mod within { #[test] fn plain() {} } }
