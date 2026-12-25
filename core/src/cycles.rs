@@ -93,7 +93,7 @@ impl G {
             for b in self.bounds.slice(im.b0 as usize, im.nb as usize) {
                 if b.tr & BIND != 0 || self.hasj(b.args) { return false; }
                 let args = self.subst(b.args, &binds);
-                if self.nested(b.tr, args) && self.without_end(b.tr, args, env, on, fuel) { return true; }
+                if self.by_impls(b.tr, args) && self.without_end(b.tr, args, env, on, fuel) { return true; }
                 if !self.follows(b.tr, args, env, 0) { return false; }
             }
             false
@@ -102,7 +102,7 @@ impl G {
         r
     }
     /// Is `args: tr` about a type of the program with parameters in it, and is the trait one that only impls prove?
-    fn nested(&self, tr: u32, args: Ty) -> bool {
+    fn by_impls(&self, tr: u32, args: Ty) -> bool {
         if tr & BIND != 0 || tr <= FN || !self.hasp(args) || self.hasj(args) || self.is_auto(tr) { return false; }
         let me = self.trargs(tr, &args)[0];
         mods(me) == 0 && matches!(self.tys[me as usize], Tk::App(..))
@@ -117,7 +117,7 @@ impl G {
                 if !self.hasj(a) && self.needs_itself(it, a, env, &mut vec![]) { fail(im.tok, format!("overflow evaluating the requirement `{} == _`", self.tyname(self.intern(Tk::Proj(it, a))))); }
             }
         }
-        for b in env.iter().filter(|b| self.nested(b.tr, b.args)) {
+        for b in env.iter().filter(|b| self.by_impls(b.tr, b.args)) {
             if self.without_end(b.tr, b.args, env, &mut vec![], &mut 1000) { fail(im.tok, format!("overflow evaluating the requirement `{}`", self.brname(b.tr, b.args))); }
         }
     }

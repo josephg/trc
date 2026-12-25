@@ -18,6 +18,7 @@ impl Fx<'_> {
         let x = g.atys[it as usize];
         if turbo { self.p += 1; }
         let old = self.binds.len();
+        let at = self.p;
         let mut l = if self.at_lt(0) { self.argof = 0; self.targ_list() } else { vec![] };
         if self.binds.len() != old { fail(tk, "associated item constraints are not allowed here"); }
         // `T::Item::new()`: they are found out, as those of `Vec::new()`.
@@ -25,9 +26,37 @@ impl Fx<'_> {
         if l.len() as u32 != x.np { fail(tk, format!("associated type takes {} generic arguments but {} were supplied", x.np, l.len())); }
         if x.np == 0 { if self.inbody { self.own_where(it, a, tk); } return a; }
         self.fit(x.gt, g.traits[x.tr as usize].module, &mut l, tk);
+        self.own_sized(&x, &l, tk, at);
         let own = self.tuple(&l);
         let r = self.tuple(&[a, own]);
         if self.inbody { self.own_where(it, r, tk); }
+        r
+    }
+    /// Rejects arguments `l` of associated type `x` that have no size and need one.
+    fn own_sized(&mut self, x: &AType, l: &[Ty], tk: u32, at: u32) {
+        let bad = |t: &Ty| { let t = self.sh(*t); t & LOCAL == 0 && self.g.no_size(t) };
+        if let Some(i) = l.iter().position(bad) { if self.own_open(x) >> i & 1 == 0 && !self.binds_life(at) { self.no_size_here(l[i], tk); } }
+    }
+    /// Is a lifetime in the arguments from `at` on one of a `for<..>` before them? rustc does not look at the bounds then.
+    #[cold]
+    fn binds_life(&self, at: u32) -> bool {
+        let g = self.g;
+        let l: Vec<u32> = (at..self.p).map(|q| g.tok(q)).filter(|t| t & 63 == k::LIFE && t >> 6 != s::STATIC).collect();
+        let mut q = at;
+        while !l.is_empty() && q > 1 && !matches!(g.tok(q) & 63, k::SEMI | k::LC) {
+            q -= 1;
+            if g.tok(q) == kw(s::FOR) && g.tok(q + 1) == k::LT && (q + 2..g.skip_angles(q + 1)).any(|q| l.contains(&g.tok(q))) { return true; }
+        }
+        l.contains(&(s::UNDERSCORE << 6 | k::LIFE))
+    }
+    /// Which of its own parameters of an associated type `x` may have no size. An `impl Trait` in the result of a fn of a trait has those of the fn, where they are checked.
+    #[cold]
+    pub(super) fn own_open(&self, x: &AType) -> u64 { if x.gt == 0 { u64::MAX } else { self.open_own(x.gt, self.g.bounds.slice(x.w0 as usize, x.nw as usize), self.g.traits[x.tr as usize].np) } }
+    /// The same for those in the list at `gt`, of which the bounds `l` tell more; `n` parameters are around them.
+    #[cold]
+    fn open_own(&self, gt: u32, l: &[Bound], n: u32) -> u64 {
+        let mut r = self.open_params(&mut vec![], gt, self.g.find_where(self.g.skip_angles(gt & !GC)));
+        for i in 0..64 { if r >> i & 1 != 0 && self.g.asks_size(t::PARAM0 + n + i, l) { r &= !(1 << i); } }
         r
     }
     /// Requires what the `where` of associated type `it` says; `a`: as in `Tk::Proj`.
@@ -74,12 +103,13 @@ impl Fx<'_> {
         if l.len() as u32 != np { fail(tk, format!("associated type takes {np} generic arguments but {} were supplied", l.len())); }
         let x = self.g.atys[it as usize];
         self.fit(x.gt, self.g.traits[x.tr as usize].module, &mut l, tk);
+        self.own_sized(&x, &l, tk, self.p);
         let own = self.tuple(&l);
         self.tuple(&[a, own])
     }
     pub(super) fn gat_bind(&self) -> Option<u32> {
-        if self.t() & 63 != k::IDENT || !self.at_lt(1) { return None; }
-        let (mut q, mut d) = (self.p + 1, 0);
+        if self.t() & 63 != k::IDENT || !(self.at_lt(1) || self.peek(1) == k::PATH && self.at_lt(2)) { return None; }
+        let (mut q, mut d) = (self.p + 1 + (self.peek(1) == k::PATH) as u32, 0);
         loop {
             let t = self.g.tok(q);
             match t & 63 { k::LT => d += 1, k::SHL => d += 2, k::GT => d -= 1, k::SHR => d -= 2, k::LP | k::LB | k::LC => q += t >> 6, /* `Item<'a>=` */ k::GE if d == 1 => return Some(q), k::SHREQ if d == 2 => return Some(q), k::GE | k::SHREQ | k::EOF | k::SEMI => return None, _ => {} }
@@ -150,6 +180,7 @@ impl Fx<'_> {
         let (t, x) = (g.traits[i as usize], g.atys[a as usize]);
         self.enter_trait(i, &t);
         let (n, m) = self.generics(t.gt, x.gt, true);
+        self.gat = x.gt;
         let args = self.identity(i);
         let args = if m == n { args } else { let l: Vec<Ty> = (n..m).map(|i| t::PARAM0 + i).collect(); let own = g.intern_tuple(&l); g.intern_tuple(&[args, own]) };
         let mut w = vec![];
@@ -180,10 +211,10 @@ impl Fx<'_> {
             self.p = end;
         }
         let x = g.atys[it as usize];
-        if self.p != at { longer_type(g, at, &x); }
         let (n, m) = if gt | x.np != 0 { self.generics(im.gt, gt, false) } else { (0, 0) };
         if m - n != x.np { fail(at - 1, format!("type `{}` has {} generic parameters but its trait declaration has {}", g.name(x.name), m - n, x.np)); }
         if (gt | x.gt) & GC != 0 && self.cpars(gt, self.module) != self.cpars(x.gt, g.traits[x.tr as usize].module) { fail(at - 1, format!("type `{}` has an incompatible generic parameter for its trait", g.name(x.name))); }
+        self.gat = gt;
         let mut l = vec![];
         self.szd = 0;
         self.where_bounds(&mut l);
@@ -196,7 +227,8 @@ impl Fx<'_> {
         if self.t() != k::SEMI { fail(self.p, "expected `;`"); }
         self.p = p;
         for i in 0..64 { if self.szd >> i & 1 != 0 { l.push(Bound { tr: g.lang[La::TSIZED as usize], args: t::PARAM0 + i }); } }
-        if !l.is_empty() { g.wheres.lock().unwrap().push((id, it, l)); }
+        let open = if gt == 0 { 0 } else { self.open_own(gt, &l, g.timpls[id as usize].np) };
+        if !l.is_empty() || open != 0 { g.wheres.lock().unwrap().push((id, it, l, open)); }
     }
     /// For `check_impl`: brings into scope what the trait says of the parameters of its associated type `it`, and returns the arguments of that type in the impl.
     #[cold]
@@ -206,14 +238,19 @@ impl Fx<'_> {
         let mut l = g.trargs(im.tr, &im.args).to_vec();
         l.extend((0..x.np).map(|i| t::PARAM0 + im.np + i));
         let w: Vec<Bound> = g.bounds.slice(x.w0 as usize, x.nw as usize).iter().map(|b| Bound { tr: b.tr, args: g.subst(b.args, &l) }).collect();
-        // What does not depend on its parameters must hold of the impl, the rest is up to who names it.
-        let but: Vec<Ty> = (0..im.np + x.np).map(|i| if i < im.np { t::PARAM0 + i } else { t::UNIT }).collect();
         let own: Vec<Bound> = g.wheres.lock().unwrap().iter().filter(|w| (w.0, w.1) == (id, it)).flat_map(|w| w.2.clone()).collect();
         let sized = g.lang[La::TSIZED as usize];
-        // What the item of the impl says itself holds for that.
+        // What the trait says must follow from what the item of the impl says itself and its parameters.
         let (e, s) = (self.env.len(), self.seenp.len());
         self.assume_all(&own);
-        for b in &w { if g.subst(b.args, &but) == b.args { self.oblige(b.tr, b.args, im.tok); } }
+        for b in &w { self.oblige(b.tr, b.args, im.tok); }
+        if x.gt != 0 {
+            let (theirs, mine) = (self.own_open(&x), g.wheres.lock().unwrap().iter().filter(|w| (w.0, w.1) == (id, it)).fold(0, |r, w| r | w.3));
+            for i in 0..x.np.min(64) {
+                let t = t::PARAM0 + im.np + i;
+                match (theirs >> i & 1, mine >> i & 1) { (0, 1) => self.no_size(t, im.tok), (1, 0) => fail(im.tok, format!("impl has stricter requirements than trait: `{}` must have a size", g.tyname(t))), _ => {} }
+            }
+        }
         self.cut_env(e); self.seenp.truncate(s);
         // What `Self` ends in, if that may have no size.
         let tail = |mut t: Ty| { while mods(t) == 0 && g.tail_type(t) != t::UNIT { t = g.tail_type(t); } t };
@@ -294,73 +331,4 @@ fn lent(g: &G, mut q: u32, to: u32, at: u32, end: u32, n: u32) -> Option<bool> {
         q = e;
     }
     Some(all)
-}
-/// The bounds of a list or a `where`, from `q` on, that are lifetimes: `on` gets the name before the `:`, as a token, and where the lifetime is.
-fn long_bounds(g: &G, mut q: u32, end: u32, on: &mut impl FnMut(u32, u32)) {
-    let mut who = 0;
-    while q < end {
-        let t = g.tok(q);
-        match t & 63 {
-            k::LC | k::SEMI | k::EOF | k::SHL => return,
-            k::LP | k::LB => q += t >> 6,
-            k::LT => { q = g.skip_angles(q); continue; }
-            _ if t == k::COMMA => who = 0,
-            k::IDENT | k::LIFE if g.tok(q + 1) == k::COLON && (matches!(g.tok(q - 1), k::COMMA | k::LT) || g.tok(q - 1) == kw(s::WHERE)) => who = t,
-            k::LIFE if who != 0 && matches!(g.tok(q - 1), k::COLON | k::PLUS) => on(who, q),
-            _ => {}
-        }
-        q += 1;
-    }
-}
-/// Where the text of an item from `q` on has a body or ends.
-fn head_end(g: &G, mut q: u32) -> u32 { while !matches!(g.tok(q) & 63, k::LC | k::SEMI | k::EOF) { q += if matches!(g.tok(q) & 63, k::LP | k::LB) { g.tok(q) >> 6 } else { 0 } + 1; } q }
-fn forever(g: &G, a: u32, b: u32) -> bool { (a..b).any(|q| g.tok(q) == tok(k::LIFE, s::STATIC)) }
-const STRICTER: &str = "impl has stricter requirements than trait";
-/// `f` of impl `im` must not ask for `F: 'static` if `tf` of the trait does not. Where that may follow from anything else there it is accepted.
-pub fn longer(g: &G, im: &TImpl, f: &Func, tf: &Func) {
-    let gt = f.gt & !GC;
-    let mut hits = vec![];
-    let mut on = |who: u32, q: u32| if who & 63 == k::IDENT && g.tok(q) >> 6 == s::STATIC { hits.push((who >> 6, q)); };
-    long_bounds(g, gt + 1, g.skip_angles(gt), &mut on);
-    let q = f.sig + (g.tok(f.sig) >> 6) + 1;
-    let end = head_end(g, q);
-    if let Some(q) = (q..end).find(|q| g.tok(*q) == kw(s::WHERE)) { long_bounds(g, q + 1, end, &mut on); }
-    if !hits.is_empty() { longer1(g, im, f, tf, &hits); }
-}
-#[cold]
-fn longer1(g: &G, im: &TImpl, f: &Func, tf: &Func, hits: &[(u32, u32)]) {
-    let from = if tf.gt != 0 { tf.gt & !GC } else { tf.sig };
-    let mut head = im.tok; while head > 0 && g.tok(head) != kw(s::IMPL) { head -= 1; }
-    if forever(g, from, head_end(g, tf.sig)) || forever(g, head, head_end(g, im.tok)) { return; }
-    // A bound on a trait that is `'static` itself, as `Any` is.
-    let (mut todo, mut seen): (Vec<u32>, Vec<u32>) = (g.bounds.slice(tf.b0 as usize, tf.nb as usize).iter().filter(|b| b.tr & BIND == 0).map(|b| b.tr).collect(), vec![]);
-    while let Some(tr) = todo.pop() {
-        if seen.contains(&tr) { continue; }
-        seen.push(tr);
-        let t = &g.traits[tr as usize];
-        if forever(g, t.tok, head_end(g, t.tok)) { return; }
-        todo.extend(g.bounds.slice(t.b0 as usize, t.ns as usize).iter().filter(|b| b.tr & BIND == 0).map(|b| b.tr));
-    }
-    let mut names = vec![];
-    g.generics(f.gt, |n, _| names.push(n));
-    for &(who, q) in hits {
-        let Some(i) = names.iter().position(|n| *n == who) else { continue };
-        let p = t::PARAM0 + tf.nig as u32 + i as u32;
-        // `W<F>` among the parameters may imply it.
-        let implied = g.tylist.slice(tf.params as usize, tf.nparams as usize).iter().chain([&tf.ret]).any(|t| { let mut t = *t; while mods(t) != 0 { t = g.deref(t).1; } t != p && g.swap(t, p, t::UNIT) != t });
-        if !implied { fail(q, STRICTER); }
-    }
-}
-/// The same for a type with the parameters at `at`, of `x` in the trait: also `'a: 'b`.
-#[cold]
-fn longer_type(g: &G, at: u32, x: &AType) {
-    let mut from = x.tok;
-    while g.tok(from) != tok(k::IDENT, x.name) { from -= 1; }
-    let told = |a: u32, b: u32| { let mut any = false; let mut on = |_: u32, _: u32| any = true; let e = if g.tok(a) == k::LT { g.skip_angles(a) } else { a }; if e != a { long_bounds(g, a + 1, e, &mut on); } if let Some(q) = (e..b).find(|q| g.tok(*q) == kw(s::WHERE)) { long_bounds(g, q + 1, b, &mut on); } any };
-    if told(from + 1, head_end(g, x.tok)) || !told(at, head_end(g, at)) { return; }
-    let (end, stop) = (g.skip_angles(at), head_end(g, at));
-    let own = |t: u32| (at..end).any(|q| g.tok(q) == t && matches!(g.tok(q - 1), k::LT | k::COMMA));
-    let mut on = |who: u32, q: u32| if own(who) && (g.tok(q) >> 6 == s::STATIC || own(g.tok(q)) && g.tok(q) != who) { fail(q, STRICTER); };
-    long_bounds(g, at + 1, end, &mut on);
-    if let Some(q) = (end..stop).find(|q| g.tok(*q) == kw(s::WHERE)) { long_bounds(g, q + 1, stop, &mut on); }
 }

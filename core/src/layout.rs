@@ -172,7 +172,7 @@ fn tagged(vs: &[&[Part]], discs: &[i64], repr: u32, int: u8, of: &mut Vec<u32>) 
     let ds: Vec<i64> = vs.iter().zip(discs).filter(|(v, _)| c || !un(v)).map(|(_, d)| *d).collect();
     let (lo, hi) = ds.iter().fold((0, 0), |(l, h), v| (*v.min(&l), *v.max(&h)));
     let kind = if int != 0 { int } else { let k = smallest(lo, hi); if c { k.max(10 | k & 4) } else { k } };
-    let lg = kind & 3;
+    let lg = if int & MIXW != 0 { 4 } else { kind & 3 };
     let ta = if c { vs.iter().flat_map(|v| v.iter()).map(|f| f.lg).fold(lg, u8::max) } else { lg };
     let at = of.len();
     let (mut size, mut align, mut first) = (0, 0, u8::MAX);
@@ -190,8 +190,9 @@ fn tagged(vs: &[&[Part]], discs: &[i64], repr: u32, int: u8, of: &mut Vec<u32>) 
     // Mostly the smallest and the largest will do.
     let least = ds.iter().min().copied().unwrap_or(0);
     let (a, b) = if least >= 0 && (hi - least) as u128 <= 1 << ((8u32 << to) - 1) { (least as u128, if ds.is_empty() { 0 } else { hi as u128 }) } else { range(ds.iter().map(|d| *d as i128 as u128 & mask(to as u32)).collect(), to) };
-    let niche = Niche::new(0, to as u32, a, b);
-    let enc = Enc { kind: 8 | kind & 4 | to.min(3), wide: to == 4, ..NOENC };
+    // Of large numbers no niche could tell.
+    let niche = if int == MIXW { None } else { Niche::new(0, to as u32, a, b) };
+    let enc = Enc { kind: if int & MIXW != 0 { MIXW | KPTR } else { 8 | kind & 4 | to.min(3) }, wide: to == 4, ..NOENC };
     (Laid { size, lg: align, niche }, Lx { niche, un: vs.iter().all(|v| un(v)), enc })
 }
 /// Kind of the smallest integer with all from `lo` to `hi`, of which one is 0.

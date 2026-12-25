@@ -405,7 +405,7 @@ impl W<'_> {
         self.scan(im.ty_tok, e, M::Head);
         if self.t(e) == kw(s::WHERE) { let mut b = e + 1; while self.t(b) & 63 != k::LC { b = self.ext(b, u32::MAX, true) + 1; if self.t(b - 1) & 63 == k::LC { b -= 1; } } self.scan(e + 1, b, M::Bound); }
         let mut any = false;
-        for (_, x, _) in g.items(im) { if dk(*x) == d::ATYPE { self.assoc(di(*x) as u32); any = true; } }
+        for (_, x, _) in g.items(im) { if dk(*x) == d::ATYPE { self.assoc(di(*x) as u32); if im.for_tok != 0 && !im.neg { crate::outlive::assoc(g, im, di(*x) as u32); } any = true; } }
         if any && self.names.iter().any(|n| *n & TYPE == 0) { self.constrained(im, e); }
     }
     /// Do the trait and the type of `im`, which end at `e`, or a bound on an associated type, say what the lifetimes are that its associated types name?
@@ -520,8 +520,10 @@ pub fn check(g: &G) {
     let long = long(g);
     let mut w = W { g, module: 0, me: 0, names: vec![], cand: vec![], fresh: 0, lax: false, long: &long, ranks: vec![], all: false, asyn: false };
     for x in g.traits.slice(nt, g.traits.len() - nt) { w.names.clear(); (w.me, w.module) = (0, x.module); w.tr(x); }
-    for x in g.aliases.slice(g.base.aliases as usize, g.aliases.len() - g.base.aliases as usize) { w.names.clear(); w.module = x.module; w.generics(x.lt.max(x.gt & !GC)); let e = w.semi(x.tok); w.all = true; w.scan(x.tok, e, M::Bound); w.all = false; }
+    for x in g.aliases.slice(g.base.aliases as usize, g.aliases.len() - g.base.aliases as usize) { w.names.clear(); w.module = x.module; let l = x.lt.max(x.gt & !GC); w.generics(l); let q = if l == 0 { 0 } else { g.skip_angles(l) }; if q != 0 && g.tok(q) == kw(s::WHERE) { w.scan(q + 1, x.tok - 1, M::Bound); } let e = w.semi(x.tok); w.all = true; w.scan(x.tok, e, M::Bound); w.all = false; }
     let [im, adts, fns, consts] = &l;
+    for i in im { let x = &g.impls[*i as usize]; if x.for_tok != 0 && !x.neg && g.timpls[x.id as usize].tr == DROP { if let Some(a) = g.adt(g.timpls[x.id as usize].args) { crate::outlive::dropped(g, x, a); } } }
+    for i in fns { let f = &g.fns[*i as usize]; if f.tr & IMPLF != 0 && !f.derived() && f.sig != 0 { crate::outlive::method(g, f); } }
     for i in adts { let x = &g.adts[*i as usize]; w.names.clear(); w.module = x.module; w.adt(x); }
     // Those of impls need the names there.
     let (mut fset, mut cset) = (vec![0u64; g.fns.len() / 64 + 1], vec![0u64; g.consts.len() / 64 + 1]);

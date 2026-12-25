@@ -10,6 +10,8 @@ struct Op { tk: u32, name: Option<u32>, class: Class, reg: Option<u32>, ins: boo
 const OPTIONS: [&str; 9] = ["pure", "nomem", "readonly", "preserves_flags", "noreturn", "nostack", "att_syntax", "raw", "may_unwind"];
 const PURE: u32 = 1; const NOMEM: u32 = 2; const READONLY: u32 = 4; const NORETURN: u32 = 16; const ATT: u32 = 64; const RAW: u32 = 128; const UNWIND: u32 = 256;
 
+/// The label for block `i` of an `asm!`.
+fn way(i: usize) -> String { format!(".Lway{i}") }
 /// 0: a general register, 1: a vector, 2: one of 256 bits.
 fn bank(c: Class) -> u32 { if c.general() { 0 } else if c == Class::Ymm { 2 } else { 1 } }
 
@@ -48,7 +50,9 @@ impl Fx<'_> {
         let text = String::from_utf8_lossy(&text).to_string();
         let commas = { let (mut q, mut n) = (self.p, 1); while q < end { let t = g.tok(q); if matches!(t & 63, k::LP | k::LB | k::LC) { q += t >> 6; } else if t == k::COMMA { n += 1; } q += 1; } n };
         // One for each, and one to save the register in.
-        let block = self.memlocal(g.intern(Tk::Array(t::U128, (2 * commas * (slot / 16)).max(1))));
+        let block = self.memlocal(g.intern(Tk::Array(t::U128, (2 * (commas + 1) * (slot / 16)).max(1))));
+        // Where the blocks of `label` are.
+        let mut blocks: Vec<u32> = vec![];
         let (mut ops, mut opts, mut abi): (Vec<Op>, u32, bool) = (vec![], 0, false);
         while self.p < end {
             if self.asm_gone(end) { continue; }
@@ -154,10 +158,21 @@ impl Fx<'_> {
                 "sym" => {
                     let q = self.p;
                     let v = self.expr(NONE, ND);
+                    if let Lt::FnDef(f, _) = self.lk_any(v.ty()) {
+                        // rustc writes the name into the assembly, where a linker does not find it then.
+                        let x = &g.fns[f as usize];
+                        let n = if x.body == 0 && x.import & crate::attr::OWN != 0 { g.export_name(x.import & !crate::attr::OWN) } else { g.link_name(x) };
+                        if n.contains([';', '#', ']', ' ']) { fail(q, format!("linking failed: the name `{n}` cannot be used in assembly")); }
+                    }
                     let r = if matches!(self.lk_any(v.ty()), Lt::FnDef(..)) { let v = self.reify(v); self.s(v) } else { match v.v() { L(r, 0) if rk(r) == OBJ => r, L(..) => fail(q, "unsupported: this static as `sym` operand"), _ => fail(q, "invalid `sym` operand") } };
                     ops.push(Op { tk: at, name, class: Class::Const, reg: None, ins: false, out: false, late: false, ty: NONE, val: None, to: None, used: false, at: 0, named: false, later: Some((r, 0)) });
                 }
-                "label" | "block" => fail(at, format!("unsupported: `{w}` in `asm!`")),
+                "label" => {
+                    if self.t() & 63 != k::LC { self.err("expected `{`"); }
+                    ops.push(Op { tk: at, name, class: Class::Label, reg: None, ins: false, out: false, late: false, ty: NONE, val: Some(blocks.len() as i128), to: None, used: false, at: 0, named: false, later: None });
+                    blocks.push(self.p);
+                    self.p += (self.t() >> 6) + 1;
+                }
                 _ => { self.p = at; self.err("expected one of `clobber_abi`, `const`, `in`, `inlateout`, `inout`, `label`, `lateout`, `options`, `out`, or `sym`") }
             }
             if self.p != end { self.want(k::COMMA, "`,`"); }
@@ -169,15 +184,21 @@ impl Fx<'_> {
         if has(NOMEM) && has(READONLY) { fail(tk, "the `nomem` and `readonly` options are mutually exclusive"); }
         if has(PURE) && has(NORETURN) { fail(tk, "the `pure` and `noreturn` options are mutually exclusive"); }
         if has(PURE) && !has(NOMEM | READONLY) { fail(tk, "the `pure` option must be combined with either `nomem` or `readonly`"); }
-        if has(PURE) && !ops.iter().any(|o| o.to.is_some()) { fail(tk, "asm with the `pure` option must have at least one output"); }
-        if has(NORETURN) && ops.iter().any(|o| o.to.is_some()) { fail(tk, "asm outputs are not allowed with the `noreturn` option"); }
+        let outs = ops.iter().any(|o| o.to.is_some());
+        if has(PURE) && !outs { fail(tk, "asm with the `pure` option must have at least one output"); }
+        if has(NORETURN) && outs && blocks.is_empty() { fail(tk, "asm outputs are not allowed with the `noreturn` option"); }
+        if has(UNWIND) && !blocks.is_empty() { fail(tk, "asm labels are not allowed with the `may_unwind` option"); }
+        if outs && !blocks.is_empty() && !g.feature("asm_goto_with_outputs") { fail(tk, "using both label and output operands for inline assembly is unstable"); }
         if has(UNWIND) { fail(tk, "unsupported: `may_unwind` in `asm!`"); }
         if abi && ops.iter().any(|o| o.out && o.reg.is_none()) { fail(tk, "asm with `clobber_abi` must specify explicit registers for outputs"); }
+        // One more tells which of the blocks is next.
+        if !blocks.is_empty() { ops.push(Op { tk, name: None, class: Class::Reg, reg: None, ins: false, out: true, late: true, ty: t::U64, val: None, to: None, used: true, at: ops.len() as u32 * slot, named: true, later: None }); }
         self.asm_registers(&mut ops);
         let att = has(ATT) && t.arch == crate::target::Arch::X64;
         let text = if global { self.asm_labels(text, &mut ops) } else { text };
         let text = if has(RAW) { text } else { self.asm_text(tk, &text, &mut ops, att) };
         let text = if att { crate::asm::from_att(t, &text).unwrap_or_else(|m| fail(tk, if m.starts_with("unsupported") { m } else { format!("in `asm!`: {m}") })) } else { text };
+        let text = if blocks.is_empty() { text } else { self.asm_ways(text, ops.last().unwrap().reg.unwrap(), blocks.len()) };
         if let Some(o) = ops.iter().find(|o| !o.used && !o.named) { fail(o.tk, if o.name.is_some() { "named argument never used" } else { "argument never used" }); }
         if self.dead { return if has(NORETURN) { Self::never() } else { Self::unit() }; }
         let later: Vec<Ref> = { let mut l: Vec<_> = ops.iter().filter_map(|o| o.later.filter(|_| o.used)).collect(); l.sort_by_key(|l| l.1); l.iter().map(|l| l.0).collect() };
@@ -190,8 +211,8 @@ impl Fx<'_> {
         for (i, o) in ops.iter().enumerate() {
             let Some(r) = o.reg.filter(|_| o.class != Class::Clobber) else { continue };
             if o.ins { lists[0].push(one(o)); }
-            if o.to.is_some() { lists[1].push(one(o)); }
-            if o.out && crate::asm::kept(t, o.class, r) && !has(NORETURN) { lists[2].push(r | bank(o.class) << 8 | (ops.len() + i) as u32 * slot << 16); }
+            if o.to.is_some() || !blocks.is_empty() && i == ops.len() - 1 { lists[1].push(one(o)); }
+            if o.out && crate::asm::kept(t, o.class, r) && !(has(NORETURN) && blocks.is_empty()) { lists[2].push(r | bank(o.class) << 8 | (ops.len() + i) as u32 * slot << 16); }
         }
         let mut bytes: Vec<u8> = lists.iter().map(|l| l.len() as u32).chain([if later.is_empty() { 0 } else { tk }]).flat_map(|n| n.to_le_bytes()).collect();
         for w in lists.iter().flatten() { bytes.extend(w.to_le_bytes()); }
@@ -203,9 +224,48 @@ impl Fx<'_> {
         self.args.extend([(block.p, t0), (mk(OBJ, obj), t0)]);
         self.args.extend(later.iter().map(|r| (*r, t0)));
         self.emit_call(f, t::UNIT, base, ND, SIMDC);
-        if has(NORETURN) { self.raw(op::TRAP, 0, 0, 0, 0); (self.dead, self.div) = (true, true); return Self::never(); }
+        if has(NORETURN) && blocks.is_empty() { self.raw(op::TRAP, 0, 0, 0, 0); (self.dead, self.div) = (true, true); return Self::never(); }
         for o in &ops { if let Some(pl) = o.to { let v = if self.is_var(pl.ty()) { E::new(pl.ty(), M(block.p, o.at)) } else { self.rv(E::new(pl.ty(), L(block.p, o.at))) }; let path = if self.dr { self.path_at(pl) } else { NONE }; self.assign(pl, v); if self.dr { self.filled(path); } } }
+        if !blocks.is_empty() { let way = self.load(t::U64, block.p, ops.last().unwrap().at); return self.asm_blocks(way, &blocks, has(NORETURN)); }
         Self::unit()
+    }
+    /// The blocks of `label`, of which `way` is the number of one, from 1 on, or 0 if the text got to its end, which it does not if `never`.
+    fn asm_blocks(&mut self, way: Ref, blocks: &[u32], never: bool) -> E {
+        let (end, out) = (self.p, self.label());
+        // They are no part of the `unsafe` block around.
+        let (uns, div) = (std::mem::replace(&mut self.uns, false), std::mem::take(&mut self.div));
+        let mut all = never;
+        for (i, b) in blocks.iter().enumerate() {
+            let next = self.label();
+            let n = self.imm(i as i64 + 1);
+            let c = self.bin(op::EQ, t::U64, way, n);
+            self.br(false, c, next);
+            if self.tl_on { self.tl.forks(trail::K::If, *b); }
+            let (mark, s0) = (self.undo.len(), self.due());
+            self.p = *b;
+            let e = self.body(t::UNIT, ND);
+            let ends = self.sh(e.ty()) == t::NEVER;
+            if ends { if self.tl_on { self.tl_ends(t::NEVER); } } else { self.coerce(e, t::UNIT); }
+            all &= std::mem::take(&mut self.div) || ends;
+            self.leave(s0);
+            self.pop_scope(mark);
+            if self.tl_on { self.tl.put(trail::K::Arm, 0, self.p, 0, 0); }
+            if !self.dead { self.jmp(out); }
+            self.bind(next);
+        }
+        if never { self.raw(op::TRAP, 0, 0, 0, 0); self.dead = true; if self.tl_on { self.tl_ends(t::NEVER); } }
+        if self.tl_on { for _ in blocks { self.tl.put(trail::K::Join, 0, self.p, 0, 0); } }
+        self.bind(out);
+        (self.p, self.uns, self.div) = (end, uns, div | all);
+        if all { Self::never() } else { Self::unit() }
+    }
+    /// What the text jumps to for its blocks: there register `r` gets the number of the block.
+    fn asm_ways(&self, mut text: String, r: u32, n: usize) -> String {
+        let x86 = self.g.target.arch == Arch::X64;
+        let r = crate::asm::regname(self.g.target, Class::Reg, r, Some(if x86 { 'e' } else { 'w' })).unwrap();
+        let (jump, sign) = if x86 { ("jmp", "") } else { ("b", "#") };
+        for i in 0..=n { if i != 0 { text += &format!("\n{}:", way(i - 1)); } text += &format!("\nmov {r}, {sign}{i}\n{jump} {}", way(n)); }
+        text + &format!("\n{}:\nnop\n", way(n))
     }
     /// Is what starts at `q` a string, or a macro that gives one?
     /// The text of a `global_asm!`: `{0}:` where `.globl {0}` is and `sym` names a declaration becomes a label with that name. The code begins with what this fn stands for.
@@ -287,7 +347,7 @@ impl Fx<'_> {
         let fits = match c {
             Class::Reg | Class::Abcd => v.is_none() && z <= g.pw && !(x86 && z == 1), Class::Byte => v.is_none() && z == 1,
             Class::Vreg | Class::Low | Class::Ymm => z <= if c == Class::Ymm { 32 } else { 16 } && if v.is_some() { z > if x86 { 15 } else { 7 } } else { (if x86 { 4 } else { 1 }..16).contains(&z) },
-            Class::Const => false,
+            Class::Const | Class::Label => false,
             Class::Clobber => fail(q, "this register can only be used as a clobber"),
         };
         if !fits { fail(q, format!("type `{}` cannot be used with this register class", g.tyname(ty))); }
@@ -304,7 +364,7 @@ impl Fx<'_> {
             fail(b.tk, format!("register `{n}` conflicts with register `{n}`"));
         } }
         for i in 0..ops.len() {
-            if ops[i].reg.is_some() || ops[i].class == Class::Const { continue; }
+            if ops[i].reg.is_some() || matches!(ops[i].class, Class::Const | Class::Label) { continue; }
             let c = ops[i].class;
             let free = |strict: bool| crate::asm::pool(t, c).iter().copied().find(|r| !ops.iter().any(|o| o.reg == Some(*r) && o.class != Class::Clobber && o.class.general() == c.general()
                 && (strict || !(o.ins && !o.out && ops[i].late && !ops[i].ins || ops[i].ins && !ops[i].out && o.late && !o.ins))));
@@ -333,7 +393,7 @@ impl Fx<'_> {
             if let Some((_, n)) = &mut ops[i].later { if !ops[i].used { *n = later; later += 1; } }
             ops[i].used = true;
             if let Some((_, n)) = ops[i].later { if m.is_some() { bad("asm template modifiers are not allowed for `const` and `sym` arguments"); } out += &crate::asm::mark(n); continue; }
-            if let Some(v) = ops[i].val { if m.is_some() { bad("asm template modifiers are not allowed for `const` arguments"); } out += &v.to_string(); continue; }
+            if let Some(v) = ops[i].val { if m.is_some() { bad(if ops[i].class == Class::Label { "asm template modifiers are not allowed for `label` arguments" } else { "asm template modifiers are not allowed for `const` arguments" }); } if ops[i].class == Class::Label { out += &way(v as usize); continue; } out += &v.to_string(); continue; }
             if m.is_some_and(|m| m.chars().count() != 1) { bad("asm template modifier must be a single character"); }
             match crate::asm::regname(self.g.target, ops[i].class, ops[i].reg.unwrap(), m.and_then(|m| m.chars().next())) { Ok(s) => { if att { out.push('%'); } out += &s; } Err(m) => bad(&m) }
         }

@@ -355,7 +355,7 @@ impl Fx<'_> {
                     if !self.eat(k::COMMA) && self.p != end { self.err("expected `,`"); }
                 }
                 if uni && cnt != 1 { self.err("union patterns should have exactly one field"); }
-                if cnt != n && !uni { fail(if nx == k::LC { start } else { self.p }, "pattern does not mention all fields"); }
+                if cnt != n && !uni { self.unnamed_fields(start, fields, n, &|i| i >= 128 || seen >> i & 1 != 0); }
                 if self.p != end { self.err("unexpected token in pattern"); }
                 self.noted(nd);
                 self.p += 1;
@@ -581,7 +581,7 @@ impl Fx<'_> {
         self.noted(nd);
         self.p = end + 1;
     }
-    fn array_of(&mut self, el: Ty, n: u32) -> Ty { let e = self.norm(el, false); if e & LOCAL == 0 { self.intern(Tk::Array(e, n)) } else { self.newlt(Lt::Array(e, n)) } }
+    pub(super) fn array_of(&mut self, el: Ty, n: u32) -> Ty { let e = self.norm(el, false); if e & LOCAL == 0 { self.intern(Tk::Array(e, n)) } else { self.newlt(Lt::Array(e, n)) } }
     /// Tests that the `n` bytes at `p`, a slice, are these.
     fn test_bytes(&mut self, p: Ref, b: &[u8], fl: u32) {
         let mut i = 0;

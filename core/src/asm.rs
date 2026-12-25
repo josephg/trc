@@ -1,9 +1,9 @@
 //! `asm!`: the text becomes machine code here, by an assembler of our own, see docs/design/simd.md.
 use crate::{cg::{Reloc, RADDR, RFN, ROBJ}, glob::{fail, G}, ir::{op, ri, rk, Ir, Ref, OBJ, TMP}, target::{Arch, Target}, glob::res};
 
-/// Of a register. `Low`: one of the first 16 vectors, or of the first four registers of x86; `Clobber`: only its name may be given.
+/// Of a register. `Low`: one of the first 16 vectors, or of the first four registers of x86; `Clobber`: only its name may be given; `Label`: the name of a block.
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Class { Reg, Vreg, Low, Byte, Abcd, Ymm, Clobber, Const }
+pub enum Class { Reg, Vreg, Low, Byte, Abcd, Ymm, Clobber, Const, Label }
 impl Class {
     /// A register that is no vector?
     pub fn general(self) -> bool { matches!(self, Class::Reg | Class::Byte | Class::Abcd) }

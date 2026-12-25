@@ -753,14 +753,14 @@ impl Inl {
         if rk(i.a) != ADDR && !(rk(i.a) == TMP && rk(self.s.map[w.m0 + ri(i.a)].0) == ADDR) && !(rk(i.a) == LOC && i.a != NOREF) { return None; }
         if !self.s.split || rk(i.a) == LOC && self.sub(b, w.s0, ri(i.a)).mem { return None; }
         let a = self.at(b, w, i.a);
-        if rk(a.0) != ADDR { return None; }
+        if rk(a.0) != ADDR || !g.no_enum(ty) && g.enc(ty).kind & MIXW != 0 { return None; }
         match i.op {
             op::ISVAR => {
                 Some(self.tested(a, g.is_variant(ty, i.b)))
             }
             op::SETVAR => {
                 let Some((o, k, v, wide)) = g.says(ty, i.b) else { return Some(mk(IMM, 0)) };
-                if wide || a.1 + i.x as u32 + o > 65535 { return None; }
+                if wide.is_some() || a.1 + i.x as u32 + o > 65535 { return None; }
                 let v = wrap(v, 8 | k & 3); let v = self.imm(v); self.store((a.0, a.1 + i.x as u32 + o), ut(k), v); Some(mk(IMM, 0))
             }
             _ => {
@@ -1086,7 +1086,7 @@ impl Inl {
         // One that a future keeps is in no list of parts.
         if matches!(g.tys[t as usize], Tk::Closure(c, _) if g.clos[c as usize].lends != 0) { return false; }
         let e = g.enc(t);
-        if e.wide { return false; }
+        if e.wide || e.kind & MIXW != 0 { return false; }
         if e.kind != 0 && e.one == NONE { out.push((off + e.off, 1 << (e.kind & 3), t::U8 + (e.kind & 3) as u32)); if e.kind & BOTHW != 0 { out.push((off + e.off + 8, 8, t::U64)); } }
         for (_, i, ty) in g.parts(t, |_| true) {
             let n = out.len();
@@ -1622,8 +1622,8 @@ impl Inl {
         if rk(c) != TMP { return Fact::default(); }
         let i = self.s.ins[ri(c)];
         if matches!(i.op, op::EQ | op::NE) && rk(i.a) == TMP { if let Some(v) = self.cval(i.b) { return Fact { r: i.a, v, not: (i.op == op::EQ) != yes, at: self.s.tick }; } }
-        // A condition is 0 or 1.
-        debug_assert!((op::EQ..=op::GE).contains(&i.op) || i.op == op::ISVAR || i.ty == t::BOOL, "a branch on what is no bool: op {} type {}", i.op, i.ty);
+        // A condition is 0 or 1. One that is read may have been read before as a number, from the same byte.
+        debug_assert!((op::EQ..=op::GE).contains(&i.op) || i.op == op::ISVAR || i.ty == t::BOOL || i.op == op::LOAD && matches!(i.ty, t::U8 | t::I8), "a branch on what is no bool: op {} type {}", i.op, i.ty);
         Fact { r: c, v: yes as i64, not: false, at: self.s.tick }
     }
     /// Is `r` the constant `v`? `None` if that is not known.
