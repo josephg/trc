@@ -1103,7 +1103,7 @@ fn times(marks: &[(&str, f64)]) -> String { marks.iter().map(|m| format!("{} {:.
 fn remove(path: &str, n: usize) {
     let old = if cfg!(target_os = "linux") && n > 1 << 20 { std::fs::File::open(path).ok() } else { None };
     let _ = std::fs::remove_file(path);
-    if let Some(f) = old { *util::LAST.lock().unwrap() = std::thread::Builder::new().stack_size(64 << 10).spawn(move || drop(f)).ok(); }
+    if let Some(f) = old { util::aside(move || drop(f)); }
 }
 fn outputs(g: &G, o: &opts::Opts, lib: &mut [u8], bin: &[u8]) -> i32 {
     use std::os::unix::fs::OpenOptionsExt;

@@ -146,51 +146,77 @@ pub fn map_shared(f: &std::fs::File, at: u64, n: usize) -> std::io::Result<&'sta
 static MAPS: [(AtomicUsize, AtomicUsize); 1024] = [const { (AtomicUsize::new(0), AtomicUsize::new(0)) }; 1024];
 static MAPPED: AtomicUsize = AtomicUsize::new(0);
 fn mapped(p: usize, n: usize) { if let Some(m) = MAPS.get(MAPPED.fetch_add(1, Relaxed)) { m.0.store(p, Relaxed); m.1.store(n, Release); } }
-/// A thread that is no worker and may still be at work when all else is done: it needs its memory.
-pub static LAST: std::sync::Mutex<Option<std::thread::JoinHandle<()>>> = std::sync::Mutex::new(None);
+/// How many threads that are no workers still need the heap, see `aside`.
+static ASIDE: AtomicUsize = AtomicUsize::new(0);
+/// Does something small on a thread of its own, which does not come back.
+pub fn aside(f: impl FnOnce() + Send + 'static) {
+    ASIDE.fetch_add(1, AcqRel);
+    let r = std::thread::Builder::new().stack_size(64 << 10).spawn(move || { f(); ASIDE.fetch_sub(1, AcqRel); rest() });
+    if r.is_err() { ASIDE.fetch_sub(1, AcqRel); }
+}
+/// For a thread that nobody needs any more: it touches nothing until the process ends.
+fn rest() -> ! { loop { std::thread::sleep(std::time::Duration::from_secs(1)); } }
+/// Waits until `f` is true, but not for long: a thread that is stopped from outside, or is gone, must not keep a process whose work is done. Was it?
+#[cfg(target_os = "linux")]
+fn soon(f: impl Fn() -> bool) -> bool {
+    let start = std::time::Instant::now();
+    while !f() { if start.elapsed().as_millis() >= 50 { return f(); } std::thread::yield_now(); }
+    true
+}
 /// Ends the process. Linux gives the memory back on one thread, which takes 1 ms for 12 MB: if there is much, the workers that there are do most of it before.
+/// `STUCK=1` is for tests/threads.py: one of them does not come then, however much memory there is.
 pub fn end(code: i32) -> ! {
-    if let Some(t) = LAST.lock().unwrap().take() { let _ = t.join(); }
     #[cfg(target_os = "linux")]
-    if (2..=32).contains(&crate::par::size()) && std::fs::read_to_string("/proc/self/statm").is_ok_and(|t| t.split(' ').nth(1).is_some_and(|n| n.parse().is_ok_and(|n: usize| n >= MUCH_LEFT >> 12))) {
-        extern "C" { fn atexit(f: extern "C" fn()) -> i32; }
-        // Runs when Rust has flushed its output, and before what was registered earlier: the profile of an instrumented build.
-        unsafe { atexit(let_go); }
+    {
+        let much = || std::fs::read_to_string("/proc/self/statm").is_ok_and(|t| t.split(' ').nth(1).is_some_and(|n| n.parse().is_ok_and(|n: usize| n >= MUCH_LEFT >> 12)));
+        STUCK.store(std::env::var_os("STUCK").is_some(), Relaxed);
+        if (2..=32).contains(&crate::par::size()) && (STUCK.load(Relaxed) || much()) && soon(|| ASIDE.load(Acquire) == 0) {
+            extern "C" { fn atexit(f: extern "C" fn()) -> i32; }
+            // Runs when Rust has flushed its output, and before what was registered earlier: the profile of an instrumented build.
+            unsafe { atexit(let_go); }
+        }
     }
     std::process::exit(code)
 }
 #[cfg(target_os = "linux")]
 const MUCH_LEFT: usize = 64 << 20;
+#[cfg(target_os = "linux")]
+static STUCK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// The workers do not come back: what they would wait with is gone too. So nothing here may use the heap or the stack of the caller.
 #[cfg(target_os = "linux")]
 extern "C" fn let_go() {
     const PIECE: usize = 8 << 20;
     /// Tables fill from the front: so many pieces of one, and then the rest, which is mostly empty, as the last.
     const FRONT: usize = 8;
-    static THREADS: AtomicUsize = AtomicUsize::new(0);
     static HERE: AtomicUsize = AtomicUsize::new(0);
+    /// 0 while some are still to come, then for good either `ALL_HERE` or `GIVEN_UP`: who comes later touches nothing, and the process ends the ordinary way.
+    static STATE: AtomicUsize = AtomicUsize::new(0);
+    const ALL_HERE: usize = 1; const GIVEN_UP: usize = 2;
     static NEXT: AtomicUsize = AtomicUsize::new(0);
     static DONE: AtomicUsize = AtomicUsize::new(0);
     fn all() -> usize { MAPPED.load(Relaxed).min(MAPS.len()) * (FRONT + 1) }
     fn part(w: usize) {
-        // The others may still be about to wake up, for which they need the heap.
-        HERE.fetch_add(1, AcqRel);
-        while HERE.load(Acquire) < THREADS.load(Relaxed) { std::thread::yield_now(); }
-        loop {
-            let i = NEXT.fetch_add(1, Relaxed);
-            if i >= all() { break; }
-            // Not all pieces of one after another, as they share what the kernel locks.
-            let (m, k) = (&MAPS[i % (all() / (FRONT + 1))], i / (all() / (FRONT + 1)));
-            let (p, n) = (m.0.load(Relaxed), m.1.load(Relaxed));
-            let (at, end) = ((k * PIECE).min(n), if k == FRONT { n } else { ((k + 1) * PIECE).min(n) });
-            if at < end { unsafe { madvise((p + at) as *mut c_void, end - at, 4); } } // MADV_DONTNEED
-            DONE.fetch_add(1, Release);
+        if w == 1 && STUCK.load(Relaxed) { rest(); }
+        // All of them: one that is not here may be starting, or ending its last piece of work, and needs the heap for that.
+        if HERE.fetch_add(1, AcqRel) + 1 == crate::par::size() { let _ = STATE.compare_exchange(0, ALL_HERE, AcqRel, Acquire); }
+        if w != 0 { while STATE.load(Acquire) == 0 { std::thread::yield_now(); } }
+        else if !soon(|| STATE.load(Acquire) != 0) { let _ = STATE.compare_exchange(0, GIVEN_UP, AcqRel, Acquire); }
+        if STATE.load(Acquire) == ALL_HERE {
+            loop {
+                let i = NEXT.fetch_add(1, Relaxed);
+                if i >= all() { break; }
+                // Not all pieces of one after another, as they share what the kernel locks.
+                let (m, k) = (&MAPS[i % (all() / (FRONT + 1))], i / (all() / (FRONT + 1)));
+                let (p, n) = (m.0.load(Relaxed), m.1.load(Relaxed));
+                let (at, end) = ((k * PIECE).min(n), if k == FRONT { n } else { ((k + 1) * PIECE).min(n) });
+                if at < end { unsafe { madvise((p + at) as *mut c_void, end - at, 4); } } // MADV_DONTNEED
+                DONE.fetch_add(1, Release);
+            }
         }
-        while w != 0 { std::thread::sleep(std::time::Duration::from_secs(1)); }
-        while DONE.load(Acquire) < all() { std::thread::yield_now(); }
+        if w != 0 { rest(); }
+        // What is not done by then, the system does.
+        if STATE.load(Acquire) == ALL_HERE { soon(|| DONE.load(Acquire) >= all()); } else if STUCK.load(Relaxed) { eprintln!("a worker did not come"); }
     }
-    // All of them: one that is not here may be starting, or ending its last piece of work, and needs the heap for that.
-    THREADS.store(crate::par::size(), Relaxed);
     crate::par::last(crate::par::size(), part);
 }
 /// Says why the program ends if a page of a mapped file cannot be had. On tmpfs that happens also for a hole that is only read, if no memory is left for it.
