@@ -7,7 +7,8 @@ const N: D = D(1, None);
 const Q: P = P(1);
 fn u<T>(_: T) {}
 fn main() {
-    let a = N.me(); u(a);
+    let a = N.me(); u(a); let k = 1;
+    u(k);
     let c = N.new().me(); u(c); //~ ERROR
 }
 fn b() { let d = N.e(); u(d); } //~ ERROR

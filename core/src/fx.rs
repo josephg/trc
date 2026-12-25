@@ -5129,7 +5129,7 @@ impl<'g> Fx<'g> {
         // The receiver is an argument that was read already.
         let given = self.tl.given.len();
         if self.tl_on { for _ in 0..skip { self.tl.given.push(self.tl.here()); } self.tl.flush(); }
-        let at = if skip != 0 && self.tl_on { self.tl.val_tk } else { st };
+        let at = if skip != 0 && self.tl_on && self.tl.val != NONE { self.tl.val_tk } else { st };
         let h = self.hints.len();
         let want = if skip == 0 { want } else { std::mem::replace(&mut self.mwant, NONE) };
         if want != NONE && fun.np != 0 && skip < fun.nparams { self.expect(f, gv, ret, want, skip); }
