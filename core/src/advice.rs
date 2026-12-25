@@ -129,12 +129,11 @@ impl Fx<'_> {
     }
     /// Fn `f` of the library, just called outside of `unsafe`, needs that since 2024.
     #[cold]
-    pub(super) fn safe_before(&self, f: usize, fun: &Func) {
+    pub(super) fn safe_before(&self, fun: &Func) {
         let g = self.g;
         let end = self.p - 1;
         if !g.lint.wants(l::deprecated_safe_2024) || !g.mine(end) { return; }
         let of = fun.of_trait().map_or(String::new(), |t| format!("{}::", g.name(g.traits[t as usize].name)));
-        let _ = f;
         g.lint.note(end, l::deprecated_safe_2024, format!("call to deprecated safe function `{}::{of}{}` is unsafe and requires unsafe block", g.module_path(fun.module), g.name(fun.name)));
     }
     /// `Box::new(x).len()`: a reference to `x` does.

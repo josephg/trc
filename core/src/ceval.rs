@@ -157,6 +157,7 @@ pub fn eval(g: &G, c: usize) {
     if kc.import != 0 { state(g, c).store(2, Release); done(fx); return; }
     let kd = g.layout(ty).kind;
     // The value may be known, but what was computed on the way can still fail.
+    if fx.cmut { held_cell(g, kc); }
     if v.is_some() && fx.b.insts.iter().any(|i| i.op != op::NOP) { fx.store_init(ty); let o = run(g, &body(g, &mut fx), &fx.marks, kc.tok, false, if kc.kind != 0 { kc.obj } else { NONE }); valid(g, ty, o, kc.tok); if fx.cmut { legit(g, kc.kind, ty, o, kc.tok); } }
     if let (Some(v), true) = (v, kd != 0) {
         kc.scalar = true; kc.val = v;
@@ -173,6 +174,43 @@ pub fn eval(g: &G, c: usize) {
     state(g, c).store(2, Release);
     done(fx);
 }
+const CELL_LENT: &str = "interior mutable shared borrows of temporaries that have their lifetime extended until the end of the program are not allowed";
+/// The `&` that begins the value of the constant whose name is before `tk`, if its value is a block that ends in that.
+#[cold]
+fn lent_at(g: &G, tk: u32) -> Option<u32> {
+    let mut q = tk;
+    while !matches!(g.tok(q) & 63, k::EQ | k::SEMI | k::EOF) { q += 1; }
+    if g.tok(q + 1) & 63 != k::LC { return None; }
+    let at = crate::attr::start_of(g, q + 1 + (g.tok(q + 1) >> 6));
+    (g.tok(at) == k::AND).then_some(at)
+}
+/// Is `x` a type with a cell in it, whatever its parameters are?
+fn holds_cell(g: &G, x: Def) -> bool {
+    if dk(x) != d::TYPE || di(x) < t::NPRIM as usize { return false; }
+    let (Tk::Struct(a) | Tk::Enum(a)) = g.tys[di(x)] else { return false };
+    let np = g.adts[a as usize].np as usize;
+    g.cells(if np == 0 { di(x) as Ty } else { g.intern_app(a, &vec![t::U8; np]) })
+}
+/// `{ let mut a = Some(Cell::new(0)); a = None; &{a} }`: rustc goes by what `a` ever was, not by the value at the end.
+#[cold]
+fn held_cell(g: &G, c: &Konst) {
+    if mods(c.ty) == 0 || { let (k, to) = g.deref(c.ty); k != REF || !g.cells(to) } { return; }
+    let Some(at) = lent_at(g, c.tok) else { return };
+    if g.tok(at + 1) & 63 != k::LC || g.tok(at + 2) & 63 != k::IDENT { return; }
+    let var = g.tok(at + 2);
+    // Does `Cell::new(..)` begin at `q`?
+    let cell = |q: u32| g.tok(q) & 63 == k::IDENT && g.tok(q + 1) == k::PATH && g.tok(q + 3) & 63 == k::LP && { holds_cell(g, g.lookup(c.module, g.tok(q) >> 6, 0)) };
+    let mut q = c.tok;
+    while g.tok(q) & 63 != k::LC { q += 1; }
+    q += 1;
+    while q < at {
+        let mut end = q;
+        while end < at && g.tok(end) != k::SEMI { end = g.behind_tree(end); }
+        let name = q + (g.tok(q) == kw(s::LET)) as u32 + (g.tok(q + 1) == kw(s::MUT)) as u32;
+        if g.tok(name) == var && (q..end).any(cell) { fail(at, CELL_LENT); }
+        q = end + 1;
+    }
+}
 /// The value in `o` of a const or static (`kind`) must not contain a `&mut` or `*mut` to a temporary, but in a `static mut`, and no `&` to one with a cell in it.
 /// (Of `*const T` nobody knows what was borrowed.)
 #[cold]
@@ -183,7 +221,7 @@ fn legit(g: &G, kind: u8, ty: Ty, o: u32, tk: u32) {
     let (mut todo, mut seen) = (vec![(ty, o, 0u32, false)], std::collections::HashSet::new());
     while let Some((t, o, off, lent)) = todo.pop() {
         let ob = g.ob(o as usize);
-        if lent && holds(g, t, o, off) & 1 != 0 { fail(tk, "interior mutable shared borrows of temporaries that have their lifetime extended until the end of the program are not allowed"); }
+        if lent && holds(g, t, o, off) & 1 != 0 { fail(lent_at(g, tk).unwrap_or(tk), CELL_LENT); }
         if mods(t) != 0 {
             let (k, to) = g.deref(t);
             let Some(r) = ob.reloc(off as usize) else { continue };

@@ -80,7 +80,34 @@ impl G {
         self.projs_of(is, &mut l);
         if l.contains(&(it, args)) { fail(tk, format!("overflow evaluating the requirement `{} == _`", self.tyname(self.intern(Tk::Proj(it, args))))); }
     }
-    /// Rejects an impl with a bound on an associated type that is known only if the bound holds.
+    /// Does looking for what proves `args: tr` ask for ever larger types: `impl<T> Tr for T where Box<T>: Tr`? That the bound itself is assumed ends it neither here nor in rustc,
+    /// but the same question again does. `on`: what is asked for already.
+    fn without_end(&self, tr: u32, args: Ty, env: &[Bound], on: &mut Vec<(u32, Ty)>, fuel: &mut u32) -> bool {
+        if on.contains(&(tr, args)) { return false; }
+        if on.len() > DEEP { return true; }
+        if *fuel == 0 { return false; }
+        *fuel -= 1;
+        on.push((tr, args));
+        let r = self.heads_for(tr, args).into_iter().filter(|x| !x.1.contains(&NONE)).any(|(c, binds)| {
+            let im = self.timpls[c as usize - 1];
+            for b in self.bounds.slice(im.b0 as usize, im.nb as usize) {
+                if b.tr & BIND != 0 || self.hasj(b.args) { return false; }
+                let args = self.subst(b.args, &binds);
+                if self.nested(b.tr, args) && self.without_end(b.tr, args, env, on, fuel) { return true; }
+                if !self.follows(b.tr, args, env, 0) { return false; }
+            }
+            false
+        });
+        on.pop();
+        r
+    }
+    /// Is `args: tr` about a type of the program with parameters in it, and is the trait one that only impls prove?
+    fn nested(&self, tr: u32, args: Ty) -> bool {
+        if tr & BIND != 0 || tr <= FN || !self.hasp(args) || self.hasj(args) || self.is_auto(tr) { return false; }
+        let me = self.trargs(tr, &args)[0];
+        mods(me) == 0 && matches!(self.tys[me as usize], Tk::App(..))
+    }
+    /// Rejects an impl with a bound on an associated type that is known only if the bound holds, and one with a bound that asks for ever larger types.
     pub fn no_cycle(&self, im: &TImpl) {
         let env = self.bounds.slice(im.b0 as usize, im.nb as usize);
         for b in env.iter().filter(|b| self.hasj(b.args)) {
@@ -89,6 +116,9 @@ impl G {
             for (it, a) in l {
                 if !self.hasj(a) && self.needs_itself(it, a, env, &mut vec![]) { fail(im.tok, format!("overflow evaluating the requirement `{} == _`", self.tyname(self.intern(Tk::Proj(it, a))))); }
             }
+        }
+        for b in env.iter().filter(|b| self.nested(b.tr, b.args)) {
+            if self.without_end(b.tr, b.args, env, &mut vec![], &mut 1000) { fail(im.tok, format!("overflow evaluating the requirement `{}`", self.brname(b.tr, b.args))); }
         }
     }
     /// Rejects impl `b`, which `a` specializes, if that is so only if one of both is chosen for the same types.

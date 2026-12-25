@@ -1184,7 +1184,9 @@ pub fn expr_start(g: &G, p: u32, unit: bool) -> u32 {
         let mut head = q;
         // Not a struct's: `if x {`, `match x {` and `fn f() {` have their word before that.
         let named = matches!(g.tok(q - 1) & 63, k::IDENT | k::GT | k::SHR) || g.tok(q - 1) == kw(s::SELFTY);
-        while named && !matches!(g.tok(head - 1) & 63, k::SEMI | k::LC | k::RC | k::EQ | k::FATARROW | k::LP | k::COMMA | k::ARROW | k::EOF | k::GAP) && ![s::IF, s::WHILE, s::MATCH, s::FOR].iter().any(|w| g.tok(head) == kw(*w)) { head -= 1; }
+        // How many `<` are still to come.
+        let mut angles = 0;
+        while named && !(matches!(g.tok(head - 1) & 63, k::SEMI | k::LC | k::RC | k::FATARROW | k::EOF | k::GAP) || angles <= 0 && matches!(g.tok(head - 1) & 63, k::EQ | k::LP | k::COMMA | k::ARROW)) && ![s::IF, s::WHILE, s::MATCH, s::FOR].iter().any(|w| g.tok(head) == kw(*w)) { head -= 1; angles += match g.tok(head) & 63 { k::GT => 1, k::SHR => 2, k::LT => -1, k::SHL => -2, _ => 0 }; }
         let block = !named || g.tok(head - 1) == k::ARROW || [s::IF, s::WHILE, s::MATCH, s::FOR].iter().any(|w| g.tok(head) == kw(*w));
         let last = p - 1 - (g.tok(p - 2) & 63 == k::COMMA) as u32;
         if block && !matches!(g.tok(last - 1) & 63, k::SEMI | k::LC) { return expr_start(g, last, unit); }
