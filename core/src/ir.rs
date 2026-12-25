@@ -113,6 +113,30 @@ pub const PARAMT: u32 = 3 << 30;
 /// `Body::params` after instantiation, or where it is known before: how incoming register `i` reaches the local (top 2 bits). The body before says `PARAMT` instead of `PM_PTR`.
 /// `REST`: the last one of a variadic C fn, for what comes behind its parameters.
 pub const REST: u32 = 2 << 30; pub const PM_REG: u32 = 0; pub const PM_LO: u32 = 1; pub const PM_HI: u32 = 2; pub const PM_PTR: u32 = 3;
+/// The drops of all `return`s with many values due, written once behind the body: see `tails.rs`.
+#[derive(Default)]
+pub struct Far {
+    /// How they all end, and the locals with what they give.
+    pub end: Option<Inst>, pub gives: Option<u32>,
+    /// Each drop: entry of `Sch`, the number of the one after it or `NONE`, the instruction before which it was asked for.
+    pub drops: Vec<(crate::fx::drops::Sch, u32, u32)>,
+    /// Instructions that jump to a drop.
+    pub jumps: Vec<(u32, u32)>,
+    /// What was due last, the lowest first, with the number of its drop.
+    pub last: Vec<(crate::fx::drops::Sch, u32)>,
+}
+impl Far {
+    #[cold]
+    fn cut(&mut self, n: u32) {
+        while self.jumps.last().is_some_and(|j| j.0 >= n) { self.jumps.pop(); }
+        while self.drops.last().is_some_and(|d| d.2 >= n) { self.drops.pop(); }
+        self.last.clear();
+        if self.jumps.is_empty() { *self = Default::default(); }
+    }
+}
+/// A way out of a body or a loop: its drops are the instructions from `start` to `end`, where it jumps or returns.
+#[derive(Clone, Copy)]
+pub struct Out { pub start: u32, pub end: u32 }
 #[derive(Clone, Copy)]
 pub struct LoopRange { pub start: u32, pub end: u32, pub calls: u32 }
 pub const NOWAY: u32 = 1 << 31;
@@ -155,6 +179,8 @@ pub struct Body {
     pub notes: Notes,
     /// With unwinding: which of `nodes` is due from an instruction on that may panic, or `NONE`.
     pub due: Vec<(u32, u32)>, pub nodes: Vec<Node>,
+    /// See `tails.rs`.
+    pub outs: Vec<Out>, pub far: Far,
     /// See `Ir::open`.
     pub open: std::cell::RefCell<Vec<u32>>,
     /// Array literals that may be constant, see `arrays.rs`.
@@ -199,7 +225,7 @@ impl Body {
     pub fn nochk(&self, g: &crate::glob::G) -> bool { use crate::pre::*; self.lib & NOCHK != 0 || g.opt.has(crate::opt::WRAP) && self.lib & CHECKED == 0 }
     /// Drops what comes from `n` on. Locals made there stay in the list, and start behind those that are made from now on;
     /// loops stay as empty ones, for the locals that name them.
-    pub fn cut(&mut self, n: u32) { self.insts.truncate(n as usize); while self.at.last().is_some_and(|a| a.i >= n) { self.at.pop(); } while self.due.last().is_some_and(|d| d.0 >= n) { self.due.pop(); } while self.notes.lines.last().is_some_and(|l| l.i >= n) { self.notes.lines.pop(); } while self.arrs.last().is_some_and(|x| x.b > n) { self.arrs.pop(); } if self.locals.last().is_some_and(|l| l.start > n) { self.unsorted = true; } for l in self.loops.iter_mut().rev() { if l.start >= n && l.start != 0 { *l = LoopRange { start: 0, end: 0, calls: 0 }; } else if l.start != 0 { break; } } }
+    pub fn cut(&mut self, n: u32) { self.insts.truncate(n as usize); while self.at.last().is_some_and(|a| a.i >= n) { self.at.pop(); } while self.due.last().is_some_and(|d| d.0 >= n) { self.due.pop(); } while self.outs.last().is_some_and(|o| o.end >= n) { self.outs.pop(); } if !self.far.jumps.is_empty() { self.far.cut(n); } while self.notes.lines.last().is_some_and(|l| l.i >= n) { self.notes.lines.pop(); } while self.arrs.last().is_some_and(|x| x.b > n) { self.arrs.pop(); } if self.locals.last().is_some_and(|l| l.start > n) { self.unsorted = true; } for l in self.loops.iter_mut().rev() { if l.start >= n && l.start != 0 { *l = LoopRange { start: 0, end: 0, calls: 0 }; } else if l.start != 0 { break; } } }
     /// Replaces inferred types by what they are, and moves every type that depends on generic parameters to a new `ltres`,
     /// one entry per distinct type without its outer pointers. So an instance substitutes only what it needs.
     fn slot_types(&mut self, g: &crate::glob::G) {
@@ -265,7 +291,7 @@ impl Body {
         k as *const Kept
     }
     pub fn clear(&mut self) {
-        self.stops = false; self.insts.clear(); self.extra.clear(); self.locals.clear(); self.labels.clear(); self.loops.clear(); self.bigs.clear(); self.params.clear(); self.bigcross.clear(); self.gcalls.clear(); self.gargs.clear(); self.hops.clear(); self.at.clear(); self.notes.lines.clear(); self.notes.into.clear(); self.due.clear(); self.nodes.clear(); self.open.get_mut().clear();
+        self.stops = false; self.outs.clear(); if !self.far.jumps.is_empty() { self.far = Default::default(); } self.insts.clear(); self.extra.clear(); self.locals.clear(); self.labels.clear(); self.loops.clear(); self.bigs.clear(); self.params.clear(); self.bigcross.clear(); self.gcalls.clear(); self.gargs.clear(); self.hops.clear(); self.at.clear(); self.notes.lines.clear(); self.notes.into.clear(); self.due.clear(); self.nodes.clear(); self.open.get_mut().clear();
         if self.ndrops != 0 || !self.paths.is_empty() { self.paths.clear(); self.lroot.clear(); self.ndrops = 0; }
         self.shared.clear(); self.arrs.clear();
         self.sret = NOREF; self.ret = 0; self.ncalls = 0; self.unsorted = false; self.deadb = false; (self.cabi, self.win) = (false, false); self.track = false; self.stop = 0; self.def = 0; self.lib = 0; self.max_args = 0;
