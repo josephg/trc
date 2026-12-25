@@ -32,7 +32,8 @@ def calls(compiler, folder):
     done = subprocess.run(command, env=environment(compiler), capture_output=True, text=True, errors="replace", timeout=300)
     if done.returncode != 0:
         sys.exit(f"the crates do not build with {compiler}:\n{done.stderr[-1500:]}")
-    lines = [shlex.split(x.split("Running `", 1)[1].rsplit("`", 1)[0]) for x in done.stderr.splitlines() if "Running `" in x]
+    # A variable with the description of a crate may have several lines.
+    lines = [shlex.split(x) for x in re.findall(r"^ +Running `(.*?)`$", done.stderr, re.M | re.S)]
     return [call_for(crate, lines, environment(compiler)) for crate in CRATES]
 
 
