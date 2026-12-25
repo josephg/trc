@@ -1062,6 +1062,9 @@ impl Fx<'_> {
         if self.dr && self.nd(e.ty()) { return; }
         self.note_moved(e);
     }
+    /// The operand `e` where a `want` is known to be needed: a pointer is loaded, which lends it on, as in an argument. Else it is moved.
+    #[cold]
+    pub(super) fn lent_on(&mut self, e: E, want: Ty) -> E { if want != NONE && mods(self.sh(want)) != 0 && mods(self.sh(e.ty())) != 0 { self.rv(e) } else { e } }
     fn note_moved(&mut self, e: E) {
         match e.v() {
             L(p, o) => self.note(p, o, MOVE_, e.ty(), NOREF),
@@ -1153,8 +1156,9 @@ impl Fx<'_> {
         for (a, &(i, v)) in notes.roots.iter().enumerate() { im[i as usize] = (add(&mut nodes, Node { par: NONE, off: 0, step: Step::Var(v) }), 0, a as u32 + 1); }
         macro_rules! used { ($m:expr, $ty:expr, $mode:expr) => { { let m = $m; let (k, mut it) = self.use_of(mv, &nodes, m.0 - 1, m.1, self.norm($ty, false), $mode); if self.dr && it.val && it.at.ty != NONE && self.builtin(COPY, it.at.ty) != 2 { it.at = self.whole_at(&im, &lm, it.at); } if k < kind { for i in k..kind { notes.why[3 - 1 - i as usize] = (notes.at[m.2 as usize - 1], it.mode); } kind = k; } uses.push(Use { acc: m.2 - 1, it }); } }; }
         macro_rules! at { ($r:expr) => { { let r = $r; match rk(r) { TMP => im[ri(r)], LOC => lm[ri(r)], _ => (0, 0, 0) } } }; }
-        // A copy: that of a reference borrows its target again.
-        macro_rules! lent { ($m:expr, $ty:expr, $mode:expr) => { { let (m, ty): ((u32, u32, u32), Ty) = ($m, self.sh($ty)); if self.may_fat(ty) && self.der(ty).0 <= MUTREF { let d = add(&mut nodes, Node { par: m.0 - 1, off: m.1, step: Step::Deref(self.norm(ty, false), NONE) }); used!((d, 0, m.2), NONE, if self.der(ty).0 == MUTREF { WRITE } else { READ }); } else { used!(m, ty, $mode); } } }; }
+        // A copy: that of a reference borrows its target again. One of a `&`, or of a `&mut` that becomes a `&`, is what it points to: rustc has that if it is lent on, and
+        // else nobody may change the variable while the closure lives.
+        macro_rules! lent { ($m:expr, $ty:expr, $mode:expr) => { { let (m, ty): ((u32, u32, u32), Ty) = ($m, self.sh($ty)); if self.may_fat(ty) && self.der(ty).0 <= MUTREF || mods(ty) != 0 && (self.der(ty).0 == REF || self.der(ty).0 == MUTREF && $mode == READ) { let d = add(&mut nodes, Node { par: m.0 - 1, off: m.1, step: Step::Deref(self.norm(ty, false), NONE) }); used!((d, 0, m.2), NONE, if self.der(ty).0 == MUTREF && $mode != READ { WRITE } else { READ }); } else { used!(m, ty, $mode); } } }; }
         blank(&mut peek, n, false);
         for i in &notes.peeks { if (*i as usize) < n { peek[*i as usize] = true; } }
         blank(&mut taken, n, false);

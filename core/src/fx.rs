@@ -4077,7 +4077,7 @@ impl<'g> Fx<'g> {
         if t != k::EQ && (self.hinted != hints || self.is_var(r.ty())) { self.guess = true; }
         // What stands in a variable may change while the place on the left is evaluated: by a call, a block or an assignment in there.
         let var = agg && !clean && self.is_place(r) && (p0..at - 1).any(|q| match self.g.tok(q) & 63 { k::LC | k::NTO | k::EQ..=k::OREQ => true, k::LP => q > p0 && matches!(self.g.tok(q - 1) & 63, k::IDENT | k::KW | k::GT | k::SHR | k::RP | k::RB), _ => false });
-        if self.incl { self.note_value(r); }
+        if self.incl { r = self.lent_on(r, lty); self.note_value(r); }
         r = self.rv(r);
         if t == k::EQ { r = self.coerce(r, lty); }
         if self.tl_on { self.tl.flush(); }
@@ -7906,7 +7906,7 @@ impl<'g> Fx<'g> {
             if self.tl_on { self.tl_let(q, ty, trail::K::Let); }
             if DR { self.end_let(m, old); }
         } else if simple {
-            if self.incl { self.note_value(e); }
+            let e = if self.incl { let e = self.lent_on(e, ty); self.note_value(e); e } else { e };
             let (ty, v) = self.settle(e, l);
             let n = self.bsym(q, nt >> 6);
             self.bound_at = q;
