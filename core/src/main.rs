@@ -253,7 +253,7 @@ fn stand(o: &opts::Opts) -> Result<(Option<Arc<Image>>, Vec<(String, u64)>, Vec<
             let procs = c.procs.iter().map(|(n, p)| pm::locate(p).and_then(|p| pm::open(n, &p)).ok_or_else(|| format!("the crate of macros `{p}` is missing"))).collect::<Result<Vec<_>, _>>()?;
             // One of the library may do what others may not, also here.
             let old = INSIDE.swap(c.metadata == "std", std::sync::atomic::Ordering::Relaxed);
-            let r = run(Job { o: &o, base: Some(cur.clone()), externs: c.externs.clone(), procs, given: Some(given), assets: vec![], drops: false });
+            let r = util::returned(|| run(Job { o: &o, base: Some(cur.clone()), externs: c.externs.clone(), procs, given: Some(given), assets: vec![], drops: false }));
             INSIDE.store(old, std::sync::atomic::Ordering::Relaxed);
             if r == 0 { found = settled(&o.rlib, &p, &good); }
             if found.is_some() { break; }

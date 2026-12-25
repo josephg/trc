@@ -23,11 +23,27 @@ pub fn reserve(bytes: usize) -> *mut u8 {
         *l = (p, p + ALL);
     }
     l.0 += n;
+    if NOTED.load(Relaxed) { TAKEN.lock().unwrap().push((l.0 - n, n)); }
     (l.0 - n) as *mut u8
 }
+static NOTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static TAKEN: std::sync::Mutex<Vec<(usize, usize)>> = std::sync::Mutex::new(vec![]);
+/// Runs a compiler inside this one, and gives back the memory of its tables. Whoever still wants something of them does not get zeros, but ends.
+pub fn returned<T>(f: impl FnOnce() -> T) -> T {
+    NOTED.store(true, Relaxed);
+    let r = f();
+    NOTED.store(false, Relaxed);
+    let mut l = std::mem::take(&mut *TAKEN.lock().unwrap());
+    l.sort_unstable();
+    let next = |a: &(usize, usize), b: &(usize, usize)| a.0 + a.1 == b.0;
+    // If it fails they stay as they are.
+    for l in l.chunk_by(next) { unsafe { mmap(l[0].0 as *mut c_void, l.iter().map(|x| x.1).sum(), 0, ALONE | 0x10, -1, 0); } }
+    r
+}
+/// PRIVATE|ANON|NORESERVE; FreeBSD reserves nothing and has NOCORE.
+const ALONE: i32 = if cfg!(target_os = "macos") { 0x1002 | 0x40 } else if cfg!(target_os = "freebsd") { 0x1002 | 0x20000 } else { 0x22 | 0x4000 };
 fn reserve_one(bytes: usize) -> *mut u8 {
-    let flags = if cfg!(target_os = "macos") { 0x1002 | 0x40 } else if cfg!(target_os = "freebsd") { 0x1002 | 0x20000 } else { 0x22 | 0x4000 }; // PRIVATE|ANON|NORESERVE; FreeBSD reserves nothing and has NOCORE
-    let p = unsafe { mmap(std::ptr::null_mut(), bytes.max(1), 3, flags, -1, 0) };
+    let p = unsafe { mmap(std::ptr::null_mut(), bytes.max(1), 3, ALONE, -1, 0) };
     assert!(p as isize != -1, "mmap of {bytes} bytes failed");
     // A crash should not write all of this to a core file. And where all get huge pages without asking, threads that write to the same new one at once would each clear one, and throw away all but one.
     #[cfg(target_os = "linux")]
