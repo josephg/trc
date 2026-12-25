@@ -95,7 +95,7 @@ pub struct Lives {
     pub(super) clos: HashMap<Ty, Rc<Inner>>,
 }
 /// A closure. All that it captures outlives `all`, and `types` are the parameters and associated types in the types of that. Its results go to the place `ret`.
-pub(super) struct Inner { pub own: u32, /** Its type, once it is known. */ pub ty: Ty, by_move: bool, asy: bool, /** The variables that it captures. */ roots: Vec<u32>, /** `all` of the closures in it that borrow what it captures. */ within: Vec<(u32, u32)>, pub all: u32, types: Vec<Ty>, pub ret: u32, tk: u32, /** Pointers made to places outside of it, where they live, and which of these places it changes. */ pub lent: Vec<(u32, u32, u32)>, changed: Vec<u32> }
+pub(super) struct Inner { pub own: u32, /** Its type, once it is known. */ pub ty: Ty, by_move: bool, asy: bool, pub all: u32, types: Vec<Ty>, pub ret: u32, tk: u32, /** Pointers made to places outside of it, where they live, and which of these places it changes. */ pub lent: Vec<(u32, u32, u32)>, changed: Vec<u32> }
 /// What `Lives::reach` finds, and for which lifetimes: first that from which it goes.
 #[derive(Default)]
 struct Reach { by: Vec<u32>, to: Vec<u32> }
@@ -1366,7 +1366,7 @@ impl Maker<'_, '_> {
     // ------------------------------------------------------------ closures
     fn closure(&mut self, s: &mut Lives, sig: &Sig, e: &Ev) {
         let all = s.fresh();
-        s.open.push(Inner { own: e.node, ty: NONE, by_move: e.x == 1, asy: e.x == OF_ASYNC, all, types: vec![], ret: e.ty, tk: e.tk, lent: vec![], changed: vec![], roots: vec![], within: vec![] });
+        s.open.push(Inner { own: e.node, ty: NONE, by_move: e.x == 1, asy: e.x == OF_ASYNC, all, types: vec![], ret: e.ty, tk: e.tk, lent: vec![], changed: vec![] });
         s.cur = e.node;
         let l: Vec<(u32, u32, u32)> = self.fx.tl.asked_of(e.node).iter().filter(|a| a.2 > ALONE).copied().collect();
         for (_, n, q) in l {
@@ -1389,8 +1389,6 @@ impl Maker<'_, '_> {
         c.types.dedup();
         let ty = self.full(e.ty);
         self.during_call(s, &c, ty);
-        // One that it gives back may still borrow the variable. With more than one it is not known here which.
-        if !c.by_move && c.roots.len() == 1 { for &(r, tk) in &c.within { s.edge(c.all, r, tk, Why::Boring); } }
         c.ty = ty;
         self.held(s, c.ret);
         // What it captures from outside of the one around it goes on from there.
@@ -1437,8 +1435,6 @@ impl Maker<'_, '_> {
         for i in 0..s.open.len() {
             let c = &s.open[i];
             if self.nodes[root].own >= c.own { continue; }
-            if !s.open[i].roots.contains(&(root as u32)) { s.open[i].roots.push(root as u32); }
-            let c = &s.open[i];
             let (all, by_move) = (c.all, c.by_move || c.asy && self.nodes[root].own == i.checked_sub(1).map_or(0, |i| s.open[i].own));
             // Before 2021 all of the variable.
             let whole = self.g.edition_of(c.tk) < "2021";
@@ -1455,7 +1451,7 @@ impl Maker<'_, '_> {
             // For those around it that is a loan, but a `&T` is copied out of them.
             let of_ref = self.pointer(self.ty(m)) && self.g.deref(self.ty(m)).0 == REF;
             if i > 0 && !by_move && !of_ref && !self.shared(m) {
-                for o in s.open[..i].iter_mut().filter(|o| self.nodes[root].own < o.own) { o.lent.push((m, all, e.tk)); o.within.push((all, e.tk)); }
+                for o in s.open[..i].iter_mut().filter(|o| self.nodes[root].own < o.own) { o.lent.push((m, all, e.tk)); }
             }
         }
     }
