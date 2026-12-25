@@ -236,6 +236,8 @@ class Project:
                 errors.setdefault(name, "\n".join(message["message"]["rendered"].splitlines()[:4]))
         if not programs and not errors:
             errors["cargo"] = said[-500:]
+        # The compiler that dies has no message of its own.
+        self.without = "\n".join(["for want of another crate", *errors.values(), *[x for x in said.splitlines() if x.startswith("error")]][:4])
         return programs, errors
 
     def documentation(self, derust=None, test=None):
@@ -323,7 +325,7 @@ class Comparison:
                 continue
             if target != DOC and target not in mine:
                 self.good -= len(tests)
-                self.failures.append((target, f"{len(tests)} tests", "does not compile\n" + self.errors.pop(target, "for want of another crate")))
+                self.failures.append((target, f"{len(tests)} tests", "does not compile\n" + self.errors.pop(target, self.ours.without)))
                 continue
             found, code, output = self.theirs.documentation(self.ours) if target == DOC else self.ours.tests(mine[target])
             bad = [test for test in tests if found.get(test) != "ok"]

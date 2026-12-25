@@ -6,7 +6,7 @@
     tools/landing.py go                   checks the newest batch on Linux and on the Mac, lands it, and does what follows:
                                           fuzzer, next batch, main folder, FreeBSD, compile time, tidying up
 
-`go` stops before the landing if anything fails or a test of rustc got worse (`--accept-worse` after a look at it).
+`go` stops before the landing if anything fails or a test of rustc got worse (`--accept-worse N` after a look at it).
 What follows a landing does not stop at a failure, it is in the report. Outputs: target/batch/N.*.txt.
 target/batch/local.json has what does not belong into the repository: "trailer" of commit messages, "slot" (a command
 that limits what runs on the Mac at once), "freebsd" (the machine for those tests).
@@ -138,7 +138,7 @@ def main():
     merging.add_argument("names", nargs="*")
     merging.set_defaults(function=merge)
     going = commands.add_parser("go")
-    going.add_argument("--accept-worse", action="store_true", help="land although tests of rustc got worse")
+    going.add_argument("--accept-worse", type=int, default=0, metavar="N", help="so many tests of rustc may get worse")
     going.add_argument("--skip-check", action="store_true", help="if exactly this commit has passed already")
     going.set_defaults(function=go)
     args = parser.parse_args()

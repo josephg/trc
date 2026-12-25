@@ -32,14 +32,15 @@ impl Fx<'_> {
     }
     fn bindname0(&mut self, name: u32, e: E, mode: u32) {
         let e = if self.incl { let e = self.leaf(e); if mode == 0 { self.note_value(e); } e } else { e };
-        if self.dr && mode == 0 && self.nd(e.ty()) { self.bind_value(name, e); return; }
+        if self.dr && mode == 0 && self.nd(e.ty()) { self.bind_value(name, e); if self.arm { self.lend(name, e); } return; }
         let (ty, v) = if mode == 0 { (e.ty(), self.rv(e).v()) } else { let e = if mode == MUTREF { self.own(e) } else { e }; if self.pk { self.aligned(e); } let v = self.addr_of(e); if self.incl { self.note_ref(v, mode, e.ty()); } (self.ptr_to(self.sh(e.ty()), mode), v) };
         if mode == 0 && matches!(v, F(..)) && self.unsized_(ty) { self.no_size(ty, self.p - 1); }
         // A later alternative of an or-pattern re-binds the same storage.
-        if let Some(x) = self.bound(name) { self.must(x.ty(), ty); self.assign(x.typed(ty), E::new(ty, v)); return; }
+        if let Some(x) = self.bound(name) { self.must(x.ty(), ty); self.assign(x.typed(ty), E::new(ty, v)); if self.arm && mode == 0 { self.lend(name, e); } return; }
         let pl = self.storage(ty);
         self.assign(E::new(ty, pl), E::new(ty, v));
         self.push_var(name, ty, pl);
+        if self.arm && mode == 0 { self.lend(name, e); }
     }
     /// What the pattern has already bound `name` to. Only another alternative may do so.
     #[inline]
@@ -539,7 +540,7 @@ impl Fx<'_> {
                     self.p = a;
                     let mut m = mode;
                     if self.eat(kw(s::REF)) { m = if self.eat(kw(s::MUT)) { MUTREF } else { REF }; } else if self.eat(kw(s::MUT)) { m = 0; }
-                    if self.tl_on { self.tl_rest(len.is_some().then_some(i as u32..i as u32 + len.unwrap_or(0) - k), m); }
+                    if self.tl_on { self.tl_rest(len.map(|n| i as u32..i as u32 + n - k)); }
                     let q = self.p; let name = self.ident(); let name = self.bsym(q, name);
                     if self.p + 2 != b { self.err("unexpected token in pattern"); }
                     let (q, off) = at(self, i as u32, false);
@@ -547,7 +548,7 @@ impl Fx<'_> {
                         Some(n) => {
                             let t = self.array_of(el, n - k);
                             let x = E::new(t, L(q, off));
-                            if own && m == 0 && n != k { if self.tl_on { self.tl_bind(name, t, 0); } self.bind_run(name, x, (p, o), ty, i as u32..i as u32 + n - k); } else { self.bindname(name, x, m); }
+                            if own && m == 0 && n != k { if self.tl_on { self.tl_bind(name, t, 0); } self.bind_run(name, x, (p, o), ty, i as u32..i as u32 + n - k); if self.arm { self.lend(name, x); } } else { self.bindname(name, x, m); }
                         }
                         None => {
                             if m == 0 { fail(a, format!("the size for values of type `[{}]` cannot be known at compilation time", self.tn(el))); }

@@ -420,7 +420,9 @@ def check(args):
     keep_new_baselines(batch)
     report_ui(batch)
     lost = lost_tests(batch)
-    print(f"tests that passed before and do not now: {len(lost)}", *lost[:20], sep="\n    ")
+    with open(batch.file("lost.txt"), "w") as f:
+        f.write("".join(x + "\n" for x in lost))
+    print(f"tests that passed before and do not now, all in {batch.file('lost.txt')}: {len(lost)}", *lost[:20], sep="\n    ")
     if batch.commit != commit:
         raise Failed("the batch got other commits during the check, so it counts for nothing")
     minutes = (time.time() - started) / 60
@@ -486,8 +488,9 @@ def land(args):
     if not batch.passed():
         raise Failed(f"batch {batch.number}: {batch.commit} has not passed the check")
     lost = lost_tests(batch)
-    if lost and not args.accept_worse:
-        raise Failed(f"{len(lost)} tests of rustc got worse; if that is right: --accept-worse\n  " + "\n  ".join(lost[:20]))
+    if len(lost) > args.accept_worse:
+        raise Failed(f"{len(lost)} tests of rustc got worse, {args.accept_worse} were expected; if that is right: --accept-worse {len(lost)}\n  "
+                     + "\n  ".join(lost[:20]))
     if git("branch", "--show-current", cwd=ROOT) != "main":
         raise Failed(f"{ROOT} does not have main checked out")
     if git("status", "--porcelain", "--untracked-files=no", cwd=ROOT):
@@ -532,7 +535,7 @@ def arguments():
         command = commands.add_parser(name)
         command.set_defaults(function=function)
         if name == "land":
-            command.add_argument("--accept-worse", action="store_true", help="although tests of rustc got worse")
+            command.add_argument("--accept-worse", type=int, default=0, metavar="N", help="so many tests of rustc may get worse")
     adding = commands.add_parser("add")
     adding.add_argument("--continue", dest="go_on", action="store_true", help="after conflicts were resolved")
     adding.add_argument("--draft", action="store_true", help="a commit that was not handed over")
