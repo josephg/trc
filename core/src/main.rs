@@ -1087,6 +1087,7 @@ fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops
     if outputs(g, o, lib, img) != 0 { return 1; }
     mark!("write");
     if time {
+        subt(&format!("{} sets of tables,", fx::MADE.load(Relaxed)));
         let _ = last;
         let total = t0.elapsed().as_secs_f64() * 1e3;
         let lines: usize = g.files.cuts.iter().map(|c| g.src[c.s..c.e].iter().filter(|c| **c == b'\n').count()).sum();

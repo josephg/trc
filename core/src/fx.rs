@@ -463,8 +463,8 @@ const PREC: [u8; 64] = { let mut p = [0u8; 64];
     p[k::STAR as usize] = 9; p[k::SLASH as usize] = 9; p[k::PCT as usize] = 9; p[k::PLUS as usize] = 8; p[k::MINUS as usize] = 8; p[k::SHL as usize] = 7; p[k::SHR as usize] = 7;
     p[k::AND as usize] = 6; p[k::XOR as usize] = 5; p[k::OR as usize] = 4; let mut i = k::EQEQ; while i <= k::GE { p[i as usize] = 3; i += 1; } p[k::ANDAND as usize] = 2; p[k::OROR as usize] = 1; p };
 
-/// Runs `f` with one that this thread keeps for that, `body`: to read bodies: to make one means to clear 32 KB and to get memory for a table of all symbols, and there are
-/// thousands of questions. After an error it is not used again.
+/// Runs `f` with an `Fx` that this thread keeps for such questions, of which there are thousands: a new one means to clear 32 KB and to get memory for a table of all symbols.
+/// Those that read bodies (`body`) are kept apart. After an error it is not used again.
 pub fn with_kept<R>(g: &G, body: bool, f: impl FnOnce(&mut Fx<'static>) -> R) -> R {
     thread_local! { static KEPT: [std::cell::RefCell<Vec<Box<Fx<'static>>>>; 2] = const { [const { std::cell::RefCell::new(vec![]) }; 2] }; }
     let g: &'static G = unsafe { &*(g as *const G) };
@@ -473,10 +473,13 @@ pub fn with_kept<R>(g: &G, body: bool, f: impl FnOnce(&mut Fx<'static>) -> R) ->
     KEPT.with(|k| k[body as usize].borrow_mut().push(fx));
     r
 }
+/// How many there were: `SUBT=1` shows it, for tests/threads.py.
+pub static MADE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 /// See `Fx::other_body`.
 type About = (Vec<(Ref, Ty, u32)>, Vec<(Ref, u32, u32)>, Vec<(Ref, u32, Ty, u32)>, Vec<(u32, Ref)>, Vec<(Ref, Ty)>);
 impl<'g> Fx<'g> {
     pub fn new(g: &'g G) -> Self {
+        MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         Fx { g, opat: 0, huge: false, own_adt: NONE, tl_on: false, marking: false, nominal_ty: false, exact: false, slo: Default::default(), tl: Default::default(), bound_at: 0, lents: vec![], named: vec![], cheads: vec![], cut: (0, NOREF), low: crate::par::low(0), tail: 0, branch: (0, 0), p: 0, st: 0, last_text: (NOREF, 0), macs: !g.side.is_null(), sited: if *g.mac.decls { crate::load::X0 } else { NONE }, home: NONE, up: Default::default(), x: Box::new(X::new(g)), hy: Default::default(), module: 0, self_ty: NONE, b: Body::default(), ret: 0, lt: Default::default(), ltps: Default::default(), kept: vec![], ltl: vec![], vars: vec![], scope: { let mut v = vec![0; *g.nsym + 1 + (1 << 13)]; v.truncate(*g.nsym + 1); v }, // Room for `own_sym`: the first push would copy all of it.
             undo: vec![], pls: vec![], loopstack: vec![], cx: vec![], args: vec![],
             cur: u32::MAX, asked: Default::default(), binat: 0, binops: vec![], casts: vec![], castv: vec![], fatv: vec![], movev: vec![], rems: (vec![], false), wide: false, cread: false, unsz: false, thunk: false, relaxes: false, openp: 0, reached: [(0, 0, 0); 16], mrlx: None, pk: false, jl: vec![(0, 0)], astuple: false, gone: 0, elem1: 0, none: false, unal: vec![], argof: 0, argat: 0, argin: (0, 0), kpath: (0, 0), reps: vec![], anys: vec![], cargs: false,

@@ -4,11 +4,10 @@ program has the same bytes with any number of them.
 
 The number of threads came from the size of the source alone, so that the link of nearly every program with dependencies had one.
 
-The memory that a compilation takes has a limit, counted in pages: a table of all symbols was made anew for each type in the names of
-fns and for each body that was only asked for its opaque types, which was a tenth of the time."""
+And tables that are large are made once for each thread, not for each question: a set of them was made for each type with default
+parameters in the names of fns, and for each fn that was only asked what its `impl Trait` is, which was a tenth of the time."""
 import os
 import re
-import resource
 import subprocess
 import sys
 import tempfile
@@ -22,24 +21,27 @@ fn main() {
 """
 
 
-PAGES = 1
+FNS = 200
+TYPES = "pub struct Two<T, U = u8>(T, U);\nfn f<T>(x: &T) -> *const T { x }\nfn main() {\n" + "".join(
+    f"    f(&Two([0u8; {i}], 0u8));\n" for i in range(FNS)) + "}\n"
 
 
 def compiled(compiler, directory, options):
     """The program's bytes and what --time says."""
     command = [compiler, f"{directory}/a.rs", "-o", f"{directory}/a", "--std", "real", "--time", *options]
-    done = subprocess.run(command, capture_output=True, text=True, timeout=120)
+    done = subprocess.run(command, capture_output=True, text=True, timeout=120, env=dict(os.environ, SUBT="1"))
     if done.returncode != 0:
         sys.exit(f"FAIL threads: {' '.join(options)}: {done.stderr[-600:]}")
     with open(f"{directory}/a", "rb") as f:
         return f.read(), done.stderr
 
 
-def pages(compiler, directory):
-    """How many pages of memory one compilation with one thread asks for."""
-    before = resource.getrusage(resource.RUSAGE_CHILDREN).ru_minflt
-    compiled(compiler, directory, ["-g", "-j", "1"])
-    return resource.getrusage(resource.RUSAGE_CHILDREN).ru_minflt - before
+def tables(compiler, directory):
+    """How many sets of tables (`Fx`) a program with many types in the names of its fns takes with one thread."""
+    with open(f"{directory}/a.rs", "w") as f:
+        f.write(TYPES)
+    found = re.search(r"(\d+) sets of tables", compiled(compiler, directory, ["-g", "-j", "1"])[1])
+    return int(found[1]) if found else sys.exit("FAIL threads: SUBT=1 does not say how many sets of tables there were")
 
 
 def main():
@@ -55,10 +57,10 @@ def main():
             for n in ("1", "2", "3", "8"):
                 if compiled(compiler, directory, [*more, "-j", n])[0] != first:
                     sys.exit(f"FAIL threads: other bytes with -j {n} {' '.join(more)}")
-        used = pages(compiler, directory)
-        if used > PAGES:
-            sys.exit(f"FAIL threads: {used} pages of memory, more than {PAGES}")
-    print(f"threads ok, {used} pages of memory")
+        made = tables(compiler, directory)
+        if made > FNS // 4:
+            sys.exit(f"FAIL threads: {made} sets of tables for {FNS} fns")
+    print(f"threads ok, {made} sets of tables")
 
 
 if __name__ == "__main__":
