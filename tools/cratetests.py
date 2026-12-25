@@ -3,6 +3,9 @@
 
     tools/cratetests.py COMPILER [CRATE..]     crates of tests/cratetests.txt, or these
         -O            with --release
+        --target wasm32-wasip1    the tests in src/ and tests/, run by wasmtime; the list is about the host and not read
+        --lints FLAGS what RUSTFLAGS is instead of --cap-lints=allow: `--lints=` for the levels of the crate itself,
+                      `--lints=-Dwarnings`; what rustc then denies does not count
         -j N          crates at the same time (4)
         -v            each test that fails, with the end of what it said
         --quick       only the crates that the list marks with `quick`
@@ -30,6 +33,7 @@ import os
 import re
 import resource
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -77,14 +81,15 @@ BUILD_SECONDS = 900
 RUN_SECONDS = 120
 MEMORY = 8 << 30
 DOC = "documentation"
+WASMTIME = shutil.which("wasmtime")
 MANY = 40  # so many tests at most are run by themselves
 
 
-def limits():
+def limits(memory=MEMORY):
     resource.setrlimit(resource.RLIMIT_CPU, (300, 300))
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
     if sys.platform == "linux":
-        resource.setrlimit(resource.RLIMIT_AS, (MEMORY, MEMORY))
+        resource.setrlimit(resource.RLIMIT_AS, (memory, memory))
 
 
 def sandboxed(command, directory, readable=()):
@@ -146,10 +151,12 @@ def without_dependency(text, name):
 class Project:
     """A crate, built by cargo in a directory of its own with one of the compilers."""
 
-    def __init__(self, crate, directory, compiler, release):
-        self.crate, self.directory, self.compiler, self.release = crate, directory, compiler, release
+    def __init__(self, crate, directory, compiler, args):
+        self.crate, self.directory, self.compiler = crate, directory, compiler
+        self.options = [*(["--release"] if args.O else []), *(["--target", args.target] if args.target else [])]
+        self.wasm = bool(args.target)
         self.sources = f"{directory}/source"
-        self.target = f"{directory}/{'rustc' if compiler == 'rustc' else 'derust'}{'-release' if release else ''}"
+        self.target = f"{directory}/{'rustc' if compiler == 'rustc' else 'derust'}{'-release' if args.O else ''}"
         wrapper, self.builder = f"{directory}/wrapper", f"{directory}/builder"
         for path, text in ((wrapper, WRAPPER), (self.builder, BUILDER)):
             with open(path, "w") as f:
@@ -163,7 +170,8 @@ class Project:
             "CARGO_INCREMENTAL": "0",
             "CARGO_PROFILE_DEV_DEBUG": "0",
             "CARGO_PROFILE_TEST_DEBUG": "0",
-            "RUSTFLAGS": "--cap-lints=allow",
+            # On wasm cargo wants to read the warnings about kinds of crates that there are not.
+            "RUSTFLAGS": args.lints or "" if self.wasm or args.lints is not None else "--cap-lints=allow",
             "RUSTUP_AUTO_INSTALL": "0",
             "DERUST": compiler,
             "RUSTC": "rustc" if compiler == "rustc" else wrapper,
@@ -171,12 +179,16 @@ class Project:
         self.environment.pop("RUSTC_WRAPPER", None)
 
     def cargo(self, *arguments):
+        """Its exit code, output and messages. What takes too long is ended with all that it started."""
+        cargo = subprocess.Popen(["cargo", *arguments], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, errors="replace",
+                                 cwd=self.sources, env=self.environment, stdin=subprocess.DEVNULL, start_new_session=True)
         try:
-            done = subprocess.run(["cargo", *arguments], capture_output=True, text=True, errors="replace", cwd=self.sources,
-                                  env=self.environment, timeout=BUILD_SECONDS, stdin=subprocess.DEVNULL)
+            out, said = cargo.communicate(timeout=BUILD_SECONDS)
         except subprocess.TimeoutExpired:
+            os.killpg(cargo.pid, signal.SIGKILL)
+            cargo.communicate()
             return 1, "", f"error: more than {BUILD_SECONDS} s"
-        return done.returncode, done.stdout, done.stderr
+        return cargo.returncode, out, said
 
     def users_of(self, name):
         """The packages through which this crate needs the package `name`, nearest to that first, from Cargo.lock."""
@@ -206,7 +218,7 @@ class Project:
     def resolve(self):
         """Finds versions of all that it needs; takes out what is not here and only for tests, or optional. Returns what is wrong, or None."""
         for _ in range(40):
-            code, _, said = self.cargo("fetch", "--target", HOST)
+            code, _, said = self.cargo("fetch", "--target", HOST, *[x for x in self.options if x != "--release"])
             if code == 0:
                 return None
             names = [x for found in MISSING.findall(said) for x in found if x]
@@ -217,8 +229,7 @@ class Project:
 
     def build(self):
         """{name of the target: program} of the tests, and {target or crate: its first error}."""
-        options = ["--release"] if self.release else []
-        _, out, said = self.cargo("build", "--keep-going", "--lib", "--bins", "--tests", "--message-format=json", "-j", "4", *options)
+        _, out, said = self.cargo("build", "--keep-going", "--lib", "--bins", "--tests", "--message-format=json", "-j", "4", *self.options)
         programs, errors, self.libraries = {}, {}, {}
         for line in out.splitlines():
             if not line.startswith("{"):
@@ -255,10 +266,9 @@ class Project:
                                RUSTDOCFLAGS=f"-Zunstable-options --test-builder {self.builder}")
             readable += [os.path.dirname(derust.compiler), CACHE]
         os.makedirs(f"{self.directory}/tmp", exist_ok=True)
-        options = ["--release"] if self.release else []
         # rustdoc takes these apart at each space, so a whole name like `src/a.rs - a::B (line 9)` finds nothing: all of `a::B` are run.
         chosen = [test.split(" - ")[-1].split(" (line")[0].split()[0]] if test else []
-        command = sandboxed(["cargo", "test", "--doc", *options, "--", "--test-threads=4", *chosen], self.directory, readable)
+        command = sandboxed(["cargo", "test", "--doc", *self.options, "--", "--test-threads=4", *chosen], self.directory, readable)
         try:
             done = subprocess.run(command, capture_output=True, text=True, errors="replace", cwd=self.sources, env=environment,
                                   timeout=BUILD_SECONDS, stdin=subprocess.DEVNULL)
@@ -275,10 +285,14 @@ class Project:
         environment = {k: v for k, v in os.environ.items() if k in ("PATH", "LANG", "USER")}
         environment.update(HOME=scratch, TMPDIR=scratch, CARGO_MANIFEST_DIR=self.sources, CARGO_PKG_NAME=package["name"],
                            CARGO_PKG_VERSION=str(package.get("version", "")), RUST_BACKTRACE="0", CARGO="cargo")
-        command = sandboxed([program, *arguments], self.directory)
+        command, readable = [program, *arguments], []
+        if self.wasm:
+            command = [WASMTIME, "run", "-C", "cache=n", "--dir", scratch, "--dir", self.sources, "--env", f"CARGO_MANIFEST_DIR={self.sources}", *command]
+            readable = [WASMTIME]
+        command = sandboxed(command, self.directory, readable)
         try:
             done = subprocess.run(command, capture_output=True, text=True, errors="replace", cwd=self.sources, env=environment,
-                                  timeout=seconds, stdin=subprocess.DEVNULL, preexec_fn=limits)
+                                  timeout=seconds, stdin=subprocess.DEVNULL, preexec_fn=lambda: limits(1 << 42 if self.wasm else MEMORY))
         except subprocess.TimeoutExpired as late:
             return "no end", (late.stdout or b"").decode(errors="replace"), ""
         return done.returncode, done.stdout, done.stderr
@@ -313,7 +327,7 @@ class Comparison:
         self.wanted = {}
         for target, program in self.programs.items():
             self.wanted[target] = passed(theirs.tests(program)[0])
-        if any(target.split()[0] in ("lib", "rlib") for target in self.programs):
+        if not theirs.wasm and any(target.split()[0] in ("lib", "rlib") for target in self.programs):
             self.wanted[DOC] = passed(theirs.documentation()[0])
         self.count = self.good = sum(map(len, self.wanted.values()))
         self.failures = []
@@ -358,16 +372,16 @@ def passed(found):
     return [test for test, how in found.items() if how == "ok"]
 
 
-def compare(crate, compiler, release, directory):
+def compare(crate, args, directory):
     """Runs the tests of `crate` with both. `good`: tests that pass with both; `all`: those that pass with rustc."""
     if not unpack(crate, f"{directory}/source"):
         return Result(crate, 0, 0, [], {"cargo": "not in the registry"})
-    theirs = Project(crate, directory, "rustc", release)
+    theirs = Project(crate, directory, "rustc", args)
     problem = theirs.resolve()
     if problem:
         return Result(crate, 0, 0, [], {"cargo": problem})
-    both = Comparison(theirs, Project(crate, directory, compiler, release))
-    if compiler != "rustc" and both.count:
+    both = Comparison(theirs, Project(crate, directory, args.compiler, args))
+    if args.compiler != "rustc" and both.count:
         both.run_ours()
     return Result(crate, both.good, both.count, both.failures, both.errors)
 
@@ -402,7 +416,7 @@ def run_crates(crates, args, base):
     def one(crate):
         directory = os.path.join(base, crate)
         try:
-            return compare(crate, args.compiler, args.O, directory)
+            return compare(crate, args, directory)
         finally:
             if not args.keep:
                 shutil.rmtree(directory, ignore_errors=True)
@@ -431,6 +445,8 @@ def parse():
     parser.add_argument("compiler")
     parser.add_argument("crates", nargs="*")
     parser.add_argument("-O", action="store_true")
+    parser.add_argument("--target")
+    parser.add_argument("--lints")
     parser.add_argument("-j", type=int, default=4)
     parser.add_argument("-v", dest="verbose", action="store_true")
     parser.add_argument("--quick", action="store_true")
@@ -463,11 +479,11 @@ def main():
     good = every = 0
     try:
         for (name, version), result in zip(crates, run_crates(["-".join(x) for x in crates], args, base)):
-            values = known.get((name, version), [0, 0, 0, 0])
+            values = [0, 0, 0, 0] if args.target or args.lints is not None else known.get((name, version), [0, 0, 0, 0])
             good, every = good + result.good, every + result.all
             if result.all and result.good < min(values[column + 1], result.all):
                 worse.append(f"{name}: {result.good} of {result.all}, it was {values[column + 1]}")
-            if result.all and (args.update or args.list):
+            if result.all and not args.target and args.lints is None and (args.update or args.list):
                 values[column:column + 2] = result.all, result.good
                 known[name, version] = values
                 write_list(known)

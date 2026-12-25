@@ -701,6 +701,7 @@ impl<'g> Fx<'g> {
             let h = g.deref(ptys[1]).1;
             let hash = |s: &mut Self, t: Ty, v: V| { let base = s.args.len(); s.push_arg(E::new(s.ptr_to(t, REF), v)); s.push_arg(st); s.call_tr(tr, 0, &[t, h], base, ND, NONE); };
             self.variants(&ad, ty, a, &[], &mut |s, fi| {
+                if let (NONE, Some(w)) = (fi, s.wide_disc(ty)) { let e = s.temp(E::new(w, M(a.0, a.1))); let L(p, _) = e.v() else { unreachable!() }; hash(s, w, S(p)); return; }
                 if fi == NONE { let (x, tt) = s.disc_at(ty, a.0, a.1); let to = if ad.repr >> crate::attr::INT != 0 { ad.repr >> crate::attr::INT } else { t::ISIZE }; let c = s.e1(op::CAST, to, x, tt); let e = s.temp(E::new(to, S(c))); let L(p, _) = e.v() else { unreachable!() }; hash(s, to, S(p)); return; }
                 let (ft, v) = s.part_at(ty, a.0, a.1, fi, am);
                 let v = s.addr_of(E::new(ft, v)); hash(s, s.sh(ft), v);
@@ -737,11 +738,15 @@ impl<'g> Fx<'g> {
         } else { s.ret_(E::new(ot, S(v))) };
         self.variants(&ad, ty, a, &[], &mut |s, fi| {
             if fi == NONE {
-                let ((x, tt), (y, _)) = (s.disc_at(ty, a.0, a.1), s.disc_at(ty, b.0, b.1));
+                let wide = s.wide_disc(ty);
+                let cmp = |s: &mut Self, o: u8| {
+                    if let Some(w) = wide { return s.wcmp(o, E::new(w, M(a.0, a.1)), E::new(w, M(b.0, b.1))); }
+                    let ((x, tt), (y, _)) = (s.disc_at(ty, a.0, a.1), s.disc_at(ty, b.0, b.1));
+                    s.bin(o, tt, x, y)
+                };
                 let same = s.label(); let more = s.label();
-                let c = s.bin(op::EQ, tt, x, y); s.br(true, c, same);
-                let ((x, _), (y, _)) = (s.disc_at(ty, a.0, a.1), s.disc_at(ty, b.0, b.1));
-                let c = s.bin(op::GT, tt, x, y); s.br(true, c, more);
+                let c = cmp(s, op::EQ); s.br(true, c, same);
+                let c = cmp(s, op::GT); s.br(true, c, more);
                 let v = s.imm(-1); give(s, v);
                 s.bind(more); let v = s.imm(1); give(s, v);
                 s.bind(same); return;

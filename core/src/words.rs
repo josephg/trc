@@ -13,8 +13,8 @@ pub fn read(g: &G) -> Vec<(u32, u8, String)> {
     let files = regions(g, false);
     if g.lint.wants(l::absolute_paths_not_starting_with_crate) { r.crates = crates(g, &files); }
     for &(a, b) in &files { r.file(a, b); }
+    if g.lint.wants(l::unused_macro_rules) { r.found.extend(crate::mac::rules::unused(g, &r.defined).into_iter().map(|(q, m)| (q, l::unused_macro_rules, m))); }
     if g.lint.wants(l::unused_macros) { r.macros(); }
-    if g.lint.wants(l::unused_macro_rules) { r.found.extend(crate::mac::rules::unused(g).into_iter().map(|(q, m)| (q, l::unused_macro_rules, m))); }
     if g.lint.wants(l::meta_variable_misuse) { r.found.extend(crate::metavars::read(g).into_iter().map(|(q, m)| (q, l::meta_variable_misuse, m))); }
     if g.lint.wants(l::break_with_label_and_loop) { r.breaks(); }
     if r.own_drop { r.found.retain(|x| x.1 != l::drop_bounds && x.1 != l::dyn_drop); }
@@ -57,7 +57,7 @@ impl Reader<'_> {
                 }
                 k::LC if q >= given && hollow(g, q) => { q = close(g, q) + 1; continue; }
                 k::LP | k::LB | k::LC => around.push(close(g, q)),
-                k::IDENT | k::MACID | k::LIFE => self.keyword(q, old),
+                k::IDENT | k::MACID | k::LIFE => self.keyword(q, old, q < given),
                 k::PATH if old == "2015" && g.tok(q + 1) & 63 == k::IDENT => self.absolute(q, q + 1),
                 k::KW => { self.word(q, old); if t == kw(s::EXTERN) && q >= given { self.foreign(q, old); } }
                 _ => {}
@@ -67,7 +67,7 @@ impl Reader<'_> {
                 let body = collect::call_group(g, q);
                 let e = close(g, body);
                 self.defined.push(q + 2);
-                for p in q + 2..e { if matches!(g.tok(p) & 63, k::IDENT | k::MACID | k::LIFE) { self.keyword(p, old); } }
+                for p in q + 2..e { if matches!(g.tok(p) & 63, k::IDENT | k::MACID | k::LIFE) { self.keyword(p, old, true); } }
                 if old < "2021" { for p in body + 1..e { if self.before_or(p, e) { self.say(p, l::rust_2021_incompatible_or_patterns, "the meaning of the `pat` fragment specifier is changing in Rust 2021, which may affect this macro".into()); } } }
                 q = e;
             } else if t & 63 == k::MACID && n == k::BANG {
@@ -163,7 +163,8 @@ impl Reader<'_> {
     }
 
     // ------------------------------------------------------------ later editions
-    fn keyword(&mut self, q: u32, old: &str) {
+    /// `within`: in the text of a macro.
+    fn keyword(&mut self, q: u32, old: &str, within: bool) {
         let g = self.g;
         let t = g.tok(q);
         let n = g.name(t >> 6).trim_start_matches('\'');
@@ -176,7 +177,7 @@ impl Reader<'_> {
         let is_type = n == "dyn" && (matches!(g.tok(q + 1) & 63, k::IDENT | k::PATH | k::LIFE | k::LP) || g.tok(q + 1) == kw(s::FOR));
         // `$gen` is no use of the word, and `'r#gen` one that stays.
         let raw = if t & 63 == k::LIFE { g.src[g.offset(q)..].starts_with(b"'r#") } else { g.is_raw(q) };
-        if is_type || raw || g.tok(q - 1) == odd::DOLLAR { return; }
+        if is_type || raw || n == "dyn" && within || g.tok(q - 1) == odd::DOLLAR { return; }
         self.say(q, lint, format!("`{n}` is a keyword in the {year} edition"));
     }
     /// The path at `at`, whose first name is at `q`, begins at the root of the crate.

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""tests/slow_constants.py COMPILER [ARGS..]: constants that once took far too long to compile.
+"""tests/slow_constants.py COMPILER [ARGS..]: constants, and items in macros, that once took far too long to compile.
 
 Each is compared with a similar one, by processor time and with the same compiler, so that a busy machine does no harm."""
 import os
@@ -54,10 +54,29 @@ def loops(folder, compiler):
     return compare("a loop with `len`, and without", slow, other, 5)
 
 
+def calls_in_an_expansion(folder, compiler):
+    """Each call of a macro that makes items, in the body of a fn that another macro made, read all of that to its end, for a `use` that brings the name: a first build of tokio took 6 s."""
+    items = "\n".join(f"pub fn f{i}(x: u32) -> u32 {{ item! {{ const C: u32 = {i}; }} x + C }}" for i in range(6000))
+    item = "macro_rules! item { ($i:item) => { $i } }\n"
+    made = seconds(folder, compiler, "made", f"{item}macro_rules! items {{ ($($t:tt)*) => {{ $($t)* }} }}\nitems! {{ {items} }}\nfn main() {{}}")
+    plain = seconds(folder, compiler, "plain", f"{item}{items}\nfn main() {{}}")
+    return compare("6000 calls of a macro in an expansion, and outside", made, plain, 5)
+
+
+def file_in_an_expansion(folder, compiler):
+    """The same for a call in a file that an expansion asks for: all between the text of the file and that of the expansion was read, 139 million empty places."""
+    with open(os.path.join(folder, "other.rs"), "w") as file:
+        file.write("pub fn f() -> u32 { item! { const C: u32 = 3; } C }")
+    item = "macro_rules! item { ($i:item) => { $i } }\n"
+    made = seconds(folder, compiler, "asks", f"{item}macro_rules! file {{ ($n:ident) => {{ mod $n; }} }}\nfile!(other);\nfn main() {{ other::f(); }}")
+    plain = seconds(folder, compiler, "names", f"{item}mod other;\nfn main() {{ other::f(); }}")
+    return compare("a file that a macro asks for, and one of `mod`", made, plain, 2)
+
+
 def main():
     compiler = [os.path.abspath(sys.argv[1]), *sys.argv[2:]]
     with tempfile.TemporaryDirectory() as folder:
-        results = [included_files(folder, compiler), loops(folder, compiler)]
+        results = [included_files(folder, compiler), loops(folder, compiler), calls_in_an_expansion(folder, compiler), file_in_an_expansion(folder, compiler)]
     sys.exit(not all(results))
 
 

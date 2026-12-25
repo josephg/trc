@@ -79,5 +79,18 @@ with tempfile.TemporaryDirectory() as T:
     for f in l: b = bytearray(open(f'{T}/{f}', 'rb').read()); b[20000] ^= 1; w(f, b)
     if run(*three, '-o', 'q2')[0] != 0 or open(f'{T}/q1', 'rb').read() != open(f'{T}/q2', 'rb').read(): bad.append('a damaged set is not made again')
     if [f for f in os.listdir(T) if '.' in f and f.split('.')[-1][:1].isdigit()]: bad.append('files left over')
+    # The set for tests lies beside the library of Rust, for all projects: it must not ask the macros of one that is gone.
+    MACROS = 'extern crate proc_macro; #[proc_macro] pub fn seven(_: proc_macro::TokenStream) -> proc_macro::TokenStream { "7".parse().unwrap() }'
+    USER = '#[macro_export] macro_rules! add { ($e:expr) => { $e + $crate::seven!() } } pub use macros::seven; pub fn f() -> i32 { seven!() }'
+    TESTS = '#[test] fn t() { assert_eq!(user::f() + user::add!(1) + user::seven!(), 22); } #[test] fn again() { #[derive(Debug, Default)] struct S { _a: i32 } println!("{:?}", S::default()); }'
+    for project in 'first', 'second':
+        os.mkdir(f'{T}/{project}'); w('macros.rs', MACROS); w('user.rs', USER); w('tests.rs', TESTS)
+        macros = f'{T}/{project}/libmacros.so'
+        for step in (('--crate-type', 'proc-macro', 'macros.rs', '-o', macros),
+                     ('--crate-type', 'lib', 'user.rs', '--extern', f'macros={macros}', '-o', f'{project}/libuser.rlib'),
+                     ('--test', 'tests.rs', '--extern', f'user={project}/libuser.rlib', '-o', f'{project}/tests')):
+            r, e = run(*step)
+            if r != 0: bad.append(f'{project}: {step[1]}: {e[:300]}')
+        os.rename(f'{T}/{project}', f'{T}/{project}-gone')
 for b in bad: print('BAD', b.replace('\n', ' '))
 print(f'damaged and stale libraries: {len(bad)} bad of {N}'); sys.exit(bool(bad))

@@ -216,7 +216,7 @@ impl Gen for Wasm {
                     let at = self.at(b, ins.a);
                     let o = at.1 + ins.x as i32 + o as i32;
                     self.get(at.0); self.cons(wt(k), v); self.mem(true, k, o);
-                    if wide { self.get(at.0); self.cons(I64, v >> 63); self.mem(true, 11, o + 8); }
+                    if let Some(v) = wide { self.get(at.0); self.cons(I64, v); self.mem(true, 11, o + 8); }
                 }
                 op::STORE => {
                     let k = self.k(g, b, ins.ty);
@@ -377,9 +377,16 @@ impl Wasm {
     fn load(&mut self, k: u8, a: At) { self.get(a.0); self.mem(false, k, a.1); }
     /// Loads what tells the variant of an enum; the address is on the stack.
     fn tag(&mut self, k: u8, off: i32) {
-        if k & BOTHW == 0 { return self.mem(false, k, off); }
+        if k & (BOTHW | MIXW) == 0 { return self.mem(false, k, off); }
         let l = self.local(I32);
-        self.set(l); self.get(l); self.mem(false, KPTR, off); self.get(l); self.mem(false, KPTR, off + 8); self.num(OR, I64);
+        self.set(l); self.get(l); self.mem(false, KPTR, off); self.get(l); self.mem(false, KPTR, off + 8);
+        if k & BOTHW != 0 { self.num(OR, I64); } else {
+            // See `mixed`.
+            let h = self.local(I64);
+            self.set(h); self.get(h); self.num(XOR, I64);
+            for (o, n) in [(0x8a, 7), (0x88, 12)] { self.get(h); self.cons(I64, n); self.op(o); self.set(h); self.get(h); self.num(XOR, I64); }
+            self.free(h, I64);
+        }
         self.free(l, I32);
     }
     fn ext(&mut self, k: u8) { match k & 7 { 0 | 1 => { self.i32(if k & 3 == 0 { 0xff } else { 0xffff }); self.op(AND); } 4 => self.op(0xc0), 5 => self.op(0xc1), _ => {} } }

@@ -16,8 +16,16 @@ mod x {
             (store(_mm512_aesdeclast_epi128(x, y)), one(|x, y| unsafe { _mm_aesdeclast_si128(x, y) })),
         ]
     }
+    /// Asks the processor: `is_x86_feature_detected!` says no to AVX-512 as long as we do not have all of it.
+    fn has() -> bool {
+        #[target_feature(enable = "xsave")]
+        fn saved() -> bool { unsafe { _xgetbv(0) & 0xe6 == 0xe6 } }
+        if !is_x86_feature_detected!("xsave") || __cpuid(0).eax < 7 { return false; }
+        let r = __cpuid_count(7, 0);
+        r.ebx >> 16 & 1 != 0 && r.ecx >> 9 & 3 == 3 && unsafe { saved() }
+    }
     pub fn show() {
-        if !["avx512f", "vpclmulqdq", "vaes"].iter().zip([is_x86_feature_detected!("avx512f"), is_x86_feature_detected!("vpclmulqdq"), is_x86_feature_detected!("vaes")]).all(|x| x.1) { return; }
+        if !has() { return; }
         let (mut a, mut b, mut n) = (L::default(), L::default(), 1u64);
         for x in a.iter_mut().chain(&mut b).flatten() { n = n.wrapping_mul(0x5851f42d4c957f2d).wrapping_add(0x14057b7ef767814f); *x = n; }
         for (all, lanes) in unsafe { super::x::all(&a, &b) } { assert!(all == lanes, "{all:x?} {lanes:x?}"); assert!(all[0] != all[1]); }

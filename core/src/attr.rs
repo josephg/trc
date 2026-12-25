@@ -150,6 +150,7 @@ pub fn other(g: &G, p: u32, end: u32, r: &mut u32) {
 }
 /// The same for one of the language, `n`, or of a macro.
 pub fn plain(g: &G, p: u32, end: u32, n: &str, r: &mut u32) {
+    if g.tok(p + 1) == k::EQ && g.tok(p + 2) & 63 == k::INTBIG { number(g, p + 2); }
     form(g, p, end, n);
     // Bodies of other crates were checked when they were compiled.
     let lib = crate::inside() || !g.own(p);
@@ -159,7 +160,7 @@ pub fn plain(g: &G, p: u32, end: u32, n: &str, r: &mut u32) {
         "bench" if *g.testing && g.real_std("rt", "lang_start", 1).is_some() => g.tests.lock().unwrap().push((p, 4)),
         "proc_macro" | "proc_macro_attribute" | "proc_macro_derive" if *g.procmac => { if n == "proc_macro_derive" { mac_name(g, p); } else if p + 1 != end { malformed(g, p, end); } g.tests.lock().unwrap().push((p, match n { "proc_macro" => 16, "proc_macro_attribute" => 32, _ => 48 })); }
         // Without `--test` these fns do not exist.
-        "test" | "bench" | "test_case" => *r |= OFF,
+        "test" | "bench" | "test_case" => { if !lib { on_item(g, p, end, n); } *r |= OFF }
         "no_mangle" | "export_name" | "link_section" if !lib && g.edition_of(p) >= "2024" && !(g.tok(p - 1) & 63 == k::LP && g.tok(p - 2) == kw(s::UNSAFE)) => fail(p, "unsafe attribute used without unsafe"),
         "no_mangle" | "export_name" | "link_name" => { if n != "no_mangle" && called(g, p, end).is_none() && str_bytes(g.lit(value(g, p, end)), 0).contains(&0) { fail(p, format!("`{n}` may not contain null characters")); } *r |= SYMBOL; }
         "rustc_intrinsic" => {
@@ -482,7 +483,16 @@ pub fn stays(g: &G, end: u32, p: u32) -> bool {
 }
 #[cold]
 #[inline(never)]
-pub fn malformed(g: &G, p: u32, end: u32) { refuse(g, end, p, format!("malformed `{}` attribute input", g.name(g.tok(p) >> 6))); }
+pub fn malformed(g: &G, p: u32, end: u32) {
+    // Another one behind a value.
+    if let Some(q) = (p + 3..end).find(|q| g.tok(*q - 1) == k::EQ && g.tok(*q) & 63 == k::STR && g.tok(*q + 1) & 63 == k::IDENT) { refuse(g, end, q, "attribute items not separated with `,`"); }
+    refuse(g, end, p, format!("malformed `{}` attribute input", g.name(g.tok(p) >> 6))); }
+/// `#[test]` cuts off an item, but nothing else: a field, a variant, an arm.
+#[cold]
+fn on_item(g: &G, p: u32, end: u32, n: &str) {
+    let q = crate::attrform::item(g, end);
+    if (g.tok(q) & 63 == k::IDENT || g.tok(q) == kw(s::UNDERSCORE)) && matches!(g.tok(q + 1) & 63, k::COLON | k::COMMA | k::LP | k::LC | k::RC | k::EQ | k::FATARROW | k::OR) { fail(p, format!("expected non-macro attribute, found attribute macro `{n}`")); }
+}
 /// What an attribute may be before.
 pub const PLACES: [&str; 14] = ["structs", "enums", "traits", "modules", "functions", "statics", "constants", "type aliases", "use statements", "unions", "macro defs", "impl blocks", "extern crates", "foreign modules"];
 pub const STRUCT: u32 = 1; pub const ENUM: u32 = 2; pub const TRAIT: u32 = 4; pub const MODULE: u32 = 8; pub const IMPL: u32 = 1 << 11; pub const STATIC: u32 = 32; pub const CONST: u32 = 64; pub const TYPE: u32 = 128; pub const UNIONS: u32 = 1 << 9; pub const MACRO: u32 = 1 << 10; pub const CRATE: u32 = 1 << 12;
@@ -599,6 +609,15 @@ fn no_link_kind(g: &G, q: u32, kind: &[u8]) -> ! {
         _ => format!("malformed `link` attribute: there is no kind `{kind}`"),
     })
 }
+/// The value of an attribute at `q` is a number, which must have the suffix of a type or none.
+#[cold]
+fn number(g: &G, q: u32) {
+    let l = g.lit(g.tok(q) >> 6);
+    let l = &l[..l.iter().position(|c| !c.is_ascii_alphanumeric() && *c != b'_').unwrap_or(l.len())];
+    if l.starts_with(b"0x") { return; }
+    let s = String::from_utf8_lossy(&l[l.iter().position(|c| !c.is_ascii_digit() && *c != b'_').unwrap_or(l.len())..]).into_owned();
+    if !l.starts_with(b"0") && !s.is_empty() && !matches!(&s[..], "i8" | "i16" | "i32" | "i64" | "i128" | "isize" | "u8" | "u16" | "u32" | "u64" | "u128" | "usize" | "f16" | "f32" | "f64" | "f128") && !s.starts_with(['e', 'E']) { fail(q, format!("invalid suffix `{s}` for number literal")); }
+}
 impl G {
     /// The constants `a`, which came first, and `b` are both `#[global_allocator]`.
     #[cold]
@@ -690,8 +709,8 @@ fn value(g: &G, p: u32, end: u32) -> u32 {
 fn link(g: &G, p: u32, end: u32) {
     // Many old crates have this one, which does nothing.
     if g.tok(p + 1) == k::EQ && str_bytes(g.lit(value(g, p, end)), 0)[..] == *b"dl" {
-        if !g.own(p) { return; }
-        fail(p, "valid forms for the attribute are `#[link(name = \"...\")]` and those with more arguments");
+        if g.own(p) { crate::fx::denied::found(g, p, crate::lint::l::ill_formed_attribute_input, "valid forms for the attribute are `#[link(name = \"...\")]` and those with more arguments"); }
+        return;
     }
     if g.tok(p + 1) & 63 != k::LP { fail(p, "malformed `link` attribute input"); }
     let (mut q, mut name, mut wasm, mut kind, mut on) = (p + 2, None, false, 0, true);
@@ -799,9 +818,8 @@ pub fn repr(g: &G, p: u32, end: u32, a: &Adt) -> u32 {
                 _ if arg.is_some() => fail(at, "unrecognized representation hint"),
                 "C" => r |= C, "Rust" => rust = true, "transparent" => r |= TRANSPARENT,
                 "simd" => { if a.kind == 3 { fail(at, "attribute should be applied to a struct"); } g.needs(at, crate::mac::SIMDR); r |= SIMD; }
-                "u128" | "i128" => fail(at, format!("unsupported: `repr({n})`")),
                 _ => {
-                    let x = match n { "u8" => t::U8, "u16" => t::U8 + 1, "u32" => t::U8 + 2, "u64" => t::U8 + 3, "usize" => t::USIZE, "i8" => t::I8, "i16" => t::I8 + 1, "i32" => t::I32, "i64" => t::I8 + 3, "isize" => t::ISIZE, _ => fail(at, "unrecognized representation hint") };
+                    let x = match n { "u128" => t::U128, "i128" => t::I128, "u8" => t::U8, "u16" => t::U8 + 1, "u32" => t::U8 + 2, "u64" => t::U8 + 3, "usize" => t::USIZE, "i8" => t::I8, "i16" => t::I8 + 1, "i32" => t::I32, "i64" => t::I8 + 3, "isize" => t::ISIZE, _ => fail(at, "unrecognized representation hint") };
                     if !en { fail(at, "attribute should be applied to an enum"); }
                     if r >> INT != 0 && r >> INT != x { fail(at, "conflicting representation hints"); }
                     r |= x << INT;
