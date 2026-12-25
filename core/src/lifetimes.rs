@@ -447,7 +447,9 @@ impl Fx<'_> {
                     if im.is_some() { let me = self.own_header(im?)?; put_behind(&mut p.l, &mut p.tys, &me); } else { self.unknown(fun.self_ty, &mut p.l, &mut p.tys); }
                     p
                 };
-                self.slo.rec.as_mut().unwrap().starts.clear();
+                let c = self.slo.rec.as_mut().unwrap();
+                c.starts.clear();
+                c.segs.clear();
                 r.params.push(p);
             } else {
                 if !g.colon(self.p, end) { return None; }
