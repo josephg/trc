@@ -158,7 +158,7 @@ impl Maker<'_, '_> {
         let params = std::mem::take(&mut self.fx.tl.params);
         let r = self.unproven(&s, &sig, &params);
         self.fx.tl.params = params;
-        if self.g.bck >= borrowck::SHOW { eprintln!("  {}", if !calm { if self.fx.tl.clos != 0 { "looked at: closures" } else if !self.quiet { "looked at: calls" } else { "looked at: signature" } } else if r.is_empty() { "calm" } else { "WRONG: calm" }); }
+        if self.g.bck >= borrowck::SHOW { eprintln!("  {}", if !calm { "looked at" } else if r.is_empty() { "calm" } else { "WRONG: calm" }); }
         r
     }
     /// All relations between the lifetimes of the body, whose signature is `sig`.

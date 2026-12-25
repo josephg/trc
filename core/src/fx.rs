@@ -4692,8 +4692,6 @@ impl<'g> Fx<'g> {
         let p = self.tl.pend.take();
         let n = self.tl.l.len();
         let lb = self.p;
-        // An own `Index` has it borrowed while the index is read.
-        if let Some(p) = p { if !self.listed(e.ty()) { self.tl.lends(p.node); } }
         // A value without a place, which the index is read behind.
         let val = (self.tl.val, self.tl.val_tk);
         let r = self.index0(e, st);
