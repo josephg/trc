@@ -150,7 +150,7 @@ Works [M]: programs with `ring`, `zstd-sys`, `libsqlite3-sys` (bundled), `blake3
 |---|---|---|
 | Static C libraries | `cc` in 5 of the 278 trees, and in 27 of 1610 crates (each version counted) in the registry here; `cmake` in 4 | works |
 | System libraries, frameworks | `#[link]` in 65, frameworks in 8 | works; `raw-dylib` waits for Windows |
-| `cargo:rustc-link-arg` | 3 of 1610: two for MSVC, and wasm-bindgen's `--export` | **ignored**, also `-C link-args`, `linker`, `rpath`, `relocation-model`, `+crt-static`, `instrument-coverage`. `-C link-arg=-lz` compiles, and the program dies at its start |
+| `cargo:rustc-link-arg` | 3 of 1610: two for MSVC, and wasm-bindgen's `--export` | done, see below. Still ignored: `-C rpath`, `relocation-model`, `+crt-static`, `instrument-coverage` |
 | `-fuse-ld=mold`, `linker = "clang"` | usual in configurations of users [K] | ignored, rightly |
 | LTO | profiles of many programs [K] | ignored; harmless, as we always see all code |
 | `cdylib` | none in our lists, as they are libraries; Python and Node modules, plugins, Android [K] | only wasm; others are an error |
@@ -158,7 +158,7 @@ Works [M]: programs with `ring`, `zstd-sys`, `libsqlite3-sys` (bundled), `blake3
 | `--emit=obj`, own linker scripts | kernels, embedded [K] | error, or ignored |
 
 Recommendation: keep writing finished programs. Then in this order:
-1. **Arguments** (small): a list of those that we carry out (`-l`, `-L`, `-rpath`, `--export`, stack size), those that change nothing (`-fuse-ld`, `-O1`, `--as-needed`), and an error for the rest. This is about wrong programs, so it comes first.
+1. **Arguments**: done (`core/src/linkargs.rs`). Carried out: `-l`, `-L`, `-F`, `-framework`, `-rpath`, an archive by its file, `-Bstatic`, stack size (the Mac and wasm; Linux takes that of the shell for `main`), `--export`. Lists of those that change nothing. All else is an error where a program is linked, with the constant `UNKNOWN_IS_ERROR` as the switch to a warning: `-static`, `-u`, `-T`, `--defsym`, `-nostartfiles`, `-sectcreate`, object files. `-rdynamic` and `--export-dynamic` are a warning in any case: `pkg-config` passes them on, and few programs need them.
 2. **`cdylib`** (medium): our writers with exported names and without an entry. ELF is position independent already; thread-locals need the general form.
 3. **`staticlib`** with object files (medium to large): relocations and unwind tables have to be written instead of being resolved. It also gives `-C linker` and `--emit=obj`. With iOS or Android at the latest.
 

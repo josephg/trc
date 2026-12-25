@@ -1,0 +1,291 @@
+# Written by `tools/apps.py table` from the last run. Only the first column is written by hand: who works on the cause.
+# Compiler 9580b95c (batch 88 and open-ends), debug, x86-64 Linux, 2026-12-26: 43 ok, 76 build themselves, 1 of those say something else, 120 fails, 1 out
+
+who	cause	programs	which
+apps1, to be tried	lib half: error: unresolved import `_`	50	arrow-array askama blake3 boa_engine broot chumsky ciborium cranelift-codegen datafusion-common ed25519-dalek epaint eza flume futures-concurrency glam gluon grex handlebars hecs image jaq k256 koto mlua naga nalgebra onefetch orion parquet parry3d pest plotters polars-arrow polars-utils postcard prost quick-xml ratatui rust_decimal skim statrs surrealkv swc_ecma_parser tantivy tera wasmi wasmparser wgpu winnow x25519-dalek
+apps1, to be tried	lib sha2: error: the trait bound `_` is not satisfied	14	bat ed25519-dalek git-cliff git-delta just k256 mdbook miniserve onefetch rsa rust_decimal sha2 starship surrealkv
+apps1, to be tried	lib heapless: error: expected type, found a matched fragment	10	bat bevy_reflect broot ed25519-dalek gitui parry3d postcard rapier3d starlark x25519-dalek
+apps1, to be tried	lib arc_swap: error: multiple applicable items in scope: `_`	8	bat broot gitui onefetch starship surrealkv tantivy taplo-cli
+a2c5bfe6/ac4b6d28	lib zerovec: BORROWCK error: the parameter type `_` may not live long enough	8	boa_engine cargo-nextest git-delta nu-parser oxc_parser pest swc_ecma_parser watchexec-cli
+apps1, to be tried	lib rustix: error: `_` isn't allowed as a crate-level attribute	7	async-std crossterm flume futures-concurrency git-delta parry3d smol
+a2c5bfe6/ac4b6d28	lib rustls: BORROWCK error: the parameter type `_` may not live long enough	7	cargo-nextest git-cliff mlua parquet rustls syn tealdeer
+apps1, to be tried	lib libz_sys: error: malformed `_` attribute input	6	eza faer git-cliff git-delta gitui tokei
+a2c5bfe6/ac4b6d28	lib tar: BORROWCK error: lifetime may not live long enough	6	cargo-nextest faer miniserve onefetch procs syn
+a2029db9	lib nalgebra: error: the trait bound `_` is not satisfied	5	faer linfa nalgebra rapier3d specs
+a2029db9	lib aligned_vec: error: no method named `_` found for type `_` in the current scope	4	boa_engine faer image parry3d
+a2029db9	lib ena: error: the trait bound `_` is not satisfied	4	gluon lalrpop parry3d rapier3d
+a2029db9	lib fearless_simd: error: the trait bound `_` is not satisfied	4	comrak egui epaint resvg
+a2c5bfe6/ac4b6d28	lib serde_bytes: BORROWCK error: the parameter type `_` may not live long enough	4	bson ciborium rmp-serde ron
+a2c5bfe6/ac4b6d28	lib skrifa: BORROWCK error: cannot move out of `_` which is behind a shared reference	4	broot egui epaint resvg
+apps1, to be tried	lib unsynn: error: cycle while evaluating constant `_`	4	bevy_app bevy_ecs bevy_math bevy_reflect
+a2029db9	`ndarray` (lib): error: the compiler dies: signal: N, SIGABRT: process abort signal	3	grex linfa ndarray
+a2c5bfe6/ac4b6d28	lib divan: BORROWCK error: cannot borrow `_` as mutable because it is also borrowed as immutable	3	rkyv surrealkv typos-cli
+a2c5bfe6/ac4b6d28	lib hashbrown: BORROWCK error: cannot borrow `_` as mutable because it is also borrowed as immutable	3	chumsky diskonaut gluon
+a7bd7209	lib html5ever: error: unresolved import `_`: cannot determine resolution for the import	3	mdbook miniserve smol
+apps1, to be tried	lib nix: error: unsupported: `_` as a variadic argument	3	chumsky diskonaut monoio
+apps1, to be tried	lib rancor: error: invalid cast from `_` to `_`	3	glam rkyv rust_decimal
+a2c5bfe6/ac4b6d28	lib ariadne: BORROWCK error: implementation of `_` is not general enough	2	chumsky logos
+apps1, to be tried	lib chumsky: error: the trait bound `_` is not satisfied	2	chumsky logos
+a7bd7209	lib const_format: error: `_` is not available here	2	hexyl starship
+a2c5bfe6/ac4b6d28	lib cranelift_codegen: BORROWCK error: lifetime may not live long enough	2	cranelift-codegen cranelift-jit
+a2c5bfe6/ac4b6d28	lib crypto_bigint: BORROWCK error: the parameter type `_` may not live long enough	2	k256 rsa
+a7bd7209	lib figment: error: use of moved value: a `_` has been moved out of here	2	git-delta taplo-cli
+a7bd7209	lib futures_concurrency: error: the trait bound `_` is not satisfied	2	boa_engine futures-concurrency
+a2029db9	lib jaq_core: error: mismatched types: expected `_`, found `_`	2	jaq watchexec-cli
+apps1, to be tried	lib md5: error: the trait bound `_` is not satisfied	2	parquet rust_decimal
+a7bd7209	lib mockall: error: the size for values of type `_` cannot be known	2	procs starship
+a7bd7209	lib num_modular: error: expected pattern, found `_` metavariable	2	handlebars mdbook
+apps1, to be tried	lib outref: error: duplicate definitions with name `_`	2	serde_with skim
+a7bd7209	lib palette: error: conflicting implementations of trait `_` for type `_`	2	git-delta skim
+a2c5bfe6/ac4b6d28	lib procfs_core: BORROWCK error: hidden type for `_` captures lifetime that does not appear in bounds	2	nu-parser procs
+a7bd7209	lib serde_untagged: error: private type `_` in public interface	2	toml toml_edit
+apps1, to be tried	lib sha1: error: the trait bound `_` is not satisfied	2	rsa starship
+a7bd7209	lib toml_test_harness: error: proc macro `_`: it panicked: "toml-test-harness-N.N.N/assets/t	2	toml toml_edit
+a2c5bfe6/ac4b6d28	lib virtue: BORROWCK error: borrow of moved value: `_`	2	git-cliff gluon
+a2c5bfe6/ac4b6d28	lib wast: BORROWCK error: cannot assign to `_` because it is borrowed	2	wasmi wat
+a7bd7209	lib zruntime: error: the trait bound `_` is not satisfied	2	starship watchexec-cli
+a2029db9	proc-macro snafu_derive: error: mismatched types: expected `_`, found `_`	2	broot just
+a7bd7209	proc-macro zbus_macros: error: cannot find value `_` in this scope	2	starship watchexec-cli
+a2c5bfe6/ac4b6d28	`fd-find` (bin "fd" test): BORROWCK error: the compiler dies: signal: N, SIGSEGV: invalid memory reference	1	fd-find
+a2c5bfe6/ac4b6d28	`fd-find` (bin "fd"): BORROWCK error: the compiler dies: signal: N, SIGSEGV: invalid memory reference	1	fd-find
+a2c5bfe6/ac4b6d28	`jql` (bin "jql" test): BORROWCK error: the compiler dies: signal: N, SIGSEGV: invalid memory reference	1	jql
+a2029db9	`ndarray` (lib test): error: the compiler dies: signal: N, SIGABRT: process abort signal	1	ndarray
+apps1, to be tried	bin choose: a test fails	1	choose
+apps1, to be tried	echo 'a:b:c' | choose -f : a command says something else	1	choose
+a7bd7209	lib actix_http: error: no method named `_` found for type `_` in the current scope	1	miniserve
+a7bd7209	lib actix_server: error: type annotations needed	1	miniserve
+a7bd7209	lib asn1_rs: error: mismatched types: expected `_`, found `_`	1	rustls
+a2c5bfe6/ac4b6d28	lib axum_core: BORROWCK error: temporary value dropped while borrowed	1	mdbook
+a2c5bfe6/ac4b6d28	lib boa_ast: BORROWCK error: lifetime may not live long enough	1	boa_engine
+a2c5bfe6/ac4b6d28	lib bottom: BORROWCK error: cannot assign to `_` because it is borrowed	1	bottom
+a7bd7209	lib codesnake: error: mismatched types: expected `_`, found `_`	1	jaq
+a2c5bfe6/ac4b6d28	lib codspeed_divan_compat_walltime: BORROWCK error: cannot borrow `_` as mutable because it is also borrowed as immutable	1	comrak
+apps1, to be tried	lib compression_core: error: mismatched types: expected `_`, found `_`	1	git-cliff
+a7bd7209	lib comrak: error: lifetime may not live long enough	1	miniserve
+a7bd7209	lib config: error: proc-macro derive `_`: it panicked: error opening "jsonN.pest": No such file or directory (os error N)	1	parry3d
+a7bd7209	lib cookie: error: cannot find macro `_` in this scope	1	smol
+a7bd7209	lib cssparser: error: expected expression, found `_` metavariable	1	smol
+a7bd7209	lib debugserver_types: error: proc macro `_`: it panicked: called `_` on an `_` value: LexError("found a documentation comment that doesn't document anything")	1	starlark
+a2c5bfe6/ac4b6d28	lib dialoguer: BORROWCK error: cannot borrow `_` as mutable more than once at a time	1	cargo-nextest
+a7bd7209	lib diesel: error: too many generic parameters	1	diesel
+a2029db9	lib diol: error: no method named `_` found for type `_` in the current scope	1	faer
+apps1, to be tried	lib equator: error: duplicate definitions with name `_`	1	faer
+apps1, to be tried	lib float16: error: unresolved import `_`	1	boa_engine
+apps1, to be tried	lib gix_error: error: type mismatch resolving an associated type: expected `_`, found `_`	1	gitui
+rustc too?	lib glommio: error: cannot move out of `_` because it is borrowed	1	glommio
+a7bd7209	lib grass_compiler: error: the trait bound `_` is not satisfied	1	miniserve
+a2c5bfe6/ac4b6d28	lib harfrust: BORROWCK error: `_` does not live long enough	1	broot
+apps1, to be tried	lib heapless: error: cannot assign to `_` because it is borrowed	1	embassy-sync
+a7bd7209	lib hyper: error: the trait bound `_` is not satisfied	1	taplo-cli
+a7bd7209	lib hyper_util: error: the trait bound `_` is not satisfied	1	mlua
+a2029db9	lib interprocess: error: mismatched types: expected `_`, found `_`	1	skim
+a2c5bfe6/ac4b6d28	lib jsonschema: BORROWCK error: borrowed data escapes outside of method	1	taplo-cli
+a7bd7209	lib koto_runtime: error: the trait bound `_` is not satisfied	1	koto
+rustc too?	lib locked_tripwire: error: Nextest does not support being installed without --locked. To install nextest from source, run:	1	cargo-nextest
+a2c5bfe6/ac4b6d28	lib lsm_tree: BORROWCK error: the parameter type `_` may not live long enough	1	fjall
+a7bd7209	lib lyon_tessellation: error: cannot determine resolution for the import `_`	1	lyon
+a7bd7209	lib matchit: error: cannot find macro `_` in this scope	1	mdbook
+a7bd7209	lib npyz: error: the trait bound `_` is not satisfied	1	faer
+a7bd7209	lib palette: error: cannot find type `_` in this scope	1	eza
+a7bd7209	lib persy: error: the trait bound `_` is not satisfied	1	persy
+a7bd7209	lib pretty: error: associated type `_` not found for `_`	1	gluon
+a2c5bfe6/ac4b6d28	lib process_wrap: BORROWCK error: borrowed data escapes outside of method	1	watchexec-cli
+a2c5bfe6/ac4b6d28	lib reborrow: BORROWCK error: the parameter type `_` may not live long enough	1	faer
+a2c5bfe6/ac4b6d28	lib referencing: BORROWCK error: lifetime may not live long enough	1	serde_with
+a7bd7209	lib rhai: error: `_` does not live long enough	1	rhai
+rustc too?	lib rmp_serde: error: cannot find value `_` in this scope	1	bson
+a7bd7209	lib rune_core: error: mismatched types: expected `_`, found `_`	1	rune
+a7bd7209	lib sea_query: error: expected `_` or `_`	1	sea-query
+a2c5bfe6/ac4b6d28	lib serde_saphyr: BORROWCK error: the parameter type `_` may not live long enough	1	starship
+apps1, to be tried	lib sha3: error: the trait bound `_` is not satisfied	1	ed25519-dalek
+a7bd7209	lib sled: error: type annotations needed	1	sled
+a2c5bfe6/ac4b6d28	lib specs: BORROWCK error: the parameter type `_` may not live long enough	1	specs
+a2029db9	lib spindle: error: no method named `_` found for type `_` in the current scope	1	faer
+a7bd7209	lib sqlx_core: error: missing lifetime specifier	1	sqlx-core
+a7bd7209	lib streampager: error: type annotations needed	1	cargo-nextest
+a7bd7209	lib syn_test_suite: error: expected item	1	syn
+a7bd7209	lib tantivy_fst: error: the trait bound `_` is not satisfied	1	tantivy
+a7bd7209	lib time: error: expected `_`	1	broot
+a7bd7209	lib usdt_impl: error: proc-macro derive `_`: it panicked: error opening "dtrace.pest": No such file or directory (os error N)	1	cargo-nextest
+a7bd7209	lib wgpu_types: error: expected identifier	1	wgpu
+a7bd7209	lib wide: error: expected an item keyword	1	statrs
+a2c5bfe6/ac4b6d28	lib xcursor: BORROWCK error: borrowed data escapes outside of closure	1	parry3d
+a7bd7209	lib yasna: error: allow(missing_docs) incompatible with previous forbid	1	rustls
+a7bd7209	proc-macro pest_derive: error: the `_` attribute is only usable with crates of the `_` crate type	1	pest_derive
+a7bd7209	proc-macro typed_builder_macro: error: type annotations needed	1	typos-cli
+a7bd7209	redb: no message	1	redb
+a2029db9	test bounded: a test fails	1	async-channel
+a7bd7209	test list: error: duplicate matcher binding	1	petgraph
+a7bd7209	test stable_graph: error: duplicate matcher binding	1	petgraph
+rustc too?	test test_crash_recovery: error: please run tests using the "testing" feature, which enables additional checks at runtime and causes more race conditions to jump out by inserti	1	sled
+rustc too?	test test_log: error: please run tests using the "testing" feature, which enables additional checks at runtime and causes more race conditions to jump out by inserti	1	sled
+rustc too?	test test_quiescent: error: please run tests using the "testing" feature, which enables additional checks at runtime and causes more race conditions to jump out by inserti	1	sled
+rustc too?	test test_space_leaks: error: please run tests using the "testing" feature, which enables additional checks at runtime and causes more race conditions to jump out by inserti	1	sled
+rustc too?	test test_tree: error: please run tests using the "testing" feature, which enables additional checks at runtime and causes more race conditions to jump out by inserti	1	sled
+a7bd7209	test tests: a test fails	1	fd-find
+
+program	version	verdict	library and programs	crates with errors
+aes-gcm	0.11.1	ok	builds	
+argh	0.1.19	ok	builds	
+argon2	0.6.0	ok	builds	
+arrow-array	60.2.0	fails	-	lib half
+askama	0.16.1	fails	builds	lib half
+async-channel	2.5.0	fails	builds	test bounded
+async-std	1.13.2	fails	-	lib rustix
+bat	0.27.0	fails	-	lib arc_swap, lib heapless, lib sha2
+bevy_app	0.20.1	fails	-	lib unsynn
+bevy_ecs	0.20.1	fails	-	lib unsynn
+bevy_math	0.20.1	fails	-	lib unsynn
+bevy_reflect	0.20.1	fails	-	lib heapless, lib unsynn
+bevy_tasks	0.20.1	ok	builds	
+bincode	3.0.0	out	-	
+blake3	1.8.9	fails	builds	lib half
+boa_engine	0.22.0	fails	-	lib aligned_vec, lib boa_ast, lib float16, lib futures_concurrency, lib half, lib zerovec
+borsh	1.9.0	ok	builds	
+bottom	0.16.0	fails	-	lib bottom
+broot	1.63.0	fails	-	lib arc_swap, lib half, lib harfrust, lib heapless, lib skrifa, lib time, proc-macro snafu_derive
+bson	3.1.0	fails	-	lib rmp_serde, lib serde_bytes
+cargo-expand	1.0.130	ok	builds	
+cargo-nextest	0.9.154	fails	builds	lib dialoguer, lib locked_tripwire, lib rustls, lib streampager, lib tar, lib usdt_impl, lib zerovec
+chacha20poly1305	0.11.0	ok	builds	
+choose	1.3.7	fails	builds	bin choose, echo 'a:b:c' | choose -f 
+chumsky	0.14.2	fails	-	lib ariadne, lib chumsky, lib half, lib hashbrown, lib nix
+ciborium	0.2.2	fails	-	lib half, lib serde_bytes
+clap	4.6.10	ok	builds	
+comrak	1.4.0	fails	-	lib codspeed_divan_compat_walltime, lib fearless_simd
+cranelift-codegen	0.139.1	fails	-	lib cranelift_codegen, lib half
+cranelift-jit	0.139.1	fails	-	lib cranelift_codegen
+crossbeam-channel	0.5.17	ok	builds	
+crossterm	0.29.0	fails	-	lib rustix
+csv	1.4.0	ok	builds	
+datafusion-common	56.0.0	fails	-	lib half
+diesel	2.4.1	fails	-	lib diesel
+diskonaut	0.11.0	fails	-	lib hashbrown, lib nix
+du-dust	1.2.8	ok	builds	
+ed25519-dalek	3.0.0	fails	-	lib half, lib heapless, lib sha2, lib sha3
+egui	0.38.1	fails	-	lib fearless_simd, lib skrifa
+embassy-futures	0.1.2	ok	builds	
+embassy-sync	0.9.0	fails	-	lib heapless
+embassy-time	0.5.2	ok	builds	
+epaint	0.38.1	fails	-	lib fearless_simd, lib half, lib skrifa
+eza	0.23.5	fails	builds	lib half, lib libz_sys, lib palette
+faer	0.24.4	fails	-	lib aligned_vec, lib diol, lib equator, lib libz_sys, lib nalgebra, lib npyz, lib reborrow, lib spindle, lib tar
+fd-find	10.5.2	fails	-	`fd-find` (bin "fd" test), `fd-find` (bin "fd"), test tests
+fjall	3.1.13	fails	-	lib lsm_tree
+flume	0.12.0	fails	builds	lib half, lib rustix
+fontdue	0.9.5	ok	builds	
+futures-concurrency	7.7.1	fails	-	lib futures_concurrency, lib half, lib rustix
+git-cliff	2.14.2	fails	-	lib compression_core, lib libz_sys, lib rustls, lib sha2, lib virtue
+git-delta	0.25.0	fails	-	lib figment, lib libz_sys, lib palette, lib rustix, lib sha2, lib zerovec
+gitui	0.28.1	fails	builds	lib arc_swap, lib gix_error, lib heapless, lib libz_sys
+glam	0.34.4	fails	builds	lib half, lib rancor
+glommio	0.9.0	fails	-	lib glommio
+gluesql-core	0.21.0	ok	builds	
+gluon	0.18.4	fails	-	lib ena, lib half, lib hashbrown, lib pretty, lib virtue
+grex	1.4.6	fails	-	`ndarray` (lib), lib half
+handlebars	6.4.4	fails	-	lib half, lib num_modular
+hecs	0.11.4	fails	builds	lib half
+heed	0.23.1	ok	builds	
+hexyl	0.17.0	fails	-	lib const_format
+hyperfine	2.0.0	ok	builds	
+image	0.25.10	fails	-	lib aligned_vec, lib half
+indicatif	0.18.6	ok	builds	
+jaq	3.2.0	fails	-	lib codesnake, lib half, lib jaq_core
+jql	9.0.6	fails	builds	`jql` (bin "jql" test)
+just	1.60.0	fails	-	lib sha2, proc-macro snafu_derive
+k256	0.14.0	fails	-	lib crypto_bigint, lib half, lib sha2
+kanal	0.1.1	ok	builds	
+koto	0.16.1	fails	-	lib half, lib koto_runtime
+lalrpop	0.23.2	fails	-	lib ena
+linfa	0.9.0	fails	-	`ndarray` (lib), lib nalgebra
+logos	0.16.2	fails	builds	lib ariadne, lib chumsky
+lyon	1.0.19	fails	-	lib lyon_tessellation
+macroquad	0.4.16	ok	builds	
+mdbook	0.5.4	fails	-	lib axum_core, lib html5ever, lib matchit, lib num_modular, lib sha2
+minicbor	2.3.1	ok	builds	
+minijinja	3.1.0	ok	builds	
+miniserve	0.35.0	fails	-	lib actix_http, lib actix_server, lib comrak, lib grass_compiler, lib html5ever, lib sha2, lib tar
+mlua	0.12.3	fails	builds	lib half, lib hyper_util, lib rustls
+monoio	0.2.4	fails	-	lib nix
+naga	31.0.1	fails	-	lib half
+nalgebra	0.35.0	fails	-	lib half, lib nalgebra
+ndarray	0.17.2	fails	-	`ndarray` (lib test), `ndarray` (lib)
+nom	8.0.0	ok	builds	
+nu-parser	0.118.0	fails	-	lib procfs_core, lib zerovec
+num-bigint	0.5.1	ok	builds	
+onefetch	3.5.0	fails	-	lib arc_swap, lib half, lib sha2, lib tar
+orion	0.18.2	fails	builds	lib half
+oxc_parser	0.164.0	fails	-	lib zerovec
+parquet	60.2.0	fails	-	lib half, lib md5, lib rustls
+parry3d	0.31.1	fails	-	lib aligned_vec, lib config, lib ena, lib half, lib heapless, lib rustix, lib xcursor
+persy	1.8.1	fails	-	lib persy
+pest	2.9.7	fails	builds	lib half, lib zerovec
+pest_derive	2.9.7	fails	builds	proc-macro pest_derive
+petgraph	0.8.3	fails	builds	test list, test stable_graph
+plotters	0.3.7	fails	builds	lib half
+polars-arrow	0.55.2	fails	-	lib half
+polars-utils	0.55.2	fails	-	lib half
+postcard	1.2.0	fails	-	lib half, lib heapless
+procs	0.14.12	fails	-	lib mockall, lib procfs_core, lib tar
+prost	0.14.6	fails	builds	lib half
+pulldown-cmark	0.13.6	ok	builds	
+quick-xml	0.43.0	fails	builds	lib half
+rand_distr	0.6.0	ok	builds	
+rapier3d	0.36.1	fails	-	lib ena, lib heapless, lib nalgebra
+ratatui	0.30.2	fails	builds	lib half
+rayon	1.12.0	ok	builds	
+redb	5.0.1	fails	-	redb
+regex	1.13.2	ok	builds	
+resvg	0.51.0	fails	-	lib fearless_simd, lib skrifa
+rhai	1.27.0	fails	-	lib rhai
+ring	0.17.14	ok	builds	
+ripgrep	16.0.0	ok	builds	
+rkyv	0.8.18	fails	-	lib divan, lib rancor
+rmp-serde	1.3.1	fails	builds	lib serde_bytes
+ron	0.12.3	fails	builds	lib serde_bytes
+rsa	0.10.0	fails	-	lib crypto_bigint, lib sha1, lib sha2
+rune	0.14.2	fails	-	lib rune_core
+rusqlite	0.44.0	ok	builds	
+rust_decimal	1.43.0	fails	builds	lib half, lib md5, lib rancor, lib sha2
+rustls	0.23.49	fails	-	lib asn1_rs, lib rustls, lib yasna
+rustpython-parser	0.4.0	ok	builds	
+sd	1.0.0	ok	builds	
+sea-query	1.0.2	fails	-	lib sea_query
+serde_with	3.25.0	fails	builds	lib outref, lib referencing
+serde_yaml_ng	0.10.0	ok	builds	
+sha2	0.11.3	fails	-	lib sha2
+skim	5.9.0	fails	-	lib half, lib interprocess, lib outref, lib palette
+sled	0.34.7	fails	builds	lib sled, test test_crash_recovery, test test_log, test test_quiescent, test test_space_leaks, test test_tree
+smol	2.0.2	fails	-	lib cookie, lib cssparser, lib html5ever, lib rustix
+specs	0.20.0	fails	-	lib nalgebra, lib specs
+sqlparser	0.64.0	ok	builds	
+sqlx-core	0.9.1	fails	-	lib sqlx_core
+starlark	0.14.3	fails	-	lib debugserver_types, lib heapless
+starship	1.28.1	fails	-	lib arc_swap, lib const_format, lib mockall, lib serde_saphyr, lib sha1, lib sha2, lib zruntime, proc-macro zbus_macros
+statrs	0.19.1	fails	-	lib half, lib wide
+surrealkv	1.4.0	fails	-	lib arc_swap, lib divan, lib half, lib sha2
+swc_ecma_parser	48.1.1	fails	-	lib half, lib zerovec
+syn	3.0.10	fails	builds	lib rustls, lib syn_test_suite, lib tar
+tantivy	0.27.0	fails	-	lib arc_swap, lib half, lib tantivy_fst
+taplo-cli	0.10.0	fails	-	lib arc_swap, lib figment, lib hyper, lib jsonschema
+tealdeer	1.9.1	fails	-	lib rustls
+tera	2.4.0	fails	builds	lib half
+tiny-skia	0.12.0	ok	builds	
+tokei	15.0.0	fails	-	lib libz_sys
+tokio-stream	0.1.19	ok	builds	
+tokio-util	0.7.20	ok	builds	
+toml	1.2.3+spec-1.1.0	fails	builds	lib serde_untagged, lib toml_test_harness
+toml_edit	0.25.22+spec-1.1.0	fails	builds	lib serde_untagged, lib toml_test_harness
+tracing-subscriber	0.3.24	ok	builds	
+tree-sitter	0.27.3	ok	builds	
+typos-cli	1.53.0	fails	-	lib divan, proc-macro typed_builder_macro
+wasm-encoder	0.264.0	ok	builds	
+wasmi	2.0.6	fails	-	lib half, lib wast
+wasmparser	0.264.0	fails	builds	lib half
+wat	1.264.0	fails	-	lib wast
+watchexec-cli	2.9.1	fails	-	lib jaq_core, lib process_wrap, lib zerovec, lib zruntime, proc-macro zbus_macros
+wgpu	31.0.1	fails	-	lib half, lib wgpu_types
+winnow	1.0.5	fails	builds	lib half
+x25519-dalek	3.0.0	fails	builds	lib half, lib heapless
+xsv	0.13.0	ok	builds	
+zoxide	0.11.0	ok	builds	

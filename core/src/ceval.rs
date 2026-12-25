@@ -97,7 +97,11 @@ impl Drop for Asked<'_> { fn drop(&mut self) { if std::thread::panicking() && se
 /// The values, or IR, of all constants of the crate. Serial.
 pub fn all(g: &G) {
     let _held = hold(g);
-    for c in g.base.consts as usize..g.consts.len() { if g.consts[c].np != 0 { build(g, c); } else if g.consts[c].self_ty == NONE { eval(g, c); } else { quiet(g, c); } }
+    for c in g.base.consts as usize..g.consts.len() {
+        // A `const {}` that was read in vain: what it is in has been read again.
+        if g.consts[c].state == 1 { continue; }
+        if g.consts[c].np != 0 { build(g, c); } else if g.consts[c].self_ty == NONE { eval(g, c); } else { quiet(g, c); }
+    }
     settle(g);
 }
 /// Reads an initialiser, a second time if a local changed while an operand still referred to it, see `Fx::func`.
@@ -1056,7 +1060,7 @@ impl Vm<'_> {
         while o < size { let st = if size - o >= pw && (l.align() as usize >= pw && !self.broken(src, o, pw) || self.relocated(src, o)) { pw } else { 1 }; words.push((o, st, self.get(src, o, st, false))); o += st; }
         for _ in 0..n { for &(o, st, v) in &words { self.put(d, o, st, v); } d.v += size as i64; }
     }
-    fn step(&mut self) { self.steps += 1; if self.steps > LIMIT.load(Relaxed) { self.long(); } }
+    fn step(&mut self) { self.steps += 1; if self.steps >= LIMIT.load(Relaxed) { self.long(); } }
     /// Only a lint: what allows it, or has it warn, may take its time.
     #[cold]
     fn long(&mut self) { if self.g.writes("long_running_const_eval") { self.steps = 0; } else { self.bad("constant evaluation is taking a long time"); } }
@@ -1417,7 +1421,13 @@ impl Vm<'_> {
         let heap = self.mem.get(i).map_or(0, |m| m.heap);
         if heap == 1 { self.bad("encountered `const_allocate` pointer in the final value that was not made global"); }
         let cst = cst || heap == 2;
-        if i >= self.mem.len() || heap == 3 || heap == 0 && i != 0 && self.gone[i] { let raw = heap == 3 || (self.tk..self.tk + 2).any(|q| self.g.tok(q) == k::COLON && (self.g.tok(q + 1) == k::STAR || self.g.tok(q + 1) & 63 == k::IDENT)); fail(if raw { self.tk } else { self.tok() }, "encountered a dangling reference in a constant"); }
+        if i >= self.mem.len() || heap == 3 || heap == 0 && i != 0 && self.gone[i] {
+            // `&x` as the value of a block: rustc's borrow checker names that reference, not of a raw pointer.
+            let (g, q) = (self.g, self.tok());
+            let raw = (self.tk..self.tk + 2).any(|q| g.tok(q) == k::COLON && g.tok(q + 1) == k::STAR);
+            let own = !raw && g.tok(q) == k::AND && g.tok(q + 2) == k::RC && g.tok(q - 1) != k::COLON;
+            fail(if own { q } else { self.tk }, "encountered a dangling reference in a constant");
+        }
         if self.mem[i].id != 0 { return self.mem[i].id; }
         if !self.mem[i].pieces.is_empty() { fail(self.tk, "encountered partial pointer in final value"); }
         let rel = std::mem::take(&mut self.mem[i].relocs);

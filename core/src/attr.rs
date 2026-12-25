@@ -480,7 +480,7 @@ pub fn stays(g: &G, end: u32, p: u32) -> bool {
     let end = end + (g.tok(end) & 63 == k::RP && g.tok(end + 1) & 63 == k::RB) as u32;
     let (mut q, on) = (end + 1, g.tok(end) & 63 == k::RB && g.tok(p - 1) & 63 != k::BANG);
     while on && g.tok(q) == k::HASH && g.tok(q + 1) & 63 == k::LB {
-        if g.tok(q + 2) == tok(k::IDENT, s::CFG) && g.tok(q + 3) & 63 == k::LP && !g.cfg(&mut (q + 4)) { return false; }
+        if g.tok(q + 2) == tok(k::IDENT, s::CFG) && g.tok(q + 3) & 63 == k::LP && !g.cfg_ahead(&mut (q + 4)) { return false; }
         q += 2 + (g.tok(q + 1) >> 6);
     }
     true
@@ -596,6 +596,8 @@ pub fn lints(g: &G, p: u32, end: u32) {
         }
         while g.tok(q + 1) == k::PATH && g.tok(q + 2) & 63 == k::IDENT { q += 2; }
         q += 1;
+        // Read before any `cfg`.
+        if g.tok(q) & 63 == k::LP && g.tok(q + 1) & 63 == k::IDENT { fail(p, format!("malformed `{}` attribute input", g.name(g.tok(p) >> 6))); }
         if q < e && g.tok(q) != k::COMMA { return refuse(g, end, q, "expected `,`"); }
         q += 1;
     }
@@ -744,6 +746,13 @@ pub fn each(g: &G, mut p: u32, end: u32, f: &mut dyn FnMut(u32, u32)) {
         if g.tok(p) == tok(k::IDENT, s::CFG_ATTR) { each_cfg_attr(g, p, |a, e| one(g, a, e, f)); } else if g.tok(p) & 63 == k::IDENT { f(p, end); }
     }
     while p < end && g.tok(p) == k::HASH { let e = p + 1 + (g.tok(p + 1) >> 6); one(g, p + 2, e, f); p = e + 1; }
+}
+/// Does a macro give the name for the linker in the attributes at `p..end`? Only who can call it may read the item.
+#[cold]
+pub fn named_by_macro(g: &G, p: u32, end: u32) -> bool {
+    let mut by = false;
+    each(g, p, end, &mut |p, end| by |= matches!(g.name(g.tok(p) >> 6), "export_name" | "link_name") && called(g, p, end).is_some());
+    by
 }
 /// The name for the linker that the attributes at `p..end` of an item give, if they do: `NONE` for its own name, or the symbol of a literal.
 /// `ext`: does the item stand for one from outside? `of`: what the macro called at a position gives.
@@ -942,6 +951,7 @@ impl G {
     fn linked(&self, name: u32, lit: u32) -> &str {
         if lit == NONE { return self.name(name); }
         if lit == HANDLER { return "panic_impl"; }
+        debug_assert!(lit != ALLOCATOR, "the allocator has no name for the linker");
         let b = str_bytes(self.lit(lit), 0);
         // `\x01` says that nothing may be put in front, as `_` on macOS.
         Box::leak(String::from_utf8_lossy(b.strip_prefix(b"\x01_").unwrap_or(&b)).into_owned().into_boxed_str())
@@ -957,13 +967,13 @@ impl G {
         self.exports.lock().unwrap().iter().filter(|x| x.0 & OWN == 0 && self.fns[x.0 as usize].body != 0 && !rt(x.0)).map(|x| x.0).collect()
     }
     /// Fns and statics of other crates with a name for the linker.
-    pub fn far_exports(&self) -> Vec<u32> { self.exports.lock().unwrap().iter().map(|x| x.0).filter(|f| if f & OWN != 0 { f & !OWN < self.base.consts && self.consts[(f & !OWN) as usize].import == 0 } else { *f < self.base.fns && self.fns[*f as usize].body != 0 && !self.in_core(self.fns[*f as usize].module) }).collect() }
+    pub fn far_exports(&self) -> Vec<u32> { self.exports.lock().unwrap().iter().filter(|x| x.1 != ALLOCATOR).map(|x| x.0).filter(|f| if f & OWN != 0 { f & !OWN < self.base.consts && self.consts[(f & !OWN) as usize].import == 0 } else { *f < self.base.fns && self.fns[*f as usize].body != 0 && !self.in_core(self.fns[*f as usize].module) }).collect() }
     /// The name of exported fn `f`.
     pub fn export_name(&self, f: u32) -> &str { let l = self.exports.lock().unwrap(); let n = l.iter().find(|x| x.0 == f).unwrap().1; self.linked(self.fns[f as usize].name, n) }
     /// The fn called `n` for the linker.
     pub fn symbol_fn(&self, n: &str) -> Option<u32> { self.exports.lock().unwrap().iter().find(|x| x.0 & OWN == 0 && self.fns[x.0 as usize].body != 0 && self.linked(self.fns[x.0 as usize].name, x.1) == n).map(|x| x.0) }
     /// What the linker calls something in `G::exports`.
-    pub fn exported_name(&self, f: u32) -> &str { let l = self.exports.lock().unwrap(); let n = l.iter().find(|x| x.0 == f).unwrap().1; self.linked(if f & OWN != 0 { self.consts[(f & !OWN) as usize].name } else { self.fns[f as usize].name }, n) }
+    pub fn exported_name(&self, f: u32) -> &str { let l = self.exports.lock().unwrap(); let n = l.iter().find(|x| x.0 == f && x.1 != ALLOCATOR).unwrap().1; self.linked(if f & OWN != 0 { self.consts[(f & !OWN) as usize].name } else { self.fns[f as usize].name }, n) }
     /// For the image of the real std: how many fns and constants there are, then the fns that are only declared but among `names`, each with its `import`. Nothing if one is a static that is not connected.
     /// And of `exports` all with one of these names.
     fn declared(&self, exports: &[(u32, u32)], names: &std::collections::HashMap<&str, u32, Bh>, lits: &std::collections::HashMap<u32, u32, Bh>) -> [Vec<(u32, u32)>; 2] {
@@ -1201,7 +1211,9 @@ impl G {
 /// `unit` says that there is none; of the block of a fn with a return type then that type.
 #[cold]
 pub fn expr_start(g: &G, p: u32, unit: bool) -> u32 {
-    if g.tok(p - 1) & 63 == k::RC && (!unit || !matches!(g.tok(p - 2) & 63, k::SEMI | k::LC | k::RC) && !cut_off(g, start_of(g, p))) {
+    // An `if` or a loop at the end is a value, an item is none.
+    let empty = |q: u32| matches!(g.tok(q) & 63, k::SEMI | k::LC) || g.tok(q) & 63 == k::RC && (g.tok(start_of(g, p)) & 63 != k::LC || !matches!(g.tok(start_of(g, q + 1)), t if t & 63 == k::LIFE || [s::IF, s::WHILE, s::FOR].iter().any(|w| t == kw(*w))));
+    if g.tok(p - 1) & 63 == k::RC && (!unit || !empty(p - 2) && !cut_off(g, start_of(g, p))) {
         // The bracket that it belongs to.
         let (mut q, mut depth) = (p, 0);
         loop { q -= 1; match g.tok(q) & 63 { k::RC | k::RP | k::RB | k::NTC => depth += 1, k::EOF | k::GAP => return p - 1, t if t == k::LC || crate::mac::opens(g.tok(q)) => depth -= 1, _ => {} } if depth == 0 { break; } }
@@ -1225,7 +1237,7 @@ pub fn expr_start(g: &G, p: u32, unit: bool) -> u32 {
 fn cut_off(g: &G, mut q: u32) -> bool {
     while g.tok(q) == k::HASH && g.tok(q + 1) & 63 == k::LB {
         let mut a = q + 3;
-        if g.tok(q + 2) >> 6 == s::CFG && g.tok(a) & 63 == k::LP { a += 1; if !g.cfg(&mut a) { return true; } }
+        if g.tok(q + 2) >> 6 == s::CFG && g.tok(a) & 63 == k::LP { a += 1; if !g.cfg_ahead(&mut a) { return true; } }
         q += 2 + (g.tok(q + 1) >> 6);
     }
     false

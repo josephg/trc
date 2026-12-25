@@ -13,7 +13,7 @@ pub struct Img(pub *mut u8);
 unsafe impl Sync for Img {}
 
 /// Kinds of libraries.
-pub const LIB: u64 = 0; pub const FRAMEWORK: u64 = 1; pub const STATIC: u64 = 2;
+pub const LIB: u64 = 0; pub const FRAMEWORK: u64 = 1; pub const STATIC: u64 = 2; /** A static one, by its file. */ pub const ARCHIVE: u64 = 3;
 pub fn kind(s: &str) -> Option<u64> { match s { "dylib" => Some(LIB), "framework" => Some(FRAMEWORK), "static" => Some(STATIC), _ => None } }
 /// What the attributes and the command line of this crate say, in the order of the source, each once.
 pub fn own_libs(g: &G) -> Vec<(String, u64)> {
@@ -36,6 +36,7 @@ pub fn natives(g: &G, soname: &dyn Fn(&[u8]) -> Option<String>) -> (Vec<String>,
     let own = |file: &str| dirs.iter().map(|d| &d[..]).chain(system.iter().copied()).map(|d| format!("{d}/{file}")).find(|p| std::path::Path::new(p).is_file());
     let find = |file: &str| own(file).or_else(|| if system.is_empty() { None } else { of_gcc(file) });
     for (n, k) in l {
+        if k == ARCHIVE { if std::path::Path::new(&n).is_file() { stat.push(n); continue; } fail(0, format!("cannot find the library `{n}`")); }
         if g.target.os == "freebsd" && k == LIB { if let Some(x) = crate::elf::BSD.iter().find(|x| x.0 == n) { out.push(x.1.into()); continue; } }
         if k != FRAMEWORK && matches!(&n[..], "c" | "m" | "pthread" | "dl" | "rt" | "util" | "System") { continue; }
         // What gets a panic up the stack. For linkers there is only a script somewhere, the loader knows it by this name.

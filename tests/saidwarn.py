@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """tests/saidwarn.py DERUST: are the warnings for tests/said_warnings/NAME.rs those in NAME.txt, and is nothing else said?
 
---update writes what is said now; compare that with what rustc says."""
+A first line `// options: ..` of a source gives more options. --update writes what is said now; compare that with what rustc says."""
 import pathlib
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -10,9 +11,14 @@ import tempfile
 HERE = pathlib.Path(__file__).resolve().parent / "said_warnings"
 
 
+def options(name):
+    first = (HERE / f"{name}.rs").read_text().split("\n", 1)[0]
+    return shlex.split(first.removeprefix("// options:")) if first.startswith("// options:") else []
+
+
 def said(compiler, name):
     with tempfile.TemporaryDirectory() as folder:
-        command = [compiler, "--edition", "2021", "--crate-type", "lib", "--warnings", f"{name}.rs", "-o", f"{folder}/lib"]
+        command = [compiler, "--edition", "2021", "--crate-type", "lib", "--warnings", *options(name), f"{name}.rs", "-o", f"{folder}/lib"]
         done = subprocess.run(command, cwd=HERE, capture_output=True, text=True, timeout=60)
     text = "".join(x for x in done.stderr.splitlines(True) if not x.startswith("derust: "))
     return text + f"exit {done.returncode}\n"

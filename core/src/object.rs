@@ -578,6 +578,17 @@ impl Fx<'_> {
         g.supers(&mut l);
         l.iter().any(|b| b.tr & BIND == 0 && { let t = g.traits[b.tr as usize]; (t.f0..t.f0 + t.nf).any(|f| { let y = &g.fns[f as usize]; y.name == name && y.has_self && g.by(y) == rm && !g.odd_self(y) }) })
     }
+    /// Is `tr` the trait of `dyn` type `x` or one above it? What is known of the type by other bounds or impls has no precedence.
+    #[cold]
+    pub(super) fn of_its_trait(&mut self, tr: u32, x: Ty) -> bool {
+        let g = self.g;
+        let Lt::Dyn(d, _, _) = self.lk(x) else { unreachable!() };
+        let own = g.shape(d).0;
+        if own == NONE || own == tr { return own == tr; }
+        let mut l = vec![Bound { tr: own, args: self.identity(own) }];
+        g.supers(&mut l);
+        l.iter().any(|b| b.tr == tr)
+    }
     /// From here on it is known what holds for `dyn` type `t`.
     #[cold]
     #[inline(never)]

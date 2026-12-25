@@ -702,7 +702,7 @@ impl G {
         for x in l { self.opaques_in(x, depth + 1, yes, out); }
     }
     /// The closures in `t`, each with the arguments of the fn that it is in.
-    fn closures_in(&self, t: Ty, out: &mut Vec<(u32, Ty)>) {
+    pub fn closures_in(&self, t: Ty, out: &mut Vec<(u32, Ty)>) {
         if t == NONE || !self.hasc(t) { return; }
         let l: Vec<Ty> = match self.tys[(t & BASE) as usize] {
             Tk::Closure(c, a) => { out.push((c, a)); return; }
