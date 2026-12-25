@@ -1346,7 +1346,10 @@ impl Fx<'_> {
     /// Stores capture `k` of a closure being built at `ds`, and returns its type.
     fn capture(&mut self, clo: Ty, ds: Dst, k: u32, it: &Item, nodes: &[Node], chain: &[(u32, Ty)]) -> (Ty, Ty) {
         let x = self.vars[it.var as usize];
+        // For the lints this is no use of its own: the body has them all.
+        let facts = self.lnt.take();
         let e = if self.fast == 0 { self.slow_var(it.var) } else { x };
+        self.lnt = facts;
         let shift = |v: V, o: u32| match v { L(p, q) | M(p, q) => L(p, q + o), v => v };
         let mut path = vec![it.at.node];
         loop { let par = nodes[*path.last().unwrap() as usize].par; if par == NONE { break; } path.push(par); }

@@ -70,6 +70,8 @@ impl Lines {
     pub fn far(&mut self, b: &Ir, i: u32, at: u32) { let k = b.notes.lines.partition_point(|l| l.i <= i); if k != 0 { self.row(&b.notes.lines[k - 1], at); } }
     /// Appends those of another, whose code begins at `at` now.
     pub fn absorb(&mut self, o: &Lines, at: u32) {
+        // What would have held behind its last fn is not of the first one of the other.
+        self.end(at);
         let n = self.into.len() as u32;
         let to = |x: u32| if x == 0 { 0 } else { x + n };
         self.rows.extend(o.rows.iter().map(|l| Line { i: l.i + at, into: to(l.into), ..*l }));
@@ -164,6 +166,7 @@ impl Ready {
             let first = next;
             while all.rows.get(next).is_some_and(|x| x.i < *end) { next += 1; }
             let code = Code { rows: &all.rows[first..next], into: &all.into, by: start.wrapping_neg() };
+            debug_assert!(code.rows.is_sorted_by(|a, b| a.i < b.i), "two lines for the same place in the code: one is of the fn before");
             w.inside(end - start, &code);
             // One whose first instruction has no row has none.
             if code.rows.first().is_some_and(|r| code.at(r) == 0) {

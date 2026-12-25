@@ -1110,11 +1110,11 @@ impl G {
             if g.real(x.module) != x.module { if g.lint.wants(crate::lint::l::unnameable_test_items) { crate::fx::denied::found(g, p, crate::lint::l::unnameable_test_items, "cannot test inner items"); } continue; }
             if l.iter().any(|t| t.f == f) { continue; }
             let path = g.module_path(x.module);
-            let name = path.split_once("::").map_or(String::new(), |x| format!("{}::", x.1)) + g.name(x.name);
+            let name = path.split_once("::").map_or(String::new(), |x| format!("{}::", x.1)) + &g.raw(x.name);
             let mut n = q - 1; while g.tok(n - 1) != kw(s::FN) { n -= 1; }
             let n = g.srcpos(n);
             let (line, col) = g.place(n);
-            l.push(TestFn { f, at: p, name, flags: what, why: vec![], expected: vec![], file: g.shown_path(g.cut(n).map_or(&g.path, |c| &c.file.path), n).to_string(), line, col, end: col + g.name(x.name).chars().count() });
+            l.push(TestFn { f, at: p, name, flags: what, why: vec![], expected: vec![], file: g.shown_path(g.cut(n).map_or(&g.path, |c| &c.file.path), n).to_string(), line, col, end: col + g.raw(x.name).chars().count() });
         }
         for &(p, what) in at.iter().filter(|x| x.1 & 3 != 0) {
             let Some(q) = fn_behind(g, p) else { continue }; let Some(t) = l.iter_mut().find(|t| g.fns[t.f as usize].sig == q) else { continue };
@@ -1237,7 +1237,7 @@ pub fn name_at(g: &G, a: &crate::glob::Adt) -> u32 {
 /// Where variant `i` of `a` is, counted without those that are cut out.
 #[cold]
 pub fn variant_at(g: &G, a: &crate::glob::Adt, i: u32) -> u32 {
-    let (mut p, end, mut left) = (a.tok + 1, a.tok + 1 + (g.tok(a.tok) >> 6), i);
+    let (mut p, end, mut left) = (a.tok + 1, a.tok + (g.tok(a.tok) >> 6), i);
     while p < end {
         let (x, r) = crate::collect::variant_attrs(g, p);
         if r & OFF == 0 { if left == 0 { return x; } left -= 1; }
@@ -1250,7 +1250,7 @@ pub fn variant_at(g: &G, a: &crate::glob::Adt, i: u32) -> u32 {
 pub fn field_at(g: &G, a: &crate::glob::Adt, i: u32) -> (u32, u32) {
     /// Finds the field in the group at `q`, if it is there.
     fn within(g: &G, q: u32, left: &mut u32) -> Option<(u32, u32)> {
-        let (mut p, end) = (q + 1, q + 1 + (g.tok(q) >> 6));
+        let (mut p, end) = (q + 1, q + (g.tok(q) >> 6));
         while p < end {
             let (start, r) = crate::collect::attrs(g, p);
             if start >= end { break; }
@@ -1270,7 +1270,7 @@ pub fn field_at(g: &G, a: &crate::glob::Adt, i: u32) -> (u32, u32) {
     }
     let mut left = i;
     if a.kind != 3 { return within(g, a.tok, &mut left).unwrap_or((a.tok - 1, a.tok - 1)); }
-    let (mut p, end) = (a.tok + 1, a.tok + 1 + (g.tok(a.tok) >> 6));
+    let (mut p, end) = (a.tok + 1, a.tok + (g.tok(a.tok) >> 6));
     while p < end {
         let (x, r) = crate::collect::variant_attrs(g, p);
         if x >= end { break; }
