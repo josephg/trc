@@ -196,6 +196,9 @@ def all_steps(setup, changed):
     for mode in ("-g", "-d"):
         for name, options in [("", ""), ("-O", "-O")]:
             steps.append((f"latefuzz{mode}{name}", f"python3 tools/latefuzz.py {compiler} {mode} --flags={options} -j 4 -n 24 -s {seed}", {}))
+    for name, options in [("", ""), ("-O", "-O")]:
+        steps.append((f"armfuzz{name}", f"python3 tools/armfuzz.py {compiler} --flags={options} -j 4 -n 24 -s {seed}", {}))
+        steps.append((f"tempfuzz{name}", f"python3 tools/tempfuzz.py {compiler} --flags={options} -j 4 -n 24 -s {seed}", {}))
     return steps
 
 

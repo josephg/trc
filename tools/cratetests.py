@@ -164,6 +164,8 @@ def without_dependency(text, name):
 class Project:
     """A crate, built by cargo in a directory of its own with one of the compilers."""
 
+    examples_in_documentation = True
+
     def __init__(self, crate, directory, compiler, args):
         self.crate, self.directory, self.compiler = crate, directory, compiler
         self.options = [*(["--release"] if args.O else []), *(["--target", args.target] if args.target else [])]
@@ -360,7 +362,7 @@ class Comparison:
         self.wanted = {}
         for target, program in self.programs.items():
             self.wanted[target] = passed(theirs.tests(program)[0])
-        if not theirs.wasm and any(target.split()[0] in ("lib", "rlib") for target in self.programs):
+        if theirs.examples_in_documentation and not theirs.wasm and any(target.split()[0] in ("lib", "rlib") for target in self.programs):
             self.wanted[DOC] = passed(theirs.documentation()[0])
         self.count = self.good = sum(map(len, self.wanted.values()))
         self.failures = []

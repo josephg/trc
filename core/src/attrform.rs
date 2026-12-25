@@ -346,7 +346,8 @@ pub fn doc(g: &G, p: u32, end: u32) {
     }
     if g.tok(p + 1) & 63 != k::LP { return; }
     let (mut q, e) = (p + 2, end - 1);
-    let top = g.tok(p - 1) & 63 == k::LB && g.tok(p - 2) == k::BANG;
+    // Not what a module says of itself.
+    let top = g.tok(p - 1) & 63 == k::LB && g.tok(p - 2) == k::BANG && crate::attr::on_top(g, p);
     let place = place(g, p, end);
     while q < e {
         let (n, to) = (word(g, q), next(g, q, e));

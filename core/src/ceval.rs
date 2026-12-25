@@ -97,7 +97,11 @@ impl Drop for Asked<'_> { fn drop(&mut self) { if std::thread::panicking() && se
 /// The values, or IR, of all constants of the crate. Serial.
 pub fn all(g: &G) {
     let _held = hold(g);
-    for c in g.base.consts as usize..g.consts.len() { if g.consts[c].np != 0 { build(g, c); } else if g.consts[c].self_ty == NONE { eval(g, c); } else { quiet(g, c); } }
+    for c in g.base.consts as usize..g.consts.len() {
+        // A `const {}` that was read in vain: what it is in has been read again.
+        if g.consts[c].state == 1 { continue; }
+        if g.consts[c].np != 0 { build(g, c); } else if g.consts[c].self_ty == NONE { eval(g, c); } else { quiet(g, c); }
+    }
     settle(g);
 }
 /// Reads an initialiser, a second time if a local changed while an operand still referred to it, see `Fx::func`.
