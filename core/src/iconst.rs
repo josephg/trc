@@ -129,25 +129,35 @@ impl Fx<'_> {
             _ => false,
         }
     }
-    /// Is there the name of a constant at `q`, as in `T::MAX`? That of a parameter is not known here.
-    fn const_named(&self, mut q: u32) -> bool {
-        // `(T::PAIR.1).0` is in the constant too.
-        while self.g.tok(q) & 63 == k::LP { q += 1; }
-        if self.g.tok(q) == k::LT { q = self.g.skip_angles(q) + 1; }
-        while matches!(self.g.tok(q), t if t & 63 == k::IDENT || t == kw(s::SELFTY)) && self.g.tok(q + 1) == k::PATH { q = if self.g.tok(q + 2) == k::LT { self.g.skip_angles(q + 2) + 1 } else { q + 2 }; }
-        self.g.tok(q) & 63 == k::IDENT && self.g.tok(q - 1) == k::PATH && !self.g.name(self.g.tok(q) >> 6).contains(char::is_lowercase) && self.g.tok(q + 1) & 63 != k::LP
-    }
-    /// Is that at `q` the call of a fn of `core` whose value rustc promotes, as in `size_of::<T>().hash(h)`? By its name: those of `q` may be gone.
-    pub(super) fn size_called(&self, mut q: u32) -> bool {
+    /// Is what is written at `q` a constant that has been read, or a part of one, as in `T::PAIR.0`, `(T::PAIR.1).0` and `T::LIST[1..]`?
+    fn in_const(&self, mut q: u32) -> bool {
         let g = self.g;
-        while g.tok(q) & 63 == k::IDENT && g.tok(q + 1) == k::PATH && g.tok(q + 2) & 63 == k::IDENT { q += 2; }
-        let after = if g.tok(q + 1) == k::PATH && g.tok(q + 2) == k::LT { g.skip_angles(q + 2) } else { q + 1 };
-        g.tok(q) & 63 == k::IDENT && g.tok(after) & 63 == k::LP && g.tok(after + 1) == k::RP && matches!(g.name(g.tok(q) >> 6), "size_of" | "align_of" | "min_value" | "max_value")
+        let mut open = 0;
+        while matches!(g.tok(q) & 63, k::LP | k::NTO) { (q, open) = (q + 1, open + 1); }
+        let Some(&(_, end)) = self.tl.consts.iter().rev().find(|c| c.0 == q) else { return false };
+        q = end;
+        loop {
+            q = match g.tok(q) & 63 {
+                k::RP | k::NTC if open > 0 => { open -= 1; q + 1 }
+                // A method makes something else.
+                k::DOT if matches!(g.tok(q + 2) & 63, k::LP | k::PATH) || g.tok(q + 1) == kw(s::AWAIT) => return false,
+                k::DOT => q + 2,
+                k::LB => q + (g.tok(q) >> 6) + 1,
+                k::LP => return false,
+                _ => return open == 0,
+            };
+        }
+    }
+    /// Does rustc promote the value of a call of `f`, which has no arguments?
+    #[cold]
+    pub(super) fn promotable_fn(&self, f: usize) -> bool {
+        let x = &self.g.fns[f];
+        self.g.in_core(x.module) && matches!(self.g.name(x.name), "size_of" | "align_of" | "min_value" | "max_value" | "null" | "null_mut") || x.sig != 0 && self.marked_promotable(f)
     }
     /// Is what the operand of `&` at `q` begins with there for ever, as in `&[][..]`, `&CONST[i]` and `&mut []`?
     pub(super) fn lasting(&mut self, q: u32, m: bool) -> bool {
         let t = self.g.tok(q);
-        if t & 63 == k::LB && self.g.tok(q + 1) & 63 == k::RB || !m && self.const_named(q) { return true; }
+        if t & 63 == k::LB && self.g.tok(q + 1) & 63 == k::RB || !m && self.in_const(q) { return true; }
         let p = self.p;
         self.unsure = false;
         // `[x; 0]` has nothing in it either, whatever `x` is.

@@ -110,7 +110,8 @@ impl Fx<'_> {
     pub(super) fn enum_ok(&mut self, e: E, d: Dst, gv: u32) -> E {
         let g = self.g;
         let (from, to) = (self.sh(self.ltl[gv as usize]), self.sh(self.ltl[gv as usize + 1]));
-        if self.cmode || self.kctx || self.dead || !self.conc(to) || mods(to) != 0 || self.adt_of(to).is_none_or(|a| g.adts[a as usize].kind != 3) { return e; }
+        if self.cmode { self.never_read(to); }
+        if !self.ub || self.cmode || self.kctx || self.dead || !self.conc(to) || mods(to) != 0 || self.adt_of(to).is_none_or(|a| g.adts[a as usize].kind != 3) { return e; }
         let lx = g.lx(to);
         let z = self.imm(0);
         if lx.un { if !self.conc(from) || !g.lx(from).un { self.chk(op::CHKIDX, z, z, pn::ENUM); } return e; }

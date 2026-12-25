@@ -20,7 +20,11 @@ use std::cell::{Cell, RefCell};
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap, HashSet, VecDeque};
 use std::fmt::{self, Debug, Display, Write as _};
-use std::rc::Rc;
+use std::error::Error;
+use std::ops::{Add, Deref, Index};
+use std::rc::{Rc, Weak};
+use std::sync::{mpsc, Arc, Mutex, RwLock};
+use std::thread;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 enum Kind { #[default] Small, Big(u8), Named { id: u16, on: bool } }
@@ -47,6 +51,76 @@ impl<T: Score + ?Sized> Score for Box<T> { fn score(&self) -> u64 { (**self).sco
 fn every<T, I: IntoIterator<Item = T>>(i: I, n: usize) -> impl Iterator<Item = T> { i.into_iter().enumerate().filter(move |(k, _)| k % n == 0).map(|(_, x)| x) }
 fn twice<T>(f: impl Fn(T) -> T) -> impl Fn(T) -> T { move |x| f(f(x)) }
 fn is<T>(t: T) -> T { t }
+#[derive(Debug)]
+enum Fault { Parse(std::num::ParseIntError), Text(std::string::FromUtf8Error), Empty, Other(String) }
+impl From<std::num::ParseIntError> for Fault { fn from(e: std::num::ParseIntError) -> Self { Fault::Parse(e) } }
+impl From<std::string::FromUtf8Error> for Fault { fn from(e: std::string::FromUtf8Error) -> Self { Fault::Text(e) } }
+impl From<&str> for Fault { fn from(e: &str) -> Self { Fault::Other(e.to_owned()) } }
+impl Error for Fault { fn source(&self) -> Option<&(dyn Error + 'static)> { match self { Fault::Parse(e) => Some(e), Fault::Text(e) => Some(e), _ => None } } }
+impl Display for Fault {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        match self { Self::Parse(e) => write!(f, "parse: {e}"), Self::Text(e) => write!(f, "text: {e}"), Self::Empty => f.pad("empty"), Self::Other(s) => f.write_str(s) }
+    }
+}
+fn number(s: &str) -> Result<i64, Fault> {
+    let (sign, rest) = match s.trim().as_bytes() { [] => return Err(Fault::Empty), [b'-', rest @ ..] => (-1, rest), rest => (1, rest) };
+    if rest.len() > 12 { Err("long")?; }
+    Ok(sign * String::from_utf8(rest.to_vec())?.parse::<i64>()?)
+}
+fn total<S: AsRef<str>>(l: &[S]) -> Result<i64, Box<dyn Error>> {
+    let mut sum = 0i64;
+    for s in l { sum = sum.checked_add(number(s.as_ref())?).ok_or("too much")?; }
+    if sum == 13 { return Err(Box::from(format!("{sum}"))); }
+    Ok(sum)
+}
+
+trait Source {
+    type Out: Clone;
+    fn pull(&mut self) -> Option<Self::Out>;
+    fn mapped<U: Clone, F: FnMut(Self::Out) -> U>(self, f: F) -> Mapped<Self, F> where Self: Sized { Mapped { inner: self, f } }
+    fn all(self) -> Pulled<Self> where Self: Sized { Pulled(self) }
+}
+struct Mapped<S, F> { inner: S, f: F }
+struct Pulled<S>(S);
+struct Copies<T> { t: T, n: usize }
+struct Steps<'a, T>(&'a [T]);
+impl<S: Source, U: Clone, F: FnMut(S::Out) -> U> Source for Mapped<S, F> { type Out = U; fn pull(&mut self) -> Option<U> { self.inner.pull().map(&mut self.f) } }
+impl<T: Clone> Source for Copies<T> { type Out = T; fn pull(&mut self) -> Option<T> { self.n = self.n.checked_sub(1)?; Some(self.t.clone()) } }
+impl<'a, T> Source for Steps<'a, T> { type Out = &'a T; fn pull(&mut self) -> Option<&'a T> { let (first, rest) = self.0.split_first()?; self.0 = rest; Some(first) } }
+impl<S: Source + ?Sized> Source for Box<S> { type Out = S::Out; fn pull(&mut self) -> Option<S::Out> { (**self).pull() } }
+impl<S: Source> Iterator for Pulled<S> { type Item = S::Out; fn next(&mut self) -> Option<S::Out> { self.0.pull() } }
+
+trait More: Iterator + Sized {
+    fn pairs(self) -> Vec<(Self::Item, Self::Item)> where Self::Item: Clone { let l: Vec<_> = self.collect(); l.windows(2).map(|w| (w[0].clone(), w[1].clone())).collect() }
+    fn tally<K: Ord, F: FnMut(&Self::Item) -> K>(self, mut key: F) -> BTreeMap<K, usize> { self.fold(BTreeMap::new(), |mut m, x| { *m.entry(key(&x)).or_default() += 1; m }) }
+}
+impl<I: Iterator> More for I {}
+fn best<I>(i: I) -> Option<I::Item> where I: IntoIterator, I::Item: Ord { i.into_iter().reduce(|a, b| if b > a { b } else { a }) }
+
+#[derive(Debug, Clone, PartialEq, Default)]
+struct Stack<T> { items: Vec<T> }
+impl<T> FromIterator<T> for Stack<T> { fn from_iter<I: IntoIterator<Item = T>>(i: I) -> Self { Stack { items: i.into_iter().collect() } } }
+impl<'a, T> IntoIterator for &'a Stack<T> { type Item = &'a T; type IntoIter = std::iter::Rev<std::slice::Iter<'a, T>>; fn into_iter(self) -> Self::IntoIter { self.items.iter().rev() } }
+impl<T> Deref for Stack<T> { type Target = [T]; fn deref(&self) -> &[T] { &self.items } }
+impl<T: Clone> Add for Stack<T> { type Output = Stack<T>; fn add(mut self, o: Self) -> Self { self.items.extend_from_slice(&o); self } }
+impl<T: Clone> Add<T> for &Stack<T> { type Output = Stack<T>; fn add(self, o: T) -> Stack<T> { let mut s = self.clone(); s.items.push(o); s } }
+
+struct Memo<K, V, F: Fn(&K) -> V> { seen: RefCell<BTreeMap<K, Rc<V>>>, f: F }
+impl<K: Ord + Clone, V, F: Fn(&K) -> V> Memo<K, V, F> {
+    fn new(f: F) -> Self { Memo { seen: Default::default(), f } }
+    fn get(&self, k: &K) -> Rc<V> {
+        if let Some(v) = self.seen.borrow().get(k) { return v.clone(); }
+        let v = Rc::new((self.f)(k));
+        self.seen.borrow_mut().insert(k.clone(), Rc::clone(&v));
+        v
+    }
+}
+struct Node<T> { value: T, up: RefCell<Weak<Node<T>>>, down: RefCell<Vec<Rc<Node<T>>>> }
+impl<T> Node<T> {
+    fn new(value: T) -> Rc<Self> { Rc::new(Node { value, up: RefCell::new(Weak::new()), down: RefCell::default() }) }
+    fn put(self: &Rc<Self>, value: T) -> Rc<Self> { let n = Node::new(value); *n.up.borrow_mut() = Rc::downgrade(self); self.down.borrow_mut().push(n.clone()); n }
+    fn depth(&self) -> usize { self.up.borrow().upgrade().map_or(0, |u| 1 + u.depth()) }
+}
 fn show<T: Debug>(n: usize, t: T) { println!("{n}: {t:?}"); }
 '''
 
@@ -145,10 +219,52 @@ class Program:
             return text
         if self.random.random() < 0.06 and depth > 0:
             return self.block(t, depth - 1)
+        if self.random.random() < 0.12 and depth > 0:
+            return self.usage(t, depth - 1)
         if isinstance(t, str):
             made = {'bool': self.bool, 'char': self.char, 'String': self.string, 'Kind': self.kind, 'Item': self.item}.get(t)
             return made(depth) if made else self.int(t, depth)
         return getattr(self, t[0].lower())(t, depth)
+
+    def sendable(self, *types):
+        """May values of these types, and all variables in scope, go to other threads?"""
+        return "'Rc'" not in repr([types, [t for _, t, _ in self.vars]])
+
+    def usage(self, t, depth):
+        """A piece as programs have them, around a value of any type."""
+        x = lambda: self.of(t, depth)
+        many = lambda: self.known(('Vec', t), depth)
+        change = lambda: self.closure(t, False, t, depth)
+        text = lambda: self.borrowed('String', depth)
+        T = name(t)
+        pieces = [
+            lambda: f'Copies {{ t: {self.known(t, depth)}, n: {self.random.randrange(1, 4)} }}.mapped({change()}).all().last().unwrap()',
+            lambda: f'{{ let l = {many()}; let r = Steps(&l).mapped(|x| x.clone()).all().{self.pick(["last", "min", "max", "next"])}(); r.unwrap_or_else(|| {x()}) }}',
+            lambda: f'{{ let s: Box<dyn Source<Out = {T}>> = if {self.bool(0)} {{ Box::new(Copies {{ t: {x()}, n: 2 }}) }} else {{ Box::new(Copies {{ t: {x()}, n: 1 }}.mapped(|x| x)) }}; let r = s.all().next(); r.unwrap() }}',
+            lambda: f'{{ let s: Stack<_> = {self.iter(t, depth)}.collect(); let s = &s + {x()}; let r = (&s).into_iter().next().cloned(); r.unwrap() }}',
+            lambda: f'{{ let s = {many()}.into_iter().collect::<Stack<_>>() + Stack {{ items: vec![{x()}] }}; s.iter().max().cloned().unwrap() }}',
+            lambda: f'{{ let r = Rc::new(RefCell::new({many()})); let q = Rc::clone(&r); let f = move |x| q.borrow_mut().push(x); f({x()}); f({x()}); drop(f); let r = Rc::try_unwrap(r).unwrap().into_inner(); r.into_iter().last().unwrap() }}',
+            lambda: f'(|| -> Result<{T}, Fault> {{ let n = number(&{text()})?; if n % 2 == 0 {{ return Err("even".into()); }} Ok({x()}) }})().unwrap_or_else(|e| if e.to_string().len() > 6 {{ {x()} }} else {{ {x()} }})',
+            lambda: f'match total(&[{self.string(depth)}, {self.string(depth)}]) {{ Ok(n) if n > 5 => {x()}, Ok(_) => {x()}, Err(e) if e.is::<Fault>() => {x()}, Err(_) => {x()} }}',
+            lambda: f'{{ let (tx, rx) = mpsc::channel(); for x in {many()} {{ tx.send(x).unwrap(); }} drop(tx); rx.into_iter().last().unwrap_or({x()}) }}',
+            lambda: f'{{ let m = Arc::new(Mutex::new({x()})); {{ let mut g = m.lock().unwrap(); *g = {x()}; }} let r = m.lock().unwrap().clone(); r }}',
+            lambda: f'match {many()}.as_slice() {{ [] => {x()}, [a] => a.clone(), [a, .., b] if a == b => {x()}, [_, rest @ ..] => rest[0].clone() }}',
+            lambda: f"'b: {{ let l = {many()}; let [.., x] = &l[..] else {{ break 'b {x()} }}; x.clone() }}",
+            lambda: f'{{ let m = Memo::new({self.typed("u16", True, t, depth)}); let a = m.get(&{self.of("u16", depth)}); let b = m.get(&7); if a <= b {{ (*a).clone() }} else {{ (*b).clone() }} }}',
+            lambda: f'{{ let l: Vec<Box<dyn Fn({T}) -> {T}>> = vec![Box::new({change()}), Box::new({change()})]; let r = l.iter().fold({x()}, |a, f| f(a)); r }}',
+            lambda: f'best({many()}).unwrap_or({x()})',
+            lambda: f"'l: loop {{ for x in {many()} {{ if x != {x()} {{ break 'l x; }} }} break {x()}; }}",
+            lambda: f'{{ let n = Node::new({x()}); let m = n.put({x()}).put({x()}); let r = if m.depth() == 2 {{ m.up.borrow().upgrade().unwrap().value.clone() }} else {{ n.value.clone() }}; r }}',
+            lambda: f'{{ let l = {self.iter(t, depth)}.pairs(); l.into_iter().map(|(a, b)| if a < b {{ b }} else {{ a }}).next().unwrap_or({x()}) }}',
+            lambda: f'{{ let mut l = {many()}; if let [a, b, ..] = l.as_mut_slice() {{ std::mem::swap(a, b); }} l.pop().unwrap_or({x()}) }}',
+        ]
+        if self.sendable(t):
+            pieces += [
+                lambda: f'thread::scope(|s| s.spawn(|| {self.known(t, depth)}).join().unwrap())',
+                lambda: f'{{ let (tx, rx) = mpsc::sync_channel(1); let l = {many()}; let h = thread::spawn(move || {{ let n = l.len(); for x in l {{ tx.send(x).unwrap(); }} n }}); let r = rx.iter().collect::<Vec<_>>(); assert_eq!(h.join().unwrap(), r.len()); r.into_iter().next().unwrap_or({x()}) }}',
+                lambda: f'{{ let m = Arc::new(RwLock::new({many()})); let h: Vec<_> = (0..3).map(|i| {{ let m = Arc::clone(&m); thread::spawn(move || m.read().unwrap().get(i).cloned()) }}).collect(); let r = h.into_iter().filter_map(|h| h.join().ok().flatten()).min(); r.unwrap_or({x()}) }}',
+            ]
+        return self.pick(pieces)()
 
     def block(self, t, depth):
         kind = self.random.randrange(4)
@@ -266,6 +382,13 @@ class Program:
         return self.pick([
             lambda: f'format!("{spec}", {self.of(t, d)})',
             lambda: f'format!("{number}", {self.receiver(self.pick(INTS), d)})',
+            lambda: f'format!("{{:>w$.p$}}|{{n:0>w$}}", {self.string(d)}, w = {self.of("usize", d)} % 12, p = {self.random.randrange(5)}, n = {self.receiver(self.pick(INTS), d)})',
+            lambda: f'format!("{self.pick(["{:.3}", "{:10.2}", "{:+.1e}", "{:?}", "{:<9}|", "{:08.2}"])}", {self.receiver(self.pick(["i32", "u16", "u64"]), d)} as {self.pick(["f64", "f32"])} / 7.0)',
+            lambda: f'number(&{s()}).map_or_else(|e| format!("{self.pick(["{e}", "{e:?}", "{e:>9}"])}"), |n| format!("{{n:+}}"))',
+            lambda: f'match total(&[{self.string(d)}]) {{ Ok(n) => n.to_string(), Err(e) => format!("{{e}} ({{}})", e.source().map_or(String::new(), |s| s.to_string())) }}',
+            lambda: f'match {s()}.as_str() {{ "a" | "12" => {self.string(d)}, x if x.len() > 5 => x[..x.char_indices().nth(2).map_or(0, |c| c.0)].to_string(), x => format!("<{{x}}>") }}',
+            lambda: f'match {s()}.chars().collect::<Vec<_>>()[..] {{ [\'a\', ..] => "first".into(), [.., \'e\' | \'x\'] => {self.string(d)}, [x, y] => format!("{{y}}{{x}}"), [] | [_] => String::new(), [x, ref r @ .., _] => format!("{{x}}{{}}", r.len()) }}',
+            lambda: f'format!("{{:?}}", {self.iter(t, d)}.tally({self.typed(t, True, self.pick(SMALL), d)}))',
             lambda: f'format!("{self.pick(["{:>8}", "{:-^9.3}", "{:.2}", "{:?}"])}", {self.string(d)})',
             lambda: f'{self.item(d)}.to_string()',
             lambda: f'{s()}.{self.pick(["to_uppercase()", "to_lowercase()", "trim().to_string()", "repeat(2)", "chars().rev().collect::<String>()", "replace(char::is_alphabetic, \"*\")"])}',

@@ -3,7 +3,7 @@
 use std::cell::UnsafeCell;
 use std::ffi::c_void;
 use std::ops::{Deref, Index};
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering::*};
+use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering::*};
 
 extern "C" {
     fn mmap(a: *mut c_void, l: usize, p: i32, f: i32, fd: i32, o: i64) -> *mut c_void;
@@ -12,12 +12,6 @@ extern "C" {
 /// Each table of the compiler asks for a reservation, about seventy in all: they are cut from one, so the system is asked once.
 /// Without huge pages: most tables stay small, and where these are the default the first write to each would clear one.
 pub fn reserve(bytes: usize) -> *mut u8 {
-    let p = reserve_kept(bytes);
-    if LENDS.load(Relaxed) { LENT.lock().unwrap().push((p as usize, bytes)); }
-    p
-}
-/// The same for what outlives `lend`.
-pub fn reserve_kept(bytes: usize) -> *mut u8 {
     const ALL: usize = 32 << 30;
     static ROOM: Spin<(usize, usize)> = Spin(AtomicUsize::new(0), UnsafeCell::new((0, 0)));
     // What is smaller than this is there to be used.
@@ -31,20 +25,6 @@ pub fn reserve_kept(bytes: usize) -> *mut u8 {
     l.0 += n;
     mapped(l.0 - n, n);
     (l.0 - n) as *mut u8
-}
-/// What was reserved since `lend` began: where, and how much.
-static LENT: std::sync::Mutex<Vec<(usize, usize)>> = std::sync::Mutex::new(vec![]);
-static LENDS: AtomicBool = AtomicBool::new(false);
-/// Runs `f`, of whose tables nothing is needed any more when it is done, and gives back their memory, but not that of `reserve_kept`. Whoever still looks there crashes.
-#[cold]
-pub fn lend<T>(f: impl FnOnce() -> T) -> T {
-    LENDS.store(true, Relaxed);
-    let r = f();
-    LENDS.store(false, Relaxed);
-    // PROT_NONE; PRIVATE|ANON|FIXED, and NORESERVE.
-    let flags = if cfg!(target_os = "macos") { 0x1012 | 0x40 } else if cfg!(target_os = "freebsd") { 0x1012 } else { 0x32 | 0x4000 };
-    for (p, n) in LENT.lock().unwrap().drain(..) { unsafe { mmap(p as *mut c_void, n, 0, flags, -1, 0); } }
-    r
 }
 fn reserve_one(bytes: usize) -> *mut u8 {
     let flags = if cfg!(target_os = "macos") { 0x1002 | 0x40 } else if cfg!(target_os = "freebsd") { 0x1002 | 0x20000 } else { 0x22 | 0x4000 }; // PRIVATE|ANON|NORESERVE; FreeBSD reserves nothing and has NOCORE
@@ -159,12 +139,30 @@ pub fn map_shared(f: &std::fs::File, at: u64, n: usize) -> std::io::Result<&'sta
     let p = unsafe { mmap(std::ptr::null_mut(), n, 1, 2, f.as_raw_fd(), at as i64) };
     if p as isize == -1 { return Err(std::io::Error::last_os_error()); }
     // Of a file any part may have been read.
-    for at in (0..n).step_by(64 << 20) { mapped(p as usize + at, (n - at).min(64 << 20)); }
+    for at in (0..n).step_by(64 << 20) { mapped(p as usize + at | KEPT, (n - at).min(64 << 20)); }
     Ok(unsafe { std::slice::from_raw_parts(p as *const u8, n) })
 }
 /// Where our memory is, for `let_go`: start and length. What finds no room here is left to the system.
 static MAPS: [(AtomicUsize, AtomicUsize); 1024] = [const { (AtomicUsize::new(0), AtomicUsize::new(0)) }; 1024];
 static MAPPED: AtomicUsize = AtomicUsize::new(0);
+/// Memory that does not belong to one compilation, see `give_back`.
+pub fn reserve_kept(bytes: usize) -> *mut u8 { let p = reserve_one(bytes); mapped(p as usize | KEPT, bytes); p }
+/// In the place where memory starts: it stays.
+const KEPT: usize = 1;
+/// How many places of `MAPS` are taken.
+pub fn maps() -> usize { MAPPED.load(Acquire) }
+/// Gives back the memory of a compilation that is over, and whose tables nobody has a pointer to: all that was reserved since `maps` returned `from`. No other thread may work now.
+pub fn give_back(from: usize) {
+    extern "C" { fn munmap(p: *mut c_void, n: usize) -> i32; }
+    let mut to = from;
+    for m in &MAPS[from.min(MAPS.len())..maps().min(MAPS.len())] {
+        let (p, n) = (m.0.load(Relaxed), m.1.load(Relaxed));
+        if p & KEPT == 0 { unsafe { munmap(p as *mut c_void, n); } continue; }
+        (MAPS[to].0.store(p, Relaxed), MAPS[to].1.store(n, Relaxed));
+        to += 1;
+    }
+    MAPPED.store(to, Release);
+}
 fn mapped(p: usize, n: usize) { if let Some(m) = MAPS.get(MAPPED.fetch_add(1, Relaxed)) { m.0.store(p, Relaxed); m.1.store(n, Release); } }
 /// How many threads that are no workers still need the heap, see `aside`.
 static ASIDE: AtomicUsize = AtomicUsize::new(0);
@@ -227,7 +225,7 @@ extern "C" fn let_go() {
                 if i >= all() { break; }
                 // Not all pieces of one after another, as they share what the kernel locks.
                 let (m, k) = (&MAPS[i % (all() / (FRONT + 1))], i / (all() / (FRONT + 1)));
-                let (p, n) = (m.0.load(Relaxed), m.1.load(Relaxed));
+                let (p, n) = (m.0.load(Relaxed) & !KEPT, m.1.load(Relaxed));
                 let (at, end) = ((k * PIECE).min(n), if k == FRONT { n } else { ((k + 1) * PIECE).min(n) });
                 if at < end { unsafe { madvise((p + at) as *mut c_void, end - at, 4); } } // MADV_DONTNEED
                 DONE.fetch_add(1, Release);

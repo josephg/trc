@@ -10,6 +10,12 @@ impl<T: 'static> Pair<T> {
 }
 trait Me: Sized { fn me(&self) -> &Self { self } }
 impl Me for usize {}
+// A constant whose name does not look like one, and a variable whose name does.
+struct Odd<T>(T);
+#[allow(non_upper_case_globals)]
+impl<T: 'static> Odd<T> { const pair: (u8, [Option<T>; 2]) = (1, [None, None]); fn part() -> &'static Option<T> { &(Self::pair.1)[1] } }
+#[allow(non_snake_case)]
+fn variable(PAIR: (u8, String)) -> usize { let x = &(PAIR.1); x.len() }
 fn size() -> &'static usize { std::mem::size_of::<u64>().me() }
 fn minus() -> &'static f64 { let ref x = -1.5; x }
 fn sum() -> &'static i32 { let ref x = -(1 + 2); x }
@@ -36,6 +42,7 @@ fn answers(text: &mut String) -> Result<usize, ()> {
 fn main() {
     println!("{:?} {:?} {:?}", Pair::<u8>::in_brackets(), Pair::<String>::with_arguments(), Pair::<String>::of_a_type());
     println!("{} {} {}", size(), minus(), sum());
+    println!("{:?} {}", Odd::<String>::part(), variable((1, "abc".to_string())));
     let mut o = None;
     deep(&mut o, &&&4u8);
     println!("{}", o.unwrap());

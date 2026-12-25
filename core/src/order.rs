@@ -14,15 +14,22 @@ pub struct Walk<'g> {
     g: &'g G, c: Option<Collect<'g>>, begun: bool, idle: bool, todo: Vec<Todo>,
     /// By symbol: does the name lead to such a macro? One in the rules of a macro, or an import, is enough.
     names: Vec<bool>,
+    /// By symbol: does it occur in what is read here, or in the rules of a macro that such a name leads to? Only for these is `names` right: a program may stand on a hundred crates with thousands
+    /// of macros. So `seen_in` comes before all that is read.
+    seen: Vec<bool>,
+    /// The macros that no name has led to yet, by number and name, how many are known, and how many cuts have been seen; name and rules of the others.
+    left: Vec<(usize, u32)>, known: usize, cuts: usize, found: Vec<(usize, u32, u32)>,
     /// First and last position of the files of modules; see `Shared::log`, sorted.
     files: Vec<(u32, u32)>, log: Vec<(u32, u32)>,
     place: Place, live: u32, blocks: Vec<(u32, u32)>,
     /// What this round has made starts here: imports in it hold from the next one on. The names of those in blocks.
     fresh: u32, unsure: Vec<u32>,
 }
+/// Was it not there?
+fn set(l: &mut Vec<bool>, s: u32) -> bool { let s = s as usize; if s >= l.len() { l.resize(s + 1, false); } !std::mem::replace(&mut l[s], true) }
 impl<'g> Walk<'g> {
     /// `files`: modules and where their files start.
-    pub fn new(g: &'g G, files: Vec<(u32, u32)>) -> Self { Walk { g, c: None, begun: false, idle: false, todo: vec![], names: vec![], files, log: vec![], place: Place::default(), live: 0, blocks: vec![], fresh: 0, unsure: vec![] } }
+    pub fn new(g: &'g G, files: Vec<(u32, u32)>) -> Self { Walk { g, c: None, begun: false, idle: false, todo: vec![], names: vec![], seen: vec![], left: vec![], known: 0, cuts: 0, found: vec![], files, log: vec![], place: Place::default(), live: 0, blocks: vec![], fresh: 0, unsure: vec![] } }
     /// Calls what can be called now. Did it get on?
     pub fn step(&mut self) -> bool {
         let g = self.g;
@@ -30,6 +37,7 @@ impl<'g> Walk<'g> {
         let mut named = std::mem::take(&mut *g.files.named.lock().unwrap());
         if self.idle && named.is_empty() { return false; }
         named.sort_by_key(|x| x.1.file.path);
+        for (_, x) in &named { self.note(x.base, x.base + x.n); }
         self.leads();
         self.log = g.mac.log.to_vec();
         self.log.sort_by_key(|x| x.0);
@@ -63,24 +71,57 @@ impl<'g> Walk<'g> {
     }
     fn led(&self, t: u32) -> bool { matches!(t & 63, k::IDENT | k::MACID) && self.names.get((t >> 6) as usize) == Some(&true) }
     fn used(&self, c: &crate::load::Cut) -> bool { (c.base..c.base + c.n).any(|q| self.led(self.g.tok(q)) || self.g.tok(q) == tok(k::MACID, s::INCLUDE)) }
+    /// The library has no foreign ones and its macros name none, as they say `$crate`: it is not read. Its crates come first.
+    fn lib(&self) -> &'g crate::Crate { let l = &self.g.crates; l.iter().find(|c| c.metadata != "std").unwrap_or(l.last().unwrap()) }
+    /// The other names that crates give to foreign ones.
+    fn renamed(&self, mut f: impl FnMut(u32)) {
+        let g = self.g;
+        g.names.each_above(self.lib().root, |e| { let sym = e.key as u32 - 1; if sym & (EXT | SCOPE | MACSYM) == MACSYM && di(e.ty) < g.mac.defs.len() && g.mac.defs[di(e.ty)].native.foreign() { f(sym & !MACSYM); } });
+    }
+    /// Of macro `i`, if it has rules that are to be read: its name, and where they are.
+    fn rules(&self, i: usize) -> Option<(usize, u32, u32)> {
+        let (g, lib) = (self.g, self.lib());
+        let (name, open, native) = if i < g.mac.defs.len() { let m = &g.mac.defs[i]; (m.name, m.open, m.native) } else { let m = g.mac_of(i); (m.name, m.open, m.native) };
+        if native != Native::No || open == 0 || crate::mac::in_prelude(open) || open < if open >= crate::load::X0 { lib.xtok } else { lib.tok } { return None; }
+        let mut end = open + (g.tok(open) >> 6);
+        // `macro m(..) { .. }`
+        if g.tok(end + 1) & 63 == k::LC { end += 1 + (g.tok(end + 1) >> 6); }
+        Some((name as usize, open, end))
+    }
+    /// Before a round: there may be new files, macros and imports.
     fn leads(&mut self) {
         let g = self.g;
-        self.names.resize(g.syms.count(), false);
-        // Another crate may give one a new name.
-        if !self.begun { g.names.each(|e| { let sym = e.key as u32 - 1; if sym & (EXT | SCOPE | MACSYM) == MACSYM && di(e.ty) < g.mac.defs.len() && g.mac.defs[di(e.ty)].native.foreign() { self.names[(sym & !MACSYM) as usize] = true; } }); }
-        for d in (0..g.mac.defs.len()).map(|i| &g.mac.defs[i]) { if d.native.foreign() { self.names[d.name as usize] = true; } }
+        for i in self.known..g.mac.list.len() { self.left.push((i, if i < g.mac.defs.len() { g.mac.defs[i].name } else { g.mac_of(i).name })); }
+        for d in (self.known..g.mac.defs.len()).map(|i| &g.mac.defs[i]) { if d.native.foreign() { set(&mut self.names, d.name); } }
+        if !self.begun { let mut l = vec![]; self.renamed(|n| l.push(n)); for n in l { set(&mut self.names, n); } }
+        self.known = g.mac.list.len();
+        for c in &g.files.cuts[std::mem::replace(&mut self.cuts, g.files.cuts.len())..] { if g.own(c.base) { self.note(c.base, c.base + c.n); } }
+        self.follow();
+    }
+    /// Notes the names at `a..e`. Was there a new one?
+    fn note(&mut self, a: u32, e: u32) -> bool { let mut new = false; for q in a..e { let t = self.g.tok(q); if matches!(t & 63, k::IDENT | k::MACID) { new |= set(&mut self.seen, t >> 6); } } new }
+    /// The same for what a macro has made.
+    fn seen_in(&mut self, a: u32, e: u32) { if self.note(a, e) { self.follow(); } }
+    /// Where the names lead that have been seen.
+    fn follow(&mut self) {
+        let g = self.g;
+        let has = |l: &[bool], s: u32| l.get(s as usize) == Some(&true);
+        let imports: Vec<(u32, u32)> = (0..g.imports.len()).map(|i| (g.imports[i].name, g.imports[i].sym)).filter(|i| i.0 != i.1).collect();
         loop {
             let mut more = false;
-            for i in 0..g.imports.len() { let i = &g.imports[i]; if i.name != i.sym && self.names.get(i.sym as usize) == Some(&true) && (i.name as usize) < self.names.len() && !std::mem::replace(&mut self.names[i.name as usize], true) { more = true; } }
-            for i in 0..g.mac.list.len() {
-                let old; let new;
-                let (m, native) = if i < g.mac.defs.len() { old = g.mac.defs[i]; ((old.name, old.open), old.native) } else { new = g.mac_of(i); ((new.name, new.open), new.native) };
-                if native != Native::No || self.names[m.0 as usize] || m.1 == 0 || g.core.0 != 0 && g.crate_at(m.1).root == g.core.0 { continue; }
-                let mut end = m.1 + (g.tok(m.1) >> 6);
-                // `macro m(..) { .. }`
-                if g.tok(end + 1) & 63 == k::LC { end += 1 + (g.tok(end + 1) >> 6); }
+            for i in &imports { if has(&self.seen, i.0) && set(&mut self.seen, i.1) { more = true; } }
+            let (now, left): (Vec<_>, _) = std::mem::take(&mut self.left).into_iter().partition(|m| has(&self.seen, m.1));
+            self.left = left;
+            for m in now { if let Some(m) = self.rules(m.0) { self.found.push(m); more |= self.note(m.1, m.2); } }
+            if !more { break; }
+        }
+        loop {
+            let mut more = false;
+            for i in &imports { if has(&self.names, i.1) && set(&mut self.names, i.0) { more = true; } }
+            for i in 0..self.found.len() {
+                let (name, a, e) = self.found[i];
                 // One that defines macros is to be called as well: they may be given names of foreign ones.
-                if self.any(m.1, end) || (m.1..end).any(|q| g.tok(q) == tok(k::MACID, s::MACRO_RULES)) { self.names[m.0 as usize] = true; more = true; }
+                if !has(&self.names, name as u32) && (self.any(a, e) || (a..e).any(|q| g.tok(q) == tok(k::MACID, s::MACRO_RULES))) { set(&mut self.names, name as u32); more = true; }
             }
             if !more { return; }
         }
@@ -178,7 +219,7 @@ impl<'g> Walk<'g> {
     fn renames(&mut self, mut q: u32) {
         let g = self.g;
         while !matches!(g.tok(q) & 63, k::SEMI | k::EOF) {
-            if g.tok(q) == kw(s::AS) && self.led(g.tok(q - 1)) { let n = (g.tok(q + 1) >> 6) as usize; if n >= self.names.len() { self.names.resize(n + 1, false); } self.names[n] = true; }
+            if g.tok(q) == kw(s::AS) && self.led(g.tok(q - 1)) { set(&mut self.names, g.tok(q + 1) >> 6); }
             q += 1;
         }
     }
@@ -203,8 +244,7 @@ impl<'g> Walk<'g> {
         if g.tok(q + 2) & 63 != k::IDENT || !opens(g.tok(open)) { return q + 2; }
         let after = open + (g.tok(open) >> 6) + 1;
         if !new { return after; }
-        let name = (g.tok(q + 2) >> 6) as usize;
-        if self.any(open, after) { if name >= self.names.len() { self.names.resize(name + 1, false); } self.names[name] = true; }
+        if self.any(open, after) { set(&mut self.names, g.tok(q + 2) >> 6); }
         let x = c.x.as_mut().unwrap();
         x.live = self.live;
         self.live = x.local(q, 0, 0).0;
@@ -242,6 +282,8 @@ impl<'g> Walk<'g> {
         x.expr = !items;
         let (s, e, _) = x.call(p);
         x.expr = false;
+        self.seen_in(s, e);
+        let x = c.x.as_mut().unwrap();
         x.depth += 1;
         if items { self.items(c, s, e); } else { self.body(c, s, e); }
         c.x.as_mut().unwrap().depth -= 1;
@@ -251,7 +293,7 @@ impl<'g> Walk<'g> {
     fn attributes(&mut self, c: &mut Collect<'g>, p: u32, start: u32, items: bool) -> Option<u32> {
         self.at(c, p, None);
         let one = |q: u32| self.led(self.g.tok(q)) && self.g.tok(q - 1) != k::PATH && self.g.tok(q + 1) != k::PATH;
-        if if self.place.new.is_empty() { !(p..start).any(|q| one(q) && self.unsure.contains(&(self.g.tok(q) >> 6))) } else { !(p..start).any(one) } { match c.foreign(p, start, &mut |c, e| { let q = c.p; if items { self.items(c, q, e) } else { self.body(c, q, e) } }) { Foreign::Done => return Some(c.p), Foreign::Rest(_) => return None, Foreign::Later => {} } }
+        if if self.place.new.is_empty() { !(p..start).any(|q| one(q) && self.unsure.contains(&(self.g.tok(q) >> 6))) } else { !(p..start).any(one) } { match c.foreign(p, start, &mut |c, e| { let q = c.p; self.seen_in(q, e); if items { self.items(c, q, e) } else { self.body(c, q, e) } }) { Foreign::Done => return Some(c.p), Foreign::Rest(_) => return None, Foreign::Later => {} } }
         self.wait(c, p, start, items);
         Some(self.g.skip_item(start))
     }

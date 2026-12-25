@@ -661,6 +661,7 @@ pub fn bodies(g: &G) {
     let mut w = W { g, module: 0, me: 0, names: vec![], cand: vec![], fresh: 0, lax: true, long: &long, ranks: vec![], all: false, asyn: false };
     let mut fns: Vec<(u32, usize)> = (g.base.fns as usize..g.fns.len()).filter(|i| g.fns[*i].body != 0 && !g.fns[*i].derived()).map(|i| (g.fns[i].body, i)).collect();
     fns.sort_unstable();
+    let mut fors = vec![];
     for q in l {
         // The innermost body around it.
         let mut i = fns.partition_point(|f| f.0 < q);
@@ -673,6 +674,16 @@ pub fn bodies(g: &G) {
         let named = |a: u32, b: u32| (a..b).any(|p| g.tok(p) == n && (matches!(g.tok(p - 1), k::LT | k::COMMA) || g.tok(p - 1) & 63 == k::RB));
         let im = of.get(&f).copied().unwrap_or(0);
         let sig = g.fns[f].sig;
+        if let Some(p) = (b..q).rev().find(|p| g.tok(*p) == n && matches!(g.tok(p - 1), k::LT | k::COMMA)) {
+            let lt = (b..p).rev().find(|x| g.tok(*x) == k::LT).unwrap_or(b);
+            if g.tok(lt - 1) == kw(s::FOR) && fors.last() != Some(&lt) {
+                fors.push(lt);
+                w.names.clear();
+                let from = w.list(lt);
+                if q >= from { w.unnamed_inputs(0, from, w.ext(from, b + (g.tok(b) >> 6), false)); }
+                w.names.clear();
+            }
+        }
         if !(named(b, q) || named(w.back(sig), sig) || im != 0 && named(im, g.skip_angles(im))) { undeclared(g, q); }
     }
 }
