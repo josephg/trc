@@ -1,6 +1,6 @@
 #!/bin/bash
 # asserts.sh FILES.. : builds the compiler with its debug assertions, among them that no table is read outside of its bounds, and has it compile each
-# file with -j 2. Whether the file is accepted does not matter here, only that no assertion fails and the compiler does not crash. Arithmetic wraps
+# file with -j 2 and the options of its line `// flags: ..`. Whether the file is accepted does not matter here, only that no assertion fails and the compiler does not crash. Arithmetic wraps
 # on purpose in many places, so overflow is not checked. At most $JOBS at once. With --build it only builds, which takes more than 20 s of CPU time;
 # with $BUILT it does not, and fails if the source has changed since: run checks in a worktree that nobody edits.
 export RUSTC_BOOTSTRAP=1 # some of the tests need a feature
@@ -15,7 +15,8 @@ cp $A $T/derust; export T
 export DERUST_CACHE=${ASSERTS_CACHE:-$T/std}
 one() {
   n=$T/$(tr / _ <<< "$1"); m=$1; [ -d "$1" ] && m=$1/main.rs
-  perl -e 'alarm 60; exec @ARGV' $T/derust $FLAGS "$m" -j 2 -o $n.out > $n.log 2>&1; r=$?
+  own=$(sed -n '1s,^// flags: ,,p' "$m")
+  perl -e 'alarm 60; exec @ARGV' $T/derust $FLAGS $own "$m" -j 2 -o $n.out > $n.log 2>&1; r=$?
   if grep -q 'panicked at src/' $n.log; then echo "BAD $1: $(grep -A1 'panicked at src/' $n.log | head -2 | tr '\n' ' ')"; elif [ $r -gt 100 ]; then echo "BAD $1: exit $r"; else echo ok; fi
   rm -rf $n.*
 }
