@@ -56,7 +56,8 @@ impl Maker<'_, '_> {
     fn indexed(&self, (n, from, to): (u32, u32, u32)) -> Option<(u32, String)> {
         let l = &self.fx.tl.l;
         let behind = |mut x: u32| loop { if x == n { return true; } if x == NONE { return false; } x = self.nodes[x as usize].par; };
-        l[to as usize..].iter().find(|e| matches!(e.k, K::Mut | K::Set | K::Change) && behind(e.node))?;
+        // The next time that it is named: another index of the same base is the same place.
+        l[to as usize..].iter().find(|e| matches!(e.k, K::Use | K::Look | K::Test | K::Ref | K::Mut | K::Set | K::Change) && behind(e.node)).filter(|e| matches!(e.k, K::Mut | K::Set | K::Change))?;
         let of = self.needed(n).0;
         if self.forgotten(of) { return None; }
         l[from as usize..to as usize].iter().find_map(|e| {

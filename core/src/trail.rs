@@ -533,9 +533,8 @@ impl Fx<'_> {
         self.tl.pend = p;
         if p.is_none() { (self.tl.val, self.tl.val_tk) = val; self.tl.temp(self.p, was); }
         let mut t = self.sh(was);
-        while mods(t) != 0 {
-            self.tl_deref(t);
-            t = self.deref_ty(t).1;
+        while mods(t) != 0 || self.adt_of(t).is_some_and(|a| a == self.g.lang[La::BOX as usize]) {
+            if mods(t) != 0 { self.tl_deref(t); t = self.deref_ty(t).1; } else { let Lt::App(_, s, _) = self.lk(t) else { break }; t = self.telem(t, s, 0); self.tl.go(El::Deref, t); }
             t = self.sh(t);
         }
         // An index that is a range leads to a slice, by a call.
@@ -619,6 +618,13 @@ impl Fx<'_> {
         if from == to || mods(from) == 0 || self.derefs_to(from, to).is_none() { return; }
         self.tl_way(v, to);
         self.tl_relent(m, false);
+    }
+    /// The value read last gets a place, one of type `t`: it is that or a pointer to that.
+    #[cold]
+    pub(super) fn tl_held(&mut self, t: Ty) {
+        let v = self.tl.nodes.get(self.tl.val as usize).map_or(NONE, |n| self.sh(n.ty));
+        if v == NONE || v == t || mods(v) == 0 || self.derefs_to(v, t).is_none() { return self.tl.temp(self.p, t); }
+        self.tl_way(v, t);
     }
     /// The value read last becomes a raw pointer: what it points to may end now.
     fn tl_raw(&mut self) {

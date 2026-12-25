@@ -281,7 +281,7 @@ impl<'g> Fx<'g> {
         let t = self.sh(e.ty());
         let bx = self.adt_of(t).is_some_and(|a| a == self.g.lang[La::BOX as usize]);
         self.tl.pend = p;
-        if p.is_none() { self.tl.temp(self.p, t); }
+        if p.is_none() { self.tl_held(t); }
         self.tl.go(if bx { trail::El::Deref } else { trail::El::Over }, r.ty());
         Some(r)
     }

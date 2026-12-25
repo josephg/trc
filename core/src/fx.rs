@@ -7140,7 +7140,7 @@ impl<'g> Fx<'g> {
         if self.tl_on { let l = !self.cx.last().unwrap().is_loop; self.tl.put(trail::K::Back, l as u8, self.p, 0, 0); }
         self.cx.pop().unwrap()
     }
-    fn looplike(&mut self, label: u32, want: Ty, dst: Dst) -> E { let (m, tail) = (self.due(), self.d.tail); self.d.tail = m as u32; let e = self.looplike1(label, want, dst); self.leave(m); self.d.tail = tail; e }
+    fn looplike(&mut self, label: u32, want: Ty, dst: Dst) -> E { let (m, tail) = (self.due(), self.d.tail); self.d.tail = m as u32; let b = self.tl.brief.len() as u32; let e = self.looplike1(label, want, dst); if self.tl_on { self.tl_past(b, true); } self.leave(m); self.d.tail = tail; e }
     fn looplike1(&mut self, label: u32, want: Ty, dst: Dst) -> E {
         let (t, div) = (self.t(), self.div);
         if t == kw(s::FOR) { self.gated("`for`"); }
