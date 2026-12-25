@@ -140,7 +140,14 @@ to be written before the code. The front end is also broken on purpose, one rule
 | (c) no relation or conflict missing, no new value or kill unless certain | relations by slot and variance, unknown variance counts as both ways; a new value only for a whole variable, a kill only for a place without index or deref of a shared pointer | `invariant_cell`, `invariant_mut`, `kill_index`, `kill_field_only`, `relation_through_call` |
 | (d) a temporary that carries a loan is a variable | every value whose type has slots gets a number, its uses are told by whoever takes it | `temp_in_call`, `temp_in_match`, `temp_in_tail`, `temp_two_phase` |
 
-**Added in doubt.** Each relation or use that is only there because something was not known has a name. `-C borrowck=show` counts them, and `tools/realcrates.py` sums them per crate; the sums belong here when step 2 is built, as each one may reject a valid program.
+**In doubt, as it is built.** The check of signatures alone must not reject a valid program, so what is not known has no relations there (`UNKNOWN`), and `Lives::lost` counts these places; `-C borrowck=show` prints the
+number per body. In the 258 crates it is 2,720 places in 1,838 of 24,849 bodies (7 %), most in deranged and typenum (results of operators that are associated types), winnow (parsers that are `impl Fn`) and zerocopy. For the
+solver this is the wrong side: there a body with lost places has to count each such lifetime as one that is in use and is related both ways, and the number says how many bodies that concerns.
+
+**Closures.** One of which only `FnOnce` is asked gives away what it holds; any other has it only for the time of a call. A lifetime that the text of a closure leaves open is any one: where the bound asks for one from
+outside, that is a new lifetime at that place (`for_one`). If the bound gave the parameter its type, it is that one lifetime from outside.
+
+**Defaults.** A type argument that is left out has the lifetimes of its default, in terms of the arguments before it (`record_defaults`): `Iter<'a, K, V>` with `M = Map<K, V>` and a field `&'a M` says that `K: 'a`.
 
 **Before the code of associated types**, tests of both kinds, valid and invalid, checked with rustc: an associated type through two impls, one that stays unknown in a generic fn, one with a lifetime of its own (`type Item<'a>`), one whose impl
 names a lifetime twice, `impl Trait` that captures by default in edition 2024, only what is named before that, with `use<..>`, and one that hides an associated type.
