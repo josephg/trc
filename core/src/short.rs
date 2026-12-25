@@ -25,7 +25,7 @@ pub struct Short {
     /// The borrows so far: event, variable, and until when.
     borrows: Vec<(u32, u32, u32)>,
     /// The loops around the event: the first place that begins in it, and its end.
-    loops: Vec<(u32, u32)>,
+    pub(super) loops: Vec<(u32, u32)>,
     /// Per loop, in the order of their ends, that place.
     begins: Vec<u32>,
     /// The events that say something about borrows, and whether there is a borrow. `Maker::straight` finds them.

@@ -38,6 +38,7 @@ impl Fx<'_> {
         let mut m = Maker::new(self);
         if m.g.bck == TRAIL { m.show(name); }
         let straight = m.straight();
+        if m.g.bck >= SHOW { m.kind(straight); }
         if !straight || m.g.bck >= SHOW { m.read(); }
         if m.g.bck >= SHOW { m.report(name); }
         let mut error = if m.w.gaps.is_empty() { m.check(straight) } else { None };
@@ -60,6 +61,11 @@ impl Maker<'_, '_> {
         let name = g.name(name);
         if self.w.gaps.is_empty() { eprintln!("borrowck: read {name}"); }
         for (tk, why) in &self.w.gaps { eprintln!("borrowck: gap in {name}: {why} at token {} `{}`", g.written(*tk), self.word(*tk)); }
+    }
+    fn kind(&self, straight: bool) {
+        let loans = self.fx.tl.l.iter().any(|e| e.k == K::Lend || e.k == K::Bind && e.x & !OF_PARAM != 0);
+        let living = self.nodes.iter().any(|x| x.way & (LIVING | OPENS) != 0);
+        eprintln!("KIND events {} nodes {} straight {straight} loans {loans} living {living} asks {} quiet {} closures {}", self.fx.tl.l.len(), self.nodes.len(), self.asks, self.quiet, self.fx.tl.clos);
     }
     fn show(&mut self, name: u32) {
         let g = self.g;

@@ -87,24 +87,44 @@ impl Maker<'_, '_> {
         k.short.clear();
         let (mut r, mut quiet, mut generic) = (!self.parts(), false, false);
         if self.fx.cur != NONE { let f = &self.g.fns[self.fx.cur as usize]; (quiet, generic) = (f.opaques == 0 && !self.asks, f.np != 0); }
+        let mut on = self.g.nll;
         for (i, e) in l.iter().enumerate() {
             r = r && self.steps(e);
             let i = i as u32;
+            // Before the first loan nothing can conflict with one, but in a loop, whose next round comes after it.
+            let read = on || !k.short.loops.is_empty();
             match e.k {
-                K::Use | K::Look | K::Test | K::Ref | K::Mut | K::Set | K::Change => { let x = &self.nodes[self.root(e.node) as usize]; if x.lent || x.way & (LIVING | OPENS) != 0 { k.short.events.push(i); } }
+                K::Use | K::Look | K::Test | K::Ref | K::Mut | K::Set | K::Change => if read {
+                    let x = &self.nodes[self.root(e.node) as usize];
+                    if x.lent || x.way & (LIVING | OPENS) != 0 { k.short.events.push(i); }
+                },
                 K::Give => {
                     quiet = quiet && self.asks_not(e, generic);
                     // The ends of numbers and the like say nothing.
-                    if self.asks || e.ty == NONE || e.node == NONE || self.holds(e.ty) || self.holds(self.root(e.ty)) || self.holds(self.root(e.node)) || matches!(self.nodes[self.root(e.node) as usize].el, El::Static) { k.short.events.push(i); }
+                    if read && (self.asks || e.ty == NONE || e.node == NONE || self.holds(e.ty) || self.holds(self.root(e.ty)) || self.holds(self.root(e.node)) || matches!(self.nodes[self.root(e.node) as usize].el, El::Static)) { k.short.events.push(i); }
                 }
-                K::Call | K::Told => {
+                K::Call => {
                     quiet = quiet && self.asks_not(e, generic);
+                    if read { k.short.events.push(i); }
+                }
+                // What a type says is so all the time.
+                K::Told => {
+                    quiet = quiet && self.asks_not(e, generic);
+                    on = true;
                     k.short.events.push(i);
                 }
-                K::Lend | K::Bind => { k.short.some = true; k.short.events.push(i); }
-                K::Item | K::Dead => k.short.events.push(i),
+                K::Lend | K::Bind => {
+                    let made = e.k == K::Lend || e.x & !OF_PARAM != 0;
+                    on |= made;
+                    k.short.some |= made;
+                    if made || read { k.short.events.push(i); }
+                }
+                K::Item | K::Dead => if read { k.short.events.push(i); },
                 K::Loop => k.short.enter(i, e.node),
-                K::Back => k.short.leave(i),
+                K::Back => {
+                    k.short.leave(i);
+                    if !on && k.short.loops.is_empty() { k.short.clear(); }
+                }
                 _ => {}
             }
         }

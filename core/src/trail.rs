@@ -955,8 +955,6 @@ impl Fx<'_> {
             };
             n += 1;
         }
-        // What the first pointer is made of was borrowed for it.
-        if i != 0 && tl.l[i].k == Lend && tl.l[i - 1].k == Ref && tl.l[i - 1].node == tl.l[i].ty { i -= 1; }
         // They stand for numbers of events.
         if tl.within.last().is_some_and(|x| x.2 > i as u32) { return false; }
         if change != NONE as usize { tl.l[change].x = 0; }
