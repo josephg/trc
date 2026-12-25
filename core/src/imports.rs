@@ -152,7 +152,7 @@ impl Open {
             self.found[ns] = x;
             let v = if im.flags & TYPE_ONLY != 0 && im.name != s::UNDERSCORE && !g.is_visible(v, im.vis) { own_vis(g, x).unwrap_or(v) } else { v };
             // Not visible in more places than what it names.
-            let v = if im.vis == im.module || g.is_visible(v, im.vis) || ns == 0 && dk(x) == d::MOD && lent_crate(g, di(x) as u32) { self.ok = true; im.vis } else { v };
+            let v = if im.vis == im.module || g.is_visible(v, im.vis) || ns == 0 && dk(x) == d::MOD && lent_crate(g, di(x) as u32) || by_glob(g, im, x, ns) { self.ok = true; im.vis } else { v };
             if ns == 0 && dk(x) == d::TRAIT && g.fn_ptr_trait(di(x) as u32) && !g.in_core(im.module) { g.needs(im.tok, crate::mac::FNSTATIC); }
             if ns == 0 && dk(x) == d::TRAIT {
                 let e = g.names.at(im.module, SCOPE | di(x) as u32);
@@ -428,6 +428,14 @@ pub fn doubtful_in(g: &G, r15: Option<u32>, m: u32, sym: u32, ns: usize, tok: u3
 fn unnamed_macro(g: &G, im: &Import) -> bool {
     let x = if im.up == 0 { mkdef(d::MOD, im.module) } else { path(g, im.module, im.up, false) };
     dk(x) == d::MOD && { let e = g.names.get(di(x) as u32, MACSYM | im.sym); e.ty != 0 && g.is_visible(e.tvis, im.module) }
+}
+/// `im` finds `x` in its own module, which has that name twice, from an import that a macro has written and from a glob. The glob may show it in more places, and
+/// then rustc only warns (`ambiguous_import_visibilities`).
+#[cold]
+fn by_glob(g: &G, im: &Import, x: Def, ns: usize) -> bool {
+    if im.up != 0 || g.modules[im.module as usize].globs == 0 || !(0..g.imports.len()).any(|i| { let x = &g.imports[i]; x.module == im.module && x.name == im.sym && x.flags & GLOB == 0 && x.tok >= crate::load::X0 }) { return false; }
+    let (y, vis) = g.lookup_globs::<false, true>(im.module, im.sym, ns, im.module);
+    y == x && g.is_visible(vis, im.vis)
 }
 /// `use core::prelude::v1::derive;`: an attribute, or a macro of `derive`, that the compiler knows by its name, wherever that is.
 #[cold]

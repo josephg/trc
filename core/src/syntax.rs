@@ -48,6 +48,12 @@ impl G {
         if whole(guard(|| cut(self).ty(q + 1, true))) || whole(guard(|| cut(self).pat(q + 1, true))) { return; }
         known(self, || cut(self).inside(q, In::Block));
     }
+    /// The fragment of `kind` at `q`, which a macro takes and does not use.
+    #[cold]
+    pub fn unused(&self, q: u32, kind: u32) {
+        if self.features() { return; }
+        known(self, || { let mut x = cut(self); match kind { crate::mac::fr::ITEM => x.one_item(q, Around::Module), crate::mac::fr::TY => x.ty(q, true), _ => x.expr(q, false) } });
+    }
     /// Is the text at `q` that of a file of this crate, and not of the library? Who asks for features may use syntax that is not known here.
     pub fn reads_cut(&self, q: u32) -> bool { q < X0 && !crate::inside() && self.own(q) }
     fn features(&self) -> bool { !self.mac.named.lock().unwrap().is_empty() }
@@ -493,7 +499,7 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
         if self.t(q) & 63 == k::LB && self.is(q + 1, s::CONST) { konst = true; q = self.group(q); }
         if self.t(q) == odd::TILDE { q += 1; }
         if self.is(q, s::CONST) { konst = true; q += 1; }
-        if self.is(q, s::ASYNC) { q += 1; }
+        if self.is(q, s::ASYNC) { if self.cut { self.unstable(q, "an `async` bound"); } q += 1; }
         if matches!(self.t(q), odd::QUEST | k::BANG) {
             if self.t(q + 1) & 63 == k::LIFE { fail(q, "`?` may only modify trait bounds, not lifetime bounds"); }
             if binder { fail(from, "`for<...>` binder not allowed with `?` trait polarity modifier"); }

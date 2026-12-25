@@ -6966,6 +6966,7 @@ impl<'g> Fx<'g> {
         if m.want == NONE && want != NONE && self.is_var(want) && self.hint(want, 0) == NONE { m.hint = NONE; }
         m.out = self.label();
         let ns = std::mem::replace(&mut self.nostruct, false);
+        if e.ty() & LOCAL != 0 && self.partly(e.ty()) { self.told_by_arms(e, end); }
         let mut last = 0;
         let (mut odd, mut lone) = (NONE, NONE);
         // The alternatives behind each of which guard and body are read once more: see `Again`.
@@ -7077,6 +7078,35 @@ impl<'g> Fx<'g> {
         self.div = div | all;
         self.bind(m.out);
         self.merged(m, dst)
+    }
+    /// Is something in type `t` not known yet, other than which number it is?
+    fn partly(&self, t: Ty) -> bool { let t = self.sh(t); mods(t) == 0 && !matches!(self.lk_any(t), Lt::IntVar | Lt::FloatVar) && self.norm(t, false) & LOCAL != 0 }
+    /// Nothing says yet of what type `e` is, or what is in that, which a `match` with its arms up to `end` looks at: a pattern of any arm tells it, also to the guards and
+    /// bodies of the arms before. So they are read once ahead, up to the one that does.
+    #[cold]
+    #[inline(never)]
+    fn told_by_arms(&mut self, e: E, end: u32) {
+        let g = self.g;
+        let (m, scope, notes, pends) = (self.mark(), self.undo.len(), self.pn.len(), self.pends());
+        let (lent, old) = (self.lent.len(), (self.bind_base, self.tagc, self.div, self.arm, self.lnt.take()));
+        let mut q = self.p;
+        while self.partly(e.ty()) {
+            if g.tok(q) == k::HASH && g.tok(q + 1) == k::BANG { q = crate::collect::inner(g, q).0; }
+            q = g.present(q, end, |q| g.skip_arm(q, end));
+            if q >= end { break; }
+            (self.p, self.bind_base, self.arm, self.d.top) = (q, scope, true, true);
+            let fail = self.label();
+            self.pattern(e, 0, fail);
+            self.unpend(pends);
+            self.pn.truncate(notes);
+            self.pop_scope(scope);
+            self.again.clear();
+            self.lent.truncate(lent);
+            if !self.raws.is_empty() || !self.unal.is_empty() { self.cut_notes(m.n); }
+            self.rewind(&m);
+            q = g.skip_arm(q, end);
+        }
+        (self.bind_base, self.tagc, self.div, self.arm, self.lnt) = old;
     }
     /// Is it known that `t` is neither `()` nor `!`?
     #[inline]
