@@ -186,12 +186,28 @@ r100 has 7,135 bodies and 205,000 events (before calls without lifetimes were le
 **What brought it down** from +112 % on r100: readers of signatures that are kept instead of made anew (to +60 %), `calm.rs` (to +26 %), calls whose signature asks for nothing need not read it (to +23 %), `straight.rs` (to +18.5 %),
 calls through which no lifetime goes are not recorded (to +17.3 %).
 
-**For the long round at the end**, not tried yet:
-- One walk over the events for `calm.rs`, `straight.rs` and the look for loans in danger, instead of one each.
-- Write less: no event for a variable that holds a number and is never without a value; a `Param` only in closures.
-- Types of places only when they are asked for. Many are asked for by one of the looks, so what that saves is open.
-- Lifetimes of signatures read with the signatures, and kept in the images of the library.
-- `Place` has 36 bytes, `Ev` 20. Time grows more than instructions do, so memory may matter; not looked into.
+**With loans, and after the round on speed** (26 December 2026, on the Mac, against the same compiler with `-C borrowck=no`):
+
+| program | instructions before | after | time, one thread | time, all threads |
+|---|---|---|---|---|
+| r100 | +39.5 % | +25.5 % | +31 % | +14 % |
+| k100 | +42.0 % | +29.3 % | +32 % | +16 % |
+| n100 | +30.6 % | +25.3 % | +28 % | +14 % |
+| r1m | +40.6 % | +25.7 % | +31 % | +20 % |
+
+Instructions are the least of 3 runs on one thread, times the median of 25. Time grows by more than instructions do, as before.
+
+What helped: one walk over the events for all short looks; a loan that a call uses only while it runs is not written (`tl_lent_for`); no `Param` for the fn itself, and nothing kept of what comes before the first loan;
+the memory of `Maker` is used again for the next body. What did not: a list of variables that are named again, rules for calm bodies by their single lifetime or by constructors (no gain), no event for reads of numbers (+2 %, the test costs more
+than the event), and calling closures calm (it missed errors, e.g. a closure given to `thread::spawn`).
+
+**What it would take to go further.** 80 % of the bodies of r100, k100 and r1m have no loan, and only 38 % of the events; the others hold 60 %. Only 84 bodies of k100 and 169 of r100 get the full check, for many different reasons, so
+there is no case left that is worth a rule of its own. In k100 all of it takes about 14 of 64 ms:
+
+- Writing the log, 4.4 ms: spread over all hooks of the main pass. Less only with a smaller `Ev` (20 bytes) and `Place` (36), or with places made when a loan first asks for them.
+- The short looks, 5.3 ms, and the types of the places, 1.4 ms: they read each event once. Less only with fewer events.
+- Lifetimes of signatures, most of 1.4 ms: some 240 signatures are read again in each run. Kept in the images of the library they would cost nearly nothing. This is the clearest next step: about 2 % of k100, for a new table in the image.
+- The solver, 0.5 ms, and the relations, 0.4 ms: nothing to win. In n100 the relations between lifetimes (18 of the 50 ms after the main pass) and the look for risky loans (11 ms) are the largest parts.
 
 ## Short looks
 
