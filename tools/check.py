@@ -142,6 +142,8 @@ class Setup:
         builds = [("compiler", compiler), ("unit tests", "cd core && CARGO_TARGET_DIR=target/unit cargo test"),
                   ("compiler with assertions", "tests/asserts.sh --build")]
         good = True
+        # In a new tree each cargo would make this folder and move it over that of the others.
+        os.makedirs("core/target", exist_ok=True)
         with concurrent.futures.ThreadPoolExecutor(len(builds)) as pool:
             for (name, _), (done, seconds) in zip(builds, pool.map(lambda b: self.timed(b[1]), builds)):
                 failed = done.returncode != 0 or "warning: unused" in done.stdout
