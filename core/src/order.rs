@@ -59,8 +59,10 @@ impl<'g> Walk<'g> {
     fn leads(&mut self) {
         let g = self.g;
         self.names.resize(g.syms.count(), false);
+        // The library has no foreign ones and its macros name none, as they say `$crate`: it is not read. Its crates come first.
+        let lib = g.crates.iter().find(|c| c.metadata != "std").unwrap_or(g.crates.last().unwrap());
         // Another crate may give one a new name.
-        if !self.begun { g.names.each(|e| { let sym = e.key as u32 - 1; if sym & (EXT | SCOPE | MACSYM) == MACSYM && di(e.ty) < g.mac.defs.len() && g.mac.defs[di(e.ty)].native.foreign() { self.names[(sym & !MACSYM) as usize] = true; } }); }
+        if !self.begun { g.names.each_above(lib.root, |e| { let sym = e.key as u32 - 1; if sym & (EXT | SCOPE | MACSYM) == MACSYM && di(e.ty) < g.mac.defs.len() && g.mac.defs[di(e.ty)].native.foreign() { self.names[(sym & !MACSYM) as usize] = true; } }); }
         for d in (0..g.mac.defs.len()).map(|i| &g.mac.defs[i]) { if d.native.foreign() { self.names[d.name as usize] = true; } }
         loop {
             let mut more = false;
@@ -68,7 +70,7 @@ impl<'g> Walk<'g> {
             for i in 0..g.mac.list.len() {
                 let old; let new;
                 let (m, native) = if i < g.mac.defs.len() { old = g.mac.defs[i]; ((old.name, old.open), old.native) } else { new = g.mac_of(i); ((new.name, new.open), new.native) };
-                if native != Native::No || self.names[m.0 as usize] || m.1 == 0 || g.core.0 != 0 && g.crate_at(m.1).root == g.core.0 { continue; }
+                if native != Native::No || self.names[m.0 as usize] || m.1 == 0 || crate::mac::in_prelude(m.1) || m.1 < if m.1 >= crate::load::X0 { lib.xtok } else { lib.tok } { continue; }
                 let mut end = m.1 + (g.tok(m.1) >> 6);
                 // `macro m(..) { .. }`
                 if g.tok(end + 1) & 63 == k::LC { end += 1 + (g.tok(end + 1) >> 6); }

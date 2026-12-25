@@ -79,6 +79,8 @@ pub struct Syms {
     /// Every new name writes this, every name read needs the fields around it.
     next: Alone<AtomicU32>,
     pub names: VArr<u32>,
+    /// The keys of the names from `first` on, those that are new here; 0 for one that is in no table. An image has them, and to look for them in the table would touch all of it.
+    keys: VArr<u64>, first: u32,
     /// The symbols of images. Asked only about names that are new here.
     old: Vec<crate::image::OldSyms>,
     /// `G::patsym`, and the names with `DROPS` that occur here.
@@ -142,7 +144,7 @@ impl Syms {
     pub fn new(src_len: usize, old: usize) -> Self {
         // Large files have a name per 500 bytes and more, those of 1 MB one per 400, small ones written by hand one per 130. Room
         // to spare costs a few page faults, too little a second probe for some names.
-        let t = Syms { tabs: Self::levels((src_len / 400).max(4096).next_power_of_two()), next: Alone(AtomicU32::new(0)), names: VArr::new(old + src_len + PRE.len() + 2 + FRESH), old: vec![], marks: std::ptr::null(), drops: Default::default(), macs: false.into(), raws: 0.into(), rules: false.into(), spots: Default::default(), room: std::ptr::null(), text: 0, end: 0, strict: true, e15: false, blocks: std::ptr::null_mut(), places: (std::ptr::null(), std::ptr::null_mut()) };
+        let t = Syms { tabs: Self::levels((src_len / 400).max(4096).next_power_of_two()), next: Alone(AtomicU32::new(0)), names: VArr::new(old + src_len + PRE.len() + 2 + FRESH), keys: VArr::new(src_len + PRE.len() + 2 + FRESH), first: 0, old: vec![], marks: std::ptr::null(), drops: Default::default(), macs: false.into(), raws: 0.into(), rules: false.into(), spots: Default::default(), room: std::ptr::null(), text: 0, end: 0, strict: true, e15: false, blocks: std::ptr::null_mut(), places: (std::ptr::null(), std::ptr::null_mut()) };
         t
     }
     pub fn text_at(&mut self, room: *const std::sync::atomic::AtomicUsize, src: &[u8], strict: bool) { (self.room, self.text, self.end, self.strict) = (room, src.as_ptr() as usize, src.len(), strict); }
@@ -155,11 +157,9 @@ impl Syms {
         }
     }
     /// The symbols of an image keep their numbers; new ones go behind.
-    pub fn stand_on(&mut self, n: usize, l: Vec<crate::image::OldSyms>, marks: *const u8) { self.next.0.store(n as u32, Relaxed); self.old = l; self.marks = marks; }
-    /// The names that occur here, by their keys.
-    pub fn each(&self, mut f: impl FnMut(u64, u32)) {
-        for (t, mask) in self.tabs { let mut any = false; for i in 0..mask + WIN { let s = unsafe { &*t.add(i as usize) }; let key = s.key.load(Relaxed); if key != 0 { any = true; f(key, s.id.load(Relaxed) - 1); } } if !any { break; } }
-    }
+    pub fn stand_on(&mut self, n: usize, l: Vec<crate::image::OldSyms>, marks: *const u8) { self.next.0.store(n as u32, Relaxed); self.first = n as u32; self.old = l; self.marks = marks; }
+    /// The first name that is new here, and the keys from it on.
+    pub fn new_keys(&self) -> (usize, &[u64]) { let n = self.first as usize; (n, self.keys.slice(0, self.count() - n)) }
     pub fn count(&self) -> usize {
         self.next.0.load(Relaxed) as usize
     }
@@ -194,6 +194,7 @@ impl Syms {
                 if !self.old.is_empty() { if let Some(id) = self.older(key) { if unsafe { *self.marks.add(id as usize) } & crate::glob::DROPS != 0 { self.drops.lock().unwrap().push(id); } s.id.store(id + 1, Release); return Some(id); } }
                 let id = self.next.0.fetch_add(1, Relaxed);
                 self.names.set(id as usize, off);
+                self.keys.set((id - self.first) as usize, key);
                 s.id.store(id + 1, Release);
                 return Some(id);
             }

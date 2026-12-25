@@ -274,7 +274,8 @@ fn news<'a>(below: &[&Image], l: Vec<(u32, usize, &'a [u8])>, threads: usize) ->
     (new, diff.into_iter().flatten().collect())
 }
 /// The image of the crate just read, which stands on `base`. `exact`: its bytes depend on nothing but what it is made from. Its bodies need not have been checked yet. Changes `G`, but nothing the rest of a compilation would notice.
-pub fn save(g: &G, base: Option<&Arc<Image>>, threads: usize, exact: bool) -> &'static mut [u8] {
+/// `passing`: it is only written, and the next image goes to the same place.
+pub fn save(g: &G, base: Option<&Arc<Image>>, threads: usize, exact: bool, passing: bool) -> &'static mut [u8] {
     close(g);
     let nsym = g.syms.count();
     for i in g.mac.defs.len()..g.mac.list.len() { let mut d = unsafe { (*g.mac.list.read(i as u32)).def() }; d.items |= g.mac.makes(d.name); d.path = d.open != 0 && g.tok(d.open - 2) == crate::lex::kw(crate::lex::s::MACRO); g.mac.defs.push(d); }
@@ -354,14 +355,21 @@ pub fn save(g: &G, base: Option<&Arc<Image>>, threads: usize, exact: bool) -> &'
         eprintln!("  names     {:9} bytes\n  types     {:9} bytes\n  symtab    {:9} bytes\n  {} changes, {:9} bytes: {:?}", h.names.1, h.types.1, h.symtab.1 + h.keys.1, patches.len(), h.patches.1, NAMES.iter().enumerate().map(|(i, n)| (*n, patches.iter().filter(|p| p.0 as usize == i).count())).filter(|x| x.1 != 0).collect::<Vec<_>>());
     }
     let size = end.next_multiple_of(ALIGN);
-    let f = reserve(size) as usize;
+    let (f, used) = if passing { again(size) } else { (reserve(size) as usize, false) };
     let sums = par::map(threads, size.div_ceil(CHUNK), |_| (), |_, i| {
         let (s, e) = (i * CHUNK, ((i + 1) * CHUNK).min(size));
+        // Between the pieces are zeros, as they are in new memory.
+        let clear = |x: usize, y: usize| if used { unsafe { std::ptr::write_bytes((f + x) as *mut u8, 0, y - x); } };
+        let mut done = s;
         for &(at, b, n) in &all[all.partition_point(|x| x.0 + x.2 <= s)..] {
             if at >= e { break; }
             let (x, y) = (at.max(s), (at + n).min(e));
+            if x >= y { continue; }
+            clear(done, x);
             unsafe { std::ptr::copy_nonoverlapping((b + x - at) as *const u8, (f + x) as *mut u8, y - x); }
+            done = y;
         }
+        clear(done, e);
         hash(unsafe { std::slice::from_raw_parts((f + s) as *const u8, e - s) })
     });
     let f = unsafe { std::slice::from_raw_parts_mut(f as *mut u8, size) };
@@ -370,12 +378,22 @@ pub fn save(g: &G, base: Option<&Arc<Image>>, threads: usize, exact: bool) -> &'
     f[..HEAD_LEN].copy_from_slice(bytes(std::slice::from_ref(&h)));
     f
 }
+/// Memory for an image that is given up once it is written, and whether another one was there before.
+fn again(size: usize) -> (usize, bool) {
+    static PLACE: Mutex<(usize, usize)> = Mutex::new((0, 0));
+    let mut l = PLACE.lock().unwrap();
+    if size <= l.1 { return (l.0, true); }
+    let n = (size * 2).max(64 << 20);
+    *l = (crate::util::reserve_kept(n) as usize, n);
+    (l.0, false)
+}
 fn lowbit(n: u64) -> u64 { n & n.wrapping_neg() }
 /// Keys by number, from `n0` on, and a table of (upper half of the hash, number - `n0` + 1), also of the symbols of `over`.
 fn symbols(s: &Syms, over: &[&Image], n0: usize, n: usize) -> (Vec<u64>, Vec<u64>) {
     let mut keys = vec![0u64; n - n0];
     for m in over { let (a, k, _) = m.syms(); keys[a as usize - n0..][..k.len()].copy_from_slice(k); }
-    s.each(|key, id| if id as usize >= n0 { keys[id as usize - n0] = key });
+    let (a, new) = s.new_keys();
+    keys[a - n0..][..n - a].copy_from_slice(&new[..n - a]);
     let cap = (keys.len() * 2 + 2).next_power_of_two();
     let mut tab = vec![0u64; cap];
     for (id, key) in keys.iter().enumerate().filter(|k| *k.1 != 0) { let h = spread(*key); let mut i = h as usize & (cap - 1); while tab[i] != 0 { i = (i + 1) & (cap - 1); } tab[i] = h >> 32 << 32 | (id as u64 + 1); }

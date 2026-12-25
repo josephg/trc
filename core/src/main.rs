@@ -168,8 +168,11 @@ fn stand(o: &opts::Opts) -> Result<(Option<Arc<Image>>, Vec<(String, u64)>, Vec<
             let procs = c.procs.iter().map(|(n, p)| pm::locate(p).and_then(|p| pm::open(n, &p)).ok_or_else(|| format!("the crate of macros `{p}` is missing"))).collect::<Result<Vec<_>, _>>()?;
             // One of the library may do what others may not, also here.
             let old = INSIDE.swap(c.metadata == "std", std::sync::atomic::Ordering::Relaxed);
+            let maps = util::maps();
             let r = run(Job { o: &o, base: Some(cur.clone()), externs: c.externs.clone(), procs, given: Some(given), assets: vec![], drops: false });
             INSIDE.store(old, std::sync::atomic::Ordering::Relaxed);
+            // A large program does this for a hundred crates.
+            util::give_back(maps);
             if r == 0 { found = good(&p); subt("image opened"); }
             if found.is_some() { break; }
         }
@@ -899,7 +902,7 @@ fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops
                 });
                 if std::env::var_os("PRE").is_some() { eprintln!("{} instances, {} not made:", g.insts.len(), errs.len()); for e in &errs { report(g, e); } }
             }
-            lib = image::save(g, base.as_ref(), threads, trusted || o.repro);
+            lib = image::save(g, base.as_ref(), threads, trusted || o.repro, trusted);
             subt("image");
             if let (true, Some(b)) = (g.all_of_std(), &base) { lib = image::bundle(lib, b, threads); }
             // What opaque types are is forgotten: these bodies are read again.

@@ -671,7 +671,9 @@ impl Names {
     /// The entries that are new here.
     pub fn new_ones(&self) -> impl Iterator<Item = &NameSlot> { (0..=self.mask).map(|i| unsafe { &*self.slots.add(i) }).filter(|e| e.key != 0) }
     /// All entries; one that comes later replaces an earlier one with the same key.
-    pub fn each(&self, mut f: impl FnMut(&NameSlot)) { for o in self.old.iter().rev() { for i in 0..=o.1 { let e = unsafe { &*o.0.add(i) }; if e.key != 0 { f(e); } } } self.new_ones().for_each(f); }
+    pub fn each(&self, f: impl FnMut(&NameSlot)) { self.each_above(0, f); }
+    /// The same, but without tables that have only what is in modules before `root`.
+    pub fn each_above(&self, root: u32, mut f: impl FnMut(&NameSlot)) { for o in self.old.iter().rev().filter(|o| o.2[0] > root) { for i in 0..=o.1 { let e = unsafe { &*o.0.add(i) }; if e.key != 0 { f(e); } } } self.new_ones().for_each(f); }
     #[cold]
     fn older(&self, owner: u32, sym: u32) -> Option<&NameSlot> {
         let key = (owner as u64) << 32 | (sym as u64 + 1);

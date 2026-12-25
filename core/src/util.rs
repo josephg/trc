@@ -139,12 +139,30 @@ pub fn map_shared(f: &std::fs::File, at: u64, n: usize) -> std::io::Result<&'sta
     let p = unsafe { mmap(std::ptr::null_mut(), n, 1, 2, f.as_raw_fd(), at as i64) };
     if p as isize == -1 { return Err(std::io::Error::last_os_error()); }
     // Of a file any part may have been read.
-    for at in (0..n).step_by(64 << 20) { mapped(p as usize + at, (n - at).min(64 << 20)); }
+    for at in (0..n).step_by(64 << 20) { mapped(p as usize + at | KEPT, (n - at).min(64 << 20)); }
     Ok(unsafe { std::slice::from_raw_parts(p as *const u8, n) })
 }
 /// Where our memory is, for `let_go`: start and length. What finds no room here is left to the system.
 static MAPS: [(AtomicUsize, AtomicUsize); 1024] = [const { (AtomicUsize::new(0), AtomicUsize::new(0)) }; 1024];
 static MAPPED: AtomicUsize = AtomicUsize::new(0);
+/// Memory that does not belong to one compilation, see `give_back`.
+pub fn reserve_kept(bytes: usize) -> *mut u8 { let p = reserve_one(bytes); mapped(p as usize | KEPT, bytes); p }
+/// In the place where memory starts: it stays.
+const KEPT: usize = 1;
+/// How many places of `MAPS` are taken.
+pub fn maps() -> usize { MAPPED.load(Acquire) }
+/// Gives back the memory of a compilation that is over, and whose tables nobody has a pointer to: all that was reserved since `maps` returned `from`. No other thread may work now.
+pub fn give_back(from: usize) {
+    extern "C" { fn munmap(p: *mut c_void, n: usize) -> i32; }
+    let mut to = from;
+    for m in &MAPS[from.min(MAPS.len())..maps().min(MAPS.len())] {
+        let (p, n) = (m.0.load(Relaxed), m.1.load(Relaxed));
+        if p & KEPT == 0 { unsafe { munmap(p as *mut c_void, n); } continue; }
+        (MAPS[to].0.store(p, Relaxed), MAPS[to].1.store(n, Relaxed));
+        to += 1;
+    }
+    MAPPED.store(to, Release);
+}
 fn mapped(p: usize, n: usize) { if let Some(m) = MAPS.get(MAPPED.fetch_add(1, Relaxed)) { m.0.store(p, Relaxed); m.1.store(n, Release); } }
 /// How many threads that are no workers still need the heap, see `aside`.
 static ASIDE: AtomicUsize = AtomicUsize::new(0);
@@ -207,7 +225,7 @@ extern "C" fn let_go() {
                 if i >= all() { break; }
                 // Not all pieces of one after another, as they share what the kernel locks.
                 let (m, k) = (&MAPS[i % (all() / (FRONT + 1))], i / (all() / (FRONT + 1)));
-                let (p, n) = (m.0.load(Relaxed), m.1.load(Relaxed));
+                let (p, n) = (m.0.load(Relaxed) & !KEPT, m.1.load(Relaxed));
                 let (at, end) = ((k * PIECE).min(n), if k == FRONT { n } else { ((k + 1) * PIECE).min(n) });
                 if at < end { unsafe { madvise((p + at) as *mut c_void, end - at, 4); } } // MADV_DONTNEED
                 DONE.fetch_add(1, Release);
