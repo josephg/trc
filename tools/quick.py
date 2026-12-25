@@ -2,7 +2,7 @@
 """What a branch must pass before it goes into a batch, in about three minutes.
 
     tools/quick.py [COMMIT]                 default: HEAD
-    tools/quick.py COMMIT --only real-wasm  only the steps with this in their name
+    tools/quick.py COMMIT --only real-wasm,split  only the steps with one of these in their name
 
 Builds COMMIT on the test machine and runs a sample of the tests there for every kind of target and
 optimisation. The whole tools/check.sh has failed for branches that were tested in only one of these ways.
@@ -234,6 +234,11 @@ def run_there(args):
         remove_copy(args.commit)
 
 
+def chosen(name, only):
+    """ONLY is parts of names with commas between them; nothing means all."""
+    return any(part in name for part in only.split(","))
+
+
 def run_all_steps(args):
     started = time.time()
     setup = Setup(args.commit)
@@ -241,9 +246,9 @@ def run_all_steps(args):
     print(f"built in {time.time() - started:.0f} s", flush=True)
     setup.make_images()
     print(f"with the images of the real library {time.time() - started:.0f} s", flush=True)
-    steps = [s for s in all_steps(setup, args.changed) if args.only in s[0]]
+    steps = [s for s in all_steps(setup, args.changed) if chosen(s[0], args.only)]
     if not steps:
-        sys.exit(f"no step has {args.only!r} in its name")
+        sys.exit(f"no step has any of {args.only!r} in its name")
     with concurrent.futures.ThreadPoolExecutor(args.j) as pool:
         results = list(pool.map(lambda s: run_step(setup, s), steps))
     failed = report(args.commit, results)
@@ -254,7 +259,7 @@ def run_all_steps(args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("commit", nargs="?", default="HEAD")
-    parser.add_argument("--only", default="", help="part of the name of a step")
+    parser.add_argument("--only", default="", help="parts of names of steps, with commas between them")
     parser.add_argument("-j", "--at-once", dest="j", type=int, default=8, help="steps at the same time, each of which may have 4 jobs")
     parser.add_argument("--there", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--changed", nargs="*", default=[], help=argparse.SUPPRESS)
