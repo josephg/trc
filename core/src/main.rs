@@ -118,7 +118,7 @@ fn drive(o: &opts::Opts) -> i32 {
         let l = std::mem::take(&mut *realstd::WANTED.lock().unwrap());
         let spare = std::mem::take(&mut *SPARE.lock().unwrap());
         if !spare.is_empty() { o.to_mut().externs.retain(|e| !spare.contains(&e.0)); }
-        let r = r.and_then(|r| { for n in l.into_iter().filter(|_| r == MORE) { o.to_mut().externs.push((n.into(), realstd::more(n)?)); } Ok(r) });
+        let r = r.and_then(|r| { for n in l.into_iter().filter(|_| r == MORE) { o.to_mut().externs.push((n.into(), realstd::more(n)?)); if let Some(b) = realstd::base_with(n) { o.to_mut().base = Some(b?); } } Ok(r) });
         match r { Ok(MORE) => {} Ok(r) => return r, Err(e) => { if !e.is_empty() { opts::error(&e, ""); } return 1; } }
     }
 }
@@ -821,7 +821,8 @@ fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops
     // With several threads, symbols, types and tokens get their numbers and places by chance. Programs do not show it, but images do; and those that anybody may
     // make again must fit what stands on them.
     // A part of the library: with its code, which is made for the usual options. Nobody has it with others.
-    let making = o.lib && if base.is_none() { o.name == "core" } else { inside() && realstd::with_code(&o.name) } && !o.rlib.is_empty() && o.loud && o.libopt;
+    // One that is only there to join others has none: that would be made anew each time, and of all below it.
+    let making = !trusted && o.lib && if base.is_none() { o.name == "core" } else { inside() && realstd::with_code(&o.name) } && !o.rlib.is_empty() && o.loud && o.libopt;
     // For the images of the library the tables are to be small and in order, as every program reads them.
     let one = trusted || making || o.repro && o.lib;
     let wanted = if making && more { std::thread::available_parallelism().map_or(1, |n| n.get().min(8)) } else if more { if len < 32 << 10 { 1 } else { 8.min(1 + len / (32 << 10)) } } else { threads };

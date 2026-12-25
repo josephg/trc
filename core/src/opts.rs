@@ -356,6 +356,7 @@ pub fn parse(args: &[String]) -> Opts {
         let named = std::mem::take(&mut *crate::realstd::WANTED.lock().unwrap());
         for (n, c) in [("<test>", "derust_tests")].into_iter().filter(|_| test).chain([("<macros>", "derust_macros")].into_iter().filter(|_| procmac && !test)).chain(named.into_iter().map(|n| (n, n))) {
             o.externs.push((n.into(), crate::realstd::more(c).unwrap_or_else(|e| failed(e))));
+            if let Some(b) = crate::realstd::base_with(c) { o.base = Some(b.unwrap_or_else(|e| failed(e))); }
         }
     }
     o.about = [&o.bin, &o.rlib, &o.rmeta].into_iter().find(|x| !x.is_empty()).cloned().unwrap_or_default();

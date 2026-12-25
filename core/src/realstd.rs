@@ -53,6 +53,9 @@ const MACROS: &str = concat!("#![feature(proc_macro_internals, proc_macro_diagno
 /// Is this a part of the library whose code is made with its image? Those that crates of macros get as well are: most of the time of a macro is spent there, as every question of
 /// `syn` to the compiler goes through the bridge, and each of these crates would have to compile it.
 pub fn with_code(name: &str) -> bool { matches!(name, "core" | "alloc" | "std" | "rustc_literal_escaper" | "proc_macro" | "derust_macros") }
+/// What a crate that names `name` stands on in place of std, if there is something. What names `proc_macro` ends in a crate of macros, nearly always: with our side of the bridge below it,
+/// that is not compiled again on top of `syn`, and its code can be used.
+pub fn base_with(name: &str) -> Option<Result<String, String>> { (name == "proc_macro").then(|| more("derust_macros")) }
 /// Of these a program may name.
 pub const NAMED: &[&str] = &["test", "proc_macro", "<quote>"];
 /// How `image` was called, and those of `NAMED` that turned out to be needed.
