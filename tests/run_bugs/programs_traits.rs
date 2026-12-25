@@ -680,6 +680,55 @@ mod objects_of_private_traits {
     pub fn main() {}
 }
 
+mod long_tuples {
+    pub struct Yes;
+    pub struct No;
+    pub trait Any<T> {
+        type Out: Any<Yes> + Any<No>;
+    }
+    impl Any<Yes> for Yes {
+        type Out = Yes;
+    }
+    impl Any<No> for Yes {
+        type Out = Yes;
+    }
+    impl Any<No> for No {
+        type Out = No;
+    }
+    impl Any<Yes> for No {
+        type Out = Yes;
+    }
+    pub trait Con {
+        type Out: Any<Yes> + Any<No>;
+    }
+    struct A;
+    struct B;
+    impl Con for A {
+        type Out = Yes;
+    }
+    impl Con for B {
+        type Out = No;
+    }
+    macro_rules! imp {
+    (@build start = [$($S:ident,)*], ts = [$T1:ident,], bounds = [$($b:tt)*], out = [$($o:tt)*],) => { impl<$($S,)*> Con for ($($S,)*) where $($S: Con,)* $($b)* $T1::Out: Any<$($o)*>, { type Out = <$T1::Out as Any<$($o)*>>::Out; } };
+    (@build start = [$($S:ident,)*], ts = [$T1:ident, $($T:ident,)+], bounds = [$($b:tt)*], out = [$($o:tt)*],) => { imp! { @build start = [$($S,)*], ts = [$($T,)*], bounds = [$($b)* $T1::Out: Any<$($o)*>,], out = [<$T1::Out as Any<$($o)*>>::Out], } };
+    ($T1:ident, $($T:ident,)+) => { imp! { @build start = [$T1, $($T,)*], ts = [$($T,)*], bounds = [], out = [$T1::Out], } };
+}
+    imp!(T1, T2,);
+    imp!(T1, T2, T3,);
+    imp!(T1, T2, T3, T4,);
+    imp!(T1, T2, T3, T4, T5, T6, T7, T8, T9, T10,);
+    fn n<T: Con>() -> &'static str
+    where
+        T::Out: 'static,
+    {
+        std::any::type_name::<T::Out>().rsplit(':').next().unwrap()
+    }
+    pub fn main() {
+        println!("{} {} {}", n::<(A, B)>(), n::<(B, B, B)>(), n::<(B, B, A)>());
+    }
+}
+
 fn main() {
     print!("future_with_bounds: ");
     future_with_bounds::main();
@@ -707,4 +756,6 @@ fn main() {
     object_of_private_trait::main();
     print!("objects_of_private_traits: ");
     objects_of_private_traits::main();
+    print!("long_tuples: ");
+    long_tuples::main();
 }

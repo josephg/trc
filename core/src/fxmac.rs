@@ -306,6 +306,16 @@ impl<'g> Fx<'g> {
         self.scope[slot] = l;
         self.p = after;
     }
+    /// The same for those that foreign derives or attributes have made of the item at `start`, whose attributes begin at `first`: `proc-macro-hack` calls one behind it.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn derived_macs(&mut self, first: u32, start: u32) {
+        let g = self.g;
+        let (before, mut h) = (g.scope_at(first - 1), g.scope_at(start));
+        let mut l = vec![];
+        while h != 0 && h != before { let x = g.mac.scopes[h as usize - 1]; if x.0 != NONE { let m = g.mac_of(x.1 as usize); if !m.native.foreign() && m.open >= crate::X0 { l.push(m.open - 3); } } h = x.2; }
+        for p in l.into_iter().rev() { self.p = p; self.local_mac(); }
+    }
     /// Is the path at the cursor one to a macro?
     pub(super) fn at_mac_path(&self) -> bool { self.g.tok(self.mac_at()) & 63 == k::MACID }
     /// Where the last name of a path of names at the cursor is.

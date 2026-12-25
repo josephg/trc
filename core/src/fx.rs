@@ -1709,7 +1709,7 @@ impl<'g> Fx<'g> {
     fn opaque(&mut self, it: u32, a: Ty) -> Ty {
         let g = self.g;
         let t = g.intern(Tk::Proj(it, a));
-        if !self.seenp.contains(&t) && !g.projects(t, DEEP) {
+        if !self.seenp.contains(&t) && !g.projects(t, if self.said { DEEP } else { 64 }) { // Only what follows from others can go on without end.
             self.seenp.push(t);
             let x = &g.atys[it as usize];
             let (a, o) = g.own_split(it, a);
@@ -1771,7 +1771,8 @@ impl<'g> Fx<'g> {
             // Auto traits came last: they look into types that the other bounds may rule out.
             let l = [(a, x), (b, y)].iter().flat_map(|(m, gv)| self.g.bounds.slice(m.b0 as usize, m.nb as usize).iter().map(|b| (b.tr, b.args, *gv)).collect::<Vec<_>>()).collect::<Vec<_>>();
             let l = if self.hid.is_empty() { l } else { [l, self.alias_bounds().into_iter().map(|(tr, a)| (tr, a, NONE)).collect()].concat() };
-            self.together(l) && (!(self.g.hasj(a.args) || self.g.hasj(b.args)) || self.still_same(a.args, x, b.args, y))
+            // With associated types in the heads the bounds are asked once more: only then it may be known what these are, and with that what a parameter is.
+            self.together(l.clone()) && (!(self.g.hasj(a.args) || self.g.hasj(b.args)) || self.still_same(a.args, x, b.args, y) && self.together(l))
         }
     }
     /// Are `a` and `b` the same now that more is known? They may be if one has no end.
@@ -4115,6 +4116,23 @@ impl<'g> Fx<'g> {
         let x = self.poison(ty);
         E::new(ty, x)
     }
+    /// Is `r as &dyn Trait` a cast of a reference to something of which nothing is known yet? It says nothing of that.
+    #[cold]
+    fn untold_object(&mut self, from: Ty, to: Ty) -> bool {
+        let (f, t) = (self.sh(from), self.sh(to));
+        if mods(f) == 0 || mods(t) == 0 || self.der(f).0 > MUTREF { return false; }
+        let (i, d) = (self.sh(self.der(f).1), self.sh(self.der(t).1));
+        mods(d) == 0 && matches!(self.lk_any(d), Lt::Dyn(..)) && self.is_var(i) && !self.learn(i) && matches!(self.lk_any(i), Lt::Var)
+    }
+    /// Such a cast: the body is read once more with what the rest of it tells, as for `late_cast`.
+    #[cold]
+    fn late_cast_of(&mut self, e: E, ty: Ty) -> E {
+        let (at, i) = (self.p - 1, self.sh(self.der(self.sh(e.ty())).1));
+        if let Some(x) = self.castv.iter().find(|x| x.0 == at) { let is = x.1; self.unify(i, is); return self.cast(e, ty); }
+        self.casts.push((i, at, NONE));
+        let x = self.poison(ty);
+        E::new(ty, x)
+    }
     /// The casts of `late_cast` whose types are known now, only for what follows from them: in `Box::new(W::new(1)) as _` the bounds of an impl may tell the
     /// other parameters of `W`.
     #[cold]
@@ -4270,7 +4288,7 @@ impl<'g> Fx<'g> {
         loop {
             if made && self.tl_on { self.tl_made(l.ty()); }
             let t = self.t();
-            if t == kw(s::AS) { let at = self.p; self.p += 1; let ty = self.ty(); if mods(ty) != 0 && l.ty() & LOCAL != 0 { self.address(at, l.ty()); } if self.lnt.is_some() { self.advise_as(at, l.ty(), ty); } l = if ty & LOCAL != 0 { self.open_cast(l, ty, want, min) } else if self.tl_on { self.cast_said(l, ty, at + 1) } else if ty >= t::NPRIM && l.ty() & LOCAL != 0 { self.cast_open(l, ty) } else { self.cast(l, ty) }; if matches!(self.t(), k::LT | k::SHL) && !matches!(self.g.tok(self.p - 1) & 63, k::RP | k::RB | k::NTC) { self.err("`<` after a cast is parsed as generics"); } continue; }
+            if t == kw(s::AS) { let at = self.p; self.p += 1; let ty = self.ty(); if mods(ty) != 0 && l.ty() & LOCAL != 0 { self.address(at, l.ty()); } if self.lnt.is_some() { self.advise_as(at, l.ty(), ty); } if ty >= t::NPRIM && l.ty() & LOCAL != 0 && self.untold_object(l.ty(), ty) { l = self.late_cast_of(l, ty); continue; } l = if ty & LOCAL != 0 { self.open_cast(l, ty, want, min) } else if self.tl_on { self.cast_said(l, ty, at + 1) } else if ty >= t::NPRIM && l.ty() & LOCAL != 0 { self.cast_open(l, ty) } else { self.cast(l, ty) }; if matches!(self.t(), k::LT | k::SHL) && !matches!(self.g.tok(self.p - 1) & 63, k::RP | k::RB | k::NTC) { self.err("`<` after a cast is parsed as generics"); } continue; }
             if t >= 64 { return l; }
             let pr = PREC[t as usize];
             if pr < min || pr == 0 { return l; }
@@ -8010,6 +8028,7 @@ impl<'g> Fx<'g> {
         let (q, r) = crate::collect::stmt_attrs(g, self.p);
         if q >= end || g.tok(q) == k::SEMI { fail(q - 1, "expected statement after outer attribute"); }
         if off(r) { self.p = g.cut_stmt(q, end); return end; }
+        if r & crate::collect::PROC != 0 { self.derived_macs(self.p, q); }
         self.p = q;
         let e = g.skip_stmt(q, end);
         if e >= end || self.off_from(e, end) { e } else { end }
@@ -9001,7 +9020,7 @@ impl<'g> Fx<'g> {
             let mut un = 0;
             for i in 0..self.lt.len() { let r = self.norm(LOCAL | i as u32, true); un |= r; self.b.ltres.push(r); if r & LOCAL == 0 { self.lt[i] = Lt::Link(r); } }
             // It is read again, see `late_cast`.
-            if !self.casts.is_empty() { return; }
+            if !self.casts.is_empty() { self.pclos.clear(); self.later.clear(); self.trans.clear(); self.simds.clear(); return; }
             if un & LOCAL != 0 { self.unsolved(); }
             if !self.asms.is_empty() { self.asm_settle(); }
             for &(v, _) in &self.late { if self.norm(self.vars[v as usize].ty(), true) & LOCAL != 0 { fail(self.p - 1, "type annotations needed"); } }

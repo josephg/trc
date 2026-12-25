@@ -290,6 +290,56 @@ mod statement_and_more {
     }
 }
 
+mod future_in_type_macro {
+    use std::{
+        future::Future,
+        net::{SocketAddr, SocketAddrV4},
+        pin::Pin,
+        task::{Context, Poll},
+    };
+    macro_rules! ret {
+        (impl Future<Output = $out:ty>, $fut:ty) => {
+            $fut
+        };
+    }
+    pub enum Fut<I> {
+        Ready(std::io::Result<I>),
+        Done,
+    }
+    impl<I> Unpin for Fut<I> {}
+    impl<I: Iterator<Item = SocketAddr>> Future for Fut<I> {
+        type Output = std::io::Result<I>;
+        fn poll(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Self::Output> {
+            match std::mem::replace(self.get_mut(), Fut::Done) {
+                Fut::Ready(r) => Poll::Ready(r),
+                Fut::Done => panic!(),
+            }
+        }
+    }
+    pub trait To {
+        type Iter: Iterator<Item = SocketAddr>;
+        fn to(&self) -> ret!(impl Future<Output = Self::Iter>, Fut<Self::Iter>);
+    }
+    impl To for SocketAddr {
+        type Iter = std::option::IntoIter<SocketAddr>;
+        fn to(&self) -> ret!(impl Future<Output = Self::Iter>, Fut<Self::Iter>) {
+            Fut::Ready(Ok(Some(*self).into_iter()))
+        }
+    }
+    impl To for SocketAddrV4 {
+        type Iter = std::option::IntoIter<SocketAddr>;
+        fn to(&self) -> ret!(impl Future<Output = Self::Iter>, Fut<Self::Iter>) {
+            SocketAddr::V4(*self).to()
+        }
+    }
+    pub fn main() {
+        let a: SocketAddr = "1.2.3.4:5".parse().unwrap();
+        if let Fut::Ready(Ok(mut i)) = a.to() {
+            println!("{:?}", i.next());
+        }
+    }
+}
+
 fn main() {
     print!("patterns: ");
     patterns::main();
@@ -313,4 +363,6 @@ fn main() {
     after_a_let::main();
     print!("statement_and_more: ");
     statement_and_more::main();
+    print!("future_in_type_macro: ");
+    future_in_type_macro::main();
 }

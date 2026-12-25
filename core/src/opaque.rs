@@ -165,7 +165,7 @@ impl Fx<'_> {
                 }
             }
             let mut q = tf.sig + (g.tok(tf.sig) >> 6) + 1;
-            while !matches!(g.tok(q) & 63, k::LC | k::SEMI) && g.tok(q) != kw(s::WHERE) { if g.tok(q) == kw(s::IMPL) && g.iitems[slot(self.rets(im.tr, q))] == 0 { fail(f.sig - 1, format!("method `{}` has an incompatible type for its trait: there is no type where the result of the trait's fn has `impl Trait`", g.name(f.name))); } q += 1; }
+            while !matches!(g.tok(q) & 63, k::LC | k::SEMI) && g.tok(q) != kw(s::WHERE) { if g.tok(q) & 63 == k::MACID { q = crate::collect::call_group(g, q); q += g.tok(q) >> 6; } if g.tok(q) == kw(s::IMPL) && g.iitems[slot(self.rets(im.tr, q))] == 0 { fail(f.sig - 1, format!("method `{}` has an incompatible type for its trait: there is no type where the result of the trait's fn has `impl Trait`", g.name(f.name))); } q += 1; }
         }
     }
     /// `use<'a, T>`: which parameters the hidden type may name. That must be all types and constants, so it tells of lifetimes only.

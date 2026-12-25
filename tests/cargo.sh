@@ -3,6 +3,7 @@
 . "$(dirname "$0")/../tools/rustversion.sh"
 export RUSTUP_AUTO_INSTALL=0
 unset RUSTC_BOOTSTRAP # build scripts look at it
+tests=$(cd "$(dirname "$0")" && pwd)
 cc=$(cd "$(dirname "$1")" && pwd)/$(basename "$1"); T=$(mktemp -d); cp -R "$(dirname "$0")/cargo" $T/ws; cd $T/ws || exit 1; ulimit -t 20
 export RUSTC=$cc CARGO_TARGET_DIR=$T/target CARGO_NET_OFFLINE=true CARGO_TERM_COLOR=never RUSTFLAGS= ; unset RUSTC_WRAPPER
 bad() { echo "BAD cargo: $1"; tail -20 $T/log; rm -rf "$T"; exit 1; }
@@ -32,4 +33,7 @@ c test -p a --lib || bad test; grep -q '^test t::one ... ok' $T/log && grep -q '
 echo '#[test] fn three() { assert_eq!(1, 2); }' >> a/src/lib.rs; c test -p a --lib && bad "a test that fails is not seen"; grep -q '^test result: FAILED. 2 passed; 1 failed' $T/log || bad "output of a test that fails"
 c test -p a --lib t:: || bad "a filter"
 echo 'pub fn no() -> i32 { "x" }' >> a/src/lib.rs; c build && bad "an error is not seen"; grep -q 'mismatched types' $T/log && grep -q -- '--> a/src/lib.rs:4:22' $T/log || bad "message"
+# A macro asks for the package that calls it, also where a body of a library is compiled with the program, or the library again.
+cp -R "$tests/cargo_macros" $T/macros; cd $T/macros || exit 1
+c run -q || bad "macros"; grep -q '^app of app, one of one, two of two, one of one, two of two$' $T/log || bad "the environment of macros"
 rm -rf "$T"; echo "cargo: ok"

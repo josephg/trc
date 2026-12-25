@@ -611,6 +611,7 @@ impl Fx<'_> {
                     let l = self.plist(&l);
                     let a = self.tuple(&[u, l]);
                     let old = std::mem::replace(&mut self.spec, true);
+                    self.fuel = FUEL;
                     let is = self.may(tr, a, 0);
                     self.spec = old;
                     if !is { continue; }

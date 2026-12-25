@@ -200,7 +200,7 @@ impl<'g> Fx<'g> {
         self.st = st;
         let r = if w != NONE && self.sh(r.ty()) == t::NEVER { self.coerce(r, w) } else { r };
         // For most types only one impl orders them, and that tells the type on the right: `slice < &vec`.
-        let r = if o > op::NE && w != NONE && !tag && self.refs_differ(w, r.ty()) { self.coerce(r, w) } else { r };
+        let r = if o > op::NE && w != NONE && !tag && self.refs_differ(w, r.ty()) && !self.ordered(lt, r.ty()) { self.coerce(r, w) } else { r };
         // Only of raw pointers does `==` alone take the values; all others are borrowed.
         if tag || mods(lt) != 0 && self.der(lt).0 <= MUTREF { l = self.reread(place, l, t0); }
         if tag && self.unify(lt, r.ty()) { let r = self.glance(r); let b = self.s(r); let a = self.s(l); self.hz(a, t0); return E::new(t::BOOL, S(self.bin(o, lt, a, b))); }
@@ -208,6 +208,16 @@ impl<'g> Fx<'g> {
         if self.incl { for e in [place, r] { if let L(p, q) = e.v() { let t = self.sh(e.ty()); if mods(t) != 0 { self.note_all(p, q, t); } } } }
         self.hzv(l.v(), t0);
         self.for_op(at, |f| f.cmp_places(o, l, r))
+    }
+    /// Is there an impl that orders what these two references lead to?
+    #[cold]
+    fn ordered(&mut self, a: Ty, b: Ty) -> bool {
+        let (a, b) = (self.sh(a), self.sh(b));
+        if mods(a) == 0 || mods(b) == 0 { return false; }
+        let (a, b) = (self.sh(self.der(a).1), self.sh(self.der(b).1));
+        let args = self.tuple(&[a, b]);
+        self.fuel = FUEL;
+        self.may(self.lang(La::PARTIAL_ORD), args, 0)
     }
     /// Are both references, to something of different types?
     fn refs_differ(&self, w: Ty, f: Ty) -> bool {

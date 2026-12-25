@@ -32,6 +32,8 @@ pub struct Binder {
     base: u32,
     /// Of an object: where `Record::l` has its lifetime.
     pub own: usize,
+    /// Does the object live as long as the reference to it, as nothing else is said?
+    pub near: bool,
     marks: Marks,
     /// Was the reader within another such type, and which is the outermost that can be seen from here?
     was: bool, first: usize,
@@ -224,7 +226,7 @@ impl Fx<'_> {
         self.slo.binders.push(Binder { was: self.marking, first, base: object as u32, ..Default::default() });
         self.marking = true;
         if object && self.slo.rec.is_some() { self.record_own(near.map(|(_, k, i)| (k, i)), start); }
-        if let Some((_, k, i)) = near { self.mark_own(Some((k, i))); }
+        if let Some((_, k, i)) = near { self.mark_own(Some((k, i))); self.slo.binders.last_mut().unwrap().near = true; }
     }
     /// The object that is being read lives as long as this lifetime.
     fn mark_own(&mut self, by: Option<(usize, u32)>) {
@@ -320,6 +322,14 @@ impl Fx<'_> {
         let r = self.bound_by(name);
         if self.slo.rec.is_some() { self.record_bound(r, name); }
         self.mark_own(r);
+        self.slo.binders.last_mut().unwrap().near = false;
+    }
+    /// The object that ends at the cursor is of trait `tr`. What this asks of all its types comes before what is around the object: a `&'a dyn Any` is to one that lives for ever.
+    #[cold]
+    pub(super) fn object_lives(&mut self, tr: u32) {
+        if !self.slo.binders.last().unwrap().near { return; }
+        if self.g.traits[tr as usize].state == 0 { crate::trait_bounds(self.g, tr as usize); }
+        if self.trait_lives(tr, 0) != 0 { self.mark_own(None); }
     }
     /// Lifetimes that a path leaves out, of a type or trait with the parameters `lt`.
     #[cold]

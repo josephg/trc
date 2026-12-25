@@ -1116,11 +1116,13 @@ pub struct X<'g> {
     home: Cell<(u32, bool)>,
     /// What the `use`s in bodies name, while the items there are collected: (block, name, macro), or (block, `NONE`, module) for a glob.
     pub uses: Vec<(u32, u32, Def)>,
+    /// The modules that they name, for the paths of the next: (block, name, module).
+    pub near: Vec<(u32, u32, Def)>,
     /// What names mean: (textual scope, name, module).
     known: Box<[Cell<((u32, u32, u32), *const Macro)>]>,
 }
 impl<'g> X<'g> {
-    pub fn new(g: &'g G) -> Self { X { g, lines: g.lines, base: 0, end: 0, pos: 0, start: 0, unfit: (0, 0), call: 0, notes: vec![], cur: vec![], nxt: vec![], bb: vec![], ev: vec![], order: vec![], lv: vec![], reps: vec![], at: vec![], depth: 0, marks: false, far: 0, locals: vec![], home_of: vec![], module: 0, live: 0, scope: None, until: NONE, first: false, expr: false, home: Cell::new((NONE, false)), uses: vec![], known: vec![Cell::new(((NONE, 0, 0), std::ptr::null())); KNOWN].into() } }
+    pub fn new(g: &'g G) -> Self { X { g, lines: g.lines, base: 0, end: 0, pos: 0, start: 0, unfit: (0, 0), call: 0, notes: vec![], cur: vec![], nxt: vec![], bb: vec![], near: vec![], ev: vec![], order: vec![], lv: vec![], reps: vec![], at: vec![], depth: 0, marks: false, far: 0, locals: vec![], home_of: vec![], module: 0, live: 0, scope: None, until: NONE, first: false, expr: false, home: Cell::new((NONE, false)), uses: vec![], known: vec![Cell::new(((NONE, 0, 0), std::ptr::null())); KNOWN].into() } }
     /// Lints look at the expansions in bodies of the program once all are read.
     #[cold]
     #[inline(never)]
@@ -1397,6 +1399,15 @@ impl<'g> X<'g> {
             m = g.modules[m as usize].parent;
         }
     }
+    /// The module that a `use` in block `m` or in one around it calls `sym`.
+    fn near_mod(&self, mut m: u32, sym: u32) -> Option<Def> {
+        if self.near.is_empty() { return None; }
+        loop {
+            if let Some(x) = self.near.iter().rev().find(|x| x.0 == m && x.1 == sym) { return Some(x.2); }
+            if !self.g.modules[m as usize].block { return None; }
+            m = self.g.modules[m as usize].parent;
+        }
+    }
     /// Notes the macros that the `use` in block `m` names, whose tree starts at `q`, in `x` if that is not 0. What cannot be found yet is left out.
     pub fn note_use(&mut self, m: u32, mut q: u32, mut x: Def) -> u32 {
         let g = self.g;
@@ -1407,9 +1418,10 @@ impl<'g> X<'g> {
             match t & 63 {
                 k::STAR => { if dk(x) == d::MOD { self.uses.push((m, NONE, x)); } return q + 1; }
                 k::LC => { let end = q + (t >> 6); q += 1; while q < end { let n = if any && x == 0 { end } else { self.note_use(m, q, x) }; q = if n > q { n + 1 } else { end }; } return end + 1; }
-                k::IDENT | k::KW if g.tok(q + 1) == k::PATH => { x = if !any { g.first(m, t >> 6, 0) } else if x == 0 { 0 } else if t == kw(s::SUPER) { g.up(x) } else { g.member(x, t >> 6, 0, m) }; any = true; q += 2; }
+                k::IDENT | k::KW if g.tok(q + 1) == k::PATH => { x = if !any { self.near_mod(m, t >> 6).unwrap_or_else(|| g.first(m, t >> 6, 0)) } else if x == 0 { 0 } else if t == kw(s::SUPER) { g.up(x) } else { g.member(x, t >> 6, 0, m) }; any = true; q += 2; }
                 k::IDENT => {
                     let (name, end) = if g.tok(q + 1) == kw(s::AS) { (g.tok(q + 2) >> 6, q + 3) } else { (t >> 6, q + 1) };
+                    if any && dk(x) == d::MOD { let y = g.member(x, t >> 6, 0, m); if dk(y) == d::MOD { self.near.push((m, name, y)); } }
                     if dk(x) == d::MOD { let (r, v) = g.lookup_vis(di(x) as u32, MACSYM | t >> 6, 0, m); if r != 0 && g.sees(v, m) { self.uses.push((m, name, r)); } }
                     else if !any && name != t >> 6 && !g.bare(m) && g.lexical(m, MACSYM | t >> 6, 0) == 0 { let r = g.global_mac(m, t >> 6); if r != 0 { self.uses.push((m, name, r)); } }
                     return end;
@@ -2643,7 +2655,7 @@ impl G {
     pub fn own(&self, q: u32) -> bool { self.mine(q) && crate::image::away() == 0 }
     /// Is it in the text of this crate, or made while this one is compiled, if only for a body of a library?
     /// The textual scope of macros at `r`, once all items are collected.
-    fn scope_at(&self, r: u32) -> u32 {
+    pub fn scope_at(&self, r: u32) -> u32 {
         let last = |l: &[(u32, u32)]| { let i = l.partition_point(|x| x.0 <= r); if i == 0 { None } else { Some(l[i - 1].1) } };
         if self.mine(r) { last(&self.mac.log) } else { self.mac.logs.iter().rev().find_map(|l| last(if r < X0 { l.0 } else { l.1 })) }.unwrap_or(0)
     }

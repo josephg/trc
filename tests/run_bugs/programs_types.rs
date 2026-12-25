@@ -466,6 +466,366 @@ mod cast_to_open_rc {
     }
 }
 
+mod any_behind_reference {
+    use std::{any::Any, marker::PhantomData, rc::Rc};
+    pub trait Fac<R> {
+        type Out;
+        fn new(&self, r: R) -> Self::Out;
+    }
+    pub struct Map<F>(F);
+    impl<R, O, F: Fn(R) -> O> Fac<R> for Map<F> {
+        type Out = O;
+        fn new(&self, r: R) -> O {
+            (self.0)(r)
+        }
+    }
+    pub trait IntoFac<S> {
+        fn into_fac(self) -> S;
+    }
+    impl<F: Fn(u8) -> u8> IntoFac<Map<F>> for Map<F> {
+        fn into_fac(self) -> Self {
+            self
+        }
+    }
+    pub struct Up<T>(PhantomData<T>);
+    impl<T> Fac<T> for Up<T> {
+        type Out = ();
+        fn new(&self, _: T) {}
+    }
+    type Call<T> = dyn Fn(&T, &mut Vec<u8>);
+    pub struct Builder<T, S, U = Up<T>> {
+        up: Option<U>,
+        on: Option<Rc<Call<T>>>,
+        p: PhantomData<(T, S)>,
+    }
+    pub struct Service<T, S, U = Up<T>> {
+        on: Option<Rc<Call<T>>>,
+        s: S,
+        p: PhantomData<(T, U)>,
+    }
+    impl<T, S: Fac<u8>> Service<T, S> {
+        pub fn build() -> Builder<T, S> {
+            Builder {
+                up: None,
+                on: None,
+                p: PhantomData,
+            }
+        }
+    }
+    impl<T, S: Fac<u8>, U: Fac<T, Out = ()>> Builder<T, S, U> {
+        pub fn keep(self, _: u8) -> Self {
+            self
+        }
+        pub fn on_connect_ext<F: Fn(&T, &mut Vec<u8>) + 'static>(mut self, f: F) -> Self {
+            self.on = Some(Rc::new(f));
+            self
+        }
+        pub fn finish<F: IntoFac<S>>(self, f: F) -> Service<T, S, U> {
+            let _ = self.up;
+            Service {
+                on: self.on,
+                s: f.into_fac(),
+                p: PhantomData,
+            }
+        }
+    }
+    impl<S: Fac<u8>, U: Fac<u32, Out = ()>> Service<u32, S, U> {
+        pub fn tcp(self) -> Vec<u8> {
+            let mut v = vec![];
+            let _ = self.s.new(1);
+            if let Some(f) = self.on {
+                f(&7, &mut v);
+            }
+            v
+        }
+    }
+    type Handler = Rc<dyn Fn(&dyn Any, &mut Vec<u8>)>;
+    fn run(h: Option<Handler>, n: Option<u8>) -> Vec<u8> {
+        let go = move || {
+            let mut svc = Service::build().keep(1).keep(2);
+            if let Some(n) = n {
+                svc = svc.keep(n);
+            }
+            if let Some(h) = h.clone() {
+                svc = svc.on_connect_ext(move |io: &_, ext: _| (h)(io as &dyn Any, ext));
+            };
+            svc.finish(Map(move |x: u8| x + 1)).tcp()
+        };
+        go()
+    }
+    pub fn main() {
+        println!(
+            "{:?} {:?}",
+            run(Some(Rc::new(|a, v| v.push(a.downcast_ref::<u32>().copied().unwrap_or(0) as u8))), None),
+            run(None, Some(1))
+        );
+    }
+}
+
+mod closure_takes_any {
+    use std::{any::Any, rc::Rc};
+    type H = Rc<dyn Fn(&dyn Any, &mut Vec<u8>)>;
+    fn run(_: Option<H>) {}
+    fn one(_: H) {}
+    pub fn main() {
+        run(Some(Rc::new(|a, v| v.push(a.downcast_ref::<u32>().copied().unwrap_or(0) as u8))));
+    }
+}
+
+mod operators_of_many_types {
+    use std::ops::{Div, Mul};
+    pub trait Real {}
+    impl Real for f32 {}
+    pub trait Stimulus {}
+    impl Stimulus for f32 {}
+    pub trait FromScalar {
+        type Scalar;
+    }
+    pub trait FromScalarArray<const N: usize>: FromScalar {
+        fn from_array(s: [Self::Scalar; N]) -> Self;
+    }
+    impl FromScalar for f32 {
+        type Scalar = f32;
+    }
+    pub trait Premultiply: Sized {
+        type Scalar: Real + Stimulus;
+        fn premultiply(self, a: Self::Scalar) -> PreAlpha<Self>;
+    }
+    pub struct PreAlpha<C: Premultiply> {
+        pub color: C,
+        pub alpha: C::Scalar,
+    }
+    pub unsafe trait ArrayCast {
+        type Array;
+    }
+    unsafe impl<C, T, const N: usize> ArrayCast for PreAlpha<C>
+    where
+        C: Premultiply<Scalar = T> + ArrayCast<Array = [T; N]>,
+    {
+        type Array = [T; N];
+    }
+    pub struct Jab<T> {
+        a: T,
+        b: T,
+    }
+    unsafe impl<T> ArrayCast for Jab<T> {
+        type Array = [T; 2];
+    }
+    impl<T> Premultiply for Jab<T>
+    where
+        T: Real + Stimulus + Clone + Mul<T, Output = T> + Div<T, Output = T>,
+    {
+        type Scalar = T;
+        fn premultiply(self, a: T) -> PreAlpha<Self> {
+            PreAlpha {
+                color: Jab {
+                    a: self.a * a.clone(),
+                    b: self.b * a.clone(),
+                },
+                alpha: a,
+            }
+        }
+    }
+    impl<C: Premultiply, const N: usize> From<[C::Scalar; N]> for PreAlpha<C>
+    where
+        PreAlpha<C>: ArrayCast<Array = [C::Scalar; N]>,
+    {
+        fn from(_: [C::Scalar; N]) -> Self {
+            panic!("array")
+        }
+    }
+    impl<C> From<C> for PreAlpha<C>
+    where
+        C: Premultiply,
+        C::Scalar: Stimulus,
+    {
+        fn from(_: C) -> Self {
+            panic!("one")
+        }
+    }
+    impl<T, V, const N: usize> From<[PreAlpha<Jab<T>>; N]> for PreAlpha<Jab<V>>
+    where
+        [T; N]: Default,
+        V: FromScalarArray<N, Scalar = T>,
+        Jab<T>: Premultiply<Scalar = T>,
+        Jab<V>: Premultiply<Scalar = V>,
+    {
+        fn from(c: [PreAlpha<Jab<T>>; N]) -> Self {
+            let (mut a, mut b, mut alpha): ([T; N], [T; N], [T; N]) = Default::default();
+            for (i, c) in IntoIterator::into_iter(c).enumerate() {
+                a[i] = c.color.a;
+                b[i] = c.color.b;
+                alpha[i] = c.alpha;
+            }
+            PreAlpha {
+                color: Jab {
+                    a: V::from_array(a),
+                    b: V::from_array(b),
+                },
+                alpha: V::from_array(alpha),
+            }
+        }
+    }
+    pub fn main() {
+        let p = Jab { a: 1f32, b: 2. }.premultiply(0.5);
+        println!("{} {} {}", p.color.a, p.color.b, p.alpha);
+    }
+}
+
+mod variable_of_first_reading {
+    pub fn main() {
+        let m = |v| {
+            let r = v;
+            r == "a"
+        };
+        println!("{}", m("a"));
+    }
+}
+
+mod closures_twice {
+    use std::ffi::{OsStr, OsString};
+    struct M {
+        vals: Vec<OsString>,
+    }
+    trait AnyArg<'a, 'b> {
+        fn requires(&self) -> Option<&[(Option<&'b str>, &'a str)]>;
+    }
+    struct A;
+    impl<'a, 'b> AnyArg<'a, 'b> for A
+    where
+        'static: 'b,
+    {
+        fn requires(&self) -> Option<&[(Option<&'b str>, &'a str)]> {
+            None
+        }
+    }
+    struct B<'a, 'b>(Vec<(Option<&'b str>, &'a str)>);
+    impl<'a, 'b> AnyArg<'a, 'b> for B<'a, 'b> {
+        fn requires(&self) -> Option<&[(Option<&'b str>, &'a str)]> {
+            Some(&self.0)
+        }
+    }
+    fn check<'a, 'b, T: AnyArg<'a, 'b>>(a: &T, ma: &M) -> bool {
+        if let Some(reqs) = a.requires() {
+            for &(val, name) in reqs.iter().filter(|&&(val, _)| val.is_some()) {
+                let missing = |v| v == val.expect("internal") && !name.contains("x");
+                if ma.vals.iter().any(missing) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+    pub fn main() {
+        let m = M { vals: vec!["a".into()] };
+        let _: &OsStr = &m.vals[0];
+        println!(
+            "{} {} {}",
+            check(&A, &m),
+            check(&B(vec![(Some("a"), "n")]), &m),
+            check(&B(vec![(Some("a"), "x")]), &m)
+        );
+    }
+}
+
+mod paths_and_bytes {
+    fn paths(source: &[u8]) -> (Option<&[u8]>, bool, Option<&[u8]>) {
+        let mut fields = source.split(|b| *b == 0);
+        let mut installation = None;
+        let mut is_system = false;
+        let mut system = None;
+        while let (Some(scope), Some(origin)) = (fields.next(), fields.next()) {
+            let Some(path) = origin.strip_prefix(b"file:") else { continue };
+            let first = installation.is_none();
+            let ip = *installation.get_or_insert(path);
+            if first {
+                is_system = scope == b"system";
+            }
+            if scope == b"system" && system.is_none_or(|current| current == ip) {
+                system = Some(path);
+            }
+        }
+        (installation, is_system, system)
+    }
+    pub fn main() {
+        println!("{:?}", paths(b"system\0file:a\0x\0file:b\0system\0file:c"));
+    }
+}
+
+mod compared_references {
+    //@ check-pass
+
+    use std::cmp::Ordering;
+
+    struct NotFloat;
+
+    impl PartialEq<f64> for NotFloat {
+        fn eq(&self, other: &f64) -> bool {
+            other.is_nan()
+        }
+    }
+
+    impl PartialEq<NotFloat> for f64 {
+        fn eq(&self, other: &NotFloat) -> bool {
+            other == self
+        }
+    }
+
+    impl PartialOrd<f64> for NotFloat {
+        fn partial_cmp(&self, other: &f64) -> Option<Ordering> {
+            other.is_nan().then_some(Ordering::Equal)
+        }
+    }
+
+    impl PartialOrd<NotFloat> for f64 {
+        fn partial_cmp(&self, other: &NotFloat) -> Option<Ordering> {
+            other.partial_cmp(self).map(Ordering::reverse)
+        }
+    }
+
+    pub fn main() {
+        let value = NotFloat;
+        let _ = value == f64::NAN;
+        let _ = value != f64::NAN;
+        let _ = value < f64::NAN;
+        let _ = value <= f64::NAN;
+        let _ = value > f64::NAN;
+        let _ = value >= f64::NAN;
+
+        let _ = f64::NAN == value;
+        let _ = f64::NAN != value;
+        let _ = f64::NAN < value;
+        let _ = f64::NAN <= value;
+        let _ = f64::NAN > value;
+        let _ = f64::NAN >= value;
+
+        let _ = &value == &f64::NAN;
+        let _ = &value != &f64::NAN;
+        let _ = &value < &f64::NAN;
+        let _ = &value <= &f64::NAN;
+        let _ = &value > &f64::NAN;
+        let _ = &value >= &f64::NAN;
+
+        let _ = &f64::NAN == &value;
+        let _ = &f64::NAN != &value;
+        let _ = &f64::NAN < &value;
+        let _ = &f64::NAN <= &value;
+        let _ = &f64::NAN > &value;
+        let _ = &f64::NAN >= &value;
+
+        generic(value);
+    }
+
+    fn generic<T: PartialOrd<f64>>(value: T) {
+        let _ = value == f64::NAN;
+        let _ = value != f64::NAN;
+        let _ = value < f64::NAN;
+        let _ = value <= f64::NAN;
+        let _ = value > f64::NAN;
+        let _ = value >= f64::NAN;
+    }
+}
+
 fn main() {
     print!("chain_of_slices: ");
     chain_of_slices::main();
@@ -495,4 +855,18 @@ fn main() {
     closure_gives_shared_object::main();
     print!("cast_to_open_rc: ");
     cast_to_open_rc::main();
+    print!("any_behind_reference: ");
+    any_behind_reference::main();
+    print!("closure_takes_any: ");
+    closure_takes_any::main();
+    print!("operators_of_many_types: ");
+    operators_of_many_types::main();
+    print!("variable_of_first_reading: ");
+    variable_of_first_reading::main();
+    print!("closures_twice: ");
+    closures_twice::main();
+    print!("paths_and_bytes: ");
+    paths_and_bytes::main();
+    print!("compared_references: ");
+    compared_references::main();
 }

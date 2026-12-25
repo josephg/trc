@@ -1026,6 +1026,7 @@ impl<'g> Collect<'g> {
         let g = self.g;
         let (mut local, mut ahead, mut globs, mut libs) = (vec![], vec![], false, vec![]);
         let start = q;
+        let near = self.x.as_ref().unwrap().near.len();
         while q < end {
             if g.tok(q) == k::HASH { if let Some(e) = cut_out(g, q, end) { q = e; continue; } }
             if hollow(g, q) { q += g.tok(q) >> 6; continue; }
@@ -1045,6 +1046,7 @@ impl<'g> Collect<'g> {
             if g.tok(q) == kw(s::MACRO) && g.tok(q + 1) & 63 == k::IDENT { local.push(g.tok(q + 1) >> 6); }
             q += 1;
         }
+        self.x.as_mut().unwrap().near.truncate(near);
         q = start;
         // What is in the arguments of a call may be cut out, by `cfg_select!` say, and what `in_bodies` only guesses to come from a file may be defined by another macro
         // of the body: in the end nothing waits for these.
@@ -1122,7 +1124,13 @@ impl<'g> Collect<'g> {
         if f.0.is_null() { self.unsure |= p >= crate::load::X0 || !self.g.mac.entered.load(Relaxed); return; }
         // The walk in order.rs has not come there yet.
         if x.held(f) || !self.g.mac.last.load(Relaxed) && x.hides(f, p) { self.unsure = true; return; }
+        let file = unsafe { &*f.0 }.native == Native::Include;
+        // Macros in the name of the file: those that are not known yet, by an import, are when the body is read, which takes an expression.
+        let own = |q: u32| self.g.tok(q) & 63 == k::MACID && !(s::STRINGIFY..=s::OPTION_ENV).contains(&(self.g.tok(q) >> 6));
+        if file && (f.2..f.2 + (self.g.tok(f.2) >> 6)).any(|q| own(q) && x.find(q).0.is_null()) { return; }
+        x.expr = file;
         let (s, e, after) = x.call(p);
+        x.expr = false;
         x.depth += 1;
         let n = self.made.len();
         self.made.push((p, s, e));
@@ -2080,6 +2088,8 @@ fn in_bodies(g: &G, chunks: &mut [Chunk]) {
     // A `macro_rules!` that its crate keeps to itself is not meant here; a `macro` may be, by its path.
     for m in (0..g.base.macs as usize).map(|i| &g.mac.defs[i]) { if m.items && (m.exported || g.core.0 == 0 || m.path) { names[m.name as usize] = true; any = true; } }
     for x in g.mac.renamed.iter() { names[x.0 as usize] = true; any = true; }
+    // The expression in such a file may be a block with items.
+    if g.syms.includes.load(Relaxed) { names[s::INCLUDE as usize] = true; any = true; }
     // Those in bodies are not known by more than their tokens.
     let mut local = vec![];
     let decl_macro = g.mac.feats.load(Relaxed) & DECL != 0;
