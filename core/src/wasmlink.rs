@@ -56,14 +56,15 @@ pub fn link(g: &G, cgs: &[Wasm], batches: &[Batch], fnpos: &VArr<(u32, u32)>, mu
     let (start, lit) = (g.base.objs as usize, *g.nstr1 as usize);
     let fnobjs = std::mem::take(&mut o.fnobjs);
     if let Some(f) = natives(g, &|_| None).1.first() { fail(0, format!("unsupported: linking the static library `{f}` for wasm")); }
-    // Calls that never happen need a fn of the right type all the same, so all these are imported.
-    live(g, cgs, &o, fnpos, &fnobjs, &mut vec![]);
+    let ext = externs(g, &o, true);
+    let mut near = ext.clone();
+    live(g, cgs, &o, fnpos, &fnobjs, &mut near);
+    let ext: Vec<usize> = ext.into_iter().map(|f| f as usize).collect();
     // What a linker of wasm says about memory; no other static can come from outside.
     const ENDS: [&str; 3] = ["__data_end", "__heap_base", "__heap_end"];
     let mut names = vec![];
     let ends = cells(g, cgs, &o, &mut names);
     if let Some(x) = ends.iter().find(|x| !ENDS.contains(&names[x.1])) { let c = g.cells.lock().unwrap().iter().find(|c| c.0 as usize == x.0).unwrap().1; fail(g.consts[c as usize].tok - 1, format!("undefined symbol `{}`: a wasm module cannot import a static", names[x.1])); }
-    let ext: Vec<usize> = externs(g, &o, true).into_iter().map(|f| f as usize).collect();
     let Order { all, lits, ipos, fars, .. } = o;
     let wasi = g.target.name == "wasm32-wasip1";
     // Imported fns: those of the runtime, our own, or from outside.
@@ -72,16 +73,17 @@ pub fn link(g: &G, cgs: &[Wasm], batches: &[Batch], fnpos: &VArr<(u32, u32)>, mu
     let mut fidx = vec![0u32; g.fns.len()];
     let outside: Vec<usize> = ext.iter().copied().filter(|&f| { let n = g.link_name(&g.fns[f]); find(n).is_none() && !OWN.contains(&n) }).collect();
     let mut imports: Vec<(&str, usize)> = vec![];
+    // Those that only code calls that never runs: a module does not start if an import does not exist, but a call needs a fn of the right type.
+    let mut gone: Vec<usize> = vec![];
     // Unlike elsewhere, a call only works with the types that the fn has.
     let mut seen: HashMap<&str, Sig> = HashMap::new();
     let clash: Vec<usize> = ext.iter().copied().filter(|&f| g.fns[f].cabi && { let n = g.link_name(&g.fns[f]); let s = imported(g, f as u32); s != *seen.entry(n).or_insert_with(|| find(n).map(|f| imported(g, f as u32)).or_else(|| OWN.iter().position(|x| *x == n).map(|i| OWNSIG[i])).unwrap_or(s)) }).collect();
     if !outside.is_empty() || !clash.is_empty() {
-        // Only those that something refers to: a module does not start if one of its imports does not exist.
         let mut used = vec![false; g.fns.len()];
         for b in &all { for r in &cgs[b.worker as usize].relocs()[b.r0 as usize..b.r1 as usize] { let k = r.target >> 30; let t = r.target & 0x3fff_ffff; if (k == 0 || k == 3) && t & RINST == 0 { used[t as usize] = true; } } }
         for x in fnobjs.iter() { if x.1 & RINST == 0 { used[x.1 as usize] = true; } }
         for &f in &clash { if used[f] { fail(g.fns[f].sig, format!("`{}` has another signature elsewhere, or in the library: not possible on wasm", g.link_name(&g.fns[f]))); } }
-        for &f in &outside { if used[f] { let n = g.link_name(&g.fns[f]); let i = imports.iter().position(|x| x.0 == n).unwrap_or_else(|| { imports.push((n, f)); imports.len() - 1 }); fidx[f] = i as u32; } }
+        for &f in &outside { if used[f] { if near.len() < ext.len() && !near.contains(&(f as u32)) && !g.in_lib(g.fns[f].module) { gone.push(f); continue; } let n = g.link_name(&g.fns[f]); let i = imports.iter().position(|x| x.0 == n).unwrap_or_else(|| { imports.push((n, f)); imports.len() - 1 }); fidx[f] = i as u32; } }
     }
     let base = imports.len() as u32;
     // Fns in the order of the code.
@@ -94,6 +96,8 @@ pub fn link(g: &G, cgs: &[Wasm], batches: &[Batch], fnpos: &VArr<(u32, u32)>, mu
         if i < batches.len() { let mut n = first[i]; for f in b.f0..b.f1 { let q = &g.fns[f as usize]; if q.body != 0 && q.np == 0 && fnpos[f as usize].0 != LATE { fidx[f as usize] = n; n += 1; } } }
         sigs.extend(c.fns[x..y].iter().map(|f| f.1));
     }
+    for (i, &f) in gone.iter().enumerate() { fidx[f] = base + (OWN.len() + sigs.len() + i) as u32; }
+    sigs.extend(gone.iter().map(|&f| imported(g, f as u32)));
     for &f in g.lates.lock().unwrap().iter().chain(&fars) { fidx[f as usize] = first[ipos[fnpos[f as usize].1 as usize] as usize]; }
     for &f in &ext { let n = g.link_name(&g.fns[f]); if let Some(x) = find(n) { fidx[f] = fidx[x]; } else if let Some(i) = OWN.iter().position(|x| *x == n) { fidx[f] = base + i as u32; } }
     if *g.direct == u32::MAX { for f in NBF as usize..g.fns.len() { let x = &g.fns[f]; if x.body == 0 && x.intr == 0 && x.import & crate::attr::OWN != 0 {
@@ -183,11 +187,11 @@ pub fn link(g: &G, cgs: &[Wasm], batches: &[Batch], fnpos: &VArr<(u32, u32)>, mu
         f.push(0xb); leb(&mut c, f.len()); c.extend(f);
     }
     let code: usize = all.iter().map(|b| (b.end - b.start) as usize).sum();
-    o.push(10); leb(&mut o, c.len() + code); o.extend(c);
+    o.push(10); leb(&mut o, c.len() + code + 4 * gone.len()); o.extend(c);
     let mut bases = Vec::with_capacity(all.len());
     let mut at = o.len();
     for b in &all { bases.push(at); at += (b.end - b.start) as usize; }
-    let mut d = vec![];
+    let mut d = [3, 0, 0, 0xb].repeat(gone.len());
     if dend > STACK { s.clear(); s.extend([1, 0]); cons(&mut s, STACK); s.push(0xb); leb(&mut s, dend - STACK); d.push(11); leb(&mut d, s.len() + dend - STACK); d.extend(&s); }
     let data = at + d.len();
     let total = data + dend - STACK;
