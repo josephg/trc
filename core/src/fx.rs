@@ -6347,6 +6347,7 @@ impl<'g> Fx<'g> {
                     let e = if self.at_end() || self.t() == k::DOT { Self::unit() } else { self.expr(rt, d) };
                     if self.div && !was { if let Some(l) = &mut self.lnt { l.outer(tk); } }
                     self.nostruct = ns;
+                    self.tl.rest = NONE;
                     self.ret_(e);
                     self.div = true;
                     Self::never()
@@ -7688,15 +7689,15 @@ impl<'g> Fx<'g> {
         let open = !m.any && m.want == NONE;
         self.div = false;
         let e = if whole && self.cx[i].label >= TRYBIKE { self.try_tail(i) } else if whole { let (w, mut d) = self.mw(&m); if open || self.dr && self.clash(d, self.cx[i].due) { d = ND; } self.block(w, d) } else if self.at_end() || self.t() == k::DOT { Self::unit() } else { let ns = std::mem::replace(&mut self.nostruct, false); if !self.cx[i].is_loop { self.err("break with value outside `loop`"); } let (w, mut d) = self.mw(&m); if open || self.dr && self.clash(d, self.cx[i].due) { d = ND; } let e = self.expr(w, d); self.nostruct = ns; e };
-        self.break_with(i, e);
+        self.break_with(i, e, whole);
     }
-    fn break_with(&mut self, i: usize, e: E) {
+    fn break_with(&mut self, i: usize, e: E, whole: bool) {
         let mut m = self.cx[i].sofar();
         let due = self.cx[i].due;
         if self.dr && self.clash(m.dst, due) && self.cls(e.ty()) == Cls::Agg { let e = self.temp(e); self.exit_cx(due, i); let e = self.pre0::<false>(e); self.join(&mut m, e); } else { self.join(&mut m, e); self.exit_cx(due, i); }
         self.cx[i].brk = m.out; self.cx[i].res = E::new(m.ty, if m.any { Done } else { Unit }); self.cx[i].node = m.node; self.cx[i].slot = m.slot; self.cx[i].mem = m.mem; self.cx[i].never = m.never;
         let b = self.cx[i].brk; self.jmp(b);
-        if self.tl_on { self.tl.put(trail::K::Break, 0, self.p, i as u32, 0); }
+        if self.tl_on { self.tl.put(trail::K::Break, whole as u8, self.p, i as u32, 0); }
         self.cx[i].broken |= !self.div; self.div = true;
     }
     /// `'a: { .. }`

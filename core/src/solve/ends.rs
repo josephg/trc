@@ -11,11 +11,8 @@ fn last_use(log: &Log, region: &Region) -> u32 {
         return u32::MAX;
     }
     let mut end = 0;
-    for v in region.vars {
-        if v == NONE {
-            break;
-        }
-        let x = &log.vars[v as usize];
+    for v in region.vars.iter().take_while(|v| **v != NONE).chain(log.more_of(region)) {
+        let x = &log.vars[*v as usize];
         let around = log.loop_around(x.last_use, |l| l.0 > x.declared || x.declared == 0);
         end = end.max(around.map_or(x.last_use, |l| l.1));
     }
@@ -47,7 +44,7 @@ impl Limit {
             let x = &log.vars[v as usize];
             x.last_use < self.early || self.after_loops(log, x)
         };
-        region.flags & UNIVERSAL as u32 == 0 && (region.vars[0] == NONE || before(region.vars[0]) && (region.vars[1] == NONE || before(region.vars[1])))
+        region.flags & UNIVERSAL as u32 == 0 && (region.vars[0] == NONE || before(region.vars[0]) && (region.vars[1] == NONE || before(region.vars[1])) && log.more_of(region).iter().all(|v| before(*v)))
     }
 
     /// The same for a variable that a loop may carry on to the place: one that begins after it is declared and before its last use.
