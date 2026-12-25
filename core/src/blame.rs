@@ -283,15 +283,18 @@ impl Maker<'_, '_> {
     /// The borrow `l`, whose pointer has the lifetime `region`, is still in use when its variable is gone: where that is an error, and which.
     fn outlived(&self, s: &Lives, gr: &Graph, l: &Loaned, region: u32) -> (u32, String) {
         let (at, root) = (self.fx.tl.l[l.ev as usize], self.root(l.of));
+        let brief = self.nodes[root as usize].way & BRIEF != 0;
         let kind = if self.fx.tl.params.iter().any(|p| self.root(p.1) == root) { "function parameter" } else { "local variable" };
         let name = self.name_of(root);
+        let whose = if brief { "temporary value".to_string() } else { format!("{kind} `{name}`") };
         let way = self.way_out(s, gr, region);
         if at.k == K::ClosureEnd && !way.is_empty() { return (at.tk, format!("closure may outlive the current function, but it borrows `{name}`, which is owned by the current function")); }
         if let Some(e) = way.iter().find(|e| e.why == Why::Return) {
             // Is the borrow itself what is returned?
             let what = if e.tk == at.tk { "reference to" } else { "value referencing" };
-            return (e.tk, format!("cannot return {what} {kind} `{name}`"));
+            return (e.tk, format!("cannot return {what} {whose}"));
         }
+        if brief { return (at.tk, "temporary value dropped while borrowed".into()); }
         (at.tk, format!("`{}` does not live long enough", self.name_of(l.of)))
     }
     /// The relations by which a lifetime has to outlive one from outside.

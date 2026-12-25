@@ -4143,7 +4143,10 @@ impl<'g> Fx<'g> {
                 if self.incl { self.note_ref(v, kd, e.ty()); }
                 if m && self.kctx { if let S(a) = v { let t = self.sh(e.ty()); if t & LOCAL != 0 || self.g.needs_drop(t) { self.lents.push(a); } } }
                 let mut r = E::new(self.ptr_to(self.sh(e.ty()), if raw { if m { CPTR + 1 } else { CPTR } } else { kd }), v);
-                if self.tl_on { self.tl.point(if raw { NONE } else { n }, amp, r.ty()); }
+                if self.tl_on {
+                    self.tl.point(if raw { NONE } else { n }, amp, r.ty());
+                    if DR && !raw && !ext && !(m && self.g.tok(q) & 63 == k::LB && self.g.tok(q + 1) & 63 == k::RB) { self.tl.passing(n); }
+                }
                 if t == k::ANDAND { let v = self.addr_of(r); r = E::new(self.ptr_to(r.ty(), REF), v); }
                 r
             }
@@ -7277,6 +7280,7 @@ impl<'g> Fx<'g> {
         let (m, ext, under, term) = if DR { (self.due(), std::mem::take(&mut self.d.ext), self.d.tail, self.d.term) } else { (0, false, 0, Default::default()) };
         let mut s0 = m;
         let y24 = DR && self.y24(open);
+        let mut passing = self.tl.brief.len() as u32;
         if self.g.lines { self.ends.push((m as u32, m as u32, close)); }
         // In a coroutine: the first local of the statement, and where that begins.
         let mut own = (usize::MAX, 0);
@@ -7290,7 +7294,7 @@ impl<'g> Fx<'g> {
                 continue;
             }
             if self.cmode { let m = (self.pos(), self.p); self.marks.push(m); }
-            if self.tl_on { self.tl.flush(); self.tl.val = NONE; if self.div { self.tl.put(trail::K::Stop, 0, self.p, 0, 0); } }
+            if self.tl_on { self.tl.flush(); self.tl.val = NONE; self.tl.passed(&mut passing, self.p); if self.div { self.tl.put(trail::K::Stop, 0, self.p, 0, 0); } }
             if DR { self.end_stmt(s0); s0 = self.due(); let last = self.is_last(end) && (up == 0 || self.up.last().unwrap().last); self.d.ext = ext && last; if last && y24 { self.term(end); } else { self.d.term.st = 0; } self.d.tail = if !last || y24 { s0 as u32 } else if under == drops::LABT { under } else { under.min(m as u32) }; }
             if self.g.lines { let i = self.pos(); self.line(self.p, i); if let Some(x) = self.ends.last_mut() { x.1 = s0 as u32; } }
             let (t, at) = (self.t(), self.p);
@@ -7330,7 +7334,7 @@ impl<'g> Fx<'g> {
             self.discard::<DR>(e);
         }
         if up != 0 { let f = self.leave_mac(up); (want, dst) = (f.want, f.dst); }
-        if self.tl_on { if tail { self.tl_coerce(want); self.tl_value(r.ty()); self.tl_ends(r.ty()); } else { self.tl.flush(); self.tl.val = NONE; if self.div { self.tl.put(trail::K::Stop, 0, self.p, 0, 0); } } }
+        if self.tl_on { if tail { self.tl_coerce(want); self.tl_value(r.ty()); self.tl_ends(r.ty()); if y24 { self.tl.passed(&mut passing, self.p); } } else { self.tl.flush(); self.tl.val = NONE; self.tl.passed(&mut passing, self.p); if self.div { self.tl.put(trail::K::Stop, 0, self.p, 0, 0); } } }
         if DR && !tail { self.end_stmt(s0); s0 = self.due(); }
         if tail {
             // The value of a block is not the place its tail names: copy unless the consumer is about to.

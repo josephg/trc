@@ -36,7 +36,7 @@ struct Borrow { at: u32, /** The place is on the stack; and where it ends, if a 
 /// An access: the number of its event, the place, what it does, the borrow whose change begins with it, and the next one of the same root.
 struct Access { at: u32, of: u32, way: Way, by: u32, next: u32 }
 /// A step through a body.
-enum Step<'a> { Access(u32, Way), Event(&'a Ev), Loop, Back, Dead(u32, u32) }
+enum Step<'a> { Access(u32, Way), Event(&'a Ev), Loop, Back, Dead(u32, u32, bool) }
 
 /// Memory for the short look, by places.
 #[derive(Default)]
@@ -53,7 +53,7 @@ pub struct Look {
     borrows: Vec<Borrow>,
     loops: Vec<(u32, u32)>,
     /// The ends of blocks: event, and which places are in them.
-    ends: Vec<(u32, u32, u32)>,
+    ends: Vec<(u32, u32, u32, bool)>,
     /// The borrows that are in danger: their events, in order.
     pub danger: Vec<u32>,
 }
@@ -161,7 +161,7 @@ impl Maker<'_, '_> {
                     if !self.met(&mut met, e.ty) { act(self, e.ty, way); }
                     f(self, i, Step::Event(e));
                 }
-                K::Dead => f(self, i, Step::Dead(e.node, e.ty)),
+                K::Dead => f(self, i, Step::Dead(e.node, e.ty, e.x != 0)),
                 K::Loop => f(self, i, Step::Loop),
                 K::Back => f(self, i, Step::Back),
                 K::Give | K::Lend | K::Call | K::Told | K::Item => f(self, i, Step::Event(e)),
@@ -229,7 +229,7 @@ impl Maker<'_, '_> {
         self.walk(l, gr, |me, i, s| match s {
             Step::Loop => { open.push(k.loops.len()); k.loops.push((i, NONE)) }
             Step::Back => if let Some(o) = open.pop() { k.loops[o].1 = i; },
-            Step::Dead(from, to) => k.ends.push((i, from, to)),
+            Step::Dead(from, to, brief) => k.ends.push((i, from, to, brief)),
             Step::Access(n, way) => if k.list[me.root(n) as usize] != NONE { k.add(i, me.root(n), n, way, NONE); },
             Step::Event(e) => {
                 if !wait.is_empty() {
@@ -249,7 +249,7 @@ impl Maker<'_, '_> {
         borrows.retain_mut(|b| {
             if b.own {
                 let of = self.root(b.of);
-                if let Some(e) = ends[ends.partition_point(|e| e.0 < b.at)..].iter().find(|e| e.1 <= of && of < e.2 && !self.fx.tl.kept.contains(&of)) { b.dead = e.0; }
+                if let Some(e) = ends[ends.partition_point(|e| e.0 < b.at)..].iter().find(|e| if e.3 { self.fx.tl.brief[e.1 as usize..e.2 as usize].contains(&of) } else { e.1 <= of && of < e.2 && !self.fx.tl.kept.contains(&of) && self.nodes[of as usize].el != El::Temp }) { b.dead = e.0; }
                 return true;
             }
             let round = loops.iter().any(|l| l.0 < b.at && b.at < l.1);
@@ -322,7 +322,7 @@ impl Maker<'_, '_> {
             if self.nodes[n as usize].el == El::Deref { return false; }
             n = self.nodes[n as usize].par;
         }
-        matches!(self.nodes[n as usize].el, El::Var(_) | El::Value)
+        matches!(self.nodes[n as usize].el, El::Var(_) | El::Value) || self.nodes[n as usize].way & BRIEF != 0
     }
     /// Is there a closure or a parameter in the type of the place, in which borrows may be?
     fn open(&self, n: u32) -> bool { n != NONE && self.fx.tl.clos != 0 && self.about(self.ty(n)) & OPEN != 0 }

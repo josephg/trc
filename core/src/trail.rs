@@ -73,7 +73,7 @@ pub enum K {
     Told,
     /// The value `node` is one that the iterator `ty` gives.
     Item,
-    /// A block ends: the variables among the places from `node` to `ty`.
+    /// A block ends: the variables among the places from `node` to `ty`. `x`: a statement, and the values in `Trail::brief` from .. to.
     Dead,
     /// Taken back.
     Nothing,
@@ -144,6 +144,8 @@ pub const UNION: u8 = 2;
 pub const LATE: u8 = 4;
 /// Of a variable: something was moved out of it, or it began without a value.
 pub const GONE: u8 = 8;
+/// It is one of `Trail::brief`.
+pub const PASSING: u8 = 16;
 
 /// An operand of which nobody has said what is done with it.
 #[derive(Clone, Copy)]
@@ -181,6 +183,8 @@ pub struct Trail {
     pub rests: Vec<u32>,
     /// Variables of `super let`: they do not end with their block.
     pub kept: Vec<u32>,
+    /// Values without a name to which a pointer was made, and which end with their statement.
+    pub brief: Vec<u32>,
     /// Per variable of the main pass its place.
     vars: Vec<u32>,
     pub pend: Option<Pend>,
@@ -233,6 +237,7 @@ impl Trail {
         self.ranges.clear();
         self.rests.clear();
         self.kept.clear();
+        self.brief.clear();
         self.vars.clear();
         self.calls.clear();
         self.args.clear();
@@ -292,6 +297,18 @@ impl Trail {
     }
     /// The variables among the places from `n` on do not end with their block.
     pub fn keep(&mut self, n: u32) { for i in n..self.nodes.len() as u32 { if matches!(self.nodes[i as usize].el, El::Var(_)) { self.kept.push(i); } } }
+    /// A pointer was made to the place `n`: if that is in a value without a name, this ends with the statement.
+    pub fn passing(&mut self, n: u32) {
+        let Some(root) = self.nodes.get(n as usize).map(|x| x.root) else { return };
+        if self.is_temp(root) && self.quiet == 0 && !self.brief.contains(&root) && !self.kept.contains(&root) { self.brief.push(root); }
+    }
+    /// The statement at `tk` ends, before which there were `from` of them.
+    #[inline]
+    pub fn passed(&mut self, from: &mut u32, tk: u32) {
+        let n = self.brief.len() as u32;
+        if n > *from { self.put(Dead, 1, tk, *from, n); }
+        *from = n;
+    }
     /// The type at `q` was written for the place `n`. 0: none was, or it names no lifetimes.
     pub fn told(&mut self, n: u32, q: u32) { if q != 0 { self.put(Told, 0, q, n, q); } }
     /// A pointer of type `ty` to the place `n` is made at `tk`.
@@ -402,7 +419,7 @@ impl Fx<'_> {
         self.tl.flush();
         let ty = self.vars[i as usize].ty();
         let node = self.tl.vars.get(i as usize).copied().unwrap_or(NONE);
-        let node = if node == NONE { self.tl.root(El::Temp, ty) } else { node };
+        let node = if node == NONE { let n = self.tl.root(El::Temp, ty); self.tl.kept.push(n); n } else { node };
         self.tl.pend = Some(Pend { tk, node, ty });
     }
     /// The pointer of type `ty` is followed.
@@ -589,6 +606,7 @@ impl Fx<'_> {
         self.tl_step_back(was.ty(), e.ty());
         // The method was found behind a pointer that has no place.
         if self.tl.pend.is_none() && by != REF { self.tl_way(was.ty(), e.ty()); }
+        if self.tl.pend.is_none() && matches!(by, REF | MUTREF) && self.tl.val != NONE { return self.tl_value_lent(by, was.ty(), e.ty()); }
         let Some(p) = self.tl.pend else { return };
         if by != 0 { return self.tl_relent(by == MUTREF, by > MUTREF); }
         // A pointer as it is: lent on, where it is a `&mut`. The method may have been looked for behind it.
@@ -598,6 +616,20 @@ impl Fx<'_> {
         let t = self.sh(p.ty);
         if mods(t) != 0 && self.der(t).0 == MUTREF && self.deref_ty(t).1 == self.deref_ty(w).1 { self.tl_deref(t); } else if mods(t) != 0 { return; }
         self.tl_relent(m, false);
+    }
+    /// The method takes a pointer to a value without a name, of type `was`, or to what that leads to, of type `to`.
+    fn tl_value_lent(&mut self, by: u32, was: Ty, to: Ty) {
+        let n = self.tl.val;
+        // Constants and what is made of them are there for ever.
+        let made = self.tl.calls.last().is_some_and(|c| c.to == n && (c.f == NONE || !self.g.fns[c.f as usize].derived()));
+        self.tl_way(was, to);
+        if self.tl.pend.is_some() { self.tl_relent(by == MUTREF, false); } else {
+            let t = self.sh(to);
+            if self.sh(self.tl.nodes[n as usize].ty) != t { return; }
+            let ty = self.ptr_to(t, by);
+            self.tl.point(n, self.tl.val_tk, ty);
+        }
+        if made { if let Some(e) = self.tl.l.last().filter(|e| e.k == Lend) { let of = e.ty; self.tl.passing(of); } }
     }
     /// The operand, a value of type `was`, was followed to one of type `to`, for which a method is looked for once more.
     #[cold]

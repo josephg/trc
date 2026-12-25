@@ -131,6 +131,7 @@ struct Out {
     frames: Vec<Frame>,
     exits: Vec<usize>,
     scope: Vec<u32>,
+    brief: Vec<u32>,
     tk: u32,
 }
 
@@ -187,13 +188,15 @@ pub struct Maker<'a, 'g> {
     met: u32,
     /// With `notes`: the variables that there are now.
     scope: Vec<u32>,
+    /// The same of `Trail::brief`.
+    brief: Vec<u32>,
 }
 
 impl<'a, 'g> Maker<'a, 'g> {
     pub fn new(fx: &'a mut Fx<'g>) -> Self {
         let (nodes, g) = (std::mem::take(&mut fx.tl.nodes), fx.g);
         let s = std::mem::take(&mut fx.tl.spare);
-        let mut m = Maker { fx, g, nodes, gr: s.gr.anew(), cur: 0, dead: false, frames: s.frames, exits: vec![], outs: vec![], cond: Cond::default(), logic: vec![], alts: vec![], fails: vec![], before: 0, arm: 0, first: 0, last: 0, kept: vec![], shape: vec![], bound: s.bound, tested: vec![], guard: vec![], done: s.done, flow: s.flow, look: s.look, ways: s.ways, parts: false, early: vec![], gaps: vec![], deep: 0, notes: false, met: NONE, scope: vec![] };
+        let mut m = Maker { fx, g, nodes, gr: s.gr.anew(), cur: 0, dead: false, frames: s.frames, exits: vec![], outs: vec![], cond: Cond::default(), logic: vec![], alts: vec![], fails: vec![], before: 0, arm: 0, first: 0, last: 0, kept: vec![], shape: vec![], bound: s.bound, tested: vec![], guard: vec![], done: s.done, flow: s.flow, look: s.look, ways: s.ways, parts: false, early: vec![], gaps: vec![], deep: 0, notes: false, met: NONE, scope: vec![], brief: vec![] };
         m.types();
         m.notes = m.fx.tl.clos != 0;
         m
@@ -202,6 +205,7 @@ impl<'a, 'g> Maker<'a, 'g> {
     pub fn read(&mut self) {
         let l = std::mem::take(&mut self.fx.tl.l);
         self.scope.clear();
+        self.brief.clear();
         if self.notes { for i in 0..self.fx.tl.params.len() { let n = self.root(self.fx.tl.params[i].1); self.scope.push(n); } }
         for (i, e) in l.iter().enumerate() { self.event(i as u32, *e); }
         self.leaves(l.last().map_or(0, |e| e.tk), 0);
@@ -242,6 +246,7 @@ impl<'a, 'g> Maker<'a, 'g> {
             self.nodes[i].way = if x.par == NONE { if matches!(x.el, El::Static | El::Frozen(_)) { 0 } else { MINE } } else { self.way(x) };
             self.parts |= matches!(x.el, El::At(_) | El::Rest(_));
         }
+        for n in &self.fx.tl.brief { self.nodes[*n as usize].way |= BRIEF; }
     }
     /// `Place::way` of `x`. What it is in comes before it.
     fn way(&self, x: Place) -> u8 {
@@ -343,6 +348,7 @@ impl<'a, 'g> Maker<'a, 'g> {
     /// The way from here leaves the block in which the variables from number `n` on are.
     fn leaves(&mut self, tk: u32, n: usize) {
         if !self.notes { return; }
+        if n == 0 { for i in (0..self.brief.len()).rev() { let x = self.brief[i]; self.push(tk, Do::Dead, x); } }
         for i in (n..self.scope.len()).rev() { let x = self.scope[i]; if n == 0 || !self.fx.tl.kept.contains(&x) { self.push(tk, Do::Dead, x); } }
     }
     fn push(&mut self, tk: u32, what: Do, node: u32) {
@@ -523,6 +529,9 @@ impl<'a, 'g> Maker<'a, 'g> {
                 if e.x != 0 { self.leaves(tk, 0); }
                 self.dead = true;
             }
+            K::Dead if e.x != 0 => if self.notes {
+                for i in n..e.ty { let x = self.fx.tl.brief[i as usize]; self.brief.retain(|y| *y != x); self.push(tk, Do::Dead, x); }
+            },
             K::Dead => if self.notes {
                 let i = self.scope.partition_point(|x| *x < n);
                 self.leaves(tk, i);
@@ -642,18 +651,20 @@ impl<'a, 'g> Maker<'a, 'g> {
             }
             K::Closure => {
                 let gr = std::mem::replace(&mut self.gr, Graph::new(n, e.x != 0));
-                self.outs.push(Out { gr, cur: std::mem::take(&mut self.cur), dead: std::mem::take(&mut self.dead), frames: std::mem::take(&mut self.frames), exits: std::mem::take(&mut self.exits), scope: std::mem::take(&mut self.scope), tk });
+                self.outs.push(Out { gr, cur: std::mem::take(&mut self.cur), dead: std::mem::take(&mut self.dead), frames: std::mem::take(&mut self.frames), exits: std::mem::take(&mut self.exits), scope: std::mem::take(&mut self.scope), brief: std::mem::take(&mut self.brief), tk });
             }
             K::ClosureEnd => {
                 let Some(o) = self.outs.pop() else { return self.gap(tk, "the end of no closure") };
                 self.close();
                 let mut gr = std::mem::replace(&mut self.gr, o.gr);
-                (self.cur, self.dead, self.frames, self.exits, self.scope) = (o.cur, o.dead, o.frames, o.exits, o.scope);
+                (self.cur, self.dead, self.frames, self.exits, self.scope, self.brief) = (o.cur, o.dead, o.frames, o.exits, o.scope, o.brief);
                 self.capture(&mut gr, o.tk);
                 self.done.push(gr);
                 if self.notes { self.push(tk, Do::Note, i); }
             }
-            K::Give | K::Lend | K::Call | K::Told | K::Item => if self.notes { self.push(tk, Do::Note, i); },
+            K::Give | K::Lend | K::Call | K::Told | K::Item => if self.notes {
+                if e.k == K::Lend { let x = self.root(e.ty); if self.nodes[x as usize].way & BRIEF != 0 && !self.brief.contains(&x) { self.brief.push(x); } }
+                self.push(tk, Do::Note, i); },
             K::Nothing => {}
         }
     }
