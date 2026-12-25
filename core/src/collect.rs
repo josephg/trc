@@ -126,7 +126,7 @@ fn around(g: &G, q: u32) -> (u32, u32) {
 #[cold]
 fn renamed_derive(g: &G, q: u32) -> Option<u32> {
     let (from, to) = around(g, q);
-    let i = (from + 3..to).find(|&i| g.tok(i) == g.tok(q) && g.tok(i - 1) == kw(s::AS) && g.tok(i - 2) & 63 == k::IDENT && (g.tok(i - 3) & 63 == k::LC || matches!(g.tok(i - 3), k::PATH | k::COMMA)))?;
+    let i = (from + 3..to).find(|&i| g.tok(i) == g.tok(q) && g.tok(i - 1) == kw(s::AS) && g.tok(i - 2) & 63 == k::IDENT && (g.tok(i - 3) & 63 == k::LC || matches!(g.tok(i - 3), k::PATH | k::COMMA) || g.tok(i - 3) == kw(s::USE)))?;
     derive_bit(g, g.tok(i - 2) >> 6)
 }
 /// Says what is wrong with the entry of a `derive` at `q`.
@@ -232,8 +232,13 @@ fn attrs1(g: &G, mut p: u32, n: u32, mut r: u32) -> (u32, u32) {
 /// The attribute at `p`, which ends before `end`.
 pub fn attr(g: &G, p: u32, end: u32, r: &mut u32) {
     if g.tok(p) & 63 != k::IDENT { if *r & OFF == 0 { attr::other(g, p, end, r); } return; }
-    match g.tok(p) >> 6 {
+    attr_as(g, p, end, r, g.tok(p) >> 6)
+}
+/// The same for one that stands for `sym`.
+pub fn attr_as(g: &G, p: u32, end: u32, r: &mut u32, sym: u32) {
+    match sym {
         s::REPR | s::INLINE if *r & attr::HELPER != 0 && !crate::inside() => crate::attrform::check(g, p, end, g.name(g.tok(p) >> 6), true),
+        s::REPR if g.tok(p - 2) == k::BANG && !crate::inside() => attr::refuse(g, end, p, "`repr` attribute cannot be used here: it belongs before a struct, enum or union"),
         s::REPR => { if g.tok(end + 1) == kw(s::FN) && !crate::inside() && crate::attrform::required(g, p, end) { fail(p, "the `repr` attribute cannot be used on required trait methods"); } attr::placed(g, p, end, attr::NO_MACRO); *r |= attr::REPR; }
         s::INLINE if p + 1 != end => if g.tok(p + 1) & 63 != k::LP || p + 4 != end && (p + 5 != end || g.tok(p + 3) != k::COMMA) || !matches!(g.name(g.tok(p + 2) >> 6), "always" | "never") { attr::malformed(g, p, end); } else { attr::placed(g, p, end, attr::FNS); *r |= if g.name(g.tok(p + 2) >> 6) == "never" { NEVER } else { HINT }; },
         s::INLINE => { attr::placed(g, p, end, attr::FNS); *r |= HINT; }
@@ -408,7 +413,7 @@ impl<'g> Collect<'g> {
         let g = self.g;
         let mut t = self.t();
         // `impl(crate) trait`: see `may_impl`.
-        if t == kw(s::IMPL) && g.tok(self.p + 1) & 63 == k::LP {
+        if t == kw(s::IMPL) && g.tok(self.p + 1) & 63 == k::LP && !(crate::inside() && g.tok(self.p + 2) == k::RP) {
             g.needs(self.p, IMPLR); self.p += 1; self.area(); t = self.t();
             let n = g.tok(self.p + 1);
             if !g.const_trait(self.p) && t != kw(s::TRAIT) && n != kw(s::TRAIT) && !(t == kw(s::UNSAFE) && n == tok(k::IDENT, s::AUTO)) { fail(self.p, "expected `trait`"); }

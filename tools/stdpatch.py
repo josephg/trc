@@ -26,6 +26,14 @@ for t, d in dirs.items():
                 if not n.endswith('.rs') or os.path.islink(f'{at}/{n}'): continue
                 p = os.path.relpath(f'{at}/{n}', top); a, b = open(f'{rust}/library/{p}', 'rb').read(), open(f'{top}/{p}', 'rb').read()
                 if a != b: sets[t] |= {(p, *e) for e in edits(a, b)}
+# What is written by hand, in crates that realstd.sh does not make, or for all to see: it stays as it is.
+KEPT = ('test/', 'proc_macro/', 'std/src/alloc.rs')
+def by_hand():
+    text = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), '../core/src/lib/std.patch')).read().split('\n'); out, on = [], False
+    for x in text:
+        if x[:2] in ('= ', '? '): on = x[0] == '=' and x[2:].startswith(KEPT)
+        if on and x: out.append(x)
+    return out
 version = subprocess.run(['rustc', '-vV'], capture_output=True, text=True).stdout; field = lambda n: next(l.split(': ')[1] for l in version.splitlines() if l.startswith(n))
 total = subprocess.run([cc, '--rust-src', rust, '--print', 'std-sum'], capture_output=True, text=True, check=True).stdout.strip()
 print('rust', field('release'), field('commit-hash'), total)
@@ -34,7 +42,9 @@ for e in set().union(*sets.values()): by[tuple(t for t in sorted(dirs) if e in s
 # First what counts for all, so that the line with all targets is always there.
 by.setdefault(tuple(sorted(dirs)), [])
 for ts in sorted(by, key=lambda t: (-len(t), t)):
-    print('?', *ts); file = None; l = sorted(by[ts], key=lambda e: (e[0], e[1], e[2])); i = 0
+    print('?', *ts); file = None
+    if len(ts) == len(dirs): print(*by_hand(), sep='\n')
+    l = sorted(by[ts], key=lambda e: (e[0], e[1], e[2])); i = 0
     while i < len(l):
         p, n, _, x = l[i]
         if p != file: print('=', p); file = p

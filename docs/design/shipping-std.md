@@ -97,6 +97,19 @@ The library belongs to the version of the compiler, as with rustc: `std.patch` n
 `tools/realstd.sh` for each target finds what stops us, `tools/stdpatch.py` writes the patch, `tools/stdpack.py` the text, then the tests. The fewer entries
 the patch has the less work this is. Two versions in one binary would cost 1.4 MB more, but no one has asked for that.
 
+What is in the patch, and what would take it out:
+
+| What | How it is made | What it needs |
+|---|---|---|
+| f16 and f128 in `core_arch` and `core::simd` (most lines, 40 files) | the two f16 rules of tools/realcore.py, and what does not compile without them | f16 as a type with its operations and vectors; nothing else |
+| `AsyncFn*`: async_function.rs is replaced; the impls for `Box` and `SyncView` are blank | the two `AsyncFn` rules | the compiler implements the three traits for closures, fns and fn pointers, with `CallRefFuture`, `CallOnceFuture` and `Output`, and calls through `async_call*` |
+| `BoxDrop`, at the end of boxed.rs | appended by realcore.py | drop glue of a box: what is in it, `Drop::drop`, the allocator, made in the compiler as that of other types |
+| `__rg_oom` in std/src/alloc.rs | by hand | the compiler makes it, as rustc does |
+| `derust_test` and others at the end of test/src/lib.rs | by hand | the program of `--test` builds the list of `TestDescAndFn` itself |
+| `pub` before `use` in proc_macro/src/quote.rs | by hand | not looked into |
+
+tools/stdpatch.py keeps what is by hand. Text that is only appended hardly ever hinders a newer version.
+
 ## Licences
 
 All crates in it may be taken under MIT or Apache-2.0 by their manifests, but for two: libm is MIT, with parts from musl that have their own notices, and compiler_builtins is "MIT AND

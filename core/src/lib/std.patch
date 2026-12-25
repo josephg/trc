@@ -1,22 +1,33 @@
 rust 1.100.1 20ddd01716a87c0fcf06ae4752d85a4abc15bcdf 6bbf58ec3bcfe6ac
 ? aarch64-apple-darwin wasm32-unknown-unknown wasm32-wasip1 x86_64-unknown-freebsd x86_64-unknown-linux-gnu
+= proc_macro/src/quote.rs
+58 4 0 pub 
+= test/src/lib.rs
++/// What derust calls for each `#[test]` of a program, before `derust_run`. `flags`: 1 `#[ignore]`, 2 `#[should_panic]`.
++pub fn derust_test<T: Termination + 'static>(f: fn() -> T, name: &'static str, flags: u32, why: &'static str, expected: &'static str, file: &'static str, line: usize, col: usize, end: usize) {
++    derust_add(TestFn::DynTestFn(Arc::new(move || assert_test_result(f()))), name, flags, why, expected, file, line, col, end);
++}
++pub fn derust_bench<T: Termination + 'static>(f: fn(&mut Bencher) -> T, name: &'static str, flags: u32, why: &'static str, expected: &'static str, file: &'static str, line: usize, col: usize, end: usize) {
++    derust_add(TestFn::DynBenchFn(Arc::new(move |b| assert_test_result(f(b)))), name, flags, why, expected, file, line, col, end);
++}
++fn derust_add(testfn: TestFn, name: &'static str, flags: u32, why: &'static str, expected: &'static str, file: &'static str, line: usize, col: usize, end: usize) {
++    let should_panic = if flags & 2 == 0 { ShouldPanic::No } else if expected.is_empty() { ShouldPanic::Yes } else { ShouldPanic::YesWithMessage(expected) };
++    let desc = TestDesc { name: StaticTestName(name), ignore: flags & 1 != 0, ignore_message: if why.is_empty() { None } else { Some(why) }, source_file: file, start_line: line, start_col: col, end_line: line, end_col: end, should_panic, compile_fail: false, no_run: false, test_type: TestType::Unknown };
++    DERUST.lock().unwrap().push(TestDescAndFn { desc, testfn });
++}
++static DERUST: Mutex<Vec<TestDescAndFn>> = Mutex::new(Vec::new());
++pub fn derust_run() -> ExitCode { let l = std::mem::take(&mut *DERUST.lock().unwrap()); test_main_env_args(&l.iter().collect::<Vec<_>>()) }
+= std/src/alloc.rs
+438 0 0 #[rustc_std_internal_symbol] unsafe fn __rg_oom(size: usize, align: usize) -> ! { rust_oom(unsafe { Layout::from_size_align_unchecked(size, align) }) }
 = alloc/src/boxed.rs
-2058 0 0 #[lang = "box_drop"] trait BoxDrop { fn whole(&mut self); } impl<T: ?Sized, A: Allocator> BoxDrop for Box<T, A> { fn whole(&mut self) { unsafe { ptr::drop_in_place(self.0.as_ptr()); Drop::drop(self); ptr::drop_in_place(&mut self.1); } } } 
 2414-2416
 2418-2421
 2424-2428
 2430-2433
 2436-2440
-= backtrace/src/windows_sys.rs
-668-668
-= core/src/lib.rs
-403-403
-408-408
-413-413
 +
-+pub struct DynAny;
-= core/src/mem/mod.rs
-195-227
++#[lang = "box_drop"] trait BoxDrop { fn whole(&mut self); }
++impl<T: ?Sized, A: Allocator> BoxDrop for Box<T, A> { fn whole(&mut self) { unsafe { ptr::drop_in_place(self.0.as_ptr()); Drop::drop(self); ptr::drop_in_place(&mut self.1); } } }
 = core/src/ops/async_function.rs
 1 26 0  use crate::marker::Tuple;
 2 0 25 #[lang = "async_fn_once"] pub trait AsyncFnOnce<Args: Tuple>: FnOnce<Args, Output: Future<Output = <Self as AsyncFnOnce<Args>>::Output>> { type Output; }
@@ -42,17 +53,6 @@ rust 1.100.1 20ddd01716a87c0fcf06ae4752d85a4abc15bcdf 6bbf58ec3bcfe6ac
 117-123
 125-129
 131-155
-= core/src/ops/function.rs
-315 0 19 #[unstable(feature = ~~~~~~~~~~~, issue = ~~~~~~~~)]
-316 4 56 #[lang = ~~~~~~]
-317 4 52 pub struct Code;
-318-320
-= core/src/prelude/mod.rs
-+
-+pub use self::rust_2024::*;
-= core/src/ptr/metadata.rs
-164 0 19 struct VTable;
-165-170
 = core/src/sync/sync_view.rs
 259-264
 266-266
@@ -83,29 +83,6 @@ rust 1.100.1 20ddd01716a87c0fcf06ae4752d85a4abc15bcdf 6bbf58ec3bcfe6ac
 74-75
 = portable-simd/crates/std_float/src/lib.rs
 163-168
-= proc_macro/src/quote.rs
-58 4 0 pub 
-= test/src/lib.rs
-+/// What derust calls for each `#[test]` of a program, before `derust_run`. `flags`: 1 `#[ignore]`, 2 `#[should_panic]`.
-+pub fn derust_test<T: Termination + 'static>(f: fn() -> T, name: &'static str, flags: u32, why: &'static str, expected: &'static str, file: &'static str, line: usize, col: usize, end: usize) {
-+    derust_add(TestFn::DynTestFn(Arc::new(move || assert_test_result(f()))), name, flags, why, expected, file, line, col, end);
-+}
-+pub fn derust_bench<T: Termination + 'static>(f: fn(&mut Bencher) -> T, name: &'static str, flags: u32, why: &'static str, expected: &'static str, file: &'static str, line: usize, col: usize, end: usize) {
-+    derust_add(TestFn::DynBenchFn(Arc::new(move |b| assert_test_result(f(b)))), name, flags, why, expected, file, line, col, end);
-+}
-+fn derust_add(testfn: TestFn, name: &'static str, flags: u32, why: &'static str, expected: &'static str, file: &'static str, line: usize, col: usize, end: usize) {
-+    let should_panic = if flags & 2 == 0 { ShouldPanic::No } else if expected.is_empty() { ShouldPanic::Yes } else { ShouldPanic::YesWithMessage(expected) };
-+    let desc = TestDesc { name: StaticTestName(name), ignore: flags & 1 != 0, ignore_message: if why.is_empty() { None } else { Some(why) }, source_file: file, start_line: line, start_col: col, end_line: line, end_col: end, should_panic, compile_fail: false, no_run: false, test_type: TestType::Unknown };
-+    DERUST.lock().unwrap().push(TestDescAndFn { desc, testfn });
-+}
-+static DERUST: Mutex<Vec<TestDescAndFn>> = Mutex::new(Vec::new());
-+pub fn derust_run() -> ExitCode { let l = std::mem::take(&mut *DERUST.lock().unwrap()); test_main_env_args(&l.iter().collect::<Vec<_>>()) }
-= std/src/alloc.rs
-438 0 0 #[rustc_std_internal_symbol] unsafe fn __rg_oom(size: usize, align: usize) -> ! { rust_oom(unsafe { Layout::from_size_align_unchecked(size, align) }) }
-= std/src/lib.rs
-801-801
-806-806
-811-811
 = stdarch/crates/core_arch/src/aarch64/neon/generated.rs
 212-221
 741-772
@@ -1612,41 +1589,7 @@ rust 1.100.1 20ddd01716a87c0fcf06ae4752d85a4abc15bcdf 6bbf58ec3bcfe6ac
 316-322
 = stdarch/crates/core_arch/src/x86_64/mod.rs
 114-116
-? wasm32-unknown-unknown wasm32-wasip1
-= stdarch/crates/core_arch/src/wasm32/memory.rs
-4 15 17 C" { #[link_name = "__memory_grow"] fn llvm_memory_grow(pages: usize) -> usize; #[link_name = "__memory_size"] fn llvm_memory_size() -> usize; }
-5-11
-32 30 3
-58 25 5
-= stdarch/crates/core_arch/src/wasm32/mod.rs
-6-8
-? x86_64-unknown-linux-gnu
-= std/src/sys/args/unix.rs
-117-135
 ? x86_64-unknown-freebsd x86_64-unknown-linux-gnu
-= stdarch/crates/core_arch/src/x86/avx512f.rs
-16025-16037
-16039-16051
-16053-16065
-16067-16079
-30956-30981
-30983-31008
-31010-31035
-31037-31054
-37143-37163
-37165-37185
-37187-37207
-37209-37229
-37567-37583
-37585-37601
-= stdarch/crates/core_arch/src/x86/bt.rs
-21-38
-40-57
-59-76
-78-95
-= stdarch/crates/core_arch/src/x86/eflags.rs
-22-37
-54-67
 = stdarch/crates/core_arch/src/x86_64/amx.rs
 677-691
 693-708
@@ -1654,8 +1597,3 @@ rust 1.100.1 20ddd01716a87c0fcf06ae4752d85a4abc15bcdf 6bbf58ec3bcfe6ac
 722-736
 738-753
 755-765
-= stdarch/crates/core_arch/src/x86_64/bt.rs
-21-38
-40-57
-59-76
-78-95
