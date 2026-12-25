@@ -1,6 +1,4 @@
-#![feature(decl_macro, rustc_attrs, impl_restriction, final_associated_functions, register_tool)]
-#![register_tool(lint)]
-#[lint::whatever(x)]
+#![feature(decl_macro, rustc_attrs, impl_restriction, final_associated_functions)]
 #[rustc_nounwind]
 #[diagnostic::opaque]
 fn a() -> i32 { 1 }
