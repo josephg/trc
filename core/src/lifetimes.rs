@@ -178,7 +178,7 @@ impl Fx<'_> {
         r
     }
     /// Behind the `=` of parameter `i` in the list at `gt`.
-    fn default_at(&self, gt: u32, i: u32) -> Option<u32> {
+    pub(super) fn default_at(&self, gt: u32, i: u32) -> Option<u32> {
         let g = self.g;
         let mut names = vec![];
         g.generics(gt, |_, q| names.push(q));

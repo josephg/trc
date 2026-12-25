@@ -1636,7 +1636,7 @@ impl<'g> Fx<'g> {
                 let mut t = self.inst(v - 1, gw);
                 if !first && self.norm(t, false) & LOCAL != 0 { if !self.spec { settle(self); } else if self.is_var(t) { t = self.said_of(&im, gv, t, tk).unwrap_or(t); } }
                 // Only a bound could settle it, and nobody has asked for that yet.
-                if self.spec && key.is_some() && (gv..gv + im.np).any(|i| { let v = self.ltl[i as usize]; self.is_var(v) && self.occurs(self.sh(v), t) && !self.occurs(self.sh(v), ta) }) { self.loose.0 += 1; }
+                if self.spec && key.is_some() && ((gv..gv + im.np).any(|i| { let v = self.ltl[i as usize]; self.is_var(v) && self.occurs(self.sh(v), t) && !self.occurs(self.sh(v), ta) }) || self.has_new(t, ta)) { self.loose.0 += 1; }
                 Some(self.norm(t, false))
             }
         };
@@ -2055,7 +2055,8 @@ impl<'g> Fx<'g> {
         let l = g.bounds.slice(t.b0 as usize, t.nb as usize);
         let me = Bound { tr, args: self.identity(tr) };
         let (sup, rest) = l.split_at(t.ns as usize);
-        if !sup.iter().any(|b| g.hasj(b.args)) { return self.assume(me); }
+        // Also through others: `trait A<B: Body>: E<B>` with `trait E<B: Body>: D<B::Data>`.
+        if !sup.iter().any(|b| g.hasj(b.args) || !rest.is_empty() && g.supers_name(b.tr, 0)) { return self.assume(me); }
         for b in rest { if !g.hasj(b.args) { self.assume(*b); } }
         if !rest.iter().any(|b| g.hasj(b.args)) || self.env.contains(&me) { return self.assume(me); }
         // And others about its own: `trait A: B<<(Self::T,) as C>::D> where (Self::T,): C`. What needs a supertrait comes later.
@@ -2451,6 +2452,8 @@ impl<'g> Fx<'g> {
         }
         self.proofs.pop();
     }
+    /// Has `t` a variable that is not one of `of`, from which it was found?
+    fn has_new(&self, t: Ty, of: Ty) -> bool { let v = self.open_var(t); v != NONE && !self.occurs(LOCAL | v, of) }
     fn plainly(&self, tr: u32, a: Ty) -> bool { (a | tr >> 7) & LOCAL == 0 && !self.g.hasj(a) && if self.g.hasp(a) { self.env.iter().any(|b| (b.tr, b.args) == (tr, a)) && !(self.g.has_dyn() && self.g.traits[tr as usize].nt != 0) } else { self.g.plain(a) && self.g.holds(tr, a, 0) && !(self.g.has_dyn() && self.dyn_self(tr, a)) } }
     fn oblige(&mut self, tr: u32, args: Ty, tk: u32) { let args = self.sh(args); if !self.plainly(tr, args) && !self.prove(tr, args, tk) { self.used = true; let watch = self.open_var(args); self.pending.push(Ob { tr, args, watch, tk }); } }
     /// The first unsolved variable in a type.
@@ -4599,7 +4602,7 @@ impl<'g> Fx<'g> {
                     let t = self.t();
                     self.p += 1;
                     if t & 63 == k::INT { if DR { self.d.extm = ext && self.only_fields(self.p); } e = self.field(e, t >> 6, true); if DR { self.d.extm = false; } }
-                    else if t & 63 == k::IDENT { let at = self.p - 1; self.targs.clear(); if self.t() == k::PATH && self.at_lt(1) { self.p += 1; let n = self.binds.len(); let was = self.tl.pend.take(); self.targs = self.targ_list(); self.tl.pend = was; if self.binds.len() != n { self.err("associated item constraints are not allowed here"); } } if self.t() & 63 == k::LP { self.st = at; if want != NONE { self.expect_call(want); } let from = e.ty(); e = self.method(e, t >> 6); self.mwant = NONE; if self.lnt.is_some() { self.advise_pointer(at, from); self.advise_double(at, from, e.ty()); } } else { if DR { self.d.extm = ext && self.only_fields(self.p); } e = self.field(e, t >> 6, false); if DR { self.d.extm = false; } } }
+                    else if t & 63 == k::IDENT { let at = self.p - 1; self.targs.clear(); if self.t() == k::PATH && self.at_lt(1) { self.p += 1; let n = self.binds.len(); let was = self.tl.pend.take(); self.targs = self.targ_list(); self.tl.pend = was; if self.binds.len() != n { self.err("associated item constraints are not allowed here"); } } if self.t() & 63 == k::LP { self.st = at; if want != NONE { self.expect_call(want); } let from = e.ty(); self.tl.recv = st; e = self.method(e, t >> 6); self.tl.recv = NONE; self.mwant = NONE; if self.lnt.is_some() { self.advise_pointer(at, from); self.advise_double(at, from, e.ty()); } } else { if DR { self.d.extm = ext && self.only_fields(self.p); } e = self.field(e, t >> 6, false); if DR { self.d.extm = false; } } }
                     else if t & 63 == k::FLOAT { if DR { self.d.extm = ext && self.only_fields(self.p); } e = self.two_fields(e, t >> 6); if DR { self.d.extm = false; } }
                     else if t == kw(s::AWAIT) { e = self.suspend(e); }
                     else if t == kw(s::YIELD) { self.g.needs(self.p - 1, crate::mac::YIELDF); e = self.yield_(Some(e)); }
@@ -5163,7 +5166,7 @@ impl<'g> Fx<'g> {
         // The receiver is an argument that was read already.
         let given = self.tl.given.len();
         if self.tl_on { for _ in 0..skip { self.tl.given.push(self.tl.here()); } self.tl.flush(); }
-        let at = if skip != 0 && self.tl_on { self.tl.val_tk } else { st };
+        let at = if skip != 0 && self.tl_on && self.tl.val != NONE { self.tl.val_tk } else { st };
         let h = self.hints.len();
         let want = if skip == 0 { want } else { std::mem::replace(&mut self.mwant, NONE) };
         if want != NONE && fun.np != 0 && skip < fun.nparams { self.expect(f, gv, ret, want, skip); }
