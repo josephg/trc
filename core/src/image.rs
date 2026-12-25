@@ -674,9 +674,13 @@ impl Image {
         // By position: expansions are behind all text.
         let log = g.mac.logs.get_mut();
         for m in &row { log.push(m.info.log.split_at(m.info.log.partition_point(|x| x.0 < X0))); }
+        // The same for these, so that they need no sorting in each program.
+        let halves: Vec<_> = row.iter().map(|m| { let l = m.info.made.as_chunks::<2>().0; l.split_at(l.partition_point(|x| x[0].0 < X0)) }).collect();
+        let made = g.mac.made.get_mut();
+        made.reserve(halves.iter().map(|h| h.0.len() + h.1.len()).sum::<usize>() + 64);
+        for l in halves.iter().map(|h| h.0).chain(halves.iter().map(|h| h.1)) { made.extend(l.iter().map(|x| (x[0].0, x[0].1, x[1].0))); }
         for m in row {
             let i = &m.info;
-            g.mac.made.get_mut().extend(i.made.chunks(2).map(|x| (x[0].0, x[0].1, x[1].0)));
             exports.extend(i.exports);
             g.firsts.lock().unwrap().extend(i.early);
             g.mac.renamed.get_mut().extend(i.renamed);
