@@ -3700,12 +3700,23 @@ impl<'g> Fx<'g> {
         if let Some(v) = self.b.cval(r) { if kf != 0 && kt != 0 { return E::new(to, S(self.imm(fcast(v, kf, kt)))); } }
         E::new(to, S(self.e1(op::CAST, to, r, from)))
     }
+    /// The literal at `tk` is infinite as a `ty`.
+    #[cold]
+    fn no_float(&self, ty: Ty, tk: u32) {
+        let ty = if ty & LOCAL != 0 { t::F64 } else { ty };
+        if self.judged(tk) { denied::found(self.g, tk, crate::lint::l::overflowing_literals, format!("literal out of range for `{}`", self.g.tyname(ty))); }
+    }
     fn float(&mut self, want: Ty, tk: u32, sym: u32) -> E {
         let Some((s, suf)) = float_lit(self.g.lit(sym), 0) else { fail(tk, "invalid suffix for float literal") };
         if suf.wrapping_sub(s::F16) < 2 { self.g.needs(tk, if suf == s::F16 { crate::mac::FF16 } else { crate::mac::FF128 }); }
         let ty = if suf != 0 { suf - s::F32 + t::F32 } else if want != NONE && self.is_flo(want) { self.sh(want) } else if let Some(to) = if matches!(self.t() & 63, k::RP | k::NTC | k::RC) || self.t() == kw(s::AS) { self.cast_around(tk).filter(|t| is_float(*t)) } else { None } { to } else if self.lt.len() as u32 == self.wnext { self.forced() } else { self.newlt(Lt::FloatVar) };
-        if is_soft(ty) { return if ty == t::F16 { let v = self.imm(soft::parse(&s, soft::HALF) as i64); E::new(ty, S(v)) } else { self.wlit(ty, soft::parse(&s, soft::QUAD)) }; }
+        if is_soft(ty) {
+            let v = soft::parse(&s, if ty == t::F16 { soft::HALF } else { soft::QUAD });
+            if v == if ty == t::F16 { 0x7c00 } else { 0x7fff << 112 } { self.no_float(ty, tk); }
+            return if ty == t::F16 { let v = self.imm(v as i64); E::new(ty, S(v)) } else { self.wlit(ty, v) };
+        }
         let (a, b) = (s.parse::<f64>().unwrap().to_bits() as i64, s.parse::<f32>().unwrap().to_bits() as i64);
+        if b == f32::INFINITY.to_bits() as i64 && (ty == t::F32 || a == f64::INFINITY.to_bits() as i64) { self.no_float(ty, tk); }
         if ty & LOCAL == 0 { return E::new(ty, S(self.imm(if ty == t::F32 { b } else { a }))); }
         let (a, b) = (self.imm(a), self.imm(b));
         E::new(ty, S(self.raw(op::FCONST, 0, ty, a, b)))
@@ -5902,10 +5913,12 @@ impl<'g> Fx<'g> {
         let g = self.g;
         g.syms.find("overflowing_literals").is_some_and(|n| if g.in_core(self.module) { g.old.making || g.old.nsym == 0 || n < g.old.nsym } else { g.old.making || self.module < *g.root || !g.own(tk) || *g.lax.get_or_init(|| g.allows(n)) })
     }
+    /// Is the lint to be told at `tk`? In the program its level there decides, see lint.rs.
+    fn judged(&self, tk: u32) -> bool { !self.g.old.making && self.module >= *self.g.root && self.g.mine(tk) || !self.lax(tk) }
     fn fits(&self, t: Ty, v: u128, tk: u32) -> bool {
         let l = self.g.layout(t);
         let ok = v <= u128::MAX >> (128 - 8 * l.size as u32 + is_signed(t) as u32);
-        if !ok && !self.lax(tk) { denied::found(self.g, tk, crate::lint::l::overflowing_literals, format!("literal out of range for `{}`", self.g.tyname(t))); }
+        if !ok && self.judged(tk) { denied::found(self.g, tk, crate::lint::l::overflowing_literals, format!("literal out of range for `{}`", self.g.tyname(t))); }
         ok
     }
     fn primary(&mut self, want: Ty, mut dst: Dst) -> E {
@@ -6851,7 +6864,7 @@ impl<'g> Fx<'g> {
         let mut base = usize::MAX;
         // Whether it diverges, once that is settled: if a condition does before any branch does not, or else all branches.
         let mut div = None;
-        let mut ifs = 0;
+        let (mut ifs, mut cond_ends) = (0, false);
         loop {
             let at = self.p;
             self.p += 1;
@@ -6859,7 +6872,7 @@ impl<'g> Fx<'g> {
             let live = !self.dead;
             let f = self.cond();
             if self.tl_on { self.tl.forks(trail::K::If, self.p); }
-            if std::mem::take(&mut self.div) { div = div.or(Some(true)); }
+            if std::mem::take(&mut self.div) { cond_ends |= div.is_none(); div = div.or(Some(true)); }
             let scr = self.d.scr;
             base = base.min(scr);
             self.d.ext = ext;
@@ -6903,6 +6916,8 @@ impl<'g> Fx<'g> {
         self.d.tail = tail;
         if self.tl_on { for _ in 0..ifs { self.tl.put(trail::K::Join, 0, self.p, 0, 0); } }
         self.div = old | div.unwrap_or(self.div);
+        // Of the blocks behind a condition that never ends rustc tells, and of nothing behind them.
+        if let Some(l) = self.lnt.as_mut().filter(|_| cond_ends) { l.told = true; }
         self.bind(m.out);
         self.merged(m, dst)
     }
@@ -7089,6 +7104,7 @@ impl<'g> Fx<'g> {
         if !self.dead { if valid { self.b.labels[last as usize].refs |= NOWAY; } self.raw(op::TRAP, 0, 0, 0, 0); self.dead = true; }
         self.d.tail = tail;
         self.div = div | all;
+        if let Some(l) = self.lnt.as_mut().filter(|_| div) { l.told = true; }
         self.bind(m.out);
         self.merged(m, dst)
     }
@@ -7449,7 +7465,7 @@ impl<'g> Fx<'g> {
             if DR { self.end_stmt(s0); s0 = self.due(); let last = self.is_last(end) && (up == 0 || self.up.last().unwrap().last); self.d.ext = ext && last; if last && y24 { self.term(end); } else { self.d.term.st = 0; } self.d.tail = if !last || y24 { s0 as u32 } else if under == drops::LABT { under } else { under.min(m as u32) }; }
             if self.g.lines { let i = self.pos(); self.line(self.p, i); if let Some(x) = self.ends.last_mut() { x.1 = s0 as u32; } }
             let (t, at) = (self.t(), self.p);
-            if self.div { if let Some(l) = &mut self.lnt { if !matches!(t, k::SEMI | k::HASH) { l.unreached(at); } } }
+            if let Some(l) = &mut self.lnt { if !matches!(t, k::SEMI | k::HASH) { l.statement(self.g, at, self.div); } }
             if matches!(t, k::SEMI | k::HASH) { if t == k::SEMI { self.p += 1; } else { end = self.attr_stmt(end); } continue; }
             if t == kw(s::LET) { let at = self.p; self.let_::<DR>(); if self.huge { self.too_big(at); } if DR { s0 = self.due(); } continue; }
             if t == kw(s::SUPER) && self.peek(1) == kw(s::LET) { self.super_let(m, ext, under); if DR { s0 = self.due(); } continue; }
@@ -7499,6 +7515,8 @@ impl<'g> Fx<'g> {
         self.pop_scope(mark);
         self.nostruct = ns;
         self.div |= div;
+        // What the statements in it said of `told` was only for them.
+        if let Some(l) = self.lnt.as_mut().filter(|_| div) { l.told = true; }
         (self.p, self.tail) = (close + 1, tk);
         r
     }

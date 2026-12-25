@@ -11,6 +11,7 @@ pub fn read(g: &G) -> Vec<(u32, u8, String)> {
     let reach = Reach::new(&s);
     let mut found = vec![];
     if g.lint.wants(l::missing_docs) { s.undocumented(&reach, &mut found); }
+    if g.lint.wants(l::async_fn_in_trait) { s.async_traits(&reach, &mut found); }
     if g.lint.wants(l::missing_debug_implementations) || g.lint.wants(l::missing_copy_implementations) {
         s.find_reachable(&reach);
         s.without_impl(&reach, &mut found);
@@ -160,11 +161,34 @@ impl Scan<'_> {
             if x.kind == Kind::Trait { self.members(x.tok, &mut tell); }
         }
     }
+    /// An `async fn` in a trait that others can use: they cannot say that its future is `Send`.
+    fn async_traits(&self, reach: &Reach, found: &mut Vec<(u32, u8, String)>) {
+        let g = self.g;
+        for (i, x) in self.items.iter().enumerate().filter(|x| x.1.kind == Kind::Trait) {
+            if !self.exported(reach, i) { continue; }
+            let open = self.until(x.tok, |t| t & 63 == k::LC || t == k::SEMI);
+            if g.tok(open) & 63 != k::LC { continue; }
+            let (mut p, end) = (open + 1, close(g, open));
+            while p < end {
+                let t = g.tok(p);
+                if t == k::HASH { if let Some(e) = cut_out(g, p, end) { p = e.max(p + 1); continue; } }
+                if t == kw(s::ASYNC) { found.push((p, l::async_fn_in_trait, "use of `async fn` in public traits is discouraged as auto trait bounds cannot be specified".into())); }
+                p = if matches!(t & 63, k::LP | k::LB | k::LC) { close(g, p) } else { p } + 1;
+            }
+        }
+    }
     /// Does the module or fn have documentation in its braces or its file?
     fn documented_within(&self, x: &Item) -> bool {
         let open = self.until(x.tok, |t| t & 63 == k::LC);
         if self.g.tok(open) & 63 == k::LC { return documented_inside(self.g, open + 1); }
         x.kind == Kind::Mod && documented_in_file(self.g, x.tok)
+    }
+    /// Is it a module that says `#![doc(hidden)]` in its braces or its file?
+    fn hidden_within(&self, x: &Item) -> bool {
+        let g = self.g;
+        let open = self.until(x.tok, |t| t & 63 == k::LC || t == k::SEMI);
+        if g.tok(open) & 63 == k::LC { return hides(g, open + 1); }
+        g.files.all().into_iter().any(|c| c.file.at == x.tok && c.s == c.file.s && hides(g, c.base))
     }
     /// Can others name it? Not known of what is in the arguments of a macro.
     fn exported(&self, reach: &Reach, i: usize) -> bool {
@@ -186,7 +210,7 @@ impl Scan<'_> {
         while i != 0 && i != NONE && depth < 1000 {
             let x = &self.items[i as usize];
             let of = if x.kind == Kind::Impl { self.items.iter().find(|y| y.name == x.name && matches!(y.kind, Kind::Struct | Kind::Enum | Kind::Union)).map_or(x.tok, |y| y.tok) } else { x.tok };
-            if docs(self.g, of) == Docs::Hidden || of != x.tok && docs(self.g, x.tok) == Docs::Hidden { return true; }
+            if docs(self.g, of) == Docs::Hidden || of != x.tok && docs(self.g, x.tok) == Docs::Hidden || x.kind == Kind::Mod && self.hidden_within(x) { return true; }
             i = if x.up != 0 && x.up != NONE { x.up } else { x.module };
             depth += 1;
         }
@@ -279,6 +303,15 @@ fn allows_none(g: &G, mut q: u32) -> bool {
     while g.tok(q) == k::HASH && g.tok(q + 1) == k::BANG && g.tok(q + 2) & 63 == k::LB {
         let end = close(g, q + 2);
         if matches!(g.name_at(q + 3), Some("allow" | "expect")) && (q + 4..end).any(|q| g.name_at(q) == Some("missing_docs")) { return true; }
+        q = end + 1;
+    }
+    false
+}
+/// Is `#![doc(hidden)]` among the attributes at `q`, the first in a module?
+fn hides(g: &G, mut q: u32) -> bool {
+    while g.tok(q) == k::HASH && g.tok(q + 1) == k::BANG && g.tok(q + 2) & 63 == k::LB {
+        let end = close(g, q + 2);
+        if g.name_at(q + 3) == Some("doc") && (q + 4..end).any(|q| g.name_at(q) == Some("hidden")) { return true; }
         q = end + 1;
     }
     false

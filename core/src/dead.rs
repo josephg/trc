@@ -6,6 +6,7 @@ use crate::{collect, glob::*, lex::{k, kw, s, tok, UNI}, lint::{angles, close, c
 use std::collections::{HashMap, HashSet};
 
 #[path = "public.rs"] pub mod public;
+#[path = "olds.rs"] pub mod olds;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Kind { Macro, Fn, Struct, Enum, Union, Variant, Field, Place, Const, Static, Alias, Trait, Impl, Mod, Use }
@@ -61,6 +62,8 @@ struct Scan<'a> {
     open: HashSet<u32>,
     /// The name `main`.
     main: Option<u32>,
+    /// Where paths end, and in which module; see olds.rs.
+    paths: Vec<(u32, u32)>,
 }
 
 /// All items of the program.
@@ -68,7 +71,7 @@ fn scan<'a>(g: &'a G, fields: &[(u32, u32)]) -> Scan<'a> {
     let mut typed: HashMap<u32, Vec<u32>> = HashMap::new();
     for (q, adt) in fields { let l = typed.entry(*q).or_default(); if !l.contains(adt) { l.push(*adt); } }
     let mut s = Scan {
-        g, items: vec![], groups: vec![], pattern: 0, bar: 0, read: HashSet::new(), places: HashSet::new(), typed, read_of: HashSet::new(), numbers: HashSet::new(), made: HashSet::new(), whole: false, named: HashSet::new(), given: HashSet::new(), open: HashSet::new(), main: g.syms.find("main"),
+        g, items: vec![], groups: vec![], pattern: 0, bar: 0, read: HashSet::new(), places: HashSet::new(), typed, read_of: HashSet::new(), numbers: HashSet::new(), made: HashSet::new(), whole: false, named: HashSet::new(), given: HashSet::new(), open: HashSet::new(), main: g.syms.find("main"), paths: vec![],
     };
     // What lies in no item is always used.
     s.add(Kind::Mod, 0, 0, NONE, NONE);
@@ -251,6 +254,7 @@ impl Scan<'_> {
         self.items[owner].uses.push(n);
         if g.tok(q) & 63 == k::MACID && matches!(g.name(n), "write" | "writeln") { if let Some(f) = g.syms.find("write_fmt") { self.items[owner].uses.push(f); } }
         self.named.insert(n);
+        self.note_path(q);
         let (prev, next) = (g.tok(q - 1), g.tok(q + 1));
         let (macro_, pattern) = (self.group().what == In::Macro, self.in_pattern(q));
         if macro_ || !pattern { self.made.insert(n); }
@@ -410,6 +414,7 @@ impl Scan<'_> {
             let n = g.tok(p) >> 6;
             if g.tok(p) & 63 != k::IDENT { continue; }
             self.made.insert(n);
+            self.note_path(p);
             if n != ty && !self.items[i as usize].parts.contains(&n) { self.items[i as usize].uses.push(n); }
         }
         self.push(close(g, brace), if of != 0 { In::Members(i) } else { In::Methods(i) }, i, module);
@@ -460,6 +465,8 @@ impl Scan<'_> {
             if t == k::STAR { if let Some(n) = self.path_before(p) { let owner = self.group().owner as usize; self.items[owner].uses.push(n); } }
             if t & 63 != k::IDENT { continue; }
             if n == kw(s::AS) && g.tok(p + 2) & 63 == k::IDENT { renamed.push((g.tok(p + 2) >> 6, t >> 6)); }
+            // `use Enum::Variant` alone does not use the enum, but then each use of the variant does.
+            if n != kw(s::AS) && g.tok(p - 1) == k::PATH && g.tok(p - 2) & 63 == k::IDENT && g.name(g.tok(p - 2) >> 6).starts_with(char::is_uppercase) { renamed.push((t >> 6, g.tok(p - 2) >> 6)); }
             if public { self.items[0].uses.push(t >> 6); self.made.insert(t >> 6); self.given.insert(t >> 6); }
         }
         for (new, old) in renamed {
@@ -480,6 +487,11 @@ impl Scan<'_> {
         // A `PhantomData` holds nothing to read.
         if (q + 2..self.until(q + 2, |t| t == k::COMMA || t == k::LT)).any(|i| g.tok(i) & 63 == k::IDENT && g.name(g.tok(i) >> 6) == "PhantomData") { self.read.insert(g.tok(q) >> 6); }
         q + 2
+    }
+    /// Is the name at `q` that of a type parameter in the list between `a` and `b`?
+    fn is_parameter(&self, q: u32, a: u32, b: u32) -> bool {
+        let g = self.g;
+        g.tok(q) & 63 == k::IDENT && g.tok(q - 1) != k::PATH && (a..b).any(|i| g.tok(i) == g.tok(q) && matches!(g.tok(i - 1), k::LT | k::COMMA))
     }
     fn part(&mut self, q: u32, of: u32, kind: Kind, name: u32) -> u32 {
         let module = self.group().module;
@@ -502,13 +514,17 @@ impl Scan<'_> {
         // `()`, `PhantomData` and `PhantomPinned` hold nothing.
         let nothing = g.tok(p) & 63 == k::LP && g.tok(p + 1) & 63 == k::RP || (p..self.until(p, |t| t == k::COMMA || t == k::LT) + 1).any(|i| g.tok(i) & 63 == k::IDENT && matches!(g.name(g.tok(i) >> 6), "PhantomData" | "PhantomPinned"))
             // A parameter of the struct may stand for such a type.
-            || g.tok(p) & 63 == k::IDENT && matches!(g.tok(p + 1) & 63, k::COMMA | k::RP) && (self.items[of as usize].tok..from).any(|i| g.tok(i) == g.tok(p));
+            // What it is made of may have no size, too.
+            || !matches!(g.tok(p) & 63, k::AND | k::STAR) && !matches!(g.name_at(p), Some("Vec" | "Box")) && (p..self.until(p, |t| t == k::COMMA)).any(|q| self.is_parameter(q, self.items[of as usize].tok, from))
+            // Of a pointer to one without a size the layout is open, and rustc says nothing.
+            || (self.items[of as usize].tok..from).any(|i| g.tok(i) == k::COLON && g.tok(i + 1) == crate::lex::odd::QUEST && (p..self.until(p, |t| t == k::COMMA)).any(|q| g.tok(q) == g.tok(i - 1)));
         let i = self.part(p, of, Kind::Place, n);
         self.items[i as usize].public |= p > q && g.tok(p - 1) == kw(s::PUB);
         if nothing { self.places.insert((self.items[of as usize].name, n)); }
         // The type itself is read with the next tokens.
         let e = self.until_type(p);
         self.head_of_type(p, e);
+        for q in p..e { self.note_path(q); }
         e
     }
     /// The `,` behind the type at `p`, or what closes the group.
@@ -524,7 +540,7 @@ impl Scan<'_> {
         let g = self.g;
         let i = self.part(q, of, Kind::Variant, g.tok(q) >> 6);
         let module = self.group().module;
-        let default = g.tok(q - 1) & 63 == k::RB && { let a = open(g, q - 1); g.name(g.tok(a + 1) >> 6) == "default" };
+        let default = collect::item_attr(g, q, "default").is_some();
         if default { self.items[i as usize].root = true; }
         let n = g.tok(q + 1) & 63;
         if n == k::LC || n == k::LP {
@@ -544,7 +560,9 @@ impl Scan<'_> {
     /// Modules in other files are found by the place of their name.
     fn settle_modules(&mut self) {
         let by: HashMap<u32, u32> = self.items.iter().enumerate().filter(|x| x.1.kind == Kind::Mod).map(|(i, x)| (x.tok, i as u32)).collect();
-        for x in &mut self.items { if x.module != NONE && x.module > NONE / 2 { x.module = by.get(&(NONE - x.module)).copied().unwrap_or(0); } }
+        let settle = |m: &mut u32| if *m != NONE && *m > NONE / 2 { *m = by.get(&(NONE - *m)).copied().unwrap_or(0); };
+        for x in &mut self.items { settle(&mut x.module); }
+        for x in &mut self.paths { settle(&mut x.1); }
     }
     /// Can other crates name item `i`, if it is `pub`?
     fn seen_outside(&self, i: usize) -> bool {
@@ -604,14 +622,14 @@ impl Scan<'_> {
         let x = &self.items[i];
         let mut q = x.tok;
         if x.kind != Kind::Variant { q -= 1; if g.tok(q) == kw(s::MUT) { q -= 1; } }
-        ["no_mangle", "export_name", "used", "test", "bench", "panic_handler", "global_allocator", "lang", "proc_macro", "proc_macro_derive", "proc_macro_attribute", "rustc_main", "unsafe", "start", "link_section"].iter().any(|n| collect::item_attr(g, q, n).is_some())
+        ["no_mangle", "export_name", "used", "test", "bench", "panic_handler", "global_allocator", "lang", "proc_macro", "proc_macro_derive", "proc_macro_attribute", "rustc_main", "unsafe", "start", "link_section"].iter().any(|n| collect::item_attr_path(g, q, n).is_some())
     }
     /// Are all fields of item `i` read by what `derive` makes, or by others that know how it lies in memory?
     fn all_read(&self, i: u32) -> bool {
         let g = self.g;
         let x = &self.items[i as usize];
         if x.kind == Kind::Variant { return self.all_read(x.up); }
-        let names = |n: &str| collect::item_attr(g, x.tok - 1, n).map_or(vec![], |(a, e)| (a + 1..e).filter(|q| matches!(g.tok(*q) & 63, k::IDENT | k::MACID)).map(|q| g.name(g.tok(q) >> 6)).collect());
+        let names = |n: &str| collect::item_attr_path(g, x.tok - 1, n).map_or(vec![], |(a, e)| (a + 1..e).filter(|q| matches!(g.tok(*q) & 63, k::IDENT | k::MACID) && g.tok(*q + 1) != k::PATH).map(|q| g.name(g.tok(q) >> 6)).collect());
         names("derive").iter().any(|n| !matches!(*n, "Clone" | "Copy" | "Debug" | "Default" | "Eq")) || names("repr").iter().any(|n| matches!(*n, "C" | "simd" | "transparent"))
     }
 

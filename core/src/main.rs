@@ -57,6 +57,7 @@ mod simdcheck;
 mod spelling;
 mod sse;
 mod stdpack;
+mod stores;
 mod symbols;
 mod target;
 mod transmute;
